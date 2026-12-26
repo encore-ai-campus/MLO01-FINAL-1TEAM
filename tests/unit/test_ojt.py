@@ -174,7 +174,7 @@ def test_auth_module_errors_pass_through_with_ojt_trace(status, code, message):
                                 extra_depts=[], active_pack="it_service", snapshot_at=NOW),
     AuthContext.model_construct(principal_type="user", user_id=UID, status="ACTIVE", role=None, dept_code="FIN",
                                 extra_depts=[], active_pack="it_service", snapshot_at=NOW),
-    AuthContext.model_construct(principal_type="user", user_id=UID, status="ACTIVE", role="BAD_ROLE", dept_code="FIN",
+    AuthContext.model_construct(principal_type="user", user_id=UID, status="ACTIVE", role=["EMPLOYEE"], dept_code="FIN",
                                 extra_depts=[], active_pack="it_service", snapshot_at=NOW),
     AuthContext.model_construct(principal_type="user", user_id=UID, status="ACTIVE", role="EMPLOYEE", dept_code="",
                                 extra_depts=[], active_pack="it_service", snapshot_at=NOW),

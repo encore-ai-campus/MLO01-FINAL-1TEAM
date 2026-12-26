@@ -3,7 +3,7 @@
 - `acl_predicate`: 현행 버전(`shared.current_version`) + 열람(검색·원문·그래프 출처 문서 등 기본)
 - `visible_predicate`: 현행 조건을 뺀 열람(그래프 항목의 폐기 문서를 is_active=false 로 남길 때)
 - `denied_predicate`: 볼 수 없는 현행 문서(직접 열기의 거부 판정)
-- `hidden_predicate`: 그중 존재 공개 안내 대상(user·ACTIVE·비ADMIN)
+- `hidden_predicate`: 그중 존재 공개 안내 · 골라 묻기의 거부 대상(user·ACTIVE)
 - `usable_concepts`: 요청자에게 쓸 수 있는 사전 개념(경계 계약 2.7, 조건은 `rag_shared.concept_access`)
 
 누가 어느 문서를 보는지는 `rag_shared.policy.document_view` 가 정하고, 여기는 현행·팩 조건을 더합니다.
@@ -172,18 +172,15 @@ def acl_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: s
     return predicate(access_filter(who, packs, today, gate=gate), d, v)
 
 
-def denied_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
-    """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 None(A급을 못 열면 403 없이 404,
-    감사는 원문 보기가 ADMIN_DENIED_SQL 로 따로 남김, 16차 회신 Doc 1 #1)."""
-    if who.view.every_dept:
-        return None
+def denied_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql:
+    """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). 모든 부서를 보는 사람도 못 보는 A급이 있어 누구에게나 같은 조건."""
     bench = "" if "benchmark" in packs else f" AND {d}.doc_type <> 'benchmark_reference'"
     return current_predicate(today, d, v) + Sql(
         f" AND {d}.knowledge_pack = ANY($?::text[]){bench} AND ", (packs,)) + not_view_sql(_among(who.view, packs), d)
 
 
 def hidden_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
-    """존재 공개 안내(설계 §3): 볼 수 없는 문서. 안내는 user·ACTIVE·비ADMIN 에게만 하므로 그 밖은 None."""
+    """존재 공개 안내(설계 §3): 볼 수 없는 문서. 안내는 승인된 사용자(user·ACTIVE)에게만 하므로 그 밖은 None."""
     if not (who.ctx.principal_type == "user" and who.ctx.status == "ACTIVE"):
         return None
     return denied_predicate(who, packs, today, d, v)

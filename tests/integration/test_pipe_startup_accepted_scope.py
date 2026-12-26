@@ -35,6 +35,7 @@ def _env(monkeypatch, db):
     for name, value in {
         "DATABASE_URL": db.dsn("rag_pipeline"), "RAG_DB_NAME": db.name, "RAW_BUCKET": "raw",
         "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(),
+        "EMBED_BASE_URL": "http://127.0.0.1:1/v1",  # 워커가 시작할 때 모델을 확인하러 부름: 닿지 않으면 판정하지 않고 시작함
         "RAG_DB_CONTRACT": "v2.4", "PIPE_IMAGE_DB_CONTRACT": "v2.4", "PIPE_IMAGE_DB_FEATURES": "ingest_accepted_scope",
     }.items():
         monkeypatch.setenv(name, value)

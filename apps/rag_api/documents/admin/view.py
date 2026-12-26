@@ -50,7 +50,7 @@ def build_document(
         if who is not None:
             waiting = pending_version(doc_row, pending_row, p_meta)
             # 검수 화면 권한(_review_access)에 막히는 대기 판은 버튼도 false(눌러도 404)
-            reviewable = not _review_access(who.who, doc_row, pending_row, p_meta).blocked
+            reviewable = not _review_access(who.reader, doc_row, pending_row, p_meta).blocked
             approvable = reviewable and can_approve
             can_approve = approvable and evaluate_review(who.review_policy, who.review, Action.APPROVE, doc_row, waiting) is None
             can_reject = reviewable and evaluate_review(who.review_policy, who.review, Action.REJECT, doc_row, waiting) is None
@@ -90,7 +90,7 @@ def build_document(
     unverified = False
     if current_row is not None:
         verify_due_on = review_due_on({**doc_row, "created_at": current_row["created_at"], "head": current_row["head"]}, cycle)
-        unverified = verify_due_on < today
+        unverified = verify_due_on is not None and verify_due_on < today
         expiring = (
             current_row["effective_to"] is not None
             and current_row["effective_to"] <= today + timedelta(days=cycle.expiry_notice_days)

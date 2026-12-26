@@ -7,16 +7,13 @@ from rag_pipeline.worker import Worker
 
 
 class FakeConn:
-    def __init__(self, titles: dict[str, str] | None = None, ids: list[uuid.UUID] | None = None):
-        self.titles = titles or {}
+    def __init__(self, ids: list[uuid.UUID] | None = None):
         self.ids = list(ids or [])
         self.calls: list[tuple[str, tuple]] = []
 
     async def fetch(self, sql: str, *args):
         self.calls.append((sql, args))
-        if "FROM document" in sql:
-            return [{"doc_id": d, "title": self.titles[d]} for d in args[0] if d in self.titles]
-        rel_types, subj_keys, _, obj_keys, *_ = args
+        rel_types, subj_keys, obj_keys, *_ = args
         assert len(self.ids) == len(rel_types)
         return [
             {
@@ -41,7 +38,7 @@ def test_pg_graph_sync_skips_grade_a_without_db_queries():
     assert conn.calls == []
 
 
-def test_pg_graph_sync_skips_empty_edges_without_title_query():
+def test_pg_graph_sync_skips_empty_edges_without_db_queries():
     conn = FakeConn()
     vid = uuid.uuid4()
     head = {"doc_id": "IT-FIN-001"}
@@ -56,23 +53,20 @@ def test_pg_graph_sync_skips_empty_edges_without_title_query():
 def test_pg_graph_sync_inserts_via_unnest_returning_assertion_ids():
     a1, a2 = uuid.uuid4(), uuid.uuid4()
     vid = uuid.uuid4()
-    long_title = "가" * 200
-    conn = FakeConn(titles={"IT-FIN-001": long_title, "FORM-001": "지출 서식"}, ids=[a1, a2])
+    conn = FakeConn(ids=[a1, a2])
     head = {"doc_id": "IT-FIN-001", "step_next": ["IT-FIN-002"], "required_form_id": "FORM-001"}
     doc = {"security_level": "B", "allowed_depts": ("FIN", "OPS")}
 
     out = asyncio.run(PgGraphSync().sync_rule_edges(conn, head, vid, doc))
 
-    assert len(conn.calls) == 2
-    insert_sql, args = conn.calls[1]
+    ((insert_sql, args),) = conn.calls  # 다른 문서의 제목을 읽지 않음(12차 5절 1: A급은 지식 표에서 완전 제외)
     assert "FROM unnest(" in insert_sql
     assert "RETURNING assertion_id, relation_type, subject_key, object_key" in insert_sql
-    rel_types, subj_keys, subj_names, obj_keys, obj_names, src_doc, ev_vid, sec, allowed = args
+    assert "SELECT u.relation_type, u.subject_key, u.subject_key, u.object_key, u.object_key," in insert_sql  # 이름 칸에도 문서 번호
+    rel_types, subj_keys, obj_keys, src_doc, ev_vid, sec, allowed = args
     assert rel_types == ["precedes", "requiresForm"]
     assert subj_keys == ["IT-FIN-001", "IT-FIN-001"]
-    assert subj_names == ["가" * 128, "가" * 128]
     assert obj_keys == ["IT-FIN-002", "FORM-001"]
-    assert obj_names == ["IT-FIN-002", "지출 서식"]
     assert (src_doc, ev_vid, sec, allowed) == ("IT-FIN-001", vid, "B", ["FIN", "OPS"])
     assert out == [
         SyncedEdge(a1, "precedes", "IT-FIN-001", "IT-FIN-002", "IT-FIN-001", vid),

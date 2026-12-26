@@ -31,8 +31,8 @@ def test_an_older_version_is_judged_by_its_own_header(who):
 
 
 @pytest.mark.parametrize("meta", [{}, {"security_level": "C"}, {"security_level": "C", "allowed_depts": "ALL_EMP"}, {"allowed_depts": ["ALL_EMP", 3]}])
-def test_an_unreadable_header_is_closed_to_everyone(meta):
-    assert not any(can_view_version(default_reader(requester(who)).view, meta, "C") for who in VIEW)
+def test_an_unreadable_header_is_closed_but_to_whoever_sees_every_document(meta):
+    assert [who for who in VIEW if can_view_version(default_reader(requester(who)).view, meta, "C")] == ["전사 관리자"]
 
 
 def test_a_header_without_a_grade_takes_the_documents_grade():
@@ -62,6 +62,13 @@ def test_the_sql_always_carries_the_grade_a_condition():
     assert view_sql(admin, "x") == Sql("(x.security_level <> 'A' OR x.allowed_depts && $?::text[])", (["HR"],))
     assert view_sql(manager) == Sql("(d.allowed_depts && $?::text[] AND (d.security_level <> 'A' OR d.allowed_depts && $?::text[]))", (["PUBLIC", "ALL_EMP", "HR"], ["HR"]))
     assert all(not_view_sql(v) == Sql("NOT ") + view_sql(v) for v in (staff, manager, admin))
+
+
+def test_the_company_administrator_needs_no_condition():
+    v = default_reader(requester("전사 관리자")).view
+    assert view_sql(v) == Sql("TRUE") and not_view_sql(v) == Sql("NOT TRUE")
+    assert view_sql(v.among(("ojt_guide",))) == view_sql(v.any_type()) == view_sql(v.any_dept()) == Sql("TRUE")
+    assert default_reader(requester("전사 관리자").model_copy(update={"status": "PENDING"})).view == default_reader(requester("승인 전")).view
 
 
 @pytest.mark.parametrize("actions, rows", WHAT.items(), ids=lambda value: value[0] if isinstance(value, tuple) else "")

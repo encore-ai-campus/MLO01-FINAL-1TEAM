@@ -54,10 +54,13 @@ def test_pii_checks_with_default_block_types_are_unchanged():
         assert got == expected, text
 
 
-def test_admin_features_validation_is_unchanged():
+def test_admin_features_validation_is_unchanged_but_any_role_may_review_every_report():
+    every_report = [{"feedback_review": {"roles": {role: {"scope": "all"}}}} for role in ("EMPLOYEE", "NEW_HIRE")]
     for value, expected in BEFORE["admin_features"]:
         try:
             got = AdminFeatures.model_validate(value).model_dump(mode="json")
         except ValidationError:
             got = "rejected"
+        if value in every_report:  # 전에는 시스템 관리자만. 넓혀도 못 보는 인용과 답변은 여전히 가려짐
+            expected = DEFAULTS["admin_features"].model_dump(mode="json") | value
         assert got == expected, value

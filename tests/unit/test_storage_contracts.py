@@ -1054,3 +1054,20 @@ def test_law_raw_translates_errors(operation):
     client.fail[operation] = EndpointConnectionError(endpoint_url="http://x")
     with pytest.raises(StorageTransientError):
         store.put_once("law/a/1.json", b"two")
+
+
+@pytest.mark.parametrize("key, sent", [("key-1", {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": "key-1"}), (None, {})])
+def test_archived_chunks_are_stored_with_the_same_key_as_the_original(monkeypatch, key, sent):
+    """S3 는 SSE-KMS(요구사항 명세 v2.0 의 인프라 줄). 지난 판 조각도 원본과 같은 키, 키가 없으면 인자를 보내지 않음."""
+    from rag_pipeline.config import Config
+    from rag_pipeline.storage import build_archive_store
+    from rag_pipeline.storage import s3 as s3_adapter
+
+    client = _stub_client()
+    monkeypatch.setattr(s3_adapter, "make_s3_client", lambda _cfg, *, max_attempts=None: client)
+    store = build_archive_store(Config("postgresql://unused/x", "raw", kms_key_id=key, chunk_archive_bucket="archive"))
+    with Stubber(client) as stub:
+        stub.add_response("put_object", {"VersionId": "v1"}, {
+            "Bucket": "archive", "Key": archive_key("ver-1"), "Body": b"{}", "ContentType": "application/json",
+            "ChecksumSHA256": _b64(_sha(b"{}")), "IfNoneMatch": "*", **sent})
+        assert store.put_once("ver-1", b"{}", _sha(b"{}")) == VersionRef(archive_uri("archive", "ver-1"), "v1")

@@ -23,13 +23,14 @@ from rag_api.knowledge_engine.pg_backend import PgKeywordIndex
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_pipeline.chunk_history import reconcile_noncurrent_chunks
-from rag_pipeline.review_flags import set_review_flags
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST, today_kst
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings import parse_setting
+from rag_shared.review_tasks import DocTask, open_task, refresh_flags
 from rag_shared.tokenize import tsv_source
+from rag_shared.version_header import header_or_empty
 
 ADMIN_UID = uuid.UUID(int=2099)
 EMP_UID = uuid.UUID(int=2098)
@@ -104,6 +105,9 @@ async def _insert_ver(owner, doc_id, tag, status, *, body="# 본문\n내용입�
         " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, NOW()), CASE WHEN $10 THEN NOW() ELSE NULL END)",
         vid, doc_id, tag, head + body, h, status, start, end, created_at, pii_purged,
     )
+    if status == "pending_review":  # 워커가 검수로 넘길 때처럼 할 일을 함께 엶
+        dept = await owner.fetchval("SELECT dept_owner FROM document WHERE doc_id = $1", doc_id)
+        await open_task(owner, DocTask("doc_classify", doc_id, vid), dept, header_or_empty(head).get("review_reason"))
     if current:
         await owner.execute("UPDATE document SET current_version_id = $2 WHERE doc_id = $1", doc_id, vid)
     if chunk_table in ("chunk", "chunk_history"):
@@ -429,11 +433,6 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     head=_header("ACT-NEW-001", dept="FIN", allowed=["FIN"], level="B", review_reason="low_confidence"),
                     content_hash="b" * 64,
                 )
-                await owner.execute(
-                    "INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, status)"
-                    " VALUES ('doc_classify', 'document_version', $1, 'FIN', 'pending')",
-                    str(v_new),
-                )
 
                 # A급 반려 시험(HR 소관, FIN 허용)
                 await _insert_doc(owner, "ACT-GRA-001", "기밀 반려", dept="HR", level="A", allowed=["FIN"],
@@ -590,7 +589,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     )
                     assert r_life_rej.status_code == 200 and r_life_rej.json()["review_reason"] == "quarterly_overdue"
 
-                    # 5.4 담당자 확인 → review_task 닫힘 → 다음 게시(set_review_flags)에도 분기 점검 표시가 다시 켜지지 않음
+                    # 5.4 담당자 확인 → review_task 닫힘 → 다음 게시에도 분기 점검 표시가 다시 켜지지 않음
                     r_ver = await client.post(f"{DOCS}/ACT-LIFE-001/verify", headers=_as("fin"))
                     assert r_ver.status_code == 200
                     vj = r_ver.json()
@@ -598,10 +597,8 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     assert await owner.fetchval(
                         "SELECT status FROM review_task WHERE task_type = 'quarterly_overdue' AND target_id = 'ACT-LIFE-001'"
                     ) == "approved"
-                    # 워커의 set_review_flags 재실행 시뮬레이션
-                    async with pipe_pool.acquire() as pconn, pconn.transaction():
-                        doc_row = await pconn.fetchrow("SELECT * FROM document WHERE doc_id = 'ACT-LIFE-001' FOR UPDATE")
-                        await set_review_flags(pconn, doc_row, None)
+                    async with pipe_pool.acquire() as pconn, pconn.transaction():  # 워커가 다시 계산해도 같음
+                        await refresh_flags(pconn, "ACT-LIFE-001")
                     after_pub = await owner.fetchrow(
                         "SELECT is_admin_review_needed, review_reason FROM document WHERE doc_id = 'ACT-LIFE-001'"
                     )
@@ -960,11 +957,6 @@ def test_review_access_uses_pending_header_as_real_rag_app():
                                       body="# 규정\n기존\n", created_at=now - timedelta(days=3), current=True)
                     pend[did] = await _insert_ver(owner, did, "v1.1", "pending_review", head=head, body="# 규정\n기밀 개정\n",
                                                   created_at=now - timedelta(hours=1))
-                    await owner.execute(
-                        "INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, status)"
-                        " VALUES ('doc_classify', 'document_version', $1, 'FIN', 'pending')",
-                        str(pend[did]),
-                    )
 
                 async def audits(action, did):
                     await later.drain()

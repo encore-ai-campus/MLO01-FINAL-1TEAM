@@ -129,7 +129,7 @@ async def approve_version(
             raise not_found()
 
         target_meta = split_header(target["head"])[0]
-        access = _review_access(who.who, doc, target, target_meta)
+        access = _review_access(who.reader, doc, target, target_meta)
         if access.blocked:
             raise who.hide(pool, doc_id, VIA_REVIEW, access.reason)
 
@@ -177,14 +177,14 @@ async def rollback_version(
         if previous["pii_purged_at"] is not None:
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되돌릴 수 없습니다.")
 
-        if refused := version_refusal(who.who, "rollback", doc, previous):
+        if refused := version_refusal(who.reader, "rollback", doc, previous):
             raise who.refuse(pool, doc_id, Action.ROLLBACK, refused)
         after = await access_after(conn, "rollback", doc, previous)
         if not (decision := decide(who.manage, Action.ROLLBACK, doc, restored_document(doc, previous, after))).allowed:
             raise who.refuse(pool, doc_id, Action.ROLLBACK, decision)
         job_id = await _enqueue_restore_job(conn, "rollback", doc, cur, previous, who, masked_reason, extra={"after": after})
 
-    return _restore_accepted(job_id, warnings, who.trace_id, access_change(doc, after))
+    return _restore_accepted(job_id, warnings, who.trace_id, access_change(who, doc, doc, after))
 
 
 async def reactivate_version(
@@ -216,7 +216,7 @@ async def reactivate_version(
         if target["pii_purged_at"] is not None:
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되살릴 수 없습니다.")
 
-        if refused := version_refusal(who.who, "reactivate", doc, target):
+        if refused := version_refusal(who.reader, "reactivate", doc, target):
             raise who.refuse(pool, doc_id, Action.REACTIVATE, refused)
         after = await access_after(conn, "reactivate", doc, target)
         if not (decision := decide(who.manage, Action.REACTIVATE, doc, restored_document(doc, target, after))).allowed:
@@ -227,14 +227,14 @@ async def reactivate_version(
             extra={"after": after, "effective_to": _iso_date(body.effective_to)},
         )
 
-    return _restore_accepted(job_id, warnings, who.trace_id, access_change(doc, after))
+    return _restore_accepted(job_id, warnings, who.trace_id, access_change(who, doc, doc, after))
 
 
 async def _job_not_opened(pool, conn, who: Access, job_id: UUID) -> ApiError:
     """문서 번호로 부른 `Access.not_opened` 와 같은 일을 작업 번호로. 어느 표에 있든 둘 다 읽어 조회 횟수가 같음."""
     unseen = None
     for template in (GET_ACTIVE_RESTORE_JOB_SQL, GET_FINISHED_RESTORE_JOB_SQL):
-        sql, args = render(template, scope=not_view_sql(who.who.view), job_id=job_id)
+        sql, args = render(template, scope=not_view_sql(who.reader.view), job_id=job_id)
         unseen = await conn.fetchrow(sql, *args) or unseen
     return not_found() if unseen is None else who.hide(pool, unseen["doc_id"], VIA_REVIEW, denial_reason(unseen["security_level"]))
 
@@ -294,6 +294,6 @@ async def get_restore_job(
         result_code=result_code,
         requested_at=requested_at,
         finished_at=finished_at,
-        access_change=access_change(req_audit["before"], req_audit["after"]) if req_audit is not None else None,
+        access_change=access_change(who, row, req_audit["before"], req_audit["after"]) if req_audit is not None else None,
         trace_id=who.trace_id,
     )

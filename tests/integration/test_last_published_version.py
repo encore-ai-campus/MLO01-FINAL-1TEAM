@@ -469,5 +469,6 @@ def test_a_grade_a_text_stays_closed_when_the_document_was_lowered_while_not_cur
                 assert await owner.fetchval("SELECT outcome FROM pipeline_job_result WHERE doc_lineage_key = $1", doc_id) == "done"
                 assert await sees("lgl") == await sees("admin") == nothing and await sees("hr") == everything
     monkeypatch.setattr(main, "OpenAIEmbeddingClient", lambda *args: FakeEmbedder())
+    monkeypatch.setattr(main, "_embeds_as_promised", lambda *args: True)  # 가짜 임베딩이라 모델은 확인하지 않음(test_embed_check.py)
     monkeypatch.setattr(main, "LLMClient", lambda cfg, *, approve=None: FakeLLM(cfg=cfg))
     asyncio.run(run())

@@ -399,7 +399,7 @@ def test_archive_authentication_and_validation_precede_counter_and_search(api, m
             "anon": {"principal_type": "anonymous"}, "system": {"principal_type": "system"},
             "pending": {"status": "PENDING"}, "revision": {"status": "REVISION_REQ"}, "rejected": {"status": "REJECTED"},
             "no-user": {"user_id": None}, "uuid-text": {"user_id": str(ctx.user_id)}, "no-status": {"status": None},
-            "unknown-status": {"status": "UNKNOWN"}, "no-role": {"role": None}, "unknown-role": {"role": "NOPE"},
+            "unknown-status": {"status": "UNKNOWN"}, "no-role": {"role": None},
             "active": {},
         }[request.headers["x-archive-actor"]]
         return ctx.model_copy(update=change)
@@ -415,7 +415,7 @@ def test_archive_authentication_and_validation_precede_counter_and_search(api, m
         for actor, status, code in (
             ("anon", 401, "UNAUTHENTICATED"), ("system", 401, "UNAUTHENTICATED"),
             ("pending", 403, "ACCOUNT_PENDING"), ("revision", 403, "ACCOUNT_PENDING"), ("rejected", 403, "ACCOUNT_REJECTED"),
-            *((actor, 503, "SERVICE_UNAVAILABLE") for actor in ("no-user", "uuid-text", "no-status", "unknown-status", "no-role", "unknown-role")),
+            *((actor, 503, "SERVICE_UNAVAILABLE") for actor in ("no-user", "uuid-text", "no-status", "unknown-status", "no-role")),
         ):
             r = await client.post(PATH, json={"query": TERM}, headers={"x-archive-actor": actor})
             assert (r.status_code, r.json()["error"]["code"]) == (status, code)

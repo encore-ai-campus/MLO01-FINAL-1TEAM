@@ -10,7 +10,7 @@ import boto3
 from botocore.config import Config as S3Config
 from botocore.exceptions import BotoCoreError, ChecksumError, ClientError, FlexibleChecksumError
 
-from rag_pipeline.config import Config
+from rag_pipeline.config import S3_ATTEMPTS, Config
 from rag_pipeline.storage.address import (
     archive_key,
     archive_uri,
@@ -263,9 +263,10 @@ class S3OriginalStore:
 class S3ArchiveStore:
     """공간 2(이전 판 조각 보관본) S3 어댑터."""
 
-    def __init__(self, client: Any, bucket: str) -> None:
+    def __init__(self, client: Any, bucket: str, *, kms_key_id: str | None = None) -> None:
         self._client = client
         self.bucket = bucket
+        self._encryption = {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": kms_key_id} if kms_key_id else {}
 
     def close(self) -> None:
         self._client.close()
@@ -282,7 +283,7 @@ class S3ArchiveStore:
 
     def put_once(self, version_id: str | UUID, data: bytes, sha256: str) -> VersionRef | None:
         key = archive_key(version_id)
-        put = put_new(self._client, data, sha256, Bucket=self.bucket, Key=key, ContentType="application/json")
+        put = put_new(self._client, data, sha256, Bucket=self.bucket, Key=key, ContentType="application/json", **self._encryption)
         if put is None:
             return None
         put_version = put.get("VersionId")
@@ -326,25 +327,17 @@ def _is_intact_archive(result: dict, version_id: str, data: bytes, expected_sha2
     return _checksum_b64(sha256) == result.get("ChecksumSHA256")
 
 
-def make_s3_client(cfg: Config, *, max_attempts: int | None = None):
-    kwargs: dict[str, Any] = {
-        "connect_timeout": cfg.s3_connect_timeout_s,
-        "read_timeout": cfg.s3_read_timeout_s,
-    }
-    if max_attempts is not None:
-        kwargs["retries"] = {"total_max_attempts": max_attempts}
-    return boto3.client("s3", endpoint_url=cfg.s3_endpoint_url, config=S3Config(**kwargs))
+def make_s3_client(cfg: Config, *, max_attempts: int = S3_ATTEMPTS):
+    return boto3.client("s3", endpoint_url=cfg.s3_endpoint_url, config=S3Config(
+        connect_timeout=cfg.s3_connect_timeout_s, read_timeout=cfg.s3_read_timeout_s,
+        retries={"mode": "legacy", "total_max_attempts": max_attempts}))
 
 
-def build_original_store(cfg: Config, *, max_attempts: int | None = None) -> S3OriginalStore:
-    return S3OriginalStore(
-        make_s3_client(cfg, max_attempts=max_attempts),
-        cfg.raw_bucket,
-        kms_key_id=cfg.kms_key_id,
-    )
+def build_original_store(cfg: Config, *, max_attempts: int = S3_ATTEMPTS) -> S3OriginalStore:
+    return S3OriginalStore(make_s3_client(cfg, max_attempts=max_attempts), cfg.raw_bucket, kms_key_id=cfg.kms_key_id)
 
 
 def build_archive_store(cfg: Config) -> S3ArchiveStore | None:
     if not cfg.chunk_archive_bucket:
         return None
-    return S3ArchiveStore(make_s3_client(cfg, max_attempts=1), cfg.chunk_archive_bucket)
+    return S3ArchiveStore(make_s3_client(cfg, max_attempts=1), cfg.chunk_archive_bucket, kms_key_id=cfg.kms_key_id)

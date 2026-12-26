@@ -31,7 +31,8 @@ ROUTES: dict[Feature, str] = {
     "document": "/api/v1/documents/{doc_id}",
     "upload": "/admin/v1/ingestion/uploads",
 }
-ROLES = {"EMPLOYEE": "employee", "NEW_HIRE": "employee", "DEPT_MANAGER": "manager", "ADMIN": "manager"}
+ROLES = {"EMPLOYEE": "employee", "NEW_HIRE": "employee", "DEPT_MANAGER": "manager", "ADMIN": "manager", "CEO": "manager"}
+COMPANY_ROLE = "employee"  # 회사가 만든 역할
 PUBLIC_STATUS = {"PENDING": "pending", "REVISION_REQ": "pending", "REJECTED": "rejected"}
 READ_POLICY = "SELECT version, digest, settings, key_fingerprint FROM api_rate.policy WHERE singleton"
 LOCK_COUNTER = "SELECT state FROM api_rate.counter WHERE subject_key = $1 FOR UPDATE"
@@ -62,7 +63,9 @@ class Subject:
 def user_profile(ctx: AuthContext) -> str | None:
     if not isinstance(ctx.user_id, UUID):
         return None
-    return ROLES.get(ctx.role) if ctx.status == "ACTIVE" else PUBLIC_STATUS.get(ctx.status)
+    if ctx.status != "ACTIVE":
+        return PUBLIC_STATUS.get(ctx.status)
+    return ROLES.get(ctx.role, COMPANY_ROLE) if isinstance(ctx.role, str) else None
 
 
 def identify(ctx: AuthContext, host: str | None) -> Subject:

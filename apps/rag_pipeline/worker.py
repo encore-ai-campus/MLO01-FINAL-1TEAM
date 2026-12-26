@@ -58,7 +58,6 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
-from rag_pipeline.review_flags import set_review_flags
 from rag_pipeline.worker_metrics import start_metrics
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs, metrics
@@ -68,12 +67,12 @@ from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.embedding import embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
+from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
 from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.version_header import split_header
-from rag_shared.policy_settings import reject_retired_env
+from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.upload_formats import MARKDOWN
-from rag_shared.workflow_policy import REVIEW_REASONS
 
 log = logging.getLogger(__name__)
 
@@ -500,6 +499,7 @@ class Worker:
             if policy is not None and policy.block_overwrite_pending_review:
                 return await self._finish(conn, job, "failed", "DATA:PENDING_REVIEW_EXISTS", None)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
+            await close_task(conn, DocTask("doc_classify", doc_id, state.pending_review_id))
         vid = uuid.UUID(p.version_id)
         access = {"security_level": security_level(meta), "allowed_depts": meta["allowed_depts"]} if is_auto_classify else doc
         head = version_head(meta, access, start, review)
@@ -510,11 +510,11 @@ class Worker:
         if pending:
             if planned is not None:
                 await conn.execute("UPDATE document SET is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1", doc_id)
-                await set_review_flags(conn, doc, review_reason)
+            await open_task(conn, DocTask("doc_classify", doc_id, vid), doc["dept_owner"], review_reason)
+            await refresh_flags(conn, doc_id)
             await self._finish(conn, job, "done", None, vid)
             return
-        if state.pending_review_id is not None or doc["review_reason"] in REVIEW_REASONS:
-            await set_review_flags(conn, doc, None)
+        await refresh_flags(conn, doc_id)
         await point_to_version(conn, vid, head, this_quarter)
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
@@ -624,6 +624,7 @@ async def main() -> None:
     )
     try:
         await verify_pipeline_release(pool)
+        await reject_unknown_permissions(pool)
         graph_sync: GraphSync = PgGraphSync()
         if cfg.graph_backend == "age":
             async with pool.acquire() as conn:

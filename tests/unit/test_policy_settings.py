@@ -9,7 +9,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["upload_review_permissions", "admin_features", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -65,7 +65,12 @@ def test_upload_formats_rejects_what_the_db_check_rejects(raw):
 
 
 RULE = {"doc_types": ["official_policy"], "chapters": ["ch01"], "months": 12}
-CYCLE = {"default_months": 6, "rules": [RULE], "expiry_notice_days": 30}
+OLD_CYCLE = {"default_months": 6, "rules": [RULE], "expiry_notice_days": 30}  # `doc_types` 칸이 생기기 전에 저장한 값
+CYCLE = {"doc_types": ["official_policy", "ojt_guide"], **OLD_CYCLE}
+
+
+def test_a_review_cycle_saved_before_the_document_types_reads_as_the_default_types():
+    assert parse_setting("document_review_cycle", OLD_CYCLE) == parse_setting("document_review_cycle", CYCLE) == DEFAULTS["document_review_cycle"]
 
 
 @pytest.mark.parametrize("change", [
@@ -76,7 +81,8 @@ def test_review_cycle_accepts_the_ends_and_a_rule_for_a_whole_document_type(chan
 
 
 @pytest.mark.parametrize("raw", [
-    *({k: v for k, v in CYCLE.items() if k != name} for name in CYCLE),  # 빠진 칸을 기본으로 채우지 않음
+    *({k: v for k, v in CYCLE.items() if k != name} for name in OLD_CYCLE),  # 빠진 칸을 기본으로 채우지 않음
+    *(CYCLE | {"doc_types": v} for v in ([], None, ["law"], "ojt_guide", ["ojt_guide", "ojt_guide"])),
     *(CYCLE | {"rules": [{k: v for k, v in RULE.items() if k != name}]} for name in RULE),
     CYCLE | {"typo": 1}, CYCLE | {"rules": [RULE | {"typo": 1}]}, CYCLE | {"rules": RULE}, CYCLE | {"rules": None},
     *(CYCLE | {"default_months": v} for v in (0, 121, 6.0, "6", True, None)),
@@ -130,7 +136,7 @@ def test_retention_stores_plain_integers_for_every_field():
 
 @pytest.mark.parametrize("key, value", [
     ("admin_features", {"audit_logs": {"roles": []}, "golden_export": {"roles": ["ADMIN", "DEPT_MANAGER"]},
-                        "feedback_review": {"roles": {"ADMIN": {"scope": "all"}, "EMPLOYEE": {"scope": "own_dept"}}}}),
+                        "feedback_review": {"roles": {"ADMIN": {"scope": "all"}, "AUDITOR": {"scope": "all"}, "EMPLOYEE": {"scope": "own_dept"}}}}),
     ("feedback_policy", {"transitions": {"open": ["resolved"]}, "final_states": ["resolved"], "golden_export_levels": ["D"]}),
     ("input_pii_policy", {"block_types": [*sorted(PII_BLOCK), "phone_number"], "mask_types": ["salary"]}),
     ("ontology_policy", {"create_defaults": {"term_type": "policy", "security_level": "D"},
@@ -142,11 +148,19 @@ def test_changed_values_are_accepted(key, value):
 
 
 @pytest.mark.parametrize("key, value", [
-    # 1.2 저장 거부 넷
+    ("account_permissions", {}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["CEO"]}, "roles": ["*"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["CEO"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": []}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*", "EMPLOYEE"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["EMPLOYEE", "EMPLOYEE"]}]}),
+    # 행 거르기가 없는 둘은 시스템 관리자만, 전사 관리자는 적지 않음
     ("admin_features", {"audit_logs": {"roles": ["DEPT_MANAGER"]}}),
     ("admin_features", {"ontology": {"roles": ["ADMIN", "DEPT_MANAGER"]}}),
-    ("admin_features", {"feedback_review": {"roles": {"EMPLOYEE": {"scope": "all"}}}}),
-    ("admin_features", {"feedback_review": {"roles": {"ADMIN": {"scope": "all"}, "NEW_HIRE": {"scope": "all"}}}}),
+    ("admin_features", {"audit_logs": {"roles": ["CEO"]}}),
+    ("admin_features", {"feedback_review": {"roles": {"CEO": {"scope": "own_dept"}}}}),
+    ("admin_features", {"golden_export": {"roles": ["CEO"]}}),
+    ("ontology_policy", {"change_requests": {"roles": ["CEO"]}}),
     ("admin_features", {"golden_export": {"roles": ["ADMIN", "ADMIN"]}}),
     ("admin_features", {"unknown": {}}),
     # 1.1 C8 · C9

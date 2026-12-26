@@ -9,10 +9,10 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from rag_pipeline.embedding_slots import embedding_slot
+from rag_shared.embed_check import cosine
 from rag_shared.embedding import EMBED_DIM
 
 SAMPLES = 4  # 서버의 값과 견줄 청크 수
-MIN_COSINE = 0.98  # 같은 모델이면 실행 환경 · 양자화가 달라도 이보다 가깝고, 다른 모델이면 0 에 가까움
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 _ROW = struct.Struct(f"<{EMBED_DIM}e")
 
@@ -60,15 +60,9 @@ def vector_text(row: bytes) -> str:
     return "[" + ",".join(f"{x:.5g}" for x in _ROW.unpack(row)) + "]"
 
 
-def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    """셀 수 없는 값(`NaN`)은 가장 먼 것으로: `min` 과 크기 비교는 `NaN` 을 지나침."""
-    value = sum(x * y for x, y in zip(a, b, strict=True)) / (math.hypot(*a) * math.hypot(*b))
-    return value if math.isfinite(value) else -1.0
-
-
 async def lowest_cosine(conn, chunks: Sequence[tuple[bytes, str]], embedder, slots: int) -> float:
     """(담아 온 벡터, 입력 글) 가운데 고르게 몇 개를 이 서버에서 계산해 견줌. 가장 낮은 코사인."""
     sample = chunks[::max(1, len(chunks) // SAMPLES)][:SAMPLES]
     async with embedding_slot(conn, slots):
         made = await asyncio.to_thread(embedder.embed_passages, [text for _, text in sample])
-    return min(_cosine(_ROW.unpack(packed), vector) for (packed, _), vector in zip(sample, made, strict=True))
+    return min(cosine(_ROW.unpack(packed), vector) for (packed, _), vector in zip(sample, made, strict=True))

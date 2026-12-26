@@ -238,7 +238,7 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
                         "chunk_id": chunk_id, "doc_id": None, "title": None, "dept_owner": None,
                     }
                 # 설정으로 EMPLOYEE 를 own_dept 로 열면 역할 이름과 상관없이 자기 부서 신고만(P1-1)
-                app.state.settings_snapshot = settings_snapshot(admin_features=parse_setting(
+                app.state.settings_snapshot = settings_snapshot(departments={}, admin_features=parse_setting(
                     "admin_features", {"feedback_review": {"roles": {"EMPLOYEE": {"scope": "own_dept"}}}}))
                 ctx = manager.model_copy(update={"role": "EMPLOYEE"})
                 employee_rows, _ = await fetch()

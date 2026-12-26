@@ -2,6 +2,7 @@
 
 모든 키는 선택 키: 행이 없으면 `DEFAULTS`(= 회사가 안 바꿨을 때의 지금 동작). 키 사이 검증 의존은 없다.
 이름과 모양을 바꾼 키(`MOVED`)는 새 행이 생기기 전까지 옛 행을 바꿔 읽는다. 옛 이름은 읽기만 하고 조회 · 저장에는 나오지 않는다.
+누가 무엇을 할 수 있는지 정하는 설정의 이름은 `_permissions` 로 끝낸다: 앞 판으로 되돌렸을 때 그 판이 모르는 권한 설정을 이름만 보고 알아채 시작을 멈춘다(`reject_unknown_permissions`).
 """
 import json
 import logging
@@ -13,6 +14,7 @@ from pydantic import BaseModel
 
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.policy.document_view import Reader, reader
+from rag_shared.policy_settings.account_permissions import DEFAULT_ACCOUNT_PERMISSIONS, AccountPermissions
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.answer_record import DEFAULT_ANSWER_RECORD, AnswerRecordPolicy
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
@@ -27,6 +29,7 @@ from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
+from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
 from rag_shared.policy_settings.upload_formats import DEFAULT_UPLOAD_FORMATS, UploadFormatsPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions, from_workflow_policy
 
@@ -64,9 +67,11 @@ KEYS: dict[str, type[BaseModel]] = {
     "answer_record": AnswerRecordPolicy,
     "document_permissions": DocumentPermissions,
     "document_view_permissions": DocumentViewPermissions,
+    "roles": RolesPolicy,
+    "account_permissions": AccountPermissions,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간은 DB 함수가 읽음
-PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions")
+PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
     "admin_features": AdminFeatures(),
@@ -83,6 +88,8 @@ DEFAULTS: dict[str, BaseModel] = {
     "answer_record": DEFAULT_ANSWER_RECORD,
     "document_permissions": DEFAULT_DOCUMENT_PERMISSIONS,
     "document_view_permissions": DEFAULT_DOCUMENT_VIEW_PERMISSIONS,
+    "roles": DEFAULT_ROLES,
+    "account_permissions": DEFAULT_ACCOUNT_PERMISSIONS,
 }
 
 
@@ -135,9 +142,14 @@ def view_policy(request) -> DocumentViewPermissions:
     return request_policy(request, "document_view_permissions")
 
 
+def role_policy(request) -> RolesPolicy:
+    """요청에 고정한 스냅샷의 역할."""
+    return request_policy(request, "roles")
+
+
 def request_reader(request, ctx: AuthContext) -> Reader:
     """이 요청의 요청자와 그 사람이 볼 수 있는 범위(APP · PIPE 공용)."""
-    return reader(ctx, view_policy(request))
+    return reader(ctx, view_policy(request), role_policy(request))
 
 
 async def read_policy(conn, key: str) -> BaseModel:
@@ -184,19 +196,15 @@ def _used_version(key: str, rows, policies, current) -> int:
     return rows[key][1]
 
 
-# 더 새 판의 앱이 쓰는, 문서를 볼 수 있는 사람을 정하는 설정. 그 설정을 읽게 되면 여기서 뺌
-NOT_READ_YET = ("roles",)
-
-
-async def reject_unread_view_rules(conn) -> None:
-    """이 판이 읽지 못하는 보기 규칙이 DB 에 있으면 기동을 멈춤(APP · 접수 앱): 그대로 뜨면 회사가 좁혀 둔 문서가 기본값대로 다시 보임. 값은 보지 않음."""
-    rows = await conn.fetch("SELECT setting_key FROM system_setting WHERE setting_key = ANY($1::text[]) ORDER BY setting_key", list(NOT_READ_YET))
+async def reject_unknown_permissions(conn) -> None:
+    """이 판이 모르는 권한 설정이 DB 에 있으면 기동을 멈춤(APP · 접수 앱 · 워커): 그대로 뜨면 회사가 더 새 판에서 좁혀 둔 권한이 기본값대로 다시 열림. 값은 보지 않음."""
+    rows = await conn.fetch(r"SELECT setting_key FROM system_setting WHERE setting_key LIKE '%\_permissions' AND setting_key <> ALL($1::text[]) ORDER BY setting_key", stored_keys(KEYS))
     if not rows:
         return
     found = ", ".join(row["setting_key"] for row in rows)
-    log.error("설정 %s 이(가) DB 에 있지만 이 판의 앱은 그 규칙을 읽지 못해 시작하지 않음: 그 설정을 읽는 더 새 판의 앱을 올릴 것", found,
-              extra={"event": "settings.unread_view_rules", "key": found})
-    raise RuntimeError(f"system_setting({found}) 을 읽지 못하는 판의 앱입니다. 더 새 판의 앱을 올려 주세요")
+    log.error("설정 %s 이(가) DB 에 있지만 이 판은 그 권한을 읽지 못해 시작하지 않음: 그 설정을 읽는 더 새 판을 올릴 것", found,
+              extra={"event": "settings.unknown_permissions", "key": found})
+    raise RuntimeError(f"system_setting({found}) 을 읽지 못하는 판입니다. 더 새 판을 올려 주세요")
 
 
 def reject_retired_env() -> None:

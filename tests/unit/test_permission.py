@@ -9,9 +9,9 @@ from test_protection import person
 
 from readers import default_reader
 from rag_shared.policy.permission import CHANGES, GATES, JUDGED_AFTER, JUDGED_WITH_VERSION, RESTORES, Action, Decision, Granted, allowed_actions, decide, granted, permitted
-from rag_shared.policy.who import ALL_ROLES
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions, ManageAction
+from rag_shared.policy_settings.document_workflow_policy import ALL_ROLES
 from rag_shared.sql import Sql
 
 OPEN = {"doc_type": "official_policy", "security_level": "C", "allowed_depts": ["ALL_EMP"], "dept_owner": "FIN"}
@@ -38,6 +38,15 @@ def test_every_action_has_a_gate():
     assert set(GATES) == set(Action) and RESTORES < CHANGES
 
 
+def test_the_company_administrator_is_not_written_in_any_rule_and_does_everything():
+    ceo = granted(default_reader(person("CEO", None)), ())
+    assert permitted(ceo, *Action) and not ceo.needs_dept and any_of(visible_clauses(ceo)) == Sql("TRUE")
+    for doc in (OPEN, A_FIN, A_HR):
+        assert allowed_actions(ceo, doc, MANAGE) == MANAGE
+        assert all(decide(ceo, action, doc, to(A_HR)) == Decision(True) for action in Action)
+    assert not permitted(granted(default_reader(person("CEO", "FIN", status="PENDING")), ()), *Action)
+
+
 def test_core_protection_is_asked_before_the_rules():
     """규칙이 없어도 숨길 문서는 숨김으로 답해야 403 으로 있다는 것이 드러나지 않음."""
     employee = person("EMPLOYEE", "FIN")
@@ -53,7 +62,7 @@ def test_a_changing_action_must_say_what_it_writes(action):
         decide(granted(default_reader(person("ADMIN", "FIN")), DEFAULT_DOCUMENT_PERMISSIONS.rules), action, OPEN)
 
 
-@pytest.mark.parametrize("then", [{"dept_owner": "HR"}, {"security_level": "B", "allowed_depts": ["HR"]}, dict(OPEN)])
+@pytest.mark.parametrize("then", [{"dept_owner": "HR"}, {"security_level": "B", "is_discoverable": True}, dict(OPEN)])
 def test_a_changed_value_nobody_compares_is_an_error(then):
     """조용히 버리면, 새 소관 부서까지 봐야 하는 자리가 판정된 줄 알고 넘어감."""
     with pytest.raises(ValueError, match="changed values are not judged"):

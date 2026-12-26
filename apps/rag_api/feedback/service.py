@@ -1,4 +1,4 @@
-"""신고 입력을 보호하고 답변의 근거를 접수 원장에 기록. 확인하지 못한 근거는 `NULL` 로 남겨, 검수자에게 답변을 가림(22차 37 · 65줄)."""
+"""신고 입력을 보호하고 답변의 근거를 접수 원장에 기록. 답변을 누구에게 가릴지는 읽을 때 검수자의 권한과 그때의 설정으로 정함(`review`, 22차 37줄)."""
 from collections.abc import Collection
 from dataclasses import dataclass
 from uuid import UUID
@@ -11,9 +11,8 @@ from rag_shared import metrics
 from rag_shared.cleanse import protect_pii
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import Reader, can_view_version
-from rag_shared.policy.protection import Gate, department_only
-from rag_shared.version_header import header_or_empty
+from rag_shared.policy.document_view import Reader, can_open_version
+from rag_shared.policy.protection import Gate
 
 # 인용한 판 가운데 신고한 사람이 지금 읽을 수 있는 문서의 것. 지난 판은 머리말도 봄
 READABLE_SQL = """
@@ -43,16 +42,14 @@ async def _readable(conn, who: Reader, ids: list[str]) -> dict[str, UUID]:
     docs, versions = zip(*map(parse_chunk_id, ids), strict=True)
     sql, args = render(READABLE_SQL, where=acl_predicate(who, active_packs(who.ctx, False), today_kst(), gate=Gate.READ),
                        head=HEAD_CHARS, ids=ids, docs=docs, versions=versions)
-    return {row["chunk_id"]: row["version_id"] for row in await conn.fetch(sql, *args)
-            if row["is_current"] or can_view_version(who.view, header_or_empty(row["head"]), row["security_level"])}
+    return {row["chunk_id"]: row["version_id"] for row in await conn.fetch(sql, *args) if can_open_version(who.view, row)}
 
 
-def _evidence_left_out(link: Link, cited: Collection[UUID], hide_levels: Collection[str]) -> bool:
-    """신고에 적히지 않은 부서 문서(A · B급)의 판이 답변에 보였는지. 답변을 잇다 실패했으면 모르므로 있었다고 봄. C급은 회사가 가릴 등급으로
-    골랐을 때만 셈: 고르지 않았으면 못 봐도 답변을 가리지 않음."""
+def _left_out(link: Link, cited: Collection[UUID | None]) -> list[tuple[None, UUID | None]]:
+    """답변에 보였는데 신고에 적히지 않은 근거: 조각 번호 없이 판만. 답변을 잇다 실패했으면 있었는지 모르므로 판도 없는 칸 하나."""
     if link.found is None:
-        return True
-    return any(doc.version_id not in cited and any(department_only(level) or level in hide_levels for level in doc.levels) for doc in link.shown)
+        return [(None, None)]
+    return [(None, version_id) for version_id in dict.fromkeys(doc.version_id for doc in link.shown) if version_id not in cited]
 
 
 async def _citations(conn, who: Reader, ids: list[str], link: Link) -> list[tuple[str | None, UUID | None]]:
@@ -82,7 +79,6 @@ class FeedbackSettings:
     """접수 하나가 쓰는 회사 설정: 요청에 고정한 스냅샷의 값."""
     pii_block: Collection[str]  # `input_pii_policy.block_types`
     record_mode: str  # `answer_record.mode`
-    hide_levels: Collection[str]  # `document_view_permissions.hide_answers_citing_levels`
 
 
 async def submit(pool, body: FeedbackRequest, who: Reader, trace_id: str, *, settings: FeedbackSettings) -> FeedbackAccepted:
@@ -92,8 +88,7 @@ async def submit(pool, body: FeedbackRequest, who: Reader, trace_id: str, *, set
     async with pool.acquire() as conn, conn.transaction():
         answer = await link(conn, ctx.user_id, body.answer_trace_id, settings.record_mode)
         cited = await _citations(conn, who, body.cited_chunk_ids, answer)
-        if _evidence_left_out(answer, [version_id for _, version_id in cited if version_id], settings.hide_levels):
-            cited.append((None, None))
+        cited += _left_out(answer, [version_id for _, version_id in cited])
         feedback_id = await conn.fetchval(LINKED_INSERT_SQL if answer.found else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
                                           texts["question"], texts["answer"], texts["comment"], body.feedback_type,
                                           [chunk_id for chunk_id, _ in cited], [version_id for _, version_id in cited], *((body.answer_trace_id,) if answer.found else ()))

@@ -8,7 +8,7 @@ from uuid import UUID
 
 import asyncpg
 import pytest
-from fakes import real_tokenizer_path
+from fakes import real_tokenizer_path, settings_snapshot
 from integration_common import MIGRATIONS, apply_increment
 from requester import headers, install
 from test_api_documents_admin import DOCS, _as, _insert_doc, _insert_ver, _make_app, _seed_users
@@ -22,6 +22,7 @@ from rag_pipeline.worker import Worker
 from rag_shared.current_version import KST
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.policy import narrower_access
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 ROLLBACK = MIGRATIONS.parents[1] / "proposals" / "v2.4" / "narrow-document-access.rollback.sql"
 NARROW = "SELECT public.fn_narrow_document_access($1, $2, $3)"
@@ -383,3 +384,29 @@ def test_lowered_document_is_closed_again_everywhere_after_going_back_to_its_gra
                 await conn.execute(f"DELETE FROM {table} WHERE doc_id = $1", doc_id)
             await conn.execute("DELETE FROM pipeline_job_result WHERE doc_lineage_key = $1", doc_id)
     api(run)
+
+
+def test_the_old_access_values_are_shown_only_to_who_may_change_them(tokenizer):
+    """22차 78줄 "이전 ACL 값 … `ADMIN` 에게만". 회사가 부서 관리자에게 되돌리기를 열어도 이전 열람 값은 `null`, 되돌리기는 그대로 됨."""
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as app_pool, role_pool(db, "rag_pipeline", max_size=2) as pipe:
+            owner = db.owner
+            await _apply_pr6_increments(owner)
+            await _seed_users(owner)
+            app = _make_app(app_pool)
+            default = DEFAULTS["document_permissions"].model_dump(mode="json")
+            manager = {"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["browse", "rollback"], "scope": "own_dept"}
+            app.state.settings_snapshot = settings_snapshot(departments={}, document_permissions=parse_setting(
+                "document_permissions", default | {"rules": [*default["rules"], manager]}))
+            old, cur = await _seed(owner, "SEE-1", ("C", ["ALL_EMP"]), ("B", ["HR"]), shown=False, current=True)
+            change = {"before": {"security_level": "C", "allowed_depts": ["ALL_EMP"], "is_discoverable": False},
+                      "after": {"security_level": "B", "allowed_depts": ["HR"], "is_discoverable": False}}
+            async with http(app) as client:
+                asked = await _restore(client, "rollback", "SEE-1", old, cur, who="hr")
+                assert asked.status_code == 202 and asked.json()["access_change"] is None, asked.text
+                await one(_worker(pipe, tokenizer), pipe)
+                for who, shown in (("hr", None), ("admin", change)):
+                    done = (await client.get(asked.json()["status_url"], headers=_as(who))).json()
+                    assert (done["state"], done["access_change"]) == ("done", shown), who
+            assert await owner.fetchval("SELECT current_version_id FROM document WHERE doc_id = 'SEE-1'") == old
+    asyncio.run(run())

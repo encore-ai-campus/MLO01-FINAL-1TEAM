@@ -15,6 +15,7 @@ from rag_api.main import create_app
 from rag_shared.auth_context import AuthContext, get_auth_context, install_auth_resolver
 from rag_shared.errors import ApiError
 from rag_shared.logs import JsonFormatter
+from rag_shared.tokenize import load_dictionary
 from test_documents import HEAD, Engine, Pool, version
 from test_ingestion import DOC, URL, make_app, upload, who
 from test_qa import CASE_STATUS, DEPTS, QA_DEPTS, RULES, FakeEngine
@@ -185,7 +186,11 @@ def mutated_departments():
     pytest.param(lambda: AuthContext.model_construct(), id="missing-required-fields"),
     pytest.param(lambda: who().model_copy(update={"principal_type": "unknown"}), id="principal"),
     pytest.param(lambda: who().model_copy(update={"status": "INACTIVE"}), id="status-enum"),
-    pytest.param(lambda: who().model_copy(update={"role": "owner"}), id="role-enum"),
+    pytest.param(lambda: who().model_copy(update={"role": "owner"}), id="role-lower-case"),
+    pytest.param(lambda: who().model_copy(update={"role": "SYSTEM"}), id="role-of-the-system-token"),
+    pytest.param(lambda: who().model_copy(update={"role": "X"}), id="role-too-short"),
+    pytest.param(lambda: who().model_copy(update={"role": "A" * 33}), id="role-too-long"),
+    pytest.param(lambda: who().model_copy(update={"role": "ADMIN\n"}), id="role-line-break"),
     pytest.param(lambda: who().model_copy(update={"user_id": "synthetic-invalid-id"}), id="uuid"),
     pytest.param(lambda: who().model_copy(update={"user_id": str(who().user_id)}), id="uuid-type"),
     pytest.param(lambda: who().model_copy(update={"user_id": None}), id="missing-user-id"),
@@ -272,6 +277,7 @@ def test_non_user_document_access_rejects_mixed_identity(principal, user_fields,
 
 
 def test_same_resolver_connects_both_apps_and_preserves_job_ownership():
+    load_dictionary([], "v1.0")
     actor = who("DEPT_MANAGER")
     actor.snapshot_at = actor.snapshot_at.astimezone(timezone(timedelta(hours=9)))
     seen = []

@@ -462,12 +462,16 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                             )
                             assert r_sec.status_code == 409 and r_sec.json()["error"]["reason"] == "SECURITY_VIOLATION"
 
-                            # 게이트 7: eval_scope='retrieval' 단독 Recall@5 >= 0.85, 보안 0/0 → 사유 없이 정상 전환 200
-                            await owner.execute("""
+                            # 게이트 7: 뒤에 온 검색 평가가 깨끗해도 full 평가의 보안 위반은 그대로 막고(26차 3-2), full 을 다시 돌리면 풀림
+                            add_eval = """
                                 INSERT INTO pack_eval_run (knowledge_pack, eval_scope, recall_at_5, citation_precision,
                                                            acl_leak_count, law_mix_count, passed, evaluated_at)
-                                VALUES ('it_service', 'retrieval', 0.88, NULL, 0, 0, true, NOW() + interval '2 seconds')
-                            """)
+                                VALUES ('it_service', $1, 0.88, $2, 0, 0, true, NOW() + make_interval(secs => $3))
+                            """
+                            await owner.execute(add_eval, "retrieval", None, 2)
+                            r_still = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service", "reason": "긴급 강제 전환 사유"})
+                            assert r_still.status_code == 409 and r_still.json()["error"]["reason"] == "SECURITY_VIOLATION"
+                            await owner.execute(add_eval, "full", 0.95, 3)
                             r_ret = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service"})
                             assert r_ret.status_code == 200 and r_ret.json()["active_pack"] == "it_service"
                             assert r_ret.json()["status"] == "synced"

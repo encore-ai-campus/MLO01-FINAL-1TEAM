@@ -31,10 +31,11 @@ class ReviewListQuery(BaseModel):
     limit: page_size("feedback_review_limit")
     cursor: PgText | None = None
     golden: bool = False
+    restricted: bool = Field(default=False, description="true 면 볼 권한이 없어 답변이 가려진 검수자가 있을 수 있는 신고만(가려질 수 있는 등급이나 지난 판을 인용한 신고)")
 
-    @field_validator("golden", mode="before")
+    @field_validator("golden", "restricted", mode="before")
     @classmethod
-    def check_golden(cls, value):
+    def check_flag(cls, value):
         if isinstance(value, str) and value not in ("true", "false"):
             raise ValueError("true 또는 false를 입력하세요.")
         return value
@@ -110,6 +111,7 @@ Evidence = VisibleEvidence | DeptHiddenEvidence | HiddenEvidence
 
 class FeedbackDetail(ReviewListItem):
     answer: str | None = Field(description="못 보는 A급 · 머리말 손상 · 계보 미확인 인용이 하나라도 있으면 null")
+    can_finish: bool = Field(description="볼 권한이 없어 답변이 가려진 것이 아니면 true. false 면 이 신고를 끝낼 수 없음(검토 중 · 메모는 됨)")
     evidence: list[Evidence]
     answer_trace_id: str | None = Field(description="신고한 답변의 trace_id(감사 조회의 `trace_id` 로 찾음). 이어지지 않은 신고는 null")
 

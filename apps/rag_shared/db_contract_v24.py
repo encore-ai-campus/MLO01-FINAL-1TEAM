@@ -55,8 +55,8 @@ FEATURES = {
     # name alone also matches the incompatible v2.2 guards. The audit guard
     # accepts the 20261208_04 body, the 20261220_02 body (rag_app
     # policy_update/ojt_update/golden_export), the 20261225_02 body (rag_pipeline
-    # doc_expire/builder_publish; also what the undo of 20261226_04 restores) and the
-    # 20261226_04 body (rag_app qa_answer), so this image starts before and after each
+    # doc_expire/builder_publish; also what the undo of 20261226_04 restores), the
+    # 20261226_04 body (rag_app qa_answer) and the 20261227_06 body (rag_app without builder_publish), so this image starts before and after each
     # increment; drop the old digests once every database has the newest.
     "pipe-guards": {"rag_pipeline": """
         WITH expected(relation, trigger_name, proc, digests) AS (VALUES
@@ -65,7 +65,8 @@ FEATURES = {
              ARRAY['597c57c5bad464e80ca9f02ff41a038841437ff45ec879ca814c57668f485a36',
                    '34ebc8ed9dce0f7b8ecdde398b1a6b8f2b8ef63c0dda2237a3b4268869f98c41',
                    '1c67be48753ace9cb6fbe14cd955da9df164e829d8792795665e3665272e82b5',
-                   '530646f00a9f9f57ed7176996b25412e075d735fa03439948b764c179fee0e65']),
+                   '530646f00a9f9f57ed7176996b25412e075d735fa03439948b764c179fee0e65',
+                   '3fe0db8f045b1d739740c7727cddf05bb70403af5598cde03cd31155482a27d6']),
             ('public.pipeline_job'::regclass, 'trg_pipeline_guard_intake_link',
              'public.fn_guard_pipeline_intake_link()'::regprocedure,
              ARRAY['2effe99cbd9c116ee638f31bf0c277b8298a6f47a132625318285ea1771ebfaf'])

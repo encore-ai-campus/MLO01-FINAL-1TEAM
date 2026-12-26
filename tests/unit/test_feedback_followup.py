@@ -62,6 +62,14 @@ def body(**fields) -> FeedbackUpdateRequest:
     return FeedbackUpdateRequest.model_validate(fields)
 
 
+def test_which_changes_finish_a_report():
+    """검토 중과 메모는 끝내기가 아님. 끝 상태에서 빼 두고 더 갈 곳이 없게 적은 상태는 끝내기."""
+    assert {status: process.finishes({"review_status": status}, POLICY) for status in ("in_review", "resolved", "dismissed")} == {"in_review": False, "resolved": True, "dismissed": True}
+    assert not process.finishes({"resolution_note": "n"}, POLICY) and not process.finishes({}, POLICY)
+    dead_end = parse_setting("feedback_policy", {"transitions": {"open": ["resolved", "in_review"], "in_review": ["dismissed"], "resolved": []}, "final_states": ["dismissed"]})
+    assert {status: process.finishes({"review_status": status}, dead_end) for status in ("in_review", "resolved")} == {"in_review": False, "resolved": True}
+
+
 @pytest.mark.parametrize("current, wanted", [
     ("open", "in_review"), ("open", "resolved"), ("open", "dismissed"), ("in_review", "resolved"), ("in_review", "dismissed"),
 ])

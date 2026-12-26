@@ -632,9 +632,8 @@ TITLES = [{"doc_id": "D1", "title": "급여 지급 규정", "dept_name": "인사
     AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=datetime(2026, 11, 21)),
     AuthContext(principal_type="system", active_pack="it_service", snapshot_at=datetime(2026, 11, 21)),
     AuthContext(principal_type="user", status="PENDING", dept_code="HR", active_pack="it_service", snapshot_at=datetime(2026, 11, 21)),
-    AuthContext(principal_type="user", status="ACTIVE", role="ADMIN", active_pack="it_service", snapshot_at=datetime(2026, 11, 21)),
 ])
-def test_discoverable_hints_only_for_active_non_admin(who):
+def test_discoverable_hints_only_for_active_users(who):
     p = FakePorts(discoverable=TITLES)
     assert asyncio.run(p.engine().discoverable_hints("지출결의서 규정", default_reader(who), today=D1)) == []
     assert "discoverable" not in p.calls
@@ -656,7 +655,7 @@ def test_discoverable_hints_widen_with_synonyms_even_when_expansion_off():
     assert hints(False, cap=0) == []  # 넓히는 토큰 수 상한은 ONTOLOGY_EXPANSION_MAX_TOKENS
 
 
-SPLIT = Reader(HR, Viewer((Group(("PUBLIC", "ALL_EMP"), None), Group(("HR",), ("official_policy",))), ()))  # 종류를 나눈 규칙의 직원
+SPLIT = Reader(HR, Viewer((Group(("PUBLIC", "ALL_EMP"), None), Group(("HR",), ("official_policy",))), ()), frozenset())  # 종류를 나눈 규칙의 직원
 
 
 def _channels(who, versions, mode="flat"):

@@ -8,10 +8,10 @@ from rag_api.contracts.common import ApiError
 from rag_api.documents.service import audit_later, denial_detail, not_found
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import permission
-from rag_shared.policy.document_view import Reader, Viewer, blocks, can_view, can_view_version, passes_unseen, readable_depts, version_doc_type, version_level
+from rag_shared.policy.document_view import Reader, Viewer, blocks, can_view, can_view_version, passes_unseen, read_level, readable_depts, version_doc_type, version_level
 from rag_shared.policy.permission import Action, Decision, Granted, covers, decide
 from rag_shared.policy.permission_sql import any_of, visible_clauses
-from rag_shared.policy.protection import GRADE_A, Gate, denial_reason
+from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.sql import Sql
@@ -31,7 +31,7 @@ def via_of(action: Action) -> str:
 @dataclass(frozen=True)
 class Access:
     """요청자와, 이 요청에 고정한 회사 규칙 가운데 그 사람에게 맞는 것."""
-    who: Reader
+    reader: Reader
     manage: Granted  # 문서 관리 규칙
     review: Granted  # 승인 · 반려가 든 규칙만
     review_policy: UploadReviewPermissions  # 자기가 올린 것의 승인 · 반려 금지
@@ -40,11 +40,11 @@ class Access:
 
     @property
     def ctx(self) -> AuthContext:
-        return self.who.ctx
+        return self.reader.ctx
 
     def reviews(self, doc: Mapping[str, Any]) -> bool:
         """검수 규칙이 이 문서에 닿고, 볼 수 있는 문서임(검수 대기 판이 있는지는 부르는 쪽이 봄)."""
-        return any(covers(rule, self.ctx, doc) for rule in self.review.rules) and not blocks(Gate.RECORD, self.who, doc)
+        return any(covers(rule, self.ctx, doc) for rule in self.review.rules) and not blocks(Gate.RECORD, self.reader, doc)
 
     def hide(self, pool, doc_id: str, via: str, reason: str | None) -> ApiError:
         """볼 수 없는 문서나 판: `acl_denied` 를 남기고, 던질 오류는 없는 문서와 같은 404."""
@@ -81,7 +81,7 @@ def allowed_actions(who: Access, doc: Mapping[str, Any], *, pending: bool) -> li
 
 class ReviewAccess(NamedTuple):
     blocked: bool  # 404 + acl_denied(via=review)
-    reason: str | None  # 볼 수 없으면 `denial_reason`, 머리말을 못 읽으면 header_unreadable(통과한 ADMIN 도 값이 있음)
+    reason: str | None  # 볼 수 없으면 `denial_reason`, 머리말을 못 읽으면 header_unreadable(통과한 사람도 값이 있음)
 
 
 def _review_access(who: Reader, doc: Mapping[str, Any], target: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> ReviewAccess:
@@ -90,7 +90,7 @@ def _review_access(who: Reader, doc: Mapping[str, Any], target: Mapping[str, Any
     if meta is None:
         meta = split_header(target["head"])[0]
     reason = _unseen_reason(who.view, doc, meta)
-    return ReviewAccess(reason is not None and not passes_unseen(Gate.REVIEW, who.ctx), reason)
+    return ReviewAccess(reason is not None and not passes_unseen(Gate.REVIEW, who), reason)
 
 
 def _unseen_reason(v: Viewer, doc: Mapping[str, Any], meta: Mapping[str, Any]) -> str | None:
@@ -115,10 +115,9 @@ def pending_version(doc: Mapping[str, Any], target: Mapping[str, Any], meta: Map
     return PendingVersion(version_doc_type(meta) or doc["doc_type"], version_level(meta, doc["security_level"]), target.get("uploaded_by"))
 
 
-def read_level(doc: Mapping[str, Any], target: Mapping[str, Any]) -> str:
-    """검수 화면의 글(변경점 · 바뀐 글)을 읽은 기록(`doc_view`)의 등급: 문서와 그 판 가운데 엄한 쪽, 판의 머리말을 못 읽으면 A."""
-    meta = split_header(target["head"])[0]
-    return min(doc["security_level"], version_level(meta, doc["security_level"])) if meta else GRADE_A
+def review_level(doc: Mapping[str, Any], target: Mapping[str, Any]) -> str:
+    """검수 화면의 글(변경점 · 바뀐 글)을 읽은 기록의 등급: 문서와 그 판(`read_level`) 가운데 엄한 쪽."""
+    return min(doc["security_level"], read_level(split_header(target["head"])[0], doc["security_level"]))
 
 
 def check_can_review(who: Access, doc: Mapping[str, Any], target: Mapping[str, Any]) -> None:

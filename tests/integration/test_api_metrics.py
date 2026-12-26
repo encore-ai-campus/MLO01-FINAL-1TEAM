@@ -90,7 +90,7 @@ ANSWERED = {("rag_qa_latency_seconds_count",): 1, ("rag_embed_latency_seconds_co
     ({}, {}),
     ({"error": "LLM_TIMEOUT"}, {("rag_qa_fallback_total", "LLM_TIMEOUT"): 1}),
     ({"reply": lambda ids: {"status": "insufficient", "answer": []}}, {("rag_qa_insufficient_total",): 1}),
-    ({"reply": lambda ids: {"status": "answered", "answer": [{"text": "맞음.", "citations": ids}, {"text": "없는 근거.", "citations": ["X::v1::c001"]}]}},
+    ({"reply": lambda ids: {"status": "answered", "answer": [{"text": "맞음.", "citations": ids}, {"text": "인용 없음.", "citations": []}]}},
      {("rag_qa_citations_dropped_total",): 1}),
     ({"reply": lambda ids: {"status": "insufficient", "answer": [{"text": "근거가 모자람.", "citations": ids}]}}, {("rag_qa_insufficient_total",): 1})],
     ids=["answered", "fallback", "insufficient", "dropped", "insufficient_with_a_sentence"])

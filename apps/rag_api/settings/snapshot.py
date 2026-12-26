@@ -12,7 +12,8 @@ from rag_api.settings import departments
 from rag_api.settings.departments import QADepartments, sanitize_questions
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
-from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, read_policies, reject_unread_view_rules, stored_keys, used_versions
+from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, read_policies, reject_unknown_permissions, stored_keys, used_versions
+from rag_shared.policy_settings.account_permissions import AccountPermissions
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.answer_record import AnswerRecordPolicy
 from rag_shared.policy_settings.document_permissions import DocumentPermissions
@@ -26,6 +27,7 @@ from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
+from rag_shared.policy_settings.roles import RolesPolicy
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.settings_order import reload_in_order
@@ -88,6 +90,8 @@ class AppSettingsSnapshot:
     answer_record: AnswerRecordPolicy = DEFAULTS["answer_record"]  # 기간(`pending_hours` · `keep_days`)은 DB 함수가 읽음
     document_permissions: DocumentPermissions = DEFAULTS["document_permissions"]
     document_view_permissions: DocumentViewPermissions = DEFAULTS["document_view_permissions"]
+    roles: RolesPolicy = DEFAULTS["roles"]
+    account_permissions: AccountPermissions = DEFAULTS["account_permissions"]
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 
@@ -120,7 +124,7 @@ async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None)
     if current is not None and await conn.fetchval(APP_FINGERPRINT_SQL, APP_SETTING_KEYS) == current.fingerprint:
         return current
     if current is None:
-        await reject_unread_view_rules(conn)
+        await reject_unknown_permissions(conn)
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         fp = await conn.fetchval(APP_FINGERPRINT_SQL, APP_SETTING_KEYS) or ""
         rows = await conn.fetch(APP_SETTINGS_SQL, APP_SETTING_KEYS)

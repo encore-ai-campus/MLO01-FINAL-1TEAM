@@ -1,6 +1,6 @@
 """업무 팩 조회 · 전환 · 평가 게이트(설정 API 명세 v0.5 3.1 · 3.2, 계획 v0.5 4절 E)."""
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from rag_api.auth.context import AuthContext
@@ -35,14 +35,17 @@ FROM system_setting
 WHERE setting_key = 'pack_gate_mode'
 """
 
-_LATEST_EVAL_SQL = """
-SELECT eval_id, eval_scope, recall_at_5, citation_precision,
-       acl_leak_count, law_mix_count, passed, evaluated_at
-FROM pack_eval_run
-WHERE knowledge_pack = $1
-  AND evaluated_at >= NOW() - make_interval(days => $2)
+# 평가 종류(retrieval · qa · full)마다 가장 새 것 하나씩, 새 것부터
+_LATEST_EVALS_SQL = """
+SELECT * FROM (
+    SELECT DISTINCT ON (eval_scope) eval_id, eval_scope, recall_at_5, citation_precision,
+           acl_leak_count, law_mix_count, passed, evaluated_at
+    FROM pack_eval_run
+    WHERE knowledge_pack = $1
+      AND evaluated_at >= NOW() - make_interval(days => $2)
+    ORDER BY eval_scope, evaluated_at DESC, eval_id DESC
+) latest
 ORDER BY evaluated_at DESC, eval_id DESC
-LIMIT 1
 """
 
 _UPDATE_ACTIVE_PACKS_SQL = """
@@ -64,14 +67,15 @@ class GateEvaluation:
 
 
 def evaluate_pack_gate(
-    eval_row: Mapping[str, object] | None,
+    evals: Sequence[Mapping[str, object]],
     *,
     enforce: bool,
     recall5_min: float,
     citation_precision_min: float,
 ) -> GateEvaluation:
-    """`pack_eval_run` 최근 행의 지표로 보안 · 품질 게이트를 직접 계산합니다(26차 3-2~3-5)."""
-    if eval_row is None:
+    """`pack_eval_run` 의 지표로 보안 · 품질 게이트를 직접 계산합니다(26차 3-2~3-5). `evals` 는 평가 종류마다 가장 새 것 하나씩, 새 것부터.
+    보안 위반은 하나라도 있으면 막고(그 종류를 다시 돌려 깨끗하면 풀림), 품질은 지표마다 가장 새 값을 봅니다."""
+    if not evals:
         return GateEvaluation(
             security_ok=True,
             quality_ok=False,
@@ -89,44 +93,41 @@ def evaluate_pack_gate(
                 "evaluated_at": None,
             },
         )
-    scope = str(eval_row["eval_scope"])
-    raw_recall = eval_row["recall_at_5"]
-    raw_citation = eval_row["citation_precision"]
-    recall5 = float(raw_recall) if raw_recall is not None else None
-    citation = float(raw_citation) if raw_citation is not None else None
-    acl_leaks = int(eval_row["acl_leak_count"])
-    law_mix = int(eval_row["law_mix_count"])
-    evaluated_at = eval_row["evaluated_at"]
-
-    security_ok = acl_leaks == 0 and law_mix == 0
-    if not security_ok:
-        quality_ok = False
-        failure_code: str | None = "SECURITY_VIOLATION"
-    else:
-        recall_ok = recall5 is not None and recall5 >= recall5_min
-        citation_ok = True if scope == "retrieval" else (citation is not None and citation >= citation_precision_min)
-        quality_ok = recall_ok and citation_ok
-        if quality_ok:
-            failure_code = None
-        elif recall5 is None or (scope != "retrieval" and citation is None):
-            failure_code = "INCOMPLETE_METRICS"
-        else:
-            failure_code = "QUALITY_BELOW_THRESHOLD"
+    unsafe = next((row for row in evals if row["acl_leak_count"] or row["law_mix_count"]), None)
+    failure_code, blamed = ("SECURITY_VIOLATION", unsafe) if unsafe else _judge_quality(evals, recall5_min, citation_precision_min)
+    row = blamed or evals[0]  # 막은 까닭이 된 줄, 없으면 가장 새 줄
 
     summary: dict[str, object] = {
         "enforce": enforce,
-        "passed": security_ok and quality_ok,
+        "passed": failure_code is None,
         "reason": failure_code,
-        "eval_id": str(eval_row["eval_id"]),
-        "eval_scope": scope,
-        "recall_at_5": recall5,
-        "citation_precision": citation,
-        "acl_leak_count": acl_leaks,
-        "law_mix_count": law_mix,
-        "row_passed": bool(eval_row["passed"]),
-        "evaluated_at": evaluated_at.astimezone(KST).isoformat(),
+        "eval_id": str(row["eval_id"]),
+        "eval_scope": str(row["eval_scope"]),
+        "recall_at_5": _number(row["recall_at_5"]),
+        "citation_precision": _number(row["citation_precision"]),
+        "acl_leak_count": int(row["acl_leak_count"]),
+        "law_mix_count": int(row["law_mix_count"]),
+        "row_passed": bool(row["passed"]),
+        "evaluated_at": row["evaluated_at"].astimezone(KST).isoformat(),
     }
-    return GateEvaluation(security_ok=security_ok, quality_ok=quality_ok, failure_code=failure_code, summary=summary)
+    return GateEvaluation(security_ok=unsafe is None, quality_ok=failure_code is None, failure_code=failure_code, summary=summary)
+
+
+def _number(value: object) -> float | None:
+    return None if value is None else float(value)
+
+
+def _judge_quality(evals: Sequence[Mapping[str, object]], recall5_min: float, citation_precision_min: float
+                   ) -> tuple[str | None, Mapping[str, object] | None]:
+    """(막은 까닭, 그 줄). 검색 평가만 있으면 Recall@5 만 봄(26차 3-2)."""
+    needed = {"recall_at_5": recall5_min}
+    if any(row["eval_scope"] != "retrieval" for row in evals):
+        needed["citation_precision"] = citation_precision_min
+    newest = {metric: next((row for row in evals if row[metric] is not None), None) for metric in needed}
+    if None in newest.values():
+        return "INCOMPLETE_METRICS", None
+    below = next((row for metric, row in newest.items() if float(row[metric]) < needed[metric]), None)
+    return ("QUALITY_BELOW_THRESHOLD", below) if below else (None, None)
 
 
 async def list_available(conn_or_pool) -> list[str]:
@@ -185,9 +186,9 @@ async def switch_active_pack(
             else:
                 gate_mode_row = await conn.fetchrow(_GET_GATE_MODE_SQL)
                 enforce = parse_gate_enforce(gate_mode_row["val"]) if gate_mode_row is not None else False
-                eval_row = await conn.fetchrow(_LATEST_EVAL_SQL, target, cfg.pack_gate_eval_max_age_days)
+                evals = await conn.fetch(_LATEST_EVALS_SQL, target, cfg.pack_gate_eval_max_age_days)
                 gate = evaluate_pack_gate(
-                    eval_row,
+                    evals,
                     enforce=enforce,
                     recall5_min=cfg.pack_gate_recall5_min,
                     citation_precision_min=cfg.pack_gate_citation_precision_min,

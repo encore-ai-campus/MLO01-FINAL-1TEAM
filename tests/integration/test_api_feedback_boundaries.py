@@ -70,6 +70,7 @@ def test_null_citation_element_is_an_unverified_citation(clock):
             mixed = await add_feedback(owner, 701, [c_doc[0], None], [c_doc[1]])
             mixed_golden = await add_feedback(owner, 702, [c_doc[0], None], [c_doc[1]], golden=True)
             null_only = await add_feedback(owner, 703, [None], [])
+            unordered = await add_feedback(owner, 705, [None, c_doc[0]], [c_doc[1], d_doc[1]])  # 옮겨 온 행: 순서가 따로라 번호 없는 칸의 판을 모름
             normal = await add_feedback(owner, 704, [c_doc[0], d_doc[0]], [c_doc[1], d_doc[1]])
             api = Api(pool)
             async with http(api.app) as client:
@@ -81,7 +82,8 @@ def test_null_citation_element_is_an_unverified_citation(clock):
                 assert [c["chunk_id"] for c in listed[mixed]["cited"]] == [c_doc[0]]
                 assert listed[null_only]["cited"] == []
                 untouched = dict(await owner.fetchrow(STORED, UUID(mixed)))
-                for feedback_id in (mixed, null_only):
+                assert (await client.get(BASE + unordered)).json()["answer"] is None
+                for feedback_id in (mixed, null_only, unordered):
                     refused = await client.patch(BASE + feedback_id, json={"is_golden_candidate": True})
                     error = refused.json()["error"]
                     assert (refused.status_code, error["code"], error["detail"]["reason"]) == (

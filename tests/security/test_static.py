@@ -33,16 +33,16 @@ EXEMPT = {
     # 원문 보기의 거부 판정: 있는데 볼 수 없는 문서(acl.py 의 denied_predicate)를 `{denied}` 에 넣어 존재 공개 여부·소관 부서만 읽음.
     # 본문·청크는 읽지 않음(감사·403/404 를 가르는 데만, 설계 §2.3)
     "DENIED_SQL": "{denied}",
-    # ADMIN A급 거부 감사 전용 · 응답 비노출, 조건은 ADMIN 열람 조건(acl.py)의 반대. 현행 판 조건 `{current}` 는 씀
-    "ADMIN_DENIED_SQL": "{current}",
-    # 신고 검수: 부서 관리자 목록의 소관 판정(`dept_owner`)과 인용 메타의 조인 조각. 열람 판정은 `CITATIONS_SQL` 의 `{visible}` 열과 `_citation`, 응답에 본문 없음
+    # 신고 검수: 부서 관리자 목록의 소관 판정(`dept_owner`)만. 응답에 내지 않음
     "LINEAGE_SQL": None,
+    # 신고 검수: 답변이 가려질 수 있는 신고만 고르는 거르기. 문서의 등급과 현행 번호로 좁히기만 하고 응답에 내지 않음
+    "RESTRICTED_SQL": None,
+    # 신고 검수: 인용한 판마다 볼 수 있는지를 열(`{visible}`)로 읽어 `judge` 가 가름. 판의 머리말은 판정에만 쓰고 응답에 본문 없음
+    "CITATIONS_SQL": ("{visible}", "{current}"),
     # ADMIN 전용 팩 목록: 팩 이름만 읽음
     "AVAILABLE_PACKS_SQL": None,
     # 답변 기록의 자료 판: 문서가 마지막으로 바뀐 시각 하나만 읽음. 응답에 내지 않음
     "DATA_VERSION_SQL": None,
-    # 신고 접수: 본인이 받은 답변이 보인 문서의 등급만 읽어 빠진 근거가 있는지 셈. 지금 못 읽게 된 문서를 찾는 것이라 열람 조건이 없고, 응답에 내지 않음
-    "SHOWN_DOCS_SQL": None,
     # 용어 사전 관리(ADMIN 전용): 문서는 ID · 등급 · 허용 부서만 읽어 소속 밖 A급(`{visible}` 의 반대)을 숨기거나 관련 문서 입력을 거름(22차 회신)
     "ADMIN_CONCEPTS_SQL": "{visible}",
     "RELATED_DOCS_SQL": "{visible}",
@@ -56,7 +56,7 @@ EXEMPT = {
     "CANDIDATES_SQL": "{visible}",
     "SOURCE_DOC_SQL": "{derivable}",
 }
-BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "SHOWN_DOCS_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
+BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "LINEAGE_SQL", "RESTRICTED_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
             "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_DOC_SQL")
 
 
@@ -64,7 +64,7 @@ ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py"})
 
 
 def _scan_sql_acl_slots(entries):
-    checked, admin_checked, lineage, exempted, violations = 0, 0, 0, {}, []  # 위반은 모아서 한 번에 실패(첫 위반에서 멈추면 뒤 위반이 가려짐)
+    checked, admin_checked, exempted, violations = 0, 0, {}, []  # 위반은 모아서 한 번에 실패(첫 위반에서 멈추면 뒤 위반이 가려짐)
     for name, tree in entries:  # 앱 전체(knowledge_engine 밖에서 문서를 읽는 SQL 도 잡음)
         assigned = {id(n.value): t.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
                     for t in n.targets if isinstance(t, ast.Name)}
@@ -75,11 +75,6 @@ def _scan_sql_acl_slots(entries):
                 if READS_DOCS.search(text):
                     violations.append(f"{name}:{node.lineno} f-string 으로 chunks·documents 를 읽음")
             elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in fparts:
-                # 문서 조인이 `{lineage}` 자리로 들어가 READS_DOCS 에 안 잡힘: 그 SQL 의 열람 판정 열 · 현행 판 조건을 여기서 지킴
-                if "{lineage}" in node.value:
-                    lineage += 1
-                    if not ("{visible}" in node.value and "{current}" in node.value):
-                        violations.append(f"{name}:{node.lineno} {{lineage}} 를 쓰는 SQL 에 열람({{visible}}) · 현행 판({{current}}) 자리가 없음")
                 if not READS_DOCS.search(node.value):
                     continue
                 if name in ADMIN_DOCS_MODULES:
@@ -90,7 +85,8 @@ def _scan_sql_acl_slots(entries):
                     continue
                 var = assigned.get(id(node))
                 if var in EXEMPT:
-                    if EXEMPT[var] is not None and EXEMPT[var] not in node.value:
+                    slots = (EXEMPT[var],) if isinstance(EXEMPT[var], str) else EXEMPT[var] or ()
+                    if any(slot not in node.value for slot in slots):
                         violations.append(f"{name}:{node.lineno} {var}")
                     if var in BODYLESS and re.search(r"\b(chunk|raw_markdown)\b", node.value):
                         violations.append(f"{name}:{node.lineno} {var} 본문을 읽음 — 본문을 읽지 않는 예외(설계 §3 K3)")
@@ -100,13 +96,11 @@ def _scan_sql_acl_slots(entries):
                     checked += 1
                 else:
                     violations.append(f"{name}:{node.lineno} 열람 조각 자리({{where}})가 없음")
-    return checked, admin_checked, lineage, exempted, violations
+    return checked, admin_checked, exempted, violations
 
 
 def test_sql_reading_chunks_or_documents_has_acl_slot():
-    checked, admin_checked, lineage, exempted, violations = _scan_sql_acl_slots(trees())
-    if not lineage:  # 자리 이름이 바뀌면 위 `{lineage}` 검사가 아무것도 보지 않고 통과하므로 적어도 한 곳
-        violations.append("{lineage} 를 쓰는 SQL 이 없음 — LINEAGE_SQL 조각을 쓰는 질의의 열람 · 현행 판 자리를 검사하지 못함")
+    checked, admin_checked, exempted, violations = _scan_sql_acl_slots(trees())
     # 예외 이름은 저장소에서 꼭 한 곳: 다른 파일의 같은 이름 SQL 이 함께 빠지지 않게(예외가 적용되는 지점에서 셈)
     violations += [f"{var} 예외가 {len(at)}곳에 적용됨(한 곳이어야 함): {', '.join(at)}"
                    for var in EXEMPT if len(at := exempted.get(var, [])) != 1]
@@ -120,20 +114,20 @@ def test_sql_reading_chunks_or_documents_has_acl_slot():
 def test_admin_sql_scope_rule_is_restricted_to_admin_module():
     """문서 관리 SQL(`documents/admin/common.py`)은 `{scope}` 자리를 강제하고, 그 밖의 파일은 `{scope}` 로 `{where}` 를 우회하지 못함."""
     admin_mod = "documents/admin/common.py"
-    _, admin_ok, _, _, v_ok = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
+    _, admin_ok, _, v_ok = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
     assert admin_ok == 1 and v_ok == []
 
-    _, _, _, _, v_missing = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE d.doc_id = $1"'))])
+    _, _, _, v_missing = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE d.doc_id = $1"'))])
     assert len(v_missing) == 1 and "{scope}" in v_missing[0]
 
-    _, _, _, _, v_where_in_admin = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {where}"'))])
+    _, _, _, v_where_in_admin = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {where}"'))])
     assert len(v_where_in_admin) == 1 and "{scope}" in v_where_in_admin[0]
 
-    _, _, _, _, v_fstring = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = f"SELECT doc_id FROM document d WHERE {scope}"'))])
+    _, _, _, v_fstring = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = f"SELECT doc_id FROM document d WHERE {scope}"'))])
     assert len(v_fstring) == 1 and "f-string" in v_fstring[0]
 
     for other_mod in ("documents/service.py", "documents/admin/queries.py"):
-        _, _, _, _, v_other = _scan_sql_acl_slots([(other_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
+        _, _, _, v_other = _scan_sql_acl_slots([(other_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
         assert len(v_other) == 1 and "{where}" in v_other[0]
 
 
@@ -190,19 +184,20 @@ def test_audit_trigger_oid_does_not_exempt_audit_data_access():
 
 
 def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
-    """올라가는 본체에는 `user_account` 를 쓰는 SQL 이 없고(계정은 인증 모듈 몫), 감사 로그 SQL 은 rag_shared/audit.py 에만(인증분리 계획 1.3, 두 앱이 같이 씀).
+    """올라가는 본체가 `user_account` 를 고치는 것은 역할 한 칸뿐이고(그 밖은 인증 모듈 몫), 감사 로그 SQL 은 rag_shared/audit.py 에만(인증분리 계획 1.3, 두 앱이 같이 씀).
     문자열 SQL 을 AST 로 훑음."""
     users_write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+user_account\b", re.I)
+    role_only = "UPDATE user_account SET role = $2 WHERE user_id = $1"
     hits = {"users": set(), "audit": set()}
     for name, tree in trees():
         for node in ast.walk(tree):
             text = ("".join(p.value for p in node.values if isinstance(p, ast.Constant) and isinstance(p.value, str))
                     if isinstance(node, ast.JoinedStr) else node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else "")
             if users_write.search(text):
-                hits["users"].add(name)
+                hits["users"].add((name, text))
             if uses_audit_sql(name, text):
                 hits["audit"].add(name)
-    assert hits == {"users": set(), "audit": {"rag_shared/audit.py"}}
+    assert hits == {"users": {("account_roles/service.py", role_only)}, "audit": {"rag_shared/audit.py"}}
 
 
 def test_body_does_not_import_the_local_auth_package():

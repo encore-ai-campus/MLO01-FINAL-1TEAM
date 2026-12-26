@@ -8,13 +8,12 @@ from datetime import date, datetime, time
 from functools import partial
 
 from rag_pipeline.jobs import for_each, job_setting
-from rag_pipeline.review_flags import set_review_flags
 from rag_shared.current_version import KST, current_predicate, today_kst
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
-from rag_shared.review_cycle import review_due_on, reviewed_before
+from rag_shared.review_cycle import review_overdue, reviewed_before
+from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import HEAD_CHARS
-from rag_shared.workflow_policy import REVIEW_REASONS
 
 OPEN_TASK = "task_type = 'quarterly_overdue' AND target_type = 'document' AND status = 'pending'"
 # 할 일이 열려 있거나, 가장 짧은 주기로는 기한이 지났을 현행 문서. 나머지 문서의 원문은 읽지 않음. 현행 판이 없으면 `created_at` 이 비어 있음
@@ -27,9 +26,7 @@ SELECT * FROM (
 WHERE opened OR (created_at IS NOT NULL AND greatest(last_verified_at, created_at) < {{before}})
 ORDER BY doc_id
 """
-LOCK_SQL = "SELECT doc_id, dept_owner, is_admin_review_needed, review_reason FROM document WHERE doc_id = $1 FOR UPDATE"
-OPEN_SQL = "INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner) VALUES ('quarterly_overdue', 'document', $1, $2)"
-REVOKE_SQL = f"UPDATE review_task SET status = 'revoked', decided_at = now() WHERE target_id = $1 AND {OPEN_TASK}"
+LOCK_SQL = "SELECT dept_owner FROM document WHERE doc_id = $1 FOR UPDATE"
 
 
 def quarter_start(day: date) -> date:
@@ -49,23 +46,23 @@ async def _mismatched(conn, basis: Basis, only: Sql) -> dict[str, bool]:
     before = datetime.combine(reviewed_before(basis.cycle, first_day), time(), KST)
     sql, args = render(CANDIDATES_SQL, head=HEAD_CHARS, current=current_predicate(basis.today), only=only, before=before)
     rows = await conn.fetch(sql, *args)
-    due = {r["doc_id"]: r["created_at"] is not None and review_due_on(r, basis.cycle) < first_day for r in rows}
+    due = {r["doc_id"]: r["created_at"] is not None and review_overdue(r, basis.cycle, first_day) for r in rows}
     return {r["doc_id"]: due[r["doc_id"]] for r in rows if due[r["doc_id"]] != r["opened"]}
 
 
 async def _apply(conn, basis: Basis, doc_id: str) -> bool:
     """문서 하나: 할 일과 문서 표시를 한 트랜잭션에서. 문서 행을 먼저 잠그고(담당자 확인 · 반려와 같은 차례) 아직 어긋나 있는지 다시 봄."""
     async with conn.transaction():
-        document = await conn.fetchrow(LOCK_SQL, doc_id)
+        dept_owner = await conn.fetchval(LOCK_SQL, doc_id)
         due = (await _mismatched(conn, basis, Sql("d.doc_id = $?", (doc_id,)))).get(doc_id)
         if due is None:
             return False
+        task = DocTask("quarterly_overdue", doc_id)
         if due:
-            await conn.execute(OPEN_SQL, doc_id, document["dept_owner"])
+            await open_task(conn, task, dept_owner)
         else:
-            await conn.execute(REVOKE_SQL, doc_id)
-        reason = document["review_reason"]
-        await set_review_flags(conn, document, reason if reason in REVIEW_REASONS else None)  # 다른 사유가 있으면 그 사유가 앞섬
+            await close_task(conn, task)
+        await refresh_flags(conn, doc_id)
         return True
 
 

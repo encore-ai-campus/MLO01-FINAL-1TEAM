@@ -146,9 +146,7 @@ def test_approve_e2e_new_revision_grade_a_quarterly_and_errors_as_real_roles(tok
                     "UPDATE document_version SET sync_quarter = '2026-Q4' WHERE version_id = $1", v_new
                 )
                 classify_task = await owner.fetchval(
-                    "INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, status)"
-                    " VALUES ('doc_classify', 'document_version', $1, 'FIN', 'pending') RETURNING task_id",
-                    str(v_new),
+                    "SELECT task_id FROM review_task WHERE task_type = 'doc_classify' AND target_id = $1 AND status = 'pending'", str(v_new),
                 )
 
                 # 1B. 개정 판 승인(이전 현행 archived + effective_from - 1일, 대상 effective_to 보존,

@@ -11,10 +11,11 @@ from fastapi import Request
 
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
-from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS, read_policies, reject_unread_view_rules, stored_keys, used_versions
+from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS, read_policies, reject_unknown_permissions, stored_keys, used_versions
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
+from rag_shared.policy_settings.roles import RolesPolicy
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.settings_order import reload_in_order
@@ -55,6 +56,7 @@ class PipeSettingsSnapshot:
     request_limits: RequestLimitsPolicy = DEFAULTS["request_limits"]
     upload_formats: UploadFormatsPolicy = DEFAULTS["upload_formats"]
     document_view_permissions: DocumentViewPermissions = DEFAULTS["document_view_permissions"]
+    roles: RolesPolicy = DEFAULTS["roles"]
 
 
 async def load_pipe_snapshot(conn, *, current: PipeSettingsSnapshot | None = None) -> PipeSettingsSnapshot:
@@ -62,7 +64,7 @@ async def load_pipe_snapshot(conn, *, current: PipeSettingsSnapshot | None = Non
     if current is not None and await conn.fetchval(PIPE_FINGERPRINT_SQL, PIPE_SETTING_KEYS) == current.fingerprint:
         return current
     if current is None:
-        await reject_unread_view_rules(conn)
+        await reject_unknown_permissions(conn)
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         fp = await conn.fetchval(PIPE_FINGERPRINT_SQL, PIPE_SETTING_KEYS) or ""
         rows = await conn.fetch(PIPE_SETTINGS_SQL, PIPE_SETTING_KEYS)

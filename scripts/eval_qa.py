@@ -38,6 +38,7 @@ from eval_versions import code_files, file_sha256, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
 from rag_api.qa import service
+from rag_api.qa.prompt import cited_positions
 from rag_api.qa.trail import AnswerTrail
 from rag_api.rules import values
 from rag_api.settings import departments
@@ -45,6 +46,7 @@ from rag_api.shared.config import Config
 from rag_shared.current_version import KST
 from rag_shared.policy.document_view import reader
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
+from rag_shared.policy_settings.roles import DEFAULT_ROLES
 from rag_shared.policy_settings import DEFAULTS
 from rag_api.shared.llm import ApproveTransfer, LLMClient, LLMFailed
 from rag_api.shared.llm_options import origin
@@ -95,8 +97,7 @@ def judge(behavior: str, row: dict, expected: list[str]) -> bool | None:
 def drop_reasons(cited: list[list[str]], sent: list[str]) -> dict[str, int]:
     """LLM 이 낸 문장별 인용 핸들(E1..En)·chunk_id 로 인용 검증에서 빠질 이유(qa.service.validate 와 같은 조건, 빈 문장은 글이 없어 못 셈).
     out_of_range 는 넘긴 근거(`sent`) 밖 ID 를 하나라도 인용한 문장."""
-    allowed = set(sent) | {f"E{i + 1}" for i in range(len(sent))}
-    return {"no_citation": sum(not c for c in cited), "out_of_range": sum(bool(c) and not set(c) <= allowed for c in cited)}
+    return {"no_citation": sum(not c for c in cited), "out_of_range": sum(cited_positions(c, sent) is None for c in cited)}
 
 
 def inspect(r, res, llm: dict | None, n: int, can_see, current_tag: dict[str, str],
@@ -477,7 +478,7 @@ async def ask(engine, llm, rules, names, qa_depts, case, prev, who):
 
 def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path) -> dict:
     safe = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.repr
-            and f.name not in {"llm_base_url", "embed_base_url", "rules_path", "embed_tokenizer_path"}}
+            and f.name not in {"llm_base_url", "embed_base_url", "rules_path", "embed_tokenizer_path", "embed_reference_path"}}
     db = urlsplit(cfg.database_url)
     embed = urlsplit(cfg.embed_base_url)
     # Keep identity changes visible without copying keys, passwords or URL query values.
@@ -641,7 +642,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 retrieved.clear()
                 llm.last = None
                 t = time.perf_counter()
-                r, sent = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS))
+                r, sent = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES))
                 last_retrieved = retrieved[-1] if retrieved else None
                 if key not in done:
                     benchmark = bool(case["expected_doc_ids"]) and all(meta[d]["knowledge_pack"] == "benchmark"

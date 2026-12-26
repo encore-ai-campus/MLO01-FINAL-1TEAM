@@ -13,8 +13,8 @@ from pydantic import AfterValidator
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy.document_view import Reader, can_view, passes_unseen
-from rag_shared.policy.protection import Gate, denial_reason, needs_admin
-from rag_shared.policy.who import ANY, Depts, DocType, PolicyModel, ScopeWord, SecurityLevel, Who, listed, own_dept, who_is
+from rag_shared.policy.protection import Gate, denial_reason, withheld
+from rag_shared.policy.who import ANY, CEO, Depts, DocType, PolicyModel, ScopeWord, SecurityLevel, Who, has_role, listed, own_dept, who_is
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
 
 
@@ -49,11 +49,11 @@ GATES: Mapping[Action, Gate] = {
 }
 RESTORES = frozenset({Action.ROLLBACK, Action.REACTIVATE})
 CHANGES = RESTORES | {Action.UPDATE_ACL, Action.CHANGE_OWNER}  # 문서의 종류 · 등급 · 소관을 바꿀 수 있어 바뀔 값도 물어야 하는 행위
-# 판의 머리말이 문서와 다를 수 있어 그 값도 물어야 하는 행위. `CHANGES` 와 달리 A급이어도 전사 관리자만은 아님
+# 판의 머리말이 문서와 다를 수 있어 그 값도 물어야 하는 행위. `CHANGES` 와 달리 A급이어도 `change_a_access` 를 묻지 않음
 JUDGED_WITH_VERSION = frozenset({Action.UPLOAD_VERSION, Action.PUBLISH_VERSION, Action.CHANGE_DOC_TYPE, Action.APPROVE, Action.REJECT})
 UPLOADS: Mapping[str, Action] = {"new": Action.UPLOAD_NEW, "new_version": Action.UPLOAD_VERSION}  # 올리는 방식(mode) → 행위
 PUBLISHES: Mapping[str, Action] = {"new": Action.PUBLISH_NEW, "new_version": Action.PUBLISH_VERSION}
-JUDGED_AFTER = ("doc_type", "security_level")  # 바뀐 뒤의 값도 규칙과 견주는 칸
+JUDGED_AFTER = ("doc_type", "security_level", "allowed_depts")  # 바뀐 뒤의 값도 견주는 칸: 종류 · 등급은 규칙과, 열람 부서는 A급이 걸린 일에서 바뀐 문서를 볼 수 있는지
 
 
 def _named_depts(codes: tuple[str, ...]) -> tuple[str, ...]:
@@ -69,6 +69,11 @@ class Rule(PolicyModel):
     scope: ScopeWord | Annotated[Depts, AfterValidator(_named_depts)]  # 문서의 소관 부서와 견줌
     doc_types: Annotated[tuple[DocType, ...], AfterValidator(listed)] = DOC_TYPES
     security_levels: Annotated[tuple[SecurityLevel, ...], AfterValidator(listed)] = SECURITY_LEVELS
+
+
+# 전사 관리자의 규칙: 모든 행위 · 모든 문서. 회사가 적는 규칙이 아니라 검증을 지나지 않음(`CEO` 는 규칙에 적지 못함)
+EVERYTHING = Rule.model_construct(who=Who.model_construct(roles=(CEO,), depts=ANY, users=ANY), actions=tuple(Action), scope="all",
+                                  doc_types=DOC_TYPES, security_levels=SECURITY_LEVELS)
 
 
 @dataclass(frozen=True)
@@ -107,8 +112,9 @@ def hidden(level: Any) -> Decision:
 
 def granted(who: Reader, rules: Iterable[Rule]) -> Granted:
     ctx = who.ctx
-    active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
-    return Granted(who, tuple(rule for rule in rules if active and who_is(rule.who, ctx)))
+    if not (ctx.principal_type == "user" and ctx.status == "ACTIVE"):
+        return Granted(who, ())
+    return Granted(who, (EVERYTHING,) if has_role(ctx) else tuple(rule for rule in rules if who_is(rule.who, ctx)))
 
 
 def permitted(g: Granted, *actions: Action) -> bool:
@@ -144,26 +150,36 @@ class _Seen(NamedTuple):
     opened: frozenset[str]  # 규칙이 이 문서에 여는 행위
     level: str
     unseen: bool  # 볼 수 없는 문서
-    needs_admin: bool
 
 
 def _look(g: Granted, doc: Mapping[str, Any]) -> _Seen:
     opened = frozenset().union(*(rule.actions for rule in g.rules if covers(rule, g.ctx, doc)))
     level = doc["security_level"]
-    return _Seen(opened, level, not can_view(g.who.view, doc), needs_admin(g.ctx, level))
+    return _Seen(opened, level, not can_view(g.who.view, doc))
 
 
-def _reserved_for_admin(action: Action, now: _Seen, after: _Seen) -> bool:
-    """등급 · 허용 부서 · 소관은 앞이나 뒤가 A급이면, 되돌리기 · 되살리기는 A급이 아니던 문서가 A급이 되면 ADMIN 만."""
+def _changes_a_access(action: Action, now: _Seen, after: _Seen) -> bool:
+    """A급이 걸린 바꾸기인지: 등급 · 허용 부서 · 소관은 앞이나 뒤가 A급이면, 되돌리기 · 되살리기는 A급이 아니던 문서가 A급이 되면."""
+    before, then = withheld(now.level), withheld(after.level)
     if action in RESTORES:
-        return after.needs_admin and not now.needs_admin
-    return action in CHANGES and any((now.needs_admin, after.needs_admin))
+        return then and not before
+    return action in CHANGES and any((before, then))
+
+
+def _may_change_a_access(g: Granted, now: _Seen, after: _Seen) -> bool:
+    """`change_a_access` 가 이 문서에 듣는지. 관리 목록을 그냥 지나가는 사람(14차 37줄)이 아니면 열람 값 규칙이 이 문서에 닿고 앞뒤 문서를 모두 볼 수 있어야 함:
+    못 보는 문서를 끌어오거나 남의 문서를 자기만 보게 닫지 못함."""
+    if "change_a_access" not in g.who.can:
+        return False
+    if passes_unseen(Gate.RECORD, g.who):
+        return True
+    return Action.UPDATE_ACL in now.opened and not any((now.unseen, after.unseen))
 
 
 def _judge(g: Granted, action: Action, now: _Seen, after: _Seen) -> Decision:
-    if now.unseen and not passes_unseen(GATES[action], g.ctx):
+    if now.unseen and not passes_unseen(GATES[action], g.who):
         return hidden(now.level)
-    if _reserved_for_admin(action, now, after):
+    if _changes_a_access(action, now, after) and not _may_change_a_access(g, now, after):
         return Decision(False, "grade_a_denied")
     return Decision(True) if action in now.opened & after.opened else Decision(False, "role_required")
 

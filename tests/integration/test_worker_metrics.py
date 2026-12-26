@@ -356,12 +356,12 @@ def test_no_connection_is_held_while_headers_are_read(with_pool, tok, test_dsn, 
         await pool.execute("UPDATE document_version SET created_at = now() - interval '1 year' WHERE doc_id = 'IT-FIN-887'")
         async with asyncpg.create_pool(as_pipeline(test_dsn), min_size=1, max_size=1) as one:
             free = []
-            real = worker_metrics.review_due_on
+            real = worker_metrics.review_overdue
 
-            def due(row, cycle):
+            def overdue(row, cycle, day):
                 free.append(one.get_idle_size())
-                return real(row, cycle)
-            monkeypatch.setattr(worker_metrics, "review_due_on", due)
+                return real(row, cycle, day)
+            monkeypatch.setattr(worker_metrics, "review_overdue", overdue)
             await worker_metrics.read_unverified(one)
         assert free and set(free) == {1}
     with_pool(go)

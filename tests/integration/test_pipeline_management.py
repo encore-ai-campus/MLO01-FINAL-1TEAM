@@ -707,7 +707,7 @@ def test_reactivate_expiration_is_checked_again_under_lock(tokenizer, monkeypatc
         asyncio.run(go(*fixture))
 
 
-@pytest.mark.parametrize("quarterly", ["none", "legacy", "separate", "closed", "already_closed"])
+@pytest.mark.parametrize("quarterly", ["none", "flag_only", "separate", "closed", "already_closed"])
 def test_review_flags_follow_pending_and_publication_transactions(tokenizer, quarterly):
     async def go(s3, raw):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
@@ -718,14 +718,14 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
             await one(task, pool)
             first_row = await outcome(owner, UUID(first_job.job_id))
             assert (first_row["outcome"], first_row["result_code"]) == ("done", None)
-            legacy = quarterly != "none"
+            flagged = quarterly != "none"
             await owner.execute("""
                 UPDATE document SET classification_method='auto_dict_rule', is_admin_review_needed=$2,
                     review_reason=$3 WHERE doc_id=$1
-            """, DOC, legacy, "quarterly_overdue" if legacy else None)
+            """, DOC, flagged, "quarterly_overdue" if flagged else None)
             existing_task = None
             existing_status = "approved" if quarterly == "already_closed" else "pending"
-            if quarterly in ("separate", "already_closed"):
+            if quarterly in ("separate", "closed", "already_closed"):  # flag_only: 할 일 없이 표시만 있으면 표시가 꺼짐
                 existing_task = await owner.fetchval("""
                     INSERT INTO review_task (task_type,target_type,target_id,status)
                     VALUES ('quarterly_overdue','document',$1,$2) RETURNING task_id
@@ -755,8 +755,8 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
                 assert await owner.fetchval("""
                     SELECT count(*) FROM review_task WHERE task_type='quarterly_overdue' AND target_type='document'
                       AND target_id=$1 AND status='pending'
-                """, DOC) == int(quarterly in ("legacy", "separate", "closed"))
-                if existing_task:
+                """, DOC) == int(quarterly in ("separate", "closed"))
+                if existing_task and quarterly != "closed":
                     assert await owner.fetchval("SELECT status FROM review_task WHERE task_id=$1", existing_task) == existing_status
 
             if quarterly == "closed":
@@ -788,7 +788,7 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
             await one(task, pool)
             published = await outcome(owner, UUID(normal.job_id))
             assert (published["outcome"], published["result_code"]) == ("done", None)
-            open_quarterly = quarterly in ("legacy", "separate")
+            open_quarterly = quarterly == "separate"
             assert tuple((await owner.fetchrow(flag_query, DOC)).values()) == (
                 open_quarterly, "quarterly_overdue" if open_quarterly else None, published["version_id"])
             after = dict(await owner.fetchrow(doc_query, DOC))

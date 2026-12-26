@@ -13,7 +13,7 @@ from rag_pipeline.config import Config
 from rag_shared import metrics
 from rag_shared.current_version import KST, current_predicate, today_kst
 from rag_shared.policy_settings import read_policy
-from rag_shared.review_cycle import add_months, review_due_on, reviewed_before
+from rag_shared.review_cycle import add_months, review_overdue, reviewed_before
 from rag_shared.sql import render
 from rag_shared.version_header import HEAD_CHARS
 
@@ -60,7 +60,7 @@ async def read_unverified(pool) -> dict:
         before = datetime.combine(reviewed_before(cycle, add_months(today.replace(day=1), 1)), time(), KST)
         sql, args = render(MAYBE_UNVERIFIED_SQL, head=HEAD_CHARS, current=current_predicate(today), before=before)
         rows = await conn.fetch(sql, *args)
-    return {"unverified": await asyncio.to_thread(lambda: sum(review_due_on(row, cycle) < today for row in rows))}
+    return {"unverified": await asyncio.to_thread(lambda: sum(review_overdue(row, cycle, today) for row in rows))}
 
 
 async def read_counts(pool, *, stale_minutes: int, period_s: float) -> dict:

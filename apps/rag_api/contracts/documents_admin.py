@@ -252,7 +252,7 @@ class RestoreAccessChange(BaseModel):
     after: RestoreAccess
 
 
-_ACCESS_CHANGE = "되돌리기 · 되살리기로 문서의 열람 값이 좁아지면 앞뒤 값, 그대로이거나 승인이면 null. 작업이 `done` 이어야 바뀜"
+_ACCESS_CHANGE = "되돌리기 · 되살리기로 문서의 열람 값이 좁아지면 앞뒤 값. 그대로이거나 승인이거나, 요청자가 이 문서의 열람 값을 바꿀 수 없으면 null. 작업이 `done` 이어야 바뀜"
 
 
 class RestoreJobAcceptedResponse(BaseModel):

@@ -63,11 +63,10 @@ async def got_answer(conn, actor: UUID, trace_id: str) -> bool:
         " AND detail_json->>'trace_id' = $2)", actor, trace_id)
 
 
-# 받은 답변이 보인 문서의 번호 · 판 · 등급만. 응답에 내지 않음
+# 받은 답변이 보인 문서의 번호 · 판만. 응답에 내지 않음
 SHOWN_DOCS_SQL = """
-SELECT shown.doc->>'doc_id' AS doc_id, (shown.doc->>'version_id')::uuid AS version_id, v.doc_version, shown.doc->>'security_level' AS then, d.security_level AS now
+SELECT shown.doc->>'doc_id' AS doc_id, (shown.doc->>'version_id')::uuid AS version_id, v.doc_version
 FROM auth_audit_log a CROSS JOIN LATERAL jsonb_array_elements(a.detail_json->'docs') AS shown(doc)
-LEFT JOIN document d ON d.doc_id = shown.doc->>'doc_id'
 LEFT JOIN document_version v ON v.version_id = (shown.doc->>'version_id')::uuid
 WHERE a.actor_user_id = $1 AND a.action = 'qa_answer' AND a.detail_json->>'trace_id' = $2 AND (shown.doc->>'shown')::boolean
 """
@@ -77,13 +76,11 @@ class ShownDoc(NamedTuple):
     doc_id: str
     version_id: UUID
     doc_version: str | None  # 지워진 판이면 없음
-    levels: tuple[str, ...]  # 답한 때의 등급과 지금 등급(지워진 문서면 앞의 것만)
 
 
 async def shown_docs(conn, actor: UUID, trace_id: str) -> tuple[ShownDoc, ...]:
     """이 사람이 받은 답변이 화면에 보인 근거 문서(`qa_answer` 의 `docs`)."""
-    rows = await conn.fetch(SHOWN_DOCS_SQL, actor, trace_id)
-    return tuple(ShownDoc(row["doc_id"], row["version_id"], row["doc_version"], tuple(level for level in (row["then"], row["now"]) if level)) for row in rows)
+    return tuple(ShownDoc(*row) for row in await conn.fetch(SHOWN_DOCS_SQL, actor, trace_id))
 
 
 async def latest_doc_rejections(conn, doc_ids: list[str]) -> dict[str, dict]:
@@ -126,6 +123,13 @@ async def version_rejections(conn, doc_id: str) -> dict[str, dict]:
         }
         for r in rows
     }
+
+
+async def reject_reason(conn, version_id: UUID) -> str | None:
+    """그 판을 반려한 사유(`doc_reject`). 올린 사람의 진행 상태용이라 반려한 사람과 시각은 읽지 않음."""
+    return await conn.fetchval(
+        "SELECT detail_json->>'reason' FROM auth_audit_log WHERE action = 'doc_reject' AND detail_json->>'version_id' = $1"
+        " ORDER BY created_at DESC LIMIT 1", str(version_id))
 
 
 async def get_audit_log(conn, log_id: UUID) -> dict | None:
@@ -269,10 +273,15 @@ def write_failed(action: str, trace_id: str, error: Exception) -> None:
               extra={"event": "audit.write_failed", "trace_id": trace_id, "code": type(error).__name__})
 
 
-def writes_lost(count: int) -> None:
-    """앱을 끌 때 시간 안에 쓰지 못한 것이 몇 건인지. 어느 요청인지는 모으지 않음."""
-    metrics.audit_lost(count=count)
-    log.error("앱이 끝날 때까지 감사 로그를 쓰지 못함 %d건", count, extra={"event": "audit.write_failed", "code": "SHUTDOWN"})
+def writes_lost(lost: list[tuple[str, str]]) -> None:
+    """앱을 끌 때 시간 안에 쓰지 못한 (감사 종류, 요청 번호)들. 요청마다 한 줄이라 어느 열람의 기록이 빠졌는지 찾을 수 있음."""
+    actions: dict[str, list[str]] = {}
+    for action, trace_id in lost:
+        metrics.audit_lost(action)
+        actions.setdefault(trace_id, []).append(action)
+    for trace_id, names in actions.items():
+        log.error("앱이 끝날 때까지 감사 로그를 쓰지 못함 action=%s", ",".join(names),
+                  extra={"event": "audit.write_failed", "trace_id": trace_id, "code": "SHUTDOWN"})
 
 
 def client_ip(request: Request) -> str | None:

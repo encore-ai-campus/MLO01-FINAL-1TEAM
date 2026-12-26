@@ -115,12 +115,23 @@ def test_a_broken_header_date_uses_the_default_cycle_instead_of_failing_search_a
     api(run)
 
 
-def test_stale_reference_cases_and_templates_in_search_carry_the_badge(api):
+def test_reference_cases_carry_the_badge_only_when_the_company_reviews_them(api):
+    """외부 참고 사례는 점검 대상이 아님(서비스 기획서 v2.0 55줄). 회사가 종류를 더하면 붙음."""
     async def run(client, conn):
+        state = client._transport.app.state
         old = days_ago(214)
         async with aged(conn, "T-BENCH", verified=old, published=old):
-            r = (await search(client, None, query="공공기관 출장비 정산 기준 참고 자료", include_benchmark=True)).json()
-            assert [(d["doc_id"], d["version_badge"]) for d in r["reference_cases"]] == [("T-BENCH", "unverified")]
+            async def badges():
+                r = (await search(client, None, query="공공기관 출장비 정산 기준 참고 자료", include_benchmark=True)).json()
+                return [(d["doc_id"], d["version_badge"]) for d in r["reference_cases"]]
+            assert await badges() == [("T-BENCH", None)]
+            before = state.settings_snapshot
+            try:
+                state.settings_snapshot = replace(before, document_review_cycle=before.document_review_cycle.model_copy(
+                    update={"doc_types": ("official_policy", "benchmark_reference")}))
+                assert await badges() == [("T-BENCH", "unverified")]
+            finally:
+                state.settings_snapshot = before
     api(run)
 
 

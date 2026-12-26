@@ -17,9 +17,10 @@ from rag_pipeline.pack_checkpoint import (CONTROL_READ, CONTROL_WRITE, complete,
 from rag_pipeline.pack_database import InstallError, check_permissions
 from rag_pipeline.pack_departments import map_departments, parse_map
 from rag_pipeline.pack_kind import Kind, Run
-from rag_pipeline.pack_vectors import MIN_COSINE, lowest_cosine, vector_text
+from rag_pipeline.pack_vectors import lowest_cosine, vector_text
 from rag_pipeline.reservation_locks import LOCK_SESSION, RECONCILE_LOCK, advisory_lock
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_graph_backend, verify_age_ready
+from rag_shared.embed_check import MIN_COSINE, require_model
 from rag_shared.embedding import OpenAIEmbeddingClient
 
 DEFAULT_PACK_EMBED_TIMEOUT_S = 30.0
@@ -139,8 +140,13 @@ def _embedding_from_env(tokenizer):
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise InstallError("explicit RAG_PACK_EMBED_BASE_URL required")
     timeout_s = _positive_float_env("RAG_PACK_EMBED_TIMEOUT_S", DEFAULT_PACK_EMBED_TIMEOUT_S)
-    return OpenAIEmbeddingClient(url, os.environ.get("RAG_PACK_EMBED_MODEL", "nlpai-lab/KURE-v3"), timeout_s,
-                                 os.environ.get("RAG_PACK_EMBED_API_KEY") or "unused", tokenizer=tokenizer)
+    client = OpenAIEmbeddingClient(url, os.environ.get("RAG_PACK_EMBED_MODEL", "nlpai-lab/KURE-v3"), timeout_s,
+                                   os.environ.get("RAG_PACK_EMBED_API_KEY") or "unused", tokenizer=tokenizer)
+    try:
+        require_model(client.embed_query, os.environ.get("RAG_PACK_EMBED_REFERENCE_PATH", ""))
+    except ValueError as e:
+        raise InstallError(str(e)) from None
+    return client
 
 
 async def _graph_sync_from_env(conn) -> GraphSync:

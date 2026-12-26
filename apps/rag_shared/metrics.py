@@ -280,8 +280,8 @@ def audit_written(action: str, reason: str | None) -> None:
         _add(ACL_DENIED, reason or OTHER)
 
 
-def audit_lost(action: str = OTHER, count: int = 1) -> None:
-    _add(AUDIT_FAILURES, action, count)
+def audit_lost(action: str) -> None:
+    _add(AUDIT_FAILURES, action)
 
 
 def job_ended(outcome: str | None, reflected_s: float | None) -> None:

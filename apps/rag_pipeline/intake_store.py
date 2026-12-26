@@ -86,15 +86,19 @@ class Job:
     trace_id: str | None = None
     requires_review: bool = False
     source_format: str | None = MARKDOWN  # 접수 기록이 없는 작업 결과(abandoned)는 모름
+    reject_reason: str | None = None
 
     def __post_init__(self) -> None:
         self.warnings = normalize_warning_codes(self.warnings)
 
-    def view(self) -> dict[str, Any]:
-        """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID·내부 검수 플래그는 내보내지 않음."""
+    def view(self, viewer: str | None = None) -> dict[str, Any]:
+        """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID·내부 검수 플래그는 내보내지 않음.
+        반려 사유는 올린 본인에게만: 남의 작업을 보는 시스템 관리자에게 소속 밖 A급의 사유가 새지 않게."""
         out = asdict(self)
         for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id", "requires_review"):
             del out[k]
+        if viewer is None or viewer != self.uploader:
+            out["reject_reason"] = None
         return out
 
 
@@ -332,8 +336,9 @@ class PgIntake:
         else:
             status = "skipped" if outcome == "skipped" else "failed"  # abandoned 도 failed(+ 결과 코드)
         errors = (row["error_message"] or row["result_code"] or "").split() if status == "failed" else []
+        reason = await audit.reject_reason(self.pool, row["version_id"]) if status == "rejected" else None  # 더 새 판에 밀려난 판은 없음
         return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
                    version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
                    finished_at=_kst(row["finished_at"]), warnings=[*(row["warnings"] or []), *(row["convert_warnings"] or [])], trace_id=row["trace_id"],
-                   source_format=row["source_format"])
+                   source_format=row["source_format"], reject_reason=reason)

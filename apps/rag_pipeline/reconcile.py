@@ -82,13 +82,9 @@ async def _reconcile_one(
     )
     async with asyncio.timeout(timeout_s):
         ref = await asyncio.to_thread(original_store.find_reserved, doc_id, reservation, deadline=deadline)
-    if ref is None:
-        if row["reservation_put_started_at"] is None:
-            await intake.abandon(job_id, doc_id, "OPS:RAW_PUT_NOT_STARTED", original_trace, expected=row)
-        else:
-            log.warning("결과를 확인할 수 없는 저장의 원본이 아직 없습니다",
-                        extra={"event": "ingest.reconcile_put_unknown", "trace_id": original_trace,
-                               "code": "OPS:RAW_PUT_UNKNOWN"})
+    if ref is None:  # 저장 한 번은 이 시각 전에 끝남(`Config` 가 시작 때 봄) → 포기(16차 3절 #5)
+        code = "OPS:RAW_PUT_NOT_STARTED" if row["reservation_put_started_at"] is None else "OPS:RAW_PUT_UNKNOWN"
+        await intake.abandon(job_id, doc_id, code, original_trace, expected=row)
         return
     job = Job(job_id, str(row["reservation_uploaded_by"]), doc_id, ref.uri, ref.version_id,
               row["reservation_sha256"], intake_id, warnings=row["reservation_warnings"], trace_id=original_trace,

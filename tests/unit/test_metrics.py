@@ -146,7 +146,7 @@ def test_a_broken_metric_never_reaches_the_caller(monkeypatch):
     metrics.items_masked({"phone_number": 1})
     metrics.feedback_link_failed()
     metrics.audit_written("acl_denied", "not_found")
-    metrics.audit_lost()
+    metrics.audit_lost("doc_view")
     metrics.job_ended("done", 1.0)
     metrics.embed_slot_waited(1.0)
     metrics.reconcile_found("reservation")

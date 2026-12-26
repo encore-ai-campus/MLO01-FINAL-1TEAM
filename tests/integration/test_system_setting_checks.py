@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -12,12 +12,14 @@ import copy
 import json
 import re
 import sys
+import time
 import typing
 from collections.abc import Callable, Iterator
 
 from integration_common import MIGRATIONS
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY
 from pydantic import BaseModel, StrictBool, create_model
+import pytest
 from test_api_rate_limits import isolated_db
 
 from rag_api.contracts.common import ApiError
@@ -108,6 +110,11 @@ def _views(*rules: dict, hide=()) -> dict:
     return {"rules": [full | rule for rule in rules], "hide_answers_citing_levels": list(hide)}
 
 
+def _roles(**changes) -> dict:
+    """기본값에서 역할을 더하거나 바꾼 것."""
+    return {"roles": DEFAULTS["roles"].model_dump(mode="json")["roles"] | changes}
+
+
 def _limit_edges() -> Iterator[dict]:
     """항목마다 하한 · 하한 - 1 · 상한 · 상한 + 1(범위는 모델에서). 자동 예는 지금 값 언저리만 봄."""
     for name, field in RequestLimitsPolicy.model_fields.items():
@@ -132,7 +139,7 @@ BASES: dict[str, list] = {
     ],
     "admin_features": [
         DEFAULTS["admin_features"].model_dump(mode="json"), {},
-        {"audit_logs": {"roles": []}, "ontology": {}, "golden_export": {"roles": ["ADMIN", "DEPT_MANAGER"]},
+        {"audit_logs": {"roles": []}, "ontology": {}, "golden_export": {"roles": ["ADMIN", "DIVISION_HEAD"]},
          "feedback_review": {"roles": {"DEPT_MANAGER": {"scope": "own_dept"}, "EMPLOYEE": {"scope": "own_dept"}}}},
     ],
     "feedback_policy": [
@@ -159,7 +166,7 @@ BASES: dict[str, list] = {
                    {"prompt_turns": 0, "include_assistant": False, "rewrite_mode": "off"}],
     "document_review_cycle": [
         DEFAULTS["document_review_cycle"].model_dump(mode="json"),
-        {"default_months": 1, "rules": [], "expiry_notice_days": 1},
+        {"default_months": 1, "rules": [], "expiry_notice_days": 1},  # `doc_types` 가 생기기 전에 저장한 값
         {"default_months": 120, "expiry_notice_days": 365, "rules": [
             {"doc_types": ["official_policy", "ojt_guide"], "chapters": ["ch01", "정관"], "months": 120},
             {"doc_types": ["official_policy"], "chapters": [], "months": 1}]},
@@ -175,12 +182,18 @@ BASES: dict[str, list] = {
     "upload_review_permissions": [_work({})],  # 모든 칸이 한 번씩. 기본값은 바꾸지 않은 채로 `MUST_ACCEPT` 에
     "document_view_permissions": [DEFAULTS["document_view_permissions"].model_dump(mode="json"), _views({}, hide=["B", "C"]),
                                   {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}],
+    "roles": [DEFAULTS["roles"].model_dump(mode="json"), _roles(DIVISION_HEAD={"name": "본부장", "grade_a": ["own_dept", "ENG"], "can": ["change_a_access", "edit_permissions"]},
+                                                                C_LEVEL={"name": "임원", "grade_a": "all"}, ADMIN={"name": "전산"})],
+    "account_permissions": [DEFAULTS["account_permissions"].model_dump(mode="json"), {"rules": []},
+                            {"rules": [{"who": {"roles": ["DIVISION_HEAD"], "depts": ["HR"], "users": [UUID]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}]}],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
     "public_ojt_questions": [["첫 주 준비 사항을 알려주세요.", "계정 등록 절차는 어떻게 되나요?"], []],
 }
 
+# 규칙에 적는 역할: 있는 이름, 회사가 만든 이름, 적지 못하는 이름, 꼴이 틀린 이름
+ROLE_NAMES = ("ADMIN", "DIVISION_HEAD", "A2", "R" * 32, "CEO", "SYSTEM", "R" * 33, "R", "2A", "_A", "admin", "Admin", "DIVISION-HEAD", "ADMIN\n", " ADMIN", "본부장", "É2", "*", "")
 # 서로 걸린 규칙(자동 예에도 들지만 이름을 대고 둠): 기본값 예 하나에서 바꾼 것
 _PII = DEFAULTS["input_pii_policy"]
 RELATED: dict[str, list] = {
@@ -199,10 +212,12 @@ RELATED: dict[str, list] = {
                                            "can_approve": True, "can_reject": True}]),
     ],
     "admin_features": [
-        {"feedback_review": {"roles": {"DEPT_MANAGER": {"scope": "all"}}}},            # all 은 ADMIN 만
+        {"feedback_review": {"roles": {"DEPT_MANAGER": {"scope": "all"}, "C_LEVEL": {"scope": "all"}}}},
+        *({"feedback_review": {"roles": {role: {"scope": "own_dept"}}}} for role in ROLE_NAMES), *({"golden_export": {"roles": [role]}} for role in ROLE_NAMES),
         {"feedback_review": {"roles": {"ADMIN": {"scope": "own_dept"}}}},
         {"audit_logs": {"roles": ["DEPT_MANAGER"]}},
     ],
+    "ontology_policy": [{"change_requests": {"roles": [role]}} for role in ROLE_NAMES],
     "feedback_policy": [
         {"transitions": {"in_review": ["resolved"]}},                                    # open 에서 시작
         {"final_states": ["resolved", "dismissed", "in_review"]},                        # 끝 상태에서 나가는 전이
@@ -247,7 +262,7 @@ RELATED: dict[str, list] = {
             {"actions": ["approve"]}, {"actions": ["extend"]})),
         *({"rules": [_rule(who={"roles": ["ADMIN"]} | who)]} for who in (
             {"depts": ["*"]}, {"depts": ["*", "HR"]}, {"depts": ["own_dept"]}, {"users": ["*"]}, {"users": ["*", UUID]},
-            {"users": [UUID.upper()]}, {"users": [UUID.replace("-", "")]}, {"users": [UUID + "\n"]})),
+            {"users": [UUID.upper()]}, {"users": [UUID.replace("-", "")]}, {"users": [UUID + "\n"]}, *({"roles": [role]} for role in ROLE_NAMES))),
     ],
     "upload_review_permissions": [
         _work(), _work(deny=[]), _work({"scope": "own_dept"}, {"scope": "all"}),
@@ -265,6 +280,20 @@ RELATED: dict[str, list] = {
             ["own_dept"], ["extra_depts"], ["ALL_EMP"], ["own_dept", "own_dept"], ["own_dept", "all"], ["own_dept", "*"], ["own_dept", "PUBLIC"], ["PUBLIC"], ["*"], ["all"],
             "own_dept", "ALL_EMP", "FIN", ["가" * 32], ["own_dept", "가" * 33], ["own_dept", 1], [["own_dept"]])),
         *(_views({}, hide=levels) for levels in (["B"], ["C", "B"], ["A"], ["D"], ["B", "B"], ["b"])),
+    ],
+    "roles": [
+        *(_roles(**{role: {"name": "새 역할"}}) for role in ROLE_NAMES),
+        *(_roles(**{role: {"name": "바꾼 이름", "grade_a": depts}}) for role in ("CEO", "ADMIN", "DEPT_MANAGER", "NEW_HIRE", "DIVISION_HEAD") for depts in (
+            "all", [], ["own_dept"], ["extra_depts"], ["extra_depts", "own_dept"], ["HR"], ["own_dept", "HR"], ["own_dept", "own_dept"], ["own_dept", "all"], ["*"], ["PUBLIC"], ["HR", "ALL_EMP"], "HR",
+            ["own_dept", "가" * 32], ["own_dept", "가" * 33], ["own_dept", 1], [["own_dept"]])),
+        *(_roles(**{role: {"name": "바꾼 이름", "can": can}}) for role in ("CEO", "ADMIN", "EMPLOYEE", "DIVISION_HEAD") for can in (
+            [], ["review_a"], ["change_a_access"], ["edit_permissions", "change_a_access"], ["change_a_access", "change_a_access"], ["approve"], "review_a")),
+        *(_roles(HEAD={"name": name}) for name in ("사원", "사원 ", "가" * 50, "가" * 51, "A", "a\x00b")),
+    ],
+    "account_permissions": [
+        *({"rules": [{"who": {"roles": ["ADMIN"]}, "roles": roles}]} for roles in (["*"], ["*", "EMPLOYEE"], [], "*", ["EMPLOYEE", "EMPLOYEE"], ["EMPLOYEE", 1], *([role] for role in ROLE_NAMES))),
+        *({"rules": [{"who": {"roles": [role]}, "roles": ["*"]}]} for role in ROLE_NAMES),
+        {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}] * 2},
     ],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},
@@ -355,6 +384,7 @@ WHITESPACE: dict[str, list] = {
         for c in (*STRIPPED, *KEPT) for chapter in (c + "ch01", "ch01" + c, "ch" + c + "01")],
     "document_permissions": [{"rules": [_rule(scope=[code])]} for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
     "document_view_permissions": [_views({"allowed_depts": ["own_dept", code]}) for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
+    "roles": [_roles(HEAD=role) for c in (*STRIPPED, *KEPT) for role in ({"name": c + "본부장"}, {"name": "본부장" + c}, {"name": "본부장", "grade_a": ["own_dept", c + "HR"]}, {"name": "본부장", "grade_a": ["HR" + c]})],
     "upload_review_permissions": [_work({"scope": [code]}) for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
     "active_packs": [{"active_pack": p, "active_packs": ["base", p]} for c in (*STRIPPED, *KEPT) for p in (c + "hr", "hr" + c)],
 }
@@ -458,7 +488,7 @@ def _judge(key: str, must: bool, row, check: Callable[[str], object]) -> tuple[s
     return (None if code_ok == db_ok and (db_ok or row["state"] == "23514") else "wrong"), code_ok
 
 
-async def compare(conn, code: dict[str, Callable[[str], object]], keys) -> tuple[dict[str, int], list[tuple]]:
+async def compare(conn, code: dict[str, Callable[[str], object]], keys, *, part: slice = slice(None)) -> tuple[dict[str, int], list[tuple]]:
     """키마다 예 수와 어긋난 예(키, 예, 코드 판정, DB SQLSTATE). 한 트랜잭션 안에서 하고 모두 되돌림.
     `counts` 의 `<키>:unstorable` 은 JSONB 가 못 담는 예(NUL), `<키>:stricter:<이름>` 은 DB_STRICTER 로 넘긴 예."""
     counts, wrong = {}, []
@@ -468,7 +498,7 @@ async def compare(conn, code: dict[str, Callable[[str], object]], keys) -> tuple
         await conn.execute(TRY_SQL)
         await conn.execute("SET LOCAL ROLE rag_app")  # 정책 API 와 같은 계정 · 같은 넣기(행이 있으면 고침)
         for key in keys:
-            texts = examples(key)
+            texts = examples(key)[part]
             rows = await conn.fetch("SELECT state, normalized FROM pg_temp.try_settings($1, $2)", key, texts)
             counts[key] = len(texts)
             must = {json.dumps(v, ensure_ascii=False) for v in MUST_ACCEPT.get(key, ())}
@@ -483,26 +513,38 @@ async def compare(conn, code: dict[str, Callable[[str], object]], keys) -> tuple
     return counts, wrong
 
 
-def test_every_setting_key_has_its_own_check_and_the_db_judges_like_the_code(capsys):
-    async def run():
-        async with isolated_db() as db:
-            names = {r["conname"] for r in await db.owner.fetch(
-                "SELECT conname FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass AND contype = 'c'")}
-            keys = (*MODELS, *OTHER_KEYS)
-            assert {f"chk_system_setting_{key}" for key in keys} <= names, "등록부 키마다 CHECK 하나"
-            started = asyncio.get_running_loop().time()
-            counts, wrong = await compare(db.owner, CODE, keys)
-            return counts, wrong, asyncio.get_running_loop().time() - started
+@pytest.fixture(scope="module")
+def on_db():
+    """DB 하나를 키마다 나눈 시험이 함께 씀(예마다 되돌리므로 섞이지 않음). `on_db(async fn(db))`."""
+    with asyncio.Runner() as runner:
+        opened = isolated_db()
+        db = runner.run(opened.__aenter__())
+        yield lambda fn: runner.run(fn(db))
+        runner.run(opened.__aexit__(None, None, None))
 
-    counts, wrong, seconds = asyncio.run(run())
+
+def test_every_setting_key_has_its_own_check(on_db):
+    names = {r["conname"] for r in on_db(lambda db: db.owner.fetch(
+        "SELECT conname FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass AND contype = 'c'"))}
+    assert {f"chk_system_setting_{key}" for key in CODE} <= names, "등록부 키마다 CHECK 하나"
+
+
+# 예가 많은 키는 나눠 셈: 시험 하나가 오래 걸리지 않고, 어느 몫이 어긋났는지 보임
+PARTS = {"document_workflow_policy": 6}
+
+
+@pytest.mark.parametrize("key, part", [(key, part) for key in CODE for part in range(PARTS.get(key, 1))])
+def test_the_db_judges_like_the_code(on_db, key, part, capsys):
+    started = time.monotonic()
+    counts, wrong = on_db(lambda db: compare(db.owner, CODE, (key,), part=slice(part, None, PARTS.get(key, 1))))
+    seconds = time.monotonic() - started
     with capsys.disabled():
-        print(f"\n[setting checks] {sum(v for k, v in counts.items() if ':' not in k)} examples in {seconds:.1f}s: {counts}")
+        print(f"\n[setting checks] {seconds:.1f}s {counts}")
     assert not wrong, "\n".join(f"{key}: code={'accept' if ok else 'reject'} db={state or 'accept'} {text}"
                                 for key, text, ok, state in wrong[:40])
     # DB 가 더 좁은 경우마다 실제로 막은 예가 있어야 함(DB 가 다시 느슨해지면 실패)
-    assert not [f"{key}:stricter:{name}" for key, reasons in DB_STRICTER.items() for name in reasons
-                if not counts.get(f"{key}:stricter:{name}")]
-    assert seconds < 60
+    assert not [name for name in DB_STRICTER.get(key, ()) if not counts.get(f"{key}:stricter:{name}")]
+    assert seconds < 30
 
 
 def test_a_model_item_without_its_check_makes_the_comparison_fail():

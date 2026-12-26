@@ -163,8 +163,11 @@ def test_verify_due_on_and_expiry_notice_days_boundaries():
     d_long = build_document(_doc(doc_type="official_policy"), [ch01_ver], TODAY, CYCLE)
     assert d_long.verify_due_on == date(2027, 6, 1) and d_long.flags.unverified is False
     # non-official_policy 는 ch01 이어도 짧은 주기
+    d_ojt = build_document(_doc(doc_type="ojt_guide"), [ch01_ver], TODAY, CYCLE)
+    assert d_ojt.verify_due_on == date(2026, 12, 1) and d_ojt.flags.unverified is True
+    # 표준 양식은 점검하지 않아 기한이 없음(서비스 기획서 v2.0 55줄)
     d_tpl = build_document(_doc(doc_type="standard_template"), [ch01_ver], TODAY, CYCLE)
-    assert d_tpl.verify_due_on == date(2026, 12, 1) and d_tpl.flags.unverified is True
+    assert d_tpl.verify_due_on is None and d_tpl.flags.unverified is False
 
     # expiry_notice_days 경계(기본 30일 vs 사용자 지정 7일)
     end_30 = _ver(V1, "v1.0", "active", end=TODAY + timedelta(days=30))

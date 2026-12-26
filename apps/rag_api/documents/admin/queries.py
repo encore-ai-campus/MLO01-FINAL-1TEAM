@@ -28,7 +28,7 @@ from rag_api.documents.admin.access import (
     check_can_review,
     manageable_docs,
     pending_version,
-    read_level,
+    review_level,
 )
 from rag_api.documents.admin.common import (
     DETAIL_VERSIONS_SQL,
@@ -67,7 +67,7 @@ def _pending_meta(versions: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
 
 def _reviewable(who: Access, doc: Mapping[str, Any], pending: Mapping[str, Any], meta: Mapping[str, Any]) -> bool:
     """변경점을 열 수 있는 대기 판만 검수 목록에 둠: 검수 화면 권한(`_review_access`)과, 문서와 대기 판의 종류 · 등급을 둘 다 보는 검수 규칙."""
-    if _review_access(who.who, doc, pending, meta).blocked:
+    if _review_access(who.reader, doc, pending, meta).blocked:
         return False
     return can_open_review(who.review, doc, pending_version(doc, pending, meta))
 
@@ -240,7 +240,7 @@ async def get_version_diff(
         if target is None:
             raise not_found()
 
-        access = _review_access(who.who, doc, target)
+        access = _review_access(who.reader, doc, target)
         if access.blocked:
             raise who.hide(pool, doc_id, VIA_REVIEW, access.reason)
 
@@ -279,7 +279,7 @@ async def get_version_diff(
     # 연 사람이 누구든 대기 판의 본문을 읽은 것이라 늘 한 줄(22차 1-1: 응답 밖에서 쓰고, 못 써도 200)
     audit_later(pool, trace_id, who.ctx.user_id, {
         "doc_id": doc_id, "version_id": str(target["version_id"]), "doc_version": target["doc_version"],
-        "security_level": read_level(doc, target), "via": "review_diff", "trace_id": trace_id}, who.ip, action="doc_view")
+        "security_level": review_level(doc, target), "via": "review_diff", "trace_id": trace_id}, who.ip, action="doc_view")
 
     return VersionDiffResponse(
         doc_id=doc_id,

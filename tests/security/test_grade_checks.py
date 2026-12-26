@@ -29,6 +29,7 @@ ALLOWED = {
     ("rag_api/ontology_requests/service.py", "level not in WHOLE_DEPTS"): PAIR,
     ("rag_api/ontology_requests/service.py", "security_level = ANY($?::tex"): "전사 · 공개 용어는 어느 부서나 변경을 요청함. 볼 수 있는지가 아니라 어느 용어가 자기 부서 몫인지",
     ("rag_api/feedback/review.py", "level in DEPT_LEVELS"): "거부 사유가 A급을 이미 뺀 뒤, 못 보는 B급의 소관 부서만 알려 줌(19차 2절 2)",
+    ("rag_api/feedback/review.py", "security_level = ANY($?::tex"): "답변이 가려질 수 있는 신고만 고르는 거르기. 볼 수 있는지는 정하지 않고 검수 범위 안에서만 좁힘",
     ("rag_shared/term_overlap.py", "security_level = $2 AND al"): "두 용어의 열람 범위가 같은지. 어느 등급인지는 보지 않음",
     ("rag_pipeline/pack_ontology.py", "row['security_level'] <= source['security_level']"): "용어가 출처보다 넓은지. DB 트리거 fn_sync_doc_acl_to_semantics 와 같은 식",
     ("rag_api/main.py", "'D' in rule.grades"): "외부 전송은 회사 정책 값(전송 정책 파일)이라 핵심 보호가 아님. 질문의 선언 등급을 허용하는지 봄",

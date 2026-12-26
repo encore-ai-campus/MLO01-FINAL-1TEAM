@@ -326,7 +326,7 @@ def test_app_starts_with_defaults(startup):
     assert not hasattr(app.state, "active_pack") and not hasattr(app.state, "departments") and not hasattr(app.state, "qa_departments")
     # 기본값 = asyncpg 기본 풀·연결 제한 5초. DB 시간대 설정과 무관하게 연결은 한국 시각(auth 계획 3.1)
     assert app.state.pool.kwargs == {"min_size": 10, "max_size": 10, "timeout": 5.0, "server_settings": {"timezone": "Asia/Seoul"}}
-    assert app.state.rules.cooperation_request.startswith("본 문서는 {dept_name}")  # 패키지 안 rules.yaml
+    assert app.state.rules.cooperation_request.startswith("[열람 권한 안내]")  # 패키지 안 rules.yaml
     assert not hasattr(app.state, "hasher")  # 인증용 작업자는 본체가 만들지 않음
 
 
