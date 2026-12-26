@@ -65,7 +65,7 @@ def _mine(who: Reader, task: dict) -> dict:
 
 
 async def _own_concept(conn, edit: Edit, concept_id: str) -> dict:
-    rows = await _concepts(conn, edit.who, Sql(" AND c.concept_id = $?", (concept_id,)) + _own_sql(edit.ctx.dept_code))
+    rows = await _concepts(conn, edit.who, Sql(" AND c.concept_id = $?", (concept_id,)) + _own_sql(edit.ctx.dept_code), own=True)
     if not rows or not _in_view(edit.who, rows[0]):
         raise ApiError(404, "NOT_FOUND", "요청할 수 있는 개념이 아닙니다.")
     return rows[0]
@@ -122,5 +122,5 @@ async def mine(pool, query: MineQuery, who: Reader, trace_id: str) -> MineRespon
 
 async def concepts(pool, who: Reader, trace_id: str) -> RequestableConceptList:
     async with pool.acquire() as conn:
-        rows = await _concepts(conn, who, _own_sql(who.ctx.dept_code))
+        rows = await _concepts(conn, who, _own_sql(who.ctx.dept_code), own=True)
     return RequestableConceptList(concepts=[RequestableConcept(**r) for r in rows if _in_view(who, r)], trace_id=trace_id)

@@ -38,12 +38,11 @@ from rag_api.contracts.ontology_candidates import (
 )
 from rag_api.documents.admin.common import _conflict, _to_kst
 from rag_api.settings import ontology_admin
-from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _pii, docs_sql
+from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _only_grade_a, _pii, docs_sql
 from rag_shared.concept_access import concept_view_sql
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import Reader, passes_unseen, view_sql
-from rag_shared.policy.protection import Gate
+from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import Sql, render
 
@@ -159,9 +158,9 @@ def _seen_sql(who: Reader) -> Sql:
 async def _candidates(conn, who, filters: Sql, tail: Sql, *, own: bool = False) -> list[dict]:
     """응답에 나가는 후보는 모두 이 조회로 읽음(목록 · 상세 · 결정 · 내 요청 · 제출): 숨김이 `LIMIT` 앞에서 걸림.
     `tail` = 순서 · `LIMIT` · 잠금(목록은 오래된 순, 내 요청은 최근 순). `own` 은 자기가 낸 요청만 읽는 조회: 써낸 글이라 A급 출처만 숨김."""
-    if not own and not passes_unseen(Gate.RECORD, who):
+    if not _only_grade_a(who, own):
         filters = _seen_sql(who) + filters
-    sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=view_sql(who.view.any_dept(), "d") if own else docs_sql(who),
+    sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=docs_sql(who, own),
                        filters=filters, tail=tail)
     return [_candidate(r) for r in await conn.fetch(sql, *args)]
 
