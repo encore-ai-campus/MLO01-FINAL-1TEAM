@@ -5,11 +5,11 @@ from typing import Any
 from rag_api.contracts.common import ApiError
 from rag_api.documents.admin.common import _conflict
 from rag_shared.policy.who import ANY
-from rag_shared.policy_settings import read_policy
+from rag_shared.policy_settings import KEYS, read_policy
 from rag_shared.policy_settings.document_view_permissions import VIEW_WORDS
 from rag_shared.policy_settings.roles import GRADE_A_WORDS, RolesPolicy
 
-PERMISSION_KEYS = ("document_permissions", "upload_review_permissions", "document_view_permissions", "account_permissions")  # 규칙에 "누가"를 적는 설정(권한 설정 넷)
+PERMISSION_KEYS = tuple(key for key in KEYS if key.endswith("_permissions"))  # 규칙에 "누가"를 적는 설정. 이름으로 골라 새 권한 설정도 저절로 듦
 _NAMES_DEPTS = (*PERMISSION_KEYS, "roles")
 _WRITES_ROLES = (*PERMISSION_KEYS, "admin_features", "ontology_policy")  # 역할 이름을 가리키는 설정
 NAMES_ROLES = (*_WRITES_ROLES, "roles")
