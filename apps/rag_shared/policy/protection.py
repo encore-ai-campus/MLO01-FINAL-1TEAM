@@ -59,7 +59,9 @@ class Shield:
     depts: tuple[str, ...] | None
 
     def lets(self, level: Any, allowed_depts: Collection[str]) -> bool:
-        return level != self.grade or (self.depts is not None and not set(self.depts).isdisjoint(allowed_depts))
+        if level != self.grade:
+            return True
+        return self.depts is not None and not set(self.depts).isdisjoint(allowed_depts)
 
 
 def own_depts(ctx: AuthContext) -> tuple[str, ...]:

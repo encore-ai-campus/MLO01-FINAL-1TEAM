@@ -212,8 +212,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     question_text = req.question if search_query != req.question else None  # 검색 글에 앞 대화가 섞였을 때만
     if rewrite_res.source == "llm" and rewrite_res.is_followup:
         res = await engine.retrieve(
-            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True, gate=gate,
-                           question_text=question_text),
+            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True, gate=gate, question_text=question_text),
             ctx, today=today,
         )
         laws = res.related_laws
