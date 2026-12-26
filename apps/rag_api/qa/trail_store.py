@@ -22,7 +22,8 @@ ACTION = "qa_answer"
 RUN_SQL = "INSERT INTO answer_run (trace_id, answered_at, run) VALUES ($1, $2, $3::jsonb)"
 PENDING_SQL = ("INSERT INTO answer_pending (trace_id, user_id, ip_address, answered_at, event, run)"
                " VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb)")
-# 자료 판: 문서가 마지막으로 바뀐 때(게시 · 내림 · 열람 범위). 시각 하나만 읽음. 법령만 바뀐 것은 드러나지 않음
+# 자료 판: 문서가 마지막으로 바뀐 때(게시 · 내림 · 열람 범위). 시각 하나만 읽음. 법령만 바뀐 것은 드러나지 않음.
+# 저장할 때의 값: 답을 만드는 동안 게시된 것도 들어가므로, 답변이 실제로 쓴 판은 조각 번호의 판으로 봄
 DATA_VERSION_SQL = "SELECT max(updated_at) FROM document"
 # 본인 것이고 기한 안이면 지우면서 돌려주는 DB 함수(`rag_app` 은 이 표를 읽거나 지우지 못함)
 TAKE_SQL = "SELECT event::text, run::text, ip_address, answered_at FROM fn_take_answer_pending($1, $2)"
