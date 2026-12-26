@@ -11,7 +11,7 @@ from rag_api.documents.service import CHUNK_ID, HEAD_CHARS
 from rag_api.knowledge_engine.acl import active_packs, visible_predicate
 from rag_shared.audit import partition_ranges
 from rag_shared.current_version import KST, current_predicate
-from rag_shared.policy.document_view import Viewer, can_view_version, version_level, viewer
+from rag_shared.policy.document_view import Viewer, can_view_version, readable_depts, version_level, viewer
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.sql import Sql, render
@@ -114,9 +114,7 @@ def _archived_grade(head: str, v: Viewer, document_level: str) -> tuple[str, boo
     """지난 판 머리말의 (등급, 열람 가능). 머리말이 없거나 읽을 수 없거나 `allowed_depts` 가 글 목록이 아니면 None."""
     try:
         meta, _ = split_header(head)
-        allowed_depts = meta.get("allowed_depts")
-        texts = isinstance(allowed_depts, list) and all(isinstance(dept, str) for dept in allowed_depts)
-        if not (texts and allowed_depts):
+        if not (readable_depts(meta) and meta["allowed_depts"]):
             return None
         return version_level(meta, document_level), can_view_version(v, meta, document_level)
     except (ValueError, RecursionError):
