@@ -130,7 +130,7 @@ def test_retention_stores_plain_integers_for_every_field():
 
 @pytest.mark.parametrize("key, value", [
     ("admin_features", {"audit_logs": {"roles": []}, "golden_export": {"roles": ["ADMIN", "DEPT_MANAGER"]},
-                        "feedback_review": {"roles": {"ADMIN": {"scope": "all"}, "EMPLOYEE": {"scope": "own_dept"}}}}),
+                        "feedback_review": {"roles": {"ADMIN": {"scope": "all"}, "AUDITOR": {"scope": "all"}, "EMPLOYEE": {"scope": "own_dept"}}}}),
     ("feedback_policy", {"transitions": {"open": ["resolved"]}, "final_states": ["resolved"], "golden_export_levels": ["D"]}),
     ("input_pii_policy", {"block_types": [*sorted(PII_BLOCK), "phone_number"], "mask_types": ["salary"]}),
     ("ontology_policy", {"create_defaults": {"term_type": "policy", "security_level": "D"},
@@ -142,11 +142,13 @@ def test_changed_values_are_accepted(key, value):
 
 
 @pytest.mark.parametrize("key, value", [
-    # 1.2 저장 거부 넷
+    # 행 거르기가 없는 둘은 시스템 관리자만, 전사 관리자는 적지 않음
     ("admin_features", {"audit_logs": {"roles": ["DEPT_MANAGER"]}}),
     ("admin_features", {"ontology": {"roles": ["ADMIN", "DEPT_MANAGER"]}}),
-    ("admin_features", {"feedback_review": {"roles": {"EMPLOYEE": {"scope": "all"}}}}),
-    ("admin_features", {"feedback_review": {"roles": {"ADMIN": {"scope": "all"}, "NEW_HIRE": {"scope": "all"}}}}),
+    ("admin_features", {"audit_logs": {"roles": ["CEO"]}}),
+    ("admin_features", {"feedback_review": {"roles": {"CEO": {"scope": "own_dept"}}}}),
+    ("admin_features", {"golden_export": {"roles": ["CEO"]}}),
+    ("ontology_policy", {"change_requests": {"roles": ["CEO"]}}),
     ("admin_features", {"golden_export": {"roles": ["ADMIN", "ADMIN"]}}),
     ("admin_features", {"unknown": {}}),
     # 1.1 C8 · C9

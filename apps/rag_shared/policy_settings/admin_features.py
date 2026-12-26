@@ -1,6 +1,7 @@
 """`system_setting('admin_features')` — 관리 기능의 역할(정책 설정화 계획 1.2).
 
-감사 조회 · 사전 편집은 행 거르기가 없어 `ADMIN` 의 부분집합만(빼서 끄기만), 신고 검수 `scope: all` 은 `ADMIN` 만 받는다(① 을 넓히는 값 거부).
+감사 조회 · 사전 편집은 행 거르기가 없어 `ADMIN` 의 부분집합만(빼서 끄기만) 받는다. 신고 검수의 `scope: all` 은 어느 역할이나 받는다:
+못 여는 인용과 답변은 사람마다 가려져 A급이 열리지 않는다. 전사 관리자는 적지 않아도 모두 된다.
 """
 from typing import Literal
 
@@ -34,12 +35,6 @@ class ScopeRule(PolicyModel):
 
 class FeedbackReview(PolicyModel):
     roles: dict[RoleName, ScopeRule] = {ADMIN: ScopeRule(scope="all"), "DEPT_MANAGER": ScopeRule(scope="own_dept")}
-
-    @model_validator(mode="after")
-    def check_roles(self):
-        if any(rule.scope == "all" and role != ADMIN for role, rule in self.roles.items()):
-            raise ValueError("feedback_review scope 'all' is only for ADMIN")
-        return self
 
 
 class AdminFeatures(PolicyModel):

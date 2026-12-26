@@ -4,11 +4,10 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 
-from rag_shared.auth_context import AuthContext
+from rag_shared.auth_context import AuthContext, RoleKey
 from rag_shared.source_check import DEPT_CODE_MAX
 
 CEO = "CEO"  # 전사 관리자(기본은 대표이사). 규칙에 적지 않아도 모두 됨
-RoleName = Literal["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]
 DocType = Literal["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]
 SecurityLevel = Literal["A", "B", "C", "D"]
 ScopeWord = Literal["all", "own_dept"]
@@ -33,6 +32,15 @@ def listed(values: tuple[str, ...]) -> tuple[str, ...]:
     if "*" in values and len(values) > 1:
         raise ValueError("'*' must be the only value")
     return values
+
+
+def _not_the_ceo(role: str) -> str:
+    if role == CEO:  # 줄여 적은 값이 듣는 줄로 읽힘
+        raise ValueError("'CEO' may do everything and is not written in a rule")
+    return role
+
+
+RoleName = Annotated[RoleKey, AfterValidator(_not_the_ceo)]  # 규칙에 적는 역할. 있는 역할인지는 저장하는 API 가 봄
 
 
 def some_rules(rules: tuple) -> tuple:

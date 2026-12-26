@@ -20,7 +20,7 @@ ALLOWED = {
     ("rag_shared/policy/who.py", "ctx.role == CEO"): "전사 관리자이거나 이 역할들 가운데 하나인지 묻는 함수. 다른 자리는 모두 이것에 물음",
     ("rag_shared/policy/who.py", "ctx.role in roles"): "위와 같은 함수",
     ("rag_shared/policy/document_view.py", "GRADE_A_READERS.get(ctx.role, ())"): "문서 보기: A급이 열리는 역할. 설정 `roles` 가 옮김",
-    ("rag_shared/policy_settings/admin_features.py", "role != ADMIN"): VALUES,
+    ("rag_shared/policy/who.py", "role == CEO"): VALUES,
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) != set(ALL_ROLES)"): VALUES,
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) <= set(ALL_ROLES)"): VALUES,
     ("rag_shared/policy_settings/upload_review_permissions.py", "role != 'ADMIN'"): VALUES,
