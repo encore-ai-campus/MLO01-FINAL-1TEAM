@@ -84,7 +84,7 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                         for final in ("resolved", "dismissed"):
                             status, body = await ask("PATCH", name, who, review_status=final)
                             if name in lacked:
-                                assert (status, body["error"]["detail"]["reason"]) == (409, "FEEDBACK_ANSWER_HIDDEN"), where
+                                assert (status, body.get("error", {}).get("detail", {}).get("reason")) == (409, "FEEDBACK_ANSWER_HIDDEN"), where
                             else:
                                 assert (status, body["review_status"], body["can_finish"]) == (200, final, True), where
                             await owner.execute("UPDATE answer_feedback SET review_status = 'open', resolved_by = NULL, resolved_at = NULL, resolution_note = NULL")
