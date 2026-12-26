@@ -100,6 +100,16 @@ def test_a_person_with_no_upload_rule_is_stopped_at_the_door():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("form", [{"mode": "new"}, {"mode": "new_version", "doc_id": "IT-FIN-001"}])
+def test_an_empty_list_for_the_grade_is_refused_instead_of_guessed(form):
+    async def run():
+        data = text(form.get("doc_id", "IT-FIN-900"), "official_policy", "FIN", ["ALL_EMP"], "C").replace(b"security_level: C", b"security_level: []")
+        app = make_pipe(WHO["admin"], None)
+        got = await upload(app, "a.md", data, form)
+        assert (got[0], got[1], got[3], got[4]) == (422, "VALIDATION_FAILED", [], [])
+    asyncio.run(run())
+
+
 def test_no_rule_opens_a_grade_a_document_of_others_to_a_new_version():
     """무작위 규칙: 소속 밖 A급의 새 판은 전사 관리자도 못 올리고, 답은 없는 문서와 같으며, 감사는 꼭 한 줄."""
     rnd, hidden = random.Random(7), 0
