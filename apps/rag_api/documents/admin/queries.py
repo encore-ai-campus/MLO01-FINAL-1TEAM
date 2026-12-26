@@ -25,7 +25,7 @@ from rag_api.documents.admin.access import (
     VIA_REVIEW,
     _review_access,
     can_view_rejection,
-    check_can_view_version,
+    check_can_review,
     manageable_docs,
     pending_version,
     read_level,
@@ -252,7 +252,7 @@ async def get_version_diff(
             raise _review_version_changed(target["version_status"])
 
         target_meta, target_body = split_header(target["raw_markdown"])
-        check_can_view_version(who, doc, target)
+        check_can_review(who, doc, target)
 
         base = None
         if doc["current_version_id"] is not None:

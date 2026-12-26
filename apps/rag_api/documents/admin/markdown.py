@@ -6,7 +6,7 @@
 """
 from uuid import UUID
 
-from rag_api.documents.admin.access import Access, _review_access, check_can_view_version, manageable_docs, read_level
+from rag_api.documents.admin.access import Access, _review_access, check_can_review, manageable_docs, read_level
 from rag_api.documents.admin.common import DIFF_VERSION_SQL, GET_DOC_SQL, _review_version_changed
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
 from rag_shared.source_header import render_upload
@@ -33,7 +33,7 @@ async def get_version_markdown(pool, doc_id: str, version_id: UUID, who: Access)
     if reason := _review_access(ctx, doc, target).reason:  # 볼 수 없으면 검수를 지나가는 관리자도 막힘
         raise who.hide(pool, doc_id, VIA, reason)
     if target["uploaded_by"] != ctx.user_id:
-        check_can_view_version(who, doc, target)
+        check_can_review(who, doc, target)
     if target["source_format"] == MARKDOWN or target["pii_purged_at"] is not None:
         raise not_found()
     if target["version_status"] not in STATUSES:

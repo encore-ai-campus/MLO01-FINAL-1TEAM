@@ -116,7 +116,7 @@ def read_level(doc: Mapping[str, Any], target: Mapping[str, Any]) -> str:
     return min(doc["security_level"], version_level(meta, doc["security_level"])) if meta else GRADE_A
 
 
-def check_can_view_version(who: Access, doc: Mapping[str, Any], target: Mapping[str, Any]) -> None:
-    """검수하려고 판을 볼 수 있는지(변경점 · 바뀐 글 받기). 아니면 403."""
+def check_can_review(who: Access, doc: Mapping[str, Any], target: Mapping[str, Any]) -> None:
+    """검수 규칙이 이 판의 승인이나 반려를 여는지(변경점 · 바뀐 글 받기). 아니면 403. 판을 볼 수 있는지는 `_review_access`."""
     if not can_open_review(who.review, doc, pending_version(doc, target)):
         raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
