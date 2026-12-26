@@ -46,7 +46,8 @@ async def list_policies(pool, snapshot) -> PolicyListResponse:
 
 
 def _item(key: str, rows, snapshot) -> PolicyItem:
-    """옛 행을 바꿔 읽는 키는 판 0(이 이름으로 저장한 적이 없음)이지만 `is_default: false`. DB 값이 검증을 통과하지 못하면(실행 중 DB 를 직접 고침) `is_valid: false` · 값은 지금 쓰는 값 · 판은 DB 판(그 판으로 고침)."""
+    """옛 행을 바꿔 읽는 키는 판 0(이 이름으로 저장한 적이 없음)이지만 `is_default: false`.
+    DB 값이 검증을 통과하지 못하면(실행 중 DB 를 직접 고침) `is_valid: false` · 값은 지금 쓰는 값 · 판은 DB 판(그 판으로 고침)."""
     applied = snapshot.policy_versions.get(key, 0) if snapshot is not None else 0
     name = stored_row(key, rows)
     if name is None:

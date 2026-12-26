@@ -142,13 +142,13 @@ def _can_see(ctx: AuthContext, existing: DocInfo | None) -> bool:
     return bool({ctx.dept_code, *ctx.extra_depts, *WHOLE} & set(existing.allowed_depts))
 
 
-def _check_unchanged(meta: dict[str, Any], existing: DocInfo) -> None:
-    """새 판은 소관 부서와 열람 값을 바꾸지 못함(관리자도). 소관 부서(15차 2절 3번) · 열람 값(16차 4절 #8)은 관리 화면에서 먼저 바꿈."""
+def _check_unchanged(meta: dict[str, Any], level: str, existing: DocInfo) -> None:
+    """새 판은 소관 부서와 열람 값을 바꾸지 못함(관리자도). 소관 부서(15차 2절 3번) · 열람 값(16차 4절 #8)은 관리 화면에서 먼저 바꿈.
+    `level` 은 적지 않은 등급을 문서 값으로 채운 것(워커가 문서 값으로 씀)."""
     changed = []
     if meta["dept_owner"] != existing.dept_owner:
         changed.append("DATA:DEPT_OWNER_CHANGED")
-    level = meta.get("security_level")  # 적지 않은 등급은 문서 값을 이어받음(워커가 문서 값으로 씀)
-    if set(meta["allowed_depts"]) != set(existing.allowed_depts) or (level not in (None, "") and str(level) != existing.security_level):
+    if set(meta["allowed_depts"]) != set(existing.allowed_depts) or level != existing.security_level:
         changed.append("DATA:ACL_CHANGED")
     if changed:  # 소관 부서만이면 전과 같은 문구
         what = "·".join({"DATA:DEPT_OWNER_CHANGED": "소관 부서", "DATA:ACL_CHANGED": "열람 값"}[c] for c in changed)
@@ -179,7 +179,7 @@ def _check_access(
     if answer.refused:
         raise _UploadDenied(403, "ROLE_REQUIRED", NOT_ALLOWED, answer.refused)
     if now is not None:  # 권한을 먼저 봄: 남의 부서 문서면 422 가 아니라 403
-        _check_unchanged(meta, now)
+        _check_unchanged(meta, level, now)
     if answer.waiting:
         raise ApiError(409, "CONFLICT", "이미 검수 대기 중인 판이 있습니다. 기존 검수 처리 후 다시 올려 주세요.")
     return answer.requires_review, {"security_level": level, "allowed_depts": list(meta["allowed_depts"])}
