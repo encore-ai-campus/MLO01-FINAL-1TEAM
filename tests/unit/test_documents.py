@@ -22,6 +22,7 @@ from rag_api.main import create_app
 from rag_api.rules import values
 from rag_api.shared.config import Config
 from rag_api.settings.display import DisplaySettings
+from rag_shared.policy.protection import Shield
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.version_header import split_header
 
@@ -186,7 +187,7 @@ def test_split_header():
     ("---\nallowed_depts: [\n---\n", ["ALL_EMP"], False),             # YAML 오류
 ])
 def test_header_allows(head, depts, allowed):
-    assert header_allows(head, depts) is allowed
+    assert header_allows(head, depts, Shield("A", ())) is allowed
 
 
 A_HEAD = "---\ndoc_id: D\nallowed_depts: [{}]\nsecurity_level: A\n---\n# 제목\n"
@@ -208,7 +209,7 @@ A_HEAD = "---\ndoc_id: D\nallowed_depts: [{}]\nsecurity_level: A\n---\n# 제목\
 ])
 def test_header_allows_admin_for_a_grade_version(head, own, doc_level, allowed):
     """판 머리말의 등급이 A 면 ADMIN 도 자기 부서가 그 판 머리말의 allowed_depts 에 있어야 열림(14차 회신 2절 1번, 계약 4.14)."""
-    assert header_allows(head, None, own, doc_level) is allowed
+    assert header_allows(head, None, Shield("A", tuple(own)), doc_level) is allowed
 
 
 LONG_A_HEAD = "---\ndoc_id: D\nallowed_depts: [HR]\nsecurity_level: A\nreview_reason: " + "x" * 4300 + "\n---\n# 제목\n"
@@ -225,8 +226,8 @@ LONG_A_HEAD = "---\ndoc_id: D\nallowed_depts: [HR]\nsecurity_level: A\nreview_re
 def test_unreadable_header_closes_even_for_admin_whatever_the_current_level(head, doc_level):
     """머리말이 있는데 못 읽으면 그 판의 등급을 몰라 닫힘: 지금 문서가 C급으로 내려와도 A급이던 판이 ADMIN 에게 열리지 않음."""
     assert len(LONG_A_HEAD) > service.HEAD_CHARS
-    assert header_allows(head, None, ["FIN", "HR"], doc_level) is False
-    assert header_allows(head, ["PUBLIC", "ALL_EMP", "HR"], ["HR"], doc_level) is False
+    assert header_allows(head, None, Shield("A", ("FIN", "HR")), doc_level) is False
+    assert header_allows(head, ["PUBLIC", "ALL_EMP", "HR"], Shield("A", ("HR",)), doc_level) is False
 
 
 def test_long_a_grade_header_is_closed_to_admin_in_view_and_versions_list():
@@ -242,12 +243,12 @@ def test_long_a_grade_header_is_closed_to_admin_in_view_and_versions_list():
 def test_readable_header_without_level_uses_the_documents_level():
     """읽었는데 security_level 이 없거나 A~D 밖이면 지금 문서의 등급(계약 1.2·4.14): 옛 판이 문서 등급 A 면 막히고 아니면 열림."""
     for head in (HEAD.format("HR"), "---\ndoc_id: D\nsecurity_level: Z\nallowed_depts: [HR]\n---\n", "---\ndoc_id: D\nsecurity_level:\nallowed_depts: [HR]\n---\n"):
-        assert header_allows(head, None, ["FIN"], "A") is False and header_allows(head, None, ["FIN"], "C") is True
+        assert header_allows(head, None, Shield("A", ("FIN",)), "A") is False and header_allows(head, None, Shield("A", ("FIN",)), "C") is True
 
 
 def test_header_allows_non_admin_ignores_own_depts_and_level():
-    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "HR"], ["HR"], "A") is True  # 일반은 열람 집합과 겹치면
-    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "FIN"], ["FIN"], "A") is False
+    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "HR"], Shield("A", ("HR",)), "A") is True  # 일반은 열람 집합과 겹치면
+    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "FIN"], Shield("A", ("FIN",)), "A") is False
 
 
 # --- 열기: 현행·이전 버전·조항 위치·배지·흐름도 ------------------------------------------------------------------

@@ -6,7 +6,7 @@
 import asyncio
 import re
 import weakref
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import date
 from typing import NoReturn
 
@@ -19,7 +19,8 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import current_predicate, today_kst
-from rag_shared.policy import denial_reason
+from rag_shared.policy.protection import Shield, denial_reason, read_shield
+from rag_shared.policy.protection_sql import shielded_sql
 from rag_shared.review_cycle import review_due_on
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.version_header import HEAD_CHARS, body_of, header_or_empty
@@ -63,13 +64,13 @@ FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {denied} AND d.doc_id = {doc_id}
 """
 
-# 소속 밖 A급으로 현행 문서 문을 통과하지 못한 ADMIN의 직접 지목만 조회.
+# 소속 밖 A급으로 현행 문서 문을 통과하지 못한 ADMIN의 직접 지목만 조회. `{shielded}` 는 ADMIN 에게 건 조건의 반대
 ADMIN_DENIED_SQL = """
 SELECT lv.doc_version, lv.version_id = v.version_id AS is_current
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
                  JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_status IN ('active', 'archived')
 WHERE {current} AND d.doc_id = {doc_id} AND d.knowledge_pack = ANY({packs}::text[])
-  AND d.security_level = 'A' AND NOT (d.allowed_depts && {own}::text[])
+  AND {shielded}
   AND lv.doc_version = coalesce({doc_version}::varchar, v.doc_version)
 """
 
@@ -139,21 +140,22 @@ def version_level(meta: dict, doc_level: str) -> str:
     return level if level in SECURITY_LEVELS else doc_level
 
 
-def header_allows(head: str, depts: list[str] | None, own_depts: Sequence[str] = (), doc_level: str = "",
+def header_allows(head: str, depts: list[str] | None, shield: Shield | None, doc_level: str = "",
                   meta: dict | None = None) -> bool:
     """이전 버전의 머리말 `allowed_depts` 가 열람 집합과 겹치는지.
     머리말이 없거나 읽을 수 없으면(없음·4,096자에 잘림·YAML 오류·맵이 아님·빈 머리말) 그 판의 등급을 몰라 누구에게나 닫힘(ADMIN 포함, 백엔드 결정 2026-12-01).
-    `depts` None 은 전체(ADMIN)지만 그 판의 등급이 A 면 ADMIN 도 자기 부서(`own_depts`)가 머리말 `allowed_depts` 에 있어야 함(14차 회신 2절 1번, 계약 4.14).
+    `depts` None 은 전체(ADMIN)지만 핵심 보호(`shield`)는 그 판의 등급과 머리말 `allowed_depts` 로 다시 봄(14차 회신 2절 1번, 계약 4.14).
     읽었는데 머리말에 등급이 없는(적기 전에 쓴) 판은 지금 문서의 등급(`doc_level`)으로 판정.
     `meta` 는 같은 `head` 를 이미 읽은 머리말(주면 다시 읽지 않음)."""
     meta = header_or_empty(head) if meta is None else meta
     if not meta:
         return False
-    if depts is None and version_level(meta, doc_level) != "A":
-        return True
     allowed = meta.get("allowed_depts")
-    return (isinstance(allowed, list) and all(isinstance(a, str) for a in allowed)
-            and bool(set(allowed) & set(own_depts if depts is None else depts)))
+    if not (isinstance(allowed, list) and all(isinstance(a, str) for a in allowed)):
+        allowed = []  # 읽을 수 없는 허용 부서는 누구와도 겹치지 않음
+    if depts is None:
+        return shield is None or shield.lets(version_level(meta, doc_level), allowed)
+    return not set(allowed).isdisjoint(depts)
 
 
 def denial_detail(ctx: AuthContext, doc_id: str, via: str, reason: str, trace_id: str, doc_version: str | None = None) -> dict:
@@ -181,8 +183,10 @@ async def _deny(pool, ctx: AuthContext, departments: Mapping[str, str], rules: R
     packs = active_packs(ctx, True)
     denied = denied_predicate(ctx, packs, today)  # ACTIVE ADMIN 은 None
     if denied is None:
-        own = [d for d in (ctx.dept_code, *ctx.extra_depts) if d]
-        sql, args = render(ADMIN_DENIED_SQL, current=current_predicate(today), doc_id=doc_id, packs=packs, own=own,
+        shield = read_shield(ctx)
+        if shield is None:  # 보호로 막히는 문서가 없음
+            raise not_found()
+        sql, args = render(ADMIN_DENIED_SQL, current=current_predicate(today), doc_id=doc_id, packs=packs, shielded=shielded_sql(shield),
                            doc_version=doc_version)
         target = await pool.fetchrow(sql, *args)
         if target is not None:
@@ -223,8 +227,8 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
         await _deny(pool, ctx, settings.departments, rules, doc_id, doc_version, trace_id, ip, today)
 
     depts = visible_set(ctx)
-    own = [x for x in (ctx.dept_code, *ctx.extra_depts) if x]
-    openable = [r for r in rows if r["is_current"] or header_allows(r["head"], depts, own, r["security_level"])]  # 문서 문 + 이전 버전 머리말
+    shield = read_shield(ctx)
+    openable = [r for r in rows if r["is_current"] or header_allows(r["head"], depts, shield, r["security_level"])]  # 문서 문 + 이전 버전 머리말
     wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
     if wanted is None:
         raise not_found()

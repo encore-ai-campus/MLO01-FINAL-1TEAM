@@ -15,11 +15,13 @@ from datetime import date
 from rag_api.auth.context import AuthContext
 from rag_shared.concept_access import usable_concept
 from rag_shared.current_version import current_predicate
+from rag_shared.policy.protection import Shield, read_shield
+from rag_shared.policy.protection_sql import shield_sql
 from rag_shared.sql import Sql, render  # noqa: F401 (바깥에서 acl 로 import 하는 이름을 그대로 둠)
 
 
 def visible_set(ctx: AuthContext) -> list[str] | None:
-    """열람 집합(계획 3.3). None 은 전체(ADMIN, A급 조건은 visible_predicate 가 따로 붙임)."""
+    """열람 집합(계획 3.3). None 은 전체(ADMIN, 핵심 보호 조건 `read_shield` 를 따로 붙임)."""
     if ctx.principal_type == "system":
         return ["PUBLIC", "ALL_EMP"]
     if ctx.principal_type == "user" and ctx.status == "ACTIVE":
@@ -45,9 +47,8 @@ def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d", *, exclu
         sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (depts,))
     if exclude_grade_a:
         sql += Sql(f" AND {d}.security_level <> 'A'")
-    elif depts is None:  # ADMIN: A급은 허용 부서에 자기 부서가 있을 때만(검색·답변 근거·원문 보기·그래프 모두 이 조건)
-        own = [x for x in (ctx.dept_code, *ctx.extra_depts) if x]
-        sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (own,))
+    elif depts is None and (shield := read_shield(ctx)) is not None:  # 검색·답변 근거·원문 보기·그래프 모두 이 조건
+        sql += Sql(" AND ") + shield_sql(shield, d)
     return sql
 
 
@@ -61,8 +62,8 @@ def usable_concepts(ctx: AuthContext, concepts, packs: list[str]) -> list:
 @dataclass(frozen=True)
 class AuthorizationScope:
     """요청자 불변 열람 권한 범위(P0-2). 재검색·필터 완화 과정에서 절대 확대하지 않습니다."""
-    visible_depts: tuple[str, ...] | None  # None 은 ADMIN(A급은 admin_own_depts 로 제한)
-    admin_own_depts: tuple[str, ...]
+    visible_depts: tuple[str, ...] | None  # None 은 전체(ADMIN)
+    shield: Shield | None  # 핵심 보호 조건. 열람 집합이 있는 사람은 그 집합이 이미 막아 None
     packs: tuple[str, ...]
     today: date
     exclude_grade_a: bool = False
@@ -84,10 +85,9 @@ def authorization_scope(ctx: AuthContext, packs: Sequence[str], today: date, *,
                         exclude_grade_a: bool = False) -> AuthorizationScope:
     """요청자 컨텍스트·활성 팩·기준일에서 불변 AuthorizationScope 를 생성하는 유일한 진입점."""
     depts = visible_set(ctx)
-    own = tuple(x for x in (ctx.dept_code, *ctx.extra_depts) if x) if depts is None else ()
     return AuthorizationScope(
         visible_depts=None if depts is None else tuple(depts),
-        admin_own_depts=own,
+        shield=read_shield(ctx) if depts is None else None,
         packs=tuple(packs),
         today=today,
         exclude_grade_a=exclude_grade_a,
@@ -105,8 +105,8 @@ class AccessFilter:
         return self.scope.visible_depts
 
     @property
-    def admin_own_depts(self) -> tuple[str, ...]:
-        return self.scope.admin_own_depts
+    def shield(self) -> Shield | None:
+        return self.scope.shield
 
     @property
     def packs(self) -> tuple[str, ...]:
@@ -156,8 +156,8 @@ def scope_predicate_sql(scope: AuthorizationScope, d: str = "d", v: str = "v") -
         sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (list(scope.visible_depts),))
     if scope.exclude_grade_a:
         sql += Sql(f" AND {d}.security_level <> 'A'")
-    elif scope.visible_depts is None:
-        sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (list(scope.admin_own_depts),))
+    elif scope.shield is not None:
+        sql += Sql(" AND ") + shield_sql(scope.shield, d)
     return sql
 
 

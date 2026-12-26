@@ -7,6 +7,7 @@ from rag_api.knowledge_engine.acl import (AccessFilter, AuthorizationScope, Sear
                                           acl_predicate, active_packs, authorization_scope, criteria_predicate_sql,
                                           denied_predicate, hidden_predicate, predicate, render, scope_predicate_sql,
                                           visible_predicate, visible_set)
+from rag_shared.policy.protection import Shield
 
 NOW = datetime(2026, 11, 21)
 TODAY = date(2026, 11, 25)
@@ -125,7 +126,7 @@ def test_denied_predicate_is_none_for_admin_and_honors_aliases():
 def test_access_filter_derives_benchmark_exclusion_and_translates_to_sql():
     flt = access_filter(ctx(status="ACTIVE", dept="HR", extra=["FIN"]), ["base", "it_service"], TODAY,
                         dept_filter=("FIN",), doc_types=("official_policy",), doc_ids=("D1", "D2"))
-    want_scope = AuthorizationScope(("PUBLIC", "ALL_EMP", "HR", "FIN"), (), ("base", "it_service"), TODAY)
+    want_scope = AuthorizationScope(("PUBLIC", "ALL_EMP", "HR", "FIN"), None, ("base", "it_service"), TODAY)
     want_criteria = SearchCriteria(("FIN",), ("official_policy",), ("D1", "D2"))
     assert flt == AccessFilter(want_scope, want_criteria)
     assert flt.scope == want_scope and flt.criteria == want_criteria
@@ -141,7 +142,7 @@ def test_access_filter_derives_benchmark_exclusion_and_translates_to_sql():
                       ["FIN"], ["official_policy"], ["D1", "D2"])
     with_bm = access_filter(ctx(status="ACTIVE", dept="COMMON", extra=["HR"], role="ADMIN"),
                             ["base", "it_service", "benchmark"], TODAY)
-    assert with_bm.visible_depts is None and with_bm.admin_own_depts == ("COMMON", "HR")
+    assert with_bm.visible_depts is None and with_bm.shield == Shield("A", ("COMMON", "HR"))
     assert with_bm.exclude_benchmark_reference is False
     assert predicate(with_bm) == acl_predicate(ctx(status="ACTIVE", dept="COMMON", extra=["HR"], role="ADMIN"),
                                                ["base", "it_service", "benchmark"], TODAY)

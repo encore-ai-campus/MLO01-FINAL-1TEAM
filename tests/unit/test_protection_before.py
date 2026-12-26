@@ -13,6 +13,7 @@ from rag_api.documents.service import header_allows
 from rag_api.knowledge_engine.acl import acl_predicate, visible_predicate, visible_set
 from rag_pipeline.document_lookup import DocInfo
 from rag_pipeline.ingestion import _can_see
+from rag_shared.policy.protection import read_shield
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "protection_before.json"
 ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
@@ -39,7 +40,7 @@ def _sql(ctx) -> list:
 
 
 def _header(ctx, level: str, head: str) -> bool:
-    return header_allows(head, visible_set(ctx), [d for d in (ctx.dept_code, *ctx.extra_depts) if d], level)
+    return header_allows(head, visible_set(ctx), read_shield(ctx), level)
 
 
 def snapshot() -> dict:

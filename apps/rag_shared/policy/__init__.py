@@ -1,20 +1,12 @@
-"""지키는 규칙(①, `policy_config.md` §2 ① · 정책 설정화 계획 0절 · 4.2): 규칙의 값과 파이썬 판정만 둔다(APP · PIPE 공용).
+"""지키는 규칙(①, `policy_config.md` §2 ① · 정책 설정화 계획 0절 · 4.2): 규칙의 값과 판정(APP · PIPE 공용).
 
-설정(`system_setting`)으로 넓히지 못하는 값이라 코드에 고정한다. SQL 은 내지 않는다 — SQL 을 만드는 자리가 이 값으로 조립한다.
+설정(`system_setting`)으로 넓히지 못하는 값이라 코드에 고정한다. A급 보호는 `protection`, 그 조건의 SQL 은 `protection_sql` 만 낸다.
 """
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any
 
+from rag_shared.policy.protection import ADMIN, GRADE_A, denial_reason  # noqa: F401 (바깥에서 rag_shared.policy 로 가져감)
 from rag_shared.source_check import SECURITY_LEVELS, _dept_list, _grade_fits_depts, _one_of
-
-GRADE_A = "A"
-# 정책 편집 · 감사 조회 · 사전 편집 역할의 상한, 신고 검수 `scope: all` 을 받는 역할(행 거르기 전, 계획 1.2)
-ADMIN = "ADMIN"
-
-
-def denial_reason(level: Any) -> Literal["grade_a_denied", "dept_forbidden"]:
-    """`acl_denied` 감사의 거부 사유: 막은 쪽 등급이 A 면 `grade_a_denied`, 아니면 `dept_forbidden`(열람 범위 밖)."""
-    return "grade_a_denied" if level == GRADE_A else "dept_forbidden"
 
 
 def approval_scope_fits(doc: Mapping[str, Any], head: Mapping[str, Any]) -> bool:
