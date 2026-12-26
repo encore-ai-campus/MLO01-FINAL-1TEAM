@@ -46,10 +46,13 @@ async def record_new_action(conn, action: str, actor: UUID | None, detail: dict,
 
 async def record(conn, action: str, actor: UUID | None, target: UUID | None, detail: dict, ip: str | None) -> UUID:
     """한 줄 쓰고 생성된 `log_id` 를 돌려줌. `detail` 에 비밀번호·토큰·해시를 넣지 않음(부르는 쪽 책임)."""
-    return await conn.fetchval(
+    log_id = await conn.fetchval(
         "INSERT INTO auth_audit_log (action, actor_user_id, target_user_id, detail_json, ip_address)"
         " VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING log_id",
         action, actor, target, json.dumps(detail, ensure_ascii=False), ip)
+    # shortcut: 부르는 쪽 트랜잭션이 되돌아가도 센 채로 남음(asyncpg 에 커밋 뒤 알림이 없음), 정확한 수가 필요하면 이 표를 셈
+    metrics.audit_written(action, detail.get("reason"))
+    return log_id
 
 
 async def got_answer(conn, actor: UUID, trace_id: str) -> bool:
@@ -260,12 +263,14 @@ async def try_record(pool, trace_id: str, action: str, actor: UUID | None, targe
 
 def write_failed(action: str, trace_id: str, error: Exception) -> None:
     """이벤트 로그에 쓰지 못한 것을 운영 로그로 알림(한 건만 나도 알림 대상). 사용자와 원인 글은 넣지 않음."""
+    metrics.audit_lost(action)
     log.error("감사 로그를 쓰지 못함 action=%s %s", action, type(error).__name__,
               extra={"event": "audit.write_failed", "trace_id": trace_id, "code": type(error).__name__})
 
 
 def writes_lost(count: int) -> None:
     """앱을 끌 때 시간 안에 쓰지 못한 것이 몇 건인지. 어느 요청인지는 모으지 않음."""
+    metrics.audit_lost(count=count)
     log.error("앱이 끝날 때까지 감사 로그를 쓰지 못함 %d건", count, extra={"event": "audit.write_failed", "code": "SHUTDOWN"})
 
 

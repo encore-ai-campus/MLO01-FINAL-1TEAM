@@ -7,6 +7,7 @@ from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.qa import service, trail_store
 from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.snapshot import request_departments, request_qa_departments
+from rag_shared import metrics
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.errors import ApiError
@@ -31,5 +32,6 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
         raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from exc
     finally:  # 예외로 끝나도: 근거가 이미 LLM 으로 나갔을 수 있음
         trail.finish(trace_id, response)
+        metrics.answer_finished(trail.ms["total"] / 1000, response and response.result, trail.llm_error, trail.sentences)
         trail_store.save_later(state, trail, asked)
     return response

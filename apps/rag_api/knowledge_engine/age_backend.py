@@ -15,6 +15,7 @@ from rag_api.knowledge_engine.acl import AccessFilter
 from rag_api.knowledge_engine.pg_backend import isolated_tx
 from rag_api.knowledge_engine.ports import Direction, GraphEdge, GraphStore, IndexUnavailable, RelationType
 from rag_api.knowledge_engine.types import GraphBudget
+from rag_shared import metrics
 from rag_shared.age import (DEFAULT_AGE_GRAPH_NAME, RELATION_LABELS, agtype_to_str, agtype_to_uuid, validate_age_graph_name,
                             verify_age_ready)  # noqa: F401
 from rag_shared.errors import DB_UNAVAILABLE
@@ -137,6 +138,7 @@ class FallbackGraphStore:
             code = type(exc.__cause__ or exc).__name__
             log.warning("그래프 어댑터 실패, PG 그래프로 폴백: %s", code,
                         extra={"event": "search.graph_fallback", "code": code})
+            metrics.search_fallback("graph")
             if self.on_fallback is not None:
                 self.on_fallback(exc)
             return await self.fallback.step_edges(

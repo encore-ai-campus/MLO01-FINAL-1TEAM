@@ -19,6 +19,7 @@ from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, Ke
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
 from rag_api.shared.config import Config
+from rag_shared import metrics
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
@@ -165,6 +166,7 @@ class KnowledgeEngine:
         started = time.monotonic()
         result = await self._retrieve(q, who, today)
         result.trace.ms["total"] = round((time.monotonic() - started) * 1000)  # 기다린 시간은 뺌
+        metrics.stages(result.trace.ms)
         await wait_out(started, self.cfg.search_min_ms)
         return result
 
@@ -304,6 +306,7 @@ class KnowledgeEngine:
         except IndexUnavailable as e:
             code = type(e.__cause__ or e).__name__
             log.warning("%s: %s", what, code, extra={"event": "search.keyword_fallback", "code": code})
+            metrics.search_fallback("keyword")
             return None
 
     async def _embed(self, text: str, *, pack: str | None = None, question_text: str | None = None) -> list[float] | None:
@@ -318,11 +321,13 @@ class KnowledgeEngine:
                 if self._embedder_accepts_pack
                 else asyncio.to_thread(self.embedder.embed_query, text)
             )
-            return await asyncio.wait_for(coro, self.cfg.embed_timeout_s)
+            with metrics.embedding():
+                return await asyncio.wait_for(coro, self.cfg.embed_timeout_s)
         except Exception as e:
             # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만. 요청마다 남아 traceback 도 뺌
             log.warning("임베딩 실패, 키워드 채널만 씀: %s", type(e).__name__,
                         extra={"event": "search.fallback", "code": type(e).__name__})
+            metrics.search_fallback("embedding")
             return None
 
     async def _vector(self, vec: asyncio.Future, flt: AccessFilter, k: int) -> list[VectorHit] | None:
@@ -336,6 +341,7 @@ class KnowledgeEngine:
             code = type(e.__cause__ or e).__name__
             log.warning("벡터 검색 실패, 키워드 채널만 씀: %s", code,
                         extra={"event": "search.fallback", "code": code})
+            metrics.search_fallback("vector")
             return None
 
     async def _law_vector(self, vec: asyncio.Future, today: date) -> list[LawRow] | None:
@@ -377,6 +383,7 @@ class KnowledgeEngine:
         except IndexUnavailable as e:
             code = type(e.__cause__ or e).__name__
             log.warning("법령 채널 하나 실패, 남은 채널만 씀: %s", code, extra={"event": "search.fallback", "code": code})
+            metrics.search_fallback("law")
             return None
 
     async def _graph_meta(self, flt: AccessFilter, doc_ids: list[str]) -> dict[str, dict]:

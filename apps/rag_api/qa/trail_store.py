@@ -14,6 +14,7 @@ from uuid import UUID
 from rag_api.audit.later import write_later
 from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.snapshot import AppSettingsSnapshot
+from rag_shared import metrics
 from rag_shared.audit import ShownDoc, got_answer, record, shown_docs
 from rag_shared.current_version import KST
 
@@ -97,6 +98,7 @@ async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str) -> L
     except Exception as e:  # 신고에 답변의 번호를 적지 못함. 기록을 잃은 것은 아님: 임시 줄은 `move_later` 가 옮기고, 그것도 실패하면 `audit.write_failed`
         log.warning("답변과 피드백을 잇지 못함 %s", type(e).__name__,
                     extra={"event": "feedback.link_failed", "trace_id": answer_trace_id, "code": type(e).__name__})
+        metrics.feedback_link_failed()
         return Link(None)
 
 

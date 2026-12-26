@@ -14,6 +14,7 @@ from rag_api.shared.config import Config
 from rag_api.shared.llm_options import origin
 from rag_api.shared.llm_policy import ApproveTransfer, BASE_FIELDS, GRADES, REWRITE_FIELDS, InputScope, Transfer
 from rag_api.shared.llm_transport import MeasuredTransport, Transmission, observe_transmission
+from rag_shared import metrics
 
 T = TypeVar("T", bound=pydantic.BaseModel)
 log = logging.getLogger(__name__)
@@ -145,6 +146,7 @@ class LLMClient:
     async def parse(self, messages: list[dict], schema: type[T], *, scope: InputScope | None = None,
                     transmission: Transmission | None = None, timeout_s: float | None = None,
                     max_tokens: int | None = None, disable_thinking: bool = False) -> T:
+        metrics.llm_called()
         messages = self._authorize(messages, scope)
         try:
             async with asyncio.timeout(self.cfg.llm_slot_wait_s):
