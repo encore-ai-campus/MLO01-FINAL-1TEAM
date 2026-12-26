@@ -37,7 +37,7 @@ class Reading:
         숫자에 바로 붙은 말은 세는 말(2연차)."""
         starts, ends, others = self._edges
         before = self.text[start - 1:start]
-        if start not in starts or end not in ends or before.isdigit():
+        if before.isdigit() or not (start in starts and end in ends):
             return False
         return not before.isalnum() or not any(start <= at < end for at in others)
 
@@ -61,9 +61,8 @@ def analyze(question: str, rules: Rules, name_parts: dict[str, tuple[str, ...]])
     read = Reading(question)
     hit = lambda patterns: any(p.search(question) for p in patterns)
     status, maybe = hit(rules.case_status_patterns) or read.asks(rules.case_status.sure), read.asks(rules.case_status.unsure)
-    personal = hit(rules.personal_lookup_patterns) or maybe or any(map(read.asks, rules.personal_values))
-    guide = next((g.text for g in rules.groupware_guides
-                  if read.has(g.words) or (status or maybe) and read.has(g.status_words)), None)
+    personal = any((hit(rules.personal_lookup_patterns), maybe, *map(read.asks, rules.personal_values)))
+    guide = next((g.text for g in rules.groupware_guides if read.has(g.words + g.status_words if status or maybe else g.words)), None)
     depts = tuple(code for code, parts in name_parts.items()
                   if any(re.search(re.escape(p) + r"\s*(부서|팀|세칙)", question) for p in parts))
     return Analysis(question, hit(rules.procedure_patterns), personal, status, guide, depts)
