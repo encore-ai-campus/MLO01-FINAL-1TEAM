@@ -46,6 +46,7 @@ class Config:
     keyword_top_k: int = 20
     vector_top_k: int = 20
     law_ef_search: int = DEFAULT_LAW_EF_SEARCH  # 법령 벡터 HNSW 후보 폭(pg_backend PgLawIndex)
+    search_min_ms: int = 200  # 찾기 하나가 적어도 걸리는 시간. 볼 수 없는 문서의 낱말이 걸린 시간으로 드러나지 않게. 0 이면 끔
     rrf_k: int = 60
     rrf_weight_keyword: float = 1.0
     rrf_weight_expansion: float = 0.4  # hierarchical 확장 전용 토큰 레인 가중치(> 0)
@@ -175,6 +176,8 @@ class Config:
         for name in ("llm_slot_wait_s", "llm_temperature"):  # 슬롯 대기 0 = 기다리지 않음. temperature nan 이면 요청마다 실패
             if not 0 <= getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 이상 유한한 값이어야 합니다 ({getattr(self, name)})")
+        if isinstance(self.search_min_ms, bool) or self.search_min_ms < 0:
+            raise ValueError(f"SEARCH_MIN_MS: 0 이상이어야 합니다 ({self.search_min_ms})")
         for name in ("llm_max_tokens", "llm_max_concurrency", "embed_max_tokens", "ontology_expansion_limit",
                      "law_ef_search",
                      "graph_max_hops", "graph_max_visited", "graph_max_edges", "graph_frontier_limit", "graph_timeout_ms"):  # 동시 0 이면 모든 답변이 슬롯 초과

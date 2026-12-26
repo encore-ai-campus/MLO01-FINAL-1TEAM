@@ -493,7 +493,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | None = None,
                bench: int = 0, bench_concurrency: int = 1, bench_with_laws: bool = False,
                today: date | None = None) -> None:
-    cfg = Config.from_env()
+    cfg = Config.from_env({**os.environ, "SEARCH_MIN_MS": "0"})  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
     data_dir = Path(os.environ["RAG_DATA_DIR"])
     meta = load_meta(data_dir)
     cases = yaml.safe_load(Path(os.environ["RAG_GOLDEN_QA"]).read_text(encoding="utf-8"))["cases"]

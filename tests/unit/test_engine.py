@@ -4,6 +4,7 @@ import math
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 import uuid
 from uuid import UUID
 
@@ -54,7 +55,7 @@ def row(chunk_id, doc_id="D1", tier=1, lexemes=("지결",), **score):
 
 
 def cfg(**kw):
-    return Config(database_url="x", **kw)
+    return Config(database_url="x", **{"search_min_ms": 0, **kw})
 
 
 _AUTO_ID = object()
@@ -1033,3 +1034,63 @@ def test_engine_caches_embedder_signature_at_init(monkeypatch):
     monkeypatch.setattr(eng_mod.inspect, "signature", fail_signature)
     res = asyncio.run(eng.retrieve(RetrievalQuery("지결"), HR, today=D1))
     assert [c.chunk_id for c in res.chunks] == ["A", "B"]
+
+
+# ---- 찾기의 최소 시간
+
+class Clock:
+    """`engine` 이 보는 가짜 단조 시계. 기다린 만큼 나아감."""
+
+    def __init__(self, monkeypatch):
+        self.now, self.waited, real = 100.0, [], asyncio.sleep
+        monkeypatch.setattr(engine, "time", SimpleNamespace(monotonic=lambda: self.now))
+
+        async def sleep(seconds, result=None):
+            if seconds:
+                self.waited.append(round(seconds, 6))
+                self.now += seconds
+            return await real(0, result)
+        monkeypatch.setattr(engine.asyncio, "sleep", sleep)
+
+
+def timed(clock, takes_ms, least_ms, *, fail=None):
+    """키워드 색인이 `takes_ms` 걸리고 임베딩은 멈춘 찾기. (걸린 ms, 기다린 초)."""
+    class Slow:
+        async def search(self, flt, query, k):
+            clock.now += takes_ms / 1000
+            if fail:
+                raise fail
+            return []
+    ports = FakePorts()
+    eng = KnowledgeEngine(Slow(), ports.vector, ports.laws, ports.graph, ports.store, Embedder(fail=RuntimeError("down")), cfg(search_min_ms=least_ms))
+    clock.waited.clear()
+    started = clock.now
+    try:
+        asyncio.run(eng.retrieve(RetrievalQuery("지결"), HR, today=D1))
+    except IndexUnavailable:
+        pass
+    return round((clock.now - started) * 1000, 3), list(clock.waited)
+
+
+def test_searches_take_the_same_time_whatever_the_hidden_documents_hold(monkeypatch):
+    """임베딩이 멈춘 동안: 어디에도 없는 낱말(1ms)과 볼 수 없는 문서에만 많은 낱말(41ms)."""
+    clock = Clock(monkeypatch)
+    assert timed(clock, 1, 200) == (200, [0.199]) and timed(clock, 41, 200) == (200, [0.159])
+    assert timed(clock, 200, 200) == (200, []) and timed(clock, 350, 200) == (350, [])  # 오래 걸린 찾기는 더 늦추지 않음
+    assert timed(clock, 1, 0) == (1, [])
+
+
+def test_a_failed_search_does_not_wait(monkeypatch):
+    assert timed(Clock(monkeypatch), 1, 200, fail=IndexUnavailable("down")) == (1, [])
+
+
+def test_a_cancelled_search_stops_waiting_at_once():
+    async def go():
+        ports = FakePorts()
+        task = asyncio.ensure_future(ports.engine(config=cfg(search_min_ms=60_000)).retrieve(RetrievalQuery("지결"), HR, today=D1))
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+    asyncio.run(go())

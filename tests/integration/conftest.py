@@ -153,7 +153,7 @@ def api(test_dsn, monkeypatch):
     for k, v in {"DATABASE_URL": test_dsn,
                  "VECTOR_CHANNEL_ENABLED": "true", "EMBED_BASE_URL": "http://127.0.0.1:1/v1",
                  "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(),  # 서버는 토크나이저 없이는 시작하지 않음(계약 3.4)
-                 "LLM_BASE_URL": "http://unused.invalid/v1", "LLM_MODEL": "unused"}.items():
+                 "LLM_BASE_URL": "http://unused.invalid/v1", "LLM_MODEL": "unused", "SEARCH_MIN_MS": "0"}.items():
         monkeypatch.setenv(k, v)
 
     def run(fn, embedder=None, llm=None):

@@ -67,7 +67,7 @@ ACTORS = {
 
 
 def _cfg(**kw) -> Config:
-    return Config(database_url="unused", **kw)
+    return Config(database_url="unused", **{"search_min_ms": 0, **kw})
 
 
 def _front(body: str, depts: str = "ALL_EMP", level: str = "C", extra: str = "") -> str:
@@ -1184,3 +1184,17 @@ def test_pointer_to_another_documents_version_never_shows_its_text(run_ports, po
             assert "SP-HR-B::v1.0::c001" in found
             assert "SP-HR-B::v1.0::c001" not in await DocumentStore(conn).hydrate_chunks(_flt("fin"), found)
     run_ports(check)
+
+
+def test_waiting_out_the_minimum_time_holds_no_connection(ports_env):
+    """연결이 하나뿐이어도 기다리는 찾기 여덟과 다른 질의가 서로 막지 않음."""
+    async def go():
+        async with asyncpg.create_pool(ports_env["dsn"], min_size=1, max_size=1) as pool:
+            eng = build_pg_search(pool, FakeEmbedder(), _cfg(search_min_ms=60_000)).engine
+            waiting = [asyncio.ensure_future(eng.retrieve(RetrievalQuery("계약검증"), ACTORS["fin"], today=TODAY)) for _ in range(8)]
+            await asyncio.sleep(1)  # 찾기는 끝나고 기다리는 중
+            assert not any(t.done() for t in waiting) and await pool.fetchval("SELECT 1", timeout=5) == 1
+            for t in waiting:
+                t.cancel()
+            await asyncio.gather(*waiting, return_exceptions=True)
+    asyncio.run(go())
