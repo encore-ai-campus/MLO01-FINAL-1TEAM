@@ -40,7 +40,7 @@ from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
 from rag_shared.source_check import DOC_ID, ID_PREFIX, SOURCE_ORG_MAX, WHOLE, security_level, validate_source
 from rag_shared.source_header import invalid, with_header
-from rag_shared.upload_formats import FORMATS, shown
+from rag_shared.upload_formats import FORMATS, FormatName, shown
 from rag_shared.workflow_policy import (
     DocumentWorkflowPolicy,
     can_start_upload,
@@ -92,6 +92,8 @@ class JobView(BaseModel):
     accepted_at: str
     finished_at: str | None
     trace_id: str | None
+    source_format: FormatName | None = Field(description="올린 파일의 형식. `md` 가 아니면 서버가 글로 바꾼 판이라 검수 대기 · 반려일 때 "
+                                                         "바뀐 글을 받을 수 있음. 접수를 마치지 못한 작업은 null")
 
 
 class IssuesDetail(ErrorDetail):

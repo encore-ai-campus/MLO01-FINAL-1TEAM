@@ -233,10 +233,12 @@ def test_the_reviewer_and_the_uploader_see_the_format_and_the_warnings(on_site):
     """검수 목록 · 상세는 판에서 읽어, 작업 결과가 정리된 뒤에도 보임. 진행 상태는 접수 경고와 변환 경고를 합침."""
     async def go(s):
         job = await s.accepted("a.docx", FILES["docx"], reason="연락처 010-1234-5678")
-        assert (await s.status(job["job_id"]))["warnings"] == job["warnings"] == ["WARN:PII_IN_REASON:phone_number"]
+        waiting = await s.status(job["job_id"])
+        assert waiting["warnings"] == job["warnings"] == ["WARN:PII_IN_REASON:phone_number"] and waiting["source_format"] == "docx"
         await s.run()
         converted = (await s.version(job["doc_id"]))["convert_warnings"]
-        assert converted and (await s.status(job["job_id"]))["warnings"] == job["warnings"] + converted
+        done = await s.status(job["job_id"])
+        assert converted and (done["warnings"], done["source_format"]) == (job["warnings"] + converted, "docx")
         await s.owner.execute("DELETE FROM pipeline_job_result")
         listed = (await s.call("GET", "?view=review", "admin")).json()["documents"]
         detail = (await s.call("GET", f"/{job['doc_id']}", "fin")).json()
@@ -246,4 +248,9 @@ def test_the_reviewer_and_the_uploader_see_the_format_and_the_warnings(on_site):
         await s.run()
         listed = (await s.call("GET", "?view=review", "admin")).json()["documents"]
         assert [(d["pending"]["source_format"], d["pending"]["warnings"]) for d in listed] == [("docx", converted), ("md", [])]
+        # 반려하면 `pending` 이 비어도 판 목록에 형식이 남아, 화면이 바뀐 글 받기를 보일지 앎
+        version = detail["versions"][0]["version_id"]
+        assert (await s.call("POST", f"/{job['doc_id']}/versions/{version}/reject", json={"reason": "기한이 틀림"})).status_code == 200
+        after = (await s.call("GET", f"/{job['doc_id']}", "fin")).json()
+        assert after["pending"] is None and [(v["version_status"], v["source_format"]) for v in after["versions"]] == [("rejected", "docx")]
     on_site(go)

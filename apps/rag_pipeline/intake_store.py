@@ -85,15 +85,15 @@ class Job:
     finished_at: str | None = None
     trace_id: str | None = None
     requires_review: bool = False
-    source_format: str = MARKDOWN
+    source_format: str | None = MARKDOWN  # 접수 기록이 없는 작업 결과(abandoned)는 모름
 
     def __post_init__(self) -> None:
         self.warnings = normalize_warning_codes(self.warnings)
 
     def view(self) -> dict[str, Any]:
-        """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID·내부 검수 플래그·형식은 내보내지 않음."""
+        """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID·내부 검수 플래그는 내보내지 않음."""
         out = asdict(self)
-        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id", "requires_review", "source_format"):
+        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id", "requires_review"):
             del out[k]
         return out
 
@@ -107,7 +107,7 @@ WHERE left(k, length($1)) = $1 AND substr(k, length($1) + 1) ~ '^[0-9]+$'"""
 
 ACTIVE_JOB_SQL = """
 SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.uploaded_by, i.object_uri, i.object_version_id,
-       i.file_hash, i.intake_id, {warnings} AS warnings,
+       i.file_hash, i.intake_id, i.source_format, {warnings} AS warnings,
        CASE WHEN j.job_status = 'pending' THEN
            (SELECT count(*) FROM pipeline_job p WHERE p.job_status = 'pending' AND p.created_at < j.created_at)
        END AS ahead
@@ -116,7 +116,7 @@ WHERE j.job_id = $1 AND j.job_type = 'ingest'"""
 
 RESULT_SQL = """
 SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
-       i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.created_at,
+       i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.source_format, i.created_at,
        v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings
 FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
 LEFT JOIN document_version v ON v.version_id = r.version_id
@@ -319,7 +319,7 @@ class PgIntake:
             return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                        row["file_hash"], _str(row["intake_id"]), status="accepted" if row["job_status"] == "pending" else "processing",
                        queue_position=row["ahead"], accepted_at=_kst(row["created_at"]),
-                       warnings=row["warnings"] or [], trace_id=row["trace_id"])
+                       warnings=row["warnings"] or [], trace_id=row["trace_id"], source_format=row["source_format"])
         row = await self.pool.fetchrow(RESULT_SQL.format(warnings=warnings), jid)
         if not row:
             return None  # 없거나 작업 결과 보관 기간이 지남(retention_policy.job_result_keep_days, 기본 90일)
@@ -332,4 +332,5 @@ class PgIntake:
         return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
                    version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
-                   finished_at=_kst(row["finished_at"]), warnings=[*(row["warnings"] or []), *(row["convert_warnings"] or [])], trace_id=row["trace_id"])
+                   finished_at=_kst(row["finished_at"]), warnings=[*(row["warnings"] or []), *(row["convert_warnings"] or [])], trace_id=row["trace_id"],
+                   source_format=row["source_format"])

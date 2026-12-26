@@ -274,12 +274,13 @@ def test_pg_status_reloads_the_versioned_warning_array(completed, has_warnings):
                object_uri=None, object_version_id=None, file_hash=None, intake_id=None,
                ahead=0, created_at=now, trace_id=None, outcome="done", version_status="published",
                result_code=None, error_message=None, doc_version="v1", version_id=None, finished_at=now,
-               warnings=["WARN:UNKNOWN_KEY:unrecognized"] if has_warnings else None, convert_warnings=["WARN:CONVERT_IMAGE:2:p3-4", "문서의 글"])
+               warnings=["WARN:UNKNOWN_KEY:unrecognized"] if has_warnings else None, convert_warnings=["WARN:CONVERT_IMAGE:2:p3-4", "문서의 글"],
+               source_format="pdf")
     pool = MagicMock()
     pool.fetchval = AsyncMock(return_value=has_warnings)
     pool.fetchrow = AsyncMock(side_effect=[None, row] if completed else [row])
     job = asyncio.run(ingestion.PgIntake(pool).get(str(uuid.uuid4())))
-    assert job.status == ("published" if completed else "accepted")
+    assert (job.status, job.view()["source_format"]) == ("published" if completed else "accepted", "pdf")
     converted = ["WARN:CONVERT_IMAGE:2:p3-4"] if completed else []  # 판이 생긴 뒤에만. 꼴이 다른 것은 버림
     assert job.warnings == (["WARN:UNKNOWN_KEY:redacted"] if has_warnings else []) + converted
     assert all(("i.warnings AS warnings" if has_warnings else "NULL::text[] AS warnings") in call.args[0]

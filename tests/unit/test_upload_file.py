@@ -44,7 +44,7 @@ def test_a_document_is_stored_whole_behind_a_header_from_the_form(app, name, fil
     job = app.state.intake.jobs[res.json()["job_id"]]
     assert (job.source_format, job.requires_review) == (name, True)  # 관리자가 올려도 검수로
     assert app.state.intake.reservations[job.job_id].source_format == name
-    assert "source_format" not in job.view()
+    assert job.view()["source_format"] == name
     assert "여비규정" not in unicodedata.normalize("NFC", repr(stored[0]["reservation"]) + original.text)  # 파일 이름은 남기지 않음
 
 

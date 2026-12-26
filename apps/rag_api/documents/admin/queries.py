@@ -206,6 +206,7 @@ async def get_document(
                 created_at=_to_kst(v["created_at"]),
                 has_chunks=bool(v["has_chunks"]),
                 pii_purged=v["pii_purged_at"] is not None,
+                source_format=v["source_format"],
                 rejection=rej_obj,
             )
         )

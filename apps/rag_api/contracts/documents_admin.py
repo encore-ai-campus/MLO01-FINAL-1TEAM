@@ -188,6 +188,7 @@ class AdminVersionItem(BaseModel):
     created_at: datetime
     has_chunks: bool
     pii_purged: bool
+    source_format: FormatName = Field(description="올린 파일의 형식. `md` 가 아니면 서버가 글로 바꾼 판")
     rejection: VersionRejection | SupersededRejection | None = None
 
 
