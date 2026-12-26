@@ -231,7 +231,7 @@ async def reactivate_version(
 
 
 async def _job_not_opened(pool, conn, who: Access, job_id: UUID) -> ApiError:
-    """`common.not_opened` 와 같은 일을 작업 번호로. 어느 표에 있든 둘 다 읽어 조회 횟수가 같음."""
+    """문서 번호로 부른 `Access.not_opened` 와 같은 일을 작업 번호로. 어느 표에 있든 둘 다 읽어 조회 횟수가 같음."""
     unseen = None
     for template in (GET_ACTIVE_RESTORE_JOB_SQL, GET_FINISHED_RESTORE_JOB_SQL):
         sql, args = render(template, scope=not_view_sql(viewer(who.ctx)), job_id=job_id)

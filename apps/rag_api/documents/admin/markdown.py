@@ -7,7 +7,7 @@
 from uuid import UUID
 
 from rag_api.documents.admin.access import Access, _review_access, check_can_review, manageable_docs, read_level
-from rag_api.documents.admin.common import DIFF_VERSION_SQL, GET_DOC_SQL, _review_version_changed, not_opened
+from rag_api.documents.admin.common import DIFF_VERSION_SQL, GET_DOC_SQL, _review_version_changed, unseen_reason
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
 from rag_shared.policy.document_view import view_sql, viewer
 from rag_shared.source_header import render_upload
@@ -30,7 +30,7 @@ async def get_version_markdown(pool, doc_id: str, version_id: UUID, who: Access)
         sql, args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=version_id, head=HEAD_CHARS)
         target = await conn.fetchrow(sql, *args)
         if doc is None:  # 볼 수 없으면 검수를 지나가는 관리자도 막힘
-            raise await not_opened(pool, conn, who, doc_id, VIA)
+            raise who.not_opened(pool, doc_id, VIA, await unseen_reason(conn, who, doc_id))
     if target is None:
         raise not_found()
     if reason := _review_access(ctx, doc, target).reason:  # 그 판의 머리말도
