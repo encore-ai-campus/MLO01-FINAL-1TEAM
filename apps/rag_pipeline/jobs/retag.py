@@ -5,7 +5,6 @@
 """
 import logging
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from rag_pipeline.index_dictionary import IndexDictionary
@@ -42,7 +41,6 @@ class Walk:
     dictionary: IndexDictionary
     sweep: Sweep
     deadline: float
-    count: Callable | None = None  # `lineage.retagging` 이 준 셈
 
 
 async def _retag_page(conn, tally, walk: Walk, rows) -> bool:
@@ -52,7 +50,7 @@ async def _retag_page(conn, tally, walk: Walk, rows) -> bool:
             return False
         failed = tally.failed
         with skip_failed(conn, tally):
-            walk.count(row, await retag_one(conn, walk.dictionary, walk.sweep.stage, row))
+            tally.retagged(row, await retag_one(conn, walk.dictionary, walk.sweep.stage, row))
         walk.sweep.redo |= tally.failed > failed
         walk.sweep.after = str(row["id"])
     return True
@@ -95,5 +93,5 @@ async def retag(conn, tally) -> None:
     deadline, ended = time.monotonic() + BUDGET_S, False
     while not ended:
         walk = await _begin(conn, deadline)
-        async with retagging(conn, "nightly", walk.dictionary.fingerprint, tally) as walk.count:
+        async with retagging(conn, "nightly", walk.dictionary.fingerprint, tally):
             ended = await _one_dictionary(conn, tally, walk)

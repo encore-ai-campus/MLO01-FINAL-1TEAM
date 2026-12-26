@@ -4,7 +4,7 @@
 """
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from rag_pipeline.jobs import Tally
@@ -17,22 +17,18 @@ INSERT INTO doc_lineage_event (doc_lineage_key, stage, outcome, metrics_json) VA
 
 
 @asynccontextmanager
-async def retagging(conn, trigger: str, fingerprint: str, tally: Tally) -> AsyncIterator[Callable[[Mapping, int], None]]:
-    """이 사전으로 다시 매기는 동안. 끝나면(사전이 또 바뀌어 멈춰도) `tally` 에 더해진 몫을 한 줄로 적음. 부르는 쪽은 판 하나를 고칠 때마다 받은
-    함수에 그 판과 고친 청크 수를 넘김. 트랜잭션 밖에서 부름: 적지 못해도 이미 커밋된 일은 그대로임."""
-    done, failed, docs = tally.done, tally.failed, set()
-
-    def count(row: Mapping, written: int) -> None:
-        tally.done += written
-        if written and (doc_id := row.get("doc_id")):  # 법령의 판에는 없음
-            docs.add(doc_id)
+async def retagging(conn, trigger: str, fingerprint: str, tally: Tally) -> AsyncIterator[None]:
+    """이 사전으로 다시 매기는 동안. 끝나면(사전이 또 바뀌어 멈춰도) `tally` 에 더해진 몫을 한 줄로 적음. 트랜잭션 밖에서 부름: 적지 못해도
+    이미 커밋된 일은 그대로임."""
+    done, failed = tally.done, tally.failed
+    tally.docs.clear()
     try:
-        yield count
+        yield
     finally:
         done, failed = tally.done - done, tally.failed - failed
         if done or failed:
             await _write(conn, "failed" if failed else "ok", {
-                "trigger": trigger, "dict_version": fingerprint, "chunks_updated": done, "docs_affected": len(docs), "failed": failed})
+                "trigger": trigger, "dict_version": fingerprint, "chunks_updated": done, "docs_affected": len(tally.docs), "failed": failed})
 
 
 async def _write(conn, outcome: str, metrics: dict) -> None:

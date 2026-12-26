@@ -1,8 +1,8 @@
 """정해진 시각 작업(pipeline.md §8). 실행: `python -m rag_pipeline.jobs <이름>`"""
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import asyncpg
 
@@ -33,6 +33,13 @@ class Tally:
     """작업이 도는 동안 채움: 시간 상한에 걸려도 그때까지 한 일이 결과 줄에 남음."""
     done: int = 0
     failed: int = 0
+    docs: set[str] = field(default_factory=set)  # 다시 매기며 청크를 고친 문서
+
+    def retagged(self, row: Mapping, written: int) -> None:
+        """판 하나(`retag_one` 에 준 행)에서 고친 청크 수."""
+        self.done += written
+        if written and (doc_id := row.get("doc_id")):  # 법령의 판에는 없음
+            self.docs.add(doc_id)
 
     def fail(self, error: Exception) -> None:
         self.failed += 1
