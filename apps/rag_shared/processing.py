@@ -62,7 +62,7 @@ class Processed:
 
 
 def read_source(text: str) -> Source:
-    """원본(텍스트 모드로 읽어 BOM·줄바꿈을 맞춘 글) → 머리말·본문. 형식 변환 자리: 지금은 Markdown 만 받음(결정 27)."""
+    """원본(텍스트 모드로 읽어 BOM·줄바꿈을 맞춘 글) → 머리말·본문. 다른 형식은 워커가 먼저 글로 바꿔 넘김(`convert_step`)."""
     if not text.startswith("---"):
         return Source({}, text.strip(), False)
     try:
