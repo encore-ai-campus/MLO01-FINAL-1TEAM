@@ -118,8 +118,8 @@ async def post_feedback(body: FeedbackRequest, request: Request,
                         ctx: Annotated[AuthContext, Depends(require_feedback_user)]) -> FeedbackAccepted:
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "feedback", tid)
-    return await feedback.submit(request.app.state.pool, body, ctx, tid, pii_block=pii_block(request),
-                                 record_mode=request_policy(request, "answer_record").mode)
+    settings = feedback.FeedbackSettings(pii_block(request), request_policy(request, "answer_record").mode)
+    return await feedback.submit(request.app.state.pool, body, ctx, tid, settings=settings)
 
 
 @router.get("/documents/{doc_id}", summary="원문 보기",

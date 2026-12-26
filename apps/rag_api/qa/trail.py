@@ -14,6 +14,7 @@ from rag_api.knowledge_engine.types import RetrievalResult, RetrievedChunk
 from rag_shared.current_version import KST
 
 RESULTS = {"answered": "answered", "insufficient_evidence": "insufficient", "fallback_excerpts": "fallback"}
+SHOWN_IN = {"answered": "evidence", "fallback_excerpts": "excerpts"}  # 문서의 글이 실리는 응답 칸. 근거 부족에는 없음
 NAME_MAX = 200  # 판 이름의 길이 상한. DB CHECK 와 같음
 
 
@@ -88,7 +89,7 @@ class AnswerTrail:
         self.ms["total"] = _elapsed(self.started)
 
     def event(self) -> dict:
-        shown = {item.doc_id for item in getattr(self.response, "evidence", None) or getattr(self.response, "excerpts", None) or ()}
+        shown = {item.doc_id for item in getattr(self.response, SHOWN_IN.get(self.response.result, ""), ())}
         docs = {chunk.doc.doc_id: chunk.doc for chunk in self.evidence}
         return {
             "trace_id": self.response.trace_id, "answered_at": self.answered_at.isoformat(timespec="milliseconds"),

@@ -27,55 +27,74 @@ LINK_LIMIT_S = 1.0  # 잇느라 신고가 기다리는 시간 상한(다른 트�
 
 
 @dataclass(frozen=True)
-class Reader:
-    """답을 받은 사람. 이벤트 로그에만 적음."""
+class Asked:
+    """요청이 시작할 때의 것: 처리하는 동안 설정이 바뀌어도 이 답변은 이 값으로 남김."""
     user_id: UUID
     ip: str | None
+    mode: str
+    snapshot: AppSettingsSnapshot
 
 
-def save_later(state, trail: AnswerTrail, reader: Reader, mode: str, snapshot: AppSettingsSnapshot) -> None:
-    """`state` 는 앱의 것(`pool` · `versions`), `mode` · `snapshot` 은 요청에 고정한 설정."""
-    if mode != "off":
-        write_later(lambda: _save(state, trail, reader, mode, snapshot))
+@dataclass(frozen=True)
+class Kept:
+    """남길 두 줄. `user_id` 와 `ip` 는 이벤트 로그에만 적음."""
+    user_id: UUID
+    ip: str | None
+    answered_at: datetime
+    event: dict
+    run: str
 
 
-async def _save(state, trail: AnswerTrail, reader: Reader, mode: str, snapshot: AppSettingsSnapshot) -> None:
-    trace_id, at = trail.response.trace_id, trail.answered_at
+def save_later(state, trail: AnswerTrail, asked: Asked) -> None:
+    """`state` 는 앱의 것(`pool` · `versions`)."""
+    if asked.mode != "off":
+        write_later(lambda: _save(state, trail, asked))
+
+
+async def _save(state, trail: AnswerTrail, asked: Asked) -> None:
+    write = _write_both if asked.mode == "all" else _hold
     try:
         async with state.pool.acquire() as conn, conn.transaction():
-            data: datetime | None = await conn.fetchval(DATA_VERSION_SQL)
-            event, run = trail.event(), _json(trail.run({
-                **state.versions, "data": data and data.astimezone(KST).isoformat(), "policy": policy_versions(snapshot)}))
-            if mode == "all":
-                await write_both(conn, reader, event, at, run)
-            else:
-                await conn.execute(PENDING_SQL, trace_id, reader.user_id, reader.ip, at, _json(event), run)
+            await write(conn, await _build(conn, state, trail, asked))
     except Exception as e:  # 만드는 중의 오류도 여기로: 조용히 빠지지 않게
-        write_failed(ACTION, trace_id, e)
+        write_failed(ACTION, trail.response.trace_id, e)
 
 
-async def write_both(conn, reader: Reader, event: dict, answered_at: datetime, run: str) -> None:
-    await record(conn, ACTION, reader.user_id, None, event, reader.ip)
-    await conn.execute(RUN_SQL, event["trace_id"], answered_at, run)
+async def _build(conn, state, trail: AnswerTrail, asked: Asked) -> Kept:
+    data: datetime | None = await conn.fetchval(DATA_VERSION_SQL)
+    run = trail.run({**state.versions, "data": data and data.astimezone(KST).isoformat(), "policy": policy_versions(asked.snapshot)})
+    return Kept(asked.user_id, asked.ip, trail.answered_at, trail.event(), _json(run))
 
 
-async def link(conn, reader_id: UUID, answer_trace_id: str | None, mode: str) -> str | None:
+async def _write_both(conn, kept: Kept) -> None:
+    await record(conn, ACTION, kept.user_id, None, kept.event, kept.ip)
+    await conn.execute(RUN_SQL, kept.event["trace_id"], kept.answered_at, kept.run)
+
+
+async def _hold(conn, kept: Kept) -> None:
+    await conn.execute(PENDING_SQL, kept.event["trace_id"], kept.user_id, kept.ip, kept.answered_at, _json(kept.event), kept.run)
+
+
+async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str) -> str | None:
     """피드백이 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변이면 번호를, 아니면 None.
-    임시 줄이 있으면 두 줄로 옮김. 옮기기까지 한 SAVEPOINT 라 무엇이 실패하거나 오래 걸려도 이 안의 일만 되돌아가고 신고는 들어감.
-    `all` 에서도 임시 줄을 봄: `feedback_only` 에서 바꾼 직후에 온 피드백."""
+    한 SAVEPOINT 라 무엇이 실패하거나 오래 걸려도 이 안의 일만 되돌아가고 신고는 들어감."""
     if answer_trace_id is None or mode == "off":
         return None
     try:
         async with asyncio.timeout(LINK_LIMIT_S), conn.transaction():
-            row = await conn.fetchrow(TAKE_SQL, answer_trace_id, reader_id)
-            if row is not None:
-                await write_both(conn, Reader(reader_id, row["ip_address"]), json.loads(row["event"]), row["answered_at"], row["run"])
-            elif not await got_answer(conn, reader_id, answer_trace_id):
-                return None
-            return answer_trace_id
+            theirs = await _move(conn, user_id, answer_trace_id) or await got_answer(conn, user_id, answer_trace_id)
+        return answer_trace_id if theirs else None
     except Exception as e:
         write_failed(ACTION, answer_trace_id, e)
         return None
+
+
+async def _move(conn, user_id: UUID, trace_id: str) -> bool:
+    """기다리던 줄이 있으면 두 줄로 옮김. `all` 에서도 봄: `feedback_only` 에서 바꾼 직후에 온 피드백."""
+    row = await conn.fetchrow(TAKE_SQL, trace_id, user_id)
+    if row is not None:
+        await _write_both(conn, Kept(user_id, row["ip_address"], row["answered_at"], json.loads(row["event"]), row["run"]))
+    return row is not None
 
 
 def _json(value: dict) -> str:

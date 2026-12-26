@@ -1,5 +1,6 @@
 """신고 입력을 보호하고 볼 수 있는 근거만 접수 원장에 기록."""
 from collections.abc import Collection
+from dataclasses import dataclass
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest
@@ -71,15 +72,20 @@ def protect_texts(fields: dict[str, str | None], block: Collection[str]) -> tupl
     return texts, warnings
 
 
-async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str, *, pii_block: Collection[str],
-                 record_mode: str) -> FeedbackAccepted:
-    """`record_mode` 는 회사 설정 `answer_record.mode`."""
-    texts, warnings = protect_texts({field: getattr(body, field) for field in ("question", "answer", "comment")}, pii_block)
+@dataclass(frozen=True)
+class FeedbackSettings:
+    """접수 하나가 쓰는 회사 설정: 요청에 고정한 스냅샷의 값."""
+    pii_block: Collection[str]  # `input_pii_policy.block_types`
+    record_mode: str  # `answer_record.mode`
+
+
+async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str, *, settings: FeedbackSettings) -> FeedbackAccepted:
+    texts, warnings = protect_texts({field: getattr(body, field) for field in ("question", "answer", "comment")}, settings.pii_block)
 
     async with pool.acquire() as conn, conn.transaction():
         allowed = await _read_citations(conn, ctx, body.cited_chunk_ids) if body.cited_chunk_ids else {}
         cited = [chunk_id for chunk_id in body.cited_chunk_ids if chunk_id in allowed]
-        answer = await link(conn, ctx.user_id, body.answer_trace_id, record_mode)
+        answer = await link(conn, ctx.user_id, body.answer_trace_id, settings.record_mode)
         feedback_id = await conn.fetchval(LINKED_INSERT_SQL if answer else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
                                           texts["question"], texts["answer"], texts["comment"], body.feedback_type,
                                           cited, [allowed[chunk_id] for chunk_id in cited], *((answer,) if answer else ()))
