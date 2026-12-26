@@ -69,8 +69,10 @@ async def _choose_vectors(conn, pack, embedder, slots) -> Vectors:
 
 
 def _keep_source(state: dict, vectors: Vectors) -> None:
-    """처음에 고른 쪽을 확인 기록에 적고, 이어 넣을 때 다르면 멈춤: 한 팩에 두 모델의 벡터가 섞이지 않게."""
+    """처음에 고른 쪽을 확인 기록에 적고, 이어 넣을 때 다르면 멈춤: 한 팩에 두 모델의 벡터가 섞이지 않게. 아직 아무것도 넣지 않았으면 다시 고름."""
     source = "computed" if vectors.packed is None else "pack"
+    if not state["changed_count"]:
+        state.pop("vectors", None)
     if (first := state.setdefault("vectors", source)) != source:
         raise InstallError(f"this install began with vectors from '{first}' and would continue with '{source}'; "
                            "use the embedding server settings of the first run")

@@ -232,6 +232,24 @@ def test_the_vector_source_stays_the_same_when_an_install_continues(tmp_path):
     go(check)
 
 
+def test_the_vector_source_can_change_while_nothing_is_installed(tmp_path):
+    root = write_pack(tmp_path, "knowledge", "common", docs=FORMS)
+    add_vectors(root, "chunks.jsonl", [fake_vec(chunk["embed_text"]) for _, chunks in FORMS for chunk in chunks])
+    pack = load_pack(root, tokenizer=TOKENIZER)
+
+    async def check(bench):
+        await bench.owner.execute(FAIL % D)  # 첫 단위
+        with pytest.raises(asyncpg.RaiseError):
+            await install(bench, pack, OtherModel())
+        saved = await state(bench, pack)
+        assert (saved["changed_count"], saved["vectors"]) == (0, "computed")
+        await bench.owner.execute("DROP TRIGGER kp_fail ON document_version")
+        done = await apply_pack(bench.conn, pack, bench.name)
+        assert (done["status"], done["vectors"]) == ("installed", "pack (not compared: no embedding server)")
+        assert (await state(bench, pack))["vectors"] == "pack"
+    go(check)
+
+
 def test_a_pack_waits_for_the_pack_it_requires(tmp_path):
     common = read(tmp_path / "common", concepts=TERMS, docs=FORMS)
     domain = read(tmp_path / "domain", pack_id="it", requires=["common"], docs=[document("STD-OPS-901", knowledge_pack="it_service")],

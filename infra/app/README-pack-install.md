@@ -49,7 +49,7 @@ A pack with chunks may list one more file with its vectors and describe them in 
 | set, and the server returns other vectors | embeds every chunk again | `computed (pack vectors differ …)` |
 | not set | uses the pack's vectors | `pack (not compared: no embedding server)` |
 
-Search compares questions with these vectors, so the question must be embedded by the same model. Set the address whenever the server can be reached. If the installation stops at a comparison error, start the embedding server and run the same command again. An interrupted installation continues with the source of vectors it began with; the installer stops when the settings would switch it.
+Search compares questions with these vectors, so the question must be embedded by the same model. Set the address whenever the server can be reached. If the installation stops at a comparison error, start the embedding server and run the same command again. An interrupted installation continues with the source of vectors it began with, unless it had not put anything in yet; the installer stops when the settings would switch it.
 
 `scripts/build_law_pack.py` writes such a law pack from a database that the law synchronization has filled. `scripts/build_knowledge_packs.py` writes the common and domain packs from the refined documents and the dictionary. Keep pack data out of the repository.
 
