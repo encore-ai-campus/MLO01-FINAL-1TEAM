@@ -1,7 +1,7 @@
 """평가 결과 JSON(eval_retrieval · eval_qa · eval_ragas)을 MLflow 에 올립니다. 지난 결과도 같은 명령입니다.
 
 - 설정은 parameter, 점수는 metric, 판과 해시는 tag. 이름은 W3-R1-02B 3.1 을 따르고, 결과에 없는 것은 `unknown`.
-- 결과 파일의 해시로 찾으므로 두 번 올려도 한 번이고, 올리다 끊긴 것은 다시 부르면 끝납니다.
+- 결과 파일의 해시로 찾으므로 두 번 올려도 한 번이고, 올리다 끊긴 것은 다시 부르면 지우고 새로 올립니다.
 - 질문 · 답변 · 근거의 글이 든 파일은 거절하고, 접속 주소는 빼고 올립니다. 작업 파일(JSONL)은 받지 않습니다.
 - MLflow 패키지 없이 공식 REST API 를 부릅니다. 파일을 두는 자리는 서버가 정합니다(`--artifacts-destination`).
 
@@ -166,7 +166,7 @@ class Server:
         try:
             r = self.client.request(method, f"/api/2.0/{path}", **kwargs)
         except httpx.HTTPError as e:  # 주소에 계정이 들 수 있어 주소는 적지 않음
-            raise SystemExit(f"MLflow 서버에 닿지 못했습니다({type(e).__name__}). 다시 부르면 이어서 올립니다") from None
+            raise SystemExit(f"MLflow 서버에 닿지 못했습니다({type(e).__name__}). 다시 부르면 됩니다") from None
         if missing_ok and r.status_code == 404:
             return None
         if not r.is_success:
@@ -185,24 +185,25 @@ class Server:
     def upload(self, result: Result) -> tuple[str, str]:
         """run 의 번호와 한 일. 이미 끝까지 올라간 것은 건드리지 않음."""
         experiment = self.experiment(f"rag_eval_{result.kind}")
-        # shortcut: 같은 파일을 동시에 두 곳에서 올리면 두 번 남을 수 있음, 여러 사람이 자동으로 올리게 되면 서버 쪽 잠금으로
-        found = self.call("POST", "mlflow/runs/search", json={
-            "experiment_ids": [experiment], "filter": f"tags.result_sha256 = '{result.sha}'", "max_results": 1}).get("runs")
-        run = found[0] if found else self.call("POST", "mlflow/runs/create", json={
+        # shortcut: 같은 파일을 동시에 두 곳에서 올리면 서로 지우거나 두 번 남을 수 있음, 여러 사람이 자동으로 올리게 되면 서버 쪽 잠금으로
+        found = [run["info"] for run in self.call("POST", "mlflow/runs/search", json={
+            "experiment_ids": [experiment], "filter": f"tags.result_sha256 = '{result.sha}'"}).get("runs", [])]
+        for info in found:
+            if info["status"] == "FINISHED":
+                return info["run_id"], "이미 있음"
+        for info in found:  # 끊긴 기록: 올린 설정은 바꿀 수 없어 이어 쓰지 않음
+            self.call("POST", "mlflow/runs/delete", json={"run_id": info["run_id"]})
+        info = self.call("POST", "mlflow/runs/create", json={
             "experiment_id": experiment, "run_name": result.name, "start_time": result.start_ms,
-            "tags": [{"key": "result_sha256", "value": result.sha}]})["run"]
-        info = run["info"]
-        if info["status"] == "FINISHED":
-            return info["run_id"], "이미 있음"
+            "tags": [{"key": "result_sha256", "value": result.sha}]})["run"]["info"]
         self.log(info, result)
-        return info["run_id"], "이어서 올림" if found else "올림"
+        return info["run_id"], "올림"
 
     def log(self, info: dict, result: Result) -> None:
-        # 시각을 run 의 것으로 고정해야 끊긴 뒤 다시 보내도 같은 점수가 한 줄로 남음
         items = {
             "params": [{"key": k, "value": v} for k, v in result.params.items()],
             "tags": [{"key": k, "value": v} for k, v in result.tags.items()],
-            "metrics": [{"key": k, "value": v, "timestamp": info["start_time"], "step": 0} for k, v in result.metrics.items()],
+            "metrics": [{"key": k, "value": v, "timestamp": result.start_ms, "step": 0} for k, v in result.metrics.items()],
         }
         for field, rows in items.items():
             for i in range(0, len(rows), BATCH[field]):

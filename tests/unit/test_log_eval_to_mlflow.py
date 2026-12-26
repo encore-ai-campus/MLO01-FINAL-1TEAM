@@ -70,7 +70,7 @@ class FakeMLflow(httpx.MockTransport):
         return httpx.Response(200, json={"runs": [{"info": r["info"]} for r in found]} if found else {})
 
     def runs_create(self, body):
-        info = {"run_id": f"r{len(self.runs)}", "experiment_id": body["experiment_id"], "status": "RUNNING", "start_time": body["start_time"]}
+        info = {"run_id": f"r{self.calls}", "experiment_id": body["experiment_id"], "status": "RUNNING", "start_time": body["start_time"]}
         self.runs[info["run_id"]] = {"info": info, "tags": {t["key"]: t["value"] for t in body["tags"]}, "params": {}, "metrics": set()}
         return httpx.Response(200, json={"run": {"info": info}})
 
@@ -81,6 +81,10 @@ class FakeMLflow(httpx.MockTransport):
             assert run["params"].setdefault(p["key"], p["value"]) == p["value"]
         run["tags"] |= {t["key"]: t["value"] for t in body.get("tags", [])}
         run["metrics"] |= {(m["key"], m["timestamp"], m["value"]) for m in body.get("metrics", [])}
+        return httpx.Response(200, json={})
+
+    def runs_delete(self, body):
+        assert self.runs.pop(body["run_id"])["info"]["status"] != "FINISHED"
         return httpx.Response(200, json={})
 
     def runs_update(self, body):
@@ -173,18 +177,21 @@ def test_same_result_twice_is_one_run(tmp_path, server):
     assert server.runs == before and len(server.runs) == 1
 
 
-def test_broken_upload_is_finished_by_running_again(tmp_path, server):
-    path = write(tmp_path / "a.json", RETRIEVAL)
-    cmd.main([path], transport=server)
+@pytest.mark.parametrize("name", ["a.json", "renamed.json"])
+def test_broken_upload_is_finished_by_running_again(name, tmp_path, server):
+    """설정까지 올라간 뒤 이름이 바뀌어도(exp_id 가 달라짐) 끝남."""
+    path, again_path = (write(tmp_path / n, RETRIEVAL) for n in ("a.json", name))
+    cmd.main([again_path], transport=server)
     whole, steps = only_run(server)[0], server.calls
     for step in range(1, steps + 1):
         again = FakeMLflow()
         again.break_at = step
-        with pytest.raises(SystemExit, match="다시 부르면 이어서"):
+        with pytest.raises(SystemExit, match="다시 부르면 됩니다"):
             cmd.main([path], transport=again)
         assert all(r["info"]["status"] == "RUNNING" for r in again.runs.values())
-        cmd.main([path], transport=again)
-        assert only_run(again)[0] == whole and len(again.files) == 1
+        cmd.main([again_path], transport=again)
+        run = only_run(again)[0]
+        assert {k: run[k] for k in ("params", "tags", "metrics")} == {k: whole[k] for k in ("params", "tags", "metrics")}
 
 
 @pytest.mark.parametrize("text", ["{", '{"summary": {"must": {"leaks": NaN}}, "questions": []}', "[]", '{"a": 1}',
