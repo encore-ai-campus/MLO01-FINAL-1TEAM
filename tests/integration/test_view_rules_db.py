@@ -74,8 +74,10 @@ def test_searching_by_number_gives_the_same_answer(with_pool, monkeypatch, raw, 
     ("UPDATE document_version SET effective_to = DATE '2020-01-01' WHERE version_id = (SELECT current_version_id FROM document WHERE doc_id = 'T-ALL')",
      "UPDATE document_version SET effective_to = NULL WHERE version_id = (SELECT current_version_id FROM document WHERE doc_id = 'T-ALL')")], ids=["closed", "ended"])
 def test_a_document_closed_after_the_numbers_were_read_does_not_come_out(with_pool, change, back):
-    """번호를 읽은 뒤 닫히거나 효력이 끝난 문서: 본문을 채울 때 처음 조건을 다시 걸어 빠짐."""
+    """번호를 읽은 뒤 닫히거나 효력이 끝난 문서: 본문을 채울 때 처음 조건을 다시 걸어 빠짐. 다시 읽으면 번호에도 없음(남의 문서가 후보 자리를 차지하지 않음)."""
     async def go(pool):
+        version = await pool.fetchval("SELECT current_version_id FROM document WHERE doc_id = 'T-ALL'")
+        read_twice = []
         engine = build_pg_search(pool, FakeEmbedder(), cfg()).engine
         read = engine.store.visible_versions
         who, q = reader(REQUESTERS["fin_hr"], loaded(SPLIT)), RetrievalQuery("출장비 정산 절차 계약 휴가 급여", gate=Gate.READ)
@@ -83,6 +85,7 @@ def test_a_document_closed_after_the_numbers_were_read_does_not_come_out(with_po
         async def closing(flt, limit):
             ids = await read(flt, limit)
             await pool.execute(change)
+            read_twice.extend(version in found for found in (ids, await read(flt, limit)))
             return ids
         before = await engine.retrieve(q, who, today=TODAY)
         engine.store.visible_versions = closing
@@ -90,8 +93,9 @@ def test_a_document_closed_after_the_numbers_were_read_does_not_come_out(with_po
             after = await engine.retrieve(q, who, today=TODAY)
         finally:
             await pool.execute(back)
-        return [{c.doc.doc_id for c in res.chunks} for res in (before, after)]
-    before, after = with_pool(go)
+        return *({c.doc.doc_id for c in res.chunks} for res in (before, after)), read_twice
+    before, after, read_twice = with_pool(go)
+    assert read_twice == [True, False]
     assert "T-ALL" in before and "T-ALL" not in after and after
 
 
