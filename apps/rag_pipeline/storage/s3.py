@@ -10,7 +10,7 @@ import boto3
 from botocore.config import Config as S3Config
 from botocore.exceptions import BotoCoreError, ChecksumError, ClientError, FlexibleChecksumError
 
-from rag_pipeline.config import Config
+from rag_pipeline.config import S3_ATTEMPTS, Config
 from rag_pipeline.storage.address import (
     archive_key,
     archive_uri,
@@ -327,17 +327,13 @@ def _is_intact_archive(result: dict, version_id: str, data: bytes, expected_sha2
     return _checksum_b64(sha256) == result.get("ChecksumSHA256")
 
 
-def make_s3_client(cfg: Config, *, max_attempts: int | None = None):
-    kwargs: dict[str, Any] = {
-        "connect_timeout": cfg.s3_connect_timeout_s,
-        "read_timeout": cfg.s3_read_timeout_s,
-    }
-    if max_attempts is not None:
-        kwargs["retries"] = {"total_max_attempts": max_attempts}
-    return boto3.client("s3", endpoint_url=cfg.s3_endpoint_url, config=S3Config(**kwargs))
+def make_s3_client(cfg: Config, *, max_attempts: int = S3_ATTEMPTS):
+    return boto3.client("s3", endpoint_url=cfg.s3_endpoint_url, config=S3Config(
+        connect_timeout=cfg.s3_connect_timeout_s, read_timeout=cfg.s3_read_timeout_s,
+        retries={"mode": "legacy", "total_max_attempts": max_attempts}))
 
 
-def build_original_store(cfg: Config, *, max_attempts: int | None = None) -> S3OriginalStore:
+def build_original_store(cfg: Config, *, max_attempts: int = S3_ATTEMPTS) -> S3OriginalStore:
     return S3OriginalStore(make_s3_client(cfg, max_attempts=max_attempts), cfg.raw_bucket, kms_key_id=cfg.kms_key_id)
 
 

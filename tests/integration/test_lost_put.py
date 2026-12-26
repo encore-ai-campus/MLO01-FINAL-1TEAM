@@ -1,4 +1,4 @@
-"""저장을 시작했지만 S3 에 원본이 없는 예약: 60분이 지나면 포기로 닫고, 같은 문서를 다시 올릴 수 있음(16차 회신 3절 #5)."""
+"""저장을 시작했지만 S3 에 원본이 없는 예약: 10분이 지나면 포기로 닫고, 같은 문서를 다시 올릴 수 있음(16차 회신 3절 #5)."""
 import asyncio
 from uuid import UUID
 
@@ -27,10 +27,10 @@ async def started(owner, pool, j, minutes):
                         UUID(j.job_id), minutes)
 
 
-def test_a_lost_put_is_closed_after_an_hour_and_the_document_can_be_sent_again():
+def test_a_lost_put_is_closed_after_ten_minutes_and_the_document_can_be_sent_again():
     async def go(s3, bucket, owner, pool, store):
         j, intake = job("IT-FIN-981", bucket), PgIntake(pool)
-        await started(owner, pool, j, 58)
+        await started(owner, pool, j, 9)
         await reconcile_reservations(pool, store)
         assert (await snapshot(owner, j))["job_status"] == "reserved"
         with pytest.raises(ApiError) as busy:
@@ -38,7 +38,7 @@ def test_a_lost_put_is_closed_after_an_hour_and_the_document_can_be_sent_again()
                 await reserve(session, job(j.doc_id, bucket))
         assert busy.value.http_status == 409
 
-        await owner.execute("UPDATE pipeline_job SET reservation_put_started_at = clock_timestamp() - interval '61 minutes'")
+        await owner.execute("UPDATE pipeline_job SET reservation_put_started_at = clock_timestamp() - interval '11 minutes'")
         await reconcile_reservations(pool, store)
         assert await snapshot(owner, j) is None and await receipt(owner, j) is None
         result = await owner.fetchrow("SELECT outcome, result_code, doc_lineage_key, trace_id FROM pipeline_job_result WHERE job_id = $1", UUID(j.job_id))
@@ -54,7 +54,7 @@ def test_a_lost_put_is_closed_after_an_hour_and_the_document_can_be_sent_again()
     scene(go)
 
 
-def test_a_put_that_did_arrive_is_received_even_after_an_hour():
+def test_a_put_that_did_arrive_is_received_however_late_it_is_looked_at():
     async def go(s3, bucket, owner, pool, store):
         j = job("IT-FIN-982", bucket)
         await started(owner, pool, j, 600)
