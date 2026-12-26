@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import model_validator
 
-from rag_shared.workflow_policy import PolicyModel, _check_unique
+from rag_shared.policy.permission import PolicyModel, _check_unique
 
 FeedbackState = Literal["open", "in_review", "resolved", "dismissed"]  # answer_feedback.review_status CHECK(계약 값)
 START_STATE = "open"  # 신고는 늘 open 으로 들어옴(DB 기본값)

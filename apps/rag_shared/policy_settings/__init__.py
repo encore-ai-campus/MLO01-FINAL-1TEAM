@@ -15,6 +15,7 @@ from rag_shared.policy_settings.answer_record import DEFAULT_ANSWER_RECORD, Answ
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DEFAULT_REVIEW_CYCLE, DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DEFAULT_DOCUMENT_TERMS, DocumentTermsPolicy
+from rag_shared.policy_settings.document_workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.law_sync import DEFAULT_LAW_SYNC, LawSyncPolicy
@@ -23,7 +24,6 @@ from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryP
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
 from rag_shared.policy_settings.upload_formats import DEFAULT_UPLOAD_FORMATS, UploadFormatsPolicy
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
 # 옛 환경 변수 → 옮겨 간 자리. 있으면 기동 거부: 회사가 좁힌 파일이 조용히 무시돼 기본값으로 넓어지지 않게(계획 0.3)

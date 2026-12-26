@@ -5,7 +5,7 @@
 from pydantic import model_validator
 
 from rag_shared.cleanse import LABELS, PII_BLOCK
-from rag_shared.workflow_policy import PolicyModel, _check_unique
+from rag_shared.policy.permission import PolicyModel, _check_unique
 
 
 class InputPiiPolicy(PolicyModel):

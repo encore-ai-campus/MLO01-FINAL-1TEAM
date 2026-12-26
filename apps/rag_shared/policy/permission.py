@@ -19,6 +19,7 @@ ALL_ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
 RoleName = Literal["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]
 DocType = Literal["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]
 SecurityLevel = Literal["A", "B", "C", "D"]
+ScopeWord = Literal["all", "own_dept"]
 ANY = ("*",)
 
 
@@ -53,6 +54,11 @@ RESTORES = frozenset({Action.ROLLBACK, Action.REACTIVATE})
 CHANGES = RESTORES | {Action.UPDATE_ACL, Action.CHANGE_OWNER}  # 문서의 종류 · 등급 · 소관을 바꿀 수 있어 바뀔 값도 물어야 하는 행위
 JUDGED_AFTER = ("doc_type", "security_level")  # 바뀐 뒤의 값도 규칙과 견주는 칸
 SCOPE_WORDS = ("all", "own_dept")
+
+
+def _check_unique(values: tuple[str, ...], field: str) -> None:
+    if len(set(values)) != len(values):
+        raise ValueError(f"{field} must not contain duplicate values")
 
 
 def _listed(values: tuple[str, ...]) -> tuple[str, ...]:
