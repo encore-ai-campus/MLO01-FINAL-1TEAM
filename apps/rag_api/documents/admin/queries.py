@@ -28,6 +28,7 @@ from rag_api.documents.admin.access import (
     check_can_view_version,
     manageable_docs,
     pending_version,
+    read_level,
 )
 from rag_api.documents.admin.common import (
     DETAIL_VERSIONS_SQL,
@@ -50,7 +51,7 @@ from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
 from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy.permission import Action, decide, permitted
-from rag_shared.policy.protection import GRADE_A, Gate, blocks
+from rag_shared.policy.protection import Gate, blocks
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.sql import Sql, render
@@ -278,11 +279,10 @@ async def get_version_diff(
         review_reason=_classify_reason(target_meta, doc["review_reason"]),
     )
 
-    # 연 사람이 누구든 대기 판의 본문을 읽은 것이라 늘 한 줄(22차 1-1: 응답 밖에서 쓰고, 못 써도 200). 등급은 문서와 대기 판 가운데 엄한 쪽
-    level = GRADE_A if access.reason is not None else min(doc["security_level"], pending_version(doc, target).security_level)
+    # 연 사람이 누구든 대기 판의 본문을 읽은 것이라 늘 한 줄(22차 1-1: 응답 밖에서 쓰고, 못 써도 200)
     audit_later(pool, trace_id, who.ctx.user_id, {
         "doc_id": doc_id, "version_id": str(target["version_id"]), "doc_version": target["doc_version"],
-        "security_level": level, "via": "review_diff", "trace_id": trace_id}, who.ip, action="doc_view")
+        "security_level": read_level(doc, target), "via": "review_diff", "trace_id": trace_id}, who.ip, action="doc_view")
 
     return VersionDiffResponse(
         doc_id=doc_id,

@@ -11,7 +11,7 @@ from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import permission
 from rag_shared.policy.permission import Action, Decision, Granted, covers, decide
 from rag_shared.policy.permission_sql import any_of, visible_clauses
-from rag_shared.policy.protection import Gate, blocks, is_outside, passes_outside
+from rag_shared.policy.protection import GRADE_A, Gate, blocks, is_outside, passes_outside
 from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.source_check import DOC_TYPES
@@ -111,6 +111,12 @@ def pending_version(doc: Mapping[str, Any], target: Mapping[str, Any], meta: Map
     if meta is None:
         meta = split_header(target["head"])[0]
     return PendingVersion(valid_pending_doc_type(meta) or doc["doc_type"], version_level(meta, doc["security_level"]), target.get("uploaded_by"))
+
+
+def read_level(doc: Mapping[str, Any], target: Mapping[str, Any]) -> str:
+    """검수 화면의 글(변경점 · 바뀐 글)을 읽은 기록(`doc_view`)의 등급: 문서와 그 판 가운데 엄한 쪽, 판의 머리말을 못 읽으면 A."""
+    meta = split_header(target["head"])[0]
+    return min(doc["security_level"], version_level(meta, doc["security_level"])) if meta else GRADE_A
 
 
 def check_can_view_version(who: Access, doc: Mapping[str, Any], target: Mapping[str, Any]) -> None:

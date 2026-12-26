@@ -9,7 +9,7 @@ from typing import Any
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
-from rag_api.documents.admin.access import Access, _review_access, check_can_view_version, manageable_docs
+from rag_api.documents.admin.access import Access, _review_access, check_can_view_version, manageable_docs, read_level
 from rag_api.documents.admin.common import DIFF_VERSION_SQL, GET_DOC_SQL, _review_version_changed
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
 from rag_api.knowledge_engine.acl import visible_set
@@ -54,5 +54,5 @@ async def get_version_markdown(pool, doc_id: str, version_id: UUID, who: Access)
     text = render_upload(doc, target["raw_markdown"], effective_from=target["effective_from"], effective_to=target["effective_to"])
     audit_later(pool, trace_id, ctx.user_id, {
         "doc_id": doc_id, "version_id": str(version_id), "doc_version": target["doc_version"],
-        "security_level": doc["security_level"], "via": VIA, "trace_id": trace_id}, ip, action="doc_view")
+        "security_level": read_level(doc, target), "via": VIA, "trace_id": trace_id}, ip, action="doc_view")
     return f"{doc_id}_{target['doc_version']}.md", text

@@ -44,6 +44,26 @@ def test_opening_a_pending_version_is_always_one_view_and_a_blocked_one_is_none(
     asyncio.run(run())
 
 
+def test_the_same_version_leaves_the_same_grade_on_the_screen_and_as_a_file():
+    """B급 문서에 A급으로 쓰인 대기 판, A급 문서에 B급으로 쓰인 대기 판: 변경점으로 봐도 파일로 받아도 A."""
+    async def run():
+        async with seeded() as db:
+            await db.owner.execute("UPDATE document_version SET source_format = 'pdf', raw_markdown = replace(raw_markdown, 'security_level: B', 'security_level: A') WHERE version_id = $1", VERSIONS["R-SELF", "v1.0"])
+            await db.owner.execute("UPDATE document_version SET source_format = 'pdf', raw_markdown = replace(raw_markdown, 'security_level: A', 'security_level: B') WHERE version_id = $1", VERSIONS["R-A-IN", "v1.2"])
+            conn = await asyncpg.connect(db.dsn("rag_app"), server_settings={"timezone": "Asia/Seoul"})
+            try:
+                call = Tries(conn)
+                call.rules([ADMIN_ALL])
+                for doc, tag in (("R-SELF", "v1.0"), ("R-A-IN", "v1.2")):
+                    for kind, via in (("diff", "review_diff"), ("markdown", "version_markdown")):
+                        got = await call("fin", "GET", diff(doc, tag).replace("/diff", f"/{kind}"))
+                        assert (got["status"], [(a, d["via"], d["security_level"]) for a, _, d in got["audit"]]) == (200, [("doc_view", via, "A")]), (doc, kind)
+            finally:
+                await conn.close()
+
+    asyncio.run(run())
+
+
 def test_a_pending_header_longer_than_what_the_list_reads_is_answered_alike_everywhere():
     """머리말이 목록이 읽는 길이(4,096자)를 넘는 판: 목록 · 버튼 · 변경점 · 반려가 모두 못 읽은 것으로 봄. 전사 관리자만 지나감."""
     async def run():
