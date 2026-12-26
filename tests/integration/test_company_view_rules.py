@@ -258,3 +258,32 @@ def test_the_narrowed_admin_does_not_read_the_answer_that_carries_the_document(m
             await save(client, KEY, raw, 1)
             assert await report() == (None, None, "LGL")
     asyncio.run(run())
+
+
+def test_a_document_closed_by_the_company_is_recorded_when_opened_by_number_in_management(monkeypatch):
+    """규칙으로 못 보게 된 문서를 관리의 길에서 번호로 부르면 404 이고 감사에 한 줄. 기본 규칙으로 까닭을 읽으면 볼 수 있는 문서라 남지 않음."""
+    async def run():
+        async with both_apps(monkeypatch) as (owner, client, _):
+            for key, value in zip(("document_permissions", "upload_review_permissions"), narrow_the_other_two(), strict=True):
+                await save(client, key, value)
+            await save(client, KEY, COMPANIES["시스템 관리자도 다른 부서 B급을 못 봄"])
+            for doc in ("V-LGL-B", "V-NONE"):
+                assert (await client.get(f"/admin/v1/documents/{doc}", headers={"x-actor": "admin"})).status_code == 404
+            await later.drain()
+            rows = await owner.fetch("SELECT detail_json ->> 'doc_id' AS doc, detail_json ->> 'via' AS via, detail_json ->> 'reason' AS why FROM auth_audit_log WHERE action = 'acl_denied'")
+            assert [tuple(r) for r in rows] == [("V-LGL-B", "review", "dept_forbidden")]
+    asyncio.run(run())
+
+
+def test_a_report_keeps_only_the_numbers_the_company_lets_the_reporter_read(monkeypatch):
+    async def run():
+        async with both_apps(monkeypatch) as (owner, client, _):
+            async def stored() -> list:
+                r = await client.post("/api/v1/feedback", headers={"x-actor": "new_hr"}, json={
+                    "feedback_type": "error_report", "question": WORDS, "cited_chunk_ids": ["V-HR-B::v2.0::c001", "V-ALL-C::v2.0::c001"]})
+                assert r.status_code == 201, r.text
+                return await owner.fetchval("SELECT cited_chunk_ids FROM answer_feedback WHERE feedback_id = $1::text::uuid", r.json()["feedback_id"])
+            assert await stored() == ["V-HR-B::v2.0::c001", "V-ALL-C::v2.0::c001"]
+            await save(client, KEY, COMPANIES["신입은 자기 부서만"])
+            assert await stored() == ["V-HR-B::v2.0::c001", None]
+    asyncio.run(run())

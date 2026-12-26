@@ -165,3 +165,10 @@ def test_the_search_reads_what_is_written_outside_functions(source):
                                   "return 'UPDATE document SET allowed_depts = $1::text[] WHERE doc_id = $2'"])
 def test_asking_or_passing_the_values_on_is_not_a_check(body):
     assert not view_checks(f"def f(ctx, doc, form, body):\n    {body}\n")
+
+
+def test_the_range_is_made_only_from_the_rules_of_the_request():
+    """볼 수 있는 범위(`viewer` · `reader`)를 만드는 곳은 `request_reader` 하나. 다른 파일이 기본 규칙이나 옛 규칙으로 만들면 회사가 닫은 문서가 열림."""
+    made = {path.relative_to(APPS).as_posix() for path in APPS.rglob("*.py") for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(n, ast.ImportFrom) and n.module == "rag_shared.policy.document_view" and {a.name for a in n.names} & {"viewer", "reader"}}
+    assert made == {"rag_shared/policy_settings/__init__.py"}
