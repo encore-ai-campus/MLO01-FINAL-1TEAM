@@ -14,6 +14,7 @@ from uuid import UUID
 import asyncpg
 from starlette.requests import Request
 
+from rag_shared import metrics
 from rag_shared.errors import ApiError
 from rag_shared.sql import Sql, render
 
@@ -28,6 +29,7 @@ AUDIT_ACTIONS = (
     "review_revoke", "builder_publish", "pack_switch", "dict_update", "relation_type_update", "doc_view", "doc_upload",
     "audit_log_view", "golden_export", "policy_update", "ojt_update", "qa_answer",
 )
+metrics.audit_actions(AUDIT_ACTIONS)
 
 
 async def record_new_action(conn, action: str, actor: UUID | None, detail: dict, ip: str | None) -> UUID:

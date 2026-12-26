@@ -1,0 +1,282 @@
+"""지표(`architecture.md` 7.5): 이름 · 라벨 · 버킷의 표와, 흐름 코드가 한 줄로 부르는 함수. 지표 이름은 이 파일만 앎.
+
+- 이벤트 로그 · 상태 표 · 요청 처리를 센 수치일 뿐 새 기록이 아님. 라벨은 코드나 DB 에 목록이 정해진 값만이고, 목록에 없는 값은 `other`.
+  번호(요청 · 문서 · 판 · 작업) · 사용자 · 부서 · 주소는 라벨에 넣지 않음.
+- 세다가 난 오류는 삼킴: 지표 때문에 요청이나 작업이 실패하지 않음.
+- 한 프로세스의 값만 냄. 한 앱을 여러 프로세스로 띄우려면(`uvicorn --workers`) `prometheus_client` 의 multiprocess 모드로 바꿔야 함.
+"""
+import time
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from http import HTTPStatus
+
+from fastapi import FastAPI, Response
+from prometheus_client import (CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, disable_created_metrics,
+                               generate_latest, start_http_server)
+from prometheus_client.core import GaugeMetricFamily
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+PATH = "/metrics"
+OTHER = "other"
+# 목표가 검색 1초 · 답변 5초(요구사항 T4-02)라 1 과 5 가 경계에 있어야 함
+LATENCY = (.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 20, 30, 60)
+REFLECTED = (1, 2.5, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600)  # 반영 목표 10 ~ 15초(pipeline.md 4.8)
+SLOT_WAIT = (.1, .5, 1, 2.5, 5, 10, 30, 60, 300)
+disable_created_metrics()  # 시계열마다 하나씩 더 나오는 `_created` 는 쓰는 곳이 없음
+
+_known: dict[object, frozenset[str]] = {}  # 라벨이 있는 지표 → 받는 값
+
+
+def _allow(metric, values: Iterable[str], *, preset: bool = True) -> None:
+    """`preset` 이면 0 부터 내보냄: 처음 난 한 건도 늘어난 것으로 보이게(없던 시계열이 1 로 나타나면 `increase()` 는 0)."""
+    _known[metric] = frozenset(values)
+    for value in (*values, OTHER) if preset else ():
+        metric.labels(value)
+
+
+def _labelled(kind, name: str, label: str, values: Iterable[str], **options):
+    metric = kind(name, name, [label], registry=None, **options)
+    _allow(metric, values)
+    return metric
+
+
+def _plain(kind, name: str, **options):
+    return kind(name, name, registry=None, **options)
+
+
+# 앞의 넷은 인프라의 모니터링이 받기로 한 이름(infra/monitoring/README.md)
+HTTP_REQUESTS = Counter("http_requests_total", "http_requests_total", ["status"], registry=None)
+_allow(HTTP_REQUESTS, [str(code.value) for code in HTTPStatus], preset=False)
+HTTP_SECONDS = _plain(Histogram, "http_request_duration_seconds", buckets=LATENCY)
+JOBS_ENDED = _labelled(Counter, "pipeline_documents_total", "outcome", ("done", "skipped", "failed"))
+LAST_SUCCESS = _plain(Gauge, "pipeline_last_success_timestamp_seconds")
+
+SEARCH_SECONDS = _plain(Histogram, "rag_search_latency_seconds", buckets=LATENCY)
+QA_SECONDS = _plain(Histogram, "rag_qa_latency_seconds", buckets=LATENCY)
+EMBED_SECONDS = _plain(Histogram, "rag_embed_latency_seconds", buckets=LATENCY)
+STAGE_SECONDS = _labelled(Histogram, "rag_ke_stage_duration_seconds", "stage",
+                          ("embed", "versions", "keyword", "vector", "hydrate", "graph", "total"), buckets=LATENCY)
+SEARCH_FALLBACKS = _labelled(Counter, "rag_search_fallback_total", "reason", ("embedding", "vector", "keyword", "law", "graph"))
+QA_FALLBACKS = _labelled(Counter, "rag_qa_fallback_total", "reason", ("LLM_UNAVAILABLE", "LLM_TIMEOUT", "LLM_SATURATED"))
+SEARCH_LLM_CALLS = _plain(Counter, "rag_search_llm_calls_total")
+ACL_DENIED = _labelled(Counter, "rag_acl_denied_requests_total", "reason",
+                       ("dept_forbidden", "grade_a_denied", "not_found", "role_required", "header_unreadable"))
+QA_INSUFFICIENT = _plain(Counter, "rag_qa_insufficient_total")
+CITATIONS_DROPPED = _plain(Counter, "rag_qa_citations_dropped_total")
+FEEDBACK_LINK_FAILURES = _plain(Counter, "rag_feedback_link_failures_total")
+AUDIT_EVENTS = Counter("rag_audit_events_total", "rag_audit_events_total", ["action"], registry=None)  # 값은 `audit_actions`
+AUDIT_FAILURES = Counter("rag_audit_write_failures_total", "rag_audit_write_failures_total", ["action"], registry=None)
+
+REFLECTED_SECONDS = _plain(Histogram, "rag_ingest_duration_seconds", buckets=REFLECTED)
+SLOT_WAIT_SECONDS = _plain(Histogram, "rag_ingest_embed_slot_wait_seconds", buckets=SLOT_WAIT)
+RECONCILE_FOUND = _labelled(Counter, "rag_reconcile_diff_total", "kind", ("reservation", "noncurrent_chunks", "archive"))
+# DB 에서 읽은 수: `db_counts` 의 이름 → (지표, 라벨)
+DB_COUNTS = {
+    "queue": ("rag_ingest_queue_items", "status"),
+    "oldest_pending_s": ("rag_ingest_queue_oldest_pending_seconds", None),
+    "stuck": ("rag_ingest_processing_stuck_items", None),
+    "checkpoint_age_s": ("rag_pipeline_checkpoint_age_seconds", "pipeline"),
+    "pending_review": ("rag_documents_pending_review_items", None),
+    "unverified": ("rag_documents_unverified_items", None),
+    "inconsistent": ("rag_documents_consistency_errors", None),
+}
+
+
+class _DbCounts:
+    """마지막으로 읽은 DB 의 수. 못 읽었거나 읽은 지 오래면 아무것도 내지 않음: 옛 값을 새것처럼 보이지 않게(값이 없는 것은 `absent()` 로 알림)."""
+
+    def __init__(self) -> None:
+        self.read: tuple[Mapping, float] = ({}, 0.0)  # 값, 언제까지 새것인지
+
+    def collect(self) -> Iterator[GaugeMetricFamily]:
+        values, fresh_until = self.read
+        if not values or time.monotonic() > fresh_until:
+            return
+        for key, (name, label) in DB_COUNTS.items():
+            family = GaugeMetricFamily(name, name, labels=[label] if label else [])
+            for value, number in values[key].items() if label else (("", values[key]),):
+                family.add_metric([value] if label else [], number)
+            yield family
+
+
+_db_counts = _DbCounts()
+_AUDIT = (AUDIT_EVENTS, AUDIT_FAILURES)
+PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, *_AUDIT)
+API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,
+       QA_INSUFFICIENT, CITATIONS_DROPPED, FEEDBACK_LINK_FAILURES)
+WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, SLOT_WAIT_SECONDS, RECONCILE_FOUND, _db_counts, *_AUDIT)
+
+
+def registry(collectors: Iterable) -> CollectorRegistry:
+    made = CollectorRegistry()
+    for collector in collectors:
+        made.register(collector)
+    return made
+
+
+# --- 내보내기 ----------------------------------------------------------------------------------------------------
+class RequestMetrics:
+    """응답의 수와 시간. 시간은 응답이 시작될 때까지: 진행 상태(SSE)와 내려받기는 몇 분씩 이어져 응답 시간이 아님. 수집 요청 자신은 뺌."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] == PATH:
+            return await self.app(scope, receive, send)
+        started, answered = time.monotonic(), False
+
+        async def counted(message) -> None:
+            nonlocal answered
+            if message["type"] == "http.response.start":
+                answered = True
+                _request_done(message["status"], time.monotonic() - started)
+            await send(message)
+        try:
+            await self.app(scope, receive, counted)
+        except Exception:  # 처리하지 못한 예외의 500 은 이 미들웨어 바깥(ServerErrorMiddleware)에서 나감
+            if not answered:
+                _request_done(500, time.monotonic() - started)
+            raise
+
+
+def install(app: FastAPI, collectors: Iterable) -> None:
+    """`/metrics` 를 엶. 로그인 없이 열리므로 수치만 있음. 앞단이 바깥으로 내보내지 않게 하는 것은 인프라."""
+    own = registry(collectors)
+    app.add_middleware(RequestMetrics)
+
+    @app.get(PATH, include_in_schema=False)
+    async def metrics() -> Response:
+        return Response(generate_latest(own), media_type=CONTENT_TYPE_LATEST, headers={"Cache-Control": "no-store"})
+
+
+def serve_worker(port: int, address: str) -> None:
+    """HTTP 앱이 아닌 워커의 `/metrics`: 데몬 스레드라 프로세스와 함께 끝남. 포트를 열지 못하면 `OSError`."""
+    start_http_server(port, address, registry(WORKER))
+
+
+# --- 세기 --------------------------------------------------------------------------------------------------------
+def _child(metric, label: str | None):
+    if label is None:
+        return metric
+    return metric.labels(label if label in _known[metric] else OTHER)
+
+
+def _add(metric, label: str | None = None, count: int = 1) -> None:
+    with suppress(Exception):
+        _child(metric, label).inc(count)
+
+
+def _observe(metric, seconds: float, label: str | None = None) -> None:
+    with suppress(Exception):
+        _child(metric, label).observe(seconds)
+
+
+@contextmanager
+def _timed(metric) -> Iterator[None]:
+    """실패한 것도 잼: 시간 제한까지 기다린 요청이 빠지지 않게."""
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        _observe(metric, time.monotonic() - started)
+
+
+def _request_done(status: int, seconds: float) -> None:
+    _add(HTTP_REQUESTS, str(status))
+    _observe(HTTP_SECONDS, seconds)
+
+
+_searching: ContextVar[bool] = ContextVar("searching", default=False)
+
+
+@contextmanager
+def search() -> Iterator[None]:
+    """검색 한 번. 이 안에서 생성 LLM 을 부르면 `llm_called` 가 셈."""
+    token = _searching.set(True)
+    try:
+        with _timed(SEARCH_SECONDS):
+            yield
+    finally:
+        _searching.reset(token)
+
+
+def llm_called() -> None:
+    """생성 LLM 을 부르는 한 자리에서. 검색 도중이면 셈(늘 0 이어야 함)."""
+    if _searching.get():
+        _add(SEARCH_LLM_CALLS)
+
+
+def embedding():
+    """질문 임베딩 한 번."""
+    return _timed(EMBED_SECONDS)
+
+
+def stages(ms: Mapping[str, int]) -> None:
+    for stage, spent in ms.items():
+        _observe(STAGE_SECONDS, spent / 1000, stage)
+
+
+def search_fallback(reason: str) -> None:
+    _add(SEARCH_FALLBACKS, reason)
+
+
+def answer_finished(seconds: float, result: str | None, llm_error: str | None, sentences: Mapping[str, int] | None) -> None:
+    """답변 한 번. `result` 가 None 이면 예외로 끝난 것, `sentences` 는 LLM 이 쓴 문장 수와 인용 확인 뒤 남은 수."""
+    _observe(QA_SECONDS, seconds)
+    if llm_error is not None:
+        _add(QA_FALLBACKS, llm_error)
+    if result == "insufficient_evidence":
+        _add(QA_INSUFFICIENT)
+    if sentences is not None:
+        _add(CITATIONS_DROPPED, count=sentences["written"] - sentences["kept"])
+
+
+def feedback_link_failed() -> None:
+    _add(FEEDBACK_LINK_FAILURES)
+
+
+def audit_actions(actions: Iterable[str]) -> None:
+    """감사 종류의 목록은 `audit.py` 에 하나."""
+    for metric in _AUDIT:
+        _allow(metric, actions)
+
+
+def audit_written(action: str, reason: str | None) -> None:
+    _add(AUDIT_EVENTS, action)
+    if action == "acl_denied":
+        _add(ACL_DENIED, reason or OTHER)
+
+
+def audit_lost(action: str = OTHER, count: int = 1) -> None:
+    _add(AUDIT_FAILURES, action, count)
+
+
+def job_ended(outcome: str | None, reflected_s: float | None) -> None:
+    """워커가 끝낸 작업 하나. `outcome` 이 None 이면 아직 끝나지 않음(다시 시도). `reflected_s` 는 접수부터 게시까지, 게시한 것이 아니면 None."""
+    if outcome is None:
+        return
+    _add(JOBS_ENDED, outcome)
+    if outcome != "failed":
+        with suppress(Exception):
+            LAST_SUCCESS.set_to_current_time()
+    if reflected_s is not None:
+        _observe(REFLECTED_SECONDS, reflected_s)
+
+
+def embed_slot_waited(seconds: float) -> None:
+    _observe(SLOT_WAIT_SECONDS, seconds)
+
+
+def reconcile_found(kind: str, count: int = 1) -> None:
+    _add(RECONCILE_FOUND, kind, count)
+
+
+def db_counts(values: Mapping, fresh_s: float) -> None:
+    """방금 읽은 DB 의 수(`DB_COUNTS` 의 이름마다). 다음에 읽지 못해도 `fresh_s` 뒤에는 내지 않음."""
+    _db_counts.read = (values, time.monotonic() + fresh_s)
+
+
+def db_counts_unknown() -> None:
+    _db_counts.read = ({}, 0.0)

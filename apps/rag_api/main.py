@@ -34,7 +34,7 @@ from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import ApproveTransfer, LLMClient
 from rag_api.shared.llm_options import origin
 from rag_api.shared.llm_policy import TransferPolicy
-from rag_shared import logs
+from rag_shared import logs, metrics
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
@@ -233,6 +233,7 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
     local_auth.install(app)
     # 본문 크기 상한도 여기서만. FastAPI(max_body_size=…)를 적으면 라우트마다 물려받아 회사 한도를 덮음
     app.add_middleware(RequestLimitsMiddleware)
+    metrics.install(app, metrics.API)  # 뒤에 더한 것이 바깥: 본문 크기로 끊은 413 도 셈
     if auth_resolver is not None:
         install_auth_resolver(app, auth_resolver)
     if mcp_auth_resolver is not None:

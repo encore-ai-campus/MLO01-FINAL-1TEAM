@@ -19,7 +19,7 @@ from rag_pipeline.config import Config
 from rag_pipeline.reservation_locks import LOCK_SESSION
 from rag_pipeline.settings_snapshot import load_pipe_snapshot, reload_pipe_snapshot
 from rag_pipeline.storage import build_original_store, check_store
-from rag_shared import logs
+from rag_shared import logs, metrics
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
@@ -108,6 +108,7 @@ def create_app(
     app = FastAPI(title="rag_pipeline", lifespan=lifespan)
     # 본문 크기 상한은 여기서만(업로드만 더 큼). FastAPI · 라우트의 max_body_size 를 적으면 회사 한도를 덮음
     app.add_middleware(RequestLimitsMiddleware, upload_path=ingestion.router.prefix)
+    metrics.install(app, metrics.PIPE)  # 뒤에 더한 것이 바깥: 본문 크기로 끊은 413 도 셈
     if upload_review_policy is not None:  # 시험 통로: 설정 스냅샷의 upload_review_permissions 를 덮음(workflow_policy.upload_review_policy)
         app.state.upload_review_policy = upload_review_policy
     app.include_router(ingestion.router)
