@@ -37,9 +37,9 @@ from rag_api.documents.admin.common import (
     _to_kst,
     build_document,
     can_view_rejection,
+    check_can_view_version,
     diff_markdown,
     scope_predicate,
-    valid_pending_doc_type,
 )
 from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, not_found
 from rag_shared import audit
@@ -262,18 +262,7 @@ async def get_version_diff(
             raise _review_version_changed(target["version_status"])
 
         target_meta, target_body = split_header(target["raw_markdown"])
-        pending_doc_type = valid_pending_doc_type(target_meta)
-        view_decision = evaluate_review(
-            policy,
-            ctx,
-            doc_dept_owner=doc["dept_owner"],
-            doc_type=doc["doc_type"],
-            pending_doc_type=pending_doc_type,
-            uploaded_by=target["uploaded_by"],
-            action="view",
-        )
-        if not view_decision.allowed:
-            raise ApiError(403, view_decision.error_code, view_decision.message)
+        check_can_view_version(policy, ctx, doc, target, target_meta)
 
         base = None
         if doc["current_version_id"] is not None:

@@ -325,6 +325,15 @@ def valid_pending_doc_type(meta: Mapping[str, Any]) -> str | None:
     return raw if isinstance(raw, str) and raw in DOC_TYPES else None
 
 
+def check_can_view_version(policy: DocumentWorkflowPolicy, ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any],
+                           meta: Mapping[str, Any]) -> None:
+    """검수하려고 판을 볼 수 있는지(변경점 · 바뀐 글 받기). 아니면 403. `meta` 는 그 판의 머리말."""
+    decision = evaluate_review(policy, ctx, doc_dept_owner=doc["dept_owner"], doc_type=doc["doc_type"],
+                               pending_doc_type=valid_pending_doc_type(meta), uploaded_by=target["uploaded_by"], action="view")
+    if not decision.allowed:
+        raise ApiError(403, decision.error_code, decision.message)
+
+
 def _pending_reason_from_header(ver: Mapping[str, Any], fallback_reason: str | None) -> str | None:
     return _classify_reason(split_header(ver["head"])[0], fallback_reason)
 

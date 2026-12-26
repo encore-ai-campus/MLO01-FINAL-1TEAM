@@ -10,14 +10,13 @@ from typing import Any
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
-from rag_api.contracts.common import ApiError
 from rag_api.documents.admin.common import (
     DIFF_VERSION_SQL,
     GET_DOC_SQL,
     _review_access,
     _review_version_changed,
+    check_can_view_version,
     scope_predicate,
-    valid_pending_doc_type,
 )
 from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, not_found
 from rag_api.knowledge_engine.acl import visible_set
@@ -26,7 +25,7 @@ from rag_shared.source_header import render_upload
 from rag_shared.sql import Sql, render
 from rag_shared.upload_formats import MARKDOWN
 from rag_shared.version_header import split_header
-from rag_shared.workflow_policy import DocumentWorkflowPolicy, evaluate_review
+from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 STATUSES = ("pending_review", "rejected")
 VIA = "version_markdown"  # 감사의 경로
@@ -49,17 +48,6 @@ def _denied_reason(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str
     return None if depts is None or set(depts) & set(doc["allowed_depts"]) else denial_reason(doc["security_level"])
 
 
-def _check_reviewer(policy: DocumentWorkflowPolicy, ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any]) -> None:
-    """올린 사람이 아니면 변경점 조회와 같은 판정."""
-    if target["uploaded_by"] == ctx.user_id:
-        return
-    decision = evaluate_review(policy, ctx, doc_dept_owner=doc["dept_owner"], doc_type=doc["doc_type"],
-                               pending_doc_type=valid_pending_doc_type(split_header(target["head"])[0]),
-                               uploaded_by=target["uploaded_by"], action="view")
-    if not decision.allowed:
-        raise ApiError(403, decision.error_code, decision.message)
-
-
 async def get_version_markdown(pool, doc_id: str, version_id: UUID, reader: Reader) -> tuple[str, str]:
     """(파일 이름, 다시 올릴 수 있는 글). 글은 개인정보를 가린 본문."""
     ctx, trace_id, ip = reader.ctx, reader.trace_id, reader.ip
@@ -77,7 +65,8 @@ async def get_version_markdown(pool, doc_id: str, version_id: UUID, reader: Read
     if reason := _denied_reason(ctx, doc, target):
         audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, VIA, reason, trace_id), ip)
         raise not_found()
-    _check_reviewer(reader.policy, ctx, doc, target)
+    if target["uploaded_by"] != ctx.user_id:
+        check_can_view_version(reader.policy, ctx, doc, target, split_header(target["head"])[0])
     if target["source_format"] == MARKDOWN or target["pii_purged_at"] is not None:
         raise not_found()
     if target["version_status"] not in STATUSES:
