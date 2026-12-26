@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
+from integration_common import apply_increment, keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from storage_fakes import MemoryOriginalStore
 from test_api_rate_limits import http, isolated_db
 from test_api_settings import SYNC_TOKEN, _base_app_env, _base_pipe_env, _seed_base
@@ -23,6 +23,8 @@ from rag_api.audit import later
 from rag_api.settings import ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_pipeline import main as pipe_main
+from rag_shared.current_version import today_kst
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.tokenize import tsv_source
 
 KEY, POLICIES, UPLOAD = "document_view_permissions", "/admin/v1/settings/policies", "/admin/v1/ingestion/uploads"
@@ -37,7 +39,7 @@ USERS = {n: UUID(int=5000 + n) for n in range(10)}
 PEOPLE = {
     "admin": person("ADMIN", "HR", user=USERS[0]), "mgr_fin": person("DEPT_MANAGER", "FIN", user=USERS[1]), "mgr_hr": person("DEPT_MANAGER", "HR", user=USERS[2]),
     "new_hr": person("NEW_HIRE", "HR", user=USERS[3]), "emp_fin": person("EMPLOYEE", "FIN", user=USERS[4]), "emp_hr_fin": person("EMPLOYEE", "HR", ["FIN"], user=USERS[5]),
-    "emp_lgl": person("EMPLOYEE", "LGL", user=USERS[6]), "one": person("EMPLOYEE", "FIN", user=ONE_PERSON),
+    "emp_lgl": person("EMPLOYEE", "LGL", user=USERS[6]), "mgr_lgl": person("DEPT_MANAGER", "LGL", user=USERS[7]), "one": person("EMPLOYEE", "FIN", user=ONE_PERSON),
 }
 # 회사 예 → 이 규칙으로 달라지는 사람(답이 바뀌는 문서가 있어야 함). 나머지는 그대로여야 함
 CHANGED = {"신입은 자기 부서만": {"new_hr"}, "재무팀은 법무팀 B급도": {"mgr_fin", "emp_fin", "one"}, "겸직 부서는 사규만": {"emp_hr_fin"},
@@ -181,7 +183,6 @@ def visible(raw: dict, name: str) -> set[str]:
 
 def narrow_the_other_two(own=("ADMIN",)) -> tuple[dict, dict]:
     """시스템 관리자를 좁히는 회사가 함께 고칠 설정: 문서 관리와 검수에서도 다른 부서는 C · D급만."""
-    from rag_shared.policy_settings import DEFAULTS
     out = []
     for key in ("document_permissions", "upload_review_permissions"):
         value = DEFAULTS[key].model_dump(mode="json")
@@ -223,7 +224,6 @@ def test_a_saved_rule_holds_on_every_path_of_both_apps(monkeypatch, company):
 
 
 def pipe_main_default() -> str:
-    from rag_shared.policy_settings import DEFAULTS
     return DEFAULTS[KEY].model_dump_json()
 
 
@@ -371,4 +371,33 @@ def test_a_source_left_out_of_a_report_is_judged_like_a_cited_one(monkeypatch):
                                 [made["앞", level, False] for level in "AB"])
             cases = (await client.get("/admin/v1/feedback/golden-candidates/export", headers={"x-actor": "admin"})).json()["cases"]
             assert [(case["source_feedback_id"], case["expected_doc_ids"]) for case in cases] == [(made["앞", "C", False], [OPEN])]
+    asyncio.run(run())
+
+
+def test_the_dictionary_and_audit_screens_close_only_with_their_own_setting(monkeypatch):
+    """보기 · 문서 관리 · 올리기와 검수를 모두 좁혀도 사전 편집과 감사 조회는 그 화면의 권한(`admin_features`)이 엶(14차 38줄, 22차 82줄): 시스템 관리자가 못 보는
+    B급에서 나온 용어의 뜻과 고친 앞뒤 값이 보임. 두 칸에서 ADMIN 을 빼야 닫힘. 검색의 용어 카드는 보기 규칙만으로 닫힘."""
+    doc, head, day = "V-LGL-B", {"x-actor": "admin"}, today_kst().isoformat()
+    screens = {"사전 관리 목록": "/admin/v1/ontology/concepts", "사전 후보": "/admin/v1/ontology/candidates",
+               "감사 조회": f"/admin/v1/audit-logs?from={day}&to={day}&action=dict_update"}
+
+    async def run():
+        async with both_apps(monkeypatch) as (owner, client, _):
+            await apply_increment(owner, "20261221_01_rag_app_feedback_ontology_update")
+            changed = await client.patch(f"/admin/v1/ontology/concepts/CON-{doc}", headers=head, json={"description": f"고친 뜻 {mark(doc)}"})
+            asked = await client.post("/admin/v1/ontology/requests", headers={"x-actor": "mgr_lgl"}, json={"op": "update", "concept_id": f"CON-{doc}", "values": {"synonyms": ["다른말"]}, "reason": "고침"})
+            assert (changed.status_code, asked.status_code) == (200, 201), (changed.text, asked.text)
+            for key, value in zip(("document_permissions", "upload_review_permissions"), narrow_the_other_two(), strict=True):
+                await save(client, key, value)
+            await save(client, KEY, COMPANIES["시스템 관리자도 다른 부서 B급을 못 봄"])
+            await later.drain()
+            replies = {name: await client.get(url, headers=head) for name, url in screens.items()}
+            assert {name: (r.status_code, f"CON-{doc}" in r.text) for name, r in replies.items()} == dict.fromkeys(screens, (200, True))
+            found = await client.post("/api/v1/search/documents", headers=head, json={"query": term(doc)})
+            assert found.json()["term_cards"] == [] and mark(doc) not in found.text
+
+            features = json.loads(DEFAULTS["admin_features"].model_dump_json()) | {"ontology": {"roles": []}, "audit_logs": {"roles": []}}
+            r = await client.put(f"{POLICIES}/admin_features", headers=head, json={"version": 0, "value": features, "reason": "규칙 시험"})
+            assert r.status_code == 200, r.text
+            assert {name: (await client.get(url, headers=head)).status_code for name, url in screens.items()} == dict.fromkeys(screens, 403)
     asyncio.run(run())
