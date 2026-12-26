@@ -24,6 +24,7 @@ from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, Re
                                             Trace)
 from rag_api.main import create_app
 from rag_api.qa import service
+from rag_api.qa.evidence import Judged, judge
 from rag_api.qa.trail import AnswerTrail
 from rag_api.rules import values
 from rag_api.settings.departments import QADepartments
@@ -154,16 +155,16 @@ def test_insufficient_boundaries():
     res = result([chunk("A", lexemes=("a", "b"))], cosine=0.21)
     cov = term_stats.top_coverage(res, tokens, stats, 10)
     at = Config(database_url="x", insufficient_coverage_min=cov, insufficient_cosine_min=0.21)
-    assert term_stats.insufficient(res, tokens, stats, at) is False  # 기준값과 같으면 통과(< 만 부족)
-    assert term_stats.insufficient(res, tokens, stats, Config(database_url="x", insufficient_coverage_min=cov + 1e-9))
-    assert term_stats.insufficient(result([chunk("A", lexemes=tokens)], cosine=0.2099), tokens, stats, at)  # 코사인 미달
-    assert term_stats.insufficient(result([]), tokens, stats, at)  # 청크 0건
+    assert judge(res, tokens, stats, at).lacking is False  # 기준값과 같으면 통과(< 만 부족)
+    assert judge(res, tokens, stats, Config(database_url="x", insufficient_coverage_min=cov + 1e-9)).lacking
+    assert judge(result([chunk("A", lexemes=tokens)], cosine=0.2099), tokens, stats, at).lacking  # 코사인 미달
+    assert judge(result([]), tokens, stats, at).lacking  # 청크 0건
     # 임베딩 장애: 코사인 없이 덮음만
-    assert term_stats.insufficient(result([chunk("A", lexemes=tokens)], is_fallback=True), tokens, stats, at) is False
-    assert term_stats.insufficient(result([chunk("A", lexemes=())], is_fallback=True), tokens, stats, at)
+    assert judge(result([chunk("A", lexemes=tokens)], is_fallback=True), tokens, stats, at).lacking is False
+    assert judge(result([chunk("A", lexemes=())], is_fallback=True), tokens, stats, at).lacking
     # 질의 토큰 없음: 덮음 없이 코사인만
-    assert term_stats.insufficient(result([chunk("A", lexemes=())], cosine=0.5), [], stats, at) is False
-    assert term_stats.insufficient(result([chunk("A", lexemes=())], cosine=0.1), [], stats, at)
+    assert judge(result([chunk("A", lexemes=())], cosine=0.5), [], stats, at).lacking is False
+    assert judge(result([chunk("A", lexemes=())], cosine=0.1), [], stats, at).lacking
 
 
 def test_coverage_looks_at_top_n_chunks_only():
@@ -211,7 +212,7 @@ def test_procedure_question_uses_graph_hybrid_and_r3_on_that_result():
 @pytest.mark.parametrize("previous, retrieves", [(None, 1), ("   ", 1), ("법인카드 사용", 2)])
 def test_retry_only_when_insufficient_and_previous_query(monkeypatch, previous, retrieves):
     seen = []
-    monkeypatch.setattr(service.term_stats, "insufficient", lambda res, tokens, stats, cfg, **kw: seen.append(tokens) or True)
+    monkeypatch.setattr(service, "judge", lambda res, tokens, stats, cfg, **kw: seen.append(tokens) or Judged(True, 10))
     engine = FakeEngine(result([chunk("A")]))
     r = ask(engine, question="정산 기한", previous_query=previous)
     assert r.result == "insufficient_evidence" and len(engine.queries) == retrieves
@@ -427,7 +428,7 @@ def test_fallback_excerpts_until_llm():
 
 @pytest.fixture
 def enough(monkeypatch):
-    monkeypatch.setattr(service.term_stats, "insufficient", lambda *a, **kw: False)  # R3 는 위에서 따로 봄
+    monkeypatch.setattr(service, "judge", lambda *a, **kw: Judged(False, 10))  # R3 는 위에서 따로 봄
 
 
 def sentences(*pairs):
@@ -853,7 +854,7 @@ def test_bad_request_422(app, body):
 
 
 def test_limits_inclusive_and_fallback_shape(app, monkeypatch):
-    monkeypatch.setattr(service.term_stats, "insufficient", lambda *a, **kw: False)  # 긴 질문도 근거 충분으로
+    monkeypatch.setattr(service, "judge", lambda *a, **kw: Judged(False, 10))  # 긴 질문도 근거 충분으로
     r = post(app, QA, {"question": " " + "가" * 500 + " ", "doc_ids": ["A"] + ["x" * 64] * 9, "previous_query": "나" * 500})
     body = r.json()
     assert r.status_code == 200 and body["trace_id"].startswith("qa-")
@@ -871,7 +872,7 @@ def test_insufficient_response_shape(app):
 
 
 def test_answered_response_shape(app, monkeypatch):
-    monkeypatch.setattr(service.term_stats, "insufficient", lambda *a, **kw: False)
+    monkeypatch.setattr(service, "judge", lambda *a, **kw: Judged(False, 10))
     app.state.engine = pair_engine("C", "S")
     app.state.llm, app.state.ctx = FakeLLM(), user(dept="SLS")
     body = post(app, QA, {"question": "정산"}).json()
@@ -894,7 +895,7 @@ async def secret_output(request):
 @pytest.mark.parametrize("handler", [empty_body, secret_output])
 def test_broken_llm_output_is_200_fallback_without_output_in_log(app, monkeypatch, caplog, handler):
     """실제 LLMClient(HTTP 만 가짜)로 라우트까지: 모양이 깨진 200·파싱 실패도 500 이 아니라 대체 응답, 로그에 LLM 출력 없음."""
-    monkeypatch.setattr(service.term_stats, "insufficient", lambda *a, **kw: False)
+    monkeypatch.setattr(service, "judge", lambda *a, **kw: Judged(False, 10))
     app.state.llm, _ = mock_llm(monkeypatch, handler)
     with caplog.at_level(logging.INFO):
         r = post(app, QA, {"question": "정산"})

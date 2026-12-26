@@ -6,11 +6,12 @@
 import math
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
 from rag_api.contracts.qa import Answered, FallbackExcerpts, InsufficientEvidence
 from rag_api.knowledge_engine.types import RetrievalResult, RetrievedChunk
+from rag_api.qa.evidence import Judged
 from rag_shared.current_version import KST
 
 RESULTS = {"answered": "answered", "insufficient_evidence": "insufficient", "fallback_excerpts": "fallback"}
@@ -32,12 +33,11 @@ def name(value: str | None) -> str | None:
 
 @dataclass
 class Attempt:
-    """한 번 찾은 것과 그 판정. `judged` 는 판정 함수가 채운 {"chunks": 본 청크 수, "pieces": 본 조각들}. 같은 조각을 두 번 볼 수 있어 목록."""
+    """한 번 찾은 것과 그 판정."""
     query: str  # question(질문 그대로) · rewritten(다시 쓴 질문) · with_previous(앞 질문을 보탬)
     strategy: str
     found: RetrievalResult
-    judged: dict
-    lacking: bool
+    judged: Judged
 
     def row(self, number_of: int) -> dict:
         trace, status = self.found.trace, self.found.status
@@ -47,8 +47,8 @@ class Attempt:
             "hits": {"keyword": trace.keyword_hits, "vector": trace.vector_hits, "graph": trace.graph_hits},
             "ms": dict(trace.ms),
             # 여섯 자리: 네 자리면 0.39996 이 기준 0.4 와 같게 적혀 까닭이 보이지 않음
-            "judged": {"lacking": self.lacking, "chunks": self.judged["chunks"], "pieces": [
-                {**p, "value": number(p["value"], 6), "min": number(p["min"], 6)} for p in self.judged["pieces"]]},
+            "judged": {"lacking": self.judged.lacking, "chunks": self.judged.chunks, "pieces": [
+                {**asdict(p), "value": number(p.value, 6), "min": number(p.min, 6)} for p in self.judged.pieces]},
             "candidates": [candidate(chunk) for chunk in self.found.chunks],
         }
 
@@ -82,12 +82,6 @@ class AnswerTrail:
             yield
         finally:
             self.ms[step] = self.ms.get(step, 0) + _elapsed(started)
-
-    def judge_again(self, piece: str, value: float | None, least: float, lacking: bool) -> None:
-        """마지막 찾기에 판정 조각 하나를 더 봄."""
-        last = self.attempts[-1]
-        last.judged["pieces"].append({"piece": piece, "value": value, "min": least})
-        last.lacking = lacking
 
     def finish(self, trace_id: str, response: Answered | InsufficientEvidence | FallbackExcerpts | None) -> None:
         self.trace_id, self.response, self.answered_at = trace_id, response, datetime.now(KST)

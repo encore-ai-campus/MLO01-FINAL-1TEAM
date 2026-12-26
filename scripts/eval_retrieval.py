@@ -38,6 +38,7 @@ from rag_api.knowledge_engine.age_backend import verify_age_ready
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.pg_backend import build_search, law_current
 from rag_api.knowledge_engine.types import RetrievalQuery
+from rag_api.qa.evidence import judge
 from rag_api.rules import values
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
@@ -458,7 +459,7 @@ def _snapshot_strategy(res, tokens: list[str], stats, cfg: Config, *, multi_hop:
             for c in res.chunks
         ],
         "vector_top1_cosine": res.vector_top1_cosine,
-        "insufficient": term_stats.insufficient(res, tokens, stats, cfg, multi_hop=multi_hop),
+        "insufficient": judge(res, tokens, stats, cfg, multi_hop=multi_hop).lacking,
         "is_fallback": res.status.is_fallback,
     }
 
@@ -562,7 +563,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                 if strategy == "graph_hybrid":
                     row["graph_top5_single_max"] = None if top5_single is None else round(top5_single, 3)
                     row["graph_top5_union_coverage"] = None if top5_union is None else round(top5_union, 3)
-                    row["graph_insufficient"] = term_stats.insufficient(res, tokens, stats, cfg, multi_hop=True)
+                    row["graph_insufficient"] = judge(res, tokens, stats, cfg, multi_hop=True).lacking
                     continue
                 coverage = term_stats.top_coverage(res, tokens, stats, cfg.insufficient_coverage_chunks)
                 cosine = res.vector_top1_cosine
@@ -575,7 +576,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                     top5_single_max=None if top5_single is None else round(top5_single, 3),
                     top5_union_coverage=None if top5_union is None else round(top5_union, 3),
                     cosine=None if cosine is None else round(cosine, 3),
-                    insufficient=term_stats.insufficient(res, tokens, stats, cfg, multi_hop=False))  # qa 와 같은 판정 함수
+                    insufficient=judge(res, tokens, stats, cfg).lacking)  # qa 와 같은 판정 함수
             if snapshot is not None:
                 law_res = await engine.retrieve(
                     RetrievalQuery(case["query"], strategy="hybrid", with_laws=True, gate=Gate.READ), who, today=today)

@@ -19,6 +19,7 @@ from rag_api.knowledge_engine.ports import IndexUnavailable, KeywordHit, VectorH
 from rag_api.knowledge_engine.term_stats import TermStats, evidence_union_coverage, top_coverage_chunks
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.qa import service as qa_service
+from rag_api.qa.evidence import Judged, judge
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
@@ -75,9 +76,9 @@ def test_r3_evidence_set_single_hop_vs_multi_hop_and_top5_cutoff():
 
     # 1) 6위 청크만 덮음 1.0 이고 상위 5청크는 덮음 0.0 -> legacy 는 통과하지만 evidence_set 은 차단(6~10위 노이즈 제거)
     noise_at_6 = result([chunk(f"N{i}", lexemes=()) for i in range(5)] + [chunk("N6", lexemes=tokens)], cosine=0.5)
-    assert term_stats.insufficient(noise_at_6, tokens, stats, leg_cfg) is False
-    assert term_stats.insufficient(noise_at_6, tokens, stats, ev_cfg, multi_hop=False) is True
-    assert term_stats.insufficient(noise_at_6, tokens, stats, ev_cfg, multi_hop=True) is True
+    assert judge(noise_at_6, tokens, stats, leg_cfg).lacking is False
+    assert judge(noise_at_6, tokens, stats, ev_cfg, multi_hop=False).lacking is True
+    assert judge(noise_at_6, tokens, stats, ev_cfg, multi_hop=True).lacking is True
 
     # 2) 분산 근거: 각 청크 3/10 (0.30 < 0.40, >= 0.25), 합집합 6/10 (0.60 >= 0.50)
     distributed = result(
@@ -85,31 +86,31 @@ def test_r3_evidence_set_single_hop_vs_multi_hop_and_top5_cutoff():
         cosine=0.5,
     )
     # Single-hop(multi_hop=False) 은 즉시 불충분(FAR 방어), Multi-hop(multi_hop=True) 만 구제 통과
-    assert term_stats.insufficient(distributed, tokens, stats, ev_cfg, multi_hop=False) is True
-    assert term_stats.insufficient(distributed, tokens, stats, ev_cfg, multi_hop=True) is False
+    assert judge(distributed, tokens, stats, ev_cfg, multi_hop=False).lacking is True
+    assert judge(distributed, tokens, stats, ev_cfg, multi_hop=True).lacking is False
 
     # 3) Multi-hop 이어도 single_max < 0.25 또는 union_cov < 0.50 이면 차단
     too_thin = result(
         [chunk("A", lexemes=("t1", "t2")), chunk("B", lexemes=("t3", "t4")), chunk("C", lexemes=("t5", "t6"))],
         cosine=0.5,
     )  # single_max=0.20 < 0.25, union=0.60
-    assert term_stats.insufficient(too_thin, tokens, stats, ev_cfg, multi_hop=True) is True
+    assert judge(too_thin, tokens, stats, ev_cfg, multi_hop=True).lacking is True
 
     low_union = result(
         [chunk("A", lexemes=("t1", "t2", "t3")), chunk("B", lexemes=("t3", "t4"))],
         cosine=0.5,
     )  # single_max=0.30, union=0.40 < 0.50
-    assert term_stats.insufficient(low_union, tokens, stats, ev_cfg, multi_hop=True) is True
+    assert judge(low_union, tokens, stats, ev_cfg, multi_hop=True).lacking is True
 
     # 4) P0-4 장애 분리: 코사인 미달은 합집합이 1.0 이어도 차단, 임베딩 장애(cosine=None)면 덮음만 판정, 토큰 비면 코사인만
-    assert term_stats.insufficient(distributed, tokens, stats, ev_cfg, multi_hop=True) is False
+    assert judge(distributed, tokens, stats, ev_cfg, multi_hop=True).lacking is False
     low_cos = result([chunk("A", lexemes=tokens)], cosine=0.20)
-    assert term_stats.insufficient(low_cos, tokens, stats, ev_cfg, multi_hop=True) is True
+    assert judge(low_cos, tokens, stats, ev_cfg, multi_hop=True).lacking is True
     emb_down = result([chunk("A", lexemes=("t1", "t2", "t3")), chunk("B", lexemes=("t4", "t5", "t6"))], is_fallback=True)
-    assert term_stats.insufficient(emb_down, tokens, stats, ev_cfg, multi_hop=False) is True
-    assert term_stats.insufficient(emb_down, tokens, stats, ev_cfg, multi_hop=True) is False
-    assert term_stats.insufficient(result([chunk("A", lexemes=())], cosine=0.5), [], stats, ev_cfg, multi_hop=False) is False
-    assert term_stats.insufficient(result([chunk("A", lexemes=())], cosine=0.1), [], stats, ev_cfg, multi_hop=False) is True
+    assert judge(emb_down, tokens, stats, ev_cfg, multi_hop=False).lacking is True
+    assert judge(emb_down, tokens, stats, ev_cfg, multi_hop=True).lacking is False
+    assert judge(result([chunk("A", lexemes=())], cosine=0.5), [], stats, ev_cfg, multi_hop=False).lacking is False
+    assert judge(result([chunk("A", lexemes=())], cosine=0.1), [], stats, ev_cfg, multi_hop=False).lacking is True
 
 
 def test_qa_service_passes_multi_hop_flag_matching_strategy(monkeypatch):
@@ -117,9 +118,7 @@ def test_qa_service_passes_multi_hop_flag_matching_strategy(monkeypatch):
     seen: list[bool] = []
     monkeypatch.setattr(term_stats, "_current", TermStats(100, {}))
     monkeypatch.setattr(
-        qa_service.term_stats,
-        "insufficient",
-        lambda res, tokens, stats, cfg, *, multi_hop=False, **_: seen.append(multi_hop) or True,
+        qa_service, "judge", lambda res, tokens, stats, cfg, *, multi_hop=False, **_: seen.append(multi_hop) or Judged(True, 10),
     )
     eng = FakeEngine(result([chunk("A")]))
     asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question="정산 기한"), default_reader(FIN), "t1", D1, pool=None, ip=None))

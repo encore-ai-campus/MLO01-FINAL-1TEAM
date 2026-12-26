@@ -16,6 +16,7 @@ from readers import default_reader
 from rag_api.contracts.qa import QARequest
 from rag_api.knowledge_engine import term_stats
 from rag_api.qa import service, versions
+from rag_api.qa.evidence import Piece, judge
 from rag_api.qa.prompt import LLMAnswer
 from rag_api.qa.trail import AnswerTrail, number
 from rag_api.shared.config import Config
@@ -164,11 +165,10 @@ def test_a_value_just_under_the_minimum_does_not_look_equal():
     ("evidence_set", False, [("a",)], 0.1, 5, [("cosine", 0.1, 0.21)]),  # 여기서 끝나 덮음은 보지 않음
     ("evidence_set", True, [("a",), ("b",)], 0.5, 5, [("cosine", 0.5, 0.21), ("coverage", 0.25, 0.4), ("union", 0.5, 0.5), ("single", 0.25, 0.25)]),
 ])
-def test_judgment_writes_only_the_values_it_looked_at(mode, hop, chunks, cosine, looked, pieces):
-    note, cfg = {}, Config(database_url="x", r3_mode=mode)
+def test_judgment_carries_only_the_values_it_looked_at(mode, hop, chunks, cosine, looked, pieces):
     found = t.result([t.chunk(f"D{i}", lexemes=lex) for i, lex in enumerate(chunks)], cosine)
-    term_stats.insufficient(found, list("abcd"), term_stats.current(), cfg, multi_hop=hop, note=note)
-    assert note == {"chunks": looked, "pieces": [{"piece": name, "value": value, "min": least} for name, value, least in pieces]}
+    judged = judge(found, list("abcd"), term_stats.current(), Config(database_url="x", r3_mode=mode), multi_hop=hop)
+    assert (judged.chunks, judged.pieces) == (looked, tuple(Piece(*p) for p in pieces))
 
 
 # --- 근거가 밖으로 나갔는지: 진짜 LLM 클라이언트의 실패마다 --------------------------------------------------------------
