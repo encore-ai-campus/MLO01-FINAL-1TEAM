@@ -42,6 +42,7 @@ ALLOWED = {
     ("rag_shared/auth_context.py", "ctx.extra_depts"): SHAPE,
     ("rag_pipeline/auth.py", "account.extra_depts"): "로그인한 계정을 요청자의 모양으로 옮김",
     ("rag_api/settings/ojt.py", "dept_code != ctx.dept_code"): "추천 질문을 고칠 부서. 문서가 아님",
+    ("rag_api/knowledge_engine/acl.py", "ctx.extra_depts"): "요청자의 계정이 요청을 받은 때와 같은지. 문서와 견주지 않음",
     ("rag_api/qa/service.py", "ctx.extra_depts"): ORDER,
     ("rag_api/search/service.py", "ctx.extra_depts"): ORDER,
     ("rag_api/search/service.py", "{ctx.dept_code, *ctx.extra_depts} - {None, COMMON_DEPT}"): ORDER,

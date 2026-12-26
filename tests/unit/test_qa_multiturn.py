@@ -406,7 +406,7 @@ def test_13_from_ojt_multiturn_excludes_grade_a():
     )
     assert r.result == "answered"
     assert engine.queries[0].gate is Gate.DERIVE
-    assert engine.visible_gates == [Gate.DERIVE] * 2
+    assert engine.visible_gates == [Gate.DERIVE] * 3
     assert engine.graph_gates == [Gate.DERIVE]
 
 

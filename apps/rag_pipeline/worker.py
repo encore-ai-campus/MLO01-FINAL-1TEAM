@@ -64,6 +64,7 @@ from rag_shared import logs, metrics
 from rag_shared.age import verify_age_ready
 from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
+from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.embedding import embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
@@ -327,6 +328,8 @@ class Worker:
                 await self._retry(conn, job, e.code)
                 return False
             outcome = ("skipped" if e.code.startswith("SKIP:") else "failed", e.code, None)
+        except EmbeddingModelMismatch:
+            raise
         except Exception as e:  # noqa: BLE001 — 처리 코드의 예외는 OPS(다시 하지 않음, §4.6)
             code = _pg_code(e)
             if code and code.startswith("TEMP:"):
@@ -459,6 +462,8 @@ class Worker:
             async with embedding_slot(conn, self.embed_slots):
                 try:
                     got = await asyncio.to_thread(self.embedder.embed_passages, batch)
+                except EmbeddingModelMismatch:  # 이 서버로는 어느 문서도 저장할 수 없음: 작업을 실패로 끝내지 않고 워커가 멈춤
+                    raise
                 except Exception as e:  # noqa: BLE001
                     raise JobError(_embed_code(e)) from None
             if len(got) != len(batch):
@@ -597,7 +602,7 @@ class Worker:
                         if not await self.run_once(conn):
                             await self.take_over()
                             await asyncio.sleep(POLL_S if self.poll_s is None else self.poll_s)
-                    except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError):
+                    except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError, EmbeddingModelMismatch):
                         raise
                     except Exception:  # noqa: BLE001 — 한 작업의 예외(이어받긴 작업 등)로 워커가 멈추지 않게. 작업 행은 이어받기가 되돌림
                         log.error("작업 하나를 끝내지 못함", exc_info=True, extra={"event": "worker.error"})

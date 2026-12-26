@@ -8,7 +8,7 @@ from datetime import date
 from functools import lru_cache
 
 from rag_api.knowledge_engine.acl import (AccessFilter, SearchCriteria, access_filter, active_packs,
-                                          authorization_scope, hidden_predicate, usable_concepts)
+                                          authorization_scope, hidden_predicate, usable_concepts, while_account_stays)
 from rag_api.knowledge_engine.graph import (MAX_GRAPH_HOPS, _referenced_ids, _step_doc_ids, build_graph_meta,
                                             collect_graph_edges, filter_graph)
 from rag_api.knowledge_engine.laws import LAW_TOP_K, fuse_laws, rank_laws
@@ -429,12 +429,18 @@ class KnowledgeEngine:
     async def visible_doc_ids(self, doc_ids: list[str], who: Reader, *, today: date,
                               gate: Gate) -> list[str]:
         """고른 문서 중 요청자가 볼 수 있는 현행 문서(활성 팩, 벤치마크 제외). 순서는 받은 대로."""
-        ids = list(dict.fromkeys(doc_ids))
-        if not ids:
+        return await self._visible(access_filter(who, active_packs(who.ctx, False), today, doc_ids=list(dict.fromkeys(doc_ids)), gate=gate))
+
+    async def still_visible_doc_ids(self, doc_ids: list[str], who: Reader, *, today: date, gate: Gate) -> list[str]:
+        """`visible_doc_ids` 를 요청 도중에 다시: 요청자의 계정이 그사이 중지됐거나 역할 · 부서가 바뀌었으면 빈 값."""
+        flt = access_filter(who, active_packs(who.ctx, False), today, doc_ids=list(dict.fromkeys(doc_ids)), gate=gate)
+        return await self._visible(while_account_stays(flt, who.ctx))
+
+    async def _visible(self, flt: AccessFilter) -> list[str]:
+        if not flt.doc_ids:  # 비면 조건이 없는 것과 같아 모든 문서가 듦
             return []
-        flt = access_filter(who, active_packs(who.ctx, False), today, doc_ids=ids, gate=gate)
         visible = await self.store.visible_docs(flt)
-        return [d for d in ids if d in visible]
+        return [d for d in flt.doc_ids if d in visible]
 
     async def hidden_doc_ids(self, doc_ids: list[str], who: Reader, *, today: date) -> dict[str, str]:
         """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서 → 등급(약속서 00 4.2 "볼 수 없는 문서", 감사 ACL_DENIED 대상,

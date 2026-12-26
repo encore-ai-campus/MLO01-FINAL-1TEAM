@@ -473,12 +473,12 @@ def test_app_starts_when_embedding_warm_up_fails(startup, monkeypatch, caplog):
             raise ConnectionError("임베딩 서버 없음")
 
     monkeypatch.setattr(main, "OpenAIEmbeddingClient", DownEmbedder)
-    with caplog.at_level(logging.WARNING, logger="rag_api.main"):
+    with caplog.at_level(logging.WARNING):
         app = startup(VECTOR_CHANNEL_ENABLED="true")  # 미리 부르기가 실패해도 시작함
     assert app.state.engine is not None
     assert timeouts == [app.state.cfg.embed_warmup_timeout_s, 0.5] == [3.0, 0.5]  # 미리 부르기는 별도 상한, 질의용은 EMBED_TIMEOUT_S
     assert [(r.getMessage(), r.event, r.code) for r in caplog.records] == [
-        ("임베딩 미리 부르기 실패, 그대로 시작: ConnectionError", "startup.warmup", "ConnectionError")]  # 예외 글("임베딩 서버 없음")은 없음
+        ("임베딩 서버의 모델을 확인하지 못함: ConnectionError", "startup.embed_unchecked", "ConnectionError")]  # 예외 글("임베딩 서버 없음")은 없음
     timeouts.clear()
     startup(VECTOR_CHANNEL_ENABLED="true", EMBED_WARMUP_TIMEOUT_S="1.5")
     assert timeouts == [1.5, 0.5]

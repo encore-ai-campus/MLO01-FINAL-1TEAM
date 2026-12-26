@@ -84,6 +84,8 @@ class FakeEngine:
         self.todays.append(today)
         return [d for d in doc_ids if (self.visible is None or d in self.visible) and d not in self.gone]
 
+    still_visible_doc_ids = visible_doc_ids
+
     async def hidden_doc_ids(self, doc_ids, ctx, *, today):
         self.hidden_calls.append(doc_ids)
         self.todays.append(today)
@@ -980,7 +982,7 @@ def test_from_ojt_propagates_derive_gate_to_all_engine_paths_without_false_audit
     engine = FakeEngine(result([chunk("A", lexemes=())]), result([chunk("A")]), visible={"A"}, hidden={})
     r = ask(engine, llm=FakeLLM(), pool=pool, doc_ids=["A", "GRADE_A_OWN"], previous_query="법인카드", from_ojt=True)
     assert r.result == "answered"
-    assert engine.visible_gates == [Gate.DERIVE] * 2  # 고른 문서 · 내보내기 직전
+    assert engine.visible_gates == [Gate.DERIVE] * 3  # 고른 문서 · 보내기 직전 · 내보내기 직전
     assert [q.gate for q in engine.queries] == [Gate.DERIVE, Gate.DERIVE]
     assert engine.graph_gates == [Gate.DERIVE]
     assert engine.hidden_calls == [["GRADE_A_OWN"]]
@@ -989,7 +991,7 @@ def test_from_ojt_propagates_derive_gate_to_all_engine_paths_without_false_audit
     # 기본(from_ojt=False)은 모두 False
     engine_off = FakeEngine(result([chunk("A")]), visible={"A"})
     assert ask(engine_off, llm=FakeLLM(), doc_ids=["A"]).result == "answered"
-    assert engine_off.visible_gates == [Gate.READ] * 2
+    assert engine_off.visible_gates == [Gate.READ] * 3
     assert [q.gate for q in engine_off.queries] == [Gate.READ]
     assert engine_off.graph_gates == [Gate.READ]
 
@@ -1030,7 +1032,7 @@ def test_a_suggested_question_leaves_grade_a_out_even_when_the_screen_does_not_s
     """22차 회신 4-1: 추천 질문은 "본인 권한 내 B·C·D급 문서만 허용(A급 제외)". 화면이 `from_ojt` 를 보내지 않아도."""
     engine = FakeEngine(result([chunk("A")]), visible={"A"})
     ask(engine, ctx=ctx, llm=FakeLLM(), question=question, doc_ids=["A"], from_ojt=False)
-    assert (engine.visible_gates, [q.gate for q in engine.queries], engine.graph_gates) == ([gate] * 2, [gate], [gate])
+    assert (engine.visible_gates, [q.gate for q in engine.queries], engine.graph_gates) == ([gate] * 3, [gate], [gate])
 
 
 # --- 내보내기 직전의 권한 확인(25차 61줄이 승인한 설계) --------------------------------------------------------------
@@ -1042,9 +1044,10 @@ class ClosingLLM(FakeLLM):
         super().__init__(**kw)
         self.engine, self.closing = engine, gone
 
-    async def parse(self, *args, **kw):
+    async def parse(self, *args, scope, **kw):
+        await scope.before_send()
         self.engine.gone |= set(self.closing)
-        return await super().parse(*args, **kw)
+        return await super().parse(*args, scope=dataclasses.replace(scope, before_send=None), **kw)
 
 
 @pytest.mark.parametrize("closed", ["P0", "P1"], ids=["cited", "sent-but-not-cited"])
@@ -1052,7 +1055,7 @@ def test_an_answer_is_dropped_when_a_document_it_was_made_from_can_no_longer_be_
     engine, trail = FakeEngine(result([chunk("P0"), chunk("P1")])), AnswerTrail()
     r = ask(engine, llm=ClosingLLM(engine, closed, reply=lambda ids: {"status": "answered", "answer": [{"text": "P0 의 답", "citations": ids[:1]}]}), trail=trail)
     assert r.result == "insufficient_evidence" and "P0 의 답" not in r.model_dump_json()
-    assert engine.visible_calls == [["P0", "P1"]] and engine.visible_gates == [Gate.READ]  # 조회는 한 번, 보낸 문서 모두
+    assert engine.visible_calls == [["P0", "P1"]] * 2 and engine.visible_gates == [Gate.READ] * 2  # 보내기 전과 내보내기 전에 한 번씩, 보낸 문서 모두
     trail.finish("qa-" + "0" * 32, r)
     event = trail.event()
     assert event["result"] == "insufficient" and [(d["doc_id"], d["shown"], d["sent"]) for d in event["docs"]] == [("P0", False, True), ("P1", False, True)]

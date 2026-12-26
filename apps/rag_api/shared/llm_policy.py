@@ -2,7 +2,7 @@
 import hashlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, get_args
@@ -26,6 +26,7 @@ class InputScope:
     pack: str
     grades: tuple[str | None, ...]
     fields: frozenset[str]
+    before_send: Callable[[], Awaitable[None]] | None = field(default=None, repr=False, compare=False)  # LLM 자리를 얻은 뒤, 보내기 바로 앞에서 부름. 예외가 나면 보내지 않음
 
 
 @dataclass(frozen=True)

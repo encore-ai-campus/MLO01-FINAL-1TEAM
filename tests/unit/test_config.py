@@ -243,7 +243,7 @@ def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configure
     received = []
 
     async def loop(self, dsn, stop):
-        assert self.pool is pool and self.tok is tok and self.embedder is client.return_value
+        assert self.pool is pool and self.tok is tok and self.embedder.client is client.return_value
         received.append(self.embed_max_tokens)
 
     monkeypatch.setattr(worker.Worker, "loop", loop)

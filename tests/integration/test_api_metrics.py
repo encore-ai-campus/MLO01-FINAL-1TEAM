@@ -2,6 +2,7 @@
 import json
 import re
 import socket
+from dataclasses import replace
 
 import pytest
 from fakes import FakeLLM
@@ -12,6 +13,7 @@ from requester import headers
 from test_answer_record import QUESTION, app_account, ask  # noqa: F401
 from test_api_search import _requester, search  # noqa: F401  (autouse 고정물)
 
+from rag_api import main
 from rag_api.audit.later import drain
 from rag_api.documents import service as documents
 from rag_api.knowledge_engine import pg_backend
@@ -69,6 +71,18 @@ def test_search_without_embedding_counts_a_fallback(app_account):
             assert (await search(client, LOGIN["fin"], query="출장비 정산 기준")).json()["status"]["is_fallback"]
         assert (await grown(client, act))[("rag_search_fallback_total", "embedding")] == 1
     app_account(run, embedder=FakeEmbedder(fail=TimeoutError()))
+
+
+def test_another_embedding_model_counts_a_fallback_for_every_search(app_account, monkeypatch):
+    """시작할 때 모델이 다르면 서버가 꺼진 것과 같은 길이라 검색마다 셈: 같은 알림으로 드러남."""
+    monkeypatch.setattr(main, "_embeds_as_promised", lambda *args: False)
+
+    async def run(client, conn):
+        async def act():
+            for _ in range(2):
+                assert (await search(client, LOGIN["fin"], query="출장비 정산 기준")).json()["status"]["is_fallback"]
+        assert (await grown(client, act))[("rag_search_fallback_total", "embedding")] == 2
+    app_account(run)
 
 
 @pytest.mark.parametrize("method, reason", [(pg_backend.PgVectorIndex, "vector"), (pg_backend.PgKeywordIndex, "keyword")])
@@ -133,14 +147,20 @@ def test_an_answer_made_twice_is_counted_once(app_account, monkeypatch, replies,
     app_account(run, llm=LLMClient)
 
 
-@pytest.mark.parametrize("error, more", [(None, {}), ("LLM_TIMEOUT", {("rag_qa_fallback_total", "LLM_TIMEOUT"): 1})], ids=["answer", "excerpts"])
-def test_an_answer_thrown_away_because_a_document_closed_is_insufficient(app_account, error, more):
+@pytest.mark.parametrize("when, error, more", [
+    ("after_sending", None, {}),
+    ("after_sending", "LLM_TIMEOUT", {("rag_qa_fallback_total", "LLM_TIMEOUT"): 1}),
+    ("while_waiting", None, {("rag_qa_fallback_total", "LLM_UNAVAILABLE"): 1})], ids=["answer", "excerpts", "not_sent"])
+def test_an_answer_thrown_away_because_a_document_closed_is_insufficient(app_account, when, error, more):
     """LLM 이 답했어도 내보내기 직전에 버렸으면 근거 부족. 발췌까지 다 닫혔으면 LLM 의 실패도 그대로 셈(LLM 을 살피는 수라서)."""
     async def run(client, conn):
         class Closing(FakeLLM):
-            async def parse(self, *args, **kwargs):
+            async def parse(self, *args, scope, **kwargs):
+                if when == "after_sending":
+                    await scope.before_send()
+                    scope = replace(scope, before_send=None)
                 await conn.execute("UPDATE document SET current_version_id = NULL")
-                return await super().parse(*args, **kwargs)
+                return await super().parse(*args, scope=scope, **kwargs)
         client._transport.app.state.llm = Closing(answered(("맞음.", None)), error)
         before = await conn.fetch("SELECT doc_id, current_version_id FROM document")
         edges = [r[0] for r in await conn.fetch("SELECT assertion_id FROM knowledge_assertion WHERE is_active")]

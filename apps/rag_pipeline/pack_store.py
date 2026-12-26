@@ -143,10 +143,9 @@ def _embedding_from_env(tokenizer):
     client = OpenAIEmbeddingClient(url, os.environ.get("RAG_PACK_EMBED_MODEL", "nlpai-lab/KURE-v3"), timeout_s,
                                    os.environ.get("RAG_PACK_EMBED_API_KEY") or "unused", tokenizer=tokenizer)
     try:
-        require_model(client.embed_query, os.environ.get("RAG_PACK_EMBED_REFERENCE_PATH", ""))
+        return require_model(client, os.environ.get("RAG_PACK_EMBED_REFERENCE_PATH", ""))
     except ValueError as e:
         raise InstallError(str(e)) from None
-    return client
 
 
 async def _graph_sync_from_env(conn) -> GraphSync:

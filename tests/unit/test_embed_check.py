@@ -18,7 +18,7 @@ from rag_api.shared.embed_egress import ClosedEmbedder, EmbeddingTransferBlocked
 from rag_pipeline import embedding_slots, pack_store
 from rag_pipeline.config import Config as PipeConfig
 from rag_pipeline.pack_database import InstallError
-from rag_shared.embed_check import DEFAULT_PATH, EmbeddingModelMismatch, load_reference, lowest_cosine, require_model
+from rag_shared.embed_check import DEFAULT_PATH, EmbeddingModelMismatch, load_reference, lowest_cosine, require_model, same_model_at_start
 from rag_shared.embedding import EMBED_DIM
 from rag_shared.policy.protection import Gate
 
@@ -52,19 +52,21 @@ def test_the_packaged_reference_is_two_unit_vectors_of_the_promised_model():
 def test_quantized_weights_pass_and_the_base_model_does_not(cosine, passes):
     assert math.isclose(lowest_cosine(turned(cosine), REFERENCE), cosine, abs_tol=1e-4)
     if passes:
-        assert require_model(turned(cosine)) is None
+        server = client(turned(cosine))()
+        assert require_model(server) is server
     else:
         with pytest.raises(EmbeddingModelMismatch, match="기준과 다릅니다"):
-            require_model(turned(cosine))
+            require_model(client(turned(cosine))())
+
+
+def down(text):
+    raise openai.APIConnectionError(request=None)
 
 
 def test_no_answer_is_not_judged_and_a_wrong_shape_is_another_model(caplog):
-    def down(text):
-        raise openai.APIConnectionError(request=None)
-
     def small(text):
         raise ValueError("임베딩 차원 768 < 1024")
-    assert lowest_cosine(down, REFERENCE) is None and require_model(down) is None
+    assert same_model_at_start(down, REFERENCE) is None
     assert {(r.event, r.code) for r in caplog.records} == {("startup.embed_unchecked", "APIConnectionError")}
     assert lowest_cosine(small, REFERENCE) == -1.0
 
@@ -87,6 +89,25 @@ class Client:
 
     def embed_query(self, text):
         return self.embed(text)
+
+    def embed_passages(self, texts):
+        return [self.embed(text) for text in texts]
+
+
+def test_a_server_that_was_down_at_the_start_is_judged_before_the_first_batch(caplog):
+    """시작할 때 답이 없던 서버: 첫 묶음 앞에서 한 번 더. 그때도 답이 없으면 그 예외 그대로(다시 시도), 다른 모델이면 아무것도 내지 않음."""
+    server = client(down)()
+    checked = require_model(server)
+    with pytest.raises(openai.APIConnectionError):
+        checked.embed_passages(["글"])
+    server.embed = turned(0.92)
+    with pytest.raises(EmbeddingModelMismatch):
+        checked.embed_passages(["글"])
+    asked = []
+    server.embed = lambda text: asked.append(text) or promised(text)
+    assert len(checked.embed_passages(["글"])) == 1 and checked.embed_passages(["둘"])
+    assert asked == [*REFERENCE.texts, "글", "둘"]  # 맞으면 다시 보지 않음
+    assert events(caplog) == [(logging.WARNING, "startup.embed_unchecked"), (logging.ERROR, "startup.embed_mismatch")]
 
 
 def client(embed):
