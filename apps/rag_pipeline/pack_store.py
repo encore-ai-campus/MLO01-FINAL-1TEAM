@@ -99,7 +99,8 @@ async def apply_pack(conn, pack, target: str, *, embedder_factory=None, slots=1,
         await check_permissions(conn, CONTROL_READ)
         saved = await get_checkpoint(conn, pack, list(units))
         if saved and saved["status"] == "complete":
-            return {"status": "skipped", "changed_count": 0, "sha256": pack.sha256}
+            used = saved.get("dept_map", pack.dept_map)  # 법령 팩의 기록에는 없음
+            return {"status": "skipped", "changed_count": 0, "sha256": pack.sha256, **({"installed_dept_map": used} if used != pack.dept_map else {})}
         # Permissions and all conflicts are checked before the reservation writes any rows.
         await check_permissions(conn, CONTROL_WRITE | kind.privileges(pack))
         run = Run(conn, pack, saved or initial_state(pack), await required_states(conn, pack), graph_sync)
@@ -159,14 +160,17 @@ async def apply_from_env(pack, tokenizer):
     if (not target or parsed.scheme not in ("postgres", "postgresql") or not parsed.hostname
             or parsed.username != "rag_pipeline" or unquote(parsed.path) != f"/{target}"):
         raise InstallError("explicit PostgreSQL URL for rag_pipeline and the named pack target are required")
-    pack = map_departments(pack, parse_map(os.environ.get("RAG_PACK_DEPT_MAP", "")))
+    codes = parse_map(os.environ.get("RAG_PACK_DEPT_MAP", ""))
+    unused = sorted(codes.keys() - pack.dept_map.keys())  # 여러 팩에 같은 표를 쓰므로 거절하지 않고 알림
+    pack = map_departments(pack, codes)
     db_timeout_s = _positive_float_env("RAG_PACK_DB_TIMEOUT_S", DEFAULT_PACK_DB_TIMEOUT_S)
     conn = await asyncpg.connect(dsn, timeout=db_timeout_s,
                                  server_settings={"search_path": "pg_catalog,public", "timezone": "Asia/Seoul"})
     try:
         graph_sync = await _graph_sync_from_env(conn)
         needs_server = pack.vectors is None or os.environ.get("RAG_PACK_EMBED_BASE_URL")
-        return await apply_pack(conn, pack, target, slots=os.environ.get("RAG_PACK_EMBED_SLOTS", "1"), graph_sync=graph_sync,
+        done = await apply_pack(conn, pack, target, slots=os.environ.get("RAG_PACK_EMBED_SLOTS", "1"), graph_sync=graph_sync,
                                 embedder_factory=(lambda: _embedding_from_env(tokenizer)) if needs_server else None)
+        return done | ({"unused_departments": unused} if unused else {})
     finally:
         await conn.close()

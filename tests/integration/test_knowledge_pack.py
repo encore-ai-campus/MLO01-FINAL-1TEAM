@@ -25,7 +25,7 @@ from rag_pipeline.pack_checkpoint import checkpoint_name
 from rag_pipeline.pack_database import InstallError
 from rag_pipeline.pack_departments import map_departments
 from rag_pipeline.pack_input import load_pack
-from rag_pipeline.pack_store import apply_pack
+from rag_pipeline.pack_store import apply_from_env, apply_pack
 from rag_pipeline.worker import Worker
 from rag_shared.tokenize import tsv_source
 
@@ -508,6 +508,26 @@ def test_later_packs_send_a_department_elsewhere_only_after_the_earlier_one_clos
         assert (await install(bench, packs[3]))["status"] == "installed"
         owners = await bench.owner.fetch("SELECT doc_id, dept_owner FROM document WHERE doc_id LIKE 'STD-FIN-91%' ORDER BY 1")
         assert [r["dept_owner"] for r in owners] == ["FIN", "HR", "HR", "FIN"]
+    go(check)
+
+
+def test_the_result_tells_about_a_mistyped_map_and_a_map_that_came_too_late(tmp_path, monkeypatch):
+    terms = read(tmp_path / "terms", concepts=[concept("KP-D", "묶음부서표식", dept_owner="FIN")])
+    laws = read(tmp_path / "law", pack_id="law", kind="law", laws=[law("LAW-API-KP")])
+
+    async def check(bench):
+        monkeypatch.setenv("RAG_PACK_DATABASE_URL", bench.db.dsn("rag_pipeline"))
+        monkeypatch.setenv("RAG_PACK_TARGET_DATABASE", bench.name)
+
+        async def again(pack, codes):
+            monkeypatch.setenv("RAG_PACK_DEPT_MAP", json.dumps(codes))
+            return {k: v for k, v in (await apply_from_env(pack, TOKENIZER)).items() if k in ("status", "unused_departments", "installed_dept_map")}
+
+        assert await again(terms, {"FNI": "OPS", "ENG": "HR"}) == {"status": "installed", "unused_departments": ["ENG", "FNI"]}
+        assert await again(terms, {}) == {"status": "skipped"}
+        assert await again(terms, {"FIN": "OPS"}) == {"status": "skipped", "installed_dept_map": {"FIN": "FIN"}}
+        await install(bench, laws)
+        assert await again(laws, {"FIN": "OPS"}) == {"status": "skipped", "unused_departments": ["FIN"]}
     go(check)
 
 
