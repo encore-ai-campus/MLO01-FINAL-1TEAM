@@ -22,6 +22,7 @@ from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, no
 from rag_api.knowledge_engine.acl import visible_set
 from rag_api.shared.reasons import check_reason  # noqa: F401
 from rag_shared.current_version import KST
+from rag_shared.policy import permission
 from rag_shared.policy.permission import Action, Decision, Granted, covers, decide
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy.protection import Gate, blocks, is_outside, passes_outside
@@ -34,6 +35,7 @@ from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import REVIEW_REASONS, DocumentWorkflowPolicy, evaluate_review
 
 _CLASSIFY_REASONS = REVIEW_REASONS
+_MANAGE_ACTIONS = tuple(map(Action, get_args(ManageAction)))
 _VIA = {Action.ROLLBACK: "rollback", Action.REACTIVATE: "reactivate", Action.UPDATE_ACL: "acl"}  # 막혔을 때 감사의 길. 그 밖은 `manage`
 _ACL_KEYS = frozenset({"security_level", "allowed_depts", "is_discoverable", "dept_owner"})
 
@@ -173,7 +175,7 @@ def manageable_docs(who: Access, *, review: bool, pending: bool = True, protect:
 
 def allowed_actions(who: Access, doc: Mapping[str, Any], *, pending: bool) -> list[str]:
     """이 문서에 할 수 있는 관리 행위(화면의 버튼). 권한만 말하고 문서의 상태는 안 봄. 검수하느라 보이는 문서는 `browse` 뿐."""
-    found = [name for name in get_args(ManageAction) if decide(who.manage, Action(name), doc, doc).allowed]
+    found = permission.allowed_actions(who.manage, doc, _MANAGE_ACTIONS)
     return found or (["browse"] if pending and who.reviews(doc) else [])
 
 
@@ -210,11 +212,12 @@ class ReviewAccess(NamedTuple):
     reason: str | None  # 소속 밖 A급이면 grade_a_denied, 머리말을 못 읽으면 header_unreadable(통과한 ADMIN 도 값이 있음 → 변경점 doc_view)
 
 
-def _review_access(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any]) -> ReviewAccess:
+def _review_access(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> ReviewAccess:
     """검수 화면(변경점 · 반려 · 승인) 권한: 문서의 지금 열람 값과 대상 판 머리말(`target["head"]`, HEAD_CHARS 자)의 열람 값을 둘 다 봄.
     어느 한쪽이든 소속 밖 A급이거나 머리말을 못 읽으면(닫힘 쪽) `Gate.REVIEW` 를 지나가는 사람(ADMIN)만 통과. 판의 등급은 `version_level`(머리말에 없으면 문서 등급),
-    A급 판의 열람 부서는 머리말 `allowed_depts`(문자열 목록이 아니면 못 읽음)."""
-    meta = split_header(target["head"])[0]
+    A급 판의 열람 부서는 머리말 `allowed_depts`(문자열 목록이 아니면 못 읽음). `meta` 는 부르는 쪽이 이미 읽은 `target["head"]` 의 머리말."""
+    if meta is None:
+        meta = split_header(target["head"])[0]
     allowed = meta.get("allowed_depts")
     readable = isinstance(allowed, list) and all(isinstance(a, str) for a in allowed)
     if is_outside(ctx, doc["security_level"], doc["allowed_depts"]):
@@ -292,8 +295,10 @@ def build_document(
     cycle: DocumentReviewCycle,
     *,
     who: Access | None = None,
+    pending_meta: Mapping[str, Any] | None = None,
 ) -> AdminDocument:
-    """문서 행 + 판 목록 → 명세 §2 공통 문서 모양. `who` 가 있으면 그 사람이 할 수 있는 일을 채움."""
+    """문서 행 + 판 목록 → 명세 §2 공통 문서 모양. `who` 가 있으면 그 사람이 할 수 있는 일을 채움.
+    `pending_meta` 는 부르는 쪽이 이미 읽은 대기 판의 머리말."""
     current_row = _find_current(doc_row, versions, today)
     pending_row = _find_pending(versions)
 
@@ -310,7 +315,7 @@ def build_document(
 
     pending = None
     if pending_row is not None:
-        p_meta = split_header(pending_row["head"])[0]
+        p_meta = split_header(pending_row["head"])[0] if pending_meta is None else pending_meta
         rec_owner = p_meta.get("dept_owner")
         if not isinstance(rec_owner, str) or not rec_owner.strip():
             rec_owner = doc_row["dept_owner"]
@@ -320,7 +325,7 @@ def build_document(
             p_doc_type = valid_pending_doc_type(p_meta)
             uploaded_by = pending_row["uploaded_by"] if "uploaded_by" in pending_row else None
             # 검수 화면 권한(_review_access)에 막히는 대기 판은 버튼도 false(눌러도 404)
-            reviewable = not _review_access(who.ctx, doc_row, pending_row).blocked
+            reviewable = not _review_access(who.ctx, doc_row, pending_row, p_meta).blocked
             approvable = reviewable and can_approve
             can_approve = approvable and evaluate_review(
                 who.workflow, who.ctx, doc_row, pending_doc_type=p_doc_type, uploaded_by=uploaded_by, action="approve").allowed

@@ -158,11 +158,37 @@ def covers(rule: Rule, ctx: AuthContext, doc: Mapping[str, Any]) -> bool:
     return doc["doc_type"] in rule.doc_types and doc["security_level"] in rule.security_levels
 
 
-def _reserved_for_admin(action: Action, ctx: AuthContext, now: Any, then: Any) -> bool:
+class _Seen(NamedTuple):
+    """한 문서를 한 번 보고 안 것. 행위마다 다시 셈하지 않음."""
+    opened: frozenset[str]  # 규칙이 이 문서에 여는 행위
+    outside: bool  # 소속 밖 A급
+    needs_admin: bool
+
+
+def _look(g: Granted, doc: Mapping[str, Any]) -> _Seen:
+    opened = frozenset().union(*(rule.actions for rule in g.rules if covers(rule, g.ctx, doc)))
+    return _Seen(opened, is_outside(g.ctx, doc["security_level"], doc["allowed_depts"]), needs_admin(g.ctx, doc["security_level"]))
+
+
+def _reserved_for_admin(action: Action, now: _Seen, after: _Seen) -> bool:
     """등급 · 허용 부서 · 소관은 앞이나 뒤가 A급이면, 되돌리기 · 되살리기는 A급이 아니던 문서가 A급이 되면 ADMIN 만."""
     if action in RESTORES:
-        return needs_admin(ctx, then) and not needs_admin(ctx, now)
-    return action in CHANGES and any(needs_admin(ctx, level) for level in (now, then))
+        return after.needs_admin and not now.needs_admin
+    return action in CHANGES and any((now.needs_admin, after.needs_admin))
+
+
+def _judge(g: Granted, action: Action, dept_owner: str, now: _Seen, after: _Seen) -> Decision:
+    if now.outside and not passes_outside(GATES[action], g.ctx, dept_owner):
+        return Decision(False, "grade_a_denied", hidden=True)
+    if _reserved_for_admin(action, now, after):
+        return Decision(False, "grade_a_denied")
+    return Decision(True) if action in now.opened & after.opened else Decision(False, "role_required")
+
+
+def allowed_actions(g: Granted, doc: Mapping[str, Any], actions: Iterable[Action]) -> list[Action]:
+    """`actions` 가운데 지금 문서에 할 수 있는 것(`decide(g, action, doc, doc)` 과 같음)."""
+    seen = _look(g, doc)
+    return [action for action in actions if _judge(g, action, doc["dept_owner"], seen, seen).allowed]
 
 
 def decide(g: Granted, action: Action, doc: Mapping[str, Any], then: Mapping[str, Any] | None = None) -> Decision:
@@ -177,11 +203,5 @@ def decide(g: Granted, action: Action, doc: Mapping[str, Any], then: Mapping[str
         then = doc
     if then is not doc and (unknown := set(then) - set(JUDGED_AFTER)):
         raise ValueError(f"changed values are not judged: {sorted(unknown)}")
-    if is_outside(g.ctx, doc["security_level"], doc["allowed_depts"]) and not passes_outside(GATES[action], g.ctx, doc["dept_owner"]):
-        return Decision(False, "grade_a_denied", hidden=True)
-    after = {**doc, **then}
-    if _reserved_for_admin(action, g.ctx, doc["security_level"], after["security_level"]):
-        return Decision(False, "grade_a_denied")
-    if not all(any(action in rule.actions and covers(rule, g.ctx, d) for rule in g.rules) for d in (doc, after)):
-        return Decision(False, "role_required")
-    return Decision(True)
+    now = _look(g, doc)
+    return _judge(g, action, doc["dept_owner"], now, now if then is doc else _look(g, {**doc, **then}))

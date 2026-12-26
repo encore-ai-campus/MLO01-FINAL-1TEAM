@@ -1,11 +1,12 @@
 """권한 규칙(`rag_shared.policy.permission`): 판정의 차례, 바뀔 값, 핵심 보호, 받지 않는 값."""
+import random
 from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
 from test_protection import person
 
-from rag_shared.policy.permission import CHANGES, GATES, JUDGED_AFTER, RESTORES, Action, Decision, Granted, decide, granted, permitted
+from rag_shared.policy.permission import ALL_ROLES, CHANGES, GATES, JUDGED_AFTER, RESTORES, Action, Decision, Granted, allowed_actions, decide, granted, permitted
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
 from rag_shared.sql import Sql
@@ -78,6 +79,24 @@ def test_both_the_current_and_the_changed_document_must_fit_the_rules():
     assert decide(g, Action.ROLLBACK, OPEN, {"doc_type": "ojt_guide", "security_level": "C"}) == NO_RULE
     assert decide(g, Action.UPDATE_ACL, OPEN, {"security_level": "B"}) == NO_RULE
     assert decide(g, Action.UPDATE_ACL, OPEN | {"security_level": "B"}, to(OPEN)) == NO_RULE
+
+
+def test_the_list_for_the_screen_is_what_decide_says_for_each_action():
+    """무작위 규칙과 문서. 한 번에 모은 답과 하나씩 물은 답."""
+    rnd, opened = random.Random(26), 0
+    kinds, depts = ("official_policy", "ojt_guide"), (["HR"], ["FIN"], ["HR", "FIN"], ["LGL"])
+    people = [person(role, dept, extra) for role in ALL_ROLES for dept in ("HR", "FIN", None, " ") for extra in ((), ("FIN",))]
+    docs = [{"doc_type": kind, "security_level": level, "allowed_depts": allowed, "dept_owner": owner}
+            for kind in kinds for level in "ABCD" for allowed in depts for owner in ("HR", "FIN")]
+    for _ in range(1500):
+        some = rules(*({"who": {"roles": rnd.sample(ALL_ROLES, rnd.randint(1, 4)), "depts": rnd.choice([["*"], ["HR"]])}, "actions": rnd.sample([str(a) for a in MANAGE], rnd.randint(1, 6)),
+                        "scope": rnd.choice(["all", "own_dept", ["FIN"]]), "doc_types": rnd.sample(kinds, rnd.randint(1, 2)), "security_levels": rnd.sample("ABCD", rnd.randint(1, 4))}
+                       for _ in range(rnd.randint(1, 4))))
+        g, doc = granted(rnd.choice(people), some), rnd.choice(docs)
+        found = allowed_actions(g, doc, MANAGE)
+        assert found == [action for action in MANAGE if decide(g, action, doc, doc).allowed], (some, g.ctx, doc)
+        opened += len(found)
+    assert opened > 500
 
 
 def test_who_matches_on_role_primary_department_and_account_together():

@@ -55,13 +55,17 @@ from rag_shared.version_header import body_of, split_header
 from rag_shared.workflow_policy import evaluate_review
 
 
-def _reviewable(who: Access, doc: Mapping[str, Any], versions: Sequence[Mapping[str, Any]]) -> bool:
-    """변경점을 열 수 있는 대기 판만 검수 목록에 둠: 검수 화면 권한(`_review_access`)과, 문서와 대기 판의 종류를 둘 다 보는 검수 규칙."""
+def _pending_meta(versions: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
+    """대기 판의 머리말. 목록 시간의 대부분이 이 읽기라 문서마다 한 번만 읽음."""
     pending = _find_pending(versions)
-    if _review_access(who.ctx, doc, pending).blocked:
+    return split_header(pending["head"])[0] if pending is not None else {}
+
+
+def _reviewable(who: Access, doc: Mapping[str, Any], pending: Mapping[str, Any], meta: Mapping[str, Any]) -> bool:
+    """변경점을 열 수 있는 대기 판만 검수 목록에 둠: 검수 화면 권한(`_review_access`)과, 문서와 대기 판의 종류를 둘 다 보는 검수 규칙."""
+    if _review_access(who.ctx, doc, pending, meta).blocked:
         return False
-    kind = valid_pending_doc_type(split_header(pending["head"])[0])
-    return evaluate_review(who.workflow, who.ctx, doc, pending_doc_type=kind, uploaded_by=pending["uploaded_by"], action="view").allowed
+    return evaluate_review(who.workflow, who.ctx, doc, pending_doc_type=valid_pending_doc_type(meta), uploaded_by=pending["uploaded_by"], action="view").allowed
 
 
 async def list_documents(
@@ -96,7 +100,8 @@ async def list_documents(
         for v in await conn.fetch(v_sql, *v_args):
             by_doc[v["doc_id"]].append(v)
 
-        built = [(r, build_document(r, by_doc[r["doc_id"]], day, cycle, who=who)) for r in doc_rows]
+        metas = {doc_id: _pending_meta(by_doc[doc_id]) for doc_id in doc_ids}
+        built = [(r, build_document(r, by_doc[r["doc_id"]], day, cycle, who=who, pending_meta=metas[r["doc_id"]])) for r in doc_rows]
 
         if query.view == "draft":
             drafts = [(r, d) for r, d in built if d.state == "draft"]
@@ -118,7 +123,7 @@ async def list_documents(
 
     docs = [d for _, d in built]
     if query.view == "review":
-        docs = [d for r, d in built if d.pending is not None and _reviewable(who, r, by_doc[r["doc_id"]])]
+        docs = [d for r, d in built if d.pending is not None and _reviewable(who, r, _find_pending(by_doc[r["doc_id"]]), metas[r["doc_id"]])]
         docs.sort(key=lambda d: (d.pending.uploaded_at, d.doc_id))
     elif query.view == "expiring":
         docs = [d for d in docs if d.flags.expiring and d.current is not None and d.current.effective_to is not None]

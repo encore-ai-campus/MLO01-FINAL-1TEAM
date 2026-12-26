@@ -60,14 +60,14 @@ async def reject_version(
         if target is None:
             raise not_found()
 
-        access = _review_access(who.ctx, doc, target)
+        target_meta = split_header(target["head"])[0]
+        access = _review_access(who.ctx, doc, target, target_meta)
         if access.blocked:
             raise who.hide(pool, doc_id, "review", access.reason)
 
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])
 
-        target_meta = split_header(target["head"])[0]
         pending_doc_type = valid_pending_doc_type(target_meta)
         decision = evaluate_review(who.workflow, who.ctx, doc, pending_doc_type=pending_doc_type, uploaded_by=target["uploaded_by"], action="reject")
         if not decision.allowed:

@@ -282,6 +282,38 @@ def test_allowed_actions_are_what_the_judge_says_for_this_document():
     assert actions("DEPT_MANAGER", "FIN", rules=only_hr) == [] and actions("DEPT_MANAGER", "HR", rules=only_hr, versions=waiting) == []
 
 
+@pytest.mark.parametrize("view", ["all", "review"])
+def test_the_list_reads_each_header_once(monkeypatch, view):
+    """목록 시간의 대부분이 머리말 읽기임. 대기 판은 문서마다 한 번, 현행 판은 점검 기한에 한 번."""
+    from contextlib import asynccontextmanager
+
+    from rag_api.documents.admin import list_documents
+    from rag_shared import version_header
+
+    head = "---\ndoc_type: official_policy\ndept_owner: FIN\nsecurity_level: C\nallowed_depts: [ALL_EMP]\n---\n"
+    docs = [_doc(doc_id=f"D-{n}", current_version_id=UUID(int=n)) for n in range(1, 6)]
+    versions = [_ver(UUID(int=n), "v1.0", head=f"{head}현행 {n}") | {"doc_id": f"D-{n}"} for n in range(1, 6)]
+    versions += [_ver(UUID(int=100 + n), "v1.1", "pending_review", head=f"{head}대기 {n}") | {"doc_id": f"D-{n}", "uploaded_by": None} for n in range(1, 4)]
+
+    class Conn:
+        @asynccontextmanager
+        async def acquire(self):
+            yield self
+
+        @asynccontextmanager
+        async def transaction(self, **_):
+            yield
+
+        async def fetch(self, sql, *_):
+            return versions if "document_version v" in sql else docs
+
+    read, load = [], version_header.yaml.safe_load
+    monkeypatch.setattr(version_header.yaml, "safe_load", lambda text: read.append(text) or load(text))
+    found = asyncio.run(list_documents(Conn(), DocumentListQuery(view=view), _who(_ctx()), CYCLE, today=TODAY))
+    assert len(found.documents) == (5 if view == "all" else 3)
+    assert len(read) == 5 + 3
+
+
 def test_can_view_rejection_follows_visible_set():
     admin = _who(_ctx(role="ADMIN", dept="COMMON"))
     mgr = _who(_ctx(role="DEPT_MANAGER", dept="HR", extra=("OPS",)))
