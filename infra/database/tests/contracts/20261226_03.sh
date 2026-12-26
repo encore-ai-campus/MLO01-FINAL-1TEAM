@@ -1,0 +1,69 @@
+#!/bin/bash
+set -euo pipefail
+container=$1 database=$2
+psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 -d "$database" "$@"; }
+mig_file="infra/database/migrations/v2.1/20261226_03_narrow_document_access.sql"
+rollback_file="infra/database/proposals/v2.4/narrow-document-access.rollback.sql"
+signature='public.fn_narrow_document_access(varchar,text,text[])'
+
+catalog() {
+    psql_fixture -c "SELECT p.oid, p.proowner, p.proacl, p.prosecdef, p.proconfig, encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') FROM pg_catalog.pg_proc p WHERE p.oid = to_regprocedure('$signature')"
+}
+others() {
+    psql_fixture -c "SELECT md5(string_agg(p.oid || p.proowner::text || coalesce(p.proacl::text, '-') || md5(p.prosrc), ',' ORDER BY p.oid)) FROM pg_catalog.pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname <> 'fn_narrow_document_access'"
+    psql_fixture -c "SELECT relowner, relacl, (SELECT string_agg(attname || coalesce(attacl::text, '-'), ',' ORDER BY attnum) FROM pg_attribute WHERE attrelid = c.oid) FROM pg_class c WHERE oid = 'public.document'::regclass"
+}
+
+# 1. The function runs with the owner's rights, only rag_pipeline may call it, and rag_pipeline still cannot write the columns itself.
+test "$(psql_fixture -c "SELECT prosecdef AND proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND proowner = 'rag_db_migrator'::regrole AND has_function_privilege('rag_pipeline', oid, 'EXECUTE') AND NOT has_function_privilege('rag_app', oid, 'EXECUTE') AND NOT has_function_privilege('rag_batch', oid, 'EXECUTE') AND NOT EXISTS (SELECT FROM aclexplode(proacl) a WHERE a.grantee = 0) FROM pg_proc WHERE oid = '$signature'::regprocedure")" = t
+test "$(psql_fixture -c "SELECT bool_or(has_column_privilege('rag_pipeline', 'public.document', name, 'UPDATE')) FROM unnest(ARRAY['security_level', 'allowed_depts', 'is_discoverable', 'dept_owner']) AS c(name)")" = f
+
+# 2. As rag_pipeline: the same or narrower passes, anything wider or malformed is refused and changes nothing. Every pair of
+#    values is compared with the Python rule in tests/integration/test_restore_access.py.
+psql_fixture <<'SQL'
+BEGIN;
+INSERT INTO public.document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, security_level, allowed_depts, classification_method, is_discoverable)
+VALUES ('NARROW-FIXTURE', 'narrow fixture', 'official_policy', 1, 'base', 'HR', 'B', '{HR,FIN}', 'manual_frontmatter', true);
+CREATE FUNCTION pg_temp.expect(p_level text, p_depts text[], p_want text) RETURNS void LANGUAGE plpgsql AS $f$
+DECLARE
+    v_got text;
+BEGIN
+    BEGIN
+        PERFORM public.fn_narrow_document_access('NARROW-FIXTURE', p_level, p_depts);
+        SELECT security_level || allowed_depts::text || is_discoverable INTO v_got FROM public.document WHERE doc_id = 'NARROW-FIXTURE';
+        RAISE EXCEPTION USING ERRCODE = 'P0099';
+    EXCEPTION WHEN SQLSTATE 'P0099' THEN NULL;
+    WHEN OTHERS THEN v_got := SQLSTATE;
+    END;
+    IF v_got IS DISTINCT FROM p_want THEN
+        RAISE EXCEPTION 'contract 20261226_03 % %: expected [%], got [%]', p_level, p_depts, p_want, v_got;
+    END IF;
+END;
+$f$;
+SET LOCAL ROLE rag_pipeline;
+SELECT pg_temp.expect('B', '{HR,FIN}', 'B{HR,FIN}true'), pg_temp.expect('B', '{HR}', 'B{HR}true'), pg_temp.expect('A', '{HR}', 'A{HR}false');
+SELECT pg_temp.expect(level, depts, '23514') FROM (VALUES
+    ('B', '{HR,LGL}'::text[]), ('C', '{ALL_EMP}'), ('D', '{PUBLIC}'), ('A', '{ALL_EMP}'), ('A', '{LGL}'), ('A', '{}'), ('Z', '{HR}'), (NULL, '{HR}'), ('A', NULL)) AS bad(level, depts);
+ROLLBACK;
+SQL
+
+# 3. Second execution as rag_db_migrator keeps identity, owner and ACLs. The undo file removes only this function.
+before=$(catalog) rest=$(others)
+{
+    printf 'BEGIN;\nSET LOCAL ROLE rag_db_migrator;\nSET LOCAL search_path = pg_catalog, pg_temp;\n'
+    cat "$mig_file"
+    printf '\nCOMMIT;\n'
+} | psql_fixture
+test "$(catalog)" = "$before"
+{ printf 'BEGIN;\nSET LOCAL ROLE rag_db_migrator;\n'; cat "$rollback_file" "$rollback_file"; printf '\nCOMMIT;\n'; } | psql_fixture
+test -z "$(catalog)"
+test "$(others)" = "$rest"
+{ printf 'BEGIN;\nSET LOCAL ROLE rag_db_migrator;\n'; cat "$mig_file"; printf '\nCOMMIT;\n'; } | psql_fixture
+test "$(catalog | cut -d'|' -f2-)" = "$(cut -d'|' -f2- <<<"$before")"
+test "$(others)" = "$rest"
+
+# 4. Migration history: every versioned file up to this one, read from the folder.
+expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261226_03 ]] || printf '%s,' "${f:0:11}"; done)
+test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
+
+printf 'PASS: 20261226_03 document access can only be narrowed, only by rag_pipeline, the undo file removes it cleanly, idempotent\n'

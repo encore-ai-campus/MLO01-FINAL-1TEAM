@@ -239,9 +239,24 @@ class AdminDocumentAclResponse(AdminDocumentResponse):
     audit_log_id: UUID | None = None
 
 
+class RestoreAccess(BaseModel):
+    security_level: SecurityLevel
+    allowed_depts: list[str]
+    is_discoverable: bool
+
+
+class RestoreAccessChange(BaseModel):
+    before: RestoreAccess
+    after: RestoreAccess
+
+
+_ACCESS_CHANGE = "되돌리기 · 되살리기로 문서의 열람 값이 좁아지면 앞뒤 값, 그대로이거나 승인이면 null. 작업이 `done` 이어야 바뀜"
+
+
 class RestoreJobAcceptedResponse(BaseModel):
     job_id: UUID
     status_url: str
+    access_change: RestoreAccessChange | None = Field(default=None, description=_ACCESS_CHANGE)
     warnings: list[str] = Field(default_factory=list)
     trace_id: str
 
@@ -255,6 +270,7 @@ class RestoreJobStatusResponse(BaseModel):
     result_code: str | None
     requested_at: datetime | None
     finished_at: datetime | None
+    access_change: RestoreAccessChange | None = Field(default=None, description=_ACCESS_CHANGE)
     trace_id: str
 
 

@@ -10,6 +10,7 @@ from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import (
     OptionalReasonRequest,
     ReactivateVersionRequest,
+    RestoreAccessChange,
     RestoreJobAcceptedResponse,
     RestoreJobStatusResponse,
     RollbackVersionRequest,
@@ -29,6 +30,7 @@ from rag_api.documents.admin.common import (
     scope_predicate,
     valid_pending_doc_type,
 )
+from rag_api.documents.admin.restore_access import access_change, restored_access
 from rag_api.documents.service import audit_later, denial_detail, not_found
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
@@ -51,10 +53,11 @@ def _restore_before_snapshot(doc: Mapping[str, Any], db_cur: Mapping[str, Any] |
     }
 
 
-def _restore_accepted(job_id: UUID, warnings: list[str], trace_id: str) -> RestoreJobAcceptedResponse:
+def _restore_accepted(job_id: UUID, warnings: list[str], trace_id: str, change: RestoreAccessChange | None = None) -> RestoreJobAcceptedResponse:
     return RestoreJobAcceptedResponse(
         job_id=job_id,
         status_url=f"/admin/v1/documents/restore-jobs/{job_id}",
+        access_change=change,
         warnings=warnings,
         trace_id=trace_id,
     )
@@ -72,19 +75,20 @@ async def _enqueue_restore_job(
     ip: str | None,
     *,
     extra: dict[str, Any] | None = None,
+    after: dict[str, Any] | None = None,
 ) -> UUID:
     """복원 작업 적재 + 신규 적재 시에만 같은 트랜잭션에 감사 기록. 같은 문서 · 대상 판의 끝나지 않은 작업이 있으면
-    요청 내용(종류 · 요청 때 스냅샷 · 되살리기 종료일)이 그 작업의 요청 감사와 같을 때만 기존 job_id(감사 0건),
+    요청 내용(종류 · 요청 때 스냅샷 · 바뀔 열람 값 · 되살리기 종료일)이 그 작업의 요청 감사와 같을 때만 기존 job_id(감사 0건),
     다르거나 요청 감사를 못 찾으면 409 RESTORE_IN_PROGRESS(detail.job_id). 사유 · 요청자는 견주지 않음."""
     doc_id = doc["doc_id"]
     snapshot = _restore_before_snapshot(doc, base_cur)
     payload: dict[str, Any] = {
         "kind": kind, "doc_id": doc_id, "version_id": str(target["version_id"]),
-        **snapshot, **(extra or {}), "requested_by": str(ctx.user_id) if ctx.user_id is not None else None,
+        **snapshot, "after": after, **(extra or {}), "requested_by": str(ctx.user_id) if ctx.user_id is not None else None,
     }
     audit_detail: dict[str, Any] = {
         "doc_id": doc_id, "version_id": str(target["version_id"]), "doc_version": target["doc_version"],
-        "deferred": True, **(extra or {}), "before": snapshot, "after": None, "trace_id": trace_id,
+        "deferred": True, **(extra or {}), "before": snapshot, "after": after, "trace_id": trace_id,
     }
     if masked_reason is not None:
         audit_detail["reason"] = masked_reason
@@ -97,8 +101,8 @@ async def _enqueue_restore_job(
         existing = await conn.fetchval(EXISTING_RESTORE_JOB_SQL, doc_id, target["version_id"])
         if existing is not None:
             prior = await audit.get_restore_request_audit(conn, existing)
-            asked = (kind, snapshot, (extra or {}).get("effective_to"))
-            if prior is None or (prior["kind"], prior["before"], prior["effective_to"]) != asked:
+            asked = (kind, snapshot, after, (extra or {}).get("effective_to"))
+            if prior is None or (prior["kind"], prior["before"], prior["after"], prior["effective_to"]) != asked:
                 raise _conflict("RESTORE_IN_PROGRESS", "내용이 다른 복원 작업이 진행 중입니다.", job_id=str(existing))
             return existing
     raise _conflict("RESTORE_RACE", "진행 중인 복원 작업 상태를 확인하지 못했습니다.")
@@ -193,9 +197,10 @@ async def rollback_version(
         if previous["pii_purged_at"] is not None:
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되돌릴 수 없습니다.")
 
-        job_id = await _enqueue_restore_job(conn, "rollback", doc, cur, previous, ctx, masked_reason, trace_id, ip)
+        after = await restored_access(conn, pool, ctx, doc, previous, "rollback", trace_id, ip)
+        job_id = await _enqueue_restore_job(conn, "rollback", doc, cur, previous, ctx, masked_reason, trace_id, ip, after=after)
 
-    return _restore_accepted(job_id, warnings, trace_id)
+    return _restore_accepted(job_id, warnings, trace_id, access_change(doc, after))
 
 
 async def reactivate_version(
@@ -233,13 +238,14 @@ async def reactivate_version(
         if target["pii_purged_at"] is not None:
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되살릴 수 없습니다.")
 
+        after = await restored_access(conn, pool, ctx, doc, target, "reactivate", trace_id, ip)
         db_cur = next((v for v in versions if v["version_id"] == doc["current_version_id"]), None)
         job_id = await _enqueue_restore_job(
             conn, "reactivate", doc, db_cur, target, ctx, masked_reason, trace_id, ip,
-            extra={"effective_to": _iso_date(body.effective_to)},
+            extra={"effective_to": _iso_date(body.effective_to)}, after=after,
         )
 
-    return _restore_accepted(job_id, warnings, trace_id)
+    return _restore_accepted(job_id, warnings, trace_id, access_change(doc, after))
 
 
 async def get_restore_job(
@@ -319,5 +325,6 @@ async def get_restore_job(
         result_code=result_code,
         requested_at=requested_at,
         finished_at=finished_at,
+        access_change=access_change(req_audit["before"], req_audit["after"]) if req_audit is not None else None,
         trace_id=trace_id,
     )

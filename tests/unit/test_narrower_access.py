@@ -1,0 +1,68 @@
+"""되돌리기 · 되살리기가 남길 열람 값: 문서의 지금 값과 그 판 머리말 가운데 더 좁은 쪽(`policy.narrower_access`)."""
+import itertools
+from pathlib import Path
+
+import pytest
+
+from rag_shared.policy import narrower_access, version_scope
+
+SCOPES = [(level, list(depts)) for level in "AB" for depts in (["HR"], ["LGL"], ["HR", "LGL"], ["LGL", "FIN"], ["HR", "LGL", "FIN"])] + [
+    ("C", ["ALL_EMP"]), ("D", ["PUBLIC"])]
+HEAD = {"security_level": "B", "allowed_depts": ["HR"]}
+
+
+def _doc(level, depts, shown=False):
+    return {"security_level": level, "allowed_depts": depts, "is_discoverable": shown}
+
+
+def _readers(level, depts) -> set:
+    """이 열람 값이면 볼 수 있는 사람(역할, 부서). 정책 함수를 쓰지 않고 규칙을 따로 적음: 손님은 D 만, ADMIN 은 소속 밖 A급만 못 봄."""
+    people = set(itertools.product(("EMPLOYEE", "ADMIN"), ("HR", "LGL", "FIN", "COMMON"))) | {("GUEST", None)}
+    return {(role, dept) for role, dept in people if level == "D" or role != "GUEST" and (
+        level == "C" or dept in depts or role == "ADMIN" and level != "A")}
+
+
+@pytest.mark.parametrize("now, then", list(itertools.product(SCOPES, SCOPES)))
+def test_the_result_is_never_wider_than_either_side(now, then):
+    for shown in (False, True) if now[0] == "B" else (False,):
+        after = narrower_access(_doc(*now, shown), dict(zip(("security_level", "allowed_depts"), then)))
+        common = _readers(*now) & _readers(*then)
+        if after is None:
+            assert "PUBLIC" not in now[1] + then[1] and "ALL_EMP" not in now[1] + then[1] and set(now[1]).isdisjoint(then[1])
+            continue
+        level, depts = after["security_level"], after["allowed_depts"]
+        assert _readers(level, depts) <= common and version_scope(after) == (level, depts)
+        assert {p for p in common if p[0] == "EMPLOYEE"} <= _readers(level, depts)  # 두 값이 모두 열어 둔 직원은 그대로 봄
+        assert after["is_discoverable"] is (shown and level == "B")
+
+
+@pytest.mark.parametrize("now, then, after", [
+    (("B", ["HR", "LGL"]), ("A", ["HR"]), ("A", ["HR"])),
+    (("B", ["HR"]), ("C", ["ALL_EMP"]), ("B", ["HR"])),
+    (("D", ["PUBLIC"]), ("C", ["ALL_EMP"]), ("C", ["ALL_EMP"])),
+    (("C", ["ALL_EMP"]), ("D", ["PUBLIC"]), ("C", ["ALL_EMP"])),
+    (("A", ["LGL", "HR"]), ("B", ["HR", "FIN", "LGL"]), ("A", ["LGL", "HR"])),  # 부서 차례는 문서의 것
+    (("B", ["HR"]), ("B", ["LGL"]), None),
+])
+def test_examples(now, then, after):
+    got = narrower_access(_doc(*now), dict(zip(("security_level", "allowed_depts"), then)))
+    assert (got and (got["security_level"], got["allowed_depts"])) == after
+
+
+@pytest.mark.parametrize("change", [
+    {"security_level": None}, {"security_level": "Z"}, {"security_level": ["A"]}, {"allowed_depts": None}, {"allowed_depts": []},
+    {"allowed_depts": "HR"}, {"allowed_depts": [7]}, {"allowed_depts": [" "]}, {"allowed_depts": ["ALL_EMP"]}, {"security_level": "C"},
+])
+def test_a_header_whose_access_cannot_be_read_is_never_restored(change):
+    head = HEAD | change
+    assert version_scope(head) is None and narrower_access(_doc("D", ["PUBLIC"]), head) is None
+    assert version_scope({k: v for k, v in head.items() if v is not None}) is None
+
+
+def test_only_going_back_to_an_old_version_calls_the_database_function():
+    """승인 · 게시 · 팩 설치는 문서의 열람 값을 바꾸지 않음."""
+    apps = Path(__file__).parents[2] / "apps"
+    callers = [p.relative_to(apps).as_posix() for p in apps.rglob("*.py") if "SELECT public.fn_narrow_document_access(" in p.read_text(encoding="utf-8")]
+    assert callers == ["rag_pipeline/worker_restore.py"]
+    worker = (apps / callers[0]).read_text(encoding="utf-8")
+    assert worker.count("fn_narrow_document_access(") == 1 and "narrow_access(" not in worker.split("async def finish_approve(")[1].split("async def finish_restore(")[0]

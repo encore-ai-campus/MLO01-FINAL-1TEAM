@@ -1,10 +1,12 @@
 """Validate the internal v2.3 queue payload and its document preconditions."""
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
+from typing import Any
 from uuid import UUID
 
 from rag_pipeline.document_archive import predecessor
+from rag_shared.policy import ACCESS_KEYS
 from rag_shared.source_check import SECURITY_LEVELS
 
 
@@ -28,6 +30,7 @@ class RestoreRequest:
     end: date | None
     dept_owner: str | None = None
     requested_by: UUID | None = None
+    after: dict[str, Any] = field(default_factory=dict)  # 요청 때 알린 바뀔 열람 값. 없는 작업(승인 · 옛 APP)은 요청 때 값 그대로
 
     @classmethod
     def parse(cls, job):
@@ -53,7 +56,8 @@ class RestoreRequest:
             requested_by = UUID(requested_by_raw) if requested_by_raw is not None else None
             return cls(kind, UUID(current) if current is not None else None, level, depts, discoverable,
                        _date(item["current_effective_to"]), _date(item["effective_to"]) if kind == "reactivate" else None,
-                       dept_owner=dept_owner, requested_by=requested_by)
+                       dept_owner=dept_owner, requested_by=requested_by,
+                       after=item.get("after") or {key: item[key] for key in ACCESS_KEYS})
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
             raise ValueError("Invalid restore payload") from exc
 

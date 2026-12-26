@@ -257,8 +257,8 @@ async def admin_verify_document(request: Request, response: Response, doc_id: Do
                  202: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
                      400: _REASON_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
-                     404: "NOT_FOUND: 없는 문서 또는 소속 밖 A급 문서",
-                     409: "CONFLICT: 현행 판이 바뀜(CURRENT_CHANGED), 이전 보관 판 없음(NO_PREVIOUS), 퇴사자 폐기 판(PII_PURGED) 또는 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id)",
+                     404: "NOT_FOUND: 없는 문서 또는 소속 밖 A급 문서 · 판",
+                     409: "CONFLICT: 현행 판이 바뀜(CURRENT_CHANGED), 이전 보관 판 없음(NO_PREVIOUS), 퇴사자 폐기 판(PII_PURGED), 판의 등급 · 열람 부서를 읽을 수 없음(RESTORE_ACL_UNREADABLE), 문서와 판의 열람 부서가 겹치지 않음(RESTORE_ACL_CONFLICT) 또는 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
              })
@@ -276,8 +276,8 @@ async def admin_rollback_version(request: Request, response: Response, doc_id: D
                  202: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
                      400: _REASON_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
-                     404: "NOT_FOUND: 없는 문서·판 또는 소속 밖 A급 문서",
-                     409: "CONFLICT: 활성 판이 있음(HAS_ACTIVE), 보관 판이 아님(NOT_ARCHIVED), 퇴사자 폐기 판(PII_PURGED) 또는 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id)",
+                     404: "NOT_FOUND: 없는 문서·판 또는 소속 밖 A급 문서 · 판",
+                     409: "CONFLICT: 활성 판이 있음(HAS_ACTIVE), 보관 판이 아님(NOT_ARCHIVED), 퇴사자 폐기 판(PII_PURGED), 판의 등급 · 열람 부서를 읽을 수 없음(RESTORE_ACL_UNREADABLE), 문서와 판의 열람 부서가 겹치지 않음(RESTORE_ACL_CONFLICT) 또는 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
              })

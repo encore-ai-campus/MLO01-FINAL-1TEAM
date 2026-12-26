@@ -226,6 +226,8 @@ def test_real_archive_purge_rollback_and_reactivate(tokenizer):
             assert await current_chunks(owner, high) == originals[high]
 
             await shift_to_middle(owner, rows)
+            # 판의 머리말은 두 부서, 문서는 그 뒤 HR 로 좁힘: 되돌려도 문서의 좁은 값이 남음
+            await owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'allowed_depts: [FIN]', 'allowed_depts: [FIN, HR]')")
             await owner.execute("UPDATE document SET allowed_depts=ARRAY['HR']::text[] WHERE doc_id=$1", DOC)
 
             rollback = await enqueue(owner, app, low, "rollback")
@@ -954,6 +956,8 @@ def test_rollback_and_reactivate_restore_doc_type_and_title_keeping_db_acl(token
             v1, v2 = rows["v1.0"]["version_id"], rows["v1.1"]["version_id"]
             await owner.execute("UPDATE document_version SET sync_quarter='2024-Q1' WHERE version_id=$1", v1)
             await owner.execute("UPDATE document_version SET sync_quarter='2025-Q4' WHERE version_id=$1", v2)
+            # 판의 머리말은 두 부서, 문서는 그 뒤 HR 로 좁힘: 되돌려도 문서의 좁은 값이 남음
+            await owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'allowed_depts: [FIN]', 'allowed_depts: [FIN, HR]')")
             await owner.execute(
                 "UPDATE document SET allowed_depts=ARRAY['HR']::text[], is_discoverable=TRUE, sync_quarter='2025-Q4' WHERE doc_id=$1",
                 DOC,
