@@ -403,7 +403,7 @@ def test_document_view_keeps_chunk_location_when_version_moves_between_queries(t
                 dept_code="FIN", active_pack="it_service", snapshot_at=datetime.now(UTC),
             )
             res = await doc_service.view(
-                FakeEngine(), MovingPool(app_pool), DisplaySettings({"FIN": "재무팀"}, DEFAULTS["document_review_cycle"]), None,
+                FakeEngine(), MovingPool(app_pool), DisplaySettings({"FIN": "재무팀"}, DEFAULTS["document_review_cycle"], DEFAULTS["answer_evidence"]), None,
                 DOC, None, chunk_id, default_reader(ctx), "tr-move-1", ip=None, today=today_kst(),
             )
             await later.drain()

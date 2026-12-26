@@ -33,6 +33,7 @@ from rag_shared import metrics
 from rag_shared.current_version import today_kst
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate, denial_reason
+from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.source_check import COMMON_DEPT
@@ -86,6 +87,7 @@ class QASettings:
     max_question_chars: int  # `request_limits.qa_question_max_chars`. 다시 쓴 질문도 이 길이까지
     history: QaHistoryPolicy
     review_cycle: DocumentReviewCycle  # `unverified` 배지
+    evidence: AnswerEvidence  # 근거가 충분한지의 기준값, 넘기는 근거 수, 관련 법령의 하한
 
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
@@ -190,26 +192,26 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     # - LLM Rewrite(is_followup=True): standalone_query 1차 R3 통과 후, 현재 질문 고유 내용어(novel) 존재 시
     #   상위 근거 청크 합집합에서 novel 덮음 최소 기준 AND 게이트 강제
     orig_tokens = tokenize_ko(req.question)
-    is_multi_hop = strategy == "graph_hybrid"
+    law_min = settings.evidence.similarity_min  # 사내 근거와 같은 하한(18차 회신 2절 2)
     question_text = req.question if search_query != req.question else None  # 검색 글에 앞 대화가 섞였을 때만
 
     async def look(kind: str, text: str, tokens: list[str], *, novel: Collection[str] = (), **options) -> tuple[RetrievalResult, Judged]:
         """한 번 찾고 근거가 부족한지 판정."""
         with trail.timed("retrieve"):
             found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, **options), who, today=today)
-        judged = judge(found, tokens, stats, cfg, multi_hop=is_multi_hop, novel=novel)
+        judged = judge(found, tokens, stats, settings.evidence, procedure=analysis.procedure, novel=novel)
         trail.attempts.append(Attempt(kind, strategy, found, judged))
         return found, judged
 
     if rewrite_res.source == "llm" and rewrite_res.is_followup:
         res, judged = await look("rewritten", search_query, tokenize_ko(search_query), novel=novel_tokens(req.question, rewrite_history),
-                                 with_laws=True, question_text=question_text)
+                                 law_min=law_min, question_text=question_text)
         laws = res.related_laws
     elif rewrite_res.source == "rule":
-        res, judged = await look("rewritten", search_query, orig_tokens, with_laws=True, law_text=question_text, question_text=question_text)
+        res, judged = await look("rewritten", search_query, orig_tokens, law_min=law_min, law_text=question_text, question_text=question_text)
         laws = res.related_laws
     else:
-        res, judged = await look("question", req.question, orig_tokens, with_laws=True)
+        res, judged = await look("question", req.question, orig_tokens, law_min=law_min)
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
         # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
         prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], settings.history,
@@ -221,7 +223,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     if judged.lacking:
         return await insufficient(status)
 
-    evidence = trail.evidence = select_evidence(res.chunks, cfg.qa_evidence_chunks)
+    evidence = trail.evidence = select_evidence(res.chunks, settings.evidence.evidence_chunks)
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], who, today=today,
                                             cycle=settings.review_cycle)  # 낡은 문서 배지(4.11)
 

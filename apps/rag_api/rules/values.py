@@ -1,5 +1,5 @@
 """메인기획 고정 문구·판별 패턴(rules.md). 값은 `rules.yaml`, 판정은 쓰는 모듈의 코드가 합니다.
-숫자 규칙 값(근거 부족 기준값)은 `shared/config.py`."""
+근거가 충분한지의 기준값은 회사 설정 `answer_evidence`."""
 import re
 from dataclasses import dataclass, fields
 from pathlib import Path

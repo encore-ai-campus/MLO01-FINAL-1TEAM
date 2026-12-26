@@ -199,7 +199,7 @@ class KnowledgeEngine:
         law_query = orig_query if q.law_text is None else " ".join(tokenize_ko(q.law_text))
         law_vec = (
             vec
-            if (not q.with_laws or q.law_text is None)
+            if (q.law_min is None or q.law_text is None)
             else asyncio.ensure_future(self._embed(q.law_text, pack=who.ctx.active_pack))
         )
         exp_hits: list[KeywordHit] = []
@@ -217,7 +217,7 @@ class KnowledgeEngine:
                      if (cfg.ontology_expansion_enabled and related and cfg.rrf_weight_related_docs > 0)
                      else asyncio.sleep(0, [])),
                     _timed(ms, "vector", self._vector(vec, found, cfg.vector_top_k)),
-                    self._laws(law_query, law_vec, today) if q.with_laws else asyncio.sleep(0, []),
+                    self._laws(law_query, law_vec, today, q.law_min) if q.law_min is not None else asyncio.sleep(0, []),
                 )
                 # 확장 · 대표 사규는 원본을 돕는 몫: 그 목록만 비움. 원본이 죽으면 평면 모드처럼 채널 실패(벡터만)
                 if keyword_hits is None:
@@ -226,7 +226,7 @@ class KnowledgeEngine:
             else:
                 keyword_hits, vector_hits, laws = await gather_or_cancel(
                     _timed(ms, "keyword", self._keyword(found, query, related)), _timed(ms, "vector", self._vector(vec, found, cfg.vector_top_k)),
-                    self._laws(law_query, law_vec, today) if q.with_laws else asyncio.sleep(0, []))
+                    self._laws(law_query, law_vec, today, q.law_min) if q.law_min is not None else asyncio.sleep(0, []))
         finally:
             vec.cancel()  # 다 끝났으면 아무 일 없음. 실패·취소면 임베딩 기다림을 멈춤
             if law_vec is not vec:
@@ -350,7 +350,7 @@ class KnowledgeEngine:
         v = await asyncio.shield(vec)
         return None if v is None else await self.laws.vector(today, v, LAW_TOP_K)
 
-    async def _laws(self, query: str, vec: asyncio.Future, today: date) -> list[RelatedLaw]:
+    async def _laws(self, query: str, vec: asyncio.Future, today: date, similarity_min: float) -> list[RelatedLaw]:
         """관련 법령(참고, 경계 계약 4.15). 법령은 열람 제한이 없어 누구에게나 같아야 하므로 열람 조건도 질의 확장(요청자마다 다름)도
         쓰지 않고 이번 질의의 토큰만. 근거 부족 판정·사내 결과에는 들어가지 않음.
         참고 칸이라 법령 색인의 일시 장애(`IndexUnavailable`)만 빈 목록으로 줄이고 사내 결과는 그대로 냄(백엔드 결정)."""
@@ -363,10 +363,10 @@ class KnowledgeEngine:
             code = type(e.__cause__ or e).__name__
             log.warning("관련 법령 찾기 실패, 빈 목록으로: %s", code, extra={"event": "search.laws_failed", "code": code})
             return []
-        return fuse_laws(keyword_rows, vector_rows, self.cfg.rrf_k, self.cfg.snippet_chars, self.cfg.insufficient_cosine_min)
+        return fuse_laws(keyword_rows, vector_rows, self.cfg.rrf_k, self.cfg.snippet_chars, similarity_min)
 
-    async def find_laws(self, text: str, *, pack: str, on: date, k: int) -> tuple[list[LawRow], Status]:
-        """조문 찾기(조회 API): `on` 에 시행 중인 판의 조각을 순위대로, 바뀌지 않는 번호가 있는 법만. 관련 법령과 같은 채널과 노출 하한.
+    async def find_laws(self, text: str, *, pack: str, on: date, k: int, similarity_min: float) -> tuple[list[LawRow], Status]:
+        """조문 찾기(조회 API): `on` 에 시행 중인 판의 조각을 순위대로, 바뀌지 않는 번호가 있는 법만. 관련 법령과 같은 채널과 노출 하한(`similarity_min`).
         채널 하나가 죽으면 남은 것으로, 둘 다 죽으면 `IndexUnavailable`(문서 검색과 같음)."""
         async def by_vector() -> list[LawRow] | None:
             vector = await self._embed(text, pack=pack)
@@ -376,7 +376,7 @@ class KnowledgeEngine:
         if keyword_rows is None and vector_rows is None:
             raise IndexUnavailable("모든 법령 검색 채널을 사용할 수 없습니다")
         status = Status(keyword_rows is None or vector_rows is None, ("EMBEDDING_UNAVAILABLE",) if vector_rows is None else ())
-        return rank_laws(keyword_rows or [], vector_rows, self.cfg.rrf_k, self.cfg.insufficient_cosine_min), status
+        return rank_laws(keyword_rows or [], vector_rows, self.cfg.rrf_k, similarity_min), status
 
     async def _law_lane(self, call) -> list[LawRow] | None:
         try:

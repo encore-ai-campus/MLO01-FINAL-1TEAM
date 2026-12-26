@@ -309,11 +309,11 @@ def test_related_laws_current_versions_one_per_law_top3_same_for_everyone(with_p
         out = {}
         for who in ("anonymous", "hr", "admin"):
             res = await build_pg_search(pool, FakeEmbedder(), cfg()).engine.retrieve(
-                RetrievalQuery("출장비 정산 기준", with_laws=True, gate=Gate.READ), default_reader(REQUESTERS[who]), today=TODAY)
+                RetrievalQuery("출장비 정산 기준", law_min=0.21, gate=Gate.READ), default_reader(REQUESTERS[who]), today=TODAY)
             out[who] = res
         plain = await build_pg_search(pool, FakeEmbedder(), cfg()).engine.retrieve(RetrievalQuery("출장비 정산 기준", gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
         down = await build_pg_search(pool, FakeEmbedder(fail=RuntimeError("down")), cfg()).engine.retrieve(
-            RetrievalQuery("출장비 정산 기준", with_laws=True, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
+            RetrievalQuery("출장비 정산 기준", law_min=0.21, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
         return out, plain, down
 
     out, plain, down = with_pool(run)
@@ -356,7 +356,7 @@ def test_law_versions_in_force_on_their_first_and_last_day(with_pool, query):
         kw = await laws.keyword(BOUNDARY_DAY, " ".join(tokenize_ko(query)), 100)
         vec = await laws.vector(BOUNDARY_DAY, fake_vec(query), 100)
         res = await build_pg_search(pool, FakeEmbedder(), cfg()).engine.retrieve(
-            RetrievalQuery(query, with_laws=True, gate=Gate.READ), default_reader(REQUESTERS["anonymous"]), today=BOUNDARY_DAY)
+            RetrievalQuery(query, law_min=0.21, gate=Gate.READ), default_reader(REQUESTERS["anonymous"]), today=BOUNDARY_DAY)
         return kw, vec, res
 
     kw, vec, res = with_pool(run)
@@ -383,8 +383,8 @@ def test_unrelated_question_gets_no_related_laws(with_pool, embedder):
     관련 있는 질문은 그대로 나옴(임베딩이 없으면 키워드 일치 법령만)."""
     async def run(pool):
         eng = build_pg_search(pool, embedder, cfg()).engine
-        far = await eng.retrieve(RetrievalQuery("회사 근처 점심 맛집 추천해 줘", with_laws=True, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
-        near = await eng.retrieve(RetrievalQuery("출장비 정산 기준", with_laws=True, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
+        far = await eng.retrieve(RetrievalQuery("회사 근처 점심 맛집 추천해 줘", law_min=0.21, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
+        near = await eng.retrieve(RetrievalQuery("출장비 정산 기준", law_min=0.21, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
         return far, near
     far, near = with_pool(run)
     assert far.related_laws == []

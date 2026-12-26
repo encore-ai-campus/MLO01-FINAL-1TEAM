@@ -16,6 +16,7 @@ from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.policy.document_view import Reader, reader
 from rag_shared.policy_settings.account_permissions import DEFAULT_ACCOUNT_PERMISSIONS, AccountPermissions
 from rag_shared.policy_settings.admin_features import AdminFeatures
+from rag_shared.policy_settings.answer_evidence import DEFAULT_ANSWER_EVIDENCE, AnswerEvidence
 from rag_shared.policy_settings.answer_record import DEFAULT_ANSWER_RECORD, AnswerRecordPolicy
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DEFAULT_REVIEW_CYCLE, DocumentReviewCycle
@@ -49,6 +50,13 @@ RETIRED_ENV = {
        if name != "document_query_max_chars"},  # 환경 변수였던 적이 없는 한도
     **dict.fromkeys(("DOC_ID_MAX_CHARS", "DOC_VERSION_MAX_CHARS", "CHUNK_ID_MAX_CHARS", "DEPT_CODE_MAX_CHARS",
                      "SEARCH_DOC_TYPES_MAX_ITEMS", "SEARCH_CURSOR_MAX_CHARS"), "코드의 형식 상수(회사가 바꾸는 값이 아님)"),
+    "INSUFFICIENT_COVERAGE_MIN": "DB system_setting('answer_evidence') 의 coverage.min",
+    "INSUFFICIENT_COSINE_MIN": "DB system_setting('answer_evidence') 의 similarity_min",
+    "INSUFFICIENT_COVERAGE_CHUNKS": "DB system_setting('answer_evidence') 의 coverage.chunks",
+    "QA_EVIDENCE_CHUNKS": "DB system_setting('answer_evidence') 의 evidence_chunks",
+    "R3_MODE": "DB system_setting('answer_evidence') 의 coverage.procedure(evidence_set 이면 coverage.chunks 를 evidence_chunks 와 같게 두고 이 칸을 적음)",
+    "R3_EVIDENCE_UNION_MIN": "DB system_setting('answer_evidence') 의 coverage.procedure.joined",
+    "R3_EVIDENCE_SINGLE_MIN": "DB system_setting('answer_evidence') 의 두 자리 followup_min 과 coverage.procedure.one",
     "GRAPH_PATH_ACL_ENABLED": "코드의 고정 규칙(흐름도는 못 보는 문서 너머로 이어 가지 않음, 회사가 끄는 값이 아님)",
 }
 
@@ -70,6 +78,7 @@ KEYS: dict[str, type[BaseModel]] = {
     "roles": RolesPolicy,
     "account_permissions": AccountPermissions,
     "feature_permissions": FeaturePermissions,
+    "answer_evidence": AnswerEvidence,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간은 DB 함수가 읽음
 PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles")
@@ -91,6 +100,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "roles": DEFAULT_ROLES,
     "account_permissions": DEFAULT_ACCOUNT_PERMISSIONS,
     "feature_permissions": DEFAULT_FEATURE_PERMISSIONS,
+    "answer_evidence": DEFAULT_ANSWER_EVIDENCE,
 }
 
 

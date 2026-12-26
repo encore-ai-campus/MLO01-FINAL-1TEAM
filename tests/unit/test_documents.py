@@ -33,7 +33,7 @@ RULES = values.load()
 NOW = datetime(2026, 11, 23, tzinfo=UTC)
 TODAY = date(2026, 11, 23)
 DEPTS = {"FIN": "재무·회계·세무", "HR": "인사·노무", "COMMON": "전사 공통"}
-DISPLAY = DisplaySettings(DEPTS, DEFAULTS["document_review_cycle"])
+DISPLAY = DisplaySettings(DEPTS, DEFAULTS["document_review_cycle"], DEFAULTS["answer_evidence"])
 UID = uuid.UUID(int=7)
 
 

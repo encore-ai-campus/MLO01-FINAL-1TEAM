@@ -105,15 +105,16 @@ def _state(row, today: date) -> str:
 
 @dataclass(frozen=True)
 class LawReader:
-    """요청 하나. `enabled` 는 회사 설정 `law_sync.enabled`."""
+    """요청 하나. `enabled` 는 회사 설정 `law_sync.enabled`, `similarity_min` 은 `answer_evidence.similarity_min`(관련 법령과 같은 하한)."""
     pool: object
     enabled: bool
+    similarity_min: float
     trace_id: str
 
     async def find(self, engine: KnowledgeEngine, asked: LawSearchQuery, pack: str) -> LawSearchResponse:
         on = asked.as_of_date or today_kst()
         # 한 조문이 여러 조각으로 나뉘거나 여러 조문이 한 조각에 묶여 있어 넉넉히 봄
-        ranked, status = await engine.find_laws(asked.q, pack=pack, on=on, k=max(LAW_TOP_K, 2 * asked.limit))
+        ranked, status = await engine.find_laws(asked.q, pack=pack, on=on, k=max(LAW_TOP_K, 2 * asked.limit), similarity_min=self.similarity_min)
         versions = await _in_force(self.pool, list({row.doc_code for row in ranked}), on) if ranked else {}
         laws = await asyncio.to_thread(_hits, asked.q, ranked, versions, asked.limit)  # 토큰화가 이벤트 루프를 막지 않게
         return LawSearchResponse(laws=laws, as_of_date=on, future_known=self.enabled and all(map(_future_known, (law.law_id for law in laws))),

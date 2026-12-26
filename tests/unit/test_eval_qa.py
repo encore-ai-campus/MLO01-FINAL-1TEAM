@@ -10,7 +10,7 @@ import pytest
 import yaml
 import eval_retrieval
 from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, outside_repo, overlap, summarize
-from eval_retrieval import CachedEmbedder, load_meta, ndcg_at_5, visible
+from eval_retrieval import CachedEmbedder, company_settings, dumped, load_meta, ndcg_at_5, visible
 
 from readers import default_reader
 from rag_shared.tokenize import current_dict_version, load_dictionary, tokenize_ko
@@ -310,7 +310,7 @@ def test_eval_calls_qa_answer_with_its_real_signature_and_no_audit_pool(monkeypa
         return "ok"
     monkeypatch.setattr(service, "answer", spy)
     case, prev = {"id": "Q1", "query": "정산 기한"}, {"id": "Q0", "query": "법인카드"}
-    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx")) == ("ok", ["D::v1::c001", "D::v1::c002"])  # 고른 근거의 번호
+    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx", company_settings(None))) == ("ok", ["D::v1::c001", "D::v1::c002"])  # 고른 근거의 번호
     args = seen[0]
     assert (args["req"].question, args["req"].previous_query, args["trace_id"]) == ("정산 기한", "법인카드", "qa-eval-Q1")
     assert args["pool"] is None and args["ip"] is None
@@ -328,7 +328,7 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
     case = {"id": "Q1", "query": "정산"}
 
     def evaluate(res, llm):
-        return asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, default_reader(FIN)))
+        return asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, default_reader(FIN), company_settings(None)))
 
     llm = FakeLLM(reply=lambda ids: {"status": "answered", "answer": [
         {"text": "유효한 인용", "citations": [ids[0]]},
@@ -434,7 +434,7 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
         "expected_answer_points": ["포인트1", "포인트2"],
     }]}, allow_unicode=True), encoding="utf-8")
     ref = tmp_path / "ref.json"
-    ref.write_text(json.dumps({"questions": [{"id": "Q1", "insufficient": False, "graph_insufficient": False}]}), encoding="utf-8")
+    ref.write_text(json.dumps({"config": dumped(company_settings(None)), "questions": [{"id": "Q1", "insufficient": False, "graph_insufficient": False}]}), encoding="utf-8")
 
     monkeypatch.setenv("RAG_DATA_DIR", str(data_dir))
     monkeypatch.setenv("RAG_GOLDEN_QA", str(golden))

@@ -30,6 +30,8 @@ from rag_api.rules import values
 from rag_api.settings.departments import QADepartments
 from rag_api.shared.config import Config
 from rag_shared.policy.protection import Gate
+from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings.answer_evidence import Coverage
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 from asgi_client import post
 from fakes import QA_SETTINGS, FakeLLM
@@ -154,9 +156,10 @@ def test_insufficient_boundaries():
     tokens = ["a", "b", "c", "d", "e"]
     res = result([chunk("A", lexemes=("a", "b"))], cosine=0.21)
     cov = term_stats.top_coverage(res, tokens, stats, 10)
-    at = Config(database_url="x", insufficient_coverage_min=cov, insufficient_cosine_min=0.21)
+    least = lambda value: DEFAULTS["answer_evidence"].model_copy(update={"coverage": Coverage(chunks=10, min=value)})
+    at = least(cov)
     assert judge(res, tokens, stats, at).lacking is False  # 기준값과 같으면 통과(< 만 부족)
-    assert judge(res, tokens, stats, Config(database_url="x", insufficient_coverage_min=cov + 1e-9)).lacking
+    assert judge(res, tokens, stats, least(cov + 1e-9)).lacking
     assert judge(result([chunk("A", lexemes=tokens)], cosine=0.2099), tokens, stats, at).lacking  # 코사인 미달
     assert judge(result([]), tokens, stats, at).lacking  # 청크 0건
     # 임베딩 장애: 코사인 없이 덮음만
@@ -212,7 +215,7 @@ def test_procedure_question_uses_graph_hybrid_and_r3_on_that_result():
 @pytest.mark.parametrize("previous, retrieves", [(None, 1), ("   ", 1), ("법인카드 사용", 2)])
 def test_retry_only_when_insufficient_and_previous_query(monkeypatch, previous, retrieves):
     seen = []
-    monkeypatch.setattr(service, "judge", lambda res, tokens, stats, cfg, **kw: seen.append(tokens) or Judged(True, 10))
+    monkeypatch.setattr(service, "judge", lambda res, tokens, stats, rule, **kw: seen.append(tokens) or Judged(True, 10))
     engine = FakeEngine(result([chunk("A")]))
     r = ask(engine, question="정산 기한", previous_query=previous)
     assert r.result == "insufficient_evidence" and len(engine.queries) == retrieves
@@ -940,7 +943,7 @@ def test_related_laws_on_every_result_and_never_in_evidence_or_prompt(lexemes, l
     engine = FakeEngine(with_law(result([chunk("A", lexemes=lexemes)])), visible={"A"})
     r = ask(engine, llm=llm, doc_ids=list(picked))
     assert r.result == outcome and [x.model_dump() for x in r.related_laws] == [LAW_OUT]
-    assert engine.queries[0].with_laws and engine.queries[0].doc_ids == picked
+    assert engine.queries[0].law_min == 0.21 and engine.queries[0].doc_ids == picked
     body = r.model_dump_json(exclude={"related_laws"})
     assert "LAW-API" not in body and "근로기준법" not in body  # 근거·발췌·인용·안내에 없음
     assert not any(LAW.text in m["content"] or LAW.doc_code in m["content"] for call in (llm.calls if llm else []) for m in call)  # LLM 입력에 없음
@@ -956,7 +959,7 @@ def test_laws_come_from_the_first_retrieve_and_are_empty_when_nothing_is_searche
     engine = FakeEngine(with_law(result([chunk("A", lexemes=())])), result([chunk("B")]))
     r = ask(engine, previous_query="법인카드 사용")
     assert r.result == "fallback_excerpts" and [x.doc_code for x in r.related_laws] == ["LAW-API-001"]
-    assert [q.with_laws for q in engine.queries] == [True, False]  # 완화 재검색은 법령을 다시 찾지 않음
+    assert [q.law_min for q in engine.queries] == [0.21, None]  # 완화 재검색은 법령을 다시 찾지 않음
     assert ask(FakeEngine(with_law(result([chunk("A")]))), question=CASE_STATUS[0]).related_laws == []  # 찾지 않는 응답
     assert ask(FakeEngine(with_law(result([chunk("A")])), visible=set()), doc_ids=["X"]).related_laws == []
 

@@ -14,6 +14,7 @@ from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
 from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, read_policies, reject_unknown_permissions, stored_keys, used_versions
 from rag_shared.policy_settings.account_permissions import AccountPermissions
+from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.answer_record import AnswerRecordPolicy
 from rag_shared.policy_settings.document_permissions import DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
@@ -92,6 +93,7 @@ class AppSettingsSnapshot:
     roles: RolesPolicy = DEFAULTS["roles"]
     account_permissions: AccountPermissions = DEFAULTS["account_permissions"]
     feature_permissions: FeaturePermissions = DEFAULTS["feature_permissions"]
+    answer_evidence: AnswerEvidence = DEFAULTS["answer_evidence"]
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

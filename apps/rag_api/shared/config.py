@@ -24,7 +24,6 @@ DEFAULT_LLM_MAX_TOKENS = 4096
 DEFAULT_LLM_THINKING = ""
 VALID_LLM_THINKING = frozenset({"", "disabled", "adaptive"})
 VALID_ONTOLOGY_EXPANSION_MODES = frozenset({"flat", "hierarchical"})
-VALID_R3_MODES = frozenset({"legacy", "evidence_set"})
 
 
 @dataclass(frozen=True)
@@ -76,20 +75,11 @@ class Config:
     app_pipe_sync_origin: str = ""  # APP → PIPE 내부 동기화 HTTPS origin (3종 전부 설정 또는 전부 비움)
     app_pipe_sync_ca_file: str = ""
     app_pipe_sync_token: str = field(default="", repr=False)
-    # 메인기획 규칙 값(rules.md). 값이 바뀌면 설정만 바꿈. 판정은 쓰는 모듈의 코드가 함
-    # 근거 부족(R3, A46): 상위 N 청크의 질의 토큰 덮음 최댓값이나 벡터 1위 코사인이 기준보다 작으면 근거 부족(qa)
-    insufficient_coverage_min: float = 0.40
-    insufficient_cosine_min: float = 0.21  # 관련 법령(related_laws) 노출 하한도 같은 값(18차 회신 2절 2, 검색 · 답변 공통)
-    insufficient_coverage_chunks: int = 10
-    r3_mode: str = "legacy"  # "legacy" | "evidence_set" (LLM 투입 상위 5청크 + Multi-hop 합집합 구제)
-    r3_evidence_union_min: float = 0.50  # evidence_set Multi-hop 합집합 덮음 하한(0~1)
-    r3_evidence_single_min: float = 0.25  # evidence_set Multi-hop 단일 청크 최소 덮음(0~1)
     # 검색 응답(약속서 03A, 검색 API 계획 6절)
     snippet_chars: int = 200
     snippets_per_doc: int = 2
     reference_templates_max: int = 5
     # AI 답변(qa 계획 3.7)
-    qa_evidence_chunks: int = 5  # 근거 후보 = retrieve 상위 청크 수. R2 "상위 근거 5개"와 같은 수
     qa_rewrite_timeout_s: float = 3.0  # 멀티턴 Query Rewrite 경량 LLM 시간 상한(0 < v <= llm_timeout_s)
     qa_rewrite_max_tokens: int = 128  # 멀티턴 Query Rewrite 최대 출력 토큰(>= 32)
     # 답변 LLM(OpenAI 호환, qa 계획 3.5·3.7). 주소가 비면 LLM 없이 대체 응답(시험이 실수로 실제 서버에 닿지 않게)
@@ -116,10 +106,6 @@ class Config:
     def __post_init__(self):
         # 정책 숫자 범위. NaN·inf 도 막음(0 <= NaN 은 거짓)
         for name in (
-            "insufficient_coverage_min",
-            "insufficient_cosine_min",
-            "r3_evidence_union_min",
-            "r3_evidence_single_min",
             "pack_gate_recall5_min",
             "pack_gate_citation_precision_min",
         ):
@@ -128,8 +114,6 @@ class Config:
                 raise ValueError(f"{name.upper()}: 0~1 이어야 합니다 ({val})")
         if self.ontology_expansion_mode not in VALID_ONTOLOGY_EXPANSION_MODES:
             raise ValueError(f"ONTOLOGY_EXPANSION_MODE: flat 또는 hierarchical 이어야 합니다 ({self.ontology_expansion_mode!r})")
-        if self.r3_mode not in VALID_R3_MODES:
-            raise ValueError(f"R3_MODE: legacy 또는 evidence_set 이어야 합니다 ({self.r3_mode!r})")
         if isinstance(self.rrf_weight_expansion, bool) or not (math.isfinite(self.rrf_weight_expansion) and self.rrf_weight_expansion > 0):
             raise ValueError(f"RRF_WEIGHT_EXPANSION: 0 보다 큰 유한한 값이어야 합니다 ({self.rrf_weight_expansion})")
         if isinstance(self.rrf_weight_related_docs, bool) or not (math.isfinite(self.rrf_weight_related_docs) and self.rrf_weight_related_docs >= 0):

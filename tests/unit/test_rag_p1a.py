@@ -24,6 +24,8 @@ from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
 from rag_shared.policy.protection import Gate
+from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings.answer_evidence import Coverage, ProcedureCoverage
 from rag_shared.tokenize import ConceptTerm, load_dictionary
 from test_engine import CONCEPTS, D1, HR, Embedder, FakePorts, cfg, row
 from test_qa import FIN, RULES, SETTINGS, STEPS, FakeEngine, chunk, result
@@ -67,58 +69,58 @@ def test_term_stats_has_no_qa_import_and_computes_union_and_single_coverage():
     assert evidence_union_coverage([c1], [], stats) is None
 
 
-def test_r3_evidence_set_single_hop_vs_multi_hop_and_top5_cutoff():
-    """P1-5: evidence_set 은 상위 5청크만 보며 Single-hop FAR 방어 · Multi-hop 합집합 구제 · P0-4 장애 분리 보존."""
+def test_a_procedure_question_may_join_its_evidence():
+    """절차 질문은 조각 하나로 모자라도 합쳐서 담으면 됨(`coverage.procedure`). 보는 조각 수 · 다른 질문 · 임베딩 장애는 그대로."""
     stats = TermStats(100, {})
     tokens = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10"]
-    ev_cfg = cfg(r3_mode="evidence_set", r3_evidence_single_min=0.25, r3_evidence_union_min=0.50)
-    leg_cfg = cfg(r3_mode="legacy")
+    default = DEFAULTS["answer_evidence"]
+    together = default.model_copy(update={"coverage": Coverage(chunks=5, min=0.40, procedure=ProcedureCoverage(one=0.25, joined=0.50))})
 
-    # 1) 6위 청크만 덮음 1.0 이고 상위 5청크는 덮음 0.0 -> legacy 는 통과하지만 evidence_set 은 차단(6~10위 노이즈 제거)
+    # 1) 6위 청크만 덮음 1.0 이고 상위 5청크는 덮음 0.0 -> 기본값은 통과하지만 다섯만 보면 차단
     noise_at_6 = result([chunk(f"N{i}", lexemes=()) for i in range(5)] + [chunk("N6", lexemes=tokens)], cosine=0.5)
-    assert judge(noise_at_6, tokens, stats, leg_cfg).lacking is False
-    assert judge(noise_at_6, tokens, stats, ev_cfg, multi_hop=False).lacking is True
-    assert judge(noise_at_6, tokens, stats, ev_cfg, multi_hop=True).lacking is True
+    assert judge(noise_at_6, tokens, stats, default).lacking is False
+    assert judge(noise_at_6, tokens, stats, together, procedure=False).lacking is True
+    assert judge(noise_at_6, tokens, stats, together, procedure=True).lacking is True
 
     # 2) 분산 근거: 각 청크 3/10 (0.30 < 0.40, >= 0.25), 합집합 6/10 (0.60 >= 0.50)
     distributed = result(
         [chunk("A", lexemes=("t1", "t2", "t3")), chunk("B", lexemes=("t4", "t5", "t6"))],
         cosine=0.5,
     )
-    # Single-hop(multi_hop=False) 은 즉시 불충분(FAR 방어), Multi-hop(multi_hop=True) 만 구제 통과
-    assert judge(distributed, tokens, stats, ev_cfg, multi_hop=False).lacking is True
-    assert judge(distributed, tokens, stats, ev_cfg, multi_hop=True).lacking is False
+    # 절차 질문만 합쳐서 봄
+    assert judge(distributed, tokens, stats, together, procedure=False).lacking is True
+    assert judge(distributed, tokens, stats, together, procedure=True).lacking is False
 
-    # 3) Multi-hop 이어도 single_max < 0.25 또는 union_cov < 0.50 이면 차단
+    # 3) 절차 질문이어도 single_max < 0.25 또는 union_cov < 0.50 이면 차단
     too_thin = result(
         [chunk("A", lexemes=("t1", "t2")), chunk("B", lexemes=("t3", "t4")), chunk("C", lexemes=("t5", "t6"))],
         cosine=0.5,
     )  # single_max=0.20 < 0.25, union=0.60
-    assert judge(too_thin, tokens, stats, ev_cfg, multi_hop=True).lacking is True
+    assert judge(too_thin, tokens, stats, together, procedure=True).lacking is True
 
     low_union = result(
         [chunk("A", lexemes=("t1", "t2", "t3")), chunk("B", lexemes=("t3", "t4"))],
         cosine=0.5,
     )  # single_max=0.30, union=0.40 < 0.50
-    assert judge(low_union, tokens, stats, ev_cfg, multi_hop=True).lacking is True
+    assert judge(low_union, tokens, stats, together, procedure=True).lacking is True
 
     # 4) P0-4 장애 분리: 코사인 미달은 합집합이 1.0 이어도 차단, 임베딩 장애(cosine=None)면 덮음만 판정, 토큰 비면 코사인만
-    assert judge(distributed, tokens, stats, ev_cfg, multi_hop=True).lacking is False
+    assert judge(distributed, tokens, stats, together, procedure=True).lacking is False
     low_cos = result([chunk("A", lexemes=tokens)], cosine=0.20)
-    assert judge(low_cos, tokens, stats, ev_cfg, multi_hop=True).lacking is True
+    assert judge(low_cos, tokens, stats, together, procedure=True).lacking is True
     emb_down = result([chunk("A", lexemes=("t1", "t2", "t3")), chunk("B", lexemes=("t4", "t5", "t6"))], is_fallback=True)
-    assert judge(emb_down, tokens, stats, ev_cfg, multi_hop=False).lacking is True
-    assert judge(emb_down, tokens, stats, ev_cfg, multi_hop=True).lacking is False
-    assert judge(result([chunk("A", lexemes=())], cosine=0.5), [], stats, ev_cfg, multi_hop=False).lacking is False
-    assert judge(result([chunk("A", lexemes=())], cosine=0.1), [], stats, ev_cfg, multi_hop=False).lacking is True
+    assert judge(emb_down, tokens, stats, together, procedure=False).lacking is True
+    assert judge(emb_down, tokens, stats, together, procedure=True).lacking is False
+    assert judge(result([chunk("A", lexemes=())], cosine=0.5), [], stats, together, procedure=False).lacking is False
+    assert judge(result([chunk("A", lexemes=())], cosine=0.1), [], stats, together, procedure=False).lacking is True
 
 
-def test_qa_service_passes_multi_hop_flag_matching_strategy(monkeypatch):
-    """qa/service.py 가 hybrid -> multi_hop=False, graph_hybrid -> multi_hop=True 를 정확히 전달."""
+def test_qa_service_says_whether_it_is_a_procedure_question(monkeypatch):
+    """찾는 방법과 같은 판별을 판정에도 넘김."""
     seen: list[bool] = []
     monkeypatch.setattr(term_stats, "_current", TermStats(100, {}))
     monkeypatch.setattr(
-        qa_service, "judge", lambda res, tokens, stats, cfg, *, multi_hop=False, **_: seen.append(multi_hop) or Judged(True, 10),
+        qa_service, "judge", lambda res, tokens, stats, rule, *, procedure=False, **_: seen.append(procedure) or Judged(True, 10),
     )
     eng = FakeEngine(result([chunk("A")]))
     asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question="정산 기한"), default_reader(FIN), "t1", D1, pool=None, ip=None))

@@ -32,6 +32,7 @@ from rag_pipeline.index_dictionary import IndexDictionary, dictionary_fingerprin
 from rag_pipeline.jobs import Tally, __main__ as jobs, expiry, retag
 from rag_shared.current_version import today_kst
 from rag_shared.policy.protection import Gate
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 
 __all__ = ["tokenizer"]
@@ -98,7 +99,7 @@ def test_search_and_answer_recover_within_one_round_however_the_term_changed(sce
                 bundle = build_pg_search(app, FakeEmbedder(), cfg())
                 found = await bundle.engine.retrieve(RetrievalQuery(QUESTION, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=today_kst())
                 await term_stats.refresh(bundle.keyword)
-                lacking = judge(found, tokenize_ko(QUESTION), term_stats.current(), cfg(insufficient_cosine_min=0.0)).lacking
+                lacking = judge(found, tokenize_ko(QUESTION), term_stats.current(), DEFAULTS["answer_evidence"].model_copy(update={"similarity_min": 1e-9})).lacking
                 return sorted({c.doc.doc_id for c in found.chunks if c.bm25}), not lacking
 
             async def sent(request):

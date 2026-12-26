@@ -14,7 +14,8 @@
 
 환경 변수: eval_retrieval.py 와 같음 + LLM_BASE_URL·LLM_MODEL 등(shared.config)
 사용: PYTHONPATH=apps:scripts python scripts/eval_qa.py <작업 파일(저장소 밖)> [결과(기본 eval/results/qa_eval.json)]
-      [근거 부족 기준(기본 eval/results/retrieval_eval.json)]
+      [근거 부족 기준(기본 eval/results/retrieval_eval.json)] [--settings 회사 설정 JSON]
+--settings 는 eval_retrieval.py 와 같은 파일. 1단계 결과와 근거 판정의 설정이 다르면 멈춥니다.
 """
 import argparse
 import asyncio
@@ -33,7 +34,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
-from eval_retrieval import actor, load_meta, open_engine, outside_repo, visible
+from eval_retrieval import actor, company_settings, dumped, load_meta, open_engine, outside_repo, visible
 from eval_versions import code_files, file_sha256, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
@@ -463,12 +464,12 @@ class Recording:
         return out
 
 
-async def ask(engine, llm, rules, names, qa_depts, case, prev, who):
-    """한 문항을 qa.answer 로. `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
+async def ask(engine, llm, rules, names, qa_depts, case, prev, who, company):
+    """한 문항을 qa.answer 로. `company` 는 `company_settings` 의 것. `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
     trail = AnswerTrail()
     settings = service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
                                   max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
-                                  review_cycle=DEFAULTS["document_review_cycle"])
+                                  review_cycle=DEFAULTS["document_review_cycle"], evidence=company["answer_evidence"])
     response = await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                     QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
                                     who, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
@@ -476,13 +477,13 @@ async def ask(engine, llm, rules, names, qa_depts, case, prev, who):
     return response, [chunk.chunk_id for chunk in trail.evidence]
 
 
-def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path) -> dict:
+def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path, company: dict) -> dict:
     safe = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.repr
             and f.name not in {"llm_base_url", "embed_base_url", "rules_path", "embed_tokenizer_path", "embed_reference_path"}}
     db = urlsplit(cfg.database_url)
     embed = urlsplit(cfg.embed_base_url)
     # Keep identity changes visible without copying keys, passwords or URL query values.
-    return safe | {
+    return safe | dumped(company) | {
         "generation_api": "messages" if cfg.llm_provider == "anthropic" else "chat_completions",
         "generation_origin": list(origin(cfg.llm_url)), "generation_destination_sha": _fingerprint(cfg.llm_url.rstrip("/")),
         "request_options": dict(cfg.llm_request_options),
@@ -540,13 +541,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("out", nargs="?", type=Path, default=Path("eval/results/qa_eval.json"), help="평가 결과 JSON 경로")
     parser.add_argument("ref", nargs="?", type=Path, default=Path("eval/results/retrieval_eval.json"), help="1단계 검색 평가 JSON 경로")
     parser.add_argument("--ragas-export", type=Path, default=None, help="RAGAS 입력 JSONL 내보내기 경로(저장소 밖)")
+    parser.add_argument("--settings", type=Path, default=None, help="회사 설정 JSON(eval_retrieval.py 와 같은 파일)")
     parser.add_argument("--recompute", type=Path, default=None, help="기존 qa_eval.json 또는 qa_work.jsonl 오프라인 결정론 지표 재집계")
     return parser.parse_args(argv)
 
 
 async def main(work: Path, out: Path, ref_path: Path, *,
-               ragas_export: Path | None = None,
+               ragas_export: Path | None = None, settings: Path | None = None,
                llm_approval: ApproveTransfer | None = None, approval_revision: str | None = None) -> int:
+    company = company_settings(settings)
     cfg = Config.from_env({**os.environ, "SEARCH_MIN_MS": "0"})  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
     if not cfg.llm_url:
         raise SystemExit("LLM 공급자 주소가 없습니다")
@@ -567,11 +570,13 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         raise AssertionError(f"is_discoverable=True 문서에 같은 제목이 있어 존재 공개 안내가 모호함: {sorted(discoverable_dups)}")
     cases = yaml.safe_load(golden.read_text(encoding="utf-8"))["cases"]
     ref_data = json.loads(ref_path.read_text(encoding="utf-8"))
+    if (ref_data.get("config") or {}).get("answer_evidence") != dumped(company)["answer_evidence"]:
+        raise SystemExit(f"1단계 결과 {ref_path} 의 answer_evidence 가 지금과 다르거나 없습니다. 같은 --settings 로 eval_retrieval.py 를 다시 돌리세요")
     ref_rows = ref_data.get("rows") or ref_data["questions"]
     ref = {q["id"]: q["insufficient"] for q in ref_rows}
     graph_ref = {q["id"]: q["graph_insufficient"] for q in ref_rows if "graph_insufficient" in q}
 
-    config = evaluation_config(cfg, data, golden, ref_path)
+    config = evaluation_config(cfg, data, golden, ref_path, company)
     # Changing approval policy can change an evaluation even when the model stays the same.
     if llm_approval is not None and not approval_revision:
         raise ValueError("External evaluation approval requires a non-secret policy revision")
@@ -642,7 +647,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 retrieved.clear()
                 llm.last = None
                 t = time.perf_counter()
-                r, sent = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES))
+                r, sent = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), company)
                 last_retrieved = retrieved[-1] if retrieved else None
                 if key not in done:
                     benchmark = bool(case["expected_doc_ids"]) and all(meta[d]["knowledge_pack"] == "benchmark"
@@ -656,7 +661,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                            "case_status": case_status,
                            "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
                            **inspect(r, last_retrieved, llm.last,
-                                     cfg.qa_evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=sent)}
+                                     company["answer_evidence"].evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=sent)}
                     row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
                     row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,
                                                                                       case["expected_doc_ids"])
@@ -700,4 +705,5 @@ if __name__ == "__main__":
         args.out,
         args.ref,
         ragas_export=args.ragas_export,
+        settings=args.settings,
     )))

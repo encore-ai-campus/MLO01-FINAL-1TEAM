@@ -73,7 +73,7 @@ async def search_documents(engine: KnowledgeEngine, settings: DisplaySettings, r
     doc_types = tuple(dict.fromkeys([*req.doc_types, TEMPLATE, CASE])) if req.doc_types else ()
     # ponytail: 쪽마다 다시 찾음. 결과 상위 N(RESULT_TOP_N) 이 그대로라 순서가 같음. 상위 N 밖으로는 쪽을 넘기지 못함
     res = await engine.retrieve(RetrievalQuery(req.query, "hybrid", tuple(req.dept_filter), doc_types,
-                                               req.include_benchmark, with_laws=first, gate=Gate.READ), who, today=today)
+                                               req.include_benchmark, law_min=settings.evidence.similarity_min if first else None, gate=Gate.READ), who, today=today)
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in res.chunks], who, today=today, cycle=settings.review_cycle)
     hits = group(res.chunks, departments, cfg.snippets_per_doc, cfg.snippet_chars, today, stale)
     documents = [h for h in hits if h.doc_type not in (TEMPLATE, CASE)]
