@@ -3,6 +3,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Iterable
+from datetime import datetime, timedelta
 from time import monotonic
 from typing import NamedTuple
 
@@ -10,10 +11,13 @@ from rag_pipeline.config import DEFAULT_RECONCILE_PERIOD_S, DEFAULT_RECONCILE_ST
 from rag_pipeline.intake_store import RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake
 from rag_pipeline.reservation_locks import JOB_LOCK, RECONCILE_LOCK, advisory_lock, connection_lost
 from rag_pipeline.storage import OriginalStore, UploadReservation, original_key, storage_error_name
+from rag_shared.current_version import KST
 
 log = logging.getLogger(__name__)
 RECONCILE_PERIOD_S = DEFAULT_RECONCILE_PERIOD_S
 RECONCILE_STALE_MINUTES = DEFAULT_RECONCILE_STALE_MINUTES
+# 저장을 시작하고 이만큼 지나도 S3 에 원본이 없으면 포기(16차 3절 #5). 저장 한 번이 재시도까지 합쳐 걸리는 시간(기본값으로 140초)보다 길어야 함
+PUT_LOST_AFTER = timedelta(minutes=60)
 DUE_JOB_IDS = """
 SELECT job_id FROM pipeline_job WHERE job_type = 'ingest' AND job_status = 'reserved'
  AND reservation_intake_id IS NOT NULL
@@ -81,8 +85,11 @@ async def _reconcile_one(
     async with asyncio.timeout(timeout_s):
         ref = await asyncio.to_thread(original_store.find_reserved, doc_id, reservation, deadline=deadline)
     if ref is None:
-        if row["reservation_put_started_at"] is None:
+        started = row["reservation_put_started_at"]
+        if started is None:
             await intake.abandon(job_id, doc_id, "OPS:RAW_PUT_NOT_STARTED", original_trace, expected=row)
+        elif datetime.now(KST) - started > PUT_LOST_AFTER:
+            await intake.abandon(job_id, doc_id, "OPS:RAW_PUT_UNKNOWN", original_trace, expected=row)
         else:
             log.warning("결과를 확인할 수 없는 저장의 원본이 아직 없습니다",
                         extra={"event": "ingest.reconcile_put_unknown", "trace_id": original_trace,
