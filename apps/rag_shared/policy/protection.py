@@ -33,7 +33,9 @@ def _admin(ctx: AuthContext, dept_owner: str | None) -> bool:
 
 
 def _own_dept_manager(ctx: AuthContext, dept_owner: str | None) -> bool:
-    return ctx.role == "DEPT_MANAGER" and bool(ctx.dept_code) and dept_owner == ctx.dept_code
+    if not ctx.dept_code:
+        return False
+    return ctx.role == "DEPT_MANAGER" and dept_owner == ctx.dept_code
 
 
 def _outside_passers() -> dict[Gate, tuple[Passer, ...]]:

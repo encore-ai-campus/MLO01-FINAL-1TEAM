@@ -1,6 +1,8 @@
 """문서 관리 조회 3종(목록 · 상세 · 변경점, documents_admin.md §3)."""
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime
+from typing import Any
 from uuid import UUID
 
 from rag_api.contracts.common import ApiError
@@ -43,13 +45,18 @@ from rag_api.documents.admin.common import (
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
 from rag_shared import audit
 from rag_shared.current_version import today_kst
-from rag_shared.policy.permission import Action, covers, decide, permitted
+from rag_shared.policy.permission import Action, decide, permitted
 from rag_shared.policy.protection import GRADE_A, Gate, blocks
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import body_of, split_header
 from rag_shared.workflow_policy import evaluate_review
+
+
+def _reviewable(who: Access, doc: Mapping[str, Any], versions: Sequence[Mapping[str, Any]]) -> bool:
+    """검수 규칙에 없는 문서와, 대기 판이 검수 화면 권한(`_review_access`)에 막히는 문서는 검수 목록에서 뺌(다른 view 는 보이고 버튼만 false)."""
+    return who.reviews(doc) and not _review_access(who.ctx, doc, _find_pending(versions)).blocked
 
 
 async def list_documents(
@@ -106,10 +113,7 @@ async def list_documents(
 
     docs = [d for _, d in built]
     if query.view == "review":
-        # 검수 규칙에 없는 문서와, 대기 판이 검수 화면 권한(_review_access)에 막히는 문서는 검수 목록에서 뺌(다른 view 는 보이고 버튼만 false)
-        docs = [d for r, d in built
-                if d.pending is not None and any(covers(rule, who.ctx, r) for rule in who.review.rules)
-                and not _review_access(who.ctx, r, _find_pending(by_doc[r["doc_id"]])).blocked]
+        docs = [d for r, d in built if d.pending is not None and _reviewable(who, r, by_doc[r["doc_id"]])]
         docs.sort(key=lambda d: (d.pending.uploaded_at, d.doc_id))
     elif query.view == "expiring":
         docs = [d for d in docs if d.flags.expiring and d.current is not None and d.current.effective_to is not None]

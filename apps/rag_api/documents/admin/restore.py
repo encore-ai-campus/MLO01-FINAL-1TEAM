@@ -165,7 +165,7 @@ async def rollback_version(
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_managed(pool, conn, who, doc_id, "rollback", Action.ROLLBACK)
+        doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.ROLLBACK)
 
         cur = _find_current(doc, versions, day)
         if cur is None or cur["version_id"] != body.current_version_id:
@@ -206,7 +206,7 @@ async def reactivate_version(
     masked_reason, warnings = check_reason(body.reason, pii_block)
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_managed(pool, conn, who, doc_id, "reactivate", Action.REACTIVATE)
+        doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.REACTIVATE)
 
         target = next((v for v in versions if v["version_id"] == body.version_id), None)
         if target is None:

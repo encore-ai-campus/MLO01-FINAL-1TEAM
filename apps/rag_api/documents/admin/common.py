@@ -34,6 +34,7 @@ from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import REVIEW_REASONS, DocumentWorkflowPolicy, evaluate_review
 
 _CLASSIFY_REASONS = REVIEW_REASONS
+_VIA = {Action.ROLLBACK: "rollback", Action.REACTIVATE: "reactivate", Action.UPDATE_ACL: "acl"}  # 막혔을 때 감사의 길. 그 밖은 `manage`
 _ACL_KEYS = frozenset({"security_level", "allowed_depts", "is_discoverable", "dept_owner"})
 
 LIST_DOCS_SQL = """
@@ -143,6 +144,10 @@ class Access:
     trace_id: str
     ip: str | None = None
 
+    def reviews(self, doc: Mapping[str, Any]) -> bool:
+        """검수 규칙이 이 문서에 닿고, 핵심 보호가 숨기지 않음(검수 대기 판이 있는지는 부르는 쪽이 봄)."""
+        return any(covers(rule, self.ctx, doc) for rule in self.review.rules) and not blocks(Gate.RECORD, self.ctx, doc)
+
     def hide(self, pool, doc_id: str, via: str, reason: str = "grade_a_denied") -> ApiError:
         """핵심 보호가 숨기는 문서: `acl_denied` 를 남기고, 던질 오류는 없는 문서와 같은 404."""
         audit_later(pool, self.trace_id, self.ctx.user_id, denial_detail(self.ctx, doc_id, via, reason, self.trace_id), self.ip)
@@ -169,8 +174,7 @@ def manageable_docs(who: Access, *, review: bool, pending: bool = True, protect:
 def allowed_actions(who: Access, doc: Mapping[str, Any], *, pending: bool) -> list[str]:
     """이 문서에 할 수 있는 관리 행위(화면의 버튼). 권한만 말하고 문서의 상태는 안 봄. 검수하느라 보이는 문서는 `browse` 뿐."""
     found = [name for name in get_args(ManageAction) if decide(who.manage, Action(name), doc, doc).allowed]
-    reviews = pending and any(covers(rule, who.ctx, doc) for rule in who.review.rules) and not blocks(Gate.RECORD, who.ctx, doc)
-    return found or (["browse"] if reviews else [])
+    return found or (["browse"] if pending and who.reviews(doc) else [])
 
 
 def _to_kst(dt: datetime | None) -> datetime | None:
@@ -448,12 +452,12 @@ async def _fetch_reviewed(conn, who: Access, doc_id: str):
     return await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=True, protect=False), lock=True)
 
 
-async def _fetch_managed(pool, conn, who: Access, doc_id: str, via: str, *actions: Action):
+async def _fetch_managed(pool, conn, who: Access, doc_id: str, *actions: Action):
     """`actions` 가운데 하나라도 할 수 있는 문서를 잠그고 읽음. 바뀔 값은 아직 몰라 지금 문서로 묻고, 바꾸기 직전에 다시 물음."""
     doc, versions = await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=False, protect=False), lock=True)
     decisions = [decide(who.manage, action, doc, doc) for action in actions]
     if not any(decision.allowed for decision in decisions):
-        raise who.refuse(pool, doc_id, via, decisions[0])
+        raise who.refuse(pool, doc_id, _VIA.get(actions[0], "manage"), decisions[0])
     return doc, versions
 
 

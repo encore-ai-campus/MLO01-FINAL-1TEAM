@@ -143,7 +143,7 @@ async def abandon_document(
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_managed(pool, conn, who, doc_id, "manage", Action.ABANDON)
+        doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.ABANDON)
         current_view = build_document(doc, versions, day, cycle, who=who)
         if current_view.state != "draft":
             raise _conflict("NOT_DRAFT", "다듬는 중(draft) 상태의 문서만 버릴 수 있습니다.")
@@ -179,7 +179,7 @@ async def unpublish_document(
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_managed(pool, conn, who, doc_id, "manage", Action.UNPUBLISH)
+        doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.UNPUBLISH)
         cur = _find_current(doc, versions, day)
         if cur is None:
             raise _conflict("NO_CURRENT", "내릴 현행 판이 없습니다.")
@@ -238,7 +238,7 @@ async def extend_document(
     masked_reason, warnings = check_reason(body.reason, pii_block)
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_managed(pool, conn, who, doc_id, "manage", Action.EXTEND)
+        doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.EXTEND)
         cur = _find_current(doc, versions, day)
         if cur is None:
             raise _conflict("NO_CURRENT", "연장할 현행 판이 없습니다.")
@@ -285,7 +285,7 @@ async def expire_document(
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_managed(pool, conn, who, doc_id, "manage", Action.EXPIRE)
+        doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.EXPIRE)
         cur = _find_current(doc, versions, day)
         if cur is None:
             raise _conflict("NO_CURRENT", "종료할 현행 판이 없습니다.")
@@ -329,7 +329,7 @@ async def verify_document(
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_managed(pool, conn, who, doc_id, "manage", Action.VERIFY)
+        doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.VERIFY)
         cur = _find_current(doc, versions, day)
         if cur is None:
             raise _conflict("NO_CURRENT", "확인할 현행 판이 없습니다.")

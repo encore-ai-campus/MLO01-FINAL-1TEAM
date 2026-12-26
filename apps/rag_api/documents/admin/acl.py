@@ -105,7 +105,7 @@ async def update_acl(
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_managed(pool, conn, who, doc_id, "acl", Action.UPDATE_ACL, Action.CHANGE_OWNER)
+        doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.UPDATE_ACL, Action.CHANGE_OWNER)
 
         codes_to_check: list[str] = []
         if body.dept_owner is not None:
@@ -146,7 +146,7 @@ async def rollback_acl(
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_managed(pool, conn, who, doc_id, "acl", Action.UPDATE_ACL, Action.CHANGE_OWNER)
+        doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.UPDATE_ACL, Action.CHANGE_OWNER)
         entry = await audit.get_audit_log(conn, body.log_id)
         if entry is None:
             raise ApiError(404, "NOT_FOUND", "감사 기록을 찾을 수 없습니다.")
@@ -209,7 +209,7 @@ async def set_discoverable(
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_managed(pool, conn, who, doc_id, "manage", Action.SET_DISCOVERABLE)
+        doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.SET_DISCOVERABLE)
         if not can_be_discoverable(doc["security_level"]):
             raise _conflict("NOT_GRADE_B", "B급 문서만 존재 공개 표시를 바꿀 수 있습니다.")
 

@@ -65,8 +65,8 @@ def _listed(values: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _dept_code(code: str) -> str:
-    if not code or code != code.strip() or "\x00" in code or len(code) > DEPT_CODE_MAX:
-        raise ValueError(f"department codes must be 1-{DEPT_CODE_MAX} trimmed characters without NUL")
+    if code != code.strip() or "\x00" in code:
+        raise ValueError("department codes must be trimmed and without NUL")
     if code in SCOPE_WORDS:  # 부서 이름으로 읽혀 아무 문서도 안 잡힘
         raise ValueError(f"'{code}' is a scope word, not a department code")
     return code
@@ -78,7 +78,8 @@ def _named_depts(codes: tuple[str, ...]) -> tuple[str, ...]:
     return codes
 
 
-Depts = Annotated[tuple[Annotated[str, AfterValidator(_dept_code)], ...], AfterValidator(_listed)]
+DeptCode = Annotated[str, StringConstraints(min_length=1, max_length=DEPT_CODE_MAX), AfterValidator(_dept_code)]
+Depts = Annotated[tuple[DeptCode, ...], AfterValidator(_listed)]
 UserId = Annotated[str, StringConstraints(pattern=r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")]
 
 
@@ -117,8 +118,8 @@ class Decision(NamedTuple):
 
 
 def _is(who: Who, ctx: AuthContext) -> bool:
-    return (ctx.role in who.roles and (who.depts == ANY or ctx.dept_code in who.depts)
-            and (who.users == ANY or str(ctx.user_id) in who.users))
+    asked = ((who.roles, ctx.role), (who.depts, ctx.dept_code), (who.users, str(ctx.user_id)))
+    return all(listed == ANY or value in listed for listed, value in asked)
 
 
 def granted(ctx: AuthContext, rules: Iterable[Rule]) -> Granted:
@@ -133,15 +134,16 @@ def permitted(g: Granted, *actions: Action) -> bool:
 
 def covers(rule: Rule, ctx: AuthContext, doc: Mapping[str, Any]) -> bool:
     """규칙의 "어디까지 · 어떤 문서"에 이 문서가 드는지."""
-    in_scope = rule.scope == "all" or doc["dept_owner"] in ((ctx.dept_code,) if rule.scope == "own_dept" else rule.scope)
-    return in_scope and doc["doc_type"] in rule.doc_types and doc["security_level"] in rule.security_levels
+    if rule.scope != "all" and doc["dept_owner"] not in ((ctx.dept_code,) if rule.scope == "own_dept" else rule.scope):
+        return False
+    return doc["doc_type"] in rule.doc_types and doc["security_level"] in rule.security_levels
 
 
 def _reserved_for_admin(action: Action, ctx: AuthContext, now: Any, then: Any) -> bool:
     """등급 · 허용 부서 · 소관은 앞이나 뒤가 A급이면, 되돌리기 · 되살리기는 A급이 아니던 문서가 A급이 되면 ADMIN 만."""
     if action in RESTORES:
         return needs_admin(ctx, then) and not needs_admin(ctx, now)
-    return action in CHANGES and (needs_admin(ctx, now) or needs_admin(ctx, then))
+    return action in CHANGES and any(needs_admin(ctx, level) for level in (now, then))
 
 
 def decide(g: Granted, action: Action, doc: Mapping[str, Any], then: Mapping[str, Any] | None = None) -> Decision:
