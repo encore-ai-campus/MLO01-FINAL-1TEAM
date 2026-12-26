@@ -6,6 +6,12 @@ import pytest
 from rag_shared.embed_tokens import load_tokenizer
 
 
+@pytest.fixture(autouse=True)
+def _no_worker_metrics_port(monkeypatch):
+    """`worker.main` 을 부르는 시험이 실제 포트를 열지 않게."""
+    monkeypatch.setenv("WORKER_METRICS_PORT", "0")
+
+
 @pytest.fixture(scope="session")
 def kure():
     """KURE-v3 토크나이저(`EMBED_TOKENIZER_PATH`). 없으면 건너뜀. CI 는 고정 판을 받아 넣음(.github/workflows/rag-ci.yml)."""

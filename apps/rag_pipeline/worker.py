@@ -58,11 +58,13 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
+from rag_pipeline.worker_metrics import start_metrics
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
-from rag_shared import logs
+from rag_shared import logs, metrics
 from rag_shared.age import verify_age_ready
 from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
+from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.embedding import embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
@@ -93,7 +95,7 @@ ORDER BY j.created_at, j.job_id
 FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 
 JOB_SQL = """
-SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by,
+SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by, i.created_at AS accepted_at,
        coalesce(i.requires_review, FALSE) AS requires_review, i.source_format,
        j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
@@ -122,7 +124,18 @@ class Claimed:
     source_format: str = MARKDOWN  # 접수 기록이 없는 작업(되돌리기 등)은 바꿀 것이 없음
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
     convert_warnings: tuple[str, ...] = ()  # 바꾼 뒤에 채움. 판에 남김
+    accepted_at: datetime | None = None  # 접수 확정(`202`) 시각
+    outcome: str | None = None  # 끝냈으면 그 결과(지표). 다시 시도로 돌리면 비움
+    published: bool = False
+    masked: Mapping[str, int] = field(default_factory=dict)  # 끝낸 판의 본문에서 가린 개인정보의 종류 → 수
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위(작업 행, 20261220_01). 배포 전에 예약된 작업은 None
+
+    def reflected_s(self) -> float | None:
+        """접수부터 게시까지(초). 게시한 작업이 아니면 None."""
+        if self.accepted_at is None or not (self.published and self.outcome == "done"):
+            return None
+        # shortcut: 접수는 DB 의 시계, 지금은 워커의 시계라 두 서버의 시각이 어긋난 만큼 틀림, 시각을 맞추지 않는 곳에 두면 DB 시각으로 셈
+        return max(0.0, (datetime.now(KST) - self.accepted_at).total_seconds())
 
 
 @dataclass(frozen=True)
@@ -257,6 +270,7 @@ class Worker:
                                        job_type=r["job_type"], doc_id=r["doc_id"], target_version_id=r["target_version_id"],
                                        restore_payload=r["restore_payload"],
                                        requires_review=bool(r["requires_review"]), source_format=r["source_format"] or MARKDOWN,
+                                       accepted_at=r["accepted_at"],
                                        accepted_scope=None if r["accepted_security_level"] is None else {
                                            "security_level": r["accepted_security_level"],
                                            "allowed_depts": list(r["accepted_allowed_depts"])})
@@ -277,12 +291,14 @@ class Worker:
 
     # --- 한 작업 ---------------------------------------------------------------------------------------------
     async def run_once(self, conn) -> bool:
-        """할 일이 있었으면 True."""
+        """할 일이 있었으면 True. 로그의 번호는 다음 작업을 찾을 때까지 이 작업의 것: 끝내지 못했거나 연결이 끊긴 줄도 `loop` 에서 같은 번호로 남음."""
+        logs.current_trace.set(None)
         turn = ConvertTurn(conn)
         try:
             job = await self.claim(conn, may_convert=await turn.take())
             if job is None:
                 return False
+            logs.current_trace.set(job.trace_id)
             if job.source_format == MARKDOWN:
                 await turn.give()
             job.convert_turn = turn
@@ -296,7 +312,10 @@ class Worker:
 
     async def _run(self, conn, job: Claimed) -> bool:
         try:
-            return await self.process(conn, job)
+            should_archive = await self.process(conn, job)
+            metrics.job_ended(job.outcome, job.reflected_s())  # 커밋한 뒤
+            metrics.items_masked(job.masked if job.outcome == "done" else {})
+            return should_archive
         finally:
             if not conn.is_closed():
                 await self.release(conn, job)
@@ -309,6 +328,8 @@ class Worker:
                 await self._retry(conn, job, e.code)
                 return False
             outcome = ("skipped" if e.code.startswith("SKIP:") else "failed", e.code, None)
+        except EmbeddingModelMismatch:
+            raise
         except Exception as e:  # noqa: BLE001 — 처리 코드의 예외는 OPS(다시 하지 않음, §4.6)
             code = _pg_code(e)
             if code and code.startswith("TEMP:"):
@@ -441,6 +462,8 @@ class Worker:
             async with embedding_slot(conn, self.embed_slots):
                 try:
                     got = await asyncio.to_thread(self.embedder.embed_passages, batch)
+                except EmbeddingModelMismatch:  # 이 서버로는 어느 문서도 저장할 수 없음: 작업을 실패로 끝내지 않고 워커가 멈춤
+                    raise
                 except Exception as e:  # noqa: BLE001
                     raise JobError(_embed_code(e)) from None
             if len(got) != len(batch):
@@ -450,6 +473,7 @@ class Worker:
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
     async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
         await lock_dictionary(conn)
+        job.masked = p.pii_counts
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
         is_auto_classify = pending and meta.get("classification_method") != "manual_frontmatter"
@@ -499,6 +523,7 @@ class Worker:
         await point_to_version(conn, vid, head, this_quarter)
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
+        job.published = True
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
         """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8). 목록을 읽은 뒤 올라온 판(목록에 없음)도 새 판."""
@@ -534,8 +559,10 @@ class Worker:
             job.job_id, job.job_type, job.intake_id, job.lineage, outcome, code and code.split()[0][:64], code, vid, job.attempt_count,
             job.trace_id, job.started_at)
         await conn.execute("DELETE FROM pipeline_job WHERE job_id = $1", job.job_id)
+        job.outcome = outcome
 
     async def _retry(self, conn, job: Claimed, code: str) -> None:
+        job.outcome = None  # 되돌아간 게시 트랜잭션이 적은 것
         retry_delays = RETRY_DELAYS_S if self.retry_delays_s is None else self.retry_delays_s
         if code != SETTING_INVALID and job.attempt_count >= len(retry_delays):
             async with conn.transaction():
@@ -575,7 +602,7 @@ class Worker:
                         if not await self.run_once(conn):
                             await self.take_over()
                             await asyncio.sleep(POLL_S if self.poll_s is None else self.poll_s)
-                    except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError):
+                    except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError, EmbeddingModelMismatch):
                         raise
                     except Exception:  # noqa: BLE001 — 한 작업의 예외(이어받긴 작업 등)로 워커가 멈추지 않게. 작업 행은 이어받기가 되돌림
                         log.error("작업 하나를 끝내지 못함", exc_info=True, extra={"event": "worker.error"})
@@ -593,7 +620,7 @@ async def main() -> None:
     cfg = Config.from_env()
     reject_retired_env()
     tok, embedder = load_embedder(cfg)
-    # 배경 루프 넷(watch_archives · watch_reservations · watch_noncurrent_chunks · watch_dictionary) + take_over 여유 하나.
+    # 배경 루프 다섯(watch_archives · watch_reservations · watch_noncurrent_chunks · watch_dictionary · watch_counts) + take_over 여유 하나(DEFAULT_DB_POOL_MAX_SIZE).
     pool = await asyncpg.create_pool(
         cfg.database_url,
         min_size=cfg.db_pool_min_size,
@@ -636,6 +663,7 @@ async def main() -> None:
             ))
             background.append(asyncio.create_task(watch_noncurrent_chunks(pool, period_s=cfg.reconcile_period_s)))
             background.append(asyncio.create_task(watch_dictionary(pool)))
+            background += start_metrics(pool, cfg)
             last_policy: dict = {}
             await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
                                           name=f"{socket.gethostname()}:{os.getpid()}:{n}",

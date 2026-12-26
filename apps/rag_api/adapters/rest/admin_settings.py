@@ -59,7 +59,7 @@ async def _review_caller(request: Request, response: Response,
     return detail.Caller(request_reader(request, ctx), dict(request_departments(request) or {}), trace_id(request), client_ip(request),
                          request_features(request, ctx).depts("review_feedback"), request_policy(request, "feedback_policy"),
                          pii_block(request), view_policy(request).hide_answers_citing_levels,  # 의존성과 같은 요청 고정 스냅샷
-                         getattr(request.app.state, "split_version", None))  # 시작 절차를 건너뛴 시험 앱에는 없음
+                         request.app.state.split_version)
 
 
 ReviewCaller = Annotated[detail.Caller, Depends(_review_caller)]
@@ -84,7 +84,8 @@ async def export_golden_candidates(request: Request, response: Response, query: 
                                    ctx: Annotated[AuthContext, Depends(require_feature_in_pack("export_golden"))]) -> Response:
     # 범위는 전사(신고 검수 설정과 따로, 계획 1.2), 등급 · 개인정보 종류는 요청 고정 스냅샷
     caller = detail.Caller(request_reader(request, ctx), {}, trace_id(request), client_ip(request), "all",
-                           request_policy(request, "feedback_policy"), pii_block(request), view_policy(request).hide_answers_citing_levels)
+                           request_policy(request, "feedback_policy"), pii_block(request), view_policy(request).hide_answers_citing_levels,
+                           request.app.state.split_version)
     cases = await export.golden_cases(request.app.state.pool, caller, query)
     if query.format == "json":
         response.headers["Cache-Control"] = _PRIVATE_NO_STORE

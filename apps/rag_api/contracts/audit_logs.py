@@ -7,13 +7,11 @@ from pydantic import BaseModel, Field
 
 from rag_api.contracts.common import ApiError, PgText, TraceId, csv_choices, cursor_stamp, cursor_time
 from rag_api.contracts.documents_admin import StrictDate
-from rag_shared.audit import AUDIT_ACTIONS  # 감사 액션 한 곳(경계 계약 1.3 의 32종). DB 에 CHECK 가 없어 앱이 거름
+from rag_shared.audit import AUDIT_ACTIONS, DENIAL_REASONS  # 감사 액션과 거부 사유 한 곳(경계 계약 1.3 의 32종). DB 에 CHECK 가 없어 앱이 거름
 from rag_shared.current_version import kst_date_range, kst_range_unconvertible
 from rag_shared.request_limits import page_size
 from rag_shared.source_check import DOC_ID_MAX
 
-# 22차 회신 1-3: acl_denied 의 detail_json.reason 5종
-DENIAL_REASONS = ("dept_forbidden", "grade_a_denied", "not_found", "role_required", "header_unreadable")
 FILTER_FIELDS = {"action", "reason", "actor_user_id", "target_user_id", "doc_id", "trace_id"}
 EXPORT_COLUMNS = ("created_at", "action", "actor_user_id", "actor_name", "actor_dept", "target_user_id", "ip_address",
                   "detail")

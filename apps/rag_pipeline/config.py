@@ -9,7 +9,7 @@ from rag_shared.internal_http import normalize_internal_token
 
 
 DEFAULT_DB_POOL_MIN_SIZE = 1
-DEFAULT_DB_POOL_MAX_SIZE = 5  # 워커가 함께 쓰는 연결 수(worker.main). 줄이면 배경 루프끼리 차례를 기다림
+DEFAULT_DB_POOL_MAX_SIZE = 6  # 워커의 배경 루프 다섯(worker.main) + 할 일이 없는 워커의 `take_over` 하나. 모자라면 새 작업을 가져가는 일도 기다리므로 루프를 더하면 함께 늘림
 DEFAULT_S3_CONNECT_TIMEOUT_S = 5.0
 DEFAULT_S3_READ_TIMEOUT_S = 15.0
 DEFAULT_S3_IO_TIMEOUT_S = 30.0
@@ -24,6 +24,7 @@ DEFAULT_RECONCILE_PERIOD_S = 300.0
 DEFAULT_RECONCILE_STALE_MINUTES = 10
 DEFAULT_SSE_POLL_S = 1.0
 DEFAULT_CONVERT_MEMORY_MB = 512
+DEFAULT_WORKER_METRICS_PORT = 9108
 
 
 def _parse_retry_delays(name: str, raw: str | None, default: tuple[int, ...]) -> tuple[int, ...]:
@@ -87,6 +88,8 @@ class Config:
     reconcile_period_s: float = DEFAULT_RECONCILE_PERIOD_S
     reconcile_stale_minutes: int = DEFAULT_RECONCILE_STALE_MINUTES
     sse_poll_s: float = DEFAULT_SSE_POLL_S
+    worker_metrics_port: int = DEFAULT_WORKER_METRICS_PORT  # 워커의 `/metrics`. 0 이면 열지 않음
+    worker_metrics_address: str = "127.0.0.1"  # 로그인 없이 열리므로 기본은 이 서버 안에서만
 
     def __post_init__(self) -> None:
         if self.chunk_archive_bucket is not None and self.chunk_archive_bucket == self.raw_bucket:
@@ -106,6 +109,8 @@ class Config:
         ):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name}: 1 이상이어야 합니다 ({value})")
+        if self.worker_metrics_port not in range(65536):
+            raise ValueError(f"WORKER_METRICS_PORT: 0(끔) ~ 65535 여야 합니다 ({self.worker_metrics_port})")
         if self.db_pool_min_size > self.db_pool_max_size:
             raise ValueError(
                 f"PIPE_DB_POOL_MIN_SIZE({self.db_pool_min_size}) must be <= PIPE_DB_POOL_MAX_SIZE({self.db_pool_max_size})"
@@ -185,4 +190,6 @@ class Config:
                    embed_reference_path=e("EMBED_REFERENCE_PATH", ""),
                    reconcile_period_s=number("RECONCILE_PERIOD_S", float, cls.reconcile_period_s),
                    reconcile_stale_minutes=number("RECONCILE_STALE_MINUTES", int, cls.reconcile_stale_minutes),
-                   sse_poll_s=number("PIPE_SSE_POLL_S", float, cls.sse_poll_s))
+                   sse_poll_s=number("PIPE_SSE_POLL_S", float, cls.sse_poll_s),
+                   worker_metrics_port=number("WORKER_METRICS_PORT", int, cls.worker_metrics_port),
+                   worker_metrics_address=e("WORKER_METRICS_ADDRESS") or cls.worker_metrics_address)

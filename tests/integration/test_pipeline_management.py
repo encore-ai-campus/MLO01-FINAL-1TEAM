@@ -16,6 +16,7 @@ from test_ingest_reservation_recovery import rustfs
 from test_pipeline_worker import CountingEmbedder, doc
 from fakes import real_tokenizer_path
 
+from rag_api.feedback import detail
 from rag_pipeline import document_archive as archives, worker
 from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.main import create_app
@@ -28,6 +29,7 @@ from rag_pipeline.storage import (
     check_store,
 )
 from rag_shared.auth_context import get_auth_context
+from rag_shared.chunking import version_chunks
 from rag_shared.current_version import today_kst
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.version_header import split_header
@@ -220,6 +222,9 @@ def test_real_archive_purge_rollback_and_reactivate(tokenizer):
                 low_row["chunk_archive_sha256"],
             )
             assert archives.archive_chunks(original_blob, low, DOC, "v1.0") == originals[low]
+            # 지금 규칙으로 다시 쪼갠 것이 워커가 보관한 것과 같은지는 SHA-256 으로(신고 상세의 정리된 근거)
+            cut = version_chunks(low_row, tokenizer)
+            assert cut and detail._archive_sha256(low_row, cut) == low_row["chunk_archive_sha256"]
             assert await batch.fetchval(PURGE, DOC) == len(originals[low])
             assert not await chunks(owner, low)
             assert await history_chunks(owner, mid) == originals[mid]

@@ -1,5 +1,6 @@
 """신고 상세 · 처리 · Golden QA 후보 내보내기(9경로 계획 B)를 REST 라우터와 v2.4 의 실제 `rag_app` 권한으로."""
 import asyncio
+import hashlib
 import csv
 import io
 import json
@@ -23,7 +24,7 @@ from rag_api.audit import later
 from rag_api import main
 from rag_api.feedback import review
 from rag_shared.auth_context import get_auth_context
-from rag_shared.chunking import chunk_markdown, version_chunks
+from rag_shared.chunking import archive_json, chunk_markdown, version_chunks
 from rag_shared.current_version import KST
 from rag_shared.embed_tokens import load_tokenizer
 
@@ -88,6 +89,7 @@ class Api:
         self.app = main.create_app()
         self.app.state.pool, self.app.state.active_pack = pool, "it_service"
         self.app.state.departments = {"HR": "인사·노무", "FIN": "재무·회계·세무"}
+        self.app.state.split_version = lambda version: {}  # 쪼갠 것이 없음
 
         async def auth():
             return self.ctx
@@ -95,8 +97,13 @@ class Api:
         self.app.dependency_overrides[get_auth_context] = auth
 
 
+def archived_sha256(version_id, tag, chunks) -> str:
+    return hashlib.sha256(archive_json(version_id, "FB-CUT", tag, [
+        {"chunk_id": c.chunk_id, "chunk_index": i, "section_path": c.section_path, "content": c.content} for i, c in enumerate(chunks, 1)])).hexdigest()
+
+
 def test_a_cleaned_up_chunk_is_found_again_in_the_text_of_its_version(clock):
-    """13차 85줄 "파기 청크 … PG `raw_markdown` 대체 조회": 게시 때와 같은 규칙으로 다시 쪼개 같은 번호의 글을 보임."""
+    """13차 85줄 "파기 청크 … PG `raw_markdown` 대체 조회": 다시 쪼갠 조각이 게시 때와 같을 때만(보관본의 SHA-256) 같은 번호의 글을 보임."""
     tok = load_tokenizer(real_tokenizer_path())
     raw = head("C", "ALL_EMP").replace("fixture archived body", "# 제목\n\n" + "\n".join(
         f"## 제{i}장\n### 제{i}조 (기준)\n{i}번째 조의 옛 기준입니다. " + "정산 기한과 절차를 적습니다. " * 20 + "\n" for i in (1, 2, 3)))
@@ -115,14 +122,26 @@ def test_a_cleaned_up_chunk_is_found_again_in_the_text_of_its_version(clock):
             api = Api(pool)
             api.app.state.split_version = partial(version_chunks, tok=tok)
             async with http(api.app) as client:
-                shown = await client.get(BASE + feedback)
-            assert shown.status_code == 200, shown.text
-            found, missing, denied = shown.json()["evidence"]
+                async def evidence():
+                    shown = await client.get(BASE + feedback)
+                    assert shown.status_code == 200, shown.text
+                    return shown.json()["evidence"]
+                not_the_same = {"visible": True, "section_path": None, "text": None}
+                assert (await evidence())[0].items() >= not_the_same.items()  # 보관본이 없어 같은 조각인지 모름
+                await owner.execute("UPDATE document_version SET chunk_archive_uri = 's3://x', chunk_archive_version_id = 'x', chunk_archive_sha256 = $2"
+                                    " WHERE version_id = $1", version, archived_sha256(version, "v0.8", same))
+                found, missing, denied = await evidence()
+                api.app.state.split_version = partial(version_chunks, tok=tok, max_tokens=150)  # 게시한 뒤 상한이 바뀜: 번호는 같고 글이 다름
+                assert version_chunks({"raw_markdown": raw, "doc_id": "FB-CUT", "doc_version": "v0.8"}, tok, 150)[second].content != same[1].content
+                assert (await evidence())[0].items() >= not_the_same.items()
             assert (found["section_path"], found["is_current"]) == (same[1].section_path, False)
             assert found["text"].startswith("2번째 조의 옛 기준입니다.") and found["text"].strip() == same[1].content.strip()
             assert (missing["visible"], missing["section_path"], missing["text"]) == (True, None, None)
             assert denied == {"chunk_id": closed, "visible": False}  # 열람 판정은 그대로 앞에서
             await later.drain()
+            # 세 번 열었지만 글을 보인 것은 조각이 게시 때와 같던 한 번: 그 판의 열람 한 줄만
+            views = await owner.fetch("SELECT detail_json->>'doc_version' AS version, detail_json->>'version_id' AS id FROM auth_audit_log WHERE action = 'doc_view'")
+            assert [tuple(view) for view in views] == [("v0.8", str(version))]
     asyncio.run(run())
 
 

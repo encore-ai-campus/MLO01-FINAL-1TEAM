@@ -14,6 +14,7 @@ from uuid import UUID
 import asyncpg
 from starlette.requests import Request
 
+from rag_shared import metrics
 from rag_shared.errors import ApiError
 from rag_shared.sql import Sql, render
 
@@ -28,6 +29,8 @@ AUDIT_ACTIONS = (
     "review_revoke", "builder_publish", "pack_switch", "dict_update", "relation_type_update", "doc_view", "doc_upload",
     "audit_log_view", "golden_export", "policy_update", "ojt_update", "qa_answer",
 )
+DENIAL_REASONS = ("dept_forbidden", "grade_a_denied", "not_found", "role_required", "header_unreadable")  # `acl_denied` 의 detail_json.reason(22차 회신 1-3)
+metrics.audit_lists(AUDIT_ACTIONS, DENIAL_REASONS)
 
 
 async def record_new_action(conn, action: str, actor: UUID | None, detail: dict, ip: str | None) -> UUID:
@@ -44,10 +47,13 @@ async def record_new_action(conn, action: str, actor: UUID | None, detail: dict,
 
 async def record(conn, action: str, actor: UUID | None, target: UUID | None, detail: dict, ip: str | None) -> UUID:
     """한 줄 쓰고 생성된 `log_id` 를 돌려줌. `detail` 에 비밀번호·토큰·해시를 넣지 않음(부르는 쪽 책임)."""
-    return await conn.fetchval(
+    log_id = await conn.fetchval(
         "INSERT INTO auth_audit_log (action, actor_user_id, target_user_id, detail_json, ip_address)"
         " VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING log_id",
         action, actor, target, json.dumps(detail, ensure_ascii=False), ip)
+    # shortcut: 부르는 쪽 트랜잭션이 되돌아가도 센 채로 남음(asyncpg 에 커밋 뒤 알림이 없음), 정확한 수가 필요하면 이 표를 셈
+    metrics.audit_written(action, detail.get("reason"))
+    return log_id
 
 
 async def got_answer(conn, actor: UUID, trace_id: str) -> bool:
@@ -262,6 +268,7 @@ async def try_record(pool, trace_id: str, action: str, actor: UUID | None, targe
 
 def write_failed(action: str, trace_id: str, error: Exception) -> None:
     """이벤트 로그에 쓰지 못한 것을 운영 로그로 알림(한 건만 나도 알림 대상). 사용자와 원인 글은 넣지 않음."""
+    metrics.audit_lost(action)
     log.error("감사 로그를 쓰지 못함 action=%s %s", action, type(error).__name__,
               extra={"event": "audit.write_failed", "trace_id": trace_id, "code": type(error).__name__})
 
@@ -270,6 +277,7 @@ def writes_lost(lost: list[tuple[str, str]]) -> None:
     """앱을 끌 때 시간 안에 쓰지 못한 (감사 종류, 요청 번호)들. 요청마다 한 줄이라 어느 열람의 기록이 빠졌는지 찾을 수 있음."""
     actions: dict[str, list[str]] = {}
     for action, trace_id in lost:
+        metrics.audit_lost(action)
         actions.setdefault(trace_id, []).append(action)
     for trace_id, names in actions.items():
         log.error("앱이 끝날 때까지 감사 로그를 쓰지 못함 action=%s", ",".join(names),

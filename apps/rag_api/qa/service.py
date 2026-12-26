@@ -2,7 +2,7 @@
 
 요청 확인 → 질문 판별 → 고정 계획(retrieve 1회 + 완화 재검색 1회) → 근거 부족 판정(R3) → 근거 선택(R1)
 → LLM(슬롯, 구조화 출력, R2 병기 지시. 넘기지 않은 근거를 인용하면 한 번 더) → 인용 검증 → 조립(배지·머리말·안내·충돌 카드)
-→ 내보내기 직전에 근거를 지금도 볼 수 있는지 다시 봄(25차 61줄이 승인한 설계).
+LLM 으로 보내기 직전마다, 그리고 내보내기 직전에 이 사람이 근거를 지금도 볼 수 있는지 다시 봄(25차 61줄이 승인한 설계).
 LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그대로 내는 대체 응답(fallback_excerpts)입니다.
 """
 import dataclasses
@@ -28,6 +28,7 @@ from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanit
 from rag_api.qa.trail import AnswerTrail, Attempt
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
+from rag_shared import metrics
 from rag_shared.current_version import today_kst
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate, denial_reason
@@ -127,6 +128,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
 
     suggested = req.from_ojt or settings.qa_departments.suggests(ctx.dept_code, orig_analysis.text)  # 화면이 알리지 않아도 A급을 뺌(22차 4-1)
     gate = Gate.DERIVE if suggested else Gate.READ
+    visible_now = await engine.watch(who, today=today, gate=gate)
     doc_ids: tuple[str, ...] = ()
     if req.doc_ids:  # 고른 문서 안에서만(5-13). 볼 수 없거나 현행이 아닌 문서는 알리지 않고 뺌
         visible = await engine.visible_doc_ids(req.doc_ids, who, today=today, gate=gate)
@@ -233,9 +235,13 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     sent_docs = list(dict.fromkeys(c.doc.doc_id for c in evidence))
 
     async def still_visible(others: Collection[str] = ()) -> set[str]:
-        """근거 문서와 `others` 가운데 지금의 DB 로도 볼 수 있는 것. 답을 만드는 사이 등급 · 열람 부서가 바뀌거나 내려갔을 수 있음."""
+        """근거 문서와 `others` 가운데 지금의 DB 로도 볼 수 있는 것. 답을 만드는 사이 문서나 요청자의 계정이 바뀌었을 수 있음."""
         with trail.timed("recheck"):
-            return set(await engine.visible_doc_ids([*sent_docs, *others], who, today=today, gate=gate))
+            return set(await visible_now([*sent_docs, *others]))
+
+    async def check_before_sending() -> None:
+        if not (await still_visible()).issuperset(sent_docs):
+            raise LLMFailed("LLM_UNAVAILABLE", "evidence_closed")
 
     async def fallback(code: str) -> FallbackExcerpts | InsufficientEvidence:
         """대체 응답(03B 3.5): 근거 상위 청크 원문 + 존재 공개 안내(답변과 같은 자리, 백엔드 결정) + LLM 코드.
@@ -297,7 +303,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                 fields = fields | {"history"}
         else:
             fields = fields | {"history"}
-    scope = InputScope(purpose, trace_id, ctx.active_pack, grades, fields)
+    scope = InputScope(purpose, trace_id, ctx.active_pack, grades, fields, check_before_sending)
     trail.llm = "local" if llm_is_local else "remote"
     sent = [c.chunk_id for c in evidence]
     prompt = messages(evidence, req.question, today, depts, conflicts, history=prompt_history)
@@ -311,7 +317,9 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         log.warning("LLM 실패 %s: %s", e.code, e.detail,
                     extra={"event": "qa.fallback", "trace_id": trace_id, "code": e.code})
         return await fallback(e.code)
-    kept = validate(out.answer, sent) if out.status == "answered" else []
+    answered = out.status == "answered"
+    kept = validate(out.answer, sent) if answered else []
+    metrics.citations_dropped(len(out.answer) - len(kept) if answered else 0)
     trail.sentences = {"written": len(out.answer), "kept": len(kept)}
     if not kept:  # 근거로 답할 수 없다고 했거나 인용이 있는 문장이 없음
         return await insufficient(status)

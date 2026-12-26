@@ -7,6 +7,7 @@ state() {
     psql_fixture -c "SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_check_setting_document_review_cycle(jsonb)'::regprocedure) ORDER BY 1"
     psql_fixture -c "SELECT relname, relowner::regrole, relacl FROM pg_class WHERE oid IN ('public.ontology_concept'::regclass, 'public.knowledge_assertion'::regclass, 'public.review_task'::regclass) ORDER BY 1"
     psql_fixture -c "SELECT task_id, task_type, target_id, target_dept_owner, reason, status FROM public.review_task ORDER BY task_id"
+    psql_fixture -c "SELECT doc_id, is_admin_review_needed, review_reason, updated_at FROM public.document ORDER BY 1"
     psql_fixture -c "SELECT assertion_id, subject_name, object_name FROM public.knowledge_assertion ORDER BY 1"
 }
 
@@ -14,7 +15,7 @@ state() {
 test "$(psql_fixture -c "SELECT count(*) FROM pg_proc WHERE oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_check_setting_document_review_cycle(jsonb)'::regprocedure) AND proowner = 'rag_db_migrator'::regrole AND NOT prosecdef")" = 2
 test "$(psql_fixture -c "SELECT has_function_privilege('rag_app', 'public.fn_check_setting_document_review_cycle(jsonb)', 'EXECUTE') AND NOT has_function_privilege('rag_pipeline', 'public.fn_check_setting_document_review_cycle(jsonb)', 'EXECUTE')")" = t
 test "$(psql_fixture -c "SELECT has_table_privilege('rag_pipeline', 'public.ontology_concept', 'SELECT') AND has_table_privilege('rag_pipeline', 'public.ontology_concept', 'INSERT') AND NOT has_any_column_privilege('rag_pipeline', 'public.ontology_concept', 'UPDATE')")" = t
-test "$(psql_fixture -c "SELECT has_column_privilege('rag_app', 'public.ontology_concept', 'canonical_term', 'UPDATE') AND has_table_privilege('rag_pipeline', 'public.law_chunk', 'UPDATE') IS NOT NULL")" = t
+test "$(psql_fixture -c "SELECT has_column_privilege('rag_app', 'public.ontology_concept', 'canonical_term', 'UPDATE') AND has_column_privilege('rag_pipeline', 'public.law_chunk', 'tsv', 'UPDATE')")" = t
 
 # 2. Behavior inside a rolled-back transaction: the audit guard and the values of the review cycle.
 psql_fixture <<'SQL'
@@ -47,18 +48,22 @@ ROLLBACK;
 SQL
 
 # 3. Rows left by older releases: names become numbers, waiting versions and an old quarterly flag get one open task each, and nothing else changes.
+#    Flags follow the open tasks of waiting versions: AL-NONE had lost its flag, AL-DONE had kept one, and the task left on the rejected version of AL-KEEP does not count.
 #    Run twice in the same transaction: the second run adds nothing.
 got=$({
     cat <<'SQL'
 BEGIN;
-INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts, is_admin_review_needed, review_reason) VALUES
-    ('AL-HEAD', 't', 'official_policy', 'HR', 'C', ARRAY['ALL_EMP'], true, 'quarterly_overdue'), ('AL-DOC', 't', 'official_policy', 'HR', 'C', ARRAY['ALL_EMP'], true, 'sensitive_dept'),
-    ('AL-NONE', 't', 'official_policy', 'HR', 'C', ARRAY['ALL_EMP'], false, NULL), ('AL-DONE', 't', 'official_policy', 'HR', 'C', ARRAY['ALL_EMP'], true, 'quarterly_overdue');
+INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts, updated_at, is_admin_review_needed, review_reason) VALUES
+    ('AL-HEAD', 't', 'official_policy', 'HR', 'C', ARRAY['ALL_EMP'], '2026-01-01', true, 'quarterly_overdue'), ('AL-DOC', 't', 'official_policy', 'HR', 'C', ARRAY['ALL_EMP'], '2026-01-01', true, 'sensitive_dept'),
+    ('AL-NONE', 't', 'official_policy', 'HR', 'C', ARRAY['ALL_EMP'], '2026-01-01', false, NULL), ('AL-DONE', 't', 'official_policy', 'HR', 'C', ARRAY['ALL_EMP'], '2026-01-01', true, 'quarterly_overdue'),
+    ('AL-KEEP', 't', 'official_policy', 'HR', 'C', ARRAY['ALL_EMP'], '2026-01-01', false, NULL);
 INSERT INTO public.document_version (version_id, doc_id, doc_version, raw_markdown, content_hash, version_status) VALUES
     ('00000000-0000-4000-8000-0000000006a1', 'AL-HEAD', 'v1.0', E'---\ndoc_id: AL-HEAD\nreview_reason: low_confidence\n---\nx', 'h1', 'pending_review'),
     ('00000000-0000-4000-8000-0000000006a2', 'AL-DOC', 'v1.0', 'x', 'h2', 'pending_review'), ('00000000-0000-4000-8000-0000000006a3', 'AL-NONE', 'v1.0', 'x', 'h3', 'pending_review'),
-    ('00000000-0000-4000-8000-0000000006a4', 'AL-NONE', 'v0.9', 'x', 'h4', 'rejected');
-INSERT INTO public.review_task (task_type, target_type, target_id, status) VALUES ('quarterly_overdue', 'document', 'AL-DONE', 'approved');
+    ('00000000-0000-4000-8000-0000000006a4', 'AL-NONE', 'v0.9', 'x', 'h4', 'rejected'),
+    ('00000000-0000-4000-8000-0000000006a5', 'AL-KEEP', 'v1.0', 'x', 'h5', 'rejected');
+INSERT INTO public.review_task (task_type, target_type, target_id, status) VALUES ('quarterly_overdue', 'document', 'AL-DONE', 'approved'),
+    ('doc_classify', 'document_version', '00000000-0000-4000-8000-0000000006a5', 'pending');
 INSERT INTO public.ontology_relation_type (relation_type, description) VALUES ('AL_PRECEDES', 't');
 INSERT INTO public.knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name, source_doc_id, source_type, status) VALUES
     ('AL_PRECEDES', 'AL-NONE', 'a title', 'AL-A', 'marker_title_4b8e', 'AL-NONE', 'rule', 'approved'), ('AL_PRECEDES', 'AL-NONE', 'kept', 'AL-B', 'kept', 'AL-NONE', 'manual', 'approved');
@@ -68,15 +73,22 @@ SQL
     cat <<'SQL'
 RESET ROLE;
 SELECT 'task ' || concat_ws(' ', target_id, task_type, target_dept_owner, reason, status) FROM public.review_task WHERE target_id LIKE 'AL-%' OR target_id LIKE '00000000-0000-4000-8000-0000000006a%' ORDER BY target_id;
+SELECT 'flag ' || concat_ws(' ', doc_id, is_admin_review_needed, review_reason, CASE WHEN updated_at = '2026-01-01' THEN 'untouched' END) FROM public.document WHERE doc_id LIKE 'AL-%' ORDER BY doc_id;
 SELECT 'edge ' || concat_ws(' ', subject_name, object_name) FROM public.knowledge_assertion WHERE source_doc_id = 'AL-NONE' ORDER BY source_type;
 ROLLBACK;
 SQL
-} | psql_fixture | grep -E '^(task|edge) ')
+} | psql_fixture | grep -E '^(task|flag|edge) ')
 test "$got" = 'task 00000000-0000-4000-8000-0000000006a1 doc_classify HR low_confidence pending
 task 00000000-0000-4000-8000-0000000006a2 doc_classify HR sensitive_dept pending
 task 00000000-0000-4000-8000-0000000006a3 doc_classify HR manual_review pending
+task 00000000-0000-4000-8000-0000000006a5 doc_classify pending
 task AL-DONE quarterly_overdue approved
 task AL-HEAD quarterly_overdue HR pending
+flag AL-DOC t sensitive_dept untouched
+flag AL-DONE f
+flag AL-HEAD t low_confidence
+flag AL-KEEP f untouched
+flag AL-NONE t manual_review
 edge kept kept
 edge AL-NONE AL-A'
 
@@ -111,4 +123,4 @@ test "$(state)" = "$before"
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261227_06 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261227_06 review cycle types, audit guard, term update revoked, names, open tasks, owner gate, idempotent\n'
+printf 'PASS: 20261227_06 review cycle types, audit guard, term update revoked, names, open tasks, flags, owner gate, idempotent\n'

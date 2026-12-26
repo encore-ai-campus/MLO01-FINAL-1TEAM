@@ -4,6 +4,7 @@
 판마다 `doc_view`(둘 다 `via=feedback`)를 응답 경로 밖에서 씀(처리 PATCH 는 커밋 뒤). 계보를 확인하지 못한 인용은 감사하지 않음(거짓 기록 금지, audit.md 2절).
 """
 import asyncio
+import hashlib
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -15,7 +16,7 @@ from rag_api.contracts.feedback_review import DeptHiddenEvidence, FeedbackDetail
 from rag_api.documents.service import audit_later, denial_detail, locate
 from rag_api.feedback import review
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
-from rag_shared.chunking import Chunk
+from rag_shared.chunking import Chunk, archive_json
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, read_level
@@ -39,7 +40,7 @@ LIMIT 1{lock}
 # 볼 수 있는 인용의 조각 본문(현행 조각 → 지난 판 조각)과 그 판 원문. 03시 정리로 둘 다 없으면 content 가 NULL 이고 `_cut_again` 이 원문에서 찾음(13차 85줄).
 # `{where}` 는 acl_predicate(판정과 같은 문서 문: 현행 + 활성 팩 + 열람), 지난 판 머리말은 판정에서 이미 봄
 BODIES_SQL = """
-SELECT cited.chunk_id, lv.doc_id, lv.doc_version, lv.raw_markdown,
+SELECT cited.chunk_id, lv.version_id, lv.doc_id, lv.doc_version, lv.raw_markdown, lv.chunk_archive_sha256,
        coalesce(c.section_path, ch.section_path) AS section_path, coalesce(c.content, ch.content) AS content
 FROM unnest({chunk_ids}::text[], {version_ids}::uuid[]) AS cited(chunk_id, version_id)
 JOIN document_version lv ON lv.version_id = cited.version_id
@@ -62,7 +63,7 @@ class Caller:
     policy: FeedbackPolicy
     pii_block: tuple[str, ...]
     hide_levels: tuple[str, ...]
-    split: Callable[[Mapping], dict[str, Chunk]] | None = None  # 판(`BODIES_SQL` 행) → 게시 때와 같은 규칙의 조각
+    split: Callable[[Mapping], dict[str, Chunk]]  # 판(`BODIES_SQL` 행) → 지금 규칙으로 쪼갠 조각
 
     @property
     def ctx(self) -> AuthContext:
@@ -103,15 +104,23 @@ async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -
                            version_ids=[version_id for _, version_id in visible])
         bodies = {body["chunk_id"]: body for body in await conn.fetch(sql, *args)}
         gone = [dict(body) for body in bodies.values() if body["content"] is None]
-        if gone and caller.split:
+        if gone:
             bodies |= await asyncio.to_thread(_cut_again, gone, caller.split)
     return Loaded(dict(row), cited, bodies, at)
 
 
+def _archive_sha256(version: Mapping, cut: Mapping[str, Chunk]) -> str:
+    rows = [{"chunk_id": c.chunk_id, "chunk_index": i, "section_path": c.section_path, "content": c.content} for i, c in enumerate(cut.values(), 1)]
+    return hashlib.sha256(archive_json(version["version_id"], version["doc_id"], version["doc_version"], rows)).hexdigest()
+
+
 def _cut_again(gone: list[dict], split: Callable[[Mapping], dict[str, Chunk]]) -> dict[str, dict]:
-    """정리된 조각을 판 원문에서 다시 쪼개 번호로 찾음. 볼 수 있다고 이미 판정한 인용만 받음."""
-    versions = {(body["doc_id"], body["doc_version"]): body for body in gone}
-    chunks = {chunk_id: chunk for version in versions.values() for chunk_id, chunk in split(version).items()}
+    """정리된 조각을 판 원문에서 다시 쪼개 번호로 찾음. 볼 수 있다고 이미 판정한 인용만 받음. 게시 때의 조각과 다르면(보관본의 SHA-256) 찾지 못한 것."""
+    chunks: dict[str, Chunk] = {}
+    for version in {body["version_id"]: body for body in gone}.values():
+        cut = split(version)
+        if _archive_sha256(version, cut) == version["chunk_archive_sha256"]:
+            chunks |= cut
     return {body["chunk_id"]: {**body, "section_path": found.section_path, "content": found.content}
             for body in gone if (found := chunks.get(body["chunk_id"]))}
 

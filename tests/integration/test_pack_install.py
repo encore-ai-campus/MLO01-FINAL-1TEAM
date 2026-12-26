@@ -402,7 +402,7 @@ def test_pack_apply_cli_uses_named_login_and_validated_bytes(with_pool, test_dsn
     fake = FakeEmbed()
     monkeypatch.setattr(pack_store, "OpenAIEmbeddingClient", lambda *args, **kwargs: fake)
     fake.embed_query = None
-    monkeypatch.setattr(pack_store, "require_model", lambda *args: None)  # 가짜 임베딩이라 모델은 확인하지 않음(test_embed_check.py)
+    monkeypatch.setattr(pack_store, "require_model", lambda client, path: client)  # 가짜 임베딩이라 모델은 확인하지 않음(test_embed_check.py)
     args = ["--pack-dir", str(tmp_path / "cli")]
     assert install_pack.main(["--check", *args]) == 0
     summary = json.loads(capsys.readouterr().out)

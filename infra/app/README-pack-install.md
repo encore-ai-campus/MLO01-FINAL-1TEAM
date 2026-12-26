@@ -46,12 +46,15 @@ A pack with chunks may list one more file with its vectors and describe them in 
 | `RAG_PACK_EMBED_BASE_URL` | What the installer does | `vectors` in the result |
 |---|---|---|
 | set, and the server returns the same vectors | embeds four chunks, compares them, uses the pack's vectors | `pack` |
-| set, and the server returns other vectors | embeds every chunk again | `computed (pack vectors differ …)` |
+| set, and the server runs another model than the reference file | stops before the first write | none: `Pack install rejected` |
+| set, the server matches your own reference file but not the pack's vectors | embeds every chunk again | `computed (pack vectors differ …)` |
 | not set | uses the pack's vectors | `pack (not compared: no embedding server)` |
+
+The installer first embeds two fixed sentences and compares them with a reference file, which holds the vectors of KURE-v3 by default. A company that runs another model makes its own reference file in the form of `apps/rag_shared/embed_reference.json`, with the vectors its server returns, and points `RAG_PACK_EMBED_REFERENCE_PATH` to it. The path is read inside the container, so mount the file outside `/packs`: add `-v "$PWD/embed_reference.json:/reference.json:ro" -e RAG_PACK_EMBED_REFERENCE_PATH=/reference.json` to the `run` command. The worker and the API take the same file through `EMBED_REFERENCE_PATH`.
 
 Search compares questions with these vectors, so the question must be embedded by the same model. Set the address whenever the server can be reached. If the installation stops at a comparison error, start the embedding server and run the same command again. An interrupted installation continues with the source of vectors it began with, unless it had not put anything in yet; the installer stops when the settings would switch it.
 
-`scripts/build_law_pack.py` writes such a law pack from a database that the law synchronization has filled. `scripts/build_knowledge_packs.py` writes the common and domain packs from the refined documents and the dictionary. Pack folders and pack images never go to the git repository or to its image registry (GitHub Packages); deliver them to the company directly. Both scripts refuse to write inside a git repository.
+`scripts/build_law_pack.py` writes such a law pack from a database that the law synchronization has filled. `scripts/build_knowledge_packs.py` writes the common and domain packs from the refined documents and the dictionary. It stops when the embedding server runs another model than the reference file. Pack folders and pack images never go to the git repository or to its image registry (GitHub Packages); deliver them to the company directly. Both scripts refuse to write inside a git repository.
 
 ## Add to a prepared database
 

@@ -11,6 +11,8 @@ from rag_pipeline.config import DEFAULT_ARCHIVE_IO_TIMEOUT_S
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
 from rag_pipeline.storage import ArchiveStore, archive_key, storage_error_name
+from rag_shared import metrics
+from rag_shared.chunking import archive_json
 
 log = logging.getLogger(__name__)
 ARCHIVE_IO_TIMEOUT_S = DEFAULT_ARCHIVE_IO_TIMEOUT_S
@@ -90,8 +92,7 @@ async def archive_version(conn, archive_store: ArchiveStore, doc_id, version_id,
             return
         doc_version, chunks = snapshot
         _validate_chunks(chunks, doc_id, doc_version)
-        data = json.dumps({"version_id": str(version_id), "doc_id": doc_id, "doc_version": doc_version,
-                           "chunks": chunks}, ensure_ascii=False, separators=(",", ":")).encode()
+        data = archive_json(version_id, doc_id, doc_version, chunks)
         digest = hashlib.sha256(data).hexdigest()
         try:
             async with asyncio.timeout(io_timeout):
@@ -166,6 +167,7 @@ async def reconcile_archives(pool, archive_store: ArchiveStore, *, timeout_s: fl
               AND EXISTS (SELECT 1 FROM chunk_history c WHERE c.version_id=v.version_id AND c.doc_id=v.doc_id)
             ORDER BY v.doc_id
         """, *keep)
+        metrics.reconcile_found("archive", len(documents))
         kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
         for doc in documents:
             if not await archive_document(conn, archive_store, doc["doc_id"], **kwargs):

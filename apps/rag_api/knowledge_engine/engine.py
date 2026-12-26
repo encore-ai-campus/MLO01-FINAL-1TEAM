@@ -3,6 +3,7 @@ import asyncio
 import inspect
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import date
 from functools import lru_cache
@@ -19,6 +20,7 @@ from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, Ke
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
 from rag_api.shared.config import Config
+from rag_shared import metrics
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
@@ -165,6 +167,7 @@ class KnowledgeEngine:
         started = time.monotonic()
         result = await self._retrieve(q, who, today)
         result.trace.ms["total"] = round((time.monotonic() - started) * 1000)  # 기다린 시간은 뺌
+        metrics.stages(result.trace.ms)
         await wait_out(started, self.cfg.search_min_ms)
         return result
 
@@ -304,6 +307,7 @@ class KnowledgeEngine:
         except IndexUnavailable as e:
             code = type(e.__cause__ or e).__name__
             log.warning("%s: %s", what, code, extra={"event": "search.keyword_fallback", "code": code})
+            metrics.search_fallback("keyword")
             return None
 
     async def _embed(self, text: str, *, pack: str | None = None, question_text: str | None = None) -> list[float] | None:
@@ -318,11 +322,13 @@ class KnowledgeEngine:
                 if self._embedder_accepts_pack
                 else asyncio.to_thread(self.embedder.embed_query, text)
             )
-            return await asyncio.wait_for(coro, self.cfg.embed_timeout_s)
+            with metrics.embedding():
+                return await asyncio.wait_for(coro, self.cfg.embed_timeout_s)
         except Exception as e:
             # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만. 요청마다 남아 traceback 도 뺌
             log.warning("임베딩 실패, 키워드 채널만 씀: %s", type(e).__name__,
                         extra={"event": "search.fallback", "code": type(e).__name__})
+            metrics.search_fallback("embedding")
             return None
 
     async def _vector(self, vec: asyncio.Future, flt: AccessFilter, k: int) -> list[VectorHit] | None:
@@ -336,6 +342,7 @@ class KnowledgeEngine:
             code = type(e.__cause__ or e).__name__
             log.warning("벡터 검색 실패, 키워드 채널만 씀: %s", code,
                         extra={"event": "search.fallback", "code": code})
+            metrics.search_fallback("vector")
             return None
 
     async def _law_vector(self, vec: asyncio.Future, today: date) -> list[LawRow] | None:
@@ -377,6 +384,7 @@ class KnowledgeEngine:
         except IndexUnavailable as e:
             code = type(e.__cause__ or e).__name__
             log.warning("법령 채널 하나 실패, 남은 채널만 씀: %s", code, extra={"event": "search.fallback", "code": code})
+            metrics.search_fallback("law")
             return None
 
     async def _graph_meta(self, flt: AccessFilter, doc_ids: list[str]) -> dict[str, dict]:
@@ -422,12 +430,23 @@ class KnowledgeEngine:
     async def visible_doc_ids(self, doc_ids: list[str], who: Reader, *, today: date,
                               gate: Gate) -> list[str]:
         """고른 문서 중 요청자가 볼 수 있는 현행 문서(활성 팩, 벤치마크 제외). 순서는 받은 대로."""
-        ids = list(dict.fromkeys(doc_ids))
-        if not ids:
+        return await self._visible(access_filter(who, active_packs(who.ctx, False), today, doc_ids=list(dict.fromkeys(doc_ids)), gate=gate))
+
+    async def watch(self, who: Reader, *, today: date, gate: Gate) -> Callable[[list[str]], Awaitable[list[str]]]:
+        """요청 처음에 부름. 돌려준 함수는 `visible_doc_ids` 를 요청 도중에 다시 보되, 요청자의 계정이 그사이 중지됐거나 역할 · 부서가 바뀌었으면 빈 값.
+        계정 줄이 처음부터 없으면(비로그인 · 시스템 토큰 · 평가, 계정이 다른 곳에 있음) 문서만 봄."""
+        account = await self.store.account(who.ctx.user_id) if who.ctx.user_id else None
+
+        async def still_visible(doc_ids: list[str]) -> list[str]:
+            flt = access_filter(who, active_packs(who.ctx, False), today, doc_ids=list(dict.fromkeys(doc_ids)), gate=gate)
+            return await self._visible(replace(flt, account=account))
+        return still_visible
+
+    async def _visible(self, flt: AccessFilter) -> list[str]:
+        if not flt.doc_ids:  # 비면 조건이 없는 것과 같아 모든 문서가 듦
             return []
-        flt = access_filter(who, active_packs(who.ctx, False), today, doc_ids=ids, gate=gate)
         visible = await self.store.visible_docs(flt)
-        return [d for d in ids if d in visible]
+        return [d for d in flt.doc_ids if d in visible]
 
     async def hidden_doc_ids(self, doc_ids: list[str], who: Reader, *, today: date) -> dict[str, str]:
         """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서 → 등급(약속서 00 4.2 "볼 수 없는 문서", 감사 ACL_DENIED 대상,

@@ -98,10 +98,21 @@ def authorization_scope(who: Reader, packs: Sequence[str], today: date, *,
 
 
 @dataclass(frozen=True)
+class Account:
+    """요청 처음에 읽은 요청자의 계정 줄. 도중에 바뀌었는지는 이 줄과 견줌: `AuthContext` 의 유효 부서는 이 줄과 다를 수 있음(23차 회신 23줄의 한시 부서 열람).
+    한시 부서 열람 표(`user_dept_grant`)가 생기면 그 사람의 유효한 줄도 여기에 읽어 두고 `_same_account_sql` 에서 함께 견줄 것."""
+    user_id: UUID
+    role: str
+    dept_code: str | None
+    extra_depts: list[str]
+
+
+@dataclass(frozen=True)
 class AccessFilter:
     """어댑터로 넘기는 불변 열람·범위 조합(`AuthorizationScope ∩ SearchCriteria`). 판정은 acl.py 에서 한 번 계산하고 어댑터는 번역만 합니다."""
     scope: AuthorizationScope
     criteria: SearchCriteria = SearchCriteria()
+    account: Account | None = None  # 있으면 이 계정이 지금도 같을 때만 드는 조건
     version_ids: tuple[UUID, ...] | None = None  # 이 조건에 드는 현행 판을 먼저 읽은 것. 후보를 찾을 때만 쓰고, 본문을 채울 때는 처음 조건을 다시 검
 
     @property
@@ -159,11 +170,19 @@ def criteria_predicate_sql(criteria: SearchCriteria, d: str = "d") -> Sql:
     return sql
 
 
+def _same_account_sql(before: Account) -> Sql:
+    """`before` 를 읽은 뒤 그 계정이 중지됐거나 역할 · 주 부서 · 겸직이 바뀌었으면 거짓. 처음부터 `active` 가 아니어도 거짓."""
+    return Sql(" AND EXISTS (SELECT FROM user_account a WHERE a.user_id = $?::uuid AND a.status = 'active' AND a.role = $?"
+               " AND a.dept_code IS NOT DISTINCT FROM $? AND a.extra_depts @> $?::text[] AND a.extra_depts <@ $?::text[])",
+               (before.user_id, before.role, before.dept_code, before.extra_depts, before.extra_depts))
+
+
 def predicate(flt: AccessFilter, d: str = "d", v: str = "v") -> Sql:
     """AccessFilter 를 PG SQL 조각으로 번역합니다(`scope ∩ criteria` 축소 전용). 판의 번호를 먼저 읽었으면 그 번호로."""
     if flt.version_ids is not None:
         return Sql(f"{v}.version_id = ANY($?::uuid[])", (list(flt.version_ids),))
-    return scope_predicate_sql(flt.scope, d, v) + criteria_predicate_sql(flt.criteria, d)
+    where = scope_predicate_sql(flt.scope, d, v) + criteria_predicate_sql(flt.criteria, d)
+    return where if flt.account is None else where + _same_account_sql(flt.account)
 
 
 def acl_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: str = "v", *,

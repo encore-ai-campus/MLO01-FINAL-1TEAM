@@ -162,6 +162,7 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
             ctx = user()
             app = main.create_app()
             app.state.pool, app.state.rate_limiter, app.state.active_pack = pool, limiter, "it_service"
+            app.state.split_version = lambda version: {}
 
             async def auth():
                 return ctx
@@ -305,6 +306,7 @@ def test_review_utc_period_compound_keyset_and_filters():
 
             app = main.create_app()
             app.state.pool, app.state.active_pack = pool, "it_service"
+            app.state.split_version = lambda version: {}
 
             async def auth():
                 return user(role="ADMIN")

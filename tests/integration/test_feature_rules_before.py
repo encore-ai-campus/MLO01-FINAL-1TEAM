@@ -1,7 +1,8 @@
 """규칙 조립 3단계: 신고 · 사전 · 후보 · 감사 · 업무 팩 · 추천 질문의 권한을 설정 하나로 옮긴 뒤에도, 회사가 아무것도 저장하지 않았으면 응답 · SQL 글과 인자 · 감사가
 옮기기 전(`2f3fc1a9`)과 같은지. 뜨는 법과 고정 파일의 꼴은 `test_document_rules_before`(전체를 떠 견주려면 `DUMP_RULES=<파일>`, 고정 파일은 옮기기 전 코드에서 `WRITE_RULES=1`).
 그 뒤 바뀐 줄만 다시 떴다: 신고의 상세와 처리가 글을 보여 준 판마다 `doc_view` 를 남김(116줄), 신고의 범위와 추천 질문의 SQL 글이 부서 묶음을 받음(`= ANY`, 144줄), 신고와 추천 질문의 `403` 안내 글이
-다른 관리 화면과 같아짐(150줄), 사전 · 후보 · 변경 요청의 SQL 글이 보는 범위를 한 가지로 묻고 번호 겹침을 값 뒤에 봄(185줄, 응답과 감사는 같음).
+다른 관리 화면과 같아짐(150줄), 사전 · 후보 · 변경 요청의 SQL 글이 보는 범위를 한 가지로 묻고 번호 겹침을 값 뒤에 봄(185줄, 응답과 감사는 같음), 신고의
+근거를 읽는 SQL 이 보관본의 SHA-256 을 함께 읽음(132줄, 응답과 감사는 같음).
 """
 import asyncio
 import json
@@ -173,6 +174,7 @@ async def snapshot() -> dict[str, dict]:
         try:
             recorder = Recorder(conn)
             app = _make_app(recorder)
+            app.state.split_version = lambda version: {}  # 정리된 조각은 자료에 없음
             app.dependency_overrides[get_auth_context] = sign_in(PEOPLE)
             settings = await load_app_snapshot(conn)
             for actor in PEOPLE:

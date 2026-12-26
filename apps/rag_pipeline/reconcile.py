@@ -10,6 +10,7 @@ from rag_pipeline.config import DEFAULT_RECONCILE_PERIOD_S, DEFAULT_RECONCILE_ST
 from rag_pipeline.intake_store import RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake
 from rag_pipeline.reservation_locks import JOB_LOCK, RECONCILE_LOCK, advisory_lock, connection_lost
 from rag_pipeline.storage import OriginalStore, UploadReservation, original_key, storage_error_name
+from rag_shared import metrics
 
 log = logging.getLogger(__name__)
 RECONCILE_PERIOD_S = DEFAULT_RECONCILE_PERIOD_S
@@ -50,6 +51,7 @@ async def reconcile_reservations(
                         continue
                     row = await conn.fetchrow(RESERVED_DUE_SQL, item["job_id"], minutes)
                     if row is not None:
+                        metrics.reconcile_found("reservation")
                         kwargs = {"s3_io_timeout_s": s3_io_timeout_s} if s3_io_timeout_s is not None else {}
                         await _reconcile_one(intake, original_store, row, cycle, **kwargs)
             except Exception as exc:

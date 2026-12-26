@@ -103,6 +103,6 @@ def test_the_list_and_the_detail_narrow_to_the_departments_of_the_rules(rules, r
     sql, args = _page_query(ReviewListQuery(), asyncio.run(review_scope(Conn(), depts)))
     conn = Conn()
     with pytest.raises(ApiError):  # 행 없음 → 404
-        asyncio.run(detail.load(conn, UUID(int=1), detail.Caller(default_reader(ctx(role)), {}, "t", None, depts, DEFAULTS["feedback_policy"], (), ())))
+        asyncio.run(detail.load(conn, UUID(int=1), detail.Caller(default_reader(ctx(role)), {}, "t", None, depts, DEFAULTS["feedback_policy"], (), (), split=lambda version: {})))
     for text, values in ((sql, args), (conn.sql, conn.args)):
         assert ("d.dept_owner = ANY($" in text) == (want is not None) and (want is None or want in values)
