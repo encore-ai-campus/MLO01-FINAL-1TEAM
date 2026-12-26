@@ -4,6 +4,7 @@ import json
 from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import patch
 
+import pytest
 from integration_common import drop_setting_checks
 from test_api_policy_settings import POLICIES_URL, _policy_audits, _resolver
 from test_api_rate_limits import http, isolated_db
@@ -11,6 +12,7 @@ from test_api_settings import _base_app_env, _seed_base
 
 from rag_api import main as api_main
 from rag_api.settings import departments, snapshot
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
 ADMIN = {"x-actor": "admin"}
@@ -99,6 +101,8 @@ def test_designated_reviewer_dept_codes_fit_the_department_column(monkeypatch):
     """부서 코드는 항목마다 1 ~ 32자(department.dept_code VARCHAR(32)) · NUL 금지. 거부하면 판 · 감사 그대로."""
     async def run():
         async with running_app(monkeypatch, RecordingPipe()) as (owner, _app, client):
+            await owner.execute("INSERT INTO department (dept_code, default_name, layer_group) VALUES (repeat('D', 32), '긴 코드', 'business')")
+
             async def put(version: int, depts: list[str]):
                 return await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN,
                                         json={"version": version, "value": _with_reviewer_depts(depts), "reason": "검수자 지정"})
@@ -111,6 +115,49 @@ def test_designated_reviewer_dept_codes_fit_the_department_column(monkeypatch):
                 assert r.json()["error"]["field"].startswith("value.rules")
             assert await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = $1", WF_KEY) == 2
             assert len(await _policy_audits(owner)) == 2
+
+    asyncio.run(run())
+
+
+def _changed(key: str, part: str, field: str, codes: list[str]) -> dict:
+    """`key` 의 기본값에서 `part` 의 마지막 줄에 부서 코드를 적은 값."""
+    raw = DEFAULTS[key].model_dump(mode="json")
+    row = raw[part][-1]
+    (row["who"] if field == "who.depts" else row)[field.removeprefix("who.")] = codes
+    return raw
+
+
+@pytest.mark.parametrize("key, part, field", [
+    ("document_permissions", "rules", "who.depts"), ("document_permissions", "rules", "scope"),
+    ("upload_review_permissions", "rules", "who.depts"), ("upload_review_permissions", "rules", "scope"),
+    ("upload_review_permissions", "deny", "who.depts")])
+def test_a_department_that_does_not_exist_is_refused_when_saved(monkeypatch, key, part, field):
+    """422 와 그 칸을 알림, 판 · 감사 그대로. 폐지된 부서는 받음. 이미 저장된 없는 코드는 그대로 돌고 다음에 저장할 때 걸림."""
+    async def run():
+        async with running_app(monkeypatch, RecordingPipe()) as (owner, app, client):
+            await owner.execute("UPDATE department SET is_active = false WHERE dept_code = 'HR'")
+
+            async def put(version: int, codes: list[str]):
+                return await client.put(f"{POLICIES_URL}/{key}", headers=ADMIN,
+                                        json={"version": version, "value": _changed(key, part, field, codes), "reason": "부서 지정"})
+            for codes in (["own_depts"], ["FIN", "fin"]):
+                r = await put(0, codes)
+                assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED"), r.text
+                assert r.json()["error"]["field"] == f"value.{part}.{len(DEFAULTS[key].model_dump()[part]) - 1}.{field}"
+                assert f"'{codes[-1]}'" in r.json()["error"]["message"]
+            assert await owner.fetchval("SELECT count(*) FROM system_setting WHERE setting_key = $1", key) == 0
+            assert await _policy_audits(owner) == []
+
+            r = await put(0, ["FIN", "HR"])
+            assert (r.status_code, r.json()["version"]) == (200, 1), r.text
+
+            stored = _changed(key, part, field, ["own_depts"])  # 이 검사가 생기기 전에 저장된 값
+            await owner.execute("UPDATE system_setting SET setting_value = $2::jsonb, version = 2 WHERE setting_key = $1", key, json.dumps(stored))
+            await asyncio.sleep(0.35)
+            assert getattr(app.state.settings_snapshot, key).model_dump(mode="json") == stored
+            assert (await listed(client))[key]["is_valid"] is True
+            assert (await put(2, ["own_depts"])).status_code == 422
+            assert (await put(2, ["FIN"])).status_code == 200
 
     asyncio.run(run())
 

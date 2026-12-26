@@ -33,6 +33,7 @@ SET setting_value = $2::jsonb, version = version + 1, updated_by = $3
 WHERE setting_key = $1
 RETURNING version
 """
+_NAMES_DEPTS = ("document_permissions", "upload_review_permissions")  # 규칙에 부서 코드를 적는 설정
 
 
 def _mismatch() -> ApiError:
@@ -76,6 +77,26 @@ def _validated(key: str, value: dict) -> dict:
     return parsed.model_dump(mode="json")
 
 
+def _named_depts(value: dict) -> dict[str, str]:
+    """규칙과 금지에 적은 부서 코드 → 처음 적힌 칸."""
+    places = {}
+    for part in ("rules", "deny"):
+        for n, row in enumerate(value.get(part, ())):
+            for field, codes in ((f"value.{part}.{n}.who.depts", row["who"]["depts"]), (f"value.{part}.{n}.scope", row.get("scope"))):
+                if isinstance(codes, list):  # `all` · `own_dept` 는 글자 하나
+                    places = {code: field for code in codes if code != "*"} | places
+    return places
+
+
+async def _check_depts_exist(conn, value: dict) -> None:
+    """오타가 부서 코드로 저장되면 그 줄이 아무에게도 안 닿음. 폐지된 부서는 받음: 그 부서의 문서가 남아 있음."""
+    places = _named_depts(value)
+    known = {r["dept_code"] for r in await conn.fetch("SELECT dept_code FROM department WHERE dept_code = ANY($1::text[])", list(places))}
+    for code, field in places.items():
+        if code not in known:
+            raise ApiError(422, "VALIDATION_FAILED", f"{field}: '{code}' 은(는) 없는 부서 코드입니다.", {"field": field})
+
+
 async def _before_first_save(conn, key: str) -> dict:
     """이 키를 처음 저장하기 전에 쓰던 값(감사의 `before`)."""
     row = await conn.fetchrow(_LOCK_SQL, MOVED[key].old_key) if key in MOVED else None
@@ -111,6 +132,8 @@ async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthConte
     masked_reason, _ = check_reason(body.reason, pii_block)
     async with app.state.pool.acquire() as conn:
         async with conn.transaction():
+            if key in _NAMES_DEPTS:
+                await _check_depts_exist(conn, after)
             before_version, after_version, before = await _write(conn, key, body, after, ctx)
             await audit.record_new_action(conn, "policy_update", ctx.user_id, {
                 "key": key, "before_version": before_version, "after_version": after_version,
