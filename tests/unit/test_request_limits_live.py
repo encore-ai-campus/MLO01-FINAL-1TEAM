@@ -238,14 +238,15 @@ def test_answer_gets_every_running_setting(app, monkeypatch):
     app.state.engine = app.state.llm = app.state.rules = app.state.pool = None
     changed = parse_setting("qa_history", {"prompt_turns": 0, "include_assistant": False, "rewrite_mode": "off"})
     kinds, cycle = DEFAULTS["input_pii_policy"].block_types, DEFAULTS["document_review_cycle"]
-    evidence = DEFAULTS["answer_evidence"]
-    expected = [service.QASettings({"FIN": "재무"}, QADepartments({"FIN": ("재무",)}, {}), kinds, 500, DEFAULTS["qa_history"], cycle, evidence),
+    evidence, texts = DEFAULTS["answer_evidence"], DEFAULTS["answer_texts"]
+    expected = [service.QASettings({"FIN": "재무"}, QADepartments({"FIN": ("재무",)}, {}), kinds, 500, DEFAULTS["qa_history"], cycle, evidence, texts),
                 service.QASettings({"FIN": "회계"}, QADepartments({"FIN": ("회계",)}, {}), (*kinds, "phone_number"), 900, changed,
-                                   cycle.model_copy(update={"default_months": 3}), evidence.model_copy(update={"similarity_min": 0.55}))]
+                                   cycle.model_copy(update={"default_months": 3}), evidence.model_copy(update={"similarity_min": 0.55}),
+                                   texts.model_copy(update={"insufficient": "근거 없음"}))]
     for want in expected:
         app.state.settings_snapshot = settings_snapshot(
             departments=want.departments, qa_departments=want.qa_departments, qa_history=want.history,
-            document_review_cycle=want.review_cycle, answer_evidence=want.evidence,
+            document_review_cycle=want.review_cycle, answer_evidence=want.evidence, answer_texts=want.texts,
             input_pii_policy=DEFAULTS["input_pii_policy"].model_copy(update={"block_types": want.pii_block}),
             request_limits=LIMITS.model_copy(update={"qa_question_max_chars": want.max_question_chars}))
         assert post(app, QA, {"question": "가" * want.max_question_chars}).status_code == 503

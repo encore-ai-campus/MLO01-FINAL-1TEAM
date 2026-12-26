@@ -39,7 +39,7 @@ from test_llm import SECRET, completion, empty_body, mock_llm
 
 TODAY = date(2026, 11, 22)
 NOW = datetime(2026, 11, 22, tzinfo=UTC)
-RULES = values.load()
+RULES, TEXTS = values.load(), DEFAULTS["answer_texts"]
 DEPTS = {"HR": "인사·노무", "FIN": "재무·회계·세무", "SLS": "B2B영업·마케팅", "COMMON": "전사 공통"}
 QA_DEPTS = QADepartments({"HR": ("인사", "노무"), "FIN": ("재무", "회계", "세무"), "SLS": ("B2B영업", "마케팅", "영업"),
                           "COMMON": ("전사 공통",)},
@@ -336,7 +336,7 @@ def test_case_status_question_is_insufficient_without_retrieve_or_llm(enough):
 def test_groupware_guide_by_menu_and_default():
     guide = lambda q: ask(FakeEngine(result([])), question=q).notices[-1].text
     assert "[재무 정산 시스템]" in guide(NEG_PERSONAL[1]) and "[급여/연말정산]" in guide(NEG_PERSONAL[2])
-    assert "[근태/휴가]" in guide(NEG_PERSONAL[4]) and guide("오늘 구내식당 메뉴") == RULES.groupware_guide_default
+    assert "[근태/휴가]" in guide(NEG_PERSONAL[4]) and guide("오늘 구내식당 메뉴") == TEXTS.personal_guides.default
 
 
 # --- doc_ids(5-13) ----------------------------------------------------------------------------------------
@@ -493,7 +493,7 @@ def test_answered_r1_primary_and_secondary_evidence(enough):
 
 def test_secondary_only_citation_gets_header_and_no_instruction_without_secondary(enough):
     r = ask(FakeEngine(result([chunk("S0", tier=2), chunk("P0")])), llm=FakeLLM(sentences(("답.", [2]))))  # E2 = S0
-    assert [e.doc_id for e in r.evidence] == ["S0"] and r.header == RULES.standard_template_header.format(title="S0 제목")
+    assert [e.doc_id for e in r.evidence] == ["S0"] and r.header == TEXTS.standard_template_header.format(title="S0 제목")
     llm = FakeLLM()
     ask(FakeEngine(result([chunk("P0"), chunk("P1", 2)])), llm=llm)  # 1순위만이면 보조 구역·우선 지시 없음
     user_msg = llm.calls[0][1]["content"]
@@ -514,7 +514,7 @@ def test_header_follows_standard_template_and_cards_say_which_tier_of_evidence(e
     21·22차 회신: 외부 참고 사례는 QA 후보에서 제외되어 표준 양식 머리말만 씀."""
     engine = FakeEngine(result([chunk("S0", tier=2), chunk("S1", 2, tier=2)]))  # 근거 E1~E2
     r = ask(engine, llm=FakeLLM(sentences(("답.", [1]))))
-    assert r.header == RULES.standard_template_header.format(title="S0 제목")
+    assert r.header == TEXTS.standard_template_header.format(title="S0 제목")
     assert [e.doc_type for e in r.evidence] == ["standard_template"]
     assert r.evidence[0].source_tier == 2 and r.evidence[0].source_badge is None  # 호환 필드는 그대로
     r = ask(FakeEngine(result([chunk("P0"), chunk("S0", tier=2)])), llm=FakeLLM(sentences(("답.", [1, 2]))))  # 사규 인용이 있으면 없음
@@ -538,7 +538,7 @@ def test_citation_validation(enough):
     dropped = ask(FakeEngine(result([chunk("A")], is_fallback=True)), llm=FakeLLM(sentences(("없음.", []))))
     assert dropped.result == "insufficient_evidence" and dropped.status.reason_codes == ["EMBEDDING_UNAVAILABLE"]
     refused = ask(engine, llm=FakeLLM(lambda ids: {"status": "insufficient", "answer": [{"text": "답.", "citations": ids[:1]}]}))
-    assert refused.result == "insufficient_evidence" and refused.message == RULES.insufficient_message
+    assert refused.result == "insufficient_evidence" and refused.message == TEXTS.insufficient
 
 
 def test_citation_limit_is_evidence_sent_not_search_result(enough):
@@ -576,7 +576,7 @@ def test_notices_scheduled_and_disclaimer(enough):
     assert [n.model_dump() for n in r.notices] == [
         {"kind": "scheduled_revision", "doc_id": "P0", "effective_from": later,
          "text": "[안내] 본 규정은 2026-11-23 시행 예정인 개정판 기준입니다."},  # 문서마다 하나, 오늘 시행(P1)은 아님
-        {"kind": "legal_disclaimer", "text": RULES.legal_disclaimer}]  # 그룹웨어 안내는 답변에 붙지 않음(근거 부족 응답에만)
+        {"kind": "legal_disclaimer", "text": TEXTS.legal_disclaimer.text}]  # 그룹웨어 안내는 답변에 붙지 않음(근거 부족 응답에만)
     assert [e.version_badge for e in r.evidence] == ["scheduled", "scheduled", None, None]
     r = ask(engine, llm=FakeLLM(sentences(("답.", [4]))))  # 인용한 문서만 봄
     assert r.notices == []
@@ -589,7 +589,7 @@ def test_answered_also_gets_discoverable_notice(enough):
     r = ask(FakeEngine(result([chunk("P0", effective=date(2026, 11, 23))]), hints=[hint]), llm=FakeLLM())
     assert r.result == "answered" and [n.kind for n in r.notices] == ["discoverable", "scheduled_revision"]
     assert r.notices[0].model_dump() == {"kind": "discoverable", "title": "직급별 연봉 밴드", "dept_owner": "HR",
-                                         "dept_name": "인사·노무", "text": RULES.cooperation_request.format(dept_name="인사·노무", dept_owner="HR")}
+                                         "dept_name": "인사·노무", "text": TEXTS.cooperation_request.format(dept_name="인사·노무", dept_owner="HR")}
     assert [e.doc_id for e in r.evidence] == ["P0"]  # 안내 문서는 근거에 섞지 않음
 
 
@@ -600,7 +600,7 @@ def test_fallback_also_gets_discoverable_notice(enough, llm):
     r = ask(FakeEngine(result([chunk("P0")]), hints=[hint]), llm=llm)
     assert r.result == "fallback_excerpts" and [n.model_dump() for n in r.notices] == [
         {"kind": "discoverable", "title": "직급별 연봉 밴드", "dept_owner": "HR", "dept_name": "인사·노무",
-         "text": RULES.cooperation_request.format(dept_name="인사·노무", dept_owner="HR")}]
+         "text": TEXTS.cooperation_request.format(dept_name="인사·노무", dept_owner="HR")}]
     assert [e.doc_id for e in r.excerpts] == ["P0"]  # 안내 문서는 발췌에 섞지 않음
 
 

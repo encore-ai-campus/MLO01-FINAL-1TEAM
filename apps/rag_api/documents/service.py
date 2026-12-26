@@ -4,7 +4,6 @@
 이전 버전은 그 버전 머리말의 `allowed_depts` 도 통과해야 엽니다(5차 회신 2번). 판의 등급이 A 면 ADMIN 도(계약 4.14). 문서 문 SQL 에는 모두 `{where}` 가 있습니다.
 """
 import re
-from collections.abc import Mapping
 from datetime import date
 from typing import NoReturn
 
@@ -15,7 +14,6 @@ from rag_api.contracts.common import ApiError, version_badge
 from rag_api.contracts.documents import DocumentResponse, Location, VersionItem, Workflow
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_predicate, render
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.rules.values import Rules
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import today_kst
 from rag_shared.policy.document_view import Reader, can_open_version, read_level, version_level
@@ -116,7 +114,7 @@ def _audit_denial(pool, ctx: AuthContext, doc_id: str, doc_version: str | None, 
     audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, via, reason, trace_id, doc_version), ip)
 
 
-async def _deny(pool, who: Reader, departments: Mapping[str, str], rules: Rules, doc_id: str, doc_version: str | None, trace_id: str,
+async def _deny(pool, who: Reader, settings: DisplaySettings, doc_id: str, doc_version: str | None, trace_id: str,
                 ip: str | None, today: date) -> NoReturn:
     """문서 문에서 걸림(설계 §2.3). 있는데 볼 수 없는 문서면 감사 ACL_DENIED 한 줄, 존재 공개 ∧ ACTIVE 계정이면 403, 아니면 404.
     없는 문서·현행이 아닌 문서·활성 팩 밖 문서는 감사 없이 404(거짓 기록 금지). 어느 경우든 같은 404 본문."""
@@ -129,13 +127,13 @@ async def _deny(pool, who: Reader, departments: Mapping[str, str], rules: Rules,
     _audit_denial(pool, ctx, doc_id, row["asked_version"] if archived else None,
                   denial_reason(row["security_level"]), trace_id, ip)
     if ctx.principal_type == "user" and ctx.status == "ACTIVE" and row["is_discoverable"]:
-        name = departments.get(row["dept_owner"], row["dept_name"])
+        name = settings.departments.get(row["dept_owner"], row["dept_name"])
         raise ApiError(403, "ACL_DENIED", "열람 권한이 없는 문서입니다.",
-                       {"dept_owner": row["dept_owner"], "dept_name": name, "text": rules.cooperation_request.format(dept_name=name, dept_owner=row["dept_owner"])})
+                       {"dept_owner": row["dept_owner"], "dept_name": name, "text": settings.texts.cooperation_request.format(dept_name=name, dept_owner=row["dept_owner"])})
     raise not_found()
 
 
-async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: Rules, doc_id: str, doc_version: str | None,
+async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id: str, doc_version: str | None,
                chunk_id: str | None, who: Reader, trace_id: str, *, ip: str | None, today: date | None = None
                ) -> DocumentResponse:
     if chunk_id:  # 두 값을 따로 검사: 다른 문서·다른 판의 chunk_id 가 끼어들지 못하게
@@ -151,7 +149,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
     sql, args = render(VERSIONS_SQL, where=where, doc_id=doc_id, head=HEAD_CHARS)
     rows = await pool.fetch(sql, *args)
     if not rows:
-        await _deny(pool, who, settings.departments, rules, doc_id, doc_version, trace_id, ip, today)
+        await _deny(pool, who, settings, doc_id, doc_version, trace_id, ip, today)
 
     openable = [r for r in rows if can_open_version(who.view, r)]
     wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)

@@ -469,7 +469,7 @@ async def ask(engine, llm, rules, names, qa_depts, case, prev, who, company):
     trail = AnswerTrail()
     settings = service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
                                   max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
-                                  review_cycle=DEFAULTS["document_review_cycle"], evidence=company["answer_evidence"])
+                                  review_cycle=DEFAULTS["document_review_cycle"], evidence=company["answer_evidence"], texts=company["answer_texts"])
     response = await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                     QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
                                     who, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",

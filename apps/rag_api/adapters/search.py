@@ -17,6 +17,6 @@ async def run_search(request: Request, ctx: AuthContext, body: SearchRequest, tr
     await enforce(request, ctx, "search", trace_id)
     try:
         with metrics.search():
-            return await service.search_documents(state.engine, request_display(request), state.rules, body, request_reader(request, ctx), trace_id)
+            return await service.search_documents(state.engine, request_display(request), body, request_reader(request, ctx), trace_id)
     except IndexUnavailable as exc:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from exc

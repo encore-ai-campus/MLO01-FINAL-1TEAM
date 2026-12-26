@@ -11,7 +11,6 @@ from rag_api.contracts.search import ConceptChip, DocumentHit, SearchRequest, Se
 from rag_api.knowledge_engine.acl import active_packs, usable_concepts
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import DocMeta, RetrievalQuery, RetrievedChunk
-from rag_api.rules.values import Rules
 from rag_api.settings import ontology
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import today_kst
@@ -62,7 +61,7 @@ def term_cards(query: str, who: Reader, packs: list[str]) -> list[TermCard]:
     return sorted(cards, key=lambda t: (t.dept_owner not in mine, t.dept_owner != COMMON_DEPT, t.concept_id))
 
 
-async def search_documents(engine: KnowledgeEngine, settings: DisplaySettings, rules: Rules, req: SearchRequest,
+async def search_documents(engine: KnowledgeEngine, settings: DisplaySettings, req: SearchRequest,
                            who: Reader, trace_id: str, today: date | None = None) -> SearchResponse:
     cfg, departments = engine.cfg, settings.departments
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
@@ -79,7 +78,7 @@ async def search_documents(engine: KnowledgeEngine, settings: DisplaySettings, r
     documents = [h for h in hits if h.doc_type not in (TEMPLATE, CASE)]
     # 존재 공개 안내는 결과 건수와 관계없이 첫 쪽에(7차 회신 2.3절). 대상 판정(승인된 사용자)·볼 수 없는 문서만은 엔진이 함
     notices = discoverable_notices(await engine.discoverable_hints(req.query, who, today=today), departments,
-                                   rules.cooperation_request) if first else []
+                                   settings.texts.cooperation_request) if first else []
     end = offset + req.limit
     return SearchResponse(
         total=len(documents), active_pack=who.ctx.active_pack, documents=documents[offset:end],

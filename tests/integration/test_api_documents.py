@@ -25,11 +25,11 @@ from integration_common import fake_vec
 from requester import headers, install
 
 from rag_api.audit.later import drain
-from rag_api.rules import values
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import tsv_source
 
-COOPERATION = values.load().cooperation_request
+COOPERATION = DEFAULTS["answer_texts"].cooperation_request
 WHO = {"anonymous": None, "pending": LOGIN["pending"], "revision": LOGIN["revision"], "rejected": LOGIN["rejected"],
        "hr": LOGIN["hr"], "fin": LOGIN["fin"], "pln_sls": LOGIN["pln"], "admin": LOGIN["admin"]}
 NOT_ACTIVE = {"anonymous", "pending", "revision", "rejected"}

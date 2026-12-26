@@ -18,6 +18,7 @@ from rag_shared.policy_settings.account_permissions import DEFAULT_ACCOUNT_PERMI
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.answer_evidence import DEFAULT_ANSWER_EVIDENCE, AnswerEvidence
 from rag_shared.policy_settings.answer_record import DEFAULT_ANSWER_RECORD, AnswerRecordPolicy
+from rag_shared.policy_settings.answer_texts import DEFAULT_ANSWER_TEXTS, AnswerTexts
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DEFAULT_REVIEW_CYCLE, DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DEFAULT_DOCUMENT_TERMS, DocumentTermsPolicy
@@ -79,6 +80,7 @@ KEYS: dict[str, type[BaseModel]] = {
     "account_permissions": AccountPermissions,
     "feature_permissions": FeaturePermissions,
     "answer_evidence": AnswerEvidence,
+    "answer_texts": AnswerTexts,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간은 DB 함수가 읽음
 PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles")
@@ -101,6 +103,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "account_permissions": DEFAULT_ACCOUNT_PERMISSIONS,
     "feature_permissions": DEFAULT_FEATURE_PERMISSIONS,
     "answer_evidence": DEFAULT_ANSWER_EVIDENCE,
+    "answer_texts": DEFAULT_ANSWER_TEXTS,
 }
 
 

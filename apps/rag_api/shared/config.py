@@ -101,7 +101,7 @@ class Config:
     db_connect_timeout_s: float = 5.0  # 새 DB 연결 시간 제한. 넘으면 503(약속서 00 4.3)
     db_pool_size: int = 10  # 프로세스당 DB 연결 수(min=max, asyncpg 기본과 같음). 워커 수 × 이 값 ≤ max_connections 로 설치마다 맞춤
     embed_warmup_timeout_s: float = 3.0  # 시작 때 임베딩 미리 부르기 상한. 모델 올리기 약 1초, 시작을 오래 막지 않게
-    rules_path: str = ""  # 메인기획 문구·패턴 파일. 빈 값이면 패키지 안 rules/rules.yaml
+    rules_path: str = ""  # 질문을 가르는 낱말·패턴 파일. 빈 값이면 패키지 안 rules/rules.yaml
 
     def __post_init__(self):
         # 정책 숫자 범위. NaN·inf 도 막음(0 <= NaN 은 거짓)

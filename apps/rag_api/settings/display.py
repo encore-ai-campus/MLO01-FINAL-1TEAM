@@ -7,6 +7,7 @@ from fastapi import Request
 from rag_api.settings.snapshot import request_departments
 from rag_shared.policy_settings import request_policy
 from rag_shared.policy_settings.answer_evidence import AnswerEvidence
+from rag_shared.policy_settings.answer_texts import AnswerTexts
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 
 
@@ -16,7 +17,9 @@ class DisplaySettings:
     departments: Mapping[str, str]  # 부서 코드 → 표시 이름
     review_cycle: DocumentReviewCycle  # `unverified` 배지
     evidence: AnswerEvidence  # 관련 법령의 유사도 하한
+    texts: AnswerTexts  # 협조 안내
 
 
 def request_display(request: Request) -> DisplaySettings:
-    return DisplaySettings(request_departments(request), request_policy(request, "document_review_cycle"), request_policy(request, "answer_evidence"))
+    return DisplaySettings(request_departments(request), request_policy(request, "document_review_cycle"),
+                           request_policy(request, "answer_evidence"), request_policy(request, "answer_texts"))

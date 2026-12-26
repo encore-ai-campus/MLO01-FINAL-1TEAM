@@ -49,6 +49,12 @@ def test_fingerprint_covers_effective_destination_request_and_input(tmp_path):
     stricter = tmp_path / "settings.json"
     stricter.write_text(json.dumps({"answer_evidence": DEFAULTS["answer_evidence"].model_dump(mode="json") | {"similarity_min": 0.55}}))
     assert capture(cfg, eval_retrieval.company_settings(stricter)) != current  # 다른 기준의 작업 파일에 이어 돌지 않음
+    stricter.write_text(json.dumps({"answer_texts": {"insufficient": "근거 없음"}}))
+    other = capture(cfg, eval_retrieval.company_settings(stricter))
+    assert other != current and "근거 없음" not in json.dumps(other, ensure_ascii=False)
+    stricter.write_text(json.dumps({"qa_history": {}}))
+    with pytest.raises(SystemExit, match="qa_history"):
+        eval_retrieval.company_settings(stricter)
     assert {"prompt_sha", "schema_sha", "golden_sha", "stage1_sha", "data_sha", "request_options"} <= current.keys()
     packed.write_text("[1]")
     assert capture(cfg)["data_sha"] != current["data_sha"]

@@ -13,12 +13,13 @@
 EMBED_BASE_URL·EMBED_MODEL·EMBED_TIMEOUT_S 등(shared.config)
 사용: PYTHONPATH=apps python scripts/eval_retrieval.py [결과 경로(기본 eval/results/retrieval_eval.json)]
       [--snapshot 경로] [--embed-cache 경로] [--bench N] [--today YYYY-MM-DD] [--settings 경로]
---settings 는 회사 설정 파일({"answer_evidence": {…}}, 안 적은 설정은 기본값). 결과의 config 에 적습니다.
+--settings 는 회사 설정 파일({"answer_evidence": {…}, "answer_texts": {…}}, 안 적은 설정은 기본값). 결과의 config 에 적습니다.
 결과·캐시·스냅샷에는 집계와 문항 ID 단위 값만 담습니다(질의·본문 없음). 캐시·스냅샷은 저장소 밖 경로만 허용합니다.
 """
 import argparse
 import asyncio
 import contextvars
+import hashlib
 import json
 import math
 import os
@@ -59,7 +60,7 @@ NOW = datetime(2026, 11, 21)
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
-SETTINGS = ("answer_evidence",)  # 평가가 회사 값으로 받는 설정
+SETTINGS = ("answer_evidence", "answer_texts")  # 평가가 회사 값으로 받는 설정
 
 
 def company_settings(path: Path | None) -> dict:
@@ -71,8 +72,9 @@ def company_settings(path: Path | None) -> dict:
 
 
 def dumped(settings: dict) -> dict:
-    """결과의 `config` 에 적는 모양."""
-    return {key: value.model_dump(mode="json") for key, value in settings.items()}
+    """결과의 `config` 에 적는 모양. 문구는 해시만: 결과에는 글을 담지 않음."""
+    texts = settings["answer_texts"].model_dump_json()
+    return {"answer_evidence": settings["answer_evidence"].model_dump(mode="json"), "answer_texts_sha": hashlib.sha256(texts.encode()).hexdigest()[:16]}
 
 
 def outside_repo(path: Path) -> Path:
