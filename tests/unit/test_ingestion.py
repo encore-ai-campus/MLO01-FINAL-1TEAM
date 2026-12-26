@@ -718,7 +718,7 @@ def test_pipeline_db_connections_use_korean_time(monkeypatch):
             pass
     with pytest.raises(RuntimeError, match="여기서 멈춤"):
         asyncio.run(start())
-    assert seen["server_settings"] == {"timezone": "Asia/Seoul"}
+    assert seen["server_settings"]["timezone"] == "Asia/Seoul"
 
 
 def test_sync_quarter_is_korean_time_year_and_quarter():

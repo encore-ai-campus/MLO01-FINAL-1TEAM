@@ -19,7 +19,7 @@ from rag_pipeline.config import Config
 from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
-from rag_pipeline.reservation_locks import connection_lost
+from rag_pipeline.reservation_locks import LOCK_SESSION, connection_lost
 from rag_pipeline.storage import ArchiveStore, VersionRef, build_archive_store, check_store, storage_error_name
 from rag_shared import logs
 from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
@@ -304,7 +304,7 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
     try:
         if archive_store is not None:
             await check_store(archive_store, timeout_s=cfg.archive_io_timeout_s)
-        conn = await asyncpg.connect(cfg.database_url, server_settings={"timezone": "Asia/Seoul"})
+        conn = await asyncpg.connect(cfg.database_url, server_settings=LOCK_SESSION)
         report = await migrate_chunk_history(
             conn,
             archive_store=archive_store,

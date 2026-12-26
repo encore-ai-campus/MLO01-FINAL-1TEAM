@@ -5,6 +5,9 @@ import asyncpg
 
 JOB_LOCK = 2  # Same namespace as the processing worker.
 RECONCILE_LOCK = 1
+# 세션 잠금을 쥐는 연결은 모두 이 설정으로 붙음. 서버 전원이나 망이 끊기면 PG 가 기본값으로는 두 시간 뒤에야 알아채 잠금이 그대로 남으므로,
+# 30초 동안 말이 없으면 10초마다 세 번 물어보고(1분쯤) 연결을 끝내게 함
+LOCK_SESSION = {"timezone": "Asia/Seoul", "tcp_keepalives_idle": "30", "tcp_keepalives_interval": "10", "tcp_keepalives_count": "3"}
 
 
 def connection_lost(conn) -> bool:

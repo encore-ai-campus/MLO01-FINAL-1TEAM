@@ -16,7 +16,7 @@ import asyncpg
 
 from rag_pipeline.jobs import JobConfigError, Tally, job_lock
 from rag_pipeline.jobs.registry import JOBS, PIPELINE
-from rag_pipeline.reservation_locks import RECONCILE_LOCK, try_advisory_lock
+from rag_pipeline.reservation_locks import LOCK_SESSION, RECONCILE_LOCK, try_advisory_lock
 from rag_shared import logs
 from rag_shared.current_version import KST
 
@@ -52,7 +52,7 @@ async def _connect(name: str):
     if not dsn:
         raise JobConfigError("DATABASE_URL 이 없습니다")
     # statement_timeout: 이 프로세스가 죽어도 DB 에 남은 문장이 상한에서 끝남. command_timeout: 응답 없는 DB 의 ROLLBACK 도 끝남
-    settings = {"timezone": "Asia/Seoul", "statement_timeout": str(int(job.limit_s * 1000)), "application_name": f"rag_jobs:{name}"}
+    settings = LOCK_SESSION | {"statement_timeout": str(int(job.limit_s * 1000)), "application_name": f"rag_jobs:{name}"}
     if job.account == PIPELINE:
         settings["lock_timeout"] = LOCK_TIMEOUT
     try:

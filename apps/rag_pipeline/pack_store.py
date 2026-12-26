@@ -18,7 +18,7 @@ from rag_pipeline.pack_database import InstallError, check_permissions
 from rag_pipeline.pack_departments import map_departments, parse_map
 from rag_pipeline.pack_kind import Kind, Run
 from rag_pipeline.pack_vectors import MIN_COSINE, lowest_cosine, vector_text
-from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
+from rag_pipeline.reservation_locks import LOCK_SESSION, RECONCILE_LOCK, advisory_lock
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_graph_backend, verify_age_ready
 from rag_shared.embedding import OpenAIEmbeddingClient
 
@@ -162,7 +162,7 @@ async def apply_from_env(pack, tokenizer):
     pack = map_departments(pack, parse_map(os.environ.get("RAG_PACK_DEPT_MAP", "")))
     db_timeout_s = _positive_float_env("RAG_PACK_DB_TIMEOUT_S", DEFAULT_PACK_DB_TIMEOUT_S)
     conn = await asyncpg.connect(dsn, timeout=db_timeout_s,
-                                 server_settings={"search_path": "pg_catalog,public", "timezone": "Asia/Seoul"})
+                                 server_settings=LOCK_SESSION | {"search_path": "pg_catalog,public"})
     try:
         graph_sync = await _graph_sync_from_env(conn)
         needs_server = pack.vectors is None or os.environ.get("RAG_PACK_EMBED_BASE_URL")

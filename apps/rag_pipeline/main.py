@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from rag_pipeline import ingestion, internal_sync
 from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
+from rag_pipeline.reservation_locks import LOCK_SESSION
 from rag_pipeline.settings_snapshot import load_pipe_snapshot, reload_pipe_snapshot
 from rag_pipeline.storage import build_original_store, check_store
 from rag_shared import logs
@@ -62,7 +63,7 @@ async def lifespan(app: FastAPI):
         cfg.database_url,
         min_size=cfg.db_pool_min_size,
         max_size=cfg.db_pool_max_size,
-        server_settings={"timezone": "Asia/Seoul"},
+        server_settings=LOCK_SESSION,
     )
     refreshers: list[asyncio.Task] = []
     original_store = None

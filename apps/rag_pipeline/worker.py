@@ -43,7 +43,7 @@ from rag_pipeline.original import Original, unpack
 from rag_pipeline.publish import (MANUAL, ChunkOwner, NewVersion, Review, insert_chunks, insert_document, insert_version,
                                   point_to_version, version_head)
 from rag_pipeline.reconcile import watch_reservations
-from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, try_advisory_lock, unlock_advisory
+from rag_pipeline.reservation_locks import JOB_LOCK, LOCK_SESSION, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.storage import (
@@ -563,7 +563,7 @@ class Worker:
         while not stop.is_set():
             poll_s = POLL_S if self.poll_s is None else self.poll_s
             try:
-                conn = await asyncpg.connect(dsn, server_settings={"timezone": "Asia/Seoul"})
+                conn = await asyncpg.connect(dsn, server_settings=LOCK_SESSION)
             except (OSError, asyncpg.PostgresError):
                 await asyncio.sleep(poll_s)
                 continue
@@ -596,7 +596,7 @@ async def main() -> None:
         cfg.database_url,
         min_size=cfg.db_pool_min_size,
         max_size=cfg.db_pool_max_size,
-        server_settings={"timezone": "Asia/Seoul"},
+        server_settings=LOCK_SESSION,
     )
     try:
         await verify_pipeline_release(pool)
