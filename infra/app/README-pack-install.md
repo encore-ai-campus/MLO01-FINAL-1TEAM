@@ -75,7 +75,7 @@ The installer adds and never replaces. The result line counts what it left alone
 | Result | Meaning |
 |---|---|
 | `skipped_documents` | documents whose number already exists |
-| `other_documents` | numbers among them that belong to a different document the company uploaded, or to an upload in progress. The pack makes no link to these numbers |
+| `other_documents` | numbers among them that belong to a different document the company uploaded, or to an upload in progress. The pack makes no link to these numbers. If that upload fails, the pack's document is missing: add it from the pack folder by upload |
 | `revoked_links` | links that this installation had already made to a number before the company took it, turned off again: the number and how many. Links that were there before the installation stay |
 | `skipped_terms` | terms whose ID exists or whose wording an active term with the same readers already uses |
 | `overlapping_terms` | IDs of the terms skipped because of their wording |
