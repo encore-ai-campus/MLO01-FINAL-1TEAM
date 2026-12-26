@@ -27,6 +27,7 @@ from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
+from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
 from rag_shared.policy_settings.upload_formats import DEFAULT_UPLOAD_FORMATS, UploadFormatsPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions, from_workflow_policy
 
@@ -135,9 +136,14 @@ def view_policy(request) -> DocumentViewPermissions:
     return request_policy(request, "document_view_permissions")
 
 
+def role_policy(request) -> RolesPolicy:
+    """요청에 고정한 스냅샷의 역할."""
+    return DEFAULT_ROLES
+
+
 def request_reader(request, ctx: AuthContext) -> Reader:
     """이 요청의 요청자와 그 사람이 볼 수 있는 범위(APP · PIPE 공용)."""
-    return reader(ctx, view_policy(request))
+    return reader(ctx, view_policy(request), role_policy(request))
 
 
 async def read_policy(conn, key: str) -> BaseModel:

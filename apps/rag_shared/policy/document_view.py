@@ -15,9 +15,7 @@ from rag_shared.sql import Sql, joined
 
 if TYPE_CHECKING:  # 설정의 등록부가 이 파일을 부름
     from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
-
-# 역할 → A급이 열리는 부서(서비스 기획서 v2.0 46줄). 여기 없는 역할은 A급을 못 봄
-GRADE_A_READERS = {ADMIN: ("own_dept",), "DEPT_MANAGER": ("own_dept", "extra_depts")}  # shortcut: 코드에 고정, 설정 `roles` 가 생기면 옮김
+    from rag_shared.policy_settings.roles import RolesPolicy
 
 
 @dataclass(frozen=True)
@@ -75,8 +73,16 @@ def _codes(names: Iterable[str], ctx: AuthContext) -> tuple[str, ...]:
     return tuple(code for name in names for code in mine.get(name, (name,)) if code)
 
 
-def viewer(ctx: AuthContext, policy: "DocumentViewPermissions") -> Viewer:
-    """회사 규칙에서 이 사람에게 맞는 줄을 모음. 전사 관리자는 모든 문서. 사람이 아닌 토큰 · 비로그인 · 승인 전은 규칙과 상관없이 정해져 있음."""
+def _grade_a(ctx: AuthContext, roles: "RolesPolicy") -> tuple[str, ...] | None:
+    """이 사람의 역할에 A급이 열리는 부서. 설정에 없는 역할은 못 봄(닫힘)."""
+    role = roles.roles.get(ctx.role)
+    if role is None:
+        return ()
+    return None if role.grade_a == "all" else tuple(dict.fromkeys(_codes(role.grade_a, ctx)))
+
+
+def viewer(ctx: AuthContext, policy: "DocumentViewPermissions", roles: "RolesPolicy") -> Viewer:
+    """회사 규칙에서 이 사람에게 맞는 줄을 모으고, A급의 문은 역할에서 읽음. 전사 관리자는 모든 문서. 사람이 아닌 토큰 · 비로그인 · 승인 전은 규칙과 상관없이 정해져 있음."""
     if ctx.principal_type == "system":
         return Viewer((Group(("PUBLIC", "ALL_EMP"), None),), ())
     if not (ctx.principal_type == "user" and ctx.status == "ACTIVE"):
@@ -84,7 +90,7 @@ def viewer(ctx: AuthContext, policy: "DocumentViewPermissions") -> Viewer:
     if has_role(ctx):
         return Viewer((EVERY_DEPT,), None)
     rows = [(None if rule.allowed_depts == "all" else _codes(rule.allowed_depts, ctx), rule.doc_types) for rule in policy.rules if who_is(rule.who, ctx)]
-    return Viewer(_merged([(("PUBLIC",), None), *rows]), tuple(dict.fromkeys(_codes(GRADE_A_READERS.get(ctx.role, ()), ctx))))
+    return Viewer(_merged([(("PUBLIC",), None), *rows]), _grade_a(ctx, roles))
 
 
 @dataclass(frozen=True)
@@ -94,8 +100,8 @@ class Reader:
     view: Viewer
 
 
-def reader(ctx: AuthContext, policy: "DocumentViewPermissions") -> Reader:
-    return Reader(ctx, viewer(ctx, policy))
+def reader(ctx: AuthContext, policy: "DocumentViewPermissions", roles: "RolesPolicy") -> Reader:
+    return Reader(ctx, viewer(ctx, policy, roles))
 
 
 def _reaches(group: Group, doc: Mapping[str, Any]) -> bool:

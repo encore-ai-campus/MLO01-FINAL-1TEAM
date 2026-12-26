@@ -45,6 +45,7 @@ from rag_api.shared.config import Config
 from rag_shared.current_version import KST
 from rag_shared.policy.document_view import reader
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
+from rag_shared.policy_settings.roles import DEFAULT_ROLES
 from rag_shared.policy_settings import DEFAULTS
 from rag_api.shared.llm import ApproveTransfer, LLMClient, LLMFailed
 from rag_api.shared.llm_options import origin
@@ -641,7 +642,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 retrieved.clear()
                 llm.last = None
                 t = time.perf_counter()
-                r, sent = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS))
+                r, sent = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES))
                 last_retrieved = retrieved[-1] if retrieved else None
                 if key not in done:
                     benchmark = bool(case["expected_doc_ids"]) and all(meta[d]["knowledge_pack"] == "benchmark"

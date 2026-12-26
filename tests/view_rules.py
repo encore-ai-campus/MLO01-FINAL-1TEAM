@@ -49,6 +49,31 @@ PEOPLE = (person("ADMIN"), person("ADMIN", "FIN"), person("DEPT_MANAGER"), perso
           person(kind="system"), person(kind="anonymous"))
 
 
+# 역할의 기본값(설계서 2장의 표: 서비스 기획서 46 ~ 48줄, 14차 37줄, 25차 38줄)
+ROLES = {"roles": {
+    "CEO": {"name": "대표이사"},
+    "ADMIN": {"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["change_a_access", "review_a", "edit_permissions"]},
+    "DEPT_MANAGER": {"name": "부서 관리자", "grade_a": ["own_dept", "extra_depts"]}, "EMPLOYEE": {"name": "사원"}, "NEW_HIRE": {"name": "신입"}}}
+MADE = ("DIVISION_HEAD", "C_LEVEL")  # 회사가 만든 역할
+COMPANY_PEOPLE = (person("CEO", "EXEC"), person("CEO", None), person("CEO", status="PENDING"), *(person(role, dept, extra) for role in MADE for dept, extra in (("HR", ()), ("FIN", ("LGL",)))),
+                  person("GHOST"))  # 설정에 없는 역할
+
+
+def with_roles(**changes) -> dict[str, Any]:
+    """기본값에서 역할을 더하거나 바꾼 `roles`."""
+    return {"roles": ROLES["roles"] | changes}
+
+
+def random_roles(rnd: random.Random) -> dict[str, Any]:
+    def grade_a(words) -> dict[str, Any]:
+        picked = rnd.sample(words, rnd.randint(0, len(words)))
+        return {"grade_a": picked} if picked else {}
+    changes = {role: {"name": role, **grade_a(["own_dept", "extra_depts"])} for role in STAFF if rnd.random() < .5}
+    if rnd.random() < .3:
+        changes["ADMIN"] = {"name": "ADMIN"}
+    return with_roles(**changes, **{role: {"name": role, **({"grade_a": "all"} if rnd.random() < .3 else grade_a(["own_dept", "extra_depts", "HR", "FIN", "LGL"]))} for role in MADE})
+
+
 def _applies(who: Mapping[str, Any], ctx: AuthContext) -> bool:
     depts, users = who.get("depts", ["*"]), who.get("users", ["*"])
     if ctx.role not in who["roles"]:
@@ -73,20 +98,24 @@ def _touches(line: Mapping[str, Any], ctx: AuthContext, doc: Mapping[str, Any]) 
     return False
 
 
-def may_view(raw: Mapping[str, Any], ctx: AuthContext, doc: Mapping[str, Any]) -> bool:
+def may_view(raw: Mapping[str, Any], ctx: AuthContext, doc: Mapping[str, Any], roles: Mapping[str, Any] = ROLES) -> bool:
     if doc["security_level"] == "D":
         return True
     if ctx.principal_type == "system":
         return doc["security_level"] == "C"
     if ctx.principal_type != "user" or ctx.status != "ACTIVE":
         return False
+    if ctx.role == "CEO":
+        return True
     if not any(_applies(line["who"], ctx) and _touches(line, ctx, doc) for line in raw["rules"]):
         return False
     if doc["security_level"] != "A":
         return True
-    if ctx.role == "ADMIN":
-        return ctx.dept_code in doc["allowed_depts"]
-    return ctx.role == "DEPT_MANAGER" and any(dept in doc["allowed_depts"] for dept in (ctx.dept_code, *ctx.extra_depts))
+    opened = roles["roles"].get(ctx.role, {}).get("grade_a", [])
+    if opened == "all":
+        return True
+    mine = [dept for word in opened for dept in {"own_dept": [ctx.dept_code], "extra_depts": ctx.extra_depts}.get(word, [word])]
+    return any(dept in doc["allowed_depts"] for dept in mine)
 
 
 def random_settings(rnd: random.Random) -> dict[str, Any]:
@@ -100,5 +129,5 @@ def random_settings(rnd: random.Random) -> dict[str, Any]:
         if rnd.random() < .15:
             who["users"] = [str(ONE_PERSON)]
         depts = "all" if rnd.random() < .2 else some([*MINE, "HR", "FIN", "LGL"])[:rnd.randint(1, 4)]
-        return rule(depts, some(["ADMIN", *STAFF]), doc_types=some(KINDS) if rnd.random() < .5 else None, **who)
+        return rule(depts, some(["ADMIN", *STAFF, *MADE]), doc_types=some(KINDS) if rnd.random() < .5 else None, **who)
     return settings(*(line() for _ in range(rnd.randint(1, 5))), hide=some(["B", "C"], 0))

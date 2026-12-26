@@ -9,7 +9,7 @@ from readers import default_reader
 from test_api_documents_admin import _insert_doc
 from test_api_rate_limits import isolated_db
 from test_retrieve import REQUESTERS, TODAY, cfg
-from view_rules import COMPANIES, DOCS, PEOPLE, may_view, person, random_settings, rule, settings
+from view_rules import COMPANIES, COMPANY_PEOPLE, DOCS, PEOPLE, ROLES, may_view, person, random_roles, random_settings, rule, settings
 
 from rag_api.knowledge_engine import engine as engine_module
 from rag_api.knowledge_engine.pg_backend import build_pg_search
@@ -17,6 +17,7 @@ from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_shared.policy.document_view import not_view_sql, reader, view_sql, viewer
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
+from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
 from rag_shared.sql import Sql, render
 
 DOC_IDS = {f"VR-{n:02d}": doc for n, doc in enumerate(DOCS)}
@@ -34,18 +35,19 @@ async def _picked(conn, where: Sql) -> set[str]:
 
 
 def test_the_sql_picks_what_the_sentences_say():
-    """무작위 규칙 60벌과 회사 예를 사람 열넷에게. 반대 조건은 그 나머지."""
+    """무작위 규칙과 역할 60벌, 회사 예를 전사 관리자와 회사가 만든 역할까지 사람마다. 반대 조건은 그 나머지."""
     async def run():
         async with isolated_db() as db:
             for doc_id, doc in DOC_IDS.items():
                 await _insert_doc(db.owner, doc_id, doc_id, doc_type=doc["doc_type"], dept="HR", level=doc["security_level"], allowed=doc["allowed_depts"])
-            for raw in (*COMPANIES.values(), *(random_settings(random.Random(seed)) for seed in range(60))):
-                policy = loaded(raw)
-                for ctx in PEOPLE:
-                    v = viewer(ctx, policy)
-                    want = {doc_id for doc_id, doc in DOC_IDS.items() if may_view(raw, ctx, doc)}
-                    assert await _picked(db.owner, view_sql(v)) == want, (raw, ctx)
-                    assert await _picked(db.owner, not_view_sql(v)) == DOC_IDS.keys() - want, (raw, ctx)
+            rnd = [(random_settings(random.Random(seed)), random_roles(random.Random(seed))) for seed in range(60)]
+            for raw, roles in (*((raw, ROLES) for raw in COMPANIES.values()), *rnd):
+                policy, role_policy = loaded(raw), RolesPolicy.model_validate(roles)
+                for ctx in (*PEOPLE, *COMPANY_PEOPLE):
+                    v = viewer(ctx, policy, role_policy)
+                    want = {doc_id for doc_id, doc in DOC_IDS.items() if may_view(raw, ctx, doc, roles)}
+                    assert await _picked(db.owner, view_sql(v)) == want, (raw, roles, ctx)
+                    assert await _picked(db.owner, not_view_sql(v)) == DOC_IDS.keys() - want, (raw, roles, ctx)
     asyncio.run(run())
 
 
@@ -60,7 +62,7 @@ def test_searching_by_number_gives_the_same_answer(with_pool, monkeypatch, raw, 
             for name in ("hr", "fin_hr", "admin"):
                 for text in ("출장비 정산", "급여 지급", "계약 검토", "휴가"):
                     q = RetrievalQuery(text, strategy=strategy, include_benchmark=True, gate=Gate.READ)
-                    res = await engine.retrieve(q, reader(REQUESTERS[name], loaded(raw)), today=TODAY)
+                    res = await engine.retrieve(q, reader(REQUESTERS[name], loaded(raw), DEFAULT_ROLES), today=TODAY)
                     out[few, name, text] = [(c.chunk_id, c.doc.doc_id, round(c.rrf, 12)) for c in res.chunks]
         return out
     out = with_pool(go)
@@ -80,7 +82,7 @@ def test_a_document_closed_after_the_numbers_were_read_does_not_come_out(with_po
         read_twice = []
         engine = build_pg_search(pool, FakeEmbedder(), cfg()).engine
         read = engine.store.visible_versions
-        who, q = reader(REQUESTERS["fin_hr"], loaded(SPLIT)), RetrievalQuery("출장비 정산 절차 계약 휴가 급여", gate=Gate.READ)
+        who, q = reader(REQUESTERS["fin_hr"], loaded(SPLIT), DEFAULT_ROLES), RetrievalQuery("출장비 정산 절차 계약 휴가 급여", gate=Gate.READ)
 
         async def closing(flt, limit):
             ids = await read(flt, limit)

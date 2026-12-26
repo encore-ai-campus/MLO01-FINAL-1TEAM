@@ -2,10 +2,11 @@
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy.document_view import EVERY_DEPT, Group, Reader, Viewer, reader
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
+from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
 
 
-def default_reader(ctx: AuthContext) -> Reader:
-    return reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS)
+def default_reader(ctx: AuthContext, roles: RolesPolicy = DEFAULT_ROLES) -> Reader:
+    return reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, roles)
 
 
 def sees(depts, grade_a=()) -> Viewer:
