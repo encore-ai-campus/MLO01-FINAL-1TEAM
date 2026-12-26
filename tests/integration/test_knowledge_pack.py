@@ -307,7 +307,8 @@ SEEDED = [_older(A, step_next=[B]), FORMS[1], _older(C, step_prev=[B]), _older(D
 
 
 def test_links_that_were_there_before_the_install_stay(tmp_path):
-    """개발용 스크립트처럼 접수 기록 없이 옛 글을 넣어 둔 DB. 회사가 새 판을 올린 C 만 회사의 문서로 보고, 있던 연결은 그쪽 것도 그대로."""
+    """개발용 스크립트처럼 접수 기록 없이 옛 글을 넣어 둔 DB. 회사가 새 판을 올린 C 도 우리 문서이고, 업로드로만 들어온 A 는 회사의 다른 문서.
+    있던 연결은 그쪽 것도 그대로."""
     seeded = read(tmp_path / "seeded", docs=SEEDED)
     pack = read(tmp_path / "pack", concepts=TERMS, docs=[*FORMS, document("STD-FIN-905", step_prev=[B, C])])
 
@@ -315,12 +316,36 @@ def test_links_that_were_there_before_the_install_stay(tmp_path):
         await install(bench, seeded)
         await bench.owner.execute("DELETE FROM pipeline_checkpoint; DELETE FROM data_sync_log")
         await company_document(bench, C)
+        await bench.owner.execute("WITH i AS (INSERT INTO document_intake (doc_lineage_key, source_type, object_uri, file_hash)"
+                                  " VALUES ('STD-FIN-901', 'standard_template', 's3://raw/a', 'a') RETURNING intake_id)"
+                                  " UPDATE document_version SET source_intake_id = i.intake_id FROM i WHERE doc_id = 'STD-FIN-901'")
         before = await edges(bench)
         done = await install(bench, pack)
-        assert (done["skipped_documents"], done["other_documents"], done["changed_count"]) == (4, [C], 4) and "revoked_links" not in done
-        assert len(before) == 4 and await edges(bench) == sorted([*before, ("precedes", B, "STD-FIN-905", "STD-FIN-905")])
+        assert (done["skipped_documents"], done["other_documents"], done["changed_count"]) == (4, [A], 4) and "revoked_links" not in done
+        assert len(before) == 4 and await edges(bench) == sorted([*before, *(("precedes", i, "STD-FIN-905", "STD-FIN-905") for i in (B, C))])
         term = await bench.owner.fetchrow("SELECT source_doc_id, related_doc_ids FROM ontology_concept WHERE concept_id = 'KP-1'")
-        assert tuple(term) == (B, [])
+        assert tuple(term) == (B, [C])
+    go(check)
+
+
+def test_a_revision_uploaded_during_the_install_keeps_the_links_of_our_document(tmp_path):
+    """옛 글이 든 DB 에 넣는 도중(차례: D, B, A) 회사가 우리 문서 A 의 새 판을 올림."""
+    last = document(D, step_prev=[A])
+    seeded = read(tmp_path / "seeded", docs=[_older(A), last])
+    pack = read(tmp_path / "pack", docs=[document(A), document(B), last])
+
+    async def check(bench):
+        await install(bench, seeded)
+        await bench.owner.execute("DELETE FROM pipeline_checkpoint; DELETE FROM data_sync_log")
+        before = await edges(bench)
+        await bench.owner.execute(FAIL % B)
+        with pytest.raises(asyncpg.RaiseError):
+            await install(bench, pack)
+        assert (await state(bench, pack))["completed"] == 1
+        await bench.owner.execute("DROP TRIGGER kp_fail ON document_version")
+        await company_document(bench, A)
+        done = await install(bench, pack)
+        assert before == [("precedes", A, D, D)] == await edges(bench) and not {"other_documents", "revoked_links"} & done.keys()
     go(check)
 
 
