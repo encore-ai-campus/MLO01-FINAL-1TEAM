@@ -107,9 +107,8 @@ class Config:
         ):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name}: 1 이상이어야 합니다 ({value})")
-        port = self.worker_metrics_port
-        if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
-            raise ValueError(f"WORKER_METRICS_PORT: 0(끔) ~ 65535 여야 합니다 ({port})")
+        if self.worker_metrics_port not in range(65536):
+            raise ValueError(f"WORKER_METRICS_PORT: 0(끔) ~ 65535 여야 합니다 ({self.worker_metrics_port})")
         if self.db_pool_min_size > self.db_pool_max_size:
             raise ValueError(
                 f"PIPE_DB_POOL_MIN_SIZE({self.db_pool_min_size}) must be <= PIPE_DB_POOL_MAX_SIZE({self.db_pool_max_size})"

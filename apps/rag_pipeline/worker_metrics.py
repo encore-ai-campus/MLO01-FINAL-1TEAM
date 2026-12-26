@@ -64,13 +64,17 @@ async def read_counts(conn, *, stale_minutes: int, period_s: float) -> dict:
             "unverified": await _unverified(conn)}
 
 
+async def _refresh(pool, *, period_s: float, stale_minutes: int) -> None:
+    async with asyncio.timeout(period_s), pool.acquire() as conn:
+        counts = await read_counts(conn, stale_minutes=stale_minutes, period_s=period_s)
+    metrics.db_counts(counts, 2 * period_s)
+
+
 async def watch_counts(pool, *, period_s: float, stale_minutes: int) -> None:
     """못 읽으면 앞의 수를 내지 않음. 읽는 일이 멈춰도 두 주기 뒤에는 내지 않음."""
     while True:
         try:
-            async with asyncio.timeout(period_s), pool.acquire() as conn:
-                counts = await read_counts(conn, stale_minutes=stale_minutes, period_s=period_s)
-            metrics.db_counts(counts, 2 * period_s)
+            await _refresh(pool, period_s=period_s, stale_minutes=stale_minutes)
         except Exception as exc:
             metrics.db_counts_unknown()
             log.warning("지표로 낼 DB 의 수를 읽지 못함", extra={"event": "metrics.unavailable", "code": type(exc).__name__})
