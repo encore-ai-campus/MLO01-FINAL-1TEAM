@@ -43,7 +43,7 @@ $f$;
 SET LOCAL ROLE rag_pipeline;
 SELECT pg_temp.expect('B', '{HR,FIN}', 'B{HR,FIN}true'), pg_temp.expect('B', '{HR}', 'B{HR}true'), pg_temp.expect('A', '{HR}', 'A{HR}false');
 SELECT pg_temp.expect(level, depts, '23514') FROM (VALUES
-    ('B', '{HR,LGL}'::text[]), ('C', '{ALL_EMP}'), ('D', '{PUBLIC}'), ('A', '{ALL_EMP}'), ('A', '{LGL}'), ('A', '{}'), ('Z', '{HR}'), (NULL, '{HR}'), ('A', NULL)) AS bad(level, depts);
+    ('B', '{HR,LGL}'::text[]), ('C', '{ALL_EMP}'), ('D', '{PUBLIC}'), ('A', '{ALL_EMP}'), ('A', '{LGL}'), ('A', '{}'), ('A', '{HR,""}'), ('A', '{"  "}'), ('Z', '{HR}'), (NULL, '{HR}'), ('A', NULL)) AS bad(level, depts);
 ROLLBACK;
 SQL
 

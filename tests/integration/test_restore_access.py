@@ -83,7 +83,8 @@ def test_database_function_accepts_exactly_what_the_python_rule_calls_narrower()
                 return dict(await db.owner.fetchrow(ACCESS, "NAR-1"))
 
             odd = [("A", ["ALL_EMP"]), ("A", ["PUBLIC"]), ("B", ["ALL_EMP"]), ("C", ["HR"]), ("D", ["ALL_EMP"]), ("Z", ["HR"]), ("a", ["HR"]), ("", ["HR"]),
-                   (None, ["HR"]), ("A", None), ("A", []), ("A", [None]), ("A", ["HR", None])]
+                   (None, ["HR"]), ("A", None), ("A", []), ("A", [None]), ("A", ["HR", None]),
+                   ("A", [""]), ("B", ["  "]), ("B", ["HR", ""]), ("A", ["HR", "\u3000"]), ("B", [" HR "])]
             taken = 0
             for now, new, shown in itertools.product(SCOPES, SCOPES + odd, (False, True)):
                 if shown and now[0] == "A":  # DB CHECK 가 막는 문서
@@ -97,6 +98,8 @@ def test_database_function_accepts_exactly_what_the_python_rule_calls_narrower()
                 assert (got is not None) is narrower, (now, new)
                 taken += narrower
             assert taken > 40
+            for space in (c for c in map(chr, range(0x110000)) if c.isspace()):  # 파이썬이 빈 이름으로 보는 글자는 DB 도
+                assert await narrow(("C", ["ALL_EMP"]), ("B", ["HR", f"{space} {space}"]), False) is None, hex(ord(space))
             with pytest.raises(asyncpg.CheckViolationError):
                 await pipe.execute(NARROW, "NO-SUCH", "A", ["HR"])
             # 이 계정은 여전히 열을 직접 못 쓰고, 다른 계정은 함수를 못 부름
