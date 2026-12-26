@@ -67,7 +67,7 @@ def _pending_meta(versions: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
 
 def _reviewable(who: Access, doc: Mapping[str, Any], pending: Mapping[str, Any], meta: Mapping[str, Any]) -> bool:
     """변경점을 열 수 있는 대기 판만 검수 목록에 둠: 검수 화면 권한(`_review_access`)과, 문서와 대기 판의 종류 · 등급을 둘 다 보는 검수 규칙."""
-    if _review_access(who.who, doc, pending, meta).blocked:
+    if _review_access(who.reader, doc, pending, meta).blocked:
         return False
     return can_open_review(who.review, doc, pending_version(doc, pending, meta))
 
@@ -240,7 +240,7 @@ async def get_version_diff(
         if target is None:
             raise not_found()
 
-        access = _review_access(who.who, doc, target)
+        access = _review_access(who.reader, doc, target)
         if access.blocked:
             raise who.hide(pool, doc_id, VIA_REVIEW, access.reason)
 

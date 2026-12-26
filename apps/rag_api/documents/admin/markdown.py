@@ -23,7 +23,7 @@ async def get_version_markdown(pool, doc_id: str, version_id: UUID, who: Access)
     ctx, trace_id, ip = who.ctx, who.trace_id, who.ip
     reviewable = manageable_docs(who, review=True, pending=False)
     scope = Sql("(") + reviewable + Sql(" OR EXISTS (SELECT 1 FROM document_version mine WHERE mine.doc_id = d.doc_id"
-                                        " AND mine.version_id = $? AND mine.uploaded_by = $?)) AND ", (version_id, ctx.user_id)) + view_sql(who.who.view)
+                                        " AND mine.version_id = $? AND mine.uploaded_by = $?)) AND ", (version_id, ctx.user_id)) + view_sql(who.reader.view)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
@@ -33,7 +33,7 @@ async def get_version_markdown(pool, doc_id: str, version_id: UUID, who: Access)
             raise who.not_opened(pool, doc_id, VIA, await unseen_reason(conn, who, doc_id))
     if target is None:
         raise not_found()
-    if reason := _review_access(who.who, doc, target).reason:  # 그 판의 머리말도
+    if reason := _review_access(who.reader, doc, target).reason:  # 그 판의 머리말도
         raise who.hide(pool, doc_id, VIA, reason)
     if target["uploaded_by"] != ctx.user_id:
         check_can_review(who, doc, target)

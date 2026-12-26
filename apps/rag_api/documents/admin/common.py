@@ -233,7 +233,7 @@ def _validate_grade_depts(level: Any, allowed_depts: Any) -> tuple[str | None, l
 async def unseen_reason(conn, who: Access, doc_id: str) -> str | None:
     """그 번호로 관리할 문서를 찾지 못했을 때: 볼 수 없는 문서면 감사의 까닭(소관이 아니어도), 소관이 아니거나 없는 문서면 None.
     셋의 조회 횟수가 같도록 까닭과 상관없이 한 번 읽음."""
-    sql, args = render(GET_DOC_SQL, scope=not_view_sql(who.who.view), doc_id=doc_id)
+    sql, args = render(GET_DOC_SQL, scope=not_view_sql(who.reader.view), doc_id=doc_id)
     unseen = await conn.fetchrow(sql, *args)
     return None if unseen is None else denial_reason(unseen["security_level"])
 

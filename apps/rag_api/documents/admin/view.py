@@ -50,7 +50,7 @@ def build_document(
         if who is not None:
             waiting = pending_version(doc_row, pending_row, p_meta)
             # 검수 화면 권한(_review_access)에 막히는 대기 판은 버튼도 false(눌러도 404)
-            reviewable = not _review_access(who.who, doc_row, pending_row, p_meta).blocked
+            reviewable = not _review_access(who.reader, doc_row, pending_row, p_meta).blocked
             approvable = reviewable and can_approve
             can_approve = approvable and evaluate_review(who.review_policy, who.review, Action.APPROVE, doc_row, waiting) is None
             can_reject = reviewable and evaluate_review(who.review_policy, who.review, Action.REJECT, doc_row, waiting) is None

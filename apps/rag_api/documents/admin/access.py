@@ -31,7 +31,7 @@ def via_of(action: Action) -> str:
 @dataclass(frozen=True)
 class Access:
     """요청자와, 이 요청에 고정한 회사 규칙 가운데 그 사람에게 맞는 것."""
-    who: Reader
+    reader: Reader
     manage: Granted  # 문서 관리 규칙
     review: Granted  # 승인 · 반려가 든 규칙만
     review_policy: UploadReviewPermissions  # 자기가 올린 것의 승인 · 반려 금지
@@ -40,11 +40,11 @@ class Access:
 
     @property
     def ctx(self) -> AuthContext:
-        return self.who.ctx
+        return self.reader.ctx
 
     def reviews(self, doc: Mapping[str, Any]) -> bool:
         """검수 규칙이 이 문서에 닿고, 볼 수 있는 문서임(검수 대기 판이 있는지는 부르는 쪽이 봄)."""
-        return any(covers(rule, self.ctx, doc) for rule in self.review.rules) and not blocks(Gate.RECORD, self.who, doc)
+        return any(covers(rule, self.ctx, doc) for rule in self.review.rules) and not blocks(Gate.RECORD, self.reader, doc)
 
     def hide(self, pool, doc_id: str, via: str, reason: str | None) -> ApiError:
         """볼 수 없는 문서나 판: `acl_denied` 를 남기고, 던질 오류는 없는 문서와 같은 404."""

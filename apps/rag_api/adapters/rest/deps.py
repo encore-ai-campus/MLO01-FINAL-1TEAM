@@ -117,7 +117,7 @@ async def require_doc_reader(request: Request, ctx: Annotated[AuthContext, Depen
     who = doc_access(request, ctx)
     if not (who.manage.rules or who.review.rules):
         raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
-    _check_dept(Granted(who.who, (*who.manage.rules, *who.review.rules)))  # 합쳐서 봄: 한쪽 규칙으로 바꿀 수 있는 문서는 보여야 함
+    _check_dept(Granted(who.reader, (*who.manage.rules, *who.review.rules)))  # 합쳐서 봄: 한쪽 규칙으로 바꿀 수 있는 문서는 보여야 함
     return who
 
 
