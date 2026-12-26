@@ -98,8 +98,10 @@ def _depts_unsaid(head: Mapping[str, Any], raw: str) -> bool:
     if len(at) > 1 or head.get("allowed_depts") != "":
         return False
     own, *after = lines[at[0]:at[0] + 2]
-    following = _CELL.match(after[0]) if after else None
-    return not after or (following is not None and len(following[1]) <= len(_CELL.match(own)[1]))
+    if not after:
+        return True
+    following = _CELL.match(after[0])
+    return following is not None and len(following[1]) <= len(_CELL.match(own)[1])
 
 
 def with_header(text: str, form: Mapping[str, Any], doc_id: str | None = None, *,

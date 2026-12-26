@@ -92,15 +92,16 @@ _AMOUNT = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:억|천만|백만|만|천)?\s*원
 _SENTENCE_END = re.compile(r"(?<=[.!?])(\s+)")
 
 
-def _is_name_after_title(word: str) -> bool:
-    """`이상은` 처럼 말 + 조사로도 읽히면 이름으로 보지 않음."""
-    return word not in _AFTER_TITLE and re.sub("[의은는이가을를도와과]$", "", word) not in _AFTER_TITLE
+def _has_titled_name(unit: str) -> bool:
+    """직함 + 이름. `이상은` 처럼 말 + 조사로도 읽히면 이름으로 보지 않음."""
+    return any(_AFTER_TITLE.isdisjoint((m[1], re.sub("[의은는이가을를도와과]$", "", m[1]))) for m in _TITLED_NAME.finditer(unit))
 
 
 def _has_person(unit: str) -> bool:
     """사람을 가리키는 말: 씨·님·사번, 이름 + 직함, 직함 + 이름. 직함만 있는 급여 기준표(직급별 금액)는 사람이 아님."""
-    return (_HONORIFIC.search(unit) is not None or any(m[1] not in _NOT_NAMES for m in _NAMED_TITLE.finditer(unit))
-            or any(_is_name_after_title(m[1]) for m in _TITLED_NAME.finditer(unit)))
+    if _HONORIFIC.search(unit) or _has_titled_name(unit):
+        return True
+    return any(m[1] not in _NOT_NAMES for m in _NAMED_TITLE.finditer(unit))
 
 
 _always: Callable[[re.Match, str], bool] = lambda m, text: True
