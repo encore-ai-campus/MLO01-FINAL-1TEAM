@@ -51,11 +51,19 @@ def test_a_blank_cell_is_replaced_not_repeated(app, blank):
     assert parse_source(stored[0]["data"].decode())[0]["dept_owner"] == "FIN"
 
 
-def test_departments_written_as_a_block_list_are_not_guessed(app):
-    """우리 머리말은 한 줄 목록만 읽음. 적은 값이 있는데 안 적은 것으로 보고 문서 값을 이으면 안 됨."""
+@pytest.mark.parametrize("written", [
+    "allowed_depts:\n  - HR\n", " allowed_depts :\n\n- HR\n", "allowed_depts:\n  # 인사만\n  - HR\n", "allowed_depts:\n# 인사만\n- HR\n",
+    "allowed_depts:\n  [HR]\n", "allowed_depts:\n  HR\n", "allowed_depts:\n  HR: true\n", "allowed_depts: [HR]\nallowed_depts:\n",
+    "allowed_depts:\nallowed_depts:\n"])
+def test_departments_we_cannot_read_are_not_guessed(app, written):
+    """우리 머리말은 한 줄 목록만 읽음. 칸이 정말 비었을 때만 문서 값을 잇고, 읽지 못한 꼴은 돌려보냄."""
     looked_up(app, DocInfo("FIN", ("FIN",), "B"))
-    for block in ("allowed_depts:\n  - HR\n", " allowed_depts :\n\n- HR\n"):
-        assert issues(upload(app, UNSAID.replace("dept_owner", block + "dept_owner"), **REVISION)) == ["DATA:MISSING_FIELD:allowed_depts"]
+    assert issues(upload(app, UNSAID.replace("dept_owner", written + "dept_owner"), **REVISION)) == ["DATA:MISSING_FIELD:allowed_depts"]
+
+
+def test_a_blank_cell_at_the_end_of_the_header_is_blank(app):
+    looked_up(app, DocInfo("FIN", ("FIN",), "B"))
+    assert upload(app, UNSAID.replace("\n---\n#", "\nallowed_depts:\n---\n#"), stored=[], **REVISION).status_code == 202
 
 
 def test_said_departments_that_differ_are_still_refused(app):

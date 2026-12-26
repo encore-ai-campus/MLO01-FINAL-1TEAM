@@ -16,7 +16,7 @@ REFUSED_KEYS = (*LINK_KEYS, "glossary_terms")  # 화면 입력으로 받지 않�
 # 개정에서 화면이 보내지 않으면 잇는 값(`kept_values`). 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음
 _ACCESS_KEYS = ("dept_owner", "allowed_depts")  # 늘 문서의 지금 값
 _DOCUMENT_KEYS = ("title", "doc_type", "source_tier", "knowledge_pack")  # 게시된 적이 있으면 문서의 지금 값
-_BLOCK_DEPTS = re.compile(r"^[ \t]*allowed_depts[ \t]*:[^\n]*\n\s*-", re.M)  # 여러 줄 목록
+_CELL = re.compile(r"(\s*)[A-Za-z_]\w*\s*:")  # 머리말의 칸 한 줄. 앞의 묶음은 들여쓰기
 _VERSION_KEYS = ("chapter_id", "chapter_name", "source_org", "source_url", *LINK_KEYS)  # 늘 앞 판의 머리말
 
 
@@ -89,8 +89,17 @@ def _parse(text: str) -> dict[str, Any]:
 
 
 def _depts_unsaid(head: Mapping[str, Any], raw: str) -> bool:
-    """머리말에 허용 부서를 적지 않았는지. 여러 줄 목록은 우리가 읽지 못해 빈 칸으로 보이지만 안 적은 것이 아님."""
-    return head.get("allowed_depts") in ("", None) and not _BLOCK_DEPTS.search(raw)
+    """머리말에 허용 부서를 적지 않았는지: 칸이 없거나, 한 번 적은 칸이 비었고 바로 다른 칸이나 머리말의 끝이 이어짐(빈 줄은 건너뜀).
+    그 밖의 꼴(여러 줄 목록 · 다음 줄의 값 · 두 번 적음)은 우리가 읽지 못한 값일 수 있어 안 적은 것으로 보지 않음."""
+    lines = [line for line in raw.splitlines() if line.strip()]
+    at = [i for i, line in enumerate(lines) if line.partition(":")[0].strip() == "allowed_depts"]
+    if not at:
+        return True
+    if len(at) > 1 or head.get("allowed_depts") != "":
+        return False
+    own, *after = lines[at[0]:at[0] + 2]
+    following = _CELL.match(after[0]) if after else None
+    return not after or (following is not None and len(following[1]) <= len(_CELL.match(own)[1]))
 
 
 def with_header(text: str, form: Mapping[str, Any], doc_id: str | None = None, *,
