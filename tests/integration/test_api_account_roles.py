@@ -106,6 +106,47 @@ def test_an_administrator_whose_works_were_moved_does_not_hand_them_out(monkeypa
     asyncio.run(run())
 
 
+def test_a_person_left_in_a_removed_role_can_be_moved_by_the_company_administrator_only(monkeypatch):
+    """퇴사자가 쓰던 역할은 뺄 수 있음. 그 사람이 되돌아오면 전사 관리자에게만 보이고, 설정에 있는 역할로만 옮김."""
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            await add(owner, "ceo", "ceo")
+            await add(owner, "admin", "admin", "INF")
+            assert (await put(client, "ceo", "roles", roles_with(TEAM_LEAD=LEAD)))[0] == 200
+            await add(owner, "back", "team_lead", status="inactive")
+            assert (await put(client, "ceo", "roles", roles_with(), 1))[0] == 200
+            await owner.execute("UPDATE user_account SET status = 'active' WHERE user_id = $1", uid("back"))
+
+            async def found(actor, **params):
+                body = (await client.get("/admin/v1/accounts", headers={"x-actor": actor}, params=params)).json()
+                return [(a["name"], a["role_name"]) for a in body["accounts"] if a["role"] == "TEAM_LEAD"], body
+            assert (await found("ceo"))[0] == (await found("ceo", role="TEAM_LEAD"))[0] == [("role-back", "TEAM_LEAD")]
+            assert "TEAM_LEAD" not in {r["role"] for r in (await found("ceo"))[1]["assignable_roles"]}
+            assert (await found("admin"))[0] == (await found("admin", role="TEAM_LEAD"))[0] == []
+            assert code(*await change(client, "admin", "back", "EMPLOYEE")) == "ROLE_REQUIRED"
+            assert code(*await change(client, "ceo", "back", "TEAM_LEAD")) == "VALIDATION_FAILED"
+            assert code(*await change(client, "ceo", "back", "EMPLOYEE")) == "ok"
+            await later.drain()
+            assert [line["actor_role"] for line in await audits(owner, "acl_denied")] == ["admin"]
+    asyncio.run(run())
+
+
+def test_the_cursor_of_a_person_the_asker_cannot_see_is_an_unknown_one(monkeypatch):
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            await only(owner, client)
+            for name, role, status in (("a-staff", "employee", "active"), ("m-hr", "dept_manager", "active"), ("n-admin", "admin", "active"), ("p-wait", "employee", "pending"), ("z-staff", "employee", "active")):
+                await add(owner, name, role, status=status)
+
+            async def after(cursor, **params):
+                r = await client.get("/admin/v1/accounts", headers={"x-actor": "m-hr"}, params={"cursor": str(cursor), **params})
+                return r.status_code, r.json()["total"], [a["name"] for a in r.json()["accounts"]]
+            assert await after(uid("n-admin")) == await after(uid("p-wait")) == await after(uid("nobody-at-all")) == (200, 3, [])
+            assert await after(uid("a-staff")) == (200, 3, ["role-m-hr", "role-z-staff"])
+            assert await after(uid("m-hr"), role="EMPLOYEE") == (200, 2, ["role-z-staff"])  # 쪽 사이에 그 사람의 역할이 바뀌어도 이어 읽음
+    asyncio.run(run())
+
+
 def test_by_default_an_administrator_names_administrators_and_managers(monkeypatch):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):

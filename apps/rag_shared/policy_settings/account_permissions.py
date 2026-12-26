@@ -41,6 +41,7 @@ SOLE_HOLDERS = (CEO, ADMIN)  # 마지막 한 사람의 역할은 바꾸지 못�
 class Reach:
     """한 사람이 바꿀 수 있는 역할."""
     shared: frozenset[str]  # 앞의 역할도 뒤의 역할도 될 수 있음
+    everyone: bool = False  # 전사 관리자: 앞의 역할을 가리지 않음. 설정에서 빠진 역할에 남은 사람도 찾고 바꿈
     first: frozenset[str] = frozenset()  # 첫 전사 관리자로 올릴 수 있는 앞의 역할. 전사 관리자가 있으면 비어 있음
 
     @property
@@ -53,7 +54,7 @@ class Reach:
 
     def allows(self, before: str, after: str) -> bool:
         """앞뒤가 모두 허락된 것이어야 함: 앞을 안 보면 시스템 관리자가 전사 관리자를 사원으로 내리고 새로 정할 수 있음."""
-        if {before, after} <= self.shared:
+        if self.everyone or {before, after} <= self.shared:
             return True
         return after == CEO and before in self.first
 
@@ -65,7 +66,7 @@ def reach(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions, *, ch
     """`chiefs` 는 승인된 전사 관리자의 수. 0명일 때만 시스템 관리자가 한 명을 정함(12-26 사용자): 처음 설치 때 필요하고, 규칙이 0줄이어도 열림."""
     shared = rules.changeable(ctx, roles)
     alone = chiefs == 0 and has_role(ctx, (ADMIN,))
-    return Reach(shared, frozenset(key for key in roles.roles if not roles.opens_other_depts(key)) if alone else frozenset())
+    return Reach(shared, has_role(ctx), frozenset(key for key in roles.roles if not roles.opens_other_depts(key)) if alone else frozenset())
 
 
 def changes_any(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions) -> bool:

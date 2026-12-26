@@ -84,9 +84,16 @@ def _in_order(roles: RolesPolicy) -> list[str]:
     return [*FIRST_ROLES, *sorted(roles.roles.keys() - FIRST_ROLES.keys())]
 
 
-def _matching(query: AccountQuery, take: Collection[str]) -> Sql:
-    asked = take if query.role is None else {query.role} & set(take)
-    where = Sql("u.status = 'active' AND u.role = ANY($?::text[])", ([role.lower() for role in asked],))
+def _shown(may: Reach, u: str = "u") -> Sql:
+    """요청자에게 보이는 계정: 승인된 사람 가운데 그 역할을 바꿀 수 있는 사람."""
+    active = Sql(f"{u}.status = 'active'")
+    return active if may.everyone else active + Sql(f" AND {u}.role = ANY($?::text[])", ([role.lower() for role in may.take],))
+
+
+def _matching(query: AccountQuery, may: Reach) -> Sql:
+    where = _shown(may)
+    if query.role is not None:
+        where += Sql(" AND u.role = $?", (query.role.lower(),))
     if query.q is not None:
         where += Sql(" AND strpos(lower(u.name), lower($?::text)) > 0", (query.q,))
     if query.dept_code is not None:
@@ -101,11 +108,12 @@ async def list_accounts(pool, query: AccountQuery, asker: Asker) -> AccountListR
         may = asker.reach(await _holders(conn, CEO))
         if not may.take:
             raise not_allowed()
-        where = _matching(query, may.take)
+        where = _matching(query, may)
         sql, args = render(COUNT_SQL, where=where)
         total = await conn.fetchval(sql, *args)
         if query.cursor is not None:
-            where += Sql(" AND (u.name, u.user_id) > (SELECT name, user_id FROM user_account WHERE user_id = $?)", (query.cursor,))
+            # 보이지 않는 사람의 번호는 없는 번호와 같음: 아니면 그 이름이 어디쯤인지 알려 줌. 거르기는 안 봄: 쪽 사이에 그 사람의 역할이나 부서가 바뀌어도 이어 읽게
+            where += Sql(" AND (u.name, u.user_id) > (SELECT c.name, c.user_id FROM user_account c WHERE c.user_id = $? AND ", (query.cursor,)) + _shown(may, "c") + Sql(")")
         sql, args = render(LIST_SQL, where=where, fetch_size=query.limit + 1)
         rows = await conn.fetch(sql, *args)
     page = rows[:query.limit]
