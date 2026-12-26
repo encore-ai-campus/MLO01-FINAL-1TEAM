@@ -41,6 +41,7 @@ from rag_api.documents.admin.common import (
     check_can_view_version,
     diff_markdown,
     manageable_docs,
+    valid_pending_doc_type,
 )
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
 from rag_shared import audit
@@ -55,8 +56,12 @@ from rag_shared.workflow_policy import evaluate_review
 
 
 def _reviewable(who: Access, doc: Mapping[str, Any], versions: Sequence[Mapping[str, Any]]) -> bool:
-    """검수 규칙에 없는 문서와, 대기 판이 검수 화면 권한(`_review_access`)에 막히는 문서는 검수 목록에서 뺌(다른 view 는 보이고 버튼만 false)."""
-    return who.reviews(doc) and not _review_access(who.ctx, doc, _find_pending(versions)).blocked
+    """변경점을 열 수 있는 대기 판만 검수 목록에 둠: 검수 화면 권한(`_review_access`)과, 문서와 대기 판의 종류를 둘 다 보는 검수 규칙."""
+    pending = _find_pending(versions)
+    if _review_access(who.ctx, doc, pending).blocked:
+        return False
+    kind = valid_pending_doc_type(split_header(pending["head"])[0])
+    return evaluate_review(who.workflow, who.ctx, doc, pending_doc_type=kind, uploaded_by=pending["uploaded_by"], action="view").allowed
 
 
 async def list_documents(

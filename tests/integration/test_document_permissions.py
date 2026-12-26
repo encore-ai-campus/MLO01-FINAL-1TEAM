@@ -311,6 +311,26 @@ def test_a_person_without_a_department_works_with_the_rules_that_do_not_need_it(
     asyncio.run(run())
 
 
+def test_the_review_list_holds_only_versions_whose_changes_open():
+    """지금은 OJT 인데 대기 판이 사규인 문서: 한 종류만 검수하는 사람은 변경점도 승인도 막히므로 목록에도 없음."""
+    async def run():
+        async with seeded() as db:
+            await db.owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'doc_type: ojt_guide', 'doc_type: official_policy')"
+                                   " WHERE version_id = $1", VERSIONS["R-SELF", "v1.0"])
+            conn = await asyncpg.connect(db.dsn("rag_app"), server_settings={"timezone": "Asia/Seoul"})
+            try:
+                call = Tries(conn)
+                for kinds, opens_it in ((["ojt_guide"], False), (["official_policy"], False), (["ojt_guide", "official_policy"], True)):
+                    call.rules([ADMIN_ALL], {"roles": {"ADMIN": {"scope": "all", "doc_types": kinds, "can_approve": True, "can_reject": True}}})
+                    listed = (await call("admin", "GET", "?view=review"))["body"]["documents"]
+                    diff = await call("admin", "GET", f"/R-SELF/versions/{VERSIONS['R-SELF', 'v1.0']}/diff")
+                    assert ("R-SELF" in [d["doc_id"] for d in listed], diff["status"]) == (opens_it, 200 if opens_it else 403), kinds
+            finally:
+                await conn.close()
+
+    asyncio.run(run())
+
+
 def test_moving_a_document_out_of_ones_own_rules_still_answers():
     """다른 부서로 넘기면 넘긴 사람의 규칙 밖이 됨. 다시 읽다가 404 로 되돌려지지 않아야 함."""
     async def run():
