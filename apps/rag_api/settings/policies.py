@@ -91,14 +91,12 @@ def _item(key: str, rows, snapshot) -> PolicyItem:
 def _sent_field(value: dict, error: dict) -> str:
     """검사 오류가 가리키는 칸(`value.rules.0.scope`). 검사기가 끼워 넣는 갈래 이름(`literal[...]`)은 보낸 값에 없어 뺌."""
     parts, at = ["value"], value
-    for n, part in enumerate(error["loc"], 1):
-        if isinstance(at, dict) and (part in at or (error["type"] == "missing" and n == len(error["loc"]))):
-            parts.append(str(part))
-            at = at.get(part)
-        elif isinstance(at, list) and isinstance(part, int):
+    for part in error["loc"]:
+        if part in (range(len(at)) if isinstance(at, list) else at if isinstance(at, dict) else ()):
             parts.append(str(part))
             at = at[part]
-    return ".".join(parts)
+    missing = [str(error["loc"][-1])] if error["type"] == "missing" else []  # 빠진 항목도 보낸 값에 없음
+    return ".".join(parts + missing)
 
 
 def _validated(key: str, value: dict) -> dict:
