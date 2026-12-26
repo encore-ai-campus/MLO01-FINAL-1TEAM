@@ -199,11 +199,11 @@ TITLE = {d["doc_id"]: d["title"] for d in DOCS}
 OWNER = {d["doc_id"]: d["dept_owner"] for d in DOCS}  # 준비 데이터의 소관 부서(구현과 따로 적은 표)
 PUBLIC_WHO = ("anonymous", "pending", "revision", "rejected")
 SEES_FIN = ("fin_hr", "admin")  # T-FIN 이 출처인 명제(→ T-BADPTR·T-PENDING)까지 따라감
-# (문서, is_active) — 손으로 따라간 값. 폐기(T-RETIRED)·검수 대기(T-PENDING)·포인터 어긋남(T-BADPTR)은 볼 수 있으면 남고 false.
-# T-ECO(다른 팩)·NO-SUCH-DOC(없음)·볼 수 없는 문서는 빠짐
-PUB_NEXT = {"public": [("T-REV", True), ("T-RETIRED", False)],  # T-ALL 은 못 보지만 T-REV 가 출처인 T-ALL→T-REV 로 이어짐
+# (문서, is_active) — 손으로 따라간 값. 폐기(T-RETIRED)·포인터 어긋남(T-BADPTR)은 볼 수 있으면 남고 false.
+# T-ECO(다른 팩)·NO-SUCH-DOC(없음)·볼 수 없는 문서·한 번도 게시되지 않은 T-PENDING 은 빠짐
+PUB_NEXT = {"public": [],  # T-ALL 을 못 보므로 그 너머(T-REV · T-RETIRED)로 이어 가지 않음(25차 63줄)
             "emp": [("T-ALL", True), ("T-REV", True), ("T-RETIRED", False)],
-            "fin": [("T-ALL", True), ("T-FIN", True), ("T-REV", True), ("T-BADPTR", False), ("T-PENDING", False), ("T-RETIRED", False)]}
+            "fin": [("T-ALL", True), ("T-FIN", True), ("T-REV", True), ("T-BADPTR", False), ("T-RETIRED", False)]}
 ALL_NEXT = {"emp": PUB_NEXT["emp"][1:], "fin": PUB_NEXT["fin"][1:]}
 HR_NEXT = {"emp": PUB_NEXT["emp"], "fin": PUB_NEXT["fin"]}
 
@@ -221,6 +221,9 @@ def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
     items = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg()).engine.procedure_graph(
         ["T-PUB", "T-ALL", "T-HR"], REQUESTERS[who], today=TODAY, gate=Gate.READ))
     by_src = {i.source_doc_id: i for i in items}
+    if who in PUBLIC_WHO:  # 남는 단계도 충돌도 없으면 그래프가 없음
+        assert items == []
+        return
     assert list(by_src) == [d for d in ("T-PUB", "T-ALL", "T-HR") if d in VISIBLE[who]]  # T-HR 은 T-ALL 의 앞 단계라 그래프가 있음
     g = group(who)
     assert steps(by_src["T-PUB"], "next_steps") == PUB_NEXT[g] and by_src["T-PUB"].meta["prev_steps"] == []
@@ -232,6 +235,8 @@ def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
     for item in items:
         assert (item.meta["workflow_name"], item.meta["current_step"]) == (
             f"{TITLE[item.source_doc_id]} 연계 절차", 2 if item.source_doc_id == "T-ALL" else 1)
+        assert sorted({item.meta["current_step"], *(s["step"] for s in item.meta["prev_steps"] + item.meta["next_steps"])}) == list(
+            range(1, 1 + len({item.meta["current_step"], *(s["step"] for s in item.meta["prev_steps"] + item.meta["next_steps"])})))  # 빈 번호가 없음
         for s in item.meta["prev_steps"] + item.meta["next_steps"]:  # 제목·소관 부서는 볼 수 있는 문서 행에서
             assert (s["title"], s["dept_code"], s["source_doc_id"]) == (TITLE[s["doc_id"]], OWNER[s["doc_id"]], item.source_doc_id)
             assert s.get("required_form_id") in (None, *VISIBLE[who])  # 서식은 볼 수 있는 현행 문서일 때만
@@ -239,11 +244,9 @@ def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
             assert c["target_doc_id"] in VISIBLE[who] and c["target_dept_owner"] == OWNER[c["target_doc_id"]]
             assert c["target_title"] == TITLE[c["target_doc_id"]] and c["source_doc_id"] == item.source_doc_id
     forms = lambda item, key: [(s["doc_id"], s.get("required_form_id")) for s in item.meta[key]]
-    if who == "anonymous":  # 서식 T-RETIRED 는 폐기라 빠짐. 폐기 문서가 출처인 명제(T-RETIRED→T-EX)는 읽지 않음
-        assert forms(by_src["T-PUB"], "next_steps") == [("T-REV", None), ("T-RETIRED", None)]
+    if who == "system":  # 서식 T-HR 은 볼 수 없고 T-RETIRED 는 폐기라 빠짐. 폐기 문서가 출처인 명제(T-RETIRED→T-EX)는 읽지 않음
+        assert forms(by_src["T-PUB"], "next_steps") == [("T-ALL", None), ("T-REV", None), ("T-RETIRED", None)]
         assert by_src["T-PUB"].meta["conflicts"] == []  # T-HR 볼 수 없음, T-PENDING 현행 아님
-    if who == "system":
-        assert forms(by_src["T-PUB"], "next_steps")[0] == ("T-ALL", None)  # 서식 T-HR 볼 수 없음
     if who == "hr":
         assert forms(by_src["T-PUB"], "next_steps")[0] == ("T-ALL", "T-HR")
         assert [c["target_doc_id"] for c in by_src["T-PUB"].meta["conflicts"]] == ["T-HR"]
@@ -258,7 +261,7 @@ def test_graph_channel_adds_seed_and_only_visible_neighbors(with_pool, who):
     res = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg(graph_seed_docs=1, result_top_n=100)).engine.retrieve(
         RetrievalQuery("회사 소개", strategy="graph_hybrid", gate=Gate.READ), REQUESTERS[who], today=TODAY))
     order = ["T-ALL", "T-ECO", "T-FIN", "T-REV", "T-BADPTR", "T-PENDING", "T-RETIRED", "NO-SUCH-DOC"]  # 단계 순(같은 단계는 ID 순)
-    expected = ["T-PUB", *(d for d in order if d in VISIBLE[who])]
+    expected = ["T-PUB", *(d for d in order if d in VISIBLE[who] and who not in PUBLIC_WHO)]  # 비로그인 · 승인 전은 T-ALL 에서 끊김
     ranked = sorted((c for c in res.chunks if c.graph_rank), key=lambda c: c.graph_rank)
     assert [c.doc.doc_id for c in ranked] == expected and res.trace.graph_hits == len(expected)
     assert {c.chunk_id for c in res.chunks} <= set(visible_chunks(VISIBLE[who]))

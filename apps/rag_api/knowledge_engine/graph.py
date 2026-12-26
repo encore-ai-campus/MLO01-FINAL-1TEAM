@@ -243,10 +243,11 @@ def build_graph_meta(
 
 
 def filter_graph(source_doc_id: str, meta: dict, visible: dict[str, bool], owners: dict[str, str],
-                 titles: dict[str, str]) -> dict:
+                 titles: dict[str, str]) -> dict | None:
     """`visible`(볼 수 있는 문서 → 현행 여부)으로 그래프를 거릅니다(설계 §5). 항목마다 source_doc_id 를 더하고
     단계에는 제목·소관 부서(`titles`·`owners`, dept_code), 충돌에는 상대 제목과 상대의 소관 부서(target_dept_owner,
-    qa R2 기준 부서 판정, 응답에는 안 냄)를 더합니다. 그 밖의 필드는 그대로입니다.
+    qa R2 기준 부서 판정, 응답에는 안 냄)를 더합니다.
+    번호는 남은 단계로 다시 매기고, 남은 것이 없으면 None(그래프 없음): 빈 번호나 빈 흐름도는 숨은 문서가 있다는 힌트(시나리오 112줄).
     - 단계: 볼 수 없는 문서는 뺌. 볼 수 있는 폐기 문서는 남기고 is_active 를 다시 채움.
     - 서식(required_form_id)·충돌: 가리키는 문서가 볼 수 있는 현행일 때만 남김(서식은 키만 뺌).
       둘 다 is_active 가 없어 폐기 문서가 표시 없이 열리거나 병기되기 때문"""
@@ -261,7 +262,17 @@ def filter_graph(source_doc_id: str, meta: dict, visible: dict[str, bool], owner
         out["conflicts"] = [{**c, "target_title": titles[c["target_doc_id"]], "source_doc_id": source_doc_id,
                              "target_dept_owner": owners[c["target_doc_id"]]}
                             for c in meta["conflicts"] if visible.get(c.get("target_doc_id")) is True]
-    return out
+    if not _steps(out):
+        return {**out, "workflow_name": "", "current_step": 1} if out.get("conflicts") else None
+    return _renumbered(out)
+
+
+def _renumbered(meta: dict) -> dict:
+    """단계와 지금 단계의 번호를 1부터 빈 데 없이. 같은 번호였던 단계는 같은 번호로."""
+    kept = sorted({meta["current_step"], *(s["step"] for s in _steps(meta))})
+    number = {old: new for new, old in enumerate(kept, 1)}
+    return {**meta, "current_step": number[meta["current_step"]],
+            **{key: [{**s, "step": number[s["step"]]} for s in meta[key]] for key in ("prev_steps", "next_steps")}}
 
 
 def _steps(meta: dict) -> list[dict]:

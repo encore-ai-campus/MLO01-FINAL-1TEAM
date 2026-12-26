@@ -227,11 +227,13 @@ WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
 """
 
 # 그래프가 가리키는 문서. `{where}` 는 visible_predicate(현행 조건 없음): 볼 수 있는 폐기 문서도 남기고 is_active 를 다시 채움.
+# 한 번도 게시되지 않은 초안 · 반려 문서는 등급과 상관없이 뺌(서비스 기획서 v2.0 42줄).
 # `{current}` 는 현행 판 조건(종료일 지난 대상은 폐기로 보임. 포인터가 없으면 LEFT JOIN 의 NULL 이라 거짓)
 GRAPH_TARGETS_SQL = """
 SELECT d.doc_id, coalesce({current}, false) AS is_active, d.dept_owner, d.title
 FROM document d LEFT JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND d.doc_id = ANY({target_ids}::text[])
+  AND EXISTS (SELECT 1 FROM document_version p WHERE p.doc_id = d.doc_id AND p.version_status IN ('active', 'archived'))
 """
 
 

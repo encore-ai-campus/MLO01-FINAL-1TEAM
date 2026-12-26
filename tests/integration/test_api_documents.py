@@ -387,7 +387,7 @@ def test_previous_version_badge_and_no_workflow(api):
         r = (await open_doc(client, "anonymous", "V-PUB", doc_version="v1.0")).json()
         assert (r["is_current"], r["version_badge"], r["workflow"]) == (False, "previous", None)
         assert (r["effective_from"], r["effective_to"]) == ("2025-01-01", "2025-12-31")
-        cur = (await open_doc(client, "anonymous", "V-PUB")).json()
+        cur = (await open_doc(client, "fin", "V-PUB")).json()
         assert (cur["version_badge"], cur["doc_version"]) == (None, "v2.0") and cur["workflow"] is not None
         fut = (await open_doc(client, "anonymous", "V-FUT")).json()
         assert (fut["version_badge"], fut["effective_from"]) == ("scheduled", "2099-01-01")
@@ -455,13 +455,15 @@ def test_chunk_of_hidden_old_version_leaks_nothing(api):
 def test_workflow_hides_unviewable_targets_per_requester(api):
     async def run(client, conn):
         expected = {  # 요청자 → (단계 문서와 is_active, 서식 있는 단계, 충돌 상대)
-            "anonymous": ([("V-RETIRED", False)], [], []), "pending": ([("V-RETIRED", False)], [], []),
-            "fin": ([("V-ALL", True), ("V-RETIRED", False)], [], ["V-ALL"]),
+            "fin": ([("V-ALL", True)], [], ["V-ALL"]),  # V-HR2 를 못 보므로 그 너머의 V-RETIRED 도 안 나옴
             "hr": ([("V-ALL", True), ("V-HR2", True), ("V-RETIRED", False)], ["V-ALL"], ["V-ALL", "V-NARROW"]),
             "admin": ([("V-ALL", True), ("V-HR2", True), ("V-RETIRED", False)], ["V-ALL"], ["V-ALL", "V-NARROW"]),
         }
+        for who in ("anonymous", "pending"):  # 다음 단계(V-ALL)를 못 봄: 흐름도가 없는 문서와 같음
+            assert (await open_doc(client, who, "V-PUB")).json()["workflow"] is None
         for who, (steps, forms, conflicts) in expected.items():
             r = (await open_doc(client, who, "V-PUB")).json()
+            assert [s["step"] for s in r["workflow"]["next_steps"]] == list(range(2, 2 + len(steps))), who
             w = r["workflow"]
             assert (w["workflow_name"], w["current_step"], w["prev_steps"]) == ("제목#V-PUB 연계 절차", 1, []), who
             assert [(s["doc_id"], s["is_active"]) for s in w["next_steps"]] == steps, who  # is_active 는 현행 포인터로 다시 채움

@@ -467,4 +467,5 @@ class KnowledgeEngine:
         visible, owners, titles = (
             await self.store.graph_targets(ctx, packs, sorted(targets), today, gate=gate)
             if targets else ({}, {}, {}))
-        return [GraphItem(d, filter_graph(d, metas[d], visible, owners, titles)) for d in doc_ids if metas.get(d)]
+        shown = {d: filter_graph(d, metas[d], visible, owners, titles) for d in doc_ids if metas.get(d)}
+        return [GraphItem(d, meta) for d, meta in shown.items() if meta]

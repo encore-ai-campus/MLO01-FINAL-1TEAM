@@ -32,7 +32,7 @@ HR = AuthContext(principal_type="user", status="ACTIVE", dept_code="HR", role="E
 
 def test_graph_config_validation_for_api_and_pipeline():
     cfg = ApiConfig(database_url="x")
-    assert (cfg.graph_backend, cfg.age_graph_name, cfg.graph_path_acl_enabled) == ("pg", "rag_graph", False)
+    assert (cfg.graph_backend, cfg.age_graph_name, cfg.graph_path_acl_enabled) == ("pg", "rag_graph", True)
     assert (cfg.graph_max_hops, cfg.graph_max_visited, cfg.graph_max_edges,
             cfg.graph_frontier_limit, cfg.graph_timeout_ms) == (5, 64, 256, 32, 2000)
     assert ApiConfig(database_url="x", graph_backend="age", age_graph_name="rag_graph_2").graph_backend == "age"

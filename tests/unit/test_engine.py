@@ -535,7 +535,32 @@ def test_filter_graph_drops_invisible_refills_active_adds_source():
                        "source_doc_id": "SRC", "target_dept_owner": "HR"}],
     }
     assert "is_active" not in GRAPH_META["prev_steps"][0]  # 원본은 그대로
-    assert filter_graph("SRC", {"workflow_name": "W"}, {}, {}, {}) == {"workflow_name": "W"}  # 없는 키는 만들지 않음
+
+
+def _graph_of(prev: list[tuple[int, str]], current: int, following: list[tuple[int, str]], conflicts=()) -> dict:
+    return {"workflow_name": "W", "current_step": current, "prev_steps": [{"step": n, "doc_id": d} for n, d in prev], "next_steps": [{"step": n, "doc_id": d} for n, d in following],
+            "conflicts": [{"target_doc_id": d, "clause_pair": "x", "priority_rule": "y"} for d in conflicts]}
+
+
+@pytest.mark.parametrize("graph, hidden, numbers", [
+    (([(1, "P"), (2, "Q")], 3, [(4, "R"), (5, "S")]), "R", ([1, 2], 3, [4])),   # 바로 뒤가 숨음: 5가 아니라 4
+    (([(1, "P"), (2, "Q")], 3, [(4, "R"), (5, "S")]), "P", ([1], 2, [3, 4])),   # 맨 앞이 숨으면 지금 단계도 당겨짐
+    (([(1, "P"), (2, "Q"), (2, "R")], 3, [(4, "S"), (4, "T")]), "PT", ([1, 1], 2, [3])),  # 같은 번호는 같은 번호로
+    (([(1, "P")], 2, [(3, "S")]), "P", ([], 1, [2])),
+])
+def test_step_numbers_do_not_tell_that_a_document_is_hidden(graph, hidden, numbers):
+    """시나리오 112줄 "존재 힌트라도 노출되면 치명적 Fail": 숨은 문서가 처음부터 없던 흐름도와 같은 번호."""
+    names = {doc: doc for doc in "PQRST" if doc not in hidden}
+    out = filter_graph("SRC", _graph_of(*graph), dict.fromkeys(names, True), names, names)
+    assert ([s["step"] for s in out["prev_steps"]], out["current_step"], [s["step"] for s in out["next_steps"]]) == numbers
+
+
+def test_a_graph_with_nothing_left_is_no_graph():
+    assert filter_graph("SRC", _graph_of([(1, "P")], 2, [], ["C"]), {}, {}, {}) is None
+    out = filter_graph("SRC", _graph_of([(1, "P")], 2, [], ["C"]), {"C": True}, {"C": "HR"}, {"C": "c"})
+    assert (out["workflow_name"], out["current_step"], out["prev_steps"], len(out["conflicts"])) == ("", 1, [], 1)
+    p = FakePorts(edges=[edge("precedes", "SRC", "HIDDEN", source_doc_id="SRC", evidence_version_id=VER_1)], graph_docs={"SRC": "W"}, edge_sources={"SRC": VER_1}, graph_targets=({}, {}, {}))
+    assert asyncio.run(p.engine().procedure_graph(["SRC"], HR, today=D1, gate=Gate.READ)) == []
 
 
 def test_build_graph_meta_follows_the_refine_script_rules():
