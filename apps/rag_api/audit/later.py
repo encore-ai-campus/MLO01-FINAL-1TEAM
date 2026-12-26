@@ -36,7 +36,7 @@ async def drain(limit_s: float | None = None) -> None:
     넘으면 남은 쓰기를 멈추고 어느 요청의 무엇을 잃었는지 알림."""
     while running := [t for t in _pending if not t.done()]:
         _, late = await asyncio.wait(running, timeout=limit_s)
-        cut = {task: _pending[task] for task in late}
+        cut = {task: what for task, what in _pending.items() if task in late}  # 맡긴 차례(late 는 집합이라 차례가 없음)
         for task in late:
             task.cancel()
         await asyncio.gather(*late, return_exceptions=True)  # 쥐고 있던 연결을 돌려줄 때까지
