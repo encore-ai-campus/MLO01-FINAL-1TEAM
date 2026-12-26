@@ -357,6 +357,8 @@ def test_lowered_document_is_closed_again_everywhere_after_going_back_to_its_gra
             r = await client.post(f"{DOCS}/{doc_id}/{kind}", json=body, headers=headers("admin"))
             await conn.execute("UPDATE user_account SET dept_code = 'COMMON' WHERE login_id = 'admin'")
             assert r.status_code == 202 and r.json()["access_change"]["after"] == {"security_level": "A", "allowed_depts": ["HR"], "is_discoverable": False}
+            # 함께 쓰는 DB 라 다른 시험이 남긴 대기 작업보다 먼저 집히게
+            await conn.execute("UPDATE pipeline_job SET created_at = '2000-01-01+09' WHERE job_id = $1", UUID(r.json()["job_id"]))
             async with asyncpg.create_pool(test_dsn, min_size=1, max_size=2) as pool, pool.acquire() as c:
                 assert await _worker(pool, tokenizer).run_once(c)
             assert await conn.fetchval("SELECT outcome FROM pipeline_job_result WHERE job_id = $1", UUID(r.json()["job_id"])) == "done"
