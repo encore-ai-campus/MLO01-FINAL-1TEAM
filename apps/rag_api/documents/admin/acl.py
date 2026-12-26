@@ -23,6 +23,7 @@ from rag_api.settings import departments as dept_store
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.policy.protection import can_be_discoverable
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
@@ -114,7 +115,7 @@ async def update_acl(
         new_level = body.security_level if body.security_level is not None else doc["security_level"]
         new_depts = deduped_allowed if deduped_allowed is not None else list(doc["allowed_depts"])
         new_owner = body.dept_owner if body.dept_owner is not None else doc["dept_owner"]
-        new_disc = False if new_level != "B" else doc["is_discoverable"]
+        new_disc = can_be_discoverable(new_level) and doc["is_discoverable"]
 
         return await _commit_acl_change(
             conn, doc, versions, new_level, new_depts, new_owner, new_disc,
@@ -166,7 +167,7 @@ async def rollback_acl(
         if "is_discoverable" in entry_before:
             target_disc = entry_before["is_discoverable"]
         else:
-            target_disc = False if target_level != "B" else doc["is_discoverable"]
+            target_disc = can_be_discoverable(target_level) and doc["is_discoverable"]
 
         bad_field, target_depts = _validate_grade_depts(target_level, target_depts_raw)
         if (
@@ -175,7 +176,7 @@ async def rollback_acl(
             or not isinstance(target_owner, str)
             or not target_owner
             or not isinstance(target_disc, bool)
-            or (target_disc and target_level != "B")
+            or (target_disc and not can_be_discoverable(target_level))
         ):
             raise _conflict("ROLLBACK_INVALID", "되돌릴 열람 값이 현재 문서 등급 규칙과 맞지 않습니다.")
 
@@ -210,7 +211,7 @@ async def set_discoverable(
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
-        if doc["security_level"] != "B":
+        if not can_be_discoverable(doc["security_level"]):
             raise _conflict("NOT_GRADE_B", "B급 문서만 존재 공개 표시를 바꿀 수 있습니다.")
 
         if doc["is_discoverable"] == body.is_discoverable:

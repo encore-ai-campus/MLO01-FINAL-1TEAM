@@ -44,6 +44,7 @@ def _outside_passers() -> dict[Gate, tuple[Passer, ...]]:
 class Protection:
     """보호 묶음."""
     grade: str = GRADE_A
+    discoverable: str = "B"  # 못 보는 사람에게 제목 · 소관 부서를 알려 줄 수 있는 등급. A급은 DB CHECK 도 막음
     outside: Mapping[Gate, tuple[Passer, ...]] = field(default_factory=_outside_passers)  # 소속 밖 A급이어도 그 갈래를 지나가는 사람
     reader_depts: frozenset[str] = frozenset()  # 전사 열람 대상: 주 부서가 여기 들면 소속 밖 A급도 읽음(ⓐ1 만). 기본은 없음
 
@@ -91,6 +92,11 @@ def withheld(level: Any) -> bool:
 def derivable(level: Any) -> bool:
     """ⓐ2 에 쓸 수 있다고 아는 등급인지. 모르는 값은 False."""
     return level in SECURITY_LEVELS and not withheld(level)
+
+
+def can_be_discoverable(level: Any) -> bool:
+    """존재 공개를 켤 수 있는 등급인지."""
+    return level == PROTECTION.discoverable
 
 
 def is_outside(ctx: AuthContext, level: Any, allowed_depts: Collection[str]) -> bool:
