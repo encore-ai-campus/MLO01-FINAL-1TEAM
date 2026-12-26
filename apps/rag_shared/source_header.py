@@ -1,5 +1,6 @@
 """화면 입력 → 원본 머리말(경계 계약 5.4). 업로드 API 와 발행 전 점검이 같은 함수를 씀."""
 import contextlib
+import re
 from collections.abc import Mapping
 from datetime import date
 from typing import Any
@@ -15,6 +16,7 @@ REFUSED_KEYS = (*LINK_KEYS, "glossary_terms")  # 화면 입력으로 받지 않�
 # 개정에서 화면이 보내지 않으면 잇는 값(`kept_values`). 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음
 _ACCESS_KEYS = ("dept_owner", "allowed_depts")  # 늘 문서의 지금 값
 _DOCUMENT_KEYS = ("title", "doc_type", "source_tier", "knowledge_pack")  # 게시된 적이 있으면 문서의 지금 값
+_BLOCK_DEPTS = re.compile(r"^[ \t]*allowed_depts[ \t]*:[^\n]*\n\s*-", re.M)  # 여러 줄 목록: 읽지 못해 빈 칸으로 보이지만 안 적은 것이 아님
 _VERSION_KEYS = ("chapter_id", "chapter_name", "source_org", "source_url", *LINK_KEYS)  # 늘 앞 판의 머리말
 
 
@@ -109,9 +111,13 @@ def with_header(text: str, form: Mapping[str, Any], doc_id: str | None = None, *
         head = _parse(text)
         if given and head.get("effective_to") not in ("", None, given["effective_to"]):
             raise invalid(["DATA:INVALID_VALUE:effective_to"], "머리말의 효력 종료일과 화면 입력이 다릅니다.")
-        if depts and head.get("allowed_depts") in ("", None):
+        if depts and head.get("allowed_depts") in ("", None) and not _BLOCK_DEPTS.search(m[1]):
             given["allowed_depts"] = depts
-        text = text[:m.end(1)] + "".join("\n" + _line(k, v) for k, v in given.items()) + text[m.end(1):]
+        if not given:
+            return text, {}
+        # 같은 칸이 두 줄이 되지 않게 빈 줄을 지우고 씀
+        kept = "".join(line for line in m[1].splitlines(keepends=True) if line.partition(":")[0].strip() not in given).removesuffix("\n")
+        text = "\n".join([text[:m.start(1)] + kept, *(_line(k, v) for k, v in given.items())]) + text[m.end(1):]
     else:
         filled = {k: v for k, v in (fallback or {}).items() if k not in form and v not in (None, "", [])}
         lines = [*(_line(k, v) for k, v in given.items()), *(_fallback_line(k, v) for k, v in filled.items())]

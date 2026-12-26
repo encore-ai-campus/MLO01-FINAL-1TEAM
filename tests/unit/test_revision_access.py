@@ -40,6 +40,24 @@ def test_unsaid_departments_follow_the_document_and_are_stored(app, text):
     assert calls == ["IT-FIN-008"]
 
 
+@pytest.mark.parametrize("blank", ["allowed_depts:\neffective_to:\n", "allowed_depts: ''\neffective_to: \"\"  # 없음\n", "  allowed_depts :\n\n effective_to:\n"])
+def test_a_blank_cell_is_replaced_not_repeated(app, blank):
+    looked_up(app, DocInfo("FIN", ("FIN",), "B"))
+    stored = []
+    res = upload(app, UNSAID.replace("dept_owner", blank + "dept_owner"), stored=stored, **REVISION, effective_to="2027-12-31")
+    assert res.status_code == 202, res.text
+    lines = stored[0]["data"].decode().split("---\n")[1].splitlines()
+    assert [line for line in lines if "allowed_depts" in line or "effective_to" in line] == ['effective_to: "2027-12-31"', "allowed_depts: [FIN]"]
+    assert parse_source(stored[0]["data"].decode())[0]["dept_owner"] == "FIN"
+
+
+def test_departments_written_as_a_block_list_are_not_guessed(app):
+    """우리 머리말은 한 줄 목록만 읽음. 적은 값이 있는데 안 적은 것으로 보고 문서 값을 이으면 안 됨."""
+    looked_up(app, DocInfo("FIN", ("FIN",), "B"))
+    for block in ("allowed_depts:\n  - HR\n", " allowed_depts :\n\n- HR\n"):
+        assert issues(upload(app, UNSAID.replace("dept_owner", block + "dept_owner"), **REVISION)) == ["DATA:MISSING_FIELD:allowed_depts"]
+
+
 def test_said_departments_that_differ_are_still_refused(app):
     looked_up(app, DocInfo("FIN", ("HR", "FIN"), "B"))
     assert issues(upload(app, DOC, **REVISION)) == ["DATA:ACL_CHANGED"]
