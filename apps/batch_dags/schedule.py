@@ -24,6 +24,7 @@ JOBS = {
     "purge_job_results": (NIGHTLY, BATCH),
     "purge_answer_runs": (NIGHTLY, BATCH),
     "purge_answer_pending": (NIGHTLY, BATCH),
+    "purge_ops_incidents": (NIGHTLY, BATCH),
     "purge_rate_counters": (NIGHTLY, BATCH),
     "ensure_partitions": (NIGHTLY, BATCH),
     "prune_graph": (NIGHTLY, BATCH),

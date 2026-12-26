@@ -27,6 +27,7 @@ JOBS: dict[str, Job] = {
     "purge_job_results": Job(cleanup.purge_job_results, BATCH),
     "purge_answer_runs": Job(cleanup.purge_answer_runs, BATCH),
     "purge_answer_pending": Job(cleanup.purge_answer_pending, BATCH),
+    "purge_ops_incidents": Job(cleanup.purge_ops_incidents, BATCH),
     "purge_rate_counters": Job(cleanup.purge_rate_counters, BATCH),
     "ensure_partitions": Job(cleanup.ensure_partitions, BATCH),
     "prune_graph": Job(cleanup.prune_graph, BATCH),

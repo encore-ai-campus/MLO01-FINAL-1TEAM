@@ -1,4 +1,4 @@
-"""정해진 시각 작업의 정리 다섯과 `maintain`: 실제 PG 와 실제 계정(`rag_batch`)으로 명령을 그대로 부름."""
+"""정해진 시각 작업의 정리와 `maintain`: 실제 PG 와 실제 계정(`rag_batch`)으로 명령을 그대로 부름."""
 import asyncio
 from datetime import date
 
@@ -133,6 +133,32 @@ def test_wrong_answer_record_value_deletes_nothing(scenario, name):
     scenario(go)
 
 
+async def add_incidents(owner, days) -> None:
+    await owner.execute("TRUNCATE ops_debug_incident")
+    await owner.execute("INSERT INTO ops_debug_incident (rule_name, severity, detected_at) SELECT 'restore_stuck', 'critical', now() - make_interval(days => d)"
+                        " FROM unnest($1::int[]) d", days)
+
+
+def test_incidents_go_after_the_days_the_company_set_and_a_wrong_value_deletes_nothing(scenario):
+    default = DEFAULTS["anomaly_rules"]
+
+    async def go(owner, call):
+        days = "SELECT array_agg(extract(day FROM now() - detected_at)::int ORDER BY detected_at DESC) FROM ops_debug_incident"
+        await add_incidents(owner, [0, default.keep_days - 1, default.keep_days + 1])  # 설정이 없으면 DB 함수의 기본값 = 코드의 기본값
+        assert await call("purge_ops_incidents") == (jobs.OK, 1, 0) and await call("purge_ops_incidents") == (jobs.OK, 0, 0)
+        for keep, left in ((7, [0, 6]), (365, [0, 6, 8, 364])):
+            value = default.model_copy(update={"keep_days": keep}).model_dump_json()
+            await owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('anomaly_rules', $1::jsonb)"
+                                " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value", value)
+            await add_incidents(owner, [0, 6, 8, 364, 366])
+            assert await call("purge_ops_incidents") == (jobs.OK, 5 - len(left), 0) and await owner.fetchval(days) == left
+        await add_incidents(owner, [400])
+        await drop_setting_checks(owner, "anomaly_rules")
+        await owner.execute("UPDATE system_setting SET setting_value = setting_value - 'feedback_spike' WHERE setting_key = 'anomaly_rules'")
+        assert await call("purge_ops_incidents") == (jobs.MISCONFIGURED, 0, 0) and await owner.fetchval(days) == [400]
+    scenario(go)
+
+
 def test_partitions_need_one_owner_and_come_back_after_one_is_removed(scenario):
     async def go(owner, call):
         # 칸이 다 있어도 주인이 다르면 알림
@@ -143,7 +169,9 @@ def test_partitions_need_one_owner_and_come_back_after_one_is_removed(scenario):
         label = await owner.fetchval("SELECT to_char(NOW() AT TIME ZONE 'UTC' + interval '6 months', 'YYYY\"_q\"Q')")
         for table in ("auth_audit_log", "answer_feedback"):
             await owner.execute(f"DROP TABLE {table}_{label}")
-        assert await call("ensure_partitions") == (jobs.OK, 2, 0)
+        await owner.execute(f"DROP TABLE doc_lineage_event_{label}")
+        assert await call("ensure_partitions") == (jobs.OK, 3, 0)
+        assert await owner.fetchval("SELECT inhparent = 'doc_lineage_event'::regclass FROM pg_inherits WHERE inhrelid = $1::text::regclass", f"doc_lineage_event_{label}")
         assert await owner.fetchval("SELECT count(*) FROM pg_inherits WHERE inhrelid IN ($1::text::regclass, $2::text::regclass)",
                                     f"auth_audit_log_{label}", f"answer_feedback_{label}") == 2
         await owner.execute(f"ALTER TABLE auth_audit_log_{label} OWNER TO postgres")  # 붙은 칸 하나만 달라도 알림
