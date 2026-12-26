@@ -9,10 +9,11 @@ from unittest.mock import AsyncMock, MagicMock
 import asyncpg
 import pytest
 from asgi_client import request
+from intake_fakes import MemoryIntake
 from storage_fakes import MemoryOriginalStore
 
 from rag_pipeline import ingestion, intake_store
-from rag_pipeline.ingestion import DocInfo, Job, MemoryIntake
+from rag_pipeline.ingestion import DocInfo, Job
 from rag_pipeline.main import Config, create_app
 from rag_pipeline.storage import StorageAccessError, StorageTransientError
 from rag_shared import source_header
