@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from typing import Literal, TypeVar
 
 import anthropic
@@ -144,7 +145,9 @@ class LLMClient:
 
     async def parse(self, messages: list[dict], schema: type[T], *, scope: InputScope | None = None,
                     transmission: Transmission | None = None, timeout_s: float | None = None,
-                    max_tokens: int | None = None, disable_thinking: bool = False) -> T:
+                    max_tokens: int | None = None, disable_thinking: bool = False,
+                    before_send: Callable[[], Awaitable[None]] | None = None) -> T:
+        """`before_send` 는 자리를 얻은 뒤, 보내기 바로 앞에서 부름. 거기서 예외가 나면 보내지 않음."""
         messages = self._authorize(messages, scope)
         try:
             async with asyncio.timeout(self.cfg.llm_slot_wait_s):
@@ -157,6 +160,8 @@ class LLMClient:
         try:
             with observe_transmission(attempt):
                 async with asyncio.timeout(effective_timeout):
+                    if before_send is not None:
+                        await before_send()
                     parsed, _, _, _ = await self._parse(
                         messages, schema, meta,
                         timeout_s=timeout_s, max_tokens=max_tokens, disable_thinking=disable_thinking,

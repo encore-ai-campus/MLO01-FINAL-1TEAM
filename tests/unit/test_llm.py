@@ -127,6 +127,21 @@ def test_errors_become_one_code_without_retry(client, handler, code):
     assert isinstance(again, LLMFailed) and again.code == code
 
 
+def test_the_check_before_sending_runs_after_the_slot_and_can_stop_it(client):
+    seen = []
+
+    async def go(c, requests):
+        async def closed():
+            seen.append((c._slot.locked(), len(requests)))
+            raise LLMFailed("LLM_UNAVAILABLE", "evidence_closed")
+        with pytest.raises(LLMFailed, match="evidence_closed") as failed:
+            await c.parse([{"role": "user", "content": "q"}], Out, before_send=closed)
+        assert failed.value.sent is False and not c._slot.locked()
+    c, requests = client(ok)
+    asyncio.run(go(c, requests))
+    assert seen == [(True, 0)] and requests == []
+
+
 def test_cancel_propagates_and_returns_slot(client):
     """요청 취소(클라이언트가 끊음 등)는 대체 응답으로 삼키지 않고 그대로 올림. 슬롯은 돌려줌."""
     c, requests = client(hang, llm_timeout_s=5)

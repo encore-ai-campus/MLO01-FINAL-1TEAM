@@ -101,7 +101,9 @@ class FakeLLM:
     async def warm_up(self):  # 앱 시작 때 미리 부르기(rag_api.main)
         self.warmed += 1
 
-    async def parse(self, messages, schema, *, scope=None, **kwargs):
+    async def parse(self, messages, schema, *, scope=None, before_send=None, **kwargs):
+        if before_send is not None:  # 실제 `LLMClient` 처럼 보내기 바로 앞에서
+            await before_send()
         is_rewrite = (scope is not None and scope.purpose == "qa_rewrite") or schema.__name__ == "RewriteOutput"
         self.scopes.append(scope)
         self.parse_kwargs.append(kwargs)

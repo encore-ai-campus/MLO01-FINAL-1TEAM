@@ -8,7 +8,7 @@ from datetime import date
 from functools import lru_cache
 
 from rag_api.knowledge_engine.acl import (AccessFilter, SearchCriteria, access_filter, active_packs,
-                                          authorization_scope, hidden_predicate, usable_concepts)
+                                          authorization_scope, hidden_predicate, usable_concepts, while_account_stays)
 from rag_api.knowledge_engine.graph import (MAX_GRAPH_HOPS, _referenced_ids, _step_doc_ids, build_graph_meta,
                                             collect_graph_edges, filter_graph)
 from rag_api.knowledge_engine.laws import LAW_TOP_K, fuse_laws, rank_laws
@@ -420,13 +420,13 @@ class KnowledgeEngine:
         return sorted(rows, key=lambda r: order[r["doc_id"]])
 
     async def visible_doc_ids(self, doc_ids: list[str], who: Reader, *, today: date,
-                              gate: Gate) -> list[str]:
-        """고른 문서 중 요청자가 볼 수 있는 현행 문서(활성 팩, 벤치마크 제외). 순서는 받은 대로."""
+                              gate: Gate, same_account: bool = False) -> list[str]:
+        """고른 문서 중 요청자가 볼 수 있는 현행 문서(활성 팩, 벤치마크 제외). 순서는 받은 대로. `same_account` 면 요청자의 계정이 그사이 바뀌었을 때 빈 값."""
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
             return []
         flt = access_filter(who, active_packs(who.ctx, False), today, doc_ids=ids, gate=gate)
-        visible = await self.store.visible_docs(flt)
+        visible = await self.store.visible_docs(while_account_stays(flt, who.ctx) if same_account else flt)
         return [d for d in ids if d in visible]
 
     async def hidden_doc_ids(self, doc_ids: list[str], who: Reader, *, today: date) -> dict[str, str]:
