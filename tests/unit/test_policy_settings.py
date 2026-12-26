@@ -36,6 +36,7 @@ def test_defaults_match_current_behavior():
     assert DEFAULTS["law_sync"].model_dump(mode="json") == {"enabled": True, "extra_law_ids": [], "excluded_law_ids": []}
     assert DEFAULTS["upload_formats"].model_dump(mode="json") == FORMATS
     assert DEFAULTS["answer_record"].model_dump(mode="json") == {"mode": "all", "pending_hours": 24, "keep_days": 90}
+    # 규칙의 칸이 늘면 여기서 실패함: 뒤 단계의 칸은 그 단계의 키의 하위 모델에만 더함(옛 앱이 저장된 값을 못 읽음)
     every = {"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"], "security_levels": ["A", "B", "C", "D"]}
     states = ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify", "set_discoverable"]
     assert DEFAULTS["document_permissions"].model_dump(mode="json") == {"rules": [
