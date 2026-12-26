@@ -13,6 +13,7 @@ from requester import headers
 from test_answer_record import app_account, ask, counts, rows, set_mode  # noqa: F401
 from test_api_search import _requester  # noqa: F401  (autouse 고정물)
 
+from rag_api.audit import later
 from rag_api.audit.later import drain
 from rag_api.qa import trail_store
 
@@ -24,9 +25,9 @@ async def report(client, trace_id, who="fin", **body):
     return response.json()["feedback_id"]
 
 
-def failures(caplog):
-    """잇기 실패. 기록은 남아 있으므로 못 썼다는 알림(`audit.write_failed`)은 어디에서도 나지 않아야 함."""
-    assert record.failures(caplog) == []
+def failures(caplog, lost=()):
+    """잇기 실패. 못 썼다는 알림(`audit.write_failed`)은 `lost`, 곧 다시 옮기기까지 실패한 때에만 나야 함."""
+    assert record.failures(caplog) == list(lost)
     return record.failures(caplog, "feedback.link_failed")
 
 
@@ -132,10 +133,11 @@ def test_the_report_stays_when_moving_fails(app_account, caplog, why):
         await conn.execute(broken)
         try:
             feedback_id = await report(client, trace_id, comment="금액이 틀려요")
+            await drain()  # 응답 뒤에 다시 옮기기도 같은 까닭으로 실패
         finally:
             await conn.execute(repaired)
         stored = await conn.fetchrow("SELECT comment, trace_id FROM answer_feedback WHERE feedback_id = $1::text::uuid", feedback_id)
-        assert tuple(stored) == ("금액이 틀려요", None) and failures(caplog) == [code]
+        assert tuple(stored) == ("금액이 틀려요", None) and failures(caplog, lost=[code]) == [code]
         uid = await conn.fetchval("SELECT user_id::text FROM user_account WHERE login_id = $1", LOGIN["fin"])
         assert uid not in caplog.text and "금액이 틀려요" not in caplog.text
         assert await counts(conn) == {"audit": 0, "run": 0, "pending": 1}  # 임시 줄도 그대로라 다음 피드백에 다시 해 봄
@@ -161,8 +163,74 @@ def test_the_report_does_not_wait_long_for_a_locked_record(app_account, caplog, 
                 assert await linked(conn, feedback_id) is None and failures(caplog) == ["TimeoutError"]
         finally:
             await holder.close()
+        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0} and failures(caplog) == ["TimeoutError"]  # 응답 뒤에 옮겨짐
+        assert await linked(conn, feedback_id) is None
+        uid = await conn.fetchval("SELECT user_id FROM user_account WHERE login_id = $1", LOGIN["fin"])
+        audit, _ = await rows(conn, trace_id)
+        assert (audit["actor_user_id"], audit["ip_address"]) == (uid, "127.0.0.1")
         assert await linked(conn, await report(client, trace_id)) == trace_id
         assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0}
+    app_account(run)
+
+
+def test_a_record_that_cannot_be_moved_even_after_the_response_is_reported(app_account, caplog, test_dsn, monkeypatch):
+    monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 0.2)
+    monkeypatch.setattr(later, "WRITE_LIMIT_S", 0.3)
+
+    async def run(client, conn):
+        await set_mode(client, conn, "feedback_only")
+        trace_id = (await ask(client))["trace_id"]
+        await drain()
+        holder = await asyncpg.connect(test_dsn)
+        async with holder.transaction():
+            await holder.execute("LOCK TABLE answer_run IN ACCESS EXCLUSIVE MODE")
+            await asyncio.wait_for(report(client, trace_id), 5)
+            await asyncio.wait_for(drain(), 5)
+        await holder.close()
+        assert await counts(conn) == {"audit": 0, "run": 0, "pending": 1}  # 임시 줄은 그대로라 다음 피드백에 옮겨짐
+        assert failures(caplog, lost=["TimeoutError"]) == ["TimeoutError"]
+    app_account(run)
+
+
+def test_moving_again_and_a_second_report_move_the_row_once(app_account, caplog, test_dsn, monkeypatch):
+    monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 0.3)
+
+    async def run(client, conn):
+        await set_mode(client, conn, "feedback_only")
+        trace_id = (await ask(client))["trace_id"]
+        await drain()
+        holder = await asyncpg.connect(test_dsn)
+        async with holder.transaction():
+            await holder.execute("SELECT FROM answer_pending FOR UPDATE")
+            await asyncio.wait_for(report(client, trace_id), 5)
+            monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 5)
+            second = asyncio.create_task(report(client, trace_id))
+            async with asyncio.timeout(5):  # 둘 다 그 줄을 기다릴 때까지
+                while await conn.fetchval("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%fn_take_answer_pending%'") < 2:
+                    await asyncio.sleep(0.02)
+        await holder.close()
+        assert await linked(conn, await second) == trace_id
+        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0} and failures(caplog) == ["TimeoutError"]
+    app_account(run)
+
+
+def test_a_report_that_was_rolled_back_does_not_move_the_row(app_account, caplog, monkeypatch):
+    monkeypatch.setattr("rag_api.feedback.service.INSERT_SQL", "SELECT 1 / 0, $1, $2, $3, $4, $5, $6, $7, $8, $9")
+
+    async def fails(*args):
+        raise RuntimeError
+
+    async def run(client, conn):
+        await set_mode(client, conn, "feedback_only")
+        trace_id = (await ask(client))["trace_id"]
+        await drain()
+        with monkeypatch.context() as broken:
+            broken.setattr(trail_store, "got_answer", fails)
+            broken.setattr(trail_store, "_move", fails)
+            response = await client.post("/api/v1/feedback", headers=headers(LOGIN["fin"]),
+                                         json={"feedback_type": "like", "question": "x", "answer_trace_id": trace_id})
+        assert response.status_code == 500
+        assert await counts(conn) == {"audit": 0, "run": 0, "pending": 1} and failures(caplog) == ["RuntimeError"]
     app_account(run)
 
 
@@ -194,7 +262,8 @@ def test_reports_are_taken_by_a_database_without_the_increment(app_account, capl
             assert failures(caplog) == []
             await set_mode(client, conn, "all")  # 끄지 않았어도 신고는 들어감
             ids.append(await report(client, f"qa-{uuid.uuid4().hex}"))
-            assert failures(caplog) == ["UndefinedFunctionError"]
+            await drain()
+            assert failures(caplog, lost=["UndefinedFunctionError"]) == ["UndefinedFunctionError"]
             for feedback_id in ids:
                 shown = await client.get(f"/admin/v1/feedback/{feedback_id}", headers=headers(LOGIN["admin"]))
                 assert shown.status_code == 200 and shown.json()["answer_trace_id"] is None

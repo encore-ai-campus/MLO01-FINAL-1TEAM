@@ -78,19 +78,27 @@ async def _hold(conn, kept: Kept) -> None:
     await conn.execute(PENDING_SQL, kept.event["trace_id"], kept.user_id, kept.ip, kept.answered_at, _json(kept.event), kept.run)
 
 
-async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str) -> str | None:
-    """피드백이 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변이면 번호를, 아니면 None.
-    한 SAVEPOINT 라 무엇이 실패하거나 오래 걸려도 이 안의 일만 되돌아가고 신고는 들어감."""
+async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str) -> bool | None:
+    """피드백이 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변인지. 실패해서 모르면 None 이고, 부르는 쪽이
+    트랜잭션을 마친 뒤 `move_later` 를 부름. 한 SAVEPOINT 라 무엇이 실패하거나 오래 걸려도 이 안의 일만 되돌아가고 신고는 들어감."""
     if answer_trace_id is None or mode == "off":
-        return None
+        return False
     try:
         async with asyncio.timeout(LINK_LIMIT_S), conn.transaction():
-            theirs = await _move(conn, user_id, answer_trace_id) or await got_answer(conn, user_id, answer_trace_id)
-        return answer_trace_id if theirs else None
-    except Exception as e:  # `audit.write_failed` 가 아님: 답변의 기록은 이미 있거나 임시 줄에 그대로 있음
+            return await _move(conn, user_id, answer_trace_id) or await got_answer(conn, user_id, answer_trace_id)
+    except Exception as e:  # 신고에 답변의 번호를 적지 못함. 기록을 잃은 것은 아님: 임시 줄은 `move_later` 가 옮기고, 그것도 실패하면 `audit.write_failed`
         log.warning("답변과 피드백을 잇지 못함 %s", type(e).__name__,
                     extra={"event": "feedback.link_failed", "trace_id": answer_trace_id, "code": type(e).__name__})
         return None
+
+
+def move_later(pool, user_id: UUID, trace_id: str) -> None:
+    """잇지 못한 답변의 옮기기만 응답 뒤에 한 번 더: 신고는 이미 받아 다시 오지 않고, 임시 줄은 기한 뒤 지워짐. 옮길 줄이 없으면
+    아무 일도 없음. 그사이 다시 온 신고와는 같은 줄의 잠금으로 차례가 정해져 한쪽만 옮김."""
+    async def again(conn) -> None:
+        async with conn.transaction():
+            await _move(conn, user_id, trace_id)
+    write_later(pool, ACTION, trace_id, again)
 
 
 async def _move(conn, user_id: UUID, trace_id: str) -> bool:
