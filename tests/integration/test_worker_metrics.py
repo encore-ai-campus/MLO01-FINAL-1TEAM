@@ -3,6 +3,7 @@ import asyncio
 import re
 import socket
 import uuid
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from urllib.parse import urlsplit
 
@@ -15,6 +16,7 @@ from storage_fakes import MemoryArchiveStore, MemoryOriginalStore
 from test_pipeline_worker import CountingEmbedder, _own_rows, doc, make, run_all, tok, upload  # noqa: F401
 
 from rag_pipeline import chunk_history, document_archive, reconcile, worker, worker_metrics
+from rag_pipeline.config import DEFAULT_DB_POOL_MAX_SIZE
 from rag_pipeline.intake_store import PgIntake
 from rag_pipeline.ingestion import Reservation
 from rag_shared import metrics
@@ -35,6 +37,17 @@ async def grown(act) -> dict[tuple, float]:
     return {key: value - before.get(key, 0) for key, value in shown().items() if value != before.get(key, 0)}
 
 
+class Only:
+    """이미 연 연결 하나를 풀처럼 줌: 커밋하지 않은 손상을 같은 연결로 읽게."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield self.conn
+
+
 def as_pipeline(dsn: str) -> str:
     parsed = urlsplit(dsn)
     return parsed._replace(netloc=f"rag_pipeline@{parsed.hostname}:{parsed.port}").geturl()
@@ -51,6 +64,12 @@ def test_finished_jobs_are_counted_by_outcome_after_the_commit(with_pool, tok):
         assert growth[("pipeline_documents_total", "done")] == 1 and growth[("rag_ingest_duration_seconds_count",)] == 1
         assert growth[("rag_ingest_embed_slot_wait_seconds_count",)] == 1 and growth[("pipeline_last_success_timestamp_seconds",)] > 0
         assert 0 <= growth[("rag_ingest_duration_seconds_sum",)] < 60
+
+        async def masked():
+            await upload(pool, store, doc("IT-FIN-888", body="## 제1조\n문의는 010-1234-5678 또는 010-2345-6789 로 한다.\n"), "IT-FIN-888")
+            await run_all(pool, make(pool, store, tok))
+        growth = await grown(masked)
+        assert growth[("rag_ingest_masked_items_total", "phone_number")] == 2 and "1234" not in str(growth)
 
         async def unchanged():
             await upload(pool, store, doc("IT-FIN-890"), "IT-FIN-890")
@@ -151,15 +170,17 @@ def test_database_counts_follow_the_tables(with_pool, tok, test_dsn):
         reader = await asyncpg.connect(as_pipeline(test_dsn), server_settings={"timezone": "Asia/Seoul"})  # 권한 증분 없이
 
         async def counts():
-            return await worker_metrics.read_counts(reader, stale_minutes=10, period_s=300.0)
+            return await worker_metrics.read_counts(Only(reader), stale_minutes=10, period_s=300.0)
         before = await counts()
+        reading = await asyncpg.create_pool(as_pipeline(test_dsn), min_size=1, max_size=1)
+        stale = await worker_metrics.read_unverified(reading)
         assert before["queue"] == {"reserved": 0, "pending": 0, "processing": 0} and before["oldest_pending_s"] == 0
         await upload(pool, store, doc("IT-FIN-896"), "IT-FIN-896")
         await run_all(pool, make(pool, store, tok))
         waiting = await upload(pool, store, doc("IT-FIN-897"), "IT-FIN-897")
         running = await upload(pool, store, doc("IT-FIN-898"), "IT-FIN-898")
         now = await counts()
-        assert {k: now[k] for k in ("pending_review", "unverified", "inconsistent")} == {k: before[k] for k in ("pending_review", "unverified", "inconsistent")}
+        assert {k: now[k] for k in ("pending_review", "review_tasks", "inconsistent")} == {k: before[k] for k in ("pending_review", "review_tasks", "inconsistent")}
 
         await pool.execute("UPDATE pipeline_job SET created_at = now() - interval '20 minutes' WHERE job_id = $1", uuid.UUID(waiting.job_id))
         processing = "UPDATE pipeline_job SET job_status = 'processing', locked_at = now() - $2::interval WHERE job_id = $1"
@@ -175,18 +196,27 @@ def test_database_counts_follow_the_tables(with_pool, tok, test_dsn):
         published = "UPDATE document_version SET created_at = $1::date::timestamptz WHERE doc_id = 'IT-FIN-896'"
         due = today_kst() - timedelta(days=200)  # 기본 주기 6개월
         await pool.execute(published, due)
-        assert (await counts())["unverified"] == before["unverified"] + 1
+        assert await worker_metrics.read_unverified(reading) == {"unverified": stale["unverified"] + 1}
         await pool.execute(published, today_kst() - timedelta(days=170))
-        assert (await counts())["unverified"] == before["unverified"]
+        assert await worker_metrics.read_unverified(reading) == stale
+        add = "INSERT INTO review_task (task_type, target_type, target_id) VALUES ($1, 'concept', 'metrics-test')"
+        await pool.execute(add, "ontology_candidate")
+        await pool.execute(add, "dict_candidate")
+        await pool.execute("UPDATE review_task SET status = 'approved' WHERE task_type = 'dict_candidate' AND target_id = 'metrics-test'")
+        waits = before["review_tasks"]
+        assert (await counts())["review_tasks"] == waits | {"ontology_candidate": waits["ontology_candidate"] + 1}
+        await pool.execute("DELETE FROM review_task WHERE target_id = 'metrics-test'")
+        listed = await pool.fetchval("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'review_task_task_type_check'")
+        assert set(re.findall(r"'([a-z_]+)'", listed)) == set(worker_metrics.TASK_TYPES)
 
         async with pool.acquire() as conn:
             for damage in (f"DELETE FROM chunk {mine}", f"UPDATE document_version SET version_status = 'archived' {mine}"):
                 change = conn.transaction()  # 이 손상은 커밋하지 않고 같은 연결로 읽은 뒤 되돌림
                 await change.start()
                 await conn.execute(damage)
-                assert (await worker_metrics.read_counts(conn, stale_minutes=10, period_s=300.0))["inconsistent"] == before["inconsistent"] + 1
+                assert (await worker_metrics.read_counts(Only(conn), stale_minutes=10, period_s=300.0))["inconsistent"] == before["inconsistent"] + 1
                 await change.rollback()
-            inconsistent = lambda period: worker_metrics.read_counts(conn, stale_minutes=10, period_s=period)
+            inconsistent = lambda period: worker_metrics.read_counts(Only(conn), stale_minutes=10, period_s=period)
             base = {period: (await inconsistent(period))["inconsistent"] for period in (300.0, -1.0)}  # 준비 데이터에 남은 지난 판 청크
             change = conn.transaction()  # 내린 문서의 청크: 대조 주기 안이면 아직 정상, 넘기면 어긋남
             await change.start()
@@ -203,6 +233,7 @@ def test_database_counts_follow_the_tables(with_pool, tok, test_dsn):
         await pool.execute("DELETE FROM pipeline_checkpoint WHERE pipeline_name IN ('retag', 'external-pack:abc')")
         await pool.execute("DELETE FROM pipeline_job")
         await reader.close()
+        await reading.close()
     with_pool(go)
 
 
@@ -268,6 +299,92 @@ def test_the_running_worker_answers_on_its_port(worker_env, with_pool, monkeypat
         assert not running.done()
         running.cancel()
         await asyncio.gather(running, return_exceptions=True)
+    with_pool(go)
+
+
+def with_worker(with_pool, monkeypatch, check):
+    """`check(pool, store)` 하는 동안 실제 `worker.main` 을 돌림."""
+    store = MemoryOriginalStore()
+    monkeypatch.setattr(worker, "build_original_store", lambda *args, **kwargs: store)
+
+    async def go(pool):
+        running = asyncio.create_task(worker.main())
+        try:
+            await check(pool, store)
+        finally:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+    with_pool(go)
+
+
+def test_stale_documents_are_read_once_an_hour_not_every_cycle(worker_env, with_pool, monkeypatch):
+    cycles, reads = [], []
+    monkeypatch.setattr(worker_metrics, "read_counts", counting(worker_metrics.read_counts, cycles))
+    monkeypatch.setattr(worker_metrics, "read_policy", counting(worker_metrics.read_policy, reads))  # 점검 주기를 읽는 자리
+
+    async def check(pool, store):
+        async with asyncio.timeout(15):
+            while len(cycles) < 4:
+                await asyncio.sleep(0.05)
+        assert len(reads) == 1 and "rag_documents_unverified_items" in await page(worker_env)
+    with_worker(with_pool, monkeypatch, check)
+
+
+def counting(read, seen):
+    async def counted(*args, **kwargs):
+        seen.append(1)
+        return await read(*args, **kwargs)
+    return counted
+
+
+def test_a_review_cycle_that_cannot_be_read_hides_only_the_stale_documents(worker_env, with_pool, monkeypatch):
+    async def wrong(*args):
+        raise ValueError
+    monkeypatch.setattr(worker_metrics, "read_policy", wrong)
+
+    async def check(pool, store):
+        text = await until(worker_env, lambda text: "rag_ingest_queue_items" in text)
+        assert "rag_documents_consistency_errors" in text and "rag_documents_unverified_items" not in text
+    with_worker(with_pool, monkeypatch, check)
+
+
+def test_no_connection_is_held_while_headers_are_read(with_pool, tok, test_dsn, monkeypatch):
+    async def go(pool):
+        store = MemoryOriginalStore()
+        await upload(pool, store, doc("IT-FIN-887"), "IT-FIN-887")
+        await run_all(pool, make(pool, store, tok))
+        await pool.execute("UPDATE document_version SET created_at = now() - interval '1 year' WHERE doc_id = 'IT-FIN-887'")
+        async with asyncpg.create_pool(as_pipeline(test_dsn), min_size=1, max_size=1) as one:
+            free = []
+            real = worker_metrics.review_due_on
+
+            def due(row, cycle):
+                free.append(one.get_idle_size())
+                return real(row, cycle)
+            monkeypatch.setattr(worker_metrics, "review_due_on", due)
+            await worker_metrics.read_unverified(one)
+        assert free and set(free) == {1}
+    with_pool(go)
+
+
+def test_jobs_go_on_while_every_background_loop_holds_a_connection(with_pool, tok, test_dsn):
+    """배경 루프 다섯이 연결을 하나씩 쥐어도, 놀던 워커(`take_over`)가 막히지 않고 새 작업을 가져감."""
+    async def go(pool):
+        store, stop = MemoryOriginalStore(), asyncio.Event()
+        async with asyncpg.create_pool(test_dsn, min_size=1, max_size=DEFAULT_DB_POOL_MAX_SIZE) as shared:
+            held = [await shared.acquire() for _ in range(5)]
+            running = asyncio.create_task(make(shared, store, tok, poll_s=0.02).loop(test_dsn, stop))
+            await asyncio.sleep(0.3)
+            job = await upload(pool, store, doc("IT-FIN-886"), "IT-FIN-886")
+            try:
+                async with asyncio.timeout(5):
+                    while (await PgIntake(pool).get(job.job_id)).status != "published":
+                        await asyncio.sleep(0.02)
+            finally:
+                for conn in held:
+                    await shared.release(conn)
+                stop.set()
+                await running
     with_pool(go)
 
 

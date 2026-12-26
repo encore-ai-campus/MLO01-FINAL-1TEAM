@@ -1,13 +1,16 @@
 """지표(`rag_shared/metrics.py`): 이름과 라벨, 두 앱의 `/metrics`, 시계열 수, 세다가 난 오류."""
 import re
+import subprocess
+import sys
 
 import pytest
 from asgi_client import request
 from prometheus_client.parser import text_string_to_metric_families
 
 from rag_api import main as api_main
+from rag_api.contracts import audit_logs
 from rag_pipeline import main as pipe_main
-from rag_shared import metrics
+from rag_shared import audit, metrics
 
 HTTP = {"http_requests_total": {"status"}, "http_request_duration_seconds": set()}
 AUDIT = {"rag_audit_events_total": {"action"}, "rag_audit_write_failures_total": {"action"}}
@@ -16,15 +19,16 @@ API = HTTP | AUDIT | DENIED | {
     "rag_search_latency_seconds": set(), "rag_qa_latency_seconds": set(), "rag_embed_latency_seconds": set(),
     "rag_ke_stage_duration_seconds": {"stage"}, "rag_search_fallback_total": {"reason"}, "rag_qa_fallback_total": {"reason"},
     "rag_search_llm_calls_total": set(), "rag_qa_insufficient_total": set(), "rag_qa_citations_dropped_total": set(),
-    "rag_feedback_link_failures_total": set()}
+    "rag_feedback_link_failures_total": set(), "rag_feedback_received_total": {"type"}, "rag_qa_llm_slot_wait_seconds": set()}
 WORKER = AUDIT | {
     "pipeline_documents_total": {"outcome"}, "pipeline_last_success_timestamp_seconds": set(), "rag_ingest_duration_seconds": set(),
     "rag_ingest_embed_slot_wait_seconds": set(), "rag_reconcile_diff_total": {"kind"}, "rag_ingest_queue_items": {"status"},
     "rag_ingest_queue_oldest_pending_seconds": set(), "rag_ingest_processing_stuck_items": set(),
     "rag_pipeline_checkpoint_age_seconds": {"pipeline"}, "rag_documents_pending_review_items": set(),
-    "rag_documents_unverified_items": set(), "rag_documents_consistency_errors": set()}
+    "rag_documents_unverified_items": set(), "rag_documents_consistency_errors": set(), "rag_review_tasks_pending_items": {"type"},
+    "rag_ingest_masked_items_total": {"kind"}}
 COUNTS = {"queue": {"pending": 2}, "oldest_pending_s": 3.5, "stuck": 0, "checkpoint_age_s": {"retag": 60.0},
-          "pending_review": 1, "unverified": 0, "inconsistent": 0}
+          "pending_review": 1, "review_tasks": {"doc_classify": 1}, "inconsistent": 0}
 
 
 def samples(text: str) -> list:
@@ -56,10 +60,12 @@ def test_each_app_shows_only_its_own_metrics_without_login(app_and_names):
 
 
 def test_worker_metrics_and_monitoring_names():
-    metrics.db_counts(COUNTS, 60)
+    metrics.db_counts.put(COUNTS, 60)
+    metrics.unverified.put({"unverified": 0}, 60)
     metrics.job_ended("done", 12.0)
     text = metrics.generate_latest(metrics.registry(metrics.WORKER)).decode()
-    metrics.db_counts_unknown()
+    metrics.db_counts.forget()
+    metrics.unverified.forget()
     assert shape(text) == WORKER
     allowed = re.compile(r"http_requests_total|http_request_duration_seconds_(bucket|count|sum)|pipeline_documents_total"  # infra/monitoring/render.py:17
                          r"|pipeline_last_success_timestamp_seconds")
@@ -91,20 +97,32 @@ def test_responses_are_counted_by_status_but_scrapes_are_not(app_and_names):
     assert grew("http_requests_total", status="200") == 0 and grew("http_request_duration_seconds_count") == 3
 
 
+def test_server_errors_are_shown_before_the_first_one():
+    """다시 뜬 뒤 처음 난 5xx 도 늘어난 것으로 보이게. 앞 시험이 센 것이 없는 새 프로세스에서 봄."""
+    show = "from rag_shared import metrics as m; print(m.generate_latest(m.registry(m.PIPE)).decode())"
+    text = subprocess.run([sys.executable, "-W", "ignore", "-c", show], capture_output=True, text=True, check=True).stdout
+    assert {s.labels["status"]: s.value for s in samples(text) if s.name == "http_requests_total"}.items() >= {"500": 0, "503": 0}.items()
+
+
+def test_the_reasons_for_refusal_are_one_list():
+    assert audit_logs.DENIAL_REASONS is audit.DENIAL_REASONS
+    assert metrics._known[metrics.ACL_DENIED] == set(audit.DENIAL_REASONS)
+
+
 def test_values_outside_the_list_become_other():
     before = metrics.QA_FALLBACKS.labels("other")._value.get()
-    metrics.answer_finished(1.0, None, "SOMETHING_NEW", None)
+    metrics.answer_finished(1.0, None, "SOMETHING_NEW")
     assert metrics.QA_FALLBACKS.labels("other")._value.get() == before + 1
     assert "SOMETHING_NEW" not in metrics.generate_latest(metrics.registry(metrics.API)).decode()
 
 
 def test_old_database_counts_are_not_shown_as_new():
     shown = lambda: "rag_ingest_queue_items" in metrics.generate_latest(metrics.registry(metrics.WORKER)).decode()
-    metrics.db_counts(COUNTS, 60)
+    metrics.db_counts.put(COUNTS, 60)
     assert shown()
-    metrics.db_counts_unknown()
+    metrics.db_counts.forget()
     assert not shown()
-    metrics.db_counts(COUNTS, -1)  # 읽는 일이 멈춰 새로 오지 않음
+    metrics.db_counts.put(COUNTS, -1)  # 읽는 일이 멈춰 새로 오지 않음
     assert not shown()
 
 
@@ -121,7 +139,11 @@ def test_a_broken_metric_never_reaches_the_caller(monkeypatch):
         metrics.llm_called()
     metrics.stages({"total": 5})
     metrics.search_fallback("embedding")
-    metrics.answer_finished(1.0, "insufficient_evidence", "LLM_TIMEOUT", {"written": 2, "kept": 1})
+    metrics.answer_finished(1.0, "insufficient_evidence", "LLM_TIMEOUT")
+    metrics.citations_dropped(1)
+    metrics.feedback_received("like")
+    metrics.llm_slot_waited(1.0)
+    metrics.items_masked({"phone_number": 1})
     metrics.feedback_link_failed()
     metrics.audit_written("acl_denied", "not_found")
     metrics.audit_lost()
