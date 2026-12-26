@@ -208,8 +208,8 @@ def test_new_document_is_published_in_one_transaction_with_its_result(with_pool,
     assert [c["chunk_id"] for c in chunks] == ["IT-FIN-801::v1.0::c001", "IT-FIN-801::v1.0::c002"]
     assert [c["chunk_index"] for c in chunks] == [1, 2] and all(c["tsv"] and len(json.loads(c["e"])) == 1024 for c in chunks)
     assert sum(len(c) for c in calls) == 2  # 새 문서는 모두 계산
-    assert [(e["relation_type"], e["subject_key"], e["object_key"], e["object_name"]) for e in edges] == [
-        ("precedes", "IT-FIN-801", "T-FIN", "재무 규정"), ("requiresForm", "IT-FIN-801", "T-HR", "인사 규정")]
+    assert [(e["relation_type"], e["subject_key"], e["object_key"], e["object_name"]) for e in edges] == [  # 다른 문서의 제목은 적지 않음
+        ("precedes", "IT-FIN-801", "T-FIN", "T-FIN"), ("requiresForm", "IT-FIN-801", "T-HR", "T-HR")]
     assert all(e["evidence_version_id"] == v["version_id"] and e["is_active"] and e["security_level"] == "B" for e in edges)
     assert (r["outcome"], r["result_code"], r["version_id"], r["attempt_count"], r["trace_id"]) == ("done", None, v["version_id"], 0, "adm-w")
     assert r["started_at"] is not None and left == 0
