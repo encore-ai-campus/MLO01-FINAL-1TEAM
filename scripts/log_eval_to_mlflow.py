@@ -198,7 +198,8 @@ class Server:
         if missing_ok and r.status_code == 404:
             return None
         if not r.is_success:
-            raise SystemExit(f"MLflow 가 거절했습니다({path} {r.status_code}): {r.text[:300]}")
+            code = re.search(r'"error_code": *"([A-Z_]+)"', r.text)  # 답의 글에는 서버의 DB 주소가 들 수 있음
+            raise SystemExit(f"MLflow 가 거절했습니다({path} {r.status_code} {code[1] if code else ''}). 까닭은 서버의 로그에 있습니다")
         try:
             return r.json() if r.content else {}
         except ValueError:
@@ -255,7 +256,11 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
         except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as e:
             reason = f"{type(e).__name__} {e}" if isinstance(e, KeyError) else (str(e) or type(e).__name__)
             raise SystemExit(f"{path}: {reason}") from None
-    with httpx.Client(base_url=uri, timeout=30, transport=transport) as client:
+    try:
+        client = httpx.Client(base_url=uri, timeout=30, transport=transport)
+    except httpx.InvalidURL:  # 오류 글에 비밀번호의 앞부분이 들 수 있음
+        raise SystemExit("MLFLOW_TRACKING_URI 의 주소가 틀렸습니다") from None
+    with client:
         server = Server(client)
         for result in results:
             run_id, done = server.upload(result)

@@ -263,6 +263,8 @@ def test_missing_server_address_is_named(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("answer, said", [
     (httpx.ConnectError("refused"), "닿지 못했습니다"), (httpx.Response(500, text="boom"), "거절했습니다"),
+    (httpx.Response(500, json={"error_code": "TEMPORARILY_UNAVAILABLE", "message": "connection to 10.0.3.7 port 5432 failed"}),
+     "TEMPORARILY_UNAVAILABLE"),
     (httpx.Response(200, text="<html>"), "응답이 아닙니다")])
 def test_server_trouble_is_said_without_the_address(answer, said, tmp_path, monkeypatch):
     def handler(request):
@@ -273,4 +275,12 @@ def test_server_trouble_is_said_without_the_address(answer, said, tmp_path, monk
     monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://user:pw-secret@mlflow.test")
     with pytest.raises(SystemExit, match=said) as stopped:
         cmd.main([write(tmp_path / "a.json", RETRIEVAL)], transport=httpx.MockTransport(handler))
-    assert "pw-secret" not in str(stopped.value) and "mlflow.test" not in str(stopped.value)
+    assert not any(word in str(stopped.value) for word in ("pw-secret", "mlflow.test", "10.0.3.7", "5432"))
+
+
+@pytest.mark.parametrize("uri", ["http://user:pw/secret@mlflow.test", "http://user:pw#secret@mlflow.test"])
+def test_wrong_address_is_said_without_the_password(uri, tmp_path, monkeypatch):
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
+    with pytest.raises(SystemExit, match="MLFLOW_TRACKING_URI") as stopped:
+        cmd.main([write(tmp_path / "a.json", RETRIEVAL)])
+    assert "pw" not in str(stopped.value)
