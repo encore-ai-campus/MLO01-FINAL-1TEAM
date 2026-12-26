@@ -27,17 +27,18 @@ class Reading:
         self.text = _normalize(question)
 
     @cached_property
-    def _edges(self) -> tuple[set[int], set[int], list[int]]:
-        """(형태소가 시작하는 자리, 끝나는 자리, 명사가 아닌 형태소가 시작하는 자리)."""
+    def _edges(self) -> tuple[set[int], set[int], list[int], set[int]]:
+        """(형태소가 시작하는 자리, 끝나는 자리, 명사가 아닌 형태소가 시작하는 자리, 수가 끝나는 자리)."""
         found = morphemes(self.text)
-        return {t.start for t in found}, {t.end for t in found}, [t.start for t in found if not t.tag.startswith(NOUN)]
+        others, numbers = [t.start for t in found if not t.tag.startswith(NOUN)], {t.end for t in found if t.tag == "SN"}
+        return {t.start for t in found}, {t.end for t in found}, others, numbers
 
     def _whole(self, start: int, end: int) -> bool:
         """낱말 하나로 쓰였는지: 형태소의 경계에서 시작하고 끝나며, 앞말에 붙어 있으면 명사로만 이루어짐(구매품의 = 구매품 + 의).
-        숫자에 바로 붙은 말은 세는 말(2연차)."""
-        starts, ends, others = self._edges
+        수에 바로 붙은 말은 세는 말(2연차). `1:1` 은 수가 아니라 1:1문의 의 문의 는 낱말."""
+        starts, ends, others, numbers = self._edges
         before = self.text[start - 1:start]
-        if before.isdigit() or not (start in starts and end in ends):
+        if start in numbers or not (start in starts and end in ends):
             return False
         return not before.isalnum() or not any(start <= at < end for at in others)
 
