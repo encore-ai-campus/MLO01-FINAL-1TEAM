@@ -138,7 +138,8 @@ async def _check_kept(conn, ctx: AuthContext, row, after: str) -> None:
         raise _conflict("HAS_EXTRA_DEPTS", "겸직 부서가 있는 사람은 시스템 관리자가 될 수 없습니다. 겸직을 먼저 비워 주세요.")
 
 
-async def _change(conn, target: UUID, after: str, reason: str | None, caller: Caller) -> AccountItem:
+async def _change(conn, target: UUID, body: RoleChangeRequest, caller: Caller) -> AccountItem:
+    after = body.role
     await lock_accounts(conn)
     roles = await read_policy(conn, "roles")
     may = await _reach_now(conn, caller.ctx, roles)
@@ -155,7 +156,7 @@ async def _change(conn, target: UUID, after: str, reason: str | None, caller: Ca
         await _check_kept(conn, caller.ctx, row, after)
         await conn.execute("UPDATE user_account SET role = $2 WHERE user_id = $1", target, after.lower())
         await audit.record(conn, "role_dept_change", caller.ctx.user_id, target, {
-            "from_role": row["role"], "to_role": after.lower(), "reason": reason, "trace_id": caller.trace_id}, caller.ip)
+            "from_role": row["role"], "to_role": after.lower(), "reason": body.reason, "trace_id": caller.trace_id}, caller.ip)
     return _item({**row, "role": after}, roles)
 
 
@@ -163,6 +164,6 @@ async def change_role(pool, target: UUID, body: RoleChangeRequest, caller: Calle
     masked_reason, _ = check_reason(body.reason, caller.pii_block)
     try:
         async with pool.acquire() as conn, conn.transaction():
-            return await _change(conn, target, body.role, masked_reason, caller)
+            return await _change(conn, target, body.model_copy(update={"reason": masked_reason}), caller)
     except _Refused as stopped:
         raise refused(pool, caller, target, from_role=stopped.before, to_role=body.role) from None
