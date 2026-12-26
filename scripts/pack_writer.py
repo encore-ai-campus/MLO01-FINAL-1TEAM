@@ -9,6 +9,18 @@ from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 from rag_shared.embedding import EMBED_DIM
 
 
+def new_folder(folder: Path) -> None:
+    """팩을 쓸 빈 폴더를 만듦. 있는 폴더에는 쓰지 않음. git 저장소의 안이면 커밋이나 이미지에 섞여 올라갈 수 있어 멈춤."""
+    refuse_repository(folder)
+    folder.mkdir(parents=True)
+
+
+def refuse_repository(folder: Path) -> None:
+    inside = next((parent for parent in folder.resolve().parents if (parent / ".git").exists()), None)
+    if inside is not None:
+        raise SystemExit(f"팩은 저장소 밖에 만듭니다. 팩 자료가 원격 저장소에 올라가면 안 됩니다: {folder} 는 {inside} 안에 있습니다")
+
+
 def json_line(row: dict) -> bytes:
     return (json.dumps(row, ensure_ascii=False) + "\n").encode()
 

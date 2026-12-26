@@ -20,7 +20,7 @@ from pathlib import Path
 
 import yaml
 from pack_source import Demo, Links, Refused, SourceDocument, drop_document_links, drop_term_links, read_documents, read_jsonl, read_terms
-from pack_writer import json_line, vector_info, write_manifest
+from pack_writer import json_line, new_folder, refuse_repository, vector_info, write_manifest
 
 from rag_pipeline.pack_documents_input import CHUNKS, DOCUMENTS
 from rag_pipeline.pack_input import load_pack
@@ -81,7 +81,7 @@ def _refuse_traces(demo: Demo, docs: Iterable[SourceDocument], terms: Iterable[d
 
 def _write_pack(folder: Path, head: dict, parts: tuple, vectors: Vectors, args: argparse.Namespace) -> None:
     docs, terms = parts
-    folder.mkdir()
+    new_folder(folder)
     inputs = []
     with (folder / DOCUMENTS).open("wb") as rows, (folder / CHUNKS).open("wb") as lines, (folder / VECTORS).open("wb") as packed:
         for doc, chunks in docs:
@@ -98,6 +98,7 @@ def _write_pack(folder: Path, head: dict, parts: tuple, vectors: Vectors, args: 
 
 
 def build(args: argparse.Namespace, client: OpenAIEmbeddingClient) -> dict:
+    refuse_repository(args.folder)  # 오래 걸리는 계산을 하기 전에
     demo = Demo.read(args.demo)
     excluded = frozenset(args.exclude.read_text(encoding="utf-8").split()) if args.exclude else frozenset()
     fixes = [fix for fix in read_jsonl(args.fixes / "doc_lines.jsonl") if fix["doc_id"] not in excluded]
@@ -116,7 +117,7 @@ def build(args: argparse.Namespace, client: OpenAIEmbeddingClient) -> dict:
     if args.folder.exists():
         raise Refused(f"있는 폴더에는 쓰지 않습니다: {args.folder}")
     making = args.folder.with_name(args.folder.name + ".part")  # 확인까지 지난 뒤에 제 이름으로
-    making.mkdir(parents=True)
+    new_folder(making)
     for name, knowledge in PACKS.items():
         mine = [(doc, chunked[doc_id]) for doc_id, doc in docs.items() if doc.meta["knowledge_pack"] in knowledge]
         head = {"pack_id": name, "version": args.version, "kind": "knowledge"} | ({} if name == FIRST else {"requires": [FIRST]})
