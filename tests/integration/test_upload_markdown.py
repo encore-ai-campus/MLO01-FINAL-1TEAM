@@ -18,7 +18,7 @@ from rag_shared.current_version import today_kst
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.policy.protection import Gate
 from rag_shared.version_header import parse_source
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 
 FIXED = SECOND.replace("14일", "10일")
 
@@ -167,7 +167,7 @@ def test_a_reviewer_is_held_to_the_review_policy_and_the_uploader_is_not(on_site
         doc_id, version = await converted(s)
         policy = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
         policy["review"]["roles"].pop("ADMIN")
-        s.apps[1].state.workflow_policy = DocumentWorkflowPolicy.model_validate(policy)
+        s.apps[1].state.workflow_policy = read_old(policy)
         assert [(await markdown(s, doc_id, version, who)).status_code for who in ("admin", "fin")] == [403, 200]
     on_site(go)
 

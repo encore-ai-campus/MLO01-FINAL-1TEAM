@@ -12,6 +12,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from integration_common import INCREMENTS, MIGRATIONS, apply_increment, drop_setting_checks
+from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from storage_fakes import MemoryOriginalStore
 from test_api_rate_limits import http, isolated_db, role_pool
 from test_api_settings import ADMIN_ID, SYNC_TOKEN, _actor_ctx, _base_app_env, _base_pipe_env, _seed_base
@@ -22,7 +23,7 @@ from rag_pipeline import main as pipe_main
 from rag_pipeline import settings_snapshot as pipe_snapshot
 from rag_shared.db_contract_v24 import FEATURES
 from rag_shared.policy_settings import DEFAULTS, KEYS
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
 UI_URL = "/api/v1/ui/context"
 
@@ -34,7 +35,7 @@ def _memory_store(cfg):
 def _employee_upload_off() -> str:
     raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     raw["upload"]["roles"]["EMPLOYEE"] = {"enabled": False}
-    return json.dumps(raw)
+    return read_old(raw).model_dump_json()
 
 
 async def _put_setting(owner, key: str, value: str) -> None:
@@ -93,14 +94,14 @@ def test_changes_reach_app_and_pipe_on_next_request_and_a_wrong_key_stays_isolat
                     async with pipe.router.lifespan_context(pipe):
                         before = await client.get(UI_URL, headers={"x-actor": "employee_fin"})
                         assert before.json()["workflow_capabilities"]["can_upload"] is True
-                        assert pipe.state.settings_snapshot.document_workflow_policy == DEFAULT_WORKFLOW_POLICY
+                        assert pipe.state.settings_snapshot.upload_review_permissions == DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
                         # 1. 재시작 없이 다음 요청부터(0.1s 주기): APP 화면 권한 · PIPE 스냅샷
-                        await _put_setting(owner, "document_workflow_policy", _employee_upload_off())
+                        await _put_setting(owner, "upload_review_permissions", _employee_upload_off())
                         await asyncio.sleep(0.35)
                         after = await client.get(UI_URL, headers={"x-actor": "employee_fin"})
                         assert after.json()["workflow_capabilities"]["can_upload"] is False
-                        assert pipe.state.settings_snapshot.document_workflow_policy.upload.roles["EMPLOYEE"].enabled is False
+                        assert not [r for r in pipe.state.settings_snapshot.upload_review_permissions.rules if "EMPLOYEE" in r.who.roles]
 
                         # 2. 실행 중 틀린 값: 그 키만 이전 값, 같은 주기의 활성 팩 · 다른 키 갱신은 계속
                         good_features = app.state.settings_snapshot.admin_features
@@ -198,7 +199,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
     listed = (await client.get(POLICIES_URL, headers=admin)).json()["items"]
     assert [i["key"] for i in listed] == list(KEYS)
     assert all(i["version"] == 0 and i["is_default"] for i in listed)
-    assert listed[0]["value"] == DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
+    assert listed[0]["value"] == DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json")
 
     # 받지 않는 키 404, 넣을 수 없는 값 422(틀린 자리), 판이 다르면 409
     for key in ("active_packs", "pack_gate_mode", "public_ojt_questions", "nope"):
@@ -247,28 +248,27 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
     assert audits[1]["before"] == first["after"]
 
     # PIPE 도 읽는 키: 커밋 뒤 reload → sync_details, 두 앱 스냅샷이 바로 같은 값
-    wf = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
-    wf["upload"]["roles"]["EMPLOYEE"] = {"enabled": False}
-    r = await client.put(f"{POLICIES_URL}/document_workflow_policy", headers=admin,
+    wf = json.loads(_employee_upload_off())
+    r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers=admin,
                          json={"version": 0, "value": wf, "reason": "직원 업로드 중지"})
     assert r.status_code == 200, r.text
     assert r.json()["sync_details"] == {"app": "synced", "pipe": "synced"}
-    assert pipe.state.settings_snapshot.document_workflow_policy.upload.roles["EMPLOYEE"].enabled is False
-    assert app.state.settings_snapshot.document_workflow_policy == pipe.state.settings_snapshot.document_workflow_policy
+    assert not [r for r in pipe.state.settings_snapshot.upload_review_permissions.rules if "EMPLOYEE" in r.who.roles]
+    assert app.state.settings_snapshot.upload_review_permissions == pipe.state.settings_snapshot.upload_review_permissions
     listed = {i["key"]: i for i in (await client.get(POLICIES_URL, headers=admin)).json()["items"]}
     assert (listed["ontology_policy"]["version"], listed["ontology_policy"]["is_default"]) == (2, False)
     assert listed["admin_features"]["is_default"] is True
     assert dict(pipe.state.settings_snapshot.policy_versions) == {
-        "document_workflow_policy": 1, "input_pii_policy": 0, "request_limits": 0, "upload_formats": 0}
+        "upload_review_permissions": 1, "input_pii_policy": 0, "request_limits": 0, "upload_formats": 0}
 
     # PIPE 가 새 값을 검증에서 거르고 이전 값을 쓰면(롤링 중 모델이 다른 PIPE 흉내) 거짓 synced 없이 stale
     real_read = pipe_snapshot.read_policies
 
     def pipe_rejects(rows, keys, current=None):
-        return real_read({**rows, "document_workflow_policy": ("{}x", rows["document_workflow_policy"][1])}, keys, current)
+        return real_read({**rows, "upload_review_permissions": ("{}x", rows["upload_review_permissions"][1])}, keys, current)
 
     with patch.object(pipe_snapshot, "read_policies", pipe_rejects):
-        r = await client.put(f"{POLICIES_URL}/document_workflow_policy", headers=admin,
+        r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers=admin,
                              json={"version": 1, "value": wf, "reason": "같은 값 다시"})
     assert r.status_code == 200 and r.json()["version"] == 2, r.text
     assert r.json()["sync_details"] == {"app": "synced", "pipe": "stale"}
@@ -287,7 +287,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
 def _review_roles(change) -> dict:
     raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     change(raw["review"]["roles"])
-    return raw
+    return read_old(raw).model_dump(mode="json")
 
 
 async def _seed_waiting(owner, doc_id: str, dept_owner: str) -> None:
@@ -326,7 +326,7 @@ def test_review_rules_the_company_saves_decide_which_documents_open(monkeypatch)
                         (lambda roles: roles["ADMIN"].update(scope="own_dept"), "admin", (["W-FIN"], 200)),
                         (lambda roles: roles.pop("ADMIN"), "admin", ([], 200)),
                         (lambda roles: roles.update(EMPLOYEE=employee), "employee_fin", (["W-FIN"], 404)))):
-                    r = await client.put(f"{POLICIES_URL}/document_workflow_policy", headers={"x-actor": "admin"},
+                    r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers={"x-actor": "admin"},
                                          json={"version": version, "value": _review_roles(change), "reason": "검수 범위 변경"})
                     assert (r.status_code, r.json().get("version")) == (200, version + 1), r.text
                     assert await seen(actor) == want, version

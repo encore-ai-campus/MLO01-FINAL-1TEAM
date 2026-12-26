@@ -7,15 +7,17 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.documents.service import audit_later, denial_detail, not_found, version_level
 from rag_api.knowledge_engine.acl import visible_set
+from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import permission
 from rag_shared.policy.permission import Action, Decision, Granted, covers, decide
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy.protection import Gate, blocks, is_outside, passes_outside
 from rag_shared.policy_settings.document_permissions import ManageAction
+from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.source_check import DOC_TYPES
 from rag_shared.sql import Sql
 from rag_shared.version_header import split_header
-from rag_shared.workflow_policy import DocumentWorkflowPolicy, evaluate_review
+from rag_shared.workflow_policy import PendingVersion, can_open_review
 
 _MANAGE_ACTIONS = tuple(map(Action, get_args(ManageAction)))
 _VIA = {Action.ROLLBACK: "rollback", Action.REACTIVATE: "reactivate", Action.UPDATE_ACL: "acl", Action.CHANGE_OWNER: "acl"}  # 막혔을 때 감사의 길. 그 밖의 관리 행위는 `manage`
@@ -27,8 +29,8 @@ class Access:
     """요청자와, 이 요청에 고정한 회사 규칙 가운데 그 사람에게 맞는 것."""
     ctx: AuthContext
     manage: Granted  # 문서 관리 규칙
-    review: Granted  # 검수 규칙(역할 · 지정 검수자)
-    workflow: DocumentWorkflowPolicy  # 자기 승인 금지
+    review: Granted  # 승인 · 반려가 든 규칙만
+    workflow: UploadReviewPermissions  # 자기가 올린 것의 승인 · 반려 금지
     trace_id: str
     ip: str | None = None
 
@@ -103,10 +105,15 @@ def valid_pending_doc_type(meta: Mapping[str, Any]) -> str | None:
     return raw if isinstance(raw, str) and raw in DOC_TYPES else None
 
 
+def pending_version(doc: Mapping[str, Any], target: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> PendingVersion:
+    """검수 규칙과 견줄 대기 판의 값. 목록 · 버튼 · 승인 · 반려 · 변경점 · 바뀐 글이 모두 이것으로 물음: 머리말은 `_review_access` 처럼
+    `target["head"]` 에서만 읽고(`meta` 는 이미 읽은 것), 종류나 등급이 없거나 틀리면 문서의 지금 값."""
+    if meta is None:
+        meta = split_header(target["head"])[0]
+    return PendingVersion(valid_pending_doc_type(meta) or doc["doc_type"], version_level(meta, doc["security_level"]), target.get("uploaded_by"))
+
+
 def check_can_view_version(who: Access, doc: Mapping[str, Any], target: Mapping[str, Any]) -> None:
-    """검수하려고 판을 볼 수 있는지(변경점 · 바뀐 글 받기). 아니면 403. 문서 종류는 그 판의 머리말에서."""
-    meta, _ = split_header(target["raw_markdown"] or "")
-    decision = evaluate_review(who.workflow, who.ctx, doc, pending_doc_type=valid_pending_doc_type(meta),
-                               uploaded_by=target["uploaded_by"], action="view")
-    if not decision.allowed:
-        raise ApiError(403, decision.error_code, decision.message)
+    """검수하려고 판을 볼 수 있는지(변경점 · 바뀐 글 받기). 아니면 403."""
+    if not can_open_review(who.review, doc, pending_version(doc, target)):
+        raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)

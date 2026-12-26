@@ -1,11 +1,13 @@
-"""회사가 저장해 둔 `system_setting('document_workflow_policy')` 의 모양: 역할마다 한 줄인 올리기 규칙과 검수 규칙."""
-from functools import cached_property
+"""회사가 저장해 둔 옛 설정 `document_workflow_policy` 의 모양: 역할마다 한 줄인 올리기 규칙과 검수 규칙.
+
+`upload_review_permissions` 로 옮겼고, 여기서는 옛 행을 읽기만 한다.
+"""
 from typing import Literal
 from uuid import UUID
 
 from pydantic import StrictBool, model_validator
 
-from rag_shared.policy.permission import ALL_ROLES, DocType, PolicyModel, RoleName, Rule, ScopeWord, SecurityLevel, Who, _check_unique
+from rag_shared.policy.permission import ALL_ROLES, DocType, PolicyModel, RoleName, ScopeWord, SecurityLevel, _check_unique
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_TYPES, SECURITY_LEVELS
 
 UPLOAD_MODES = ("new", "new_version")
@@ -119,59 +121,6 @@ class ReviewPolicy(PolicyModel):
         return self
 
 
-class ReviewRule(Rule):
-    actions: tuple[Literal["browse", "approve", "reject"], ...]
-    scope: Literal["all", "own_dept"] | tuple[str, ...]  # 이 설정은 부서 이름을 가리지 않고 받아 왔음
-
-
-def _review_actions(rule: RoleReviewRule | DesignatedReviewerRule) -> tuple[str, ...]:
-    return ("browse", *(name for name, on in (("approve", rule.can_approve), ("reject", rule.can_reject)) if on))
-
-
 class DocumentWorkflowPolicy(PolicyModel):
     upload: UploadPolicy
     review: ReviewPolicy
-
-    @cached_property
-    def review_rules(self) -> tuple[ReviewRule, ...]:
-        """검수 설정을 권한 규칙의 모양으로. 역할의 줄과 사람의 줄을 같은 함수로 견주려고."""
-        roles = (ReviewRule(who=Who(roles=(role,)), actions=_review_actions(rule), scope=rule.scope, doc_types=rule.doc_types)
-                 for role, rule in self.review.roles.items())
-        people = (ReviewRule(who=Who(roles=ALL_ROLES, users=(str(rule.user_id),)), actions=_review_actions(rule),
-                             scope="all" if rule.dept_codes == ("*",) else rule.dept_codes, doc_types=rule.doc_types)
-                  for rule in self.review.designated_reviewers)
-        return (*roles, *people)
-
-    def designated_rules_for(self, user_id: UUID | None) -> tuple[DesignatedReviewerRule, ...]:
-        if user_id is None:
-            return ()
-        return tuple(rule for rule in self.review.designated_reviewers if rule.user_id == user_id)
-
-
-_ALL_DOC_TYPES = ["official_policy", "ojt_guide", "standard_template", "benchmark_reference"]
-_STAFF_UPLOAD = {"enabled": True, "allowed_doc_types": ["ojt_guide", "standard_template", "benchmark_reference"],
-                 "allowed_security_levels": ["B", "C"], "allowed_modes": ["new", "new_version"]}
-_FULL_REVIEW = {"doc_types": _ALL_DOC_TYPES, "can_approve": True, "can_reject": True}
-# 회사가 안 바꿨을 때의 값(옛 document_workflow_policy.yaml 과 같은 내용, test_workflow_policy 가 대조)
-DEFAULT_WORKFLOW_POLICY = DocumentWorkflowPolicy.model_validate({
-    "upload": {
-        "non_admin_own_dept_only": True,
-        "allow_doc_type_change_roles": ["ADMIN"],
-        "block_overwrite_pending_review": True,
-        "roles": {
-            "ADMIN": {"enabled": True, "allowed_doc_types": _ALL_DOC_TYPES, "allowed_security_levels": ["A", "B", "C", "D"],
-                      "allowed_modes": ["new", "new_version"], "auto_publish_doc_types": _ALL_DOC_TYPES,
-                      "auto_publish_security_levels": ["A", "B", "C", "D"], "auto_publish_modes": ["new", "new_version"]},
-            "DEPT_MANAGER": {"enabled": True, "allowed_doc_types": _ALL_DOC_TYPES,
-                             "allowed_security_levels": ["A", "B", "C", "D"], "allowed_modes": ["new", "new_version"]},
-            "EMPLOYEE": _STAFF_UPLOAD,
-            "NEW_HIRE": _STAFF_UPLOAD,
-        },
-    },
-    "review": {
-        "block_self_approval_roles": ["DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"],
-        "block_self_reject_roles": [],
-        "roles": {"ADMIN": {"scope": "all", **_FULL_REVIEW}, "DEPT_MANAGER": {"scope": "own_dept", **_FULL_REVIEW}},
-        "designated_reviewers": [],
-    },
-})

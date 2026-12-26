@@ -12,7 +12,7 @@ from rag_api.contracts.documents_admin import (
     RejectVersionRequest,
     UnpublishRequest,
 )
-from rag_api.documents.admin.access import Access, VIA_REVIEW, _review_access, valid_pending_doc_type
+from rag_api.documents.admin.access import Access, VIA_REVIEW, _review_access, pending_version
 from rag_api.documents.admin.common import (
     _conflict,
     _fetch_managed,
@@ -66,10 +66,9 @@ async def reject_version(
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])
 
-        pending_doc_type = valid_pending_doc_type(target_meta)
-        decision = evaluate_review(who.workflow, who.ctx, doc, pending_doc_type=pending_doc_type, uploaded_by=target["uploaded_by"], action="reject")
-        if not decision.allowed:
-            raise ApiError(403, decision.error_code, decision.message)
+        refused = evaluate_review(who.workflow, who.review, Action.REJECT, doc, pending_version(doc, target, target_meta))
+        if refused:
+            raise ApiError(403, "ROLE_REQUIRED", refused)
 
         await conn.execute(
             "UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1 AND doc_id = $2",

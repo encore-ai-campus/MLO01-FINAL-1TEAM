@@ -1,10 +1,11 @@
 """올리기 · 검수 규칙의 모양(`upload_review_permissions`)과, 옛 `document_workflow_policy` 를 바꿔 읽는 것."""
 import pytest
+from old_workflow_policy import DEFAULT_WORKFLOW_POLICY
 from pydantic import ValidationError
 from test_protection import person
 
 from rag_shared.policy.permission import Action, Decision, decide, granted, only_dept_missing
-from rag_shared.policy_settings.document_workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, NEEDS, UploadReviewPermissions, from_workflow_policy
 
 KINDS = ["official_policy", "ojt_guide", "standard_template", "benchmark_reference"]

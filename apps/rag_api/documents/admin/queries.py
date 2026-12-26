@@ -27,7 +27,7 @@ from rag_api.documents.admin.access import (
     can_view_rejection,
     check_can_view_version,
     manageable_docs,
-    valid_pending_doc_type,
+    pending_version,
 )
 from rag_api.documents.admin.common import (
     DETAIL_VERSIONS_SQL,
@@ -55,7 +55,7 @@ from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import body_of, split_header
-from rag_shared.workflow_policy import evaluate_review
+from rag_shared.workflow_policy import can_open_review, evaluate_review
 
 
 def _pending_meta(versions: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
@@ -65,10 +65,10 @@ def _pending_meta(versions: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
 
 
 def _reviewable(who: Access, doc: Mapping[str, Any], pending: Mapping[str, Any], meta: Mapping[str, Any]) -> bool:
-    """변경점을 열 수 있는 대기 판만 검수 목록에 둠: 검수 화면 권한(`_review_access`)과, 문서와 대기 판의 종류를 둘 다 보는 검수 규칙."""
+    """변경점을 열 수 있는 대기 판만 검수 목록에 둠: 검수 화면 권한(`_review_access`)과, 문서와 대기 판의 종류 · 등급을 둘 다 보는 검수 규칙."""
     if _review_access(who.ctx, doc, pending, meta).blocked:
         return False
-    return evaluate_review(who.workflow, who.ctx, doc, pending_doc_type=valid_pending_doc_type(meta), uploaded_by=pending["uploaded_by"], action="view").allowed
+    return can_open_review(who.review, doc, pending_version(doc, pending, meta))
 
 
 async def list_documents(
@@ -178,7 +178,7 @@ async def get_document(
 
     summary = build_document(doc, ver_rows, day, cycle, who=who)
     if job_row is not None and not manages:
-        can_approve_doc = evaluate_review(who.workflow, who.ctx, doc, uploaded_by=None, action="approve").allowed
+        can_approve_doc = evaluate_review(who.workflow, who.review, Action.APPROVE, doc) is None
         if not can_approve_doc or job_audit is None or job_audit["kind"] != "approve":
             job_row = None
     versions: list[AdminVersionItem] = []

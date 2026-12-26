@@ -11,10 +11,10 @@ from test_api_settings import _base_app_env, _seed_base
 
 from rag_api import main as api_main
 from rag_api.settings import departments, snapshot
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
 ADMIN = {"x-actor": "admin"}
-WF_KEY = "document_workflow_policy"
+WF_KEY = "upload_review_permissions"
 
 
 class RecordingPipe:
@@ -65,7 +65,7 @@ def test_a_committed_save_answers_200_and_app_stale_when_the_refresh_fails(monke
     async def run():
         pipe = RecordingPipe()
         async with running_app(monkeypatch, pipe) as (owner, app, client):
-            value = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
+            value = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json")
             for version, patches in enumerate(_faults(owner)):
                 with ExitStack() as stack:
                     for p in patches:
@@ -90,9 +90,8 @@ def test_a_committed_save_answers_200_and_app_stale_when_the_refresh_fails(monke
 
 
 def _with_reviewer_depts(dept_codes: list[str]) -> dict:
-    raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
-    raw["review"]["designated_reviewers"] = [{"user_id": "00000000-0000-4000-8000-000000000077", "dept_codes": dept_codes,
-                                              "doc_types": ["ojt_guide"], "can_approve": True, "can_reject": False}]
+    raw = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json")
+    raw["rules"].append({"who": {"roles": ["EMPLOYEE"], "depts": dept_codes}, "scope": "all", "doc_types": ["ojt_guide"], "actions": ["approve"]})
     return raw
 
 
@@ -109,7 +108,7 @@ def test_designated_reviewer_dept_codes_fit_the_department_column(monkeypatch):
             for depts in (["D" * 33], ["FI\x00N"]):
                 r = await put(2, depts)
                 assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED"), r.text
-                assert r.json()["error"]["field"].startswith("value.review.designated_reviewers")
+                assert r.json()["error"]["field"].startswith("value.rules")
             assert await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = $1", WF_KEY) == 2
             assert len(await _policy_audits(owner)) == 2
 
@@ -139,7 +138,7 @@ def test_a_late_periodic_refresh_cannot_undo_a_save(monkeypatch):
             with patch.object(snapshot, "load_app_snapshot", late):
                 await asyncio.wait_for(loaded.wait(), 3)
                 put = asyncio.create_task(client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN, json={
-                    "version": 0, "value": DEFAULT_WORKFLOW_POLICY.model_dump(mode="json"), "reason": "경합 확인"}))
+                    "version": 0, "value": DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json"), "reason": "경합 확인"}))
                 await asyncio.sleep(0.2)
                 gate.set()
                 r = await put
@@ -157,7 +156,7 @@ def test_a_rewound_version_with_a_failed_refresh_is_stale(monkeypatch):
         async with running_app(monkeypatch, RecordingPipe()) as (owner, app, client):
             async def put(version: int):
                 return await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN, json={
-                    "version": version, "value": DEFAULT_WORKFLOW_POLICY.model_dump(mode="json"), "reason": "판 되감기"})
+                    "version": version, "value": DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json"), "reason": "판 되감기"})
             for version in (0, 1):
                 assert (await put(version)).json()["sync_details"]["app"] == "synced"
             assert app.state.settings_snapshot.policy_versions[WF_KEY] == 2

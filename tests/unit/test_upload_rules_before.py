@@ -23,7 +23,8 @@ from rag_api.main import create_app as create_api
 from rag_pipeline.ingestion import DocInfo
 from rag_pipeline.main import Config, create_app
 from rag_shared.auth_context import AuthContext, get_auth_context
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
+from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "upload_rules_before.json"
 URL = "/admin/v1/ingestion/uploads"
@@ -53,7 +54,7 @@ DOCUMENTS = {
 DEPTS_OF = {"A": ["FIN"], "B": ["FIN", "HR"], "C": ["ALL_EMP"], "D": ["PUBLIC"], None: ["FIN"]}
 
 
-def company() -> DocumentWorkflowPolicy:
+def company() -> UploadReviewPermissions:
     """회사가 저장해 둔 옛 설정: 서식 · OJT 는 바로 게시, 직원은 전 부서에 새 문서만, 신입은 C급 OJT 의 새 판만, 검수는 지정 검수자."""
     raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     direct = {"auto_publish_doc_types": ["ojt_guide", "standard_template"], "auto_publish_security_levels": ["B", "C"]}
@@ -63,7 +64,7 @@ def company() -> DocumentWorkflowPolicy:
     raw["upload"]["roles"]["NEW_HIRE"] = {"enabled": True, "allowed_doc_types": ["ojt_guide"], "allowed_security_levels": ["C"], "allowed_modes": ["new_version"]}
     raw["review"] |= {"block_self_reject_roles": ["EMPLOYEE"], "roles": {"ADMIN": raw["review"]["roles"]["ADMIN"]}, "designated_reviewers": [
         {"user_id": str(PICKED), "dept_codes": ["FIN"], "doc_types": ["ojt_guide"], "can_approve": True, "can_reject": False}]}
-    return DocumentWorkflowPolicy.model_validate(raw)
+    return read_old(raw)
 
 
 POLICIES = {"기본": None, "회사": company()}

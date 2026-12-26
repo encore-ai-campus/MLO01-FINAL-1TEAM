@@ -22,7 +22,7 @@ from rag_shared.policy import protection
 from rag_shared.policy.protection import Gate, Protection, can_be_discoverable, is_outside, read_shield, withheld
 from rag_shared.policy.protection_sql import derivable_sql, not_outside_sql, shield_sql, shielded_sql
 from rag_shared.sql import render
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 
 ACCESS = {"PRT-A": ("A", ["HR"]), "PRT-A2": ("A", ["LGL", "OPS"]), "PRT-B": ("B", ["HR"]), "PRT-C": ("C", ["ALL_EMP"]), "PRT-D": ("D", ["PUBLIC"])}
 SECRET = "고래자리비밀합병단가"
@@ -126,7 +126,7 @@ def test_a_designated_reviewer_outside_the_departments_sees_no_record_of_a_grade
             await db.owner.execute("INSERT INTO user_account (user_id, login_id, name, requested_dept_code, dept_code, role, status, approved_at)"
                                    " VALUES ($1, 'dsg-reviewer', '지정검수', 'FIN', 'FIN', 'employee', 'active', now())", reviewer)
             app = _make_app(pool)
-            app.state.workflow_policy = DocumentWorkflowPolicy.model_validate(raw)
+            app.state.workflow_policy = read_old(raw)
             people = {"admin": _ctx(ADMIN_UID, "ADMIN", "HR"), "reviewer": _ctx(reviewer, "EMPLOYEE", "FIN")}
             app.dependency_overrides[get_auth_context] = lambda: people[who]
             async with http(app) as client:

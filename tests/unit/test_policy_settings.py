@@ -7,7 +7,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 
 
 def test_registry_lists_optional_keys_with_defaults():
-    assert list(KEYS) == ["document_workflow_policy", "admin_features", "feedback_policy", "input_pii_policy",
+    assert list(KEYS) == ["upload_review_permissions", "admin_features", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
                           "law_sync", "upload_formats", "answer_record", "document_permissions"]
     assert set(DEFAULTS) == set(KEYS)

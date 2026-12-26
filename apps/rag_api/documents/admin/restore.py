@@ -14,7 +14,7 @@ from rag_api.contracts.documents_admin import (
     RestoreJobStatusResponse,
     RollbackVersionRequest,
 )
-from rag_api.documents.admin.access import Access, VIA_REVIEW, _review_access, manageable_docs, valid_pending_doc_type
+from rag_api.documents.admin.access import Access, VIA_REVIEW, _review_access, manageable_docs, pending_version
 from rag_api.documents.admin.common import (
     ENQUEUE_RESTORE_JOB_SQL,
     EXISTING_RESTORE_JOB_SQL,
@@ -135,10 +135,9 @@ async def approve_version(
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])
 
-        pending_doc_type = valid_pending_doc_type(target_meta)
-        decision = evaluate_review(who.workflow, who.ctx, doc, pending_doc_type=pending_doc_type, uploaded_by=target["uploaded_by"], action="approve")
-        if not decision.allowed:
-            raise ApiError(403, decision.error_code, decision.message)
+        refused = evaluate_review(who.workflow, who.review, Action.APPROVE, doc, pending_version(doc, target, target_meta))
+        if refused:
+            raise ApiError(403, "ROLE_REQUIRED", refused)
         if not approval_scope_fits(doc, target_meta):
             raise _conflict("APPROVAL_ACL_CONFLICT", "게시 전에 문서와 검수 대기 판의 열람 범위를 확인해 주세요.")
 
@@ -255,8 +254,7 @@ async def get_restore_job(
     if not decide(who.manage, Action.BROWSE, row).allowed:  # 검수하는 사람은 승인 작업만
         if job_kind != "approve":
             raise not_found()
-        can_approve = evaluate_review(who.workflow, who.ctx, row, uploaded_by=None, action="approve").allowed
-        if not can_approve:
+        if evaluate_review(who.workflow, who.review, Action.APPROVE, row) is not None:
             raise not_found()
 
     if active is not None:

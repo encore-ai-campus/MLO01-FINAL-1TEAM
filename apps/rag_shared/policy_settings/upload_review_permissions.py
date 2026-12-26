@@ -2,7 +2,7 @@
 
 - 자기가 올린 것의 승인 · 반려 금지(`deny`)는 허용을 이긴다.
 - 세 칸을 모두 적어야 한다: 빠뜨린 금지가 조용히 풀리지 않게.
-- 저장한 적이 없으면 회사가 앞서 저장해 둔 `document_workflow_policy` 를 뜻이 같은 규칙으로 바꿔 읽는다(`from_workflow_policy`).
+- 이 키를 저장한 적이 없으면 회사가 앞서 저장해 둔 `document_workflow_policy` 를 뜻이 같은 규칙으로 바꿔 읽는다(`from_workflow_policy`).
 """
 from functools import cached_property
 from typing import Annotated, Literal

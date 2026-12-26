@@ -4,13 +4,15 @@ from datetime import date, timedelta
 from typing import Any
 
 from rag_api.contracts.documents_admin import AdminDocument, CurrentVersionSummary, DocumentFlags, PendingVersionSummary
-from rag_api.documents.admin.access import Access, _review_access, allowed_actions, valid_pending_doc_type
+from rag_api.documents.admin.access import Access, _review_access, allowed_actions, pending_version
 from rag_api.documents.admin.common import _classify_reason, _find_current, _find_pending, _to_kst
+from rag_shared.policy.permission import Action
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_cycle import review_due_on
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import evaluate_review
+
 
 
 def build_document(
@@ -47,15 +49,12 @@ def build_document(
         can_approve = approval_scope_fits(doc_row, p_meta)  # 문서 열람 값이 대기 판보다 넓으면 승인 접수가 409
         can_reject = True
         if who is not None:
-            p_doc_type = valid_pending_doc_type(p_meta)
-            uploaded_by = pending_row["uploaded_by"] if "uploaded_by" in pending_row else None
+            waiting = pending_version(doc_row, pending_row, p_meta)
             # 검수 화면 권한(_review_access)에 막히는 대기 판은 버튼도 false(눌러도 404)
             reviewable = not _review_access(who.ctx, doc_row, pending_row, p_meta).blocked
             approvable = reviewable and can_approve
-            can_approve = approvable and evaluate_review(
-                who.workflow, who.ctx, doc_row, pending_doc_type=p_doc_type, uploaded_by=uploaded_by, action="approve").allowed
-            can_reject = reviewable and evaluate_review(
-                who.workflow, who.ctx, doc_row, pending_doc_type=p_doc_type, uploaded_by=uploaded_by, action="reject").allowed
+            can_approve = approvable and evaluate_review(who.workflow, who.review, Action.APPROVE, doc_row, waiting) is None
+            can_reject = reviewable and evaluate_review(who.workflow, who.review, Action.REJECT, doc_row, waiting) is None
         pending = PendingVersionSummary(
             version_id=pending_row["version_id"],
             doc_version=pending_row["doc_version"],

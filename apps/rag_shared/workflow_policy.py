@@ -1,42 +1,34 @@
-"""공용 문서 작성 · 검수 워크플로우 정책 모델 및 평가 함수(APP · PIPE · UI 단일 기준).
+"""올리기 · 검수의 답(접수 앱 · APP · 사규 빌더 공용). 규칙은 설정 `upload_review_permissions`, 판정은 `policy.permission`.
 
-값은 DB `system_setting('document_workflow_policy')`(판은 그 행의 `version` 열 하나), 행이 없으면 `DEFAULT_WORKFLOW_POLICY`.
+이 파일의 이름은 이미지의 DB 계약 검사(`rag_shared.image_db`)가 봅니다.
 """
-from collections.abc import Collection, Mapping
-from dataclasses import dataclass
-from typing import Any, Literal
+from collections.abc import Iterable, Mapping
+from typing import Any, Literal, NamedTuple
 from uuid import UUID
 
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.errors import NOT_ALLOWED
-from rag_shared.policy.permission import Action, covers, granted
-from rag_shared.policy_settings.document_workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
-from rag_shared.upload_formats import MARKDOWN
+from rag_shared.policy.permission import ANY, PUBLISHES, UPLOADS, Action, Granted, decide, granted, only_dept_missing
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions
 
 REVIEW_REASONS = ("low_confidence", "sensitive_dept", "manual_review")
+_OWN_UPLOAD = {Action.APPROVE: "본인이 올린 문서는 직접 승인할 수 없습니다.", Action.REJECT: "본인이 올린 문서는 직접 반려할 수 없습니다."}
 
-ReviewAction = Literal["view", "approve", "reject"]
 
-
-@dataclass(frozen=True)
-class UploadDecision:
-    allowed: bool
+class UploadAnswer(NamedTuple):
+    refused: Literal["role_required", "dept_forbidden"] | None  # 감사의 까닭
     requires_review: bool = False
-    http_status: int = 200
-    error_code: str = ""
-    message: str = ""
-    audit_reason: str | None = None
+    waiting: bool = False  # 검수로 갈 판인데 검수를 기다리는 판이 이미 있음
 
 
-@dataclass(frozen=True)
-class ReviewDecision:
-    allowed: bool
-    error_code: str = ""
-    message: str = ""
-    audit_reason: str | None = None
+class PendingVersion(NamedTuple):
+    """검수를 기다리는 판이 게시되면 문서가 될 종류 · 등급과, 그 판을 올린 사람."""
+    doc_type: str
+    security_level: str
+    uploaded_by: UUID | None
 
 
-def request_workflow_policy(request) -> DocumentWorkflowPolicy:
+def request_workflow_policy(request) -> UploadReviewPermissions:
     """요청에 고정한 설정 스냅샷의 값(APP · PIPE 공용, 계획 0.2: 한 요청 안에서는 한 판).
     `app.state.workflow_policy` 는 시험 통로(`create_app(workflow_policy=)`)라 있으면 스냅샷의 값을 덮음."""
     override = getattr(request.app.state, "workflow_policy", None)
@@ -44,146 +36,62 @@ def request_workflow_policy(request) -> DocumentWorkflowPolicy:
         return override
     snap = pin_settings_snapshot(request)
     # 스냅샷 없는 앱은 lifespan 을 건너뛴 시험뿐(APP · PIPE 는 스냅샷을 못 읽으면 뜨지 않음) — 부서 맵의 app.state 대체와 같은 꼴
-    return snap.document_workflow_policy if snap is not None else DEFAULT_WORKFLOW_POLICY
+    return snap.upload_review_permissions if snap is not None else DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
 
-def can_start_upload(policy: DocumentWorkflowPolicy, ctx: AuthContext) -> bool:
-    if ctx.principal_type != "user" or ctx.status != "ACTIVE" or ctx.role not in policy.upload.roles:
-        return False
-    return bool(policy.upload.roles[ctx.role].enabled)
+def evaluate_upload(policy: UploadReviewPermissions, g: Granted, new: Mapping[str, Any], now: Mapping[str, Any] | None = None,
+                    always_review: bool = False) -> UploadAnswer:
+    """올려도 되는지와, 검수 없이 게시되는지. `g` 는 이 사람에게 맞는 `policy.rules`.
+
+    `new` 는 올린 것의 소관 · 종류 · 등급 · 허용 부서, `now` 는 새 판이면 지금 문서의 같은 칸과 `has_pending_review`, 새 문서면 없음.
+    새 판의 소관은 지금 문서로만 봄: 소관이나 열람 값을 바꾸는 새 판은 누구의 것이든 부르는 쪽이 거부함.
+    `always_review` 는 권한과 상관없이 검수로 보내는 형식(설정 `upload_formats.review`)."""
+    mode, doc = ("new", new) if now is None else ("new_version", now)
+    then = {"doc_type": new["doc_type"], "security_level": new["security_level"]}
+    asked = [UPLOADS[mode], *([Action.CHANGE_DOC_TYPE] if then["doc_type"] != doc["doc_type"] else [])]
+    refused = [action for action in asked if not decide(g, action, doc, then).allowed]
+    if refused:
+        return UploadAnswer("dept_forbidden" if all(only_dept_missing(g, action, doc, then) for action in refused) else "role_required")
+    requires_review = always_review or not decide(g, PUBLISHES[mode], doc, then).allowed
+    return UploadAnswer(None, requires_review, waiting=requires_review and policy.block_overwrite_pending_review and doc.get("has_pending_review", False))
 
 
-def can_use_upload_mode(policy: DocumentWorkflowPolicy, ctx: AuthContext, mode: str) -> bool:
-    return can_start_upload(policy, ctx) and mode in policy.upload.roles[ctx.role].allowed_modes
+def _after(doc: Mapping[str, Any], pending: PendingVersion | None) -> Mapping[str, Any]:
+    return doc if pending is None else {"doc_type": pending.doc_type, "security_level": pending.security_level}
 
 
-def evaluate_upload(
-    policy: DocumentWorkflowPolicy,
-    ctx: AuthContext,
-    *,
-    mode: str,
-    doc_type: str,
-    sec_level: str,
-    dept_owner: str,
-    existing_dept_owner: str | None,
-    existing_doc_type: str | None,
-    existing_has_pending_review: bool,
-    existing_sec_level: str | None = None,
-    source_format: str = MARKDOWN,
-    review_formats: Collection[str] = (),
-) -> UploadDecision:
-    """`review_formats`(설정 `upload_formats.review`)에 든 형식은 역할의 바로 게시 규칙과 관계없이 검수로 보냄."""
-    if not can_start_upload(policy, ctx):
-        return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                              message=NOT_ALLOWED, audit_reason="role_required")
-    rule = policy.upload.roles[ctx.role]
-    if mode not in rule.allowed_modes:
-        return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                              message=NOT_ALLOWED, audit_reason="role_required")
-    if doc_type not in rule.allowed_doc_types:
-        return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                              message=NOT_ALLOWED, audit_reason="role_required")
-    if mode == "new_version" and existing_doc_type is not None:
-        if existing_doc_type not in rule.allowed_doc_types:
-            return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                                  message=NOT_ALLOWED, audit_reason="role_required")
-        if doc_type != existing_doc_type and ctx.role not in policy.upload.allow_doc_type_change_roles:
-            return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                                  message=NOT_ALLOWED, audit_reason="role_required")
-    if sec_level not in rule.allowed_security_levels:
-        return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                              message=NOT_ALLOWED, audit_reason="role_required")
-    if mode == "new_version" and existing_sec_level is not None and existing_sec_level not in rule.allowed_security_levels:
-        return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                              message=NOT_ALLOWED, audit_reason="role_required")
-    if policy.upload.non_admin_own_dept_only and ctx.role != "ADMIN":
-        own_ok = bool(ctx.dept_code) and dept_owner == ctx.dept_code
-        existing_ok = existing_dept_owner is None or existing_dept_owner == ctx.dept_code
-        if not (own_ok and (mode != "new_version" or existing_ok)):
-            return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                                  message=NOT_ALLOWED, audit_reason="dept_forbidden")
-    requires_review = source_format in review_formats or not (
-        doc_type in rule.auto_publish_doc_types
-        and sec_level in rule.auto_publish_security_levels
-        and mode in rule.auto_publish_modes
-    )
-    if requires_review and policy.upload.block_overwrite_pending_review and existing_has_pending_review:
-        return UploadDecision(
-            False,
-            requires_review=True,
-            http_status=409,
-            error_code="CONFLICT",
-            message="이미 검수 대기 중인 판이 있습니다. 기존 검수 처리 후 다시 올려 주세요.",
-            audit_reason=None,
-        )
-    return UploadDecision(True, requires_review=requires_review)
+def can_open_review(g: Granted, doc: Mapping[str, Any], pending: PendingVersion) -> bool:
+    """변경점을 볼 수 있는지: 승인이나 반려 가운데 하나라도 할 수 있음. 자기가 올린 것인지는 안 봄."""
+    return any(decide(g, action, doc, _after(doc, pending)).allowed for action in (Action.APPROVE, Action.REJECT))
 
 
-def evaluate_review(
-    policy: DocumentWorkflowPolicy,
-    ctx: AuthContext,
-    doc: Mapping[str, Any],
-    *,
-    pending_doc_type: str | None = None,
-    uploaded_by: UUID | None,
-    action: ReviewAction,
-) -> ReviewDecision:
-    """`doc` 은 문서의 지금 소관 · 종류 · 등급. `view`(변경점)는 승인이나 반려 가운데 하나라도 할 수 있으면 됨."""
-    if ctx.principal_type != "user" or ctx.status != "ACTIVE" or ctx.role is None:
-        return ReviewDecision(False, error_code="ROLE_REQUIRED",
-                              message=NOT_ALLOWED, audit_reason="role_required")
-
-    wanted = {Action.APPROVE, Action.REJECT} if action == "view" else {action}
-    rules = [rule for rule in granted(ctx, policy.review_rules).rules if wanted & set(rule.actions)]
-    if not any(covers(rule, ctx, doc) for rule in rules):
-        return ReviewDecision(False, error_code="ROLE_REQUIRED",
-                              message=NOT_ALLOWED, audit_reason="role_required")
-    if pending_doc_type is not None and not any(covers(rule, ctx, {**doc, "doc_type": pending_doc_type}) for rule in rules):
-        return ReviewDecision(False, error_code="ROLE_REQUIRED",
-                              message=NOT_ALLOWED, audit_reason="role_required")
-
-    # 역할 기반 자기 승인/반려 차단은 지정 검수자 규칙보다 항상 우선 적용(중복 권한 우회 방지).
-    is_self = uploaded_by is not None and ctx.user_id is not None and uploaded_by == ctx.user_id
-    if action == "approve" and is_self and ctx.role in policy.review.block_self_approval_roles:
-        return ReviewDecision(False, error_code="ROLE_REQUIRED",
-                              message="본인이 올린 문서는 직접 승인할 수 없습니다.", audit_reason="self_approval_blocked")
-    if action == "reject" and is_self and ctx.role in policy.review.block_self_reject_roles:
-        return ReviewDecision(False, error_code="ROLE_REQUIRED",
-                              message="본인이 올린 문서는 직접 반려할 수 없습니다.", audit_reason="self_reject_blocked")
-    return ReviewDecision(True)
+def evaluate_review(policy: UploadReviewPermissions, g: Granted, action: Literal[Action.APPROVE, Action.REJECT], doc: Mapping[str, Any],
+                    pending: PendingVersion | None = None) -> str | None:
+    """승인 · 반려를 막는 글, 되면 None. `pending` 이 없으면 문서에 그 행위가 되는지만 봄."""
+    if not decide(g, action, doc, _after(doc, pending)).allowed:
+        return NOT_ALLOWED
+    mine = pending is not None and pending.uploaded_by is not None and pending.uploaded_by == g.ctx.user_id
+    return _OWN_UPLOAD[action] if mine and policy.denied_on_own(g.ctx, action) else None
 
 
-def capabilities_for(policy: DocumentWorkflowPolicy, ctx: AuthContext) -> dict[str, Any]:
-    if ctx.principal_type != "user" or ctx.status != "ACTIVE" or ctx.role not in policy.upload.roles:
-        return {
-            "can_upload": False,
-            "allowed_doc_types": [],
-            "allowed_security_levels": [],
-            "allowed_modes": [],
-            "own_dept_only": True,
-            "always_requires_review": True,
-            "auto_publish_doc_types": [],
-            "can_review": False,
-            "is_designated_reviewer": False,
-            "can_self_approve": False,
-        }
-    rule = policy.upload.roles[ctx.role]
-    can_upload = bool(rule.enabled)
-    can_auto_publish = can_upload and bool(
-        (set(rule.allowed_doc_types) & set(rule.auto_publish_doc_types))
-        and (set(rule.allowed_security_levels) & set(rule.auto_publish_security_levels))
-        and (set(rule.allowed_modes) & set(rule.auto_publish_modes))
-    )
-    can_review = bool(granted(ctx, policy.review_rules).rules)  # 검수 화면의 입구와 같은 판정
+def _merged(lists: Iterable[Iterable[str]]) -> list[str]:
+    return list(dict.fromkeys(value for values in lists for value in values))
+
+
+def capabilities_for(policy: UploadReviewPermissions, ctx: AuthContext) -> dict[str, Any]:
+    """화면에 알려 줄 값. 규칙이 여럿이면 합친 것이라 넉넉하고, 되는지는 접수가 봄."""
+    uploads = [rule for rule in granted(ctx, policy.rules).rules if set(UPLOADS.values()) & set(rule.actions)]
+    direct = [rule for rule in uploads if set(PUBLISHES.values()) & set(rule.actions)]
+    reviews = granted(ctx, policy.review_rules).rules  # 검수 화면의 입구와 같은 판정
     return {
-        "can_upload": can_upload,
-        "allowed_doc_types": list(rule.allowed_doc_types) if can_upload else [],
-        "allowed_security_levels": list(rule.allowed_security_levels) if can_upload else [],
-        "allowed_modes": list(rule.allowed_modes) if can_upload else [],
-        "own_dept_only": bool(policy.upload.non_admin_own_dept_only and ctx.role != "ADMIN"),
-        "always_requires_review": not can_auto_publish,
-        "auto_publish_doc_types": list(rule.auto_publish_doc_types) if can_upload else [],
-        "can_review": can_review,
-        "is_designated_reviewer": bool(policy.designated_rules_for(ctx.user_id)),
-        "can_self_approve": can_review and ctx.role not in policy.review.block_self_approval_roles,
+        "can_upload": bool(uploads),
+        "allowed_doc_types": _merged(rule.doc_types for rule in uploads),
+        "allowed_security_levels": _merged(rule.security_levels for rule in uploads),
+        "allowed_modes": [mode for mode, action in UPLOADS.items() if any(action in rule.actions for rule in uploads)],
+        "own_dept_only": all(rule.scope == "own_dept" for rule in uploads),
+        "always_requires_review": not direct,
+        "auto_publish_doc_types": _merged(rule.doc_types for rule in direct),
+        "can_review": bool(reviews),
+        "is_designated_reviewer": any(rule.who.users != ANY for rule in reviews),
+        "can_self_approve": bool(reviews) and not policy.denied_on_own(ctx, Action.APPROVE),
     }

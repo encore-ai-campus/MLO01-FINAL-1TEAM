@@ -32,7 +32,6 @@ from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST
 from rag_shared.policy.permission import granted
 from rag_shared.policy_settings import DEFAULTS, parse_setting
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
 
 TODAY = date(2026, 12, 9)
 NOW_KST = datetime(2026, 12, 9, 10, 0, tzinfo=KST)
@@ -91,7 +90,7 @@ def _ctx(*, principal="user", status="ACTIVE", role="ADMIN", dept="COMMON", extr
     )
 
 
-def _who(ctx, policy=DEFAULT_WORKFLOW_POLICY):
+def _who(ctx, policy=DEFAULTS["upload_review_permissions"]):
     return Access(ctx, granted(ctx, DEFAULTS["document_permissions"].rules), granted(ctx, policy.review_rules), policy, "t-unit")
 
 
@@ -332,7 +331,7 @@ def test_can_view_rejection_follows_visible_set():
 
 def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
 
-    policy = DEFAULT_WORKFLOW_POLICY
+    policy = DEFAULTS["upload_review_permissions"]
     mgr_id = UUID("00000000-0000-4000-8000-000000000021")
     other_id = UUID("00000000-0000-4000-8000-000000000022")
     doc_row = {

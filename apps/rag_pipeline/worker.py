@@ -70,8 +70,9 @@ from rag_shared.processing import Branch, Previous, Processed, Source, process_d
 from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.version_header import split_header
 from rag_shared.policy_settings import reject_retired_env
+from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.upload_formats import MARKDOWN
-from rag_shared.workflow_policy import DocumentWorkflowPolicy, REVIEW_REASONS
+from rag_shared.workflow_policy import REVIEW_REASONS
 
 log = logging.getLogger(__name__)
 
@@ -221,17 +222,17 @@ class Worker:
     embed_batch_size: int | None = None
     archive_io_timeout_s: float | None = None
     convert_memory_bytes: int | None = None
-    workflow_policy: DocumentWorkflowPolicy | None = None
+    workflow_policy: UploadReviewPermissions | None = None
     last_policy: dict = field(default_factory=dict)  # 마지막으로 검증을 통과한 정책 값. main 이 한 프로세스의 워커들에 같은 dict 를 넘김
 
     _restore_header = staticmethod(restore_header)
     _approve_header = staticmethod(approve_header)
 
-    async def _workflow_policy(self, conn, job: Claimed) -> DocumentWorkflowPolicy:
+    async def _workflow_policy(self, conn, job: Claimed) -> UploadReviewPermissions:
         """`workflow_policy` 는 시험 통로(설정 행 대신)."""
         if self.workflow_policy is not None:
             return self.workflow_policy
-        return await job_policy(conn, "document_workflow_policy", self.last_policy, job.trace_id)
+        return await job_policy(conn, "upload_review_permissions", self.last_policy, job.trace_id)
 
     # --- ① 가져오기 ------------------------------------------------------------------------------------------
     async def claim(self, conn, *, may_convert: bool = True) -> Claimed | None:
@@ -476,7 +477,7 @@ class Worker:
             await demote_version_chunks(conn, doc_id, state.current_version_id)
         if state.pending_review_id is not None:  # 수동 검수 대기 경합은 보존 차단; 즉시 게시는 경계 계약 4.3대로 기존 대기 판 rejected 전환
             policy = await self._workflow_policy(conn, job) if pending and job.requires_review else None
-            if policy is not None and policy.upload.block_overwrite_pending_review:
+            if policy is not None and policy.block_overwrite_pending_review:
                 return await self._finish(conn, job, "failed", "DATA:PENDING_REVIEW_EXISTS", None)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
         vid = uuid.UUID(p.version_id)

@@ -767,7 +767,7 @@ def test_employee_ojt_upload_sets_requires_review_and_can_poll_status_and_sse(ap
 
 def test_new_version_blocks_official_policy_downgrade_and_pre_lookup_mode_guard(app):
 
-    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+    from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 
     # P1-2: EMPLOYEE downgrading official_policy IT-FIN-008 -> ojt_guide is blocked with 403
     act_as(app, who("EMPLOYEE", "FIN"))
@@ -782,7 +782,7 @@ def test_new_version_blocks_official_policy_downgrade_and_pre_lookup_mode_guard(
     # P1-2: allowed_modes=[new] blocks mode=new_version BEFORE calling lookup_doc
     raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     raw["upload"]["roles"]["EMPLOYEE"]["allowed_modes"] = ["new"]
-    app.state.workflow_policy = DocumentWorkflowPolicy.model_validate(raw)
+    app.state.workflow_policy = read_old(raw)
     lookup_calls = []
 
     async def spy_lookup(doc_id):
@@ -935,14 +935,14 @@ def test_unsent_values_do_not_reveal_a_hidden_document(app, role, dept, level):
 
 
 def test_revision_without_header_looks_up_only_allowed_modes_and_real_ids(app):
-    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+    from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 
     calls = with_previous(app)
     assert issues(upload(app, "본문\n", mode="new_version", doc_id="it fin\x00", **{k: v for k, v in FORM.items() if k != "doc_id"})) == [
         "DATA:INVALID_VALUE:doc_id"]
     raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     raw["upload"]["roles"]["EMPLOYEE"]["allowed_modes"] = ["new"]
-    app.state.workflow_policy = DocumentWorkflowPolicy.model_validate(raw)
+    app.state.workflow_policy = read_old(raw)
     act_as(app, who("EMPLOYEE", "FIN"))
     assert upload(app, "본문\n", mode="new_version", **{**FORM, "doc_id": "IT-FIN-008"}).status_code == 403
     assert calls == []

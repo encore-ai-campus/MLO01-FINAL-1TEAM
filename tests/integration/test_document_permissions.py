@@ -10,6 +10,7 @@ from uuid import UUID
 import asyncpg
 from fakes import settings_snapshot
 from integration_common import apply_increment
+from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from test_api_documents_admin import DOCS, _ctx, _make_app
 from test_api_rate_limits import HR, http, isolated_db, role_pool
 from test_api_settings import _base_app_env, _seed_base
@@ -130,10 +131,10 @@ def test_company_da_keeps_other_departments_grade_b_from_the_admin(monkeypatch):
             assert await call.list("admin") == ["R-BROKEN", "R-C"]
             assert (await call.code("admin", "/R-SELF"), await call.code("admin", "/R-B")) == (200, 404)  # 검수에 남아 있어 대기 판이 있는 B급이 보임
 
-            review = DEFAULTS["document_workflow_policy"].model_dump(mode="json")
+            review = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
             review["review"] |= {"roles": {}, "designated_reviewers": [
                 {"user_id": str(PICKED), "dept_codes": ["FIN"], "doc_types": ["official_policy", "ojt_guide"], "can_approve": True, "can_reject": True}]}
-            await save(client, "document_workflow_policy", review, 0)
+            await save(client, "upload_review_permissions", read_old(review).model_dump(mode="json"), 0)
             assert [await call.code("admin", f"/{d[0]}") for d in DOCUMENTS] == [200, 404, 404, 404, 404, 404, 404, 200]
             assert await call.list("admin", "review") == []
             assert await call.code("admin", "/R-SELF/unpublish", **WHY) == 404
@@ -215,10 +216,10 @@ class Tries:
         self.app.dependency_overrides[get_auth_context] = sign_in(WHO)
 
     def rules(self, rules: list[dict], review: dict | None = None):
-        workflow = DEFAULTS["document_workflow_policy"].model_dump(mode="json")
+        workflow = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
         self.app.state.settings_snapshot = settings_snapshot(
             document_permissions=parse_setting("document_permissions", {"rules": rules}),
-            document_workflow_policy=parse_setting("document_workflow_policy", workflow if review is None else workflow | {"review": review}))
+            upload_review_permissions=read_old(workflow if review is None else workflow | {"review": review}))
 
     async def __call__(self, actor: str, method: str, path: str, body: dict | None = None) -> dict:
         return await ask(self.app, self.recorder, actor, method, path, {} if body is None else {"json": body})

@@ -1,4 +1,4 @@
-"""정책 설정 조회 · 고치기(정책 설정화 계획 0.3). 받는 키는 등록부(`rag_shared.policy_settings.KEYS`)뿐.
+"""정책 설정 조회 · 고치기(정책 설정화 계획 0.3). 받는 키는 등록부(`rag_shared.policy_settings.KEYS`)뿐이고, 옮긴 키의 옛 이름은 새 이름을 알려 주며 거부.
 
 판 맞추기는 팩 전환 꼴(행 `FOR UPDATE` 뒤 비교, 행이 없으면 판 0 → INSERT … ON CONFLICT DO NOTHING). 같은 트랜잭션에
 `policy_update` 한 줄(이벤트 로그 하나). 커밋 뒤 APP 스냅샷을 바꾸고(실패해도 200, `sync_details.app`), PIPE 가 읽는 키는
@@ -18,9 +18,8 @@ from rag_api.settings.pipe_sync import sync_pipe
 from rag_api.settings.snapshot import refresh_app_snapshot
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
-from rag_shared.policy_settings import DEFAULTS, KEYS, PIPE_KEYS, parse_setting
+from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, MOVED_TO, PIPE_KEYS, STORED_SQL, parse_setting, parse_stored, stored_keys, stored_row
 
-_LIST_SQL = "SELECT setting_key, setting_value::text AS val, version FROM system_setting WHERE setting_key = ANY($1::text[])"
 _LOCK_SQL = "SELECT setting_value::text AS val, version FROM system_setting WHERE setting_key = $1 FOR UPDATE"
 _INSERT_SQL = """
 INSERT INTO system_setting (setting_key, setting_value, updated_by)
@@ -42,26 +41,29 @@ def _mismatch() -> ApiError:
 
 async def list_policies(pool, snapshot) -> PolicyListResponse:
     """`snapshot` 은 이 요청에 고정한 APP 스냅샷(지금 쓰는 값 · 판). 한 키의 DB 값이 틀려도 목록은 나옴."""
-    rows = {r["setting_key"]: r for r in await pool.fetch(_LIST_SQL, list(KEYS))}
-    return PolicyListResponse(items=[_item(key, rows.get(key), snapshot) for key in KEYS])
+    rows = {r["setting_key"]: r for r in await pool.fetch(STORED_SQL, stored_keys(KEYS))}
+    return PolicyListResponse(items=[_item(key, rows, snapshot) for key in KEYS])
 
 
-def _item(key: str, row, snapshot) -> PolicyItem:
-    """DB 값이 검증을 통과하지 못하면(실행 중 DB 를 직접 고침) `is_valid: false` · 값은 지금 쓰는 값 · 판은 DB 판(그 판으로 고침)."""
+def _item(key: str, rows, snapshot) -> PolicyItem:
+    """옛 행을 바꿔 읽는 키는 판 0(이 이름으로 저장한 적이 없음)이지만 `is_default: false`. DB 값이 검증을 통과하지 못하면(실행 중 DB 를 직접 고침) `is_valid: false` · 값은 지금 쓰는 값 · 판은 DB 판(그 판으로 고침)."""
     applied = snapshot.policy_versions.get(key, 0) if snapshot is not None else 0
-    if row is None:
+    name = stored_row(key, rows)
+    if name is None:
         return PolicyItem(key=key, value=DEFAULTS[key].model_dump(mode="json"), version=0, is_default=True,
                           is_valid=True, applied_version=applied)
     try:
-        parse_setting(key, row["val"])
-        value, valid = json.loads(row["val"]), True
+        parsed = parse_stored(key, name, rows[name]["val"])
+        value, valid = json.loads(rows[name]["val"]) if name == key else parsed.model_dump(mode="json"), True
     except ValueError:
         value, valid = (getattr(snapshot, key) if snapshot is not None else DEFAULTS[key]).model_dump(mode="json"), False
-    return PolicyItem(key=key, value=value, version=int(row["version"]), is_default=False, is_valid=valid,
+    return PolicyItem(key=key, value=value, version=int(rows[key]["version"]) if name == key else 0, is_default=False, is_valid=valid,
                       applied_version=applied)
 
 
 def _validated(key: str, value: dict) -> dict:
+    if key in MOVED_TO:
+        raise _conflict("SETTING_MOVED", f"이 설정은 {MOVED_TO[key]} 로 옮겼습니다. 그 설정을 조회해 고쳐 주세요.", moved_to=MOVED_TO[key])
     if key not in KEYS:
         raise ApiError(404, "NOT_FOUND", "고칠 수 있는 정책 설정 키가 아닙니다.")
     try:
@@ -73,6 +75,17 @@ def _validated(key: str, value: dict) -> dict:
     return parsed.model_dump(mode="json")
 
 
+async def _before_first_save(conn, key: str) -> dict:
+    """이 키를 처음 저장하기 전에 쓰던 값(감사의 `before`)."""
+    row = await conn.fetchrow(_LOCK_SQL, MOVED[key].old_key) if key in MOVED else None
+    if row is None:
+        return DEFAULTS[key].model_dump(mode="json")
+    try:
+        return parse_stored(key, MOVED[key].old_key, row["val"]).model_dump(mode="json")
+    except ValueError:  # DB 를 직접 고쳐 틀린 옛 값: 저장이 고치는 길이라 막지 않고 있던 글을 남김
+        return json.loads(row["val"])
+
+
 async def _write(conn, key: str, body: PolicyUpdateRequest, after: dict, ctx: AuthContext) -> tuple[int, int, object]:
     """행을 잠그고 판을 맞춰 씀. (전 판, 후 판, 전 값)."""
     payload = json.dumps(after, ensure_ascii=False)
@@ -80,10 +93,11 @@ async def _write(conn, key: str, body: PolicyUpdateRequest, after: dict, ctx: Au
     if row is None:
         if body.version != 0:
             raise _mismatch()
+        before = await _before_first_save(conn, key)
         after_version = await conn.fetchval(_INSERT_SQL, key, payload, ctx.user_id)
         if after_version is None:  # 같은 때 다른 요청이 먼저 넣음: 이제 판 ≥ 1 이라 0 과 다름
             raise _mismatch()
-        return 0, int(after_version), DEFAULTS[key].model_dump(mode="json")
+        return 0, int(after_version), before
     if int(row["version"]) != body.version:
         raise _mismatch()
     after_version = await conn.fetchval(_UPDATE_SQL, key, payload, ctx.user_id)

@@ -30,7 +30,8 @@ from rag_pipeline.reconcile import reconcile_reservations
 from rag_pipeline.storage import S3OriginalStore
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
+from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 
 UPLOAD = "/admin/v1/ingestion/uploads"
 DESIGNATED_UID = uuid.UUID("00000000-0000-4000-8000-000000000077")
@@ -60,7 +61,7 @@ def _md(
     )
 
 
-def _make_pipe_app(pool, s3, raw_bucket: str, contexts: dict, policy: DocumentWorkflowPolicy | None = None):
+def _make_pipe_app(pool, s3, raw_bucket: str, contexts: dict, policy: UploadReviewPermissions | None = None):
     app = pipe_main.create_app(workflow_policy=policy)
     app.state.cfg = PipeConfig(database_url="postgresql://unused", raw_bucket=raw_bucket)
     app.state.pool = pool
@@ -274,7 +275,7 @@ def test_designated_reviewer_security_boundaries_and_double_doc_type(tokenizer):
                     "can_reject": True,
                 },
             ]
-            policy = DocumentWorkflowPolicy.model_validate(raw_policy)
+            policy = read_old(raw_policy)
             contexts = {
                 "admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"),
                 "eng_emp": _ctx(EMP_UID, "EMPLOYEE", "ENG"),
@@ -504,7 +505,7 @@ def test_dept_manager_with_cross_dept_designated_reviewer_cannot_manage_other_de
                     "can_reject": True,
                 }
             ]
-            policy = DocumentWorkflowPolicy.model_validate(raw_policy)
+            policy = read_old(raw_policy)
             contexts = {
                 "admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"),
                 "fin_mgr": _ctx(FIN, "DEPT_MANAGER", "FIN"),

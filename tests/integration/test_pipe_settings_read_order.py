@@ -16,9 +16,9 @@ from rag_shared.cleanse import LABELS
 from rag_shared.internal_http import SETTINGS_SYNC_PATH, SETTINGS_SYNC_TOKEN_HEADER
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.rate_limits import create_limiter
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
-WF, PII = "document_workflow_policy", "input_pii_policy"
+WF, PII = "upload_review_permissions", "input_pii_policy"
 V1, V2 = (1, 1), (2, 2)  # (WF 판, PII 판)
 UPLOAD = "/admin/v1/ingestion/uploads"
 REFRESH_S = 3  # 멈춘 주기 읽기는 그 시도의 시간 제한(한 주기) 안에 풀고, 확인은 다음 주기 전에 끝남(주기 읽기 횟수로 확인)
@@ -70,7 +70,7 @@ async def _pipe(monkeypatch, refresh_s: float):
         await _seed_base(owner)
         async with role_pool(db, "rag_app") as api:  # 호출 한도 정책은 APP 이 게시(PIPE 는 읽기만)
             await create_limiter(api, publisher=True)
-        await _put_setting(owner, WF, DEFAULT_WORKFLOW_POLICY.model_dump_json())  # 1판
+        await _put_setting(owner, WF, DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump_json())  # 1판
         await _put_setting(owner, PII, DEFAULTS[PII].model_dump_json())
         for k, v in _base_pipe_env(db.dsn("rag_pipeline"), {"SETTINGS_REFRESH_S": str(refresh_s)}).items():
             monkeypatch.setenv(k, v)

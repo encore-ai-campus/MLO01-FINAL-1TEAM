@@ -22,7 +22,8 @@ from test_api_rate_limits import FIN, HR, http, isolated_db
 from rag_api.audit import later
 from rag_shared.auth_context import get_auth_context
 from rag_shared.current_version import KST, today_kst
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
+from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "document_rules_before.json"
 PICKED = uuid.UUID(int=2097)  # 지정 검수자
@@ -51,12 +52,12 @@ NAMES = {str(v): f"<{'/'.join(k) if isinstance(k, tuple) else k}>" for k, v in (
 UUIDS = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
-def policy(picked: bool) -> DocumentWorkflowPolicy:
+def policy(picked: bool) -> UploadReviewPermissions:
     raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     if picked:
         raw["review"]["roles"]["EMPLOYEE"] = {"scope": "own_dept", "doc_types": KINDS, "can_approve": True, "can_reject": False}
         raw["review"]["designated_reviewers"] = [{"user_id": str(PICKED), "dept_codes": ["*"], "doc_types": ["ojt_guide"], "can_approve": True, "can_reject": True}]
-    return DocumentWorkflowPolicy.model_validate(raw)
+    return read_old(raw)
 
 
 class Recorder:

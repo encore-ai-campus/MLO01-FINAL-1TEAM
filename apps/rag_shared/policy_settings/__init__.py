@@ -1,11 +1,13 @@
 """`system_setting` 정책 키 등록부(정책 설정화 계획 0.1 · 0.2). APP · PIPE 가 같은 모델로 저장 때 · 읽을 때 검증한다.
 
 모든 키는 선택 키: 행이 없으면 `DEFAULTS`(= 회사가 안 바꿨을 때의 지금 동작). 키 사이 검증 의존은 없다.
+이름과 모양을 바꾼 키(`MOVED`)는 새 행이 생기기 전까지 옛 행을 바꿔 읽는다. 옛 이름은 읽기만 하고 조회 · 저장에는 나오지 않는다.
 """
 import json
 import logging
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel
 
@@ -15,7 +17,7 @@ from rag_shared.policy_settings.answer_record import DEFAULT_ANSWER_RECORD, Answ
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DEFAULT_REVIEW_CYCLE, DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DEFAULT_DOCUMENT_TERMS, DocumentTermsPolicy
-from rag_shared.policy_settings.document_workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.law_sync import DEFAULT_LAW_SYNC, LawSyncPolicy
@@ -24,11 +26,12 @@ from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryP
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
 from rag_shared.policy_settings.upload_formats import DEFAULT_UPLOAD_FORMATS, UploadFormatsPolicy
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions, from_workflow_policy
 
 log = logging.getLogger(__name__)
 # 옛 환경 변수 → 옮겨 간 자리. 있으면 기동 거부: 회사가 좁힌 파일이 조용히 무시돼 기본값으로 넓어지지 않게(계획 0.3)
 RETIRED_ENV = {
-    "RAG_DOCUMENT_WORKFLOW_POLICY_FILE": "DB system_setting('document_workflow_policy')",
+    "RAG_DOCUMENT_WORKFLOW_POLICY_FILE": "DB system_setting('upload_review_permissions')",
     "QA_HISTORY_PROMPT_TURNS": "DB system_setting('qa_history') 의 prompt_turns",
     "QA_HISTORY_INCLUDE_ASSISTANT": "DB system_setting('qa_history') 의 include_assistant",
     "QA_REWRITE_MODE": "DB system_setting('qa_history') 의 rewrite_mode",
@@ -43,7 +46,7 @@ RETIRED_ENV = {
 }
 
 KEYS: dict[str, type[BaseModel]] = {
-    "document_workflow_policy": DocumentWorkflowPolicy,
+    "upload_review_permissions": UploadReviewPermissions,
     "admin_features": AdminFeatures,
     "feedback_policy": FeedbackPolicy,
     "input_pii_policy": InputPiiPolicy,
@@ -59,9 +62,9 @@ KEYS: dict[str, type[BaseModel]] = {
     "document_permissions": DocumentPermissions,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간은 DB 함수가 읽음
-PIPE_KEYS = ("document_workflow_policy", "input_pii_policy", "request_limits", "upload_formats")
+PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats")
 DEFAULTS: dict[str, BaseModel] = {
-    "document_workflow_policy": DEFAULT_WORKFLOW_POLICY,
+    "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
     "admin_features": AdminFeatures(),
     "feedback_policy": FeedbackPolicy(),
     "input_pii_policy": InputPiiPolicy(),
@@ -78,7 +81,34 @@ DEFAULTS: dict[str, BaseModel] = {
 }
 
 
-POLICY_SQL = "SELECT setting_value::text FROM system_setting WHERE setting_key = $1"
+class Moved(NamedTuple):
+    old_key: str
+    model: type[BaseModel]
+    convert: Callable[[Any], BaseModel]
+
+
+MOVED = {"upload_review_permissions": Moved("document_workflow_policy", DocumentWorkflowPolicy, from_workflow_policy)}  # 새 키 → 옛 모습
+MOVED_TO = {moved.old_key: key for key, moved in MOVED.items()}
+STORED_SQL = "SELECT setting_key, setting_value::text AS val, version FROM system_setting WHERE setting_key = ANY($1::text[])"
+
+
+def stored_keys(keys: Iterable[str]) -> list[str]:
+    """이 키들을 읽을 때 찾을 행의 이름: 옮긴 키는 옛 이름도."""
+    return [name for key in keys for name in ((key, MOVED[key].old_key) if key in MOVED else (key,))]
+
+
+def stored_row(key: str, rows: Mapping[str, Any]) -> str | None:
+    """이 키의 값이 든 행의 이름: 새 행이 있으면 새 행(옛 행은 검사도 하지 않음), 없으면 옛 행, 둘 다 없으면 None(기본값)."""
+    if key in rows:
+        return key
+    return MOVED[key].old_key if key in MOVED and MOVED[key].old_key in rows else None
+
+
+def parse_stored(key: str, name: str, raw: str) -> BaseModel:
+    """`stored_row` 가 고른 행의 값. 틀린 값은 `ValueError`(pydantic)."""
+    if name == key:
+        return parse_setting(key, raw)
+    return MOVED[key].convert(MOVED[key].model.model_validate_json(raw))
 
 
 def parse_setting(key: str, raw_json) -> BaseModel:
@@ -96,32 +126,37 @@ def request_policy(request, key: str) -> BaseModel:
 
 
 async def read_policy(conn, key: str) -> BaseModel:
-    """스냅샷 없이 도는 작업이 DB 에서 바로 읽음. 행이 없으면 기본값, 틀린 값은 `ValueError`(pydantic)."""
-    raw = await conn.fetchval(POLICY_SQL, key)
-    return DEFAULTS[key] if raw is None else parse_setting(key, raw)
+    """스냅샷 없이 도는 작업이 DB 에서 바로 읽음. 행이 없으면 기본값, 틀린 값은 `ValueError`(pydantic).
+    옮긴 키의 두 행은 한 문장으로 읽음: 사이에 첫 저장이 끼어도 섞이지 않게."""
+    rows = {r["setting_key"]: r["val"] for r in await conn.fetch(STORED_SQL, stored_keys([key]))}
+    name = stored_row(key, rows)
+    return DEFAULTS[key] if name is None else parse_stored(key, name, rows[name])
 
 
 def read_policies(rows: Mapping[str, tuple[str, int]], keys: Iterable[str], current=None) -> dict[str, BaseModel]:
     """스냅샷의 정책 키들을 키마다 따로 검증(계획 0.2). `rows` 는 키 → (JSON 글, 판), 없는 키는 기본값.
     `current` 가 없으면(기동) 틀린 키 이름을 대고 멈추고, 있으면(실행 중 갱신) 그 키만 이전 값을 두고 기술 진단 한 줄."""
-    return {key: _read_one(key, rows[key], current) if key in rows else DEFAULTS[key] for key in keys}
+    return {key: _read_one(key, rows, current) for key in keys}
 
 
-def _read_one(key: str, row: tuple[str, int], current) -> BaseModel:
-    raw, version = row
+def _read_one(key: str, rows: Mapping[str, tuple[str, int]], current) -> BaseModel:
+    name = stored_row(key, rows)
+    if name is None:
+        return DEFAULTS[key]
+    raw, version = rows[name]
     try:
-        return parse_setting(key, raw)
+        return parse_stored(key, name, raw)
     except ValueError as e:
         if current is None:
-            raise RuntimeError(f"system_setting('{key}') 값이 이 판의 검증을 통과하지 못했습니다(판 {version})") from e
-    log.warning("정책 설정 키 갱신 실패, 그 키만 이전 값 유지: %s(판 %d)", key, version,
-                extra={"event": "settings.refresh_failed", "key": key, "version": version})
+            raise RuntimeError(f"system_setting('{name}') 값이 이 판의 검증을 통과하지 못했습니다(판 {version})") from e
+    log.warning("정책 설정 키 갱신 실패, 그 키만 이전 값 유지: %s(판 %d)", name, version,
+                extra={"event": "settings.refresh_failed", "key": name, "version": version})
     return getattr(current, key)
 
 
 def used_versions(rows: Mapping[str, tuple[str, int]], keys: Iterable[str], policies: Mapping[str, BaseModel],
                   current=None) -> dict[str, int]:
-    """키마다 지금 쓰는 판(APP · PIPE 공용). 행이 없으면 0, 실행 중 검증 실패로 이전 값을 두면(`read_policies`) 이전 판.
+    """키마다 지금 쓰는 판(APP · PIPE 공용). 행이 없으면(옛 행을 바꿔 읽어도) 0, 실행 중 검증 실패로 이전 값을 두면(`read_policies`) 이전 판.
     저장 응답 · PIPE 동기화가 이 판으로 반영 여부를 견줌."""
     return {key: _used_version(key, rows, policies, current) for key in keys}
 

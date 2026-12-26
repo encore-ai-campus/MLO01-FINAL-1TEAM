@@ -21,10 +21,10 @@ from rag_pipeline import worker
 from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.storage import S3OriginalStore
 from rag_shared.embed_tokens import load_tokenizer
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
 DOC = "IT-FIN-941"
-SET_POLICY = ("INSERT INTO system_setting (setting_key, setting_value) VALUES ('document_workflow_policy', $1::jsonb)"
+SET_POLICY = ("INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_review_permissions', $1::jsonb)"
               " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, version = system_setting.version + 1")
 
 
@@ -58,7 +58,7 @@ def test_a_wrong_policy_never_exhausts_the_job_and_a_warm_worker_keeps_the_last_
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=3) as pool:
             owner = db.owner
             await _prepare_both(owner)
-            await drop_setting_checks(owner, "document_workflow_policy")  # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
+            await drop_setting_checks(owner, "upload_review_permissions")  # 틀린 값을 DB 에 직접 넣음
             w = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, retry_delays_s=(7, 11))
             await _run_due(owner, w, pool, await _review_upload(pool, s3, raw, 1))  # 검수 대기 판 하나(정책은 아직 안 읽음)
             await owner.execute(SET_POLICY, "[1, 2]")
@@ -70,8 +70,7 @@ def test_a_wrong_policy_never_exhausts_the_job_and_a_warm_worker_keeps_the_last_
                 assert row is not None, dict(await outcome(owner, second))
                 assert (row["job_status"], row["attempt_count"]) == ("pending", 0)  # 횟수를 쓰지 않음
                 assert 9 < row["wait"].total_seconds() <= 11  # 마지막 간격으로 다시 봄
-            allow = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
-            allow["upload"]["block_overwrite_pending_review"] = False
+            allow = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json") | {"block_overwrite_pending_review": False}
             await owner.execute(SET_POLICY, json.dumps(allow))  # 고침
             await _run_due(owner, w, pool, second)
             assert (await outcome(owner, second))["outcome"] == "done"  # 고친 값(덮어쓰기 허용)으로 처리

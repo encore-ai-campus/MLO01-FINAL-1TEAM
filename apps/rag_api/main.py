@@ -41,8 +41,8 @@ from rag_shared.errors import install_error_handlers
 from rag_shared.rate_settings import settings_path, startup_settings
 from rag_shared.rate_limits import create_limiter, watch_policy, watch_settings
 from rag_shared.policy_settings import reject_retired_env
+from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.request_limits import RequestLimitsMiddleware
-from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
 AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 쓰기(원문 보기 · 골라 묻기 감사, 답변 기록)를 기다리는 시간 상한. 넘으면 잃은 건수를 알림
@@ -220,12 +220,12 @@ async def lifespan(app: FastAPI):
 
 def create_app(*, auth_resolver: AuthResolver | None = None,
                llm_approval: ApproveTransfer | None = None, mcp_auth_resolver: AuthResolver | None = None,
-               pipe_sync_client=None, workflow_policy: DocumentWorkflowPolicy | None = None) -> FastAPI:
+               pipe_sync_client=None, workflow_policy: UploadReviewPermissions | None = None) -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan)
     app.state.llm_approval = llm_approval
     app.state._injected_pipe_sync_client = pipe_sync_client
     app.state.pipe_sync_client = pipe_sync_client
-    if workflow_policy is not None:  # 시험 통로: 설정 스냅샷의 document_workflow_policy 를 덮음(deps.workflow_policy)
+    if workflow_policy is not None:  # 시험 통로: 설정 스냅샷의 upload_review_permissions 를 덮음(deps.workflow_policy)
         app.state.workflow_policy = workflow_policy
     app.include_router(router)
     app.include_router(admin_router)
