@@ -195,6 +195,7 @@ def test_only_an_unknown_permission_setting_of_a_later_release_stops_the_start(m
                 await reject_unknown_permissions(conn)  # 워커의 계정
                 await _put_setting(db.owner, "x_permissions", '{"비밀": 1}')  # 돌고 있는 앱은 새로 읽어도 멈추지 않음
                 await asyncio.sleep(0.35)
+                assert not [r for r in caplog.records if getattr(r, "event", None) == "settings.unknown_permissions"]
                 with pytest.raises(RuntimeError, match="x_permissions"):
                     await reject_unknown_permissions(conn)
             for running in (app_running, pipe_running):
