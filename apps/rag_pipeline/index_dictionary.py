@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from functools import cached_property
 
 from rag_shared.dictionary_lock import DICTIONARY_LOCK, lock_dictionary  # noqa: F401 (re-exported for pipeline callers)
+from rag_shared.policy.protection import GRADE_A, withheld
 from rag_shared.source_check import KNOWLEDGE_PACKS, SECURITY_LEVELS, _grade_fits_depts, is_nonempty_title
 from rag_shared.tokenize import ConceptTerm, load_dictionary, tokenize_ko, tokenizer_version
 
@@ -94,7 +95,7 @@ class IndexDictionary:
         _load_terms([row for row, _ in self.patterns], self.version)
 
     def concepts(self, source: str, pack: str, readers, grade: str) -> list[str]:
-        if grade == "A" or not readers:
+        if withheld(grade) or not readers:
             return []
         words = source.split()
         present = set(words)
@@ -120,9 +121,9 @@ def index_acl(meta):
     if (not isinstance(pack, str) or pack not in KNOWLEDGE_PACKS or grade not in SECURITY_LEVELS
             or not isinstance(readers, list) or not readers
             or any(not isinstance(reader, str) or not reader.strip() for reader in readers)):
-        return "", (), "A"
+        return "", (), GRADE_A
     if not _grade_fits_depts(grade, readers):
-        return "", (), "A"
+        return "", (), GRADE_A
     return pack, readers, grade
 
 

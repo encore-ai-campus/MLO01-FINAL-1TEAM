@@ -24,6 +24,8 @@ from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
 from rag_shared.laws import NUMBERED_SQL
+from rag_shared.policy.protection import Gate
+from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.version_header import HEAD_CHARS
 
 # 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
@@ -101,7 +103,7 @@ WHERE {where}
   AND ka.assertion_id = ANY({assertion_ids}::uuid[])
   AND ka.status = 'approved'
   AND ka.is_active
-  AND d.security_level <> 'A'
+  AND {derivable}
   AND (ka.evidence_version_id IS NULL OR ka.evidence_version_id = d.current_version_id)
 """
 
@@ -192,7 +194,7 @@ FROM knowledge_assertion ka
 JOIN document d ON d.doc_id = ka.source_doc_id
 JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND ka.status = 'approved' AND ka.is_active
-  AND d.security_level <> 'A'
+  AND {derivable}
   AND ka.relation_type = {relation_type}
   AND ka.subject_key = ANY({frontier}::text[])
   AND (ka.evidence_version_id IS NULL OR ka.evidence_version_id = d.current_version_id)
@@ -207,7 +209,7 @@ FROM knowledge_assertion ka
 JOIN document d ON d.doc_id = ka.source_doc_id
 JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND ka.status = 'approved' AND ka.is_active
-  AND d.security_level <> 'A'
+  AND {derivable}
   AND ka.relation_type = {relation_type}
   AND ka.object_key = ANY({frontier}::text[])
   AND (ka.evidence_version_id IS NULL OR ka.evidence_version_id = d.current_version_id)
@@ -357,7 +359,8 @@ class PgGraphStore:
         if not nodes or limit <= 0:
             return []
         template = GRAPH_STEP_OUT_SQL if direction == "out" else GRAPH_STEP_IN_SQL
-        sql, args = render(template, where=predicate(flt), relation_type=relation_type, frontier=nodes, limit=int(limit))
+        sql, args = render(template, where=predicate(flt), derivable=derivable_sql(), relation_type=relation_type, frontier=nodes,
+                           limit=int(limit))
         async with self.pool.acquire() as conn, isolated_tx(conn, readonly=True):
             await conn.execute(f"SET LOCAL statement_timeout = {int(self.timeout_ms)}")
             rows = await conn.fetch(sql, *args)
@@ -400,7 +403,7 @@ class DocumentStore:
         ids = list(dict.fromkeys(a for a in assertion_ids if a is not None))
         if not ids:
             return {}
-        rows = await _fetch(self.pool, VERIFY_ASSERTIONS_SQL, where=predicate(flt), assertion_ids=ids)
+        rows = await _fetch(self.pool, VERIFY_ASSERTIONS_SQL, where=predicate(flt), derivable=derivable_sql(), assertion_ids=ids)
         return {
             r["assertion_id"]: GraphEdge(
                 r["relation_type"], r["subject_key"], r["object_key"], r["cond"],
@@ -425,14 +428,14 @@ class DocumentStore:
         return {r["doc_id"]: r["title"] for r in rows}
 
     async def graph_targets(self, ctx: AuthContext, packs: list[str], target_ids: Sequence[str], today: date, *,
-                            exclude_grade_a: bool = False
+                            gate: Gate = Gate.READ
                             ) -> tuple[dict[str, bool], dict[str, str], dict[str, str]]:
         """볼 수 있는 문서만: (문서 ID → 현행 포인터가 active 버전을 가리키는지, 문서 ID → 소관 부서, 문서 ID → 제목)."""
         ids = list(dict.fromkeys(target_ids))
         if not ids:
             return {}, {}, {}
         rows = await _fetch(self.pool, GRAPH_TARGETS_SQL, current=current_predicate(today),
-                            where=visible_predicate(ctx, packs, exclude_grade_a=exclude_grade_a), target_ids=ids)
+                            where=visible_predicate(ctx, packs, gate=gate), target_ids=ids)
         return ({r["doc_id"]: r["is_active"] for r in rows}, {r["doc_id"]: r["dept_owner"] for r in rows},
                 {r["doc_id"]: r["title"] for r in rows})
 

@@ -5,7 +5,7 @@
 from collections.abc import Collection
 from typing import Protocol
 
-EXPANDABLE_LEVELS = ("B", "C", "D")  # A급 파생 용어는 적재 금지(CHECK·트리거). 여기서도 한 번 더 막음
+from rag_shared.policy.protection import derivable
 
 
 class ConceptAccess(Protocol):
@@ -22,7 +22,7 @@ def usable_concept(c: ConceptAccess, visible: Collection[str] | None) -> bool:
     """
     if not _is_open(c):
         return False
-    return c.security_level in EXPANDABLE_LEVELS and _is_visible_to(c, visible)
+    return derivable(c.security_level) and _is_visible_to(c, visible)  # A급 파생 용어는 적재 금지(CHECK·트리거). 여기서도 한 번 더 막음
 
 
 def _is_open(c: ConceptAccess) -> bool:

@@ -9,7 +9,7 @@ from rag_pipeline.pack_database import InstallError, insert_rows
 from rag_pipeline.pack_kind import Run
 from rag_pipeline.retag_chunks import SCAN_PREFETCH, changed_chunks, look_again
 from rag_pipeline.retag_sql import LAW_UPDATE, doc_update
-from rag_shared.policy import GRADE_A
+from rag_shared.policy.protection import withheld
 from rag_shared.term_overlap import find_overlap
 from rag_shared.tokenize import dictionary_match_key, tsv_source
 
@@ -83,7 +83,7 @@ def _fits_access(row: dict, source: dict) -> bool:
 def _follow_source(row: dict, source: dict) -> bool:
     """회사가 바꾼 출처 문서를 따라 용어를 끄거나 좁힘. 용어가 먼저 있었으면 DB 트리거(`fn_sync_doc_acl_to_semantics`)가 했을 모양이고,
     그 뒤로는 트리거가 문서를 따라가게 함. 바꿨으면 참."""
-    if source["security_level"] == GRADE_A or source["current_version_id"] is None:
+    if withheld(source["security_level"]) or source["current_version_id"] is None:
         changes = {"is_active": False}
     elif not _fits_access(row, source):
         changes = {"security_level": source["security_level"], "allowed_depts": list(source["allowed_depts"])}

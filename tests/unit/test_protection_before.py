@@ -13,7 +13,7 @@ from rag_api.documents.service import header_allows
 from rag_api.knowledge_engine.acl import acl_predicate, visible_predicate, visible_set
 from rag_pipeline.document_lookup import DocInfo
 from rag_pipeline.ingestion import _can_see
-from rag_shared.policy.protection import read_shield
+from rag_shared.policy.protection import Gate, read_shield
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "protection_before.json"
 ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
@@ -35,8 +35,8 @@ def _people():
 
 def _sql(ctx) -> list:
     return [[sql.text, json.loads(json.dumps(sql.args, default=str))] for sql in (
-        *(acl_predicate(ctx, PACKS, TODAY, exclude_grade_a=no_a) for no_a in (False, True)),
-        *(visible_predicate(ctx, PACKS, "x", exclude_grade_a=no_a) for no_a in (False, True)), _non_outside_grade_a_sql(ctx, "d"))]
+        *(acl_predicate(ctx, PACKS, TODAY, gate=gate) for gate in (Gate.READ, Gate.DERIVE)),
+        *(visible_predicate(ctx, PACKS, "x", gate=gate) for gate in (Gate.READ, Gate.DERIVE)), _non_outside_grade_a_sql(ctx, "d"))]
 
 
 def _header(ctx, level: str, head: str) -> bool:

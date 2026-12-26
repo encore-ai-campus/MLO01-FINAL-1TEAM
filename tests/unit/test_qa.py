@@ -26,6 +26,7 @@ from rag_api.qa import service
 from rag_api.rules import values
 from rag_api.settings.departments import QADepartments
 from rag_api.shared.config import Config
+from rag_shared.policy.protection import Gate
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 from asgi_client import post
 from fakes import QA_SETTINGS, FakeLLM
@@ -67,16 +68,16 @@ class FakeEngine:
         # 볼 수 없는 현행 문서 → 등급(감사 ACL_DENIED 대상). 집합으로 주면 B급
         self.hidden, self.hidden_calls = hidden if isinstance(hidden, dict) else dict.fromkeys(hidden, "B"), []
         self.queries, self.visible_calls, self.graph_calls, self.todays, self.stale = [], [], [], [], set()
-        self.visible_exclude_a, self.graph_exclude_a = [], []
+        self.visible_gates, self.graph_gates = [], []
 
     async def retrieve(self, q, ctx, *, today):
         self.queries.append(q)
         self.todays.append(today)
         return self.results[min(len(self.queries), len(self.results)) - 1]
 
-    async def visible_doc_ids(self, doc_ids, ctx, *, today, exclude_grade_a=False):
+    async def visible_doc_ids(self, doc_ids, ctx, *, today, gate=Gate.READ):
         self.visible_calls.append(doc_ids)
-        self.visible_exclude_a.append(exclude_grade_a)
+        self.visible_gates.append(gate)
         self.todays.append(today)
         return [d for d in doc_ids if d in self.visible]
 
@@ -93,9 +94,9 @@ class FakeEngine:
         self.todays.append(today)
         return self.hints
 
-    async def procedure_graph(self, doc_ids, ctx, *, today, exclude_grade_a=False):
+    async def procedure_graph(self, doc_ids, ctx, *, today, gate=Gate.READ):
         self.graph_calls.append(doc_ids)
-        self.graph_exclude_a.append(exclude_grade_a)
+        self.graph_gates.append(gate)
         self.todays.append(today)
         return [GraphItem(d, {"conflicts": self.graph[d]}) for d in doc_ids if d in self.graph]
 
@@ -968,24 +969,24 @@ def test_from_ojt_requires_strict_bool():
         assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_FAILED"
 
 
-def test_from_ojt_propagates_exclude_grade_a_to_all_engine_paths_without_false_audit():
-    # 1차 검색 근거 부족 → previous_query 완화 재검색 → LLM 답변 + procedure_graph 경로까지 모두 exclude_grade_a=True 전파
+def test_from_ojt_propagates_derive_gate_to_all_engine_paths_without_false_audit():
+    # 1차 검색 근거 부족 → previous_query 완화 재검색 → LLM 답변 + procedure_graph 경로까지 모두 Gate.DERIVE 전파
     pool = AuditPool()
     engine = FakeEngine(result([chunk("A", lexemes=())]), result([chunk("A")]), visible={"A"}, hidden={})
     r = ask(engine, llm=FakeLLM(), pool=pool, doc_ids=["A", "GRADE_A_OWN"], previous_query="법인카드", from_ojt=True)
     assert r.result == "answered"
-    assert engine.visible_exclude_a == [True]
-    assert [q.exclude_grade_a for q in engine.queries] == [True, True]
-    assert engine.graph_exclude_a == [True]
+    assert engine.visible_gates == [Gate.DERIVE]
+    assert [q.gate for q in engine.queries] == [Gate.DERIVE, Gate.DERIVE]
+    assert engine.graph_gates == [Gate.DERIVE]
     assert engine.hidden_calls == [["GRADE_A_OWN"]]
     assert pool.rows == []  # 권한 있는 A급이 from_ojt 로 빠진 경우 hidden 에 들지 않아 acl_denied 0건
 
     # 기본(from_ojt=False)은 모두 False
     engine_off = FakeEngine(result([chunk("A")]), visible={"A"})
     assert ask(engine_off, llm=FakeLLM(), doc_ids=["A"]).result == "answered"
-    assert engine_off.visible_exclude_a == [False]
-    assert [q.exclude_grade_a for q in engine_off.queries] == [False]
-    assert engine_off.graph_exclude_a == [False]
+    assert engine_off.visible_gates == [Gate.READ]
+    assert [q.gate for q in engine_off.queries] == [Gate.READ]
+    assert engine_off.graph_gates == [Gate.READ]
 
 
 def test_retry_keeps_authorization_scope_and_explicit_doc_ids_immutable():
@@ -997,7 +998,7 @@ def test_retry_keeps_authorization_scope_and_explicit_doc_ids_immutable():
     class RecordingEngine(FakeEngine):
         async def retrieve(self, q, ctx, *, today):
             seen_scopes.append(
-                authorization_scope(ctx, active_packs(ctx, q.include_benchmark), today, exclude_grade_a=q.exclude_grade_a)
+                authorization_scope(ctx, active_packs(ctx, q.include_benchmark), today, gate=q.gate)
             )
             return await super().retrieve(q, ctx, today=today)
 
@@ -1008,4 +1009,4 @@ def test_retry_keeps_authorization_scope_and_explicit_doc_ids_immutable():
     assert seen_scopes[0] == seen_scopes[1]
     assert engine.queries[0].doc_ids == engine.queries[1].doc_ids == ("A", "B")
     assert engine.queries[0].include_benchmark is False and engine.queries[1].include_benchmark is False
-    assert engine.queries[0].exclude_grade_a is True and engine.queries[1].exclude_grade_a is True
+    assert engine.queries[0].gate is Gate.DERIVE and engine.queries[1].gate is Gate.DERIVE

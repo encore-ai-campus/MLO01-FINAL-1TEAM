@@ -18,6 +18,7 @@ from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, Ke
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
 from rag_api.shared.config import Config
+from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_cycle import review_due_on
 from rag_shared.tokenize import current_dict_version, tokenize_ko
@@ -143,7 +144,7 @@ class KnowledgeEngine:
         cfg = self.cfg
         packs = active_packs(ctx, q.include_benchmark)
         flt = access_filter(ctx, packs, today, dept_filter=q.dept_filter, doc_types=q.doc_types,
-                            doc_ids=q.doc_ids, exclude_grade_a=q.exclude_grade_a)
+                            doc_ids=q.doc_ids, gate=q.gate)
 
         # 첫 await 전까지 토큰화·확장을 끝내 사전이 중간에 바뀌어도 한 판으로 처리
         dict_version = current_dict_version()
@@ -385,12 +386,12 @@ class KnowledgeEngine:
         return sorted(rows, key=lambda r: order[r["doc_id"]])
 
     async def visible_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
-                              exclude_grade_a: bool = False) -> list[str]:
+                              gate: Gate = Gate.READ) -> list[str]:
         """고른 문서 중 요청자가 볼 수 있는 현행 문서(활성 팩, 벤치마크 제외). 순서는 받은 대로."""
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
             return []
-        flt = access_filter(ctx, active_packs(ctx, False), today, doc_ids=ids, exclude_grade_a=exclude_grade_a)
+        flt = access_filter(ctx, active_packs(ctx, False), today, doc_ids=ids, gate=gate)
         visible = await self.store.visible_docs(flt)
         return [d for d in ids if d in visible]
 
@@ -431,13 +432,13 @@ class KnowledgeEngine:
         return [h[2] for h in sorted(hits)][: self.cfg.discover_hint_limit]
 
     async def procedure_graph(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
-                              exclude_grade_a: bool = False) -> list[GraphItem]:
+                              gate: Gate = Gate.READ) -> list[GraphItem]:
         """요청 문서(볼 수 있는 현행 문서만)의 협업 그래프(설계 §5). 가리키는 문서는 한 번에 조회."""
         packs = active_packs(ctx, False)
-        scope = authorization_scope(ctx, packs, today, exclude_grade_a=exclude_grade_a)
+        scope = authorization_scope(ctx, packs, today, gate=gate)
         metas = await self._graph_meta(AccessFilter(scope, SearchCriteria()), doc_ids)
         targets = set().union(*map(_referenced_ids, metas.values()))
         visible, owners, titles = (
-            await self.store.graph_targets(ctx, packs, sorted(targets), today, exclude_grade_a=exclude_grade_a)
+            await self.store.graph_targets(ctx, packs, sorted(targets), today, gate=gate)
             if targets else ({}, {}, {}))
         return [GraphItem(d, filter_graph(d, metas[d], visible, owners, titles)) for d in doc_ids if metas.get(d)]

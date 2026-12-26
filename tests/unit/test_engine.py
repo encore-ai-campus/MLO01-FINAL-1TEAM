@@ -21,6 +21,7 @@ from rag_api.knowledge_engine.types import DiscoverHint, GraphItem, KeywordToken
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
+from rag_shared.policy.protection import Gate, Shield
 from rag_shared.tokenize import ConceptTerm, load_dictionary
 from rag_shared.policy_settings import DEFAULTS
 
@@ -202,9 +203,9 @@ class FakePorts:
                 ports.calls["graph_docs"] = (flt, list(doc_ids))
                 return {d: ports._graph_docs[d] for d in doc_ids if d in ports._graph_docs}
 
-            async def graph_targets(self, ctx, packs, target_ids, today, *, exclude_grade_a=False):
+            async def graph_targets(self, ctx, packs, target_ids, today, *, gate=Gate.READ):
                 ports.calls["graph_targets"] = (ctx, list(packs), list(target_ids), today)
-                ports.calls["graph_targets_exclude_grade_a"] = exclude_grade_a
+                ports.calls["graph_targets_gate"] = gate
                 return ports._graph_targets
 
             async def visible_docs(self, flt):
@@ -986,7 +987,7 @@ def test_pg_law_vector_widens_hnsw_only_for_laws():
     assert kw_pool.executed == [] and law_kw_pool.executed == ["SET LOCAL plan_cache_mode = 'force_custom_plan'"]
 
 
-def test_exclude_grade_a_propagates_across_retrieve_visible_docs_and_procedure_graph():
+def test_derive_gate_propagates_across_retrieve_visible_docs_and_procedure_graph():
     ev = UUID(int=99)
     edges = [GraphEdge("precedes", "SRC", "STEP", "{}", "SRC", ev, UUID(int=101)),
              GraphEdge("conflictsWith", "SRC", "CONF", '{"clause_pair":"a","priority_rule":"b"}', "SRC", ev, UUID(int=102))]
@@ -1001,22 +1002,22 @@ def test_exclude_grade_a_propagates_across_retrieve_visible_docs_and_procedure_g
         visible_docs={"SRC": "B"},
     )
     eng = p.engine()
-    asyncio.run(eng.retrieve(RetrievalQuery("지결", strategy="graph_hybrid", exclude_grade_a=True), HR, today=D1))
+    asyncio.run(eng.retrieve(RetrievalQuery("지결", strategy="graph_hybrid", gate=Gate.DERIVE), HR, today=D1))
     for key in ("keyword", "vector", "hydrate_chunks", "graph_docs", "step_edges", "verify_assertions", "representative"):
-        assert p.calls[key][0].exclude_grade_a is True, key
+        assert p.calls[key][0].shield == Shield("A", None), key
 
-    asyncio.run(eng.visible_doc_ids(["SRC"], HR, today=D1, exclude_grade_a=True))
-    assert p.calls["visible_docs"][0].exclude_grade_a is True
+    asyncio.run(eng.visible_doc_ids(["SRC"], HR, today=D1, gate=Gate.DERIVE))
+    assert p.calls["visible_docs"][0].shield == Shield("A", None)
 
-    asyncio.run(eng.procedure_graph(["SRC"], HR, today=D1, exclude_grade_a=True))
-    assert p.calls["graph_docs"][0].exclude_grade_a is True
-    assert p.calls["step_edges"][0].exclude_grade_a is True
-    assert p.calls["verify_assertions"][0].exclude_grade_a is True
-    assert p.calls["graph_targets_exclude_grade_a"] is True
+    asyncio.run(eng.procedure_graph(["SRC"], HR, today=D1, gate=Gate.DERIVE))
+    assert p.calls["graph_docs"][0].shield == Shield("A", None)
+    assert p.calls["step_edges"][0].shield == Shield("A", None)
+    assert p.calls["verify_assertions"][0].shield == Shield("A", None)
+    assert p.calls["graph_targets_gate"] is Gate.DERIVE
 
     asyncio.run(eng.procedure_graph(["SRC"], HR, today=D1))
-    assert p.calls["graph_docs"][0].exclude_grade_a is False
-    assert p.calls["graph_targets_exclude_grade_a"] is False
+    assert p.calls["graph_docs"][0].shield is None
+    assert p.calls["graph_targets_gate"] is Gate.READ
 
 
 def test_engine_caches_embedder_signature_at_init(monkeypatch):

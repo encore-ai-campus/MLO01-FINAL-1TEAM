@@ -22,6 +22,7 @@ from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_api.shared.llm import LLMClient
 from rag_shared.cleanse import PII_BLOCK
+from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 from test_embed_egress import (EMBED_URL, HISTORY_SCOPE, PREV_MARK, QUESTION_SCOPE, REMOTE, embed_policy_spy, embed_rule,
@@ -391,7 +392,7 @@ def test_12_conversation_history_tag_escape_and_500char_inert():
 
 
 def test_13_from_ojt_multiturn_excludes_grade_a():
-    """시나리오 13: from_ojt=True 멀티턴에서 retrieve·visible_doc_ids·procedure_graph 모두 exclude_grade_a=True."""
+    """시나리오 13: from_ojt=True 멀티턴에서 retrieve·visible_doc_ids·procedure_graph 모두 Gate.DERIVE."""
     c = chunk("FIN-1", lexemes=tokenize_ko("법인카드 정산 한도"))
     engine = FakeEngine(result([c]), visible={"FIN-1"})
     llm = FakeLLM(rewrite_reply={"standalone_query": "법인카드 정산 한도", "is_followup": True})
@@ -403,9 +404,9 @@ def test_13_from_ojt_multiturn_excludes_grade_a():
         from_ojt=True,
     )
     assert r.result == "answered"
-    assert engine.queries[0].exclude_grade_a is True
-    assert engine.visible_exclude_a == [True]
-    assert engine.graph_exclude_a == [True]
+    assert engine.queries[0].gate is Gate.DERIVE
+    assert engine.visible_gates == [Gate.DERIVE]
+    assert engine.graph_gates == [Gate.DERIVE]
 
 
 # --- 14~17. 폴백 · TransferPolicy · rule_rewrite · 하위 호환 ------------------------------------------------

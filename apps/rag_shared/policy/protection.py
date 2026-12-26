@@ -10,6 +10,7 @@ from enum import Enum
 from typing import Any, Literal
 
 from rag_shared.auth_context import AuthContext
+from rag_shared.source_check import SECURITY_LEVELS
 
 GRADE_A = "A"
 # 정책 편집 · 감사 조회 · 사전 편집 역할의 상한, 신고 검수 `scope: all` 을 받는 역할(행 거르기 전, 계획 1.2)
@@ -18,6 +19,7 @@ ADMIN = "ADMIN"
 
 class Gate(Enum):
     READ = "read"  # ⓐ1 검색 · 답변 · 원문 · 지난 판 한 건, 같은 조건을 쓰는 신고 인용 · 그래프가 가리키는 문서
+    DERIVE = "derive"  # ⓐ2 소속과 상관없이 쓰지 않음: 그래프의 출처 · 개념 태그 · 질의 확장 · 사전 · 팩 · 내보내기 · 지난 판 검색 · OJT 에서 온 질문
 
 
 @dataclass(frozen=True)
@@ -32,12 +34,12 @@ PROTECTION = Protection()
 
 @dataclass(frozen=True)
 class Shield:
-    """한 사람에게 걸 조건: 보호 등급 문서는 허용 부서가 `depts` 와 겹칠 때만."""
+    """한 사람에게 걸 조건: 보호 등급 문서는 허용 부서가 `depts` 와 겹칠 때만. `depts` 가 None 이면 누구도."""
     grade: str
-    depts: tuple[str, ...]
+    depts: tuple[str, ...] | None
 
     def lets(self, level: Any, allowed_depts: Collection[str]) -> bool:
-        return level != self.grade or not set(self.depts).isdisjoint(allowed_depts)
+        return level != self.grade or (self.depts is not None and not set(self.depts).isdisjoint(allowed_depts))
 
 
 def own_depts(ctx: AuthContext) -> tuple[str, ...]:
@@ -50,6 +52,21 @@ def read_shield(ctx: AuthContext) -> Shield | None:
     if ctx.status == "ACTIVE" and ctx.dept_code in PROTECTION.reader_depts:
         return None
     return Shield(PROTECTION.grade, own_depts(ctx))
+
+
+def derive_shield() -> Shield:
+    """ⓐ2 의 조건: 누구에게도."""
+    return Shield(PROTECTION.grade, None)
+
+
+def withheld(level: Any) -> bool:
+    """ⓐ2 에서 쓰지 않는 등급인지. 등급을 모르는 값은 False 라, 읽을 수 없는 값을 닫아야 하는 자리는 `derivable`."""
+    return level == PROTECTION.grade
+
+
+def derivable(level: Any) -> bool:
+    """ⓐ2 에 쓸 수 있다고 아는 등급인지. 모르는 값은 False."""
+    return level in SECURITY_LEVELS and not withheld(level)
 
 
 def denial_reason(*levels: Any) -> Literal["grade_a_denied", "dept_forbidden"]:

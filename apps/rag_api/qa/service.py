@@ -26,7 +26,7 @@ from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanit
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
-from rag_shared.policy import denial_reason
+from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.source_check import COMMON_DEPT
@@ -146,9 +146,10 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                                     suggested_questions=settings.qa_departments.ojt_questions.get(ctx.dept_code or "", []),
                                     related_laws=laws, status=status, trace_id=trace_id)
 
+    gate = Gate.DERIVE if req.from_ojt else Gate.READ
     doc_ids: tuple[str, ...] = ()
     if req.doc_ids:  # 고른 문서 안에서만(5-13). 볼 수 없거나 현행이 아닌 문서는 알리지 않고 뺌
-        visible = await engine.visible_doc_ids(req.doc_ids, ctx, today=today, exclude_grade_a=req.from_ojt)
+        visible = await engine.visible_doc_ids(req.doc_ids, ctx, today=today, gate=gate)
         denied = [d for d in dict.fromkeys(req.doc_ids) if d not in visible]
         # 뺀 문서 중 현행·활성 팩인데 볼 수 없는 문서만 감사 로그 ACL_DENIED 한 줄씩(없는 ID·옛 문서는 거짓 기록이라 안 남김).
         # from_ojt 로 빠진 A급은 권한 거부가 아니므로 hidden_doc_ids(실제 거부만)에 들지 않아 acl_denied 를 남기지 않음.
@@ -211,7 +212,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     question_text = req.question if search_query != req.question else None  # 검색 글에 앞 대화가 섞였을 때만
     if rewrite_res.source == "llm" and rewrite_res.is_followup:
         res = await engine.retrieve(
-            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True, exclude_grade_a=req.from_ojt,
+            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True, gate=gate,
                            question_text=question_text),
             ctx, today=today,
         )
@@ -227,14 +228,14 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     elif rewrite_res.source == "rule":
         res = await engine.retrieve(
             RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True,
-                           exclude_grade_a=req.from_ojt, law_text=question_text, question_text=question_text),
+                           gate=gate, law_text=question_text, question_text=question_text),
             ctx, today=today,
         )
         laws = res.related_laws
         lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)
     else:
         res = await engine.retrieve(
-            RetrievalQuery(req.question, strategy, doc_ids=doc_ids, with_laws=True, exclude_grade_a=req.from_ojt),
+            RetrievalQuery(req.question, strategy, doc_ids=doc_ids, with_laws=True, gate=gate),
             ctx, today=today,
         )
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
@@ -246,7 +247,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         if prev:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
             res = await engine.retrieve(
                 RetrievalQuery(f"{prev[0].content} {req.question}", strategy, doc_ids=doc_ids,
-                               exclude_grade_a=req.from_ojt, question_text=req.question),
+                               gate=gate, question_text=req.question),
                 ctx, today=today,
             )
             lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)  # 코사인은 재검색 결과의 벡터 1위
@@ -276,7 +277,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     owners = {c.doc.doc_id: c.doc.dept_owner for c in evidence}
     titles = {c.doc.doc_id: c.doc.title for c in evidence}
     graph = {g.source_doc_id: g.meta.get("conflicts", [])
-             for g in await engine.procedure_graph(list(owners), ctx, today=today, exclude_grade_a=req.from_ojt)}
+             for g in await engine.procedure_graph(list(owners), ctx, today=today, gate=gate)}
     base = {d for d in (ctx.dept_code, *ctx.extra_depts, *analysis.depts) if d}  # 기준 부서(qa.md §3 R2)
     # 주 · 보조 근거 우선(R1)은 시스템 프롬프트 2번 규칙. 충돌 병기(R2)는 쌍의 두 문서가 모두 근거에 있을 때만 <CONFLICT_RULES> 에
     # (기준서 1.1 "상위 5개 결과로 임의 충돌 추측 금지"). 상대를 더 불러오지 않음

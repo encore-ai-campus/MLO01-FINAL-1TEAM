@@ -11,7 +11,7 @@ from rag_api.contracts.search import ArchiveHit, ArchiveSearchRequest, ArchiveSe
 from rag_api.documents.service import HEAD_CHARS, header_allows, version_level
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, visible_set
 from rag_shared.current_version import today_kst
-from rag_shared.policy.protection import Shield, read_shield
+from rag_shared.policy.protection import Gate, Shield, read_shield, withheld
 from rag_shared.source_check import is_nonempty_title
 from rag_shared.sql import Sql, render
 from rag_shared.tokenize import tokenize_ko
@@ -198,7 +198,7 @@ ORDER BY inputs.n
 
 
 def archive_where(req: ArchiveSearchRequest, ctx: AuthContext, today: date) -> Sql:
-    where = acl_predicate(ctx, active_packs(ctx, False), today, exclude_grade_a=True)
+    where = acl_predicate(ctx, active_packs(ctx, False), today, gate=Gate.DERIVE)
     if req.doc_id is not None:
         where += Sql(" AND d.doc_id = $?", (req.doc_id,))
     if req.as_of_date is not None:
@@ -221,7 +221,7 @@ def body_start(row, depts: list[str] | None, shield: Shield | None) -> tuple[int
         return None
     if head.startswith(("---\n", "---\r")) and not meta:
         return None  # The opener exists, but there is no readable header within HEAD_CHARS.
-    if version_level(meta, row["security_level"]) == "A":
+    if withheld(version_level(meta, row["security_level"])):
         return None
     if not row["is_current"] and not header_allows(head, depts, shield, row["security_level"], meta):
         return None

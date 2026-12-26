@@ -41,7 +41,7 @@ from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import Edit, _pii
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
-from rag_shared.policy import GRADE_A
+from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import Sql, render
 
 # 있는 개념 후보(작업 종류나 op 어느 한쪽이라도)는 개념 출처도 숨김에 걸림. hidden_doc_ids = 내용(values · before)의 관련 문서
@@ -59,10 +59,10 @@ WHERE t.task_type = ANY({types}::text[])
   {filters}
 {tail}
 """
-# 출처 문서의 지금 열람 값. A급({grade_a})이거나 현행 판이 없으면 행 없음
+# 출처 문서의 지금 열람 값. A급({derivable} 이 뺌)이거나 현행 판이 없으면 행 없음
 SOURCE_DOC_SQL = """
 SELECT security_level, allowed_depts FROM document
-WHERE doc_id = {doc_id} AND security_level <> {grade_a} AND current_version_id IS NOT NULL FOR SHARE
+WHERE doc_id = {doc_id} AND {derivable} AND current_version_id IS NOT NULL FOR SHARE
 """
 DECIDE_SQL = "UPDATE review_task SET status = $2, decided_by = $3, decision_note = $4, decided_at = now() WHERE task_id = $1"
 
@@ -189,7 +189,7 @@ async def _locked_pending(conn, edit: Edit, task_id: UUID) -> dict:
 async def _source_acl(conn, doc_id: str) -> dict:
     """출처 문서의 지금 열람 값(후보에 적힌 값은 쓰지 않음). A급이거나 현행 판이 없으면 409(계획 2.1 승인 규칙 2)."""
     await lock_dictionary(conn, shared=False)  # 문서 행 잠금보다 먼저(dictionary_lock 순서)
-    sql, args = render(SOURCE_DOC_SQL, doc_id=doc_id, grade_a=GRADE_A)
+    sql, args = render(SOURCE_DOC_SQL, doc_id=doc_id, derivable=derivable_sql("document"))
     doc = await conn.fetchrow(sql, *args)
     if doc is None:
         raise _conflict("SOURCE_UNAVAILABLE", "출처 문서가 A급이거나 현행 판이 없습니다.")

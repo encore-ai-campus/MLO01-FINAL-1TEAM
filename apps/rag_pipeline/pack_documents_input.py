@@ -7,7 +7,7 @@ from operator import itemgetter
 from rag_pipeline.pack_guard import refuse_company_document
 from rag_pipeline.pack_model import Id, Input, LongId, Nonempty, PackDocument, PackRejected, Sha, Split, Version, jsonl
 from rag_shared.pack_validation import DOC_CHUNK_KEYS, group_chunks, unique_index
-from rag_shared.policy import GRADE_A
+from rag_shared.policy.protection import GRADE_A, withheld
 from rag_shared.source_check import security_level, validate_source
 from rag_shared.version_header import content_hash, parse_source, version_id
 
@@ -44,7 +44,7 @@ def _check_header(row: dict, meta: dict) -> None:
     if meta.get("version_status", "active") != "active":
         raise PackRejected(f"{row['doc_id']}: only the current version may be packed")
     refuse_company_document(meta)
-    if security_level(meta) == GRADE_A:
+    if withheld(security_level(meta)):
         raise PackRejected(f"{row['doc_id']}: grade {GRADE_A} documents are not packed")
 
 

@@ -351,7 +351,7 @@ def test_age_maintenance_rebuild_and_prune_dry_run_and_idempotency():
                 self.events.append("age_merge")
                 self.age_ids.add(json.loads(args[0])["assertion_id"])
 
-    assert "(v.effective_to IS NULL OR v.effective_to >= $1)" in ACTIVE_ASSERTIONS_SQL
+    assert "(v.effective_to IS NULL OR v.effective_to >= {as_of})" in ACTIVE_ASSERTIONS_SQL
     assert "MERGE (s)-[r:PRECEDES {assertion_id: $assertion_id}]->(o)" in merge_edge_cypher_sql("rag_graph", "precedes")
 
     # 1. prune --dry-run 은 AGE 삭제 0건 + 단일 TX 내 age_ids 선조회 → pg_active 후조회 순서 고정
