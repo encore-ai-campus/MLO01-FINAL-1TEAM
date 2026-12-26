@@ -9,7 +9,7 @@ from test_upload_review_same_as_before import ACCESS, DOCS, PEOPLE
 
 from rag_pipeline import ingestion
 from rag_shared.policy.permission import granted
-from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions
 from rag_shared.workflow_policy import capabilities_for, evaluate_upload
 
 
@@ -42,6 +42,15 @@ def test_new_versions_are_asked_as_they_are_and_as_they_will_be():
             assert opened == (answer.refused is None)
             answers.add(opened)
     assert answers == {True, False}
+
+
+def test_direct_publishing_in_ones_own_department_means_nothing_without_a_department():
+    """자기 부서에 바로 게시하는 줄만 받은 사람: 주 부서가 비면 바로 게시도 없는 것으로 알림."""
+    policy = UploadReviewPermissions.model_validate({"rules": [{"who": {"roles": ["EMPLOYEE"]}, "scope": "own_dept", "actions": ["upload_new", "publish_new"]}],
+                                                     "deny": [], "block_overwrite_pending_review": True})
+    keys = ("can_upload", "always_requires_review", "auto_publish_doc_types", "allowed_modes")
+    assert [capabilities_for(policy, person("EMPLOYEE", None))[key] for key in keys] == [False, True, [], []]
+    assert [capabilities_for(policy, person("EMPLOYEE", "FIN"))[key] for key in ("can_upload", "always_requires_review")] == [True, False]
 
 
 def test_own_dept_is_told_as_the_real_department():

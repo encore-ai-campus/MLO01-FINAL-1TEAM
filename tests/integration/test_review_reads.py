@@ -104,3 +104,22 @@ def test_a_running_approval_is_told_only_to_those_who_can_approve():
                 await conn.close()
 
     asyncio.run(run())
+
+
+def test_a_pending_version_of_an_unknown_type_is_asked_as_the_type_it_has_now():
+    """머리말의 종류가 모르는 값인 대기 판: 문서의 지금 종류를 맡은 사람이 봄. 승인하면 워커가 막으므로 반려할 수 있어야 함."""
+    async def run():
+        async with seeded() as db:
+            await db.owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'doc_type: ojt_guide', 'doc_type: memo') WHERE version_id = $1", VERSIONS["R-SELF", "v1.0"])
+            conn = await asyncpg.connect(db.dsn("rag_app"), server_settings={"timezone": "Asia/Seoul"})
+            try:
+                call = Tries(conn)
+                for kind, want in (("ojt_guide", (True, 200, 200)), ("official_policy", (False, 404, 404))):
+                    call.rules([ADMIN_ALL], {"roles": {"DEPT_MANAGER": {"scope": "own_dept", "doc_types": [kind], "can_approve": True, "can_reject": True}}})
+                    listed = await call("fin", "GET", "?view=review")
+                    rejected = await call("fin", "POST", diff("R-SELF", "v1.0").replace("diff", "reject"), {"reason": "종류가 틀림"})
+                    assert ("R-SELF" in [d["doc_id"] for d in listed["body"]["documents"]], (await call("fin", "GET", diff("R-SELF", "v1.0")))["status"], rejected["status"]) == want
+            finally:
+                await conn.close()
+
+    asyncio.run(run())

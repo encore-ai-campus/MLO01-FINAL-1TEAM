@@ -157,3 +157,25 @@ def test_the_app_says_at_startup_that_the_old_name_was_changed_later(monkeypatch
             assert await said() == []
 
     asyncio.run(run())
+
+
+def test_the_first_save_repairs_an_old_row_that_turned_wrong_while_running(monkeypatch):
+    """도는 중에 DB 를 직접 고쳐 틀려진 옛 값: 쓰던 규칙을 그대로 쓰고 목록에 틀렸다고 알리며, 새 이름의 첫 저장이 되고 감사의 앞 값에는 저장돼 있던 글이 남음."""
+    async def run():
+        async with isolated_db() as db:
+            await _seed_base(db.owner)
+            await drop_setting_checks(db.owner, OLD_KEY)
+            await _put_setting(db.owner, OLD_KEY, json.dumps(company()))
+            async with app_running(db, monkeypatch) as (app, client):
+                wrong = {"upload": {"roles": "모두"}}
+                await _put_setting(db.owner, OLD_KEY, json.dumps(wrong))
+                await asyncio.sleep(0.35)
+                seen = await item(client)
+                assert (seen["is_valid"], seen["version"], seen["is_default"], seen["value"]) == (False, 0, False, read_old(company()).model_dump(mode="json"))
+                r = await client.put(f"{POLICIES_URL}/{KEY}", headers=ADMIN, json={"version": 0, "value": DEFAULTS[KEY].model_dump(mode="json"), "reason": "고침"})
+                assert (r.status_code, r.json()["version"]) == (200, 1), r.text
+                [saved] = await _policy_audits(db.owner)
+                assert (saved["before_version"], saved["before"]) == (0, wrong)
+                assert (await item(client))["is_valid"] is True and app.state.settings_snapshot.upload_review_permissions == DEFAULTS[KEY]
+
+    asyncio.run(run())
