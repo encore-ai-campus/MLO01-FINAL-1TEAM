@@ -30,6 +30,7 @@ from rag_pipeline.storage import (
     StorageTransientError,
 )
 from rag_shared.auth_context import get_auth_context
+from rag_shared.embed_check import EmbeddingModelMismatch, require_model
 from rag_shared.embed_tokens import load_tokenizer
 
 FIN = f"SELECT user_id FROM user_account WHERE login_id = '{LOGIN['fin']}'"
@@ -821,3 +822,32 @@ def test_new_version_of_an_abandoned_document_clears_the_abandoned_mark(with_poo
         return await pool.fetchrow("SELECT is_abandoned, abandoned_at, title FROM document WHERE doc_id = 'IT-FIN-850'")
     d = with_pool(go)
     assert (d["is_abandoned"], d["abandoned_at"], d["title"]) == (False, None, "다시 다듬은 판")
+
+
+def test_a_worker_that_finds_another_model_later_stops_and_leaves_the_job(with_pool, tok, test_dsn):
+    """시작할 때 임베딩 서버가 꺼져 있던 워커: 서버가 없으면 다시 시도, 다른 모델이면 아무것도 저장하지 않고 멈춤. 작업은 실패로 끝나지 않음."""
+    class Server(CountingEmbedder):
+        up = False
+
+        def embed_query(self, text):
+            if not self.up:
+                raise openai.APIConnectionError(request=None)
+            return [1.0] + [0.0] * 1023
+
+    async def go(pool):
+        store, server = MemoryOriginalStore(), Server()
+        job = await upload(pool, store, doc("IT-FIN-883"), "IT-FIN-883")
+        w = make(pool, store, tok, require_model(server), retry_delays_s=(0.01, 0.01, 0.01), poll_s=0.01)
+        async with pool.acquire() as conn:
+            assert await w.run_once(conn)
+        row = await pool.fetchrow("SELECT job_status, attempt_count FROM pipeline_job WHERE job_id = $1", uuid.UUID(job.job_id))
+        assert tuple(row) == ("pending", 1)
+        await asyncio.sleep(0.05)
+        server.up = True
+        with pytest.raises(EmbeddingModelMismatch):
+            await asyncio.wait_for(w.loop(test_dsn, asyncio.Event()), 10)
+        assert server.calls == [] and await result(pool, job) is None
+        assert await w.take_over() == 1  # 다음 워커가 이어받음
+        await run_all(pool, make(pool, store, tok))
+        assert (await result(pool, job))["outcome"] == "done"
+    with_pool(go)

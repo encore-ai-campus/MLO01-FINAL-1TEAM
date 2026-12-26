@@ -1,4 +1,4 @@
-"""온라인 질의 임베딩의 원격 전송 경계(`PolicyCheckedEmbedder` · `_warm_up` 로컬 제한) 단위 시험."""
+"""온라인 질의 임베딩의 원격 전송 경계(`PolicyCheckedEmbedder` · 시작할 때의 확인) 단위 시험."""
 import asyncio
 from datetime import datetime
 import json
@@ -206,7 +206,7 @@ def test_lifespan_skips_warmup_and_warns_for_unapproved_remote_embedding(monkeyp
     monkeypatch.setattr(main, "OpenAIEmbeddingClient", SpyEmbedder)
     run = startup_runner(monkeypatch, main.create_app)
 
-    # 원격 임베딩 미승인: _warm_up 호출 0건 + startup.embed_egress 경고 1건
+    # 원격 임베딩 미승인: 미리 부르기 0건 + startup.embed_egress 경고 1건
     with caplog.at_level(logging.WARNING, logger="rag_api.main"):
         app = run(VECTOR_CHANNEL_ENABLED="true", EMBED_BASE_URL="https://embed.example.test/v1")
     assert warmed == []

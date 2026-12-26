@@ -27,6 +27,7 @@ from rag_pipeline.pack_input import load_pack
 from rag_pipeline.pack_knowledge_input import TERMS
 from rag_pipeline.pack_vectors import vector_row
 from rag_shared.chunking import Chunk, chunk_markdown
+from rag_shared.embed_check import require_model
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256, load_verified_tokenizer
 from rag_shared.embedding import OpenAIEmbeddingClient
 
@@ -148,7 +149,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     tokenizer = load_verified_tokenizer(args.tokenizer, KURE_V3_TOKENIZER_SHA256)
-    client = OpenAIEmbeddingClient(os.environ["EMBED_BASE_URL"], args.embed_model, 60.0, tokenizer=tokenizer)
+    client = require_model(OpenAIEmbeddingClient(os.environ["EMBED_BASE_URL"], args.embed_model, 60.0, tokenizer=tokenizer),
+                           os.environ.get("EMBED_REFERENCE_PATH", ""))
     print(json.dumps(build(args, client), ensure_ascii=False, indent=2))
 
 

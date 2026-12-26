@@ -38,7 +38,7 @@ from rag_api.shared.llm_policy import TransferPolicy
 from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.chunking import version_chunks
-from rag_shared.embed_check import MIN_COSINE, Reference, load_reference, lowest_cosine
+from rag_shared.embed_check import Reference, load_reference, same_model_at_start
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.rate_settings import settings_path, startup_settings
@@ -51,33 +51,16 @@ log = logging.getLogger(__name__)
 AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 쓰기(원문 보기 · 골라 묻기 감사, 답변 기록)를 기다리는 시간 상한. 넘으면 잃은 요청을 알림
 
 
-def _warm_up(client: OpenAIEmbeddingClient) -> bool:
-    """모델을 올리는 첫 호출(약 1초)이 질의 시간 제한(EMBED_TIMEOUT_S)에 걸리지 않게 미리 부름. 실패해도 시작. 서버가 답했으면 참."""
-    try:
-        client.embed_query("준비")
-        return True
-    except Exception as e:
-        # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만
-        log.warning("임베딩 미리 부르기 실패, 그대로 시작: %s", type(e).__name__,
-                    extra={"event": "startup.warmup", "code": type(e).__name__})
-        return False
-
-
 def _embeds_as_promised(cfg: Config, reference: Reference, approve: ApproveTransfer | None, pack: str) -> bool:
-    """임베딩 서버가 기준과 같은 모델인지. 다르면 거짓이고 운영 로그에 오류 한 줄. 서버가 답하지 않거나 전송 정책이 막으면 판정하지 않고 참."""
+    """임베딩 서버가 기준과 같은 모델인지. 서버가 답하지 않거나 전송 정책이 막으면 판정하지 않고 참.
+    모델을 올리는 첫 호출(약 1초)이 질의 시간 제한(EMBED_TIMEOUT_S)에 걸리지 않게 미리 부르는 것을 겸함."""
     client = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_warmup_timeout_s, cfg.embed_api_key)
-    if cfg.embed_is_local and not _warm_up(client):
-        return True
     embedder = PolicyCheckedEmbedder(client, cfg, approve=approve)
-    lowest = lowest_cosine(partial(embedder.embed_query, pack=pack), reference)
-    if lowest is None or lowest >= MIN_COSINE:
-        return True
-    log.error("임베딩 서버의 모델이나 판이 기준과 달라 벡터 채널을 닫음(코사인 %.4f)", lowest, extra={"event": "startup.embed_mismatch"})
-    return False
+    return same_model_at_start(partial(embedder.embed_query, pack=pack), reference) is not False
 
 
 async def _warm_up_llm(llm: LLMClient) -> None:
-    """LLM 미리 부르기. 실패해도 시작(임베딩 미리 부르기와 같음). 예외 글은 남기지 않음: 종류만."""
+    """LLM 미리 부르기. 실패해도 시작. 예외 글은 남기지 않음: 종류만."""
     try:
         await llm.warm_up()
     except Exception as e:

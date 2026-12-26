@@ -15,8 +15,7 @@ def load_embedder(cfg: Config):
     tokenizer = embed_tokens.load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     client = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
                                    tokenizer=tokenizer, max_tokens=cfg.embed_max_tokens)
-    require_model(client.embed_query, cfg.embed_reference_path)
-    return tokenizer, client
+    return tokenizer, require_model(client, cfg.embed_reference_path)
 
 
 @asynccontextmanager
