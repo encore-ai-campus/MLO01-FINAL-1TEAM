@@ -3,39 +3,82 @@
 - 파이썬 판정(`can_view`)과 그 SQL(`view_sql`)이 나란히 있다. 다른 파일은 부서를 문서의 열람 부서와 견주지 않는다.
 - 갈래(`Gate`)마다 볼 수 없어도 지나가는 사람은 `passes_unseen`. 누구에게도 쓰지 않는 ⓐ2 는 `protection.derivable` · `protection_sql`.
 """
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy.protection import ADMIN, GRADE_A, Gate, withheld
+from rag_shared.policy.who import own_dept, who_is
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
-from rag_shared.sql import Sql
+from rag_shared.sql import Sql, joined
 
-GRADE_A_READERS = frozenset({ADMIN, "DEPT_MANAGER"})  # shortcut: A급이 열리는 역할은 코드에 고정(서비스 기획서 v2.0 46줄), 설정 `roles` 가 생기면 옮김
+if TYPE_CHECKING:  # 설정의 등록부가 이 파일을 부름
+    from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
+
+# 역할 → A급이 열리는 부서(서비스 기획서 v2.0 46줄). 여기 없는 역할은 A급을 못 봄
+GRADE_A_READERS = {ADMIN: ("own_dept",), "DEPT_MANAGER": ("own_dept", "extra_depts")}  # shortcut: 코드에 고정, 설정 `roles` 가 생기면 옮김
+
+
+@dataclass(frozen=True)
+class Group:
+    """함께 열리는 문서: 열람 부서가 `depts` 와 겹치고 종류가 `doc_types` 가운데 하나. None 은 모두."""
+    depts: tuple[str, ...] | None
+    doc_types: tuple[str, ...] | None
+
+
+EVERY_DEPT = Group(None, None)
+
+
+def _merged(rows: Iterable[tuple[tuple[str, ...] | None, tuple[str, ...] | None]], kinds: tuple[str, ...] = DOC_TYPES) -> tuple[Group, ...]:
+    """(부서, 종류) 줄들을 묶음으로: 종류가 같은 줄은 부서를 합치고, `kinds` 를 모두 적은 줄은 종류를 가리지 않는 것과 같음."""
+    found: dict[tuple[str, ...] | None, tuple[str, ...] | None] = {}
+    for depts, doc_types in rows:
+        asked = tuple(kind for kind in kinds if doc_types is None or kind in doc_types)
+        if not asked or depts == ():
+            continue
+        key = None if asked == kinds else asked
+        had = found.get(key, ())
+        found[key] = None if depts is None or had is None else tuple(dict.fromkeys((*had, *depts)))
+    if found.get(None, ()) is None:  # 모든 부서의 모든 종류. 다른 줄은 더 여는 것이 없음
+        return (EVERY_DEPT,)
+    return tuple(Group(depts, doc_types) for doc_types, depts in found.items())
 
 
 @dataclass(frozen=True)
 class Viewer:
     """한 사람이 볼 수 있는 문서의 범위."""
-    depts: tuple[str, ...] | None  # 문서의 열람 부서와 견줄 코드. None 은 모든 부서
+    groups: tuple[Group, ...]  # 하나라도 맞으면 닿음. 공개 문서의 묶음은 늘 있음
     grade_a: tuple[str, ...]  # A급이 열리는 부서. 비면 A급을 못 봄
 
+    @property
+    def every_dept(self) -> bool:
+        """A급만 아니면 모두 볼 수 있는지."""
+        return self.groups == (EVERY_DEPT,)
+
     def any_dept(self) -> "Viewer":
-        """부서는 묻지 않고 A급만(사전 화면)."""
-        return replace(self, depts=None)
+        """부서와 종류는 묻지 않고 A급만(사전 화면)."""
+        return replace(self, groups=(EVERY_DEPT,))
+
+    def among(self, kinds: tuple[str, ...]) -> "Viewer":
+        """`kinds` 의 문서만 찾을 때의 범위: 그 종류를 모두 적은 규칙은 종류를 가리지 않는 것과 같아 SQL 이 짧아짐."""
+        return replace(self, groups=_merged(((g.depts, g.doc_types) for g in self.groups), kinds))
 
 
-def viewer(ctx: AuthContext) -> Viewer:
+def _codes(names: Iterable[str], ctx: AuthContext) -> tuple[str, ...]:
+    """규칙에 적은 부서 이름을 이 사람의 부서 코드로."""
+    mine = {"own_dept": (own_dept(ctx),), "extra_depts": ctx.extra_depts}
+    return tuple(code for name in names for code in mine.get(name, (name,)) if code)
+
+
+def viewer(ctx: AuthContext, policy: "DocumentViewPermissions") -> Viewer:
+    """회사 규칙에서 이 사람에게 맞는 줄을 모음. 사람이 아닌 토큰 · 비로그인 · 승인 전은 규칙과 상관없이 정해져 있음."""
     if ctx.principal_type == "system":
-        return Viewer(("PUBLIC", "ALL_EMP"), ())
+        return Viewer((Group(("PUBLIC", "ALL_EMP"), None),), ())
     if not (ctx.principal_type == "user" and ctx.status == "ACTIVE"):
-        return Viewer(("PUBLIC",), ())  # 비로그인, 승인 전(PENDING · REVISION_REQ · REJECTED)
-    main = (ctx.dept_code,) if ctx.dept_code else ()
-    if ctx.role == ADMIN:  # 겸직은 없음(계정 표의 CHECK). 있어도 넓어지지 않게 주 부서만
-        return Viewer(None, main)
-    own = tuple(dict.fromkeys((*main, *(d for d in ctx.extra_depts if d))))
-    return Viewer(tuple(dict.fromkeys(("PUBLIC", "ALL_EMP", *own))), own if ctx.role in GRADE_A_READERS else ())
+        return Viewer((Group(("PUBLIC",), None),), ())  # 비로그인, 승인 전(PENDING · REVISION_REQ · REJECTED)
+    rows = [(None if rule.allowed_depts == "all" else _codes(rule.allowed_depts, ctx), rule.doc_types) for rule in policy.rules if who_is(rule.who, ctx)]
+    return Viewer(_merged([(("PUBLIC",), None), *rows]), tuple(dict.fromkeys(_codes(GRADE_A_READERS.get(ctx.role, ()), ctx))))
 
 
 @dataclass(frozen=True)
@@ -45,13 +88,19 @@ class Reader:
     view: Viewer
 
 
-def reader(ctx: AuthContext) -> Reader:
-    return Reader(ctx, viewer(ctx))
+def reader(ctx: AuthContext, policy: "DocumentViewPermissions") -> Reader:
+    return Reader(ctx, viewer(ctx, policy))
+
+
+def _reaches(group: Group, doc: Mapping[str, Any]) -> bool:
+    if group.doc_types is not None and doc["doc_type"] not in group.doc_types:
+        return False
+    return group.depts is None or not set(group.depts).isdisjoint(doc["allowed_depts"])
 
 
 def can_view(v: Viewer, doc: Mapping[str, Any]) -> bool:
-    """`doc` 은 문서의 `security_level` · `allowed_depts` · `doc_type`."""
-    if v.depts is not None and set(v.depts).isdisjoint(doc["allowed_depts"]):
+    """`doc` 은 문서의 `security_level` · `allowed_depts` · `doc_type`. 종류를 모르면(None) 종류를 가리지 않는 묶음에만 듦."""
+    if not any(_reaches(group, doc) for group in v.groups):
         return False
     return not withheld(doc["security_level"]) or not set(v.grade_a).isdisjoint(doc["allowed_depts"])
 
@@ -82,18 +131,27 @@ def can_view_version(v: Viewer, meta: Mapping[str, Any], document_level: str) ->
     return can_view(v, {"security_level": version_level(meta, document_level), "allowed_depts": meta["allowed_depts"], "doc_type": version_doc_type(meta)})
 
 
+def _group_sql(group: Group, d: str) -> Sql:
+    parts = [] if group.depts is None else [Sql(f"{d}.allowed_depts && $?::text[]", (list(group.depts),))]
+    if group.doc_types is not None:
+        parts.append(Sql(f"{d}.doc_type = ANY($?::text[])", (list(group.doc_types),)))
+    return joined(parts, " AND ")
+
+
 def view_sql(v: Viewer, d: str = "d") -> Sql:
     """`can_view` 와 같은 조건. `d` 는 문서 표의 별칭. 앞에 `NOT` 을 붙여도 되게 괄호로 묶어 냄."""
     grade = Sql(f"{d}.security_level <> '{GRADE_A}'")
     if v.grade_a:
         grade = Sql("(") + grade + Sql(f" OR {d}.allowed_depts && $?::text[])", (list(v.grade_a),))
-    if v.depts is None:
+    if v.every_dept:
         return grade
-    return Sql(f"({d}.allowed_depts && $?::text[] AND ", (list(v.depts),)) + grade + Sql(")")
+    parts = [_group_sql(group, d) for group in v.groups]
+    reach = parts[0] if len(parts) == 1 else Sql("CASE WHEN ") + joined(parts, " OR ") + Sql(" THEN true ELSE false END")  # 그냥 OR 이면 볼 수 있는 문서를 적게 어림해 찾기가 수백 ms 로 느려짐
+    return Sql("(") + reach + Sql(" AND ") + grade + Sql(")")
 
 
 def not_view_sql(v: Viewer, d: str = "d") -> Sql:
-    """`view_sql` 의 반대: 볼 수 없는 문서. 부서와 A급을 함께 뒤집음."""
+    """`view_sql` 의 반대: 볼 수 없는 문서. 부서 · 종류 · A급을 통째로 뒤집음."""
     return Sql("NOT ") + view_sql(v, d)
 
 

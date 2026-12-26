@@ -8,7 +8,7 @@
 
 누가 어느 문서를 보는지는 `rag_shared.policy.document_view` 가 정하고, 여기는 현행·팩 조건을 더합니다.
 """
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import date
 
@@ -18,6 +18,7 @@ from rag_shared.current_version import current_predicate
 from rag_shared.policy.document_view import Reader, Viewer, not_view_sql, view_sql
 from rag_shared.policy.protection import Gate
 from rag_shared.policy.protection_sql import derivable_sql
+from rag_shared.source_check import DOC_TYPES
 from rag_shared.sql import Sql, render  # noqa: F401 (바깥에서 acl 로 import 하는 이름을 그대로 둠)
 
 
@@ -32,9 +33,14 @@ def _derives(gate: Gate) -> bool:
     return gate is Gate.DERIVE
 
 
-def _view(v: Viewer, derive: bool, d: str) -> Sql:
+def _among(v: Viewer, packs: Collection[str]) -> Viewer:
+    """이 팩들에서 찾는 종류만 본 범위: 외부 참고 사례는 benchmark 팩을 켤 때만 찾음."""
+    return v.among(DOC_TYPES if "benchmark" in packs else tuple(kind for kind in DOC_TYPES if kind != "benchmark_reference"))
+
+
+def _view(v: Viewer, packs: Collection[str], derive: bool, d: str) -> Sql:
     """그 사람의 열람 조건. ⓐ2 는 그 위에 A급을 누구에게도 쓰지 않음."""
-    where = Sql(" AND ") + view_sql(v, d)
+    where = Sql(" AND ") + view_sql(_among(v, packs), d)
     return where + Sql(" AND ") + derivable_sql(d) if derive else where
 
 
@@ -44,7 +50,7 @@ def visible_predicate(who: Reader, packs: list[str], d: str = "d", *, gate: Gate
     sql = Sql(f"{d}.knowledge_pack = ANY($?::text[])", (packs,))
     if "benchmark" not in packs:
         sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
-    return sql + _view(who.view, _derives(gate), d)
+    return sql + _view(who.view, packs, _derives(gate), d)
 
 
 def usable_concepts(who: Reader, concepts, packs: list[str]) -> list:
@@ -131,7 +137,7 @@ def scope_predicate_sql(scope: AuthorizationScope, d: str = "d", v: str = "v") -
     sql = current_predicate(scope.today, d, v) + Sql(f" AND {d}.knowledge_pack = ANY($?::text[])", (list(scope.packs),))
     if scope.exclude_benchmark_reference:
         sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
-    return sql + _view(scope.viewer, scope.derive, d)
+    return sql + _view(scope.viewer, scope.packs, scope.derive, d)
 
 
 def criteria_predicate_sql(criteria: SearchCriteria, d: str = "d") -> Sql:
@@ -160,11 +166,11 @@ def acl_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: s
 def denied_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
     """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 None(A급을 못 열면 403 없이 404,
     감사는 원문 보기가 ADMIN_DENIED_SQL 로 따로 남김, 16차 회신 Doc 1 #1)."""
-    if who.view.depts is None:
+    if who.view.every_dept:
         return None
     bench = "" if "benchmark" in packs else f" AND {d}.doc_type <> 'benchmark_reference'"
     return current_predicate(today, d, v) + Sql(
-        f" AND {d}.knowledge_pack = ANY($?::text[]){bench} AND ", (packs,)) + not_view_sql(who.view, d)
+        f" AND {d}.knowledge_pack = ANY($?::text[]){bench} AND ", (packs,)) + not_view_sql(_among(who.view, packs), d)
 
 
 def hidden_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:

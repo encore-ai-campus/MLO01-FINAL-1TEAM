@@ -1,7 +1,13 @@
 """시험이 쓰는 요청자: 회사가 보기 규칙을 저장하지 않았을 때 볼 수 있는 범위와 함께."""
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy.document_view import Reader, reader
+from rag_shared.policy.document_view import EVERY_DEPT, Group, Reader, Viewer, reader
+from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
 
 
 def default_reader(ctx: AuthContext) -> Reader:
-    return reader(ctx)
+    return reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS)
+
+
+def sees(depts, grade_a=()) -> Viewer:
+    """종류를 가리지 않고 `depts`(None 은 모든 부서)에 열린 문서를 보는 범위."""
+    return Viewer((EVERY_DEPT if depts is None else Group(tuple(depts), None),), tuple(grade_a))

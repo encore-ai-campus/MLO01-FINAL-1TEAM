@@ -9,11 +9,10 @@ from uuid import UUID
 
 import pytest
 
-from readers import default_reader
+from readers import default_reader, sees
 from rag_api.auth.context import AuthContext
 from rag_api.feedback import detail, export, process, review
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import Viewer
 from rag_shared.policy_settings import DEFAULTS
 
 BEFORE = json.loads((Path(__file__).parents[1] / "fixtures" / "feedback_rules_before.json").read_text(encoding="utf-8"))
@@ -27,7 +26,7 @@ def test_judge_reason_and_dept_display_match_before(monkeypatch):
         document_level, target, allowed = case["input"]
         monkeypatch.setattr(review, "_archived_grade", lambda *_, t=target: None if t == "broken" else tuple(t))
         row = {"security_level": document_level, "is_current": target is None, "head": "", "document_allowed": allowed}
-        j = review.judge(row, Viewer((), ()))
+        j = review.judge(row, sees((), ()))
         got = {"state": j.state, "levels": list(j.levels), "reason": j.reason, "hides_answer": j.hides_answer,
                "shows_dept": j.shows_dept}
         assert got == case["output"], case["input"]

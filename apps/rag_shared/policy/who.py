@@ -34,6 +34,12 @@ def listed(values: tuple[str, ...]) -> tuple[str, ...]:
     return values
 
 
+def some_rules(rules: tuple) -> tuple:
+    if not rules:
+        raise ValueError("must not be empty")
+    return rules
+
+
 def _dept_code(code: str) -> str:
     if code != code.strip() or "\x00" in code:
         raise ValueError("department codes must be trimmed and without NUL")

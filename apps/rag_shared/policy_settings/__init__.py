@@ -18,6 +18,7 @@ from rag_shared.policy_settings.answer_record import DEFAULT_ANSWER_RECORD, Answ
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DEFAULT_REVIEW_CYCLE, DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DEFAULT_DOCUMENT_TERMS, DocumentTermsPolicy
+from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
 from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
@@ -128,7 +129,7 @@ def request_policy(request, key: str) -> BaseModel:
 
 def request_reader(request, ctx: AuthContext) -> Reader:
     """이 요청의 요청자와 그 사람이 볼 수 있는 범위(APP · PIPE 공용)."""
-    return reader(ctx)
+    return reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS)
 
 
 async def read_policy(conn, key: str) -> BaseModel:

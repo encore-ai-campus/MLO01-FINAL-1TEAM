@@ -12,7 +12,7 @@ import pytest
 from asgi_client import request
 from fastapi import Request
 
-from readers import default_reader
+from readers import default_reader, sees
 from rag_api.audit import later
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
@@ -24,7 +24,7 @@ from rag_api.main import create_app
 from rag_api.rules import values
 from rag_api.shared.config import Config
 from rag_api.settings.display import DisplaySettings
-from rag_shared.policy.document_view import Viewer, can_view_version
+from rag_shared.policy.document_view import can_view_version
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.version_header import header_or_empty, split_header
 
@@ -172,7 +172,7 @@ def test_split_header():
 
 
 def header_allows(head: str, depts, grade_a, doc_level: str = "") -> bool:
-    return can_view_version(Viewer(None if depts is None else tuple(depts), tuple(grade_a)), header_or_empty(head), doc_level)
+    return can_view_version(sees(None if depts is None else tuple(depts), tuple(grade_a)), header_or_empty(head), doc_level)
 
 
 @pytest.mark.parametrize("head, depts, allowed", [

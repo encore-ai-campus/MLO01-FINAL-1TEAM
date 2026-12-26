@@ -2,13 +2,13 @@ from datetime import date, datetime
 
 import pytest
 
-from readers import default_reader
+from readers import default_reader, sees
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine.acl import (AccessFilter, AuthorizationScope, SearchCriteria, Sql, access_filter,
                                           acl_predicate, active_packs, authorization_scope, criteria_predicate_sql,
                                           denied_predicate, hidden_predicate, predicate, render, scope_predicate_sql,
                                           visible_predicate)
-from rag_shared.policy.document_view import Viewer, not_view_sql, view_sql
+from rag_shared.policy.document_view import not_view_sql, view_sql
 from rag_shared.policy.protection import Gate
 
 NOW = datetime(2026, 11, 21)
@@ -47,7 +47,7 @@ def seen(c, d="d"):
     (ctx(), ["PUBLIC"]),
 ])
 def test_departments_a_viewer_is_compared_with(c, expected):
-    assert default_reader(c).view.depts == (None if expected is None else tuple(expected))
+    assert default_reader(c).view.groups == sees(expected).groups
 
 
 def test_active_packs():
@@ -133,7 +133,7 @@ def test_access_filter_derives_benchmark_exclusion_and_translates_to_sql():
 def test_authorization_scope_is_immutable_and_criteria_only_narrows():
     scope = authorization_scope(default_reader(ctx(status="ACTIVE", dept="FIN")), ["base", "it_service"], TODAY, gate=Gate.DERIVE)
     with pytest.raises(AttributeError):
-        scope.viewer = Viewer(None, ())  # type: ignore[misc]
+        scope.viewer = sees(None, ())  # type: ignore[misc]
     narrowed = AccessFilter(scope, SearchCriteria(dept_filter=("HR",), doc_ids=("HR-1",)))
     base_sql = scope_predicate_sql(scope)
     full_sql = predicate(narrowed)

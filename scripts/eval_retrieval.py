@@ -44,6 +44,7 @@ from rag_api.shared.config import Config
 from rag_shared.current_version import KST, today_kst
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_shared.policy.document_view import reader
+from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
 from rag_shared.policy.protection import Gate
 from rag_shared.sql import render
 from rag_shared.tokenize import current_dict_version, tokenize_ko
@@ -535,7 +536,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
     try:
         for case in cases:
             ctx = actor(case)
-            who = reader(ctx)
+            who = reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS)
             if cached is not None:
                 cached.set_case(case["id"], case["query"])
             row = {"id": case["id"], "category": case["category"], "mode": case["mode"], "actor": case["actor_dept"],
@@ -619,7 +620,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                             t = time.perf_counter()
                             await engine.retrieve(
                                 RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws, gate=Gate.READ),
-                                reader(actor(case)), today=today,
+                                reader(actor(case), DEFAULT_DOCUMENT_VIEW_PERMISSIONS), today=today,
                             )
                             cached.check_error()
                             samples.append((time.perf_counter() - t) * 1000)
@@ -632,7 +633,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                             t = time.perf_counter()
                             await engine.retrieve(
                                 RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws, gate=Gate.READ),
-                                reader(actor(case)), today=today,
+                                reader(actor(case), DEFAULT_DOCUMENT_VIEW_PERMISSIONS), today=today,
                             )
                             cached.check_error()
                             return (time.perf_counter() - t) * 1000

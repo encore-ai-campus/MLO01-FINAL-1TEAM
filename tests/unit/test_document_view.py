@@ -4,8 +4,8 @@ from typing import get_args
 import pytest
 from permission_table import DOCUMENTS, NOTHING, VIEW, WHAT, opened, requester
 
-from readers import default_reader
-from rag_shared.policy.document_view import Viewer, can_view, can_view_version, not_view_sql, view_sql
+from readers import default_reader, sees
+from rag_shared.policy.document_view import can_view, can_view_version, not_view_sql, view_sql
 from rag_shared.policy.permission import Action, Decision, decide, granted
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, ManageAction
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
@@ -42,12 +42,12 @@ def test_a_header_without_a_grade_takes_the_documents_grade():
 
 def test_the_system_account_reads_what_every_employee_reads():
     ctx = requester("비로그인").model_copy(update={"principal_type": "system"})
-    assert default_reader(ctx).view == Viewer(("PUBLIC", "ALL_EMP"), ())
+    assert default_reader(ctx).view == sees(("PUBLIC", "ALL_EMP"), ())
 
 
 def test_an_administrators_extra_department_opens_nothing_more():
     """로그인 경계와 계정 표가 먼저 막음. 그래도 들어왔을 때."""
-    assert default_reader(requester("시스템 관리자").model_copy(update={"extra_depts": ["FIN"]})).view == Viewer(None, ("HR",))
+    assert default_reader(requester("시스템 관리자").model_copy(update={"extra_depts": ["FIN"]})).view == sees(None, ("HR",))
 
 
 def test_the_dictionary_screen_asks_only_about_grade_a():
