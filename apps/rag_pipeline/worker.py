@@ -290,12 +290,14 @@ class Worker:
 
     # --- 한 작업 ---------------------------------------------------------------------------------------------
     async def run_once(self, conn) -> bool:
-        """할 일이 있었으면 True."""
+        """할 일이 있었으면 True. 로그의 번호는 다음 작업을 찾을 때까지 이 작업의 것: 끝내지 못했거나 연결이 끊긴 줄도 `loop` 에서 같은 번호로 남음."""
+        logs.current_trace.set(None)
         turn = ConvertTurn(conn)
         try:
             job = await self.claim(conn, may_convert=await turn.take())
             if job is None:
                 return False
+            logs.current_trace.set(job.trace_id)
             if job.source_format == MARKDOWN:
                 await turn.give()
             job.convert_turn = turn

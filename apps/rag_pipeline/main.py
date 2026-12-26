@@ -111,6 +111,7 @@ def create_app(
     metrics.install(app, metrics.PIPE)  # 뒤에 더한 것이 바깥: 본문 크기로 끊은 413 도 셈
     if upload_review_policy is not None:  # 시험 통로: 설정 스냅샷의 upload_review_permissions 를 덮음(workflow_policy.upload_review_policy)
         app.state.upload_review_policy = upload_review_policy
+    app.add_middleware(logs.TraceLogs, trace_id=ingestion.trace_id)
     app.include_router(ingestion.router)
     app.include_router(internal_sync.router)
     install_error_handlers(app, ingestion.trace_id)

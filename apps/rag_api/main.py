@@ -234,6 +234,7 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
     # 본문 크기 상한도 여기서만. FastAPI(max_body_size=…)를 적으면 라우트마다 물려받아 회사 한도를 덮음
     app.add_middleware(RequestLimitsMiddleware)
     metrics.install(app, metrics.API)  # 뒤에 더한 것이 바깥: 본문 크기로 끊은 413 도 셈
+    app.add_middleware(logs.TraceLogs, trace_id=trace_id)
     if auth_resolver is not None:
         install_auth_resolver(app, auth_resolver)
     if mcp_auth_resolver is not None:
