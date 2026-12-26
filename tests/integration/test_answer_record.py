@@ -51,15 +51,19 @@ async def ask(client, who="fin", **body):
     return response.json()
 
 
-async def set_mode(client, conn, mode, **values):
+async def set_policy(client, conn, key, **values):
     """저장하고 앱이 그 판을 쓸 때까지."""
-    value = DEFAULTS["answer_record"].model_dump(mode="json") | {"mode": mode} | values
+    value = DEFAULTS[key].model_dump(mode="json") | values
     version = await conn.fetchval(
-        "INSERT INTO system_setting (setting_key, setting_value) VALUES ('answer_record', $1::jsonb) ON CONFLICT (setting_key)"
-        " DO UPDATE SET setting_value = EXCLUDED.setting_value, version = system_setting.version + 1 RETURNING version", json.dumps(value))
+        "INSERT INTO system_setting (setting_key, setting_value) VALUES ($1, $2::jsonb) ON CONFLICT (setting_key)"
+        " DO UPDATE SET setting_value = EXCLUDED.setting_value, version = system_setting.version + 1 RETURNING version", key, json.dumps(value))
     async with asyncio.timeout(5):
-        while client._transport.app.state.settings_snapshot.policy_versions["answer_record"] != version:
+        while client._transport.app.state.settings_snapshot.policy_versions[key] != version:
             await asyncio.sleep(0.02)
+
+
+async def set_mode(client, conn, mode, **values):
+    await set_policy(client, conn, "answer_record", mode=mode, **values)
 
 
 async def counts(conn) -> dict[str, int]:

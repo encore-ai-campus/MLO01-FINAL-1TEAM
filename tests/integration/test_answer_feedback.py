@@ -10,7 +10,7 @@ import test_answer_record as record
 from integration_accounts import LOGIN
 from integration_common import MIGRATIONS, apply_increment
 from requester import headers
-from test_answer_record import app_account, ask, counts, rows, set_mode  # noqa: F401
+from test_answer_record import app_account, ask, counts, rows, set_mode, set_policy  # noqa: F401
 from test_api_search import _requester  # noqa: F401  (autouse 고정물)
 
 from rag_api.audit import later
@@ -324,6 +324,18 @@ def test_a_department_source_left_out_of_the_report_is_kept_as_unknown(app_accou
         assert ids == []  # 이어지지 않은 신고는 서버가 확인할 것이 없음
         ids, _ = await stored(conn, await report(client, trace_id, who="hr", cited_chunk_ids=[]))
         assert ids == []  # 남의 답변
+    app_account(run)
+
+
+@pytest.mark.parametrize("hide, left_out", [([], False), (["B"], False), (["C"], True)])
+def test_a_company_that_hides_grade_c_answers_also_counts_a_grade_c_source_left_out(app_account, hide, left_out):
+    async def run(client, conn):
+        await set_policy(client, conn, "document_view_permissions", hide_answers_citing_levels=hide)
+        trace_id = await answer_with(conn, f"qa-{uuid.uuid4().hex}", {"T-ALL": ("C", True), "T-PUB": ("D", True)})
+        ids, _ = await stored(conn, await report(client, trace_id, cited_chunk_ids=["T-PUB::v1.0::c001"]))
+        assert ids == ["T-PUB::v1.0::c001", *([None] if left_out else [])]
+        ids, _ = await stored(conn, await report(client, trace_id, cited_chunk_ids=["T-ALL::v1.0::c001"]))
+        assert ids == ["T-ALL::v1.0::c001"]  # 공개 문서는 누구나 보아 세지 않음
     app_account(run)
 
 

@@ -46,21 +46,21 @@ async def _readable(conn, who: Reader, ids: list[str]) -> dict[str, UUID]:
             if row["is_current"] or can_view_version(who.view, header_or_empty(row["head"]), row["security_level"])}
 
 
-def _evidence_left_out(link: Link, cited: Collection[UUID]) -> bool:
-    """신고에 적히지 않은 부서 문서(A · B급)의 판이 답변에 보였는지. 답변을 잇다 실패했으면 모르므로 있었다고 봄. 전 직원이 읽는 문서는
-    가릴 것이 없어 세지 않음."""
+def _evidence_left_out(link: Link, cited: Collection[UUID], hide_levels: Collection[str]) -> bool:
+    """신고에 적히지 않은 부서 문서(A · B급)의 판이 답변에 보였는지. 답변을 잇다 실패했으면 모르므로 있었다고 봄. C급은 회사가 가릴 등급으로
+    골랐을 때만 셈: 고르지 않았으면 못 봐도 답변을 가리지 않음."""
     if link.found is None:
         return True
-    return any(doc.version_id not in cited and any(map(department_only, doc.levels)) for doc in link.shown)
+    return any(doc.version_id not in cited and any(department_only(level) or level in hide_levels for level in doc.levels) for doc in link.shown)
 
 
-async def _citations(conn, who: Reader, ids: list[str], link: Link) -> list[tuple[str | None, UUID | None]]:
+async def _citations(conn, who: Reader, ids: list[str], link: Link, hide_levels: Collection[str]) -> list[tuple[str | None, UUID | None]]:
     """저장할 (조각 번호, 판 번호). 번호로 적는 것은 신고한 사람이 지금 읽을 수 있거나 이어진 자기 답변이 보여 준 판뿐이고, 나머지는 모두 NULL:
     짐작한 번호를 검수 화면에서 열어 못 보는 문서가 있는지 알 수 없음(서비스 기획서 v2.0 46 · 47줄)."""
     shown = {(doc.doc_id, doc.doc_version): doc.version_id for doc in link.shown}
     known = {chunk_id: shown[key] for chunk_id in ids if (key := parse_chunk_id(chunk_id)) in shown} | await _readable(conn, who, ids)
     cited: list[tuple[str | None, UUID | None]] = [(chunk_id, known[chunk_id]) if chunk_id in known else (None, None) for chunk_id in ids]
-    return [*cited, (None, None)] if _evidence_left_out(link, known.values()) else cited
+    return [*cited, (None, None)] if _evidence_left_out(link, known.values(), hide_levels) else cited
 
 
 def protect_texts(fields: dict[str, str | None], block: Collection[str]) -> tuple[dict[str, str | None], list[str]]:
@@ -82,6 +82,7 @@ class FeedbackSettings:
     """접수 하나가 쓰는 회사 설정: 요청에 고정한 스냅샷의 값."""
     pii_block: Collection[str]  # `input_pii_policy.block_types`
     record_mode: str  # `answer_record.mode`
+    hide_levels: Collection[str]  # `document_view_permissions.hide_answers_citing_levels`
 
 
 async def submit(pool, body: FeedbackRequest, who: Reader, trace_id: str, *, settings: FeedbackSettings) -> FeedbackAccepted:
@@ -90,7 +91,7 @@ async def submit(pool, body: FeedbackRequest, who: Reader, trace_id: str, *, set
 
     async with pool.acquire() as conn, conn.transaction():
         answer = await link(conn, ctx.user_id, body.answer_trace_id, settings.record_mode)
-        cited = await _citations(conn, who, body.cited_chunk_ids, answer)
+        cited = await _citations(conn, who, body.cited_chunk_ids, answer, settings.hide_levels)
         feedback_id = await conn.fetchval(LINKED_INSERT_SQL if answer.found else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
                                           texts["question"], texts["answer"], texts["comment"], body.feedback_type,
                                           [chunk_id for chunk_id, _ in cited], [version_id for _, version_id in cited], *((body.answer_trace_id,) if answer.found else ()))
