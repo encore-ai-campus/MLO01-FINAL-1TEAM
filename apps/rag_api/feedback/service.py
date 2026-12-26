@@ -1,9 +1,10 @@
 """신고 입력을 보호하고 답변의 근거를 접수 원장에 기록. 답변을 누구에게 가릴지는 읽을 때 검수자의 권한과 그때의 설정으로 정함(`review`, 22차 37줄)."""
 from collections.abc import Collection
 from dataclasses import dataclass
+from typing import get_args
 from uuid import UUID
 
-from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest
+from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest, FeedbackType
 from rag_api.documents.service import HEAD_CHARS, parse_chunk_id
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, render
 from rag_api.qa.trail_store import Link, link, move_later
@@ -14,6 +15,7 @@ from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, can_open_version
 from rag_shared.policy.protection import Gate
 
+metrics.feedback_types(get_args(FeedbackType))
 # 인용한 판 가운데 신고한 사람이 지금 읽을 수 있는 문서의 것. 지난 판은 머리말도 봄
 READABLE_SQL = """
 SELECT cited.chunk_id, lv.version_id, d.security_level, lv.version_id = v.version_id AS is_current,
