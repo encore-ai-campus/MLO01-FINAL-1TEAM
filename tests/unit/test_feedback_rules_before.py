@@ -50,7 +50,7 @@ def test_default_transition_table_matches_before(case):
     caller = detail.Caller(default_reader(ctx), {}, "t", None, "all", POLICY, DEFAULTS["input_pii_policy"].block_types, ())
     row = {"review_status": current, "feedback_type": "wrong_answer", "resolution_note": None}
     try:
-        got = sorted(process.process_changes(row, {"review_status": wanted}, AT, caller, can_finish=True))
+        got = sorted(process.process_changes(row, {"review_status": wanted}, AT, caller))
     except ApiError as e:
         got = ["error", e.http_status, e.extra["detail"]["reason"]]
     assert got == case["output"]

@@ -3,7 +3,7 @@ from collections import defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback_review import (
@@ -19,6 +19,9 @@ from rag_shared.policy.who import has_role
 from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
+
+if TYPE_CHECKING:  # `detail` 이 이 파일을 부름
+    from rag_api.feedback.detail import Caller
 
 # 검수 범위의 소관 판정: 신고가 번호로 적은 인용의 문서. 옮겨 온 두 배열은 순서와 길이가 따로일 수 있어 자리가 아니라 (문서, 판 이름)으로 맞춤
 LINEAGE_SQL = """
@@ -74,10 +77,14 @@ class Judgment:
         beyond = self.levels if self.state == "denied" else ()
         return any(withheld(level) or level in hide_levels for level in (*beyond, *self.unseen))
 
+    @property
+    def unknown(self) -> bool:
+        """누구도 확인할 수 없어서 저장 답변을 가리는지: 계보 미확인 · 머리말 손상(계획 B.2 `answer`). 급히 내린 C · D급은 그 까닭으로 가리지 않음(22차 1-2 는 A급만 말함)."""
+        return not self.whole if self.state == "unverified" else self.reason == "header_unreadable"
+
     def hides_answer(self, hide_levels: Collection[str]) -> bool:
-        """저장 답변을 가리는 인용: 볼 권한이 없거나, 누구도 확인할 수 없음(머리말 손상 · 계보 미확인, 계획 B.2 `answer`). 급히 내린 C · D급은 그 까닭으로 가리지 않음(22차 1-2 는 A급만 말함)."""
-        unknown = self.state == "unverified" and not self.whole
-        return unknown or self.reason == "header_unreadable" or self.lacks_right(hide_levels)
+        """저장 답변을 가리는 인용."""
+        return self.unknown or self.lacks_right(hide_levels)
 
     @property
     def shows_dept(self) -> bool:
@@ -251,14 +258,14 @@ def item_fields(row, cited: list) -> dict:
     )
 
 
-async def list_feedback(pool, filters: ReviewListQuery, who: Reader, trace_id: str, scope: str | None, hide_levels: Collection[str] = ()) -> ReviewListResponse:
+async def list_feedback(pool, filters: ReviewListQuery, caller: "Caller") -> ReviewListResponse:
     at = now()
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        sql, args = _page_query(filters, await review_scope(conn, who.ctx, scope), hide_levels)
+        sql, args = _page_query(filters, await review_scope(conn, caller.ctx, caller.scope), caller.hide_levels)
         rows = await conn.fetch(sql, *args)
         page = rows[:filters.limit]
-        judged = await judge_citations(conn, who, page, at)
+        judged = await judge_citations(conn, caller.who, page, at)
 
     feedback = [ReviewListItem(**item_fields(row, cited_of(row, judged))) for row in page]
     next_cursor = review_cursor(filters.sort, page[-1]["created_at"], page[-1]["feedback_id"]) if len(rows) > len(page) else None
-    return ReviewListResponse(feedback=feedback, next_cursor=next_cursor, trace_id=trace_id)
+    return ReviewListResponse(feedback=feedback, next_cursor=next_cursor, trace_id=caller.trace_id)

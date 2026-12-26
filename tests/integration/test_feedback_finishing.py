@@ -13,7 +13,7 @@ GONE = object()  # 조각 번호도 판도 없는 근거
 REPORTS = {
     "모두 봄": ((OPEN,), ()), "인사 A급": ((OPEN, "V-HR-A"), ()), "빠진 인사 A급": ((OPEN,), ("V-HR-A",)), "빠진 법무 B급": ((OPEN,), ("V-LGL-B",)),
     "모름": ((OPEN,), (GONE,)), "인사 A급과 모름": ((OPEN, "V-HR-A"), (GONE,)), "참고 사례": ((OPEN, "V-ALL-R"), ()),
-    "내린 C급": ((OPEN, "V-ALL-C"), ()), "내린 법무 A급": ((OPEN, "V-LGL-A"), ()),
+    "내린 C급": ((OPEN, "V-ALL-C"), ()), "빠진 내린 C급": ((OPEN,), ("V-ALL-C",)), "빠진 내린 법무 A급": ((OPEN,), ("V-LGL-A",)), "내린 법무 A급": ((OPEN, "V-LGL-A"), ()),
     "A급이던 인사 B급의 지난 판": ((OPEN, "V-HR-B::v1.0"), ()),
 }
 ALWAYS_HIDDEN = {"모름", "인사 A급과 모름"}  # 누구도 확인할 수 없는 근거: 대표이사에게도 가려짐
@@ -23,7 +23,7 @@ def lacks_right(who: str, hide: tuple) -> set[str]:
     """이 사람이 볼 권한이 없어 답변이 가려지는 신고. 규칙의 문장만 보고 적음."""
     if who == "ceo":
         return set()
-    lacked = {"내린 법무 A급"} | ({"참고 사례"} if "C" in hide else set())  # 신고의 근거에서 참고 사례는 전사 관리자만 봄
+    lacked = {"내린 법무 A급", "빠진 내린 법무 A급"} | ({"참고 사례"} if "C" in hide else set())  # 신고의 근거에서 참고 사례는 전사 관리자만 봄
     if who == "mgr_fin":
         lacked |= {"인사 A급", "빠진 인사 A급", "인사 A급과 모름", "A급이던 인사 B급의 지난 판"} | ({"빠진 법무 B급"} if "B" in hide else set())
     return lacked
@@ -78,7 +78,7 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                         where = (hide, who, name)
                         status, body = await ask("GET", name, who)
                         assert (status, body["can_finish"]) == (200, name not in lacked), where
-                        assert body["answer"] == (None if name in lacked | ALWAYS_HIDDEN | ({"내린 법무 A급"}) else "답변 글"), where
+                        assert body["answer"] == (None if name in lacked | ALWAYS_HIDDEN | {"내린 법무 A급", "빠진 내린 법무 A급"} else "답변 글"), where
                         assert name != "참고 사례" or [cite.get("text") is None for cite in body["evidence"]] == [False, who != "ceo"], where
                         assert (await ask("PATCH", name, who, review_status="in_review", resolution_note="확인 중"))[0] == 200, where
                         for final in ("resolved", "dismissed"):

@@ -11,6 +11,7 @@ from rag_api.documents.admin.common import _conflict
 from rag_api.feedback import detail, review
 from rag_api.feedback.service import protect_texts
 from rag_api.shared.column_update import RowUpdate, changed, update_changed
+from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.sql import Sql
 
 
@@ -22,7 +23,7 @@ def requested_process(body: FeedbackUpdateRequest, note: str | None) -> dict:
     return requested
 
 
-def process_changes(row, requested: dict, at: datetime, caller: detail.Caller, *, can_finish: bool) -> dict:
+def process_changes(row, requested: dict, at: datetime, caller: detail.Caller) -> dict:
     """처리 상태 · 메모 중 바뀌는 열. 바뀌는 것이 있을 때만 좋아요 · 끝 상태 · 전이를 검사.
     전이 표 · 끝 상태는 요청에 고정한 설정 `feedback_policy`(표에 없는 지금 상태에서는 어디로도 못 감)."""
     changes = changed(row, requested)
@@ -34,14 +35,17 @@ def process_changes(row, requested: dict, at: datetime, caller: detail.Caller, *
     if row["review_status"] in final:
         raise _conflict("FEEDBACK_CLOSED", "끝난 신고의 처리 상태와 메모는 바꿀 수 없습니다.")
     status = changes.get("review_status")
-    transitions = caller.policy.transitions
-    if status is not None and status not in transitions.get(row["review_status"], ()):
+    if status is not None and status not in caller.policy.transitions.get(row["review_status"], ()):
         raise _conflict("FEEDBACK_TRANSITION_INVALID", "이 처리 상태로 바꿀 수 없습니다.")
-    if status is not None and not can_finish and (status in final or not transitions.get(status)):  # 더 갈 곳이 없는 상태도 끝내기: 끝 상태에서 빼 두고 비켜 가지 못하게
-        raise _conflict("FEEDBACK_ANSWER_HIDDEN", "볼 권한이 없어 답변이 가려진 신고는 끝낼 수 없습니다. 볼 수 있는 사람에게 넘겨 주세요.")
     if status in final:
         changes |= {"resolved_by": caller.ctx.user_id, "resolved_at": at}
     return changes
+
+
+def finishes(changes: dict, policy: FeedbackPolicy) -> bool:
+    """신고를 끝내는 변경인지. 더 갈 곳이 없는 상태도 끝내기: 끝 상태에서 빼 두고 비켜 가지 못하게."""
+    status = changes.get("review_status")
+    return status is not None and (status in policy.final_states or not policy.transitions.get(status))
 
 
 def golden_changes(row, wanted: bool | None, cited: list, at: datetime) -> dict:
@@ -59,9 +63,10 @@ async def update_feedback(pool, feedback_id: UUID, body: FeedbackUpdateRequest, 
     async with pool.acquire() as conn, conn.transaction():
         loaded = await detail.load(conn, feedback_id, caller, lock=True)
         row, at = loaded.row, loaded.at
-        changes = (process_changes(row, requested_process(body, texts["resolution_note"]), at, caller,
-                                   can_finish=loaded.can_finish(caller.hide_levels))
-                   | golden_changes(row, body.is_golden_candidate, loaded.cited, at))
+        changes = process_changes(row, requested_process(body, texts["resolution_note"]), at, caller)
+        if finishes(changes, caller.policy) and not loaded.can_finish(caller.hide_levels):
+            raise _conflict("FEEDBACK_ANSWER_HIDDEN", "볼 권한이 없어 답변이 가려진 신고는 끝낼 수 없습니다. 볼 수 있는 사람에게 넘겨 주세요.")
+        changes |= golden_changes(row, body.is_golden_candidate, loaded.cited, at)
         where = Sql("feedback_id = $? AND created_at = $?", (row["feedback_id"], row["created_at"]))
         row |= await update_changed(conn, RowUpdate("answer_feedback", where, "신고 처리", caller.trace_id), row, changes)
     detail.audit_denials(pool, loaded, caller)

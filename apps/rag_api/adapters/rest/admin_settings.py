@@ -56,24 +56,9 @@ async def require_pack_switch_reauth(ctx: DocAdmin) -> AuthContext:
     raise ApiError(403, "REAUTH_REQUIRED", "서버 재인증 연동 후 업무 팩을 변경할 수 있습니다.")
 
 
-@router.get("/feedback", summary="신고 검수 목록",
-            responses={
-                200: {"headers": _PRIVATE_NO_STORE_HEADERS},
-                **error_responses({
-                    401: None, 403: _REVIEW_403, 422: None, 500: None, 503: None}),
-            })
-async def get_feedback_list(request: Request, response: Response, filters: Annotated[ReviewListQuery, Query()],
-                            ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> ReviewListResponse:
-    scope = feedback_review_scope(request, ctx)  # 의존성과 같은 요청 고정 스냅샷
-    result = await review.list_feedback(request.app.state.pool, filters, request_reader(request, ctx), trace_id(request), scope,
-                                        view_policy(request).hide_answers_citing_levels)
-    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
-    return result
-
-
 async def _review_caller(request: Request, response: Response,
                          ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> detail.Caller:
-    """상세 · 처리 공용: 검수 권한 확인, 성공 응답의 캐시 금지, 요청 묶음."""
+    """목록 · 상세 · 처리 공용: 검수 권한 확인, 성공 응답의 캐시 금지, 요청 묶음."""
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return detail.Caller(request_reader(request, ctx), dict(request_departments(request) or {}), trace_id(request), client_ip(request),
                          feedback_review_scope(request, ctx), request_policy(request, "feedback_policy"),
@@ -81,6 +66,16 @@ async def _review_caller(request: Request, response: Response,
 
 
 ReviewCaller = Annotated[detail.Caller, Depends(_review_caller)]
+
+
+@router.get("/feedback", summary="신고 검수 목록",
+            responses={
+                200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                **error_responses({
+                    401: None, 403: _REVIEW_403, 422: None, 500: None, 503: None}),
+            })
+async def get_feedback_list(request: Request, filters: Annotated[ReviewListQuery, Query()], caller: ReviewCaller) -> ReviewListResponse:
+    return await review.list_feedback(request.app.state.pool, filters, caller)
 
 
 @router.get("/feedback/golden-candidates/export", summary="Golden QA 후보 내보내기", response_model=GoldenExportResponse,
