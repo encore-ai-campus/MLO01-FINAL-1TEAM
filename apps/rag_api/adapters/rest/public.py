@@ -11,6 +11,7 @@ from rag_api.adapters.rest.deps import (
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     pii_block,
+    request_features,
     require_feedback_user,
     require_trusted_active,
     upload_review_policy,
@@ -32,6 +33,7 @@ from rag_shared import rate_limits
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.errors import error_responses
+from rag_shared.policy.features import FEATURES
 from rag_shared.policy.permission import Action, granted, permitted
 from rag_shared.policy_settings import request_policy, request_reader, role_policy
 from rag_shared.policy_settings.account_permissions import changes_any
@@ -56,6 +58,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
     who = request_reader(request, ctx)
     manage = granted(who, request_policy(request, "document_permissions").rules)
+    mine = request_features(request, ctx)
     roles = role_policy(request)
     return {
         "departments": dict(request_departments(request) or {}),
@@ -64,6 +67,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
         "authenticated": active,
         "workflow_capabilities": {**capabilities_for(upload_review_policy(request), who), "document_actions": [
             name for name in get_args(ManageAction) if permitted(manage, Action(name))],  # 한 문서라도 할 수 있는 관리 행위(메뉴)
+            "features": [name for name in FEATURES if mine.may(name)],  # 관리 화면의 메뉴. 경로의 문(`require_feature`)과 같은 판정
             "can_change_roles": active and changes_any(ctx, roles, request_policy(request, "account_permissions"))},  # 역할 바꾸기 메뉴
         "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
         "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed", "review"}),
