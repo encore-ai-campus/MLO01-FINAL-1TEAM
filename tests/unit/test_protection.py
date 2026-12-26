@@ -17,7 +17,8 @@ from rag_api.search.archive import body_start
 from rag_api.settings.ontology import Concept
 from rag_shared.errors import ApiError
 from rag_shared.policy import protection
-from rag_shared.policy.protection import Gate, Protection, blocks, denial_reason, derivable, passes_outside, read_shield, withheld
+from rag_shared.policy.protection import (Gate, Protection, blocks, denial_reason, derivable, derive_shield, own_shield, passes_outside,
+                                          read_shield, withheld)
 
 A_HR = {"security_level": "A", "allowed_depts": ["HR"], "dept_owner": "HR"}
 A_HEAD = f"---\n{HEADS[0]}\n---\n본문"
@@ -72,6 +73,12 @@ def test_a_search_condition_exists_only_for_reading_and_deriving(role, gate, lgl
     for make in (lambda: visible_predicate(who, ["base"], gate=gate), lambda: authorization_scope(who, ["base"], day, gate=gate)):
         with pytest.raises(ValueError):
             make()
+
+
+def test_the_deriving_shield_lets_nobody_in():
+    hr = person("EMPLOYEE", "HR")
+    assert not derive_shield().lets("A", ["HR"]) and derive_shield().lets("B", ["HR"])
+    assert own_shield(hr).lets("A", ["HR"]) and not own_shield(hr).lets("A", ["LGL"])
 
 
 def test_leaving_the_gate_out_is_an_error_not_reading():
