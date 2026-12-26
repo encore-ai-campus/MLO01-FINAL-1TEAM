@@ -160,9 +160,10 @@ def _look(g: Granted, doc: Mapping[str, Any]) -> _Seen:
 
 def _changes_a_access(action: Action, now: _Seen, after: _Seen) -> bool:
     """A급이 걸린 바꾸기인지: 등급 · 허용 부서 · 소관은 앞이나 뒤가 A급이면, 되돌리기 · 되살리기는 A급이 아니던 문서가 A급이 되면."""
+    before, then = withheld(now.level), withheld(after.level)
     if action in RESTORES:
-        return withheld(after.level) and not withheld(now.level)
-    return action in CHANGES and (withheld(now.level) or withheld(after.level))
+        return then and not before
+    return action in CHANGES and any((before, then))
 
 
 def _may_change_a_access(g: Granted, now: _Seen, after: _Seen) -> bool:
@@ -170,7 +171,9 @@ def _may_change_a_access(g: Granted, now: _Seen, after: _Seen) -> bool:
     못 보는 문서를 끌어오거나 남의 문서를 자기만 보게 닫지 못함."""
     if "change_a_access" not in g.who.can:
         return False
-    return passes_unseen(Gate.RECORD, g.who) or (Action.UPDATE_ACL in now.opened and not now.unseen and not after.unseen)
+    if passes_unseen(Gate.RECORD, g.who):
+        return True
+    return Action.UPDATE_ACL in now.opened and not any((now.unseen, after.unseen))
 
 
 def _judge(g: Granted, action: Action, now: _Seen, after: _Seen) -> Decision:

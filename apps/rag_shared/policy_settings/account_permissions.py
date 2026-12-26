@@ -50,7 +50,9 @@ class Reach:
 
     def allows(self, before: str, after: str) -> bool:
         """앞뒤가 모두 허락된 것이어야 함: 앞을 안 보면 시스템 관리자가 전사 관리자를 사원으로 내리고 새로 정할 수 있음."""
-        return {before, after} <= self.shared or (after == CEO and before in self.first)
+        if {before, after} <= self.shared:
+            return True
+        return after == CEO and before in self.first
 
 
 NOBODY = Reach(frozenset())

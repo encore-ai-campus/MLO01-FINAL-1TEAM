@@ -71,7 +71,10 @@ class RolesPolicy(PolicyModel):
 
     def opens_other_depts(self, key: str) -> bool:
         """다른 부서 A급이 열리는 역할인지: 전사 관리자와, A급 칸에 부서 코드나 "all" 이 있는 역할. 주거나 거두는 것은 전사 관리자뿐."""
-        return key == CEO or self.roles[key].grade_a == "all" or not set(self.roles[key].grade_a) <= set(GRADE_A_WORDS)
+        grade_a = self.roles[key].grade_a
+        if key == CEO or grade_a == "all":
+            return True
+        return not set(grade_a) <= set(GRADE_A_WORDS)
 
 
 # 회사가 안 바꿨을 때(서비스 기획서 v2.0 46 ~ 48줄, 14차 37줄, 19차 36줄, 25차 36 ~ 38줄): 사원과 신입은 A급을 못 봄

@@ -12,7 +12,6 @@ from rag_api.contracts.common import trace_id
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
 from rag_shared.policy_settings import request_policy, role_policy
-from rag_shared.policy_settings.account_permissions import reach
 
 router = APIRouter()
 _403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: "
@@ -22,30 +21,37 @@ def _no_store(response: Response) -> None:
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
 
 
-def _none_at_all(request: Request, ctx: AuthContext) -> bool:
+def _asker(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> service.Asker:
+    return service.Asker(ctx, role_policy(request), request_policy(request, "account_permissions"))
+
+
+Asker = Annotated[service.Asker, Depends(_asker)]
+
+
+def _none_at_all(asker: service.Asker) -> bool:
     """고정한 설정으로 보아 바꿀 수 있는 역할이 하나도 없는지. 전사 관리자가 없을 때만 열리는 길은 열린 것으로 치고, 정확한 판정은 서비스가 DB 를 읽고 함."""
-    return not reach(ctx, role_policy(request), request_policy(request, "account_permissions"), chiefs=0).take
+    return not asker.reach(chiefs=0).take
 
 
-async def _reader(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
-    if _none_at_all(request, ctx):
+async def _reader(asker: Asker) -> service.Asker:
+    if _none_at_all(asker):
         raise service.not_allowed()
-    return ctx
+    return asker
 
 
-async def _changer(request: Request, user_id: UUID, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> service.Caller:
+async def _changer(request: Request, user_id: UUID, asker: Asker) -> service.Caller:
     """본문을 읽기 전에 막음. 막힌 것은 감사에 남김."""
-    caller = service.Caller(ctx, trace_id(request), client_ip(request), pii_block(request))
-    if _none_at_all(request, ctx):
-        raise service.refused(request.app.state.pool, caller, user_id, None, None)
+    caller = service.Caller(asker.ctx, trace_id(request), client_ip(request), pii_block(request))
+    if _none_at_all(asker):
+        raise service.refused(request.app.state.pool, caller, user_id)
     return caller
 
 
 @router.get("/accounts", summary="역할을 바꿀 수 있는 계정 찾기", dependencies=[Depends(_no_store)],
             responses={200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                        **error_responses({401: None, 403: _403 + "바꿀 수 있는 역할이 하나도 없음", 422: None, 500: None, 503: None})})
-async def get_accounts(request: Request, query: Annotated[AccountQuery, Query()], ctx: Annotated[AuthContext, Depends(_reader)]) -> AccountListResponse:
-    return await service.list_accounts(request.app.state.pool, query, ctx, role_policy(request), request_policy(request, "account_permissions"))
+async def get_accounts(request: Request, query: Annotated[AccountQuery, Query()], asker: Annotated[service.Asker, Depends(_reader)]) -> AccountListResponse:
+    return await service.list_accounts(request.app.state.pool, query, asker)
 
 
 @router.put("/accounts/{user_id}/role", summary="계정의 역할 바꾸기", dependencies=[Depends(_no_store)],

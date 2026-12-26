@@ -40,16 +40,27 @@ class Caller:
     pii_block: Collection[str]
 
 
+@dataclass(frozen=True)
+class Asker:
+    """찾기를 부른 사람과 요청에 고정한 설정."""
+    ctx: AuthContext
+    roles: RolesPolicy
+    rules: AccountPermissions
+
+    def reach(self, chiefs: int) -> Reach:
+        return reach(self.ctx, self.roles, self.rules, chiefs=chiefs)
+
+
 class _Refused(Exception):
     """허락되지 않은 바꾸기. 트랜잭션을 되돌린 뒤 감사를 씀."""
     def __init__(self, before: str | None = None):
         self.before = before
 
 
-def refused(pool, caller: Caller, target: UUID, before: str | None, after: str | None) -> ApiError:
-    """감사 한 줄을 남기고 던질 403(22차 153줄). 앞의 역할은 읽은 뒤에 막혔을 때만, 뒤의 역할은 본문을 읽었을 때만 앎."""
-    roles = {"from_role": before and before.lower(), "to_role": after and after.lower()}
-    detail = {"via": VIA, "reason": "role_required", "actor_role": caller.ctx.role.lower(), **{k: v for k, v in roles.items() if v}, "trace_id": caller.trace_id}
+def refused(pool, caller: Caller, target: UUID, **known: str | None) -> ApiError:
+    """감사 한 줄을 남기고 던질 403(22차 153줄). `from_role` 은 바꿀 계정을 읽은 뒤에 막혔을 때만, `to_role` 은 본문을 읽었을 때만 앎."""
+    roles = {field: role.lower() for field, role in known.items() if role}
+    detail = {"via": VIA, "reason": "role_required", "actor_role": caller.ctx.role.lower(), **roles, "trace_id": caller.trace_id}
     write_later(pool, "acl_denied", caller.trace_id, lambda conn: audit.record(conn, "acl_denied", caller.ctx.user_id, target, detail, caller.ip))
     return not_allowed()
 
@@ -83,10 +94,11 @@ def _matching(query: AccountQuery, take: Collection[str]) -> Sql:
     return where
 
 
-async def list_accounts(pool, query: AccountQuery, ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions) -> AccountListResponse:
+async def list_accounts(pool, query: AccountQuery, asker: Asker) -> AccountListResponse:
     """요청자가 바꿀 수 있는 역할의 사람만."""
+    roles = asker.roles
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        may = reach(ctx, roles, rules, chiefs=await _holders(conn, CEO))
+        may = asker.reach(await _holders(conn, CEO))
         if not may.take:
             raise not_allowed()
         where = _matching(query, may.take)
@@ -115,8 +127,9 @@ async def _check_role_exists(conn, role: str, roles: RolesPolicy) -> None:
         raise ApiError(422, "VALIDATION_FAILED", f"role: '{role}' 은(는) 없는 역할입니다.", {"field": "role"})
 
 
-async def _check_kept(conn, ctx: AuthContext, row, before: str, after: str) -> None:
+async def _check_kept(conn, ctx: AuthContext, row, after: str) -> None:
     """허락된 사람에게도 막는 것: 스스로 올리기, 고칠 사람이 아무도 남지 않는 것, 겸직이 있는 시스템 관리자(25차 36줄). 회사가 바꿀 수 없음."""
+    before = row["role"].upper()
     if row["user_id"] == ctx.user_id:
         raise _conflict("OWN_ROLE", "자기 역할은 다른 사람이 바꿔야 합니다.")
     if before in SOLE_HOLDERS and await _holders(conn, before) <= 1:
@@ -125,28 +138,31 @@ async def _check_kept(conn, ctx: AuthContext, row, before: str, after: str) -> N
         raise _conflict("HAS_EXTRA_DEPTS", "겸직 부서가 있는 사람은 시스템 관리자가 될 수 없습니다. 겸직을 먼저 비워 주세요.")
 
 
+async def _change(conn, target: UUID, after: str, reason: str | None, caller: Caller) -> AccountItem:
+    await lock_accounts(conn)
+    roles = await read_policy(conn, "roles")
+    may = await _reach_now(conn, caller.ctx, roles)
+    if not may.take:
+        raise _Refused()
+    row = await conn.fetchrow(TARGET_SQL, target)
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", "승인된 계정을 찾을 수 없습니다.")
+    await _check_role_exists(conn, after, roles)
+    before = row["role"].upper()
+    if not may.allows(before, after):
+        raise _Refused(before)
+    if before != after:
+        await _check_kept(conn, caller.ctx, row, after)
+        await conn.execute("UPDATE user_account SET role = $2 WHERE user_id = $1", target, after.lower())
+        await audit.record(conn, "role_dept_change", caller.ctx.user_id, target, {
+            "from_role": row["role"], "to_role": after.lower(), "reason": reason, "trace_id": caller.trace_id}, caller.ip)
+    return _item({**row, "role": after}, roles)
+
+
 async def change_role(pool, target: UUID, body: RoleChangeRequest, caller: Caller) -> AccountItem:
     masked_reason, _ = check_reason(body.reason, caller.pii_block)
-    after = body.role
     try:
         async with pool.acquire() as conn, conn.transaction():
-            await lock_accounts(conn)
-            roles = await read_policy(conn, "roles")
-            may = await _reach_now(conn, caller.ctx, roles)
-            if not may.take:
-                raise _Refused()
-            row = await conn.fetchrow(TARGET_SQL, target)
-            if row is None:
-                raise ApiError(404, "NOT_FOUND", "승인된 계정을 찾을 수 없습니다.")
-            await _check_role_exists(conn, after, roles)
-            before = row["role"].upper()
-            if not may.allows(before, after):
-                raise _Refused(before)
-            if before != after:
-                await _check_kept(conn, caller.ctx, row, before, after)
-                await conn.execute("UPDATE user_account SET role = $2 WHERE user_id = $1", target, after.lower())
-                await audit.record(conn, "role_dept_change", caller.ctx.user_id, target, {
-                    "from_role": row["role"], "to_role": after.lower(), "reason": masked_reason, "trace_id": caller.trace_id}, caller.ip)
-            return _item({**row, "role": after}, roles)
+            return await _change(conn, target, body.role, masked_reason, caller)
     except _Refused as stopped:
-        raise refused(pool, caller, target, stopped.before, after) from None
+        raise refused(pool, caller, target, from_role=stopped.before, to_role=body.role) from None

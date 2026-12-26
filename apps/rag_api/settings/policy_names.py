@@ -76,7 +76,8 @@ def _check_written_roles(key: str, value: Mapping[str, Any], roles: RolesPolicy)
     for name, field in _named_roles(value):
         if name not in roles.roles:
             raise _refused(field, f"'{name}' 은(는) 없는 역할입니다.")
-        if key == "account_permissions" and field.endswith(".roles") and not field.endswith(".who.roles") and roles.opens_other_depts(name):
+        given = key == "account_permissions" and not field.endswith(".who.roles")  # 주고 거둘 역할의 칸
+        if given and roles.opens_other_depts(name):
             raise _refused(field, f"'{name}' 은(는) 다른 부서 A급이 열리는 역할이라 전사 관리자만 주고 거둡니다.")
 
 

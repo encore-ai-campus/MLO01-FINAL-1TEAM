@@ -115,7 +115,9 @@ def can_view(v: Viewer, doc: Mapping[str, Any]) -> bool:
     """`doc` 은 문서의 `security_level` · `allowed_depts` · `doc_type`. 종류를 모르면(None) 종류를 가리지 않는 묶음에만 듦."""
     if not any(_reaches(group, doc) for group in v.groups):
         return False
-    return not withheld(doc["security_level"]) or v.grade_a is None or not set(v.grade_a).isdisjoint(doc["allowed_depts"])
+    if not withheld(doc["security_level"]):
+        return True
+    return v.grade_a is None or not set(v.grade_a).isdisjoint(doc["allowed_depts"])
 
 
 def version_level(meta: Mapping[str, Any], document_level: str) -> str:
