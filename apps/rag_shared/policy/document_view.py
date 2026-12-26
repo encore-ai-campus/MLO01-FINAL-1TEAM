@@ -132,6 +132,11 @@ def version_level(meta: Mapping[str, Any], document_level: str) -> str:
     return level if level in SECURITY_LEVELS else document_level
 
 
+def read_level(meta: Mapping[str, Any], document_level: str) -> str:
+    """그 판의 글을 읽은 기록(`doc_view`)의 등급. 머리말을 못 읽으면(`{}`) 예전 등급을 모르므로 A."""
+    return version_level(meta, document_level) if meta else GRADE_A
+
+
 def version_doc_type(meta: Mapping[str, Any]) -> str | None:
     """그 판의 종류. 없거나 정해진 종류가 아니면 None(모름)."""
     kind = meta.get("doc_type")

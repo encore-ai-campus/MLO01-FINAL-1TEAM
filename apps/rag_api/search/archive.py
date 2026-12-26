@@ -10,7 +10,7 @@ from rag_api.contracts.search import ArchiveHit, ArchiveSearchRequest, ArchiveSe
 from rag_api.documents.service import HEAD_CHARS
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_shared.current_version import today_kst
-from rag_shared.policy.document_view import Reader, Viewer, can_open_version, version_level
+from rag_shared.policy.document_view import Reader, Viewer, can_open_version, readable_depts, version_level
 from rag_shared.policy.protection import Gate, withheld
 from rag_shared.source_check import is_nonempty_title
 from rag_shared.sql import Sql, render
@@ -223,6 +223,8 @@ def body_start(row, v: Viewer) -> tuple[int, dict] | None:
         return None  # The opener exists, but there is no readable header within HEAD_CHARS.
     if withheld(version_level(meta, row["security_level"])):
         return None
+    if not (row["is_current"] or readable_depts(meta)):
+        return None  # Its former grade is unknown and may be A, which this search never returns (contract 4.14).
     if not can_open_version(v, row, meta):
         return None
     return len(head) - len(tail) + 1, meta  # PostgreSQL substr is 1-based.
