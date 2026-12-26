@@ -76,6 +76,11 @@ class Judgment:
         """못 보는 B급(A급 없음)만 소관 부서를 보임(19차 2절 2)."""
         return self.reason == "dept_forbidden" and any(level in DEPT_LEVELS for level in self.levels)  # 거부 사유가 A 를 이미 뺌
 
+    @property
+    def for_everyone(self) -> bool:
+        """전 직원이 읽는 문서(C · D급)로 확인됐는지. 등급을 모르면 아님."""
+        return bool(self.levels) and not any(map(department_only, self.levels))
+
 
 UNVERIFIED = Judgment("unverified")
 
@@ -183,8 +188,8 @@ def cited_of(row, judged: dict) -> list[tuple[str | None, object, Judgment]]:
 def golden_evidence(cited: list) -> list:
     """Golden QA 후보를 정할 때 볼 인용. 빠진 근거는 기대 근거가 아님: 전 직원이 읽는 문서(C · D급)면 세지 않고, 부서 문서(A · B급)거나
     확인하지 못한 것이면 볼 수 있는 사람에게도 근거를 확인할 수 없는 신고(22차 65줄)."""
-    return [cite if cite[0] is not None else (None, None, UNVERIFIED) for cite in cited
-            if cite[0] is not None or not cite[2].levels or any(map(department_only, cite[2].levels))]
+    held_back = [(None, None, UNVERIFIED) for chunk_id, _, judgment in cited if chunk_id is None and not judgment.for_everyone]
+    return [cite for cite in cited if cite[0] is not None] + held_back
 
 
 def _kst(value: datetime | None) -> datetime | None:
