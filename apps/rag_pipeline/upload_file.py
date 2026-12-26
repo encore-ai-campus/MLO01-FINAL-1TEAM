@@ -15,9 +15,7 @@ from rag_pipeline.convert.guides import GUIDES
 from rag_pipeline.convert.package import check_format
 from rag_pipeline.original import Original, pack
 from rag_shared.source_header import invalid
-from rag_shared.upload_formats import MARKDOWN, shown
-
-SAVE_AS = {".hwp": "한글에서 HWPX(.hwpx)로 저장해 올려 주세요.", ".doc": "Word 에서 DOCX(.docx)로 저장해 올려 주세요."}
+from rag_shared.upload_formats import MARKDOWN, save_as, shown
 
 
 @dataclass(frozen=True)
@@ -38,7 +36,7 @@ def upload_format(file: Any, allowed: Collection[str]) -> str:
     suffix = PurePosixPath(file.filename or "").suffix.lower() if isinstance(file, UploadFile) else ""
     name = suffix.removeprefix(".")
     if name not in allowed:
-        raise invalid(["DATA:INVALID_VALUE:file"], f"{shown(allowed)} 파일 하나를 올립니다. {SAVE_AS.get(suffix, '')}".strip())
+        raise invalid(["DATA:INVALID_VALUE:file"], f"{shown(allowed)} 파일 하나를 올립니다. {save_as(suffix, allowed)}".strip())
     return name
 
 
