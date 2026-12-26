@@ -131,3 +131,8 @@ def test_who_edits_and_sees_the_other_settings():
     assert [edits(role, editor, "feedback_policy") for role in ("CEO", "ADMIN", "EDITOR")] == [True, True, False]
     assert shown("ADMIN", without("edit_permissions")) == shown("CEO", editor) and set(shown("EDITOR", editor)) < set(shown("CEO", editor))
     assert set(shown("EDITOR", editor)) <= {*PERMISSION_KEYS, "roles"} and shown("DEPT_MANAGER", editor) == []
+
+
+def test_the_permission_settings_are_the_four_by_name():
+    """이름으로 고름. 새 권한 설정을 더하면 여기서 알아채고, `edit_permissions` 의 설명도 함께 고침."""
+    assert sorted(PERMISSION_KEYS) == ["account_permissions", "document_permissions", "document_view_permissions", "upload_review_permissions"]

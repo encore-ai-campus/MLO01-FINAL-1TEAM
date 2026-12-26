@@ -120,7 +120,7 @@ def test_worker_does_not_start_with_zero_embedding_slots(env):
 def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
     """서버 시작(lifespan)과 문서 처리 워커(worker.main)는 풀을 만든 바로 뒤, 첫 DB 사용 앞에서 DB 계약 확인을 한 번 부름.
     확인 함수는 계약 환경 변수가 없으면 바로 돌아가므로(db_contract_v24.verify_pipeline_release), 이 줄이 빠지거나 늦어지면 이 시험만 잡음.
-    GRAPH_BACKEND=age 면 워커는 확인 뒤에 AGE 준비 확인(풀 → 계약 확인 → AGE 준비 → S3)."""
+    GRAPH_BACKEND=age 면 워커는 확인 뒤에 AGE 준비 확인(풀 → 계약 확인 → 모르는 권한 설정 → AGE 준비 → S3)."""
     from contextlib import asynccontextmanager
 
     from rag_shared import db_contract_v24
@@ -138,6 +138,10 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
         async def acquire(self):
             events.append("acquire")
             yield Conn()
+
+        async def fetch(self, sql, *args):  # 워커: 모르는 권한 설정이 없음
+            events.append("permissions")
+            return []
 
         async def close(self):
             pass
@@ -177,8 +181,10 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
         # 풀 다음이 확인이고, 확인은 한 번뿐이며, 그 뒤에 DB 사용이 실제로 있었음
         assert events[:2] == ["pool", "verify"] and events.count("verify") == 1 and len(events) > 2, (run.__name__, events)
         if backend == "age" and run is worker.main:
-            assert events[2:4] == ["acquire", "age_ready"], events
-        if run is worker.main:  # 워커가 받은 그래프 동기화: 인자를 잃으면 기본값 PgGraphSync 로 조용히 돎
+            assert events[3:5] == ["acquire", "age_ready"], events
+        if run is worker.main:
+            assert events[2] == "permissions", events
+            # 워커가 받은 그래프 동기화: 인자를 잃으면 기본값 PgGraphSync 로 조용히 돎
             assert set(synced) == {worker.AgeGraphSync if backend == "age" else worker.PgGraphSync}, synced
             assert followed == [pool]  # 사전 따라가기를 켬
 
@@ -190,6 +196,9 @@ class _StubPool:
     @asynccontextmanager
     async def acquire(self):
         yield object()
+
+    async def fetch(self, sql, *args) -> list:
+        return []
 
     async def close(self) -> None:
         self.closed = True

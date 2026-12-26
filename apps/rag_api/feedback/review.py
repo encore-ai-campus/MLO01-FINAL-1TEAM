@@ -15,7 +15,6 @@ from rag_shared.audit import partition_ranges
 from rag_shared.current_version import KST, current_predicate
 from rag_shared.policy.document_view import Reader, Viewer, can_view_version, readable_depts, version_level
 from rag_shared.policy.protection import GRADE_A, Gate, denial_reason, department_only, withheld
-from rag_shared.policy.who import has_role
 from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
@@ -64,7 +63,7 @@ WHERE d.knowledge_pack = ANY({packs}::text[])
 
 @dataclass(frozen=True)
 class Judgment:
-    """인용 하나의 판정(9경로 계획 B.1). `levels` = (현행 문서 등급, 인용 판 등급), 머리말 손상 · 계보 미확인은 빈 값.
+    """인용 하나의 판정(9경로 계획 B.1). `levels` = (현행 문서 등급, 인용 판 등급), 머리말 손상 · 계보 미확인은 빈 값(볼 수 있어도).
     `reason` 은 `denied` 의 `acl_denied` 사유(`grade_a_denied` · `dept_forbidden` · `header_unreadable`)."""
     state: Literal["visible", "denied", "unverified"]
     levels: tuple[str, ...] = ()
@@ -156,6 +155,8 @@ def judge(row, v: Viewer) -> Judgment:
         return _without_current(row, v)
     if not row["is_current"]:
         grade = _archived_grade(row["head"], v, document_level)
+        if grade is None and v.everything:
+            return Judgment("visible")  # 등급을 몰라 Golden QA 의 근거로는 여전히 못 씀
         if grade is None:
             return Judgment("denied", reason="header_unreadable", unseen=() if row["document_allowed"] else (document_level,))
         target_level, target_allowed = grade
@@ -189,11 +190,6 @@ def restricted_sql(hide_levels: Collection[str]) -> Sql:
     return Sql(RESTRICTED_SQL, ([GRADE_A, *hide_levels],))
 
 
-def cited_packs(ctx: AuthContext) -> list[str]:
-    """인용을 볼 수 있는지 물을 팩. 전사 관리자는 모든 문서를 보므로 외부 참고 사례도 듦: 빼면 볼 수 있는 인용이 못 보는 것으로 판정되고 거짓 감사가 남음."""
-    return active_packs(ctx, has_role(ctx))
-
-
 def citation(chunk_id: str, row, judgment: Judgment) -> ReviewCitation:
     if judgment.state == "visible":
         return ReviewCitation(chunk_id=chunk_id, doc_id=row["doc_id"], title=row["title"], dept_owner=row["dept_owner"])
@@ -204,7 +200,7 @@ async def judge_citations(conn, who: Reader, rows, at: datetime) -> dict:
     """신고 행들이 적은 판을 이 사람의 권한으로 판정: (created_at, feedback_id) → {판 번호: (판 행, Judgment)}. 계보를 확인 못 한 판은 빠짐."""
     if not any(row["cited_chunk_ids"] for row in rows):
         return {}
-    packs = cited_packs(who.ctx)
+    packs = active_packs(who.ctx, True)  # 원문 보기와 같은 팩: 외부 참고 사례도 엶
     sql, args = render(CITATIONS_SQL, packs=packs, visible=visible_predicate(who, packs, gate=Gate.READ),
                        current=current_predicate(at.astimezone(KST).date()), head_chars=HEAD_CHARS,
                        feedback_ids=[row["feedback_id"] for row in rows], created_ats=[row["created_at"] for row in rows])

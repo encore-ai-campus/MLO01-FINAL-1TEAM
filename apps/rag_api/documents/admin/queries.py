@@ -28,7 +28,7 @@ from rag_api.documents.admin.access import (
     check_can_review,
     manageable_docs,
     pending_version,
-    read_level,
+    review_level,
 )
 from rag_api.documents.admin.common import (
     DETAIL_VERSIONS_SQL,
@@ -279,7 +279,7 @@ async def get_version_diff(
     # 연 사람이 누구든 대기 판의 본문을 읽은 것이라 늘 한 줄(22차 1-1: 응답 밖에서 쓰고, 못 써도 200)
     audit_later(pool, trace_id, who.ctx.user_id, {
         "doc_id": doc_id, "version_id": str(target["version_id"]), "doc_version": target["doc_version"],
-        "security_level": read_level(doc, target), "via": "review_diff", "trace_id": trace_id}, who.ip, action="doc_view")
+        "security_level": review_level(doc, target), "via": "review_diff", "trace_id": trace_id}, who.ip, action="doc_view")
 
     return VersionDiffResponse(
         doc_id=doc_id,

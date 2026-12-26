@@ -13,7 +13,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback_review import DeptHiddenEvidence, FeedbackDetailResponse, HiddenEvidence, VisibleEvidence
 from rag_api.documents.service import audit_later, denial_detail, locate
 from rag_api.feedback import review
-from rag_api.knowledge_engine.acl import acl_predicate
+from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
@@ -92,7 +92,7 @@ async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -
     visible = [(chunk_id, cited_row["cited_version_id"]) for chunk_id, cited_row, judgment in cited if chunk_id is not None and judgment.state == "visible"]
     bodies = {}
     if visible:
-        where = acl_predicate(caller.who, review.cited_packs(ctx), at.astimezone(KST).date(), gate=Gate.READ)
+        where = acl_predicate(caller.who, active_packs(ctx, True), at.astimezone(KST).date(), gate=Gate.READ)
         sql, args = render(BODIES_SQL, where=where, chunk_ids=[chunk_id for chunk_id, _ in visible],
                            version_ids=[version_id for _, version_id in visible])
         bodies = {body["chunk_id"]: body for body in await conn.fetch(sql, *args)}

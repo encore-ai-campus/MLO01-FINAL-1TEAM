@@ -17,6 +17,7 @@ from rag_api.documents.admin.common import _conflict
 from rag_api.settings import policy_names
 from rag_api.settings.account_lock import current_actor, lock_accounts
 from rag_api.settings.pipe_sync import sync_pipe
+from rag_api.settings.policy_names import PERMISSION_KEYS
 from rag_api.settings.snapshot import refresh_app_snapshot
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
@@ -40,7 +41,6 @@ RETURNING version
 
 
 _ADD_ROLES_SQL = "INSERT INTO account_role (role_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING"  # 이름은 지우지 않음: 계정이 가리킴
-PERMISSION_KEYS = ("document_permissions", "upload_review_permissions", "document_view_permissions", "account_permissions")  # 누가 무엇을 할 수 있는지 정하는 설정
 
 
 def may_edit(ctx: AuthContext, can: Collection[str], key: str) -> bool:

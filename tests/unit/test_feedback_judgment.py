@@ -3,7 +3,9 @@ import pytest
 
 from readers import sees
 from rag_api.feedback.detail import Loaded
+from rag_api.feedback.export import exportable
 from rag_api.feedback.review import UNVERIFIED, Judgment, cited_of, citation, golden_evidence, judge
+from rag_shared.policy.document_view import EVERY_DEPT, Viewer
 
 ROW = {"chunk_id": "D-1::v1.0::c001", "doc_id": "D-1", "title": "제목", "dept_owner": "FIN"}
 
@@ -103,6 +105,13 @@ def test_one_citation_without_the_right_is_enough():
     seen, gone, closed = Judgment("visible", ("C", "C")), UNVERIFIED, Judgment("denied", ("A", "A"), "grade_a_denied")
     assert Loaded({}, [("a", ROW, seen), ("b", None, gone)], {}).can_finish(()) and Loaded({}, [], {}).can_finish(())
     assert not Loaded({}, [("a", ROW, seen), ("b", None, gone), ("c", ROW, closed)], {}).can_finish(())
+
+
+def test_an_unreadable_past_version_is_open_to_whoever_sees_every_document():
+    """답변도 근거도 보이지만 등급을 모르므로 Golden QA 의 근거로는 여전히 확인하지 못한 것."""
+    judgment = judge(row("C", current=False, head="no header"), Viewer((EVERY_DEPT,), None))
+    assert judgment == Judgment("visible") and not judgment.hides_answer(("C",)) and Loaded({}, [("c", ROW, judgment)], {}).can_finish(("C",))
+    assert not exportable([("c", ROW, judgment)], ("B", "C", "D")) and golden_evidence([(None, ROW, judgment)]) == [(None, None, UNVERIFIED)]
 
 
 V1, V2, V3 = "v1", "v2", "v3"  # 판 번호

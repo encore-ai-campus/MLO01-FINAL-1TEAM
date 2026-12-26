@@ -69,6 +69,10 @@ class RolesPolicy(PolicyModel):
         role = self.roles.get(ctx.role)
         return frozenset(get_args(Ability) if has_role(ctx) else role.can if role else ())
 
+    def name_of(self, key: str) -> str:
+        """화면에 보이는 이름. 설정에 없는 역할은 역할 값 그대로."""
+        return self.roles[key].name if key in self.roles else key
+
     def opens_other_depts(self, key: str) -> bool:
         """다른 부서 A급이 열리는 역할인지: 전사 관리자와, A급 칸에 부서 코드나 "all" 이 있는 역할. 주거나 거두는 것은 전사 관리자뿐."""
         grade_a = self.roles[key].grade_a

@@ -24,7 +24,8 @@ from rag_api.main import create_app
 from rag_api.rules import values
 from rag_api.shared.config import Config
 from rag_api.settings.display import DisplaySettings
-from rag_shared.policy.document_view import can_view_version
+from rag_api.search.archive import body_start
+from rag_shared.policy.document_view import EVERY_DEPT, Group, Viewer, can_view_version
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.version_header import header_or_empty, split_header
 
@@ -473,6 +474,28 @@ def test_older_version_denial_audit_reason(c, head, reason):
                                   "via": "archive_view", "doc_version": "v1.0"}
 
 
+@pytest.mark.parametrize("head", ["-", BROKEN, "---\na: " + "[" * 3000 + "\n---\n"])
+def test_whoever_sees_every_document_opens_a_past_version_with_an_unreadable_header(head):
+    """머리말은 볼 수 있는지 확인하려고 읽음: 모든 문서를 보는 범위면 확인할 것이 없음. 역할의 이름이 아니라 범위로 정함."""
+    cur, old = version("v2.0", True), version("v1.0", eff_to=date(2026, 5, 31), head=head)
+    pool = Pool([cur, old], body_for(cur, old))
+    seen = view(pool, c=ctx(role="CEO"), doc_version="v1.0")
+    assert (seen.version_badge, [v.doc_version for v in seen.versions]) == ("previous", ["v2.0", "v1.0"])
+    assert not [row for row in pool.audit if row[0] == "acl_denied"]
+    every = Viewer((EVERY_DEPT,), None)
+    assert [can_view_version(v, {}, "C") for v in (every, Viewer((EVERY_DEPT,), ("HR",)), Viewer((Group(("ALL_EMP", "HR"), None),), None))] == [True, False, False]
+
+
+@pytest.mark.parametrize("head, past, now", [
+    ("본문", False, True), ("---\ntitle: 옛\n---\n본문", False, True), ("---\nallowed_depts: ALL_EMP\nsecurity_level: C\n---\n본문", False, True),
+    (BROKEN + "본문", False, False), ("---\nallowed_depts: [HR]\nsecurity_level: B\n---\n본문", True, True), ("---\nallowed_depts: [HR]\nsecurity_level: A\n---\n본문", False, False),
+])
+def test_the_archive_search_gives_nobody_a_past_version_whose_departments_are_unreadable(head, past, now):
+    """예전에 A급이었을 수 있음(계약 4.14): 모든 문서를 보는 사람에게도. 현행 판은 문서의 지금 값으로 봄."""
+    rows = [{"head": head, "security_level": "C", "is_current": current} for current in (False, True)]
+    assert [body_start(row, Viewer((EVERY_DEPT,), None)) is not None for row in rows] == [past, now]
+
+
 def test_department_label_of_active_pack_wins_in_403():
     e = error(Pool(denied=denied()), doc_id="HR-1")
     assert e.extra["dept_name"] == "인사·노무"
@@ -541,12 +564,13 @@ def test_successful_view_records_only_the_approved_doc_view_fields(level):
     ("B", HEAD.format("ALL_EMP"), "B"),      # 머리말에 등급 없음 → 문서 등급
     ("C", HEAD.format("ALL_EMP"), "C"),
     ("B", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: Z\n---\n", "B"),  # A~D 밖 → 문서 등급
+    ("C", "-", "A"), ("C", BROKEN, "A"),     # 못 읽음(모든 문서를 보는 사람만 엶) → 예전 등급을 모르므로 A. 검수 화면과 같음
 ])
 def test_doc_view_of_an_older_version_uses_that_versions_header_level(doc_level, head, expected):
     """이전 판의 doc_view 는 그 판 머리말의 등급으로 판정(documents.md §6, 계약 5.1·4.14). 현행 판은 문서의 지금 등급."""
     cur, old = version("v2.0", current=True, level=doc_level), version("v1.0", head=head, level=doc_level)
     pool = Pool([cur, old], body_for(cur, old))
-    view(pool, c=ctx(role="ADMIN", dept="ALL_EMP"), doc_version="v1.0")  # A급 판은 ADMIN 도 자기 부서가 머리말에 있어야 열려, 머리말 허용 부서와 맞춤
+    view(pool, c=ctx(role="CEO" if head in ("-", BROKEN) else "ADMIN", dept="ALL_EMP"), doc_version="v1.0")  # A급 판은 ADMIN 도 자기 부서가 머리말에 있어야 열려, 머리말 허용 부서와 맞춤
     assert [json.loads(a[3])["security_level"] for a in pool.audit] == [expected]
 
 

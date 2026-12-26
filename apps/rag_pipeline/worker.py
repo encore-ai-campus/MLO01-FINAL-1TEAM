@@ -69,7 +69,7 @@ from rag_shared.processing import Branch, Previous, Processed, Source, process_d
 from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
 from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.version_header import split_header
-from rag_shared.policy_settings import reject_retired_env
+from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.upload_formats import MARKDOWN
 
@@ -602,6 +602,7 @@ async def main() -> None:
     )
     try:
         await verify_pipeline_release(pool)
+        await reject_unknown_permissions(pool)
         graph_sync: GraphSync = PgGraphSync()
         if cfg.graph_backend == "age":
             async with pool.acquire() as conn:

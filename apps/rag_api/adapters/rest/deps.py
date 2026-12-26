@@ -30,7 +30,7 @@ _DOC_ADMIN_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거�
 _DOC_REVIEW_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
                    "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 문서 검수 권한 필요 또는 본인 업로드 승인·반려 차단")
 _DOC_ADMIN_ONLY_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
-                       "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 전사 관리자 권한 필요")
+                       "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 이 기능의 권한 필요")
 # Swagger 글은 경로 등록 때 굳으므로 기본값 기준(계획 1.1 D2), 실제 400 문구는 요청 때 값(check_reason)
 _REASON_400 = (f"VALIDATION_FAILED: 사유에 {pii_phrase(DEFAULTS['input_pii_policy'].block_types)}가 있음", ReasonValidationError)
 DocIdPath = Annotated[PgText, Path(min_length=1, max_length=DOC_ID_MAX)]
@@ -143,7 +143,7 @@ async def require_doc_manager(ctx: Annotated[AuthContext, Depends(require_truste
 
 async def require_doc_admin(ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
     if not has_role(ctx, (ADMIN,)):
-        raise ApiError(403, "ROLE_REQUIRED", "전사 관리자 권한이 필요합니다.")
+        raise ApiError(403, "ROLE_REQUIRED", "이 기능의 권한이 필요합니다.")
     return ctx
 
 
