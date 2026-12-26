@@ -16,7 +16,8 @@ def test_defaults_and_env():
     c = Config.from_env({"DATABASE_URL": "postgresql://x", "KEYWORD_TOP_K": "30", "EMBED_TIMEOUT_S": "1.5",
                          "VECTOR_CHANNEL_ENABLED": "False"})
     assert (c.keyword_top_k, c.embed_timeout_s, c.vector_channel_enabled) == (30, 1.5, False)
-    assert (c.vector_top_k, c.rrf_k, c.result_top_n, c.ontology_expansion_enabled) == (20, 60, 20, False)
+    assert (c.vector_top_k, c.rrf_k, c.result_top_n, c.ontology_expansion_enabled, c.search_min_ms) == (20, 60, 20, False, 200)
+    assert Config.from_env({"DATABASE_URL": "x", "SEARCH_MIN_MS": "0"}).search_min_ms == 0
     assert "postgresql://x" not in repr(c) and "unused" not in repr(c)  # 비밀 값은 repr 에 안 나옴
 
 
@@ -76,6 +77,7 @@ def test_rule_and_app_values_default_to_current_and_read_env():
     *({"DATABASE_URL": "x", name: v} for name in ("LLM_MAX_TOKENS", "LLM_MAX_CONCURRENCY", "EMBED_MAX_TOKENS",
                                                   "ONTOLOGY_EXPANSION_LIMIT", "LAW_EF_SEARCH")
       for v in ("0", "-1")),
+    *({"DATABASE_URL": "x", "SEARCH_MIN_MS": v} for v in ("-1", "0.2", "")),
     *({"DATABASE_URL": "x", "LLM_THINKING": v} for v in ("enabled", "on", "DISABLED")),
     {"DATABASE_URL": "x", "LLM_PROVIDER": "compatible", "LLM_BASE_URL": "http://127.0.0.1:8000/v1", "LLM_MODEL": "m",
      "LLM_THINKING": "disabled"},

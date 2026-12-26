@@ -1,6 +1,7 @@
 """scripts/eval_retrieval.py 결정론 4지표(ACL·Temporal·Abstention·Unreachable) 및 오프라인 재집계 단위 시험."""
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -11,6 +12,9 @@ import pytest
 import yaml
 
 import eval_retrieval
+from rag_api.knowledge_engine import term_stats
+from rag_shared.tokenize import load_dictionary
+from test_qa import FakeEngine, chunk, result
 
 
 def _row(
@@ -211,3 +215,41 @@ def test_recompute_file_and_cli_backwards_compatible(tmp_path):
     )
     cli_out = json.loads(proc.stdout)
     assert cli_out == with_snap
+
+
+def test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypatch):
+    """결과의 설정에 판과 해시가 있고 접속 주소 · 계정은 없음."""
+    data, golden, out = tmp_path / "data", tmp_path / "golden.yaml", tmp_path / "out.json"
+    data.mkdir()
+    (data / "documents.yaml").write_text(json.dumps([{"doc_id": "A", "version_status": "active", "version_tag": "v1.0",
+                                                      "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service"}]))
+    case = {"mode": "qa", "actor_dept": "FIN", "query": "정산 기한"}
+    golden.write_text(json.dumps({"cases": [
+        case | {"id": "Q1", "category": "department_qa", "expected_doc_ids": ["A"]},
+        case | {"id": "Q2", "category": "insufficient_evidence", "expected_doc_ids": []}]}))
+    for key, value in {"RAG_DATA_DIR": str(data), "RAG_GOLDEN_QA": str(golden),
+                       "DATABASE_URL": "postgresql://db_user:db-secret@db.internal/rag"}.items():
+        monkeypatch.setenv(key, value)
+
+    class Pool:
+        async def fetchval(self, sql):
+            return "20000"
+
+        async def close(self):
+            pass
+
+    async def open_engine(cfg, **kwargs):
+        return Pool(), FakeEngine(result([chunk("A")]))
+
+    load_dictionary([], "v1.0")
+    monkeypatch.setattr(term_stats, "_current", term_stats.TermStats(100, {}))
+    monkeypatch.setattr(eval_retrieval, "open_engine", open_engine)
+    asyncio.run(eval_retrieval.main(out, today=date(2026, 12, 26)))
+    config = json.loads(out.read_text(encoding="utf-8"))["config"]
+    assert all(config[k] for k in ("code_sha", "shared_code_sha", "rules_sha", "golden_sha", "data_sha", "started_at", "finished_at"))
+    assert (config["dict_version"], config["hnsw_max_scan_tuples"], config["include_benchmark"]) == ("v1.0", "20000", False)
+    assert not any(word in out.read_text(encoding="utf-8") for word in ("db_user", "db-secret", "db.internal"))
+    golden.write_text(golden.read_text() + "\n")
+    asyncio.run(eval_retrieval.main(out, today=date(2026, 12, 26)))
+    changed = json.loads(out.read_text(encoding="utf-8"))["config"]
+    assert {k for k in config if changed[k] != config[k]} - {"started_at", "finished_at"} == {"golden_sha"}

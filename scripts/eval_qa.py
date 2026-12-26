@@ -34,6 +34,7 @@ from urllib.parse import urlsplit
 
 import yaml
 from eval_retrieval import actor, load_meta, open_engine, outside_repo, visible
+from eval_versions import code_files, file_sha256, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
 from rag_api.qa import service
@@ -45,7 +46,7 @@ from rag_shared.policy_settings import DEFAULTS
 from rag_api.shared.llm import ApproveTransfer, LLMClient, LLMFailed
 from rag_api.shared.llm_options import origin
 from rag_api.shared.llm_transport import Transmission
-from rag_shared.tokenize import tokenize_ko
+from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 REPO = Path(__file__).resolve().parents[1]
 NEGATIVE = ("insufficient_evidence", "acl_block")  # 근거 없는 질문·열람 차단 분류(이어 묻기의 앞 문항)
@@ -458,18 +459,6 @@ class Recording:
         return out
 
 
-def sha256(*paths: Path) -> str:
-    h = hashlib.sha256()
-    for p in map(Path.resolve, paths):
-        h.update(str(p.relative_to(REPO) if p.is_relative_to(REPO) else p.name).encode() + b"\0" + p.read_bytes())
-    return h.hexdigest()[:16]
-
-
-def code_files() -> list[Path]:
-    """이어 돌리기 판단의 코드 판: 앱 전체와 평가 스크립트(이 파일·eval_retrieval)."""
-    return [*sorted((REPO / "apps" / "rag_api").rglob("*.py")), Path(__file__), REPO / "scripts" / "eval_retrieval.py"]
-
-
 async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx):
     """한 문항을 qa.answer 로. `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
     sent: list[str] = []
@@ -497,13 +486,10 @@ def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path) -> 
         "transfer_policy_sha256": cfg.llm_transfer_policy.sha256,
         "database_target": [db.scheme, db.hostname, db.port, _fingerprint(db.path)],
         "embedding_target": [embed.scheme, embed.hostname, embed.port, _fingerprint(embed.path)],
-        "code_sha": sha256(*code_files()),
         "prompt_sha": _fingerprint(service.SYSTEM_PROMPT),
         "schema_sha": _fingerprint(service.LLMAnswer.model_json_schema()),
-        "rules_sha": sha256(Path(cfg.rules_path or values.DEFAULT_PATH)),
-        "golden_sha": sha256(golden), "stage1_sha": sha256(ref_path),
-        "data_sha": sha256(*sorted(path for path in data.iterdir() if path.is_file()
-                                  and path.suffix in {".jsonl", ".yaml", ".json"})),
+        "stage1_sha": sha256(ref_path),
+        **source_versions(Path(cfg.rules_path or values.DEFAULT_PATH), data, golden),
     }
 
 
@@ -557,7 +543,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def main(work: Path, out: Path, ref_path: Path, *,
                ragas_export: Path | None = None,
                llm_approval: ApproveTransfer | None = None, approval_revision: str | None = None) -> int:
-    cfg = Config.from_env()
+    cfg = Config.from_env({**os.environ, "SEARCH_MIN_MS": "0"})  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
     if not cfg.llm_url:
         raise SystemExit("LLM 공급자 주소가 없습니다")
     if ragas_export is not None:
@@ -686,7 +672,10 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     out.parent.mkdir(parents=True, exist_ok=True)
     text_free = ("sentences",)  # 결과에는 집계와 문항 진단만 남깁니다.
     questions = [{k: v for k, v in r.items() if k not in text_free} for r in done.values() if r["kind"] == "main"]
-    out.write_text(json.dumps({"config": {**config, "started_at": started,
+    out.write_text(json.dumps({"config": {**config, "dict_version": current_dict_version(),
+                                          # eval_ragas 의 answers_sha 와 같으면 이 답변을 채점한 것
+                                          "answers_sha": file_sha256(ragas_export) if ragas_export else None,
+                                          "started_at": started,
                                           "finished_at": datetime.now(KST).isoformat(timespec="seconds")},
                                "summary": summary, "questions": questions}, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps({k: summary[k] for k in ("ok", "rag_ok", "provider_validation", "must", "table", "results", "follow_up")}, ensure_ascii=False, indent=1))

@@ -102,6 +102,14 @@ def test_three_packs_without_the_demo_company(source):
     assert {p.name: p.read_bytes() for p in (source.root / "packs/out/common").iterdir()} == {p.name: p.read_bytes() for p in (source.out / "common").iterdir()}
 
 
+def test_a_folder_inside_a_repository_stops_before_any_vector(source):
+    (source.root / ".git").mkdir()
+    client = Client()
+    with pytest.raises(SystemExit, match="저장소 밖"):
+        source.build(client=client)
+    assert client.texts == []
+
+
 def test_excluded_documents_leave_with_their_links(source):
     source.exclude = [OTHER, "STD-SLS-901"]
     source.docs["STD-SLS-902"] = source.docs["STD-SLS-901"]

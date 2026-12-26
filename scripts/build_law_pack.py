@@ -12,7 +12,7 @@ from pathlib import Path
 
 import asyncpg
 import pack_writer
-from pack_writer import json_line, vector_info
+from pack_writer import json_line, new_folder, vector_info
 
 from rag_shared.embedding import EMBED_DIM, embed_text
 from rag_shared.laws import NUMBERED_SQL, source_url
@@ -53,7 +53,7 @@ def _vector_row(sent: bytes) -> bytes:
 async def write_files(conn, root: Path) -> tuple[int, list[str]]:
     """파일 셋을 쓰고 (판의 수, 벡터마다의 입력 글)을 돌려줌. DB 는 청크와 벡터를 한 줄에 두고 글을 고치지 않으므로, 벡터를 읽은 그 줄의
     글이 벡터를 만든 글임."""
-    root.mkdir(parents=True)  # 있는 폴더에는 쓰지 않음
+    new_folder(root)
     count, inputs = 0, []
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         with (root / LAWS).open("wb") as laws, (root / CHUNKS).open("wb") as chunks, (root / VECTORS).open("wb") as vectors:

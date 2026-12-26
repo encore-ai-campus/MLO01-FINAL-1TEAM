@@ -45,7 +45,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-REPO = Path(__file__).resolve().parents[1]
+from eval_versions import REPO, SCRIPTS, file_sha256, sha256
+
 KST = timezone(timedelta(hours=9))
 ALLOWED_EGRESS_GRADES = frozenset({"B", "C", "D"})
 COMMERCIAL_PROVIDERS = frozenset({"anthropic", "openai"})
@@ -706,6 +707,7 @@ async def evaluate_file(
     judge_cfg = cfg or resolve_judge_config()
     golden_points = load_golden_answer_points(golden_path) if golden_path is not None else None
 
+    answers_sha = file_sha256(resolved_input)  # 채점한 답변 실행 파일
     raw_records = [
         json.loads(line)
         for line in resolved_input.read_text(encoding="utf-8").splitlines()
@@ -889,6 +891,9 @@ async def evaluate_file(
         "reference_note": REFERENCE_NOTE,
         "concurrency": concurrency,
         "limit": limit,
+        "code_sha": sha256(SCRIPTS / "eval_ragas.py", SCRIPTS / "eval_versions.py"),  # 채점에는 앱 코드가 쓰이지 않음
+        "golden_sha": sha256(golden_path) if golden_path is not None else None,
+        "answers_sha": answers_sha,
         "started_at": started_at,
         "finished_at": finished_at,
     }

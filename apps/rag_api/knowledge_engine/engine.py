@@ -2,6 +2,7 @@
 import asyncio
 import inspect
 import logging
+import time
 from datetime import date
 from functools import lru_cache
 
@@ -115,6 +116,13 @@ async def gather_or_cancel(*aws):
         raise
 
 
+async def wait_out(started: float, least_ms: int) -> None:
+    """`started`(단조 시계)부터 적어도 `least_ms` 가 지난 때까지 기다림. 색인을 점수 순서로 읽는 찾기는 볼 수 없는 문서에 많은 낱말일수록
+    오래 걸려, 그 시간으로 못 보는 문서의 낱말을 짐작하지 못하게 함. 이보다 오래 걸린 찾기는 가리지 못함."""
+    if (left := started + least_ms / 1000 - time.monotonic()) > 0:
+        await asyncio.sleep(left)
+
+
 def _accepts_pack_kwarg(embedder: Embedder) -> bool:
     """`Embedder.embed_query` 가 `pack` 키워드를 받는지 초기화 시 1회만 판별합니다."""
     embed_fn = getattr(embedder, "embed_query", None)
@@ -140,7 +148,14 @@ class KnowledgeEngine:
         self._embedder_accepts_pack = _accepts_pack_kwarg(embedder)
 
     async def retrieve(self, q: RetrievalQuery, ctx: AuthContext, *, today: date) -> RetrievalResult:
-        """`today`(한국 날짜)는 현행 판 조건의 "오늘". 부르는 쪽이 요청마다 한 번 계산해 배지와 같은 값을 넘김(기본값 없음: 빠뜨리면 TypeError)."""
+        """`today`(한국 날짜)는 현행 판 조건의 "오늘". 부르는 쪽이 요청마다 한 번 계산해 배지와 같은 값을 넘김(기본값 없음: 빠뜨리면 TypeError).
+        빨리 끝나도 `search_min_ms` 는 걸림(`wait_out`). 기다리는 동안 DB 연결을 쥐지 않고, 실패는 기다리지 않음."""
+        started = time.monotonic()
+        result = await self._retrieve(q, ctx, today)
+        await wait_out(started, self.cfg.search_min_ms)
+        return result
+
+    async def _retrieve(self, q: RetrievalQuery, ctx: AuthContext, today: date) -> RetrievalResult:
         cfg = self.cfg
         packs = active_packs(ctx, q.include_benchmark)
         flt = access_filter(ctx, packs, today, dept_filter=q.dept_filter, doc_types=q.doc_types,

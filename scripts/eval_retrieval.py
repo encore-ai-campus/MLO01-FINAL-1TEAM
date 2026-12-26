@@ -30,6 +30,7 @@ from pathlib import Path
 
 import asyncpg
 import yaml
+from eval_versions import source_versions
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import term_stats
@@ -37,12 +38,13 @@ from rag_api.knowledge_engine.age_backend import verify_age_ready
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.pg_backend import build_search, law_current
 from rag_api.knowledge_engine.types import RetrievalQuery
+from rag_api.rules import values
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
-from rag_shared.current_version import today_kst
+from rag_shared.current_version import KST, today_kst
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_shared.sql import render
-from rag_shared.tokenize import tokenize_ko
+from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 REPO = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 11, 21)
@@ -493,10 +495,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | None = None,
                bench: int = 0, bench_concurrency: int = 1, bench_with_laws: bool = False,
                today: date | None = None) -> None:
-    cfg = Config.from_env()
-    data_dir = Path(os.environ["RAG_DATA_DIR"])
+    cfg = Config.from_env({**os.environ, "SEARCH_MIN_MS": "0"})  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
+    data_dir, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
+    started = datetime.now(KST).isoformat(timespec="seconds")
+    versions = source_versions(Path(cfg.rules_path or values.DEFAULT_PATH), data_dir, golden)
     meta = load_meta(data_dir)
-    cases = yaml.safe_load(Path(os.environ["RAG_GOLDEN_QA"]).read_text(encoding="utf-8"))["cases"]
+    cases = yaml.safe_load(golden.read_text(encoding="utf-8"))["cases"]
     today = today or today_kst()  # 평가가 자정을 넘겨도 한 실행 안에서는 같은 날짜
     if snapshot is not None:
         snapshot = outside_repo(snapshot).resolve()
@@ -520,6 +524,9 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
     pool, engine = await open_engine(cfg, embedder=embedder, warmup=warmup, today=today)
     stats = term_stats.current()
     in_force = await laws_in_force(pool, today) if snapshot is not None else set()
+    # 확장을 먼저 불러야(vector 형 변환) 서버 기본값도 읽힘
+    hnsw_max_scan_tuples = await pool.fetchval(
+        "SELECT current_setting('hnsw.max_scan_tuples', true) FROM (SELECT '[1]'::vector) loaded")
 
     rows = []
     snap_questions = []
@@ -705,7 +712,16 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                                           "r3_mode": cfg.r3_mode,
                                           "r3_evidence_union_min": cfg.r3_evidence_union_min,
                                           "r3_evidence_single_min": cfg.r3_evidence_single_min,
-                                          "insufficient_coverage_chunks": cfg.insufficient_coverage_chunks},
+                                          "insufficient_coverage_chunks": cfg.insufficient_coverage_chunks,
+                                          "vector_channel_enabled": cfg.vector_channel_enabled,
+                                          "ontology_expansion_limit": cfg.ontology_expansion_limit,
+                                          "include_benchmark": RetrievalQuery.include_benchmark,
+                                          "hnsw_max_scan_tuples": hnsw_max_scan_tuples,
+                                          "graph_backend": cfg.graph_backend,
+                                          "embed_tokenizer_sha256": cfg.embed_tokenizer_sha256,
+                                          **versions, "dict_version": current_dict_version(),
+                                          "started_at": started,
+                                          "finished_at": datetime.now(KST).isoformat(timespec="seconds")},
                                "summary": summary, "questions": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, indent=1))
 

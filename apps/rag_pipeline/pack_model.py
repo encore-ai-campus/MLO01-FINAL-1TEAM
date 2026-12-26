@@ -66,7 +66,7 @@ class Pack:
     laws: tuple[dict, ...] = ()
     chunks: dict[UUID, list[dict]] | None = None
     vectors: dict[str, bytes] | None = None  # 임베딩 입력 글 → 담아 온 벡터
-    dept_map: dict[str, str] = field(default_factory=dict)  # 팩의 부서 코드 → 회사의 코드(`pack_departments`)
+    dept_map: dict[str, str] = field(default_factory=dict)  # 팩이 쓰는 부서 코드마다 회사의 코드. 바꾸지 않은 것도 있음(`pack_departments`)
 
 
 Split = Callable[[dict[str, Any], str], list[Chunk]]  # (머리말, 본문) → 업로드와 같은 방법으로 쪼갠 청크
