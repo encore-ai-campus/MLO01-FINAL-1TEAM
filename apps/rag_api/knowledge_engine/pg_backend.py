@@ -29,9 +29,9 @@ from rag_shared.version_header import HEAD_CHARS
 # 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
 # 실데이터 표본에서 정확 검색과 같은 법령, 약 15~25ms). 사내 채널은 기본 그대로. PG 어댑터 내부 값(포트 인자 아님).
 LAW_EF_SEARCH = DEFAULT_LAW_EF_SEARCH
-# 같은 문장을 여섯 번째부터 값을 모르는 채 짠 계획으로 돌리면 법령 문장은 BM25 · HNSW 색인을 순서대로 읽지 않아 수백 ms 가 됨: 부를 때마다
-# 값으로 계획을 짬. 사내 문장은 두 계획의 시간이 같아(문서 3,971건 실측) 걸지 않음
-LAW_PLAN = "plan_cache_mode = 'force_custom_plan'"
+# 같은 문장을 여섯 번째부터 값을 모르는 채 짠 계획으로 돌리면 키워드 문장과 법령 벡터 문장은 BM25 · HNSW 색인을 순서대로 읽지 않아 수백 ms ~
+# 수 초가 됨: 부를 때마다 값으로 계획을 짬. 사내 벡터 · 대표 청크는 두 계획의 시간이 같아(문서 3,971건 실측) 걸지 않음
+PLAN_PER_CALL = "plan_cache_mode = 'force_custom_plan'"
 _LAW_DB_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError)
 
 # 지난 실측과 같은 모양(계획 3.4 4번). `<@>` 는 BM25 의 음수라 오름차순이 잘 맞는 순서. 후보(chunk_id·doc_id·bm25)만 반환(결정 1)
@@ -261,7 +261,7 @@ class PgKeywordIndex:
             return []
         # 같은 BM25 는 물리 순서로 나와 다시 적재하면 바뀜 → chunk_id 로 고정(SQL 에 둘째 키를 두면 BM25 인덱스 정렬을 못 탈 수 있음)
         # ponytail: LIMIT k 경계에 걸친 동점 중 무엇이 들어오는지는 여전히 물리 순서. 경계까지 고정하려면 k+여유로 받아 앱에서 자름
-        rows = await _fetch(self.pool, KEYWORD_SQL, where=predicate(flt), q=query, k=k)
+        rows = await _fetch_with(self.pool, (PLAN_PER_CALL,), KEYWORD_SQL, where=predicate(flt), q=query, k=k)
         rows = sorted(rows, key=lambda r: (-r["bm25"], r["chunk_id"]))
         return [KeywordHit(r["chunk_id"], r["doc_id"], r["bm25"]) for r in rows]
 
@@ -306,7 +306,7 @@ class PgLawIndex:
         if not query.strip() or k <= 0:
             return []
         try:
-            rows = await _fetch_with(self.pool, (LAW_PLAN,), LAW_KEYWORD_SQL, where=_law_where(today, numbered), q=query, k=k)
+            rows = await _fetch_with(self.pool, (PLAN_PER_CALL,), LAW_KEYWORD_SQL, where=_law_where(today, numbered), q=query, k=k)
         except _LAW_DB_ERRORS as exc:
             raise IndexUnavailable("법령 키워드 색인 조회 실패") from exc
         rows = sorted(rows, key=lambda r: (-r["bm25"], r["chunk_id"]))
@@ -321,7 +321,7 @@ class PgLawIndex:
             return []
         try:
             rows = await _vector_fetch(self.pool, LAW_VECTOR_SQL, _law_where(today, numbered), vector, k,
-                                       settings=(LAW_PLAN, f"hnsw.ef_search = {int(self.ef_search)}"))
+                                       settings=(PLAN_PER_CALL, f"hnsw.ef_search = {int(self.ef_search)}"))
         except _LAW_DB_ERRORS as exc:
             raise IndexUnavailable("법령 벡터 색인 조회 실패") from exc
         rows = sorted(rows, key=lambda r: (r["distance"], r["chunk_id"]))

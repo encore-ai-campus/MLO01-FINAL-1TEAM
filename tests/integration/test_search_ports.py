@@ -31,7 +31,7 @@ from rag_api.contracts.search import ArchiveSearchRequest, SearchRequest
 from rag_api.knowledge_engine.acl import access_filter, active_packs, predicate, render
 from rag_api.knowledge_engine.age_backend import AgeGraphStore, FallbackGraphStore, verify_age_ready
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.pg_backend import KEYWORD_SQL, DocumentStore, build_pg_search, build_search
+from rag_api.knowledge_engine.pg_backend import KEYWORD_SQL, DocumentStore, PgKeywordIndex, build_pg_search, build_search
 from rag_api.knowledge_engine.ports import GraphEdge, IndexUnavailable, KeywordHit, VectorHit
 from rag_api.knowledge_engine.types import RetrievalQuery, Status
 from rag_api.rules import values as rules_mod
@@ -1160,6 +1160,17 @@ def test_keyword_sql_reads_the_index_in_order_and_answers_the_same(run_ports, po
             assert not _reads_in_bm25_order(json.loads(await conn.fetchval("EXPLAIN (FORMAT JSON) " + every, *all_args))[0]["Plan"])
             everything = await conn.fetch(every, *all_args)
             assert len(everything) == 6000 and ordered == [round(r["bm25"], 6) for r in everything][:20]
+    run_ports(check)
+
+
+def test_keyword_search_is_planned_with_its_own_values_on_every_call(run_ports, ports_env):
+    """여섯 번째부터 값을 모르는 계획으로 바뀌면 오래 쓴 연결에서만 느려짐."""
+    async def check(_bundle, _pool):
+        async with asyncpg.create_pool(ports_env["dsn"], min_size=1, max_size=1) as pool:
+            for _ in range(10):
+                assert await PgKeywordIndex(pool).search(_flt("fin"), " ".join(tokenize_ko("계약검증")), 20)
+            plans = await pool.fetch("SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE statement LIKE $1", "%FROM chunk c JOIN%")
+            assert [tuple(p) for p in plans] == [(0, 10)]
     run_ports(check)
 
 
