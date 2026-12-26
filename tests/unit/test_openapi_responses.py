@@ -307,7 +307,8 @@ def test_ui_context_returns_200_with_workflow_capabilities():
 # --- 검사기가 어긋남을 잡는지 ---------------------------------------------------------------------------------------
 
 VIEW = {"job_id": "j", "doc_id": "IT-FIN-008", "status": "published", "doc_version": "v1.2", "version_id": "v", "queue_position": None,
-        "errors": [], "warnings": [], "accepted_at": "2026-12-03T10:00:00+09:00", "finished_at": None, "trace_id": "adm-1", "source_format": "md"}
+        "errors": [], "warnings": [], "accepted_at": "2026-12-03T10:00:00+09:00", "finished_at": None, "trace_id": "adm-1", "source_format": "md",
+        "reject_reason": None}
 
 
 @pytest.mark.parametrize("change, found", [

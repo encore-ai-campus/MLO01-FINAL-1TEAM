@@ -93,6 +93,8 @@ class JobView(BaseModel):
     trace_id: str | None
     source_format: FormatName | None = Field(description="올린 파일의 형식. `md` 가 아니면 서버가 글로 바꾼 판이라 검수 대기 · 반려일 때 "
                                                          "바뀐 글을 받을 수 있음. 접수를 마치지 못한 작업은 null")
+    reject_reason: str | None = Field(description="`rejected` 일 때 검수자가 적은 반려 사유. 올린 본인이 그 문서를 지금도 볼 수 있을 때만 "
+                                                  "주고, 더 새 판이 게시되어 반려된 판은 사유가 없음. 그 밖에는 null")
 
 
 class IssuesDetail(ErrorDetail):
@@ -222,7 +224,7 @@ def form_values(form: FormData) -> dict[str, Any]:
 
 
 async def _revision_target(request: Request, who: Reader, doc_id: str) -> DocInfo | None:
-    """머리말 없는 개정의 대상 문서. 새 판을 올릴 수 없는 사람과 문서 ID 가 아닌 글은 조회하지 않음(뒤의 검사가 지금 응답으로 거부)."""
+    """개정의 대상 문서. 새 판을 올릴 수 없는 사람과 문서 ID 가 아닌 글은 조회하지 않음(뒤의 검사가 지금 응답으로 거부)."""
     if not permitted(_granted(request, who), Action.UPLOAD_VERSION) or not DOC_ID.fullmatch(doc_id):
         return None
     return await request.app.state.lookup_doc(doc_id)
@@ -236,7 +238,8 @@ _PII_MASK_TEXT = pii_phrase(DEFAULTS["input_pii_policy"].mask_types)
 UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
     "type": "object", "required": ["file", "mode"],
     "description": "머리말 없는 파일의 개정에서 칸을 보내지 않으면 앞 판의 값을 잇고, 빈 글자로 보내면 비웁니다. "
-                   "`effective_from` · `effective_to` 는 잇지 않고, `security_level` 은 문서의 등급을 따릅니다.",
+                   "`effective_from` · `effective_to` 는 잇지 않고, `security_level` 은 문서의 등급을 따릅니다. "
+                   "머리말 있는 파일의 개정에서 `security_level` · `allowed_depts` 를 적지 않으면 문서의 지금 값을 따릅니다.",
     "properties": {
         "file": {"type": "string", "format": "binary", "description": f"원본 파일. 기본은 {shown(FORMATS)}, 회사 설정에 따라 다름. "
                                                                       "Markdown 은 UTF-8, 나머지는 머리말 값을 아래 칸으로 보냄"},
@@ -282,7 +285,6 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         raise invalid(["DATA:MISSING_FIELD:doc_id"])
     uploaded = await read_upload(file, source_format)
     formed = not uploaded.text.startswith("---")  # 머리말 없는 파일
-    revising = formed and mode == "new_version"  # 머리말 없는 개정
     assign = None  # 머리말 없는 새 문서에 문서 ID 가 없으면 서버가 매김(명세 v0.5 2절). 검사는 순번 000 으로 하고 예약 때 번호를 정함
     if mode == "new" and formed:
         if target and not FORM_DOC_ID.fullmatch(target):
@@ -290,11 +292,12 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         if not target:
             assign = f"{ID_PREFIX.get(str(form.get('doc_type') or ''), 'IT')}-{str(form.get('dept_owner') or '').strip()}-"
     who = request_reader(request, ctx)
-    existing = await _revision_target(request, who, target) if revising else None
+    existing = await _revision_target(request, who, target) if mode == "new_version" else None
     fallback: Mapping[str, Any] = {"knowledge_pack": ctx.active_pack} if mode == "new" else {}
     # 볼 수 없는 문서는 없는 문서와 하는 일이 같아야 함: 이으면 응답으로, 앞 판을 읽기만 해도 응답 시간으로 있는지가 드러남
-    if revising and _can_see(who, existing):
-        fallback = await request.app.state.lookup_previous(target)
+    if _can_see(who, existing):
+        # 머리말이 있으면 적지 않은 허용 부서만 문서의 지금 값으로(16차 4절 #8). 등급은 `_check_access` 와 워커가 문서 값으로 채움
+        fallback = await request.app.state.lookup_previous(target) if formed else {"allowed_depts": list(existing.allowed_depts)}
     values = form_values(form)
     text, given = with_header(uploaded.text, values, assign and assign + "000", fallback=fallback)
     source = read_source(text)
@@ -322,7 +325,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             "http_status": 403, "reason": "role_required", "actor_role": ctx.role.lower(),
         })
         raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
-    if not assign and not revising:  # 머리말 없는 개정은 위에서 조회함
+    if mode == "new" and not assign:  # 개정은 위에서 조회함
         existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
         requires_review, accepted_scope = _check_access(
@@ -388,6 +391,15 @@ async def _own_job(job_id: str, request: Request, ctx: Uploader) -> Job:
 OwnJob = Annotated[Job, Depends(_own_job)]
 
 
+async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, Any]:
+    """진행 상태 본문. 반려 사유는 문서를 지금도 볼 수 있을 때만(22차 3-1): 부서를 옮겼거나 문서의 열람 값이 바뀌었으면 뺌.
+    반려된 판이 있으면 문서 행도 있음(외래 키). 그래도 문서를 못 찾으면 볼 수 없는 것으로 봄."""
+    view = job.view(str(ctx.user_id))
+    if view["reject_reason"] is not None and not _can_see(request_reader(request, ctx), await request.app.state.lookup_doc(job.doc_id)):
+        view["reject_reason"] = None
+    return view
+
+
 JOB_ERRORS = error_responses({  # 경로 인자(job_id 문자열)뿐이라 422 는 나올 수 없음(FastAPI 가 넣는 기본 422 는 main.create_app 에서 뺌)
     401: None,
     403: "ROLE_REQUIRED · ACCOUNT_PENDING · ACCOUNT_REJECTED · ACCOUNT_INACTIVE",
@@ -398,8 +410,8 @@ JOB_PATHS = ("/admin/v1/ingestion/uploads/{job_id}", JOB_EVENTS_PATH)
 
 
 @router.get("/{job_id}", summary="진행 상태 조회(폴링)", responses=JOB_ERRORS)
-async def job_status(job: OwnJob) -> JobView:
-    return job.view()
+async def job_status(job: OwnJob, request: Request, ctx: Uploader) -> JobView:
+    return await _job_view(request, ctx, job)
 
 
 # OpenAPI 3.1 확장에 표시할 SSE 한 건의 모양. data 는 조회(4.1)와 같은 본문의 JSON
@@ -416,12 +428,12 @@ SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
     # 오류는 스트림을 열기 전에 JSON 으로 나감(의존성 _own_job). 모델을 주면 이 라우트의 text/event-stream 으로 적혀 직접 씀
     **{k: {**{f: v[f] for f in ("description", "headers") if f in v},
            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorBody"}}}} for k, v in JOB_ERRORS.items()}})
-async def job_events(job: OwnJob, request: Request) -> AsyncIterator[ServerSentEvent]:
+async def job_events(job: OwnJob, request: Request, ctx: Uploader) -> AsyncIterator[ServerSentEvent]:
     """상태가 바뀔 때마다 `event: status`(본문은 조회와 같음), 끝 상태를 보내면 닫음.
     ponytail: 작업을 1초마다 다시 봄. 처리 작업이 다른 프로세스가 되어도(회신 뒤) 같은 조회로 됨."""
     last = None
     while True:
-        view = job.view()
+        view = await _job_view(request, ctx, job)
         if view != last:
             yield ServerSentEvent(event="status", data=view)
             last = view

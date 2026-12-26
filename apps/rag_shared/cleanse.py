@@ -10,8 +10,7 @@ from collections.abc import Callable, Collection, Iterable
 # --- 정제 ---
 
 _HALFWIDTH = str.maketrans({**{chr(0xFF10 + i): str(i) for i in range(10)}, "－": "-", "（": "(", "）": ")"})
-_COMMENT = re.compile(r"<!--.*?-->", re.S)
-_TRAILING = re.compile(r"[ \t]+$", re.M)
+_TRAILING = re.compile(r"(?<![ \t])[ \t]+$", re.M)  # 이어진 공백의 처음에서만 찾음: 가운데마다 다시 찾으면 길이의 제곱만큼 걸림
 _BLANK_RUN = re.compile(r"\n{4,}")  # 빈 줄 3개 이상
 
 
@@ -32,9 +31,26 @@ def _rewrite(text: str, spans: Iterable[tuple[int, int]], label: str, offsets: l
     return "".join(parts) + text[prev:]
 
 
+def _comments(text: str) -> Iterable[tuple[int, int]]:
+    """HTML 주석의 위치. 닫는 표시가 더 없으면 멈춤(여는 표시마다 끝까지 찾지 않게 정규식을 쓰지 않음)."""
+    at = 0
+    while (start := text.find("<!--", at)) >= 0 and (end := text.find("-->", start + 4)) >= 0:
+        at = end + 3
+        yield start, at
+
+
+def _open_comments(text: str) -> str:
+    """주석의 여닫는 표시를 같은 길이의 공백으로 바꿔 안의 글이 드러나게 함."""
+    chars = list(text)
+    for start, end in _comments(text):
+        chars[start:start + 4], chars[end - 3:end] = "    ", "   "
+    return "".join(chars).replace("<!--", "    ")
+
+
 def _cleanse(text: str, offsets: list[int] | None = None) -> str:
     text = text.translate(_HALFWIDTH)  # 길이는 그대로
-    for pattern, keep in ((_COMMENT, 0), (_TRAILING, 0), (_BLANK_RUN, 3)):
+    text = _rewrite(text, _comments(text), "", offsets)
+    for pattern, keep in ((_TRAILING, 0), (_BLANK_RUN, 3)):
         text = _rewrite(text, ((m.start() + keep, m.end()) for m in pattern.finditer(text)), "", offsets)
     return text
 
@@ -79,14 +95,32 @@ _HONORIFIC = re.compile(r"[가-힣A-Za-z]\s?(?:씨|님)(?:(?![가-힣])|(?=[의�
 _TITLES = "사원|주임|대리|과장|차장|부장|팀장|실장|본부장|이사|상무|전무|사장|대표|선임|책임|수석"
 _NAMED_TITLE = re.compile(rf"([가-힣]{{1,4}})\s+(?:{_TITLES})(?![가-힣]*급)")  # 이름 + 공백 + 직함. "과장급"은 아님
 # ponytail: 직함 앞이 이름인지는 말 목록으로만 거름. 기준표가 이 목록 밖의 말을 쓰면 잘못 가림 → 사례가 나오면 목록에 더함
-_NOT_NAMES = frozenset("모든 각 해당 전체 일반 신입 정규 소속 담당 기존 경력 직급 동일 상위 하위".split())
-_AMOUNT = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:억|천만|백만|만|천)?\s*원")
+_NOT_NAMES = frozenset([
+    *"모든 각 해당 전체 일반 신입 정규 소속 담당 기존 경력 직급 동일 상위 하위".split(),
+    *_TITLES.split("|"), *_SALARY_WORDS.pattern.split("|"), *"상한 하한 기준 평균 최저 최고 초임 직책별 직급별 직위별".split()])  # 급여 기준표의 말(15차 1절 1번)
+# 직함 + 공백 + 이름(2026-12-27 사용자: 특정 사람의 연봉은 어느 문서에도 남으면 안 됨). 이름은 성씨로 시작하는 2 ~ 3자, 뒤에 조사는 됨
+_SURNAMES = ("김이박최정강조윤장임한오서신권황안송류전홍고문양손배백허유남심노하곽성차주우구민진지엄채원천방공현함변염여추도소석선설마길"
+             "연위표명기반왕금옥육인맹제모나라탁국어은편용")
+_LONG_SURNAMES = "남궁|황보|제갈|선우|독고|사공|서문"
+_TITLED_NAME = re.compile(rf"(?:{_TITLES})(?=\s+((?:{_LONG_SURNAMES}|[{_SURNAMES}])[가-힣]{{1,2}})(?:[의은는이가을를께도와과]|에게|께서)?(?![가-힣]))")
+# 성씨 글자로 시작하지만 직함 뒤에 흔한 말. `_NOT_NAMES` 에 더하지 않음: 이름 + 직함 판정까지 느슨해짐
+# shortcut: 이 밖의 말("과장 기본 연봉")은 이름으로 보아 기준표 문장도 가림(연봉이 남는 쪽보다 더 가리는 쪽), 탐지 모델로 바꿀 때 함께 풂
+_AFTER_TITLE = _NOT_NAMES | frozenset("이상 이하 이내 이외 이후 제외 전원 임금 성과급 지급 인상 한도 구간 기간 연간 기준표".split())
+# 숫자는 금액이 아니어도 이어진 것을 한 번에 지나감(되짚거나 가운데에서 다시 찾지 않음). `원` 까지 맞은 것만 금액
+_AMOUNT = re.compile(r"\d[\d,]*+(?:(?:\.\d++)?\s*+(?:(?:억|천만|백만|만|천)\s*+)?(원))?")
 _SENTENCE_END = re.compile(r"(?<=[.!?])(\s+)")
 
 
+def _has_titled_name(unit: str) -> bool:
+    """직함 + 이름. `이상은` 처럼 말 + 조사로도 읽히면 이름으로 보지 않음."""
+    return any(_AFTER_TITLE.isdisjoint((m[1], re.sub("[의은는이가을를도와과]$", "", m[1]))) for m in _TITLED_NAME.finditer(unit))
+
+
 def _has_person(unit: str) -> bool:
-    """사람을 가리키는 말: 씨·님·사번, 또는 이름 + 직함. 직함만 있는 급여 기준표(직급별 금액)는 사람이 아님."""
-    return _HONORIFIC.search(unit) is not None or any(m[1] not in _NOT_NAMES for m in _NAMED_TITLE.finditer(unit))
+    """사람을 가리키는 말: 씨·님·사번, 이름 + 직함, 직함 + 이름. 직함만 있는 급여 기준표(직급별 금액)는 사람이 아님."""
+    if _HONORIFIC.search(unit) or _has_titled_name(unit):
+        return True
+    return any(m[1] not in _NOT_NAMES for m in _NAMED_TITLE.finditer(unit))
 
 
 _always: Callable[[re.Match, str], bool] = lambda m, text: True
@@ -121,7 +155,7 @@ def _unit_salary_spans(units: list[str], offset: int) -> Iterable[tuple[int, int
     """한 줄을 나눈 조각(짝수 자리가 문장, 홀수 자리가 문장 사이 공백) 중 급여 문장의 금액 위치."""
     for i, unit in enumerate(units):
         if i % 2 == 0 and _is_salary_sentence(unit):
-            yield from ((offset + m.start(), offset + m.end()) for m in _AMOUNT.finditer(unit))
+            yield from ((offset + m.start(), offset + m.end()) for m in _AMOUNT.finditer(unit) if m[1])
         offset += len(unit)
 
 
@@ -201,8 +235,7 @@ def protect_pii(text: str, block: Collection[str]) -> tuple[str, list[str], bool
         found = {kind for kind in LABELS if raw[kind] or clean[kind]}
         # 구분자의 '-'가 인접 번호를 끊지 않도록 닫히지 않은 시작 구분자도 공백으로 봄.
         if "<!--" in text:
-            comments_open = _COMMENT.sub(lambda m: "    " + m[0][4:-3] + "   ", text.translate(_HALFWIDTH))
-            _, inner = _mask(comments_open.replace("<!--", "    "), wanted, offsets, edits)
+            _, inner = _mask(_open_comments(text.translate(_HALFWIDTH)), wanted, offsets, edits)
             found.update(kind for kind in LABELS if inner[kind])
         blocked = [kind for kind in LABELS if kind in block and kind in found]
         if blocked or not edits:

@@ -59,7 +59,7 @@ def parse_source(text: str) -> tuple[dict[str, Any], str]:
             end = val.find('"', 1)
             val = val[:end + 1] if end > 0 else val  # 닫는 따옴표 뒤(주석 등)는 버림
         else:
-            val = re.sub(r"\s+#.*$", "", val)
+            val = re.sub(r"(?<!\s)\s+#.*$", "", val)
         meta[key.strip()] = _scalar_or_list(val)
     meta.setdefault("chapter_id", "ch00")
     meta.setdefault("chapter_name", "공통·미분류")

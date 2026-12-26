@@ -28,6 +28,33 @@ def env(monkeypatch):
     return monkeypatch
 
 
+@pytest.mark.parametrize("values, ok", [
+    ({}, True),
+    ({"PIPE_S3_READ_TIMEOUT_S": "100"}, True),   # 5 × (3 × 5 + 1 + 100) + 15 = 595초
+    ({"PIPE_S3_READ_TIMEOUT_S": "101"}, False),  # 600초
+    ({"PIPE_S3_CONNECT_TIMEOUT_S": "60"}, False),
+    ({"PIPE_S3_READ_TIMEOUT_S": "101", "RECONCILE_STALE_MINUTES": "11"}, True),
+    ({"RECONCILE_STALE_MINUTES": "3"}, True),   # 기본값의 가장 긴 시간은 170초
+    ({"RECONCILE_STALE_MINUTES": "2"}, False),
+])
+def test_one_put_must_end_before_the_reconcile_gives_it_up(env, values, ok):
+    """대조는 10분 넘은 예약의 원본이 없으면 포기함(16차 회신 3절 #5): 저장이 아직 돌고 있을 수 있는 설정은 시작하지 않음."""
+    for name, value in values.items():
+        env.setenv(name, value)
+    if ok:
+        Config.from_env()
+        return
+    with pytest.raises(ValueError, match="PIPE_S3_READ_TIMEOUT_S.*RECONCILE_STALE_MINUTES"):
+        Config.from_env()
+
+
+def test_the_number_of_put_attempts_is_fixed_not_taken_from_the_environment(env):
+    from rag_pipeline.storage.s3 import make_s3_client
+    for name, value in {"AWS_MAX_ATTEMPTS": "50", "AWS_RETRY_MODE": "standard", "AWS_DEFAULT_REGION": "us-east-1"}.items():
+        env.setenv(name, value)
+    assert make_s3_client(Config.from_env()).meta.config.retries == {"mode": "legacy", "total_max_attempts": 5}
+
+
 @pytest.mark.parametrize("name", COUNTS)
 @pytest.mark.parametrize("raw", ["0", "-1", "abc", "1.5", ""])
 def test_counts_must_be_whole_numbers_from_one(env, name, raw):

@@ -119,6 +119,13 @@ async def version_rejections(conn, doc_id: str) -> dict[str, dict]:
     }
 
 
+async def reject_reason(conn, version_id: UUID) -> str | None:
+    """그 판을 반려한 사유(`doc_reject`). 올린 사람의 진행 상태용이라 반려한 사람과 시각은 읽지 않음."""
+    return await conn.fetchval(
+        "SELECT detail_json->>'reason' FROM auth_audit_log WHERE action = 'doc_reject' AND detail_json->>'version_id' = $1"
+        " ORDER BY created_at DESC LIMIT 1", str(version_id))
+
+
 async def get_audit_log(conn, log_id: UUID) -> dict | None:
     """감사 기록 한 건(`log_id`). 열람 값 되돌리기(7.2)용."""
     row = await conn.fetchrow(

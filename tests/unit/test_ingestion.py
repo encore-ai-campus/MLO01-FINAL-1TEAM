@@ -467,6 +467,18 @@ def add_job(app, uploader=1, status="accepted") -> Job:
     return job
 
 
+@pytest.mark.parametrize("dept, doc_id, uploader, shown", [
+    ("FIN", "IT-FIN-008", 1, "사유"), ("HR", "IT-FIN-008", 1, None), ("FIN", "IT-LGL-001", 1, None),
+    ("FIN", "IT-FIN-999", 1, None), ("FIN", "IT-FIN-008", 2, None)])
+def test_reject_reason_needs_the_uploader_and_a_document_seen_now(app, dept, doc_id, uploader, shown):
+    """부서를 옮김 · 소속 밖 A급이 됨 · 문서를 못 찾음 · 남의 작업(시스템 관리자)이면 사유만 빔(22차 3-1)."""
+    job = add_job(app, uploader=uploader, status="rejected")
+    job.doc_id, job.reject_reason = doc_id, "사유"
+    act_as(app, who("ADMIN" if uploader == 2 else "DEPT_MANAGER", dept))
+    body = request(app, "GET", f"{URL}/{job.job_id}").json()
+    assert (body["status"], body["reject_reason"]) == ("rejected", shown)
+
+
 @pytest.mark.parametrize("status", ["accepted", "processing", "published", "pending_review", "rejected", "skipped", "failed"])
 def test_status_shows_only_contract_fields(app, status):
     """진행 상태 7가지(약속서 03E 4절)가 모두 응답 모델(JobView)을 지나 200 으로 나감(값 목록 밖이면 500)."""

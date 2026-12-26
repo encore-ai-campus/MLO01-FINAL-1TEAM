@@ -41,24 +41,18 @@ class PgGraphSync:
         edges = rule_edges(head)
         if not edges:
             return []
-        keys = list({k for e in edges for k in (e.subject_key, e.object_key)})
-        titles = {
-            r["doc_id"]: r["title"]
-            for r in await conn.fetch("SELECT doc_id, title FROM document WHERE doc_id = ANY($1)", keys)
-        }
+        # 이름 칸에도 문서 번호: 가리키는 문서가 A급이면 그 제목이 지식 표에 남음(12차 5절 1)
         rows = await conn.fetch(
             "INSERT INTO knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name,"
             " source_doc_id, evidence_version_id, security_level, allowed_depts, source_type, status)"
-            " SELECT u.relation_type, u.subject_key, u.subject_name, u.object_key, u.object_name,"
-            " $6, $7, $8, $9, 'rule', 'approved'"
-            " FROM unnest($1::varchar[], $2::varchar[], $3::varchar[], $4::varchar[], $5::varchar[])"
-            " AS u(relation_type, subject_key, subject_name, object_key, object_name)"
+            " SELECT u.relation_type, u.subject_key, u.subject_key, u.object_key, u.object_key,"
+            " $4, $5, $6, $7, 'rule', 'approved'"
+            " FROM unnest($1::varchar[], $2::varchar[], $3::varchar[])"
+            " AS u(relation_type, subject_key, object_key)"
             " RETURNING assertion_id, relation_type, subject_key, object_key",
             [e.relation_type for e in edges],
             [e.subject_key for e in edges],
-            [titles.get(e.subject_key, e.subject_key)[:128] for e in edges],
             [e.object_key for e in edges],
-            [titles.get(e.object_key, e.object_key)[:128] for e in edges],
             head["doc_id"],
             vid,
             doc["security_level"],
