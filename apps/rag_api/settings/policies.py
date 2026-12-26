@@ -92,9 +92,11 @@ def _sent_field(value: dict, error: dict) -> str:
     """검사 오류가 가리키는 칸(`value.rules.0.scope`). 검사기가 끼워 넣는 갈래 이름(`literal[...]`)은 보낸 값에 없어 뺌."""
     parts, at = ["value"], value
     for part in error["loc"]:
-        if part in (range(len(at)) if isinstance(at, list) else at if isinstance(at, dict) else ()):
-            parts.append(str(part))
+        try:
             at = at[part]
+        except (KeyError, IndexError, TypeError):
+            continue
+        parts.append(str(part))
     missing = [str(error["loc"][-1])] if error["type"] == "missing" else []  # 빠진 항목도 보낸 값에 없음
     return ".".join(parts + missing)
 

@@ -10,7 +10,7 @@
 -- Also rewrites the target of waiting requests for a new department-only (grade B) term: "term" becomes "DEPT term", the key the
 -- application of this release writes (candidate_key in rag_api/contracts/ontology_candidates.py), so that departments no longer
 -- block each other and the same department still has one waiting request per term. A term key never contains a space. A row stays
--- as it is when the new key is already waiting. Reviewed requests are not touched.
+-- as it is when the new key is already waiting; of two long terms cut to the same key the older one gets it. Reviewed requests are not touched.
 -- Adds one function and one constraint. No table, column or grant on a table changes. The row admin_features and its CHECK stay:
 -- the application reads that row until feature_permissions is saved for the first time.
 -- Release order: this increment, then every application instance, then save a value. A grade B request sent to an old instance in
@@ -78,11 +78,12 @@ $setting_validate$;
 
 UPDATE public.review_task AS t
 SET target_id = k.new_id
-FROM (SELECT task_id, left((payload_json #>> '{values,allowed_depts,0}') || ' ' || target_id, 128) AS new_id
+FROM (SELECT DISTINCT ON (new_id) task_id, left((payload_json #>> '{values,allowed_depts,0}') || ' ' || target_id, 128) AS new_id
       FROM public.review_task
       WHERE status = 'pending' AND task_type = 'ontology_candidate' AND target_type = 'concept_request'
         AND payload_json ->> 'op' = 'create' AND payload_json #>> '{values,security_level}' = 'B'
-        AND strpos(target_id, ' ') = 0) AS k
-WHERE t.task_id = k.task_id AND k.new_id IS NOT NULL
+        AND strpos(target_id, ' ') = 0
+      ORDER BY new_id, created_at, task_id) AS k
+WHERE t.task_id = k.task_id AND t.status = 'pending' AND k.new_id IS NOT NULL
   AND NOT EXISTS (SELECT FROM public.review_task AS w
                   WHERE w.status = 'pending' AND w.task_type = t.task_type AND w.target_type = t.target_type AND w.target_id = k.new_id);
