@@ -179,7 +179,7 @@ async def get_document(
 
     summary = build_document(doc, ver_rows, day, cycle, who=who)
     if job_row is not None and not manages:
-        can_approve_doc = evaluate_review(who.workflow, who.review, Action.APPROVE, doc) is None
+        can_approve_doc = evaluate_review(who.review_policy, who.review, Action.APPROVE, doc) is None
         if not can_approve_doc or job_audit is None or job_audit["kind"] != "approve":
             job_row = None
     versions: list[AdminVersionItem] = []

@@ -126,7 +126,7 @@ def test_a_designated_reviewer_outside_the_departments_sees_no_record_of_a_grade
             await db.owner.execute("INSERT INTO user_account (user_id, login_id, name, requested_dept_code, dept_code, role, status, approved_at)"
                                    " VALUES ($1, 'dsg-reviewer', '지정검수', 'FIN', 'FIN', 'employee', 'active', now())", reviewer)
             app = _make_app(pool)
-            app.state.workflow_policy = read_old(raw)
+            app.state.upload_review_policy = read_old(raw)
             people = {"admin": _ctx(ADMIN_UID, "ADMIN", "HR"), "reviewer": _ctx(reviewer, "EMPLOYEE", "FIN")}
             app.dependency_overrides[get_auth_context] = lambda: people[who]
             async with http(app) as client:

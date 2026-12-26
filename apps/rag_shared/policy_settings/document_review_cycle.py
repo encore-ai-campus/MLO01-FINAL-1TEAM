@@ -7,7 +7,7 @@ from typing import Annotated
 
 from pydantic import Field, StrictInt, model_validator
 
-from rag_shared.policy.permission import DocType, PolicyModel, _check_unique
+from rag_shared.policy.permission import DocType, PolicyModel, check_unique
 
 Months = Annotated[StrictInt, Field(ge=1, le=120)]
 
@@ -21,8 +21,8 @@ class ReviewCycleRule(PolicyModel):
     def check_rule(self):
         if not self.doc_types:
             raise ValueError("doc_types must not be empty")
-        _check_unique(self.doc_types, "doc_types")
-        _check_unique(self.chapters, "chapters")
+        check_unique(self.doc_types, "doc_types")
+        check_unique(self.chapters, "chapters")
         if any(not c or c != c.strip() for c in self.chapters):
             raise ValueError("chapters must not be empty or have surrounding whitespace")
         return self

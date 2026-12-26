@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import StrictBool, model_validator
 
-from rag_shared.policy.permission import ALL_ROLES, DocType, PolicyModel, RoleName, ScopeWord, SecurityLevel, _check_unique
+from rag_shared.policy.permission import ALL_ROLES, DocType, PolicyModel, RoleName, ScopeWord, SecurityLevel, check_unique
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_TYPES, SECURITY_LEVELS
 
 UPLOAD_MODES = ("new", "new_version")
@@ -29,7 +29,7 @@ class RoleUploadRule(PolicyModel):
             "allowed_doc_types", "allowed_security_levels", "allowed_modes",
             "auto_publish_doc_types", "auto_publish_security_levels", "auto_publish_modes",
         ):
-            _check_unique(getattr(self, name), name)
+            check_unique(getattr(self, name), name)
         if not set(self.allowed_doc_types) <= set(DOC_TYPES):
             raise ValueError("allowed_doc_types contains unknown doc_type")
         if not set(self.allowed_security_levels) <= set(SECURITY_LEVELS):
@@ -57,7 +57,7 @@ class UploadPolicy(PolicyModel):
 
     @model_validator(mode="after")
     def check_roles(self):
-        _check_unique(self.allow_doc_type_change_roles, "allow_doc_type_change_roles")
+        check_unique(self.allow_doc_type_change_roles, "allow_doc_type_change_roles")
         if set(self.roles) != set(ALL_ROLES):
             raise ValueError("upload.roles must define all four roles")
         return self
@@ -73,7 +73,7 @@ class RoleReviewRule(PolicyModel):
     def check_rule(self):
         if not self.doc_types:
             raise ValueError("review role doc_types must not be empty")
-        _check_unique(self.doc_types, "doc_types")
+        check_unique(self.doc_types, "doc_types")
         if not (self.can_approve or self.can_reject):
             raise ValueError("review role must allow approve or reject")
         return self
@@ -95,12 +95,12 @@ class DesignatedReviewerRule(PolicyModel):
                 raise ValueError("designated_reviewers.dept_codes entries must be non-blank trimmed strings")
             if len(code) > DEPT_CODE_MAX or "\x00" in code:
                 raise ValueError(f"designated_reviewers.dept_codes entries must be 1-{DEPT_CODE_MAX} characters without NUL")
-        _check_unique(self.dept_codes, "dept_codes")
+        check_unique(self.dept_codes, "dept_codes")
         if "*" in self.dept_codes and len(self.dept_codes) > 1:
             raise ValueError("designated_reviewers.dept_codes cannot mix '*' with specific dept codes")
         if not self.doc_types:
             raise ValueError("designated_reviewers.doc_types must not be empty")
-        _check_unique(self.doc_types, "doc_types")
+        check_unique(self.doc_types, "doc_types")
         if not (self.can_approve or self.can_reject):
             raise ValueError("designated_reviewers rule must allow approve or reject")
         return self
@@ -114,8 +114,8 @@ class ReviewPolicy(PolicyModel):
 
     @model_validator(mode="after")
     def check_roles(self):
-        _check_unique(self.block_self_approval_roles, "block_self_approval_roles")
-        _check_unique(self.block_self_reject_roles, "block_self_reject_roles")
+        check_unique(self.block_self_approval_roles, "block_self_approval_roles")
+        check_unique(self.block_self_reject_roles, "block_self_reject_roles")
         if not set(self.roles) <= set(ALL_ROLES):
             raise ValueError("review.roles contains unknown role")
         return self

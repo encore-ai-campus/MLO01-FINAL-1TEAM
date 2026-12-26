@@ -66,7 +66,7 @@ async def reject_version(
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])
 
-        refused = evaluate_review(who.workflow, who.review, Action.REJECT, doc, pending_version(doc, target, target_meta))
+        refused = evaluate_review(who.review_policy, who.review, Action.REJECT, doc, pending_version(doc, target, target_meta))
         if refused:
             raise ApiError(403, "ROLE_REQUIRED", refused)
 

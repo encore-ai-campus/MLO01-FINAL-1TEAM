@@ -44,7 +44,7 @@ from rag_shared.rate_limits import check_upload_context, enforce
 from rag_shared.source_check import DOC_ID, ID_PREFIX, SOURCE_ORG_MAX, WHOLE, security_level, validate_source
 from rag_shared.source_header import invalid, with_header
 from rag_shared.upload_formats import FORMATS, FormatName, shown
-from rag_shared.workflow_policy import evaluate_upload, request_workflow_policy as _workflow_policy  # 요청에 고정한 스냅샷의 값
+from rag_shared.workflow_policy import evaluate_upload, upload_review_policy  # 요청에 고정한 스냅샷의 값
 
 FORM_DOC_ID = re.compile(r"(IT|STD|BM)-[A-Z0-9_]+-[0-9]{3,}")  # 화면이 머리말 없는 새 문서에 직접 넣은 ID 의 형식
 SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type ← 문서 종류. 나머지는 같은 이름(15차 2절 5번)
@@ -186,7 +186,7 @@ def _check_access(
 
 
 def _granted(request: Request, ctx: AuthContext) -> Granted:
-    return granted(ctx, _workflow_policy(request).rules)
+    return granted(ctx, upload_review_policy(request).rules)
 
 
 async def _uploader(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
@@ -326,7 +326,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
         requires_review, accepted_scope = _check_access(
-            ctx, mode, meta, existing, _workflow_policy(request), always_review=source_format in formats.review)
+            ctx, mode, meta, existing, upload_review_policy(request), always_review=source_format in formats.review)
     except _UploadDenied as e:
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,

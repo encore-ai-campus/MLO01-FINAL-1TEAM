@@ -66,12 +66,12 @@ JUDGED_AFTER = ("doc_type", "security_level")  # 바뀐 뒤의 값도 규칙과 
 SCOPE_WORDS = ("all", "own_dept")
 
 
-def _check_unique(values: tuple[str, ...], field: str) -> None:
+def check_unique(values: tuple[str, ...], field: str) -> None:
     if len(set(values)) != len(values):
         raise ValueError(f"{field} must not contain duplicate values")
 
 
-def _listed(values: tuple[str, ...]) -> tuple[str, ...]:
+def listed(values: tuple[str, ...]) -> tuple[str, ...]:
     if not values:
         raise ValueError("must not be empty")
     if len(set(values)) != len(values):
@@ -96,24 +96,24 @@ def _named_depts(codes: tuple[str, ...]) -> tuple[str, ...]:
 
 
 DeptCode = Annotated[str, StringConstraints(min_length=1, max_length=DEPT_CODE_MAX), AfterValidator(_dept_code)]
-Depts = Annotated[tuple[DeptCode, ...], AfterValidator(_listed)]
+Depts = Annotated[tuple[DeptCode, ...], AfterValidator(listed)]
 UserId = Annotated[str, StringConstraints(pattern=r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")]
 
 
 class Who(PolicyModel):
     """세 칸이 모두 맞는 사람. 빈 목록은 모두에게 열리는 실수라 거부하고, 모두는 `*` 로 적음."""
-    roles: Annotated[tuple[RoleName, ...], AfterValidator(_listed)]
+    roles: Annotated[tuple[RoleName, ...], AfterValidator(listed)]
     depts: Depts = ANY  # 그 사람의 주 부서
-    users: Annotated[tuple[UserId, ...], AfterValidator(_listed)] = ANY
+    users: Annotated[tuple[UserId, ...], AfterValidator(listed)] = ANY
 
 
 class Rule(PolicyModel):
     """`actions` 는 키마다 받는 행위가 달라 하위 모델이 정함. 여기서는 어느 문서까지인지만."""
     who: Who
     actions: tuple[str, ...]
-    scope: Literal["all", "own_dept"] | Annotated[Depts, AfterValidator(_named_depts)]  # 문서의 소관 부서와 견줌
-    doc_types: Annotated[tuple[DocType, ...], AfterValidator(_listed)] = DOC_TYPES
-    security_levels: Annotated[tuple[SecurityLevel, ...], AfterValidator(_listed)] = SECURITY_LEVELS
+    scope: ScopeWord | Annotated[Depts, AfterValidator(_named_depts)]  # 문서의 소관 부서와 견줌
+    doc_types: Annotated[tuple[DocType, ...], AfterValidator(listed)] = DOC_TYPES
+    security_levels: Annotated[tuple[SecurityLevel, ...], AfterValidator(listed)] = SECURITY_LEVELS
 
 
 def own_dept(ctx: AuthContext) -> str | None:
@@ -151,7 +151,7 @@ HIDDEN = Decision(False, "grade_a_denied", hidden=True)  # 소속 밖 A급
 
 def who_is(who: Who, ctx: AuthContext) -> bool:
     asked = ((who.roles, ctx.role), (who.depts, ctx.dept_code), (who.users, str(ctx.user_id)))
-    return all(listed == ANY or value in listed for listed, value in asked)
+    return all(allowed == ANY or value in allowed for allowed, value in asked)
 
 
 def granted(ctx: AuthContext, rules: Iterable[Rule]) -> Granted:

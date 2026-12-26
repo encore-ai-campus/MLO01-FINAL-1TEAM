@@ -8,7 +8,7 @@ from typing import Annotated
 from pydantic import Field, StrictInt, model_validator
 
 from rag_shared.upload_formats import CONVERTED, FORMATS, MARKDOWN, FormatName
-from rag_shared.policy.permission import PolicyModel, _check_unique
+from rag_shared.policy.permission import PolicyModel, check_unique
 
 
 class UploadFormatsPolicy(PolicyModel):
@@ -19,8 +19,8 @@ class UploadFormatsPolicy(PolicyModel):
 
     @model_validator(mode="after")
     def check_lists(self):
-        _check_unique(self.allowed, "allowed")
-        _check_unique(self.review, "review")
+        check_unique(self.allowed, "allowed")
+        check_unique(self.review, "review")
         if MARKDOWN not in self.allowed:
             raise ValueError(f"allowed must contain {MARKDOWN}")
         if not set(self.review) <= set(self.allowed):

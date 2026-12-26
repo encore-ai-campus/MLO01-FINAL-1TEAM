@@ -99,7 +99,7 @@ def requests():
 
 
 def make_pipe(actor: AuthContext, policy):
-    app = create_app(workflow_policy=policy)
+    app = create_app(upload_review_policy=policy)
 
     async def lookup(doc_id):
         return DOCUMENTS.get(doc_id)
@@ -152,7 +152,7 @@ async def snapshot() -> dict[str, list]:
 
 
 async def context(actor: AuthContext, policy) -> dict:
-    app = create_api(workflow_policy=policy)
+    app = create_api(upload_review_policy=policy)
 
     async def auth(request: Request):
         return actor

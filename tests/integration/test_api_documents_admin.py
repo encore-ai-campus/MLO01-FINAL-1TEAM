@@ -1043,7 +1043,7 @@ def test_review_list_and_buttons_follow_pending_header_access_as_real_rag_app():
                     pend[did] = await _insert_ver(owner, did, "v1.0", "pending_review", head=head)
 
                 app = _make_app(app_pool)
-                app.state.workflow_policy = policy
+                app.state.upload_review_policy = policy
                 contexts = {
                     "admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"),
                     "fin": _ctx(FIN, "DEPT_MANAGER", "FIN"),

@@ -6,7 +6,7 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import AfterValidator
 
-from rag_shared.policy.permission import PolicyModel, Rule, _listed
+from rag_shared.policy.permission import PolicyModel, Rule, listed
 
 ManageAction = Literal["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify", "set_discoverable",
                        "rollback", "reactivate", "update_acl", "change_owner"]
@@ -23,7 +23,7 @@ def _some_rules(rules: tuple) -> tuple:
 
 
 class DocumentRule(Rule):
-    actions: Annotated[tuple[ManageAction, ...], AfterValidator(_listed), AfterValidator(_with_browse)]
+    actions: Annotated[tuple[ManageAction, ...], AfterValidator(listed), AfterValidator(_with_browse)]
 
 
 class DocumentPermissions(PolicyModel):

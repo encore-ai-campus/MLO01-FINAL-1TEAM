@@ -119,7 +119,7 @@ def parse_setting(key: str, raw_json) -> BaseModel:
 
 
 def request_policy(request, key: str) -> BaseModel:
-    """요청에 고정한 설정 스냅샷의 정책 키 값(APP · PIPE 공용, `request_workflow_policy` 꼴 — 한 요청 안에서는 한 판).
+    """요청에 고정한 설정 스냅샷의 정책 키 값(APP · PIPE 공용, `upload_review_policy` 꼴 — 한 요청 안에서는 한 판).
     스냅샷 없는 앱은 lifespan 을 건너뛴 시험뿐이라 기본값(APP · PIPE 는 스냅샷을 못 읽으면 뜨지 않음)."""
     snap = pin_settings_snapshot(request)
     return getattr(snap, key) if snap is not None else DEFAULTS[key]

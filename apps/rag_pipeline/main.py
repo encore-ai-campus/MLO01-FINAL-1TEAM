@@ -103,13 +103,13 @@ async def lifespan(app: FastAPI):
 def create_app(
     *,
     auth_resolver: AuthResolver | None = None,
-    workflow_policy: UploadReviewPermissions | None = None,
+    upload_review_policy: UploadReviewPermissions | None = None,
 ) -> FastAPI:
     app = FastAPI(title="rag_pipeline", lifespan=lifespan)
     # 본문 크기 상한은 여기서만(업로드만 더 큼). FastAPI · 라우트의 max_body_size 를 적으면 회사 한도를 덮음
     app.add_middleware(RequestLimitsMiddleware, upload_path=ingestion.router.prefix)
-    if workflow_policy is not None:  # 시험 통로: 설정 스냅샷의 upload_review_permissions 를 덮음(ingestion._workflow_policy)
-        app.state.workflow_policy = workflow_policy
+    if upload_review_policy is not None:  # 시험 통로: 설정 스냅샷의 upload_review_permissions 를 덮음(workflow_policy.upload_review_policy)
+        app.state.upload_review_policy = upload_review_policy
     app.include_router(ingestion.router)
     app.include_router(internal_sync.router)
     install_error_handlers(app, ingestion.trace_id)

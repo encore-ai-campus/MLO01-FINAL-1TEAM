@@ -72,7 +72,7 @@ async def item(client) -> dict:
 
 async def worker_policy(db):
     async with role_pool(db, "rag_pipeline", max_size=1) as pool, pool.acquire() as conn:
-        return await Worker(pool=None, original_store=None, embedder=None, tok=None)._workflow_policy(conn, SimpleNamespace(trace_id="t"))
+        return await Worker(pool=None, original_store=None, embedder=None, tok=None)._upload_review_policy(conn, SimpleNamespace(trace_id="t"))
 
 
 def test_a_company_with_only_the_old_row_keeps_its_rules_until_it_saves_the_new_one(monkeypatch):

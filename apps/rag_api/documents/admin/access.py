@@ -30,7 +30,7 @@ class Access:
     ctx: AuthContext
     manage: Granted  # 문서 관리 규칙
     review: Granted  # 승인 · 반려가 든 규칙만
-    workflow: UploadReviewPermissions  # 자기가 올린 것의 승인 · 반려 금지
+    review_policy: UploadReviewPermissions  # 자기가 올린 것의 승인 · 반려 금지
     trace_id: str
     ip: str | None = None
 

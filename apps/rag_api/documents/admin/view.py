@@ -52,8 +52,8 @@ def build_document(
             # 검수 화면 권한(_review_access)에 막히는 대기 판은 버튼도 false(눌러도 404)
             reviewable = not _review_access(who.ctx, doc_row, pending_row, p_meta).blocked
             approvable = reviewable and can_approve
-            can_approve = approvable and evaluate_review(who.workflow, who.review, Action.APPROVE, doc_row, waiting) is None
-            can_reject = reviewable and evaluate_review(who.workflow, who.review, Action.REJECT, doc_row, waiting) is None
+            can_approve = approvable and evaluate_review(who.review_policy, who.review, Action.APPROVE, doc_row, waiting) is None
+            can_reject = reviewable and evaluate_review(who.review_policy, who.review, Action.REJECT, doc_row, waiting) is None
         pending = PendingVersionSummary(
             version_id=pending_row["version_id"],
             doc_version=pending_row["doc_version"],

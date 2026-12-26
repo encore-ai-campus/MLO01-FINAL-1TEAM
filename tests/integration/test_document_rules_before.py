@@ -217,7 +217,7 @@ async def snapshot() -> dict[str, dict]:
             for picked, people in ((False, PEOPLE), (True, PICKED_PEOPLE)):
                 recorder = Recorder(conn)
                 app = _make_app(recorder)
-                app.state.workflow_policy = policy(picked)
+                app.state.upload_review_policy = policy(picked)
 
                 app.dependency_overrides[get_auth_context] = sign_in(people)
                 for actor in people:

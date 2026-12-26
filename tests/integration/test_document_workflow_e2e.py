@@ -62,7 +62,7 @@ def _md(
 
 
 def _make_pipe_app(pool, s3, raw_bucket: str, contexts: dict, policy: UploadReviewPermissions | None = None):
-    app = pipe_main.create_app(workflow_policy=policy)
+    app = pipe_main.create_app(upload_review_policy=policy)
     app.state.cfg = PipeConfig(database_url="postgresql://unused", raw_bucket=raw_bucket)
     app.state.pool = pool
     app.state.original_store = S3OriginalStore(s3, raw_bucket)
@@ -284,9 +284,9 @@ def test_designated_reviewer_security_boundaries_and_double_doc_type(tokenizer):
             }
             pipe_app = _make_pipe_app(pipe_pool, s3, raw, contexts, policy=policy)
             api_app = _make_app(app_pool)
-            api_app.state.workflow_policy = policy
+            api_app.state.upload_review_policy = policy
             api_app.dependency_overrides[get_auth_context] = pipe_app.dependency_overrides[get_auth_context]
-            w = worker.Worker(pipe_pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, workflow_policy=policy)
+            w = worker.Worker(pipe_pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, upload_review_policy=policy)
 
             async with http(pipe_app) as pclient, http(api_app) as aclient:
                 # Doc 1: ENG ojt_guide(C) with pending_review (+ a rejected version to verify can_view_rejection=False)
@@ -513,9 +513,9 @@ def test_dept_manager_with_cross_dept_designated_reviewer_cannot_manage_other_de
             }
             pipe_app = _make_pipe_app(pipe_pool, s3, raw, contexts, policy=policy)
             api_app = _make_app(app_pool)
-            api_app.state.workflow_policy = policy
+            api_app.state.upload_review_policy = policy
             api_app.dependency_overrides[get_auth_context] = pipe_app.dependency_overrides[get_auth_context]
-            w = worker.Worker(pipe_pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, workflow_policy=policy)
+            w = worker.Worker(pipe_pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, upload_review_policy=policy)
 
             async with http(pipe_app) as pclient, http(api_app) as aclient:
                 # 1. ENG published B-grade ojt_guide (no pending_review) + ENG draft ojt_guide (rejected, no pending_review)

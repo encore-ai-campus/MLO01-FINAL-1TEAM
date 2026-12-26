@@ -18,7 +18,7 @@ from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.rate_limits import user_profile
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_ID_MAX
-from rag_shared.workflow_policy import request_workflow_policy as workflow_policy  # 요청에 고정한 스냅샷의 값
+from rag_shared.workflow_policy import upload_review_policy  # 요청에 고정한 스냅샷의 값
 
 Ctx = Annotated[AuthContext, Depends(context.get_auth_context)]
 Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 계정만. 본문 검증보다 먼저 401·403
@@ -98,9 +98,9 @@ def require_feature(feature: str):
 
 def doc_access(request: Request, ctx: AuthContext) -> Access:
     """문서 관리를 부른 사람과 그 사람에게 맞는 회사 규칙."""
-    workflow = workflow_policy(request)
-    return Access(ctx, manage=granted(ctx, request_policy(request, "document_permissions").rules), review=granted(ctx, workflow.review_rules),
-                  workflow=workflow, trace_id=trace_id(request), ip=client_ip(request))
+    policy = upload_review_policy(request)
+    return Access(ctx, manage=granted(ctx, request_policy(request, "document_permissions").rules), review=granted(ctx, policy.review_rules),
+                  review_policy=policy, trace_id=trace_id(request), ip=client_ip(request))
 
 
 def _check_dept(g: Granted) -> None:

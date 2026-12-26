@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import StrictBool, model_validator
 
-from rag_shared.policy.permission import PolicyModel, RoleName, _check_unique
+from rag_shared.policy.permission import PolicyModel, RoleName, check_unique
 
 TermType = Literal["policy", "form", "process", "jargon"]  # ontology_concept.term_type CHECK(계약 값)
 
@@ -19,7 +19,7 @@ class ChangeRequests(PolicyModel):
 
     @model_validator(mode="after")
     def check_roles(self):
-        _check_unique(self.roles, "roles")
+        check_unique(self.roles, "roles")
         return self
 
 

@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, StrictBool
 
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy.permission import ALL_ROLES, ANY, PUBLISHES, SCOPE_WORDS, UPLOADS, PolicyModel, Rule, Who, _listed, who_is
+from rag_shared.policy.permission import ALL_ROLES, ANY, PUBLISHES, SCOPE_WORDS, UPLOADS, PolicyModel, Rule, Who, listed, who_is
 from rag_shared.policy_settings.document_workflow_policy import DesignatedReviewerRule, DocumentWorkflowPolicy, RoleReviewRule
 
 UploadReviewAction = Literal["upload_new", "upload_version", "change_doc_type", "publish_new", "publish_version", "approve", "reject"]
@@ -27,12 +27,12 @@ def _with_upload(actions: tuple[str, ...]) -> tuple[str, ...]:
 
 
 class UploadReviewRule(Rule):
-    actions: Annotated[tuple[UploadReviewAction, ...], AfterValidator(_listed), AfterValidator(_with_upload)]
+    actions: Annotated[tuple[UploadReviewAction, ...], AfterValidator(listed), AfterValidator(_with_upload)]
 
 
 class Deny(PolicyModel):
     who: Who
-    actions: Annotated[tuple[ReviewAction, ...], AfterValidator(_listed)]
+    actions: Annotated[tuple[ReviewAction, ...], AfterValidator(listed)]
     when: Literal["uploaded_by_me"]  # 값이 하나뿐이어도 적게 함: 조건 없는 금지로 읽히지 않게
 
 

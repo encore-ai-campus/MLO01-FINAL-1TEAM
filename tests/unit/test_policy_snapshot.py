@@ -12,7 +12,7 @@ from old_workflow_policy import DEFAULT_WORKFLOW_POLICY
 from rag_pipeline.worker import JobError, Worker
 from rag_shared.policy_settings import DEFAULTS, read_policies, used_versions
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, from_workflow_policy
-from rag_shared.workflow_policy import request_workflow_policy
+from rag_shared.workflow_policy import upload_review_policy
 
 BAD_FEATURES = json.dumps({"audit_logs": {"roles": ["DEPT_MANAGER"]}})
 GOOD_ONTOLOGY = json.dumps({"create_defaults": {"term_type": "form"}})
@@ -65,12 +65,12 @@ def test_one_request_keeps_the_snapshot_it_pinned():
     first = SimpleNamespace(active_pack="p", upload_review_permissions="첫 판")
     app = SimpleNamespace(state=SimpleNamespace(settings_snapshot=first))
     request = SimpleNamespace(app=app, state=SimpleNamespace())
-    assert request_workflow_policy(request) == "첫 판"
+    assert upload_review_policy(request) == "첫 판"
     app.state.settings_snapshot = SimpleNamespace(active_pack="p", upload_review_permissions="새 판")
-    assert request_workflow_policy(request) == "첫 판"
-    assert request_workflow_policy(SimpleNamespace(app=app, state=SimpleNamespace())) == "새 판"
-    app.state.workflow_policy = "시험 통로"
-    assert request_workflow_policy(SimpleNamespace(app=app, state=SimpleNamespace())) == "시험 통로"
+    assert upload_review_policy(request) == "첫 판"
+    assert upload_review_policy(SimpleNamespace(app=app, state=SimpleNamespace())) == "새 판"
+    app.state.upload_review_policy = "시험 통로"
+    assert upload_review_policy(SimpleNamespace(app=app, state=SimpleNamespace())) == "시험 통로"
 
 
 class _Conn:
@@ -92,13 +92,13 @@ def _worker(**kw):
 
 def test_worker_reads_the_setting_row_for_each_job():
     job = SimpleNamespace(trace_id="t-1", job_id=uuid.uuid4())
-    assert asyncio.run(_worker()._workflow_policy(_Conn(), job)) == DEFAULT_UPLOAD_REVIEW_PERMISSIONS
+    assert asyncio.run(_worker()._upload_review_policy(_Conn(), job)) == DEFAULT_UPLOAD_REVIEW_PERMISSIONS
     raw = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json") | {"block_overwrite_pending_review": False}
     conn = _Conn(json.dumps(raw))
-    assert asyncio.run(_worker()._workflow_policy(conn, job)).block_overwrite_pending_review is False
+    assert asyncio.run(_worker()._upload_review_policy(conn, job)).block_overwrite_pending_review is False
     assert conn.calls == 1
     override = _Conn("not read")
-    assert asyncio.run(_worker(workflow_policy=DEFAULT_UPLOAD_REVIEW_PERMISSIONS)._workflow_policy(override, job)) is DEFAULT_UPLOAD_REVIEW_PERMISSIONS
+    assert asyncio.run(_worker(upload_review_policy=DEFAULT_UPLOAD_REVIEW_PERMISSIONS)._upload_review_policy(override, job)) is DEFAULT_UPLOAD_REVIEW_PERMISSIONS
     assert override.calls == 0
 
 
@@ -106,15 +106,15 @@ def test_worker_reads_the_old_row_until_the_new_one_is_saved():
     job = SimpleNamespace(trace_id="t-5", job_id=uuid.uuid4())
     old = DEFAULT_WORKFLOW_POLICY.model_copy(update={"upload": DEFAULT_WORKFLOW_POLICY.upload.model_copy(update={"block_overwrite_pending_review": False})})
     new = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump_json()
-    assert asyncio.run(_worker()._workflow_policy(_Conn(old=old.model_dump_json()), job)) == from_workflow_policy(old)
-    assert asyncio.run(_worker()._workflow_policy(_Conn(new=new, old=old.model_dump_json()), job)) == DEFAULT_UPLOAD_REVIEW_PERMISSIONS
-    assert asyncio.run(_worker()._workflow_policy(_Conn(new=new, old='{"upload": {}}'), job)) == DEFAULT_UPLOAD_REVIEW_PERMISSIONS  # 얼린 옛 값은 검사하지 않음
+    assert asyncio.run(_worker()._upload_review_policy(_Conn(old=old.model_dump_json()), job)) == from_workflow_policy(old)
+    assert asyncio.run(_worker()._upload_review_policy(_Conn(new=new, old=old.model_dump_json()), job)) == DEFAULT_UPLOAD_REVIEW_PERMISSIONS
+    assert asyncio.run(_worker()._upload_review_policy(_Conn(new=new, old='{"upload": {}}'), job)) == DEFAULT_UPLOAD_REVIEW_PERMISSIONS  # 얼린 옛 값은 검사하지 않음
 
 
 def test_worker_marks_the_job_temporary_on_a_wrong_setting(caplog):
     job = SimpleNamespace(trace_id="t-2", job_id=uuid.uuid4())
     with caplog.at_level(logging.WARNING), pytest.raises(JobError) as err:
-        asyncio.run(_worker()._workflow_policy(_Conn(json.dumps({"rules": []})), job))
+        asyncio.run(_worker()._upload_review_policy(_Conn(json.dumps({"rules": []})), job))
     assert err.value.code == "TEMP:SETTING_INVALID"
     [rec] = [r for r in caplog.records if getattr(r, "event", None) == "worker.setting_invalid"]
     assert rec.key == "upload_review_permissions" and rec.trace_id == "t-2"
@@ -124,10 +124,10 @@ def test_worker_keeps_the_last_good_value_when_the_setting_turns_wrong(caplog):
     job = SimpleNamespace(trace_id="t-3", job_id=uuid.uuid4())
     raw = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json") | {"block_overwrite_pending_review": False}
     w = _worker()
-    good = asyncio.run(w._workflow_policy(_Conn(json.dumps(raw)), job))
+    good = asyncio.run(w._upload_review_policy(_Conn(json.dumps(raw)), job))
     with caplog.at_level(logging.WARNING):
-        assert asyncio.run(w._workflow_policy(_Conn("[1, 2]"), job)) is good
-        assert asyncio.run(_worker(last_policy=w.last_policy)._workflow_policy(_Conn("null"), job)) is good  # 같은 프로세스의 다른 워커
+        assert asyncio.run(w._upload_review_policy(_Conn("[1, 2]"), job)) is good
+        assert asyncio.run(_worker(last_policy=w.last_policy)._upload_review_policy(_Conn("null"), job)) is good  # 같은 프로세스의 다른 워커
     recs = [r for r in caplog.records if getattr(r, "event", None) == "worker.setting_invalid"]
     assert len(recs) == 2 and all(r.key == "upload_review_permissions" and not hasattr(r, "user_id") for r in recs)
 

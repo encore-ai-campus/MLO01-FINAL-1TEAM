@@ -91,7 +91,7 @@ def test_disabled_employee_upload_policy_is_denied_before_form_parsing(connect_a
     raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     raw["upload"]["roles"]["EMPLOYEE"]["enabled"] = False
     app = connect_app(lambda upstream: httpx.Response(200, json={**ACCOUNT, "role": "employee"}))
-    app.state.workflow_policy = read_old(raw)
+    app.state.upload_review_policy = read_old(raw)
     assert request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN}).status_code == 403
     assert app.state.intake.jobs == {}
 

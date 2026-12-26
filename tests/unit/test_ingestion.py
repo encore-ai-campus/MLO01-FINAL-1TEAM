@@ -782,7 +782,7 @@ def test_new_version_blocks_official_policy_downgrade_and_pre_lookup_mode_guard(
     # P1-2: allowed_modes=[new] blocks mode=new_version BEFORE calling lookup_doc
     raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     raw["upload"]["roles"]["EMPLOYEE"]["allowed_modes"] = ["new"]
-    app.state.workflow_policy = read_old(raw)
+    app.state.upload_review_policy = read_old(raw)
     lookup_calls = []
 
     async def spy_lookup(doc_id):
@@ -942,7 +942,7 @@ def test_revision_without_header_looks_up_only_allowed_modes_and_real_ids(app):
         "DATA:INVALID_VALUE:doc_id"]
     raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     raw["upload"]["roles"]["EMPLOYEE"]["allowed_modes"] = ["new"]
-    app.state.workflow_policy = read_old(raw)
+    app.state.upload_review_policy = read_old(raw)
     act_as(app, who("EMPLOYEE", "FIN"))
     assert upload(app, "본문\n", mode="new_version", **{**FORM, "doc_id": "IT-FIN-008"}).status_code == 403
     assert calls == []

@@ -8,7 +8,7 @@ from typing import Annotated
 from pydantic import StrictBool, StringConstraints, model_validator
 
 from rag_shared.laws import LAW_ID
-from rag_shared.policy.permission import PolicyModel, _check_unique
+from rag_shared.policy.permission import PolicyModel, check_unique
 
 LawId = Annotated[str, StringConstraints(strict=True, pattern=rf"^{LAW_ID}$")]  # 법령 `001872`, 행정규칙 `ADM-21828`
 
@@ -20,8 +20,8 @@ class LawSyncPolicy(PolicyModel):
 
     @model_validator(mode="after")
     def check_lists(self):
-        _check_unique(self.extra_law_ids, "extra_law_ids")
-        _check_unique(self.excluded_law_ids, "excluded_law_ids")
+        check_unique(self.extra_law_ids, "extra_law_ids")
+        check_unique(self.excluded_law_ids, "excluded_law_ids")
         if set(self.extra_law_ids) & set(self.excluded_law_ids):
             raise ValueError("a law must not be in both extra_law_ids and excluded_law_ids")
         return self

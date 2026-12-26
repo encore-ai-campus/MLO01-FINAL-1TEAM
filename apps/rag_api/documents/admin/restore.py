@@ -135,7 +135,7 @@ async def approve_version(
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])
 
-        refused = evaluate_review(who.workflow, who.review, Action.APPROVE, doc, pending_version(doc, target, target_meta))
+        refused = evaluate_review(who.review_policy, who.review, Action.APPROVE, doc, pending_version(doc, target, target_meta))
         if refused:
             raise ApiError(403, "ROLE_REQUIRED", refused)
         if not approval_scope_fits(doc, target_meta):
@@ -254,7 +254,7 @@ async def get_restore_job(
     if not decide(who.manage, Action.BROWSE, row).allowed:  # 검수하는 사람은 승인 작업만
         if job_kind != "approve":
             raise not_found()
-        if evaluate_review(who.workflow, who.review, Action.APPROVE, row) is not None:
+        if evaluate_review(who.review_policy, who.review, Action.APPROVE, row) is not None:
             raise not_found()
 
     if active is not None:

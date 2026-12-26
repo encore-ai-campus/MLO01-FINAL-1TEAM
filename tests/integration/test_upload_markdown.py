@@ -167,7 +167,7 @@ def test_a_reviewer_is_held_to_the_review_policy_and_the_uploader_is_not(on_site
         doc_id, version = await converted(s)
         policy = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
         policy["review"]["roles"].pop("ADMIN")
-        s.apps[1].state.workflow_policy = read_old(policy)
+        s.apps[1].state.upload_review_policy = read_old(policy)
         assert [(await markdown(s, doc_id, version, who)).status_code for who in ("admin", "fin")] == [403, 200]
     on_site(go)
 

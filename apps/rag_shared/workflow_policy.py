@@ -29,10 +29,10 @@ class PendingVersion(NamedTuple):
     uploaded_by: UUID | None
 
 
-def request_workflow_policy(request) -> UploadReviewPermissions:
+def upload_review_policy(request) -> UploadReviewPermissions:
     """요청에 고정한 설정 스냅샷의 값(APP · PIPE 공용, 계획 0.2: 한 요청 안에서는 한 판).
-    `app.state.workflow_policy` 는 시험 통로(`create_app(workflow_policy=)`)라 있으면 스냅샷의 값을 덮음."""
-    override = getattr(request.app.state, "workflow_policy", None)
+    `app.state.upload_review_policy` 는 시험 통로(`create_app(upload_review_policy=)`)라 있으면 스냅샷의 값을 덮음."""
+    override = getattr(request.app.state, "upload_review_policy", None)
     if override is not None:
         return override
     snap = pin_settings_snapshot(request)

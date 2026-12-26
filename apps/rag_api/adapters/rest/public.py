@@ -13,7 +13,7 @@ from rag_api.adapters.rest.deps import (
     pii_block,
     require_feedback_user,
     require_trusted_active,
-    workflow_policy,
+    upload_review_policy,
 )
 from rag_api.adapters.search import run_search
 from rag_api.auth.context import AuthContext
@@ -58,7 +58,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
         "departments": dict(request_departments(request) or {}),
         "account_dept": ctx.dept_code if active else None,
         "authenticated": active,
-        "workflow_capabilities": {**capabilities_for(workflow_policy(request), ctx), "document_actions": [
+        "workflow_capabilities": {**capabilities_for(upload_review_policy(request), ctx), "document_actions": [
             name for name in get_args(ManageAction) if permitted(manage, Action(name))]},  # 한 문서라도 할 수 있는 관리 행위(메뉴)
         "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
         "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed", "review"}),

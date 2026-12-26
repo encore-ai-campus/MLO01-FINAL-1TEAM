@@ -220,13 +220,13 @@ async def lifespan(app: FastAPI):
 
 def create_app(*, auth_resolver: AuthResolver | None = None,
                llm_approval: ApproveTransfer | None = None, mcp_auth_resolver: AuthResolver | None = None,
-               pipe_sync_client=None, workflow_policy: UploadReviewPermissions | None = None) -> FastAPI:
+               pipe_sync_client=None, upload_review_policy: UploadReviewPermissions | None = None) -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan)
     app.state.llm_approval = llm_approval
     app.state._injected_pipe_sync_client = pipe_sync_client
     app.state.pipe_sync_client = pipe_sync_client
-    if workflow_policy is not None:  # 시험 통로: 설정 스냅샷의 upload_review_permissions 를 덮음(deps.workflow_policy)
-        app.state.workflow_policy = workflow_policy
+    if upload_review_policy is not None:  # 시험 통로: 설정 스냅샷의 upload_review_permissions 를 덮음(workflow_policy.upload_review_policy)
+        app.state.upload_review_policy = upload_review_policy
     app.include_router(router)
     app.include_router(admin_router)
     install_error_handlers(app, trace_id)
