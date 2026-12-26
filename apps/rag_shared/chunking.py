@@ -18,6 +18,7 @@ from rag_shared.embed_tokens import (
     encode_passage,
 )
 from rag_shared.embedding import embed_text
+from rag_shared.version_header import body_of, header_or_empty
 
 MIN_BODY_BUDGET = 250  # 머리가 아무리 길어도 본문 예산은 이만큼
 MAX_CHUNKS = 999  # 한 버전의 조각 수 상한(조각 ID 의 `c{NNN}` 세 자리)
@@ -250,6 +251,17 @@ def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_token
             chunks.append(Chunk(f"{meta['doc_id']}::{meta['doc_version']}::c{len(chunks) + 1:03d}", section, part, full))
     owner.check(len(chunks))
     return chunks
+
+
+def version_chunks(raw_markdown: str, doc_id: str, doc_version: str, tok: Tokenizer, max_tokens: int = EMBED_MAX_TOKENS) -> dict[str, Chunk]:
+    """저장한 판 원문을 게시 때와 같은 규칙으로 다시 쪼갠 것(조각 ID → 조각). 쪼갤 수 없으면 빈 값.
+    shortcut: 그 판을 게시한 뒤 쪼개기 규칙이나 상한이 바뀌었으면 같은 번호의 글이 다를 수 있음, 규칙을 바꿀 때 판마다 규칙의 판을 적음"""
+    head = header_or_empty(raw_markdown)
+    meta = {**head, "title": head.get("title") or "", "doc_id": doc_id, "doc_version": doc_version}
+    try:
+        return {chunk.chunk_id: chunk for chunk in chunk_markdown(meta, body_of(raw_markdown), tok, max_tokens)}
+    except (TooManyChunks, ChunkTokenLimitExceeded):
+        return {}
 
 
 def _repeats_lead(parts: list[str], lead: str) -> bool:

@@ -6,11 +6,12 @@ import json
 import logging
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
-from fakes import settings_snapshot
+from fakes import real_tokenizer_path, settings_snapshot
 from integration_common import apply_increment
 from test_api_feedback import HEADER, add_version
 from test_api_feedback_review import add_feedback
@@ -21,7 +22,9 @@ from rag_api.audit import later
 from rag_api import main
 from rag_api.feedback import review
 from rag_shared.auth_context import get_auth_context
+from rag_shared.chunking import chunk_markdown, version_chunks
 from rag_shared.current_version import KST
+from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.policy_settings import parse_setting
 
 BASE = "/admin/v1/feedback/"
@@ -90,6 +93,37 @@ class Api:
             return self.ctx
 
         self.app.dependency_overrides[get_auth_context] = auth
+
+
+def test_a_cleaned_up_chunk_is_found_again_in_the_text_of_its_version(clock):
+    """13차 85줄 "파기 청크 … PG `raw_markdown` 대체 조회": 게시 때와 같은 규칙으로 다시 쪼개 같은 번호의 글을 보임."""
+    tok = load_tokenizer(real_tokenizer_path())
+    raw = head("C", "ALL_EMP").replace("fixture archived body", "# 제목\n\n" + "\n".join(
+        f"## 제{i}장\n### 제{i}조 (기준)\n{i}번째 조의 옛 기준입니다. " + "정산 기한과 절차를 적습니다. " * 20 + "\n" for i in (1, 2, 3)))
+    same = chunk_markdown({"doc_id": "FB-CUT", "doc_version": "v0.8", "title": ""}, raw.split("---\n", 2)[2], tok)
+    assert len(same) == 3
+
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            owner = db.owner
+            await add_doc(owner, "FB-CUT", "C", pack="it_service")
+            _, version = await add_version(owner, "FB-CUT", version="v0.8", status="archived", current=False, raw=raw)
+            _, hidden = await add_version(owner, "FB-CUT", version="v0.7", status="archived", current=False, raw=raw.replace("level: C", "level: A").replace("ALL_EMP", "HR"))
+            await owner.execute("DELETE FROM chunk_history")
+            second, unknown, closed = "FB-CUT::v0.8::c002", "FB-CUT::v0.8::c009", "FB-CUT::v0.7::c002"
+            feedback = await add_feedback(owner, 311, [second, unknown, closed], [version, hidden])
+            api = Api(pool)
+            api.app.state.split_version = partial(version_chunks, tok=tok)
+            async with http(api.app) as client:
+                shown = await client.get(BASE + feedback)
+            assert shown.status_code == 200, shown.text
+            found, missing, denied = shown.json()["evidence"]
+            assert (found["section_path"], found["is_current"]) == (same[1].section_path, False)
+            assert found["text"].startswith("2번째 조의 옛 기준입니다.") and found["text"].strip() == same[1].content.strip()
+            assert (missing["visible"], missing["section_path"], missing["text"]) == (True, None, None)
+            assert denied == {"chunk_id": closed, "visible": False}  # 열람 판정은 그대로 앞에서
+            await later.drain()
+    asyncio.run(run())
 
 
 def test_detail_scope_evidence_and_denial_audit(clock):

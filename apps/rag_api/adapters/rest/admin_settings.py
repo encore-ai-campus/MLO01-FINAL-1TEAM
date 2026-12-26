@@ -62,7 +62,8 @@ async def _review_caller(request: Request, response: Response,
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return detail.Caller(request_reader(request, ctx), dict(request_departments(request) or {}), trace_id(request), client_ip(request),
                          feedback_review_scope(request, ctx), request_policy(request, "feedback_policy"),
-                         pii_block(request), view_policy(request).hide_answers_citing_levels)  # 의존성과 같은 요청 고정 스냅샷
+                         pii_block(request), view_policy(request).hide_answers_citing_levels,  # 의존성과 같은 요청 고정 스냅샷
+                         getattr(request.app.state, "split_version", None))  # 시작 절차를 건너뛴 시험 앱에는 없음
 
 
 ReviewCaller = Annotated[detail.Caller, Depends(_review_caller)]

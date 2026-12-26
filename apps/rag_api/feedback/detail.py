@@ -3,7 +3,8 @@
 없는 신고 · PG 에 붙은 정규 분기 밖(DEFAULT 파티션 행 포함) · 검수 범위(`scope` 가 `all` 이 아니면 주 부서 소관) 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`(`via=feedback`)를
 응답 경로 밖에서 씀(처리 PATCH 는 커밋 뒤). 계보를 확인하지 못한 인용은 감사하지 않음(거짓 기록 금지, audit.md 2절).
 """
-from collections.abc import Collection, Mapping
+import asyncio
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
@@ -13,6 +14,7 @@ from rag_api.contracts.feedback_review import DeptHiddenEvidence, FeedbackDetail
 from rag_api.documents.service import audit_later, denial_detail, locate
 from rag_api.feedback import review
 from rag_api.knowledge_engine.acl import acl_predicate
+from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader
@@ -33,10 +35,10 @@ ORDER BY f.created_at DESC
 LIMIT 1{lock}
 """
 
-# 볼 수 있는 인용의 조각 본문(현행 조각 → 지난 판 조각)과 그 판 원문. 03시 정리로 둘 다 없으면 content 가 NULL.
+# 볼 수 있는 인용의 조각 본문(현행 조각 → 지난 판 조각)과 그 판 원문. 03시 정리로 둘 다 없으면 content 가 NULL 이고 `_cut_again` 이 원문에서 찾음(13차 85줄).
 # `{where}` 는 acl_predicate(판정과 같은 문서 문: 현행 + 활성 팩 + 열람), 지난 판 머리말은 판정에서 이미 봄
 BODIES_SQL = """
-SELECT cited.chunk_id, lv.raw_markdown,
+SELECT cited.chunk_id, lv.doc_id, lv.doc_version, lv.raw_markdown,
        coalesce(c.section_path, ch.section_path) AS section_path, coalesce(c.content, ch.content) AS content
 FROM unnest({chunk_ids}::text[], {version_ids}::uuid[]) AS cited(chunk_id, version_id)
 JOIN document_version lv ON lv.version_id = cited.version_id
@@ -59,6 +61,7 @@ class Caller:
     policy: FeedbackPolicy
     pii_block: tuple[str, ...]
     hide_levels: tuple[str, ...]
+    split: Callable[[str, str, str], dict[str, Chunk]] | None = None  # (판 원문, 문서, 판) → 게시 때와 같은 규칙의 조각
 
     @property
     def ctx(self) -> AuthContext:
@@ -93,7 +96,18 @@ async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -
         sql, args = render(BODIES_SQL, where=where, chunk_ids=[chunk_id for chunk_id, _ in visible],
                            version_ids=[version_id for _, version_id in visible])
         bodies = {body["chunk_id"]: body for body in await conn.fetch(sql, *args)}
+        gone = [dict(body) for body in bodies.values() if body["content"] is None]
+        if gone and caller.split:
+            bodies |= await asyncio.to_thread(_cut_again, gone, caller.split)
     return Loaded(dict(row), cited, bodies, at)
+
+
+def _cut_again(gone: list[dict], split: Callable[[str, str, str], dict[str, Chunk]]) -> dict[str, dict]:
+    """정리된 조각을 판 원문에서 다시 쪼개 번호로 찾음. 볼 수 있다고 이미 판정한 인용만 받음."""
+    versions = {(body["doc_id"], body["doc_version"]): body["raw_markdown"] for body in gone}
+    chunks = {chunk_id: chunk for (doc_id, tag), raw in versions.items() for chunk_id, chunk in split(raw, doc_id, tag).items()}
+    return {body["chunk_id"]: {**body, "section_path": found.section_path, "content": found.content}
+            for body in gone if (found := chunks.get(body["chunk_id"]))}
 
 
 def _evidence(cite: tuple, body, departments: Mapping[str, str]):

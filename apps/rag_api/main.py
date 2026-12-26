@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from functools import partial
 
 import asyncpg
 from fastapi import FastAPI
@@ -36,6 +37,7 @@ from rag_api.shared.llm_options import origin
 from rag_api.shared.llm_policy import TransferPolicy
 from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
+from rag_shared.chunking import version_chunks
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.rate_settings import settings_path, startup_settings
@@ -148,8 +150,8 @@ async def lifespan(app: FastAPI):
                     extra={"event": "startup.deprecated_env", "code": "ACTIVE_PACKS"})
     cfg = Config.from_env()
     policy = cfg.llm_transfer_policy
-    # 없거나 판이 다르면(SHA-256) DB 에 붙기 전에 멈춤(계약 3.4: 900자 추정으로 대신하지 않음). 서버는 질문만 임베딩해 값은 쓰지 않음
-    load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
+    # 없거나 판이 다르면(SHA-256) DB 에 붙기 전에 멈춤(계약 3.4: 900자 추정으로 대신하지 않음)
+    tokenizer = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     app.state.rules = rules.load(cfg.rules_path)  # 빠진 키면 DB 에 붙기 전에 멈춤
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 v0.28 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함
     pool = await asyncpg.create_pool(cfg.database_url, min_size=cfg.db_pool_size, max_size=cfg.db_pool_size,
@@ -179,6 +181,7 @@ async def lifespan(app: FastAPI):
             _warn_llm_egress(cfg, policy, app.state.llm_approval, new_pack)
             _warn_embed_egress(cfg, policy, app.state.llm_approval, new_pack)
         app.state.cfg, app.state.pool = cfg, pool
+        app.state.split_version = partial(version_chunks, tok=tokenizer, max_tokens=cfg.embed_max_tokens)  # 신고 상세: 정리된 근거 조각
         app.state.versions = await asyncio.to_thread(app_versions, cfg)  # 답변 기록에 적음
         app.state.settings_snapshot = snap
         app.state.on_pack_change = on_pack_change
