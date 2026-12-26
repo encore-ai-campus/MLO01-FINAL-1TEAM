@@ -50,7 +50,10 @@ CREATE FUNCTION pg_temp.run(p_change jsonb DEFAULT '{}') RETURNS jsonb LANGUAGE 
               "hits": {"keyword": 1, "vector": 0}, "ms": {"total": 12}, "judged": {"lacking": false, "values": {"coverage": 0.5, "cosine": null}, "mins": {"coverage": 0.4}},
               "candidates": [{"chunk_id": "IT-FIN-008::v1.2::c004", "grade": "A", "bm25": 1.5, "keyword_rank": 1, "rrf": 0.016}]}],
              "evidence": ["IT-FIN-008::v1.2::c004"], "rewrite": "none", "sentences": {"written": 1, "kept": 1}, "llm_error": null, "ms": {"total": 900},
-             "versions": {"dictionary": "v2.3", "data": null, "policy": {"qa_history": 2}}}'::jsonb || p_change
+             "versions": {"code": "c", "prompt": "p", "dictionary": "v2.3", "embedding": "m", "data": null, "policy": {"qa_history": 2}}}'::jsonb || p_change
+$f$;
+CREATE FUNCTION pg_temp.versions(p_change jsonb) RETURNS jsonb LANGUAGE sql AS $f$
+    SELECT pg_temp.run(jsonb_build_object('versions', pg_temp.run() -> 'versions' || p_change))
 $f$;
 CREATE FUNCTION pg_temp.attempt(p_change jsonb) RETURNS jsonb LANGUAGE sql AS $f$
     SELECT pg_temp.run(jsonb_build_object('attempts', jsonb_build_array(pg_temp.run() #> '{attempts,0}' || p_change)))
@@ -108,7 +111,9 @@ SELECT pg_temp.record(v, '') FROM (VALUES
 SELECT pg_temp.record(v, '23514') FROM (VALUES
     ('null'::jsonb), ('{}'), (pg_temp.run() - 'versions'), (pg_temp.run('{"user_id": "x"}')), (pg_temp.run('{"attempts": {}}')), (pg_temp.run('{"evidence": "x"}')),
     (pg_temp.run('{"rewrite": "the rewritten question"}')), (pg_temp.run('{"llm_error": "why it failed"}')), (pg_temp.run('{"ms": {"total": "x"}}')),
-    (pg_temp.run('{"versions": {"policy": {"x": "y"}}}')), (pg_temp.run(jsonb_build_object('versions', jsonb_build_object('embedding', repeat('x', 201))))),
+    (pg_temp.run('{"versions": {}}')), (pg_temp.run('{"versions": null}')), (pg_temp.run() #- '{versions,data}'), (pg_temp.versions('{"question": "x"}')), (pg_temp.versions('{"user_id": null}')),
+    (pg_temp.versions('{"policy": {"x": "y"}}')), (pg_temp.versions('{"policy": null}')), (pg_temp.versions('{"policy": "x"}')), (pg_temp.versions('{"code": 1}')), (pg_temp.versions('{"code": {"x": 1}}')),
+    (pg_temp.versions(jsonb_build_object('embedding', repeat('x', 201)))),
     (pg_temp.run(jsonb_build_object('evidence', jsonb_build_array(repeat('x', 129))))),
     (pg_temp.attempt('{"text": "x"}')), (pg_temp.attempt('{"query": "what was asked"}')), (pg_temp.attempt('{"reason_codes": ["what was asked"]}')),
     (pg_temp.attempt('{"judged": {"lacking": false, "values": {"why": "x"}, "mins": {}}}')), (pg_temp.attempt('{"candidates": [{"chunk_id": "a", "grade": "A", "text": "x"}]}')),

@@ -4,8 +4,9 @@
 --    application server, at an address the transfer policy allows; it does not say whether that is outside the company. The
 --    audit guard refuses any other item, so the question or the answer cannot be written there. Everything else in the guard stays.
 -- 2. answer_run: the candidates with their ranks and scores, the judgment, the time of each step and the versions. No user, no
---    text. fn_is_answer_run() refuses unknown items; times, scores and judged values must be numbers. Their names are free, so
---    a new step or a new judged value needs no increment.
+--    text. fn_is_answer_run() refuses unknown items, and times, scores and judged values must be numbers. In two places it checks
+--    the shape only: chunk numbers (any 1 to 128 characters, because old numbers differ) and the names in the number maps, so a
+--    new step or a new judged value needs no increment.
 -- 3. answer_pending: the same two records, kept while the company records only answers with feedback. When feedback comes the
 --    application takes the row with fn_take_answer_pending(), which returns it only to the person who got the answer and only
 --    within pending_hours. The deployment check does not allow rag_app a DELETE on any table, and it needs none.
@@ -88,10 +89,12 @@ AS $$
         AND public.fn_is_number_map(p_run -> 'ms')
         AND (p_run -> 'sentences' = 'null' OR public.fn_is_number_map(p_run -> 'sentences'))
         AND (p_run -> 'llm_error' = 'null' OR (jsonb_typeof(p_run -> 'llm_error') = 'string' AND p_run ->> 'llm_error' ~ '^[A-Z_]{1,64}$'))
-        AND CASE WHEN jsonb_typeof(p_run -> 'versions') = 'object' THEN NOT EXISTS (
-            SELECT FROM jsonb_each(p_run -> 'versions') AS e(name, value) WHERE NOT (
-                jsonb_typeof(e.value) = 'null' OR (jsonb_typeof(e.value) = 'string' AND length(e.value #>> '{}') <= 200)
-                OR (e.name = 'policy' AND public.fn_is_number_map(e.value)))) END
+        AND public.fn_setting_is_object(p_run -> 'versions', ARRAY['code', 'prompt', 'dictionary', 'embedding', 'data', 'policy'],
+                                        ARRAY['code', 'prompt', 'dictionary', 'embedding', 'data', 'policy'])
+        AND public.fn_is_number_map(p_run #> '{versions,policy}')
+        AND NOT EXISTS (
+            SELECT FROM unnest(ARRAY['code', 'prompt', 'dictionary', 'embedding', 'data']) AS v(name)
+            WHERE jsonb_typeof(p_run -> 'versions' -> v.name) NOT IN ('string', 'null') OR length(p_run -> 'versions' ->> v.name) > 200)
         AND CASE WHEN jsonb_typeof(p_run -> 'evidence') = 'array' THEN NOT EXISTS (
             SELECT FROM jsonb_array_elements(p_run -> 'evidence') AS e(chunk_id)
             WHERE jsonb_typeof(e.chunk_id) <> 'string' OR length(e.chunk_id #>> '{}') NOT BETWEEN 1 AND 128) END

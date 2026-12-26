@@ -304,7 +304,10 @@ def test_the_database_refuses_text_and_people_in_the_records(app_account, test_d
         event, computed = json.loads(audit["d"]), json.loads(kept["r"])
         bad_events = [event | {"question": QUESTION}, event | {"docs": [event["docs"][0] | {"title": "x"}]}, event | {"result": QUESTION}]
         first = computed["attempts"][0]
-        bad_runs = [computed | {"user_id": str(audit["actor_user_id"])}, computed | {"rewrite": QUESTION},
+        made, uid = computed["versions"], str(audit["actor_user_id"])
+        bad_versions = [made | {"question": "이름이 든 " + QUESTION}, made | {"user_id": uid}, made | {QUESTION * 100: None}, {},
+                        made | {"policy": {"qa_history": QUESTION}}, made | {"policy": None}, {k: v for k, v in made.items() if k != "data"}]
+        bad_runs = [*(computed | {"versions": v} for v in bad_versions), computed | {"user_id": uid}, computed | {"rewrite": QUESTION},
                     computed | {"attempts": [first | {"question": QUESTION}]},
                     computed | {"attempts": [first | {"candidates": [first["candidates"][0] | {"text": "x"}]}]}]
         parsed = urlsplit(test_dsn)
