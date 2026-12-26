@@ -9,12 +9,15 @@ from formats_common import FILES, FIRST, FORM, SECOND, site
 from integration_common import FakeEmbedder
 from test_ingest_reservation_recovery import rustfs
 
+from rag_api.adapters.rest import version_markdown
+from rag_api.contracts.common import ApiError
 from rag_api.documents.service import drain
 from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_shared.current_version import today_kst
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.version_header import parse_source
+from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
 
 FIXED = SECOND.replace("14일", "10일")
 
@@ -155,6 +158,30 @@ def test_only_the_uploader_and_reviewers_who_may_read_it_now(on_site):
         assert [(d["actor_role"], d["reason"], d["via"]) for d in denied] == [
             ("employee", "dept_forbidden", "version_markdown"), ("admin", "grade_a_denied", "version_markdown"), ("employee", "grade_a_denied", "version_markdown")]
         assert len(await audited(s, "doc_view")) == 4
+    on_site(go)
+
+
+def test_a_reviewer_is_held_to_the_review_policy_and_the_uploader_is_not(on_site):
+    async def go(s):
+        doc_id, version = await converted(s)
+        policy = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
+        policy["review"]["roles"].pop("ADMIN")
+        s.apps[1].state.workflow_policy = DocumentWorkflowPolicy.model_validate(policy)
+        assert [(await markdown(s, doc_id, version, who)).status_code for who in ("admin", "fin")] == [403, 200]
+    on_site(go)
+
+
+def test_it_shares_the_call_limit_of_the_document_view(on_site, monkeypatch):
+    async def go(s):
+        doc_id, version = await converted(s)
+        used = []
+
+        async def spent(request, ctx, feature, trace_id):
+            used.append(feature)
+            raise ApiError(429, "RATE_LIMITED", "호출 한도를 넘었습니다.", headers={"Retry-After": "7"})
+        monkeypatch.setattr(version_markdown.rate_limits, "enforce", spent)
+        assert (await markdown(s, doc_id, version)).status_code == 429 and used == ["document"]
+        assert await audited(s, "doc_view") == []
     on_site(go)
 
 

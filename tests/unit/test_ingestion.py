@@ -275,7 +275,7 @@ def test_pg_status_reloads_the_versioned_warning_array(completed, has_warnings):
                object_uri=None, object_version_id=None, file_hash=None, intake_id=None,
                ahead=0, created_at=now, trace_id=None, outcome="done", version_status="published",
                result_code=None, error_message=None, doc_version="v1", version_id=None, finished_at=now,
-               warnings=["WARN:UNKNOWN_KEY:unrecognized"] if has_warnings else None, convert_warnings=["WARN:CONVERT_IMAGE:2:p3-4", "문서의 글"],
+               warnings=["WARN:UNKNOWN_KEY:unrecognized"] if has_warnings else None, convert_warnings=["WARN:CONVERT_IMAGE:2:p3-4", "문서의 글", "WARN:CONVERT_IMAGE:2 문서의 글"],
                source_format="pdf")
     pool = MagicMock()
     pool.fetchval = AsyncMock(return_value=has_warnings)

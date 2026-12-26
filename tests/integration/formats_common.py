@@ -1,4 +1,5 @@
 """문서 형식 업로드 시험의 자리: 실권한 PG 17 + RustFS 위의 접수 앱 · 문서 관리 앱 · 워커."""
+import asyncio
 import contextlib
 import uuid
 from dataclasses import dataclass, field
@@ -9,7 +10,6 @@ from openapi_check import check
 from test_api_documents_admin import ADMIN_UID, DOCS, EMP_UID, _as, _ctx, _make_app
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
 from test_document_workflow_e2e import UPLOAD, _make_pipe_app, _prepare_both
-from test_pipe_startup_accepted_scope import PIPE_UPDATE
 from test_pipeline_worker import CountingEmbedder
 
 from rag_pipeline import worker
@@ -84,14 +84,21 @@ class Site:
                                          " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", kind)
 
 
+LIMIT_S = 60  # 규칙이 깨지면 워커가 서로 기다리는 시험이 있어, 매달리지 않고 실패하게 함
+# 증분이 열마다 준 권한. 표 단위로 걷으면 함께 사라짐
+COLUMN_UPDATES = """SELECT string_agg(quote_ident(a.attname), ', ') FROM pg_attribute a, aclexplode(a.attacl) x
+WHERE a.attrelid = 'pipeline_job'::regclass AND x.grantee = 'rag_pipeline'::regrole AND x.privilege_type = 'UPDATE'"""
+
+
 @contextlib.asynccontextmanager
-async def site(s3, raw, tokenizer):
-    async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=6) as pipe_pool, role_pool(db, "rag_app") as app_pool:
+async def site(s3, raw, tokenizer, limit_s=LIMIT_S):
+    async with asyncio.timeout(limit_s), isolated_db() as db, role_pool(db, "rag_pipeline", max_size=6) as pipe_pool, role_pool(db, "rag_app") as app_pool:
         await _prepare_both(db.owner)
         await db.owner.execute("UPDATE user_account SET dept_code = 'FIN' WHERE user_id = $1", FIN)
-        # 시험 도우미가 준 표 단위 UPDATE 를 걷어 서버와 같은 열 권한으로
+        # 시험 도우미가 준 표 단위 UPDATE 를 걷고 증분이 준 열 권한만 남겨 서버와 같게
+        columns = await db.owner.fetchval(COLUMN_UPDATES)
         await db.owner.execute("REVOKE UPDATE ON pipeline_job FROM rag_pipeline")
-        await db.owner.execute(f"GRANT UPDATE ({', '.join((*PIPE_UPDATE, 'reservation_source_format'))}) ON pipeline_job TO rag_pipeline")
+        await db.owner.execute(f"GRANT UPDATE ({columns}) ON pipeline_job TO rag_pipeline")
         contexts = {"admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"), "fin": _ctx(FIN, "DEPT_MANAGER", "FIN"), "hr": _ctx(HR, "DEPT_MANAGER", "HR"),
                     "emp": _ctx(EMP_UID, "EMPLOYEE", "FIN")}
         pipe_app, api_app = _make_pipe_app(pipe_pool, s3, raw, contexts), _make_app(app_pool)

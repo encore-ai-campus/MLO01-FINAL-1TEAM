@@ -6,11 +6,12 @@ import uuid
 import pytest
 from convert_files import docx, lines, pdf
 from fakes import real_tokenizer_path
-from formats_common import FILES, FIRST, SECOND, site
+from formats_common import FILES, FIRST, FORM, SECOND, site
 from test_ingest_reservation_recovery import rustfs
 
 from rag_pipeline import convert_step
-from rag_pipeline.convert.errors import NOTICE, Converted
+from rag_pipeline.convert.errors import NOTICE, Converted, Limits
+from rag_pipeline.intake_store import PgIntake, ReservationChanged
 from rag_pipeline.original import unpack
 from rag_pipeline.reconcile import reconcile_reservations
 from rag_pipeline.storage import S3OriginalStore
@@ -85,16 +86,16 @@ def test_one_document_converts_while_other_jobs_go_on_in_order(on_site, monkeypa
         text = await s.accepted("b.md", MD.format(1).encode(), "admin", title="글 규정")
         waiting = "SELECT job_status, attempt_count, next_run_at, locked_at FROM pipeline_job WHERE job_id = $1"
         before = await s.owner.fetchrow(waiting, uuid.UUID(second["job_id"]))
-        one = asyncio.create_task(s.run())
-        await busy.wait()
-        await s.run()  # 다른 워커: 둘째 문서를 지나 글을 처리
-        assert (await s.result(text["job_id"]))["outcome"] == "done"
-        async with s.pipe_pool.acquire() as conn:
-            assert await s.worker().run_once(conn) is False  # 남은 것은 바꿀 문서뿐
-        assert await s.owner.fetchrow(waiting, uuid.UUID(second["job_id"])) == before
-        assert (await s.status(second["job_id"]))["queue_position"] == 0
-        finish.set()
-        await one
+        async with asyncio.timeout(20), asyncio.TaskGroup() as workers:  # 시간이 다 되면 바꾸던 워커도 함께 멈춤
+            workers.create_task(s.run())
+            await busy.wait()
+            await s.run()  # 다른 워커: 둘째 문서를 지나 글을 처리
+            assert (await s.result(text["job_id"]))["outcome"] == "done"
+            async with s.pipe_pool.acquire() as conn:
+                assert await s.worker().run_once(conn) is False  # 남은 것은 바꿀 문서뿐
+            assert await s.owner.fetchrow(waiting, uuid.UUID(second["job_id"])) == before
+            assert (await s.status(second["job_id"]))["queue_position"] == 0
+            finish.set()
         await s.run()
         assert len(seen) == 2 and [(await s.result(j["job_id"]))["outcome"] for j in (first, second)] == ["done", "done"]
     on_site(go)
@@ -117,6 +118,61 @@ def test_the_place_in_line_is_the_one_the_workers_keep(on_site):
         assert (await s.call("POST", f"/{kept['doc_id']}/versions/{version}/approve", json={})).status_code == 202
         after = [await s.accepted("d.md", MD.format(3).encode(), "admin", title="승인 뒤의 글"), await s.accepted("d.pdf", FILES["pdf"], title="승인 뒤의 문서")]
         assert [await place(j) for j in after] == [3, 6]  # 글 둘과 승인. 문서는 그 앞의 여섯 모두
+    on_site(go)
+
+
+def test_a_text_job_does_not_keep_the_turn(on_site):
+    """쥐고 있으면 글 하나를 임베딩하는 동안 모든 문서의 변환이 기다림."""
+    async def go(s):
+        held = []
+
+        async def before_publish(conn, job, plan):
+            held.append(await s.advisory_locks(convert_step.CONVERT_LOCK))
+        await s.accepted("a.md", MD.format(1).encode(), "admin")
+        await s.run(w=s.worker(hooks={"before_publish": before_publish}))
+        assert held == [0]
+    on_site(go)
+
+
+def test_without_the_turn_a_later_job_of_the_same_document_still_waits(on_site):
+    async def go(s):
+        doc = (await s.accepted("a.md", MD.format(1).encode(), "admin"))["doc_id"]
+        await s.run()
+        await s.accepted("a.pdf", FILES["pdf"], "admin", mode="new_version", doc_id=doc)
+        await s.accepted("b.md", MD.format(2).encode(), "admin", mode="new_version", doc_id=doc)
+        async with s.pipe_pool.acquire() as conn:
+            assert await s.worker().claim(conn, may_convert=False) is None
+    on_site(go)
+
+
+def test_the_converter_gets_the_memory_limit_of_the_server(on_site, monkeypatch):
+    async def go(s):
+        seen = []
+
+        async def spied(file, kind, limits):
+            seen.append(limits)
+            return Converted("### 제1조(목적)\n\n규정이다.\n", ())
+        monkeypatch.setattr(convert_step, "convert", spied)
+        await s.accepted("a.docx", FILES["docx"])
+        await s.run(w=s.worker(convert_memory_bytes=123 << 20))
+        assert seen == [Limits(300, 60, memory_bytes=123 << 20)]
+    on_site(go)
+
+
+def test_a_receipt_is_not_made_when_the_reservation_has_another_format(on_site, monkeypatch):
+    async def go(s):
+        real, refused = PgIntake.record_intake, []
+
+        async def changed(self, job, **kw):
+            await s.owner.execute("UPDATE pipeline_job SET reservation_source_format = 'docx'")
+            try:
+                await real(self, job, **kw)
+            except ReservationChanged as e:
+                refused.append(e)
+                raise OSError("cut") from None
+        monkeypatch.setattr(PgIntake, "record_intake", changed)
+        assert (await s.upload("a.pdf", FILES["pdf"], **FORM)).status_code == 503
+        assert len(refused) == 1 and await s.owner.fetchval("SELECT count(*) FROM document_intake") == 0
     on_site(go)
 
 
@@ -238,8 +294,6 @@ def test_a_lost_connection_frees_the_turn_and_the_job_is_done_again(on_site, mon
 def test_an_upload_cut_after_the_store_keeps_its_format(on_site, monkeypatch):
     """저장한 뒤 접수를 확정하지 못한 예약: 대조가 예약의 형식으로 접수 기록을 만들고 워커가 바꿈."""
     async def go(s):
-        from rag_pipeline.intake_store import PgIntake
-
         async def lost(self, job, **kw):
             raise OSError("cut")
         with monkeypatch.context() as m:
