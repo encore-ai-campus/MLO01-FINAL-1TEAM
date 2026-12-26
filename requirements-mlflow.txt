@@ -1,0 +1,5 @@
+# MLflow 서버만의 의존성. 앱 · 워커 이미지와 CI 에는 넣지 않음.
+# 평가 결과를 올리는 scripts/log_eval_to_mlflow.py 는 이 파일 없이 requirements.txt 의 httpx 로 돎.
+mlflow==3.18.2
+psycopg[binary]==3.3.9  # 기록을 두는 PostgreSQL. SQLAlchemy 2.1 은 postgresql:// 에 psycopg2 가 아니라 이것을 씀
+boto3==1.43.120  # 파일을 두는 S3 버킷
