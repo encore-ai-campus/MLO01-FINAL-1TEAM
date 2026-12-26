@@ -97,3 +97,18 @@ def test_words_of_a_pay_table_before_a_title_are_not_a_name(word):
 ])
 def test_a_name_before_a_title_is_still_a_person(text, want):
     assert mask_pii(text, ["salary"])[0] == want
+
+
+@pytest.mark.parametrize("who", ["대표 홍길동", "팀장 홍길동", "부장 차장 홍길동", "재무팀장 김철수", "대표이사 허준", "과장 이상민", "부장  최우경"])
+@pytest.mark.parametrize("after", ["", "의", "은", "에게"])
+def test_a_name_after_a_title_is_a_person(who, after):
+    """특정 사람의 연봉은 어느 문서에도 남으면 안 됨(2026-12-27 사용자). 15차 회신의 이름 + 직함에 더함."""
+    assert mask_pii(f"기준 연봉 {who}{after} 9,000만원", ["salary"])[0] == f"기준 연봉 {who}{after} [급여]"
+
+
+@pytest.mark.parametrize("text", [
+    "기준 연봉 부장 9,000만원", "부장 차장 과장 연봉 9,000만원", "대표 이사의 연봉 9,000만원", "과장 이상 연봉 5,000만원", "과장 이상은 연봉 5,000만원",
+    "과장 이하의 연봉 5,000만원", "부장 연봉은 9,000만원", "부장 기본급 400만원, 성과급 별도", "부장 성과급 상여 300만원", "사원 전원의 급여 300만원",
+    "임원 제외, 팀장 기준 연봉 7,000만원", "부장 임금은 월급 500만원", "팀장 한도 상여 300만원", "사원 주임 연봉 4,000만원"])
+def test_words_after_a_title_that_only_begin_like_a_surname_are_not_a_name(text):
+    assert mask_pii(text, ["salary"]) == (text, {"salary": 0})
