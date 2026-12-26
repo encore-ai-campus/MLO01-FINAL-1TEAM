@@ -11,7 +11,7 @@ from requester import headers
 from test_api_search import REQUESTERS, _requester  # noqa: F401  (autouse 고정물)
 from test_retrieve import ALL_EMP
 
-from rag_api.documents.service import drain
+from rag_api.audit.later import drain
 from rag_api.shared.llm import LLMClient
 from rag_shared.tokenize import tokenize_ko
 

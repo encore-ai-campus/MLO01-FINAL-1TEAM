@@ -9,7 +9,7 @@ from datetime import date
 from typing import NoReturn
 
 from rag_api.audit import service as audit
-from rag_api.audit.later import drain, write_later  # noqa: F401  drain 은 다시 내보냄(시험이 이 경로로 씀)
+from rag_api.audit.later import write_later
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, version_badge
 from rag_api.contracts.documents import DocumentResponse, Location, VersionItem, Workflow

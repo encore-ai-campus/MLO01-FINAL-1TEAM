@@ -14,8 +14,9 @@ from integration_accounts import ISOLATED_LOGIN
 from integration_common import apply_increment, fake_vec
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
 
+from rag_api.audit import later
 from rag_api import main as api_main
-from rag_api.documents import admin as doc_admin, service as doc_service
+from rag_api.documents import admin as doc_admin
 from rag_api.knowledge_engine.acl import access_filter
 from rag_api.knowledge_engine.pg_backend import PgKeywordIndex
 from rag_api.settings import ontology
@@ -378,7 +379,7 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                     assert res_gra_admin.status_code == 200
                     assert res_gra_admin.json()["base"] is None
                     assert res_gra_admin.json()["hunks"] == [{"op": "insert", "text": "# 기밀 새 문서\n기밀 본문\n"}]
-                    await doc_service.drain()
+                    await later.drain()
                     dv_row = await owner.fetchrow(
                         "SELECT actor_user_id, detail_json::text AS d FROM auth_audit_log"
                         " WHERE action = 'doc_view' AND detail_json->>'doc_id' = 'ADM-GRA-001'"
@@ -390,7 +391,7 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                     # 3.3 A급: DEPT_MANAGER 소관이지만 allowed_depts 밖 → 404 + acl_denied(via=review, grade_a_denied)
                     res_gra_hr = await client.get(f"{DOCS}/ADM-GRA-001/versions/{v_gra_pend}/diff", headers=_as("hr"))
                     assert res_gra_hr.status_code == 404
-                    await doc_service.drain()
+                    await later.drain()
                     ad_row = await owner.fetchrow(
                         "SELECT detail_json::text AS d FROM auth_audit_log"
                         " WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ADM-GRA-001'"
@@ -520,7 +521,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     # 4.2 A급: DEPT_MANAGER 비열람 → 404 + acl_denied, ADMIN → 200
                     assert (await client.post(f"{DOCS}/ACT-GRA-001/versions/{v_gra}/reject",
                                               json={"reason": "권한 없음"}, headers=_as("hr"))).status_code == 404
-                    await doc_service.drain()
+                    await later.drain()
                     assert await owner.fetchval(
                         "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ACT-GRA-001'"
                     ) == 1
@@ -871,7 +872,7 @@ def test_audit_failure_rollback_and_concurrency_for_update(monkeypatch, caplog):
                         with caplog.at_level(logging.ERROR, logger="rag_shared.audit"):
                             r200 = await client.get(f"{DOCS}/ERR-GRA-001/versions/{v_gra}/diff", headers=_as("admin"))
                             assert r200.status_code == 200
-                            await doc_service.drain()
+                            await later.drain()
                         assert any(rec.event == "audit.write_failed" and rec.trace_id == r200.json()["trace_id"]
                                    for rec in caplog.records if hasattr(rec, "event"))
                     finally:
@@ -963,7 +964,7 @@ def test_review_access_uses_pending_header_as_real_rag_app():
                     )
 
                 async def audits(action, did):
-                    await doc_service.drain()
+                    await later.drain()
                     rows = await owner.fetch(
                         "SELECT detail_json::text AS d FROM auth_audit_log WHERE action = $1 AND detail_json->>'doc_id' = $2",
                         action, did,

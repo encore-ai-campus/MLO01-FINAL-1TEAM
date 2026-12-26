@@ -13,7 +13,7 @@ from test_api_documents_restore import _apply_pr6_increments, _full_header
 from test_api_rate_limits import http, isolated_db, role_pool
 
 from rag_api.auth.context import get_auth_context
-from rag_api.documents import service as doc_service
+from rag_api.audit import later
 from rag_api.knowledge_engine.acl import access_filter
 from rag_api.knowledge_engine.pg_backend import DocumentStore, PgGraphStore
 from rag_pipeline.age_maintenance import _active_assertions
@@ -141,7 +141,7 @@ def test_a_designated_reviewer_outside_the_departments_sees_no_record_of_a_grade
                     who = "reviewer"
                     assert (await client.get(f"{DOCS}/{doc_id}")).status_code == status, level
                     assert (await client.get(job.json()["status_url"])).status_code == status, level
-            await doc_service.drain()
+            await later.drain()
             denied = await db.owner.fetch("SELECT detail_json->>'doc_id' AS doc, detail_json->>'reason' AS why FROM auth_audit_log WHERE action = 'acl_denied'")
             assert [tuple(r) for r in denied] == [("DSG-A", "grade_a_denied")] * 2
     asyncio.run(run())

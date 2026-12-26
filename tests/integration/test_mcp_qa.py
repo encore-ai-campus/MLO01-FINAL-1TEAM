@@ -25,7 +25,7 @@ from test_mcp_search import REST, app_settings, auth_headers, error, grant_reads
 
 from rag_api import main
 from rag_api.contracts.qa import QARequest
-from rag_api.documents.service import drain
+from rag_api.audit.later import drain
 from rag_api.qa import service
 from rag_api.shared.llm import LLMClient
 from rag_api.shared.llm_policy import BASE_FIELDS

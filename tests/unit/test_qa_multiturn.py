@@ -63,7 +63,7 @@ def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_block=PII_BLOCK, history_p
                 pool=pool or AuditPool(), ip="127.0.0.1",
             )
         finally:
-            from rag_api.documents.service import drain
+            from rag_api.audit.later import drain
             await drain()
     return asyncio.run(go())
 

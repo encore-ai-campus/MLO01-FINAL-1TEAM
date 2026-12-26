@@ -360,7 +360,7 @@ def test_designated_reviewer_security_boundaries_and_double_doc_type(tokenizer):
                 assert (await aclient.post(f"{DOCS}/IT-LGL-923/versions/{v3}/approve", headers=_as("designated"))).status_code == 404
                 assert (await aclient.post(f"{DOCS}/IT-LGL-923/versions/{v3}/reject", json={"reason": "차단"},
                                            headers=_as("designated"))).status_code == 404
-                from rag_api.documents.service import drain
+                from rag_api.audit.later import drain
                 await drain()
                 after_denied = await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action='acl_denied'")
                 assert after_denied >= before_denied + 4

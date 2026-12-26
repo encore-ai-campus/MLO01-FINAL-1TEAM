@@ -107,7 +107,7 @@ def view(pool, c=FIN, doc_id="D", doc_version=None, chunk_id=None, engine=None, 
             return await service.view(engine or Engine(), pool, DISPLAY, RULES, doc_id, doc_version, chunk_id, c, "doc-test",
                                       ip="10.0.0.1", today=TODAY, **kw)
         finally:
-            await service.drain()  # 감사는 응답 뒤에 써짐: 끝까지 기다린 뒤 줄을 봄
+            await later.drain()  # 감사는 응답 뒤에 써짐: 끝까지 기다린 뒤 줄을 봄
     return asyncio.run(go())
 
 
@@ -476,7 +476,7 @@ def test_department_label_of_active_pack_wins_in_403():
 async def _deny_with(departments):
     with pytest.raises(ApiError) as e:
         await service._deny(Pool(denied=denied()), FIN, departments, RULES, "HR-1", None, "doc-test", None, TODAY)
-    await service.drain()
+    await later.drain()
     return e.value
 
 
@@ -608,7 +608,7 @@ def test_responses_do_not_wait_for_the_audit_write_but_the_row_is_written_eventu
         await asyncio.sleep(0)
         assert pool.started == 1  # 쓰기는 이미 시작됨
         pool.release.set()
-        await service.drain()
+        await later.drain()
         return e.value, pool.audit
     for kind, status in (("doc", 403), ("version", 404)):
         err, rows = asyncio.run(go(FIN, kind))
@@ -632,7 +632,7 @@ def test_success_and_admin_a_denial_return_before_audit_insert(denied):
         await asyncio.sleep(0)
         assert pool.started == 1 and pool.audit == []
         pool.release.set()
-        await service.drain()
+        await later.drain()
         assert [row[0] for row in pool.audit] == ["acl_denied" if denied else "doc_view"]
     asyncio.run(go())
 
@@ -649,7 +649,7 @@ def test_audit_writes_run_at_most_AUDIT_CONCURRENCY_at_a_time():
             await asyncio.sleep(0)
         assert pool.started == later.AUDIT_CONCURRENCY  # 나머지는 기다림
         pool.release.set()
-        await service.drain()
+        await later.drain()
         return len(pool.audit)
     assert asyncio.run(go()) == later.AUDIT_CONCURRENCY + 5  # 그래도 모두 써짐
 
@@ -658,7 +658,7 @@ def test_audit_task_references_are_released_when_done():
     async def go():
         with pytest.raises(ApiError):
             await service.view(Engine(), Pool(denied=denied(True)), DISPLAY, RULES, "HR-1", None, None, FIN, "doc-t", ip=None, today=TODAY)
-        await service.drain()
+        await later.drain()
         await asyncio.sleep(0)
         return len(later._pending)
     assert asyncio.run(go()) == 0

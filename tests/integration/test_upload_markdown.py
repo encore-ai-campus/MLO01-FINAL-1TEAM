@@ -11,7 +11,7 @@ from test_ingest_reservation_recovery import rustfs
 
 from rag_api.adapters.rest import version_markdown
 from rag_api.contracts.common import ApiError
-from rag_api.documents.service import drain
+from rag_api.audit.later import drain
 from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_shared.current_version import today_kst

@@ -16,7 +16,7 @@ import pytest
 from rag_api.auth import context
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.qa import QARequest
-from rag_api.documents.service import drain
+from rag_api.audit.later import drain
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, RelatedLaw, RetrievalResult, RetrievedChunk, Status,
