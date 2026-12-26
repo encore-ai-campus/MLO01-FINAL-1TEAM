@@ -1,21 +1,22 @@
 """권한 규칙(`rag_shared.policy.permission`): 판정의 차례, 바뀔 값, 핵심 보호, 받지 않는 값."""
 import random
+from typing import get_args
 from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
 from test_protection import person
 
-from rag_shared.policy.permission import ALL_ROLES, CHANGES, GATES, JUDGED_AFTER, RESTORES, Action, Decision, Granted, allowed_actions, decide, granted, permitted
+from rag_shared.policy.permission import ALL_ROLES, CHANGES, GATES, JUDGED_AFTER, JUDGED_WITH_VERSION, RESTORES, Action, Decision, Granted, allowed_actions, decide, granted, permitted
 from rag_shared.policy.permission_sql import any_of, visible_clauses
-from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
+from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions, ManageAction
 from rag_shared.sql import Sql
 
 OPEN = {"doc_type": "official_policy", "security_level": "C", "allowed_depts": ["ALL_EMP"], "dept_owner": "FIN"}
 A_FIN = OPEN | {"security_level": "A", "allowed_depts": ["FIN"]}
 A_HR = A_FIN | {"allowed_depts": ["HR"]}  # 재무팀 소관인데 인사팀만 읽음
 HIDDEN, SEALED, NO_RULE = Decision(False, "grade_a_denied", hidden=True), Decision(False, "grade_a_denied"), Decision(False, "role_required")
-MANAGE = [action for action in Action if action not in (Action.APPROVE, Action.REJECT)]
+MANAGE = [Action(name) for name in get_args(ManageAction)]
 
 
 def to(doc: dict) -> dict:
@@ -44,7 +45,7 @@ def test_core_protection_is_asked_before_the_rules():
     assert decide(given(employee, "unpublish"), Action.UNPUBLISH, OPEN) == Decision(True)
 
 
-@pytest.mark.parametrize("action", sorted(CHANGES))
+@pytest.mark.parametrize("action", sorted(CHANGES | JUDGED_WITH_VERSION))
 def test_a_changing_action_must_say_what_it_writes(action):
     with pytest.raises(ValueError, match="needs the values it will write"):
         decide(granted(person("ADMIN", "FIN"), DEFAULT_DOCUMENT_PERMISSIONS.rules), action, OPEN)

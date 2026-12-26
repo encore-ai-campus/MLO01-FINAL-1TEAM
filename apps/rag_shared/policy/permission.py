@@ -40,18 +40,28 @@ class Action(StrEnum):
     REACTIVATE = "reactivate"
     UPDATE_ACL = "update_acl"
     CHANGE_OWNER = "change_owner"
-    APPROVE = "approve"  # 아직 `document_workflow_policy.review` 에서 읽음
+    APPROVE = "approve"  # 승인이나 반려 가운데 하나라도 할 수 있으면 변경점을 봄
     REJECT = "reject"
+    UPLOAD_NEW = "upload_new"
+    UPLOAD_VERSION = "upload_version"
+    CHANGE_DOC_TYPE = "change_doc_type"  # 새 판을 올리며
+    PUBLISH_NEW = "publish_new"  # 올린 것을 검수 없이 게시
+    PUBLISH_VERSION = "publish_version"
 
 
 GATES: Mapping[Action, Gate] = {
     **dict.fromkeys((Action.BROWSE, Action.ABANDON, Action.UNPUBLISH, Action.EXTEND, Action.EXPIRE, Action.VERIFY,
                      Action.SET_DISCOVERABLE, Action.UPDATE_ACL, Action.CHANGE_OWNER), Gate.RECORD),
-    **dict.fromkeys((Action.ROLLBACK, Action.REACTIVATE), Gate.HANDLE),
+    **dict.fromkeys((Action.ROLLBACK, Action.REACTIVATE, Action.UPLOAD_VERSION, Action.PUBLISH_VERSION, Action.CHANGE_DOC_TYPE), Gate.HANDLE),
+    **dict.fromkeys((Action.UPLOAD_NEW, Action.PUBLISH_NEW), Gate.CREATE),
     **dict.fromkeys((Action.VIEW_REJECTIONS, Action.APPROVE, Action.REJECT), Gate.REVIEW),
 }
 RESTORES = frozenset({Action.ROLLBACK, Action.REACTIVATE})
 CHANGES = RESTORES | {Action.UPDATE_ACL, Action.CHANGE_OWNER}  # 문서의 종류 · 등급 · 소관을 바꿀 수 있어 바뀔 값도 물어야 하는 행위
+# 판의 머리말이 문서와 다를 수 있어 그 값도 물어야 하는 행위. `CHANGES` 와 달리 A급이어도 전사 관리자만은 아님
+JUDGED_WITH_VERSION = frozenset({Action.UPLOAD_VERSION, Action.PUBLISH_VERSION, Action.CHANGE_DOC_TYPE, Action.APPROVE, Action.REJECT})
+UPLOADS: Mapping[str, Action] = {"new": Action.UPLOAD_NEW, "new_version": Action.UPLOAD_VERSION}  # 올리는 방식(mode) → 행위
+PUBLISHES: Mapping[str, Action] = {"new": Action.PUBLISH_NEW, "new_version": Action.PUBLISH_VERSION}
 JUDGED_AFTER = ("doc_type", "security_level")  # 바뀐 뒤의 값도 규칙과 견주는 칸
 SCOPE_WORDS = ("all", "own_dept")
 
@@ -139,14 +149,14 @@ class Decision(NamedTuple):
 HIDDEN = Decision(False, "grade_a_denied", hidden=True)  # 소속 밖 A급
 
 
-def _is(who: Who, ctx: AuthContext) -> bool:
+def who_is(who: Who, ctx: AuthContext) -> bool:
     asked = ((who.roles, ctx.role), (who.depts, ctx.dept_code), (who.users, str(ctx.user_id)))
     return all(listed == ANY or value in listed for listed, value in asked)
 
 
 def granted(ctx: AuthContext, rules: Iterable[Rule]) -> Granted:
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
-    return Granted(ctx, tuple(rule for rule in rules if active and _is(rule.who, ctx)))
+    return Granted(ctx, tuple(rule for rule in rules if active and who_is(rule.who, ctx)))
 
 
 def permitted(g: Granted, *actions: Action) -> bool:
@@ -162,11 +172,19 @@ def _in_scope(rule: Rule, ctx: AuthContext, dept_owner: str) -> bool:
     return dept_owner in rule.scope
 
 
+def _right_kind(rule: Rule, doc: Mapping[str, Any]) -> bool:
+    return doc["doc_type"] in rule.doc_types and doc["security_level"] in rule.security_levels
+
+
 def covers(rule: Rule, ctx: AuthContext, doc: Mapping[str, Any]) -> bool:
     """규칙의 "어디까지 · 어떤 문서"에 이 문서가 드는지."""
-    if not _in_scope(rule, ctx, doc["dept_owner"]):
-        return False
-    return doc["doc_type"] in rule.doc_types and doc["security_level"] in rule.security_levels
+    return _in_scope(rule, ctx, doc["dept_owner"]) and _right_kind(rule, doc)
+
+
+def only_dept_missing(g: Granted, action: Action, doc: Mapping[str, Any], then: Mapping[str, Any]) -> bool:
+    """규칙이 막은 까닭이 소관 부서뿐인지: 종류와 등급은 지금 문서도 바뀔 문서도 맞음. 감사의 까닭을 가르는 데만 씀."""
+    rules = [rule for rule in g.rules if action in rule.actions]
+    return all(any(_right_kind(rule, now) for rule in rules) for now in (doc, {**doc, **then}))
 
 
 class _Seen(NamedTuple):
@@ -208,10 +226,10 @@ def decide(g: Granted, action: Action, doc: Mapping[str, Any], then: Mapping[str
     """이 문서(소관 · 종류 · 등급 · 허용 부서)에 이 행위가 되는지.
 
     핵심 보호를 먼저 봄: 상세가 숨기는 문서는 어느 행위로 물어도 숨김. `then` 은 이 일로 바뀔 칸이고 `JUDGED_AFTER` 만 받음: 다른 칸은
-    견주지 않으므로 오류를 냄. 규칙은 지금 문서와 바뀐 문서 둘 다에 맞아야 함. `CHANGES` 는 꼭 넘겨야 함(아직 모르는 앞쪽 확인과 화면은 `doc` 을 그대로).
+    견주지 않으므로 오류를 냄. 규칙은 지금 문서와 바뀐 문서 둘 다에 맞아야 함. `CHANGES` 와 `JUDGED_WITH_VERSION` 은 꼭 넘겨야 함(아직 모르는 앞쪽 확인과 화면은 `doc` 을 그대로).
     소속 밖 A급은 지금 문서로만 봄: 되돌릴 판은 흐름이 그 판의 머리말로 따로 봄."""
     if then is None:
-        if action in CHANGES:
+        if action in CHANGES | JUDGED_WITH_VERSION:
             raise ValueError(f"{action} needs the values it will write")
         then = doc
     if then is not doc and (unknown := set(then) - set(JUDGED_AFTER)):

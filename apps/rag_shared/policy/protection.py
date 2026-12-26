@@ -21,6 +21,7 @@ class Gate(Enum):
     READ = "read"  # ⓐ1 검색 · 답변 · 원문 · 지난 판 한 건, 같은 조건을 쓰는 신고 인용 · 그래프가 가리키는 문서
     DERIVE = "derive"  # ⓐ2 소속과 상관없이 쓰지 않음: 그래프의 출처 · 개념 태그 · 질의 확장 · 사전 · 팩 · 내보내기 · 지난 판 검색 · OJT 에서 온 질문
     HANDLE = "handle"  # ⓐ3 새 판 올리기 · 되돌리기 · 되살리기 · 바뀐 글 받기 · 사전 편집 화면의 관련 문서 · 사전 후보
+    CREATE = "create"  # 새 문서 올리기: 숨길 지금 문서가 없음
     REVIEW = "review"  # ⓑ 변경점 · 승인 · 반려 · 반려 이력. 머리말을 못 읽는 판도 같게
     RECORD = "record"  # ⓒ 문서 목록 · 상세 · 복원 작업(본문 없이 제목 · 상태)
 
@@ -38,8 +39,12 @@ def _own_dept_manager(ctx: AuthContext, dept_owner: str | None) -> bool:
     return ctx.role == "DEPT_MANAGER" and dept_owner == ctx.dept_code
 
 
+def _anyone(ctx: AuthContext, dept_owner: str | None) -> bool:
+    return True
+
+
 def _outside_passers() -> dict[Gate, tuple[Passer, ...]]:
-    return {Gate.HANDLE: (), Gate.REVIEW: (_admin,), Gate.RECORD: (_admin, _own_dept_manager)}
+    return {Gate.CREATE: (_anyone,), Gate.HANDLE: (), Gate.REVIEW: (_admin,), Gate.RECORD: (_admin, _own_dept_manager)}
 
 
 @dataclass(frozen=True)

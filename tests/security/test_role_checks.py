@@ -32,6 +32,7 @@ ALLOWED = {
     ("rag_shared/policy_settings/admin_features.py", "role != ADMIN"): VALUES,
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) != set(ALL_ROLES)"): VALUES,
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) <= set(ALL_ROLES)"): VALUES,
+    ("rag_shared/policy_settings/upload_review_permissions.py", "role != 'ADMIN'"): VALUES,
     ("rag_shared/rate_limits.py", "ROLES.get(ctx.role)"): LIMITS,
     ("rag_shared/rate_settings.py", "'employee' in actual"): LIMITS,
     ("rag_shared/rate_settings.py", "'upload' not in actual['employee']"): LIMITS,
