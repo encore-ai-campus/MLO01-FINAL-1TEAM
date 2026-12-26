@@ -3,6 +3,7 @@
 회사 설정 `answer_record.mode` 가 `feedback_only` 면 `answer_pending` 에 잠시 두고, `off` 면 쓰지 않음. 쓰지 못해도 답변은 그대로이고
 운영 로그 `audit.write_failed` 로 알림. 앱이 죽거나 끌 때 시간 상한을 넘기면 그 줄은 잃음(`doc_view` 와 같음).
 """
+import asyncio
 import json
 from dataclasses import dataclass
 from datetime import datetime
@@ -11,7 +12,7 @@ from uuid import UUID
 from rag_api.audit.later import write_later
 from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.snapshot import AppSettingsSnapshot
-from rag_shared.audit import record, write_failed
+from rag_shared.audit import got_answer, record, write_failed
 from rag_shared.current_version import KST
 
 ACTION = "qa_answer"
@@ -20,6 +21,9 @@ PENDING_SQL = ("INSERT INTO answer_pending (trace_id, user_id, ip_address, answe
                " VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb)")
 # 자료 판: 문서가 마지막으로 바뀐 때(게시 · 내림 · 열람 범위). 시각 하나만 읽음. 법령만 바뀐 것은 드러나지 않음
 DATA_VERSION_SQL = "SELECT max(updated_at) FROM document"
+# 본인 것이고 기한 안이면 지우면서 돌려주는 DB 함수(`rag_app` 은 이 표를 읽거나 지우지 못함)
+TAKE_SQL = "SELECT event::text, run::text, ip_address, answered_at FROM fn_take_answer_pending($1, $2)"
+LINK_LIMIT_S = 1.0  # 잇느라 신고가 기다리는 시간 상한(다른 트랜잭션의 잠금 등)
 
 
 @dataclass(frozen=True)
@@ -53,6 +57,25 @@ async def _save(state, trail: AnswerTrail, reader: Reader, mode: str, snapshot: 
 async def write_both(conn, reader: Reader, event: dict, answered_at: datetime, run: str) -> None:
     await record(conn, ACTION, reader.user_id, None, event, reader.ip)
     await conn.execute(RUN_SQL, event["trace_id"], answered_at, run)
+
+
+async def link(conn, reader_id: UUID, answer_trace_id: str | None, mode: str) -> str | None:
+    """피드백이 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변이면 번호를, 아니면 None.
+    임시 줄이 있으면 두 줄로 옮김. 옮기기까지 한 SAVEPOINT 라 무엇이 실패하거나 오래 걸려도 이 안의 일만 되돌아가고 신고는 들어감.
+    `all` 에서도 임시 줄을 봄: `feedback_only` 에서 바꾼 직후에 온 피드백."""
+    if answer_trace_id is None or mode == "off":
+        return None
+    try:
+        async with asyncio.timeout(LINK_LIMIT_S), conn.transaction():
+            row = await conn.fetchrow(TAKE_SQL, answer_trace_id, reader_id)
+            if row is not None:
+                await write_both(conn, Reader(reader_id, row["ip_address"]), json.loads(row["event"]), row["answered_at"], row["run"])
+            elif not await got_answer(conn, reader_id, answer_trace_id):
+                return None
+            return answer_trace_id
+    except Exception as e:
+        write_failed(ACTION, answer_trace_id, e)
+        return None
 
 
 def _json(value: dict) -> str:

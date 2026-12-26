@@ -5,6 +5,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest
 from rag_api.documents.service import HEAD_CHARS, header_allows, parse_chunk_id
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, render, visible_set
+from rag_api.qa.trail_store import link
 from rag_shared.cleanse import protect_pii
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
@@ -36,6 +37,8 @@ INSERT INTO answer_feedback
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING feedback_id
 """
+# 이어진 신고만 이 칸을 씀: 칸이 없는 DB(증분 20261226_04 전)에서도 신고는 들어감
+LINKED_INSERT_SQL = INSERT_SQL.replace("cited_version_ids)", "cited_version_ids, trace_id)").replace("$9)", "$9, $10)")
 
 
 async def _read_citations(conn, ctx: AuthContext, ids: list[str]):
@@ -68,13 +71,16 @@ def protect_texts(fields: dict[str, str | None], block: Collection[str]) -> tupl
     return texts, warnings
 
 
-async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str, *, pii_block: Collection[str]) -> FeedbackAccepted:
+async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str, *, pii_block: Collection[str],
+                 record_mode: str) -> FeedbackAccepted:
+    """`record_mode` 는 회사 설정 `answer_record.mode`."""
     texts, warnings = protect_texts({field: getattr(body, field) for field in ("question", "answer", "comment")}, pii_block)
 
     async with pool.acquire() as conn, conn.transaction():
         allowed = await _read_citations(conn, ctx, body.cited_chunk_ids) if body.cited_chunk_ids else {}
         cited = [chunk_id for chunk_id in body.cited_chunk_ids if chunk_id in allowed]
-        feedback_id = await conn.fetchval(INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
+        answer = await link(conn, ctx.user_id, body.answer_trace_id, record_mode)
+        feedback_id = await conn.fetchval(LINKED_INSERT_SQL if answer else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
                                           texts["question"], texts["answer"], texts["comment"], body.feedback_type,
-                                          cited, [allowed[chunk_id] for chunk_id in cited])
+                                          cited, [allowed[chunk_id] for chunk_id in cited], *((answer,) if answer else ()))
     return FeedbackAccepted(feedback_id=feedback_id, warnings=warnings, trace_id=trace_id)

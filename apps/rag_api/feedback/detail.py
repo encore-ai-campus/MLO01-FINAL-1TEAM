@@ -21,8 +21,9 @@ from rag_shared.sql import Sql, render
 from rag_shared.version_header import body_of
 
 # 같은 UUID 가 다른 분기에 또 있으면 최근 것(전역 유일은 발급 쪽이 보장, 22차 2-2)
+# answer_trace_id: 칸이 없는 DB(증분 20261226_04 전)에서도 NULL 로 읽힘
 DETAIL_SQL = """
-SELECT f.feedback_id, f.created_at, f.feedback_type, f.review_status, f.dept_code, f.query_text, f.comment,
+SELECT to_jsonb(f) ->> 'trace_id' AS answer_trace_id, f.feedback_id, f.created_at, f.feedback_type, f.review_status, f.dept_code, f.query_text, f.comment,
        f.answer_snapshot, f.cited_chunk_ids, f.resolved_by, f.resolved_at, f.resolution_note,
        f.is_golden_candidate, f.golden_candidate_at, u.user_id AS reporter_id, u.name AS reporter_name
 FROM answer_feedback f LEFT JOIN user_account u ON u.user_id = f.user_id
@@ -101,6 +102,7 @@ def _evidence(cite: tuple, body, departments: Mapping[str, str]):
 def detail_fields(loaded: Loaded, departments: Mapping[str, str]) -> dict:
     fields = review.item_fields(loaded.row, loaded.cited)
     fields["answer"] = None if any(judgment.hides_answer for *_, judgment in loaded.cited) else loaded.row["answer_snapshot"]
+    fields["answer_trace_id"] = loaded.row["answer_trace_id"]
     fields["evidence"] = [_evidence(cite, loaded.bodies.get(cite[0]), departments) for cite in loaded.cited if cite[0] is not None]
     return fields
 

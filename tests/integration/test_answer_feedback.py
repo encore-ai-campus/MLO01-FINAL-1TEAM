@@ -1,0 +1,197 @@
+"""피드백이 답변을 가리킬 때(계획 4.2): 본인 것만 이어지고, 기다리던 줄은 두 줄로 옮겨지고, 어떻게 실패해도 신고는 남음. 앱은 실제 `rag_app` 권한."""
+import asyncio
+import json
+import time
+import uuid
+
+import asyncpg
+import pytest
+from integration_accounts import LOGIN
+from integration_common import MIGRATIONS, apply_increment
+from requester import headers
+from test_answer_record import app_account, ask, counts, rows, set_mode  # noqa: F401
+from test_api_search import _requester  # noqa: F401  (autouse 고정물)
+
+from rag_api.audit.later import drain
+from rag_api.qa import trail_store
+
+
+async def report(client, trace_id, who="fin", **body):
+    response = await client.post("/api/v1/feedback", headers=headers(LOGIN[who]),
+                                 json={"feedback_type": "error_report", "question": "출장비 정산 기준", "answer_trace_id": trace_id, **body})
+    assert response.status_code == 201, response.text
+    return response.json()["feedback_id"]
+
+
+async def linked(conn, feedback_id):
+    return await conn.fetchval("SELECT trace_id FROM answer_feedback WHERE feedback_id = $1::text::uuid", feedback_id)
+
+
+def failures(caplog):
+    return [r.code for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"]
+
+
+@pytest.mark.parametrize("mode", ["all", "feedback_only"])
+def test_feedback_is_linked_to_the_answer_of_the_same_person(app_account, caplog, mode):
+    async def run(client, conn):
+        await set_mode(client, conn, mode)
+        first, other = (await ask(client))["trace_id"], (await ask(client))["trace_id"]
+        await drain()
+        assert await linked(conn, await report(client, first, who="hr")) is None  # 남의 번호: 신고는 받고 잇지 않음
+        assert await linked(conn, await report(client, f"qa-{uuid.uuid4().hex}")) is None  # 없는 번호
+        waiting = await conn.fetchrow("SELECT * FROM answer_pending WHERE trace_id = $1", first)
+        assert await linked(conn, await report(client, first, feedback_type="like")) == first
+        audit, run_row = await rows(conn, first)
+        assert audit["ip_address"] == "127.0.0.1" and json.loads(run_row["r"])["evidence"]
+        if mode == "feedback_only":  # 옮긴 것은 답할 때의 값 그대로, 답한 시각도 그대로
+            assert (json.loads(audit["d"]), json.loads(run_row["r"]), run_row["answered_at"]) == (
+                json.loads(waiting["event"]), json.loads(waiting["run"]), waiting["answered_at"])
+        assert await linked(conn, await report(client, first)) == first  # 같은 답에 두 번째 피드백
+        assert await counts(conn) == ({"audit": 2, "run": 2, "pending": 0} if mode == "all" else {"audit": 1, "run": 1, "pending": 1})
+        assert (await rows(conn, other))[0] is None or mode == "all"  # 피드백이 온 것만
+        assert failures(caplog) == []
+    app_account(run)
+
+
+@pytest.mark.parametrize("bad", ["qa-1", "QA-" + "0" * 32, "qa-" + "0" * 31, "qa-" + "g" * 32, "x" * 500, 1, "", "' OR 1=1"])
+def test_a_wrong_shape_is_refused(app_account, bad):
+    async def run(client, conn):
+        response = await client.post("/api/v1/feedback", headers=headers(LOGIN["fin"]),
+                                     json={"feedback_type": "like", "question": "x", "answer_trace_id": bad})
+        assert response.status_code == 422 and await conn.fetchval("SELECT count(*) FROM answer_feedback") == 0
+    app_account(run)
+
+
+def test_feedback_without_the_number_or_with_recording_off_is_not_linked(app_account):
+    async def run(client, conn):
+        await set_mode(client, conn, "feedback_only")
+        trace_id = (await ask(client))["trace_id"]
+        await drain()
+        assert await linked(conn, await report(client, None)) is None
+        await set_mode(client, conn, "off")
+        assert await linked(conn, await report(client, trace_id)) is None
+        assert await counts(conn) == {"audit": 0, "run": 0, "pending": 1}  # 옮기지 않음. 다음 정리가 지움
+    app_account(run)
+
+
+def test_rows_that_waited_are_moved_after_the_company_switched_to_all(app_account):
+    async def run(client, conn):
+        await set_mode(client, conn, "feedback_only")
+        trace_id = (await ask(client))["trace_id"]
+        await drain()
+        await set_mode(client, conn, "all")
+        assert await linked(conn, await report(client, trace_id)) == trace_id
+        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0}
+    app_account(run)
+
+
+def test_an_answer_older_than_the_waiting_time_is_not_taken_even_before_the_nightly_job(app_account):
+    async def run(client, conn):
+        await set_mode(client, conn, "feedback_only", pending_hours=2)
+        old, fresh = (await ask(client))["trace_id"], (await ask(client))["trace_id"]
+        await drain()
+        await conn.execute("UPDATE answer_pending SET answered_at = now() - CASE trace_id WHEN $1 THEN interval '121 minutes' ELSE interval '119 minutes' END", old)
+        assert await linked(conn, await report(client, old)) is None
+        assert await linked(conn, await report(client, fresh)) == fresh
+        assert await conn.fetchval("SELECT string_agg(trace_id, ',') FROM answer_pending") == old  # 03:00 정리까지는 남아 있음
+    app_account(run)
+
+
+def test_two_reports_at_once_move_the_row_once(app_account, caplog):
+    async def run(client, conn):
+        await set_mode(client, conn, "feedback_only")
+        for _ in range(5):
+            trace_id = (await ask(client))["trace_id"]
+            await drain()
+            ids = await asyncio.gather(*(report(client, trace_id) for _ in range(4)))
+            assert [await linked(conn, i) for i in ids] == [trace_id] * 4
+        assert await counts(conn) == {"audit": 5, "run": 5, "pending": 0} and failures(caplog) == []
+    app_account(run)
+
+
+BREAK = {
+    "audit_refused": ("REVOKE INSERT (action) ON auth_audit_log FROM rag_app", "GRANT INSERT (action) ON auth_audit_log TO rag_app", "InsufficientPrivilegeError"),
+    "run_refused": ("ALTER TABLE answer_run ADD CONSTRAINT stop CHECK (false) NOT VALID", "ALTER TABLE answer_run DROP CONSTRAINT stop", "CheckViolationError"),
+    "same_run_already_there": ("INSERT INTO answer_run SELECT trace_id, answered_at, run FROM answer_pending", "TRUNCATE answer_run", "UniqueViolationError"),
+    "no_function": ("ALTER FUNCTION fn_take_answer_pending(text, uuid) RENAME TO gone", "ALTER FUNCTION gone(text, uuid) RENAME TO fn_take_answer_pending",
+                    "UndefinedFunctionError"),
+}
+
+
+@pytest.mark.parametrize("why", BREAK)
+def test_the_report_stays_when_moving_fails(app_account, caplog, why):
+    broken, repaired, code = BREAK[why]
+
+    async def run(client, conn):
+        await set_mode(client, conn, "feedback_only")
+        trace_id = (await ask(client))["trace_id"]
+        await drain()
+        await conn.execute(broken)
+        try:
+            feedback_id = await report(client, trace_id, comment="금액이 틀려요")
+        finally:
+            await conn.execute(repaired)
+        stored = await conn.fetchrow("SELECT comment, trace_id FROM answer_feedback WHERE feedback_id = $1::text::uuid", feedback_id)
+        assert tuple(stored) == ("금액이 틀려요", None) and failures(caplog) == [code]
+        assert await counts(conn) == {"audit": 0, "run": 0, "pending": 1}  # 임시 줄도 그대로라 다음 피드백에 다시 해 봄
+        assert await linked(conn, await report(client, trace_id)) == trace_id
+    app_account(run)
+
+
+@pytest.mark.parametrize("blocker", ["SELECT FROM answer_pending FOR UPDATE", "LOCK TABLE answer_run IN ACCESS EXCLUSIVE MODE"])
+def test_the_report_does_not_wait_long_for_a_locked_record(app_account, caplog, test_dsn, monkeypatch, blocker):
+    monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 0.3)
+
+    async def run(client, conn):
+        await set_mode(client, conn, "feedback_only")
+        trace_id = (await ask(client))["trace_id"]
+        await drain()
+        holder = await asyncpg.connect(test_dsn)
+        try:
+            async with holder.transaction():
+                await holder.execute(blocker)
+                started = time.monotonic()
+                feedback_id = await report(client, trace_id)
+                assert time.monotonic() - started < 1.5
+                assert await linked(conn, feedback_id) is None and failures(caplog) == ["TimeoutError"]
+        finally:
+            await holder.close()
+        assert await linked(conn, await report(client, trace_id)) == trace_id
+        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0}
+    app_account(run)
+
+
+def test_reports_are_taken_by_a_database_without_the_increment(app_account, caplog):
+    """8.1 을 계획의 순서로 넣을 때(APP 이 먼저, 설정 off)와 뺀 뒤: 신고 접수와 상세가 됨."""
+    rollback = (MIGRATIONS.parents[1] / "proposals/v2.4/answer-record.rollback.sql").read_text(encoding="utf-8")
+    forward = (MIGRATIONS / "20261226_04_answer_record.sql").read_text(encoding="utf-8")
+
+    async def run(client, conn):
+        await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {rollback} ALTER TABLE public.answer_feedback DROP COLUMN trace_id; COMMIT")
+        try:
+            await set_mode(client, conn, "off")
+            ids = [await report(client, f"qa-{uuid.uuid4().hex}")]
+            assert failures(caplog) == []
+            await set_mode(client, conn, "all")  # 끄지 않았어도 신고는 들어감
+            ids.append(await report(client, f"qa-{uuid.uuid4().hex}"))
+            assert failures(caplog) == ["UndefinedFunctionError"]
+            for feedback_id in ids:
+                shown = await client.get(f"/admin/v1/feedback/{feedback_id}", headers=headers(LOGIN["admin"]))
+                assert shown.status_code == 200 and shown.json()["answer_trace_id"] is None
+        finally:
+            await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {forward} COMMIT")
+    app_account(run)
+
+
+def test_the_reviewer_sees_the_number_and_a_report_that_was_not_linked_has_none(app_account):
+    async def run(client, conn):
+        await apply_increment(conn, "20261221_01_rag_app_feedback_ontology_update")  # 처리(PATCH)의 칸별 권한
+        trace_id = (await ask(client))["trace_id"]
+        await drain()
+        ids = [await report(client, trace_id), await report(client, trace_id, who="hr")]
+        for feedback_id, want in zip(ids, (trace_id, None), strict=True):
+            path = f"/admin/v1/feedback/{feedback_id}"
+            assert (await client.get(path, headers=headers(LOGIN["admin"]))).json()["answer_trace_id"] == want
+            changed = await client.patch(path, headers=headers(LOGIN["admin"]), json={"review_status": "in_review"})
+            assert changed.status_code == 200 and changed.json()["answer_trace_id"] == want
+    app_account(run)

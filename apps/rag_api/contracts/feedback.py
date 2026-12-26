@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, Field, field_validator, model_validator
 
-from rag_api.contracts.common import ApiError, PgText
+from rag_api.contracts.common import ApiError, PgText, TraceId
 from rag_api.documents.service import parse_chunk_id
 from rag_shared.errors import ErrorDetail
 from rag_shared.request_limits import MaxChars, MaxItems
@@ -27,6 +27,8 @@ class FeedbackRequest(BaseModel):
     answer: Annotated[PgText, MaxChars("feedback_answer_max_chars"), Normalized] | None = None
     comment: Annotated[PgText, MaxChars("feedback_comment_max_chars"), Normalized] | None = None
     cited_chunk_ids: Annotated[list[ChunkId], MaxItems("feedback_cited_chunk_ids_max_items")] = Field(default_factory=list)
+    answer_trace_id: TraceId | None = Field(
+        default=None, description="신고하는 답변의 trace_id. 이 요청자가 받은 답변이 아니거나 기록이 없으면 신고만 받고 잇지 않음")
 
     @field_validator("cited_chunk_ids")
     @classmethod

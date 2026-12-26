@@ -49,6 +49,13 @@ async def record(conn, action: str, actor: UUID | None, target: UUID | None, det
         action, actor, target, json.dumps(detail, ensure_ascii=False), ip)
 
 
+async def got_answer(conn, actor: UUID, trace_id: str) -> bool:
+    """이 사람이 받은 답변인지(`qa_answer`). 사람으로 먼저 좁혀 색인 `idx_auth_audit_log_actor` 를 씀."""
+    return await conn.fetchval(
+        "SELECT EXISTS (SELECT FROM auth_audit_log WHERE actor_user_id = $1 AND action = 'qa_answer'"
+        " AND detail_json->>'trace_id' = $2)", actor, trace_id)
+
+
 async def latest_doc_rejections(conn, doc_ids: list[str]) -> dict[str, dict]:
     """문서별 가장 최근 반려 감사(`doc_reject`). 문서 관리 목록 `view=draft` 용."""
     if not doc_ids:
