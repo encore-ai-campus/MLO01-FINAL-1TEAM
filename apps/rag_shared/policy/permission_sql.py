@@ -33,13 +33,13 @@ def _seen_sql(ctx: AuthContext, d: str) -> list[Sql]:
     return [] if passes_unseen(Gate.RECORD, ctx) else [view_sql(viewer(ctx), d)]
 
 
-def visible_clauses(g: Granted, d: str = "d", *, protect: bool = True) -> list[Sql]:
-    """규칙마다 보이는 문서의 조건(같은 것은 한 번). `protect=False` 는 읽은 뒤 `decide` 나 `blocks` 로 막고 감사를 남기는 자리만."""
+def visible_clauses(g: Granted, d: str = "d") -> list[Sql]:
+    """규칙마다 보이는 문서의 조건(같은 것은 한 번)."""
     found: list[Sql] = []
     for rule in g.rules:
         if rule.scope == "own_dept" and own_dept(g.ctx) is None:
             continue
-        parts = _covered_sql(rule, g.ctx, d) + (_seen_sql(g.ctx, d) if protect else [])
+        parts = _covered_sql(rule, g.ctx, d) + _seen_sql(g.ctx, d)
         clause = _joined(parts, " AND ") if parts else Sql("TRUE")
         clause = Sql("(") + clause + Sql(")") if len(parts) > 1 else clause
         if clause not in found:

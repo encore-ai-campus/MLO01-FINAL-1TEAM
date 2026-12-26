@@ -53,7 +53,7 @@ async def reject_version(
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_reviewed(conn, who, doc_id)
+        doc, versions = await _fetch_reviewed(pool, conn, who, doc_id)
         target = next((v for v in versions if v["version_id"] == version_id), None)
         if target is None:
             raise not_found()

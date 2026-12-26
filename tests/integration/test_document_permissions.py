@@ -3,7 +3,9 @@
 저장한 규칙이 앱을 다시 시작하지 않고 다음 요청부터 먹는지(회사 나 · 다), 거부의 차례, 아무 규칙이나 넣어도 숨길 A급이 드러나지 않는지, 겹쳐 온 요청.
 """
 import asyncio
+import json
 import random
+from collections import Counter
 from contextlib import asynccontextmanager
 from uuid import UUID
 
@@ -15,7 +17,7 @@ from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from test_api_documents_admin import DOCS, _ctx, _make_app
 from test_api_rate_limits import HR, http, isolated_db, role_pool
 from test_api_settings import _base_app_env, _seed_base
-from test_document_rules_before import DOCUMENTS, LOGS, PEOPLE, PICKED, VERSIONS, Recorder, ask, seed, sign_in
+from test_document_rules_before import DOCUMENTS, JOBS, LOGS, PEOPLE, PICKED, VERSIONS, Recorder, ask, requests, seed, sign_in
 
 from rag_api import main as api_main
 from rag_api.audit import later
@@ -29,7 +31,7 @@ COMPANY_NA = [ADMIN_ALL, {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"]}, "scop
 COMPANY_DA = [{"who": {"roles": ["ADMIN"]}, "scope": "all", "security_levels": ["C", "D"], "actions": [a for a in ACTIONS if a != "set_discoverable"]},
               {"who": {"roles": ["ADMIN"]}, "scope": "own_dept", "actions": ACTIONS}]
 WHO = {**PEOPLE, "emp_hr": _ctx(HR, "EMPLOYEE", "HR"), "picked": _ctx(PICKED, "EMPLOYEE", "HR"),
-       "admin_blank": _ctx(HR, "ADMIN", "  "), "picked_blank": _ctx(PICKED, "EMPLOYEE", None)}
+       "lgl": _ctx(HR, "DEPT_MANAGER", "LGL"), "admin_blank": _ctx(HR, "ADMIN", "  "), "picked_blank": _ctx(PICKED, "EMPLOYEE", None)}
 WAS_GRADE_A = UUID(int=3002)  # 지금 B급인 `R-CLOSED` 의, A급이던 보관 판
 WHY = {"json": {"reason": "규칙 시험"}}
 
@@ -414,6 +416,54 @@ def opens(rules: list[dict], ctx, owner: str, kind: str, level: str, action: str
                and kind in r["doc_types"] and level in r["security_levels"] and (action is None or action in r["actions"]) for r in rules)
 
 
+def asked_for(seen: dict, doc: str) -> str:
+    """그 요청이 DB 에 물은 것. 응답 뒤의 감사는 빼고, 없는 번호는 `doc` 으로 바꿔 견줌."""
+    return json.dumps([call for call in seen["sql"] if not call[0].startswith("INSERT INTO auth_audit_log")], ensure_ascii=False, default=str).replace("R-NONE", doc)
+
+
+def test_a_number_that_opens_nothing_leaves_a_line_only_when_the_document_may_not_be_seen():
+    """문서 번호를 받는 관리의 길 모두. 볼 수 없는 문서(소관이든 아니든) · 볼 수 있지만 소관이 아닌 문서 · 없는 문서의 답과 DB 에 묻는 것이 같고,
+    볼 수 없는 문서만 감사에 남음(서비스 기획서 v2.0 46줄)."""
+    async def run():
+        ways, counted = {name.split(" ", 1)[1] for name, *_ in requests() if name.startswith("R-C ")}, Counter()
+        async with tries() as (call, _):
+            for actor in ("fin", "hr", "hr_extra_fin", "picked"):
+                ctx = WHO[actor]
+                for doc, owner, _, level, depts, _ in DOCUMENTS:
+                    seen = sees(ctx, level, depts)
+                    if seen and owner == ctx.dept_code:
+                        continue
+                    for name, method, path, kw in requests():
+                        if not name.startswith(f"{doc} "):
+                            continue
+                        got, none = [await ask(call.app, call.recorder, actor, method, path.replace(doc, number), kw) for number in (doc, "R-NONE")]
+                        where = (actor, name, got["status"], got["audit"])
+                        assert (got["status"], got["body"], asked_for(got, doc)) == (none["status"], none["body"], asked_for(none, doc)), where
+                        denied = [(d["doc_id"], d["reason"]) for a, _, d in got["audit"] if a == "acl_denied"]
+                        assert none["audit"] == [] and denied == ([] if seen or none["status"] != 404 else [(doc, "grade_a_denied" if level == "A" else "dept_forbidden")]), where
+                        counted["볼 수 없음" if denied else "볼 수 있음", owner == ctx.dept_code] += none["status"] == 404
+        assert len(ways) >= 16 and min(counted[key] for key in (("볼 수 없음", True), ("볼 수 없음", False), ("볼 수 있음", False))) >= 10, counted
+
+    asyncio.run(run())
+
+
+def test_a_restore_job_of_a_document_one_may_not_see_is_recorded_too():
+    async def run():
+        async with tries() as (call, _):
+            jobs = {name: f"/restore-jobs/{job}" for name, job in JOBS.items()} | {"없음": f"/restore-jobs/{UUID(int=9)}"}
+            async def opened(actor: str) -> dict:
+                got = {name: await call(actor, "GET", path) for name, path in jobs.items()}
+                assert len({(json.dumps(g["body"]), len([c for c in g["sql"] if "auth_audit_log" not in c[0]])) for g in got.values() if g["status"] == 404}) == 1
+                return {name: (g["status"], [(d["doc_id"], d["via"], d["reason"]) for _, _, d in g["audit"]]) for name, g in got.items()}
+            assert await opened("fin") == {  # R-A-OUT 은 소관이지만 인사팀만 읽는 A급, R-B 는 소관이 아니지만 읽을 수 있음
+                "job-approve": (200, []), "job-rollback": (404, [("R-A-OUT", "review", "grade_a_denied")]), "job-done": (404, []), "없음": (404, [])}
+            call.rules(manager("extend"), {"roles": {}})
+            assert await opened("lgl") == {
+                "job-approve": (404, []), "job-rollback": (404, [("R-A-OUT", "review", "grade_a_denied")]), "job-done": (404, [("R-B", "review", "dept_forbidden")]), "없음": (404, [])}
+
+    asyncio.run(run())
+
+
 def test_no_rule_reveals_or_changes_a_protected_document():
     """무작위 규칙 40벌: 숨길 문서는 없는 문서와 똑같이 답하고, 목록과 상세가 같고, A급은 감사 없이 막히지도 전사 관리자 밖에서 바뀌지도 않음."""
     async def run():
@@ -440,9 +490,8 @@ def test_no_rule_reveals_or_changes_a_protected_document():
                             assert (got["status"] == 200) == (doc in listed), where
                         if doc not in listed:
                             assert (got["status"], got["body"]) == (none["status"], none["body"]), where
-                        if doc not in listed and none["status"] == 404 and outside and opens(rules, ctx, owner, kind, level):
-                            assert len(denied) == 1, where
-                            hidden += 1
+                            assert len(denied) == (none["status"] == 404 and outside), where  # 규칙이 닿지 않는 문서여도 볼 수 없으면 남김
+                            hidden += len(denied)
                         if path == "/acl" and ctx.role != "ADMIN" and "A" in (level, body.get("security_level")):
                             assert got["status"] != 200, where
                             wanted = "update_acl" if "security_level" in body else "change_owner"

@@ -10,10 +10,12 @@ from typing import Any
 
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import DiffHunk
-from rag_api.documents.admin.access import Access, manageable_docs
+from rag_api.documents.admin.access import VIA_REVIEW, Access, manageable_docs, via_of
 from rag_api.documents.service import HEAD_CHARS, not_found
 from rag_shared.current_version import KST
+from rag_shared.policy.document_view import not_view_sql, viewer
 from rag_shared.policy.permission import Action, decide
+from rag_shared.policy.protection import denial_reason
 from rag_shared.source_check import SECURITY_LEVELS, _grade_fits_depts
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
@@ -228,25 +230,38 @@ def _validate_grade_depts(level: Any, allowed_depts: Any) -> tuple[str | None, l
     return (None, deduped) if _grade_fits_depts(level, deduped) else ("allowed_depts", None)
 
 
+async def not_opened(pool, conn, who: Access, doc_id: str, via: str) -> ApiError:
+    """그 번호로 관리할 문서를 찾지 못했을 때 던질 404. 볼 수 없는 문서면 소관이 아니어도 `acl_denied` 를 남김(서비스 기획서 v2.0 46줄).
+    볼 수 없는 문서 · 소관이 아닌 문서 · 없는 문서의 답과 조회 횟수가 같도록 늘 한 번 더 읽음."""
+    sql, args = render(GET_DOC_SQL, scope=not_view_sql(viewer(who.ctx)), doc_id=doc_id)
+    unseen = await conn.fetchrow(sql, *args)
+    return not_found() if unseen is None else who.hide(pool, doc_id, via, denial_reason(unseen["security_level"]))
+
+
 async def _fetch_doc_and_versions(conn, doc_id: str, scope: Sql, *, lock: bool = False):
-    """`scope` 안의 문서와 모든 판. 없으면 404."""
+    """`scope` 안의 문서와 모든 판. 문서가 없으면 (None, [])."""
     sql, args = render(LOCK_DOC_SQL if lock else GET_DOC_SQL, scope=scope, doc_id=doc_id)
     doc = await conn.fetchrow(sql, *args)
     if doc is None:
-        raise not_found()
+        return None, []
     v_sql, v_args = render(DOC_VERSIONS_SQL, scope=scope, doc_id=doc_id, head=HEAD_CHARS)
     versions = await conn.fetch(v_sql, *v_args)
     return doc, versions
 
 
-async def _fetch_reviewed(conn, who: Access, doc_id: str):
-    """승인 · 반려할 문서를 잠그고 읽음. A급과 머리말은 대상 판을 찾은 뒤 `_review_access` 가 봄."""
-    return await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=True, protect=False), lock=True)
+async def _fetch_reviewed(pool, conn, who: Access, doc_id: str):
+    """승인 · 반려할 문서를 잠그고 읽음. 대기 판의 머리말은 대상 판을 찾은 뒤 `_review_access` 가 봄."""
+    doc, versions = await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=True), lock=True)
+    if doc is None:
+        raise await not_opened(pool, conn, who, doc_id, VIA_REVIEW)
+    return doc, versions
 
 
 async def _fetch_managed(pool, conn, who: Access, doc_id: str, *actions: Action):
     """`actions` 가운데 하나라도 할 수 있는 문서를 잠그고 읽음. 바뀔 값은 아직 몰라 지금 문서로 묻고, 바꾸기 직전에 다시 물음."""
-    doc, versions = await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=False, protect=False), lock=True)
+    doc, versions = await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=False), lock=True)
+    if doc is None:
+        raise await not_opened(pool, conn, who, doc_id, via_of(actions[0]))
     decisions = [decide(who.manage, action, doc, doc) for action in actions]
     if not any(decision.allowed for decision in decisions):
         raise who.refuse(pool, doc_id, actions[0], decisions[0])

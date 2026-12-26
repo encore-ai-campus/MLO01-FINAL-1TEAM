@@ -24,6 +24,11 @@ _VIA = {Action.ROLLBACK: "rollback", Action.REACTIVATE: "reactivate", Action.UPD
 VIA_REVIEW = "review"  # 행위가 아닌 길: 상세 · 변경점 · 승인 · 반려 · 복원 결과
 
 
+
+def via_of(action: Action) -> str:
+    return _VIA.get(action, "manage")
+
+
 @dataclass(frozen=True)
 class Access:
     """요청자와, 이 요청에 고정한 회사 규칙 가운데 그 사람에게 맞는 것."""
@@ -46,19 +51,18 @@ class Access:
     def refuse(self, pool, doc_id: str, action: Action, refused: Decision) -> ApiError:
         """던질 오류. 볼 수 없는 문서면 없는 문서와 같은 404. 보이는 문서면 403 이고, 규칙이 아니라 핵심 보호가 막았을 때만 감사에 남김."""
         audited = refused.hidden or refused.reason == "grade_a_denied"
-        missing = self.hide(pool, doc_id, _VIA.get(action, "manage"), refused.reason) if audited else None
+        missing = self.hide(pool, doc_id, via_of(action), refused.reason) if audited else None
         return missing if missing and refused.hidden else ApiError(403, "ROLE_REQUIRED", "이 문서에 이 일을 할 권한이 없습니다.")
 
 
-def manageable_docs(who: Access, *, review: bool, pending: bool = True, protect: bool = True) -> Sql:
+def manageable_docs(who: Access, *, review: bool, pending: bool = True) -> Sql:
     """이 사람에게 보이는 문서(`{scope}`): 관리 규칙의 문서, `review` 면 검수 규칙의 문서도(`pending` 이면 검수 대기 판이 있는 것만).
-
-    `protect=False` 는 문서 하나를 부르는 자리만: 볼 수 없는 문서를 읽은 뒤에 막고 감사를 남김."""
-    found = visible_clauses(who.manage, protect=protect)
+    볼 수 없는 문서는 여기서 빠지고, 번호로 부른 것이면 `common.not_opened` 가 감사를 남김."""
+    found = visible_clauses(who.manage)
     if review:
         waiting = " AND EXISTS (SELECT 1 FROM document_version pv WHERE pv.doc_id = d.doc_id AND pv.version_status = 'pending_review')"
         found += [Sql("(") + clause + Sql(waiting + ")") if pending else clause
-                  for clause in visible_clauses(who.review, protect=protect) if clause not in found]
+                  for clause in visible_clauses(who.review) if clause not in found]
     return any_of(found)
 
 

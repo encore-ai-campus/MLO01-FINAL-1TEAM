@@ -495,7 +495,7 @@ def test_approve_version_rejects_scope_wider_than_pending_before_enqueue(monkeyp
 
     enqueued = []
 
-    async def fetch(conn, who, doc_id):
+    async def fetch(pool, conn, who, doc_id):
         return _doc(), [_ver(), _ver(V2, "v1.1", "pending_review", head=head) | {"uploaded_by": None}]
 
     async def enqueue(*args, **kwargs):
