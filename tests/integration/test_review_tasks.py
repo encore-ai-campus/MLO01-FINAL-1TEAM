@@ -14,6 +14,7 @@ from rag_pipeline import worker
 from rag_pipeline.storage import S3OriginalStore
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.review_tasks import refresh_flags
 
 DOC = "IT-FIN-951"
 TASKS_SQL = """
@@ -74,6 +75,10 @@ def test_a_waiting_version_has_one_open_task_until_it_is_decided_or_replaced(tok
                 assert rejected.status_code == 200 and rejected.json()["review_reason"] is None
                 assert (await tasks(owner))[1] == ("v1.1", "FIN", reason, "rejected", ADMIN_UID, "근거 보완")
                 assert await flags(owner) == (False, None)
+                await owner.execute("UPDATE review_task SET status = 'pending' WHERE status = 'rejected'")  # 끝난 판에 남은 할 일은 표시에 세지 않음
+                await refresh_flags(owner, DOC)
+                assert await flags(owner) == (False, None)
+                await owner.execute("UPDATE review_task SET status = 'rejected' WHERE status = 'pending'")
                 abandoned = await client.post(f"{DOCS}/{DOC}/abandon", headers=_as("admin"))
                 assert abandoned.status_code == 200 and "pending" not in [t[3] for t in await tasks(owner)]
 
