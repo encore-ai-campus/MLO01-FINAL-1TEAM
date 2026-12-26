@@ -78,6 +78,7 @@ _DB_COUNTS = {
     "stuck": ("rag_ingest_processing_stuck_items", None),
     "checkpoint_age_s": ("rag_pipeline_checkpoint_age_seconds", "pipeline"),
     "pending_review": ("rag_documents_pending_review_items", None),
+    "review_tasks": ("rag_review_tasks_pending_items", "type"),
     "inconsistent": ("rag_documents_consistency_errors", None),
 }
 

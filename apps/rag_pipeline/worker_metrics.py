@@ -21,6 +21,8 @@ log = logging.getLogger(__name__)
 UNVERIFIED_PERIOD_S = 3600.0  # 매시간(documents.md 5절). 날짜로만 정해져 하루에 한 번만 바뀌는데 문서마다 머리말을 읽어 비쌈
 QUEUE_STATUSES = ("reserved", "pending", "processing")  # pipeline_job.job_status 의 CHECK. 끝난 것(failed 등)은 `pipeline_documents_total`
 QUEUE_SQL = "SELECT job_status, count(*) FROM pipeline_job GROUP BY job_status"
+TASK_TYPES = ("doc_classify", "quarterly_overdue", "knowledge_candidate", "dict_candidate", "ontology_candidate", "law_impact", "dept_recommend")  # review_task.task_type 의 CHECK
+TASKS_SQL = "SELECT task_type, count(*) FROM review_task WHERE status = 'pending' GROUP BY task_type"
 # 팩 설치의 기록은 이름에 팩의 해시가 들어가 `other` 로 모음(가장 최근 것)
 CHECKPOINTS_SQL = """
 SELECT CASE WHEN pipeline_name IN ('retag', 'dictionary-applied') THEN pipeline_name ELSE 'other' END,
@@ -66,6 +68,7 @@ async def read_counts(pool, *, stale_minutes: int, period_s: float) -> dict:
         return {"queue": dict.fromkeys(QUEUE_STATUSES, 0) | dict(await conn.fetch(QUEUE_SQL)),
                 "checkpoint_age_s": dict(await conn.fetch(CHECKPOINTS_SQL)),
                 **await conn.fetchrow(COUNTS_SQL, stale_minutes),
+                "review_tasks": dict.fromkeys(TASK_TYPES, 0) | dict(await conn.fetch(TASKS_SQL)),
                 "inconsistent": await conn.fetchval(INCONSISTENT_SQL, period_s)}
 
 
