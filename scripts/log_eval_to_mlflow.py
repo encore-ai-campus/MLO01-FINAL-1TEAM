@@ -229,6 +229,9 @@ class Server:
         return info["run_id"], "올림"
 
     def log(self, info: dict, result: Result) -> None:
+        folder = info["artifact_uri"].removeprefix("mlflow-artifacts:/")
+        if folder.startswith("/") or folder == info["artifact_uri"]:
+            raise SystemExit("MLflow 서버가 파일을 대신 받는 방식(--artifacts-destination)이 아닙니다. 서버의 저장 자리를 확인하세요")
         items = {
             "params": [{"key": k, "value": v} for k, v in result.params.items()],
             "tags": [{"key": k, "value": v} for k, v in result.tags.items()],
@@ -237,7 +240,7 @@ class Server:
         for field, rows in items.items():
             for i in range(0, len(rows), BATCH[field]):
                 self.call("POST", "mlflow/runs/log-batch", json={"run_id": info["run_id"], field: rows[i:i + BATCH[field]]})
-        self.call("PUT", f"mlflow-artifacts/artifacts/{info['experiment_id']}/{info['run_id']}/artifacts/result.json",
+        self.call("PUT", f"mlflow-artifacts/artifacts/{folder}/result.json",
                   content=json.dumps(result.document, ensure_ascii=False, indent=1).encode())
         self.call("POST", "mlflow/runs/update", json={"run_id": info["run_id"], "status": "FINISHED", "end_time": result.end_ms})
 

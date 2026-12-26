@@ -44,6 +44,7 @@ class FakeMLflow(httpx.MockTransport):
     def __init__(self):
         super().__init__(self.handle)
         self.experiments, self.runs, self.files, self.calls, self.break_at = {}, {}, {}, 0, None
+        self.root = "mlflow-artifacts:/experiments"
 
     def handle(self, request):
         self.calls += 1
@@ -72,6 +73,7 @@ class FakeMLflow(httpx.MockTransport):
 
     def runs_create(self, body):
         info = {"run_id": f"r{self.calls}", "experiment_id": body["experiment_id"], "status": "RUNNING", "start_time": body["start_time"]}
+        info["artifact_uri"] = f"{self.root}/{info['run_id']}/artifacts"
         self.runs[info["run_id"]] = {"info": info, "tags": {t["key"]: t["value"] for t in body["tags"]}, "params": {}, "metrics": set()}
         return httpx.Response(200, json={"run": {"info": info}})
 
@@ -163,6 +165,18 @@ def test_what_the_three_scripts_write_today_is_accepted(tmp_path, monkeypatch):
     assert [r.kind for r in results] == ["retrieval", "qa", "ragas"]
     assert all(r.tags["code_sha"] != "unknown" and r.metrics for r in results)
     assert {k for r in results for k, v in r.tags.items() if v == "unknown"} == {"embed_model_rev", "golden_sha", "transfer_policy_sha256"}
+
+
+def test_file_goes_where_the_server_says(tmp_path, server):
+    path = write(tmp_path / "a.json", RETRIEVAL)
+    cmd.main([path], transport=server)
+    assert list(server.files) == [f"experiments/{only_run(server)[0]['info']['run_id']}/artifacts/result.json"]
+    for root in ("s3://bucket", "/srv/mlruns", "mlflow-artifacts://other.test/x"):
+        elsewhere = FakeMLflow()
+        elsewhere.root = root
+        with pytest.raises(SystemExit, match="artifacts-destination"):
+            cmd.main([path], transport=elsewhere)
+        assert not elsewhere.files and all(r["info"]["status"] == "RUNNING" for r in elsewhere.runs.values())
 
 
 def test_old_result_without_config_is_uploaded_with_unknown_tags(tmp_path, server):
