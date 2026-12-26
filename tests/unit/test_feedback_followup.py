@@ -39,7 +39,7 @@ def feedback(kind="error_report", status="open", golden=False, note=None):
 
 def cite(doc_id="D-1", judgment=VISIBLE_C, version="v1.0", current=True):
     row = {"doc_id": doc_id, "doc_version": version, "is_current": current, "dept_owner": "HR", "title": "t",
-           "cited_version_id": UUID(int=9)}
+           "cited_version_id": UUID(int=9), "security_level": "C", "head": None if current else "---\nsecurity_level: C\n---\n"}
     return f"{doc_id}::{version}::c001", row, judgment
 
 
@@ -178,9 +178,9 @@ def test_answer_masking_and_evidence_shapes():
 
 def test_denial_audit_once_per_document(monkeypatch):
     written = []
-    monkeypatch.setattr(detail, "audit_later", lambda pool, trace, actor, detail_json, ip: written.append(detail_json))
+    monkeypatch.setattr(detail, "audit_later", lambda pool, trace, actor, detail_json, ip, action="acl_denied": action == "acl_denied" and written.append(detail_json))
     ctx = admin()
-    detail.audit_denials(None, loaded(cite(), cite("D-2", DENIED_A, "v0.9", current=False), cite("D-2", DENIED_B),
+    detail.audit_reading(None, loaded(cite(), cite("D-2", DENIED_A, "v0.9", current=False), cite("D-2", DENIED_B),
                                       cite("D-3", UNVERIFIED), cite("D-4", UNREADABLE, "v0.1", current=False)),
                          detail.Caller(default_reader(ctx), {}, "adm-t", None, "all", POLICY, PII_BLOCK, ()))
     assert written == [
@@ -189,6 +189,24 @@ def test_denial_audit_once_per_document(monkeypatch):
         {"doc_id": "D-4", "trace_id": "adm-t", "actor_role": "admin", "reason": "header_unreadable", "via": "feedback",
          "doc_version": "v0.1"},
     ]
+
+
+def test_a_view_is_recorded_once_per_version_whose_text_was_shown(monkeypatch):
+    """한 문서의 두 판은 두 줄, 한 판의 두 조각은 한 줄. 글을 못 찾은 조각 · 번호 없는 근거 · 못 보는 인용은 없음. 지난 판의 등급은 머리말, 못 읽으면 A."""
+    written = []
+    monkeypatch.setattr(detail, "audit_later", lambda pool, trace, actor, detail_json, ip, action="acl_denied": action == "doc_view" and written.append((actor, ip, detail_json)))
+
+    def cited(doc, n, *, chunk="c001", current=True, head=None, judgment=VISIBLE_C):
+        chunk_id, row, _ = cite(doc, judgment, f"v{n}.0", current)
+        return chunk_id.replace("c001", chunk), row | {"cited_version_id": UUID(int=n), "head": head}, judgment
+    past = [cited("D-1", 1, current=False, head="---\nsecurity_level: B\n---\n"), cited("D-1", 2, current=False, head="깨진 머리말")]
+    gone, unnumbered = cited("D-5", 5), (None, *cited("D-6", 6)[1:])
+    seen = loaded(cited("D-1", 3), cited("D-1", 3, chunk="c002"), *past, gone, cited("D-7", 7, judgment=DENIED_B), unnumbered)
+    seen.row["feedback_id"] = FEEDBACK
+    seen.bodies = {chunk_id: {"content": None if chunk_id == gone[0] else "글"} for chunk_id, _, judgment in seen.cited if chunk_id and judgment is VISIBLE_C}
+    detail.audit_reading(None, seen, CALLER)
+    assert [d[2]["security_level"] for d in written] == ["C", "B", "A"] and {d[:2] for d in written} == {(ADMIN, None)}
+    assert written[0][2] == {"doc_id": "D-1", "version_id": str(UUID(int=3)), "doc_version": "v3.0", "security_level": "C", "via": "feedback", "feedback_id": str(FEEDBACK), "trace_id": "adm-t"}
 
 
 def test_export_selection_keys_and_csv():

@@ -185,7 +185,9 @@ def test_detail_scope_evidence_and_denial_audit(clock):
                 assert (await get(hr_only))["cited"][0]["doc_id"] == "FB-B"
                 assert (await get(old, 404))["error"]["code"] == "NOT_FOUND"  # UTC 4분기 밖
                 await later.drain()
-                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == before
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == before + 1  # 404 는 없고, 글을 본 인사 문서만
+                views = await owner.fetch("SELECT detail_json->>'doc_id', detail_json->>'doc_version', detail_json->>'feedback_id' FROM auth_audit_log WHERE action = 'doc_view' AND detail_json->>'via' = 'feedback'")
+                assert sorted(tuple(r) for r in views) == sorted([("FB-B", "v1.0", mixed), ("FB-C", "v1.0", mixed), ("FB-C", "v1.0", b_only), ("FB-B", "v1.0", hr_only)])  # 글이 null 인 v0.8 은 없음
                 assert (await client.get(BASE + "not-a-uuid")).status_code == 422
                 api.ctx = user(role="EMPLOYEE")
                 assert (await client.get(BASE + mixed)).json()["error"]["code"] == "ROLE_REQUIRED"
@@ -212,7 +214,7 @@ def test_patch_privileges_transitions_and_candidate_guard(clock, caplog):
             empty = await add_feedback(owner, 406)
             grade_a = await add_feedback(owner, 407, [a_hr[0], c_cur[0]], [a_hr[1], c_cur[1]])
             closed_a = await add_feedback(owner, 408, [a_hr[0]], [a_hr[1]], status="resolved", resolved=True)
-            others = "SELECT count(*) FROM auth_audit_log WHERE action <> 'acl_denied'"
+            others = "SELECT count(*) FROM auth_audit_log WHERE action NOT IN ('acl_denied', 'doc_view')"
             other_audits = await owner.fetchval(others)
             api = Api(pool)
             async with http(api.app) as client:
@@ -319,7 +321,7 @@ def test_golden_candidate_export(clock):
                 await candidate(key, cited, datetime(2026, 12, 1, 3, tzinfo=UTC))
             await candidate(509, [d_pub], None)  # 후보 아님
             await candidate(510, [d_pub], datetime(2026, 12, 1, 3, tzinfo=UTC), created=datetime(2025, 12, 1, tzinfo=UTC))
-            others = "SELECT count(*) FROM auth_audit_log WHERE action <> 'golden_export'"
+            others = "SELECT count(*) FROM auth_audit_log WHERE action NOT IN ('golden_export', 'doc_view')"
             audits = await owner.fetchval(others)
             api = Api(pool)
             async with http(api.app) as client:
