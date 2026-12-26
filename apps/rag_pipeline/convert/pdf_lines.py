@@ -51,10 +51,10 @@ def without_margins(pages: list[list[Line]]) -> tuple[list[list[Line]], int]:
 
 
 def _is_running_head(line: Line, number: int, near: list[list[tuple[set[str], float]]]) -> bool:
-    """가까운 쪽들의 같은 높이에 같은 줄이 있거나 쪽 번호. 별지 · 붙임 제목은 쪽마다 하나씩 이어져도 머리글이 아님."""
+    """가까운 쪽들의 같은 높이에 같은 줄이 있거나 쪽 번호. 별표 · 별지 제목은 쪽마다 하나씩 이어져도 머리글이 아님."""
     if _PAGE_NUMBER.fullmatch(line.text):
         return True
-    if find_attached(line.text) or _NUMBERED_FORM.match(line.text):
+    if find_attached(line.text):
         return False
     return any(_pages_with(shape, line.top, near) >= REPEATED_PAGES for shape in _shapes(line, number))
 
@@ -64,9 +64,10 @@ def _pages_with(shape: str, top: float, near: list[list[tuple[set[str], float]]]
 
 
 def _shapes(line: Line, number: int) -> set[str]:
-    """견줄 꼴: 글자 그대로와, 숫자 하나가 쪽과 함께 느는 것(쪽 번호). 다른 숫자가 다르면 다른 줄이라 금액 · 호봉은 남음."""
+    """견줄 꼴: 글자 그대로와, 숫자 하나가 쪽과 함께 느는 것(쪽 번호). 다른 숫자가 다르면 다른 줄이라 금액 · 호봉은 남음.
+    붙임 · 서식의 번호는 쪽과 함께 늘어도 제목이라, 번호까지 같은 줄만 견줌."""
     text = "".join(line.text.split())
-    numbers = [] if looks_like_heading(line.text) else re.finditer(r"\d{1,4}", text)
+    numbers = [] if looks_like_heading(line.text) or _NUMBERED_FORM.match(line.text) else re.finditer(r"\d{1,4}", text)
     return {text, *(f"{text[:found.start()]}#{int(found[0]) - number}#{text[found.end():]}" for found in numbers)}
 
 
