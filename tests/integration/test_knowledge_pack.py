@@ -25,7 +25,7 @@ from rag_pipeline.pack_checkpoint import checkpoint_name
 from rag_pipeline.pack_database import InstallError
 from rag_pipeline.pack_departments import map_departments
 from rag_pipeline.pack_input import load_pack
-from rag_pipeline.pack_store import apply_pack
+from rag_pipeline.pack_store import apply_from_env, apply_pack
 from rag_pipeline.worker import Worker
 from rag_shared.tokenize import tsv_source
 
@@ -229,6 +229,24 @@ def test_the_vector_source_stays_the_same_when_an_install_continues(tmp_path):
         await bench.owner.execute("DELETE FROM knowledge_assertion; DELETE FROM document; DELETE FROM pipeline_checkpoint; DELETE FROM data_sync_log")
         done = await apply_pack(bench.conn, pack, bench.name)
         assert done["vectors"] == "pack (not compared: no embedding server)" and (await state(bench, pack))["vectors"] == "pack"
+    go(check)
+
+
+def test_the_vector_source_can_change_while_nothing_is_installed(tmp_path):
+    root = write_pack(tmp_path, "knowledge", "common", docs=FORMS)
+    add_vectors(root, "chunks.jsonl", [fake_vec(chunk["embed_text"]) for _, chunks in FORMS for chunk in chunks])
+    pack = load_pack(root, tokenizer=TOKENIZER)
+
+    async def check(bench):
+        await bench.owner.execute(FAIL % D)  # 첫 단위
+        with pytest.raises(asyncpg.RaiseError):
+            await install(bench, pack, OtherModel())
+        saved = await state(bench, pack)
+        assert (saved["changed_count"], saved["vectors"]) == (0, "computed")
+        await bench.owner.execute("DROP TRIGGER kp_fail ON document_version")
+        done = await apply_pack(bench.conn, pack, bench.name)
+        assert (done["status"], done["vectors"]) == ("installed", "pack (not compared: no embedding server)")
+        assert (await state(bench, pack))["vectors"] == "pack"
     go(check)
 
 
@@ -508,6 +526,49 @@ def test_later_packs_send_a_department_elsewhere_only_after_the_earlier_one_clos
         assert (await install(bench, packs[3]))["status"] == "installed"
         owners = await bench.owner.fetch("SELECT doc_id, dept_owner FROM document WHERE doc_id LIKE 'STD-FIN-91%' ORDER BY 1")
         assert [r["dept_owner"] for r in owners] == ["FIN", "HR", "HR", "FIN"]
+    go(check)
+
+
+def test_the_result_tells_about_a_mistyped_map_and_a_map_that_came_too_late(tmp_path, monkeypatch):
+    terms = read(tmp_path / "terms", concepts=[concept("KP-D", "묶음부서표식", dept_owner="FIN")])
+    laws = read(tmp_path / "law", pack_id="law", kind="law", laws=[law("LAW-API-KP")])
+
+    async def check(bench):
+        monkeypatch.setenv("RAG_PACK_DATABASE_URL", bench.db.dsn("rag_pipeline"))
+        monkeypatch.setenv("RAG_PACK_TARGET_DATABASE", bench.name)
+
+        async def again(pack, codes):
+            monkeypatch.setenv("RAG_PACK_DEPT_MAP", json.dumps(codes))
+            return {k: v for k, v in (await apply_from_env(pack, TOKENIZER)).items() if k in ("status", "unused_departments", "installed_dept_map")}
+
+        assert await again(terms, {"FNI": "OPS", "ENG": "HR"}) == {"status": "installed", "unused_departments": ["ENG", "FNI"]}
+        assert await again(terms, {}) == {"status": "skipped"}
+        assert await again(terms, {"FIN": "OPS"}) == {"status": "skipped", "installed_dept_map": {"FIN": "FIN"}}
+        await install(bench, laws)
+        assert await again(laws, {"FIN": "OPS"}) == {"status": "skipped", "unused_departments": ["FIN"]}
+    go(check)
+
+
+def test_an_install_that_put_nothing_in_is_not_bound_to_its_map(tmp_path):
+    """첫 단위에서 실패한 설치의 표는 이 팩도 다른 팩도 묶지 않음. 회사가 이미 가진 문서를 건너뛰기만 한 설치도 같음."""
+    first, other = read(tmp_path / "1", docs=FORMS), read(tmp_path / "2", pack_id="other", docs=[document("STD-FIN-920")])
+
+    async def check(bench):
+        await company_document(bench, D)
+        for skipped in (0, 1):  # 첫 단위 D 는 회사 것이라 건너뜀, 둘째가 C
+            await bench.owner.execute(f"CREATE FUNCTION kp_stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.metadata_json->>'completed' = '{skipped + 1}'"
+                                      " THEN RAISE EXCEPTION 'synthetic'; END IF; RETURN NEW; END $$;"
+                                      " CREATE TRIGGER kp_stop BEFORE UPDATE ON pipeline_checkpoint FOR EACH ROW EXECUTE FUNCTION kp_stop()")
+            with pytest.raises(asyncpg.RaiseError):
+                await install(bench, map_departments(first, {"FIN": "OPS"}))
+            await bench.owner.execute("DROP TRIGGER kp_stop ON pipeline_checkpoint; DROP FUNCTION kp_stop()")
+            saved = await state(bench, first)
+            assert (saved["completed"], saved["changed_count"], saved["dept_map"]) == (skipped, 0, {"FIN": "OPS"})
+        assert (await install(bench, map_departments(other, {"FIN": "HR"})))["status"] == "installed"
+        assert (await install(bench, map_departments(first, {"FIN": "HR"})))["status"] == "installed"
+        assert (await state(bench, first))["dept_map"] == {"FIN": "HR"}
+        owners = await bench.owner.fetch("SELECT DISTINCT dept_owner FROM document WHERE doc_id <> $1", D)
+        assert [r["dept_owner"] for r in owners] == ["HR"]
     go(check)
 
 

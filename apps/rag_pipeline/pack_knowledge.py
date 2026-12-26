@@ -98,7 +98,7 @@ async def _check(run: Run) -> set[str]:
     pack, done = run.pack, set(list(_units(run.pack))[:run.state["completed"]])
     async with run.conn.transaction():
         await lock_dictionary(run.conn, shared=False)
-        await check_map(run.conn, pack, run.state.get("dept_map"))
+        await check_map(run.conn, pack, run.state.get("dept_map") if run.state["changed_count"] else None)
         run.state["dept_map"] = pack.dept_map
         await _check_departments(run.conn, pack)
         waiting = [doc for doc in pack.docs if doc.doc_id not in done]
