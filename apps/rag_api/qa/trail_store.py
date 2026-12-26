@@ -5,6 +5,7 @@
 """
 import asyncio
 import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
@@ -12,8 +13,10 @@ from uuid import UUID
 from rag_api.audit.later import write_later
 from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.snapshot import AppSettingsSnapshot
-from rag_shared.audit import got_answer, record, write_failed
+from rag_shared.audit import got_answer, record
 from rag_shared.current_version import KST
+
+log = logging.getLogger(__name__)
 
 ACTION = "qa_answer"
 RUN_SQL = "INSERT INTO answer_run (trace_id, answered_at, run) VALUES ($1, $2, $3::jsonb)"
@@ -81,8 +84,9 @@ async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str) -> s
         async with asyncio.timeout(LINK_LIMIT_S), conn.transaction():
             theirs = await _move(conn, user_id, answer_trace_id) or await got_answer(conn, user_id, answer_trace_id)
         return answer_trace_id if theirs else None
-    except Exception as e:
-        write_failed(ACTION, answer_trace_id, e)
+    except Exception as e:  # `audit.write_failed` 가 아님: 답변의 기록은 이미 있거나 임시 줄에 그대로 있음
+        log.warning("답변과 피드백을 잇지 못함 %s", type(e).__name__,
+                    extra={"event": "feedback.link_failed", "trace_id": answer_trace_id, "code": type(e).__name__})
         return None
 
 

@@ -6,10 +6,11 @@ import uuid
 
 import asyncpg
 import pytest
+import test_answer_record as record
 from integration_accounts import LOGIN
 from integration_common import MIGRATIONS, apply_increment
 from requester import headers
-from test_answer_record import app_account, ask, counts, failures, rows, set_mode  # noqa: F401
+from test_answer_record import app_account, ask, counts, rows, set_mode  # noqa: F401
 from test_api_search import _requester  # noqa: F401  (autouse 고정물)
 
 from rag_api.audit.later import drain
@@ -21,6 +22,12 @@ async def report(client, trace_id, who="fin", **body):
                                  json={"feedback_type": "error_report", "question": "출장비 정산 기준", "answer_trace_id": trace_id, **body})
     assert response.status_code == 201, response.text
     return response.json()["feedback_id"]
+
+
+def failures(caplog):
+    """잇기 실패. 기록은 남아 있으므로 못 썼다는 알림(`audit.write_failed`)은 어디에서도 나지 않아야 함."""
+    assert record.failures(caplog) == []
+    return record.failures(caplog, "feedback.link_failed")
 
 
 async def linked(conn, feedback_id):
@@ -129,6 +136,8 @@ def test_the_report_stays_when_moving_fails(app_account, caplog, why):
             await conn.execute(repaired)
         stored = await conn.fetchrow("SELECT comment, trace_id FROM answer_feedback WHERE feedback_id = $1::text::uuid", feedback_id)
         assert tuple(stored) == ("금액이 틀려요", None) and failures(caplog) == [code]
+        uid = await conn.fetchval("SELECT user_id::text FROM user_account WHERE login_id = $1", LOGIN["fin"])
+        assert uid not in caplog.text and "금액이 틀려요" not in caplog.text
         assert await counts(conn) == {"audit": 0, "run": 0, "pending": 1}  # 임시 줄도 그대로라 다음 피드백에 다시 해 봄
         assert await linked(conn, await report(client, trace_id)) == trace_id
     app_account(run)
@@ -154,6 +163,21 @@ def test_the_report_does_not_wait_long_for_a_locked_record(app_account, caplog, 
             await holder.close()
         assert await linked(conn, await report(client, trace_id)) == trace_id
         assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0}
+    app_account(run)
+
+
+def test_a_failed_link_to_a_recorded_answer_is_not_reported_as_a_lost_audit(app_account, caplog, test_dsn, monkeypatch):
+    monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 0.3)
+
+    async def run(client, conn):
+        trace_id = (await ask(client))["trace_id"]
+        await drain()
+        holder = await asyncpg.connect(test_dsn)
+        async with holder.transaction():
+            await holder.execute("LOCK TABLE answer_pending IN ACCESS EXCLUSIVE MODE")
+            assert await linked(conn, await asyncio.wait_for(report(client, trace_id), 5)) is None
+        await holder.close()
+        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0} and failures(caplog) == ["TimeoutError"]
     app_account(run)
 
 
