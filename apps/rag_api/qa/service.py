@@ -319,10 +319,9 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         log.warning("LLM 실패 %s: %s", e.code, e.detail,
                     extra={"event": "qa.fallback", "trace_id": trace_id, "code": e.code})
         return await fallback(e.code)
-    kept = []
-    if out.status == "answered":
-        kept = validate(out.answer, [c.chunk_id for c in evidence])
-        metrics.citations_dropped(len(out.answer) - len(kept))
+    answered = out.status == "answered"
+    kept = validate(out.answer, [c.chunk_id for c in evidence]) if answered else []
+    metrics.citations_dropped(len(out.answer) - len(kept) if answered else 0)
     trail.sentences = {"written": len(out.answer), "kept": len(kept)}
     if not kept:  # 근거로 답할 수 없다고 했거나 인용 검증에서 문장이 다 빠짐
         return await insufficient(status)
