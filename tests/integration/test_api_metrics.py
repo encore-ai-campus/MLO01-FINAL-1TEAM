@@ -17,8 +17,9 @@ from rag_api.documents import service as documents
 from rag_api.knowledge_engine import pg_backend
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.qa import trail_store
+from rag_api.qa.prompt import LLMAnswer
 from rag_api.shared.llm import LLMClient
-from rag_shared import metrics
+from rag_shared import audit, metrics
 
 NUMBERED = re.compile(r"[0-9a-f]{8}-?[0-9a-f]{4}|\d+\.\d+\.\d+\.\d+|https?:")  # 요청 · 판 · 작업 번호, 주소
 
@@ -102,6 +103,58 @@ def test_an_answer_counts_how_it_ended(app_account, llm, more):
     app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(cfg=cfg, **llm))
 
 
+def answered(*sentences):
+    """(글, 인용) 문장들. 인용이 None 이면 넘긴 근거 모두."""
+    return lambda ids: {"status": "answered", "answer": [{"text": text, "citations": ids if cited is None else cited} for text, cited in sentences]}
+
+
+WRONG, REFUSED = answered(("맞음.", None), ("없는 근거.", ["X::v1::c001"]), ("인용 없음.", [])), lambda ids: {"status": "insufficient", "answer": []}
+
+
+@pytest.mark.parametrize("replies, more", [
+    ((WRONG, answered(("맞음.", None))), {}),
+    ((WRONG, answered(("맞음.", None), ("인용 없음.", []))), {("rag_qa_citations_dropped_total",): 1}),
+    ((WRONG, REFUSED), {("rag_qa_insufficient_total",): 1}),
+    ((WRONG, WRONG), {("rag_qa_fallback_total", "LLM_UNAVAILABLE"): 1})],
+    ids=["corrected", "corrected_with_one_uncited", "refused", "wrong_again"])
+def test_an_answer_made_twice_is_counted_once(app_account, monkeypatch, replies, more):
+    """넘기지 않은 근거를 인용해 LLM 을 두 번 부른 답변: 끝난 모양은 한 번만, 버린 첫 답의 문장은 세지 않음. 자리는 부른 때마다 기다림."""
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:9/v1")
+    left = list(replies)
+
+    async def plays(self, messages, schema, *args, **kwargs):
+        return LLMAnswer(**left.pop(0)(["E1"])), None, None, None
+    monkeypatch.setattr(LLMClient, "_parse", plays)
+
+    async def run(client, conn):
+        async def act():
+            await ask(client)
+        assert without_stages(await grown(client, act)) == ANSWERED | more | {("rag_qa_llm_slot_wait_seconds_count",): 2} and not left
+    app_account(run, llm=LLMClient)
+
+
+@pytest.mark.parametrize("error, more", [(None, {}), ("LLM_TIMEOUT", {("rag_qa_fallback_total", "LLM_TIMEOUT"): 1})], ids=["answer", "excerpts"])
+def test_an_answer_thrown_away_because_a_document_closed_is_insufficient(app_account, error, more):
+    """LLM 이 답했어도 내보내기 직전에 버렸으면 근거 부족. 발췌까지 다 닫혔으면 LLM 의 실패도 그대로 셈(LLM 을 살피는 수라서)."""
+    async def run(client, conn):
+        class Closing(FakeLLM):
+            async def parse(self, *args, **kwargs):
+                await conn.execute("UPDATE document SET current_version_id = NULL")
+                return await super().parse(*args, **kwargs)
+        client._transport.app.state.llm = Closing(answered(("맞음.", None)), error)
+        before = await conn.fetch("SELECT doc_id, current_version_id FROM document")
+        edges = [r[0] for r in await conn.fetch("SELECT assertion_id FROM knowledge_assertion WHERE is_active")]
+
+        async def act():
+            assert (await ask(client))["result"] == "insufficient_evidence"
+        try:
+            assert without_stages(await grown(client, act)) == ANSWERED | more | {("rag_qa_insufficient_total",): 1}
+        finally:
+            await conn.executemany("UPDATE document SET current_version_id = $2 WHERE doc_id = $1", [tuple(r) for r in before])
+            await conn.execute("UPDATE knowledge_assertion SET is_active = TRUE WHERE assertion_id = ANY($1)", edges)
+    app_account(run)
+
+
 def test_a_company_without_an_llm_is_not_a_fallback(app_account, monkeypatch):
     """주소를 비운 것은 기본값이지 장애가 아님(qa.md 6절). 응답은 그대로 대체 응답."""
     monkeypatch.delenv("LLM_BASE_URL")
@@ -173,6 +226,13 @@ def test_an_audit_that_cannot_be_written_is_counted_as_lost(app_account, monkeyp
             assert (await client.get("/api/v1/documents/T-ALL", headers=headers(LOGIN["fin"]))).status_code == 200
         assert await grown(client, act) == {("rag_audit_write_failures_total", "doc_view"): 1}
     app_account(run)
+
+
+def test_records_lost_at_shutdown_are_counted_one_by_one():
+    count = lambda action: metrics.AUDIT_FAILURES.labels(action)._value.get()
+    before = {action: count(action) for action in ("doc_view", "qa_answer", "other")}
+    audit.writes_lost([("doc_view", "doc-1"), ("doc_view", "doc-2"), ("qa_answer", "doc-2")])
+    assert {action: count(action) - n for action, n in before.items()} == {"doc_view": 2, "qa_answer": 1, "other": 0}
 
 
 async def report(client, answer_trace_id) -> None:

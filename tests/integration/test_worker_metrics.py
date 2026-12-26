@@ -1,5 +1,6 @@
 """워커의 지표를 실제 PG · 워커 · 포트로: 끝낸 작업과 대조는 늘고, DB 의 수는 `rag_pipeline` 권한으로 읽은 것이며, 못 읽으면 나오지 않음."""
 import asyncio
+import json
 import re
 import socket
 import uuid
@@ -21,6 +22,8 @@ from rag_pipeline.intake_store import PgIntake
 from rag_pipeline.ingestion import Reservation
 from rag_shared import metrics
 from rag_shared.current_version import today_kst
+from rag_shared.policy_settings import DEFAULTS
+from rag_shared.review_tasks import DocTask, close_task, refresh_flags
 
 OLD = "UPDATE document_version SET created_at = now() - interval '4 years' WHERE doc_id = $1"
 
@@ -234,6 +237,57 @@ def test_database_counts_follow_the_tables(with_pool, tok, test_dsn):
         await pool.execute("DELETE FROM pipeline_job")
         await reader.close()
         await reading.close()
+    with_pool(go)
+
+
+def test_a_version_waiting_for_review_is_one_task_until_it_is_decided(with_pool, tok):
+    """문서를 검수로 넘기면 할 일이 하나 열림(경계 계약 4.16). 문서 수와 할 일 수가 같은 것을 가리킴."""
+    async def go(pool):
+        store = MemoryOriginalStore()
+        w = make(pool, store, tok)
+
+        async def classify(job, source):
+            return {"doc_id": "IT-FIN-881", "title": "검수 제안", "doc_type": "official_policy", "source_tier": 1, "knowledge_pack": "it_service",
+                    "dept_owner": "FIN", "allowed_depts": ["FIN"], "security_level": "B", "review_reason": "sensitive_dept",
+                    "confidence_score": 0.2, "effective_from": "2020-01-01"}
+        w.hooks["classify"] = classify
+
+        async def waiting() -> tuple[int, int]:
+            now = await worker_metrics.read_counts(pool, stale_minutes=10, period_s=300.0)
+            return now["review_tasks"]["doc_classify"], now["pending_review"]
+        tasks, documents = await waiting()
+        for text in ("첫 제안", "고친 제안"):  # 새 판이 앞의 검수 대기 판을 대신하면 할 일도 바뀔 뿐 늘지 않음
+            await upload(pool, store, f"## 제1조\n{text}\n", "IT-FIN-881")
+            await run_all(pool, w)
+            assert await waiting() == (tasks + 1, documents + 1)
+        async with pool.acquire() as conn, conn.transaction():
+            version = await conn.fetchval("SELECT version_id FROM document_version WHERE doc_id = 'IT-FIN-881' AND version_status = 'pending_review'")
+            await close_task(conn, DocTask("doc_classify", "IT-FIN-881", version))
+            await refresh_flags(conn, "IT-FIN-881")
+        assert await waiting() == (tasks, documents)
+    with_pool(go)
+
+
+def test_stale_documents_are_only_of_the_kinds_the_company_reviews(with_pool, tok):
+    async def go(pool):
+        store = MemoryOriginalStore()
+        await upload(pool, store, doc("IT-FIN-882"), "IT-FIN-882")
+        await run_all(pool, make(pool, store, tok))
+
+        async def stale(*doc_types) -> int:
+            value = DEFAULTS["document_review_cycle"].model_dump(mode="json") | {"doc_types": doc_types}
+            await pool.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('document_review_cycle', $1::jsonb)"
+                               " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value", json.dumps(value))
+            return (await worker_metrics.read_unverified(pool))["unverified"]
+        kept = await pool.fetchrow("SELECT setting_value::text FROM system_setting WHERE setting_key = 'document_review_cycle'")
+        try:
+            policies, templates = await stale("official_policy"), await stale("standard_template")
+            await pool.execute(OLD, "IT-FIN-882")
+            assert (await stale("official_policy"), await stale("standard_template")) == (policies + 1, templates)
+        finally:
+            await pool.execute("DELETE FROM system_setting WHERE setting_key = 'document_review_cycle'")
+            if kept:
+                await pool.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('document_review_cycle', $1::jsonb)", kept[0])
     with_pool(go)
 
 
