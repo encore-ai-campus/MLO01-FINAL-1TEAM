@@ -1,4 +1,5 @@
 """신고 검수 큐와 그 페이지에 표시할 인용 메타데이터를 읽음. 인용 판정(`judge`)은 상세 · 처리 · 후보 내보내기도 같이 씀."""
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
@@ -61,10 +62,12 @@ class Judgment:
     levels: tuple[str, ...] = ()
     reason: str | None = None
 
-    @property
-    def hides_answer(self) -> bool:
-        """저장 답변을 가리는 인용: 못 보는 A급 · 머리말 손상 · 계보 미확인(22차 1-2, 계획 B.2 `answer`)."""
-        return self.state == "unverified" or self.reason in ("grade_a_denied", "header_unreadable")
+    def hides_answer(self, hide_levels: Collection[str]) -> bool:
+        """저장 답변을 가리는 인용: 못 보는 A급 · 머리말 손상 · 계보 미확인(22차 1-2, 계획 B.2 `answer`)은 늘, 그 밖의 못 보는 인용은 문서의 지금 등급이나
+        인용한 판의 등급이 회사가 고른 등급(`document_view_permissions.hide_answers_citing_levels`)에 들 때."""
+        if self.state == "unverified" or self.reason in ("grade_a_denied", "header_unreadable"):
+            return True
+        return self.state == "denied" and not set(self.levels).isdisjoint(hide_levels)
 
     @property
     def shows_dept(self) -> bool:

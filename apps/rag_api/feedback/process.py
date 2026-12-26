@@ -60,5 +60,5 @@ async def update_feedback(pool, feedback_id: UUID, body: FeedbackUpdateRequest, 
         where = Sql("feedback_id = $? AND created_at = $?", (row["feedback_id"], row["created_at"]))
         row |= await update_changed(conn, RowUpdate("answer_feedback", where, "신고 처리", caller.trace_id), row, changes)
     detail.audit_denials(pool, loaded, caller)
-    return FeedbackUpdateResponse(**detail.detail_fields(loaded, caller.departments), warnings=warnings,
+    return FeedbackUpdateResponse(**detail.detail_fields(loaded, caller.departments, caller.hide_levels), warnings=warnings,
                                   trace_id=caller.trace_id)

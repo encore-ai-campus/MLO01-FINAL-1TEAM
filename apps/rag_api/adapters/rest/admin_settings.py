@@ -37,7 +37,7 @@ from rag_api.settings.snapshot import request_departments
 from rag_api.shared.csv_export import CsvResponse
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
-from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
+from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader, view_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 
 router = APIRouter()
@@ -74,7 +74,7 @@ async def _review_caller(request: Request, response: Response,
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return detail.Caller(request_reader(request, ctx), dict(request_departments(request) or {}), trace_id(request), client_ip(request),
                          feedback_review_scope(request, ctx.role), request_policy(request, "feedback_policy"),
-                         pii_block(request))  # 의존성과 같은 요청 고정 스냅샷
+                         pii_block(request), view_policy(request).hide_answers_citing_levels)  # 의존성과 같은 요청 고정 스냅샷
 
 
 ReviewCaller = Annotated[detail.Caller, Depends(_review_caller)]
@@ -89,7 +89,7 @@ async def export_golden_candidates(request: Request, response: Response, query: 
                                    ctx: Annotated[AuthContext, Depends(require_feedback_admin)]) -> Response:
     # 범위는 전사(신고 검수 설정과 따로, 계획 1.2), 등급 · 개인정보 종류는 요청 고정 스냅샷
     caller = detail.Caller(request_reader(request, ctx), {}, trace_id(request), client_ip(request), "all",
-                           request_policy(request, "feedback_policy"), pii_block(request))
+                           request_policy(request, "feedback_policy"), pii_block(request), view_policy(request).hide_answers_citing_levels)
     cases = await export.golden_cases(request.app.state.pool, caller, query)
     if query.format == "json":
         response.headers["Cache-Control"] = _PRIVATE_NO_STORE

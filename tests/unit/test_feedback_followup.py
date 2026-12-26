@@ -48,7 +48,7 @@ def admin() -> AuthContext:
 
 
 POLICY = DEFAULTS["feedback_policy"]
-CALLER = detail.Caller(default_reader(admin()), {}, "adm-t", None, "all", POLICY, PII_BLOCK)
+CALLER = detail.Caller(default_reader(admin()), {}, "adm-t", None, "all", POLICY, PII_BLOCK, ())
 
 
 def conflict(call) -> str:
@@ -89,7 +89,7 @@ def test_rejected_transitions_and_unchanged_requests():
 def test_transition_table_follows_the_setting():
     """전이 표를 좁히면 그 전이는 409 FEEDBACK_TRANSITION_INVALID(지금 오류 꼴), 남긴 전이는 그대로."""
     narrow = parse_setting("feedback_policy", {"transitions": {"open": ["in_review"], "in_review": ["resolved", "dismissed"]}})
-    caller = detail.Caller(default_reader(admin()), {}, "adm-t", None, "all", narrow, PII_BLOCK)
+    caller = detail.Caller(default_reader(admin()), {}, "adm-t", None, "all", narrow, PII_BLOCK, ())
     assert conflict(lambda: process.process_changes(feedback(), {"review_status": "resolved"}, AT, caller)) \
         == "FEEDBACK_TRANSITION_INVALID"
     assert process.process_changes(feedback(), {"review_status": "in_review"}, AT, caller) == {"review_status": "in_review"}
@@ -151,7 +151,7 @@ def loaded(*cited, answer="저장 답변"):
 
 
 def test_answer_masking_and_evidence_shapes():
-    fields = detail.detail_fields(loaded(cite(), cite("D-2", DENIED_B)), {"HR": "인사"})
+    fields = detail.detail_fields(loaded(cite(), cite("D-2", DENIED_B)), {"HR": "인사"}, ())
     assert fields["answer"] == "저장 답변"
     assert [e.model_dump() for e in fields["evidence"]] == [
         {"chunk_id": "D-1::v1.0::c001", "visible": True, "doc_id": "D-1", "doc_version": "v1.0", "is_current": True,
@@ -159,12 +159,12 @@ def test_answer_masking_and_evidence_shapes():
         {"chunk_id": "D-2::v1.0::c001", "visible": False, "dept_owner": "HR", "dept_name": "인사"},
     ]
     for hiding in (DENIED_A, UNREADABLE, UNVERIFIED):
-        fields = detail.detail_fields(loaded(cite(), cite("D-2", hiding)), {})
+        fields = detail.detail_fields(loaded(cite(), cite("D-2", hiding)), {}, ())
         assert fields["answer"] is None
         assert fields["evidence"][1].model_dump() == {"chunk_id": "D-2::v1.0::c001", "visible": False}
     gone = loaded(cite())
     gone.bodies["D-1::v1.0::c001"] = {**gone.bodies["D-1::v1.0::c001"], "content": None, "section_path": None}
-    assert detail.detail_fields(gone, {})["evidence"][0].text is None  # 정리된 조각: 위치 못 찾음
+    assert detail.detail_fields(gone, {}, ())["evidence"][0].text is None  # 정리된 조각: 위치 못 찾음
 
 
 def test_denial_audit_once_per_document(monkeypatch):
@@ -173,7 +173,7 @@ def test_denial_audit_once_per_document(monkeypatch):
     ctx = admin()
     detail.audit_denials(None, loaded(cite(), cite("D-2", DENIED_A, "v0.9", current=False), cite("D-2", DENIED_B),
                                       cite("D-3", UNVERIFIED), cite("D-4", UNREADABLE, "v0.1", current=False)),
-                         detail.Caller(default_reader(ctx), {}, "adm-t", None, "all", POLICY, PII_BLOCK))
+                         detail.Caller(default_reader(ctx), {}, "adm-t", None, "all", POLICY, PII_BLOCK, ()))
     assert written == [
         {"doc_id": "D-2", "trace_id": "adm-t", "actor_role": "admin", "reason": "grade_a_denied", "via": "feedback",
          "doc_version": "v0.9"},
@@ -268,10 +268,10 @@ def test_routes_match_openapi(monkeypatch):
     shown = loaded(cite(), cite("D-2", DENIED_B), cite("D-3", DENIED_A))
 
     async def get_feedback(pool, feedback_id, caller):
-        return detail.FeedbackDetailResponse(**detail.detail_fields(shown, caller.departments), trace_id=caller.trace_id)
+        return detail.FeedbackDetailResponse(**detail.detail_fields(shown, caller.departments, caller.hide_levels), trace_id=caller.trace_id)
 
     async def update_feedback(pool, feedback_id, body, caller):
-        return process.FeedbackUpdateResponse(**detail.detail_fields(shown, caller.departments),
+        return process.FeedbackUpdateResponse(**detail.detail_fields(shown, caller.departments, caller.hide_levels),
                                               warnings=["WARN:PII_IN_REASON"], trace_id=caller.trace_id)
 
     async def golden_cases(pool, caller, query):

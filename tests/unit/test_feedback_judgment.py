@@ -46,12 +46,28 @@ def test_judge_states(cited, depts, own, expected):
     (UNVERIFIED, True, False),
 ])
 def test_answer_and_department_masking(judgment, hides, dept):
-    assert judgment.hides_answer is hides and judgment.shows_dept is dept
+    assert judgment.hides_answer(()) is hides and judgment.shows_dept is dept
     shown = citation(ROW["chunk_id"], ROW, judgment).model_dump()
     if judgment.state == "visible":
         assert shown == ROW
     else:
         assert shown == {"chunk_id": ROW["chunk_id"], "doc_id": None, "title": None, "dept_owner": "FIN" if dept else None}
+
+
+@pytest.mark.parametrize("judgment, by_levels", [
+    # 문서의 지금 등급이나 인용한 판의 등급 가운데 하나라도 고른 등급이면 가림. 볼 수 있는 인용은 등급과 상관없이 안 가림
+    (Judgment("visible", ("B", "B")), {(): False, ("B",): False, ("B", "C"): False}),
+    (Judgment("denied", ("B", "B"), "dept_forbidden"), {(): False, ("B",): True, ("C",): False}),
+    (Judgment("denied", ("C", "B"), "dept_forbidden"), {(): False, ("B",): True, ("C",): True}),
+    (Judgment("denied", ("B", "C"), "dept_forbidden"), {(): False, ("B",): True, ("C",): True}),
+    (Judgment("denied", ("C", "C"), "dept_forbidden"), {("B",): False, ("C",): True}),
+    # 핵심 보호: 목록과 상관없이 늘
+    (Judgment("denied", ("B", "A"), "grade_a_denied"), {(): True, ("C",): True}),
+    (Judgment("denied", reason="header_unreadable"), {(): True, ("C",): True}),
+    (UNVERIFIED, {(): True, ("C",): True}),
+])
+def test_the_company_picks_which_unseen_grades_hide_the_answer(judgment, by_levels):
+    assert {levels: judgment.hides_answer(levels) for levels in by_levels} == by_levels
 
 
 def test_null_citation_element_stays_unverified():

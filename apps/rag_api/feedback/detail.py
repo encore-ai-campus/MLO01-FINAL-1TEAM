@@ -3,7 +3,7 @@
 없는 신고 · PG 에 붙은 정규 분기 밖(DEFAULT 파티션 행 포함) · 검수 범위(`scope` 가 `all` 이 아니면 주 부서 소관) 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`(`via=feedback`)를
 응답 경로 밖에서 씀(처리 PATCH 는 커밋 뒤). 계보를 확인하지 못한 인용은 감사하지 않음(거짓 기록 금지, audit.md 2절).
 """
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
@@ -50,7 +50,7 @@ WHERE {where}
 
 @dataclass(frozen=True)
 class Caller:
-    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 요청에 고정한 설정의 검수 범위(`admin_features.feedback_review` 의 그 역할 값) · 신고 처리 정책 · 막을 입력 개인정보 종류."""
+    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 요청에 고정한 설정의 검수 범위(`admin_features.feedback_review` 의 그 역할 값) · 신고 처리 정책 · 막을 입력 개인정보 종류 · 못 보는 인용이 이 등급이면 답변도 가림(`document_view_permissions`)."""
     who: Reader
     departments: Mapping[str, str]
     trace_id: str
@@ -58,6 +58,7 @@ class Caller:
     scope: str | None
     policy: FeedbackPolicy
     pii_block: tuple[str, ...]
+    hide_levels: tuple[str, ...]
 
     @property
     def ctx(self) -> AuthContext:
@@ -104,9 +105,9 @@ def _evidence(cite: tuple, body, departments: Mapping[str, str]):
     return HiddenEvidence(chunk_id=chunk_id)
 
 
-def detail_fields(loaded: Loaded, departments: Mapping[str, str]) -> dict:
+def detail_fields(loaded: Loaded, departments: Mapping[str, str], hide_levels: Collection[str]) -> dict:
     fields = review.item_fields(loaded.row, loaded.cited)
-    fields["answer"] = None if any(judgment.hides_answer for *_, judgment in loaded.cited) else loaded.row["answer_snapshot"]
+    fields["answer"] = None if any(judgment.hides_answer(hide_levels) for *_, judgment in loaded.cited) else loaded.row["answer_snapshot"]
     fields["answer_trace_id"] = loaded.row["answer_trace_id"]
     fields["evidence"] = [_evidence(cite, loaded.bodies.get(cite[0]), departments) for cite in loaded.cited if cite[0] is not None]
     return fields
@@ -127,4 +128,4 @@ async def get_feedback(pool, feedback_id: UUID, caller: Caller) -> FeedbackDetai
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         loaded = await load(conn, feedback_id, caller)
     audit_denials(pool, loaded, caller)
-    return FeedbackDetailResponse(**detail_fields(loaded, caller.departments), trace_id=caller.trace_id)
+    return FeedbackDetailResponse(**detail_fields(loaded, caller.departments, caller.hide_levels), trace_id=caller.trace_id)

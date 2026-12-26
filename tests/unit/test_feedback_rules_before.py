@@ -27,7 +27,7 @@ def test_judge_reason_and_dept_display_match_before(monkeypatch):
         monkeypatch.setattr(review, "_archived_grade", lambda *_, t=target: None if t == "broken" else tuple(t))
         row = {"security_level": document_level, "is_current": target is None, "head": "", "document_allowed": allowed}
         j = review.judge(row, sees((), ()))
-        got = {"state": j.state, "levels": list(j.levels), "reason": j.reason, "hides_answer": j.hides_answer,
+        got = {"state": j.state, "levels": list(j.levels), "reason": j.reason, "hides_answer": j.hides_answer(()),
                "shows_dept": j.shows_dept}
         assert got == case["output"], case["input"]
 
@@ -47,7 +47,7 @@ def test_default_transition_table_matches_before(case):
     current, wanted = case["input"]
     ctx = AuthContext(principal_type="user", user_id=UUID(int=1), status="ACTIVE", role="ADMIN", dept_code="FIN",
                       active_pack="it_service", snapshot_at=AT)
-    caller = detail.Caller(default_reader(ctx), {}, "t", None, "all", POLICY, DEFAULTS["input_pii_policy"].block_types)
+    caller = detail.Caller(default_reader(ctx), {}, "t", None, "all", POLICY, DEFAULTS["input_pii_policy"].block_types, ())
     row = {"review_status": current, "feedback_type": "wrong_answer", "resolution_note": None}
     try:
         got = sorted(process.process_changes(row, {"review_status": wanted}, AT, caller))
