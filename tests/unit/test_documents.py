@@ -12,6 +12,7 @@ import pytest
 from asgi_client import request
 from fastapi import Request
 
+from rag_api.audit import later
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.documents import service
@@ -640,17 +641,17 @@ def test_audit_writes_run_at_most_AUDIT_CONCURRENCY_at_a_time():
     async def go():
         pool = SlowAuditPool(denied=denied(True))
         pool.release = asyncio.Event()
-        for i in range(service.AUDIT_CONCURRENCY + 5):
+        for i in range(later.AUDIT_CONCURRENCY + 5):
             with pytest.raises(ApiError):  # 감사를 기다리게 되돌린 변형에서 멈추지 않고 실패하게 시간 상한
                 await asyncio.wait_for(service.view(Engine(), pool, DISPLAY, RULES, f"HR-{i}", None, None, FIN, f"doc-{i}", ip=None,
                                                     today=TODAY), 1)
         for _ in range(5):
             await asyncio.sleep(0)
-        assert pool.started == service.AUDIT_CONCURRENCY  # 나머지는 기다림
+        assert pool.started == later.AUDIT_CONCURRENCY  # 나머지는 기다림
         pool.release.set()
         await service.drain()
         return len(pool.audit)
-    assert asyncio.run(go()) == service.AUDIT_CONCURRENCY + 5  # 그래도 모두 써짐
+    assert asyncio.run(go()) == later.AUDIT_CONCURRENCY + 5  # 그래도 모두 써짐
 
 
 def test_audit_task_references_are_released_when_done():
@@ -659,7 +660,7 @@ def test_audit_task_references_are_released_when_done():
             await service.view(Engine(), Pool(denied=denied(True)), DISPLAY, RULES, "HR-1", None, None, FIN, "doc-t", ip=None, today=TODAY)
         await service.drain()
         await asyncio.sleep(0)
-        return len(service._pending)
+        return len(later._pending)
     assert asyncio.run(go()) == 0
 
 
@@ -693,7 +694,7 @@ def lifespan_events(monkeypatch, drain):
         events.append("drain")
         await drain()
     monkeypatch.setattr(main.asyncpg, "create_pool", create_pool)
-    monkeypatch.setattr(service, "drain", recording_drain)
+    monkeypatch.setattr(main, "drain", recording_drain)
     return run, events
 
 

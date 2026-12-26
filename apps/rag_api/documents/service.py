@@ -3,14 +3,13 @@
 현행 원문·이전 버전·`chunk_id` 의 조항 위치·협업 흐름도. 열람 판정은 `knowledge_engine.acl` 의 조각을 쓰고(문서 문),
 이전 버전은 그 버전 머리말의 `allowed_depts` 도 통과해야 엽니다(5차 회신 2번). 판의 등급이 A 면 ADMIN 도(계약 4.14). 문서 문 SQL 에는 모두 `{where}` 가 있습니다.
 """
-import asyncio
 import re
-import weakref
 from collections.abc import Mapping
 from datetime import date
 from typing import NoReturn
 
 from rag_api.audit import service as audit
+from rag_api.audit.later import drain, write_later  # noqa: F401  drain 은 다시 내보냄(시험이 이 경로로 씀)
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, version_badge
 from rag_api.contracts.documents import DocumentResponse, Location, VersionItem, Workflow
@@ -24,8 +23,6 @@ from rag_shared.policy.protection_sql import shielded_sql
 from rag_shared.review_cycle import review_due_on
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.version_header import HEAD_CHARS, body_of, header_or_empty
-
-AUDIT_CONCURRENCY = 4  # 동시에 쓰는 감사 줄 상한(DB 연결을 다 쓰지 않게)
 
 # 현행 문서의 판 목록(검수 대기본 제외). `{where}` 는 acl_predicate(문서 문: 현행 + 활성 팩 + 열람 집합)
 VERSIONS_SQL = """
@@ -77,32 +74,10 @@ WHERE {current} AND d.doc_id = {doc_id} AND d.knowledge_pack = ANY({packs}::text
 CHUNK_ID = re.compile(r"([^:]{1,64})::([^:]{1,32})::c[0-9]{3,}")  # {doc_id}::{doc_version}::cNNN(약속서 00 5절)
 
 
-_pending: set[asyncio.Task] = set()  # 감사 쓰기 작업의 참조(끝나면 빠짐). 작업이 도중에 치워지지 않게
-_slots: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # 이벤트 루프마다 세마포어(시험은 루프를 여러 번 만듦)
-
-
 def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None, action: str = "acl_denied") -> None:
     """감사(`acl_denied`, 성공한 원문 보기 `doc_view`)를 응답 경로 밖에서 씀. 있는데 못 보는 문서만 감사 INSERT 를 기다리면 응답 시간으로 문서가 있는지 드러남(검토).
-    예외로 나가는 403·404 에도 걸려야 해서 BackgroundTasks 가 아니라 asyncio 작업. 쓰지 못해도 응답은 그대로(try_record).
-    앱이 끝날 때는 lifespan 이 풀을 닫기 전에 drain 으로 남은 줄을 기다림(짧은 시간 상한).
-    ponytail: 쌓이는 작업 수에 상한이 없고(동시 쓰기만 AUDIT_CONCURRENCY), 앞 요청이 감사를 띄웠는지가 다음 요청 시간에 조금
-    (+0.04ms) 남음. 호출 한도(429)를 만들 때 같이 볼 것."""
-    loop = asyncio.get_running_loop()
-
-    async def write() -> None:
-        if loop not in _slots:
-            _slots[loop] = asyncio.Semaphore(AUDIT_CONCURRENCY)
-        async with _slots[loop]:
-            await audit.try_record(pool, trace_id, action, actor, None, detail, ip)
-    task = loop.create_task(write())
-    _pending.add(task)
-    task.add_done_callback(_pending.discard)
-
-
-async def drain() -> None:
-    """띄운 감사 쓰기를 모두 기다림(시험이 감사 줄을 읽기 전에)."""
-    while running := [t for t in _pending if not t.done()]:
-        await asyncio.gather(*running)
+    쓰지 못해도 응답은 그대로(try_record)."""
+    write_later(lambda: audit.try_record(pool, trace_id, action, actor, None, detail, ip))
 
 
 def locate(body: str, content: str) -> str:

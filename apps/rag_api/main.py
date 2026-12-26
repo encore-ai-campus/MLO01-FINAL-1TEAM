@@ -17,9 +17,9 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from rag_api.adapters.rest.routes import admin_router, router
+from rag_api.audit.later import drain
 from rag_api.auth import setup as local_auth
 from rag_api.contracts.common import trace_id
-from rag_api.documents import service as documents
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.age_backend import verify_age_ready
 from rag_api.knowledge_engine.pg_backend import build_search
@@ -45,7 +45,7 @@ from rag_shared.request_limits import RequestLimitsMiddleware
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
-AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 감사 쓰기(원문 보기 · 골라 묻기)를 기다리는 시간 상한. 넘으면 그 줄은 잃음
+AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 쓰기(원문 보기 · 골라 묻기 감사, 답변 기록)를 기다리는 시간 상한. 넘으면 그 줄은 잃음
 
 
 def _warm_up(cfg: Config) -> None:
@@ -214,7 +214,7 @@ async def lifespan(app: FastAPI):
         if owned_pipe_sync is not None:
             await owned_pipe_sync.close()
         with contextlib.suppress(TimeoutError):  # 풀을 닫기 전에: 남은 감사 줄이 닫힌 풀에 쓰이지 않게
-            await asyncio.wait_for(documents.drain(), AUDIT_DRAIN_S)
+            await asyncio.wait_for(drain(), AUDIT_DRAIN_S)
         await pool.close()
 
 
