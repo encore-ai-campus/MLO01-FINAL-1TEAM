@@ -35,11 +35,14 @@ LAW_PLAN = "plan_cache_mode = 'force_custom_plan'"
 _LAW_DB_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError)
 
 # 지난 실측과 같은 모양(계획 3.4 4번). `<@>` 는 BM25 의 음수라 오름차순이 잘 맞는 순서. 후보(chunk_id·doc_id·bm25)만 반환(결정 1)
+# 문서는 현행 판 포인터로만 붙임: `d.doc_id = v.doc_id` 까지 걸면 PostgreSQL 이 같은 뜻의 두 조건을 따로 곱해 볼 수 있는 문서를 1건으로
+# 어림하고, BM25 색인을 순서대로 읽는 대신 맞는 청크를 모두 꺼내 점수를 매김(수 초). 포인터가 다른 문서의 판을 가리키는 틀어진 줄은 본문을
+# 채울 때(`HYDRATE_CHUNKS_SQL`) 걸러짐
 KEYWORD_SQL = """
 SELECT c.chunk_id, d.doc_id,
        -(tsv_to_text(c.tsv) <@> to_bm25query({q}, 'idx_chunk_bm25')) AS bm25
 FROM chunk c JOIN document_version v ON v.version_id = c.version_id
-              JOIN document d ON d.doc_id = v.doc_id
+              JOIN document d ON d.current_version_id = v.version_id
 WHERE {where}
   AND c.tsv @@ replace(plainto_tsquery('simple', {q})::text, ' & ', ' | ')::tsquery
 ORDER BY tsv_to_text(c.tsv) <@> to_bm25query({q}, 'idx_chunk_bm25')

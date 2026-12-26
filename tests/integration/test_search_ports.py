@@ -28,10 +28,10 @@ from rag_api.adapters.search import run_search
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.qa import QARequest
 from rag_api.contracts.search import ArchiveSearchRequest, SearchRequest
-from rag_api.knowledge_engine.acl import access_filter, active_packs
+from rag_api.knowledge_engine.acl import access_filter, active_packs, predicate, render
 from rag_api.knowledge_engine.age_backend import AgeGraphStore, FallbackGraphStore, verify_age_ready
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.pg_backend import build_pg_search, build_search
+from rag_api.knowledge_engine.pg_backend import KEYWORD_SQL, DocumentStore, build_pg_search, build_search
 from rag_api.knowledge_engine.ports import GraphEdge, IndexUnavailable, KeywordHit, VectorHit
 from rag_api.knowledge_engine.types import RetrievalQuery, Status
 from rag_api.rules import values as rules_mod
@@ -1106,3 +1106,70 @@ def test_contract_19_fallback_graph_store_savepoint_and_age_entry_invariants(run
             assert after_count == before_count
 
     run_ports(go)
+
+
+# ---- 사내 키워드 문장의 계획
+
+FILLER = """
+WITH made AS (
+    INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level)
+    SELECT 'KW-' || n, '색인순서 문서 ' || n, 'standard_template', 1, 'it_service', 'COMMON', '{ALL_EMP}', 'C' FROM generate_series(1, 1500) n
+), versions AS (
+    INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status, effective_from)
+    SELECT 'KW-' || n, 'v1.0', '-', md5(n::text) || md5(n::text), 'active', '2025-01-01' FROM generate_series(1, 1500) n RETURNING doc_id, version_id
+)
+INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)
+SELECT doc_id || '::c' || i, doc_id, version_id, i, '제1조', '본문',
+       to_tsvector('simple', repeat('색인순서 ', 1 + (i + length(doc_id)) % 4) || repeat('채움' || i || ' ', 40)), $1::halfvec
+FROM versions, generate_series(1, 4) i
+"""
+
+
+def _reads_in_bm25_order(plan: dict) -> bool:
+    """맞는 청크를 모두 꺼내 줄 세우지 않고 색인이 주는 순서대로 읽는 계획."""
+    if plan["Node Type"] == "Sort":
+        return False
+    return plan.get("Index Name") == "idx_chunk_bm25" or any(map(_reads_in_bm25_order, plan.get("Plans", ())))
+
+
+@asynccontextmanager
+async def _undone(conn):
+    """안에서 넣은 줄을 되돌림."""
+    undo = conn.transaction()
+    await undo.start()
+    try:
+        yield
+    finally:
+        await undo.rollback()
+
+
+def test_keyword_sql_reads_the_index_in_order_and_answers_the_same(run_ports, ports_env):
+    """플래너가 볼 수 있는 문서를 1건으로 어림하면 맞는 청크 수천 개의 점수를 모두 매김. 답은 모두 매겨 고른 것과 같아야 함."""
+    async def check(_bundle, pool):
+        async with pool.acquire() as conn, _undone(conn):
+            await conn.execute("SET LOCAL enable_seqscan = on; SET LOCAL enable_sort = on; SET LOCAL plan_cache_mode = force_custom_plan")
+            await conn.execute(FILLER, str(fake_vec("채움")))
+            await conn.execute("UPDATE document d SET current_version_id = v.version_id FROM document_version v WHERE v.doc_id = d.doc_id AND d.doc_id LIKE 'KW-%'")
+            await conn.execute("ANALYZE document, document_version, chunk")
+            flt = access_filter(ACTORS["fin"], active_packs(ACTORS["fin"], False), TODAY)
+            sql, args = render(KEYWORD_SQL, where=predicate(flt), q="색인순서", k=20)
+            every, all_args = render(KEYWORD_SQL, where=predicate(flt), q="색인순서", k=10000)
+            assert _reads_in_bm25_order(json.loads(await conn.fetchval("EXPLAIN (FORMAT JSON) " + sql, *args))[0]["Plan"])
+            ordered = [round(r["bm25"], 6) for r in await conn.fetch(sql, *args)]
+            await conn.execute("SET LOCAL enable_indexscan = off")  # 모두 꺼내 점수를 매기는 쪽
+            assert not _reads_in_bm25_order(json.loads(await conn.fetchval("EXPLAIN (FORMAT JSON) " + every, *all_args))[0]["Plan"])
+            everything = await conn.fetch(every, *all_args)
+            assert len(everything) == 6000 and ordered == [round(r["bm25"], 6) for r in everything][:20]
+    run_ports(check)
+
+
+def test_pointer_to_another_documents_version_never_shows_its_text(run_ports, ports_env):
+    """현행 포인터가 남의 판을 가리키는 틀어진 줄(DB 제약이 막지 않음): 후보에 들어도 본문을 채울 때 걸러짐."""
+    async def check(_bundle, pool):
+        async with pool.acquire() as conn, _undone(conn):
+            await conn.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = 'SP-ALL'", ports_env["versions"]["SP-HR-B"]["v1.0"])
+            sql, args = render(KEYWORD_SQL, where=predicate(_flt("fin")), q=" ".join(tokenize_ko("계약검증")), k=100)
+            found = [r["chunk_id"] for r in await conn.fetch(sql, *args)]
+            assert "SP-HR-B::v1.0::c001" in found
+            assert "SP-HR-B::v1.0::c001" not in await DocumentStore(conn).hydrate_chunks(_flt("fin"), found)
+    run_ports(check)
