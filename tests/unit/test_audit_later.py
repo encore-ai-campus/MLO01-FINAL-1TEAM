@@ -83,6 +83,18 @@ def test_shutdown_names_every_request_whose_record_was_lost(caplog):
         *((f"doc-{n}", message % "doc_view", "SHUTDOWN") for n in range(5)), ("qa-1", message % "acl_denied,qa_answer", "SHUTDOWN")]
 
 
+def test_kinds_lost_by_one_request_are_named_in_the_order_they_were_left(caplog):
+    kinds = [f"kind-{n}" for n in (3, 0, 7, 5, 1, 6, 2, 4)]  # 여덟이면 차례를 정하지 않은 채로 우연히 맞기 어려움
+
+    async def go():
+        for kind in kinds:
+            later.write_later(Pool(), kind, "qa-1", lambda conn: asyncio.sleep(60))
+        await later.drain(0.05)
+    run(go)
+    (line,) = shutdown_lines(caplog)
+    assert line[1].endswith("action=" + ",".join(kinds))
+
+
 def test_shutdown_is_quiet_when_everything_was_written(caplog):
     async def go():
         pool = Pool()
