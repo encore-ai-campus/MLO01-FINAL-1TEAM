@@ -15,6 +15,7 @@ from rag_shared.packs import parse_active_packs_setting
 from rag_shared.policy_settings import DEFAULTS, KEYS, read_policies, used_versions
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.answer_record import AnswerRecordPolicy
+from rag_shared.policy_settings.document_permissions import DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DocumentTermsPolicy
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
@@ -76,6 +77,7 @@ class AppSettingsSnapshot:
     law_sync: LawSyncPolicy = DEFAULTS["law_sync"]  # 받는 곳은 PIPE 의 작업, APP 은 조회 API 의 `future_known`
     upload_formats: UploadFormatsPolicy = DEFAULTS["upload_formats"]  # 쓰는 곳은 접수 앱 · 워커, APP 은 화면에 알려 줌
     answer_record: AnswerRecordPolicy = DEFAULTS["answer_record"]  # 기간(`pending_hours` · `keep_days`)은 DB 함수가 읽음
+    document_permissions: DocumentPermissions = DEFAULTS["document_permissions"]
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

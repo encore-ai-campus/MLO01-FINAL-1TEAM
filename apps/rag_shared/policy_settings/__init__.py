@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.answer_record import DEFAULT_ANSWER_RECORD, AnswerRecordPolicy
+from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DEFAULT_REVIEW_CYCLE, DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DEFAULT_DOCUMENT_TERMS, DocumentTermsPolicy
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
@@ -55,6 +56,7 @@ KEYS: dict[str, type[BaseModel]] = {
     "law_sync": LawSyncPolicy,
     "upload_formats": UploadFormatsPolicy,
     "answer_record": AnswerRecordPolicy,
+    "document_permissions": DocumentPermissions,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간은 DB 함수가 읽음
 PIPE_KEYS = ("document_workflow_policy", "input_pii_policy", "request_limits", "upload_formats")
@@ -72,6 +74,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "law_sync": DEFAULT_LAW_SYNC,
     "upload_formats": DEFAULT_UPLOAD_FORMATS,
     "answer_record": DEFAULT_ANSWER_RECORD,
+    "document_permissions": DEFAULT_DOCUMENT_PERMISSIONS,
 }
 
 

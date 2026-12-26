@@ -23,7 +23,6 @@ from rag_api.contracts.documents_admin import (
     RollbackVersionRequest,
     UnpublishRequest,
 )
-from rag_api.adapters.rest.deps import DEFAULT_DOCUMENT_PERMISSIONS
 from rag_api.documents.admin import Access, build_document, can_view_rejection, check_reason, diff_markdown
 from rag_api.main import create_app
 from rag_pipeline.restore_request import RestoreRequest
@@ -92,7 +91,7 @@ def _ctx(*, principal="user", status="ACTIVE", role="ADMIN", dept="COMMON", extr
 
 
 def _who(ctx, policy=DEFAULT_WORKFLOW_POLICY):
-    return Access(ctx, granted(ctx, DEFAULT_DOCUMENT_PERMISSIONS.rules), granted(ctx, policy.review_rules), policy, "t-unit")
+    return Access(ctx, granted(ctx, DEFAULTS["document_permissions"].rules), granted(ctx, policy.review_rules), policy, "t-unit")
 
 
 # --- 상태 판정 · verify_due_on · flags ------------------------------------------------------------------------

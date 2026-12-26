@@ -13,7 +13,6 @@ from rag_shared.auth_context import pinned_active_pack
 from rag_shared.policy import ADMIN
 from rag_shared.policy.permission import Action, Granted, granted, permitted
 from rag_shared.policy_settings import DEFAULTS, request_policy
-from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.rate_limits import user_profile
@@ -99,7 +98,7 @@ def require_feature(feature: str):
 def doc_access(request: Request, ctx: AuthContext) -> Access:
     """문서 관리를 부른 사람과 그 사람에게 맞는 회사 규칙."""
     workflow = workflow_policy(request)
-    return Access(ctx, manage=granted(ctx, DEFAULT_DOCUMENT_PERMISSIONS.rules), review=granted(ctx, workflow.review_rules),
+    return Access(ctx, manage=granted(ctx, request_policy(request, "document_permissions").rules), review=granted(ctx, workflow.review_rules),
                   workflow=workflow, trace_id=trace_id(request), ip=client_ip(request))
 
 

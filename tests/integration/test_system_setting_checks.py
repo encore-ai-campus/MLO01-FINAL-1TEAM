@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -85,6 +85,12 @@ def _formats(**changes) -> dict:
     return DEFAULTS["upload_formats"].model_dump(mode="json") | changes
 
 
+def _rule(**changes) -> dict:
+    """칸을 다 적은 권한 규칙 하나."""
+    return {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"], "users": [UUID]}, "actions": ["browse", "extend"], "scope": ["FIN", "LGL"],
+            "doc_types": ["ojt_guide"], "security_levels": ["C", "D"]} | changes
+
+
 def _limit_edges() -> Iterator[dict]:
     """항목마다 하한 · 하한 - 1 · 상한 · 상한 + 1(범위는 모델에서). 자동 예는 지금 값 언저리만 봄."""
     for name, field in RequestLimitsPolicy.model_fields.items():
@@ -147,6 +153,8 @@ BASES: dict[str, list] = {
     "upload_formats": [_formats(), _formats(allowed=["md"], review=[]), _formats(review=["md", "pdf"], max_pages=600, timeout_seconds=300)],
     "answer_record": [DEFAULTS["answer_record"].model_dump(mode="json"), {"mode": "off", "pending_hours": 1, "keep_days": 7},
                       {"mode": "feedback_only", "pending_hours": 168, "keep_days": 365}],
+    "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
+                             {"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["unpublish"], "scope": "own_dept"}, _rule(scope="all")]}],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
@@ -212,6 +220,15 @@ RELATED: dict[str, list] = {
     ],
     "answer_record": [DEFAULTS["answer_record"].model_dump(mode="json") | change for change in (
         {"pending_hours": 0}, {"pending_hours": 169}, {"keep_days": 6}, {"keep_days": 366}, {"mode": "ALL"}, {"mode": ["all"]})],
+    "document_permissions": [
+        {"rules": []}, {"rules": [_rule(), _rule()]},                                       # 똑같은 줄은 받음
+        *({"rules": [_rule(), _rule(**change)]} for change in (
+            {"scope": ["all"]}, {"scope": ["own_dept", "FIN"]}, {"scope": ["*"]}, {"scope": "FIN"}, {"scope": ["가" * 32]}, {"scope": ["가" * 33]},
+            {"actions": ["approve"]}, {"actions": ["extend"]})),
+        *({"rules": [_rule(who={"roles": ["ADMIN"]} | who)]} for who in (
+            {"depts": ["*"]}, {"depts": ["*", "HR"]}, {"depts": ["own_dept"]}, {"users": ["*"]}, {"users": ["*", UUID]},
+            {"users": [UUID.upper()]}, {"users": [UUID.replace("-", "")]}, {"users": [UUID + "\n"]})),
+    ],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},
         {"active_pack": "hr", "active_packs": ["hr"]},
@@ -299,6 +316,7 @@ WHITESPACE: dict[str, list] = {
     "document_review_cycle": [
         {"default_months": 6, "expiry_notice_days": 30, "rules": [{"doc_types": ["ojt_guide"], "chapters": [chapter], "months": 6}]}
         for c in (*STRIPPED, *KEPT) for chapter in (c + "ch01", "ch01" + c, "ch" + c + "01")],
+    "document_permissions": [{"rules": [_rule(scope=[code])]} for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
     "active_packs": [{"active_pack": p, "active_packs": ["base", p]} for c in (*STRIPPED, *KEPT) for p in (c + "hr", "hr" + c)],
 }
 
