@@ -40,3 +40,28 @@ def test_opening_a_pending_version_is_always_one_view_and_a_blocked_one_is_none(
                 await conn.close()
 
     asyncio.run(run())
+
+
+def test_a_pending_header_longer_than_what_the_list_reads_is_answered_alike_everywhere():
+    """머리말이 목록이 읽는 길이(4,096자)를 넘는 판: 목록 · 버튼 · 변경점 · 반려가 모두 못 읽은 것으로 봄. 전사 관리자만 지나감."""
+    async def run():
+        async with seeded() as db:
+            await db.owner.execute("UPDATE document_version SET raw_markdown = replace(replace(raw_markdown, 'title: R-SELF 문서', 'title: ' || repeat('가', 5000)),"
+                                   " 'doc_type: ojt_guide', 'doc_type: official_policy') WHERE version_id = $1", VERSIONS["R-SELF", "v1.0"])
+            conn = await asyncpg.connect(db.dsn("rag_app"), server_settings={"timezone": "Asia/Seoul"})
+            try:
+                call = Tries(conn)
+                only_ojt = {"doc_types": ["ojt_guide"], "can_approve": True, "can_reject": True}
+                call.rules([ADMIN_ALL], {"roles": {"ADMIN": {"scope": "all", **only_ojt}, "DEPT_MANAGER": {"scope": "own_dept", **only_ojt}}})
+
+                async def seen(actor: str) -> tuple:
+                    listed = await call(actor, "GET", "?view=review")
+                    row = next((d for d in listed["body"]["documents"] if d["doc_id"] == "R-SELF"), None)
+                    rejected = await call(actor, "POST", diff("R-SELF", "v1.0").replace("diff", "reject"), {"reason": "길이 시험"})
+                    return row and row["pending"]["can_reject"], (await call(actor, "GET", diff("R-SELF", "v1.0")))["status"], rejected["status"]
+                assert await seen("admin") == (True, 200, 200)
+                assert await seen("fin") == (None, 404, 404)
+            finally:
+                await conn.close()
+
+    asyncio.run(run())

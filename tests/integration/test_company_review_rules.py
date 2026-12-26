@@ -83,7 +83,7 @@ def test_each_company_changes_who_uploads_and_reviews_without_a_restart(monkeypa
             assert (await c.upload("fin", "FIN"), await c.upload("fin", "FIN", "official_policy"), await c.upload("emp", "HR")) == ("게시", "검수", 403)
 
             await c.save(DA)  # 모두 검수, 지정 검수자만
-            assert (await c.upload("admin", "HR"), await c.waiting("fin")) == ("검수", []) and await c.waiting("picked") == ["R-C", "R-SELF"]
+            assert (await c.upload("admin", "HR"), await c.waiting("fin")) == ("검수", []) and await c.waiting("picked") == ["R-A-OUT", "R-C", "R-SELF"]  # 인사팀이라 인사팀만 읽는 A급도
 
             for rules in COMPANIES.values():  # 화면이 받는 값과 접수의 답
                 await c.save(rules)
