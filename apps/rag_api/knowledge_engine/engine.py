@@ -431,7 +431,7 @@ class KnowledgeEngine:
 
     async def hidden_doc_ids(self, doc_ids: list[str], who: Reader, *, today: date) -> dict[str, str]:
         """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서 → 등급(약속서 00 4.2 "볼 수 없는 문서", 감사 ACL_DENIED 대상,
-        등급은 감사 reason). 없는 ID·현행이 아닌 문서·다른 팩 문서는 빠짐. user·ACTIVE·비ADMIN 이 아니면 빈 값. 순서는 받은 대로."""
+        등급은 감사 reason). 없는 ID·현행이 아닌 문서·다른 팩 문서는 빠짐. user·ACTIVE 가 아니면 빈 값. 순서는 받은 대로."""
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
             return {}
@@ -445,7 +445,7 @@ class KnowledgeEngine:
         return {r["doc_id"] for r in rows if review_due_on(r, cycle) < today}
 
     async def discoverable_hints(self, q: str, who: Reader, *, today: date) -> list[DiscoverHint]:
-        """볼 수 없는 공개 표시 문서 중 제목이 질의와 겹치는 것(설계 §3). user·ACTIVE·비ADMIN 이 아니면 빈 목록."""
+        """볼 수 없는 공개 표시 문서 중 제목이 질의와 겹치는 것(설계 §3). user·ACTIVE 가 아니면 빈 목록."""
         packs = active_packs(who.ctx, False)
         if hidden_predicate(who, packs, today) is None:
             return []

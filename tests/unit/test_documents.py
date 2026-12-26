@@ -56,9 +56,8 @@ def version(tag, current=False, allowed="ALL_EMP", eff=date(2026, 1, 1), eff_to=
 
 class Pool:
     """판 목록·본문·거부 조회 결과를 공급하고 감사 INSERT 를 모읍니다."""
-    def __init__(self, versions=(), bodies=None, denied=None, chunk=None, audit_fail=False, admin_target=None):
+    def __init__(self, versions=(), bodies=None, denied=None, chunk=None, audit_fail=False):
         self.versions, self.bodies, self.denied, self.chunk = list(versions), bodies or {}, denied, chunk
-        self.admin_target = admin_target
         self.audit, self.audit_fail, self.sqls, self.args = [], audit_fail, [], []
 
     async def fetch(self, sql, *args):
@@ -72,8 +71,6 @@ class Pool:
         self.args.append(args)
         if "is_discoverable" in sql:
             return self.denied
-        if "NOT (d.security_level <> 'A' OR" in sql:
-            return self.admin_target
         version_id = args[-2]  # 값은 where 의 값들, doc_id, version_id, chunk_id 순
         return self.bodies.get(version_id) and {**self.bodies[version_id], **(self.chunk or {"chunk_id": None, "section_path": None, "content": None})}
 
@@ -440,17 +437,21 @@ def test_discoverable_active_account_gets_403_with_cooperation_text_and_audit():
                                                      '"reason": "dept_forbidden", "via": "direct_view"}', "10.0.0.1")]
 
 
+@pytest.mark.parametrize("who", [FIN, ADMIN], ids=["staff", "admin"])
 @pytest.mark.parametrize("level, asked, asked_current, doc_version, via, reason", [
     ("A", None, None, None, "direct_view", "grade_a_denied"),          # A급 현행
+    ("A", "v1.0", False, "v1.0", "archive_view", "grade_a_denied"),
     ("B", "v1.0", False, "v1.0", "archive_view", "dept_forbidden"),    # 볼 수 없는 문서의 있는 지난 판 지목
     ("B", "v2.0", True, "v2.0", "direct_view", "dept_forbidden"),     # 현행 판을 판 이름으로 지목
     ("B", None, None, "v9.9", "direct_view", "dept_forbidden"),       # 없는 판 지목: 넣은 판 이름을 감사에 쓰지 않음
 ])
-def test_document_gate_denial_audit_has_via_reason_and_role(level, asked, asked_current, doc_version, via, reason):
-    pool = Pool(denied=denied(level=level, asked=asked, asked_current=asked_current))
-    error(pool, doc_id="HR-1", doc_version=doc_version)
-    assert len(pool.sqls) == 2 and "av.doc_version" in pool.sqls[-1]  # 요청한 판과 등급도 같은 거부 조회 하나로
-    expected = {"doc_id": "HR-1", "trace_id": "doc-test", "actor_role": "employee", "reason": reason, "via": via}
+def test_document_gate_denial_audit_has_via_reason_and_role(who, level, asked, asked_current, doc_version, via, reason):
+    """시스템 관리자도 같은 길: 거부 조회 하나, 같은 기록."""
+    pool = Pool(denied=denied(False, level, asked, asked_current))
+    blocked, absent = (error(p, c=who, doc_id="HR-1", doc_version=doc_version) for p in (pool, Pool()))
+    assert (blocked.http_status, blocked.code, blocked.message, blocked.extra) == (404, absent.code, absent.message, absent.extra)
+    assert len(pool.sqls) == 2 and "av.doc_version" in pool.sqls[-1] and "raw_markdown" not in pool.sqls[-1]  # 요청한 판과 등급도 같은 거부 조회 하나로
+    expected = {"doc_id": "HR-1", "trace_id": "doc-test", "actor_role": who.role.lower(), "reason": reason, "via": via}
     if via == "archive_view":
         expected["doc_version"] = asked
     (action, actor, target, detail, ip), = pool.audit
@@ -502,27 +503,6 @@ def test_not_discoverable_is_404_same_body_as_missing_and_audited():
     a, b = error(hidden, doc_id="HR-1"), error(missing, doc_id="HR-1")
     assert (a.http_status, a.code, a.message, a.extra) == (b.http_status, b.code, b.message, b.extra)  # 존재를 알 수 없음
     assert len(hidden.audit) == 1 and missing.audit == []  # 없는 문서는 거짓 기록이라 안 남김
-
-
-@pytest.mark.parametrize("tag, is_current, via", [
-    (None, True, "direct_view"),
-    ("v2.0", True, "direct_view"),
-    ("v1.0", False, "archive_view"),
-])
-def test_admin_denial_audits_an_existing_target_without_reading_its_header(tag, is_current, via):
-    pool = Pool(admin_target={"doc_version": tag or "v2.0", "is_current": is_current})
-    missing = Pool()
-    blocked = error(pool, c=ADMIN, doc_id="HR-1", doc_version=tag)
-    absent = error(missing, c=ADMIN, doc_id="HR-1", doc_version=tag)
-    assert (blocked.http_status, blocked.code, blocked.message, blocked.extra) == (404, absent.code, absent.message, absent.extra)
-    assert missing.audit == []
-    assert "raw_markdown" not in pool.sqls[-1] and "is_discoverable" not in pool.sqls[-1]
-    assert pool.args[-1] == (TODAY, "HR-1", ["base", "it_service", "benchmark"], ["FIN"], tag)
-    expected = {"doc_id": "HR-1", "trace_id": "doc-test", "actor_role": "admin", "reason": "grade_a_denied", "via": via}
-    if not is_current:
-        expected["doc_version"] = tag
-    (action, actor, target, detail, ip), = pool.audit
-    assert (action, actor, target, json.loads(detail), ip) == ("acl_denied", UID, None, expected, "10.0.0.1")
 
 
 def test_audit_failure_does_not_change_response(caplog):
@@ -621,15 +601,15 @@ def test_responses_do_not_wait_for_the_audit_write_but_the_row_is_written_eventu
         assert err.http_status == status and [r[0] for r in rows] == ["acl_denied"], kind
 
 
-@pytest.mark.parametrize("denied", [False, True])
-def test_success_and_admin_a_denial_return_before_audit_insert(denied):
+@pytest.mark.parametrize("blocked", [False, True])
+def test_success_and_admin_a_denial_return_before_audit_insert(blocked):
     async def go():
         cur = version("v1.0", current=True)
-        pool = (SlowAuditPool(admin_target={"is_current": True}) if denied else
+        pool = (SlowAuditPool(denied=denied(False, "A")) if blocked else
                 SlowAuditPool([cur], body_for(cur)))
         pool.release = asyncio.Event()
         call = service.view(Engine(), pool, DISPLAY, RULES, "D", None, None, default_reader(ADMIN), "doc-test", ip=None, today=TODAY)
-        if denied:
+        if blocked:
             with pytest.raises(ApiError) as error:
                 await asyncio.wait_for(call, 1)
             assert error.value.http_status == 404
@@ -639,7 +619,7 @@ def test_success_and_admin_a_denial_return_before_audit_insert(denied):
         assert pool.started == 1 and pool.audit == []
         pool.release.set()
         await later.drain()
-        assert [row[0] for row in pool.audit] == ["acl_denied" if denied else "doc_view"]
+        assert [row[0] for row in pool.audit] == ["acl_denied" if blocked else "doc_view"]
     asyncio.run(go())
 
 

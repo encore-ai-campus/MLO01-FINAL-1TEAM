@@ -12,6 +12,7 @@ from rag_shared.policy.protection import ADMIN, GRADE_A, Gate, withheld
 from rag_shared.policy.who import has_role, own_dept, who_is
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
 from rag_shared.sql import Sql, joined
+from rag_shared.version_header import header_or_empty
 
 if TYPE_CHECKING:  # 설정의 등록부가 이 파일을 부름
     from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
@@ -144,6 +145,12 @@ def can_view_version(v: Viewer, meta: Mapping[str, Any], document_level: str) ->
     if not readable_depts(meta):
         return False
     return can_view(v, {"security_level": version_level(meta, document_level), "allowed_depts": meta["allowed_depts"], "doc_type": version_doc_type(meta)})
+
+
+def can_open_version(v: Viewer, row: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> bool:
+    """문서의 지금 값은 이미 지난(`view_sql`) 행의 판을 열 수 있는지: 현행이면 그대로, 지난 판이면 머리말도 봄(5차 회신 2번).
+    `row` 는 `is_current` · `security_level` · `head`(판의 앞 HEAD_CHARS 자). `meta` 는 부르는 쪽이 이미 읽은 머리말."""
+    return row["is_current"] or can_view_version(v, header_or_empty(row["head"]) if meta is None else meta, row["security_level"])
 
 
 def _group_sql(group: Group, d: str) -> Sql:

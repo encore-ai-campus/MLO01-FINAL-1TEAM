@@ -8,7 +8,7 @@ from uuid import UUID
 
 from rag_api.contracts.feedback_review import FeedbackUpdateRequest, FeedbackUpdateResponse
 from rag_api.documents.admin.common import _conflict
-from rag_api.feedback import detail
+from rag_api.feedback import detail, review
 from rag_api.feedback.service import protect_texts
 from rag_api.shared.column_update import RowUpdate, changed, update_changed
 from rag_shared.sql import Sql
@@ -45,7 +45,8 @@ def golden_changes(row, wanted: bool | None, cited: list, at: datetime) -> dict:
     """후보 표시 변경. 켤 때 인용이 없거나 등급을 모르는 인용(계보 미확인 · 머리말 손상)이 있으면 409. 못 보는 A · B급은 받음."""
     if wanted is None or wanted == row["is_golden_candidate"]:
         return {}
-    if wanted and not (cited and all(judgment.levels for *_, judgment in cited)):
+    evidence = review.golden_evidence(cited)
+    if wanted and not (evidence and all(judgment.levels for *_, judgment in evidence)):
         raise _conflict("GOLDEN_EVIDENCE_UNVERIFIED", "근거를 확인할 수 없는 신고는 Golden QA 후보로 표시할 수 없습니다.")
     return {"is_golden_candidate": wanted, "golden_candidate_at": at if wanted else None}
 

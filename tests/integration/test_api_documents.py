@@ -562,20 +562,16 @@ def test_admin_cannot_see_a_grade_outside_own_departments(api):
                 ({"doc_version": "v1.0"}, {"via": "archive_view", "doc_version": "v1.0"}),
                 ({"doc_version": "v0.8"}, {"via": "archive_view", "doc_version": "v0.8"}),
                 ({"doc_version": "v0.7"}, {"via": "archive_view", "doc_version": "v0.7"}),
-                ({"doc_version": "v9.9"}, None),
+                ({"doc_version": "v9.9"}, {"via": "direct_view"}),  # 없는 판: 직원과 같게 문서만 남김
             ):
                 blocked = await open_doc(client, "admin", "V-NARROW", **params)
                 body = blocked.json()["error"]
                 trace = body["trace_id"]
                 assert blocked.status_code == 404 and body == {**missing_body, "trace_id": trace}
-                rows = await audit_rows(conn, trace)
-                if detail is None:
-                    assert rows == []
-                else:
-                    row, = rows
-                    assert row["actor_user_id"] == admin and row["target_user_id"] is None
-                    assert json.loads(row["detail"]) == {"doc_id": "V-NARROW", "trace_id": trace, "actor_role": "admin",
-                                                         "reason": "grade_a_denied", **detail}
+                row, = await audit_rows(conn, trace)
+                assert row["actor_user_id"] == admin and row["target_user_id"] is None
+                assert json.loads(row["detail"]) == {"doc_id": "V-NARROW", "trace_id": trace, "actor_role": "admin",
+                                                     "reason": "grade_a_denied", **detail}
             found = await client.post("/api/v1/search/documents", json={"query": "제목#V-NARROW 조항 본문", "limit": 30},
                                       headers=headers(WHO["admin"]))
             assert "V-NARROW" not in {d["doc_id"] for d in found.json()["documents"]}

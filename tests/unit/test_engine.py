@@ -632,9 +632,8 @@ TITLES = [{"doc_id": "D1", "title": "급여 지급 규정", "dept_name": "인사
     AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=datetime(2026, 11, 21)),
     AuthContext(principal_type="system", active_pack="it_service", snapshot_at=datetime(2026, 11, 21)),
     AuthContext(principal_type="user", status="PENDING", dept_code="HR", active_pack="it_service", snapshot_at=datetime(2026, 11, 21)),
-    AuthContext(principal_type="user", status="ACTIVE", role="ADMIN", active_pack="it_service", snapshot_at=datetime(2026, 11, 21)),
 ])
-def test_discoverable_hints_only_for_active_non_admin(who):
+def test_discoverable_hints_only_for_active_users(who):
     p = FakePorts(discoverable=TITLES)
     assert asyncio.run(p.engine().discoverable_hints("지출결의서 규정", default_reader(who), today=D1)) == []
     assert "discoverable" not in p.calls

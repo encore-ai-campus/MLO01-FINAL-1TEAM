@@ -25,7 +25,7 @@ from rag_shared.version_header import body_of
 # answer_trace_id: 칸이 없는 DB(증분 20261226_04 전)에서도 NULL 로 읽힘
 DETAIL_SQL = """
 SELECT to_jsonb(f) ->> 'trace_id' AS answer_trace_id, f.feedback_id, f.created_at, f.feedback_type, f.review_status, f.dept_code, f.query_text, f.comment,
-       f.answer_snapshot, f.cited_chunk_ids, f.resolved_by, f.resolved_at, f.resolution_note,
+       f.answer_snapshot, f.cited_chunk_ids, f.cited_version_ids, f.resolved_by, f.resolved_at, f.resolution_note,
        f.is_golden_candidate, f.golden_candidate_at, u.user_id AS reporter_id, u.name AS reporter_name
 FROM answer_feedback f LEFT JOIN user_account u ON u.user_id = f.user_id
 WHERE {where} AND f.feedback_id = {feedback_id}
@@ -68,7 +68,7 @@ class Caller:
 @dataclass
 class Loaded:
     row: dict
-    cited: list  # (chunk_id, 인용 행 또는 None, Judgment), 저장 순서
+    cited: list  # (chunk_id, 판 행 또는 None, Judgment), 저장 순서. 번호 없는 근거는 chunk_id 가 None
     bodies: dict  # chunk_id → BODIES_SQL 행(볼 수 있는 인용만)
     at: datetime | None = None  # 읽은 시각(현행 판 판정 · 처리 시각이 같은 값을 씀)
 
@@ -82,7 +82,7 @@ async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -
     if row is None:
         raise ApiError(404, "NOT_FOUND", "신고를 찾을 수 없습니다.")
     cited = review.cited_of(row, await review.judge_citations(conn, caller.who, [row], at))
-    visible = [(chunk_id, cited_row["cited_version_id"]) for chunk_id, cited_row, judgment in cited if judgment.state == "visible"]
+    visible = [(chunk_id, cited_row["cited_version_id"]) for chunk_id, cited_row, judgment in cited if chunk_id is not None and judgment.state == "visible"]
     bodies = {}
     if visible:
         where = acl_predicate(caller.who, active_packs(ctx, False), at.astimezone(KST).date(), gate=Gate.READ)

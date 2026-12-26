@@ -428,7 +428,10 @@ def test_a_report_after_moving_to_another_department(clock):
                 assert (await seen(fin, [a_fin[0]], a))[:2] == ("답변 글", [True])
                 assert await seen(admin, [b_old[0]], [(*b_old, "B")]) == ("답변 글", [True], [], True, [])  # 답변이 보인 지난 판
                 assert await seen(admin, [b_old[0]], b) == (None, [], [], True, [])  # 답변이 보인 판과 다른 판을 적음
-                assert await seen(admin, [hr_old[0]], [(*hr_doc, "B")]) == (None, [True], [], True, [])  # 읽을 수 있어도 답변이 보인 판은 빠짐
+                assert await seen(admin, [hr_old[0]], [(*hr_doc, "B")]) == ("답변 글", [True], [], True, [])  # 답변이 보인 판이 빠졌지만 검수자는 읽을 수 있음
+                assert await seen(admin, [hr_doc[0]], [(*hr_doc, "B"), *b]) == ("답변 글", [True], [], True, [])
+                assert await seen(hr, [hr_doc[0]], [(*hr_doc, "B"), *b]) == ("답변 글", [True], [], True, ["dept_forbidden"])  # 빠진 B급은 응답에 없고 감사에만
+                assert await seen(admin, [hr_doc[0]], [(*hr_doc, "B"), *a]) == (None, [True], [], True, ["grade_a_denied"])
                 assert await seen(admin, [hr_old[0]]) == ("답변 글", [True], [], True, [])
                 assert await seen(admin, [b_fin[0]]) == (None, [], [], True, [])  # 이어진 답변이 없음: 받은 적이 있는지 모름
                 assert await seen(admin, [open_doc[0]]) == ("답변 글", [True], [], True, [])

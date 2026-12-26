@@ -1,12 +1,15 @@
 """이 사람이 이 문서를 볼 수 있는지는 `rag_shared/policy/document_view.py` 한 곳만 정한다. 다른 파일은 `can_view` · `view_sql` 에 묻는다.
 
-글자가 아니라 코드 구조를 읽는다. 세 가지를 찾고, 볼 수 있는지를 정하는 것이 아니면 까닭을 적는다.
+글자가 아니라 코드 구조를 읽는다. 다음을 찾고, 볼 수 있는지를 정하는 것이 아니면 까닭을 적는다.
 - 요청자의 겸직 부서(`.extra_depts`)를 읽음: 자기 부서를 모두 모으는 자리는 여기뿐이어야 함.
 - 요청자의 부서나 문서의 열람 부서(담은 이름 포함)를 견주거나 집합으로 겹침.
+- 볼 수 있는 범위를 요청의 규칙(`request_reader`) 밖에서 만들거나 넓힘: `document_view` 의 `viewer` · `reader` · `Viewer` · `EVERY_DEPT` · `Group` 을 가져옴(모듈째 포함),
+  `Viewer(…)` · `Reader(…)` 를 손으로 만듦, `any_dept` · `any_type` · `among` · `every_dept` · `groups` · `grade_a` 를 읽거나 바꿔 넣음.
+- SQL 글에서 문서의 종류를 목록과 견줌(`doc_type = ANY` · `IN`). 규칙이 부서와 종류를 함께 보므로 종류만 따로 보면 틀림.
 - SQL 글에서 `allowed_depts` 를 겹침 · 포함 · `ANY` · `ALL` 로 견주거나(형 바꿈 · 괄호 포함) `unnest` · `array_position` 으로 품.
 함수 안의 식뿐 아니라 파일과 클래스에 바로 적은 식도 봄.
 못 잡는 모양: 다른 함수에 부서를 인자로 넘겨 거기서 견주는 것, 글을 이어 붙여 만든 열 이름, SQL 에서 `AS` 로 바꾼 이름과 `array_length` · `cardinality` 같은
-다른 배열 함수, 파이썬의 `.count` · `.index` · `getattr` · `match`, 함수 밖에서 담은 이름을 함수 안에서 견주는 것.
+다른 배열 함수, 이름을 글로 적어 가져오는 것(`importlib`), 파이썬의 `.count` · `.index` · `getattr` · `match`, 함수 밖에서 담은 이름을 함수 안에서 견주는 것.
 """
 import ast
 import re
@@ -22,6 +25,8 @@ ORDER = "볼 수 있는 것으로 거른 뒤 보여 주는 차례와 기준 부�
 SAME = "두 열람 값이 같은지. 요청자를 보지 않음"
 GUARD = "DB 의 제약이 이 글 그대로인지. 문서를 보지 않음"
 REAL = "부서 표에 있는 코드인지. 요청자를 보지 않음"
+TYPE = "넘겨받은 범위의 형 표기. 만들지 않음"
+SCREEN = "사전 화면(시스템 관리자): 출처 문서의 A급만 가림. 용어의 부서는 그 화면의 권한이 정함"
 ALLOWED = {
     ("rag_api/auth/account_operations.py", "'\\x00' in data.dept_code"): SHAPE,
     ("rag_api/settings/ojt.py", "ctx.extra_depts"): SHAPE,
@@ -49,6 +54,19 @@ ALLOWED = {
     ("rag_pipeline/pack_knowledge_input.py", "{code for row in (*(doc.meta for doc in docs), *concepts) for code in (row['dept_owner'], *row['allowed_depts'])} - WHOLE.keys()"): REAL,
     ("rag_shared/source_check.py", "d not in departments"): REAL,
     ("rag_shared/db_contract_v24.py", "array_position(accepted_allowed_depts"): GUARD,
+    ("rag_shared/policy_settings/__init__.py", "import reader"): "요청에 고정한 설정으로 범위를 만드는 `request_reader`. 여기뿐이어야 함",
+    ("rag_shared/concept_access.py", "import Viewer"): TYPE,
+    ("rag_api/knowledge_engine/acl.py", "import Viewer"): TYPE,
+    ("rag_api/feedback/review.py", "import Viewer"): TYPE,
+    ("rag_api/search/archive.py", "import Viewer"): TYPE,
+    ("rag_api/documents/admin/access.py", "import Viewer"): TYPE,
+    ("rag_shared/concept_access.py", ".any_type"): "출처 문서가 없는 용어: 종류가 없어 부서와 A급만 봄",
+    ("rag_api/settings/ontology_admin.py", ".any_dept"): SCREEN,
+    ("rag_api/settings/ontology_candidates.py", ".any_dept"): SCREEN,
+    ("rag_api/knowledge_engine/acl.py", ".among"): "참고 사례를 빼고 찾을 때 SQL 을 짧게 함. 뺀 종류는 옆의 조건이 막아 넓어지지 않음",
+    ("rag_api/knowledge_engine/acl.py", ".groups"): "묶음의 수만 셈(번호 먼저 읽기)",
+    ("rag_api/knowledge_engine/acl.py", "doc_type = ANY"): "찾기의 종류 필터. 보기 조건 위에 좁히기만 함",
+    ("rag_shared/policy/permission_sql.py", "doc_type = ANY"): "권한 규칙의 종류. 볼 수 있는지는 `view_sql` 이 따로 봄",
     ("rag_shared/source_check.py", "d in WHOLE"): "등급과 열람 부서의 짝",
     ("rag_shared/source_check.py", "d not in WHOLE"): "등급과 열람 부서의 짝",
 }
@@ -58,6 +76,28 @@ SETS = {"isdisjoint", "intersection", "issubset", "issuperset", "union", "differ
 CAST = r"(?:\s*::\s*\w+(?:\[\])?)?"
 SQL = re.compile(rf"allowed_depts{CAST}\s*\)*{CAST}\s*(?:&&|@>|<@)[^A-Z]{{0,20}}|(?:&&|@>|<@)\s*\(*\s*[\w.$]*allowed_depts"
                  rf"|\S+\s*(?:=|<>|!=)\s*(?:ANY|ALL|SOME)\s*\(+\s*[\w.$]*allowed_depts{CAST}\s*\)|(?:unnest|array_positions?)\s*\(+\s*[\w.$]*allowed_depts", re.I)
+
+KINDS = re.compile(rf"doc_type{CAST}\s*\)*{CAST}\s*(?:(?:=|<>|!=)\s*(?:ANY|ALL|SOME)|(?:NOT\s+)?IN)\b", re.I)
+MODULE, MAKES, RANGE = "document_view", {"viewer", "reader", "Viewer", "EVERY_DEPT", "Group", "*"}, {"any_dept", "any_type", "among", "every_dept", "groups", "grade_a"}
+
+
+def _ranges(tree: ast.AST) -> set[str]:
+    """볼 수 있는 범위를 만들거나 넓히거나 들여다보는 자리."""
+    found, called = set(), {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    own = set()  # 이 파일에서 `document_view` 의 Viewer · Reader 를 부르는 이름
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[-1] == MODULE:
+            found |= {f"import {a.name}" for a in n.names if a.name in MAKES}
+            own |= {a.asname or a.name for a in n.names if a.name in ("Viewer", "Reader")}
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            found |= {f"import {MODULE}" for a in n.names if a.name.split(".")[-1] == MODULE}
+        elif isinstance(n, ast.Attribute) and (n.attr == MODULE or n.attr in RANGE and not (n.attr == "groups" and id(n) in called)):  # `match.groups()` 는 정규식
+            found.add(f".{n.attr}")
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            found |= {f"{n.func.id}(…)"} if isinstance(n.func, ast.Name) and n.func.id in own else set()
+            found |= {f"{k.arg}=" for k in n.keywords if k.arg in ("groups", "grade_a")}
+    return found
 
 
 def _taken(node: ast.AST) -> str | None:
@@ -125,7 +165,7 @@ def view_checks(source: str) -> set[str]:
     docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
     texts = ["".join(p.value if isinstance(p, ast.Constant) else "$" for p in n.values) if isinstance(n, ast.JoinedStr) else n.value
              for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) or (isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs)]
-    found = {" ".join(m.group().split()) for text in texts for m in SQL.finditer(text)}
+    found = {" ".join(m.group().split()) for text in texts for pattern in (SQL, KINDS) for m in pattern.finditer(text)} | _ranges(tree)
     for nodes in ([*_outside_functions(tree)], *([*ast.walk(n)] for n in ast.walk(tree) if isinstance(n, FUNCTIONS))):
         names = _held(nodes)
         found |= {ast.unparse(n) for n in nodes if _compares(n, names)}
@@ -167,8 +207,23 @@ def test_asking_or_passing_the_values_on_is_not_a_check(body):
     assert not view_checks(f"def f(ctx, doc, form, body):\n    {body}\n")
 
 
-def test_the_range_is_made_only_from_the_rules_of_the_request():
-    """볼 수 있는 범위(`viewer` · `reader`)를 만드는 곳은 `request_reader` 하나. 다른 파일이 기본 규칙이나 옛 규칙으로 만들면 회사가 닫은 문서가 열림."""
-    made = {path.relative_to(APPS).as_posix() for path in APPS.rglob("*.py") for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(n, ast.ImportFrom) and n.module == "rag_shared.policy.document_view" and {a.name for a in n.names} & {"viewer", "reader"}}
-    assert made == {"rag_shared/policy_settings/__init__.py"}
+@pytest.mark.parametrize("source", [
+    "from rag_shared.policy import document_view as dv\ndef f(ctx):\n    return dv.reader(ctx, DEFAULTS['document_view_permissions'])", "import rag_shared.policy.document_view\n",
+    "from rag_shared import policy\ndef f(ctx, rules):\n    return policy.document_view.reader(ctx, rules)", "from rag_shared.policy.document_view import reader as made",
+    "from rag_shared.policy.document_view import *", "from .document_view import viewer", "from rag_shared.policy.document_view import EVERY_DEPT",
+    "def f(who):\n    return view_sql(who.view.any_dept())", "def f(who, doc):\n    return can_view(who.view.any_type(), doc)", "widen = Viewer.any_dept",
+    "def f(who, doc):\n    return any(doc['doc_type'] in (g.doc_types or ()) for g in who.view.groups)", "def f(who, depts):\n    return replace(who.view, grade_a=depts)",
+    "def f():\n    return 'SELECT 1 FROM document d WHERE d.doc_type = ANY($1)'", "def f():\n    return 'WHERE (d.doc_type)::text <> ALL($1)'", "def f():\n    return 'WHERE d.doc_type NOT IN ($1)'",
+])
+def test_a_range_made_or_widened_outside_the_request_is_caught(source):
+    """다른 파일이 기본 규칙이나 옛 규칙으로 범위를 만들거나 넓히면 회사가 닫은 문서가 열림."""
+    assert view_checks(source)
+
+
+def test_a_file_that_may_name_the_type_may_not_build_it():
+    """형 표기로 `Viewer` · `Reader` 를 가져온 파일도 손으로 만들면 따로 걸림(허용 목록에 없음). 이름이 같은 다른 것은 아님."""
+    head = "from rag_shared.policy.document_view import Reader, Viewer\n"
+    assert view_checks(head + "def f(v: Viewer) -> Reader: ...") == {"import Viewer"}
+    assert view_checks(head + "def f(ctx, g):\n    return Reader(ctx, Viewer((g,), ()))") == {"import Viewer", "Viewer(…)", "Reader(…)"}
+    assert not [check for _, check in ALLOWED if check.endswith("(…)")]
+    assert not view_checks("from rag_api.audit import view\ndef f(m, reader):\n    return view.Viewer(m.groups()), reader.find()")

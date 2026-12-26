@@ -462,7 +462,7 @@ class DocumentStore:
         return [r["version_id"] for r in await _fetch(self.pool, VISIBLE_VERSIONS_SQL, where=predicate(flt), limit=limit)]
 
     async def hidden_docs(self, who: Reader, packs: list[str], today: date, doc_ids: Sequence[str]) -> dict[str, str]:
-        """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서 → 등급(user·ACTIVE·비ADMIN 만)."""
+        """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서 → 등급(user·ACTIVE 만)."""
         hidden = hidden_predicate(who, packs, today)
         ids = list(dict.fromkeys(doc_ids))
         if hidden is None or not ids:
@@ -471,7 +471,7 @@ class DocumentStore:
         return {r["doc_id"]: r["security_level"] for r in await _fetch(self.pool, VISIBLE_DOCS_SQL, where=where)}
 
     async def discoverable(self, who: Reader, packs: list[str], today: date) -> list[dict]:
-        """존재 공개 안내 후보(user·ACTIVE·비ADMIN 만)."""
+        """존재 공개 안내 후보(user·ACTIVE 만)."""
         hidden = hidden_predicate(who, packs, today)
         if hidden is None:
             return []

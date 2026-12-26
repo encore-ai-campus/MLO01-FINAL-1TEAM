@@ -125,7 +125,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         return rules.groupware_guide_default
 
     async def discoverable() -> list:
-        """존재 공개 안내(03B 3.3). 근거 부족·답변 모두, 근거 건수와 관계없이(7차 회신 2.3절). 대상 판정(ACTIVE 비ADMIN)·
+        """존재 공개 안내(03B 3.3). 근거 부족·답변 모두, 근거 건수와 관계없이(7차 회신 2.3절). 대상 판정(승인된 사용자)·
         볼 수 없는 문서만은 엔진이 함. 대체 응답에도 붙임(LLM 이 죽어도 협조전 안내가 빠지지 않게, 백엔드 결정).
         멀티턴 재작성 시 원 질문 + 재작성 질문 합집합 보강(P1-1)."""
         hints = list(await engine.discoverable_hints(req.question, who, today=today))

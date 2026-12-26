@@ -94,14 +94,15 @@ def test_visible_predicate_has_no_current_condition():
 
 
 @pytest.mark.parametrize("c", [ctx("anonymous"), ctx(status="PENDING", dept="HR"), ctx(status="REVISION_REQ", dept="HR"),
-                               ctx(status="REJECTED", dept="HR"), ctx("system"), ctx(status="ACTIVE", role="ADMIN")])
-def test_hidden_predicate_only_for_active_non_admin(c):
+                               ctx(status="REJECTED", dept="HR"), ctx("system")])
+def test_hidden_predicate_only_for_active_users(c):
     assert hidden_predicate(default_reader(c), ["base"], TODAY) is None
 
 
 @pytest.mark.parametrize("c", [ctx("anonymous"), ctx(status="PENDING", dept="HR"), ctx(status="REVISION_REQ", dept="HR"), ctx(status="REJECTED", dept="HR"),
-                               ctx("system"), ctx(status="ACTIVE", dept="HR"), ctx(status="ACTIVE", dept="HR", extra=["FIN"])])
-def test_denied_predicate_covers_every_non_admin_requester(c):
+                               ctx("system"), ctx(status="ACTIVE", dept="HR"), ctx(status="ACTIVE", dept="HR", extra=["FIN"]),
+                               ctx(status="ACTIVE", role="ADMIN"), ctx(status="ACTIVE", role="ADMIN", dept="HR")])
+def test_denied_predicate_covers_every_requester(c):
     """원문 보기의 거부 판정은 존재 공개 안내와 달리 비로그인·승인 전·system 도 "볼 수 없는 문서"를 가림. 안내 대상(ACTIVE)만 hidden 이 같은 조각."""
     packs, hidden = ["base", "it_service"], Sql(" AND ") + not_view_sql(default_reader(c).view)
     p = denied_predicate(default_reader(c), packs, TODAY)
@@ -110,8 +111,7 @@ def test_denied_predicate_covers_every_non_admin_requester(c):
     assert denied_predicate(default_reader(c), [*packs, "benchmark"], TODAY) == Sql(CUR + PACK, (TODAY, [*packs, "benchmark"])) + hidden
 
 
-def test_denied_predicate_is_none_for_admin_and_honors_aliases():
-    assert denied_predicate(default_reader(ctx(status="ACTIVE", role="ADMIN")), ["base"], TODAY) is None
+def test_denied_predicate_honors_aliases():
     assert denied_predicate(default_reader(ctx("anonymous")), ["base"], TODAY, d="x", v="y").text.startswith(
         "x.current_version_id = y.version_id AND y.version_status = 'active' AND (y.effective_to IS NULL OR y.effective_to >= $?)")
 

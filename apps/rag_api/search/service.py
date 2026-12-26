@@ -77,7 +77,7 @@ async def search_documents(engine: KnowledgeEngine, settings: DisplaySettings, r
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in res.chunks], who, today=today, cycle=settings.review_cycle)
     hits = group(res.chunks, departments, cfg.snippets_per_doc, cfg.snippet_chars, today, stale)
     documents = [h for h in hits if h.doc_type not in (TEMPLATE, CASE)]
-    # 존재 공개 안내는 결과 건수와 관계없이 첫 쪽에(7차 회신 2.3절). 대상 판정(ACTIVE 비ADMIN)·볼 수 없는 문서만은 엔진이 함
+    # 존재 공개 안내는 결과 건수와 관계없이 첫 쪽에(7차 회신 2.3절). 대상 판정(승인된 사용자)·볼 수 없는 문서만은 엔진이 함
     notices = discoverable_notices(await engine.discoverable_hints(req.query, who, today=today), departments,
                                    rules.cooperation_request) if first else []
     end = offset + req.limit
