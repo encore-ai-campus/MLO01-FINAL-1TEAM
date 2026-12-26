@@ -19,7 +19,7 @@ from rag_api.knowledge_engine.ports import IndexUnavailable, KeywordHit, VectorH
 from rag_api.knowledge_engine.term_stats import TermStats, evidence_union_coverage, top_coverage_chunks
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.qa import service as qa_service
-from rag_api.qa.evidence import Judged, judge
+from rag_api.qa.evidence import Judged, Question, judge
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
@@ -78,9 +78,9 @@ def test_a_procedure_question_may_join_its_evidence():
 
     # 1) 6위 청크만 덮음 1.0 이고 상위 5청크는 덮음 0.0 -> 기본값은 통과하지만 다섯만 보면 차단
     noise_at_6 = result([chunk(f"N{i}", lexemes=()) for i in range(5)] + [chunk("N6", lexemes=tokens)], cosine=0.5)
-    assert judge(noise_at_6, tokens, stats, default).lacking is False
-    assert judge(noise_at_6, tokens, stats, together, procedure=False).lacking is True
-    assert judge(noise_at_6, tokens, stats, together, procedure=True).lacking is True
+    assert judge(noise_at_6, Question(tokens), stats, default).lacking is False
+    assert judge(noise_at_6, Question(tokens, False), stats, together).lacking is True
+    assert judge(noise_at_6, Question(tokens, True), stats, together).lacking is True
 
     # 2) 분산 근거: 각 청크 3/10 (0.30 < 0.40, >= 0.25), 합집합 6/10 (0.60 >= 0.50)
     distributed = result(
@@ -88,31 +88,31 @@ def test_a_procedure_question_may_join_its_evidence():
         cosine=0.5,
     )
     # 절차 질문만 합쳐서 봄
-    assert judge(distributed, tokens, stats, together, procedure=False).lacking is True
-    assert judge(distributed, tokens, stats, together, procedure=True).lacking is False
+    assert judge(distributed, Question(tokens, False), stats, together).lacking is True
+    assert judge(distributed, Question(tokens, True), stats, together).lacking is False
 
     # 3) 절차 질문이어도 single_max < 0.25 또는 union_cov < 0.50 이면 차단
     too_thin = result(
         [chunk("A", lexemes=("t1", "t2")), chunk("B", lexemes=("t3", "t4")), chunk("C", lexemes=("t5", "t6"))],
         cosine=0.5,
     )  # single_max=0.20 < 0.25, union=0.60
-    assert judge(too_thin, tokens, stats, together, procedure=True).lacking is True
+    assert judge(too_thin, Question(tokens, True), stats, together).lacking is True
 
     low_union = result(
         [chunk("A", lexemes=("t1", "t2", "t3")), chunk("B", lexemes=("t3", "t4"))],
         cosine=0.5,
     )  # single_max=0.30, union=0.40 < 0.50
-    assert judge(low_union, tokens, stats, together, procedure=True).lacking is True
+    assert judge(low_union, Question(tokens, True), stats, together).lacking is True
 
     # 4) P0-4 장애 분리: 코사인 미달은 합집합이 1.0 이어도 차단, 임베딩 장애(cosine=None)면 덮음만 판정, 토큰 비면 코사인만
-    assert judge(distributed, tokens, stats, together, procedure=True).lacking is False
+    assert judge(distributed, Question(tokens, True), stats, together).lacking is False
     low_cos = result([chunk("A", lexemes=tokens)], cosine=0.20)
-    assert judge(low_cos, tokens, stats, together, procedure=True).lacking is True
+    assert judge(low_cos, Question(tokens, True), stats, together).lacking is True
     emb_down = result([chunk("A", lexemes=("t1", "t2", "t3")), chunk("B", lexemes=("t4", "t5", "t6"))], is_fallback=True)
-    assert judge(emb_down, tokens, stats, together, procedure=False).lacking is True
-    assert judge(emb_down, tokens, stats, together, procedure=True).lacking is False
-    assert judge(result([chunk("A", lexemes=())], cosine=0.5), [], stats, together, procedure=False).lacking is False
-    assert judge(result([chunk("A", lexemes=())], cosine=0.1), [], stats, together, procedure=False).lacking is True
+    assert judge(emb_down, Question(tokens, False), stats, together).lacking is True
+    assert judge(emb_down, Question(tokens, True), stats, together).lacking is False
+    assert judge(result([chunk("A", lexemes=())], cosine=0.5), Question([], False), stats, together).lacking is False
+    assert judge(result([chunk("A", lexemes=())], cosine=0.1), Question([], False), stats, together).lacking is True
 
 
 def test_qa_service_says_whether_it_is_a_procedure_question(monkeypatch):
@@ -120,7 +120,7 @@ def test_qa_service_says_whether_it_is_a_procedure_question(monkeypatch):
     seen: list[bool] = []
     monkeypatch.setattr(term_stats, "_current", TermStats(100, {}))
     monkeypatch.setattr(
-        qa_service, "judge", lambda res, tokens, stats, rule, *, procedure=False, **_: seen.append(procedure) or Judged(True, 10),
+        qa_service, "judge", lambda res, asked, stats, rule: seen.append(asked.procedure) or Judged(True, 10),
     )
     eng = FakeEngine(result([chunk("A")]))
     asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question="정산 기한"), default_reader(FIN), "t1", D1, pool=None, ip=None))

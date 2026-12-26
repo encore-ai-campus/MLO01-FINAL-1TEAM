@@ -24,6 +24,15 @@ class Piece:
 
 
 @dataclass(frozen=True)
+class Question:
+    """판정이 질문에서 보는 것."""
+    tokens: list[str]  # 이번 질문의 tokenize_ko(확장 토큰 아님)
+    procedure: bool = False
+    novel: Collection[str] = ()  # 이어 묻기에서 이번 질문에만 있는 낱말. 앞을 통과했으면 넘길 근거가 이것도 덮는지 봄
+    picked: int = 0  # 질문이 고른 문서 수(`check_documents`)
+
+
+@dataclass(frozen=True)
 class Judged:
     lacking: bool
     chunks: int  # 덮음을 본 청크 수
@@ -44,28 +53,19 @@ def check_documents(docs: Iterable[DocMeta], rule: AnswerEvidence, picked: int =
     return tuple(Piece(c.piece, CHECKS[c.piece](distinct), min(c.min, picked or c.min)) for c in rule.checks)
 
 
-def judge(found: RetrievalResult, tokens: list[str], stats: TermStats, rule: AnswerEvidence, *, procedure: bool = False,
-          novel: Collection[str] = (), picked: int = 0) -> Judged:
-    """0건이면 어떤 설정에서도 부족. `tokens` 는 이번 질문의 tokenize_ko(확장 토큰 아님), `procedure` 는 절차 질문인지.
-    `novel` 은 이어 묻기에서 이번 질문에만 있는 낱말: 앞을 통과했으면 넘길 근거가 이것도 덮는지 봄. `picked` 는 `check_documents` 의 것."""
+def judge(found: RetrievalResult, question: Question, stats: TermStats, rule: AnswerEvidence) -> Judged:
+    """0건이면 어떤 설정에서도 부족. 회사 설정이 있으면 절차 질문은 조각 하나로 모자라도 넘길 근거를 합쳐서 봄."""
     cover, handed = rule.coverage, found.chunks[:rule.evidence_chunks]
     if not handed:
         return Judged(True, cover.chunks)
-    best = Piece("coverage", term_stats.top_coverage(found, tokens, stats, cover.chunks), cover.min)
+    best = Piece("coverage", term_stats.top_coverage(found, question.tokens, stats, cover.chunks), cover.min)
     far = Piece("cosine", found.vector_top1_cosine, rule.similarity_min)
-    together = _together(handed, tokens, stats, best, rule) if procedure and best.short else ()
+    least = cover.procedure if question.procedure and best.short else None
+    together = (Piece("union", term_stats.evidence_union_coverage(handed, question.tokens, stats), least.joined), Piece("single", best.value, least.one)) if least else ()
     thin = any(p.short for p in together) if together else best.short
-    counted = check_documents((c.doc for c in handed), rule, picked)
+    counted = check_documents((c.doc for c in handed), rule, question.picked)
     pieces, lacking = (best, far, *together, *counted), thin or any(p.short for p in (far, *counted))
-    if novel and not lacking:
-        new = Piece("novel", term_stats.evidence_union_coverage(handed, novel, stats), rule.followup_min)
+    if question.novel and not lacking:
+        new = Piece("novel", term_stats.evidence_union_coverage(handed, question.novel, stats), rule.followup_min)
         pieces, lacking = (*pieces, new), new.short
     return Judged(lacking, cover.chunks, pieces)
-
-
-def _together(handed: list, tokens: list[str], stats: TermStats, best: Piece, rule: AnswerEvidence) -> tuple[Piece, ...]:
-    """절차 질문에서 조각 하나로 모자랄 때 대신 보는 둘. 회사가 두지 않았으면 비어 있음."""
-    least = rule.coverage.procedure
-    if least is None:
-        return ()
-    return (Piece("union", term_stats.evidence_union_coverage(handed, tokens, stats), least.joined), Piece("single", best.value, least.one))

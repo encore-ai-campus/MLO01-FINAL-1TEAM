@@ -16,7 +16,7 @@ from readers import default_reader
 from rag_api.contracts.qa import QARequest
 from rag_api.knowledge_engine import term_stats
 from rag_api.qa import service, versions
-from rag_api.qa.evidence import Piece, judge
+from rag_api.qa.evidence import Piece, Question, judge
 from rag_api.qa.prompt import LLMAnswer
 from rag_api.qa.trail import AnswerTrail, number
 from rag_api.shared.config import Config
@@ -174,7 +174,7 @@ TOGETHER = {"chunks": 5, "min": 0.40, "procedure": {"one": 0.25, "joined": 0.50}
 def test_judgment_carries_the_values_it_looked_at(cover, procedure, chunks, cosine, looked, pieces):
     rule = parse_setting("answer_evidence", RULE | {"coverage": RULE["coverage"] | cover})
     found = t.result([t.chunk(f"D{i}", lexemes=lex) for i, lex in enumerate(chunks)], cosine)
-    judged = judge(found, list("abcd"), term_stats.current(), rule, procedure=procedure)
+    judged = judge(found, Question(list("abcd"), procedure), term_stats.current(), rule)
     assert (judged.chunks, judged.pieces) == (looked, tuple(Piece(*p) for p in pieces))
 
 

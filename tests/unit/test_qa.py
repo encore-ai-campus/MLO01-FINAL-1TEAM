@@ -24,7 +24,7 @@ from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, Re
                                             Trace)
 from rag_api.main import create_app
 from rag_api.qa import service
-from rag_api.qa.evidence import Judged, judge
+from rag_api.qa.evidence import Judged, Question, judge
 from rag_api.qa.trail import AnswerTrail
 from rag_api.rules import values
 from rag_api.settings.departments import QADepartments
@@ -158,16 +158,16 @@ def test_insufficient_boundaries():
     cov = term_stats.top_coverage(res, tokens, stats, 10)
     least = lambda value: DEFAULTS["answer_evidence"].model_copy(update={"coverage": Coverage(chunks=10, min=value)})
     at = least(cov)
-    assert judge(res, tokens, stats, at).lacking is False  # 기준값과 같으면 통과(< 만 부족)
-    assert judge(res, tokens, stats, least(cov + 1e-9)).lacking
-    assert judge(result([chunk("A", lexemes=tokens)], cosine=0.2099), tokens, stats, at).lacking  # 코사인 미달
-    assert judge(result([]), tokens, stats, at).lacking  # 청크 0건
+    assert judge(res, Question(tokens), stats, at).lacking is False  # 기준값과 같으면 통과(< 만 부족)
+    assert judge(res, Question(tokens), stats, least(cov + 1e-9)).lacking
+    assert judge(result([chunk("A", lexemes=tokens)], cosine=0.2099), Question(tokens), stats, at).lacking  # 코사인 미달
+    assert judge(result([]), Question(tokens), stats, at).lacking  # 청크 0건
     # 임베딩 장애: 코사인 없이 덮음만
-    assert judge(result([chunk("A", lexemes=tokens)], is_fallback=True), tokens, stats, at).lacking is False
-    assert judge(result([chunk("A", lexemes=())], is_fallback=True), tokens, stats, at).lacking
+    assert judge(result([chunk("A", lexemes=tokens)], is_fallback=True), Question(tokens), stats, at).lacking is False
+    assert judge(result([chunk("A", lexemes=())], is_fallback=True), Question(tokens), stats, at).lacking
     # 질의 토큰 없음: 덮음 없이 코사인만
-    assert judge(result([chunk("A", lexemes=())], cosine=0.5), [], stats, at).lacking is False
-    assert judge(result([chunk("A", lexemes=())], cosine=0.1), [], stats, at).lacking
+    assert judge(result([chunk("A", lexemes=())], cosine=0.5), Question([]), stats, at).lacking is False
+    assert judge(result([chunk("A", lexemes=())], cosine=0.1), Question([]), stats, at).lacking
 
 
 def test_coverage_looks_at_top_n_chunks_only():
@@ -215,7 +215,7 @@ def test_procedure_question_uses_graph_hybrid_and_r3_on_that_result():
 @pytest.mark.parametrize("previous, retrieves", [(None, 1), ("   ", 1), ("법인카드 사용", 2)])
 def test_retry_only_when_insufficient_and_previous_query(monkeypatch, previous, retrieves):
     seen = []
-    monkeypatch.setattr(service, "judge", lambda res, tokens, stats, rule, **kw: seen.append(tokens) or Judged(True, 10))
+    monkeypatch.setattr(service, "judge", lambda res, asked, stats, rule: seen.append(asked.tokens) or Judged(True, 10))
     engine = FakeEngine(result([chunk("A")]))
     r = ask(engine, question="정산 기한", previous_query=previous)
     assert r.result == "insufficient_evidence" and len(engine.queries) == retrieves

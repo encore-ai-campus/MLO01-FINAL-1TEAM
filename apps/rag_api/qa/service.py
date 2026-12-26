@@ -20,7 +20,7 @@ from rag_api.documents.service import audit_later, denial_detail
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
-from rag_api.qa.evidence import Judged, check_documents, judge
+from rag_api.qa.evidence import Judged, Question, check_documents, judge
 from rag_api.qa.generate import generate
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
                                LLMAnswer, LLMSentence, _inert, _line, extended, messages, validate)
@@ -189,39 +189,35 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
 
     strategy = "graph_hybrid" if analysis.procedure else "hybrid"
     stats = term_stats.current()
-    # R3 판정 토큰(P1-1):
-    # - 단발·previous_query·rule_rewrite 폴백: 반드시 이번 질문의 tokenize_ko(req.question)만 사용
-    # - LLM Rewrite(is_followup=True): standalone_query 1차 R3 통과 후, 현재 질문 고유 내용어(novel) 존재 시
-    #   상위 근거 청크 합집합에서 novel 덮음 최소 기준 AND 게이트 강제
-    orig_tokens = tokenize_ko(req.question)
+    # 판정하는 낱말은 이번 질문의 것만. LLM 이 다시 쓴 이어 묻기만 그 글의 낱말로 보고 이번 질문의 새 낱말을 더 봄
     law_min = settings.evidence.similarity_min  # 사내 근거와 같은 하한(18차 회신 2절 2)
-    picked = len(set(req.doc_ids or ()))
+    own = Question(tokenize_ko(req.question), analysis.procedure, picked=len(set(req.doc_ids)))
     question_text = req.question if search_query != req.question else None  # 검색 글에 앞 대화가 섞였을 때만
 
-    async def look(kind: str, text: str, tokens: list[str], *, novel: Collection[str] = (), **options) -> tuple[RetrievalResult, Judged]:
+    async def look(kind: str, text: str, asked: Question, **options) -> tuple[RetrievalResult, Judged]:
         """한 번 찾고 근거가 부족한지 판정."""
         with trail.timed("retrieve"):
             found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, **options), who, today=today)
-        judged = judge(found, tokens, stats, settings.evidence, procedure=analysis.procedure, novel=novel, picked=picked)
+        judged = judge(found, asked, stats, settings.evidence)
         trail.attempts.append(Attempt(kind, strategy, found, judged))
         return found, judged
 
     if rewrite_res.source == "llm" and rewrite_res.is_followup:
-        res, judged = await look("rewritten", search_query, tokenize_ko(search_query), novel=novel_tokens(req.question, rewrite_history),
-                                 law_min=law_min, question_text=question_text)
+        follow = Question(tokenize_ko(search_query), analysis.procedure, novel_tokens(req.question, rewrite_history), own.picked)
+        res, judged = await look("rewritten", search_query, follow, law_min=law_min, question_text=question_text)
         laws = res.related_laws
     elif rewrite_res.source == "rule":
-        res, judged = await look("rewritten", search_query, orig_tokens, law_min=law_min, law_text=question_text, question_text=question_text)
+        res, judged = await look("rewritten", search_query, own, law_min=law_min, law_text=question_text, question_text=question_text)
         laws = res.related_laws
     else:
-        res, judged = await look("question", req.question, orig_tokens, law_min=law_min)
+        res, judged = await look("question", req.question, own, law_min=law_min)
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
         # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
         prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], settings.history,
                                  pii_block=settings.pii_block, trace_id=trace_id)
                 if judged.lacking and not clean_history and req.previous_query else ())
         if prev:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
-            res, judged = await look("with_previous", f"{prev[0].content} {req.question}", orig_tokens, question_text=req.question)  # 코사인도 새 결과의 것
+            res, judged = await look("with_previous", f"{prev[0].content} {req.question}", own, question_text=req.question)  # 코사인도 새 결과의 것
     status = Status(is_fallback=res.status.is_fallback, reason_codes=list(res.status.reason_codes))
     if judged.lacking:
         return await insufficient(status)
@@ -229,7 +225,6 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     evidence = trail.evidence = select_evidence(res.chunks, settings.evidence.evidence_chunks)
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], who, today=today,
                                             cycle=settings.review_cycle)  # 낡은 문서 배지(4.11)
-
     sent_docs = list(dict.fromkeys(c.doc.doc_id for c in evidence))
 
     async def still_visible(others: Collection[str] = ()) -> set[str]:
@@ -239,7 +234,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
 
     def too_few(shown: list[RetrievedChunk]) -> bool:
         """응답에 싣는 근거가 회사가 더한 조건에 모자란지. 넘길 때는 여럿이었어도 인용이나 남은 발췌는 하나일 수 있음."""
-        trail.shown = check_documents((c.doc for c in shown), settings.evidence, picked)
+        trail.shown = check_documents((c.doc for c in shown), settings.evidence, own.picked)
         return any(p.short for p in trail.shown)
 
     async def check_before_sending() -> None:
@@ -344,8 +339,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     if not visible.issuperset(sent_docs):  # 인용하지 않은 근거도 봄: LLM 이 읽은 글이 다른 문장에 섞였을 수 있음
         return await insufficient(status)
     return Answered(
-        header=None if any(c.doc.source_tier == 1 for c in cited) else texts.standard_template_header.format(
-            title=cited[0].doc.title),
+        header=None if any(c.doc.source_tier == 1 for c in cited) else texts.standard_template_header.format(title=cited[0].doc.title),
         answer=[Sentence(text=t, citations=[evidence[i].chunk_id for i in idx]) for t, idx in kept],
         evidence=[Evidence(**dataclasses.asdict(c.doc), chunk_id=c.chunk_id, section_path=c.section_path, text=c.content,
                            dept_name=settings.departments.get(c.doc.dept_owner, c.doc.dept_owner),

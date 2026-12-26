@@ -24,7 +24,7 @@ from readers import default_reader
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_api.knowledge_engine.types import RetrievalQuery
-from rag_api.qa.evidence import judge
+from rag_api.qa.evidence import Question, judge
 from rag_api.settings import ontology
 from rag_pipeline import dictionary_watch, pack_ontology, retag_chunks, worker
 from rag_pipeline.dictionary_watch import follow_dictionary
@@ -99,7 +99,7 @@ def test_search_and_answer_recover_within_one_round_however_the_term_changed(sce
                 bundle = build_pg_search(app, FakeEmbedder(), cfg())
                 found = await bundle.engine.retrieve(RetrievalQuery(QUESTION, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=today_kst())
                 await term_stats.refresh(bundle.keyword)
-                lacking = judge(found, tokenize_ko(QUESTION), term_stats.current(), DEFAULTS["answer_evidence"].model_copy(update={"similarity_min": 1e-9})).lacking
+                lacking = judge(found, Question(tokenize_ko(QUESTION)), term_stats.current(), DEFAULTS["answer_evidence"].model_copy(update={"similarity_min": 1e-9})).lacking
                 return sorted({c.doc.doc_id for c in found.chunks if c.bm25}), not lacking
 
             async def sent(request):
