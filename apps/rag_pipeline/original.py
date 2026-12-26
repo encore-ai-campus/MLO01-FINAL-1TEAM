@@ -21,6 +21,11 @@ class Original:
     file: bytes = b""  # 바꿀 형식의 올린 파일
 
 
+def text_of(data: bytes) -> str:
+    """UTF-8 글. BOM 을 떼고 줄바꿈을 맞춤. 다른 인코딩이면 `UnicodeDecodeError`."""
+    return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def pack(original: Original) -> bytes:
     if original.source_format == MARKDOWN:
         return original.text.encode("utf-8")
@@ -31,7 +36,7 @@ def pack(original: Original) -> bytes:
 def unpack(data: bytes) -> Original:
     """약속한 모양이 아니면 `ValueError`."""
     head, split, file = data.partition(_SPLIT)
-    text = head.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    text = text_of(head)
     if not split:
         return Original(text)
     line = _FORMAT_LINE.search(text)

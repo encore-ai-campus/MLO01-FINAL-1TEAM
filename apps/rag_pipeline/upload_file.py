@@ -13,7 +13,7 @@ from starlette.datastructures import UploadFile
 from rag_pipeline.convert.errors import ConvertError
 from rag_pipeline.convert.guides import GUIDES
 from rag_pipeline.convert.package import check_format
-from rag_pipeline.original import Original, pack
+from rag_pipeline.original import Original, pack, text_of
 from rag_shared.source_header import invalid
 from rag_shared.upload_formats import MARKDOWN, save_as, shown
 
@@ -44,7 +44,7 @@ async def read_upload(file: UploadFile, source_format: str) -> UploadedFile:
     data = await file.read()
     if source_format == MARKDOWN:
         try:
-            return UploadedFile(source_format, data, data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n"))
+            return UploadedFile(source_format, data, text_of(data))
         except UnicodeDecodeError:
             raise invalid(["DATA:INVALID_VALUE:file"], "UTF-8 이 아닌 파일입니다.") from None
     try:
