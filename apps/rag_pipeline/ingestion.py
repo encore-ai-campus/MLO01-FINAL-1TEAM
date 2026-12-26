@@ -91,6 +91,8 @@ class JobView(BaseModel):
     trace_id: str | None
     source_format: FormatName | None = Field(description="올린 파일의 형식. `md` 가 아니면 서버가 글로 바꾼 판이라 검수 대기 · 반려일 때 "
                                                          "바뀐 글을 받을 수 있음. 접수를 마치지 못한 작업은 null")
+    reject_reason: str | None = Field(description="`rejected` 일 때 검수자가 적은 반려 사유. 올린 본인에게만 주고, 더 새 판이 게시되어 "
+                                                  "반려된 판은 사유가 없음. 그 밖에는 null")
 
 
 class IssuesDetail(ErrorDetail):
@@ -399,8 +401,8 @@ JOB_PATHS = ("/admin/v1/ingestion/uploads/{job_id}", JOB_EVENTS_PATH)
 
 
 @router.get("/{job_id}", summary="진행 상태 조회(폴링)", responses=JOB_ERRORS)
-async def job_status(job: OwnJob) -> JobView:
-    return job.view()
+async def job_status(job: OwnJob, ctx: Uploader) -> JobView:
+    return job.view(str(ctx.user_id))
 
 
 # OpenAPI 3.1 확장에 표시할 SSE 한 건의 모양. data 는 조회(4.1)와 같은 본문의 JSON
@@ -417,12 +419,12 @@ SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
     # 오류는 스트림을 열기 전에 JSON 으로 나감(의존성 _own_job). 모델을 주면 이 라우트의 text/event-stream 으로 적혀 직접 씀
     **{k: {**{f: v[f] for f in ("description", "headers") if f in v},
            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorBody"}}}} for k, v in JOB_ERRORS.items()}})
-async def job_events(job: OwnJob, request: Request) -> AsyncIterator[ServerSentEvent]:
+async def job_events(job: OwnJob, request: Request, ctx: Uploader) -> AsyncIterator[ServerSentEvent]:
     """상태가 바뀔 때마다 `event: status`(본문은 조회와 같음), 끝 상태를 보내면 닫음.
     ponytail: 작업을 1초마다 다시 봄. 처리 작업이 다른 프로세스가 되어도(회신 뒤) 같은 조회로 됨."""
     last = None
     while True:
-        view = job.view()
+        view = job.view(str(ctx.user_id))
         if view != last:
             yield ServerSentEvent(event="status", data=view)
             last = view
