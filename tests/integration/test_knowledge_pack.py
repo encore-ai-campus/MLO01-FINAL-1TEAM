@@ -511,6 +511,29 @@ def test_later_packs_send_a_department_elsewhere_only_after_the_earlier_one_clos
     go(check)
 
 
+def test_an_install_that_put_nothing_in_is_not_bound_to_its_map(tmp_path):
+    """첫 단위에서 실패한 설치의 표는 이 팩도 다른 팩도 묶지 않음. 회사가 이미 가진 문서를 건너뛰기만 한 설치도 같음."""
+    first, other = read(tmp_path / "1", docs=FORMS), read(tmp_path / "2", pack_id="other", docs=[document("STD-FIN-920")])
+
+    async def check(bench):
+        await company_document(bench, D)
+        for skipped in (0, 1):  # 첫 단위 D 는 회사 것이라 건너뜀, 둘째가 C
+            await bench.owner.execute(f"CREATE FUNCTION kp_stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.metadata_json->>'completed' = '{skipped + 1}'"
+                                      " THEN RAISE EXCEPTION 'synthetic'; END IF; RETURN NEW; END $$;"
+                                      " CREATE TRIGGER kp_stop BEFORE UPDATE ON pipeline_checkpoint FOR EACH ROW EXECUTE FUNCTION kp_stop()")
+            with pytest.raises(asyncpg.RaiseError):
+                await install(bench, map_departments(first, {"FIN": "OPS"}))
+            await bench.owner.execute("DROP TRIGGER kp_stop ON pipeline_checkpoint; DROP FUNCTION kp_stop()")
+            saved = await state(bench, first)
+            assert (saved["completed"], saved["changed_count"], saved["dept_map"]) == (skipped, 0, {"FIN": "OPS"})
+        assert (await install(bench, map_departments(other, {"FIN": "HR"})))["status"] == "installed"
+        assert (await install(bench, map_departments(first, {"FIN": "HR"})))["status"] == "installed"
+        assert (await state(bench, first))["dept_map"] == {"FIN": "HR"}
+        owners = await bench.owner.fetch("SELECT DISTINCT dept_owner FROM document WHERE doc_id <> $1", D)
+        assert [r["dept_owner"] for r in owners] == ["HR"]
+    go(check)
+
+
 def test_an_interrupted_install_whose_department_closed_can_be_finished(tmp_path):
     """끊긴 사이 FIN 이 닫히고 다음 팩은 HR 로 옮긴 뒤에도, FIN 을 잠깐 다시 열면 처음 표로 끝낼 수 있음(DB 기록을 고치지 않음)."""
     first, other = read(tmp_path / "1", docs=FORMS), read(tmp_path / "2", pack_id="other", docs=[document("STD-FIN-920")])
