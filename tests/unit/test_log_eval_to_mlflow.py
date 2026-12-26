@@ -209,14 +209,37 @@ def test_wrong_file_stops_everything_before_sending(text, tmp_path, server):
 
 @pytest.mark.parametrize("extra", [
     {"question": "Q"}, {"answer_text": "yes"}, {"contexts": []}, {"note": "법인카드"}, {"note": "due in 5 days"},
-    {"note": "a\nb"}, {"note": "https://llm.internal/v1"}, {"note": "x" * 201}, {"정산 기한은 5일": 1}])
+    {"note": "a\nb"}, {"note": "https://llm.internal/v1"}, {"note": "x" * 201}, {"정산 기한은 5일": 1}, {"Question": "Overtime"},
+    {"note": "10.0.3.7"}, {"note": "10.0.3.7:5432"}, {"note": "llm.internal:8000/v1"}, {"note": "sk-ant-api03-AAAA"},
+    {"p50": {"llm.internal:8000": 1.0}}])
 def test_file_with_text_or_address_is_refused_without_repeating_it(extra, tmp_path, server):
     for payload, rows in ((RETRIEVAL, "questions"), (QA, "questions"), (RAGAS, "items")):
         path = write(tmp_path / "leak.json", {**payload, rows: [*payload[rows], {"id": "Q8", **extra}]})
         with pytest.raises(SystemExit) as stopped:
             cmd.main([path], transport=server)
-        assert not any(text in str(stopped.value) for text in ("법인카드", "due in", "llm.internal", "xxx", "정산"))
+        assert not any(text in str(stopped.value) for text in ("법인카드", "due in", "llm.internal", "10.0.3", "sk-", "xxx", "정산"))
     assert server.calls == 0
+
+
+def test_file_name_is_checked_too(tmp_path, server):
+    with pytest.raises(SystemExit, match="파일 이름"):
+        cmd.main([write(tmp_path / "출장비 한도는 얼마인가요.json", RETRIEVAL)], transport=server)
+    assert server.calls == 0
+
+
+def test_address_and_account_columns_are_left_out_and_the_rest_stays(tmp_path, server):
+    out = {"db_host": "a", "HOST": "a", "llm_server": ["a", 443], "endpoint": "a", "tracking_uri": "a", "dsn": "a", "redis_addr": "a",
+           "db_user": "a", "db_password": "a", "llm_api_key": "a", "token": "a", "client_secret": "a", "url": "a", "LLM_BASE_URL": "a"}
+    kept = {"embed_max_tokens": 1024, "ontology_expansion_max_tokens": 20, "qa_rewrite_max_tokens": 128, "llm_model": "qwen3:14b",
+            "transfer_policy_status": "loaded", "verify_long_interval_chapters": "ch01"}
+    rows = [{"id": "Q1", "key": "main:GQA-ACL-001", "sent": ["A::v1.0::1", "LAW-COMMON-043::v2025.1::c012"]}]
+    path = write(tmp_path / "a.json", {**QA, "config": out | kept, "questions": rows})
+    cmd.main([path], transport=server)
+    run, _ = only_run(server)
+    [saved] = server.files.values()
+    assert saved["config"] == kept and saved["questions"] == rows
+    assert not run["params"].keys() & {k.split(".")[0] for k in out}
+    assert kept.keys() <= run["params"].keys()
 
 
 def test_missing_server_address_is_named(tmp_path, monkeypatch):

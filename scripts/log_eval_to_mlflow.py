@@ -25,7 +25,11 @@ from eval_ragas import KST, REFERENCE_NOTE
 UNKNOWN = "unknown"
 CODE = re.compile(r"[\w.:<>/()+\-=|,]{0,200}", re.ASCII)  # 문항 번호 · 문서 번호 · 해시 · 시각 · 모델 이름. 띄어 쓴 글과 한글은 걸림
 TEXT_KEYS = {"query", "question", "answer", "answer_text", "contexts", "reference", "expected_answer_points", "text"}
-ADDRESS_KEY = re.compile(r".*_(origin|target|url|file|path)")
+# 접속 자리 · 계정 · 키가 드는 칸. 앞쪽은 이름 어디에 있어도, 뒤쪽은 끝에 올 때만(`embed_max_tokens`, 문항의 `key` 는 남김)
+ADDRESS_KEY = re.compile(r"(.*_)?(host|hostname|server|endpoint|uri|dsn|addr|address|user|username|password|secret)(_.*)?"
+                         r"|(.*_)?(origin|target|url|file|path|token)|.+_key", re.IGNORECASE)
+# 이름이 평범한 칸에 든 주소와 키: `://` · IP · 호스트:포트 · sk-…
+ADDRESS = re.compile(r"://|(?<![\w.])(\d{1,3}\.){3}\d{1,3}(?![\w.])|[\w.-]*[A-Za-z][\w.-]*:\d{2,5}(?![\w:])|\bsk-\w", re.ASCII)
 # 3.1 의 설정 이름. 결과에 없으면 unknown 으로 적어 빠진 것이 보이게 함
 SEARCH_PARAMS = ("channel_mode", "rrf_k", "hnsw_iterative_scan", "hnsw_max_scan_tuples", "dict_version", "expansion_limit",
                  "include_benchmark", "embed_model_rev")
@@ -62,13 +66,13 @@ def refuse_text(value, where: str = "") -> None:
     """글이 들 수 있는 칸이나 값이 있으면 멈춤. 오류에는 자리만 적고 값은 적지 않음."""
     if isinstance(value, dict):
         for key, item in value.items():
-            if key in TEXT_KEYS or not CODE.fullmatch(key):
-                raise ValueError(f"글이 들 수 있는 칸이 있습니다({where or '맨 위'})")
+            if key.lower() in TEXT_KEYS or not CODE.fullmatch(key) or ADDRESS.search(key):
+                raise ValueError(f"글이나 주소가 들 수 있는 칸이 있습니다({where or '맨 위'})")
             refuse_text(item, f"{where}.{key}")
     elif isinstance(value, list):
         for item in value:
             refuse_text(item, f"{where}[]")
-    elif isinstance(value, str) and value != REFERENCE_NOTE and ("://" in value or not CODE.fullmatch(value)):
+    elif isinstance(value, str) and value != REFERENCE_NOTE and (ADDRESS.search(value) or not CODE.fullmatch(value)):
         raise ValueError(f"글이나 주소로 보이는 값이 있습니다({where})")
 
 
@@ -152,6 +156,7 @@ def read_result(path: Path) -> Result:
     kind = kind_of(payload)
     document = without_addresses(payload)
     refuse_text(document)
+    refuse_text(path.stem, "파일 이름")
     params, tags = settings(kind, document.get("meta" if kind == "ragas" else "config") or {}, path.stem)
     sha = hashlib.sha256(raw).hexdigest()
     ran_at = next((t for t in (tags["started_at"], payload.get("summary", {}).get("today")) if t and t != UNKNOWN), None)
