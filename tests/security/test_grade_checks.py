@@ -27,6 +27,7 @@ ALLOWED = {
     ("rag_api/settings/ontology_admin.py", "WHOLE_DEPTS[level]"): PAIR,
     ("rag_api/settings/ontology_admin.py", "row['security_level'] in DEPT_SCOPED"): PAIR,
     ("rag_api/ontology_requests/service.py", "level not in WHOLE_DEPTS"): PAIR,
+    ("rag_api/ontology_requests/service.py", "values['security_level'] in WHOLE_DEPTS"): PAIR,
     ("rag_api/ontology_requests/service.py", "security_level = ANY($?::tex"): "전사 · 공개 용어는 어느 부서나 변경을 요청함. 볼 수 있는지가 아니라 어느 용어가 자기 부서 몫인지",
     ("rag_api/feedback/review.py", "level in DEPT_LEVELS"): "거부 사유가 A급을 이미 뺀 뒤, 못 보는 B급의 소관 부서만 알려 줌(19차 2절 2)",
     ("rag_api/feedback/review.py", "security_level = ANY($?::tex"): "답변이 가려질 수 있는 신고만 고르는 거르기. 볼 수 있는지는 정하지 않고 검수 범위 안에서만 좁힘",

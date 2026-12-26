@@ -52,7 +52,10 @@ def test_candidate_key_follows_term_key_with_nfc_and_fits_target_id():
     assert candidate_key("  Ｄｅｖ 결재 ") == candidate_key("ｄｅｖ 결재")
     assert candidate_key("\u1100\u1161") == candidate_key("\uac00")  # NFD 가 = NFC 가
     assert candidate_key("공백 용어") == candidate_key("공백용어") == term_key("공백 용어")  # 표기 충돌 열쇠와 같은 규칙
-    assert len(candidate_key("가" * 200)) == 128
+    # B급이면 부서가 앞에: 부서마다 다른 대상이고, 부서를 붙여 쓴 표기와도 겹치지 않음
+    assert len({candidate_key("공백 용어"), candidate_key("공백 용어", "HR"), candidate_key("공백 용어", "FIN"), candidate_key("HR 공백용어")}) == 4
+    assert candidate_key("공백 용어", "HR") == "HR 공백용어"
+    assert len(candidate_key("가" * 200)) == len(candidate_key("가" * 200, "HR")) == 128
 
 
 @pytest.mark.parametrize("task_type, payload", [

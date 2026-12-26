@@ -37,7 +37,7 @@ def _ctx(role, dept, *, principal="user"):
 
 
 CONTEXTS = {
-    "admin": _ctx("ADMIN", "COMMON"), "admin_hr": _ctx("ADMIN", "HR"), "fin": _ctx("DEPT_MANAGER", "FIN"),
+    "admin": _ctx("ADMIN", "COMMON"), "admin_hr": _ctx("ADMIN", "HR"), "fin": _ctx("DEPT_MANAGER", "FIN"), "hr": _ctx("DEPT_MANAGER", "HR"),
     "emp": _ctx("EMPLOYEE", "FIN"), "anon": _ctx(None, None, principal="anonymous"),
 }
 

@@ -9,7 +9,7 @@ import json
 import asyncpg
 from fakes import settings_snapshot
 import pytest
-from integration_common import apply_increment
+from integration_common import MIGRATIONS, apply_increment
 from test_api_ontology_admin import ADMIN_UID, CONCEPTS, CONTENT_INCREMENT, CONTEXTS, _as, _audits, _ctx, _err, _make_app, _seed
 from test_api_ontology_candidates import _doc, _status
 from test_api_rate_limits import http, isolated_db, role_pool
@@ -116,6 +116,40 @@ def test_submit_shows_in_the_candidate_queue_and_approval_records_dept_manager_o
                 assert (await client.post(f"{TASKS}/{own.json()['task_id']}/approve")).status_code == 200
                 rej = await client.post(f"{TASKS}/{warn.json()['task_id']}/reject", json={"reason": "아직 씀"})
                 assert rej.status_code == 200 and rej.json()["status"] == "rejected", rej.text
+
+    asyncio.run(run())
+
+
+def test_departments_ask_for_the_same_grade_b_term_without_seeing_each_other():
+    """부서가 다르면 같은 표기를 따로 둘 수 있음(18차 회신 47 · 48줄): 다른 부서의 대기 요청이 막지도 드러나지도 않음. 같은 부서는 하나.
+    전에 저장된 대기 줄(열쇠에 부서 없음)은 증분 07 이 새 열쇠로 바꿔, 같은 부서의 같은 요청이 두 줄 열리지 않음."""
+    def grade_b(concept_id, dept):
+        return _create(concept_id, "희망 퇴직", security_level="B", allowed_depts=[dept])
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                hr = _as("hr")
+                first = await client.post(REQUESTS, json=grade_b("CON-SAME-HR", "HR"), headers=hr)
+                assert first.status_code == 201 and first.json()["target_id"] == "HR 희망퇴직", first.text
+                other = await client.post(REQUESTS, json=grade_b("CON-SAME-FIN", "FIN"), headers=FIN)
+                assert other.status_code == 201 and other.json()["target_id"] == "FIN 희망퇴직", other.text
+                assert (await client.post(REQUESTS, json=_create("CON-SAME-ALL", "희망퇴직"), headers=FIN)).status_code == 201  # 등급이 달라도 따로
+                _err(await client.post(REQUESTS, json=grade_b("CON-SAME-HR2", "HR"), headers=hr), 409, "CONFLICT", "REQUEST_PENDING")
+
+                await owner.execute("DELETE FROM review_task WHERE target_id NOT LIKE 'HR %'")
+                await owner.execute("UPDATE review_task SET target_id = '희망퇴직'")  # 앞 릴리스가 쓴 줄
+                sql = (MIGRATIONS / "20261227_07_feature_permissions.sql").read_text(encoding="utf-8")
+                role = await owner.fetchval("SELECT relowner::regrole::text FROM pg_class WHERE oid = 'public.review_task'::regclass")
+                for _ in range(2):
+                    async with owner.transaction():
+                        await owner.execute(f"SET LOCAL ROLE {role}")
+                        await owner.execute(sql)
+                assert await owner.fetchval("SELECT string_agg(target_id, ',') FROM review_task") == "HR 희망퇴직"
+                _err(await client.post(REQUESTS, json=grade_b("CON-SAME-HR2", "HR"), headers=hr), 409, "CONFLICT", "REQUEST_PENDING")
+                assert (await client.post(REQUESTS, json=grade_b("CON-SAME-FIN", "FIN"), headers=FIN)).status_code == 201
 
     asyncio.run(run())
 

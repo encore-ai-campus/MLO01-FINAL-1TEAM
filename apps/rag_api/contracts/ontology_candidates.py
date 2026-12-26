@@ -3,7 +3,7 @@
 후보는 `review_task`(`pending`)의 `payload_json` 에만 있고 승인 때 `ontology_concept` 에 넣는다. 작업 종류는 새 개념
 `ontology_candidate`, 있는 개념의 표기 · 동의어 · 설명 · 회수 `dict_candidate`. LLM 후보는 `target_type = 'concept'`,
 사람 요청은 `'concept_request'`(야간 500건 셈에서 뺌). 같은 대상 대기 하나(`uq_review_task_pending`)의 대상 ID 는
-새 개념이면 `candidate_key(대표어)`, 있는 개념이면 `concept_id`.
+새 개념이면 `candidate_key(대표어, B급이면 부서)`, 있는 개념이면 `concept_id`.
 """
 import unicodedata
 from datetime import datetime
@@ -26,9 +26,11 @@ SOURCE_TYPES: dict[str, str] = {"llm": "llm_approved", "dept_manager": "manual"}
 CandidateStatus = Literal["pending", "approved", "rejected"]
 
 
-def candidate_key(term: str) -> str:
-    """새 개념 후보의 같은 대상 열쇠: 표기 충돌 열쇠 `term_key`(공백 · 대소문자 무시)와 같은 규칙 + NFC(`target_id VARCHAR(128)`)."""
-    return term_key(unicodedata.normalize("NFC", term))[:128]
+def candidate_key(term: str, dept: str | None = None) -> str:
+    """새 개념 후보의 같은 대상 열쇠: 표기 충돌 열쇠 `term_key`(공백 · 대소문자 무시)와 같은 규칙 + NFC. 부서 한정(B)이면 앞에 그 부서와
+    빈칸(표기 열쇠에는 빈칸이 없어 겹치지 않음): 부서가 다르면 같은 표기를 따로 둘 수 있음(18차 회신 47 · 48줄)."""
+    key = term_key(unicodedata.normalize("NFC", term))
+    return (key if dept is None else f"{dept} {key}")[:128]  # shortcut: `target_id VARCHAR(128)` 를 넘는 긴 표기는 앞이 같으면 같은 대상으로 봄, 긴 용어를 받게 되면 열을 넓힘
 
 
 class CandidateUpdate(BaseModel):

@@ -63,7 +63,7 @@ if output=$({ printf 'BEGIN;\nSET LOCAL ROLE rag_app;\n'; cat "$mig_file"; print
     echo 'contract 20261227_07: a non-owner applied the migration'
     exit 1
 fi
-grep -F 'The feature permission check requires public.system_setting to be owned by the migration role' <<<"$output"
+grep -F 'The feature permission check requires public.system_setting and public.review_task to be owned by the migration role' <<<"$output"
 
 # 4. Second execution as rag_db_migrator under the restricted search_path changes nothing.
 before=$(catalog)
@@ -91,8 +91,26 @@ if grep -F marker_value_4b8e <<<"$output"; then
     exit 1
 fi
 
-# 6. Migration history: every versioned file up to this one, read from the folder.
+# 6. Waiting requests for a new grade B term get the department in front of the key; everything else keeps its key. Twice is the same.
+rows=$({
+    printf '%s\n' 'BEGIN;'
+    cat <<'SQL'
+INSERT INTO public.review_task (task_type, target_type, target_id, status, reason, payload_json)
+SELECT 'ontology_candidate', target_type, target_id, status, 'contract_07', jsonb_build_object('op', 'create', 'origin', 'dept_manager', 'values',
+       jsonb_build_object('security_level', level, 'allowed_depts', depts))
+FROM (VALUES ('concept_request', 'one', 'pending', 'B', '["HR"]'::jsonb), ('concept_request', 'two', 'pending', 'C', '["ALL_EMP"]'),
+             ('concept_request', 'three', 'rejected', 'B', '["HR"]'), ('concept', 'four', 'pending', 'B', '["HR"]'),
+             ('concept_request', 'five', 'pending', 'B', '["HR"]'), ('concept_request', 'HR five', 'pending', 'B', '["HR"]'),
+             ('concept_request', 'six', 'pending', 'B', '[]'), ('concept_request', repeat('x', 128), 'pending', 'B', '["HR"]')) AS v(target_type, target_id, status, level, depts);
+SET LOCAL ROLE rag_db_migrator;
+SQL
+    cat "$mig_file" "$mig_file"
+    printf '%s\n' "SELECT string_agg(left(target_id, 8), ',' ORDER BY left(target_id, 8) COLLATE \"C\") || ' ' || max(length(target_id)) FROM public.review_task WHERE reason = 'contract_07';" 'ROLLBACK;'
+} | psql_fixture 2>/dev/null | tail -1)
+test "$rows" = 'HR five,HR one,HR xxxxx,five,four,six,three,two 128'
+
+# 7. Migration history: every versioned file up to this one, read from the folder.
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261227_07 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261227_07 feature_permissions check per item, actions without a department, function grants, owner gate, stop on a stored wrong value, idempotent\n'
+printf 'PASS: 20261227_07 feature_permissions check per item, actions without a department, function grants, owner gate, stop on a stored wrong value, waiting grade B requests keyed by department, idempotent\n'
