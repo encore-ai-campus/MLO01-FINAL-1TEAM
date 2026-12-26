@@ -39,6 +39,14 @@ def _comments(text: str) -> Iterable[tuple[int, int]]:
         yield start, at
 
 
+def _open_comments(text: str) -> str:
+    """주석의 여닫는 표시를 같은 길이의 공백으로 바꿔 안의 글이 드러나게 함."""
+    chars = list(text)
+    for start, end in _comments(text):
+        chars[start:start + 4], chars[end - 3:end] = "    ", "   "
+    return "".join(chars).replace("<!--", "    ")
+
+
 def _cleanse(text: str, offsets: list[int] | None = None) -> str:
     text = text.translate(_HALFWIDTH)  # 길이는 그대로
     text = _rewrite(text, _comments(text), "", offsets)
@@ -225,10 +233,7 @@ def protect_pii(text: str, block: Collection[str]) -> tuple[str, list[str], bool
         found = {kind for kind in LABELS if raw[kind] or clean[kind]}
         # 구분자의 '-'가 인접 번호를 끊지 않도록 닫히지 않은 시작 구분자도 공백으로 봄.
         if "<!--" in text:
-            opened = list(text.translate(_HALFWIDTH))
-            for start, end in _comments("".join(opened)):
-                opened[start:start + 4], opened[end - 3:end] = "    ", "   "
-            _, inner = _mask("".join(opened).replace("<!--", "    "), wanted, offsets, edits)
+            _, inner = _mask(_open_comments(text.translate(_HALFWIDTH)), wanted, offsets, edits)
             found.update(kind for kind in LABELS if inner[kind])
         blocked = [kind for kind in LABELS if kind in block and kind in found]
         if blocked or not edits:
