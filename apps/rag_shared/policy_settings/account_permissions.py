@@ -1,6 +1,8 @@
 """누가 누구의 역할을 바꿀 수 있는지. 앞의 역할과 뒤의 역할이 둘 다 `roles` 에 있어야 한다.
 
-- `*` 는 다른 부서 A급이 열리는 역할을 뺀 모두라, 회사가 만든 역할을 따로 적지 않아도 된다. 그런 역할은 이름으로 적어도 듣지 않고, 전사 관리자만 주고 거둔다.
+- 다른 부서 A급이 열리는 역할은 전사 관리자만 주고 거둔다. A급이 걸린 일(`can`)이 든 역할은 그 일이 모두 자기에게도 있는 사람만 주고 거둔다: 안 그러면 동료에게 준 일로
+  남의 부서 A급이 열린다.
+- `*` 는 그 사람이 주고 거둘 수 있는 역할 모두라, 회사가 만든 역할을 따로 적지 않아도 된다. 그 밖의 역할은 이름으로 적어도 듣지 않는다.
 - 규칙이 0줄이면 전사 관리자만 바꾼다. 전사 관리자가 한 명도 없을 때 시스템 관리자가 한 명을 정하는 길은 이 설정과 상관없이 열린다.
 """
 from dataclasses import dataclass
@@ -26,7 +28,8 @@ class AccountPermissions(PolicyModel):
         """이 사람이 주고 거둘 수 있는 역할."""
         if has_role(ctx):
             return frozenset(roles.roles)
-        shared = {key for key in roles.roles if not roles.opens_other_depts(key)}
+        mine = roles.abilities(ctx)
+        shared = {key for key, role in roles.roles.items() if not roles.opens_other_depts(key) and mine.issuperset(role.can)}
         lines = [rule.roles for rule in self.rules if who_is(rule.who, ctx)]
         return frozenset(shared if ANY in lines else shared & {role for line in lines for role in line})
 

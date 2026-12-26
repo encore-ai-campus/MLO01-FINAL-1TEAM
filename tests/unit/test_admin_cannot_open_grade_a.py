@@ -1,4 +1,4 @@
-"""시스템 관리자가 고칠 수 있는 설정을 아무리 바꿔도 A급이 새로 열리지 않는다: 보기 규칙과 역할의 A급 부서를 둘 다 지나야 하고, 그런 역할은 주지도 못한다.
+"""시스템 관리자가 고칠 수 있는 설정을 아무리 바꿔도 A급이 새로 열리지 않는다: 보기 규칙과 역할의 A급 부서를 둘 다 지나야 하고, 그런 역할과 자기에게 없는 A급의 일이 든 역할은 주지도 못한다.
 
 무작위로 바꾸는 것은 시스템 관리자의 설정 넷(문서 보기 · 문서 관리 · 올리기와 검수 · 역할 바꾸기). `roles` 는 전사 관리자만 고치므로 그대로 둔다.
 """
@@ -56,6 +56,8 @@ def test_no_change_an_administrator_makes_opens_grade_a(seed):
     raw = random_roles(rnd)
     if seed % 2:
         raw["roles"]["ADMIN"] = {"name": "전산"}  # 셋을 뺀 회사
+    for key in MADE:
+        raw["roles"][key]["can"] = rnd.sample(["change_a_access", "edit_permissions"], rnd.randint(1, 2))
     roles = RolesPolicy.model_validate(raw)
     for views in (random_settings(rnd), EVERY):
         policy, manage, review, accounts = DocumentViewPermissions.model_validate_json(json.dumps(views)), _manage(rnd), new_setting(rnd), _accounts(rnd)
@@ -74,6 +76,8 @@ def test_no_change_an_administrator_makes_opens_grade_a(seed):
             if ctx.principal_type == "user" and ctx.role != "CEO":  # 다른 부서 A급이 열리는 역할은 규칙에 이름으로 적혀 있어도 주지 못함
                 may = reach(ctx, roles, accounts, chiefs=rnd.randint(0, 2))
                 assert not [key for key in may.take if roles.opens_other_depts(key)] and not [key for key in may.shared if roles.opens_other_depts(key)]
+                works = {key: set(role.get("can", [])) for key, role in raw["roles"].items()}
+                assert not [key for key in may.shared if works[key] - works.get(ctx.role, set())] and may.give <= may.shared | {"CEO"}  # 자기에게 없는 일도 주거나 거두지 못함
 
 
 def test_the_samples_reach_every_side():
