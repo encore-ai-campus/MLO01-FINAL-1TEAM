@@ -51,6 +51,8 @@ def test_setting_and_audit_action_diagnostics_reach_the_json_line():
 @pytest.mark.parametrize("asked, written", [
     ("/api/v1/laws?q=%EC%97%B0%EC%B0%A8", "/api/v1/laws"), ("/admin/v1/accounts?q=%ED%99%8D", "/admin/v1/accounts"),
     (f"/admin/v1/accounts/{PERSON}/role", "/admin/v1/accounts/{user_id}/role"), (f"/api/v1/auth/applications/{PERSON}/approve?x=1", "/api/v1/auth/applications/{user_id}/approve"),
+    *((f"/admin/v1/accounts/{same}/role", "/admin/v1/accounts/{user_id}/role") for same in (PERSON.upper(), PERSON.replace("-", ""), f"%7B{PERSON}%7D", f"urn:uuid:{PERSON}")),
+    ("/api/v1/auth/applications/status", "/api/v1/auth/applications/status"),
     (f"/admin/v1/feedback/{PERSON}", f"/admin/v1/feedback/{PERSON}"), ("/admin/v1/documents/IT-FIN-008/acl", "/admin/v1/documents/IT-FIN-008/acl"),  # 신고 · 문서의 번호는 사람이 아님
 ])
 def test_access_log_has_no_search_words_and_no_person(caplog, monkeypatch, asked, written):

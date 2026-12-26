@@ -17,9 +17,10 @@ FIELDS = ("event", "trace_id", "raw_id", "duration_ms", "code", "api_path", "sub
           "key", "version", "action", "format")  # 설정 키 · 판, 감사 액션 이름, 올린 파일의 형식(기술 진단, 사람 값 아님)
 
 
-# 바로 뒤에 사용자 번호가 오는 주소. 접근 로그에서 그 번호를 가림(14차 44줄). 문서 · 신고 · 작업의 번호는 사람이 아니라 그대로 둠
+# 바로 뒤에 사용자 번호가 오는 주소. 접근 로그에서 그 번호를 가림(14차 44줄). 문서 · 신고 · 작업의 번호는 사람이 아니라 그대로 둠.
+# 번호의 꼴만 봄(`/applications/status` 는 남음). 서버는 `-` 없는 것, `{…}` 와 `urn:uuid:` 를 붙인 것도 같은 번호로 받음
 USER_ID_FOLLOWS = ("/admin/v1/accounts/", "/api/v1/auth/applications/")
-_USER_ID = re.compile(f"({'|'.join(map(re.escape, USER_ID_FOLLOWS))})[^/]+")
+_USER_ID = re.compile(f"({'|'.join(map(re.escape, USER_ID_FOLLOWS))})[^/]*?(?:[0-9a-fA-F]-?){{32}}[^/]*")
 
 
 class JsonFormatter(logging.Formatter):
