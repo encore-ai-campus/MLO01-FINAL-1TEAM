@@ -21,7 +21,9 @@ NAME_MAX = 200  # 판 이름의 길이 상한. DB CHECK 와 같음
 
 def number(value: float | None, digits: int = 4) -> float | None:
     """DB 의 JSON 은 NaN · 무한을 받지 않음. 그 값 하나만 비움(줄이 통째로 빠지지 않게). 참 · 거짓(판정 조각)은 그대로."""
-    return value if isinstance(value, bool) else round(value, digits) if value is not None and math.isfinite(value) else None
+    if value is None or isinstance(value, bool):
+        return value
+    return round(value, digits) if math.isfinite(value) else None
 
 
 def name(value: str | None) -> str | None:
@@ -46,7 +48,7 @@ class Attempt:
             "ms": dict(trace.ms),
             # 여섯 자리: 네 자리면 0.39996 이 기준 0.4 와 같게 적혀 까닭이 보이지 않음
             "judged": {"lacking": self.lacking, "chunks": self.judged["chunks"], "pieces": [
-                {"piece": p["piece"], "value": number(p["value"], 6), "min": number(p["min"], 6)} for p in self.judged["pieces"]]},
+                {**p, "value": number(p["value"], 6), "min": number(p["min"], 6)} for p in self.judged["pieces"]]},
             "candidates": [candidate(chunk) for chunk in self.found.chunks],
         }
 
