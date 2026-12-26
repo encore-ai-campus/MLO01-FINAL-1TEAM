@@ -57,6 +57,15 @@ async def got_answer(conn, actor: UUID, trace_id: str) -> bool:
         " AND detail_json->>'trace_id' = $2)", actor, trace_id)
 
 
+# 받은 답변이 보인 문서의 번호와 등급만. 응답에 내지 않음
+SHOWN_DOCS_SQL = """
+SELECT shown.doc->>'doc_id' AS doc_id, shown.doc->>'security_level' AS then, d.security_level AS now
+FROM auth_audit_log a CROSS JOIN LATERAL jsonb_array_elements(a.detail_json->'docs') AS shown(doc)
+LEFT JOIN document d ON d.doc_id = shown.doc->>'doc_id'
+WHERE a.actor_user_id = $1 AND a.action = 'qa_answer' AND a.detail_json->>'trace_id' = $2 AND (shown.doc->>'shown')::boolean
+"""
+
+
 class ShownDoc(NamedTuple):
     doc_id: str
     levels: tuple[str, ...]  # 답한 때의 등급과 지금 등급(지워진 문서면 앞의 것만)
@@ -64,11 +73,7 @@ class ShownDoc(NamedTuple):
 
 async def shown_docs(conn, actor: UUID, trace_id: str) -> tuple[ShownDoc, ...]:
     """이 사람이 받은 답변이 화면에 보인 근거 문서(`qa_answer` 의 `docs`)."""
-    rows = await conn.fetch(
-        "SELECT shown.doc->>'doc_id' AS doc_id, shown.doc->>'security_level' AS then, d.security_level AS now"
-        " FROM auth_audit_log a CROSS JOIN LATERAL jsonb_array_elements(a.detail_json->'docs') AS shown(doc)"
-        " LEFT JOIN document d ON d.doc_id = shown.doc->>'doc_id'"
-        " WHERE a.actor_user_id = $1 AND a.action = 'qa_answer' AND a.detail_json->>'trace_id' = $2 AND (shown.doc->>'shown')::boolean", actor, trace_id)
+    rows = await conn.fetch(SHOWN_DOCS_SQL, actor, trace_id)
     return tuple(ShownDoc(row["doc_id"], tuple(level for level in (row["then"], row["now"]) if level)) for row in rows)
 
 
