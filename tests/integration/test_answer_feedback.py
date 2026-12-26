@@ -151,7 +151,7 @@ def test_the_report_does_not_wait_long_for_a_locked_record(app_account, caplog, 
             async with holder.transaction():
                 await holder.execute(blocker)
                 started = time.monotonic()
-                feedback_id = await report(client, trace_id)
+                feedback_id = await asyncio.wait_for(report(client, trace_id), 5)  # 상한이 없어지면 멈추지 말고 실패
                 assert time.monotonic() - started < 1.5
                 assert await linked(conn, feedback_id) is None and failures(caplog) == ["TimeoutError"]
         finally:

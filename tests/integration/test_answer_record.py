@@ -249,6 +249,32 @@ def test_every_kind_of_end_is_accepted_by_the_database(app_account, caplog):
     app_account(run, llm=lambda cfg, *, approve=None: Plays(cfg=cfg))
 
 
+def test_the_database_refuses_text_and_people_in_the_records(app_account, test_dsn):
+    """앱이 잘못 고쳐져 글이나 사용자를 넣으려 해도 DB 가 거부함. 앱과 같은 계정으로, 방금 남은 줄에 한 칸만 더해 봄."""
+    async def run(client, conn):
+        audit, kept = await rows(conn, (await ask(client))["trace_id"])
+        event, computed = json.loads(audit["d"]), json.loads(kept["r"])
+        bad_events = [event | {"question": QUESTION}, event | {"docs": [event["docs"][0] | {"title": "x"}]}, event | {"result": QUESTION}]
+        first = computed["attempts"][0]
+        bad_runs = [computed | {"user_id": str(audit["actor_user_id"])}, computed | {"rewrite": QUESTION},
+                    computed | {"attempts": [first | {"question": QUESTION}]},
+                    computed | {"attempts": [first | {"candidates": [first["candidates"][0] | {"text": "x"}]}]}]
+        parsed = urlsplit(test_dsn)
+        app = await asyncpg.connect(parsed._replace(netloc=f"rag_app@{parsed.hostname}:{parsed.port}").geturl())
+        try:
+            for bad in bad_events:
+                with pytest.raises(asyncpg.CheckViolationError):
+                    await app.execute("INSERT INTO auth_audit_log (action, actor_user_id, detail_json) VALUES ('qa_answer', $1, $2::jsonb)",
+                                      audit["actor_user_id"], json.dumps(bad))
+            for bad in bad_runs:
+                with pytest.raises(asyncpg.CheckViolationError):
+                    await app.execute("INSERT INTO answer_run (trace_id, answered_at, run) VALUES ($1, now(), $2::jsonb)", f"qa-{uuid.uuid4().hex}", json.dumps(bad))
+        finally:
+            await app.close()
+        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0}
+    app_account(run)
+
+
 @pytest.mark.parametrize("role", ["rag_app", "rag_pipeline", "rag_batch"])
 def test_no_service_account_reads_or_changes_the_records(app_account, test_dsn, role):
     async def run(client, conn):
