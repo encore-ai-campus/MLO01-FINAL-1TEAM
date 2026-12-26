@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_09)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -10,6 +10,7 @@ active_packs · pack_gate_mode 는 읽는 코드보다 DB 가 좁다(앱이 쓰�
 import asyncio
 import copy
 import json
+import random
 import re
 import sys
 import time
@@ -117,6 +118,33 @@ def _views(*rules: dict, hide=()) -> dict:
     return {"rules": [full | rule for rule in rules], "hide_answers_citing_levels": list(hide)}
 
 
+def _anomaly(**changes) -> dict:
+    """기본값에서 `규칙__칸` 을 바꾼 것."""
+    raw = DEFAULTS["anomaly_rules"].model_dump(mode="json")
+    for path, value in changes.items():
+        *head, last = path.split("__")
+        node = raw
+        for part in head:
+            node = node[part]
+        node[last] = value
+    return raw
+
+
+def _random_anomaly(rnd: random.Random) -> dict:
+    """여러 칸을 한꺼번에 바꾼 값. 자동 예는 한 자리씩만 바꿈. 열에 아홉은 바른 칸이라 모두 바른 값도 나옴."""
+    def fill(node):
+        if isinstance(node, dict):
+            return {key: fill(child) for key, child in node.items()}
+        if rnd.random() < 0.02:
+            return rnd.choice((None, 0, -1, 10**6, "5", 1.5, [], ["A", "A"], True))
+        if isinstance(node, bool):
+            return rnd.random() < 0.5
+        if isinstance(node, int):
+            return rnd.randint(7, 365)
+        return rnd.sample("ABCD", rnd.randint(0, 4))
+    return fill(_anomaly())
+
+
 def _roles(**changes) -> dict:
     """기본값에서 역할을 더하거나 바꾼 것."""
     return {"roles": DEFAULTS["roles"].model_dump(mode="json")["roles"] | changes}
@@ -194,6 +222,7 @@ BASES: dict[str, list] = {
     "account_permissions": [DEFAULTS["account_permissions"].model_dump(mode="json"), {"rules": []},
                             {"rules": [{"who": {"roles": ["DIVISION_HEAD"], "depts": ["HR"], "users": [UUID]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}]}],
     "feature_permissions": [DEFAULTS["feature_permissions"].model_dump(mode="json"), {"rules": []}, {"rules": [_feature()]}, {"rules": [_feature(scope="all", actions=["view_audit", "review_feedback"])]}],
+    "anomaly_rules": [_anomaly(), _anomaly(keep_days=7, ingestion_stuck__enabled=False, mass_document_view__other_depts=False, mass_answer_view__levels=[])],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
@@ -309,6 +338,10 @@ RELATED: dict[str, list] = {
           for actions in (*([name] for name in FEATURES), ["review_feedback", "edit_dept_questions"], ["edit_dept_questions", "view_audit"], ["browse"])),
         *({"rules": [_feature(who={"roles": [role]})]} for role in ROLE_NAMES),
     ],
+    "anomaly_rules": [_anomaly(**{path: edge}) for path, low, high in (
+        ("keep_days", 7, 365), *((f"ingestion_stuck__seconds__{name}", 1, 86400) for name in ("markdown", "converted", "batch")), ("restore_stuck__seconds", 1, 86400),
+        *((f"{name}__{item}", 1, top) for name in ("grade_a_probe", "mass_document_view", "mass_answer_view", "feedback_spike") for item, top in (("minutes", 10080), ("count", 100000))))
+        for edge in (low, low - 1, high, high + 1)] + [_random_anomaly(random.Random(seed)) for seed in range(300)],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},
         {"active_pack": "hr", "active_packs": ["hr"]},

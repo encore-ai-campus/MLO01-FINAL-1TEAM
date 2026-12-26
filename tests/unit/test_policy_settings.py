@@ -9,7 +9,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["upload_review_permissions", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "anomaly_rules"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -203,6 +203,33 @@ def test_law_sync_accepts_law_and_rule_numbers():
 def test_law_sync_rejects_what_the_db_check_rejects(raw):
     with pytest.raises(ValidationError):
         parse_setting("law_sync", raw)
+
+
+ANOMALY = {
+    "keep_days": 90,
+    "ingestion_stuck": {"enabled": True, "seconds": {"markdown": 300, "converted": 360, "batch": 1800}},
+    "restore_stuck": {"enabled": True, "seconds": 300},
+    "grade_a_probe": {"enabled": True, "minutes": 5, "count": 5},
+    "mass_document_view": {"enabled": True, "minutes": 10, "count": 30, "levels": ["A", "B"], "other_depts": True},
+    "mass_answer_view": {"enabled": True, "minutes": 10, "count": 30, "levels": ["A", "B"]},
+    "feedback_spike": {"enabled": True, "minutes": 1440, "count": 10}}
+
+
+def test_anomaly_rules_default_and_ends():
+    """v0.4 510 ~ 515줄, 보관은 25차 76줄."""
+    assert DEFAULTS["anomaly_rules"].model_dump(mode="json") == ANOMALY
+    for change in ({"keep_days": 7}, {"keep_days": 365}, {"restore_stuck": {"enabled": False, "seconds": 86400}}, {"mass_answer_view": ANOMALY["mass_answer_view"] | {"levels": []}}):
+        assert parse_setting("anomaly_rules", ANOMALY | change).model_dump(mode="json") == ANOMALY | change
+
+
+@pytest.mark.parametrize("raw", [
+    *({k: v for k, v in ANOMALY.items() if k != name} for name in ANOMALY), ANOMALY | {"typo": 1}, ANOMALY | {"keep_days": 6}, ANOMALY | {"keep_days": 366},
+    *(ANOMALY | {"restore_stuck": {"enabled": True, "seconds": v}} for v in (0, 86401, "300")), *(ANOMALY | {"grade_a_probe": {"enabled": True, "count": 5, "minutes": v}} for v in (0, 10081)),
+    ANOMALY | {"feedback_spike": {"enabled": True, "minutes": 5, "count": 100001}}, ANOMALY | {"mass_answer_view": ANOMALY["mass_answer_view"] | {"levels": ["B", "B"]}},
+    ANOMALY | {"mass_answer_view": ANOMALY["mass_document_view"]}])
+def test_anomaly_rules_rejects_what_the_db_check_rejects(raw):
+    with pytest.raises(ValidationError):
+        parse_setting("anomaly_rules", raw)
 
 
 RECORD = {"mode": "feedback_only", "pending_hours": 24, "keep_days": 90}
