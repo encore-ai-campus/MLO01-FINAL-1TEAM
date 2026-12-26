@@ -6,15 +6,14 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 
 from rag_api.adapters.rest.deps import (
     DeptCodePath,
-    _DOC_ADMIN_ONLY_403,
+    _FEATURE_403,
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     _REASON_400,
     pii_block,
     request_features,
     require_feature,
-    require_feedback_admin,
-    require_review_manager,
+    require_feature_in_pack,
 )
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, trace_id
@@ -54,7 +53,7 @@ async def require_pack_switch_reauth(ctx: PackManager) -> AuthContext:
 
 
 async def _review_caller(request: Request, response: Response,
-                         ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> detail.Caller:
+                         ctx: Annotated[AuthContext, Depends(require_feature_in_pack("review_feedback"))]) -> detail.Caller:
     """목록 · 상세 · 처리 공용: 검수 권한 확인, 성공 응답의 캐시 금지, 요청 묶음."""
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return detail.Caller(request_reader(request, ctx), dict(request_departments(request) or {}), trace_id(request), client_ip(request),
@@ -79,10 +78,10 @@ async def get_feedback_list(request: Request, filters: Annotated[ReviewListQuery
 @router.get("/feedback/golden-candidates/export", summary="Golden QA 후보 내보내기", response_model=GoldenExportResponse,
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS, "content": {"text/csv": {"schema": {"type": "string"}}}},
-                **error_responses({401: None, 403: _DOC_ADMIN_ONLY_403, 422: None, 500: None, 503: None}),
+                **error_responses({401: None, 403: _FEATURE_403, 422: None, 500: None, 503: None}),
             })
 async def export_golden_candidates(request: Request, response: Response, query: Annotated[GoldenExportQuery, Query()],
-                                   ctx: Annotated[AuthContext, Depends(require_feedback_admin)]) -> Response:
+                                   ctx: Annotated[AuthContext, Depends(require_feature_in_pack("export_golden"))]) -> Response:
     # 범위는 전사(신고 검수 설정과 따로, 계획 1.2), 등급 · 개인정보 종류는 요청 고정 스냅샷
     caller = detail.Caller(request_reader(request, ctx), {}, trace_id(request), client_ip(request), "all",
                            request_policy(request, "feedback_policy"), pii_block(request), view_policy(request).hide_answers_citing_levels)
@@ -124,7 +123,7 @@ async def patch_feedback(request: Request, feedback_id: UUID, body: FeedbackUpda
 @router.get("/ojt/questions", summary="고칠 수 있는 OJT 추천 질문 조회",
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
-                **error_responses({401: None, 403: _DOC_ADMIN_ONLY_403, 500: None, 503: None}),
+                **error_responses({401: None, 403: _FEATURE_403, 500: None, 503: None}),
             })
 async def get_managed_ojt_questions(request: Request, response: Response,
                                     ctx: Annotated[AuthContext, Depends(require_feature("edit_dept_questions", "edit_public_questions"))]) -> ManagedOjtQuestionsResponse:
@@ -144,7 +143,7 @@ def _ojt_edit(request: Request, ctx: AuthContext) -> ojt.OjtEdit:
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: None,
-                    403: _DOC_ADMIN_ONLY_403,
+                    403: _FEATURE_403,
                     404: "NOT_FOUND: 없는 부서, 폐지 부서 또는 고칠 수 없는 부서",
                     413: None, 422: None, 500: None, 503: None,
                 }),
@@ -166,7 +165,7 @@ async def put_department_ojt_questions(
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: None,
-                    403: _DOC_ADMIN_ONLY_403,
+                    403: _FEATURE_403,
                     413: None, 422: None, 500: None, 503: None,
                 }),
             })
@@ -203,7 +202,7 @@ async def get_packs(request: Request, response: Response, ctx: PackManager) -> P
                 **error_responses({
                     400: _REASON_400,
                     401: None,
-                    403: _DOC_ADMIN_ONLY_403 + " · REAUTH_REQUIRED: 서버 재인증 연동 전 업무 팩 변경 차단",
+                    403: _FEATURE_403 + " · REAUTH_REQUIRED: 서버 재인증 연동 전 업무 팩 변경 차단",
                     409: "CONFLICT: 검증 게이트 미충족(강제 사유 필요 또는 강제 모드 차단) 또는 보안 위반(ACL 누수·법령 혼입)",
                     413: None, 422: None, 500: None, 503: None,
                 }),

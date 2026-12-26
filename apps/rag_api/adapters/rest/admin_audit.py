@@ -6,7 +6,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import Response
 from fastapi.routing import APIRoute
 
-from rag_api.adapters.rest.deps import (_DOC_ADMIN_ONLY_403, _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS,
+from rag_api.adapters.rest.deps import (_FEATURE_403, _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS,
                                         require_feature)
 from rag_api.audit import view
 from rag_api.auth.context import AuthContext
@@ -35,7 +35,7 @@ class FieldErrorRoute(APIRoute):
 
 router = APIRouter(route_class=FieldErrorRoute)
 _ERRORS = error_responses({
-    401: None, 403: _DOC_ADMIN_ONLY_403 + " 또는 문서 번호(doc_id) · 거부 까닭(reason)으로 찾을 권한 없음(error.field)",
+    401: None, 403: _FEATURE_403 + " 또는 문서 번호(doc_id) · 거부 까닭(reason)으로 찾을 권한 없음(error.field)",
     422: "VALIDATION_FAILED: 날짜 모양 · 기간 · PG 보관 분기 밖 · 모르는 액션 · 커서 · 행 수 초과(error.field)",
     500: None, 503: "SERVICE_UNAVAILABLE: DB 장애 또는 조회 감사(audit_log_view)를 남기지 못함"})
 

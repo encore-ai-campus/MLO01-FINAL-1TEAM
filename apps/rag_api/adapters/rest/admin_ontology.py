@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 
-from rag_api.adapters.rest.deps import (_DOC_ADMIN_ONLY_403, _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, pii_block,
+from rag_api.adapters.rest.deps import (_FEATURE_403, _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, pii_block,
                                         require_feature)
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import PgText, trace_id
@@ -42,7 +42,7 @@ def _write_errors(conflict: str, *, ok: int = 200, not_found: bool = True) -> di
     return {
         ok: {"headers": _PRIVATE_NO_STORE_HEADERS},
         **error_responses({
-            400: _PII_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
+            400: _PII_400, 401: None, 403: _FEATURE_403,
             **({404: "NOT_FOUND: 없는 개념(볼 수 없는 문서에서 나왔거나 볼 수 없는 개념 포함)"} if not_found else {}),
             409: conflict, 413: None, 422: "VALIDATION_FAILED: 입력 검사(error.field) 또는 고칠 수 없는 필드",
             500: None, 503: _WRITE_503,
@@ -59,7 +59,7 @@ def _edit(request: Request, ctx) -> ontology_admin.Edit:
 @router.get(CONCEPTS, summary="용어 사전 목록",
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
-                **error_responses({401: None, 403: _DOC_ADMIN_ONLY_403, 422: None, 500: None, 503: None}),
+                **error_responses({401: None, 403: _FEATURE_403, 422: None, 500: None, 503: None}),
             })
 async def admin_list_concepts(request: Request, query: Annotated[ConceptListQuery, Query()],
                               ctx: ConceptAdmin) -> ConceptListResponse:

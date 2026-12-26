@@ -28,8 +28,8 @@ _DOC_ADMIN_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거�
                   "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 문서 관리 권한 필요")
 _DOC_REVIEW_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
                    "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 문서 검수 권한 필요 또는 본인 업로드 승인·반려 차단")
-_DOC_ADMIN_ONLY_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
-                       "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 이 기능의 권한 필요")
+_FEATURE_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
+                "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 이 기능의 권한 필요")
 # Swagger 글은 경로 등록 때 굳으므로 기본값 기준(계획 1.1 D2), 실제 400 문구는 요청 때 값(check_reason)
 _REASON_400 = (f"VALIDATION_FAILED: 사유에 {pii_phrase(DEFAULTS['input_pii_policy'].block_types)}가 있음", ReasonValidationError)
 DocIdPath = Annotated[PgText, Path(min_length=1, max_length=DOC_ID_MAX)]
@@ -91,9 +91,12 @@ def require_feature(*asked: Feature):
     return dependency
 
 
-async def require_review_manager(request: Request, ctx: Annotated[AuthContext, Depends(require_feature("review_feedback"))]) -> AuthContext:
-    _check_feedback_pack(request, ctx)
-    return ctx
+def require_feature_in_pack(feature: Feature):
+    """그 일을 하고 활성 팩도 맞는 사람(신고 검수 · Golden QA 후보 내보내기: 인용 계보를 활성 팩으로 봄)."""
+    async def dependency(request: Request, ctx: Annotated[AuthContext, Depends(require_feature(feature))]) -> AuthContext:
+        _check_feedback_pack(request, ctx)
+        return ctx
+    return dependency
 
 
 def doc_access(request: Request, ctx: AuthContext) -> Access:
@@ -127,13 +130,6 @@ def require_action(*actions: Action):
         _check_dept(who.manage)
         return who
     return dependency
-
-
-async def require_feedback_admin(request: Request,
-                                 ctx: Annotated[AuthContext, Depends(require_feature("export_golden"))]) -> AuthContext:
-    """Golden QA 후보 내보내기: `export_golden` + 활성 팩(인용 계보를 활성 팩으로 봄)."""
-    _check_feedback_pack(request, ctx)
-    return ctx
 
 
 DocReader = Annotated[Access, Depends(require_doc_reader)]

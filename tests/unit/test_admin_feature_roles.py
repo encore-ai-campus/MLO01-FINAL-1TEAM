@@ -9,7 +9,7 @@ from fakes import settings_snapshot
 from feature_rules import feature_rules, without
 from readers import default_reader
 
-from rag_api.adapters.rest.deps import request_features, require_feature, require_feedback_admin, require_review_manager
+from rag_api.adapters.rest.deps import request_features, require_feature, require_feature_in_pack
 from rag_api.contracts.feedback_review import ReviewListQuery
 from rag_api.feedback import detail
 from rag_api.feedback.review import _page_query, review_scope
@@ -50,7 +50,7 @@ def test_the_door_and_the_list_for_the_screen_say_the_same(feature):
 
 def test_review_manager_default_matches_the_documents():
     req = request()
-    assert [status(require_review_manager(req, ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "CEO")] == [200] * 3
+    assert [status(require_feature_in_pack("review_feedback")(req, ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "CEO")] == [200] * 3
     assert status(require_feature("review_feedback")(req, ctx("DEPT_MANAGER", None))) == 503  # 자기 부서까지인데 주 부서 없음
     assert status(require_feature("review_feedback")(req, ctx("DEPT_MANAGER", " "))) == 503
 
@@ -64,7 +64,7 @@ def test_the_question_screen_opens_with_either_of_the_two_jobs():
 
 def test_the_active_pack_is_checked_after_the_right():
     other = ctx("ADMIN").model_copy(update={"active_pack": "it_service"})
-    assert [status(ask(request(), other)) for ask in (require_review_manager, require_feedback_admin)] == [503, 503]
+    assert [status(require_feature_in_pack(feature)(request(), other)) for feature in ("review_feedback", "export_golden")] == [503, 503]
     with pytest.raises(ValueError):
         require_feature("feedback_review")
 

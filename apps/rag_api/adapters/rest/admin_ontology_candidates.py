@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 
 from rag_api.adapters.rest.admin_ontology import _WRITE_503, ConceptAdmin, _edit, _no_store
-from rag_api.adapters.rest.deps import _DOC_ADMIN_ONLY_403, _PRIVATE_NO_STORE_HEADERS, _REASON_400
+from rag_api.adapters.rest.deps import _FEATURE_403, _PRIVATE_NO_STORE_HEADERS, _REASON_400
 from rag_api.contracts.common import trace_id
 from rag_api.contracts.ontology_candidates import (
     CandidateApproveRequest,
@@ -25,7 +25,7 @@ from rag_shared.policy_settings import request_reader
 router = APIRouter(dependencies=[Depends(_no_store)])
 CANDIDATES = "/ontology/candidates"
 _404 = "NOT_FOUND: 없는 후보(출처나 개념을 볼 수 없는 후보 포함)"
-_READ = {401: None, 403: _DOC_ADMIN_ONLY_403, 422: None, 500: None, 503: None}
+_READ = {401: None, 403: _FEATURE_403, 422: None, 500: None, 503: None}
 
 
 def _decide_errors(conflict: str, unavailable: str | None) -> dict:
