@@ -18,8 +18,8 @@ def test_packaged_rules_load():
     r = values.load()  # 빈 경로 = 패키지 안 rules.yaml
     assert r == values.load(values.DEFAULT_PATH)
     assert r.cooperation_request.format(dept_name="인사·노무") == (
-        "본 문서는 인사·노무 열람 제한 규정입니다. 열람이 필요한 경우 사내 그룹웨어에서 인사·노무 앞으로 "
-        "'문서 열람 협조전'을 신청해 주시기 바랍니다.")  # 약속서 00 4.2·03A 4절 예시
+        "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
+        "표준 업무협조전(STD-OPS-021)을 통해 인사·노무 부서장에게 열람 협조를 요청해 주세요.")  # QA 기준서 2026-12-01 3.2절
     assert r.insufficient_message == "질문하신 내용과 일치하는 사내 규정 근거를 찾지 못했습니다."  # 03B 3.4
     assert r.groupware_guides[0][1] == "개인별 잔여 연차 일수는 사내 그룹웨어 근태/휴가 메뉴에서 확인해 주세요."  # 5-12
     assert all(len(r.__dict__[k]) for k in ("personal_lookup_patterns", "case_status_patterns", "procedure_patterns"))

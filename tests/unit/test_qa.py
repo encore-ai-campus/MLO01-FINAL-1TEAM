@@ -248,7 +248,8 @@ def test_insufficient_response(caplog):
     assert r.result == "insufficient_evidence" and r.message == "질문하신 내용과 일치하는 사내 규정 근거를 찾지 못했습니다."
     assert [n.model_dump() for n in r.notices] == [
         {"kind": "discoverable", "title": "급여 내규", "dept_owner": "HR", "dept_name": "인사·노무",
-         "text": RULES.cooperation_request.format(dept_name="인사·노무")},
+         "text": "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
+                 "표준 업무협조전(STD-OPS-021)을 통해 인사·노무 부서장에게 열람 협조를 요청해 주세요."},
         {"kind": "personal_data_guide", "text": "개인별 근태·휴가 일정은 조회할 수 없습니다. 사내 그룹웨어 근태/휴가 메뉴에서 확인해 주세요."}]
     assert r.suggested_questions == ["법인카드는 언제까지 정산하나요?"]  # 요청자 주 부서
     assert r.status.model_dump() == {"complete": True, "is_fallback": True, "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
