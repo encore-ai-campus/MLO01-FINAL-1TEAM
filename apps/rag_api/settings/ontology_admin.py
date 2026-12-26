@@ -93,20 +93,25 @@ class Edit:
         return self.who.ctx
 
 
-def _only_grade_a(who: Reader, own: bool) -> bool:
-    """출처 문서의 A급만 가리는 조회인지: 관리 목록을 지나가는 사람이거나, 변경 요청 화면(`own`: 고를 용어 자신과 자기가 낸 요청을 그쪽에서 따로 거름)."""
-    return own or passes_unseen(Gate.RECORD, who)
+def not_grade_a_sql(who: Reader) -> Sql:
+    """못 보는 A급만 뺀 문서 `d`. 관리 목록을 지나가는 사람과, 고를 용어 자신과 자기가 낸 요청을 따로 거르는 변경 요청 화면(`ontology_requests`)이 씀."""
+    return view_sql(who.view.any_dept(), "d")
 
 
-def docs_sql(who: Reader, own: bool = False) -> Sql:
-    """사전 화면에서 볼 수 있는 문서 `d`."""
-    return view_sql(who.view.any_dept() if _only_grade_a(who, own) else who.view, "d")
+def docs_sql(who: Reader) -> Sql:
+    """사전 편집 화면에서 볼 수 있는 문서 `d`."""
+    return not_grade_a_sql(who) if passes_unseen(Gate.RECORD, who) else view_sql(who.view, "d")
 
 
-async def _concepts(conn, who: Reader, filters: Sql, *, lock: bool = False, own: bool = False) -> list[dict]:
-    if not _only_grade_a(who, own):
+async def _concepts(conn, who: Reader, filters: Sql, *, lock: bool = False) -> list[dict]:
+    """사전 편집 화면에서 이 사람이 볼 수 있는 개념."""
+    if not passes_unseen(Gate.RECORD, who):
         filters = Sql(" AND ") + concept_view_sql(who.view, Sql("c.security_level"), Sql("c.allowed_depts"), Sql("s.doc_type")) + filters
-    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=docs_sql(who, own), filters=filters,
+    return await read_concepts(conn, docs_sql(who), filters, lock=lock)
+
+
+async def read_concepts(conn, visible: Sql, filters: Sql, *, lock: bool = False) -> list[dict]:
+    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=visible, filters=filters,
                        lock=Sql(" FOR UPDATE OF c" if lock else ""))
     return [dict(r) for r in await conn.fetch(sql, *args)]
 

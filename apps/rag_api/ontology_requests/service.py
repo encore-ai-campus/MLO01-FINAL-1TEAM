@@ -2,7 +2,7 @@
 
 - 제출은 사전 후보 검수(`settings/ontology_candidates`)와 같은 꼴로 `review_task` 에 한 줄(`origin = dept_manager`,
   `target_type = concept_request`, `target_dept_owner` = 요청자 주 부서). 적용은 그쪽 승인 뒤라 여기서는 사전을 바꾸지 않음 →
-  감사 · 운영 로그 없음(요청은 `review_task` 행 한 곳). 제출 응답 · 내 요청은 사전 후보 목록과 같은 조회(`_candidates`)라
+  감사 · 운영 로그 없음(요청은 `review_task` 행 한 곳). 제출 응답 · 내 요청은 사전 후보 목록과 같은 조회(`read_candidates`)라
   출처가 요청자 소속 밖 A급이 된 요청은 없는 요청처럼 빠짐.
 - 자기 부서 몫만: 고칠 개념은 승인된 C · D 와 열람 부서에 자기 부서가 있는 B(소속 밖 A급 출처는 용어 사전과 같이 숨김).
   새 개념의 소관은 요청자 주 부서, 등급 · 열람 부서는 용어 사전의 짝 규칙(`_acl`) 안에서 B 면 자기 부서 하나.
@@ -28,8 +28,8 @@ from rag_api.ontology_requests.contracts import (
     RequestableConceptList,
 )
 from rag_api.settings import ontology_admin
-from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _acl, _concepts, _pii
-from rag_api.settings.ontology_candidates import _candidates, _shown, _task, next_page, request_scope
+from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _acl, _pii, not_grade_a_sql, read_concepts
+from rag_api.settings.ontology_candidates import _shown, found_task, next_page, read_candidates, request_scope
 from rag_shared.concept_access import concept_in_view
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader
@@ -65,7 +65,7 @@ def _mine(who: Reader, task: dict) -> dict:
 
 
 async def _own_concept(conn, edit: Edit, concept_id: str) -> dict:
-    rows = await _concepts(conn, edit.who, Sql(" AND c.concept_id = $?", (concept_id,)) + _own_sql(edit.ctx.dept_code), own=True)
+    rows = await read_concepts(conn, not_grade_a_sql(edit.who), Sql(" AND c.concept_id = $?", (concept_id,)) + _own_sql(edit.ctx.dept_code))
     if not rows or not _in_view(edit.who, rows[0]):
         raise ApiError(404, "NOT_FOUND", "요청할 수 있는 개념이 아닙니다.")
     return rows[0]
@@ -105,7 +105,7 @@ async def submit(edit: Edit, body: ChangeRequest) -> CandidateResponse:
                                           json.dumps(payload, ensure_ascii=False))
         except asyncpg.UniqueViolationError:
             raise _conflict("REQUEST_PENDING", "같은 대상의 처리 대기 요청이 있습니다.") from None
-        row = await _task(conn, edit.who, task_id, own=True)  # 그 사이 출처가 숨길 문서가 됐으면 404, 행도 되돌림
+        row = found_task(await read_candidates(conn, not_grade_a_sql(edit.who), Sql("AND t.task_id = $?", (task_id,)), Sql("")))  # 그 사이 출처가 숨길 문서가 됐으면 404, 행도 되돌림
     return CandidateResponse(**_mine(edit.who, row), warnings=[*dict.fromkeys(warnings + more)], trace_id=edit.trace_id)
 
 
@@ -115,12 +115,12 @@ async def mine(pool, query: MineQuery, who: Reader, trace_id: str) -> MineRespon
     if key := page_key(query.cursor, query.page()):
         filters += Sql(" AND (t.created_at, t.task_id) < ($?, $?)", key)
     async with pool.acquire() as conn:
-        rows = await _candidates(conn, who, filters, Sql("ORDER BY t.created_at DESC, t.task_id DESC LIMIT $?", (query.limit + 1,)), own=True)
+        rows = await read_candidates(conn, not_grade_a_sql(who), filters, Sql("ORDER BY t.created_at DESC, t.task_id DESC LIMIT $?", (query.limit + 1,)))
     page, cursor = next_page(query, rows)
     return MineResponse(requests=[Candidate(**_mine(who, r)) for r in page], next_cursor=cursor, trace_id=trace_id)
 
 
 async def concepts(pool, who: Reader, trace_id: str) -> RequestableConceptList:
     async with pool.acquire() as conn:
-        rows = await _concepts(conn, who, _own_sql(who.ctx.dept_code), own=True)
+        rows = await read_concepts(conn, not_grade_a_sql(who), _own_sql(who.ctx.dept_code))
     return RequestableConceptList(concepts=[RequestableConcept(**r) for r in rows if _in_view(who, r)], trace_id=trace_id)
