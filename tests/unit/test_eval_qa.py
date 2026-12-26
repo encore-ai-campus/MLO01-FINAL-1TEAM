@@ -1,5 +1,6 @@
 """AI 답변 평가 스크립트의 판정·집계(qa 계획 4.3 3단계). DB·LLM 없이 작업 파일 줄 모양으로."""
 import asyncio
+import hashlib
 import inspect as pyinspect
 import json
 import threading
@@ -11,7 +12,7 @@ import eval_retrieval
 from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, outside_repo, overlap, summarize
 from eval_retrieval import CachedEmbedder, load_meta, ndcg_at_5, visible
 
-from rag_shared.tokenize import load_dictionary, tokenize_ko
+from rag_shared.tokenize import current_dict_version, load_dictionary, tokenize_ko
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -272,7 +273,7 @@ def test_cached_embedder_keeps_vectors_when_slow_call_finishes_after_case_switch
 def test_code_hash_covers_app_and_eval_scripts():
     files = code_files()
     assert REPO / "apps" / "rag_api" / "qa" / "service.py" in files
-    assert {f.name for f in files} >= {"eval_qa.py", "eval_retrieval.py"}
+    assert {f.name for f in files} >= {"eval_qa.py", "eval_retrieval.py", "eval_versions.py"}
 
 
 def test_visible_and_load_meta(tmp_path):
@@ -492,6 +493,9 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
     assert rec["security_levels"] == ["C"] and rec["expected_security_levels"] == ["C"]
     assert rec["answer_text"] == "정산 기한은 5일입니다." and len(rec["contexts"]) == 1
     assert "정산 기한은 5일입니다." not in work.read_text(encoding="utf-8") + out.read_text(encoding="utf-8")
+    config = json.loads(out.read_text(encoding="utf-8"))["config"]
+    assert config["answers_sha"] == hashlib.sha256(export.read_bytes()).hexdigest()  # 채점 결과의 answers_sha 와 잇는 값
+    assert config["dict_version"] == current_dict_version()
 
     # 저장소 내부 export 경로는 거부
     with pytest.raises(SystemExit, match="저장소 안"):
