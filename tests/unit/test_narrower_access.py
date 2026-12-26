@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from rag_shared.policy import narrower_access, version_scope
+from rag_shared.policy import GRADE_A, approval_scope_fits, narrower_access, version_scope
+from rag_shared.source_check import SECURITY_LEVELS, _dept_list, _grade_fits_depts, _one_of
 
 SCOPES = [(level, list(depts)) for level in "AB" for depts in (["HR"], ["LGL"], ["HR", "LGL"], ["LGL", "FIN"], ["HR", "LGL", "FIN"])] + [
     ("C", ["ALL_EMP"]), ("D", ["PUBLIC"])]
@@ -57,6 +58,37 @@ def test_a_header_whose_access_cannot_be_read_is_never_restored(change):
     head = HEAD | change
     assert version_scope(head) is None and narrower_access(_doc("D", ["PUBLIC"]), head) is None
     assert version_scope({k: v for k, v in head.items() if v is not None}) is None
+
+
+def _old_approval_scope_fits(doc: Mapping[str, Any], head: Mapping[str, Any]) -> bool:
+    """다시 쓰기 전의 식 그대로."""
+    pending, published = head.get("allowed_depts"), doc.get("allowed_depts")
+    if not (_dept_list(pending) and _dept_list(published)):
+        return False
+    level, current = head.get("security_level"), doc.get("security_level")
+    if not (_one_of(level, SECURITY_LEVELS) and _one_of(current, SECURITY_LEVELS)):
+        return False
+    if not (_grade_fits_depts(level, pending) and _grade_fits_depts(current, published)):
+        return False
+    if level == "D":
+        return True
+    if level == "C":
+        return current != "D"
+    return current in (GRADE_A, level) and set(published).issubset(pending)
+
+
+def test_approval_uses_the_same_rule_with_the_same_answers_as_before():
+    """문서 값과 머리말 값의 모든 짝(읽을 수 없는 값 포함)."""
+    levels = ["A", "B", "C", "D", "Z", "a", "", " A", None, 1, ["A"], ("A",)]
+    depts = [["HR"], ["LGL"], ["HR", "LGL"], ["LGL", "HR"], ["HR", "HR"], ["HR", "LGL", "FIN"], ["FIN"], ["ALL_EMP"], ["PUBLIC"], ["PUBLIC", "ALL_EMP"],
+             ["ALL_EMP", "HR"], ["HR", "PUBLIC"], ["PUBLIC", "PUBLIC"], [], None, "HR", ("HR",), {"HR"}, [""], ["HR", " "], [7], ["HR", None], [["HR"]], 0]
+    sides = [{"security_level": lv, "allowed_depts": ds} for lv, ds in itertools.product(levels, depts)] + [{}, {"security_level": "B"}, {"allowed_depts": ["HR"]}]
+    fits = 0
+    for doc, head in itertools.product(sides, sides):
+        want = _old_approval_scope_fits(doc, head)
+        assert approval_scope_fits(doc, head) is want, (doc, head)
+        fits += want
+    assert len(sides) ** 2 > 80_000 and fits == 100
 
 
 def test_only_going_back_to_an_old_version_calls_the_database_function():
