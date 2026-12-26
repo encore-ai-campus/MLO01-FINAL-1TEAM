@@ -88,6 +88,19 @@ def _item(key: str, rows, snapshot) -> PolicyItem:
                       applied_version=applied)
 
 
+def _sent_field(value: dict, error: dict) -> str:
+    """검사 오류가 가리키는 칸(`value.rules.0.scope`). 검사기가 끼워 넣는 갈래 이름(`literal[...]`)은 보낸 값에 없어 뺌."""
+    parts, at = ["value"], value
+    for n, part in enumerate(error["loc"], 1):
+        if isinstance(at, dict) and (part in at or (error["type"] == "missing" and n == len(error["loc"]))):
+            parts.append(str(part))
+            at = at.get(part)
+        elif isinstance(at, list) and isinstance(part, int):
+            parts.append(str(part))
+            at = at[part]
+    return ".".join(parts)
+
+
 def _validated(key: str, value: dict) -> dict:
     if key in MOVED_TO:
         raise _conflict("SETTING_MOVED", f"이 설정은 {MOVED_TO[key]} 로 옮겼습니다. 그 설정을 조회해 고쳐 주세요.", moved_to=MOVED_TO[key])
@@ -97,7 +110,7 @@ def _validated(key: str, value: dict) -> dict:
         parsed = parse_setting(key, value)
     except ValidationError as e:
         first = e.errors()[0]
-        field = ".".join(["value", *map(str, first["loc"])])
+        field = _sent_field(value, first)
         raise ApiError(422, "VALIDATION_FAILED", f"{field}: {first['msg']}", {"field": field}) from None
     return parsed.model_dump(mode="json")
 
