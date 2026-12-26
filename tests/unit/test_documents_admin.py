@@ -551,6 +551,16 @@ def test_restore_request_approve_parsing_and_allows_conditions():
     }
     parsed_rb = RestoreRequest.parse(_restore_job(legacy_rb, target=V1))
     assert parsed_rb.dept_owner is None and parsed_rb.requested_by is None
+    now = {"security_level": "C", "allowed_depts": ["ALL_EMP"], "is_discoverable": False}
+    assert parsed_rb.after == now and req.after == now  # 옛 APP 의 작업과 승인은 요청 때 값 그대로
+
+    # 새 작업: 열람 값 칸은 바뀔 값, before 는 요청 때 값
+    narrowed = {"security_level": "B", "allowed_depts": ["FIN"], "is_discoverable": False}
+    new_rb = RestoreRequest.parse(_restore_job(legacy_rb | narrowed | {"before": now}, target=V1))
+    assert (new_rb.security_level, new_rb.allowed_depts, new_rb.is_discoverable) == ("C", ["ALL_EMP"], False) and new_rb.after == narrowed
+    for bad in ({}, None, [], now | {"security_level": "Z"}, now | {"allowed_depts": "HR"}, now | {"is_discoverable": 0}):
+        with pytest.raises(ValueError):
+            RestoreRequest.parse(_restore_job(legacy_rb | {"before": bad}, target=V1))
 
 
 def test_worker_approve_header_validates_required_metadata():

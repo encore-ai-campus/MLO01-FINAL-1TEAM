@@ -62,6 +62,12 @@ async def _audits(owner, action, doc_id):
         "SELECT detail_json::text AS d FROM auth_audit_log WHERE action = $1 AND detail_json->>'doc_id' = $2", action, doc_id)]
 
 
+def _old_worker_goes_on(payload: dict, doc) -> bool:
+    """이 규칙이 없던 워커(64dd4096 의 `RestoreRequest.allows`)가 열람 값을 견주는 식 그대로. 모르는 칸은 보지 않음."""
+    return ((doc["security_level"], sorted(doc["allowed_depts"]), doc["is_discoverable"])
+            == (payload["security_level"], sorted(payload["allowed_depts"]), payload["is_discoverable"]))
+
+
 def test_database_function_accepts_exactly_what_the_python_rule_calls_narrower():
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=1) as pipe:
@@ -163,6 +169,9 @@ def test_every_pair_of_values_ends_no_wider_than_either(tokenizer, kind):
                     again = await _restore(client, kind, doc_id, old, cur)  # 같은 요청은 같은 작업
                     assert (again.status_code, again.json()["job_id"], again.json()["access_change"]) == (202, r.json()["job_id"], change)
                     assert dict(await owner.fetchrow(ACCESS, doc_id)) == before  # 처리 전에는 그대로
+                    payload = json.loads(await owner.fetchval("SELECT restore_payload::text FROM pipeline_job WHERE doc_id = $1", doc_id))
+                    assert {k: payload[k] for k in after} == after and payload["before"] == before
+                    assert _old_worker_goes_on(payload, before) is (change is None)  # 옛 워커는 좁아지는 작업을 건너뜀
                     await one(worker, pipe)
                     done = (await client.get(r.json()["status_url"], headers=_as("admin"))).json()
                     assert (done["state"], done["result_code"], done["access_change"]) == ("done", None, change), (now, then)
@@ -228,9 +237,9 @@ def test_a_job_stops_when_the_access_or_the_answer_changed_in_between(tokenizer,
             set_job = "UPDATE pipeline_job SET restore_payload = restore_payload::jsonb "
             cases = {
                 "ACL": ("UPDATE document SET allowed_depts = '{HR,FIN}' WHERE doc_id = $1", "skipped", "SKIP:STATE_CHANGED"),
-                "WIDER": (set_job + """|| '{"after": {"security_level": "B", "allowed_depts": ["HR", "LGL"], "is_discoverable": true}}' WHERE doc_id = $1""",
+                "WIDER": (set_job + """|| '{"security_level": "B", "allowed_depts": ["HR", "LGL"], "is_discoverable": true}' WHERE doc_id = $1""",
                           "skipped", "SKIP:STATE_CHANGED"),
-                "OLDAPP": (set_job + "- 'after' WHERE doc_id = $1", "skipped", "SKIP:STATE_CHANGED"),
+                "OLDAPP": ("UPDATE pipeline_job SET restore_payload = (restore_payload::jsonb - 'before') || (restore_payload::jsonb -> 'before') WHERE doc_id = $1", "skipped", "SKIP:STATE_CHANGED"),
                 "HEADER": ("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'security_level: A', 'security_level: null') WHERE doc_id = $1",
                            "skipped", "SKIP:STATE_CHANGED"),
                 "NOFUNC": (None, "failed", "OPS:UNEXPECTED"),

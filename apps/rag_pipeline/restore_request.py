@@ -30,7 +30,7 @@ class RestoreRequest:
     end: date | None
     dept_owner: str | None = None
     requested_by: UUID | None = None
-    after: dict[str, Any] = field(default_factory=dict)  # 요청 때 알린 바뀔 열람 값. 없는 작업(승인 · 옛 APP)은 요청 때 값 그대로
+    after: dict[str, Any] = field(default_factory=dict)  # 요청 때 알린 바뀔 열람 값
 
     @classmethod
     def parse(cls, job):
@@ -38,7 +38,8 @@ class RestoreRequest:
             item = json.loads(job.restore_payload)
             kind, doc_id, target = item["kind"], item["doc_id"], UUID(item["version_id"])
             current = item["current_version_id"]
-            level, depts, discoverable = item["security_level"], item["allowed_depts"], item["is_discoverable"]
+            before = item.get("before", item)  # 요청 때 열람 값. 없는 작업(승인 · 옛 APP)은 바뀌지 않는 작업이라 열람 값 칸이 곧 그 값
+            level, depts, discoverable = (before[key] for key in ACCESS_KEYS)
             dept_owner = item.get("dept_owner")
             requested_by_raw = item.get("requested_by")
             if (kind not in ("approve", "rollback", "reactivate") or doc_id != job.doc_id or doc_id != job.lineage
@@ -57,7 +58,7 @@ class RestoreRequest:
             return cls(kind, UUID(current) if current is not None else None, level, depts, discoverable,
                        _date(item["current_effective_to"]), _date(item["effective_to"]) if kind == "reactivate" else None,
                        dept_owner=dept_owner, requested_by=requested_by,
-                       after=item.get("after") or {key: item[key] for key in ACCESS_KEYS})
+                       after={key: item[key] for key in ACCESS_KEYS})
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
             raise ValueError("Invalid restore payload") from exc
 

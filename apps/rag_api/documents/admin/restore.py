@@ -35,6 +35,7 @@ from rag_api.documents.service import audit_later, denial_detail, not_found
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.policy import ACCESS_KEYS
 from rag_shared.policy.protection import Gate, blocks
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.sql import render
@@ -81,13 +82,17 @@ async def _enqueue_restore_job(
     다르거나 요청 감사를 못 찾으면 409 RESTORE_IN_PROGRESS(detail.job_id). 사유 · 요청자는 견주지 않음."""
     doc_id = doc["doc_id"]
     snapshot = _restore_before_snapshot(doc, base_cur)
+    extra = dict(extra or {})
+    after = extra.pop("after", None)
+    # 열람 값 칸에는 바뀔 값, `before` 에는 요청 때 값. `before` 를 모르는 옛 워커는 열람 값 칸을 문서와 견주므로 좁아지는 작업을 스스로 건너뜀
+    access = {**after, "before": {key: snapshot[key] for key in ACCESS_KEYS}} if after else {}
     payload: dict[str, Any] = {
         "kind": kind, "doc_id": doc_id, "version_id": str(target["version_id"]),
-        **snapshot, **(extra or {}), "requested_by": str(ctx.user_id) if ctx.user_id is not None else None,
+        **snapshot, **access, **extra, "requested_by": str(ctx.user_id) if ctx.user_id is not None else None,
     }
     audit_detail: dict[str, Any] = {
         "doc_id": doc_id, "version_id": str(target["version_id"]), "doc_version": target["doc_version"],
-        "deferred": True, "before": snapshot, "after": None, **(extra or {}), "trace_id": trace_id,
+        "deferred": True, "before": snapshot, "after": after, **extra, "trace_id": trace_id,
     }
     if masked_reason is not None:
         audit_detail["reason"] = masked_reason
@@ -100,7 +105,7 @@ async def _enqueue_restore_job(
         existing = await conn.fetchval(EXISTING_RESTORE_JOB_SQL, doc_id, target["version_id"])
         if existing is not None:
             prior = await audit.get_restore_request_audit(conn, existing)
-            asked = (kind, snapshot, (extra or {}).get("after"), (extra or {}).get("effective_to"))
+            asked = (kind, snapshot, after, extra.get("effective_to"))
             if prior is None or (prior["kind"], prior["before"], prior["after"], prior["effective_to"]) != asked:
                 raise _conflict("RESTORE_IN_PROGRESS", "내용이 다른 복원 작업이 진행 중입니다.", job_id=str(existing))
             return existing
