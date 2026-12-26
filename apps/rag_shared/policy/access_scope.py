@@ -33,11 +33,10 @@ def _narrower(now: tuple[str, list[str]], then: tuple[str, list[str]]) -> tuple[
 
 
 def approval_scope_fits(doc: Mapping[str, Any], head: Mapping[str, Any]) -> bool:
-    """승인하면 게시될 문서 현행 열람 값이 대기 판 머리말이 허용한 범위 안인지: 더 좁은 쪽이 문서 값 그대로(부서 순서 무시).
+    """승인하면 게시될 문서 현행 열람 값이 대기 판 머리말이 허용한 범위 안인지: 더 좁은 쪽이 문서 값 그대로(부서 순서는 상관없음).
     값이 없거나 읽을 수 없으면 거짓(닫힘)."""
     now, then = version_scope(doc), version_scope(head)
-    scope = _narrower(now, then) if now and then else None
-    return scope is not None and (scope[0], set(scope[1])) == (now[0], set(now[1]))
+    return bool(now and then) and _narrower(now, then) == now
 
 
 def narrower_access(doc: Mapping[str, Any], head: Mapping[str, Any]) -> dict[str, Any] | None:
