@@ -105,11 +105,14 @@ SELECT coalesce(max(substr(k, length($1) + 1)::numeric), 0) + 1 FROM (
     UNION ALL SELECT doc_lineage_key FROM pipeline_job UNION ALL SELECT doc_lineage_key FROM pipeline_job_result) s
 WHERE left(k, length($1)) = $1 AND substr(k, length($1) + 1) ~ '^[0-9]+$'"""
 
+# 앞에 기다리는 수: 바꿀 문서는 한 번에 하나라, 바꿀 것이 없는 작업은 앞의 문서들을 지나감. 같은 문서의 앞 작업은 기다림(워커의 `CLAIM_SQL`)
 ACTIVE_JOB_SQL = """
 SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.uploaded_by, i.object_uri, i.object_version_id,
        i.file_hash, i.intake_id, i.source_format, {warnings} AS warnings,
        CASE WHEN j.job_status = 'pending' THEN
-           (SELECT count(*) FROM pipeline_job p WHERE p.job_status = 'pending' AND p.created_at < j.created_at)
+           (SELECT count(*) FROM pipeline_job p LEFT JOIN document_intake pi ON pi.intake_id = p.intake_id
+            WHERE p.job_status = 'pending' AND p.created_at < j.created_at
+              AND (i.source_format <> $2 OR coalesce(pi.source_format, $2) = $2 OR p.doc_lineage_key = j.doc_lineage_key))
        END AS ahead
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id
 WHERE j.job_id = $1 AND j.job_type = 'ingest'"""
@@ -313,7 +316,7 @@ class PgIntake:
         # v2.2 cannot retain receipt warnings. The v2.3 default also gives
         # existing receipts an empty array when the column is first added.
         warnings = "i.warnings" if await self.pool.fetchval(HAS_WARNINGS_SQL) else "NULL::text[]"
-        if row := await self.pool.fetchrow(ACTIVE_JOB_SQL.format(warnings=warnings), jid):
+        if row := await self.pool.fetchrow(ACTIVE_JOB_SQL.format(warnings=warnings), jid, MARKDOWN):
             if row["job_status"] == "reserved":
                 return None
             return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],

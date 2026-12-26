@@ -85,7 +85,7 @@ class JobView(BaseModel):
     status: Literal["accepted", "processing", "published", "pending_review", "rejected", "skipped", "failed"]
     doc_version: str | None
     version_id: str | None
-    queue_position: int | None
+    queue_position: int | None = Field(description="앞에 기다리는 작업의 수. 바꿀 문서(Word · 한글 · PDF)는 하나씩 처리해, 그 밖의 작업은 앞의 문서들을 세지 않음")
     errors: list[str] = Field(description=ERRORS_TEXT)
     warnings: list[str] = Field(description="접수 때의 경고와, 문서를 글로 바꾼 판이면 변환 경고"
                                 "(`WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`). 없으면 빈 배열입니다.")

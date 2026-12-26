@@ -100,6 +100,26 @@ def test_one_document_converts_while_other_jobs_go_on_in_order(on_site, monkeypa
     on_site(go)
 
 
+def test_the_place_in_line_is_the_one_the_workers_keep(on_site):
+    """바꿀 문서는 앞의 모두를 세고, 글은 바꿀 문서를 지나가되 같은 문서의 앞 작업은 기다림. 접수 기록이 없는 승인 작업도 셈."""
+    async def go(s):
+        async def place(job):
+            return (await s.status(job["job_id"], "admin"))["queue_position"]
+        kept = await s.accepted("a.md", MD.format(0).encode(), title="승인할 규정")
+        old = await s.accepted("a.md", MD.format(9).encode(), "admin", title="고칠 규정")
+        await s.run(2)
+        documents = [await s.accepted("a.pdf", FILES["pdf"], title="새 규정"),
+                     await s.accepted("a.pdf", FILES["pdf"], mode="new_version", doc_id=old["doc_id"], title="고칠 규정")]
+        text = await s.accepted("b.md", MD.format(1).encode(), "admin", title="글")
+        behind = await s.accepted("c.md", MD.format(2).encode(), "admin", mode="new_version", doc_id=old["doc_id"], title="고칠 규정")
+        assert [await place(j) for j in (*documents, text, behind)] == [0, 1, 0, 2]
+        version = (await s.version(kept["doc_id"]))["version_id"]
+        assert (await s.call("POST", f"/{kept['doc_id']}/versions/{version}/approve", json={})).status_code == 202
+        after = [await s.accepted("d.md", MD.format(3).encode(), "admin", title="승인 뒤의 글"), await s.accepted("d.pdf", FILES["pdf"], title="승인 뒤의 문서")]
+        assert [await place(j) for j in after] == [3, 6]  # 글 둘과 승인. 문서는 그 앞의 여섯 모두
+    on_site(go)
+
+
 def test_the_turn_is_given_back_before_embedding(on_site):
     async def go(s):
         held = []
