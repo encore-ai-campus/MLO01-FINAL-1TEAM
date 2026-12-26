@@ -8,7 +8,6 @@ from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, ar
 from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.publish import ChunkOwner, insert_chunks, point_to_version
 from rag_pipeline.restore_request import RestoreRequest
-from rag_pipeline.review_flags import set_review_flags
 from rag_pipeline.storage import (
     StorageAddressError,
     StorageContentError,
@@ -21,6 +20,7 @@ from rag_shared.chunking import Chunk
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.embedding import embed_text
 from rag_shared.policy import ACCESS_KEYS, restored_access
+from rag_shared.review_tasks import close_task, refresh_flags
 from rag_shared.source_check import CLASSIFICATION_METHODS, DOC_TYPES, approval_scope_fits, is_valid_title, validate_header_fields
 from rag_shared.version_header import own_header
 
@@ -102,14 +102,8 @@ async def finish_approve(worker, conn, job, request: RestoreRequest, doc, target
     await point_to_version(conn, vid, head, target["sync_quarter"])
     await promote_version_chunks(conn, job.doc_id, vid, head, updated_doc)
     await worker._edges(conn, head, vid, updated_doc)
-    await conn.execute(
-        "UPDATE review_task SET status = 'approved', decided_by = $2, decided_at = NOW()"
-        " WHERE task_type = 'doc_classify' AND status = 'pending'"
-        "   AND ((target_type = 'document_version' AND target_id = $1)"
-        "        OR (target_type = 'document' AND target_id = $3))",
-        str(vid), request.requested_by, job.doc_id,
-    )
-    await set_review_flags(conn, updated_doc, None)
+    await close_task(conn, "doc_classify", job.doc_id, "approved", version_id=vid, by=request.requested_by)
+    await refresh_flags(conn, job.doc_id)
     await worker._finish(conn, job, "done", None, vid)
 
 

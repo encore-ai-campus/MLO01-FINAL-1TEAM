@@ -18,11 +18,8 @@ from rag_api.documents.admin.common import (
     _fetch_managed,
     _fetch_reviewed,
     _find_current,
-    _find_pending,
-    _has_pending_quarterly_task,
     _iso_date,
     _iso_kst,
-    _pending_reason_from_header,
     _reload,
     _review_version_changed,
 )
@@ -33,6 +30,7 @@ from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy.permission import Action
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+from rag_shared.review_tasks import close_task, refresh_flags
 from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import evaluate_review
 
@@ -75,33 +73,8 @@ async def reject_version(
             version_id,
             doc_id,
         )
-        await conn.execute(
-            "UPDATE review_task SET status = 'rejected', decided_by = $2, decision_note = $3, decided_at = NOW()"
-            " WHERE task_type = 'doc_classify' AND status = 'pending'"
-            "   AND ((target_type = 'document_version' AND target_id = $1)"
-            "        OR (target_type = 'document' AND target_id = $4))",
-            str(version_id),
-            who.ctx.user_id,
-            masked_reason,
-            doc_id,
-        )
-
-        other_pending = next((v for v in versions if v["version_id"] != version_id and v["version_status"] == "pending_review"), None)
-        if other_pending is not None:
-            new_reason = _pending_reason_from_header(other_pending, doc["review_reason"])
-        elif await _has_pending_quarterly_task(conn, doc_id) or (
-            doc["is_admin_review_needed"] and doc["review_reason"] == "quarterly_overdue"
-        ):
-            new_reason = "quarterly_overdue"
-        else:
-            new_reason = None
-
-        await conn.execute(
-            "UPDATE document SET is_admin_review_needed = $2, review_reason = $3 WHERE doc_id = $1",
-            doc_id,
-            new_reason is not None,
-            new_reason,
-        )
+        await close_task(conn, "doc_classify", doc_id, "rejected", version_id=version_id, by=who.ctx.user_id, note=masked_reason)
+        await refresh_flags(conn, doc_id)
         await audit.record(
             conn,
             "doc_reject",
@@ -331,23 +304,10 @@ async def verify_document(
         if cur is None:
             raise _conflict("NO_CURRENT", "확인할 현행 판이 없습니다.")
 
-        await conn.execute(
-            "UPDATE review_task SET status = 'approved', decided_by = $2, decided_at = NOW()"
-            " WHERE task_type = 'quarterly_overdue' AND target_type = 'document'"
-            "   AND target_id = $1 AND status = 'pending'",
-            doc_id,
-            who.ctx.user_id,
-        )
-
-        pending_row = _find_pending(versions)
-        new_reason = _pending_reason_from_header(pending_row, doc["review_reason"]) if pending_row is not None else None
+        await close_task(conn, "quarterly_overdue", doc_id, "approved", by=who.ctx.user_id)
+        await refresh_flags(conn, doc_id)
         new_verified_at = await conn.fetchval(
-            "UPDATE document SET last_verified_at = NOW(), is_admin_review_needed = $2, review_reason = $3"
-            " WHERE doc_id = $1 RETURNING last_verified_at",
-            doc_id,
-            new_reason is not None,
-            new_reason,
-        )
+            "UPDATE document SET last_verified_at = NOW() WHERE doc_id = $1 RETURNING last_verified_at", doc_id)
         await audit.record(
             conn,
             "doc_verify",

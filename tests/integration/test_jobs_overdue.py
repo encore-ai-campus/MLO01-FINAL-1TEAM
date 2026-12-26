@@ -67,12 +67,13 @@ def test_opens_documents_due_before_the_quarter_once(monkeypatch, capsys):
             await _seed(owner, "OD-BADGED", at("2026-07-15"))                              # 배지는 붙었지만 이번 분기에 지남
             await _seed(owner, "OD-ENDED", at("2025-01-01"), end=date(2027, 2, 9))         # 어제 끝났는데 아직 닫히지 않음
             await _seed(owner, "OD-CLOSED", at("2025-01-01"), current=False)
-            await _seed(owner, "OD-REASON", at("2025-01-01"), review_needed=True, review_reason="sensitive_dept")
+            await _seed(owner, "OD-REASON", at("2025-01-01"), review_needed=True, review_reason="low_confidence")
+            await _insert_ver(owner, "OD-REASON", "v1.1", "pending_review", head=HEAD.format("OD-REASON", "ch02"))
             before = await owner.fetchval("SELECT count(*) FROM auth_audit_log")
             assert await call("quarterly_overdue") == (jobs.OK, 3, 0)
             assert await _states(owner, "OD-BEFORE", "OD-YEARS") == [OPENED] * 2
             assert await _states(owner, "OD-FIRST", "OD-CH01", "OD-VERIFIED", "OD-BADGED", "OD-ENDED", "OD-CLOSED") == [NONE] * 6
-            assert await _states(owner, "OD-REASON") == [(True, "sensitive_dept", ["pending"])]  # 표시의 사유는 그대로
+            assert await _states(owner, "OD-REASON") == [(True, "low_confidence", ["pending"])]  # 검수 대기 판의 사유가 앞섬
             assert {r[0] for r in await owner.fetch("SELECT target_dept_owner FROM review_task")} == {"FIN"}
             assert await call("quarterly_overdue") == (jobs.OK, 0, 0)
             # 다음 분기 첫날: 그사이 기한이 지난 것만 더
@@ -101,7 +102,7 @@ def test_closed_documents_lose_the_task_and_reopened_ones_get_it_back(monkeypatc
             assert await call("quarterly_overdue") == (jobs.OK, 3, 0)
             assert await _states(owner, "OD-1", "OD-2", "OD-3") == [
                 (False, None, ["revoked"]), (True, "low_confidence", ["revoked"]), (False, None, ["revoked"])]
-            assert await owner.fetchval("SELECT bool_and(decided_by IS NULL AND decided_at IS NOT NULL) FROM review_task")
+            assert await owner.fetchval("SELECT bool_and(decided_by IS NULL AND decided_at IS NOT NULL) FROM review_task WHERE task_type = 'quarterly_overdue'")
             assert await call("quarterly_overdue") == (jobs.OK, 0, 0)
             await owner.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = 'OD-1'", vid)
             assert await call("quarterly_overdue") == (jobs.OK, 1, 0)
@@ -188,6 +189,7 @@ def test_a_new_version_closes_the_task_and_a_task_still_due_survives_the_quarter
             await _seed_users(owner)
             old = await _seed(owner, "OD-NEW", at("2025-01-01"))
             await _seed(owner, "OD-NEW-R", at("2025-01-01"), review_needed=True, review_reason="low_confidence")
+            await _insert_ver(owner, "OD-NEW-R", "v1.1", "pending_review", head=HEAD.format("OD-NEW-R", "ch02"))
             await _seed(owner, "OD-KEEP", at("2025-01-01"))
             assert await call("quarterly_overdue") == (jobs.OK, 3, 0)
             await owner.execute("UPDATE document_version SET version_status = 'archived' WHERE version_id = $1", old)

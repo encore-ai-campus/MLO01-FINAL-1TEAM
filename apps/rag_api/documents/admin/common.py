@@ -18,7 +18,6 @@ from rag_shared.policy.permission import Action, decide
 from rag_shared.policy.protection import denial_reason
 from rag_shared.source_check import SECURITY_LEVELS, _grade_fits_depts
 from rag_shared.sql import Sql, render
-from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import REVIEW_REASONS
 
 _CLASSIFY_REASONS = REVIEW_REASONS
@@ -179,10 +178,6 @@ def _classify_reason(meta: Mapping[str, Any], fallback_reason: str | None) -> st
     return fallback_reason if fallback_reason in _CLASSIFY_REASONS else None
 
 
-def _pending_reason_from_header(ver: Mapping[str, Any], fallback_reason: str | None) -> str | None:
-    return _classify_reason(split_header(ver["head"])[0], fallback_reason)
-
-
 def diff_markdown(base_body: str | None, target_body: str) -> list[DiffHunk]:
     """줄 단위 변경점 계산(3.3). 현행이 없으면 새 문서이므로 insert 한 덩어리."""
     if base_body is None:
@@ -271,16 +266,3 @@ async def _fetch_managed(pool, conn, who: Access, doc_id: str, *actions: Action)
 async def _reload(conn, doc_id: str):
     """바꾼 뒤의 문서. 권한은 이미 봤고, 바꾼 값 때문에 규칙 밖이 됐을 수 있어 다시 걸지 않음."""
     return await _fetch_doc_and_versions(conn, doc_id, Sql("TRUE"))
-
-
-async def _has_pending_quarterly_task(conn, doc_id: str) -> bool:
-    return bool(
-        await conn.fetchval(
-            "SELECT EXISTS ("
-            " SELECT 1 FROM review_task"
-            " WHERE task_type = 'quarterly_overdue' AND target_type = 'document'"
-            "   AND target_id = $1 AND status = 'pending'"
-            ")",
-            doc_id,
-        )
-    )
