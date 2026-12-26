@@ -52,7 +52,7 @@ async def convert_original(worker, conn, job, original: Original) -> tuple[str, 
 
 
 async def _converted(original: Original, limits: Limits, trace_id: str | None) -> Converted:
-    """실패 이름은 작업 결과에 그대로 남고 다시 하지 않음."""
+    """변환 실패의 이름은 작업 결과에 그대로 남고 다시 하지 않음."""
     started = monotonic()
     try:
         return await convert(original.file, original.source_format, limits)
@@ -60,6 +60,8 @@ async def _converted(original: Original, limits: Limits, trace_id: str | None) -
         log.warning("문서를 글로 바꾸지 못함", extra={"event": "worker.convert_failed", "trace_id": trace_id, "code": e.code,
                                            "format": original.source_format, "duration_ms": round((monotonic() - started) * 1000)})
         raise JobError(e.code) from None
+    except OSError:  # 프로세스 수나 메모리가 모자라 띄우지 못함. DB 오류와 갈라 다시 함
+        raise JobError("TEMP:CONVERT_START") from None
 
 
 def with_pii_left(converted: tuple[str, ...] | None, masked: str) -> tuple[str, ...]:

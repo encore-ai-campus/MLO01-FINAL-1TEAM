@@ -197,6 +197,22 @@ def test_a_wrong_setting_waits_without_using_a_retry_unless_a_value_is_held(on_s
     on_site(go)
 
 
+def test_a_converter_that_cannot_start_is_tried_again_under_its_own_name(on_site, monkeypatch):
+    async def go(s):
+        async def full(*args, **kw):
+            raise BlockingIOError("Resource temporarily unavailable")
+        job = await s.accepted("a.docx", FILES["docx"])
+        row = "SELECT job_status, attempt_count FROM pipeline_job WHERE job_id = $1"
+        with monkeypatch.context() as m:
+            m.setattr(asyncio, "create_subprocess_exec", full)
+            await s.run()
+            assert tuple(await s.owner.fetchrow(row, uuid.UUID(job["job_id"]))) == ("pending", 1) and await s.advisory_locks() == 0
+            await s.owner.execute("UPDATE pipeline_job SET next_run_at = now(), attempt_count = 3")
+            await s.run()
+        assert (await s.result(job["job_id"]))["result_code"] == "TEMP:RETRY_EXHAUSTED:TEMP:CONVERT_START"
+    on_site(go)
+
+
 def test_a_lost_connection_frees_the_turn_and_the_job_is_done_again(on_site, monkeypatch):
     """바꾸는 도중에 연결이 끊김: 잠금은 PG 가 풀고, 다른 워커가 이어받아 결과는 한 번."""
     async def go(s):
