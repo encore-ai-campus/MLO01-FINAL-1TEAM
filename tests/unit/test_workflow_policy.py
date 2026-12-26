@@ -9,6 +9,7 @@ from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from pydantic import ValidationError
 
 from rag_shared.auth_context import AuthContext
+from rag_api.shared.config import Config
 from rag_shared.policy_settings import RETIRED_ENV, reject_retired_env
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy.permission import Action, granted
@@ -61,7 +62,7 @@ def test_old_request_limit_and_history_names_are_all_retired():
     """옛 `request` 묶음 39개 + 답변 설정 셋. document_query_max_chars 는 설정에서 처음 생긴 이름."""
     names = {name.upper() for name in RequestLimitsPolicy.model_fields}
     assert names - RETIRED_ENV.keys() == {"DOCUMENT_QUERY_MAX_CHARS"}
-    assert len(RETIRED_ENV) == 1 + 3 + 33 + 6 + 4  # 끝의 넷은 점검 주기
+    assert len(RETIRED_ENV) == 1 + 3 + 33 + 6 + 4 + 1  # 점검 주기 넷, 흐름도의 경로 막기
 
 
 @pytest.mark.parametrize(("name", "moved_to"), RETIRED_ENV.items())
@@ -73,6 +74,15 @@ def test_retired_env_stops_startup_and_names_the_new_place(monkeypatch, name, mo
     with pytest.raises(RuntimeError) as stopped:
         reject_retired_env()
     assert name in str(stopped.value) and moved_to in str(stopped.value)
+
+
+def test_the_switch_that_let_a_workflow_pass_through_hidden_documents_is_gone(monkeypatch):
+    """25차 63줄 "전원 통과 강제". 켠 값이든 끈 값이든 남아 있으면 시작하지 않음."""
+    assert "graph_path_acl_enabled" not in Config.__dataclass_fields__
+    for value in ("false", "true"):
+        monkeypatch.setenv("GRAPH_PATH_ACL_ENABLED", value)
+        with pytest.raises(RuntimeError, match="GRAPH_PATH_ACL_ENABLED"):
+            reject_retired_env()
 
 
 def test_default_policy_values():
