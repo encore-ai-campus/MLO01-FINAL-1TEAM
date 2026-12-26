@@ -11,6 +11,7 @@ import asyncpg
 import pytest
 from fakes_pack import add_vectors, concept, document, law, write_pack
 from integration_common import fake_vec, keep_process_dictionary
+from jobs_common import caller
 from law_common import CountingEmbedder
 from storage_fakes import MemoryOriginalStore
 from test_api_rate_limits import FIN, isolated_db, role_pool
@@ -336,8 +337,43 @@ def test_a_new_edition_of_a_pack_with_corrected_text_turns_nothing_off(tmp_path)
     go(check)
 
 
-def test_a_term_stays_when_the_company_closed_its_source(tmp_path):
-    """끊긴 사이 회사가 출처 문서를 내림 · 부서로 좁힘, 그리고 종료일이 지난 문서. 출처 칸만 비고 나머지는 들어감."""
+CHANGES = {"A급": "UPDATE document SET security_level = 'A', allowed_depts = '{FIN}' WHERE doc_id = $1",
+           "좁힘": "UPDATE document SET security_level = 'B', allowed_depts = '{FIN}' WHERE doc_id = $1",
+           "내림": "UPDATE document SET current_version_id = NULL WHERE doc_id = $1",
+           "좁히고 내림": "UPDATE document SET security_level = 'B', allowed_depts = '{FIN}', current_version_id = NULL WHERE doc_id = $1"}
+
+
+@pytest.mark.parametrize("change", CHANGES)
+def test_terms_look_the_same_whether_the_company_or_the_pack_came_first(tmp_path, change):
+    docs = read(tmp_path / "docs", docs=FORMS)
+    terms = read(tmp_path / "terms", pack_id="terms", concepts=[
+        concept("KP-ALL", "모두표식", source_doc_id=B), concept("KP-HR", "인사표식", source_doc_id=B, security_level="B", allowed_depts=["HR"])])
+    look = "SELECT concept_id, is_active, security_level, allowed_depts, source_doc_id FROM ontology_concept ORDER BY 1"
+
+    async def after(*steps):
+        """차례대로 한 뒤의 용어와, 문서를 인사 · 재무만 보게 다시 연 뒤의 용어."""
+        async with database() as bench:
+            await install(bench, docs)
+            version, done = await bench.owner.fetchval("SELECT current_version_id FROM document WHERE doc_id = $1", B), {}
+            for step in steps:
+                if step == "pack":
+                    done = await install(bench, terms)
+                else:
+                    await bench.owner.execute(CHANGES[change], B)
+            changed = [tuple(r) for r in await bench.owner.fetch(look)]
+            await bench.owner.execute("UPDATE document SET current_version_id = $2, security_level = 'B', allowed_depts = '{HR,FIN}' WHERE doc_id = $1", B, version)
+            return changed, [tuple(r) for r in await bench.owner.fetch(look)], done.get("restricted_terms")
+
+    async def check():
+        company_first, pack_first = await after("company", "pack"), await after("pack", "company")
+        assert company_first[:2] == pack_first[:2] and (company_first[2], pack_first[2]) == (2, None)
+        assert [r[1:4] for r in company_first[0]] == ([(True, "B", ["FIN"])] * 2 if change == "좁힘" else [(False, "C", ["ALL_EMP"]), (False, "B", ["HR"])])
+        assert all(r[4] == B for r in company_first[0])
+    asyncio.run(check())
+
+
+def test_a_term_follows_a_source_the_company_changed_while_the_install_was_stopped(tmp_path, monkeypatch, capsys):
+    """끊긴 사이 회사가 출처 문서를 내림 · 부서로 좁힘. 기간만 끝난 문서의 용어는 그대로 들어가고, 매일 종료 처리가 문서를 닫을 때 꺼짐."""
     ended = document("STD-FIN-905", effective_from="2026-01-01", effective_to="2026-01-02")
     terms = [concept(f"KP-S{n}", f"출처검증표식{n}", source_doc_id=doc_id) for n, doc_id in enumerate((B, C, D, "STD-FIN-905"), 1)]
     pack = read(tmp_path / "pack", concepts=terms, docs=[*FORMS, ended])
@@ -352,13 +388,16 @@ def test_a_term_stays_when_the_company_closed_its_source(tmp_path):
         await bench.owner.execute("DROP TRIGGER kp_term ON ontology_concept; UPDATE document SET allowed_depts = '{FIN}', security_level = 'B' WHERE doc_id = 'STD-FIN-903'")
         await bench.owner.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = $1", B)
         assert (await install(bench, pack))["status"] == "installed"
-        rows = await bench.owner.fetch("SELECT concept_id, source_doc_id FROM ontology_concept ORDER BY 1")
-        assert [tuple(r) for r in rows] == [("KP-S1", None), ("KP-S2", None), ("KP-S3", D), ("KP-S4", None)]
+        look = "SELECT concept_id, source_doc_id, is_active, security_level FROM ontology_concept ORDER BY 1"
+        rows = [("KP-S1", B, False, "C"), ("KP-S2", C, True, "B"), ("KP-S3", D, True, "C"), ("KP-S4", "STD-FIN-905", True, "C")]
+        assert [tuple(r) for r in await bench.owner.fetch(look)] == rows
         dates = await bench.owner.fetchrow("SELECT effective_from, effective_to FROM document_version WHERE doc_id = 'STD-FIN-905'")
         assert tuple(dates) == (date(2026, 1, 1), date(2026, 1, 2))  # 머리말의 날짜 그대로. 설치한 날로 바뀌지 않음
         with pytest.raises(InstallError, match="^KP-W: open to more readers than its source document STD-FIN-906$"):
             await install(bench, wide)
         assert await state(bench, wide) is None
+        assert await caller(bench.db, monkeypatch, capsys)("expire_due") == (0, 1, 0)
+        assert [tuple(r) for r in await bench.owner.fetch(look)] == [*rows[:3], ("KP-S4", "STD-FIN-905", False, "C")]
     go(check)
 
 

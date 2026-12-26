@@ -1,7 +1,7 @@
 """Add the pack's terms and change affected index fields in the same transaction."""
 import json
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from rag_pipeline.chunk_history import row_count
 from rag_pipeline.index_dictionary import IndexDictionary, acl_subset, combined_version, lock_dictionary
@@ -9,7 +9,6 @@ from rag_pipeline.pack_database import InstallError, insert_rows
 from rag_pipeline.pack_kind import Run
 from rag_pipeline.retag_chunks import SCAN_PREFETCH, changed_chunks, look_again
 from rag_pipeline.retag_sql import LAW_UPDATE, doc_update
-from rag_shared.current_version import today_kst
 from rag_shared.policy import GRADE_A
 from rag_shared.term_overlap import find_overlap
 from rag_shared.tokenize import dictionary_match_key, tsv_source
@@ -22,7 +21,7 @@ PRIVILEGES = {
     ("ontology_concept", "INSERT"): CONCEPT,
     ("department", "SELECT"): ("dept_code", "is_active"),
     ("document", "SELECT"): ("doc_id", "title", "knowledge_pack", "security_level", "allowed_depts", "current_version_id"),
-    ("document_version", "SELECT"): ("version_id", "doc_id", "raw_markdown", "version_status", "effective_to"),
+    ("document_version", "SELECT"): ("version_id", "doc_id", "raw_markdown"),
     ("chunk", "SELECT"): ("chunk_id", "version_id", "doc_id", "section_path", "content", "tsv", "concept_ids"),
     ("law_chunk", "SELECT"): ("law_chunk_id", "law_version_id", "section_path", "content", "tsv"),
     ("law_reference", "SELECT"): ("law_version_id", "title"),
@@ -37,6 +36,7 @@ class NewTerms:
     rows: list[dict]  # 넣을 용어, 상위가 먼저
     existing: int  # 같은 번호가 있음
     overlapping: list[str]  # 열람 범위가 같은 켜진 용어와 표기가 겹침
+    restricted: int = 0  # 회사가 닫았거나 좁힌 출처 문서를 따라 끄거나 좁힌 수
 
 
 async def _skip_known(conn, concepts) -> tuple[NewTerms, set[str]]:
@@ -67,35 +67,40 @@ async def _linked_documents(conn, concepts, arriving: Mapping[str, dict]) -> dic
     """출처 · 관련 문서의 지금 값(`arriving` 은 이 팩이 곧 넣을 문서). 행을 잠가 등급이 사이에 바뀌지 않게."""
     ids = {ref for row in concepts for ref in (*row["related_doc_ids"], row["source_doc_id"]) if ref}
     docs = {key: arriving[key] for key in ids & arriving.keys()} | {r["doc_id"]: dict(r) for r in await conn.fetch("""
-        SELECT d.doc_id,d.knowledge_pack,d.security_level,d.allowed_depts,
-               v.version_status='active' AND (v.effective_to IS NULL OR v.effective_to >= $2::date) AS live
-        FROM document d LEFT JOIN document_version v ON v.version_id=d.current_version_id AND v.doc_id=d.doc_id
-        WHERE d.doc_id=ANY($1::text[]) ORDER BY d.doc_id FOR SHARE OF d
-    """, list(ids), today_kst())}
+        SELECT doc_id,knowledge_pack,security_level,allowed_depts,current_version_id
+        FROM document WHERE doc_id=ANY($1::text[]) ORDER BY doc_id FOR SHARE
+    """, list(ids))}
     for row in concepts:
         if missing := {*row["related_doc_ids"], row["source_doc_id"]} - docs.keys() - {None}:
             raise InstallError(f"{row['concept_id']}: missing source or related documents: {', '.join(sorted(missing))}")
     return docs
 
 
-def _fits_source(row: dict, source: dict) -> bool:
-    """용어가 출처 문서보다 넓게 열리지 않는지."""
-    if source["security_level"] == GRADE_A:
-        return False
-    if row["security_level"] > source["security_level"]:
-        return False
-    return source["knowledge_pack"] in ("base", row["knowledge_pack"]) and acl_subset(row["allowed_depts"], source["allowed_depts"])
+def _fits_access(row: dict, source: dict) -> bool:
+    return row["security_level"] <= source["security_level"] and acl_subset(row["allowed_depts"], source["allowed_depts"])
 
 
-def _leave_sources(rows: list[dict], docs: Mapping[str, dict], arriving: Collection[str]) -> None:
-    """출처를 회사가 내렸거나 좁혔거나 기간이 끝났으면 출처 칸만 비움. 이 팩이 넣을 문서보다 넓은 용어는 팩의 잘못이라 멈춤."""
+def _follow_source(row: dict, source: dict) -> bool:
+    """회사가 바꾼 출처 문서를 따라 용어를 끄거나 좁힘. 용어가 먼저 있었으면 DB 트리거(`fn_sync_doc_acl_to_semantics`)가 했을 모양이고,
+    그 뒤로는 트리거가 문서를 따라가게 함. 바꿨으면 참."""
+    if source["security_level"] == GRADE_A or source["current_version_id"] is None:
+        changes = {"is_active": False}
+    elif not _fits_access(row, source):
+        changes = {"security_level": source["security_level"], "allowed_depts": list(source["allowed_depts"])}
+    else:
+        return False
+    before = dict(row)
+    row.update(changes)
+    return row != before
+
+
+def _follow_sources(rows: list[dict], docs: Mapping[str, dict], arriving: Collection[str]) -> int:
+    """출처를 따라 바꾼 용어의 수. 이 팩이 넣을 문서보다 넓은 용어는 팩의 잘못이라 멈춤."""
     for row in rows:
-        if (source := row["source_doc_id"]) is None:
-            continue
-        if not (fits := _fits_source(row, docs[source])) and source in arriving:
+        source = row["source_doc_id"]
+        if source in arriving and not (_fits_access(row, docs[source]) and docs[source]["knowledge_pack"] in ("base", row["knowledge_pack"])):
             raise InstallError(f"{row['concept_id']}: open to more readers than its source document {source}")
-        if not fits or not docs[source].get("live"):
-            row["source_doc_id"] = None
+    return sum(_follow_source(row, docs[row["source_doc_id"]]) for row in rows if row["source_doc_id"] and row["source_doc_id"] not in arriving)
 
 
 async def new_terms(run: Run, arriving: Mapping[str, dict], others: Collection[str]) -> NewTerms:
@@ -105,7 +110,7 @@ async def new_terms(run: Run, arriving: Mapping[str, dict], others: Collection[s
         raise InstallError("document row locking requires an effective column UPDATE grant")
     new, stored = await _skip_known(conn, run.pack.concepts)
     _link(run, new, stored, others)
-    _leave_sources(new.rows, await _linked_documents(conn, new.rows, arriving), arriving)
+    new = replace(new, restricted=_follow_sources(new.rows, await _linked_documents(conn, new.rows, arriving), arriving))
     active = await conn.fetch("SELECT dict_version FROM ontology_concept WHERE status = 'approved' AND is_active")
     try:
         combined_version([*active, *_used(new.rows)])
@@ -169,4 +174,6 @@ async def write_terms(run: Run, others: Collection[str]) -> int:
         run.state["retagged_chunks"], run.state["retagged_law_chunks"] = await write_ontology(run.conn, new.rows)
     run.state["skipped_terms"] = new.existing + len(new.overlapping)
     run.state["overlapping_terms"] = new.overlapping
+    if new.restricted:
+        run.state["restricted_terms"] = new.restricted
     return len(new.rows)

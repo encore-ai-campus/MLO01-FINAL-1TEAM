@@ -26,7 +26,8 @@ DEFAULT_PACK_EMBED_TIMEOUT_S = 30.0
 DEFAULT_PACK_DB_TIMEOUT_S = 5.0
 INSTALL_KEY = "external-pack-install"
 # 결과에 함께 알리는 상태 값
-REPORTED = ("retagged_chunks", "retagged_law_chunks", "skipped_terms", "overlapping_terms", "skipped_documents", "other_documents", "revoked_links")
+REPORTED = ("retagged_chunks", "retagged_law_chunks", "skipped_terms", "overlapping_terms", "restricted_terms", "skipped_documents", "other_documents",
+            "revoked_links")
 KINDS: dict[str, Kind] = {"knowledge": pack_knowledge.KIND, "law": pack_law.KIND}
 
 
