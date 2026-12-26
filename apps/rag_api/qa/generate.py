@@ -3,7 +3,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
-from rag_api.qa.prompt import LLMAnswer, stray
+from rag_api.qa.prompt import CITATION_RETRY, LLMAnswer, stray
 from rag_api.shared.llm import LLMFailed
 
 log = logging.getLogger(__name__)
@@ -11,8 +11,9 @@ log = logging.getLogger(__name__)
 RETRY_MIN_S = 5.0  # 남은 시간이 이보다 짧으면 다시 부르지 않음(끝까지 쓰지 못할 답을 기다리게 하지 않게)
 
 
-async def generate(call: Callable[[], Awaitable[LLMAnswer]], sent: list[str], limit_s: float, trace_id: str) -> LLMAnswer:
-    """`call` 은 LLM 을 한 번 부름(두 번 불러도 같은 물음). `sent` 는 넘긴 근거의 chunk_id. 두 번을 부르면 합쳐 `limit_s` 안: 둘째의 상한은 남은 시간(자리를 기다리는 시간도 셈)."""
+async def generate(call: Callable[..., Awaitable[LLMAnswer]], sent: list[str], limit_s: float, trace_id: str) -> LLMAnswer:
+    """`call(*더할 메시지)` 은 LLM 을 한 번 부름. `sent` 는 넘긴 근거의 chunk_id.
+    두 번을 부르면 합쳐 `limit_s` 안: 둘째의 상한은 남은 시간(자리를 기다리는 시간도 셈)."""
     clock = asyncio.get_running_loop().time
     deadline = clock() + limit_s
     out = await call()
@@ -28,10 +29,10 @@ async def generate(call: Callable[[], Awaitable[LLMAnswer]], sent: list[str], li
     raise LLMFailed("LLM_UNAVAILABLE", "citation_invalid", sent=True)
 
 
-async def _again(call: Callable[[], Awaitable[LLMAnswer]], deadline: float) -> LLMAnswer:
+async def _again(call: Callable[..., Awaitable[LLMAnswer]], deadline: float) -> LLMAnswer:
     try:
         async with asyncio.timeout_at(deadline):
-            return await call()
+            return await call({"role": "user", "content": CITATION_RETRY})
     except TimeoutError:
         raise LLMFailed("LLM_TIMEOUT", "retry_timeout", sent=True) from None
     except LLMFailed as e:

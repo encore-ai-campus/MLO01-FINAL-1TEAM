@@ -314,7 +314,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     prompt = messages(evidence, req.question, today, depts, conflicts, history=prompt_history)
     try:
         with trail.timed("generate"):
-            out = await generate(lambda: llm.parse(prompt, LLMAnswer, scope=scope), sent, llm_cfg.llm_timeout_s, trace_id)
+            out = await generate(lambda *more: llm.parse([*prompt, *more], LLMAnswer, scope=scope), sent, llm_cfg.llm_timeout_s, trace_id)
         trail.sent = True
     except LLMFailed as e:
         trail.sent = e.sent

@@ -1,7 +1,6 @@
 """넘기지 않은 근거를 인용한 답(QA 기준서 2026-12-01 1.2절 "재생성 또는 …`fallback_excerpts`로 전환"): 한 번 더 부르고, 그래도 틀리면 발췌."""
 import asyncio
 import dataclasses
-from functools import partial
 
 import pytest
 from fakes import FakeLLM
@@ -47,11 +46,15 @@ def logged(caplog, event):
 
 
 @pytest.mark.parametrize("first", [WRONG, MIXED])
-def test_a_wrong_citation_asks_the_same_thing_once_more(caplog, first):
-    llm = Plays(first, GOOD)
+def test_a_wrong_citation_asks_once_more_to_correct_it(caplog, first):
+    llm, plain = Plays(first, GOOD), Plays(GOOD)
+    ask(engine(), llm=plain)
     r = ask(engine(), llm=llm)
     assert r.result == "answered" and [s.text for s in r.answer] == ["정산은 30일.", "100만 원이 넘으면 본부장 승인."]
-    assert len(llm.calls) == 2 and llm.calls[0] == llm.calls[1] and llm.scopes[0] == llm.scopes[1]
+    assert plain.calls == [llm.calls[0]] and len(llm.calls) == 2 and llm.scopes[0] == llm.scopes[1]  # 첫 물음은 그대로, 보내는 칸의 이름도 같음
+    assert llm.calls[1] == [*llm.calls[0], {"role": "user", "content": (
+        "앞의 답이 <EVIDENCE> 에 없는 chunk_id 를 인용했습니다. <EVIDENCE> 에 있는 chunk_id 만 인용해 같은 질문에 다시 답하세요.")}]
+    assert not [text for text in ("정산은 30일", "본부장 승인", "X9::v1.0") if text in str(llm.calls[1])]  # 앞 답의 글과 틀린 인용은 보내지 않음
     (line,) = logged(caplog, "qa.citation_invalid")
     assert line.trace_id == "qa-test" and line.getMessage() == "넘기지 않은 근거를 인용한 답 문장 2개 가운데 1개"  # 글은 적지 않음
 
@@ -93,7 +96,8 @@ def run(llm, limit_s):
     async def go():
         started = asyncio.get_running_loop().time()
         with pytest.raises(LLMFailed) as failed:
-            await generate.generate(partial(llm.parse, [{"role": "user", "content": "- chunk_id: E1 | "}] * 2, LLMAnswer), ["A"], limit_s, "qa-test")
+            await generate.generate(lambda *more: llm.parse([{"role": "user", "content": "- chunk_id: E1 | "}] * 2 + [*more], LLMAnswer),
+                                    ["A"], limit_s, "qa-test")
         return failed.value, asyncio.get_running_loop().time() - started
     return asyncio.run(go())
 

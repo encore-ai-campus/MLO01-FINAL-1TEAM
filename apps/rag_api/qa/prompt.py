@@ -73,6 +73,9 @@ MULTITURN_SYSTEM_APPENDIX = (
     "- 모든 사실·수치 답변과 citations는 반드시 이번 <EVIDENCE> 블록의 조항만 사용하며 이전 대화 내용만으로 답하거나 인용하지 마라."
 )
 
+# 넘기지 않은 근거를 인용한 답을 다시 만들 때 첫 물음 뒤에 붙이는 말(기준서 1.2). 앞 답은 무엇이 들었는지 모르는 글이라 다시 보내지 않음
+CITATION_RETRY = "앞의 답이 <EVIDENCE> 에 없는 chunk_id 를 인용했습니다. <EVIDENCE> 에 있는 chunk_id 만 인용해 같은 질문에 다시 답하세요."
+
 # 열거나 닫는 `<` 의 모양: 뒤(공백 허용)에 `|`(`<|im_end|>` 꼴), 또는 `/`(공백 허용)와 함께 구분자·개발 Qwen 의 태그형 토큰이 옴
 TAG = re.compile(
     r"<(?=\s*(?:\||/?\s*(?:evidence|question|conflict_rules|conversation_history|think|tool_call|tool_response|tts_)))",

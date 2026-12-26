@@ -2,7 +2,7 @@
 import hashlib
 from pathlib import Path
 
-from rag_api.qa.prompt import MULTITURN_SYSTEM_APPENDIX, SYSTEM_PROMPT
+from rag_api.qa.prompt import CITATION_RETRY, MULTITURN_SYSTEM_APPENDIX, SYSTEM_PROMPT
 from rag_api.qa.trail import name
 from rag_api.rules.values import DEFAULT_PATH
 from rag_api.shared.config import Config
@@ -26,5 +26,5 @@ def source_digest(rules_path: str = "", apps: Path = APPS) -> str:
 
 
 def app_versions(cfg: Config) -> dict[str, str | None]:
-    prompt = hashlib.sha256(f"{SYSTEM_PROMPT}\0{MULTITURN_SYSTEM_APPENDIX}".encode()).hexdigest()[:16]
+    prompt = hashlib.sha256(f"{SYSTEM_PROMPT}\0{MULTITURN_SYSTEM_APPENDIX}\0{CITATION_RETRY}".encode()).hexdigest()[:16]
     return {"code": source_digest(cfg.rules_path), "prompt": prompt, "embedding": name(cfg.embed_model)}
