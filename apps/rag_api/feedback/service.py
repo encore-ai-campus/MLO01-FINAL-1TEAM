@@ -54,13 +54,12 @@ def _evidence_left_out(link: Link, cited: Collection[UUID], hide_levels: Collect
     return any(doc.version_id not in cited and any(department_only(level) or level in hide_levels for level in doc.levels) for doc in link.shown)
 
 
-async def _citations(conn, who: Reader, ids: list[str], link: Link, hide_levels: Collection[str]) -> list[tuple[str | None, UUID | None]]:
+async def _citations(conn, who: Reader, ids: list[str], link: Link) -> list[tuple[str | None, UUID | None]]:
     """저장할 (조각 번호, 판 번호). 번호로 적는 것은 신고한 사람이 지금 읽을 수 있거나 이어진 자기 답변이 보여 준 판뿐이고, 나머지는 모두 NULL:
     짐작한 번호를 검수 화면에서 열어 못 보는 문서가 있는지 알 수 없음(서비스 기획서 v2.0 46 · 47줄)."""
     shown = {(doc.doc_id, doc.doc_version): doc.version_id for doc in link.shown}
     known = {chunk_id: shown[key] for chunk_id in ids if (key := parse_chunk_id(chunk_id)) in shown} | await _readable(conn, who, ids)
-    cited: list[tuple[str | None, UUID | None]] = [(chunk_id, known[chunk_id]) if chunk_id in known else (None, None) for chunk_id in ids]
-    return [*cited, (None, None)] if _evidence_left_out(link, known.values(), hide_levels) else cited
+    return [(chunk_id, known[chunk_id]) if chunk_id in known else (None, None) for chunk_id in ids]
 
 
 def protect_texts(fields: dict[str, str | None], block: Collection[str]) -> tuple[dict[str, str | None], list[str]]:
@@ -91,7 +90,9 @@ async def submit(pool, body: FeedbackRequest, who: Reader, trace_id: str, *, set
 
     async with pool.acquire() as conn, conn.transaction():
         answer = await link(conn, ctx.user_id, body.answer_trace_id, settings.record_mode)
-        cited = await _citations(conn, who, body.cited_chunk_ids, answer, settings.hide_levels)
+        cited = await _citations(conn, who, body.cited_chunk_ids, answer)
+        if _evidence_left_out(answer, [version_id for _, version_id in cited if version_id], settings.hide_levels):
+            cited.append((None, None))
         feedback_id = await conn.fetchval(LINKED_INSERT_SQL if answer.found else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
                                           texts["question"], texts["answer"], texts["comment"], body.feedback_type,
                                           [chunk_id for chunk_id, _ in cited], [version_id for _, version_id in cited], *((body.answer_trace_id,) if answer.found else ()))
