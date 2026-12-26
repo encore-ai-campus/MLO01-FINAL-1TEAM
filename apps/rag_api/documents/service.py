@@ -20,7 +20,7 @@ from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import today_kst
 from rag_shared.policy.document_view import Reader, can_open_version, version_level
 from rag_shared.policy.protection import Gate, denial_reason
-from rag_shared.review_cycle import review_due_on
+from rag_shared.review_cycle import review_overdue
 from rag_shared.version_header import HEAD_CHARS, body_of, header_or_empty
 
 # 현행 문서의 판 목록(검수 대기본 제외). `{where}` 는 acl_predicate(문서 문: 현행 + 활성 팩 + 열람 집합)
@@ -178,8 +178,8 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
     is_current = wanted["is_current"]
     badge = "previous"  # 이전 판은 배지가 이것 하나
     if is_current:
-        due = review_due_on({**wanted, "created_at": wanted["current_created_at"]}, settings.review_cycle)
-        badge = version_badge(wanted["effective_from"], today, stale=due < today)
+        stale = review_overdue({**wanted, "created_at": wanted["current_created_at"]}, settings.review_cycle, today)
+        badge = version_badge(wanted["effective_from"], today, stale=stale)
 
     workflow = None
     if is_current:  # 흐름도는 문서의 현행 그래프라 현행 판을 볼 때만

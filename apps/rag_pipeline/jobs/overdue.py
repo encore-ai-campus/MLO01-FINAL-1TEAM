@@ -10,7 +10,7 @@ from functools import partial
 from rag_pipeline.jobs import for_each, job_setting
 from rag_shared.current_version import KST, current_predicate, today_kst
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
-from rag_shared.review_cycle import review_due_on, reviewed_before
+from rag_shared.review_cycle import review_overdue, reviewed_before
 from rag_shared.review_tasks import close_task, open_task, refresh_flags
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import HEAD_CHARS
@@ -46,7 +46,7 @@ async def _mismatched(conn, basis: Basis, only: Sql) -> dict[str, bool]:
     before = datetime.combine(reviewed_before(basis.cycle, first_day), time(), KST)
     sql, args = render(CANDIDATES_SQL, head=HEAD_CHARS, current=current_predicate(basis.today), only=only, before=before)
     rows = await conn.fetch(sql, *args)
-    due = {r["doc_id"]: r["created_at"] is not None and review_due_on(r, basis.cycle) < first_day for r in rows}
+    due = {r["doc_id"]: r["created_at"] is not None and review_overdue(r, basis.cycle, first_day) for r in rows}
     return {r["doc_id"]: due[r["doc_id"]] for r in rows if due[r["doc_id"]] != r["opened"]}
 
 

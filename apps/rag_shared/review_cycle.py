@@ -30,10 +30,18 @@ def reviewed_before(cycle: DocumentReviewCycle, day: date) -> date:
     return add_months(day, -min([cycle.default_months, *(rule.months for rule in cycle.rules)]))
 
 
-def review_due_on(row: Mapping[str, Any], cycle: DocumentReviewCycle) -> date:
-    """점검 기한. 이 날까지는 낡은 문서가 아님. `row` 는 문서의 `doc_type` · `last_verified_at` 과 현행 판의 `created_at` · `head`(머리말이 든 앞부분).
+def review_due_on(row: Mapping[str, Any], cycle: DocumentReviewCycle) -> date | None:
+    """점검 기한. 이 날까지는 낡은 문서가 아님. 점검하지 않는 종류(`cycle.doc_types` 밖)는 None. `row` 는 문서의 `doc_type` · `last_verified_at` 과 현행 판의 `created_at` · `head`(머리말이 든 앞부분).
     기준은 확인 시각과 현행 판 게시 시각 가운데 늦은 쪽의 날짜. 장(`chapter_id`)을 읽을 수 없으면 장을 적은 규칙에 맞지 않음."""
+    if row["doc_type"] not in cycle.doc_types:
+        return None
     # 드라이버는 DB 시각을 UTC 로 주므로 한국 날짜로 바꿔 셈
     basis = max(t for t in (row["last_verified_at"], row["created_at"]) if t is not None).astimezone(KST).date()
     chapter = header_or_empty(row["head"]).get("chapter_id")
     return add_months(basis, _interval_months(cycle, row["doc_type"], chapter))
+
+
+def review_overdue(row: Mapping[str, Any], cycle: DocumentReviewCycle, day: date) -> bool:
+    """기한이 `day` 보다 앞인지. 점검하지 않는 종류는 늘 거짓."""
+    due = review_due_on(row, cycle)
+    return due is not None and due < day

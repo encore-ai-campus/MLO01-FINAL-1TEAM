@@ -22,7 +22,7 @@ from rag_api.shared.config import Config
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
-from rag_shared.review_cycle import review_due_on
+from rag_shared.review_cycle import review_overdue
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
@@ -442,7 +442,7 @@ class KnowledgeEngine:
                                  cycle: DocumentReviewCycle) -> set[str]:
         """응답에 낼 문서 중 낡은 현행 문서(`unverified` 배지, 경계 계약 4.11). 열람·현행 조건을 한 번 더 걸어 읽음."""
         rows = await self.store.review_rows(who, active_packs(who.ctx, True), doc_ids, today)
-        return {r["doc_id"] for r in rows if review_due_on(r, cycle) < today}
+        return {r["doc_id"] for r in rows if review_overdue(r, cycle, today)}
 
     async def discoverable_hints(self, q: str, who: Reader, *, today: date) -> list[DiscoverHint]:
         """볼 수 없는 공개 표시 문서 중 제목이 질의와 겹치는 것(설계 §3). user·ACTIVE 가 아니면 빈 목록."""

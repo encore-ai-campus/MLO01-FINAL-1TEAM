@@ -16,7 +16,7 @@ from rag_api.documents.admin import mutations
 from rag_pipeline.jobs import __main__ as jobs, overdue
 from rag_shared.current_version import KST
 from rag_shared.policy_settings import DEFAULTS, parse_setting
-from rag_shared.review_cycle import add_months, review_due_on
+from rag_shared.review_cycle import add_months, review_overdue
 from rag_shared.sql import Sql
 
 TODAY = date(2027, 2, 10)  # 이번 분기 첫날은 2027-01-01. 기본 6개월이라 기준 날짜가 2026-07-01 앞이면 대상
@@ -61,7 +61,7 @@ def test_opens_documents_due_before_the_quarter_once(monkeypatch, capsys):
             await _seed_users(owner)
             await _seed(owner, "OD-BEFORE", at("2026-06-30", 23))                         # 기한 12-30
             await _seed(owner, "OD-FIRST", at("2026-07-01", 0))                            # 기한이 분기 첫날: 아직(DB 의 UTC 로는 전날)
-            await _seed(owner, "OD-YEARS", at("2020-01-01"), pack="benchmark", doc_type="benchmark_reference")  # 여러 해 밀림, 팩 문서도
+            await _seed(owner, "OD-YEARS", at("2020-01-01"), pack="benchmark", doc_type="benchmark_reference")  # 외부 참고 사례는 점검하지 않음
             await _seed(owner, "OD-CH01", at("2026-06-30"), chapter="ch01")                # 12개월
             await _seed(owner, "OD-VERIFIED", at("2025-01-01"), last_verified_at=at("2026-09-01"))
             await _seed(owner, "OD-BADGED", at("2026-07-15"))                              # 배지는 붙었지만 이번 분기에 지남
@@ -70,8 +70,8 @@ def test_opens_documents_due_before_the_quarter_once(monkeypatch, capsys):
             await _seed(owner, "OD-REASON", at("2025-01-01"), review_needed=True, review_reason="low_confidence")
             await _insert_ver(owner, "OD-REASON", "v1.1", "pending_review", head=HEAD.format("OD-REASON", "ch02"))
             before = await owner.fetchval("SELECT count(*) FROM auth_audit_log")
-            assert await call("quarterly_overdue") == (jobs.OK, 3, 0)
-            assert await _states(owner, "OD-BEFORE", "OD-YEARS") == [OPENED] * 2
+            assert await call("quarterly_overdue") == (jobs.OK, 2, 0)
+            assert await _states(owner, "OD-BEFORE", "OD-YEARS") == [OPENED, NONE]
             assert await _states(owner, "OD-FIRST", "OD-CH01", "OD-VERIFIED", "OD-BADGED", "OD-ENDED", "OD-CLOSED") == [NONE] * 6
             assert await _states(owner, "OD-REASON") == [(True, "low_confidence", ["pending"])]  # 검수 대기 판의 사유가 앞섬
             assert {r[0] for r in await owner.fetch("SELECT target_dept_owner FROM review_task")} == {"FIN"}
@@ -255,7 +255,7 @@ def test_the_early_filter_finds_the_same_documents_and_skips_the_rest():
                 cycle = parse_setting("document_review_cycle", {"default_months": pick.randint(1, 14), "expiry_notice_days": 30, "rules": [
                     {"doc_types": pick.sample(kinds, pick.randint(1, 2)), "chapters": pick.choice([[], ["ch01"]]), "months": pick.randint(1, 14)}
                     for _ in range(pick.randint(0, 2))]})
-                due = {d: review_due_on(r, cycle) < date(2027, 1, 1) for d, r in rows.items()}
+                due = {d: review_overdue(r, cycle, date(2027, 1, 1)) for d, r in rows.items()}
                 want = {d: is_due for d, is_due in due.items() if is_due != (d in opened)}
                 assert await overdue._mismatched(owner, overdue.Basis(cycle, TODAY), Sql("TRUE")) == want, cycle
 
