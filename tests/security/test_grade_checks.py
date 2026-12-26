@@ -27,7 +27,7 @@ ALLOWED = {
     ("rag_api/settings/ontology_admin.py", "WHOLE_DEPTS[level]"): PAIR,
     ("rag_api/settings/ontology_admin.py", "row['security_level'] in DEPT_SCOPED"): PAIR,
     ("rag_api/ontology_requests/service.py", "level not in WHOLE_DEPTS"): PAIR,
-    ("rag_api/ontology_requests/service.py", "security_level = ANY($?::tex"): "전사 · 공개 용어는 어느 부서나 요청함. 문서 보기 규칙이라 2c-1 이 옮김",
+    ("rag_api/ontology_requests/service.py", "security_level = ANY($?::tex"): "전사 · 공개 용어는 어느 부서나 변경을 요청함. 볼 수 있는지가 아니라 어느 용어가 자기 부서 몫인지",
     ("rag_api/feedback/review.py", "level in DEPT_LEVELS"): "거부 사유가 A급을 이미 뺀 뒤, 못 보는 B급의 소관 부서만 알려 줌(19차 2절 2)",
     ("rag_shared/term_overlap.py", "security_level = $2 AND al"): "두 용어의 열람 범위가 같은지. 어느 등급인지는 보지 않음",
     ("rag_pipeline/pack_ontology.py", "row['security_level'] <= source['security_level']"): "용어가 출처보다 넓은지. DB 트리거 fn_sync_doc_acl_to_semantics 와 같은 식",
