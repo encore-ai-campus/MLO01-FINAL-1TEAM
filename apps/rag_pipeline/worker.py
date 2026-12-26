@@ -127,6 +127,7 @@ class Claimed:
     accepted_at: datetime | None = None  # 접수 확정(`202`) 시각
     outcome: str | None = None  # 끝냈으면 그 결과(지표). 다시 시도로 돌리면 비움
     published: bool = False
+    masked: Mapping[str, int] = field(default_factory=dict)  # 끝낸 판의 본문에서 가린 개인정보의 종류 → 수
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위(작업 행, 20261220_01). 배포 전에 예약된 작업은 None
 
     def reflected_s(self) -> float | None:
@@ -313,6 +314,7 @@ class Worker:
         try:
             should_archive = await self.process(conn, job)
             metrics.job_ended(job.outcome, job.reflected_s())  # 커밋한 뒤
+            metrics.items_masked(job.masked if job.outcome == "done" else {})
             return should_archive
         finally:
             if not conn.is_closed():
@@ -467,6 +469,7 @@ class Worker:
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
     async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
         await lock_dictionary(conn)
+        job.masked = p.pii_counts
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
         is_auto_classify = pending and meta.get("classification_method") != "manual_frontmatter"

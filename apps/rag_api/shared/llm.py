@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+import time
 from typing import Literal, TypeVar
 
 import anthropic
@@ -148,11 +149,14 @@ class LLMClient:
                     max_tokens: int | None = None, disable_thinking: bool = False) -> T:
         metrics.llm_called()
         messages = self._authorize(messages, scope)
+        waiting = time.monotonic()
         try:
             async with asyncio.timeout(self.cfg.llm_slot_wait_s):
                 await self._slot.acquire()
         except TimeoutError:
             raise LLMFailed("LLM_SATURATED", "slot_wait_timeout") from None
+        finally:
+            metrics.llm_slot_waited(time.monotonic() - waiting)
         attempt = transmission if transmission is not None else Transmission()
         meta: dict[str, object] = {"in_tokens": None, "out_tokens": None, "block_types": None}
         effective_timeout = self.cfg.llm_timeout_s if timeout_s is None else timeout_s

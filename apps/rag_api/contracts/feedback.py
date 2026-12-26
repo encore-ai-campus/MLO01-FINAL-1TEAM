@@ -1,12 +1,13 @@
 """신고 접수 요청과 응답."""
 import unicodedata
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, Field, field_validator, model_validator
 
 from rag_api.contracts.common import ApiError, PgText, TraceId
 from rag_api.documents.service import parse_chunk_id
+from rag_shared import metrics
 from rag_shared.errors import ErrorDetail
 from rag_shared.request_limits import MaxChars, MaxItems
 from rag_shared.source_check import CHUNK_ID_MAX
@@ -18,11 +19,13 @@ def _normalize(value):
 
 Normalized = BeforeValidator(_normalize)
 ChunkId = Annotated[PgText, Field(max_length=CHUNK_ID_MAX)]
+FeedbackType = Literal["like", "error_report", "revision_request"]
+metrics.feedback_types(get_args(FeedbackType))
 FeedbackField = Literal["question", "answer", "comment"]
 
 
 class FeedbackRequest(BaseModel):
-    feedback_type: Literal["like", "error_report", "revision_request"]
+    feedback_type: FeedbackType
     question: Annotated[PgText, Field(min_length=1), MaxChars("qa_question_max_chars"), Normalized]
     answer: Annotated[PgText, MaxChars("feedback_answer_max_chars"), Normalized] | None = None
     comment: Annotated[PgText, MaxChars("feedback_comment_max_chars"), Normalized] | None = None

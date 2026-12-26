@@ -7,6 +7,7 @@ from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest
 from rag_api.documents.service import HEAD_CHARS, parse_chunk_id
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, render
 from rag_api.qa.trail_store import Link, link, move_later
+from rag_shared import metrics
 from rag_shared.cleanse import protect_pii
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
@@ -96,6 +97,7 @@ async def submit(pool, body: FeedbackRequest, who: Reader, trace_id: str, *, set
         feedback_id = await conn.fetchval(LINKED_INSERT_SQL if answer.found else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
                                           texts["question"], texts["answer"], texts["comment"], body.feedback_type,
                                           [chunk_id for chunk_id, _ in cited], [version_id for _, version_id in cited], *((body.answer_trace_id,) if answer.found else ()))
+    metrics.feedback_received(body.feedback_type)
     if answer.found is None:  # 신고가 커밋된 뒤에만: 되돌아갔으면 여기 오지 않음
         move_later(pool, ctx.user_id, body.answer_trace_id)
     return FeedbackAccepted(feedback_id=feedback_id, warnings=warnings, trace_id=trace_id)

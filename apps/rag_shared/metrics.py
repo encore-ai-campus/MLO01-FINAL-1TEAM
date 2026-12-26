@@ -17,6 +17,8 @@ from prometheus_client import (CONTENT_TYPE_LATEST, CollectorRegistry, Counter, 
 from prometheus_client.core import GaugeMetricFamily
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from rag_shared.cleanse import LABELS
+
 PATH = "/metrics"
 OTHER = "other"
 # 목표가 검색 1초 · 답변 5초(요구사항 T4-02)라 1 과 5 가 경계에 있어야 함
@@ -63,12 +65,15 @@ SEARCH_LLM_CALLS = _plain(Counter, "rag_search_llm_calls_total")
 # 아래 셋의 값은 `audit_lists` 가 받음
 ACL_DENIED = Counter("rag_acl_denied_requests_total", "rag_acl_denied_requests_total", ["reason"], registry=None)
 QA_INSUFFICIENT = _plain(Counter, "rag_qa_insufficient_total")
+LLM_SLOT_WAIT_SECONDS = _plain(Histogram, "rag_qa_llm_slot_wait_seconds", buckets=LATENCY)
 CITATIONS_DROPPED = _plain(Counter, "rag_qa_citations_dropped_total")
+FEEDBACK_RECEIVED = Counter("rag_feedback_received_total", "rag_feedback_received_total", ["type"], registry=None)  # 값은 `feedback_types`
 FEEDBACK_LINK_FAILURES = _plain(Counter, "rag_feedback_link_failures_total")
 AUDIT_EVENTS = Counter("rag_audit_events_total", "rag_audit_events_total", ["action"], registry=None)
 AUDIT_FAILURES = Counter("rag_audit_write_failures_total", "rag_audit_write_failures_total", ["action"], registry=None)
 
 REFLECTED_SECONDS = _plain(Histogram, "rag_ingest_duration_seconds", buckets=REFLECTED)
+MASKED = _labelled(Counter, "rag_ingest_masked_items_total", "kind", LABELS)
 SLOT_WAIT_SECONDS = _plain(Histogram, "rag_ingest_embed_slot_wait_seconds", buckets=SLOT_WAIT)
 RECONCILE_FOUND = _labelled(Counter, "rag_reconcile_diff_total", "kind", ("reservation", "noncurrent_chunks", "archive"))
 # DB 에서 읽은 수: 이름 → (지표, 라벨)
@@ -113,8 +118,8 @@ unverified = _Reading({"unverified": ("rag_documents_unverified_items", None)}) 
 _AUDIT = (AUDIT_EVENTS, AUDIT_FAILURES)
 PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, *_AUDIT)
 API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,
-       QA_INSUFFICIENT, CITATIONS_DROPPED, FEEDBACK_LINK_FAILURES)
-WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, SLOT_WAIT_SECONDS, RECONCILE_FOUND, db_counts, unverified, *_AUDIT)
+       QA_INSUFFICIENT, CITATIONS_DROPPED, LLM_SLOT_WAIT_SECONDS, FEEDBACK_RECEIVED, FEEDBACK_LINK_FAILURES)
+WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, MASKED, SLOT_WAIT_SECONDS, RECONCILE_FOUND, db_counts, unverified, *_AUDIT)
 
 
 def registry(collectors: Iterable) -> CollectorRegistry:
@@ -217,6 +222,10 @@ def llm_called() -> None:
         _add(SEARCH_LLM_CALLS)
 
 
+def llm_slot_waited(seconds: float) -> None:
+    _observe(LLM_SLOT_WAIT_SECONDS, seconds)
+
+
 def embedding():
     """질문 임베딩 한 번."""
     return _timed(EMBED_SECONDS)
@@ -243,6 +252,15 @@ def answer_finished(seconds: float, result: str | None, llm_error: str | None) -
 def citations_dropped(count: int) -> None:
     """LLM 이 답했다고 한 문장 가운데 인용 확인에서 빠진 수."""
     _add(CITATIONS_DROPPED, count=count)
+
+
+def feedback_types(types: Iterable[str]) -> None:
+    """피드백 종류의 목록은 접수 계약에 하나."""
+    _allow(FEEDBACK_RECEIVED, types)
+
+
+def feedback_received(kind: str) -> None:
+    _add(FEEDBACK_RECEIVED, kind)
 
 
 def feedback_link_failed() -> None:
@@ -276,6 +294,12 @@ def job_ended(outcome: str | None, reflected_s: float | None) -> None:
             LAST_SUCCESS.set_to_current_time()
     if reflected_s is not None:
         _observe(REFLECTED_SECONDS, reflected_s)
+
+
+def items_masked(counts: Mapping[str, int]) -> None:
+    """게시하거나 검수로 넘긴 본문에서 가린 개인정보: 종류 → 수."""
+    for kind, count in counts.items():
+        _add(MASKED, kind, count)
 
 
 def embed_slot_waited(seconds: float) -> None:
