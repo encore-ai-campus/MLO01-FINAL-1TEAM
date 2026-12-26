@@ -39,15 +39,15 @@ CONCEPTS = {
 SCOPE = {"status": "approved", "security_level": "B", "allowed_depts": ["HR"], "source_doc_id": None, "source_security_level": None, "source_allowed_depts": None}
 
 
-def _new(term: str, level: str = "C", depts=None, related=("R-B",), **more) -> dict:
-    values = {"concept_id": f"N-{term}", "canonical_term": term, "description": f"{term} 뜻", "security_level": level, "related_doc_ids": list(related)} | ({"allowed_depts": depts} if depts else {})
+def _new(n: int, term: str, level: str = "C", depts=None, related=("R-B",), **more) -> dict:
+    values = {"concept_id": f"N-{n}", "canonical_term": term, "description": f"{term} 뜻", "security_level": level, "related_doc_ids": list(related)} | ({"allowed_depts": depts} if depts else {})
     return {"op": "create", "origin": "llm", "values": values} | more
 
 
 # 이름 → (작업 종류, 대상, 내용)
 CANDIDATES = {
-    "출처 없음": ("ontology_candidate", "term:a", _new("새말하나")), "인사 문서만": ("ontology_candidate", "term:e", _new("새말다섯", related=[], source_doc_id="R-B")), "인사 B 값": ("ontology_candidate", "term:b", _new("새말둘", "B", ["HR"])),
-    "인사 문서": ("ontology_candidate", "term:c", _new("새말셋", related=["R-B", "R-A-OUT"], source_doc_id="R-B")), "인사 A 문서": ("ontology_candidate", "term:d", _new("새말넷", source_doc_id="R-A-OUT")),
+    "출처 없음": ("ontology_candidate", "term:a", _new(1, "새말하나")), "인사 문서만": ("ontology_candidate", "term:e", _new(5, "새말다섯", related=[], source_doc_id="R-B")), "인사 B 값": ("ontology_candidate", "term:b", _new(2, "새말둘", "B", ["HR"])),
+    "인사 문서": ("ontology_candidate", "term:c", _new(3, "새말셋", related=["R-B", "R-A-OUT"], source_doc_id="R-B")), "인사 A 문서": ("ontology_candidate", "term:d", _new(4, "새말넷", source_doc_id="R-A-OUT")),
     "인사말 고침": ("dict_candidate", "F-HR", {"op": "update", "origin": "dept_manager", "requested_by": str(HR), "values": {"description": "고친 뜻"}, "before": {"description": "인사말 뜻"}, "scope": SCOPE}),
     "올라간말 회수": ("dict_candidate", "F-UP", {"op": "revoke", "origin": "dept_manager", "requested_by": str(HR), "before": {"status": "approved"}, "scope": SCOPE}),
 }
