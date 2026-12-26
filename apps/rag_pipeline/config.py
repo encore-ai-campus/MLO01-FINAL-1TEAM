@@ -23,6 +23,7 @@ DEFAULT_RECONCILE_PERIOD_S = 300.0
 DEFAULT_RECONCILE_STALE_MINUTES = 10
 DEFAULT_SSE_POLL_S = 1.0
 DEFAULT_CONVERT_MEMORY_MB = 512
+DEFAULT_WORKER_METRICS_PORT = 9108
 
 
 def _parse_retry_delays(name: str, raw: str | None, default: tuple[int, ...]) -> tuple[int, ...]:
@@ -85,6 +86,8 @@ class Config:
     reconcile_period_s: float = DEFAULT_RECONCILE_PERIOD_S
     reconcile_stale_minutes: int = DEFAULT_RECONCILE_STALE_MINUTES
     sse_poll_s: float = DEFAULT_SSE_POLL_S
+    worker_metrics_port: int = DEFAULT_WORKER_METRICS_PORT  # 워커의 `/metrics`. 0 이면 열지 않음
+    worker_metrics_address: str = "127.0.0.1"  # 로그인 없이 열리므로 기본은 이 서버 안에서만
 
     def __post_init__(self) -> None:
         if self.chunk_archive_bucket is not None and self.chunk_archive_bucket == self.raw_bucket:
@@ -104,6 +107,9 @@ class Config:
         ):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name}: 1 이상이어야 합니다 ({value})")
+        port = self.worker_metrics_port
+        if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+            raise ValueError(f"WORKER_METRICS_PORT: 0(끔) ~ 65535 여야 합니다 ({port})")
         if self.db_pool_min_size > self.db_pool_max_size:
             raise ValueError(
                 f"PIPE_DB_POOL_MIN_SIZE({self.db_pool_min_size}) must be <= PIPE_DB_POOL_MAX_SIZE({self.db_pool_max_size})"
@@ -176,4 +182,6 @@ class Config:
                    embed_batch_size=number("EMBED_BATCH_SIZE", int, cls.embed_batch_size),
                    reconcile_period_s=number("RECONCILE_PERIOD_S", float, cls.reconcile_period_s),
                    reconcile_stale_minutes=number("RECONCILE_STALE_MINUTES", int, cls.reconcile_stale_minutes),
-                   sse_poll_s=number("PIPE_SSE_POLL_S", float, cls.sse_poll_s))
+                   sse_poll_s=number("PIPE_SSE_POLL_S", float, cls.sse_poll_s),
+                   worker_metrics_port=number("WORKER_METRICS_PORT", int, cls.worker_metrics_port),
+                   worker_metrics_address=e("WORKER_METRICS_ADDRESS") or cls.worker_metrics_address)

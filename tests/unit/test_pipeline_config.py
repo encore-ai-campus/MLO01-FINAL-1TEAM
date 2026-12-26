@@ -36,6 +36,19 @@ def test_counts_must_be_whole_numbers_from_one(env, name, raw):
         Config.from_env()
 
 
+def test_worker_metrics_open_inside_this_server_unless_asked(env):
+    env.delenv("WORKER_METRICS_PORT", raising=False)
+    cfg = Config.from_env()
+    assert (cfg.worker_metrics_port, cfg.worker_metrics_address) == (9108, "127.0.0.1")
+    env.setenv("WORKER_METRICS_PORT", "0")
+    env.setenv("WORKER_METRICS_ADDRESS", "192.0.2.7")
+    assert (Config.from_env().worker_metrics_port, Config.from_env().worker_metrics_address) == (0, "192.0.2.7")
+    for raw in ("-1", "65536", "abc", ""):
+        env.setenv("WORKER_METRICS_PORT", raw)
+        with pytest.raises(ValueError, match="^WORKER_METRICS_PORT: "):
+            Config.from_env()
+
+
 @pytest.mark.parametrize("name", COUNTS)
 @pytest.mark.parametrize("raw", ["1", "2", None])
 def test_counts_from_one_and_the_default_pass(env, name, raw):
