@@ -69,7 +69,7 @@ def _app(resolver=None, *, ojt_map=None, public_questions=PUBLIC_QUESTIONS, dire
 @pytest.mark.parametrize("role", ["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"])
 def test_active_roles_get_primary_department_questions_and_ignore_extra_or_query(role):
     async def resolver(_request):
-        return _user(role=role, dept_code="FIN", extra_depts=["HR"])
+        return _user(role=role, dept_code="FIN", extra_depts=[] if role == "ADMIN" else ["HR"])  # 시스템 관리자는 겸직이 없음
 
     app = _app(resolver, ojt_map={"FIN": FIN_QUESTIONS, "HR": HR_QUESTIONS})
     res = request(app, "GET", URL, params={"dept_code": "HR"})

@@ -93,6 +93,8 @@ async def resolve_auth_context(request: Request, resolver: AuthResolver) -> Auth
     if ctx.principal_type == "user":
         if ctx.user_id is None or ctx.status is None or (ctx.status == "ACTIVE" and ctx.role is None):
             raise unavailable() from CheckFailed("사용자 응답에 user_id · status · (승인 계정의) role 이 빠짐")
+        if ctx.role == "ADMIN" and ctx.extra_depts:  # 겸직 부서의 A급이 열림. 계정 표의 CHECK 가 본체(증분 20261227_03)
+            raise unavailable() from CheckFailed("시스템 관리자에게 겸직 부서가 있음")
     elif any(value is not None for value in (ctx.user_id, ctx.status, ctx.role, ctx.dept_code)) or ctx.extra_depts:
         raise unavailable() from CheckFailed("사용자가 아닌 응답에 사용자 값이 있음")
     return ctx

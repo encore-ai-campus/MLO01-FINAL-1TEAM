@@ -111,6 +111,8 @@ def test_provider_failure_is_503_and_the_cause_is_logged_with_the_response_trace
     pytest.param(lambda: who().model_copy(update={"active_pack": "ecommerce"}), "인증 제공자 응답의 팩이 활성 팩과 다름", id="pack"),
     pytest.param(lambda: who().model_copy(update={"user_id": None}), "사용자 응답에 user_id · status · (승인 계정의) role 이 빠짐",
                  id="user-subject"),
+    pytest.param(lambda: who(extra=("HR",)), "시스템 관리자에게 겸직 부서가 있음", id="admin-extra-depts"),
+    pytest.param(lambda: who(status="PENDING", extra=("HR",)), "시스템 관리자에게 겸직 부서가 있음", id="pending-admin-extra-depts"),
     pytest.param(lambda: AuthContext(principal_type="system", active_pack="it_service", snapshot_at=who().snapshot_at, dept_code="FIN"),
                  "사용자가 아닌 응답에 사용자 값이 있음", id="non-user-subject"),
 ])
@@ -131,6 +133,17 @@ def test_check_failures_are_503_and_log_a_fixed_reason_without_values(make_resul
         {"level": "error", "app": "test", "logger": "rag_shared.errors", "msg": f"요청을 처리하지 못함: {why}",
          "event": "request.error", "trace_id": reply.json()["error"]["trace_id"], "code": "CheckFailed",
          "exc": {"type": "CheckFailed", "at": []}} for reply in replies]
+
+
+@pytest.mark.parametrize("person", [who(), who("DEPT_MANAGER", extra=("HR",)), who("EMPLOYEE", extra=("HR",))],
+                         ids=["admin", "manager-extra-depts", "employee-extra-depts"])
+def test_only_an_administrator_is_refused_for_additional_departments(person):
+    async def resolver(request):
+        return person
+
+    pipe = make_app(auth_resolver=resolver)
+    assert request(pipe, "GET", f"{URL}/unused").status_code == 404  # 경계를 지나 없는 작업까지 감
+    assert request(api_app(resolver), "GET", "/api/v1/ui/context").status_code != 503
 
 
 def test_provider_http_exception_keeps_its_status():

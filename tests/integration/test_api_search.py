@@ -131,14 +131,14 @@ def test_term_card_owners_are_grouped_by_actual_departments(api):
 
     async def run(client, conn):
         ids = [cid for cid, _ in rows]
-        admin = LOGIN["admin"]
-        previous = await conn.fetchval("SELECT extra_depts FROM user_account WHERE login_id = $1", admin)
+        manager = LOGIN["inf"]
+        previous = await conn.fetchval("SELECT extra_depts FROM user_account WHERE login_id = $1", manager)
         try:
             await conn.executemany(
                 "INSERT INTO ontology_concept (concept_id, canonical_term, dept_owner, description, knowledge_pack,"
                 " security_level, allowed_depts, status, is_active)"
                 " VALUES ($1, '정렬시험어', $2, '시험', 'base', 'D', ARRAY['PUBLIC'], 'approved', TRUE)", rows)
-            await conn.execute("UPDATE user_account SET extra_depts = ARRAY['SLS','COMMON'] WHERE login_id = $1", admin)
+            await conn.execute("UPDATE user_account SET extra_depts = ARRAY['SLS','COMMON'] WHERE login_id = $1", manager)
             fingerprint = await conn.fetchval(ontology.FINGERPRINT_SQL)
             assert await ontology.reload_if_changed(conn)
             assert ontology.current().fingerprint == fingerprint
@@ -147,7 +147,7 @@ def test_term_card_owners_are_grouped_by_actual_departments(api):
             expected = {
                 None: [0, 1, 2, 3, 4],
                 LOGIN["pln"]: [3, 4, 0, 1, 2],
-                admin: [4, 0, 1, 2, 3],
+                manager: [4, 0, 1, 2, 3],
             }
             for login, order in expected.items():
                 response = await search(client, login, query="정렬시험어")
@@ -157,7 +157,7 @@ def test_term_card_owners_are_grouped_by_actual_departments(api):
                     (rows[i][0], rows[i][1] or "COMMON") for i in order]
             assert await conn.fetchval("SELECT dept_owner FROM ontology_concept WHERE concept_id = $1", legacy) is None
         finally:
-            await conn.execute("UPDATE user_account SET extra_depts = $2 WHERE login_id = $1", admin, previous)
+            await conn.execute("UPDATE user_account SET extra_depts = $2 WHERE login_id = $1", manager, previous)
             await conn.execute("DELETE FROM ontology_concept WHERE concept_id = ANY($1::text[])", ids)
             await ontology.reload_if_changed(conn)
 
