@@ -91,7 +91,7 @@ def with_header(text: str, form: Mapping[str, Any], doc_id: str | None = None, *
     """(저장할 글, 머리말에 써 넣은 값). 머리말이 있으면 화면 입력은 `effective_to`(와 새 버전의 대상 `doc_id`)만, 없으면 화면 입력으로 머리말을 씀.
     쓴 머리말을 다시 읽어 값이 같지 않으면(큰따옴표·쉼표·줄바꿈이 든 값) 받지 않음. `doc_id` 는 머리말 없는 새 문서에 서버가 매긴 ID.
     `form` 은 보낸 칸만 든 값(허용 부서는 목록). `fallback` 은 머리말이 없을 때 칸째 보내지 않은 값을 채울 값이고,
-    빈 값으로 보낸 칸은 채우지 않음(비우겠다는 뜻)."""
+    빈 값으로 보낸 칸은 채우지 않음(비우겠다는 뜻). 머리말이 있으면 적지 않은(없거나 빈 글자) `allowed_depts` 만 채움."""
     given = _form_meta(form, doc_id)
     m = FRONTMATTER.match(text)
     if not m and text.startswith("---"):  # 머리말을 열고 닫지 않음: 머리말을 덧씌우지 않고 돌려보냄(read_source 와 같은 판정)
@@ -103,12 +103,15 @@ def with_header(text: str, form: Mapping[str, Any], doc_id: str | None = None, *
         if extra:
             raise invalid([f"DATA:INVALID_VALUE:{k}" for k in extra], "머리말이 있는 파일에는 화면 입력을 보내지 않습니다.")
         given = {k: v for k, v in given.items() if k == "effective_to"}
-        if not given:
+        depts = (fallback or {}).get("allowed_depts")
+        if not (given or depts):
             return text, {}
-        current = _parse(text).get("effective_to")
-        if current not in ("", None, given["effective_to"]):
+        head = _parse(text)
+        if given and head.get("effective_to") not in ("", None, given["effective_to"]):
             raise invalid(["DATA:INVALID_VALUE:effective_to"], "머리말의 효력 종료일과 화면 입력이 다릅니다.")
-        text = text[:m.end(1)] + "\n" + _line("effective_to", given["effective_to"]) + text[m.end(1):]
+        if depts and head.get("allowed_depts") in ("", None):
+            given["allowed_depts"] = depts
+        text = text[:m.end(1)] + "".join("\n" + _line(k, v) for k, v in given.items()) + text[m.end(1):]
     else:
         filled = {k: v for k, v in (fallback or {}).items() if k not in form and v not in (None, "", [])}
         lines = [*(_line(k, v) for k, v in given.items()), *(_fallback_line(k, v) for k, v in filled.items())]

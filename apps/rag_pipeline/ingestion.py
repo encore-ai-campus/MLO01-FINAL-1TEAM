@@ -223,7 +223,7 @@ def form_values(form: FormData) -> dict[str, Any]:
 
 
 async def _revision_target(request: Request, ctx: AuthContext, doc_id: str) -> DocInfo | None:
-    """머리말 없는 개정의 대상 문서. 새 판을 올릴 수 없는 사람과 문서 ID 가 아닌 글은 조회하지 않음(뒤의 검사가 지금 응답으로 거부)."""
+    """개정의 대상 문서. 새 판을 올릴 수 없는 사람과 문서 ID 가 아닌 글은 조회하지 않음(뒤의 검사가 지금 응답으로 거부)."""
     if not permitted(_granted(request, ctx), Action.UPLOAD_VERSION) or not DOC_ID.fullmatch(doc_id):
         return None
     return await request.app.state.lookup_doc(doc_id)
@@ -237,7 +237,8 @@ _PII_MASK_TEXT = pii_phrase(DEFAULTS["input_pii_policy"].mask_types)
 UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
     "type": "object", "required": ["file", "mode"],
     "description": "머리말 없는 파일의 개정에서 칸을 보내지 않으면 앞 판의 값을 잇고, 빈 글자로 보내면 비웁니다. "
-                   "`effective_from` · `effective_to` 는 잇지 않고, `security_level` 은 문서의 등급을 따릅니다.",
+                   "`effective_from` · `effective_to` 는 잇지 않고, `security_level` 은 문서의 등급을 따릅니다. "
+                   "머리말 있는 파일의 개정에서 `security_level` · `allowed_depts` 를 적지 않으면 문서의 지금 값을 따릅니다.",
     "properties": {
         "file": {"type": "string", "format": "binary", "description": f"원본 파일. 기본은 {shown(FORMATS)}, 회사 설정에 따라 다름. "
                                                                       "Markdown 은 UTF-8, 나머지는 머리말 값을 아래 칸으로 보냄"},
@@ -283,18 +284,18 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         raise invalid(["DATA:MISSING_FIELD:doc_id"])
     uploaded = await read_upload(file, source_format)
     formed = not uploaded.text.startswith("---")  # 머리말 없는 파일
-    revising = formed and mode == "new_version"  # 머리말 없는 개정
     assign = None  # 머리말 없는 새 문서에 문서 ID 가 없으면 서버가 매김(명세 v0.5 2절). 검사는 순번 000 으로 하고 예약 때 번호를 정함
     if mode == "new" and formed:
         if target and not FORM_DOC_ID.fullmatch(target):
             raise invalid(["DATA:INVALID_VALUE:doc_id"], "문서 ID 형식이 아닙니다(예: IT-FIN-031).")
         if not target:
             assign = f"{ID_PREFIX.get(str(form.get('doc_type') or ''), 'IT')}-{str(form.get('dept_owner') or '').strip()}-"
-    existing = await _revision_target(request, ctx, target) if revising else None
+    existing = await _revision_target(request, ctx, target) if mode == "new_version" else None
     fallback: Mapping[str, Any] = {"knowledge_pack": ctx.active_pack} if mode == "new" else {}
     # 볼 수 없는 문서는 없는 문서와 하는 일이 같아야 함: 이으면 응답으로, 앞 판을 읽기만 해도 응답 시간으로 있는지가 드러남
-    if revising and _can_see(ctx, existing):
-        fallback = await request.app.state.lookup_previous(target)
+    if _can_see(ctx, existing):
+        # 머리말이 있으면 적지 않은 허용 부서만 문서의 지금 값으로(16차 4절 #8). 등급은 `_check_access` 와 워커가 문서 값으로 채움
+        fallback = await request.app.state.lookup_previous(target) if formed else {"allowed_depts": list(existing.allowed_depts)}
     values = form_values(form)
     text, given = with_header(uploaded.text, values, assign and assign + "000", fallback=fallback)
     source = read_source(text)
@@ -322,7 +323,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             "http_status": 403, "reason": "role_required", "actor_role": ctx.role.lower(),
         })
         raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
-    if not assign and not revising:  # 머리말 없는 개정은 위에서 조회함
+    if mode == "new" and not assign:  # 개정은 위에서 조회함
         existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
         requires_review, accepted_scope = _check_access(
