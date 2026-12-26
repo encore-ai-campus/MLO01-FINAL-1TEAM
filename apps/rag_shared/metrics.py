@@ -28,10 +28,10 @@ disable_created_metrics()  # 시계열마다 하나씩 더 나오는 `_created` 
 _known: dict[object, frozenset[str]] = {}  # 라벨이 있는 지표 → 받는 값
 
 
-def _allow(metric, values: Iterable[str], *, preset: bool = True) -> None:
-    """`preset` 이면 0 부터 내보냄: 처음 난 한 건도 늘어난 것으로 보이게(없던 시계열이 1 로 나타나면 `increase()` 는 0)."""
+def _allow(metric, values: Iterable[str], preset: Iterable[str] | None = None) -> None:
+    """`preset`(안 주면 모두)은 0 부터 내보냄: 처음 난 한 건도 늘어난 것으로 보이게(없던 시계열이 1 로 나타나면 `increase()` 는 0)."""
     _known[metric] = frozenset(values)
-    for value in (*values, OTHER) if preset else ():
+    for value in (*values, OTHER) if preset is None else preset:
         metric.labels(value)
 
 
@@ -47,7 +47,7 @@ def _plain(kind, name: str, **options):
 
 # 앞의 넷은 인프라의 모니터링이 받기로 한 이름(infra/monitoring/README.md)
 HTTP_REQUESTS = Counter("http_requests_total", "http_requests_total", ["status"], registry=None)
-_allow(HTTP_REQUESTS, [str(code.value) for code in HTTPStatus], preset=False)
+_allow(HTTP_REQUESTS, [str(code.value) for code in HTTPStatus], preset=("500", "503"))
 HTTP_SECONDS = _plain(Histogram, "http_request_duration_seconds", buckets=LATENCY)
 JOBS_ENDED = _labelled(Counter, "pipeline_documents_total", "outcome", ("done", "skipped", "failed"))
 LAST_SUCCESS = _plain(Gauge, "pipeline_last_success_timestamp_seconds")
