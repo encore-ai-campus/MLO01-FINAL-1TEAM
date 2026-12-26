@@ -81,7 +81,7 @@ async def list_documents(
 ) -> AdminDocumentListResponse:
     """3.1 문서 관리 목록. 업무 팩으로 거르지 않음."""
     if query.view != "review" and not permitted(who.manage, Action.BROWSE):
-        raise ApiError(403, "ROLE_REQUIRED", "지정 검수자는 검수 대기 목록(view=review)만 조회할 수 있습니다.")
+        raise ApiError(403, "ROLE_REQUIRED", "검수 대기 목록(view=review)만 조회할 수 있습니다.")
     day, trace_id = today or today_kst(), who.trace_id
     scope = manageable_docs(who, review=query.view == "review")
     extra = Sql("")

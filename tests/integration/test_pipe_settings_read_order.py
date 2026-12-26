@@ -117,7 +117,7 @@ def test_a_late_periodic_read_does_not_undo_a_reload(monkeypatch):
                 assert _versions(await _sync(client, "probe")) == V2
                 denied = await _upload(client, "employee_fin")
                 assert (denied.status_code, denied.json()["error"]["code"]) == (403, "ROLE_REQUIRED"), denied.text
-                assert denied.json()["error"]["message"] == "문서 업로드 권한이 없습니다."
+                assert denied.json()["error"]["message"] == "이 일을 할 권한이 없습니다."
                 blocked = await _upload(client, "admin", "연락처 010-1234-5678")
                 assert blocked.status_code == 400, blocked.text
                 assert blocked.json()["error"]["issues"] == ["DATA:PII_IN_REASON:phone_number"]

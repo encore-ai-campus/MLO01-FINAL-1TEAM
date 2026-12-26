@@ -11,6 +11,7 @@ from uuid import UUID
 from pydantic import StrictBool, model_validator
 
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
+from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy.permission import ALL_ROLES, Action, DocType, PolicyModel, RoleName, Rule, SecurityLevel, Who, covers, granted
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_TYPES, SECURITY_LEVELS
 from rag_shared.upload_formats import MARKDOWN
@@ -250,33 +251,33 @@ def evaluate_upload(
     """`review_formats`(설정 `upload_formats.review`)에 든 형식은 역할의 바로 게시 규칙과 관계없이 검수로 보냄."""
     if not can_start_upload(policy, ctx):
         return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                              message="문서 업로드 권한이 없습니다.", audit_reason="role_required")
+                              message=NOT_ALLOWED, audit_reason="role_required")
     rule = policy.upload.roles[ctx.role]
     if mode not in rule.allowed_modes:
         return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                              message="이 역할은 해당 업로드 방식을 사용할 수 없습니다.", audit_reason="role_required")
+                              message=NOT_ALLOWED, audit_reason="role_required")
     if doc_type not in rule.allowed_doc_types:
         return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                              message="이 역할은 해당 문서 유형을 업로드할 수 없습니다.", audit_reason="role_required")
+                              message=NOT_ALLOWED, audit_reason="role_required")
     if mode == "new_version" and existing_doc_type is not None:
         if existing_doc_type not in rule.allowed_doc_types:
             return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                                  message="기존 문서 유형에 대한 개정 권한이 없습니다.", audit_reason="role_required")
+                                  message=NOT_ALLOWED, audit_reason="role_required")
         if doc_type != existing_doc_type and ctx.role not in policy.upload.allow_doc_type_change_roles:
             return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                                  message="문서 유형 변경 권한이 없습니다.", audit_reason="role_required")
+                                  message=NOT_ALLOWED, audit_reason="role_required")
     if sec_level not in rule.allowed_security_levels:
         return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                              message="이 역할은 해당 보안 등급을 지정할 수 없습니다.", audit_reason="role_required")
+                              message=NOT_ALLOWED, audit_reason="role_required")
     if mode == "new_version" and existing_sec_level is not None and existing_sec_level not in rule.allowed_security_levels:
         return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                              message="기존 문서의 보안 등급에 대한 개정 권한이 없습니다.", audit_reason="role_required")
+                              message=NOT_ALLOWED, audit_reason="role_required")
     if policy.upload.non_admin_own_dept_only and ctx.role != "ADMIN":
         own_ok = bool(ctx.dept_code) and dept_owner == ctx.dept_code
         existing_ok = existing_dept_owner is None or existing_dept_owner == ctx.dept_code
         if not (own_ok and (mode != "new_version" or existing_ok)):
             return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
-                                  message="본인 부서 소관 문서만 업로드할 수 있습니다.", audit_reason="dept_forbidden")
+                                  message=NOT_ALLOWED, audit_reason="dept_forbidden")
     requires_review = source_format in review_formats or not (
         doc_type in rule.auto_publish_doc_types
         and sec_level in rule.auto_publish_security_levels
@@ -306,16 +307,16 @@ def evaluate_review(
     """`doc` 은 문서의 지금 소관 · 종류 · 등급. `view`(변경점)는 승인이나 반려 가운데 하나라도 할 수 있으면 됨."""
     if ctx.principal_type != "user" or ctx.status != "ACTIVE" or ctx.role is None:
         return ReviewDecision(False, error_code="ROLE_REQUIRED",
-                              message="문서 검수 권한이 없습니다.", audit_reason="role_required")
+                              message=NOT_ALLOWED, audit_reason="role_required")
 
     wanted = {Action.APPROVE, Action.REJECT} if action == "view" else {action}
     rules = [rule for rule in granted(ctx, policy.review_rules).rules if wanted & set(rule.actions)]
     if not any(covers(rule, ctx, doc) for rule in rules):
         return ReviewDecision(False, error_code="ROLE_REQUIRED",
-                              message="이 문서의 검수 권한이 없습니다.", audit_reason="role_required")
+                              message=NOT_ALLOWED, audit_reason="role_required")
     if pending_doc_type is not None and not any(covers(rule, ctx, {**doc, "doc_type": pending_doc_type}) for rule in rules):
         return ReviewDecision(False, error_code="ROLE_REQUIRED",
-                              message="개정 판의 문서 유형에 대한 검수 권한이 없습니다.", audit_reason="role_required")
+                              message=NOT_ALLOWED, audit_reason="role_required")
 
     # 역할 기반 자기 승인/반려 차단은 지정 검수자 규칙보다 항상 우선 적용(중복 권한 우회 방지).
     is_self = uploaded_by is not None and ctx.user_id is not None and uploaded_by == ctx.user_id

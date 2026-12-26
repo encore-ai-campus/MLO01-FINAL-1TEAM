@@ -8,7 +8,6 @@ from rag_api.adapters.rest.deps import (
     DocIdPath,
     DocReader,
     _DOC_ADMIN_403,
-    _DOC_ADMIN_ONLY_403,
     _DOC_REVIEW_403,
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
@@ -42,7 +41,6 @@ from rag_shared.errors import error_responses
 from rag_shared.policy.permission import Action
 
 router = APIRouter()
-_ADMIN_ONLY = "전사 관리자 권한이 필요합니다."
 
 
 @router.get("/documents", summary="문서 관리 목록",
@@ -238,14 +236,14 @@ async def admin_verify_document(request: Request, response: Response, doc_id: Do
              responses={
                  202: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
-                     400: _REASON_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
+                     400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
                      404: "NOT_FOUND: 없는 문서 또는 소속 밖 A급 문서 · 판",
                      409: "CONFLICT: 현행 판이 바뀜(CURRENT_CHANGED), 이전 보관 판 없음(NO_PREVIOUS), 퇴사자 폐기 판(PII_PURGED), 판의 등급 · 열람 부서를 읽을 수 없음(RESTORE_ACL_UNREADABLE), 문서와 판의 열람 부서가 겹치지 않음(RESTORE_ACL_CONFLICT) 또는 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
              })
 async def admin_rollback_version(request: Request, response: Response, doc_id: DocIdPath,
-                                 body: RollbackVersionRequest, who: Annotated[Access, Depends(require_action(Action.ROLLBACK, message=_ADMIN_ONLY))]) -> RestoreJobAcceptedResponse:
+                                 body: RollbackVersionRequest, who: Annotated[Access, Depends(require_action(Action.ROLLBACK))]) -> RestoreJobAcceptedResponse:
     result = await documents_admin.rollback_version(request.app.state.pool, doc_id, body, who, pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
@@ -255,14 +253,14 @@ async def admin_rollback_version(request: Request, response: Response, doc_id: D
              responses={
                  202: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
-                     400: _REASON_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
+                     400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
                      404: "NOT_FOUND: 없는 문서·판 또는 소속 밖 A급 문서 · 판",
                      409: "CONFLICT: 활성 판이 있음(HAS_ACTIVE), 보관 판이 아님(NOT_ARCHIVED), 퇴사자 폐기 판(PII_PURGED), 판의 등급 · 열람 부서를 읽을 수 없음(RESTORE_ACL_UNREADABLE), 문서와 판의 열람 부서가 겹치지 않음(RESTORE_ACL_CONFLICT) 또는 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
              })
 async def admin_reactivate_version(request: Request, response: Response, doc_id: DocIdPath,
-                                   body: ReactivateVersionRequest, who: Annotated[Access, Depends(require_action(Action.REACTIVATE, message=_ADMIN_ONLY))]) -> RestoreJobAcceptedResponse:
+                                   body: ReactivateVersionRequest, who: Annotated[Access, Depends(require_action(Action.REACTIVATE))]) -> RestoreJobAcceptedResponse:
     result = await documents_admin.reactivate_version(request.app.state.pool, doc_id, body, who, pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
@@ -272,13 +270,13 @@ async def admin_reactivate_version(request: Request, response: Response, doc_id:
               responses={
                   200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                   **error_responses({
-                      400: _REASON_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
+                      400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
                       404: "NOT_FOUND: 없는 문서",
                       413: None, 422: None, 500: None, 503: None,
                   }),
               })
 async def admin_update_acl(request: Request, response: Response, doc_id: DocIdPath,
-                           body: AclUpdateRequest, who: Annotated[Access, Depends(require_action(Action.UPDATE_ACL, Action.CHANGE_OWNER, message=_ADMIN_ONLY))]) -> AdminDocumentAclResponse:
+                           body: AclUpdateRequest, who: Annotated[Access, Depends(require_action(Action.UPDATE_ACL, Action.CHANGE_OWNER))]) -> AdminDocumentAclResponse:
     s = request.app.state
     result = await documents_admin.update_acl(s.pool, doc_id, body, who, review_cycle(request), pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
@@ -289,14 +287,14 @@ async def admin_update_acl(request: Request, response: Response, doc_id: DocIdPa
              responses={
                  200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
-                     400: _REASON_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
+                     400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
                      404: "NOT_FOUND: 없는 문서 또는 없는 감사 기록",
                      409: "CONFLICT: 되돌릴 열람 값이 현재 문서 규칙과 충돌함(ROLLBACK_INVALID)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
              })
 async def admin_rollback_acl(request: Request, response: Response, doc_id: DocIdPath,
-                             body: AclRollbackRequest, who: Annotated[Access, Depends(require_action(Action.UPDATE_ACL, Action.CHANGE_OWNER, message=_ADMIN_ONLY))]) -> AdminDocumentAclResponse:
+                             body: AclRollbackRequest, who: Annotated[Access, Depends(require_action(Action.UPDATE_ACL, Action.CHANGE_OWNER))]) -> AdminDocumentAclResponse:
     s = request.app.state
     result = await documents_admin.rollback_acl(s.pool, doc_id, body, who, review_cycle(request), pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE

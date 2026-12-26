@@ -32,7 +32,7 @@ from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
-from rag_shared.errors import ApiError, ErrorDetail, error_responses
+from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
 from rag_shared.policy.protection import is_outside
 from rag_shared.policy_settings import DEFAULTS, request_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
@@ -162,9 +162,9 @@ def _check_access(
     rule = policy.upload.roles[ctx.role]
     if mode == "new":
         if meta["doc_type"] not in rule.allowed_doc_types:
-            raise _UploadDenied(403, "ROLE_REQUIRED", "이 역할은 해당 문서 유형을 업로드할 수 없습니다.", "role_required")
+            raise _UploadDenied(403, "ROLE_REQUIRED", NOT_ALLOWED, "role_required")
         if security_level(meta) not in rule.allowed_security_levels:
-            raise _UploadDenied(403, "ROLE_REQUIRED", "이 역할은 해당 보안 등급을 지정할 수 없습니다.", "role_required")
+            raise _UploadDenied(403, "ROLE_REQUIRED", NOT_ALLOWED, "role_required")
         if existing:
             raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
     if mode == "new_version" and not _can_see(ctx, existing):
@@ -211,7 +211,7 @@ def _check_access(
 
 async def _uploader(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
     if not can_start_upload(_workflow_policy(request), ctx):
-        raise ApiError(403, "ROLE_REQUIRED", "문서 업로드 권한이 없습니다.")
+        raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
     return ctx
 
 
@@ -342,7 +342,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,
             "http_status": 403, "reason": "role_required", "actor_role": ctx.role.lower(),
         })
-        raise ApiError(403, "ROLE_REQUIRED", "이 역할은 해당 업로드 방식을 사용할 수 없습니다.")
+        raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
     if not assign and not revising:  # 머리말 없는 개정은 위에서 조회함
         existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:

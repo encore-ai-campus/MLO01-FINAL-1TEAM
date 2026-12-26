@@ -10,6 +10,7 @@ from rag_api.contracts.documents_admin import ReasonValidationError
 from rag_api.documents.admin import Access
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pinned_active_pack
+from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import ADMIN
 from rag_shared.policy.permission import Action, Granted, granted, permitted
 from rag_shared.policy_settings import DEFAULTS, request_policy
@@ -111,17 +112,17 @@ async def require_doc_reader(request: Request, ctx: Annotated[AuthContext, Depen
     """목록 · 상세 · 검수: 관리나 검수 규칙이 하나라도 맞는 사람. 어느 문서인지는 읽을 때 봄."""
     who = doc_access(request, ctx)
     if not (who.manage.rules or who.review.rules):
-        raise ApiError(403, "ROLE_REQUIRED", "문서 검수 권한이 필요합니다.")
+        raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
     _check_dept(Granted(ctx, (*who.manage.rules, *who.review.rules)))  # 합쳐서 봄: 한쪽 규칙으로 바꿀 수 있는 문서는 보여야 함
     return who
 
 
-def require_action(*actions: Action, message: str = "문서 관리 권한이 필요합니다."):
+def require_action(*actions: Action):
     """문서를 바꾸는 요청: 이 가운데 한 행위라도 열려 있는 사람. 그 문서에 되는지는 읽은 뒤에 봄."""
     async def dependency(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> Access:
         who = doc_access(request, ctx)
         if not permitted(who.manage, *actions):
-            raise ApiError(403, "ROLE_REQUIRED", message)
+            raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
         _check_dept(who.manage)
         return who
     return dependency
