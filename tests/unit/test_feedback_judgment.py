@@ -2,6 +2,7 @@
 import pytest
 
 from readers import sees
+from rag_api.feedback.detail import Loaded
 from rag_api.feedback.review import UNVERIFIED, Judgment, cited_of, citation, golden_evidence, judge
 
 ROW = {"chunk_id": "D-1::v1.0::c001", "doc_id": "D-1", "title": "제목", "dept_owner": "FIN"}
@@ -12,8 +13,8 @@ def header(level: str | None, depts: str = "[FIN]") -> str:
     return f"---\n{line}allowed_depts: {depts}\n---\nbody"
 
 
-def row(level="B", allowed=True, current=True, head=None):
-    return {**ROW, "security_level": level, "document_allowed": allowed, "is_current": current, "head": head}
+def row(level="B", allowed=True, current=True, head=None, has_current=True):
+    return {**ROW, "security_level": level, "document_allowed": allowed, "is_current": current, "head": head, "has_current": has_current}
 
 
 @pytest.mark.parametrize("cited, depts, own, expected", [
@@ -68,6 +69,40 @@ def test_answer_and_department_masking(judgment, hides, dept):
 ])
 def test_the_company_picks_which_unseen_grades_hide_the_answer(judgment, by_levels):
     assert {levels: judgment.hides_answer(levels) for levels in by_levels} == by_levels
+
+
+@pytest.mark.parametrize("cited, hides, finishes", [
+    # 볼 권한이 없어서: 가림도 끝내기 막기도 회사가 고른 등급을 따름. A급은 늘
+    (row("A", allowed=False), {(): True, ("B",): True}, {(): False, ("B",): False}),
+    (row("B", allowed=False), {(): False, ("B",): True}, {(): True, ("B",): False}),
+    # 누구도 확인할 수 없어서만: 가리지만 끝낼 수 있음
+    (row("C", current=False, head="no header"), {(): True, ("B",): True}, {(): True, ("B",): True}),
+    # 두 까닭이 한 인용에 섞임: 권한이 없는 쪽
+    (row("A", allowed=False, current=False, head="no header"), {(): True}, {(): False}),
+    (row("B", allowed=False, current=False, head="no header"), {(): True, ("B",): True}, {(): True, ("B",): False}),
+    # 급히 내려 현행이 없음: 지금 등급과 인용한 판의 등급이 모두 C · D 면 가리지 않음
+    (row("C", has_current=False, head=header("C", "[ALL_EMP]")), {(): False, ("B", "C"): False}, {(): True, ("B", "C"): True}),
+    (row("D", current=False, has_current=False, head=header("C", "[ALL_EMP]")), {(): False}, {(): True}),
+    (row("C", has_current=False, head=header("B")), {(): True}, {(): True}),
+    (row("B", has_current=False, head=header("C", "[ALL_EMP]")), {(): True}, {(): True}),
+    (row("C", current=False, has_current=False, head=header("A")), {(): True}, {(): False}),
+    (row("A", allowed=False, has_current=False, head=header("A")), {(): True}, {(): False}),
+    (row("C", has_current=False, head="no header"), {(): True}, {(): True}),
+    # C급을 못 보게 좁힌 회사: 내려간 C급도 그 사람에게는 가림
+    (row("C", allowed=False, has_current=False, head=header("C", "[ALL_EMP]")), {(): False, ("C",): True}, {(): True, ("C",): False}),
+])
+def test_why_the_answer_is_hidden_decides_who_finishes(cited, hides, finishes):
+    judgment = judge(cited, sees(("PUBLIC", "ALL_EMP"), ("HR",)))
+    assert {levels: judgment.hides_answer(levels) for levels in hides} == hides
+    assert {levels: Loaded({}, [("c", cited, judgment)], {}).can_finish(levels) for levels in finishes} == finishes
+    if not cited["has_current"]:  # 근거로는 여전히 확인하지 못한 것: 후보로 표시하지도 내보내지도 못함
+        assert (judgment.state, judgment.levels) == ("unverified", ())
+
+
+def test_one_citation_without_the_right_is_enough():
+    seen, gone, closed = Judgment("visible", ("C", "C")), UNVERIFIED, Judgment("denied", ("A", "A"), "grade_a_denied")
+    assert Loaded({}, [("a", ROW, seen), ("b", None, gone)], {}).can_finish(()) and Loaded({}, [], {}).can_finish(())
+    assert not Loaded({}, [("a", ROW, seen), ("b", None, gone), ("c", ROW, closed)], {}).can_finish(())
 
 
 V1, V2, V3 = "v1", "v2", "v3"  # 판 번호

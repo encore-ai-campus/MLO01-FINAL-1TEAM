@@ -1,0 +1,97 @@
+"""답변이 가려진 신고를 누가 끝낼 수 있는지: 신고 × 검수자 × 가릴 등급을 실제 앱과 PG 에서. 끝내는 것은 실제로 `PATCH` 를 보내 봄."""
+import asyncio
+import json
+
+from integration_common import apply_increment
+from test_company_view_rules import KEY, PEOPLE, USERS, both_apps, keep_process_dictionary, save  # noqa: F401 (저절로 도는 fixture)
+from view_rules import person
+
+from rag_api.audit import later
+
+FEEDBACK, OPEN = "/admin/v1/feedback", "V-HUB-D"
+WHO = {**PEOPLE, "ceo": person("CEO", "HR", user=USERS[0])}  # 시스템 관리자(인사 소속)와 같은 계정의 역할만 바꿔 물음
+GONE = object()  # 조각 번호도 판도 없는 근거
+# 신고 → (번호로 적은 문서, 번호 없이 판만 적힌 문서)
+REPORTS = {
+    "모두 봄": ((OPEN,), ()), "인사 A급": ((OPEN, "V-HR-A"), ()), "빠진 인사 A급": ((OPEN,), ("V-HR-A",)), "빠진 법무 B급": ((OPEN,), ("V-LGL-B",)),
+    "모름": ((OPEN,), (GONE,)), "인사 A급과 모름": ((OPEN, "V-HR-A"), (GONE,)), "참고 사례": ((OPEN, "V-ALL-R"), ()),
+    "내린 C급": ((OPEN, "V-ALL-C"), ()), "내린 법무 A급": ((OPEN, "V-LGL-A"), ()),
+}
+ALWAYS_HIDDEN = {"모름", "인사 A급과 모름"}  # 누구도 확인할 수 없는 근거: 대표이사에게도 가려짐
+
+
+def lacks_right(who: str, hide: tuple) -> set[str]:
+    """이 사람이 볼 권한이 없어 답변이 가려지는 신고. 규칙의 문장만 보고 적음."""
+    if who == "ceo":
+        return set()
+    lacked = {"내린 법무 A급"} | ({"참고 사례"} if "C" in hide else set())  # 신고의 근거에서 참고 사례는 전사 관리자만 봄
+    if who == "mgr_fin":
+        lacked |= {"인사 A급", "빠진 인사 A급", "인사 A급과 모름"} | ({"빠진 법무 B급"} if "B" in hide else set())
+    return lacked
+
+
+async def sign_in(request):
+    name = request.headers.get("x-actor")
+    return WHO[name].model_copy() if name else None
+
+
+async def receive(owner) -> dict[str, str]:
+    versions = dict(await owner.fetch("SELECT doc_id, current_version_id FROM document"))
+    made = {}
+    for name, (numbered, left_out) in REPORTS.items():
+        chunks = [f"{doc}::v2.0::c001" for doc in numbered] + [None] * len(left_out)
+        made[name] = str(await owner.fetchval(
+            "INSERT INTO answer_feedback (user_id, dept_code, feedback_type, query_text, answer_snapshot, cited_chunk_ids, cited_version_ids)"
+            " VALUES ($1, 'HR', 'error_report', $2, '답변 글', $3, $4) RETURNING feedback_id", USERS[2], name, chunks, [versions.get(doc) for doc in (*numbered, *left_out)]))
+    return made
+
+
+async def withdraw(owner, doc: str) -> None:
+    """급히 내린 뒤의 모양(`unpublish_document`)."""
+    await owner.execute("UPDATE document_version SET version_status = 'archived', effective_to = CURRENT_DATE WHERE version_id = (SELECT current_version_id FROM document WHERE doc_id = $1)", doc)
+    await owner.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = $1", doc)
+
+
+def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
+    def rules(hide):
+        return {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}, {"who": {"roles": ["DEPT_MANAGER"]}, "allowed_depts": ["ALL_EMP", "own_dept"]}],
+                "hide_answers_citing_levels": list(hide)}
+
+    async def run():
+        async with both_apps(monkeypatch, sign_in) as (owner, client, _):
+            await apply_increment(owner, "20261221_01_rag_app_feedback_ontology_update")
+            await owner.execute("DELETE FROM answer_feedback")
+            await owner.execute("UPDATE document SET dept_owner = 'FIN' WHERE doc_id = $1", OPEN)
+            made = await receive(owner)
+            for doc in ("V-ALL-C", "V-LGL-A"):
+                await withdraw(owner, doc)
+
+            async def ask(method: str, name: str, who: str, **body):
+                r = await client.request(method, f"{FEEDBACK}/{made[name]}", headers={"x-actor": who}, json=body or None)
+                return r.status_code, r.json()
+
+            for version, hide in enumerate(((), ("B",), ("C",))):
+                await save(client, KEY, rules(hide), version)
+                for who in ("mgr_fin", "admin", "ceo"):
+                    lacked = lacks_right(who, hide)
+                    r = await client.get(FEEDBACK, headers={"x-actor": who}, params={"restricted": "true", "limit": 50})
+                    picked = {item["question"] for item in r.json()["feedback"]}
+                    sure = {"모두 봄", "모름"} | (set() if "B" in hide else {"빠진 법무 B급"}) | (set() if "C" in hide else {"참고 사례"})
+                    assert lacked <= picked and not picked & sure, (hide, who, picked)
+                    for name in REPORTS:
+                        where = (hide, who, name)
+                        status, body = await ask("GET", name, who)
+                        assert (status, body["can_finish"]) == (200, name not in lacked), where
+                        assert body["answer"] == (None if name in lacked | ALWAYS_HIDDEN | ({"내린 법무 A급"}) else "답변 글"), where
+                        assert (await ask("PATCH", name, who, review_status="in_review", resolution_note="확인 중"))[0] == 200, where
+                        for final in ("resolved", "dismissed"):
+                            status, body = await ask("PATCH", name, who, review_status=final)
+                            if name in lacked:
+                                assert (status, body["error"]["detail"]["reason"]) == (409, "FEEDBACK_ANSWER_HIDDEN"), where
+                            else:
+                                assert (status, body["review_status"], body["can_finish"]) == (200, final, True), where
+                            await owner.execute("UPDATE answer_feedback SET review_status = 'open', resolved_by = NULL, resolved_at = NULL, resolution_note = NULL")
+            await later.drain()
+            rows = await owner.fetch("SELECT detail_json ->> 'actor_role' AS role, detail_json ->> 'doc_id' AS doc FROM auth_audit_log WHERE action = 'acl_denied'")
+            assert {r["role"] for r in rows} == {"admin", "dept_manager"}, json.dumps([dict(r) for r in rows])  # 전사 관리자에게는 못 보는 근거가 없음
+    asyncio.run(run())

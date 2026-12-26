@@ -12,7 +12,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback_review import DeptHiddenEvidence, FeedbackDetailResponse, HiddenEvidence, VisibleEvidence
 from rag_api.documents.service import audit_later, denial_detail, locate
 from rag_api.feedback import review
-from rag_api.knowledge_engine.acl import acl_predicate, active_packs
+from rag_api.knowledge_engine.acl import acl_predicate
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader
@@ -72,6 +72,10 @@ class Loaded:
     bodies: dict  # chunk_id → BODIES_SQL 행(볼 수 있는 인용만)
     at: datetime | None = None  # 읽은 시각(현행 판 판정 · 처리 시각이 같은 값을 씀)
 
+    def can_finish(self, hide_levels: Collection[str]) -> bool:
+        """볼 권한이 없어 답변이 가려진 인용이 없는지. 누구도 확인할 수 없어서만 가려진 신고는 끝낼 수 있음: 안 그러면 영영 남음."""
+        return not any(judgment.lacks_right(hide_levels) for *_, judgment in self.cited)
+
 
 async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -> Loaded:
     ctx = caller.ctx
@@ -85,7 +89,7 @@ async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -
     visible = [(chunk_id, cited_row["cited_version_id"]) for chunk_id, cited_row, judgment in cited if chunk_id is not None and judgment.state == "visible"]
     bodies = {}
     if visible:
-        where = acl_predicate(caller.who, active_packs(ctx, False), at.astimezone(KST).date(), gate=Gate.READ)
+        where = acl_predicate(caller.who, review.cited_packs(ctx), at.astimezone(KST).date(), gate=Gate.READ)
         sql, args = render(BODIES_SQL, where=where, chunk_ids=[chunk_id for chunk_id, _ in visible],
                            version_ids=[version_id for _, version_id in visible])
         bodies = {body["chunk_id"]: body for body in await conn.fetch(sql, *args)}
@@ -108,6 +112,7 @@ def _evidence(cite: tuple, body, departments: Mapping[str, str]):
 def detail_fields(loaded: Loaded, departments: Mapping[str, str], hide_levels: Collection[str]) -> dict:
     fields = review.item_fields(loaded.row, loaded.cited)
     fields["answer"] = None if any(judgment.hides_answer(hide_levels) for *_, judgment in loaded.cited) else loaded.row["answer_snapshot"]
+    fields["can_finish"] = loaded.can_finish(hide_levels)
     fields["answer_trace_id"] = loaded.row["answer_trace_id"]
     fields["evidence"] = [_evidence(cite, loaded.bodies.get(cite[0]), departments) for cite in loaded.cited if cite[0] is not None]
     return fields

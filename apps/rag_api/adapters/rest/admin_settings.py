@@ -65,7 +65,8 @@ async def require_pack_switch_reauth(ctx: DocAdmin) -> AuthContext:
 async def get_feedback_list(request: Request, response: Response, filters: Annotated[ReviewListQuery, Query()],
                             ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> ReviewListResponse:
     scope = feedback_review_scope(request, ctx)  # 의존성과 같은 요청 고정 스냅샷
-    result = await review.list_feedback(request.app.state.pool, filters, request_reader(request, ctx), trace_id(request), scope)
+    result = await review.list_feedback(request.app.state.pool, filters, request_reader(request, ctx), trace_id(request), scope,
+                                        view_policy(request).hide_answers_citing_levels)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -117,7 +118,7 @@ async def get_feedback_detail(request: Request, feedback_id: UUID, caller: Revie
                       400: f"VALIDATION_FAILED: 처리 메모에 {pii_phrase(DEFAULTS['input_pii_policy'].block_types)}가 있음",
                       401: None, 403: _FEEDBACK_REVIEW_403, 404: _FEEDBACK_404,
                       409: "CONFLICT: detail.reason = LIKE_NOT_REVIEWABLE(좋아요 처리) · FEEDBACK_CLOSED(끝난 신고의 상태 · 메모) · "
-                           "FEEDBACK_TRANSITION_INVALID(허용되지 않는 전이) · GOLDEN_EVIDENCE_UNVERIFIED(근거를 확인할 수 없는 후보 표시)",
+                           "FEEDBACK_TRANSITION_INVALID(허용되지 않는 전이) · FEEDBACK_ANSWER_HIDDEN(볼 권한이 없어 답변이 가려진 신고를 끝냄) · GOLDEN_EVIDENCE_UNVERIFIED(근거를 확인할 수 없는 후보 표시)",
                       413: None, 422: None, 500: None,
                       503: "SERVICE_UNAVAILABLE: 일시 장애 또는 처리 상태 · 메모 수정 권한이 아직 서버 DB 에 없음",
                   }),

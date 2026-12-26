@@ -14,7 +14,8 @@ from rag_api.knowledge_engine.acl import active_packs, visible_predicate
 from rag_shared.audit import partition_ranges
 from rag_shared.current_version import KST, current_predicate
 from rag_shared.policy.document_view import Reader, Viewer, can_view_version, readable_depts, version_level
-from rag_shared.policy.protection import Gate, denial_reason, department_only
+from rag_shared.policy.protection import GRADE_A, Gate, denial_reason, department_only, withheld
+from rag_shared.policy.who import has_role
 from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
@@ -39,19 +40,21 @@ ORDER BY {ordering}
 LIMIT {fetch_size}
 """
 
-# 신고가 적은 판마다 한 행. 나오지 않는 판(활성 팩 · 현행 · 판 상태 밖)은 계보를 확인하지 못한 것(`unverified`)
+# 신고가 적은 판마다 한 행. 나오지 않는 판(활성 팩 · 판 상태 밖)은 계보를 확인하지 못한 것(`unverified`). 현행이 없는 문서(급히 내림 · 기간이 끝남)는
+# `has_current` 가 거짓인 행으로 나와, 등급이 모두 C · D 인지와 볼 권한이 있는지만 보고 역시 `unverified`
 CITATIONS_SQL = """
 SELECT f.feedback_id, f.created_at, d.doc_id, d.title, d.dept_owner, d.security_level,
        lv.version_id AS cited_version_id, lv.doc_version,
-       lv.version_id = v.version_id AS is_current, ({visible}) AS document_allowed,
-       CASE WHEN lv.version_id <> v.version_id THEN left(lv.raw_markdown, {head_chars}) END AS head
+       lv.version_id IS NOT DISTINCT FROM d.current_version_id AS is_current, ({visible}) AS document_allowed, now_current.yes AS has_current,
+       CASE WHEN lv.version_id IS DISTINCT FROM d.current_version_id OR NOT now_current.yes THEN left(lv.raw_markdown, {head_chars}) END AS head
 FROM answer_feedback f
 JOIN unnest({feedback_ids}::uuid[], {created_ats}::timestamptz[]) AS page(feedback_id, created_at)
   ON f.feedback_id = page.feedback_id AND f.created_at = page.created_at
 JOIN document_version lv ON lv.version_id = ANY(f.cited_version_ids)
 JOIN document d ON d.doc_id = lv.doc_id
-JOIN document_version v ON v.version_id = d.current_version_id AND v.doc_id = d.doc_id
-WHERE {current} AND d.knowledge_pack = ANY({packs}::text[])
+LEFT JOIN document_version v ON v.version_id = d.current_version_id AND v.doc_id = d.doc_id
+CROSS JOIN LATERAL (SELECT coalesce({current}, FALSE) AS yes) AS now_current
+WHERE d.knowledge_pack = ANY({packs}::text[])
   AND lv.version_status IN ('active', 'archived')
 """
 
@@ -63,13 +66,18 @@ class Judgment:
     state: Literal["visible", "denied", "unverified"]
     levels: tuple[str, ...] = ()
     reason: str | None = None
+    unseen: tuple[str, ...] = ()  # 누구도 확인할 수 없는 인용인데 볼 권한도 함께 없는 문서 · 판의 등급(`levels` 는 이때 비어 있음)
+    whole: bool = False  # 현행이 없어 확인하지 못하지만 문서의 지금 등급과 인용한 판의 등급이 모두 C · D
+
+    def lacks_right(self, hide_levels: Collection[str]) -> bool:
+        """볼 권한이 없어서 저장 답변을 가리는지: 못 보는 A급은 늘(22차 1-2), 그 밖은 회사가 고른 등급(`document_view_permissions.hide_answers_citing_levels`)에 들 때."""
+        beyond = self.levels if self.state == "denied" else ()
+        return any(withheld(level) or level in hide_levels for level in (*beyond, *self.unseen))
 
     def hides_answer(self, hide_levels: Collection[str]) -> bool:
-        """저장 답변을 가리는 인용: 못 보는 A급 · 머리말 손상 · 계보 미확인(22차 1-2, 계획 B.2 `answer`)은 늘, 그 밖의 못 보는 인용은 문서의 지금 등급이나
-        인용한 판의 등급이 회사가 고른 등급(`document_view_permissions.hide_answers_citing_levels`)에 들 때."""
-        if self.state == "unverified" or self.reason in ("grade_a_denied", "header_unreadable"):
-            return True
-        return self.state == "denied" and not set(self.levels).isdisjoint(hide_levels)
+        """저장 답변을 가리는 인용: 볼 권한이 없거나, 누구도 확인할 수 없음(머리말 손상 · 계보 미확인, 계획 B.2 `answer`). 급히 내린 C · D급은 그 까닭으로 가리지 않음(22차 1-2 는 A급만 말함)."""
+        unknown = self.state == "unverified" and not self.whole
+        return unknown or self.reason == "header_unreadable" or self.lacks_right(hide_levels)
 
     @property
     def shows_dept(self) -> bool:
@@ -103,14 +111,16 @@ async def review_scope(conn, ctx: AuthContext, scope: str | None) -> Sql:
     return where
 
 
-def _page_query(filters: ReviewListQuery, scope: Sql):
-    """`scope` 는 `review_scope` 가 만든 검수 범위 조건."""
+def _page_query(filters: ReviewListQuery, scope: Sql, hide_levels: Collection[str] = ()):
+    """`scope` 는 `review_scope` 가 만든 검수 범위 조건, `hide_levels` 는 못 보는 인용이 답변을 가리는 등급(A급 밖)."""
     where = scope + Sql(" AND f.review_status = ANY($?::text[])", (filters.status.split(","),))
     types = filters.type or (None if filters.golden else DEFAULT_TYPES)
     if types is not None:
         where += Sql(" AND f.feedback_type = ANY($?::text[])", (types.split(","),))
     if filters.golden:
         where += Sql(" AND f.is_golden_candidate")
+    if filters.restricted:
+        where += Sql(" AND ") + restricted_sql(hide_levels)
     if filters.sort == "newest":
         compare, ordering = "<", "f.created_at DESC, f.feedback_id DESC"
     else:
@@ -135,15 +145,46 @@ def judge(row, v: Viewer) -> Judgment:
     """`CITATIONS_SQL` 한 행(계보 확인된 인용)을 요청자 기준으로 판정."""
     document_level = target_level = row["security_level"]
     target_allowed = True
+    if not row["has_current"]:
+        return _without_current(row, v)
     if not row["is_current"]:
         grade = _archived_grade(row["head"], v, document_level)
         if grade is None:
-            return Judgment("denied", reason="header_unreadable")
+            return Judgment("denied", reason="header_unreadable", unseen=() if row["document_allowed"] else (document_level,))
         target_level, target_allowed = grade
     levels = (document_level, target_level)
     if row["document_allowed"] and target_allowed:
         return Judgment("visible", levels)
     return Judgment("denied", levels, denial_reason(*levels))
+
+
+def _without_current(row, v: Viewer) -> Judgment:
+    """현행이 없는 문서의 인용. 근거로는 확인하지 못한 것이고, 답변을 가릴지만 등급으로 정함."""
+    document_level = row["security_level"]
+    unseen = () if row["document_allowed"] else (document_level,)
+    grade = _archived_grade(row["head"], v, document_level)
+    if grade is None:
+        return Judgment("unverified", unseen=unseen)
+    level, allowed = grade
+    if not (row["is_current"] or allowed):
+        unseen += (level,)
+    return Judgment("unverified", unseen=unseen, whole=not (department_only(document_level) or department_only(level)))
+
+
+# 신고가 적은 판(번호 없이 판만 적힌 근거도)이 가려질 수 있는 등급의 문서이거나 지난 판
+RESTRICTED_SQL = """EXISTS (SELECT 1 FROM document_version lv JOIN document d ON d.doc_id = lv.doc_id
+WHERE lv.version_id = ANY(f.cited_version_ids) AND (d.security_level = ANY($?::text[]) OR lv.version_id IS DISTINCT FROM d.current_version_id))"""
+
+
+def restricted_sql(hide_levels: Collection[str]) -> Sql:
+    """볼 권한이 없어 답변이 가려진 사람이 있을 수 있는 신고(`f`). 지난 판의 등급은 머리말에 있어 SQL 로 고르지 못하므로 넉넉히 넣음(보통 검수자도 끝낼 수 있는
+    신고가 섞임)."""
+    return Sql(RESTRICTED_SQL, ([GRADE_A, *hide_levels],))
+
+
+def cited_packs(ctx: AuthContext) -> list[str]:
+    """인용을 볼 수 있는지 물을 팩. 전사 관리자는 모든 문서를 보므로 외부 참고 사례도 듦: 빼면 볼 수 있는 인용이 못 보는 것으로 판정되고 거짓 감사가 남음."""
+    return active_packs(ctx, has_role(ctx))
 
 
 def citation(chunk_id: str, row, judgment: Judgment) -> ReviewCitation:
@@ -156,7 +197,7 @@ async def judge_citations(conn, who: Reader, rows, at: datetime) -> dict:
     """신고 행들이 적은 판을 이 사람의 권한으로 판정: (created_at, feedback_id) → {판 번호: (판 행, Judgment)}. 계보를 확인 못 한 판은 빠짐."""
     if not any(row["cited_chunk_ids"] for row in rows):
         return {}
-    packs = active_packs(who.ctx, False)
+    packs = cited_packs(who.ctx)
     sql, args = render(CITATIONS_SQL, packs=packs, visible=visible_predicate(who, packs, gate=Gate.READ),
                        current=current_predicate(at.astimezone(KST).date()), head_chars=HEAD_CHARS,
                        feedback_ids=[row["feedback_id"] for row in rows], created_ats=[row["created_at"] for row in rows])
@@ -210,10 +251,10 @@ def item_fields(row, cited: list) -> dict:
     )
 
 
-async def list_feedback(pool, filters: ReviewListQuery, who: Reader, trace_id: str, scope: str | None) -> ReviewListResponse:
+async def list_feedback(pool, filters: ReviewListQuery, who: Reader, trace_id: str, scope: str | None, hide_levels: Collection[str] = ()) -> ReviewListResponse:
     at = now()
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        sql, args = _page_query(filters, await review_scope(conn, who.ctx, scope))
+        sql, args = _page_query(filters, await review_scope(conn, who.ctx, scope), hide_levels)
         rows = await conn.fetch(sql, *args)
         page = rows[:filters.limit]
         judged = await judge_citations(conn, who, page, at)

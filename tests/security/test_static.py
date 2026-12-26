@@ -35,6 +35,8 @@ EXEMPT = {
     "DENIED_SQL": "{denied}",
     # 신고 검수: 부서 관리자 목록의 소관 판정(`dept_owner`)만. 응답에 내지 않음
     "LINEAGE_SQL": None,
+    # 신고 검수: 답변이 가려질 수 있는 신고만 고르는 거르기. 문서의 등급과 현행 번호로 좁히기만 하고 응답에 내지 않음
+    "RESTRICTED_SQL": None,
     # 신고 검수: 인용한 판마다 볼 수 있는지를 열(`{visible}`)로 읽어 `judge` 가 가름. 판의 머리말은 판정에만 쓰고 응답에 본문 없음
     "CITATIONS_SQL": ("{visible}", "{current}"),
     # ADMIN 전용 팩 목록: 팩 이름만 읽음
@@ -54,7 +56,7 @@ EXEMPT = {
     "CANDIDATES_SQL": "{visible}",
     "SOURCE_DOC_SQL": "{derivable}",
 }
-BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
+BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "LINEAGE_SQL", "RESTRICTED_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
             "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_DOC_SQL")
 
 

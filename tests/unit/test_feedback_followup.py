@@ -2,6 +2,7 @@
 근거 모양 · 거부 감사 · 문항 키 · CSV, 그리고 세 경로의 응답이 OpenAPI 와 맞는지."""
 import asyncio
 import csv
+import dataclasses
 import io
 from datetime import UTC, date, datetime
 from uuid import UUID
@@ -62,37 +63,50 @@ def body(**fields) -> FeedbackUpdateRequest:
     return FeedbackUpdateRequest.model_validate(fields)
 
 
+def test_a_reviewer_whose_answer_is_hidden_cannot_finish():
+    """검토 중과 메모는 됨. 끝 상태에서 빼 두고 더 갈 곳이 없게 적은 상태도 끝내기."""
+    def change(policy, wanted, status="open", **more):
+        return process.process_changes(feedback(status=status), {"review_status": wanted, **more}, AT, dataclasses.replace(CALLER, policy=policy), can_finish=False)
+    for wanted in ("resolved", "dismissed"):
+        assert conflict(lambda w=wanted: change(POLICY, w, resolution_note="n")) == "FEEDBACK_ANSWER_HIDDEN"
+    assert change(POLICY, "in_review", resolution_note="n") == {"review_status": "in_review", "resolution_note": "n"}
+    assert process.process_changes(feedback(), {"resolution_note": "n"}, AT, CALLER, can_finish=False) == {"resolution_note": "n"}
+    dead_end = parse_setting("feedback_policy", {"transitions": {"open": ["resolved", "in_review"], "in_review": ["dismissed"], "resolved": []}, "final_states": ["dismissed"]})
+    assert conflict(lambda: change(dead_end, "resolved")) == "FEEDBACK_ANSWER_HIDDEN"
+    assert change(dead_end, "in_review") == {"review_status": "in_review"}
+
+
 @pytest.mark.parametrize("current, wanted", [
     ("open", "in_review"), ("open", "resolved"), ("open", "dismissed"), ("in_review", "resolved"), ("in_review", "dismissed"),
 ])
 def test_allowed_transitions(current, wanted):
-    changes = process.process_changes(feedback(status=current), {"review_status": wanted}, AT, CALLER)
+    changes = process.process_changes(feedback(status=current), {"review_status": wanted}, AT, CALLER, can_finish=True)
     closing = {"resolved_by": ADMIN, "resolved_at": AT} if wanted in POLICY.final_states else {}
     assert changes == {"review_status": wanted, **closing}
 
 
 def test_rejected_transitions_and_unchanged_requests():
-    assert conflict(lambda: process.process_changes(feedback(status="in_review"), {"review_status": "open"}, AT, CALLER)) \
+    assert conflict(lambda: process.process_changes(feedback(status="in_review"), {"review_status": "open"}, AT, CALLER, can_finish=True)) \
         == "FEEDBACK_TRANSITION_INVALID"
     for status in POLICY.final_states:
         for requested in ({"review_status": "open"}, {"review_status": "in_review"}, {"resolution_note": "new"}):
-            assert conflict(lambda: process.process_changes(feedback(status=status), requested, AT, CALLER)) == "FEEDBACK_CLOSED"
+            assert conflict(lambda: process.process_changes(feedback(status=status), requested, AT, CALLER, can_finish=True)) == "FEEDBACK_CLOSED"
         # 같은 값은 바뀐 것이 없어 200(끝 상태도)
         assert process.process_changes(feedback(status=status, note="n"), {"review_status": status, "resolution_note": "n"},
-                                       AT, CALLER) == {}
+                                       AT, CALLER, can_finish=True) == {}
     for requested in ({"review_status": "resolved"}, {"resolution_note": "memo"}):
-        assert conflict(lambda: process.process_changes(feedback(kind="like"), requested, AT, CALLER)) == "LIKE_NOT_REVIEWABLE"
-    assert process.process_changes(feedback(kind="like"), {"review_status": "open"}, AT, CALLER) == {}
-    assert process.process_changes(feedback(note="old"), {"resolution_note": None}, AT, CALLER) == {"resolution_note": None}
+        assert conflict(lambda: process.process_changes(feedback(kind="like"), requested, AT, CALLER, can_finish=True)) == "LIKE_NOT_REVIEWABLE"
+    assert process.process_changes(feedback(kind="like"), {"review_status": "open"}, AT, CALLER, can_finish=True) == {}
+    assert process.process_changes(feedback(note="old"), {"resolution_note": None}, AT, CALLER, can_finish=True) == {"resolution_note": None}
 
 
 def test_transition_table_follows_the_setting():
     """전이 표를 좁히면 그 전이는 409 FEEDBACK_TRANSITION_INVALID(지금 오류 꼴), 남긴 전이는 그대로."""
     narrow = parse_setting("feedback_policy", {"transitions": {"open": ["in_review"], "in_review": ["resolved", "dismissed"]}})
     caller = detail.Caller(default_reader(admin()), {}, "adm-t", None, "all", narrow, PII_BLOCK, ())
-    assert conflict(lambda: process.process_changes(feedback(), {"review_status": "resolved"}, AT, caller)) \
+    assert conflict(lambda: process.process_changes(feedback(), {"review_status": "resolved"}, AT, caller, can_finish=True)) \
         == "FEEDBACK_TRANSITION_INVALID"
-    assert process.process_changes(feedback(), {"review_status": "in_review"}, AT, caller) == {"review_status": "in_review"}
+    assert process.process_changes(feedback(), {"review_status": "in_review"}, AT, caller, can_finish=True) == {"review_status": "in_review"}
 
 
 def test_resolution_note_blocks_the_setting_pii_types():
