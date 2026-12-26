@@ -165,16 +165,16 @@ def _eval_row(**kw):
 
 def test_evaluate_pack_gate_all_cases():
     # 결과 없음
-    none_res = evaluate_pack_gate(None, enforce=False, recall5_min=0.85, citation_precision_min=0.90)
+    none_res = evaluate_pack_gate([], enforce=False, recall5_min=0.85, citation_precision_min=0.90)
     assert (none_res.security_ok, none_res.quality_ok, none_res.failure_code) == (True, False, "NO_RECENT_EVAL")
 
     # full 정상 통과 (passed=False 여도 지표로 직접 계산)
-    ok_res = evaluate_pack_gate(_eval_row(passed=False), enforce=True, recall5_min=0.85, citation_precision_min=0.90)
+    ok_res = evaluate_pack_gate([_eval_row(passed=False)], enforce=True, recall5_min=0.85, citation_precision_min=0.90)
     assert (ok_res.security_ok, ok_res.quality_ok, ok_res.failure_code) == (True, True, None)
 
     # retrieval 단독은 recall_at_5 만 충족하면 통과 (citation_precision NULL 허용)
     ret_ok = evaluate_pack_gate(
-        _eval_row(eval_scope="retrieval", recall_at_5=0.85, citation_precision=None),
+        [_eval_row(eval_scope="retrieval", recall_at_5=0.85, citation_precision=None)],
         enforce=True,
         recall5_min=0.85,
         citation_precision_min=0.90,
@@ -183,7 +183,7 @@ def test_evaluate_pack_gate_all_cases():
 
     # qa 단독은 recall_at_5 NULL 이므로 미달
     qa_fail = evaluate_pack_gate(
-        _eval_row(eval_scope="qa", recall_at_5=None, citation_precision=0.98),
+        [_eval_row(eval_scope="qa", recall_at_5=None, citation_precision=0.98)],
         enforce=False,
         recall5_min=0.85,
         citation_precision_min=0.90,
@@ -192,7 +192,7 @@ def test_evaluate_pack_gate_all_cases():
 
     # 기준 미달 (passed=True 여도 지표로 거부)
     low_recall = evaluate_pack_gate(
-        _eval_row(recall_at_5=0.8499, citation_precision=0.99, passed=True),
+        [_eval_row(recall_at_5=0.8499, citation_precision=0.99, passed=True)],
         enforce=False,
         recall5_min=0.85,
         citation_precision_min=0.90,
@@ -200,7 +200,7 @@ def test_evaluate_pack_gate_all_cases():
     assert (low_recall.security_ok, low_recall.quality_ok, low_recall.failure_code) == (True, False, "QUALITY_BELOW_THRESHOLD")
 
     low_cit = evaluate_pack_gate(
-        _eval_row(recall_at_5=0.95, citation_precision=0.8999, passed=True),
+        [_eval_row(recall_at_5=0.95, citation_precision=0.8999, passed=True)],
         enforce=False,
         recall5_min=0.85,
         citation_precision_min=0.90,
@@ -209,8 +209,38 @@ def test_evaluate_pack_gate_all_cases():
 
     # 보안 위반(ACL 누수 · 법령 혼입) → 절대 차단
     for bad in ({"acl_leak_count": 1}, {"law_mix_count": 1}):
-        sec_fail = evaluate_pack_gate(_eval_row(**bad), enforce=False, recall5_min=0.85, citation_precision_min=0.90)
+        sec_fail = evaluate_pack_gate([_eval_row(**bad)], enforce=False, recall5_min=0.85, citation_precision_min=0.90)
         assert (sec_fail.security_ok, sec_fail.quality_ok, sec_fail.failure_code) == (False, False, "SECURITY_VIOLATION")
+
+
+
+RETRIEVAL, QA = {"eval_scope": "retrieval", "citation_precision": None}, {"eval_scope": "qa", "recall_at_5": None}
+
+
+@pytest.mark.parametrize("rows, failure, because", [
+    # 26차 3-2: "보안 위반 절대 차단". 가장 새 결과가 깨끗한 검색 평가여도 답변 평가의 위반은 남음
+    ([RETRIEVAL, QA | {"law_mix_count": 1}], "SECURITY_VIOLATION", 1),
+    ([RETRIEVAL | {"acl_leak_count": 1}, QA], "SECURITY_VIOLATION", 0),
+    ([RETRIEVAL, {"eval_scope": "full"}, QA | {"acl_leak_count": 1}], "SECURITY_VIOLATION", 2),
+    # 품질: 지표마다 가장 새 값. "Recall@5 ≥ 0.85 AND Citation Precision ≥ 0.90"
+    ([RETRIEVAL, QA], None, 0),
+    ([QA, RETRIEVAL], None, 0),
+    ([RETRIEVAL, QA | {"citation_precision": 0.89}], "QUALITY_BELOW_THRESHOLD", 1),
+    ([QA, RETRIEVAL | {"recall_at_5": 0.84}], "QUALITY_BELOW_THRESHOLD", 1),
+    ([RETRIEVAL | {"recall_at_5": 0.84}, {"eval_scope": "full"}], "QUALITY_BELOW_THRESHOLD", 0),  # 옛 full 의 0.90 이 아니라 새 값
+    ([RETRIEVAL, {"eval_scope": "full", "recall_at_5": 0.1}], None, 0),
+    # "검색 단독 평가만 존재할 경우 Recall@5 단독 판정": 답변 평가가 함께 있으면 인용 정확도도 있어야 함
+    ([RETRIEVAL], None, 0),
+    ([RETRIEVAL, QA | {"citation_precision": None}], "INCOMPLETE_METRICS", 0),
+    ([QA], "INCOMPLETE_METRICS", 0),
+])
+def test_the_gate_looks_at_the_newest_result_of_each_kind(rows, failure, because):
+    """`rows` 는 평가 종류마다 가장 새 것 하나씩, 새 것부터. 응답에는 막은 까닭이 된 줄, 없으면 가장 새 줄."""
+    rows = [_eval_row(**row) for row in rows]
+    gate = evaluate_pack_gate(rows, enforce=True, recall5_min=0.85, citation_precision_min=0.90)
+    assert (gate.failure_code, gate.security_ok, gate.quality_ok) == (failure, failure != "SECURITY_VIOLATION", failure is None)
+    assert gate.summary["eval_id"] == str(rows[because]["eval_id"]) and gate.summary["eval_scope"] == rows[because]["eval_scope"]
+    assert set(gate.summary) == set(evaluate_pack_gate([_eval_row()], enforce=True, recall5_min=0.85, citation_precision_min=0.90).summary)
 
 
 # --- 4. PipeSyncClient & PIPE /internal/v1/settings/sync -------------------------------------------------------

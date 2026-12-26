@@ -119,13 +119,13 @@ def test_the_path_from_a_strange_answer_can_be_followed_in_the_record(app_accoun
         assert not answered["attempts"][0]["is_fallback"] and answered["llm_error"] is None  # 장애 아님
         ranked = [c["chunk_id"] for c in answered["attempts"][0]["candidates"]]
         assert len(ranked) > len(answered["evidence"]) and set(answered["evidence"]) == set(ranked[: len(answered["evidence"])])  # 고르지 않은 후보의 순위도 보임
-        assert answered["sentences"] == {"written": 2, "kept": 1}  # 인용이 틀린 문장이 빠짐
+        assert answered["sentences"] == {"written": 2, "kept": 1}  # 인용이 없는 문장이 빠짐
         lost = json.loads((await rows(conn, (await ask(client, question="회사 근처 점심 맛집 추천해 줘"))["trace_id"]))[1]["r"])
         judged = lost["attempts"][-1]["judged"]
         assert judged["lacking"] and any(p["value"] is not None and p["value"] < p["min"] for p in judged["pieces"])
         assert lost["evidence"] == [] and lost["sentences"] is None
     app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(lambda ids: {"status": "answered", "answer": [
-        {"text": "맞는 문장.", "citations": ids[:1]}, {"text": "근거 없는 문장.", "citations": ["T-HR::v1::c001"]}]}, cfg=cfg))
+        {"text": "맞는 문장.", "citations": ids[:1]}, {"text": "근거 없는 문장.", "citations": []}]}, cfg=cfg))
 
 
 @pytest.mark.parametrize("mode, left", [("all", {"audit": 2, "run": 2, "pending": 0}), ("feedback_only", {"audit": 0, "run": 0, "pending": 2}),
@@ -250,15 +250,14 @@ def test_a_locked_record_table_does_not_stop_the_other_audits(app_account, caplo
     app_account(run)
 
 
-def test_records_lost_at_shutdown_are_counted(app_account, caplog, test_dsn, monkeypatch):
+def test_records_lost_at_shutdown_are_named(app_account, caplog, test_dsn, monkeypatch):
     monkeypatch.setattr(main, "AUDIT_DRAIN_S", 0.3)
-    holders = []
+    holders, asked = [], []
 
     async def run(client, conn):
         holders.append(await asyncpg.connect(test_dsn))
         await holders[0].execute("BEGIN; LOCK TABLE answer_run IN ACCESS EXCLUSIVE MODE")
-        for _ in range(6):
-            await ask(client)
+        asked.extend([(await ask(client))["trace_id"] for _ in range(6)])
 
     async def unlock():
         conn = await asyncpg.connect(test_dsn)
@@ -268,7 +267,8 @@ def test_records_lost_at_shutdown_are_counted(app_account, caplog, test_dsn, mon
         app_account(run)  # 끝날 때 앱을 끔
     finally:
         asyncio.run(unlock())
-    assert failures(caplog) == ["SHUTDOWN"] and "6건" in caplog.text
+    assert failures(caplog) == ["SHUTDOWN"] * 6
+    assert sorted(r.trace_id for r in caplog.records if getattr(r, "event", None) == "audit.write_failed") == sorted(asked)  # 어느 요청인지
 
 
 def test_a_mistake_while_building_the_record_is_reported_too(app_account, caplog, monkeypatch):

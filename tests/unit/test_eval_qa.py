@@ -332,7 +332,7 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
 
     llm = FakeLLM(reply=lambda ids: {"status": "answered", "answer": [
         {"text": "유효한 인용", "citations": [ids[0]]},
-        {"text": "선택 밖 인용", "citations": ["Z::v1.0::c001"]},
+        {"text": "인용 없음", "citations": []},
     ]})
     response, sent = evaluate(retrieved, llm)
     assert sent == selected and SENT_CHUNK.findall(llm.calls[0][1]["content"]) == ["E1", "E2"]

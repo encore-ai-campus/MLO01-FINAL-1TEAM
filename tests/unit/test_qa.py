@@ -249,8 +249,9 @@ def test_insufficient_response(caplog):
     assert r.result == "insufficient_evidence" and r.message == "질문하신 내용과 일치하는 사내 규정 근거를 찾지 못했습니다."
     assert [n.model_dump() for n in r.notices] == [
         {"kind": "discoverable", "title": "급여 내규", "dept_owner": "HR", "dept_name": "인사·노무",
-         "text": RULES.cooperation_request.format(dept_name="인사·노무")},
-        {"kind": "personal_data_guide", "text": "개인별 근태·휴가 일정은 조회할 수 없습니다. 사내 그룹웨어 근태/휴가 메뉴에서 확인해 주세요."}]
+         "text": "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
+                 "표준 업무협조전(STD-OPS-021)을 통해 인사·노무 부서장에게 열람 협조를 요청해 주세요."},
+        {"kind": "personal_data_guide", "text": "개인별 잔여 연차 및 휴가 사용 내역은 사내 그룹웨어 [근태/휴가] 메뉴에서 확인해 주세요."}]
     assert r.suggested_questions == ["법인카드는 언제까지 정산하나요?"]  # 요청자 주 부서
     assert r.status.model_dump() == {"complete": True, "is_fallback": True, "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
     other = ask(FakeEngine(result([])), ctx=user(dept=None), question="회사 근처 점심 맛집")
@@ -316,7 +317,7 @@ def test_case_status_question_is_insufficient_without_retrieve_or_llm(enough):
         r = ask(engine, llm=llm, question=q)
         assert r.result == "insufficient_evidence" and engine.queries == [] and llm.calls == [], q
         assert [n.kind for n in r.notices] == ["personal_data_guide"], q
-    assert ask(FakeEngine(result([])), question=CASE_STATUS[0]).notices[0].text == "고객 문의(CS) 건의 실시간 처리 상태는 조회할 수 없습니다."
+    assert ask(FakeEngine(result([])), question=CASE_STATUS[0]).notices[0].text == "개별 고객 문의 및 환불 건 처리 현황은 [CS/상담 관리 시스템]에서 확인해 주세요."
     for q in NOT_CASE_STATUS:  # 절차·기준 질문은 막지 않음
         engine = FakeEngine(result([chunk("A")]))
         assert not service.analyze(q, RULES, QA_DEPTS.name_parts).case_status, q
@@ -325,8 +326,8 @@ def test_case_status_question_is_insufficient_without_retrieve_or_llm(enough):
 
 def test_groupware_guide_by_menu_and_default():
     guide = lambda q: ask(FakeEngine(result([])), question=q).notices[-1].text
-    assert "법인카드 정산 메뉴" in guide(NEG_PERSONAL[1]) and "연말정산" in guide(NEG_PERSONAL[2])
-    assert "근태/휴가 메뉴" in guide(NEG_PERSONAL[4]) and guide("오늘 구내식당 메뉴") == RULES.groupware_guide_default
+    assert "[재무 정산 시스템]" in guide(NEG_PERSONAL[1]) and "[급여/연말정산]" in guide(NEG_PERSONAL[2])
+    assert "[근태/휴가]" in guide(NEG_PERSONAL[4]) and guide("오늘 구내식당 메뉴") == RULES.groupware_guide_default
 
 
 # --- doc_ids(5-13) ----------------------------------------------------------------------------------------
@@ -520,12 +521,12 @@ def test_fallback_excerpts_carry_doc_type_too():
 
 def test_citation_validation(enough):
     engine = FakeEngine(result([chunk("A"), chunk("B", 2), chunk("C", 3)]))
-    r = ask(engine, llm=FakeLLM(sentences(("근거 밖.", [4]), ("인용 없음.", []), ("섞임.", [1, 0]), (" 좋음. ", [2, 2]),
+    r = ask(engine, llm=FakeLLM(sentences(("인용 없음.", []), (" 좋음. ", [2, 2]),
                                           ("  ", [1]), ("둘.", [3, 2]))))
     assert [(s.text, s.citations) for s in r.answer] == [("좋음.", ["B::v1.0::c002"]),
                                                        ("둘.", ["C::v1.0::c003", "B::v1.0::c002"])]
     assert [e.doc_id for e in r.evidence] == ["B", "C"]  # 남은 문장이 인용한 청크만, 근거 순서대로
-    dropped = ask(FakeEngine(result([chunk("A")], is_fallback=True)), llm=FakeLLM(sentences(("밖.", [2]), ("없음.", []))))
+    dropped = ask(FakeEngine(result([chunk("A")], is_fallback=True)), llm=FakeLLM(sentences(("없음.", []))))
     assert dropped.result == "insufficient_evidence" and dropped.status.reason_codes == ["EMBEDDING_UNAVAILABLE"]
     refused = ask(engine, llm=FakeLLM(lambda ids: {"status": "insufficient", "answer": [{"text": "답.", "citations": ids[:1]}]}))
     assert refused.result == "insufficient_evidence" and refused.message == RULES.insufficient_message
@@ -534,9 +535,10 @@ def test_citation_validation(enough):
 def test_citation_limit_is_evidence_sent_not_search_result(enough):
     # 인용할 수 있는 것은 LLM 에 넘긴 근거(상위 5)의 chunk_id 이지 검색 결과 전체가 아님. LLM 출력은 믿을 수 없는 입력(2단계 검토)
     engine = FakeEngine(result([chunk(f"D{i}", i) for i in range(1, 8)]))  # 7청크 → 상위 5 만 넘김
-    r = ask(engine, llm=FakeLLM(lambda ids: {"status": "answered", "answer": [
-        {"text": "여섯째.", "citations": ["D6::v1.0::c006"]}, {"text": "다섯째.", "citations": [ids[4]]}]}))  # D6 은 찾았지만 안 넘김
-    assert [(s.text, s.citations) for s in r.answer] == [("다섯째.", ["D5::v1.0::c005"])]
+    answers = lambda cited: FakeLLM(lambda ids: {"status": "answered", "answer": [{"text": "답.", "citations": [cited(ids)]}]})  # noqa: E731
+    assert ask(engine, llm=answers(lambda ids: "D6::v1.0::c006")).result == "fallback_excerpts"  # 찾았지만 안 넘김
+    r = ask(engine, llm=answers(lambda ids: ids[4]))
+    assert [(s.text, s.citations) for s in r.answer] == [("답.", ["D5::v1.0::c005"])]
     assert [e.doc_id for e in r.evidence] == ["D5"]
 
 
@@ -546,15 +548,15 @@ def test_short_citation_handles_map_dedup_and_block_out_of_evidence(enough):
     r = ask(engine, llm=FakeLLM(lambda _ids: {"status": "answered", "answer": [
         {"text": "짧은 핸들.", "citations": ["E1", "E2"]},
         {"text": "혼합 중복.", "citations": ["E1", "A::v1.0::c001"]},
-        {"text": "범위 밖 핸들.", "citations": ["E6"]},
-        {"text": "법령 코드.", "citations": ["LAW-API-001"]},
-        {"text": "섞인 범위 밖.", "citations": ["E1", "E3"]},
     ]}))
     assert [(s.text, s.citations) for s in r.answer] == [
         ("짧은 핸들.", ["A::v1.0::c001", "B::v1.0::c002"]),
         ("혼합 중복.", ["A::v1.0::c001"]),
     ]
     assert [e.chunk_id for e in r.evidence] == ["A::v1.0::c001", "B::v1.0::c002"]
+    for outside in (["E6"], ["LAW-API-001"], ["E1", "E3"]):
+        wrong = FakeLLM(lambda _ids, cited=outside: {"status": "answered", "answer": [{"text": "답.", "citations": cited}]})
+        assert ask(engine, llm=wrong).result == "fallback_excerpts" and len(wrong.calls) == 2, outside
 
 
 def test_notices_scheduled_and_disclaimer(enough):
@@ -1011,3 +1013,19 @@ def test_retry_keeps_authorization_scope_and_explicit_doc_ids_immutable():
     assert engine.queries[0].doc_ids == engine.queries[1].doc_ids == ("A", "B")
     assert engine.queries[0].include_benchmark is False and engine.queries[1].include_benchmark is False
     assert engine.queries[0].gate is Gate.DERIVE and engine.queries[1].gate is Gate.DERIVE
+
+
+FIN_OJT = QA_DEPTS.ojt_questions["FIN"][0]
+
+
+@pytest.mark.parametrize("question, ctx, gate", [
+    (FIN_OJT, FIN, Gate.DERIVE),
+    ("  법인카드는   언제까지\n정산하나요? ", FIN, Gate.DERIVE),       # 앞뒤 공백과 이어진 공백만 무시
+    (FIN_OJT.rstrip("?"), FIN, Gate.READ),                         # 글자가 다르면 다른 질문
+    (FIN_OJT, user(dept="HR", role="DEPT_MANAGER"), Gate.READ),    # 다른 부서의 추천 질문은 이 사람에게 보이지 않음
+    (FIN_OJT, user(dept=None), Gate.READ)])
+def test_a_suggested_question_leaves_grade_a_out_even_when_the_screen_does_not_say_so(enough, question, ctx, gate):
+    """22차 회신 4-1: 추천 질문은 "본인 권한 내 B·C·D급 문서만 허용(A급 제외)". 화면이 `from_ojt` 를 보내지 않아도."""
+    engine = FakeEngine(result([chunk("A")]), visible={"A"})
+    ask(engine, ctx=ctx, llm=FakeLLM(), question=question, doc_ids=["A"], from_ojt=False)
+    assert (engine.visible_gates, [q.gate for q in engine.queries], engine.graph_gates) == ([gate], [gate], [gate])

@@ -7,7 +7,7 @@ import unicodedata
 from dataclasses import dataclass
 from importlib.metadata import version
 
-from kiwipiepy import Kiwi
+from kiwipiepy import Kiwi, MorphemeSet, Token
 
 RULES_VERSION = 1  # 이 파일의 정규화 · 거르기 규칙을 고쳐 결과가 달라지면 올림: 그날 밤 `retag` 가 모든 청크를 다시 봄
 KEEP_TAGS = {"NNG", "NNP", "SL", "SN", "SH", "XR"}  # 2.3. W_SERIAL 은 따로 펼침
@@ -20,8 +20,8 @@ class ConceptTerm:
     synonyms: tuple[str, ...] = ()
 
 
-# (Kiwi, 사전 버전, 띄어쓰기 든 용어 패턴). 한 참조로 바꿔 요청이 옛·새 사전 중 하나로만 처리되게 함(2.1)
-_state: tuple[Kiwi, str, re.Pattern | None] | None = None
+# (Kiwi, 사전 버전, 띄어쓰기 든 용어 패턴, 넣은 용어). 한 참조로 바꿔 요청이 옛·새 사전 중 하나로만 처리되게 함(2.1)
+_state: tuple[Kiwi, str, re.Pattern | None, MorphemeSet] | None = None
 _loaded_key: tuple[frozenset[str], frozenset[str], str] | None = None  # `_state` 를 만든 용어 집합·사전 버전. 같으면 다시 만들지 않음
 
 
@@ -82,7 +82,7 @@ def load_dictionary(concepts: list[ConceptTerm], dict_version: str) -> None:
     kiwi.tokenize("")  # 첫 분석 준비(약 0.6초)를 교체 전에 끝냄
     # 2.2의 4번: 긴 용어부터, 공백 여러 칸도 같은 것으로
     alts = [r"\s+".join(map(re.escape, t.split())) for t in sorted(spaced, key=len, reverse=True)]
-    _state = (kiwi, dict_version, re.compile("|".join(alts)) if alts else None)
+    _state = (kiwi, dict_version, re.compile("|".join(alts)) if alts else None, MorphemeSet(kiwi, [f"{w}/NNP" for w in words]))
     _loaded_key = key
 
 
@@ -90,14 +90,14 @@ def current_dict_version() -> str:
     return _loaded()[1]
 
 
-def _loaded() -> tuple[Kiwi, str, re.Pattern | None]:
+def _loaded() -> tuple[Kiwi, str, re.Pattern | None, MorphemeSet]:
     if _state is None:
         raise RuntimeError("load_dictionary 를 먼저 불러야 합니다")
     return _state
 
 
 def tokenize_ko(text: str) -> list[str]:
-    kiwi, _, spaced = _loaded()
+    kiwi, _, spaced, _ = _loaded()
     text = _normalize(text)
     if spaced is not None:
         text = spaced.sub(lambda m: "".join(m.group().split()), text)
@@ -110,6 +110,13 @@ def tokenize_ko(text: str) -> list[str]:
             parts = re.findall(r"[0-9a-z]+", t.form)
             out += [".".join(parts), *parts]
     return [s for s in map(_strip_symbols, out) if s]
+
+
+def morphemes(text: str) -> list[Token]:
+    """정규화한 글의 형태소(품사 · 글 안의 자리). 읽기만 하고 검색 토큰과는 따로임.
+    사용자 사전의 용어로는 뭉치지 않음: 회사가 `전자결재` 를 용어로 넣어도 그 안의 `결재` 가 보이게."""
+    kiwi, _, _, terms = _loaded()
+    return kiwi.tokenize(text, blocklist=terms)
 
 
 def tsv_source(title: str, section_path: str, content: str) -> str:

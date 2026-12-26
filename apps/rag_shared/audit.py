@@ -266,9 +266,14 @@ def write_failed(action: str, trace_id: str, error: Exception) -> None:
               extra={"event": "audit.write_failed", "trace_id": trace_id, "code": type(error).__name__})
 
 
-def writes_lost(count: int) -> None:
-    """앱을 끌 때 시간 안에 쓰지 못한 것이 몇 건인지. 어느 요청인지는 모으지 않음."""
-    log.error("앱이 끝날 때까지 감사 로그를 쓰지 못함 %d건", count, extra={"event": "audit.write_failed", "code": "SHUTDOWN"})
+def writes_lost(lost: list[tuple[str, str]]) -> None:
+    """앱을 끌 때 시간 안에 쓰지 못한 (감사 종류, 요청 번호)들. 요청마다 한 줄이라 어느 열람의 기록이 빠졌는지 찾을 수 있음."""
+    actions: dict[str, list[str]] = {}
+    for action, trace_id in lost:
+        actions.setdefault(trace_id, []).append(action)
+    for trace_id, names in actions.items():
+        log.error("앱이 끝날 때까지 감사 로그를 쓰지 못함 action=%s", ",".join(names),
+                  extra={"event": "audit.write_failed", "trace_id": trace_id, "code": "SHUTDOWN"})
 
 
 def client_ip(request: Request) -> str | None:
