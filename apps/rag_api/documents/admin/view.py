@@ -14,7 +14,6 @@ from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import evaluate_review
 
 
-
 def build_document(
     doc_row: Mapping[str, Any],
     versions: Sequence[Mapping[str, Any]],

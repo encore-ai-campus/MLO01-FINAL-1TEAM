@@ -1,6 +1,6 @@
 """문서 관리의 권한 규칙: 누가 · 무엇을 · 어느 소관 부서까지 · 어떤 종류와 등급의 문서에.
 
-한 가지라도 할 수 있는 문서는 목록과 상세에 보이므로 `browse` 가 빠지면 채운다. 올리기 · 검수 규칙은 `document_workflow_policy` 에 있다.
+한 가지라도 할 수 있는 문서는 목록과 상세에 보이므로 `browse` 가 빠지면 채운다. 올리기 · 검수 규칙은 `upload_review_permissions` 에 있다.
 """
 from typing import Annotated, Literal, get_args
 

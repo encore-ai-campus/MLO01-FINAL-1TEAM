@@ -69,7 +69,7 @@ def allowed_actions(who: Access, doc: Mapping[str, Any], *, pending: bool) -> li
 
 class ReviewAccess(NamedTuple):
     blocked: bool  # 404 + acl_denied(via=review)
-    reason: str | None  # 소속 밖 A급이면 grade_a_denied, 머리말을 못 읽으면 header_unreadable(통과한 ADMIN 도 값이 있음 → 변경점 doc_view)
+    reason: str | None  # 소속 밖 A급이면 grade_a_denied, 머리말을 못 읽으면 header_unreadable(통과한 ADMIN 도 값이 있음)
 
 
 def _review_access(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> ReviewAccess:
