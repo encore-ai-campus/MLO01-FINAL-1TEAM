@@ -81,6 +81,7 @@ def test_search_and_answer_recover_within_one_round_however_the_term_changed(sce
     async def go(db, pipe):
         owner, call = db.owner, caller(db, monkeypatch, capsys)
         await prepare(owner)
+        await apply_increment(owner, "20261209_01_review_task_update_grant")
         await apply_increment(owner, "20261221_01_rag_app_feedback_ontology_update")
         await ontology_admin._seed(owner)
         await owner.execute("DELETE FROM ontology_concept")
@@ -447,6 +448,7 @@ def test_everything_that_touches_the_dictionary_at_once(scenario, tokenizer, mon
     async def go(db, pipe):
         owner = db.owner
         await prepare(owner)
+        await apply_increment(owner, "20261209_01_review_task_update_grant")
         await apply_increment(owner, "20261221_01_rag_app_feedback_ontology_update")
         await ontology_admin._seed(owner)
         await owner.execute("DELETE FROM ontology_concept")
