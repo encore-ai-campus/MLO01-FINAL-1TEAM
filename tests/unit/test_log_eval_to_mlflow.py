@@ -15,7 +15,7 @@ from eval_ragas import REFERENCE_NOTE
 RETRIEVAL = {
     "config": {"rrf_k": 60, "expansion": False, "ontology_expansion_limit": 5, "vector_channel_enabled": True, "embed_model": "m",
                "dict_version": "v1.2", "code_sha": "c0de", "database_target": ["postgresql", "db.internal", 5432, "ab"],
-               "started_at": "2026-12-11T02:58:03+09:00"},
+               "started_at": "2026-12-11T02:58:03+09:00", "finished_at": "2026-12-11T03:06:15+09:00"},
     "summary": {"today": "2026-12-11", "reachable": 87, "leaks": 0, "latency_ms": {"p50": 383.9, "p95": 774.1, "max": 815.9},
                 "hybrid": {"all": {"recall5": 0.918}, "reachable": {"recall5": 0.987}}, "acl_003": None, "unreachable": ["Q9"]},
     "questions": [{"id": "Q1", "category": "insufficient_evidence", "insufficient": True, "top_docs": ["LAW-COMMON-043"]},
@@ -89,7 +89,7 @@ class FakeMLflow(httpx.MockTransport):
         return httpx.Response(200, json={})
 
     def runs_update(self, body):
-        self.runs[body["run_id"]]["info"]["status"] = body["status"]
+        self.runs[body["run_id"]]["info"] |= {"status": body["status"], "end_time": body["end_time"]}
         return httpx.Response(200, json={})
 
 
@@ -128,6 +128,7 @@ def test_retrieval_uses_the_agreed_names_and_marks_what_is_missing(tmp_path, ser
         "embed_model_rev": "unknown", "embed_model": "m", "vector_channel_enabled": "True", "ontology_expansion_enabled": "False"}
     assert run["tags"]["code_sha"] == "c0de" and run["tags"]["dict_version"] == "v1.2" and run["tags"]["golden_sha"] == "unknown"
     assert run["tags"]["result_sha256"] == hashlib.sha256((tmp_path / "exp2.json").read_bytes()).hexdigest()
+    assert run["info"]["end_time"] - run["info"]["start_time"] == 492_000  # 올린 시각이 아니라 평가가 끝난 시각
     assert set(server.experiments) == {"rag_eval_retrieval"}
     [saved] = server.files.values()
     assert saved["summary"] == RETRIEVAL["summary"] and saved["questions"] == RETRIEVAL["questions"]
@@ -169,7 +170,7 @@ def test_old_result_without_config_is_uploaded_with_unknown_tags(tmp_path, serve
     run, metrics = only_run(server)
     assert metrics["core_recall_at_5"] == 0.987
     assert {run["tags"][k] for k in cmd.SEARCH_TAGS} == {"unknown"}
-    assert run["info"]["start_time"] == 1796914800000  # summary.today 의 한국 0시
+    assert run["info"]["start_time"] == run["info"]["end_time"] == 1796914800000  # summary.today 의 한국 0시
 
 
 def test_same_result_twice_is_one_run(tmp_path, server):

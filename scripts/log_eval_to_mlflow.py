@@ -14,7 +14,6 @@ import json
 import math
 import os
 import re
-import time
 from collections.abc import Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
@@ -52,6 +51,7 @@ class Result(NamedTuple):
     name: str
     sha: str
     start_ms: int
+    end_ms: int
     params: dict[str, str]
     metrics: dict[str, float]
     tags: dict[str, str]
@@ -161,6 +161,11 @@ def settings(kind: str, config: dict, name: str) -> tuple[dict[str, str], dict[s
     return {"exp_id": name} | params, tags
 
 
+def to_ms(at: str) -> int:
+    when = datetime.fromisoformat(at)
+    return int((when if when.tzinfo else when.replace(tzinfo=KST)).timestamp() * 1000)
+
+
 def read_result(path: Path) -> Result:
     raw = path.read_bytes()
 
@@ -175,11 +180,9 @@ def read_result(path: Path) -> Result:
     params, tags = settings(kind, document.get("meta" if kind == "ragas" else "config") or {}, path.stem)
     sha = hashlib.sha256(raw).hexdigest()
     ran_at = next((t for t in (tags["started_at"], payload.get("summary", {}).get("today")) if t and t != UNKNOWN), None)
-    start = path.stat().st_mtime
-    if ran_at:
-        at = datetime.fromisoformat(ran_at)
-        start = (at if at.tzinfo else at.replace(tzinfo=KST)).timestamp()
-    return Result(kind, path.stem, sha, int(start * 1000), params, scores(kind, document),
+    start = to_ms(ran_at) if ran_at else int(path.stat().st_mtime * 1000)
+    end = to_ms(tags["finished_at"]) if tags["finished_at"] != UNKNOWN else start
+    return Result(kind, path.stem, sha, start, end, params, scores(kind, document),
                   tags | {"eval_kind": kind, "result_sha256": sha}, document)
 
 
@@ -235,8 +238,7 @@ class Server:
                 self.call("POST", "mlflow/runs/log-batch", json={"run_id": info["run_id"], field: rows[i:i + BATCH[field]]})
         self.call("PUT", f"mlflow-artifacts/artifacts/{info['experiment_id']}/{info['run_id']}/artifacts/result.json",
                   content=json.dumps(result.document, ensure_ascii=False, indent=1).encode())
-        self.call("POST", "mlflow/runs/update", json={"run_id": info["run_id"], "status": "FINISHED",
-                                                      "end_time": int(time.time() * 1000)})
+        self.call("POST", "mlflow/runs/update", json={"run_id": info["run_id"], "status": "FINISHED", "end_time": result.end_ms})
 
 
 def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None = None) -> None:
