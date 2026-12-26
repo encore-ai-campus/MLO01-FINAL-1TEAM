@@ -133,6 +133,6 @@ def test_who_edits_and_sees_the_other_settings():
     assert set(shown("EDITOR", editor)) <= {*PERMISSION_KEYS, "roles"} and shown("DEPT_MANAGER", editor) == []
 
 
-def test_the_permission_settings_are_the_four_by_name():
+def test_the_permission_settings_are_the_five_by_name():
     """이름으로 고름. 새 권한 설정을 더하면 여기서 알아채고, `edit_permissions` 의 설명도 함께 고침."""
-    assert sorted(PERMISSION_KEYS) == ["account_permissions", "document_permissions", "document_view_permissions", "upload_review_permissions"]
+    assert sorted(PERMISSION_KEYS) == ["account_permissions", "document_permissions", "document_view_permissions", "feature_permissions", "upload_review_permissions"]

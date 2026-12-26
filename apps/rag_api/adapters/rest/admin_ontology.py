@@ -27,8 +27,7 @@ async def _no_store(response: Response) -> None:
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE  # 성공 응답만(오류 응답은 처리기가 no-store)
 
 
-# 설정 `admin_features.ontology.roles`(기본 ADMIN, 검증기가 ADMIN 부분집합만 받음, 비우면 끈 기능 403)
-ConceptAdmin = Annotated[AuthContext, Depends(require_feature("ontology"))]
+ConceptAdmin = Annotated[AuthContext, Depends(require_feature("edit_dictionary"))]
 
 
 router = APIRouter(dependencies=[Depends(_no_store)])
@@ -44,7 +43,7 @@ def _write_errors(conflict: str, *, ok: int = 200, not_found: bool = True) -> di
         ok: {"headers": _PRIVATE_NO_STORE_HEADERS},
         **error_responses({
             400: _PII_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
-            **({404: "NOT_FOUND: 없는 개념(볼 수 없는 A급 문서에서 나온 개념 포함)"} if not_found else {}),
+            **({404: "NOT_FOUND: 없는 개념(볼 수 없는 문서에서 나왔거나 볼 수 없는 개념 포함)"} if not_found else {}),
             409: conflict, 413: None, 422: "VALIDATION_FAILED: 입력 검사(error.field) 또는 고칠 수 없는 필드",
             500: None, 503: _WRITE_503,
         }),

@@ -3,6 +3,7 @@ import itertools
 import random
 
 import pytest
+from feature_rules import feature_rules as rules
 from pydantic import ValidationError
 from readers import default_reader
 from view_rules import person
@@ -12,10 +13,6 @@ from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.feature_permissions import DEFAULT_FEATURE_PERMISSIONS, FeaturePermissions, from_admin_features
 
 ROLES = ("CEO", "ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE", "DIVISION_HEAD")
-
-
-def rules(*rows) -> FeaturePermissions:
-    return FeaturePermissions.model_validate({"rules": [{"who": who if isinstance(who, dict) else {"roles": [who]}, "scope": scope, "actions": actions} for who, scope, actions in rows]})
 
 
 def asked(policy: FeaturePermissions, ctx) -> dict:

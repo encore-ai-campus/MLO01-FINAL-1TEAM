@@ -9,6 +9,7 @@ from uuid import UUID
 import pytest
 from asgi_client import request
 from fakes import settings_snapshot
+from feature_rules import feature_rules, without
 
 from readers import default_reader
 from rag_api.auth.context import AuthContext
@@ -315,10 +316,9 @@ def test_routes_match_openapi(monkeypatch):
     assert (refused.status_code, refused.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
     ctx = ctx.model_copy(update={"role": "ADMIN", "active_pack": "ecommerce"})
     assert request(app, "GET", "/admin/v1/feedback/golden-candidates/export").status_code == 503
-    # 설정 admin_features.golden_export.roles: 비우면 ADMIN 도 403, 다른 역할을 더하면 그 역할도 받음
+    # 설정 feature_permissions 의 export_golden: 줄이 없으면 ADMIN 도 403, 다른 역할을 더하면 그 역할도 받음
     ctx = ctx.model_copy(update={"active_pack": "it_service"})
-    for roles, role, status in (([], "ADMIN", 403), (["ADMIN", "DEPT_MANAGER"], "DEPT_MANAGER", 200)):
-        app.state.settings_snapshot = settings_snapshot(
-            admin_features=parse_setting("admin_features", {"golden_export": {"roles": roles}}))
+    for rules, role, status in ((without("export_golden"), "ADMIN", 403), (feature_rules(("DEPT_MANAGER", "all", ["export_golden"])), "DEPT_MANAGER", 200)):
+        app.state.settings_snapshot = settings_snapshot(feature_permissions=rules)
         ctx = ctx.model_copy(update={"role": role})
-        assert request(app, "GET", "/admin/v1/feedback/golden-candidates/export").status_code == status, roles
+        assert request(app, "GET", "/admin/v1/feedback/golden-candidates/export").status_code == status, role

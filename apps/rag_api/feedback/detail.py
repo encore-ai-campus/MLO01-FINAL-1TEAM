@@ -1,12 +1,13 @@
 """신고 상세(`api/feedback.md` 4절, 9경로 계획 B.2): 목록 한 건 + 저장 답변 + 지금 검수자 열람으로 다시 읽은 근거.
 
-없는 신고 · PG 에 붙은 정규 분기 밖(DEFAULT 파티션 행 포함) · 검수 범위(`scope` 가 `all` 이 아니면 주 부서 소관) 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`(`via=feedback`)를
+없는 신고 · PG 에 붙은 정규 분기 밖(DEFAULT 파티션 행 포함) · 검수 범위(맡은 부서의 소관) 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`(`via=feedback`)를
 응답 경로 밖에서 씀(처리 PATCH 는 커밋 뒤). 계보를 확인하지 못한 인용은 감사하지 않음(거짓 기록 금지, audit.md 2절).
 """
 import asyncio
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
@@ -52,12 +53,12 @@ WHERE {where}
 
 @dataclass(frozen=True)
 class Caller:
-    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 요청에 고정한 설정의 검수 범위(`admin_features.feedback_review` 의 그 역할 값) · 신고 처리 정책 · 막을 입력 개인정보 종류 · 못 보는 인용이 이 등급이면 답변도 가림(`document_view_permissions`)."""
+    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 신고를 맡는 부서(`policy.features`) · 신고 처리 정책 · 막을 입력 개인정보 종류 · 못 보는 인용이 이 등급이면 답변도 가림(`document_view_permissions`)."""
     who: Reader
     departments: Mapping[str, str]
     trace_id: str
     ip: str | None
-    scope: str | None
+    depts: Literal["all"] | tuple[str, ...]
     policy: FeedbackPolicy
     pii_block: tuple[str, ...]
     hide_levels: tuple[str, ...]
@@ -83,7 +84,7 @@ class Loaded:
 async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -> Loaded:
     ctx = caller.ctx
     at = review.now()
-    sql, args = render(DETAIL_SQL, where=await review.review_scope(conn, ctx, caller.scope), feedback_id=feedback_id,
+    sql, args = render(DETAIL_SQL, where=await review.review_scope(conn, caller.depts), feedback_id=feedback_id,
                        lock=Sql(" FOR UPDATE OF f" if lock else ""))
     row = await conn.fetchrow(sql, *args)
     if row is None:

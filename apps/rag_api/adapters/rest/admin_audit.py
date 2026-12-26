@@ -40,7 +40,7 @@ _ERRORS = error_responses({
     500: None, 503: "SERVICE_UNAVAILABLE: DB 장애 또는 조회 감사(audit_log_view)를 남기지 못함"})
 
 
-async def require_audit_admin(request: Request, ctx: Annotated[AuthContext, Depends(require_feature("audit_logs"))]) -> view.Viewer:
+async def require_audit_admin(request: Request, ctx: Annotated[AuthContext, Depends(require_feature("view_audit"))]) -> view.Viewer:
     return view.Viewer(ctx.user_id, trace_id(request), client_ip(request),
                        request_policy(request, "request_limits").audit_range_max_days, view.reads_details(request_reader(request, ctx)))
 

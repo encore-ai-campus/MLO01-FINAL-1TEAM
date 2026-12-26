@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from feature_rules import without
 from integration_common import apply_increment, keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from storage_fakes import MemoryOriginalStore
 from test_api_rate_limits import http, isolated_db
@@ -386,8 +387,8 @@ def test_a_source_left_out_of_a_report_is_judged_like_a_cited_one(monkeypatch):
 
 
 def test_the_dictionary_and_audit_screens_close_only_with_their_own_setting(monkeypatch):
-    """보기 · 문서 관리 · 올리기와 검수를 모두 좁혀도 사전 편집과 감사 조회는 그 화면의 권한(`admin_features`)이 엶(14차 38줄, 22차 82줄): 시스템 관리자가 못 보는
-    B급에서 나온 용어의 뜻과 고친 앞뒤 값이 보임. 두 칸에서 ADMIN 을 빼야 닫힘. 검색의 용어 카드는 보기 규칙만으로 닫힘."""
+    """보기 · 문서 관리 · 올리기와 검수를 모두 좁혀도 사전 편집과 감사 조회는 그 화면의 권한(`feature_permissions`)이 엶(14차 38줄, 22차 82줄): 시스템 관리자가 못 보는
+    B급에서 나온 용어의 뜻과 고친 앞뒤 값이 보임. 두 일을 ADMIN 에게서 빼야 닫힘. 검색의 용어 카드는 보기 규칙만으로 닫힘."""
     doc, head, day = "V-LGL-B", {"x-actor": "admin"}, today_kst().isoformat()
     screens = {"사전 관리 목록": "/admin/v1/ontology/concepts", "사전 후보": "/admin/v1/ontology/candidates",
                "감사 조회": f"/admin/v1/audit-logs?from={day}&to={day}&action=dict_update"}
@@ -407,8 +408,6 @@ def test_the_dictionary_and_audit_screens_close_only_with_their_own_setting(monk
             found = await client.post("/api/v1/search/documents", headers=head, json={"query": term(doc)})
             assert found.json()["term_cards"] == [] and mark(doc) not in found.text
 
-            features = json.loads(DEFAULTS["admin_features"].model_dump_json()) | {"ontology": {"roles": []}, "audit_logs": {"roles": []}}
-            r = await client.put(f"{POLICIES}/admin_features", headers=head, json={"version": 0, "value": features, "reason": "규칙 시험"})
-            assert r.status_code == 200, r.text
+            await save(client, "feature_permissions", without("edit_dictionary", "view_audit").model_dump(mode="json"))
             assert {name: (await client.get(url, headers=head)).status_code for name, url in screens.items()} == dict.fromkeys(screens, 403)
     asyncio.run(run())

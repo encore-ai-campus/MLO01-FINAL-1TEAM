@@ -16,7 +16,7 @@ NAMING = {
     "upload_review_permissions": ({"rules": [], "deny": [WHO | {"actions": ["approve"], "when": "uploaded_by_me"}], "block_overwrite_pending_review": True}, "value.deny.0.who.roles"),
     "document_view_permissions": ({"rules": [WHO | {"allowed_depts": "all"}], "hide_answers_citing_levels": []}, "value.rules.0.who.roles"),
     "account_permissions": ({"rules": [WHO | {"roles": ["EMPLOYEE"]}]}, "value.rules.0.who.roles"),
-    "admin_features": ({"feedback_review": {"roles": {"DIVISION_HEAD": {"scope": "all"}}}}, "value.feedback_review.roles"),
+    "feature_permissions": ({"rules": [WHO | {"scope": "all", "actions": ["review_feedback"]}]}, "value.rules.0.who.roles"),
     "ontology_policy": ({"change_requests": {"roles": ["DIVISION_HEAD"]}}, "value.change_requests.roles"),
 }
 

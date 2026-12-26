@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -27,7 +27,9 @@ from rag_api.settings.departments import sanitize_questions
 from rag_api.settings.ojt import validate_ojt_questions
 from rag_shared.cleanse import LABELS
 from rag_shared.packs import active_packs_setting_value, parse_active_packs_setting
+from rag_shared.policy.features import FEATURES
 from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED
+from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.request_limits import ORDERED, RequestLimitsPolicy
 
@@ -40,7 +42,7 @@ OTHER_KEYS = ("active_packs", "pack_gate_mode", "public_ojt_questions")
 UUID = "00000000-0000-4000-8000-0000000000aa"
 # 옮긴 키의 옛 행도 읽는 원본이고, 섞여 도는 동안 앞 판의 앱이 고칠 수 있어 계속 견줌
 MODELS = {**KEYS, **{moved.old_key: moved.model for moved in MOVED.values()}}
-VALUES = {**DEFAULTS, "document_workflow_policy": DEFAULT_WORKFLOW_POLICY}
+VALUES = {**DEFAULTS, "document_workflow_policy": DEFAULT_WORKFLOW_POLICY, "admin_features": AdminFeatures()}
 # 모든 자리에 넣어 보는 값: null · 글자 · 빈 글자 · 정수 · 소수 · 음수 · 참/거짓 · 배열 · 객체
 SCALARS = (None, "x", "", 0, 1.5, -1, True, False, [], {})
 # 글자 자리 · 목록에 넣어 보는 이상한 글자: 앞뒤 공백(파이썬 strip 이 지우는 유니코드 공백 포함) · 33자 · NUL · NFC 아님 · '*'
@@ -97,6 +99,11 @@ def _rule(**changes) -> dict:
             "doc_types": ["ojt_guide"], "security_levels": ["C", "D"]} | changes
 
 
+def _feature(**changes) -> dict:
+    """칸을 다 적은 관리 화면의 규칙 하나."""
+    return {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"], "users": [UUID]}, "scope": ["FIN", "LGL"], "actions": ["review_feedback"]} | changes
+
+
 def _work(*rules: dict, **changes) -> dict:
     """올리기 · 검수의 설정. 규칙 한 줄은 `_rule` 의 것."""
     return {"rules": [_rule(**{"actions": ["upload_new", "publish_new", "approve"]} | rule) for rule in rules],
@@ -138,7 +145,7 @@ BASES: dict[str, list] = {
          "review": {"roles": {}}},
     ],
     "admin_features": [
-        DEFAULTS["admin_features"].model_dump(mode="json"), {},
+        AdminFeatures().model_dump(mode="json"), {},
         {"audit_logs": {"roles": []}, "ontology": {}, "golden_export": {"roles": ["ADMIN", "DIVISION_HEAD"]},
          "feedback_review": {"roles": {"DEPT_MANAGER": {"scope": "own_dept"}, "EMPLOYEE": {"scope": "own_dept"}}}},
     ],
@@ -186,6 +193,7 @@ BASES: dict[str, list] = {
                                                                 C_LEVEL={"name": "임원", "grade_a": "all"}, ADMIN={"name": "전산"})],
     "account_permissions": [DEFAULTS["account_permissions"].model_dump(mode="json"), {"rules": []},
                             {"rules": [{"who": {"roles": ["DIVISION_HEAD"], "depts": ["HR"], "users": [UUID]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}]}],
+    "feature_permissions": [DEFAULTS["feature_permissions"].model_dump(mode="json"), {"rules": []}, {"rules": [_feature()]}, {"rules": [_feature(scope="all", actions=["view_audit", "review_feedback"])]}],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
@@ -295,6 +303,12 @@ RELATED: dict[str, list] = {
         *({"rules": [{"who": {"roles": [role]}, "roles": ["*"]}]} for role in ROLE_NAMES),
         {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}] * 2},
     ],
+    "feature_permissions": [
+        {"rules": [_feature(), _feature()]},
+        *({"rules": [_feature(scope=scope, actions=actions)]} for scope in ("all", "own_dept", ["FIN"], ["*"], ["all"], ["own_dept", "FIN"], "FIN", [], ["가" * 33])
+          for actions in (*([name] for name in FEATURES), ["review_feedback", "edit_dept_questions"], ["edit_dept_questions", "view_audit"], ["browse"])),
+        *({"rules": [_feature(who={"roles": [role]})]} for role in ROLE_NAMES),
+    ],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},
         {"active_pack": "hr", "active_packs": ["hr"]},
@@ -383,6 +397,7 @@ WHITESPACE: dict[str, list] = {
         {"default_months": 6, "expiry_notice_days": 30, "rules": [{"doc_types": ["ojt_guide"], "chapters": [chapter], "months": 6}]}
         for c in (*STRIPPED, *KEPT) for chapter in (c + "ch01", "ch01" + c, "ch" + c + "01")],
     "document_permissions": [{"rules": [_rule(scope=[code])]} for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
+    "feature_permissions": [{"rules": [_feature(scope=[code])]} for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
     "document_view_permissions": [_views({"allowed_depts": ["own_dept", code]}) for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
     "roles": [_roles(HEAD=role) for c in (*STRIPPED, *KEPT) for role in ({"name": c + "본부장"}, {"name": "본부장" + c}, {"name": "본부장", "grade_a": ["own_dept", c + "HR"]}, {"name": "본부장", "grade_a": ["HR" + c]})],
     "upload_review_permissions": [_work({"scope": [code]}) for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],

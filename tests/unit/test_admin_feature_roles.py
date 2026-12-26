@@ -1,28 +1,31 @@
-"""역할 → 기능 의존성(정책 설정화 계획 1.2): 요청에 고정한 스냅샷의 `admin_features` 를 읽는다. 기본값은 지금 동작과 같다."""
+"""관리 화면의 문: 요청에 고정한 스냅샷의 `feature_permissions` 를 읽고, 신고의 범위 SQL 이 그 부서들로 좁아지는지. 규칙의 판정은 `test_feature_permissions`."""
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-
+from fakes import settings_snapshot
+from feature_rules import feature_rules, without
 from readers import default_reader
-from rag_api.adapters.rest.deps import feedback_review_scope, require_doc_admin, require_doc_manager, require_feature, require_review_manager
+
+from rag_api.adapters.rest.deps import request_features, require_feature, require_feedback_admin, require_review_manager
 from rag_api.contracts.feedback_review import ReviewListQuery
-from rag_api.feedback import detail, export
+from rag_api.feedback import detail
 from rag_api.feedback.review import _page_query, review_scope
 from rag_shared.errors import ApiError
-from rag_shared.policy_settings import DEFAULTS, parse_setting
+from rag_shared.policy.features import FEATURES
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.auth_context import AuthContext
 
 
-def request(admin_features=None):
-    snap = SimpleNamespace(active_pack="base", admin_features=admin_features or DEFAULTS["admin_features"])
+def request(rules=None):
+    snap = settings_snapshot(active_pack="base", feature_permissions=rules or DEFAULTS["feature_permissions"])
     return SimpleNamespace(state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace(settings_snapshot=snap)))
 
 
 def ctx(role, dept="FIN"):
-    return AuthContext(principal_type="user", status="ACTIVE", role=role, dept_code=dept, active_pack="base",
+    return AuthContext(principal_type="user", user_id=UUID(int=9), status="ACTIVE", role=role, dept_code=dept, active_pack="base",
                        snapshot_at=datetime(2026, 12, 21, tzinfo=UTC))
 
 
@@ -34,41 +37,36 @@ def status(coro):
     return 200
 
 
-def test_the_company_administrator_is_in_every_feature_without_being_written():
-    off = parse_setting("admin_features", {"audit_logs": {"roles": []}, "ontology": {"roles": []}, "golden_export": {"roles": []}, "feedback_review": {"roles": {}}})
-    ceo = ctx("CEO", None)
-    assert feedback_review_scope(request(off), ceo) == "all" and status(require_review_manager(request(off), ceo)) == 200
-    assert [status(require_feature(name)(request(off), ceo)) for name in ("audit_logs", "ontology", "golden_export")] == [200] * 3
-    assert [status(ask(ceo)) for ask in (require_doc_manager, require_doc_admin)] == [200] * 2
-    assert [status(ask(ctx("DIVISION_HEAD"))) for ask in (require_doc_manager, require_doc_admin)] == [403] * 2
+@pytest.mark.parametrize("feature", FEATURES)
+def test_the_door_and_the_list_for_the_screen_say_the_same(feature):
+    """기본값 · 그 일을 뺀 값 · 사원에게 연 값에서 사람마다: 목록에 있으면 403 이 아니고 없으면 403."""
+    for rules in (None, without(feature), feature_rules(("EMPLOYEE", "all", [feature]))):
+        for who in (ctx("CEO", None), ctx("ADMIN", None), ctx("DEPT_MANAGER"), ctx("DEPT_MANAGER", None), ctx("EMPLOYEE"), ctx("GHOST")):
+            req = request(rules)
+            assert (status(require_feature(feature)(req, who)) != 403) == request_features(req, who).may(feature), (rules, who.role)
+    assert status(require_feature(feature)(request(without(feature)), ctx("ADMIN"))) == 403
+    assert status(require_feature(feature)(request(without(*FEATURES)), ctx("CEO", None))) == 200
 
 
-def test_review_manager_default_matches_the_old_role_tuple():
+def test_review_manager_default_matches_the_documents():
     req = request()
-    assert [status(require_review_manager(req, ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")] == [200, 200, 403, 403]
-    assert status(require_review_manager(req, ctx("DEPT_MANAGER", None))) == 503  # own_dept 인데 주 부서 없음
-    assert status(require_review_manager(req, ctx("ADMIN", None))) == 200
-    assert [feedback_review_scope(req, ctx(r)) for r in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE")] == ["all", "own_dept", None]
+    assert [status(require_review_manager(req, ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "CEO")] == [200] * 3
+    assert status(require_feature("review_feedback")(req, ctx("DEPT_MANAGER", None))) == 503  # 자기 부서까지인데 주 부서 없음
+    assert status(require_feature("review_feedback")(req, ctx("DEPT_MANAGER", " "))) == 503
 
 
-def test_review_manager_follows_the_setting_not_role_names():
-    req = request(parse_setting("admin_features", {"feedback_review": {"roles": {"ADMIN": {"scope": "all"},
-                                                                                  "EMPLOYEE": {"scope": "own_dept"}}}}))
-    assert [status(require_review_manager(req, ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE")] == [200, 403, 200]
-    assert status(require_review_manager(req, ctx("EMPLOYEE", " "))) == 503
-    assert feedback_review_scope(req, ctx("EMPLOYEE")) == "own_dept"
+def test_the_question_screen_opens_with_either_of_the_two_jobs():
+    ask = require_feature("edit_dept_questions", "edit_public_questions")
+    public = feature_rules(("EMPLOYEE", "all", ["edit_public_questions"]), ("DEPT_MANAGER", "own_dept", ["edit_dept_questions"]), ("DEPT_MANAGER", "all", ["edit_public_questions"]))
+    assert [status(ask(request(public), who)) for who in (ctx("EMPLOYEE"), ctx("DEPT_MANAGER", None), ctx("NEW_HIRE"))] == [200, 200, 403]
+    assert status(ask(request(), ctx("DEPT_MANAGER", None))) == 503  # 할 수 있는 것이 부서 질문뿐인데 주 부서를 모름
 
 
-def test_review_list_narrows_by_the_setting_scope_not_role_names():
-    req = request(parse_setting("admin_features", {"feedback_review": {"roles": {"ADMIN": {"scope": "own_dept"},
-                                                                                  "EMPLOYEE": {"scope": "own_dept"}}}}))
-    def narrowed(role, scope):
-        sql, args = _page_query(ReviewListQuery(), asyncio.run(review_scope(Conn(), ctx(role), scope)))
-        return "d.dept_owner = $" in sql and "FIN" in args
-
-    assert [narrowed(r, feedback_review_scope(req, ctx(r))) for r in ("EMPLOYEE", "ADMIN")] == [True, True]
-    assert narrowed("ADMIN", feedback_review_scope(request(), ctx("ADMIN"))) is False  # 기본값 ADMIN all
-    assert narrowed("DEPT_MANAGER", feedback_review_scope(request(), ctx("DEPT_MANAGER"))) is True
+def test_the_active_pack_is_checked_after_the_right():
+    other = ctx("ADMIN").model_copy(update={"active_pack": "it_service"})
+    assert [status(ask(request(), other)) for ask in (require_review_manager, require_feedback_admin)] == [503, 503]
+    with pytest.raises(ValueError):
+        require_feature("feedback_review")
 
 
 class Conn:
@@ -85,44 +83,26 @@ class Conn:
 
 def test_review_scope_is_each_attached_regular_partition():
     """붙은 정규 파티션마다 `[하한, 상한)` 을 OR 로(가운데 빈 분기 · 마지막 상한 뒤는 빠짐, 앱이 분기 수를 갖지 않음), 없으면 빈 범위."""
-    where = asyncio.run(review_scope(Conn(), ctx("ADMIN"), "all"))
+    where = asyncio.run(review_scope(Conn(), "all"))
     assert (where.text, where.args) == ("(FALSE OR (f.created_at >= $? AND f.created_at < $?))", tuple(Conn.kept[0]))
     gap = Conn()
     gap.kept = [(datetime(2025, 10, 1, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC)), Conn.kept[0]]  # 가운데 2026 Q1 ~ Q3 없음
-    where = asyncio.run(review_scope(gap, ctx("ADMIN"), "all"))
+    where = asyncio.run(review_scope(gap, "all"))
     assert where.text.count(" OR (f.created_at >= $? AND f.created_at < $?)") == 2
     assert where.args == (*gap.kept[0], *gap.kept[1])
     empty = Conn()
     empty.kept = []
-    assert asyncio.run(review_scope(empty, ctx("ADMIN"), "all")).text == "(FALSE)"
+    assert asyncio.run(review_scope(empty, "all")).text == "(FALSE)"
 
 
-def test_detail_and_export_narrow_by_the_setting_scope_not_role_names():
-    """상세 · 처리(`detail.load`)와 내보내기(`export._window`)도 목록과 같은 `review_scope(conn, ctx, scope)`."""
-    req = request(parse_setting("admin_features", {"feedback_review": {"roles": {"ADMIN": {"scope": "own_dept"}}}}))
-
-    def detail_narrowed(role, scope):
-        conn = Conn()
-        with pytest.raises(ApiError):  # 행 없음 → 404
-            asyncio.run(detail.load(conn, UUID(int=1), detail.Caller(default_reader(ctx(role)), {}, "t", None, scope, DEFAULTS["feedback_policy"], (), ())))
-        return "d.dept_owner = $" in conn.sql and "FIN" in conn.args
-
-    assert detail_narrowed("ADMIN", feedback_review_scope(req, ctx("ADMIN"))) is True
-    assert detail_narrowed("ADMIN", feedback_review_scope(request(), ctx("ADMIN"))) is False
-    assert detail_narrowed("DEPT_MANAGER", feedback_review_scope(request(), ctx("DEPT_MANAGER"))) is True
-    where = export._window(asyncio.run(review_scope(Conn(), ctx("ADMIN"), feedback_review_scope(req, ctx("ADMIN")))), None, None)
-    assert "d.dept_owner = $" in where.text and "FIN" in where.args
-
-
-@pytest.mark.parametrize("feature", ["audit_logs", "ontology", "golden_export"])
-def test_role_list_feature_default_is_admin_only_and_empty_list_turns_it_off(feature):
-    assert [status(require_feature(feature)(request(), ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE")] == [200, 403, 403]
-    off = request(parse_setting("admin_features", {feature: {"roles": []}}))
-    assert status(require_feature(feature)(off, ctx("ADMIN"))) == 403
-
-
-def test_golden_export_can_open_to_another_role_and_unknown_feature_is_refused():
-    req = request(parse_setting("admin_features", {"golden_export": {"roles": ["ADMIN", "EMPLOYEE"]}}))
-    assert status(require_feature("golden_export")(req, ctx("EMPLOYEE"))) == 200
-    with pytest.raises(ValueError):
-        require_feature("feedback_review")
+@pytest.mark.parametrize("rules, role, want", [(None, "ADMIN", None), (None, "DEPT_MANAGER", ["FIN"]), (None, "CEO", None),
+                                               (feature_rules(("EMPLOYEE", "own_dept", ["review_feedback"]), ("EMPLOYEE", ["PUR"], ["review_feedback"])), "EMPLOYEE", ["FIN", "PUR"]),
+                                               (feature_rules(("ADMIN", "own_dept", ["review_feedback"])), "ADMIN", ["FIN"]), (without("review_feedback"), "ADMIN", [])])
+def test_the_list_and_the_detail_narrow_to_the_departments_of_the_rules(rules, role, want):
+    depts = request_features(request(rules), ctx(role)).depts("review_feedback")
+    sql, args = _page_query(ReviewListQuery(), asyncio.run(review_scope(Conn(), depts)))
+    conn = Conn()
+    with pytest.raises(ApiError):  # 행 없음 → 404
+        asyncio.run(detail.load(conn, UUID(int=1), detail.Caller(default_reader(ctx(role)), {}, "t", None, depts, DEFAULTS["feedback_policy"], (), ())))
+    for text, values in ((sql, args), (conn.sql, conn.args)):
+        assert ("d.dept_owner = ANY($" in text) == (want is not None) and (want is None or want in values)

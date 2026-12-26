@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 from fakes import real_tokenizer_path, settings_snapshot
+from feature_rules import feature_rules
 from integration_common import apply_increment
 from test_api_feedback import HEADER, add_version
 from test_api_feedback_review import add_feedback
@@ -25,7 +26,6 @@ from rag_shared.auth_context import get_auth_context
 from rag_shared.chunking import chunk_markdown, version_chunks
 from rag_shared.current_version import KST
 from rag_shared.embed_tokens import load_tokenizer
-from rag_shared.policy_settings import parse_setting
 
 BASE = "/admin/v1/feedback/"
 EXPORT = BASE + "golden-candidates/export"
@@ -367,15 +367,14 @@ def test_golden_candidate_export(clock):
                 assert all(r["t"] for r in rows) and len({r["t"] for r in rows}) == len(rows)
 
                 # 범위는 신고 검수 설정 · 역할 · 부서와 상관없이 전사(계획 1.2): 검수를 끄거나 ADMIN 을 own_dept 로 둬도,
-                # golden_export 를 받은 EMPLOYEE(주 부서 없음 포함)도 기본값 ADMIN 과 같은 결과(소관은 모두 FIN, 요청자는 HR · 없음)
+                # export_golden 을 받은 EMPLOYEE(주 부서 없음 포함)도 기본값 ADMIN 과 같은 결과(소관은 모두 FIN, 요청자는 HR · 없음)
                 baseline = await cases()
-                for review_roles, role, dept in (({}, "ADMIN", "HR"), ({"ADMIN": {"scope": "own_dept"}}, "ADMIN", "HR"),
-                                                 ({}, "ADMIN", None), ({}, "EMPLOYEE", "HR"), ({}, "EMPLOYEE", None)):
+                for rows, role, dept in (([], "ADMIN", "HR"), ([("ADMIN", "own_dept", ["review_feedback"])], "ADMIN", "HR"),
+                                           ([], "ADMIN", None), ([], "EMPLOYEE", "HR"), ([], "EMPLOYEE", None)):
                     api.app.state.settings_snapshot = settings_snapshot(
-                        admin_features=parse_setting("admin_features", {
-                            "feedback_review": {"roles": review_roles}, "golden_export": {"roles": ["ADMIN", "EMPLOYEE"]}}))
+                        feature_permissions=feature_rules(*rows, ({"roles": ["ADMIN", "EMPLOYEE"]}, "all", ["export_golden"])))
                     api.ctx = user(role=role, dept=dept)
-                    assert await cases() == baseline, (review_roles, role, dept)
+                    assert await cases() == baseline, (rows, role, dept)
                 del api.app.state.settings_snapshot
                 api.ctx = user(role="ADMIN")
 

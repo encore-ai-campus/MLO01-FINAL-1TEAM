@@ -6,6 +6,7 @@ from uuid import UUID
 
 import pytest
 from fakes import settings_snapshot
+from feature_rules import feature_rules, without
 from pydantic import ValidationError
 from asgi_client import request
 
@@ -19,7 +20,7 @@ from rag_api.settings import ontology_admin
 from rag_api.main import create_app
 from rag_shared.auth_context import AuthContext, get_auth_context
 from readers import default_reader
-from rag_shared.policy_settings import DEFAULTS, parse_setting
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.cleanse import PII_BLOCK
 from rag_shared.errors import ApiError
 from rag_shared.term_overlap import term_key
@@ -174,16 +175,15 @@ def test_description_pii_is_400_with_field_or_masked_with_warning():
     assert field_of(lambda: ontology_admin._pii("reason", "담당 010-1234-5678 확인", [*PII_BLOCK, "phone_number"])) == (400, "reason")
 
 
-@pytest.mark.parametrize("roles, role, status", [
-    (None, "ADMIN", 200), (None, "DEPT_MANAGER", 403), ([], "ADMIN", 403),  # 기본값 [ADMIN], 비우면 끈 기능
+@pytest.mark.parametrize("rules, role, status", [
+    (None, "ADMIN", 200), (None, "DEPT_MANAGER", 403), (without("edit_dictionary"), "ADMIN", 403), (feature_rules(("EMPLOYEE", "all", ["edit_dictionary"])), "EMPLOYEE", 200),
 ])
-def test_concept_routes_follow_the_setting_roles(roles, role, status):
-    """사전 경로 권한은 요청에 고정한 스냅샷의 admin_features.ontology.roles(검증기가 ADMIN 부분집합만 받음)."""
+def test_concept_routes_follow_the_setting(rules, role, status):
+    """사전 경로 권한은 요청에 고정한 스냅샷의 feature_permissions."""
     app = create_app()
     app.state.pool = None
-    if roles is not None:
-        app.state.settings_snapshot = settings_snapshot(
-            admin_features=parse_setting("admin_features", {"ontology": {"roles": roles}}))
+    if rules is not None:
+        app.state.settings_snapshot = settings_snapshot(feature_permissions=rules)
 
     async def auth():
         return ADMIN.model_copy(update={"role": role})

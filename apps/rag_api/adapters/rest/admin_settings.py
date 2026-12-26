@@ -6,17 +6,15 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 
 from rag_api.adapters.rest.deps import (
     DeptCodePath,
-    DocAdmin,
-    DocManager,
     _DOC_ADMIN_ONLY_403,
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     _REASON_400,
-    feedback_review_scope,
     pii_block,
+    request_features,
+    require_feature,
     require_feedback_admin,
     require_review_manager,
-    require_trusted_active,
 )
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, trace_id
@@ -37,8 +35,6 @@ from rag_api.settings.snapshot import request_departments
 from rag_api.shared.csv_export import CsvResponse
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
-from rag_shared.policy import ADMIN
-from rag_shared.policy.who import has_role
 from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader, view_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 
@@ -46,13 +42,14 @@ router = APIRouter()
 _REVIEW_403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ROLE_REQUIRED: 검수 권한 필요"
 _FEEDBACK_REVIEW_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · "
                         "ROLE_REQUIRED: 검수 권한 필요")
-_DOC_MANAGER_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
-                    "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 부서 관리자 이상 권한 필요")
 _FEEDBACK_404 = "NOT_FOUND: 없는 신고, PG 보관 분기 밖 신고 또는 검수 범위(주 부서 소관) 밖 신고"
 
 
-async def require_pack_switch_reauth(ctx: DocAdmin) -> AuthContext:
-    """서버 재인증 연동 전에는 관리자 직접 호출도 업무 팩 전환을 막음(WEB 과 같은 403). 관리자 확인 뒤 · 본문 검증 전."""
+PackManager = Annotated[AuthContext, Depends(require_feature("manage_packs"))]
+
+
+async def require_pack_switch_reauth(ctx: PackManager) -> AuthContext:
+    """서버 재인증 연동 전에는 권한이 있어도 업무 팩 전환을 막음(WEB 과 같은 403). 권한 확인 뒤 · 본문 검증 전."""
     raise ApiError(403, "REAUTH_REQUIRED", "서버 재인증 연동 후 업무 팩을 변경할 수 있습니다.")
 
 
@@ -61,7 +58,7 @@ async def _review_caller(request: Request, response: Response,
     """목록 · 상세 · 처리 공용: 검수 권한 확인, 성공 응답의 캐시 금지, 요청 묶음."""
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return detail.Caller(request_reader(request, ctx), dict(request_departments(request) or {}), trace_id(request), client_ip(request),
-                         feedback_review_scope(request, ctx), request_policy(request, "feedback_policy"),
+                         request_features(request, ctx).depts("review_feedback"), request_policy(request, "feedback_policy"),
                          pii_block(request), view_policy(request).hide_answers_citing_levels,  # 의존성과 같은 요청 고정 스냅샷
                          getattr(request.app.state, "split_version", None))  # 시작 절차를 건너뛴 시험 앱에는 없음
 
@@ -127,16 +124,19 @@ async def patch_feedback(request: Request, feedback_id: UUID, body: FeedbackUpda
 @router.get("/ojt/questions", summary="고칠 수 있는 OJT 추천 질문 조회",
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
-                **error_responses({401: None, 403: _DOC_MANAGER_403, 500: None, 503: None}),
+                **error_responses({401: None, 403: _DOC_ADMIN_ONLY_403, 500: None, 503: None}),
             })
-async def get_managed_ojt_questions(request: Request, response: Response, ctx: DocManager) -> ManagedOjtQuestionsResponse:
-    result = await ojt.managed_questions(request.app.state.pool, ctx, trace_id(request))
+async def get_managed_ojt_questions(request: Request, response: Response,
+                                    ctx: Annotated[AuthContext, Depends(require_feature("edit_dept_questions", "edit_public_questions"))]) -> ManagedOjtQuestionsResponse:
+    mine = request_features(request, ctx)
+    result = await ojt.managed_questions(request.app.state.pool, mine.depts("edit_dept_questions"), mine.may("edit_public_questions"), trace_id(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
 
 def _ojt_edit(request: Request, ctx: AuthContext) -> ojt.OjtEdit:
-    return ojt.OjtEdit(request.app, ctx, trace_id(request), client_ip(request), request_policy(request, "request_limits"))
+    return ojt.OjtEdit(request.app, ctx, trace_id(request), client_ip(request), request_policy(request, "request_limits"),
+                       request_features(request, ctx).depts("edit_dept_questions"))
 
 
 @router.put("/departments/{dept_code}/ojt-questions", summary="부서 OJT 추천 질문 수정",
@@ -144,8 +144,8 @@ def _ojt_edit(request: Request, ctx: AuthContext) -> ojt.OjtEdit:
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: None,
-                    403: _DOC_MANAGER_403,
-                    404: "NOT_FOUND: 없는 부서, 폐지 부서 또는 부서 관리자의 타 부서",
+                    403: _DOC_ADMIN_ONLY_403,
+                    404: "NOT_FOUND: 없는 부서, 폐지 부서 또는 고칠 수 없는 부서",
                     413: None, 422: None, 500: None, 503: None,
                 }),
             })
@@ -154,7 +154,7 @@ async def put_department_ojt_questions(
     response: Response,
     dept_code: DeptCodePath,
     body: OjtQuestionsUpdateRequest,
-    ctx: DocManager,
+    ctx: Annotated[AuthContext, Depends(require_feature("edit_dept_questions"))],
 ) -> OjtQuestionsResponse:
     result = await ojt.update_department_questions(_ojt_edit(request, ctx), dept_code, body)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
@@ -174,7 +174,7 @@ async def put_public_ojt_questions(
     request: Request,
     response: Response,
     body: OjtQuestionsUpdateRequest,
-    ctx: DocAdmin,
+    ctx: Annotated[AuthContext, Depends(require_feature("edit_public_questions"))],
 ) -> OjtQuestionsResponse:
     result = await ojt.update_public_questions(_ojt_edit(request, ctx), body)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
@@ -191,10 +191,7 @@ async def put_public_ojt_questions(
                     500: None, 503: None,
                 }),
             })
-async def get_packs(request: Request, response: Response,
-                    ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> PackListResponse:
-    if not has_role(ctx, (ADMIN,)):
-        raise ApiError(403, "ROLE_REQUIRED", "이 기능의 권한이 필요합니다.")
+async def get_packs(request: Request, response: Response, ctx: PackManager) -> PackListResponse:
     result = await packs.get_packs(request.app, request.app.state.pool, trace_id(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result

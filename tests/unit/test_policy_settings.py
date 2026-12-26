@@ -7,9 +7,9 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 
 
 def test_registry_lists_optional_keys_with_defaults():
-    assert list(KEYS) == ["upload_review_permissions", "admin_features", "feedback_policy", "input_pii_policy",
+    assert list(KEYS) == ["upload_review_permissions", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -17,10 +17,10 @@ def test_registry_lists_optional_keys_with_defaults():
 
 
 def test_defaults_match_current_behavior():
-    features = DEFAULTS["admin_features"]
-    assert features.audit_logs.roles == ("ADMIN",) and features.ontology.roles == ("ADMIN",)
-    assert {r: rule.scope for r, rule in features.feedback_review.roles.items()} == {"ADMIN": "all", "DEPT_MANAGER": "own_dept"}
-    assert features.golden_export.roles == ("ADMIN",)
+    assert DEFAULTS["feature_permissions"].model_dump(mode="json", exclude_defaults=True) == {"rules": [
+        {"who": {"roles": ["ADMIN"]}, "scope": "all",
+         "actions": ["view_audit", "edit_dictionary", "review_feedback", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions"]},
+        {"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["review_feedback", "edit_dept_questions"]}]}
     feedback = DEFAULTS["feedback_policy"]
     assert feedback.transitions == {"open": ("in_review", "resolved", "dismissed"), "in_review": ("resolved", "dismissed")}
     assert feedback.final_states == ("resolved", "dismissed") and feedback.golden_export_levels == ("C", "D")
@@ -135,8 +135,8 @@ def test_retention_stores_plain_integers_for_every_field():
 
 
 @pytest.mark.parametrize("key, value", [
-    ("admin_features", {"audit_logs": {"roles": []}, "golden_export": {"roles": ["ADMIN", "DEPT_MANAGER"]},
-                        "feedback_review": {"roles": {"ADMIN": {"scope": "all"}, "AUDITOR": {"scope": "all"}, "EMPLOYEE": {"scope": "own_dept"}}}}),
+    ("feature_permissions", {"rules": []}),
+    ("feature_permissions", {"rules": [{"who": {"roles": ["AUDITOR"]}, "scope": "all", "actions": ["view_audit"]}, {"who": {"roles": ["EMPLOYEE"]}, "scope": ["FIN", "PUR"], "actions": ["review_feedback"]}]}),
     ("feedback_policy", {"transitions": {"open": ["resolved"]}, "final_states": ["resolved"], "golden_export_levels": ["D"]}),
     ("input_pii_policy", {"block_types": [*sorted(PII_BLOCK), "phone_number"], "mask_types": ["salary"]}),
     ("ontology_policy", {"create_defaults": {"term_type": "policy", "security_level": "D"},
@@ -154,15 +154,13 @@ def test_changed_values_are_accepted(key, value):
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": []}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*", "EMPLOYEE"]}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["EMPLOYEE", "EMPLOYEE"]}]}),
-    # 행 거르기가 없는 둘은 시스템 관리자만, 전사 관리자는 적지 않음
-    ("admin_features", {"audit_logs": {"roles": ["DEPT_MANAGER"]}}),
-    ("admin_features", {"ontology": {"roles": ["ADMIN", "DEPT_MANAGER"]}}),
-    ("admin_features", {"audit_logs": {"roles": ["CEO"]}}),
-    ("admin_features", {"feedback_review": {"roles": {"CEO": {"scope": "own_dept"}}}}),
-    ("admin_features", {"golden_export": {"roles": ["CEO"]}}),
+    # 부서가 없는 일은 `all` 만, 전사 관리자는 적지 않음
+    ("feature_permissions", {"rules": [{"who": {"roles": ["AUDITOR"]}, "scope": "own_dept", "actions": ["view_audit"]}]}),
+    ("feature_permissions", {"rules": [{"who": {"roles": ["CEO"]}, "scope": "all", "actions": ["view_audit"]}]}),
+    ("feature_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ["view_audit", "view_audit"]}]}),
+    ("feature_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "scope": ["*"], "actions": ["review_feedback"]}]}),
+    ("feature_permissions", {"rules": [], "unknown": {}}),
     ("ontology_policy", {"change_requests": {"roles": ["CEO"]}}),
-    ("admin_features", {"golden_export": {"roles": ["ADMIN", "ADMIN"]}}),
-    ("admin_features", {"unknown": {}}),
     # 1.1 C8 · C9
     ("feedback_policy", {"transitions": {"in_review": ["resolved"]}}),
     ("feedback_policy", {"transitions": {"open": ["resolved"], "resolved": ["open"]}}),

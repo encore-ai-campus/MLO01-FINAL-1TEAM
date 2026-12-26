@@ -56,12 +56,12 @@ def test_wrong_value_put_in_db_stops_app_and_pipe_startup_by_key(monkeypatch):
         async with isolated_db() as db:
             await _seed_base(db.owner)
             # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
-            await drop_setting_checks(db.owner, "admin_features", "input_pii_policy")
-            await _put_setting(db.owner, "admin_features", '{"audit_logs": {"roles": ["DEPT_MANAGER"]}}')
+            await drop_setting_checks(db.owner, "feature_permissions", "input_pii_policy")
+            await _put_setting(db.owner, "feature_permissions", '{"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["view_audit"]}]}')
             for k, v in _base_app_env(db.dsn("rag_app")).items():
                 monkeypatch.setenv(k, v)
             app = api_main.create_app()
-            with pytest.raises(RuntimeError, match=r"system_setting\('admin_features'\)"):
+            with pytest.raises(RuntimeError, match=r"system_setting\('feature_permissions'\)"):
                 async with app.router.lifespan_context(app):
                     pass
             await _put_setting(db.owner, "input_pii_policy", '{"mask_types": ["phone_number"]}')
@@ -82,7 +82,7 @@ def test_changes_reach_app_and_pipe_on_next_request_and_a_wrong_key_stays_isolat
             owner = db.owner
             await _seed_base(owner)
             # 실행 중 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
-            await drop_setting_checks(owner, "admin_features", "input_pii_policy")
+            await drop_setting_checks(owner, "feature_permissions", "input_pii_policy")
             for k, v in _base_app_env(db.dsn("rag_app")).items():
                 monkeypatch.setenv(k, v)
             app = api_main.create_app(auth_resolver=_resolver())
@@ -104,9 +104,9 @@ def test_changes_reach_app_and_pipe_on_next_request_and_a_wrong_key_stays_isolat
                         assert not [r for r in pipe.state.settings_snapshot.upload_review_permissions.rules if "EMPLOYEE" in r.who.roles]
 
                         # 2. 실행 중 틀린 값: 그 키만 이전 값, 같은 주기의 활성 팩 · 다른 키 갱신은 계속
-                        good_features = app.state.settings_snapshot.admin_features
+                        good_features = app.state.settings_snapshot.feature_permissions
                         with caplog.at_level(logging.WARNING):
-                            await _put_setting(owner, "admin_features", '{"ontology": {"roles": ["DEPT_MANAGER"]}}')
+                            await _put_setting(owner, "feature_permissions", '{"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["view_audit"]}]}')
                             await _put_setting(owner, "input_pii_policy", '{"mask_types": []}')
                             await _put_setting(owner, "ontology_policy", '{"create_defaults": {"term_type": "form"}}')
                             await owner.execute(
@@ -116,12 +116,12 @@ def test_changes_reach_app_and_pipe_on_next_request_and_a_wrong_key_stays_isolat
                             await asyncio.sleep(0.35)
                         snap, pipe_snap = app.state.settings_snapshot, pipe.state.settings_snapshot
                         assert snap.active_pack == pipe_snap.active_pack == "ecommerce"
-                        assert snap.admin_features is good_features
+                        assert snap.feature_permissions is good_features
                         assert snap.ontology_policy.create_defaults.term_type == "form"
                         assert snap.input_pii_policy == pipe_snap.input_pii_policy
                         failed = {(r.key, r.version) for r in caplog.records
                                   if getattr(r, "event", None) == "settings.refresh_failed" and hasattr(r, "key")}
-                        assert failed == {("admin_features", 1), ("input_pii_policy", 1)}
+                        assert failed == {("feature_permissions", 1), ("input_pii_policy", 1)}
                         assert all(not hasattr(r, "user_id") for r in caplog.records)
 
     asyncio.run(run())
@@ -205,10 +205,8 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
     for key in ("active_packs", "pack_gate_mode", "public_ojt_questions", "nope"):
         r = await client.put(f"{POLICIES_URL}/{key}", headers=admin, json={"version": 0, "value": {}, "reason": "변경"})
         assert (r.status_code, r.json()["error"]["code"]) == (404, "NOT_FOUND")
-    for key, value in (("admin_features", {"audit_logs": {"roles": ["DEPT_MANAGER"]}}),
-                       ("admin_features", {"ontology": {"roles": ["DEPT_MANAGER"]}}),
-                       ("admin_features", {"feedback_review": {"roles": {"CEO": {"scope": "all"}}}}),
-                       ("admin_features", {"feedback_review": {"roles": {"AUDITOR": {"scope": "all"}}}}),  # 만들지 않은 역할
+    for key, value in (*(("feature_permissions", {"rules": [{"who": {"roles": [role]}, "scope": scope, "actions": ["view_audit"]}]})
+                         for role, scope in (("DEPT_MANAGER", "own_dept"), ("CEO", "all"), ("AUDITOR", "all"))),  # 부서가 없는 일, 적지 않는 역할, 만들지 않은 역할
                        ("input_pii_policy", {"mask_types": ["phone_number", "salary", "card_number"]})):
         r = await client.put(f"{POLICIES_URL}/{key}", headers=admin, json={"version": 0, "value": value, "reason": "변경"})
         assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED"), r.text
@@ -257,7 +255,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
     assert app.state.settings_snapshot.upload_review_permissions == pipe.state.settings_snapshot.upload_review_permissions
     listed = {i["key"]: i for i in (await client.get(POLICIES_URL, headers=admin)).json()["items"]}
     assert (listed["ontology_policy"]["version"], listed["ontology_policy"]["is_default"]) == (2, False)
-    assert listed["admin_features"]["is_default"] is True
+    assert listed["feature_permissions"]["is_default"] is True
     assert dict(pipe.state.settings_snapshot.policy_versions) == {
         "upload_review_permissions": 1, "input_pii_policy": 0, "request_limits": 0, "upload_formats": 0, "document_view_permissions": 0, "roles": 0}
 

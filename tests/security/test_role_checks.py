@@ -15,7 +15,6 @@ APPS = Path(__file__).parents[2] / "apps"
 ROLES = {"ceo", "admin", "dept_manager", "employee", "new_hire"}
 TALK = {"user", "assistant"}  # 대화의 말한 쪽(`turn.role`). 계정의 역할이 아님
 KNOWN = {"ADMIN", "CEO", "ALL_ROLES"}  # 역할을 담아 내보내는 이름
-LATER = "3단계(OJT · 업무 팩 · 올린 작업의 범위)가 설정으로 옮김"
 OWN_LINE = "이 사람의 역할에 적힌 줄을 설정에서 꺼냄. 이름을 견주지 않고, 없으면 닫힘"
 VALUES, LIMITS = "저장할 값의 검사. 요청자를 보지 않음", "호출 한도 파일의 역할 이름. 권한이 아님"
 # (파일, 식) → 역할을 견주어도 되는 이유. 새 줄을 더하기 전에 회사 규칙이나 `policy.protection` 이 정할 일인지 먼저 봄
@@ -34,17 +33,12 @@ ALLOWED = {
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) <= set(ALL_ROLES)"): VALUES,
     ("rag_shared/policy_settings/upload_review_permissions.py", "role != 'ADMIN'"): VALUES,
     ("rag_api/account_roles/service.py", "before != after"): "이미 그 역할이면 바꾸지 않음. 요청자가 아니라 바꿀 사람의 앞뒤 역할",
-    ("rag_api/adapters/rest/deps.py", "has_role(ctx, (ADMIN, 'DEPT_MANAGER'))"): "추천 질문 관리의 입구. " + LATER,
-    ("rag_api/adapters/rest/deps.py", "has_role(ctx, (ADMIN,))"): "추천 질문의 주 부서 확인, 공개 질문과 업무 팩 전환. " + LATER,
-    ("rag_api/adapters/rest/admin_settings.py", "has_role(ctx, (ADMIN,))"): "업무 팩 조회. " + LATER,
-    ("rag_api/settings/ojt.py", "has_role(ctx, (ADMIN,))"): "다른 부서의 추천 질문. " + LATER,
-    ("rag_pipeline/ingestion.py", "has_role(ctx, (ADMIN,))"): "남이 올린 작업의 진행 상태. " + LATER,
+    ("rag_pipeline/ingestion.py", "has_role(ctx, (ADMIN,))"): "남이 올린 작업의 진행 상태: 작업 기록에 등급이 없어 가릴 수 없으므로 올린 사람과 시스템 관리자만",
     ("rag_api/settings/policies.py", "has_role(ctx, (ADMIN,))"): "권한이 아닌 설정을 고치고 모두 조회하는 것은 시스템 관리자의 일. 권한 설정은 `edit_permissions`, 역할은 전사 관리자",
     ("rag_shared/policy/document_view.py", "has_role(who.ctx, (ADMIN,))"): "관리 목록과 열람 값의 예외: 시스템 관리자는 볼 수 없는 문서도 관리함(14차 37줄)",
     ("rag_shared/policy_settings/account_permissions.py", "has_role(ctx, (ADMIN,))"): "전사 관리자가 0명일 때 시스템 관리자가 한 명을 정하는 길. 회사가 바꿀 수 없음",
     ("rag_shared/policy/document_view.py", "roles.roles.get(ctx.role)"): OWN_LINE,
     ("rag_shared/policy_settings/roles.py", "self.roles.get(ctx.role)"): OWN_LINE,
-    ("rag_api/adapters/rest/deps.py", "request_policy(request, 'admin_features').feedback_review.roles.get(ctx.role)"): OWN_LINE,
     ("rag_shared/rate_limits.py", "ROLES.get(ctx.role, COMPANY_ROLE)"): LIMITS,
     ("rag_shared/rate_settings.py", "'employee' in actual"): LIMITS,
     ("rag_shared/rate_settings.py", "'upload' not in actual['employee']"): LIMITS,
@@ -146,7 +140,7 @@ def test_document_management_never_looks_at_the_role(path):
     "TEAM = ('ADMIN', 'DEPT_MANAGER')\nok = ctx.role in TEAM", "ok = {'ADMIN': 'all'}[ctx.role]", "ok = {'ADMIN': 'all'}.get(ctx.role)", "ok = policy.ADMIN == ctx.role",
     "TEAM = frozenset({'ADMIN', 'DEPT_MANAGER'})\nok = ctx.role in TEAM", "TEAM: tuple[str, ...] = ('ADMIN',)\nok = ctx.role in TEAM",
     "TEAM: frozenset[str] = frozenset(('ADMIN',))\nok = ctx.role in TEAM", "TEAM = tuple(set(['EMPLOYEE']))\nok = ctx.role not in TEAM",
-    "match ctx.role:\n    case 'ADMIN': pass", "ok = ctx.role in request_policy(request, 'admin_features').ontology.roles", "ok = who.ctx.role != other",
+    "match ctx.role:\n    case 'ADMIN': pass", "ok = ctx.role in request_policy(request, 'ontology_policy').change_requests.roles", "ok = who.ctx.role != other",
     "ok = has_role(ctx, (ADMIN, 'DEPT_MANAGER'))", "ok = has_role(ctx, ('DIVISION_HEAD',))", "ok = who.has_role(ctx, roles=['DIVISION_HEAD'])", "TEAM = ('ADMIN',)\nok = has_role(ctx, TEAM)",
     "ok = TABLE.get(ctx.role)", "ok = TABLE[ctx.role]", "mine = ctx.role\nok = mine == 'DIVISION_HEAD'", "mine = ctx.role.lower()\nok = mine in allowed",
     "ok = getattr(ctx, 'role') == 'DIVISION_HEAD'", "if (mine := ctx.role) != other: pass"])

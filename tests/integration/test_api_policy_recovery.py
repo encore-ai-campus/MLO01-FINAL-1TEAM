@@ -242,33 +242,33 @@ def test_saves_beyond_the_pool_size_do_not_block_each_other(monkeypatch):
     asyncio.run(run())
 
 
-BAD_VALUES = ("[1, 2]", "null", '{"audit_logs": {"roles": ["DEPT_MANAGER"]}}')  # 배열 · null · 검증에 떨어지는 객체
+BAD_VALUES = ("[1, 2]", "null", '{"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["view_audit"]}]}')  # 배열 · null · 검증에 떨어지는 객체
 
 
 def test_one_wrong_key_is_flagged_and_the_list_and_a_fix_still_work(monkeypatch):
     async def run():
         async with running_app(monkeypatch) as (owner, app, client):
-            await drop_setting_checks(owner, "admin_features")  # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
-            in_use = app.state.settings_snapshot.admin_features.model_dump(mode="json")
+            await drop_setting_checks(owner, "feature_permissions")  # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
+            in_use = app.state.settings_snapshot.feature_permissions.model_dump(mode="json")
             for n, raw in enumerate(BAD_VALUES, start=1):
                 await owner.execute(  # 실행 중 DB 를 직접 고친 흉내(검증 없이)
-                    "INSERT INTO system_setting (setting_key, setting_value) VALUES ('admin_features', $1::jsonb)"
+                    "INSERT INTO system_setting (setting_key, setting_value) VALUES ('feature_permissions', $1::jsonb)"
                     " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value,"
                     " version = system_setting.version + 1", raw)
                 await asyncio.sleep(0.35)
                 items = await listed(client)
-                bad = items.pop("admin_features")
-                db_version = await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = 'admin_features'")
+                bad = items.pop("feature_permissions")
+                db_version = await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = 'feature_permissions'")
                 assert (bad["is_valid"], bad["version"], bad["value"], bad["is_default"]) == (False, db_version, in_use, False)
                 assert bad["applied_version"] == (0 if n == 1 else db_version - 1)  # 이전 값 · 이전 판을 계속 씀
                 assert all(i["is_valid"] and i["is_default"] and i["version"] == 0 for i in items.values())
-                r = await client.put(f"{POLICIES_URL}/admin_features", headers=ADMIN,
+                r = await client.put(f"{POLICIES_URL}/feature_permissions", headers=ADMIN,
                                      json={"version": db_version, "value": in_use, "reason": "틀린 값 바로잡음"})
                 assert r.status_code == 200, r.text
                 assert r.json()["sync_details"] == {"app": "synced", "pipe": None}
                 audit = (await _policy_audits(owner))[-1]
                 assert (audit["before"], audit["before_version"]) == (json.loads(raw), db_version)  # DB 에 있던 원래 JSON
-                fixed = (await listed(client))["admin_features"]
+                fixed = (await listed(client))["feature_permissions"]
                 assert (fixed["is_valid"], fixed["version"], fixed["applied_version"]) == (True, db_version + 1, db_version + 1)
 
     asyncio.run(run())

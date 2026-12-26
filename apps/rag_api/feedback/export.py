@@ -67,7 +67,7 @@ async def golden_cases(pool, caller: Caller, query: GoldenExportQuery) -> list[G
     # shortcut: 보관 분기의 후보를 메모리에 한 번에 읽음, 후보가 수만 건이 되면 커서로 나눠 읽기
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read"):
         await audit.record_new_action(conn, "golden_export", ctx.user_id, detail, caller.ip)
-        sql, args = render(EXPORT_SQL, where=_window(await review.review_scope(conn, ctx, "all"), *period))
+        sql, args = render(EXPORT_SQL, where=_window(await review.review_scope(conn, "all"), *period))
         rows = await conn.fetch(sql, *args)
         judged = await review.judge_citations(conn, caller.who, rows, at)
     cases = []

@@ -8,6 +8,7 @@ import asyncpg
 import pytest
 from asgi_client import request
 from fakes import settings_snapshot
+from feature_rules import without
 
 from rag_api.audit import view
 from rag_api.auth.context import AuthContext
@@ -279,9 +280,8 @@ def test_admin_only_and_audit_refusal_is_503(path):
     assert (res.status_code, res.json()["error"]["code"]) == (401, "UNAUTHENTICATED")
     res = request(app_with(None, role="DEPT_MANAGER"), "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
     assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
-    off = app_with(conn := FakeConn([row(1)]))  # 설정 admin_features.audit_logs.roles 를 비워 끈 기능: ADMIN 도 403, 감사 없음
-    off.state.settings_snapshot = settings_snapshot(
-        admin_features=parse_setting("admin_features", {"audit_logs": {"roles": []}}))
+    off = app_with(conn := FakeConn([row(1)]))  # 설정에 view_audit 의 줄이 없음: ADMIN 도 403, 감사 없음
+    off.state.settings_snapshot = settings_snapshot(feature_permissions=without("view_audit"))
     res = request(off, "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
     assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED") and conn.audits == []
     conn = FakeConn([row(1)], fail=asyncpg.InsufficientPrivilegeError("denied"))

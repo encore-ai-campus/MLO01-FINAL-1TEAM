@@ -22,6 +22,7 @@ from rag_shared.policy_settings.document_review_cycle import DEFAULT_REVIEW_CYCL
 from rag_shared.policy_settings.document_terms import DEFAULT_DOCUMENT_TERMS, DocumentTermsPolicy
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DocumentViewPermissions
 from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
+from rag_shared.policy_settings.feature_permissions import DEFAULT_FEATURE_PERMISSIONS, FeaturePermissions, from_admin_features
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.law_sync import DEFAULT_LAW_SYNC, LawSyncPolicy
@@ -53,7 +54,6 @@ RETIRED_ENV = {
 
 KEYS: dict[str, type[BaseModel]] = {
     "upload_review_permissions": UploadReviewPermissions,
-    "admin_features": AdminFeatures,
     "feedback_policy": FeedbackPolicy,
     "input_pii_policy": InputPiiPolicy,
     "ontology_policy": OntologyPolicy,
@@ -69,12 +69,12 @@ KEYS: dict[str, type[BaseModel]] = {
     "document_view_permissions": DocumentViewPermissions,
     "roles": RolesPolicy,
     "account_permissions": AccountPermissions,
+    "feature_permissions": FeaturePermissions,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간은 DB 함수가 읽음
 PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
-    "admin_features": AdminFeatures(),
     "feedback_policy": FeedbackPolicy(),
     "input_pii_policy": InputPiiPolicy(),
     "ontology_policy": OntologyPolicy(),
@@ -90,6 +90,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "document_view_permissions": DEFAULT_DOCUMENT_VIEW_PERMISSIONS,
     "roles": DEFAULT_ROLES,
     "account_permissions": DEFAULT_ACCOUNT_PERMISSIONS,
+    "feature_permissions": DEFAULT_FEATURE_PERMISSIONS,
 }
 
 
@@ -99,7 +100,10 @@ class Moved(NamedTuple):
     convert: Callable[[Any], BaseModel]
 
 
-MOVED = {"upload_review_permissions": Moved("document_workflow_policy", DocumentWorkflowPolicy, from_workflow_policy)}  # 새 키 → 옛 모습
+MOVED = {  # 새 키 → 옛 모습
+    "upload_review_permissions": Moved("document_workflow_policy", DocumentWorkflowPolicy, from_workflow_policy),
+    "feature_permissions": Moved("admin_features", AdminFeatures, from_admin_features),
+}
 MOVED_TO = {moved.old_key: key for key, moved in MOVED.items()}
 STORED_SQL = "SELECT setting_key, setting_value::text AS val, version FROM system_setting WHERE setting_key = ANY($1::text[])"
 
