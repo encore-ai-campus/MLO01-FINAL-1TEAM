@@ -136,7 +136,7 @@ class _UploadDenied(ApiError):
 
 def _can_see(ctx: AuthContext, existing: DocInfo | None) -> bool:
     """이 요청자에게 있는 문서인지."""
-    return existing is not None and can_view(viewer(ctx), existing.security_level, existing.allowed_depts)
+    return existing is not None and can_view(viewer(ctx), asdict(existing))
 
 
 def _check_unchanged(meta: dict[str, Any], level: str, existing: DocInfo) -> None:

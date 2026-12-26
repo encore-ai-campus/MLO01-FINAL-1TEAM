@@ -3,13 +3,13 @@
 - 파이썬 판정(`can_view`)과 그 SQL(`view_sql`)이 나란히 있다. 다른 파일은 부서를 문서의 열람 부서와 견주지 않는다.
 - 갈래(`Gate`)마다 볼 수 없어도 지나가는 사람은 `passes_unseen`. 누구에게도 쓰지 않는 ⓐ2 는 `protection.derivable` · `protection_sql`.
 """
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy.protection import ADMIN, GRADE_A, Gate, withheld
-from rag_shared.source_check import SECURITY_LEVELS
+from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
 from rag_shared.sql import Sql
 
 GRADE_A_READERS = frozenset({ADMIN, "DEPT_MANAGER"})  # shortcut: A급이 열리는 역할은 코드에 고정(서비스 기획서 v2.0 46줄), 설정 `roles` 가 생기면 옮김
@@ -38,16 +38,23 @@ def viewer(ctx: AuthContext) -> Viewer:
     return Viewer(tuple(dict.fromkeys(("PUBLIC", "ALL_EMP", *own))), own if ctx.role in GRADE_A_READERS else ())
 
 
-def can_view(v: Viewer, level: Any, allowed_depts: Collection[str]) -> bool:
-    if v.depts is not None and set(v.depts).isdisjoint(allowed_depts):
+def can_view(v: Viewer, doc: Mapping[str, Any]) -> bool:
+    """`doc` 은 문서의 `security_level` · `allowed_depts` · `doc_type`."""
+    if v.depts is not None and set(v.depts).isdisjoint(doc["allowed_depts"]):
         return False
-    return not withheld(level) or not set(v.grade_a).isdisjoint(allowed_depts)
+    return not withheld(doc["security_level"]) or not set(v.grade_a).isdisjoint(doc["allowed_depts"])
 
 
 def version_level(meta: Mapping[str, Any], document_level: str) -> str:
     """그 판의 등급: 머리말 값, 읽었는데 없거나 A~D 밖이면 지금 문서의 등급(계약 1.2 · 4.14)."""
     level = meta.get("security_level")
     return level if level in SECURITY_LEVELS else document_level
+
+
+def version_doc_type(meta: Mapping[str, Any]) -> str | None:
+    """그 판의 종류. 없거나 정해진 종류가 아니면 None(모름)."""
+    kind = meta.get("doc_type")
+    return kind if isinstance(kind, str) and kind in DOC_TYPES else None
 
 
 def readable_depts(meta: Mapping[str, Any]) -> bool:
@@ -59,7 +66,9 @@ def readable_depts(meta: Mapping[str, Any]) -> bool:
 def can_view_version(v: Viewer, meta: Mapping[str, Any], document_level: str) -> bool:
     """지난 판 · 대기 판의 머리말(`meta`)로 본 열람(5차 회신 2번, 계약 4.14). 머리말이 없거나 못 읽었거나(`{}`) 열람 부서가 글 목록이 아니면 누구에게나 닫힘.
     문서의 지금 값은 부르는 쪽이 따로 봄."""
-    return readable_depts(meta) and can_view(v, version_level(meta, document_level), meta["allowed_depts"])
+    if not readable_depts(meta):
+        return False
+    return can_view(v, {"security_level": version_level(meta, document_level), "allowed_depts": meta["allowed_depts"], "doc_type": version_doc_type(meta)})
 
 
 def view_sql(v: Viewer, d: str = "d") -> Sql:
@@ -85,5 +94,5 @@ def passes_unseen(gate: Gate, ctx: AuthContext) -> bool:
 
 
 def blocks(gate: Gate, ctx: AuthContext, doc: Mapping[str, Any]) -> bool:
-    """이 갈래에서 문서(지금 등급 · 열람 부서)가 이 사람에게 막히는지."""
-    return not passes_unseen(gate, ctx) and not can_view(viewer(ctx), doc["security_level"], doc["allowed_depts"])
+    """이 갈래에서 문서가 이 사람에게 막히는지."""
+    return not passes_unseen(gate, ctx) and not can_view(viewer(ctx), doc)

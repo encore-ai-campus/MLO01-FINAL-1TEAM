@@ -133,7 +133,7 @@ def test_the_search_catches_other_ways_to_write_it(body):
     assert view_checks(f"def f(ctx, doc, meta, d, depts):\n    {body}\n")
 
 
-@pytest.mark.parametrize("body", ["return can_view(viewer(ctx), doc['security_level'], doc['allowed_depts'])", "return 'allowed_depts' in form", "return body.allowed_depts is None",
+@pytest.mark.parametrize("body", ["return can_view(viewer(ctx), doc)", "return 'allowed_depts' in form", "return body.allowed_depts is None",
                                   "return {'dept_code': ctx.dept_code}"])
 def test_asking_or_passing_the_values_on_is_not_a_check(body):
     assert not view_checks(f"def f(ctx, doc, form, body):\n    {body}\n")

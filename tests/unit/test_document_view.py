@@ -11,10 +11,14 @@ from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_
 from rag_shared.sql import Sql
 
 
+def a_doc(level: str, depts: list[str], doc_type: str | None = "official_policy") -> dict:
+    return {"security_level": level, "allowed_depts": depts, "doc_type": doc_type}
+
+
 @pytest.mark.parametrize("who", VIEW)
 def test_who_views_which_document(who):
     v = viewer(requester(who))
-    assert {cell for cell, (_, depts, level) in DOCUMENTS.items() if can_view(v, level, depts)} == opened(VIEW[who])
+    assert {cell for cell, (_, depts, level) in DOCUMENTS.items() if can_view(v, a_doc(level, depts))} == opened(VIEW[who])
 
 
 @pytest.mark.parametrize("who", VIEW)
@@ -47,7 +51,7 @@ def test_an_administrators_extra_department_opens_nothing_more():
 
 def test_the_dictionary_screen_asks_only_about_grade_a():
     v = viewer(requester("부서 관리자")).any_dept()
-    assert can_view(v, "B", ["FIN"]) and can_view(v, "A", ["HR"]) and not can_view(v, "A", ["FIN"])
+    assert can_view(v, a_doc("B", ["FIN"])) and can_view(v, a_doc("A", ["HR"])) and not can_view(v, a_doc("A", ["FIN"]))
 
 
 def test_the_sql_always_carries_the_grade_a_condition():

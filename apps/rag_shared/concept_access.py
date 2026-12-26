@@ -23,7 +23,7 @@ def usable_concept(c: ConceptAccess, v: Viewer) -> bool:
     """
     if not _is_open(c):
         return False
-    return derivable(c.security_level) and can_view(v, c.security_level, c.allowed_depts)  # A급 파생 용어는 적재 금지(CHECK·트리거). 여기서도 한 번 더 막음
+    return derivable(c.security_level) and can_view(v, {"security_level": c.security_level, "allowed_depts": c.allowed_depts, "doc_type": None})  # A급 파생 용어는 적재 금지(CHECK·트리거). 여기서도 한 번 더 막음
 
 
 def _is_open(c: ConceptAccess) -> bool:

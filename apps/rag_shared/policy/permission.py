@@ -201,7 +201,7 @@ class _Seen(NamedTuple):
 def _look(g: Granted, doc: Mapping[str, Any]) -> _Seen:
     opened = frozenset().union(*(rule.actions for rule in g.rules if covers(rule, g.ctx, doc)))
     level = doc["security_level"]
-    return _Seen(opened, level, not can_view(viewer(g.ctx), level, doc["allowed_depts"]), needs_admin(g.ctx, level))
+    return _Seen(opened, level, not can_view(viewer(g.ctx), doc), needs_admin(g.ctx, level))
 
 
 def _reserved_for_admin(action: Action, now: _Seen, after: _Seen) -> bool:

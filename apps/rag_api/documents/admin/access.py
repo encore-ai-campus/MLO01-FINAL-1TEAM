@@ -8,13 +8,12 @@ from rag_api.contracts.common import ApiError
 from rag_api.documents.service import audit_later, denial_detail, not_found
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import permission
-from rag_shared.policy.document_view import Viewer, blocks, can_view, can_view_version, passes_unseen, readable_depts, version_level, viewer
+from rag_shared.policy.document_view import Viewer, blocks, can_view, can_view_version, passes_unseen, readable_depts, version_doc_type, version_level, viewer
 from rag_shared.policy.permission import Action, Decision, Granted, covers, decide
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy.protection import GRADE_A, Gate, denial_reason
 from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
-from rag_shared.source_check import DOC_TYPES
 from rag_shared.sql import Sql
 from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import PendingVersion, can_open_review
@@ -84,7 +83,7 @@ def _review_access(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str
 
 def _unseen_reason(v: Viewer, doc: Mapping[str, Any], meta: Mapping[str, Any]) -> str | None:
     level = doc["security_level"]
-    if not can_view(v, level, doc["allowed_depts"]):
+    if not can_view(v, doc):
         return denial_reason(level)
     if can_view_version(v, meta, level):
         return None
@@ -96,18 +95,12 @@ def can_view_rejection(who: Access, doc: Mapping[str, Any]) -> bool:
     return decide(who.manage, Action.VIEW_REJECTIONS, doc).allowed
 
 
-def valid_pending_doc_type(meta: Mapping[str, Any]) -> str | None:
-    """P1-2 이중 doc_type 검사용: 유효한 DOC_TYPES 값만 반환해 깨진 머리말은 워커(DATA:HEADER_INVALID)나 반려로 넘긴다."""
-    raw = meta.get("doc_type")
-    return raw if isinstance(raw, str) and raw in DOC_TYPES else None
-
-
 def pending_version(doc: Mapping[str, Any], target: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> PendingVersion:
     """검수 규칙과 견줄 대기 판의 값. 목록 · 버튼 · 승인 · 반려 · 변경점 · 바뀐 글이 모두 이것으로 물음: 머리말은 `_review_access` 처럼
     `target["head"]` 에서만 읽고(`meta` 는 이미 읽은 것), 종류나 등급이 없거나 틀리면 문서의 지금 값."""
     if meta is None:
         meta = split_header(target["head"])[0]
-    return PendingVersion(valid_pending_doc_type(meta) or doc["doc_type"], version_level(meta, doc["security_level"]), target.get("uploaded_by"))
+    return PendingVersion(version_doc_type(meta) or doc["doc_type"], version_level(meta, doc["security_level"]), target.get("uploaded_by"))
 
 
 def read_level(doc: Mapping[str, Any], target: Mapping[str, Any]) -> str:
