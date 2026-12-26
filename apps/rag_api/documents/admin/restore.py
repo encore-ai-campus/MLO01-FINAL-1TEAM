@@ -184,7 +184,7 @@ async def rollback_version(
             raise who.refuse(pool, doc_id, Action.ROLLBACK, decision)
         job_id = await _enqueue_restore_job(conn, "rollback", doc, cur, previous, who, masked_reason, extra={"after": after})
 
-    return _restore_accepted(job_id, warnings, who.trace_id, access_change(doc, after))
+    return _restore_accepted(job_id, warnings, who.trace_id, access_change(who, doc, doc, after))
 
 
 async def reactivate_version(
@@ -227,7 +227,7 @@ async def reactivate_version(
             extra={"after": after, "effective_to": _iso_date(body.effective_to)},
         )
 
-    return _restore_accepted(job_id, warnings, who.trace_id, access_change(doc, after))
+    return _restore_accepted(job_id, warnings, who.trace_id, access_change(who, doc, doc, after))
 
 
 async def _job_not_opened(pool, conn, who: Access, job_id: UUID) -> ApiError:
@@ -294,6 +294,6 @@ async def get_restore_job(
         result_code=result_code,
         requested_at=requested_at,
         finished_at=finished_at,
-        access_change=access_change(req_audit["before"], req_audit["after"]) if req_audit is not None else None,
+        access_change=access_change(who, row, req_audit["before"], req_audit["after"]) if req_audit is not None else None,
         trace_id=who.trace_id,
     )

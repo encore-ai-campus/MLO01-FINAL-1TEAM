@@ -5,10 +5,11 @@ from typing import Any
 
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import RestoreAccess, RestoreAccessChange
+from rag_api.documents.admin.access import Access
 from rag_api.documents.admin.common import _conflict
 from rag_shared.policy import ACCESS_KEYS, keeps_access, restored_access, version_scope
 from rag_shared.policy.document_view import Reader, blocks, version_doc_type
-from rag_shared.policy.permission import Decision, hidden
+from rag_shared.policy.permission import Action, Decision, decide, hidden
 from rag_shared.policy.protection import Gate
 from rag_shared.version_header import own_header
 
@@ -35,7 +36,7 @@ async def access_after(conn, kind: str, doc: Mapping[str, Any], target: Mapping[
     if after is None:
         raise _conflict("RESTORE_ACL_CONFLICT", "문서의 열람 부서와 이 판의 열람 부서가 겹치지 않아 다시 게시할 수 없습니다."
                         " 문서의 열람 부서를 이 판의 부서로 되돌려 놓고 이 판을 게시한 뒤, 다시 옮기면 됩니다.")
-    if access_change(doc, after) is not None and not await conn.fetchval(CAN_NARROW_SQL):
+    if _changed(doc, after) and not await conn.fetchval(CAN_NARROW_SQL):
         raise ApiError(503, "SERVICE_UNAVAILABLE", "열람 범위를 좁히며 되돌리는 데 필요한 DB 함수가 아직 서버 DB 에 없습니다.")
     return after
 
@@ -46,9 +47,14 @@ def restored_document(doc: Mapping[str, Any], target: Mapping[str, Any], after: 
     return {"doc_type": kind or doc["doc_type"], "security_level": after["security_level"], "allowed_depts": after["allowed_depts"]}
 
 
-def access_change(before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> RestoreAccessChange | None:
-    """화면에 알릴 앞뒤 열람 값. 그대로이거나 열람 값을 다루지 않는 작업(승인 · 옛 요청)이면 None."""
-    if not after or all(before[key] == after[key] for key in ACCESS_KEYS):
+def _changed(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+    return any(before[key] != after[key] for key in ACCESS_KEYS)
+
+
+def access_change(who: Access, doc: Mapping[str, Any], before: Mapping[str, Any] | None, after: Mapping[str, Any] | None) -> RestoreAccessChange | None:
+    """화면에 알릴 앞뒤 열람 값. 그대로이거나 열람 값을 다루지 않는 작업(승인 · 옛 요청)이면 None.
+    이전 열람 값은 이 문서의 열람 값을 바꿀 수 있는 사람에게만 보임(22차 3-1). 아니면 None."""
+    if not after or not _changed(before, after) or not decide(who.manage, Action.UPDATE_ACL, doc, doc).allowed:
         return None
     old, new = (RestoreAccess(**{key: value[key] for key in ACCESS_KEYS}) for value in (before, after))
     return RestoreAccessChange(before=old, after=new)
