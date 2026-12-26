@@ -310,7 +310,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         else:
             fields = fields | {"history"}
     scope = InputScope(purpose, trace_id, ctx.active_pack, grades, fields)
-    trail.llm = "local" if llm_is_local else "external"
+    trail.llm = "local" if llm_is_local else "remote"
     try:
         with trail.timed("generate"):
             out = await llm.parse(messages(evidence, req.question, today, depts, conflicts, history=prompt_history), LLMAnswer, scope=scope)

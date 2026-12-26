@@ -59,7 +59,7 @@ class AnswerTrail:
     attempts: list[Attempt] = field(default_factory=list)
     evidence: list[RetrievedChunk] = field(default_factory=list)
     rewrite: str = "none"
-    llm: str = "none"  # 답변 LLM 을 불렀으면 local · external
+    llm: str = "none"  # 답변 LLM 을 불렀으면 local(앱 서버 안) · remote(앱 서버 밖, 전송 정책이 허용한 주소). 회사 안인지는 모름
     sent: bool = False  # 근거가 LLM 으로 나갔는지(정책이 막음 · 자리 없음 · 접속 실패면 아님)
     llm_error: str | None = None
     sentences: dict[str, int] | None = None  # LLM 이 쓴 문장 수와 인용 확인 뒤 남은 수

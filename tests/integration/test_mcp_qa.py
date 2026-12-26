@@ -137,13 +137,13 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
                     seen = [json.loads(r["d"]) for r in kept]
                     assert seen[0]["docs"] == seen[1]["docs"]
                     return seen[0]["llm"], {d["doc_id"]: (d["shown"], d["sent"]) for d in seen[0]["docs"]}
-                assert await recorded(pair) == ("external", {"T-FIN": (True, True)})
+                assert await recorded(pair) == ("remote", {"T-FIN": (True, True)})
 
                 await parity(QUESTION | {"doc_ids": ["T-HR", "T-ECO"]}, "insufficient_evidence")
                 assert len(generated) == len(approvals) == 2
                 allowed = False
                 fallback, local = await parity(args, "fallback_excerpts")
-                assert await recorded((fallback, local)) == ("external", {"T-FIN": (True, False)})  # 전송 승인이 없어 나가지 않음
+                assert await recorded((fallback, local)) == ("remote", {"T-FIN": (True, False)})  # 전송 승인이 없어 나가지 않음
                 assert fallback["status"]["reason_codes"] == ["LLM_UNAVAILABLE"] and fallback["related_laws"]
                 assert [e["chunk_id"] for e in fallback["excerpts"]] == [e["chunk_id"] for e in body["evidence"]]
                 assert len(fallback["excerpts"]) == len(generated[0][1]) and all(
@@ -152,7 +152,7 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
 
                 allowed, upstream_rate_limited = True, True
                 failed, local = await parity(args, "fallback_excerpts")
-                assert await recorded((failed, local)) == ("external", {"T-FIN": (True, True)})  # 나간 뒤 거절됨
+                assert await recorded((failed, local)) == ("remote", {"T-FIN": (True, True)})  # 나간 뒤 거절됨
                 assert failed["status"]["reason_codes"] == ["LLM_UNAVAILABLE"] and len(generated) == 4
 
                 with monkeypatch.context() as patch:

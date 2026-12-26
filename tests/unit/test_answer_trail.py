@@ -60,7 +60,7 @@ def flags(event):
 
 def test_answered_shows_only_cited_documents_and_sent_all_of_them():
     response, event, run = record(t.FakeEngine(t.result(FOUND)), says(1))
-    assert {k: event[k] for k in ("trace_id", "result", "llm")} == {"trace_id": response.trace_id, "result": "answered", "llm": "external"}
+    assert {k: event[k] for k in ("trace_id", "result", "llm")} == {"trace_id": response.trace_id, "result": "answered", "llm": "remote"}
     assert event["answered_at"].endswith("+09:00") and set(event) == {"trace_id", "answered_at", "result", "llm", "docs"}
     assert flags(event) == {"IT-A": ("A", False, True), "IT-B": ("B", True, True), "IT-C": ("C", False, True)}  # 문서마다 한 번
     assert uuid.UUID(event["docs"][0]["version_id"]) == FOUND[0].doc.version_id
@@ -71,6 +71,14 @@ def test_answered_shows_only_cited_documents_and_sent_all_of_them():
     assert attempt["candidates"][0] == {"chunk_id": "IT-A::v1.0::c001", "grade": "A", "bm25": 3.1416, "keyword_rank": 1, "cosine": 0.6123,
                                         "vector_rank": 1, "rrf": 0.016393}
     assert {"retrieve", "generate", "total"} <= set(run["ms"]) and run["versions"] == {"dictionary": "v1.0", **VERSIONS}
+
+
+@pytest.mark.parametrize("url, where", [("http://127.0.0.1:8000/v1", "local"), ("http://10.0.3.7:8000/v1", "remote"), ("http://vllm:8000/v1", "remote"),
+                                        ("https://llm.example.invalid/v1", "remote")])
+def test_the_llm_is_named_by_whether_it_is_on_this_server(url, where):
+    engine = t.FakeEngine(t.result(FOUND))
+    engine.cfg = dataclasses.replace(engine.cfg, llm_base_url=url, llm_model="m")
+    assert record(engine, says(0))[1]["llm"] == where
 
 
 @pytest.mark.parametrize("llm, sent, error, sentences", [
