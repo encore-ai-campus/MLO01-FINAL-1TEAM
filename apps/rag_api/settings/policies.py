@@ -77,22 +77,19 @@ def _validated(key: str, value: dict) -> dict:
     return parsed.model_dump(mode="json")
 
 
-def _named_depts(value: dict) -> dict[str, str]:
-    """규칙과 금지에 적은 부서 코드 → 처음 적힌 칸."""
-    places = {}
-    for part in ("rules", "deny"):
-        for n, row in enumerate(value.get(part, ())):
-            for field, codes in ((f"value.{part}.{n}.who.depts", row["who"]["depts"]), (f"value.{part}.{n}.scope", row.get("scope"))):
-                if isinstance(codes, list):  # `all` · `own_dept` 는 글자 하나
-                    places = {code: field for code in codes if code != "*"} | places
-    return places
+def _named_depts(value: dict) -> list[tuple[str, str]]:
+    """규칙과 금지에 적은 (부서 코드, 그 칸). `all` · `own_dept` 는 목록이 아니라 글자 하나."""
+    rows = [(f"value.{part}.{n}", row) for part in ("rules", "deny") for n, row in enumerate(value.get(part, ()))]
+    fields = [field for at, row in rows for field in ((f"{at}.who.depts", row["who"]["depts"]), (f"{at}.scope", row.get("scope")))]
+    return [(code, field) for field, codes in fields if isinstance(codes, list) for code in codes if code != "*"]
 
 
-async def _check_depts_exist(conn, value: dict) -> None:
+async def _check_depts_exist(conn, key: str, value: dict) -> None:
     """오타가 부서 코드로 저장되면 그 줄이 아무에게도 안 닿음. 폐지된 부서는 받음: 그 부서의 문서가 남아 있음."""
-    places = _named_depts(value)
-    known = {r["dept_code"] for r in await conn.fetch("SELECT dept_code FROM department WHERE dept_code = ANY($1::text[])", list(places))}
-    for code, field in places.items():
+    named = _named_depts(value) if key in _NAMES_DEPTS else []
+    rows = await conn.fetch("SELECT dept_code FROM department WHERE dept_code = ANY($1::text[])", [code for code, _ in named])
+    known = {r["dept_code"] for r in rows}
+    for code, field in named:
         if code not in known:
             raise ApiError(422, "VALIDATION_FAILED", f"{field}: '{code}' 은(는) 없는 부서 코드입니다.", {"field": field})
 
@@ -132,8 +129,7 @@ async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthConte
     masked_reason, _ = check_reason(body.reason, pii_block)
     async with app.state.pool.acquire() as conn:
         async with conn.transaction():
-            if key in _NAMES_DEPTS:
-                await _check_depts_exist(conn, after)
+            await _check_depts_exist(conn, key, after)
             before_version, after_version, before = await _write(conn, key, body, after, ctx)
             await audit.record_new_action(conn, "policy_update", ctx.user_id, {
                 "key": key, "before_version": before_version, "after_version": after_version,
