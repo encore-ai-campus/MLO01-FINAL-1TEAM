@@ -55,6 +55,26 @@ def test_each_read_column_change_alone_reloads_the_dictionary(with_pool):
     assert with_pool(go) == [(column, True, True) for column, _, _ in EDITS]
 
 
+def test_the_type_of_the_source_document_reloads_the_dictionary(with_pool):
+    """보기 규칙이 문서 종류를 가릴 수 있어, 출처 문서의 종류가 바뀌면 용어를 볼 수 있는 사람도 바뀜."""
+    async def go(pool):
+        async with pool.acquire() as conn:
+            await conn.execute("INSERT INTO document (doc_id, title, doc_type, knowledge_pack, dept_owner, security_level, allowed_depts)"
+                               " VALUES ('FP-SRC', '출처', 'ojt_guide', 'base', 'HR', 'C', ARRAY['ALL_EMP'])")
+            await conn.execute("INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, source_doc_id)"
+                               " VALUES ($1, '출처있는개념', '{}', '{}', '설명', 'base', 'FP-SRC')", CID)
+            try:
+                await ontology.reload_if_changed(conn)
+                before = mine().source_doc_type
+                await conn.execute("UPDATE document SET doc_type = 'official_policy' WHERE doc_id = 'FP-SRC'")
+                return before, await ontology.reload_if_changed(conn), mine().source_doc_type
+            finally:
+                await conn.execute("DELETE FROM ontology_concept WHERE concept_id = $1", CID)
+                await conn.execute("DELETE FROM document WHERE doc_id = 'FP-SRC'")
+                await ontology.reload_if_changed(conn)
+    assert with_pool(go) == ("ojt_guide", True, "official_policy")
+
+
 def test_candidate_rows_are_in_the_fingerprint(with_pool):
     """후보·회수 행도 지문에 들어감(승인으로 바뀌면 지문이 달라져야 하므로)."""
     async def go(pool):

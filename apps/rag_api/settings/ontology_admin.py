@@ -40,14 +40,14 @@ from rag_shared.sql import Sql, render
 from rag_shared.term_overlap import find_overlap
 
 # {visible} = 소속 밖 A급이 아닌 문서(`document_view.view_sql`, 부서는 묻지 않음). 문서는 ID · 등급 · 허용 부서만 읽음.
-# 출처 문서의 등급 · 부서(source_*, 사전 후보의 열람 범위용, `Concept` 응답에 없음)는 개념과 같은 문장에서 읽음(사이에 바뀐 값이 섞이지 않게)
+# 출처 문서의 등급 · 부서 · 종류(source_*, 사전 후보의 열람 범위용, `Concept` 응답에 없음)는 개념과 같은 문장에서 읽음(사이에 바뀐 값이 섞이지 않게)
 ADMIN_CONCEPTS_SQL = """
 SELECT c.concept_id, c.canonical_term, c.synonyms, c.description, c.term_type,
        coalesce(c.dept_owner, {common}) AS dept_owner, c.related_doc_ids AS stored_related_doc_ids,
        ARRAY(SELECT r.doc_id FROM unnest(c.related_doc_ids) WITH ORDINALITY AS r(doc_id, n)
              WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = r.doc_id AND NOT {visible}) ORDER BY r.n) AS related_doc_ids,
        c.knowledge_pack, c.security_level, c.allowed_depts, c.status, c.is_active, c.source_type, c.source_doc_id, c.dict_version,
-       s.security_level AS source_security_level, s.allowed_depts AS source_allowed_depts
+       s.security_level AS source_security_level, s.allowed_depts AS source_allowed_depts, s.doc_type AS source_doc_type
 FROM ontology_concept c
 LEFT JOIN document s ON s.doc_id = c.source_doc_id
 WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = c.source_doc_id AND NOT {visible}){filters}

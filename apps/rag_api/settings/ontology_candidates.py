@@ -46,15 +46,17 @@ from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import Sql, render
 
 # 있는 개념 후보(작업 종류나 op 어느 한쪽이라도)는 개념 출처도 숨김에 걸림. hidden_doc_ids = 내용(values · before)의 관련 문서
-# ID 중 보는 관리자에게 소속 밖 A급인 것(_shown 이 뺌, 용어 사전의 관련 문서 숨김과 같은 규칙)
+# ID 중 보는 관리자에게 소속 밖 A급인 것(_shown 이 뺌, 용어 사전의 관련 문서 숨김과 같은 규칙). concept_* 와 source_doc_type 은 그 개념의 지금 값(내 요청이 옛 값을 낼지 정함, 응답에 없음)
 CANDIDATES_SQL = """
 SELECT t.task_id, t.task_type, t.target_type, t.target_id, t.target_dept_owner, t.reason, t.payload_json::text AS payload,
        t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at,
        ARRAY(SELECT j.v #>> '{}' FROM jsonb_path_query(t.payload_json, 'lax $.*.related_doc_ids[*]') AS j(v)
-             WHERE EXISTS (SELECT 1 FROM document d WHERE d.doc_id = j.v #>> '{}' AND NOT {visible})) AS hidden_doc_ids
+             WHERE EXISTS (SELECT 1 FROM document d WHERE d.doc_id = j.v #>> '{}' AND NOT {visible})) AS hidden_doc_ids,
+       c.security_level AS concept_level, c.allowed_depts AS concept_depts, s.doc_type AS source_doc_type
 FROM review_task t
 LEFT JOIN ontology_concept c ON (t.task_type = {concept_task} OR t.payload_json->>'op' IS DISTINCT FROM 'create')
                             AND c.concept_id = t.target_id
+LEFT JOIN document s ON s.doc_id = c.source_doc_id
 WHERE t.task_type = ANY({types}::text[])
   AND NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id IN (t.payload_json->>'source_doc_id', c.source_doc_id) AND NOT {visible})
   {filters}

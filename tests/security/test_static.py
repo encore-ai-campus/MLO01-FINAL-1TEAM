@@ -48,12 +48,15 @@ EXEMPT = {
     "RELATED_DOCS_SQL": "{visible}",
     # 용어 사전 쓰기 · 후보 승인의 잠금 순서(출처 문서 행 → 개념 행, 문서 등급 변경과 같은 순서): 출처 문서 행을 잠그기만 하고 값은 읽지 않음
     "SOURCE_LOCK_SQL": None,
+    # 메모리에 올리는 용어 사전: 출처 문서의 종류만 읽음. 누가 그 용어를 보는지는 요청마다 `concept_access` 가 거름
+    "FINGERPRINT_SQL": None,
+    "CONCEPTS_SQL": None,
     # 사전 후보 검수(용어 사전과 같은 권한): 출처 문서는 ID · 등급 · 허용 부서만 읽어 소속 밖 A급 출처 후보를 숨기거나(계획 2.1),
     # 승인 때 출처의 지금 등급 · 부서를 읽되 A급({derivable} 이 뺌) · 현행 판 없음은 행이 없게 함
     "CANDIDATES_SQL": "{visible}",
     "SOURCE_DOC_SQL": "{derivable}",
 }
-BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "SHOWN_DOCS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
+BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "SHOWN_DOCS_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
             "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_DOC_SQL")
 
 

@@ -1,10 +1,13 @@
 """질의 확장 개념의 조건(경계 계약 2.7, rag_shared.concept_access) — 함수 단위."""
 from dataclasses import dataclass, replace
+from types import SimpleNamespace
 
 import pytest
 
 from readers import sees
+from rag_api.ontology_requests.service import _mine
 from rag_shared.concept_access import usable_concept
+from rag_shared.policy.document_view import Group, Viewer
 
 
 @dataclass(frozen=True)
@@ -13,6 +16,7 @@ class C:
     allowed_depts: tuple[str, ...]
     status: str = "approved"
     is_active: bool = True
+    source_doc_type: str | None = None
 
 
 A, B, CC, D = C("A", ("HR",)), C("B", ("HR",)), C("C", ("ALL_EMP",)), C("D", ("PUBLIC",))
@@ -48,6 +52,26 @@ def test_truth_table_of_five_conditions(status, is_active, level, depts, visible
     want = (status == "approved" and is_active and level in ("B", "C", "D")
             and (visible is None or bool(set(depts) & set(visible))))
     assert usable_concept(C(level, depts, status, is_active), sees(visible, ("HR", "PUBLIC"))) is want
+
+
+def test_a_concept_follows_the_type_of_its_source_document():
+    """출처가 있으면 그 문서의 종류로, 없으면 부서만. 출처 없는 용어까지 닫으면 종류를 좁힌 회사마다 그런 용어가 모두 사라짐."""
+    policies_of_fin = Viewer((Group(("PUBLIC", "ALL_EMP", "HR"), None), Group(("FIN",), ("official_policy",))), ())
+    b = C("B", ("FIN",))
+    answers = [usable_concept(replace(b, source_doc_type=kind), policies_of_fin) for kind in ("official_policy", "ojt_guide", None)]
+    assert answers == [True, False, True]
+    assert not usable_concept(replace(b, allowed_depts=("LGL",)), policies_of_fin)
+
+
+@pytest.mark.parametrize("level, depts, kind, shown", [("B", ["FIN"], "official_policy", True), ("B", ["FIN"], "ojt_guide", False), ("B", ["LGL"], None, False),
+                                                        ("C", ["ALL_EMP"], "ojt_guide", True), (None, None, None, False)])
+def test_my_request_keeps_the_old_values_only_while_the_concept_is_in_view(level, depts, kind, shown):
+    """요청할 때 적어 둔 옛 뜻(`before`)만 빠지고 내가 써낸 값(`values`)과 요청 줄은 남음."""
+    who = SimpleNamespace(view=Viewer((Group(("PUBLIC", "ALL_EMP", "HR"), None), Group(("FIN",), ("official_policy",))), ()))
+    task = {"payload": {"op": "update", "values": {"description": "새 뜻"}, "before": {"description": "옛 뜻"}}, "hidden_doc_ids": [], "concept_level": level,
+            "concept_depts": depts, "source_doc_type": kind}
+    payload = _mine(who, task)["payload"]
+    assert payload["values"] == {"description": "새 뜻"} and ("before" in payload) is shown
 
 
 class _Trap:

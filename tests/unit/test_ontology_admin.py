@@ -109,7 +109,7 @@ def test_the_dictionary_asks_only_about_grade_a_outside_the_department():
     # 팩 · 문서 종류로 거르지 않음(다른 팩의 B · C 관련 문서는 보임, 계획 C절 숨김 판정)
     for text in (ontology_admin.ADMIN_CONCEPTS_SQL, ontology_admin.RELATED_DOCS_SQL, sql.text):
         assert "knowledge_pack" not in text.split("FROM ontology_concept")[-1].replace("c.knowledge_pack,", "")
-        assert "doc_type" not in text
+        assert "doc_type" not in text.split("FROM ontology_concept")[-1]
 
 
 class Conn:

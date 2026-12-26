@@ -60,6 +60,10 @@ class Viewer:
         """부서와 종류는 묻지 않고 A급만(사전 화면)."""
         return replace(self, groups=(EVERY_DEPT,))
 
+    def any_type(self) -> "Viewer":
+        """종류는 묻지 않고 부서와 A급만(출처 문서가 없는 용어)."""
+        return replace(self, groups=_merged((g.depts, None) for g in self.groups))
+
     def among(self, kinds: tuple[str, ...]) -> "Viewer":
         """`kinds` 의 문서만 찾을 때의 범위: 그 종류를 모두 적은 규칙은 종류를 가리지 않는 것과 같아 SQL 이 짧아짐."""
         return replace(self, groups=_merged(((g.depts, g.doc_types) for g in self.groups), kinds))
