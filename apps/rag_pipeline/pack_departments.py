@@ -43,13 +43,29 @@ def _document(doc: PackDocument, codes: Mapping[str, str]) -> PackDocument:
 
 
 def map_departments(pack: Pack, codes: Mapping[str, str]) -> Pack:
-    return replace(pack, dept_map=dict(codes), docs=tuple(_document(doc, codes) for doc in pack.docs),
+    return replace(pack, dept_map={code: codes.get(code, code) for code in pack.dept_map}, docs=tuple(_document(doc, codes) for doc in pack.docs),
                    concepts=tuple(_mapped(concept, codes) for concept in pack.concepts))
 
 
-async def check_same_map(conn, pack: Pack) -> None:
-    """앞서 넣은 것(이 팩의 끊긴 설치도)과 다른 대응표면 멈춤: 한 회사의 부서가 문서마다 다른 코드로 적히지 않게."""
-    for row in await conn.fetch(f"SELECT metadata_json->'dept_map' AS codes FROM pipeline_checkpoint"
-                                f" WHERE pipeline_name LIKE '{CHECKPOINT_PREFIX}%' AND metadata_json ? 'dept_map'"):
-        if (used := json.loads(row["codes"])) != pack.dept_map:
-            raise InstallError(f"an earlier install used another department map: {json.dumps(used, ensure_ascii=False)}")
+async def _earlier_map(conn) -> dict[str, str]:
+    """앞서 설치한 팩들이 옮긴 곳. 같은 부서가 여러 번이면 가장 최근 것."""
+    rows = await conn.fetch(f"SELECT metadata_json->'dept_map' AS codes FROM pipeline_checkpoint"
+                            f" WHERE pipeline_name LIKE '{CHECKPOINT_PREFIX}%' AND metadata_json ? 'dept_map' ORDER BY last_processed_at")
+    return {code: target for row in rows for code, target in json.loads(row["codes"]).items()}
+
+
+async def check_map(conn, pack: Pack, begun: Mapping[str, str] | None) -> None:
+    """한 회사의 부서가 문서마다 다른 코드로 적히지 않게. `begun` 은 이 팩의 끊긴 설치가 쓴 표이고, 한 팩 안에서 갈리지 않게 똑같아야 함.
+    다른 팩과는 같은 부서를 다르게 옮길 때만 멈춤. 앞에서 옮긴 곳이 그 뒤 닫혔으면 다른 곳으로 옮길 수 있음."""
+    if begun is not None:
+        if begun != pack.dept_map:
+            raise InstallError(f"this install began with the department map {json.dumps(begun, ensure_ascii=False)}; finish it with the same map"
+                               " (reopen a department that was closed in the meantime until it is done)")
+        return
+    earlier = await _earlier_map(conn)
+    active = {r["dept_code"] for r in await conn.fetch("SELECT dept_code FROM department WHERE is_active")}
+    changed = [f"{code}: {earlier[code]} before, {target} now" for code, target in sorted(pack.dept_map.items())
+               if earlier.get(code, target) != target and earlier[code] in active]
+    if changed:
+        raise InstallError(f"an earlier install sent the same departments elsewhere ({'; '.join(changed)});"
+                           " set RAG_PACK_DEPT_MAP to the earlier departments, which are still active")
