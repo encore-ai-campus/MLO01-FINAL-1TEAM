@@ -2,6 +2,7 @@
 
 모든 키는 선택 키: 행이 없으면 `DEFAULTS`(= 회사가 안 바꿨을 때의 지금 동작). 키 사이 검증 의존은 없다.
 이름과 모양을 바꾼 키(`MOVED`)는 새 행이 생기기 전까지 옛 행을 바꿔 읽는다. 옛 이름은 읽기만 하고 조회 · 저장에는 나오지 않는다.
+누가 무엇을 할 수 있는지 정하는 설정의 이름은 `_permissions` 로 끝낸다: 앞 판으로 되돌렸을 때 그 판이 모르는 권한 설정을 이름만 보고 알아채 시작을 멈춘다(`reject_unknown_permissions`).
 """
 import json
 import logging
@@ -193,6 +194,17 @@ def _used_version(key: str, rows, policies, current) -> int:
     if current is not None and policies[key] is getattr(current, key):  # 검증 실패 → read_policies 가 이전 값을 둠
         return current.policy_versions[key]
     return rows[key][1]
+
+
+async def reject_unknown_permissions(conn) -> None:
+    """이 판이 모르는 권한 설정이 DB 에 있으면 기동을 멈춤(APP · 접수 앱 · 워커): 그대로 뜨면 회사가 더 새 판에서 좁혀 둔 권한이 기본값대로 다시 열림. 값은 보지 않음."""
+    rows = await conn.fetch(r"SELECT setting_key FROM system_setting WHERE setting_key LIKE '%\_permissions' AND setting_key <> ALL($1::text[]) ORDER BY setting_key", stored_keys(KEYS))
+    if not rows:
+        return
+    found = ", ".join(row["setting_key"] for row in rows)
+    log.error("설정 %s 이(가) DB 에 있지만 이 판은 그 권한을 읽지 못해 시작하지 않음: 그 설정을 읽는 더 새 판을 올릴 것", found,
+              extra={"event": "settings.unknown_permissions", "key": found})
+    raise RuntimeError(f"system_setting({found}) 을 읽지 못하는 판입니다. 더 새 판을 올려 주세요")
 
 
 def reject_retired_env() -> None:

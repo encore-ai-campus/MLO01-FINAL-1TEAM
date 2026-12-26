@@ -20,7 +20,7 @@ from rag_api import main as api_main
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_pipeline import main as pipe_main
 from rag_pipeline.worker import Worker
-from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings import DEFAULTS, reject_unknown_permissions
 
 KEY, OLD_KEY = "upload_review_permissions", "document_workflow_policy"
 ADMIN = {"x-actor": "admin"}
@@ -181,12 +181,28 @@ def test_the_first_save_repairs_an_old_row_that_turned_wrong_while_running(monke
     asyncio.run(run())
 
 
-def test_a_key_of_a_later_release_does_not_stop_the_apps(monkeypatch):
+def test_only_an_unknown_permission_setting_of_a_later_release_stops_the_start(monkeypatch, caplog):
+    """더 새 판에서 권한을 좁힌 뒤 이 판으로 되돌리면, 기본값대로 다시 열리지 않게 멈춤. 권한이 아닌 모르는 키와, 이 판이 아는 키 · 옮긴 옛 이름만 있으면 뜸."""
     async def run():
         async with isolated_db() as db:
             await _seed_base(db.owner)
-            await _put_setting(db.owner, "some_later_key", "{}")
-            async with app_running(db, monkeypatch), pipe_running(db, monkeypatch):
-                pass
+            for key in ("some_later_key", "xpermissions"):
+                await _put_setting(db.owner, key, "{}")
+            for key in ("document_permissions", "document_view_permissions", "account_permissions", "roles"):
+                await _put_setting(db.owner, key, DEFAULTS[key].model_dump_json())
+            await _put_setting(db.owner, OLD_KEY, json.dumps(company()))
+            async with app_running(db, monkeypatch), pipe_running(db, monkeypatch), role_pool(db, "rag_pipeline") as pool, pool.acquire() as conn:
+                await reject_unknown_permissions(conn)  # 워커의 계정
+                await _put_setting(db.owner, "x_permissions", '{"비밀": 1}')  # 돌고 있는 앱은 새로 읽어도 멈추지 않음
+                await asyncio.sleep(0.35)
+                with pytest.raises(RuntimeError, match="x_permissions"):
+                    await reject_unknown_permissions(conn)
+            for running in (app_running, pipe_running):
+                caplog.clear()
+                with pytest.raises(RuntimeError, match=r"system_setting\(x_permissions\)"):
+                    async with running(db, monkeypatch):
+                        pass
+                [said] = [r for r in caplog.records if getattr(r, "event", None) == "settings.unknown_permissions"]
+                assert said.key == "x_permissions" and "비밀" not in said.getMessage()
 
     asyncio.run(run())
