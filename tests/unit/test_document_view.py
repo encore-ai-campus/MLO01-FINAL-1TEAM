@@ -64,6 +64,13 @@ def test_the_sql_always_carries_the_grade_a_condition():
     assert all(not_view_sql(v) == Sql("NOT ") + view_sql(v) for v in (staff, manager, admin))
 
 
+def test_the_company_administrator_needs_no_condition():
+    v = default_reader(requester("전사 관리자")).view
+    assert view_sql(v) == Sql("TRUE") and not_view_sql(v) == Sql("NOT TRUE")
+    assert view_sql(v.among(("ojt_guide",))) == view_sql(v.any_type()) == view_sql(v.any_dept()) == Sql("TRUE")
+    assert default_reader(requester("전사 관리자").model_copy(update={"status": "PENDING"})).view == default_reader(requester("승인 전")).view
+
+
 @pytest.mark.parametrize("actions, rows", WHAT.items(), ids=lambda value: value[0] if isinstance(value, tuple) else "")
 @pytest.mark.parametrize("who", [who for who in VIEW if not who.startswith("겸직")])
 def test_what_each_role_does_by_default(who, actions, rows):

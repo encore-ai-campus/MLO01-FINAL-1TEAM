@@ -11,6 +11,7 @@ from readers import default_reader
 from rag_pipeline import ingestion
 from rag_shared.policy.permission import granted
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions
+from rag_shared.source_check import DOC_TYPES
 from rag_shared.workflow_policy import capabilities_for, evaluate_upload
 
 
@@ -63,3 +64,12 @@ def test_own_dept_is_told_as_the_real_department():
     for blank in (None, " "):
         seen = capabilities_for(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, default_reader(person("DEPT_MANAGER", blank)))
         assert (seen["can_upload"], seen["upload_rules"], seen["always_requires_review"], seen["can_review"]) == (False, [], True, True)
+
+
+def test_the_company_administrator_sees_only_upload_actions_and_every_document():
+    """규칙이 없어도. 화면의 올리기 표에 문서 관리의 행위가 섞이지 않음."""
+    policy = UploadReviewPermissions(rules=(), deny=(), block_overwrite_pending_review=True)
+    seen = capabilities_for(policy, default_reader(person("CEO", None)))
+    assert seen["upload_rules"] == [{"actions": ["upload_new", "upload_version", "change_doc_type", "publish_new", "publish_version"], "dept_owners": ["*"],
+                                     "doc_types": list(DOC_TYPES), "security_levels": ["A", "B", "C", "D"]}]
+    assert [seen[key] for key in ("can_upload", "can_review", "can_self_approve", "always_requires_review", "is_designated_reviewer")] == [True, True, True, False, False]

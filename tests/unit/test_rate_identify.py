@@ -28,6 +28,12 @@ def test_scoped_or_unparsable_address_is_unavailable(host):
         identify(context("anonymous"), host)
 
 
+@pytest.mark.parametrize("role, profile", [("CEO", "manager"), ("ADMIN", "manager"), ("DEPT_MANAGER", "manager"), ("EMPLOYEE", "employee"), ("NEW_HIRE", "employee"), ("DIVISION_HEAD", "employee")])
+def test_every_role_has_a_profile(role, profile):
+    """회사가 만든 역할도. 없으면 관리 · 신고 · 추천 질문이 모두 503 이 됨."""
+    assert identify(context("user", user_id=UUID(int=1), status="ACTIVE", role=role), None) == Subject("user", profile, str(UUID(int=1)))
+
+
 def test_user_without_profile_falls_through_to_unavailable():
     with pytest.raises(PolicyUnavailable):
         identify(context("user", user_id=UUID(int=1), status="ACTIVE"), "192.0.2.4")

@@ -37,6 +37,8 @@ from rag_api.settings.snapshot import request_departments
 from rag_api.shared.csv_export import CsvResponse
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
+from rag_shared.policy import ADMIN
+from rag_shared.policy.who import has_role
 from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader, view_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 
@@ -62,7 +64,7 @@ async def require_pack_switch_reauth(ctx: DocAdmin) -> AuthContext:
             })
 async def get_feedback_list(request: Request, response: Response, filters: Annotated[ReviewListQuery, Query()],
                             ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> ReviewListResponse:
-    scope = feedback_review_scope(request, ctx.role)  # 의존성과 같은 요청 고정 스냅샷
+    scope = feedback_review_scope(request, ctx)  # 의존성과 같은 요청 고정 스냅샷
     result = await review.list_feedback(request.app.state.pool, filters, request_reader(request, ctx), trace_id(request), scope)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
@@ -73,7 +75,7 @@ async def _review_caller(request: Request, response: Response,
     """상세 · 처리 공용: 검수 권한 확인, 성공 응답의 캐시 금지, 요청 묶음."""
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return detail.Caller(request_reader(request, ctx), dict(request_departments(request) or {}), trace_id(request), client_ip(request),
-                         feedback_review_scope(request, ctx.role), request_policy(request, "feedback_policy"),
+                         feedback_review_scope(request, ctx), request_policy(request, "feedback_policy"),
                          pii_block(request), view_policy(request).hide_answers_citing_levels)  # 의존성과 같은 요청 고정 스냅샷
 
 
@@ -194,7 +196,7 @@ async def put_public_ojt_questions(
             })
 async def get_packs(request: Request, response: Response,
                     ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> PackListResponse:
-    if ctx.role != "ADMIN":
+    if not has_role(ctx, (ADMIN,)):
         raise ApiError(403, "ROLE_REQUIRED", "업무 팩 조회에는 전사 관리자 권한이 필요합니다.")
     result = await packs.get_packs(request.app, request.app.state.pool, trace_id(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE

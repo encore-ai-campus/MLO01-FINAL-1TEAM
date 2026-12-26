@@ -1,7 +1,7 @@
 """요청자의 역할을 이름으로 견주는 곳은 늘지 않는다(회사별 규칙 조립 2단계). 문서 관리는 회사 규칙(`policy.permission`)에만 묻는다.
 
 글자가 아니라 코드 구조를 읽는다: 역할 이름(소문자 포함)이나 그것을 담은 이름(`ADMIN` · `ALL_ROLES`, 다른 이름으로 가져온 것과 이 파일에서 만든 것도)을 견주거나, 그것으로 고르는 식을 찾는다.
-설정 값의 역할 목록에 `ctx.role` 이 드는지 보는 것은 이름을 모르므로 세지 않는다.
+역할 이름이 없어도 `ctx.role` 을 무엇과든 견주면 찾는다: 설정의 역할 목록에 드는지만 보면 전사 관리자가 막힌다. 그런 물음은 모두 `who.has_role` 에 한다.
 못 잡는 모양: 다른 모듈에서 가져온 역할 목록(`ALL_ROLES` 밖), 새로 만든 `StrEnum`, `ctx.role.startswith(…)`, `isdisjoint` 같은 집합 연산, SQL 글 안의 역할.
 """
 import ast
@@ -10,28 +10,21 @@ from pathlib import Path
 import pytest
 
 APPS = Path(__file__).parents[2] / "apps"
-ROLES = {"admin", "dept_manager", "employee", "new_hire"}
-KNOWN = {"ADMIN", "ALL_ROLES"}  # 역할을 담아 내보내는 이름
-OJT, SETTINGS_ADMIN = "추천 질문(OJT) 관리는 3단계가 옮김", "정책 편집 · 팩은 전사 관리자에 고정(규칙을 잘못 저장해도 되돌릴 수 있게)"
+ROLES = {"ceo", "admin", "dept_manager", "employee", "new_hire"}
+TALK = {"user", "assistant"}  # 대화의 말한 쪽(`turn.role`). 계정의 역할이 아님
+KNOWN = {"ADMIN", "CEO", "ALL_ROLES"}  # 역할을 담아 내보내는 이름
 VALUES, LIMITS = "저장할 값의 검사. 요청자를 보지 않음", "호출 한도 파일의 역할 이름. 권한이 아님"
 # (파일, 식) → 역할을 견주어도 되는 이유. 새 줄을 더하기 전에 회사 규칙이나 `policy.protection` 이 정할 일인지 먼저 봄
 ALLOWED = {
-    ("rag_api/adapters/rest/deps.py", "ctx.role not in ('ADMIN', 'DEPT_MANAGER')"): OJT,
-    ("rag_api/adapters/rest/deps.py", "ctx.role == 'DEPT_MANAGER'"): OJT,
-    ("rag_api/adapters/rest/deps.py", "ctx.role != ADMIN"): SETTINGS_ADMIN,
-    ("rag_api/adapters/rest/admin_settings.py", "ctx.role != 'ADMIN'"): SETTINGS_ADMIN,
-    ("rag_api/settings/ojt.py", "ctx.role == 'ADMIN'"): OJT,
-    ("rag_api/settings/ojt.py", "ctx.role != 'ADMIN'"): OJT,
-    ("rag_pipeline/ingestion.py", "ctx.role != 'ADMIN'"): "남이 올린 작업의 조회는 3단계가 옮김",
     ("rag_shared/auth_context.py", "ctx.role == 'ADMIN'"): "핵심 보호: 시스템 관리자는 겸직 부서를 갖지 않음. 회사가 바꿀 수 없음",
-    ("rag_shared/policy/document_view.py", "ctx.role == ADMIN"): "문서 보기: 볼 수 없어도 관리 목록과 검수를 지나가는 갈래(14차 37줄, 19차 36줄)",
+    ("rag_shared/policy/who.py", "ctx.role == CEO"): "전사 관리자이거나 이 역할들 가운데 하나인지 묻는 함수. 다른 자리는 모두 이것에 물음",
+    ("rag_shared/policy/who.py", "ctx.role in roles"): "위와 같은 함수",
     ("rag_shared/policy/document_view.py", "GRADE_A_READERS.get(ctx.role, ())"): "문서 보기: A급이 열리는 역할. 설정 `roles` 가 옮김",
-    ("rag_shared/policy/protection.py", "ctx.role != ADMIN"): "핵심 보호: A급의 열람 값은 시스템 관리자만 바꿈",
     ("rag_shared/policy_settings/admin_features.py", "role != ADMIN"): VALUES,
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) != set(ALL_ROLES)"): VALUES,
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) <= set(ALL_ROLES)"): VALUES,
     ("rag_shared/policy_settings/upload_review_permissions.py", "role != 'ADMIN'"): VALUES,
-    ("rag_shared/rate_limits.py", "ROLES.get(ctx.role)"): LIMITS,
+    ("rag_shared/rate_limits.py", "ROLES.get(ctx.role, COMPANY_ROLE)"): LIMITS,
     ("rag_shared/rate_settings.py", "'employee' in actual"): LIMITS,
     ("rag_shared/rate_settings.py", "'upload' not in actual['employee']"): LIMITS,
 }
@@ -51,6 +44,16 @@ def _is_role_value(node: ast.AST | None, names: set[str]) -> bool:
     return isinstance(node, (ast.Constant, ast.Name, ast.Attribute, ast.Tuple, ast.List, ast.Set, ast.Dict)) and _names_a_role(node, names)
 
 
+def _is_account_role(node: ast.AST) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr == "role"
+
+
+def _compares_the_role(node: ast.Compare) -> bool:
+    sides = [node.left, *node.comparators]
+    others = [side for side in sides if not _is_account_role(side)]
+    return len(others) < len(sides) and not all(isinstance(side, ast.Constant) and (side.value is None or side.value in TALK) for side in others)
+
+
 def role_checks(source: str) -> set[str]:
     tree = ast.parse(source)
     names = set(KNOWN)
@@ -62,7 +65,7 @@ def role_checks(source: str) -> set[str]:
             names |= {target.id for target in targets if isinstance(target, ast.Name)}
     found = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Compare) and any(_names_a_role(side, names) for side in (node.left, *node.comparators)):
+        if isinstance(node, ast.Compare) and (_compares_the_role(node) or any(_names_a_role(side, names) for side in (node.left, *node.comparators))):
             found.add(ast.unparse(node))
         elif isinstance(node, ast.Subscript) and ast.unparse(node.slice).endswith(".role") and _names_a_role(node.value, names):
             found.add(ast.unparse(node))
@@ -93,10 +96,11 @@ def test_document_management_never_looks_at_the_role(path):
     "TEAM = ('ADMIN', 'DEPT_MANAGER')\nok = ctx.role in TEAM", "ok = {'ADMIN': 'all'}[ctx.role]", "ok = {'ADMIN': 'all'}.get(ctx.role)", "ok = policy.ADMIN == ctx.role",
     "TEAM = frozenset({'ADMIN', 'DEPT_MANAGER'})\nok = ctx.role in TEAM", "TEAM: tuple[str, ...] = ('ADMIN',)\nok = ctx.role in TEAM",
     "TEAM: frozenset[str] = frozenset(('ADMIN',))\nok = ctx.role in TEAM", "TEAM = tuple(set(['EMPLOYEE']))\nok = ctx.role not in TEAM",
-    "match ctx.role:\n    case 'ADMIN': pass"])
+    "match ctx.role:\n    case 'ADMIN': pass", "ok = ctx.role in request_policy(request, 'admin_features').ontology.roles", "ok = who.ctx.role != other"])
 def test_the_search_catches_other_ways_to_write_it(source):
     assert role_checks(source)
 
 
-def test_a_role_list_from_the_settings_is_not_a_role_name():
-    assert not role_checks("ok = ctx.role in request_policy(request, 'admin_features').ontology.roles")
+@pytest.mark.parametrize("source", ["ok = has_role(ctx, policy.ontology.roles)", "ok = ctx.role is None", "ok = turn.role == 'user'"])
+def test_asking_the_one_function_is_not_a_comparison(source):
+    assert not role_checks(source)

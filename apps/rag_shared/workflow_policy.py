@@ -14,6 +14,7 @@ from rag_shared.policy.who import ANY, own_dept
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions
 
 REVIEWS = (Action.APPROVE, Action.REJECT)
+_UPLOAD_ACTIONS = (*UPLOADS.values(), Action.CHANGE_DOC_TYPE, *PUBLISHES.values())
 REVIEW_REASONS = ("low_confidence", "sensitive_dept", "manual_review")
 _OWN_UPLOAD = {Action.APPROVE: "본인이 올린 문서는 직접 승인할 수 없습니다.", Action.REJECT: "본인이 올린 문서는 직접 반려할 수 없습니다."}
 
@@ -115,6 +116,6 @@ def capabilities_for(policy: UploadReviewPermissions, who: Reader) -> dict[str, 
         "can_review": bool(reviews),
         "is_designated_reviewer": any(rule.who.users != ANY for rule in reviews),
         "can_self_approve": bool(reviews) and not policy.denied_on_own(ctx, Action.APPROVE),
-        "upload_rules": [{"actions": [action for action in rule.actions if action not in REVIEWS], "dept_owners": _dept_owners(rule, ctx),
+        "upload_rules": [{"actions": [action for action in rule.actions if action in _UPLOAD_ACTIONS], "dept_owners": _dept_owners(rule, ctx),
                           "doc_types": list(rule.doc_types), "security_levels": list(rule.security_levels)} for rule in uploads],
     }

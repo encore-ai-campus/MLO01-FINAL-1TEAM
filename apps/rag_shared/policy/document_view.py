@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy.protection import ADMIN, GRADE_A, Gate, withheld
-from rag_shared.policy.who import own_dept, who_is
+from rag_shared.policy.who import has_role, own_dept, who_is
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
 from rag_shared.sql import Sql, joined
 
@@ -49,7 +49,7 @@ def _merged(rows: Iterable[tuple[tuple[str, ...] | None, tuple[str, ...] | None]
 class Viewer:
     """한 사람이 볼 수 있는 문서의 범위."""
     groups: tuple[Group, ...]  # 하나라도 맞으면 닿음. 공개 문서의 묶음은 늘 있음
-    grade_a: tuple[str, ...]  # A급이 열리는 부서. 비면 A급을 못 봄
+    grade_a: tuple[str, ...] | None  # A급이 열리는 부서. 비면 A급을 못 봄, None 은 모든 부서
 
     @property
     def every_dept(self) -> bool:
@@ -76,11 +76,13 @@ def _codes(names: Iterable[str], ctx: AuthContext) -> tuple[str, ...]:
 
 
 def viewer(ctx: AuthContext, policy: "DocumentViewPermissions") -> Viewer:
-    """회사 규칙에서 이 사람에게 맞는 줄을 모음. 사람이 아닌 토큰 · 비로그인 · 승인 전은 규칙과 상관없이 정해져 있음."""
+    """회사 규칙에서 이 사람에게 맞는 줄을 모음. 전사 관리자는 모든 문서. 사람이 아닌 토큰 · 비로그인 · 승인 전은 규칙과 상관없이 정해져 있음."""
     if ctx.principal_type == "system":
         return Viewer((Group(("PUBLIC", "ALL_EMP"), None),), ())
     if not (ctx.principal_type == "user" and ctx.status == "ACTIVE"):
         return Viewer((Group(("PUBLIC",), None),), ())  # 비로그인, 승인 전(PENDING · REVISION_REQ · REJECTED)
+    if has_role(ctx):
+        return Viewer((EVERY_DEPT,), None)
     rows = [(None if rule.allowed_depts == "all" else _codes(rule.allowed_depts, ctx), rule.doc_types) for rule in policy.rules if who_is(rule.who, ctx)]
     return Viewer(_merged([(("PUBLIC",), None), *rows]), tuple(dict.fromkeys(_codes(GRADE_A_READERS.get(ctx.role, ()), ctx))))
 
@@ -106,7 +108,7 @@ def can_view(v: Viewer, doc: Mapping[str, Any]) -> bool:
     """`doc` 은 문서의 `security_level` · `allowed_depts` · `doc_type`. 종류를 모르면(None) 종류를 가리지 않는 묶음에만 듦."""
     if not any(_reaches(group, doc) for group in v.groups):
         return False
-    return not withheld(doc["security_level"]) or not set(v.grade_a).isdisjoint(doc["allowed_depts"])
+    return not withheld(doc["security_level"]) or v.grade_a is None or not set(v.grade_a).isdisjoint(doc["allowed_depts"])
 
 
 def version_level(meta: Mapping[str, Any], document_level: str) -> str:
@@ -145,7 +147,9 @@ def _group_sql(group: Group, d: str) -> Sql:
 def view_sql(v: Viewer, d: str = "d") -> Sql:
     """`can_view` 와 같은 조건. `d` 는 문서 표의 별칭. 앞에 `NOT` 을 붙여도 되게 괄호로 묶어 냄."""
     grade = Sql(f"{d}.security_level <> '{GRADE_A}'")
-    if v.grade_a:
+    if v.grade_a is None:
+        grade = Sql("TRUE")
+    elif v.grade_a:
         grade = Sql("(") + grade + Sql(f" OR {d}.allowed_depts && $?::text[])", (list(v.grade_a),))
     if v.every_dept:
         return grade
@@ -160,9 +164,9 @@ def not_view_sql(v: Viewer, d: str = "d") -> Sql:
 
 
 def passes_unseen(gate: Gate, ctx: AuthContext) -> bool:
-    """볼 수 없는 문서라도 이 갈래를 지나가는 사람인지: 관리 목록(14차 37줄)과 검수(19차 36줄)의 시스템 관리자뿐. 부서 관리자는 소관이어도 아님(19차 39줄).
+    """볼 수 없는 문서라도 이 갈래를 지나가는 사람인지: 관리 목록(14차 37줄)과 검수(19차 36줄)의 시스템 관리자, 그리고 전사 관리자. 부서 관리자는 소관이어도 아님(19차 39줄).
     읽기 · 파생(READ · DERIVE)은 지나갈 사람이 없어 표에 없음(KeyError)."""
-    admin = ctx.role == ADMIN
+    admin = has_role(ctx, (ADMIN,))
     return {Gate.CREATE: True, Gate.HANDLE: False, Gate.REVIEW: admin, Gate.RECORD: admin}[gate]
 
 

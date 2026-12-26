@@ -14,7 +14,7 @@ from pydantic import AfterValidator
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy.document_view import Reader, can_view, passes_unseen
 from rag_shared.policy.protection import Gate, denial_reason, needs_admin
-from rag_shared.policy.who import ANY, Depts, DocType, PolicyModel, ScopeWord, SecurityLevel, Who, listed, own_dept, who_is
+from rag_shared.policy.who import ANY, CEO, Depts, DocType, PolicyModel, ScopeWord, SecurityLevel, Who, has_role, listed, own_dept, who_is
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
 
 
@@ -71,6 +71,11 @@ class Rule(PolicyModel):
     security_levels: Annotated[tuple[SecurityLevel, ...], AfterValidator(listed)] = SECURITY_LEVELS
 
 
+# 전사 관리자의 규칙: 모든 행위 · 모든 문서. 회사가 적는 규칙이 아니라 검증을 지나지 않음(`CEO` 는 규칙에 적지 못함)
+EVERYTHING = Rule.model_construct(who=Who.model_construct(roles=(CEO,), depts=ANY, users=ANY), actions=tuple(Action), scope="all",
+                                  doc_types=DOC_TYPES, security_levels=SECURITY_LEVELS)
+
+
 @dataclass(frozen=True)
 class Granted:
     """한 사람에게 맞는 규칙만 추린 것."""
@@ -107,8 +112,9 @@ def hidden(level: Any) -> Decision:
 
 def granted(who: Reader, rules: Iterable[Rule]) -> Granted:
     ctx = who.ctx
-    active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
-    return Granted(who, tuple(rule for rule in rules if active and who_is(rule.who, ctx)))
+    if not (ctx.principal_type == "user" and ctx.status == "ACTIVE"):
+        return Granted(who, ())
+    return Granted(who, (EVERYTHING,) if has_role(ctx) else tuple(rule for rule in rules if who_is(rule.who, ctx)))
 
 
 def permitted(g: Granted, *actions: Action) -> bool:

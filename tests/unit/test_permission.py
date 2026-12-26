@@ -38,6 +38,15 @@ def test_every_action_has_a_gate():
     assert set(GATES) == set(Action) and RESTORES < CHANGES
 
 
+def test_the_company_administrator_is_not_written_in_any_rule_and_does_everything():
+    ceo = granted(default_reader(person("CEO", None)), ())
+    assert permitted(ceo, *Action) and not ceo.needs_dept and any_of(visible_clauses(ceo)) == Sql("TRUE")
+    for doc in (OPEN, A_FIN, A_HR):
+        assert allowed_actions(ceo, doc, MANAGE) == MANAGE
+        assert all(decide(ceo, action, doc, to(A_HR)) == Decision(True) for action in Action)
+    assert not permitted(granted(default_reader(person("CEO", "FIN", status="PENDING")), ()), *Action)
+
+
 def test_core_protection_is_asked_before_the_rules():
     """규칙이 없어도 숨길 문서는 숨김으로 답해야 403 으로 있다는 것이 드러나지 않음."""
     employee = person("EMPLOYEE", "FIN")
