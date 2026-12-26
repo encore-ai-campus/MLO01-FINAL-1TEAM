@@ -96,7 +96,7 @@ NOT_STATUS = [
     "반품할 수 있는 제품의 상태는?", "폐기 대상 물품의 상태는 어떻게 되나요?", "취소할 수 있는 주문의 상태는?", "공문의 처리 현황", "DCS 상태는?",
     "입사 2연차 됐나요?", "물품의 상태는?", "상품의 상태 알려줘", "구매품의 상태는?", "계약서 본문의 상태", "사업부문의 현황 알려줘",
     "법률고문의 승인 났나요?", "NCS 처리 현황", "화물 운반차 상태는?", "일반차 현황 알려줘", "분할합병가 승인 났나요?",
-    "수평연결재 처리 상태는?", "초기안 승인됐나요?", "선수금 반환불 처리 상태는?", "에티켓 상태는?", "부품 교환 처리 현황은?",
+    "수평연결재 처리 상태는?", "초기안 승인됐나요?", "선수금 반환불 처리 상태는?", "에티켓 상태는?", "공연티켓 현황 알려줘", "티켓 처리 상태 알려줘", "부품 교환 처리 현황은?",
     "주식교환 승인됐나요?", "정보 교환 현황 알려줘", "교환 신청 처리 상태 알려줘",
     # 개인 수치는 앞에서 막지 않음(협업안내 3.1절 "추후 판별 방식 보완 예정")
     "남은 연차 며칠이야?", "이번 달 실수령액 얼마야?", "올해 연말정산 환급액 얼마 나와?", "미정산 전표 있어?", "법인카드 얼마 썼어?"]
@@ -125,9 +125,10 @@ def test_a_longer_word_does_not_send_the_asker_to_a_wrong_menu(question):
     assert notices(question) == [RULES.groupware_guide_default]
 
 
-@pytest.mark.parametrize("question", ["교환 신청 처리 상태 알려줘", "주식 교환 신청 현황", "제품 교환 승인됐나요?"])
+@pytest.mark.parametrize("question", ["교환 신청 처리 상태 알려줘", "주식 교환 신청 현황", "제품 교환 승인됐나요?", "티켓 처리 상태 알려줘",
+                                      "공연티켓 현황 알려줘"])
 def test_a_word_with_many_meanings_is_searched_first_and_guided_only_without_evidence(question):
-    """교환: 고객의 교환 건일 수도, 주식 · 부품 교환일 수도 있어 앞에서 막지 않음."""
+    """교환은 고객의 교환 건일 수도 주식 · 부품 교환일 수도, 티켓은 문의 티켓일 수도 공연 티켓일 수도 있어 앞에서 막지 않음."""
     engine = FakeEngine(result([]))
     r = ask(engine, question=question)
     assert len(engine.queries) == 1 and [n.text for n in r.notices] == [CS]

@@ -23,7 +23,7 @@ class WordsThen(NamedTuple):
 class CaseStatus(NamedTuple):
     """처리 현황: 무엇 + 하는 일* + 상태(또는 됐나) 로 문장이 끝남."""
     sure: WordsThen    # 찾지 않고 바로 안내
-    unsure: WordsThen  # 뜻이 여럿인 말(교환). 찾은 뒤 근거가 없을 때만 안내
+    unsure: WordsThen  # 뜻이 여럿인 말(교환 · 티켓). 찾은 뒤 근거가 없을 때만 안내
 
 
 class Guide(NamedTuple):
