@@ -9,6 +9,7 @@ from test_api_rate_limits import isolated_db
 from test_retention_policy import FIXTURE_SQL, picks
 
 from rag_pipeline.jobs import __main__ as jobs, cleanup
+from rag_shared.policy_settings import DEFAULTS
 
 SUNDAY, MONDAY = date(2026, 12, 27), date(2026, 12, 28)
 PREPARE = MIGRATIONS.parents[1] / "releases" / "rag-v2.4.8.prepare.sql"
@@ -89,6 +90,45 @@ def test_job_results_and_rate_counters_older_than_the_limit_are_removed_once(sce
         assert await owner.fetchval("SELECT string_agg(doc_lineage_key, ',') FROM pipeline_job_result") == "job-89"
         assert await call("purge_rate_counters") == (jobs.OK, 1, 0)
         assert await call("purge_rate_counters") == (jobs.OK, 0, 0)
+    scenario(go)
+
+
+RUN = ('{"attempts": [], "evidence": [], "rewrite": "none", "sentences": null, "llm_error": null, "ms": {}, "versions": {}}')
+EVENT = """jsonb_build_object('trace_id', t, 'answered_at', '2026-12-26T09:00:00.000+09:00', 'result', 'insufficient', 'llm', 'none', 'docs', '[]'::jsonb)"""
+
+
+async def add_answers(owner, runs_days, pending_hours) -> None:
+    await owner.execute("TRUNCATE answer_run, answer_pending")
+    await owner.execute("INSERT INTO answer_run SELECT 'qa-' || md5(random()::text), now() - make_interval(days => d), $2::jsonb"
+                        " FROM unnest($1::int[]) d", runs_days, RUN)
+    await owner.execute(f"INSERT INTO answer_pending SELECT t, (SELECT user_id FROM user_account LIMIT 1), NULL, now() - make_interval(hours => h), {EVENT},"
+                        " $2::jsonb FROM (SELECT h, 'qa-' || md5(random()::text) AS t FROM unnest($1::int[]) h) p", pending_hours, RUN)
+
+
+def test_answer_records_go_after_the_time_the_company_set(scenario):
+    default = DEFAULTS["answer_record"]
+
+    async def go(owner, call):
+        # 설정이 없으면 DB 함수의 기본값 = 코드의 기본값
+        await add_answers(owner, [0, default.keep_days - 1, default.keep_days + 1], [0, default.pending_hours - 1, default.pending_hours + 1])
+        assert await call("purge_answer_runs") == (jobs.OK, 1, 0) and await call("purge_answer_pending") == (jobs.OK, 1, 0)
+        assert await call("purge_answer_runs") == (jobs.OK, 0, 0) and await call("purge_answer_pending") == (jobs.OK, 0, 0)
+        for value, gone in (('{"mode": "feedback_only", "pending_hours": 2, "keep_days": 7}', (1, 1)), ('{"mode": "off", "pending_hours": 2, "keep_days": 7}', (1, 3))):
+            await owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('answer_record', $1::jsonb)"
+                                " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value", value)
+            await add_answers(owner, [0, 6, 8], [0, 1, 3])
+            assert (await call("purge_answer_runs"), await call("purge_answer_pending")) == ((jobs.OK, gone[0], 0), (jobs.OK, gone[1], 0))
+    scenario(go)
+
+
+@pytest.mark.parametrize("name", ["purge_answer_runs", "purge_answer_pending"])
+def test_wrong_answer_record_value_deletes_nothing(scenario, name):
+    async def go(owner, call):
+        await add_answers(owner, [400], [400])
+        await drop_setting_checks(owner, "answer_record")
+        await owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('answer_record', '{\"mode\": \"off\"}')")
+        assert await call(name) == (jobs.MISCONFIGURED, 0, 0)
+        assert await owner.fetchval("SELECT (SELECT count(*) FROM answer_run) + (SELECT count(*) FROM answer_pending)") == 2
     scenario(go)
 
 
