@@ -36,7 +36,6 @@ from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
 from rag_shared.policy.document_view import Reader, can_view
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
-from rag_shared.policy.protection import denial_reason
 from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
@@ -165,12 +164,13 @@ def _check_access(
     문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄(단, 소관 부서 말고도 규칙에 없으면 403 이 먼저).
     정책 판정과 새 판의 소관 부서 · 열람 값 불변 검사를 거쳐 `requires_review` 와 접수 때 확정한 열람 범위
     (`security_level` · `allowed_depts`, 등급을 적지 않은 새 판은 그때 문서 등급)를 돌려줍니다. 워커는 이 범위보다 넓게 게시하지 않음."""
-    if mode == "new_version" and not _can_see(who, existing):
-        reason = denial_reason(existing.security_level) if existing else "not_found"
-        raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
     now = existing if mode == "new_version" else None
+    if mode == "new_version" and now is None:
+        raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", "not_found")
     level = now.security_level if now is not None and meta.get("security_level") in (None, "") else security_level(meta)
     answer = evaluate_upload(policy, granted(who, policy.rules), {**meta, "security_level": level}, now and asdict(now), always_review)
+    if answer.hidden:  # 없는 문서와 같은 답. 까닭은 감사에만
+        raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", answer.refused)
     if mode == "new" and existing and answer.refused != "role_required":
         raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
     if answer.refused:
