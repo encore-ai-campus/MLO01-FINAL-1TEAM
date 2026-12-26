@@ -12,9 +12,8 @@ from rag_api.contracts.documents_admin import (
     RejectVersionRequest,
     UnpublishRequest,
 )
+from rag_api.documents.admin.access import Access, VIA_REVIEW, _review_access, valid_pending_doc_type
 from rag_api.documents.admin.common import (
-    VIA_REVIEW,
-    Access,
     _conflict,
     _fetch_managed,
     _fetch_reviewed,
@@ -25,11 +24,9 @@ from rag_api.documents.admin.common import (
     _iso_kst,
     _pending_reason_from_header,
     _reload,
-    _review_access,
     _review_version_changed,
-    build_document,
-    valid_pending_doc_type,
 )
+from rag_api.documents.admin.view import build_document
 from rag_api.documents.service import not_found
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit

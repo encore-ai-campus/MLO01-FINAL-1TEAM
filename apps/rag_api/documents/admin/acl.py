@@ -11,15 +11,9 @@ from rag_api.contracts.documents_admin import (
     AdminDocumentResponse,
     DiscoverableRequest,
 )
-from rag_api.documents.admin.common import (
-    Access,
-    _ACL_KEYS,
-    _conflict,
-    _fetch_managed,
-    _reload,
-    _validate_grade_depts,
-    build_document,
-)
+from rag_api.documents.admin.access import Access
+from rag_api.documents.admin.common import _ACL_KEYS, _conflict, _fetch_managed, _reload, _validate_grade_depts
+from rag_api.documents.admin.view import build_document
 from rag_api.settings import departments as dept_store
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit

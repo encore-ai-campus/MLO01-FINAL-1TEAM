@@ -1,43 +1,25 @@
-"""문서 관리 API 공용 SQL · 요청자의 권한 · 판/문서 빌더 · 검증 헬퍼(documents_admin.md §2~§7).
+"""문서 관리 API 공용 SQL · 문서 읽기 · 검증 헬퍼(documents_admin.md §2~§7). 권한은 `access`, 응답 만들기는 `view`.
 
 문서 · 청크를 읽는 모든 문서 관리 SQL 상수 12종은 이 모듈에만 위치하며,
 READS_DOCS 대상 SQL 은 모두 `{scope}`(회사 규칙으로 보이는 문서, `manageable_docs`)를 강제합니다.
 """
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from difflib import SequenceMatcher
-from typing import Any, NamedTuple, get_args
+from typing import Any
 
-from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
-from rag_api.contracts.documents_admin import (
-    AdminDocument,
-    CurrentVersionSummary,
-    DiffHunk,
-    DocumentFlags,
-    PendingVersionSummary,
-)
-from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, not_found, version_level
-from rag_api.knowledge_engine.acl import visible_set
-from rag_api.shared.reasons import check_reason  # noqa: F401
+from rag_api.contracts.documents_admin import DiffHunk
+from rag_api.documents.admin.access import Access, manageable_docs
+from rag_api.documents.service import HEAD_CHARS, not_found
 from rag_shared.current_version import KST
-from rag_shared.policy import permission
-from rag_shared.policy.permission import Action, Decision, Granted, covers, decide
-from rag_shared.policy.permission_sql import any_of, visible_clauses
-from rag_shared.policy.protection import Gate, blocks, is_outside, passes_outside
-from rag_shared.policy_settings.document_permissions import ManageAction
-from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
-from rag_shared.review_cycle import review_due_on
-from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, _grade_fits_depts, approval_scope_fits
+from rag_shared.policy.permission import Action, decide
+from rag_shared.source_check import SECURITY_LEVELS, _grade_fits_depts
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
-from rag_shared.workflow_policy import REVIEW_REASONS, DocumentWorkflowPolicy, evaluate_review
+from rag_shared.workflow_policy import REVIEW_REASONS
 
 _CLASSIFY_REASONS = REVIEW_REASONS
-_MANAGE_ACTIONS = tuple(map(Action, get_args(ManageAction)))
-_VIA = {Action.ROLLBACK: "rollback", Action.REACTIVATE: "reactivate", Action.UPDATE_ACL: "acl", Action.CHANGE_OWNER: "acl"}  # 막혔을 때 감사의 길. 그 밖의 관리 행위는 `manage`
-VIA_REVIEW = "review"  # 행위가 아닌 길: 상세 · 변경점 · 승인 · 반려 · 복원 결과
 _ACL_KEYS = frozenset({"security_level", "allowed_depts", "is_discoverable", "dept_owner"})
 
 LIST_DOCS_SQL = """
@@ -137,49 +119,6 @@ WHERE {scope} AND r.job_id = {job_id} AND r.job_type = 'restore'
 """
 
 
-@dataclass(frozen=True)
-class Access:
-    """요청자와, 이 요청에 고정한 회사 규칙 가운데 그 사람에게 맞는 것."""
-    ctx: AuthContext
-    manage: Granted  # 문서 관리 규칙
-    review: Granted  # 검수 규칙(역할 · 지정 검수자)
-    workflow: DocumentWorkflowPolicy  # 자기 승인 금지
-    trace_id: str
-    ip: str | None = None
-
-    def reviews(self, doc: Mapping[str, Any]) -> bool:
-        """검수 규칙이 이 문서에 닿고, 핵심 보호가 숨기지 않음(검수 대기 판이 있는지는 부르는 쪽이 봄)."""
-        return any(covers(rule, self.ctx, doc) for rule in self.review.rules) and not blocks(Gate.RECORD, self.ctx, doc)
-
-    def hide(self, pool, doc_id: str, via: str, reason: str = "grade_a_denied") -> ApiError:
-        """핵심 보호가 숨기는 문서: `acl_denied` 를 남기고, 던질 오류는 없는 문서와 같은 404."""
-        audit_later(pool, self.trace_id, self.ctx.user_id, denial_detail(self.ctx, doc_id, via, reason, self.trace_id), self.ip)
-        return not_found()
-
-    def refuse(self, pool, doc_id: str, action: Action, refused: Decision) -> ApiError:
-        """던질 오류. 보이는 문서면 403 이고, 규칙이 아니라 핵심 보호가 막았을 때만 감사에 남김."""
-        hidden = self.hide(pool, doc_id, _VIA.get(action, "manage")) if refused.reason == "grade_a_denied" else None
-        return hidden if hidden and refused.hidden else ApiError(403, "ROLE_REQUIRED", "이 문서에 이 일을 할 권한이 없습니다.")
-
-
-def manageable_docs(who: Access, *, review: bool, pending: bool = True, protect: bool = True) -> Sql:
-    """이 사람에게 보이는 문서(`{scope}`): 관리 규칙의 문서, `review` 면 검수 규칙의 문서도(`pending` 이면 검수 대기 판이 있는 것만).
-
-    `protect=False` 는 문서 하나를 부르는 자리만: 소속 밖 A급을 읽은 뒤에 막고 감사를 남김."""
-    found = visible_clauses(who.manage, protect=protect)
-    if review:
-        waiting = " AND EXISTS (SELECT 1 FROM document_version pv WHERE pv.doc_id = d.doc_id AND pv.version_status = 'pending_review')"
-        found += [Sql("(") + clause + Sql(waiting + ")") if pending else clause
-                  for clause in visible_clauses(who.review, protect=protect) if clause not in found]
-    return any_of(found)
-
-
-def allowed_actions(who: Access, doc: Mapping[str, Any], *, pending: bool) -> list[str]:
-    """이 문서에 할 수 있는 관리 행위(화면의 버튼). 권한만 말하고 문서의 상태는 안 봄. 검수하느라 보이는 문서는 `browse` 뿐."""
-    found = permission.allowed_actions(who.manage, doc, _MANAGE_ACTIONS)
-    return found or (["browse"] if pending and who.reviews(doc) else [])
-
-
 def _to_kst(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
@@ -206,38 +145,6 @@ def _meta_date(value: Any) -> date | None:
         except ValueError:
             return None
     return None
-
-
-class ReviewAccess(NamedTuple):
-    blocked: bool  # 404 + acl_denied(via=review)
-    reason: str | None  # 소속 밖 A급이면 grade_a_denied, 머리말을 못 읽으면 header_unreadable(통과한 ADMIN 도 값이 있음 → 변경점 doc_view)
-
-
-def _review_access(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> ReviewAccess:
-    """검수 화면(변경점 · 반려 · 승인) 권한: 문서의 지금 열람 값과 대상 판 머리말(`target["head"]`, HEAD_CHARS 자)의 열람 값을 둘 다 봄.
-    어느 한쪽이든 소속 밖 A급이거나 머리말을 못 읽으면(닫힘 쪽) `Gate.REVIEW` 를 지나가는 사람(ADMIN)만 통과. 판의 등급은 `version_level`(머리말에 없으면 문서 등급),
-    A급 판의 열람 부서는 머리말 `allowed_depts`(문자열 목록이 아니면 못 읽음). `meta` 는 부르는 쪽이 이미 읽은 `target["head"]` 의 머리말."""
-    if meta is None:
-        meta = split_header(target["head"])[0]
-    allowed = meta.get("allowed_depts")
-    readable = isinstance(allowed, list) and all(isinstance(a, str) for a in allowed)
-    if is_outside(ctx, doc["security_level"], doc["allowed_depts"]):
-        reason = "grade_a_denied"
-    elif not meta:
-        reason = "header_unreadable"
-    elif is_outside(ctx, version_level(meta, doc["security_level"]), allowed if readable else ()):
-        reason = "grade_a_denied" if readable else "header_unreadable"
-    else:
-        reason = None
-    return ReviewAccess(reason is not None and not passes_outside(Gate.REVIEW, ctx), reason)
-
-
-def can_view_rejection(who: Access, doc: Mapping[str, Any]) -> bool:
-    """반려 이력 공개 범위(22차 3-1 · P1-1): 규칙이 허용하고, 그 문서를 볼 수 있을 때."""
-    if not decide(who.manage, Action.VIEW_REJECTIONS, doc).allowed:
-        return False
-    depts = visible_set(who.ctx)
-    return depts is None or bool(set(depts) & set(doc["allowed_depts"]))
 
 
 def _is_current_version(doc_row: Mapping[str, Any], ver: Mapping[str, Any], today: date) -> bool:
@@ -270,129 +177,8 @@ def _classify_reason(meta: Mapping[str, Any], fallback_reason: str | None) -> st
     return fallback_reason if fallback_reason in _CLASSIFY_REASONS else None
 
 
-def valid_pending_doc_type(meta: Mapping[str, Any]) -> str | None:
-    """P1-2 이중 doc_type 검사용: 유효한 DOC_TYPES 값만 반환해 깨진 머리말은 워커(DATA:HEADER_INVALID)나 반려로 넘긴다."""
-    raw = meta.get("doc_type")
-    return raw if isinstance(raw, str) and raw in DOC_TYPES else None
-
-
-def check_can_view_version(who: Access, doc: Mapping[str, Any], target: Mapping[str, Any]) -> None:
-    """검수하려고 판을 볼 수 있는지(변경점 · 바뀐 글 받기). 아니면 403. 문서 종류는 그 판의 머리말에서."""
-    meta, _ = split_header(target["raw_markdown"] or "")
-    decision = evaluate_review(who.workflow, who.ctx, doc, pending_doc_type=valid_pending_doc_type(meta),
-                               uploaded_by=target["uploaded_by"], action="view")
-    if not decision.allowed:
-        raise ApiError(403, decision.error_code, decision.message)
-
-
 def _pending_reason_from_header(ver: Mapping[str, Any], fallback_reason: str | None) -> str | None:
     return _classify_reason(split_header(ver["head"])[0], fallback_reason)
-
-
-def build_document(
-    doc_row: Mapping[str, Any],
-    versions: Sequence[Mapping[str, Any]],
-    today: date,
-    cycle: DocumentReviewCycle,
-    *,
-    who: Access | None = None,
-    pending_meta: Mapping[str, Any] | None = None,
-) -> AdminDocument:
-    """문서 행 + 판 목록 → 명세 §2 공통 문서 모양. `who` 가 있으면 그 사람이 할 수 있는 일을 채움.
-    `pending_meta` 는 부르는 쪽이 이미 읽은 대기 판의 머리말."""
-    current_row = _find_current(doc_row, versions, today)
-    pending_row = _find_pending(versions)
-
-    current = (
-        CurrentVersionSummary(
-            version_id=current_row["version_id"],
-            doc_version=current_row["doc_version"],
-            effective_from=current_row["effective_from"],
-            effective_to=current_row["effective_to"],
-        )
-        if current_row is not None
-        else None
-    )
-
-    pending = None
-    if pending_row is not None:
-        p_meta = split_header(pending_row["head"])[0] if pending_meta is None else pending_meta
-        rec_owner = p_meta.get("dept_owner")
-        if not isinstance(rec_owner, str) or not rec_owner.strip():
-            rec_owner = doc_row["dept_owner"]
-        can_approve = approval_scope_fits(doc_row, p_meta)  # 문서 열람 값이 대기 판보다 넓으면 승인 접수가 409
-        can_reject = True
-        if who is not None:
-            p_doc_type = valid_pending_doc_type(p_meta)
-            uploaded_by = pending_row["uploaded_by"] if "uploaded_by" in pending_row else None
-            # 검수 화면 권한(_review_access)에 막히는 대기 판은 버튼도 false(눌러도 404)
-            reviewable = not _review_access(who.ctx, doc_row, pending_row, p_meta).blocked
-            approvable = reviewable and can_approve
-            can_approve = approvable and evaluate_review(
-                who.workflow, who.ctx, doc_row, pending_doc_type=p_doc_type, uploaded_by=uploaded_by, action="approve").allowed
-            can_reject = reviewable and evaluate_review(
-                who.workflow, who.ctx, doc_row, pending_doc_type=p_doc_type, uploaded_by=uploaded_by, action="reject").allowed
-        pending = PendingVersionSummary(
-            version_id=pending_row["version_id"],
-            doc_version=pending_row["doc_version"],
-            review_reason=_classify_reason(p_meta, doc_row["review_reason"]),
-            recommended_dept_owner=rec_owner,
-            effective_from=pending_row["effective_from"],
-            uploaded_at=_to_kst(pending_row["created_at"]),
-            can_approve=can_approve,
-            can_reject=can_reject,
-            source_format=pending_row["source_format"],
-            warnings=pending_row["convert_warnings"],
-        )
-
-    has_archived_or_expired = any(
-        v["version_status"] == "archived"
-        or (v["version_status"] == "active" and v["effective_to"] is not None and v["effective_to"] < today)
-        for v in versions
-    )
-    if current_row is not None:
-        state = "published"
-    elif doc_row["is_abandoned"]:
-        state = "abandoned"
-    elif has_archived_or_expired:
-        state = "unpublished"
-    elif pending_row is not None:
-        state = "review_new"
-    elif versions and all(v["version_status"] == "rejected" for v in versions):
-        state = "draft"
-    else:
-        state = "unpublished"
-
-    verify_due_on: date | None = None
-    expiring = False
-    unverified = False
-    if current_row is not None:
-        verify_due_on = review_due_on({**doc_row, "created_at": current_row["created_at"], "head": current_row["head"]}, cycle)
-        unverified = verify_due_on < today
-        expiring = (
-            current_row["effective_to"] is not None
-            and current_row["effective_to"] <= today + timedelta(days=cycle.expiry_notice_days)
-        )
-
-    return AdminDocument(
-        doc_id=doc_row["doc_id"],
-        title=doc_row["title"],
-        doc_type=doc_row["doc_type"],
-        dept_owner=doc_row["dept_owner"],
-        security_level=doc_row["security_level"],
-        allowed_depts=list(doc_row["allowed_depts"]),
-        is_discoverable=doc_row["is_discoverable"],
-        state=state,
-        current=current,
-        pending=pending,
-        review_reason=doc_row["review_reason"],
-        last_verified_at=_to_kst(doc_row["last_verified_at"]),
-        verify_due_on=verify_due_on,
-        flags=DocumentFlags(expiring=expiring, unverified=unverified),
-        allowed_actions=[] if who is None else allowed_actions(who, doc_row, pending=pending_row is not None),
-        abandoned_at=_to_kst(doc_row["abandoned_at"]),
-        updated_at=_to_kst(doc_row["updated_at"]),
-    )
 
 
 def diff_markdown(base_body: str | None, target_body: str) -> list[DiffHunk]:

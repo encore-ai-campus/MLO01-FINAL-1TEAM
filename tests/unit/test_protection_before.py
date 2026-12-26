@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 from rag_api.auth.context import AuthContext
-from rag_api.documents.admin.common import _review_access
+from rag_api.documents.admin.access import _review_access
 from rag_api.documents.service import header_allows
 from rag_api.knowledge_engine.acl import acl_predicate, visible_predicate, visible_set
 from rag_pipeline.document_lookup import DocInfo

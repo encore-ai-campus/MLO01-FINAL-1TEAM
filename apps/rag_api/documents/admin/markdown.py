@@ -9,15 +9,8 @@ from typing import Any
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
-from rag_api.documents.admin.common import (
-    DIFF_VERSION_SQL,
-    GET_DOC_SQL,
-    Access,
-    _review_access,
-    _review_version_changed,
-    check_can_view_version,
-    manageable_docs,
-)
+from rag_api.documents.admin.access import Access, _review_access, check_can_view_version, manageable_docs
+from rag_api.documents.admin.common import DIFF_VERSION_SQL, GET_DOC_SQL, _review_version_changed
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
 from rag_api.knowledge_engine.acl import visible_set
 from rag_shared.policy import denial_reason

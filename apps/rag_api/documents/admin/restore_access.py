@@ -6,7 +6,8 @@ from typing import Any
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import RestoreAccess, RestoreAccessChange
-from rag_api.documents.admin.common import _conflict, valid_pending_doc_type
+from rag_api.documents.admin.access import valid_pending_doc_type
+from rag_api.documents.admin.common import _conflict
 from rag_shared.policy import ACCESS_KEYS, keeps_access, restored_access, version_scope
 from rag_shared.policy.protection import Gate, blocks
 from rag_shared.version_header import own_header

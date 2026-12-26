@@ -20,6 +20,15 @@ from rag_api.contracts.documents_admin import (
     VersionDiffResponse,
     VersionRejection,
 )
+from rag_api.documents.admin.access import (
+    Access,
+    VIA_REVIEW,
+    _review_access,
+    can_view_rejection,
+    check_can_view_version,
+    manageable_docs,
+    valid_pending_doc_type,
+)
 from rag_api.documents.admin.common import (
     DETAIL_VERSIONS_SQL,
     DIFF_VERSION_SQL,
@@ -27,23 +36,16 @@ from rag_api.documents.admin.common import (
     LIST_DOCS_SQL,
     RESTORE_JOB_SQL,
     VERSIONS_FOR_DOCS_SQL,
-    VIA_REVIEW,
-    Access,
     _classify_reason,
     _escape_like,
     _find_pending,
     _is_current_version,
     _meta_date,
-    _review_access,
     _review_version_changed,
     _to_kst,
-    build_document,
-    can_view_rejection,
-    check_can_view_version,
     diff_markdown,
-    manageable_docs,
-    valid_pending_doc_type,
 )
+from rag_api.documents.admin.view import build_document
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
 from rag_shared import audit
 from rag_shared.current_version import today_kst
