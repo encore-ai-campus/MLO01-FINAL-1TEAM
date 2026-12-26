@@ -9,7 +9,8 @@ from rag_pipeline import ingestion
 from rag_pipeline.document_lookup import DocInfo
 from rag_shared.auth_context import AuthContext
 from rag_shared.errors import NOT_ALLOWED, ApiError
-from rag_shared.policy.permission import ALL_ROLES, Action, Rule, Who, covers, granted
+from rag_shared.policy.permission import Action, Rule, covers, granted
+from rag_shared.policy.who import ALL_ROLES, Who
 from rag_shared.policy.protection import denial_reason
 from rag_shared.policy_settings.document_workflow_policy import DesignatedReviewerRule, DocumentWorkflowPolicy, RoleReviewRule
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions, from_workflow_policy

@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import model_validator
 
 from rag_shared.policy import ADMIN
-from rag_shared.policy.permission import PolicyModel, ScopeWord, RoleName, check_unique
+from rag_shared.policy.who import PolicyModel, ScopeWord, RoleName, check_unique
 
 
 class AdminOnlyRoles(PolicyModel):

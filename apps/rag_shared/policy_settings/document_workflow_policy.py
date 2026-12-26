@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import StrictBool, model_validator
 
-from rag_shared.policy.permission import ALL_ROLES, DocType, PolicyModel, RoleName, ScopeWord, SecurityLevel, check_unique
+from rag_shared.policy.who import ALL_ROLES, DocType, PolicyModel, RoleName, ScopeWord, SecurityLevel, check_unique
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_TYPES, SECURITY_LEVELS
 
 UPLOAD_MODES = ("new", "new_version")

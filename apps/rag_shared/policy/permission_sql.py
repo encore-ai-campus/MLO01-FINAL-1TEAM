@@ -1,7 +1,8 @@
 """권한 규칙(`permission`)과 볼 수 있는지(`document_view`)를 목록의 SQL 조각으로 옮겨 적음. `d` 는 문서 표의 별칭."""
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy.document_view import Reader, passes_unseen, view_sql
-from rag_shared.policy.permission import Granted, Rule, own_dept
+from rag_shared.policy.permission import Granted, Rule
+from rag_shared.policy.who import own_dept
 from rag_shared.policy.protection import Gate
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
 from rag_shared.sql import Sql

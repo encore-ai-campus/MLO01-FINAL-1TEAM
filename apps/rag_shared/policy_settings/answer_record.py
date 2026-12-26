@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StrictInt
 
-from rag_shared.policy.permission import PolicyModel
+from rag_shared.policy.who import PolicyModel
 
 
 class AnswerRecordPolicy(PolicyModel):

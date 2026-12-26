@@ -8,7 +8,7 @@ from typing import Annotated
 from pydantic import Field, StrictInt, model_validator
 
 from rag_shared.upload_formats import CONVERTED, FORMATS, MARKDOWN, FormatName
-from rag_shared.policy.permission import PolicyModel, check_unique
+from rag_shared.policy.who import PolicyModel, check_unique
 
 
 class UploadFormatsPolicy(PolicyModel):

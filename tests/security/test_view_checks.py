@@ -31,8 +31,8 @@ ALLOWED = {
     ("rag_api/search/service.py", "t.dept_owner not in mine"): ORDER,
     ("rag_api/qa/service.py", "d not in visible"): "모두 볼 수 있다고 이미 판정한 문서 번호와 견줌",
     ("rag_api/ontology_requests/service.py", "$? = ANY(c.allowed_depts)"): "어느 용어의 변경을 요청할 수 있는지(자기 부서 몫). 출처를 볼 수 있는지는 `view_sql` 이 따로 봄",
-    ("rag_shared/policy/permission.py", "allowed == ANY"): "권한 규칙의 누가: 사람의 주 부서와 규칙을 견줌",
-    ("rag_shared/policy/permission.py", "value in allowed"): "권한 규칙의 누가: 사람의 주 부서와 규칙을 견줌",
+    ("rag_shared/policy/who.py", "allowed == ANY"): "권한 규칙의 누가: 사람의 주 부서와 규칙을 견줌",
+    ("rag_shared/policy/who.py", "value in allowed"): "권한 규칙의 누가: 사람의 주 부서와 규칙을 견줌",
     ("rag_api/documents/admin/acl.py", "set(new_depts) != set(old_depts)"): SAME,
     ("rag_pipeline/ingestion.py", "set(meta['allowed_depts']) != set(existing.allowed_depts)"): SAME,
     ("rag_pipeline/restore_request.py", "(doc['current_version_id'], doc['security_level'], sorted(doc['allowed_depts']), doc['is_discoverable'], current['effective_to'] if current else None)"

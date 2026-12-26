@@ -7,7 +7,7 @@ from typing import Annotated
 
 from pydantic import Field, StrictInt, model_validator
 
-from rag_shared.policy.permission import DocType, PolicyModel, check_unique
+from rag_shared.policy.who import DocType, PolicyModel, check_unique
 
 Months = Annotated[StrictInt, Field(ge=1, le=120)]
 

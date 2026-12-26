@@ -9,23 +9,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Literal, NamedTuple
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
+from pydantic import AfterValidator
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy.document_view import Reader, can_view, passes_unseen
 from rag_shared.policy.protection import Gate, denial_reason, needs_admin
-from rag_shared.source_check import DEPT_CODE_MAX, DOC_TYPES, SECURITY_LEVELS
-
-ALL_ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
-RoleName = Literal["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]
-DocType = Literal["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]
-SecurityLevel = Literal["A", "B", "C", "D"]
-ScopeWord = Literal["all", "own_dept"]
-ANY = ("*",)
-
-
-class PolicyModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+from rag_shared.policy.who import ANY, Depts, DocType, PolicyModel, ScopeWord, SecurityLevel, Who, listed, own_dept, who_is
+from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
 
 
 class Action(StrEnum):
@@ -64,48 +54,12 @@ JUDGED_WITH_VERSION = frozenset({Action.UPLOAD_VERSION, Action.PUBLISH_VERSION, 
 UPLOADS: Mapping[str, Action] = {"new": Action.UPLOAD_NEW, "new_version": Action.UPLOAD_VERSION}  # 올리는 방식(mode) → 행위
 PUBLISHES: Mapping[str, Action] = {"new": Action.PUBLISH_NEW, "new_version": Action.PUBLISH_VERSION}
 JUDGED_AFTER = ("doc_type", "security_level")  # 바뀐 뒤의 값도 규칙과 견주는 칸
-SCOPE_WORDS = ("all", "own_dept")
-
-
-def check_unique(values: tuple[str, ...], field: str) -> None:
-    if len(set(values)) != len(values):
-        raise ValueError(f"{field} must not contain duplicate values")
-
-
-def listed(values: tuple[str, ...]) -> tuple[str, ...]:
-    if not values:
-        raise ValueError("must not be empty")
-    if len(set(values)) != len(values):
-        raise ValueError("must not contain duplicate values")
-    if "*" in values and len(values) > 1:
-        raise ValueError("'*' must be the only value")
-    return values
-
-
-def _dept_code(code: str) -> str:
-    if code != code.strip() or "\x00" in code:
-        raise ValueError("department codes must be trimmed and without NUL")
-    if code in SCOPE_WORDS:  # 부서 이름으로 읽혀 아무 문서도 안 잡힘
-        raise ValueError(f"'{code}' is a scope word, not a department code")
-    return code
 
 
 def _named_depts(codes: tuple[str, ...]) -> tuple[str, ...]:
     if codes == ANY:
         raise ValueError("use 'all' instead of ['*']")
     return codes
-
-
-DeptCode = Annotated[str, StringConstraints(min_length=1, max_length=DEPT_CODE_MAX), AfterValidator(_dept_code)]
-Depts = Annotated[tuple[DeptCode, ...], AfterValidator(listed)]
-UserId = Annotated[str, StringConstraints(pattern=r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")]
-
-
-class Who(PolicyModel):
-    """세 칸이 모두 맞는 사람. 빈 목록은 모두에게 열리는 실수라 거부하고, 모두는 `*` 로 적음."""
-    roles: Annotated[tuple[RoleName, ...], AfterValidator(listed)]
-    depts: Depts = ANY  # 그 사람의 주 부서
-    users: Annotated[tuple[UserId, ...], AfterValidator(listed)] = ANY
 
 
 class Rule(PolicyModel):
@@ -115,11 +69,6 @@ class Rule(PolicyModel):
     scope: ScopeWord | Annotated[Depts, AfterValidator(_named_depts)]  # 문서의 소관 부서와 견줌
     doc_types: Annotated[tuple[DocType, ...], AfterValidator(listed)] = DOC_TYPES
     security_levels: Annotated[tuple[SecurityLevel, ...], AfterValidator(listed)] = SECURITY_LEVELS
-
-
-def own_dept(ctx: AuthContext) -> str | None:
-    """`own_dept` 규칙이 견줄 부서. 비었거나 공백뿐이면 없음."""
-    return ctx.dept_code if (ctx.dept_code or "").strip() else None
 
 
 @dataclass(frozen=True)
@@ -154,11 +103,6 @@ class Decision(NamedTuple):
 def hidden(level: Any) -> Decision:
     """볼 수 없는 문서나 판. `level` 은 그 등급."""
     return Decision(False, denial_reason(level), hidden=True)
-
-
-def who_is(who: Who, ctx: AuthContext) -> bool:
-    asked = ((who.roles, ctx.role), (who.depts, ctx.dept_code), (who.users, str(ctx.user_id)))
-    return all(allowed == ANY or value in allowed for allowed, value in asked)
 
 
 def granted(who: Reader, rules: Iterable[Rule]) -> Granted:

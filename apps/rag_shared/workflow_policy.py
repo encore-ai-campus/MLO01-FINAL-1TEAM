@@ -9,7 +9,8 @@ from uuid import UUID
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy.document_view import Reader
-from rag_shared.policy.permission import ANY, PUBLISHES, UPLOADS, Action, Granted, Rule, decide, granted, only_dept_missing, own_dept
+from rag_shared.policy.permission import PUBLISHES, UPLOADS, Action, Granted, Rule, decide, granted, only_dept_missing
+from rag_shared.policy.who import ANY, own_dept
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions
 
 REVIEWS = (Action.APPROVE, Action.REJECT)

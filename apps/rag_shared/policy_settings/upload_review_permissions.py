@@ -10,7 +10,8 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, StrictBool
 
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy.permission import ALL_ROLES, ANY, PUBLISHES, SCOPE_WORDS, UPLOADS, PolicyModel, Rule, Who, listed, who_is
+from rag_shared.policy.permission import PUBLISHES, UPLOADS, Rule
+from rag_shared.policy.who import ALL_ROLES, ANY, SCOPE_WORDS, PolicyModel, Who, listed, who_is
 from rag_shared.policy_settings.document_workflow_policy import DesignatedReviewerRule, DocumentWorkflowPolicy, RoleReviewRule
 
 UploadReviewAction = Literal["upload_new", "upload_version", "change_doc_type", "publish_new", "publish_version", "approve", "reject"]

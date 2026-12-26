@@ -6,7 +6,8 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import AfterValidator
 
-from rag_shared.policy.permission import PolicyModel, Rule, listed
+from rag_shared.policy.permission import Rule
+from rag_shared.policy.who import PolicyModel, listed
 
 ManageAction = Literal["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify", "set_discoverable",
                        "rollback", "reactivate", "update_acl", "change_owner"]

@@ -1,0 +1,64 @@
+"""규칙을 적는 말(회사 설정의 권한 규칙 공용): 누가(`Who`), 부서 · 역할 · 종류의 이름, 목록의 검사."""
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
+
+from rag_shared.auth_context import AuthContext
+from rag_shared.source_check import DEPT_CODE_MAX
+
+ALL_ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
+RoleName = Literal["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]
+DocType = Literal["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]
+SecurityLevel = Literal["A", "B", "C", "D"]
+ScopeWord = Literal["all", "own_dept"]
+ANY = ("*",)
+SCOPE_WORDS = ("all", "own_dept")
+
+
+class PolicyModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+def check_unique(values: tuple[str, ...], field: str) -> None:
+    if len(set(values)) != len(values):
+        raise ValueError(f"{field} must not contain duplicate values")
+
+
+def listed(values: tuple[str, ...]) -> tuple[str, ...]:
+    if not values:
+        raise ValueError("must not be empty")
+    if len(set(values)) != len(values):
+        raise ValueError("must not contain duplicate values")
+    if "*" in values and len(values) > 1:
+        raise ValueError("'*' must be the only value")
+    return values
+
+
+def _dept_code(code: str) -> str:
+    if code != code.strip() or "\x00" in code:
+        raise ValueError("department codes must be trimmed and without NUL")
+    if code in SCOPE_WORDS:  # 부서 이름으로 읽혀 아무 문서도 안 잡힘
+        raise ValueError(f"'{code}' is a scope word, not a department code")
+    return code
+
+
+DeptCode = Annotated[str, StringConstraints(min_length=1, max_length=DEPT_CODE_MAX), AfterValidator(_dept_code)]
+Depts = Annotated[tuple[DeptCode, ...], AfterValidator(listed)]
+UserId = Annotated[str, StringConstraints(pattern=r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")]
+
+
+class Who(PolicyModel):
+    """세 칸이 모두 맞는 사람. 빈 목록은 모두에게 열리는 실수라 거부하고, 모두는 `*` 로 적음."""
+    roles: Annotated[tuple[RoleName, ...], AfterValidator(listed)]
+    depts: Depts = ANY  # 그 사람의 주 부서
+    users: Annotated[tuple[UserId, ...], AfterValidator(listed)] = ANY
+
+
+def own_dept(ctx: AuthContext) -> str | None:
+    """`own_dept` 규칙이 견줄 부서. 비었거나 공백뿐이면 없음."""
+    return ctx.dept_code if (ctx.dept_code or "").strip() else None
+
+
+def who_is(who: Who, ctx: AuthContext) -> bool:
+    asked = ((who.roles, ctx.role), (who.depts, ctx.dept_code), (who.users, str(ctx.user_id)))
+    return all(allowed == ANY or value in allowed for allowed, value in asked)
