@@ -1,7 +1,14 @@
 """개인 · 실시간 물음의 안내(협업안내 v2.4 3.1절의 여섯 범주). 문구는 원문 표 그대로이고, 규정을 묻는 물음에는 붙지 않음."""
+import re
+import signal
+import time
+
 import pytest
-from fakes import FakeLLM
+from fakes import QA_SETTINGS, FakeLLM
 from test_qa import ANSWERABLE, STEPS, FakeEngine, ask, chunk, dictionary, enough, result, stats  # noqa: F401
+from test_qa import QA_DEPTS, RULES
+
+from rag_api.qa import service
 
 LEAVE = "개인별 잔여 연차 및 휴가 사용 내역은 사내 그룹웨어 [근태/휴가] 메뉴에서 확인해 주세요."
 PAY = "개인별 급여 및 급여명세서는 사내 그룹웨어 [급여명세서] 메뉴에서 확인해 주세요."
@@ -52,3 +59,54 @@ def test_a_question_about_the_rules_gets_no_personal_guide(question):
 def test_a_question_about_the_rules_is_searched_and_answered(enough, question):  # noqa: F811
     engine, llm = FakeEngine(result([chunk("A")])), FakeLLM()
     assert ask(engine, llm=llm, question=question).result == "answered" and len(engine.queries) == len(llm.calls) == 1
+
+
+PATTERNS = [*RULES.procedure_patterns, *RULES.personal_lookup_patterns, *RULES.case_status_patterns, *(p for p, _ in RULES.groupware_guides)]
+WORDS = sorted({word for p in PATTERNS for word in re.findall("[가-힣A-Za-z]+", p.pattern.replace("\\s", " ").replace("\\S", " "))})
+FULL = QA_SETTINGS.max_question_chars  # 500
+
+
+def filled(unit, tail):
+    return (unit * FULL)[:FULL - len(tail)] + tail
+
+
+def rule_time(question):
+    """한 물음을 규칙과 안내에 모두 견주는 시간(CPU). 다른 일이 바쁜 컴퓨터에서도 같게."""
+    started = time.process_time()
+    asked = service.analyze(question, RULES, QA_DEPTS.name_parts).text
+    assert [bool(p.search(asked)) for p, _ in RULES.groupware_guides]
+    return time.process_time() - started
+
+
+@pytest.fixture
+def stuck():
+    """되짚기가 끝나지 않는 규칙이 들어와도 시험이 멈추지 않고 실패하게."""
+    def give_up(*_):
+        raise TimeoutError("정규식이 끝나지 않음")
+    before = signal.signal(signal.SIGALRM, give_up)
+    signal.alarm(5)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, before)
+
+
+@pytest.mark.parametrize("text", [
+    *(f"{head}{gap * (FULL - len(head) - len(tail))}{tail}" for gap in (" ", "\n", "\u3000")
+      for head, tail in (("월급", "규정"), ("연차 며칠", "x"), ("휴가 신청 상태", "x"), ("신청한 건", "x"), ("출장비", "정산 됐어"))),
+    filled("가", ""), filled(" 가", "x"), filled("월급 얼마 ", "x"), filled("연차 며칠 썼어 ", "x"),
+    filled("휴가 신청 승인 결재 처리 진행 상태 ", "x"), filled("신청한 건 처리 상태 알려 줘 ", "x")])
+def test_the_longest_question_never_holds_up_the_server(stuck, text):
+    """규칙은 이벤트 루프에서 돌아 하나가 오래 걸리면 모든 요청이 멈춤. 공백 · 같은 글자 · 규칙의 말로 상한까지 채운 물음."""
+    assert len(text) == FULL
+    assert rule_time(text) < 0.05
+
+
+def test_every_word_of_the_rules_repeated_to_the_limit_is_quick(stuck):
+    for word in WORDS:
+        for text in (filled(word, "x"), filled(word + " ", "x")):
+            assert rule_time(text) < 0.05, text[:20]
+
+
+@pytest.mark.parametrize("spaced", ["  미정산   전표\n 있어? ", "올해 연말정산\t\t환급액  얼마  나와?"])
+def test_repeated_spaces_do_not_change_the_guide(spaced):
+    assert notices(spaced) == notices(" ".join(spaced.split())) != []

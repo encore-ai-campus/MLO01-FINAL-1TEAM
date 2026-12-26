@@ -41,6 +41,7 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Analysis:
+    text: str               # 견준 글: 이어진 공백을 하나로 줄인 질문
     procedure: bool         # 절차 질문 → graph_hybrid
     personal_lookup: bool   # 개인·실시간 조회 → 근거 부족 응답의 그룹웨어 안내에만 씀
     case_status: bool       # 특정 건의 처리 현황 조회 → 찾지 않고 근거 부족 + 그룹웨어 안내
@@ -49,11 +50,13 @@ class Analysis:
 
 def analyze(question: str, rules: Rules, name_parts: dict[str, tuple[str, ...]]) -> Analysis:
     """Query Analyzer(qa 계획 3.2). 패턴은 rules.yaml. 부서는 이름 조각 뒤에 부서·팀·세칙이 올 때(예: 영업부서 세칙).
-    개념·조항 번호 판별은 하지 않음 — ponytail: 쓰는 곳이 생기면(개념은 retrieve 가 맞춤)."""
+    개념·조항 번호 판별은 하지 않음 — ponytail: 쓰는 곳이 생기면(개념은 retrieve 가 맞춤).
+    이어진 공백을 줄인 글에 견줌: 긴 공백에서 정규식의 되짚기가 끝나지 않으면 앱 전체가 멈춤."""
+    question = " ".join(question.split())
     hit = lambda patterns: any(p.search(question) for p in patterns)
     depts = tuple(code for code, parts in name_parts.items()
                   if any(re.search(re.escape(p) + r"\s*(부서|팀|세칙)", question) for p in parts))
-    return Analysis(hit(rules.procedure_patterns), hit(rules.personal_lookup_patterns), hit(rules.case_status_patterns), depts)
+    return Analysis(question, hit(rules.procedure_patterns), hit(rules.personal_lookup_patterns), hit(rules.case_status_patterns), depts)
 
 
 def select_evidence(chunks: list[RetrievedChunk], n: int) -> list[RetrievedChunk]:
@@ -119,11 +122,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
 
     def current_guide() -> str:
         # 개인·실시간 조회·처리 현황의 근거 부족 응답에 붙이는 그룹웨어 안내. 원 질문 우선, 없으면 재작성 질문에서 매칭
-        for q_text in ((req.question, search_query) if search_query != req.question else (req.question,)):
-            hit = next((t for p, t in rules.groupware_guides if p.search(q_text)), None)
-            if hit is not None:
-                return hit
-        return rules.groupware_guide_default
+        asked = dict.fromkeys((orig_analysis.text, analysis.text))
+        return next((guide for text in asked for p, guide in rules.groupware_guides if p.search(text)), rules.groupware_guide_default)
 
     async def discoverable() -> list:
         """존재 공개 안내(03B 3.3). 근거 부족·답변 모두, 근거 건수와 관계없이(7차 회신 2.3절). 대상 판정(ACTIVE 비ADMIN)·
@@ -148,7 +148,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                                     suggested_questions=settings.qa_departments.ojt_questions.get(ctx.dept_code or "", []),
                                     related_laws=laws, status=status, trace_id=trace_id)
 
-    suggested = req.from_ojt or settings.qa_departments.suggests(ctx.dept_code, req.question)  # 화면이 알리지 않아도 A급을 뺌(22차 4-1)
+    suggested = req.from_ojt or settings.qa_departments.suggests(ctx.dept_code, orig_analysis.text)  # 화면이 알리지 않아도 A급을 뺌(22차 4-1)
     gate = Gate.DERIVE if suggested else Gate.READ
     doc_ids: tuple[str, ...] = ()
     if req.doc_ids:  # 고른 문서 안에서만(5-13). 볼 수 없거나 현행이 아닌 문서는 알리지 않고 뺌
@@ -195,7 +195,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     if search_query != req.question:
         rewritten_analysis = analyze(search_query, rules, settings.qa_departments.name_parts)
         analysis = Analysis(
-            procedure=orig_analysis.procedure or rewritten_analysis.procedure,
+            text=rewritten_analysis.text, procedure=orig_analysis.procedure or rewritten_analysis.procedure,
             personal_lookup=orig_analysis.personal_lookup or rewritten_analysis.personal_lookup,
             case_status=orig_analysis.case_status or rewritten_analysis.case_status,
             depts=tuple(dict.fromkeys((*rewritten_analysis.depts, *orig_analysis.depts))),
