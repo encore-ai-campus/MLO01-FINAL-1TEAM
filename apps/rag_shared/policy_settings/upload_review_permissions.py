@@ -68,29 +68,27 @@ DEFAULT_UPLOAD_REVIEW_PERMISSIONS = UploadReviewPermissions.model_validate({
 })
 
 
-def _row(who: dict, scope: str | list[str], doc_types, levels, actions: list[str]) -> list[dict]:
-    """규칙 한 줄. 한 칸이라도 비면 어느 문서에도 안 닿던 값이라 적지 않음."""
-    if not all((scope, doc_types, levels, actions)):
-        return []
-    return [{"who": who, "scope": scope, "doc_types": list(doc_types), "security_levels": list(levels), "actions": actions}]
+def _whole(*rows: dict) -> list[dict]:
+    """한 칸이라도 빈 줄은 어느 문서에도 안 닿던 값이라 적지 않음."""
+    return [row for row in rows if all(row.values())]
 
 
 def _upload_rows(old: DocumentWorkflowPolicy, role: str) -> list[dict]:
-    rule, who = old.upload.roles[role], {"roles": [role]}
+    rule = old.upload.roles[role]
     if not rule.enabled:
         return []
-    scope = "own_dept" if old.upload.non_admin_own_dept_only and role != "ADMIN" else "all"
+    where = {"who": {"roles": [role]}, "scope": "own_dept" if old.upload.non_admin_own_dept_only and role != "ADMIN" else "all"}
     uploads = [UPLOADS[mode].value for mode in rule.allowed_modes]
     if role in old.upload.allow_doc_type_change_roles and "upload_version" in uploads:
         uploads.append("change_doc_type")
     direct = [names[mode].value for names in (UPLOADS, PUBLISHES) for mode in rule.auto_publish_modes]  # 옛 검증이 올리기의 부분집합을 보장
-    return [*_row(who, scope, rule.allowed_doc_types, rule.allowed_security_levels, uploads),
-            *_row(who, scope, rule.auto_publish_doc_types, rule.auto_publish_security_levels, direct)]
+    return _whole({**where, "doc_types": rule.allowed_doc_types, "security_levels": rule.allowed_security_levels, "actions": uploads},
+                  {**where, "doc_types": rule.auto_publish_doc_types, "security_levels": rule.auto_publish_security_levels, "actions": direct})
 
 
 def _review_row(rule: RoleReviewRule | DesignatedReviewerRule, who: dict, scope: str | list[str]) -> list[dict]:
     actions = [name for name, on in (("approve", rule.can_approve), ("reject", rule.can_reject)) if on]
-    return _row(who, scope, rule.doc_types, _LEVELS, actions)
+    return _whole({"who": who, "scope": scope, "doc_types": rule.doc_types, "security_levels": _LEVELS, "actions": actions})
 
 
 def from_workflow_policy(old: DocumentWorkflowPolicy) -> UploadReviewPermissions:
