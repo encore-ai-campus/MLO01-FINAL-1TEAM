@@ -8,6 +8,7 @@
   5초(시험 0.1s) 폴링 수렴, 요청 중 팩 전환 503 없음, 재시작 유지, `ACTIVE_PACKS` 무시 경고 1회, `system_setting('active_packs')` 누락 기동 실패, 원격 LLM 정책 재점검 경고
 """
 import asyncio
+import contextlib
 import json
 import logging
 from datetime import datetime
@@ -348,10 +349,11 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
 
                 from storage_fakes import MemoryOriginalStore
                 with patch.object(pipe_main, "build_original_store", side_effect=lambda cfg: MemoryOriginalStore(cfg.raw_bucket)):
-                    async with (
-                        pipe_app.router.lifespan_context(pipe_app),
-                        pipe_poller_app.router.lifespan_context(pipe_poller_app),
-                    ):
+                    async with contextlib.AsyncExitStack() as running:
+                        # 부르는 PIPE 는 주기로 읽지 않음: 아래 stale 확인이 0.1초 주기와 겹치면 synced 가 됨
+                        for pipe, every in ((pipe_app, "60"), (pipe_poller_app, "0.1")):
+                            monkeypatch.setenv("SETTINGS_REFRESH_S", every)
+                            await running.enter_async_context(pipe.router.lifespan_context(pipe))
                         # rag_pipeline 실제 권한 확인: default_name 조회는 거부(42501), 스냅샷은 정상 적재
                         assert await pipe_app.state.pool.fetchval("SELECT current_user") == "rag_pipeline"
                         with pytest.raises(Exception):
