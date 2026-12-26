@@ -55,7 +55,7 @@ SELECT pg_temp.expect(level, depts, '23514') FROM (VALUES
 ROLLBACK;
 SQL
 
-#    The trigger: closing remembers the version, narrowing while closed keeps it, widening clears it for good.
+#    The trigger: publishing remembers the version, closing and narrowing keep it, widening clears it unless a version is current.
 psql_fixture <<'SQL'
 BEGIN;
 INSERT INTO public.document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, security_level, allowed_depts, classification_method)
@@ -71,9 +71,11 @@ END;
 $f$;
 SET LOCAL ROLE rag_pipeline;
 UPDATE public.document SET current_version_id = '00000000-0000-4000-8000-00000000c103' WHERE doc_id = 'CLOSED-FIXTURE';
-SELECT pg_temp.expect_last('published', false);
+SELECT pg_temp.expect_last('published', true);
 RESET ROLE;
 SET LOCAL ROLE rag_app;
+UPDATE public.document SET allowed_depts = '{HR,FIN,LGL}' WHERE doc_id = 'CLOSED-FIXTURE';
+SELECT pg_temp.expect_last('widened while current', true);
 UPDATE public.document SET current_version_id = NULL WHERE doc_id = 'CLOSED-FIXTURE';
 SELECT pg_temp.expect_last('closed', true);
 UPDATE public.document SET allowed_depts = '{HR}' WHERE doc_id = 'CLOSED-FIXTURE';
@@ -82,6 +84,15 @@ UPDATE public.document SET allowed_depts = '{HR,FIN}' WHERE doc_id = 'CLOSED-FIX
 SELECT pg_temp.expect_last('widened', false);
 UPDATE public.document SET allowed_depts = '{HR}' WHERE doc_id = 'CLOSED-FIXTURE';
 SELECT pg_temp.expect_last('narrowed again', false);
+RESET ROLE;
+UPDATE public.document_version SET effective_to = (now() AT TIME ZONE 'Asia/Seoul')::date - 1 WHERE doc_id = 'CLOSED-FIXTURE';
+UPDATE public.document SET current_version_id = '00000000-0000-4000-8000-00000000c103' WHERE doc_id = 'CLOSED-FIXTURE';
+SELECT pg_temp.expect_last('published again', true);
+SET LOCAL ROLE rag_app;
+UPDATE public.document SET allowed_depts = '{HR,FIN}' WHERE doc_id = 'CLOSED-FIXTURE';
+SELECT pg_temp.expect_last('widened past the end date', false);
+UPDATE public.document SET current_version_id = NULL WHERE doc_id = 'CLOSED-FIXTURE';
+SELECT pg_temp.expect_last('closed after that', false);
 ROLLBACK;
 SQL
 
@@ -100,8 +111,41 @@ test "$(others)" = "$rest"
 test "$(catalog | sed -E 's/^[0-9]+[|]//')" = "$(sed -E 's/^[0-9]+[|]//' <<<"$before")"
 test "$(others)" = "$rest"
 
+#    Adding the column fills in documents that have a current version, without touching updated_at. A second run fills in nothing.
+{
+    printf 'BEGIN;\n'; cat "$rollback_file"
+    cat <<'SQL'
+INSERT INTO public.document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, security_level, allowed_depts, classification_method, updated_at)
+SELECT 'FILL-' || name, name, 'official_policy', 1, 'base', 'HR', 'B', '{HR}', 'manual_frontmatter', '2026-01-02 03:04:05+09' FROM unnest(ARRAY['OPEN', 'TODAY', 'ENDED', 'ARCHIVED', 'CLOSED']) AS n(name);
+INSERT INTO public.document_version (doc_id, doc_version, raw_markdown, content_hash, version_status, effective_from, effective_to)
+SELECT 'FILL-' || name, 'v1.0', 'fixture', md5(name) || md5(name), status, DATE '2026-01-01', (now() AT TIME ZONE 'Asia/Seoul')::date + days
+  FROM (VALUES ('OPEN', 'active', NULL), ('TODAY', 'active', 0), ('ENDED', 'active', -1), ('ARCHIVED', 'archived', NULL), ('CLOSED', 'archived', -1)) AS f(name, status, days);
+SET LOCAL session_replication_role = replica;
+UPDATE public.document d SET current_version_id = v.version_id FROM public.document_version v WHERE v.doc_id = d.doc_id AND d.doc_id LIKE 'FILL-%' AND d.doc_id <> 'FILL-CLOSED';
+SET LOCAL session_replication_role = origin;
+SET CONSTRAINTS ALL IMMEDIATE;
+CREATE FUNCTION pg_temp.expect_filled(p_want text) RETURNS void LANGUAGE plpgsql AS $f$
+DECLARE
+    v_got text := (SELECT string_agg(substr(doc_id, 6), ',' ORDER BY doc_id) FROM public.document WHERE doc_id LIKE 'FILL-%' AND last_published_version_id = current_version_id);
+BEGIN
+    IF v_got IS DISTINCT FROM p_want OR EXISTS (SELECT FROM public.document WHERE doc_id LIKE 'FILL-%' AND updated_at <> '2026-01-02 03:04:05+09')
+       OR (SELECT tgenabled FROM pg_trigger WHERE tgrelid = 'public.document'::regclass AND tgname = 'trg_document_updated_at') <> 'O' THEN
+        RAISE EXCEPTION 'contract 20261226_03 fill: expected [%], got [%], or updated_at changed, or its trigger is off', p_want, v_got;
+    END IF;
+END;
+$f$;
+SET LOCAL ROLE rag_db_migrator;
+SQL
+    cat "$mig_file"
+    printf "\nRESET ROLE;\nSELECT pg_temp.expect_filled('OPEN,TODAY');\n"
+    printf "SET LOCAL session_replication_role = replica;\nUPDATE public.document SET last_published_version_id = NULL WHERE doc_id = 'FILL-OPEN';\nSET LOCAL session_replication_role = origin;\nSET LOCAL ROLE rag_db_migrator;\n"
+    cat "$mig_file"
+    printf "\nRESET ROLE;\nSELECT pg_temp.expect_filled('TODAY');\nROLLBACK;\n"
+} | psql_fixture
+test "$(others)" = "$rest"
+
 # 4. Migration history: every versioned file up to this one, read from the folder.
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261226_03 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261226_03 document access can only be narrowed, only by rag_pipeline, the last published version is remembered, the undo file removes it cleanly, idempotent\n'
+printf 'PASS: 20261226_03 document access can only be narrowed, only by rag_pipeline, the last published version is remembered and filled in once, the undo file removes it cleanly, idempotent\n'

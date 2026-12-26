@@ -1,4 +1,5 @@
-"""마지막으로 게시돼 있던 판을 되살리면 문서의 지금 열람 값을 그대로 둠. 내려 둔 동안 넓혔거나 부서를 옮겼으면 더 좁은 쪽(6.2, 증분 20261226_03).
+"""마지막으로 게시돼 있던 판을 되살리면 문서의 지금 열람 값을 그대로 둠. 현행이 아닌 동안(내려 둠 · 종료일이 지남) 넓혔거나 부서를 옮겼으면
+더 좁은 쪽(6.2, 증분 20261226_03).
 내리기 · 접수는 `rag_app`, 종료 · 게시 · 되살리기는 `rag_pipeline` 의 실제 권한으로 지나감."""
 import asyncio
 import json
@@ -20,11 +21,13 @@ from test_restore_access import ACCESS, ROLLBACK, SECRET, _audits, _restore, _wo
 
 from rag_pipeline.jobs.expiry import expire_document
 from rag_pipeline.publish import point_to_version
-from rag_shared.current_version import KST, today_kst
+from rag_shared.current_version import KST, current_predicate, today_kst
+from rag_shared.sql import render
 from rag_shared.version_header import split_header
 
 __all__ = ["tokenizer"]
 A_HR, B_HR, B_HR_LGL, B_FIN, ALL = ("A", ["HR"]), ("B", ["HR"]), ("B", ["HR", "LGL"]), ("B", ["FIN"]), ("C", ["ALL_EMP"])
+INCREMENT = "20261226_03_narrow_document_access"
 LAST = "SELECT last_published_version_id FROM document WHERE doc_id = $1"
 
 
@@ -75,6 +78,16 @@ class Desk:
             await conn.execute("UPDATE document_version SET version_status = 'active', effective_to = NULL WHERE version_id = $1", vid)
             await conn.execute("UPDATE document SET current_version_id = $2 WHERE doc_id = $1", doc_id, vid)
 
+    async def end(self, doc_id, days):
+        """현행 판의 종료일을 오늘에서 `days` 일 뒤로."""
+        await self.owner.execute("UPDATE document_version SET effective_to = $2 WHERE version_id = (SELECT current_version_id FROM document WHERE doc_id = $1)",
+                                 doc_id, today_kst() + timedelta(days=days))
+
+    async def expire(self, doc_id):
+        """매일 종료(`rag_pipeline`)."""
+        async with self.pipe.acquire() as conn:
+            assert await expire_document(conn, doc_id, today_kst())
+
     async def last(self, doc_id):
         return await self.owner.fetchval(LAST, doc_id)
 
@@ -98,14 +111,13 @@ def test_the_database_remembers_which_version_was_published_last(tokenizer):
         async with _desk(tokenizer) as desk:
             owner = desk.owner
             old, cur = await _doc(owner, "K-DOWN", B_HR, B_HR, B_HR)
-            assert await desk.last("K-DOWN") is None
+            assert await desk.last("K-DOWN") == cur  # 게시될 때 적음
             await desk.down("K-DOWN")
             assert await desk.last("K-DOWN") == cur  # 급히 내리기(rag_app)
 
             _, cur = await _doc(owner, "K-EXPIRE", B_HR, B_HR, B_HR)
-            await owner.execute("UPDATE document_version SET effective_to = '2026-06-01' WHERE version_id = $1", cur)
-            async with desk.pipe.acquire() as conn:
-                assert await expire_document(conn, "K-EXPIRE", today_kst())
+            await desk.end("K-EXPIRE", -1)
+            await desk.expire("K-EXPIRE")
             assert await desk.last("K-EXPIRE") == cur  # 매일 종료(rag_pipeline)
 
             # 되돌려 번호가 작은 판이 현행이 된 뒤 내림, 같은 날 다른 판을 되살렸다가 또 내림. 종료일로는 가릴 수 없음
@@ -128,6 +140,13 @@ def test_the_database_remembers_which_version_was_published_last(tokenizer):
                 await desk.down(doc_id)
                 await desk.acl(doc_id, *steps)
                 assert await desk.last(doc_id) == (vid if kept else None), (now, steps)
+                # 종료일이 지났지만 아직 닫히지 않은 동안 바꾼 것도 같음. 종료일 당일까지는 게시 중
+                for when, days, keeps in (("ENDED", -1, kept), ("TODAY", 0, True)):
+                    vid, = await _doc(owner, f"{doc_id}-{when}", now, now)
+                    await desk.end(f"{doc_id}-{when}", days)
+                    await desk.acl(f"{doc_id}-{when}", *steps)
+                    await (desk.expire if days else desk.down)(f"{doc_id}-{when}")
+                    assert await desk.last(f"{doc_id}-{when}") == (vid if keeps else None), (when, now, steps)
             # 게시 중에 바꾼 것은 지우지 않음. 닫으면서 넓히는 한 문장은 비움
             vid, = await _doc(owner, "K-LIVE", A_HR, A_HR)
             await desk.acl("K-LIVE", B_HR_LGL)
@@ -174,7 +193,7 @@ def test_the_version_published_last_comes_back_with_the_present_access(tokenizer
             r = await desk.back("R-DOWN", vid)
             assert r.json()["access_change"] is None and await desk.work(r) == ("done", None)
             assert await desk.access("R-DOWN") == ("B", ["HR"], False)
-            # 더 옛 판, 그리고 되돌리기(칸이 그 판을 가리켜도)는 더 좁은 쪽
+            # 더 옛 판, 그리고 되돌리기(한 번 게시됐던 판이어도)는 더 좁은 쪽
             old, cur = await _doc(owner, "R-OLDER", B_HR_LGL, A_HR, B_HR_LGL)
             await desk.down("R-OLDER")
             assert (await desk.back("R-OLDER", old, "admin")).status_code == 404
@@ -186,7 +205,7 @@ def test_the_version_published_last_comes_back_with_the_present_access(tokenizer
             await owner.execute("UPDATE document_version SET version_status = 'archived' WHERE version_id = $1", cur)
             await desk.down("R-ROLLBACK")
             await desk.publish("R-ROLLBACK", cur)
-            assert await desk.last("R-ROLLBACK") == old
+            assert await desk.last("R-ROLLBACK") == cur
             assert await desk.work(await _restore(desk.client, "rollback", "R-ROLLBACK", old, cur)) == ("done", None)
             assert await desk.access("R-ROLLBACK") == ("A", ["HR"], False)
             # 머리말이 통째로 없거나 깨진 판, 퇴사자 폐기 판은 마지막 게시 판이어도 막음
@@ -312,6 +331,70 @@ def test_versions_published_in_other_ways_count_too(tokenizer):
     asyncio.run(run())
 
 
+def test_the_database_and_the_apps_agree_on_which_version_is_current(tokenizer):
+    """트리거와 증분의 채우기가 보는 현행은 `current_predicate` 와 같음. 채우기는 고친 시각 · 용어 · 엣지를 건드리지 않고 다른 연결을 기다리게 함."""
+    async def run():
+        async with _desk(tokenizer) as desk:
+            owner, today, docs = desk.owner, today_kst(), {}
+            for status in ("active", "archived", "pending_review", "rejected"):
+                for days in (None, -1, 0, 1):
+                    doc_id = f"C-{status}-{days}"
+                    docs[doc_id], = await _doc(owner, doc_id, A_HR, A_HR)
+                    await owner.execute("UPDATE document_version SET version_status = $2, effective_to = $3 WHERE version_id = $1", docs[doc_id], status,
+                                        None if days is None else today + timedelta(days=days))
+            docs["C-NONE"], = await _doc(owner, "C-NONE", A_HR, A_HR)
+            await owner.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = 'C-NONE'")
+            sql, args = render("SELECT d.doc_id FROM document d JOIN document_version v USING (doc_id) WHERE {current}", current=current_predicate(today))
+            current = {r["doc_id"] for r in await owner.fetch(sql, *args)}
+            assert current == {"C-active-None", "C-active-0", "C-active-1"}
+
+            async def kept():
+                return {doc_id for doc_id, vid in docs.items() if await desk.last(doc_id) == vid}
+            assert await kept() == set(docs)
+            await owner.execute("UPDATE document SET security_level = 'B'")
+            assert await kept() == current
+
+            await owner.execute(ROLLBACK.read_text(encoding="utf-8"))
+            await owner.execute("CREATE OR REPLACE FUNCTION fn_sync_doc_acl_to_semantics() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'must not run'; END $$")
+            times = "SELECT array_agg(updated_at ORDER BY doc_id) FROM document"
+            before = await owner.fetchval(times)
+            write = "SET lock_timeout = '200ms'; UPDATE document SET is_discoverable = false WHERE doc_id = 'C-NONE'; RESET lock_timeout"
+            change = owner.transaction()
+            await change.start()
+            assert await apply_increment(owner, INCREMENT)
+            with pytest.raises(asyncpg.LockNotAvailableError):
+                await desk.app_pool.execute(write)
+            await change.rollback()  # 도중에 실패하면 꺼 둔 트리거도 되살아남
+            await desk.app_pool.execute(write)
+            assert await owner.fetchval("SELECT updated_at > $1 FROM document WHERE doc_id = 'C-NONE'", max(before))
+            before = await owner.fetchval(times)
+            assert await apply_increment(owner, INCREMENT)
+            assert await kept() == current and await owner.fetchval(times) == before
+            await desk.app_pool.execute(write)
+            assert await owner.fetchval(times) != before
+    asyncio.run(run())
+
+
+def test_documents_published_before_the_increment_are_filled_in(tokenizer):
+    async def run():
+        async with _desk(tokenizer) as desk:
+            owner = desk.owner
+            await owner.execute(ROLLBACK.read_text(encoding="utf-8"))
+            vids = {doc_id: (await _doc(owner, doc_id, A_HR, A_HR))[0] for doc_id in ("F-OPEN", "F-ENDED", "F-CLOSED")}
+            await desk.end("F-ENDED", -1)
+            await desk.down("F-CLOSED")
+            assert await apply_increment(owner, INCREMENT)
+            assert [await desk.last(doc_id) for doc_id in vids] == [vids["F-OPEN"], None, None]
+            await desk.expire("F-ENDED")
+            await desk.acl("F-OPEN", B_HR_LGL)
+            await desk.down("F-OPEN")
+            r = await desk.back("F-OPEN", vids["F-OPEN"], "admin")
+            assert r.json()["access_change"] is None and await desk.work(r) == ("done", None)
+            assert await desk.access("F-OPEN") == ("B", ["HR", "LGL"], False)
+            assert await desk.last("F-ENDED") is None
+    asyncio.run(run())
+
+
 def test_document_management_works_before_the_increment(tokenizer):
     """칸 · 함수가 없는 DB: 문서 관리는 그대로 되고, 되살리기는 모두 더 좁은 쪽. 그 뒤 증분을 넣으면 그때 내려가 있던 문서도 더 좁은 쪽."""
     async def run():
@@ -328,14 +411,16 @@ def test_document_management_works_before_the_increment(tokenizer):
             assert (await desk.client.get(DOCS, headers=_as("admin"))).status_code == 200
             assert await desk.work(await desk.back("O-SAME", same)) == ("done", None)
             assert (await desk.back("O-WIDE", wide)).status_code == 503
-            assert await apply_increment(owner, "20261226_03_narrow_document_access")
+            assert await apply_increment(owner, INCREMENT)
             r = await desk.back("O-WIDE", wide)
             assert r.json()["access_change"]["after"]["allowed_depts"] == ["HR"] and await desk.work(r) == ("done", None)
     asyncio.run(run())
 
 
-def test_a_grade_a_text_stays_closed_when_the_document_was_lowered_while_closed(api, monkeypatch, tokenizer):
-    """A급 [HR] 문서를 내림 → 정리한 새 판을 준비하며 7.1 로 B급 [HR, LGL] → 새 판 대신 내렸던 판을 되살림. 앱 전체를 `rag_app` 으로 띄워 봄."""
+@pytest.mark.parametrize("ended", (False, True))
+def test_a_grade_a_text_stays_closed_when_the_document_was_lowered_while_not_current(api, monkeypatch, tokenizer, ended):
+    """A급 [HR] 문서를 내림(또는 종료일이 지났고 매일 종료가 아직 안 닫음) → 정리한 새 판을 준비하며 7.1 로 B급 [HR, LGL] → 새 판 대신 그 판을 되살림.
+    앱 전체를 `rag_app` 으로 띄워 봄."""
     from rag_api import main
     install(monkeypatch)
     doc_id = "LEAK-1"
@@ -368,8 +453,14 @@ def test_a_grade_a_text_stays_closed_when_the_document_was_lowered_while_closed(
 
                 nothing, everything = (404, False, False, False), (200, True, True, True)
                 assert await sees("hr") == everything and await sees("lgl") == nothing
-                assert (await admin("POST", "unpublish", {"reason": "정리"})).status_code == 200
+                if ended:
+                    await owner.execute("UPDATE document_version SET effective_to = $2 WHERE version_id = $1", vid, today_kst() - timedelta(days=1))
+                else:
+                    assert (await admin("POST", "unpublish", {"reason": "정리"})).status_code == 200
                 assert (await admin("PATCH", "acl", {"security_level": "B", "allowed_depts": ["HR", "LGL"], "reason": "정리한 새 판 준비"})).status_code == 200
+                if ended:
+                    async with pipe.acquire() as conn:
+                        assert await expire_document(conn, doc_id, today_kst())
                 body = {"version_id": str(vid), "effective_to": None}
                 assert (await admin("POST", "reactivate", body)).status_code == 404
                 r = await admin("POST", "reactivate", body, "admin.hr")
