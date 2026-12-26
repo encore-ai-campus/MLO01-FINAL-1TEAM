@@ -5,17 +5,25 @@ from uuid import UUID
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest
-from rag_api.documents.service import parse_chunk_id
+from rag_api.documents.service import HEAD_CHARS, parse_chunk_id
+from rag_api.knowledge_engine.acl import acl_predicate, active_packs, render
 from rag_api.qa.trail_store import Link, link, move_later
 from rag_shared.cleanse import protect_pii
+from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
-from rag_shared.policy.protection import department_only
+from rag_shared.policy.document_view import can_view_version, viewer
+from rag_shared.policy.protection import Gate, department_only
+from rag_shared.version_header import header_or_empty
 
-# 인용한 판. 신고한 사람이 지금 읽을 수 있는지는 보지 않고, 검수자마다 그 사람의 권한으로 다시 판정함(`review.judge`)
-VERSIONS_SQL = """
-SELECT cited.chunk_id, lv.version_id
-FROM unnest($1::text[], $2::text[], $3::text[]) AS cited(chunk_id, doc_id, doc_version)
-JOIN document_version lv ON lv.doc_id = cited.doc_id AND lv.doc_version = cited.doc_version AND lv.version_status IN ('active', 'archived')
+# 인용한 판 가운데 신고한 사람이 지금 읽을 수 있는 문서의 것. 지난 판은 머리말도 봄
+READABLE_SQL = """
+SELECT cited.chunk_id, lv.version_id, d.security_level, lv.version_id = v.version_id AS is_current,
+       CASE WHEN lv.version_id <> v.version_id THEN left(lv.raw_markdown, {head}) END AS head
+FROM unnest({ids}::text[], {docs}::text[], {versions}::text[]) AS cited(chunk_id, doc_id, doc_version)
+JOIN document d ON d.doc_id = cited.doc_id
+JOIN document_version v ON v.version_id = d.current_version_id AND v.doc_id = d.doc_id
+JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.doc_version = cited.doc_version AND lv.version_status IN ('active', 'archived')
+WHERE {where}
 """
 INSERT_SQL = """
 INSERT INTO answer_feedback
@@ -28,21 +36,33 @@ RETURNING feedback_id
 LINKED_INSERT_SQL = INSERT_SQL.replace("cited_version_ids)", "cited_version_ids, trace_id)").replace("$9)", "$9, $10)")
 
 
-async def _cited_versions(conn, ids: list[str]) -> dict[str, UUID]:
-    """조각 번호 → 그 조각의 판. 게시된 적 있는 판이 없으면 빠짐."""
+async def _readable(conn, ctx: AuthContext, ids: list[str]) -> dict[str, UUID]:
+    """조각 번호 → 신고한 사람이 지금 읽을 수 있는 그 판. 못 읽는 것과 없는 것은 똑같이 빠짐."""
     if not ids:
         return {}
     docs, versions = zip(*map(parse_chunk_id, ids), strict=True)
-    return {row["chunk_id"]: row["version_id"] for row in await conn.fetch(VERSIONS_SQL, ids, docs, versions)}
+    sql, args = render(READABLE_SQL, where=acl_predicate(ctx, active_packs(ctx, False), today_kst(), gate=Gate.READ),
+                       head=HEAD_CHARS, ids=ids, docs=docs, versions=versions)
+    v = viewer(ctx)
+    return {row["chunk_id"]: row["version_id"] for row in await conn.fetch(sql, *args)
+            if row["is_current"] or can_view_version(v, header_or_empty(row["head"]), row["security_level"])}
 
 
-def _evidence_left_out(link: Link, ids: list[str]) -> bool:
-    """신고에 적히지 않은 부서 문서(A · B급)의 근거가 답변에 있었는지. 답변을 잇다 실패했으면 모르므로 있었다고 봄. 전 직원이 읽는 문서는
+def _evidence_left_out(link: Link, cited: Collection[UUID]) -> bool:
+    """신고에 적히지 않은 부서 문서(A · B급)의 판이 답변에 보였는지. 답변을 잇다 실패했으면 모르므로 있었다고 봄. 전 직원이 읽는 문서는
     가릴 것이 없어 세지 않음."""
     if link.found is None:
         return True
-    cited = {parse_chunk_id(chunk_id)[0] for chunk_id in ids}
-    return any(doc.doc_id not in cited and any(map(department_only, doc.levels)) for doc in link.shown)
+    return any(doc.version_id not in cited and any(map(department_only, doc.levels)) for doc in link.shown)
+
+
+async def _citations(conn, ctx: AuthContext, ids: list[str], link: Link) -> list[tuple[str | None, UUID | None]]:
+    """저장할 (조각 번호, 판 번호). 번호로 적는 것은 신고한 사람이 지금 읽을 수 있거나 이어진 자기 답변이 보여 준 판뿐이고, 나머지는 모두 NULL:
+    짐작한 번호를 검수 화면에서 열어 못 보는 문서가 있는지 알 수 없음(서비스 기획서 v2.0 46 · 47줄)."""
+    shown = {(doc.doc_id, doc.doc_version): doc.version_id for doc in link.shown}
+    known = {chunk_id: shown[key] for chunk_id in ids if (key := parse_chunk_id(chunk_id)) in shown} | await _readable(conn, ctx, ids)
+    cited: list[tuple[str | None, UUID | None]] = [(chunk_id, known[chunk_id]) if chunk_id in known else (None, None) for chunk_id in ids]
+    return [*cited, (None, None)] if _evidence_left_out(link, known.values()) else cited
 
 
 def protect_texts(fields: dict[str, str | None], block: Collection[str]) -> tuple[dict[str, str | None], list[str]]:
@@ -70,14 +90,11 @@ async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str, *
     texts, warnings = protect_texts({field: getattr(body, field) for field in ("question", "answer", "comment")}, settings.pii_block)
 
     async with pool.acquire() as conn, conn.transaction():
-        found = await _cited_versions(conn, body.cited_chunk_ids)
         answer = await link(conn, ctx.user_id, body.answer_trace_id, settings.record_mode)
-        cited: list[str | None] = [chunk_id if chunk_id in found else None for chunk_id in body.cited_chunk_ids]
-        if _evidence_left_out(answer, body.cited_chunk_ids):
-            cited.append(None)
+        cited = await _citations(conn, ctx, body.cited_chunk_ids, answer)
         feedback_id = await conn.fetchval(LINKED_INSERT_SQL if answer.found else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
                                           texts["question"], texts["answer"], texts["comment"], body.feedback_type,
-                                          cited, [chunk_id and found[chunk_id] for chunk_id in cited], *((body.answer_trace_id,) if answer.found else ()))
+                                          [chunk_id for chunk_id, _ in cited], [version_id for _, version_id in cited], *((body.answer_trace_id,) if answer.found else ()))
     if answer.found is None:  # 신고가 커밋된 뒤에만: 되돌아갔으면 여기 오지 않음
         move_later(pool, ctx.user_id, body.answer_trace_id)
     return FeedbackAccepted(feedback_id=feedback_id, warnings=warnings, trace_id=trace_id)

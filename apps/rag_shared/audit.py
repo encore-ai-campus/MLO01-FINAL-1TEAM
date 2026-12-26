@@ -57,24 +57,27 @@ async def got_answer(conn, actor: UUID, trace_id: str) -> bool:
         " AND detail_json->>'trace_id' = $2)", actor, trace_id)
 
 
-# 받은 답변이 보인 문서의 번호와 등급만. 응답에 내지 않음
+# 받은 답변이 보인 문서의 번호 · 판 · 등급만. 응답에 내지 않음
 SHOWN_DOCS_SQL = """
-SELECT shown.doc->>'doc_id' AS doc_id, shown.doc->>'security_level' AS then, d.security_level AS now
+SELECT shown.doc->>'doc_id' AS doc_id, (shown.doc->>'version_id')::uuid AS version_id, v.doc_version, shown.doc->>'security_level' AS then, d.security_level AS now
 FROM auth_audit_log a CROSS JOIN LATERAL jsonb_array_elements(a.detail_json->'docs') AS shown(doc)
 LEFT JOIN document d ON d.doc_id = shown.doc->>'doc_id'
+LEFT JOIN document_version v ON v.version_id = (shown.doc->>'version_id')::uuid
 WHERE a.actor_user_id = $1 AND a.action = 'qa_answer' AND a.detail_json->>'trace_id' = $2 AND (shown.doc->>'shown')::boolean
 """
 
 
 class ShownDoc(NamedTuple):
     doc_id: str
+    version_id: UUID
+    doc_version: str | None  # 지워진 판이면 없음
     levels: tuple[str, ...]  # 답한 때의 등급과 지금 등급(지워진 문서면 앞의 것만)
 
 
 async def shown_docs(conn, actor: UUID, trace_id: str) -> tuple[ShownDoc, ...]:
     """이 사람이 받은 답변이 화면에 보인 근거 문서(`qa_answer` 의 `docs`)."""
     rows = await conn.fetch(SHOWN_DOCS_SQL, actor, trace_id)
-    return tuple(ShownDoc(row["doc_id"], tuple(level for level in (row["then"], row["now"]) if level)) for row in rows)
+    return tuple(ShownDoc(row["doc_id"], row["version_id"], row["doc_version"], tuple(level for level in (row["then"], row["now"]) if level)) for row in rows)
 
 
 async def latest_doc_rejections(conn, doc_ids: list[str]) -> dict[str, dict]:
