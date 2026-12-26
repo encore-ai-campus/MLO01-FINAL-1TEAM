@@ -24,6 +24,7 @@ from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, Re
                                             Trace)
 from rag_api.main import create_app
 from rag_api.qa import service
+from rag_api.qa.trail import AnswerTrail
 from rag_api.rules import values
 from rag_api.settings.departments import QADepartments
 from rag_api.shared.config import Config
@@ -70,6 +71,7 @@ class FakeEngine:
         self.hidden, self.hidden_calls = hidden if isinstance(hidden, dict) else dict.fromkeys(hidden, "B"), []
         self.queries, self.visible_calls, self.graph_calls, self.todays, self.stale = [], [], [], [], set()
         self.visible_gates, self.graph_gates = [], []
+        self.gone = set()  # 답을 만드는 사이 볼 수 없게 된 문서
 
     async def retrieve(self, q, ctx, *, today):
         self.queries.append(q)
@@ -80,7 +82,7 @@ class FakeEngine:
         self.visible_calls.append(doc_ids)
         self.visible_gates.append(gate)
         self.todays.append(today)
-        return [d for d in doc_ids if d in self.visible]
+        return [d for d in doc_ids if (self.visible is None or d in self.visible) and d not in self.gone]
 
     async def hidden_doc_ids(self, doc_ids, ctx, *, today):
         self.hidden_calls.append(doc_ids)
@@ -131,11 +133,11 @@ class AuditPool:
         return uuid.uuid4()
 
 
-def ask(engine, ctx=FIN, llm=None, pool=None, **req):
+def ask(engine, ctx=FIN, llm=None, pool=None, trail=None, **req):
     async def go():
         try:
             return await service.answer(engine, llm, RULES, SETTINGS, QARequest(**{"question": "정산", **req}), default_reader(ctx),
-                                        "qa-test", TODAY, pool=pool or AuditPool(), ip="10.0.0.1")
+                                        "qa-test", TODAY, pool=pool or AuditPool(), ip="10.0.0.1", trail=trail)
         finally:
             await drain()  # 거부 감사는 응답 뒤에 써짐: 끝까지 기다린 뒤 줄을 봄
     return asyncio.run(go())
@@ -978,7 +980,7 @@ def test_from_ojt_propagates_derive_gate_to_all_engine_paths_without_false_audit
     engine = FakeEngine(result([chunk("A", lexemes=())]), result([chunk("A")]), visible={"A"}, hidden={})
     r = ask(engine, llm=FakeLLM(), pool=pool, doc_ids=["A", "GRADE_A_OWN"], previous_query="법인카드", from_ojt=True)
     assert r.result == "answered"
-    assert engine.visible_gates == [Gate.DERIVE]
+    assert engine.visible_gates == [Gate.DERIVE] * 2  # 고른 문서 · 내보내기 직전
     assert [q.gate for q in engine.queries] == [Gate.DERIVE, Gate.DERIVE]
     assert engine.graph_gates == [Gate.DERIVE]
     assert engine.hidden_calls == [["GRADE_A_OWN"]]
@@ -987,7 +989,7 @@ def test_from_ojt_propagates_derive_gate_to_all_engine_paths_without_false_audit
     # 기본(from_ojt=False)은 모두 False
     engine_off = FakeEngine(result([chunk("A")]), visible={"A"})
     assert ask(engine_off, llm=FakeLLM(), doc_ids=["A"]).result == "answered"
-    assert engine_off.visible_gates == [Gate.READ]
+    assert engine_off.visible_gates == [Gate.READ] * 2
     assert [q.gate for q in engine_off.queries] == [Gate.READ]
     assert engine_off.graph_gates == [Gate.READ]
 
@@ -1028,4 +1030,46 @@ def test_a_suggested_question_leaves_grade_a_out_even_when_the_screen_does_not_s
     """22차 회신 4-1: 추천 질문은 "본인 권한 내 B·C·D급 문서만 허용(A급 제외)". 화면이 `from_ojt` 를 보내지 않아도."""
     engine = FakeEngine(result([chunk("A")]), visible={"A"})
     ask(engine, ctx=ctx, llm=FakeLLM(), question=question, doc_ids=["A"], from_ojt=False)
-    assert (engine.visible_gates, [q.gate for q in engine.queries], engine.graph_gates) == ([gate], [gate], [gate])
+    assert (engine.visible_gates, [q.gate for q in engine.queries], engine.graph_gates) == ([gate] * 2, [gate], [gate])
+
+
+# --- 내보내기 직전의 권한 확인(25차 61줄이 승인한 설계) --------------------------------------------------------------
+
+
+class ClosingLLM(FakeLLM):
+    """답을 만드는 사이 문서가 닫힘."""
+    def __init__(self, engine, *gone, **kw):
+        super().__init__(**kw)
+        self.engine, self.closing = engine, gone
+
+    async def parse(self, *args, **kw):
+        self.engine.gone |= set(self.closing)
+        return await super().parse(*args, **kw)
+
+
+@pytest.mark.parametrize("closed", ["P0", "P1"], ids=["cited", "sent-but-not-cited"])
+def test_an_answer_is_dropped_when_a_document_it_was_made_from_can_no_longer_be_seen(enough, closed):
+    engine, trail = FakeEngine(result([chunk("P0"), chunk("P1")])), AnswerTrail()
+    r = ask(engine, llm=ClosingLLM(engine, closed, reply=lambda ids: {"status": "answered", "answer": [{"text": "P0 의 답", "citations": ids[:1]}]}), trail=trail)
+    assert r.result == "insufficient_evidence" and "P0 의 답" not in r.model_dump_json()
+    assert engine.visible_calls == [["P0", "P1"]] and engine.visible_gates == [Gate.READ]  # 조회는 한 번, 보낸 문서 모두
+    trail.finish("qa-" + "0" * 32, r)
+    event = trail.event()
+    assert event["result"] == "insufficient" and [(d["doc_id"], d["shown"], d["sent"]) for d in event["docs"]] == [("P0", False, True), ("P1", False, True)]
+
+
+def test_excerpts_leave_out_only_the_documents_that_closed(enough):
+    engine, trail = FakeEngine(result([chunk("P0"), chunk("P1")])), AnswerTrail()
+    r = ask(engine, llm=ClosingLLM(engine, "P0", error="LLM_TIMEOUT"), trail=trail)
+    assert r.result == "fallback_excerpts" and [e.doc_id for e in r.excerpts] == ["P1"] and r.status.reason_codes == ["LLM_TIMEOUT"]
+    trail.finish("qa-" + "0" * 32, r)
+    assert [(d["doc_id"], d["shown"]) for d in trail.event()["docs"]] == [("P0", False), ("P1", True)]
+    engine = FakeEngine(result([chunk("P0"), chunk("P1")]))
+    assert ask(engine, llm=ClosingLLM(engine, "P0", "P1", error="LLM_TIMEOUT")).result == "insufficient_evidence"
+
+
+def test_a_conflict_card_goes_when_the_other_document_closed(enough):
+    for gone, shown in ((set(), 1), ({"S"}, 0)):
+        engine = pair_engine("C")
+        r = ask(engine, llm=ClosingLLM(engine, *gone), ctx=user(dept="SLS"))
+        assert r.result == "answered" and len(r.conflict_clauses) == shown

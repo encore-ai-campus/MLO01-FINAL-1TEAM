@@ -428,3 +428,51 @@ def test_trace_ids_of_real_requests_fit_the_column():
     """경로마다의 접두사(`contracts/common.py`)가 DB CHECK 의 모양 안인지."""
     from rag_api.contracts.common import _PREFIXES
     assert all(re.fullmatch("[a-z]{1,8}-[0-9a-f]{32}", f"{prefix}-{uuid.uuid4().hex}") for prefix in (*(p for _, p in _PREFIXES), "req"))
+
+
+@pytest.mark.parametrize("cites", ["first", "nothing-more"], ids=["cited", "not-cited"])
+def test_a_document_that_closes_while_the_answer_is_written_does_not_go_out(app_account, cites):
+    """25차 61줄이 승인한 설계 "응답 반환 직전 검증은 항상 최신 PG 상태 기준": A급으로 올림 · 내림 · 열람 부서를 뺌. 기록에는 실제로 나간 것이 남음."""
+    changes = ("security_level = 'A', allowed_depts = '{HR}', is_discoverable = FALSE", "current_version_id = NULL",
+               "security_level = 'B', allowed_depts = '{HR}', is_discoverable = FALSE")
+    during = {"sql": None, "fail": False}
+
+    async def run(client, conn):
+        class Slow(FakeLLM):
+            async def parse(self, messages, schema, *, scope=None, **kwargs):
+                if during["sql"]:
+                    await conn.execute(*during["sql"])
+                if during["fail"]:
+                    raise LLMFailed("LLM_TIMEOUT", "x", sent=True)
+                return await super().parse(messages, schema, scope=scope, **kwargs)
+        client._transport.app.state.llm = Slow(lambda ids: {"status": "answered", "answer": [{"text": "합성 답변.", "citations": ids[:1]}]})
+        plain = await ask(client)
+        audit, kept = await rows(conn, plain["trace_id"])
+        sent = [d["doc_id"] for d in json.loads(audit["d"])["docs"]]
+        cited = plain["evidence"][0]["doc_id"]
+        assert plain["result"] == "answered" and len(sent) > 1
+        assert "recheck" in json.loads(kept["r"])["ms"]
+        closing = cited if cites == "first" else next(d for d in sent if d != cited)
+        before = await conn.fetchrow("SELECT security_level, allowed_depts, is_discoverable, current_version_id FROM document WHERE doc_id = $1", closing)
+        edges = [r[0] for r in await conn.fetch("SELECT assertion_id FROM knowledge_assertion WHERE is_active")]
+        for change in changes:
+            for fail in (False, True):
+                during.update(sql=(f"UPDATE document SET {change} WHERE doc_id = $1", closing), fail=fail)
+                try:
+                    body = await ask(client)
+                    audit, _ = await rows(conn, body["trace_id"])
+                finally:
+                    during.update(sql=None, fail=False)
+                    await conn.execute("UPDATE document SET security_level = $2, allowed_depts = $3, is_discoverable = $4, current_version_id = $5"
+                                       " WHERE doc_id = $1", closing, *before)
+                    await conn.execute("UPDATE knowledge_assertion SET is_active = TRUE WHERE assertion_id = ANY($1)", edges)
+                shown = {d["doc_id"] for d in json.loads(audit["d"])["docs"] if d["shown"]}
+                if fail:
+                    assert body["result"] == "fallback_excerpts" and {e["doc_id"] for e in body["excerpts"]} == shown == set(sent) - {closing}, change
+                else:
+                    assert body["result"] == "insufficient_evidence" and shown == set(), change
+                    assert json.loads(audit["d"])["result"] == "insufficient"
+                assert {d["doc_id"] for d in json.loads(audit["d"])["docs"] if d["sent"]} == set(sent)
+        again = await ask(client)  # 바뀐 것이 없으면 전과 같음
+        assert {k: v for k, v in again.items() if k != "trace_id"} == {k: v for k, v in plain.items() if k != "trace_id"}
+    app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(cfg=cfg))

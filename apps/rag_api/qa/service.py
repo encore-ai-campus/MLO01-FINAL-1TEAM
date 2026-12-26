@@ -1,7 +1,8 @@
 """AI 답변 `qa.answer`(qa.md, 약속서 03B, qa 계획 3.1~3.6).
 
 요청 확인 → 질문 판별 → 고정 계획(retrieve 1회 + 완화 재검색 1회) → 근거 부족 판정(R3) → 근거 선택(R1)
-→ LLM(슬롯, 구조화 출력, R2 병기 지시. 넘기지 않은 근거를 인용하면 한 번 더) → 인용 검증 → 조립(배지·머리말·안내·충돌 카드).
+→ LLM(슬롯, 구조화 출력, R2 병기 지시. 넘기지 않은 근거를 인용하면 한 번 더) → 인용 검증 → 조립(배지·머리말·안내·충돌 카드)
+→ 내보내기 직전에 근거를 지금도 볼 수 있는지 다시 봄(25차 61줄이 승인한 설계).
 LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그대로 내는 대체 응답(fallback_excerpts)입니다.
 """
 import dataclasses
@@ -229,13 +230,25 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], who, today=today,
                                             cycle=settings.review_cycle)  # 낡은 문서 배지(4.11)
 
-    async def fallback(code: str) -> FallbackExcerpts:
-        """대체 응답(03B 3.5): 근거 상위 청크 원문 + 존재 공개 안내(답변과 같은 자리, 백엔드 결정) + LLM 코드."""
+    sent_docs = list(dict.fromkeys(c.doc.doc_id for c in evidence))
+
+    async def still_visible(others: Collection[str] = ()) -> set[str]:
+        """근거 문서와 `others` 가운데 지금의 DB 로도 볼 수 있는 것. 답을 만드는 사이 등급 · 열람 부서가 바뀌거나 내려갔을 수 있음."""
+        with trail.timed("recheck"):
+            return set(await engine.visible_doc_ids([*sent_docs, *others], who, today=today, gate=gate))
+
+    async def fallback(code: str) -> FallbackExcerpts | InsufficientEvidence:
+        """대체 응답(03B 3.5): 근거 상위 청크 원문 + 존재 공개 안내(답변과 같은 자리, 백엔드 결정) + LLM 코드.
+        그사이 볼 수 없게 된 문서의 발췌는 빼고, 남는 것이 없으면 근거 부족."""
         trail.llm_error = code
+        notices, visible = await discoverable(), await still_visible()
+        if not visible:
+            return await insufficient(status)
         return FallbackExcerpts(
             excerpts=[Excerpt(**dataclasses.asdict(c.doc), chunk_id=c.chunk_id, section_path=c.section_path, text=c.content,
-                              version_badge=version_badge(c.doc.effective_from, today, stale=c.doc.doc_id in stale)) for c in evidence],
-            notices=await discoverable(), related_laws=laws,
+                              version_badge=version_badge(c.doc.effective_from, today, stale=c.doc.doc_id in stale))
+                      for c in evidence if c.doc.doc_id in visible],
+            notices=notices, related_laws=laws,
             status=Status(is_fallback=True, reason_codes=[*status.reason_codes, code]), trace_id=trace_id)
 
     if llm is None:
@@ -313,6 +326,9 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     # ponytail: 응답 카드는 인용된 문서의 conflicts 만 읽음. 충돌이 COMMON 쪽에만 적히면 부서 세칙만 인용될 때 카드가 안 나옴.
     # 지금 데이터는 양쪽에 적힘
     cards = conflict_cards({d: graph.get(d, []) for d in by_doc}, owners, base, set(by_doc))
+    visible = await still_visible({d for pair in cards for d in pair})
+    if not visible.issuperset(sent_docs):  # 인용하지 않은 근거도 봄: LLM 이 읽은 글이 다른 문장에 섞였을 수 있음
+        return await insufficient(status)
     return Answered(
         header=None if any(c.doc.source_tier == 1 for c in cited) else rules.standard_template_header.format(
             title=cited[0].doc.title),
@@ -322,5 +338,5 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                            clause_label=clause_label(c.doc.title, c.section_path),
                            source_badge="official" if c.doc.source_tier == 1 else None,
                            version_badge=version_badge(c.doc.effective_from, today, stale=c.doc.doc_id in stale)) for c in cited],
-        conflict_clauses=[ConflictClause.model_validate(c) for c in cards.values()],  # 엔진 안쪽 키(target_dept_owner)는 버림
+        conflict_clauses=[ConflictClause.model_validate(c) for pair, c in cards.items() if pair <= visible],  # 엔진 안쪽 키(target_dept_owner)는 버림
         notices=notices, related_laws=laws, status=status, trace_id=trace_id)
