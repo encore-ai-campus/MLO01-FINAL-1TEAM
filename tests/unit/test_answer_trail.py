@@ -83,13 +83,19 @@ def test_the_llm_is_named_by_whether_it_is_on_this_server(url, where):
 
 @pytest.mark.parametrize("llm, sent, error, sentences", [
     (lambda cfg: FakeLLM(lambda ids: {"status": "insufficient", "answer": []}, cfg=cfg), True, None, {"written": 0, "kept": 0}),
-    (lambda cfg: FakeLLM(lambda ids: {"status": "answered", "answer": [{"text": SECRET_ANSWER, "citations": ["없는::v1::c001"]}]}, cfg=cfg), True, None,
+    (lambda cfg: FakeLLM(lambda ids: {"status": "answered", "answer": [{"text": SECRET_ANSWER, "citations": []}]}, cfg=cfg), True, None,
      {"written": 1, "kept": 0}),
 ])
 def test_the_llm_could_not_answer_so_nothing_was_shown(llm, sent, error, sentences):
     _, event, run = record(t.FakeEngine(t.result(FOUND)), llm)
     assert event["result"] == "insufficient" and {f[1:] for f in flags(event).values()} == {(False, sent)}
     assert (run["llm_error"], run["sentences"]) == (error, sentences) and run["attempts"][0]["judged"]["lacking"] is False
+
+
+def test_an_answer_citing_unknown_evidence_twice_is_recorded_as_a_fallback():
+    _, event, run = record(t.FakeEngine(t.result(FOUND)), lambda cfg: FakeLLM(
+        lambda ids: {"status": "answered", "answer": [{"text": SECRET_ANSWER, "citations": ["없는::v1::c001"]}]}, cfg=cfg))
+    assert (event["result"], run["llm_error"]) == ("fallback", "LLM_UNAVAILABLE") and {f[1:] for f in flags(event).values()} == {(True, True)}
 
 
 def test_insufficient_before_the_llm_has_no_documents():

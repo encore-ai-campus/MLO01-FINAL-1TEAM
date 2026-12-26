@@ -197,8 +197,8 @@ def test_real_http_qa_preserves_acl_and_applies_full_egress_scope(provider, monk
         assert "PRIVATE-DOC" not in request.content.decode()
         if rate_limited:
             return httpx.Response(429, json={"error": {"message": SENSITIVE}})
-        content = LLMAnswer(status="answered", answer=[{"text": "합성 답변", "citations": [a.chunk_id]},
-                                                       {"text": "버릴 문장", "citations": ["PRIVATE-DOC"]}])
+        wrong = [{"text": "못 보는 문서를 인용한 문장", "citations": ["PRIVATE-DOC"]}] if len(seen) == 1 else []  # 첫 답만: 다시 부름
+        content = LLMAnswer(status="answered", answer=[{"text": "합성 답변", "citations": [a.chunk_id]}, *wrong])
         return response(provider, content.model_dump_json())
 
     app = create_app(llm_approval=approve)
@@ -217,13 +217,13 @@ def test_real_http_qa_preserves_acl_and_applies_full_egress_scope(provider, monk
         assert denied_doc.json()["result"] == "insufficient_evidence" and not seen and len(approvals) == 1
         allowed = True
         good = post(app, QA, args)
-        assert good.json()["result"] == "answered" and len(seen) == 1
+        assert good.json()["result"] == "answered" and len(seen) == 2 and len(approvals) == 3  # 다시 보낼 때도 전송 승인을 거침
         assert good.json()["answer"] == [{"text": "합성 답변", "citations": [a.chunk_id]}]
         assert "security_level" not in good.json()["evidence"][0]
         rate_limited = True
         failed = post(app, QA, args)
         assert failed.status_code == 200 and failed.json()["status"]["reason_codes"] == ["LLM_UNAVAILABLE"]
-        assert "retry-after" not in failed.headers and len(seen) == 2
+        assert "retry-after" not in failed.headers and len(seen) == 3
     assert approvals[0].scope.fields == SCOPE.fields | {"conflicts"}
     assert {transfer.scope.purpose for transfer in approvals} == {"qa"}
     assert approvals[-1].scope.trace_id == failed.json()["trace_id"]

@@ -519,12 +519,12 @@ def test_fallback_excerpts_carry_doc_type_too():
 
 def test_citation_validation(enough):
     engine = FakeEngine(result([chunk("A"), chunk("B", 2), chunk("C", 3)]))
-    r = ask(engine, llm=FakeLLM(sentences(("근거 밖.", [4]), ("인용 없음.", []), ("섞임.", [1, 0]), (" 좋음. ", [2, 2]),
+    r = ask(engine, llm=FakeLLM(sentences(("인용 없음.", []), (" 좋음. ", [2, 2]),
                                           ("  ", [1]), ("둘.", [3, 2]))))
     assert [(s.text, s.citations) for s in r.answer] == [("좋음.", ["B::v1.0::c002"]),
                                                        ("둘.", ["C::v1.0::c003", "B::v1.0::c002"])]
     assert [e.doc_id for e in r.evidence] == ["B", "C"]  # 남은 문장이 인용한 청크만, 근거 순서대로
-    dropped = ask(FakeEngine(result([chunk("A")], is_fallback=True)), llm=FakeLLM(sentences(("밖.", [2]), ("없음.", []))))
+    dropped = ask(FakeEngine(result([chunk("A")], is_fallback=True)), llm=FakeLLM(sentences(("없음.", []))))
     assert dropped.result == "insufficient_evidence" and dropped.status.reason_codes == ["EMBEDDING_UNAVAILABLE"]
     refused = ask(engine, llm=FakeLLM(lambda ids: {"status": "insufficient", "answer": [{"text": "답.", "citations": ids[:1]}]}))
     assert refused.result == "insufficient_evidence" and refused.message == RULES.insufficient_message
@@ -533,9 +533,10 @@ def test_citation_validation(enough):
 def test_citation_limit_is_evidence_sent_not_search_result(enough):
     # 인용할 수 있는 것은 LLM 에 넘긴 근거(상위 5)의 chunk_id 이지 검색 결과 전체가 아님. LLM 출력은 믿을 수 없는 입력(2단계 검토)
     engine = FakeEngine(result([chunk(f"D{i}", i) for i in range(1, 8)]))  # 7청크 → 상위 5 만 넘김
-    r = ask(engine, llm=FakeLLM(lambda ids: {"status": "answered", "answer": [
-        {"text": "여섯째.", "citations": ["D6::v1.0::c006"]}, {"text": "다섯째.", "citations": [ids[4]]}]}))  # D6 은 찾았지만 안 넘김
-    assert [(s.text, s.citations) for s in r.answer] == [("다섯째.", ["D5::v1.0::c005"])]
+    answers = lambda cited: FakeLLM(lambda ids: {"status": "answered", "answer": [{"text": "답.", "citations": [cited(ids)]}]})  # noqa: E731
+    assert ask(engine, llm=answers(lambda ids: "D6::v1.0::c006")).result == "fallback_excerpts"  # 찾았지만 안 넘김
+    r = ask(engine, llm=answers(lambda ids: ids[4]))
+    assert [(s.text, s.citations) for s in r.answer] == [("답.", ["D5::v1.0::c005"])]
     assert [e.doc_id for e in r.evidence] == ["D5"]
 
 
@@ -545,15 +546,15 @@ def test_short_citation_handles_map_dedup_and_block_out_of_evidence(enough):
     r = ask(engine, llm=FakeLLM(lambda _ids: {"status": "answered", "answer": [
         {"text": "짧은 핸들.", "citations": ["E1", "E2"]},
         {"text": "혼합 중복.", "citations": ["E1", "A::v1.0::c001"]},
-        {"text": "범위 밖 핸들.", "citations": ["E6"]},
-        {"text": "법령 코드.", "citations": ["LAW-API-001"]},
-        {"text": "섞인 범위 밖.", "citations": ["E1", "E3"]},
     ]}))
     assert [(s.text, s.citations) for s in r.answer] == [
         ("짧은 핸들.", ["A::v1.0::c001", "B::v1.0::c002"]),
         ("혼합 중복.", ["A::v1.0::c001"]),
     ]
     assert [e.chunk_id for e in r.evidence] == ["A::v1.0::c001", "B::v1.0::c002"]
+    for outside in (["E6"], ["LAW-API-001"], ["E1", "E3"]):
+        wrong = FakeLLM(lambda _ids, cited=outside: {"status": "answered", "answer": [{"text": "답.", "citations": cited}]})
+        assert ask(engine, llm=wrong).result == "fallback_excerpts" and len(wrong.calls) == 2, outside
 
 
 def test_notices_scheduled_and_disclaimer(enough):

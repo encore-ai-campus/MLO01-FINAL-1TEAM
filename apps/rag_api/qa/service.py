@@ -1,7 +1,7 @@
 """AI 답변 `qa.answer`(qa.md, 약속서 03B, qa 계획 3.1~3.6).
 
 요청 확인 → 질문 판별 → 고정 계획(retrieve 1회 + 완화 재검색 1회) → 근거 부족 판정(R3) → 근거 선택(R1)
-→ LLM 1회(슬롯, 구조화 출력, R2 병기 지시) → 인용 검증 → 조립(배지·머리말·안내·충돌 카드).
+→ LLM(슬롯, 구조화 출력, R2 병기 지시. 넘기지 않은 근거를 인용하면 한 번 더) → 인용 검증 → 조립(배지·머리말·안내·충돌 카드).
 LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그대로 내는 대체 응답(fallback_excerpts)입니다.
 """
 import dataclasses
@@ -20,6 +20,7 @@ from rag_api.documents.service import audit_later, denial_detail
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
+from rag_api.qa.generate import generate
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
                                LLMAnswer, LLMSentence, _inert, _line, messages, validate)
 from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanitize_history, should_rewrite
@@ -308,9 +309,10 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
             fields = fields | {"history"}
     scope = InputScope(purpose, trace_id, ctx.active_pack, grades, fields)
     trail.llm = "local" if llm_is_local else "remote"
+    sent = [c.chunk_id for c in evidence]
     try:
         with trail.timed("generate"):
-            out = await llm.parse(messages(evidence, req.question, today, depts, conflicts, history=prompt_history), LLMAnswer, scope=scope)
+            out = await generate(llm, messages(evidence, req.question, today, depts, conflicts, history=prompt_history), scope, sent, llm_cfg.llm_timeout_s)
         trail.sent = True
     except LLMFailed as e:
         trail.sent = e.sent
@@ -318,9 +320,9 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         log.warning("LLM 실패 %s: %s", e.code, e.detail,
                     extra={"event": "qa.fallback", "trace_id": trace_id, "code": e.code})
         return await fallback(e.code)
-    kept = validate(out.answer, [c.chunk_id for c in evidence]) if out.status == "answered" else []
+    kept = validate(out.answer, sent) if out.status == "answered" else []
     trail.sentences = {"written": len(out.answer), "kept": len(kept)}
-    if not kept:  # 근거로 답할 수 없다고 했거나 인용 검증에서 문장이 다 빠짐
+    if not kept:  # 근거로 답할 수 없다고 했거나 인용이 있는 문장이 없음
         return await insufficient(status)
 
     cited = [evidence[i] for i in sorted({i for _, idx in kept for i in idx})]

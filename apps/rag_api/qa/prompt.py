@@ -15,7 +15,7 @@ from rag_shared.tokenize import _FULLWIDTH
 
 class LLMSentence(BaseModel):
     text: str
-    citations: list[str]  # 근거 인용 핸들(E1..En) 또는 chunk_id. 넘긴 근거 밖이면 그 문장을 뺌
+    citations: list[str]  # 근거 인용 핸들(E1..En) 또는 chunk_id. 넘긴 근거 밖이면 답을 다시 만듦(generate.py)
 
 
 class LLMAnswer(BaseModel):
@@ -143,12 +143,21 @@ def messages(evidence: list[RetrievedChunk], question: str, today: date, depts: 
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
+def _positions(sent: list[str]) -> dict[str, int]:
+    """인용으로 쓸 수 있는 이름(짧은 핸들 `E1`..`En` 과 원본 `chunk_id`) → 넘긴 근거 안의 위치."""
+    return {f"E{i + 1}": i for i in range(len(sent))} | {cid: i for i, cid in enumerate(sent)}
+
+
+def stray(out: LLMAnswer, sent: list[str]) -> int:
+    """넘긴 근거 밖을 하나라도 인용한 문장 수. 답할 수 없다고 했으면 문장을 쓰지 않으므로 0."""
+    pos = _positions(sent)
+    return sum(any(c not in pos for c in s.citations) for s in out.answer) if out.status == "answered" else 0
+
+
 def validate(sentences: list[LLMSentence], sent: list[str]) -> list[tuple[str, list[int]]]:
     """인용 검증(03B 1절, QA 기준서 1.2절): 짧은 핸들(`E1`..`En`)과 원본 `chunk_id`(`sent`)를 모두 근거 위치로 매핑·중복 제거하고,
     넘긴 근거 밖 인용이 하나라도 있거나 인용이 없는 문장은 뺌. (문장, 넘긴 근거 안의 위치) 목록."""
-    pos = {cid: i for i, cid in enumerate(sent)}
-    for i in range(len(sent)):
-        pos.setdefault(f"E{i + 1}", i)
+    pos = _positions(sent)
     out = []
     for s in sentences:
         text = s.text.strip()
