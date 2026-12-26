@@ -20,7 +20,9 @@ from rag_api import main as api_main
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_pipeline import main as pipe_main
 from rag_pipeline.worker import Worker
-from rag_shared.policy_settings import DEFAULTS
+from rag_api.settings.snapshot import reload_app_snapshot
+from rag_pipeline.settings_snapshot import reload_pipe_snapshot
+from rag_shared.policy_settings import DEFAULTS, NOT_READ_YET
 
 KEY, OLD_KEY = "upload_review_permissions", "document_workflow_policy"
 ADMIN = {"x-actor": "admin"}
@@ -177,5 +179,44 @@ def test_the_first_save_repairs_an_old_row_that_turned_wrong_while_running(monke
                 [saved] = await _policy_audits(db.owner)
                 assert (saved["before_version"], saved["before"]) == (0, wrong)
                 assert (await item(client))["is_valid"] is True and app.state.settings_snapshot.upload_review_permissions == DEFAULTS[KEY]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("key", NOT_READ_YET)
+def test_the_apps_do_not_start_when_the_database_has_a_view_rule_they_cannot_read(monkeypatch, caplog, key):
+    """더 새 판에서 문서 보기를 좁혀 저장한 뒤 이 판으로 되돌리면, 기본값대로 다시 넓어지지 않게 멈춤. 값은 보지 않음."""
+    async def run():
+        async with isolated_db() as db:
+            await _seed_base(db.owner)
+            await drop_setting_checks(db.owner, key)
+            async with app_running(db, monkeypatch) as (app, _), pipe_running(db, monkeypatch) as (pipe, _):  # 돌고 있는 앱은 새로 읽어도 멈추지 않음
+                await _put_setting(db.owner, key, "{}")
+                await _put_setting(db.owner, OLD_KEY, json.dumps(company()))
+                async with role_pool(db, "rag_app") as pool, role_pool(db, "rag_pipeline") as pipe_pool, pool.acquire() as conn, pipe_pool.acquire() as pipe_conn:
+                    assert (await reload_app_snapshot(app, conn)).upload_review_permissions == read_old(company())
+                    assert (await reload_pipe_snapshot(pipe, pipe_conn)).upload_review_permissions == read_old(company())
+            for running in (app_running, pipe_running):
+                caplog.clear()
+                with pytest.raises(RuntimeError, match=key):
+                    async with running(db, monkeypatch):
+                        pass
+                [said] = [r for r in caplog.records if getattr(r, "event", None) == "settings.unread_view_rules"]
+                assert said.key == key and "더 새 판의 앱을 올릴 것" in said.getMessage()
+            assert await worker_policy(db) == read_old(company())  # 워커는 문서를 볼 수 있는지 정하지 않음
+            await db.owner.execute("DELETE FROM system_setting WHERE setting_key = $1", key)
+            async with app_running(db, monkeypatch), pipe_running(db, monkeypatch):
+                pass
+
+    asyncio.run(run())
+
+
+def test_a_key_that_does_not_decide_who_views_documents_does_not_stop_the_apps(monkeypatch):
+    async def run():
+        async with isolated_db() as db:
+            await _seed_base(db.owner)
+            await _put_setting(db.owner, "some_later_key", "{}")
+            async with app_running(db, monkeypatch), pipe_running(db, monkeypatch):
+                pass
 
     asyncio.run(run())

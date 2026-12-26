@@ -12,7 +12,7 @@ from rag_api.settings import departments
 from rag_api.settings.departments import QADepartments, sanitize_questions
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
-from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, read_policies, stored_keys, used_versions
+from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, read_policies, reject_unread_view_rules, stored_keys, used_versions
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.answer_record import AnswerRecordPolicy
 from rag_shared.policy_settings.document_permissions import DocumentPermissions
@@ -117,6 +117,8 @@ async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None)
     """
     if current is not None and await conn.fetchval(APP_FINGERPRINT_SQL, APP_SETTING_KEYS) == current.fingerprint:
         return current
+    if current is None:
+        await reject_unread_view_rules(conn)
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         fp = await conn.fetchval(APP_FINGERPRINT_SQL, APP_SETTING_KEYS) or ""
         rows = await conn.fetch(APP_SETTINGS_SQL, APP_SETTING_KEYS)

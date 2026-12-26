@@ -169,6 +169,21 @@ def _used_version(key: str, rows, policies, current) -> int:
     return rows[key][1]
 
 
+# 더 새 판의 앱이 쓰는, 문서를 볼 수 있는 사람을 정하는 설정. 그 설정을 읽게 되면 여기서 뺌
+NOT_READ_YET = ("document_view_permissions", "roles")
+
+
+async def reject_unread_view_rules(conn) -> None:
+    """이 판이 읽지 못하는 보기 규칙이 DB 에 있으면 기동을 멈춤(APP · 접수 앱): 그대로 뜨면 회사가 좁혀 둔 문서가 기본값대로 다시 보임. 값은 보지 않음."""
+    rows = await conn.fetch("SELECT setting_key FROM system_setting WHERE setting_key = ANY($1::text[]) ORDER BY setting_key", list(NOT_READ_YET))
+    if not rows:
+        return
+    found = ", ".join(row["setting_key"] for row in rows)
+    log.error("설정 %s 이(가) DB 에 있지만 이 판의 앱은 그 규칙을 읽지 못해 시작하지 않음: 그 설정을 읽는 더 새 판의 앱을 올릴 것", found,
+              extra={"event": "settings.unread_view_rules", "key": found})
+    raise RuntimeError(f"system_setting({found}) 을 읽지 못하는 판의 앱입니다. 더 새 판의 앱을 올려 주세요")
+
+
 def reject_retired_env() -> None:
     """옛 환경 변수가 있으면 옮겨 간 자리를 알리고 기동을 멈춤(APP · PIPE 앱 · 워커 공용)."""
     for name, moved_to in RETIRED_ENV.items():
