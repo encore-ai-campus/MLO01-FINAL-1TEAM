@@ -11,10 +11,11 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
@@ -42,6 +43,7 @@ TAGS = {
            "generation_destination_sha"),
     "ragas": ("code_sha", "golden_sha", "answers_sha", "started_at", "finished_at"),
 }
+NAME = re.compile(r"\w[\w.\- :]{0,249}", re.ASCII)  # MLflow 가 받는 이름. `/` 는 경로 꼴이면 거절해서 쓰지 않음
 BATCH = {"params": 100, "tags": 100, "metrics": 1000}  # runs/log-batch 한 번의 상한(MLflow REST API 문서)
 
 
@@ -85,9 +87,22 @@ def flat(value, prefix: str = "") -> Iterator[tuple[str, object]]:
         yield from flat(item, f"{prefix}.{key}" if prefix else key)
 
 
-def numbers(value) -> dict[str, float]:
+def named(pairs: Iterable[tuple[str, object]]) -> dict:
+    """서버가 거절할 이름과 겹쳐서 하나가 사라질 이름을 보내기 전에 거름."""
+    out = {}
+    for name, value in pairs:
+        if not NAME.fullmatch(name) or name in out:
+            raise ValueError(f"{'겹치는' if name in out else 'MLflow 가 받지 않는'} 이름이 있습니다({name[:80]})")
+        out[name] = value
+    return out
+
+
+def numbers(*values: dict) -> dict[str, float]:
     """숫자 · 참거짓인 점수만. 이름에 못 쓰는 글자는 `_` 로."""
-    return {re.sub(r"[^\w.\-/ ]", "_", k): float(v) for k, v in flat(value) if isinstance(v, (int, float))}
+    out = named((re.sub(r"[^\w.\- ]", "_", k), float(v)) for value in values for k, v in flat(value) if isinstance(v, (int, float)))
+    if not all(map(math.isfinite, out.values())):
+        raise ValueError("너무 큰 숫자가 있습니다")
+    return out
 
 
 def kind_of(payload) -> str:
@@ -129,14 +144,14 @@ def official_metrics(kind: str, payload: dict) -> dict[str, float | None]:
 def scores(kind: str, payload: dict) -> dict[str, float]:
     if kind == "ragas":
         rest = {k: payload.get(k, {}) for k in ("counts", "valid_counts", "by_behavior")}
-        return numbers(payload["overall"]) | numbers(rest)
-    return numbers(payload["summary"]) | numbers(official_metrics(kind, payload))
+        return numbers(payload["overall"], rest)
+    return numbers(payload["summary"], official_metrics(kind, payload))
 
 
 def settings(kind: str, config: dict, name: str) -> tuple[dict[str, str], dict[str, str]]:
     """설정을 (parameter, tag) 로 나눔."""
-    known = {RENAMED.get(k, k): ",".join(map(str, v)) if isinstance(v, list) else str(v)
-             for k, v in flat(config) if v not in (None, "", [])}
+    known = named((RENAMED.get(k, k), ",".join(map(str, v)) if isinstance(v, list) else str(v))
+                  for k, v in flat(config) if v not in (None, "", []))
     if kind != "ragas":
         if "vector_channel_enabled" in known:
             known["channel_mode"] = "hybrid" if known["vector_channel_enabled"] == "True" else "bm25"
@@ -235,7 +250,7 @@ def main(argv: list[str] | None = None, *, transport: httpx.BaseTransport | None
     for path in paths:  # 모두 읽어 본 뒤에 올림: 하나라도 틀리면 아무것도 보내지 않음
         try:
             results.append(read_result(path))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as e:
             reason = f"{type(e).__name__} {e}" if isinstance(e, KeyError) else (str(e) or type(e).__name__)
             raise SystemExit(f"{path}: {reason}") from None
     with httpx.Client(base_url=uri, timeout=30, transport=transport) as client:

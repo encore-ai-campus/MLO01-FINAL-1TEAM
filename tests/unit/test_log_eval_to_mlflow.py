@@ -207,6 +207,18 @@ def test_wrong_file_stops_everything_before_sending(text, tmp_path, server):
     assert server.calls == 0
 
 
+@pytest.mark.parametrize("head, extra", [
+    ("summary", '"big": 1e999'), ("summary", '"big": 1' + "0" * 400), ("summary", '"x": {"%s": {"%s": 1}}' % ("a" * 150, "b" * 150)),
+    ("config", '"a(b)": 1'), ("summary", '"a(b)": 1, "a_b_": 2'), ("summary", '"x.y": 1, "x": {"y": 2}'),
+    ("summary", '"core_recall_at_5": 1'), ("config", '"expansion": true, "ontology_expansion_enabled": false')])
+def test_what_the_server_would_refuse_or_lose_stops_before_sending(head, extra, tmp_path, server):
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps(RETRIEVAL).replace(f'"{head}": {{', f'"{head}": {{{extra}, ', 1).replace('"expansion": false, ', "", 1))
+    with pytest.raises(SystemExit, match="bad.json"):
+        cmd.main([write(tmp_path / "good.json", RETRIEVAL), str(bad)], transport=server)
+    assert server.calls == 0
+
+
 @pytest.mark.parametrize("extra", [
     {"question": "Q"}, {"answer_text": "yes"}, {"contexts": []}, {"note": "법인카드"}, {"note": "due in 5 days"},
     {"note": "a\nb"}, {"note": "https://llm.internal/v1"}, {"note": "x" * 201}, {"정산 기한은 5일": 1}, {"Question": "Overtime"},
