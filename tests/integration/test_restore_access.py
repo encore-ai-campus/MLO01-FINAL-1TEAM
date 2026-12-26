@@ -117,7 +117,7 @@ FINGERPRINT = """SELECT md5(string_agg(line, E'\\n' ORDER BY line COLLATE "C")) 
     SELECT p.oid::regprocedure || coalesce(p.proacl::text, '-') || p.proowner || md5(p.prosrc) AS line FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
     UNION ALL SELECT c.oid::regclass || c.relkind::text || c.relowner || coalesce(c.relacl::text, '-') FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
     UNION ALL SELECT a.attrelid::regclass || a.attname || a.atttypid || coalesce(a.attacl::text, '-') FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
-        WHERE c.relnamespace = 'public'::regnamespace AND a.attnum > 0
+        WHERE c.relnamespace = 'public'::regnamespace AND a.attnum > 0 AND NOT a.attisdropped
     UNION ALL SELECT conrelid::regclass || conname || pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace
     UNION ALL SELECT tgrelid::regclass || pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal) AS lines"""
 

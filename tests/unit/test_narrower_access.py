@@ -1,10 +1,11 @@
 """되돌리기 · 되살리기가 남길 열람 값: 문서의 지금 값과 그 판 머리말 가운데 더 좁은 쪽(`policy.narrower_access`)."""
 import itertools
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
-from rag_shared.policy import GRADE_A, approval_scope_fits, narrower_access, version_scope
+from rag_shared.policy import GRADE_A, approval_scope_fits, keeps_access, narrower_access, restored_access, version_scope
 from rag_shared.source_check import SECURITY_LEVELS, _dept_list, _grade_fits_depts, _one_of
 
 SCOPES = [(level, list(depts)) for level in "AB" for depts in (["HR"], ["LGL"], ["HR", "LGL"], ["LGL", "FIN"], ["HR", "LGL", "FIN"])] + [
@@ -58,6 +59,19 @@ def test_a_header_whose_access_cannot_be_read_is_never_restored(change):
     head = HEAD | change
     assert version_scope(head) is None and narrower_access(_doc("D", ["PUBLIC"]), head) is None
     assert version_scope({k: v for k, v in head.items() if v is not None}) is None
+
+
+def test_only_reactivating_the_version_published_last_keeps_the_present_access():
+    last, other = UUID(int=1), UUID(int=2)
+    doc = _doc("B", ["HR", "LGL"], True) | {"last_published_version_id": last}
+    now, head = _doc("B", ["HR", "LGL"], True), {"doc_id": "D-1", "security_level": "A", "allowed_depts": ["HR"]}
+    narrow = _doc("A", ["HR"])
+    assert restored_access("reactivate", doc, last, head) == now and keeps_access("reactivate", doc, last, head)
+    for kind, of, vid in (("rollback", doc, last), ("reactivate", doc, other), ("reactivate", doc | {"last_published_version_id": None}, last), ("reactivate", now, last)):
+        assert restored_access(kind, of, vid, head) == narrow and not keeps_access(kind, of, vid, head)
+    # 머리말에 등급 · 부서만 없으면 그 판은 되살리고, 머리말이 통째로 없으면 되살리지 않음
+    assert restored_access("reactivate", doc, last, {"doc_id": "D-1"}) == now
+    assert restored_access("reactivate", doc, other, {"doc_id": "D-1"}) is None and restored_access("reactivate", doc, last, {}) is None
 
 
 def _old_approval_scope_fits(doc: Mapping[str, Any], head: Mapping[str, Any]) -> bool:

@@ -20,7 +20,7 @@ from rag_pipeline.storage import (
 from rag_shared.chunking import Chunk
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.embedding import embed_text
-from rag_shared.policy import ACCESS_KEYS, narrower_access
+from rag_shared.policy import ACCESS_KEYS, restored_access
 from rag_shared.source_check import CLASSIFICATION_METHODS, DOC_TYPES, approval_scope_fits, is_valid_title, validate_header_fields
 from rag_shared.version_header import own_header
 
@@ -37,8 +37,9 @@ def _today_kst():
 
 
 async def restore_state(conn, job, request: RestoreRequest):
+    # last_published_version_id 는 칸이 없는 DB(증분 20261226_03 전)에서도 NULL 로 읽힘
     doc = await conn.fetchrow("""
-        SELECT doc_id, current_version_id, title, doc_type, source_tier, sync_quarter,
+        SELECT doc_id, current_version_id, (to_jsonb(document) ->> 'last_published_version_id')::uuid AS last_published_version_id, title, doc_type, source_tier, sync_quarter,
                dept_owner, security_level, allowed_depts,
                knowledge_pack, is_discoverable, is_admin_review_needed, review_reason
         FROM document WHERE doc_id=$1 FOR UPDATE
@@ -75,11 +76,11 @@ def approve_header(raw_markdown: str | None, doc_id: str) -> dict:
     return head
 
 
-async def narrow_access(conn, request: RestoreRequest, doc, head: dict):
-    """문서의 열람 값을 지금 값과 이 판 머리말 가운데 더 좁은 쪽으로 바꾼 문서. 청크 · 엣지를 만들기 전에, 문서를 잠근 트랜잭션에서.
+async def narrow_access(conn, request: RestoreRequest, doc, vid, head: dict):
+    """이 판을 올린 뒤의 열람 값으로 바꾼 문서(그대로이거나 더 좁음). 청크 · 엣지를 만들기 전에, 문서를 잠근 트랜잭션에서.
 
     요청 때 알린 값과 다르면 하지 않음. 이 계정은 열람 값을 못 쓰므로 좁히기만 하는 DB 함수로 바꿈(증분 20261226_03, 부르는 곳은 여기뿐)."""
-    after = narrower_access(doc, head)
+    after = restored_access(request.kind, doc, vid, head)
     if after is None or after != request.after:
         raise _job_error("SKIP:STATE_CHANGED")
     if any(doc[key] != after[key] for key in ACCESS_KEYS):
@@ -171,7 +172,7 @@ async def run_restore(worker, conn, job) -> None:
             if in_history and in_chunk:
                 raise _job_error("SKIP:STATE_CHANGED")
             head = restore_header(target["raw_markdown"], job.doc_id)
-            doc = await narrow_access(conn, request, doc, head)
+            doc = await narrow_access(conn, request, doc, vid, head)
             if in_history:
                 await promote_version_chunks(conn, job.doc_id, vid, head, doc)
             else:
@@ -225,7 +226,7 @@ async def run_restore(worker, conn, job) -> None:
         )
         if in_chunk:
             raise _job_error("SKIP:STATE_CHANGED")
-        doc = await narrow_access(conn, request, doc, head)
+        doc = await narrow_access(conn, request, doc, vid, head)
         in_history = await conn.fetchval(
             "SELECT EXISTS(SELECT 1 FROM chunk_history WHERE doc_id=$1 AND version_id=$2)", job.doc_id, vid
         )

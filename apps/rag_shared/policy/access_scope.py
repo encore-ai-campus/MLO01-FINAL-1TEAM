@@ -1,6 +1,7 @@
 """문서의 열람 값(등급 · 허용 부서 · 존재 공개)과 판 머리말이 허용한 범위를 견주는 판정: 승인, 되돌리기 · 되살리기(APP · PIPE 공용)."""
 from collections.abc import Mapping
 from typing import Any
+from uuid import UUID
 
 from rag_shared.policy.protection import can_be_discoverable
 from rag_shared.source_check import SECURITY_LEVELS, _dept_list, _grade_fits_depts, _one_of
@@ -40,13 +41,29 @@ def approval_scope_fits(doc: Mapping[str, Any], head: Mapping[str, Any]) -> bool
 
 
 def narrower_access(doc: Mapping[str, Any], head: Mapping[str, Any]) -> dict[str, Any] | None:
-    """되돌리기 · 되살리기 뒤 문서의 열람 값(`ACCESS_KEYS`): 문서의 지금 값과 그 판 머리말 가운데 더 좁은 쪽이라 넓어지지 않음.
+    """문서의 지금 열람 값과 판 머리말 가운데 더 좁은 쪽(`ACCESS_KEYS`). 넓어지지 않음.
 
     겹치는 부서가 없거나 머리말을 읽을 수 없으면 None(되돌리지 않음).
-    DB 함수 `fn_narrow_document_access`(증분 20261226_03)가 같은 뜻으로 다시 막음."""
+    DB 함수 `fn_access_within`(증분 20261226_03)이 같은 뜻으로 다시 막음."""
     then = version_scope(head)
     scope = _narrower((doc["security_level"], list(doc["allowed_depts"])), then) if then else None
     if scope is None:
         return None
     level, depts = scope
     return {"security_level": level, "allowed_depts": depts, "is_discoverable": doc["is_discoverable"] and can_be_discoverable(level)}
+
+
+def keeps_access(kind: str, doc: Mapping[str, Any], version_id: UUID, head: Mapping[str, Any]) -> bool:
+    """마지막으로 게시돼 있던 판을 되살리는지: 문서의 지금 열람 값은 그 판을 게시해 둔 채 정한 값이라 머리말의 등급 · 부서를 보지 않음.
+
+    내려 둔 동안 열람 값을 넓히거나 부서를 옮기면 DB 트리거가 칸을 비워 다른 옛 판과 같아짐. 머리말이 통째로 없거나 깨진 판은 되살리지 않음."""
+    return kind == "reactivate" and bool(head) and doc.get("last_published_version_id") == version_id
+
+
+def restored_access(kind: str, doc: Mapping[str, Any], version_id: UUID, head: Mapping[str, Any]) -> dict[str, Any] | None:
+    """되돌리기 · 되살리기 뒤 문서의 열람 값(`ACCESS_KEYS`). 정할 수 없으면 None(되돌리지 않음).
+
+    APP 이 접수 때 알리고 PIPE 가 문서를 잠근 뒤 다시 정함: `doc` 은 그때그때 새로 읽은 행(`last_published_version_id` 포함)이어야 함."""
+    if keeps_access(kind, doc, version_id, head):
+        return {key: doc[key] for key in ACCESS_KEYS}
+    return narrower_access(doc, head)

@@ -59,8 +59,9 @@ WHERE {scope} AND d.doc_id = ANY({doc_ids}::text[])
 ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 """
 
+# last_published_version_id: 문서가 마지막으로 닫힐 때 현행이던 판(DB 트리거만 씀). 칸이 없는 DB(증분 20261226_03 전)에서도 NULL 로 읽힘
 GET_DOC_SQL = """
-SELECT d.doc_id, d.title, d.doc_type, d.dept_owner, d.security_level, d.allowed_depts,
+SELECT (to_jsonb(d) ->> 'last_published_version_id')::uuid AS last_published_version_id, d.doc_id, d.title, d.doc_type, d.dept_owner, d.security_level, d.allowed_depts,
        d.is_discoverable, d.review_reason, d.is_admin_review_needed, d.last_verified_at,
        d.current_version_id, d.is_abandoned, d.abandoned_at, d.updated_at
 FROM document d

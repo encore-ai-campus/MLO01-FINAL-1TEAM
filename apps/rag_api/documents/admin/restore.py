@@ -30,7 +30,7 @@ from rag_api.documents.admin.common import (
     scope_predicate,
     valid_pending_doc_type,
 )
-from rag_api.documents.admin.restore_access import access_change, restored_access, version_blocks
+from rag_api.documents.admin.restore_access import access_change, access_after, version_blocks
 from rag_api.documents.service import audit_later, denial_detail, not_found
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
@@ -206,9 +206,9 @@ async def rollback_version(
         if previous["pii_purged_at"] is not None:
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되돌릴 수 없습니다.")
 
-        if version_blocks(ctx, doc, previous):
+        if version_blocks(ctx, "rollback", doc, previous):
             raise _grade_a_denied(pool, ctx, doc_id, "rollback", trace_id, ip)
-        after = await restored_access(conn, doc, previous)
+        after = await access_after(conn, "rollback", doc, previous)
         job_id = await _enqueue_restore_job(conn, "rollback", doc, cur, previous, ctx, masked_reason, trace_id, ip, extra={"after": after})
 
     return _restore_accepted(job_id, warnings, trace_id, access_change(doc, after))
@@ -248,9 +248,9 @@ async def reactivate_version(
         if target["pii_purged_at"] is not None:
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되살릴 수 없습니다.")
 
-        if version_blocks(ctx, doc, target):
+        if version_blocks(ctx, "reactivate", doc, target):
             raise _grade_a_denied(pool, ctx, doc_id, "reactivate", trace_id, ip)
-        after = await restored_access(conn, doc, target)
+        after = await access_after(conn, "reactivate", doc, target)
         db_cur = next((v for v in versions if v["version_id"] == doc["current_version_id"]), None)
         job_id = await _enqueue_restore_job(
             conn, "reactivate", doc, db_cur, target, ctx, masked_reason, trace_id, ip,
