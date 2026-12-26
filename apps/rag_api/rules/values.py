@@ -35,7 +35,7 @@ class Guide(NamedTuple):
 @dataclass(frozen=True)
 class Rules:
     """문구는 str, 패턴은 정규식 목록(하나라도 맞으면 맞음), 안내는 낱말 목록과 문구(처음 맞는 것)."""
-    cooperation_request: str                          # 협조전 안내. {dept_name} 은 소관 부서 표시 이름
+    cooperation_request: str                          # 협조전 안내. {dept_name} 은 소관 부서 표시 이름, {dept_owner} 는 부서 코드
     insufficient_message: str                         # R3 근거 부족 문구
     personal_lookup_patterns: tuple[re.Pattern, ...]  # 개인·실시간 조회(본인 지칭·특정인·실시간 시점)
     personal_values: tuple[WordsThen, ...]            # 본인 지칭이 없는 개인 조회(남은 연차 며칠이야?)
@@ -131,7 +131,7 @@ def load(path: str | Path = "") -> Rules:
         _table(where, g, {"words", "text"}, frozenset({"status_words"}))
         extra = _words(f"{where}.status_words", g["status_words"]) if "status_words" in g else ()
         guides.append(Guide(_words(f"{where}.words", g["words"]), extra, _check_text(f"{where}.text", g["text"])))
-    return Rules(cooperation_request=text("cooperation_request", ("dept_name",)),
+    return Rules(cooperation_request=text("cooperation_request", ("dept_name", "dept_owner")),
                  insufficient_message=text("insufficient_message"),
                  personal_lookup_patterns=pats("personal_lookup_patterns"),
                  personal_values=tuple(values), case_status=_case_status(f"{src}: case_status", data["case_status"], ends),

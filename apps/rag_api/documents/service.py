@@ -131,7 +131,7 @@ async def _deny(pool, who: Reader, departments: Mapping[str, str], rules: Rules,
     if ctx.principal_type == "user" and ctx.status == "ACTIVE" and row["is_discoverable"]:
         name = departments.get(row["dept_owner"], row["dept_name"])
         raise ApiError(403, "ACL_DENIED", "열람 권한이 없는 문서입니다.",
-                       {"dept_owner": row["dept_owner"], "dept_name": name, "text": rules.cooperation_request.format(dept_name=name)})
+                       {"dept_owner": row["dept_owner"], "dept_name": name, "text": rules.cooperation_request.format(dept_name=name, dept_owner=row["dept_owner"])})
     raise not_found()
 
 

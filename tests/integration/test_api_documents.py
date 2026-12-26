@@ -218,7 +218,7 @@ def test_open_matrix_status_audit_and_no_leak(api):
                     owner = DOC_TABLE[doc_id][1]
                     name = await conn.fetchval("SELECT coalesce(pack_labels_json->>'it_service', default_name) FROM department WHERE dept_code = $1", owner)
                     assert set(err) == {"code", "message", "trace_id", "dept_owner", "dept_name", "text"}, label
-                    assert (err["code"], err["dept_owner"]) == ("ACL_DENIED", owner) and err["text"] == COOPERATION.format(dept_name=err["dept_name"])
+                    assert (err["code"], err["dept_owner"]) == ("ACL_DENIED", owner) and err["text"] == COOPERATION.format(dept_name=err["dept_name"], dept_owner=owner)
                     assert err["dept_name"] == name, label  # 활성 팩(it_service) 표시 이름
     api(run)
 

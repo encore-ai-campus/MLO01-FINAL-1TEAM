@@ -17,8 +17,8 @@ def rules_file(tmp_path, drop=(), **override):
 def test_packaged_rules_load():
     r = values.load()  # 빈 경로 = 패키지 안 rules.yaml
     assert r == values.load(values.DEFAULT_PATH)
-    assert r.cooperation_request.format(dept_name="인사·노무") == (
-        "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
+    assert r.cooperation_request.format(dept_name="인사·노무", dept_owner="HR") == (
+        "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무(HR) 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
         "표준 업무협조전(STD-OPS-021)을 통해 인사·노무 부서장에게 열람 협조를 요청해 주세요.")  # QA 기준서 2026-12-01 3.2절
     assert r.insufficient_message == "질문하신 내용과 일치하는 사내 규정 근거를 찾지 못했습니다."  # 03B 3.4
     assert r.groupware_guides[0].text == "기안하신 문서의 결재 진행 상태는 사내 그룹웨어 [전자결재] 메뉴에서 확인해 주세요."  # 협업안내 v2.4 3.1절
@@ -78,10 +78,10 @@ def test_bad_placeholder_fails_at_load(tmp_path, text):
         values.load(rules_file(tmp_path, cooperation_request=text))
 
 
-@pytest.mark.parametrize("text", ["{dept_name} 에 문의", "문구만", "{{글자}} {dept_name}", "{dept_name:>4}·{dept_name!r}"])
+@pytest.mark.parametrize("text", ["{dept_name} 에 문의", "문구만", "{{글자}} {dept_name}", "{dept_name}({dept_owner})", "{dept_name:>4}·{dept_name!r}"])
 def test_allowed_placeholders_load(tmp_path, text):
     r = values.load(str(rules_file(tmp_path, cooperation_request=text)))  # 문자열 경로도 됨
-    assert r.cooperation_request.format(dept_name="재무") == text.format(dept_name="재무")
+    assert r.cooperation_request.format(dept_name="재무", dept_owner="FIN") == text.format(dept_name="재무", dept_owner="FIN")
 
 
 def test_unformatted_text_keeps_braces(tmp_path):

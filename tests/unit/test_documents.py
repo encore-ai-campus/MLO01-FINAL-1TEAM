@@ -431,7 +431,7 @@ def test_discoverable_active_account_gets_403_with_cooperation_text_and_audit():
     e = error(pool, doc_id="HR-1")
     assert (e.http_status, e.code, e.message) == (403, "ACL_DENIED", "열람 권한이 없는 문서입니다.")
     assert e.extra == {"dept_owner": "HR", "dept_name": "인사·노무",
-                       "text": "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
+                       "text": "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무(HR) 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
                                "표준 업무협조전(STD-OPS-021)을 통해 인사·노무 부서장에게 열람 협조를 요청해 주세요."}  # QA 기준서 3.2절
     assert pool.audit == [("acl_denied", UID, None, '{"doc_id": "HR-1", "trace_id": "doc-test", "actor_role": "employee", '
                                                      '"reason": "dept_forbidden", "via": "direct_view"}', "10.0.0.1")]

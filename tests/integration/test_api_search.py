@@ -100,7 +100,7 @@ def test_discoverable_notice_only_for_active_non_admin(api, who, dept_filter, qu
         assert [n["title"] for n in r["notices"]] == [{"T-HR": "인사 규정", "T-FIN": "재무 규정"}[d] for d in notices]
         for n in r["notices"]:
             assert n == {"kind": "discoverable", "title": n["title"], "dept_owner": n["dept_owner"],
-                         "dept_name": names[n["dept_owner"]], "text": COOPERATION_REQUEST.format(dept_name=names[n["dept_owner"]])}
+                         "dept_name": names[n["dept_owner"]], "text": COOPERATION_REQUEST.format(dept_name=names[n["dept_owner"]], dept_owner=n["dept_owner"])}
     api(run)
 
 

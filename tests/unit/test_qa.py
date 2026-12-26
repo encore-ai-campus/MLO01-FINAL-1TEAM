@@ -249,7 +249,7 @@ def test_insufficient_response(caplog):
     assert r.result == "insufficient_evidence" and r.message == "질문하신 내용과 일치하는 사내 규정 근거를 찾지 못했습니다."
     assert [n.model_dump() for n in r.notices] == [
         {"kind": "discoverable", "title": "급여 내규", "dept_owner": "HR", "dept_name": "인사·노무",
-         "text": "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
+         "text": "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무(HR) 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
                  "표준 업무협조전(STD-OPS-021)을 통해 인사·노무 부서장에게 열람 협조를 요청해 주세요."},
         {"kind": "personal_data_guide", "text": "개인별 잔여 연차 및 휴가 사용 내역은 사내 그룹웨어 [근태/휴가] 메뉴에서 확인해 주세요."}]
     assert r.suggested_questions == ["법인카드는 언제까지 정산하나요?"]  # 요청자 주 부서
@@ -580,7 +580,7 @@ def test_answered_also_gets_discoverable_notice(enough):
     r = ask(FakeEngine(result([chunk("P0", effective=date(2026, 11, 23))]), hints=[hint]), llm=FakeLLM())
     assert r.result == "answered" and [n.kind for n in r.notices] == ["discoverable", "scheduled_revision"]
     assert r.notices[0].model_dump() == {"kind": "discoverable", "title": "직급별 연봉 밴드", "dept_owner": "HR",
-                                         "dept_name": "인사·노무", "text": RULES.cooperation_request.format(dept_name="인사·노무")}
+                                         "dept_name": "인사·노무", "text": RULES.cooperation_request.format(dept_name="인사·노무", dept_owner="HR")}
     assert [e.doc_id for e in r.evidence] == ["P0"]  # 안내 문서는 근거에 섞지 않음
 
 
@@ -591,7 +591,7 @@ def test_fallback_also_gets_discoverable_notice(enough, llm):
     r = ask(FakeEngine(result([chunk("P0")]), hints=[hint]), llm=llm)
     assert r.result == "fallback_excerpts" and [n.model_dump() for n in r.notices] == [
         {"kind": "discoverable", "title": "직급별 연봉 밴드", "dept_owner": "HR", "dept_name": "인사·노무",
-         "text": RULES.cooperation_request.format(dept_name="인사·노무")}]
+         "text": RULES.cooperation_request.format(dept_name="인사·노무", dept_owner="HR")}]
     assert [e.doc_id for e in r.excerpts] == ["P0"]  # 안내 문서는 발췌에 섞지 않음
 
 
