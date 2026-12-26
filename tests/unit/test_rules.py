@@ -21,7 +21,7 @@ def test_packaged_rules_load():
         "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
         "표준 업무협조전(STD-OPS-021)을 통해 인사·노무 부서장에게 열람 협조를 요청해 주세요.")  # QA 기준서 2026-12-01 3.2절
     assert r.insufficient_message == "질문하신 내용과 일치하는 사내 규정 근거를 찾지 못했습니다."  # 03B 3.4
-    assert r.groupware_guides[0][1] == "개인별 잔여 연차 일수는 사내 그룹웨어 근태/휴가 메뉴에서 확인해 주세요."  # 5-12
+    assert r.groupware_guides[0][1] == "기안하신 문서의 결재 진행 상태는 사내 그룹웨어 [전자결재] 메뉴에서 확인해 주세요."  # 협업안내 v2.4 3.1절
     assert all(len(r.__dict__[k]) for k in ("personal_lookup_patterns", "case_status_patterns", "procedure_patterns"))
     # qa 2단계 문구(03B 3.1·3.3 예시와 같은 문장): 사규를 인용하지 않았을 때 표준 양식 머리말
     assert r.standard_template_header.format(title="양식") == "현재 본 질문에 직접 해당하는 사내 공식 조항이 없어, 공공 표준 양식([양식])을 기준으로 안내합니다."

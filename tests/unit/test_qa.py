@@ -250,7 +250,7 @@ def test_insufficient_response(caplog):
         {"kind": "discoverable", "title": "급여 내규", "dept_owner": "HR", "dept_name": "인사·노무",
          "text": "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
                  "표준 업무협조전(STD-OPS-021)을 통해 인사·노무 부서장에게 열람 협조를 요청해 주세요."},
-        {"kind": "personal_data_guide", "text": "개인별 근태·휴가 일정은 조회할 수 없습니다. 사내 그룹웨어 근태/휴가 메뉴에서 확인해 주세요."}]
+        {"kind": "personal_data_guide", "text": "개인별 잔여 연차 및 휴가 사용 내역은 사내 그룹웨어 [근태/휴가] 메뉴에서 확인해 주세요."}]
     assert r.suggested_questions == ["법인카드는 언제까지 정산하나요?"]  # 요청자 주 부서
     assert r.status.model_dump() == {"complete": True, "is_fallback": True, "reason_codes": ["EMBEDDING_UNAVAILABLE"]}
     other = ask(FakeEngine(result([])), ctx=user(dept=None), question="회사 근처 점심 맛집")
@@ -316,7 +316,7 @@ def test_case_status_question_is_insufficient_without_retrieve_or_llm(enough):
         r = ask(engine, llm=llm, question=q)
         assert r.result == "insufficient_evidence" and engine.queries == [] and llm.calls == [], q
         assert [n.kind for n in r.notices] == ["personal_data_guide"], q
-    assert ask(FakeEngine(result([])), question=CASE_STATUS[0]).notices[0].text == "고객 문의(CS) 건의 실시간 처리 상태는 조회할 수 없습니다."
+    assert ask(FakeEngine(result([])), question=CASE_STATUS[0]).notices[0].text == "개별 고객 문의 및 환불 건 처리 현황은 [CS/상담 관리 시스템]에서 확인해 주세요."
     for q in NOT_CASE_STATUS:  # 절차·기준 질문은 막지 않음
         engine = FakeEngine(result([chunk("A")]))
         assert not service.analyze(q, RULES, QA_DEPTS.name_parts).case_status, q
@@ -325,8 +325,8 @@ def test_case_status_question_is_insufficient_without_retrieve_or_llm(enough):
 
 def test_groupware_guide_by_menu_and_default():
     guide = lambda q: ask(FakeEngine(result([])), question=q).notices[-1].text
-    assert "법인카드 정산 메뉴" in guide(NEG_PERSONAL[1]) and "연말정산" in guide(NEG_PERSONAL[2])
-    assert "근태/휴가 메뉴" in guide(NEG_PERSONAL[4]) and guide("오늘 구내식당 메뉴") == RULES.groupware_guide_default
+    assert "[재무 정산 시스템]" in guide(NEG_PERSONAL[1]) and "[급여/연말정산]" in guide(NEG_PERSONAL[2])
+    assert "[근태/휴가]" in guide(NEG_PERSONAL[4]) and guide("오늘 구내식당 메뉴") == RULES.groupware_guide_default
 
 
 # --- doc_ids(5-13) ----------------------------------------------------------------------------------------

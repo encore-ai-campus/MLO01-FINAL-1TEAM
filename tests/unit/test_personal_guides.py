@@ -1,0 +1,54 @@
+"""개인 · 실시간 물음의 안내(협업안내 v2.4 3.1절의 여섯 범주). 문구는 원문 표 그대로이고, 규정을 묻는 물음에는 붙지 않음."""
+import pytest
+from fakes import FakeLLM
+from test_qa import ANSWERABLE, STEPS, FakeEngine, ask, chunk, dictionary, enough, result, stats  # noqa: F401
+
+LEAVE = "개인별 잔여 연차 및 휴가 사용 내역은 사내 그룹웨어 [근태/휴가] 메뉴에서 확인해 주세요."
+PAY = "개인별 급여 및 급여명세서는 사내 그룹웨어 [급여명세서] 메뉴에서 확인해 주세요."
+TAX = "개인별 연말정산 환급액 및 정산 내역은 사내 그룹웨어 [급여/연말정산] 메뉴에서 확인해 주세요."
+EXPENSE = "개인별 법인카드 사용·미정산 및 출장비 정산 내역은 [재무 정산 시스템]에서 확인해 주세요."
+APPROVAL = "기안하신 문서의 결재 진행 상태는 사내 그룹웨어 [전자결재] 메뉴에서 확인해 주세요."
+CS = "개별 고객 문의 및 환불 건 처리 현황은 [CS/상담 관리 시스템]에서 확인해 주세요."
+
+PERSONAL = {
+    LEAVE: ["남은 연차 며칠이야?", "내 남은 연차 며칠이야?", "잔여 휴가 알려줘", "반차 사용 일수 알려줘", "병가 사용 일수", "올해 연차 며칠 썼어?",
+            "연차 몇 개 남았는지 알려줘", "우리 팀 팀장님이 다음 달 초에 휴가를 내셨는지 알려 줘."],
+    PAY: ["이번 달 실수령액 얼마야?", "실수령액 알려줘", "급여명세서 보여줘", "이번 달 급여명세서", "내 월급 얼마야?"],
+    TAX: ["올해 연말정산 환급액 얼마 나와?", "연말정산 환급액은 얼마인가요?", "연말정산 공제 내역 보여줘", "올해 연말정산 환급액"],
+    EXPENSE: ["미정산 전표 있어?", "미정산 전표 몇 건 있나요?", "법인카드 사용액 얼마야?", "이번 달 법인카드 얼마 썼어?", "출장비 정산 됐어?",
+              "출장비 정산 다 됐나요?", "출장비 정산 내역 조회해 줘", "지난주 신청한 출장비 정산 건 처리 상태"],
+    APPROVAL: ["휴가 신청 승인됐어?", "휴가 신청 승인 현황 알려줘", "전자결재 진행 현황", "전자결재 진행 상태 확인해 줘", "내가 올린 기안 결재 어디까지 됐어?",
+               "제가 올린 지출결의서 진행 현황은?", "신청한 휴가 건 처리 상태 알려줘"],
+    CS: ["어제 접수된 고객 환불 처리 상태", "어제 접수된 고객 환불 건 처리 상태가 어떻게 돼?", "고객 문의 처리 현황 알려줘", "CS 처리 상태 알려줘",
+         "B씨 환불 건 처리 상태 알려줘"],
+}
+# 같은 낱말로 규정 · 절차 · 기준을 묻는 물음
+REGULATION = ["출장비 정산 기한은?", "연차 이월 규정은?", "남은 연차는 다음 해로 이월되나요?", "남은 휴가 일수 보상은?", "남은 연차 확인 방법은?",
+              "잔여 연차 수당은 어떻게 계산하나요?", "병가는 며칠까지 쓸 수 있나요?", "연차는 며칠 전에 신청해야 하나요?", "반차 신청은 어디서 하나요?",
+              "급여명세서는 언제 나오나요?", "급여 지급일은 언제인가요?", "연봉 협상 절차는?",
+              "연말정산 환급액은 언제 지급되나요?", "연말정산 공제 항목은?", "연말정산 제출 서류는?", "의료비 세액공제 한도는 얼마인가요?",
+              "법인카드 사용 한도는 얼마인가요?", "법인카드 사용액 정산 기한은?", "미정산 전표 처리 절차는?", "미정산 전표가 있으면 어떻게 되나요?",
+              "출장비는 얼마까지 지원되나요?", "출장비 정산에 필요한 서류는?", "법인카드 분실하면 어떻게 하나요?",
+              "휴가 신청 승인은 누가 하나요?", "전자결재 결재선 기준은?", "결재가 반려되면 어떻게 하나요?", "전결 규정이 개정됐나요?",
+              "환불 규정은?", "환불 기준이 바뀌었나요?", "고객 환불 처리 기한은 며칠인가요?", "환불 절차가 어떻게 되나요?"]
+
+
+def notices(question):
+    """근거가 없을 때의 안내. 개인 · 실시간 물음의 안내는 근거 부족 응답에만 붙음."""
+    return [n.text for n in ask(FakeEngine(result([])), question=question).notices if n.kind == "personal_data_guide"]
+
+
+@pytest.mark.parametrize("guide, question", [(guide, question) for guide, questions in PERSONAL.items() for question in questions])
+def test_each_of_the_six_kinds_gets_its_own_menu(guide, question):
+    assert notices(question) == [guide]
+
+
+@pytest.mark.parametrize("question", [*REGULATION, *ANSWERABLE, *STEPS])
+def test_a_question_about_the_rules_gets_no_personal_guide(question):
+    assert notices(question) == []
+
+
+@pytest.mark.parametrize("question", REGULATION)
+def test_a_question_about_the_rules_is_searched_and_answered(enough, question):  # noqa: F811
+    engine, llm = FakeEngine(result([chunk("A")])), FakeLLM()
+    assert ask(engine, llm=llm, question=question).result == "answered" and len(engine.queries) == len(llm.calls) == 1
