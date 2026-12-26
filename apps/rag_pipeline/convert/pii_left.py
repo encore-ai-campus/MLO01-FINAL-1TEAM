@@ -5,17 +5,18 @@
 import re
 
 from rag_pipeline.convert.errors import Notices
-from rag_shared.cleanse import LABELS, mask_pii
+from rag_shared.cleanse import _DASHES, LABELS, mask_pii
 
 KINDS = tuple(kind for kind in LABELS if kind != "salary")  # 급여는 문장의 뜻으로 가려서, 빈칸을 빼면 판정할 수 없음
 _GAP = re.compile(r"[\s|]+")
-_SPLIT = r"[\s|]*"
-# 하이픈 없이 숫자만 이어진 꼴. 문서 번호 · 금액과 헷갈려 본문을 가릴 때는 보지 않고 여기서만 봄
+_SPLIT = rf"[\s|{_DASHES}]*"
+# 숫자만 이어졌거나, 하이픈이 칸의 가장자리에 붙은 꼴. 문서 번호 · 금액과 헷갈려 본문을 가릴 때는 보지 않고 여기서만 봄
 _BARE = {
     "phone_number": rf"01[016-9]{_SPLIT}\d{{3,4}}{_SPLIT}\d{{4}}",
     "resident_registration_number": rf"\d{{2}}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]){_SPLIT}[1-8]\d{{6}}",
 }
-_BARE_NUMBER = {kind: re.compile(rf"(?<!\d){shape}(?!\d)") for kind, shape in _BARE.items()}
+# 앞뒤로 숫자가 바로, 또는 하이픈으로 이어지면 더 긴 문서 번호의 일부
+_BARE_NUMBER = {kind: re.compile(rf"(?<!\d)(?<!\d[{_DASHES}]){shape}(?![{_DASHES}]?\d)") for kind, shape in _BARE.items()}
 
 
 def note_pii_left(masked: str, notices: Notices) -> None:
