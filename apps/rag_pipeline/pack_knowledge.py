@@ -31,7 +31,7 @@ DOCUMENT_PRIVILEGES = {
     ("document", "INSERT"): DOCUMENT,
     ("document", "UPDATE"): ("current_version_id", "title", "doc_type", "source_tier", "knowledge_pack", "classification_method", "sync_quarter",
                              "is_abandoned", "abandoned_at"),
-    ("document_version", "SELECT"): ("version_id", "doc_id", "content_hash", "source_intake_id"),
+    ("document_version", "SELECT"): ("doc_id", "content_hash", "source_intake_id"),
     ("document_version", "INSERT"): ("version_id", "doc_id", "doc_version", "sync_quarter", "source_origin", "source_intake_id", "uploaded_by",
                                      "raw_markdown", "pii_masked_count", "content_hash", "version_status", "effective_from", "effective_to",
                                      "source_org", "source_url"),
@@ -43,13 +43,13 @@ DOCUMENT_PRIVILEGES = {
     ("knowledge_assertion", "UPDATE"): ("status", "is_active"),
 }
 NUMBERED = tuple(f"{prefix}-" for prefix in ID_PREFIX.values())  # 업로드가 차례로 번호를 매기는 앞자리
-# 번호는 같은데 팩의 판을 가진 적이 없는 회사 문서와, 아직 게시되지 않은 업로드가 잡아 둔 번호. 접수 기록이 없는 판만 있으면 앞서 우리가 넣은 문서임
+# 번호는 같은데 팩의 판을 가진 적이 없는 회사 문서와, 아직 게시되지 않은 업로드가 잡아 둔 번호. 접수 기록이 없는 판이 하나라도 있으면
+# 앞서 우리가 넣은 문서이고, 회사가 새 판을 올렸어도 같은 문서임
 OTHER_SQL = """
 SELECT p.doc_id FROM unnest($1::text[], $2::text[]) AS p(doc_id, content_hash)
-WHERE NOT EXISTS (SELECT FROM document_version v WHERE v.doc_id = p.doc_id AND v.content_hash = p.content_hash)
-  AND (EXISTS (SELECT FROM document d LEFT JOIN document_version v ON v.doc_id = d.doc_id
-               WHERE d.doc_id = p.doc_id AND (v.version_id IS NULL OR v.source_intake_id IS NOT NULL))
-       OR EXISTS (SELECT FROM pipeline_job j WHERE j.doc_lineage_key = p.doc_id))
+WHERE NOT EXISTS (SELECT FROM document_version v
+                  WHERE v.doc_id = p.doc_id AND (v.content_hash = p.content_hash OR v.source_intake_id IS NULL))
+  AND (EXISTS (SELECT FROM document d WHERE d.doc_id = p.doc_id) OR EXISTS (SELECT FROM pipeline_job j WHERE j.doc_lineage_key = p.doc_id))
 """
 
 

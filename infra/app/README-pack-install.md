@@ -29,7 +29,7 @@ Documents of the domain packs appear in search when the matching business pack i
 
 ## One image per pack
 
-`Dockerfile.pack` puts one pack folder on top of the APP image. The container installs that pack and exits, so the host needs neither the pack files nor the tokenizer. The build context is the pack folder itself. The build runs `--check` and stops when the folder holds a file that the manifest does not list. Build a separate image for each pack from the same file.
+`Dockerfile.pack` puts one pack folder on top of the APP image. The container installs that pack and exits, so the host needs neither the pack files nor the tokenizer. The build context is the pack folder itself. The build runs `--check` and stops when the folder holds a file that the manifest does not list. Build a separate image for each pack from the same file. Build the packs again, and their images, with every release that changes how documents are split.
 
 ```sh
 docker build -f infra/app/Dockerfile.pack --build-arg APP_IMAGE="$RAG_IMAGE" -t "$RAG_PACK_IMAGE" "$RAG_PACK_DIR"
@@ -75,12 +75,13 @@ The installer adds and never replaces. The result line counts what it left alone
 | Result | Meaning |
 |---|---|
 | `skipped_documents` | documents whose number already exists |
-| `other_documents` | numbers among them that belong to a different document the company uploaded, or to an upload in progress. The pack makes no link to these numbers |
+| `other_documents` | numbers among them that belong to a different document the company uploaded, or to an upload in progress. The pack makes no link to these numbers. If that upload fails, the pack's document is missing: add it from the pack folder by upload |
 | `revoked_links` | links that this installation had already made to a number before the company took it, turned off again: the number and how many. Links that were there before the installation stay |
 | `skipped_terms` | terms whose ID exists or whose wording an active term with the same readers already uses |
 | `overlapping_terms` | IDs of the terms skipped because of their wording |
+| `restricted_terms` | how many terms went in switched off or narrowed because the company had closed or narrowed their source document |
 
-Documents that an earlier pack or the development seed script put in are not the company's own: they are skipped, and links to them are made. A term whose source document the company has unpublished, narrowed or let expire goes in without its source.
+Documents that an earlier pack or the development seed script put in are skipped, and links to them are made, also when the company has uploaded a newer version of them. A term whose source document the company has unpublished, narrowed or graded A goes in switched off or narrowed in the same way, and follows that document afterwards.
 
 After the installation the documents and terms belong to the company: revise, unpublish or replace them in the ordinary screens. Uploads may continue during an installation. Publishing and dictionary edits wait while the terms are written: a few seconds for the common pack, about half a minute for a domain pack whose terms occur in many installed documents. Installing the common pack takes about ten minutes, most of it for indexing the text.
 

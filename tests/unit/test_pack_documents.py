@@ -12,7 +12,7 @@ from rag_pipeline.pack_knowledge import _units
 from rag_pipeline.pack_model import PackRejected
 from rag_shared.embed_tokens import load_tokenizer
 
-OTHER_TEXT = "^STD-FIN-901: the chunks were not made from this text$"
+OTHER_TEXT = "^STD-FIN-901: the chunks were not made from this text by this release: .* Build it again with this release.$"
 STANDARD = {"doc_type": "standard_template", "source_tier": 2, "doc_id": "STD-FIN-901"}
 
 

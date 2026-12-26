@@ -11,7 +11,7 @@ from rag_pipeline import pack_knowledge_input, pack_law_input
 from rag_pipeline.pack_model import Manifest, Pack, PackRejected, Reader, unique
 from rag_pipeline.pack_vectors import input_digest, read_vectors
 from rag_shared.chunking import Chunk, chunk_markdown
-from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256, count_embed_tokens
+from rag_shared.embed_tokens import EMBED_MAX_TOKENS, KURE_V3_TOKENIZER_SHA256, count_embed_tokens
 
 READERS: dict[str, Reader] = {"knowledge": pack_knowledge_input.READER, "law": pack_law_input.READER}
 
@@ -87,14 +87,14 @@ def _read_packed(manifest: Manifest, data: dict[str, bytes], texts: list[str]) -
     return read_vectors(data[Path(info.file).name], texts)
 
 
-def _check_token_limit(texts: list[str], tokenizer, max_tokens: int) -> None:
+def _check_token_limit(texts: list[str], tokenizer) -> None:
     if texts and tokenizer is None:
         raise ValueError("packs with chunks require the verified KURE tokenizer")
-    if any(count_embed_tokens(tokenizer, text) > max_tokens for text in texts):
+    if any(count_embed_tokens(tokenizer, text) > EMBED_MAX_TOKENS for text in texts):
         raise ValueError("chunk exceeds embedding token limit")
 
 
-def load_pack(root: Path, *, tokenizer=None, max_tokens=1024, tokenizer_sha256=KURE_V3_TOKENIZER_SHA256) -> Pack:
+def load_pack(root: Path, *, tokenizer=None, tokenizer_sha256=KURE_V3_TOKENIZER_SHA256) -> Pack:
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         manifest = Manifest.model_validate(json.loads(_read(fd, "manifest.json"), object_pairs_hook=unique))
@@ -110,8 +110,8 @@ def load_pack(root: Path, *, tokenizer=None, max_tokens=1024, tokenizer_sha256=K
     def split(meta: dict, body: str) -> list[Chunk]:
         if tokenizer is None:
             raise ValueError("packs with chunks require the verified KURE tokenizer")
-        return chunk_markdown(meta, body, tokenizer, max_tokens)
+        return chunk_markdown(meta, body, tokenizer)
 
     contents, texts = READERS[manifest.kind].read(data, split)
-    _check_token_limit(texts, tokenizer, max_tokens)
+    _check_token_limit(texts, tokenizer)
     return Pack(manifest, digest, vectors=_read_packed(manifest, data, texts), **contents)
