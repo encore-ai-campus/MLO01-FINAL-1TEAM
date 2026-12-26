@@ -478,7 +478,7 @@ async def ask(engine, llm, rules, names, qa_depts, case, prev, who):
 
 def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path) -> dict:
     safe = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.repr
-            and f.name not in {"llm_base_url", "embed_base_url", "rules_path", "embed_tokenizer_path"}}
+            and f.name not in {"llm_base_url", "embed_base_url", "rules_path", "embed_tokenizer_path", "embed_reference_path"}}
     db = urlsplit(cfg.database_url)
     embed = urlsplit(cfg.embed_base_url)
     # Keep identity changes visible without copying keys, passwords or URL query values.

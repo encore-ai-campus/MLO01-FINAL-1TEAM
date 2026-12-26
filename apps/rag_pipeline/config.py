@@ -83,6 +83,7 @@ class Config:
     worker_plan_retries: int = DEFAULT_WORKER_PLAN_RETRIES
     worker_retry_delays_s: tuple[int, ...] = DEFAULT_WORKER_RETRY_DELAYS_S
     embed_batch_size: int = DEFAULT_EMBED_BATCH_SIZE
+    embed_reference_path: str = ""   # 임베딩 모델의 기준 파일. 비우면 패키지 안 KURE-v3 의 값(`rag_shared/embed_check.py`)
     reconcile_period_s: float = DEFAULT_RECONCILE_PERIOD_S
     reconcile_stale_minutes: int = DEFAULT_RECONCILE_STALE_MINUTES
     sse_poll_s: float = DEFAULT_SSE_POLL_S
@@ -181,6 +182,7 @@ class Config:
                    worker_plan_retries=number("WORKER_PLAN_RETRIES", int, cls.worker_plan_retries),
                    worker_retry_delays_s=_parse_retry_delays("WORKER_RETRY_DELAYS_S", e("WORKER_RETRY_DELAYS_S"), cls.worker_retry_delays_s),
                    embed_batch_size=number("EMBED_BATCH_SIZE", int, cls.embed_batch_size),
+                   embed_reference_path=e("EMBED_REFERENCE_PATH", ""),
                    reconcile_period_s=number("RECONCILE_PERIOD_S", float, cls.reconcile_period_s),
                    reconcile_stale_minutes=number("RECONCILE_STALE_MINUTES", int, cls.reconcile_stale_minutes),
                    sse_poll_s=number("PIPE_SSE_POLL_S", float, cls.sse_poll_s))

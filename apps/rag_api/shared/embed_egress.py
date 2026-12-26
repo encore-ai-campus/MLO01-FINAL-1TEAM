@@ -9,12 +9,20 @@ from rag_api.knowledge_engine.ports import Embedder
 from rag_api.shared.config import Config
 from rag_api.shared.llm_options import origin
 from rag_api.shared.llm_policy import REWRITE_FIELDS, ApproveTransfer, InputScope, Transfer
+from rag_shared.embed_check import EmbeddingModelMismatch
 
 log = logging.getLogger(__name__)
 
 
 class EmbeddingTransferBlocked(RuntimeError):
     """비-루프백 원격 임베딩이 TransferPolicy 에 의해 차단됨."""
+
+
+class ClosedEmbedder:
+    """임베딩 서버가 다른 모델의 값을 낼 때 엔진이 받는 것: 부를 때마다 실패해 키워드만으로 찾음(`is_fallback`)."""
+
+    def embed_query(self, text: str) -> list[float]:
+        raise EmbeddingModelMismatch
 
 
 class PolicyCheckedEmbedder:

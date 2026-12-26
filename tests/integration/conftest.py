@@ -164,6 +164,7 @@ def api(test_dsn, monkeypatch):
 
     def run(fn, embedder=None, llm=None):
         monkeypatch.setattr(main, "OpenAIEmbeddingClient", lambda *args: embedder or FakeEmbedder())
+        monkeypatch.setattr(main, "_embeds_as_promised", lambda *args: True)  # 가짜 임베딩이라 모델은 확인하지 않음(test_embed_check.py)
         monkeypatch.setattr(main, "LLMClient", llm or (lambda cfg, *, approve=None: FakeLLM(cfg=cfg)))
 
         async def go():

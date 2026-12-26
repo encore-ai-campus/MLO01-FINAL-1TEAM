@@ -14,6 +14,7 @@ from rag_api.shared.config import Config
 from rag_api.shared.embed_egress import EmbeddingTransferBlocked, PolicyCheckedEmbedder
 from rag_api.shared.llm_options import origin
 from rag_api.shared.llm_policy import REWRITE_FIELDS, load_transfer_policy
+from rag_shared.embed_check import load_reference
 from rag_shared.policy.protection import Gate
 from rag_shared.tokenize import tokenize_ko
 from test_app import startup_runner
@@ -219,7 +220,7 @@ def test_lifespan_skips_warmup_and_warns_for_unapproved_remote_embedding(monkeyp
     with caplog.at_level(logging.WARNING, logger="rag_api.main"):
         app2 = run(VECTOR_CHANNEL_ENABLED="true", EMBED_BASE_URL="https://embed.example.test/v1",
                    LLM_TRANSFER_POLICY_FILE=str(policy_path))
-    assert warmed == []  # 정책이 승인해도 원격 임베딩은 기동 시 무차별 워밍업을 하지 않음
+    assert warmed and {text for _, text in warmed} <= set(load_reference().texts)  # 정책이 승인하면 모델을 확인하는 고정 글만 나감
     assert not any(getattr(r, "event", None) == "startup.embed_egress" for r in caplog.records)
     with caplog.at_level(logging.WARNING, logger="rag_api.main"):
         app2.state.on_pack_change("ecommerce")
