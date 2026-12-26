@@ -7,7 +7,6 @@ qa 부서 정보, 검색 통계(뒤에서 주기 갱신), 임베딩 클라이언
 백엔드가 내는 4xx·5xx 는 모두 `{"error": {"code", "message", "trace_id"}}` 입니다(약속서 00 4절).
 """
 import asyncio
-import contextlib
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -46,7 +45,7 @@ from rag_shared.request_limits import RequestLimitsMiddleware
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
-AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 쓰기(원문 보기 · 골라 묻기 감사, 답변 기록)를 기다리는 시간 상한. 넘으면 그 줄은 잃음
+AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 쓰기(원문 보기 · 골라 묻기 감사, 답변 기록)를 기다리는 시간 상한. 넘으면 잃은 건수를 알림
 
 
 def _warm_up(cfg: Config) -> None:
@@ -215,8 +214,7 @@ async def lifespan(app: FastAPI):
             await llm.close()
         if owned_pipe_sync is not None:
             await owned_pipe_sync.close()
-        with contextlib.suppress(TimeoutError):  # 풀을 닫기 전에: 남은 감사 줄이 닫힌 풀에 쓰이지 않게
-            await asyncio.wait_for(drain(), AUDIT_DRAIN_S)
+        await drain(AUDIT_DRAIN_S)  # 풀을 닫기 전에: 남은 감사 줄이 닫힌 풀에 쓰이지 않게
         await pool.close()
 
 

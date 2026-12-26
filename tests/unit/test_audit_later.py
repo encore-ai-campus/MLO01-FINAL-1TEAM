@@ -1,0 +1,74 @@
+"""응답 뒤에 쓰는 틀(`audit/later.py`): 멈춘 쓰기가 다른 감사를 막지 않고, 잃은 것은 늘 알림."""
+import asyncio
+from contextlib import asynccontextmanager
+
+import pytest
+
+from rag_api.audit import later
+
+
+class Pool:
+    """연결 `size` 개. 쓴 이름을 모음."""
+    def __init__(self, size=10):
+        self.size, self.written = size, []
+
+    @asynccontextmanager
+    async def acquire(self):
+        self.free = getattr(self, "free", None) or asyncio.Semaphore(self.size)
+        async with self.free:
+            yield self
+
+
+def write(pool, name, takes=0.0):
+    async def go(conn):
+        await asyncio.sleep(takes)
+        pool.written.append(name)
+    later.write_later(pool, name, f"doc-{name}", go)
+
+
+def alarms(caplog):
+    return [(r.getMessage(), r.code) for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"]
+
+
+def run(go):
+    asyncio.run(asyncio.wait_for(go(), 5))
+
+
+def test_stuck_writes_give_their_places_back_and_are_reported(caplog, monkeypatch):
+    monkeypatch.setattr(later, "WRITE_LIMIT_S", 0.05)
+
+    async def go():
+        pool = Pool()
+        for _ in range(later.AUDIT_CONCURRENCY):
+            write(pool, "qa_answer", takes=60)
+        write(pool, "doc_view")
+        await later.drain()
+        assert pool.written == ["doc_view"]
+    run(go)
+    assert alarms(caplog) == [("감사 로그를 쓰지 못함 action=qa_answer TimeoutError", "TimeoutError")] * later.AUDIT_CONCURRENCY
+
+
+def test_waiting_for_a_connection_does_not_count_as_writing(caplog, monkeypatch):
+    monkeypatch.setattr(later, "WRITE_LIMIT_S", 0.1)
+
+    async def go():
+        pool = Pool(size=1)
+        async with pool.acquire():  # 다른 요청이 연결을 다 쥠
+            write(pool, "doc_view")
+            await asyncio.sleep(0.25)
+        await later.drain()
+        assert pool.written == ["doc_view"]
+    run(go)
+    assert alarms(caplog) == []
+
+
+@pytest.mark.parametrize("takes, lost", [(0.01, 0), (60, 6)])
+def test_shutdown_reports_how_many_writes_were_lost(caplog, takes, lost):
+    async def go():
+        pool = Pool()
+        for _ in range(6):  # 넷은 쓰는 중, 둘은 자리를 기다림
+            write(pool, "qa_answer", takes)
+        await later.drain(0.2)
+        assert len(pool.written) == 6 - lost and not pool.free.locked()
+    run(go)
+    assert alarms(caplog) == ([(f"앱이 끝날 때까지 감사 로그를 쓰지 못함 {lost}건", "SHUTDOWN")] if lost else [])

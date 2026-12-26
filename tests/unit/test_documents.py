@@ -690,16 +690,16 @@ def lifespan_events(monkeypatch, drain):
     async def create_pool(dsn, **kw):
         return ClosingPool(kw)
 
-    async def recording_drain():
+    async def recording_drain(limit_s):
         events.append("drain")
-        await drain()
+        await drain(limit_s)
     monkeypatch.setattr(main.asyncpg, "create_pool", create_pool)
     monkeypatch.setattr(main, "drain", recording_drain)
     return run, events
 
 
 def test_lifespan_drains_audit_writes_before_closing_the_pool(monkeypatch):
-    async def done():
+    async def done(limit_s):
         pass
     run, events = lifespan_events(monkeypatch, done)
     run()
@@ -707,9 +707,10 @@ def test_lifespan_drains_audit_writes_before_closing_the_pool(monkeypatch):
 
 
 def test_lifespan_does_not_wait_forever_for_audit_writes(monkeypatch):
-    async def never():
-        await asyncio.sleep(3600)
-    run, events = lifespan_events(monkeypatch, never)
+    async def with_a_stuck_write(limit_s):
+        later.write_later(Pool(), "doc_view", "doc-test", lambda conn: asyncio.sleep(3600))
+        await later.drain(limit_s)
+    run, events = lifespan_events(monkeypatch, with_a_stuck_write)
     monkeypatch.setattr(main, "AUDIT_DRAIN_S", 0.05)
 
     def stuck(*_):

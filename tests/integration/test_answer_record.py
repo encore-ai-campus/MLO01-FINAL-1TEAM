@@ -14,6 +14,8 @@ from integration_common import MIGRATIONS
 from requester import headers
 from test_api_search import _requester  # noqa: F401  (autouse 고정물)
 
+from rag_api import main
+from rag_api.audit import later
 from rag_api.audit.later import drain
 from rag_api.knowledge_engine import engine as engine_module
 from rag_api.shared.llm import LLMFailed
@@ -62,6 +64,10 @@ async def set_mode(client, conn, mode, **values):
 async def counts(conn) -> dict[str, int]:
     await drain()
     return {name: await conn.fetchval(sql) for name, sql in TABLES.items()}
+
+
+def failures(caplog, event="audit.write_failed"):
+    return [r.code for r in caplog.records if getattr(r, "event", None) == event]
 
 
 async def rows(conn, trace_id):
@@ -182,13 +188,55 @@ def test_a_failed_write_changes_nothing_in_the_answer_and_is_reported(app_accoun
     app_account(run)
 
 
+def test_a_locked_record_table_does_not_stop_the_other_audits(app_account, caplog, test_dsn, monkeypatch):
+    monkeypatch.setattr(later, "WRITE_LIMIT_S", 0.3)
+
+    async def run(client, conn):
+        holder = await asyncpg.connect(test_dsn)
+        async with holder.transaction():
+            await holder.execute("LOCK TABLE answer_run IN ACCESS EXCLUSIVE MODE")
+            for _ in range(later.AUDIT_CONCURRENCY):
+                await ask(client)
+            seen = await client.get("/api/v1/documents/T-FIN", headers=headers(LOGIN["fin"]))
+            await asyncio.wait_for(drain(), 5)
+            assert await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'doc_view' AND detail_json->>'trace_id' = $1",
+                                       seen.json()["trace_id"]) == 1
+        await holder.close()
+        assert await counts(conn) == {"audit": 0, "run": 0, "pending": 0}  # 한 줄만 남는 일도 없음
+        assert failures(caplog) == ["TimeoutError"] * later.AUDIT_CONCURRENCY
+        await ask(client)  # 멈춘 쓰기가 쓰던 연결도 다시 쓸 수 있음
+        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0}
+    app_account(run)
+
+
+def test_records_lost_at_shutdown_are_counted(app_account, caplog, test_dsn, monkeypatch):
+    monkeypatch.setattr(main, "AUDIT_DRAIN_S", 0.3)
+    holders = []
+
+    async def run(client, conn):
+        holders.append(await asyncpg.connect(test_dsn))
+        await holders[0].execute("BEGIN; LOCK TABLE answer_run IN ACCESS EXCLUSIVE MODE")
+        for _ in range(6):
+            await ask(client)
+
+    async def unlock():
+        conn = await asyncpg.connect(test_dsn)
+        await conn.execute(f"SELECT pg_terminate_backend({holders[0].get_server_pid()})")
+        await conn.close()
+    try:
+        app_account(run)  # 끝날 때 앱을 끔
+    finally:
+        asyncio.run(unlock())
+    assert failures(caplog) == ["SHUTDOWN"] and "6건" in caplog.text
+
+
 def test_a_mistake_while_building_the_record_is_reported_too(app_account, caplog, monkeypatch):
     monkeypatch.setattr("rag_api.qa.trail.AnswerTrail.run", lambda self, versions: {"score": float("nan")})
 
     async def run(client, conn):
         await ask(client)
         assert await counts(conn) == {"audit": 0, "run": 0, "pending": 0}
-        assert [r.code for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"] == ["ValueError"]
+        assert failures(caplog) == ["ValueError"]
     app_account(run)
 
 
@@ -245,7 +293,7 @@ def test_every_kind_of_end_is_accepted_by_the_database(app_account, caplog):
             audit, kept = await rows(conn, trace_id)
             seen.append((json.loads(audit["d"])["result"], len(json.loads(kept["r"])["attempts"])))
         assert seen[:4] == [("fallback", 1), ("insufficient", 1), ("insufficient", 0), ("insufficient", 0)] and seen[5][1] == 2
-        assert not [r for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"]
+        assert failures(caplog) == []
     app_account(run, llm=lambda cfg, *, approve=None: Plays(cfg=cfg))
 
 

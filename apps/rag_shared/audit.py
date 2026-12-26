@@ -2,7 +2,7 @@
 `auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`·`get_restore_request_audit`)와 감사 조회 화면의 읽기(`fetch_logs`·`iter_logs`)와 감사 조회 · 신고 검수가 같이 쓰는 보관 범위(`partition_ranges`)도 여기에 둡니다. 내 가입 신청의 마지막 메시지는 해당 기능 구현 때 정리합니다.
 
 `record` 는 부르는 쪽의 트랜잭션 연결로 씁니다: 감사와 같이 바뀌는 쓰기는 같은 트랜잭션이라 감사를 못 쓰면 변경도 되돌아갑니다.
-`try_record` 는 상태를 바꾸지 않는 기록(`login`·`acl_denied`·`doc_view`)용입니다: 쓰지 못해도 요청을 진행하고 서버 로그에 코드·trace_id 만 남깁니다.
+`try_record` 는 상태를 바꾸지 않는 기록(`login`, 업로드 입구의 `acl_denied`)용입니다(API 의 `acl_denied`·`doc_view`·`qa_answer` 는 응답 뒤에 `rag_api/audit/later.py`): 쓰지 못해도 요청을 진행하고 서버 로그에 코드·trace_id 만 남깁니다.
 """
 import json
 import logging
@@ -236,6 +236,11 @@ def write_failed(action: str, trace_id: str, error: Exception) -> None:
     """이벤트 로그에 쓰지 못한 것을 운영 로그로 알림(한 건만 나도 알림 대상). 사용자와 원인 글은 넣지 않음."""
     log.error("감사 로그를 쓰지 못함 action=%s %s", action, type(error).__name__,
               extra={"event": "audit.write_failed", "trace_id": trace_id, "code": type(error).__name__})
+
+
+def writes_lost(count: int) -> None:
+    """앱을 끌 때 시간 안에 쓰지 못한 것이 몇 건인지. 어느 요청인지는 모으지 않음."""
+    log.error("앱이 끝날 때까지 감사 로그를 쓰지 못함 %d건", count, extra={"event": "audit.write_failed", "code": "SHUTDOWN"})
 
 
 def client_ip(request: Request) -> str | None:

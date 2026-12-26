@@ -1,7 +1,7 @@
 """답변 기록을 DB 에(계획 4절): 응답을 돌려준 뒤 이벤트 로그 한 줄(`qa_answer`)과 `answer_run` 한 줄을 한 트랜잭션으로.
 
 회사 설정 `answer_record.mode` 가 `feedback_only` 면 `answer_pending` 에 잠시 두고, `off` 면 쓰지 않음. 쓰지 못해도 답변은 그대로이고
-운영 로그 `audit.write_failed` 로 알림. 앱이 죽거나 끌 때 시간 상한을 넘기면 그 줄은 잃음(`doc_view` 와 같음).
+운영 로그 `audit.write_failed` 로 알림(`audit/later.py`). 앱이 갑자기 죽으면 그 줄은 잃음(`doc_view` 와 같음).
 """
 import asyncio
 import json
@@ -48,21 +48,18 @@ class Kept:
 def save_later(state, trail: AnswerTrail, asked: Asked) -> None:
     """`state` 는 앱의 것(`pool` · `versions`)."""
     if asked.mode != "off":
-        write_later(lambda: _save(state, trail, asked))
+        write_later(state.pool, ACTION, trail.response.trace_id, lambda conn: _save(conn, state.versions, trail, asked))
 
 
-async def _save(state, trail: AnswerTrail, asked: Asked) -> None:
+async def _save(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> None:
     write = _write_both if asked.mode == "all" else _hold
-    try:
-        async with state.pool.acquire() as conn, conn.transaction():
-            await write(conn, await _build(conn, state, trail, asked))
-    except Exception as e:  # 만드는 중의 오류도 여기로: 조용히 빠지지 않게
-        write_failed(ACTION, trail.response.trace_id, e)
+    async with conn.transaction():
+        await write(conn, await _build(conn, versions, trail, asked))
 
 
-async def _build(conn, state, trail: AnswerTrail, asked: Asked) -> Kept:
+async def _build(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> Kept:
     data: datetime | None = await conn.fetchval(DATA_VERSION_SQL)
-    run = trail.run({**state.versions, "data": data and data.astimezone(KST).isoformat(), "policy": policy_versions(asked.snapshot)})
+    run = trail.run({**versions, "data": data and data.astimezone(KST).isoformat(), "policy": policy_versions(asked.snapshot)})
     return Kept(asked.user_id, asked.ip, trail.answered_at, trail.event(), _json(run))
 
 

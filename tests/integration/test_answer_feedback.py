@@ -9,7 +9,7 @@ import pytest
 from integration_accounts import LOGIN
 from integration_common import MIGRATIONS, apply_increment
 from requester import headers
-from test_answer_record import app_account, ask, counts, rows, set_mode  # noqa: F401
+from test_answer_record import app_account, ask, counts, failures, rows, set_mode  # noqa: F401
 from test_api_search import _requester  # noqa: F401  (autouse 고정물)
 
 from rag_api.audit.later import drain
@@ -25,10 +25,6 @@ async def report(client, trace_id, who="fin", **body):
 
 async def linked(conn, feedback_id):
     return await conn.fetchval("SELECT trace_id FROM answer_feedback WHERE feedback_id = $1::text::uuid", feedback_id)
-
-
-def failures(caplog):
-    return [r.code for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"]
 
 
 @pytest.mark.parametrize("mode", ["all", "feedback_only"])
