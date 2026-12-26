@@ -35,9 +35,11 @@ ALLOWED = {
 }
 
 SQL_WORD = re.compile(r"\b(SELECT|WHERE|AND|OR|UPDATE|NOT|FROM|SET)\b")
-COMPARED = r"(?:=|<>|!=|<=?|>=?|~|(?:NOT\s+)?IN\b|(?:NOT\s+)?LIKE\b|IS\s+(?:NOT\s+)?DISTINCT\b)"
-SQL_CHECK = re.compile(rf"security_level\s*{COMPARED}|{COMPARED}\s*\(?\s*(?:ARRAY\s*\[\s*)?'[ABCD]'|'[ABCD]'\s*{COMPARED}|CASE\s+\S*security_level", re.I)
-SQL_ASSIGNED = re.compile(r"\bSET\b.*?(?=\bWHERE\b|\Z)", re.S)
+COMPARED = r"(?:=|<>|!=|<=?|>=?|~|(?:NOT\s+)?IN\b|(?:NOT\s+)?LIKE\b|(?:NOT\s+)?BETWEEN\b|IS\s+(?:NOT\s+)?DISTINCT\b)"
+# 열 뒤: 형 바꾸기, 그리고 함수 · 괄호 · 배열로 감싼 끝(coalesce(d.security_level, 'D') · (d.security_level, d.doc_id) · ARRAY[d.security_level])
+WRAPPED = r"(?:::\w+)?(?:[^()\[\]]*[)\]](?:::\w+)?)?"
+SQL_CHECK = re.compile(rf"security_level{WRAPPED}\s*(?:{COMPARED}|&&|<@|@>)|{COMPARED}\s*(?:\w*\s*[(\[]\s*)?[\w$?.]*security_level|{COMPARED}\s*\(?\s*(?:ARRAY\s*\[\s*)?'[ABCD]'|'[ABCD]'\s*{COMPARED}|CASE\s+\S*security_level", re.I)
+SQL_ASSIGNED = re.compile(r"\bSET\b.*?(?=\bWHERE\b|\Z)", re.S | re.I)
 # 인자나 부르는 쪽이 등급이면 견주는 것과 같은 메서드 · 함수
 COMPARING_CALLS = {"startswith", "endswith", "index", "count", "find", "get", "issubset", "issuperset", "isdisjoint", "intersection", "difference", "symmetric_difference",
                    "eq", "ne", "contains", "fullmatch", "match", "search", "__eq__", "__ne__", "__contains__", "__getitem__"}
@@ -50,7 +52,7 @@ def _grade_value(value) -> bool:
         return value in GRADES
     if isinstance(value, dict):
         return _grade_value(set(value))
-    return isinstance(value, (set, frozenset, tuple, list)) and bool(value) and all(isinstance(v, str) and v in GRADES for v in value)
+    return isinstance(value, (set, frozenset, tuple, list)) and any(v in GRADES for v in value if isinstance(v, str)) and all(v in GRADES for v in value if v)
 
 
 def _call_name(node: ast.Call) -> str:
@@ -111,7 +113,8 @@ class _Scope:
         if isinstance(node, ast.Constant):
             return _grade_value(node.value)
         if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-            return bool(node.elts) and all(self.grade(e) for e in node.elts)
+            filled = [e for e in node.elts if not (isinstance(e, ast.Constant) and not e.value)]  # 빈 값을 섞은 묶음도 등급 묶음
+            return bool(filled) and all(self.grade(e) for e in filled)
         if isinstance(node, ast.Dict):
             return bool(node.keys) and all(k is not None and self.grade(k) for k in node.keys)
         if isinstance(node, ast.Name) and node.id in self.local:
@@ -132,6 +135,9 @@ class _Scope:
         if isinstance(n, ast.Compare):
             if all(isinstance(op, (ast.In, ast.NotIn, ast.LtE)) for op in n.ops) and self._any_grade(n.comparators[-1]):
                 return self.grade(n.left)
+            letters = n.comparators[-1]  # level in "AB"
+            if isinstance(n.ops[-1], (ast.In, ast.NotIn)) and isinstance(letters, ast.Constant) and isinstance(letters.value, str) and letters.value:
+                return set(letters.value) <= GRADES
             ordered = any(isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)) for op in n.ops)
             return any(self.grade(side) or (ordered and _is_level(side)) for side in (n.left, *n.comparators))
         if isinstance(n, ast.BinOp):
@@ -167,7 +173,7 @@ def _sql_checks(tree: ast.AST):
             continue
         seen |= {id(part) for part in ast.walk(n)}
         text = SQL_ASSIGNED.sub("", text)
-        if SQL_WORD.search(text):
+        if "security_level" in text.lower() or SQL_WORD.search(text):  # 열 이름이 있으면 WHERE · AND 없는 조각도
             yield from (" ".join(text[m.start():m.end() + 12].split()) for m in SQL_CHECK.finditer(text))
 
 
@@ -242,6 +248,21 @@ SETUP = "import operator\nfrom rag_shared import policy\nfrom rag_shared.policy 
     "Q = f\"SELECT 1 FROM document d WHERE d.security_level IN ('{GRADE_A}')\"",
     'def f(d): return f" AND {d}.security_level <> \'A\'"',
     "Q = \"SELECT 1 FROM document d WHERE 'A' = d.security_level\"",
+    "def f(d): return Sql(f\"{d}.security_level <> 'A'\")",
+    "def f(d): return Sql(f\"$? = {d}.security_level\")",
+    "Q = \"select 1 from document d where d.security_level <> 'A'\"",
+    "Q = 'SELECT 1 FROM document d WHERE $1 = d.security_level'",
+    "Q = \"SELECT 1 FROM document d WHERE d.security_level BETWEEN 'B' AND 'D'\"",
+    "Q = 'SELECT 1 FROM document d WHERE d.security_level::text = $1'",
+    "Q = 'SELECT 1 FROM document d WHERE (d.security_level)::text = $1'",
+    "Q = \"SELECT 1 FROM document d WHERE coalesce(d.security_level, 'D') = $1\"",
+    "Q = \"SELECT 1 FROM document d WHERE $1 = coalesce(d.security_level, 'D')\"",
+    "Q = 'SELECT 1 FROM document d WHERE (d.security_level, d.doc_id) = ($1, $2)'",
+    "Q = \"SELECT 1 FROM document d WHERE ARRAY[d.security_level] && ARRAY['A', 'B']\"",
+    'def f(level): return level in "AB"',
+    'def f(level): return level not in "A"',
+    'def f(level): return level in ("A", "")',
+    'def f(level): return level in {None, "A"}',
 ])
 def test_the_check_is_not_avoided_by(source):
     names: dict = {}
@@ -257,6 +278,9 @@ def test_the_check_is_not_avoided_by(source):
     "def f(dept): return dept in WHOLE",
     'Q = "UPDATE document SET security_level = $2 WHERE doc_id = $1"',
     'Q = "SELECT d.security_level FROM document d WHERE d.doc_id = $1"',
+    'Q = "update document set security_level = $2 where doc_id = $1"',
+    'Q = "INSERT INTO document (doc_id, security_level, allowed_depts) VALUES ($1, $2, $3)"',
+    'def f(code): return code in ("", None) or code in "XY"',
     'def f(x):\n    """security_level = \'A\' AND 는 설명"""\n    return x == "E"',
 ])
 def test_the_check_leaves_values_alone(source):
