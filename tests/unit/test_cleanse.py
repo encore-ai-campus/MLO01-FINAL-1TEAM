@@ -75,3 +75,21 @@ def test_invisible_format_chars_do_not_split_numbers(text, kind):
     """보안 검토(2026-11-30): 보이지 않는 형식 문자를 끼워도 빠져나가지 않음."""
     masked, counts = mask_pii(text, [kind])
     assert counts[kind] == 1 and not any(c.isdigit() for c in masked) and "\u200b" not in masked
+
+
+@pytest.mark.parametrize("word", ["급여", "연봉", "월급", "기본급", "상여", "상한", "하한", "기준", "평균", "최저", "최고", "초임", "직책별", "직급별", "직위별"])
+def test_words_of_a_pay_table_before_a_title_are_not_a_name(word):
+    """직급별 연봉 기준표와 일반 직급 표현은 가리지 않음(15차 회신 1절 1번)."""
+    for text in (f"연봉 {word} 부장 9,000만원", f"| 연봉 | {word} 부장 | 9,000만원 |"):
+        assert mask_pii(text, ["salary"]) == (text, {"salary": 0})
+
+
+@pytest.mark.parametrize("text, want", [
+    ("기준 연봉 부장 9,000만원", "기준 연봉 부장 9,000만원"),
+    ("홍길동 과장 9,000만원, 연봉", "홍길동 과장 [급여], 연봉"),
+    ("강 대리 연봉 4,000만원", "강 대리 연봉 [급여]"),
+    ("기준 연봉 부장 9,000만원, 홍길동 과장 8,000만원", "기준 연봉 부장 [급여], 홍길동 과장 [급여]"),
+    ("상한 연봉은 기준 부장, 강 대리 4,000만원", "상한 연봉은 기준 부장, 강 대리 [급여]"),
+])
+def test_a_name_before_a_title_is_still_a_person(text, want):
+    assert mask_pii(text, ["salary"])[0] == want
