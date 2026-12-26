@@ -9,7 +9,7 @@ from uuid import UUID
 from rag_api.documents.admin.access import Access, _review_access, check_can_review, manageable_docs, review_level
 from rag_api.documents.admin.common import DIFF_VERSION_SQL, GET_DOC_SQL, _review_version_changed, unseen_reason
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
-from rag_shared.policy.document_view import view_sql
+from rag_shared.policy.document_view import in_own_dept, view_sql
 from rag_shared.source_header import render_upload
 from rag_shared.sql import Sql, render
 from rag_shared.upload_formats import MARKDOWN
@@ -44,5 +44,5 @@ async def get_version_markdown(pool, doc_id: str, version_id: UUID, who: Access)
     text = render_upload(doc, target["raw_markdown"], effective_from=target["effective_from"], effective_to=target["effective_to"])
     audit_later(pool, trace_id, ctx.user_id, {
         "doc_id": doc_id, "version_id": str(version_id), "doc_version": target["doc_version"],
-        "security_level": review_level(doc, target), "via": VIA, "trace_id": trace_id}, ip, action="doc_view")
+        "security_level": review_level(doc, target), "via": VIA, "own_dept": in_own_dept(ctx, doc["dept_owner"]), "trace_id": trace_id}, ip, action="doc_view")
     return f"{doc_id}_{target['doc_version']}.md", text

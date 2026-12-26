@@ -554,7 +554,7 @@ def test_successful_view_records_only_the_approved_doc_view_fields(level):
         assert (action, actor, subject, ip) == ("doc_view", UID, None, "10.0.0.1")
         assert json.loads(detail) == {"doc_id": "D", "version_id": str(target["version_id"]),
                                       "doc_version": target["doc_version"], "security_level": level,
-                                      "via": via, "trace_id": "doc-test"}
+                                      "via": via, "own_dept": True, "trace_id": "doc-test"}
 
 
 @pytest.mark.parametrize("doc_level, head, expected", [

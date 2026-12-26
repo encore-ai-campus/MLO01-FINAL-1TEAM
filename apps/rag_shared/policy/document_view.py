@@ -79,6 +79,11 @@ def _codes(names: Iterable[str], ctx: AuthContext) -> tuple[str, ...]:
     return tuple(code for name in names for code in mine.get(name, (name,)) if code)
 
 
+def in_own_dept(ctx: AuthContext, dept_owner: str) -> bool | None:
+    """문서의 소관이 이 사람의 주 부서나 겸직 부서인지(열람 기록의 `own_dept`). 볼 수 있는지와는 상관없음. 사람이 아니면(비로그인 · 시스템 토큰) None."""
+    return dept_owner in _codes(("own_dept", "extra_depts"), ctx) if ctx.principal_type == "user" else None
+
+
 def _grade_a(ctx: AuthContext, roles: "RolesPolicy") -> tuple[str, ...] | None:
     """이 사람의 역할에 A급이 열리는 부서. 설정에 없는 역할은 못 봄(닫힘)."""
     role = roles.roles.get(ctx.role)

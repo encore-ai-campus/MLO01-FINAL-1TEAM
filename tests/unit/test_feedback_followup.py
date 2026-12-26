@@ -206,7 +206,7 @@ def test_a_view_is_recorded_once_per_version_whose_text_was_shown(monkeypatch):
     seen.bodies = {chunk_id: {"content": None if chunk_id == gone[0] else "글"} for chunk_id, _, judgment in seen.cited if chunk_id and judgment is VISIBLE_C}
     detail.audit_reading(None, seen, CALLER)
     assert [d[2]["security_level"] for d in written] == ["C", "B", "A"] and {d[:2] for d in written} == {(ADMIN, None)}
-    assert written[0][2] == {"doc_id": "D-1", "version_id": str(UUID(int=3)), "doc_version": "v3.0", "security_level": "C", "via": "feedback", "feedback_id": str(FEEDBACK), "trace_id": "adm-t"}
+    assert written[0][2] == {"doc_id": "D-1", "version_id": str(UUID(int=3)), "doc_version": "v3.0", "security_level": "C", "via": "feedback", "own_dept": False, "feedback_id": str(FEEDBACK), "trace_id": "adm-t"}
 
 
 def test_export_selection_keys_and_csv():

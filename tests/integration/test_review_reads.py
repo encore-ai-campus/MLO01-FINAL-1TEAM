@@ -26,6 +26,8 @@ def test_opening_a_pending_version_is_always_one_view_and_a_blocked_one_is_none(
                     got = await call(actor, "GET", diff(doc, tag))
                     return got["status"], [(action, detail["via"], detail.get("security_level")) for action, _, detail in got["audit"]]
                 call.rules([ADMIN_ALL])
+                own = [(await call(actor, "GET", diff("R-C", "v1.2")))["audit"][0][2]["own_dept"] for actor in ("fin", "admin")]
+                assert own == [True, False]
                 assert await seen("fin", "R-C", "v1.2") == (200, [("doc_view", "review_diff", "B")])  # 엄한 쪽: 판
                 assert await seen("fin", "R-A-IN", "v1.2") == (200, [("doc_view", "review_diff", "A")])  # 엄한 쪽: 문서
                 assert await seen("admin", "R-SELF", "v1.0") == (200, [("doc_view", "review_diff", "B")])  # 판에 등급이 없으면 문서의 등급

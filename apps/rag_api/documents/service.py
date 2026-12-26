@@ -18,7 +18,7 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import today_kst
-from rag_shared.policy.document_view import Reader, can_open_version, read_level, version_level
+from rag_shared.policy.document_view import Reader, can_open_version, in_own_dept, read_level, version_level
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.review_cycle import review_overdue
 from rag_shared.version_header import HEAD_CHARS, body_of, header_or_empty
@@ -199,6 +199,6 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
     level = wanted["security_level"] if is_current else read_level(header_or_empty(wanted["head"]), wanted["security_level"])
     audit_later(pool, trace_id, who.ctx.user_id, {
         "doc_id": doc_id, "version_id": str(response.version_id), "doc_version": response.doc_version,
-        "security_level": level, "via": "current" if is_current else "archive", "trace_id": trace_id,
+        "security_level": level, "via": "current" if is_current else "archive", "own_dept": in_own_dept(who.ctx, owner), "trace_id": trace_id,
     }, ip, action="doc_view")
     return response
