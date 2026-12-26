@@ -98,7 +98,7 @@ class AuditLogItem(BaseModel):
     actor: AuditActor | None
     target_user_id: UUID | None
     ip_address: str | None
-    detail: dict
+    detail: dict = Field(description="감사의 상세. 모든 문서를 다루거나 볼 수 있는 사람이 아니면 via · trace_id 와 detail_hidden: true 만")
 
 
 class AuditLogListResponse(BaseModel):

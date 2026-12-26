@@ -2,6 +2,7 @@
 import asyncio
 import random
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from uuid import UUID
 
 import pytest
@@ -11,14 +12,14 @@ from test_api_documents_admin import _ctx
 from test_api_rate_limits import isolated_db, role_pool
 from test_feature_rules_before import CANDIDATE_IDS, CANDIDATES, CONCEPTS, seed_features
 from test_view_rules_db import loaded
-from view_rules import COMPANIES, COMPANY_PEOPLE, PEOPLE, random_roles, random_settings
+from view_rules import COMPANIES, COMPANY_PEOPLE, MINE, PEOPLE, random_roles, random_settings, rule, settings
 
 from rag_api.contracts.ontology import ConceptCreateRequest, ConceptListQuery, ConceptUpdateRequest
 from rag_api.contracts.ontology_candidates import CandidateApproveRequest, CandidateListQuery, CandidateRejectRequest
 from rag_api.settings import ontology_admin, ontology_candidates
 from rag_shared.concept_access import concept_in_view, concept_view_sql
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import viewer
+from rag_shared.policy.document_view import reader, viewer
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.policy_settings.roles import RolesPolicy
 from rag_shared.sql import Sql, render
@@ -91,6 +92,21 @@ def test_a_finance_employee_sees_and_changes_only_the_terms_open_to_them():
             changed = await ontology_admin.update_concept(who, "F-PLAIN", ConceptUpdateRequest(related_doc_ids=["R-C"]))
             assert changed.related_doc_ids == ["R-C"]  # 못 보는 번호는 응답에 없고 저장값에는 남음
             assert await owner.fetchval("SELECT related_doc_ids FROM ontology_concept WHERE concept_id = 'F-PLAIN'") == ["R-B", "R-A-IN", "R-A-OUT", "R-C"]
+    asyncio.run(run())
+
+
+def test_a_term_the_editor_may_not_see_is_not_named_when_the_words_collide():
+    """열람 값은 같지만 출처 문서의 종류가 닫힌 용어와 표기가 겹침: 겹친 말만 알려 주고 그 용어의 번호는 없음."""
+    policies_only = settings(rule(MINE, doc_types=["official_policy"]))
+
+    async def run():
+        async with dictionary() as (owner, pool):
+            await owner.execute("UPDATE document SET allowed_depts = ARRAY['HR'] WHERE doc_id = 'R-B'")
+            for who, named in ((reader(HR_EMP, loaded(policies_only), DEFAULTS["roles"]), False), (default_reader(HR_EMP), True), (default_reader(ADMIN), True)):
+                body = ConceptCreateRequest(concept_id="F-MADE", canonical_term="인사문서말", description="뜻", security_level="B", allowed_depts=["HR"])
+                with pytest.raises(ApiError) as raised:
+                    await ontology_admin.create_concept(replace(edit(pool, HR_EMP), who=who), body)
+                assert raised.value.extra["detail"] == {"reason": "TERM_CONFLICT", "term": "인사문서말"} | ({"concept_id": "F-HR-DOC"} if named else {})
     asyncio.run(run())
 
 
