@@ -495,7 +495,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | None = None,
                bench: int = 0, bench_concurrency: int = 1, bench_with_laws: bool = False,
                today: date | None = None) -> None:
-    cfg = Config.from_env()
+    cfg = Config.from_env({**os.environ, "SEARCH_MIN_MS": "0"})  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
     data_dir, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
     started = datetime.now(KST).isoformat(timespec="seconds")
     versions = source_versions(Path(cfg.rules_path or values.DEFAULT_PATH), data_dir, golden)

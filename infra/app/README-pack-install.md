@@ -49,9 +49,9 @@ A pack with chunks may list one more file with its vectors and describe them in 
 | set, and the server returns other vectors | embeds every chunk again | `computed (pack vectors differ …)` |
 | not set | uses the pack's vectors | `pack (not compared: no embedding server)` |
 
-Search compares questions with these vectors, so the question must be embedded by the same model. Set the address whenever the server can be reached. If the installation stops at a comparison error, start the embedding server and run the same command again. An interrupted installation continues with the source of vectors it began with; the installer stops when the settings would switch it.
+Search compares questions with these vectors, so the question must be embedded by the same model. Set the address whenever the server can be reached. If the installation stops at a comparison error, start the embedding server and run the same command again. An interrupted installation continues with the source of vectors it began with, unless it had not put anything in yet; the installer stops when the settings would switch it.
 
-`scripts/build_law_pack.py` writes such a law pack from a database that the law synchronization has filled. `scripts/build_knowledge_packs.py` writes the common and domain packs from the refined documents and the dictionary. Keep pack data out of the repository.
+`scripts/build_law_pack.py` writes such a law pack from a database that the law synchronization has filled. `scripts/build_knowledge_packs.py` writes the common and domain packs from the refined documents and the dictionary. Pack folders and pack images never go to the git repository or to its image registry (GitHub Packages); deliver them to the company directly. Both scripts refuse to write inside a git repository.
 
 ## Add to a prepared database
 
@@ -63,7 +63,7 @@ docker compose -f infra/app/compose.pack.yml run --rm pack-import --apply
 
 | Setting | Use |
 |---|---|
-| `RAG_PACK_DEPT_MAP` | JSON object from the pack's department codes to the company's, for example `{"ENG": "DEV", "CX": "CS"}`. It applies to the owner and reader departments of documents and terms, not to text inside documents. Codes that the company does not have stop the installation and are listed. Use the same map for every pack; a different one is refused and the earlier map is shown. |
+| `RAG_PACK_DEPT_MAP` | JSON object from the pack's department codes to the company's, for example `{"ENG": "DEV", "CX": "CS"}`. It applies to the owner and reader departments of documents and terms, not to text inside documents. Codes that the company does not have stop the installation and are listed. An installation is refused when it would send a department to another place than the most recent installation did while that place is still active; the message names the department and both places. You may add departments that earlier packs did not use, and send a department elsewhere once the earlier place is closed. An interrupted installation must be finished with the map it began with, unless it had not put anything in yet. `unused_departments` in the result lists departments of the map that this pack does not use; check them for typing errors. `installed_dept_map` shows the map of a completed installation when the present one differs. A pack that is already installed is skipped, whatever the map says. |
 | `GRAPH_BACKEND`, `AGE_GRAPH_NAME` | The values of the document worker. With `age` the links between documents are also written to the graph. |
 
 The installer verifies the v2.3 tables, column privileges, and login/effective role before its first write. A pack with terms always needs the retagging privileges, `UPDATE` on `chunk(tsv, concept_ids, applied_dict_version)` and on `law_chunk(tsv)`, because its terms change the search index of installed documents and laws. The installer checks them before its first write. Source validation uses the worker's document row-lock privileges. Check the relevant effective grants with the DBA before applying a pack with terms. Roll out the corresponding publisher and restore worker code before applying a dictionary pack.

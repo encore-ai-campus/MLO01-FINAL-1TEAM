@@ -11,7 +11,7 @@ from rag_pipeline.pack_model import Pack
 
 CHECKPOINT_PREFIX = "external-pack:"
 CONTROL_READ = {
-    ("pipeline_checkpoint", "SELECT"): ("pipeline_name", "metadata_json"),
+    ("pipeline_checkpoint", "SELECT"): ("pipeline_name", "last_processed_at", "metadata_json"),
     ("data_sync_log", "SELECT"): ("sync_kind", "source_key", "sync_version", "file_hash", "status", "changed_count"),
 }
 CONTROL_WRITE = {

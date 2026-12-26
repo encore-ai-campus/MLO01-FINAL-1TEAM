@@ -124,9 +124,12 @@ def test_other_numbered_forms_keep_their_titles_too(title):
     assert all(title.format(n) in found for n in range(1, 5)) and codes == ()
 
 
-def test_the_same_numbered_form_on_every_page_is_a_running_head():
-    found, codes = read(*(text(60, 815, "서식 1 여비 규정") + lines(f"{n}쪽의 본문은 이렇게 적는다.", top=700) for n in "가나다라마"))
-    assert "서식 1" not in found and all(f"{n}쪽의 본문" in found for n in "가나다라마") and codes == ("MARGIN_LINE:5",)
+@pytest.mark.parametrize("title", ["서식 1 여비 규정", "[붙임 1] 출장 신청서"])
+def test_a_numbered_form_repeated_on_its_pages_keeps_the_first(title):
+    pages = ["앞 조문의 글이다.", *(f"{n}쪽의 본문은 이렇게 적는다." for n in "가나다라")]
+    found, codes = read(*((text(60, 815, title) if i else "") + lines(page, top=700) for i, page in enumerate(pages)))
+    assert found.count(title) == 1 and found.index(pages[0]) < found.index(title) < found.index(pages[1])
+    assert all(page in found for page in pages) and codes == ("MARGIN_LINE:3",)
 
 
 ENDLESS = "제3조(여비) 출장하는 사원에게 지급하는 여비의 금액과 방법 그리고 정산하는 절차는"

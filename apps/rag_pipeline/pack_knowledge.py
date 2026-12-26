@@ -9,7 +9,7 @@ from typing import Any
 from rag_pipeline.chunk_history import row_count
 from rag_pipeline.index_dictionary import INDEX_COLUMNS, lock_dictionary
 from rag_pipeline.pack_database import InstallError
-from rag_pipeline.pack_departments import check_same_map
+from rag_pipeline.pack_departments import check_map
 from rag_pipeline.pack_kind import Kind, Run
 from rag_pipeline.pack_model import Pack, PackDocument
 from rag_pipeline.pack_ontology import PRIVILEGES as TERM_PRIVILEGES
@@ -98,7 +98,7 @@ async def _check(run: Run) -> set[str]:
     pack, done = run.pack, set(list(_units(run.pack))[:run.state["completed"]])
     async with run.conn.transaction():
         await lock_dictionary(run.conn, shared=False)
-        await check_same_map(run.conn, pack)
+        await check_map(run.conn, pack, run.state.get("dept_map") if run.state["changed_count"] else None)
         run.state["dept_map"] = pack.dept_map
         await _check_departments(run.conn, pack)
         waiting = [doc for doc in pack.docs if doc.doc_id not in done]
