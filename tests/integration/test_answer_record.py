@@ -117,7 +117,7 @@ def test_the_path_from_a_strange_answer_can_be_followed_in_the_record(app_accoun
         assert answered["sentences"] == {"written": 2, "kept": 1}  # 인용이 틀린 문장이 빠짐
         lost = json.loads((await rows(conn, (await ask(client, question="회사 근처 점심 맛집 추천해 줘"))["trace_id"]))[1]["r"])
         judged = lost["attempts"][-1]["judged"]
-        assert judged["lacking"] and any(judged["values"][k] is not None and judged["values"][k] < judged["mins"][k] for k in judged["mins"])
+        assert judged["lacking"] and any(p["value"] is not None and p["value"] < p["min"] for p in judged["pieces"])
         assert lost["evidence"] == [] and lost["sentences"] is None
     app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(lambda ids: {"status": "answered", "answer": [
         {"text": "맞는 문장.", "citations": ids[:1]}, {"text": "근거 없는 문장.", "citations": ["T-HR::v1::c001"]}]}, cfg=cfg))
@@ -295,6 +295,24 @@ def test_every_kind_of_end_is_accepted_by_the_database(app_account, caplog):
         assert seen[:4] == [("fallback", 1), ("insufficient", 1), ("insufficient", 0), ("insufficient", 0)] and seen[5][1] == 2
         assert failures(caplog) == []
     app_account(run, llm=lambda cfg, *, approve=None: Plays(cfg=cfg))
+
+
+def test_judgments_assembled_by_a_company_fit_the_record(app_account, monkeypatch):
+    """규칙 조립 계획 3.1 의 예: 같은 조각이 기준을 달리해 두 번, 참 · 거짓인 조각, 문서 수."""
+    pieces = [("cosine_min", 0.35, 0.21), ("distinct_documents", 2, 2), ("coverage_min", 0.3, 0.55), ("multi_hop", True, None), ("coverage_min", 0.3, 0.25),
+              ("coverage_union_min", 0.5, 0.5)]
+    made = [{"piece": name, "value": value, "min": least} for name, value, least in pieces]
+
+    def judge(*args, note, **kwargs):
+        note.update(chunks=5, pieces=list(made))
+        return False
+    monkeypatch.setattr("rag_api.knowledge_engine.term_stats.insufficient", judge)
+
+    async def run(client, conn):
+        _, kept = await rows(conn, (await ask(client))["trace_id"])
+        judged = json.loads(kept["r"])["attempts"][0]["judged"]
+        assert judged == {"lacking": False, "chunks": 5, "pieces": made} and judged["pieces"][3]["value"] is True
+    app_account(run)
 
 
 def test_the_database_refuses_text_and_people_in_the_records(app_account, test_dsn):

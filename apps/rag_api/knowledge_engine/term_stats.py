@@ -57,25 +57,25 @@ def insufficient(result, tokens: list[str], stats: TermStats, cfg, *, multi_hop:
       union_cov >= r3_evidence_union_min 이면 합집합 구제 통과.
     임베딩 장애면 코사인이 없어 덮음만, 질의 토큰이 없으면 덮음이 없어 코사인만 봄(P0-4).
     `tokens` 는 원래 질문의 tokenize_ko(확장 토큰 아님).
-    `note` 를 주면 본 조각의 값과 기준을 적음(답변 기록). 판정은 같고, 보지 않고 끝난 조각은 적지 않음."""
+    `note` 를 주면 본 청크 수와, 본 차례대로 조각의 값과 기준을 적음(답변 기록). 판정은 같고, 보지 않고 끝난 조각은 적지 않음."""
     seen = {} if note is None else note
-    values, mins = seen.setdefault("values", {}), seen.setdefault("mins", {})
+    pieces = seen.setdefault("pieces", [])
 
     def under(piece: str, value: float | None, least: float) -> bool:
         """값이 있고 기준보다 작은지. 본 값을 적음."""
-        values[piece], mins[piece] = value, least
+        pieces.append({"piece": piece, "value": value, "min": least})
         return value is not None and value < least
 
     mode = getattr(cfg, "r3_mode", "legacy")
     if mode != "evidence_set":
-        values["chunks"] = cfg.insufficient_coverage_chunks
+        seen["chunks"] = cfg.insufficient_coverage_chunks
         if not result.chunks:
             return True
         thin = under("coverage", top_coverage(result, tokens, stats, cfg.insufficient_coverage_chunks), cfg.insufficient_coverage_min)
         far = under("cosine", result.vector_top1_cosine, cfg.insufficient_cosine_min)
         return thin or far
 
-    values["chunks"] = cfg.qa_evidence_chunks
+    seen["chunks"] = cfg.qa_evidence_chunks
     selected = result.chunks[: cfg.qa_evidence_chunks]
     if not selected or under("cosine", result.vector_top1_cosine, cfg.insufficient_cosine_min):
         return True

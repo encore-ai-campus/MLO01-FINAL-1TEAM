@@ -4,9 +4,9 @@
 --    application server, at an address the transfer policy allows; it does not say whether that is outside the company. The
 --    audit guard refuses any other item, so the question or the answer cannot be written there. Everything else in the guard stays.
 -- 2. answer_run: the candidates with their ranks and scores, the judgment, the time of each step and the versions. No user, no
---    text. fn_is_answer_run() refuses unknown items, and times, scores and judged values must be numbers. In two places it checks
---    the shape only: chunk numbers (any 1 to 128 characters, because old numbers differ) and the names in the number maps, so a
---    new step or a new judged value needs no increment.
+--    text. fn_is_answer_run() refuses unknown items, and times and scores must be numbers, judged values numbers or true/false. In
+--    two places it checks the shape only: chunk numbers (any 1 to 128 characters, because old numbers differ) and the names of
+--    numbers and judged pieces, so a new step or a new piece needs no increment. A piece may be judged more than once.
 -- 3. answer_pending: the same two records, kept while the company records only answers with feedback. When feedback comes the
 --    application takes the row with fn_take_answer_pending(), which returns it only to the person who got the answer and only
 --    within pending_hours. The deployment check does not allow rag_app a DELETE on any table, and it needs none.
@@ -110,9 +110,14 @@ AS $$
                 AND jsonb_typeof(a.attempt -> 'reason_codes') = 'array'
                 AND a.attempt ->> 'reason_codes' ~ '^\[("[A-Z_]{1,64}"(, )?)*\]$'
                 AND public.fn_is_number_map(a.attempt -> 'hits') AND public.fn_is_number_map(a.attempt -> 'ms')
-                AND public.fn_setting_is_object(a.attempt -> 'judged', ARRAY['lacking', 'values', 'mins'], ARRAY['lacking', 'values', 'mins'])
-                AND jsonb_typeof(a.attempt #> '{judged,lacking}') = 'boolean'
-                AND public.fn_is_number_map(a.attempt #> '{judged,values}') AND public.fn_is_number_map(a.attempt #> '{judged,mins}')
+                AND public.fn_setting_is_object(a.attempt -> 'judged', ARRAY['lacking', 'chunks', 'pieces'], ARRAY['lacking', 'chunks', 'pieces'])
+                AND jsonb_typeof(a.attempt #> '{judged,lacking}') = 'boolean' AND jsonb_typeof(a.attempt #> '{judged,chunks}') = 'number'
+                AND CASE WHEN jsonb_typeof(a.attempt #> '{judged,pieces}') = 'array' THEN NOT EXISTS (
+                    SELECT FROM jsonb_array_elements(a.attempt #> '{judged,pieces}') AS j(piece) WHERE NOT coalesce(
+                        public.fn_setting_is_object(j.piece, ARRAY['piece', 'value', 'min'], ARRAY['piece', 'value', 'min'])
+                        AND jsonb_typeof(j.piece -> 'piece') = 'string' AND j.piece ->> 'piece' ~ '^[a-z][a-z0-9_]{0,63}$'
+                        AND jsonb_typeof(j.piece -> 'value') IN ('number', 'boolean', 'null')
+                        AND jsonb_typeof(j.piece -> 'min') IN ('number', 'null'), false)) END
                 AND CASE WHEN jsonb_typeof(a.attempt -> 'candidates') = 'array' THEN NOT EXISTS (
                     SELECT FROM jsonb_array_elements(a.attempt -> 'candidates') AS c(chunk) WHERE NOT coalesce(
                         jsonb_typeof(c.chunk -> 'chunk_id') = 'string' AND length(c.chunk ->> 'chunk_id') BETWEEN 1 AND 128

@@ -47,7 +47,7 @@ CREATE FUNCTION pg_temp.event(n int, p_change jsonb DEFAULT '{}') RETURNS jsonb 
 $f$;
 CREATE FUNCTION pg_temp.run(p_change jsonb DEFAULT '{}') RETURNS jsonb LANGUAGE sql AS $f$
     SELECT '{"attempts": [{"attempt_no": 0, "query": "question", "strategy": "hybrid", "is_fallback": true, "reason_codes": ["EMBEDDING_UNAVAILABLE"],
-              "hits": {"keyword": 1, "vector": 0}, "ms": {"total": 12}, "judged": {"lacking": false, "values": {"coverage": 0.5, "cosine": null}, "mins": {"coverage": 0.4}},
+              "hits": {"keyword": 1, "vector": 0}, "ms": {"total": 12}, "judged": {"lacking": false, "chunks": 10, "pieces": [{"piece": "coverage", "value": 0.5, "min": 0.4}, {"piece": "cosine", "value": null, "min": 0.21}]},
               "candidates": [{"chunk_id": "IT-FIN-008::v1.2::c004", "grade": "A", "bm25": 1.5, "keyword_rank": 1, "rrf": 0.016}]}],
              "evidence": ["IT-FIN-008::v1.2::c004"], "rewrite": "none", "sentences": {"written": 1, "kept": 1}, "llm_error": null, "ms": {"total": 900},
              "versions": {"code": "c", "prompt": "p", "dictionary": "v2.3", "embedding": "m", "data": null, "policy": {"qa_history": 2}}}'::jsonb || p_change
@@ -57,6 +57,9 @@ CREATE FUNCTION pg_temp.versions(p_change jsonb) RETURNS jsonb LANGUAGE sql AS $
 $f$;
 CREATE FUNCTION pg_temp.attempt(p_change jsonb) RETURNS jsonb LANGUAGE sql AS $f$
     SELECT pg_temp.run(jsonb_build_object('attempts', jsonb_build_array(pg_temp.run() #> '{attempts,0}' || p_change)))
+$f$;
+CREATE FUNCTION pg_temp.pieces(p_pieces jsonb) RETURNS jsonb LANGUAGE sql AS $f$
+    SELECT pg_temp.attempt(jsonb_build_object('judged', jsonb_build_object('lacking', false, 'chunks', 5, 'pieces', p_pieces)))
 $f$;
 CREATE FUNCTION pg_temp.expect(p_sql text, p_want text) RETURNS void LANGUAGE plpgsql AS $f$
 DECLARE
@@ -107,7 +110,8 @@ SELECT pg_temp.audit(v, '23514') FROM (VALUES
     (pg_temp.event(1) #- '{docs,0,sent}'), (jsonb_set(pg_temp.event(1), '{docs,0,version_id}', '"v1.2"'))) AS bad(v);
 SELECT pg_temp.record(v, '') FROM (VALUES
     (pg_temp.run()), (pg_temp.run('{"attempts": [], "evidence": [], "sentences": null, "llm_error": "LLM_TIMEOUT"}')), (pg_temp.attempt('{"candidates": [], "reason_codes": []}')),
-    (pg_temp.attempt('{"judged": {"lacking": true, "values": {"a_new_value": 1}, "mins": {}}, "ms": {"a_new_step": 1}}'))) AS ok(v);
+    (pg_temp.attempt('{"judged": {"lacking": true, "chunks": 5, "pieces": []}, "ms": {"a_new_step": 1}}')),
+    (pg_temp.pieces('[{"piece": "coverage_min", "value": 0.3, "min": 0.55}, {"piece": "multi_hop", "value": true, "min": null}, {"piece": "coverage_min", "value": 0.3, "min": 0.25}]'))) AS ok(v);
 SELECT pg_temp.record(v, '23514') FROM (VALUES
     ('null'::jsonb), ('{}'), (pg_temp.run() - 'versions'), (pg_temp.run('{"user_id": "x"}')), (pg_temp.run('{"attempts": {}}')), (pg_temp.run('{"evidence": "x"}')),
     (pg_temp.run('{"rewrite": "the rewritten question"}')), (pg_temp.run('{"llm_error": "why it failed"}')), (pg_temp.run('{"ms": {"total": "x"}}')),
@@ -116,7 +120,10 @@ SELECT pg_temp.record(v, '23514') FROM (VALUES
     (pg_temp.versions(jsonb_build_object('embedding', repeat('x', 201)))),
     (pg_temp.run(jsonb_build_object('evidence', jsonb_build_array(repeat('x', 129))))),
     (pg_temp.attempt('{"text": "x"}')), (pg_temp.attempt('{"query": "what was asked"}')), (pg_temp.attempt('{"reason_codes": ["what was asked"]}')),
-    (pg_temp.attempt('{"judged": {"lacking": false, "values": {"why": "x"}, "mins": {}}}')), (pg_temp.attempt('{"candidates": [{"chunk_id": "a", "grade": "A", "text": "x"}]}')),
+    (pg_temp.attempt('{"judged": {"lacking": false, "pieces": []}}')), (pg_temp.attempt('{"judged": {"lacking": false, "chunks": "10", "pieces": []}}')),
+    (pg_temp.pieces('{}')), (pg_temp.pieces('["x"]')), (pg_temp.pieces('[{"piece": "a", "value": 1}]')), (pg_temp.pieces('[{"piece": "a", "value": "x", "min": 1}]')),
+    (pg_temp.pieces('[{"piece": "a", "value": 1, "min": true}]')), (pg_temp.pieces('[{"piece": "what was asked", "value": 1, "min": 1}]')),
+    (pg_temp.pieces('[{"piece": "a", "value": 1, "min": 1, "text": "x"}]')), (pg_temp.attempt('{"candidates": [{"chunk_id": "a", "grade": "A", "text": "x"}]}')),
     (pg_temp.attempt('{"candidates": [{"grade": "A"}]}'))) AS bad(v);
 SELECT pg_temp.expect(format('INSERT INTO public.answer_run (trace_id, answered_at, run) VALUES (''question'', now(), %L)', pg_temp.run()), '23514');
 SELECT pg_temp.expect(format('INSERT INTO public.system_setting (setting_key, setting_value) VALUES (''answer_record'', %L)', v), w) FROM (VALUES

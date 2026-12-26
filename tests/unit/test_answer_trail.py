@@ -67,7 +67,7 @@ def test_answered_shows_only_cited_documents_and_sent_all_of_them():
     assert run["evidence"] == [c.chunk_id for c in FOUND] and run["sentences"] == {"written": 1, "kept": 1} and run["llm_error"] is None
     (attempt,) = run["attempts"]
     assert (attempt["attempt_no"], attempt["query"], attempt["strategy"]) == (0, "question", "hybrid")
-    assert attempt["judged"] == {"lacking": False, "values": {"chunks": 10, "coverage": 1.0, "cosine": 0.9}, "mins": {"coverage": 0.4, "cosine": 0.21}}
+    assert attempt["judged"] == {"lacking": False, "chunks": 10, "pieces": [{"piece": "coverage", "value": 1.0, "min": 0.4}, {"piece": "cosine", "value": 0.9, "min": 0.21}]}
     assert attempt["candidates"][0] == {"chunk_id": "IT-A::v1.0::c001", "grade": "A", "bm25": 3.1416, "keyword_rank": 1, "cosine": 0.6123,
                                         "vector_rank": 1, "rrf": 0.016393}
     assert {"retrieve", "generate", "total"} <= set(run["ms"]) and run["versions"] == {"dictionary": "v1.0", **VERSIONS}
@@ -104,7 +104,7 @@ def test_fallback_shows_the_excerpts():
     assert (event["result"], event["llm"], run["llm_error"]) == ("fallback", "none", "LLM_UNAVAILABLE")
     assert {f[1:] for f in flags(event).values()} == {(True, False)}
     attempt = run["attempts"][0]
-    assert (attempt["is_fallback"], attempt["reason_codes"]) == (True, ["EMBEDDING_UNAVAILABLE"]) and attempt["judged"]["values"]["cosine"] is None
+    assert (attempt["is_fallback"], attempt["reason_codes"]) == (True, ["EMBEDDING_UNAVAILABLE"]) and attempt["judged"]["pieces"][1] == {"piece": "cosine", "value": None, "min": 0.21}
 
 
 def test_second_search_is_a_second_attempt():
@@ -128,7 +128,7 @@ def test_new_words_of_a_follow_up_are_one_more_judged_value():
     _, event, run = record(t.FakeEngine(t.result(FOUND)), lambda cfg: FakeLLM(rewrite_reply={"standalone_query": QUESTION, "is_followup": True}, cfg=cfg),
                            question="그럼 주차비는?", history=[{"role": "user", "content": QUESTION}])
     judged = run["attempts"][0]["judged"]
-    assert judged["values"]["novel"] == 0.0 and judged["mins"]["novel"] == 0.25 and judged["lacking"] is True and event["result"] == "insufficient"
+    assert judged["pieces"][-1] == {"piece": "novel", "value": 0.0, "min": 0.25} and judged["lacking"] is True and event["result"] == "insufficient"
 
 
 def test_a_question_answered_without_searching_has_no_attempts():
@@ -142,22 +142,26 @@ def test_values_the_database_cannot_hold_are_left_empty_one_by_one():
     odd.chunk_id = "예전 모양의 조각 번호"
     _, event, run = record(t.FakeEngine(t.result([odd], cosine=float("nan"))), says(0))
     assert run["attempts"][0]["candidates"] == [{"chunk_id": odd.chunk_id, "grade": None, "keyword_rank": 1, "vector_rank": 1}]
-    assert run["attempts"][0]["judged"]["values"]["cosine"] is None and event["docs"][0]["security_level"] is None
+    assert run["attempts"][0]["judged"]["pieces"][-1]["value"] is None and event["docs"][0]["security_level"] is None
     assert [number(v) for v in (None, 0, 1.23456, float("nan"))] == [None, 0, 1.2346, None]
     assert versions.app_versions(Config(database_url="x", embed_model="m" * 500))["embedding"] == "m" * 200
 
 
-@pytest.mark.parametrize("mode, hop, chunks, cosine, values, mins", [
-    ("legacy", False, [], 0.5, {"chunks": 10}, {}),
-    ("evidence_set", False, [("a",)], 0.1, {"chunks": 5, "cosine": 0.1}, {"cosine": 0.21}),  # 여기서 끝나 덮음은 보지 않음
-    ("evidence_set", True, [("a",), ("b",)], 0.5, {"chunks": 5, "cosine": 0.5, "coverage": 0.25, "union": 0.5, "single": 0.25},
-     {"cosine": 0.21, "coverage": 0.4, "union": 0.5, "single": 0.25}),
+def test_a_value_just_under_the_minimum_does_not_look_equal():
+    _, _, run = record(t.FakeEngine(t.result(FOUND, cosine=0.20996)), says(0))
+    assert run["attempts"][0]["judged"]["lacking"] and run["attempts"][0]["judged"]["pieces"][-1] == {"piece": "cosine", "value": 0.20996, "min": 0.21}
+
+
+@pytest.mark.parametrize("mode, hop, chunks, cosine, looked, pieces", [
+    ("legacy", False, [], 0.5, 10, []),
+    ("evidence_set", False, [("a",)], 0.1, 5, [("cosine", 0.1, 0.21)]),  # 여기서 끝나 덮음은 보지 않음
+    ("evidence_set", True, [("a",), ("b",)], 0.5, 5, [("cosine", 0.5, 0.21), ("coverage", 0.25, 0.4), ("union", 0.5, 0.5), ("single", 0.25, 0.25)]),
 ])
-def test_judgment_writes_only_the_values_it_looked_at(mode, hop, chunks, cosine, values, mins):
+def test_judgment_writes_only_the_values_it_looked_at(mode, hop, chunks, cosine, looked, pieces):
     note, cfg = {}, Config(database_url="x", r3_mode=mode)
     found = t.result([t.chunk(f"D{i}", lexemes=lex) for i, lex in enumerate(chunks)], cosine)
     term_stats.insufficient(found, list("abcd"), term_stats.current(), cfg, multi_hop=hop, note=note)
-    assert note == {"values": values, "mins": mins}
+    assert note == {"chunks": looked, "pieces": [{"piece": name, "value": value, "min": least} for name, value, least in pieces]}
 
 
 # --- 근거가 밖으로 나갔는지: 진짜 LLM 클라이언트의 실패마다 --------------------------------------------------------------

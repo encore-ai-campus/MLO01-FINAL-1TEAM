@@ -19,8 +19,8 @@ NAME_MAX = 200  # 판 이름의 길이 상한. DB CHECK 와 같음
 
 
 def number(value: float | None, digits: int = 4) -> float | None:
-    """DB 의 JSON 은 NaN · 무한을 받지 않음. 그 값 하나만 비움(줄이 통째로 빠지지 않게)."""
-    return round(value, digits) if value is not None and math.isfinite(value) else None
+    """DB 의 JSON 은 NaN · 무한을 받지 않음. 그 값 하나만 비움(줄이 통째로 빠지지 않게). 참 · 거짓(판정 조각)은 그대로."""
+    return value if isinstance(value, bool) else round(value, digits) if value is not None and math.isfinite(value) else None
 
 
 def name(value: str | None) -> str | None:
@@ -29,7 +29,7 @@ def name(value: str | None) -> str | None:
 
 @dataclass
 class Attempt:
-    """한 번 찾은 것과 그 판정. `judged` 는 판정 함수가 채운 {"values": 조각 → 값, "mins": 조각 → 기준}."""
+    """한 번 찾은 것과 그 판정. `judged` 는 판정 함수가 채운 {"chunks": 본 청크 수, "pieces": 본 조각들}. 같은 조각을 두 번 볼 수 있어 목록."""
     query: str  # question(질문 그대로) · rewritten(다시 쓴 질문) · with_previous(앞 질문을 보탬)
     strategy: str
     found: RetrievalResult
@@ -43,7 +43,9 @@ class Attempt:
             "is_fallback": status.is_fallback, "reason_codes": list(status.reason_codes),
             "hits": {"keyword": trace.keyword_hits, "vector": trace.vector_hits, "graph": trace.graph_hits},
             "ms": dict(trace.ms),
-            "judged": {"lacking": self.lacking, **{part: {k: number(v) for k, v in self.judged.get(part, {}).items()} for part in ("values", "mins")}},
+            # 여섯 자리: 네 자리면 0.39996 이 기준 0.4 와 같게 적혀 까닭이 보이지 않음
+            "judged": {"lacking": self.lacking, "chunks": self.judged["chunks"], "pieces": [
+                {"piece": p["piece"], "value": number(p["value"], 6), "min": number(p["min"], 6)} for p in self.judged["pieces"]]},
             "candidates": [candidate(chunk) for chunk in self.found.chunks],
         }
 
@@ -80,8 +82,7 @@ class AnswerTrail:
     def judge_again(self, piece: str, value: float | None, least: float, lacking: bool) -> None:
         """마지막 찾기에 판정 조각 하나를 더 봄."""
         last = self.attempts[-1]
-        last.judged.setdefault("values", {})[piece] = value
-        last.judged.setdefault("mins", {})[piece] = least
+        last.judged["pieces"].append({"piece": piece, "value": value, "min": least})
         last.lacking = lacking
 
     def finish(self, response: Answered | InsufficientEvidence | FallbackExcerpts) -> None:
