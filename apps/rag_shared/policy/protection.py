@@ -4,8 +4,8 @@
 - 흐름 코드는 갈래(`Gate`)와 여기의 함수 이름만 말하고 등급을 견주지 않는다(`tests/security/test_grade_checks.py`). SQL 은 `protection_sql`.
 - 여기 없는 갈래: 열람 값 · 소관 부서 바꾸기(ⓓ), 반려 이력, 남의 업로드 작업. 지금은 `ADMIN` 전용 입구나 열람 집합이 막아 등급을 보지 않는다.
 """
-from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal
 
@@ -20,12 +20,31 @@ ADMIN = "ADMIN"
 class Gate(Enum):
     READ = "read"  # ⓐ1 검색 · 답변 · 원문 · 지난 판 한 건, 같은 조건을 쓰는 신고 인용 · 그래프가 가리키는 문서
     DERIVE = "derive"  # ⓐ2 소속과 상관없이 쓰지 않음: 그래프의 출처 · 개념 태그 · 질의 확장 · 사전 · 팩 · 내보내기 · 지난 판 검색 · OJT 에서 온 질문
+    HANDLE = "handle"  # ⓐ3 새 판 올리기 · 되돌리기 · 되살리기 · 바뀐 글 받기 · 사전 편집 화면의 관련 문서 · 사전 후보
+    REVIEW = "review"  # ⓑ 변경점 · 승인 · 반려. 머리말을 못 읽는 판도 같게
+    RECORD = "record"  # ⓒ 문서 목록 · 상세 · 복원 작업(본문 없이 제목 · 상태)
+
+
+Passer = Callable[[AuthContext, str | None], bool]  # (요청자, 문서의 소관 부서)
+
+
+def _admin(ctx: AuthContext, dept_owner: str | None) -> bool:
+    return ctx.role == ADMIN
+
+
+def _own_dept_manager(ctx: AuthContext, dept_owner: str | None) -> bool:
+    return ctx.role == "DEPT_MANAGER" and dept_owner == ctx.dept_code
+
+
+def _outside_passers() -> dict[Gate, tuple[Passer, ...]]:
+    return {Gate.HANDLE: (), Gate.REVIEW: (_admin,), Gate.RECORD: (_admin, _own_dept_manager)}
 
 
 @dataclass(frozen=True)
 class Protection:
     """보호 묶음."""
     grade: str = GRADE_A
+    outside: Mapping[Gate, tuple[Passer, ...]] = field(default_factory=_outside_passers)  # 소속 밖 A급이어도 그 갈래를 지나가는 사람
     reader_depts: frozenset[str] = frozenset()  # 전사 열람 대상: 주 부서가 여기 들면 소속 밖 A급도 읽음(ⓐ1 만). 기본은 없음
 
 
@@ -47,11 +66,16 @@ def own_depts(ctx: AuthContext) -> tuple[str, ...]:
     return tuple(d for d in (ctx.dept_code, *ctx.extra_depts) if d)
 
 
+def own_shield(ctx: AuthContext) -> Shield:
+    """보호 등급 문서는 자기 부서(주 · 겸직)가 허용 부서에 있을 때만."""
+    return Shield(PROTECTION.grade, own_depts(ctx))
+
+
 def read_shield(ctx: AuthContext) -> Shield | None:
     """읽기(ⓐ1)에서 이 사람에게 걸 조건. 전사 열람 대상이면 없음(None). 문서 보기 규칙을 넓히지는 않음: 직원은 열람 집합이 그대로 막음."""
     if ctx.status == "ACTIVE" and ctx.dept_code in PROTECTION.reader_depts:
         return None
-    return Shield(PROTECTION.grade, own_depts(ctx))
+    return own_shield(ctx)
 
 
 def derive_shield() -> Shield:
@@ -67,6 +91,21 @@ def withheld(level: Any) -> bool:
 def derivable(level: Any) -> bool:
     """ⓐ2 에 쓸 수 있다고 아는 등급인지. 모르는 값은 False."""
     return level in SECURITY_LEVELS and not withheld(level)
+
+
+def is_outside(ctx: AuthContext, level: Any, allowed_depts: Collection[str]) -> bool:
+    """소속 밖 A급인지: 보호 등급이고 허용 부서에 요청자의 주 부서 · 겸직이 없음. 역할은 보지 않음."""
+    return not own_shield(ctx).lets(level, allowed_depts)
+
+
+def passes_outside(gate: Gate, ctx: AuthContext, dept_owner: str | None = None) -> bool:
+    """소속 밖 A급이어도 이 갈래를 지나가는 사람인지. READ 는 `read_shield`, DERIVE 는 지나갈 사람이 없음(표에 없어 KeyError)."""
+    return any(passer(ctx, dept_owner) for passer in PROTECTION.outside[gate])
+
+
+def blocks(gate: Gate, ctx: AuthContext, doc: Mapping[str, Any]) -> bool:
+    """이 갈래에서 문서(지금 등급 · 허용 부서 · 소관 부서)가 이 사람에게 막히는지."""
+    return is_outside(ctx, doc["security_level"], doc["allowed_depts"]) and not passes_outside(gate, ctx, doc["dept_owner"])
 
 
 def denial_reason(*levels: Any) -> Literal["grade_a_denied", "dept_forbidden"]:

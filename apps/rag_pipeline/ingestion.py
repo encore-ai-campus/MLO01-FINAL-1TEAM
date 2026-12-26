@@ -33,7 +33,7 @@ from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import ApiError, ErrorDetail, error_responses
-from rag_shared.policy import GRADE_A
+from rag_shared.policy.protection import is_outside
 from rag_shared.policy_settings import DEFAULTS, request_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.processing import read_source
@@ -140,10 +140,9 @@ def _can_see(ctx: AuthContext, existing: DocInfo | None) -> bool:
     """이 요청자에게 있는 문서인지. 관리자는 열람 부서(소속 · 겸직)에 들지 않은 A급만 볼 수 없음(16차 4절 #2)."""
     if existing is None:
         return False
-    if ctx.role == "ADMIN" and existing.security_level != GRADE_A:
-        return True
-    whole = set() if ctx.role == "ADMIN" else set(WHOLE)
-    return bool({ctx.dept_code, *ctx.extra_depts, *whole} & set(existing.allowed_depts))
+    if ctx.role == "ADMIN":
+        return not is_outside(ctx, existing.security_level, existing.allowed_depts)
+    return bool({ctx.dept_code, *ctx.extra_depts, *WHOLE} & set(existing.allowed_depts))
 
 
 def _check_access(
@@ -169,7 +168,7 @@ def _check_access(
         if existing:
             raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
     if mode == "new_version" and not _can_see(ctx, existing):
-        reason = "grade_a_denied" if existing and existing.security_level == GRADE_A else "not_found"
+        reason = "grade_a_denied" if existing and is_outside(ctx, existing.security_level, existing.allowed_depts) else "not_found"
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
     if mode == "new_version" and existing is not None and meta.get("security_level") in (None, ""):
         eff_sec_level = existing.security_level

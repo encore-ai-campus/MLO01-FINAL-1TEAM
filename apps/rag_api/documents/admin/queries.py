@@ -31,7 +31,6 @@ from rag_api.documents.admin.common import (
     _find_pending,
     _is_current_version,
     _meta_date,
-    _own_depts,
     _review_access,
     _review_version_changed,
     _to_kst,
@@ -44,6 +43,7 @@ from rag_api.documents.admin.common import (
 from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, not_found
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.policy.protection import GRADE_A, Gate, blocks
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.sql import Sql, render
@@ -154,9 +154,8 @@ async def get_document(
         if doc is None:
             raise not_found()
 
-        outside_grade_a = doc["security_level"] == "A" and not (_own_depts(ctx) & set(doc["allowed_depts"]))
         is_own_dept_manager = ctx.role == "DEPT_MANAGER" and doc["dept_owner"] == ctx.dept_code
-        if outside_grade_a and ctx.role != "ADMIN" and not is_own_dept_manager:
+        if blocks(Gate.RECORD, ctx, doc):
             audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "review", "grade_a_denied", trace_id), ip)
             raise not_found()
 
@@ -300,7 +299,7 @@ async def get_version_diff(
                 "doc_id": doc_id,
                 "version_id": str(target["version_id"]),
                 "doc_version": target["doc_version"],
-                "security_level": "A",
+                "security_level": GRADE_A,
                 "via": "review_diff",
                 "trace_id": trace_id,
             },

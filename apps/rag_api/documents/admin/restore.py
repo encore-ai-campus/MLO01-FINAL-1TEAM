@@ -23,7 +23,6 @@ from rag_api.documents.admin.common import (
     _fetch_doc_and_versions,
     _find_current,
     _iso_date,
-    _own_depts,
     _review_access,
     _review_version_changed,
     _to_kst,
@@ -34,6 +33,7 @@ from rag_api.documents.service import audit_later, denial_detail, not_found
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.policy.protection import Gate, blocks
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.sql import render
 from rag_shared.version_header import split_header
@@ -176,7 +176,7 @@ async def rollback_version(
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
-        if doc["security_level"] == "A" and not (_own_depts(ctx) & set(doc["allowed_depts"])):
+        if blocks(Gate.HANDLE, ctx, doc):
             audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "rollback", "grade_a_denied", trace_id), ip)
             raise not_found()
 
@@ -218,7 +218,7 @@ async def reactivate_version(
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
-        if doc["security_level"] == "A" and not (_own_depts(ctx) & set(doc["allowed_depts"])):
+        if blocks(Gate.HANDLE, ctx, doc):
             audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "reactivate", "grade_a_denied", trace_id), ip)
             raise not_found()
 
@@ -269,9 +269,8 @@ async def get_restore_job(
             if finished is None:
                 raise not_found()
         row = active if active is not None else finished
-        outside_grade_a = row["security_level"] == "A" and not (_own_depts(ctx) & set(row["allowed_depts"]))
         is_own_dept_manager = ctx.role == "DEPT_MANAGER" and row["dept_owner"] == ctx.dept_code
-        if outside_grade_a and ctx.role != "ADMIN" and not is_own_dept_manager:
+        if blocks(Gate.RECORD, ctx, row):
             audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, row["doc_id"], "review", "grade_a_denied", trace_id), ip)
             raise not_found()
         req_audit = await audit.get_restore_request_audit(conn, job_id)
