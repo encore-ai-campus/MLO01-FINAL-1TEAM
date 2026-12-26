@@ -300,8 +300,6 @@ def test_sdk_qa_from_ojt_excludes_grade_a_matching_rest(test_dsn, app_settings, 
                     httpx.AsyncClient(base_url=base_url, trust_env=False)
                 ) as rest:
                     async def parity(data, result, token="fin-manager"):
-                        await owner.execute("UPDATE user_account SET role = $2 WHERE user_id = $1", FIN,  # 답하는 도중에 계정을 다시 보므로 토큰과 같게
-                                            "dept_manager" if token == "fin-manager" else "employee")
                         set_identity(mcp_http, token)
                         remote = success(await client.call_tool(QA_TOOL, data))
                         local = await rest.post(QA, json=data, headers=auth_headers(token))
@@ -349,7 +347,6 @@ def test_sdk_qa_from_ojt_excludes_grade_a_matching_rest(test_dsn, app_settings, 
                     # StrictBool 거부(MCP)
                     error(await client.call_tool(QA_TOOL, {"question": unique_q, "from_ojt": "true"}), "VALIDATION_FAILED")
             finally:
-                await owner.execute("UPDATE user_account SET role = 'employee' WHERE user_id = $1", FIN)
                 await owner.execute("DELETE FROM knowledge_assertion WHERE object_key = 'T-FIN-A' OR source_doc_id = 'T-FIN-A'")
                 await owner.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = 'T-FIN-A'")
                 await owner.execute("DELETE FROM chunk WHERE doc_id = 'T-FIN-A'")

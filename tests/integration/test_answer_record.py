@@ -9,10 +9,11 @@ from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
+from fastapi import Request
 from fakes import FakeLLM
 from integration_accounts import LOGIN
 from integration_common import MIGRATIONS, FakeEmbedder
-from requester import headers
+from requester import headers, requester
 from test_api_search import _requester  # noqa: F401  (autouse 고정물)
 
 from rag_api import main
@@ -21,6 +22,7 @@ from rag_api.audit.later import drain
 from rag_api.knowledge_engine import engine as engine_module
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.shared.llm import LLMFailed
+from rag_shared.auth_context import get_auth_context
 from rag_shared.policy_settings import DEFAULTS
 
 QUESTION = "출장비 정산 기준을 알려 주세요"
@@ -549,6 +551,45 @@ def test_a_person_whose_rights_changed_gets_no_answer(app_account, change, when)
         assert event["result"] == "insufficient" and {(d["shown"], d["sent"]) for d in event["docs"]} == {(False, when != "before_sending")}
         client._transport.app.state.llm = FakeLLM()
         assert (await ask(client))["result"] == "answered"
+    app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(cfg=cfg))
+
+
+def as_seen_by_the_login_module(client, **values):
+    """인증 모듈이 계정 줄과 다른 값을 주는 요청자."""
+    known = []  # 처음 만든 요청자를 그대로 씀: 그 뒤 계정이 정지돼도 모르는 모듈
+
+    async def seen(request: Request):
+        if not known:
+            known.append((await requester(request)).model_copy(update=values))
+        return known[0]
+    client._transport.app.dependency_overrides[get_auth_context] = seen
+
+
+def test_departments_the_login_module_adds_are_not_a_change(app_account):
+    """23차 회신 23줄: `AuthContext` 가 유효 부서를 요청마다 산출하므로 한시 열람을 받은 사람의 겸직은 계정 줄보다 많음. 그래도 도중에 정지되면 닫힘."""
+    async def run(client, conn):
+        as_seen_by_the_login_module(client, extra_depts=["SLS", "HR"], role="EMPLOYEE")
+        assert (await ask(client))["result"] == "answered"
+        client._transport.app.state.llm = llm = Watched(conn, PERSON.format("status = 'inactive'"))
+        try:
+            assert (await ask(client))["result"] == "insufficient_evidence" and llm.calls == []
+        finally:
+            await conn.execute(PERSON.format("status = 'active'"))
+    app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(cfg=cfg))
+
+
+def test_an_account_that_was_not_active_from_the_start_is_closed_and_a_missing_one_is_not_checked(app_account):
+    async def run(client, conn):
+        as_seen_by_the_login_module(client)
+        assert (await ask(client))["result"] == "answered"
+        await conn.execute(PERSON.format("status = 'inactive'"))
+        client._transport.app.state.llm = llm = FakeLLM()
+        try:
+            assert (await ask(client))["result"] == "insufficient_evidence" and llm.calls == []
+        finally:
+            await conn.execute(PERSON.format("status = 'active'"))
+        as_seen_by_the_login_module(client, user_id=uuid.uuid4())  # 계정이 다른 곳에 있음
+        assert (await ask(client))["result"] == "answered" and len(llm.calls) == 1
     app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(cfg=cfg))
 
 
