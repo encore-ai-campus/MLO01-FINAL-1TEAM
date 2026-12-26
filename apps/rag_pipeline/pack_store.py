@@ -130,15 +130,14 @@ def _positive_float_env(name: str, default: float) -> float:
     return value
 
 
-def _embedding_from_env(tokenizer, cap):
+def _embedding_from_env(tokenizer):
     url = os.environ.get("RAG_PACK_EMBED_BASE_URL", "")
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise InstallError("explicit RAG_PACK_EMBED_BASE_URL required")
     timeout_s = _positive_float_env("RAG_PACK_EMBED_TIMEOUT_S", DEFAULT_PACK_EMBED_TIMEOUT_S)
     return OpenAIEmbeddingClient(url, os.environ.get("RAG_PACK_EMBED_MODEL", "nlpai-lab/KURE-v3"), timeout_s,
-                                 os.environ.get("RAG_PACK_EMBED_API_KEY") or "unused", tokenizer=tokenizer,
-                                 max_tokens=cap)
+                                 os.environ.get("RAG_PACK_EMBED_API_KEY") or "unused", tokenizer=tokenizer)
 
 
 async def _graph_sync_from_env(conn) -> GraphSync:
@@ -153,7 +152,7 @@ async def _graph_sync_from_env(conn) -> GraphSync:
     return AgeGraphSync(PgGraphSync(), name)
 
 
-async def apply_from_env(pack, tokenizer, cap):
+async def apply_from_env(pack, tokenizer):
     dsn = os.environ.get("RAG_PACK_DATABASE_URL", "")
     target = os.environ.get("RAG_PACK_TARGET_DATABASE", "")
     parsed = urlsplit(dsn)
@@ -168,6 +167,6 @@ async def apply_from_env(pack, tokenizer, cap):
         graph_sync = await _graph_sync_from_env(conn)
         needs_server = pack.vectors is None or os.environ.get("RAG_PACK_EMBED_BASE_URL")
         return await apply_pack(conn, pack, target, slots=os.environ.get("RAG_PACK_EMBED_SLOTS", "1"), graph_sync=graph_sync,
-                                embedder_factory=(lambda: _embedding_from_env(tokenizer, cap)) if needs_server else None)
+                                embedder_factory=(lambda: _embedding_from_env(tokenizer)) if needs_server else None)
     finally:
         await conn.close()

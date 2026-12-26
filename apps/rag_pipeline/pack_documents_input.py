@@ -56,7 +56,8 @@ def _document(row: dict, chunks: list[dict], split: Split) -> PackDocument:
         raise PackRejected(f"{row['doc_id']}: content hash or version ID does not match the text")
     made = split(meta, body)
     if sorted(map(PACKED, chunks)) != [(n, *astuple(chunk)) for n, chunk in enumerate(made, 1)]:
-        raise PackRejected(f"{row['doc_id']}: the chunks were not made from this text")
+        raise PackRejected(f"{row['doc_id']}: the chunks were not made from this text by this release: the pack was altered, or it was built by a release"
+                           " that splits documents differently. Build it again with this release.")
     return PackDocument(meta, body, row["doc_version"], digest, uuid.UUID(row["version_id"]), tuple(made))
 
 

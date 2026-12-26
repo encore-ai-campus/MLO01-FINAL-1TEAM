@@ -29,7 +29,7 @@ Documents of the domain packs appear in search when the matching business pack i
 
 ## One image per pack
 
-`Dockerfile.pack` puts one pack folder on top of the APP image. The container installs that pack and exits, so the host needs neither the pack files nor the tokenizer. The build context is the pack folder itself. The build runs `--check` and stops when the folder holds a file that the manifest does not list. Build a separate image for each pack from the same file.
+`Dockerfile.pack` puts one pack folder on top of the APP image. The container installs that pack and exits, so the host needs neither the pack files nor the tokenizer. The build context is the pack folder itself. The build runs `--check` and stops when the folder holds a file that the manifest does not list. Build a separate image for each pack from the same file. Build the packs again, and their images, with every release that changes how documents are split.
 
 ```sh
 docker build -f infra/app/Dockerfile.pack --build-arg APP_IMAGE="$RAG_IMAGE" -t "$RAG_PACK_IMAGE" "$RAG_PACK_DIR"
