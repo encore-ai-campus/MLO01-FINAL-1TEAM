@@ -216,6 +216,9 @@ class FakePorts:
                 ports.calls["visible_versions"] = (flt, limit)
                 return [UUID(int=n) for n in range(ports.versions)][:limit]
 
+            async def account(self, user_id):
+                return None
+
             async def visible_docs(self, flt):
                 ports.calls["visible_docs"] = (flt,)
                 return dict(ports._visible_docs)

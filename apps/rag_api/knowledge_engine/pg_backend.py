@@ -13,7 +13,7 @@ from uuid import UUID
 import asyncpg
 
 from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
-from rag_api.knowledge_engine.acl import (AccessFilter, AuthorizationScope, Sql, access_filter, hidden_predicate,
+from rag_api.knowledge_engine.acl import (AccessFilter, Account, AuthorizationScope, Sql, access_filter, hidden_predicate,
                                           predicate, render, scope_predicate_sql, visible_predicate)
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.ports import (Direction, Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit,
@@ -182,6 +182,7 @@ LEFT JOIN ts_stat($$
 """
 
 # 고른 문서 중 볼 수 있는 현행 문서(qa 5-13). `{where}` 에 doc_id 조건까지 들어 있음
+ACCOUNT_SQL = "SELECT user_id, role, dept_code, extra_depts FROM user_account WHERE user_id = {user_id}"
 VISIBLE_DOCS_SQL = """
 SELECT d.doc_id, d.security_level
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
@@ -456,6 +457,10 @@ class DocumentStore:
     async def visible_docs(self, flt: AccessFilter) -> dict[str, str]:
         """조건에 드는 현행 문서 ID → 등급(거부 감사의 reason 등에 씀)."""
         return {r["doc_id"]: r["security_level"] for r in await _fetch(self.pool, VISIBLE_DOCS_SQL, where=predicate(flt))}
+
+    async def account(self, user_id: UUID) -> Account | None:
+        rows = await _fetch(self.pool, ACCOUNT_SQL, user_id=user_id)
+        return Account(**rows[0]) if rows else None
 
     async def visible_versions(self, flt: AccessFilter, limit: int) -> list[UUID]:
         """조건에 드는 현행 판의 번호(많아도 `limit` 건)."""

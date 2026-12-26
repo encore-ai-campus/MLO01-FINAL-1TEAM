@@ -127,6 +127,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
 
     suggested = req.from_ojt or settings.qa_departments.suggests(ctx.dept_code, orig_analysis.text)  # 화면이 알리지 않아도 A급을 뺌(22차 4-1)
     gate = Gate.DERIVE if suggested else Gate.READ
+    with trail.timed("account"):
+        visible_now = await engine.watch(who, today=today, gate=gate)
     doc_ids: tuple[str, ...] = ()
     if req.doc_ids:  # 고른 문서 안에서만(5-13). 볼 수 없거나 현행이 아닌 문서는 알리지 않고 뺌
         visible = await engine.visible_doc_ids(req.doc_ids, who, today=today, gate=gate)
@@ -236,7 +238,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         """근거 문서와 `others` 가운데 지금의 DB 로도 볼 수 있는 것. 답을 만드는 사이 등급 · 열람 부서가 바뀌거나 내려갔을 수 있음.
         요청자의 계정이 중지됐거나 역할 · 부서가 바뀌었으면 빈 값."""
         with trail.timed("recheck"):
-            return set(await engine.still_visible_doc_ids([*sent_docs, *others], who, today=today, gate=gate))
+            return set(await visible_now([*sent_docs, *others]))
 
     async def check_before_sending() -> None:
         if not (await still_visible()).issuperset(sent_docs):

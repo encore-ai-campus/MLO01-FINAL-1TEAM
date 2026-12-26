@@ -3,12 +3,13 @@ import asyncio
 import inspect
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import date
 from functools import lru_cache
 
 from rag_api.knowledge_engine.acl import (AccessFilter, SearchCriteria, access_filter, active_packs,
-                                          authorization_scope, hidden_predicate, usable_concepts, while_account_stays)
+                                          authorization_scope, hidden_predicate, usable_concepts)
 from rag_api.knowledge_engine.graph import (MAX_GRAPH_HOPS, _referenced_ids, _step_doc_ids, build_graph_meta,
                                             collect_graph_edges, filter_graph)
 from rag_api.knowledge_engine.laws import LAW_TOP_K, fuse_laws, rank_laws
@@ -424,10 +425,15 @@ class KnowledgeEngine:
         """고른 문서 중 요청자가 볼 수 있는 현행 문서(활성 팩, 벤치마크 제외). 순서는 받은 대로."""
         return await self._visible(access_filter(who, active_packs(who.ctx, False), today, doc_ids=list(dict.fromkeys(doc_ids)), gate=gate))
 
-    async def still_visible_doc_ids(self, doc_ids: list[str], who: Reader, *, today: date, gate: Gate) -> list[str]:
-        """`visible_doc_ids` 를 요청 도중에 다시: 요청자의 계정이 그사이 중지됐거나 역할 · 부서가 바뀌었으면 빈 값."""
-        flt = access_filter(who, active_packs(who.ctx, False), today, doc_ids=list(dict.fromkeys(doc_ids)), gate=gate)
-        return await self._visible(while_account_stays(flt, who.ctx))
+    async def watch(self, who: Reader, *, today: date, gate: Gate) -> Callable[[list[str]], Awaitable[list[str]]]:
+        """요청 처음에 부름. 돌려준 함수는 `visible_doc_ids` 를 요청 도중에 다시 보되, 요청자의 계정이 그사이 중지됐거나 역할 · 부서가 바뀌었으면 빈 값.
+        계정 줄이 처음부터 없으면(비로그인 · 시스템 토큰 · 평가, 계정이 다른 곳에 있음) 문서만 봄."""
+        account = await self.store.account(who.ctx.user_id) if who.ctx.user_id else None
+
+        async def still_visible(doc_ids: list[str]) -> list[str]:
+            flt = access_filter(who, active_packs(who.ctx, False), today, doc_ids=list(dict.fromkeys(doc_ids)), gate=gate)
+            return await self._visible(replace(flt, account=account))
+        return still_visible
 
     async def _visible(self, flt: AccessFilter) -> list[str]:
         if not flt.doc_ids:  # 비면 조건이 없는 것과 같아 모든 문서가 듦

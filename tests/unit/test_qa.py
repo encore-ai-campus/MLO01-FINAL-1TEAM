@@ -84,7 +84,8 @@ class FakeEngine:
         self.todays.append(today)
         return [d for d in doc_ids if (self.visible is None or d in self.visible) and d not in self.gone]
 
-    still_visible_doc_ids = visible_doc_ids
+    async def watch(self, ctx, *, today, gate):
+        return lambda doc_ids: self.visible_doc_ids(doc_ids, ctx, today=today, gate=gate)
 
     async def hidden_doc_ids(self, doc_ids, ctx, *, today):
         self.hidden_calls.append(doc_ids)
