@@ -16,7 +16,7 @@ REFUSED_KEYS = (*LINK_KEYS, "glossary_terms")  # 화면 입력으로 받지 않�
 # 개정에서 화면이 보내지 않으면 잇는 값(`kept_values`). 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음
 _ACCESS_KEYS = ("dept_owner", "allowed_depts")  # 늘 문서의 지금 값
 _DOCUMENT_KEYS = ("title", "doc_type", "source_tier", "knowledge_pack")  # 게시된 적이 있으면 문서의 지금 값
-_BLOCK_DEPTS = re.compile(r"^[ \t]*allowed_depts[ \t]*:[^\n]*\n\s*-", re.M)  # 여러 줄 목록: 읽지 못해 빈 칸으로 보이지만 안 적은 것이 아님
+_BLOCK_DEPTS = re.compile(r"^[ \t]*allowed_depts[ \t]*:[^\n]*\n\s*-", re.M)  # 여러 줄 목록
 _VERSION_KEYS = ("chapter_id", "chapter_name", "source_org", "source_url", *LINK_KEYS)  # 늘 앞 판의 머리말
 
 
@@ -88,6 +88,11 @@ def _parse(text: str) -> dict[str, Any]:
         raise invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.") from None
 
 
+def _depts_unsaid(head: Mapping[str, Any], raw: str) -> bool:
+    """머리말에 허용 부서를 적지 않았는지. 여러 줄 목록은 우리가 읽지 못해 빈 칸으로 보이지만 안 적은 것이 아님."""
+    return head.get("allowed_depts") in ("", None) and not _BLOCK_DEPTS.search(raw)
+
+
 def with_header(text: str, form: Mapping[str, Any], doc_id: str | None = None, *,
                 fallback: Mapping[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
     """(저장할 글, 머리말에 써 넣은 값). 머리말이 있으면 화면 입력은 `effective_to`(와 새 버전의 대상 `doc_id`)만, 없으면 화면 입력으로 머리말을 씀.
@@ -111,7 +116,7 @@ def with_header(text: str, form: Mapping[str, Any], doc_id: str | None = None, *
         head = _parse(text)
         if given and head.get("effective_to") not in ("", None, given["effective_to"]):
             raise invalid(["DATA:INVALID_VALUE:effective_to"], "머리말의 효력 종료일과 화면 입력이 다릅니다.")
-        if depts and head.get("allowed_depts") in ("", None) and not _BLOCK_DEPTS.search(m[1]):
+        if depts and _depts_unsaid(head, m[1]):
             given["allowed_depts"] = depts
         if not given:
             return text, {}
