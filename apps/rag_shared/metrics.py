@@ -222,15 +222,18 @@ def search_fallback(reason: str) -> None:
     _add(SEARCH_FALLBACKS, reason)
 
 
-def answer_finished(seconds: float, result: str | None, llm_error: str | None, sentences: Mapping[str, int] | None) -> None:
-    """답변 한 번. `result` 가 None 이면 예외로 끝난 것, `sentences` 는 LLM 이 쓴 문장 수와 인용 확인 뒤 남은 수."""
+def answer_finished(seconds: float, result: str | None, llm_error: str | None) -> None:
+    """답변 한 번. `result` 가 None 이면 예외로 끝난 것, `llm_error` 는 LLM 을 부르려다 대체 응답이 된 까닭."""
     _observe(QA_SECONDS, seconds)
     if llm_error is not None:
         _add(QA_FALLBACKS, llm_error)
     if result == "insufficient_evidence":
         _add(QA_INSUFFICIENT)
-    if sentences is not None:
-        _add(CITATIONS_DROPPED, count=sentences["written"] - sentences["kept"])
+
+
+def citations_dropped(count: int) -> None:
+    """LLM 이 답했다고 한 문장 가운데 인용 확인에서 빠진 수."""
+    _add(CITATIONS_DROPPED, count=count)
 
 
 def feedback_link_failed() -> None:

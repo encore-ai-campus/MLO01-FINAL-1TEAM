@@ -25,6 +25,7 @@ from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanit
 from rag_api.qa.trail import AnswerTrail, Attempt
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
+from rag_shared import metrics
 from rag_shared.current_version import today_kst
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate, denial_reason
@@ -318,7 +319,10 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         log.warning("LLM 실패 %s: %s", e.code, e.detail,
                     extra={"event": "qa.fallback", "trace_id": trace_id, "code": e.code})
         return await fallback(e.code)
-    kept = validate(out.answer, [c.chunk_id for c in evidence]) if out.status == "answered" else []
+    kept = []
+    if out.status == "answered":
+        kept = validate(out.answer, [c.chunk_id for c in evidence])
+        metrics.citations_dropped(len(out.answer) - len(kept))
     trail.sentences = {"written": len(out.answer), "kept": len(kept)}
     if not kept:  # 근거로 답할 수 없다고 했거나 인용 검증에서 문장이 다 빠짐
         return await insufficient(status)

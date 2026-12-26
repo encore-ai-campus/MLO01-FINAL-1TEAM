@@ -34,5 +34,5 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
         trail.finish(trace_id, response)
         trail_store.save_later(state, trail, asked)
         llm_error = trail.llm_error if trail.llm != "none" else None  # LLM 을 두지 않은 회사의 대체 응답은 장애가 아님(qa.md 6절)
-        metrics.answer_finished(trail.ms["total"] / 1000, response and response.result, llm_error, trail.sentences)
+        metrics.answer_finished(trail.ms["total"] / 1000, response and response.result, llm_error)
     return response
