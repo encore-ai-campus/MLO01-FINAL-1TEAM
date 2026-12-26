@@ -45,7 +45,7 @@ from rag_api.documents.admin.common import (
     _review_version_changed,
     _to_kst,
     diff_markdown,
-    not_opened,
+    unseen_reason,
 )
 from rag_api.documents.admin.view import build_document
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
@@ -155,7 +155,7 @@ async def get_document(
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
         if doc is None:
-            raise await not_opened(pool, conn, who, doc_id, VIA_REVIEW)
+            raise who.not_opened(pool, doc_id, VIA_REVIEW, await unseen_reason(conn, who, doc_id))
         manages = decide(who.manage, Action.BROWSE, doc).allowed  # 아니면 검수하는 사람: 승인 작업만 보임
 
         v_sql, v_args = render(DETAIL_VERSIONS_SQL, scope=scope, doc_id=doc_id, head=HEAD_CHARS)
@@ -233,7 +233,7 @@ async def get_version_diff(
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
         if doc is None:
-            raise await not_opened(pool, conn, who, doc_id, VIA_REVIEW)
+            raise who.not_opened(pool, doc_id, VIA_REVIEW, await unseen_reason(conn, who, doc_id))
 
         t_sql, t_args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=version_id, head=HEAD_CHARS)
         target = await conn.fetchrow(t_sql, *t_args)

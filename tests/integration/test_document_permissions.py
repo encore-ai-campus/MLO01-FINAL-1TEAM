@@ -15,7 +15,7 @@ from fakes import settings_snapshot
 from integration_common import apply_increment
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from test_api_documents_admin import DOCS, _ctx, _make_app
-from test_api_rate_limits import HR, http, isolated_db, role_pool
+from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
 from test_api_settings import _base_app_env, _seed_base
 from test_document_rules_before import DOCUMENTS, JOBS, LOGS, PEOPLE, PICKED, VERSIONS, Recorder, ask, requests, seed, sign_in
 
@@ -31,7 +31,7 @@ COMPANY_NA = [ADMIN_ALL, {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"]}, "scop
 COMPANY_DA = [{"who": {"roles": ["ADMIN"]}, "scope": "all", "security_levels": ["C", "D"], "actions": [a for a in ACTIONS if a != "set_discoverable"]},
               {"who": {"roles": ["ADMIN"]}, "scope": "own_dept", "actions": ACTIONS}]
 WHO = {**PEOPLE, "emp_hr": _ctx(HR, "EMPLOYEE", "HR"), "picked": _ctx(PICKED, "EMPLOYEE", "HR"),
-       "lgl": _ctx(HR, "DEPT_MANAGER", "LGL"), "admin_blank": _ctx(HR, "ADMIN", "  "), "picked_blank": _ctx(PICKED, "EMPLOYEE", None)}
+       "fin_moved": _ctx(FIN, "EMPLOYEE", "HR"), "lgl": _ctx(HR, "DEPT_MANAGER", "LGL"), "admin_blank": _ctx(HR, "ADMIN", "  "), "picked_blank": _ctx(PICKED, "EMPLOYEE", None)}
 WAS_GRADE_A = UUID(int=3002)  # 지금 B급인 `R-CLOSED` 의, A급이던 보관 판
 WHY = {"json": {"reason": "규칙 시험"}}
 
@@ -427,7 +427,7 @@ def test_a_number_that_opens_nothing_leaves_a_line_only_when_the_document_may_no
     async def run():
         ways, counted = {name.split(" ", 1)[1] for name, *_ in requests() if name.startswith("R-C ")}, Counter()
         async with tries() as (call, _):
-            for actor in ("fin", "hr", "hr_extra_fin", "picked"):
+            for actor in ("fin", "hr", "hr_extra_fin", "picked", "fin_moved"):  # 끝은 올린 문서를 이제 못 보는 사람(바뀐 글 받기)
                 ctx = WHO[actor]
                 for doc, owner, _, level, depts, _ in DOCUMENTS:
                     seen = sees(ctx, level, depts)

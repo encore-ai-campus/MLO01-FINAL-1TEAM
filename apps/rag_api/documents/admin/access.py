@@ -51,6 +51,10 @@ class Access:
         audit_later(pool, self.trace_id, self.ctx.user_id, denial_detail(self.ctx, doc_id, via, reason, self.trace_id), self.ip)
         return not_found()
 
+    def not_opened(self, pool, doc_id: str, via: str, unseen: str | None) -> ApiError:
+        """관리할 문서를 번호로 찾지 못했을 때 던질 404. `unseen`(볼 수 없는 문서라는 까닭)이 있을 때만 감사에 남김(서비스 기획서 v2.0 46줄)."""
+        return not_found() if unseen is None else self.hide(pool, doc_id, via, unseen)
+
     def refuse(self, pool, doc_id: str, action: Action, refused: Decision) -> ApiError:
         """던질 오류. 볼 수 없는 문서면 없는 문서와 같은 404. 보이는 문서면 403 이고, 규칙이 아니라 핵심 보호가 막았을 때만 감사에 남김."""
         audited = refused.hidden or refused.reason == "grade_a_denied"
@@ -60,7 +64,7 @@ class Access:
 
 def manageable_docs(who: Access, *, review: bool, pending: bool = True) -> Sql:
     """이 사람에게 보이는 문서(`{scope}`): 관리 규칙의 문서, `review` 면 검수 규칙의 문서도(`pending` 이면 검수 대기 판이 있는 것만).
-    볼 수 없는 문서는 여기서 빠지고, 번호로 부른 것이면 `common.not_opened` 가 감사를 남김."""
+    볼 수 없는 문서는 여기서 빠지고, 번호로 부른 것이면 `Access.not_opened` 가 감사를 남김."""
     found = visible_clauses(who.manage)
     if review:
         waiting = " AND EXISTS (SELECT 1 FROM document_version pv WHERE pv.doc_id = d.doc_id AND pv.version_status = 'pending_review')"
