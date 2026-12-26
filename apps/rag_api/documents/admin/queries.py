@@ -64,7 +64,7 @@ async def list_documents(
     if query.view != "review" and not permitted(who.manage, Action.BROWSE):
         raise ApiError(403, "ROLE_REQUIRED", "지정 검수자는 검수 대기 목록(view=review)만 조회할 수 있습니다.")
     day, trace_id = today or today_kst(), who.trace_id
-    scope = manageable_docs(who, review=query.view == "review", protect=True)
+    scope = manageable_docs(who, review=query.view == "review")
     extra = Sql("")
     if query.dept_owner is not None and any(rule.scope != "own_dept" for rule in who.manage.rules):  # 자기 부서만 관리하면 무시(명세 3.1)
         extra += Sql(" AND d.dept_owner = $?", (query.dept_owner,))
@@ -132,7 +132,7 @@ async def get_document(
 ) -> AdminDocumentDetailResponse:
     """3.2 문서 상세(모든 판 · 청크 존재 여부 · 반려 이력 · 진행 중인 복원 작업)."""
     day, trace_id = today or today_kst(), who.trace_id
-    scope = manageable_docs(who, review=True)
+    scope = manageable_docs(who, review=True, protect=False)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
@@ -213,7 +213,7 @@ async def get_version_diff(
 ) -> VersionDiffResponse:
     """3.3 검수 대기 판 변경점. A급 규칙(ADMIN 소속 밖 → doc_view 비동기, 비-ADMIN → 404 + acl_denied)."""
     day, trace_id = today or today_kst(), who.trace_id
-    scope = manageable_docs(who, review=True)
+    scope = manageable_docs(who, review=True, protect=False)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)

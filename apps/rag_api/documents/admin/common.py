@@ -154,10 +154,10 @@ class Access:
         return hidden if hidden and refused.hidden else ApiError(403, "ROLE_REQUIRED", "이 문서에 이 일을 할 권한이 없습니다.")
 
 
-def manageable_docs(who: Access, *, review: bool, pending: bool = True, protect: bool = False) -> Sql:
+def manageable_docs(who: Access, *, review: bool, pending: bool = True, protect: bool = True) -> Sql:
     """이 사람에게 보이는 문서(`{scope}`): 관리 규칙의 문서, `review` 면 검수 규칙의 문서도(`pending` 이면 검수 대기 판이 있는 것만).
 
-    `protect` 는 소속 밖 A급을 SQL 에서 뺌(목록). 문서 하나를 부르는 자리는 읽은 뒤에 막고 감사를 남김."""
+    `protect=False` 는 문서 하나를 부르는 자리만: 소속 밖 A급을 읽은 뒤에 막고 감사를 남김."""
     found = visible_clauses(who.manage, protect=protect)
     if review:
         waiting = " AND EXISTS (SELECT 1 FROM document_version pv WHERE pv.doc_id = d.doc_id AND pv.version_status = 'pending_review')"
@@ -445,12 +445,12 @@ async def _fetch_doc_and_versions(conn, doc_id: str, scope: Sql, *, lock: bool =
 
 async def _fetch_reviewed(conn, who: Access, doc_id: str):
     """승인 · 반려할 문서를 잠그고 읽음. A급과 머리말은 대상 판을 찾은 뒤 `_review_access` 가 봄."""
-    return await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=True), lock=True)
+    return await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=True, protect=False), lock=True)
 
 
 async def _fetch_managed(pool, conn, who: Access, doc_id: str, via: str, *actions: Action):
     """`actions` 가운데 하나라도 할 수 있는 문서를 잠그고 읽음. 바뀔 값은 아직 몰라 지금 문서로 묻고, 바꾸기 직전에 다시 물음."""
-    doc, versions = await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=False), lock=True)
+    doc, versions = await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=False, protect=False), lock=True)
     decisions = [decide(who.manage, action, doc, doc) for action in actions]
     if not any(decision.allowed for decision in decisions):
         raise who.refuse(pool, doc_id, via, decisions[0])

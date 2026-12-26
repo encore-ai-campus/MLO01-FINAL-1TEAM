@@ -239,7 +239,7 @@ async def get_restore_job(
     who: Access,
 ) -> RestoreJobStatusResponse:
     """6.3 복원 작업 결과 조회. 작업 표 → 결과 표 순으로 읽고, 종류 · 대상 판 · 요청 시각은 감사에서 읽음."""
-    scope = manageable_docs(who, review=True, pending=False)
+    scope = manageable_docs(who, review=True, pending=False, protect=False)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         a_sql, a_args = render(GET_ACTIVE_RESTORE_JOB_SQL, scope=scope, job_id=job_id)
         active = await conn.fetchrow(a_sql, *a_args)

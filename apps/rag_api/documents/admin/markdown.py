@@ -40,7 +40,7 @@ def _denied_reason(ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str
 async def get_version_markdown(pool, doc_id: str, version_id: UUID, who: Access) -> tuple[str, str]:
     """(파일 이름, 다시 올릴 수 있는 글). 글은 개인정보를 가린 본문."""
     ctx, trace_id, ip = who.ctx, who.trace_id, who.ip
-    reviewable = manageable_docs(who, review=True, pending=False)
+    reviewable = manageable_docs(who, review=True, pending=False, protect=False)
     scope = Sql("(") + reviewable + Sql(" OR EXISTS (SELECT 1 FROM document_version mine WHERE mine.doc_id = d.doc_id"
                                         " AND mine.version_id = $? AND mine.uploaded_by = $?))", (version_id, ctx.user_id))
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
