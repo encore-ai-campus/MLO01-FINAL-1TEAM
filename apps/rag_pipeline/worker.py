@@ -612,7 +612,7 @@ async def main() -> None:
     cfg = Config.from_env()
     reject_retired_env()
     tok, embedder = load_embedder(cfg)
-    # 배경 루프 다섯(watch_archives · watch_reservations · watch_noncurrent_chunks · watch_dictionary · watch_counts). take_over 까지 겹치면 차례를 기다림.
+    # 배경 루프 다섯(watch_archives · watch_reservations · watch_noncurrent_chunks · watch_dictionary · watch_counts) + take_over 여유 하나(DEFAULT_DB_POOL_MAX_SIZE).
     pool = await asyncpg.create_pool(
         cfg.database_url,
         min_size=cfg.db_pool_min_size,
