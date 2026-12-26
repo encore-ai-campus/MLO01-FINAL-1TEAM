@@ -81,7 +81,7 @@ _NAMED_TITLE = re.compile(rf"([가-힣]{{1,4}})\s+(?:{_TITLES})(?![가-힣]*급)
 # ponytail: 직함 앞이 이름인지는 말 목록으로만 거름. 기준표가 이 목록 밖의 말을 쓰면 잘못 가림 → 사례가 나오면 목록에 더함
 _NOT_NAMES = frozenset([
     *"모든 각 해당 전체 일반 신입 정규 소속 담당 기존 경력 직급 동일 상위 하위".split(),
-    *_SALARY_WORDS.pattern.split("|"), *"상한 하한 기준 평균 최저 최고 초임 직책별 직급별 직위별".split()])  # 급여 기준표의 말(15차 1절 1번)
+    *_TITLES.split("|"), *_SALARY_WORDS.pattern.split("|"), *"상한 하한 기준 평균 최저 최고 초임 직책별 직급별 직위별".split()])  # 급여 기준표의 말(15차 1절 1번)
 _AMOUNT = re.compile(r"\d[\d,]*(?:\.\d+)?\s*(?:억|천만|백만|만|천)?\s*원")
 _SENTENCE_END = re.compile(r"(?<=[.!?])(\s+)")
 
