@@ -9,6 +9,7 @@ from uuid import UUID
 
 import old_workflow_policy as old
 import pytest
+from company_rules import KINDS, some
 from test_protection import person
 
 from rag_pipeline import ingestion
@@ -21,17 +22,12 @@ from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_
 from rag_shared.workflow_policy import PendingVersion, can_open_review, capabilities_for, evaluate_review
 
 ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
-KINDS = ("official_policy", "ojt_guide", "standard_template", "benchmark_reference")
 U1, U2 = UUID(int=1), UUID(int=2)
 ACCESS = (("A", ("HR",)), ("A", ("FIN", "HR")), ("B", ("HR",)), ("B", ("FIN",)), ("C", ("ALL_EMP",)), ("D", ("PUBLIC",)))
 PEOPLE = [person(role, dept, extra).model_copy(update={"user_id": uid}) for role in ROLES
           for dept, extra in (("HR", ()), ("FIN", ()), ("HR", ("FIN",)), ("COMMON", ()), (None, ("HR",))) for uid in (U1, U2)]
 PEOPLE += [person(role, "HR", status="PENDING") for role in ROLES]
 DOCS = [DocInfo(owner, depts, level, kind, waiting) for owner, kind, (level, depts), waiting in itertools.product(("HR", "FIN"), KINDS, ACCESS, (False, True))]
-
-
-def some(rnd, values, low=0) -> list:
-    return rnd.sample(values, rnd.randint(low, len(values)))
 
 
 def old_setting(rnd) -> DocumentWorkflowPolicy:

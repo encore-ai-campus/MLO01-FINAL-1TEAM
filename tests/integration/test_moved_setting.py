@@ -42,19 +42,19 @@ def markdown(doc_id: str, dept: str) -> bytes:
 
 
 @asynccontextmanager
-async def app_running(db, monkeypatch):
+async def app_running(db, monkeypatch, auth=None):
     for k, v in _base_app_env(db.dsn("rag_app")).items():
         monkeypatch.setenv(k, v)
-    app = api_main.create_app(auth_resolver=_resolver())
+    app = api_main.create_app(auth_resolver=auth or _resolver())
     async with app.router.lifespan_context(app), http(app) as client:
         yield app, client
 
 
 @asynccontextmanager
-async def pipe_running(db, monkeypatch):
+async def pipe_running(db, monkeypatch, auth=None):
     for k, v in _base_pipe_env(db.dsn("rag_pipeline")).items():
         monkeypatch.setenv(k, v)
-    pipe = pipe_main.create_app(auth_resolver=_resolver())
+    pipe = pipe_main.create_app(auth_resolver=auth or _resolver())
     with patch.object(pipe_main, "build_original_store", side_effect=_memory_store):
         async with pipe.router.lifespan_context(pipe), httpx.AsyncClient(base_url="https://pipe.internal", transport=httpx.ASGITransport(app=pipe)) as client:
             yield pipe, client

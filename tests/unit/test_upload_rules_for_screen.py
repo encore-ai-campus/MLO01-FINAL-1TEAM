@@ -3,31 +3,14 @@ import itertools
 import random
 from dataclasses import asdict, replace
 
+from company_rules import ACTIONS, KINDS, new_setting, read_by_hand
 from test_protection import person
-from test_upload_review_same_as_before import ACCESS, DOCS, KINDS, PEOPLE, ROLES, some
+from test_upload_review_same_as_before import ACCESS, DOCS, PEOPLE
 
 from rag_pipeline import ingestion
 from rag_shared.policy.permission import granted
-from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, NEEDS, UploadReviewPermissions
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 from rag_shared.workflow_policy import capabilities_for, evaluate_upload
-
-ACTIONS = ("upload_new", "upload_version", "change_doc_type", "publish_new", "publish_version", "approve", "reject")
-
-
-def new_setting(rnd) -> UploadReviewPermissions:
-    def rule():
-        actions = some(rnd, ACTIONS, 1)
-        actions += sorted({NEEDS[a] for a in actions if a in NEEDS} - set(actions))
-        return {"who": {"roles": some(rnd, ROLES, 1), "depts": rnd.choice([["*"], ["*"], ["HR"], ["FIN", "LGL"]])}, "actions": actions,
-                "scope": rnd.choice(["all", "own_dept", ["FIN"], ["HR", "LGL"]]), "doc_types": some(rnd, KINDS, 1), "security_levels": some(rnd, "ABCD", 1)}
-    return UploadReviewPermissions.model_validate({
-        "rules": [rule() for _ in range(rnd.randint(0, 4))], "block_overwrite_pending_review": rnd.random() < 0.5,
-        "deny": [{"who": {"roles": some(rnd, ROLES, 1)}, "actions": some(rnd, ("approve", "reject"), 1), "when": "uploaded_by_me"} for _ in range(rnd.randint(0, 2))]})
-
-
-def read_by_hand(rows: list[dict], action: str, owner: str, kind: str, level: str) -> bool:
-    return any(action in row["actions"] and (row["dept_owners"] == ["*"] or owner in row["dept_owners"]) and kind in row["doc_types"] and level in row["security_levels"]
-               for row in rows)
 
 
 def test_new_documents():
