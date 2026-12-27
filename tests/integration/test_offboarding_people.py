@@ -219,7 +219,7 @@ def test_a_person_with_a_lost_original_is_finished(scene, caplog):
 @pytest.mark.parametrize("stopped", [False, True], ids=["going_on", "stopped_meanwhile"])
 @pytest.mark.parametrize("what", ["purged_intake_without_a_version", "lost_with_the_value_only_in_it"])
 def test_an_original_that_comes_back_is_looked_at_again(scene, what, stopped):
-    """`gone --found` 는 폐기한 판의 원본을 거절하지만, 판이 되지 않은 접수의 것과 글에 값이 없던 것은 모름. 다음 폐기가 다시 읽음."""
+    """`gone --found` 는 폐기한 판의 원본을 거절함. 잃은 줄 알았던 것은 글에 없던 값이 있을 수 있어 다음 폐기가 다시 읽음."""
     async def go(k: Scene):
         if what == "purged_intake_without_a_version":
             doc_id = (await k.s.accepted("규정.docx", WORD, "admin"))["doc_id"]
@@ -242,8 +242,12 @@ def test_an_original_that_comes_back_is_looked_at_again(scene, what, stopped):
         k.originals.bring(stored, body, hashlib.sha256(body).hexdigest())  # 백업에서 되살림
         async with k.s.pipe_pool.acquire() as conn, conn.transaction():
             await conn.execute("SELECT pg_advisory_xact_lock($1, hashtext($2))", RECONCILE_LOCK, job_lock("purge_offboarded"))
-            with pytest.raises(MoveError, match="폐기가 도는 중"):
+            with pytest.raises(MoveError, match="새벽 작업이 도는 중"):
                 await k.gone(doc_id, found=True)
+        if what == "purged_intake_without_a_version":  # 폐기로 지운 것은 되돌리지 않음
+            with pytest.raises(MoveError, match="지운 원본이라 되돌리지 않습니다"):
+                await k.gone(doc_id, found=True)
+            return
         if stopped:
             await k.setting(reasons=["퇴사"])
             assert await k.purge() == (0, 0, 0) and await state(k) == "stopped"

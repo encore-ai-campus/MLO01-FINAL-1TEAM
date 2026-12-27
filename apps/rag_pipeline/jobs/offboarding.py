@@ -17,7 +17,7 @@ from rag_pipeline.convert.errors import Limits
 from rag_pipeline.jobs import JobConfigError, check_or_config_error, job_config, job_setting
 from rag_pipeline.offboarding import accounts
 from rag_pipeline.offboarding.account_values import Targets, Values, count_documents, read_values
-from rag_pipeline.offboarding.accounts import Chosen, Leave, Rule, choose
+from rag_pipeline.offboarding.accounts import Chosen, Leave, Rule, account_number, choose
 from rag_pipeline.offboarding.embedding import Embedding
 from rag_pipeline.offboarding.items import items_again
 from rag_pipeline.offboarding.places import Places
@@ -50,13 +50,6 @@ def _day(text: str) -> datetime:
         raise ArgumentTypeError("YYYY-MM-DD 여야 합니다") from None
 
 
-def _account(text: str) -> UUID:
-    try:
-        return UUID(text)
-    except ValueError:  # 이메일을 적었을 수 있어 글을 되풀이하지 않음
-        raise ArgumentTypeError("계정 번호(user_id)여야 합니다") from None
-
-
 def _clock(text: str) -> clock_time:
     try:
         return datetime.strptime(text, "%H:%M").time()
@@ -68,9 +61,9 @@ def arguments(parser: ArgumentParser) -> None:
     who = parser.add_mutually_exclusive_group()
     who.add_argument("--since", type=_day, metavar="<YYYY-MM-DD>",
                      help="이 날(한국 시간)부터 막힌 계정도 고름. 적지 않으면 설정이 켜진 뒤의 퇴사자만. 먼저 --dry-run 으로 볼 것")
-    who.add_argument("--account", type=_account, action="append", metavar="<계정 번호>",
+    who.add_argument("--account", type=account_number, action="append", metavar="<계정 번호>",
                      help="사람이 퇴사를 확인한 계정만 지움(여러 번 적을 수 있음). 막힌 계정이면 까닭 · 기다리는 날 · 문서 수를 보지 않음. 먼저 --dry-run 으로 볼 것")
-    parser.add_argument("--by", type=_account, metavar="<계정 번호>", help="--account 를 짚은 사람. 감사에 남음")
+    parser.add_argument("--by", type=account_number, metavar="<계정 번호>", help="--account 를 짚은 사람. 감사에 남음")
     parser.add_argument("--nightly-at", type=_clock, default=NIGHTLY_AT, metavar="<HH:MM>", help="새벽 묶음의 시각. 그 10분 앞에 멈추고 30분 뒤까지 시작하지 않음")
     parser.add_argument("--dry-run", action="store_true", help="아무것도 바꾸지 않고 지울 문서의 번호와 수만 알림")
 

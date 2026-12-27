@@ -3,6 +3,7 @@
 확실하지 않으면 고르지 않음: 되살아났거나, 까닭이 퇴사로 정한 값이 아니거나(휴직일 수 있음), 기다리는 날이 안 지난 계정.
 표에 있는 사람도 밤마다 지금 설정으로 다시 판정함. 사람이 짚은 계정(`--account`)은 막혀 있는지만 봄. 계정 번호는 로그 · 결과에 적지 않음.
 """
+from argparse import ArgumentTypeError
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -55,9 +56,14 @@ FROM (SELECT array_agg(coalesce(v.version_id, i.intake_id)) AS ids
       JOIN unnest($1::text[], $2::text[]) AS o(lineage, version) ON i.doc_lineage_key = o.lineage AND i.object_version_id = o.version
       WHERE i.kind = 'ingest') items
 """
+HAS_TABLE_SQL = "SELECT to_regclass('public.offboarding_purge') IS NOT NULL"
+REDACTED_SQL = """
+SELECT i.doc_lineage_key, i.object_version_id FROM document_version v JOIN document_intake i ON i.intake_id = v.source_intake_id
+WHERE v.pii_purged_at IS NOT NULL AND i.kind = 'ingest' AND i.object_version_id IS NOT NULL
+"""
 REMOVED_SQL = """
-SELECT EXISTS (SELECT FROM document_intake i JOIN unnest($1::text[], $2::text[]) AS o(lineage, version) ON i.doc_lineage_key = o.lineage AND i.object_version_id = o.version
-               JOIN offboarding_purge p ON i.intake_id = ANY(p.removed_originals))
+SELECT i.doc_lineage_key, i.object_version_id FROM document_intake i
+WHERE i.object_version_id IS NOT NULL AND i.intake_id IN (SELECT unnest(removed_originals) FROM offboarding_purge)
 """
 LAP_SQL = "UPDATE offboarding_purge SET lap_from = $2, lap_at = $3, lap_id = $4 WHERE user_id = ANY($1::uuid[])"
 LAP_END_SQL = "UPDATE offboarding_purge SET seen_until = $2, lap_from = NULL, lap_at = NULL, lap_id = NULL WHERE user_id = ANY($1::uuid[])"
@@ -94,6 +100,14 @@ class Chosen:
     stopped: list[UUID] = field(default_factory=list)  # 기록이 있지만 까닭이 이제 설정에 없음
     back: list[UUID] = field(default_factory=list)  # 기록이 있지만 되살아났거나, 그 뒤에 다른 까닭으로 막힘
     unlisted: int = 0  # 까닭이 퇴사로 정한 값이 아닌 계정
+
+
+def account_number(text: str) -> UUID:
+    """명령이 받는 계정 번호."""
+    try:
+        return UUID(text)
+    except ValueError:  # 이메일을 적었을 수 있어 글을 되풀이하지 않음
+        raise ArgumentTypeError("계정 번호(user_id)여야 합니다") from None
 
 
 def recorded_leave(record: Mapping | None) -> Leave | None:
@@ -145,17 +159,19 @@ def _place(user: UUID, leave: Leave, rule: Rule, chosen: Chosen) -> None:
         chosen.ready[user] = leave
 
 
-async def any_removed(conn, originals: Collection[tuple[str, str]]) -> bool:
-    """폐기가 지운(지우려고 표시한) 원본이 이 (문서, 판 ID) 가운데 있는지. 다시 있는 것으로 돌리지 않음."""
-    if not await conn.fetchval("SELECT to_regclass('public.offboarding_purge') IS NOT NULL"):
-        return False
-    return await conn.fetchval(REMOVED_SQL, *map(list, zip(*originals)))
+async def purged_originals(conn) -> set[tuple[str, str]]:
+    """폐기했거나 폐기하려고 표시한 원본의 (문서, 판 ID). 다시 있는 것으로 돌리지 않고, 저장소를 옮길 때 두고 감.
+    판이 되지 않은 접수는 판의 표시(`pii_purged_at`)가 없어 폐기의 기록으로 앎. 그 표가 없는 DB(증분 20261229_01 앞)에서는 판의 표시만."""
+    rows = await conn.fetch(REDACTED_SQL)
+    if await conn.fetchval(HAS_TABLE_SQL):
+        rows += await conn.fetch(REMOVED_SQL)
+    return {tuple(row) for row in rows}
 
 
 async def look_again(conn, originals: Collection[tuple[str, str]]) -> bool:
-    """저장소에 다시 넣은 (문서, 판 ID)를 다음 폐기가 다시 보게 함: 폐기로 지운 것을 백업에서 되살렸거나, 글에는 없던 값이 원본에 있을 수 있음.
+    """저장소에 다시 넣은 (문서, 판 ID)를 다음 폐기가 다시 보게 함: 글에는 없던 퇴사자의 값이 원본에 있을 수 있음.
     부르는 쪽 트랜잭션 안에서. 폐기가 도는 중이면 적은 것이 덮어써지므로 하지 않고 False."""
-    if not await conn.fetchval("SELECT to_regclass('public.offboarding_purge') IS NOT NULL"):
+    if not await conn.fetchval(HAS_TABLE_SQL):
         return True
     if not await conn.fetchval("SELECT pg_try_advisory_xact_lock($1, hashtext($2))", RECONCILE_LOCK, job_lock("purge_offboarded")):
         return False
