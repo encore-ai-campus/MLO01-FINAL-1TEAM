@@ -55,6 +55,7 @@ class Tally:
     failed: int = 0
     held_feedback: int | None = None  # 처리가 끝나지 않아 분기 이관이 남겨 둔 신고
     docs: set[str] = field(default_factory=set)  # 다시 매기며 청크를 고친 문서
+    more: dict[str, object] = field(default_factory=dict)  # 결과 줄에 더 적을 것(이름 → 수나 까닭). 글 · 용어 · 번호는 넣지 않음
 
     def retagged(self, row: Mapping, written: int) -> None:
         """판 하나(`retag_one` 에 준 행)에서 고친 청크 수."""

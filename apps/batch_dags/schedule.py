@@ -19,6 +19,7 @@ JOBS = {
     "quarterly_overdue": ("00:30", PIPELINE),  # 종료 작업이 닫은 문서의 점검도 닫게 그 뒤에
     "law_sync": ("02:00", PIPELINE),
     "retag": (NIGHTLY, PIPELINE),
+    "llm_candidates": (NIGHTLY, PIPELINE),
     "purge_chunks": (NIGHTLY, BATCH),
     "purge_law_chunks": (NIGHTLY, BATCH),
     "purge_job_results": (NIGHTLY, BATCH),

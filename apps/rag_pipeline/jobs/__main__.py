@@ -93,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     code = asyncio.run(_run(name, options, tally))
     held = {} if tally.held_feedback is None else {"held_feedback": tally.held_feedback}
     print(json.dumps({"job": name, "started_at": started.isoformat(timespec="seconds"),
-                      "took_ms": int((time.monotonic() - clock) * 1000), "done": tally.done, "failed": tally.failed, **held}), flush=True)
+                      "took_ms": int((time.monotonic() - clock) * 1000), "done": tally.done, "failed": tally.failed, **held, **tally.more}), flush=True)
     return code
 
 
