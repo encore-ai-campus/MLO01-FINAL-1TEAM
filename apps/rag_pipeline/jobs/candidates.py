@@ -83,6 +83,13 @@ class _Run:
     dropped: Counter
     silent: int = 0
 
+    async def go(self) -> None:
+        try:
+            await self.every_doc()
+        finally:
+            if not self.conn.is_closed():
+                await self.seen.save(self.conn)
+
     async def every_doc(self) -> None:
         deadline = time.monotonic() + BUDGET_S
         rows = await store.waiting(self.conn, self.today, self.seen.done)
@@ -188,14 +195,20 @@ class _Run:
     async def _insert_all(self, judge: store.Judge, found: list[Found]) -> tuple[int, Counter]:
         put, dropped = 0, Counter()
         for item in found:
-            try:
-                if put == MAX_ITEMS:
-                    raise Dropped("too_many")
-                await store.insert(self.conn, judge.candidate(item), judge.doc["dept_owner"], self.policy.retry_days)
+            why = "too_many" if put == MAX_ITEMS else await self._insert(judge, item)
+            if why is None:
                 put += 1
-            except Dropped as e:
-                dropped[e.reason] += 1
+            else:
+                dropped[why] += 1
         return put, dropped
+
+    async def _insert(self, judge: store.Judge, item: Found) -> str | None:
+        """넣지 않았으면 그 까닭."""
+        try:
+            await store.insert(self.conn, judge.candidate(item), judge.doc["dept_owner"], self.policy.retry_days)
+        except Dropped as e:
+            return e.reason
+        return None
 
 
 def _llm() -> LLMClient | None:
@@ -214,14 +227,8 @@ async def _extract(conn, tally: Tally, counts: Counter, dropped: Counter) -> Non
     if (llm := _llm()) is None:
         raise _Stop("no_llm")
     try:
-        today = today_kst()
-        seen = await Seen.load(conn, today)
-        run = _Run(conn, llm, policy, await job_setting(conn, "request_limits"), today, seen, tally, counts, dropped)
-        try:
-            await run.every_doc()
-        finally:
-            if not conn.is_closed():
-                await seen.save(conn)
+        today, limits = today_kst(), await job_setting(conn, "request_limits")
+        await _Run(conn, llm, policy, limits, today, await Seen.load(conn, today), tally, counts, dropped).go()
     finally:
         await llm.close()
 

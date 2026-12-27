@@ -54,11 +54,11 @@ class Dropped(Exception):
 def pieces(body: str) -> list[str]:
     """줄 가운데서 자르지 않고 `PIECE_CHARS` 이하로 나눔. 그보다 긴 줄은 자름."""
     out = [""]
-    for line in body.splitlines(keepends=True):
-        for part in (line[i:i + PIECE_CHARS] for i in range(0, len(line), PIECE_CHARS)):
-            if len(out[-1]) + len(part) > PIECE_CHARS:
-                out.append("")
-            out[-1] += part
+    parts = (line[i:i + PIECE_CHARS] for line in body.splitlines(keepends=True) for i in range(0, len(line), PIECE_CHARS))
+    for part in parts:
+        if len(out[-1]) + len(part) > PIECE_CHARS:
+            out.append("")
+        out[-1] += part
     return [piece for piece in out if piece.strip()]
 
 
@@ -98,7 +98,7 @@ def written(body: str) -> str:
 
 def _personal(text: str) -> bool:
     _, blocked, masked = reason_pii(text, LABELS)
-    return bool(blocked or masked or _EMAIL.search(text) or _LONG_NUMBER.search(text) or _MASKS.search(text))
+    return any((blocked, masked, *(pattern.search(text) for pattern in (_EMAIL, _LONG_NUMBER, _MASKS))))
 
 
 def _staff_no(term: str, text: str) -> bool:
@@ -107,10 +107,14 @@ def _staff_no(term: str, text: str) -> bool:
     return any(c.isdigit() for c in term) and re.search(rf"사번\W{{0,5}}{re.escape(term)}", text) is not None
 
 
+def _is_word(term: str) -> bool:
+    return len(term_key(term)) >= 2 and any(c.isalpha() for c in term)
+
+
 def surface(term: str, text: str) -> str:
     """문서의 글(`written`)에 그대로 있는 표기. 아니면 `Dropped`."""
     term = _spaced(term).strip("[]<>「」『』\"'`*#· ")
-    if len(term_key(term)) < 2 or not any(c.isalpha() for c in term) or term not in text:
+    if not _is_word(term) or term not in text:
         raise Dropped("not_in_text")
     if _personal(term) or _staff_no(term, text):
         raise Dropped("personal")
