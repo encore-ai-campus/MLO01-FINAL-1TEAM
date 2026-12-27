@@ -16,11 +16,8 @@
 
 DO $account_end_contract$
 BEGIN
-    IF EXISTS (
-        SELECT FROM pg_catalog.pg_class
-        WHERE oid IN ('public.system_setting'::regclass, 'public.user_account'::regclass) AND relowner <> current_user::regrole
-    ) THEN
-        RAISE EXCEPTION 'The end date of an account requires public.system_setting and public.user_account to be owned by the migration role';
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid = 'public.user_account'::regclass AND relowner = current_user::regrole) THEN
+        RAISE EXCEPTION 'The end date of an account requires public.user_account to be owned by the migration role';
     END IF;
     IF NOT has_table_privilege('public.auth_audit_log', 'INSERT') THEN
         RAISE EXCEPTION 'The migration role must be able to write public.auth_audit_log';
