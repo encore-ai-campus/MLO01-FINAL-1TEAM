@@ -6,15 +6,20 @@ from datetime import date, datetime, time, timedelta
 
 import asyncpg
 import pytest
-from integration_common import apply_increment
+from fakes import settings_snapshot
+from integration_common import FakeEmbedder, apply_increment
 from jobs_common import caller, wait_blocked
 from test_api_documents_admin import DOCS, _as, _insert_doc, _insert_ver, _make_app, _seed_users
 from test_api_rate_limits import FIN, http, isolated_db, role_pool
 from test_pipeline_management import prepare
+from test_retrieve import cfg, user
 
+from readers import default_reader
 from rag_api.documents.admin import mutations
+from rag_api.knowledge_engine.pg_backend import build_pg_search
+from rag_api.rules import values
 from rag_pipeline.jobs import __main__ as jobs, overdue
-from rag_shared.current_version import KST
+from rag_shared.current_version import KST, today_kst
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.review_cycle import add_months, review_overdue
 from rag_shared.sql import Sql
@@ -38,10 +43,10 @@ def at(day: str, hour=12) -> datetime:
     return datetime.fromisoformat(day).replace(hour=hour, tzinfo=KST)
 
 
-async def _seed(owner, doc_id, published, *, chapter="ch02", current=True, end=None, **document):
+async def _seed(owner, doc_id, published, *, chapter="ch02", current=True, end=None, uploaded=True, **document):
     await _insert_doc(owner, doc_id, doc_id, **document)
     return await _insert_ver(owner, doc_id, "v1.0", "active" if current else "archived", head=HEAD.format(doc_id, chapter),
-                             created_at=published, current=current, end=end)
+                             created_at=published, current=current, end=end, uploaded=uploaded)
 
 
 async def _states(owner, *doc_ids):
@@ -193,7 +198,7 @@ def test_a_new_version_closes_the_task_and_a_task_still_due_survives_the_quarter
             await _seed(owner, "OD-KEEP", at("2025-01-01"))
             assert await call("quarterly_overdue") == (jobs.OK, 3, 0)
             await owner.execute("UPDATE document_version SET version_status = 'archived' WHERE version_id = $1", old)
-            await _insert_ver(owner, "OD-NEW", "v2.0", "active", head=HEAD.format("OD-NEW", "ch02"), created_at=at("2027-02-09"), current=True)
+            await _insert_ver(owner, "OD-NEW", "v2.0", "active", head=HEAD.format("OD-NEW", "ch02"), created_at=at("2027-02-09"), current=True, uploaded=True)
             await owner.execute("UPDATE document SET last_verified_at = $1 WHERE doc_id = 'OD-NEW-R'", at("2027-02-09"))
             assert await call("quarterly_overdue") == (jobs.OK, 2, 0)
             assert await _states(owner, "OD-NEW", "OD-NEW-R", "OD-KEEP") == [
@@ -238,21 +243,23 @@ def test_the_early_filter_finds_the_same_documents_and_skips_the_rest():
     async def go():
         async with isolated_db() as db:
             owner, pick = db.owner, random.Random(20261226)
-            kinds, rows, opened = ["official_policy", "ojt_guide", "standard_template"], {}, set()
+            kinds, rows, opened = ["official_policy", "ojt_guide", "standard_template", "benchmark_reference"], {}, set()
             for i in range(120):
                 doc_id, chapter, kind = f"RND-{i:03d}", pick.choice(["ch01", "ch02"]), pick.choice(kinds)
                 # 분기 첫날에서 거꾸로 여러 달의 앞뒤 하루를 섞음
                 day = lambda: add_months(date(2027, 1, 1), -pick.randint(0, 14)) + timedelta(days=pick.randint(-1, 1))  # noqa: E731
                 created, verified = (datetime.combine(day(), time(pick.choice([0, 8, 23]), 59), KST) for _ in range(2))
                 verified = pick.choice([None, verified])
-                await _seed(owner, doc_id, created, chapter=chapter, doc_type=kind, last_verified_at=verified)
+                uploaded = pick.random() < 0.7
+                vid = await _seed(owner, doc_id, created, chapter=chapter, doc_type=kind, last_verified_at=verified, uploaded=uploaded)
                 if pick.random() < 0.3:
                     await owner.execute("INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner)"
                                         " VALUES ('quarterly_overdue', 'document', $1, 'FIN')", doc_id)
                     opened.add(doc_id)
-                rows[doc_id] = {"doc_type": kind, "last_verified_at": verified, "created_at": created, "head": HEAD.format(doc_id, chapter)}
+                rows[doc_id] = {"doc_type": kind, "last_verified_at": verified, "created_at": created, "head": HEAD.format(doc_id, chapter),
+                                "source_intake_id": vid if uploaded else None}
             for _ in range(25):
-                cycle = parse_setting("document_review_cycle", {"default_months": pick.randint(1, 14), "expiry_notice_days": 30, "rules": [
+                cycle = parse_setting("document_review_cycle", {"default_months": pick.randint(1, 14), "include_packs": pick.random() < 0.5, "expiry_notice_days": 30, "rules": [
                     {"doc_types": pick.sample(kinds, pick.randint(1, 2)), "chapters": pick.choice([[], ["ch01"]]), "months": pick.randint(1, 14)}
                     for _ in range(pick.randint(0, 2))]})
                 due = {d: review_overdue(r, cycle, date(2027, 1, 1)) for d, r in rows.items()}
@@ -293,5 +300,69 @@ def test_unpublishing_is_the_rejection_of_the_open_review(monkeypatch, capsys):
             closed = await owner.fetch("SELECT decided_by, decision_note, decided_at IS NOT NULL FROM review_task WHERE task_type = 'quarterly_overdue'")
             assert [tuple(r) for r in closed] == [(FIN, "더 쓰지 않음", True)] * 2
             assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'doc_unpublish'") == 3
+            assert await call("quarterly_overdue") == (jobs.OK, 0, 0)
+    asyncio.run(go())
+
+
+def test_the_task_the_due_day_and_the_badge_agree_on_what_the_company_uploaded(monkeypatch, capsys):
+    """서비스 기획서 v2.0 55줄 "자사 사내 문서에만 적용", 이용 시나리오 128줄 `company_internal`: 회사가 올린 문서만. 팩으로 들어온 문서는
+    회사가 고쳐 올린 뒤부터, 외부 참고 사례는 회사가 올려도 아님. 할 일 · 문서 관리의 기한과 표시 · 원문 배지 · 검색과 답변의 배지가 같은 답을 냄."""
+    async def go():
+        async with isolated_db() as db, role_pool(db, "rag_app") as app:
+            owner, call = db.owner, caller(db, monkeypatch, capsys)
+            await prepare(owner)
+            await _seed_users(owner)
+            monkeypatch.setattr(overdue, "today_kst", today_kst)  # 원문과 문서 관리가 보는 실제 오늘
+            old, kinds = at("2020-01-01"), ("official_policy", "ojt_guide", "standard_template", "benchmark_reference")
+            for kind in kinds:
+                await _seed(owner, f"UP-{kind}", old, doc_type=kind)
+                await _seed(owner, f"PACK-{kind}", old, doc_type=kind, uploaded=False)
+            every = sorted(f"{origin}-{kind}" for origin in ("UP", "PACK") for kind in kinds)
+            web = _make_app(app)
+            web.state.engine, web.state.rules = build_pg_search(app, FakeEmbedder(), cfg()).engine, values.load()
+            reader = default_reader(user("ACTIVE", "FIN"))
+
+            async def reviewed(**changes) -> list[str]:
+                """이 설정으로 점검하는 문서. 네 자리의 답이 다르면 실패."""
+                cycle = DEFAULTS["document_review_cycle"].model_copy(update=changes)
+                await _cycle(owner, **changes)
+                web.state.settings_snapshot = settings_snapshot(departments={}, document_review_cycle=cycle)
+                await call("quarterly_overdue")
+                tasks = [d for d, state in zip(every, await _states(owner, *every), strict=True) if state[0]]
+                async with http(web) as client:
+                    managed = {d: (await client.get(f"{DOCS}/{d}", headers=_as("fin"))).json() for d in every}
+                    opened = {d: (await client.get(f"/api/v1/documents/{d}", headers=_as("fin"))).json() for d in every}
+                assert tasks == [d for d in every if managed[d]["verify_due_on"]] == [d for d in every if managed[d]["flags"]["unverified"]]
+                assert tasks == [d for d in every if opened[d]["version_badge"] == "unverified"]
+                # 검색과 답변은 이 함수의 결과로 배지를 붙임
+                stale = await web.state.engine.unverified_doc_ids(every, reader, today=today_kst(), cycle=cycle)
+                assert tasks == sorted(stale)
+                return tasks
+
+            own = ["UP-official_policy", "UP-ojt_guide", "UP-standard_template"]
+            assert await reviewed() == own
+            # 팩의 양식을 회사가 고쳐 올림: 게시한 지 오래되면 점검
+            await owner.execute("UPDATE document_version SET version_status = 'archived' WHERE doc_id = 'PACK-standard_template'")
+            await _insert_ver(owner, "PACK-standard_template", "v2.0", "active", head=HEAD.format("PACK-standard_template", "ch02"),
+                              created_at=old, current=True, uploaded=True)
+            assert await reviewed() == ["PACK-standard_template", *own]
+            packs = [f"PACK-{kind}" for kind in ("official_policy", "ojt_guide", "standard_template")]
+            assert await reviewed(include_packs=True) == sorted([*packs, *own])
+            assert await reviewed() == ["PACK-standard_template", *own]
+    asyncio.run(go())
+
+
+def test_open_tasks_of_documents_no_longer_reviewed_are_closed(monkeypatch, capsys):
+    """전에는 종류만 보아 팩의 문서에도 열렸음. 대상이 아니게 된 할 일은 다음 실행이 닫고 표시도 지움."""
+    async def go():
+        async with isolated_db() as db:
+            owner, call = db.owner, caller(db, monkeypatch, capsys)
+            await _seed_users(owner)
+            for doc_id, uploaded in (("OD-PACK", False), ("OD-OWN", True)):
+                await _seed(owner, doc_id, at("2025-01-01"), uploaded=uploaded, review_needed=True, review_reason="quarterly_overdue")
+                await owner.execute("INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner)"
+                                    " VALUES ('quarterly_overdue', 'document', $1, 'FIN')", doc_id)
+            assert await call("quarterly_overdue") == (jobs.OK, 1, 0)
+            assert await _states(owner, "OD-PACK", "OD-OWN") == [(False, None, ["revoked"]), OPENED]
             assert await call("quarterly_overdue") == (jobs.OK, 0, 0)
     asyncio.run(go())

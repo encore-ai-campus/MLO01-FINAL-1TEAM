@@ -6,6 +6,7 @@ from datetime import date, datetime, time, timedelta
 
 from integration_common import FakeEmbedder
 from requester import headers
+from test_api_documents_admin import mark_uploaded
 from test_api_qa import ask
 from test_api_search import REQUESTERS, _requester, search  # noqa: F401  (autouse 고정물)
 
@@ -20,16 +21,20 @@ def days_ago(n: int) -> datetime:
 
 
 @asynccontextmanager
-async def aged(conn, doc_id="T-ALL", *, verified=None, published=None, head=None, effective_from=None):
-    """현행 판의 게시 시각·시행일·머리말과 문서의 확인 시각을 시험 값으로 바꿈(끝나면 되돌림)."""
+async def aged(conn, doc_id="T-ALL", *, verified=None, published=None, head=None, effective_from=None, uploaded=True):
+    """현행 판의 게시 시각·시행일·머리말·접수와 문서의 확인 시각을 시험 값으로 바꿈(끝나면 되돌림)."""
     old = await conn.fetchrow("SELECT d.last_verified_at, v.created_at, v.effective_from, v.raw_markdown, v.version_id"
                               " FROM document d JOIN document_version v ON v.version_id = d.current_version_id WHERE d.doc_id = $1", doc_id)
     await conn.execute("UPDATE document SET last_verified_at = $2 WHERE doc_id = $1", doc_id, verified)
     await conn.execute("UPDATE document_version SET created_at = coalesce($2, created_at), effective_from = coalesce($3, effective_from),"
                        " raw_markdown = coalesce($4, raw_markdown) WHERE version_id = $1", old["version_id"], published, effective_from, head)
+    if uploaded:
+        await mark_uploaded(conn, old["version_id"])
     try:
         yield
     finally:
+        await conn.execute("WITH v AS (UPDATE document_version SET source_intake_id = NULL WHERE version_id = $1)"
+                           " DELETE FROM document_intake WHERE doc_lineage_key = $1::text", old["version_id"])
         await conn.execute("UPDATE document SET last_verified_at = $2 WHERE doc_id = $1", doc_id, old["last_verified_at"])
         await conn.execute("UPDATE document_version SET created_at = $2, effective_from = $3, raw_markdown = $4 WHERE version_id = $1",
                            old["version_id"], old["created_at"], old["effective_from"], old["raw_markdown"])
@@ -63,6 +68,23 @@ def test_unverified_in_search_answer_and_open_with_the_same_rule(api):
         async with aged(conn, verified=days_ago(400), published=days_ago(400), effective_from=datetime.now(KST).date() + timedelta(days=1)):
             assert await badges(client, email) == ("scheduled",) * 3  # 시행 예정이 앞섬
         assert await badges(client, email) == (None, None, None)  # 되돌리면 그대로
+    api(run)
+
+
+def test_a_pack_document_has_no_badge_until_the_company_uploads_it(api):
+    """팩으로 들어온 문서는 접수가 없어 점검하지 않음(서비스 기획서 v2.0 55줄 "자사 사내 문서에만"). `include_packs` 면 점검."""
+    async def run(client, conn):
+        email, state, old = REQUESTERS["hr"][0], client._transport.app.state, days_ago(400)
+        async with aged(conn, verified=old, published=old):
+            assert await badges(client, email) == ("unverified",) * 3
+        async with aged(conn, verified=old, published=old, uploaded=False):
+            assert await badges(client, email) == (None, None, None)
+            before = state.settings_snapshot
+            state.settings_snapshot = replace(before, document_review_cycle=before.document_review_cycle.model_copy(update={"include_packs": True}))
+            try:
+                assert await badges(client, email) == ("unverified",) * 3
+            finally:
+                state.settings_snapshot = before
     api(run)
 
 

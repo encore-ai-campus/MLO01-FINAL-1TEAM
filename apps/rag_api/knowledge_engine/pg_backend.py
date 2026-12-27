@@ -150,9 +150,9 @@ def _law_where(today: date, numbered: bool) -> Sql:
     return Sql(f"{where.text} AND lr.doc_code ~ $?", (*where.args, NUMBERED_SQL)) if numbered else where
 
 
-# 응답에 낼 현행 문서의 점검 기준(`unverified` 배지, 경계 계약 4.11): 확인 시각·현행 판 게시 시각·현행 판 머리말(장). `{where}` 는 acl_predicate
+# 응답에 낼 현행 문서의 점검 기준(`unverified` 배지, 경계 계약 4.11): 확인 시각·현행 판의 접수·게시 시각·머리말(장). `{where}` 는 acl_predicate
 VERIFY_SQL = """
-SELECT d.doc_id, d.doc_type, d.last_verified_at, v.created_at, left(v.raw_markdown, {head}) AS head
+SELECT d.doc_id, d.doc_type, d.last_verified_at, v.source_intake_id, v.created_at, left(v.raw_markdown, {head}) AS head
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
 """
