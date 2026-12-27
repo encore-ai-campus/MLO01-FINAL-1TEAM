@@ -98,8 +98,11 @@ def read_metadata(path: Path) -> dict[str, str]:
 
 
 def count_content(path: Path) -> Content:
-    """파일의 줄을 되읽어 셈. 메타에 적힌 수를 믿지 않음."""
+    """파일의 줄을 되읽어 셈. 메타에 적힌 수를 믿지 않음. 깨진 파일은 ValueError."""
     counter = ContentCounter()
-    for rows in read_rows(path):
-        counter.add(rows)
+    try:
+        for rows in read_rows(path):
+            counter.add(rows)
+    except (pa.ArrowException, OSError) as e:
+        raise ValueError(f"Parquet 을 읽을 수 없음({type(e).__name__})") from None
     return counter.content
