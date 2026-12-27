@@ -253,6 +253,7 @@ BASES: dict[str, list] = {
     "candidate_extraction": [DEFAULTS["candidate_extraction"].model_dump(mode="json"), {"enabled": False, "open_limit": 1, "docs_per_night": 1, "retry_days": 0},
                              {"enabled": True, "open_limit": 100000, "docs_per_night": 1000, "retry_days": 3650}],
     "builder_limits": [_changed("builder_limits")],
+    "auto_classify": [_changed("auto_classify"), _changed("auto_classify", min_confidence=1, sensitive_share=0, sensitive_depts=[], hold_words=[], publish_clear=False)],
     "original_reconcile": [_changed("original_reconcile"), _changed("original_reconcile", close_removed=False, confirm_minutes=1440, max_removed=1000)],
     "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
                              {"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["unpublish"], "scope": "own_dept"}]}],
@@ -347,6 +348,12 @@ RELATED: dict[str, list] = {
         {"open_limit": 0}, {"open_limit": 100001}, {"docs_per_night": 0}, {"docs_per_night": 1001}, {"retry_days": -1}, {"retry_days": 3651}, {"open_limit": 500.0}, {"enabled": 1})],
     "builder_limits": [_changed("builder_limits", **{name: edge}) for name in DEFAULTS["builder_limits"].model_dump() for low, high in ((1, 200), (100, 200_000))
                        for edge in (low, low - 1, high, high + 1)],
+    "auto_classify": [_changed("auto_classify", **change) for change in (
+        *({"min_confidence": n} for n in (0.49, 0.5, 1, 1.01, "0.6", True, None)), *({"sensitive_share": n} for n in (-0.01, 0, 1, 1.01, "0", False)),
+        *({"sensitive_depts": v} for v in (["HR", "HR"], ["*"], ["PUBLIC"], ["ALL_EMP"], ["own_dept"], ["HR "], [""], ["가" * 32], ["가" * 33], [1], "HR", None, [f"D{n}" for n in range(50)], [f"D{n}" for n in range(51)])),
+        *({"hold_dept": v} for v in ("HR", "", "*", "PUBLIC", "ALL_EMP", "own_dept", "all", " HR", "가" * 33, ["COMMON"], None, 1)),
+        *({"hold_words": v} for v in (["가"], ["가나"], ["가" * 40], ["가" * 41], [" 가나"], ["가나\n"], ["가나", "가나"], ["가 나"], [1], "가나", [f"낱말{n}" for n in range(50)], [f"낱말{n}" for n in range(51)])),
+        {"publish_clear": 1})],
     "original_reconcile": [_changed("original_reconcile", **change) for change in (
         *({"confirm_minutes": n} for n in (9, 10, 1440, 1441, 30.0)), *({"max_removed": n} for n in (0, 1, 1000, 1001, 5.0)), {"close_removed": 1}, {"close_removed": None})],
     "document_permissions": [
