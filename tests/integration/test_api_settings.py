@@ -502,6 +502,16 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                                 VALUES ('ecommerce', 'full', 0.90, 0.95, 0, 0, true, NOW() + interval '3 seconds')
                             """)
 
+                            # 회사가 기준을 바꾸면 다음 전환부터: 0.95 로 올리면 막히고 0.5 로 낮추면 지나감
+                            async def save_gate(version, value):
+                                r = await client.put("/admin/v1/settings/policies/pack_gate", json={"version": version, "value": value, "reason": "기준 변경"})
+                                assert r.status_code == 200, r.text
+                            await save_gate(0, {"recall_at_5": 0.95, "citation_precision": 0.9, "evaluation_days": 14})
+                            r_strict = await client.put(PACK_ACTIVE_URL, json={"active_pack": "ecommerce"})
+                            assert r_strict.status_code == 409 and r_strict.json()["error"]["reason"] == "QUALITY_BELOW_THRESHOLD"
+                            loose = {"recall_at_5": 0.5, "citation_precision": 0.5, "evaluation_days": 30}
+                            await save_gate(1, loose)
+
                             # 감사 실패 시 활성 팩 롤백 검증
                             ver_before = await owner.fetchval(
                                 "SELECT version FROM system_setting WHERE setting_key = 'active_packs'"
@@ -531,6 +541,9 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                             assert await owner.fetchval(
                                 "SELECT count(*) FROM auth_audit_log WHERE action = 'pack_switch'"
                             ) == audit_before + 1
+                            assert json.loads(await owner.fetchval(
+                                "SELECT detail_json::text FROM auth_audit_log WHERE action = 'pack_switch' ORDER BY created_at DESC LIMIT 1"
+                            ))["gate"]["criteria"] == loose  # 기준을 낮춰 지나간 전환이 구별됨
                             assert await owner.fetchval(
                                 "SELECT version FROM system_setting WHERE setting_key = 'active_packs'"
                             ) == ver_before + 1

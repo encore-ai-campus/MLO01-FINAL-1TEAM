@@ -48,9 +48,6 @@ class Config:
     ontology_refresh_s: float = 5.0  # 온톨로지 지문을 읽는 주기(경계 계약 2.6: 5초). 프로세스마다 돎
     settings_refresh_s: float = 5.0  # DB system_setting · department 스냅샷 폴링 주기(settings.md §1)
     pipe_sync_timeout_s: float = 3.0  # 팩 전환/조회 시 PIPE 내부 동기화 최대 대기(settings.md §3)
-    pack_gate_recall5_min: float = 0.85  # 팩 전환 검증 게이트 Recall@5 하한(26차 3-2)
-    pack_gate_citation_precision_min: float = 0.90  # 팩 전환 검증 게이트 Citation Precision 하한(26차 3-2)
-    pack_gate_eval_max_age_days: int = 14  # 평가 결과 유효 기간(일, DB NOW() 기준, 26차 3-4)
     app_pipe_sync_origin: str = ""  # APP → PIPE 내부 동기화 HTTPS origin (3종 전부 설정 또는 전부 비움)
     app_pipe_sync_ca_file: str = ""
     app_pipe_sync_token: str = field(default="", repr=False)
@@ -79,19 +76,10 @@ class Config:
     rules_path: str = ""  # 질문을 가르는 낱말·패턴 파일. 빈 값이면 패키지 안 rules/rules.yaml
 
     def __post_init__(self):
-        # 정책 숫자 범위. NaN·inf 도 막음(0 <= NaN 은 거짓)
-        for name in (
-            "pack_gate_recall5_min",
-            "pack_gate_citation_precision_min",
-        ):
-            val = getattr(self, name)
-            if isinstance(val, bool) or not (math.isfinite(val) and 0 <= val <= 1):
-                raise ValueError(f"{name.upper()}: 0~1 이어야 합니다 ({val})")
+        # 숫자 범위. NaN·inf 도 막음(0 < NaN 은 거짓)
         for name in ("term_stats_refresh_s", "ontology_refresh_s", "settings_refresh_s", "pipe_sync_timeout_s"):
             if not 0 < getattr(self, name) < math.inf:
                 raise ValueError(f"{name.upper()}: 0 보다 큰 유한한 값이어야 합니다 ({getattr(self, name)})")
-        if isinstance(self.pack_gate_eval_max_age_days, bool) or self.pack_gate_eval_max_age_days < 1:
-            raise ValueError(f"PACK_GATE_EVAL_MAX_AGE_DAYS: 1 이상이어야 합니다 ({self.pack_gate_eval_max_age_days})")
         self.pipe_sync_enabled()
         if self.vector_channel_enabled:
             origin(self.embed_base_url, env_name="EMBED_BASE_URL")

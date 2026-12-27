@@ -30,6 +30,7 @@ from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.law_sync import DEFAULT_LAW_SYNC, LawSyncPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.pack_gate import DEFAULT_PACK_GATE, PackGate
 from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
@@ -83,6 +84,9 @@ RETIRED_ENV = {
         "DISCOVER_HINT_LIMIT": "display.hidden_notices",
         "SEARCH_MIN_MS": "min_ms",
     }.items()},
+    "PACK_GATE_RECALL5_MIN": "DB system_setting('pack_gate') 의 recall_at_5",
+    "PACK_GATE_CITATION_PRECISION_MIN": "DB system_setting('pack_gate') 의 citation_precision",
+    "PACK_GATE_EVAL_MAX_AGE_DAYS": "DB system_setting('pack_gate') 의 evaluation_days",
     **dict.fromkeys(("PROXIMITY_BOOST_ENABLED", "RERANK_ENABLED"), "없앤 기능(켤 수 없던 자리라 옮길 값이 없음, 지우기만 하면 됨)"),
 }
 
@@ -108,6 +112,7 @@ KEYS: dict[str, type[BaseModel]] = {
     "answer_texts": AnswerTexts,
     "anomaly_rules": AnomalyRules,
     "search_tuning": SearchTuning,
+    "pack_gate": PackGate,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
 PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles")
@@ -133,6 +138,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "answer_texts": DEFAULT_ANSWER_TEXTS,
     "anomaly_rules": DEFAULT_ANOMALY_RULES,
     "search_tuning": DEFAULT_SEARCH_TUNING,
+    "pack_gate": DEFAULT_PACK_GATE,
 }
 
 

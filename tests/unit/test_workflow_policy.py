@@ -63,7 +63,7 @@ def test_old_request_limit_and_history_names_are_all_retired():
     """옛 `request` 묶음 39개 + 답변 설정 셋. document_query_max_chars 는 설정에서 처음 생긴 이름."""
     names = {name.upper() for name in RequestLimitsPolicy.model_fields}
     assert names - RETIRED_ENV.keys() == {"DOCUMENT_QUERY_MAX_CHARS"}
-    assert len(RETIRED_ENV) == 1 + 3 + 33 + 6 + 4 + 1 + 7 + 20 + 2  # 점검 주기 넷, 흐름도의 경로 막기, 근거 판정 일곱, 검색 스물, 없앤 기능 둘
+    assert len(RETIRED_ENV) == 1 + 3 + 33 + 6 + 4 + 1 + 7 + 20 + 3 + 2  # 점검 주기 넷, 흐름도의 경로 막기, 근거 판정 일곱, 검색 스물, 팩 전환 셋, 없앤 기능 둘
 
 
 @pytest.mark.parametrize(("name", "moved_to"), RETIRED_ENV.items())
