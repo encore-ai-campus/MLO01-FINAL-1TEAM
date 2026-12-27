@@ -1,7 +1,8 @@
-"""분기 이관의 고르기와 견주기: 감사 · 신고 표에서 보관 분기를 넘은 파티션, 그 줄을 읽어 Parquet 에 쓰거나 세기. 저장소는 모름.
+"""분기마다 나눈 표의 고르기와 견주기: 감사 · 신고 표에서 보관 분기를 넘은 파티션, 그 줄을 읽어 Parquet 에 쓰거나 세기. 저장소는 모름.
 
 분기는 한국 시각(증분 20261228_01). 넘었는지는 떼는 함수 `fn_detach_archived_partition` 과 같은 식으로 DB 가 판정함.
 """
+import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -10,10 +11,11 @@ from typing import get_args
 
 from rag_pipeline.jobs import JobConfigError
 from rag_pipeline.parquet_file import BATCH_ROWS, Content, ContentCounter, ParquetWriter
-from rag_shared.audit import named_partitions
+from rag_shared.audit import LINEAGE_TABLE, RETENTION_TABLES, named_partitions
 from rag_shared.current_version import KST, quarter
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy, FeedbackState
 
+log = logging.getLogger(__name__)
 ROW_ID = {"auth_audit_log": "log_id", "answer_feedback": "feedback_id"}  # 기본 키에서 시각을 뺀 칸
 # DB 의 형 → (Parquet 의 형, 읽을 때 바꿀 형). 모르는 형의 칸이 생기면 빠뜨리지 않고 멈춤
 KINDS = {
@@ -39,6 +41,28 @@ WHERE attrelid = pg_catalog.to_regclass($1) AND attnum > 0 AND NOT attisdropped 
 """
 
 
+# 떨어져 있는 분기 표마다: 확인하고 뗀 것인지, 뗀 지 7일(16차 266줄의 예)이 넘었는지
+LEFT_SQL = """
+SELECT c.relname AS name, coalesce(p.metadata_json->>'row_count_verified' = 'true' AND p.metadata_json->>'detached_at' IS NOT NULL, false) AS checked,
+       (p.metadata_json->>'detached_at')::timestamptz < now() - interval '7 days' AS old
+FROM pg_catalog.pg_class c LEFT JOIN pipeline_checkpoint p ON p.pipeline_name = $2 || c.relname
+WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND NOT c.relispartition
+  AND c.relname ~ ('^(' || array_to_string($1::text[], '|') || ')_[0-9]{4}_q[1-4]$') ORDER BY 1
+"""
+
+
+@dataclass(frozen=True)
+class Detachable:
+    """떼는 작업 하나가 맡은 표와, 떼는 함수가 보는 확인 기록의 이름."""
+    tables: tuple[str, ...]
+    checkpoint: str
+    at_column: str
+
+
+ARCHIVED = Detachable(RETENTION_TABLES, "parquet_archive_", "created_at")
+LINEAGE = Detachable((LINEAGE_TABLE,), "lineage_archive_", "occurred_at")
+
+
 @dataclass(frozen=True)
 class Quarter:
     table: str
@@ -51,13 +75,17 @@ class Quarter:
         return f"{self.table}_{self.name}"
 
 
+def quarter_at(table: str, at: datetime) -> Quarter:
+    """그 시각이 든 분기."""
+    name = quarter(at).replace("-Q", "_q")
+    year, number = int(name[:4]), int(name[-1])
+    return Quarter(table, name, datetime(year, number * 3 - 2, 1, tzinfo=KST), datetime(year + number // 4, number % 4 * 3 + 1, 1, tzinfo=KST))
+
+
 def name_quarter(table: str, partition: str, lo: datetime, hi: datetime) -> Quarter:
     """떼는 함수는 이름으로 떼므로, 이름과 구간이 어긋난 파티션은 읽은 것과 다른 것을 떼게 됨."""
-    found = Quarter(table, quarter(lo).replace("-Q", "_q"), lo, hi)
-    year, number = int(found.name[:4]), int(found.name[-1])
-    start = datetime(year, number * 3 - 2, 1, tzinfo=KST)
-    end = datetime(year + number // 4, number % 4 * 3 + 1, 1, tzinfo=KST)
-    if (partition, lo, hi) != (found.partition, start, end):
+    found = quarter_at(table, lo)
+    if (partition, lo, hi) != (found.partition, found.lo, found.hi):
         raise JobConfigError(f"파티션 {partition} 의 구간이 이름의 분기(한국 시각)와 다릅니다. 증분 20261228_01 을 먼저 넣습니다")
     return found
 
@@ -72,9 +100,25 @@ async def keep_from(conn, quarters: int) -> datetime:
     return await conn.fetchval(KEEP_FROM_SQL, quarters)
 
 
-async def stray_rows(conn, table: str, before: datetime) -> int:
-    """보관 분기를 넘었는데 기본 파티션에 있어 옮길 수 없는 줄. 정상이면 0."""
-    return await conn.fetchval(f"SELECT count(*) FROM public.{table}_default WHERE created_at < $1", before)
+async def stray_rows(conn, table: str, before: datetime, since: datetime | None = None) -> int:
+    """제 분기가 아니라 기본 파티션에 있는 줄. 정상이면 0."""
+    at = (LINEAGE if table in LINEAGE.tables else ARCHIVED).at_column
+    return await conn.fetchval(f"SELECT count(*) FROM public.{table}_default WHERE {at} < $1 AND ($2::timestamptz IS NULL OR {at} >= $2)", before, since)
+
+
+async def report_left(conn, mine: Detachable, before: datetime, tally) -> None:
+    """뗄 수 없는 줄과, 떼고 남은 표를 알림."""
+    for table in mine.tables:
+        if rows := await stray_rows(conn, table, before):
+            tally.failed += 1
+            log.error("보관 분기를 넘은 %d줄이 %s_default 에 있어 옮기지 못함", rows, table, extra={"event": "archive.stray_rows"})
+    left = await conn.fetch(LEFT_SQL, list(mine.tables), mine.checkpoint)
+    if old := [row["name"] for row in left if row["checked"] and row["old"]]:
+        log.warning("뗀 지 7일이 넘은 표가 남아 있음(DBA 가 지움): %s", ", ".join(old), extra={"event": "archive.detached_left"})
+    if unchecked := [row["name"] for row in left if not row["checked"]]:
+        tally.failed += len(unchecked)
+        log.error("이 작업이 확인하고 뗀 것이 아닌 표가 있음. 장기 보관 파일이 없을 수 있으니 지우지 말 것: %s", ", ".join(unchecked),
+                  extra={"event": "archive.unchecked_left"})
 
 
 async def unfinished_feedback(conn, found: Quarter, policy: FeedbackPolicy) -> int:
@@ -101,6 +145,12 @@ async def _batches(conn, found: Quarter, columns: dict[str, tuple[str, str]]) ->
     source = f"public.{found.partition} AS p"
     cursor = await conn.cursor(f"SELECT {picked} FROM {source} ORDER BY p.created_at, p.{ROW_ID[found.table]}")
     while rows := await cursor.fetch(BATCH_ROWS):
+        yield rows
+
+
+async def read_batches(conn, found: Quarter) -> AsyncIterator[list]:
+    """그 분기의 줄. 옮긴 파일(`parquet_file.read_rows`)과 같은 칸 · 같은 꼴. 트랜잭션 안에서만 부름."""
+    async for rows in _batches(conn, found, await _columns(conn, found)):
         yield rows
 
 

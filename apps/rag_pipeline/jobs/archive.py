@@ -15,7 +15,7 @@ import asyncpg
 
 from rag_pipeline.jobs import JobConfigError, check_or_config_error, job_config, job_setting
 from rag_pipeline.jobs.cleanup import check_partition_owner
-from rag_pipeline.jobs.quarters import Quarter, count_quarter, golden_candidates, keep_from, read_quarters, stray_rows, unfinished_feedback, write_quarter
+from rag_pipeline.jobs.quarters import ARCHIVED, Quarter, count_quarter, golden_candidates, keep_from, read_quarters, report_left, unfinished_feedback, write_quarter
 from rag_pipeline.parquet_file import Content, count_content, file_sha256
 from rag_pipeline.storage import AuditArchive, StorageError, VersionRef, build_audit_archive, storage_error_name
 from rag_pipeline.store_places import PLACES
@@ -33,14 +33,6 @@ INSERT INTO pipeline_checkpoint (pipeline_name, metadata_json) VALUES ($1, $2::j
 ON CONFLICT (pipeline_name) DO UPDATE SET metadata_json = EXCLUDED.metadata_json, last_processed_at = now()
 """
 MERGE_SQL = "UPDATE pipeline_checkpoint SET metadata_json = metadata_json || $2::jsonb, last_processed_at = now() WHERE pipeline_name = $1"
-# 떨어져 있는 분기 표마다: 확인하고 뗀 것인지, 뗀 지 7일(16차 266줄의 예)이 넘었는지
-LEFT_SQL = """
-SELECT c.relname AS name, coalesce(p.metadata_json->>'row_count_verified' = 'true' AND p.metadata_json->>'detached_at' IS NOT NULL, false) AS checked,
-       (p.metadata_json->>'detached_at')::timestamptz < now() - interval '7 days' AS old
-FROM pg_catalog.pg_class c LEFT JOIN pipeline_checkpoint p ON p.pipeline_name = 'parquet_archive_' || c.relname
-WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND NOT c.relispartition
-  AND c.relname ~ '^(auth_audit_log|answer_feedback)_[0-9]{4}_q[1-4]$' ORDER BY 1
-"""
 
 
 class NotTheSame(ValueError):
@@ -85,10 +77,10 @@ class Draft:
 
 
 def _checkpoint(found: Quarter) -> str:
-    return f"parquet_archive_{found.partition}"
+    return ARCHIVED.checkpoint + found.partition
 
 
-async def _saved(conn, found: Quarter) -> Record | None:
+async def saved_record(conn, found: Quarter) -> Record | None:
     text = await conn.fetchval("SELECT metadata_json::text FROM pipeline_checkpoint WHERE pipeline_name = $1", _checkpoint(found))
     fields = json.loads(text) if text else {}
     try:
@@ -149,7 +141,7 @@ async def _detach(conn, found: Quarter, content: Content) -> None:
 
 async def _move(conn, archive: AuditArchive, found: Quarter) -> int:
     """옮긴 줄 수."""
-    record = await _saved(conn, found)
+    record = await saved_record(conn, found)
     if record and record.detached_at:  # 뗀 표를 다시 붙였거나 같은 이름으로 새로 만듦
         await _refuse_rebuilt(conn, found, record)
     with tempfile.TemporaryDirectory(prefix="rag-archive-") as name:  # 0700, 실패해도 지움
@@ -188,20 +180,6 @@ async def _try_move(conn, archive: AuditArchive, found: Quarter, tally) -> bool:
     return False
 
 
-async def _report_left(conn, before: datetime, tally) -> None:
-    for table in RETENTION_TABLES:
-        if rows := await stray_rows(conn, table, before):
-            tally.failed += 1
-            log.error("보관 분기를 넘은 %d줄이 %s_default 에 있어 옮기지 못함", rows, table, extra={"event": "archive.stray_rows"})
-    left = await conn.fetch(LEFT_SQL)
-    if old := [row["name"] for row in left if row["checked"] and row["old"]]:
-        log.warning("뗀 지 7일이 넘은 표가 남아 있음(DBA 가 지움): %s", ", ".join(old), extra={"event": "archive.detached_left"})
-    if unchecked := [row["name"] for row in left if not row["checked"]]:
-        tally.failed += len(unchecked)
-        log.error("이 작업이 확인하고 뗀 것이 아닌 표가 있음. 장기 보관 파일이 없을 수 있으니 지우지 말 것: %s", ", ".join(unchecked),
-                  extra={"event": "archive.unchecked_left"})
-
-
 async def _movable(conn, due: list[Quarter], tally) -> list[Quarter]:
     """처리가 끝나지 않은 신고가 있는 분기는 뺌: 떼면 검수 화면에서 끝낼 수 없게 됨."""
     policy, waiting = await job_setting(conn, "feedback_policy"), {}
@@ -224,7 +202,7 @@ async def _move_all(conn, archive: AuditArchive, due: list[Quarter], tally) -> N
 async def archive_quarters(conn, tally) -> None:
     before = await keep_from(conn, (await job_setting(conn, "retention_policy")).audit_db_keep_quarters)
     due = [q for table in RETENTION_TABLES for q in await read_quarters(conn, table) if q.lo < before]
-    await _report_left(conn, before, tally)
+    await report_left(conn, ARCHIVED, before, tally)
     due = await _movable(conn, due, tally)
     if not due and not os.environ.get(PLACES["audit"].url):  # 첫 한 해에는 저장소를 정하지 않아도 됨. 정했으면 날마다 열어 봄
         return
