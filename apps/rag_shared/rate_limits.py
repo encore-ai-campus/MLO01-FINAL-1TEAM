@@ -255,7 +255,7 @@ def _startup_key() -> bytes | None:
 
 async def _has_table(pool, initial: RateSettings) -> bool:
     async with asyncio.timeout(initial.policy_sync_timeout_ms / 1000):
-        if await pool.fetchval("SELECT to_regclass('api_rate.policy') IS NOT NULL"):
+        if await pool.fetchval("SELECT to_regclass('api_rate.policy')") is not None:
             return True
     if initial.rate.enabled:
         raise PolicyUnavailable(NO_TABLE)

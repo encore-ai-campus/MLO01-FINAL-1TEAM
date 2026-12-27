@@ -200,7 +200,7 @@ def startup_runner(monkeypatch, create_app, *, on_started=None, llm_client=None)
 
         async def fetchval(self, sql):
             assert sql == "SELECT to_regclass('api_rate.policy')"
-            return None  # 기본 비활성 배치의 DB에는 D1 마이그레이션이 없음
+            return None  # 한도를 끈 서버(tests/conftest.py)의 DB에는 표가 없어도 됨
 
         @asynccontextmanager
         async def acquire(self):

@@ -94,9 +94,10 @@ def server(tmp_path):
 def test_without_a_usable_key_the_app_stops_and_says_what_to_do_and_starts_when_switched_off(server):
     async def steps(s):
         assert await asyncio.gather(*(s.reason(APP, key=key) for key in (None, "", "not-hex"))) == [rate.NO_KEY] * 3
+        assert await s.db.owner.fetchval("SELECT count(*) FROM api_rate.policy") == 0  # 셀 수 없는 앱이 켜진 정책을 남기면 다른 앱이 모두 503
         assert "openssl rand -hex 32" in rate.NO_KEY and "enabled: false" in rate.NO_KEY
         assert "rate_limit.key_invalid" in await s.starts(APP, key="not-hex", limits=s.off())
-        assert "rate_limit.key_invalid" not in await s.starts(PIPE, limits=s.off())
+        assert "rate_limit.key_invalid" not in await s.starts(PIPE, key="", limits=s.off())
     server(steps)
 
 

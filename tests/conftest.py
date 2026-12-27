@@ -6,6 +6,9 @@ import traceback
 from pathlib import Path
 
 import pytest
+import yaml
+
+from rag_shared.rate_settings import DEFAULT_PATH
 
 REAL_SERVERS = {11434: "Ollama", 5432: "운영 PostgreSQL"}
 ROOT = str(Path(__file__).parents[1])
@@ -31,6 +34,21 @@ def _refuse_real_servers(event, args):
 
 
 sys.addaudithook(_refuse_real_servers)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _rate_limits_off(tmp_path_factory):
+    """앱을 띄우는 시험이 호출 한도의 열쇠 없이 돌고 한도에 막히지 않게, 회사가 끄는 방법 그대로(api_limits.md) 끈 파일을 넘김.
+    한도를 보는 시험은 제 파일을 줌."""
+    data = yaml.safe_load(DEFAULT_PATH.read_bytes())
+    data["version"] += 1
+    data["rate"]["enabled"] = False
+    path = tmp_path_factory.mktemp("limits") / "off.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("RAG_API_LIMITS_FILE", str(path))
+        env.delenv("RAG_RATE_LIMIT_KEY", raising=False)
+        yield
 
 
 @pytest.fixture(autouse=True)

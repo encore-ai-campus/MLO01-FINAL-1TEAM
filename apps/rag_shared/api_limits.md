@@ -53,7 +53,7 @@ UPDATE api_rate.policy SET key_fingerprint = NULL;
 
 ## 로컬 개발
 
-`RAG_RATE_LIMIT_KEY` 에 아무 64자 16진수나 넣거나, 끈 파일을 `RAG_API_LIMITS_FILE` 로 줍니다. 통합 시험은 `tests/integration/conftest.py` 가 끈 파일을 넘깁니다.
+`RAG_RATE_LIMIT_KEY` 에 아무 64자 16진수나 넣거나, 끈 파일을 `RAG_API_LIMITS_FILE` 로 줍니다. 시험은 `tests/conftest.py` 가 끈 파일을 넘깁니다.
 
 ## 경보
 
