@@ -18,7 +18,7 @@ WAITING, STOPPED, TOO_MANY = "waiting", "stopped", "too_many"  # 기다리는 �
 CHECKPOINT = "offboarding-purge"  # 이 설정이 켜진 것을 처음 본 때. 그 앞의 퇴사자는 `--since` 로만
 
 RECORDS_SQL = """
-SELECT user_id, deactivated_at, reason, by_hand, state, searched, left_ids, checked_ids, purged_docs, seen_until, lap_from, lap_at, lap_id FROM offboarding_purge
+SELECT user_id, deactivated_at, reason, by_hand, state, searched, left_ids, checked_ids, purged_docs, removed_originals, seen_until, lap_from, lap_at, lap_id FROM offboarding_purge
 """
 STATUS_SQL = "SELECT user_id, status FROM user_account WHERE user_id = ANY($1::uuid[])"
 STARTED_SQL = "SELECT (metadata_json->>'enabled_since')::timestamptz FROM pipeline_checkpoint WHERE pipeline_name = $1"
@@ -54,6 +54,10 @@ FROM (SELECT array_agg(coalesce(v.version_id, i.intake_id)) AS ids
       FROM document_intake i LEFT JOIN document_version v ON v.source_intake_id = i.intake_id
       JOIN unnest($1::text[], $2::text[]) AS o(lineage, version) ON i.doc_lineage_key = o.lineage AND i.object_version_id = o.version
       WHERE i.kind = 'ingest') items
+"""
+REMOVED_SQL = """
+SELECT EXISTS (SELECT FROM document_intake i JOIN unnest($1::text[], $2::text[]) AS o(lineage, version) ON i.doc_lineage_key = o.lineage AND i.object_version_id = o.version
+               JOIN offboarding_purge p ON i.intake_id = ANY(p.removed_originals))
 """
 LAP_SQL = "UPDATE offboarding_purge SET lap_from = $2, lap_at = $3, lap_id = $4 WHERE user_id = ANY($1::uuid[])"
 LAP_END_SQL = "UPDATE offboarding_purge SET seen_until = $2, lap_from = NULL, lap_at = NULL, lap_id = NULL WHERE user_id = ANY($1::uuid[])"
@@ -139,6 +143,13 @@ def _place(user: UUID, leave: Leave, rule: Rule, chosen: Chosen) -> None:
         chosen.waiting[user] = leave
     else:
         chosen.ready[user] = leave
+
+
+async def any_removed(conn, originals: Collection[tuple[str, str]]) -> bool:
+    """폐기가 지운(지우려고 표시한) 원본이 이 (문서, 판 ID) 가운데 있는지. 다시 있는 것으로 돌리지 않음."""
+    if not await conn.fetchval("SELECT to_regclass('public.offboarding_purge') IS NOT NULL"):
+        return False
+    return await conn.fetchval(REMOVED_SQL, *map(list, zip(*originals)))
 
 
 async def look_again(conn, originals: Collection[tuple[str, str]]) -> bool:

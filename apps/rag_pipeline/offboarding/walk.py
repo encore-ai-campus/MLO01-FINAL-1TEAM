@@ -75,6 +75,7 @@ class Run:
     lap: Lap | None = None
     silent: int = 0  # 저장소가 연달아 답하지 않은 수
     unread: int = 0  # 읽을 수 없는 파일
+    gone: int = 0  # 폐기가 지우지 않았는데 저장소에 없다고 적힌 원본
     unsure: int = 0  # 줄이 나뉘어 남의 이메일일 수도 있는 글이 있는 판 · 접수
     again: frozenset[UUID] = frozenset()  # 못 끝낸 것 가운데 이번에 이미 다시 본 것
 
@@ -173,16 +174,26 @@ class Run:
             self._allowed(item, users)
             await self.places.before_writing()
             await self._begin(item, users)
-            await self.places.purge(item, look)
-        self.silent = 0
+            await self.places.purge(item, look, users)
+        if not look.original and item.intake_id not in self.places.removed:
+            self.gone += 1
+        self.silent, waited = 0, bool(self._waiting_for(item))
         for person in self.people.values():
             person.left.discard(item.item_id)
         await self._doubt(item, look, purged=bool(users) and not self.places.dry_run)
+        if waited and not users:
+            await self._end_cut_short(item)
         if users:
             self.tally.done += 1
             event = "found" if self.places.dry_run else "purged"
             log.info("문서 %s: %s", item.doc_id, "지울 것이 있음" if event == "found" else "퇴사자의 값을 지움", extra={
                 "event": f"offboarding.{event}", "raw_id": str(item.item_id)})
+
+    async def _end_cut_short(self, item: Item) -> None:
+        """원본을 지운 바로 뒤에 끊겨 이력에 남지 않은 것."""
+        cut_short = item.intake_id in self.places.removed and not self._waiting_for(item)
+        if cut_short and not self.places.dry_run:
+            await self.places.record(item)
 
     def _allowed(self, item: Item, users: list[UUID]) -> None:
         if item.item_id in self.held:

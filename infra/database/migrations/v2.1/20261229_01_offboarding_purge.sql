@@ -6,7 +6,8 @@
 --    database with its quarter, so this table is what later nights read. It holds no e-mail address, employee number or login name:
 --    the job reads them from user_account each time. Only rag_pipeline reads and writes it, and nobody deletes a row.
 -- 3. The job marks an original it removes in document_intake.original_gone_at of 20261227_11, which must be there: every part of PIPE that
---    expects an original in the store already looks at that column.
+--    expects an original in the store already looks at that column. A person can set the same mark for a file that is lost, so the job also
+--    writes the intake into offboarding_purge.removed_originals in the same transaction: such an original is never called back.
 -- 4. fn_redact_offboarded_section(): the two functions of 20261202_01 and 20261208_00 rewrite the document and the text of a chunk but
 --    not the heading path of a chunk, which repeats the headings of the document. Like them it works on a version already marked removed.
 -- 5. The audit guard takes offboarding_purge from rag_pipeline when it names who asked (actor) and whose data (target): the job writes it
@@ -103,6 +104,7 @@ CREATE TABLE IF NOT EXISTS public.offboarding_purge (
     left_ids        UUID[] NOT NULL DEFAULT '{}',   -- versions and intakes to look at again: could not be read or removed
     checked_ids     UUID[] NOT NULL DEFAULT '{}',   -- a person looked at the unsure address in these: it belongs to somebody else
     purged_docs     TEXT[] NOT NULL DEFAULT '{}',   -- documents removed because of this account, counted against max_documents
+    removed_originals UUID[] NOT NULL DEFAULT '{}', -- intakes whose original this job removed because of this account
     CONSTRAINT chk_offboarding_purge_row_lap CHECK (num_nulls(lap_from, lap_at, lap_id) IN (0, 3)),
     CONSTRAINT chk_offboarding_purge_row_reason CHECK (by_hand OR reason IS NOT NULL)
 );

@@ -5,8 +5,9 @@
 """
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
+from uuid import UUID
 
 from rag_pipeline.convert.errors import ConvertError, Limits
 from rag_pipeline.convert.process import convert
@@ -23,6 +24,10 @@ from rag_shared.upload_formats import MARKDOWN
 UNREAD = frozenset(f"WARN:CONVERT_{name}" for name in (
     "COMMENT", "EMBEDDED", "FILLED_FIELD", "HEADER_FOOTER", "HIDDEN", "MARGIN_LINE", "OCR_LAYER", "PLACEHOLDER", "ROTATED", "UNREADABLE", "UNREAD_PAGE", "UNUSED_NOTE"))
 MARK_SQL = "UPDATE document_intake SET original_gone_at = coalesce(original_gone_at, now()) WHERE intake_id = $1"
+# 같은 표시를 사람도 찍으므로(잃은 원본, store_move gone) 폐기가 지운 것은 따로 적음
+REMOVED_SQL = """
+UPDATE offboarding_purge SET removed_originals = array_append(removed_originals, $2::uuid) WHERE user_id = ANY($1::uuid[]) AND $2 <> ALL(removed_originals)
+"""
 DONE_SQL = """
 INSERT INTO doc_lineage_event (doc_lineage_key, doc_id, version_id, intake_id, stage, outcome, metrics_json)
 SELECT $1::varchar, (SELECT doc_id FROM document WHERE doc_id = $2::varchar), $3, $4, 'redacted', 'ok', $5::jsonb
@@ -59,6 +64,7 @@ class Places:
     before_writing: Callable[[], Awaitable[None]]  # 대상 계정이 그대로인지 되돌릴 수 없는 일 앞에서 다시 봄
     reason: str  # 감사의 사유 글: 밤 작업인지 사람이 짚은 것인지
     dry_run: bool = False
+    removed: set[UUID] = field(default_factory=set)  # 폐기가 원본을 지운 접수
     partly_read: int = 0  # 읽지 못한 글이 있는 원본의 수
 
     async def look(self, item: Item, mine: bool) -> Look:
@@ -83,16 +89,17 @@ class Places:
                 return None
             raise
 
-    async def purge(self, item: Item, look: Look) -> None:
+    async def purge(self, item: Item, look: Look, users: Collection[UUID]) -> None:
         if await self._must_redact(item):
             await redact_in_database(self.conn, item, Redactor(self.finder, self.embed, self.reason))
         if look.kept:
             await asyncio.to_thread(self.archive.remove, item.version_id)
         if look.original:
-            await self._remove_original(item)
+            await self._remove_original(item, users)
         else:
             self.must_have_original(item, look)
-        await self._confirm(item, removed=look.original or look.unfinished)
+        await self._confirm(item)
+        await self.record(item)
 
     async def doubts(self, item: Item, look: Look, *, purged: bool) -> set[str]:
         """남은 글에 있는, 남의 이메일일 수도 있는 값."""
@@ -153,19 +160,25 @@ class Places:
         if not item.object_version_id:
             raise CannotPurge("OPS:ORIGINAL_UNPINNED")
 
-    async def _remove_original(self, item: Item) -> None:
+    async def _remove_original(self, item: Item, users: Collection[UUID]) -> None:
         self._pinned(item)
         if self.remover is None:
             raise CannotPurge("OPS:PURGE_KEY_MISSING")
-        await self.conn.execute(MARK_SQL, item.intake_id)
+        async with self.conn.transaction():
+            await self.conn.execute(MARK_SQL, item.intake_id)
+            await self.conn.execute(REMOVED_SQL, users, item.intake_id)
+        self.removed.add(item.intake_id)
         await asyncio.to_thread(self.original.remove, item.lineage, item.object_version_id, self.remover)
 
-    async def _confirm(self, item: Item, *, removed: bool) -> None:
+    async def _confirm(self, item: Item) -> None:
         """세 곳을 다시 읽어 없는 것을 본 뒤에만 끝난 것(경계 계약 5.5)."""
         if any((await self._in_database(item), await self._archived(item), await self._has_original(item))):
             raise CannotPurge("OPS:STILL_THERE")
-        await self.conn.execute(DONE_SQL, item.lineage, item.doc_id, item.version_id, item.intake_id,
-                                json.dumps({"trigger": "offboarding", "original": removed}))
+
+    async def record(self, item: Item) -> None:
+        """문서 이력 한 줄. `original` 은 폐기가 원본을 지웠으면 true, 저장소에 없다고 사람이 적어 둔 것이면 false."""
+        metrics = json.dumps({"trigger": "offboarding", "original": item.intake_id in self.removed})
+        await self.conn.execute(DONE_SQL, item.lineage, item.doc_id, item.version_id, item.intake_id, metrics)
 
     def close(self) -> None:
         for store in filter(None, (self.original, self.archive, self.remover)):

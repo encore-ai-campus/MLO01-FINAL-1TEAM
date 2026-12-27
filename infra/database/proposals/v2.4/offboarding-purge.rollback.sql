@@ -1,6 +1,7 @@
 -- Undo 20261229_01. First stop the nightly job purge_offboarded, then run this as the migration role.
 -- What the job removed from documents and from the store does not come back.
--- The table offboarding_purge stays on purpose: without it nobody knows any more whose data was removed. The originals that are gone stay
+-- The table offboarding_purge stays on purpose: without it nobody knows any more whose data was removed and which originals must
+-- not come back (removed_originals). The originals that are gone stay
 -- marked in document_intake.original_gone_at, which belongs to 20261227_11 and is not touched here.
 -- The right to read user_account was given by the administrator; to take it back:
 --   REVOKE SELECT (login_id, email, employee_no) ON public.user_account FROM rag_pipeline;

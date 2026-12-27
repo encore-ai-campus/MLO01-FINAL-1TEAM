@@ -195,7 +195,7 @@ def test_the_guide_undoes_a_wrong_pick_and_passes_a_lost_original(scene):
 
 
 # --- 저장소에 없다고 적은 원본 ---------------------------------------------------------------------------------------
-def test_a_person_with_a_lost_original_is_finished(scene):
+def test_a_person_with_a_lost_original_is_finished(scene, caplog):
     """잃은 원본은 지울 것이 없는 것. DB 의 글은 가리고, 이력에 원본을 지웠다고 적지 않음."""
     async def go(k: Scene):
         async def lose(doc_id: str) -> None:
@@ -209,7 +209,8 @@ def test_a_person_with_a_lost_original_is_finished(scene):
         await k.gone("IT-FIN-801", "IT-FIN-802")
         assert await k.purge() == (0, 1, 0) and await state(k) == "done" and EMAIL not in (await k.current("IT-FIN-801"))["raw_markdown"]
         told = await k.owner.fetch("SELECT doc_id, metrics_json->>'original' AS original FROM doc_lineage_event WHERE stage = 'redacted'")
-        assert [tuple(row) for row in told] == [("IT-FIN-801", "false")]
+        assert [tuple(row) for row in told] == [("IT-FIN-801", "false")] and (await k.record())["removed_originals"] == []
+        assert events(caplog, "offboarding.gone")[-1].args == (2,)
         await k.publish("IT-FIN-801", "## 제1조 (문의)\n총무팀에 묻는다.\n", mode="new_version")
         assert "총무팀" in (await k.current("IT-FIN-801"))["raw_markdown"]
     scene(go)

@@ -329,6 +329,9 @@ def test_a_killed_run_is_finished_by_the_next_one(scene, monkeypatch, where):
         assert EMAIL not in await k.everything() and list(k.archives.versions(f"content/{old['version_id']}.json")) == []
         first = (await k.intakes("IT-FIN-701"))[0]
         assert k.original("IT-FIN-701", first["object_version_id"]) is None and first["original_gone_at"] and await k.redactions() == 1
+        assert (await k.record())["removed_originals"] == [first["intake_id"]]
+        told = await k.owner.fetch("SELECT metrics_json->>'original' AS original FROM doc_lineage_event WHERE stage = 'redacted' AND intake_id = $1", first["intake_id"])
+        assert [row["original"] for row in told] == ["true"]  # 지운 바로 뒤에 끊겨도 한 줄
     scene(go)
 
 

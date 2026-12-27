@@ -245,6 +245,7 @@ async def _purge(conn, tally, order: _Order, chosen: Chosen) -> None:
         for store in filter(None, (places.original, places.archive)):
             await check_or_config_error(store)
         rows = {row["user_id"]: row for row in await conn.fetch(accounts.RECORDS_SQL)}
+        places.removed = {intake for row in rows.values() for intake in row["removed_originals"]}
         people = {user: _person(rows.get(user), values.by_user[user], targets.leaves[user]) for user in values.users}
         # 찾을 값이 늘었으면 처음부터(`--dry-run` 은 표를 고치지 않아 여기서 가림)
         going = [rows[user] for user in people if user in rows and set(rows[user]["searched"]) >= set(values.by_user[user])]
@@ -264,6 +265,7 @@ async def _walk(run: Run, values: Values) -> None:
     ended = await run.all()
     _notice(run.unread, "unread", "읽을 수 없어 값이 있는지 모르는 파일 %d개")
     _notice(run.places.partly_read, "partly_read", "메모 · 머리글처럼 글로 바꾸지 못한 부분이 있는 원본 %d개. 그 부분은 찾지 못함")
+    _notice(run.gone, "gone", "저장소에 없다고 적혀 있어 읽지 못한 원본 %d개. 옛 저장소나 백업에 남아 있으면 사람이 지워야 함")
     _notice(run.unsure, "unsure_total", "줄이 나뉘어 남의 이메일일 수도 있어 지우지 않은 판과 접수 %d개. 사람이 확인해야 함(offboarding/README.md)")
     if run.places.dry_run:
         return
