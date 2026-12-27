@@ -154,7 +154,7 @@ async def _replaced_by(conn, doc_id: str | None, who: Access) -> str | None:
     """대신한 사규의 번호. 게시돼 있고 이 사람이 볼 수 있을 때만: 업로드의 `409`(대신할 양식이 이미 있음)와 같은 조건."""
     if doc_id is None:
         return None
-    sql, args = render("SELECT d.doc_id FROM document d WHERE d.doc_id = {doc_id} AND d.current_version_id IS NOT NULL AND {seen}", doc_id=doc_id, seen=view_sql(who.reader.view))
+    sql, args = render("SELECT d.doc_id FROM document d WHERE d.doc_id = {doc_id} AND d.current_version_id IS NOT NULL AND {where}", doc_id=doc_id, where=view_sql(who.reader.view))
     return await conn.fetchval(sql, *args)
 
 
