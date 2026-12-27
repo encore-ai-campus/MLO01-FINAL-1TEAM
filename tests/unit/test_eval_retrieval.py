@@ -295,6 +295,17 @@ def test_a_leak_of_the_graph_way_is_counted(tmp_path, monkeypatch):
     assert found["config"]["view_rules_sha"] == eval_retrieval.view_rules_sha(DEFAULTS["document_view_permissions"], DEFAULTS["roles"])
 
 
+def test_the_result_of_one_channel_says_so(tmp_path, monkeypatch):
+    test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypatch)
+    out = tmp_path / "vector.json"
+    asyncio.run(eval_retrieval.main(out, today=date(2026, 12, 26), without_keyword=eval_retrieval.parse_args([str(out), "--without-keyword"]).without_keyword))
+    assert json.loads(out.read_text(encoding="utf-8"))["config"]["channel_mode"] == "vector"
+    assert json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))["config"]["channel_mode"] is None
+    monkeypatch.setenv("VECTOR_CHANNEL_ENABLED", "false")
+    with pytest.raises(SystemExit, match="채널이 없습니다"):
+        asyncio.run(eval_retrieval.main(out, without_keyword=True))
+
+
 def test_the_hash_of_the_view_rules_follows_only_what_opens_documents():
     view, roles = (DEFAULTS[key].model_dump(mode="json") for key in ("document_view_permissions", "roles"))
     sha = lambda view=view, roles=roles: eval_retrieval.view_rules_sha(parse_setting("document_view_permissions", view), parse_setting("roles", roles))

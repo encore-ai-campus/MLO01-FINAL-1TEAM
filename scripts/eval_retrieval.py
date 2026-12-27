@@ -13,10 +13,13 @@
 환경 변수: DATABASE_URL(개발 DB), RAG_GOLDEN_QA(golden_qa_v2.yaml), RAG_DATA_DIR(rag_ready 폴더),
 EMBED_BASE_URL·EMBED_MODEL·EMBED_TIMEOUT_S 등(shared.config)
 사용: PYTHONPATH=apps python scripts/eval_retrieval.py [결과 경로(기본 eval/results/retrieval_eval.json)]
-      [--trace 경로] [--expansion off|flat|hierarchical] [--embed-cache 경로] [--bench N] [--today YYYY-MM-DD] [--settings 경로] [--model 모델 파일]
+      [--trace 경로] [--without-keyword] [--expansion off|flat|hierarchical] [--embed-cache 경로] [--bench N] [--today YYYY-MM-DD] [--settings 경로] [--model 모델 파일]
 --settings 는 회사 설정 파일({"answer_evidence": {…}, "answer_texts": {…}, "search_tuning": {…}}, 안 적은 설정은 기본값). 없으면 재는 DB 에 저장된 값을 씁니다.
 --expansion 은 그 설정에서 넓히기 방식만 바꿉니다. 결과의 config 에 값과 어디서 읽었는지(`settings_from`)를 적습니다.
 --model 은 등록 전의 `ranking` 모델을 켜고 잽니다(DB 의 설정과 표는 보지 않음). 결과에 그 파일의 SHA-256 과 계산 시간, 규칙으로 돌아간 수를 적습니다.
+채널 하나만 재기(장애 때 남는 것과 같은 길, W3-R1-02B 의 Exp-0 · Exp-1): 키워드만은 환경 변수 VECTOR_CHANNEL_ENABLED=false, 벡터만은 --without-keyword.
+벡터 색인을 훑는 양(Exp-3)은 접속 주소 뒤에 `?hnsw.max_scan_tuples=10000` 을 붙이고, 쓴 값은 결과의 config 에 적힙니다. 볼 수 있는 판이 적은 질문자는
+벡터 색인을 쓰지 않아(`pg_backend.FEW_VERSIONS`) 이 값을 바꿔도 점수가 같습니다.
 --trace 는 문항마다 한 줄(JSONL): 질문 글, 더한 낱말, 조각마다 채널의 순위 · 점수 · RRF 몫. 질문과 본문이 들어 저장소 밖 경로만 받습니다.
 결과와 임베딩 저장본에는 집계 · 문항 번호 · 질문 글의 해시만 담습니다.
 """
@@ -47,6 +50,7 @@ from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.age_backend import verify_age_ready
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.pg_backend import build_search, law_current
+from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.qa import service
 from rag_api.qa.evidence import Judged, Question, judge
@@ -591,10 +595,20 @@ async def open_engine(cfg: Config, *, embedder=None, warmup: bool = True,
     return pool, search.engine
 
 
+class NoKeyword:
+    """벡터만 잴 때의 키워드 포트: 키워드 색인이 고장 난 것과 같은 길로 답하게 함."""
+
+    async def search(self, *_):
+        raise IndexUnavailable("keyword channel is off for this evaluation")
+
+    representative = search
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Golden QA v2 검색 평가")
     parser.add_argument("out", nargs="?", default="eval/results/retrieval_eval.json", help="평가 결과 JSON 경로")
     parser.add_argument("--trace", type=Path, default=None, help="문항마다 찾은 과정 JSONL 경로(질문과 본문이 듦, 저장소 밖)")
+    parser.add_argument("--without-keyword", action="store_true", help="키워드 채널 없이 벡터만으로 잼")
     parser.add_argument("--expansion", choices=EXPANSIONS, default=None, help="설정에서 넓히기 방식만 바꿈")
     parser.add_argument("--embed-cache", type=Path, default=None, help="질문 글의 해시로 찾는 질의 임베딩 저장본(저장소 밖)")
     parser.add_argument("--bench", type=int, default=0, help="임베딩 제외 retrieve 반복 측정 횟수(strategy 별)")
@@ -610,9 +624,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 async def main(out: Path, *, trace: Path | None = None, expansion: str | None = None, embed_cache: Path | None = None,
                bench: int = 0, bench_concurrency: int = 1, bench_with_laws: bool = False,
-               today: date | None = None, settings: Path | None = None, model: Path | None = None) -> None:
+               today: date | None = None, settings: Path | None = None, model: Path | None = None, without_keyword: bool = False) -> None:
     reject_retired_env()  # 옛 이름으로 준 기준이 말없이 빠진 채 재지 않게
     cfg = Config.from_env()
+    if without_keyword and not cfg.vector_channel_enabled:
+        raise SystemExit("--without-keyword 와 VECTOR_CHANNEL_ENABLED=false 를 함께 쓰면 찾을 채널이 없습니다")
     data_dir, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
     started = datetime.now(KST).isoformat(timespec="seconds")
     versions = source_versions(Path(cfg.rules_path or values.DEFAULT_PATH), data_dir, golden)
@@ -633,6 +649,8 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
     trial = eval_model.load(model, cfg, tuning)
     used = eval_model.Used(trial)
     pool, engine = await open_engine(cfg, embedder=cached, warmup=cached is None, today=today)
+    if without_keyword:
+        engine.keyword = NoKeyword()
     stats = term_stats.current()
     in_force = await laws_in_force(pool, today) if trace else set()
     laws = await eval_model.law_codes(pool)
@@ -815,6 +833,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
                                           **dumped(company), "model_sha256": trial.sha256,
                                           "view_rules_sha": view_rules_sha(DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES),
                                           "vector_channel_enabled": cfg.vector_channel_enabled,
+                                          "channel_mode": "vector" if without_keyword else None,
                                           "include_benchmark": RetrievalQuery.include_benchmark,
                                           "hnsw_max_scan_tuples": hnsw_max_scan_tuples,
                                           "graph_backend": cfg.graph_backend,
@@ -847,4 +866,5 @@ if __name__ == "__main__":
             today=eval_today,
             settings=args.settings,
             model=args.model,
+            without_keyword=args.without_keyword,
         ))

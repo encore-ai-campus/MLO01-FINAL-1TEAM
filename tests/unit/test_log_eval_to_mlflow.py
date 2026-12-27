@@ -81,6 +81,12 @@ def test_retrieval_uses_the_agreed_names_and_marks_what_is_missing(tmp_path, ser
     assert "db.internal" not in str(run) + str(saved)
 
 
+@pytest.mark.parametrize("config, mode", [({"vector_channel_enabled": True}, "hybrid"), ({"vector_channel_enabled": False}, "bm25"),
+                                          ({"vector_channel_enabled": True, "channel_mode": "vector"}, "vector"), ({"vector_channel_enabled": True, "channel_mode": None}, "hybrid")])
+def test_the_channels_a_result_was_measured_with_are_named(config, mode):
+    assert cmd.settings("retrieval", config, "x")[0]["channel_mode"] == mode
+
+
 def test_answers_and_their_judging_are_joined_by_the_answer_file(tmp_path, server):
     cmd.main([write(tmp_path / "qa.json", QA), write(tmp_path / "ragas.json", RAGAS)], transport=server)
     qa, ragas = server.runs.values()
