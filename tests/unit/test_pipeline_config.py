@@ -409,7 +409,7 @@ def test_chunk_history_migrate_cli_checks_only_archive_store_with_timeout(env):
     bad_arch = MemoryArchiveStore("archive", versioning_enabled=False)
     env.setattr(chunk_history_migrate, "build_archive_store", lambda _cfg: bad_arch)
     env.setattr(chunk_history_migrate, "check_store", real_check)
-    with pytest.raises(RuntimeError, match="CHUNK_ARCHIVE_BUCKET"):
+    with pytest.raises(RuntimeError, match="판 ID 를 주지 않습니다"):
         asyncio.run(chunk_history_migrate.run_cli(["--dry-run"]))
     assert connected == [] and migrated == [] and bad_arch.closed
 

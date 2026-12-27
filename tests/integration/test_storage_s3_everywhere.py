@@ -9,7 +9,7 @@ from storage_contract import *  # noqa: F403
 from storage_contract import Place
 from test_ingest_reservation_recovery import rustfs
 
-from rag_pipeline.storage import S3Storage
+from rag_pipeline.storage import ArchiveStore, S3Storage, StorageAccessError, StorageNotFoundError, VersionRef
 
 
 def open_rustfs(endpoint: str, bucket: str) -> S3Storage:
@@ -38,3 +38,16 @@ def place(request):
             bucket = f"{request.param}-{uuid4().hex}"
             s3.create_bucket(Bucket=bucket, ObjectLockEnabledForBucket=request.param == "locked")
         yield Place(open_rustfs, (s3.meta.endpoint_url, bucket), break_it=_break)
+
+
+def test_missing_stays_missing_when_the_key_may_not_list(monkeypatch):
+    """보관 버킷의 열쇠에 `ListBucketVersions` 가 없어도 없는 보관본은 "없음"(`DATA:ARCHIVE_MISSING`)이지 "권한"이 아님."""
+    def denied(**_):
+        raise ClientError({"Error": {"Code": "AccessDenied"}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "ListObjectVersions")
+    with rustfs() as (s3, bucket):
+        storage = open_rustfs(s3.meta.endpoint_url, bucket)
+        storage.client.meta.events.register("before-call.s3.ListObjectVersions", denied)
+        with pytest.raises(StorageNotFoundError):
+            ArchiveStore(storage).read_pinned(VersionRef("store://archive/content/x.json", str(uuid4())), "0" * 64)
+        with pytest.raises(StorageAccessError):  # 목록을 달라고 한 것은 그대로 "권한"
+            list(storage.versions("content/x.json"))
