@@ -27,7 +27,7 @@ AGAIN_SQL = f"SELECT * FROM ({_ITEMS}) s WHERE item_id = ANY($1::uuid[]) ORDER B
 LAP_FROM_SQL = f"SELECT least(now(), min(i.created_at)) FROM document_intake i WHERE i.kind = 'ingest' AND {_BUSY}"
 # 값이 든 문서를 셀 때 읽는 글. 조각의 글은 판의 글에서 나온 것이라 보지 않음
 TEXTS_SQL = """
-SELECT v.doc_id, v.raw_markdown, v.source_org, v.source_url
+SELECT v.doc_id, v.created_at, v.raw_markdown, v.source_org, v.source_url
 FROM document_version v JOIN document_intake i ON i.intake_id = v.source_intake_id AND i.kind = 'ingest'
 """
 BEFORE_ALL = UUID(int=0)

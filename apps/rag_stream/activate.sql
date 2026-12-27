@@ -13,12 +13,13 @@
 --   answer_feedback: user_id, dept_code, query_text, answer_snapshot, comment, resolved_by, resolution_note, golden_candidate_at
 BEGIN;
 CREATE PUBLICATION pub_rag_cdc FOR TABLE
-    -- 사람(번호 · 접속 주소)과 문서를 관리한 사유의 글은 이 토픽에만 감. 줄도 거름: 스트리밍이 읽는 종류만.
+    -- 사람(번호 · 접속 주소)과 문서를 관리한 사유의 글은 이 토픽에만 감. 줄도 거름: 스트리밍이 읽는 종류와, 되돌릴 수 없는 폐기를 사람이 시킨 일(offboarding_purge)만.
     -- action::text 로 적음: varchar 칸을 그대로 IN 에 쓰면 PG 가 발행의 조건으로 받지 않음
     public.auth_audit_log (log_id, created_at, action, actor_user_id, ip_address, detail_json)
         WHERE (action::text IN (
             'doc_approve', 'doc_reject', 'doc_abandon', 'doc_unpublish', 'doc_verify', 'doc_extend', 'doc_expire', 'doc_reactivate',
-            'doc_acl_update', 'doc_acl_rollback', 'doc_rollback', 'doc_view', 'acl_denied', 'qa_answer')),
+            'doc_acl_update', 'doc_acl_rollback', 'doc_rollback', 'doc_view', 'acl_denied', 'qa_answer',
+            'offboarding_purge')),
     public.document_intake (intake_id, kind, via, doc_lineage_key, sync_quarter, source_type, file_hash, trace_id, created_at,
         requires_review, source_format),
     public.pipeline_job_result (job_id, job_type, intake_id, doc_lineage_key, outcome, result_code, version_id, attempt_count, trace_id,

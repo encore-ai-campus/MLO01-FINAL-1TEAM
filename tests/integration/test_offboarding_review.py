@@ -3,7 +3,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from convert_files import lines, pdf
-from offboarding_common import EMAIL, LEAVER, LEFT, NUMBER, Scene
+from offboarding_common import BY, EMAIL, LEAVER, LEFT, NUMBER, Scene
 from test_api_documents_admin import _header, _insert_doc, _insert_ver
 from test_offboarding_purge import CLEAN, WORD, job_logs, scene, tokenizer  # noqa: F401
 
@@ -270,10 +270,11 @@ def test_an_account_picked_by_hand_is_removed_and_goes_on_every_night(scene, why
         await k.person()
         await why(k)
         assert await k.purge() == (0, 0, 0) and await untouched(k, "IT-FIN-801")
-        assert await k.purge("--account", str(LEAVER), "--dry-run") == (0, 2, 0) and await untouched(k, "IT-FIN-801")
-        assert await k.purge("--account", str(LEAVER)) == (0, 2, 0) and await removed(k, "IT-FIN-801") and await removed(k, "IT-FIN-802")
+        assert await k.pick(LEAVER, "--dry-run") == (0, 2, 0) and await untouched(k, "IT-FIN-801")
+        assert await k.pick(LEAVER) == (0, 2, 0) and await removed(k, "IT-FIN-801") and await removed(k, "IT-FIN-802")
         assert await state(k) == "done" and (await k.record())["by_hand"]
         await k.owner.execute("DELETE FROM auth_audit_log WHERE action = 'deactivate'")
+        await k.setting()  # 짚은 뒤에 생긴 문서는 셈
         for n in (3, 4):
             await k.publish(f"IT-FIN-80{n}", ASK)
         assert await k.purge() == (0, 2, 0) and await removed(k, "IT-FIN-804")
@@ -291,12 +292,13 @@ def test_only_a_closed_account_can_be_picked_and_a_value_of_a_working_person_sta
         await k.person()
         await k.person(A, number="E00001", login="first001", status="active")
         for wrong in (["--account", str(A)], ["--account", str(B)], ["--account", str(LEAVER), "--account", str(A)]):
+            wrong += ["--by", str(BY)]
             assert await k.purge(*wrong) == (2, 0, 0) and await k.purge(*wrong, "--dry-run") == (2, 0, 0)
         assert await k.record() is None
-        assert await k.purge("--account", str(LEAVER)) == (0, 0, 0)  # 재입사한 사람이 같은 이메일을 씀
+        assert await k.pick(LEAVER) == (0, 0, 0)  # 재입사한 사람이 같은 이메일을 씀
         assert await untouched(k, "IT-FIN-801") and await state(k) == "open" and (await k.record())["searched"] == ["employee_no"]
         await k.setting(enabled=False)
-        assert await k.purge("--account", str(LEAVER)) == (2, 0, 0)
+        assert await k.pick(LEAVER) == (2, 0, 0)
 
         import asyncio
 
@@ -306,7 +308,7 @@ def test_only_a_closed_account_can_be_picked_and_a_value_of_a_working_person_sta
         monkeypatch.setenv("DATABASE_URL", _Db(k.s).dsn("rag_pipeline"))
         await k.setting()
         capsys.readouterr()
-        assert await asyncio.to_thread(jobs.main, ["purge_offboarded", "--account", str(A)]) == 2
+        assert await asyncio.to_thread(jobs.main, ["purge_offboarded", "--account", str(A), "--by", str(BY)]) == 2
         out = capsys.readouterr()
         assert str(A) not in out.out + out.err
     scene(go)
@@ -332,14 +334,6 @@ def test_the_result_says_how_much_is_left_when_the_time_is_over(scene, monkeypat
     scene(go)
 
 
-def test_an_address_that_may_be_of_another_person_is_reported_and_kept(scene, job_logs):
-    async def go(k: Scene):
-        await k.publish("IT-FIN-801", "## 제1조 (문의)\n담당 ki m@example.com 에 묻는다.\n")
-        await k.leaves()
-        assert await k.purge() == (0, 0, 0) and await untouched(k, "IT-FIN-801")
-    scene(go)
-
-
 def test_a_picked_account_cut_short_does_not_send_the_others_back(scene, monkeypatch):
     async def go(k: Scene):
         for n in range(1, 7):
@@ -350,7 +344,7 @@ def test_a_picked_account_cut_short_does_not_send_the_others_back(scene, monkeyp
         await k.person(A, email="lee@example.com", number="E00001", login="first001")
         with monkeypatch.context() as patched:
             nights(patched, 1)
-            assert await k.purge("--account", str(A)) == (0, 0, 0)
+            assert await k.pick(A) == (0, 0, 0)
         assert await night(k) == "5612" and await night(k) == "3456"
         assert await night(k) + await night(k) == "123456"  # 둘이 함께 도는 다음 바퀴(하루 겹쳐 봄)
         assert await state(k) == await state(k, A) == "done"

@@ -1,14 +1,12 @@
 """퇴사자 폐기: 판(또는 판이 되지 않은 접수) 하나의 세 곳 — DB 의 글, 옛 조각 JSON, 원본 — 을 따로 보고, 한 곳에라도 값이 있으면 셋을 모두 처리.
 
 올릴 때 이미 가리거나 뺀 글이 있어 DB 에는 없고 원본에만 있는 것이 흔함. 차례는 DB → JSON → 원본이고, 끊기면 다음 실행이 폐기한 판의 남은 것을
-보지 않고 지움. 원본은 지우기 앞에 `document_intake.original_purged_at` 을 찍음: 지운 뒤에 찍다 끊기면 그 문서의 다음 업로드가 건너뛰어짐.
+읽지 않고 지움. 원본은 지우기 앞에 `document_intake.original_purged_at` 을 찍음: 지운 뒤에 찍다 끊기면 그 문서의 다음 업로드가 건너뛰어짐.
 """
 import asyncio
 import json
-import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Literal
 
 from rag_pipeline.convert.errors import ConvertError, Limits
 from rag_pipeline.convert.process import convert
@@ -18,11 +16,9 @@ from rag_pipeline.offboarding.redaction import Embed, Redactor, VersionText, red
 from rag_pipeline.offboarding.values import Finder
 from rag_pipeline.original import unpack
 from rag_pipeline.reservation_locks import advisory_lock
-from rag_pipeline.storage import ArchiveStore, OriginalStore, Storage
+from rag_pipeline.storage import ArchiveStore, OriginalStore, Storage, StorageContentError
 from rag_shared.upload_formats import MARKDOWN
 
-log = logging.getLogger(__name__)
-Result = Literal["clean", "found", "purged"]
 # 바꾸며 글을 읽지 못한 것(변환 경고). 여기 든 값은 찾지 못하므로 건수로 알림. 그림은 뺌(경계 계약 5.5: 그림 안의 이름은 찾지 못함)
 UNREAD = frozenset(f"WARN:CONVERT_{name}" for name in (
     "COMMENT", "EMBEDDED", "FILLED_FIELD", "HEADER_FOOTER", "HIDDEN", "MARGIN_LINE", "OCR_LAYER", "PLACEHOLDER", "ROTATED", "UNREADABLE", "UNREAD_PAGE", "UNUSED_NOTE"))
@@ -42,6 +38,16 @@ class CannotPurge(Exception):
         super().__init__(code)
 
 
+@dataclass(frozen=True)
+class Look:
+    """지우기 앞에 본 것."""
+    kept: list[bytes]  # 보관본
+    original: bool  # 원본이 있음
+    texts: list[str | None] = field(repr=False)
+    values: frozenset[str] = field(repr=False)  # 세 곳에 있는 값
+    unfinished: bool = False  # 지우다 만 것
+
+
 @dataclass
 class Places:
     conn: object
@@ -55,48 +61,44 @@ class Places:
     reason: str  # 감사의 사유 글: 밤 작업인지 사람이 짚은 것인지
     dry_run: bool = False
     partly_read: int = 0  # 읽지 못한 글이 있는 원본의 수
-    unsure: int = 0  # 줄이 나뉘어 남의 이메일일 수도 있는 글이 있는 판 · 접수의 수
 
-    async def purge(self, item: Item) -> Result:
-        """`found` 는 `--dry-run` 이라 지우지 않았다는 뜻."""
+    async def look(self, item: Item, mine: bool) -> Look:
+        """`mine` 은 대상 계정이 끝내지 못하고 남긴 것. 그런 판이 이미 폐기됐으면 남은 원본 · 보관본은 읽지 않아도 지울 것."""
         kept = await self._archived(item)
         original = await self._has_original(item)
-        if not await self._is_here(item, kept, original):
-            if not original:
-                self._must_be_marked(item)
-            return "clean"
-        if self.dry_run:
-            return "found"
-        await self.before_writing()
+        texts = await self._database_texts(item)
+        if mine and item.redacted and (kept or original):
+            return Look(kept, original, texts, frozenset(), unfinished=True)
+        texts += _archived_texts(kept)
+        values = self.finder.values(*texts)
+        if original:
+            try:
+                texts.append(await self._original_text(item))
+            except (CannotPurge, StorageContentError):
+                if not values:  # 읽을 수 없어도 DB 의 글에 값이 있으면 지울 것
+                    raise
+            values |= self.finder.values(texts[-1])
+        return Look(kept, original, texts, frozenset(values))
+
+    async def purge(self, item: Item, look: Look) -> None:
         if await self._must_redact(item):
             await redact_in_database(self.conn, item, Redactor(self.finder, self.embed, self.reason))
-        if kept:
+        if look.kept:
             await asyncio.to_thread(self.archive.remove, item.version_id)
-        if original:
+        if look.original:
             await self._remove_original(item)
         else:
-            self._must_be_marked(item)
+            self.must_have_original(item, look)
         await self._confirm(item)
-        return "purged"
 
-    async def _is_here(self, item: Item, kept: list[bytes], original: bool) -> bool:
-        remains = bool(kept) or original
-        if item.redacted and remains:
-            return True
-        texts = [*await self._database_texts(item), *_archived_texts(kept)]
-        here = self.finder.found(*texts)
-        if original and not here:
-            texts.append(await self._original_text(item))
-            here = self.finder.found(texts[-1])
-        if not here and self.finder.unsure(*texts):
-            self.unsure += 1
-            log.warning("문서 %s 에 줄이 나뉘어 남의 이메일일 수도 있는 글이 있음", item.doc_id, extra={"event": "offboarding.unsure", "raw_id": str(item.item_id)})
-        return here
+    async def doubts(self, item: Item, look: Look, *, purged: bool) -> set[str]:
+        """남은 글에 있는, 남의 이메일일 수도 있는 값."""
+        return self.finder.unsure(*(await self._database_texts(item) if purged else look.texts))
 
     @staticmethod
-    def _must_be_marked(item: Item) -> None:
+    def must_have_original(item: Item, look: Look) -> None:
         """지운 적이 없는데 저장소에 없음: 다른 저장소에 남았을 수 있어 끝난 것으로 보지 않음."""
-        if not item.marked:
+        if not look.original and not item.marked:
             raise CannotPurge("OPS:ORIGINAL_MISSING")
 
     async def _must_redact(self, item: Item) -> bool:

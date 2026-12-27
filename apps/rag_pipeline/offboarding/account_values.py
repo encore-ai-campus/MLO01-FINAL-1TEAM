@@ -2,7 +2,8 @@
 
 값과 계정 번호는 로그 · 결과 · 표 어디에도 적지 않음.
 """
-from collections import Counter, defaultdict
+import time
+from collections import defaultdict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -99,14 +100,20 @@ async def read_values(conn, targets: Targets) -> Values:
     return Values(found, held, frozenset(user for user, values in accounts.items() if values and len(values) == len(found[user])))
 
 
-async def count_documents(conn, values: Values, users: Collection[UUID]) -> dict[UUID, int]:
-    """사람마다 그 값이 DB 의 글에 있는 문서의 수."""
-    finders = {user: Finder(values.by_user[user].values()) for user in users if values.by_user.get(user)}
-    if not finders:
-        return {}
-    anyone, found = Finder({value for user in finders for value in values.by_user[user].values()}), set()
+async def count_documents(conn, values: Values, deadline: float) -> dict[UUID, dict[str, datetime]]:
+    """사람마다 그 값이 DB 의 글에 있는 문서와, 그런 판을 마지막으로 만든 때. `deadline`(time.monotonic)이 지나면 그만둠."""
+    finder, found = Finder(values.all), {user: {} for user in values.by_user}
+    if not values.all:
+        return found
     async with conn.transaction(readonly=True):
-        async for doc_id, *texts in conn.cursor(TEXTS_SQL, prefetch=20):
-            maybe = finders.items() if anyone.found(*texts) else ()
-            found |= {(user, doc_id) for user, finder in maybe if finder.found(*texts)}
-    return Counter(user for user, _ in found)
+        async for doc_id, created_at, *texts in conn.cursor(TEXTS_SQL, prefetch=20):
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            here = finder.values(*texts)
+            _add(found, [user for user, mine in values.by_user.items() if not here.isdisjoint(mine.values())], doc_id, created_at)
+    return found
+
+
+def _add(found: dict[UUID, dict[str, datetime]], users: Collection[UUID], doc_id: str, at: datetime) -> None:
+    for user in users:
+        found[user][doc_id] = max(at, found[user].get(doc_id, at))

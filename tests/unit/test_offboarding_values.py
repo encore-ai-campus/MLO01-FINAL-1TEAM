@@ -1,4 +1,6 @@
 """퇴사자 폐기: 글에서 값을 찾고 가리기. 되돌릴 수 없으므로 다른 사람의 것 · 흔한 글을 건드리지 않는지부터 봄. 값은 모두 지어낸 것."""
+import time
+
 import pytest
 
 from rag_pipeline.offboarding.values import MARK, Finder, is_certain, redacted_hash
@@ -22,7 +24,7 @@ FINDER = Finder({EMAIL, NUMBER})
     ("사번 E01234, e01234는", f"사번 {MARK}, {MARK}는"),
     ("가(E01234)나", f"가({MARK})나"),
     ("담당은 kim@ example.com 이다", f"담당은 {MARK} 이다"),  # PDF 에서 줄이 나뉨
-    ("담당은 kim@\nexample.com으로", f"담당은 {MARK}으로"), ("kim @example.com", MARK), ("kim@example. com", MARK), ("kim@exam ple.com", MARK),
+    ("담당은 kim@\nexample.com으로", f"담당은 {MARK}으로"), ("kim@example. com", MARK), ("kim@exam ple.com", MARK),
     ("담당 - kim@example.com. The next", f"담당 - {MARK}. The next"), ("문의한다. kim@example.com", f"문의한다. {MARK}"),
 ])
 def test_the_value_is_replaced_wherever_it_stands_alone(text, left):
@@ -33,16 +35,36 @@ def test_the_value_is_replaced_wherever_it_stands_alone(text, left):
     "akim@example.com", "first.kim@example.com", "first-kim@example.com", "a+kim@example.com", "first\\_kim@example.com",
     "kim@example.com.kr", "kim@example.community", "kim@example.com-old.net", "kim@example.org",
     "AE01234", "E012345", "2026-E01234", "E01234-01", "E01234@example.org", "e01234.pdf", "김@example.com", "", MARK,
-    "kim@  example.com", "akim@ example.com", "kim@ example.com.kr", "first. kim@ example.com", "kim@ example.org"])
+    "akim@ example.com", "kim@ example.com.kr", "kim@ example.org"])
 def test_another_person_or_another_number_is_left_alone(text):
     assert not FINDER.found(text) and FINDER.redact(text) == text
 
 
 @pytest.mark.parametrize("text", [
-    "담당 ki m@example.com", "first. kim@example.com", "first-\nkim@example.com", "kim@example.com\n.kr", "kim@example.com. kr", "kim@example.co m"])
+    "담당 ki m@example.com", "first. kim@example.com", "first-\nkim@example.com", "kim@example.com\n.kr", "kim@example.com. kr", "kim@example.co m",
+    "first. \nkim@example.com", "first.\r\nkim@example.com", "first.\n\nkim@example.com", "first.<br>kim@example.com", "kim@example.com. \nkr", "kim@example.com.\r\nkr",
+    "kim@example.com\r\n.kr", "kim@example.com.<br>kr", "KIM@EXAMPLE.COM.\nKR", "kim@example.com\nm", "kim@example.com-\ncorp.kr", "kim@example.com\n-corp.kr",
+    "앞자리는 kim @example.com 으로 통일", "kim@  example.com", "kim@\r\nexample.com", "kim@\n\nexample.com", "kim@ex-\nample.com", "kim@<br>example.com", "Tel. kim@example.com"])
 def test_an_address_that_may_be_another_persons_is_reported_and_not_removed(text):
     """줄이 나뉜 것인지 앞뒤의 글인지 모름: `ki m@…` 은 '키'라는 사람의 다른 주소일 수 있음."""
-    assert not FINDER.found(text) and FINDER.redact(text) == text and FINDER.unsure(text)
+    assert not FINDER.found(text) and FINDER.redact(text) == text and FINDER.unsure(text) == {EMAIL}
+
+
+def test_an_unsure_address_beside_a_certain_one_is_still_reported():
+    assert FINDER.redact(f"{EMAIL}\nTel. {EMAIL}") == f"{MARK}\nTel. {EMAIL}" and FINDER.unsure(f"{EMAIL}\nTel. {EMAIL}") == {EMAIL}
+
+
+def test_every_value_in_the_text_is_named():
+    assert FINDER.values(f"{EMAIL} {NUMBER}") == {EMAIL, NUMBER} and FINDER.values("ＫＩＭ%40example\\.com", None) == {EMAIL}
+    assert FINDER.values("\u212aim@example.com") == {EMAIL}  # `re.I` 가 k 와 같게 보는 글자도 앞의 거름을 지남
+
+
+def test_many_values_are_looked_for_in_time_that_does_not_grow_with_them():
+    text = ("제1조 (목적) 이 규정은 출장 여비 E01000 의 지급 기준을 정한다. 문의 park@example.org 2024-001\n" * 2000)[:100_000]
+    finder = Finder([value for n in range(500) for value in (f"user{n}@example.com", f"e{70000 + n}")])
+    started = time.perf_counter()
+    assert not finder.found(text) and not finder.unsure(text)
+    assert time.perf_counter() - started < 2  # 앞의 거름이 없으면 11초
 
 
 def test_what_is_found_or_plainly_different_is_not_reported():

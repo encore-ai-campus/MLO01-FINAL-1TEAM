@@ -1,8 +1,9 @@
 """퇴사자 폐기: 글에서 값을 찾고 가리기. DB 와 저장소를 모름."""
 import hashlib
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from datetime import datetime
+from functools import cache
 
 from rag_shared.version_header import body_of, header_or_empty, render_header
 
@@ -21,11 +22,18 @@ _AT = "(?:@|%40|&#64;)"
 _JOINS = r"[.@+%_-]"
 _BEFORE = rf"(?<![A-Za-z0-9])(?<![A-Za-z0-9]{_JOINS})(?<![A-Za-z0-9]\\{_JOINS})"
 _AFTER = rf"(?!\\?{_JOINS}?[A-Za-z0-9])"
-# 줄이 나뉜 이메일(PDF 는 `kim@ example.com` 이 됨): 글자 사이의 빈칸 하나를 허용하되, 나뉜 한쪽만으로 온전한 이메일이 되는 자리와
-# 앞뒤 줄의 글까지 이으면 남의 이메일이 되는 자리는 찾지 않음(`lee kim@…` · `lee.` 다음 줄 `kim@…` · `kim@example.com` 다음 줄 `.kr`)
+# 줄이 나뉜 이메일(PDF 는 `kim@ example.com` 이 됨). 지우는 것은 빈칸 하나까지이고, 나뉜 한쪽만으로 이메일이 되거나(`lee kim@…`) 앞뒤 줄까지 이으면
+# 남의 이메일이 되는 자리(`lee.` 다음 줄 `kim@…`, `kim@example.com` 다음 줄 `.kr`)는 지우지 않고 모른다고 함. 모르는 쪽은 빈칸 여럿 · `<br>` · 줄 끝 붙임표까지
 _GAP = rf"(?:\s{_BETWEEN})?"
-_BEFORE_EMAIL = rf"{_BEFORE}(?<![A-Za-z0-9]{_JOINS}\s)"
-_AFTER_EMAIL = rf"{_AFTER}(?!\s\.[A-Za-z0-9])(?!\.\s(?-i:[a-z]{{2}})(?![A-Za-z0-9]))"
+_BREAKS = r"(?:\s|<br\s*/?>|[\\\u00ad\u200b-\u200d\u2060\ufeff])"
+_ANY_GAP = rf"(?:-(?={_BREAKS}))?{_BREAKS}*"
+_JOINED_BEFORE = re.compile(rf"[A-Za-z0-9]{_JOINS}{_BREAKS}+\Z", re.I)
+_LOOK_BACK = 64  # 앞줄의 끝을 보는 글자 수
+_AFTER_EMAIL = (rf"{_AFTER}(?!{_BREAKS}+[.-][A-Za-z0-9])(?!-{_BREAKS}+[A-Za-z0-9])"
+                rf"(?!{_BREAKS}+(?-i:[a-z])(?![A-Za-z0-9]))(?!\.{_BREAKS}+(?-i:[a-z]{{2}}|[A-Z]{{2}})(?![A-Za-z0-9]))")
+# 찾기 앞에 거름: 사이에 낄 수 있는 것과 글자의 모양을 모두 걷어 낸 글에 값이 없으면 어떤 꼴로도 없음
+_DROPPED = re.compile(r"<br\s*/?>|[\\\u00ad\u200b-\u200d\u2060\ufeff\s-]+", re.I)
+_SAME_LETTER = {0x130: "i", 0x131: "i", 0x17F: "s", 0x212A: "k"}  # `re.I` 가 같게 보는 글자
 
 
 def _is_date(digits: str) -> bool:
@@ -49,44 +57,73 @@ def is_certain(value: str, min_digits: int) -> bool:
 
 
 def _splits_safely(value: str, at: int) -> bool:
-    """이메일의 `at` 앞에서 줄이 나뉘어도 앞쪽만 · 뒤쪽만으로는 이메일이 아닌지."""
-    return value.index("@") <= at and re.search(r"@.*\.[^.]{2,}$", value[:at]) is None
+    """이메일의 `at` 앞에서 줄이 나뉘어도 그 사람의 것인지. `@` 앞에서 나뉘면 앞의 낱말과 도메인만 적은 글일 수 있음(`앞자리는 kim @example.com`)."""
+    return value.index("@") < at and re.search(r"@.*\.[^.]{2,}$", value[:at]) is None
 
 
 def _pattern(value: str, *, anywhere: bool = False) -> str:
-    """`anywhere` 는 남의 이메일일 수도 있는 자리의 빈칸까지."""
+    """`anywhere` 는 남의 이메일일 수도 있는 자리까지."""
     chars = [_AT if c == "@" else re.escape(c) for c in value]
     if "@" not in value:
         return _BEFORE + _BETWEEN.join(chars) + _AFTER
-    gaps = [_BETWEEN + (_GAP if anywhere or _splits_safely(value, at) else "") for at in range(1, len(value))]
-    text = "".join(char + gap for char, gap in zip(chars, [*gaps, ""], strict=True))
-    return _BEFORE + text + _AFTER if anywhere else _BEFORE_EMAIL + text + _AFTER_EMAIL
+    if anywhere:
+        return _BEFORE + _ANY_GAP.join(chars) + _AFTER
+    gaps = [_BETWEEN + (_GAP if _splits_safely(value, at) else "") for at in range(1, len(value))]
+    return _BEFORE + "".join(char + gap for char, gap in zip(chars, [*gaps, ""], strict=True)) + _AFTER_EMAIL
+
+
+@cache
+def _surely(values: tuple[str, ...]) -> re.Pattern:
+    return re.compile("|".join(map(_pattern, values)), re.I)
+
+
+@cache
+def _maybe(value: str) -> re.Pattern:
+    return re.compile(_pattern(value, anywhere=True), re.I)
+
+
+def _squeezed(text: str) -> str:
+    return _DROPPED.sub("", text.translate(_SAME_LETTER).lower().replace("%40", "@").replace("&#64;", "@"))
+
+
+def _matches(values: tuple[str, ...], text: str) -> Iterable[re.Match]:
+    for match in _surely(values).finditer(text) if values else ():
+        if "@" not in match[0] and "%40" not in match[0] and "&#64;" not in match[0]:
+            yield match
+        elif not _JOINED_BEFORE.search(text, max(0, match.start() - _LOOK_BACK), match.start()):
+            yield match
 
 
 class Finder:
     """값들을 한 번에 찾음. `repr` 에 값을 내지 않음."""
 
     def __init__(self, values: Collection[str]) -> None:
-        longest_first = sorted(values, key=lambda v: (-len(v), v))  # 한 값이 다른 값의 앞부분일 때
-        emails = [value for value in longest_first if "@" in value]
-        self._found = re.compile("|".join(map(_pattern, longest_first)), re.I) if values else None
-        self._maybe = re.compile("|".join(_pattern(value, anywhere=True) for value in emails), re.I) if emails else None
+        self._values = [(value, _squeezed(value)) for value in sorted(values, key=lambda v: (-len(v), v))]  # 한 값이 다른 값의 앞부분일 때 긴 것부터
+
+    def _present(self, text: str) -> tuple[str, ...]:
+        squeezed = _squeezed(text)
+        return tuple(value for value, short in self._values if short in squeezed)
 
     def redact(self, text: str) -> str:
-        if self._found is None:
-            return text
+        flat = text.translate(_WIDE)
         parts, end = [], 0
-        for match in self._found.finditer(text.translate(_WIDE)):
+        for match in _matches(self._present(flat), flat):
             parts += (text[end:match.start()], MARK)
             end = match.end()
         return "".join((*parts, text[end:]))
 
-    def found(self, *texts: str | None) -> bool:
-        return self._found is not None and any(self._found.search(text.translate(_WIDE)) for text in texts if text)
+    def values(self, *texts: str | None) -> set[str]:
+        """글에 있는 값."""
+        flat = [text.translate(_WIDE) for text in texts if text]
+        return {value for text in flat for value in self._present(text) if any(_matches((value,), text))}
 
-    def unsure(self, *texts: str | None) -> bool:
-        """줄이 나뉘어, 찾는 이메일인지 남의 이메일인지 모르는 글이 있는지."""
-        return self._maybe is not None and any(self._maybe.search(self.redact(text).translate(_WIDE)) for text in texts if text)
+    def found(self, *texts: str | None) -> bool:
+        return bool(self.values(*texts))
+
+    def unsure(self, *texts: str | None) -> set[str]:
+        """가린 뒤에도 남은, 찾는 이메일인지 남의 이메일인지 모르는 값."""
+        left = [self.redact(text).translate(_WIDE) for text in texts if text]
+        return {value for text in left for value in self._present(text) if "@" in value and _maybe(value).search(text)}
 
     def redact_version(self, raw: str) -> str:
         """판의 글. 머리말은 값으로 읽어 가린 뒤 다시 씀: 글자만 바꾸면 머리말이 깨짐(경계 계약 5.5)."""

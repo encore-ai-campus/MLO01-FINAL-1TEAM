@@ -1,0 +1,191 @@
+"""퇴사자 폐기의 재검토(2026-12-27)가 찾은 실패 보기: 멈춘 사람의 원본, 모르는 이메일, 쌓인 문서 수, 멈출 시각, 누가 짚었는지. 사람과 값은 모두 지어낸 것."""
+import asyncio
+import json
+from uuid import UUID
+
+import pytest
+from offboarding_common import BY, EMAIL, LEAVER, LEFT, Scene
+from test_offboarding_purge import CLEAN, _Db, job_logs, scene, tokenizer  # noqa: F401
+from test_offboarding_review import A, ASK, B, removed, state, untouched
+
+from rag_pipeline.jobs import offboarding
+from rag_pipeline.storage import OriginalStore
+from rag_pipeline.store_move import check_recent_originals
+
+__all__ = ["job_logs", "scene", "tokenizer"]
+TEL = f"## 제1조 (담당)\nTel. {EMAIL} 이다.\n"
+PICKED = "SELECT actor_user_id, target_user_id, detail_json::text AS detail FROM auth_audit_log WHERE action = 'offboarding_purge' ORDER BY created_at"
+
+
+def events(caplog, name: str) -> list:
+    return [record for record in caplog.records if getattr(record, "event", "") == name]
+
+
+async def original_is_there(k: Scene, doc_id: str) -> bool:
+    return k.original(doc_id, (await k.intakes(doc_id))[0]["object_version_id"]) is not None
+
+
+# --- 멈춘 사람 -------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("how", ["reason_taken_back", "came_back"])
+@pytest.mark.parametrize("shared", [False, True], ids=["his_document", "a_document_of_both"])
+def test_what_is_left_of_a_stopped_person_is_not_removed_by_the_night_of_another(scene, caplog, how, shared):
+    """DB 의 글이 이미 가려졌으면 원본이 마지막 사본."""
+    async def go(k: Scene):
+        await k.publish("IT-FIN-801", ASK + ("문의: lee@example.com\n" if shared else ""))
+        await k.enabled()
+        await k.person()
+        await k.account_event(40, reason="휴직")
+        await k.setting(reasons=[LEFT, "휴직"])
+        keep, k.remover = k.remover, None  # 글은 가렸는데 원본은 지우지 못한 밤
+        assert await k.purge() == (1, 0, 1) and await original_is_there(k, "IT-FIN-801")
+        k.remover = keep
+        if how == "came_back":
+            await k.owner.execute("UPDATE user_account SET status = 'active' WHERE user_id = $1", LEAVER)
+        else:
+            await k.setting()
+        await k.person(A, email="lee@example.com", number="E77777", login="lee00001")
+        await k.account_event(31, user=A)
+        for _ in range(2):  # 밤마다 알림
+            caplog.clear()
+            assert await k.purge() == (0, 0, 0)
+            assert await original_is_there(k, "IT-FIN-801") and await state(k) == ("reactivated" if how == "came_back" else "stopped")
+            [notice] = events(caplog, "offboarding.paused")
+            assert notice.args[0] == 1 and "IT-FIN-801" in notice.getMessage()
+            assert await state(k, A) == ("open" if shared else "done")
+        await k.owner.execute("UPDATE user_account SET status = 'inactive' WHERE user_id = $1", LEAVER)
+        await k.account_event(31, reason="휴직")
+        await k.setting(reasons=[LEFT, "휴직"], wait_days=0)
+        assert await k.purge() == (0, 1, 0) and await removed(k, "IT-FIN-801")
+        assert await state(k) == await state(k, A) == "done"
+    scene(go)
+
+
+# --- 모르는 이메일 ----------------------------------------------------------------------------------------------
+def test_an_address_that_may_be_of_another_person_keeps_the_account_open_until_it_is_checked(scene, caplog):
+    async def go(k: Scene):
+        await k.publish("IT-FIN-801", f"{ASK}\n## 제2조 (담당)\nTel. {EMAIL} 이다.\n")  # 확실한 것과 함께
+        await k.publish("IT-FIN-802", TEL)
+        await k.leaves()
+        await k.owner.execute("UPDATE document_version SET created_at = created_at - interval '9 days'")
+        for night in range(3):
+            caplog.clear()
+            assert await k.purge() == (0, int(night == 0), 0) and await state(k) == "open" and (await k.record())["first_done_at"] is None
+            assert events(caplog, "offboarding.unsure_total")[0].args == (2,) and len(events(caplog, "offboarding.unsure")) == 2
+            assert await original_is_there(k, "IT-FIN-802") and not await original_is_there(k, "IT-FIN-801")
+            assert EMAIL in (await k.current("IT-FIN-801"))["raw_markdown"] and EMAIL in (await k.current("IT-FIN-802"))["raw_markdown"]
+        for doc_id in ("IT-FIN-801", "IT-FIN-802"):
+            await k.owner.execute(k.guide("넘기기", raw_id=(await k.current(doc_id))["version_id"]))
+        caplog.clear()
+        assert await k.purge() == (0, 0, 0) and await state(k) == "done" and not events(caplog, "offboarding.unsure")
+        await k.person(A, email="m@example.com", number="E77777", login="lee00001")  # 새 사람의 바퀴도 넘긴 것을 다시 알리지 않음
+        await k.account_event(31, user=A)
+        assert await k.purge() == (0, 0, 0) and await state(k) == await state(k, A) == "done"
+    scene(go)
+
+
+# --- 쌓인 문서 수 -----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("hand", [False, True], ids=["nightly", "by_hand"])
+def test_a_closed_mailbox_that_goes_on_being_used_is_stopped(scene, hand):
+    async def go(k: Scene):
+        await k.setting(max_documents=2)
+        for n in (1, 2, 3)[:3 if hand else 2]:
+            await k.publish(f"IT-FIN-80{n}", ASK)
+        await k.leaves()
+        first = await (k.pick(LEAVER) if hand else k.purge())
+        assert first == (0, 3 if hand else 2, 0)
+        for n in (4, 5):
+            await k.publish(f"IT-FIN-80{n}", ASK)
+        if hand:  # 짚은 뒤에 생긴 것은 0 부터 셈
+            assert await k.purge() == (0, 2, 0)
+            await k.publish("IT-FIN-806", ASK)
+        last = 6 if hand else 5
+        assert await k.purge() == (0, 0, 0) and await state(k) == "too_many" and await untouched(k, f"IT-FIN-80{last}")
+        assert await k.pick(LEAVER) == (0, 1 if hand else 2, 0) and await removed(k, f"IT-FIN-80{last}") and await state(k) == "done"
+    scene(go)
+
+
+def test_documents_with_the_value_only_in_the_original_count_when_they_are_removed(scene, caplog):
+    async def go(k: Scene):
+        await k.setting(max_documents=2)
+        for n in (1, 2, 3):
+            await k.publish(f"IT-FIN-80{n}", f"<!-- {EMAIL} -->\n## 제1조 (기한)\n14일 안에 한다.\n")
+        await k.leaves()
+        assert await k.purge() == (0, 2, 0) and await original_is_there(k, "IT-FIN-803") and await state(k) == "open"
+        assert [r.code for r in events(caplog, "offboarding.left")] == ["HELD:TOO_MANY"]
+        assert await k.pick(LEAVER) == (0, 1, 0) and await state(k) == "done"
+    scene(go)
+
+
+# --- 멈출 시각 -------------------------------------------------------------------------------------------------
+def test_counting_is_inside_the_time_limit(scene, monkeypatch):
+    async def go(k: Scene):
+        await k.publish("IT-FIN-801", ASK)
+        await k.leaves()
+        real = offboarding.count_documents
+
+        async def slow(*args):
+            await asyncio.sleep(0.6)
+            return await real(*args)
+        with monkeypatch.context() as patched:
+            patched.setattr(offboarding, "count_documents", slow)
+            patched.setattr(offboarding, "time_left", lambda *args: 0.5)
+            assert await k.purge() == (1, 0, 1) and await untouched(k, "IT-FIN-801")
+        assert await k.purge() == (0, 1, 0)
+    scene(go)
+
+
+# --- 증분 앞의 DB ----------------------------------------------------------------------------------------------
+def test_the_worker_starts_before_the_increment(scene):
+    async def go(k: Scene):
+        await k.publish("IT-FIN-801", CLEAN)
+        await k.owner.execute("ALTER TABLE document_intake DROP COLUMN original_purged_at")
+        await check_recent_originals(k.s.pipe_pool, OriginalStore(k.originals), timeout_s=10)
+    scene(go)
+
+
+# --- 누가 짚었는지 ----------------------------------------------------------------------------------------------
+def test_who_picked_an_account_is_written_before_anything_is_removed(scene, capsys, monkeypatch):
+    async def go(k: Scene):
+        await k.publish("IT-FIN-801", ASK)
+        await k.enabled()
+        await k.person()
+        await k.person(A, email="lee@example.com", number="E77777", login="lee00001")
+        await k.person(B, email="park@example.com", number="E88888", login="park0001")
+        for by in ((), ("--by", str(A)), ("--by", str(UUID(int=1)))):  # 적지 않음 · 막힌 계정 · 없는 계정
+            assert await k.purge("--account", str(LEAVER), *by) == (2, 0, 0)
+        assert await k.pick(LEAVER, "--dry-run") == (0, 1, 0)
+        assert await k.owner.fetch(PICKED) == [] and await untouched(k, "IT-FIN-801")
+        with monkeypatch.context() as patched:
+            async def refuse(*args):
+                raise RuntimeError("no audit")
+            patched.setattr(offboarding.audit, "record", refuse)
+            assert (await k.pick(LEAVER))[0] == 1
+        assert await untouched(k, "IT-FIN-801") and await k.record() is None
+
+        monkeypatch.setenv("DATABASE_URL", _Db(k.s).dsn("rag_pipeline"))
+        from rag_pipeline.jobs import __main__ as jobs
+        capsys.readouterr()
+        assert await asyncio.to_thread(jobs.main, ["purge_offboarded", "--account", str(LEAVER), "--account", str(A), "--by", str(BY)]) == 0
+        out = capsys.readouterr()
+        assert not [w for w in (LEAVER, A, BY) if str(w) in out.out + out.err]
+        got = {row["target_user_id"]: (row["actor_user_id"], json.loads(row["detail"])) for row in await k.owner.fetch(PICKED)}
+        assert got == {LEAVER: (BY, {"via": "cli", "documents": 1}), A: (BY, {"via": "cli", "documents": 0})}  # 지울 것이 없어도 남음
+        assert await k.purge() == (0, 0, 0) and len(await k.owner.fetch(PICKED)) == 2  # 밤 작업은 남기지 않음
+    scene(go)
+
+
+# --- 운영 글의 SQL ---------------------------------------------------------------------------------------------
+def test_the_guide_undoes_a_wrong_pick_and_passes_a_lost_original(scene):
+    async def go(k: Scene):
+        await k.publish("IT-FIN-801", CLEAN)
+        await k.enabled()
+        await k.person()
+        lost = (await k.intakes("IT-FIN-801"))[0]
+        k.s.s3.delete_object(Bucket=k.s.raw, Key="IT-FIN-801.md", VersionId=lost["object_version_id"])
+        assert await k.pick(LEAVER) == (1, 0, 1) and await state(k) == "open"
+        await k.owner.execute(k.guide("잃은 원본", raw_id=(await k.current("IT-FIN-801"))["version_id"]))
+        assert await k.purge() == (0, 0, 0) and await state(k) == "done"
+        await k.owner.execute(k.guide("무르기", user_id=LEAVER))
+        await k.publish("IT-FIN-802", ASK)
+        assert await k.purge() == (0, 0, 0) and await untouched(k, "IT-FIN-802") and await state(k) == "reactivated"
+    scene(go)

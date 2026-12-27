@@ -1,0 +1,61 @@
+# 퇴사자 폐기를 돌릴 때
+
+`python -m rag_pipeline.jobs purge_offboarded` 는 퇴사한 사람의 이메일 · 사번을 문서의 글, 옛 조각 JSON, 원본에서 지웁니다. 날마다 01:00 에 돌고, 설정은 `offboarding_purge` 입니다. **지운 것은 되돌릴 수 없습니다.** 확실하지 않은 것은 지우지 않고 알립니다.
+
+## 1. 사람이 짚기
+
+밤 작업이 고르지 않는 퇴사자(관리자가 바로 막은 사람, 설정을 켜기 앞에 나간 사람, 값이 너무 많은 문서에 있어 멈춘 사람)는 사람이 확인하고 짚습니다. 먼저 `--dry-run` 으로 지울 문서를 봅니다.
+
+```
+python -m rag_pipeline.jobs purge_offboarded --account <지울 계정의 user_id> --by <시키는 사람의 user_id> --dry-run
+```
+
+- 막힌 계정만 되고, `--by` 는 활성 계정이어야 합니다. 누가 짚었는지는 지우기 앞에 감사(`offboarding_purge`)에 남습니다. `--by` 는 적은 대로 믿습니다.
+- 까닭 · 기다리는 날 · 지금 있는 문서의 수를 보지 않습니다. 짚은 뒤에 새로 생긴 문서는 `max_documents` 까지만 지웁니다.
+- 활성인 사람도 쓰는 값은 지우지 않습니다. 그 뒤로 밤마다 이어지고, 계정이 되살아나면 멈춥니다.
+
+## 2. 알림을 받았을 때
+
+로그의 `raw_id` 가 아래 SQL 의 번호입니다. 문서 번호는 로그의 글에 있습니다. SQL 은 DBA 가 돌리고, 새벽 작업이 도는 동안에는 돌리지 않습니다.
+
+| 로그의 `event` | 뜻 | 할 일 |
+|---|---|---|
+| `offboarding.unsure` | 줄이 나뉘어 그 사람의 이메일인지 남의 것인지 모름 | 문서를 읽고 남의 것이면 "넘기기". 그 사람의 것이면 고친 글로 새 판을 올림(지난 판의 글과 원본은 남음) |
+| `offboarding.left`, `code` 가 `OPS:ORIGINAL_MISSING` | 지운 적이 없는 원본이 저장소에 없음 | 저장소의 주소가 맞는지, 옮기다 만 것이 아닌지 먼저 봄. 정말 잃었으면 "잃은 원본" |
+| `offboarding.paused` | 지우다 만 사람이 멈춤(되살아남, 설정이 바뀜, 문서가 너무 많음). 글은 이미 가려졌고 원본이 마지막 사본일 수 있음 | 이어서 지우려면 설정을 고치거나 1절로 짚음. 그대로 두려면 "멈춘 사람" |
+| `offboarding.too_many`, `code` 가 `HELD:TOO_MANY` | 값이 든 문서가 `max_documents` 를 넘음 | 공용 메일함이면 그대로 둠. 아니면 1절로 짚음 |
+
+### 넘기기: 남의 이메일이라고 확인한 문서
+
+```sql
+UPDATE offboarding_purge SET checked_ids = array_append(checked_ids, '<raw_id>'), left_ids = array_remove(left_ids, '<raw_id>')
+WHERE '<raw_id>' = ANY(left_ids);
+```
+
+그 판에서 지금 대상인 사람들에게만 듣습니다. 뒤에 다른 사람이 퇴사해 같은 판이 다시 걸리면 다시 알립니다.
+
+### 잃은 원본: 되찾을 수 없다고 확인한 문서
+
+```sql
+UPDATE document_intake SET original_purged_at = now()
+WHERE original_purged_at IS NULL
+  AND intake_id IN (SELECT source_intake_id FROM document_version WHERE version_id = '<raw_id>' UNION SELECT '<raw_id>'::uuid);
+```
+
+찍은 원본은 저장소에 없는 것이 맞는 것으로 봅니다. 다른 저장소에 남아 있어도 다시 지우지 않습니다.
+
+### 무르기: 잘못 짚은 계정
+
+이미 지운 것은 돌아오지 않습니다. 다음 밤부터 그 사람의 값을 찾지 않습니다. 그 계정이 다시 막히면 그때의 까닭으로 다시 판정합니다.
+
+```sql
+UPDATE offboarding_purge SET state = 'reactivated' WHERE user_id = '<user_id>' AND by_hand;
+```
+
+### 멈춘 사람: 지우다 만 원본을 그대로 두기
+
+```sql
+UPDATE offboarding_purge SET left_ids = '{}' WHERE user_id = '<user_id>' AND state IN ('reactivated', 'stopped', 'waiting', 'too_many');
+```
+
+알림이 그치고 원본은 남습니다. 어느 계정인지는 `SELECT user_id, state, left_ids FROM offboarding_purge WHERE left_ids <> '{}'` 로 봅니다.

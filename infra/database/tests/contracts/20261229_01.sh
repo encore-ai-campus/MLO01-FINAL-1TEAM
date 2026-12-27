@@ -6,7 +6,7 @@ mig_file="infra/database/migrations/v2.1/20261229_01_offboarding_purge.sql"
 undo_file="infra/database/proposals/v2.4/offboarding-purge.rollback.sql"
 catalog="
 SELECT conname, pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conname LIKE 'chk\_%offboarding\_purge%' ORDER BY conname;
-SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('fn_check_setting_offboarding_purge', 'fn_redact_offboarded_section') ORDER BY proname;
+SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('fn_check_setting_offboarding_purge', 'fn_redact_offboarded_section', 'v21_guard_audit_action') ORDER BY proname;
 SELECT relowner, relacl FROM pg_class WHERE oid = 'public.offboarding_purge'::regclass;
 SELECT attname, attacl FROM pg_attribute WHERE attrelid = 'public.document_intake'::regclass AND attname = 'original_purged_at';"
 
@@ -43,6 +43,30 @@ SELECT pg_temp.expect(v, '') FROM (VALUES ('{}'::jsonb), ('{"enabled": false}'),
 SELECT pg_temp.expect(v, '23514') FROM (VALUES ('{"typo": 1}'::jsonb), ('{"enabled": "true"}'), ('{"wait_days": 366}'), ('{"wait_days": -1}'), ('{"wait_days": "30"}'),
     ('{"wait_days": 1.5}'), ('{"min_digits": 6}'), ('{"min_digits": 21}'), ('{"min_digits": null}'), ('{"max_documents": 0}'), ('{"max_documents": 100001}'), ('{"max_documents": "20"}'), ('{"reasons": []}'), ('{"reasons": "left"}'), ('{"reasons": ["a", "a"]}'), ('{"reasons": [" a"]}'), ('{"reasons": [""]}'), ('{"reasons": [1]}'), ('{"reasons": null}')) AS bad(v);
 RESET ROLE;
+-- The audit guard: rag_pipeline writes offboarding_purge only with an actor and a target, rag_app never; the rest is as before.
+CREATE FUNCTION pg_temp.audited(p_role text, p_action text, p_actor boolean, p_target boolean, p_want text) RETURNS void LANGUAGE plpgsql AS $f$
+DECLARE
+    v_user uuid := (SELECT user_id FROM public.user_account LIMIT 1);
+    v_got text := '';
+BEGIN
+    BEGIN
+        EXECUTE format('SET LOCAL ROLE %I', p_role);
+        INSERT INTO public.auth_audit_log (action, actor_user_id, target_user_id, detail_json)
+        VALUES (p_action, CASE WHEN p_actor THEN v_user END, CASE WHEN p_target THEN v_user END, '{}');
+        RAISE EXCEPTION USING ERRCODE = 'P0099';
+    EXCEPTION WHEN SQLSTATE 'P0099' THEN NULL;
+    WHEN OTHERS THEN v_got := SQLSTATE;
+    END;
+    IF v_got <> p_want THEN
+        RAISE EXCEPTION 'contract 20261229_01 % % : expected [%], got [%]', p_role, p_action, p_want, v_got;
+    END IF;
+END;
+$f$;
+SELECT pg_temp.audited(role, action, actor, target, want) FROM (VALUES
+    ('rag_pipeline', 'offboarding_purge', true, true, ''), ('rag_pipeline', 'offboarding_purge', false, true, '42501'), ('rag_pipeline', 'offboarding_purge', true, false, '42501'),
+    ('rag_app', 'offboarding_purge', true, true, '42501'), ('rag_pipeline', 'doc_expire', false, false, ''), ('rag_pipeline', 'doc_expire', true, false, '42501'),
+    ('rag_pipeline', 'doc_upload', true, false, ''), ('rag_pipeline', 'doc_view', true, false, '42501'), ('rag_app', 'policy_update', true, false, ''), ('rag_app', 'builder_publish', true, false, '42501')
+) AS c(role, action, actor, target, want);
 INSERT INTO public.document_version (version_id, doc_id, doc_version, raw_markdown, content_hash) VALUES
     ('00000000-0000-4000-8000-0000000002a1', 'fixture-doc', 'v91', 'x', 'x'), ('00000000-0000-4000-8000-0000000002a2', 'fixture-doc', 'v92', 'x', 'x');
 UPDATE public.document_version SET pii_purged_at = now() WHERE doc_version = 'v92';
@@ -106,4 +130,4 @@ test "$after" = "$before"
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261229_01 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261229_01 offboarding_purge setting check, record table for rag_pipeline only, one ledger column, heading path of removed versions, account columns without the password, undo and apply again\n'
+printf 'PASS: 20261229_01 offboarding_purge setting check, record table for rag_pipeline only, one ledger column, heading path of removed versions, audit of a picked account, account columns without the password, undo and apply again\n'

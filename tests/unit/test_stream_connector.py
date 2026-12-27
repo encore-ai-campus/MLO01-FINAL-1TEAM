@@ -30,7 +30,7 @@ def test_the_connector_reads_only_what_is_published():
     # 첫 스냅샷은 발행의 줄 거름을 따르지 않으므로 SELECT 에 같은 조건이 있어야 함
     actions = set(re.findall(r"'(\w+)'", connector.audit_filter(SQL)))
     snapshot = made["snapshot.select.statement.overrides.public.auth_audit_log"]
-    assert actions == set(re.findall(r"'(\w+)'", snapshot)) and {"doc_view", "acl_denied", "qa_answer"} < actions
+    assert actions == set(re.findall(r"'(\w+)'", snapshot)) and {"doc_view", "acl_denied", "qa_answer", "offboarding_purge"} < actions
     assert not actions & {"dict_update", "policy_update", "doc_upload", "login"}
 
 

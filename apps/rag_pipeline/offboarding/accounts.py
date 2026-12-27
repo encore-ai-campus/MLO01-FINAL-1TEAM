@@ -16,7 +16,7 @@ WAITING, STOPPED, TOO_MANY = "waiting", "stopped", "too_many"  # 기다리는 �
 CHECKPOINT = "offboarding-purge"  # 이 설정이 켜진 것을 처음 본 때. 그 앞의 퇴사자는 `--since` 로만
 
 RECORDS_SQL = """
-SELECT user_id, deactivated_at, reason, by_hand, state, searched, left_ids, seen_until, lap_from, lap_at, lap_id FROM offboarding_purge
+SELECT user_id, deactivated_at, reason, by_hand, state, searched, left_ids, checked_ids, purged_docs, seen_until, lap_from, lap_at, lap_id FROM offboarding_purge
 """
 STATUS_SQL = "SELECT user_id, status FROM user_account WHERE user_id = ANY($1::uuid[])"
 STARTED_SQL = "SELECT (metadata_json->>'enabled_since')::timestamptz FROM pipeline_checkpoint WHERE pipeline_name = $1"
@@ -32,7 +32,7 @@ INSERT INTO offboarding_purge AS p (user_id, deactivated_at, reason, by_hand, st
 ON CONFLICT (user_id) DO UPDATE SET deactivated_at = $2, reason = $3, by_hand = $4, state = $5,
     searched = CASE WHEN p.deactivated_at = $2 AND p.state <> 'reactivated' THEN p.searched ELSE '{}' END
 """
-# 다시 퇴사했거나 찾을 값이 늘었으면 처음부터 다시 훑음. 사람이 같은 계정을 다시 짚은 것은 하던 자리에서
+# 다시 퇴사했거나 찾을 값이 늘었으면 처음부터 다시 훑음. 사람이 같은 계정을 다시 짚은 것은 하던 자리에서, 지운 문서 수는 0 부터
 _SAME = "(p.deactivated_at = $2 OR p.by_hand AND $4) AND p.searched @> $5 AND p.state <> 'reactivated'"
 BEGIN_SQL = f"""
 INSERT INTO offboarding_purge AS p (user_id, deactivated_at, reason, by_hand, searched) VALUES ($1, $2, $3, $4, $5)
@@ -40,9 +40,10 @@ ON CONFLICT (user_id) DO UPDATE SET
     state = CASE WHEN {_SAME} AND p.state = 'done' THEN 'done' ELSE 'open' END,
     seen_until = CASE WHEN {_SAME} THEN p.seen_until END, lap_from = CASE WHEN {_SAME} THEN p.lap_from END,
     lap_at = CASE WHEN {_SAME} THEN p.lap_at END, lap_id = CASE WHEN {_SAME} THEN p.lap_id END,
+    purged_docs = CASE WHEN $4 AND p.deactivated_at <> $2 THEN '{{}}' ELSE p.purged_docs END,
     deactivated_at = $2, reason = $3, by_hand = $4, searched = $5
 """
-LEFT_SQL = "UPDATE offboarding_purge SET left_ids = $2 WHERE user_id = ANY($1::uuid[])"
+PERSON_SQL = "UPDATE offboarding_purge SET left_ids = $2, purged_docs = $3 WHERE user_id = $1"
 LAP_SQL = "UPDATE offboarding_purge SET lap_from = $2, lap_at = $3, lap_id = $4 WHERE user_id = ANY($1::uuid[])"
 LAP_END_SQL = "UPDATE offboarding_purge SET seen_until = $2, lap_from = NULL, lap_at = NULL, lap_id = NULL WHERE user_id = ANY($1::uuid[])"
 FINISH_SQL = """

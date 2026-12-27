@@ -34,10 +34,10 @@ BUSY_SQL = """
 SELECT (SELECT count(*) FROM pipeline_job WHERE job_type = 'ingest' AND job_status IN ('reserved', 'pending', 'processing')) AS uploads,
        (SELECT count(*) FROM pg_stat_activity WHERE usename = current_user AND datname = current_database() AND pid <> pg_backend_pid()) AS sessions
 """
-# 접수한 원본. 퇴사자 폐기로 지운 것(`purged`)은 없는 것이 맞고, 남아 있어도 옮기지 않음
+# 접수한 원본. 퇴사자 폐기로 지운 것(`purged`)은 없는 것이 맞고, 남아 있어도 옮기지 않음. 칸이 없는 DB(증분 20261229_01 앞)에서도 읽힘
 ORIGINALS_SQL = """
-SELECT doc_lineage_key, object_version_id, file_hash, bool_or(original_purged_at IS NOT NULL) AS purged
-FROM document_intake WHERE kind = 'ingest' AND object_version_id IS NOT NULL
+SELECT doc_lineage_key, object_version_id, file_hash, bool_or(to_jsonb(i) ->> 'original_purged_at' IS NOT NULL) AS purged
+FROM document_intake i WHERE kind = 'ingest' AND object_version_id IS NOT NULL
 GROUP BY 1, 2, 3
 """
 ARCHIVES_SQL = """
@@ -45,7 +45,7 @@ SELECT version_id, chunk_archive_uri, chunk_archive_version_id, chunk_archive_sh
 """
 RECENT_SQL = """
 SELECT i.doc_lineage_key, i.object_version_id FROM document_version v JOIN document_intake i ON i.intake_id = v.source_intake_id
-WHERE v.version_status IN ('active', 'archived') AND i.original_purged_at IS NULL AND i.object_version_id IS NOT NULL
+WHERE v.version_status IN ('active', 'archived') AND to_jsonb(i) ->> 'original_purged_at' IS NULL AND i.object_version_id IS NOT NULL
 ORDER BY v.created_at DESC LIMIT $1
 """
 

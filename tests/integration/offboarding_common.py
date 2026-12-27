@@ -10,6 +10,7 @@ from uuid import UUID
 
 from formats_common import Site
 from integration_common import fake_vec
+from test_api_rate_limits import FIN
 from test_document_workflow_e2e import _md
 from test_pipeline_worker import CountingEmbedder
 
@@ -23,6 +24,8 @@ from rag_shared.chunking import archive_json
 LEFT = "access_end_date_expired"
 EMAIL, NUMBER = "kim@example.com", "E01234"
 LEAVER = UUID(int=9001)
+BY = FIN  # 계정을 짚는 사람
+GUIDE = Path(offboarding.__file__).parents[1] / "offboarding" / "README.md"
 WORDS = ("kim", "e01234")  # 색인 낱말에 남으면 안 되는 것
 
 
@@ -43,6 +46,19 @@ class Scene:
     async def purge(self, *args):
         """(종료 코드, done, failed)."""
         return await self.call("purge_offboarded", *args)
+
+    async def pick(self, user: UUID, *args):
+        return await self.purge("--account", str(user), "--by", str(BY), *args)
+
+    @staticmethod
+    def guide(title: str, **values) -> str:
+        """운영 글에서 제목에 `title` 이 든 절의 SQL."""
+        [part] = [part for part in GUIDE.read_text(encoding="utf-8").split("\n### ") if title in part.splitlines()[0]]
+        sql = part.split("```sql\n")[1].split("```")[0]
+        for name, value in values.items():
+            assert f"<{name}>" in sql
+            sql = sql.replace(f"<{name}>", str(value))
+        return sql
 
     # --- 사람 ----------------------------------------------------------------------------------------------
     async def person(self, user: UUID = LEAVER, *, email=EMAIL, number=NUMBER, login="leaver01", status="inactive"):
@@ -148,4 +164,4 @@ def connect(scene: Scene, monkeypatch, *, folders: Path | None = None) -> None:
     monkeypatch.setattr(offboarding, "build_archive_store", lambda cfg: ArchiveStore(scene.archives))
     monkeypatch.setattr(offboarding, "build_original_remover", lambda cfg: scene.remover)
     monkeypatch.setattr(embedding, "load_embedder", lambda cfg: (None, scene.embedder))
-    monkeypatch.setattr(offboarding, "time_left", lambda now: 6600.0)  # 시험은 하루 중 아무 때나 돎
+    monkeypatch.setattr(offboarding, "time_left", lambda *args: 6600.0)  # 시험은 하루 중 아무 때나 돎

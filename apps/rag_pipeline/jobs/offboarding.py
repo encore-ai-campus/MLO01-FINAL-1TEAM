@@ -5,6 +5,7 @@
 출력과 로그에는 건수와 문서 번호만. 계정 번호 · 이메일 · 사번은 없음.
 """
 import logging
+import time
 from argparse import ArgumentParser, ArgumentTypeError
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
@@ -18,10 +19,12 @@ from rag_pipeline.offboarding import accounts
 from rag_pipeline.offboarding.account_values import Targets, Values, count_documents, read_values
 from rag_pipeline.offboarding.accounts import Chosen, Leave, Rule, choose
 from rag_pipeline.offboarding.embedding import Embedding
+from rag_pipeline.offboarding.items import items_again
 from rag_pipeline.offboarding.places import Places
 from rag_pipeline.offboarding.values import Finder
-from rag_pipeline.offboarding.walk import Run, Stop
+from rag_pipeline.offboarding.walk import Person, Run, Stop
 from rag_pipeline.storage import build_archive_store, build_original_remover, build_original_store
+from rag_shared import audit
 from rag_shared.audit import last_account_events
 from rag_shared.current_version import KST
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
@@ -29,8 +32,9 @@ from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
 log = logging.getLogger(__name__)
 
 LONGEST_S = 6600.0
-# 03:00 묶음(batch_dags/schedule.py)과 겹치지 않게 멈추는 때와, 그 뒤로 시작하지 않는 동안: 실패한 밤의 다시 하기가 묶음과 함께 돌지 않게
-STOP_AT, START_AGAIN_AT = clock_time(2, 50), clock_time(3, 30)
+NIGHTLY_AT = clock_time(3)  # 새벽 묶음의 시각(batch_dags/schedule.py 의 NIGHTLY). 시각표가 부를 때는 회사가 정한 시각을 `--nightly-at` 으로 줌
+# 묶음과 겹치지 않게 그 앞에 멈추고, 그 뒤 한동안은 시작하지 않음: 실패한 밤의 다시 하기가 묶음과 함께 돌지 않게
+STOP_BEFORE, START_AFTER = timedelta(minutes=10), timedelta(minutes=30)
 NIGHTLY, BY_HAND = "offboarding", "offboarding: account picked by hand"  # 감사의 사유 글
 READY_SQL = """
 SELECT to_regclass('public.offboarding_purge') IS NOT NULL
@@ -52,12 +56,21 @@ def _account(text: str) -> UUID:
         raise ArgumentTypeError("계정 번호(user_id)여야 합니다") from None
 
 
+def _clock(text: str) -> clock_time:
+    try:
+        return datetime.strptime(text, "%H:%M").time()
+    except ValueError:
+        raise ArgumentTypeError("HH:MM 이어야 합니다") from None
+
+
 def arguments(parser: ArgumentParser) -> None:
     who = parser.add_mutually_exclusive_group()
     who.add_argument("--since", type=_day, metavar="<YYYY-MM-DD>",
                      help="이 날(한국 시간)부터 막힌 계정도 고름. 적지 않으면 설정이 켜진 뒤의 퇴사자만. 먼저 --dry-run 으로 볼 것")
     who.add_argument("--account", type=_account, action="append", metavar="<계정 번호>",
                      help="사람이 퇴사를 확인한 계정만 지움(여러 번 적을 수 있음). 막힌 계정이면 까닭 · 기다리는 날 · 문서 수를 보지 않음. 먼저 --dry-run 으로 볼 것")
+    parser.add_argument("--by", type=_account, metavar="<계정 번호>", help="--account 를 짚은 사람. 감사에 남음")
+    parser.add_argument("--nightly-at", type=_clock, default=NIGHTLY_AT, metavar="<HH:MM>", help="새벽 묶음의 시각. 그 10분 앞에 멈추고 30분 뒤까지 시작하지 않음")
     parser.add_argument("--dry-run", action="store_true", help="아무것도 바꾸지 않고 지울 문서의 번호와 수만 알림")
 
 
@@ -68,21 +81,21 @@ class _Order:
     now: datetime
     since: datetime | None
     picked: Collection[UUID]
+    by: UUID | None  # 짚은 사람
+    nightly_at: clock_time
     dry_run: bool
 
     def targets(self, leaves: Mapping[UUID, Leave]) -> Targets:
         return Targets(leaves, self.policy.reasons, self.policy.min_digits)
 
 
-def time_left(now: datetime) -> float:
+def time_left(now: datetime, nightly_at: clock_time) -> float:
     """이번 실행이 쓸 수 있는 초."""
     local = now.astimezone(KST)
-    stop, again = (datetime.combine(local, at, KST) for at in (STOP_AT, START_AGAIN_AT))
-    if stop <= local < again:
-        raise JobConfigError(f"{STOP_AT:%H:%M} ~ {START_AGAIN_AT:%H:%M} 에는 시작하지 않습니다(03:00 묶음과 겹침)")
-    if local >= again:
-        stop += timedelta(days=1)
-    return min(LONGEST_S, (stop - local).total_seconds())
+    bundles = [datetime.combine(local + timedelta(days=day), nightly_at, KST) for day in (0, 1)]
+    if any(at - STOP_BEFORE <= local < at + START_AFTER for at in bundles):
+        raise JobConfigError(f"새벽 묶음({nightly_at:%H:%M})의 10분 앞부터 30분 뒤까지는 시작하지 않습니다")
+    return min(LONGEST_S, *((at - STOP_BEFORE - local).total_seconds() for at in bundles if at > local))
 
 
 async def _enabled_since(conn, order: _Order) -> datetime:
@@ -98,12 +111,21 @@ async def _statuses(conn, users: Collection[UUID]) -> dict[UUID, str]:
     return {row["user_id"]: row["status"] for row in await conn.fetch(accounts.STATUS_SQL, list(users))}
 
 
+async def _pick(conn, order: _Order) -> Chosen:
+    """사람이 짚은 계정만."""
+    if not (order.picked and order.by):
+        raise JobConfigError("--account 와 --by 는 함께 적습니다")
+    statuses = await _statuses(conn, {*order.picked, order.by})
+    if statuses.get(order.by) != "active":
+        raise JobConfigError("--account 를 짚은 사람(--by)은 활성 계정이어야 합니다")
+    if wrong := sum(statuses.get(user) != "inactive" for user in set(order.picked)):
+        raise JobConfigError(f"--account 로 적은 계정 가운데 없거나 막히지 않은 것이 {wrong}개 있습니다")
+    return Chosen(dict.fromkeys(order.picked, Leave(order.now, by_hand=True)))
+
+
 async def _choose(conn, order: _Order, enabled_since: datetime) -> Chosen:
-    if order.picked:
-        statuses = await _statuses(conn, order.picked)
-        if wrong := sum(statuses.get(user) != "inactive" for user in set(order.picked)):
-            raise JobConfigError(f"--account 로 적은 계정 가운데 없거나 막히지 않은 것이 {wrong}개 있습니다")
-        return Chosen(dict.fromkeys(order.picked, Leave(order.now, by_hand=True)))
+    if order.picked or order.by:
+        return await _pick(conn, order)
     rule = Rule.of(order.policy, order.since or enabled_since, order.now)
     records = {row["user_id"]: row for row in await conn.fetch(accounts.RECORDS_SQL)}
     events = await last_account_events(conn, min([rule.since, *(row["deactivated_at"] for row in records.values())]))
@@ -119,22 +141,45 @@ async def _hold(conn, leaves: Mapping[UUID, Leave], state: str) -> None:
     await conn.executemany(accounts.HOLD_SQL, [(user, leave.at, leave.reason, leave.by_hand, state) for user, leave in leaves.items()])
 
 
-async def _begin(conn, leaves: Mapping[UUID, Leave], values: Values) -> None:
-    await conn.executemany(accounts.BEGIN_SQL, [
-        (user, leave.at, leave.reason, leave.by_hand, sorted(values.by_user.get(user, {}))) for user, leave in leaves.items()])
+type _Documents = dict[UUID, dict[str, datetime]]
 
 
-async def _without_shared_mailboxes(conn, order: _Order, chosen: Chosen) -> Targets:
-    """값이 든 문서가 `max_documents` 를 넘는 사람을 뺌: 공용 메일함이면 그 주소가 든 모든 문서의 원본이 사라짐. 사람이 짚은 계정은 세지 않음."""
-    targets = order.targets(chosen.ready)
-    counts = await count_documents(conn, await read_values(conn, targets), [user for user, leave in chosen.ready.items() if not leave.by_hand])
-    over = {user: count for user, count in counts.items() if count > order.policy.max_documents}
-    for count in over.values():
-        log.warning("한 사람의 값이 든 문서가 %d건이라 지우지 않음. 공용 메일함이 아니면 --account 로 짚음(표 offboarding_purge 의 too_many)", count,
-                    extra={"event": "offboarding.too_many"})
+async def _begin(conn, order: _Order, targets: Targets, values: Values, documents: _Documents) -> None:
+    """지우기 앞에 표와, 사람이 짚었으면 감사를 함께 적음: 감사를 남기지 못하면 아무것도 지우지 않음."""
+    async with conn.transaction():
+        for user in order.picked:
+            await audit.record(conn, "offboarding_purge", order.by, user, {"via": "cli", "documents": len(documents.get(user, ()))}, None)
+        await conn.executemany(accounts.BEGIN_SQL, [(user, leave.at, leave.reason, leave.by_hand, sorted(values.by_user.get(user, {})))
+                                                    for user, leave in targets.leaves.items()])
+
+
+async def _without_shared_mailboxes(conn, order: _Order, chosen: Chosen, documents: _Documents) -> Targets:
+    """값이 든 문서가 `max_documents` 를 넘는 사람을 뺌: 공용 메일함이면 그 주소가 든 모든 문서의 원본이 사라짐.
+    이미 이 사람 때문에 지운 문서도 셈. 사람이 짚은 계정은 짚은 뒤에 만든 것만."""
+    before = {} if order.picked else {row["user_id"]: row["purged_docs"] for row in await conn.fetch(accounts.RECORDS_SQL)}
+    over = {}
+    for user, leave in chosen.ready.items():
+        new = {doc_id for doc_id, at in documents.get(user, {}).items() if not leave.by_hand or at > leave.at}
+        count = len(new.union(before.get(user, ())))
+        if count > order.policy.max_documents:
+            over[user] = leave
+            log.warning("한 사람의 값이 든 문서가 %d건이라 지우지 않음. 공용 메일함이 아니면 --account 로 짚음(표 offboarding_purge 의 too_many)", count,
+                        extra={"event": "offboarding.too_many"})
     if not order.dry_run:
-        await _hold(conn, {user: chosen.ready[user] for user in over}, accounts.TOO_MANY)
+        await _hold(conn, over, accounts.TOO_MANY)
     return order.targets({user: leave for user, leave in chosen.ready.items() if user not in over})
+
+
+async def _paused(conn, order: _Order, targets: Targets) -> set[UUID]:
+    """멈춘 사람이 끝내지 못하고 남긴 것. 다른 사람의 밤이 건드리지 않고, 밤마다 알림."""
+    rows = [row for row in await conn.fetch(accounts.RECORDS_SQL) if row["user_id"] not in targets.leaves]
+    if order.picked:  # 이번에 보지 않을 뿐 멈추지 않은 사람은 뺌
+        rows = [row for row in rows if row["state"] not in (accounts.OPEN, accounts.DONE)]
+    left = {item for row in rows for item in row["left_ids"]}
+    if left:
+        docs = sorted({item.doc_id for item in await items_again(conn, left)})
+        log.warning("멈춘 계정 때문에 지우다 만 문서 %d건을 그대로 둠: %s", len(docs), ", ".join(docs[:20]), extra={"event": "offboarding.paused"})
+    return left
 
 
 async def _open_places(conn, order: _Order, targets: Targets, values: Values) -> Places:
@@ -155,7 +200,7 @@ async def purge_offboarded(conn, tally, **asked) -> None:
     if not await conn.fetchval(READY_SQL):
         raise JobConfigError("증분 20261229_01 과 user_account 의 칸 읽기 권한(rag-v2.4.26.prepare.sql)이 있어야 합니다")
     policy, now = await job_setting(conn, "offboarding_purge"), await conn.fetchval("SELECT now()")
-    order = _Order(policy, now, asked["since"], asked["account"] or (), asked["dry_run"])
+    order = _Order(policy, now, asked["since"], asked["account"] or (), asked["by"], asked["nightly_at"], asked["dry_run"])
     chosen = await _choose(conn, order, await _enabled_since(conn, order))
     if not order.dry_run:  # 꺼 둔 동안에도: 되살아난 것을 놓치면 감사가 떼어진 뒤에 다시 고르게 됨
         await conn.execute(accounts.STATE_SQL, chosen.back, accounts.REACTIVATED)
@@ -173,12 +218,19 @@ async def purge_offboarded(conn, tally, **asked) -> None:
 
 
 async def _purge(conn, tally, order: _Order, chosen: Chosen) -> None:
-    seconds = time_left(order.now)
-    targets = await _without_shared_mailboxes(conn, order, chosen)
+    deadline = time.monotonic() + time_left(order.now, order.nightly_at)  # 세는 시간도 이 안
+    try:
+        documents = await count_documents(conn, await read_values(conn, order.targets(chosen.ready)), deadline)
+    except TimeoutError:
+        tally.failed += 1
+        log.error("값이 든 문서를 세다가 시간이 다 되어 하나도 지우지 않음", extra={"event": "offboarding.count_too_long"})
+        return
+    targets = await _without_shared_mailboxes(conn, order, chosen, documents)
     values = await read_values(conn, targets)
     _notice(values.held, "held", "흔한 글과 겹치거나 다른 사람의 것일 수 있어 찾지 않은 값 %d개. 사람이 확인해야 함")
+    held = await _paused(conn, order, targets)
     if not order.dry_run:
-        await _begin(conn, targets.leaves, values)
+        await _begin(conn, order, targets, values, documents)
     log.info("폐기할 계정 %d명", len(values.users), extra={"event": "offboarding.accounts"})
     if not values.users:
         return
@@ -188,25 +240,29 @@ async def _purge(conn, tally, order: _Order, chosen: Chosen) -> None:
     try:
         for store in filter(None, (places.original, places.archive)):
             await check_or_config_error(store)
-        await _walk(Run(conn, places, await _records(conn, values), values.users, tally, seconds), values)
+        rows = {row["user_id"]: row for row in await conn.fetch(accounts.RECORDS_SQL)}
+        people = {user: _person(rows.get(user), values.by_user[user], targets.leaves[user]) for user in values.users}
+        # 찾을 값이 늘었으면 처음부터(`--dry-run` 은 표를 고치지 않아 여기서 가림)
+        going = [rows[user] for user in people if user in rows and set(rows[user]["searched"]) >= set(values.by_user[user])]
+        await _walk(Run(conn, places, people, going, held, order.policy.max_documents, tally, deadline), values)
     finally:
         places.close()
 
 
-async def _records(conn, values: Values) -> list:
-    """이어서 볼 사람의 줄. 찾을 값이 늘었으면 처음부터이므로 뺌(`--dry-run` 은 표를 고치지 않아 여기서 가림)."""
-    rows = [row for row in await conn.fetch(accounts.RECORDS_SQL) if row["user_id"] in values.users]
-    return [row for row in rows if set(row["searched"]) >= set(values.by_user[row["user_id"]])]
+def _person(row: Mapping | None, found: Mapping[str, str], leave: Leave) -> Person:
+    person = Person(frozenset(found.values()), picked_at=leave.at if leave.by_hand else None)
+    if row is not None:
+        person.left, person.checked, person.docs = set(row["left_ids"]), frozenset(row["checked_ids"]), set(row["purged_docs"])
+    return person
 
 
 async def _walk(run: Run, values: Values) -> None:
     ended = await run.all()
     _notice(run.unread, "unread", "읽을 수 없어 값이 있는지 모르는 파일 %d개")
     _notice(run.places.partly_read, "partly_read", "메모 · 머리글처럼 글로 바꾸지 못한 부분이 있는 원본 %d개. 그 부분은 찾지 못함")
-    _notice(run.places.unsure, "unsure_total", "줄이 나뉘어 남의 이메일일 수도 있어 지우지 않은 판과 접수 %d개. 사람이 확인해야 함")
+    _notice(run.unsure, "unsure_total", "줄이 나뉘어 남의 이메일일 수도 있어 지우지 않은 판과 접수 %d개. 사람이 확인해야 함(offboarding/README.md)")
     if run.places.dry_run:
         return
-    whole = values.whole if ended and not run.left else ()
-    done = [user for user in run.users if user in whole]
+    done = [user for user, person in run.people.items() if ended and user in values.whole and not person.left]
     await run.conn.execute(accounts.FINISH_SQL, done, accounts.DONE)
-    await run.conn.execute(accounts.FINISH_SQL, [user for user in run.users if user not in done], accounts.OPEN)
+    await run.conn.execute(accounts.FINISH_SQL, [user for user in run.people if user not in done], accounts.OPEN)
