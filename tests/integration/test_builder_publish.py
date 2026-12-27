@@ -122,9 +122,10 @@ def test_two_rules_for_one_template(on_site):
 
 
 def test_a_publication_cut_off_before_the_receipt_is_still_a_publication(on_site, monkeypatch):
-    """확정 직전에 앱이 죽음 → 5분 대조가 확정: 감사는 builder_publish 한 줄, 판은 빌더의 것, 양식도 이어짐."""
+    """확정 직전에 앱이 죽음 → 5분 대조가 확정: 감사는 builder_publish 한 줄이고 상세도 끊기지 않은 발행과 같음. 판은 빌더의 것, 양식도 이어짐."""
     async def go(s):
-        template = await published(s, "표준", **TEMPLATE, effective_from="")
+        template, whole_template = [await published(s, name, **TEMPLATE, effective_from="") for name in ("표준", "표준 둘")]
+        whole = await published(s, "먼저", **RULE, **PUBLISH | {"source_doc_ids": whole_template, "replaces_doc_id": whole_template})
         from rag_pipeline.intake_store import PgIntake
 
         async def dies(*args, **kw):
@@ -132,11 +133,19 @@ def test_a_publication_cut_off_before_the_receipt_is_still_a_publication(on_site
         with monkeypatch.context() as m:
             m.setattr(PgIntake, "record_intake", dies)
             with pytest.raises(RuntimeError, match="앱이 죽음"):
-                await s.upload("글.md", BODY.format("자사").encode(), "admin", **RULE, **PUBLISH | {"replaces_doc_id": template})
+                await s.upload("글.md", BODY.format("자사").encode(), "admin", **RULE, **PUBLISH | {"source_doc_ids": template, "replaces_doc_id": template},
+                               reason="적으면 안 되는 사유")
+        kept = await s.owner.fetchval("SELECT restore_payload::text FROM pipeline_job")
+        assert "사유" not in kept and str(s.contexts["admin"].user_id) not in kept
         await s.owner.execute("UPDATE pipeline_job SET created_at = now() - interval '1 hour', reservation_put_started_at = now() - interval '1 hour'")
         await reconcile_reservations(s.pipe_pool, OriginalStore(S3Storage(s.s3, s.raw)))
-        (_, actor, detail), = await audits(s, "builder_publish")
+        (_, _, expected), (_, actor, detail) = await audits(s, "builder_publish")
         assert actor == s.contexts["admin"].user_id and (detail["via"], detail["source_origin"]) == ("reconcile", "builder")
+        own = {"via", "reason", "doc_id", "intake_id", "object_key", "object_version", "sha256", "trace_id"}  # 발행마다 다른 칸. 사유 글은 작업에 남기지 않음
+        assert set(detail) - set(expected) == {"reconcile_trace_id"} and set(expected) <= set(detail)
+        assert {k: v for k, v in detail.items() if k not in own | {"reconcile_trace_id"}} == {
+            k: v for k, v in expected.items() if k not in own} | {"source_doc_ids": [template], "replaces_doc_id": template}
+        assert whole == expected["doc_id"] and detail["figures_confirmed"] is True
         await s.run()
         v = await s.version(detail["doc_id"])
         assert v["source_origin"] == "builder" and await replaced_by(s, template) == detail["doc_id"]

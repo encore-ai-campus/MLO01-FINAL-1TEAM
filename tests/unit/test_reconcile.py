@@ -107,6 +107,7 @@ def test_reconcile_one_propagates_requires_review():
             "reservation_sha256": "a" * 64,
             "reservation_bytes": 12,
             "reservation_put_started_at": SimpleNamespace(),
+            "stated": None,
         }
         asyncio.run(reconcile._reconcile_one(FakeIntake(), store, row, "reconcile-cycle-1"))
 
