@@ -310,13 +310,13 @@ def test_eval_calls_qa_answer_with_its_real_signature_and_no_audit_pool(monkeypa
         return "ok"
     monkeypatch.setattr(service, "answer", spy)
     case, prev = {"id": "Q1", "query": "정산 기한"}, {"id": "Q0", "query": "법인카드"}
-    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx", company_settings(None))) == ("ok", ["D::v1::c001", "D::v1::c002"])  # 고른 근거의 번호
+    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx", company_settings(None))) == ("ok", ["D::v1::c001", "D::v1::c002"], False)  # 고른 근거의 번호
     args = seen[0]
     assert (args["req"].question, args["req"].previous_query, args["trace_id"]) == ("정산 기한", "법인카드", "qa-eval-Q1")
     assert args["pool"] is None and args["ip"] is None
 
 
-def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
+def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch, tmp_path):
     from fakes import FakeLLM, SENT_CHUNK
     from test_qa import DEPTS, FIN, QA_DEPTS, RULES, FakeEngine, chunk, result
 
@@ -327,8 +327,10 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
     selected = ["P::v1.0::c001", "S::v1.0::c001"]
     case = {"id": "Q1", "query": "정산"}
 
-    def evaluate(res, llm):
-        return asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, default_reader(FIN), company_settings(None)))
+    def evaluate(res, llm, company=company_settings(None)):
+        response, sent, short = asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, default_reader(FIN), company))
+        assert short == (company.source == "file")
+        return response, sent
 
     llm = FakeLLM(reply=lambda ids: {"status": "answered", "answer": [
         {"text": "유효한 인용", "citations": [ids[0]]},
@@ -337,6 +339,10 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
     response, sent = evaluate(retrieved, llm)
     assert sent == selected and SENT_CHUNK.findall(llm.calls[0][1]["content"]) == ["E1", "E2"]
     assert [s.citations for s in response.answer] == [selected[:1]]
+
+    two = tmp_path / "settings.json"  # 회사 다: 서로 다른 문서 둘. 하나만 인용한 답은 막히고 따로 표시됨
+    two.write_text(json.dumps({"answer_evidence": company_settings(None).evidence.model_dump(mode="json") | {"checks": [{"piece": "distinct_documents", "min": 2}]}}))
+    assert evaluate(retrieved, llm, company_settings(two))[0].result == "insufficient_evidence"
 
     response, sent = evaluate(retrieved, FakeLLM(error="LLM_TIMEOUT"))
     assert response.result == "fallback_excerpts" and sent == selected == [e.chunk_id for e in response.excerpts]
@@ -457,6 +463,10 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
 
     async def fake_open_engine(cfg):
         return _Pool(), FakeEngine(qa_result([ev]))
+
+    async def nothing_saved(path, database_url):
+        return company_settings(path)
+    monkeypatch.setattr(eval_qa, "measured_settings", nothing_saved)
 
     async def fake_load(_conn, _pack):
         return DEPTS, QA_DEPTS
@@ -589,6 +599,7 @@ def test_qa_deterministic_metrics_abstention_fallback_and_recompute(tmp_path):
         "r3_blocked": 1,
         "answerable_false": 1,
         "all_sentences_dropped": 1,
+        "too_few_documents": 0,
         "case_status": 0,
         "other": 0,
     }
@@ -611,6 +622,11 @@ def test_qa_deterministic_metrics_abstention_fallback_and_recompute(tmp_path):
         "fallback_excerpts": 0,
         "r3_blocked": 1,
     }
+
+    # 회사가 더한 조건에 인용이 모자란 답은 문장이 빠진 것과 나눠 셈
+    blocked = [{**r, "too_few_documents": True} if r["id"] == "A5" else r for r in rows]
+    reasons = eval_qa.compute_deterministic_metrics(blocked)["abstention"]["fp_by_reason"]
+    assert (reasons["too_few_documents"], reasons["all_sentences_dropped"], sum(reasons.values())) == (1, 0, 3)
 
     # 빈 입력 0나눗셈 -> None
     empty = eval_qa.compute_deterministic_metrics([])

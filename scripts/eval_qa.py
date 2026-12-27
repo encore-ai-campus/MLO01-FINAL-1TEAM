@@ -15,7 +15,7 @@
 환경 변수: eval_retrieval.py 와 같음 + LLM_BASE_URL·LLM_MODEL 등(shared.config)
 사용: PYTHONPATH=apps:scripts python scripts/eval_qa.py <작업 파일(저장소 밖)> [결과(기본 eval/results/qa_eval.json)]
       [근거 부족 기준(기본 eval/results/retrieval_eval.json)] [--settings 회사 설정 JSON]
---settings 는 eval_retrieval.py 와 같은 파일. 1단계 결과와 근거 판정의 설정이 다르면 멈춥니다.
+--settings 는 eval_retrieval.py 와 같은 파일이고, 없으면 재는 DB 에 저장된 값. 1단계 결과와 근거 판정의 설정이 다르면 멈춥니다.
 """
 import argparse
 import asyncio
@@ -34,7 +34,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
-from eval_retrieval import actor, company_settings, dumped, load_meta, open_engine, outside_repo, visible
+from eval_retrieval import Company, actor, dumped, load_meta, measured_settings, open_engine, outside_repo, visible
 from eval_versions import code_files, file_sha256, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
@@ -48,7 +48,7 @@ from rag_shared.current_version import KST
 from rag_shared.policy.document_view import reader
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
 from rag_shared.policy_settings.roles import DEFAULT_ROLES
-from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings import DEFAULTS, reject_retired_env
 from rag_api.shared.llm import ApproveTransfer, LLMClient, LLMFailed
 from rag_api.shared.llm_options import origin
 from rag_api.shared.llm_transport import Transmission
@@ -213,6 +213,8 @@ def _fp_reason(row: dict) -> str:
         return "r3_blocked"
     if row.get("case_status"):
         return "case_status"
+    if row.get("too_few_documents"):  # LLM 은 답했지만 인용한 문서가 회사가 더한 조건에 모자람
+        return "too_few_documents"
     llm = row.get("llm")
     if isinstance(llm, dict):
         if llm.get("answerable") is False:
@@ -303,6 +305,7 @@ def compute_deterministic_metrics(rows: list[dict], *, follow_up_summary: dict |
         "r3_blocked": 0,
         "answerable_false": 0,
         "all_sentences_dropped": 0,
+        "too_few_documents": 0,
         "case_status": 0,
         "other": 0,
     }
@@ -426,7 +429,8 @@ def summarize(rows: list[dict], ref: dict[str, bool], graph_ref: dict[str, bool]
         "follow_up": {"pairs": len(retry), "passed_r3": len(called),
                       "answerable_false": sum(r["llm"].get("answerable") is False for r in called),
                       "all_sentences_dropped": sum(r["llm"].get("answerable") is True and r["result"] == "insufficient_evidence"
-                                                   for r in called),
+                                                   and not r.get("too_few_documents") for r in called),
+                      "too_few_documents": sum(bool(r.get("too_few_documents")) for r in called),
                       "answered": sum(r["result"] == "answered" for r in called),
                       "fallback": sum(r["result"] == "fallback_excerpts" for r in called),
                       "by_question": {q: {"pairs": sum(r["id"] == q for r in called),
@@ -464,20 +468,20 @@ class Recording:
         return out
 
 
-async def ask(engine, llm, rules, names, qa_depts, case, prev, who, company):
-    """한 문항을 qa.answer 로. `company` 는 `company_settings` 의 것. `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
+async def ask(engine, llm, rules, names, qa_depts, case, prev, who, company: Company):
+    """한 문항을 qa.answer 로: 응답, 넘긴 근거의 번호, 싣는 근거가 회사가 더한 조건에 모자라 막혔는지. `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
     trail = AnswerTrail()
     settings = service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
                                   max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
-                                  review_cycle=DEFAULTS["document_review_cycle"], evidence=company["answer_evidence"], texts=company["answer_texts"])
+                                  review_cycle=DEFAULTS["document_review_cycle"], evidence=company.evidence, texts=company.texts)
     response = await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                     QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
                                     who, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
                                     trail=trail)
-    return response, [chunk.chunk_id for chunk in trail.evidence]
+    return response, [chunk.chunk_id for chunk in trail.evidence], any(p.short for p in trail.shown)
 
 
-def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path, company: dict) -> dict:
+def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path, company: Company) -> dict:
     safe = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.repr
             and f.name not in {"llm_base_url", "embed_base_url", "rules_path", "embed_tokenizer_path", "embed_reference_path"}}
     db = urlsplit(cfg.database_url)
@@ -541,7 +545,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("out", nargs="?", type=Path, default=Path("eval/results/qa_eval.json"), help="평가 결과 JSON 경로")
     parser.add_argument("ref", nargs="?", type=Path, default=Path("eval/results/retrieval_eval.json"), help="1단계 검색 평가 JSON 경로")
     parser.add_argument("--ragas-export", type=Path, default=None, help="RAGAS 입력 JSONL 내보내기 경로(저장소 밖)")
-    parser.add_argument("--settings", type=Path, default=None, help="회사 설정 JSON(eval_retrieval.py 와 같은 파일)")
+    parser.add_argument("--settings", type=Path, default=None, help="회사 설정 JSON(eval_retrieval.py 와 같은 파일). 없으면 재는 DB 의 값")
     parser.add_argument("--recompute", type=Path, default=None, help="기존 qa_eval.json 또는 qa_work.jsonl 오프라인 결정론 지표 재집계")
     return parser.parse_args(argv)
 
@@ -549,12 +553,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def main(work: Path, out: Path, ref_path: Path, *,
                ragas_export: Path | None = None, settings: Path | None = None,
                llm_approval: ApproveTransfer | None = None, approval_revision: str | None = None) -> int:
-    company = company_settings(settings)
+    reject_retired_env()
     cfg = Config.from_env({**os.environ, "SEARCH_MIN_MS": "0"})  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
     if not cfg.llm_url:
         raise SystemExit("LLM 공급자 주소가 없습니다")
     if ragas_export is not None:
         ragas_export = outside_repo(ragas_export).resolve()
+    company = await measured_settings(settings, cfg.database_url)
     data, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
     meta = load_meta(data)
     current_tag = {k: d["version_tag"] for k, d in meta.items()}
@@ -647,7 +652,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 retrieved.clear()
                 llm.last = None
                 t = time.perf_counter()
-                r, sent = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), company)
+                r, sent, too_few = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), company)
                 last_retrieved = retrieved[-1] if retrieved else None
                 if key not in done:
                     benchmark = bool(case["expected_doc_ids"]) and all(meta[d]["knowledge_pack"] == "benchmark"
@@ -660,8 +665,9 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                            # 현황 조회(찾지 않고 막음)뿐이라 그것은 R3 에서 빼고 따로 셈
                            "case_status": case_status,
                            "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
+                           "too_few_documents": too_few,
                            **inspect(r, last_retrieved, llm.last,
-                                     company["answer_evidence"].evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=sent)}
+                                     company.evidence.evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=sent)}
                     row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
                     row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,
                                                                                       case["expected_doc_ids"])

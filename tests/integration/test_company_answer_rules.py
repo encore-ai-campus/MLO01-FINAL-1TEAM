@@ -7,6 +7,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from eval_retrieval import measured_settings
 from fakes import FakeLLM
 from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from test_api_policy_settings import POLICIES_URL, _policy_audits
@@ -173,8 +174,8 @@ def test_the_cooperation_text_is_the_same_in_the_three_places(monkeypatch):
     asyncio.run(run())
 
 
-def test_the_intake_app_and_the_worker_start_beside_the_saved_settings(monkeypatch):
-    """둘은 이 설정을 읽지 않음. 저장된 줄이 있어도 시작 확인을 지나 다음 단계로 감."""
+def test_the_intake_app_the_worker_and_the_evaluation_meet_the_saved_settings(monkeypatch, tmp_path):
+    """접수 앱과 워커는 이 설정을 읽지 않음: 저장된 줄이 있어도 시작 확인을 지나 다음 단계로 감. 평가는 읽음."""
     async def stop(*args, **kwargs):
         raise Stop
 
@@ -194,4 +195,10 @@ def test_the_intake_app_and_the_worker_start_beside_the_saved_settings(monkeypat
                 with pytest.raises(Stop):
                     await start()
             assert await load_pipe_snapshot(db.owner)
+            # 평가도 파일을 주지 않으면 앱과 같은 값으로 잼
+            saved = await measured_settings(None, db.dsn("rag_app"))
+            assert (saved.source, saved.texts.insufficient, [c.piece for c in saved.evidence.checks]) == ("database", "회사 문구", ["distinct_documents"])
+            (tmp_path / "settings.json").write_text("{}")
+            given = await measured_settings(tmp_path / "settings.json", db.dsn("rag_app"))
+            assert given == (DEFAULTS["answer_evidence"], DEFAULTS["answer_texts"], "file")
     asyncio.run(run())

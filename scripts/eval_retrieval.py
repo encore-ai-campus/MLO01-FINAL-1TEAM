@@ -13,7 +13,8 @@
 EMBED_BASE_URL·EMBED_MODEL·EMBED_TIMEOUT_S 등(shared.config)
 사용: PYTHONPATH=apps python scripts/eval_retrieval.py [결과 경로(기본 eval/results/retrieval_eval.json)]
       [--snapshot 경로] [--embed-cache 경로] [--bench N] [--today YYYY-MM-DD] [--settings 경로]
---settings 는 회사 설정 파일({"answer_evidence": {…}, "answer_texts": {…}}, 안 적은 설정은 기본값). 결과의 config 에 적습니다.
+--settings 는 회사 설정 파일({"answer_evidence": {…}, "answer_texts": {…}}, 안 적은 설정은 기본값). 없으면 재는 DB 에 저장된 값을 씁니다.
+결과의 config 에 값과 어디서 읽었는지(`settings_from`)를 적습니다.
 결과·캐시·스냅샷에는 집계와 문항 ID 단위 값만 담습니다(질의·본문 없음). 캐시·스냅샷은 저장소 밖 경로만 허용합니다.
 """
 import argparse
@@ -29,6 +30,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from datetime import date, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import asyncpg
 import yaml
@@ -47,8 +49,9 @@ from rag_api.shared.config import Config
 from rag_shared.current_version import KST, today_kst
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_shared.policy.document_view import reader
-from rag_shared.policy_settings import DEFAULTS, parse_setting
+from rag_shared.policy_settings import DEFAULTS, parse_setting, read_policy, reject_retired_env
 from rag_shared.policy_settings.answer_evidence import AnswerEvidence
+from rag_shared.policy_settings.answer_texts import AnswerTexts
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
 from rag_shared.policy_settings.roles import DEFAULT_ROLES
 from rag_shared.policy.protection import Gate
@@ -63,18 +66,35 @@ _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 SETTINGS = ("answer_evidence", "answer_texts")  # 평가가 회사 값으로 받는 설정
 
 
-def company_settings(path: Path | None) -> dict:
-    """회사 설정 파일. 앱과 같은 검증을 거치고, 없거나 안 적은 설정은 기본값. eval_qa 도 씀."""
+class Company(NamedTuple):
+    evidence: AnswerEvidence
+    texts: AnswerTexts
+    source: str  # file(--settings) · database(재는 DB) · default(DB 를 쓰지 않음)
+
+
+def company_settings(path: Path | None) -> Company:
+    """회사 설정 파일. 앱과 같은 검증을 거치고, 없거나 안 적은 설정은 기본값."""
     raw = json.loads(path.read_text(encoding="utf-8")) if path else {}
     if unknown := sorted(raw.keys() - set(SETTINGS)):
         raise SystemExit(f"--settings 에 쓸 수 없는 설정: {unknown}")
-    return {key: parse_setting(key, raw[key]) if key in raw else DEFAULTS[key] for key in SETTINGS}
+    return Company(*(parse_setting(key, raw[key]) if key in raw else DEFAULTS[key] for key in SETTINGS), "file" if path else "default")
 
 
-def dumped(settings: dict) -> dict:
+async def measured_settings(path: Path | None, database_url: str) -> Company:
+    """재는 설정: 파일을 주면 그것, 아니면 앱처럼 그 DB 에 저장된 값(저장한 적이 없으면 기본값). eval_qa 도 씀."""
+    if path:
+        return company_settings(path)
+    conn = await asyncpg.connect(database_url)
+    try:
+        return Company(*[await read_policy(conn, key) for key in SETTINGS], "database")
+    finally:
+        await conn.close()
+
+
+def dumped(company: Company) -> dict:
     """결과의 `config` 에 적는 모양. 문구는 해시만: 결과에는 글을 담지 않음."""
-    texts = settings["answer_texts"].model_dump_json()
-    return {"answer_evidence": settings["answer_evidence"].model_dump(mode="json"), "answer_texts_sha": hashlib.sha256(texts.encode()).hexdigest()[:16]}
+    return {"answer_evidence": company.evidence.model_dump(mode="json"), "settings_from": company.source,
+            "answer_texts_sha": hashlib.sha256(company.texts.model_dump_json().encode()).hexdigest()[:16]}
 
 
 def outside_repo(path: Path) -> Path:
@@ -513,7 +533,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--bench-concurrency", type=int, default=1, help="--bench 동시 요청 수(기본 1)")
     parser.add_argument("--bench-with-laws", action="store_true", help="--bench 측정 시 관련 법령 채널 포함")
     parser.add_argument("--today", type=str, default=None, help="기준일 YYYY-MM-DD(기본 한국 오늘 날짜)")
-    parser.add_argument("--settings", type=Path, default=None, help="회사 설정 JSON(안 적은 설정은 기본값)")
+    parser.add_argument("--settings", type=Path, default=None, help="회사 설정 JSON(안 적은 설정은 기본값). 없으면 재는 DB 의 값")
     parser.add_argument("--recompute", type=Path, default=None, help="기존 retrieval_eval.json 오프라인 결정론 지표 재집계(DB 불필요)")
     parser.add_argument("--data-dir", type=Path, default=None, help="--recompute 시 정제본 메타 디렉터리(미지정 시 RAG_DATA_DIR)")
     return parser.parse_args(argv)
@@ -522,8 +542,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | None = None,
                bench: int = 0, bench_concurrency: int = 1, bench_with_laws: bool = False,
                today: date | None = None, settings: Path | None = None) -> None:
-    company = company_settings(settings)
-    evidence: AnswerEvidence = company["answer_evidence"]
+    reject_retired_env()  # 옛 이름으로 준 기준이 말없이 빠진 채 재지 않게
     cfg = Config.from_env({**os.environ, "SEARCH_MIN_MS": "0"})  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
     data_dir, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
     started = datetime.now(KST).isoformat(timespec="seconds")
@@ -550,6 +569,8 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
             warmup = False
         embedder = cached
 
+    company = await measured_settings(settings, cfg.database_url)
+    evidence = company.evidence
     pool, engine = await open_engine(cfg, embedder=embedder, warmup=warmup, today=today)
     stats = term_stats.current()
     in_force = await laws_in_force(pool, today) if snapshot is not None else set()
