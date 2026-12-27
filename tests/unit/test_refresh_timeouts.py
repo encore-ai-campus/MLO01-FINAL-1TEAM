@@ -61,7 +61,7 @@ def test_app_ontology_refresh_retries_after_a_stuck_connection(monkeypatch, capl
         seen.append(conn)
     monkeypatch.setattr(api_main.ontology, "reload_if_changed", reload)
     with caplog.at_level(logging.WARNING):
-        _run_until(api_main._refresh_ontology(HangingPool(), 0.01, 0.05), lambda: bool(seen))
+        _run_until(api_main._refresh_ontology(HangingPool(), 0.01, 0.05, api_main._nothing), lambda: bool(seen))
     assert len(_timeouts(caplog, "ontology.refresh_failed")) == 1
 
 

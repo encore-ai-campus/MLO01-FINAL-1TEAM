@@ -81,15 +81,18 @@ async def _refresh_term_stats(keyword_index: KeywordIndex, every_s: float, limit
                         extra={"event": "term_stats.refresh_failed", "code": type(e).__name__})
 
 
-async def _refresh_ontology(pool, every_s: float, limit_s: float, look_first: Callable[[Any], Awaitable[None]] | None = None) -> None:
+async def _nothing(conn) -> None:
+    """벡터 채널을 쓰지 않는 서버: 저장된 벡터의 모델을 볼 것이 없음."""
+
+
+async def _refresh_ontology(pool, every_s: float, limit_s: float, look_first: Callable[[Any], Awaitable[None]]) -> None:
     """온톨로지 지문을 ONTOLOGY_REFRESH_S 마다 읽어 올린 사전과 다르면 다시 올림(경계 계약 2.6). 워커 프로세스마다 돎: 사전은 프로세스 메모리.
     `look_first(conn)` 는 같은 주기에 먼저 볼 것(저장된 벡터의 모델). 실패 · 시간 초과(limit_s)여도 다음 주기에(예외 글은 남기지 않음: 종류만)."""
     while True:
         await asyncio.sleep(every_s)
         try:
             async with asyncio.timeout(limit_s), pool.acquire() as conn:
-                if look_first:
-                    await look_first(conn)
+                await look_first(conn)
                 await ontology.reload_if_changed(conn)
         except Exception as e:
             log.warning("사전 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
@@ -175,14 +178,13 @@ async def lifespan(app: FastAPI):
             snap = await load_app_snapshot(conn)
         embed_approval = policy.approval(app.state.llm_approval)
         if cfg.vector_channel_enabled and not await asyncio.to_thread(_embeds_as_promised, cfg, embed_reference, embed_approval, snap.active_pack):
-            embedder, look_at_model = ClosedEmbedder(), None
+            embedder, look_at_model = ClosedEmbedder(), _nothing
         else:
             raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
             embedder = PolicyCheckedEmbedder(raw_embedder, cfg, approve=embed_approval)
-            look_at_model = partial(follow_stored_model, embedder=embedder, reference_sha256=embed_reference.digest) if cfg.vector_channel_enabled else None
-        if look_at_model:
-            async with pool.acquire() as conn:
-                await look_at_model(conn)
+            look_at_model = partial(follow_stored_model, embedder=embedder, reference_sha256=embed_reference.digest) if cfg.vector_channel_enabled else _nothing
+        async with pool.acquire() as conn:
+            await look_at_model(conn)
         search = build_search(pool, embedder, cfg)
         await term_stats.refresh(search.keyword)
 
