@@ -13,10 +13,11 @@ from rag_api.knowledge import pairs
 from rag_api.knowledge.access import Keeper
 from rag_api.knowledge.candidate_lines import details, documents_of, summary
 from rag_api.knowledge.contracts import CandidateApproveRequest, CandidateListQuery, ConflictCreateRequest, ConflictResponse
-from rag_api.knowledge.tasks import decide, read_task, read_tasks, seen_sql, task_not_found
+from rag_api.knowledge.tasks import decide, read_candidate, read_tasks, seen_sql, task_not_found
 from rag_api.shared.clauses import clauses_in
 from rag_shared.knowledge_tasks import VERSION_PAIR
 from rag_shared.policy.document_view import can_view_version, view_sql
+from rag_shared.review_tasks import Decision
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
 
@@ -47,7 +48,7 @@ async def _shown(conn, keeper: Keeper, task: dict) -> tuple[ConflictCandidateDet
 
 async def get_candidate(keeper: Keeper, task_id: UUID) -> ConflictCandidateResponse:
     async with keeper.pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        task = await read_task(conn, keeper, VERSION_PAIR, task_id)
+        task = await read_candidate(conn, keeper, task_id)
         detail, opened = await _shown(conn, keeper, task)
     for read in opened.values():
         audit_later(keeper.pool, keeper.trace_id, keeper.ctx.user_id, read.detail(keeper.ctx, keeper.trace_id), keeper.ip, action="doc_view")
@@ -56,7 +57,7 @@ async def get_candidate(keeper: Keeper, task_id: UUID) -> ConflictCandidateRespo
 
 async def _undecided(conn, keeper: Keeper, task_id: UUID) -> tuple[dict, bool]:
     """잠근 후보와, 올린 판이 아직 검수 대기인지. 대기 판은 그 판의 머리말로도 볼 수 있어야 함."""
-    task = await read_task(conn, keeper, VERSION_PAIR, task_id, lock=True, waiting=True)
+    task = await read_candidate(conn, keeper, task_id, answering=True)
     if task["status"] != "pending":
         raise _conflict("CANDIDATE_DECIDED", "이미 답한 후보입니다.")
     sql, args = render(_WAITING_SQL, versions=[UUID(version) for version in task["payload"]["versions"].values()], where=view_sql(keeper.who.view))
@@ -73,9 +74,9 @@ async def approve_candidate(keeper: Keeper, task_id: UUID, body: CandidateApprov
         if waiting:
             raise _conflict("NOT_PUBLISHED", "올린 판이 아직 검수 대기입니다. 승인된 뒤에 등록할 수 있습니다.")
         clauses = body.clauses or await _clauses(conn, keeper, task)
-        asked = ConflictCreateRequest(doc_ids=task["payload"]["docs"], clauses=clauses, priority=body.priority, priority_doc_id=body.priority_doc_id)
-        conflict_id = await pairs.register(conn, keeper, asked, reason, task_id=task_id)
-        await decide(conn, keeper, task_id, "approved", reason)
+        asked = ConflictCreateRequest(doc_ids=task["payload"]["docs"], clauses=clauses, priority=body.priority, priority_doc_id=body.priority_doc_id, reason=reason)
+        conflict_id = await pairs.register(conn, keeper, asked, task_id=task_id)
+        await decide(conn, task_id, Decision("approved", keeper.ctx.user_id, reason))
         return await pairs.response(conn, keeper, conflict_id, warnings)
 
 
@@ -89,5 +90,5 @@ async def reject_candidate(keeper: Keeper, task_id: UUID, note: str | None) -> C
     note, warnings = keeper.checked(note)
     async with keeper.writing() as conn:
         await _undecided(conn, keeper, task_id)
-        await decide(conn, keeper, task_id, "rejected", note)
+        await decide(conn, task_id, Decision("rejected", keeper.ctx.user_id, note))
     return CandidateDecisionResponse(task_id=task_id, status="rejected", warnings=warnings, trace_id=keeper.trace_id)

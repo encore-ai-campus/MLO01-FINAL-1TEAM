@@ -6,9 +6,10 @@ from uuid import UUID
 from rag_api.knowledge.access import Depts, Keeper, lock_documents
 from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.errors import ApiError
-from rag_shared.knowledge_tasks import KIND
+from rag_shared.knowledge_tasks import KIND, VERSION_PAIR
 from rag_shared.policy.document_view import Viewer, view_sql
 from rag_shared.policy.protection_sql import derivable_sql
+from rag_shared.review_tasks import Decision
 from rag_shared.sql import Sql, render
 
 _TASKS_SQL = """
@@ -44,12 +45,12 @@ async def read_tasks(conn, seen: Sql, filters: Sql, tail: Sql = Sql("")) -> list
     return [_task(row) for row in await conn.fetch(sql, *args)]
 
 
-async def read_task(conn, keeper: Keeper, target_type: str, task_id: UUID, *, lock: bool = False, waiting: bool = False) -> dict:
+async def read_candidate(conn, keeper: Keeper, task_id: UUID, *, answering: bool = False) -> dict:
     """볼 수 있는 할 일 하나. `lock` 이면 문서를 먼저 잠그고(워커와 같은 차례) 할 일을 잠가 다시 읽음. 없거나 못 보는 것은 같은 404."""
-    seen = seen_sql(keeper.who.view, keeper.depts, waiting=waiting)
-    wanted = Sql("t.target_type = $? AND t.task_id = $?", (target_type, task_id))
+    seen = seen_sql(keeper.who.view, keeper.depts, waiting=answering)
+    wanted = Sql("t.target_type = $? AND t.task_id = $?", (VERSION_PAIR, task_id))
     rows = await read_tasks(conn, seen, wanted)
-    if rows and lock:
+    if rows and answering:
         await lock_documents(conn, rows[0]["payload"]["docs"])
         rows = await read_tasks(conn, seen, wanted, Sql("FOR UPDATE OF t"))
     if not rows:
@@ -61,5 +62,5 @@ def task_not_found() -> ApiError:
     return ApiError(404, "NOT_FOUND", "할 일을 찾을 수 없습니다.")
 
 
-async def decide(conn, keeper: Keeper, task_id: UUID, status: str, note: str | None) -> None:
-    await conn.execute(_DECIDE_SQL, task_id, status, keeper.ctx.user_id, note)
+async def decide(conn, task_id: UUID, decision: Decision) -> None:
+    await conn.execute(_DECIDE_SQL, task_id, *decision)

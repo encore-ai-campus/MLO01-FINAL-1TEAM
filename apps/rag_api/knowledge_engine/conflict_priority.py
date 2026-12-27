@@ -96,15 +96,12 @@ def can_be_each_own(a: Side, b: Side) -> bool:
 
 def rule_on(pair: Pair, default: Priority) -> Ruling:
     a, b = pair.sides
-    if pair.priority == "document":
-        return Ruling("document", pair.priority_doc_id)
-    if pair.priority == "ask_owner":
-        return Ruling("ask_owner")
-    if pair.priority == "each_own" and can_be_each_own(a, b) or pair.priority is None and not share_readers(vars(a), vars(b)):
+    if pair.priority in ("document", "ask_owner"):
+        return Ruling(pair.priority, pair.priority_doc_id)
+    chosen_own = pair.priority == "each_own"
+    if can_be_each_own(a, b) if chosen_own else not share_readers(vars(a), vars(b)):
         return Ruling("each_own")
-    if pair.priority == "each_own" and a.dept_owner == b.dept_owner:  # 정한 뒤에 소관이 같아짐
-        return Ruling("ask_owner")
-    rule = department_rule(a, b)
+    rule = None if chosen_own and a.dept_owner == b.dept_owner else department_rule(a, b)  # 정한 뒤에 소관이 같아졌으면 정해지지 않음
     if rule is None or default == "ask_owner":
         return Ruling("ask_owner")
     chosen = rule if default == "department" else next(side for side in pair.sides if side is not rule)
@@ -140,13 +137,19 @@ def for_llm(pair: Pair, policy: Policy) -> dict:
             "priority_rule": guidance(pair, policy)[1]}
 
 
+def _concerns(rule: Side | None, base: Set[str], present: Set[str]) -> bool:
+    """이 부서 세칙이 근거에 있거나, 세칙의 부서가 기준 부서인지. 가를 수 없으면 늘."""
+    if rule is None or rule.doc_id in present:
+        return True
+    return not base.isdisjoint({rule.dept_owner, *(rule.allowed_depts if rule.closed else ())})
+
+
 def to_show(graph: Mapping[str, Iterable[Pair]], base: Set[str], present: Set[str]) -> dict[frozenset, Pair]:
     """R2(qa 계획 3.6, 7차 회신 3절): 근거 문서의 쌍 가운데 낼 것. 부서 세칙이 근거(`present`)에 있거나 그 부서가 기준 부서(`base`)일 때.
     전사와 세칙을 가를 수 없는 쌍은 늘. 양쪽 문서가 모두 근거에 있으면 한 장, 전사 규정(없으면 번호가 앞인 문서)의 항목."""
     shown: dict[frozenset, Pair] = {}
     for pair in (pair for pairs in graph.values() for pair in pairs):
-        rule = department_rule(*pair.sides)
-        if rule is not None and rule.doc_id not in present and base.isdisjoint({rule.dept_owner, *(rule.allowed_depts if rule.closed else ())}):
+        if not _concerns(department_rule(*pair.sides), base, present):
             continue
         if pair.doc_ids not in shown or company_first(*pair.sides)[0] == pair.sides[0]:
             shown[pair.doc_ids] = pair

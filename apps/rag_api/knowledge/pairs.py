@@ -8,7 +8,7 @@
 """
 import json
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -151,7 +151,7 @@ async def _sides(conn, keeper: Keeper, doc_ids: Sequence[str]) -> tuple[Side, Si
 
 def _check_keeper(keeper: Keeper, sides: Sequence[Side], *, sets_priority: bool) -> None:
     kept = [keeper.keeps(side.dept_owner) for side in sides]
-    if not any(kept) or (sets_priority and not all(kept)):
+    if not (all(kept) if sets_priority else any(kept)):
         raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
 
 
@@ -189,9 +189,8 @@ def _values(pair: Pair) -> dict[str, Any]:
     return {"clauses": list(pair.clauses), "priority": pair.priority or "setting", "priority_doc_id": pair.priority_doc_id}
 
 
-def _detail(pair: Pair, conflict_id: UUID, op: str, before: dict | None, after: dict, reason: str | None) -> dict:
-    return {"op": op, "relation_type": CONFLICTS_WITH, "assertion_id": str(conflict_id), "doc_id": pair.sides[0].doc_id, "other_doc_id": pair.sides[1].doc_id,
-            "before": before, "after": after, "reason": reason}
+def _detail(pair: Pair, conflict_id: UUID, change: dict[str, Any]) -> dict:
+    return {"relation_type": CONFLICTS_WITH, "assertion_id": str(conflict_id), "doc_id": pair.sides[0].doc_id, "other_doc_id": pair.sides[1].doc_id, **change}
 
 
 async def _existing(conn, sides: Sequence[Side]) -> list:
@@ -201,8 +200,8 @@ async def _existing(conn, sides: Sequence[Side]) -> list:
                             *(side.doc_id for side in sides))
 
 
-async def register(conn, keeper: Keeper, body: ConflictCreateRequest, reason: str | None, *, task_id: UUID | None = None) -> UUID:
-    """부르는 쪽 트랜잭션 안의 등록. `task_id` 는 이것으로 답하는 충돌 후보."""
+async def register(conn, keeper: Keeper, body: ConflictCreateRequest, *, task_id: UUID | None = None) -> UUID:
+    """부르는 쪽 트랜잭션 안의 등록. `body.reason` 은 개인정보를 이미 본 글, `task_id` 는 이것으로 답하는 충돌 후보."""
     if body.doc_ids[0] == body.doc_ids[1]:
         raise invalid("doc_ids", "서로 다른 두 문서를 고르세요.")
     sides = await _sides(conn, keeper, body.doc_ids)
@@ -225,7 +224,7 @@ async def register(conn, keeper: Keeper, body: ConflictCreateRequest, reason: st
     decided = Decision("revoked", keeper.ctx.user_id)
     await close_rechecks(conn, [str(ids[0])], decided)
     await close_candidates_between(conn, [side.doc_id for side in sides], decided, but=task_id)
-    detail = _detail(pair, ids[0], "create", None, _values(pair), reason)
+    detail = _detail(pair, ids[0], {"op": "create", "before": None, "after": _values(pair), "reason": body.reason})
     await keeper.record(conn, "relation_update", detail | ({"task_id": str(task_id)} if task_id else {}))
     return ids[0]
 
@@ -233,7 +232,7 @@ async def register(conn, keeper: Keeper, body: ConflictCreateRequest, reason: st
 async def create_conflict(keeper: Keeper, body: ConflictCreateRequest) -> ConflictResponse:
     reason, warnings = keeper.checked(body.reason)
     async with keeper.writing() as conn:
-        return await response(conn, keeper, await register(conn, keeper, body, reason), warnings)
+        return await response(conn, keeper, await register(conn, keeper, body.model_copy(update={"reason": reason})), warnings)
 
 
 async def _locked(conn, keeper: Keeper, conflict_id: UUID) -> dict:
@@ -246,13 +245,20 @@ async def _locked(conn, keeper: Keeper, conflict_id: UUID) -> dict:
     return row
 
 
-async def _still_holds(conn, keeper: Keeper, row: dict, pair: Pair, reason: str | None) -> None:
+class Answer(NamedTuple):
+    pair: Pair
+    reason: str | None
+
+
+async def _still_holds(conn, keeper: Keeper, row: dict, answer: Answer) -> None:
     """쌍이 아직 맞다는 답: 바뀐 것을 저장하고, A급이었다가 꺼져 있으면 다시 켜고, 열린 "다시 확인"을 닫음. 바뀐 것이 없으면 감사도 없음."""
+    pair, reason = answer
     before, after = _values(row["pair"]) | {"is_active": row["is_active"]}, _values(pair) | {"is_active": True}
     changed = [key for key in after if before[key] != after[key]]
     if changed:
         await conn.execute(_UPDATE_SQL, [row["assertion_id"], row["mate_id"]], *_stored(pair), keeper.ctx.user_id)
-        await keeper.record(conn, "relation_update", _detail(pair, row["assertion_id"], "update", {key: before[key] for key in changed}, {key: after[key] for key in changed}, reason))
+        await keeper.record(conn, "relation_update", _detail(pair, row["assertion_id"], {
+            "op": "update", "before": {key: before[key] for key in changed}, "after": {key: after[key] for key in changed}, "reason": reason}))
     await close_rechecks(conn, [str(row["assertion_id"])], Decision("approved", keeper.ctx.user_id, reason))
 
 
@@ -266,7 +272,7 @@ async def update_conflict(keeper: Keeper, conflict_id: UUID, body: ConflictUpdat
         if body.priority is not None or body.priority_doc_id is not None:
             pair = _with_priority(pair.sides, pair.clauses, body)
         _check_keeper(keeper, pair.sides, sets_priority=(pair.priority, pair.priority_doc_id) != (row["pair"].priority, row["pair"].priority_doc_id))
-        await _still_holds(conn, keeper, row, pair, reason)
+        await _still_holds(conn, keeper, row, Answer(pair, reason))
         return await response(conn, keeper, conflict_id, warnings)
 
 
@@ -274,7 +280,7 @@ async def confirm_conflict(keeper: Keeper, conflict_id: UUID, note: str | None) 
     note, warnings = keeper.checked(note)
     async with keeper.writing() as conn:
         row = await _locked(conn, keeper, conflict_id)
-        await _still_holds(conn, keeper, row, row["pair"], note)
+        await _still_holds(conn, keeper, row, Answer(row["pair"], note))
         return await response(conn, keeper, conflict_id, warnings)
 
 
