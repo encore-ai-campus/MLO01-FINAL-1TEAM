@@ -661,9 +661,10 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     if ragas_export is not None:
         ragas_export.parent.mkdir(parents=True, exist_ok=True)
         if ragas_export.exists():
-            for line in ragas_export.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    exported_keys.add(json.loads(line)["key"])
+            for row in (json.loads(line) for line in ragas_export.read_text(encoding="utf-8").splitlines() if line.strip()):
+                if (row.get("config_sha"), row.get("model_sha256")) != (config_sha, trial.sha256):  # 건너뛰면 그 답을 이 모델의 것으로 채점함
+                    raise SystemExit(f"{ragas_export} 은 다른 모델이나 설정의 답입니다. 새 경로를 주세요")
+                exported_keys.add(row["key"])
 
     cases = [c for c in cases if ids is None or c["id"] in ids]
     if ids and (unknown := sorted(ids - {c["id"] for c in cases})):
@@ -743,12 +744,14 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                     row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
                     row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,
                                                                                       case["expected_doc_ids"])
+                    if trial.ranker:
+                        row["model"] = used.take()
                     f.write(json.dumps(row, ensure_ascii=False) + "\n")
                     f.flush()
                     done[key] = row
                 if need_export and key not in exported_keys:
                     export_f.write(json.dumps(build_ragas_record(
-                        key, case, r, trail, meta, condition=company.tuning.expansion.mode, calls=llm.calls, config_sha=config_sha, dry=dry), ensure_ascii=False) + "\n")
+                        key, case, r, trail, meta, condition=company.tuning.expansion.mode, calls=llm.calls, config_sha=config_sha, dry=dry) | {"model_sha256": trial.sha256}, ensure_ascii=False) + "\n")
                     export_f.flush()
                     exported_keys.add(key)
                 if not dry:
@@ -760,6 +763,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         print(json.dumps({"condition": company.tuning.expansion.mode, "questions": sum(planned.values()), **planned, "입력 토큰 어림": llm.tokens}, ensure_ascii=False))
         return 0
     summary = summarize(list(done.values()), ref, graph_ref=graph_ref)
+    used.put_back(done.values())
     summary |= used.summary()
     summary["rag_ok"] = summary["ok"]
     summary["ok"] = summary["rag_ok"] and summary["provider_validation"]["ok"]

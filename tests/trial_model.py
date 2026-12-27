@@ -39,5 +39,5 @@ def chosen(champion: ModelRef | None = None, shadow: ModelRef | None = None) -> 
 async def register(conn, text: str, version: int = 1, *, slot: str = "ranking", kind: str = "inline", passed: bool = True) -> ModelRef:
     """관문을 지난 것처럼 표에 바로 넣음."""
     made = ref(text, version)
-    await conn.execute(INSERT, slot, version, kind, text, made.sha256, f"{version:032x}", json.dumps({"passed": passed}))
+    await conn.execute(INSERT, slot, version, kind, text, made.sha256, f"{version:032x}", json.dumps({"passed": passed, "checks": [{"name": "trial", "ok": passed}]}))
     return made

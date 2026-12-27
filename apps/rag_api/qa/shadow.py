@@ -38,5 +38,5 @@ def _scores(trail: AnswerTrail, ranker: ranking.Ranker) -> list[list[float]]:
     if any(result.status.is_fallback for result in results):
         raise Unusable("channel")
     if not all(derivable(chunk.doc.security_level) for result in results for chunk in result.chunks):  # 등급을 모르는 것도
-        raise Unusable("grade_a")
+        raise Unusable("grade")
     return [ranking.scores(ranker, result.chunks) for result in results]

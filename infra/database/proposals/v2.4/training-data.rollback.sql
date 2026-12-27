@@ -1,4 +1,5 @@
 -- Undo 20261228_06. To stop only, store training_data with enabled false: labeled answers past keep_days go the next night.
+-- Order when undoing more than one: training-data (06), model-gate (05), answer-label (04), model-artifact (03).
 -- Run after PIPE is back on the older release. The labels in the reports stay.
 CREATE OR REPLACE FUNCTION public.fn_purge_answer_runs()
 RETURNS INT

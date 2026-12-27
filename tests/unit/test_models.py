@@ -18,6 +18,7 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import Ranker
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.settings import models
+from rag_shared import metrics
 from rag_shared.models import inline, store
 from rag_shared.models.inline import Unusable, parse, score
 from rag_shared.models.slots import SLOTS, Features, Slot
@@ -44,17 +45,22 @@ def test_a_model_adds_its_weights_and_the_leaf_of_every_tree():
     model_text(features=["RRF", "b", "c", "d"]), model_text(features=["IT-FIN-008", "b", "c", "d"]), model_text(features=["rrf\n", "b", "c", "d"]), model_text(features=["a", "a", "c", "d"]),
     model_text(trained_with={"embedding": "kure"}), model_text(slot="Ranking"),
     tree_model([]), tree_model([[0, 1.0, 0, 1], LEAF]), tree_model([[0, 1.0, 1, 2], [0, 1.0, 1, 2], LEAF]), tree_model([[0, 1.0, 1, 5], LEAF]), tree_model([[4, 1.0, 1, 2], LEAF, LEAF]),
-    tree_model([[0, 1.0, 1], LEAF]), tree_model([[-1, 1.0, 1, 2], LEAF, LEAF]), tree_model(*[[LEAF]] * (inline.MAX_TREES + 1)),
-    tree_model([LEAF] * (inline.MAX_NODES + 1)), model_text(slot="a" * (inline.MAX_BYTES + 1))])
+    tree_model([[0, 1.0, 1], LEAF]), tree_model([[-1, 1.0, 1, 2], LEAF, LEAF]), 
+    tree_model([LEAF] * (inline.MAX_NODES + 1)), tree_model(*[[LEAF]] * (inline.MAX_NODES + 1)), model_text(slot="a" * (inline.MAX_BYTES + 1))])
 def test_a_model_that_could_loop_or_carry_text_is_refused(text):
     with pytest.raises(ValueError):
         parse(text)
 
 
-@pytest.mark.parametrize("rows", [[[1, 1, 1]], [[1, 1, 1, float("nan")]], [[1, 1, 1, None]], [["1", 1, 1, 1]], [[1e308, 1, 1, 1]]])
+@pytest.mark.parametrize("rows", [[[1, 1, 1, float("nan")]], [[1, 1, 1, None]], [["1", 1, 1, 1]], [[1e308, 1, 1, 1]]])
 def test_one_value_that_is_not_a_number_stops_the_whole_question(rows):
     with pytest.raises(Unusable, match="not_finite"):
         score(parse(model_text(weights=[1e10, 0, 0, 0])), [[1, 1, 1, 1], *rows], time.monotonic())
+
+
+def test_a_row_of_another_length_is_a_wrong_feature_function():
+    with pytest.raises(Unusable, match="features"):
+        score(parse(model_text()), [[1, 1, 1, 1], [1, 1, 1]], time.monotonic())
 
 
 def test_the_largest_allowed_model_fits_in_the_limit_and_a_slow_one_is_cut():
@@ -236,3 +242,26 @@ def test_a_changed_dictionary_is_only_told(monkeypatch, caplog):
 
 def test_the_product_has_no_model():
     assert SLOTS.keys() == {"ranking"} and SLOTS["ranking"].features is None and DEFAULTS["model_ranking"].model_dump() == {"champion": None, "shadow": None}
+
+
+def in_use():
+    return next(s.value for s in metrics.MODEL_INFO.collect()[0].samples if s.labels["slot"] == "ranking")
+
+
+def test_the_number_and_the_log_say_the_rule_while_the_rule_answers(monkeypatch, caplog):
+    """쓰는 것처럼 보이는데 모든 질문이 규칙인 때: 특징이 코드에 없음, 찾는 값이 배운 때와 다름."""
+    text = model_text()
+    state, table = state_of(champion=ref(text)), Table(v1=text)
+    told = lambda: [(r.event, r.code) for r in caplog.records if getattr(r, "event", None) == "model.unusable"]
+    assert follow(state, table)[0] is None and in_use() == 0 and told() == [("model.unusable", "features")]
+    open_slot(monkeypatch)
+    follow(state, table)
+    assert in_use() == 1 and models.not_used(state) == []
+    before = state.settings_snapshot
+    state.settings_snapshot = settings_snapshot(model_ranking=before.model_ranking, search_tuning=tuned(fusion__rrf_k=30))
+    for _ in range(3):  # 갱신마다 되풀이하지 않음
+        follow(state, table)
+    assert in_use() == 0 and told()[1:] == [("model.unusable", "tuning")] and models.not_used(state) == ["WARN:MODEL_NOT_USED:model_ranking:champion:tuning"]
+    state.settings_snapshot = before
+    follow(state, table)
+    assert in_use() == 1 and models.not_used(state) == []

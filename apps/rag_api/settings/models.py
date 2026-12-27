@@ -31,21 +31,35 @@ async def follow(state, conn) -> None:
     now = {}
     for slot, ref in _wanted(state.settings_snapshot):
         before = held.get((slot, ref))
-        after = now[slot, ref] = before if before and before.model else await _read(conn, slot, ref)
-        if after.reason and after.reason != (before and before.reason):
-            log.warning("모델을 쓰지 못함: %s 판 %d(%s)", slot, ref.version, after.reason, extra={"event": "model.unusable", "key": setting_key(slot), "version": ref.version, "code": after.reason})
+        now[slot, ref] = before if before and before.model else await _read(conn, slot, ref)
     wanted = set(_wanted(state.settings_snapshot))  # 읽는 사이 더 새 설정이 적용됐으면 그쪽이 읽은 것을 지우지 않음
     good = {key: h for key, h in getattr(state, "models", {}).items() if h.model}
     state.models = {key: h for key, h in {**now, **good}.items() if key in wanted}
-    _show_versions(state)
+    _tell_what_answers(state)
     _tell_if_the_dictionary_changed(state)
 
 
-def _show_versions(state) -> None:
+def _tell_what_answers(state) -> None:
+    """고른 판마다 쓰지 못하는 까닭을 둠(`not_used`). 지표는 실제로 답하는 판이라 규칙이면 0, 경고는 까닭이 바뀔 때 한 번."""
+    before = getattr(state, "models_not_used", {})
+    state.models_not_used = now = {}
     for slot in slots_in("server"):
-        champion = getattr(state.settings_snapshot, setting_key(slot)).champion
-        held = state.models.get((slot, champion))
-        metrics.model_in_use(slot, champion.version if held and held.model else 0)
+        choice = getattr(state.settings_snapshot, setting_key(slot))
+        for role in ROLES:
+            if ref := getattr(choice, role):
+                try:
+                    _ready(state, state.settings_snapshot, ref)
+                except Unusable as e:
+                    now[slot, role] = ref, e.reason
+        for ref, reason in dict.fromkeys(now[key] for key in now if key[0] == slot):
+            if (ref, reason) not in before.values():
+                log.warning("모델을 쓰지 못함: %s 판 %d(%s)", slot, ref.version, reason, extra={"event": "model.unusable", "key": setting_key(slot), "version": ref.version, "code": reason})
+        metrics.model_in_use(slot, choice.champion.version if choice.champion and (slot, "champion") not in now else 0)
+
+
+def not_used(state) -> list[str]:
+    """저장 응답의 경고: 골랐지만 지금 쓰지 못하는 모델과 까닭(`REASONS`)."""
+    return [f"WARN:MODEL_NOT_USED:{setting_key(slot)}:{role}:{reason}" for (slot, role), (_, reason) in state.models_not_used.items()]
 
 
 async def _read(conn, slot: str, ref: ModelRef) -> Held:
@@ -71,24 +85,29 @@ def _tell_if_the_dictionary_changed(state) -> None:
             log.warning("용어 사전이 모델이 배운 때와 다름(계속 씀): %s 판 %d", slot, ref.version, extra={"event": "model.dictionary_changed", "key": setting_key(slot), "version": ref.version})
 
 
+def _ready(state, snapshot, ref: ModelRef) -> ranking.Ranker | None:
+    held = getattr(state, "models", {}).get((ranking.SLOT, ref), Held(ref, reason="missing"))
+    return ranking.ready(held, state.engine.cfg.embed_model, snapshot.search_tuning)
+
+
 def ranker(state, snapshot, role: str) -> ranking.Ranker | None:
     """이 요청이 쓸 `ranking` 모델. `role` 은 champion · shadow. 고르지 않았거나 지금 쓸 수 없으면 None(규칙)."""
     ref = getattr(snapshot.model_ranking, role) if snapshot is not None else None
     if ref is None:
         return None
-    held = getattr(state, "models", {}).get((ranking.SLOT, ref), Held(ref, reason="missing"))
     try:
-        return ranking.ready(held, state.engine.cfg.embed_model, snapshot.search_tuning)
+        return _ready(state, snapshot, ref)
     except Unusable as e:
         metrics.model_skipped(ranking.SLOT, e.reason, shadow=role == "shadow")
         return None
 
 
-REFUSED = {"missing": "표에 없는 판입니다.", "not_passed": "관문을 통과하지 않은 판입니다.", "hash": "모델 파일의 해시가 다릅니다.", "format": "읽을 수 없는 모델입니다."}
+REFUSED = {"missing": "표에 없는 판입니다.", "not_passed": "관문을 통과하지 않은 판입니다.", "hash": "모델 파일의 해시가 다릅니다.", "format": "읽을 수 없는 모델입니다.",
+           "features": "모델이 보는 숫자가 이 서버의 코드와 다릅니다."}
 
 
 async def check_saved(conn, key: str, value: dict) -> None:
-    """자리의 설정에 적은 판이 그 자리에 등록되어 관문을 지났는지. 다른 자리의 판은 이 자리의 표에 없는 판. 그림자로 얼마나 돌았는지는 막지 않음:
+    """자리의 설정에 적은 판이 그 자리에 등록되어 관문을 지났고 이 코드의 특징으로 도는지. 다른 자리의 판은 이 자리의 표에 없는 판. 그림자로 얼마나 돌았는지는 막지 않음:
     승인하는 사람이 정하고, 막으면 기록이 지워진 뒤 앞 판으로 되돌리지 못함."""
     slot = slot_of(key)
     if slot is None:
@@ -100,6 +119,7 @@ async def check_saved(conn, key: str, value: dict) -> None:
             held = await store.load(conn, slot, ModelRef(**value[role]))
         except (asyncpg.UndefinedTableError, asyncpg.InsufficientPrivilegeError):
             raise ApiError(503, "SERVICE_UNAVAILABLE", "모델을 두는 표가 아직 서버 DB 에 없습니다.") from None
-        if held.reason:
+        reason = held.reason or (None if store.features_fit(slot, held.model) else "features")
+        if reason:
             field = f"value.{role}"
-            raise ApiError(422, "VALIDATION_FAILED", f"{field}: {REFUSED[held.reason]}", {"field": field})
+            raise ApiError(422, "VALIDATION_FAILED", f"{field}: {REFUSED[reason]}", {"field": field})

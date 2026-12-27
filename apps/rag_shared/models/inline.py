@@ -1,6 +1,6 @@
 """앱 안에서 계산하는 모델: 곱해서 더한 것(`weights`)과 나무들의 합. JSON 만 받아 읽는 동안 코드가 실행되지 않음.
 
-도는 계산은 도중에 끊을 수 없으므로 크기를 읽을 때 막고(나무와 마디의 수, 자식 번호가 부모보다 커서 돌지 않음), 후보마다 시계를 봄.
+도는 계산은 도중에 끊을 수 없으므로 크기를 읽을 때 막고(마디의 수, 자식 번호가 부모보다 커서 돌지 않음), 후보마다 시계를 봄.
 """
 import math
 import time
@@ -12,7 +12,7 @@ from pydantic import Field, StrictInt, StringConstraints, field_validator, model
 from rag_shared.policy.who import PolicyModel
 
 MAX_BYTES = 1024 * 1024  # DB CHECK(증분 20261228_03)와 같음
-MAX_TREES, MAX_NODES = 500, 20_000
+MAX_NODES = 20_000  # 나무 모두를 더해
 LIMIT_S = 0.05  # 한 번의 계산. 앱을 지키는 값이라 설정이 아님: 관문이 허용하는 계산 시간의 위 끝과 같음
 
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
@@ -39,10 +39,10 @@ class TrainedWith(PolicyModel):
 
 class InlineModel(PolicyModel):
     slot: Name
-    features: Annotated[tuple[Name, ...], Field(min_length=1, max_length=200)]
+    features: Annotated[tuple[Name, ...], Field(min_length=1)]
     base: Number = 0.0
     weights: tuple[Number, ...] = ()  # 비었으면 나무만
-    trees: Annotated[tuple[Tree, ...], Field(max_length=MAX_TREES)] = ()
+    trees: tuple[Tree, ...] = ()
     trained_with: TrainedWith
 
     @field_validator("features")
@@ -86,7 +86,9 @@ def score(model: InlineModel, rows: Sequence[Sequence[float]], started: float, l
     """줄마다의 점수. 하나라도 숫자가 아니거나 `started`(단조 시계)부터 시간을 넘으면 `Unusable`."""
     out = []
     for row in rows:
-        if len(row) != len(model.features) or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in row):
+        if len(row) != len(model.features):
+            raise Unusable("features")
+        if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in row):
             raise Unusable("not_finite")
         total = model.base + sum(w * v for w, v in zip(model.weights, row)) + sum(_leaf(tree, row) for tree in model.trees)
         if not math.isfinite(total):

@@ -53,11 +53,12 @@ def lab(monkeypatch, capsys, tmp_path):
                 if enabled:
                     await db.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('training_data', '{\"enabled\": true}')")
 
-                async def answer(run, question="출장비 한도는 얼마인가요", label="sufficient", useful=None):
+                async def answer(run, question="출장비 한도는 얼마인가요", label="sufficient", useful=None, golden=False):
                     trace = f"qa-{uuid4().hex}"
                     await db.owner.execute("INSERT INTO answer_run VALUES ($1, now(), $2::jsonb)", trace, json.dumps(run))
-                    await db.owner.execute("INSERT INTO answer_feedback (query_text, answer_snapshot, feedback_type, trace_id, evidence_label, useful_chunk_ids, labeled_at) VALUES ($1, '비밀 답변', 'like', $2, $3, $4, now())",
-                                           question, trace, label, useful)
+                    await db.owner.execute("INSERT INTO answer_feedback (query_text, answer_snapshot, feedback_type, trace_id, evidence_label, useful_chunk_ids, labeled_at, is_golden_candidate) VALUES ($1, '비밀 답변', 'like', $2, $3, $4, now(), $5)",
+                                           question, trace, label, useful, golden)
+                    return trace
                 await work(db.owner, caller(db, monkeypatch, capsys), answer, made)
         asyncio.run(go())
     return run
@@ -73,7 +74,7 @@ def test_the_labeled_answers_become_numbers_in_groups(lab):
         assert (manifest["answers"], manifest["groups"], manifest["rows"], manifest["with_useful_chunks"], manifest["grade_a"]) == (4, 3, 7, 3, 0) and manifest["labels"] == {"insufficient": 1, "partial": 3}
         assert manifest["trained_with"] == {"embedding": trained_with.of_embedding(EMBED), "search_tuning": trained_with.of_tuning(DEFAULTS["search_tuning"]), "dictionary": trained_with.of_dictionary([tuple(r) for r in await owner.fetch(training.TERMS_SQL)])}
         assert manifest["versions"] == {"code": "c0de", "prompt": "p", "dictionary": "v1", "embedding": EMBED, "data": "2026-12-27T10:00:00+09:00", "policy": manifest["versions"]["policy"]}
-        assert {(r["handed"], r["useful"], r["cosine"], r["keyword_rank"]) for r in rows if r["label"] == "partial"} == {(True, False, 0.5, 1), (False, True, None, 2)}
+        assert {(r["handed"], r["useful"], r["cosine"], r["keyword_rank"]) for r in rows if r["label"] == "partial"} == {(True, None, 0.5, 1), (False, True, None, 2)}
         assert {r["useful"] for r in rows if r["label"] == "insufficient"} == {None}
         assert len({r["group"] for r in rows if r["label"] == "partial"}) == 2 and set(rows[0]) == set(training.COLUMNS)
         # 글 · 번호 · 사람이 자료와 설명서에 없음
@@ -85,8 +86,8 @@ def test_the_labeled_answers_become_numbers_in_groups(lab):
 
 
 @pytest.mark.parametrize("why, run", [
-    ("grade_a_or_unknown", run_of(chunk("C1"), chunk("A1"))), ("grade_a_or_unknown", run_of(chunk("C1"), chunk("D1", grade="A"))), ("grade_a_or_unknown", run_of(chunk("C1", grade=None))),
-    ("grade_a_or_unknown", run_of(chunk("C1"), chunk("GONE", grade="C"))), ("grade_a_or_unknown", run_of(chunk("C1"), first="A1")), ("grade_b", run_of(chunk("C1"), chunk("B1"))), ("grade_b", run_of(chunk("C1", grade="B"))),
+    ("grade", run_of(chunk("C1"), chunk("A1"))), ("grade", run_of(chunk("C1"), chunk("D1", grade="A"))), ("grade", run_of(chunk("C1", grade=None))),
+    ("grade", run_of(chunk("C1"), chunk("GONE", grade="C"))), ("grade", run_of(chunk("C1"), first="A1")), ("grade", run_of(chunk("C1"), chunk("B1"))), ("grade", run_of(chunk("C1", grade="B"))),
     ("channel_failed", run_of(chunk("C1"), fallback=True)), ("channel_failed", run_of()), ("other_settings", run_of(chunk("C1"), embedding="other")), ("other_settings", run_of(chunk("C1"), policy={"search_tuning": 9}))])
 def test_an_answer_that_may_not_or_cannot_teach_is_left_out_whole(lab, capsys, why, run):
     async def work(owner, call, answer, made):
@@ -107,7 +108,7 @@ def test_a_document_that_became_grade_a_after_the_answer_is_left_out(lab):
         await answer(run_of(chunk("C2")))
         await owner.execute("UPDATE document SET security_level = 'A', allowed_depts = ARRAY['FIN'] WHERE doc_id = 'C1'")
         assert await call("build_training_data") == (jobs.OK, 1, 0)
-        assert made()[0]["left_out"] == {"grade_a_or_unknown": 1}
+        assert made()[0]["left_out"] == {"grade": 1}
     lab(work)
 
 
@@ -122,6 +123,64 @@ def test_answers_found_with_the_same_values_count_whatever_the_number_of_the_set
             await answer(run_of(chunk("C1"), policy={"search_tuning": version}))
         await owner.execute("INSERT INTO system_setting (setting_key, setting_value, version) VALUES ('search_tuning', $1::jsonb, 3)", json.dumps(values[3]))
         assert await call("build_training_data") == (jobs.OK, 2, 0) and made()[0]["left_out"] == {"other_settings": 1}
+    lab(work)
+
+
+def test_a_value_in_use_counts_after_its_audit_has_left_the_database(lab):
+    async def work(owner, call, answer, made):
+        base = DEFAULTS["search_tuning"].model_dump(mode="json")
+        await owner.execute("INSERT INTO system_setting (setting_key, setting_value, version) VALUES ('search_tuning', $1::jsonb, 5)", json.dumps(base | {"fusion": base["fusion"] | {"rrf_k": 30}}))
+        await answer(run_of(chunk("C1"), policy={"search_tuning": 5}))
+        await answer(run_of(chunk("C1"), policy={"search_tuning": 4}))  # 그때의 값을 모름
+        assert await call("build_training_data") == (jobs.OK, 1, 0) and made()[0]["left_out"] == {"other_settings": 1}
+    lab(work)
+
+
+@pytest.mark.parametrize("useful, seen", [
+    (["C1::v1.0::c001"], [True, None, None]), ([], [False, False, False]), (None, [None, None, None]),
+    (["C2::v1.0::c001"], [None, None, None]),  # 앞의 찾기에만 있던 조각
+    (["", "C1::v1.0::c001"], [True, None, None])])  # 한 검수자는 고르고, 그것을 못 여는 검수자는 없다고 함
+def test_only_what_the_reviewer_said_is_taught(lab, useful, seen):
+    async def work(owner, call, answer, made):
+        await answer(run_of(chunk("C1"), chunk("D1", 2), chunk("C1", 3)), useful=useful)
+        assert await call("build_training_data") == (jobs.OK, 1, 0)
+        manifest, rows, _ = made()
+        assert [r["useful"] for r in rows] == seen
+        assert (manifest["with_useful_chunks"], manifest["rows_not_judged"], manifest["useful_null"]) == (int(seen != [None] * 3), seen.count(None), "not_judged")
+    lab(work)
+
+
+def test_what_is_measured_with_is_not_taught(lab):
+    """Golden 후보인 신고의 답변과, 그 질문을 그대로 물은 다른 답변."""
+    async def work(owner, call, answer, made):
+        trace = await answer(run_of(chunk("C1")), "외주 대금 정산 기한", golden=True)
+        await owner.execute("INSERT INTO answer_feedback (query_text, answer_snapshot, feedback_type, trace_id, evidence_label, labeled_at) VALUES ('같은 답변의 다른 신고', '답', 'like', $1, 'partial', now() + interval '1 hour')", trace)
+        await answer(run_of(chunk("C1")), "외주 대금 정산 기한")
+        await answer(run_of(chunk("C2")), "휴가")
+        assert await call("build_training_data") == (jobs.OK, 1, 0) and made()[0]["left_out"] == {"golden": 2}
+    lab(work)
+
+
+JOIN = """
+WITH taught AS (SELECT t.question, to_jsonb(t) - 'question' AS rest FROM fn_training_answers() t),
+named AS (SELECT question, (SELECT array_agg(DISTINCT m[1]) FROM regexp_matches(rest::text, '([A-Z0-9-]+)::v', 'g') m) AS docs FROM taught)
+SELECT question, a.actor_user_id FROM named JOIN auth_audit_log a ON a.action = 'qa_answer'
+    AND named.docs @> (SELECT array_agg(d ->> 'doc_id') FROM jsonb_array_elements(a.detail_json -> 'docs') d)
+"""
+
+
+def test_the_job_account_cannot_join_a_question_to_a_person(lab):
+    """이 계정은 감사를 읽음: 답변마다의 문서 묶음이 있으면 누가 물었는지 나옴."""
+    async def work(owner, call, answer, made):
+        await answer(run_of(chunk("C1"), chunk("D1"), evidence=["C1::v1.0::c001"]), useful=["C1::v1.0::c001"])
+        await owner.execute("INSERT INTO auth_audit_log (action, actor_user_id, detail_json) SELECT 'qa_answer', user_id, $1::jsonb FROM user_account LIMIT 1", json.dumps({
+            "trace_id": f"qa-{uuid4().hex}", "answered_at": "2026-12-27T10:00:00.000+09:00", "result": "answered", "llm": "local",
+            "docs": [{"doc_id": "C1", "version_id": str(uuid4()), "security_level": "C", "shown": True, "sent": True}]}))
+        await owner.execute("SET ROLE rag_pipeline")
+        assert await owner.fetch(JOIN) == []
+        given = await owner.fetchval("SELECT to_jsonb(t)::text FROM fn_training_answers() t")
+        await owner.execute("RESET ROLE")
+        assert not [w for w in ("::", "C1", "D1", "qa-", "chunk_id") if w in given]
     lab(work)
 
 
@@ -150,7 +209,7 @@ def test_the_job_account_reads_neither_table(lab):
         for table in ("answer_run", "answer_feedback"):
             with pytest.raises(asyncpg.InsufficientPrivilegeError):
                 await owner.fetch(f"SELECT 1 FROM {table}")
-        assert [dict(r).keys() for r in await owner.fetch("SELECT * FROM fn_training_answers()")] == [{"question", "evidence_label", "useful_chunk_ids", "evidence", "attempts", "versions"}]
+        assert [dict(r).keys() for r in await owner.fetch("SELECT * FROM fn_training_answers()")] == [{"question", "evidence_label", "golden", "strategy", "is_fallback", "levels", "candidates", "versions"}]
         await owner.execute("RESET ROLE")
     lab(work)
 

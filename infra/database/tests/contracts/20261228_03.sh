@@ -38,7 +38,7 @@ CREATE FUNCTION pg_temp.row(p_change jsonb DEFAULT '{}') RETURNS text LANGUAGE s
     SELECT format('INSERT INTO public.model_artifact (slot, version, kind, content, sha256, mlflow_run_id, gate, trained_with) VALUES (%L, %L, %L, %L, %L, %L, %L, %L)',
                   v ->> 'slot', v ->> 'version', v ->> 'kind', v ->> 'content', coalesce(v ->> 'sha256', encode(sha256(convert_to(v ->> 'content', 'UTF8')), 'hex')),
                   v ->> 'run', v ->> 'gate', v ->> 'trained_with')
-    FROM (SELECT '{"slot": "ranking", "version": 1, "kind": "inline", "content": "{\"a\": 1}", "run": "0123456789abcdef0123456789abcdef", "gate": {"passed": true}, "trained_with": {}}'::jsonb || p_change AS v) d
+    FROM (SELECT '{"slot": "ranking", "version": 1, "kind": "inline", "content": "{\"a\": 1}", "run": "0123456789abcdef0123456789abcdef", "gate": {"passed": true, "checks": [{"ok": true}]}, "trained_with": {}}'::jsonb || p_change AS v) d
 $f$;
 CREATE FUNCTION pg_temp.setting(p_value jsonb) RETURNS text LANGUAGE sql AS $f$
     SELECT format('INSERT INTO public.system_setting (setting_key, setting_value) VALUES (''model_ranking'', %L) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value', p_value)
@@ -47,7 +47,7 @@ SET LOCAL ROLE rag_pipeline;
 SELECT pg_temp.expect(pg_temp.row(v), '') FROM (VALUES ('{}'::jsonb), ('{"slot": "salary_test", "kind": "served"}'), ('{"gate": {"passed": false}}'), ('{"content": "{\"a\": \"가\"}"}')) AS ok(v);
 SELECT pg_temp.expect(pg_temp.row(v), '23514') FROM (VALUES
     ('{"slot": "Ranking"}'::jsonb), ('{"slot": "a b"}'), ('{"version": 0}'), ('{"kind": "pickle"}'), ('{"content": "[1]"}'), ('{"content": "not json"}'), ('{"content": "{\"a\": 1, \"a\": 2}"}'),
-    ('{"sha256": "0000000000000000000000000000000000000000000000000000000000000000"}'), ('{"run": "x"}'), ('{"gate": {}}'), ('{"gate": {"passed": "true"}}'), ('{"gate": []}'), ('{"trained_with": []}'),
+    ('{"sha256": "0000000000000000000000000000000000000000000000000000000000000000"}'), ('{"run": "x"}'), ('{"gate": {}}'), ('{"gate": {"passed": true}}'), ('{"gate": {"passed": true, "checks": []}}'), ('{"gate": {"passed": true, "checks": [{"ok": true}, {"ok": false}]}}'), ('{"gate": {"passed": true, "checks": [{}]}}'), ('{"gate": {"passed": "true"}}'), ('{"gate": []}'), ('{"trained_with": []}'),
     (jsonb_build_object('content', '{"a": "' || repeat('x', 1048576) || '"}'))) AS bad(v);
 DO $$ BEGIN EXECUTE pg_temp.row(); END $$;
 SELECT pg_temp.expect(pg_temp.row(), '23505');

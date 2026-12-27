@@ -59,7 +59,7 @@ def test_agreement_is_about_the_chunks_handed_over_not_their_order(monkeypatch):
 
 
 @pytest.mark.parametrize("reason, results", [
-    ("shadow_grade_a", [t.result(OPEN), t.result(FOUND)]), ("shadow_grade_a", [t.result([dataclasses.replace(OPEN[0], doc=dataclasses.replace(OPEN[0].doc, security_level=None))])]),
+    ("shadow_grade", [t.result(OPEN), t.result(FOUND)]), ("shadow_grade", [t.result([dataclasses.replace(OPEN[0], doc=dataclasses.replace(OPEN[0].doc, security_level=None))])]),
     ("shadow_channel", [t.result(OPEN, is_fallback=True)])])
 def test_grade_a_and_a_dead_channel_leave_the_record_without_scores(monkeypatch, reason, results):
     open_slot(monkeypatch)

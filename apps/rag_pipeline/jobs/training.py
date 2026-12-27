@@ -2,6 +2,7 @@
 
 질문의 글은 비슷한 질문을 한 묶음으로 두는 데만 쓰고 자료에 넣지 않음. 문서 · 조각 · 답변 · 신고의 번호와 사용자 · 시각도 없음.
 A급이 하나라도 있거나 등급을 모르는 답변은 통째로 뺌(답할 때와 지금 가운데 엄한 쪽). B급은 써도 되는지 원문이 없어 함께 뺌.
+DB 함수가 번호를 주지 않음: 이 계정은 감사를 읽으므로 답변마다의 문서 묶음을 알면 누가 물었는지 이어짐.
 """
 import asyncio
 import hashlib
@@ -9,10 +10,11 @@ import json
 import tempfile
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from itertools import combinations
 from pathlib import Path
+from typing import NamedTuple
 
 from rag_pipeline.jobs import JobConfigError, check_or_config_error, job_config, job_setting
 from rag_pipeline.parquet_file import ParquetWriter
@@ -29,55 +31,42 @@ SAME_QUESTION = 0.9  # 낱말이 이만큼 겹치면 같은 묶음(MLOps 설계�
 NUMBERS = {"bm25": "float", "keyword_rank": "int", "cosine": "float", "vector_rank": "int", "graph_rank": "int", "rrf": "float"}  # 답변 기록의 후보 숫자
 COLUMNS = {"answer": "int", "group": "int", "label": "text", "graph": "bool", "handed": "bool", "useful": "bool", **NUMBERS}
 VERSIONS = ("code", "prompt", "dictionary", "embedding", "data", "policy")
-ANSWERS_SQL = "SELECT question, evidence_label, useful_chunk_ids, evidence::text AS evidence, attempts::text AS attempts, versions::text AS versions FROM fn_training_answers()"
-LEVELS_SQL = "SELECT doc_id, security_level FROM document WHERE doc_id = ANY($1::text[])"
+ANSWERS_SQL = "SELECT question, evidence_label, golden, strategy, is_fallback, levels, candidates::text AS candidates, versions::text AS versions FROM fn_training_answers()"
 TERMS_SQL = "SELECT canonical_term, synonyms FROM ontology_concept WHERE status = 'approved' AND is_active"
+TUNING_VERSION_SQL = "SELECT version FROM system_setting WHERE setting_key = 'search_tuning'"
 SAVED_TUNINGS_SQL = """
 SELECT (detail_json ->> 'after_version')::int AS version, detail_json ->> 'after' AS value FROM auth_audit_log
 WHERE action = 'policy_update' AND detail_json ->> 'key' = 'search_tuning'
 """
 
 
-@dataclass(frozen=True)
-class Answer:
+class Answer(NamedTuple):
+    """함수가 준 한 줄. 조각과 문서의 번호는 없음."""
     question: str
-    label: str
-    useful: tuple[str, ...] | None
-    evidence: tuple[str, ...]
-    attempts: list[dict]
+    evidence_label: str
+    golden: bool
+    strategy: str
+    is_fallback: bool
+    levels: list[str | None]  # 모든 찾기의 후보의 등급, 답할 때와 지금. 앞의 찾기에만 A급이 있어도 그 답변은 빠짐
+    candidates: list[dict]  # 답을 정한 마지막 찾기의 것
     versions: dict
 
-    @property
-    def attempt(self) -> dict:
-        """답을 정한 찾기. 자료가 되는 것은 이것뿐."""
-        return self.attempts[-1]
 
-    @property
-    def docs(self) -> dict[str, list]:
-        """찾기마다의 후보의 문서 → 답할 때의 등급. 앞의 찾기에만 A급이 있어도 그 답변은 빠짐."""
-        found: dict[str, list] = {}
-        for chunk in (c for attempt in self.attempts for c in attempt["candidates"]):
-            found.setdefault(chunk["chunk_id"].split("::")[0], []).append(chunk["grade"])
-        return found
-
-
-@dataclass
+@dataclass(frozen=True)
 class Now:
     """지금의 값. 배운 때와 다르면 모델이 쓰이지 않으므로, 같은 값으로 찾은 답변만 자료가 됨."""
     embedding: str
     tuning: str
     tunings: dict[int, str]  # 설정의 판 → 찾는 값의 해시
     dictionary: str
-    levels: dict[str, str] = field(default_factory=dict)
 
     def why_not(self, answer: Answer) -> str | None:
-        """이 답변을 빼는 까닭."""
-        grades = [grade for doc, then in answer.docs.items() for grade in (*then, self.levels.get(doc))]
-        if not all(map(derivable, grades)):
-            return "grade_a_or_unknown"
-        if any(map(department_only, grades)):
-            return "grade_b"
-        if answer.attempt["is_fallback"] or not answer.attempt["candidates"]:
+        """이 답변을 빼는 까닭. 등급은 어느 것이었는지 적지 않음."""
+        if not all(map(derivable, answer.levels)) or any(map(department_only, answer.levels)):
+            return "grade"
+        if answer.golden:  # 재는 문항으로 배우지 않음(MLOps 설계초안 v0.2 234줄)
+            return "golden"
+        if answer.is_fallback or not answer.candidates:
             return "channel_failed"
         saved = answer.versions["policy"].get("search_tuning", 0)
         if (answer.versions["embedding"], self.tunings.get(saved)) != (self.embedding, self.tuning):
@@ -95,21 +84,21 @@ class Material:
 
 async def _answers(conn) -> list[Answer]:
     rows = await conn.fetch(ANSWERS_SQL)
-    return [Answer(r["question"], r["evidence_label"], None if r["useful_chunk_ids"] is None else tuple(r["useful_chunk_ids"]),
-                   tuple(json.loads(r["evidence"])), json.loads(r["attempts"]), json.loads(r["versions"])) for r in rows]
+    return [Answer(**{**row, "levels": row["levels"] or [], "candidates": json.loads(row["candidates"]), "versions": json.loads(row["versions"])}) for row in rows]
 
 
-async def _now(conn, embed_model: str, answers: Iterable[Answer]) -> Now:
+async def _now(conn, embed_model: str) -> Now:
     terms = [(r["canonical_term"], tuple(r["synonyms"])) for r in await conn.fetch(TERMS_SQL)]
     await asyncio.to_thread(load_dictionary, [ConceptTerm(*term) for term in terms], "training")  # 묶음을 나누는 데만
-    tunings = {0: trained_with.of_tuning(DEFAULTS["search_tuning"])}
+    tuning = trained_with.of_tuning(await job_setting(conn, "search_tuning"))
+    # 지금 쓰는 판은 설정에서: 저장한 감사가 장기 보관으로 떠난 뒤에도 앎
+    tunings = {0: trained_with.of_tuning(DEFAULTS["search_tuning"]), await conn.fetchval(TUNING_VERSION_SQL) or 0: tuning}
     for row in await conn.fetch(SAVED_TUNINGS_SQL):
         try:
             tunings[row["version"]] = trained_with.of_tuning(parse_setting("search_tuning", row["value"]))
         except ValueError:  # 지금 코드가 읽지 못하는 옛 모양: 어떤 값이었는지 모르므로 그 판의 답변은 빠짐
             continue
-    levels = dict(await conn.fetch(LEVELS_SQL, sorted({doc for answer in answers for doc in answer.docs})))
-    return Now(embed_model, trained_with.of_tuning(await job_setting(conn, "search_tuning")), tunings, trained_with.of_dictionary(terms), levels)
+    return Now(embed_model, tuning, tunings, trained_with.of_dictionary(terms))
 
 
 def group_numbers(questions: list[str]) -> list[int]:
@@ -126,10 +115,9 @@ def group_numbers(questions: list[str]) -> list[int]:
 
 
 def rows_of(number: int, group: int, answer: Answer) -> list[dict]:
-    """후보마다 한 줄. `useful` 은 검수자가 조각을 고르지 않았으면 빔."""
-    return [{"answer": number, "group": group, "label": answer.label, "graph": answer.attempt["strategy"] == "graph_hybrid", "handed": chunk["chunk_id"] in answer.evidence,
-             "useful": None if answer.useful is None else chunk["chunk_id"] in answer.useful, **{name: _number(chunk.get(name), kind) for name, kind in NUMBERS.items()}}
-            for chunk in answer.attempt["candidates"]]
+    """후보마다 한 줄. `useful` 은 고른 것만 참, 검수자가 "맞는 것이 없음"이라고 했을 때만 모두 거짓, 나머지는 빔(초안 v0.2 222줄 "미평가 행은 NULL 유지")."""
+    return [{"answer": number, "group": group, "label": answer.evidence_label, "graph": answer.strategy == "graph_hybrid", "handed": chunk["handed"], "useful": chunk["useful"],
+             **{name: _number(chunk[name], kind) for name, kind in NUMBERS.items()}} for chunk in answer.candidates]
 
 
 def _number(value: float | None, kind: str) -> float | None:
@@ -146,9 +134,11 @@ def _one_name(values: Iterable) -> str | None:
 
 def manifest_of(material: Material, now: Now, at: datetime) -> dict:
     kept = material.answers
-    grades = [grade for answer in kept for doc, then in answer.docs.items() for grade in (*then, now.levels.get(doc))]
-    return {"slot": SLOT, "made_at": at.isoformat(timespec="seconds"), "answers": len(kept), "groups": len(set(material.group_of)), "with_useful_chunks": sum(a.useful is not None for a in kept),
-            "labels": dict(sorted(Counter(a.label for a in kept).items())), "left_out": dict(material.left_out), "grade_a": sum(not derivable(grade) for grade in grades),
+    judged = [[chunk["useful"] is not None for chunk in answer.candidates] for answer in kept]
+    return {"slot": SLOT, "made_at": at.isoformat(timespec="seconds"), "answers": len(kept), "groups": len(set(material.group_of)), "with_useful_chunks": sum(map(any, judged)),
+            "rows_not_judged": sum(row.count(False) for row in judged), "useful_null": "not_judged",  # 빈 줄은 "아님"이 아님: `train_model.judged` 가 뺌
+           
+            "labels": dict(sorted(Counter(a.evidence_label for a in kept).items())), "left_out": dict(material.left_out), "grade_a": sum(not derivable(level) for a in kept for level in a.levels),
             "trained_with": {"embedding": trained_with.of_embedding(now.embedding), "search_tuning": now.tuning, "dictionary": now.dictionary},
             "versions": {name: _one_name(answer.versions[name] for answer in kept) for name in VERSIONS}}
 
@@ -169,7 +159,7 @@ async def build_training_data(conn, tally) -> None:
     cfg, at = job_config(), datetime.now(KST)
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         answers = await _answers(conn)
-        now = await _now(conn, cfg.embed_model, answers)
+        now = await _now(conn, cfg.embed_model)
     reasons = {id(answer): now.why_not(answer) for answer in answers}
     kept = [answer for answer in answers if reasons[id(answer)] is None]
     groups = await asyncio.to_thread(group_numbers, [answer.question for answer in kept])

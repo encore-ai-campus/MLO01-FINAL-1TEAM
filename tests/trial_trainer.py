@@ -1,23 +1,21 @@
 """시험용 학습 함수: RRF · 코사인의 비중을 몇 가지 가운데서 고름. 제품의 모델이 아님."""
-from collections import defaultdict
-
-from train_model import Trained
+from train_model import Trained, judged
 from trial_model import FEATURES, NAMES
 
 WEIGHTS = ([1.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0])
 
 
-def first_is_useful(weights, rows) -> float:
-    """답변마다 맨 앞에 세운 조각이 답이 있던 조각인지의 비율."""
-    answers = defaultdict(list)
-    for row, x in zip(rows, FEATURES.measure([{k: v for k, v in row.items() if v is not None} for row in rows])):
-        answers[row["answer"]].append((sum(w * v for w, v in zip(weights, x)), row["useful"]))
-    return sum(max(found)[1] for found in answers.values()) / len(answers)
+def useful_above(weights, rows) -> float:
+    """답이 있던 조각이 답이 없던 조각보다 높은 짝의 비율. 판정하지 않은 줄은 어느 쪽도 아님."""
+    rows = judged(rows)
+    scores = [sum(w * v for w, v in zip(weights, x)) for x in FEATURES.measure([{k: v for k, v in row.items() if v is not None} for row in rows])]
+    yes, no = ([s for s, row in zip(scores, rows) if row["useful"] is side] for side in (True, False))
+    return sum(a > b for a in yes for b in no) / max(1, len(yes) * len(no))
 
 
 def by_weight(learn, choose) -> Trained:
-    best = max(WEIGHTS, key=lambda w: first_is_useful(w, learn + choose))
-    return Trained({"features": NAMES, "weights": best}, {"tried": len(WEIGHTS)}, lambda rows: {"first_is_useful": first_is_useful(best, rows)})
+    best = max(WEIGHTS, key=lambda w: useful_above(w, learn + choose))
+    return Trained({"features": NAMES, "weights": best}, {"tried": len(WEIGHTS)}, lambda rows: {"useful_above": useful_above(best, rows)})
 
 
 def careless(learn, choose) -> Trained:

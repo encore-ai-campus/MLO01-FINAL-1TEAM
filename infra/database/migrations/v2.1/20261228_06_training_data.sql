@@ -2,9 +2,13 @@
 -- 1. A CHECK for system_setting training_data (rag_shared/policy_settings/training_data.py): enabled or not. Not stored means off.
 --    test_system_setting_checks.py compares both.
 -- 2. fn_training_answers(): the answers a reviewer labeled, for the job build_training_data. Nothing while the company has it off. No
---    trace number, no report number, no user and no time: rag_pipeline reads the audit log, and any of them would join a person to
---    what they were shown. The question is returned only so that the job can put alike questions into one group; the job does not
---    write it. An answer reported twice comes once, with the newest label.
+--    trace number, no report number, no user, no time and no chunk or document number: rag_pipeline reads the audit log, and any of them
+--    would join a person to a question (the set of documents of an answer is nearly always its own). candidates are those of the last
+--    search, numbers only. useful is true for a chunk the reviewer picked, false only when the reviewer said that none of them held the
+--    answer (an empty list), and null otherwise: not picked is not "wrong". levels are the grades found among all candidates of all
+--    searches, then and now, once each; null is a grade nobody knows. The question is returned only so that the job can put alike
+--    questions into one group; the job does not write it. An answer reported twice comes once, with the newest label. golden is true
+--    when a report of that answer, or of the very same question, is a Golden QA candidate: what is measured with is not taught.
 -- 3. fn_purge_answer_runs(): while it is on, labeled answers are not deleted after keep_days. Switched off, they go the next night. The
 --    label lives in the report, so when the quarter of the report leaves the database the answer goes too.
 -- Service accounts: rag_pipeline may call the new function. It still cannot read answer_run or answer_feedback.
@@ -20,13 +24,30 @@ END;
 $training_data_contract$;
 
 CREATE OR REPLACE FUNCTION public.fn_training_answers()
-RETURNS TABLE (question TEXT, evidence_label TEXT, useful_chunk_ids TEXT[], evidence JSONB, attempts JSONB, versions JSONB)
+RETURNS TABLE (question TEXT, evidence_label TEXT, golden BOOLEAN, strategy TEXT, is_fallback BOOLEAN, levels TEXT[], candidates JSONB, versions JSONB)
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
-    SELECT f.query_text, f.evidence_label, f.useful_chunk_ids, r.run -> 'evidence', r.run -> 'attempts', r.run -> 'versions'
+    WITH measured AS (
+        SELECT g.trace_id, g.query_text FROM public.answer_feedback g WHERE g.is_golden_candidate
+    )
+    SELECT f.query_text, f.evidence_label,
+           EXISTS (SELECT FROM measured m WHERE m.trace_id = f.trace_id) OR EXISTS (SELECT FROM measured m WHERE m.query_text = f.query_text),
+           r.run #>> '{attempts,-1,strategy}', (r.run #>> '{attempts,-1,is_fallback}')::boolean,
+           (SELECT array_agg(DISTINCT level.found)
+            FROM jsonb_array_elements(r.run -> 'attempts') a
+            CROSS JOIN LATERAL jsonb_array_elements(a.value -> 'candidates') c
+            LEFT JOIN public.document d ON d.doc_id = split_part(c.value ->> 'chunk_id', '::', 1)
+            CROSS JOIN LATERAL (VALUES (c.value ->> 'grade'), (d.security_level::text)) AS level(found)),
+           (SELECT coalesce(jsonb_agg(jsonb_build_object(
+                       'handed', r.run -> 'evidence' ? (c.value ->> 'chunk_id'),
+                       'useful', CASE WHEN f.useful_chunk_ids = '{}' THEN false WHEN c.value ->> 'chunk_id' = ANY (f.useful_chunk_ids) THEN true END,
+                       'bm25', c.value -> 'bm25', 'keyword_rank', c.value -> 'keyword_rank', 'cosine', c.value -> 'cosine',
+                       'vector_rank', c.value -> 'vector_rank', 'graph_rank', c.value -> 'graph_rank', 'rrf', c.value -> 'rrf') ORDER BY c.ordinality), '[]')
+            FROM jsonb_array_elements(r.run #> '{attempts,-1,candidates}') WITH ORDINALITY AS c),
+           r.run -> 'versions'
     FROM (SELECT DISTINCT ON (l.trace_id) l.trace_id, l.query_text, l.evidence_label, l.useful_chunk_ids
           FROM public.answer_feedback l
           WHERE l.evidence_label IS NOT NULL AND l.trace_id IS NOT NULL

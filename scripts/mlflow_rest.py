@@ -89,6 +89,13 @@ class Server:
         run = self.call("GET", "mlflow/runs/get", params={"run_id": run_id})["run"]
         return run["info"] | {"tags": {t["key"]: t["value"] for t in run["data"].get("tags", [])}}
 
+    def next_version(self, name: str, run_id: str) -> int | None:
+        """이 기록을 등록하면 받을 번호. 이미 등록한 기록은 그 판을 그대로 쓰므로 None."""
+        if self.call("GET", "mlflow/registered-models/get", params={"name": name}, missing_ok=True) is None:
+            return 1
+        made = self._versions(f"name = '{name}'")
+        return None if any(v["run_id"] == run_id for v in made) else 1 + max((int(v["version"]) for v in made), default=0)
+
     def register(self, name: str, info: dict, file: str, tags: Mapping[str, str]) -> int:
         """기록의 파일을 등록된 모델의 판으로. 같은 기록은 한 판뿐이라 끊긴 뒤 다시 불러도 그 판을 돌려줌."""
         if self.call("GET", "mlflow/registered-models/get", params={"name": name}, missing_ok=True) is None:

@@ -30,7 +30,7 @@ RETRIEVAL = {"config": {"model_sha256": None, "code_sha": "c", "golden_sha": "g"
              "summary": {"hybrid": {}, "leaks": 0, "law_mixed": 0, "non_current_chunks": 0, "served": {"core": {"recall5": 0.95}}}}
 QA = {"config": {"model_sha256": None, "answers_sha": "a1", "code_sha": "c"}, "questions": [{"id": "Q1", "non_current": []}],
       "summary": {"must": {"leaks": 0, "law_mixed": 0}, "table": {"insufficient_evidence": {"n": 25, "correct": 23}}}}
-RAGAS = {"meta": {"answers_sha": "a1", "judge_model": "j"}, "counts": {"failed": 0}, "overall": {"answer_point_coverage": 0.9, "faithfulness": 0.8}}
+RAGAS = {"meta": {"model_sha256": None, "answers_sha": "a1", "judge_model": "j"}, "counts": {"failed": 0, "evaluated": 1}, "overall": {"answer_point_coverage": 0.9, "faithfulness": 0.8}}
 USED = {"not_used": 0, "compute_ms_p95": 0.5}
 
 
@@ -53,6 +53,7 @@ def side(tmp_path, name, **changes):
     if name == "candidate":
         for kind in ("retrieval", "qa"):
             results[kind] = changed(changed(results[kind], "summary.model", USED), "config.model_sha256", "sha")
+        results["ragas"] = changed(RAGAS, "meta.model_sha256", "sha")
     for key, value in changes.items():
         kind, path = key.split("__")
         results[kind] = changed(results[kind], path, value)

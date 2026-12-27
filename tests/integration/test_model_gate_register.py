@@ -25,9 +25,9 @@ def lab(tmp_path, monkeypatch):
 def written(folder, name, sha, **changes):
     trial_lab.side(folder, name, **changes)
     paths = [folder / f"{name}.{kind}.json" for kind in ("retrieval", "qa", "ragas")]
-    for path in paths[:2]:
+    for path in paths:
         payload = json.loads(path.read_text())
-        payload["config"]["model_sha256"] = sha
+        payload["meta" if "ragas" in path.name else "config"]["model_sha256"] = sha
         path.write_text(json.dumps(payload))
     return list(map(str, paths))
 
@@ -54,7 +54,7 @@ def test_a_passed_model_is_registered_once_with_everything_needed_to_use_it(lab,
         assert await gate() == await gate() == 0
         (row,) = await owner.fetch("SELECT *, gate::text AS g, trained_with::text AS t FROM model_artifact")
         assert (row["slot"], row["version"], row["kind"], row["sha256"], row["mlflow_run_id"], row["content"]) == ("ranking", 1, "inline", sha, run_id, (folder / "model.json").read_text())
-        assert json.loads(row["g"])["passed"] is True and json.loads(row["t"])["data_sha256"] == json.loads((folder / "manifest.json").read_text())["sha256"]
+        assert json.loads(row["g"])["passed"] is True and json.loads(row["g"])["measured"]["candidate"]["retrieval"] == {"questions": 1, "golden_sha": "g"} and json.loads(row["t"])["data_sha256"] == json.loads((folder / "manifest.json").read_text())["sha256"]
         assert server.aliases == {("rag_ranking", "challenger"): 1} and {t["key"] for t in server.models["rag_ranking"][0]["tags"]} >= {"version_code", "version_policy", "model_sha256"}
         assert (await store.load(owner, "ranking", ref(row["content"]))).model
     with_gate(lab, monkeypatch, scenario)
@@ -80,10 +80,16 @@ def test_what_did_not_pass_is_nowhere(lab, monkeypatch, capsys):
 def test_a_number_that_already_names_another_model_is_not_overwritten(lab, monkeypatch):
     async def scenario(owner, gate, sha):
         from trial_model import register
-        await register(owner, '{"a": 1}', 1)
-        with pytest.raises(SystemExit, match="다른 모델로"):
-            await gate()
+        server, *_ = lab
+        await register(owner, '{"a": 1}', 3)  # MLflow 를 새로 세워 번호가 1부터
+        for _ in range(2):
+            with pytest.raises(SystemExit, match="판 3"):
+                await gate()
+        assert not server.models.get("rag_ranking") and not server.aliases  # MLflow 에도 남지 않음
         assert await owner.fetchval("SELECT content FROM model_artifact") == '{"a": 1}'
+        # 번호를 DB 까지 올리면 이어짐
+        server.models["rag_ranking"] = [{"name": "rag_ranking", "version": str(n), "run_id": "f" * 32, "tags": []} for n in (1, 2, 3)]
+        assert await gate() == await gate() == 0 and await owner.fetchval("SELECT max(version) FROM model_artifact") == 4
     with_gate(lab, monkeypatch, scenario)
 
 

@@ -51,6 +51,12 @@ def read_row(slot: str, ref: ModelRef, row) -> InlineModel | ServedModel:
         raise Unusable("format") from None
 
 
+def features_fit(slot: str, model: InlineModel | ServedModel) -> bool:
+    """모델이 보는 숫자가 이 코드의 것인지. 모델 서버의 모델은 해당 없음."""
+    features = SLOTS[slot].features
+    return not isinstance(model, InlineModel) or (features is not None and model.features == features.names)
+
+
 async def load(conn, slot: str, ref: ModelRef) -> Held:
     try:
         model = read_row(slot, ref, await conn.fetchrow(ROW_SQL, slot, ref.version))

@@ -93,9 +93,10 @@ def test_a_chunk_the_reviewer_cannot_open_is_never_told(app_account):
         assert await stored(conn, feedback_id) == (None,) * 4
         await wide(evidence_label="sufficient", useful_chunk_ids=[HR, FIN])
         assert (await get())["useful_chunk_ids"] == [FIN]
-        assert (await patch(useful_chunk_ids=[]))["useful_chunk_ids"] == []
-        assert (await stored(conn, feedback_id))[1] == [HR]  # 다른 검수자가 고른 못 여는 조각은 남고, 응답으로는 알리지 않음
-        assert (await see_all())["useful_chunk_ids"] == [HR]
+        # 못 여는 조각이 남아 있어도 이 사람이 보는 것은 없을 때와 같음
+        for sent in ([], None, [FIN], []):
+            assert (await patch(useful_chunk_ids=sent))["useful_chunk_ids"] == sent and (await get())["useful_chunk_ids"] == sent
+            assert HR in (await stored(conn, feedback_id))[1] and sorted((await see_all())["useful_chunk_ids"]) == sorted({HR, *(sent or ())})
     app_account(run)
 
 

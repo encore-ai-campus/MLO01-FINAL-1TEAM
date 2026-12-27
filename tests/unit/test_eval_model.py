@@ -78,3 +78,28 @@ def test_a_model_that_would_only_measure_the_rule_is_refused(tmp_path, monkeypat
     path.write_text(model_text(**({"embed_model": Config(database_url="x").embed_model} | change)))
     with pytest.raises(SystemExit, match=why):
         eval_model.load(path, Config(database_url="x"), DEFAULTS["search_tuning"])
+
+
+def test_answers_of_another_run_are_not_taken_for_this_model(folder, model):  # noqa: F811
+    """답변 파일의 이름을 다시 쓰면 규칙의 답을 채점하게 됨: 말없이 건너뛰지 않고 멈춤."""
+    measure(folder, "rule"), measure(folder, "model", model=model)
+    answers(folder, "rule", "rule")
+    kept = (folder / "rule.answers.jsonl").read_bytes()
+    (folder / "model.answers.jsonl").write_bytes(kept)
+    with pytest.raises(SystemExit, match="다른 모델이나 설정"):
+        answers(folder, "model", "model", model=model)
+    assert (folder / "model.answers.jsonl").read_bytes() == kept
+    (folder / "model.answers.jsonl").unlink()
+    _, tried = answers(folder, "model", "model", model=model)
+    lines = [json.loads(line) for line in (folder / "model.answers.jsonl").read_text().splitlines()]
+    assert {line["model_sha256"] for line in lines} == {tried["config"]["model_sha256"]}
+
+
+def test_a_question_without_the_model_is_counted_after_a_restart(folder, model, monkeypatch):  # noqa: F811
+    measure(folder, "model", model=model)
+    real = ranking.reorder
+    monkeypatch.setattr(ranking, "reorder", lambda *args, **kw: None)  # 처음 돌 때는 모델이 한 번도 못 정함
+    _, first = answers(folder, "model", "model", model=model)
+    monkeypatch.setattr(ranking, "reorder", real)
+    _, again = answers(folder, "model", "model", model=model)
+    assert first["summary"]["model"]["not_used"] > 0 and again["summary"]["model"] == first["summary"]["model"]

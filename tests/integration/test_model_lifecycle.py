@@ -44,11 +44,11 @@ def order(run):
 
 
 async def label_everything(client, conn):
-    """검수자는 맨 뒤에 밀린 조각에 답이 있었다고 표시함."""
-    for question in ASKED:
+    """검수자는 맨 뒤에 밀린 조각에 답이 있었다고 표시하고, 두 번에 한 번은 맞는 것이 없다고 함."""
+    for n, question in enumerate(ASKED):
         _, run, trace_id = await ask(client, conn, question)
         feedback_id = await report(client, trace_id, who="eng", feedback_type="like", question=question)
-        done = await client.patch(f"/admin/v1/feedback/{feedback_id}", headers=headers(LOGIN["admin"]), json={"evidence_label": "partial", "useful_chunk_ids": [order(run)[-1]]})
+        done = await client.patch(f"/admin/v1/feedback/{feedback_id}", headers=headers(LOGIN["admin"]), json={"evidence_label": "partial", "useful_chunk_ids": [] if n % 2 else [order(run)[-1]]})
         assert done.status_code == 200, done.text
 
 
@@ -58,9 +58,9 @@ def pretended(folder, sha):
     for name, model in (("now", None), ("candidate", sha)):
         side(folder, name)
         paths[name] = [folder / f"{name}.{kind}.json" for kind in ("retrieval", "qa", "ragas")]
-        for path in paths[name][:2]:
+        for path in paths[name]:
             result = json.loads(path.read_text())
-            result["config"]["model_sha256"] = model
+            result["meta" if "ragas" in path.name else "config"]["model_sha256"] = model
             path.write_text(json.dumps(result))
     return paths["now"], paths["candidate"]
 

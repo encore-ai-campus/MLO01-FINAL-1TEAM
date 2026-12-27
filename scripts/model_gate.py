@@ -48,8 +48,8 @@ class Side(NamedTuple):
         return self.results[kind].get("meta" if kind == "ragas" else "config") or {}
 
     def models(self) -> set:
-        """이 평가들이 켠 모델의 해시. 채점은 답변 파일로 이어지므로 여기 없음."""
-        return {self.results[kind].get("model_sha256") if kind == SCORES else self.config(kind).get("model_sha256") for kind in self.results if kind != "ragas"}
+        """이 평가들이 켠 모델의 해시. 채점은 채점한 답을 낸 모델."""
+        return {(self.results[kind] if kind == SCORES else self.config(kind)).get("model_sha256") for kind in self.results}
 
     def judged(self) -> bool:
         """채점이 이 답변 평가의 답을 채점한 것인지."""
@@ -86,6 +86,12 @@ def _at(value, *path):
     for name in path:
         value = value.get(name) if isinstance(value, dict) else None
     return value
+
+
+def measured(side: Side) -> dict[str, dict]:
+    """평가마다 몇 문항을 어느 문항집으로 쟀는지. 막지는 않고 승인하는 사람이 봄."""
+    count = lambda kind, result: _at(result, "counts", "evaluated") if kind == "ragas" else len(result["questions"]) if "questions" in result else None
+    return {kind: {"questions": count(kind, result), "golden_sha": side.config(kind).get("golden_sha")} for kind, result in side.results.items()}
 
 
 def _total(*values):
@@ -162,6 +168,14 @@ async def _in_use(conn, slot: str) -> str | None:
     return champion and champion.sha256
 
 
+async def _numbers_go_on(conn, server: Server, slot: str, name: str, run_id: str) -> None:
+    """MLflow 를 새로 세우면 번호가 1부터라 DB 의 판과 겹침. 등록한 뒤에 알면 쓰지 못할 판이 MLflow 에 남으므로 먼저 봄."""
+    coming, newest = server.next_version(name, run_id), await conn.fetchval("SELECT max(version) FROM model_artifact WHERE slot = $1", slot) or 0
+    if coming is not None and coming <= newest:
+        raise SystemExit(f"DB 에는 {slot} 의 판 {newest} 까지 있는데 MLflow 가 다음에 줄 번호는 {coming} 입니다. 아무것도 등록하지 않았습니다."
+                         f" MLflow 의 DB 를 백업에서 되살리거나, {name} 에 판을 {newest} 까지 만든 뒤 다시 부르세요")
+
+
 async def pass_gate(conn, server: Server, args: argparse.Namespace) -> dict:
     """판정하고, 통과하면 등록까지. 돌려주는 것은 화면과 표에 남기는 결과."""
     text, sha, manifest = read_model(args.slot, args.model), file_sha256(args.model), json.loads(args.data.read_text(encoding="utf-8"))
@@ -177,16 +191,19 @@ async def pass_gate(conn, server: Server, args: argparse.Namespace) -> dict:
         *judge(args.slot, now, candidate, policy),
     ]
     result = {"passed": all(check.ok for check in checks), "checks": [check._asdict() for check in checks],
-              "evaluations": {"now": now.files, "candidate": candidate.files}, "policy": policy.model_dump(mode="json")}
+              "evaluations": {"now": now.files, "candidate": candidate.files},
+              "measured": {"now": measured(now), "candidate": measured(candidate)}, "policy": policy.model_dump(mode="json")}
     if not result["passed"]:
         return result
     tags = {k: v for k, v in run["tags"].items() if k.startswith("version_") or k in ("slot", "model_sha256", "data_sha256")}
-    version = server.register(f"rag_{args.slot}", run, "model.json", tags | {"gate": "passed"})
+    name = f"rag_{args.slot}"
+    await _numbers_go_on(conn, server, args.slot, name, args.run)
+    version = server.register(name, run, "model.json", tags | {"gate": "passed"})
     trained_with = {"data_sha256": manifest["sha256"], "versions": manifest["versions"], "trained_with": manifest["trained_with"]}
     await conn.execute(INSERT_SQL, args.slot, version, SLOTS[args.slot].kind, text, sha, args.run, json.dumps(result), json.dumps(trained_with, ensure_ascii=False))
     stored = await conn.fetchval("SELECT sha256 FROM model_artifact WHERE slot = $1 AND version = $2", args.slot, version)
-    if stored != sha:  # MLflow 를 새로 세워 번호가 처음부터 다시 매겨짐
-        raise SystemExit(f"model_artifact 에 판 {version} 이 이미 다른 모델로 있습니다. MLflow 의 번호가 DB 보다 뒤처졌습니다")
+    if stored != sha:
+        raise SystemExit(f"model_artifact 에 판 {version} 이 이미 다른 모델로 있습니다")
     return result | {"version": version, "sha256": sha}
 
 

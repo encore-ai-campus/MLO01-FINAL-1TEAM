@@ -21,6 +21,7 @@ from rag_api.settings.policy_names import PERMISSION_KEYS
 from rag_api.settings.snapshot import refresh_app_snapshot
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
+from rag_shared.models.slots import slot_of
 from rag_shared.policy import ADMIN
 from rag_shared.policy.who import has_role
 from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, MOVED_TO, PIPE_KEYS, STORED_SQL, parse_setting, parse_stored, read_policy, stored_keys, stored_row
@@ -178,4 +179,7 @@ async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthConte
     if key in PIPE_KEYS:  # 워커는 다음 작업부터 읽어 이 확인에 넣지 않음
         pipe_state = await sync_pipe(getattr(app.state, "pipe_sync_client", None), "reload", after_version, key)
     details = PolicySyncDetails(app="synced" if in_use else "stale", pipe=pipe_state)
-    return PolicyUpdateResponse(key=key, value=after, version=after_version, sync_details=details)
+    saved = PolicyUpdateResponse(key=key, value=after, version=after_version, sync_details=details)
+    if in_use and (slot_of(key) or key == "search_tuning") and (warnings := models.not_used(app.state)):
+        saved.warnings = warnings
+    return saved

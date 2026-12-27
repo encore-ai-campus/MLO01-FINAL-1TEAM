@@ -8,7 +8,7 @@ from rag_shared import metrics
 from rag_shared.models import inline, trained_with
 from rag_shared.models.inline import Unusable
 from rag_shared.models.slots import SLOTS
-from rag_shared.models.store import Held, usable
+from rag_shared.models.store import Held, features_fit, usable
 from rag_shared.policy_settings.search_tuning import SearchTuning
 
 log = logging.getLogger(__name__)
@@ -36,8 +36,7 @@ def ready(held: Held | None, embed_model: str, tuning: SearchTuning) -> Ranker |
     model = usable(SLOT, held)
     if model is None:
         raise Unusable(held.reason or "missing")
-    features = SLOTS[SLOT].features
-    if features is None or model.features != features.names:
+    if not features_fit(SLOT, model):
         raise Unusable("features")
     if model.trained_with.embedding != trained_with.of_embedding(embed_model):
         raise Unusable("embedding")

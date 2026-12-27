@@ -39,3 +39,4 @@ class PolicyUpdateResponse(BaseModel):
     value: dict[str, Any]
     version: int
     sync_details: PolicySyncDetails
+    warnings: list[str] = Field(default=[], description="저장은 됐지만 고른 모델이 쓰이지 않고 규칙이 답함: `WARN:MODEL_NOT_USED:<설정>:<champion 또는 shadow>:<까닭>`. 없으면 이 칸이 없음")

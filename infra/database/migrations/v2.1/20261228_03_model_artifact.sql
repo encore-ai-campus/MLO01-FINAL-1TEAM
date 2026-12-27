@@ -2,8 +2,8 @@
 -- 1. model_artifact: one row per registered version of a model for one slot (apps/rag_shared/models/slots.py). The API reads the model
 --    here, not from MLflow or the object store. Rows are only added: the version before stays, so going back is storing the setting
 --    with the earlier version. sha256 is the hash of content exactly as stored and the table checks it. content is JSON up to 1 MB: an
---    inline model (weights and trees) or the name and version on a model server. gate is what the evaluation gate decided; passed
---    must be there. trained_with says what the model learned from. None of the three holds a question, an answer or a user.
+--    inline model (weights and trees) or the name and version on a model server. gate is what the evaluation gate decided: passed
+--    is true only with the list of its checks, every one of them ok. trained_with says what the model learned from. None of the three holds a question, an answer or a user.
 -- 2. A CHECK for system_setting model_ranking (rag_shared/policy_settings/model_slot.py), the same judgement as the application;
 --    test_system_setting_checks.py compares both. Whether that version exists and passed the gate is checked by the policy API,
 --    because a CHECK cannot read another table. fn_check_setting_model_slot is written for the settings of later slots too.
@@ -29,7 +29,9 @@ CREATE TABLE IF NOT EXISTS public.model_artifact (
     sha256 TEXT NOT NULL,
     mlflow_run_id TEXT NOT NULL CONSTRAINT chk_model_artifact_run CHECK (mlflow_run_id ~ '^[0-9a-f]{32}$'),
     gate JSONB NOT NULL CONSTRAINT chk_model_artifact_gate CHECK (
-        coalesce(jsonb_typeof(gate) = 'object' AND jsonb_typeof(gate -> 'passed') = 'boolean', false)),
+        coalesce(jsonb_typeof(gate) = 'object' AND jsonb_typeof(gate -> 'passed') = 'boolean' AND (gate -> 'passed' = 'false' OR (
+            jsonb_typeof(gate -> 'checks') = 'array' AND jsonb_array_length(gate -> 'checks') > 0
+            AND NOT jsonb_path_exists(gate, '$.checks[*] ? (!(@.ok == true))'))), false)),
     trained_with JSONB NOT NULL CONSTRAINT chk_model_artifact_trained_with CHECK (jsonb_typeof(trained_with) = 'object'),
     registered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (slot, version),

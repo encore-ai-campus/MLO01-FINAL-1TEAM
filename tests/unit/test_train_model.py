@@ -24,12 +24,17 @@ def test_a_model_is_trained_measured_once_and_recorded_with_its_hashes(tmp_path,
     run = server.runs[run_id]
     model = parse(out.read_text())
     assert model.weights in ((-1.0, 0.0, 0.0, 0.0), (0.0, 1.0, 0.0, 0.0)) and model.trained_with.model_dump() == trained("m")
-    assert {k: v for k, _, v in run["metrics"]} == {"measure.first_is_useful": 1.0}
+    assert {k: v for k, _, v in run["metrics"]} == {"measure.useful_above": 1.0}
     assert run["tags"].items() >= {"slot": "ranking", "model_sha256": hashlib.sha256(out.read_bytes()).hexdigest(), "data_sha256": json.loads(path.read_text())["sha256"],
                                    "version_code": "c0de", "version_policy": "unknown"}.items()
     assert run["params"].items() >= {"trainer": "trial_trainer:by_weight", "rows_learn": "36", "rows_choose": "12", "rows_measure": "12"}.items()
     assert sorted(name.rpartition("/")[2] for name in server.files) == ["manifest.json", "model.json"]
     assert train(server, path, out) == run_id and len(server.runs) == 1  # 같은 자료와 모델은 한 번
+
+
+def test_a_row_nobody_judged_is_neither_right_nor_wrong():
+    rows = [{"useful": True}, {"useful": None}, {"useful": False}, {}]
+    assert cmd.judged(rows) == [{"useful": True}, {"useful": False}]
 
 
 def test_one_group_never_falls_on_two_sides():

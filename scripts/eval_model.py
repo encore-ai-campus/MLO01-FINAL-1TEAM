@@ -1,5 +1,6 @@
 """평가에서 등록 전의 모델을 켭니다(`--model <모델 파일>`). DB 의 설정과 표는 보지 않습니다. eval_retrieval · eval_qa 가 같이 씁니다."""
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -52,6 +53,17 @@ class Used:
         except Unusable:
             return
         self.ms.append((time.perf_counter() - started) * 1000)
+
+    def take(self) -> dict:
+        """지금까지 센 것을 꺼냄: 문항 줄에 적어 두면 이어 돌려도 앞의 문항까지 셈."""
+        taken = {"not_used": self.not_used, "ms": [round(ms, 3) for ms in self.ms]}
+        self.ms, self.not_used = [], 0
+        return taken
+
+    def put_back(self, rows: Iterable[dict]) -> None:
+        for taken in filter(None, (row.get("model") for row in rows)):
+            self.not_used += taken["not_used"]
+            self.ms += taken["ms"]
 
     def summary(self) -> dict:
         """모델을 켜지 않았으면 빈 칸: 앞서 잰 결과와 같은 모양."""

@@ -14,7 +14,7 @@ catalog() {
 test "$(psql_fixture -c "SELECT string_agg(r || ' ' || p.proname, ',' ORDER BY r) FROM pg_proc p, unnest(ARRAY['rag_app', 'rag_pipeline', 'rag_batch']) r WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('fn_training_answers', 'fn_purge_answer_runs') AND has_function_privilege(r, p.oid, 'EXECUTE')")" = 'rag_batch fn_purge_answer_runs,rag_pipeline fn_training_answers'
 test "$(psql_fixture -c "SELECT has_any_column_privilege('rag_pipeline', 'public.answer_run', 'SELECT') OR has_any_column_privilege('rag_pipeline', 'public.answer_feedback', 'SELECT')")" = f
 # The columns say nothing about who and when.
-test "$(psql_fixture -c "SELECT pg_get_function_result('public.fn_training_answers()'::regprocedure)")" = 'TABLE(question text, evidence_label text, useful_chunk_ids text[], evidence jsonb, attempts jsonb, versions jsonb)'
+test "$(psql_fixture -c "SELECT pg_get_function_result('public.fn_training_answers()'::regprocedure)")" = 'TABLE(question text, evidence_label text, golden boolean, strategy text, is_fallback boolean, levels text[], candidates jsonb, versions jsonb)'
 
 # 2. Behavior inside a rolled-back transaction.
 psql_fixture <<'SQL'
@@ -39,8 +39,10 @@ SELECT pg_temp.expect(v, '23514') FROM (VALUES ('null'::jsonb), ('{}'), ('{"enab
 DO $$
 DECLARE
     v_run CONSTANT jsonb := '{"attempts": [{"attempt_no": 0, "query": "question", "strategy": "hybrid", "is_fallback": false, "reason_codes": [], "hits": {}, "ms": {}, "judged": {"lacking": false, "chunks": 10, "pieces": []},
-        "candidates": [{"chunk_id": "A", "grade": "C", "rrf": 0.01}]}], "evidence": ["A"], "rewrite": "none", "sentences": null, "llm_error": null, "ms": {},
+        "candidates": [{"chunk_id": "DOC-A::v1::c1", "grade": "C", "rrf": 0.01}, {"chunk_id": "DOC-B::v1::c1", "grade": "C", "rrf": 0.02}]}], "evidence": ["DOC-A::v1::c1"], "rewrite": "none", "sentences": null, "llm_error": null, "ms": {},
         "versions": {"code": null, "prompt": null, "dictionary": null, "embedding": null, "data": null, "policy": {}}}';
+    v_picked text[];
+    v_want jsonb;
 BEGIN
     INSERT INTO public.answer_run SELECT 'qa-' || repeat(n::text, 32), now() - interval '100 days', v_run FROM generate_series(1, 3) n;
     INSERT INTO public.answer_feedback (query_text, feedback_type, trace_id, evidence_label, labeled_at) VALUES
@@ -50,6 +52,17 @@ BEGIN
     IF (SELECT array_agg(question || ' ' || evidence_label) FROM public.fn_training_answers()) IS DISTINCT FROM ARRAY['new sufficient'] THEN
         RAISE EXCEPTION 'contract 20261228_06: each labeled answer once, with the newest label';
     END IF;
+    IF (SELECT to_jsonb(t)::text ~ 'DOC-|qa-' FROM public.fn_training_answers() t) THEN RAISE EXCEPTION 'contract 20261228_06: a chunk or an answer is named'; END IF;
+    IF (SELECT levels FROM public.fn_training_answers()) IS DISTINCT FROM ARRAY['C', NULL] THEN RAISE EXCEPTION 'contract 20261228_06: the grades then and now, null for a missing document'; END IF;
+    FOR v_picked, v_want IN VALUES (NULL::text[], '[null, null]'::jsonb), ('{}', '[false, false]'), (ARRAY['DOC-B::v1::c1'], '[null, true]'), (ARRAY['GONE::v1::c1'], '[null, null]') LOOP
+        UPDATE public.answer_feedback SET useful_chunk_ids = v_picked WHERE query_text = 'new';
+        IF (SELECT jsonb_path_query_array(candidates, '$[*].useful') FROM public.fn_training_answers()) IS DISTINCT FROM v_want THEN
+            RAISE EXCEPTION 'contract 20261228_06: picked % must teach %', v_picked, v_want;
+        END IF;
+    END LOOP;
+    IF (SELECT golden FROM public.fn_training_answers()) IS DISTINCT FROM false THEN RAISE EXCEPTION 'contract 20261228_06: golden without a candidate'; END IF;
+    INSERT INTO public.answer_feedback (query_text, feedback_type, is_golden_candidate) VALUES ('new', 'like', true);
+    IF (SELECT golden FROM public.fn_training_answers()) IS DISTINCT FROM true THEN RAISE EXCEPTION 'contract 20261228_06: a question that is measured with'; END IF;
     IF public.fn_purge_answer_runs() <> 2 THEN RAISE EXCEPTION 'contract 20261228_06: the unlabeled answers must go'; END IF;
     IF (SELECT count(*) FROM public.answer_run) <> 1 THEN RAISE EXCEPTION 'contract 20261228_06: the labeled answer must stay'; END IF;
     UPDATE public.system_setting SET setting_value = '{"enabled": false}' WHERE setting_key = 'training_data';
@@ -74,6 +87,15 @@ test "$(catalog)" = "$before"
 undone=$(psql_fixture -c "SELECT md5(prosrc), proacl FROM pg_proc WHERE oid = 'public.fn_purge_answer_runs()'::regprocedure")
 { echo 'BEGIN;'; as_owner infra/database/migrations/v2.1/20261226_04_answer_record.sql; printf '\n'; echo "SELECT md5(prosrc), proacl FROM pg_proc WHERE oid = 'public.fn_purge_answer_runs()'::regprocedure;"; echo 'ROLLBACK;'; } | psql_fixture 2>/dev/null | grep -Fx "$undone"
 { echo 'BEGIN;'; as_owner "$mig_file"; printf '\nCOMMIT;\n'; } | psql_fixture
+test "$(catalog)" = "$before"
+
+# The undo of 04 waits for the undo of this one: alone it would leave a purge that fails every night.
+if output=$({ echo 'BEGIN;'; as_owner infra/database/proposals/v2.4/answer-label.rollback.sql; printf '\nROLLBACK;\n'; } | psql_fixture 2>&1); then
+    echo 'contract 20261228_06: 04 was undone first'
+    exit 1
+fi
+grep -F 'Undo 20261228_06 first' <<<"$output"
+{ echo 'BEGIN;'; as_owner "$undo_file"; as_owner infra/database/proposals/v2.4/answer-label.rollback.sql; printf '\nSELECT public.fn_purge_answer_runs();\nROLLBACK;\n'; } | psql_fixture > /dev/null
 test "$(catalog)" = "$before"
 
 # 5. Migration history: every versioned file up to this one, read from the folder.

@@ -5,6 +5,8 @@
 - 자료: 설명서(`manifest.json`)와 그 옆의 자료 파일. `rag_pipeline` 의 `build_training_data` 가 만든 것이 아니어도 아래 칸이 있으면 받습니다.
     slot(자리) · file(자료 파일 이름) · sha256(그 파일의 해시) · grade_a(A급이 든 줄 수. 0 이어야 함) · trained_with(배운 때의 값의 해시) · versions(판 여섯)
   자료 파일은 줄마다 `group`(비슷한 질문의 묶음 번호)이 있는 JSONL 이나 Parquet 입니다.
+- `useful`(그 조각에 답이 있었는지)이 빈 줄은 판정하지 않은 것입니다. 이 명령은 그대로 넘기므로, 조각의 맞고 틀림을 배우는 함수는 `judged(rows)` 로 빼고 씁니다.
+  답변의 표시(`label`)만 배우는 함수는 모든 줄을 씁니다.
 - 나누기: 묶음 번호로 셋(배우는 60% · 고르는 20% · 재는 20%). 같은 묶음은 한쪽에만 듭니다.
 - 학습 함수 `trainer(learn, choose) -> Trained`: 줄의 목록 둘을 받아 모델(이 저장소의 JSON 모양, 배운 때의 값은 이 명령이 넣음), 설정, 점수를 내는 함수를 돌려줍니다.
   기준값을 고르는 일은 `choose` 로 하고, 재는 묶음의 점수는 이 명령이 끝에 한 번만 냅니다.
@@ -73,6 +75,11 @@ def _rows(file: Path) -> Rows:
         from rag_pipeline.parquet_file import read_rows  # pyarrow 는 이 형식일 때만
         return [row for batch in read_rows(file) for row in batch]
     return [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()]
+
+
+def judged(rows: Rows) -> Rows:
+    """검수자가 맞는지 틀린지 말한 줄만. 빈 `useful` 은 고르지 않았다는 뜻일 뿐 "아님"이 아니므로 조각의 맞고 틀림은 이 줄로만 배우고 잼."""
+    return [row for row in rows if row.get("useful") is not None]
 
 
 def split(rows: Rows, seed: int) -> tuple[Rows, Rows, Rows]:

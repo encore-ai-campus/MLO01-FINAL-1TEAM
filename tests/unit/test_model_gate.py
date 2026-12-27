@@ -36,7 +36,7 @@ def test_a_worse_score_stops_it_and_so_does_a_missing_one(tmp_path, name, key, b
 
 
 def test_an_answer_that_could_not_be_judged_makes_the_average_unknown(tmp_path):
-    assert failed(tmp_path, ragas__counts={"failed": 1}) == ["answer_points", "faithfulness"]
+    assert failed(tmp_path, ragas__counts={"failed": 1, "evaluated": 1}) == ["answer_points", "faithfulness"]
 
 
 def test_the_company_decides_how_much_but_never_the_security(tmp_path):
@@ -55,6 +55,7 @@ def test_the_two_evaluations_must_be_alike(tmp_path, key, value):
 def test_the_judging_must_be_of_these_answers(tmp_path):
     assert side(tmp_path, "candidate").judged() and not side(tmp_path, "candidate", ragas__meta={"answers_sha": "other"}).judged()
     assert not side(tmp_path, "candidate", qa__config={"answers_sha": None}, ragas__meta={"answers_sha": None}).judged()
+    assert side(tmp_path, "candidate", ragas__meta={"answers_sha": "a1"}).models() == {"sha", None}  # 규칙의 답을 채점한 것
     assert side(tmp_path, "candidate").models() == {"sha"} and side(tmp_path, "candidate", qa__config={}).models() == {"sha", None}
 
 
@@ -68,3 +69,7 @@ def test_another_slot_brings_its_own_scores(tmp_path, monkeypatch):
     judge = lambda **scores: [c.name for c in cmd.judge("secret_test", scored(left_amounts=3, wrongly_hidden=5), scored(**scores), DEFAULTS["model_gate"]) if not c.ok]
     assert judge(left_amounts=0, wrongly_hidden=5) == [] and judge(left_amounts=1, wrongly_hidden=5) == ["left_amounts"]
     assert judge(left_amounts=0, wrongly_hidden=6) == ["wrongly_hidden"] and judge() == ["left_amounts", "wrongly_hidden"]
+
+
+def test_the_result_says_how_much_was_measured(tmp_path):
+    assert cmd.measured(side(tmp_path, "now")) == {"retrieval": {"questions": 1, "golden_sha": "g"}, "qa": {"questions": 1, "golden_sha": None}, "ragas": {"questions": 1, "golden_sha": None}}

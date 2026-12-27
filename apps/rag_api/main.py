@@ -184,8 +184,6 @@ async def lifespan(app: FastAPI):
         app.state.split_version = partial(version_chunks, tok=tokenizer, max_tokens=cfg.embed_max_tokens)  # 신고 상세: 정리된 근거 조각
         app.state.versions = await asyncio.to_thread(app_versions, cfg)  # 답변 기록에 적음
         app.state.settings_snapshot = snap
-        async with pool.acquire() as conn:
-            await models.follow(app.state, conn)
         app.state.on_pack_change = on_pack_change
         injected_pipe_sync = getattr(app.state, "_injected_pipe_sync_client", None)
         if injected_pipe_sync is not None:
@@ -194,6 +192,8 @@ async def lifespan(app: FastAPI):
             owned_pipe_sync = PipeSyncClient.from_config(cfg)
             app.state.pipe_sync_client = owned_pipe_sync
         app.state.engine, app.state.archive = search.engine, search.archive
+        async with pool.acquire() as conn:
+            await models.follow(app.state, conn)
         app.state.llm = llm = LLMClient(cfg, approve=policy.approval(app.state.llm_approval)) if cfg.llm_url else None
         on_pack_change(snap.active_pack)
         if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
