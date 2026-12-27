@@ -40,7 +40,7 @@ def test_the_title_counts_too():
 
 def test_the_places_are_counted_by_section():
     text = "\n\n".join(f"## 제{n}조 (임금)\n\n시급은 {n}2,000원이다." for n in range(1, 4)) + "\n\n## 제4조\n\n그 밖의 것."
-    assert salary_notices("", text, 2) == ("WARN:SALARY_HIDDEN:2", "WARN:SALARY_TABLE_LEFT:3")
+    assert salary_notices("", text, 2) == ("WARN:SALARY_HIDDEN:2", "WARN:SALARY_LEFT:3")
     assert not tells_of_pay(("WARN:CONVERT_IMAGE:1",)) and tells_of_pay(("WARN:CONVERT_IMAGE:1", "WARN:SALARY_HIDDEN:1"))
 
 

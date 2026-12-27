@@ -130,7 +130,7 @@ KEPT = [
 @pytest.mark.parametrize("rows", KEPT)
 def test_figures_of_a_rule_stay_and_are_named_for_a_person_to_look_at(rows):
     text = cleanse(table(*rows))
-    assert masked(text) == text and salary_notices("", text, 0) == ("WARN:SALARY_TABLE_LEFT:1",)
+    assert masked(text) == text and salary_notices("", text, 0) == ("WARN:SALARY_LEFT:1",)
 
 
 @pytest.mark.parametrize("text", [

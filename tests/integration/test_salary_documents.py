@@ -98,7 +98,7 @@ def test_the_uploader_and_the_reviewer_are_told_what_to_look_at(on_site):
         ledger = docx("제1조(급여) 급여 대장이다.", tbl(("성명", "직급", "기본급", "합계"), ("홍길동", "과장", "3,500,000", "3,700,000")))
         rule = docx("제1조(경조금) 다음과 같이 지급한다.", tbl(("구분", "대상자", "지급액"), ("결혼", "본인", "500,000원"), ("출산", "배우자", "300,000원")))
         plain = "## 제1조\n목적이다.\n".encode()
-        for name, data, warnings, kept in (("a.docx", ledger, ["WARN:SALARY_HIDDEN:2"], ()), ("b.docx", rule, ["WARN:SALARY_TABLE_LEFT:1"], ("500,000원", "300,000원")),
+        for name, data, warnings, kept in (("a.docx", ledger, ["WARN:SALARY_HIDDEN:2"], ()), ("b.docx", rule, ["WARN:SALARY_LEFT:1"], ("500,000원", "300,000원")),
                                            ("c.md", PAY.encode(), ["WARN:SALARY_HIDDEN:1"], ()), ("d.md", plain, [], ())):
             got = await s.accepted(name, data, "fin")
             await s.run()

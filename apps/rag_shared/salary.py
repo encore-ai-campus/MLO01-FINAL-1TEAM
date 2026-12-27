@@ -9,7 +9,7 @@ from rag_shared.person_names import is_clear_name, names_a_person
 from rag_shared.salary_left import pay_left
 from rag_shared.salary_table import PAY_WORDS, salary_table_spans
 
-SALARY_NOTICES = ("SALARY_HIDDEN", "SALARY_TABLE_LEFT")
+SALARY_NOTICES = ("SALARY_HIDDEN", "SALARY_LEFT")
 _SALARY_WORDS = re.compile(PAY_WORDS)
 # `홍길동의 급여` · `홍길동 연봉` · `홍길동(과장)의 2026년 연봉`. 조사가 없는 꼴은 조사나 흔한 뒷말로 끝나면(`인정한 급여` · `채용시 임금`) 이름으로 보지 않음
 _NAMED_PAY = re.compile(rf"(?<![가-힣])([가-힣]{{3,4}}?)(?:\([^)]{{1,10}}\))?(?:의\s*|(?<![은이가인한시상성서용형기])\s+)"
