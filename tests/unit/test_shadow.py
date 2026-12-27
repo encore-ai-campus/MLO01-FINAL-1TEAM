@@ -7,7 +7,7 @@ import test_qa as t
 from test_answer_trail import FOUND, VERSIONS
 from trial_model import NAMES, FEATURES, model_text, open_slot
 
-from rag_api.knowledge_engine.ranking import Ranker
+from rag_api.knowledge_engine.types import Ranker
 from rag_api.qa import shadow
 from rag_api.qa.evidence import Judged
 from rag_api.qa.trail import AnswerTrail, Attempt

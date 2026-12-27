@@ -15,7 +15,7 @@ from trial_model import FEATURES, NAMES, chosen, model_text, open_slot, ref, tra
 from readers import default_reader
 from rag_api.knowledge_engine import ranking
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.ranking import Ranker
+from rag_api.knowledge_engine.types import Ranker
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.settings import models
 from rag_shared.models import inline, store

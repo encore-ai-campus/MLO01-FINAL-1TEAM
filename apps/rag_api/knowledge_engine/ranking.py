@@ -2,24 +2,17 @@
 import logging
 import math
 import time
-from dataclasses import dataclass
 
-from rag_api.knowledge_engine.types import RetrievedChunk
+from rag_api.knowledge_engine.types import Ranker, RetrievedChunk
 from rag_shared import metrics
 from rag_shared.models import inline, trained_with
-from rag_shared.models.inline import InlineModel, Unusable
+from rag_shared.models.inline import Unusable
 from rag_shared.models.slots import SLOTS
 from rag_shared.models.store import Held, usable
 from rag_shared.policy_settings.search_tuning import SearchTuning
 
 log = logging.getLogger(__name__)
 SLOT = "ranking"
-
-
-@dataclass(frozen=True)
-class Ranker:
-    version: int
-    model: InlineModel
 
 
 def number(value: float | None, digits: int = 4) -> float | None:
