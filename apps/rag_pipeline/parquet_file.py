@@ -15,6 +15,7 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+MEDIA_TYPE = "application/vnd.apache.parquet"
 BATCH_ROWS = 10_000
 ROWS, CONTENT_SHA256 = "rows", "content_sha256"  # 파일 메타에 늘 적는 두 이름
 TYPES = {
@@ -30,6 +31,11 @@ TYPES = {
 class Content:
     rows: int
     sha256: str
+
+
+def file_sha256(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 def _plain(value: object) -> str:
@@ -114,29 +120,54 @@ def count_content(path: Path) -> Content:
     return counter.content
 
 
+class UnreadParquet(ValueError):
+    """끝까지 읽거나 쓰지 못함(메모리 · 디스크). 파일이 어떤지는 모름."""
+
+
+class BrokenParquet(UnreadParquet):
+    """파일의 내용이 깨짐. 다시 읽어도 같음."""
+
+
+class RowsDiffer(ValueError):
+    """끝까지 읽었고 줄이 다름."""
+
+
 @contextmanager
-def _unreadable_is_value_error() -> Iterator[None]:
+def _unread_is_value_error() -> Iterator[None]:
     try:
         yield
     except (pa.ArrowException, OSError) as e:
-        raise ValueError(f"Parquet 을 다루지 못함({type(e).__name__})") from None
+        # Arrow 는 깨진 쪽도 OSError 로 알림. 운영체제의 오류에만 번호가 있음
+        kind = UnreadParquet if isinstance(e, MemoryError) or getattr(e, "errno", None) else BrokenParquet
+        raise kind(f"Parquet 을 다루지 못함({type(e).__name__})") from None
 
 
 def stored_shape(path: Path) -> tuple:
     """칸마다 이름 · 저장된 형 · 비울 수 있는지. 이것이 같은 파일끼리만 이을 수 있음."""
-    with _unreadable_is_value_error(), _opened(path) as file:
+    with _unread_is_value_error(), _opened(path) as file:
         columns = map(file.schema.column, range(len(file.schema)))
         return tuple((c.path, c.physical_type, str(c.logical_type), c.length, c.max_definition_level, c.max_repetition_level) for c in columns)
 
 
 def row_count(path: Path) -> int:
-    with _unreadable_is_value_error(), _opened(path) as file:
+    with _unread_is_value_error(), _opened(path) as file:
         return file.metadata.num_rows
 
 
 def _batches(path: Path) -> Iterator[pa.RecordBatch]:
     with _opened(path) as file:
         yield from file.iter_batches(batch_size=BATCH_ROWS)
+
+
+def is_broken(path: Path) -> bool:
+    """끝까지 읽어 봄. 메모리나 디스크 탓에 읽지 못하면 UnreadParquet."""
+    try:
+        with _unread_is_value_error():
+            for _ in _batches(path):
+                pass
+    except BrokenParquet:
+        return True
+    return False
 
 
 def _tables(paths: Sequence[Path]) -> Iterator[pa.Table]:
@@ -152,7 +183,7 @@ def _tables(paths: Sequence[Path]) -> Iterator[pa.Table]:
         yield pa.Table.from_batches(held)
 
 
-@_unreadable_is_value_error()
+@_unread_is_value_error()
 def join_files(paths: Sequence[Path], to: Path, metadata: Mapping[str, str]) -> None:
     """`stored_shape` 가 같은 파일들의 줄을 차례대로 한 파일로. 칸의 형은 그대로(Flink 는 시각을 INT96 으로 씀). 줄의 뜻은 모름."""
     with _opened(paths[0]) as first:
@@ -190,9 +221,10 @@ class _Reader:
 
 
 def same_pieces(joined: Path, pieces: Sequence[tuple[Path | None, int]]) -> list[bool]:
-    """이은 파일을 처음부터 읽어, 조각(파일, 줄 수)마다 그 자리의 줄이 파일과 같은지. 없는 파일은 False. 줄 수의 합이 다르면 ValueError."""
-    with _unreadable_is_value_error(), _opened(joined) as file:
-        if file.metadata.num_rows != sum(rows for _, rows in pieces):
-            raise ValueError("이은 파일의 줄 수가 조각들의 합과 다름")
+    """이은 파일을 처음부터 읽어, 조각(파일, 줄 수)마다 그 자리의 줄이 파일과 같은지. 없는 파일은 False. 조각에 없는 줄이 있거나 모자라면 RowsDiffer."""
+    with _unread_is_value_error(), _opened(joined) as file:
         reader = _Reader(file)
-        return [reader.matches(path, rows) for path, rows in pieces]
+        same = [reader.matches(path, rows) for path, rows in pieces]
+        if file.metadata.num_rows != sum(rows for _, rows in pieces):
+            raise RowsDiffer("이은 파일의 줄 수가 조각들의 합과 다름")
+        return same

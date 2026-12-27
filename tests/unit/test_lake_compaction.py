@@ -1,20 +1,24 @@
 """문서 이력 레이크 합치기: 어디서 끊겨도 잃는 줄이 없고, 다시 부르면 이어지며, 읽은 파일만 지움. 저장소는 실제 폴더."""
 import asyncio
 import json
+import logging
 import os
 from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from storage_fakes import prepare_folder
 
+from rag_pipeline import parquet_file
 from rag_pipeline.jobs import Tally, lake_compaction
 from rag_pipeline.jobs.lake_compaction import MERGED, compact_folder, needs_work
 from rag_pipeline.parquet_file import stored_shape
-from rag_pipeline.storage import FolderStorage, LineageLake
+from rag_pipeline.storage import FolderStorage, LineageLake, StorageAccessError
 
 TODAY = date(2026, 12, 27)
 DAY = "events/source_table=document_version/event_date=2026-12-20"
@@ -49,9 +53,9 @@ def rows(lake, day=DAY) -> Counter:
     return Counter(tuple(row.items()) for p in files for row in pq.ParquetFile(p).read().to_pylist())
 
 
-def run(lake) -> Tally:
+def run(lake, closed=lambda: False) -> Tally:
     tally = Tally()
-    asyncio.run(lake_compaction._compact_all(lake, TODAY, tally))
+    asyncio.run(lake_compaction._compact_all(SimpleNamespace(is_closed=closed), lake, TODAY, tally))
     return tally
 
 
@@ -159,7 +163,7 @@ def test_a_file_with_the_same_name_but_other_rows_is_not_deleted(lake, monkeypat
     old = os.stat(small(lake, "part-a", 7)).st_mtime - 3600
     os.utime(lake.storage.root / DAY / "part-a", (old, old))
     run(lake)
-    assert {dict(row)["lsn"] for row in rows(lake)} == {1, 2, 7}
+    assert {dict(row)["lsn"] for row in rows(lake)} == {1, 2, 7} and len(names(lake)) == 1
 
 
 def test_only_files_of_one_schema_are_joined(lake):
@@ -172,14 +176,14 @@ def test_only_files_of_one_schema_are_joined(lake):
     assert run(lake) == Tally()
 
 
-def test_a_broken_file_stops_only_its_own_folder_and_names_no_file(lake, caplog):
+def test_a_broken_file_stops_only_its_own_folder(lake, caplog):
     other = DAY.replace("12-20", "12-21")
     small(lake, "part-a", 1), small(lake, "part-b", 2)
     small(lake, "part-a", 1, day=other), small(lake, "part-b", 2, day=other)
     (lake.storage.root / DAY / "part-b").write_bytes(b"PAR1 broken PAR1")
     assert run(lake) == Tally(done=1, failed=1)
     assert names(lake) == ["part-a", "part-b"] and len(names(lake, other)) == 1
-    assert "document_version 2026-12-20" in caplog.text and "part-" not in caplog.text
+    assert "document_version 2026-12-20 에 깨진 파일이 있어(꼴이 다른 이름 1개)" in caplog.text and "part-" not in caplog.text
 
 
 def test_a_wrong_result_is_taken_back_and_nothing_is_deleted(lake, monkeypatch):
@@ -200,7 +204,7 @@ def test_new_files_beside_a_merged_one(lake):
     late = small(lake, "part-c", 3)
     os.utime(late, (late.stat().st_mtime + 10,) * 2)
     [folder] = lake.history_before(TODAY)
-    assert not needs_work(folder) and names(lake) == sorted([merged, "part-c"])
+    assert not needs_work(folder.files) and names(lake) == sorted([merged, "part-c"])
     small(lake, "part-d", 4)
     assert run(lake) == Tally(done=1) and len(names(lake)) == 1 and sum(rows(lake).values()) == 4
 
@@ -230,3 +234,96 @@ def test_the_merged_file_says_what_it_holds(lake):
     run(lake)
     kept = pq.ParquetFile(lake.storage.root / DAY / names(lake)[0]).metadata.metadata[b"pieces"]
     assert json.loads(kept) == [["part-a", 1], ["part-b", 2]]
+
+
+@pytest.mark.parametrize("error", [pa.ArrowMemoryError("malloc failed"), OSError(5, "I/O error"), pa.ArrowInvalid("broken")])
+def test_a_merged_file_it_could_not_read_back_is_not_taken_back(lake, monkeypatch, error):
+    """올린 뒤 겹쳐 돈 다른 실행이 확인하고 옛 파일을 지움. 이 실행만 되읽지 못했다고 거두면 줄이 모두 사라짐."""
+    small(lake, "part-a", 1), small(lake, "part-b", 2)
+    before = rows(lake)
+    put = FolderStorage.put
+
+    def put_then_other(self, *args, **options):
+        monkeypatch.setattr(FolderStorage, "put", put)
+        made = put(self, *args, **options)
+        [other] = lake.history_before(TODAY)
+        assert compact_folder(lake, other).removed == 2
+
+        def fails(self, path, rows):
+            raise error
+        monkeypatch.setattr(parquet_file._Reader, "matches", fails)
+        return made
+    monkeypatch.setattr(FolderStorage, "put", put_then_other)
+    assert run(lake) == Tally(failed=1) and rows(lake) == before
+
+
+def test_a_wrong_merged_file_stays_when_an_old_file_is_already_gone(lake, monkeypatch):
+    small(lake, "part-a", 1), small(lake, "part-b", 2)
+
+    def other_run_deleted(*args):
+        (lake.storage.root / DAY / "part-a").unlink()
+        return [False, False]
+    monkeypatch.setattr(lake_compaction, "same_pieces", other_run_deleted)
+    assert run(lake) == Tally(failed=1) and {dict(row)["lsn"] for row in rows(lake)} == {1, 2}
+
+
+@pytest.mark.parametrize("where", ["footer", "rows"])
+def test_the_broken_file_is_named(lake, caplog, where):
+    good, bad = f"compacted-part-{uuid4()}-0-3", f"compacted-part-{uuid4()}-0-4"
+    small(lake, good, 1), small(lake, bad, *range(200))
+    path = lake.storage.root / DAY / bad
+    body = path.read_bytes()
+    path.write_bytes(body[:-20] if where == "footer" else body[:4] + b"\xff" * 300 + body[304:])
+    assert run(lake) == Tally(failed=1) and names(lake) == sorted([good, bad])
+    assert bad in caplog.text and good not in caplog.text
+    path.rename(lake.storage.root / "moved-away")  # README 5절
+    small(lake, f"part-{uuid4()}-task-0-file-1", 5)
+    assert run(lake) == Tally(done=1)
+
+
+@pytest.mark.parametrize("error", [pa.ArrowMemoryError("malloc failed"), OSError(28, "No space left")])
+def test_no_file_is_called_broken_when_this_server_is_the_problem(lake, monkeypatch, caplog, error):
+    small(lake, f"part-{uuid4()}-0-1", 1), small(lake, f"part-{uuid4()}-0-2", 2)
+
+    def fails(*args, **options):
+        raise error
+    monkeypatch.setattr(pq.ParquetFile, "iter_batches", fails)
+    assert run(lake) == Tally(failed=1) and "깨진" not in caplog.text and "part-" not in caplog.text
+
+
+def test_only_names_without_room_for_a_document_or_a_person_are_logged():
+    unique = "80cdb408-ec3a-4faf-bb08-bb57d6e94f73"
+    ours = [f"part-{unique}-0-12", f"compacted-part-{unique}-0-12", f"part-{unique}-task-0-file-2", f"{MERGED}{'0a' * 16}.parquet"]
+    assert all(map(lake_compaction.OUR_NAME.fullmatch, ours))
+    others = ["IT-FIN-008.parquet", f"part-{unique}-IT-FIN-008", f"part-IT-FIN-008-{unique}", f"part-{unique}-0-12-kim", "merged-hong.parquet", f"part-{unique}-0-12\nIT-FIN-008"]
+    assert str(lake_compaction.BrokenFiles([ours[0], *others])) == f"{ours[0]}, 꼴이 다른 이름 6개"
+
+
+def test_a_late_file_is_joined_the_next_night_even_alone(lake):
+    small(lake, "part-a", 1), small(lake, "part-b", 2)
+    run(lake)
+    late = small(lake, "part-late", 3)
+    os.utime(late, (late.stat().st_mtime - 60,) * 2)
+    assert run(lake) == Tally(done=1) and len(names(lake)) == 1 and sum(rows(lake).values()) == 3
+    assert run(lake) == Tally()
+
+
+def test_no_right_to_read_stops_at_the_first_folder(lake, monkeypatch, caplog):
+    for day in ("12-18", "12-19", "12-20"):
+        small(lake, "part-a", 1, day=DAY.replace("12-20", day)), small(lake, "part-b", 2, day=DAY.replace("12-20", day))
+
+    def denied(*args):
+        raise StorageAccessError("denied")
+    monkeypatch.setattr(FolderStorage, "download", denied)
+    assert run(lake) == Tally(failed=1) and len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+
+def test_it_stops_when_the_db_connection_is_gone(lake):
+    """같은 작업이 둘 돌지 않게 하는 잠금은 DB 연결에 걸려 있음."""
+    other = DAY.replace("12-20", "12-19")
+    for day in (other, DAY):
+        small(lake, "part-a", 1, day=day), small(lake, "part-b", 2, day=day)
+    states = iter([False, True])
+    with pytest.raises(ConnectionError):
+        run(lake, closed=lambda: next(states))
+    assert len(names(lake, other)) == 1 and len(names(lake)) == 2

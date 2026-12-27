@@ -1,5 +1,4 @@
 """장기 감사 공간: 분기마다 Parquet 파일 하나를 3년 동안 고치거나 지울 수 없게 둠. 지우는 것은 버킷의 수명 규칙이고 앱은 지우지 않음."""
-import hashlib
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -7,12 +6,6 @@ from rag_pipeline.storage.address import pinned_key, store_uri
 from rag_pipeline.storage.ports import Storage, StorageContentError, StoredVersion, VersionRef, can_delete_own, is_unpinned
 
 KEEP = timedelta(days=1096)  # 3년(윤년이 든 3년보다 짧지 않게). 법정 기간이라 회사 설정이 아님
-MEDIA_TYPE = "application/vnd.apache.parquet"
-
-
-def file_sha256(path: Path) -> str:
-    with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 class AuditArchive:
@@ -33,6 +26,8 @@ class AuditArchive:
 
     def put(self, key: str, path: Path, now: datetime) -> VersionRef:
         """이름이 같아도 새 판으로. 앞의 판은 잠금이 끝날 때까지 남음."""
+        from rag_pipeline.parquet_file import MEDIA_TYPE, file_sha256  # 늦게 부름: 저장소만 쓰는 워커가 pyarrow(26MB)를 올리지 않게
+
         until = (now + KEEP).replace(microsecond=0) + timedelta(seconds=1) if self._locks else None
         version_id = self._storage.put(key, path, file_sha256(path), media_type=MEDIA_TYPE, lock_until=until)
         if is_unpinned(version_id):

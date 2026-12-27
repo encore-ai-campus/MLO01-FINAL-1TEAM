@@ -17,7 +17,7 @@ from test_ingest_reservation_recovery import rustfs
 
 from rag_api import main
 from rag_pipeline.jobs import __main__ as jobs, archive
-from rag_pipeline.parquet_file import ParquetWriter, count_content, read_metadata, read_rows
+from rag_pipeline.parquet_file import ParquetWriter, count_content, file_sha256, read_metadata, read_rows
 from rag_pipeline.storage import AuditArchive, FolderStorage, StorageAccessError, StorageTransientError, audit_archive, store_uri
 from rag_shared.auth_context import get_auth_context
 from rag_shared.current_version import KST
@@ -86,7 +86,7 @@ def test_old_quarters_move_once_and_cannot_be_deleted(scenario, tmp_path):
         assert record["uri"] == f"store://audit/{key}" and record["rows"] == 3 and record["detached_at"]
         path = tmp_path / "file"
         s3.download_file(bucket, key, str(path), ExtraArgs={"VersionId": record["version_id"]})
-        assert audit_archive.file_sha256(path) == record["file_sha256"]
+        assert file_sha256(path) == record["file_sha256"]
         assert count_content(path).sha256 == record["content_sha256"] and read_metadata(path)["from"] == start_of(OLD).isoformat()
         ids = {row["log_id"] for rows in read_rows(path) for row in rows}
         assert ids == {str(row[0]) for row in await owner.fetch(f"SELECT log_id FROM {partition}")}  # 뗀 표는 DBA 가 지울 때까지 남음

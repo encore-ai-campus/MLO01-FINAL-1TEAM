@@ -16,9 +16,8 @@ import asyncpg
 from rag_pipeline.jobs import JobConfigError, check_or_config_error, job_config, job_setting
 from rag_pipeline.jobs.cleanup import check_partition_owner
 from rag_pipeline.jobs.quarters import Quarter, count_quarter, golden_candidates, keep_from, read_quarters, stray_rows, unfinished_feedback, write_quarter
-from rag_pipeline.parquet_file import Content, count_content
+from rag_pipeline.parquet_file import Content, count_content, file_sha256
 from rag_pipeline.storage import AuditArchive, StorageError, VersionRef, build_audit_archive, storage_error_name
-from rag_pipeline.storage.audit_archive import file_sha256
 from rag_pipeline.store_places import PLACES
 from rag_shared.audit import RETENTION_TABLES
 from rag_shared.current_version import KST

@@ -9,9 +9,14 @@ from rag_pipeline.store_places import PLACES
 from rag_shared.current_version import today_kst
 
 
+def has_lake() -> bool:
+    """레이크의 자리를 정하지 않은 회사(스트리밍을 켜지 않음)에서는 레이크의 작업이 할 일이 없음."""
+    return any(os.environ.get(name) for name in PLACES["lineage"][:2])
+
+
 async def purge_lineage_lake(conn, tally) -> None:
-    """레이크의 자리를 정하지 않은 회사(스트리밍을 켜지 않음)에서는 할 일이 없음. 저장소 값은 다른 저장소 작업과 같은 환경 변수(`Config`)."""
-    if not any(os.environ.get(name) for name in PLACES["lineage"][:2]):
+    """저장소 값은 다른 저장소 작업과 같은 환경 변수(`Config`)."""
+    if not has_lake():
         return
     policy = await job_setting(conn, "answer_record")
     lake = build_lineage_lake(job_config())

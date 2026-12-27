@@ -7,9 +7,10 @@ from rag_pipeline.storage.ports import Storage, StoredVersion
 
 EVENTS = "events/"
 ANSWER_RUNS = "events/source_table=answer_run/"
-DAY = re.compile(re.escape(ANSWER_RUNS) + r"event_date=([0-9]{4}-[0-9]{2}-[0-9]{2})/[^/]+")
+DATED = r"event_date=(?P<day>[0-9]{4}-[0-9]{2}-[0-9]{2})/"
+DAY = re.compile(re.escape(ANSWER_RUNS) + DATED + r"[^/]+")
 # 문서의 이력(답변 기록은 뺌) 가운데 조회가 읽는 파일. 점 · 밑줄로 시작하는 것은 Flink 도 읽지 않음
-HISTORY = re.compile(r"(?P<folder>events/source_table=(?!answer_run/)(?P<table>[^/]+)/event_date=(?P<day>[0-9]{4}-[0-9]{2}-[0-9]{2})/)(?P<name>[^/._][^/]*)")
+HISTORY = re.compile(r"(?P<folder>events/source_table=(?!answer_run/)(?P<table>[^/]+)/" + DATED + r")(?P<name>[^/._][^/]*)")
 
 # 점으로 시작하는 것은 스트리밍이 쓰는 중이거나, 일꾼이 죽어 남긴 것. 시각은 줄의 날짜와 상관없으므로 고친 때로만 가름
 UNFINISHED_FOR = timedelta(days=7)
@@ -41,7 +42,7 @@ class LineageLake:
     def delete_answer_runs_before(self, day: date) -> int:
         """`day` 앞의 날짜 폴더에 있는 것. 이름이 꼴에 맞는 것만 지우므로 다른 표 · 다른 자리에는 닿지 않음. 지운 수."""
         old = [v for v in self.storage.scan(ANSWER_RUNS, with_leftovers=True)
-               if (named := DAY.fullmatch(v.key)) and date.fromisoformat(named[1]) < day and not _maybe_being_written(v)]
+               if (named := DAY.fullmatch(v.key)) and date.fromisoformat(named["day"]) < day and not _maybe_being_written(v)]
         self.storage.delete(old)
         return len(old)
 
