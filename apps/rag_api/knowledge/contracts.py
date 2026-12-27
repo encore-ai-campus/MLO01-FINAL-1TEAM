@@ -74,7 +74,7 @@ class RelationListResponse(BaseModel):
 
 class RelationResponse(Relation):
     warnings: list[str] = []
-    note: str | None = None  # 되살렸을 때만
+    note: str | None = None  # 그래프 저장소(AGE)를 쓰는 서버에서 흐름도의 관계를 되살렸을 때만
     trace_id: str
 
 

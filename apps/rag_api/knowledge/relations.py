@@ -12,6 +12,7 @@ from rag_api.documents.admin.common import _conflict
 from rag_api.knowledge.access import CONFLICTS_WITH, Keeper, lock_documents
 from rag_api.knowledge.contracts import Relation, RelationEnd, RelationListQuery, RelationListResponse, RelationResponse
 from rag_api.settings.ontology_admin import docs_sql
+from rag_shared.age import RELATION_LABELS
 from rag_shared.errors import ApiError
 from rag_shared.knowledge_tasks import close_rechecks, pair_row_sql
 from rag_shared.policy.document_view import view_sql
@@ -50,8 +51,9 @@ UPDATE knowledge_assertion SET status = 'revoked', is_active = FALSE, approved_b
 _RESTORE_SQL = """
 UPDATE knowledge_assertion SET status = 'approved', is_active = TRUE, approved_by = $2, approved_at = now() WHERE assertion_id = ANY($1::uuid[])
 """
-# 거두기는 읽을 때마다 PG 를 다시 봐서 바로 듣지만, 되살린 것을 그래프 저장소에 다시 넣는 것은 밤 작업 `prune_graph`
-RESTORED_NOTE = "그래프 저장소(AGE)를 쓰는 서버에서는 흐름도에 다음 새벽 정리가 끝난 뒤부터 다시 나옵니다."
+# 거두기는 읽을 때마다 PG 를 다시 봐서 바로 듣지만, 되살린 것을 그래프 저장소에 다시 넣는 것은 밤 작업 `prune_graph`. 충돌 쌍은 늘 PG 에서 읽어 바로 나옴
+IN_GRAPH = RELATION_LABELS.keys() - {CONFLICTS_WITH}
+RESTORED_NOTE = "흐름도에는 다음 새벽 정리가 끝난 뒤부터 다시 나옵니다."
 # 짝의 두 줄을 늘 같은 차례로: 어느 쪽 번호로 불러도 서로 기다리다 막히지 않게
 LOCK_ROWS_SQL = "SELECT FROM knowledge_assertion WHERE assertion_id = ANY($1::uuid[]) ORDER BY assertion_id FOR UPDATE"
 
@@ -129,8 +131,8 @@ async def revoke_relation(keeper: Keeper, assertion_id: UUID, reason: str) -> Re
         return await _response(conn, keeper, assertion_id, warnings)
 
 
-async def restore_relation(keeper: Keeper, assertion_id: UUID, reason: str | None) -> RelationResponse:
-    """거둔 것을 되돌림. 새 판에서도 거둔 채로 들어가므로, 이것이 없으면 잘못 누른 한 번이 영영 남음(원문 없음)."""
+async def restore_relation(keeper: Keeper, assertion_id: UUID, reason: str | None, *, graph_store: bool) -> RelationResponse:
+    """거둔 것을 되돌림. 새 판에서도 거둔 채로 들어가므로, 이것이 없으면 잘못 누른 한 번이 영영 남음(원문 없음). `graph_store` 는 그래프 저장소(AGE)를 쓰는 서버인지."""
     reason, warnings = keeper.checked(reason)
     async with keeper.writing() as conn:
         row = await _locked(conn, keeper, assertion_id)
@@ -145,7 +147,8 @@ async def restore_relation(keeper: Keeper, assertion_id: UUID, reason: str | Non
         except asyncpg.UniqueViolationError:
             raise _conflict("CONFLICT_EXISTS", "같은 두 문서의 충돌이 이미 새로 등록되어 있습니다.") from None
         await keeper.record(conn, "relation_update", {"op": "restore", **_detail(row, "approved", reason)})
-        return (await _response(conn, keeper, assertion_id, warnings)).model_copy(update={"note": RESTORED_NOTE})
+        note = RESTORED_NOTE if graph_store and row["relation_type"] in IN_GRAPH else None
+        return (await _response(conn, keeper, assertion_id, warnings)).model_copy(update={"note": note})
 
 
 async def _response(conn, keeper: Keeper, assertion_id: UUID, warnings: list[str]) -> RelationResponse:

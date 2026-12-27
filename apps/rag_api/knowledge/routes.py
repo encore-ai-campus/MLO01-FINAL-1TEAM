@@ -66,8 +66,8 @@ async def admin_revoke_relation(assertion_id: UUID, body: ReasonRequest, keeper:
 @router.post(RELATIONS + "/{assertion_id}/restore", summary="거둔 관계 되살리기",
              responses=_writes("CONFLICT: 거둔 관계가 아님(RELATION_NOT_REVOKED) · 지난 판의 관계(RELATION_NOT_CURRENT) · 문서가 A급이거나 현행 판 없음(SOURCE_UNAVAILABLE)"
                                " · 같은 충돌 쌍이 새로 등록됨(CONFLICT_EXISTS)", _RELATION_404))
-async def admin_restore_relation(assertion_id: UUID, keeper: RelationKeeper, body: RestoreRequest | None = None) -> RelationResponse:
-    return await relations.restore_relation(keeper, assertion_id, body.reason if body else None)
+async def admin_restore_relation(request: Request, assertion_id: UUID, keeper: RelationKeeper, body: RestoreRequest | None = None) -> RelationResponse:
+    return await relations.restore_relation(keeper, assertion_id, body.reason if body else None, graph_store=request.app.state.cfg.graph_backend == "age")
 
 
 @router.get(RELATION_TYPES, summary="관계 종류 목록", responses=_reads())
