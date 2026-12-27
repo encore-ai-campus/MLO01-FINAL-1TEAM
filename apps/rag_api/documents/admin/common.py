@@ -48,7 +48,7 @@ ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 GET_DOC_SQL = """
 SELECT (to_jsonb(d) ->> 'last_published_version_id')::uuid AS last_published_version_id, d.doc_id, d.title, d.doc_type, d.dept_owner, d.security_level, d.allowed_depts,
        d.is_discoverable, d.review_reason, d.is_admin_review_needed, d.last_verified_at,
-       d.current_version_id, d.is_abandoned, d.abandoned_at, d.updated_at
+       d.current_version_id, d.is_abandoned, d.abandoned_at, d.updated_at, d.replaced_by_doc_id
 FROM document d
 WHERE {scope} AND d.doc_id = {doc_id}
 """

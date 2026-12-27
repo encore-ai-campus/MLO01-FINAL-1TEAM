@@ -208,6 +208,7 @@ class RestoreJobSummary(BaseModel):
 class AdminDocumentDetailResponse(AdminDocument):
     versions: list[AdminVersionItem]
     restore_job: RestoreJobSummary | None
+    replaced_by_doc_id: str | None = Field(description="이 표준 양식을 대신한 자사 사규. 게시돼 있고 볼 수 있을 때만, 아니면 null")
     trace_id: str
 
 
