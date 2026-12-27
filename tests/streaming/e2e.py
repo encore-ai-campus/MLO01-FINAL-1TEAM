@@ -1,4 +1,4 @@
-"""스트리밍을 끝까지 돌려 봄(README.md). 부분: story · rules · outage · lost · leaks · off"""
+"""스트리밍을 끝까지 돌려 봄(README.md). 부분: story · rules · outage · nap · lost · leaks · off, 고른 때만 long_snapshot"""
 import asyncio
 import json
 import os
@@ -210,7 +210,33 @@ async def outage(run: Run) -> None:
     run.check("끄고 켜는 동안 헛알림 없음", await run.incidents(), before)
 
 
-async def lost(run: Run) -> None:
+async def nap(run: Run) -> None:
+    """Flink 가 규칙의 시간보다 오래 꺼진 사이의 "찔러 봄". 사이에 다른 감사 줄이 많이 낌."""
+    await run.settings(anomaly_rules=rules_with(grade_a_probe={"minutes": 1}))
+    before = await run.incidents()
+    await asyncio.to_thread(run.stack.compose, "stop", "jobmanager", "taskmanager")
+    for between in (0, 300, 3000):
+        person = await run.person()
+        for _ in range(5):
+            await run.audit("acl_denied", {"doc_id": "D-1", "reason": "grade_a_denied", "trace_id": trace()}, user=person)
+            await many_views(run, between)
+    await asyncio.sleep(66)
+    await asyncio.to_thread(run.stack.compose, "up", "-d", *SERVICES)
+    await run.soon("꺼진 사이의 찔러 봄 셋을 모두 찾음", run.incidents, before + Counter(grade_a_probe=3), 120)
+    await run.settings()
+
+
+async def many_views(run: Run, times: int) -> None:
+    await run.db.owner.execute("INSERT INTO auth_audit_log (actor_user_id, action, detail_json) SELECT $1, 'doc_view',"
+                               " jsonb_build_object('doc_id', 'D-1', 'via', 'current', 'trace_id', 'req-many', 'security_level', 'C', 'other_dept', false) FROM generate_series(1, $2)", EMP_UID, times)
+
+
+async def long_snapshot(run: Run) -> None:
+    """감사가 많은 회사에서 슬롯을 되살림: 감사의 스냅샷을 읽는 데 30초가 넘고 작업 결과는 그 뒤에 옴. 디스크 4GB, 고른 때만 돎."""
+    await lost(run, 1_500_000)
+
+
+async def lost(run: Run, views: int = 0) -> None:
     """슬롯이 버려진 사이에 온 결과: 되살린 뒤 끝난 접수를 멈췄다고 하지 않음. 이력도 DB 와 다시 같아짐."""
     owner = run.db.owner
     await run.settings(anomaly_rules=rules_with(**SHORT))
@@ -221,6 +247,7 @@ async def lost(run: Run) -> None:
     await asyncio.to_thread(run.stack.compose, "stop", "connect")
     await run.drain()
     await run.manage("IT-LOST-2", "unpublish")
+    await many_views(run, views)
     limit = await owner.fetchval("SHOW max_slot_wal_keep_size")
     try:
         await owner.execute("ALTER SYSTEM SET max_slot_wal_keep_size = '64MB'")
@@ -235,17 +262,24 @@ async def lost(run: Run) -> None:
         await asyncio.to_thread(run.stack.connect_up)
         with timed("슬롯 되살리기 초", run.numbers):
             admin = run.db.root._replace(path=f"/{run.db.name}").geturl()
-            await asyncio.to_thread(quiet, str(STREAM / "recover-slot.sh"), env=os.environ | {"CONNECT_URL": CONNECT, "ADMIN_DATABASE_URL": admin})
+            script, env = str(STREAM / "recover-slot.sh"), os.environ | {"CONNECT_URL": CONNECT, "ADMIN_DATABASE_URL": admin}
+            await asyncio.to_thread(quiet, script, env=env)
         await run.soon("슬롯이 다시 살아남", lambda: owner.fetchval(status), "reserved")
+        refused = await asyncio.to_thread(subprocess.run, [script], env=env, capture_output=True, text=True)
+        run.check("살아 있는 슬롯은 any 없이 지우지 않음", (refused.returncode, await owner.fetchval(status)), (1, "reserved"))
+        await asyncio.to_thread(quiet, script, "any", env=env)
+        await run.soon("any 로 다시 살아남", lambda: owner.fetchval(status), "reserved")
     finally:
         await owner.execute(f"ALTER SYSTEM SET max_slot_wal_keep_size = '{limit}'")
         await owner.execute("SELECT pg_reload_conf()")
-    await lake_catches_up(run)
-    await run.soon("끊긴 사이에 끝난 문서가 게시로 보임", lambda: run.index("IT-LOST-1", "latest_stage"), ("published",))
-    await run.soon("끊긴 사이에 내린 문서", lambda: run.index("IT-LOST-2", "latest_stage"), ("retired",))
-    days = {doc: [row[1] for row in await asyncio.to_thread(run.stack.history, doc)] for doc in ("IT-LOST-2", "IT-ON-0")}
-    run.check("스냅샷을 다시 읽어도 이력은 한 번씩, 끊긴 사이의 일은 뒤에", days, {
-        "IT-LOST-2": ["received", "active", "finished", "doc_unpublish", "archived"], "IT-ON-0": ["received", "active", "finished"]})
+    await lake_catches_up(run, 400)
+    await run.soon("끊긴 사이에 끝난 문서가 게시로 보임", lambda: run.index("IT-LOST-1", "latest_stage"), ("published",), 300)
+    await run.soon("끊긴 사이에 내린 문서", lambda: run.index("IT-LOST-2", "latest_stage"), ("retired",), 300)
+
+    async def histories() -> dict:
+        return {doc: [row[1] for row in await asyncio.to_thread(run.stack.history, doc)] for doc in ("IT-LOST-2", "IT-ON-0")}
+    await run.soon("스냅샷을 다시 읽어도 이력은 한 번씩, 끊긴 사이의 일은 뒤에", histories, {
+        "IT-LOST-2": ["received", "active", "finished", "doc_unpublish", "archived"], "IT-ON-0": ["received", "active", "finished"]}, 300)
     await asyncio.sleep(60)  # 시한 45초 + 기다림 30초
     run.check("끊긴 사이에 끝난 접수로 울리지 않음", await run.incidents(), before)
     await run.settings()
@@ -355,6 +389,8 @@ async def leaks(run: Run) -> None:
     dead = [json.loads(line) for line in lines if '"source_topic"' in line]
     run.check("읽지 못한 줄은 위치와 코드만", [(d["source_topic"], d["code"], sorted(d)) for d in dead],
               [("rag.cdc.intake.v1", "NOT_A_CHANGE", ["code", "source_offset", "source_partition", "source_topic"])])
+    logs = await asyncio.to_thread(run.stack.compose, "logs")
+    run.check("비밀번호의 앞뒤가 로그에 없음", [role for role, word in run.stack.passwords.items() if word[:12] in logs or word[-12:] in logs], [])
     run.check("작업 둘이 그대로 돎", await asyncio.to_thread(run.stack.jobs_running), True)
 
 
@@ -394,7 +430,8 @@ async def go(parts: list[str], s3, raw: str) -> int:
         await _prepare_both(db.owner)
         for role, option in (("rag_cdc", "REPLICATION"), ("rag_ops_writer", "")):
             await db.owner.execute(f"DROP ROLE IF EXISTS {role}")
-            await db.owner.execute(f"CREATE ROLE {role} LOGIN {option} PASSWORD '{passwords[role]}'")
+            quoted = await db.owner.fetchval("SELECT quote_literal($1)", passwords[role])
+            await db.owner.execute(f"CREATE ROLE {role} LOGIN {option} PASSWORD {quoted}")
         await db.owner.execute("CREATE TABLE e2e_settings (setting_key text PRIMARY KEY, setting_value jsonb NOT NULL); GRANT SELECT ON e2e_settings TO PUBLIC;"
                                "CREATE OR REPLACE FUNCTION public.fn_stream_settings() RETURNS TABLE (setting_key TEXT, setting_value JSONB) LANGUAGE sql STABLE SECURITY DEFINER"
                                " AS 'SELECT s.setting_key, s.setting_value FROM public.e2e_settings s'")
@@ -411,14 +448,17 @@ async def go(parts: list[str], s3, raw: str) -> int:
             access = [row[0] for row in await db.owner.fetch(ACCESS_SQL)]
             try:
                 await _execute(db, (STREAM / "activate.sql").read_text(encoding="utf-8"))
-                with timed("띄우기 초", run.numbers):
-                    await asyncio.to_thread(stack.up)
-                    await asyncio.to_thread(stack.connector_on)
+                await db.owner.execute("ALTER ROLE rag_ops_writer NOLOGIN")  # DB 가 늦게 뜬 날
+                await asyncio.to_thread(stack.up)
+                await asyncio.to_thread(stack.connector_on)
+                await asyncio.to_thread(wait, "올리기가 한 번 실패", lambda: "30초 뒤에 다시" in stack.compose("logs", "jobmanager"), seconds=120)
+                await db.owner.execute("ALTER ROLE rag_ops_writer LOGIN")
+                with timed("DB 가 뜬 뒤 작업 둘이 돌기까지 초", run.numbers):
                     await asyncio.to_thread(wait, "작업 둘", stack.jobs_running, seconds=150, every=3)
                 await run.soon("켜기 전의 문서가 모두 색인에 있음", lambda: db.owner.fetchval("SELECT count(*) FROM doc_lineage_index"), 50 + 1 + 30)
                 run.check("지난 접수와 지난 감사로는 울리지 않음", dict(await run.incidents()), {})
                 await fifty(run, "ON")
-                for name, part in (("story", story), ("rules", rules), ("outage", outage), ("lost", lost), ("leaks", leaks)):
+                for name, part in (("story", story), ("rules", rules), ("outage", outage), ("nap", nap), ("lost", lost), ("long_snapshot", long_snapshot), ("leaks", leaks)):
                     if name in parts:
                         print(f"== {name}", flush=True)
                         await part(run)
@@ -440,7 +480,7 @@ async def go(parts: list[str], s3, raw: str) -> int:
 
 
 if __name__ == "__main__":
-    chosen = sys.argv[1:] or ["story", "rules", "outage", "lost", "leaks", "off"]
+    chosen = sys.argv[1:] or ["story", "rules", "outage", "nap", "lost", "leaks", "off"]
     with rustfs() as fixture:
         failed = asyncio.run(go(chosen, *fixture))
     print("문제", failed)

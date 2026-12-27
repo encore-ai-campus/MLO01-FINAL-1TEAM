@@ -44,7 +44,7 @@ def wait(what: str, look, *, seconds: float = 90, every: float = 1.0):
 class Stack:
     def __init__(self, db_name: str, db_port: int, bucket: str, passwords: dict[str, str]):
         s3_port = os.environ["V23_HTTP_PORT"]
-        self.bucket = bucket
+        self.bucket, self.passwords = bucket, passwords
         self.env = os.environ | {
             "RAG_CDC_HOST": "host.docker.internal", "RAG_CDC_PORT": str(db_port), "RAG_CDC_DB": db_name, "CONNECT_PORT": CONNECT.rpartition(":")[2],
             "RAG_CDC_PASSWORD": passwords["rag_cdc"], "RAG_OPS_PASSWORD": passwords["rag_ops_writer"],
@@ -81,15 +81,11 @@ class Stack:
         httpx.put(f"{CONNECT}/connectors/rag-cdc/config", json=body, timeout=60).raise_for_status()
 
     def jobs_running(self) -> bool:
-        """올라가지 못한 작업은 기다려도 뜨지 않으므로 바로 알림."""
-        logs = self.compose("logs", "jobmanager")
-        if "Python process exits with code" in logs:
-            raise RuntimeError("작업을 올리지 못함\n" + "\n".join(line for line in logs.splitlines() if "Error" in line or "Caused by" in line)[:4000])
         try:
-            running = self.compose("exec", "-T", "jobmanager", "flink", "list", "-r")
-        except RuntimeError:
+            jobs = json.loads(self.compose("exec", "-T", "jobmanager", "curl", "-sf", "localhost:8081/jobs/overview"))["jobs"]
+        except (RuntimeError, ValueError):
             return False
-        return all(f": rag-{job} (RUNNING)" in running for job in ("anomalies", "lineage"))
+        return sorted(job["name"] for job in jobs if job["state"] == "RUNNING") == ["rag-anomalies", "rag-lineage"]
 
     def _watch_memory(self) -> None:
         while self._watching:
@@ -123,7 +119,8 @@ class Stack:
 
 
 def new_passwords() -> dict[str, str]:
-    return {role: secrets.token_hex(16) for role in ("rag_cdc", "rag_ops_writer")}
+    """주소나 셸에 끼우면 깨지는 글자를 모두 넣음."""
+    return {role: f"{secrets.token_hex(6)}/@#%?:&$ '\"\\{secrets.token_hex(6)}" for role in ("rag_cdc", "rag_ops_writer")}
 
 
 @contextmanager

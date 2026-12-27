@@ -7,4 +7,6 @@ PYTHONPATH=apps:scripts:tests:tests/integration python tests/streaming/e2e.py   
 PYTHONPATH=apps:scripts:tests:tests/integration python tests/streaming/e2e.py story rules  # 고른 것만
 ```
 
+`long_snapshot` 은 감사 150만 줄을 넣어 디스크 4GB 와 5분을 더 쓰므로 이름을 적을 때만 돕니다.
+
 컨테이너는 `rag-stream-e2e` 라는 이름으로 뜨고 끝나면 볼륨까지 지워집니다. 메모리는 5GB 까지 씁니다.
