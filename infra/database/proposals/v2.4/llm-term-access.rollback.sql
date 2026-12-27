@@ -1,4 +1,4 @@
--- Undo 20261230_02: the term sync of 20261225_02. LLM terms follow a widened document again, whatever version they were taken from.
+-- Undo 20261230_02: the term sync of 20261225_02. Terms with words an LLM took from an old version or another document follow a widened document again.
 CREATE OR REPLACE FUNCTION public.fn_sync_doc_acl_to_semantics() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $sync$
 DECLARE
@@ -49,3 +49,4 @@ BEGIN
     RETURN NEW;
 END;
 $sync$;
+DROP FUNCTION IF EXISTS public.fn_term_has_old_words(TEXT, UUID);

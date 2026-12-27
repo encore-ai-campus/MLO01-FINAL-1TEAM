@@ -170,7 +170,7 @@ INCREMENTS = {
     "20261228_01_quarter_kst": "SELECT prosrc LIKE '%Asia/Seoul%' FROM pg_proc WHERE oid = 'public.fn_ensure_next_quarter_partitions()'::regprocedure",
     "20261228_02_batch_checkpoint": "SELECT has_table_privilege('rag_batch', 'public.pipeline_checkpoint', 'INSERT, UPDATE')",
     "20261230_01_candidate_extraction": "SELECT to_regprocedure('public.fn_check_setting_candidate_extraction(jsonb)') IS NOT NULL",
-    "20261230_02_llm_term_access": "SELECT prosrc LIKE '%v_old_words%' FROM pg_proc WHERE oid = 'public.fn_sync_doc_acl_to_semantics()'::regprocedure",
+    "20261230_02_llm_term_access": "SELECT to_regprocedure('public.fn_term_has_old_words(text,uuid)') IS NOT NULL",
 }
 FORMATS = "20261226_01_upload_formats"
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
