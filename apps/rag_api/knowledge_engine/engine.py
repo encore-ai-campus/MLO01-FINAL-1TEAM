@@ -243,7 +243,7 @@ class KnowledgeEngine:
         if keyword_failed and vector_failed:
             raise IndexUnavailable("모든 검색 채널을 사용할 수 없습니다")
         # 결정 3 (가): OpenAPI ReasonCode enum 동결 유지. 키워드 폴백은 is_fallback=True + 구조화 로그(search.keyword_fallback)로만 기록
-        status = Status(partial or keyword_failed or vector_failed, ("EMBEDDING_UNAVAILABLE",) if vector_failed else ())
+        status = Status(any((partial, keyword_failed, vector_failed)), ("EMBEDDING_UNAVAILABLE",) if vector_failed else ())
         keyword_hits, vector_hits = keyword_hits or [], vector_hits or []
 
         # 결정 1 (가): 후보는 PG 원본에서 열람·현행 조건을 다시 걸어 채우고, 통과한 것만으로 순위·점수·vector_top1_cosine 을 셈
