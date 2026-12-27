@@ -8,6 +8,7 @@ from knowledge_common import CONFLICTS, DOCUMENTS, RELATIONS, uid, world
 from rag_api.knowledge_engine.age_backend import FallbackGraphStore
 from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_api.shared.config import Config
+from rag_shared.current_version import today_kst
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 COMPANY = dict(dept="COMMON", title="위임전결 규정", body="## 제2조 (할인)\n할인은 10% 까지 팀장이 정한다.\n\n## 제3조 (구매)\n구매는 품의한다.\n")
@@ -250,7 +251,7 @@ def test_both_documents_find_the_same_record_in_the_audit():
     async def steps(w):
         await w.register("CO-1", "SLS-1")
         for doc in ("CO-1", "SLS-1"):
-            status, out = await w.call("admin", "GET", "/admin/v1/audit-logs", action="relation_update", doc_id=doc, **{"from": "2026-12-01", "to": "2027-11-30"})
+            status, out = await w.call("admin", "GET", "/admin/v1/audit-logs", action="relation_update", doc_id=doc, **{"from": today_kst().isoformat(), "to": today_kst().isoformat()})
             assert status == 200 and len(out["logs"]) == 1, out
     go(steps)
 
