@@ -16,7 +16,7 @@ from datetime import date
 from typing import Any
 
 from rag_pipeline import candidate_store as store
-from rag_pipeline.candidate_answer import MAX_ITEMS, MAX_PIECES, Answer, Dropped, Found, merged, messages, pieces
+from rag_pipeline.candidate_answer import KNOWN_MAX, MAX_ITEMS, MAX_PIECES, Answer, Dropped, Found, merged, messages, pieces
 from rag_pipeline.jobs import JobConfigError, Tally, job_setting, skip_failed
 from rag_shared.current_version import today_kst
 from rag_shared.dictionary_lock import lock_dictionary
@@ -85,6 +85,7 @@ class _Run:
     dropped: Counter
     silent: int = 0
     deadline: float = 0.0
+    withheld: set[str] = field(default_factory=set)  # 전송 정책이 막아 보내지 않은 용어. 결과 줄에는 수만
 
     async def go(self) -> None:
         """처리한 시각은 후보를 넣을 때와, 더 볼 것이 없어 끝났을 때만 적음."""
@@ -157,7 +158,11 @@ class _Run:
         for level in sorted({c["security_level"] for c in basis.concepts}):
             if level not in together and self._opened(basis.doc["knowledge_pack"], (*together, level)):
                 together.append(level)
-        return basis.known(lambda pack, level: level in together and self._opened(pack, (level,)))
+        usable = basis.known()
+        opened = [c for c in usable if c["security_level"] in together and self._opened(c["knowledge_pack"], (c["security_level"],))]
+        self.withheld |= {c["concept_id"] for c in usable} - {c["concept_id"] for c in opened}
+        self.counts["terms_withheld"] = len(self.withheld)
+        return opened[:KNOWN_MAX]
 
     def _opened(self, pack: str, grades: tuple[str, ...]) -> bool:
         return self.llm.policy_allows_field("candidate_extraction", pack, grades, "evidence", fields=EXTRACTION_FIELDS)

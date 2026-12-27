@@ -117,7 +117,7 @@ def _is_written(term: str, text: str) -> bool:
     return re.search(before + re.escape(term) + after, text) is not None
 
 
-_SENTENCE = re.compile(r"[.!?] |다\.?$")
+_SENTENCE = re.compile(r"[.!?] | .*다\.?$")  # `람다` 처럼 빈칸 없이 "다"로 끝나는 말은 용어
 
 
 def surface(term: str, text: str) -> str:

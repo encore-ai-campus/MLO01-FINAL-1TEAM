@@ -40,6 +40,14 @@ def test_ordinary_terms_with_digits_and_the_word_staff_number_stay():
     assert [surface(t, text) for t in ("사번 발급 절차", "ISMS-P", "2단계 인증")] == ["사번 발급 절차", "ISMS-P", "2단계 인증"]
 
 
+def test_a_word_ending_like_a_sentence_is_a_term_unless_it_has_a_blank():
+    text = written("람다 와 판다 를 쓴다. 관리자가 정한다. 관리자가 정한다")
+    assert [surface(t, text) for t in ("람다", "판다")] == ["람다", "판다"]
+    for sentence in ("관리자가 정한다", "관리자가 정한다. 관리자가"):
+        with pytest.raises(Dropped, match="not_a_term"):
+            surface(sentence, text)
+
+
 def test_synonyms_drop_what_is_not_written_or_already_used():
     assert surfaces(["지결", "지 결", "없는말", "지출결의서", "지결"], TEXT, {"지출결의서"}) == ["지결"]
 

@@ -1,5 +1,8 @@
 """야간 사전 후보: 못 볼 사람에게 글이 새는 길(실제 PG). 문서를 보는 사람이 뽑은 뒤에 바뀌거나, 회사가 보기 · 전송 정책을 좁힌 때."""
 import json
+import random
+from collections import Counter
+from pathlib import Path
 
 import pytest
 from fakes import settings_snapshot
@@ -108,7 +111,11 @@ def test_only_one_candidate_that_can_be_approved_waits(world):
             assert (got.done, got.dropped) == want
         spare = [t for t in await w.targets() if t != "지출결의서"]
         assert len(spare) == 1 and spare[0].startswith("지출결의서 #")
-        # 덧붙인 이름의 후보를 반려해도 같은 말로 봄
+        # 안내대로 옛 후보를 반려하면 새 판의 후보는 그대로 나옴(재검토 P3-1). 새 범위의 후보를 반려하면 같은 말로 봄
+        await w.owner.execute("UPDATE review_task SET status = 'rejected', decided_at = now()")
+        await w.owner.execute("DELETE FROM review_task WHERE target_id = $1", spare[0])
+        await w.version("CAND-1", "v1.25", level="D", allowed=("PUBLIC",))
+        assert (await w.run()).done == 1 and await w.targets() == ["지출결의서"]
         await w.owner.execute("UPDATE review_task SET status = 'rejected', decided_at = now()")
         await w.version("CAND-1", "v1.3", level="D", allowed=("PUBLIC",))
         assert (await w.run()).dropped == {"rejected_before": 1}
@@ -165,11 +172,142 @@ def test_an_approved_term_is_not_widened_once_its_words_are_from_an_old_version(
     world(go)
 
 
+async def add_term(w, concept_id, depts, words=(), *, source_type="manual", doc_id="CAND-1", kind="dict_candidate", term=None):
+    """출처가 있는 용어와, 그 용어에 붙인 승인된 LLM 의 말들. `words` 는 말마다 읽은 판(모르면 None)."""
+    await w.concept(concept_id, term or concept_id, *(f"{concept_id} 말{n}" for n in range(len(words))), level="B", depts=depts, source=doc_id)
+    await w.owner.execute("UPDATE ontology_concept SET source_type = $1 WHERE concept_id = $2", source_type, concept_id)
+    for n, version in enumerate(words):
+        payload = {"op": "update", "origin": "llm", "values": {"synonyms": [f"{concept_id} 말{n}"]}, "before": {"synonyms": []}} | ({"source_version_id": str(version)} if version else {})
+        await w.owner.execute("INSERT INTO review_task (task_type, target_type, target_id, status, payload_json) VALUES ($1, 'concept', $2, 'approved', $3::jsonb)", kind, concept_id, json.dumps(payload))
+
+
+async def access_of(w):
+    return {r[0]: (r[1], r[2], tuple(sorted(r[3]))) for r in await w.owner.fetch("SELECT concept_id, is_active, security_level, allowed_depts FROM ontology_concept WHERE status = 'approved'")}
+
+
+@pytest.mark.parametrize("drawn", ["다른 문서", "같은 문서의 옛 판", "지금 판"])
+def test_words_added_to_a_persons_term_stay_with_those_who_could_read_them(world, drawn):
+    """재검토 P2-1. 추출 · 승인 · 넓히기를 실제로 지나감."""
+    async def go(w):
+        await ready(w)
+        await w.doc("SRC-1", "희망퇴직 안내.", level="B", allowed=("HR",), dept="HR", uploaded=drawn != "다른 문서")
+        await w.concept("CON-1", "희망퇴직", level="B", depts=("HR",), source="SRC-1")
+        await w.concept("CON-2", "말없는용어", level="B", depts=("HR",), source="SRC-1")
+        text = "희망퇴직 은 봉황계획 이라고도 한다."
+        await (w.doc("CAND-1", text, level="B", allowed=("HR",), dept="HR") if drawn == "다른 문서" else w.version("SRC-1", "v1.1", text, level="B", allowed=("HR",)))
+        w.reply = lambda asked: [item("봉황계획", known=[k["term"] for k in asked["known"]].index("희망퇴직") + 1)] if "봉황계획" in asked["text"] else []
+        assert (await w.run()).done == 1
+
+        async def approve(screen):
+            return await screen.decide((await screen.listed())["CON-1"]["task_id"])
+        assert await on_screen(w, approve) == (200, None)
+        if drawn == "같은 문서의 옛 판":
+            await w.version("SRC-1", "v1.2", "희망퇴직 안내.", level="B", allowed=("HR",))
+        await set_access(w, *ALL, "SRC-1")
+        got = await access_of(w)
+        wide = (True, "C", ("ALL_EMP",))
+        assert got["CON-2"] == wide and got["CON-1"] == (wide if drawn == "지금 판" else (True, "B", ("HR",)))
+        assert (await term(w, "희망퇴직"))[3] == ["봉황계획"]
+    world(go)
+
+
+def test_a_term_follows_again_once_the_added_word_is_taken_out(world):
+    async def go(w):
+        await w.doc("CAND-1", level="B", allowed=("HR",))
+        await add_term(w, "CON-1", ("HR",), [None])
+        await w.owner.execute("UPDATE ontology_concept SET synonyms = '{}' WHERE concept_id = 'CON-1'")
+        await set_access(w, *ALL)
+        assert (await access_of(w))["CON-1"] == (True, "C", ("ALL_EMP",))
+    world(go)
+
+
+def test_a_document_moved_by_mistake_and_put_back_gets_its_terms_back(world):
+    """재검토 P2-2."""
+    async def go(w):
+        old = await w.doc("CAND-1", level="B", allowed=("HR",))
+        await w.version("CAND-1", "v1.1", level="B", allowed=("HR",))
+        await add_term(w, "pack", ("HR",), source_type="pack")
+        await add_term(w, "llm", ("HR",), [old], source_type="llm_approved")
+        before = await access_of(w)
+        await set_access(w, *FIN)
+        assert await access_of(w) == {"pack": (True, "B", ("FIN",)), "llm": (False, "B", ("HR",))}
+        await set_access(w, "B", ["FIN", "LGL"])
+        assert (await access_of(w))["llm"][0] is False
+        await set_access(w, *HR)
+        assert await access_of(w) == before
+        # 전사로 넓히며 되돌려도 켜지되 넓어지지는 않음
+        await set_access(w, *FIN)
+        await set_access(w, *ALL)
+        assert (await access_of(w))["llm"] == (True, "B", ("HR",))
+        # A급에서 내려온 것은 켜지 않음
+        await set_access(w, "A", ["HR"])
+        await set_access(w, *HR)
+        assert not any(on for on, _, _ in (await access_of(w)).values())
+    world(go)
+
+
+SQL = Path(__file__).parents[2] / "infra/database"
+SYNC = {"old": SQL / "proposals/v2.4/llm-term-access.rollback.sql", "new": SQL / "migrations/v2.1/20261230_02_llm_term_access.sql"}
+STEPS = [HR, FIN, ("B", ("HR", "FIN")), ("B", ("FIN", "LGL")), ALL, ("D", ("PUBLIC",)), ("A", ("HR",))]
+
+
+def people(level, depts):
+    return frozenset(depts) if level in "AB" else frozenset(("HR", "FIN", "LGL")) | ({"회사 밖"} if level == "D" else set())
+
+
+def test_terms_without_added_words_behave_as_before_on_any_walk(world):
+    """앞 함수(20261225_02)와 새 함수를 같은 무작위 차례로 견줌(재검토의 F1). 붙인 말이 없는 용어는 한 번도 다르지 않고, 옛 말은 새 사람에게 넓어지지 않음."""
+    async def go(w):
+        both = ("HR", "FIN")
+        versions = [await w.doc("CAND-1", level="B", allowed=both), *[await w.version("CAND-1", f"v1.{n}", level="B", allowed=both) for n in (1, 2)]]
+        other = await w.doc("OTHER-1", level="B", allowed=both)
+        await w.owner.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = 'CAND-1'", versions[0])
+        for source_type in ("pack", "manual"):
+            await add_term(w, source_type, both, source_type=source_type)
+            await add_term(w, f"{source_type} narrow", ("HR",), source_type=source_type)
+        words = {"other": [other], "first": [versions[0]], "second": [versions[1]], "two": versions[:2], "unknown": [None], "narrow words": [versions[0]]}
+        for name, read in words.items():
+            await add_term(w, name, ("HR",) if name.startswith("narrow") else both, read, source_type="llm_approved" if name == "first" else "manual")
+        rng, wrong, compared, woke = random.Random(20261227), Counter(), Counter(), 0
+        for _ in range(150):
+            steps = [rng.choice(STEPS) if rng.random() < .55 else rng.choice([*versions, None, None]) for _ in range(9)]
+            grade, trails = rng.random() < .3, {}
+            for which, path in SYNC.items():
+                tr = w.owner.transaction()
+                await tr.start()
+                await w.owner.execute(f"SET LOCAL ROLE rag_db_migrator; {path.read_text(encoding='utf-8')}; RESET ROLE;")
+                if grade:
+                    await w.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('document_terms', '{\"turn_on_after_grade_a\": true}')")
+                doc, current, before, trails[which] = ("B", both), versions[0], await access_of(w), []
+                for step in steps:
+                    if isinstance(step, tuple):
+                        await set_access(w, *step)
+                        doc = step
+                    else:
+                        await w.owner.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = 'CAND-1'", step)
+                        current = step
+                    now = await access_of(w)
+                    trails[which].append(now)
+                    readers = people(*doc) if current and doc[0] != "A" else frozenset()
+                    for name, (on, *access) in now.items():
+                        compared[which] += 1
+                        wrong[which, "문서보다 넓음"] += on and not people(*access) <= readers
+                        if name in words and set(words[name]) != {current}:
+                            wrong[which, "옛 말이 넓어짐"] += not people(*access) <= people(*before[name][1:])
+                            woke += which == "new" and on and not before[name][0]
+                    before = now
+                await tr.rollback()
+            for old, new in zip(trails["old"], trails["new"], strict=True):
+                wrong["다름"] += sum(old[name] != new[name] for name in old if name not in words)
+        assert wrong["다름"] == wrong["new", "문서보다 넓음"] == wrong["new", "옛 말이 넓어짐"] == 0 < wrong["old", "옛 말이 넓어짐"], dict(wrong)
+        assert woke > 50 and compared["new"] == compared["old"] > 10_000
+    world(go)
+
+
 def test_grade_a_turns_the_term_off_as_before(world):
     async def go(w):
         await w.doc("CAND-1", level="B", allowed=("HR",))
-        await w.concept("CON-1", "희망퇴직", level="B", depts=("HR",), source="CAND-1")
-        await w.owner.execute("UPDATE ontology_concept SET source_type = 'llm_approved' WHERE concept_id = 'CON-1'")
+        await add_term(w, "CON-1", ("HR",), [None], source_type="llm_approved", term="희망퇴직")
         await set_access(w, "A", ["HR"])
         assert (await term(w, "희망퇴직"))[0] is False
         await set_access(w, "C", ["ALL_EMP"])
@@ -246,6 +384,7 @@ def test_only_terms_the_policy_opened_leave(world, tmp_path):
             await w.version("CAND-1", f"v1.{n}")
             await w.owner.execute("DELETE FROM review_task")
             got = await w.run()
+            assert got.terms_withheld == 3 - len(want) if len(want) < 3 else not hasattr(got, "terms_withheld")
             assert (got.stopped, got.done, [k["term"] for s in w.sent for k in s["known"]]) == (None, 1, want), rules
             assert [t.target_id for t in await w.tasks()] == ["CON-C"]  # 번호가 보낸 목록의 것
     world(go)

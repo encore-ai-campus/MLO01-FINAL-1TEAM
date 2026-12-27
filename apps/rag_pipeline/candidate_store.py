@@ -5,13 +5,13 @@
 - 있는 용어에 말을 보태는 것은 용어를 보는 사람이 모두 문서도 볼 때만(`may_add_words`): 재무팀 문서의 말이 전사 용어에 붙지 않게.
 """
 import json
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
 from uuid import uuid4
 
-from rag_pipeline.candidate_answer import KNOWN_MAX, Dropped, Found, explained, surface, surfaces, written
+from rag_pipeline.candidate_answer import Dropped, Found, explained, surface, surfaces, written
 from rag_shared.concept_candidates import (
     CONCEPT_TASK,
     TASK_TYPES,
@@ -87,12 +87,11 @@ class Basis:
     def body(self) -> str:
         return body_of(self.doc["raw_markdown"])
 
-    def known(self, may_send: Callable[[str, str], bool]) -> list[Mapping[str, Any]]:
-        """LLM 에게 알릴 용어. 글에 나오는 것부터. `may_send(팩, 등급)` 은 전송 정책."""
+    def known(self) -> list[Mapping[str, Any]]:
+        """LLM 에게 알릴 만한 용어. 글에 나오는 것부터."""
         text = term_key(self.body)
-        usable = [c for c in self.concepts if c["status"] == "approved" and c["source_doc_type"] in (None, self.doc["doc_type"])
-                  and may_send(c["knowledge_pack"], c["security_level"])]
-        return sorted(usable, key=lambda c: not any(term_key(t) in text for t in _terms(c)))[:KNOWN_MAX]
+        usable = [c for c in self.concepts if c["status"] == "approved" and c["source_doc_type"] in (None, self.doc["doc_type"])]
+        return sorted(usable, key=lambda c: not any(term_key(t) in text for t in _terms(c)))
 
 
 @dataclass(frozen=True)
@@ -202,7 +201,10 @@ class Judge:
 
 
 def _again(payload: Mapping[str, Any], old: Mapping[str, Any]) -> bool:
-    """반려한 것과 같은 것을 또 내는지: 새 용어는 같은 대상이면, 있는 용어는 같은 말이나 같은 칸의 설명이 들어 있으면."""
+    """반려한 것과 같은 것을 또 내는지: 새 용어는 같은 대상이면, 있는 용어는 같은 말이나 같은 칸의 설명이 들어 있으면.
+    보는 사람이 그때와 달라졌으면 아님: 범위가 바뀌어 반려하라고 안내한 후보가 새 판의 후보를 막지 않게."""
+    if (then := old.get("scope")) and not approval_scope_fits(payload["scope"], then):
+        return False
     if payload["op"] == "create":
         return True
     new, was = payload["values"], old.get("values") or {}
