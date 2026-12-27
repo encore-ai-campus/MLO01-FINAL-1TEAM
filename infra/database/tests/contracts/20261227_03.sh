@@ -14,7 +14,6 @@ test "$(psql_fixture -c "SELECT convalidated FROM pg_constraint WHERE conrelid =
 # 2. Only an administrator with additional departments is refused, on INSERT and on both ways an UPDATE gets there.
 psql_fixture <<'SQL'
 BEGIN;
-SET LOCAL ROLE rag_db_migrator;
 CREATE FUNCTION pg_temp.expect(p_sql text, p_want text) RETURNS void LANGUAGE plpgsql AS $f$
 DECLARE
     v_got text := '';
@@ -28,6 +27,7 @@ BEGIN
     END IF;
 END;
 $f$;
+SET LOCAL ROLE rag_db_migrator;
 SELECT pg_temp.expect(format('INSERT INTO public.user_account (login_id, name, role, extra_depts) VALUES (%L, %L, %L, %L)', login, login, role, extra), want)
 FROM (VALUES
     ('contract-admin', 'admin', '{}', ''), ('contract-manager', 'dept_manager', '{HR,FIN}', ''),
