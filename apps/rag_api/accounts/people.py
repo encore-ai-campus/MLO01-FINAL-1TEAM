@@ -79,10 +79,11 @@ class Display:
         """설정이 허락한 일이 지나갈 수 있는지: 시스템 관리자와 꺼진 계정은 남은 부서를 거두기만, 겸직으로 A급이 열리는 쪽은 `open_extra_a` 가 있는 사람만."""
         role = row["role"].upper()
         takes_more = row["status"] == "active" and role != ADMIN  # 새 부서를 열 수 있는 계정
+        adds_extra = takes_more and row["usable"]  # 이용 종료일이 지났으면 겸직은 빼기만
         if action == GRANT_DEPT:
             return lent or takes_more
         if action == SET_EXTRA_DEPTS and not row["extra_depts"]:
-            return takes_more and row["usable"] and self._may_open_a(self.roles.extra_opens_a(role))
+            return adds_extra and self._may_open_a(self.roles.extra_opens_a(role))
         if action == REACTIVATE:
             return self._may_open_a(self.roles.opened_by_extra(role, row["dept_code"], row["extra_depts"]))
         return True
