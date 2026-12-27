@@ -1,8 +1,7 @@
-"""두 작업이 운영 표에 쓰는 DB 연결(계정 `rag_ops_writer`)."""
+"""두 작업이 운영 표에 쓰는 DB 연결(계정 `rag_ops_writer`). 접속은 환경 변수 `PG*` 로: 주소에 끼우면 비밀번호의 특수문자가 깨지고 오류 글에 찍힘."""
 import asyncio
 import json
 import logging
-import os
 import threading
 import uuid
 from pathlib import Path
@@ -33,7 +32,7 @@ async def read_settings(conn) -> dict:
 
 
 async def _check() -> None:
-    conn = await asyncpg.connect(os.environ["OPS_DATABASE_URL"], timeout=TIMEOUT_S)
+    conn = await asyncpg.connect(timeout=TIMEOUT_S)
     try:
         await read_settings(conn)
     finally:
@@ -59,7 +58,7 @@ class OpsDb:
     async def _with(self, act):
         async with self._lock:
             if self._conn is None or self._conn.is_closed():
-                self._conn = await asyncpg.connect(os.environ["OPS_DATABASE_URL"], timeout=TIMEOUT_S, command_timeout=TIMEOUT_S)
+                self._conn = await asyncpg.connect(timeout=TIMEOUT_S, command_timeout=TIMEOUT_S)
             return await act(self._conn)
 
     def follow_settings(self) -> None:
