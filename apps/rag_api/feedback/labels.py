@@ -44,8 +44,10 @@ class Choices:
 
     def shown(self, useful: list[str] | None) -> list[str] | None:
         """이 사람에게 보일 값. 못 여는 조각만 있으면 고르지 않은 것과 같음."""
-        seen = [chunk_id for chunk_id in useful or () if chunk_id in self.open_ids]
-        return seen if seen or useful == [] or NONE_OF_MINE in (useful or ()) else None
+        if not useful:
+            return useful
+        seen = [chunk_id for chunk_id in useful if chunk_id in self.open_ids]
+        return seen if seen or NONE_OF_MINE in useful else None
 
 
 async def choices(conn, who: Reader, trace_id: str | None, useful: list[str] | None) -> Choices:

@@ -256,12 +256,12 @@ def test_the_number_and_the_log_say_the_rule_while_the_rule_answers(monkeypatch,
     assert follow(state, table)[0] is None and in_use() == 0 and told() == [("model.unusable", "features")]
     open_slot(monkeypatch)
     follow(state, table)
-    assert in_use() == 1 and models.not_used(state) == []
+    assert in_use() == 1 and models.not_used(state, "search_tuning") == []
     before = state.settings_snapshot
     state.settings_snapshot = settings_snapshot(model_ranking=before.model_ranking, search_tuning=tuned(fusion__rrf_k=30))
     for _ in range(3):  # 갱신마다 되풀이하지 않음
         follow(state, table)
-    assert in_use() == 0 and told()[1:] == [("model.unusable", "tuning")] and models.not_used(state) == ["WARN:MODEL_NOT_USED:model_ranking:champion:tuning"]
+    assert in_use() == 0 and told()[1:] == [("model.unusable", "tuning")] and models.not_used(state, "search_tuning") == ["WARN:MODEL_NOT_USED:model_ranking:champion:tuning"]
     state.settings_snapshot = before
     follow(state, table)
-    assert in_use() == 1 and models.not_used(state) == []
+    assert in_use() == 1 and models.not_used(state, "search_tuning") == []

@@ -41,25 +41,31 @@ async def follow(state, conn) -> None:
 
 def _tell_what_answers(state) -> None:
     """고른 판마다 쓰지 못하는 까닭을 둠(`not_used`). 지표는 실제로 답하는 판이라 규칙이면 0, 경고는 까닭이 바뀔 때 한 번."""
-    before = getattr(state, "models_not_used", {})
-    state.models_not_used = now = {}
+    before = getattr(state, "models_not_used", {}).values()
+    now = {}
     for slot in slots_in("server"):
         choice = getattr(state.settings_snapshot, setting_key(slot))
-        for role in ROLES:
-            if ref := getattr(choice, role):
-                try:
-                    _ready(state, state.settings_snapshot, ref)
-                except Unusable as e:
-                    now[slot, role] = ref, e.reason
-        for ref, reason in dict.fromkeys(now[key] for key in now if key[0] == slot):
-            if (ref, reason) not in before.values():
-                log.warning("모델을 쓰지 못함: %s 판 %d(%s)", slot, ref.version, reason, extra={"event": "model.unusable", "key": setting_key(slot), "version": ref.version, "code": reason})
-        metrics.model_in_use(slot, choice.champion.version if choice.champion and (slot, "champion") not in now else 0)
+        why = {role: (slot, ref, reason) for role in ROLES if (ref := getattr(choice, role)) and (reason := _why_not(state, ref))}
+        metrics.model_in_use(slot, choice.champion.version if choice.champion and "champion" not in why else 0)
+        now |= {(slot, role): found for role, found in why.items()}
+    state.models_not_used = now
+    for slot, ref, reason in dict.fromkeys(found for found in now.values() if found not in before):
+        log.warning("모델을 쓰지 못함: %s 판 %d(%s)", slot, ref.version, reason, extra={"event": "model.unusable", "key": setting_key(slot), "version": ref.version, "code": reason})
 
 
-def not_used(state) -> list[str]:
-    """저장 응답의 경고: 골랐지만 지금 쓰지 못하는 모델과 까닭(`REASONS`)."""
-    return [f"WARN:MODEL_NOT_USED:{setting_key(slot)}:{role}:{reason}" for (slot, role), (_, reason) in state.models_not_used.items()]
+def _why_not(state, ref: ModelRef) -> str | None:
+    try:
+        _ready(state, state.settings_snapshot, ref)
+    except Unusable as e:
+        return e.reason
+    return None
+
+
+def not_used(state, key: str) -> list[str]:
+    """설정 `key` 를 저장한 응답의 경고: 골랐지만 지금 쓰지 못하는 모델과 까닭(`REASONS`). 모델이 쓰이는지를 바꾸는 설정에만."""
+    if slot_of(key) is None and key != "search_tuning":
+        return []
+    return [f"WARN:MODEL_NOT_USED:{setting_key(slot)}:{role}:{reason}" for (slot, role), (_, _, reason) in state.models_not_used.items()]
 
 
 async def _read(conn, slot: str, ref: ModelRef) -> Held:
