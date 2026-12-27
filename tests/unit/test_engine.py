@@ -235,7 +235,7 @@ class FakePorts:
 
             async def review_rows(self, ctx, packs, doc_ids, today):
                 ports.calls["review_rows"] = (ctx, list(packs), list(doc_ids), today)
-                return [{"doc_id": d, "doc_type": "ojt_guide", "last_verified_at": None, "created_at": datetime(2026, 1, day, tzinfo=UTC), "head": ""}
+                return [{"doc_id": d, "doc_type": "ojt_guide", "last_verified_at": None, "source_intake_id": 1, "created_at": datetime(2026, 1, day, tzinfo=UTC), "head": ""}
                         for d, day in (("A", 5), ("B", 6))]
         return _STORE()
 

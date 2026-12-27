@@ -89,7 +89,7 @@ def build_document(
     expiring = False
     unverified = False
     if current_row is not None:
-        verify_due_on = review_due_on({**doc_row, "created_at": current_row["created_at"], "head": current_row["head"]}, cycle)
+        verify_due_on = review_due_on({**doc_row, **{k: current_row[k] for k in ("source_intake_id", "created_at", "head")}}, cycle)
         unverified = verify_due_on is not None and verify_due_on < today
         expiring = (
             current_row["effective_to"] is not None

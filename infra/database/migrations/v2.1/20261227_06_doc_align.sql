@@ -1,6 +1,7 @@
 -- Six places where the database differed from the agreed documents.
--- 1. system_setting document_review_cycle takes one more item, doc_types: the kinds of document that are reviewed again every
---    period. A value without it is still accepted and read as the default. Same judgement as
+-- 1. system_setting document_review_cycle takes two more items: doc_types, the kinds of document that are reviewed again every
+--    period, and include_packs, whether documents installed from a pack and never uploaded by the company are reviewed too. A value
+--    without them is still accepted and read as the default. Same judgement as
 --    rag_shared/policy_settings/document_review_cycle.py; test_system_setting_checks.py compares both on generated values.
 -- 2. The audit guard no longer takes builder_publish from rag_app: the intake writes it when it accepts the document. Everything
 --    else in the guard stays.
@@ -11,7 +12,7 @@
 -- 6. A document flagged quarterly_overdue that never had a task gets one, because the flags are now computed from open tasks only.
 -- 7. The two review columns of document are counted again from the open tasks, with the statement of rag_shared/review_tasks.py.
 -- Release order: the worker and intake (they accept both guards and open the tasks), this increment, then the API. Save doc_types
--- only after every instance is new: an older one does not know the item. Safe to run twice.
+-- and include_packs only after every instance is new: an older one does not know the items. Safe to run twice.
 
 DO $doc_align_contract$
 BEGIN
@@ -39,9 +40,10 @@ DECLARE
     doc_types CONSTANT TEXT[] := ARRAY['official_policy', 'standard_template', 'ojt_guide', 'benchmark_reference'];
     v_rule JSONB;
 BEGIN
-    IF NOT (public.fn_setting_is_object(p_value, ARRAY['doc_types', 'default_months', 'rules', 'expiry_notice_days'],
+    IF NOT (public.fn_setting_is_object(p_value, ARRAY['doc_types', 'include_packs', 'default_months', 'rules', 'expiry_notice_days'],
                                         ARRAY['default_months', 'rules', 'expiry_notice_days'])
             AND public.fn_setting_is_list(coalesce(p_value -> 'doc_types', '["official_policy"]'), doc_types, 1)
+            AND coalesce(jsonb_typeof(p_value -> 'include_packs'), 'boolean') = 'boolean'
             AND public.fn_setting_is_int(p_value -> 'default_months', 1, 120)
             AND public.fn_setting_is_int(p_value -> 'expiry_notice_days', 1, 365)
             AND jsonb_typeof(p_value -> 'rules') = 'array') THEN
