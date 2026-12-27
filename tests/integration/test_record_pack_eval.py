@@ -11,9 +11,11 @@ import record_pack_eval as cmd
 from eval_retrieval import company_settings, dumped, view_rules_sha
 from test_api_rate_limits import isolated_db
 
+from rag_pipeline.swap_gate import Model, SwapRecord, save_record
 from rag_shared.current_version import KST
-from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 
+MODEL = "a" * 64  # 잰 임베딩 모델의 기준
 NOW = datetime.now(KST).replace(microsecond=0)
 ROWS = "SELECT knowledge_pack, eval_scope, recall_at_5, citation_precision, acl_leak_count, law_mix_count, passed, evaluated_at, detail_json::text AS detail FROM pack_eval_run ORDER BY knowledge_pack, eval_scope"
 
@@ -33,13 +35,13 @@ def answer(number, cited=("D1",), **changes):
 
 def config(ago=timedelta(hours=1), **changes):
     sha = view_rules_sha(DEFAULTS["document_view_permissions"], DEFAULTS["roles"])
-    return {**dumped(company_settings(None)), "model_sha256": None, "vector_channel_enabled": True, "view_rules_sha": sha, "golden_sha": "g", "data_sha": "d", "code_sha": "c", "citation_min_overlap": 0.5,
+    return {**dumped(company_settings(None)), "model_sha256": None, "vector_channel_enabled": True, "view_rules_sha": sha, "golden_sha": "g", "data_sha": "d", "code_sha": "c", "citation_min_overlap": 0.5, "embed_reference_sha256": MODEL, "embed_model": "m-1", "llm_model": "l-1", "today": "2026-12-28",
             "finished_at": (NOW - ago).isoformat()} | changes
 
 
 def retrieval(rows, **changes):
     return {"config": config(**changes), "questions": rows,
-            "summary": {"hybrid": {}, "is_fallback": 0, "acl_violation": {"total_queries": len(rows)}, "leaks": sum(r["leaks"] + r["graph_leaks"] for r in rows), "document_levels": {"base": {"A": 0, "B": 1, "C": 5, "D": 1}, "it_service": {"A": 0, "B": 2, "C": 9, "D": 0}}}}
+            "summary": {"hybrid": {}, "today": "2026-12-28", "is_fallback": 0, "acl_violation": {"total_queries": len(rows)}, "leaks": sum(r["leaks"] + r["graph_leaks"] for r in rows), "document_levels": {"base": {"A": 0, "B": 1, "C": 5, "D": 1}, "it_service": {"A": 0, "B": 2, "C": 9, "D": 0}}}}
 
 
 def qa(rows, follow_ups=(), **changes):
@@ -151,6 +153,9 @@ REFUSED = {
     "답변 때 임베딩이 꺼짐": (retrieval(TWENTY), with_summary(qa(ANSWERS), is_fallback=1), "임베딩"),
     "틀린 줄을 지움": (retrieval(TWENTY) | {"questions": TWENTY[:17]}, None, "다릅니다"),
     "답변의 줄을 지움": (retrieval(TWENTY), qa(ANSWERS) | {"questions": ANSWERS[:19]}, "다릅니다"),
+    "임베딩 모델을 안 적던 결과": (retrieval(TWENTY, embed_reference_sha256=None), None, "임베딩 모델을 적지"),
+    "두 결과의 모델이 다름": (retrieval(TWENTY), qa(ANSWERS, embed_reference_sha256="b" * 64), "서로 다릅니다"),
+    "볼 수 있는 정답이 없음": (retrieval([question(1, reachable=False), question(2, reachable=False)]), None, "볼 수 있는 문항이 하나도"),
     "문장마다 재지 않던 결과": (retrieval(TWENTY), qa(ANSWERS, citation_min_overlap=None), "문장마다"),
     "차례가 바뀜": (qa(ANSWERS), None, "검색 결과"),
     "점수 매길 문항 없음": (retrieval([question(1, category="acl_block")]), None, "하나도"),
@@ -193,8 +198,8 @@ def test_results_that_mean_nothing_here_are_refused_with_what_to_do(command):
     command(go)
 
 
-def test_a_company_that_changed_who_sees_what_is_refused(command):
-    """평가는 기본 규칙으로만 잼: 규칙이 다른 회사에서는 누수 0건이 뜻이 없음. 보이는 것과 상관없는 값(역할의 이름)은 괜찮음."""
+def test_results_count_only_for_the_rules_they_were_measured_with(command):
+    """보기 규칙이나 역할의 A급을 바꾼 회사도 그 값으로 잰 결과는 넣음. 다른 값으로 잰 누수 0건은 뜻이 없음. 보이는 것과 상관없는 값(역할의 이름)은 괜찮음."""
     async def go(run, owner, write):
         async def save(key, value):
             await owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ($1, $2::jsonb) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value", key, json.dumps(value))
@@ -203,12 +208,34 @@ def test_a_company_that_changed_who_sees_what_is_refused(command):
         opened["roles"]["EMPLOYEE"]["grade_a"] = ["own_dept"]
         for key, changed, back in (("roles", opened, roles), ("document_view_permissions", view | {"rules": view["rules"][:1]}, view)):
             await save(key, changed)
-            with pytest.raises(cmd.Refused, match="사유를 적어"):
+            with pytest.raises(cmd.Refused, match="--settings"):
                 await run(retrieval(TWENTY))
+            now = {name: parse_setting(name, changed) if name == key else DEFAULTS[name] for name in ("document_view_permissions", "roles")}
+            said, rows = await run(retrieval(TWENTY, view_rules_sha=view_rules_sha(now["document_view_permissions"], now["roles"])))
+            assert len(rows) == 1 and "it_service: 바꿀 수 있습니다." in said, key
+            await owner.execute("TRUNCATE pack_eval_run")
             await save(key, back)
         roles["roles"]["EMPLOYEE"]["name"] = "직원"
         await save("roles", roles)
         assert len((await run(retrieval(TWENTY)))[1]) == 1
+    command(go)
+
+
+def test_the_model_of_the_stored_vectors_is_the_one_measured(command):
+    async def go(run, owner, write):
+        async def swapped(status, current):
+            await save_record(owner, SwapRecord("s-1", status, Model("m-1", "t", MODEL, 512), Model("m-2", "t", "b" * 64, 512), current=current))
+        said, (row,) = await run(retrieval(TWENTY), qa(ANSWERS, today="2026-12-01"))
+        assert "견주지 못했습니다" in said and "임베딩 m-1, 기준일 2026-12-28 · 2026-12-01, 답변 LLM l-1" in said
+        assert json.loads(row["detail"])["ran_with"] == {"embed_model": "m-1", "today": ["2026-12-28", "2026-12-01"], "llm_model": "l-1", "embed_model_checked": False}
+        await swapped("finished", "new")
+        with pytest.raises(cmd.Refused, match="다른 임베딩 모델"):
+            await run(retrieval(TWENTY))
+        said, _ = await run(retrieval(TWENTY, embed_reference_sha256="b" * 64))
+        assert "넣음" in said and "견주지 못했습니다" not in said
+        await swapped("reembedding", "new")
+        with pytest.raises(cmd.Refused, match="바꾸는 중"):
+            await run(retrieval(TWENTY, embed_reference_sha256="b" * 64))
     command(go)
 
 

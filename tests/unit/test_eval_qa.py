@@ -10,7 +10,7 @@ import pytest
 import yaml
 import eval_retrieval
 from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, numbers_backed, outside_repo, overlap, summarize, supported
-from eval_retrieval import CachedEmbedder, company_settings, dumped, load_meta, ndcg_at_5, visible
+from eval_retrieval import CachedEmbedder, company_settings, dumped, load_meta, ndcg_at_5, reachable, visible
 
 from readers import default_reader
 from rag_shared.tokenize import current_dict_version, load_dictionary, tokenize_ko
@@ -212,7 +212,7 @@ def test_code_hash_covers_app_and_eval_scripts():
 
 
 def test_visible_and_load_meta(tmp_path):
-    """평가가 구현과 따로 적은 열람·팩 판정(eval_retrieval·eval_qa 같이 씀)."""
+    """이 회사의 질문자가 볼 수 있는 문서인지(eval_retrieval·eval_qa 같이 씀)."""
     docs = [{"doc_id": "P", "version_status": "active", "allowed_depts": ["PUBLIC"], "knowledge_pack": "base"},
             {"doc_id": "E", "version_status": "archived", "allowed_depts": ["HR"], "knowledge_pack": "base"},
             {"doc_id": "E", "version_status": "active", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "base"},
@@ -223,11 +223,23 @@ def test_visible_and_load_meta(tmp_path):
     (tmp_path / "documents.yaml").write_text(yaml.safe_dump(docs, allow_unicode=True), encoding="utf-8")
     meta = load_meta(tmp_path)
     assert meta["E"]["allowed_depts"] == ["ALL_EMP"]  # 현행 판이 먼저
-    seen = lambda case: [d for d in meta if visible(meta, case, d)]
+    company = company_settings(None)
+    seen = lambda case: [d for d in meta if visible(meta, case, d, company)]
     assert seen({"actor_dept": "PUBLIC"}) == ["P"]
     assert seen({"actor_dept": "FIN"}) == ["P", "E"]
     assert seen({"actor_dept": "HR"}) == ["P", "E", "H"]  # 사원은 자기 부서 A급도 못 봄(서비스 기획서 v2.0 46줄)
     assert seen({"actor_dept": "FIN", "pack": "ecommerce"}) == ["P", "E", "C"]  # 벤치마크 팩은 늘 밖
+
+    def changed(key, value):
+        path = tmp_path / "company.json"
+        path.write_text(json.dumps({key: value}, ensure_ascii=False), encoding="utf-8")
+        return company_settings(path)
+    roles = company.roles.model_dump(mode="json")
+    company = changed("roles", {"roles": roles["roles"] | {"EMPLOYEE": {"name": "사원", "grade_a": ["own_dept"]}}})
+    assert seen({"actor_dept": "HR"}) == ["P", "E", "H", "A"] and seen({"actor_dept": "FIN"}) == ["P", "E"]
+    company = changed("document_view_permissions", {"rules": [{"who": {"roles": ["EMPLOYEE"]}, "allowed_depts": ["own_dept"]}], "hide_answers_citing_levels": []})
+    assert seen({"actor_dept": "HR"}) == ["P", "H"]
+    assert reachable(meta, {"actor_dept": "HR"}, ["P", "H"], company) and not reachable(meta, {"actor_dept": "HR"}, ["E"], company)
 
 
 def test_eval_calls_qa_answer_with_its_real_signature_and_no_audit_pool(monkeypatch):

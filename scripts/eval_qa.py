@@ -43,7 +43,7 @@ from urllib.parse import urlsplit
 
 import eval_model
 import yaml
-from eval_retrieval import EXPANSIONS, CachedEmbedder, Company, actor, dumped, load_meta, measured_settings, open_engine, outside_repo, searched, view_rules_sha, visible, widened
+from eval_retrieval import EXPANSIONS, CachedEmbedder, Company, actor, asker, dumped, load_meta, measured_settings, open_engine, outside_repo, searched, view_rules_sha, visible, widened
 from eval_versions import code_files, file_sha256, numbered, rough_tokens, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
@@ -55,11 +55,9 @@ from rag_api.settings import departments
 from rag_api.shared.config import Config
 from rag_shared.clause_numbers import numbers
 from rag_shared.current_version import KST, today_kst
+from rag_shared.embed_check import load_reference
 from rag_shared.embedding import OpenAIEmbeddingClient
-from rag_shared.policy.document_view import reader
 from rag_shared.policy.protection import withheld
-from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
-from rag_shared.policy_settings.roles import DEFAULT_ROLES
 from rag_shared.policy_settings import DEFAULTS, reject_retired_env
 from rag_shared.llm import ApproveTransfer, LLMClient, LLMFailed
 from rag_shared.llm_options import origin
@@ -666,7 +664,8 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     config["egress_approval_revision"] = approval_revision if llm_approval else None
     config["today"], config["model_sha256"] = today.isoformat(), trial.sha256
     config["citation_min_overlap"] = MIN_OVERLAP
-    config["view_rules_sha"] = view_rules_sha(DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES)
+    config["view_rules_sha"] = view_rules_sha(company.view, company.roles)
+    config["embed_reference_sha256"] = load_reference(cfg.embed_reference_path).digest
     config_sha = comparable(config)
     known = known_answers(base, config_sha, dry) if base else {}
     done = {}
@@ -746,7 +745,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 retrieved.clear()
                 llm.begin()
                 t = time.perf_counter()
-                r, trail = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), company, today, trial.ranker)
+                r, trail = await ask(engine, llm, rules, names, qa_depts, case, prev, asker(case, company), company, today, trial.ranker)
                 if cached is not None:
                     cached.check_error()
                 sent, too_few = [c.chunk_id for c in trail.evidence], any(p.short for p in trail.shown)
@@ -766,7 +765,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                            "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
                            "too_few_documents": too_few,
                            **inspect(r, last_retrieved, llm.last,
-                                     company.evidence.evidence_chunks, lambda d: d in laws or visible(meta, case, d), current_tag, titles, sent=sent, grade_a=grade_a),
+                                     company.evidence.evidence_chunks, lambda d: d in laws or visible(meta, case, d, company), current_tag, titles, sent=sent, grade_a=grade_a),
                            "is_fallback": bool(last_retrieved and last_retrieved.status.is_fallback)}
                     row["law_mixed"] = len(laws & ({d for d, _ in row["top5"]} | {c.split("::")[0] for c in sent}))  # 법령은 권한이 없어 따로 셈
                     row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))

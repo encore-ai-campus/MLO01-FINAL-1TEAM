@@ -6,15 +6,15 @@
   `evidence_recall` 은 정답 문서 중 LLM 에 넘기는 조각(`answer_evidence.evidence_chunks` 개)에 든 비율.
 - 나눠 셈: 핵심과 벤치마크(W3-R1-01B 1.1 · W3-R1-02B 1절 3번, 벤치마크는 외부 참고 사례를 켜고 따로 찾음), 거절은 근거 없는 질문과 열람 차단
   (W3-R1-01B 2절). 질문자가 볼 수 없는 정답이 있는 문항은 0점으로 섞지 않고 `unreachable` 에 번호를 적음.
-- 질문자: actor_dept 가 PUBLIC 이면 비로그인, 아니면 그 부서의 ACTIVE 직원. 팩은 문항 pack(없으면 it_service).
+- 질문자: actor_dept 가 PUBLIC 이면 비로그인, 아니면 그 부서의 ACTIVE 직원(`EMPLOYEE`). 볼 수 있는 문서는 회사 설정 `document_view_permissions` · `roles` 로. 팩은 문항 pack(없으면 it_service).
 - 근거 부족 판정(`docs/research/근거 부족 판정 실측.md`)은 qa 와 같은 함수. 기준값은 회사 설정 `answer_evidence`, 찾는 값은 `search_tuning`.
-- 찾기의 최소 시간(`min_ms`)은 끕니다. 권한 밖 결과는 정제본 documents.yaml 의 열람·팩으로 따로 셉니다(구현과 다른 판정으로 확인).
+- 찾기의 최소 시간(`min_ms`)은 끕니다. 권한 밖 결과는 정제본 documents.yaml 의 등급 · 열람 부서 · 팩을 앱의 파이썬 판정(`document_view.can_view`)에 물어 셉니다(찾기는 SQL 로 거름).
 
 환경 변수: DATABASE_URL(개발 DB), RAG_GOLDEN_QA(golden_qa_v2.yaml), RAG_DATA_DIR(rag_ready 폴더),
 EMBED_BASE_URL·EMBED_MODEL·EMBED_TIMEOUT_S 등(shared.config)
 사용: PYTHONPATH=apps python scripts/eval_retrieval.py [결과 경로(기본 eval/results/retrieval_eval.json)]
       [--trace 경로] [--without-keyword] [--expansion off|flat|hierarchical] [--embed-cache 경로] [--bench N] [--today YYYY-MM-DD] [--settings 경로] [--model 모델 파일]
---settings 는 회사 설정 파일({"answer_evidence": {…}, "answer_texts": {…}, "search_tuning": {…}}, 안 적은 설정은 기본값). 없으면 재는 DB 에 저장된 값을 씁니다.
+--settings 는 회사 설정 파일({"answer_evidence": {…}, "answer_texts": {…}, "search_tuning": {…}, "document_view_permissions": {…}, "roles": {…}}, 안 적은 설정은 기본값). 없으면 재는 DB 에 저장된 값을 씁니다.
 --expansion 은 그 설정에서 넓히기 방식만 바꿉니다. 결과의 config 에 값과 어디서 읽었는지(`settings_from`)를 적습니다.
 --model 은 등록 전의 `ranking` 모델을 켜고 잽니다(DB 의 설정과 표는 보지 않음). 결과에 그 파일의 SHA-256 과 계산 시간, 규칙으로 돌아간 수를 적습니다.
 채널 하나만 재기(장애 때 남는 것과 같은 길, W3-R1-02B 의 Exp-0 · Exp-1): 키워드만은 환경 변수 VECTOR_CHANNEL_ENABLED=false, 벡터만은 --without-keyword.
@@ -58,15 +58,16 @@ from rag_api.rules import values
 from rag_api.settings import departments, ontology
 from rag_api.shared.config import Config
 from rag_shared.current_version import KST, today_kst
+from rag_shared.embed_check import MISMATCH, load_reference, same_model
 from rag_shared.embedding import OpenAIEmbeddingClient
-from rag_shared.policy.document_view import reader
+from rag_shared.policy.document_view import Reader, can_view, reader
 from rag_shared.policy_settings import DEFAULTS, parse_setting, read_policy, reject_retired_env
 from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.answer_texts import AnswerTexts
-from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DocumentViewPermissions
-from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
+from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
+from rag_shared.policy_settings.roles import RolesPolicy
 from rag_shared.policy_settings.search_tuning import SearchTuning
-from rag_shared.policy.protection import GRADE_A, Gate
+from rag_shared.policy.protection import Gate
 from rag_shared.sql import render
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
@@ -75,7 +76,7 @@ NOW = datetime(2026, 11, 21)
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
-SETTINGS = ("answer_evidence", "answer_texts", "search_tuning")  # 평가가 회사 값으로 받는 설정
+SETTINGS = ("answer_evidence", "answer_texts", "search_tuning", "document_view_permissions", "roles")  # 평가가 회사 값으로 받는 설정
 
 
 EXPANSIONS = ("off", "flat", "hierarchical")
@@ -85,6 +86,8 @@ class Company(NamedTuple):
     evidence: AnswerEvidence
     texts: AnswerTexts
     tuning: SearchTuning
+    view: DocumentViewPermissions
+    roles: RolesPolicy
     source: str  # file(--settings) · database(재는 DB) · default(DB 를 쓰지 않음)
 
 
@@ -258,16 +261,24 @@ def load_meta(data: Path) -> dict[str, dict]:
     return meta
 
 
-def visible(meta: dict[str, dict], case: dict, doc_id: str) -> bool:
-    """구현과 따로 적은 열람·팩 판정(재측정 문서 1절). eval_qa 도 씀."""
+def asker(case: dict, company: Company) -> Reader:
+    """질문자와, 이 회사의 규칙으로 볼 수 있는 범위."""
+    return reader(actor(case), company.view, company.roles)
+
+
+def visible(meta: dict[str, dict], case: dict, doc_id: str, company: Company) -> bool:
+    """이 회사의 질문자가 볼 수 있는 문서인지. eval_qa 도 씀."""
     d = meta[doc_id]
-    return _readable(d, case["actor_dept"]) and d["knowledge_pack"] in ("base", case.get("pack") or "it_service")
+    return _readable(d, case, company) and d["knowledge_pack"] in ("base", case.get("pack") or "it_service")
 
 
-def _readable(doc: dict, actor_dept: str) -> bool:
-    """질문자는 모두 비로그인이나 사원: 자기 부서 문서여도 A급은 못 봄(서비스 기획서 v2.0 46줄)."""
-    groups = {"PUBLIC"} if actor_dept == "PUBLIC" else {"PUBLIC", "ALL_EMP", actor_dept}
-    return doc.get("security_level") != GRADE_A and bool(set(doc["allowed_depts"]) & groups)
+def _readable(doc: dict, case: dict, company: Company) -> bool:
+    return can_view(asker(case, company).view, {"security_level": doc.get("security_level"), "allowed_depts": doc["allowed_depts"], "doc_type": doc.get("doc_type")})
+
+
+def reachable(meta: dict[str, dict], case: dict, expected: list[str], company: Company) -> bool:
+    """질문자가 정답을 모두 볼 수 있는 문항."""
+    return all(e in meta and visible(meta, case, e, company) for e in expected)
 
 
 def view_rules_sha(view: DocumentViewPermissions, roles: RolesPolicy) -> str:
@@ -375,7 +386,7 @@ def is_law_valid(law: dict, today: date, law_meta: dict[str, list[dict]] | None 
     )
 
 
-def _unreachable_reason(meta: dict[str, dict] | None, row: dict) -> str:
+def _unreachable_reason(meta: dict[str, dict] | None, row: dict, company: Company) -> str:
     if meta is None:
         return "other"
     actor_dept = row.get("actor") or row.get("actor_dept") or "PUBLIC"
@@ -386,7 +397,7 @@ def _unreachable_reason(meta: dict[str, dict] | None, row: dict) -> str:
         if doc is None:
             continue
         pack_ok = doc["knowledge_pack"] in ("base", pack)
-        dept_ok = _readable(doc, actor_dept)
+        dept_ok = _readable(doc, {"actor_dept": actor_dept}, company)
         if pack_ok and dept_ok:
             continue
         if doc["knowledge_pack"] == "benchmark" and not pack_ok:
@@ -404,8 +415,10 @@ def compute_deterministic_metrics(
     related_laws: dict[str, list[dict]] | None = None,
     law_meta: dict[str, list[dict]] | None = None,
     today: date | None = None,
+    company: Company | None = None,
 ) -> dict:
     """검색 평가 rows 로 결정론 4지표(ACL·Temporal·Abstention·Unreachable)를 산출(라이브·오프라인 공용)."""
+    company = company or company_settings(None)
     total_queries = len(rows)
     total_chunks = sum(int(r.get("chunks", 0)) for r in rows)
     searched_chunks = total_chunks + sum(int(r.get("graph_chunks", 0)) for r in rows)  # 두 길을 모두 셈. 앞서 잰 결과에는 그래프의 수가 없음
@@ -454,7 +467,7 @@ def compute_deterministic_metrics(
     neg = [r for r in rows if r["category"] == "insufficient_evidence"]
     denied = [r for r in rows if r["category"] == "acl_block"]
     if meta is not None:
-        hidden = {r["id"] for r in ev if not all(e in meta and visible(meta, {"actor_dept": r["actor"], "pack": r.get("pack")}, e) for e in r["expected"])}
+        hidden = {r["id"] for r in ev if not reachable(meta, {"actor_dept": r["actor"], "pack": r.get("pack")}, r["expected"], company)}
     else:
         hidden = set((summary or {}).get("unreachable", ()))
     unreachable_rows, answerable = [r for r in ev if r["id"] in hidden], [r for r in ev if r["id"] not in hidden]
@@ -477,7 +490,7 @@ def compute_deterministic_metrics(
 
     by_reason = {"benchmark_pack": 0, "acl_hidden": 0, "other": 0}
     for r in unreachable_rows:
-        by_reason[_unreachable_reason(meta, r)] += 1
+        by_reason[_unreachable_reason(meta, r, company)] += 1
     unreachable_count = len(unreachable_rows)
     unreachable_metrics = {
         "evaluated": len(ev),
@@ -500,12 +513,17 @@ def recompute_file(
     data_dir: Path | None = None,
     trace_path: Path | None = None,
     today: date | None = None,
+    settings: Path | None = None,
 ) -> dict:
-    """저장된 retrieval_eval.json 에 DB 재기동 없이 결정론 4지표를 오프라인 재집계합니다."""
+    """저장된 retrieval_eval.json 에 DB 재기동 없이 결정론 4지표를 오프라인 재집계합니다. 기본 규칙이 아닌 회사의 결과면 잴 때의 설정 파일도."""
+    company = company_settings(settings)
     payload = json.loads(eval_path.read_text(encoding="utf-8"))
     rows = payload.get("questions") or payload.get("rows") or []
     summary = payload.get("summary") or {}
     meta = load_meta(data_dir) if data_dir is not None else None
+    measured = (payload.get("config") or {}).get("view_rules_sha")
+    if meta is not None and measured not in (None, view_rules_sha(company.view, company.roles)):
+        raise SystemExit("잰 때의 문서 보기 규칙이나 역할이 다릅니다. 잴 때의 회사 설정 파일을 --settings 로 주세요")
     law_meta = load_law_meta(data_dir) if data_dir is not None else None
     related_laws: dict[str, list[dict]] | None = None
     if trace_path is not None:
@@ -519,6 +537,7 @@ def recompute_file(
         related_laws=related_laws,
         law_meta=law_meta,
         today=today,
+        company=company,
     )
 
 
@@ -576,6 +595,12 @@ async def procedures(pool, rules, cases: list[dict]) -> set[str]:
     return {c["id"] for c in cases if service.analyze(c["query"], rules, names[c.get("pack") or "it_service"]).procedure}
 
 
+def check_embedding_model(cfg: Config) -> None:
+    """임베딩 서버가 기준 파일(`EMBED_REFERENCE_PATH`)의 모델인지. 결과에 적는 모델이 실제로 잰 모델이게."""
+    if not same_model(OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key).embed_query, load_reference(cfg.embed_reference_path)):
+        raise SystemExit(MISMATCH)
+
+
 async def open_engine(cfg: Config, *, embedder=None, warmup: bool = True,
                       today: date | None = None) -> tuple[asyncpg.Pool, KnowledgeEngine]:
     """개발 DB 풀, 온톨로지 사전·검색 통계 적재, 임베딩 예열, KnowledgeEngine. eval_qa 도 씀."""
@@ -591,7 +616,7 @@ async def open_engine(cfg: Config, *, embedder=None, warmup: bool = True,
     await term_stats.refresh(search.keyword, today=today)
     if need_warmup:
         # 모델을 올리는 첫 호출(약 1초)이 질의 시간 제한(EMBED_TIMEOUT_S)에 걸리지 않게 미리 부름
-        OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key).embed_query("준비")
+        check_embedding_model(cfg)
     return pool, search.engine
 
 
@@ -642,6 +667,8 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
         cached = CachedEmbedder(embed_cache, cfg.embed_model, OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key))
         for case in cases:  # 먼저 모두 만들어 둠: 첫 호출이 느려도 질의의 시간 제한에 걸리지 않게
             cached.embed_query(case["query"])
+        if cached.made:
+            check_embedding_model(cfg)
         cached.save()
 
     company = widened(await measured_settings(settings, cfg.database_url), expansion)
@@ -663,10 +690,10 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
     try:
         for case in cases:
             ctx = actor(case)
-            who = reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES)
+            who = asker(case, company)
             row = {"id": case["id"], "category": case["category"], "mode": case["mode"], "actor": case["actor_dept"],
                    "pack": ctx.active_pack, "expected": case["expected_doc_ids"], "procedure": case["id"] in by_graph, "benchmark": is_benchmark(meta, case),
-                   "reachable": all(visible(meta, case, e) for e in case["expected_doc_ids"])}
+                   "reachable": reachable(meta, case, case["expected_doc_ids"], company)}
             tokens = tokenize_ko(case["query"])
             for strategy in ("hybrid", "graph_hybrid"):
                 t = time.perf_counter()
@@ -683,7 +710,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
                     taken = (res, judged, lanes)
                 docs = doc_order([c.chunk_id for c in res.chunks])
                 key = "" if strategy == "hybrid" else "graph_"
-                row[key + "chunks"], row[key + "leaks"] = len(res.chunks), sum(not visible(meta, case, c.doc.doc_id) for c in own)
+                row[key + "chunks"], row[key + "leaks"] = len(res.chunks), sum(not visible(meta, case, c.doc.doc_id, company) for c in own)
                 row[key + "top_docs"] = docs[:10]
                 if case["expected_doc_ids"]:
                     row[key + "recall5"], row[key + "rr10"] = recall_rr(case["expected_doc_ids"], docs)
@@ -747,7 +774,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
                             t = time.perf_counter()
                             await engine.retrieve(
                                 RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning),
-                                reader(actor(case), DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), today=today,
+                                asker(case, company), today=today,
                             )
                             cached.check_error()
                             samples.append((time.perf_counter() - t) * 1000)
@@ -759,7 +786,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
                             t = time.perf_counter()
                             await engine.retrieve(
                                 RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning),
-                                reader(actor(case), DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), today=today,
+                                asker(case, company), today=today,
                             )
                             cached.check_error()
                             return (time.perf_counter() - t) * 1000
@@ -823,15 +850,16 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
                 {q["id"]: q["related_laws"] for q in traced} if trace else None
             ),
             today=today,
+            company=company,
         ),
     }
     summary |= used.summary()
     if bench_summary is not None:
         summary["bench"] = bench_summary
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"config": {"embed_model": cfg.embed_model,
+    out.write_text(json.dumps({"config": {"embed_model": cfg.embed_model, "embed_reference_sha256": load_reference(cfg.embed_reference_path).digest,
                                           **dumped(company), "model_sha256": trial.sha256,
-                                          "view_rules_sha": view_rules_sha(DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES),
+                                          "view_rules_sha": view_rules_sha(company.view, company.roles),
                                           "vector_channel_enabled": cfg.vector_channel_enabled,
                                           "channel_mode": "vector" if without_keyword else None,
                                           "include_benchmark": RetrievalQuery.include_benchmark,
@@ -851,7 +879,7 @@ if __name__ == "__main__":
     if args.recompute is not None:
         data_dir = args.data_dir or (Path(os.environ["RAG_DATA_DIR"]) if os.environ.get("RAG_DATA_DIR") else None)
         print(json.dumps(
-            recompute_file(args.recompute, data_dir=data_dir, trace_path=args.trace, today=eval_today),
+            recompute_file(args.recompute, data_dir=data_dir, trace_path=args.trace, today=eval_today, settings=args.settings),
             ensure_ascii=False, indent=2,
         ))
     else:

@@ -14,6 +14,7 @@ import yaml
 
 import eval_retrieval
 from rag_api.knowledge_engine import term_stats
+from rag_shared.embed_check import load_reference
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.tokenize import load_dictionary
 from test_qa import DEPTS, QA_DEPTS, FakeEngine, chunk, result
@@ -276,12 +277,13 @@ def test_a_leak_of_the_graph_way_is_counted(tmp_path, monkeypatch):
     docs = [{"doc_id": name, "version_status": "active", "version_tag": "v1.0", "allowed_depts": [dept], "knowledge_pack": "it_service", "security_level": level}
             for name, dept, level in (("A", "ALL_EMP", "C"), ("OWN-A", "FIN", "A"))]
     (tmp_path / "data" / "documents.yaml").write_text(json.dumps(docs))
-    opened = eval_retrieval.open_engine
+    opened, askers = eval_retrieval.open_engine, []
 
     async def leaking(cfg, **kwargs):
         pool, engine = await opened(cfg, **kwargs)
 
         async def retrieve(q, who, *, today):
+            askers.append(who)
             return result([chunk("A"), chunk("OWN-A")] if q.strategy == "graph_hybrid" else [chunk("A")])
         engine.retrieve = retrieve
         return pool, engine
@@ -293,6 +295,21 @@ def test_a_leak_of_the_graph_way_is_counted(tmp_path, monkeypatch):
     assert {k: found["summary"]["acl_violation"][k] for k in ("leaked_chunks", "total_chunks", "leaked_queries")} == {"leaked_chunks": 2, "total_chunks": 6, "leaked_queries": 2}
     assert found["summary"]["document_levels"] == {"it_service": {"A": 1, "B": 0, "C": 1, "D": 0}}
     assert found["config"]["view_rules_sha"] == eval_retrieval.view_rules_sha(DEFAULTS["document_view_permissions"], DEFAULTS["roles"])
+    assert found["config"]["embed_reference_sha256"] == load_reference().digest and not any(who.view.grade_a for who in askers)
+
+    # 사원에게 자기 부서 A급을 연 회사: 그 규칙이 찾기에도 가고, 볼 수 있는 문서는 새지 않은 것
+    roles = DEFAULTS["roles"].model_dump(mode="json")["roles"] | {"EMPLOYEE": {"name": "사원", "grade_a": ["own_dept"]}}
+    company = tmp_path / "company.json"
+    company.write_text(json.dumps({"roles": {"roles": roles}}, ensure_ascii=False), encoding="utf-8")
+    askers.clear()
+    asyncio.run(eval_retrieval.main(tmp_path / "open.json", today=date(2026, 12, 26), settings=company))
+    mine = json.loads((tmp_path / "open.json").read_text(encoding="utf-8"))
+    assert mine["summary"]["leaks"] == 0 and {who.view.grade_a for who in askers} == {("FIN",)}
+    assert mine["config"]["view_rules_sha"] != found["config"]["view_rules_sha"]
+    with pytest.raises(SystemExit, match="--settings"):
+        eval_retrieval.recompute_file(tmp_path / "open.json", data_dir=tmp_path / "data")
+    again = eval_retrieval.recompute_file(tmp_path / "open.json", data_dir=tmp_path / "data", settings=company)
+    assert again["unreachable_metrics"] == mine["summary"]["unreachable_metrics"]
 
 
 def test_the_result_of_one_channel_says_so(tmp_path, monkeypatch):
