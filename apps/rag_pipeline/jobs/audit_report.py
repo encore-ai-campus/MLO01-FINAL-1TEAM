@@ -26,6 +26,7 @@ from rag_shared.current_version import KST, kst_date_range, today_kst
 from rag_shared.source_check import SECURITY_LEVELS
 
 COLUMNS = ("month", "source", "kind", "detail", "count", "people")
+MIN_PEOPLE = 3  # 사람 수가 이보다 적으면 칸을 비움: 한 줄의 수로 누구인지 짐작되지 않게. 회사가 바꾸는 값이 아님
 OTHER = "other"  # 정해 둔 말이 아닌 값: 글이 보고서에 나가지 않게
 
 
@@ -77,7 +78,7 @@ class Counts:
             self.people[key].add(str(person))
 
     def lines(self) -> list[tuple]:
-        return [(*key, count, len(self.people[key])) for key, count in sorted(self.rows.items())]
+        return [(*key, count, "" if len(self.people[key]) < MIN_PEOPLE else len(self.people[key])) for key, count in sorted(self.rows.items())]
 
 
 def _quarters_of(table: str, start: datetime, end: datetime) -> list[Quarter]:
@@ -88,12 +89,22 @@ def _quarters_of(table: str, start: datetime, end: datetime) -> list[Quarter]:
     return found
 
 
+async def _refuse_rebuilt(conn, quarter: Quarter) -> None:
+    """옮기고 뗀 분기와 같은 이름의 파티션이 다시 있으면 멈춤: 그것만 읽으면 옮긴 줄이 말없이 빠짐."""
+    record = await saved_record(conn, quarter)
+    if record and record.is_detached and await conn.fetchval(f"SELECT count(*) FROM public.{quarter.partition}") != record.rows:
+        raise JobConfigError(f"장기 보관으로 옮긴 {quarter.partition} 이 다른 줄 수로 DB 에 다시 있습니다. DBA 가 둘을 맞춘 뒤 다시 부릅니다")
+
+
 async def _find(conn, table: str, start: datetime, end: datetime) -> dict[Quarter, Record | None]:
     """기간의 분기마다 읽을 곳: DB 에 붙어 있으면 None, 떼어 냈으면 확인 기록."""
     if rows := await stray_rows(conn, table, end, since=start):
         raise JobConfigError(f"그 기간의 {rows}줄이 제 분기가 아니라 {table}_default 에 있습니다. DBA 가 옮긴 뒤 다시 부릅니다")
     here = {quarter.name for quarter in await read_quarters(conn, table)}
     places = {quarter: None if quarter.name in here else await saved_record(conn, quarter) for quarter in _quarters_of(table, start, end)}
+    for quarter in places:
+        if quarter.name in here:
+            await _refuse_rebuilt(conn, quarter)
     if missing := [quarter.partition for quarter, record in places.items() if quarter.name not in here and not (record and record.is_detached)]:
         raise JobConfigError(f"DB 에도 장기 보관에도 없는 분기가 있습니다: {', '.join(missing)}. 기록을 시작한 날 뒤로 --from 을 옮기거나 DBA 에게 물어 주세요")
     return places
