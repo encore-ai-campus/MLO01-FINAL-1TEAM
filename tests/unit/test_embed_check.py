@@ -53,7 +53,7 @@ def test_quantized_weights_pass_and_the_base_model_does_not(cosine, passes):
     assert math.isclose(lowest_cosine(turned(cosine), REFERENCE), cosine, abs_tol=1e-4)
     if passes:
         server = client(turned(cosine))()
-        assert require_model(server) is server
+        assert require_model(server).embed_passages(["글"])
     else:
         with pytest.raises(EmbeddingModelMismatch, match="기준과 다릅니다"):
             require_model(client(turned(cosine))())
@@ -90,12 +90,18 @@ class Client:
     def embed_query(self, text):
         return self.embed(text)
 
-    def embed_passages(self, texts):
-        return [self.embed(text) for text in texts]
+    def embed_mixed(self, texts, queries=()):
+        return [self.embed(text) for text in (*texts, *queries)]
 
 
-def test_a_server_that_was_down_at_the_start_is_judged_before_the_first_batch(caplog):
-    """시작할 때 답이 없던 서버: 첫 묶음 앞에서 한 번 더. 그때도 답이 없으면 그 예외 그대로(다시 시도), 다른 모델이면 아무것도 내지 않음."""
+def test_the_packaged_reference_does_not_change():
+    """저장된 벡터가 어느 모델의 것인지를 이 지문으로 견줌(`swap_gate`). 글이나 값이 바뀐 릴리스가 나가면, 모델을 바꾼 적이 있는 회사의
+    워커 · 법령 동기화 · 팩 설치 · 벡터 검색이 모두 멈추고 풀 길이 없음. 기본 모델을 바꾸려면 새 파일을 더하고 이 파일은 둘 것."""
+    assert REFERENCE.digest == "59f7cf7d40e0a66e4913db9181bb39bb06aa58c8d743595bc4265365d2cdb795"
+
+
+def test_every_batch_is_judged_in_the_same_request(caplog):
+    """시작할 때 답이 없던 서버도, 떠 있는 동안 바뀐 서버도 그 묶음의 답으로 앎. 답이 없으면 그 예외 그대로(다시 시도), 다른 모델이면 아무것도 내지 않음."""
     server = client(down)()
     checked = require_model(server)
     with pytest.raises(openai.APIConnectionError):
@@ -106,8 +112,12 @@ def test_a_server_that_was_down_at_the_start_is_judged_before_the_first_batch(ca
     asked = []
     server.embed = lambda text: asked.append(text) or promised(text)
     assert len(checked.embed_passages(["글"])) == 1 and checked.embed_passages(["둘"])
-    assert asked == [*REFERENCE.texts, "글", "둘"]  # 맞으면 다시 보지 않음
-    assert events(caplog) == [(logging.WARNING, "startup.embed_unchecked"), (logging.ERROR, "startup.embed_mismatch")]
+    assert asked == ["글", *REFERENCE.texts, "둘", *REFERENCE.texts]
+    server.embed = turned(0.92)
+    with pytest.raises(EmbeddingModelMismatch):
+        checked.embed_passages(["셋"])
+    assert checked.embed_passages([]) == []
+    assert events(caplog) == [(logging.WARNING, "startup.embed_unchecked"), *[(logging.ERROR, "startup.embed_mismatch")] * 2]
 
 
 def client(embed):

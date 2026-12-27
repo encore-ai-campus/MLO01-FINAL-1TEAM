@@ -48,6 +48,8 @@ class Vectors:
             return await embed_law(conn, [{"embed_text": text} for text in texts], self.embedder, self.slots)
         except LawEmbeddingError as e:
             raise InstallError(str(e).removeprefix("law ")) from None
+        except EmbeddingModelMismatch as e:
+            raise InstallError(str(e)) from None
 
 
 async def _require_model(conn, reference_sha256: str) -> None:

@@ -834,6 +834,9 @@ def test_a_worker_that_finds_another_model_later_stops_and_leaves_the_job(with_p
                 raise openai.APIConnectionError(request=None)
             return [1.0] + [0.0] * 1023
 
+        def embed_mixed(self, texts, queries=()):
+            return [self.embed_query(text) for text in (*texts, *queries)]
+
     async def go(pool):
         store, server = MemoryOriginalStore(), Server()
         job = await upload(pool, store, doc("IT-FIN-883"), "IT-FIN-883")
