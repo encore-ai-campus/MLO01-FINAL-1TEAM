@@ -239,9 +239,9 @@ def _amounts(rows: _Rows) -> Iterable[tuple[int, int]]:
 def _figures(cell: _Cell, least: int | None) -> Iterable[tuple[int, int]]:
     """금액이 분명한 수와, `least` 자리가 넘는 수."""
     for m in _FIGURE.finditer(cell.text):
-        is_read = least is not None and not m["other"]
+        digits = 0 if least is None or m["other"] else sum(map(str.isdigit, m[0]))
         is_money = bool(m["won"] or _THOUSANDS.search(m[0]))
-        if is_money or (is_read and sum(map(str.isdigit, m[0])) >= least):
+        if is_money or 0 < (least or 0) <= digits:
             yield cell.start + m.start(), cell.start + m.end()
 
 
