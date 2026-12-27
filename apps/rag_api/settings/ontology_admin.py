@@ -153,10 +153,10 @@ def _acl(level: str, depts: list[str] | None, sent: set[str]) -> list[str]:
     return deduped
 
 
-async def _check_depts(conn, current: dict, row: dict, had: Collection[str] = ()) -> None:
-    """새로 더하는 부서만 켜져 있는지 봄(문서의 열람 부서와 같음). `had` 는 지금 값 말고도 이미 열려 있는 부서."""
+async def _check_depts(conn, current: dict, row: dict) -> None:
+    """새로 더하는 부서만 켜져 있는지 봄(문서의 열람 부서와 같음)."""
     owner = [row["dept_owner"]] if row["dept_owner"] != current.get("dept_owner") else []
-    depts = added_depts(row["allowed_depts"] or (), (*(current["allowed_depts"] or ()), *had))
+    depts = added_depts(row["allowed_depts"] or (), current["allowed_depts"] or ())
     active = await dept_store.active_codes(conn, [*owner, *depts]) if owner or depts else set()
     if any(d not in active for d in owner):
         raise invalid("dept_owner", "있는 부서 코드가 아닙니다.")
@@ -186,8 +186,8 @@ async def _overlapping(conn, who: Reader, row: dict) -> None:
     raise _conflict("TERM_CONFLICT", "같은 열람 범위의 다른 개념과 표기가 겹칩니다.", term=found.term, **({"concept_id": found.concept_id} if seen else {}))
 
 
-async def _resolve(conn, who: Reader, current: dict, sent: dict, had: Collection[str] = ()) -> dict:
-    """지금 값(추가는 기본값)에 보낸 값을 얹어 저장할 내용 열을 만들고 DB 가 필요한 검사를 함(명세 3.2 3 · 4번 · 충돌). `had` 는 지금 값 말고도 이미 열려 있는 부서."""
+async def _resolve(conn, who: Reader, current: dict, sent: dict) -> dict:
+    """지금 값(추가는 기본값)에 보낸 값을 얹어 저장할 내용 열을 만들고 DB 가 필요한 검사를 함(명세 3.2 3 · 4번 · 충돌)."""
     names = set(sent)
     row = {**current, "related_doc_ids": current["stored_related_doc_ids"], **sent}
     if names & set(ACL_FIELDS):
@@ -195,7 +195,7 @@ async def _resolve(conn, who: Reader, current: dict, sent: dict, had: Collection
         _check_seen(who, row)
     if names & {"canonical_term", "synonyms"}:
         row["synonyms"] = [s for s in row["synonyms"] if s != row["canonical_term"]]
-    await _check_depts(conn, current, row, had)
+    await _check_depts(conn, current, row)
     if "related_doc_ids" in names:
         hidden = [d for d in current["stored_related_doc_ids"] if d not in current["related_doc_ids"]]
         row["related_doc_ids"] = await _related(conn, who, row["related_doc_ids"], hidden)
@@ -217,10 +217,10 @@ def create_fields(edit: Edit, body: ConceptCreateRequest) -> dict:
     return sent | {name: value for name, value in edit.policy.create_defaults.model_dump().items() if name not in body.model_fields_set}
 
 
-async def insert_concept(conn, edit: Edit, sent: dict, had: Collection[str] = ()) -> dict:
+async def insert_concept(conn, edit: Edit, sent: dict, had: list[str] | None = None) -> dict:
     """호출한 쪽 트랜잭션 안의 추가. `sent` 에 `source_type` · `source_doc_id` 가 있으면 그 값(후보 승인), 없으면 manual. `had` 는 출처 문서가 이미 열려 있는 부서."""
     await lock_dictionary(conn, shared=False)
-    row = await _resolve(conn, edit.who, NEW_CONCEPT, sent, had)  # 번호 겹침보다 먼저: 틀린 값으로 못 보는 용어의 번호를 물어보지 못하게
+    row = await _resolve(conn, edit.who, NEW_CONCEPT | {"allowed_depts": had}, sent)  # 번호 겹침보다 먼저: 틀린 값으로 못 보는 용어의 번호를 물어보지 못하게
     if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM ontology_concept WHERE concept_id = $1)", sent["concept_id"]):
         raise _conflict("CONCEPT_EXISTS", "이미 있는 개념 ID 입니다(회수한 개념 포함).")
     stored = {name: row[name] for name in ("concept_id", *EDITABLE)}
