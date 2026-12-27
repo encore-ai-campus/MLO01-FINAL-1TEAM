@@ -1144,6 +1144,22 @@ def test_searches_take_the_same_time_whatever_the_hidden_documents_hold(monkeypa
     assert timed(clock, 1, 200, waits=False) == (1, [])  # 시험과 평가만
 
 
+@pytest.mark.parametrize("takes_ms, waited, over", [(10, [0.49], 0), (700, [], 1)])
+def test_the_archive_search_waits_the_same_way(monkeypatch, takes_ms, waited, over):
+    """이전 자료도 볼 수 없는 판의 낱말이 걸린 시간으로 드러나지 않게. 가리지 못한 찾기는 셈."""
+    clock, counted = Clock(monkeypatch), []
+    monkeypatch.setattr(pg_backend, "time", engine.time)
+    monkeypatch.setattr(engine.metrics, "search_over_min", lambda: counted.append(1))
+
+    async def search(*args, **kwargs):
+        clock.now += takes_ms / 1000
+        return "찾은 것"
+    monkeypatch.setattr("rag_api.search.archive.search", search)
+    for waits in (True, False):
+        found = asyncio.run(pg_backend.PgArchiveSearch(None, waits=waits).search(None, default_reader(HR), "t", tuning=TUNING, today=D1))
+        assert found == "찾은 것" and (clock.waited, len(counted)) == (waited, over)
+
+
 def test_a_failed_search_does_not_wait(monkeypatch):
     assert timed(Clock(monkeypatch), 1, 200, fail=IndexUnavailable("down")) == (1, [])
 

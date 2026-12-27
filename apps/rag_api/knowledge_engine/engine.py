@@ -120,9 +120,11 @@ async def gather_or_cancel(*aws):
 
 async def wait_out(started: float, least_ms: int) -> None:
     """`started`(단조 시계)부터 적어도 `least_ms` 가 지난 때까지 기다림. 색인을 점수 순서로 읽는 찾기는 볼 수 없는 문서에 많은 낱말일수록
-    오래 걸려, 그 시간으로 못 보는 문서의 낱말을 짐작하지 못하게 함. 이보다 오래 걸린 찾기는 가리지 못함."""
+    오래 걸려, 그 시간으로 못 보는 문서의 낱말을 짐작하지 못하게 함. 이보다 오래 걸린 찾기는 가리지 못해 횟수를 셈."""
     if (left := started + least_ms / 1000 - time.monotonic()) > 0:
         await asyncio.sleep(left)
+    else:
+        metrics.search_over_min()
 
 
 async def _timed(ms: dict[str, int], step: str, call):
@@ -167,8 +169,6 @@ class KnowledgeEngine:
         result = await self._retrieve(q, who, today)
         result.trace.ms["total"] = round((time.monotonic() - started) * 1000)  # 기다린 시간은 뺌
         metrics.stages(result.trace.ms)
-        if result.trace.ms["total"] > q.tuning.min_ms:
-            metrics.search_over_min()
         if self.waits:
             await wait_out(started, q.tuning.min_ms)
         return result

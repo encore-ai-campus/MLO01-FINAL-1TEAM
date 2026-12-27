@@ -93,7 +93,7 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "archive", tid)
     return await request.app.state.archive.search(body, request_reader(request, ctx), tid,
-                                                   snippet_chars=request_policy(request, "search_tuning").display.snippet_chars)
+                                                   tuning=request_policy(request, "search_tuning"))
 
 
 @router.get("/ojt/questions", summary="OJT 추천 질문 보기",

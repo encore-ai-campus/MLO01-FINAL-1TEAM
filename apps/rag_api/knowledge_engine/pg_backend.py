@@ -5,6 +5,7 @@
 청크 본문 · 문서 메타 · 명제 출처 판의 원본은 PG 이며 `DocumentStore` 가 열람 · 현행 조건을 다시 걸어 읽습니다.
 값 자리 이름은 SQL 안의 글자(JSON 키 등)와 겹치지 않게 짓습니다(`render` 는 따옴표 안도 바꿈).
 """
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date
@@ -15,7 +16,7 @@ import asyncpg
 from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
 from rag_api.knowledge_engine.acl import (AccessFilter, Account, AuthorizationScope, Sql, access_filter, hidden_predicate,
                                           predicate, render, scope_predicate_sql, visible_predicate)
-from rag_api.knowledge_engine.engine import KnowledgeEngine
+from rag_api.knowledge_engine.engine import KnowledgeEngine, wait_out
 from rag_api.knowledge_engine.ports import (Direction, Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit,
                                             LawRow, RelationType, VectorHit)
 from rag_api.knowledge_engine.types import GraphBudget
@@ -26,6 +27,7 @@ from rag_shared.laws import NUMBERED_SQL
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy.protection_sql import derivable_sql
+from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.version_header import HEAD_CHARS
 
 # 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
@@ -387,16 +389,21 @@ class PgGraphStore:
 
 
 class PgArchiveSearch:
-    """이전 자료 검색의 PG 어댑터(계획 3.1절 · 결정 2 (가)). `search/archive.py` 를 그대로 감쌉니다."""
+    """이전 자료 검색의 PG 어댑터(계획 3.1절 · 결정 2 (가)). `search/archive.py` 를 그대로 감쌉니다.
+    문서 찾기와 같은 까닭으로 `tuning.min_ms` 는 걸립니다(`wait_out`, 실패는 기다리지 않음). `waits` 는 `KnowledgeEngine` 의 것."""
 
-    def __init__(self, pool):
-        self.pool = pool
+    def __init__(self, pool, *, waits: bool = True):
+        self.pool, self.waits = pool, waits
 
     async def search(self, body: ArchiveSearchRequest, who: Reader, trace_id: str,
-                     *, snippet_chars: int, today: date | None = None) -> ArchiveSearchResponse:
+                     *, tuning: SearchTuning, today: date | None = None) -> ArchiveSearchResponse:
         from rag_api.search import archive
 
-        return await archive.search(self.pool, body, who, trace_id, snippet_chars, today=today)
+        started = time.monotonic()
+        found = await archive.search(self.pool, body, who, trace_id, tuning.display.snippet_chars, today=today)
+        if self.waits:
+            await wait_out(started, tuning.min_ms)
+        return found
 
 
 class DocumentStore:
@@ -508,7 +515,7 @@ def build_pg_search(pool, embedder: Embedder, cfg: Config, *, waits: bool = True
     laws = PgLawIndex(pool, ef_search=cfg.law_ef_search)
     graph = PgGraphStore(pool, timeout_ms=cfg.graph_timeout_ms)
     store = DocumentStore(pool)
-    archive_search = PgArchiveSearch(pool)
+    archive_search = PgArchiveSearch(pool, waits=waits)
     engine = KnowledgeEngine(keyword, vector, laws, graph, store, embedder, cfg, waits=waits)
     return PgSearchBundle(keyword, vector, laws, graph, store, archive_search, engine)
 

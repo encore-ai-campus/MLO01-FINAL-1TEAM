@@ -686,9 +686,9 @@ def test_contract_11_hydration_and_edge_source_reverification(run_ports, ports_e
 def test_contract_12_archive_search(run_ports):
     async def go(bundle, _pool):
         req = ArchiveSearchRequest(query="아카이브계약", limit=20)
-        hr_res = await bundle.archive.search(req, default_reader(ACTORS["hr"]), "arch-hr", today=TODAY, snippet_chars=200)
-        fin_res = await bundle.archive.search(req, default_reader(ACTORS["fin"]), "arch-fin", today=TODAY, snippet_chars=200)
-        admin_hr_res = await bundle.archive.search(req, default_reader(ACTORS["admin_hr"]), "arch-adm", today=TODAY, snippet_chars=200)
+        hr_res = await bundle.archive.search(req, default_reader(ACTORS["hr"]), "arch-hr", today=TODAY, tuning=TUNING)
+        fin_res = await bundle.archive.search(req, default_reader(ACTORS["fin"]), "arch-fin", today=TODAY, tuning=TUNING)
+        admin_hr_res = await bundle.archive.search(req, default_reader(ACTORS["admin_hr"]), "arch-adm", today=TODAY, tuning=TUNING)
 
         hr_pairs = {(h.doc_id, h.doc_version) for h in hr_res.results}
         fin_pairs = {(h.doc_id, h.doc_version) for h in fin_res.results}
@@ -706,14 +706,14 @@ def test_contract_12_archive_search(run_ports):
 
         # as_of_date: 2024-06-01 은 v1.0(2024) 만, 2025-06-01 은 v2.0(2025~) 만
         y2024 = await bundle.archive.search(ArchiveSearchRequest(query="아카이브계약", as_of_date="2024-06-01", limit=20),
-                                            default_reader(ACTORS["fin"]), "arch-2024", today=TODAY, snippet_chars=200)
+                                            default_reader(ACTORS["fin"]), "arch-2024", today=TODAY, tuning=TUNING)
         y2025 = await bundle.archive.search(ArchiveSearchRequest(query="아카이브계약", as_of_date="2025-06-01", limit=20),
-                                            default_reader(ACTORS["fin"]), "arch-2025", today=TODAY, snippet_chars=200)
+                                            default_reader(ACTORS["fin"]), "arch-2025", today=TODAY, tuning=TUNING)
         assert {(h.doc_id, h.doc_version) for h in y2024.results} == {("SP-ARC-OK", "v1.0"), ("SP-ARC-CHUNKLESS", "v1.0")}
         assert {(h.doc_id, h.doc_version) for h in y2025.results} == {("SP-ARC-EXPIRE-DAY", "v2.0")}
 
         # today 경계: 다음 날(TOMORROW)에는 종료일(TODAY) 지난 SP-ARC-EXPIRE-DAY 가 빠짐
-        after = await bundle.archive.search(req, default_reader(ACTORS["fin"]), "arch-after", today=TOMORROW, snippet_chars=200)
+        after = await bundle.archive.search(req, default_reader(ACTORS["fin"]), "arch-after", today=TOMORROW, tuning=TUNING)
         assert "SP-ARC-EXPIRE-DAY" not in {h.doc_id for h in after.results}
 
     run_ports(go)
