@@ -189,7 +189,9 @@ class Finished:
         """이 작업의 판보다 새 판인가. 차례는 저장소의 것이고, 지운 원본은 저장소에 차례가 없어 접수한 차례로 봄. 그 밖에 목록에 없는 것은 목록을 읽은 뒤 올라온 판."""
         if self.version_id in order:
             return job.object_version not in order or order.index(self.version_id) < order.index(job.object_version)
-        return not self.purged or job.accepted_at is None or self.accepted_at > job.accepted_at
+        if not self.purged:
+            return True
+        return job.accepted_at is None or self.accepted_at > job.accepted_at
 
 
 async def _finished_versions(conn, lineage: str) -> list[Finished]:
@@ -452,9 +454,9 @@ class Worker:
         # 방금 읽은 자기 판이나 이미 끝난 판이 목록에 없는데 직접 열면 있으면 목록 늦음(§2.3, 트랜잭션 밖 확인) → 일시 재시도.
         if job.object_version not in order:
             raise JobError("TEMP:STORE_READ")
-        listed = set(order)
+        known = {None, "", *order}
         missing_done = list(dict.fromkeys(f.version_id for f in await _finished_versions(conn, job.lineage)
-                                          if f.version_id and f.version_id not in listed and not f.purged))
+                                          if f.version_id not in known and not f.purged))
         for version_id in missing_done:
             try:
                 exists = await asyncio.to_thread(self.original_store.has_version, job.lineage, version_id)

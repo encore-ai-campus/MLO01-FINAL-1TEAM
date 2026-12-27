@@ -42,7 +42,10 @@ ON CONFLICT (user_id) DO UPDATE SET
 SAVE_SQL = """
 UPDATE offboarding_purge SET scanned_through = greatest(scanned_through, $2), left_ids = $3 WHERE user_id = ANY($1::uuid[])
 """
-FINISH_SQL = "UPDATE offboarding_purge SET state = $2, first_done_at = CASE WHEN $2 = 'done' THEN coalesce(first_done_at, now()) ELSE first_done_at END WHERE user_id = ANY($1::uuid[])"
+FINISH_SQL = """
+UPDATE offboarding_purge SET state = $2::text, first_done_at = CASE WHEN $2::text = 'done' THEN coalesce(first_done_at, now()) ELSE first_done_at END
+WHERE user_id = ANY($1::uuid[])
+"""
 
 
 @dataclass(frozen=True)
@@ -67,19 +70,21 @@ class Chosen:
 def choose(records: Mapping[UUID, Mapping], events: Iterable[AccountEvent], statuses: Mapping[UUID, str], rule: Rule) -> Chosen:
     """`events` 는 계정마다 마지막으로 막거나 되살린 감사 하나."""
     chosen, last = Chosen(), {event.user_id: event for event in events}
-    for user in dict.fromkeys((*records, *last)):
-        record, event = records.get(user), last.get(user)
-        active_record = record is not None and record["state"] != REACTIVATED
-        if statuses.get(user) == "inactive":
-            if active_record and (event is None or event.at <= record["deactivated_at"]):
-                chosen.ready[user] = record["deactivated_at"]
-                continue
-            if event is not None and _left(event, rule, chosen):
-                chosen.ready[user] = event.at
-                continue
-        if active_record:
+    going = {user: record["deactivated_at"] for user, record in records.items() if record["state"] != REACTIVATED}
+    for user in dict.fromkeys((*going, *last)):
+        at = _left_at(going.get(user), last.get(user), rule, chosen) if statuses.get(user) == "inactive" else None
+        if at is not None:
+            chosen.ready[user] = at
+        elif user in going:
             chosen.stopped.append(user)
     return chosen
+
+
+def _left_at(recorded: datetime | None, event: AccountEvent | None, rule: Rule, chosen: Chosen) -> datetime | None:
+    """퇴사로 볼 시각. 기록한 뒤에 다른 일이 있었으면 그 일로 다시 살핌."""
+    if event is None or (recorded is not None and event.at <= recorded):
+        return recorded
+    return event.at if _left(event, rule, chosen) else None
 
 
 def _left(event: AccountEvent, rule: Rule, chosen: Chosen) -> bool:
