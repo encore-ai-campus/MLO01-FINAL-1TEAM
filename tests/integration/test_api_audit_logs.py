@@ -155,9 +155,10 @@ def test_audit_logs_scope_period_filters_pages_and_csv(clock, monkeypatch):
                         assert (await refused(403, path=path))["code"] == code
                 ctx = user(role="ADMIN")
 
-                # 기간: 가장 오래된 분기의 KST 첫날은 앞 9시간이 PG 밖, 둘째 날부터
-                await refused(422, "from", **{"from": "2026-10-01"})
-                await refused(422, "from", path=EXPORT, **{"from": "2026-10-01"})
+                # 기간: 가장 오래된 분기의 한국 날짜 첫날부터
+                await ok(**{"from": "2026-10-01"})
+                await refused(422, "from", **{"from": "2026-09-30"})
+                await refused(422, "from", path=EXPORT, **{"from": "2026-09-30"})
                 await refused(422, "to", **{"from": "2025-12-19", "to": "2026-12-20"})  # 367일
                 await refused(422, "from", **{"from": "2025-12-20", "to": "2026-12-20"})  # 366일은 기간 검사를 지나 분기 밖
                 await refused(422, "to", **{"to": "2026-12-21"})  # 미래 날짜(KST 오늘 뒤)

@@ -19,7 +19,7 @@ from rag_pipeline.jobs import __main__ as jobs, retag
 
 LINEAGE = "20261227_09_lineage_tables"
 SKIPPED = ("20261208_02_document_archive_pin", "20261209_01_review_task_update_grant", "20261209_02_pipeline_job_result_select_grant",
-           "20261221_01_rag_app_feedback_ontology_update", LINEAGE)
+           "20261221_01_rag_app_feedback_ontology_update", LINEAGE, "20261228_01_quarter_kst")
 OLD_DB = tuple(name for name in INCREMENTS if name not in SKIPPED)
 
 

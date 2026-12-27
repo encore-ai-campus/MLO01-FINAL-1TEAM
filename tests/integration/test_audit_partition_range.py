@@ -18,7 +18,7 @@ def test_rag_app_reads_each_attached_regular_partition_without_default():
                 assert await app.fetchval("SELECT current_user") == "rag_app"
                 got = {t: await partition_ranges(app, t) for t in RETENTION_TABLES}
                 # 덤프의 정규 분기 세 개(2026 Q4 ~ 2027 Q2), 기본 파티션은 들지 않음
-                q4, q1, q2, end = (datetime(*day, 9, tzinfo=KST) for day in ((2026, 10, 1), (2027, 1, 1), (2027, 4, 1), (2027, 7, 1)))
+                q4, q1, q2, end = (datetime(*day, tzinfo=KST) for day in ((2026, 10, 1), (2027, 1, 1), (2027, 4, 1), (2027, 7, 1)))
                 want = [(q4, q1), (q1, q2), (q2, end)]
                 assert got == {"auth_audit_log": want, "answer_feedback": want}
                 await db.owner.execute("ALTER TABLE answer_feedback DETACH PARTITION answer_feedback_2027_q1")

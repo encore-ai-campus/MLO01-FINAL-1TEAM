@@ -22,7 +22,7 @@ def quarter(now: datetime) -> str:
 
 def kst_date_range(start: date, end: date) -> tuple[datetime, datetime]:
     """한국 날짜 `start`·`end`(양끝 포함) → 한국 시각(+09:00) `[시작, 끝)`: 시작일 자정부터 종료일 다음 날 자정 전까지.
-    시간대가 붙은 시각이라 UTC 파티션 경계 · DB 시각과 바꾸지 않고 비교됨."""
+    시간대가 붙은 시각이라 DB 시각과 바꾸지 않고 비교됨. 감사 파티션의 경계도 한국 자정(증분 20261228_01)."""
     return datetime.combine(start, time(), KST), datetime.combine(end + timedelta(days=1), time(), KST)
 
 
