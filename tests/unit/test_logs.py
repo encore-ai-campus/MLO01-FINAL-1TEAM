@@ -84,7 +84,8 @@ def test_every_address_with_a_person_in_it_is_on_the_list():
     people = [path for path in paths if set(re.findall(r"{(\w+)}", path)) - THINGS]
     assert len(people) >= 2
     for path in people:
-        assert logs._USER_ID.sub("", re.sub(r"{\w+}", PERSON, path)).count(PERSON) == 0, path
+        filled = re.sub(r"{(\w+)}", lambda name: "thing" if name[1] in THINGS else PERSON, path)
+        assert PERSON in filled and PERSON not in logs._USER_ID.sub("", filled), path
 
 
 def test_the_number_being_handled_fills_an_empty_place_only():
