@@ -160,16 +160,16 @@ def requests():
 
 
 def plain(value):
-    """실행마다 달라지는 것(새 ID · 시각 · 오늘을 기준으로 한 날짜)과, 고정 파일을 뜬 뒤에 열람 기록에 더한 `own_dept` 를 지움(감사의 상세와 그것을 넣는 SQL 의 인자)."""
+    """실행마다 달라지는 것(새 ID · 시각 · 오늘을 기준으로 한 날짜)과, 고정 파일을 뜬 뒤에 열람 기록에 더한 `other_dept` 를 지움(감사의 상세와 그것을 넣는 SQL 의 인자)."""
     if isinstance(value, dict):
-        return {k: plain(v) for k, v in value.items() if k != "own_dept"}
+        return {k: plain(v) for k, v in value.items() if k != "other_dept"}
     if isinstance(value, (list, tuple)):
         return [plain(v) for v in value]
     if isinstance(value, (datetime, date)):
         value = value.isoformat()
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    text = UUIDS.sub(lambda m: NAMES.get(m[0], "<id>"), re.sub(r'"own_dept": (true|false|null), ', "", str(value)))
+    text = UUIDS.sub(lambda m: NAMES.get(m[0], "<id>"), re.sub(r'"other_dept": (true|false|null), ', "", str(value)))
     text = re.sub(r"\b[a-z]{1,8}-[0-9a-f]{32}\b", "<trace>", text)
     text = re.sub(r"20\d\d-\d\d-\d\d[T ]\d\d:\d\d[\d:.]*(?:[+-]\d\d:?\d\d|Z)?", "<time>", text)
     return re.sub(r"\b20\d\d-\d\d-\d\d\b", lambda m: m[0] if m[0] in ("2026-01-01", "2099-12-31") else "<today>" if m[0] == today_kst().isoformat() else "<day>", text)

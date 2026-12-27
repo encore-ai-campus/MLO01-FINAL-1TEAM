@@ -5,8 +5,10 @@
 """
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import date
 from typing import NoReturn
+from uuid import UUID
 
 from rag_api.audit import service as audit
 from rag_api.audit.later import write_later
@@ -18,7 +20,7 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.rules.values import Rules
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import today_kst
-from rag_shared.policy.document_view import Reader, can_open_version, in_own_dept, read_level, version_level
+from rag_shared.policy.document_view import Reader, can_open_version, other_dept, read_level, version_level
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.review_cycle import review_overdue
 from rag_shared.version_header import HEAD_CHARS, body_of, header_or_empty
@@ -67,6 +69,22 @@ def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None, action
     """감사(`acl_denied`, 성공한 원문 보기 `doc_view`)를 응답 경로 밖에서 씀. 있는데 못 보는 문서만 감사 INSERT 를 기다리면 응답 시간으로 문서가 있는지 드러남(검토).
     쓰지 못해도 응답은 그대로(write_later)."""
     write_later(pool, action, trace_id, lambda conn: audit.record(conn, action, actor, None, detail, ip))
+
+
+@dataclass(frozen=True)
+class Opened:
+    """글을 보여 준 판 하나. `level` 은 그 글의 등급, `via` 는 연 길."""
+    doc_id: str
+    dept_owner: str
+    version_id: UUID
+    doc_version: str
+    level: str
+    via: str
+
+    def detail(self, ctx: AuthContext, trace_id: str, **more: str) -> dict:
+        """감사 `doc_view` 의 상세(audit.md 2절)."""
+        return {"doc_id": self.doc_id, "version_id": str(self.version_id), "doc_version": self.doc_version, "security_level": self.level, "via": self.via,
+                "other_dept": other_dept(ctx, self.dept_owner), **more, "trace_id": trace_id}
 
 
 def locate(body: str, content: str) -> str:
@@ -197,8 +215,6 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
                               effective_to=r["effective_to"], is_current=r["is_current"]) for r in openable],
         workflow=workflow, trace_id=trace_id)
     level = wanted["security_level"] if is_current else read_level(header_or_empty(wanted["head"]), wanted["security_level"])
-    audit_later(pool, trace_id, who.ctx.user_id, {
-        "doc_id": doc_id, "version_id": str(response.version_id), "doc_version": response.doc_version,
-        "security_level": level, "via": "current" if is_current else "archive", "own_dept": in_own_dept(who.ctx, owner), "trace_id": trace_id,
-    }, ip, action="doc_view")
+    opened = Opened(doc_id, owner, response.version_id, response.doc_version, level, "current" if is_current else "archive")
+    audit_later(pool, trace_id, who.ctx.user_id, opened.detail(who.ctx, trace_id), ip, action="doc_view")
     return response

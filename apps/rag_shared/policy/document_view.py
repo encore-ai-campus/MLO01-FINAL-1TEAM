@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy.protection import ADMIN, GRADE_A, Gate, withheld
 from rag_shared.policy.who import has_role, own_dept, who_is
-from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
+from rag_shared.source_check import COMMON_DEPT, DOC_TYPES, SECURITY_LEVELS
 from rag_shared.sql import Sql, joined
 from rag_shared.version_header import header_or_empty
 
@@ -79,9 +79,11 @@ def _codes(names: Iterable[str], ctx: AuthContext) -> tuple[str, ...]:
     return tuple(code for name in names for code in mine.get(name, (name,)) if code)
 
 
-def in_own_dept(ctx: AuthContext, dept_owner: str) -> bool | None:
-    """문서의 소관이 이 사람의 주 부서나 겸직 부서인지(열람 기록의 `own_dept`). 볼 수 있는지와는 상관없음. 사람이 아니면(비로그인 · 시스템 토큰) None."""
-    return dept_owner in _codes(("own_dept", "extra_depts"), ctx) if ctx.principal_type == "user" else None
+def other_dept(ctx: AuthContext, dept_owner: str) -> bool | None:
+    """문서의 소관이 다른 업무 부서인지(열람 기록의 `other_dept`). 볼 수 있는지와는 상관없음. 전사 공통은 부서가 아님(서비스 기획서 v2.0 106줄).
+    이 사람의 부서를 모르면(비로그인 · 시스템 토큰 · 부서가 없는 계정) None."""
+    mine = _codes(("own_dept", "extra_depts"), ctx)
+    return dept_owner not in (*mine, COMMON_DEPT) if mine else None
 
 
 def _grade_a(ctx: AuthContext, roles: "RolesPolicy") -> tuple[str, ...] | None:

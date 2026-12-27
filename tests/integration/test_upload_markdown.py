@@ -97,7 +97,7 @@ def test_a_rejected_new_document_is_fixed_and_comes_back_as_an_answer(on_site, n
         engine = build_pg_search(s.apps[1].state.pool, FakeEmbedder(), s.apps[1].state.cfg).engine
         found = await engine.retrieve(RetrievalQuery("출장비 정산 기한", gate=Gate.READ), default_reader(s.contexts["fin"]), today=today_kst())
         assert any(c.doc.doc_id == doc_id and "제2조" in c.section_path and FIXED in c.content for c in found.chunks), found.chunks
-        view = {"version_id": str(first["version_id"]), "doc_version": "v1.0", "doc_id": doc_id, "security_level": "B", "via": "version_markdown", "own_dept": True}
+        view = {"version_id": str(first["version_id"]), "doc_version": "v1.0", "doc_id": doc_id, "security_level": "B", "via": "version_markdown", "other_dept": False}
         assert [{k: d[k] for k in view} for d in await audited(s, "doc_view")] == [view, view]
     on_site(go)
 

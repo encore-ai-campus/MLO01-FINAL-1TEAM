@@ -48,10 +48,9 @@ from rag_api.documents.admin.common import (
     unseen_reason,
 )
 from rag_api.documents.admin.view import build_document
-from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
+from rag_api.documents.service import HEAD_CHARS, Opened, audit_later, not_found
 from rag_shared import audit
 from rag_shared.current_version import today_kst
-from rag_shared.policy.document_view import in_own_dept
 from rag_shared.policy.permission import Action, decide, permitted
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import SECURITY_LEVELS
@@ -278,9 +277,8 @@ async def get_version_diff(
     )
 
     # 연 사람이 누구든 대기 판의 본문을 읽은 것이라 늘 한 줄(22차 1-1: 응답 밖에서 쓰고, 못 써도 200)
-    audit_later(pool, trace_id, who.ctx.user_id, {
-        "doc_id": doc_id, "version_id": str(target["version_id"]), "doc_version": target["doc_version"],
-        "security_level": review_level(doc, target), "via": "review_diff", "own_dept": in_own_dept(who.ctx, doc["dept_owner"]), "trace_id": trace_id}, who.ip, action="doc_view")
+    opened = Opened(doc_id, doc["dept_owner"], target["version_id"], target["doc_version"], review_level(doc, target), "review_diff")
+    audit_later(pool, trace_id, who.ctx.user_id, opened.detail(who.ctx, trace_id), who.ip, action="doc_view")
 
     return VersionDiffResponse(
         doc_id=doc_id,

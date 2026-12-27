@@ -28,7 +28,7 @@ def log_id(n):
 
 
 ROWS = [  # (번호, 액션, UTC 시각, 행위자, 대상, detail)
-    (1, "doc_view", TIE, FIN, None, {"doc_id": "IT-FIN-008", "own_dept": None, "trace_id": "api-old"}),
+    (1, "doc_view", TIE, FIN, None, {"doc_id": "IT-FIN-008", "other_dept": None, "trace_id": "api-old"}),
     (2, "acl_denied", TIE, HR, None, {"doc_id": "IT-FIN-008", "reason": "role_required", "trace_id": "api-x"}),
     (3, "acl_denied", TIE, HR, None, {"doc_id": "IT-HR-001", "reason": "not_found", "trace_id": "api-y"}),
     (4, "doc_expire", datetime(2026, 11, 1, 15, tzinfo=UTC), None, None, {"doc_id": "IT-FIN-008"}),  # 추적 ID 없음
@@ -229,7 +229,7 @@ def test_audit_logs_scope_period_filters_pages_and_csv(clock, monkeypatch):
                 assert lines[0] == "created_at,action,actor_user_id,actor_name,actor_dept,target_user_id,ip_address,detail"
                 assert lines[1].startswith("2026-12-02T23:59:59.999999+09:00,doc_view,")
                 assert lines[2] == (f'2026-12-02T16:20:11.123456+09:00,doc_view,{FIN},{ISOLATED_LOGIN["d1_fin"]},FIN,,192.0.2.9,'
-                                    '"{""doc_id"": ""IT-FIN-008"", ""own_dept"": null, ""trace_id"": ""api-old""}"')
+                                    '"{""doc_id"": ""IT-FIN-008"", ""trace_id"": ""api-old"", ""other_dept"": null}"')
                 assert lines[3] == (f'2026-10-02T00:00:00+09:00,doc_reject,{FORMULA},\'=HYPERLINK(1),FIN,,,'
                                     '"{""doc_id"": ""=1+2"", ""reason"": ""근거 빠짐""}"') and len(lines) == 4
 

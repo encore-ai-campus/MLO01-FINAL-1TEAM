@@ -13,13 +13,13 @@ from uuid import UUID
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback_review import DeptHiddenEvidence, FeedbackDetailResponse, HiddenEvidence, VisibleEvidence
-from rag_api.documents.service import audit_later, denial_detail, locate
+from rag_api.documents.service import Opened, audit_later, denial_detail, locate
 from rag_api.feedback import review
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_shared.chunking import Chunk, archive_json
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import Reader, in_own_dept, read_level
+from rag_shared.policy.document_view import Reader, read_level
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.sql import Sql, render
@@ -157,9 +157,8 @@ def _audit_views(pool, loaded: Loaded, caller: Caller) -> None:
     shown = {row["cited_version_id"]: row for chunk_id, row, _ in loaded.cited if loaded.text_of(chunk_id)}
     for version_id, row in shown.items():
         level = row["security_level"] if row["is_current"] else read_level(header_or_empty(row["head"]), row["security_level"])
-        audit_later(pool, caller.trace_id, caller.ctx.user_id, {
-            "doc_id": row["doc_id"], "version_id": str(version_id), "doc_version": row["doc_version"], "security_level": level,
-            "via": "feedback", "own_dept": in_own_dept(caller.ctx, row["dept_owner"]), "feedback_id": str(loaded.row["feedback_id"]), "trace_id": caller.trace_id}, caller.ip, action="doc_view")
+        opened = Opened(row["doc_id"], row["dept_owner"], version_id, row["doc_version"], level, "feedback")
+        audit_later(pool, caller.trace_id, caller.ctx.user_id, opened.detail(caller.ctx, caller.trace_id, feedback_id=str(loaded.row["feedback_id"])), caller.ip, action="doc_view")
 
 
 def _audit_denials(pool, loaded: Loaded, caller: Caller) -> None:
