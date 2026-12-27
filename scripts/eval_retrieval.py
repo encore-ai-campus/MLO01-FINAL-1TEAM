@@ -1,25 +1,26 @@
-"""Golden QA v2 검색 평가(knowledge_engine 구현 계획 4.4). 개발 DB(scripts/seed_dev_db.py)에 `retrieve` 를 돌립니다.
+"""Golden QA v2 검색 평가(knowledge_engine 구현 계획 4.4). 개발 DB(scripts/seed_dev_db.py)에 `retrieve` 를 돌립니다. LLM 은 부르지 않습니다.
 
-- 지표는 `docs/research/최신 데이터 재측정.md` 와 같게 셉니다. 청크 순위를 문서 순위로 바꿔
-  Recall@5 = 정답 문서 중 상위 5문서에 든 비율, MRR@10 = 상위 10문서 중 첫 정답 순위의 역수.
-  평가 문항은 열람 차단·근거 없는 질문·이전 버전 보기를 뺀 것, "닿는 문항"은 정답 문서가 모두 질문자 열람·팩 안인 것.
+- 대표 숫자(`served`)는 서버가 고르는 길로 잽니다: 절차 질문은 graph_hybrid, 나머지는 hybrid(`qa.service.answer` 와 같은 판정).
+  두 길을 모든 문항에 돌린 값도 남깁니다(eval_qa 가 판정을 견줄 때 씀).
+- 지표: 청크 순위를 문서 순위로 바꿔 Recall@5 = 정답 문서 중 상위 5문서에 든 비율, MRR@10 = 상위 10문서 중 첫 정답 순위의 역수.
+  `evidence_recall` 은 정답 문서 중 LLM 에 넘기는 조각(`answer_evidence.evidence_chunks` 개)에 든 비율.
+- 나눠 셈: 핵심과 벤치마크(W3-R1-01B 1.1 · W3-R1-02B 1절 3번, 벤치마크는 외부 참고 사례를 켜고 따로 찾음), 거절은 근거 없는 질문과 열람 차단
+  (W3-R1-01B 2절). 질문자가 볼 수 없는 정답이 있는 문항은 0점으로 섞지 않고 `unreachable` 에 번호를 적음.
 - 질문자: actor_dept 가 PUBLIC 이면 비로그인, 아니면 그 부서의 ACTIVE 직원. 팩은 문항 pack(없으면 it_service).
-- 근거 부족 판정 재측정(`docs/research/근거 부족 판정 실측.md`): 후보 상위 10 청크의 IDF 덮음 최댓값 < 0.40 또는
-  벡터 1위 코사인 < 0.21 이면 근거 부족(기본값). 질의 토큰이 없으면 코사인만. 기준값은 회사 설정 `answer_evidence`, 찾는 값은 `search_tuning`(--settings).
-- 벡터 1위 코사인은 엔진이 따로 넘기는 값(`RetrievalResult.vector_top1_cosine`)을 씁니다. 찾기의 최소 시간(`min_ms`)은 걸린 시간을 재려고 끕니다.
-- 권한 밖 결과는 정제본 documents.yaml 의 열람·팩으로 따로 셉니다(구현과 다른 판정으로 확인).
+- 근거 부족 판정(`docs/research/근거 부족 판정 실측.md`)은 qa 와 같은 함수. 기준값은 회사 설정 `answer_evidence`, 찾는 값은 `search_tuning`.
+- 찾기의 최소 시간(`min_ms`)은 끕니다. 권한 밖 결과는 정제본 documents.yaml 의 열람·팩으로 따로 셉니다(구현과 다른 판정으로 확인).
 
 환경 변수: DATABASE_URL(개발 DB), RAG_GOLDEN_QA(golden_qa_v2.yaml), RAG_DATA_DIR(rag_ready 폴더),
 EMBED_BASE_URL·EMBED_MODEL·EMBED_TIMEOUT_S 등(shared.config)
 사용: PYTHONPATH=apps python scripts/eval_retrieval.py [결과 경로(기본 eval/results/retrieval_eval.json)]
-      [--snapshot 경로] [--embed-cache 경로] [--bench N] [--today YYYY-MM-DD] [--settings 경로]
+      [--trace 경로] [--expansion off|flat|hierarchical] [--embed-cache 경로] [--bench N] [--today YYYY-MM-DD] [--settings 경로]
 --settings 는 회사 설정 파일({"answer_evidence": {…}, "answer_texts": {…}, "search_tuning": {…}}, 안 적은 설정은 기본값). 없으면 재는 DB 에 저장된 값을 씁니다.
-결과의 config 에 값과 어디서 읽었는지(`settings_from`)를 적습니다.
-결과·캐시·스냅샷에는 집계와 문항 ID 단위 값만 담습니다(질의·본문 없음). 캐시·스냅샷은 저장소 밖 경로만 허용합니다.
+--expansion 은 그 설정에서 넓히기 방식만 바꿉니다. 결과의 config 에 값과 어디서 읽었는지(`settings_from`)를 적습니다.
+--trace 는 문항마다 한 줄(JSONL): 질문 글, 더한 낱말, 조각마다 채널의 순위 · 점수 · RRF 몫. 질문과 본문이 들어 저장소 밖 경로만 받습니다.
+결과와 임베딩 저장본에는 집계 · 문항 번호 · 질문 글의 해시만 담습니다.
 """
 import argparse
 import asyncio
-import contextvars
 import hashlib
 import json
 import math
@@ -27,7 +28,9 @@ import os
 import statistics
 import time
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 from typing import NamedTuple
@@ -37,14 +40,16 @@ import yaml
 from eval_versions import source_versions
 
 from rag_api.auth.context import AuthContext
+from rag_api.knowledge_engine import engine as engine_module
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.age_backend import verify_age_ready
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.pg_backend import build_search, law_current
 from rag_api.knowledge_engine.types import RetrievalQuery
-from rag_api.qa.evidence import Question, judge
+from rag_api.qa import service
+from rag_api.qa.evidence import Judged, Question, judge
 from rag_api.rules import values
-from rag_api.settings import ontology
+from rag_api.settings import departments, ontology
 from rag_api.shared.config import Config
 from rag_shared.current_version import KST, today_kst
 from rag_shared.embedding import OpenAIEmbeddingClient
@@ -67,11 +72,22 @@ _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 SETTINGS = ("answer_evidence", "answer_texts", "search_tuning")  # 평가가 회사 값으로 받는 설정
 
 
+EXPANSIONS = ("off", "flat", "hierarchical")
+
+
 class Company(NamedTuple):
     evidence: AnswerEvidence
     texts: AnswerTexts
     tuning: SearchTuning
     source: str  # file(--settings) · database(재는 DB) · default(DB 를 쓰지 않음)
+
+
+def widened(company: Company, mode: str | None) -> Company:
+    """넓히기 방식만 바꾼 설정. 한 설정에서 켠 것과 끈 것을 견주려고."""
+    if mode is None:
+        return company
+    tuning = company.tuning.model_dump(mode="json")
+    return company._replace(tuning=parse_setting("search_tuning", tuning | {"expansion": tuning["expansion"] | {"mode": mode}}))
 
 
 def company_settings(path: Path | None) -> Company:
@@ -126,77 +142,39 @@ def outside_repo(path: Path) -> Path:
 
 
 class CachedEmbedder:
-    """문항 ID 만 키로 쓰는 질의 임베딩 캐시(질의 원문 미저장). 읽기 모드에서 미스면 바로 멈춥니다."""
+    """질문 글의 해시로 찾는 질의 임베딩 저장본(글은 남기지 않음). 같은 글이면 늘 같은 벡터로 재고, 글이 바뀌면 다시 만듦."""
 
-    def __init__(self, path: Path, model: str, live: OpenAIEmbeddingClient | None):
-        self.path = outside_repo(path).resolve()
-        self.model = model
-        self._live = live
-        self._readonly = self.path.exists()
-        self._vectors: dict[str, list[float]] = {}
-        self._current: tuple[str, str] | None = None
-        self._fatal: BaseException | None = None
-        self._ctx_case: contextvars.ContextVar[list | None] = contextvars.ContextVar("cached_embedder_case", default=None)
-        if self._readonly:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            if data.get("model") != model:
-                raise SystemExit(f"임베딩 캐시 모델 불일치: 기대={model}, 파일={data.get('model')}")
-            self._vectors = {k: [float(x) for x in v] for k, v in data["vectors"].items()}
-
-    @property
-    def readonly(self) -> bool:
-        return self._readonly
-
-    def require_cases(self, case_ids: Iterable[str]) -> None:
-        """읽기 모드에서 문항을 돌기 전에 모든 문항 ID 가 캐시에 있는지 확인해 없으면 즉시 멈춥니다."""
-        if not self._readonly:
-            return
-        missing = sorted({cid for cid in case_ids if cid not in self._vectors})
-        if missing:
-            raise SystemExit(f"임베딩 캐시 미스(실서버 폴백 금지): {', '.join(missing)}")
-
-    def set_case(self, case_id: str, query_text: str) -> None:
-        if self._readonly and case_id not in self._vectors:
-            raise SystemExit(f"임베딩 캐시 미스(실서버 폴백 금지): {case_id}")
-        self._current = (case_id, query_text)
-        self._fatal = None
-        self._ctx_case.set([case_id, query_text, None])
-
-    def check_error(self) -> None:
-        """엔진 `_embed` 가 삼킨 캐시 오류(예상 외 호출 등)를 `retrieve` 직후 즉시 중단으로 되살립니다."""
-        slot = self._ctx_case.get()
-        fatal = slot[2] if slot is not None else self._fatal
-        if fatal is not None:
-            raise SystemExit(str(fatal))
+    def __init__(self, path: Path, model: str, live):
+        self.path, self.model, self.live = outside_repo(path).resolve(), model, live
+        self.made, self.failed = 0, None
+        data = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {"model": model, "key": "text_sha256", "vectors": {}}
+        if data.get("key") != "text_sha256":
+            raise SystemExit(f"{path} 는 문항 번호로 저장한 옛 임베딩입니다. 질문 글이 바뀌어도 알 수 없으니 새 경로를 주세요")
+        if data["model"] != model:
+            raise SystemExit(f"임베딩 저장본의 모델이 다릅니다: 기대={model}, 파일={data['model']}")
+        self.vectors: dict[str, list[float]] = data["vectors"]
 
     def embed_query(self, text: str) -> list[float]:
-        slot = self._ctx_case.get()
-        current = self._current if slot is None else (slot[0], slot[1])
-        current_id, current_text = current if current is not None else (None, None)
-        if current_id is None or text != current_text:
-            err = RuntimeError(f"예상하지 않은 질의 임베딩 호출(current_id={current_id})")
-            self._fatal = err
-            if slot is not None:
-                slot[2] = err
-            raise err
-        if current_id in self._vectors:
-            return self._vectors[current_id]
-        if self._readonly or self._live is None:
-            err = RuntimeError(f"임베딩 캐시 미스(실서버 폴백 금지): {current_id}")
-            self._fatal = err
-            if slot is not None:
-                slot[2] = err
-            raise err
-        vec = [float(x) for x in self._live.embed_query(text)]
-        return self._vectors.setdefault(current_id, vec)
+        key = hashlib.sha256(text.encode()).hexdigest()
+        if key not in self.vectors:
+            try:
+                made = [float(x) for x in self.live.embed_query(text)]
+            except Exception as e:
+                self.failed = type(e).__name__
+                raise
+            self.vectors.setdefault(key, made)
+            self.made += 1
+        return self.vectors[key]
+
+    def check_error(self) -> None:
+        """엔진은 임베딩이 실패하면 키워드만으로 찾음: 그 결과를 잰 값으로 쓰지 않게 멈춤."""
+        if self.failed:
+            raise SystemExit(f"질의 임베딩을 만들지 못했습니다({self.failed})")
 
     def save(self) -> None:
-        if self._readonly:
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        vectors = dict(self._vectors)
-        payload = {"model": self.model, "vectors": {k: vectors[k] for k in sorted(vectors)}}
-        self.path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+        if self.made:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps({"model": self.model, "key": "text_sha256", "vectors": dict(sorted(self.vectors.items()))}) + "\n", encoding="utf-8")
 
 
 def actor(case: dict) -> AuthContext:
@@ -215,6 +193,11 @@ def recall_rr(expected: list[str], docs: list[str]) -> tuple[float, float]:
     e = set(expected)
     first = next((i for i, d in enumerate(docs[:10], 1) if d in e), None)
     return len(e & set(docs[:5])) / len(e), (1 / first if first else 0.0)
+
+
+def evidence_recall(expected: list[str], chunks, n: int) -> float | None:
+    """정답 문서 가운데 LLM 에 넘기는 조각 `n` 개에 든 비율."""
+    return len(set(expected) & {c.doc.doc_id for c in chunks[:n]}) / len(set(expected)) if expected else None
 
 
 def ndcg_at_5(expected: list[str], docs: list[str]) -> float:
@@ -274,6 +257,16 @@ def visible(meta: dict[str, dict], case: dict, doc_id: str) -> bool:
     d, a = meta[doc_id], case["actor_dept"]
     groups = {"PUBLIC"} if a == "PUBLIC" else {"PUBLIC", "ALL_EMP", a}
     return bool(set(d["allowed_depts"]) & groups) and d["knowledge_pack"] in ("base", case.get("pack") or "it_service")
+
+
+def is_benchmark(meta: dict[str, dict], case: dict) -> bool:
+    """원문이 핵심과 따로 재라고 한 벤치마크 · 업종전환 문항(W3-R1-01B 1.1). 원문에 번호가 없어, 정답에 참고 사례가 있거나 업종을 바꿔 묻는 문항으로 고름."""
+    return case["category"] == "domain_switching" or any(meta[d]["knowledge_pack"] == "benchmark" for d in case["expected_doc_ids"])
+
+
+def served(row: dict, name: str):
+    """서버가 고르는 길로 잰 값."""
+    return row.get(f"graph_{name}") if row.get("procedure") else row.get(name)
 
 
 def _safe_rate(num: int, den: int) -> float | None:
@@ -423,11 +416,16 @@ def compute_deterministic_metrics(
 
     ev = [r for r in rows if r["category"] not in ("acl_block", "insufficient_evidence")
           and r["mode"] != "history_view" and r.get("expected")]
-    neg = [r for r in rows if r["category"] in ("insufficient_evidence", "acl_block")]
-    answered = [r for r in ev if set(r["expected"]) & set(r.get("top_docs", ())[:5])]
-    tp = sum(bool(r.get("insufficient")) for r in neg)
+    neg = [r for r in rows if r["category"] == "insufficient_evidence"]
+    denied = [r for r in rows if r["category"] == "acl_block"]
+    if meta is not None:
+        hidden = {r["id"] for r in ev if not all(e in meta and visible(meta, {"actor_dept": r["actor"], "pack": r.get("pack")}, e) for e in r["expected"])}
+    else:
+        hidden = set((summary or {}).get("unreachable", ()))
+    unreachable_rows, answerable = [r for r in ev if r["id"] in hidden], [r for r in ev if r["id"] not in hidden]
+    tp = sum(bool(served(r, "insufficient")) for r in neg)
     fn = len(neg) - tp
-    fp = sum(bool(r.get("insufficient")) for r in answered)
+    fp = sum(bool(served(r, "insufficient")) for r in answerable)
     precision = _safe_rate(tp, tp + fp)
     recall = _safe_rate(tp, tp + fn)
     abstention = {
@@ -438,32 +436,17 @@ def compute_deterministic_metrics(
         "recall": recall,
         "f1": _f1_score(precision, recall),
         "far": _safe_rate(fn, tp + fn),
-        "frr": _safe_rate(fp, len(answered)),
+        "frr": _safe_rate(fp, len(answerable)),
+        "acl_block": {"n": len(denied), "blocked": sum(bool(served(r, "insufficient")) for r in denied)},
     }
 
-    if meta is not None:
-        unreachable_rows = [
-            r for r in ev
-            if not all(
-                e in meta and visible(meta, {"actor_dept": r["actor"], "pack": r.get("pack")}, e)
-                for e in r["expected"]
-            )
-        ]
-        reachable_count = len(ev) - len(unreachable_rows)
-    elif summary is not None and "unreachable" in summary:
-        unreachable_ids = set(summary["unreachable"])
-        unreachable_rows = [r for r in ev if r["id"] in unreachable_ids]
-        reachable_count = int(summary.get("reachable", len(ev) - len(unreachable_rows)))
-    else:
-        unreachable_rows = []
-        reachable_count = len(ev)
     by_reason = {"benchmark_pack": 0, "acl_hidden": 0, "other": 0}
     for r in unreachable_rows:
         by_reason[_unreachable_reason(meta, r)] += 1
     unreachable_count = len(unreachable_rows)
     unreachable_metrics = {
         "evaluated": len(ev),
-        "reachable": reachable_count,
+        "reachable": len(answerable),
         "unreachable_count": unreachable_count,
         "unreachable_rate": _safe_rate(unreachable_count, len(ev)),
         "by_reason": by_reason,
@@ -480,7 +463,7 @@ def recompute_file(
     eval_path: Path,
     *,
     data_dir: Path | None = None,
-    snapshot_path: Path | None = None,
+    trace_path: Path | None = None,
     today: date | None = None,
 ) -> dict:
     """저장된 retrieval_eval.json 에 DB 재기동 없이 결정론 4지표를 오프라인 재집계합니다."""
@@ -490,39 +473,72 @@ def recompute_file(
     meta = load_meta(data_dir) if data_dir is not None else None
     law_meta = load_law_meta(data_dir) if data_dir is not None else None
     related_laws: dict[str, list[dict]] | None = None
-    snap_today = today
-    if snapshot_path is not None:
-        snap = json.loads(snapshot_path.read_text(encoding="utf-8"))
-        if snap_today is None and snap.get("today"):
-            snap_today = date.fromisoformat(str(snap["today"]))
-        related_laws = {str(q["id"]): list(q.get("related_laws") or []) for q in snap.get("questions", ())}
+    if trace_path is not None:
+        traced = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+        today = today or date.fromisoformat(traced[0]["today"])
+        related_laws = {q["id"]: q["related_laws"] for q in traced}
     return compute_deterministic_metrics(
         rows,
         meta=meta,
         summary=summary,
         related_laws=related_laws,
         law_meta=law_meta,
-        today=snap_today,
+        today=today,
     )
 
 
-def _snapshot_strategy(res, tokens: list[str], stats, evidence: AnswerEvidence, *, procedure: bool = False) -> dict:
+@contextmanager
+def lanes_seen() -> Iterator[dict[str, list[tuple[str, float | None]]]]:
+    """엔진이 마지막으로 합친 채널마다의 (조각, 점수) 목록을 순위대로. 합친 결과에는 넓힌 채널과 대표 사규의 순위가 남지 않아 합치기 앞에서 받음."""
+    seen: dict[str, list[tuple[str, float | None]]] = {}
+    real = engine_module.fuse
+
+    def fuse(keyword_rows, vector_rows, kw_tokens, tuning, graph_rows=None, *, expansion_rows=None, related_rows=None):
+        for lane, rows, score in (("keyword", keyword_rows, lambda r: r["bm25"]), ("vector", vector_rows, lambda r: 1 - r["distance"]), ("graph", graph_rows, lambda r: None),
+                                  ("expansion", expansion_rows, lambda r: r["bm25"]), ("related_documents", related_rows, lambda r: r["bm25"])):
+            seen[lane] = [(r["chunk_id"], score(r)) for r in rows or ()]
+        return real(keyword_rows, vector_rows, kw_tokens, tuning, graph_rows, expansion_rows=expansion_rows, related_rows=related_rows)
+    engine_module.fuse = fuse
+    try:
+        yield seen
+    finally:
+        engine_module.fuse = real
+
+
+def trace_chunks(res, lanes: dict, tuning: SearchTuning, sent: list[str], expected: list[str]) -> list[dict]:
+    """조각마다 채널의 순위 · 점수 · RRF 몫과 그 합. BM25 점수는 낱말이 늘면 커져, 넓히기를 켠 것과 끈 것은 순위로 견줄 것."""
+    ranks = {lane: {chunk_id: (rank, score) for rank, (chunk_id, score) in enumerate(rows, 1)} for lane, rows in lanes.items()}
+    out = []
+    for c in res.chunks:
+        found = {lane: {"rank": at[c.chunk_id][0], "score": at[c.chunk_id][1], "share": round(getattr(tuning.fusion, lane) / (tuning.fusion.rrf_k + at[c.chunk_id][0]), 8)}
+                 for lane, at in ranks.items() if c.chunk_id in at}
+        out.append({"chunk_id": c.chunk_id, "doc_id": c.doc.doc_id, "title": c.doc.title, "section": c.section_path, "head": c.content[:200], "tier": c.doc.source_tier,
+                    "lanes": found, "rrf": round(c.rrf, 8), "sent": sent.index(c.chunk_id) + 1 if c.chunk_id in sent else None, "expected": c.doc.doc_id in expected})
+    return out
+
+
+def trace_row(case: dict, row: dict, res, judged: Judged, lanes: dict, company: Company, today: date) -> dict:
+    """문항 하나를 서버가 고르는 길로 찾은 과정."""
+    tokens = tokenize_ko(case["query"])
+    said = lambda term: bool(cut := tokenize_ko(term)) and set(cut) <= set(tokens)
+    sent = [] if judged.lacking else [c.chunk_id for c in service.select_evidence(res.chunks, company.evidence.evidence_chunks)]
     return {
-        "chunks": [
-            {
-                "chunk_id": c.chunk_id,
-                "rrf": round(c.rrf, 12),
-                "bm25": c.bm25,
-                "cosine": c.cosine,
-                "keyword_rank": c.keyword_rank,
-                "graph_rank": c.graph_rank,
-            }
-            for c in res.chunks
-        ],
-        "vector_top1_cosine": res.vector_top1_cosine,
-        "insufficient": judge(res, Question(tokens, procedure), stats, evidence).lacking,
-        "is_fallback": res.status.is_fallback,
+        "id": case["id"], "question": case["query"], "condition": company.tuning.expansion.mode, "strategy": "graph_hybrid" if row["procedure"] else "hybrid",
+        "today": today.isoformat(), **{k: row[k] for k in ("category", "mode", "actor", "pack", "expected", "benchmark", "reachable")}, "behavior": case.get("expected_behavior"),
+        "tokens": tokens,
+        "concepts": [{"concept_id": m.concept_id, "term": m.canonical_term, "said": [t for t in (m.canonical_term, *m.synonyms) if said(t)]} for m in res.matched_concepts],
+        "added": [{"token": t.token, "source": t.source, "concept_id": t.concept_id} for t in res.trace.keyword_tokens if t.source != "query"],
+        "lacking": judged.lacking, "pieces": [asdict(p) for p in judged.pieces],
+        "metrics": {name: served(row, name) for name in ("recall5", "rr10", "ndcg5", "evidence_recall")},
+        "chunks": trace_chunks(res, lanes, company.tuning, sent, case["expected_doc_ids"]),
     }
+
+
+async def procedures(pool, rules, cases: list[dict]) -> set[str]:
+    """서버가 그래프로 찾는(절차를 묻는) 문항의 번호."""
+    async with pool.acquire() as conn:
+        names = {pack: (await departments.load(conn, pack))[1].name_parts for pack in {c.get("pack") or "it_service" for c in cases}}
+    return {c["id"] for c in cases if service.analyze(c["query"], rules, names[c.get("pack") or "it_service"]).procedure}
 
 
 async def open_engine(cfg: Config, *, embedder=None, warmup: bool = True,
@@ -547,8 +563,9 @@ async def open_engine(cfg: Config, *, embedder=None, warmup: bool = True,
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Golden QA v2 검색 평가")
     parser.add_argument("out", nargs="?", default="eval/results/retrieval_eval.json", help="평가 결과 JSON 경로")
-    parser.add_argument("--snapshot", type=Path, default=None, help="결정적 비교 스냅샷 JSON 경로(저장소 밖)")
-    parser.add_argument("--embed-cache", type=Path, default=None, help="문항 ID 기반 질의 임베딩 캐시 경로(저장소 밖)")
+    parser.add_argument("--trace", type=Path, default=None, help="문항마다 찾은 과정 JSONL 경로(질문과 본문이 듦, 저장소 밖)")
+    parser.add_argument("--expansion", choices=EXPANSIONS, default=None, help="설정에서 넓히기 방식만 바꿈")
+    parser.add_argument("--embed-cache", type=Path, default=None, help="질문 글의 해시로 찾는 질의 임베딩 저장본(저장소 밖)")
     parser.add_argument("--bench", type=int, default=0, help="임베딩 제외 retrieve 반복 측정 횟수(strategy 별)")
     parser.add_argument("--bench-concurrency", type=int, default=1, help="--bench 동시 요청 수(기본 1)")
     parser.add_argument("--bench-with-laws", action="store_true", help="--bench 측정 시 관련 법령 채널 포함")
@@ -559,7 +576,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | None = None,
+async def main(out: Path, *, trace: Path | None = None, expansion: str | None = None, embed_cache: Path | None = None,
                bench: int = 0, bench_concurrency: int = 1, bench_with_laws: bool = False,
                today: date | None = None, settings: Path | None = None) -> None:
     reject_retired_env()  # 옛 이름으로 준 기준이 말없이 빠진 채 재지 않게
@@ -570,65 +587,56 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
     meta = load_meta(data_dir)
     cases = yaml.safe_load(golden.read_text(encoding="utf-8"))["cases"]
     today = today or today_kst()  # 평가가 자정을 넘겨도 한 실행 안에서는 같은 날짜
-    if snapshot is not None:
-        snapshot = outside_repo(snapshot).resolve()
+    trace = outside_repo(trace).resolve() if trace else None
 
     cached: CachedEmbedder | None = None
-    embedder = None
-    warmup = True
     if embed_cache is not None:
-        cache_path = outside_repo(embed_cache).resolve()
-        if cache_path.exists():
-            warmup = False
-            cached = CachedEmbedder(cache_path, cfg.embed_model, None)
-            cached.require_cases(c["id"] for c in cases)
-        else:
-            OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key).embed_query("준비")
-            live = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
-            cached = CachedEmbedder(cache_path, cfg.embed_model, live)
-            warmup = False
-        embedder = cached
+        cached = CachedEmbedder(embed_cache, cfg.embed_model, OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key))
+        for case in cases:  # 먼저 모두 만들어 둠: 첫 호출이 느려도 질의의 시간 제한에 걸리지 않게
+            cached.embed_query(case["query"])
+        cached.save()
 
-    company = await measured_settings(settings, cfg.database_url)
+    company = widened(await measured_settings(settings, cfg.database_url), expansion)
     evidence, tuning = company.evidence, company.tuning
-    pool, engine = await open_engine(cfg, embedder=embedder, warmup=warmup, today=today)
+    pool, engine = await open_engine(cfg, embedder=cached, warmup=cached is None, today=today)
     stats = term_stats.current()
-    in_force = await laws_in_force(pool, today) if snapshot is not None else set()
+    in_force = await laws_in_force(pool, today) if trace else set()
+    by_graph = await procedures(pool, values.load(cfg.rules_path), cases)
     # 확장을 먼저 불러야(vector 형 변환) 서버 기본값도 읽힘
     hnsw_max_scan_tuples = await pool.fetchval(
         "SELECT current_setting('hnsw.max_scan_tuples', true) FROM (SELECT '[1]'::vector) loaded")
 
-    rows = []
-    snap_questions = []
+    rows, traced = [], []
     try:
         for case in cases:
             ctx = actor(case)
             who = reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES)
-            if cached is not None:
-                cached.set_case(case["id"], case["query"])
             row = {"id": case["id"], "category": case["category"], "mode": case["mode"], "actor": case["actor_dept"],
-                   "pack": ctx.active_pack, "expected": case["expected_doc_ids"]}
+                   "pack": ctx.active_pack, "expected": case["expected_doc_ids"], "procedure": case["id"] in by_graph, "benchmark": is_benchmark(meta, case),
+                   "reachable": all(visible(meta, case, e) for e in case["expected_doc_ids"])}
             tokens = tokenize_ko(case["query"])
-            snap_row = {"id": case["id"], "actor": case["actor_dept"], "pack": ctx.active_pack}
             for strategy in ("hybrid", "graph_hybrid"):
                 t = time.perf_counter()
-                res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy, gate=Gate.READ, tuning=tuning), who, today=today)
+                with lanes_seen() as lanes:
+                    res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy, gate=Gate.READ, tuning=tuning), who, today=today)
                 if cached is not None:
                     cached.check_error()
                 ms = (time.perf_counter() - t) * 1000
-                if snapshot is not None:
-                    snap_row[strategy] = _snapshot_strategy(res, tokens, stats, evidence, procedure=(strategy == "graph_hybrid"))
+                judged = judge(res, Question(tokens, strategy == "graph_hybrid"), stats, evidence)  # qa 와 같은 판정 함수
+                if row["procedure"] == (strategy == "graph_hybrid"):
+                    taken = (res, judged, lanes)
                 docs = doc_order([c.chunk_id for c in res.chunks])
                 key = "" if strategy == "hybrid" else "graph_"
                 row[key + "top_docs"] = docs[:10]
                 if case["expected_doc_ids"]:
                     row[key + "recall5"], row[key + "rr10"] = recall_rr(case["expected_doc_ids"], docs)
+                    row[key + "evidence_recall"] = evidence_recall(case["expected_doc_ids"], res.chunks, evidence.evidence_chunks)
                     row[key + "ndcg5"] = round(ndcg_at_5(case["expected_doc_ids"], docs), 6)
                 top5_single, top5_union = _top_chunk_coverages(res.chunks, tokens, stats, evidence.evidence_chunks)
                 if strategy == "graph_hybrid":
                     row["graph_top5_single_max"] = None if top5_single is None else round(top5_single, 3)
                     row["graph_top5_union_coverage"] = None if top5_union is None else round(top5_union, 3)
-                    row["graph_insufficient"] = judge(res, Question(tokens, True), stats, evidence).lacking
+                    row["graph_insufficient"] = judged.lacking
                     continue
                 coverage = term_stats.top_coverage(res, tokens, stats, evidence.coverage.chunks)
                 cosine = res.vector_top1_cosine
@@ -641,13 +649,16 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                     top5_single_max=None if top5_single is None else round(top5_single, 3),
                     top5_union_coverage=None if top5_union is None else round(top5_union, 3),
                     cosine=None if cosine is None else round(cosine, 3),
-                    insufficient=judge(res, Question(tokens), stats, evidence).lacking)  # qa 와 같은 판정 함수
-            if snapshot is not None:
+                    insufficient=judged.lacking)
+            if row["benchmark"] and case["expected_doc_ids"]:
+                res = await engine.retrieve(RetrievalQuery(case["query"], strategy="graph_hybrid" if row["procedure"] else "hybrid", include_benchmark=True, gate=Gate.READ, tuning=tuning), who, today=today)
+                row["with_benchmark"] = {"recall5": recall_rr(case["expected_doc_ids"], doc_order([c.chunk_id for c in res.chunks]))[0],
+                                         "evidence_recall": evidence_recall(case["expected_doc_ids"], res.chunks, evidence.evidence_chunks)}
+            if trace:
                 law_res = await engine.retrieve(
                     RetrievalQuery(case["query"], strategy="hybrid", law_min=evidence.similarity_min, gate=Gate.READ, tuning=tuning), who, today=today)
-                if cached is not None:
-                    cached.check_error()
-                snap_row["related_laws"] = [
+                line = trace_row(case, row, *taken, company, today)
+                line["related_laws"] = [
                     {
                         "doc_code": law.doc_code,
                         "title": law.title,
@@ -659,17 +670,11 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                     }
                     for law in law_res.related_laws
                 ]
+                traced.append(line)
             if case["id"] == "GQA-ACL-003":
                 hints = [h.doc_id for h in await engine.discoverable_hints(case["query"], who, today=today, tuning=tuning)]
                 row["discoverable_hints"] = hints
-                if snapshot is not None:
-                    snap_row["discoverable_hints"] = hints
             rows.append(row)
-            if snapshot is not None:
-                snap_questions.append(snap_row)
-
-        if cached is not None:
-            cached.save()
 
         bench_summary = None
         if bench > 0:
@@ -683,7 +688,6 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                     samples = []
                     for _ in range(bench):
                         for case in cases:
-                            cached.set_case(case["id"], case["query"])
                             t = time.perf_counter()
                             await engine.retrieve(
                                 RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning),
@@ -696,7 +700,6 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
 
                     async def _one(case):
                         async with sem:
-                            cached.set_case(case["id"], case["query"])
                             t = time.perf_counter()
                             await engine.retrieve(
                                 RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning),
@@ -720,53 +723,48 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
     finally:
         await pool.close()
 
-    if snapshot is not None:
-        snapshot.parent.mkdir(parents=True, exist_ok=True)
-        snap_payload = {
-            "today": today.isoformat(),
-            "term_stats": {"n": stats.n, "df": dict(sorted(stats.df.items()))},
-            "questions": snap_questions,
-        }
-        snapshot.write_text(json.dumps(snap_payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    if trace:
+        trace.parent.mkdir(parents=True, exist_ok=True)
+        trace.write_text("".join(json.dumps(line, ensure_ascii=False) + "\n" for line in traced), encoding="utf-8")
 
     ev = [r for r in rows if r["category"] not in ("acl_block", "insufficient_evidence")
           and r["mode"] != "history_view" and r["expected"]]
-    reach = [r for r in ev if all(visible(meta, next(c for c in cases if c["id"] == r["id"]), e) for e in r["expected"])]
+    reach = [r for r in ev if r["reachable"]]
+    core, bench = [r for r in reach if not r["benchmark"]], [r for r in ev if r["benchmark"]]
     neg = [r for r in rows if r["category"] in ("insufficient_evidence", "acl_block")]
-    answered = [r for r in ev if set(r["expected"]) & set(r["top_docs"][:5])]
+    points = {"recall5": "recall5", "mrr10": "rr10", "ndcg5": "ndcg5", "evidence_recall": "evidence_recall"}
+    scored = lambda rs, read: {"n": len(rs)} | {name: mean(read(r, column) for r in rs) for name, column in points.items()}
     lat = sorted(r["latency_ms"] for r in rows)
     by_cat = defaultdict(list)
-    for r in ev:
-        by_cat[r["category"]].append(r["recall5"])
+    for r in reach:
+        by_cat[r["category"]].append(served(r, "recall5"))
     summary = {
         "today": today.isoformat(),
         "evaluated": len(ev), "reachable": len(reach),
-        **{s: {name: {"recall5": mean(r[key + "recall5"] for r in rs),
-                      "mrr10": mean(r[key + "rr10"] for r in rs),
-                      "ndcg5": mean(r[key + "ndcg5"] for r in rs)}
-               for name, rs in (("all", ev), ("reachable", reach))}
-           for s, key in (("hybrid", ""), ("graph_hybrid", "graph_"))},
+        "served": {  # 서버가 고르는 길. 닿는(정답을 모두 볼 수 있는) 문항만
+            "reachable": scored(reach, served), "core": scored(core, served),
+            "benchmark": {"n": len(bench)} | {name: mean(r["with_benchmark"][name] for r in bench) for name in ("recall5", "evidence_recall")},  # 참고 사례를 켜고 찾음
+            "procedure_questions": sum(r["procedure"] for r in reach)},
+        "hybrid": {"reachable": scored(reach, lambda r, column: r[column])},
+        "graph_hybrid": {"reachable": scored(reach, lambda r, column: r["graph_" + column])},
         "recall5_by_category": {k: mean(v) for k, v in sorted(by_cat.items())},
-        "unreachable": [r["id"] for r in ev if r not in reach],
-        "reachable_misses": [r["id"] for r in reach if r["recall5"] < 1],
+        "unreachable": [r["id"] for r in ev if not r["reachable"]],
+        "reachable_misses": [r["id"] for r in reach if served(r, "recall5") < 1],
         "latency_ms": {"p50": lat[len(lat) // 2], "p95": lat[min(len(lat) - 1, int(len(lat) * 0.95))], "max": lat[-1]},
         "is_fallback": sum(r["is_fallback"] for r in rows),
         "leaks": sum(r["leaks"] for r in rows), "non_current_chunks": sum(r["non_current_chunks"] for r in rows),
         "acl_003": next(({k: r[k] for k in ("leaks", "chunks", "top_docs", "discoverable_hints")}
                          for r in rows if r["id"] == "GQA-ACL-003"), None),
         "r3": {"thresholds": {"coverage": evidence.coverage.min, "cosine": evidence.similarity_min},
-               "should_block": len(neg), "blocked": sum(r["insufficient"] for r in neg),
-               "answered": len(answered), "wrongly_blocked": sum(r["insufficient"] for r in answered),
-               "missed": [r["id"] for r in neg if not r["insufficient"]],
-               "wrong": [r["id"] for r in answered if r["insufficient"]]},
+               **{kind: {"n": len(rs), "blocked": sum(served(r, "insufficient") for r in rs), "missed": [r["id"] for r in rs if not served(r, "insufficient")]}
+                  for kind in ("insufficient_evidence", "acl_block") for rs in [[r for r in neg if r["category"] == kind]]},
+               "answerable": len(reach), "wrongly_blocked": [r["id"] for r in reach if served(r, "insufficient")]},
         "term_stats": {"n": stats.n, "vocabulary": len(stats.df)},
         **compute_deterministic_metrics(
             rows,
             meta=meta,
             related_laws=(
-                {str(q["id"]): list(q.get("related_laws") or []) for q in snap_questions}
-                if snapshot is not None
-                else None
+                {q["id"]: q["related_laws"] for q in traced} if trace else None
             ),
             today=today,
         ),
@@ -794,13 +792,14 @@ if __name__ == "__main__":
     if args.recompute is not None:
         data_dir = args.data_dir or (Path(os.environ["RAG_DATA_DIR"]) if os.environ.get("RAG_DATA_DIR") else None)
         print(json.dumps(
-            recompute_file(args.recompute, data_dir=data_dir, snapshot_path=args.snapshot, today=eval_today),
+            recompute_file(args.recompute, data_dir=data_dir, trace_path=args.trace, today=eval_today),
             ensure_ascii=False, indent=2,
         ))
     else:
         asyncio.run(main(
             Path(args.out),
-            snapshot=args.snapshot,
+            trace=args.trace,
+            expansion=args.expansion,
             embed_cache=args.embed_cache,
             bench=args.bench,
             bench_concurrency=args.bench_concurrency,

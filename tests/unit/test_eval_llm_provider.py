@@ -145,7 +145,7 @@ def test_eval_cli_uses_configured_policy_and_separate_provider_result(provider, 
     evidence.doc = dataclasses.replace(evidence.doc, security_level="D")
     seen = []
 
-    async def open_engine(cfg):
+    async def open_engine(cfg, **kw):
         return Pool(), FakeEngine(result([evidence]))
 
     async def load(_conn, _pack):

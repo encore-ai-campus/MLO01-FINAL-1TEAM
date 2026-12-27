@@ -12,9 +12,15 @@
 - 문항마다 작업 파일(JSONL)에 한 줄씩 적고, 다시 돌리면 같은 설정(코드·규칙·데이터 해시 포함)으로 적힌 줄은 건너뜀.
   작업 파일과 결과에는 문항 ID 단위 진단만 담음. 작업 파일은 저장소 밖 경로만 받음.
 
+- 넓히기를 켠 것과 끈 것을 견줄 때(--base): LLM 에 넘기는 글이 끔과 같은 문항은 다시 부르지 않고 끔의 답을 그대로 씀.
+- 되풀이(--repeats N): 작업 파일 · 결과 · 답변 파일을 `.r1` … `.rN` 으로 따로 둠. --base 도 같은 번호의 것을 읽음.
+- 부르기 전에 세기(--dry-run): 찾기까지만 하고, 부를 답변의 수와 입력 토큰 어림을 찍음. LLM 은 부르지 않음. --ragas-export 를 함께 주면 답 자리를
+  지난 답의 길이만큼 채운 파일을 써서 `eval_ragas.py --dry-run` 이 채점의 수를 셀 수 있음.
+
 환경 변수: eval_retrieval.py 와 같음 + LLM_BASE_URL·LLM_MODEL 등(shared.config)
 사용: PYTHONPATH=apps:scripts python scripts/eval_qa.py <작업 파일(저장소 밖)> [결과(기본 eval/results/qa_eval.json)]
-      [근거 부족 기준(기본 eval/results/retrieval_eval.json)] [--settings 회사 설정 JSON]
+      [근거 부족 기준(기본 eval/results/retrieval_eval.json)] [--settings 회사 설정 JSON] [--expansion off|flat|hierarchical]
+      [--ragas-export 답변 파일] [--base 끔의 답변 파일] [--repeats N] [--ids 문항,…] [--skip-follow-up] [--dry-run]
 --settings 는 eval_retrieval.py 와 같은 파일이고, 없으면 재는 DB 에 저장된 값. 1단계 결과와 근거 판정의 설정이 다르면 멈춥니다.
 """
 import argparse
@@ -29,13 +35,13 @@ import time
 from collections import Counter
 from contextlib import AsyncExitStack, ExitStack
 from dataclasses import fields
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
-from eval_retrieval import Company, actor, dumped, load_meta, measured_settings, open_engine, outside_repo, searched, visible
-from eval_versions import code_files, file_sha256, sha256, source_versions
+from eval_retrieval import EXPANSIONS, CachedEmbedder, Company, actor, dumped, load_meta, measured_settings, open_engine, outside_repo, searched, visible, widened
+from eval_versions import code_files, file_sha256, numbered, rough_tokens, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
 from rag_api.qa import service
@@ -44,7 +50,8 @@ from rag_api.qa.trail import AnswerTrail
 from rag_api.rules import values
 from rag_api.settings import departments
 from rag_api.shared.config import Config
-from rag_shared.current_version import KST
+from rag_shared.current_version import KST, today_kst
+from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_shared.policy.document_view import reader
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
 from rag_shared.policy_settings.roles import DEFAULT_ROLES
@@ -65,6 +72,7 @@ ANSWER_EXPECTED_BEHAVIORS = frozenset({
 # answered 인데 근거에 답이 없다고 말하는 문장(4.3). ponytail: 문구 몇 가지만. 새 말투가 보이면 더함
 NO_ANSWER = re.compile(r"(명시|언급|기재|규정|나와|포함|제시)\s*(되어|돼)?\s*있지\s*않|확인할\s*수\s*없|알\s*수\s*없|"
                        r"(제공된|주어진)\s*(자료|근거|문서|정보)(에는|에서는)")
+DRY_ANSWER = "답" * 180  # 세기만 할 때 답 자리에 넣는 글. 지난 답 86개의 평균(한글 168자, 영문 · 숫자 101자)과 어림 토큰이 같음
 LOW_OVERLAP = 0.5  # 토큰 겹침이 이보다 낮은 문장을 목록으로
 
 
@@ -160,9 +168,10 @@ def provider_observations(rows):
     transmitted = [(kind, call) for kind, call in attempts if call.get("transport_s") is not None]
     valid = sum("answerable" in call for _, call in transmitted)
     failures = Counter(call["reason"] for _, call in attempts if "reason" in call)
+    reused = sum(bool(call.get("reused")) for _, call in attempts)
     validation = {
-        "ok": valid > 0, "sent": len(transmitted), "valid": valid,
-        "reason": "validated" if valid else ("no_valid_result" if transmitted else "no_transmissions"),
+        "ok": valid > 0 or (reused > 0 and not transmitted), "sent": len(transmitted), "valid": valid, "reused": reused,
+        "reason": "validated" if valid else "no_valid_result" if transmitted else "all_reused" if reused else "no_transmissions",
         "failures": dict(sorted(failures.items())),
     }
     main_latency = [call["transport_s"] for kind, call in transmitted if kind == "main"]
@@ -442,9 +451,16 @@ def summarize(rows: list[dict], ref: dict[str, bool], graph_ref: dict[str, bool]
 
 
 class Recording:
-    """LLM 클라이언트를 감싸 문항마다 LLM 출력(answerable = status 가 answered 인지 · 문장별 인용 chunk_id, 글 없음) 또는 실패 코드를 남김."""
-    def __init__(self, llm: LLMClient):
-        self.llm, self.last = llm, None
+    """LLM 클라이언트를 감싸 문항마다 LLM 출력(answerable = status 가 answered 인지 · 문장별 인용 chunk_id, 글 없음) 또는 실패 코드를 남김.
+    `known`(보낸 글의 해시 → 받은 답)에 있는 글은 부르지 않고 그 답을 씀. `dry` 면 아무것도 부르지 않고 셈."""
+    def __init__(self, llm: LLMClient, *, known: dict[str, dict | None] | None = None, dry: bool = False):
+        self.llm, self.known, self.dry = llm, known or {}, dry
+        self.last: dict | None = None
+        self.calls: list[dict] = []  # 이번 문항에서 보낸 글의 해시와 받은 답
+        self.tokens = 0  # dry 로 센 입력 토큰
+
+    def begin(self) -> None:
+        self.last, self.calls = None, []
 
     @property
     def cfg(self):
@@ -456,29 +472,36 @@ class Recording:
 
     async def parse(self, messages, schema, *, scope=None, **kwargs):
         transmission = Transmission()
+        sha = _fingerprint([messages, schema.__name__])
+        reused = sha in self.known
         try:
-            out = await self.llm.parse(messages, schema, scope=scope, transmission=transmission, **kwargs)
+            if self.dry:
+                self.tokens += 0 if reused else rough_tokens("".join(m["content"] for m in messages))
+                self.calls.append({"prompt_sha": sha, "output": None, "reused": reused})
+                raise LLMFailed("LLM_UNAVAILABLE", "dry_run")
+            out = schema.model_validate(self.known[sha]) if reused else await self.llm.parse(messages, schema, scope=scope, transmission=transmission, **kwargs)
         except LLMFailed as e:
             if scope is None or scope.purpose != "qa_rewrite":
                 self.last = {"error": e.code, "reason": e.detail, "transport_s": transmission.latency_s}
             raise
+        self.calls.append({"prompt_sha": sha, "output": out.model_dump(mode="json"), "reused": reused})
         if hasattr(out, "status") and hasattr(out, "answer"):
             self.last = {"answerable": out.status == "answered", "citations": [s.citations for s in out.answer],
-                         "transport_s": transmission.latency_s}
+                         "transport_s": transmission.latency_s} | ({"reused": True} if reused else {})
         return out
 
 
-async def ask(engine, llm, rules, names, qa_depts, case, prev, who, company: Company):
-    """한 문항을 qa.answer 로: 응답, 넘긴 근거의 번호, 싣는 근거가 회사가 더한 조건에 모자라 막혔는지. `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
+async def ask(engine, llm, rules, names, qa_depts, case, prev, who, company: Company, today: date | None = None):
+    """한 문항을 qa.answer 로: 응답과 답변 기록(넘긴 근거 · 찾은 길 · 판정). `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
     trail = AnswerTrail()
     settings = service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
                                   max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
                                   review_cycle=DEFAULTS["document_review_cycle"], evidence=company.evidence, texts=company.texts, tuning=company.tuning)
     response = await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                     QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
-                                    who, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
+                                    who, f"qa-eval-{case['id']}", today, pool=None, ip=None, purpose="evaluation",
                                     trail=trail)
-    return response, [chunk.chunk_id for chunk in trail.evidence], any(p.short for p in trail.shown)
+    return response, trail
 
 
 def same_judgment(config: dict, company: Company) -> bool:
@@ -512,37 +535,45 @@ def _fingerprint(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-def build_ragas_record(key: str, case: dict, response, retrieved_result, meta: dict[str, dict]) -> dict:
-    """--ragas-export JSONL 1행. 저장소 밖 파일에만 기록하며 eval_ragas.py 가 A급 fail-closed 가드에 씀."""
+def build_ragas_record(key: str, case: dict, response, trail: AnswerTrail, meta: dict[str, dict], *, condition: str, calls: list[dict], config_sha: str, dry: bool = False) -> dict:
+    """--ragas-export JSONL 1행: 답변 글과 LLM 이 받은 조각(넘긴 순서 그대로), 그 가운데 인용한 것. 저장소 밖 파일에만 기록하며 eval_ragas.py 가 A급 fail-closed 가드에 씀."""
     expected_docs = list(case.get("expected_doc_ids") or [])
     points = [str(p) for p in (case.get("expected_answer_points") or [])]
-    reference = "\n".join(points)
-    expected_security_levels = [meta[d].get("security_level") if d in meta else None for d in expected_docs]
-    if response.result == "answered":
-        answer_text = " ".join(s.text for s in response.answer)
-        contexts = [e.text for e in response.evidence]
-        chunk_sec = {c.chunk_id: c.doc.security_level for c in (retrieved_result.chunks if retrieved_result else [])}
-        security_levels = [
-            chunk_sec[e.chunk_id] if chunk_sec.get(e.chunk_id) is not None
-            else (meta[e.doc_id].get("security_level") if e.doc_id in meta else None)
-            for e in response.evidence
-        ]
-    else:
-        answer_text, contexts, security_levels = "", [], []
+    asked = dry and bool(calls)
     return {
         "key": key,
         "id": case["id"],
+        "condition": condition,
+        "strategy": trail.attempts[-1].strategy if trail.attempts else None,
         "behavior": case["expected_behavior"],
         "question": case["query"],
-        "answer_text": answer_text,
-        "contexts": contexts,
-        "reference": reference,
+        "answer_text": DRY_ANSWER if asked else " ".join(s.text for s in response.answer) if response.result == "answered" else "",
+        "contexts": [c.content for c in trail.evidence],
+        "sent": [c.chunk_id for c in trail.evidence],
+        "cited": [e.chunk_id for e in response.evidence] if response.result == "answered" else [],
+        "reference": "\n".join(points),
         "expected_answer_points": points,
         "expected_docs": expected_docs,
-        "result": response.result,
-        "security_levels": security_levels,
-        "expected_security_levels": expected_security_levels,
+        "result": "dry_run" if asked else response.result,
+        "security_levels": [c.doc.security_level for c in trail.evidence],
+        "expected_security_levels": [meta[d].get("security_level") if d in meta else None for d in expected_docs],
+        "calls": calls,  # 같은 글을 다시 부르지 않으려고
+        "reused": bool(calls) and all(c["reused"] for c in calls),
+        "config_sha": config_sha,
     }
+
+
+def comparable(config: dict) -> str:
+    """찾는 값과 1단계 결과만 다르고 나머지(코드 · 자료 · 모델 · 지시문)가 같은 실행인지의 해시."""
+    return _fingerprint({k: v for k, v in config.items() if k not in {*searched(DEFAULTS["search_tuning"]), "stage1_sha"}})
+
+
+def known_answers(base: Path, config_sha: str, dry: bool) -> dict[str, dict | None]:
+    """끔의 답변 파일에서 보낸 글의 해시 → 받은 답."""
+    rows = [json.loads(line) for line in outside_repo(base).read_text(encoding="utf-8").splitlines()]
+    if any(row["config_sha"] != config_sha for row in rows):
+        raise SystemExit(f"{base} 는 찾는 값 말고도 다른 것(코드 · 자료 · 모델 · 지시문)이 달라 그 답을 쓸 수 없습니다")
+    return {call["prompt_sha"]: call["output"] for row in rows for call in row["calls"] if dry or call["output"]}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -550,14 +581,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("work", nargs="?", type=Path, default=None, help="작업 JSONL 경로(저장소 밖)")
     parser.add_argument("out", nargs="?", type=Path, default=Path("eval/results/qa_eval.json"), help="평가 결과 JSON 경로")
     parser.add_argument("ref", nargs="?", type=Path, default=Path("eval/results/retrieval_eval.json"), help="1단계 검색 평가 JSON 경로")
-    parser.add_argument("--ragas-export", type=Path, default=None, help="RAGAS 입력 JSONL 내보내기 경로(저장소 밖)")
+    parser.add_argument("--ragas-export", type=Path, default=None, help="답변 글과 넘긴 조각 JSONL 경로(eval_ragas 의 입력, 저장소 밖)")
+    parser.add_argument("--expansion", choices=EXPANSIONS, default=None, help="설정에서 넓히기 방식만 바꿈")
+    parser.add_argument("--base", type=Path, default=None, help="끔의 답변 파일(--ragas-export). 넘기는 글이 같은 문항은 그 답을 씀")
+    parser.add_argument("--repeats", type=int, default=None, help="되풀이 수. 파일 이름에 .r1 … 을 붙여 따로 둠")
+    parser.add_argument("--ids", type=lambda raw: set(raw.split(",")), default=None, help="이 문항만(쉼표로 이음)")
+    parser.add_argument("--skip-follow-up", action="store_true", help="이어 묻기 쌍을 돌리지 않음")
+    parser.add_argument("--today", type=date.fromisoformat, default=None, help="기준일 YYYY-MM-DD(기본 한국 오늘 날짜). LLM 에 넘기는 글에 들어, 견줄 실행은 같아야 함")
+    parser.add_argument("--embed-cache", type=Path, default=None, help="eval_retrieval.py 와 같은 임베딩 저장본(저장소 밖)")
+    parser.add_argument("--dry-run", action="store_true", help="LLM 을 부르지 않고 부를 수와 입력 토큰 어림만 셈")
     parser.add_argument("--settings", type=Path, default=None, help="회사 설정 JSON(eval_retrieval.py 와 같은 파일). 없으면 재는 DB 의 값")
     parser.add_argument("--recompute", type=Path, default=None, help="기존 qa_eval.json 또는 qa_work.jsonl 오프라인 결정론 지표 재집계")
     return parser.parse_args(argv)
 
 
 async def main(work: Path, out: Path, ref_path: Path, *,
-               ragas_export: Path | None = None, settings: Path | None = None,
+               ragas_export: Path | None = None, settings: Path | None = None, expansion: str | None = None, base: Path | None = None,
+               ids: set[str] | None = None, follow_up: bool = True, today: date | None = None, embed_cache: Path | None = None, dry: bool = False,
                llm_approval: ApproveTransfer | None = None, approval_revision: str | None = None) -> int:
     reject_retired_env()
     cfg = Config.from_env()
@@ -565,7 +605,8 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         raise SystemExit("LLM 공급자 주소가 없습니다")
     if ragas_export is not None:
         ragas_export = outside_repo(ragas_export).resolve()
-    company = await measured_settings(settings, cfg.database_url)
+    company = widened(await measured_settings(settings, cfg.database_url), expansion)
+    today = today or today_kst()
     data, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
     meta = load_meta(data)
     current_tag = {k: d["version_tag"] for k, d in meta.items()}
@@ -592,8 +633,14 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     if llm_approval is not None and not approval_revision:
         raise ValueError("External evaluation approval requires a non-secret policy revision")
     config["egress_approval_revision"] = approval_revision if llm_approval else None
+    config["today"] = today.isoformat()
+    config_sha = comparable(config)
+    known = known_answers(base, config_sha, dry) if base else {}
     done = {}
-    if work.exists():
+    if dry:
+        if ragas_export and ragas_export.exists():
+            raise SystemExit(f"{ragas_export} 이 이미 있습니다. 세기만 한 줄은 답변과 섞지 않으니 새 경로를 주세요")
+    elif work.exists():
         head, *lines = work.read_text(encoding="utf-8").splitlines()
         if json.loads(head)["config"] != config:
             raise SystemExit(f"작업 파일 {work} 의 설정(코드·데이터 해시 포함)이 지금과 다릅니다. 지우고 다시 돌리세요")
@@ -612,10 +659,14 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 if line.strip():
                     exported_keys.add(json.loads(line)["key"])
 
+    cases = [c for c in cases if ids is None or c["id"] in ids]
+    if ids and (unknown := sorted(ids - {c["id"] for c in cases})):
+        raise SystemExit(f"없는 문항: {unknown}")
     qa_cases = [c for c in cases if c["mode"] == "qa"]
     rules = values.load(cfg.rules_path)
     async with AsyncExitStack() as stack:
-        pool, engine = await open_engine(cfg)
+        cached = CachedEmbedder(embed_cache, cfg.embed_model, OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key)) if embed_cache else None
+        pool, engine = await open_engine(cfg, embedder=cached, today=today)
         stack.push_async_callback(pool.close)
         async with pool.acquire() as conn:
             loaded = {p: await departments.load(conn, p) for p in ("it_service", "ecommerce")}
@@ -628,7 +679,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 return bool(graph_ref[c["id"]])
             return bool(ref.get(c["id"]))
 
-        neg = [c for c in cases if c["category"] in NEGATIVE and _stage1_insufficient(c)]
+        neg = [] if not follow_up else [c for c in cases if c["category"] in NEGATIVE and _stage1_insufficient(c)]
         answerable = [c for c in qa_cases if c["category"] not in NEGATIVE and not _stage1_insufficient(c)]
         items = [("main", c, None) for c in qa_cases] + [("retry", c, p) for c in neg for p in answerable
                                                         if p["actor_dept"] == c["actor_dept"]]
@@ -640,11 +691,12 @@ async def main(work: Path, out: Path, ref_path: Path, *,
             retrieved.append(res)
             return res
         engine.retrieve = spy
-        llm = Recording(LLMClient(cfg, approve=cfg.llm_transfer_policy.approval(llm_approval)))
+        llm = Recording(LLMClient(cfg, approve=cfg.llm_transfer_policy.approval(llm_approval)), known=known, dry=dry)
         stack.push_async_callback(llm.llm.close)
 
         with ExitStack() as files:
-            f = files.enter_context(work.open("a", encoding="utf-8"))
+            f = None if dry else files.enter_context(work.open("a", encoding="utf-8"))
+            planned = Counter()
             export_f = files.enter_context(ragas_export.open("a", encoding="utf-8")) if ragas_export is not None else None
             for kind, case, prev in items:
                 key = f"{kind}:{case['id']}" + (f"<{prev['id']}" if prev else "")
@@ -656,11 +708,16 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 analysis = service.analyze(case["query"], rules, qa_depts.name_parts)
                 case_status = analysis.case_status
                 retrieved.clear()
-                llm.last = None
+                llm.begin()
                 t = time.perf_counter()
-                r, sent, too_few = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), company)
+                r, trail = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), company, today)
+                if cached is not None:
+                    cached.check_error()
+                sent, too_few = [c.chunk_id for c in trail.evidence], any(p.short for p in trail.shown)
                 last_retrieved = retrieved[-1] if retrieved else None
-                if key not in done:
+                if dry:
+                    planned["부를 답변" if any(not c["reused"] for c in llm.calls) else "끔의 답을 씀" if llm.calls else "부르지 않음(근거 부족)"] += 1
+                elif key not in done:
                     benchmark = bool(case["expected_doc_ids"]) and all(meta[d]["knowledge_pack"] == "benchmark"
                                                                        for d in case["expected_doc_ids"])
                     row = {"key": key, "kind": kind, "id": case["id"], "previous": prev["id"] if prev else None,
@@ -681,12 +738,18 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                     f.flush()
                     done[key] = row
                 if need_export and key not in exported_keys:
-                    export_f.write(json.dumps(build_ragas_record(key, case, r, last_retrieved, meta), ensure_ascii=False) + "\n")
+                    export_f.write(json.dumps(build_ragas_record(
+                        key, case, r, trail, meta, condition=company.tuning.expansion.mode, calls=llm.calls, config_sha=config_sha, dry=dry), ensure_ascii=False) + "\n")
                     export_f.flush()
                     exported_keys.add(key)
-                print(f"{key} {r.result} {done[key]['latency_s']}s", flush=True)
+                if not dry:
+                    print(f"{key} {r.result} {done[key]['latency_s']}s", flush=True)
+            if cached is not None:
+                cached.save()
 
-
+    if dry:
+        print(json.dumps({"condition": company.tuning.expansion.mode, "questions": sum(planned.values()), **planned, "입력 토큰 어림": llm.tokens}, ensure_ascii=False))
+        return 0
     summary = summarize(list(done.values()), ref, graph_ref=graph_ref)
     summary["rag_ok"] = summary["ok"]
     summary["ok"] = summary["rag_ok"] and summary["provider_validation"]["ok"]
@@ -712,10 +775,19 @@ if __name__ == "__main__":
         sys.exit(0)
     if args.work is None:
         raise SystemExit(__doc__)
-    sys.exit(asyncio.run(main(
-        outside_repo(args.work),
-        args.out,
+    today = args.today or today_kst()  # 넘기는 글에 들어감: 되풀이하는 사이 자정을 넘겨도 같은 날짜
+    codes = [asyncio.run(main(
+        outside_repo(numbered(args.work, i)),
+        numbered(args.out, i),
         args.ref,
-        ragas_export=args.ragas_export,
+        ragas_export=numbered(args.ragas_export, i),
         settings=args.settings,
-    )))
+        expansion=args.expansion,
+        base=numbered(args.base, i),
+        ids=args.ids,
+        follow_up=not args.skip_follow_up,
+        today=today,
+        embed_cache=args.embed_cache,
+        dry=args.dry_run,
+    )) for i in (range(1, args.repeats + 1) if args.repeats else (None,))]
+    sys.exit(max(codes))

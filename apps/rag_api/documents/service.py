@@ -27,7 +27,7 @@ from rag_shared.version_header import HEAD_CHARS, body_of, header_or_empty
 VERSIONS_SQL = """
 SELECT d.title, d.doc_type, d.source_tier, d.dept_owner, d.security_level,
        lv.version_id, lv.doc_version, lv.effective_from, lv.effective_to,
-       d.last_verified_at, v.created_at AS current_created_at,
+       d.last_verified_at, v.source_intake_id, v.created_at AS current_created_at,
        lv.version_id = d.current_version_id AS is_current, left(lv.raw_markdown, {head}) AS head
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
                  JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_status IN ('active', 'archived')

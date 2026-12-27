@@ -4,7 +4,7 @@
 --    is shown. No search answers before min_ms, so that the time does not tell which words hidden documents hold. The
 --    index is read in score order and chunks the reader may not see are skipped one by one: a question with more than 30 common words
 --    that only hidden documents hold takes 230 to 298 ms with 37,677 chunks, and longer in proportion to the chunks. So min_ms cannot go
---    below 300. candidates.keyword (30) and expansion.tokens (20) stop at the agreed values.
+--    below 300. expansion.tokens (20) stops at the agreed value.
 --    A weight of 0 switches a channel off; the question itself (keyword, vector) cannot be switched off.
 -- 2. pack_gate (rag_shared/policy_settings/pack_gate.py): what the evaluation of a pack must reach before the pack is switched.
 --    Leaks and mixed laws are not here: any of them always stops the switch.
@@ -55,7 +55,7 @@ BEGIN
         public.fn_setting_is_object(p_value, parts, parts)
         AND public.fn_setting_is_int(p_value -> 'min_ms', 300, 1000)
         AND public.fn_setting_is_object(p_value -> 'candidates', found, found)
-        AND public.fn_setting_is_int(p_value #> '{candidates,keyword}', 5, 30)
+        AND public.fn_setting_is_int(p_value #> '{candidates,keyword}', 5, 100)
         AND public.fn_setting_is_int(p_value #> '{candidates,vector}', 5, 100)
         AND public.fn_setting_is_int(p_value #> '{candidates,results}', 10, 100)
         AND public.fn_setting_is_object(p_value -> 'fusion', weights, weights)

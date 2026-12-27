@@ -238,7 +238,7 @@ BASES: dict[str, list] = {
                    {"prompt_turns": 0, "include_assistant": False, "rewrite_mode": "off"}],
     "document_review_cycle": [
         DEFAULTS["document_review_cycle"].model_dump(mode="json"),
-        {"default_months": 1, "rules": [], "expiry_notice_days": 1},  # `doc_types` 가 생기기 전에 저장한 값
+        {"default_months": 1, "rules": [], "expiry_notice_days": 1},  # `doc_types` · `include_packs` 가 생기기 전에 저장한 값
         {"default_months": 120, "expiry_notice_days": 365, "rules": [
             {"doc_types": ["official_policy", "ojt_guide"], "chapters": ["ch01", "정관"], "months": 120},
             {"doc_types": ["official_policy"], "chapters": [], "months": 1}]},
@@ -405,7 +405,7 @@ RELATED: dict[str, list] = {
             ("mass_answer_view", {}), ("mass_document_view", {"mass_document_view__other_depts": False}), ("mass_document_view", {"mass_document_view__other_depts": True}))]
         + [_random_anomaly(random.Random(seed)) for seed in range(300)],
     "search_tuning": [_tuning(**{path: edge}) for path, low, high in (
-        ("candidates__keyword", 5, 30), ("candidates__vector", 5, 100), ("candidates__results", 10, 100), ("fusion__rrf_k", 1, 1000), ("expansion__concepts", 1, 20), ("expansion__tokens", 1, 20),
+        ("candidates__keyword", 5, 100), ("candidates__vector", 5, 100), ("candidates__results", 10, 100), ("fusion__rrf_k", 1, 1000), ("expansion__concepts", 1, 20), ("expansion__tokens", 1, 20),
         ("graph__seed_documents", 1, 10), ("graph__hops", 1, 5), ("display__snippet_chars", 50, 1000), ("display__snippets_per_document", 1, 5), ("display__references", 0, 20),
         ("display__related_laws", 0, 10), ("display__hidden_notices", 0, 10), ("min_ms", 300, 1000)) for edge in (low, low - 1, high, high + 1)]
         + [_tuning(**{f"fusion__{name}": weight}) for name in ("keyword", "vector", "graph", "expansion", "related_documents") for weight in (0, 0.0, 0.009, 0.01, 0.0100001, 10, 10.0, 10.01, -0.01)]

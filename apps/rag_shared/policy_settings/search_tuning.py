@@ -26,7 +26,7 @@ OptionalWeight = Annotated[float, Field(strict=True, ge=0, le=10), AfterValidato
 
 
 class Candidates(PolicyModel):
-    keyword: _count(5, 30)  # 위 끝은 원문의 값
+    keyword: _count(5, 100)
     vector: _count(5, 100)
     results: _count(10, 100)  # 합친 뒤 남기는 조각. `answer_evidence.coverage.chunks` 보다 적으면 덮음 판정도 이만큼만 봄
 

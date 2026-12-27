@@ -268,7 +268,8 @@ def test_a_version_waiting_for_review_is_one_task_until_it_is_decided(with_pool,
     with_pool(go)
 
 
-def test_stale_documents_are_only_of_the_kinds_the_company_reviews(with_pool, tok):
+def test_stale_documents_are_only_those_the_company_uploaded_of_the_kinds_it_reviews(with_pool, tok):
+    """배지와 같은 판정(서비스 기획서 v2.0 55줄): 접수가 없는 문서(팩)는 세지 않음."""
     async def go(pool):
         store = MemoryOriginalStore()
         await upload(pool, store, doc("IT-FIN-882"), "IT-FIN-882")
@@ -284,6 +285,11 @@ def test_stale_documents_are_only_of_the_kinds_the_company_reviews(with_pool, to
             policies, templates = await stale("official_policy"), await stale("standard_template")
             await pool.execute(OLD, "IT-FIN-882")
             assert (await stale("official_policy"), await stale("standard_template")) == (policies + 1, templates)
+            mine = "WHERE doc_id = 'IT-FIN-882'"
+            intake = await pool.fetchval(f"SELECT source_intake_id FROM document_version {mine}")
+            await pool.execute(f"UPDATE document_version SET source_intake_id = NULL {mine}")
+            assert await stale("official_policy") == policies
+            await pool.execute(f"UPDATE document_version SET source_intake_id = $1 {mine}", intake)
         finally:
             await pool.execute("DELETE FROM system_setting WHERE setting_key = 'document_review_cycle'")
             if kept:
