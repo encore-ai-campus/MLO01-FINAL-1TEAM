@@ -56,7 +56,7 @@ async def can_mark(conn, by: UUID | None) -> None:
     if not await conn.fetchval("SELECT prosrc LIKE '%''original_mark''%' FROM pg_proc WHERE oid = 'public.v21_guard_audit_action()'::regprocedure"):
         raise CannotMark("누가 적었는지 남길 감사 종류를 DB 가 받지 않습니다. 증분 20261229_01 을 먼저 넣습니다")
     if by is not None and not await is_usable(conn, by):
-        raise CannotMark("--by 는 지금 쓸 수 있는 계정(활성이고 이용 종료일이 지나지 않음)이어야 합니다")
+        raise CannotMark("--by 는 활성 계정이고 이용 종료일이 지나지 않아야 합니다")
 
 
 async def write_marks(conn, originals: Sequence[tuple[str, str]], mark: Mark, via: str) -> None:

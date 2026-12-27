@@ -183,7 +183,7 @@ def test_an_expired_person_does_not_save_or_ask_for_a_purge_while_waiting(monkey
             async with pool.acquire() as conn:
                 ctx = AuthContext(principal_type="user", user_id=uid("boss"), status="ACTIVE", role="CEO", active_pack="base", snapshot_at="2027-01-01T00:00:00+09:00")
                 assert await current_actor(conn, ctx) is None
-            with pytest.raises(CannotMark, match="쓸 수 있는 계정"):
+            with pytest.raises(CannotMark, match="이용 종료일이 지나지"):
                 await can_mark(owner, uid("boss"))
             await ends(owner, "boss", 0)
             await can_mark(owner, uid("boss"))

@@ -538,11 +538,11 @@ def test_a_person_whose_rights_changed_gets_no_answer(app_account, change, when)
         assert (await ask(client))["result"] == "answered"
         client._transport.app.state.llm = llm = Changed()
         llm.conn = conn
-        before = await conn.fetchrow("SELECT status, dept_code, role, extra_depts FROM user_account WHERE login_id = $1", LOGIN["fin"])
+        before = await conn.fetchrow("SELECT status, dept_code, role, extra_depts, access_end_date FROM user_account WHERE login_id = $1", LOGIN["fin"])
         try:
             body = await ask(client)
         finally:
-            await conn.execute(PERSON.format("status = $1, dept_code = $2, role = $3, extra_depts = $4"), *before)
+            await conn.execute(PERSON.format("status = $1, dept_code = $2, role = $3, extra_depts = $4, access_end_date = $5"), *before)
         assert body["result"] == "insufficient_evidence" and len(llm.calls) == (when == "after_the_answer")
         audit, _ = await rows(conn, body["trace_id"])
         event = json.loads(audit["d"])
