@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 import pytest
 import yaml
 import eval_retrieval
-from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, outside_repo, overlap, summarize
+from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, numbers_backed, outside_repo, overlap, summarize, supported
 from eval_retrieval import CachedEmbedder, company_settings, dumped, load_meta, ndcg_at_5, visible
 
 from readers import default_reader
@@ -24,7 +24,7 @@ def dictionary():
 def row(id, behavior="answer_with_citation", result="answered", kind="main", **kw):
     base = {"key": f"{kind}:{id}", "kind": kind, "id": id, "behavior": behavior, "result": result, "latency_s": 1.0,
             "llm": {"answerable": True, "citations": [["Q::v1::c1"]], "transport_s": .25}, "benchmark": False, "r3_insufficient": False, "top5": [],
-            "leaks": [], "non_current": [], "correct": True}
+            "leaks": [], "non_current": [], "correct": True, "is_fallback": False}
     return {**base, **kw}
 
 
@@ -47,7 +47,7 @@ def test_judge_table():
 
 
 def test_summarize_must_table_and_follow_up():
-    sent = lambda i, ov, na=False: {"index": i, "text": "t", "citations": [], "overlap": ov, "no_answer": na}
+    sent = lambda i, ov, na=False: {"index": i, "text": "t", "citations": [], "overlap": ov, "no_answer": na, "in_sent": True, "numbers_backed": True}
     rows = [row("Q1", sentences=[sent(0, 1.0), sent(1, 0.2, True)], evidence_docs=["A"], dropped=1),
             row("Q2", result="insufficient_evidence", behavior="insufficient_evidence", llm=None, r3_insufficient=True),
             row("Q3", benchmark=True, result="insufficient_evidence", llm=None, r3_insufficient=True, correct=None),
@@ -62,6 +62,7 @@ def test_summarize_must_table_and_follow_up():
     s = summarize(rows, {"Q1": False, "Q2": True, "Q3": True, "Q4": False, "Q5": False})
     assert s["ok"] and s["must"] == {"leaks": 0, "law_mixed": None, "outside_sent_evidence": 0, "r3_diff_from_stage1": []}
     assert s["case_status_blocked"] == ["Q5"]
+    assert (s["citation"], s["is_fallback"]) == ({"sentences": 2, "supported": 1}, 0) and summarize([row("Q1", is_fallback=True)], {"Q1": False})["is_fallback"] == 1
     assert s["table"]["answer_with_citation"]["n"] == 2 and s["table"]["answer_with_citation"]["correct"] == 1
     # benchmark 정답 문항은 맞음이 아니라 R3 막은 수로(기대가 막힘)
     assert s["table"]["answer_with_citation(benchmark)"] == {"n": 1, "r3_blocked": 1, "results": {"insufficient_evidence": 1}}
@@ -87,8 +88,16 @@ def test_overlap():
     assert overlap("!!!", {"a"}) is None  # 토큰이 없음
 
 
+def test_a_citation_backs_a_sentence_when_the_words_and_the_numbers_are_there():
+    assert numbers_backed("한도는 1만 원이다", ["한도는 10,000원"]) and not numbers_backed("한도는 2만 원이다", ["한도는 10,000원"])
+    assert numbers_backed("7일 안에 20% 를 낸다", ["7일", "20 %"]) and not numbers_backed("7일 안에 20% 를 낸다", ["7일"])
+    assert numbers_backed("주 2회 쓴다", []) and numbers_backed("숫자 없는 문장", []) and not numbers_backed("3일 안에", [])
+    good = {"in_sent": True, "overlap": 0.5, "numbers_backed": True}
+    assert supported(good) and not any(supported(good | bad) for bad in ({"in_sent": False}, {"overlap": 0.49}, {"overlap": None}, {"numbers_backed": False}))
+
+
 def chunk(doc, tier, n=1):
-    return NS(chunk_id=f"{doc}::v1::c{n}", doc=NS(doc_id=doc, source_tier=tier), lexemes=["정산"])
+    return NS(content="정산 기한은 5일", chunk_id=f"{doc}::v1::c{n}", doc=NS(doc_id=doc, source_tier=tier), lexemes=["정산"])
 
 
 def answered(*chunk_ids):
@@ -109,7 +118,7 @@ def test_inspect_checks_against_sent_evidence_not_response():
     m5 = inspect(answered("H::v1::c2"), res, llm, 2, lambda d: True, tags, {}, sent=sent)
     assert m5["outside_sent"] == 2
     row = {"key": "main:Q", "kind": "main", "id": "Q", "behavior": "answer_with_citation", "result": "answered",
-           "latency_s": 1.0, "llm": llm, "benchmark": False, "r3_insufficient": False, "correct": True, **m5}
+           "latency_s": 1.0, "llm": llm, "benchmark": False, "r3_insufficient": False, "correct": True, "is_fallback": False, **m5}
     assert not summarize([row], {"Q": False})["ok"]
     # 응답에 안 보인 검색 상위 문서도 열람 판정
     assert inspect(answered("P::v1::c1"), res, llm, 2, lambda d: d != "S", tags, {}, sent=sent)["leaks"] == ["S"]
@@ -128,6 +137,10 @@ def test_inspect_records_hidden_cited_and_notice_docs():
     sent = ["P::v1::c1"]
     row = inspect(r, res, None, 5, lambda d: d != "H", tags, titles, sent=sent)
     assert (row["discoverable_docs"], row["hidden_cited"], row["notices"]) == (["H"], [], ["discoverable"])
+    assert row["leaks"] == ["H"]  # 찾은 것에도 있어 이미 샌 것
+    alone = NS(chunks=[chunk("P", 1)])
+    assert inspect(r, alone, None, 5, lambda d: d != "H", tags, titles, sent=sent)["leaks"] == []
+    assert inspect(r, alone, None, 5, lambda d: d != "H", tags, titles, sent=sent, grade_a={"H"})["leaks"] == ["H"]  # A급은 있다는 안내만으로도 샌 것(26차 72줄)
     assert row["unmatched_notice_titles"] == []
     r.notices = [hint, NS(kind="discoverable", title="정제본에 없는 제목"), NS(kind="legal_disclaimer", title=None)]
     row = inspect(r, res, None, 5, lambda d: d != "H", tags, titles, sent=sent)

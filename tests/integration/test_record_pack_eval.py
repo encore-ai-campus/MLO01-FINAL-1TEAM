@@ -23,23 +23,32 @@ def question(number, recall=1.0, *, pack="it_service", **changes):
             "recall5": recall, "graph_recall5": recall, "leaks": 0, "graph_leaks": 0, "law_mixed": 0} | changes
 
 
+def sentence(**changes):
+    return {"index": 0, "citations": ["D1::v1::c001"], "in_sent": True, "overlap": 0.5, "numbers_backed": True} | changes
+
+
 def answer(number, cited=("D1",), **changes):
-    return {"id": f"Q{number}", "result": "answered" if cited else "insufficient_evidence", "leaks": [], "law_mixed": 0} | ({"evidence_docs": list(cited)} if cited else {}) | changes
+    return {"id": f"Q{number}", "result": "answered" if cited else "insufficient_evidence", "leaks": [], "law_mixed": 0} | ({"evidence_docs": list(cited), "sentences": [sentence()]} if cited else {}) | changes
 
 
 def config(ago=timedelta(hours=1), **changes):
     sha = view_rules_sha(DEFAULTS["document_view_permissions"], DEFAULTS["roles"])
-    return {**dumped(company_settings(None)), "model_sha256": None, "vector_channel_enabled": True, "view_rules_sha": sha, "golden_sha": "g", "data_sha": "d", "code_sha": "c",
+    return {**dumped(company_settings(None)), "model_sha256": None, "vector_channel_enabled": True, "view_rules_sha": sha, "golden_sha": "g", "data_sha": "d", "code_sha": "c", "citation_min_overlap": 0.5,
             "finished_at": (NOW - ago).isoformat()} | changes
 
 
 def retrieval(rows, **changes):
     return {"config": config(**changes), "questions": rows,
-            "summary": {"hybrid": {}, "leaks": sum(r["leaks"] + r["graph_leaks"] for r in rows), "document_levels": {"base": {"A": 0, "B": 1, "C": 5, "D": 1}, "it_service": {"A": 0, "B": 2, "C": 9, "D": 0}}}}
+            "summary": {"hybrid": {}, "is_fallback": 0, "acl_violation": {"total_queries": len(rows)}, "leaks": sum(r["leaks"] + r["graph_leaks"] for r in rows), "document_levels": {"base": {"A": 0, "B": 1, "C": 5, "D": 1}, "it_service": {"A": 0, "B": 2, "C": 9, "D": 0}}}}
 
 
 def qa(rows, follow_ups=(), **changes):
-    return {"config": config(**changes), "questions": rows, "follow_ups": list(follow_ups), "summary": {"must": {"leaks": sum(len(r["leaks"]) for r in [*rows, *follow_ups])}}}
+    return {"config": config(**changes), "questions": rows, "follow_ups": list(follow_ups), "summary": {"must": {"leaks": sum(len(r["leaks"]) for r in [*rows, *follow_ups])}, "questions": len(rows),
+                                                                                                                      "is_fallback": 0, "results": {"fallback_excerpts": 0}}}
+
+
+def with_summary(result, **changes):
+    return result | {"summary": result["summary"] | changes}
 
 
 @pytest.fixture
@@ -79,16 +88,16 @@ def test_one_line_per_pack_with_the_scores_rounded_down(command):
 
         others = [question(31, pack="ecommerce", expected=[], category="insufficient_evidence"), question(32, 0.0, reachable=False), question(33, 0.0, category="acl_block"),
                   question(34, 0.0, mode="history_view"), question(35, 1.0, recall5=0.0, procedure=True, expected=["D1", "D2"])]
-        answers = [answer(n) for n in range(1, 21)] + [answer(31, ()), answer(32, ("D9",)), answer(33, ()), answer(35, ("D1", "D9"))]
+        answers = [answer(n) for n in range(1, 21)] + [answer(31, ()), answer(32, ("D9",)), answer(33, ()), answer(35, ("D1", "D9"), sentences=[sentence(), sentence(overlap=0.499), sentence(overlap=None), sentence(in_sent=False), sentence(numbers_backed=False)])]
         early = timedelta(days=3)
         said, (row,) = await run(retrieval([*TWENTY, *others], ago=early), qa(answers))
         assert (row["knowledge_pack"], row["eval_scope"]) == ("it_service", "full")
         assert row["recall_at_5"] == Decimal("0.8571")  # 18/21: 절차 질문은 그래프의 점수로, 볼 수 없는 정답 · 거절 문항 · 이전 자료 문항은 빠짐
-        assert row["citation_precision"] == Decimal("0.9761")  # (20 + 1/2) / 21 = 0.97619
+        assert row["citation_precision"] == Decimal("0.8400")  # 21/25: 문장 하나하나를 셈. 낱말이 반에 못 미침 · 낱말 없음 · 넘기지 않은 조각 · 다른 숫자는 틀림
         assert row["evaluated_at"] == NOW - early  # 두 결과 가운데 이른 때
         detail = json.loads(row["detail"])
-        assert detail["questions"] == {"asked": 24, "recall": 21, "citation": 21} and detail["restricted_documents"] == {"A": 0, "B": 3}
-        assert row["passed"] and "it_service: 바꿀 수 있습니다." in said and "넣지 않음 ecommerce" in said and "ecommerce: 막힘 NO_RECENT_EVAL" in said
+        assert detail["questions"] == {"asked": 24, "recall": 21, "citation": 21, "sentences": 25} and detail["cited_expected_share"] == "0.9761" and detail["restricted_documents"] == {"A": 0, "B": 3}
+        assert not row["passed"] and "QUALITY_BELOW_THRESHOLD" in said and "점수를 매긴 문항 21개, 답한 문항 21개의 문장 25개" in said and "넣지 않음 ecommerce" in said and "ecommerce: 막힘 NO_RECENT_EVAL" in said
     command(go)
 
 
@@ -136,10 +145,42 @@ REFUSED = {
     "찾기 설정이 다름": (retrieval(TWENTY, keyword_top_k=7), None, "search_tuning"),
     "답변의 근거 판정이 다름": (retrieval(TWENTY), qa(ANSWERS, answer_evidence={}), "answer_evidence"),
     "앞날": (retrieval(TWENTY, ago=-timedelta(days=1)), None, "앞날"),
-    "이어 묻기를 안 적던 결과": (retrieval(TWENTY), qa(ANSWERS) | {"summary": {"must": {"leaks": 1}}}, "이어 묻기"),
+    "이어 묻기를 안 적던 결과": (retrieval(TWENTY), with_summary(qa(ANSWERS), must={"leaks": 1}), "이어 묻기"),
+    "답변 LLM 이 꺼짐": (retrieval(TWENTY), with_summary(qa(ANSWERS), results={"fallback_excerpts": 19}), "19개"),
+    "임베딩이 꺼짐": (with_summary(retrieval(TWENTY), is_fallback=20), None, "임베딩"),
+    "답변 때 임베딩이 꺼짐": (retrieval(TWENTY), with_summary(qa(ANSWERS), is_fallback=1), "임베딩"),
+    "틀린 줄을 지움": (retrieval(TWENTY) | {"questions": TWENTY[:17]}, None, "다릅니다"),
+    "답변의 줄을 지움": (retrieval(TWENTY), qa(ANSWERS) | {"questions": ANSWERS[:19]}, "다릅니다"),
+    "문장마다 재지 않던 결과": (retrieval(TWENTY), qa(ANSWERS, citation_min_overlap=None), "문장마다"),
     "차례가 바뀜": (qa(ANSWERS), None, "검색 결과"),
     "점수 매길 문항 없음": (retrieval([question(1, category="acl_block")]), None, "하나도"),
 }
+
+
+def test_the_later_answers_decide_when_the_search_result_is_the_same(command):
+    """같은 검색 결과에 답변만 다시 재면 평가의 때가 같음. 무작위 번호가 최신을 정해 샌 답변이 깨끗한 앞 줄에 묻히던 것(26차 71줄)."""
+    async def go(run, owner, write):
+        found = write(retrieval(TWENTY, ago=timedelta(hours=9)))
+        for n in range(8):
+            leaky_now = n % 2 == 0
+            rows = [answer(1, leaks=["H"]), *ANSWERS[1:]] if leaky_now else ANSWERS
+            said, _ = await run(found, qa(rows, ago=timedelta(hours=8 - n)))
+            assert ("SECURITY_VIOLATION" in said) == leaky_now, n
+    command(go)
+
+
+def test_a_new_search_with_old_answers_does_not_bury_a_later_leak(command):
+    async def go(run, owner, write):
+        old, new = write(retrieval(TWENTY, ago=timedelta(hours=9))), write(retrieval(TWENTY, ago=timedelta(hours=3)))
+        first, leaked = write(qa(ANSWERS, ago=timedelta(hours=8))), write(qa([answer(1, leaks=["H"]), *ANSWERS[1:]], ago=timedelta(hours=1)))
+        assert "SECURITY_VIOLATION" in (await run(old, leaked))[0]
+        with pytest.raises(cmd.Refused, match="가장 새 답변"):
+            await run(new, first)
+        said, rows = await run(new, leaked)
+        assert len(rows) == 2 and "SECURITY_VIOLATION" in said
+        said, rows = await run(new, qa(ANSWERS, ago=timedelta(minutes=5)))
+        assert len(rows) == 3 and "it_service: 바꿀 수 있습니다." in said
+    command(go)
 
 
 def test_results_that_mean_nothing_here_are_refused_with_what_to_do(command):

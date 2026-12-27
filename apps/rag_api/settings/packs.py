@@ -31,17 +31,17 @@ WHERE setting_key = 'active_packs'
 FOR UPDATE
 """
 
-# 평가 종류(retrieval · qa · full)마다 가장 새 것 하나씩, 새 것부터
+# 평가 종류(retrieval · qa · full)마다 가장 새 것 하나씩, 새 것부터. 같은 검색 결과에 답변만 다시 잰 것은 때가 같아 답변이 끝난 때로 가름(넣는 명령이 늘 같은 꼴 · 같은 시간대로 적음)
 LATEST_EVALS_SQL = """
 SELECT * FROM (
     SELECT DISTINCT ON (eval_scope) eval_id, eval_scope, recall_at_5, citation_precision,
-           acl_leak_count, law_mix_count, passed, evaluated_at
+           acl_leak_count, law_mix_count, passed, evaluated_at, detail_json ->> 'last_finished_at' AS last_finished_at
     FROM pack_eval_run
     WHERE knowledge_pack = $1
       AND evaluated_at >= NOW() - make_interval(days => $2)
-    ORDER BY eval_scope, evaluated_at DESC, eval_id DESC
+    ORDER BY eval_scope, evaluated_at DESC, last_finished_at DESC NULLS LAST, eval_id DESC
 ) latest
-ORDER BY evaluated_at DESC, eval_id DESC
+ORDER BY evaluated_at DESC, last_finished_at DESC NULLS LAST, eval_id DESC
 """
 
 _UPDATE_ACTIVE_PACKS_SQL = """

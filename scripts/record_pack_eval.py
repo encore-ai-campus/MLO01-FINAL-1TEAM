@@ -21,7 +21,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import asyncpg
-from eval_qa import same_judgment
+from eval_qa import MIN_OVERLAP, same_judgment, supported
 from eval_retrieval import SETTINGS, Company, evaluated, leaked, served, view_rules_sha
 from eval_versions import file_sha256
 
@@ -38,6 +38,11 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
 KNOWN_SQL = """
 SELECT EXISTS (SELECT 1 FROM pack_eval_run WHERE knowledge_pack = $1 AND eval_scope = $2
                AND detail_json -> 'files' = $3::jsonb)
+"""
+# 검색은 앞의 것보다 새것인데 답변은 헌것(또는 거꾸로)인 줄. 어느 쪽이 최신인지 정할 수 없어, 샌 평가가 깨끗한 평가에 묻힐 수 있음
+CROSSED_SQL = """
+SELECT EXISTS (SELECT 1 FROM pack_eval_run WHERE knowledge_pack = $1 AND eval_scope = $2
+               AND (evaluated_at - $3::timestamptz) * sign(extract(epoch FROM (detail_json ->> 'last_finished_at')::timestamptz - $4::timestamptz)) < interval '0')
 """
 
 
@@ -69,6 +74,14 @@ def read_results(found: Path, answered: Path | None) -> Results:
     return Results(loaded["retrieval"], loaded.get("qa"), {kind: file_sha256(path) for kind, path in paths.items()})
 
 
+def check_whole(result: dict, rows: int, asked: int | None) -> None:
+    """줄이 빠졌거나 임베딩 서버 없이 잰 것. 작정하고 고친 파일은 알 수 없음(서명이 없음)."""
+    if rows != asked:
+        raise Refused(f"결과 파일의 문항 줄({rows})이 잰 문항 수({asked})와 다릅니다. 고치지 않은 결과를 주세요.")
+    if result["summary"].get("is_fallback") != 0:
+        raise Refused("임베딩 서버 없이 키워드만으로 찾은 문항이 있습니다. 임베딩 서버를 확인하고 " + AGAIN)
+
+
 def check_measured(results: Results) -> None:
     """결과 파일만 보고 아는 것."""
     for result in results.each:
@@ -79,8 +92,15 @@ def check_measured(results: Results) -> None:
             raise Refused("찾기의 채널 하나를 끄고 잰 결과입니다. 두 채널을 모두 켜고 " + AGAIN)
         if not config.get("view_rules_sha"):
             raise Refused("그래프로 찾은 길의 누수를 세지 않던 때의 결과입니다. 지금 판의 " + AGAIN)
+    check_whole(results.found, len(results.found["questions"]), results.found["summary"].get("acl_violation", {}).get("total_queries"))
     if results.answered is None:
         return
+    summary = results.answered["summary"]
+    check_whole(results.answered, len(results.answered["questions"]), summary.get("questions"))
+    if failed := summary["results"]["fallback_excerpts"]:
+        raise Refused(f"답변 LLM 이 답하지 못한 문항이 {failed}개 있어 인용 정확도와 누수가 그 문항을 빼고 잰 값입니다. LLM 서버를 확인하고 " + AGAIN)
+    if results.answered["config"].get("citation_min_overlap") != MIN_OVERLAP:
+        raise Refused("인용 정확도를 문장마다 재지 않던 때의 결과입니다. 지금 판의 " + AGAIN)
     for name, what in (("golden_sha", "문항이"), ("data_sha", "자료가")):
         if results.found["config"][name] != results.answered["config"][name]:
             raise Refused(f"두 결과의 {what} 다릅니다. 같은 문항과 자료로 잰 검색 결과와 답변 결과를 함께 주세요.")
@@ -115,8 +135,8 @@ def recall(row: dict) -> Fraction:
     return Fraction(round(served(row, "recall5") * expected), expected)
 
 
-def precision(row: dict, expected: list[str]) -> Fraction:
-    """인용한 문서 가운데 기대 근거 문서의 몫(셈법은 원문에 없어 우리가 정함: 26차에는 이름과 0.90 만 있음)."""
+def expected_share(row: dict, expected: list[str]) -> Fraction:
+    """인용한 문서 가운데 기대 근거 문서의 몫. 참고로만 남김: 맞는 인용도 기대 근거에 안 적힌 문서면 깎임."""
     cited = set(row["evidence_docs"])
     return Fraction(len(cited & set(expected)), len(cited))
 
@@ -134,18 +154,18 @@ def leaky(results: Results) -> tuple[set[str], set[str]]:
     return leaks, laws
 
 
-def finished_at(results: Results) -> datetime:
-    """평가가 끝난 때: 두 결과면 이른 쪽. 묵은 검색 결과가 새 답변 결과를 따라 새것이 되지 않게."""
-    at = min(datetime.fromisoformat(result["config"]["finished_at"]) for result in results.each)
-    if at > datetime.now(UTC):
-        raise Refused(f"평가가 끝난 때({at.isoformat()})가 앞날입니다. 평가한 컴퓨터의 시계를 맞추고 " + AGAIN)
-    return at
+def finished_at(results: Results) -> tuple[datetime, datetime]:
+    """평가가 끝난 때 (이른 쪽, 늦은 쪽). 기준 기간은 이른 쪽으로 봄(묵은 검색 결과가 새 답변 결과를 따라 새것이 되지 않게). 같은 검색 결과에 답변만 다시 잰 것끼리는 늦은 쪽이 최신을 정함."""
+    times = sorted(datetime.fromisoformat(result["config"]["finished_at"]) for result in results.each)
+    if times[-1] > datetime.now(UTC):
+        raise Refused(f"평가가 끝난 때({times[-1].isoformat()})가 앞날입니다. 평가한 컴퓨터의 시계를 맞추고 " + AGAIN)
+    return times[0], times[-1]
 
 
 def pack_rows(results: Results) -> list[dict]:
     """팩마다 `pack_eval_run` 한 줄. 점수를 매길 문항이 없는 팩은 없음."""
     leaks, laws = leaky(results)
-    at, questions = finished_at(results), results.found["questions"]
+    (at, last), questions = finished_at(results), results.found["questions"]
     answers = {row["id"]: row for row in results.answered["questions"]} if results.answered else {}
     levels, versions = results.found["summary"]["document_levels"], results.found["config"]
     rows = []
@@ -155,12 +175,14 @@ def pack_rows(results: Results) -> list[dict]:
         if not scored:
             continue
         cited = [(answers[row["id"]], row["expected"]) for row in scored if answers.get(row["id"], {}).get("evidence_docs")]
+        judged = [supported(sentence) for row, _ in cited for sentence in row["sentences"]]
         measured = {level: sum(levels.get(name, {}).get(level, 0) for name in ("base", pack)) for level in "AB"}
         rows.append({
             "eval_id": uuid4(), "knowledge_pack": pack, "eval_scope": results.scope,
-            "recall_at_5": floored(map(recall, scored)), "citation_precision": floored(precision(*pair) for pair in cited),
+            "recall_at_5": floored(map(recall, scored)), "citation_precision": floored(map(Fraction, judged)),
             "acl_leak_count": len(leaks & {row["id"] for row in mine}), "law_mix_count": len(laws & {row["id"] for row in mine}), "evaluated_at": at,
-            "detail": {"files": results.files, "questions": {"asked": len(mine), "recall": len(scored), "citation": len(cited)},
+            "detail": {"files": results.files, "questions": {"asked": len(mine), "recall": len(scored), "citation": len(cited), "sentences": len(judged)},
+                       "last_finished_at": last.astimezone(KST).isoformat(timespec="microseconds"), "cited_expected_share": str(floored(expected_share(*pair) for pair in cited)) if cited else None,
                        "restricted_documents": measured, **{name: versions[name] for name in ("golden_sha", "data_sha", "code_sha")}},
         })
     return rows
@@ -180,6 +202,8 @@ async def record(conn, results: Results) -> list[dict]:
         for row in rows:
             if await conn.fetchval(KNOWN_SQL, row["knowledge_pack"], row["eval_scope"], json.dumps(results.files)):
                 continue
+            if await conn.fetchval(CROSSED_SQL, row["knowledge_pack"], row["eval_scope"], row["evaluated_at"], datetime.fromisoformat(row["detail"]["last_finished_at"])):
+                raise Refused("이미 넣은 평가보다 검색과 답변 가운데 하나만 새것이고 다른 하나는 헌것입니다. 가장 새 검색 결과와 가장 새 답변 결과를 함께 주세요.")
             row["passed"] = evaluate_pack_gate([{**row, "passed": False}], enforce=False, criteria=criteria).failure_code is None
             await conn.execute(INSERT_SQL, *(row[name] for name in ("eval_id", "knowledge_pack", "eval_scope", "recall_at_5", "citation_precision", "acl_leak_count", "law_mix_count", "passed")),
                                json.dumps(row["detail"]), row["evaluated_at"])
@@ -216,6 +240,8 @@ async def main(found: Path, answered: Path | None) -> None:
         for row in added:
             print(f"넣음 {row['knowledge_pack']} {row['eval_scope']} recall@5={row['recall_at_5']} citation={row['citation_precision']} acl_leak={row['acl_leak_count']} "
                   f"law_mix={row['law_mix_count']} passed={row['passed']} evaluated_at={row['evaluated_at'].astimezone(KST).isoformat()}")
+            asked = row["detail"]["questions"]
+            print(f"  잰 것: 문항 {asked['asked']}개, 점수를 매긴 문항 {asked['recall']}개, 답한 문항 {asked['citation']}개의 문장 {asked['sentences']}개")
             if not sum(row["detail"]["restricted_documents"].values()):
                 print(f"  알림: {row['knowledge_pack']} 자료에 A · B급 문서가 없어 누수 0건은 권한을 재지 못한 값입니다.")
         packs = {row["pack"] for row in results.found["questions"]}
