@@ -1,5 +1,7 @@
 -- Undo 20261231_03, as the migration role. First put back the older applications: a newer one that reads document_intake fails without the read.
--- The reasons emptied in review_task.decision_note do not come back. They are in auth_audit_log (doc_reject, doc_unpublish: detail_json.reason).
+-- The row 20261231_03 stays in db_release.migration_history, and migration-verify.sql then refuses every release because the rights do not match it.
+-- Unless the file is applied again at once, an administrator deletes that row (and only when it is the last one):
+--   DELETE FROM db_release.migration_history WHERE version = '20261231_03';
 ALTER TABLE public.document_version
     DROP CONSTRAINT IF EXISTS chk_document_version_archive_pin,
     ADD CONSTRAINT chk_document_version_archive_pin CHECK (

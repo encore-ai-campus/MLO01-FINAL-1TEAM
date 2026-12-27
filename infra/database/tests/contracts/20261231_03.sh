@@ -4,6 +4,7 @@ container=$1 database=$2
 psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 -d "$database" "$@"; }
 mig_file="infra/database/migrations/v2.1/20261231_03_archive_pin_intake_read.sql"
 undo_file="infra/database/proposals/v2.4/archive-pin-intake-read.rollback.sql"
+data_file="infra/database/proposals/v2.4/decision-note.data.sql"
 as_migrator() {
     printf 'SET LOCAL ROLE rag_db_migrator;\nSET LOCAL search_path = pg_catalog, pg_temp;\n'
     cat "$1"
@@ -11,7 +12,7 @@ as_migrator() {
 }
 catalog="SELECT conname, pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conrelid = 'public.document_version'::regclass ORDER BY conname;
 SELECT attname, attacl FROM pg_attribute WHERE attrelid = 'public.document_intake'::regclass AND attnum > 0 ORDER BY attnum;
-SELECT relname, relowner, relacl FROM pg_class WHERE relname ~ '^(doc_lineage_event|document_intake\$|document_version\$|review_task\$)' ORDER BY relname;"
+SELECT relname, relowner, relacl FROM pg_class WHERE relname ~ '^(doc_lineage_event|document_intake\$|document_version\$)' ORDER BY relname;"
 
 # 1. The rights: rag_app reads seven columns of document_intake and changes nothing, rag_batch reads and locks the first quarter and the default partition.
 test "$(psql_fixture -c "SELECT string_agg(attname, ',' ORDER BY attname) FROM pg_attribute WHERE attrelid = 'public.document_intake'::regclass AND attnum > 0 AND NOT attisdropped AND has_column_privilege('rag_app', attrelid, attnum, 'SELECT')")" = created_at,intake_id,kind,source_format,source_type,trace_id,via
@@ -81,7 +82,8 @@ RESET ROLE;
 ROLLBACK;
 SQL
 
-# 3. Reasons: only those the audit row of the same target repeats are emptied. Applied twice, the second run changes nothing. Without the first quarter it still runs.
+# 3. The migration keeps every reason: the release tool would refuse a changed row. The separate file empties only those the audit row of the same target repeats,
+#    and nothing more when it runs twice. The migration still runs without the first quarter.
 result=$({
     cat <<'SQL'
 BEGIN;
@@ -112,10 +114,14 @@ SQL
     as_migrator "$mig_file"
     printf '%s\n' "$notes" 'ALTER TABLE public.doc_lineage_event DETACH PARTITION public.doc_lineage_event_2026_q4;' 'DROP TABLE public.doc_lineage_event_2026_q4;'
     as_migrator "$mig_file"
+    printf '%s\n' "$notes"
+    as_migrator "$data_file"
+    printf '%s\n' "$notes"
+    as_migrator "$data_file"
     printf '%s\n' "$notes" 'ROLLBACK;'
 } | psql_fixture 2>&1)
 grep -F '3 rejected tasks keep decision_note' <<<"$result" > /dev/null
-test "$(grep -c '^a- b- c- d+ e+ f+ g+ h+ i+$' <<<"$result")" = 2
+test "$(grep '^a[-+] ' <<<"$result" | paste -sd, -)" = 'a+ b+ c+ d+ e+ f+ g+ h+ i+,a+ b+ c+ d+ e+ f+ g+ h+ i+,a- b- c- d+ e+ f+ g+ h+ i+,a- b- c- d+ e+ f+ g+ h+ i+'
 
 # 4. A pinned blank address already in the table stops the migration with the number of rows only, and a role that does not own the tables is refused.
 if output=$({
@@ -152,4 +158,4 @@ $before"
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261231_03 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261231_03 a pinned archive needs an address, rag_app reads seven columns of document_intake, rag_batch locks and detaches the first lineage quarter, reasons only in the audit row, undo and apply twice\n'
+printf 'PASS: 20261231_03 a pinned archive needs an address, rag_app reads seven columns of document_intake, rag_batch locks and detaches the first lineage quarter, existing reasons kept, emptied by the separate file only where the audit row has them, undo and apply twice\n'
