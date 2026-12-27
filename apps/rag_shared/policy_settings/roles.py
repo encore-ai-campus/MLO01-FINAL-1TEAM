@@ -14,7 +14,8 @@ from rag_shared.auth_context import AuthContext, RoleKey
 from rag_shared.policy import ADMIN
 from rag_shared.policy.who import CEO, DeptCode, PolicyModel, has_role, listed
 
-Ability = Literal["change_a_access", "review_a", "edit_permissions"]  # A급이 걸린 열람 값 · 소관 바꾸기, 볼 수 없는 문서의 검수, 권한 설정(이름이 `_permissions` 로 끝나는 것) 고치기
+# A급이 걸린 열람 값 · 소관 바꾸기, 볼 수 없는 문서의 검수, 권한 설정(이름이 `_permissions` 로 끝나는 것) 고치기, 겸직으로 다른 부서 A급이 열리게 하기
+Ability = Literal["change_a_access", "review_a", "edit_permissions", "open_extra_a"]
 GRADE_A_WORDS = ("own_dept", "extra_depts")  # 그 사람의 주 부서 · 겸직 부서. 부서 코드가 아님
 GradeADept = Literal["own_dept", "extra_depts"] | DeptCode
 FIRST_ROLES: Mapping[str, tuple[str, ...]] = {  # 처음부터 있는 역할 → A급 칸에 적을 수 있는 것. 시스템 관리자는 겸직이 없음(25차 36줄)

@@ -13,8 +13,8 @@ from rag_shared.policy_settings import DEFAULTS
 HEAD, LEAD = {"name": "본부장", "grade_a": ["own_dept", "FIN"]}, {"name": "팀장", "grade_a": ["own_dept"]}
 MADE = roles_with(DIVISION_HEAD=HEAD, TEAM_LEAD=LEAD)
 HR_MANAGER = {"roles": ["DEPT_MANAGER"], "depts": ["HR"]}
-DEFAULT_RULES = {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": ["change_role", "set_end_date", "reactivate"]},
-                           {"who": HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"]}, {"who": HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE"], "actions": ["set_end_date"]}]}
+DEFAULT_RULES = {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": ["change_role", "set_end_date", "reactivate", "deactivate", "set_extra_depts", "grant_dept"]},
+                           {"who": HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"]}, {"who": HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE"], "actions": ["set_end_date", "grant_dept"]}]}
 RULES = {"기본": DEFAULT_RULES, "0줄": {"rules": []}, "회사": {"rules": [{"who": {"roles": ["TEAM_LEAD"]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}, {"who": {"roles": ["ADMIN"]}, "roles": ["NEW_HIRE", "ADMIN"]}]},
          "일을 옮김": {"rules": [{"who": {"roles": ["ADMIN", "TEAM_LEAD", "DEPT_MANAGER"]}, "roles": ["*"]}]}}
 WORKS = ["change_a_access", "edit_permissions"]

@@ -1,6 +1,6 @@
-"""누가 누구의 계정에 무슨 일을 하는지: 역할 바꾸기 · 이용 종료일 · 되살리기(23차 75줄). 역할을 바꿀 때는 앞의 역할과 뒤의 역할이 둘 다 `roles` 에 있어야 한다.
+"""누가 누구의 계정에 무슨 일을 하는지: 역할 바꾸기 · 이용 종료일 · 되살리기 · 바로 끄기(23차 75줄), 겸직 부서 · 한시 열람(23차 120줄). 역할을 바꿀 때는 앞의 역할과 뒤의 역할이 둘 다 `roles` 에 있어야 한다.
 
-- 다른 부서 A급이 열리는 역할의 계정은 세 일 모두 전사 관리자만 한다: 되살리는 것은 그 역할을 다시 주는 것과 같다. A급이 걸린 일(`can`)이 든 역할은 그 일이 모두 자기에게도 있는 사람만
+- 다른 부서 A급이 열리는 역할의 계정은 모든 일을 전사 관리자만 한다: 되살리는 것은 그 역할을 다시 주는 것과 같다. A급이 걸린 일(`can`)이 든 역할은 그 일이 모두 자기에게도 있는 사람만
   다룬다: 안 그러면 동료에게 준 일로 남의 부서 A급이 열린다.
 - `*` 는 그 사람이 다룰 수 있는 역할 모두라, 회사가 만든 역할을 따로 적지 않아도 된다. 그 밖의 역할은 이름으로 적어도 듣지 않는다.
 - `actions` 를 적지 않은 줄은 역할 바꾸기다: 이 칸이 생기기 전에 저장한 줄이 새 일을 열지 않는다.
@@ -18,8 +18,8 @@ from rag_shared.policy.who import ANY, CEO, PolicyModel, RoleName, Who, has_role
 from rag_shared.policy_settings.roles import RolesPolicy
 
 
-AccountAction = Literal["change_role", "set_end_date", "reactivate"]
-CHANGE_ROLE, SET_END_DATE, REACTIVATE = ACTIONS = get_args(AccountAction)
+AccountAction = Literal["change_role", "set_end_date", "reactivate", "deactivate", "set_extra_depts", "grant_dept"]  # grant_dept 는 주기와 거두기(25차 39줄이 한 사람에게 맡김)
+CHANGE_ROLE, SET_END_DATE, REACTIVATE, DEACTIVATE, SET_EXTRA_DEPTS, GRANT_DEPT = ACTIONS = get_args(AccountAction)
 
 
 class AccountRule(PolicyModel):
@@ -102,11 +102,11 @@ def changes_any(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions,
     return bool(reach(ctx, roles, rules, chiefs=0).take(*(actions or ACTIONS)))
 
 
-# 회사가 안 바꿨을 때: 시스템 관리자는 모두(25차 36줄, 23차 75줄). 인사팀장의 종료일은 사원 · 신입만(23차 75줄, 22차 45줄).
+# 회사가 안 바꿨을 때: 시스템 관리자는 모두(25차 36줄, 23차 75 · 120줄). 인사팀장의 종료일과 한시 열람은 사원 · 신입만(23차 75 · 120줄, 22차 45줄).
 # 인사팀장이 부서 관리자까지 임명하는 것은 12-27 사용자 결정(22차 153줄은 사원 · 신입까지)
 _HR_MANAGER = {"roles": ["DEPT_MANAGER"], "depts": ["HR"]}
 DEFAULT_ACCOUNT_PERMISSIONS = AccountPermissions.model_validate({"rules": [
     {"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": ACTIONS},
     {"who": _HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"], "actions": [CHANGE_ROLE]},
-    {"who": _HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE"], "actions": [SET_END_DATE]},
+    {"who": _HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE"], "actions": [SET_END_DATE, GRANT_DEPT]},
 ]})

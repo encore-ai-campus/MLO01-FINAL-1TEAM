@@ -182,6 +182,7 @@ INCREMENTS = {
     "20261230_02_llm_term_access": "SELECT to_regprocedure('public.fn_term_has_old_words(text,uuid)') IS NOT NULL",
     "20261231_01_embedding_swap": "SELECT to_regprocedure('public.fn_stored_embedding_model()') IS NOT NULL",
     "20261231_02_account_end_date": "SELECT to_regprocedure('public.fn_deactivate_expired_accounts()') IS NOT NULL",
+    "20261231_04_account_access": "SELECT to_regprocedure('public.fn_check_setting_dept_grants(jsonb)') IS NOT NULL",
 }
 FORMATS = "20261226_01_upload_formats"
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
@@ -194,7 +195,7 @@ OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_poli
                     "20261227_09_lineage_tables", "20261227_10_search_tuning", "20261227_11_original_gone", "20261228_01_quarter_kst",
                     "20261228_02_batch_checkpoint", "20261228_03_model_artifact", "20261228_04_answer_label", "20261228_05_model_gate",
                     "20261228_06_training_data", "20261229_01_offboarding_purge", "20261230_01_candidate_extraction", "20261230_02_llm_term_access",
-                    "20261231_01_embedding_swap", "20261231_02_account_end_date")
+                    "20261231_01_embedding_swap", "20261231_02_account_end_date", "20261231_04_account_access")
 SETTING_CHECKS = "20261223_02_system_setting_checks"
 VALUE_CHECKS = "20261223_05_stored_value_checks"
 LIMIT_CHECKS = "20261225_01_request_limits_check"
@@ -238,6 +239,8 @@ async def apply_increment(conn, name: str) -> bool:
                     await own_partitions(conn, quoted)
                 if name == "20261229_01_offboarding_purge":  # 서버는 rag-v2.4.31.prepare.sql 이 줌
                     await conn.execute("GRANT SELECT (user_id, login_id, email, employee_no, status) ON public.user_account TO rag_pipeline")
+                if name == "20261231_04_account_access":  # 서버의 이관 역할은 두 표의 주인이거나 가리킬 수 있음
+                    await conn.execute(f'GRANT REFERENCES ON public.user_account, public.department TO "{quoted}"')
                 if name == VALUE_CHECKS:
                     # 서버는 20261209_01 전에 review_task 를 이 역할로 옮김(rag-v2.4.2.prepare.sql). 기준 덤프는 postgres 라 맞춤
                     await conn.execute(f'ALTER TABLE public.review_task OWNER TO "{quoted}"')
