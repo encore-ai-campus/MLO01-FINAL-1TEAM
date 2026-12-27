@@ -13,7 +13,7 @@ x-flink: &flink
     LINEAGE_CHECKPOINT_INTERVAL: ${LINEAGE_CHECKPOINT_INTERVAL:-5min}
     FLINK_PROPERTIES: |
       jobmanager.rpc.address: jobmanager
-      jobmanager.memory.process.size: 850m
+      jobmanager.memory.process.size: 800m
       taskmanager.memory.process.size: 1600m
       taskmanager.numberOfTaskSlots: 2
       parallelism.default: 1
@@ -82,7 +82,7 @@ services:
 
   jobmanager:
     <<: *flink
-    mem_limit: 950m
+    mem_limit: 1200m  # 작업을 올리는 명령이 이 안에서 따로 돎
     # 관리가 다시 뜨면 작업을 잃으므로 뜰 때마다 이어 올림
     command: [bash, -c, "/opt/rag/rag_stream/start-jobs.sh & exec /docker-entrypoint.sh jobmanager"]
 

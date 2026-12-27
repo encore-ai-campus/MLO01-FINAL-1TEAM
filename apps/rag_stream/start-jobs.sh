@@ -2,6 +2,7 @@
 # 돌고 있지 않은 작업을 마지막 체크포인트에서 이어 올림. 관리(jobmanager)가 뜰 때마다 돌고, 손으로 다시 돌려도 됨.
 # 체크포인트가 없으면 이상 찾기는 지금부터, 계보 합치기는 토픽의 처음부터 읽음.
 set -u
+export JVM_ARGS=-Xmx256m  # 올리는 명령은 관리와 같은 컨테이너에서 돎
 until curl -sf http://localhost:8081/overview | grep -q '"taskmanagers":[1-9]'; do sleep 2; done
 for job in anomalies lineage; do
     if flink list -r 2>/dev/null | grep -q ": rag-$job "; then
