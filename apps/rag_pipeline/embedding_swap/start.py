@@ -1,5 +1,6 @@
 """`begin`: 바꿔도 되는지 보고, 조각을 쓰는 일을 멈추고, 지금 벡터를 떠 둠. 벡터는 아직 고치지 않음."""
 import hashlib
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -58,12 +59,10 @@ async def refuse_too_long(conn, tokenizer, old: Model, new: Model) -> None:
     """새 토크나이저로 다시 재서 상한을 넘는 조각이 있으면 그 문서의 번호를 모아 알림(3.5 '토크나이저가 바뀌는 교체')."""
     if new.tokenizer_sha256 == old.tokenizer_sha256 and new.max_tokens >= old.max_tokens:
         return
-    found: dict[str, int] = {}
+    found: Counter[str] = Counter()
     for kind in KINDS:
         async for page in pages(conn, kind):
-            for version, _, text in page.texts():
-                if count_embed_tokens(tokenizer, text) > new.max_tokens:
-                    found[version.name] = found.get(version.name, 0) + 1
+            found.update(version.name for version, _, text in page.texts() if count_embed_tokens(tokenizer, text) > new.max_tokens)
     if found:
-        raise SwapRefused(f"새 토크나이저로 {new.max_tokens}토큰을 넘는 조각이 {sum(found.values())}개 있습니다. 새 모델이 더 긴 글을 받으면"
+        raise SwapRefused(f"새 토크나이저로 {new.max_tokens}토큰을 넘는 조각이 {found.total()}개 있습니다. 새 모델이 더 긴 글을 받으면"
                           f" --max-tokens 를 올리고, 아니면 이 문서들을 다시 올려 새로 쪼개야 합니다: {', '.join(sorted(found))}")

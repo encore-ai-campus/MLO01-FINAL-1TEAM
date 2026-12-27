@@ -37,16 +37,20 @@ async def _write(conn, kind: str, path: Path, metadata: Mapping[str, str]) -> Co
     return out.content
 
 
+async def _write_all(conn, swap_id: str, folder: Path) -> tuple[datetime, dict[str, Content]]:
+    """두 파일은 한 시점의 것."""
+    async with conn.transaction(isolation="repeatable_read", readonly=True):
+        taken_at = await conn.fetchval("SELECT now()")
+        metadata = {"swap_id": swap_id, "taken_at": taken_at.isoformat()}
+        return taken_at, {kind: await _write(conn, kind, folder / FILES[kind], metadata) for kind in KINDS}
+
+
 async def take_backup(conn, store: SwapBackup, swap_id: str) -> tuple[datetime, dict[str, dict[str, Any]]]:
-    """(뜬 때, 파일마다 주소 · 줄 수 · 해시). 두 파일은 한 시점의 것. 올린 것을 되받아 DB 에서 센 것과 다르면 끝난 것으로 치지 않음."""
-    found = {}
+    """(뜬 때, 파일마다 주소 · 줄 수 · 해시). 올린 것을 되받아 DB 에서 센 것과 다르면 끝난 것으로 치지 않음."""
+    files = {}
     with work_folder() as folder:
-        async with conn.transaction(isolation="repeatable_read", readonly=True):
-            taken_at = await conn.fetchval("SELECT now()")
-            for kind in KINDS:
-                found[kind] = await _write(conn, kind, folder / FILES[kind], {"swap_id": swap_id, "taken_at": taken_at.isoformat()})
-        files = {}
-        for kind, content in found.items():
+        taken_at, written = await _write_all(conn, swap_id, folder)
+        for kind, content in written.items():
             uri = await asyncio.to_thread(store.put, swap_id, FILES[kind], folder / FILES[kind])
             files[kind] = {"uri": uri, "rows": content.rows, "sha256": content.sha256}
             (folder / FILES[kind]).unlink()  # 임시 폴더에 큰 파일 둘을 두지 않음

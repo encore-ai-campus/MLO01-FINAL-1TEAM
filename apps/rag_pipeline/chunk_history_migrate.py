@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 
 import asyncpg
@@ -296,6 +297,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+@asynccontextmanager
+async def _no_swap(conn, cfg: Config):
+    async with writing(conn) as may_write:
+        if not may_write:
+            raise SystemExit("임베딩 모델을 바꾸는 중이라 이관을 시작하지 않았습니다. 교체가 끝난 뒤 다시 실행해 주세요.")
+        model = Model.of(cfg)
+        await require_stored_model(conn, model.reference_sha256, model.tokenizer_sha256)
+        yield
+
+
 async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
     args = parse_args(argv)
     logs.setup("rag_pipeline_chunk_history_migrate")
@@ -307,11 +318,7 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
         if archive_store is not None:
             await check_store(archive_store, timeout_s=cfg.archive_io_timeout_s)
         conn = await asyncpg.connect(cfg.database_url, server_settings=LOCK_SESSION)
-        async with writing(conn) as may_write:
-            if not may_write:
-                raise SystemExit("임베딩 모델을 바꾸는 중이라 이관을 시작하지 않았습니다. 교체가 끝난 뒤 다시 실행해 주세요.")
-            model = Model.of(cfg)
-            await require_stored_model(conn, model.reference_sha256, model.tokenizer_sha256)
+        async with _no_swap(conn, cfg):
             report = await migrate_chunk_history(
                 conn,
                 archive_store=archive_store,
