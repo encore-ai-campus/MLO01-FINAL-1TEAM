@@ -92,7 +92,7 @@ services:
 
   taskmanager:
     <<: *flink
-    mem_limit: 1700m
+    mem_limit: 2000m
     depends_on: [jobmanager]
     command: taskmanager
 

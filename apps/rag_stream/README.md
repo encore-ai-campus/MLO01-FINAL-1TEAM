@@ -11,11 +11,11 @@ DB 가 바뀐 것을 Debezium 이 Kafka 로 보내고, Flink 작업 둘이 읽�
 - **PostgreSQL 17**: `wal_level = logical`(DB 를 다시 띄워야 함), `max_replication_slots` · `max_wal_senders` 에 빈 자리 하나 이상, `max_slot_wal_keep_size` 에 한도(커넥터가 멈춘 동안 붙잡아 둘 WAL 의 끝. 없으면 멈춘 커넥터가 DB 디스크를 채우므로 `activate.sql` 이 거절함), 증분 `20261227_09`.
 - **계정 둘**(DBA 가 만듦): `CREATE ROLE rag_cdc LOGIN REPLICATION PASSWORD …`, `CREATE ROLE rag_ops_writer LOGIN PASSWORD …`. `pg_hba.conf` 에서 두 계정의 접속을 이 서버의 주소와 이 DB 로 좁힙니다(`rag_cdc` 는 `replication` 줄도).
 - **S3 버킷 하나**(리니지 전용). 읽고 쓰는 열쇠 하나와, 새벽에 지우는 PIPE 배치의 열쇠(`ListBucketVersions` · `DeleteObject` · `DeleteObjectVersion`)를 나눕니다. A급 문서의 번호가 들어 있으므로 보는 사람을 정합니다.
-- **메모리**: 이 참고 설치본의 상한 합은 4.8GB 입니다(Kafka 768MB, Connect 1,100MB, Flink 관리 1,200MB, 일꾼 1,700MB). 이력 조회(5절)는 도는 동안 하나를 더 띄웁니다. 토픽을 들여다보는 도구를 Kafka 컨테이너 안에서 여럿 띄우지 않습니다(메모리가 모자라 Kafka 가 죽음).
+- **메모리**: 이 참고 설치본의 상한 합은 5.1GB 입니다(Kafka 768MB, Connect 1,100MB, Flink 관리 1,200MB, 일꾼 2,000MB). 이력 조회(5절)는 도는 동안 하나를 더 띄웁니다. 토픽을 들여다보는 도구를 Kafka 컨테이너 안에서 여럿 띄우지 않습니다(메모리가 모자라 Kafka 가 죽음).
 
 ## 2. 켜기
 1. `psql -v ON_ERROR_STOP=1 -f activate.sql`(DBA). 하나라도 맞지 않으면 모두 되돌아갑니다.
-2. 이미지를 짓고(`docker build -f apps/rag_stream/Dockerfile -t <이름> .`, 저장소 맨 위에서) `.env.example` 을 채워(비밀번호는 작은따옴표로 쌈) `docker compose --env-file <파일> up -d`.
+2. 이미지를 짓고(`docker build -f apps/rag_stream/Dockerfile -t <이름> .`, 저장소 맨 위에서) 이 폴더에서 `.env.example` 을 `.env` 로 복사해 채운 뒤(비밀번호는 작은따옴표로 쌈) `docker compose up -d`. 아래의 `docker compose` 명령도 모두 이 폴더에서 돌립니다.
 3. 커넥터를 올립니다: `curl -X PUT -H 'Content-Type: application/json' --data @connector.json http://127.0.0.1:8083/connectors/rag-cdc/config`. 비밀번호는 Connect 의 환경 변수에서 읽으므로 이 파일에 적지 않습니다.
 4. PIPE 배치의 환경 변수에 `LINEAGE_LAKE_BUCKET` 을 더합니다. 새벽 작업 `purge_lineage_lake` 가 답변 기록을 `answer_record.keep_days` 까지만 레이크에 둡니다. 다른 버킷과 같으면 거절합니다.
 
@@ -44,7 +44,7 @@ DB 가 바뀐 것을 Debezium 이 Kafka 로 보내고, Flink 작업 둘이 읽�
 ```
 # 두 이름이 모두 "state":"RUNNING" 이 아니면 알림
 docker compose exec -T jobmanager curl -s localhost:8081/jobs/overview
-# 토픽:조각:줄 수. 줄 수가 0 보다 크면 알림(토픽 · 위치 · 코드만 들어 있음)
+# 토픽:조각:끝 번호. 늘어나면 알림(보존이 지나 지워져도 줄지 않음. 토픽 · 위치 · 코드만 들어 있음)
 docker compose exec -T -e KAFKA_HEAP_OPTS=-Xmx128m kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic rag.dlq.v1
 ```
 
@@ -78,7 +78,7 @@ docker compose run --rm --no-deps -T jobmanager /opt/rag/rag_stream/history.sh I
 
 ## 6. 슬롯이 버려졌을 때
 
-`wal_status = 'lost'` 면 그 사이의 일을 이어 읽을 수 없습니다. `CONNECT_URL=http://127.0.0.1:8083 ADMIN_DATABASE_URL=… ./recover-slot.sh` 가 커넥터를 멈추고, 슬롯과 읽던 자리를 지우고, 첫 스냅샷부터 다시 읽게 합니다. Flink 작업은 그대로 둡니다. 중간에 멈추면 커넥터가 `STOPPED` 로 남으므로, 까닭을 고치고 **같은 명령을 다시** 돌립니다.
+`wal_status = 'lost'` 면 그 사이의 일을 이어 읽을 수 없습니다. `CONNECT_URL=http://127.0.0.1:8083 ADMIN_DATABASE_URL=… ./recover-slot.sh` 가 커넥터를 멈추고, 슬롯과 읽던 자리를 지우고, 첫 스냅샷부터 다시 읽게 합니다. 돌리기 전에 **두 주소가 같은 환경인지** 봅니다(슬롯 이름이 환경마다 같음). Flink 작업은 그대로 둡니다. 중간에 멈추면 커넥터가 `STOPPED` 로 남으므로, 까닭을 고치고 **같은 명령을 다시** 돌립니다.
 
 끊긴 사이에 들어와 멈춘 접수는 알려지지 않으므로 끝난 뒤 한 번 봅니다.
 
@@ -112,4 +112,5 @@ WHERE i.kind = 'ingest' AND i.created_at BETWEEN now() - interval '7 days' AND n
 - 토픽의 보존은 만들 때 정해져, 뒤에 `connector.json` 을 고쳐도 듣지 않습니다. 바꿀 때는 `docker compose exec -T -e KAFKA_HEAP_OPTS=-Xmx128m kafka /opt/kafka/bin/kafka-configs.sh --bootstrap-server kafka:9092 --alter --topic rag.cdc.audit.v1 --add-config retention.ms=259200000`(3일)처럼 합니다.
 - `/checkpoints/anomalies` 에도 세는 동안의 사용자 번호가 남습니다. 새 체크포인트가 생기면 앞의 것은 지워집니다. 이 볼륨은 서버 관리자만 봅니다.
 - 레이크에는 같은 줄이 두 번 있을 수 있습니다(커넥터나 Flink 가 갑자기 죽었다 켜질 때). 읽을 때 `(source_table, pk, lsn)` 으로 한 번만 셉니다.
+- 커넥터가 갑자기 죽었다 켜지면 같은 이상이 한 번 더 적힐 수 있습니다(마지막 1분의 줄을 다시 읽음).
 - 알림은 표에 적는 데까지입니다. Grafana 가 4절의 조회문으로 알리게 될 때까지 아무에게도 가지 않습니다.
