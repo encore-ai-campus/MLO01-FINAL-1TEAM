@@ -113,7 +113,8 @@ def _shown(keeper: Keeper, row: dict) -> dict:
 async def _one(conn, keeper: Keeper, conflict_id: UUID) -> dict:
     rows = await _read(conn, keeper, Sql(" AND a.assertion_id = $?", (conflict_id,)))
     if not rows:
-        raise ApiError(404, "NOT_FOUND", "충돌 쌍을 찾을 수 없습니다.")
+        ends = Sql("SELECT unnest(ARRAY[ka.subject_key, ka.object_key]) FROM knowledge_assertion ka WHERE ka.assertion_id = $? AND ", (conflict_id,)) + pair_row_sql("ka")
+        raise await keeper.refuse_unseen(conn, ends, ApiError(404, "NOT_FOUND", "충돌 쌍을 찾을 수 없습니다."))
     return rows[0]
 
 
@@ -145,12 +146,15 @@ def _open_to(keeper: Keeper) -> Sql:
 
 
 async def _sides(conn, keeper: Keeper, doc_ids: Sequence[str]) -> tuple[Side, Side]:
-    """잠근 두 문서(번호 순). 하나라도 볼 수 있는 현행이 아니거나 A급이면 422."""
-    await lock_documents(conn, doc_ids)
+    """잠근 두 문서(번호 순). 하나라도 볼 수 있는 현행이 아니거나 A급이면 422. 볼 수 없는 문서는 잠그지 않음: 누가 고치는 중이면 기다린 시간으로 있다는 것이 드러남."""
     sql, args = render(_DOCS_SQL, doc_ids=list(doc_ids), where=_open_to(keeper))
-    found = {row["doc_id"]: Side(row["doc_id"], row["title"], row["dept_owner"], row["security_level"], tuple(row["allowed_depts"])) for row in await conn.fetch(sql, *args)}
-    if len(found) != 2:
-        raise invalid("doc_ids", "볼 수 있는 현행 문서 둘을 고르세요.")
+    rows = await conn.fetch(sql, *args)
+    if len(rows) == 2:
+        await lock_documents(conn, doc_ids)
+        rows = await conn.fetch(sql, *args)
+    if len(rows) != 2:
+        raise await keeper.refuse_unseen(conn, Sql("SELECT unnest($?::text[])", (list(doc_ids),)), invalid("doc_ids", "볼 수 있는 현행 문서 둘을 고르세요."))
+    found = {row["doc_id"]: Side(row["doc_id"], row["title"], row["dept_owner"], row["security_level"], tuple(row["allowed_depts"])) for row in rows}
     return tuple(found[doc_id] for doc_id in sorted(found))
 
 

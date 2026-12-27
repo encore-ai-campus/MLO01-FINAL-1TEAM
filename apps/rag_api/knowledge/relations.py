@@ -97,7 +97,8 @@ async def _locked(conn, keeper: Keeper, assertion_id: UUID) -> dict:
         await conn.execute(LOCK_ROWS_SQL, _both(rows[0]))
         rows = await _relations(conn, keeper, wanted)
     if not rows:
-        raise ApiError(404, "NOT_FOUND", "관계를 찾을 수 없습니다.")
+        ends = Sql("SELECT unnest(ARRAY[ka.source_doc_id, ka.subject_key, ka.object_key]) FROM knowledge_assertion ka WHERE ka.assertion_id = $?", (assertion_id,))
+        raise await keeper.refuse_unseen(conn, ends, ApiError(404, "NOT_FOUND", "관계를 찾을 수 없습니다."), docs_sql(keeper.who))
     return rows[0]
 
 

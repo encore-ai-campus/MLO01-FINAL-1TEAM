@@ -24,6 +24,7 @@ TASK_KEPT_SQL = " AND EXISTS (SELECT FROM jsonb_array_elements_text(t.payload_js
 _WAITING = """ OR EXISTS (SELECT FROM document_version w WHERE w.doc_id = d.doc_id AND w.version_id::text = t.payload_json -> 'versions' ->> d.doc_id
                                        AND w.version_status = 'pending_review')"""
 _DECIDE_SQL = "UPDATE review_task SET status = $2, decided_by = $3, decision_note = $4, decided_at = now() WHERE task_id = $1"
+TASK_DOCS_OF = "SELECT jsonb_array_elements_text(t.payload_json -> 'docs') FROM review_task t WHERE t.task_id = $? AND t.task_type = ANY($?::text[])"
 
 
 def seen_sql(view: Viewer, depts: Depts = "all", today: date | None = None, *, waiting: bool = False) -> Sql:
@@ -58,7 +59,7 @@ async def read_task(conn, keeper: Keeper, task_id: UUID, seen: Sql, *, answering
         await lock_documents(conn, rows[0]["payload"]["docs"])
         rows = await read_tasks(conn, seen, wanted, Sql("FOR UPDATE OF t"))
     if not rows:
-        raise task_not_found()
+        raise await keeper.refuse_unseen(conn, Sql(TASK_DOCS_OF, (task_id, sorted(set(KIND_OF.values())))), task_not_found())
     return rows[0]
 
 

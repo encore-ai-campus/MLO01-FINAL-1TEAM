@@ -2,6 +2,7 @@
 import asyncio
 
 import pytest
+from feature_rules import feature_rules
 from integration_common import FakeEmbedder, keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from knowledge_common import CONFLICTS, DOCUMENTS, RELATIONS, uid, world
 
@@ -187,6 +188,51 @@ def test_a_department_opened_for_a_while_is_for_reading_only():
         assert (await w.call("hr", "GET", "/api/v1/documents/SLS-9"))[0] == 200
         for path in (f"{CONFLICTS}/{cid}/confirm", f"{CONFLICTS}/candidates/{task['task_id']}/reject"):
             assert await w.refused("hr", "POST", path) == (404, "NOT_FOUND")
+    go(steps)
+
+
+def test_calling_a_document_one_cannot_see_is_audited_and_looks_like_a_missing_one():
+    """문서 관리와 같은 규칙: 있는데 닫힌 문서마다 한 줄, 답은 없는 것과 같음."""
+    async def steps(w):
+        none = "00000000-0000-4000-8000-000000000001"
+        await w.publish("SLS-B", dept="SLS", allowed=["SLS"], extra="step_next: [SLS-1]\n")
+        await w.publish("SLS-A", dept="SLS", allowed=["SLS"])
+        await w.access("SLS-A", "A", "SLS")
+        assert await w.denied() == []
+
+        async def register(actor, *docs) -> tuple:
+            status, out = await w.call(actor, "POST", CONFLICTS, {"doc_ids": list(docs)})
+            return status, {key: value for key, value in out["error"].items() if key != "trace_id"}
+        missing = await register("hr", "CO-1", "NONE")
+        assert missing[0] == 422 and await w.denied() == []
+        assert await register("hr", "CO-1", "SLS-B") == await register("hr", "SLS-A", "SLS-B") == missing
+        assert await w.denied() == [("hr", "SLS-A", "grade_a_denied"), ("hr", "SLS-B", "dept_forbidden"), ("hr", "SLS-B", "dept_forbidden")]
+        assert await register("ceo", "CO-1", "SLS-A") == missing and await w.denied() == [("ceo", "SLS-A", "grade_a_denied")]  # 볼 수 있어도 지식에는 못 씀
+        # 고치는 중인 문서를 기다리지 않음: 기다린 시간으로 있다는 것이 드러남
+        async with w.owner.transaction():
+            await w.owner.execute("SELECT FROM document WHERE doc_id = 'SLS-B' FOR UPDATE")
+            assert await asyncio.wait_for(register("hr", "CO-1", "SLS-B"), 5) == missing
+        await w.denied()
+
+        cid = await w.register("CO-1", "SLS-B")
+        [step] = [r for r in (await w.call("admin", "GET", RELATIONS, doc_id="SLS-B"))[1]["relations"] if r["relation_type"] == "precedes"]
+        w.set(feature_permissions=feature_rules(("DEPT_MANAGER", "all", ["edit_dictionary", "review_knowledge"]), ("ADMIN", "all", ["review_knowledge", "edit_dictionary"])))
+        for method, path, body in (("PATCH", CONFLICTS + "/{}", {"clauses": ["", ""]}), ("POST", CONFLICTS + "/{}/confirm", None), ("POST", CONFLICTS + "/{}/revoke", {"reason": "x"})):
+            for actor in ("hr", "fin"):
+                assert await w.refused(actor, method, path.format(cid), body) == await w.refused(actor, method, path.format(none), body) == (404, "NOT_FOUND")
+                assert await w.denied() == [(actor, "SLS-B", "dept_forbidden")], path
+        for action in ("revoke", "restore"):
+            assert await w.refused("hr", "POST", f"{RELATIONS}/{step['assertion_id']}/{action}", {"reason": "x"}) == (404, "NOT_FOUND")
+            assert await w.refused("hr", "POST", f"{RELATIONS}/{none}/{action}", {"reason": "x"}) == (404, "NOT_FOUND")
+            assert await w.denied() == [("hr", "SLS-B", "dept_forbidden")], action
+        # 볼 수 있지만 맡지 않은 것은 감사가 아님
+        w.set()
+        open_pair = await w.register("CO-1", "SLS-1")
+        assert await w.refused("fin", "POST", f"{CONFLICTS}/{open_pair}/confirm") == (404, "NOT_FOUND") and await w.denied() == []
+        await w.access("SLS-1", "A", "SLS")
+        for actor in ("sls", "admin"):  # A급은 볼 수 있는 부서장에게도 지식에 없음
+            assert await w.refused(actor, "POST", f"{CONFLICTS}/{open_pair}/confirm") == (404, "NOT_FOUND")
+        assert await w.denied() == [("admin", "SLS-1", "grade_a_denied"), ("sls", "SLS-1", "grade_a_denied")]
     go(steps)
 
 

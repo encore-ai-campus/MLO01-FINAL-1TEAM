@@ -117,6 +117,13 @@ class World:
         return [{"action": r["action"], "actor": r["actor_user_id"], **json.loads(r["d"])} for r in await self.owner.fetch(
             "SELECT action, actor_user_id, detail_json::text AS d FROM auth_audit_log WHERE action = ANY($1::text[]) ORDER BY created_at, log_id", list(actions))]
 
+    async def denied(self) -> list[tuple]:
+        """남은 `acl_denied`: (사람, 문서, 까닭). 읽고 나면 비움."""
+        found = await self.audits("acl_denied")
+        assert all(a["via"] == "knowledge" and a["actor_role"] and a["trace_id"] for a in found), found
+        await self.owner.execute("ALTER TABLE auth_audit_log DISABLE TRIGGER USER; DELETE FROM auth_audit_log WHERE action = 'acl_denied'; ALTER TABLE auth_audit_log ENABLE TRIGGER USER")
+        return sorted((next(name for name in PEOPLE if uid(name) == a["actor"]), a["doc_id"], a["reason"]) for a in found)
+
     def set(self, **policies) -> None:
         """재시작 없이 바뀐 설정."""
         self.app.state.settings_snapshot = settings_snapshot(departments=self.app.state.settings_snapshot.departments, qa_departments=self.app.state.settings_snapshot.qa_departments, **policies)
