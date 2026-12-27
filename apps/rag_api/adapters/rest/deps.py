@@ -8,6 +8,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.documents_admin import ReasonValidationError
 from rag_api.documents.admin import Access
+from rag_api.settings.snapshot import request_departments
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pinned_active_pack
 from rag_shared.errors import ACCOUNT_403, NOT_ALLOWED
@@ -101,7 +102,8 @@ def doc_access(request: Request, ctx: AuthContext) -> Access:
     policy = upload_review_policy(request)
     who = request_reader(request, ctx)
     return Access(who, manage=granted(who, request_policy(request, "document_permissions").rules), review=granted(who, policy.review_rules),
-                  review_policy=policy, trace_id=trace_id(request), ip=client_ip(request))
+                  review_policy=policy, trace_id=trace_id(request), ip=client_ip(request),
+                  dept_names=request_departments(request) or {})
 
 
 def _check_dept(g: Granted) -> None:

@@ -49,11 +49,11 @@ async def close_candidates_between(conn, doc_ids: list[str], decision: Decision 
                        *decision, doc_ids, but)
 
 
-async def open_rechecks(conn, doc_id: str, *, only_off: bool = False) -> int:
+async def open_rechecks(conn, doc_id: str) -> int:
     """이 문서가 든 등록된 쌍마다 "다시 확인"을 하나 엶. 앞의 것이 답 없이 남아 있으면 닫고 새 판으로 다시 엶: 그대로 두면 옛 판이 적힌 할 일이라 보이지 않음.
-    상대가 현행이 아니거나 A급이면 열지 않음(돌아올 때 그 문서가 엶). `only_off` 는 꺼진 쌍만."""
+    상대가 현행이 아니거나 A급이면 열지 않음(돌아올 때 그 문서가 엶)."""
     sql, args = render(REGISTERED_PAIRS_SQL, doc_id=doc_id, derivable=derivable_sql(), other_derivable=derivable_sql("o"))
-    found = [row for row in await conn.fetch(sql, *args) if not (only_off and row["is_on"])]
+    found = await conn.fetch(sql, *args)
     if found:
         await close_rechecks(conn, [row["pair_id"] for row in found])
         await open_tasks(conn, CONFLICT_PAIR, [

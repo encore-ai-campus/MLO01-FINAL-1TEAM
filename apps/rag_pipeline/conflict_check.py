@@ -11,6 +11,7 @@ import logging
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import product
 from typing import Any, NamedTuple
 from uuid import UUID
 
@@ -145,24 +146,32 @@ def _places(chunk_id: str, text: str) -> list[Place]:
     return [Place(chunk_id, index, line) for index, line in enumerate(lines_of(text)) if line.values]
 
 
-def matches(chunks: Sequence[tuple[str, str]], near: Iterable[Mapping[str, Any]], weights: Weights, line_min: float, deadline: float) -> list[Match]:
-    """닮은 두 줄 가운데 같은 종류의 숫자가 하나도 안 겹치는 것 모두. `near` 는 조각의 차례 `n` 과 가까운 상대 조각."""
-    vectors: dict[Line, dict[str, float]] = {}
+@dataclass(frozen=True)
+class Scale:
+    """두 줄이 같은 일을 말하는지 재는 자와, 멈출 때."""
+    weights: Weights
+    line_min: float
+    deadline: float
+    vectors: dict[Line, dict[str, float]] = field(default_factory=dict)
 
-    def vector(line: Line) -> dict[str, float]:
-        if line not in vectors:
-            vectors[line] = weights.vector(line)
-        return vectors[line]
+    def vector(self, line: Line) -> dict[str, float]:
+        if line not in self.vectors:
+            self.vectors[line] = self.weights.vector(line)
+        return self.vectors[line]
+
+    def likeness(self, a: Line, b: Line) -> float:
+        return likeness(self.vector(a), self.vector(b))
+
+
+def matches(chunks: Sequence[tuple[str, str]], near: Iterable[Mapping[str, Any]], scale: Scale) -> list[Match]:
+    """닮은 두 줄 가운데 같은 종류의 숫자가 하나도 안 겹치는 것 모두. `near` 는 조각의 차례 `n` 과 가까운 상대 조각."""
     mine, theirs, found = [_places(*chunk) for chunk in chunks], {}, []
     for row in near:
-        _left(deadline)
+        _left(scale.deadline)
         if row["chunk_id"] not in theirs:
             theirs[row["chunk_id"]] = _places(row["chunk_id"], row["content"])
-        for a in mine[row["n"]]:
-            for b in theirs[row["chunk_id"]]:
-                kinds = a.line.differs_from(b.line)
-                if kinds and (score := likeness(vector(a.line), vector(b.line))) >= line_min:
-                    found.append(Match(score, kinds, a, row["doc_id"], b))
+        differing = [(kinds, a, b) for a, b in product(mine[row["n"]], theirs[row["chunk_id"]]) if (kinds := a.line.differs_from(b.line))]
+        found += [Match(score, kinds, a, row["doc_id"], b) for kinds, a, b in differing if (score := scale.likeness(a.line, b.line)) >= scale.line_min]
     return found
 
 
@@ -196,14 +205,15 @@ async def _answered(conn, deadline: float, doc_id: str) -> set:
     return answered
 
 
-async def _find(conn, upload: Upload, policy: DocumentConflicts, weights: Weights, deadline: float) -> Checked:
+async def _find(conn, upload: Upload, policy: DocumentConflicts, scale: Scale) -> Checked:
+    deadline = scale.deadline
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(_OTHERS_SQL, rules=RULES, doc_id=upload.doc_id, pack=upload.pack, derivable=derivable_sql(), current=current_predicate(today_kst()))
         others = {row["doc_id"]: row for row in await _fetch(conn, deadline, sql, *args) if share_readers(upload.access, row)}
         near = await _fetch(conn, deadline, _NEAR_SQL, [v if isinstance(v, str) else str(list(v)) for v in upload.vectors],
                             [row["current_version_id"] for row in others.values()], policy.chunk_similarity_min, NEAR_CHUNKS)
         answered = await _answered(conn, deadline, upload.doc_id)
-    found = best(await asyncio.to_thread(matches, upload.chunks, near, weights, policy.line_similarity_min, deadline), answered)
+    found = best(await asyncio.to_thread(matches, upload.chunks, near, scale), answered)
     hold = False
     if found and policy.on_upload == "hold":  # 올린 사람이 볼 수 없는 문서 때문에 검수로 가면 그런 문서가 있다는 것을 알게 됨
         who = await account_reader(conn, upload.uploader)
@@ -211,16 +221,16 @@ async def _find(conn, upload: Upload, policy: DocumentConflicts, weights: Weight
     return Checked({doc_id: (str(others[doc_id]["current_version_id"]), some) for doc_id, some in found.items()}, hold)
 
 
-async def check(conn, upload: Upload, policy: DocumentConflicts, weights: Weights, trace_id: str | None) -> Checked:
+async def check(conn, upload: Upload, policy: DocumentConflicts, weights: Weights) -> Checked:
     """게시 앞에서. 못 끝내도 올린 문서를 잃지 않음: `notify` 면 그대로 게시, `hold` 면 확인하지 못한 것이라 검수로."""
     if policy.on_upload == "off" or not upload.is_rule:
         return NOTHING
     try:
-        return await _find(conn, upload, policy, weights, time.monotonic() + CHECK_LIMIT_S)
+        return await _find(conn, upload, policy, Scale(weights, policy.line_similarity_min, time.monotonic() + CHECK_LIMIT_S))
     except (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, ConnectionError, JobError):  # 작업의 일시 오류
         raise
     except Exception as exc:  # noqa: BLE001
-        log.warning("부딪치는 조항 찾기를 끝내지 못함", exc_info=True, extra={"event": "conflict_check.not_finished", "trace_id": trace_id, "code": type(exc).__name__})
+        log.warning("부딪치는 조항 찾기를 끝내지 못함", exc_info=True, extra={"event": "conflict_check.not_finished", "code": type(exc).__name__})
         metrics.conflict_check_unfinished()
         return Checked(hold=policy.on_upload == "hold")
 
@@ -231,4 +241,4 @@ def upload_of(p, doc: Mapping[str, Any] | None, vectors: Mapping[str, Any], uplo
     access = doc or head
     return Upload(p.meta["doc_id"], p.meta["knowledge_pack"], access, [(c.chunk_id, c.content) for c in p.chunks],
                   [p.reuse.get(c.chunk_id) or vectors[c.embed_text] for c in p.chunks], uploader,
-                  p.meta["doc_type"] == RULES and derivable(access["security_level"]) and derivable(head["security_level"]))
+                  p.meta["doc_type"] == RULES and all(derivable(values["security_level"]) for values in (access, head)))

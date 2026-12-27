@@ -420,7 +420,7 @@ class Worker:
             job.convert_warnings = with_pii_left(converted, p.body)
             await self._embed(conn, p.compute, vectors)
             policy = await job_policy(conn, "document_conflicts", self.last_policy, job.trace_id)
-            conflicts = await conflict_check.check(conn, conflict_check.upload_of(p, doc, vectors, job.uploaded_by), policy, self.conflict_weights.now, job.trace_id)
+            conflicts = await conflict_check.check(conn, conflict_check.upload_of(p, doc, vectors, job.uploaded_by), policy, self.conflict_weights.now)
             if conflicts.hold and p.branch.kind in ("new_doc", "version_up"):
                 p = _for_review(p)
             if hook := self.hooks.get("before_publish"):
@@ -428,8 +428,7 @@ class Worker:
             try:
                 async with conn.transaction():
                     await self._publish(conn, job, p, state, vectors, order)
-                    if job.outcome == "done":
-                        await conflicts.open_tasks(conn, p.meta["doc_id"], uuid.UUID(p.version_id), p.meta["dept_owner"])
+                    await self._open_tasks(conn, job, p, conflicts)
                 return None
             except PlanChanged:
                 continue
@@ -557,6 +556,10 @@ class Worker:
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
         job.published = True
+
+    async def _open_tasks(self, conn, job: Claimed, p: Processed, conflicts: conflict_check.Checked) -> None:
+        if job.outcome == "done":  # 새 판을 넣지 않고 끝난 작업(건너뜀 · 실패)에는 가리킬 판이 없음
+            await conflicts.open_tasks(conn, p.meta["doc_id"], uuid.UUID(p.version_id), p.meta["dept_owner"])
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
         """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8)."""

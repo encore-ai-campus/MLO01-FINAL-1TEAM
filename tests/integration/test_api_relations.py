@@ -99,6 +99,18 @@ def test_what_is_hidden_and_who_may_enter():
     go(steps)
 
 
+def test_a_relation_of_a_grade_a_document_is_not_restored():
+    """A급 문서를 보는 전사 관리자도: 되살려도 답변에 쓰지 못하고, 내려온 뒤에 저절로 켜지지 않게 함."""
+    async def steps(w):
+        await w.publish("EXIT-1", dept="HR")
+        await w.publish("BUY-1", extra=LINKED)
+        path = f"{RELATIONS}/{(await _only(w))['assertion_id']}"
+        assert (await w.call("ceo", "POST", path + "/revoke", {"reason": "틀림"}))[0] == 200
+        await w.access("EXIT-1", "A", "HR")
+        assert await w.refused("ceo", "POST", path + "/restore") == (409, "SOURCE_UNAVAILABLE")
+    go(steps)
+
+
 def test_two_people_at_once_and_a_failed_audit():
     async def steps(w):
         await w.publish("EXIT-1", dept="HR")

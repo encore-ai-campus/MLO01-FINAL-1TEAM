@@ -68,7 +68,7 @@ async def _commit_acl_change(
         doc_id, new_level, new_depts, new_owner, new_disc,
     )
     if withheld(doc["security_level"]) and not withheld(new_level):
-        await open_rechecks(conn, doc_id, only_off=True)  # A급인 동안 꺼진 충돌 쌍은 저절로 켜지지 않으므로 담당자에게 물음
+        await open_rechecks(conn, doc_id)  # A급인 동안 꺼진 충돌 쌍은 저절로 켜지지 않으므로 담당자에게 물음
     detail: dict[str, Any] = {"doc_id": doc_id, **(extra_detail or {}), "before": before, "after": after, "trace_id": who.trace_id}
     if masked_reason is not None:
         detail["reason"] = masked_reason

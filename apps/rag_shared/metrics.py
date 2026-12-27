@@ -12,8 +12,7 @@ from contextvars import ContextVar
 from http import HTTPStatus
 
 from fastapi import FastAPI, Response
-from prometheus_client import (CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, disable_created_metrics,
-                               generate_latest, start_http_server)
+from prometheus_client import (CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, disable_created_metrics, generate_latest, start_http_server)
 from prometheus_client.core import GaugeMetricFamily
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -67,8 +66,7 @@ LAST_SUCCESS = _plain(Gauge, "pipeline_last_success_timestamp_seconds")
 SEARCH_SECONDS = _plain(Histogram, "rag_search_latency_seconds", buckets=LATENCY)
 QA_SECONDS = _plain(Histogram, "rag_qa_latency_seconds", buckets=LATENCY)
 EMBED_SECONDS = _plain(Histogram, "rag_embed_latency_seconds", buckets=LATENCY)
-STAGE_SECONDS = _labelled(Histogram, "rag_ke_stage_duration_seconds", "stage",
-                          ("embed", "versions", "keyword", "vector", "hydrate", "graph", "total"), buckets=LATENCY)
+STAGE_SECONDS = _labelled(Histogram, "rag_ke_stage_duration_seconds", "stage", ("embed", "versions", "keyword", "vector", "hydrate", "graph", "total"), buckets=LATENCY)
 # 찾는 데(이전 자료도) 걸린 시간이 `search_tuning.min_ms` 를 넘은 횟수: 넘은 만큼은 걸린 시간이 가려지지 않으므로, 늘면 그 값을 다시 재야 함
 SEARCH_OVER_MIN = _plain(Counter, "rag_search_over_min_total")
 SEARCH_FALLBACKS = _labelled(Counter, "rag_search_fallback_total", "reason", ("embedding", "vector", "keyword", "law", "graph"))

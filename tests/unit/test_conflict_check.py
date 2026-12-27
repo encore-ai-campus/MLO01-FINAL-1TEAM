@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from rag_pipeline.conflict_check import DOCS_PER_UPLOAD, LINES_PER_DOC, best, matches
+from rag_pipeline.conflict_check import DOCS_PER_UPLOAD, LINES_PER_DOC, Scale, best, matches
 from rag_shared.clause_numbers import Weights
 
 SOON = time.monotonic() + 600
@@ -11,7 +11,7 @@ SOON = time.monotonic() + 600
 
 def found(chunks, near, *, line_min=0.3, deadline=SOON):
     rows = [{"n": n, "chunk_id": chunk, "doc_id": doc, "content": text} for n, chunk, doc, text in near]
-    return matches([(f"MINE::v1::c{n:03}", text) for n, text in enumerate(chunks)], rows, Weights(), line_min, deadline)
+    return matches([(f"MINE::v1::c{n:03}", text) for n, text in enumerate(chunks)], rows, Scale(Weights(), line_min, deadline))
 
 
 def pairs(chosen):

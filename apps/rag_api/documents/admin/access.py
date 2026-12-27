@@ -1,6 +1,6 @@
 """문서 관리를 부른 사람의 권한: 보이는 문서, 할 수 있는 일, 검수 화면. 막힘의 감사도 여기서 남김."""
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, NamedTuple, get_args
 
 from rag_api.auth.context import AuthContext
@@ -37,6 +37,7 @@ class Access:
     review_policy: UploadReviewPermissions  # 자기가 올린 것의 승인 · 반려 금지
     trace_id: str
     ip: str | None = None
+    dept_names: Mapping[str, str] = field(default_factory=dict)  # 부서 코드 → 표시 이름
 
     @property
     def ctx(self) -> AuthContext:

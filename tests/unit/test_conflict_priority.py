@@ -51,6 +51,7 @@ def test_one_place_says_which_document_is_the_department_rule(a, b, rule):
     (ONLY_SALES, ONLY_CX, "department", {}, ("each_own", None)), (ONLY_SALES, ONLY_CX, "ask_owner", {}, ("each_own", None)),  # 함께 볼 부서가 없음: 세칙이면 독자적
     (side("A", "SLS", "SLS", "FIN"), side("B", "FIN", "FIN"), "department", {}, ("ask_owner", None)),                       # 하나라도 겹침
     (HR, side("HR-2", "HR"), "department", {"priority": "each_own"}, ("ask_owner", None)),                                 # 정한 뒤에 소관이 같아짐
+    (HR, side("HR-3", "HR", "HR"), "department", {"priority": "each_own"}, ("ask_owner", None)),                           # 한쪽이 부서 한정이어도
     (COMPANY, SALES, "department", {"priority": "each_own"}, ("document", "SLS-1"))])                                      # 정한 뒤에 한쪽이 전사 공통이 됨
 def test_the_priority_of_a_pair_wins_over_the_company_setting(a, b, default, stored, ruling):
     for sides in ((a, b), (b, a)):
