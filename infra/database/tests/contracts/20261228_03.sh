@@ -47,7 +47,7 @@ SET LOCAL ROLE rag_pipeline;
 SELECT pg_temp.expect(pg_temp.row(v), '') FROM (VALUES ('{}'::jsonb), ('{"slot": "salary_test", "kind": "served"}'), ('{"gate": {"passed": false}}'), ('{"content": "{\"a\": \"가\"}"}')) AS ok(v);
 SELECT pg_temp.expect(pg_temp.row(v), '23514') FROM (VALUES
     ('{"slot": "Ranking"}'::jsonb), ('{"slot": "a b"}'), ('{"version": 0}'), ('{"kind": "pickle"}'), ('{"content": "[1]"}'), ('{"content": "not json"}'), ('{"content": "{\"a\": 1, \"a\": 2}"}'),
-    ('{"sha256": "0000000000000000000000000000000000000000000000000000000000000000"}'), ('{"run": "x"}'), ('{"gate": {}}'), ('{"gate": {"passed": true}}'), ('{"gate": {"passed": true, "checks": []}}'), ('{"gate": {"passed": true, "checks": [{"ok": true}, {"ok": false}]}}'), ('{"gate": {"passed": true, "checks": [{}]}}'), ('{"gate": {"passed": "true"}}'), ('{"gate": []}'), ('{"trained_with": []}'),
+    ('{"sha256": "0000000000000000000000000000000000000000000000000000000000000000"}'), ('{"run": "x"}'), ('{"gate": {}}'), ('{"gate": {"passed": true}}'), ('{"gate": {"passed": true, "checks": []}}'), ('{"gate": {"passed": true, "checks": [{"ok": true}, {"ok": false}]}}'), ('{"gate": {"passed": true, "checks": [{}]}}'), ('{"gate": {"passed": true, "checks": [{"ok": "no"}]}}'), ('{"gate": {"passed": true, "checks": [{"ok": 0}]}}'), ('{"gate": {"passed": true, "checks": {"ok": true}}}'), ('{"gate": {"passed": "true"}}'), ('{"gate": []}'), ('{"trained_with": []}'),
     (jsonb_build_object('content', '{"a": "' || repeat('x', 1048576) || '"}'))) AS bad(v);
 DO $$ BEGIN EXECUTE pg_temp.row(); END $$;
 SELECT pg_temp.expect(pg_temp.row(), '23505');

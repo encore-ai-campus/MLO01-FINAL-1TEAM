@@ -72,7 +72,8 @@ def test_the_admin_hears_that_the_rule_answers_when_saving(monkeypatch):
 def test_a_row_without_the_checks_of_the_gate_cannot_be_put_in(monkeypatch):
     async def run():
         async with running(monkeypatch) as (owner, app, client, _):
-            for gate in ({"passed": True}, {"passed": True, "checks": []}, {"passed": True, "checks": [{"name": "leaks", "ok": True}, {"name": "recall", "ok": False}]}, {"passed": True, "checks": [{"name": "leaks"}]}, {"passed": True, "checks": ["ok"]}):
+            for gate in ({"passed": True}, {"passed": True, "checks": []}, {"passed": True, "checks": [{"name": "leaks", "ok": True}, {"name": "recall", "ok": False}]}, {"passed": True, "checks": [{"name": "leaks"}]}, {"passed": True, "checks": ["ok"]},
+                         {"passed": True, "checks": [{"ok": "아니오"}]}, {"passed": True, "checks": [{"ok": 0}]}, {"passed": True, "checks": [{"ok": None}]}, {"passed": True, "checks": {"ok": True}}):
                 with pytest.raises(asyncpg.CheckViolationError, match="chk_model_artifact_gate"):
                     await owner.execute(INSERT, "ranking", 1, "inline", "{}", ref("{}").sha256, "0" * 32, json.dumps(gate))
     asyncio.run(run())

@@ -29,9 +29,11 @@ CREATE TABLE IF NOT EXISTS public.model_artifact (
     sha256 TEXT NOT NULL,
     mlflow_run_id TEXT NOT NULL CONSTRAINT chk_model_artifact_run CHECK (mlflow_run_id ~ '^[0-9a-f]{32}$'),
     gate JSONB NOT NULL CONSTRAINT chk_model_artifact_gate CHECK (
-        coalesce(jsonb_typeof(gate) = 'object' AND jsonb_typeof(gate -> 'passed') = 'boolean' AND (gate -> 'passed' = 'false' OR (
-            jsonb_typeof(gate -> 'checks') = 'array' AND jsonb_array_length(gate -> 'checks') > 0
-            AND NOT jsonb_path_exists(gate, '$.checks[*] ? (!(@.ok == true))'))), false)),
+        coalesce(jsonb_typeof(gate) = 'object' AND jsonb_typeof(gate -> 'passed') = 'boolean' AND CASE
+            WHEN gate -> 'passed' = 'false' THEN true
+            WHEN jsonb_typeof(gate -> 'checks') = 'array' THEN jsonb_array_length(gate -> 'checks') > 0
+                AND jsonb_array_length(jsonb_path_query_array(gate, '$.checks[*] ? (@.ok == true)')) = jsonb_array_length(gate -> 'checks')
+        END, false)),
     trained_with JSONB NOT NULL CONSTRAINT chk_model_artifact_trained_with CHECK (jsonb_typeof(trained_with) = 'object'),
     registered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (slot, version),
