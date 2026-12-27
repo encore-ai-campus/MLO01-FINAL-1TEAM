@@ -8,7 +8,7 @@ from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
-from rag_shared.policy.protection import department_only
+from rag_shared.policy.protection import department_only, share_readers
 from rag_shared.policy_settings.answer_texts import AnswerTexts
 from rag_shared.policy_settings.document_conflicts import Priority
 from rag_shared.source_check import COMMON_DEPT
@@ -94,18 +94,13 @@ def can_be_each_own(a: Side, b: Side) -> bool:
     return a.dept_owner != b.dept_owner and COMMON_DEPT not in (a.dept_owner, b.dept_owner)
 
 
-def share_readers(a: Side, b: Side) -> bool:
-    """두 문서를 함께 볼 수 있는 부서가 있는지. 없으면 둘 다 지켜야 하는 사람이 없음."""
-    return not (a.closed and b.closed) or not set(a.allowed_depts).isdisjoint(b.allowed_depts)
-
-
 def rule_on(pair: Pair, default: Priority) -> Ruling:
     a, b = pair.sides
     if pair.priority == "document":
         return Ruling("document", pair.priority_doc_id)
     if pair.priority == "ask_owner":
         return Ruling("ask_owner")
-    if pair.priority == "each_own" and can_be_each_own(a, b) or pair.priority is None and not share_readers(a, b):
+    if pair.priority == "each_own" and can_be_each_own(a, b) or pair.priority is None and not share_readers(vars(a), vars(b)):
         return Ruling("each_own")
     if pair.priority == "each_own" and a.dept_owner == b.dept_owner:  # 정한 뒤에 소관이 같아짐
         return Ruling("ask_owner")

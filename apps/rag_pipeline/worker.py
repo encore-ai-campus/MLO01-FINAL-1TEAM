@@ -34,6 +34,7 @@ from rag_pipeline.config import (
     DEFAULT_WORKER_POLL_S,
     DEFAULT_WORKER_RETRY_DELAYS_S,
 )
+from rag_pipeline import conflict_check
 from rag_pipeline.convert_step import ConvertTurn, convert_original, with_pii_left
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
@@ -83,6 +84,8 @@ RETRY_DELAYS_S = DEFAULT_WORKER_RETRY_DELAYS_S  # 일시 오류 간격 · 횟수
 PLAN_RETRIES = DEFAULT_WORKER_PLAN_RETRIES      # 전제가 계속 바뀌면 이만큼 다시 계획한 뒤 TEMP:PLAN_CONFLICT
 POLL_S = DEFAULT_WORKER_POLL_S                  # 할 일이 없을 때 다시 보는 간격
 CODE = re.compile(r"(DATA|SKIP|TEMP|OPS):[A-Za-z0-9_:.\-]+")  # 결과의 error_message 에 적는 낱말(§4.6: 코드만, 본문 · 값 · 예외 글 없음)
+
+MANUAL_REVIEW = "manual_review"  # 검수 사유: 올린 사람의 권한이나 회사 설정 때문에 사람이 봄
 
 CLAIM_SQL = """
 SELECT j.job_id, j.doc_lineage_key FROM pipeline_job j
@@ -232,6 +235,12 @@ def _widened_since_intake(doc: Mapping[str, Any] | None, scope: Mapping[str, Any
     return not approval_scope_fits(doc, scope)
 
 
+def _for_review(p: Processed) -> Processed:
+    """게시할 판을 사람의 검수로 돌림."""
+    return replace(p, meta={**p.meta, "review_reason": MANUAL_REVIEW, "classification_method": "manual_frontmatter", "confidence_score": 1.0},
+                   branch=Branch("stage_pending"))
+
+
 @dataclass
 class Worker:
     pool: Any
@@ -252,6 +261,7 @@ class Worker:
     upload_review_policy: UploadReviewPermissions | None = None
     model: Model | None = None  # 이 프로세스의 임베딩 모델. 저장된 벡터의 모델과 견줌
     closed_gate: ClosedNotice = field(default_factory=ClosedNotice)  # main 이 한 프로세스의 워커들에 같은 것을 넘김
+    conflict_weights: conflict_check.ConflictWeights = field(default_factory=conflict_check.ConflictWeights)  # main 이 한 프로세스의 워커들에 같은 것을 넘김
     last_policy: dict = field(default_factory=dict)  # 마지막으로 검증을 통과한 정책 값. main 이 한 프로세스의 워커들에 같은 dict 를 넘김
 
     _restore_header = staticmethod(restore_header)
@@ -404,25 +414,22 @@ class Worker:
             if kind == "retire":
                 return "failed", "OPS:UNSUPPORTED_JOB", None
             if kind in ("new_doc", "version_up") and job.requires_review:
-                p = replace(
-                    p,
-                    meta={
-                        **p.meta,
-                        "review_reason": "manual_review",
-                        "classification_method": "manual_frontmatter",
-                        "confidence_score": 1.0,
-                    },
-                    branch=Branch("stage_pending"),
-                )
+                p = _for_review(p)
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
             job.convert_warnings = with_pii_left(converted, p.body)
             await self._embed(conn, p.compute, vectors)
+            policy = await job_policy(conn, "document_conflicts", self.last_policy, job.trace_id)
+            conflicts = await conflict_check.check(conn, conflict_check.upload_of(p, doc, vectors, job.uploaded_by), policy, self.conflict_weights.now, job.trace_id)
+            if conflicts.hold and p.branch.kind in ("new_doc", "version_up"):
+                p = _for_review(p)
             if hook := self.hooks.get("before_publish"):
                 await hook(conn, job, p)
             try:
                 async with conn.transaction():
                     await self._publish(conn, job, p, state, vectors, order)
+                    if job.outcome == "done":
+                        await conflicts.open_tasks(conn, p.meta["doc_id"], uuid.UUID(p.version_id), p.meta["dept_owner"])
                 return None
             except PlanChanged:
                 continue
@@ -526,7 +533,7 @@ class Worker:
                                state.current_version_id, start - timedelta(days=1))
             await demote_version_chunks(conn, doc_id, state.current_version_id)
         if state.pending_review_id is not None:  # 수동 검수 대기 경합은 보존 차단; 즉시 게시는 경계 계약 4.3대로 기존 대기 판 rejected 전환
-            policy = await self._upload_review_policy(conn, job) if pending and job.requires_review else None
+            policy = await self._upload_review_policy(conn, job) if review_reason == MANUAL_REVIEW else None
             if policy is not None and policy.block_overwrite_pending_review:
                 return await self._finish(conn, job, "failed", "DATA:PENDING_REVIEW_EXISTS", None)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
@@ -645,7 +652,7 @@ async def main() -> None:
     cfg = Config.from_env()
     reject_retired_env()
     tok, embedder = load_embedder(cfg)
-    # 배경 루프 다섯(watch_archives · watch_reservations · watch_noncurrent_chunks · watch_dictionary · watch_counts) + take_over 여유 하나(DEFAULT_DB_POOL_MAX_SIZE).
+    # 배경 루프 여섯(watch_archives · watch_reservations · watch_noncurrent_chunks · watch_dictionary · watch_counts · conflict_weights) + take_over 여유 하나(DEFAULT_DB_POOL_MAX_SIZE).
     pool = await asyncpg.create_pool(
         cfg.database_url,
         min_size=cfg.db_pool_min_size,
@@ -691,6 +698,8 @@ async def main() -> None:
             background.append(asyncio.create_task(watch_noncurrent_chunks(pool, period_s=cfg.reconcile_period_s)))
             background.append(asyncio.create_task(watch_dictionary(pool)))
             background += start_metrics(pool, cfg)
+            conflict_weights = conflict_check.ConflictWeights()
+            background.append(asyncio.create_task(conflict_weights.watch(pool)))
             last_policy: dict = {}
             closed_gate = ClosedNotice()
             await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
@@ -701,7 +710,7 @@ async def main() -> None:
                                           retry_delays_s=cfg.worker_retry_delays_s,
                                           archive_io_timeout_s=cfg.archive_io_timeout_s,
                                           convert_memory_bytes=cfg.convert_memory_mb << 20, model=Model.of(cfg), closed_gate=closed_gate,
-                                          last_policy=last_policy).loop(cfg.database_url, stop)
+                                          conflict_weights=conflict_weights, last_policy=last_policy).loop(cfg.database_url, stop)
                                    for n in range(cfg.worker_concurrency)))
         finally:
             for task in background:

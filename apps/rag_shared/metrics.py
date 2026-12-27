@@ -91,6 +91,7 @@ REFLECTED_SECONDS = _plain(Histogram, "rag_ingest_duration_seconds", buckets=REF
 MASKED = _labelled(Counter, "rag_ingest_masked_items_total", "kind", LABELS)
 SLOT_WAIT_SECONDS = _plain(Histogram, "rag_ingest_embed_slot_wait_seconds", buckets=SLOT_WAIT)
 RECONCILE_FOUND = _labelled(Counter, "rag_reconcile_diff_total", "kind", ("reservation", "noncurrent_chunks", "archive"))
+CONFLICT_CHECK_UNFINISHED = _plain(Counter, "rag_conflict_check_unfinished_total")  # 올린 문서와 부딪치는 조항 찾기를 끝내지 못함
 # DB 에서 읽은 수: 이름 → (지표, 라벨)
 _DB_COUNTS = {
     "queue": ("rag_ingest_queue_items", "status"),
@@ -136,7 +137,7 @@ _AUDIT = (AUDIT_EVENTS, AUDIT_FAILURES)
 PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, *_AUDIT)
 API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_OVER_MIN, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,
        QA_INSUFFICIENT, CITATIONS_DROPPED, LLM_SLOT_WAIT_SECONDS, FEEDBACK_RECEIVED, FEEDBACK_LINK_FAILURES, MODEL_INFO, MODEL_SHADOW, MODEL_SKIPPED)
-WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, MASKED, SLOT_WAIT_SECONDS, RECONCILE_FOUND, db_counts, unverified, *_AUDIT)
+WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, MASKED, SLOT_WAIT_SECONDS, RECONCILE_FOUND, CONFLICT_CHECK_UNFINISHED, db_counts, unverified, *_AUDIT)
 
 
 def registry(collectors: Iterable) -> CollectorRegistry:
@@ -337,6 +338,10 @@ def items_masked(counts: Mapping[str, int]) -> None:
     """게시하거나 검수로 넘긴 본문에서 가린 개인정보: 종류 → 수."""
     for kind, count in counts.items():
         _add(MASKED, kind, count)
+
+
+def conflict_check_unfinished() -> None:
+    _add(CONFLICT_CHECK_UNFINISHED)
 
 
 def embed_slot_waited(seconds: float) -> None:

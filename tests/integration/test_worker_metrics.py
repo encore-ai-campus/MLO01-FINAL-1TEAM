@@ -437,11 +437,11 @@ def test_no_connection_is_held_while_headers_are_read(with_pool, tok, test_dsn, 
 
 
 def test_jobs_go_on_while_every_background_loop_holds_a_connection(with_pool, tok, test_dsn):
-    """배경 루프 다섯이 연결을 하나씩 쥐어도, 놀던 워커(`take_over`)가 막히지 않고 새 작업을 가져감."""
+    """배경 루프 여섯이 연결을 하나씩 쥐어도, 놀던 워커(`take_over`)가 막히지 않고 새 작업을 가져감."""
     async def go(pool):
         store, stop = MemoryOriginalStore(), asyncio.Event()
         async with asyncpg.create_pool(test_dsn, min_size=1, max_size=DEFAULT_DB_POOL_MAX_SIZE) as shared:
-            held = [await shared.acquire() for _ in range(5)]
+            held = [await shared.acquire() for _ in range(6)]
             running = asyncio.create_task(make(shared, store, tok, poll_s=0.02).loop(test_dsn, stop))
             await asyncio.sleep(0.3)
             job = await upload(pool, store, doc("IT-FIN-886"), "IT-FIN-886")

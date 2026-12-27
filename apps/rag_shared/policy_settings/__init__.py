@@ -8,11 +8,14 @@ import json
 import logging
 import os
 from collections.abc import Callable, Iterable, Mapping
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from pydantic import BaseModel
 
+from rag_shared.account_state import usable
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
+from rag_shared.current_version import KST
 from rag_shared.policy.document_view import Reader, reader
 from rag_shared.policy_settings.account_permissions import DEFAULT_ACCOUNT_PERMISSIONS, AccountPermissions
 from rag_shared.policy_settings.admin_features import AdminFeatures
@@ -220,6 +223,15 @@ def role_policy(request) -> RolesPolicy:
 def request_reader(request, ctx: AuthContext) -> Reader:
     """이 요청의 요청자와 그 사람이 볼 수 있는 범위(APP · PIPE 공용)."""
     return reader(ctx, view_policy(request), role_policy(request))
+
+
+async def account_reader(conn, user_id) -> Reader | None:
+    """요청 밖에서(워커) 이 계정이 지금 볼 수 있는 범위. 쓸 수 없는 계정이면 None."""
+    row = await conn.fetchrow(f"SELECT upper(u.role) AS role, u.dept_code, u.extra_depts FROM user_account u WHERE u.user_id = $1 AND {usable('u')}", user_id)
+    if row is None:
+        return None
+    ctx = AuthContext(principal_type="user", user_id=user_id, status="ACTIVE", active_pack="", snapshot_at=datetime.now(KST), **row)
+    return reader(ctx, await read_policy(conn, "document_view_permissions"), await read_policy(conn, "roles"))
 
 
 async def read_policy(conn, key: str) -> BaseModel:

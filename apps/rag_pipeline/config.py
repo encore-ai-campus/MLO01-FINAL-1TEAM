@@ -12,7 +12,7 @@ from rag_shared.internal_http import normalize_internal_token
 
 
 DEFAULT_DB_POOL_MIN_SIZE = 1
-DEFAULT_DB_POOL_MAX_SIZE = 6  # 워커의 배경 루프 다섯(worker.main) + 할 일이 없는 워커의 `take_over` 하나. 모자라면 새 작업을 가져가는 일도 기다리므로 루프를 더하면 함께 늘림
+DEFAULT_DB_POOL_MAX_SIZE = 7  # 워커의 배경 루프 여섯(worker.main) + 할 일이 없는 워커의 `take_over` 하나. 모자라면 새 작업을 가져가는 일도 기다리므로 루프를 더하면 함께 늘림
 DEFAULT_S3_CONNECT_TIMEOUT_S = 5.0
 DEFAULT_S3_READ_TIMEOUT_S = 15.0
 DEFAULT_S3_IO_TIMEOUT_S = 30.0
