@@ -162,7 +162,7 @@ async def context(actor: AuthContext, policy) -> dict:
     app.state.settings_snapshot = settings_snapshot(departments={"FIN": "재무"})
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         seen = (await client.get("/api/v1/ui/context")).json()["workflow_capabilities"]
-        for later in ("can_change_roles", "features"):  # 올리기 · 검수의 값이 아님(뒤에 더한 칸)
+        for later in ("can_change_roles", "features", "can_open_review_tasks"):  # 올리기 · 검수의 값이 아님(뒤에 더한 칸)
             seen.pop(later)
     seen.pop("upload_rules")  # 모은 뒤에 생긴 칸. `test_upload_rules_for_screen` 이 봄
     return seen
