@@ -58,6 +58,7 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
+from rag_pipeline.store_move import check_recent_originals
 from rag_pipeline.worker_metrics import start_metrics
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs, metrics
@@ -642,6 +643,7 @@ async def main() -> None:
         stop = asyncio.Event()
         try:
             await check_store(original_store, timeout_s=cfg.s3_io_timeout_s)
+            await check_recent_originals(pool, original_store, timeout_s=cfg.s3_io_timeout_s)
             if archive_store is not None:
                 await check_store(archive_store, timeout_s=cfg.archive_io_timeout_s)
                 background.append(asyncio.create_task(

@@ -335,6 +335,14 @@ async def until(port: int, wanted) -> str:
             await asyncio.sleep(0.05)
 
 
+@pytest.fixture(autouse=True)
+def _one_db_for_many_stores(monkeypatch):
+    """이 파일의 시험은 DB 하나를 같이 쓰고 저장소는 시험마다 새것이라, 앞 시험이 게시한 판의 원본이 없음(워커는 그런 저장소로 뜨지 않음)."""
+    async def skip(*_, **__):
+        return None
+    monkeypatch.setattr(worker, "check_recent_originals", skip)
+
+
 def test_the_running_worker_answers_on_its_port(worker_env, with_pool, monkeypatch, caplog):
     store = MemoryOriginalStore()
     monkeypatch.setattr(worker, "build_original_store", lambda *args, **kwargs: store)

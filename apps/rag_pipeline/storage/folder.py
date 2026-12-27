@@ -94,13 +94,14 @@ class FolderStorage(Storage):
 
     # --- 쓰기 --------------------------------------------------------------------------------------------------
     def put(self, key: str, body: bytes | Path, sha256: str, *, media_type: str, tag: str | None = None,
-            notes: Mapping[str, str] | None = None, create_once: bool = False, lock_until: datetime | None = None) -> str | None:
+            notes: Mapping[str, str] | None = None, create_once: bool = False, lock_until: datetime | None = None,
+            keep: StoredVersion | None = None) -> str | None:
         """`media_type` 과 `notes` 는 둘 자리가 없어 버림(올린 이는 DB 의 접수 기록에 있음)."""
-        if lock_until is not None or create_once and self.versioned:
+        if lock_until is not None or (create_once if self.versioned else keep is not None):
             raise StorageRequestError("This folder cannot do that", definitive_put_failure=True, cause_name="Unsupported")
         began = monotonic()
         self._marker()
-        version_id = (tag or uuid.uuid4().hex) if self.versioned else sha256
+        version_id = (keep.version_id if keep else tag or uuid.uuid4().hex) if self.versioned else sha256
         final = self._version_path(key, version_id) if self.versioned else self._path(key)
         placing = False
         try:
@@ -108,6 +109,8 @@ class FolderStorage(Storage):
                 self._make_folder(final.parent)
                 if self.put_limit_s is not None and monotonic() - began > self.put_limit_s:
                     raise StorageTransientError("Write took too long", definitive_put_failure=True, cause_name="PutTooLate")
+                if keep:
+                    os.utime(temp, ns=(ns := (keep.modified - EPOCH) // timedelta(microseconds=1) * 1000, ns))
                 placing = True
                 if not self._place(temp, final, sha256, create_once):
                     return None
