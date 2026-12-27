@@ -128,7 +128,7 @@ def test_conflict_card_base_dept_and_visible_target(api, monkeypatch):
     기준 부서(질문자·지목)이고 상대를 볼 수 있는 현행 문서일 때만. T-PUB 본문이 짧아 R3 는 다른 시험이 보고 여기서는 통과로 둠."""
     monkeypatch.setattr("rag_api.qa.service.judge", lambda *a, **kw: Judged(False, 10))
     card = {"source_doc_id": "T-PUB", "target_doc_id": "T-HR", "target_title": "인사 규정", "clause_pair": "제1조 ↔ 제1조",
-            "priority_rule": "부서 최신 세칙 우선 적용"}  # 03B 3.2 의 다섯 필드만(엔진 안쪽 target_dept_owner 는 안 냄)
+            "priority_rule": "「인사 규정」(인사·노무 소관)의 기준을 우선 적용합니다.", "priority_doc_id": "T-HR"}  # DB 에 저장된 옛 글(priority_rule)은 쓰지 않음
 
     async def cards(client, email, question, doc_ids=("T-PUB",)):
         body = (await ask(client, email, question=question, doc_ids=list(doc_ids))).json()
@@ -304,7 +304,7 @@ def test_from_ojt_excludes_grade_a_across_search_doc_ids_graph_and_conflicts_wit
                 " condition_json, source_doc_id, evidence_version_id, security_level, allowed_depts, status)"
                 " VALUES ('precedes', 'T-PUB', 'T-PUB', 'T-HR-A', 'T-HR-A', '{}'::jsonb, 'T-PUB', $1, 'D', '{PUBLIC}', 'approved'),"
                 "        ('conflictsWith', 'T-PUB', 'T-PUB', 'T-HR-A', 'T-HR-A',"
-                "         '{\"clause_pair\":\"전사 제1조 ↔ 기밀 제1조\",\"priority_rule\":\"기밀 세칙 우선\"}'::jsonb,"
+                "         '{\"clause_pair\":\"제1조 ↔ 제1조\"}'::jsonb,"
                 "         'T-PUB', $1, 'D', '{PUBLIC}', 'approved')",
                 pub_vid
             )

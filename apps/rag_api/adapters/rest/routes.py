@@ -10,6 +10,7 @@ from rag_api.adapters.rest import (admin_audit, admin_documents, admin_ontology,
                                    admin_settings, laws, public, version_markdown)
 from rag_api.documents import service as documents  # noqa: F401
 from rag_api.feedback import review, service as feedback  # noqa: F401
+from rag_api.knowledge.routes import router as knowledge_router
 from rag_api.ontology_requests import router as ontology_requests_router
 
 router = APIRouter(prefix="/api/v1")
@@ -25,4 +26,5 @@ admin_router.include_router(admin_policies.router)  # 1.0 밖 정책 설정 2경
 admin_router.include_router(version_markdown.router)  # 1.0 밖 글로 바꾼 판 받기 1경로
 admin_router.include_router(admin_ontology_candidates.router)  # 1.0 밖 사전 후보 검수 4경로(정책 설정화 계획 2.1)
 admin_router.include_router(ontology_requests_router)  # 1.0 밖 부서 관리자 사전 변경 요청 3경로(계획 2.2, 빼기 쉽게 이 두 줄)
+admin_router.include_router(knowledge_router)  # 1.0 밖 지식 관계와 규정 충돌 쌍
 admin_router.include_router(accounts_router)  # 1.0 밖 계정 찾기와 바꾸기 4경로(빼기 쉽게 이 두 줄)

@@ -37,10 +37,16 @@ DOCUMENT_PRIVILEGES = {
                                      "source_org", "source_url"),
     ("chunk", "INSERT"): ("chunk_id", "doc_id", "version_id", "chunk_index", "section_path", "content", "tsv", "embedding", "concept_ids",
                           "applied_dict_version"),
-    ("knowledge_assertion", "SELECT"): ("assertion_id", "relation_type", "subject_key", "object_key", "evidence_version_id", "is_active"),
+    ("knowledge_assertion", "SELECT"): ("assertion_id", "relation_type", "subject_key", "object_key", "evidence_version_id", "is_active", "source_doc_id",
+                                        "source_type", "status", "approved_by", "approved_at", "created_at"),
     ("knowledge_assertion", "INSERT"): ("relation_type", "subject_key", "subject_name", "object_key", "object_name", "source_doc_id",
-                                        "evidence_version_id", "security_level", "allowed_depts", "source_type", "status"),
-    ("knowledge_assertion", "UPDATE"): ("status", "is_active"),
+                                        "evidence_version_id", "security_level", "allowed_depts", "source_type", "status", "is_active",
+                                        "approved_by", "approved_at"),
+    ("knowledge_assertion", "UPDATE"): ("status", "is_active", "approved_by", "approved_at"),
+    # 등록된 충돌 쌍이 든 문서면 "다시 확인"을 엶(`graph_sync`)
+    ("review_task", "SELECT"): ("task_type", "target_type", "target_id", "status"),
+    ("review_task", "INSERT"): ("task_type", "target_type", "target_id", "target_dept_owner", "reason", "payload_json"),
+    ("review_task", "UPDATE"): ("status", "decided_by", "decision_note", "decided_at"),
 }
 NUMBERED = tuple(f"{prefix}-" for prefix in ID_PREFIX.values())  # 업로드가 차례로 번호를 매기는 앞자리
 # 번호는 같은데 팩의 판을 가진 적이 없는 회사 문서와, 아직 게시되지 않은 업로드가 잡아 둔 번호. 접수 기록이 없는 판이 하나라도 있으면
@@ -133,7 +139,7 @@ async def _leave_other_document(run: Run, doc: PackDocument) -> None:
     run.state["other_documents"] = [*known, doc.doc_id]
     # shortcut: 앞서 넣은 문서의 머리말에는 연결이 남아 그 판을 되돌리면 다시 생김, 머리말을 고칠 권한이 생기면 함께 고침
     revoked = row_count(await run.conn.execute(
-        "UPDATE knowledge_assertion SET status = 'revoked', is_active = FALSE"
+        "UPDATE knowledge_assertion SET status = 'revoked', is_active = FALSE, approved_by = NULL, approved_at = NULL"  # 사람이 거둔 것과 가름: 회사가 올린 판에서는 켜짐
         " WHERE is_active AND evidence_version_id = ANY($1::uuid[]) AND $2 IN (subject_key, object_key)", [d.version_id for d in run.pack.docs], doc.doc_id))
     if revoked:
         run.state["revoked_links"] = run.state.get("revoked_links", {}) | {doc.doc_id: revoked}

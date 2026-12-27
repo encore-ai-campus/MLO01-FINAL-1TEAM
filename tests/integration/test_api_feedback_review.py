@@ -100,7 +100,7 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
                 "SELECT feedback_id FROM answer_feedback_2026_q4",
                 "DELETE FROM answer_feedback",
                 "DELETE FROM auth_audit_log",
-                "SELECT intake_id FROM document_intake",
+                "SELECT uploaded_by FROM document_intake",  # 접수의 다른 일곱 칸은 열림(증분 20261231_03)
             ):
                 with pytest.raises(asyncpg.InsufficientPrivilegeError) as exc:
                     await pool.fetch(statement)

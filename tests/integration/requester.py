@@ -10,6 +10,7 @@ from fastapi import Request
 from rag_api import main
 from rag_api.auth import context
 from rag_api.auth.context import AuthContext
+from rag_shared.account_state import granted_depts
 from rag_shared.auth_context import pinned_active_pack
 
 
@@ -18,11 +19,11 @@ async def requester(request: Request) -> AuthContext:
     pack = pinned_active_pack(request)
     if not login_id:
         return AuthContext(principal_type="anonymous", active_pack=pack, snapshot_at=datetime.now(UTC))
-    row = await state.pool.fetchrow("SELECT user_id, status, dept_code, extra_depts, role FROM user_account WHERE login_id = $1", login_id)
+    row = await state.pool.fetchrow(f"SELECT u.user_id, u.status, u.dept_code, u.extra_depts, u.role, {granted_depts('u')} AS granted_depts FROM user_account u WHERE u.login_id = $1", login_id)
     # DB 값은 소문자(v2.1), 요청자 정보는 API 표기(대문자). 인증 모듈이 하는 바꾸기와 같음
     status = "REVISION_REQ" if row["status"] == "revision_requested" else row["status"].upper()
     return AuthContext(principal_type="user", user_id=row["user_id"], status=status, dept_code=row["dept_code"],
-                       extra_depts=list(row["extra_depts"]), role=row["role"].upper(), active_pack=pack,
+                       extra_depts=list(row["extra_depts"]), granted_depts=list(row["granted_depts"]) if status == "ACTIVE" else [], role=row["role"].upper(), active_pack=pack,
                        snapshot_at=datetime.now(UTC))
 
 

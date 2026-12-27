@@ -141,6 +141,7 @@ def test_every_401_has_www_authenticate_and_other_errors_do_not(app):
 @pytest.mark.parametrize("exc, status", [
     (ConnectionRefusedError("연결 거부 내부 내용"), 503), (TimeoutError(), 503), (asyncpg.CannotConnectNowError("x"), 503),
     (asyncpg.TooManyConnectionsError("x"), 503), (asyncpg.PostgresConnectionError("x"), 503),
+    (asyncpg.AdminShutdownError("x"), 503), (asyncpg.CrashShutdownError("x"), 503),
     (asyncpg.UndefinedTableError("x"), 500)])  # SQL 오류는 연결 장애가 아니라 500
 def test_db_unavailable_is_503(app, caplog, exc, status):
     class DownPool:
@@ -214,7 +215,7 @@ def startup_runner(monkeypatch, create_app, *, on_started=None, llm_client=None)
         pool_calls.append(dsn)
         return Pool(kw)
 
-    async def no_op(*args):
+    async def no_op(*args, **kwargs):
         return {}
 
     async def no_snapshot(conn, *, current=None):

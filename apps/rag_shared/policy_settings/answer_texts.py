@@ -1,9 +1,9 @@
 """`system_setting('answer_texts')` — 검색 · 답변 · 원문 보기가 화면에 내는 안내 문구. 다음 요청부터 반영됨.
 
 기본값의 원문은 QA 기준서 v2.1(3.1 근거 부족, 3.2 협조 안내, 1.1 표준 양식 머리말, 3.3 시행 예정 · 면책)과 협업안내 v2.4 3.1절(개인 정보 안내 여섯).
-개인 정보 안내의 `default` 는 원문이 없어 백엔드가 정한 글이다. 안 적은 칸은 기본값으로 읽는다. 문구는 한 줄이고 HTML 이 아니라 글로만 그려진다.
+개인 정보 안내의 `default` 와 규정 충돌의 셋은 원문이 없어 백엔드가 정한 글이다. 안 적은 칸은 기본값으로 읽는다. 문구는 한 줄이고 HTML 이 아니라 글로만 그려진다.
 중괄호는 그 칸에 정해진 `{이름}` 만 받는다: 폭 지정(`{title:>9999999}`) 같은 채우기 문법이 요청마다 메모리를 쓰지 않게.
-DB CHECK(증분 20261227_08)와 판정이 같고 통합 시험이 견준다. 면책 부서가 있는 부서인지는 저장하는 API 가 본다.
+DB CHECK(증분 20261231_05)와 판정이 같고 통합 시험이 견준다. 면책 부서가 있는 부서인지는 저장하는 API 가 본다.
 근거 부족 문구에 "볼 수 없는 문서가 있다"는 뜻을 적으면 존재 은닉(QA 기준서 3.1)이 깨진다. 글의 뜻이라 막지 못한다.
 """
 import re
@@ -17,15 +17,16 @@ NOT_ONE_LINE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 TEXT_MAX = 500
 
 
-def _text(needed: str = "", *others: str):
+def _text(needed: str | tuple[str, ...] = (), *others: str):
     """한 줄 문구. `needed` 는 꼭 있어야 하는 `{이름}`, `others` 는 써도 되는 것."""
-    slots = [f"{{{name}}}" for name in (needed, *others) if name]
+    must = (needed,) if isinstance(needed, str) else needed
+    slots = [f"{{{name}}}" for name in (*must, *others)]
 
     def check(text: str) -> str:
         if text != text.strip() or NOT_ONE_LINE.search(text):
             raise ValueError("must be one line without surrounding whitespace")
-        if needed and slots[0] not in text:
-            raise ValueError(f"must contain {slots[0]}")
+        if missing := [slot for slot in slots[:len(must)] if slot not in text]:
+            raise ValueError(f"must contain {missing[0]}")
         rest = re.sub("|".join(map(re.escape, slots)), "", text) if slots else text
         if "{" in rest or "}" in rest:
             raise ValueError(f"braces may only be used for {', '.join(slots) or 'nothing here'}")
@@ -67,6 +68,11 @@ class AnswerTexts(PolicyModel):
     standard_template_header: _text("title") = (  # 인용에 공식 사규가 없을 때의 머리말. 인용한 첫 문서의 제목
         "현재 본 질문에 직접 해당하는 사내 공식 조항이 없어, 공공 표준 양식([{title}])을 기준으로 안내합니다.")
     scheduled_revision: _text("effective_from") = "[안내] 본 규정은 {effective_from} 시행 예정인 개정판 기준입니다."  # YYYY-MM-DD
+    # 규정 충돌: 우선하는 쪽이 있을 때, 정해지지 않았을 때(물어볼 부서의 이름들), 부서마다 따로 적용될 때
+    conflict_priority: _text("title", "dept_name") = "「{title}」({dept_name} 소관)의 기준을 우선 적용합니다."
+    conflict_ask_owner: _text("dept_names") = "어느 쪽을 따를지 정해지지 않았습니다. {dept_names}에 확인해 주세요."
+    conflict_each_own: _text(("title", "dept_name", "other_title", "other_dept_name")) = (
+        "「{title}」은(는) {dept_name}에, 「{other_title}」은(는) {other_dept_name}에 적용됩니다.")
     legal_disclaimer: LegalDisclaimer = LegalDisclaimer()
     personal_guides: PersonalGuides = PersonalGuides()
 

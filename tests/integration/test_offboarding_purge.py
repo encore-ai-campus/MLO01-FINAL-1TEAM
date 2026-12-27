@@ -1,6 +1,7 @@
 """퇴사자 폐기 `purge_offboarded` 를 실제 `rag_pipeline` 계정과 실제 저장소로: 지우면 안 되는 것이 그대로이고, 지워야 하는 것이 세 곳에서 모두 사라지며, 어디서 끊겨도 이어짐."""
 import asyncio
 import json
+from datetime import timedelta
 from uuid import UUID
 
 import asyncpg
@@ -17,6 +18,7 @@ from test_ingest_reservation_recovery import rustfs
 from rag_pipeline import batch_import
 from rag_pipeline.offboarding.values import MARK
 from rag_pipeline.storage import S3Storage, StorageAccessError, StorageTransientError
+from rag_shared.current_version import today_kst
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.policy_settings import DEFAULTS
 
@@ -275,6 +277,35 @@ def test_a_person_who_comes_back_during_the_run_stops_it(scene, monkeypatch):
         monkeypatch.setattr(walk.Run, "_one", comes_back)
         assert await k.purge() == (1, 1, 1)
         assert (await k.current("IT-FIN-702"))["pii_purged_at"] is None and (await k.record())["state"] == "open"
+    scene(go)
+
+
+@pytest.mark.parametrize("by_hand", [False, True], ids=["밤에 고름", "사람이 짚음"])
+@pytest.mark.parametrize(("was", "to", "told"), [("resigned", "on_leave", None), ("access_end_date_expired", "resigned", 31)])
+def test_a_cause_corrected_during_the_run_stops_it(scene, monkeypatch, was, to, told, by_hand):
+    """화면이 "지우지 않음" · "31일 뒤"라고 답한 뒤에는 한 건도 더 지우지 않고, 다음 밤도 그 말대로."""
+    async def go(k: Scene):
+        for n in (1, 2, 3):
+            await k.publish(f"IT-FIN-70{n}", f"## 제1조 (문의)\n{EMAIL}\n")
+        await k.person()
+        await k.account_event(40, reason=was)
+        await k.setting(reasons=[was, "resigned"] if was != "resigned" else [was])
+        await k.enabled()
+        from rag_pipeline.offboarding import walk
+        loop, real, answers = asyncio.get_running_loop(), walk.Run._one, []
+
+        async def corrected(self, item):
+            await real(self, item)
+            if not answers:
+                r = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
+                    k.s.admin.post(f"/admin/v1/accounts/{LEAVER}/deactivate", json={"cause": to}, headers={"x-actor": "admin"}), loop))
+                answers.append((r.status_code, r.json().get("personal_data_removal_on")))
+        with monkeypatch.context() as patched:
+            patched.setattr(walk.Run, "_one", corrected)
+            assert (await (k.pick(LEAVER) if by_hand else k.purge()))[1] == 1
+        assert answers == [(200, told and (today_kst() + timedelta(days=told)).isoformat())]
+        assert [bool((await k.current(f"IT-FIN-70{n}"))["pii_purged_at"]) for n in (1, 2, 3)] == [True, False, False]
+        assert await k.purge() == (0, 0, 0) and [bool((await k.current(f"IT-FIN-70{n}"))["pii_purged_at"]) for n in (2, 3)] == [False, False]
     scene(go)
 
 

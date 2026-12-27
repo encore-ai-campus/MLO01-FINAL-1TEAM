@@ -178,7 +178,7 @@ fi
 grep -F 'A job for a removed original is still open' <<<"$output"
 as_migrator "$undo_file"
 as_migrator "$undo_file"
-test "$(psql_fixture -c "SELECT string_agg(encode(sha256(convert_to(prosrc, 'UTF8')), 'hex'), ',' ORDER BY proname) FROM pg_proc WHERE oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_guard_pipeline_intake_link()'::regprocedure)")" = 2effe99cbd9c116ee638f31bf0c277b8298a6f47a132625318285ea1771ebfaf,c3d726ef346ae0809f73965655f8e6f198f1532e73597fe4d542046aed9eacca
+test "$(psql_fixture -c "SELECT string_agg(encode(sha256(convert_to(prosrc, 'UTF8')), 'hex'), ',' ORDER BY proname) FROM pg_proc WHERE oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_guard_pipeline_intake_link()'::regprocedure)")" = 2effe99cbd9c116ee638f31bf0c277b8298a6f47a132625318285ea1771ebfaf,1027657628b7dc086d75412cdfee488459992d9b05c472cfc9a83f459b8c5553
 test "$(psql_fixture -c "SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ($names)")" = 0
 test "$(psql_fixture -c "$names_only")" = dept_code,is_active
 as_migrator "$mig_file"

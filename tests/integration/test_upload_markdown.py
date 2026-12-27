@@ -1,10 +1,11 @@
 """올리기 → 검수 대기 → 바뀐 글 받기 → 고쳐 다시 올리기 → 승인 → 검색. 받은 글을 그대로 올렸을 때 서버가 넣은 값 때문에 거부되지 않아야 함."""
 import asyncio
 import json
+import re
 import uuid
 
 import pytest
-from fakes import TUNING, real_tokenizer_path
+from fakes import TUNING, real_tokenizer_path, settings_snapshot
 from formats_common import FILES, FIRST, FORM, SECOND, site
 from integration_common import FakeEmbedder
 from test_ingest_reservation_recovery import rustfs
@@ -198,4 +199,27 @@ def test_other_versions_are_not_given(on_site):
         assert (await markdown(s, doc_id, {"version_id": uuid.uuid4()})).status_code == 404
         assert (await markdown(s, "IT-FIN-999", version)).status_code == 404
         assert await audited(s, "doc_view") == []
+    on_site(go)
+
+
+def test_a_department_with_an_underscore_gets_a_number_that_takes_revisions(on_site):
+    """서버가 매긴 번호로 새 판을 올려 게시까지. 앞뒤 단계와 서식에도 같은 모양의 번호를 씀."""
+    async def go(s):
+        await s.owner.execute("INSERT INTO department (dept_code, default_name, layer_group, ad_group_name) VALUES ('CS_OPS', '고객 운영', 'common', 'grp_cs_ops')")
+        s.apps[0].state.settings_snapshot = settings_snapshot(departments={"CS_OPS": True})
+        s.contexts["ops"] = s.contexts["fin"].model_copy(update={"dept_code": "CS_OPS"})
+        doc_id, first = await converted(s, "docx", "ops", dept_owner="CS_OPS", allowed_depts="CS_OPS")
+        assert doc_id == "IT-CS_OPS-001"
+        text = (await markdown(s, doc_id, first, "ops")).text.replace(SECOND, FIXED)
+        await approve(s, doc_id, first)
+        text = re.sub(r"(?m)^effective_from:.*$", f"effective_from: 2026-12-10\nstep_next: [{doc_id}]\nrequired_form_id: STD-CS_OPS-001", text, count=1)
+        assert "required_form_id" in text
+        res = await s.upload("고침.md", text.encode(), "ops", mode="new_version", doc_id=doc_id)
+        assert res.status_code == 202, res.text
+        await s.run()
+        second = await s.version(doc_id)
+        if second["version_status"] == "pending_review":
+            await approve(s, doc_id, second)
+            second = await s.version(doc_id)
+        assert (second["doc_version"], second["version_status"]) == ("v1.1", "active")
     on_site(go)

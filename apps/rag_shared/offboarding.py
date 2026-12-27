@@ -8,7 +8,7 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
-from rag_shared.audit import AccountEvent
+from rag_shared.audit import EVER, AccountEvent, last_account_events
 from rag_shared.current_version import KST
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
 
@@ -60,3 +60,10 @@ async def removal_days(conn, policy: OffboardingPurge, events: Mapping[UUID, Acc
     """`closed` 는 꺼진 계정, `events` 는 계정마다 마지막으로 막거나 되살린 감사."""
     records = {row["user_id"]: row for row in await conn.fetch(RECORDED_SQL, closed)}
     return {user: removal_day(policy, events.get(user), records.get(user)) for user in closed}
+
+
+async def closing_reason(conn, user_id: UUID) -> str | None:
+    """꺼진 계정이 마지막으로 막힌 까닭. 모르거나 사람이 폐기로 짚은 계정이면 None."""
+    event = next(iter(await last_account_events(conn, EVER, [user_id])), None)
+    leave = last_leave(event, await conn.fetchrow(RECORDED_SQL, [user_id]))
+    return leave and leave.reason

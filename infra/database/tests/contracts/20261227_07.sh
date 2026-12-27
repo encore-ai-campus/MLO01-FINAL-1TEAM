@@ -3,6 +3,7 @@ set -euo pipefail
 container=$1 database=$2
 psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 -d "$database" "$@"; }
 mig_file="infra/database/migrations/v2.1/20261227_07_feature_permissions.sql"
+data_file="infra/database/proposals/v2.4/feature-permissions.data.sql"
 ours="'fn_check_setting_feature_permissions'"
 catalog() {
     psql_fixture -c "SELECT conname, pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass AND contype = 'c' ORDER BY conname"
@@ -91,7 +92,7 @@ if grep -F marker_value_4b8e <<<"$output"; then
     exit 1
 fi
 
-# 6. Waiting requests for a new grade B term get the department in front of the key; everything else keeps its key, and so does the
+# 6. The migration alone keeps every request: the release tool would refuse a changed row. With the separate file waiting requests for a new grade B term get the department in front of the key; everything else keeps its key, and so does the
 #    later of two long terms whose new keys are cut to the same 128 characters. Twice is the same.
 rows=$({
     printf '%s\n' 'BEGIN;'
@@ -106,13 +107,18 @@ FROM (VALUES ('concept_request', 'one', 'pending', 'B', '["HR"]'::jsonb), ('conc
              ('concept_request', repeat('y', 126) || 'a', 'pending', 'B', '["HR"]'), ('concept_request', repeat('y', 126) || 'b', 'pending', 'B', '["HR"]')) AS v(target_type, target_id, status, level, depts);
 SET LOCAL ROLE rag_db_migrator;
 SQL
-    cat "$mig_file" "$mig_file"
+    keys="SELECT md5(string_agg(t::text, ' ' ORDER BY task_id)) FROM public.review_task t;"
+    printf '%s\n' "$keys"
+    cat "$mig_file"
+    printf '%s\n' "$keys"
+    cat "$data_file" "$data_file"
     printf '%s\n' "SELECT string_agg(left(target_id, 8), ',' ORDER BY left(target_id, 8) COLLATE \"C\") || ' ' || max(length(target_id)) FROM public.review_task WHERE reason = 'contract_07';" 'ROLLBACK;'
-} | psql_fixture 2>/dev/null | tail -1)
-test "$rows" = 'HR five,HR one,HR xxxxx,HR yyyyy,five,four,six,three,two,yyyyyyyy 128'
+} | psql_fixture 2>/dev/null)
+test "$(head -1 <<<"$rows")" = "$(sed -n 2p <<<"$rows")"
+test "$(tail -1 <<<"$rows")" = 'HR five,HR one,HR xxxxx,HR yyyyy,five,four,six,three,two,yyyyyyyy 128'
 
 # 7. Migration history: every versioned file up to this one, read from the folder.
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261227_07 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261227_07 feature_permissions check per item, actions without a department, function grants, owner gate, stop on a stored wrong value, waiting grade B requests keyed by department, idempotent\n'
+printf 'PASS: 20261227_07 feature_permissions check per item, actions without a department, function grants, owner gate, stop on a stored wrong value, existing requests kept, keyed by department by the separate file, idempotent\n'

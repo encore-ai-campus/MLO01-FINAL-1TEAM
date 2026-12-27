@@ -12,6 +12,7 @@
 실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` · `restore` · `delete` 를 맡습니다.
 """
 import asyncio
+import json
 import logging
 import os
 import re
@@ -34,6 +35,7 @@ from rag_pipeline.config import (
     DEFAULT_WORKER_POLL_S,
     DEFAULT_WORKER_RETRY_DELAYS_S,
 )
+from rag_pipeline import conflict_check
 from rag_pipeline.convert_step import ConvertTurn, convert_original, version_warnings
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
@@ -72,6 +74,7 @@ from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
+from rag_shared.policy.document_view import Viewer, restored_view
 from rag_shared.processing import Branch, Processed, process_document, read_source
 from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
 from rag_shared.salary import tells_of_pay
@@ -87,6 +90,8 @@ RETRY_DELAYS_S = DEFAULT_WORKER_RETRY_DELAYS_S  # 일시 오류 간격 · 횟수
 PLAN_RETRIES = DEFAULT_WORKER_PLAN_RETRIES      # 전제가 계속 바뀌면 이만큼 다시 계획한 뒤 TEMP:PLAN_CONFLICT
 POLL_S = DEFAULT_WORKER_POLL_S                  # 할 일이 없을 때 다시 보는 간격
 CODE = re.compile(r"(DATA|SKIP|TEMP|OPS):[A-Za-z0-9_:.\-]+")  # 결과의 error_message 에 적는 낱말(§4.6: 코드만, 본문 · 값 · 예외 글 없음)
+
+MANUAL_REVIEW = "manual_review"  # 검수 사유: 올린 사람의 권한이나 회사 설정 때문에 사람이 봄
 
 CLAIM_SQL = """
 SELECT j.job_id, j.doc_lineage_key FROM pipeline_job j
@@ -126,7 +131,7 @@ class Claimed:
     job_type: str = "ingest"
     doc_id: str | None = None
     target_version_id: uuid.UUID | None = None
-    restore_payload: str | None = None
+    restore_payload: str | None = None  # 되돌리기의 요청. 올린 작업이면 올린 사람이 볼 수 있던 범위(`uploader_view`)
     requires_review: bool = False
     from_builder: bool = False  # 사규 빌더의 발행
     from_batch: bool = False  # 이관 명령
@@ -138,6 +143,11 @@ class Claimed:
     published: bool = False
     masked: Mapping[str, int] = field(default_factory=dict)  # 끝낸 판의 본문에서 가린 개인정보의 종류 → 수
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위(작업 행, 20261220_01). 배포 전에 예약된 작업은 None
+
+    def uploader_view(self) -> Viewer | None:
+        """접수한 때 올린 사람이 볼 수 있던 범위. 적지 않은 옛 접수면 None."""
+        stored = json.loads(self.restore_payload or "{}").get("uploader_view")
+        return restored_view(stored) if stored else None
 
     def reflected_s(self) -> float | None:
         """접수부터 게시까지(초). 게시한 작업이 아니면 None."""
@@ -166,12 +176,12 @@ def _pg_code(e: Exception) -> str | None:
     return None
 
 
-def _review(job: Claimed, meta: Mapping[str, Any]) -> Review:
+def _review(job: Claimed, p: Processed) -> Review:
     """판에 적을 분류. 이관 명령이 접수한 원본의 것만 믿음: 올린 파일에 같은 칸이 있어도 사람이 적은 머리말로 봄."""
-    method, confidence, reason = MANUAL, 1.0, "manual_review"
+    method, confidence, reason = MANUAL, 1.0, MANUAL_REVIEW
     if job.from_batch:
-        method, confidence, reason = AUTO, float(meta["confidence_score"]), meta.get("review_reason") or reason
-    return Review(method, confidence, reason if job.requires_review else None)
+        method, confidence, reason = AUTO, float(p.meta["confidence_score"]), p.meta.get("review_reason") or reason
+    return Review(method, confidence, reason if p.branch.kind == "stage_pending" else None)
 
 
 def _document_row(job: Claimed, meta: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -186,6 +196,11 @@ def _widened_since_intake(doc: Mapping[str, Any] | None, scope: Mapping[str, Any
     if doc is None or scope is None:
         return False
     return not approval_scope_fits(doc, scope)
+
+
+def _for_review(p: Processed) -> Processed:
+    """게시할 판을 사람의 검수로 돌림. 판에 적을 까닭은 `_review`."""
+    return replace(p, branch=Branch("stage_pending"))
 
 
 @dataclass
@@ -208,6 +223,7 @@ class Worker:
     upload_review_policy: UploadReviewPermissions | None = None
     model: Model | None = None  # 이 프로세스의 임베딩 모델. 저장된 벡터의 모델과 견줌
     closed_gate: ClosedNotice = field(default_factory=ClosedNotice)  # main 이 한 프로세스의 워커들에 같은 것을 넘김
+    conflict_weights: conflict_check.ConflictWeights = field(default_factory=conflict_check.ConflictWeights)  # main 이 한 프로세스의 워커들에 같은 것을 넘김
     last_policy: dict = field(default_factory=dict)  # 마지막으로 검증을 통과한 정책 값. main 이 한 프로세스의 워커들에 같은 dict 를 넘김
 
     _restore_header = staticmethod(restore_header)
@@ -357,15 +373,20 @@ class Worker:
                 job.convert_warnings = version_warnings(converted, p.meta["title"], p.body, p.pii_counts.get("salary", 0))
                 job.requires_review |= tells_of_pay(job.convert_warnings)  # 올린 사람이 누구든 사람이 본 뒤에 게시
             if kind in ("new_doc", "version_up") and job.requires_review:
-                p = replace(p, branch=Branch("stage_pending"))
+                p = _for_review(p)
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
             await self._embed(conn, p.compute, vectors)
+            policy = await job_policy(conn, "document_conflicts", self.last_policy, job.trace_id)
+            conflicts = await conflict_check.check(conn, conflict_check.upload_of(p, doc, vectors, job.uploader_view()), policy, self.conflict_weights.now)
+            if conflicts.hold and p.branch.kind in ("new_doc", "version_up"):
+                p = _for_review(p)
             if hook := self.hooks.get("before_publish"):
                 await hook(conn, job, p)
             try:
                 async with conn.transaction():
                     await self._publish(conn, job, p, state, vectors, order)
+                    await self._open_tasks(conn, job, p, conflicts)
                 return None
             except PlanChanged:
                 continue
@@ -430,7 +451,7 @@ class Worker:
         job.masked = p.pii_counts
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
-        review = _review(job, meta)
+        review = _review(job, p)
         this_quarter = quarter(datetime.now(KST))
         # 새 문서: 행을 넣고 잠금. 다른 쪽이 먼저 만들었으면 계획이 틀림(T5)
         if planned is None and not await insert_document(conn, _document_row(job, meta), this_quarter, review):
@@ -452,7 +473,7 @@ class Worker:
                                state.current_version_id, start - timedelta(days=1))
             await demote_version_chunks(conn, doc_id, state.current_version_id)
         if state.pending_review_id is not None:  # 수동 검수 대기 경합은 보존 차단; 즉시 게시는 경계 계약 4.3대로 기존 대기 판 rejected 전환
-            policy = await self._upload_review_policy(conn, job) if pending and job.requires_review else None
+            policy = await self._upload_review_policy(conn, job) if pending else None
             if policy is not None and policy.block_overwrite_pending_review:
                 return await self._finish(conn, job, "failed", "DATA:PENDING_REVIEW_EXISTS", None)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
@@ -477,6 +498,10 @@ class Worker:
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
         job.published = True
+
+    async def _open_tasks(self, conn, job: Claimed, p: Processed, conflicts: conflict_check.Checked) -> None:
+        if job.outcome == "done":  # 새 판을 넣지 않고 끝난 작업(건너뜀 · 실패)에는 가리킬 판이 없음
+            await conflicts.open_tasks(conn, p.meta["doc_id"], uuid.UUID(p.version_id), p.meta["dept_owner"])
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
         """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8)."""
@@ -572,7 +597,7 @@ async def main() -> None:
     cfg = Config.from_env()
     reject_retired_env()
     tok, embedder = load_embedder(cfg)
-    # 배경 루프 여섯(watch_archives · watch_reservations · watch_originals · watch_noncurrent_chunks · watch_dictionary · watch_counts) + take_over 여유 하나(DEFAULT_DB_POOL_MAX_SIZE).
+    # 배경 루프 일곱(watch_archives · watch_reservations · watch_originals · watch_noncurrent_chunks · watch_dictionary · watch_counts · conflict_weights) + take_over 여유 하나(DEFAULT_DB_POOL_MAX_SIZE).
     pool = await asyncpg.create_pool(
         cfg.database_url,
         min_size=cfg.db_pool_min_size,
@@ -619,6 +644,8 @@ async def main() -> None:
             background.append(asyncio.create_task(watch_noncurrent_chunks(pool, period_s=cfg.reconcile_period_s)))
             background.append(asyncio.create_task(watch_dictionary(pool)))
             background += start_metrics(pool, cfg)
+            conflict_weights = conflict_check.ConflictWeights()
+            background.append(asyncio.create_task(conflict_weights.watch(pool)))
             last_policy: dict = {}
             closed_gate = ClosedNotice()
             await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
@@ -629,7 +656,7 @@ async def main() -> None:
                                           retry_delays_s=cfg.worker_retry_delays_s,
                                           archive_io_timeout_s=cfg.archive_io_timeout_s,
                                           convert_memory_bytes=cfg.convert_memory_mb << 20, model=Model.of(cfg), closed_gate=closed_gate,
-                                          last_policy=last_policy).loop(cfg.database_url, stop)
+                                          conflict_weights=conflict_weights, last_policy=last_policy).loop(cfg.database_url, stop)
                                    for n in range(cfg.worker_concurrency)))
         finally:
             for task in background:

@@ -1,4 +1,4 @@
--- Undo of 20261231_06_document_entry: the audit guard goes back to the body of 20261229_01 and the intake link guard to that of 20261208_04.
+-- Undo of 20261231_06_document_entry: the audit guard goes back to the body of 20261231_05 and the intake link guard to that of 20261208_04.
 -- Before this: save close_removed = false in original_reconcile, wait until no pipeline_job row has job_type delete and no reserved or
 -- pending job came by builder or batch_import, then put the earlier images back in the order API, intake application, workers.
 -- Documents that were taken down stay down; an administrator brings them back. The setting rows, receipts and audit rows stay: an older
@@ -46,7 +46,7 @@ BEGIN
              'signup_revision_requested','signup_reject','acl_denied','doc_view','doc_approve','doc_reject','doc_abandon',
              'doc_unpublish','doc_verify','doc_extend','doc_expire','doc_reactivate','doc_acl_update',
              'doc_acl_rollback','doc_rollback','review_revoke','pack_switch',
-             'dict_update','relation_type_update','audit_log_view','policy_update','ojt_update','golden_export','qa_answer') OR NEW.action IS NULL THEN
+             'dict_update','relation_type_update','relation_update','dept_update','audit_log_view','policy_update','ojt_update','golden_export','qa_answer') OR NEW.action IS NULL THEN
             RAISE EXCEPTION 'Audit action is outside the API policy' USING ERRCODE = '42501';
         END IF;
     END IF;

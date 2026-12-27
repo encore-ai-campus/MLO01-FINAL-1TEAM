@@ -85,6 +85,7 @@ def test_the_link_waits_for_the_approval(on_site):
     async def go(s):
         template = await published(s, "표준", **TEMPLATE, effective_from="")
         got = await s.accepted("글.md", BODY.format("자사").encode(), "fin", **RULE, **PUBLISH | {"replaces_doc_id": template})
+        assert await s.owner.fetchval("SELECT restore_payload ? 'uploader_view' FROM pipeline_job")  # 부딪치는 규정을 찾을 때 봄
         await s.run()
         assert (await s.status(got["job_id"], "fin"))["status"] == "pending_review" and await replaced_by(s, template) is None
         v = await s.version(got["doc_id"])

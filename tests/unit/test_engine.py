@@ -17,11 +17,12 @@ from readers import default_reader
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import engine, pg_backend
 from rag_api.knowledge_engine.acl import access_filter, predicate
+from rag_api.knowledge_engine.conflict_priority import Pair, Side
 from rag_api.knowledge_engine.engine import KnowledgeEngine, build_graph_meta, expand, filter_graph, fuse
 from rag_api.knowledge_engine.pg_backend import PgKeywordIndex, PgLawIndex, PgVectorIndex
 from rag_api.knowledge_engine.ports import GraphEdge, IndexUnavailable, KeywordHit, LawRow, VectorHit
 from rag_api.knowledge_engine.term_stats import TermStats
-from rag_api.knowledge_engine.types import DiscoverHint, GraphItem, KeywordToken, RetrievalQuery
+from rag_api.knowledge_engine.types import DiscoverHint, GraphDoc, GraphItem, KeywordToken, RetrievalQuery
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
@@ -96,7 +97,7 @@ class FakePorts:
     """검색 포트 4종 + DocumentStore 가짜 묶음. 호출 기록을 `calls` / `hydrate_calls` 에 남깁니다."""
 
     def __init__(self, keyword_rows=(), vector_rows=(), rep_rows=(), *, law_kw=(), law_vec=(), edges=(),
-                 graph_docs=None, edge_sources=None, graph_targets=(None, None, None), visible_docs=None,
+                 graph_docs=None, edge_sources=None, graph_targets=None, visible_docs=None,
                  visible_graph_nodes=None, hidden_docs=None, discoverable=(), drop_chunk_ids=()):
         self.calls: dict[str, tuple] = {}
         self.versions = 0  # 볼 수 있는 현행 판의 수
@@ -111,7 +112,7 @@ class FakePorts:
         self._graph_docs = dict(graph_docs or {})
         self._edge_sources = ({e.source_doc_id: e.evidence_version_id for e in self._edges}
                               if edge_sources is None else dict(edge_sources))
-        self._graph_targets = ({}, {}, {}) if graph_targets == (None, None, None) else graph_targets
+        self._graph_targets = graph_targets or {}
         self._visible_docs = dict(visible_docs or {})
         self._visible_graph_nodes = set(visible_graph_nodes) if visible_graph_nodes is not None else None
         self._hidden_docs = dict(hidden_docs or {})
@@ -521,17 +522,20 @@ GRAPH_META = {  # engine.build_graph_meta 가 만든 모양(제목·소관 부�
     "workflow_name": "W", "current_step": 2,
     "prev_steps": [{"step": 1, "doc_id": "A", "required_form_id": "OLD"}],
     "next_steps": [{"step": 3, "doc_id": "B", "required_form_id": "F"}, {"step": 4, "doc_id": "HIDDEN"}],
-    "conflicts": [{"target_doc_id": "A", "clause_pair": "x", "priority_rule": "y"},
-                  {"target_doc_id": "B", "clause_pair": "x", "priority_rule": "y"},
-                  {"target_doc_id": "HIDDEN", "clause_pair": "x", "priority_rule": "y"}],
+    "conflicts": [{"target_doc_id": d, "clause_pair": "x ↔ y", "priority": "document", "priority_doc_id": "SRC"} for d in ("A", "B", "HIDDEN")],
 }
-VISIBLE = {"A": True, "B": False, "F": True, "OLD": False}  # 볼 수 있는 문서 → 현행 여부. HIDDEN 은 볼 수 없음
-OWNERS = {"A": "HR", "B": "FIN", "F": "OPS", "OLD": "OPS"}  # 볼 수 있는 문서 → 소관 부서
-GRAPH_TITLES = {"A": "a", "B": "b", "F": "f", "OLD": "old"}  # 볼 수 있는 문서 → 제목
+
+
+def seen(**docs) -> dict[str, GraphDoc]:
+    """볼 수 있는 문서: 번호=(현행 여부, 제목, 소관 부서)."""
+    return {doc_id: GraphDoc(*values, "C", ("ALL_EMP",)) for doc_id, values in docs.items()}
+
+
+SEEN = seen(SRC=(True, "src", "COMMON"), A=(True, "a", "HR"), B=(False, "b", "FIN"), F=(True, "f", "OPS"), OLD=(False, "old", "OPS"))  # HIDDEN 은 볼 수 없음
 
 
 def test_filter_graph_drops_invisible_refills_active_adds_source():
-    out = filter_graph("SRC", GRAPH_META, VISIBLE, OWNERS, GRAPH_TITLES)
+    out = filter_graph("SRC", GRAPH_META, SEEN)
     assert out == {
         "workflow_name": "W", "current_step": 2,
         # 서식 OLD 는 볼 수 있지만 현행이 아니어서 키만 빠짐
@@ -539,16 +543,15 @@ def test_filter_graph_drops_invisible_refills_active_adds_source():
         # 단계 B 는 현행이 아니어도 볼 수 있어 남음(is_active=false). 서식 F 는 현행이라 남음
         "next_steps": [{"step": 3, "doc_id": "B", "title": "b", "dept_code": "FIN", "required_form_id": "F",
                         "is_active": False, "source_doc_id": "SRC"}],
-        # 충돌은 상대가 현행일 때만: B(폐기)·HIDDEN 은 빠짐. 상대 제목과 소관 부서를 더함(qa R2)
-        "conflicts": [{"target_doc_id": "A", "target_title": "a", "clause_pair": "x", "priority_rule": "y",
-                       "source_doc_id": "SRC", "target_dept_owner": "HR"}],
+        # 충돌은 상대가 현행일 때만: B(폐기)·HIDDEN 은 빠짐
+        "conflicts": [Pair((Side("SRC", "src", "COMMON", "C", ("ALL_EMP",)), Side("A", "a", "HR", "C", ("ALL_EMP",))), ("x", "y"), "document", "SRC")],
     }
     assert "is_active" not in GRAPH_META["prev_steps"][0]  # 원본은 그대로
 
 
 def _graph_of(prev: list[tuple[int, str]], current: int, following: list[tuple[int, str]], conflicts=()) -> dict:
     return {"workflow_name": "W", "current_step": current, "prev_steps": [{"step": n, "doc_id": d} for n, d in prev], "next_steps": [{"step": n, "doc_id": d} for n, d in following],
-            "conflicts": [{"target_doc_id": d, "clause_pair": "x", "priority_rule": "y"} for d in conflicts]}
+            "conflicts": [{"target_doc_id": d, "clause_pair": None, "priority": None, "priority_doc_id": None} for d in conflicts]}
 
 
 @pytest.mark.parametrize("graph, hidden, numbers", [
@@ -559,16 +562,15 @@ def _graph_of(prev: list[tuple[int, str]], current: int, following: list[tuple[i
 ])
 def test_step_numbers_do_not_tell_that_a_document_is_hidden(graph, hidden, numbers):
     """시나리오 112줄 "존재 힌트라도 노출되면 치명적 Fail": 숨은 문서가 처음부터 없던 흐름도와 같은 번호."""
-    names = {doc: doc for doc in "PQRST" if doc not in hidden}
-    out = filter_graph("SRC", _graph_of(*graph), dict.fromkeys(names, True), names, names)
+    out = filter_graph("SRC", _graph_of(*graph), seen(**{doc: (True, doc, doc) for doc in "PQRST" if doc not in hidden}))
     assert ([s["step"] for s in out["prev_steps"]], out["current_step"], [s["step"] for s in out["next_steps"]]) == numbers
 
 
 def test_a_graph_with_nothing_left_is_no_graph():
-    assert filter_graph("SRC", _graph_of([(1, "P")], 2, [], ["C"]), {}, {}, {}) is None
-    out = filter_graph("SRC", _graph_of([(1, "P")], 2, [], ["C"]), {"C": True}, {"C": "HR"}, {"C": "c"})
+    assert filter_graph("SRC", _graph_of([(1, "P")], 2, [], ["C"]), {}) is None
+    out = filter_graph("SRC", _graph_of([(1, "P")], 2, [], ["C"]), seen(SRC=(True, "s", "FIN"), C=(True, "c", "HR")))
     assert (out["workflow_name"], out["current_step"], out["prev_steps"], len(out["conflicts"])) == ("", 1, [], 1)
-    p = FakePorts(edges=[edge("precedes", "SRC", "HIDDEN", source_doc_id="SRC", evidence_version_id=VER_1)], graph_docs={"SRC": "W"}, edge_sources={"SRC": VER_1}, graph_targets=({}, {}, {}))
+    p = FakePorts(edges=[edge("precedes", "SRC", "HIDDEN", source_doc_id="SRC", evidence_version_id=VER_1)], graph_docs={"SRC": "W"}, edge_sources={"SRC": VER_1})
     assert asyncio.run(p.engine().procedure_graph(["SRC"], default_reader(HR), today=D1, gate=Gate.READ, hops=5)) == []
 
 
@@ -577,14 +579,14 @@ def test_build_graph_meta_follows_the_refine_script_rules():
     precedes 양방향 넓이 우선, 앞 단계 번호는 가장 먼 앞 기준, 순환은 한 번만, 서식은 단계 문서의 requiresForm."""
     edges = [edge("precedes", "P2", "P1"), edge("precedes", "P1", "D"), edge("precedes", "X", "D"),
              edge("precedes", "D", "N1"), edge("precedes", "N1", "D"),  # 순환
-             edge("requiresForm", "N1", "FORM"), edge("conflictsWith", "D", "C", clause_pair="1 ↔ 2", priority_rule="r"),
+             edge("requiresForm", "N1", "FORM"), edge("conflictsWith", "D", "C", clause_pair="1 ↔ 2", priority_rule="옛 글", priority="ask_owner"),
              edge("conflictsWith", "OTHER", "D", clause_pair="z", priority_rule="z")]  # 다른 문서의 충돌은 그 문서 것
     assert build_graph_meta("D", "제목", edges, max_hops=5) == {
         "workflow_name": "제목 연계 절차", "current_step": 3,
         "prev_steps": [{"step": 1, "doc_id": "P2"}, {"step": 2, "doc_id": "N1", "required_form_id": "FORM"},
                        {"step": 2, "doc_id": "P1"}, {"step": 2, "doc_id": "X"}],
         "next_steps": [{"step": 4, "doc_id": "N1", "required_form_id": "FORM"}],
-        "conflicts": [{"target_doc_id": "C", "clause_pair": "1 ↔ 2", "priority_rule": "r"}]}
+        "conflicts": [{"target_doc_id": "C", "clause_pair": "1 ↔ 2", "priority": "ask_owner", "priority_doc_id": None}]}
     assert build_graph_meta("LONE", "t", edges, max_hops=5) is None  # 단계·충돌이 없으면 그래프 없음
     chain = [edge("precedes", f"S{i}", f"S{i + 1}") for i in range(8)]
     assert [s["doc_id"] for s in build_graph_meta("S0", "t", chain, max_hops=5)["next_steps"]] == ["S1", "S2", "S3", "S4", "S5"]
@@ -599,24 +601,24 @@ def test_procedure_graph_reads_targets_once_and_verifies_edge_sources():
         edge("precedes", "B", "HIDDEN", source_doc_id="SRC", evidence_version_id=VER_1),
         edge("requiresForm", "A", "OLD", source_doc_id="SRC", evidence_version_id=VER_1),
         edge("requiresForm", "B", "F", source_doc_id="SRC", evidence_version_id=VER_1),
-        edge("conflictsWith", "SRC", "A", source_doc_id="SRC", evidence_version_id=VER_1, clause_pair="x", priority_rule="y"),
-        edge("conflictsWith", "SRC", "B", source_doc_id="SRC", evidence_version_id=VER_1, clause_pair="x", priority_rule="y"),
-        edge("conflictsWith", "SRC", "HIDDEN", source_doc_id="SRC", evidence_version_id=VER_1, clause_pair="x", priority_rule="y"),
+        edge("conflictsWith", "SRC", "A", source_doc_id="SRC", evidence_version_id=VER_1, clause_pair="x ↔ y", priority="document", priority_doc_id="SRC"),
+        edge("conflictsWith", "SRC", "B", source_doc_id="SRC", evidence_version_id=VER_1, clause_pair="x ↔ y", priority="document", priority_doc_id="SRC"),
+        edge("conflictsWith", "SRC", "HIDDEN", source_doc_id="SRC", evidence_version_id=VER_1, clause_pair="x ↔ y", priority="document", priority_doc_id="SRC"),
         # 아래 두 명제는 원본 출처 재확인에서 걸러져야 함
         edge("precedes", "SRC", "STALE_EVIDENCE", source_doc_id="SRC", evidence_version_id=VER_2),
         edge("precedes", "SRC", "HIDDEN_SOURCE", source_doc_id="FORBIDDEN_SRC", evidence_version_id=VER_1),
     ]
     p = FakePorts(edges=edges, graph_docs={"SRC": "W"}, edge_sources={"SRC": VER_1},
-                  graph_targets=(VISIBLE, OWNERS, GRAPH_TITLES))
+                  graph_targets=SEEN)
     items = asyncio.run(p.engine().procedure_graph(["SRC", "NOPE"], default_reader(HR), today=D1, gate=Gate.READ, hops=5))
     expected_meta = {**GRAPH_META, "workflow_name": "W 연계 절차"}
-    assert items == [GraphItem("SRC", filter_graph("SRC", expected_meta, VISIBLE, OWNERS, GRAPH_TITLES))]
+    assert items == [GraphItem("SRC", filter_graph("SRC", expected_meta, SEEN))]
     doc_flt, doc_ids = p.calls["graph_docs"]
     assert doc_ids == ["SRC", "NOPE"] and "current_version_id" in predicate(doc_flt).text  # 요청 문서는 현행·열람 조건
     assert p.calls["verify_assertions"][0] == doc_flt  # 명제 원본 assertion_id 를 PG 원본에서 재확인
     t_ctx, t_packs, target_ids, target_today = p.calls["graph_targets"]
     assert (t_ctx, t_packs, target_today) == (default_reader(HR), ["base", "it_service"], D1)
-    assert target_ids == ["A", "B", "F", "HIDDEN", "OLD"]  # 단계·서식·충돌 상대를 한 번에(걸러진 명제 대상은 없음)
+    assert target_ids == ["A", "B", "F", "HIDDEN", "OLD", "SRC"]  # 단계·서식·충돌 상대와 충돌이 있는 문서 자신을 한 번에(걸러진 명제 대상은 없음)
 
 
 def test_graph_meta_skips_verify_assertions_when_no_edges_returned():
@@ -1060,7 +1062,7 @@ def test_derive_gate_propagates_across_retrieve_visible_docs_and_procedure_graph
         edges=edges,
         graph_docs={"SRC": "출처"},
         edge_sources={"SRC": ev},
-        graph_targets=({"STEP": True, "CONF": True}, {"STEP": "HR", "CONF": "HR"}, {"STEP": "단계", "CONF": "충돌"}),
+        graph_targets=seen(STEP=(True, "단계", "HR"), CONF=(True, "충돌", "HR")),
         visible_docs={"SRC": "B"},
     )
     eng = p.engine()

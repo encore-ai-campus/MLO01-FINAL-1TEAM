@@ -262,7 +262,7 @@ async def _seed_contract_corpus(conn) -> dict:
     await add_assertion("c15_bf1", "requiresForm", "C15-B", "C15-F1", "C15-B", versions["C15-B"]["v1.0"], "approved", True)
     await add_assertion("c15_f1_after", "precedes", "C15-F1", "C15-AFTER-FORM", "C15-F1", versions["C15-F1"]["v1.0"], "approved", True)
     await add_assertion("c15_conf1", "conflictsWith", "C15-A", "C15-CONF1", "C15-A", None, "approved", True,
-                        cond={"clause_pair": "제1조 vs 제2조", "priority_rule": "세칙 우선"})
+                        cond={"clause_pair": "제1조 ↔ 제2조"})
     await add_assertion("c15_conf2", "conflictsWith", "C15-CONF1", "C15-CONF2", "C15-CONF1", None, "approved", True,
                         cond={"clause_pair": "제2조 vs 제3조", "priority_rule": "연쇄금지"})
 
@@ -759,10 +759,10 @@ def test_contract_14_verify_assertions_blocks_revoked_inactive_grade_a_forged_an
                     GraphEdge("precedes", "SP-PUB", "SP-TIE-B", None, "SP-PUB", None, None),
                 ]
             if relation_type == "conflictsWith" and direction == "out" and "C15-A" in frontier:
-                # 정상 충돌 ID 의 cond(priority_rule) 를 위조 → PG 원본의 "세칙 우선" 으로 채택
+                # 정상 충돌 ID 의 cond 를 위조 → PG 원본의 조항 · 우선순위로 채택
                 return [
                     GraphEdge("conflictsWith", "C15-A", "C15-CONF1",
-                              json.dumps({"clause_pair": "위조", "priority_rule": "위조"}),
+                              json.dumps({"clause_pair": "위조 ↔ 위조", "priority": "ask_owner"}),
                               "C15-A", None, aids["c15_conf1"]),
                 ]
             return []
@@ -784,9 +784,7 @@ def test_contract_14_verify_assertions_blocks_revoked_inactive_grade_a_forged_an
         assert [s["doc_id"] for s in pub_items[0].meta["next_steps"]] == ["SP-HISTORY"]
 
         conf_items = await eng.procedure_graph(["C15-A"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=5)
-        assert [(c["target_doc_id"], c["priority_rule"]) for c in conf_items[0].meta["conflicts"]] == [
-            ("C15-CONF1", "세칙 우선")
-        ]
+        assert [(p.sides[1].doc_id, p.clauses, p.priority) for p in conf_items[0].meta["conflicts"]] == [("C15-CONF1", ("제1조", "제2조"), None)]
 
     run_ports(go)
 
@@ -803,7 +801,7 @@ def test_contract_15_relation_separation_precedes_forms_conflicts(run_ports):
             ("C15-C", None),
         ]
         # CONFLICTS_WITH 는 씨앗 1-hop 직접 조회만(C15-CONF1 → C15-CONF2 연쇄 차단)
-        assert [c["target_doc_id"] for c in meta["conflicts"]] == ["C15-CONF1"]
+        assert [p.sides[1].doc_id for p in meta["conflicts"]] == ["C15-CONF1"]
 
     run_ports(go)
 
@@ -830,7 +828,7 @@ def test_contract_16_graph_budget_cycles_and_batch_fairness(run_ports):
         fair_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_edges=4, graph_frontier_limit=2), waits=False).engine
         fair = await fair_eng.procedure_graph(["C16-S1", "C16-S2"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=5)
         by_src = {item.source_doc_id: [s["doc_id"] for s in item.meta["next_steps"]] for item in fair}
-        by_conf = {item.source_doc_id: [c["target_doc_id"] for c in item.meta["conflicts"]] for item in fair}
+        by_conf = {item.source_doc_id: [p.sides[1].doc_id for p in item.meta["conflicts"]] for item in fair}
         assert by_conf.get("C16-S1") == ["C16-S1-CONF"]
         assert "C16-S2-N1" in by_src.get("C16-S2", [])
         assert len(by_src.get("C16-S1", [])) >= 1

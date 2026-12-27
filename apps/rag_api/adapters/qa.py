@@ -25,7 +25,7 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
         max_question_chars=request_policy(request, "request_limits").qa_question_max_chars,
         history=request_policy(request, "qa_history"), review_cycle=request_policy(request, "document_review_cycle"),
         evidence=request_policy(request, "answer_evidence"), texts=request_policy(request, "answer_texts"),
-        tuning=request_policy(request, "search_tuning"), ranker=models.ranker(state, snapshot, "champion"))
+        tuning=request_policy(request, "search_tuning"), conflicts=request_policy(request, "document_conflicts"), ranker=models.ranker(state, snapshot, "champion"))
     trail = AnswerTrail()
     asked = trail_store.Asked(ctx.user_id, client_ip(request), request_policy(request, "answer_record").mode, snapshot,
                               models.ranker(state, snapshot, "shadow"))

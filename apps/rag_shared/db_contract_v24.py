@@ -56,9 +56,10 @@ FEATURES = {
     # accepts the 20261208_04 body, the 20261220_02 body (rag_app
     # policy_update/ojt_update/golden_export), the 20261225_02 body (rag_pipeline
     # doc_expire/builder_publish; also what the undo of 20261226_04 restores), the
-    # 20261226_04 body (rag_app qa_answer), the 20261227_06 body (rag_app without builder_publish) and the 20261229_01 body (rag_pipeline
-    # offboarding_purge and original_mark) and the 20261231_06 body (rag_pipeline doc_unpublish for a removed original), and the link guard
-    # its 20261231_06 body too (receipts of the builder and the import), so this image starts before and after each increment; drop the old digests once every database has the newest.
+    # 20261226_04 body (rag_app qa_answer), the 20261227_06 body (rag_app without builder_publish), the 20261229_01 body (rag_pipeline
+    # offboarding_purge and original_mark), the 20261231_05 body (rag_app relation_update and dept_update) and the 20261231_06 body (rag_pipeline
+    # doc_unpublish for a removed original), and the link guard its 20261231_06 body too (receipts of the builder and the import), so this image
+    # starts before and after each increment; drop the old digests once every database has the newest.
     "pipe-guards": {"rag_pipeline": """
         WITH expected(relation, trigger_name, proc, digests) AS (VALUES
             ('public.auth_audit_log'::regclass, 'trg_v21_guard_audit_action',
@@ -69,7 +70,8 @@ FEATURES = {
                    '530646f00a9f9f57ed7176996b25412e075d735fa03439948b764c179fee0e65',
                    '3fe0db8f045b1d739740c7727cddf05bb70403af5598cde03cd31155482a27d6',
                    'c3d726ef346ae0809f73965655f8e6f198f1532e73597fe4d542046aed9eacca',
-                   'ed937019e51d9c71b0c282554167876bc357400374c76d4cacb8615837d40ab4']),
+                   '1027657628b7dc086d75412cdfee488459992d9b05c472cfc9a83f459b8c5553',
+                   '39dda070ca13c9c0752c48316e2ea4d00bcc3a2aa8ce7bc5827e37bf84d9ee3b']),
             ('public.pipeline_job'::regclass, 'trg_pipeline_guard_intake_link',
              'public.fn_guard_pipeline_intake_link()'::regprocedure,
              ARRAY['2effe99cbd9c116ee638f31bf0c277b8298a6f47a132625318285ea1771ebfaf',

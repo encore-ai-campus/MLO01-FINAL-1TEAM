@@ -12,7 +12,9 @@ from urllib.parse import urlsplit
 from rag_shared.upload_formats import HEADER_KEY
 from rag_shared.version_header import REPLACES_KEY
 
-DOC_ID = re.compile(r"[A-Z0-9]+(?:-[A-Z0-9]+)*")  # 영문 대문자·숫자를 `-` 로 이음
+_ID_PART = "[A-Z0-9_]+"  # 부서 코드에 밑줄이 들 수 있음(18차 1절 2)
+DOC_ID = re.compile(f"{_ID_PART}(?:-{_ID_PART})*")  # 마디를 `-` 로 이음
+FORM_DOC_ID = re.compile(f"(IT|STD|BM)-{_ID_PART}-[0-9]{{3,}}")  # 화면이 머리말 없는 새 문서에 직접 넣은 ID 의 형식
 DOC_ID_MAX = 64  # document.doc_id VARCHAR(64)(DB 열 폭)
 DOC_VERSION_MAX = 32  # document_version.doc_version VARCHAR(32)(DB 열 폭)
 CHUNK_ID_MAX = 128  # chunk.chunk_id VARCHAR(128)(DB 열 폭)

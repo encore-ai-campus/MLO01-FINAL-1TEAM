@@ -9,9 +9,12 @@ from rag_pipeline.worker import Worker
 class FakeConn:
     def __init__(self, ids: list[uuid.UUID] | None = None):
         self.ids = list(ids or [])
+        self.revoked: set[uuid.UUID] = set()
         self.calls: list[tuple[str, tuple]] = []
 
     async def fetch(self, sql: str, *args):
+        if "FROM knowledge_assertion own" in sql:  # 등록된 충돌 쌍이 없음
+            return []
         self.calls.append((sql, args))
         rel_types, subj_keys, obj_keys, *_ = args
         assert len(self.ids) == len(rel_types)
@@ -21,6 +24,7 @@ class FakeConn:
                 "relation_type": rt,
                 "subject_key": sk,
                 "object_key": ok,
+                "is_active": aid not in self.revoked,
             }
             for aid, rt, sk, ok in zip(self.ids, rel_types, subj_keys, obj_keys)
         ]
@@ -63,6 +67,8 @@ def test_pg_graph_sync_inserts_via_unnest_returning_assertion_ids():
     assert "FROM unnest(" in insert_sql
     assert "RETURNING assertion_id, relation_type, subject_key, object_key" in insert_sql
     assert "SELECT u.relation_type, u.subject_key, u.subject_key, u.object_key, u.object_key," in insert_sql  # 이름 칸에도 문서 번호
+    conn.ids, conn.revoked = [a1, a2], {a1}  # 사람이 거둔 것은 거둔 채로 들어가고 그래프에 넣지 않음
+    assert [e.assertion_id for e in asyncio.run(PgGraphSync().sync_rule_edges(conn, head, vid, doc))] == [a2]
     rel_types, subj_keys, obj_keys, src_doc, ev_vid, sec, allowed = args
     assert rel_types == ["precedes", "requiresForm"]
     assert subj_keys == ["IT-FIN-001", "IT-FIN-001"]

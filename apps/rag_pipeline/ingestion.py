@@ -7,7 +7,6 @@ v2.2 세 표(16차 3절): 작업 `pipeline_job` 을 `reserved` 로 먼저 넣고
 반영(정제·마스킹·청크 분할·임베딩·게시)은 문서 처리 작업이 뒤에서 합니다. 여기서는 받기만 합니다.
 """
 import asyncio
-import re
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import asdict
@@ -41,11 +40,10 @@ from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
-from rag_shared.source_check import DOC_ID, security_level, validate_source
+from rag_shared.source_check import DOC_ID, FORM_DOC_ID, security_level, validate_source
 from rag_shared.source_header import HEADER_BLOCKS, header_pii, invalid, number_prefix, trial_number, with_header, write_replaces
 from rag_shared.workflow_policy import evaluate_upload, upload_review_policy  # 요청에 고정한 스냅샷의 값
 
-FORM_DOC_ID = re.compile(r"(IT|STD|BM)-[A-Z0-9_]+-[0-9]{3,}")  # 화면이 머리말 없는 새 문서에 직접 넣은 ID 의 형식
 SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type ← 문서 종류. 나머지는 같은 이름(15차 2절 5번)
 # 머리말 글 값 · 업로드 사유의 개인정보(15차 1절 2번, 16차 2절 #7): 치명적인 것은 입구에서 400, 연락처는 경고만.
 # 머리말의 특정 사람의 급여도 400(HEADER_BLOCKS). 머리말은 내용 해시에 들어가 가리지 않고, 사유는 가린 값만 감사(doc_upload)에 남김. 머리말의 검사는 source_header.header_pii
@@ -250,7 +248,8 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         return uploaded.stored(write_replaces(numbered, replaces) if replaces else numbered, rewritten=bool(written or replaces))
     job = await take_in(intake, lambda *stored: put_raw(request.app.state, *stored), Arrival(
         meta["doc_id"], assign, mode == "new", uploader, tid,
-        Reservation(str(uuid.uuid4()), source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope, source_format=source_format),
+        Reservation(str(uuid.uuid4()), source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope,
+                    source_format=source_format, uploader_view=who.reads),
         {"mode": mode, "reason": reason[:REASON_MAX], **(publishing.detail() if publishing is not None else {})}, audit.client_ip(request)), content)
     base = f"/admin/v1/ingestion/uploads/{job.job_id}"
     return {"job_id": job.job_id, "status": job.status, "doc_id": job.doc_id, "status_url": base, "events_url": f"{base}/events",

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.packs import PackListResponse, PackSwitchRequest, PackSwitchResponse, SyncDetails
+from rag_api.documents.admin.common import _conflict
 from rag_api.settings.pipe_sync import sync_pipe
 from rag_api.settings.snapshot import parse_gate_enforce, reload_app_snapshot
 from rag_api.shared.reasons import check_reason
@@ -190,27 +191,12 @@ async def switch_active_pack(
                 evals = await conn.fetch(_LATEST_EVALS_SQL, target, criteria.evaluation_days)
                 gate = evaluate_pack_gate(evals, enforce=enforce, criteria=criteria)
                 if not gate.security_ok:
-                    raise ApiError(
-                        409,
-                        "CONFLICT",
-                        "보안 검증(ACL 누수 또는 법령 혼입)에 위반된 팩으로는 전환할 수 없습니다.",
-                        {"reason": gate.failure_code},
-                    )
+                    raise _conflict(gate.failure_code, "보안 검증(ACL 누수 또는 법령 혼입)에 위반된 팩으로는 전환할 수 없습니다.")
                 if not gate.quality_ok:
                     if enforce:
-                        raise ApiError(
-                            409,
-                            "CONFLICT",
-                            "검증 게이트 강제 모드에서는 평가 기준을 충족하지 못한 팩으로 전환할 수 없습니다.",
-                            {"reason": gate.failure_code},
-                        )
+                        raise _conflict(gate.failure_code, "검증 게이트 강제 모드에서는 평가 기준을 충족하지 못한 팩으로 전환할 수 없습니다.")
                     if body.reason is None:
-                        raise ApiError(
-                            409,
-                            "CONFLICT",
-                            "최근 검증 기준을 충족한 평가 결과가 없어 강제 전환 사유가 필요합니다.",
-                            {"reason": gate.failure_code},
-                        )
+                        raise _conflict(gate.failure_code, "최근 검증 기준을 충족한 평가 결과가 없어 강제 전환 사유가 필요합니다.")
                 forced = not gate.quality_ok
                 masked_reason, warnings = check_reason(body.reason, pii_block)
 

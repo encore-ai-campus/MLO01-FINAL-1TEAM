@@ -1,6 +1,6 @@
 -- How a document enters: publishing from the rule builder, the import of an old shared folder, and an original that was removed outside the service.
 -- 1. public.v21_guard_audit_action: rag_pipeline may also write doc_unpublish, only without an actor or a target person, with trigger =
---    original_removed and the document number (the worker takes down a document whose original is gone, reply 16 line 172). The other rows are those of 20261229_01.
+--    original_removed and the document number (the worker takes down a document whose original is gone, reply 16 line 172). The other rows are those of 20261231_05.
 -- 2. public.fn_guard_pipeline_intake_link: a reserved job may also be linked to a receipt that came by the builder (source_type builder, too)
 --    or by the import command. Every other condition stays as in 20261208_04. The lineage of an imported document is its document number.
 -- 3. CHECK constraints for three setting keys: original_reconcile, auto_classify, builder_limits. Same judgement as the models in
@@ -61,7 +61,7 @@ BEGIN
              'signup_revision_requested','signup_reject','acl_denied','doc_view','doc_approve','doc_reject','doc_abandon',
              'doc_unpublish','doc_verify','doc_extend','doc_expire','doc_reactivate','doc_acl_update',
              'doc_acl_rollback','doc_rollback','review_revoke','pack_switch',
-             'dict_update','relation_type_update','audit_log_view','policy_update','ojt_update','golden_export','qa_answer') OR NEW.action IS NULL THEN
+             'dict_update','relation_type_update','relation_update','dept_update','audit_log_view','policy_update','ojt_update','golden_export','qa_answer') OR NEW.action IS NULL THEN
             RAISE EXCEPTION 'Audit action is outside the API policy' USING ERRCODE = '42501';
         END IF;
     END IF;
