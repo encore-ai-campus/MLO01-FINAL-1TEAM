@@ -10,13 +10,13 @@ from rag_api.contracts.policies import PolicyListResponse, PolicyUpdateRequest, 
 from rag_api.settings import policies
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
-from rag_shared.errors import error_responses
+from rag_shared.errors import ACCOUNT_403, error_responses
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy_settings import request_reader
 
 router = APIRouter()
 PolicyKeyPath = Annotated[PgText, Path(min_length=1, max_length=64)]
-_403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: "
+_403 = ACCOUNT_403 + " · ROLE_REQUIRED: "
 
 
 async def _policy_reader(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> Reader:

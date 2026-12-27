@@ -247,6 +247,7 @@ def _setup_pipeline_lifespan(env, pool: _StubPool) -> None:
     env.setattr(pipeline_main.asyncpg, "create_pool", create_pool)
     env.setattr(pipeline_main, "create_limiter", fake_limiter)
     env.setattr(pipeline_main, "load_pipe_snapshot", fake_snapshot)
+    env.setattr(pipeline_main, "check_readable", verify)
 
 
 def test_pipeline_app_lifespan_checks_original_store_with_timeout(env):

@@ -1,4 +1,6 @@
 """Exercise the web authentication interface without a live database."""
+from datetime import date
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
@@ -6,6 +8,9 @@ import pytest
 from asgi_client import request
 from rag_api.main import create_app
 from rag_api.auth.login import COOKIE, throttled
+from rag_shared import account_state
+
+pytestmark = pytest.mark.usefixtures("open_accounts")
 
 ORIGIN = "https://work.example"
 PAYLOAD = {"identifier": "employee01", "password": "a-password"}
@@ -91,6 +96,15 @@ def test_authenticated_cookie_passes_through_auth_resolver_and_fails_closed(app,
     assert failed.status_code == 503
     assert failed.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
     assert "synthetic" not in failed.text
+
+
+def test_an_expired_person_can_still_log_out(app, monkeypatch):
+    request(app, "POST", "/api/v1/auth/login", json=PAYLOAD, headers={"Origin": ORIGIN})
+    headers = {"Cookie": f"{COOKIE}={TOKEN}", "Origin": ORIGIN}
+    monkeypatch.setattr(account_state, "read_account", AsyncMock(return_value={"approved": True, "expired": True, "access_end_date": date(2027, 1, 1)}))
+    stopped = request(app, "GET", "/api/v1/ui/context", headers=headers)
+    assert (stopped.status_code, stopped.json()["error"]["code"]) == (403, "ACCOUNT_EXPIRED")
+    assert request(app, "POST", "/api/v1/auth/logout", headers=headers).status_code == 204
 
 
 def test_application_status_does_not_issue_session(app):

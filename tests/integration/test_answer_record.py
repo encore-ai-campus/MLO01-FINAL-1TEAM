@@ -520,7 +520,7 @@ def test_a_document_that_closed_is_not_sent_to_the_llm(app_account, changes, sen
 PERSON = "UPDATE user_account SET {} WHERE login_id = '" + LOGIN["fin"] + "'"
 
 
-@pytest.mark.parametrize("change", ["status = 'inactive'", "dept_code = 'HR'", "role = 'employee'", "extra_depts = '{SLS}'"])
+@pytest.mark.parametrize("change", ["status = 'inactive'", "access_end_date = '2020-01-01'", "dept_code = 'HR'", "role = 'employee'", "extra_depts = '{SLS}'"])
 @pytest.mark.parametrize("when", ["before_sending", "after_the_answer", "llm_failed"])
 def test_a_person_whose_rights_changed_gets_no_answer(app_account, change, when):
     """설계 61줄 "요청 중 권한 회수": 계정이 중지되거나 역할 · 주 부서 · 겸직이 바뀌면 근거가 닫힌 것과 똑같이. 문서는 그대로 C급이라 사람만 가림."""

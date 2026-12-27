@@ -9,6 +9,8 @@ from test_ingestion import DOC, URL, make_app
 from rag_pipeline.auth import https_origin
 from rag_shared.auth_context import LOCAL_SESSION_COOKIE
 
+pytestmark = pytest.mark.usefixtures("open_accounts")
+
 ORIGIN = "https://web.example.test"
 COOKIE = f"{LOCAL_SESSION_COOKIE}={'a' * 43}"
 ACCOUNT = {"user_id": str(UUID(int=1)), "dept_code": "FIN", "extra_depts": [], "role": "dept_manager"}
@@ -71,6 +73,11 @@ def test_credentials_and_csrf_are_checked_before_calling_app(connect_app):
     (httpx.Response(200, json={**ACCOUNT, "role": "unrecognized"}), 403),  # 회사가 만든 역할일 수 있음. 어느 규칙에도 없으면 아무것도 못 함
     (httpx.Response(200, json={**ACCOUNT, "role": "not a role"}), 503),
     (httpx.Response(200, json={"role": "admin"}), 503),
+    (httpx.Response(403, json={"error": {"code": "ACCOUNT_EXPIRED", "message": "m", "trace_id": "t"}}), 403),
+    (httpx.Response(403, json={"error": {"code": "ACCOUNT_INACTIVE", "message": "m", "trace_id": "t"}}), 403),
+    (httpx.Response(403, json={"error": {"code": "INVALID_ORIGIN", "message": "m", "trace_id": "t"}}), 503),
+    (httpx.Response(403, json={"error": "ACCOUNT_EXPIRED"}), 503),
+    (httpx.Response(403, text="blocked by a proxy"), 503),
     (httpx.Response(302, headers={"Location": "https://other.example.test"}), 503),
 ])
 def test_expired_denied_or_invalid_app_session(connect_app, reply, status):

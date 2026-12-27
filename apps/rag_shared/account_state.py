@@ -1,0 +1,96 @@
+"""계정의 지금 상태를 묻는 말, 그리고 끝난 계정의 요청을 막는 문(23차 64 ~ 75줄, 18차 68 · 69줄).
+
+비슷해 보이지만 다른 물음이라 나눠 두고, 묻는 자리는 모두 여기 것을 부른다. 인자 `u` 는 `user_account` 의 별칭.
+
+- `approved`: 고칠 수 있는 계정인지. 종료일은 안 봄: 종료일이 막 지난 사람도 새벽 작업이 끄기 전에는 연장할 수 있어야 함
+- `usable`: 지금 쓸 수 있는 사람인지. 종료일은 그날 23:59:59(한국 시각)까지이고 다음 날 00:00 부터 지난 것
+- `staying`: 종료일 없이 남는 사람인지
+- `refuse_closed`: 이 요청을 막을지. 승인 전 · 거절된 계정은 공개 문서를 볼 수 있어 보지 않음(22차 43줄)
+"""
+import asyncio
+from typing import TYPE_CHECKING
+from uuid import UUID
+
+from starlette.requests import Request
+
+from rag_shared import audit
+from rag_shared.errors import ApiError
+
+if TYPE_CHECKING:
+    from rag_shared.auth_context import AuthContext
+
+DEFAULT_TIMEOUT_S = 5.0  # 앱이 `app.state.account_timeout_s` 를 두지 않았을 때(시험)
+# 트랜잭션이 잠금을 기다리다 자정을 넘길 수 있어 문장이 시작한 때로. DB 연결의 시간대와 상관없음
+_TODAY = "(statement_timestamp() AT TIME ZONE 'Asia/Seoul')::date"
+# 막힌 요청의 답
+CLOSED = {"ACCOUNT_INACTIVE": "중지된 계정입니다.", "ACCOUNT_EXPIRED": "이용 기간이 끝난 계정입니다. 계속 써야 하면 관리자에게 연장을 요청해 주세요."}
+
+
+def approved(u: str) -> str:
+    return f"{u}.status = 'active'"
+
+
+def expired(u: str) -> str:
+    return f"coalesce({u}.access_end_date < {_TODAY}, false)"
+
+
+def usable(u: str) -> str:
+    return f"({approved(u)} AND NOT {expired(u)})"
+
+
+def staying(u: str) -> str:
+    return f"({approved(u)} AND {u}.access_end_date IS NULL)"
+
+
+_ACCOUNT_SQL = f"SELECT {approved('u')} AS approved, {expired('u')} AS expired, u.access_end_date FROM user_account u WHERE u.user_id = $1"
+_USABLE_SQL = f"SELECT EXISTS (SELECT FROM user_account u WHERE u.user_id = $1 AND {usable('u')})"
+_READABLE_SQL = """
+SELECT EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid = 'public.user_account'::regclass AND attname = 'access_end_date'
+               AND NOT attisdropped AND has_column_privilege(attrelid, attnum, 'SELECT'))
+"""
+
+
+async def is_usable(conn, user_id: UUID) -> bool:
+    return await conn.fetchval(_USABLE_SQL, user_id)
+
+
+async def check_readable(conn) -> None:
+    """앱이 시작할 때: 증분 전의 DB 에서 요청마다 503 을 내며 도는 것보다 멈추는 것이 나음."""
+    if not await conn.fetchval(_READABLE_SQL):
+        raise RuntimeError("user_account.access_end_date 가 없거나 읽을 수 없습니다. 증분 20261231_02(rag-v2.4.34)를 먼저 넣습니다")
+
+
+def closed(code: str) -> ApiError:
+    return ApiError(403, code, CLOSED[code])
+
+
+async def read_account(state, user_id: UUID):
+    """`approved` · `expired` · `access_end_date`. 계정이 없으면 None."""
+    async with state.pool.acquire() as conn:
+        return await conn.fetchrow(_ACCOUNT_SQL, user_id)
+
+
+async def refuse_closed(request: Request, ctx: "AuthContext") -> None:
+    """승인된 사람으로 들어온 요청마다 계정을 다시 읽어, 꺼졌거나 종료일이 지났으면 403. 읽지 못하면 그 오류를 그대로 올림(부르는 쪽이 503).
+    연결을 기다리는 시간도 상한 안이라, 풀이 다 찼을 때 끝없이 기다리지 않음."""
+    if ctx.principal_type != "user" or ctx.status != "ACTIVE":
+        return
+    state = request.app.state
+    async with asyncio.timeout(getattr(state, "account_timeout_s", DEFAULT_TIMEOUT_S)):
+        row = await read_account(state, ctx.user_id)
+        if row is None or not row["approved"]:
+            raise closed("ACCOUNT_INACTIVE")
+        if row["expired"]:
+            await _record(request, ctx, row["access_end_date"].isoformat())
+            raise closed("ACCOUNT_EXPIRED")
+
+
+async def _record(request: Request, ctx: "AuthContext", last_day: str) -> None:
+    """남기지 못해도 막음."""
+    trace = request.state.trace_id
+    detail = {"via": "account", "reason": "account_expired", "access_end_date": last_day, "actor_role": ctx.role.lower(), "trace_id": trace}
+    try:
+        async with request.app.state.pool.acquire() as conn:
+            await audit.record_once_a_day(conn, ctx.user_id, detail, audit.client_ip(request))
+    except Exception as e:
+        audit.write_failed("acl_denied", trace, e)

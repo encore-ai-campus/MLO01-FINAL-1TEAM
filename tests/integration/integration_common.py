@@ -234,7 +234,7 @@ async def apply_increment(conn, name: str) -> bool:
                 if name == "20261223_01_retention_policy":
                     # 서버는 20261209_03 을 이 역할이 넣어 system_setting 소유자가 같음. 도우미는 postgres 로 넣었으므로 맞춤
                     await conn.execute(f'ALTER TABLE public.system_setting OWNER TO "{quoted}"')
-                if name == "20261228_01_quarter_kst":  # 서버는 rag-v2.4.8.prepare.sql 이 감사 표의 주인을 옮김
+                if name in ("20261228_01_quarter_kst", "20261231_02_account_end_date"):  # 서버는 rag-v2.4.8.prepare.sql 이 감사 표의 주인을 옮김
                     await own_partitions(conn, quoted)
                 if name == "20261229_01_offboarding_purge":  # 서버는 rag-v2.4.31.prepare.sql 이 줌
                     await conn.execute("GRANT SELECT (user_id, login_id, email, employee_no, status) ON public.user_account TO rag_pipeline")

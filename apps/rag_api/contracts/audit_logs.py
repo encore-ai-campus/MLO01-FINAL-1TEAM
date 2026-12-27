@@ -31,7 +31,7 @@ class AuditExportQuery(BaseModel):
     action: Annotated[PgText, csv_choices(AUDIT_ACTIONS)] | None = Field(
         default=None, description=f"감사 액션 {len(AUDIT_ACTIONS)}종 중 쉼표로 구분한 목록: " + ", ".join(AUDIT_ACTIONS))
     reason: Annotated[PgText, csv_choices(DENIAL_REASONS)] | None = Field(
-        default=None, description="acl_denied 중 detail.reason 이 이 값인 기록(사유 5종 중 쉼표로 구분한 목록, action 을 같이 주면 acl_denied 가 있어야 함): "
+        default=None, description=f"acl_denied 중 detail.reason 이 이 값인 기록(사유 {len(DENIAL_REASONS)}종 중 쉼표로 구분한 목록, action 을 같이 주면 acl_denied 가 있어야 함): "
                                   + ", ".join(DENIAL_REASONS))
     actor_user_id: UUID | None = None
     target_user_id: UUID | None = None

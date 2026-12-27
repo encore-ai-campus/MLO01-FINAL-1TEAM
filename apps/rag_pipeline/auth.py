@@ -8,6 +8,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from rag_pipeline.config import DEFAULT_AUTH_TIMEOUT_S
+from rag_shared.account_state import CLOSED, closed
 from rag_shared.auth_context import AuthContext, LOCAL_SESSION_COOKIE, get_auth_context, pinned_active_pack, unauthenticated
 from rag_shared.errors import ApiError
 from rag_shared.internal_http import https_origin, internal_https_client
@@ -30,6 +31,15 @@ def unavailable() -> ApiError:
     return ApiError(503, "SERVICE_UNAVAILABLE", "인증 서비스를 확인할 수 없습니다.")
 
 
+def _closed_code(response: httpx.Response) -> str | None:
+    """APP 이 계정 때문에 막은 것인지. 다른 403 은 확인하지 못한 것으로 봄."""
+    try:
+        code = response.json()["error"]["code"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return code if code in CLOSED else None
+
+
 async def pipeline_auth_context(request: Request) -> AuthContext:
     client = getattr(request.app.state, "app_session_client", None)
     if client is None:
@@ -46,6 +56,8 @@ async def pipeline_auth_context(request: Request) -> AuthContext:
         raise unavailable() from None
     if response.status_code == 401:
         raise unauthenticated()
+    if response.status_code == 403 and (code := _closed_code(response)):
+        raise closed(code)
     if response.status_code != 200:
         raise unavailable()
     try:

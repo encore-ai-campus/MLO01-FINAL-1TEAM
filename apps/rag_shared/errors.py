@@ -1,6 +1,7 @@
 """공통 오류 모양(약속서 00 4절)과 오류 처리기. 서버와 파이프라인 앱이 같은 `{"error": {...}}` 본문을 냄."""
 import logging
 from collections.abc import Callable
+from typing import Literal
 
 import asyncpg
 from fastapi import FastAPI, Request
@@ -30,6 +31,15 @@ class ErrorBody(BaseModel):
     error: ErrorDetail
 
 
+class ClosedDetail(ErrorDetail):
+    code: Literal["ACCOUNT_INACTIVE", "ACCOUNT_EXPIRED"]
+
+
+class AccountClosed(BaseModel):
+    """계정 상태로 막힌 403. 같은 상태에 다른 본문 모양이 있는 경로만 따로 적음."""
+    error: ClosedDetail
+
+
 # 공통 오류의 설명(약속서 00 4.2 · 4.3 문구를 짧게). 경로는 `error_responses` 에 자기 문구만 덮어씀
 COMMON_ERRORS = {
     401: "UNAUTHENTICATED: 로그인이 필요한 기능에 토큰이 없음, 또는 토큰이 만료·위조됨",
@@ -39,6 +49,11 @@ COMMON_ERRORS = {
     500: "INTERNAL_ERROR: 예상하지 못한 서버 오류",
     503: "SERVICE_UNAVAILABLE: DB 장애 등으로 대체 동작으로도 답할 수 없음",
 }
+
+
+# 계정 상태 때문에 막히는 403 의 설명. 비로그인도 쓰는 경로는 뒤의 것만(승인 전 · 거절된 계정은 공개 문서를 봄)
+CLOSED_403 = "ACCOUNT_INACTIVE: 막힌 계정 · ACCOUNT_EXPIRED: 이용 종료일이 지난 계정"
+ACCOUNT_403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · " + CLOSED_403
 
 
 def error_responses(codes: dict[int, str | tuple[str, type[BaseModel]] | None]) -> dict[int, dict]:

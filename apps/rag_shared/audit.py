@@ -31,7 +31,8 @@ AUDIT_ACTIONS = (
     "review_revoke", "builder_publish", "pack_switch", "dict_update", "relation_type_update", "doc_view", "doc_upload",
     "audit_log_view", "golden_export", "policy_update", "ojt_update", "qa_answer", "offboarding_purge", "original_mark",
 )
-DENIAL_REASONS = ("dept_forbidden", "grade_a_denied", "not_found", "role_required", "header_unreadable")  # `acl_denied` 의 detail_json.reason(22차 회신 1-3)
+# `acl_denied` 의 detail_json.reason(22차 회신 1-3, `account_expired` 는 23차 73줄)
+DENIAL_REASONS = ("dept_forbidden", "grade_a_denied", "not_found", "role_required", "header_unreadable", "account_expired")
 metrics.audit_lists(AUDIT_ACTIONS, DENIAL_REASONS)
 
 
@@ -277,6 +278,22 @@ def iter_logs(conn, query: LogQuery):
     """트랜잭션 안에서 한 묶음씩 읽음(CSV 내려받기)."""
     sql, args = _logs_sql(query)
     return conn.cursor(sql, *args)
+
+
+_DENIED_TODAY_SQL = """
+SELECT EXISTS (SELECT FROM auth_audit_log WHERE actor_user_id = $1 AND action = 'acl_denied' AND created_at >= date_trunc('day', now(), 'Asia/Seoul')
+               AND detail_json->>'reason' = $2 AND detail_json->>'access_end_date' = $3)
+"""
+
+
+async def record_once_a_day(conn, actor: UUID, detail: dict, ip: str | None) -> None:
+    """종료일이 지난 사람의 막힌 요청(`acl_denied`)은 사람 · 종료일 · 날(한국)마다 한 줄. 호출 한도보다 앞에서 막혀, 되풀이해 부르면 3년 보관하는 표에 끝없이 쌓임.
+    같은 사람의 것을 다른 요청이 쓰는 중이면 그쪽에 맡김."""
+    async with conn.transaction():
+        if not await conn.fetchval("SELECT pg_try_advisory_xact_lock(hashtextextended('account-expired:' || $1::text, 0))", str(actor)):
+            return
+        if not await conn.fetchval(_DENIED_TODAY_SQL, actor, detail["reason"], detail["access_end_date"]):
+            await record(conn, "acl_denied", actor, None, detail, ip)
 
 
 async def try_record(pool, trace_id: str, action: str, actor: UUID | None, target: UUID | None, detail: dict,

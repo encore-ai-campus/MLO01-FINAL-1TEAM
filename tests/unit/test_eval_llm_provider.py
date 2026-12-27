@@ -6,6 +6,7 @@ import runpy
 import sys
 import json
 from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -224,6 +225,7 @@ def test_module_app_lifespan_uses_same_configured_policy(provider, scenario, tmp
     engine = FakeEngine(result([evidence]))
     monkeypatch.setattr(main, "build_search", lambda *args, **options: SimpleNamespace(keyword=object(), archive=None, engine=engine))
     monkeypatch.setattr(main.term_stats, "_current", main.term_stats.TermStats(100, {}))
+    monkeypatch.setattr(main, "check_readable", AsyncMock())
     monkeypatch.setattr(main.app, "state", State({"llm_approval": None}))
     monkeypatch.setitem(main.app.dependency_overrides, get_auth_context, user)
     hosts = {"openai": "https://api.openai.com", "anthropic": "https://api.anthropic.com",

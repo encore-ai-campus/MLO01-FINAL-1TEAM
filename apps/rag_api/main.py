@@ -36,6 +36,7 @@ from rag_api.shared.embed_egress import ClosedEmbedder, PolicyCheckedEmbedder
 from rag_api.shared.stored_model import follow_stored_model
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_shared import logs, metrics
+from rag_shared.account_state import check_readable
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.chunking import version_chunks
 from rag_shared.embed_check import Reference, load_reference, same_model_at_start
@@ -174,6 +175,7 @@ async def lifespan(app: FastAPI):
         async with pool.acquire() as conn:
             if cfg.graph_backend == "age":
                 await verify_age_ready(conn, cfg.age_graph_name)
+            await check_readable(conn)
             await ontology.reload_if_changed(conn)  # 시작 때 한 번, 뒤로는 `_refresh_ontology` 가 지문을 봄
             snap = await load_app_snapshot(conn)
         embed_approval = policy.approval(app.state.llm_approval)
@@ -191,7 +193,7 @@ async def lifespan(app: FastAPI):
         def on_pack_change(new_pack: str) -> None:
             _warn_llm_egress(cfg, policy, app.state.llm_approval, new_pack)
             _warn_embed_egress(cfg, policy, app.state.llm_approval, new_pack)
-        app.state.cfg, app.state.pool = cfg, pool
+        app.state.cfg, app.state.pool, app.state.account_timeout_s = cfg, pool, cfg.db_connect_timeout_s
         app.state.split_version = partial(version_chunks, tok=tokenizer, max_tokens=cfg.embed_max_tokens)  # 신고 상세: 정리된 근거 조각
         app.state.versions = await asyncio.to_thread(app_versions, cfg)  # 답변 기록에 적음
         app.state.settings_snapshot = snap

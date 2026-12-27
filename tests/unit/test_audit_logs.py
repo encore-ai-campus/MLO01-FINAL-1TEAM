@@ -20,6 +20,8 @@ from rag_shared.current_version import KST, kst_range_unconvertible
 from rag_shared.policy.document_view import reader
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 
+pytestmark = pytest.mark.usefixtures("open_accounts")
+
 NOW = datetime(2026, 12, 20, 3, tzinfo=UTC)
 LIMITS = DEFAULTS["request_limits"]
 ADMIN = UUID(int=1)

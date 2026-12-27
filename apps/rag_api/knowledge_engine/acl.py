@@ -14,6 +14,7 @@ from datetime import date
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
+from rag_shared.account_state import usable
 from rag_shared.concept_access import usable_concept
 from rag_shared.current_version import current_predicate
 from rag_shared.policy.document_view import Reader, Viewer, not_view_sql, view_sql
@@ -166,8 +167,8 @@ def criteria_predicate_sql(criteria: SearchCriteria, d: str = "d") -> Sql:
 
 
 def _same_account_sql(before: Account) -> Sql:
-    """`before` 를 읽은 뒤 그 계정이 중지됐거나 역할 · 주 부서 · 겸직이 바뀌었으면 거짓. 처음부터 `active` 가 아니어도 거짓."""
-    return Sql(" AND EXISTS (SELECT FROM user_account a WHERE a.user_id = $?::uuid AND a.status = 'active' AND a.role = $?"
+    """`before` 를 읽은 뒤 그 계정이 중지됐거나 이용 종료일이 지났거나 역할 · 주 부서 · 겸직이 바뀌었으면 거짓. 처음부터 쓸 수 없는 계정이어도 거짓."""
+    return Sql(f" AND EXISTS (SELECT FROM user_account a WHERE a.user_id = $?::uuid AND {usable('a')} AND a.role = $?"
                " AND a.dept_code IS NOT DISTINCT FROM $? AND a.extra_depts @> $?::text[] AND a.extra_depts <@ $?::text[])",
                (before.user_id, before.role, before.dept_code, before.extra_depts, before.extra_depts))
 

@@ -13,6 +13,8 @@ from rag_api.main import create_app as create_api_app
 from rag_pipeline.ingestion import Job, JobView
 from rag_pipeline.main import create_app as create_pipeline_app
 
+pytestmark = pytest.mark.usefixtures("open_accounts")
+
 UPLOADS = "/admin/v1/ingestion/uploads"
 ADMIN_DOCS = "/admin/v1/documents"
 CONCEPTS = "/admin/v1/ontology/concepts"
@@ -154,6 +156,14 @@ def test_spec_status_and_error_codes_are_in_openapi(route):
         assert "일시 오류 재시도 후에도 PostgreSQL 접수 확정을 확인하지 못했습니다" in description
         assert "마지막 커밋 응답이 유실된 경우 실제 접수가 기록되어 있을 수 있습니다" in description
         assert "호출 한도를 확인하지 못한 경우" in description
+
+
+@pytest.mark.parametrize("route", sorted(CODES))
+def test_a_closed_account_is_documented_on_every_route(route):
+    """막는 자리가 하나라(`account_state.refuse_closed`) 비로그인도 쓰는 경로까지 모두 낼 수 있음."""
+    method, path = route
+    responses = spec_of(path)["paths"][path][method.lower()]["responses"]
+    assert "ACCOUNT_INACTIVE" in responses["403"]["description"] and "ACCOUNT_EXPIRED" in responses["403"]["description"] and "503" in responses
 
 
 @pytest.mark.parametrize("route", sorted(CODES))
@@ -467,8 +477,11 @@ def test_pipeline_openapi_references_resolve_after_removing_unused_components():
 
 def test_acl_denied_403_needs_the_department_fields():
     schema = API["paths"]["/api/v1/documents/{doc_id}"]["get"]["responses"]["403"]["content"]["application/json"]["schema"]
-    assert errors(schema, {"error": {"code": "ACL_DENIED", "message": "m", "trace_id": "t"}}, API) == [
-        "$.error.dept_owner: 빠짐", "$.error.dept_name: 빠짐", "$.error.text: 빠짐"]
+    common = {"message": "m", "trace_id": "t"}
+    dept = {"dept_owner": "HR", "dept_name": "인사", "text": "협조전"}
+    assert errors(schema, {"error": {"code": "ACL_DENIED", **common}}, API)
+    assert not errors(schema, {"error": {"code": "ACL_DENIED", **common, **dept}}, API)
+    assert not errors(schema, {"error": {"code": "ACCOUNT_EXPIRED", **common}}, API)  # 계정 때문에 막힌 것은 부서 안내가 없음
 
 
 def test_job_view_fields_are_in_the_order_job_view_sends():

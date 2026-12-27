@@ -10,7 +10,7 @@ from rag_api.contracts.documents_admin import ReasonValidationError
 from rag_api.documents.admin import Access
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pinned_active_pack
-from rag_shared.errors import NOT_ALLOWED
+from rag_shared.errors import ACCOUNT_403, NOT_ALLOWED
 from rag_shared.policy.features import FEATURES, Feature, Features, features
 from rag_shared.policy.permission import Action, Granted, granted, permitted
 from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
@@ -24,12 +24,9 @@ Ctx = Annotated[AuthContext, Depends(context.get_auth_context)]
 Active = Annotated[AuthContext, Depends(context.require_active)]  # 승인된 계정만. 본문 검증보다 먼저 401·403
 _PRIVATE_NO_STORE = "private, no-store"
 _PRIVATE_NO_STORE_HEADERS = {"Cache-Control": {"schema": {"type": "string", "const": _PRIVATE_NO_STORE}}}
-_DOC_ADMIN_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
-                  "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 문서 관리 권한 필요")
-_DOC_REVIEW_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
-                   "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 문서 검수 권한 필요 또는 본인 업로드 승인·반려 차단")
-_FEATURE_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
-                "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 이 기능의 권한 필요")
+_DOC_ADMIN_403 = ACCOUNT_403 + " · ROLE_REQUIRED: 문서 관리 권한 필요"
+_DOC_REVIEW_403 = ACCOUNT_403 + " · ROLE_REQUIRED: 문서 검수 권한 필요 또는 본인 업로드 승인·반려 차단"
+_FEATURE_403 = ACCOUNT_403 + " · ROLE_REQUIRED: 이 기능의 권한 필요"
 # Swagger 글은 경로 등록 때 굳으므로 기본값 기준(계획 1.1 D2), 실제 400 문구는 요청 때 값(check_reason)
 _REASON_400 = (f"VALIDATION_FAILED: 사유에 {pii_phrase(DEFAULTS['input_pii_policy'].block_types)}가 있음", ReasonValidationError)
 DocIdPath = Annotated[PgText, Path(min_length=1, max_length=DOC_ID_MAX)]

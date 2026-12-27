@@ -11,6 +11,8 @@ from rag_shared.auth_context import AuthContext
 from rag_shared.policy_settings.account_permissions import AccountPermissions
 from rag_shared.policy_settings.roles import RolesPolicy
 
+pytestmark = pytest.mark.usefixtures("open_accounts")
+
 ANONYMOUS = AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=datetime.now(UTC))
 MADE = RolesPolicy.model_validate(with_roles(PLANNER={"name": "기획", "can": ["edit_permissions"]}, EMPLOYEE={"name": "직원"}))
 PLANNERS = AccountPermissions.model_validate({"rules": [{"who": {"roles": ["PLANNER"]}, "roles": ["ADMIN"]}, {"who": {"roles": ["EMPLOYEE"]}, "roles": ["NEW_HIRE"]}]})

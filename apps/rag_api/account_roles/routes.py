@@ -10,12 +10,12 @@ from rag_api.adapters.rest.deps import _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEAD
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import trace_id
 from rag_shared.audit import client_ip
-from rag_shared.errors import error_responses
+from rag_shared.errors import ACCOUNT_403, error_responses
 from rag_shared.policy_settings import request_policy, role_policy
 from rag_shared.policy_settings.account_permissions import changes_any
 
 router = APIRouter()
-_403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: "
+_403 = ACCOUNT_403 + " · ROLE_REQUIRED: "
 
 
 def _no_store(response: Response) -> None:

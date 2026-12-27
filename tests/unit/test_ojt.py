@@ -15,6 +15,8 @@ from rag_api.settings.departments import QADepartments
 from rag_api.settings.snapshot import AppSettingsSnapshot
 from rag_shared.errors import ApiError
 
+pytestmark = pytest.mark.usefixtures("open_accounts")
+
 URL = "/api/v1/ojt/questions"
 NOW = datetime(2026, 12, 9, tzinfo=UTC)
 UID = UUID("00000000-0000-0000-0000-000000000101")

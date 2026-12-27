@@ -1,8 +1,10 @@
 """단위 시험 공통 준비."""
 import os
+from unittest.mock import AsyncMock
 
 import pytest
 
+from rag_shared import account_state
 from rag_shared.embed_tokens import load_tokenizer
 
 
@@ -10,6 +12,12 @@ from rag_shared.embed_tokens import load_tokenizer
 def _no_worker_metrics_port(monkeypatch):
     """`worker.main` 을 부르는 시험이 실제 포트를 열지 않게."""
     monkeypatch.setenv("WORKER_METRICS_PORT", "0")
+
+
+@pytest.fixture
+def open_accounts(monkeypatch):
+    """DB 없는 앱에 승인된 사람으로 들어오는 시험: 그 계정이 있고 이용 종료일이 없음. 막히는 쪽은 `test_account_state.py` 와 통합 시험."""
+    monkeypatch.setattr(account_state, "read_account", AsyncMock(return_value={"approved": True, "expired": False, "access_end_date": None}))
 
 
 @pytest.fixture(scope="session")

@@ -25,6 +25,7 @@ from rag_pipeline.offboarding.values import Finder
 from rag_pipeline.offboarding.walk import Person, Run, Stop
 from rag_pipeline.storage import build_archive_store, build_original_remover, build_original_store
 from rag_shared import audit
+from rag_shared.account_state import is_usable
 from rag_shared.audit import last_account_events
 from rag_shared.current_version import KST
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
@@ -109,9 +110,9 @@ async def _pick(conn, order: _Order) -> Chosen:
     """사람이 짚은 계정만."""
     if not (order.picked and order.by):
         raise JobConfigError("--account 와 --by 는 함께 적습니다")
-    statuses = await _statuses(conn, {*order.picked, order.by})
-    if statuses.get(order.by) != "active":
-        raise JobConfigError("--account 를 짚은 사람(--by)은 활성 계정이어야 합니다")
+    if not await is_usable(conn, order.by):
+        raise JobConfigError("--account 를 짚은 사람(--by)은 지금 쓸 수 있는 계정(활성이고 이용 종료일이 지나지 않음)이어야 합니다")
+    statuses = await _statuses(conn, order.picked)
     if wrong := sum(statuses.get(user) != "inactive" for user in set(order.picked)):
         raise JobConfigError(f"--account 로 적은 계정 가운데 없거나 막히지 않은 것이 {wrong}개 있습니다")
     return Chosen(dict.fromkeys(order.picked, Leave(order.now, by_hand=True)))

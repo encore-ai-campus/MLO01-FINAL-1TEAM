@@ -20,6 +20,7 @@ from rag_pipeline.reservation_locks import LOCK_SESSION
 from rag_pipeline.settings_snapshot import load_pipe_snapshot, reload_pipe_snapshot
 from rag_pipeline.storage import build_original_store, check_store
 from rag_shared import logs, metrics
+from rag_shared.account_state import check_readable
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
@@ -70,8 +71,10 @@ async def lifespan(app: FastAPI):
     original_store = None
     try:
         await verify_pipeline_release(pool)
+        app.state.account_timeout_s = cfg.auth_timeout_s  # 요청한 사람을 확인하는 시간. APP 에 묻는 것과 같은 값
         app.state.rate_limiter = await create_limiter(pool, publisher=False)
         async with pool.acquire() as conn:
+            await check_readable(conn)
             snap = await load_pipe_snapshot(conn)
         app.state.cfg, app.state.pool = cfg, pool
         app.state.settings_snapshot = snap

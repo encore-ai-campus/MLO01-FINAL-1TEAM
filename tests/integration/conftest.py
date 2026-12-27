@@ -112,6 +112,7 @@ def test_dsn():
         await apply_increment(conn, "20261228_04_answer_label")  # 신고 상세가 읽는 표시 칸
         await apply_increment(conn, "20261228_05_model_gate")
         await apply_increment(conn, "20261228_06_training_data")  # 표시된 답변만 주는 함수
+        await apply_increment(conn, "20261231_02_account_end_date")  # 두 앱이 시작할 때와 요청마다 보는 칸
         await conn.executemany(
             "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
             " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, CASE WHEN $4::varchar IS NULL THEN NULL ELSE NOW() END)"

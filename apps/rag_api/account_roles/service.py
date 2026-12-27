@@ -15,6 +15,7 @@ from rag_api.documents.admin.common import _conflict
 from rag_api.settings.account_lock import current_actor, lock_accounts
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
+from rag_shared.account_state import approved, usable
 from rag_shared.policy import ADMIN
 from rag_shared.policy.who import CEO
 from rag_shared.policy_settings import read_policy
@@ -23,13 +24,13 @@ from rag_shared.policy_settings.roles import FIRST_ROLES, RolesPolicy
 from rag_shared.sql import Sql, render
 
 VIA = "account_role"
-HOLDERS_SQL = "SELECT count(*) FROM user_account WHERE role = $1 AND status = 'active'"
+HOLDERS_SQL = f"SELECT count(*) FROM user_account u WHERE u.role = $1 AND {usable('u')}"
 LIST_SQL = """
 SELECT u.user_id, u.name, u.dept_code, u.extra_depts, u.role FROM user_account u WHERE {where}
 ORDER BY u.name, u.user_id LIMIT {fetch_size}
 """
 COUNT_SQL = "SELECT count(*) FROM user_account u WHERE {where}"
-TARGET_SQL = "SELECT user_id, name, dept_code, extra_depts, role FROM user_account WHERE user_id = $1 AND status = 'active' FOR UPDATE"
+TARGET_SQL = f"SELECT user_id, name, dept_code, extra_depts, role FROM user_account u WHERE u.user_id = $1 AND {approved('u')} FOR UPDATE"
 
 
 @dataclass(frozen=True)
@@ -86,7 +87,7 @@ def _in_order(roles: RolesPolicy) -> list[str]:
 
 def _shown(may: Reach, u: str = "u") -> Sql:
     """요청자에게 보이는 계정: 승인된 사람 가운데 그 역할을 바꿀 수 있는 사람."""
-    active = Sql(f"{u}.status = 'active'")
+    active = Sql(approved(u))
     return active if may.everyone else active + Sql(f" AND {u}.role = ANY($?::text[])", ([role.lower() for role in may.take(CHANGE_ROLE)],))
 
 

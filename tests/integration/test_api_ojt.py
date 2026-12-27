@@ -86,6 +86,8 @@ def test_ojt_questions_real_rag_app_matches_qa_suggested_and_keeps_audit_and_rat
             ))
             assert fin_ojt and pln_ojt and fin_ojt != pln_ojt and len(pub_ojt) == 4
 
+            await owner.execute("INSERT INTO user_account (user_id, login_id, name, status) VALUES ($1, 'ojt', 'ojt', 'active')", UID)  # 역할 · 부서는 _ctx 가 정함
+
             monkeypatch.setenv("DATABASE_URL", db.dsn("rag_app"))
             app = main.create_app(auth_resolver=resolver)
             async with app.router.lifespan_context(app), http(app) as client:
