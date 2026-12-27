@@ -14,8 +14,8 @@ def _iso(ms: int) -> str:
 
 
 def _changed_at(op: str, committed_ms: int, row: dict, before: dict | None) -> str:
-    """판이 바뀐 때(표에 없음). 스냅샷에서 다시 본 판은 그대로면 앞의 때, 달라졌으면 끊긴 사이에 바뀐 것이라 스냅샷을 읽은 때(history.sql 과 같음)."""
-    if op == "r" and before and before["status"] == row["version_status"]:
+    """판의 상태가 바뀐 때(표에 없음). 상태가 그대로면(폐기 · 보관 고정 · 다시 읽은 스냅샷) 앞의 때, 스냅샷에서 달라졌으면 끊긴 사이에 바뀐 것이라 스냅샷을 읽은 때(history.sql 과 같음)."""
+    if before and before["status"] == row["version_status"]:
         return before["changed_at"]
     return row["created_at"] if before is None and op != "u" else _iso(committed_ms)
 
