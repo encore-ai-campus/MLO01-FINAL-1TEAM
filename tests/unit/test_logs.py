@@ -119,6 +119,35 @@ def written():
     log.removeHandler(handler)
 
 
+@pytest.mark.parametrize("create_app", [api_main.create_app, pipe_main.create_app], ids=["api", "pipe"])
+def test_the_number_of_the_web_server_is_written_only_in_its_own_shape(written, create_app):
+    """바깥이 보낸 머리글을 그대로 로그에 쓰지 않음. 우리 번호(`trace_id`)와 응답은 그대로."""
+    app, log, number = create_app(), logging.getLogger("numbers"), "0af1" * 8
+
+    @app.get("/numbers")
+    async def numbers(request: Request):
+        log.info("요청")
+
+        async def write(conn):
+            log.info("응답 뒤")
+        later.write_later(NoPool(), "doc_view", "-", write)
+        return request.state.trace_id
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            for sent, kept in (([number], number), ([f"web-{number}"], f"web-{number}"), ([], None), ([number.upper()], None), ([number[1:]], None), ([number + "0"], None),
+                               ([f"{number}\tevil"], None), ([f"x{number}"], None), ([number, number], None), (["web-"], None), ([""], None)):
+                written.clear()
+                answer = await client.get("/numbers", headers=[("X-Request-Id", value) for value in sent])
+                await later.drain()
+                assert [(l["msg"], l.get("proxy_request_id"), l["trace_id"]) for l in written] == [("요청", kept, answer.json()), ("응답 뒤", kept, answer.json())], sent
+                assert number not in answer.text and answer.headers.get("x-request-id") is None
+        written.clear()
+        log.info("요청 밖")
+        assert "proxy_request_id" not in written[0]
+    asyncio.run(go())
+
+
 class NoPool:
     @asynccontextmanager
     async def acquire(self):
