@@ -73,6 +73,12 @@ def _feedback(row: dict, at: int) -> Iterator[Signal]:
 READERS = {"document_intake": _intake, "auth_audit_log": _audit, "answer_feedback": _feedback}
 
 
+def read_by(table: str, op: str) -> bool:
+    """이상 찾기가 읽을 줄인지. 첫 스냅샷(`r`)에서는 작업 결과만: 나머지까지 읽으면 많은 감사 줄이 시계를 지금으로 밀어,
+    뒤에 오는 결과를 못 기다리고 끝난 일로 울림."""
+    return op != "r" or table == "pipeline_job_result"
+
+
 def signals(table: str, op: str, row: dict, at: int) -> list[Signal]:
     """DB 의 한 줄이 규칙에 주는 것. 새로 들어온 줄(`c`)만 세고, 첫 스냅샷(`r`)에서는 작업 결과만 봄:
     슬롯이 버려진 사이에 온 결과는 스냅샷으로만 오므로, 버리면 끝난 일을 멈췄다고 알림."""

@@ -28,7 +28,8 @@ def read(line: str):
     """(표, 줄 전체). 읽지 못한 것은 계보 작업이 `rag.dlq.v1` 에 알리므로 여기서는 넘어감."""
     try:
         change = json.loads(line)
-        yield change["source"]["table"], json.dumps({"op": change["op"], "at": change["source"]["ts_ms"], "row": change["after"]})
+        if rules.read_by(change["source"]["table"], change["op"]):
+            yield change["source"]["table"], json.dumps({"op": change["op"], "at": change["source"]["ts_ms"], "row": change["after"]})
     except (ValueError, KeyError, TypeError):
         log.warning("읽지 못한 메시지", extra={"event": "stream.unreadable"})
 
