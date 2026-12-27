@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from rag_api.contracts.common import PgText, csv_choices, page_cursor, page_key
 from rag_api.contracts.documents_admin import StrictDate
-from rag_api.contracts.feedback import Normalized
+from rag_api.contracts.feedback import ChunkId, Normalized
 from rag_shared.request_limits import MaxChars, page_size
 
 ReviewStatus = Literal["open", "in_review", "resolved", "dismissed"]
@@ -146,7 +146,7 @@ class FeedbackUpdateRequest(BaseModel):
     resolution_note: Annotated[PgText, MaxChars("feedback_comment_max_chars"), Normalized] | None = None
     is_golden_candidate: bool | None = None
     evidence_label: EvidenceLabel | None = Field(default=None, description="null 이면 표시를 지움(고른 조각도)")
-    useful_chunk_ids: Annotated[list[Annotated[PgText, Field(min_length=1, max_length=128)]], Field(max_length=100)] | None = Field(
+    useful_chunk_ids: Annotated[list[ChunkId], Field(max_length=100)] | None = Field(
         default=None, description="상세의 candidates 가운데 답이 있던 조각. null 이면 고른 것을 지움")
 
     @model_validator(mode="after")
