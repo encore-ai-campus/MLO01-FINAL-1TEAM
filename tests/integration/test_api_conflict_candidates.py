@@ -338,9 +338,8 @@ def test_documents_the_uploader_cannot_see_do_not_take_the_place_of_one_they_can
         others = [t[0].split()[1] for t in await w.tasks("version_pair")][before:]
         assert len(others) == 2 and "COM-1" in others
         w.unknown.add("hr")
-        await on_upload(w, "notify")
-        await w.publish("HR-28", dept="HR", body=TEN, uploader="hr")  # 범위를 모르면 전 직원에게 열린 것부터
-        assert "COM-1" in [t[0].split()[1] for t in await w.tasks("version_pair")][before + 2:]
+        await w.publish("HR-28", dept="HR", body=TEN, uploader="hr")  # 범위를 모르면 전 직원에게 열린 것부터 담고, 검수로는 안 돌림
+        assert await current(w, "HR-28") is not None and "COM-1" in [t[0].split()[1] for t in await w.tasks("version_pair")][before + 2:]
     go(steps)
 
 

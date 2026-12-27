@@ -1022,6 +1022,13 @@ def test_reservation_carries_the_scope_fixed_at_intake(app, actor, text, mode, d
     assert accepted == scope and type(accepted["allowed_depts"]) is list  # 튜플이면 승인 판정이 늘 거짓
 
 
+def test_a_department_opened_for_a_while_is_in_the_view_kept_for_the_worker(app):
+    act_as(app, who("ADMIN", "FIN").model_copy(update={"granted_depts": ["SLS"]}))
+    res = upload(app, DOC, mode="new", stored=[])
+    assert res.status_code == 202, res.text
+    assert app.state.intake.reservations[res.json()["job_id"]].uploader_view.lent == ("SLS",)
+
+
 @pytest.mark.parametrize("doc, scope, widened", [
     (None, {"security_level": "B", "allowed_depts": ["FIN"]}, False),  # 문서 없음
     ({"security_level": "B", "allowed_depts": ["FIN", "HR"]}, None, False),  # 배포 전 작업(범위 없음)

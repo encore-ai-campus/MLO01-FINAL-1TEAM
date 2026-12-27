@@ -231,10 +231,11 @@ def test_a_change_that_turns_the_priority_over_asks_the_keeper_again():
     async def steps(w):
         await w.publish("FIN-1", dept="FIN")
         cid = await w.register("FIN-1", "SLS-1")
+        await w.register("CO-1", "SLS-1", priority="ask_owner")  # 사람이 정해 두어 뒤집히지 않는 쌍
         await w.access("SLS-1", "D")  # 전 직원 공개끼리: 그대로 정해지지 않음
         assert await w.tasks("conflict_pair") == []
         await w.access("SLS-1", "B", "SLS")  # 이제 영업 세칙이 우선
-        [pair] = await listed(w)
+        [pair] = [p for p in await listed(w) if p["conflict_id"] == cid]
         assert pair["applied"]["doc_id"] == "SLS-1" and pair["recheck"] and await w.tasks("conflict_pair") == [(cid, "pending", "priority_changed")]
         assert (await w.call("admin", "POST", f"{CONFLICTS}/{cid}/confirm"))[0] == 200
         w.set(document_conflicts=conflict_setting(priority="ask_owner"))  # 회사가 늘 물어보라고 정했으면 뒤집힐 것이 없음
