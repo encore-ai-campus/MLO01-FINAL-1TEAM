@@ -15,11 +15,12 @@ class Job:
     account: str
     limit_s: float = DEFAULT_LIMIT_S
     arguments: Callable[[ArgumentParser], None] = lambda parser: None  # 이 작업만 받는 인자
-    writes_chunks: bool = field(kw_only=True)  # 조각의 표(`chunk` · `chunk_history` · `law_chunk`)나 그 색인을 쓰는지. 임베딩 모델을 바꾸는 동안 멈춤
+    writes_chunks: bool = field(kw_only=True)  # 조각의 표(`chunk` · `chunk_history` · `law_chunk`)나 그 색인을 쓰는지. 임베딩 모델을 바꾸는 동안 멈춤.
+    # `expire_due` 는 지난 판을 다른 표로 옮길 뿐이라 거짓: 다시 임베딩이 문서를 잠그고 판의 번호로 따라감
 
 
 JOBS: dict[str, Job] = {
-    "expire_due": Job(expiry.expire_due, PIPELINE, writes_chunks=True),
+    "expire_due": Job(expiry.expire_due, PIPELINE, writes_chunks=False),
     "quarterly_overdue": Job(overdue.quarterly_overdue, PIPELINE, writes_chunks=False),
     "law_sync": Job(law.law_sync, PIPELINE, arguments=law.arguments, writes_chunks=True),
     "retag": Job(retag.retag, PIPELINE, writes_chunks=True),

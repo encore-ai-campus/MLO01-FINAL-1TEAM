@@ -12,8 +12,10 @@ from jobs_common import caller
 from swap_common import NEW, OLD, vector_of
 from test_embedding_swap_gate import article, run
 
+from rag_pipeline.law.store import embed_law
+from rag_pipeline.pack_vectors import lowest_cosine, vector_row
 from rag_pipeline.storage import FolderStorage, StorageAccessError
-from rag_shared.embed_check import EmbeddingModelMismatch
+from rag_shared.embed_check import EmbeddingModelMismatch, require_model
 
 __all__ = ["keep_process_dictionary", "run"]
 
@@ -285,3 +287,103 @@ def test_a_continued_restore_does_not_hold_what_is_already_done(tmp_path):
     with ParquetWriter(tmp_path / "v.parquet", COLUMNS, {}) as out:
         out.write([{"version_id": f"{n:04d}", "chunk_id": f"c{n}", "embedding": b"v"} for n in range(3000)])
     assert list(OldVectors(tmp_path / "v.parquet", "2990").upto("2992")) == [("2991", "c2991"), ("2992", "c2992")]
+
+
+@pytest.mark.parametrize("size", [32, 5])
+def test_no_request_is_larger_than_the_setting(run, size):
+    """기준 글 둘까지 세어 워커 · 법령 · 팩의 견줌 · 교체 명령이 모두 `EMBED_BATCH_SIZE` 안에서 보냄(경계 계약 3.4)."""
+    async def go(bench):
+        swap, sizes = bench.swap, []
+        swap.server.on_request = lambda count, texts: sizes.append(len(texts))
+        checked = bench.embedders[OLD] = require_model(bench.embedder, swap.references[OLD], size)
+        many = "\n\n".join(f"## 제{n}조 (항목 {n})\n{n}번째 조문. 출장비 정산 " + "내용 " * 200 for n in range(1, 41))
+        job = await bench.upload(article(many))
+        assert await bench.drain(OLD) == 1 and await bench.outcome(job.job_id) == "done"
+        async with bench.pool.acquire() as conn:
+            await embed_law(conn, [{"embed_text": f"법 조문 {n}"} for n in range(40)], checked, 1)
+            text = "팩의 글"
+            assert await lowest_cosine(conn, [(vector_row(vector_of(OLD, text)), text)] * 9, checked, 1) > 0.99
+        swap.env["EMBED_BATCH_SIZE"] = str(size)
+        await swap.swapped()
+        assert max(sizes) == size
+        swap.env["EMBED_BATCH_SIZE"] = "2"
+        swap.use(OLD)
+        code, out = await swap.call("restore", "--vector-channel-off")
+        assert code == 2 and "EMBED_BATCH_SIZE" in out
+    run(go, documents=20)
+
+
+@pytest.mark.parametrize("gone", ["old", "deleted"])
+def test_reembed_does_not_start_without_a_way_back(run, tmp_path, gone):
+    async def go(bench):
+        swap = bench.swap
+        await swap.begin()
+        if gone == "old":
+            await aged(bench, "taken_at", 3)
+        else:
+            next((tmp_path / "swap-store").rglob("law_chunk_vectors.parquet")).unlink()
+        await swap.switch()
+        code, out = await swap.call("reembed")
+        assert code == 2 and "`begin` 을 다시" in out and (await swap.record())["status"] == "backed_up"
+        assert await models(swap) == {OLD}
+        await swap.switch(OLD)
+        await swap.ok("restore")
+        await swap.ok("cleanup")
+        await swap.swapped()
+    run(go)
+
+
+def test_a_restore_that_fails_its_last_check_is_not_taken_for_untouched(run, monkeypatch):
+    async def go(bench):
+        from rag_pipeline.embedding_swap import steps
+        swap = bench.swap
+        await swap.swapped()
+        await swap.call("restore", "--vector-channel-off")
+        await swap.switch(OLD)
+
+        async def wrong(*args):
+            return "백업과 다른 벡터가 1개 있습니다"
+        with monkeypatch.context() as patch:
+            patch.setattr(steps, "why_not_done", wrong)
+            assert (await swap.call("restore", "--vector-channel-off"))[0] == 2
+        await swap.switch(NEW)
+        await swap.ok("reembed")
+        assert await models(swap) == {NEW}
+        await swap.ok("finish")
+    run(go)
+
+
+def test_the_nightly_job_says_that_it_does_not_know_the_place(run, monkeypatch, capsys):
+    async def go(bench):
+        call = caller(bench.swap.db, monkeypatch, capsys)
+        monkeypatch.delenv("MODEL_SWAP_STORE", raising=False)
+        assert await call("purge_swap_backup") == (0, 0, 0)
+        await bench.swap.swapped()
+        assert await call("purge_swap_backup") == (2, 0, 0)
+        await aged(bench, "taken_at", 3)
+        await bench.swap.ok("cleanup")
+        assert await call("purge_swap_backup") == (0, 0, 0)
+    run(go)
+
+
+def test_documents_past_their_end_are_closed_while_vectors_are_rewritten(run, monkeypatch, capsys):
+    async def go(bench):
+        from rag_pipeline.embedding_swap import steps
+        swap, call = bench.swap, caller(bench.swap.db, monkeypatch, capsys)
+        await bench.owner.execute("UPDATE document_version SET effective_to = current_date - 2 WHERE version_status = 'active'")
+        await swap.begin()
+        await swap.switch()
+        real, calls, loop = steps.Rewriter._write, [], asyncio.get_running_loop()
+
+        async def meanwhile(self, *args):
+            calls.append(1)
+            if len(calls) == 2:
+                closing = asyncio.run_coroutine_threadsafe(call("expire_due"), loop)
+                assert await asyncio.wrap_future(closing) == (0, 30, 0)
+            return await real(self, *args)
+        monkeypatch.setattr(steps.Rewriter, "_write", meanwhile)
+        code, out = await swap.call("reembed")
+        assert code == 0
+        await swap.ok("finish")
+        assert await bench.owner.fetchval("SELECT count(*) FROM chunk") == 0 and await models(swap) == {NEW}
+    run(go, documents=30)

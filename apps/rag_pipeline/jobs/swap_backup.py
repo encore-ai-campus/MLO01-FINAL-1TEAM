@@ -5,7 +5,7 @@ import os
 from datetime import datetime
 
 from rag_pipeline.embedding_swap.steps import close_record
-from rag_pipeline.jobs import check_or_config_error, job_config
+from rag_pipeline.jobs import JobConfigError, check_or_config_error, job_config
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
 from rag_pipeline.storage import build_swap_backup
 from rag_pipeline.store_places import PLACES
@@ -14,8 +14,11 @@ from rag_shared.current_version import KST
 
 
 async def purge_swap_backup(conn, tally) -> None:
-    """`done` 은 지운 파일의 수. 자리를 정하지 않은 회사에서는 하는 일이 없음."""
+    """`done` 은 지운 파일의 수. 자리도 교체 기록도 없는 회사에서는 하는 일이 없음."""
     if not os.environ.get(PLACES["swap"].url):
+        record = await read_record(conn)
+        if record and record.files and record.status != "closed":
+            raise JobConfigError("지울 모델 교체 백업이 있는데 MODEL_SWAP_STORE 가 없습니다")
         return
     store = build_swap_backup(job_config())
     try:

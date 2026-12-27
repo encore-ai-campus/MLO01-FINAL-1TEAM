@@ -165,7 +165,7 @@ def test_jobs_that_write_chunks_do_not_run_during_a_swap(run, monkeypatch, capsy
         for name, job in JOBS.items():
             if job.writes_chunks:
                 assert await call(name) == (3, 0, 0), name
-        for name in ("purge_answer_pending", "ensure_partitions", "quarterly_overdue"):
+        for name in ("purge_answer_pending", "ensure_partitions", "quarterly_overdue", "expire_due"):
             assert (await call(name))[0] == 0, name
         assert await bench.swap.other_columns() == before
         await bench.swap.ok("restore")
