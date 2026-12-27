@@ -60,7 +60,7 @@ class MassDocumentView(Burst):
 
     @model_validator(mode="after")
     def counts_something(self):
-        if self.enabled and not self.levels and not self.other_depts:
+        if self.enabled and not any((self.levels, self.other_depts)):
             raise ValueError("an enabled rule must count at least one level or other departments")
         return self
 
