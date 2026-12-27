@@ -73,7 +73,7 @@ def test_access_log_has_no_search_words_and_no_person(caplog, monkeypatch, asked
     assert caplog.messages[0] == f'127.0.0.1:1 - "GET {written} HTTP/1.1" 200' and len(access.filters) == 1
 
 
-THINGS = {"doc_id", "version_id", "feedback_id", "job_id", "task_id", "concept_id", "dept_code", "key", "law_id"}  # 사람이 아닌 것의 번호
+THINGS = {"doc_id", "version_id", "feedback_id", "job_id", "task_id", "grant_id", "concept_id", "dept_code", "key", "law_id"}  # 사람이 아닌 것의 번호
 
 
 def test_every_address_with_a_person_in_it_is_on_the_list():
