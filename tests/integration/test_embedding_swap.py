@@ -357,5 +357,3 @@ def test_reference_command_makes_the_file_begin_takes(run, tmp_path):
         await swap.ok("reembed")
         await swap.ok("finish")
     run(go, documents=1)
-
-
