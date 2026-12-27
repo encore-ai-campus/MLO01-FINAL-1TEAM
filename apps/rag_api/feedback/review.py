@@ -176,7 +176,7 @@ def _without_current(row, v: Viewer) -> Judgment:
     level, allowed = grade
     if not (row["is_current"] or allowed):
         unseen += (level,)
-    return Judgment("unverified", unseen=unseen, whole=row["is_reference"] or (derivable(document_level) and derivable(level)))
+    return Judgment("unverified", unseen=unseen, whole=row["is_reference"] or all(map(derivable, (document_level, level))))
 
 
 # 신고가 적은 판(번호 없이 판만 적힌 근거도)이 가려질 수 있는 등급의 문서이거나 지난 판
