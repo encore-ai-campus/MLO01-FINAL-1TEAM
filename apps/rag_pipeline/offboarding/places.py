@@ -67,8 +67,8 @@ class Places:
         kept = await self._archived(item)
         original = await self._has_original(item)
         texts = await self._database_texts(item)
-        remains = bool(kept) or original
-        if mine and item.redacted and remains:
+        begun, remains = mine and item.redacted, bool(kept) or original
+        if begun and remains:
             return Look(kept, original, texts, frozenset(), unfinished=True)
         texts += _archived_texts(kept)
         if original:
