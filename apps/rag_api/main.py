@@ -1,6 +1,6 @@
 """API 앱(검색 API 계획 3.1). 띄우기: `uvicorn rag_api.main:app` (apps/ 를 import 경로에).
 
-시작할 때 한 번 준비해 `app.state` 에 둡니다: 설정, 규칙 문구(rules.yaml), DB 풀, 온톨로지 사전, 부서 표,
+시작할 때 한 번 준비해 `app.state` 에 둡니다: 설정, 질문을 가르는 규칙(rules.yaml), DB 풀, 온톨로지 사전, 부서 표,
 qa 부서 정보, 검색 통계(뒤에서 주기 갱신), 임베딩 클라이언트(한 번 미리 부름), KnowledgeEngine,
 답변 LLM 클라이언트(LLM_BASE_URL 이 비면 None, qa 가 대체 응답).
 인증 제공자가 없으면 모든 요청이 비로그인입니다. 제공자는 공용 인증 의존성에 연결합니다(auth/context.py).

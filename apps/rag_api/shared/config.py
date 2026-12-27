@@ -1,7 +1,7 @@
 """환경 변수 설정. 앱을 띄울 때 `Config.from_env()` 로 한 번 읽습니다.
 
 환경 변수 이름은 필드 이름의 대문자입니다(예: `KEYWORD_TOP_K`). 초기값은 knowledge_engine 구현 계획 6절,
-앱 값은 검색 API 계획 3.3·6절. 숫자·스위치 값은 여기, 메인기획 고정 문구·판별 패턴은 `rules/rules.yaml`(rules.md).
+앱 값은 검색 API 계획 3.3·6절. 숫자·스위치 값은 여기, 질문을 가르는 낱말·패턴은 `rules/rules.yaml`(rules.md), 회사가 바꾸는 값과 문구는 DB 설정(`rag_shared/policy_settings`).
 """
 import math
 import os
