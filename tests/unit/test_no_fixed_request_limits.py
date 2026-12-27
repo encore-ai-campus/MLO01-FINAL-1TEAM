@@ -7,9 +7,9 @@ BOUNDS = {"max_length", "le", "lt", "max_body_size"}
 # (파일, 적힌 상한) → 회사 정책이 아닌 이유. 새 줄을 더하기 전에 request_limits 에 넣을 값인지 먼저 봄
 DB_WIDTH = "DB 열 폭(source_check)"
 ALLOWED = {
-    ("rag_api/account_roles/contracts.py", "max_length=NAME_MAX"): "user_account.name VARCHAR(64)",
-    ("rag_api/account_roles/contracts.py", "max_length=DEPT_CODE_MAX"): DB_WIDTH,
-    ("rag_api/account_roles/contracts.py", "le=PAGE_MAX"): "계정 찾기 한 쪽의 상한. request_limits 는 모든 칸을 적는 설정이라 칸을 더하면 회사가 저장한 값이 틀린 값이 됨",
+    ("rag_api/accounts/contracts.py", "max_length=NAME_MAX"): "user_account.name VARCHAR(64)",
+    ("rag_api/accounts/contracts.py", "max_length=DEPT_CODE_MAX"): DB_WIDTH,
+    ("rag_api/accounts/contracts.py", "le=PAGE_MAX"): "계정 찾기 한 쪽의 상한. request_limits 는 모든 칸을 적는 설정이라 칸을 더하면 회사가 저장한 값이 틀린 값이 됨",
     ("rag_api/adapters/mcp/endpoint.py", "max_body_size=maxsize"): "APP 한도를 풀고 _Endpoint 가 요청의 한도로 감쌈",
     ("rag_api/adapters/rest/admin_ontology.py", "max_length=64"): "ontology_concept.concept_id VARCHAR(64)",
     ("rag_api/adapters/rest/admin_policies.py", "max_length=64"): "system_setting.setting_key VARCHAR(64)",

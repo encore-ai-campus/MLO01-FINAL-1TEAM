@@ -12,8 +12,7 @@ from uuid import UUID
 from rag_pipeline.offboarding.accounts import RECORDS_SQL, Leave, later_event, recorded_leave
 from rag_pipeline.offboarding.items import TEXTS_SQL
 from rag_pipeline.offboarding.values import Finder, is_certain
-from rag_shared.audit import last_account_events
-from rag_shared.current_version import KST
+from rag_shared.audit import EVER, last_account_events
 
 VALUES_SQL = "SELECT user_id, login_id, email, employee_no FROM user_account WHERE user_id = ANY($1::uuid[]) AND status = 'inactive'"
 # 고른 계정이 아닌데 같은 값을 가진 사람(재입사 · 이메일 재사용 · 휴직 중인 사람)
@@ -22,7 +21,6 @@ SELECT DISTINCT lower(btrim(held.value)) AS value, u.user_id, u.status FROM user
 WHERE u.user_id <> ALL($1::uuid[]) AND lower(btrim(held.value)) = ANY($2::text[])
 """
 DOC_IDS_SQL = "SELECT DISTINCT lower(doc_id) FROM document WHERE lower(doc_id) = ANY($1::text[])"
-EVER = datetime(1970, 1, 1, tzinfo=KST)
 ACTIVE = ""  # 막히지 않은 사람이 가진 값의 표시. 까닭으로는 쓰이지 않음(설정이 빈 글을 받지 않음)
 
 

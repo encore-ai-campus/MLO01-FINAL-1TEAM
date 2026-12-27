@@ -6,12 +6,13 @@
 from argparse import ArgumentTypeError
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime
 from uuid import UUID
 
 from rag_pipeline.jobs import job_lock
 from rag_pipeline.reservation_locks import RECONCILE_LOCK
 from rag_shared.audit import AccountEvent
+from rag_shared.current_version import KST
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
 
 OPEN, DONE, REACTIVATED = "open", "done", "reactivated"
@@ -76,13 +77,13 @@ WHERE user_id = ANY($1::uuid[])
 @dataclass(frozen=True)
 class Rule:
     """이번 실행이 퇴사로 볼 것."""
-    reasons: Collection[str]
+    policy: OffboardingPurge
     since: datetime  # 이때부터 막힌 계정
-    until: datetime  # 이때까지 막힌 계정(기다리는 날)
+    today: date  # 한국 날짜
 
     @classmethod
     def of(cls, policy: OffboardingPurge, since: datetime, now: datetime) -> "Rule":
-        return cls(policy.reasons, since, now - timedelta(days=policy.wait_days))
+        return cls(policy, since, now.astimezone(KST).date())
 
 
 @dataclass(frozen=True)
@@ -142,7 +143,7 @@ def _leave(recorded: Leave | None, event: AccountEvent | None, rule: Rule, chose
         return recorded
     if event.action != "deactivate" or event.at < rule.since:
         return None
-    if event.reason not in rule.reasons:
+    if event.reason not in rule.policy.reasons:
         chosen.unlisted += 1
         return None
     return Leave(event.at, event.reason)
@@ -151,9 +152,9 @@ def _leave(recorded: Leave | None, event: AccountEvent | None, rule: Rule, chose
 def _place(user: UUID, leave: Leave, rule: Rule, chosen: Chosen) -> None:
     if leave.by_hand:
         chosen.ready[user] = leave
-    elif leave.reason not in rule.reasons:
+    elif (day := rule.policy.removal_on(leave.at, leave.reason)) is None:
         chosen.stopped.append(user)
-    elif leave.at > rule.until:
+    elif day > rule.today:
         chosen.waiting[user] = leave
     else:
         chosen.ready[user] = leave

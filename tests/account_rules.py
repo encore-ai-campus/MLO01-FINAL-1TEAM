@@ -56,3 +56,8 @@ def answer(rules, roles, people: list[Person], actor: Person, target: Person, af
     if after == "ADMIN" and target.extra:
         return "HAS_EXTRA_DEPTS"
     return "ok"
+
+
+def may_touch(rules, roles, actor: Person, target: Person, action: str) -> bool:
+    """종료일 바꾸기 · 되살리기: 전사 관리자는 모두, 그 밖은 그 일이 적힌 줄의 역할만(23차 75줄). 다른 부서 A급이 열리는 역할의 계정은 전사 관리자만."""
+    return actor.role == "CEO" or _rule_reaches(rules, roles, actor, target.role, action)

@@ -1,5 +1,6 @@
 """퇴사자 폐기: 누구를 고르는지. 확실하지 않으면 고르지 않음."""
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import date, datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -30,8 +31,9 @@ def record(at, state="done", reason=LEFT, by_hand=False):
 
 @pytest.mark.parametrize("found, status, place, unlisted", [
     (event(days(40)), "inactive", "ready", 0),
-    (event(days(30)), "inactive", "ready", 0),
-    (event(days(29)), "inactive", "waiting", 0),  # 기다리는 날이 안 지남
+    (event(days(31)), "inactive", "ready", 0),  # 사이에 온전한 30일
+    (event(days(30.9)), "inactive", "ready", 0),  # 새벽 3시에 꺼진 사람의 31번째 밤 1시
+    (event(days(30)), "inactive", "waiting", 0),  # 날로 세므로 폐기의 시각을 옮겨도 같은 날
     (event(days(101)), "inactive", None, 0),  # 켜기 전의 퇴사
     (event(days(40), reason="휴직"), "inactive", None, 1),
     (event(days(40), reason=None), "inactive", None, 1),
@@ -54,7 +56,7 @@ def test_a_recorded_person_stays_chosen_after_the_audit_left_the_database(state)
 
 
 def test_a_recorded_person_is_judged_by_the_setting_of_the_night():
-    narrowed, longer = Rule(("퇴사",), RULE.since, RULE.until), Rule(RULE.reasons, RULE.since, days(365))
+    narrowed, longer = (replace(RULE, policy=RULE.policy.model_copy(update=change)) for change in ({"reasons": ("퇴사",)}, {"wait_days": 365}))
     got = choose(record(days(60)), [], {USER: "inactive"}, narrowed)
     assert (got.ready, got.stopped, got.back) == ({}, [USER], [])
     got = choose(record(days(60)), [], {USER: "inactive"}, longer)
@@ -88,6 +90,23 @@ def test_a_person_who_came_back_is_chosen_again_only_after_leaving_again():
 def test_a_person_picked_by_hand_is_judged_by_the_account_only():
     picked = record(days(1), reason=None, by_hand=True)
     assert choose(picked, [event(days(300), reason="휴직")], {USER: "inactive"}, RULE).ready == {USER: Leave(days(1), None, True)}
+
+
+@pytest.mark.parametrize("last_day, now, closed", [
+    ("2027-06-10", "2027-06-01T12:00", "2027-06-11"), ("2027-06-01", "2027-06-01T23:59", "2027-06-02"),
+    ("2027-05-31", "2027-06-01T02:59", "2027-06-01"), ("2027-05-31", "2027-06-01T03:00", "2027-06-02"), ("2026-01-01", "2027-06-01T12:00", "2027-06-02"),  # 지난 날을 넣어도 기다리는 날은 꺼진 때부터
+])
+def test_the_planned_day_is_the_day_the_purge_will_choose(last_day, now, closed):
+    policy, now = RULE.policy, datetime.fromisoformat(f"{now}+09:00")
+    planned = policy.planned_removal(date.fromisoformat(last_day), now)
+    found = event(datetime.fromisoformat(f"{closed}T03:00+09:00"))
+    chosen = {day: bool(choose({}, [found], {USER: "inactive"}, Rule.of(policy, days(2000), datetime.combine(day, now.time(), KST))).ready) for day in (planned, planned - timedelta(days=1))}
+    assert planned == policy.removal_on(found.at, LEFT) and chosen == {planned: True, planned - timedelta(days=1): False}
+
+
+def test_no_day_is_planned_when_the_reason_is_not_a_leave_or_the_calendar_ends():
+    assert RULE.policy.model_copy(update={"reasons": ("퇴사",)}).planned_removal(date(2027, 1, 1), NOW) is None
+    assert RULE.policy.planned_removal(date.max, NOW) is None
 
 
 def test_the_login_name_is_looked_for_only_without_an_email():

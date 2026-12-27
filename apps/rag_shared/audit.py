@@ -1,5 +1,5 @@
 """이벤트 로그(`auth_audit_log`) 쓰기와 문서 관리용 감사 읽기 — 서버와 파이프라인 앱이 같이 씀(audit.md, architecture.md 7.3).
-`auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`·`get_restore_request_audit`)와 퇴사자 폐기의 읽기(`last_account_events`)와 감사 조회 화면의 읽기(`fetch_logs`·`iter_logs`)와 감사 조회 · 신고 검수가 같이 쓰는 보관 범위(`partition_ranges`)도 여기에 둡니다. 내 가입 신청의 마지막 메시지는 해당 기능 구현 때 정리합니다.
+`auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`·`get_restore_request_audit`)와 퇴사자 폐기 · 계정 찾기의 읽기(`last_account_events`)와 감사 조회 화면의 읽기(`fetch_logs`·`iter_logs`)와 감사 조회 · 신고 검수가 같이 쓰는 보관 범위(`partition_ranges`)도 여기에 둡니다. 내 가입 신청의 마지막 메시지는 해당 기능 구현 때 정리합니다.
 
 `record` 는 부르는 쪽의 트랜잭션 연결로 씁니다: 감사와 같이 바뀌는 쓰기는 같은 트랜잭션이라 감사를 못 쓰면 변경도 되돌아갑니다.
 `try_record` 는 상태를 바꾸지 않는 기록(`login`, 업로드 입구의 `acl_denied`)용입니다(API 의 `acl_denied`·`doc_view`·`qa_answer` 는 응답 뒤에 `rag_api/audit/later.py`): 쓰지 못해도 요청을 진행하고 서버 로그에 코드·trace_id 만 남깁니다.
@@ -8,7 +8,7 @@ import json
 import logging
 from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import NamedTuple
 from uuid import UUID
 
@@ -174,6 +174,8 @@ class AccountEvent(NamedTuple):
     reason: str | None
 
 
+EVER = datetime(1970, 1, 1, tzinfo=UTC)  # `since` 를 가리지 않을 때
+
 # 같은 시각이면 되살린 쪽: 폐기는 확실할 때만 함
 LAST_ACCOUNT_EVENTS_SQL = """
 SELECT DISTINCT ON (target_user_id) target_user_id, created_at, action, detail_json->>'reason' AS reason
@@ -184,7 +186,7 @@ ORDER BY target_user_id, created_at DESC, (action = 'reactivate') DESC
 
 
 async def last_account_events(conn, since: datetime, users: Collection[UUID] | None = None) -> list[AccountEvent]:
-    """`since` 뒤에 막히거나 되살아난 계정(`users` 를 주면 그 가운데)마다 마지막 한 줄. 퇴사자 폐기용."""
+    """`since` 뒤에 막히거나 되살아난 계정(`users` 를 주면 그 가운데)마다 마지막 한 줄. 퇴사자 폐기와, 지워지는 날을 알리는 계정 찾기용."""
     return [AccountEvent(*row) for row in await conn.fetch(LAST_ACCOUNT_EVENTS_SQL, since, None if users is None else list(users))]
 
 
