@@ -71,20 +71,17 @@ def put_new(client: Any, data: bytes, sha256: str, **kw: Any) -> dict | None:
         raise _translate_s3_error(exc, is_put=True) from None
 
 
-def read_object(client: Any, **kw: Any) -> bytes:
-    try:
-        with client.get_object(**kw)["Body"] as body:
-            return body.read()
-    except (ClientError, BotoCoreError) as exc:
-        raise _translate_s3_error(exc) from None
-
-
 @contextmanager
 def s3_errors():
     try:
         yield
     except (ClientError, BotoCoreError) as exc:
         raise _translate_s3_error(exc) from None
+
+
+def read_object(client: Any, **kw: Any) -> bytes:
+    with s3_errors(), client.get_object(**kw)["Body"] as body:
+        return body.read()
 
 
 def _parse_s3_ref(ref: VersionRef, expected_bucket: str, label: str) -> tuple[str, str]:
