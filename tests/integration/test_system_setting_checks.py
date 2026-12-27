@@ -203,7 +203,7 @@ BASES: dict[str, list] = {
                    {"prompt_turns": 0, "include_assistant": False, "rewrite_mode": "off"}],
     "document_review_cycle": [
         DEFAULTS["document_review_cycle"].model_dump(mode="json"),
-        {"default_months": 1, "rules": [], "expiry_notice_days": 1},  # `doc_types` 가 생기기 전에 저장한 값
+        {"default_months": 1, "rules": [], "expiry_notice_days": 1},  # `doc_types` · `include_packs` 가 생기기 전에 저장한 값
         {"default_months": 120, "expiry_notice_days": 365, "rules": [
             {"doc_types": ["official_policy", "ojt_guide"], "chapters": ["ch01", "정관"], "months": 120},
             {"doc_types": ["official_policy"], "chapters": [], "months": 1}]},

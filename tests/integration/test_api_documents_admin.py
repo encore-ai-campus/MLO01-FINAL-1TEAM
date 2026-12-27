@@ -94,9 +94,16 @@ async def _insert_doc(owner, doc_id, title, *, doc_type="official_policy", pack=
     )
 
 
+async def mark_uploaded(conn, version_id):
+    """이 판을 회사가 올린 판으로: 접수를 만들어 이음."""
+    await conn.execute("WITH i AS (INSERT INTO document_intake (doc_lineage_key, source_type, object_uri, file_hash)"
+                       " VALUES ($1::text, 'official_policy', 's3://raw/' || $1, 'a') RETURNING intake_id)"
+                       " UPDATE document_version SET source_intake_id = i.intake_id FROM i WHERE version_id = $1::uuid", str(version_id))
+
+
 async def _insert_ver(owner, doc_id, tag, status, *, body="# 본문\n내용입니다.\n", head="",
                       start=date(2026, 1, 1), end=None, created_at=None, current=False,
-                      pii_purged=False, chunk_table=None, content_hash=None):
+                      pii_purged=False, chunk_table=None, content_hash=None, uploaded=False):
     vid = uuid.uuid4()
     h = content_hash or ("a" * 64)
     await owner.execute(
@@ -105,6 +112,8 @@ async def _insert_ver(owner, doc_id, tag, status, *, body="# 본문\n내용입�
         " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, NOW()), CASE WHEN $10 THEN NOW() ELSE NULL END)",
         vid, doc_id, tag, head + body, h, status, start, end, created_at, pii_purged,
     )
+    if uploaded:  # 회사가 올린 판에는 접수가 있음(팩으로 들어온 판에는 없음)
+        await mark_uploaded(owner, vid)
     if status == "pending_review":  # 워커가 검수로 넘길 때처럼 할 일을 함께 엶
         dept = await owner.fetchval("SELECT dept_owner FROM document WHERE doc_id = $1", doc_id)
         await open_task(owner, DocTask("doc_classify", doc_id, vid), dept, header_or_empty(head).get("review_reason"))
@@ -160,7 +169,7 @@ def test_list_and_detail_use_the_saved_review_cycle():
             today = today_kst()
             await _insert_doc(db.owner, "CYC-001", "주기 시험")
             await _insert_ver(db.owner, "CYC-001", "v1.0", "active", head=_header("CYC-001"), current=True, end=today + timedelta(days=60),
-                              created_at=datetime.now(KST) - timedelta(days=62))
+                              created_at=datetime.now(KST) - timedelta(days=62), uploaded=True)
             app = _make_app(pool)
             async with http(app) as client:
                 async def seen(view):
@@ -255,7 +264,7 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                 await _insert_ver(
                     owner, "ADM-EXP-001", "v1.0", "active",
                     head=_header("ADM-EXP-001", dept="FIN", chapter="ch02"),
-                    end=today + timedelta(days=10), created_at=now - timedelta(days=250), current=True,
+                    end=today + timedelta(days=10), created_at=now - timedelta(days=250), current=True, uploaded=True,
                 )
 
                 # 22차 3-1 반려 이력 공개 범위 시험용 HR 소관 draft 4건: C(ALL_EMP), D(PUBLIC), B(HR), B(FIN), A(FIN)
