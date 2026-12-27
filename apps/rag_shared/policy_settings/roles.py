@@ -5,7 +5,7 @@
 - 안 적은 칸은 "없음"이다. 저장할 때도 적지 않은 채로 둔다.
 - 역할의 이름은 `account_role` 표에도 있고(계정이 가리킴) 거기서는 지우지 않는다.
 """
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Annotated, Literal, get_args
 
 from pydantic import AfterValidator, StringConstraints, model_serializer, model_validator
@@ -14,7 +14,8 @@ from rag_shared.auth_context import AuthContext, RoleKey
 from rag_shared.policy import ADMIN
 from rag_shared.policy.who import CEO, DeptCode, PolicyModel, has_role, listed
 
-Ability = Literal["change_a_access", "review_a", "edit_permissions"]  # A급이 걸린 열람 값 · 소관 바꾸기, 볼 수 없는 문서의 검수, 권한 설정(이름이 `_permissions` 로 끝나는 것) 고치기
+# A급이 걸린 열람 값 · 소관 바꾸기, 볼 수 없는 문서의 검수, 권한 설정(이름이 `_permissions` 로 끝나는 것) 고치기, 겸직으로 다른 부서 A급이 열리게 하기
+Ability = Literal["change_a_access", "review_a", "edit_permissions", "open_extra_a"]
 GRADE_A_WORDS = ("own_dept", "extra_depts")  # 그 사람의 주 부서 · 겸직 부서. 부서 코드가 아님
 GradeADept = Literal["own_dept", "extra_depts"] | DeptCode
 FIRST_ROLES: Mapping[str, tuple[str, ...]] = {  # 처음부터 있는 역할 → A급 칸에 적을 수 있는 것. 시스템 관리자는 겸직이 없음(25차 36줄)
@@ -69,6 +70,10 @@ class RolesPolicy(PolicyModel):
         role = self.roles.get(ctx.role)
         return frozenset(get_args(Ability) if has_role(ctx) else role.can if role else ())
 
+    def names_with(self, ability: Ability) -> list[str]:
+        """이 일을 하는 역할들의 이름(누구에게 부탁할지 알릴 때). 전사 관리자는 모두 함."""
+        return [role.name for key, role in self.roles.items() if key == CEO or ability in role.can]
+
     def name_of(self, key: str) -> str:
         """화면에 보이는 이름. 설정에 없는 역할은 역할 값 그대로."""
         return self.roles[key].name if key in self.roles else key
@@ -79,6 +84,16 @@ class RolesPolicy(PolicyModel):
         if key == CEO or grade_a == "all":
             return True
         return not set(grade_a) <= set(GRADE_A_WORDS)
+
+    def extra_opens_a(self, key: str) -> bool:
+        """겸직 부서의 A급까지 열리는 역할인지. "all" 은 겸직과 상관없이 이미 열려 있어 아님(글이라 아래가 거짓)."""
+        role = self.roles.get(key)
+        return role is not None and "extra_depts" in role.grade_a
+
+    def opened_by_extra(self, key: str, dept_code: str | None, extra_depts: Iterable[str]) -> frozenset[str]:
+        """이 역할이 이 겸직을 가지면 A급이 열리는 주 부서 밖의 부서. 역할 · 겸직 · 계정의 상태를 바꾸는 길은 모두 앞뒤의 이것을 견줌: 새로 열리는 부서가 있으면
+        `open_extra_a` 가 있는 사람만 함("A급을 누가 읽는지는 대표이사만 정함", 12-27 사용자). 하나씩 보면 겸직 주기와 역할 올리기가 따로 지나가 A급이 열림."""
+        return frozenset(extra_depts) - {dept_code} if self.extra_opens_a(key) else frozenset()
 
 
 # 회사가 안 바꿨을 때(서비스 기획서 v2.0 46 ~ 48줄, 14차 37줄, 19차 36줄, 25차 36 ~ 38줄): 사원과 신입은 A급을 못 봄

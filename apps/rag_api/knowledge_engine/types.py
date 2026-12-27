@@ -1,7 +1,7 @@
 """knowledge_engine 안쪽 형. 밖에 내보내는 계약(Pydantic)은 `contracts/` 가 따로 둡니다."""
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Literal
+from typing import Literal, NamedTuple
 from uuid import UUID
 
 from rag_shared.models.inline import InlineModel
@@ -136,6 +136,15 @@ class GraphBudget:
     max_edges: int = 256
     frontier_limit: int = 32
     statement_timeout_ms: int = 2000
+
+
+class GraphDoc(NamedTuple):
+    """그래프가 가리키는 문서 가운데 볼 수 있는 것."""
+    is_active: bool  # 현행 판이 있는지
+    title: str
+    dept_owner: str
+    security_level: str
+    allowed_depts: tuple[str, ...]
 
 
 @dataclass(frozen=True)

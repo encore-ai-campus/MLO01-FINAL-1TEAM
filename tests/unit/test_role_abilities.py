@@ -15,7 +15,8 @@ from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMEN
 from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
-EVERY = ("change_a_access", "review_a", "edit_permissions")
+BY_DEFAULT = ("change_a_access", "review_a", "edit_permissions")  # 시스템 관리자
+EVERY = (*BY_DEFAULT, "open_extra_a")
 SEALED = Decision(False, "grade_a_denied")
 HEAD = {"name": "본부장", "grade_a": ["HR", "FIN"], "can": ["change_a_access"]}
 ACCESS = tuple({"security_level": level, "allowed_depts": list(depts)} for level, depts in
@@ -27,7 +28,7 @@ def policy(**changes) -> RolesPolicy:
 
 
 def without(ability: str) -> RolesPolicy:
-    return policy(ADMIN={"name": "시스템 관리자", "grade_a": ["own_dept"], "can": [name for name in EVERY if name != ability]})
+    return policy(ADMIN={"name": "시스템 관리자", "grade_a": ["own_dept"], "can": [name for name in BY_DEFAULT if name != ability]})
 
 
 def who(ctx, roles=DEFAULT_ROLES, views=DEFAULT_DOCUMENT_VIEW_PERMISSIONS):
@@ -39,7 +40,7 @@ def doc(access, owner="HR") -> dict:
 
 
 def test_the_company_administrator_can_do_all_and_nobody_else_by_default():
-    assert who(person("CEO", None)).can == who(person("ADMIN")).can == frozenset(EVERY)
+    assert (who(person("CEO", None)).can, who(person("ADMIN")).can) == (frozenset(EVERY), frozenset(BY_DEFAULT))  # A급을 누가 읽는지는 대표이사만 정함(12-27 사용자)
     for ctx in (person("DEPT_MANAGER"), person("EMPLOYEE"), person("GHOST"), person("CEO", status="PENDING"), person("ADMIN", status="REJECTED"), person(kind="system"), person(kind="anonymous")):
         assert who(ctx).can == frozenset()
 

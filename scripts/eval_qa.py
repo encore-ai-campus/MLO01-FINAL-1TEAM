@@ -47,7 +47,7 @@ from eval_versions import code_files, file_sha256, numbered, rough_tokens, sha25
 
 from rag_api.contracts.qa import QARequest
 from rag_api.qa import service
-from rag_api.qa.prompt import cited_positions
+from rag_api.qa.prompt import CONFLICT_SYSTEM_PROMPT, cited_positions
 from rag_api.qa.trail import AnswerTrail
 from rag_api.rules import values
 from rag_api.settings import departments
@@ -527,7 +527,7 @@ def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path, com
         "transfer_policy_sha256": cfg.llm_transfer_policy.sha256,
         "database_target": [db.scheme, db.hostname, db.port, _fingerprint(db.path)],
         "embedding_target": [embed.scheme, embed.hostname, embed.port, _fingerprint(embed.path)],
-        "prompt_sha": _fingerprint(service.SYSTEM_PROMPT),
+        "prompt_sha": _fingerprint([service.SYSTEM_PROMPT, CONFLICT_SYSTEM_PROMPT]),
         "schema_sha": _fingerprint(service.LLMAnswer.model_json_schema()),
         "stage1_sha": sha256(ref_path),
         **source_versions(Path(cfg.rules_path or values.DEFAULT_PATH), data, golden),

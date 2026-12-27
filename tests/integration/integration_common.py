@@ -183,6 +183,8 @@ INCREMENTS = {
     "20261231_01_embedding_swap": "SELECT to_regprocedure('public.fn_stored_embedding_model()') IS NOT NULL",
     "20261231_02_account_end_date": "SELECT to_regprocedure('public.fn_deactivate_expired_accounts()') IS NOT NULL",
     "20261231_03_archive_pin_intake_read": "SELECT has_column_privilege('rag_app', 'public.document_intake', 'via', 'SELECT')",
+    "20261231_04_account_access": "SELECT to_regprocedure('public.fn_check_setting_dept_grants(jsonb)') IS NOT NULL",
+    "20261231_05_knowledge": "SELECT to_regprocedure('public.fn_check_setting_document_conflicts(jsonb)') IS NOT NULL",
 }
 FORMATS = "20261226_01_upload_formats"
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
@@ -195,7 +197,8 @@ OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_poli
                     "20261227_09_lineage_tables", "20261227_10_search_tuning", "20261227_11_original_gone", "20261228_01_quarter_kst",
                     "20261228_02_batch_checkpoint", "20261228_03_model_artifact", "20261228_04_answer_label", "20261228_05_model_gate",
                     "20261228_06_training_data", "20261229_01_offboarding_purge", "20261230_01_candidate_extraction", "20261230_02_llm_term_access",
-                    "20261231_01_embedding_swap", "20261231_02_account_end_date", "20261231_03_archive_pin_intake_read")
+                    "20261231_01_embedding_swap", "20261231_02_account_end_date", "20261231_03_archive_pin_intake_read",
+                    "20261231_04_account_access", "20261231_05_knowledge")
 SETTING_CHECKS = "20261223_02_system_setting_checks"
 VALUE_CHECKS = "20261223_05_stored_value_checks"
 LIMIT_CHECKS = "20261225_01_request_limits_check"

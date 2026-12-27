@@ -51,6 +51,7 @@ from rag_api.documents.admin.common import (
 from rag_api.documents.admin.view import build_document
 from rag_api.documents.compare import diff_markdown
 from rag_api.documents.service import HEAD_CHARS, Opened, audit_later, not_found
+from rag_api.knowledge.candidate_lines import for_review
 from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy.permission import Action, decide, permitted
@@ -261,6 +262,8 @@ async def get_version_diff(
             if cand is not None and _is_current_version(doc, cand, day):
                 base = cand
 
+        conflicts, read = await for_review(conn, who.reader.view, version_id, who.conflict_policy.departments)
+
     base_body = body_of(base["raw_markdown"]) if base is not None else None
     hunks = await asyncio.to_thread(diff_markdown, base_body, target_body)
 
@@ -281,7 +284,8 @@ async def get_version_diff(
 
     # 연 사람이 누구든 대기 판의 본문을 읽은 것이라 늘 한 줄(22차 1-1: 응답 밖에서 쓰고, 못 써도 200)
     opened = Opened(doc_id, doc["dept_owner"], target["version_id"], target["doc_version"], review_level(doc, target), "review_diff")
-    audit_later(pool, trace_id, who.ctx.user_id, opened.detail(who.ctx, trace_id), who.ip, action="doc_view")
+    for shown in (opened, *(other for other_id, other in read.items() if other_id != doc_id)):
+        audit_later(pool, trace_id, who.ctx.user_id, shown.detail(who.ctx, trace_id), who.ip, action="doc_view")
 
     return VersionDiffResponse(
         doc_id=doc_id,
@@ -289,5 +293,6 @@ async def get_version_diff(
         target=DiffVersionRef(version_id=target["version_id"], doc_version=target["doc_version"]),
         frontmatter=frontmatter,
         hunks=hunks,
+        conflicts=conflicts,
         trace_id=trace_id,
     )

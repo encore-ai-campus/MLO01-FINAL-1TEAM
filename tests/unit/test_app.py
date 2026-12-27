@@ -215,7 +215,7 @@ def startup_runner(monkeypatch, create_app, *, on_started=None, llm_client=None)
         pool_calls.append(dsn)
         return Pool(kw)
 
-    async def no_op(*args):
+    async def no_op(*args, **kwargs):
         return {}
 
     async def no_snapshot(conn, *, current=None):

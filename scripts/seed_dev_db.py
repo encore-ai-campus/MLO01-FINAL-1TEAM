@@ -209,30 +209,30 @@ def header_row(doc: dict, version: dict, front: dict) -> dict:
 
 
 def conflict_rows(conflicts: list[dict]) -> dict[str, list[tuple]]:
-    """출처 문서 → [(대상 문서, 조건)]. 파일은 양방향을 다 적음(대칭, 경계 계약 4.9)."""
+    """출처 문서 → [(대상 문서, 조건)]. 파일은 양방향을 다 적음(대칭, 경계 계약 4.9). 파일의 우선순위 글은 넣지 않음: 어느 쪽을 따르는지는 회사 설정이 정함."""
     out = defaultdict(list)
     for c in conflicts:
-        out[c["source_doc_id"]].append((c["target_doc_id"], {"clause_pair": c["clause_pair"], "priority_rule": c["priority_rule"]}))
+        out[c["source_doc_id"]].append((c["target_doc_id"], {"clause_pair": c["clause_pair"]}))
     return out
 
 
 EDGE_SQL = (
     "INSERT INTO knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name, condition_json,"
     " source_doc_id, evidence_version_id, security_level, allowed_depts, source_type, status)"
-    " VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, 'rule', 'approved')")
+    " VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, 'approved')")
 
 
 def graph_edges(head: dict[str, dict], conflicts: dict[str, list[tuple]]) -> list[tuple]:
     """문서(현행 판 머리말 값) → knowledge_assertion 행. 출처 문서의 보안 등급·허용 부서를 엣지에 넣음(경계 계약 4.9).
-    `head` 는 doc_id → 현행 판 머리말 값(+ version_id). 이름은 가리키는 문서의 제목(없는 문서면 키), 128자까지."""
+    `head` 는 doc_id → 현행 판 머리말 값(+ version_id). 이름은 가리키는 문서의 제목(없는 문서면 키), 128자까지.
+    충돌 쌍은 화면에서 등록한 것과 같은 꼴(`manual`, 근거 판 없음, 이름은 문서 번호)이라 새 판이 올라와도 꺼지지 않음."""
     name = lambda key: (head[key]["title"] if key in head else key)[:128]  # noqa: E731
     rows = []
     for d in head.values():
-        acl = (d["version_id"], security_level(d), d["allowed_depts"])
-        edges = [*((e, {}) for e in rule_edges(d)),
-                 *((("conflictsWith", d["doc_id"], target), cond) for target, cond in conflicts.get(d["doc_id"], []))]
-        for (rel, sub, obj), cond in edges:
-            rows.append((rel, sub, name(sub), obj, name(obj), json.dumps(cond, ensure_ascii=False), d["doc_id"], *acl))
+        doc_id, acl = d["doc_id"], (security_level(d), d["allowed_depts"])
+        rows += [(rel, sub, name(sub), obj, name(obj), "{}", doc_id, d["version_id"], *acl, "rule") for rel, sub, obj in rule_edges(d)]
+        rows += [("conflictsWith", doc_id, doc_id, target, target, json.dumps(cond, ensure_ascii=False), doc_id, None, *acl, "manual")
+                 for target, cond in conflicts.get(doc_id, [])]
     return rows
 
 

@@ -40,4 +40,5 @@ class PolicyUpdateResponse(BaseModel):
     value: dict[str, Any]
     version: int
     sync_details: PolicySyncDetails
-    warnings: list[str] = Field(default=[], description="저장은 됐지만 고른 모델이 쓰이지 않고 규칙이 답함: `WARN:MODEL_NOT_USED:<설정>:<champion 또는 shadow>:<까닭>`. 없으면 이 칸이 없음")
+    warnings: list[str] = Field(default=[], description="저장은 됐지만 알아야 할 것. 고른 모델이 쓰이지 않고 규칙이 답함: `WARN:MODEL_NOT_USED:<설정>:<champion 또는 shadow>:<까닭>`. "
+                                                "`roles` 저장으로 겸직 부서의 A급이 새로 열린 사람의 수: `WARN:EXTRA_A_OPENED:<수>`. 없으면 이 칸이 없음")

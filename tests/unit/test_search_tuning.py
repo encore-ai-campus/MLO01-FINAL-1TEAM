@@ -8,7 +8,7 @@ import pytest
 from fakes import TUNING, tuned
 from pydantic import ValidationError
 from readers import default_reader
-from test_engine import CONCEPTS, D1, HR, TITLES, FakePorts, dictionary, edge, law, row  # noqa: F401 (사전 fixture)
+from test_engine import CONCEPTS, D1, HR, TITLES, FakePorts, dictionary, edge, law, row, seen  # noqa: F401 (사전 fixture)
 
 from rag_api.knowledge_engine import laws
 from rag_api.knowledge_engine.engine import fuse
@@ -150,6 +150,6 @@ def test_the_workflow_goes_as_far_as_it_is_told():
     """원문 보기의 흐름도와 답변의 충돌 카드가 부르는 길. 회사 값은 엔진이 붙잡아 두지 않음."""
     chain = [edge("precedes", f"S{i}", f"S{i + 1}", source_doc_id="S0") for i in range(6)]
     names = [f"S{i}" for i in range(7)]
-    ports = FakePorts(edges=chain, graph_docs={"S0": "제목"}, graph_targets=(dict.fromkeys(names, True), dict.fromkeys(names, "FIN"), dict.fromkeys(names, "제목")))
+    ports = FakePorts(edges=chain, graph_docs={"S0": "제목"}, graph_targets=seen(**{name: (True, "제목", "FIN") for name in names}))
     far = lambda hops: [s["doc_id"] for s in asyncio.run(ports.engine().procedure_graph(["S0"], default_reader(HR), today=D1, gate=Gate.READ, hops=hops))[0].meta["next_steps"]]
     assert far(1) == ["S1"] and far(3) == ["S1", "S2", "S3"] and len(far(5)) == 5

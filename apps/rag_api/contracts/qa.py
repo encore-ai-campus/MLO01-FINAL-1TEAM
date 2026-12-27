@@ -63,12 +63,13 @@ class Evidence(BaseModel):
 
 
 class ConflictClause(BaseModel):
-    """전사·부서 충돌 병기 카드(03B 3.2). 그래프 메타 conflicts 항목 그대로 + 이 충돌이 걸린 근거 문서."""
+    """규정 충돌 병기 카드(03B 3.2). `source_doc_id` 는 이 충돌이 걸린 문서."""
     source_doc_id: str
     target_doc_id: str
     target_title: str
-    clause_pair: str
-    priority_rule: str
+    clause_pair: str  # source 의 조항 ↔ target 의 조항
+    priority_rule: str  # 어느 쪽을 따르는지 안내하는 글(`answer_texts` 의 conflict_*)
+    priority_doc_id: str | None  # 우선하는 문서. 정해지지 않았거나 부서마다 따로 적용되면 null
 
 
 class Excerpt(BaseModel):

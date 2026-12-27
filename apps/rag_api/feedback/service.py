@@ -44,7 +44,7 @@ async def readable(conn, who: Reader, ids: list[str]) -> dict[str, UUID]:
     docs, versions = zip(*map(parse_chunk_id, ids), strict=True)
     sql, args = render(READABLE_SQL, where=acl_predicate(who, active_packs(who.ctx, False), today_kst(), gate=Gate.READ),
                        head=HEAD_CHARS, ids=ids, docs=docs, versions=versions)
-    return {row["chunk_id"]: row["version_id"] for row in await conn.fetch(sql, *args) if can_open_version(who.view, row)}
+    return {row["chunk_id"]: row["version_id"] for row in await conn.fetch(sql, *args) if can_open_version(who.reads, row)}
 
 
 def _left_out(link: Link, cited: Collection[UUID | None]) -> list[tuple[None, UUID | None]]:

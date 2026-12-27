@@ -16,6 +16,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, version_badge
 from rag_api.contracts.documents import DocumentResponse, Location, VersionItem, Workflow
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_predicate, render
+from rag_api.knowledge_engine.conflict_priority import card
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import today_kst
@@ -179,7 +180,7 @@ async def find_version(visit: Visit, doc_id: str, doc_version: str | None) -> Fo
     if not rows:
         await _deny(visit, doc_id, doc_version)
 
-    openable = [r for r in rows if can_open_version(visit.who.view, r)]
+    openable = [r for r in rows if can_open_version(visit.who.reads, r)]
     wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
     if wanted is None:
         raise not_found()
@@ -237,7 +238,10 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id:
 
     # 지난 판을 열어도 지금 승인된 관계로 그림(22차 137줄)
     graph = await engine.procedure_graph([doc_id], who, today=visit.today, gate=Gate.READ, hops=settings.tuning.graph.hops)
-    workflow = Workflow.model_validate(graph[0].meta) if graph else None
+    workflow = None
+    if graph:
+        meta = graph[0].meta
+        workflow = Workflow.model_validate({**meta, "conflicts": [card(pair, settings.conflict_policy) for pair in meta.get("conflicts", [])]})
 
     is_current = wanted["is_current"]
     owner: str = wanted["dept_owner"]
