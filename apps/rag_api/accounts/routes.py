@@ -41,13 +41,13 @@ async def _reader(asker: Asker) -> people.Asker:
     return asker
 
 
-def _changer(action: AccountAction) -> Callable[..., Awaitable[frame.Caller]]:
-    async def dependency(request: Request, user_id: UUID, asker: Asker) -> frame.Caller:
+def _changer(action: AccountAction) -> Callable[..., Awaitable[frame.Asked]]:
+    async def dependency(request: Request, user_id: UUID, asker: Asker) -> frame.Asked:
         """본문을 읽기 전에 막음. 막힌 것은 감사에 남김."""
-        caller = frame.Caller(asker.ctx, trace_id(request), client_ip(request), pii_block(request))
+        asked = frame.Asked(request.app.state.pool, user_id, action, frame.Caller(asker.ctx, trace_id(request), client_ip(request), pii_block(request)))
         if not changes_any(asker.ctx, asker.roles, asker.rules, action):
-            raise frame.refused(request.app.state.pool, caller, user_id, action)
-        return caller
+            raise frame.refused(asked)
+        return asked
     return dependency
 
 
@@ -68,45 +68,44 @@ async def get_accounts(request: Request, query: Annotated[AccountQuery, Query()]
 @router.put("/accounts/{user_id}/role", summary="계정의 역할 바꾸기", responses=_answers(
     "앞이나 뒤의 역할을 주고 거둘 수 없음" + _EXTRA_A, "없거나 승인되지 않은 계정",
     f"OWN_ROLE(자기 역할) · {_LAST} · HAS_END_DATE(첫 전사 관리자로 종료일이 있는 사람을) · HAS_EXTRA_DEPTS · HAS_DEPT_GRANTS(겸직이나 한시 열람이 있는 사람을 시스템 관리자로)", "없는 역할"))
-async def put_account_role(request: Request, user_id: UUID, body: RoleChangeRequest, caller: Annotated[frame.Caller, Depends(_changer(CHANGE_ROLE))]) -> AccountItem:
-    return await changes.change_role(request.app.state.pool, user_id, body, caller)
+async def put_account_role(body: RoleChangeRequest, asked: Annotated[frame.Asked, Depends(_changer(CHANGE_ROLE))]) -> AccountItem:
+    return await changes.change_role(asked, body)
 
 
 @router.put("/accounts/{user_id}/access-end-date", summary="계정의 이용 종료일 정하기 · 늦추기 · 비우기", responses=_answers(
     "이 역할의 계정의 종료일을 바꿀 수 없음" + _EXTRA_A, "없거나 승인되지 않은 계정", f"OWN_ACCOUNT(자기 계정) · {_LAST}", "없는 날짜"))
-async def put_access_end_date(request: Request, user_id: UUID, body: EndDateRequest, caller: Annotated[frame.Caller, Depends(_changer(SET_END_DATE))]) -> AccountItem:
-    return await changes.set_end_date(request.app.state.pool, user_id, body, caller)
+async def put_access_end_date(body: EndDateRequest, asked: Annotated[frame.Asked, Depends(_changer(SET_END_DATE))]) -> AccountItem:
+    return await changes.set_end_date(asked, body)
 
 
 @router.post("/accounts/{user_id}/deactivate", summary="계정을 그 자리에서 끄기(꺼진 계정이면 까닭 고치기)", responses=_answers(
     "이 역할의 계정을 끌 수 없음", "없거나 승인된 적이 없는 계정", f"OWN_ACCOUNT(자기 계정) · {_LAST}", "없는 까닭"))
-async def post_deactivate(request: Request, user_id: UUID, body: DeactivateRequest, caller: Annotated[frame.Caller, Depends(_changer(DEACTIVATE))]) -> AccountItem:
-    return await changes.deactivate(request.app.state.pool, user_id, body, caller)
+async def post_deactivate(body: DeactivateRequest, asked: Annotated[frame.Asked, Depends(_changer(DEACTIVATE))]) -> AccountItem:
+    return await changes.deactivate(asked, body)
 
 
 @router.post("/accounts/{user_id}/reactivate", summary="꺼진 계정 되살리기", responses=_answers(
     "이 역할의 계정을 되살릴 수 없음" + _EXTRA_A, "없거나 꺼지지 않은 계정", None, "지난 날짜"))
-async def post_reactivate(request: Request, user_id: UUID, body: ReactivateRequest, caller: Annotated[frame.Caller, Depends(_changer(REACTIVATE))]) -> AccountItem:
-    return await changes.reactivate(request.app.state.pool, user_id, body, caller)
+async def post_reactivate(body: ReactivateRequest, asked: Annotated[frame.Asked, Depends(_changer(REACTIVATE))]) -> AccountItem:
+    return await changes.reactivate(asked, body)
 
 
 @router.patch("/accounts/{user_id}/extra-depts", summary="겸직 부서 더하고 빼기(꺼진 계정에서는 빼기만)", responses=_answers(
     "이 역할의 계정의 겸직을 바꿀 수 없음" + _EXTRA_A, "없거나 승인되지 않은 계정", "OWN_ACCOUNT(자기 계정) · SYSTEM_ADMIN(시스템 관리자는 겸직할 수 없음)",
     "없거나 폐지된 부서, 주 부서, 둘 다 비었거나 양쪽에 적힌 부서"))
-async def patch_extra_depts(request: Request, user_id: UUID, body: ExtraDeptsRequest, caller: Annotated[frame.Caller, Depends(_changer(SET_EXTRA_DEPTS))]) -> AccountItem:
-    return await dept_access.set_extra_depts(request.app.state.pool, user_id, body, caller)
+async def patch_extra_depts(body: ExtraDeptsRequest, asked: Annotated[frame.Asked, Depends(_changer(SET_EXTRA_DEPTS))]) -> AccountItem:
+    return await dept_access.set_extra_depts(asked, body)
 
 
 @router.post("/accounts/{user_id}/dept-grants", summary="다른 부서의 B급을 정한 날까지 열기", responses=_answers(
     "이 역할의 계정에 한시 열람을 줄 수 없음", "없거나 승인되지 않은 계정",
     "OWN_ACCOUNT(자기 계정) · SYSTEM_ADMIN(시스템 관리자는 받을 수 없음) · ALREADY_OPEN(주 부서나 겸직 부서이거나 기간이 겹치는 한시 열람이 있음)",
     "없거나 폐지된 부서, 지난 시작일, 시작보다 앞서거나 너무 먼 끝날"))
-async def post_dept_grant(request: Request, user_id: UUID, body: DeptGrantRequest, caller: Annotated[frame.Caller, Depends(_changer(GRANT_DEPT))]) -> AccountItem:
-    return await dept_access.grant_dept(request.app.state.pool, user_id, body, caller)
+async def post_dept_grant(body: DeptGrantRequest, asked: Annotated[frame.Asked, Depends(_changer(GRANT_DEPT))]) -> AccountItem:
+    return await dept_access.grant_dept(asked, body)
 
 
 @router.post("/accounts/{user_id}/dept-grants/{grant_id}/revoke", summary="한시 열람 거두기(꺼진 계정의 것도)", responses=_answers(
     "이 역할의 계정의 한시 열람을 거둘 수 없음", "없거나 승인된 적이 없는 계정, 또는 그 사람의 것이 아닌 한시 열람", "OWN_ACCOUNT(자기 계정)", "글이 아닌 까닭"))
-async def post_dept_grant_revoke(request: Request, user_id: UUID, grant_id: UUID, body: OptionalReasonRequest,
-                                 caller: Annotated[frame.Caller, Depends(_changer(GRANT_DEPT))]) -> AccountItem:
-    return await dept_access.revoke_dept(request.app.state.pool, user_id, grant_id, body, caller)
+async def post_dept_grant_revoke(grant_id: UUID, body: OptionalReasonRequest, asked: Annotated[frame.Asked, Depends(_changer(GRANT_DEPT))]) -> AccountItem:
+    return await dept_access.revoke_dept(asked, grant_id, body)

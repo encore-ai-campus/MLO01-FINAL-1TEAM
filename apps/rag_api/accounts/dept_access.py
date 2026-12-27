@@ -9,7 +9,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from rag_api.accounts.contracts import AccountItem, DeptGrantRequest, ExtraDeptsRequest
-from rag_api.accounts.frame import Ask, Caller, Edit, Locked, change, check_active, check_may, check_other, invalid
+from rag_api.accounts.frame import Asked, Edit, Locked, change, check_active, check_may, check_other, invalid
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import OptionalReasonRequest
 from rag_api.documents.admin.common import _conflict
@@ -18,7 +18,6 @@ from rag_shared.account_state import kept_grant
 from rag_shared.current_version import today_kst
 from rag_shared.policy import ADMIN
 from rag_shared.policy_settings import read_policy
-from rag_shared.policy_settings.account_permissions import GRANT_DEPT, SET_EXTRA_DEPTS
 from rag_shared.source_check import COMMON_DEPT
 
 GRANT_SQL = "INSERT INTO user_dept_grant (user_id, grant_id, dept_code, valid_from, valid_until, reason, granted_by) VALUES ($1, $2, $3, $4, $5, $6, $7)"
@@ -69,7 +68,7 @@ def _audited(op: str, grant_id: UUID, grant: Mapping[str, Any]) -> dict[str, str
 
 async def _granting(locked: Locked, body: DeptGrantRequest) -> Edit:
     check_active(locked)
-    check_may(locked, GRANT_DEPT)
+    check_may(locked)
     check_other(locked)
     _not_for_the_administrator(locked)
     await _check_real(locked.conn, "dept_code", [body.dept_code])
@@ -82,14 +81,14 @@ async def _granting(locked: Locked, body: DeptGrantRequest) -> Edit:
                 _audited("grant", grant_id, {"dept_code": body.dept_code, "valid_from": first, "valid_until": last}))
 
 
-async def grant_dept(pool, target: UUID, body: DeptGrantRequest, caller: Caller) -> AccountItem:
+async def grant_dept(asked: Asked, body: DeptGrantRequest) -> AccountItem:
     wanted = {"op": "grant", "dept_code": body.dept_code, "valid_from": body.valid_from and body.valid_from.isoformat(), "valid_until": body.valid_until.isoformat()}
-    return await change(pool, Ask(target, GRANT_DEPT, caller, body.reason, wanted), lambda locked: _granting(locked, body))
+    return await change(asked, body.reason, wanted, lambda locked: _granting(locked, body))
 
 
 async def _revoking(locked: Locked, grant_id: UUID) -> Edit | None:
     """꺼진 계정의 것도: 안 거두면 되살리는 순간 함께 열림."""
-    check_may(locked, GRANT_DEPT)
+    check_may(locked)
     grant = await locked.conn.fetchrow(ONE_SQL, locked.row["user_id"], grant_id)
     if grant is None:
         raise ApiError(404, "NOT_FOUND", "이 계정의 한시 열람을 찾을 수 없습니다.")
@@ -99,15 +98,15 @@ async def _revoking(locked: Locked, grant_id: UUID) -> Edit | None:
     return Edit(REVOKE_SQL, (grant_id, locked.actor), "role_dept_change", _audited("revoke", grant_id, grant))
 
 
-async def revoke_dept(pool, target: UUID, grant_id: UUID, body: OptionalReasonRequest, caller: Caller) -> AccountItem:
-    return await change(pool, Ask(target, GRANT_DEPT, caller, body.reason, {"op": "revoke", "grant_id": str(grant_id)}), lambda locked: _revoking(locked, grant_id))
+async def revoke_dept(asked: Asked, grant_id: UUID, body: OptionalReasonRequest) -> AccountItem:
+    return await change(asked, body.reason, {"op": "revoke", "grant_id": str(grant_id)}, lambda locked: _revoking(locked, grant_id))
 
 
 # --- 겸직 -------------------------------------------------------------------------------------------------------
 async def _extra_depts(locked: Locked, body: ExtraDeptsRequest) -> Edit | None:
     if body.add:  # 꺼진 계정에서는 빼기만
         check_active(locked)
-    check_may(locked, SET_EXTRA_DEPTS)
+    check_may(locked)
     if body.add:
         _not_for_the_administrator(locked)
     if not (body.add or body.remove) or set(body.add) & set(body.remove):
@@ -126,5 +125,5 @@ async def _extra_depts(locked: Locked, body: ExtraDeptsRequest) -> Edit | None:
     return Edit(EXTRA_SQL, (after, locked.actor, lent), "role_dept_change", detail)
 
 
-async def set_extra_depts(pool, target: UUID, body: ExtraDeptsRequest, caller: Caller) -> AccountItem:
-    return await change(pool, Ask(target, SET_EXTRA_DEPTS, caller, body.reason, {"add": body.add, "remove": body.remove}), lambda locked: _extra_depts(locked, body))
+async def set_extra_depts(asked: Asked, body: ExtraDeptsRequest) -> AccountItem:
+    return await change(asked, body.reason, {"add": body.add, "remove": body.remove}, lambda locked: _extra_depts(locked, body))

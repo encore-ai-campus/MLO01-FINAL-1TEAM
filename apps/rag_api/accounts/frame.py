@@ -42,9 +42,19 @@ class Caller:
 
 
 @dataclass(frozen=True)
+class Asked:
+    """바꾸기 하나: 누가 어느 계정에 무슨 일을. 경로의 문(`routes._changer`)이 만들고, 일의 이름은 거기 한 번만 적음."""
+    pool: Any
+    target: UUID
+    action: AccountAction
+    caller: Caller
+
+
+@dataclass(frozen=True)
 class Locked:
     """잠근 뒤에 다시 읽은 것."""
     conn: Any
+    action: AccountAction
     may: Reach
     roles: RolesPolicy
     row: Mapping[str, Any]  # 바꿀 계정
@@ -72,27 +82,18 @@ class Edit:
 type Judge = Callable[[Locked], Awaitable[Edit | None]]
 
 
-@dataclass(frozen=True)
-class Ask:
-    """바꾸기 하나: 누가 어느 계정에 무슨 일을. `wanted` 는 막혔을 때 감사에 적을 요청한 값."""
-    target: UUID
-    action: AccountAction
-    caller: Caller
-    reason: str | None
-    wanted: Mapping[str, Any]
-
-
 class Refused(Exception):
     """허락되지 않은 바꾸기. 트랜잭션을 되돌린 뒤 감사를 씀."""
     def __init__(self, role: str | None = None):
         self.role = role
 
 
-def refused(pool, caller: Caller, target: UUID, action: AccountAction, **known: Any) -> ApiError:
+def refused(asked: Asked, **known: Any) -> ApiError:
     """감사 한 줄을 남기고 던질 403(22차 153줄). `from_role` 은 바꿀 계정의 역할이고, 그 계정을 읽은 뒤에 막혔을 때만 앎. 나머지는 본문을 읽었을 때만."""
-    detail = {"via": VIA[action], "reason": "role_required", "actor_role": caller.ctx.role.lower(), **{field: value for field, value in known.items() if value is not None},
+    caller = asked.caller
+    detail = {"via": VIA[asked.action], "reason": "role_required", "actor_role": caller.ctx.role.lower(), **{field: value for field, value in known.items() if value is not None},
               "trace_id": caller.trace_id}
-    write_later(pool, "acl_denied", caller.trace_id, lambda conn: audit.record(conn, "acl_denied", caller.ctx.user_id, target, detail, caller.ip))
+    write_later(asked.pool, "acl_denied", caller.trace_id, lambda conn: audit.record(conn, "acl_denied", caller.ctx.user_id, asked.target, detail, caller.ip))
     return not_allowed()
 
 
@@ -104,23 +105,23 @@ async def _reach_now(conn, ctx: AuthContext, roles: RolesPolicy) -> Reach:
     return reach(actor, roles, await read_policy(conn, "account_permissions"), chiefs=await count_chiefs(conn))
 
 
-async def _lock_and_read(conn, ask: Ask, reason: str | None) -> Locked:
+async def _lock_and_read(conn, asked: Asked, reason: str | None) -> Locked:
     await lock_accounts(conn)
     roles = await read_policy(conn, "roles")
-    may = await _reach_now(conn, ask.caller.ctx, roles)
-    if not may.take(ask.action):
+    may = await _reach_now(conn, asked.caller.ctx, roles)
+    if not may.take(asked.action):
         raise Refused()
-    statuses = STATUSES[ask.action]
-    row = await conn.fetchrow(TARGET_SQL.format(status=" OR ".join(BY_STATUS[status][0]("u") for status in statuses)), ask.target)
+    statuses = STATUSES[asked.action]
+    row = await conn.fetchrow(TARGET_SQL.format(status=" OR ".join(BY_STATUS[status][0]("u") for status in statuses)), asked.target)
     if row is None:
         raise ApiError(404, "NOT_FOUND", MISSING[statuses[0]])
-    return Locked(conn, may, roles, row, ask.caller.ctx.user_id, reason)
+    return Locked(conn, asked.action, may, roles, row, asked.caller.ctx.user_id, reason)
 
 
-async def _write(locked: Locked, ask: Ask, edit: Edit) -> None:
+async def _write(locked: Locked, asked: Asked, edit: Edit) -> None:
     if edit.sql is not None:
-        await locked.conn.execute(edit.sql, ask.target, *edit.args)
-    await audit.record(locked.conn, edit.audited, locked.actor, ask.target, {"reason": locked.reason, **edit.detail, "trace_id": ask.caller.trace_id}, ask.caller.ip)
+        await locked.conn.execute(edit.sql, asked.target, *edit.args)
+    await audit.record(locked.conn, edit.audited, locked.actor, asked.target, {"reason": locked.reason, **edit.detail, "trace_id": asked.caller.trace_id}, asked.caller.ip)
 
 
 def _opened(roles: RolesPolicy, row: Mapping[str, Any]) -> frozenset[str]:
@@ -128,25 +129,25 @@ def _opened(roles: RolesPolicy, row: Mapping[str, Any]) -> frozenset[str]:
     return roles.opened_by_extra(row["role"].upper(), row["dept_code"], row["extra_depts"]) if row["usable"] else frozenset()
 
 
-async def _change_locked(conn, ask: Ask, judge: Judge, reason: str | None) -> AccountItem:
-    locked = await _lock_and_read(conn, ask, reason)
+async def _change_locked(conn, asked: Asked, judge: Judge, reason: str | None) -> AccountItem:
+    locked = await _lock_and_read(conn, asked, reason)
     if (edit := await judge(locked)) is not None:
-        await _write(locked, ask, edit)
-    row = await conn.fetchrow(ROW_SQL, ask.target)
+        await _write(locked, asked, edit)
+    row = await conn.fetchrow(ROW_SQL, asked.target)
     if not locked.may.opens_extra_a and _opened(locked.roles, row) - _opened(locked.roles, locked.row):
         raise Refused(locked.role)  # 쓴 것은 트랜잭션과 함께 되돌아감
     [item] = await Display(locked.actor, locked.may, locked.roles).items(conn, [row])
     return item
 
 
-async def change(pool, ask: Ask, judge: Judge) -> AccountItem:
-    """`judge` 는 바꿀 것을 정함(이미 그 값이면 None)."""
-    reason, _ = check_reason(ask.reason, ask.caller.pii_block)
+async def change(asked: Asked, written: str | None, wanted: Mapping[str, Any], judge: Judge) -> AccountItem:
+    """`judge` 는 바꿀 것을 정함(이미 그 값이면 None). `written` 은 사람이 적은 글, `wanted` 는 막혔을 때 감사에 적을 요청한 값."""
+    reason, _ = check_reason(written, asked.caller.pii_block)
     try:
-        async with pool.acquire() as conn, conn.transaction():
-            return await _change_locked(conn, ask, judge, reason)
+        async with asked.pool.acquire() as conn, conn.transaction():
+            return await _change_locked(conn, asked, judge, reason)
     except Refused as stopped:
-        raise refused(pool, ask.caller, ask.target, ask.action, from_role=stopped.role and stopped.role.lower(), **ask.wanted) from None
+        raise refused(asked, from_role=stopped.role and stopped.role.lower(), **wanted) from None
 
 
 # --- 여러 일이 함께 묻는 것 ------------------------------------------------------------------------------------------
@@ -160,8 +161,8 @@ def check_active(locked: Locked) -> None:
         raise ApiError(404, "NOT_FOUND", MISSING["ACTIVE"])
 
 
-def check_may(locked: Locked, action: AccountAction) -> None:
-    if not locked.may.may(action, locked.role):
+def check_may(locked: Locked) -> None:
+    if not locked.may.may(locked.action, locked.role):
         raise Refused(locked.role)
 
 

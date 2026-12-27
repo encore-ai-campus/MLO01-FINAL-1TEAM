@@ -9,7 +9,7 @@ from uuid import UUID
 from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, AssignableRole, DeactivateCause, DeptGrant
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
-from rag_shared.account_state import approved, deactivated, kept_grant, usable
+from rag_shared.account_state import approved, deactivated, has_grants, kept_grant, usable
 from rag_shared.audit import EVER, last_account_events
 from rag_shared.current_version import today_kst
 from rag_shared import offboarding
@@ -26,8 +26,8 @@ BY_STATUS: dict[str, tuple[Callable[[str], str], tuple[AccountAction, ...]]] = {
     "ACTIVE": (approved, (CHANGE_ROLE, SET_END_DATE, DEACTIVATE, SET_EXTRA_DEPTS, GRANT_DEPT)),
     "INACTIVE": (deactivated, (REACTIVATE, DEACTIVATE, SET_EXTRA_DEPTS, GRANT_DEPT)),
 }
-# 꺼진 계정에는 거두기만 하는 일 → 거둘 것이 있는지(`{u}` 는 계정)
-TAKE_BACK: dict[AccountAction, str] = {SET_EXTRA_DEPTS: "cardinality({u}.extra_depts) > 0", GRANT_DEPT: f"EXISTS (SELECT FROM user_dept_grant g WHERE g.user_id = {{u}}.user_id AND {kept_grant('g')})"}
+# 꺼진 계정에는 거두기만 하는 일 → 거둘 것이 있는지
+TAKE_BACK: dict[AccountAction, Callable[[str], str]] = {SET_EXTRA_DEPTS: lambda u: f"cardinality({u}.extra_depts) > 0", GRANT_DEPT: has_grants}
 COLUMNS = "u.user_id, u.name, u.dept_code, u.extra_depts, u.role, u.status, u.access_end_date"
 GRANTS_SQL = f"SELECT g.user_id, g.grant_id, g.dept_code, g.valid_from, g.valid_until FROM user_dept_grant g WHERE g.user_id = ANY($1::uuid[]) AND {kept_grant('g')} ORDER BY g.valid_from, g.dept_code"
 CHIEFS_SQL = f"SELECT count(*) FROM user_account u WHERE u.role = $1 AND {usable('u')}"
@@ -136,7 +136,7 @@ def _shown(may: Reach, status: str, u: str = "u") -> Sql:
         return where
     only_back = [action for action in actions if status == "INACTIVE" and action in TAKE_BACK]
     seen = [_in_roles(may, u, *(action for action in actions if action not in only_back)),
-            *(_in_roles(may, u, action) + Sql(f" AND {TAKE_BACK[action].format(u=u)}") for action in only_back)]
+            *(_in_roles(may, u, action) + Sql(f" AND {TAKE_BACK[action](u)}") for action in only_back)]
     return where + Sql(" AND (") + joined(seen, " OR ") + Sql(")")
 
 

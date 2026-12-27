@@ -53,6 +53,11 @@ def kept_grant(g: str) -> str:
     return f"({g}.revoked_at IS NULL AND {g}.valid_until >= {_TODAY})"
 
 
+def has_grants(u: str) -> str:
+    """살아 있는 한시 열람이 하나라도 있는지."""
+    return f"EXISTS (SELECT FROM user_dept_grant g WHERE g.user_id = {u}.user_id AND {kept_grant('g')})"
+
+
 def granted_depts(u: str) -> str:
     return f"ARRAY(SELECT DISTINCT g.dept_code::text FROM user_dept_grant g WHERE g.user_id = {u}.user_id AND {kept_grant('g')} AND g.valid_from <= {_TODAY} ORDER BY 1)"
 
