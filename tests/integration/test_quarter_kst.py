@@ -7,7 +7,7 @@ import asyncpg
 import pytest
 from integration_common import INCREMENTS, MIGRATIONS, own_partitions
 from quarters_common import OWNER, SEOUL_NAME, UTC_NAME, start_of
-from test_api_rate_limits import isolated_db
+from test_api_rate_limits import FIN, HR, isolated_db
 
 from rag_shared.current_version import KST
 
@@ -20,9 +20,10 @@ TABLES = {"auth_audit_log": "created_at", "answer_feedback": "created_at", "doc_
 Q4 = 2026 * 4 + 3
 TICK = timedelta(microseconds=1)
 INSERTS = {
-    "auth_audit_log": "INSERT INTO auth_audit_log (action, detail_json, created_at) VALUES ('doc_view', jsonb_build_object('n', $2::int), $1)",
-    "answer_feedback": "INSERT INTO answer_feedback (query_text, feedback_type, cited_chunk_ids, comment, created_at)"
-                       " VALUES ('질문', 'like', ARRAY['가', NULL], $2::int::text, $1)",
+    # 사용자와 부서는 떼어 낸 동안에도 외래 키가 봄
+    "auth_audit_log": f"INSERT INTO auth_audit_log (action, actor_user_id, detail_json, created_at) VALUES ('doc_view', '{FIN}', jsonb_build_object('n', $2::int), $1)",
+    "answer_feedback": "INSERT INTO answer_feedback (user_id, dept_code, resolved_by, query_text, feedback_type, cited_chunk_ids, comment, created_at)"
+                       f" VALUES ('{FIN}', 'FIN', '{HR}', '질문', 'like', ARRAY['가', NULL], $2::int::text, $1)",
     "doc_lineage_event": "INSERT INTO doc_lineage_event (doc_lineage_key, stage, outcome, metrics_json, occurred_at)"
                          " VALUES ('k', 's', 'ok', jsonb_build_object('n', $2::int), $1)",
 }
@@ -93,6 +94,23 @@ def on_db(work, increments=BEFORE):
     asyncio.run(go())
 
 
+async def told(owner, sql: str = SQL) -> dict[str, int]:
+    """넣으며 알린 것: 표 → 들어온 줄."""
+    found = {}
+
+    def listen(_, message) -> None:
+        if moved := re.fullmatch(r"(\w+): (\d+) rows moved in", message.message):
+            found[moved[1]] = int(moved[2])
+    owner.add_log_listener(listen)
+    await owner.execute("SET client_min_messages = notice")
+    try:
+        await apply(owner, sql)
+        await asyncio.sleep(0)
+    finally:
+        owner.remove_log_listener(listen)
+    return found
+
+
 def seoul(year, month, day, hour=0):
     return datetime(year, month, day, hour, tzinfo=KST)
 
@@ -118,7 +136,9 @@ def test_every_row_is_kept_and_stands_in_its_quarter_of_korean_time(rows, zone):
         was, had = await shape(owner), await lines(owner)
         assert all(was.values()) and await bounds(owner) == expected(UTC_NAME)
         assert await places(owner) == {table: {at: place for at, (place, _) in rows.items()} for table in TABLES}
-        await apply(owner)
+        moved = await told(owner)
+        assert moved == {f"{table}_{part}": sum(after == part != before for before, after in rows.values())
+                         for table in TABLES for part in ("2026_q4", "2027_q1", "2027_q2", "default")}
         after = {table: {at: place for at, (_, place) in rows.items()} for table in TABLES}
         assert await bounds(owner) == expected(SEOUL_NAME) and await places(owner) == after
         assert await lines(owner) == had and await shape(owner) == was
@@ -182,7 +202,8 @@ def test_a_quarter_detached_before_is_left_alone():
         await fill(owner, LATER)
         await owner.execute("ALTER TABLE auth_audit_log DETACH PARTITION auth_audit_log_2026_q4")
         old = await owner.fetch("SELECT * FROM auth_audit_log_2026_q4 ORDER BY 1")
-        await apply(owner)
+        moved = await told(owner)
+        assert moved["auth_audit_log_default"] == 1  # 마지막 분기 뒤의 줄. 2026_q4 의 몫은 처음부터 기본 파티션에 있었음
         assert await owner.fetch("SELECT * FROM auth_audit_log_2026_q4 ORDER BY 1") == old
         assert "auth_audit_log_2026_q4" not in await bounds(owner)
         assert (await places(owner))["auth_audit_log"][seoul(2026, 10, 1)] == "default"

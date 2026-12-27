@@ -2,6 +2,7 @@
 -- integration test test_quarter_kst.py keeps both files equal. Not needed to go back to an older application: it reads the bounds from the
 -- catalog. Stop the archive job (archive_quarters) of PIPE first: it refuses partitions with these bounds.
 -- Run in one transaction as the migration role while the applications are paused: psql -1 -v ON_ERROR_STOP=1.
+-- To apply 20261228_01 again afterwards, run it by hand in the same way: the release runner skips it, its history already has it.
 
 DO $quarters$
 DECLARE
@@ -13,6 +14,8 @@ DECLARE
     v_columns TEXT;
     v_digest TEXT;
     v_rows BIGINT;
+    v_unplaced TEXT;
+    v_unplaced_before BIGINT;
     v_before TEXT;
     v_after TEXT;
     v_rows_before BIGINT;
@@ -66,6 +69,10 @@ BEGIN
         FOR v_part IN SELECT * FROM jsonb_to_recordset(v_parts) AS p(name TEXT) LOOP
             EXECUTE format('ALTER TABLE public.%I DETACH PARTITION public.%I', v_item.parent, v_part.name);
         END LOOP;
+        -- Rows of the default table that no attached quarter covers.
+        v_unplaced := format('SELECT count(*) FROM public.%I AS t WHERE NOT EXISTS (SELECT FROM jsonb_to_recordset(%L) AS p(new_lo TIMESTAMPTZ, new_hi TIMESTAMPTZ) WHERE t.%I >= p.new_lo AND t.%I < p.new_hi)',
+                             v_default, v_parts, v_item.at_column, v_item.at_column);
+        EXECUTE v_unplaced INTO v_unplaced_before;
         -- First every row outside the new bounds goes to the default table, then every quarter takes its own rows from there.
         FOR v_part IN SELECT * FROM jsonb_to_recordset(v_parts) AS p(name TEXT, new_lo TIMESTAMPTZ, new_hi TIMESTAMPTZ) LOOP
             EXECUTE format('WITH moved AS (DELETE FROM public.%I WHERE %I < %L OR %I >= %L RETURNING *) INSERT INTO public.%I (%s) SELECT %s FROM moved',
@@ -78,6 +85,12 @@ BEGIN
             RAISE NOTICE '%: % rows moved in', v_part.name, v_rows;
             EXECUTE format('ALTER TABLE public.%I ATTACH PARTITION public.%I FOR VALUES FROM (%L) TO (%L)', v_item.parent, v_part.name, v_part.new_lo, v_part.new_hi);
         END LOOP;
+        EXECUTE v_unplaced INTO v_rows;
+        v_rows := v_rows - v_unplaced_before;
+        RAISE NOTICE '%: % rows moved in', v_default, v_rows;
+        IF v_rows > 0 THEN
+            RAISE NOTICE 'The rows moved to % are kept but no screen shows them. See the head of this file', v_default;
+        END IF;
         EXECUTE format('ALTER TABLE public.%I ATTACH PARTITION public.%I DEFAULT', v_item.parent, v_default);
 
         EXECUTE v_digest INTO v_rows_after, v_after;

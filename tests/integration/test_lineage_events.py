@@ -176,6 +176,7 @@ def test_the_nightly_jobs_on_a_db_without_the_increment_still_make_the_audit_par
         owner = db.owner
         await prepare_release(owner)
         await call("ensure_partitions")
+        # 이 DB 의 함수는 증분 20261228_01 앞이라 UTC 로 셈
         label = await owner.fetchval("SELECT to_char(NOW() AT TIME ZONE 'UTC' + interval '6 months', 'YYYY\"_q\"Q')")
         await owner.execute(f"DROP TABLE auth_audit_log_{label}; DROP TABLE answer_feedback_{label}")
         assert await call("ensure_partitions") == (jobs.FAILED, 2, 1)  # 감사의 칸은 만들고, 문서 이력의 칸만 실패로 셈
