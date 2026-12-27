@@ -13,7 +13,7 @@ from test_api_search import _requester  # noqa: F401  (autouse 고정물)
 from test_retrieve import REQUESTERS, TODAY, cfg
 
 from readers import default_reader
-from rag_api.knowledge_engine import pg_graph
+from rag_api.knowledge_engine import pg_backend, pg_graph
 from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.types import RetrievalQuery, Status
 from rag_api.qa.evidence import Judged
@@ -46,6 +46,14 @@ async def locked_relations(dsn):
     finally:
         await tx.rollback()
         await holder.close()
+
+
+@asynccontextmanager
+async def slow_check():
+    """간선은 찾지만 원본에서 다시 확인하는 문장만 시간 상한에 끊기게(57014)."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg_backend, "VERIFY_ASSERTIONS_SQL", pg_backend.VERIFY_ASSERTIONS_SQL.replace("WHERE ", "WHERE (SELECT pg_sleep(5)) IS NOT NULL AND ", 1))
+        yield
 
 
 async def find(client, query=PLAIN):
@@ -128,7 +136,8 @@ def test_unread_relations_mark_the_search_and_are_not_an_empty_graph(test_dsn, b
     asyncio.run(run())
 
 
-def test_unread_relations_stop_neither_the_answer_nor_the_document(api, monkeypatch, test_dsn):
+@pytest.mark.parametrize("broken", ["find", "check"])
+def test_unread_relations_stop_neither_the_answer_nor_the_document(api, monkeypatch, test_dsn, broken):
     monkeypatch.setenv("GRAPH_TIMEOUT_MS", "200")
     monkeypatch.setattr("rag_api.qa.service.judge", lambda *a, **kw: Judged(False, 10))
 
@@ -137,7 +146,7 @@ def test_unread_relations_stop_neither_the_answer_nor_the_document(api, monkeypa
             return [await ask(client, question, doc_ids=["T-PUB"]) for question in (PLAIN, PROCEDURE)], await client.get("/api/v1/documents/T-PUB", headers=headers(LOGIN["hr"]))
         answers, document = await see()
         assert all(a.json()["conflict_clauses"] and not a.json()["status"]["is_fallback"] for a in answers) and document.json()["workflow"]
-        async with locked_relations(test_dsn):
+        async with locked_relations(test_dsn) if broken == "find" else slow_check():
             answers, document = await see()
         for answer in answers:
             body = answer.json()
@@ -159,7 +168,6 @@ def test_a_lost_connection_while_reading_relations_is_503(api, monkeypatch):
 
 
 def test_a_mistake_in_our_sql_is_not_hidden_by_a_fallback(api, monkeypatch, caplog):
-    from rag_api.knowledge_engine import pg_backend
     monkeypatch.setattr(pg_backend, "KEYWORD_SQL", pg_backend.KEYWORD_SQL.replace("d.doc_id,", "d.no_such_column,", 1))
 
     async def run(client, conn):

@@ -1,6 +1,7 @@
 """찾기 채널의 DB 오류를 가르는 표(`failures.index_failure`): 고장만 폴백하고, DB 장애와 우리 잘못은 그대로 올림."""
 import asyncio
 from datetime import date
+from uuid import UUID
 
 import asyncpg
 import pytest
@@ -9,7 +10,7 @@ from readers import default_reader
 from test_engine import HR
 from rag_api.knowledge_engine import pg_graph
 from rag_api.knowledge_engine.acl import access_filter
-from rag_api.knowledge_engine.pg_backend import PgKeywordIndex, PgVectorIndex
+from rag_api.knowledge_engine.pg_backend import DocumentStore, PgKeywordIndex, PgVectorIndex
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_shared.errors import DB_UNAVAILABLE
 from rag_shared.policy.protection import Gate
@@ -39,6 +40,7 @@ READS = {
     "first_chunk": lambda pool: PgKeywordIndex(pool).representative(FLT, ["D-1"], ""),
     "vector": lambda pool: PgVectorIndex(pool).search(FLT, [0.0], 5),
     "graph": lambda pool: pg_graph.PgGraphStore(pool).step_edges(FLT, ["D-1"], relation_type="precedes", direction="out", limit=5),
+    "verify": lambda pool: DocumentStore(pool).verify_assertions(FLT, [UUID(int=1)]),
 }
 
 

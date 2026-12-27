@@ -41,6 +41,11 @@ LIMIT {limit}
 """
 
 
+def edge_of(row) -> GraphEdge:
+    return GraphEdge(row["relation_type"], row["subject_key"], row["object_key"], row["cond"],
+                     row["source_doc_id"], row["evidence_version_id"], row["assertion_id"])
+
+
 def isolated_tx(conn, *, readonly: bool = True):
     """공유 커넥션이 이미 트랜잭션 안이면 SAVEPOINT 로, 아니면 독립 읽기 전용 트랜잭션으로 감쌉니다."""
     in_tx = getattr(conn, "is_in_transaction", None)
@@ -75,8 +80,4 @@ class PgGraphStore:
         async with self.pool.acquire() as conn, isolated_tx(conn, readonly=True):
             await conn.execute(f"SET LOCAL statement_timeout = {int(self.timeout_ms)}")
             rows = await conn.fetch(sql, *args)
-        return [
-            GraphEdge(r["relation_type"], r["subject_key"], r["object_key"], r["cond"],
-                      r["source_doc_id"], r["evidence_version_id"], r["assertion_id"])
-            for r in rows
-        ]
+        return [edge_of(r) for r in rows]

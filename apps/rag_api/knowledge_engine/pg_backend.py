@@ -18,9 +18,10 @@ from rag_api.knowledge_engine.acl import (AccessFilter, Account, AuthorizationSc
                                           predicate, render, scope_predicate_sql, visible_predicate)
 from rag_api.knowledge_engine.engine import KnowledgeEngine, wait_out
 from rag_api.knowledge_engine.failures import index_failure
-from rag_api.knowledge_engine.pg_graph import PgGraphStore
+from rag_api.knowledge_engine.pg_graph import PgGraphStore, edge_of
 from rag_api.knowledge_engine.ports import Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit, LawRow, VectorHit
 from rag_api.knowledge_engine.term_stats import TermStats
+from rag_api.knowledge_engine.types import GraphBudget
 from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
 from rag_shared.laws import NUMBERED_SQL
@@ -338,10 +339,11 @@ class PgArchiveSearch:
 
 
 class DocumentStore:
-    """PG 원본 저장소(계획 3.2절, 포트 아님). 검색 후보 채우기·명제 출처 재확인·문서 메타 조회를 맡습니다."""
+    """PG 원본 저장소(계획 3.2절, 포트 아님). 검색 후보 채우기·명제 출처 재확인·문서 메타 조회를 맡습니다. `graph_timeout_ms` 는 명제 재확인의 시간 상한."""
 
-    def __init__(self, pool):
+    def __init__(self, pool, *, graph_timeout_ms: int = GraphBudget.statement_timeout_ms):
         self.pool = pool
+        self.graph_timeout_ms = graph_timeout_ms
 
     async def hydrate_chunks(self, flt: AccessFilter, chunk_ids: Sequence[str]) -> dict[str, dict]:
         ids = list(dict.fromkeys(chunk_ids))
@@ -350,19 +352,14 @@ class DocumentStore:
         rows = await _fetch(self.pool, HYDRATE_CHUNKS_SQL, where=predicate(flt), chunk_ids=ids)
         return {r["chunk_id"]: dict(r) for r in rows}
 
+    @index_failure("관계 확인 실패")
     async def verify_assertions(self, flt: AccessFilter, assertion_ids: Sequence[UUID]) -> dict[UUID, GraphEdge]:
         """외부 그래프 어댑터가 돌려준 `assertion_id` 목록을 PG 원본 `knowledge_assertion` 에서 직접 검증합니다(P0-3)."""
         ids = list(dict.fromkeys(a for a in assertion_ids if a is not None))
         if not ids:
             return {}
-        rows = await _fetch(self.pool, VERIFY_ASSERTIONS_SQL, where=predicate(flt), derivable=derivable_sql(), assertion_ids=ids)
-        return {
-            r["assertion_id"]: GraphEdge(
-                r["relation_type"], r["subject_key"], r["object_key"], r["cond"],
-                r["source_doc_id"], r["evidence_version_id"], r["assertion_id"],
-            )
-            for r in rows
-        }
+        rows = await _fetch_with(self.pool, (f"statement_timeout = {int(self.graph_timeout_ms)}",), VERIFY_ASSERTIONS_SQL, where=predicate(flt), derivable=derivable_sql(), assertion_ids=ids)
+        return {r["assertion_id"]: edge_of(r) for r in rows}
 
     async def visible_graph_nodes(self, scope: AuthorizationScope, node_ids: Sequence[str]) -> set[str]:
         """경로 단위 ACL(P0-1): `AuthorizationScope` 만으로 현행 + 열람 권한 통과 정점 집합을 반환합니다."""
@@ -445,7 +442,7 @@ def build_pg_search(pool, embedder: Embedder, cfg: Config, *, waits: bool = True
     vector = PgVectorIndex(pool)
     laws = PgLawIndex(pool, ef_search=cfg.law_ef_search)
     graph = PgGraphStore(pool, timeout_ms=cfg.graph_timeout_ms)
-    store = DocumentStore(pool)
+    store = DocumentStore(pool, graph_timeout_ms=cfg.graph_timeout_ms)
     archive_search = PgArchiveSearch(pool, waits=waits)
     engine = KnowledgeEngine(keyword, vector, laws, graph, store, embedder, cfg, waits=waits)
     return PgSearchBundle(keyword, vector, laws, graph, store, archive_search, engine)
