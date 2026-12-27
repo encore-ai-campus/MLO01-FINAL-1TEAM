@@ -9,7 +9,7 @@
 | 원본 | `ORIGINAL_STORE` | `RAW_BUCKET` | 지난 판이 남음 | 옮김. 접수 기록의 주소는 고치지 않음 |
 | 지난 판 조각(보관본) | `CHUNK_ARCHIVE_STORE` | `CHUNK_ARCHIVE_BUCKET` | 없을 때만 쓰기, 판 ID | 옮김. `document_version` 의 보관 주소와 판 ID 를 고침 |
 | 법령 원본 | `LAW_RAW_STORE` | `LAW_RAW_BUCKET` | 없을 때만 쓰기 | 옮김. `law_reference` · `data_sync_log` 의 `raw_uri` 를 고침 |
-| 문서 이력 | `LINEAGE_LAKE_URL` | `LINEAGE_LAKE_BUCKET` | 지우기 | 옮기지 않음. 새 자리에 쌓고 스트리밍의 되살리기로 다시 읽음 |
+| 문서 이력 | `LINEAGE_LAKE_URL` | `LINEAGE_LAKE_BUCKET` | 없을 때만 쓰기, 지우기 | 옮기지 않음. 새 자리에 쌓고 스트리밍의 되살리기로 다시 읽음 |
 
 - 주소는 `s3://<버킷>` 이나 `file:///<폴더>` 입니다. 앞서 쓰던 이름(버킷 이름만)도 그대로 됩니다. 둘 다 적거나, 공간끼리 같은 버킷이거나, 한 폴더가 다른 폴더 안이면(링크를 따라가서 봄) 시작하지 않습니다.
 - `KMS_KEY_ID` 는 S3 에만 쓰입니다. 폴더의 암호화는 파일 서버가 합니다.

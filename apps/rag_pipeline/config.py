@@ -67,7 +67,7 @@ class Config:
     embed_max_tokens: int = EMBED_MAX_TOKENS
     chunk_archive_bucket: str | None = None
     law_raw_bucket: str | None = None  # 법령 원본(법제처의 답) 버킷. 작업 `law_sync` 만 씀
-    lineage_lake_bucket: str | None = None  # 문서 이력 레이크 버킷(스트리밍이 쌓음). 작업 `purge_lineage_lake` 만 씀
+    lineage_lake_bucket: str | None = None  # 문서 이력 레이크 버킷(스트리밍이 쌓음). 작업 `purge_lineage_lake` · `compact_lineage_lake` 만 씀
     # 공간마다의 자리를 주소로(`s3://<버킷>` · `file:///<폴더>`). 위의 버킷 이름과 하나만 적음
     original_store: str | None = None
     chunk_archive_store: str | None = None

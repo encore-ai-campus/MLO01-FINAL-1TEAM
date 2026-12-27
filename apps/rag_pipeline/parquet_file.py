@@ -5,6 +5,7 @@
 import hashlib
 import json
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -110,3 +111,84 @@ def count_content(path: Path) -> Content:
     except (pa.ArrowException, OSError) as e:
         raise ValueError(f"Parquet 을 읽을 수 없음({type(e).__name__})") from None
     return counter.content
+
+
+@contextmanager
+def _unreadable_is_value_error() -> Iterator[None]:
+    try:
+        yield
+    except (pa.ArrowException, OSError) as e:
+        raise ValueError(f"Parquet 을 다루지 못함({type(e).__name__})") from None
+
+
+def stored_shape(path: Path) -> tuple:
+    """칸마다 이름 · 저장된 형 · 비울 수 있는지. 이것이 같은 파일끼리만 이을 수 있음."""
+    with _unreadable_is_value_error(), _opened(path) as file:
+        columns = map(file.schema.column, range(len(file.schema)))
+        return tuple((c.path, c.physical_type, str(c.logical_type), c.length, c.max_definition_level, c.max_repetition_level) for c in columns)
+
+
+def row_count(path: Path) -> int:
+    with _unreadable_is_value_error(), _opened(path) as file:
+        return file.metadata.num_rows
+
+
+def _tables(paths: Sequence[Path]) -> Iterator[pa.Table]:
+    """파일들의 줄을 이어 `BATCH_ROWS` 줄쯤씩. 작은 파일마다 묶음(row group)이 하나씩 생기지 않게."""
+    held: list[pa.RecordBatch] = []
+    for path in paths:
+        with _opened(path) as file:
+            for batch in file.iter_batches(batch_size=BATCH_ROWS):
+                held.append(batch)
+                if sum(b.num_rows for b in held) >= BATCH_ROWS:
+                    yield pa.Table.from_batches(held)
+                    held = []
+    if held:
+        yield pa.Table.from_batches(held)
+
+
+def join_files(paths: Sequence[Path], to: Path, metadata: Mapping[str, str]) -> None:
+    """`stored_shape` 가 같은 파일들의 줄을 차례대로 한 파일로. 칸의 형은 그대로(Flink 는 시각을 INT96 으로 씀). 줄의 뜻은 모름."""
+    with _unreadable_is_value_error():
+        with _opened(paths[0]) as first:
+            schema = first.schema_arrow
+        int96 = any(column[1] == "INT96" for column in stored_shape(paths[0]))
+        with pq.ParquetWriter(to, schema, use_deprecated_int96_timestamps=int96) as writer:
+            for table in _tables(paths):
+                writer.write_table(table)
+            writer.add_key_value_metadata(dict(metadata))
+
+
+class _Reader:
+    """파일 하나를 앞에서부터 원하는 줄 수만큼씩."""
+
+    def __init__(self, file: pq.ParquetFile) -> None:
+        self._batches, self._rest = file.iter_batches(batch_size=BATCH_ROWS), pa.Table.from_batches([], file.schema_arrow)
+
+    def take(self, rows: int) -> pa.Table:
+        while self._rest.num_rows < rows and (batch := next(self._batches, None)) is not None:
+            self._rest = pa.concat_tables([self._rest, pa.Table.from_batches([batch])])
+        taken, self._rest = self._rest.slice(0, rows), self._rest.slice(rows)
+        return taken
+
+    def matches(self, path: Path | None, rows: int) -> bool:
+        """다음 `rows` 줄이 `path` 의 모든 줄과 같은지. 어느 쪽이든 그만큼 나아감."""
+        same, left = path is not None and row_count(path) == rows, rows
+        if same:
+            with _opened(path) as file:
+                for batch in file.iter_batches(batch_size=BATCH_ROWS):
+                    same &= self.take(batch.num_rows).equals(pa.Table.from_batches([batch]))
+            return same
+        while left > 0:
+            self.take(step := min(left, BATCH_ROWS))
+            left -= step
+        return False
+
+
+def same_pieces(joined: Path, pieces: Sequence[tuple[Path | None, int]]) -> list[bool]:
+    """이은 파일을 처음부터 읽어, 조각(파일, 줄 수)마다 그 자리의 줄이 파일과 같은지. 없는 파일은 False. 줄 수의 합이 다르면 ValueError."""
+    with _unreadable_is_value_error(), _opened(joined) as file:
+        if file.metadata.num_rows != sum(rows for _, rows in pieces):
+            raise ValueError("이은 파일의 줄 수가 조각들의 합과 다름")
+        reader = _Reader(file)
+        return [reader.matches(path, rows) for path, rows in pieces]
