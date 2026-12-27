@@ -19,8 +19,8 @@ MANAGER = "manager"
 BEFORE_RESET = datetime(2026, 12, 3, 5, 59, 59, tzinfo=KST)
 
 
-def test_default_yaml_matches_reply_20_and_operates_disabled():
-    assert not POLICY.enabled
+def test_default_yaml_matches_reply_20_and_is_on():
+    assert POLICY.enabled
     assert set(POLICY.features.values()) == {True}
     assert (POLICY.minute_seconds, POLICY.daily_reset, POLICY.timezone) == (60, "06:00", "Asia/Seoul")
     assert (POLICY.alert_count, POLICY.alert_window_seconds, POLICY.alert_cooldown_seconds) == (5, 300, 300)
@@ -46,7 +46,7 @@ def test_feedback_settings_reject_partial_groups(partial):
 
 
 def test_bundled_file_has_only_the_rate_policy_and_refuses_the_moved_request_group():
-    assert SETTINGS.version == 7 and set(SETTINGS.publication_data()) == {"version", "policy_sync_timeout_ms", "rate"}
+    assert SETTINGS.version == 8 and set(SETTINGS.publication_data()) == {"version", "policy_sync_timeout_ms", "rate"}
     for old in ({"qa_question_max_chars": 300}, {}, None):
         with pytest.raises(ValidationError, match=r"system_setting\('request_limits'\)"):
             RateSettings.model_validate(SETTINGS.publication_data() | {"request": old})

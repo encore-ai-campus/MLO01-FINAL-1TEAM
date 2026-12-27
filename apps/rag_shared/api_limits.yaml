@@ -1,9 +1,9 @@
-# 호출 한도(분당 · 일일). 요청 한도는 DB system_setting('request_limits')
-version: 7
+# 호출 한도(분당 · 일일). 요청 한도는 DB system_setting('request_limits'). 켜고 끄는 법은 api_limits.md
+version: 8
 # Startup-only bound for reading and publishing policy, independent of admission.
 policy_sync_timeout_ms: 1000
 rate:
-  enabled: false
+  enabled: true
   features:
     search: true
     archive: true

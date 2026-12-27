@@ -333,7 +333,7 @@ def test_versioned_reload_is_shared_and_preserves_live_usage(tmp_path, monkeypat
         monkeypatch.setattr(rate, "startup_settings", lambda: initial)
         monkeypatch.setattr(rate, "rate_key", lambda: KEY)
         async with isolated_db() as db, role_pool(db, "rag_app") as api, role_pool(db, "rag_pipeline") as pipe:
-            with pytest.raises(rate.PolicyUnavailable, match="missing"):
+            with pytest.raises(rate.PolicyUnavailable, match="APP 을 먼저"):
                 await rate.create_limiter(pipe, publisher=False)
             writer = await rate.create_limiter(api, publisher=True)
             reader = await rate.create_limiter(pipe, publisher=False)
@@ -403,9 +403,9 @@ def test_versioned_reload_is_shared_and_preserves_live_usage(tmp_path, monkeypat
                 await asyncio.gather(task, return_exceptions=True)
 
             other_key = rate.RateLimiter(pipe, b"!" * 32, initial)
-            with pytest.raises(rate.PolicyUnavailable, match="fingerprint"):
+            with pytest.raises(rate.PolicyUnavailable, match="등록된 열쇠와 다릅니다"):
                 await other_key.consume("search", user(HR), None)
-            with pytest.raises(rate.PolicyUnavailable, match="fingerprint"):
+            with pytest.raises(rate.PolicyUnavailable, match="등록된 열쇠와 다릅니다"):
                 await rate.RateLimiter(api, b"!" * 32, initial).publish(sample(7))
             assert await api.fetchval("SELECT version FROM api_rate.policy") == 6
             keys = await api.fetch("SELECT subject_key FROM api_rate.counter")
@@ -960,8 +960,8 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
         startup_settings.cache_clear()
 
 
-def test_v7_file_replaces_the_v6_policy_and_an_old_app_cannot_bring_it_back():
-    """옛 앱(v6, `request` 묶음이 든 게시 지문)과 새 앱(v7)이 섞여 돌 때: 호출 한도 값은 같고, 옛 판의 다시 게시는 거부."""
+def test_the_bundled_file_replaces_the_v6_policy_and_an_old_app_cannot_bring_it_back():
+    """옛 앱(v6, `request` 묶음이 든 게시 지문)과 새 앱이 섞여 돌 때: 호출 한도 값은 같고, 옛 판의 다시 게시는 거부."""
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_app") as pool:
             new = RateSettings.model_validate(yaml.safe_load(DEFAULT_PATH.read_bytes()))
@@ -973,7 +973,7 @@ def test_v7_file_replaces_the_v6_policy_and_an_old_app_cannot_bring_it_back():
             limiter = rate.RateLimiter(pool, KEY, new)
             await limiter.publish(new)
             row = await db.owner.fetchrow("SELECT version, settings FROM api_rate.policy")
-            assert (row["version"], json.loads(row["settings"])) == (7, rate_json)  # 옛 앱도 읽는 값은 rate 뿐
+            assert (row["version"], json.loads(row["settings"])) == (new.version, rate_json)  # 옛 앱도 읽는 값은 rate 뿐
             with pytest.raises(rate.PolicyRejected):
                 await limiter.publish(new.model_copy(update={"version": 6}))
             assert (await limiter.verify()) == new.rate

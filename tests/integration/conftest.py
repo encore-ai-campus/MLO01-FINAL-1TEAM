@@ -18,6 +18,7 @@ import asyncpg
 import httpx
 import openapi_check
 import pytest
+import yaml
 from fakes import FakeLLM, tiny_tokenizer_path, tiny_tokenizer_sha256
 from integration_accounts import ACCOUNTS
 from integration_common import CONCEPTS, DOCS, LAWS, FakeEmbedder, apply_increment, chunk_embed_text, fake_vec
@@ -25,8 +26,24 @@ from integration_common import CONCEPTS, DOCS, LAWS, FakeEmbedder, apply_increme
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_shared.embedding import embed_text
+from rag_shared.rate_settings import DEFAULT_PATH
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import tsv_source
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _rate_limits_off(tmp_path_factory):
+    """앱을 띄우는 시험이 호출 한도의 열쇠 없이 돌고 한도에 막히지 않게, 회사가 끄는 방법 그대로(api_limits.md) 끈 파일을 넘김.
+    한도를 보는 시험은 제 파일을 줌."""
+    data = yaml.safe_load(DEFAULT_PATH.read_bytes())
+    data["version"] += 1
+    data["rate"]["enabled"] = False
+    path = tmp_path_factory.mktemp("limits") / "off.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("RAG_API_LIMITS_FILE", str(path))
+        env.delenv("RAG_RATE_LIMIT_KEY", raising=False)
+        yield
 
 
 async def _load(conn) -> None:

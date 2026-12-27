@@ -14,12 +14,13 @@ from uuid import UUID
 import asyncpg
 from fastapi import Request
 
+from rag_shared import metrics
 from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.rate_accounting import Decision, account, retention_deadline
 from rag_shared.rate_settings import (
-    DEFAULT_PATH, Feature, RateSettings, RatePolicy, rate_key, read_settings, settings_path, startup_settings,
+    Feature, RateSettings, RatePolicy, rate_key, read_settings, startup_settings,
 )
 
 log = logging.getLogger(__name__)
@@ -43,6 +44,14 @@ ON CONFLICT (subject_key) DO UPDATE SET subject_key = EXCLUDED.subject_key RETUR
 WRITE_COUNTER = """
 UPDATE api_rate.counter SET state = $2, last_seen = $3, retain_until = $4 WHERE subject_key = $1
 """
+# 앱이 뜨지 않을 때 운영자가 보는 글. 하는 법은 api_limits.md
+OFF = "한도 없이 띄우려면 APP 의 한도 파일(RAG_API_LIMITS_FILE)에 enabled: false 와 DB 의 판보다 높은 version 을 적습니다"
+NO_TABLE = "호출 한도가 켜져 있는데 DB 에 api_rate 표가 없습니다. 증분 20261208_03 을 먼저 넣습니다. 한도 없이 띄우려면 이 앱의 한도 파일(RAG_API_LIMITS_FILE)에 enabled: false 를 적습니다"
+NO_POLICY = "DB 에 게시된 호출 한도 정책이 없습니다. 정책은 APP(rag_api)이 게시하므로 APP 을 먼저 띄웁니다"
+NO_KEY = (f"호출 한도가 켜져 있는데 RAG_RATE_LIMIT_KEY 가 없거나 꼴이 틀립니다. openssl rand -hex 32 로 만든 값 하나를 APP 과 PIPE 에"
+          f" 똑같이 넣고 다시 띄웁니다. {OFF}")
+OTHER_KEY = ("RAG_RATE_LIMIT_KEY 가 DB 에 등록된 열쇠와 다릅니다. APP 과 PIPE 의 값이 같은지 봅니다. 열쇠를 바꾼 것이면 api_limits.md 의"
+             f" '열쇠 바꾸기'대로 합니다. {OFF}")
 
 
 class PolicyUnavailable(RuntimeError):
@@ -140,15 +149,19 @@ class RateLimiter:
     def _check_key(self, row, enabled: bool) -> None:
         if not enabled:
             return
-        if not self.key or row["key_fingerprint"] != self.fingerprint:
-            raise PolicyUnavailable("rate-limit key fingerprint mismatch")
+        if not self.key:
+            raise PolicyUnavailable(NO_KEY)
+        if row["key_fingerprint"] != self.fingerprint:
+            raise PolicyUnavailable(OTHER_KEY)
 
     def _published_fingerprint(self, enabled: bool, stored: str | None) -> str | None:
         """켜진 정책은 이 키의 지문을 등록, 꺼진 정책은 등록된 지문을 그대로 둠."""
         if not enabled:
             return stored
-        if not self.key or _is_foreign(stored, self.fingerprint):
-            raise PolicyUnavailable("rate-limit key fingerprint mismatch")
+        if not self.key:
+            raise PolicyUnavailable(NO_KEY)
+        if _is_foreign(stored, self.fingerprint):
+            raise PolicyUnavailable(OTHER_KEY)
         return self.fingerprint
 
     async def publish(self, settings: RateSettings) -> None:
@@ -176,7 +189,7 @@ class RateLimiter:
     async def _read(self, conn) -> tuple[RatePolicy, asyncpg.Record]:
         row = await conn.fetchrow(READ_POLICY)
         if row is None:
-            raise PolicyUnavailable("rate-limit policy is missing")
+            raise PolicyUnavailable(NO_POLICY)
         policy = decode_policy(row["settings"])
         return policy, row
 
@@ -231,21 +244,40 @@ class RateLimiter:
 STORE_FAILURES = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, PolicyUnavailable, ValueError)
 
 
+def _startup_key() -> bytes | None:
+    """꼴이 틀린 열쇠는 알리고 없는 것으로 봄: 한도가 켜져 있으면 뒤의 확인이 멈추고, 꺼져 있으면 앱은 뜸."""
+    try:
+        return rate_key()
+    except ValueError as exc:
+        log.error("%s", exc, extra={"event": "rate_limit.key_invalid"})
+        return None
+
+
+async def _has_table(pool, initial: RateSettings) -> bool:
+    async with asyncio.timeout(initial.policy_sync_timeout_ms / 1000):
+        if await pool.fetchval("SELECT to_regclass('api_rate.policy') IS NOT NULL"):
+            return True
+    if initial.rate.enabled:
+        raise PolicyUnavailable(NO_TABLE)
+    log.warning("DB 에 api_rate 표가 없어 호출 한도 없이 뜸. 켜려면 증분 20261208_03 을 넣고 다시 띄움", extra={"event": "rate_limit.no_table"})
+    return False
+
+
 async def create_limiter(pool, *, publisher: bool) -> RateLimiter | None:
+    """지금 듣는 정책은 파일이 아니라 DB 의 것. 켜져 있는데 셀 수 없으면 말없이 끄지 않고 할 일을 말하며 멈춤."""
     initial = startup_settings()
-    path = settings_path()
-    limiter = RateLimiter(pool, rate_key(), initial)
-    if path == DEFAULT_PATH and not initial.rate.enabled:
-        async with asyncio.timeout(initial.policy_sync_timeout_ms / 1000):
-            table = await pool.fetchval("SELECT to_regclass('api_rate.policy')")
-        if table is None:
-            return None  # bundled disabled installation before the D1 migration
+    limiter = RateLimiter(pool, _startup_key(), initial)
+    if not await _has_table(pool, initial):
+        return None
     if publisher:
         try:
             await limiter.publish(initial)
         except PolicyRejected:
             log.warning("호출 한도 설정 게시 거부", extra={"event": "rate_limit.reload_failed"})
-    await limiter.verify()
+    policy = await limiter.verify()
+    if policy.enabled != initial.rate.enabled:
+        log.warning("호출 한도의 파일(판 %d)과 DB(판 %d)가 다름. DB 의 것(%s)으로 돎. 파일의 것으로 하려면 APP 의 파일에 DB 보다 높은 version 을 적음",
+                    initial.version, limiter._policy_version, "켜짐" if policy.enabled else "꺼짐", extra={"event": "rate_limit.not_applied"})
     return limiter
 
 
@@ -305,9 +337,11 @@ async def enforce(request: Request, ctx: AuthContext, feature: Feature, trace_id
     fields["subject_kind"] = subject.kind
     if decision.daily_alert:
         log.warning("원문 보기 일일 한도 도달", extra={**fields, "event": "rate_limit.document_daily"})
+        metrics.rate_limit_alert("document_daily")
     if decision.retry_after is not None:
         fields["reset_at"] = datetime.fromtimestamp(decision.retry_at, KST).isoformat()
         log.warning("호출 한도 초과", extra={**fields, "event": "rate_limit.blocked", "code": "RATE_LIMITED"})
         if decision.repeated_alert:
             log.warning("호출 한도 반복 초과", extra={**fields, "event": "rate_limit.repeated"})
+            metrics.rate_limit_alert("repeated")
         raise ApiError(429, "RATE_LIMITED", "호출 한도를 넘었습니다.", headers={"Retry-After": str(decision.retry_after)})
