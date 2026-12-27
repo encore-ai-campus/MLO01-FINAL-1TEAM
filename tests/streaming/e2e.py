@@ -3,8 +3,10 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections import Counter
@@ -12,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import asyncpg
+import httpx
 from fakes import real_tokenizer_path
 from stack import CONNECT, SERVICES, STREAM, Stack, new_passwords, quiet, timed, wait
 from test_api_documents_admin import ADMIN_UID, DOCS, EMP_UID, _as, _ctx
@@ -192,6 +195,9 @@ async def lake_catches_up(run: Run, seconds: float = 120) -> list[dict]:
 
 async def outage(run: Run) -> None:
     """하나씩 끄고 문서 50개를 넣은 뒤 다시 켬. 커넥터와 Flink 는 갑자기 죽임(두 번 들어오는 것이 생기게)."""
+    # 커넥터가 읽은 자리를 적게 함(1분마다 적음): 갑자기 죽이면 앞 부분의 줄이 다시 와, 그때 꺼져 있던 규칙이 지금 설정으로 셈
+    await asyncio.to_thread(run.stack.compose, "restart", "connect")
+    await asyncio.to_thread(run.stack.connect_up)
     before = await run.incidents()
     for name, services in (("connect", ["connect"]), ("kafka", ["kafka"]), ("flink", ["jobmanager", "taskmanager"])):
         await asyncio.to_thread(run.stack.compose, "kill", *services)
@@ -238,15 +244,15 @@ async def long_snapshot(run: Run) -> None:
 
 async def lost(run: Run, views: int = 0) -> None:
     """슬롯이 버려진 사이에 온 결과: 되살린 뒤 끝난 접수를 멈췄다고 하지 않음. 이력도 DB 와 다시 같아짐."""
-    owner = run.db.owner
+    owner, ended, down = run.db.owner, f"IT-LOST-{views}-1", f"IT-LOST-{views}-2"  # 끊긴 사이에 끝난 것 · 내린 것
     await run.settings(anomaly_rules=rules_with(**SHORT))
     before = await run.incidents()
-    await run.upload("IT-LOST-2", "admin")
-    await run.upload("IT-LOST-1", "admin", handle=False)
+    await run.upload(down, "admin")
+    await run.upload(ended, "admin", handle=False)
     await asyncio.sleep(5)
     await asyncio.to_thread(run.stack.compose, "stop", "connect")
     await run.drain()
-    await run.manage("IT-LOST-2", "unpublish")
+    await run.manage(down, "unpublish")
     await many_views(run, views)
     limit = await owner.fetchval("SHOW max_slot_wal_keep_size")
     try:
@@ -267,19 +273,26 @@ async def lost(run: Run, views: int = 0) -> None:
         await run.soon("슬롯이 다시 살아남", lambda: owner.fetchval(status), "reserved")
         refused = await asyncio.to_thread(subprocess.run, [script], env=env, capture_output=True, text=True)
         run.check("살아 있는 슬롯은 any 없이 지우지 않음", (refused.returncode, await owner.fetchval(status)), (1, "reserved"))
+        with tempfile.TemporaryDirectory() as folder:  # 슬롯을 지우는 데서 실패함
+            fake = Path(folder, "psql")
+            fake.write_text(f'#!/bin/bash\n[[ "$*" == *pg_drop* ]] && exit 1\nexec {shutil.which("psql")} "$@"\n')
+            fake.chmod(0o755)
+            broken = await asyncio.to_thread(subprocess.run, [script, "any"], env=env | {"PATH": f"{folder}:{env['PATH']}"}, capture_output=True)
+        state = httpx.get(f"{CONNECT}/connectors/rag-cdc/status", timeout=10).json()["connector"]["state"]
+        run.check("되살리다 멈추면 커넥터가 멈춰 있음", (broken.returncode != 0, state), (True, "STOPPED"))
         await asyncio.to_thread(quiet, script, "any", env=env)
-        await run.soon("any 로 다시 살아남", lambda: owner.fetchval(status), "reserved")
+        await run.soon("any 로 다시 돌리면 살아남", lambda: owner.fetchval(status), "reserved")
     finally:
         await owner.execute(f"ALTER SYSTEM SET max_slot_wal_keep_size = '{limit}'")
         await owner.execute("SELECT pg_reload_conf()")
     await lake_catches_up(run, 400)
-    await run.soon("끊긴 사이에 끝난 문서가 게시로 보임", lambda: run.index("IT-LOST-1", "latest_stage"), ("published",), 300)
-    await run.soon("끊긴 사이에 내린 문서", lambda: run.index("IT-LOST-2", "latest_stage"), ("retired",), 300)
+    await run.soon("끊긴 사이에 끝난 문서가 게시로 보임", lambda: run.index(ended, "latest_stage"), ("published",), 300)
+    await run.soon("끊긴 사이에 내린 문서", lambda: run.index(down, "latest_stage"), ("retired",), 300)
 
     async def histories() -> dict:
-        return {doc: [row[1] for row in await asyncio.to_thread(run.stack.history, doc)] for doc in ("IT-LOST-2", "IT-ON-0")}
+        return {doc: [row[1] for row in await asyncio.to_thread(run.stack.history, doc)] for doc in (down, "IT-ON-0")}
     await run.soon("스냅샷을 다시 읽어도 이력은 한 번씩, 끊긴 사이의 일은 뒤에", histories, {
-        "IT-LOST-2": ["received", "active", "finished", "doc_unpublish", "archived"], "IT-ON-0": ["received", "active", "finished"]}, 300)
+        down: ["received", "active", "finished", "doc_unpublish", "archived"], "IT-ON-0": ["received", "active", "finished"]}, 300)
     await asyncio.sleep(60)  # 시한 45초 + 기다림 30초
     run.check("끊긴 사이에 끝난 접수로 울리지 않음", await run.incidents(), before)
     await run.settings()
