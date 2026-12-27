@@ -213,7 +213,7 @@ class KnowledgeEngine:
         try:
             found = await _timed(ms, "versions", self._by_version(flt))  # 후보를 찾는 조건. 채우기와 그래프는 `flt`
             if hierarchical:
-                keyword_hits, exp_hits, related_hits, vector_hits, laws = await gather_or_cancel(
+                (keyword_hits, _), exp_hits, related_hits, vector_hits, laws = await gather_or_cancel(
                     _timed(ms, "keyword", self._keyword(found, orig_query, [], tuning.candidates.keyword)),
                     (self._keyword_lane("확장 질의 키워드 검색 실패, 원본 결과만 씀",
                                         self.keyword.search, found, exp_only_query, tuning.candidates.keyword)
@@ -224,12 +224,13 @@ class KnowledgeEngine:
                     _timed(ms, "vector", self._vector(vec, found, tuning.candidates.vector)),
                     self._laws(law_query, law_vec, today, q) if q.law_min is not None else asyncio.sleep(0, []),
                 )
-                # 확장 · 대표 사규는 원본을 돕는 몫: 그 목록만 비움. 원본이 죽으면 평면 모드처럼 채널 실패(벡터만)
+                partial = None in (exp_hits, related_hits)
+                # 확장 · 대표 사규는 원본을 돕는 몫: 그 목록만 비우고 폴백으로 표시. 원본이 죽으면 평면 모드처럼 채널 실패(벡터만)
                 if keyword_hits is None:
                     exp_hits = related_hits = None
                 exp_hits, related_hits = exp_hits or [], related_hits or []
             else:
-                keyword_hits, vector_hits, laws = await gather_or_cancel(
+                (keyword_hits, partial), vector_hits, laws = await gather_or_cancel(
                     _timed(ms, "keyword", self._keyword(found, query, related, tuning.candidates.keyword)),
                     _timed(ms, "vector", self._vector(vec, found, tuning.candidates.vector)),
                     self._laws(law_query, law_vec, today, q) if q.law_min is not None else asyncio.sleep(0, []))
@@ -242,9 +243,8 @@ class KnowledgeEngine:
         if keyword_failed and vector_failed:
             raise IndexUnavailable("모든 검색 채널을 사용할 수 없습니다")
         # 결정 3 (가): OpenAPI ReasonCode enum 동결 유지. 키워드 폴백은 is_fallback=True + 구조화 로그(search.keyword_fallback)로만 기록
-        status = Status(keyword_failed or vector_failed, ("EMBEDDING_UNAVAILABLE",) if vector_failed else ())
-        keyword_hits = keyword_hits or []
-        vector_hits = vector_hits or []
+        status = Status(partial or keyword_failed or vector_failed, ("EMBEDDING_UNAVAILABLE",) if vector_failed else ())
+        keyword_hits, vector_hits = keyword_hits or [], vector_hits or []
 
         # 결정 1 (가): 후보는 PG 원본에서 열람·현행 조건을 다시 걸어 채우고, 통과한 것만으로 순위·점수·vector_top1_cosine 을 셈
         candidate_ids = list(dict.fromkeys([
@@ -290,20 +290,19 @@ class KnowledgeEngine:
         ids = await self.store.visible_versions(flt, FEW_VERSIONS + 1)
         return replace(flt, version_ids=tuple(ids)) if len(ids) <= FEW_VERSIONS else flt
 
-    async def _keyword(self, flt: AccessFilter, query: str, related: list[str], k: int) -> list[KeywordHit] | None:
-        """원본 질의 키워드 검색. 실패면 None(키워드 채널 실패). 대표 사규만 실패하면 원본 결과 유지."""
+    async def _keyword(self, flt: AccessFilter, query: str, related: list[str], k: int) -> tuple[list[KeywordHit] | None, bool]:
+        """원본 질의 키워드 검색과, 대표 사규를 못 읽어 덜 찾았는지. 원본이 실패면 None(키워드 채널 실패), 대표 사규만 실패하면 원본 결과 유지."""
         if not query:
-            return []
-        hits = await self._keyword_lane("키워드 검색 실패, 벡터 채널만 씀",
-                                        self.keyword.search, flt, query, k)
+            return [], False
+        hits = await self._keyword_lane("키워드 검색 실패, 벡터 채널만 씀", self.keyword.search, flt, query, k)
         if hits is None:
-            return None
+            return None, False
         have = {h.doc_id for h in hits}
         missing = [d for d in related if d not in have]
         if missing:  # 대표 사규는 키워드 목록 끝(doc_id 순)에 붙여 후보에 넣기만 함(가산 없음)
-            hits += await self._keyword_lane("대표 사규 조회 실패, 키워드 결과만 씀",
-                                             self.keyword.representative, flt, missing, query) or []
-        return hits
+            more = await self._keyword_lane("대표 사규 조회 실패, 키워드 결과만 씀", self.keyword.representative, flt, missing, query)
+            return hits + (more or []), more is None
+        return hits, False
 
     async def _keyword_lane(self, what: str, call, *args) -> list[KeywordHit] | None:
         """키워드 포트 호출 하나(원본 · 확장 검색, 대표 사규). IndexUnavailable 이면 search.keyword_fallback 로그 후 None."""
