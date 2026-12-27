@@ -74,7 +74,7 @@ class SearchTuning(PolicyModel):
 
 
 DEFAULT_SEARCH_TUNING = SearchTuning(
-    candidates=Candidates(keyword=20, vector=20, results=20),
+    candidates=Candidates(keyword=30, vector=30, results=15),
     fusion=Fusion(rrf_k=60, keyword=1.0, vector=1.0, graph=1.0, expansion=0.4, related_documents=0.25),
     expansion=Expansion(mode="off", concepts=5, tokens=20),
     graph=Graph(seed_documents=3, hops=5),

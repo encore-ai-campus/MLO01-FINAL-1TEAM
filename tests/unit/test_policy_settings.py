@@ -49,7 +49,7 @@ def test_defaults_match_current_behavior():
 
 
 TUNING = {
-    "candidates": {"keyword": 20, "vector": 20, "results": 20},
+    "candidates": {"keyword": 30, "vector": 30, "results": 15},  # ERD v2.1 584 · 598 · 610줄
     "fusion": {"rrf_k": 60, "keyword": 1.0, "vector": 1.0, "graph": 1.0, "expansion": 0.4, "related_documents": 0.25},
     "expansion": {"mode": "off", "concepts": 5, "tokens": 20}, "graph": {"seed_documents": 3, "hops": 5},
     "display": {"snippet_chars": 200, "snippets_per_document": 2, "references": 5, "related_laws": 3, "hidden_notices": 3}, "min_ms": 200}
