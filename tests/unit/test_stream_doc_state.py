@@ -82,3 +82,11 @@ def test_reading_the_snapshot_again_does_not_move_the_time_back():
 def test_a_kept_copy_and_the_time_of_a_change():
     now = state([version("v", "active", 1), version("v", "archived", 9, op="u", pinned="sha")])
     assert now["archive_pinned"] and now["updated_at"] == "2026-12-27T00:00:00.009000Z"
+
+
+@pytest.mark.parametrize("status", ["active", "archived"])
+def test_the_time_stays_when_only_other_columns_of_a_version_change(status):
+    """퇴사자 폐기와 보관 고정은 판의 상태를 바꾸지 않음(history.sql 과 같은 규칙)."""
+    before = [version("v", "pending_review", 1), version("v", status, 9, op="u")]
+    after = state(before + [version("v", status, 20, op="u", pinned="sha")])
+    assert after == state(before) | {"archive_pinned": True}
