@@ -22,7 +22,7 @@ from rag_shared.current_version import today_kst
 from rag_shared.policy.permission import JUDGED_AFTER, Action, Decision, Granted, decide
 from rag_shared.policy.protection import can_be_discoverable
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
-from rag_shared.source_check import DEPT_LEVELS
+from rag_shared.source_check import WHOLE
 
 
 def acl_refusal(g: Granted, doc: Mapping[str, Any], after: Mapping[str, Any]) -> Decision | None:
@@ -41,10 +41,10 @@ class InactiveDepts(NamedTuple):
     depts: list[str]
 
 
-async def inactive_added(conn, doc: Mapping[str, Any], level: str, depts: Sequence[str], owner: str) -> InactiveDepts:
+async def inactive_added(conn, doc: Mapping[str, Any], depts: Sequence[str], owner: str) -> InactiveDepts:
     """새로 더하는 부서 가운데 없거나 꺼진 것. 이미 든 부서는 묻지 않음: 꺼도 있던 문서는 그대로(서비스 기획서 v2.0 136줄)라 다른 칸을 고칠 수 있어야 함."""
     owners = [owner] if owner != doc["dept_owner"] else []
-    added = [dept for dept in depts if dept not in doc["allowed_depts"]] if level in DEPT_LEVELS else []
+    added = [dept for dept in depts if dept not in (*doc["allowed_depts"], *WHOLE)]
     active = await dept_store.active_codes(conn, [*owners, *added]) if owners or added else set()
     return InactiveDepts([code for code in owners if code not in active], [code for code in added if code not in active])
 
@@ -124,7 +124,7 @@ async def update_acl(
         new_depts = deduped_allowed if deduped_allowed is not None else list(doc["allowed_depts"])
         new_owner = body.dept_owner if body.dept_owner is not None else doc["dept_owner"]
         new_disc = can_be_discoverable(new_level) and doc["is_discoverable"]
-        added = await inactive_added(conn, doc, new_level, new_depts, new_owner)
+        added = await inactive_added(conn, doc, new_depts, new_owner)
         if added.owner:
             raise ApiError(422, "VALIDATION_FAILED", "dept_owner: 활성 부서 코드가 아닙니다.", {"field": "dept_owner"})
         if added.depts:
@@ -189,7 +189,7 @@ async def rollback_acl(
         ):
             raise _conflict("ROLLBACK_INVALID", "되돌릴 열람 값이 현재 문서 등급 규칙과 맞지 않습니다.")
 
-        if any(await inactive_added(conn, doc, target_level, target_depts, target_owner)):
+        if any(await inactive_added(conn, doc, target_depts, target_owner)):
             raise _conflict("ROLLBACK_INVALID", "되돌릴 부서 코드가 비활성 상태이거나 존재하지 않습니다.")
 
         return await _commit_acl_change(

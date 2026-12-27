@@ -20,8 +20,6 @@ ALLOWED = {
     ("rag_shared/source_check.py", "grade in WHOLE.values()"): PAIR,
     ("rag_shared/source_check.py", "WHOLE.get(depts[0], 'B')"): "등급을 적지 않은 머리말의 등급을 허용 부서로 정함(5.4)",
     ("rag_shared/source_check.py", "WHOLE.get(depts[0]) == grade"): PAIR,
-    ("rag_api/documents/admin/acl.py", "body.security_level in DEPT_LEVELS"): PAIR,
-    ("rag_api/documents/admin/acl.py", "target_level in DEPT_LEVELS"): PAIR,
     ("rag_api/settings/ontology_admin.py", "frozenset(get_args(ConceptLevel)) - set(WHOLE_DEPTS)"): PAIR,
     ("rag_api/settings/ontology_admin.py", "level in WHOLE_DEPTS"): PAIR,
     ("rag_api/settings/ontology_admin.py", "WHOLE_DEPTS[level]"): PAIR,
