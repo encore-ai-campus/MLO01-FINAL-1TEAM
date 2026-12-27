@@ -14,6 +14,7 @@ import yaml
 
 import eval_retrieval
 from rag_api.knowledge_engine import term_stats
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.tokenize import load_dictionary
 from test_qa import DEPTS, QA_DEPTS, FakeEngine, chunk, result
 
@@ -267,6 +268,40 @@ def test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypa
     asyncio.run(eval_retrieval.main(out, today=date(2026, 12, 26)))
     changed = json.loads(out.read_text(encoding="utf-8"))["config"]
     assert {k for k in config if changed[k] != config[k]} - {"started_at", "finished_at"} == {"golden_sha"}
+
+
+def test_a_leak_of_the_graph_way_is_counted(tmp_path, monkeypatch):
+    """절차 질문은 서버가 그래프로 찾음: 그 길에서만 새도 문항과 전체의 누수에 듦. 잰 자료의 등급마다 문서 수와 열람 규칙의 해시도 적음."""
+    test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypatch)
+    docs = [{"doc_id": name, "version_status": "active", "version_tag": "v1.0", "allowed_depts": [dept], "knowledge_pack": "it_service", "security_level": level}
+            for name, dept, level in (("A", "ALL_EMP", "C"), ("OWN-A", "FIN", "A"))]
+    (tmp_path / "data" / "documents.yaml").write_text(json.dumps(docs))
+    opened = eval_retrieval.open_engine
+
+    async def leaking(cfg, **kwargs):
+        pool, engine = await opened(cfg, **kwargs)
+
+        async def retrieve(q, who, *, today):
+            return result([chunk("A"), chunk("OWN-A")] if q.strategy == "graph_hybrid" else [chunk("A")])
+        engine.retrieve = retrieve
+        return pool, engine
+    monkeypatch.setattr(eval_retrieval, "open_engine", leaking)
+    asyncio.run(eval_retrieval.main(tmp_path / "leak.json", today=date(2026, 12, 26)))
+    found = json.loads((tmp_path / "leak.json").read_text(encoding="utf-8"))
+    assert [(row["chunks"], row["leaks"], row["graph_chunks"], row["graph_leaks"]) for row in found["questions"]] == [(1, 0, 2, 1)] * 2
+    assert found["summary"]["leaks"] == 2
+    assert {k: found["summary"]["acl_violation"][k] for k in ("leaked_chunks", "total_chunks", "leaked_queries")} == {"leaked_chunks": 2, "total_chunks": 6, "leaked_queries": 2}
+    assert found["summary"]["document_levels"] == {"it_service": {"A": 1, "B": 0, "C": 1, "D": 0}}
+    assert found["config"]["view_rules_sha"] == eval_retrieval.view_rules_sha(DEFAULTS["document_view_permissions"], DEFAULTS["roles"])
+
+
+def test_the_hash_of_the_view_rules_follows_only_what_opens_documents():
+    view, roles = (DEFAULTS[key].model_dump(mode="json") for key in ("document_view_permissions", "roles"))
+    sha = lambda view=view, roles=roles: eval_retrieval.view_rules_sha(parse_setting("document_view_permissions", view), parse_setting("roles", roles))
+    named = {"roles": roles["roles"] | {"EMPLOYEE": {"name": "직원"}}}
+    assert sha() == sha(view | {"hide_answers_citing_levels": ["B"]}) == sha(roles=named)
+    opened = {"roles": roles["roles"] | {"EMPLOYEE": {"name": "사원", "grade_a": ["own_dept"]}}}
+    assert len({sha(), sha(view | {"rules": view["rules"][:1]}), sha(roles=opened)}) == 3
 
 
 def test_the_score_of_a_question_comes_from_the_way_the_server_searches():

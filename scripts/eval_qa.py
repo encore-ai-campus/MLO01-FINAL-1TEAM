@@ -42,7 +42,7 @@ from urllib.parse import urlsplit
 
 import eval_model
 import yaml
-from eval_retrieval import EXPANSIONS, CachedEmbedder, Company, actor, dumped, load_meta, measured_settings, open_engine, outside_repo, searched, visible, widened
+from eval_retrieval import EXPANSIONS, CachedEmbedder, Company, actor, dumped, load_meta, measured_settings, open_engine, outside_repo, searched, view_rules_sha, visible, widened
 from eval_versions import code_files, file_sha256, numbered, rough_tokens, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
@@ -640,6 +640,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         raise ValueError("External evaluation approval requires a non-secret policy revision")
     config["egress_approval_revision"] = approval_revision if llm_approval else None
     config["today"], config["model_sha256"] = today.isoformat(), trial.sha256
+    config["view_rules_sha"] = view_rules_sha(DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES)
     config_sha = comparable(config)
     known = known_answers(base, config_sha, dry) if base else {}
     done = {}
@@ -770,12 +771,14 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     out.parent.mkdir(parents=True, exist_ok=True)
     text_free = ("sentences",)  # 결과에는 집계와 문항 진단만 남깁니다.
     questions = [{k: v for k, v in r.items() if k not in text_free} for r in done.values() if r["kind"] == "main"]
+    # 이어 물은 줄은 샌 것만 봄(어느 문항인지). 문항마다의 진단은 작업 파일에
+    follow_ups = [{k: r[k] for k in ("key", "id", "previous", "leaks", "law_mixed")} for r in done.values() if r["kind"] == "retry"]
     out.write_text(json.dumps({"config": {**config, "dict_version": current_dict_version(),
                                           # eval_ragas 의 answers_sha 와 같으면 이 답변을 채점한 것
                                           "answers_sha": file_sha256(ragas_export) if ragas_export else None,
                                           "started_at": started,
                                           "finished_at": datetime.now(KST).isoformat(timespec="seconds")},
-                               "summary": summary, "questions": questions}, ensure_ascii=False, indent=1), encoding="utf-8")
+                               "summary": summary, "questions": questions, "follow_ups": follow_ups}, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps({k: summary[k] for k in ("ok", "rag_ok", "provider_validation", "must", "table", "results", "follow_up")}, ensure_ascii=False, indent=1))
     return 0 if summary["ok"] else 1
 

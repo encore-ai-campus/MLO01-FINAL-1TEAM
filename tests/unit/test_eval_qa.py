@@ -205,14 +205,15 @@ def test_visible_and_load_meta(tmp_path):
             {"doc_id": "E", "version_status": "active", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "base"},
             {"doc_id": "H", "version_status": "active", "allowed_depts": ["HR"], "knowledge_pack": "base"},
             {"doc_id": "C", "version_status": "active", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "ecommerce"},
-            {"doc_id": "B", "version_status": "active", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "benchmark"}]
+            {"doc_id": "B", "version_status": "active", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "benchmark"},
+            {"doc_id": "A", "version_status": "active", "allowed_depts": ["HR"], "knowledge_pack": "base", "security_level": "A"}]
     (tmp_path / "documents.yaml").write_text(yaml.safe_dump(docs, allow_unicode=True), encoding="utf-8")
     meta = load_meta(tmp_path)
     assert meta["E"]["allowed_depts"] == ["ALL_EMP"]  # 현행 판이 먼저
     seen = lambda case: [d for d in meta if visible(meta, case, d)]
     assert seen({"actor_dept": "PUBLIC"}) == ["P"]
     assert seen({"actor_dept": "FIN"}) == ["P", "E"]
-    assert seen({"actor_dept": "HR"}) == ["P", "E", "H"]
+    assert seen({"actor_dept": "HR"}) == ["P", "E", "H"]  # 사원은 자기 부서 A급도 못 봄(서비스 기획서 v2.0 46줄)
     assert seen({"actor_dept": "FIN", "pack": "ecommerce"}) == ["P", "E", "C"]  # 벤치마크 팩은 늘 밖
 
 
@@ -437,6 +438,32 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
     # 저장소 내부 export 경로는 거부
     with pytest.raises(SystemExit, match="저장소 안"):
         asyncio.run(eval_qa.main(work, out, ref, ragas_export=REPO / "bad.jsonl"))
+
+
+def test_leaks_of_follow_ups_are_in_the_result_by_question(tmp_path, monkeypatch):
+    """이어 물은 줄에서만 샌 문항도 결과 파일에서 번호로 셀 수 있음."""
+    import eval_qa
+    from test_qa import chunk as qa_chunk, result as qa_result
+    test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch)
+    ref, golden = tmp_path / "ref.json", tmp_path / "golden.yaml"
+    case = yaml.safe_load(golden.read_text(encoding="utf-8"))["cases"][0]
+    golden.write_text(yaml.safe_dump({"cases": [case, case | {"id": "N1", "query": "없는 것", "category": "insufficient_evidence", "expected_doc_ids": [], "expected_behavior": "insufficient_evidence"}]}, allow_unicode=True), encoding="utf-8")
+    first = json.loads(ref.read_text(encoding="utf-8"))
+    ref.write_text(json.dumps(first | {"questions": [*first["questions"], {"id": "N1", "insufficient": True, "graph_insufficient": True}]}), encoding="utf-8")
+    docs = tmp_path / "data" / "documents_v2.yaml"
+    docs.write_text(docs.read_text(encoding="utf-8") + yaml.safe_dump([{"doc_id": "HIDDEN", "title": "숨은 글", "allowed_depts": ["HR"], "knowledge_pack": "it_service", "security_level": "B", "is_discoverable": False}], allow_unicode=True), encoding="utf-8")
+    opened = eval_qa.open_engine
+
+    async def leaking(cfg, **kwargs):
+        pool, engine = await opened(cfg, **kwargs)
+        engine.results = [qa_result([qa_chunk("HIDDEN", lexemes=("정산", "기한"))])]
+        return pool, engine
+    monkeypatch.setattr(eval_qa, "open_engine", leaking)
+    out = tmp_path / "leak.json"
+    asyncio.run(eval_qa.main(tmp_path / "leak.jsonl", out, ref))
+    found = json.loads(out.read_text(encoding="utf-8"))
+    assert [(r["id"], r["previous"], r["leaks"], r["law_mixed"]) for r in found["follow_ups"]] == [("N1", "Q1", ["HIDDEN"], 0)]
+    assert found["summary"]["must"]["leaks"] == sum(len(r["leaks"]) for r in found["questions"] + found["follow_ups"]) == 3
 
 
 def test_recording_parse_forwards_kwargs_and_preserves_answer_last_on_rewrite():

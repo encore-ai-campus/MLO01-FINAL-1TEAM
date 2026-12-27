@@ -59,10 +59,10 @@ from rag_shared.policy.document_view import reader
 from rag_shared.policy_settings import DEFAULTS, parse_setting, read_policy, reject_retired_env
 from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.answer_texts import AnswerTexts
-from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
-from rag_shared.policy_settings.roles import DEFAULT_ROLES
+from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DocumentViewPermissions
+from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
 from rag_shared.policy_settings.search_tuning import SearchTuning
-from rag_shared.policy.protection import Gate
+from rag_shared.policy.protection import GRADE_A, Gate
 from rag_shared.sql import render
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
@@ -256,9 +256,34 @@ def load_meta(data: Path) -> dict[str, dict]:
 
 def visible(meta: dict[str, dict], case: dict, doc_id: str) -> bool:
     """구현과 따로 적은 열람·팩 판정(재측정 문서 1절). eval_qa 도 씀."""
-    d, a = meta[doc_id], case["actor_dept"]
-    groups = {"PUBLIC"} if a == "PUBLIC" else {"PUBLIC", "ALL_EMP", a}
-    return bool(set(d["allowed_depts"]) & groups) and d["knowledge_pack"] in ("base", case.get("pack") or "it_service")
+    d = meta[doc_id]
+    return _readable(d, case["actor_dept"]) and d["knowledge_pack"] in ("base", case.get("pack") or "it_service")
+
+
+def _readable(doc: dict, actor_dept: str) -> bool:
+    """질문자는 모두 비로그인이나 사원: 자기 부서 문서여도 A급은 못 봄(서비스 기획서 v2.0 46줄)."""
+    groups = {"PUBLIC"} if actor_dept == "PUBLIC" else {"PUBLIC", "ALL_EMP", actor_dept}
+    return doc.get("security_level") != GRADE_A and bool(set(doc["allowed_depts"]) & groups)
+
+
+def view_rules_sha(view: DocumentViewPermissions, roles: RolesPolicy) -> str:
+    """무엇이 보이는지를 정하는 값의 해시: 보기 규칙과 역할마다의 A급. 누수 0건은 이 값이 같은 회사에서만 뜻이 있음."""
+    seen = [view.model_dump(mode="json", include={"rules"}), {key: role.grade_a for key, role in roles.roles.items()}]
+    return hashlib.sha256(json.dumps(seen, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def evaluated(rows: list[dict]) -> list[dict]:
+    """점수를 매기는 문항: 정답 문서가 있고 지금 문서를 묻는 것."""
+    return [r for r in rows if r["category"] not in ("acl_block", "insufficient_evidence") and r["mode"] != "history_view" and r.get("expected")]
+
+
+def document_levels(meta: dict[str, dict]) -> dict[str, dict[str, int]]:
+    """잰 자료의 팩 · 등급마다 문서 수. A · B급이 없는 자료의 누수 0건은 권한을 재지 못한 것이라 함께 적음."""
+    counts: dict[str, dict[str, int]] = defaultdict(lambda: dict.fromkeys("ABCD", 0))
+    for doc in meta.values():
+        if doc.get("security_level"):
+            counts[doc["knowledge_pack"]][doc["security_level"]] += 1
+    return dict(counts)
 
 
 def is_benchmark(meta: dict[str, dict], case: dict) -> bool:
@@ -269,6 +294,11 @@ def is_benchmark(meta: dict[str, dict], case: dict) -> bool:
 def served(row: dict, name: str):
     """서버가 고르는 길로 잰 값."""
     return row.get(f"graph_{name}") if row.get("procedure") else row.get(name)
+
+
+def leaked(row: dict) -> int:
+    """한 문항에서 샌 조각의 수. 절차 질문은 서버가 그래프로 찾으므로 두 길을 모두 봄."""
+    return int(row.get("leaks", 0)) + int(row.get("graph_leaks", 0))
 
 
 def _safe_rate(num: int, den: int) -> float | None:
@@ -346,14 +376,13 @@ def _unreachable_reason(meta: dict[str, dict] | None, row: dict) -> str:
         return "other"
     actor_dept = row.get("actor") or row.get("actor_dept") or "PUBLIC"
     pack = row.get("pack") or "it_service"
-    groups = {"PUBLIC"} if actor_dept == "PUBLIC" else {"PUBLIC", "ALL_EMP", actor_dept}
     has_acl_hidden = False
     for doc_id in row.get("expected") or ():
         doc = meta.get(doc_id)
         if doc is None:
             continue
         pack_ok = doc["knowledge_pack"] in ("base", pack)
-        dept_ok = bool(set(doc["allowed_depts"]) & groups)
+        dept_ok = _readable(doc, actor_dept)
         if pack_ok and dept_ok:
             continue
         if doc["knowledge_pack"] == "benchmark" and not pack_ok:
@@ -375,12 +404,13 @@ def compute_deterministic_metrics(
     """검색 평가 rows 로 결정론 4지표(ACL·Temporal·Abstention·Unreachable)를 산출(라이브·오프라인 공용)."""
     total_queries = len(rows)
     total_chunks = sum(int(r.get("chunks", 0)) for r in rows)
-    leaked_chunks = sum(int(r.get("leaks", 0)) for r in rows)
-    leaked_queries = sum(1 for r in rows if int(r.get("leaks", 0)) > 0)
+    searched_chunks = total_chunks + sum(int(r.get("graph_chunks", 0)) for r in rows)  # 두 길을 모두 셈. 앞서 잰 결과에는 그래프의 수가 없음
+    leaked_chunks = sum(leaked(r) for r in rows)
+    leaked_queries = sum(1 for r in rows if leaked(r))
     acl_violation = {
         "leaked_chunks": leaked_chunks,
-        "total_chunks": total_chunks,
-        "chunk_rate": _safe_rate(leaked_chunks, total_chunks),
+        "total_chunks": searched_chunks,
+        "chunk_rate": _safe_rate(leaked_chunks, searched_chunks),
         "leaked_queries": leaked_queries,
         "total_queries": total_queries,
         "query_rate": _safe_rate(leaked_queries, total_queries),
@@ -416,8 +446,7 @@ def compute_deterministic_metrics(
         "law_valid_rate": law_valid_rate,
     }
 
-    ev = [r for r in rows if r["category"] not in ("acl_block", "insufficient_evidence")
-          and r["mode"] != "history_view" and r.get("expected")]
+    ev = evaluated(rows)
     neg = [r for r in rows if r["category"] == "insufficient_evidence"]
     denied = [r for r in rows if r["category"] == "acl_block"]
     if meta is not None:
@@ -636,6 +665,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
                     taken = (res, judged, lanes)
                 docs = doc_order([c.chunk_id for c in res.chunks])
                 key = "" if strategy == "hybrid" else "graph_"
+                row[key + "chunks"], row[key + "leaks"] = len(res.chunks), sum(not visible(meta, case, c.doc.doc_id) for c in own)
                 row[key + "top_docs"] = docs[:10]
                 if case["expected_doc_ids"]:
                     row[key + "recall5"], row[key + "rr10"] = recall_rr(case["expected_doc_ids"], docs)
@@ -650,8 +680,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
                 coverage = term_stats.top_coverage(res, tokens, stats, evidence.coverage.chunks)
                 cosine = res.vector_top1_cosine
                 row.update(
-                    latency_ms=round(ms, 1), is_fallback=res.status.is_fallback, chunks=len(res.chunks),
-                    leaks=sum(not visible(meta, case, c.doc.doc_id) for c in own),
+                    latency_ms=round(ms, 1), is_fallback=res.status.is_fallback,
                     # 정제본의 현행 버전 태그와 다른 버전의 청크(구현과 따로 판정)
                     non_current_chunks=sum(c.chunk_id.split("::")[1] != meta[c.doc.doc_id]["version_tag"] for c in own),
                     coverage=None if coverage is None else round(coverage, 3),
@@ -736,8 +765,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
         trace.parent.mkdir(parents=True, exist_ok=True)
         trace.write_text("".join(json.dumps(line, ensure_ascii=False) + "\n" for line in traced), encoding="utf-8")
 
-    ev = [r for r in rows if r["category"] not in ("acl_block", "insufficient_evidence")
-          and r["mode"] != "history_view" and r["expected"]]
+    ev = evaluated(rows)
     reach = [r for r in ev if r["reachable"]]
     core, bench = [r for r in reach if not r["benchmark"]], [r for r in ev if r["benchmark"]]
     neg = [r for r in rows if r["category"] in ("insufficient_evidence", "acl_block")]
@@ -761,7 +789,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
         "reachable_misses": [r["id"] for r in reach if served(r, "recall5") < 1],
         "latency_ms": {"p50": lat[len(lat) // 2], "p95": lat[min(len(lat) - 1, int(len(lat) * 0.95))], "max": lat[-1]},
         "is_fallback": sum(r["is_fallback"] for r in rows),
-        "leaks": sum(r["leaks"] for r in rows), "law_mixed": sum(r["law_mixed"] for r in rows), "non_current_chunks": sum(r["non_current_chunks"] for r in rows),
+        "leaks": sum(map(leaked, rows)), "law_mixed": sum(r["law_mixed"] for r in rows), "non_current_chunks": sum(r["non_current_chunks"] for r in rows),
         "acl_003": next(({k: r[k] for k in ("leaks", "chunks", "top_docs", "discoverable_hints")}
                          for r in rows if r["id"] == "GQA-ACL-003"), None),
         "r3": {"thresholds": {"coverage": evidence.coverage.min, "cosine": evidence.similarity_min},
@@ -769,6 +797,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
                   for kind in ("insufficient_evidence", "acl_block") for rs in [[r for r in neg if r["category"] == kind]]},
                "answerable": len(reach), "wrongly_blocked": [r["id"] for r in reach if served(r, "insufficient")]},
         "term_stats": {"n": stats.n, "vocabulary": len(stats.df)},
+        "document_levels": document_levels(meta),
         **compute_deterministic_metrics(
             rows,
             meta=meta,
@@ -784,6 +813,7 @@ async def main(out: Path, *, trace: Path | None = None, expansion: str | None = 
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"config": {"embed_model": cfg.embed_model,
                                           **dumped(company), "model_sha256": trial.sha256,
+                                          "view_rules_sha": view_rules_sha(DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES),
                                           "vector_channel_enabled": cfg.vector_channel_enabled,
                                           "include_benchmark": RetrievalQuery.include_benchmark,
                                           "hnsw_max_scan_tuples": hnsw_max_scan_tuples,
