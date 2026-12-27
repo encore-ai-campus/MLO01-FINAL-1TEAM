@@ -17,6 +17,7 @@ from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_shared.policy.document_view import not_view_sql, reader, view_sql, viewer
 from rag_shared.policy.protection import Gate
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
 from rag_shared.sql import Sql, render
@@ -53,12 +54,12 @@ def test_the_sql_picks_what_the_sentences_say():
 
 
 @pytest.mark.parametrize("strategy", ["hybrid", "graph_hybrid"])
-@pytest.mark.parametrize("raw", [SPLIT, NARROW], ids=["split", "narrow"])
+@pytest.mark.parametrize("raw", [json.loads(DEFAULTS["document_view_permissions"].model_dump_json()), SPLIT, NARROW], ids=["default", "split", "narrow"])
 def test_searching_by_number_gives_the_same_answer(with_pool, monkeypatch, raw, strategy):
     async def go(pool):
         engine = build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine
         out = {}
-        for few in (engine_module.FEW_VERSIONS, -1):  # -1 이면 늘 처음 조건(CASE)으로
+        for few in (engine_module.FEW_VERSIONS, -1):  # -1 이면 늘 처음 조건으로
             monkeypatch.setattr(engine_module, "FEW_VERSIONS", few)
             for name in ("hr", "fin_hr", "admin"):
                 for text in ("출장비 정산", "급여 지급", "계약 검토", "휴가"):

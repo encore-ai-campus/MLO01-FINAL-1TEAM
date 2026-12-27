@@ -3,6 +3,7 @@ import json
 import math
 import time
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 import uuid
@@ -396,13 +397,13 @@ def test_retrieve_hybrid():
     res = run(p.engine(embedder=emb), RetrievalQuery("지결 올릴 때 영수증은?", dept_filter=("FIN",),
                                                      doc_types=("official_policy",), gate=Gate.READ, tuning=TUNING))
     assert emb.texts == ["지결 올릴 때 영수증은?"]  # 벡터에는 원래 질의
-    flt, args = p.calls["keyword"]
-    assert args == ("지결 때 영수증", TUNING.candidates.keyword)
+    assert p.calls["keyword"][1] == ("지결 때 영수증", TUNING.candidates.keyword)
+    flt = p.calls["visible_versions"][0]
     assert flt.dept_filter == ("FIN",) and flt.doc_types == ("official_policy",)
     where = predicate(flt)
     assert where.text.endswith(" AND d.dept_owner = ANY($?::text[]) AND d.doc_type = ANY($?::text[])")
     assert where.args[-2:] == (["FIN"], ["official_policy"])
-    assert p.calls["vector"][0] == flt and p.calls["hydrate_chunks"][0] == flt  # 두 채널과 채우기가 같은 필터
+    assert p.calls["hydrate_chunks"][0] == flt and p.calls["vector"][0] == p.calls["keyword"][0] == replace(flt, version_ids=())  # 두 채널은 그 필터로 읽은 번호로, 채우기는 그 필터로
     assert len(p.hydrate_calls) == 1 and p.hydrate_calls[0][1] == ["A", "B"]  # hybrid 는 채우기 한 번
     assert [c.chunk_id for c in res.chunks] == ["A", "B"] and not res.status.is_fallback
     assert [c.concept_id for c in res.matched_concepts] == ["CON-XX-901"]
@@ -667,10 +668,11 @@ def _channels(who, versions, mode="off"):
 
 
 @pytest.mark.parametrize("mode", ["off", "flat", "hierarchical"])
+@pytest.mark.parametrize("who", [default_reader(HR), SPLIT], ids=["default", "split"])
 @pytest.mark.parametrize("versions, by_number", [(0, True), (1000, True), (1001, False)])
-def test_a_split_rule_searches_by_the_versions_it_may_see(versions, by_number, mode):
-    """종류를 나눈 규칙이면 볼 수 있는 판의 번호를 먼저 읽어 찾음. 1,000건을 넘으면 처음 조건으로. 채우기와 그래프에는 늘 처음 조건(그 사이 닫힌 문서가 빠지게)."""
-    p = _channels(SPLIT, versions, mode)
+def test_a_search_goes_by_the_versions_it_may_see(versions, by_number, who, mode):
+    """규칙의 모양과 관계없이 볼 수 있는 판의 번호를 먼저 읽어 찾음. 1,000건을 넘으면 처음 조건으로. 채우기와 그래프에는 늘 처음 조건(그 사이 닫힌 문서가 빠지게)."""
+    p = _channels(who, versions, mode)
     first, limit = p.calls["visible_versions"]
     assert (first.version_ids, limit) == (None, 1001)
     for name in ("keyword", "vector"):
@@ -681,18 +683,14 @@ def test_a_split_rule_searches_by_the_versions_it_may_see(versions, by_number, m
     assert p.hydrate_calls and all(flt == first for flt, _ in p.hydrate_calls)
 
 
-def test_the_default_rule_never_reads_the_versions_first():
-    p = _channels(default_reader(HR), 3)
-    assert "visible_versions" not in p.calls and p.calls["keyword"][0].version_ids is None
-
-
 def test_doc_ids_reach_every_channel():
-    """고른 문서(qa 5-13)는 공용 조건이라 키워드·벡터·채우기·그래프 출처·명제·대표 청크 모두에 걸림."""
+    """고른 문서(qa 5-13)는 공용 조건이라 판 번호 읽기(키워드·벡터는 그 번호로)·채우기·그래프 출처·명제·대표 청크 모두에 걸림."""
     p = FakePorts([row("A", doc_id="D1", bm25=2.0)], [row("A", doc_id="D1", distance=0.1)],
                   rep_rows=[row("n", doc_id="N")], graph_docs={"D1": "제목"},
                   edges=[edge("precedes", "D1", "N", source_doc_id="D1")])
     run(p.engine(), RetrievalQuery("지결 기한", strategy="graph_hybrid", doc_ids=("D1", "N"), gate=Gate.READ, tuning=TUNING))
-    for name in ("keyword", "vector", "hydrate_chunks", "graph_docs", "step_edges", "verify_assertions", "representative"):
+    assert p.calls["keyword"][0].version_ids == p.calls["vector"][0].version_ids == ()
+    for name in ("visible_versions", "hydrate_chunks", "graph_docs", "step_edges", "verify_assertions", "representative"):
         flt = p.calls[name][0]
         where = predicate(flt)
         assert flt.doc_ids == ("D1", "N") and "d.doc_id = ANY($?::text[])" in where.text and ["D1", "N"] in where.args, name
@@ -712,7 +710,7 @@ def test_graph_channel_adds_seeds_then_neighbors_as_third_list():
     assert p.calls["graph_docs"][1] == ["D1", "D2"]  # 키워드·벡터 상위 문서
     # 씨앗(상위 문서 순) 다음 이웃(씨앗 순, 앞 → 뒤 단계). 씨앗끼리 이웃인 D1·D2 와 겹친 N 은 한 번만
     assert p.calls["representative"][1][0] == ["D1", "D2", "P", "N", "M"]
-    assert p.calls["representative"][0] is p.calls["keyword"][0]  # 같은 공용 필터
+    assert p.calls["representative"][0] is p.calls["visible_versions"][0]  # 처음의 공용 필터
     # 결정 1: graph_hybrid 는 1차 채우기(A, B) + 2차 미채움 대표 청크만(m, n, p) — 모두 두 번
     assert [ids for _, ids in p.hydrate_calls] == [["A", "B"], ["m", "n", "p"]]
     by_id = {c.chunk_id: c for c in res.chunks}
@@ -734,7 +732,7 @@ def test_every_engine_entry_passes_today_to_the_current_condition():
     eng = p.engine()
     asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ, tuning=TUNING), default_reader(HR), today=D1))
     assert p.calls["keyword"][0].today == D1 and p.calls["vector"][0].today == D1 and p.calls["hydrate_chunks"][0].today == D1
-    assert predicate(p.calls["keyword"][0]).args[0] == D1  # 현행 조건이 맨 앞
+    assert predicate(p.calls["visible_versions"][0]).args[0] == D1  # 현행 조건이 맨 앞
     asyncio.run(eng.visible_doc_ids(["A"], default_reader(HR), today=D2, gate=Gate.READ))
     asyncio.run(eng.hidden_doc_ids(["A"], default_reader(HR), today=D2))
     asyncio.run(eng.unverified_doc_ids(["A"], default_reader(HR), today=D2, cycle=DEFAULTS["document_review_cycle"]))

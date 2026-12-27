@@ -191,7 +191,7 @@ FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where}
 """
 
-# 조건에 드는 현행 판의 번호(규칙이 종류를 나눈 회사의 찾기). `{where}` 는 후보 찾기와 같은 조건
+# 조건에 드는 현행 판의 번호(문서 찾기가 먼저 읽음). `{where}` 는 후보 찾기와 같은 조건
 VISIBLE_VERSIONS_SQL = """
 SELECT v.version_id
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id

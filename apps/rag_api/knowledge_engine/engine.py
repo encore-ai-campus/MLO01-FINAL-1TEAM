@@ -29,7 +29,7 @@ from rag_shared.review_cycle import review_overdue
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
-# 볼 수 있는 판이 이만큼까지면 번호를 먼저 읽어 찾음. 같은 답을 얻는 두 방법 가운데 빠른 쪽을 고르는 값이라 회사 설정이 아님(941건까지 번호가 빠르거나 비슷, 실측)
+# 볼 수 있는 판이 이만큼까지면 번호를 먼저 읽어 찾음(까닭은 `_by_version`). 같은 답을 얻는 두 방법 가운데 고르는 값이라 회사 설정이 아님(941건까지 번호가 빠르거나 비슷, 실측)
 FEW_VERSIONS = 1000
 
 
@@ -209,7 +209,7 @@ class KnowledgeEngine:
         exp_hits: list[KeywordHit] = []
         related_hits: list[KeywordHit] = []
         try:
-            found = await _timed(ms, "versions", self._by_version(flt)) if flt.scope.split else flt  # 후보를 찾는 조건. 채우기와 그래프는 `flt`
+            found = await _timed(ms, "versions", self._by_version(flt))  # 후보를 찾는 조건. 채우기와 그래프는 `flt`
             if hierarchical:
                 keyword_hits, exp_hits, related_hits, vector_hits, laws = await gather_or_cancel(
                     _timed(ms, "keyword", self._keyword(found, orig_query, [], tuning.candidates.keyword)),
@@ -279,7 +279,8 @@ class KnowledgeEngine:
         return RetrievalResult(chunks, concepts_out, trace, status, top1, laws)
 
     async def _by_version(self, flt: AccessFilter) -> AccessFilter:
-        """볼 수 있는 현행 판이 적으면 그 번호로 찾는 조건, 많으면 받은 조건 그대로."""
+        """볼 수 있는 현행 판이 적으면 그 번호로 찾는 조건, 많으면 받은 조건 그대로. 열람 조건으로 바로 찾으면 DB 가 낱말마다의 통계(못 보는 문서의 낱말도 듦)로
+        색인 차례와 "볼 수 있는 조각마다 점수 매기기" 사이를 오가, 못 보는 낱말 하나로 걸린 시간이 수백 ms 바뀜(실측). 번호로 좁히면 그 일이 없음."""
         ids = await self.store.visible_versions(flt, FEW_VERSIONS + 1)
         return replace(flt, version_ids=tuple(ids)) if len(ids) <= FEW_VERSIONS else flt
 
