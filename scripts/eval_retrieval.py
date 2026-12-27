@@ -93,16 +93,21 @@ async def measured_settings(path: Path | None, database_url: str) -> Company:
         await conn.close()
 
 
-def tuned(tuning: SearchTuning) -> dict:
-    """결과와 MLflow 에 적어 온 이름 그대로: 앞서 잰 것과 이름으로 견줌."""
-    found, fusion, expansion, show = tuning.candidates, tuning.fusion, tuning.expansion, tuning.display
+def searched(tuning: SearchTuning) -> dict:
+    """찾기와 근거 판정을 바꾸는 값. 이름은 결과와 MLflow 에 적어 온 그대로: 앞서 잰 것과 이름으로 견줌."""
+    found, fusion, expansion = tuning.candidates, tuning.fusion, tuning.expansion
     return {"keyword_top_k": found.keyword, "vector_top_k": found.vector, "result_top_n": found.results, "rrf_k": fusion.rrf_k,
             "rrf_weight_keyword": fusion.keyword, "rrf_weight_vector": fusion.vector, "rrf_weight_graph": fusion.graph,
             "rrf_weight_expansion": fusion.expansion, "rrf_weight_related_docs": fusion.related_documents,
             "ontology_expansion_enabled": expansion.mode != "off", "ontology_expansion_mode": expansion.mode,
             "ontology_expansion_limit": expansion.concepts, "ontology_expansion_max_tokens": expansion.tokens,
-            "graph_seed_docs": tuning.graph.seed_documents, "graph_max_hops": tuning.graph.hops,
-            "snippet_chars": show.snippet_chars, "snippets_per_doc": show.snippets_per_document, "reference_templates_max": show.references,
+            "graph_seed_docs": tuning.graph.seed_documents, "graph_max_hops": tuning.graph.hops}
+
+
+def tuned(tuning: SearchTuning) -> dict:
+    """찾는 값에 화면에 보이는 수까지."""
+    show = tuning.display
+    return {**searched(tuning), "snippet_chars": show.snippet_chars, "snippets_per_doc": show.snippets_per_document, "reference_templates_max": show.references,
             "related_laws_max": show.related_laws, "discover_hint_limit": show.hidden_notices}
 
 

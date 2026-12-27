@@ -76,6 +76,16 @@ def test_the_first_stage_must_have_used_the_same_settings(tmp_path, monkeypatch,
         asyncio.run(eval_qa.main(tmp_path / "work.jsonl", tmp_path / "out.json", reference, settings=settings))
 
 
+def test_a_first_stage_that_only_showed_another_amount_still_counts():
+    """발췌 길이 · 양식 수는 찾기와 판정을 바꾸지 않아 1단계를 다시 돌리지 않음."""
+    company = eval_retrieval.company_settings(None)
+    config = eval_retrieval.dumped(company)
+    shown = {name: 1 for name in ("snippet_chars", "snippets_per_doc", "reference_templates_max", "related_laws_max", "discover_hint_limit")}
+    assert shown.keys() == config.keys() - eval_retrieval.searched(company.tuning).keys() - {"answer_evidence", "answer_texts_sha", "settings_from"}
+    assert eval_qa.same_judgment(config | shown, company)
+    assert not any(eval_qa.same_judgment(config | {name: -1}, company) for name in eval_retrieval.searched(company.tuning))
+
+
 @pytest.mark.parametrize("run", [lambda p: eval_qa.main(p / "work.jsonl", p / "out.json", p / "ref.json"), lambda p: eval_retrieval.main(p / "out.json")])
 def test_an_old_name_for_a_limit_stops_the_evaluation(tmp_path, monkeypatch, run):
     """옛 환경 변수로 준 기준이 말없이 빠진 채 기본값으로 재지 않음."""

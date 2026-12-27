@@ -34,7 +34,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
-from eval_retrieval import Company, actor, dumped, load_meta, measured_settings, open_engine, outside_repo, tuned, visible
+from eval_retrieval import Company, actor, dumped, load_meta, measured_settings, open_engine, outside_repo, searched, visible
 from eval_versions import code_files, file_sha256, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
@@ -481,6 +481,12 @@ async def ask(engine, llm, rules, names, qa_depts, case, prev, who, company: Com
     return response, [chunk.chunk_id for chunk in trail.evidence], any(p.short for p in trail.shown)
 
 
+def same_judgment(config: dict, company: Company) -> bool:
+    """1단계 결과가 같은 찾기 · 판정 값으로 잰 것인지. 발췌 길이처럼 화면에만 쓰는 값은 달라도 됨."""
+    now = {"answer_evidence": dumped(company)["answer_evidence"], **searched(company.tuning)}
+    return {name: config.get(name) for name in now} == now
+
+
 def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path, company: Company) -> dict:
     safe = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.repr
             and f.name not in {"llm_base_url", "embed_base_url", "rules_path", "embed_tokenizer_path", "embed_reference_path"}}
@@ -575,9 +581,8 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         raise AssertionError(f"is_discoverable=True 문서에 같은 제목이 있어 존재 공개 안내가 모호함: {sorted(discoverable_dups)}")
     cases = yaml.safe_load(golden.read_text(encoding="utf-8"))["cases"]
     ref_data = json.loads(ref_path.read_text(encoding="utf-8"))
-    judged_by = {"answer_evidence": dumped(company)["answer_evidence"], **tuned(company.tuning)}
-    if {name: (ref_data.get("config") or {}).get(name) for name in judged_by} != judged_by:
-        raise SystemExit(f"1단계 결과 {ref_path} 의 answer_evidence 나 search_tuning 이 지금과 다르거나 없습니다. 같은 --settings 로 eval_retrieval.py 를 다시 돌리세요")
+    if not same_judgment(ref_data.get("config") or {}, company):
+        raise SystemExit(f"1단계 결과 {ref_path} 의 answer_evidence 나 search_tuning 의 찾는 값이 지금과 다르거나 없습니다. 같은 --settings 로 eval_retrieval.py 를 다시 돌리세요")
     ref_rows = ref_data.get("rows") or ref_data["questions"]
     ref = {q["id"]: q["insufficient"] for q in ref_rows}
     graph_ref = {q["id"]: q["graph_insufficient"] for q in ref_rows if "graph_insufficient" in q}
