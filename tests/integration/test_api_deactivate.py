@@ -4,6 +4,7 @@ import asyncio
 import itertools
 from datetime import datetime, time, timedelta
 
+import asyncpg
 import pytest
 from account_rules import Person, may_touch
 from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
@@ -16,6 +17,7 @@ from test_company_view_rules import PEOPLE, both_apps
 from test_jobs_accounts import _Of, chosen, night
 
 from rag_api.audit import later
+from rag_api.settings.account_lock import lock_accounts
 from rag_shared.current_version import KST, today_kst
 
 EVERY = {"security": None, "on_leave": None, "resigned": day(31)}  # 까닭 → 오늘 끄면 지워지는 날(기본 30일을 온전히 기다림)
@@ -173,6 +175,33 @@ def test_two_people_closing_at_the_same_time(monkeypatch):
                 assert sorted(code(*one) for one in await asyncio.gather(close(client, a, b), close(client, b, a))) == ["ROLE_REQUIRED", "ok"]
                 assert await owner.fetchval("SELECT count(*) FROM user_account WHERE role = 'ceo' AND status = 'active'") == 1
                 await owner.execute("UPDATE user_account SET status = 'inactive'")
+    asyncio.run(run())
+
+
+def test_what_a_person_chose_while_waiting_behind_the_night_is_the_last_word(monkeypatch):
+    """화면의 바꾸기가 잠금을 기다리는 사이에 새벽 작업이 그 계정을 끔: 감사의 때가 앞서면 고른 "휴직"이 지고 퇴사로 지워짐."""
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            await people(owner, ("ceo", "ceo"), ("one", "employee"))
+            await owner.execute("UPDATE user_account SET access_end_date = $1 WHERE user_id = $2", today_kst() - timedelta(days=1), uid("one"))
+            port, name = await owner.fetchrow("SELECT inet_server_port(), current_database()")
+            waits = await asyncpg.connect(f"postgresql://rag_app@127.0.0.1:{port}/{name}")
+            try:
+                async with waits.transaction():
+                    await lock_accounts(waits)
+                    asked = asyncio.create_task(close(client, "ceo", "one", "on_leave"))
+                    async with asyncio.timeout(10):
+                        while not await owner.fetchval("SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))"):
+                            await asyncio.sleep(0.01)
+                    await owner.fetchval("SELECT fn_deactivate_expired_accounts()")
+                status, body = await asked
+            finally:
+                await waits.close()
+            assert (status, body["personal_data_removal_on"]) == (200, None)
+            assert [line["reason"] for line in await audits(owner, "deactivate")] == ["access_end_date_expired", "on_leave"]
+            # 서버 시계가 틀려 앞날의 때로 남은 일이 있으면 끝없이 돌지 않고 멈춤
+            await owner.execute("INSERT INTO auth_audit_log (target_user_id, action, detail_json, created_at) VALUES ($1, 'deactivate', '{}', now() + interval '1 hour')", uid("one"))
+            assert (await close(client, "ceo", "one", "resigned"))[0] == 503
     asyncio.run(run())
 
 

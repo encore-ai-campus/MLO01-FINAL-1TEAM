@@ -21,6 +21,7 @@ from rag_api.settings.account_lock import current_actor, lock_accounts
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.account_state import staying
+from rag_shared.audit import last_account_events
 from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, DEACTIVATE, GRANT_DEPT, NOBODY, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, SOLE_HOLDERS, AccountAction, Reach, reach
 from rag_shared.policy_settings.roles import RolesPolicy
@@ -31,6 +32,7 @@ STATUSES: dict[AccountAction, list[str]] = {action: [status for status, (_, acti
 MISSING = {"ACTIVE": "승인된 계정을 찾을 수 없습니다.", "INACTIVE": "꺼진 계정을 찾을 수 없습니다."}
 ROW_SQL = f"SELECT {COLUMNS} FROM user_account u WHERE u.user_id = $1"
 TARGET_SQL = ROW_SQL + " AND ({status}) FOR UPDATE"
+TRIES = 5  # 그 계정의 일이 앞날의 때로 남아 있으면(서버 시계가 틀림) 끝없이 돌지 않게
 OTHERS_STAY_SQL = f"SELECT EXISTS (SELECT FROM user_account u WHERE u.role = $1 AND u.user_id <> $2 AND {staying('u')})"
 
 
@@ -89,6 +91,10 @@ class Refused(Exception):
         self.role, self.opened, self.message = role, opened, message
 
 
+class _Behind(Exception):
+    """잠금을 기다리는 사이에 이 계정을 끄거나 되살린 감사가 이 트랜잭션보다 뒤의 때로 남음. 그대로 쓰면 앞의 일로 읽힘(감사의 때는 트랜잭션이 시작한 때이고 앱이 적지 못함)."""
+
+
 def refused(asked: Asked, **known: Any) -> ApiError:
     """감사 한 줄을 남기고 던질 403(22차 153줄). `from_role` 은 바꿀 계정의 역할이고, 그 계정을 읽은 뒤에 막혔을 때만 앎. 나머지는 본문을 읽었을 때만."""
     caller = asked.caller
@@ -121,6 +127,7 @@ async def _lock_and_read(conn, asked: Asked, reason: str | None) -> Locked:
 
 async def _write(locked: Locked, asked: Asked, edit: Edit) -> Mapping[str, Any]:
     """바꾼 뒤의 계정. 감사는 막힐 것을 모두 본 뒤에: 되돌아간 것이 감사의 수(지표)에 세어지지 않게."""
+    await _check_latest(locked, edit)
     if edit.sql is not None:
         await locked.conn.execute(edit.sql, asked.target, *edit.args)
     row = await locked.conn.fetchrow(ROW_SQL, asked.target)
@@ -147,6 +154,11 @@ def _check_extra_a(locked: Locked, after: Mapping[str, Any]) -> None:
     raise Refused(locked.role, wider, f"이 바꾸기로 겸직 부서({', '.join(wider)})의 A급 문서가 열리거나 더 오래 열립니다. {first}{who}에게 요청해 주세요.")
 
 
+async def _check_latest(locked: Locked, edit: Edit) -> None:
+    if edit.audited in (DEACTIVATE, REACTIVATE) and await last_account_events(locked.conn, await locked.conn.fetchval("SELECT now()"), [locked.row["user_id"]]):
+        raise _Behind()
+
+
 async def _change_locked(conn, asked: Asked, judge: Judge, reason: str | None) -> AccountItem:
     locked = await _lock_and_read(conn, asked, reason)
     edit, row = await judge(locked), locked.row
@@ -159,11 +171,15 @@ async def _change_locked(conn, asked: Asked, judge: Judge, reason: str | None) -
 async def change(asked: Asked, written: str | None, wanted: Mapping[str, Any], judge: Judge) -> AccountItem:
     """`judge` 는 바꿀 것을 정함(이미 그 값이면 None). `written` 은 사람이 적은 글, `wanted` 는 막혔을 때 감사에 적을 요청한 값."""
     reason, _ = check_reason(written, asked.caller.pii_block)
-    try:
-        async with asked.pool.acquire() as conn, conn.transaction():
-            return await _change_locked(conn, asked, judge, reason)
-    except Refused as stopped:
-        raise _forbidden(asked, stopped, wanted) from None
+    for _ in range(TRIES):
+        try:
+            async with asked.pool.acquire() as conn, conn.transaction():
+                return await _change_locked(conn, asked, judge, reason)
+        except _Behind:  # 새 트랜잭션은 그 감사보다 뒤. 또 밀리려면 그사이 또 누가 끄거나 되살려야 함
+            continue
+        except Refused as stopped:
+            raise _forbidden(asked, stopped, wanted) from None
+    raise ApiError(503, "SERVICE_UNAVAILABLE", "같은 계정을 다른 곳에서 바꾸고 있습니다. 잠시 뒤 다시 해 주세요.")
 
 
 def _forbidden(asked: Asked, stopped: Refused, wanted: Mapping[str, Any]) -> ApiError:
