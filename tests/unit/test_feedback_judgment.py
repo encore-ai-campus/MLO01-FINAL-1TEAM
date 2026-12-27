@@ -15,8 +15,9 @@ def header(level: str | None, depts: str = "[FIN]") -> str:
     return f"---\n{line}allowed_depts: {depts}\n---\nbody"
 
 
-def row(level="B", allowed=True, current=True, head=None, has_current=True):
-    return {**ROW, "security_level": level, "document_allowed": allowed, "is_current": current, "head": head, "has_current": has_current}
+def row(level="B", allowed=True, current=True, head=None, has_current=True, reference=False):
+    return {**ROW, "security_level": level, "document_allowed": allowed, "is_current": current, "head": head, "has_current": has_current,
+            "is_reference": reference}
 
 
 @pytest.mark.parametrize("cited, depts, own, expected", [
@@ -90,6 +91,12 @@ def test_the_company_picks_which_unseen_grades_hide_the_answer(judgment, by_leve
     (row("C", current=False, has_current=False, head=header("A")), {(): True}, {(): False}),
     (row("A", allowed=False, has_current=False, head=header("A")), {(): True}, {(): False}),
     (row("C", has_current=False, head="no header"), {(): True}, {(): True}),
+    # 외부 참고 사례: 볼 수 있는 사람에게는 등급과 상관없이, 못 보는 사람에게는 A급이나 회사가 고른 등급만 가림(22차 37줄)
+    (row("C", has_current=False, reference=True, head=header("C", "[ALL_EMP]")), {("B", "C"): False}, {("B", "C"): True}),
+    (row("B", has_current=False, reference=True, head=header("B", "[HR]")), {("B", "C"): False}, {("B", "C"): True}),
+    (row("B", allowed=False, has_current=False, reference=True, head=header("B")), {(): False, ("B",): True}, {(): True, ("B",): False}),
+    (row("A", allowed=False, has_current=False, reference=True, head=header("A")), {(): True}, {(): False}),
+    (row("B", has_current=False, reference=True, head="no header"), {(): True}, {(): True}),
     # C급을 못 보게 좁힌 회사: 내려간 C급도 그 사람에게는 가림
     (row("C", allowed=False, has_current=False, head=header("C", "[ALL_EMP]")), {(): False, ("C",): True}, {(): True, ("C",): False}),
 ])

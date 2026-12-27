@@ -12,7 +12,7 @@ GONE = object()  # 조각 번호도 판도 없는 근거
 # 신고 → (번호로 적은 문서, 번호 없이 판만 적힌 문서)
 REPORTS = {
     "모두 봄": ((OPEN,), ()), "인사 A급": ((OPEN, "V-HR-A"), ()), "빠진 인사 A급": ((OPEN,), ("V-HR-A",)), "빠진 법무 B급": ((OPEN,), ("V-LGL-B",)),
-    "모름": ((OPEN,), (GONE,)), "인사 A급과 모름": ((OPEN, "V-HR-A"), (GONE,)), "참고 사례": ((OPEN, "V-ALL-R"), ()),
+    "모름": ((OPEN,), (GONE,)), "인사 A급과 모름": ((OPEN, "V-HR-A"), (GONE,)), "참고 사례": ((OPEN, "V-ALL-R"), ()), "인사 B급 참고 사례": ((OPEN, "V-HR-R"), ()),
     "내린 C급": ((OPEN, "V-ALL-C"), ()), "빠진 내린 C급": ((OPEN,), ("V-ALL-C",)), "빠진 내린 법무 A급": ((OPEN,), ("V-LGL-A",)), "내린 법무 A급": ((OPEN, "V-LGL-A"), ()),
     "머리말을 못 읽는 지난 판": ((OPEN, "V-FIN-B::v1.0"), ()),
     "A급이던 인사 B급의 지난 판": ((OPEN, "V-HR-B::v1.0"), ()),
@@ -26,7 +26,7 @@ def lacks_right(who: str, hide: tuple) -> set[str]:
         return set()
     lacked = {"내린 법무 A급", "빠진 내린 법무 A급"}
     if who == "mgr_fin":
-        lacked |= {"인사 A급", "빠진 인사 A급", "인사 A급과 모름", "A급이던 인사 B급의 지난 판"} | ({"빠진 법무 B급"} if "B" in hide else set())
+        lacked |= {"인사 A급", "빠진 인사 A급", "인사 A급과 모름", "A급이던 인사 B급의 지난 판"} | ({"빠진 법무 B급", "인사 B급 참고 사례"} if "B" in hide else set())
     return lacked
 
 
@@ -60,6 +60,10 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
             await owner.execute("UPDATE document SET dept_owner = 'FIN' WHERE doc_id = $1", OPEN)
             await owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'security_level: B', 'security_level: A') WHERE doc_id = 'V-HR-B' AND doc_version = 'v1.0'")
             await owner.execute("UPDATE document_version SET raw_markdown = '머리말 없는 글' WHERE doc_id = 'V-FIN-B' AND doc_version = 'v1.0'")
+            await owner.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level)"
+                                " VALUES ('V-HR-R', '인사 참고 사례', 'benchmark_reference', 2, 'it_service', 'HR', '{HR}', 'B')")
+            await owner.execute("WITH v AS (INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash) VALUES ('V-HR-R', 'v2.0', $1, repeat('0', 64)) RETURNING version_id)"
+                                " UPDATE document SET current_version_id = v.version_id FROM v WHERE doc_id = 'V-HR-R'", "---\nsecurity_level: B\nallowed_depts: [HR]\n---\n인사 참고 글")
             made = await receive(owner)
             for doc in ("V-ALL-C", "V-LGL-A"):
                 await withdraw(owner, doc)
@@ -74,7 +78,7 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                     lacked = lacks_right(who, hide)
                     r = await client.get(FEEDBACK, headers={"x-actor": who}, params={"restricted": "true", "limit": 50})
                     picked = {item["question"] for item in r.json()["feedback"]}
-                    sure = {"모두 봄", "모름"} | (set() if "B" in hide else {"빠진 법무 B급"}) | (set() if "C" in hide else {"참고 사례"})
+                    sure = {"모두 봄", "모름"} | (set() if "B" in hide else {"빠진 법무 B급", "인사 B급 참고 사례"}) | (set() if "C" in hide else {"참고 사례"})
                     assert lacked <= picked and not picked & sure, (hide, who, picked)
                     for name in REPORTS:
                         where = (hide, who, name)
@@ -82,7 +86,9 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                         assert (status, body["can_finish"]) == (200, name not in lacked), where
                         hidden = lacked | ALWAYS_HIDDEN | {"내린 법무 A급", "빠진 내린 법무 A급"} | (set() if who == "ceo" else {"머리말을 못 읽는 지난 판"})
                         assert body["answer"] == (None if name in hidden else "답변 글"), where
-                        assert name != "참고 사례" or None not in [cite.get("text") for cite in body["evidence"]], where
+                        if "참고 사례" in name:  # 사내 근거로 확인된 것처럼 보이지 않음. 함께 인용한 사규는 그대로
+                            assert [(cite["visible"], bool(cite.get("text"))) for cite in body["evidence"]] == [(True, True), (False, False)], where
+                            assert [cite["title"] for cite in body["cited"]] == [f"{OPEN} 규정", None], where
                         assert (await ask("PATCH", name, who, review_status="in_review", resolution_note="확인 중"))[0] == 200, where
                         for final in ("resolved", "dismissed"):
                             status, body = await ask("PATCH", name, who, review_status=final)
@@ -96,5 +102,7 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                 assert r.status_code == (200 if who == "ceo" else 404), who
             await later.drain()
             rows = await owner.fetch("SELECT detail_json ->> 'actor_role' AS role, detail_json ->> 'doc_id' AS doc FROM auth_audit_log WHERE action = 'acl_denied'")
+            told = "SELECT count(*) FROM auth_audit_log WHERE detail_json ->> 'doc_id' IN ('V-ALL-R', 'V-HR-R')"
+            assert await owner.fetchval(told) == 0  # 참고 사례는 권한 거부도 열람도 아님
             assert {r["role"] for r in rows} == {"admin", "dept_manager"}, json.dumps([dict(r) for r in rows])  # 전사 관리자에게는 못 보는 근거가 없음
     asyncio.run(run())
