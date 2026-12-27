@@ -7,9 +7,10 @@ import asyncpg
 from rag_api.contracts.common import ApiError
 from rag_api.knowledge_engine import ranking
 from rag_api.settings import ontology
+from rag_shared import metrics
 from rag_shared.models import store, trained_with
 from rag_shared.models.inline import Unusable
-from rag_shared.models.slots import SLOTS, setting_key, slot_of
+from rag_shared.models.slots import setting_key, slot_of, slots_in
 from rag_shared.models.store import Held
 from rag_shared.policy_settings.model_slot import ModelRef
 
@@ -20,7 +21,7 @@ UNREADABLE = "unreadable"
 
 
 def _wanted(snapshot) -> list[tuple[str, ModelRef]]:
-    chosen = [(slot, getattr(snapshot, setting_key(slot))) for slot, s in SLOTS.items() if s.app == "server"]
+    chosen = [(slot, getattr(snapshot, setting_key(slot))) for slot in slots_in("server")]
     return list(dict.fromkeys((slot, ref) for slot, choice in chosen for ref in (choice.champion, choice.shadow) if ref))
 
 
@@ -36,7 +37,15 @@ async def follow(state, conn) -> None:
     wanted = set(_wanted(state.settings_snapshot))  # 읽는 사이 더 새 설정이 적용됐으면 그쪽이 읽은 것을 지우지 않음
     good = {key: h for key, h in getattr(state, "models", {}).items() if h.model}
     state.models = {key: h for key, h in {**now, **good}.items() if key in wanted}
+    _show_versions(state)
     _tell_if_the_dictionary_changed(state)
+
+
+def _show_versions(state) -> None:
+    for slot in slots_in("server"):
+        champion = getattr(state.settings_snapshot, setting_key(slot)).champion
+        held = state.models.get((slot, champion))
+        metrics.model_in_use(slot, champion.version if held and held.model else 0)
 
 
 async def _read(conn, slot: str, ref: ModelRef) -> Held:
@@ -70,7 +79,8 @@ def ranker(state, snapshot, role: str) -> ranking.Ranker | None:
     held = getattr(state, "models", {}).get((ranking.SLOT, ref), Held(ref, reason="missing"))
     try:
         return ranking.ready(held, state.engine.cfg.embed_model, snapshot.search_tuning)
-    except Unusable:
+    except Unusable as e:
+        metrics.model_skipped(ranking.SLOT, e.reason, shadow=role == "shadow")
         return None
 
 

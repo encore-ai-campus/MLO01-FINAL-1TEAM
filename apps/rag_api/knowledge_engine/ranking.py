@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass
 
 from rag_api.knowledge_engine.types import RetrievedChunk
+from rag_shared import metrics
 from rag_shared.models import inline, trained_with
 from rag_shared.models.inline import InlineModel, Unusable
 from rag_shared.models.slots import SLOTS
@@ -73,9 +74,14 @@ def by_score(chunks: list[RetrievedChunk], found: list[float]) -> list[Retrieved
     return [chunks[i] for i in order]
 
 
-def reorder(ranker: Ranker, chunks: list[RetrievedChunk]) -> list[RetrievedChunk] | None:
-    """모델의 차례. 쓸 수 없으면 None(규칙의 차례)."""
+def reorder(ranker: Ranker | None, chunks: list[RetrievedChunk], *, degraded: bool) -> list[RetrievedChunk] | None:
+    """모델의 차례. 쓸 수 없으면 None(규칙의 차례). `degraded` 는 채널 하나가 죽어 숫자가 빠졌는지."""
+    if ranker is None or not chunks:
+        return None
     try:
+        if degraded:
+            raise Unusable("channel")
         return by_score(chunks, scores(ranker, chunks))
-    except Unusable:
+    except Unusable as e:
+        metrics.model_skipped(SLOT, e.reason)
         return None

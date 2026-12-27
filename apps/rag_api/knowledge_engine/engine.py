@@ -271,7 +271,7 @@ class KnowledgeEngine:
             graph_rows = await _timed(ms, "graph", self._graph(flt, seeds[: tuning.graph.seed_documents], graph_query, hydrated, tuning.graph.hops))
         chunks = fuse(keyword_rows, vector_rows, kw_set, tuning, graph_rows, expansion_rows=exp_rows, related_rows=related_rows)
         # 모델은 합친 뒤의 차례에만. 그래프의 씨앗과 근거 판정의 코사인은 규칙 그대로
-        ordered = ranking.reorder(q.ranker, chunks) if q.ranker and not status.is_fallback else None
+        ordered = ranking.reorder(q.ranker, chunks, degraded=status.is_fallback)
         kw_hit_count = (
             len({r["chunk_id"] for r in (*keyword_rows, *exp_rows, *related_rows)})
             if hierarchical else len(keyword_rows)

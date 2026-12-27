@@ -6,6 +6,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
+# 모델을 쓰지 못한 까닭(지표의 라벨). 읽을 때: 표에 없음 · 표를 못 읽음 · 관문 · 해시 · 형식. 배운 때와 다름: 특징 · 임베딩 · 찾는 값.
+# 셈할 때: 채널이 죽음 · 숫자가 아님 · 시간을 넘김 · 특징 함수의 오류 · A급이 있어 그림자를 돌리지 않음
+REASONS = ("missing", "unreadable", "not_passed", "hash", "format", "features", "embedding", "tuning", "channel", "not_finite", "slow", "error", "grade_a")
+
 
 class Features(NamedTuple):
     """모델이 보는 숫자. 학습과 서버가 같은 함수를 씀. `measure` 는 후보마다의 숫자(답변 기록에 남는 이름과 반올림, 없는 값은 빠짐)를
@@ -26,6 +30,11 @@ class Slot:
 SLOTS: dict[str, Slot] = {
     "ranking": Slot("server", "rule", "inline", "answer_run"),  # 답변이 찾은 후보의 차례
 }
+
+
+def slots_in(app: str) -> list[str]:
+    """이 앱이 부르는 자리."""
+    return [name for name, slot in SLOTS.items() if slot.app == app]
 
 
 def setting_key(slot: str) -> str:

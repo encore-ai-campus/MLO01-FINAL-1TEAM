@@ -31,6 +31,7 @@ class Attempt:
     strategy: str
     found: RetrievalResult
     judged: Judged
+    shadow: list[float] | None = None  # 그림자 모델이 후보마다 낸 점수(`shadow.measure`)
 
     def row(self, number_of: int, shown: tuple[Piece, ...] = ()) -> dict:
         """`shown` 은 응답에 싣는 근거로 한 번 더 센 것(`AnswerTrail.shown`)."""
@@ -43,8 +44,15 @@ class Attempt:
             # 여섯 자리: 네 자리면 0.39996 이 기준 0.4 와 같게 적혀 까닭이 보이지 않음
             "judged": {"lacking": self.judged.lacking or any(p.short for p in shown), "chunks": self.judged.chunks, "pieces": [
                 {**asdict(p), "value": number(p.value, 6), "min": number(p.min, 6)} for p in (*self.judged.pieces, *shown)]},
-            "candidates": [candidate(chunk) for chunk in self.found.chunks],
+            "candidates": self._candidates(),
         }
+
+    def _candidates(self) -> list[dict]:
+        rows = [candidate(chunk) for chunk in self.found.chunks]
+        if self.shadow is not None:
+            for row, score in zip(rows, self.shadow, strict=True):
+                row["shadow_ranking"] = number(score, 6)
+        return rows
 
 
 def candidate(chunk: RetrievedChunk) -> dict:
@@ -66,6 +74,7 @@ class AnswerTrail:
     trace_id: str = ""  # 요청의 번호. 응답이 있으면 그것과 같음
     response: Answered | InsufficientEvidence | FallbackExcerpts | None = None  # None 이면 예외로 끝남
     answered_at: datetime | None = None
+    shadow_version: int | None = None  # 점수를 낸 그림자 모델의 판
 
     @contextmanager
     def timed(self, step: str):
@@ -90,6 +99,11 @@ class AnswerTrail:
             "docs": [{"doc_id": doc.doc_id, "version_id": str(doc.version_id), "security_level": doc.security_level,
                       "shown": doc.doc_id in shown, "sent": self.sent} for doc in docs.values()],
         }
+
+    def models(self) -> dict[str, int]:
+        """답을 정한 찾기에 쓴 모델의 판. 쓰지 않았거나 규칙으로 돌아간 것은 빠짐."""
+        found = {"model_ranking_champion": self.attempts[-1].found.ranked_by if self.attempts else None, "model_ranking_shadow": self.shadow_version}
+        return {name: version for name, version in found.items() if version is not None}
 
     def run(self, versions: dict) -> dict:
         """`versions` 는 앱이 아는 판(코드 · 지시문 · 임베딩 · 자료 · 정책). 사전 판은 찾을 때 쓴 것."""
