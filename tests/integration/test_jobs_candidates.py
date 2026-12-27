@@ -21,6 +21,7 @@ from rag_api.knowledge_engine.engine import expand
 from rag_api.settings import ontology
 from rag_pipeline import candidate_store
 from rag_pipeline.jobs import __main__ as jobs, candidates
+from rag_shared.concept_candidates import dept_key
 from rag_shared.llm import LLMClient
 from rag_shared.llm_policy import EXTRACTION_FIELDS
 from rag_shared.policy_settings import DEFAULTS
@@ -198,7 +199,7 @@ def test_a_document_that_changes_under_the_job_gives_no_candidate(world, change,
             assert got.dropped == {"known_term": 1}
         else:
             [task] = await w.tasks()
-            assert task.target_id == {"narrower": "FIN 지출결의서", "wider": "지출결의서"}.get(change, "FIN,HR 지출결의서")
+            assert task.target_id == {"narrower": "FIN 지출결의서", "wider": "지출결의서"}.get(change, f"{dept_key(['FIN', 'HR'])} 지출결의서")
     world(go)
 
 
@@ -373,18 +374,18 @@ def test_a_company_that_chose_not_to_use_it_sees_the_reason(world, tmp_path):
     world(go)
 
 
-def test_the_time_limit_ends_after_the_document_in_hand(world):
+def test_the_time_limit_is_for_the_whole_run(world):
     async def go(w):
         for n in range(3):
             await w.doc(f"CAND-{n}")
-        w.monkeypatch.setattr(candidates, "BUDGET_S", 0.3)
+        w.monkeypatch.setattr(candidates, "BUDGET_S", 0.8)
 
         async def slow():
-            await asyncio.sleep(0.4)
+            await asyncio.sleep(0.5)
         w.during = slow
         w.reply = lambda asked: [item("지출결의서")]
-        got = await w.run()
-        assert (got.stopped, got.docs, got.done) == ("time", 1, 1)
+        got = await w.run()  # 둘째는 답을 기다리다 끝남: 실패로 세지 않고 다음 밤에 처음부터
+        assert (got.stopped, got.docs, got.done, hasattr(got, "retry")) == ("time", 1, 1, False)
         w.monkeypatch.setattr(candidates, "BUDGET_S", 60)
         w.during = None
         assert (await w.run()).docs == 2
