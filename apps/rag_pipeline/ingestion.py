@@ -24,8 +24,7 @@ from starlette.datastructures import FormData
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.convert.guides import ERRORS_TEXT
 from rag_pipeline.document_lookup import DocInfo, pg_lookup, pg_previous  # noqa: F401
-from rag_pipeline.intake_store import (HEADER_TEXT_KEYS, Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT,
-                                       normalize_warning_codes)
+from rag_pipeline.intake_store import Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT, normalize_warning_codes
 from rag_pipeline.settings_snapshot import request_pipe_departments
 from rag_pipeline.storage import StorageError, UploadReservation, VersionRef, original_key
 from rag_pipeline.upload_file import read_upload, upload_format
@@ -44,14 +43,14 @@ from rag_shared.policy_settings.upload_review_permissions import UploadReviewPer
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
 from rag_shared.source_check import DOC_ID, ID_PREFIX, SOURCE_ORG_MAX, security_level, validate_source
-from rag_shared.source_header import invalid, with_header
+from rag_shared.source_header import header_pii, invalid, number_prefix, trial_number, with_header
 from rag_shared.upload_formats import FORMATS, FormatName, shown
 from rag_shared.workflow_policy import evaluate_upload, upload_review_policy  # 요청에 고정한 스냅샷의 값
 
 FORM_DOC_ID = re.compile(r"(IT|STD|BM)-[A-Z0-9_]+-[0-9]{3,}")  # 화면이 머리말 없는 새 문서에 직접 넣은 ID 의 형식
 SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type ← 문서 종류. 나머지는 같은 이름(15차 2절 5번)
 # 머리말 글 값 · 업로드 사유의 개인정보(15차 1절 2번, 16차 2절 #7): 치명적인 것은 입구에서 400, 연락처·급여 모양은 경고만.
-# 머리말은 내용 해시에 들어가 가리지 않고, 사유는 가린 값만 감사(doc_upload)에 남김. 검사할 머리말 키는 HEADER_TEXT_KEYS(intake_store)
+# 머리말은 내용 해시에 들어가 가리지 않고, 사유는 가린 값만 감사(doc_upload)에 남김. 머리말의 검사는 source_header.header_pii
 FINAL = frozenset({"published", "pending_review", "rejected", "skipped", "failed"})
 REASON_MAX = 200  # 업로드 사유는 이벤트 로그에만, 이 길이까지(pipeline.md §9)
 POLL_S = DEFAULT_SSE_POLL_S  # 진행 상태 이벤트가 작업을 다시 보는 간격(화면 폴링과 같은 1초, 12차 회신 안건 3)
@@ -104,20 +103,6 @@ class IssuesDetail(ErrorDetail):
 
 class IssuesError(BaseModel):
     error: IssuesDetail
-
-
-def header_pii(meta: dict[str, Any], kinds) -> tuple[list[str], list[str]]:
-    """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`. `kinds` 는 막을 종류(설정)."""
-    block, warn = [], []
-    for key in HEADER_TEXT_KEYS:
-        value = meta.get(key)
-        text = " ".join(value) if isinstance(value, list) else value
-        if not text:
-            continue
-        _, b, w = pii(str(text), kinds)
-        block += [f"DATA:PII_IN_HEADER:{key}:{k}" for k in b]
-        warn += [f"WARN:PII_IN_HEADER:{key}:{k}" for k in w]
-    return block, warn
 
 
 async def put_raw(state, doc_id: str, data: bytes, reservation: UploadReservation) -> VersionRef:
@@ -285,12 +270,12 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         raise invalid(["DATA:MISSING_FIELD:doc_id"])
     uploaded = await read_upload(file, source_format)
     formed = not uploaded.text.startswith("---")  # 머리말 없는 파일
-    assign = None  # 머리말 없는 새 문서에 문서 ID 가 없으면 서버가 매김(명세 v0.5 2절). 검사는 순번 000 으로 하고 예약 때 번호를 정함
+    assign = None  # 머리말 없는 새 문서에 문서 ID 가 없으면 서버가 매김(명세 v0.5 2절). 검사는 임시 번호로 하고 예약 때 번호를 정함
     if mode == "new" and formed:
         if target and not FORM_DOC_ID.fullmatch(target):
             raise invalid(["DATA:INVALID_VALUE:doc_id"], "문서 ID 형식이 아닙니다(예: IT-FIN-031).")
         if not target:
-            assign = f"{ID_PREFIX.get(str(form.get('doc_type') or ''), 'IT')}-{str(form.get('dept_owner') or '').strip()}-"
+            assign = number_prefix(form)
     who = request_reader(request, ctx)
     existing = await _revision_target(request, who, target) if mode == "new_version" else None
     fallback: Mapping[str, Any] = {"knowledge_pack": ctx.active_pack} if mode == "new" else {}
@@ -299,7 +284,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         # 머리말이 있으면 적지 않은 허용 부서만 문서의 지금 값으로(16차 4절 #8). 등급은 `_check_access` 와 워커가 문서 값으로 채움
         fallback = await request.app.state.lookup_previous(target) if formed else {"allowed_depts": list(existing.allowed_depts)}
     values = form_values(form)
-    text, given = with_header(uploaded.text, values, assign and assign + "000", fallback=fallback)
+    text, given = with_header(uploaded.text, values, assign and trial_number(assign), fallback=fallback)
     source = read_source(text)
     if source.parse_error:
         raise invalid([source.parse_error])

@@ -5,7 +5,9 @@ from collections.abc import Mapping
 from datetime import date
 from typing import Any
 
+from rag_shared.cleanse import reason_pii
 from rag_shared.errors import ApiError
+from rag_shared.source_check import ID_PREFIX
 from rag_shared.version_header import FRONTMATTER, INT_TEXT, body_of, own_header, parse_source
 
 # 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
@@ -13,6 +15,7 @@ FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "ch
              "allowed_depts", "security_level", "effective_from", "effective_to", "source_org", "source_url")
 LINK_KEYS = ("step_prev", "step_next", "required_form_id")
 REFUSED_KEYS = (*LINK_KEYS, "glossary_terms")  # 화면 입력으로 받지 않는 칸. 값을 보내면 거부하고, 연결 칸의 빈 값은 "연결을 비움"
+HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "source_url", "glossary_terms")  # 개인정보를 검사하는 머리말 글 값(15차 1절 2번)
 # 개정에서 화면이 보내지 않으면 잇는 값(`kept_values`). 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음
 _ACCESS_KEYS = ("dept_owner", "allowed_depts")  # 늘 문서의 지금 값
 _DOCUMENT_KEYS = ("title", "doc_type", "source_tier", "knowledge_pack")  # 게시된 적이 있으면 문서의 지금 값
@@ -69,6 +72,30 @@ def _form_meta(form: Mapping[str, Any], doc_id: str | None = None) -> dict[str, 
         if value not in ("", []):
             meta[key] = value
     return meta
+
+
+def number_prefix(form: Mapping[str, Any]) -> str:
+    """머리말 없는 새 문서의 번호 앞부분 `{유형}-{소관 부서}-`(18차 1절 2번). 종류를 모르면 `IT`, 그 검사는 `validate_source` 가 함."""
+    return f"{ID_PREFIX.get(str(form.get('doc_type') or ''), 'IT')}-{str(form.get('dept_owner') or '').strip()}-"
+
+
+def trial_number(prefix: str) -> str:
+    """순번을 매기기 전에 머리말을 검사할 때 쓰는 번호. 매기는 순번은 1 부터라 겹치지 않음."""
+    return prefix + "000"
+
+
+def header_pii(meta: dict[str, Any], kinds) -> tuple[list[str], list[str]]:
+    """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`. `kinds` 는 막을 종류(설정)."""
+    block, warn = [], []
+    for key in HEADER_TEXT_KEYS:
+        value = meta.get(key)
+        text = " ".join(value) if isinstance(value, list) else value
+        if not text:
+            continue
+        _, b, w = reason_pii(str(text), kinds)
+        block += [f"DATA:PII_IN_HEADER:{key}:{k}" for k in b]
+        warn += [f"WARN:PII_IN_HEADER:{key}:{k}" for k in w]
+    return block, warn
 
 
 def render_upload(document: Mapping[str, Any], raw: str, *, effective_from: date, effective_to: date | None) -> str:

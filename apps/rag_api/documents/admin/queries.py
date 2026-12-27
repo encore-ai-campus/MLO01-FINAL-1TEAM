@@ -49,7 +49,8 @@ from rag_api.documents.admin.common import (
     unseen_reason,
 )
 from rag_api.documents.admin.view import build_document
-from rag_api.documents.service import HEAD_CHARS, Opened, audit_later, not_found
+from rag_api.documents.service import HEAD_CHARS, Opened, not_found
+from rag_api.shared.access_audit import audit_later
 from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy.permission import Action, decide, permitted

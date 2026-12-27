@@ -16,19 +16,19 @@ from typing import Literal
 from rag_api.contracts.common import Status, discoverable_notices, version_badge
 from rag_api.contracts.qa import (Answered, ConflictClause, ConversationTurn, Evidence, Excerpt, FallbackExcerpts, GuideNotice,
                                   InsufficientEvidence, QARequest, ScheduledNotice, Sentence)
-from rag_api.documents.service import audit_later, denial_detail
 from rag_api.knowledge_engine import ranking, term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
 from rag_api.qa.evidence import Judged, Question, check_documents, judge
 from rag_api.qa.generate import generate
-from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
+from rag_api.qa.prompt import (MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT,
                                LLMAnswer, LLMSentence, _inert, _line, extended, messages, validate)
 from rag_api.qa.question import Analysis, analyze
 from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanitize_history, should_rewrite
 from rag_api.qa.trail import AnswerTrail, Attempt
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
+from rag_api.shared.access_audit import audit_later, denial_detail
 from rag_shared import metrics
 from rag_shared.current_version import today_kst
 from rag_shared.llm import LLMClient, LLMFailed
