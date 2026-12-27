@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from starlette.datastructures import FormData
 
-from rag_pipeline.builder_upload import BUILDER, Rule, check_publishing, read_publishing
+from rag_pipeline.builder_upload import BUILDER, Rule, check_publishing, read_publishing, replaces_notices
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.document_lookup import DocInfo, pg_lookup, pg_previous  # noqa: F401
 from rag_pipeline.intake_store import Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT, normalize_warning_codes
@@ -241,10 +241,10 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             "http_status": e.http_status, "reason": e.reason, "actor_role": ctx.role.lower(),
         })
         raise
+    await enforce(request, ctx, "upload", tid)  # 근거를 보기 전에: 막은 근거마다 감사 한 줄이 남음
     if publishing is not None:
-        await check_publishing(publishing, Rule(None if assign else meta["doc_id"], accepted_scope, who.view), request.app.state.lookup_doc,
+        await check_publishing(publishing, Rule(None if assign else meta["doc_id"], meta["doc_type"], accepted_scope, who.view), request.app.state.lookup_doc,
                                lambda detail: _deny(request, ctx, {**detail, "mode": mode, "actor_role": ctx.role.lower()}))
-    await enforce(request, ctx, "upload", tid)
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     source_type = BUILDER if publishing is not None else SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
     reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope,
@@ -307,6 +307,8 @@ async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, A
     view = job.view(str(ctx.user_id))
     if view["reject_reason"] is not None and not _can_see(request_reader(request, ctx), await request.app.state.lookup_doc(job.doc_id)):
         view["reject_reason"] = None
+    if job.replaces_doc_id is not None and view["status"] == "published":
+        view["warnings"] = [*view["warnings"], *await replaces_notices(job.doc_id, job.replaces_doc_id, request_reader(request, ctx).view, request.app.state.lookup_doc)]
     return view
 
 

@@ -32,7 +32,9 @@ class JobView(BaseModel):
     queue_position: int | None = Field(description="앞에 기다리는 작업의 수. 바꿀 문서(Word · 한글 · PDF)는 하나씩 처리해, 그 밖의 작업은 앞의 문서들을 세지 않음")
     errors: list[str] = Field(description=ERRORS_TEXT)
     warnings: list[str] = Field(description="접수 때의 경고와, 문서를 글로 바꾼 판이면 변환 경고"
-                                "(`WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`). 없으면 빈 배열입니다.")
+                                "(`WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`). `WARN:SALARY_HIDDEN:{개수}` 는 특정 사람의 급여로 보고 가린 자리의 수, "
+                                "`WARN:SALARY_TABLE_LEFT:{개수}` 는 급여가 있지만 기준표로 보고 가리지 않은 표의 수(이름과 급여가 함께 있는지 확인), "
+                                "`WARN:REPLACES_TAKEN` 은 양식을 다른 사규가 먼저 대신해 이어지지 않았음. 없으면 빈 배열입니다.")
     accepted_at: str
     finished_at: str | None
     trace_id: str | None
@@ -84,7 +86,7 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
         "source_url": {"type": "string", "format": "uri", "description": "참고한 원문의 주소(http · https)"}}}}}}}
 
 UPLOAD_RESPONSES = error_responses({
-    400: (f"VALIDATION_FAILED: 머리말 글 값 · 업로드 사유에 {_PII_BLOCK_TEXT} 모양이 있음", IssuesError),
+    400: (f"VALIDATION_FAILED: 머리말 글 값 · 업로드 사유에 {_PII_BLOCK_TEXT} 모양이 있음, 머리말 글 값에 특정 사람의 급여가 있음", IssuesError),
     401: None,
     403: "ROLE_REQUIRED: 워크플로우 정책상 허용되지 않은 역할·업로드 방식·문서 유형·보안 등급·소관 부서 · "
          + ACCOUNT_403,

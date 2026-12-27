@@ -18,6 +18,7 @@ from rag_shared.current_version import KST, quarter
 from rag_shared.errors import ApiError
 from rag_shared.source_header import HEADER_TEXT_KEYS
 from rag_shared.upload_formats import MARKDOWN
+from rag_shared.version_header import REPLACES_KEY, own_header
 
 # 접수 기록의 일시 오류: 같은 요청 안에서 다시 씀(pipeline.md §3.2). 그 밖의 오류는 바로 올림
 TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.SerializationError,
@@ -87,6 +88,7 @@ class Job:
     requires_review: bool = False
     source_format: str | None = MARKDOWN  # 접수 기록이 없는 작업 결과(abandoned)는 모름
     reject_reason: str | None = None
+    replaces_doc_id: str | None = None  # 빌더가 발행한 판이 대신하려던 표준 양식
 
     def __post_init__(self) -> None:
         self.warnings = normalize_warning_codes(self.warnings)
@@ -95,7 +97,7 @@ class Job:
         """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID·내부 검수 플래그는 내보내지 않음.
         반려 사유는 올린 본인에게만: 남의 작업을 보는 시스템 관리자에게 소속 밖 A급의 사유가 새지 않게."""
         out = asdict(self)
-        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id", "requires_review"):
+        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id", "requires_review", "replaces_doc_id"):
             del out[k]
         if viewer is None or viewer != self.uploader:
             out["reject_reason"] = None
@@ -124,7 +126,7 @@ WHERE j.job_id = $1 AND j.job_type = 'ingest'"""
 RESULT_SQL = """
 SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
        i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.source_format, i.created_at,
-       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings
+       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings, CASE WHEN v.source_origin = 'builder' THEN v.raw_markdown END AS published_rule
 FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
 LEFT JOIN document_version v ON v.version_id = r.version_id
 WHERE r.job_id = $1 AND r.job_type = 'ingest'"""
@@ -344,4 +346,5 @@ class PgIntake:
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
                    version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
                    finished_at=_kst(row["finished_at"]), warnings=[*(row["warnings"] or []), *(row["convert_warnings"] or [])], trace_id=row["trace_id"],
-                   source_format=row["source_format"], reject_reason=reason)
+                   source_format=row["source_format"], reject_reason=reason,
+                   replaces_doc_id=own_header(row["published_rule"], row["doc_lineage_key"]).get(REPLACES_KEY))

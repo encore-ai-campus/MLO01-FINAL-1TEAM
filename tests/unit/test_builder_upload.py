@@ -1,9 +1,14 @@
 """사규 빌더의 발행 표시(builder.md 5.2 · 6.2): 업로드 입력 넷, 근거 문서의 재판정, 감사. DB · 저장소 없이."""
+import asyncio
+
 import pytest
 from test_ingestion import FORM, act_as, issues, make_app, upload, who
 
 from rag_pipeline import ingestion
+from rag_pipeline.builder_upload import replaces_notices
 from rag_pipeline.document_lookup import DocInfo
+from rag_shared.errors import ApiError
+from rag_shared.policy.document_view import Group, Viewer
 from rag_shared.version_header import parse_source
 
 BODY = "# 외주 대금 정산\n\n## 제1조 (목적)\n본문.\n"
@@ -71,6 +76,7 @@ def test_only_laws_as_sources_is_an_empty_value(app):
     ({"replaces_doc_id": "std-1"}, "DATA:INVALID_VALUE:replaces_doc_id"),
     ({"replaces_doc_id": "IT-FIN-101"}, "DATA:INVALID_VALUE:replaces_doc_id"),  # 표준 양식이 아님
     ({"replaces_doc_id": "STD-HR-201", "security_level": "A"}, "DATA:INVALID_VALUE:replaces_doc_id"),
+    *(({"replaces_doc_id": "STD-HR-201", "doc_type": kind}, "DATA:INVALID_VALUE:replaces_doc_id") for kind in ("standard_template", "ojt_guide")),  # 사규만 대신함
     *(({"via": via, "figures_confirmed": None, "source_doc_ids": None, name: value}, f"DATA:INVALID_VALUE:{name}") for via in (None, "upload")
       for name, value in (("figures_confirmed", "true"), ("source_doc_ids", ""), ("replaces_doc_id", "STD-HR-201"))),
 ])
@@ -126,6 +132,25 @@ def test_a_template_somebody_else_replaced(app):
     """대신한 사규를 볼 수 있으면 409. 볼 수 없으면 있다는 것이 드러나지 않게 여느 양식처럼 받음."""
     assert publish(app, replaces_doc_id="STD-HR-202")[0].status_code == 409
     assert publish(app, replaces_doc_id="STD-HR-203")[0].status_code == 202
+
+
+def test_the_call_limit_comes_before_the_sources(app, monkeypatch):
+    """막은 근거마다 감사가 남으므로, 한도에 걸린 요청은 근거를 보지 않고 한 줄도 남기지 않음."""
+    async def full(*args):
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "한도를 확인하지 못했습니다.")
+    monkeypatch.setattr(ingestion, "enforce", full)
+    app.state.asked.clear()
+    assert publish(app, source_doc_ids="IT-HR-104,IT-FIN-999")[0].status_code == 503
+    assert not app.state.intake.denied and not {"IT-HR-104", "IT-FIN-999"} & set(app.state.asked)
+
+
+@pytest.mark.parametrize("template, told", [("STD-HR-202", True), ("STD-HR-203", False), ("STD-HR-201", False), ("STD-HR-999", False)])
+def test_a_link_that_was_not_made_is_told_only_to_people_who_may_see_the_other_rule(app, template, told):
+    async def lookup(doc_id):
+        return DOCS.get(doc_id)
+    view = Viewer((Group(("PUBLIC", "ALL_EMP", "FIN"), None),), ())
+    got = asyncio.run(replaces_notices("IT-FIN-300", template, view, lookup))
+    assert got == (("WARN:REPLACES_TAKEN",) if told else ()) and asyncio.run(replaces_notices("IT-FIN-101", template, view, lookup)) == ()
 
 
 def test_the_permission_to_upload_comes_first(app):

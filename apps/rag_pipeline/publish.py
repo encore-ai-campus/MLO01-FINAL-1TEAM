@@ -12,7 +12,7 @@ from typing import Any
 
 from rag_pipeline.index_dictionary import IndexDictionary, version_index_inputs
 from rag_shared.chunking import Chunk
-from rag_shared.source_check import security_level
+from rag_shared.source_check import TEMPLATE, security_level
 from rag_shared.tokenize import tsv_source
 from rag_shared.upload_formats import MARKDOWN
 from rag_shared.version_header import REPLACES_KEY, render_header
@@ -111,8 +111,8 @@ async def link_replaced(conn, head: Mapping[str, Any], trace_id: str | None) -> 
     template = head.get(REPLACES_KEY)
     if not template:
         return
-    linked = await conn.fetchval("UPDATE document SET replaced_by_doc_id = $2 WHERE doc_id = $1 AND doc_type = 'standard_template'"
-                                 " AND (replaced_by_doc_id IS NULL OR replaced_by_doc_id = $2) RETURNING doc_id", template, head["doc_id"])
+    linked = await conn.fetchval("UPDATE document SET replaced_by_doc_id = $2 WHERE doc_id = $1 AND doc_type = $3"
+                                 " AND (replaced_by_doc_id IS NULL OR replaced_by_doc_id = $2) RETURNING doc_id", template, head["doc_id"], TEMPLATE)
     if linked is None:
         log.warning("대신할 양식을 이미 다른 사규가 대신함: 연결하지 않고 게시함", extra={"event": "worker.replaces_taken", "trace_id": trace_id, "code": "WARN:REPLACES_TAKEN"})
 
