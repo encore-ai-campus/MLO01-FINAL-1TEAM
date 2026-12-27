@@ -107,6 +107,6 @@ async def count_documents(conn, values: Values, users: Collection[UUID]) -> dict
     anyone, found = Finder({value for user in finders for value in values.by_user[user].values()}), set()
     async with conn.transaction(readonly=True):
         async for doc_id, *texts in conn.cursor(TEXTS_SQL, prefetch=20):
-            if anyone.found(*texts):
-                found |= {(user, doc_id) for user, finder in finders.items() if finder.found(*texts)}
+            maybe = finders.items() if anyone.found(*texts) else ()
+            found |= {(user, doc_id) for user, finder in maybe if finder.found(*texts)}
     return Counter(user for user, _ in found)
