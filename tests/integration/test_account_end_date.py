@@ -14,6 +14,7 @@ from view_rules import person
 from rag_api.settings.account_lock import current_actor
 from rag_pipeline.store_gone import CannotMark, can_mark
 from rag_shared.account_state import check_readable, is_usable
+from rag_shared.audit import record_once_a_day
 from rag_shared.auth_context import AuthContext
 from rag_shared.logs import JsonFormatter
 
@@ -70,6 +71,23 @@ def test_the_last_day_is_open_and_the_next_day_is_closed_on_every_way(monkeypatc
             await every_way(client, intake, "boss")
             assert len(await audits(owner, "acl_denied")) == 3
             assert str(uid("boss")) not in "\n".join(JsonFormatter("test").format(rec) for rec in caplog.records if rec.name.startswith("rag_"))
+    asyncio.run(run())
+
+
+def test_requests_stopped_at_the_same_moment_leave_one_line_without_waiting():
+    async def run():
+        async with isolated_db() as db:
+            await add(db.owner, "one")
+            detail = {"via": "account", "reason": "account_expired", "access_end_date": "2027-01-01", "actor_role": "employee", "trace_id": "t"}
+            first, second = await asyncpg.connect(db.dsn("rag_app")), await asyncpg.connect(db.dsn("rag_pipeline"))
+            async with asyncio.timeout(5):
+                async with first.transaction():  # 아직 저장하지 않은 한 줄
+                    await record_once_a_day(first, uid("one"), detail, None)
+                    await record_once_a_day(second, uid("one"), detail, None)
+                await record_once_a_day(second, uid("one"), detail, None)
+            assert len(await audits(db.owner, "acl_denied")) == 1
+            await first.close()
+            await second.close()
     asyncio.run(run())
 
 
