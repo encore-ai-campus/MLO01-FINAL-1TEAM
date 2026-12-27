@@ -108,11 +108,11 @@ def _stored(kure, body, **kw):
     """앞 판의 저장된 본문이 `body` 인 문서에 같은 파일(`PAY`)을 다시 올림."""
     source = read_source(PAY)
     first = process_document(source, None, departments=DEPTS, tok=kure)
-    return first, process_document(source, prev(latest_content_hash=first.content_hash, latest_body=body(first.body)), departments=DEPTS, tok=kure, **kw)
+    return first, process_document(source, prev(latest_content_hash=first.content_hash, current_body=body(first.body)), departments=DEPTS, tok=kure, **kw)
 
 
 def test_the_same_file_becomes_a_new_version_only_when_the_rules_hide_more(kure):
-    """연봉이 남은 판에 같은 파일을 다시 올리면 건너뛰지 않음. 달라진 까닭이 가림이 아니면 그대로 건너뜀."""
+    """연봉이 남은 현행 판에 같은 파일을 다시 올리면 건너뛰지 않음. 달라진 까닭이 가림이 아니면 그대로 건너뜀."""
     first, again = _stored(kure, lambda body: body.replace("[급여]", "52,000,000"))
     assert again.branch == Branch("version_up") and again.doc_version == "v1.1" and "52,000,000" not in again.body
     assert "[급여]" in first.body and again.content_hash == first.content_hash and again.version_id != first.version_id

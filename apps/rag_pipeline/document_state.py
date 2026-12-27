@@ -49,11 +49,12 @@ async def reusable_embeddings(conn, version_id) -> dict[str, list[float]]:
     return {version_embed_text(meta, r["section_path"], r["content"]): json.loads(r["e"]) for r in rows}
 
 
-async def latest_version(conn, doc_id: str) -> tuple[dict, str | None]:
-    """가장 최근 판(상태와 관계없음, `read_state` 와 같은 차례)의 (머리말, 저장된 본문). 판이 없으면 본문은 None."""
+async def stored_texts(conn, doc_id: str, current_version_id) -> tuple[dict, str | None]:
+    """(가장 최근 판의 머리말, 현행 판의 저장된 본문). 가장 최근 판은 상태와 관계없음(`read_state` 와 같은 차례). 현행 판이 없으면 본문은 None."""
+    current = await conn.fetchval("SELECT raw_markdown FROM document_version WHERE version_id = $1", current_version_id)
     raw = await conn.fetchval("SELECT raw_markdown FROM document_version WHERE doc_id = $1"
                               " ORDER BY fn_parse_doc_version_key(doc_version) DESC, created_at DESC LIMIT 1", doc_id)
-    return own_header(raw, doc_id), None if raw is None else body_of(raw)
+    return own_header(raw, doc_id), None if current is None else body_of(current)
 
 
 @dataclass(frozen=True)

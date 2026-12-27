@@ -37,7 +37,7 @@ from rag_pipeline.config import (
 from rag_pipeline.convert_step import ConvertTurn, convert_original, version_warnings
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
-from rag_pipeline.document_state import State, finished_versions, latest_version, read_state, reusable_embeddings
+from rag_pipeline.document_state import State, finished_versions, read_state, reusable_embeddings, stored_texts
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
 from rag_pipeline.job_setting import SETTING_INVALID, JobError, job_policy
 from rag_pipeline.original import Original, unpack
@@ -324,8 +324,8 @@ class Worker:
         for _ in range(plan_retries):
             state, prev, doc = await read_state(conn, job.lineage)
             if prev is not None:
-                head, body = await latest_version(conn, job.lineage)
-                prev = replace(prev, embeddings=await reusable_embeddings(conn, state.current_version_id), latest_body=body,
+                head, body = await stored_texts(conn, job.lineage, state.current_version_id)
+                prev = replace(prev, embeddings=await reusable_embeddings(conn, state.current_version_id), current_body=body,
                                is_relinked=replaces is not None and replaces != head.get(REPLACES_KEY))
             p = process_document(source, prev, departments=departments, tok=self.tok, max_tokens=self.embed_max_tokens)
             p = replace(p, meta={**p.meta, REPLACES_KEY: replaces})
