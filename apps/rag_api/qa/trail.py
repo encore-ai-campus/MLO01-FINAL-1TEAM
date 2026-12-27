@@ -92,8 +92,7 @@ class AnswerTrail:
     def event(self) -> dict:
         ended = self.response.result if self.response else None
         shown = {item.doc_id for item in getattr(self.response, SHOWN_IN.get(ended, ""), ())}
-        unread = not self.sent and any(p.short for p in self.shown)  # 발췌가 회사가 더한 조건에 모자라 아무도 읽지 않음
-        docs = {chunk.doc.doc_id: chunk.doc for chunk in (() if unread else self.evidence)}
+        docs = {chunk.doc.doc_id: chunk.doc for chunk in self.evidence}
         return {
             "trace_id": self.trace_id, "answered_at": self.answered_at.isoformat(timespec="milliseconds"),
             "result": RESULTS[ended] if ended else FAILED, "llm": self.llm,

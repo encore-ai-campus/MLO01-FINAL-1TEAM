@@ -85,14 +85,14 @@ class LostAnswer(FakeLLM):
         raise LLMFailed("LLM_TIMEOUT", "x", sent=True)
 
 
-@pytest.mark.parametrize("sent, docs", [(False, 0), (True, 2)])
-def test_excerpts_left_after_a_document_closed_are_counted_again(sent, docs):
-    """남은 발췌가 모자라면 근거 부족. LLM 도 사람도 읽지 않은 문서는 감사에 남지 않고, LLM 이 읽은 것은 남음."""
+@pytest.mark.parametrize("sent", [False, True])
+def test_excerpts_left_after_a_document_closed_are_counted_again(sent):
+    """남은 발췌가 모자라면 근거 부족. 고른 근거 문서는 읽혔는지와 함께 감사에 남음(audit.md 의 `qa_answer`)."""
     engine = t.FakeEngine(t.result([P1, P2]))
     assert ask(rule(DISTINCT), engine)[0].result == "fallback_excerpts"
     engine.gone = set() if sent else {"P2"}
     r, event, run, _ = ask(rule(DISTINCT), engine, LostAnswer(engine) if sent else None)
-    assert r.result == "insufficient_evidence" and len(event["docs"]) == docs and counted(run)[-1] == ("distinct_documents", 1, 2)
+    assert r.result == "insufficient_evidence" and [(d["shown"], d["sent"]) for d in event["docs"]] == [(False, sent)] * 2 and counted(run)[-1] == ("distinct_documents", 1, 2)
     assert [e.doc_id for e in ask(rule(), engine)[0].excerpts] == ["P1"]
 
 
