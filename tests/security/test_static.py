@@ -1,6 +1,9 @@
 """보안 정적 검사(계획 4.3)."""
 import ast
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -162,6 +165,14 @@ def test_no_generation_llm_import():
         if not name.startswith("rag_shared/llm"):
             found = [m for _, m in imported(tree) if LLM_MODULES.search(m)]
             assert not found or name == "rag_shared/embedding.py" and all(m.startswith("openai") for m in found), f"{name} {found}"
+
+
+def test_loading_the_search_loads_no_llm_client():
+    """import 를 몇 번 거쳐 닿는 길까지: 위의 검사는 그 파일이 직접 적은 import 만 봄. 설정 · 정책 모듈은 앱의 `Config` 가 써서 실림."""
+    code = ("import sys, rag_api.search.service, rag_api.search.archive, rag_api.knowledge_engine.engine, rag_api.documents.service;"
+            " print(sorted({'rag_shared.llm', 'rag_shared.llm_transport', 'anthropic'} & set(sys.modules)))")
+    done = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(APP.parent)}, capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == "[]"
 
 
 def uses_audit_sql(name: str, text: str) -> bool:
