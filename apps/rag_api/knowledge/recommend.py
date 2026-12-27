@@ -8,7 +8,7 @@
 """
 from rag_api.knowledge_engine.pg_backend import KEYWORD_SQL
 from rag_shared.current_version import current_predicate, today_kst
-from rag_shared.knowledge_tasks import DEPT_KIND, DOCUMENT_DEPT, replace_recommendations
+from rag_shared.knowledge_tasks import DEPT_KIND, DOCUMENT_DEPT, replace_tasks
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.source_check import WHOLE
 from rag_shared.sql import Sql, render
@@ -55,6 +55,6 @@ async def recommend(conn, dept_code: str, limit: int) -> None:
     """이 부서의 추천을 지금의 목적 · 핵심 용어로 다시 만듦. 부서의 행을 잠근 트랜잭션 안에서 부름. 끈 부서면 답 안 한 것을 모두 닫음."""
     found = await _found(conn, dept_code, limit)
     owners = {row["doc_id"]: row["dept_owner"] for row in await conn.fetch(OWNERS_SQL, list(found))}
-    await replace_recommendations(conn, dept_code, [
+    await replace_tasks(conn, DOCUMENT_DEPT, [
         (f"{doc} {dept_code}", owners[doc], "focus" if concepts else "mission", {"docs": [doc], "versions": {}, "dept": dept_code, "concepts": concepts})
-        for doc, concepts in found.items()])
+        for doc, concepts in found.items()], dept=dept_code)

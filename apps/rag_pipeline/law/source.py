@@ -33,7 +33,7 @@ def _without_key(record: logging.LogRecord) -> bool:
 
 def _entry(row: dict) -> Entry:
     return Entry(law_day(row["시행일자"]), law_day(row["공포일자"]), int(law_number(row["법령일련번호"])),
-                 STATES[row["현행연혁코드"]], row["제개정구분명"] in REPEALS)
+                 STATES[row["현행연혁코드"]], row["제개정구분명"] in REPEALS, (row.get("법령약칭명") or "").strip() or None)
 
 
 class LawGoKrSource:

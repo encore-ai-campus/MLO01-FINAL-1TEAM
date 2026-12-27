@@ -17,6 +17,7 @@ from rag_api.contracts.documents import DocumentResponse, Location, VersionItem,
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_predicate, render
 from rag_api.knowledge_engine.conflict_priority import card
 from rag_api.knowledge_engine.engine import KnowledgeEngine
+from rag_api.laws.references import references_of
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import today_kst
 from rag_shared.policy.document_view import Reader, can_open_version, other_dept, read_level, version_level
@@ -198,8 +199,9 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id:
         stale = review_overdue({**wanted, "created_at": wanted["current_created_at"]}, settings.review_cycle, today)
         badge = version_badge(wanted["effective_from"], today, stale=stale)
 
-    workflow = None
-    if is_current:  # 흐름도는 문서의 현행 그래프라 현행 판을 볼 때만
+    workflow, laws = None, []
+    if is_current:  # 흐름도와 법령은 문서의 현행 관계라 현행 판을 볼 때만
+        laws = await references_of(pool, doc_id, wanted["version_id"], today)
         graph = await engine.procedure_graph([doc_id], who, today=today, gate=Gate.READ, hops=settings.tuning.graph.hops)
         if graph:
             meta = graph[0].meta
@@ -214,7 +216,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id:
         body=body, location=location,
         versions=[VersionItem(version_id=r["version_id"], doc_version=r["doc_version"], effective_from=r["effective_from"],
                               effective_to=r["effective_to"], is_current=r["is_current"]) for r in openable],
-        workflow=workflow, trace_id=trace_id)
+        workflow=workflow, law_references=laws, trace_id=trace_id)
     level = wanted["security_level"] if is_current else read_level(header_or_empty(wanted["head"]), wanted["security_level"])
     opened = Opened(doc_id, owner, response.version_id, response.doc_version, level, "current" if is_current else "archive")
     audit_later(pool, trace_id, who.ctx.user_id, opened.detail(who.ctx, trace_id), ip, action="doc_view")

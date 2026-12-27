@@ -1,4 +1,4 @@
-"""제 화면이 없는 할 일(부서에 추천한 문서)을 보고 답하기. 충돌 후보와 "다시 확인"은 충돌 쌍의 경로에서 답함.
+"""제 화면이 없는 할 일(부서에 추천한 문서, 바뀐 법을 가리키는 사규)을 보고 답하기. 충돌 후보와 "다시 확인"은 충돌 쌍의 경로에서 답함.
 
 답은 할 일의 행에 남고, 문서의 열람 부서를 바꾼 답만 감사(`doc_acl_update`, `task_id` 를 닮)를 남김.
 """
@@ -12,9 +12,10 @@ from rag_api.documents.admin.common import _conflict, _fetch_managed, _to_kst
 from rag_api.knowledge.access import Depts, Keeper
 from rag_api.knowledge.department_contracts import Recommendation, RecommendedConcept, ReviewTaskResponse, TaskDecisionRequest, TaskDecisionResponse
 from rag_api.knowledge.tasks import decide, read_task, read_tasks, seen_sql
+from rag_api.laws.references import change_of
 from rag_api.settings.ontology_admin import _concepts
 from rag_shared.current_version import today_kst
-from rag_shared.knowledge_tasks import DOCUMENT_DEPT
+from rag_shared.knowledge_tasks import DOCUMENT_DEPT, DOCUMENT_LAW
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.permission import Action
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
@@ -22,7 +23,7 @@ from rag_shared.review_tasks import Decision
 from rag_shared.source_check import WHOLE
 from rag_shared.sql import Sql
 
-ANSWERED_HERE = (DOCUMENT_DEPT,)
+ANSWERED_HERE = (DOCUMENT_DEPT, DOCUMENT_LAW)
 TASK_TITLES_SQL = "SELECT d.doc_id, d.title, d.dept_owner FROM document d WHERE d.doc_id = ANY($1::text[])"
 
 
@@ -54,9 +55,12 @@ async def _read(conn, keeper: Keeper, task_id: UUID, *, answering: bool = False)
 async def get_task(keeper: Keeper, task_id: UUID) -> ReviewTaskResponse:
     async with keeper.pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         [task] = await _with_documents(conn, [await _read(conn, keeper, task_id)])
+        if task["target_type"] == DOCUMENT_LAW:
+            about = {"law_change": await change_of(conn, task["payload"], task["reason"])}
+        else:
+            about = {"recommendation": await _recommendation(conn, keeper, task["payload"])}
         return ReviewTaskResponse(**{name: task[name] for name in ("task_id", "status", "reason", "doc_id", "title", "dept_owner")}, kind=task["task_type"],
-                                  dept_name=keeper.policy.departments.get(task["dept_owner"], task["dept_owner"]), created_at=_to_kst(task["created_at"]),
-                                  recommendation=await _recommendation(conn, keeper, task["payload"]), trace_id=keeper.trace_id)
+                                  dept_name=keeper.policy.departments.get(task["dept_owner"], task["dept_owner"]), created_at=_to_kst(task["created_at"]), **about, trace_id=keeper.trace_id)
 
 
 class Editor(NamedTuple):
@@ -72,7 +76,7 @@ async def _open_document(conn, pool, by: Editor, found: tuple) -> UUID | None:
     dept, depts = task["payload"]["dept"], list(doc["allowed_depts"])
     if not {dept, *WHOLE}.intersection(depts):
         depts.append(dept)
-    if any(await inactive_added(conn, doc, doc["security_level"], depts, doc["dept_owner"])):
+    if any(await inactive_added(conn, doc, depts, doc["dept_owner"])):
         raise _conflict("DEPT_INACTIVE", "끈 부서에는 새로 열 수 없습니다.")
     changed = await _commit_acl_change(
         pool, conn, doc, versions, doc["security_level"], depts, doc["dept_owner"], doc["is_discoverable"], action="doc_acl_update", who=by.who,
@@ -81,7 +85,7 @@ async def _open_document(conn, pool, by: Editor, found: tuple) -> UUID | None:
 
 
 async def decide_task(keeper: Keeper, task_id: UUID, body: TaskDecisionRequest, editor: Editor) -> TaskDecisionResponse:
-    """추천의 승인은 그 문서의 열람 값을 바꿀 수 있는 사람만(22차 78줄), 필요 없다는 답은 소관 부서장도."""
+    """추천의 승인은 그 문서의 열람 값을 바꿀 수 있는 사람만(22차 78줄), 필요 없다는 답은 소관 부서장도. 법령은 승인이 "살펴봄", 반려가 "해당 없음"이고 문서는 안 바뀜."""
     note, warnings = keeper.checked(body.note)
     log_id = managed = None
     async with keeper.writing() as conn:

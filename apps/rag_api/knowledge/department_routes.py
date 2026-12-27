@@ -46,7 +46,7 @@ async def admin_update_department(dept_code: PgText, body: DepartmentUpdateReque
     return await departments.update_department(keeper, dept_code, body, settings)
 
 
-@router.get(TASK, summary="할 일 하나: 부서에 추천한 문서", responses=_reads() | error_responses({404: _TASK_404, 409: _OTHER}))
+@router.get(TASK, summary="할 일 하나: 부서에 추천한 문서 · 바뀐 법을 가리키는 사규", responses=_reads() | error_responses({404: _TASK_404, 409: _OTHER}))
 async def admin_get_review_task(task_id: UUID, keeper: PairKeeper) -> ReviewTaskResponse:
     return await answers.get_task(keeper, task_id)
 

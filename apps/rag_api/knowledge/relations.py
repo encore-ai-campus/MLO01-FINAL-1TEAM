@@ -23,7 +23,7 @@ from rag_shared.sql import Sql, render
 # 지금 판의 관계: 손으로 등록한 것이거나, 현행 판의 줄 가운데 가장 나중 것(되돌린 판에는 처음 게시한 때의 줄도 남아 있음)
 _CURRENT = """(ka.evidence_version_id IS NULL OR (ka.evidence_version_id IS NOT DISTINCT FROM src.current_version_id AND NOT EXISTS (
     SELECT FROM knowledge_assertion newer WHERE newer.source_doc_id = ka.source_doc_id AND newer.evidence_version_id = ka.evidence_version_id
-      AND newer.relation_type = ka.relation_type AND newer.subject_key = ka.subject_key AND newer.object_key = ka.object_key
+      AND newer.relation_type = ka.relation_type AND newer.subject_key = ka.subject_key AND newer.object_key = ka.object_key AND newer.object_reference_code IS NOT DISTINCT FROM ka.object_reference_code
       AND (newer.created_at, newer.assertion_id) > (ka.created_at, ka.assertion_id))))"""
 # 목록에 나오는 줄: 충돌 쌍은 두 줄 가운데 하나만
 LISTED = Sql(f'{_CURRENT} AND NOT ({pair_row_sql("ka").text} AND ka.subject_key COLLATE "C" > ka.object_key COLLATE "C")')
@@ -31,7 +31,7 @@ TURNED_ON = Sql(" AND ka.status = 'approved' AND ka.is_active")
 # 양 끝 가운데 이 화면에서 볼 수 없는 문서({visible} 밖)가 있으면 줄째로 없음. 화면에서는 보이지만 열 수 없는 문서는 번호와 `restricted` 만(22차 82줄).
 # 관계가 가리키는 번호의 문서가 없을 수도 있음(머리말에 적은 앞뒤 단계). `mate_id` 는 충돌 쌍의 짝 줄: 같은 때 같은 상태가 된 것
 RELATIONS_SQL = """
-SELECT ka.assertion_id, ka.relation_type, ka.subject_key, ka.object_key, ka.source_doc_id, ka.source_type, ka.clause_ref, ka.status, ka.is_active, ka.approved_by,
+SELECT ka.assertion_id, ka.relation_type, ka.subject_key, ka.object_key, ka.source_doc_id, ka.source_type, ka.clause_ref, ka.object_reference_code, ka.status, ka.is_active, ka.approved_by,
        ka.approved_at, ka.created_at, s.title AS subject_title, coalesce(NOT {subject_open}, false) AS subject_restricted,
        o.title AS object_title, coalesce(NOT {object_open}, false) AS object_restricted,
        {is_current} AS is_current,
@@ -69,7 +69,7 @@ def _shown(row: dict) -> dict:
     def end(name: str) -> RelationEnd:
         restricted = row[f"{name}_restricted"]
         return RelationEnd(doc_id=row[f"{name}_key"], title=None if restricted else row[f"{name}_title"], restricted=restricted)
-    return {**{key: row[key] for key in ("assertion_id", "relation_type", "source_doc_id", "source_type", "status", "is_active")},
+    return {**{key: row[key] for key in ("assertion_id", "relation_type", "source_doc_id", "source_type", "status", "is_active", "object_reference_code")},
             "clause": row["clause_ref"], "subject": end("subject"), "object": end("object")}
 
 

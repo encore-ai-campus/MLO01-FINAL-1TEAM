@@ -36,7 +36,7 @@ def test_a_revoked_relation_stays_away_in_every_later_version_until_it_is_restor
         relation = await _only(w, doc_id="BUY-1")
         assert relation | {"assertion_id": 0} == {
             "assertion_id": 0, "relation_type": "precedes", "subject": {"doc_id": "BUY-1", "title": "BUY-1 규정", "restricted": False},
-            "object": {"doc_id": "EXIT-1", "title": "EXIT-1 규정", "restricted": False}, "source_doc_id": "BUY-1", "source_type": "rule", "clause": None, "status": "approved", "is_active": True}
+            "object": {"doc_id": "EXIT-1", "title": "EXIT-1 규정", "restricted": False}, "source_doc_id": "BUY-1", "source_type": "rule", "clause": None, "object_reference_code": None, "status": "approved", "is_active": True}
         path = f"{RELATIONS}/{relation['assertion_id']}"
         assert (await w.refused("admin", "POST", path + "/restore")) == (409, "RELATION_NOT_REVOKED")
         status, out = await w.call("admin", "POST", path + "/revoke", {"reason": "머리말이 틀림"})

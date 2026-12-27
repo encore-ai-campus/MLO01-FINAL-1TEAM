@@ -62,6 +62,7 @@ class Relation(BaseModel):
     source_doc_id: str
     source_type: str  # rule(문서의 머리말에서) · manual(화면에서 등록)
     clause: str | None
+    object_reference_code: str | None  # `references` 만: 가리키는 법령의 조문(`LAW-API-001872#제61조`, 법 전체면 `LAW-API-001872`)
     status: str
     is_active: bool
 
