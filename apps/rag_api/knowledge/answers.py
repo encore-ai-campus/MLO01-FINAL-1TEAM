@@ -10,7 +10,7 @@ from rag_api.documents.admin.access import Access
 from rag_api.documents.admin.acl import _commit_acl_change, inactive_added
 from rag_api.documents.admin.common import _conflict, _fetch_managed, _to_kst
 from rag_api.knowledge.access import Depts, Keeper
-from rag_api.knowledge.department_contracts import Recommendation, RecommendedConcept, ReviewTaskResponse, TaskDecisionRequest, TaskDecisionResponse
+from rag_api.knowledge.task_contracts import Recommendation, RecommendedConcept, ReviewTaskResponse, TaskDecisionRequest, TaskDecisionResponse
 from rag_api.knowledge.tasks import Asked, decide, read_task, read_tasks, seen_sql
 from rag_api.laws.references import change_of
 from rag_api.settings.ontology_admin import _concepts

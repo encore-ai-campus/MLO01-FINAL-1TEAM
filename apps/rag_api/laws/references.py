@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from rag_api.contracts.documents import LawReference
-from rag_api.knowledge.department_contracts import LawChange
+from rag_api.knowledge.task_contracts import LawChange
 from rag_api.knowledge_engine.pg_backend import law_current
 from rag_shared.laws import DOC_CODE, REFERENCES, source_url
 from rag_shared.sql import render
