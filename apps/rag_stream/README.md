@@ -15,12 +15,12 @@ DB 가 바뀐 것을 Debezium 이 Kafka 로 보내고, Flink 작업 둘이 읽�
 
 ## 2. 켜기
 1. `psql -v ON_ERROR_STOP=1 -f activate.sql`(DBA). 하나라도 맞지 않으면 모두 되돌아갑니다.
-2. 이미지를 짓고(`docker build -f apps/rag_stream/Dockerfile -t <이름> .`, 저장소 맨 위에서) `.env.example` 을 채워 `docker compose --env-file <파일> up -d`.
+2. 이미지를 짓고(`docker build -f apps/rag_stream/Dockerfile -t <이름> .`, 저장소 맨 위에서) `.env.example` 을 채워(비밀번호는 작은따옴표로 쌈) `docker compose --env-file <파일> up -d`.
 3. 커넥터를 올립니다: `curl -X PUT -H 'Content-Type: application/json' --data @connector.json http://127.0.0.1:8083/connectors/rag-cdc/config`. 비밀번호는 Connect 의 환경 변수에서 읽으므로 이 파일에 적지 않습니다.
 4. PIPE 배치의 환경 변수에 `LINEAGE_LAKE_BUCKET` 을 더합니다. 새벽 작업 `purge_lineage_lake` 가 답변 기록을 `answer_record.keep_days` 까지만 레이크에 둡니다. 다른 버킷과 같으면 거절합니다.
 
 켠 뒤 확인:
-- `docker compose exec jobmanager flink list` 에 `rag-lineage` · `rag-anomalies` 가 `RUNNING`.
+- 4절의 첫 명령에 `rag-lineage` · `rag-anomalies` 가 `RUNNING`. DB 나 Kafka 가 늦게 뜨면 올라갈 때까지 30초마다 다시 합니다.
 - 아래에서 두 수가 같아집니다(첫 스냅샷이 끝난 뒤).
   ```sql
   SELECT (SELECT count(DISTINCT doc_id) FROM document_version) AS documents, (SELECT count(*) FROM doc_lineage_index WHERE current_version_id IS NOT NULL OR latest_stage NOT IN ('received', 'finished')) AS indexed;
@@ -32,11 +32,21 @@ DB 가 바뀐 것을 Debezium 이 Kafka 로 보내고, Flink 작업 둘이 읽�
 ## 3. 끄기
 1. 커넥터를 멈춥니다(`docker compose stop connect`).
 2. `psql -v ON_ERROR_STOP=1 -f deactivate.sql`(DBA). 슬롯 · 발행 · 권한이 켜기 전과 같아집니다. 두 표에 쌓인 줄은 남아 더 바뀌지 않습니다.
-3. `docker compose down`. 다시 켤 때는 볼륨까지 지우고(`down -v`) 2절을 처음부터 합니다.
+3. `docker compose down -v`. 토픽과 체크포인트의 볼륨까지 지웁니다. 남겨 두면 사용자 번호와 접속 주소가 든 감사 토픽이 지워지지 않습니다. 다시 켤 때는 2절을 처음부터 합니다.
+4. PIPE 배치의 `LINEAGE_LAKE_BUCKET` 은 **그대로 둡니다.** 빼면 레이크에 남은 답변 기록이 더는 지워지지 않습니다. 레이크를 비운 뒤에 뺍니다.
 
 규칙 하나만 끌 때는 설정 `anomaly_rules` 의 `enabled` 를 바꿉니다. 10초 안에 따라옵니다.
 
 ## 4. 지켜보기
+
+**작업 둘과 읽지 못한 줄.** 이상 찾기가 꺼져 있어도 다른 곳에는 드러나지 않습니다.
+
+```
+# 두 이름이 모두 "state":"RUNNING" 이 아니면 알림
+docker compose exec -T jobmanager curl -s localhost:8081/jobs/overview
+# 토픽:조각:줄 수. 줄 수가 0 보다 크면 알림(토픽 · 위치 · 코드만 들어 있음)
+docker compose exec -T -e KAFKA_HEAP_OPTS=-Xmx128m kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic rag.dlq.v1
+```
 
 **커넥터 상태로 알리지 않습니다.** 슬롯이 버려져도 커넥터가 30분까지 `RUNNING` 으로 보일 수 있습니다. DB 에서 봅니다.
 
@@ -64,9 +74,11 @@ docker compose run --rm --no-deps -T jobmanager /opt/rag/rag_stream/history.sh I
 
 때 · 일 · 판 · 결과 · `trace_id` 를 때 순서로 냅니다. 레이크에는 `LINEAGE_CHECKPOINT_INTERVAL`(기본 5분)마다 쌓이므로 방금 한 일은 그만큼 늦게 보입니다.
 
+문서의 표마다 그 주기로 파일이 하나씩 늘어 조회가 조금씩 느려집니다. **조회가 1분을 넘으면** 지난 날짜의 파일을 하루 한 개로 합치는 일을 만듭니다(지금은 없음).
+
 ## 6. 슬롯이 버려졌을 때
 
-`wal_status = 'lost'` 면 그 사이의 일을 이어 읽을 수 없습니다. `CONNECT_URL=http://127.0.0.1:8083 ADMIN_DATABASE_URL=… ./recover-slot.sh` 가 커넥터를 멈추고, 슬롯과 읽던 자리를 지우고, 첫 스냅샷부터 다시 읽게 합니다. Flink 작업은 그대로 둡니다.
+`wal_status = 'lost'` 면 그 사이의 일을 이어 읽을 수 없습니다. `CONNECT_URL=http://127.0.0.1:8083 ADMIN_DATABASE_URL=… ./recover-slot.sh` 가 커넥터를 멈추고, 슬롯과 읽던 자리를 지우고, 첫 스냅샷부터 다시 읽게 합니다. Flink 작업은 그대로 둡니다. 중간에 멈추면 커넥터가 `STOPPED` 로 남으므로, 까닭을 고치고 **같은 명령을 다시** 돌립니다.
 
 끊긴 사이에 들어와 멈춘 접수는 알려지지 않으므로 끝난 뒤 한 번 봅니다.
 
@@ -76,9 +88,19 @@ WHERE i.kind = 'ingest' AND i.created_at BETWEEN now() - interval '7 days' AND n
   AND NOT EXISTS (SELECT FROM pipeline_job_result r WHERE r.intake_id = i.intake_id);
 ```
 
-**`lineage` 의 체크포인트를 잃었을 때**도 토픽(30일)만 다시 읽으면 오래된 문서의 `origin_type` 이 틀려집니다. 작업을 취소하고 `/checkpoints/lineage` 를 비운 뒤 위와 같이 스냅샷부터 다시 읽습니다. 이때 슬롯은 살아 있으므로 커넥터를 `stop` 한 다음 DBA 가 슬롯을 지우고, `offsets` 를 지우고, `resume` 합니다.
+**`lineage` 의 체크포인트를 잃었을 때**도 토픽(30일)만 다시 읽으면 오래된 문서의 `origin_type` 이 틀려집니다. 작업을 취소하고(`docker compose exec jobmanager flink cancel <번호>`) `/checkpoints/lineage` 를 비운 뒤, `./recover-slot.sh any`(살아 있는 슬롯도 지움)와 `docker compose exec jobmanager /opt/rag/rag_stream/start-jobs.sh` 를 차례로 돌립니다.
 
 ## 7. 켠 뒤 DB 증분을 낼 때
+
+**스트리밍을 켜 둔 채로는 증분이 들어가지 않습니다.** 배포 도구는 다른 접속이 없어야 하고 백업한 뒤 적용할 때까지 내용이 그대로여야 하는데, 커넥터가 10초마다 `cdc_heartbeat` 를 고칩니다.
+
+1. `docker compose stop connect jobmanager taskmanager`(Kafka 는 둬도 됨)
+2. DB 백업부터 증분 적용 · 배포 검사까지
+3. `docker compose start connect jobmanager taskmanager`, 4절로 두 작업을 봄
+
+멈춘 동안의 일은 슬롯이 들고 있다가 켜면 이어집니다. 그 사이 쌓인 WAL 이 `max_slot_wal_keep_size` 를 넘기 전에 끝냅니다. 넘기면 6절처럼 되살립니다.
+
+증분의 내용에서 지킬 것:
 - 발행에 든 칸은 **형을 바꾸거나 지울 수 없습니다**(PostgreSQL 이 거절). 끄고 → 증분 → 켭니다.
 - 칸을 더하는 것은 됩니다. 새 칸은 저절로 나가지 않습니다. 보낼지 정해 `activate.sql` 에 적고 `python -m rag_stream.connector` 로 `connector.json` 을 다시 만듭니다(안 하면 시험이 실패합니다).
 - 새 분기 표는 할 일이 없습니다.
@@ -86,7 +108,8 @@ WHERE i.kind = 'ingest' AND i.created_at BETWEEN now() - interval '7 days' AND n
 
 ## 8. 남는 위험
 - **`rag_cdc` 는 복제 권한이 있어, `test_decoding` 으로 슬롯을 만들면 발행과 상관없이 모든 표의 바뀐 값(문서 본문 · 비밀번호 해시 포함)을 볼 수 있습니다.** DB 권한으로는 막히지 않습니다. DB 서버에서 `test_decoding` 을 빼고, 접속을 커넥터 서버로 좁히고, 비밀번호를 이 서버에만 둡니다.
-- 사용자 번호와 접속 주소, 문서를 관리한 사유의 글은 토픽 `rag.cdc.audit.v1` 에만 있고 7일 뒤 지워집니다. Kafka 는 바깥에 열지 않고 Flink 만 읽습니다.
+- 사용자 번호와 접속 주소, 문서를 관리한 사유의 글은 토픽 `rag.cdc.audit.v1` 에만 있고 7일이 지나고 하루 안에 지워집니다. Kafka 는 바깥에 열지 않고 Flink 만 읽습니다.
+- 토픽의 보존은 만들 때 정해져, 뒤에 `connector.json` 을 고쳐도 듣지 않습니다. 바꿀 때는 `docker compose exec -T -e KAFKA_HEAP_OPTS=-Xmx128m kafka /opt/kafka/bin/kafka-configs.sh --bootstrap-server kafka:9092 --alter --topic rag.cdc.audit.v1 --add-config retention.ms=259200000`(3일)처럼 합니다.
 - `/checkpoints/anomalies` 에도 세는 동안의 사용자 번호가 남습니다. 새 체크포인트가 생기면 앞의 것은 지워집니다. 이 볼륨은 서버 관리자만 봅니다.
 - 레이크에는 같은 줄이 두 번 있을 수 있습니다(커넥터나 Flink 가 갑자기 죽었다 켜질 때). 읽을 때 `(source_table, pk, lsn)` 으로 한 번만 셉니다.
 - 알림은 표에 적는 데까지입니다. Grafana 가 4절의 조회문으로 알리게 될 때까지 아무에게도 가지 않습니다.
