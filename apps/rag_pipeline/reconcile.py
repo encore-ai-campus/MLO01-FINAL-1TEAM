@@ -7,6 +7,7 @@ from time import monotonic
 from rag_pipeline.builder_upload import BUILDER
 from rag_pipeline.config import DEFAULT_RECONCILE_PERIOD_S, DEFAULT_RECONCILE_STALE_MINUTES
 from rag_pipeline.intake_store import BATCH, RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake
+from rag_pipeline.periodic import Failure, repeat
 from rag_pipeline.reservation_locks import JOB_LOCK, RECONCILE_LOCK, advisory_lock, connection_lost
 from rag_pipeline.storage import OriginalStore, UploadReservation, original_key, storage_error_name
 from rag_shared import metrics
@@ -109,10 +110,5 @@ async def watch_reservations(
         kwargs["stale_minutes"] = stale_minutes
     if s3_io_timeout_s is not None:
         kwargs["s3_io_timeout_s"] = s3_io_timeout_s
-    while True:
-        await asyncio.sleep(RECONCILE_PERIOD_S if period_s is None else period_s)
-        try:
-            await reconcile_reservations(pool, original_store, **kwargs)
-        except Exception as exc:
-            log.warning("예약 대조 주기를 완료하지 못했습니다",
-                        extra={"event": "ingest.reconcile_cycle_failed", "code": storage_error_name(exc)})
+    await repeat(RECONCILE_PERIOD_S if period_s is None else period_s, lambda: reconcile_reservations(pool, original_store, **kwargs),
+                 Failure(log, "예약 대조 주기를 완료하지 못했습니다", "ingest.reconcile_cycle_failed"))

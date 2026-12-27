@@ -7,12 +7,12 @@
   `fn_redact_offboarded_version` → `fn_redact_offboarded_chunk` 를 불러야 한다
   (가림 함수는 문서 행을 잠그지 않아 `promote_version_chunks` 와 겹치면 가리지 않은 청크가 `chunk` 에 남을 수 있다).
 """
-import asyncio
 import json
 import logging
 from collections.abc import Mapping
 
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
+from rag_pipeline.periodic import Failure, repeat
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
 from rag_shared import metrics
@@ -229,10 +229,5 @@ async def reconcile_noncurrent_chunks(pool) -> int:
 
 async def watch_noncurrent_chunks(pool, *, period_s: float | None = None) -> None:
     """내리기 대조(E′) 전용 주기 루프. 예약 대조와 독립된 task 로 돈다."""
-    while True:
-        await asyncio.sleep(RECONCILE_PERIOD_S if period_s is None else period_s)
-        try:
-            await reconcile_noncurrent_chunks(pool)
-        except Exception as exc:
-            log.warning("지난 판 청크 내리기 대조 주기를 완료하지 못했습니다",
-                        extra={"event": "chunk_history.demote_reconcile_failed", "code": type(exc).__name__})
+    await repeat(RECONCILE_PERIOD_S if period_s is None else period_s, lambda: reconcile_noncurrent_chunks(pool),
+                 Failure(log, "지난 판 청크 내리기 대조 주기를 완료하지 못했습니다", "chunk_history.demote_reconcile_failed"))
