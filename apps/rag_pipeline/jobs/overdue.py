@@ -1,7 +1,7 @@
 """분기 점검 할 일 열기 · 닫기(경계 계약 4.11 · 4.16, 계정 `rag_pipeline`).
 
 규칙 하나: 점검 할 일은 지금 기한이 이번 분기 첫날보다 앞인 현행 문서에만 열려 있음. 어긋난 문서를 찾아 열거나 닫으므로, 개정판을
-게시했거나 회사가 주기를 늘렸거나 현행 판이 없어진 문서의 점검은 닫힘. 날마다 돌아 며칠을 거른 뒤에도 한 번에 따라잡음.
+게시했거나 회사가 주기를 늘렸거나 점검 대상이 아니게 됐거나 현행 판이 없어진 문서의 점검은 닫힘. 날마다 돌아 며칠을 거른 뒤에도 한 번에 따라잡음.
 """
 from dataclasses import dataclass
 from datetime import date, datetime, time
@@ -19,7 +19,7 @@ OPEN_TASK = "task_type = 'quarterly_overdue' AND target_type = 'document' AND st
 # 할 일이 열려 있거나, 가장 짧은 주기로는 기한이 지났을 현행 문서. 나머지 문서의 원문은 읽지 않음. 현행 판이 없으면 `created_at` 이 비어 있음
 CANDIDATES_SQL = f"""
 SELECT * FROM (
-    SELECT d.doc_id, d.doc_type, d.last_verified_at, v.created_at, left(v.raw_markdown, {{head}}) AS head,
+    SELECT d.doc_id, d.doc_type, d.last_verified_at, v.source_intake_id, v.created_at, left(v.raw_markdown, {{head}}) AS head,
            EXISTS (SELECT FROM review_task WHERE target_id = d.doc_id AND {OPEN_TASK}) AS opened
     FROM document d LEFT JOIN document_version v ON v.doc_id = d.doc_id AND {{current}}
     WHERE {{only}}) c

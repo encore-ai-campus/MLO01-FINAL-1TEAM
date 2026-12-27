@@ -51,8 +51,8 @@ def version(tag, current=False, allowed="ALL_EMP", eff=date(2026, 1, 1), eff_to=
     return {"title": "문서 제목", "doc_type": "official_policy", "source_tier": 1, "dept_owner": "FIN", "security_level": level,
             "version_id": uuid.uuid5(uuid.NAMESPACE_URL, tag), "doc_version": tag, "effective_from": eff, "effective_to": eff_to,
             "is_current": current, "head": HEAD.format(allowed) if head is None else head,
-            # 점검 기준(낡은 문서 배지): 오늘(TODAY)보다 6개월 안이라 낡지 않음
-            "last_verified_at": None, "current_created_at": datetime(2026, 11, 1)}
+            # 점검 기준(낡은 문서 배지): 회사가 올린 문서. 오늘(TODAY)보다 6개월 안이라 낡지 않음
+            "last_verified_at": None, "source_intake_id": 1, "current_created_at": datetime(2026, 11, 1)}
 
 
 class Pool:
