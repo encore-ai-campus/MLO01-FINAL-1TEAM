@@ -2,7 +2,7 @@
 
 값과 계정 번호는 로그 · 결과 · 표 어디에도 적지 않음.
 """
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -104,10 +104,9 @@ async def count_documents(conn, values: Values, users: Collection[UUID]) -> dict
     finders = {user: Finder(values.by_user[user].values()) for user in users if values.by_user.get(user)}
     if not finders:
         return {}
-    anyone, found = Finder({value for user in finders for value in values.by_user[user].values()}), defaultdict(set)
+    anyone, found = Finder({value for user in finders for value in values.by_user[user].values()}), set()
     async with conn.transaction(readonly=True):
         async for doc_id, *texts in conn.cursor(TEXTS_SQL, prefetch=20):
             if anyone.found(*texts):
-                for user in [user for user, finder in finders.items() if finder.found(*texts)]:
-                    found[user].add(doc_id)
-    return {user: len(found[user]) for user in finders}
+                found |= {(user, doc_id) for user, finder in finders.items() if finder.found(*texts)}
+    return Counter(user for user, _ in found)

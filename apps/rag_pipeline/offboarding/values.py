@@ -41,8 +41,10 @@ def is_certain(value: str, min_digits: int) -> bool:
         return False
     if "@" in value:
         return EMAIL.fullmatch(value) is not None
+    if value.isdigit():
+        return len(value) >= min_digits and not _is_date(value)
     if not any(c.isalpha() for c in value):
-        return value.isdigit() and len(value) >= min_digits and not _is_date(value)
+        return False
     return len(value) >= MIN_CHARS and any(c.isdigit() for c in value)
 
 

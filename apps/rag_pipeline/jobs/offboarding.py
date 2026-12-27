@@ -150,30 +150,30 @@ async def _open_places(conn, order: _Order, targets: Targets, values: Values) ->
                   Embedding(conn, cfg), unchanged, BY_HAND if order.picked else NIGHTLY, order.dry_run)
 
 
-async def purge_offboarded(conn, tally, since: datetime | None = None, account: Collection[UUID] | None = None, dry_run: bool = False) -> None:
-    """`done` 은 값을 지운 판과 접수의 수(`--dry-run` 이면 지울 것의 수), `remaining` 은 시간이 다 되어 보지 못한 수."""
+async def purge_offboarded(conn, tally, **asked) -> None:
+    """`asked` 는 `arguments` 의 값. `done` 은 값을 지운 판과 접수의 수(`--dry-run` 이면 지울 것의 수), `remaining` 은 시간이 다 되어 보지 못한 수."""
     if not await conn.fetchval(READY_SQL):
         raise JobConfigError("증분 20261229_01 과 user_account 의 칸 읽기 권한(rag-v2.4.26.prepare.sql)이 있어야 합니다")
     policy, now = await job_setting(conn, "offboarding_purge"), await conn.fetchval("SELECT now()")
-    order = _Order(policy, now, since, account or (), dry_run)
+    order = _Order(policy, now, asked["since"], asked["account"] or (), asked["dry_run"])
     chosen = await _choose(conn, order, await _enabled_since(conn, order))
-    if not dry_run:  # 꺼 둔 동안에도: 되살아난 것을 놓치면 감사가 떼어진 뒤에 다시 고르게 됨
+    if not order.dry_run:  # 꺼 둔 동안에도: 되살아난 것을 놓치면 감사가 떼어진 뒤에 다시 고르게 됨
         await conn.execute(accounts.STATE_SQL, chosen.back, accounts.REACTIVATED)
-    if not policy.enabled and not dry_run:
+    if not policy.enabled and not order.dry_run:
         if order.picked:
             raise JobConfigError("퇴사자 폐기(offboarding_purge)가 꺼져 있습니다")
         log.info("퇴사자 폐기가 꺼져 있음", extra={"event": "offboarding.disabled"})
         return
-    seconds = time_left(now)
-    if not dry_run:
+    if not order.dry_run:
         await conn.execute(accounts.STATE_SQL, chosen.stopped, accounts.STOPPED)
         await _hold(conn, chosen.waiting, accounts.WAITING)
     _notice(chosen.unlisted, "unlisted", "까닭이 퇴사로 정한 값이 아니어서 지우지 않은 계정 %d명. 퇴사면 offboarding_purge 의 reasons 에 더하거나 --account 로 짚음")
     _notice(len(chosen.stopped), "stopped", "까닭이 이제 offboarding_purge 의 reasons 에 없어 멈춘 계정 %d명")
-    await _purge(conn, tally, order, chosen, seconds)
+    await _purge(conn, tally, order, chosen)
 
 
-async def _purge(conn, tally, order: _Order, chosen: Chosen, seconds: float) -> None:
+async def _purge(conn, tally, order: _Order, chosen: Chosen) -> None:
+    seconds = time_left(order.now)
     targets = await _without_shared_mailboxes(conn, order, chosen)
     values = await read_values(conn, targets)
     _notice(values.held, "held", "흔한 글과 겹치거나 다른 사람의 것일 수 있어 찾지 않은 값 %d개. 사람이 확인해야 함")

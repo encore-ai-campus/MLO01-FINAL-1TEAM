@@ -52,7 +52,8 @@ async def restore_state(conn, job, request: RestoreRequest):
         FROM document_version WHERE doc_id=$1 AND version_id=$2 FOR UPDATE
     """, job.doc_id, job.target_version_id)
     # 승인은 DB 의 가린 글만 쓰므로 폐기한 판도 됨(16차 250줄). 되돌리기 · 되살리기는 안 됨
-    if target and target["pii_purged_at"] is not None and request.kind != "approve":
+    purged = target and target["pii_purged_at"] is not None
+    if purged and request.kind != "approve":
         raise _job_error("SKIP:PII_PURGED")
     if not request.allows(doc, await conn.fetch(VERSIONS_SQL, job.doc_id), target, _today_kst()):
         raise _job_error("SKIP:STATE_CHANGED")

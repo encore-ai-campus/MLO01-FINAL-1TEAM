@@ -88,7 +88,9 @@ def recorded_leave(record: Mapping | None) -> Leave | None:
 
 def later_event(event: AccountEvent | None, record: Mapping | None) -> AccountEvent | None:
     """기록한 뒤에 있은 일."""
-    return event if event is not None and (record is None or event.at > record["deactivated_at"]) else None
+    if event is None or record is None:
+        return event
+    return event if event.at > record["deactivated_at"] else None
 
 
 def choose(records: Mapping[UUID, Mapping], events: Iterable[AccountEvent], statuses: Mapping[UUID, str], rule: Rule) -> Chosen:

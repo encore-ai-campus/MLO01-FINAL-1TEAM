@@ -49,6 +49,14 @@ class VersionMoved(Exception):
 
 
 @dataclass(frozen=True)
+class Redactor:
+    """무엇으로 가릴지. `reason` 은 감사에 남는 글이고 누구 때문인지는 적지 않음."""
+    finder: Finder
+    embed: Embed
+    reason: str
+
+
+@dataclass(frozen=True)
 class VersionText:
     """DB 에 있는 판 하나의 글 전부."""
     row: Mapping
@@ -78,6 +86,7 @@ class _Chunk:
 
 @dataclass(frozen=True)
 class _Plan:
+    reason: str
     raw: str
     title: str
     source_org: str | None
@@ -90,8 +99,8 @@ def _embed_input(head: Mapping, section: str, content: str) -> str:
     return embed_text(head.get("title") or "", head.get("chapter_id"), head.get("chapter_name"), section, content)
 
 
-def _plan(text: VersionText, finder: Finder) -> _Plan:
-    row, chunks = text.row, []
+def _plan(text: VersionText, how: Redactor) -> _Plan:
+    finder, row, chunks = how.finder, text.row, []
     raw = finder.redact_version(row["raw_markdown"])
     old, new = header_or_empty(row["raw_markdown"]), header_or_empty(raw)
     title, source_org, source_url = (finder.redact(row[key] or "") for key in ("title", "source_org", "source_url"))
@@ -103,7 +112,7 @@ def _plan(text: VersionText, finder: Finder) -> _Plan:
         chunk = _Chunk(chunk_id, section, content, section != old_section, embedded, embedded != _embed_input(old, old_section, old_content))
         if chunk.new_text or retitled:
             chunks.append(chunk)
-    return _Plan(raw, title, source_org[:SOURCE_ORG_MAX] or None, source_url or None, tuple(chunks))
+    return _Plan(how.reason, raw, title, source_org[:SOURCE_ORG_MAX] or None, source_url or None, tuple(chunks))
 
 
 async def _write_chunks(conn, text: VersionText, plan: _Plan) -> None:
@@ -121,7 +130,7 @@ async def _write_chunks(conn, text: VersionText, plan: _Plan) -> None:
         await conn.execute(doc_update(table), json.dumps(items), dictionary.version)
 
 
-async def _write(conn, item: Item, text: VersionText, plan: _Plan, reason: str) -> None:
+async def _write(conn, item: Item, text: VersionText, plan: _Plan) -> None:
     """부르는 쪽 트랜잭션 안에서. 잠그는 차례는 게시 · 복원과 같음(사전 → 문서)."""
     await lock_dictionary(conn)
     await conn.execute(LOCK_SQL, item.doc_id)
@@ -129,7 +138,7 @@ async def _write(conn, item: Item, text: VersionText, plan: _Plan, reason: str) 
         raise VersionMoved
     # 글이 그대로면 해시도 그대로: 같은 원본을 다시 올린 것은 바뀐 것이 없는 업로드로 끝남
     new_hash = redacted_hash(plan.raw) if plan.raw != text.row["raw_markdown"] else None
-    await conn.execute(VERSION_FUNCTION, item.version_id, plan.raw, new_hash, reason)
+    await conn.execute(VERSION_FUNCTION, item.version_id, plan.raw, new_hash, plan.reason)
     if plan.chunks:
         await _write_chunks(conn, text, plan)
     if plan.title != text.row["title"]:
@@ -137,18 +146,18 @@ async def _write(conn, item: Item, text: VersionText, plan: _Plan, reason: str) 
     await conn.execute(SOURCE_SQL, item.version_id, plan.source_org, plan.source_url)
 
 
-async def _redact(conn, item: Item, finder: Finder, embed: Embed, reason: str) -> None:
+async def _redact(conn, item: Item, how: Redactor) -> None:
     text = await VersionText.read(conn, item.version_id)
-    plan = _plan(text, finder)
+    plan = _plan(text, how)
     todo = list(dict.fromkeys(chunk.text for chunk in plan.chunks if chunk.new_text))
-    plan.vectors.update(zip(todo, await embed(todo), strict=True))
+    plan.vectors.update(zip(todo, await how.embed(todo), strict=True))
     async with conn.transaction():
-        await _write(conn, item, text, plan, reason)
+        await _write(conn, item, text, plan)
 
 
-async def redact_in_database(conn, item: Item, finder: Finder, embed: Embed, reason: str) -> None:
-    """`reason` 은 감사에 남는 글이고 누구 때문인지는 적지 않음. 값이 DB 의 글에 없어도 폐기한 판으로 적음(`pii_purged_at`): 남은 원본이나 보관본에서 다시 만들지 않게."""
+async def redact_in_database(conn, item: Item, how: Redactor) -> None:
+    """값이 DB 의 글에 없어도 폐기한 판으로 적음(`pii_purged_at`): 남은 원본이나 보관본에서 다시 만들지 않게."""
     for _ in range(RETRIES - 1):
         with suppress(VersionMoved):
-            return await _redact(conn, item, finder, embed, reason)
-    await _redact(conn, item, finder, embed, reason)
+            return await _redact(conn, item, how)
+    await _redact(conn, item, how)

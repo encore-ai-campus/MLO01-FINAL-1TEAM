@@ -14,7 +14,7 @@ from rag_pipeline.convert.errors import ConvertError, Limits
 from rag_pipeline.convert.process import convert
 from rag_pipeline.convert_step import CONVERT_KEY, CONVERT_LOCK
 from rag_pipeline.offboarding.items import Item
-from rag_pipeline.offboarding.redaction import Embed, VersionText, redact_in_database
+from rag_pipeline.offboarding.redaction import Embed, Redactor, VersionText, redact_in_database
 from rag_pipeline.offboarding.values import Finder
 from rag_pipeline.original import unpack
 from rag_pipeline.reservation_locks import advisory_lock
@@ -69,7 +69,7 @@ class Places:
             return "found"
         await self.before_writing()
         if await self._must_redact(item):
-            await redact_in_database(self.conn, item, self.finder, self.embed, self.reason)
+            await redact_in_database(self.conn, item, Redactor(self.finder, self.embed, self.reason))
         if kept:
             await asyncio.to_thread(self.archive.remove, item.version_id)
         if original:
