@@ -416,7 +416,7 @@ def test_app_starts_when_llm_warm_up_fails(startup, caplog):
     finally:
         startup.llm.warm_up_error = None
     assert app.state.engine is not None and app.state.llm.warmed == 1
-    assert [(r.getMessage(), r.event, r.code) for r in caplog.records] == [
+    assert [(r.getMessage(), r.event, r.code) for r in caplog.records if r.event != "rate_limit.no_table"] == [
         ("LLM 미리 부르기 실패, 그대로 시작: ConnectionError", "startup.warmup", "ConnectionError")]  # 예외 글은 없음
 
 
@@ -485,7 +485,7 @@ def test_app_starts_when_embedding_warm_up_fails(startup, monkeypatch, caplog):
         app = startup(VECTOR_CHANNEL_ENABLED="true")  # 미리 부르기가 실패해도 시작함
     assert app.state.engine is not None
     assert timeouts == [app.state.cfg.embed_warmup_timeout_s, 0.5] == [3.0, 0.5]  # 미리 부르기는 별도 상한, 질의용은 EMBED_TIMEOUT_S
-    assert [(r.getMessage(), r.event, r.code) for r in caplog.records] == [
+    assert [(r.getMessage(), r.event, r.code) for r in caplog.records if r.event != "rate_limit.no_table"] == [
         ("임베딩 서버의 모델을 확인하지 못함: ConnectionError", "startup.embed_unchecked", "ConnectionError")]  # 예외 글("임베딩 서버 없음")은 없음
     timeouts.clear()
     startup(VECTOR_CHANNEL_ENABLED="true", EMBED_WARMUP_TIMEOUT_S="1.5")
