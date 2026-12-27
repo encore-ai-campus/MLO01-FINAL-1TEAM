@@ -6,7 +6,7 @@ from time import monotonic
 
 from rag_pipeline.builder_upload import BUILDER
 from rag_pipeline.config import DEFAULT_RECONCILE_PERIOD_S, DEFAULT_RECONCILE_STALE_MINUTES
-from rag_pipeline.intake_store import BATCH, RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake
+from rag_pipeline.intake_store import BATCH, RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake, is_batch
 from rag_pipeline.periodic import Failure, repeat
 from rag_pipeline.reservation_locks import JOB_LOCK, RECONCILE_LOCK, advisory_lock, connection_lost
 from rag_pipeline.storage import OriginalStore, UploadReservation, original_key, storage_error_name
@@ -89,11 +89,13 @@ async def _reconcile_one(
     job = Job(job_id, str(row["reservation_uploaded_by"]), doc_id, ref.uri, ref.version_id,
               row["reservation_sha256"], intake_id, warnings=row["reservation_warnings"], trace_id=original_trace,
               requires_review=bool(row["reservation_requires_review"]), source_format=row["reservation_source_format"])
+    is_import = is_batch(row["reservation_intake_id"])
     detail = {"via": "reconcile", "trace_id": original_trace, "reconcile_trace_id": cycle, "intake_id": intake_id,
               "doc_id": doc_id, "object_key": key, "object_version": ref.version_id, "sha256": job.sha256,
               "reason": "", "warnings": len(job.warnings), "requires_review": job.requires_review,
-              "source_format": job.source_format, **({"source_origin": BUILDER} if row["reservation_source_type"] == BUILDER else {})}
-    via = BATCH if row["reservation_intake_id"].version == 5 else "reconcile"  # 이관한 것은 워커가 분류를 읽을 수 있게 그 길로
+              "source_format": job.source_format, **({"source_origin": BUILDER} if row["reservation_source_type"] == BUILDER else {}),
+              **({"intake_via": BATCH} if is_import else {})}
+    via = BATCH if is_import else "reconcile"  # 이관한 것은 워커가 분류를 읽을 수 있게 그 길로
     await intake.finalize_intake(job, row["reservation_source_type"], detail, None, via=via, expected=row)
 
 

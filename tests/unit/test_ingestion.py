@@ -231,7 +231,7 @@ def test_unknown_header_key_is_a_warning(app):
 
 
 def test_normalized_warning_codes_exclude_uploaded_key_text():
-    from rag_pipeline.ingestion import normalize_warning_codes
+    from rag_pipeline.warning_codes import normalize_warning_codes
 
     assert normalize_warning_codes([
         "WARN:UNKNOWN_KEY:person@example.test",

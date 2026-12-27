@@ -3,7 +3,7 @@ import random
 
 import pytest
 
-from rag_shared.auto_classify import Company, Paper, Term, classify, looks_top_secret
+from rag_pipeline.auto_classify import Company, Paper, Term, classify, looks_top_secret
 from rag_shared.policy_settings import DEFAULTS
 
 NAMES = {"HR": "인사팀", "FIN": "재무팀", "ENG": "개발팀", "SLS": "영업팀", "COMMON": "전사 공통", "OLD": "폐지팀"}

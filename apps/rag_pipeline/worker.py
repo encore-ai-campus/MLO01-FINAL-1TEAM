@@ -352,8 +352,6 @@ class Worker:
                 return "failed", " ".join(p.branch.errors), None
             if kind == "skip":
                 return "skipped", "SKIP:UNCHANGED", None
-            if kind == "retire":
-                return "failed", "OPS:UNSUPPORTED_JOB", None
             if kind in ("new_doc", "version_up") and job.requires_review:
                 p = replace(p, branch=Branch("stage_pending"))
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음

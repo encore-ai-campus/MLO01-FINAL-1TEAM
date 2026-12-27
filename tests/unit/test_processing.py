@@ -33,9 +33,6 @@ def prev(**kw):
 
 
 @pytest.mark.parametrize("source, p, kw, want", [
-    (HEADER, prev(), {"is_deleted": True}, Branch("retire")),                       # 1 삭제, 다른 경로 없음
-    (HEADER, prev(other_live_paths=1), {"is_deleted": True}, Branch("skip")),       # 1 다른 경로가 같은 문서를 가짐
-    (HEADER, None, {"is_deleted": True}, Branch("skip")),                           # 1 모르는 문서의 삭제
     (HEADER, None, {"errors": ["DATA:MISSING_FIELD:title"]}, Branch("failed", ("DATA:MISSING_FIELD:title",))),  # 2
     (HEADER, prev(latest_content_hash="h"), {"digest": "h"}, Branch("skip")),       # 3 같은 내용(반려된 내용 포함)
     (HEADER, None, {"digest": "h"}, Branch("new_doc")),                             # 4
@@ -46,8 +43,6 @@ def test_branch_table_rows(source, p, kw, want):
 
 
 @pytest.mark.parametrize("source, p, kw, code", [
-    (HEADER, prev(), {"path_doc_id_before": "T-FIN-999", "digest": "h"}, "DATA:DOC_ID_CHANGED"),
-    (HEADER, prev(other_live_paths=1), {"digest": "h"}, "DATA:DUPLICATE_DOC_ID"),
     (NO_HEADER, None, {}, "DATA:FRONTMATTER_PARSE"),  # 접수를 지나지 않은 원본
     (NO_HEADER, prev(), {}, "DATA:FRONTMATTER_REMOVED"),
     (read_source("---\ndoc_id: X\n본문"), None, {}, "DATA:FRONTMATTER_PARSE"),

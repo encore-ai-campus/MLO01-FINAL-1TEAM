@@ -1,7 +1,7 @@
 """원본 머리말 입력 검사(경계 계약 5.4, 오류 코드는 W1-R4-03A 4.1). 통합 적재 API·데이터 팩 설치가 같은 함수를 부름.
 
 `meta` 는 `version_header.parse_source` 결과(선택 키 기본값이 채워진 값)입니다. 이전 상태가 있어야 아는 검사
-(`DOC_ID_CHANGED`·`FRONTMATTER_REMOVED`·`DUPLICATE_DOC_ID`)와 빈 본문(`EMPTY_BODY`)은 문서 유입 분기에서 합니다.
+(`DOC_ID_CHANGED`·`FRONTMATTER_REMOVED`)와 빈 본문(`EMPTY_BODY`)은 워커와 문서 유입 분기에서 합니다.
 """
 import re
 from collections.abc import Collection, Mapping

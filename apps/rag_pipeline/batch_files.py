@@ -7,13 +7,13 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
+from rag_pipeline.auto_classify import Paper
 from rag_pipeline.convert.errors import ConvertError, Limits
 from rag_pipeline.convert.guides import GUIDES
 from rag_pipeline.convert.package import check_format
 from rag_pipeline.convert.process import convert
 from rag_pipeline.original import text_of, unpack
 from rag_pipeline.upload_file import UploadedFile
-from rag_shared.auto_classify import Paper
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.processing import read_source
 from rag_shared.source_check import TITLE_MAX

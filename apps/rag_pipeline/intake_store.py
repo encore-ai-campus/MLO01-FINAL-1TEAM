@@ -10,13 +10,11 @@ import asyncpg
 
 from rag_pipeline.builder_upload import BUILDER
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S
-from rag_pipeline.convert.errors import NOTICE
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, connection_lost
+from rag_pipeline.warning_codes import normalize_warning_codes
 from rag_shared import audit
-from rag_shared.cleanse import LABELS
 from rag_shared.current_version import KST, quarter
 from rag_shared.errors import ApiError
-from rag_shared.source_header import HEADER_TEXT_KEYS
 from rag_shared.upload_formats import MARKDOWN
 from rag_shared.version_header import REPLACES_KEY, own_header
 
@@ -26,7 +24,7 @@ TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.Se
 DEFAULT_INTAKE_RETRY_DELAYS_S = (0.2, 0.6, 1.2)
 RETRY_DELAYS_S = DEFAULT_INTAKE_RETRY_DELAYS_S  # 합쳐 2초 안 [제안]
 S3_IO_TIMEOUT_S = DEFAULT_S3_IO_TIMEOUT_S
-BATCH = "batch_import"  # 이관 명령이 접수한 길(`via`). 그 접수 번호만 경로에서 나온 uuid5 라, 끊긴 접수를 대조가 확정할 때도 앎
+BATCH = "batch_import"  # 이관 명령이 접수한 길(`via`)
 
 
 def reservation_conflict() -> ApiError:
@@ -37,23 +35,9 @@ class ReservationChanged(RuntimeError):
     pass
 
 
-def normalize_warning_codes(warnings: list[str]) -> list[str]:
-    """Keep machine-generated warning codes without retaining uploaded field names.
-    개인정보 종류는 고정 목록(cleanse.LABELS 7종, 계약 값)으로만 거름 — 거부 · 가림 설정을 보지 않음(워커에 스냅샷이 없음)."""
-    result = []
-    for warning in warnings:
-        if warning.startswith("WARN:UNKNOWN_KEY:"):
-            # The key comes from uploaded text and can itself contain PII.
-            result.append("WARN:UNKNOWN_KEY:redacted")
-        else:
-            match warning.split(":"):
-                case ["WARN", "PII_IN_HEADER", key, kind] if key in HEADER_TEXT_KEYS and kind in LABELS:
-                    result.append(warning)
-                case ["WARN", "PII_IN_REASON", kind] if kind in LABELS:  # 업로드 사유 경고(16차 2절 #7)
-                    result.append(warning)
-                case _ if NOTICE.fullmatch(warning):  # 변환 경고(코드 · 개수 · 쪽). 판에서 읽음
-                    result.append(warning)
-    return result
+def is_batch(intake_id: uuid.UUID) -> bool:
+    """이관 명령의 접수인지. 그 접수 번호만 경로에서 나온 uuid5 라, 끊긴 접수를 대조가 확정할 때도 앎."""
+    return intake_id.version == 5
 
 
 @dataclass(frozen=True)
@@ -278,7 +262,7 @@ class PgIntake:
                               *, via: str | None = None, expected=None) -> None:
         """감사는 사람이 한 일 그대로: 빌더의 발행은 `doc_upload` 대신 `builder_publish` 한 줄(16차 104 · 106줄), 끊긴 접수를 대조가 확정할 때도."""
         is_builder = source_type == BUILDER
-        via = via or (BUILDER if is_builder else BATCH if uuid.UUID(job.intake_id).version == 5 else "upload")
+        via = via or (BUILDER if is_builder else BATCH if is_batch(uuid.UUID(job.intake_id)) else "upload")
         async with self._connection() as conn, conn.transaction():
             jid, iid, actor = uuid.UUID(job.job_id), uuid.UUID(job.intake_id), uuid.UUID(job.uploader)
             row = await conn.fetchrow(RESERVED_SQL + " FOR UPDATE", jid)

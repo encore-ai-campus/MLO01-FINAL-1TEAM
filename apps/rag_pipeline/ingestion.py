@@ -20,12 +20,13 @@ from starlette.datastructures import FormData
 from rag_pipeline.builder_upload import BUILDER, Rule, check_publishing, read_publishing, replaces_notices
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.document_lookup import DocInfo, pg_lookup, pg_previous  # noqa: F401
-from rag_pipeline.intake_store import Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, normalize_warning_codes
+from rag_pipeline.intake_store import Job, PgIntake, Reservation, S3_IO_TIMEOUT_S
 from rag_pipeline.settings_snapshot import request_pipe_departments
 from rag_pipeline.storage import UploadReservation, VersionRef
 from rag_pipeline.take_in import Arrival, take_in
 from rag_pipeline.upload_docs import EVENTS_RESPONSES, JOB_ERRORS, UPLOAD_BODY, UPLOAD_RESPONSES, Accepted, JobView
 from rag_pipeline.upload_file import read_upload, upload_format
+from rag_pipeline.warning_codes import normalize_warning_codes
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii

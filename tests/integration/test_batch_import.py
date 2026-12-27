@@ -227,7 +227,7 @@ def test_an_import_cut_off_before_the_receipt_is_finished_by_the_cycle(batch, mo
         [doc] = await b.documents()
         assert (doc["dept_owner"], doc["classification_method"], doc["version_status"]) == ("ENG", "auto_dict_rule", "active")
         [(actor, detail)] = await b.audits()
-        assert actor == ADMIN_UID and detail["via"] == "reconcile"
+        assert actor == ADMIN_UID and (detail["via"], detail["intake_via"]) == ("reconcile", "batch_import")
         assert (await b.apply())["배포.md"] == ["건너뜀", "바뀌지 않음"] and await b.owner.fetchval("SELECT count(*) FROM document") == 1
     batch(go)
 

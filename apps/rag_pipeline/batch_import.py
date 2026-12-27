@@ -1,4 +1,4 @@
-"""예전 공유 폴더의 문서를 한꺼번에 옮김(04 ERD v2.5 74줄, 16차 106줄). 부서 · 종류 · 등급은 용어 사전으로 정함(`rag_shared.auto_classify`).
+"""예전 공유 폴더의 문서를 한꺼번에 옮김(04 ERD v2.5 74줄, 16차 106줄). 부서 · 종류 · 등급은 용어 사전으로 정함(`auto_classify`).
 
     python -m rag_pipeline.batch_import <폴더> --by <사용자 ID>            파일마다 어떻게 될지만 보여 줌. 아무것도 쓰지 않음
     python -m rag_pipeline.batch_import <폴더> --by <사용자 ID> --apply    넣음. 감사에는 그 사람이 올린 것으로 남음(`doc_upload`)
@@ -21,18 +21,19 @@ from typing import Any
 
 import asyncpg
 
+from rag_pipeline.auto_classify import Classified, Company, Term, classify, looks_top_secret
 from rag_pipeline.batch_files import CannotImport, ImportedText, SourceFile, find_files, read_file, same_name_twice
 from rag_pipeline.config import Config
 from rag_pipeline.document_lookup import pg_previous
-from rag_pipeline.intake_store import BATCH, PgIntake, Reservation, normalize_warning_codes
+from rag_pipeline.intake_store import BATCH, PgIntake, Reservation
 from rag_pipeline.offboarding.accounts import account_number
 from rag_pipeline.publish import AUTO
 from rag_pipeline.reservation_locks import LOCK_SESSION, RECONCILE_LOCK, advisory_lock
 from rag_pipeline.storage import OriginalStore, StorageError, StorageNotFoundError, VersionRef, build_original_store, check_store, store_error_code
 from rag_pipeline.take_in import Arrival, take_in
+from rag_pipeline.warning_codes import normalize_warning_codes
 from rag_shared import logs
 from rag_shared.account_state import is_usable
-from rag_shared.auto_classify import Classified, Company, Term, classify, looks_top_secret
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
 from rag_shared.packs import parse_active_packs_setting
