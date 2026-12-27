@@ -1,6 +1,6 @@
 """계정을 다루는 사람이 무엇을 할 수 있는지와 계정 찾기. 판정은 설정 `account_permissions` 와 거기서 고정한 것(`Reach`)."""
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
@@ -57,45 +57,45 @@ async def count_chiefs(conn) -> int:
 
 @dataclass(frozen=True)
 class Display:
-    """계정을 응답에 낼 때 보는 것: 누가 보는지, 역할의 이름, 값이 지워지는 날, 살아 있는 한시 열람."""
+    """계정을 응답의 꼴로: 누가(`user_id`) 보는지, 그 사람이 할 수 있는 일, 역할의 이름."""
     user_id: UUID
     may: Reach
     roles: RolesPolicy
-    removal: Mapping[UUID, date | None]
-    grants: Mapping[UUID, list[DeptGrant]]
 
-    def _can(self, row: Mapping[str, Any], role: str) -> list[AccountAction]:
+    async def items(self, conn, rows: list[Mapping[str, Any]]) -> list[AccountItem]:
+        """값이 지워지는 날과 살아 있는 한시 열람은 한 쪽의 사람들 것을 한 번에 읽음."""
+        removal, grants = await removal_days(conn, rows), defaultdict(list)
+        for grant in await conn.fetch(GRANTS_SQL, [row["user_id"] for row in rows]):
+            grants[grant["user_id"]].append(DeptGrant(**{name: grant[name] for name in DeptGrant.model_fields}))
+        return [self._item(row, removal.get(row["user_id"]), grants[row["user_id"]]) for row in rows]
+
+    def _can(self, row: Mapping[str, Any], role: str, lent: bool) -> list[AccountAction]:
         """요청자가 이 계정에 할 수 있는 일. 어떻게 보내도 막힐 일은 뺌."""
         if row["user_id"] == self.user_id:
             return []
-        return [action for action in BY_STATUS[row["status"].upper()][1] if self.may.may(action, role) and self._gets_through(action, row, role)]
+        return [action for action in BY_STATUS[row["status"].upper()][1] if self.may.may(action, role) and self._gets_through(action, row, lent)]
 
-    def _gets_through(self, action: AccountAction, row: Mapping[str, Any], role: str) -> bool:
+    def _gets_through(self, action: AccountAction, row: Mapping[str, Any], lent: bool) -> bool:
         """설정이 허락한 일이 지나갈 수 있는지: 시스템 관리자와 꺼진 계정은 남은 부서를 거두기만, 겸직으로 A급이 열리는 쪽은 `open_extra_a` 가 있는 사람만."""
-        opens = row["status"] == "active" and role != ADMIN  # 새 부서를 열 수 있는 계정
+        role = row["role"].upper()
+        takes_more = row["status"] == "active" and role != ADMIN  # 새 부서를 열 수 있는 계정
         if action == GRANT_DEPT:
-            return opens or bool(self.grants.get(row["user_id"]))
-        if action == SET_EXTRA_DEPTS:
-            return bool(row["extra_depts"]) or opens and (self.may.opens_extra_a or not self.roles.extra_opens_a(role))
+            return lent or takes_more
+        if action == SET_EXTRA_DEPTS and not row["extra_depts"]:
+            return takes_more and self._may_open_a(self.roles.extra_opens_a(role))
         if action == REACTIVATE:
-            return self.may.opens_extra_a or not self.roles.opened_by_extra(role, row["dept_code"], row["extra_depts"])
+            return self._may_open_a(self.roles.opened_by_extra(role, row["dept_code"], row["extra_depts"]))
         return True
 
-    def item(self, row: Mapping[str, Any]) -> AccountItem:
+    def _may_open_a(self, opened: Collection[str] | bool) -> bool:
+        return self.may.opens_extra_a or not opened
+
+    def _item(self, row: Mapping[str, Any], removal: date | None, grants: list[DeptGrant]) -> AccountItem:
         role, status = row["role"].upper(), row["status"].upper()
         return AccountItem(
-            user_id=row["user_id"], name=row["name"], dept_code=row["dept_code"], extra_depts=list(row["extra_depts"]), dept_grants=self.grants.get(row["user_id"], []), role=role, role_name=self.roles.name_of(role),
-            status=status, access_end_date=row["access_end_date"], can=self._can(row, role),
-            personal_data_removal_on=self.removal.get(row["user_id"]))
-
-
-async def items(conn, rows: list[Mapping[str, Any]], user_id: UUID, may: Reach, roles: RolesPolicy) -> list[AccountItem]:
-    """계정들을 응답의 꼴로. `user_id` 는 보는 사람."""
-    grants = defaultdict(list)
-    for row in await conn.fetch(GRANTS_SQL, [row["user_id"] for row in rows]):
-        grants[row["user_id"]].append(DeptGrant(grant_id=row["grant_id"], dept_code=row["dept_code"], valid_from=row["valid_from"], valid_until=row["valid_until"]))
-    display = Display(user_id, may, roles, await removal_days(conn, rows), grants)
-    return [display.item(row) for row in rows]
+            user_id=row["user_id"], name=row["name"], dept_code=row["dept_code"], extra_depts=list(row["extra_depts"]), dept_grants=grants, role=role, role_name=self.roles.name_of(role),
+            status=status, access_end_date=row["access_end_date"], can=self._can(row, role, bool(grants)),
+            personal_data_removal_on=removal)
 
 
 async def removal_days(conn, rows: Iterable[Mapping[str, Any]]) -> dict[UUID, date | None]:
@@ -172,7 +172,7 @@ async def list_accounts(pool, query: AccountQuery, asker: Asker) -> AccountListR
         sql, args = render(LIST_SQL, where=where, fetch_size=query.limit + 1)
         rows = await conn.fetch(sql, *args)
         page = rows[:query.limit]
-        accounts, causes = await items(conn, page, asker.ctx.user_id, may, roles), await _causes(conn, may)
+        accounts, causes = await Display(asker.ctx.user_id, may, roles).items(conn, page), await _causes(conn, may)
     return AccountListResponse(
         total=total, assignable_roles=[AssignableRole(role=key, name=roles.name_of(key)) for key in _in_order(roles) if key in may.give],
         deactivate_causes=causes, accounts=accounts, next_cursor=page[-1]["user_id"] if len(rows) > len(page) else None)

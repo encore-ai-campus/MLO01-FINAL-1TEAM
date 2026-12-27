@@ -82,9 +82,9 @@ class RolesPolicy(PolicyModel):
         return not set(grade_a) <= set(GRADE_A_WORDS)
 
     def extra_opens_a(self, key: str) -> bool:
-        """겸직 부서의 A급까지 열리는 역할인지. "all" 은 겸직과 상관없이 이미 열려 있음."""
+        """겸직 부서의 A급까지 열리는 역할인지. "all" 은 겸직과 상관없이 이미 열려 있어 아님(글이라 아래가 거짓)."""
         role = self.roles.get(key)
-        return role is not None and role.grade_a != "all" and "extra_depts" in role.grade_a
+        return role is not None and "extra_depts" in role.grade_a
 
     def opened_by_extra(self, key: str, dept_code: str | None, extra_depts: Iterable[str]) -> frozenset[str]:
         """이 역할이 이 겸직을 가지면 A급이 열리는 주 부서 밖의 부서. 역할 · 겸직 · 계정의 상태를 바꾸는 길은 모두 앞뒤의 이것을 견줌: 새로 열리는 부서가 있으면

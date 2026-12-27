@@ -11,7 +11,7 @@ from typing import Any
 from uuid import UUID
 
 from rag_api.accounts.contracts import AccountItem
-from rag_api.accounts.people import BY_STATUS, COLUMNS, count_chiefs, items, not_allowed
+from rag_api.accounts.people import BY_STATUS, COLUMNS, Display, count_chiefs, not_allowed
 from rag_api.audit.later import write_later
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
@@ -135,7 +135,7 @@ async def _change_locked(conn, ask: Ask, judge: Judge, reason: str | None) -> Ac
     row = await conn.fetchrow(ROW_SQL, ask.target)
     if not locked.may.opens_extra_a and _opened(locked.roles, row) - _opened(locked.roles, locked.row):
         raise Refused(locked.role)  # 쓴 것은 트랜잭션과 함께 되돌아감
-    [item] = await items(conn, [row], locked.actor, locked.may, locked.roles)
+    [item] = await Display(locked.actor, locked.may, locked.roles).items(conn, [row])
     return item
 
 

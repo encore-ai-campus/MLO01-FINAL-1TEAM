@@ -134,9 +134,13 @@ def _reaches(group: Group, doc: Mapping[str, Any]) -> bool:
 def can_view(v: Viewer, doc: Mapping[str, Any]) -> bool:
     """`doc` 은 문서의 `security_level` · `allowed_depts` · `doc_type`. 종류를 모르면(None) 종류를 가리지 않는 묶음에만 듦."""
     reached = any(_reaches(group, doc) for group in v.groups)
-    if not withheld(doc["security_level"]):
-        return reached or not set(v.lent).isdisjoint(doc["allowed_depts"])
-    return reached and (v.grade_a is None or not set(v.grade_a).isdisjoint(doc["allowed_depts"]))
+    if withheld(doc["security_level"]):
+        return reached and _opens_grade_a(v, doc)
+    return reached or not set(v.lent).isdisjoint(doc["allowed_depts"])
+
+
+def _opens_grade_a(v: Viewer, doc: Mapping[str, Any]) -> bool:
+    return v.grade_a is None or not set(v.grade_a).isdisjoint(doc["allowed_depts"])
 
 
 def version_level(meta: Mapping[str, Any], document_level: str) -> str:
