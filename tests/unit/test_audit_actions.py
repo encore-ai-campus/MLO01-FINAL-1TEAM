@@ -1,4 +1,4 @@
-"""감사 액션 목록(경계 계약 1.3, 32종)과 DB 감사 가드의 마지막 증분(20261227_06)이 같은 것을 가리키는지."""
+"""감사 액션 목록(경계 계약 1.3, 34종)과 DB 감사 가드의 마지막 증분(20261229_01)이 같은 것을 가리키는지."""
 import hashlib
 import re
 from pathlib import Path
@@ -6,16 +6,16 @@ from pathlib import Path
 from rag_shared.audit import AUDIT_ACTIONS
 from rag_shared.db_contract_v24 import FEATURES
 
-GUARD = Path(__file__).parents[2] / "infra/database/migrations/v2.1/20261227_06_doc_align.sql"
+GUARD = Path(__file__).parents[2] / "infra/database/migrations/v2.1/20261229_01_offboarding_purge.sql"
 
 
-def test_audit_actions_are_the_thirty_two_the_guard_allows():
+def test_audit_actions_are_the_thirty_four_the_guard_allows():
     sql = GUARD.read_text(encoding="utf-8")
     app_list = re.search(r"NEW\.action NOT IN \(('signup'.*?)\) OR NEW\.action IS NULL", sql, re.S).group(1)
-    allowed = set(re.findall(r"'([a-z_]+)'", app_list)) | {"doc_upload", "builder_publish"}  # 둘은 rag_pipeline 만 씀(16차 276줄)
-    assert len(AUDIT_ACTIONS) == len(set(AUDIT_ACTIONS)) == 32
+    allowed = set(re.findall(r"'([a-z_]+)'", app_list)) | {"doc_upload", "builder_publish", "offboarding_purge", "original_mark"}  # 넷은 rag_pipeline 만 씀(16차 276줄)
+    assert len(AUDIT_ACTIONS) == len(set(AUDIT_ACTIONS)) == 34
     assert set(AUDIT_ACTIONS) == allowed
-    assert AUDIT_ACTIONS[-4:] == ("golden_export", "policy_update", "ojt_update", "qa_answer")
+    assert AUDIT_ACTIONS[-6:] == ("golden_export", "policy_update", "ojt_update", "qa_answer", "offboarding_purge", "original_mark")
 
 
 def test_pipe_image_accepts_the_guard_body_in_the_increment():

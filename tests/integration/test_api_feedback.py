@@ -57,7 +57,7 @@ async def add_version(conn, doc_id, *, version="v1.0", status="active", pack="ba
     return chunk_id, version_id
 
 
-def test_feedback_intake_stores_only_readable_citations_and_redacts(caplog):
+def test_feedback_intake_stores_onlyreadable_citations_and_redacts(caplog):
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_app") as pool:
             owner = db.owner
@@ -274,8 +274,8 @@ def test_feedback_quota_does_not_charge_invalid_requests_or_other_features(monke
                 return json.loads(await db.owner.fetchval("SELECT state FROM api_rate.counter"))["usage"]
 
             offpack, _ = await add_version(db.owner, "F-MISMATCH", pack="ecommerce")
-            citations = AsyncMock(wraps=service._readable)
-            monkeypatch.setattr(service, "_readable", citations)
+            citations = AsyncMock(wraps=service.readable)
+            monkeypatch.setattr(service, "readable", citations)
             normal_auth = api.dependency_overrides[get_auth_context]
 
             async def wrong_pack():

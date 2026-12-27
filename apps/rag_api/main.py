@@ -28,22 +28,22 @@ from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.ports import KeywordIndex
 from rag_api.qa.versions import app_versions
 from rag_api.rules import values as rules
-from rag_api.settings import ontology
+from rag_api.settings import models, ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_api.settings.snapshot import load_app_snapshot, reload_app_snapshot
 from rag_api.shared.config import Config
 from rag_api.shared.embed_egress import ClosedEmbedder, PolicyCheckedEmbedder
 from rag_api.shared.stored_model import follow_stored_model
 from rag_shared.embedding import OpenAIEmbeddingClient
-from rag_api.shared.llm import ApproveTransfer, LLMClient
-from rag_api.shared.llm_options import origin
-from rag_api.shared.llm_policy import TransferPolicy
 from rag_shared import logs, metrics
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.chunking import version_chunks
 from rag_shared.embed_check import Reference, load_reference, same_model_at_start
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
+from rag_shared.llm import ApproveTransfer, LLMClient
+from rag_shared.llm_options import origin
+from rag_shared.llm_policy import TransferPolicy
 from rag_shared.rate_settings import settings_path, startup_settings
 from rag_shared.rate_limits import create_limiter, watch_policy, watch_settings
 from rag_shared.policy_settings import reject_retired_env
@@ -203,6 +203,8 @@ async def lifespan(app: FastAPI):
             owned_pipe_sync = PipeSyncClient.from_config(cfg)
             app.state.pipe_sync_client = owned_pipe_sync
         app.state.engine, app.state.archive = search.engine, search.archive
+        async with pool.acquire() as conn:
+            await models.follow(app.state, conn)
         app.state.llm = llm = LLMClient(cfg, approve=policy.approval(app.state.llm_approval)) if cfg.llm_url else None
         on_pack_change(snap.active_pack)
         if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작

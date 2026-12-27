@@ -22,7 +22,7 @@ from rag_api.audit.later import drain
 from rag_api.knowledge_engine import engine as engine_module
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.qa.evidence import Judged, Piece
-from rag_api.shared.llm import LLMFailed
+from rag_shared.llm import LLMFailed
 from rag_shared.auth_context import get_auth_context
 from rag_shared.policy_settings import DEFAULTS
 

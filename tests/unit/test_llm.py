@@ -6,10 +6,10 @@ import httpx
 import pytest
 from pydantic import BaseModel
 
-from rag_api.shared import llm
+from rag_shared import llm
 from rag_api.shared.config import Config
-from rag_api.shared.llm import LLMClient, LLMFailed
-from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
+from rag_shared.llm import LLMClient, LLMFailed
+from rag_shared.llm_policy import BASE_FIELDS, InputScope
 
 
 class Out(BaseModel):

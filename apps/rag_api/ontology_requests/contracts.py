@@ -11,8 +11,9 @@ from pydantic.json_schema import SkipJsonSchema
 
 from rag_api.contracts.common import PgText
 from rag_api.contracts.documents_admin import RequiredReason
-from rag_api.contracts.ontology import ConceptCreateRequest
-from rag_api.contracts.ontology_candidates import Candidate, CandidateLimit, CandidateUpdate
+from rag_api.contracts.ontology_candidates import Candidate, CandidateLimit
+from rag_shared.concept_candidates import CandidateUpdate
+from rag_shared.concept_input import ConceptCreateRequest
 
 ConceptId = Annotated[PgText, Field(min_length=1, max_length=64)]
 # related_doc_ids 는 스키마에서 숨기고 받기만 해서 서비스가 error.field 를 붙인 422 로 거절(모르는 필드 422 에는 field 가 없음)

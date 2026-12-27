@@ -24,6 +24,7 @@ PLACES = {
     "law": Place("LAW_RAW_STORE", "LAW_RAW_BUCKET", False),
     "lineage": Place("LINEAGE_LAKE_URL", "LINEAGE_LAKE_BUCKET", False),
     "audit": Place("AUDIT_ARCHIVE_STORE", None, True),
+    "training": Place("TRAINING_STORE", None, False),
     "swap": Place("MODEL_SWAP_STORE", None, False),
 }
 

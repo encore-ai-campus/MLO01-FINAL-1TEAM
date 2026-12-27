@@ -8,10 +8,13 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import NamedTuple
 from uuid import UUID
 
 from rag_api.audit.later import write_later
+from rag_api.knowledge_engine.ranking import Ranker
+from rag_api.qa import shadow
 from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.snapshot import AppSettingsSnapshot
 from rag_shared import metrics
@@ -39,6 +42,7 @@ class Asked:
     ip: str | None
     mode: str
     snapshot: AppSettingsSnapshot
+    shadow: Ranker | None = None  # 점수만 내는 모델
 
 
 @dataclass(frozen=True)
@@ -62,7 +66,8 @@ def save_later(state, trail: AnswerTrail, asked: Asked) -> None:
     임시 줄에는 두지 않음."""
     worth = {"all": trail.response or trail.sent, "feedback_only": trail.response}  # `off` 는 없음
     if worth.get(asked.mode):
-        write_later(state.pool, ACTION, trail.trace_id, lambda conn: _save(conn, state.versions, trail, asked))
+        first = partial(shadow.measure, trail, asked.shadow, asked.snapshot.answer_evidence) if asked.shadow else None
+        write_later(state.pool, ACTION, trail.trace_id, lambda conn: _save(conn, state.versions, trail, asked), first=first)
 
 
 async def _save(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> None:
@@ -73,7 +78,7 @@ async def _save(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> None:
 
 async def _build(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> Kept:
     data: datetime | None = await conn.fetchval(DATA_VERSION_SQL)
-    run = trail.run({**versions, "data": data and data.astimezone(KST).isoformat(), "policy": policy_versions(asked.snapshot)})
+    run = trail.run({**versions, "data": data and data.astimezone(KST).isoformat(), "policy": policy_versions(asked.snapshot) | trail.models()})
     return Kept(asked.user_id, asked.ip, trail.answered_at, trail.event(), _json(run))
 
 

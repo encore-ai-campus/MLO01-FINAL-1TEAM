@@ -8,13 +8,15 @@ from pathlib import Path
 from typing import Literal, get_args
 from urllib.parse import urlsplit
 
-from rag_api.shared.llm_options import OFFICIAL_URLS, origin
+from rag_shared.llm_options import OFFICIAL_URLS, origin
 
 GRADES = frozenset({"A", "B", "C", "D"})
 BASE_FIELDS = frozenset({"question", "evidence", "titles", "departments"})
 REWRITE_FIELDS = frozenset({"question", "history"})
-FIELDS = BASE_FIELDS | {"conflicts", "history"}
-Purpose = Literal["qa", "evaluation", "embedding", "qa_rewrite"]
+EXTRACTION_FIELDS = frozenset({"evidence", "titles", "terms"})  # 문서의 글 · 제목 · 그 문서를 보는 사람이 볼 수 있는 용어
+FIELDS = BASE_FIELDS | {"conflicts", "history", "terms"}
+Purpose = Literal["qa", "evaluation", "embedding", "qa_rewrite", "candidate_extraction"]
+REQUIRED_FIELDS: dict[str, frozenset[str]] = {"qa_rewrite": REWRITE_FIELDS, "candidate_extraction": EXTRACTION_FIELDS}  # 그 밖의 쓰임새는 `BASE_FIELDS`
 PURPOSES = frozenset(get_args(Purpose))
 log = logging.getLogger(__name__)
 

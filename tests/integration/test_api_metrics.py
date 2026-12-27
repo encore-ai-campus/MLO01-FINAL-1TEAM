@@ -20,7 +20,7 @@ from rag_api.knowledge_engine import pg_backend
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.qa import trail_store
 from rag_api.qa.prompt import LLMAnswer
-from rag_api.shared.llm import LLMClient
+from rag_shared.llm import LLMClient
 from rag_shared import audit, metrics
 
 NUMBERED = re.compile(r"[0-9a-f]{8}-?[0-9a-f]{4}|\d+\.\d+\.\d+\.\d+|https?:")  # 요청 · 판 · 작업 번호, 주소

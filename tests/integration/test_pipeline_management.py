@@ -330,8 +330,8 @@ def test_restore_guards_and_rolls_back_atomically(tokenizer, case, expected):
             if case in ("acl_race", "pointer_race"):
                 async def changed(conn, packed, vectors):
                     await original_embed(conn, packed, vectors)
-                    assert not await owner.fetchval("SELECT xact_start IS NOT NULL FROM pg_stat_activity WHERE pid=$1",
-                                                    conn.get_server_pid())
+                    # xact_start 는 안 됨: 쉬는 연결도 다른 DB 의 DDL 이 많으면 PostgreSQL 이 안에서 잠깐 채움(카탈로그 무효화 따라잡기)
+                    assert await owner.fetchval("SELECT state FROM pg_stat_activity WHERE pid=$1", conn.get_server_pid()) == "idle"
                     if case == "acl_race":
                         await owner.execute("UPDATE document SET allowed_depts=ARRAY['HR']::text[] WHERE doc_id=$1", DOC)
                     else:
@@ -558,8 +558,7 @@ def test_archive_readback_leaves_lock_free_and_rechecks_offboarding(tokenizer, m
                 waiting = asyncio.create_task(archives.archive_version(archiver, archive_store, DOC, second))
                 try:
                     assert await asyncio.to_thread(await_read.wait, 3)
-                    assert not await owner.fetchval("SELECT xact_start IS NOT NULL FROM pg_stat_activity WHERE pid=$1",
-                                                    archiver.get_server_pid())
+                    assert await owner.fetchval("SELECT state FROM pg_stat_activity WHERE pid=$1", archiver.get_server_pid()) == "idle"
                     async with asyncio.timeout(2):
                         assert await redactor.fetchval("SELECT fn_redact_offboarded_version($1,$2,$3)",
                                                        second, "[fixture redacted]", "0"*64)

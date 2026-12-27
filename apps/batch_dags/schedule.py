@@ -10,6 +10,7 @@ TIMEZONE = "Asia/Seoul"
 VARIABLE = "rag_job_schedule"
 NIGHTLY = "03:00"
 LAST = "maintain"  # 같은 묶음의 다른 작업이 끝난 뒤(성공 · 실패 상관없이)
+ONCE = frozenset({"llm_candidates"})  # 실패해도 다시 부르지 않고 다음 밤에 잇는 작업: 다시 부르면 `LAST` 가 그만큼 더 기다림
 PIPELINE, BATCH = "RAG_JOB_RUNNER_PIPELINE", "RAG_JOB_RUNNER_BATCH"  # 명령 앞부분을 적는 환경 변수. DB 계정마다 하나
 TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 
@@ -17,8 +18,10 @@ TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 JOBS = {
     "expire_due": ("00:05", PIPELINE),
     "quarterly_overdue": ("00:30", PIPELINE),  # 종료 작업이 닫은 문서의 점검도 닫게 그 뒤에
+    "purge_offboarded": ("01:00", PIPELINE),  # 1시간 50분까지. 묶음의 10분 앞에 멈추고 30분 뒤까지 시작하지 않으므로 그때로 옮기지 않음
     "law_sync": ("02:00", PIPELINE),
     "retag": (NIGHTLY, PIPELINE),
+    "llm_candidates": (NIGHTLY, PIPELINE),
     "purge_chunks": (NIGHTLY, BATCH),
     "purge_law_chunks": (NIGHTLY, BATCH),
     "purge_job_results": (NIGHTLY, BATCH),
@@ -45,6 +48,11 @@ class DagPlan:
     def cron(self) -> str:
         hour, minute = self.at.split(":")
         return f"{int(minute)} {int(hour)} * * *"
+
+
+def options(job: str, times: dict[str, str]) -> list[str]:
+    """명령에 더 적을 것. 퇴사자 폐기는 새벽 묶음과 겹치지 않게 묶음의 시각을 알아야 함."""
+    return ["--nightly-at", times.get(LAST, NIGHTLY)] if job == "purge_offboarded" else []
 
 
 def read_times(raw: str) -> tuple[dict[str, str], list[str]]:

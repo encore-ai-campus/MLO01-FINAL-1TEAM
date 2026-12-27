@@ -4,8 +4,15 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
+from rag_shared.models.inline import InlineModel
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.search_tuning import SearchTuning
+
+
+@dataclass(frozen=True)
+class Ranker:
+    version: int
+    model: InlineModel
 
 
 @dataclass(frozen=True)
@@ -21,6 +28,7 @@ class RetrievalQuery:
     tuning: SearchTuning = field(kw_only=True)  # 기본값 없음: 회사 설정 `search_tuning` 한 벌 그대로
     law_text: str | None = None  # None 이면 text 와 동일. 멀티턴 rule_rewrite 폴백 시 법령만 원 질문 유지
     question_text: str | None = None  # text 에 앞 대화가 섞였을 때의 이번 질문. None 이면 섞이지 않음
+    ranker: Ranker | None = None  # 후보의 차례를 정하는 모델. 답변만 넘김: 검색 화면은 견줘 본 적이 없어 늘 규칙
 
 
 @dataclass(frozen=True)
@@ -108,6 +116,7 @@ class RetrievalResult:
     # 벡터 채널을 안 돌았거나(is_fallback) 후보가 없으면 None. 점수 원값이라 응답에 내지 않습니다(설계 §2.2)
     vector_top1_cosine: float | None = None
     related_laws: list[RelatedLaw] = field(default_factory=list)  # `law_min` 을 줄 때만 채움
+    ranked_by: int | None = None  # 후보의 차례를 정한 모델의 판. None 이면 규칙
 
 
 @dataclass(frozen=True)
