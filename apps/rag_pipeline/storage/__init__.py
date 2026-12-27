@@ -8,8 +8,10 @@ from rag_pipeline.storage.address import (
     same_archive_uri,
 )
 from rag_pipeline.storage.archive import ArchiveStore
+from rag_pipeline.storage.audit_archive import AuditArchive
 from rag_pipeline.storage.factory import (
     build_archive_store,
+    build_audit_archive,
     build_law_raw_store,
     build_lineage_lake,
     build_original_store,
@@ -41,6 +43,7 @@ from rag_pipeline.storage.s3 import S3Storage
 
 __all__ = [
     "ArchiveStore",
+    "AuditArchive",
     "LawRawStore",
     "LineageLake",
     "OriginalStore",
@@ -61,6 +64,7 @@ __all__ = [
     "archive_key",
     "archive_uri",
     "build_archive_store",
+    "build_audit_archive",
     "build_law_raw_store",
     "build_lineage_lake",
     "build_original_store",
