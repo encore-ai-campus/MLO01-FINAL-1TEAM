@@ -239,8 +239,6 @@ async def apply_increment(conn, name: str) -> bool:
                     await own_partitions(conn, quoted)
                 if name == "20261229_01_offboarding_purge":  # 서버는 rag-v2.4.31.prepare.sql 이 줌
                     await conn.execute("GRANT SELECT (user_id, login_id, email, employee_no, status) ON public.user_account TO rag_pipeline")
-                if name == "20261231_04_account_access":  # 서버의 이관 역할은 두 표의 주인이거나 가리킬 수 있음
-                    await conn.execute(f'GRANT REFERENCES ON public.user_account, public.department TO "{quoted}"')
                 if name == VALUE_CHECKS:
                     # 서버는 20261209_01 전에 review_task 를 이 역할로 옮김(rag-v2.4.2.prepare.sql). 기준 덤프는 postgres 라 맞춤
                     await conn.execute(f'ALTER TABLE public.review_task OWNER TO "{quoted}"')
