@@ -186,12 +186,15 @@ def _is_one_persons(table: _Table) -> bool:
 # --- 금액의 자리 --------------------------------------------------------------------------------------------------
 def _amounts(rows: _Rows) -> Iterable[tuple[int, int]]:
     """급여 이름표에 이어진 수, 그리고 어느 열이든 `원` 이나 천 단위 쉼표가 든 수(합계 · 식대 · 실수령)."""
-    figures = ((cell.start, m, is_pay) for cell, is_pay in _with_pay(rows) for m in _FIGURE.finditer(cell.text))
-    return ((start + m.start(), start + m.end()) for start, m, is_pay in figures if _is_money(m) or (is_pay and not m["other"]))
+    for cell, is_pay in _with_pay(rows):
+        found = _FIGURE.finditer(cell.text) if is_pay else filter(_is_money, _FIGURE.finditer(cell.text))
+        yield from ((cell.start + m.start(), cell.start + m.end()) for m in found if _is_money(m) or not m["other"])
 
 
 def _has_pay_money(rows: _Rows) -> bool:
-    return any(is_pay and any(map(_is_money, _FIGURE.finditer(cell.text))) for cell, is_pay in _with_pay(rows))
+    """급여 이름표에 이어져 금액만 든 칸이 있는지. `최초 60일은 유급, 축하금 100만 원` 처럼 풀어 쓴 기준은 아님."""
+    values = (cell for cell, is_pay in _with_pay(rows) if is_pay and _continues(cell))
+    return any(_is_money(m) for cell in values for m in _FIGURE.finditer(cell.text))
 
 
 def _is_money(figure: re.Match) -> bool:
