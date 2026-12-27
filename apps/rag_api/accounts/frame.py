@@ -177,16 +177,21 @@ async def _once(asked: Asked, judge: Judge, reason: str | None) -> AccountItem |
         return None
 
 
+async def _in_order(asked: Asked, judge: Judge, reason: str | None) -> AccountItem:
+    """새 트랜잭션은 밀리게 한 감사보다 뒤. 또 밀리려면 그사이 또 누가 끄거나 되살려야 함."""
+    for _ in range(TRIES):
+        if (item := await _once(asked, judge, reason)) is not None:
+            return item
+    raise ApiError(503, "SERVICE_UNAVAILABLE", "같은 계정을 다른 곳에서 바꾸고 있습니다. 잠시 뒤 다시 해 주세요.")
+
+
 async def change(asked: Asked, written: str | None, wanted: Mapping[str, Any], judge: Judge) -> AccountItem:
     """`judge` 는 바꿀 것을 정함(이미 그 값이면 None). `written` 은 사람이 적은 글, `wanted` 는 막혔을 때 감사에 적을 요청한 값."""
     reason, _ = check_reason(written, asked.caller.pii_block)
     try:
-        for _ in range(TRIES):  # 새 트랜잭션은 밀리게 한 감사보다 뒤. 또 밀리려면 그사이 또 누가 끄거나 되살려야 함
-            if (item := await _once(asked, judge, reason)) is not None:
-                return item
+        return await _in_order(asked, judge, reason)
     except Refused as stopped:
         raise _forbidden(asked, stopped, wanted) from None
-    raise ApiError(503, "SERVICE_UNAVAILABLE", "같은 계정을 다른 곳에서 바꾸고 있습니다. 잠시 뒤 다시 해 주세요.")
 
 
 def _forbidden(asked: Asked, stopped: Refused, wanted: Mapping[str, Any]) -> ApiError:
