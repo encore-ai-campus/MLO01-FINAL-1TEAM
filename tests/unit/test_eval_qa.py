@@ -155,120 +155,41 @@ def test_work_file_must_be_outside_repo(tmp_path):
         outside_repo(swapped / "eval" / "w.jsonl")
 
 
-def test_cached_embedder_stops_immediately_on_cache_miss(tmp_path, monkeypatch):
-    """P2-1: 캐시 읽기 모드에서 없는 문항 ID 는 엔진 폴백으로 넘어가지 않고 즉시 SystemExit 로 멈춤."""
-    cache_file = tmp_path / "embed-cache.json"
-    cache_file.write_text(json.dumps({"model": "test-model", "vectors": {"Q1": [1.0, 0.0]}}), encoding="utf-8")
-    cached = CachedEmbedder(cache_file, "test-model", None)
-    assert cached.readonly
-    cached.require_cases(["Q1"])
-    with pytest.raises(SystemExit, match="Q-MISS"):
-        cached.require_cases(["Q1", "Q-MISS"])
-    with pytest.raises(SystemExit, match="Q-MISS"):
-        cached.set_case("Q-MISS", "없는 질문")
+class CountingEmbedder:
+    def __init__(self):
+        self.texts = []
 
-    # 엔진 _embed 의 except Exception 이 RuntimeError 를 삼켜도 check_error 가 즉시 중단으로 되살림
-    cached.set_case("Q1", "원래 질문")
+    def embed_query(self, text):
+        self.texts.append(text)
+        if text == "실패":
+            raise RuntimeError("down")
+        return [len(self.texts), 0]
+
+
+def test_saved_embeddings_follow_the_words_of_the_question(tmp_path):
+    """문항 번호가 같아도 글이 바뀌면 다시 만듦. 파일에는 글이 남지 않음."""
+    path, live = tmp_path / "embed.json", CountingEmbedder()
+    first = CachedEmbedder(path, "m", live)
+    assert first.embed_query("정산 기한") == first.embed_query("정산 기한") == [1.0, 0.0]
+    first.save()
+    again = CachedEmbedder(path, "m", live)
+    assert again.embed_query("정산 기한") == [1.0, 0.0] and again.embed_query("정산 기한은?") == [2.0, 0.0]
+    assert live.texts == ["정산 기한", "정산 기한은?"] and "정산" not in path.read_text(encoding="utf-8")
+    with pytest.raises(SystemExit, match="모델"):
+        CachedEmbedder(path, "other", live)
+    path.write_text(json.dumps({"model": "m", "vectors": {"Q1": [1.0, 0.0]}}))
+    with pytest.raises(SystemExit, match="문항 번호로 저장한"):
+        CachedEmbedder(path, "m", live)
+
+
+def test_a_failed_embedding_stops_the_evaluation(tmp_path):
+    """엔진은 임베딩이 실패하면 키워드만으로 찾으므로 그대로 두면 다른 것을 잰 값이 됨."""
+    cached = CachedEmbedder(tmp_path / "embed.json", "m", CountingEmbedder())
+    cached.check_error()
     with pytest.raises(RuntimeError):
-        cached.embed_query("다른 질문")
-    with pytest.raises(SystemExit, match="예상하지 않은 질의 임베딩 호출"):
+        cached.embed_query("실패")
+    with pytest.raises(SystemExit, match="RuntimeError"):
         cached.check_error()
-
-    # eval_retrieval.main 은 DB 를 열기 전에 누락 문항을 잡아 바로 멈춤
-    (tmp_path / "documents.yaml").write_text(yaml.safe_dump([]), encoding="utf-8")
-    golden = tmp_path / "golden.yaml"
-    golden.write_text(yaml.safe_dump({"cases": [{"id": "Q1", "query": "a"}, {"id": "Q-MISS", "query": "b"}]}), encoding="utf-8")
-    opened = []
-
-    async def fail_open(*args, **kwargs):
-        opened.append(args)
-        raise AssertionError("DB should not open on cache miss")
-
-    monkeypatch.delenv("LLM_BASE_URL", raising=False)
-    monkeypatch.delenv("LLM_PROVIDER", raising=False)
-    monkeypatch.setenv("DATABASE_URL", "postgresql://unused/x")
-    monkeypatch.setenv("EMBED_MODEL", "test-model")
-    monkeypatch.setenv("RAG_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("RAG_GOLDEN_QA", str(golden))
-    monkeypatch.setattr(eval_retrieval, "open_engine", fail_open)
-    with pytest.raises(SystemExit, match="Q-MISS"):
-        asyncio.run(eval_retrieval.main(tmp_path / "out.json", embed_cache=cache_file))
-    assert opened == []
-
-
-def test_cached_embedder_keeps_vectors_when_slow_call_finishes_after_case_switch(tmp_path):
-    """P2: 엔진 시간 제한 뒤 남은 Q1 스레드가 Q2 전환 후 끝나도 Q1·Q2 벡터가 서로 덮어쓰지 않고, 재시도 선저장 값도 유지."""
-    cache_file = tmp_path / "embed-cache-live.json"
-    q1_entered, release_q1 = threading.Event(), threading.Event()
-    q3_entered, release_q3 = threading.Event(), threading.Event()
-    q3_calls = 0
-    q3_lock = threading.Lock()
-
-    class LiveEmbedder:
-        def embed_query(self, text: str) -> list[float]:
-            nonlocal q3_calls
-            if text == "질의 1":
-                q1_entered.set()
-                assert release_q1.wait(5)
-                return [1, 0]
-            if text == "질의 2":
-                return [0, 1]
-            if text == "질의 3":
-                with q3_lock:
-                    q3_calls += 1
-                    call_no = q3_calls
-                if call_no == 1:
-                    q3_entered.set()
-                    assert release_q3.wait(5)
-                    return [9, 9]
-                return [3, 4]
-            raise AssertionError(f"unexpected query: {text}")
-
-    cached = CachedEmbedder(cache_file, "test-model", LiveEmbedder())
-    results: dict[str, list[float]] = {}
-    errors: list[BaseException] = []
-
-    def run_in_thread(name: str, text: str) -> None:
-        try:
-            results[name] = cached.embed_query(text)
-        except BaseException as exc:  # noqa: BLE001
-            errors.append(exc)
-
-    # 1) Q1 이 라이브 호출 중 멈춰 있는 동안 Q2 로 전환해 Q2 를 먼저 완료한 뒤 Q1 을 끝낸다.
-    cached.set_case("Q1", "질의 1")
-    t1 = threading.Thread(target=run_in_thread, args=("Q1", "질의 1"))
-    t1.start()
-    assert q1_entered.wait(5)
-
-    cached.set_case("Q2", "질의 2")
-    assert cached.embed_query("질의 2") == [0.0, 1.0]
-
-    release_q1.set()
-    t1.join(5)
-    assert not t1.is_alive() and errors == []
-    assert results["Q1"] == [1.0, 0.0]
-
-    # 2) 같은 문항(Q3)의 재시도가 먼저 저장된 뒤 늦은 첫 호출이 끝나도 먼저 저장한 값([3.0, 4.0])이 남는다.
-    cached.set_case("Q3", "질의 3")
-    t3 = threading.Thread(target=run_in_thread, args=("Q3-slow", "질의 3"))
-    t3.start()
-    assert q3_entered.wait(5)
-    assert cached.embed_query("질의 3") == [3.0, 4.0]
-    release_q3.set()
-    t3.join(5)
-    assert not t3.is_alive() and errors == []
-    assert results["Q3-slow"] == [3.0, 4.0]
-
-    cached.save()
-    saved = json.loads(cache_file.read_text(encoding="utf-8"))
-    assert saved == {"model": "test-model", "vectors": {"Q1": [1.0, 0.0], "Q2": [0.0, 1.0], "Q3": [3.0, 4.0]}}
-
-    reloaded = CachedEmbedder(cache_file, "test-model", None)
-    assert reloaded.readonly
-    reloaded.require_cases(["Q1", "Q2", "Q3"])
-    for cid, qtext, expected in (("Q1", "질의 1", [1.0, 0.0]), ("Q2", "질의 2", [0.0, 1.0]), ("Q3", "질의 3", [3.0, 4.0])):
-        reloaded.set_case(cid, qtext)
-        assert reloaded.embed_query(qtext) == expected
 
 
 def test_code_hash_covers_app_and_eval_scripts():
@@ -310,7 +231,8 @@ def test_eval_calls_qa_answer_with_its_real_signature_and_no_audit_pool(monkeypa
         return "ok"
     monkeypatch.setattr(service, "answer", spy)
     case, prev = {"id": "Q1", "query": "정산 기한"}, {"id": "Q0", "query": "법인카드"}
-    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx", company_settings(None))) == ("ok", ["D::v1::c001", "D::v1::c002"], False)  # 고른 근거의 번호
+    response, trail = asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx", company_settings(None)))
+    assert response == "ok" and [c.chunk_id for c in trail.evidence] == ["D::v1::c001", "D::v1::c002"]
     args = seen[0]
     assert (args["req"].question, args["req"].previous_query, args["trace_id"]) == ("정산 기한", "법인카드", "qa-eval-Q1")
     assert args["pool"] is None and args["ip"] is None
@@ -328,9 +250,9 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch, tmp_path)
     case = {"id": "Q1", "query": "정산"}
 
     def evaluate(res, llm, company=company_settings(None)):
-        response, sent, short = asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, default_reader(FIN), company))
-        assert short == (company.source == "file")
-        return response, sent
+        response, trail = asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, default_reader(FIN), company))
+        assert any(p.short for p in trail.shown) == (company.source == "file")
+        return response, [c.chunk_id for c in trail.evidence]
 
     llm = FakeLLM(reply=lambda ids: {"status": "answered", "answer": [
         {"text": "유효한 인용", "citations": [ids[0]]},
@@ -461,7 +383,7 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
         async def close(self):
             pass
 
-    async def fake_open_engine(cfg):
+    async def fake_open_engine(cfg, **kw):
         return _Pool(), FakeEngine(qa_result([ev]))
 
     async def nothing_saved(path, database_url):

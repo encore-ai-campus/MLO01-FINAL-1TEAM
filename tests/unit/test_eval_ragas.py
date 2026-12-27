@@ -113,6 +113,10 @@ def test_resolve_judge_config_fallback_and_embed_port_guard():
     assert (override.provider, override.model) == ("openai", "gpt-4o-mini")
     assert "sk-override-secret" not in repr(override)
 
+    # 채점 모델을 따로 정하면 답변 모델의 생각 모드를 물려받지 않음: 끌 수 없는 모델은 disabled 를 거절함
+    thinking = lambda **more: eval_ragas.resolve_judge_config({**env, "LLM_THINKING": "disabled", **more}).llm_thinking
+    assert [thinking(), thinking(RAGAS_LLM_MODEL="claude-sonnet-5-6"), thinking(RAGAS_LLM_MODEL="claude-sonnet-5-6", RAGAS_LLM_THINKING="adaptive")] == ["disabled", "", "adaptive"]
+
     # 11434 포트 · 비-루프백 임베딩 · 비상용 공급자 거부
     with pytest.raises(ValueError, match="11434"):
         eval_ragas.resolve_judge_config({**env, "EMBED_BASE_URL": "http://127.0.0.1:11434/v1"})
@@ -323,8 +327,8 @@ def test_answer_point_coverage_golden_mapping_retries_and_validation(tmp_path):
     assert zero_calls == 0
 
 
-def test_incremental_cache_merge_legacy_compat_and_judge_invalidation(tmp_path):
-    """증분 캐시 병합: 기존 disabled 4지표 캐시 100% 재사용(미호출) + 신규 지표만 호출 + Judge 변경 시 무효화 + 원문 0건."""
+def test_incremental_cache_merge_and_judge_invalidation(tmp_path):
+    """증분 캐시 병합: 저장된 4지표는 부르지 않고 빠진 지표만 부름 + Judge 변경 시 무효화 + 결과에 원문 0건."""
     inp = tmp_path / "ragas_input.jsonl"
     out = tmp_path / "ragas_summary.json"
     cache = tmp_path / "ragas_cache.jsonl"
@@ -342,12 +346,12 @@ def test_incremental_cache_merge_legacy_compat_and_judge_invalidation(tmp_path):
     }, allow_unicode=True), encoding="utf-8")
 
     cfg_disabled = _cfg(model="claude-haiku-5-5", llm_thinking="disabled")
-    # 기존 20261210/20261211 캐시 형식(llm_thinking 필드 없음, legacy fingerprint, 4지표만 존재)
-    legacy_entry = {
+    # 4지표만 잰 저장본
+    saved_entry = {
         "key": "main:Q-OK-1",
         "id": "Q-OK-1",
         "behavior": "answer_with_citation",
-        "fingerprint": eval_ragas.legacy_record_fingerprint(rec1, cfg_disabled),
+        "fingerprint": eval_ragas.record_fingerprint(rec1, cfg_disabled, answer_points=[secret_pt, "두번째포인트"]),
         "scores": {
             "faithfulness": 0.9,
             "answer_relevancy": 0.8,
@@ -356,7 +360,7 @@ def test_incremental_cache_merge_legacy_compat_and_judge_invalidation(tmp_path):
         },
         "error": None,
     }
-    cache.write_text(json.dumps(legacy_entry, ensure_ascii=False) + "\n", encoding="utf-8")
+    cache.write_text(json.dumps(saved_entry, ensure_ascii=False) + "\n", encoding="utf-8")
 
     seen_calls: list[tuple[str, tuple[str, ...]]] = []
 
@@ -442,15 +446,15 @@ def test_failed_new_metric_does_not_write_zero_or_poison_cache(tmp_path):
     inp.write_text(json.dumps(rec1, ensure_ascii=False) + "\n", encoding="utf-8")
 
     cfg = _cfg(model="claude-haiku-5-5", llm_thinking="disabled")
-    legacy_entry = {
+    saved_entry = {
         "key": "main:Q-FAIL-1",
         "id": "Q-FAIL-1",
         "behavior": "answer_with_citation",
-        "fingerprint": eval_ragas.legacy_record_fingerprint(rec1, cfg),
+        "fingerprint": eval_ragas.record_fingerprint(rec1, cfg, answer_points=["포인트1", "포인트2"]),
         "scores": {"faithfulness": 0.9, "answer_relevancy": 0.8, "context_precision": 1.0, "context_recall": 0.7},
         "error": None,
     }
-    cache_before = json.dumps(legacy_entry, ensure_ascii=False) + "\n"
+    cache_before = json.dumps(saved_entry, ensure_ascii=False) + "\n"
     cache.write_text(cache_before, encoding="utf-8")
 
     async def failing_scorer(rec, needed_metrics):
@@ -471,6 +475,96 @@ def test_failed_new_metric_does_not_write_zero_or_poison_cache(tmp_path):
     assert s["items"][0]["scores"]["faithfulness"] == 0.9
     # 실패 항목은 캐시에 추가되지 않아 기존 캐시 파일 불변
     assert cache.read_text(encoding="utf-8") == cache_before
+
+
+def test_a_question_that_kept_the_answer_of_off_keeps_its_score(tmp_path):
+    """넘긴 글과 답이 끔과 같으면 끔의 점수와 까닭을 그대로 쓰고, 이 조건의 저장본에도 적음. 하나라도 다르면 다시 채점."""
+    called = []
+
+    async def scorer(rec, needed):
+        called.append(rec["id"])
+        return {"faithfulness": 0.5 + len(called) / 10, "reasons": {"faithfulness": [{"verdict": 1, "reason": "근거에 있음"}]}}
+
+    def score(name, records, **more):
+        path = tmp_path / f"{name}.answers.jsonl"
+        path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8")
+        summary = asyncio.run(eval_ragas.evaluate_file(path, tmp_path / f"{name}.json", cache_path=tmp_path / f"{name}.jsonl", metrics="faithfulness", cfg=_cfg(), scorer=scorer, concurrency=1, **more))
+        assert "근거에 있음" not in (tmp_path / f"{name}.json").read_text(encoding="utf-8")
+        return {i["id"]: i["scores"]["faithfulness"] for i in summary["items"]}, [json.loads(line) for line in (tmp_path / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()]
+    off, _ = score("off", [_record("Q1"), _record("Q2")])
+    flat, saved = score("flat", [_record("Q1"), _record("Q2", contexts=["다른 조각"])], base_cache=tmp_path / "off.jsonl")
+    assert called == ["Q1", "Q2", "Q2"] and flat["Q1"] == off["Q1"] and flat["Q2"] != off["Q2"]
+    assert {e["id"]: bool(e.get("reused")) for e in saved} == {"Q1": True, "Q2": False} and all(e["reasons"]["faithfulness"] for e in saved)
+
+
+def test_the_words_of_the_judge_are_kept_as_json_or_as_they_are():
+    assert eval_ragas.judged('```json\n{"verdict": 1}\n```') == eval_ragas.judged('{"verdict": 1}') == {"verdict": 1}
+    assert eval_ragas.judged("모르겠음") == "모르겠음"
+
+
+class TestTheRealJudge(unittest.TestCase):
+    """tools/eval-venv 에서 실제 ragas · langchain-anthropic 으로: 보내는 요청의 칸과 남는 까닭. 서버는 이 컴퓨터의 가짜."""
+
+    def test_requests_fit_a_model_that_always_thinks_and_reasons_are_kept(self):
+        try:
+            import langchain_anthropic  # noqa: F401
+            import ragas  # noqa: F401
+        except ImportError:
+            self.skipTest("ragas 미설치 환경(CI)")
+        import os
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from unittest import mock
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append(body)
+                prompt = json.dumps(body["messages"], ensure_ascii=False)
+                if "strict factual evaluator" in prompt:
+                    text = {"results": [{"index": 0, "reason": "답에 있음", "covered": True}]}
+                elif "classifications" in prompt:
+                    text = {"classifications": [{"statement": "s", "reason": "조각에 있음", "attributed": 1}]}
+                elif "NLIStatementOutput" in prompt or "judge the faithfulness" in prompt:
+                    text = {"statements": [{"statement": "s", "reason": "조각에 있음", "verdict": 1}]}
+                else:
+                    text = {"statements": ["s"]}
+                out = json.dumps({"id": "m", "type": "message", "role": "assistant", "model": body["model"], "stop_reason": "end_turn", "stop_sequence": None,
+                                  "usage": {"input_tokens": 1, "output_tokens": 1},
+                                  "content": [{"type": "thinking", "thinking": "", "signature": "x"}, {"type": "text", "text": json.dumps(text, ensure_ascii=False)}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *args):
+                pass
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        metrics = ("faithfulness", "context_recall", "answer_point_coverage")
+
+        async def go():
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_URL": f"http://127.0.0.1:{server.server_port}", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}", "RAGAS_DO_NOT_TRACK": "true"}):
+                score, close = eval_ragas._build_live_scorer(_cfg(model="claude-sonnet-5-6", llm_thinking=""))
+                try:
+                    return await score(_record(), metrics)
+                finally:
+                    await close()
+        try:
+            out = asyncio.run(go())
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertEqual([out[m] for m in metrics], [1.0, 1.0, 1.0])
+        self.assertEqual(out["reasons"]["answer_point_coverage"][0]["results"][0]["reason"], "답에 있음")
+        self.assertEqual(out["reasons"]["faithfulness"][1]["statements"][0]["reason"], "조각에 있음")
+        self.assertEqual(out["reasons"]["context_recall"][0]["classifications"][0]["attributed"], 1)
+        self.assertEqual(len(seen), 4)
+        for body in seen:  # 온도 · 강제 도구 · 생각 끄기는 claude-sonnet-5-6 이 400 으로 거절함
+            self.assertFalse(body.keys() & {"temperature", "top_p", "top_k", "tool_choice", "tools", "thinking"})
+            self.assertEqual((body["model"], body["max_tokens"], body["messages"][-1]["role"]), ("claude-sonnet-5-6", 16000, "user"))
 
 
 class TestRealRagasFactualCorrectness(unittest.TestCase):

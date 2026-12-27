@@ -5,6 +5,7 @@ import asyncio
 import json
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 
@@ -14,7 +15,7 @@ import yaml
 import eval_retrieval
 from rag_api.knowledge_engine import term_stats
 from rag_shared.tokenize import load_dictionary
-from test_qa import FakeEngine, chunk, result
+from test_qa import DEPTS, QA_DEPTS, FakeEngine, chunk, result
 
 
 def _row(
@@ -86,16 +87,17 @@ def test_deterministic_metrics_formulas_and_unreachable_reasons():
         "invalid_laws": 0,
         "law_valid_rate": None,
     }
-    # TP=2, FP=1, FN=1, answered=2 (Q1, Q2)
+    # 거절은 근거 없는 질문만(TP=2, FN=0), 열람 차단은 따로. 답해야 하는 것은 질문자가 볼 수 있는 Q1 · Q2(FP=1)
     assert metrics["abstention"] == {
         "tp": 2,
         "fp": 1,
-        "fn": 1,
+        "fn": 0,
         "precision": round(2 / 3, 6),
-        "recall": round(2 / 3, 6),
-        "f1": round(2 / 3, 6),
-        "far": round(1 / 3, 6),
+        "recall": 1.0,
+        "f1": 0.8,
+        "far": 0.0,
         "frr": 0.5,
+        "acl_block": {"n": 1, "blocked": 0},
     }
     # evaluated=5 (Q1, Q2, Q-BENCH, Q-ACL-UNREACH, Q-OTHER-UNREACH), reachable=2 (Q1, Q2)
     assert metrics["unreachable_metrics"] == {
@@ -153,8 +155,8 @@ def test_temporal_validity_laws_against_refined_law_meta(tmp_path):
     assert tv["law_valid_rate"] == 0.2
 
 
-def test_snapshot_says_which_laws_were_in_force_in_the_searched_db():
-    """동기화로 들어온 판은 정제본 파일에 없음: 스냅샷이 적은 것을 따름."""
+def test_trace_says_which_laws_were_in_force_in_the_searched_db():
+    """동기화로 들어온 판은 정제본 파일에 없음: 찾은 과정에 적은 것을 따름."""
     law = {"doc_code": "LAW-API-001872", "law_version": "20261210-285281", "effective_from": "2026-12-10"}
     related = {"Q1": [law | {"in_force": True}, law | {"in_force": False}, law]}
     m = eval_retrieval.compute_deterministic_metrics([_row("Q1")], meta=_meta(), related_laws=related, law_meta={}, today=date(2026, 12, 11))
@@ -184,20 +186,17 @@ def test_recompute_file_and_cli_backwards_compatible(tmp_path):
         ],
     }), encoding="utf-8")
 
-    snap_json = tmp_path / "snapshot.json"
-    snap_json.write_text(json.dumps({
-        "today": "2026-12-11",
-        "questions": [{"id": "Q1", "related_laws": [{"doc_code": "LAW-1", "law_version": "v1.0", "effective_from": "2025-05-01"}]}],
-    }), encoding="utf-8")
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text(json.dumps({"today": "2026-12-11", "id": "Q1", "related_laws": [{"doc_code": "LAW-1", "law_version": "v1.0", "effective_from": "2025-05-01"}]}) + "\n", encoding="utf-8")
 
-    # 스냅샷 없이: law_valid_rate=None
+    # 찾은 과정 없이: law_valid_rate=None
     no_snap = eval_retrieval.recompute_file(eval_json, data_dir=data_dir)
     assert no_snap["temporal_validity"]["law_collected"] is False
     assert no_snap["temporal_validity"]["law_valid_rate"] is None
     assert no_snap["unreachable_metrics"]["by_reason"] == {"benchmark_pack": 1, "acl_hidden": 0, "other": 0}
 
-    # 스냅샷 포함: law_valid_rate=1.0
-    with_snap = eval_retrieval.recompute_file(eval_json, data_dir=data_dir, snapshot_path=snap_json)
+    # 찾은 과정 포함: law_valid_rate=1.0
+    with_snap = eval_retrieval.recompute_file(eval_json, data_dir=data_dir, trace_path=trace)
     assert with_snap["temporal_validity"]["law_collected"] is True
     assert with_snap["temporal_validity"]["law_valid_rate"] == 1.0
 
@@ -209,7 +208,7 @@ def test_recompute_file_and_cli_backwards_compatible(tmp_path):
         env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     script = str(eval_retrieval.REPO / "scripts" / "eval_retrieval.py")
     proc = subprocess.run(
-        [sys.executable, script, "--recompute", str(eval_json), "--data-dir", str(data_dir), "--snapshot", str(snap_json)],
+        [sys.executable, script, "--recompute", str(eval_json), "--data-dir", str(data_dir), "--trace", str(trace)],
         capture_output=True, text=True, check=True,
         env=env,
     )
@@ -235,6 +234,10 @@ def test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypa
         async def fetchval(self, sql):
             return "20000"
 
+        @asynccontextmanager
+        async def acquire(self):
+            yield None
+
         async def close(self):
             pass
 
@@ -244,6 +247,10 @@ def test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypa
     load_dictionary([], "v1.0")
     monkeypatch.setattr(term_stats, "_current", term_stats.TermStats(100, {}))
     monkeypatch.setattr(eval_retrieval, "open_engine", open_engine)
+
+    async def load(conn, pack):
+        return DEPTS, QA_DEPTS
+    monkeypatch.setattr(eval_retrieval.departments, "load", load)
 
     async def nothing_saved(path, database_url):
         return eval_retrieval.company_settings(path)
@@ -257,3 +264,31 @@ def test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypa
     asyncio.run(eval_retrieval.main(out, today=date(2026, 12, 26)))
     changed = json.loads(out.read_text(encoding="utf-8"))["config"]
     assert {k for k in config if changed[k] != config[k]} - {"started_at", "finished_at"} == {"golden_sha"}
+
+
+def test_the_score_of_a_question_comes_from_the_way_the_server_searches():
+    row = {"recall5": 0.5, "graph_recall5": 1.0, "insufficient": True, "graph_insufficient": False}
+    assert [eval_retrieval.served(row | {"procedure": p}, name) for p in (True, False) for name in ("recall5", "insufficient")] == [1.0, False, 0.5, True]
+
+
+def test_every_chunk_says_what_each_channel_gave_it():
+    """채널마다의 몫을 더하면 엔진의 RRF 와 같음. 넓힌 낱말과 대표 사규는 합친 결과에 순위가 남지 않음."""
+    from fakes import tuned
+    from readers import default_reader
+    from test_engine import D1, HR, SEVEN, FakePorts, row, use_dictionary
+
+    from rag_api.knowledge_engine.types import RetrievalQuery
+    from rag_shared.policy.protection import Gate
+    use_dictionary(SEVEN, "v1.0:7")
+    ports = FakePorts([row("K", bm25=2.0), row("B", bm25=1.0)], [row("B", distance=0.2)], [row("R", bm25=0.5)])
+    tuning = tuned(expansion__mode="hierarchical")
+    with eval_retrieval.lanes_seen() as lanes:
+        res = asyncio.run(ports.engine().retrieve(RetrievalQuery("공통약어 연봉", gate=Gate.READ, tuning=tuning), default_reader(HR), today=D1))
+    traced = eval_retrieval.trace_chunks(res, lanes, tuning, ["B"], ["B"])
+    assert lanes["expansion"] and lanes["related_documents"] and not lanes["graph"]
+    assert {c["chunk_id"] for c in traced} == {"K", "B", "R"}
+    assert all(sum(at["share"] for at in c["lanes"].values()) == pytest.approx(c["rrf"], abs=1e-7) for c in traced)
+    b = next(c for c in traced if c["chunk_id"] == "B")
+    assert b["lanes"]["vector"] == {"rank": 1, "score": 0.8, "share": round(1 / 61, 8)} and b["lanes"]["keyword"]["rank"] == 2 and b["sent"] == 1
+    from rag_api.knowledge_engine import engine
+    assert engine.fuse.__module__ == "rag_api.knowledge_engine.engine"  # 끝나면 되돌림

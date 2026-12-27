@@ -119,7 +119,7 @@ def kind_of(payload) -> str:
 
 
 def official_metrics(kind: str, payload: dict) -> dict[str, float | None]:
-    """3.1 의 점수 이름으로 한 번 더 적음. 재지 않는 것(benchmark 분리 · 법령 누출 · 원점수 노출)은 적지 않음."""
+    """3.1 의 점수 이름으로 한 번 더 적음. 재지 않는 것(법령 누출 · 원점수 노출)은 적지 않음."""
     if kind == "ragas":
         return {}
     summary = payload["summary"]
@@ -129,10 +129,13 @@ def official_metrics(kind: str, payload: dict) -> dict[str, float | None]:
         return {"acl_violation_count": summary["must"]["leaks"],
                 "negative_reject_rate": negative["correct"] / negative["n"] if negative["n"] else None,
                 "negative_question_count": negative["n"]}
-    negative = [q["insufficient"] for q in payload["questions"] if q["category"] == "insufficient_evidence"]
+    negative = [q["graph_insufficient"] if q.get("procedure") else q["insufficient"] for q in payload["questions"] if q["category"] == "insufficient_evidence"]
+    # 앞서 잰 결과에는 서버가 고르는 길(`served`)과 핵심 · 벤치마크의 나눔이 없음
+    split = summary.get("served") or {"core": {"n": summary["reachable"]} | summary["hybrid"]["reachable"], "benchmark": {"recall5": None}}
     return {
-        "core_recall_at_5": summary["hybrid"]["reachable"]["recall5"],
-        "core_question_count": summary["reachable"],  # 질문자가 정답 문서를 모두 볼 수 있는 문항. 3.1 의 핵심 113건이 아님
+        "core_recall_at_5": split["core"]["recall5"],
+        "core_question_count": split["core"]["n"],  # 핵심 가운데 정답이 있고 질문자가 모두 볼 수 있는 문항
+        "benchmark_split_recall_at_5": split["benchmark"]["recall5"],
         "acl_violation_count": summary["leaks"],
         "negative_reject_rate": sum(negative) / len(negative) if negative else None,
         "negative_question_count": len(negative),
