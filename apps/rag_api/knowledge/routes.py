@@ -8,9 +8,10 @@ from rag_api.adapters.rest.admin_ontology import _no_store
 from rag_api.adapters.rest.deps import _FEATURE_403, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_block, request_features, require_feature
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import trace_id
-from rag_api.knowledge import pairs, relations
+from rag_api.contracts.conflict_candidates import CandidateDecisionResponse, ConflictCandidateListResponse, ConflictCandidateResponse
+from rag_api.knowledge import candidates, pairs, relations
 from rag_api.knowledge.access import Keeper
-from rag_api.knowledge.contracts import (ConflictCreateRequest, ConflictListQuery, ConflictListResponse, ConflictResponse, ConflictUpdateRequest, NoteRequest,
+from rag_api.knowledge.contracts import (CandidateApproveRequest, CandidateListQuery, ConflictCreateRequest, ConflictListQuery, ConflictListResponse, ConflictResponse, ConflictUpdateRequest, NoteRequest,
                                          ReasonRequest, RelationListQuery, RelationListResponse, RelationResponse, RestoreRequest)
 from rag_api.settings.display import request_display
 from rag_shared.audit import client_ip
@@ -20,10 +21,12 @@ from rag_shared.policy_settings import request_reader
 
 router = APIRouter(dependencies=[Depends(_no_store)])
 RELATIONS, CONFLICTS = "/ontology/relations", "/conflicts"
+CANDIDATES = CONFLICTS + "/candidates"
 _WRITE_503 = "SERVICE_UNAVAILABLE: DB 장애, 또는 관계를 고치는 권한이 아직 서버 DB 에 없음"
 _READ = {401: None, 403: _FEATURE_403, 422: None, 500: None, 503: None}
 _PAIR_403 = _FEATURE_403 + " · 두 문서의 소관을 모두 맡지 않은 사람이 우선순위를 정함"
 _PAIR_404 = "NOT_FOUND: 없는 쌍(볼 수 없거나 A급인 문서가 든 쌍, 맡지 않은 쌍 포함)"
+_CANDIDATE_404 = "NOT_FOUND: 없는 후보(볼 수 없거나 A급이거나 지난 판이 된 문서가 든 후보, 맡지 않은 후보 포함)"
 _RELATION_404 = "NOT_FOUND: 없는 관계(볼 수 없는 문서의 관계 포함)"
 
 
@@ -69,6 +72,27 @@ async def admin_restore_relation(assertion_id: UUID, keeper: RelationKeeper, bod
 @router.get(CONFLICTS, summary="규정 충돌 쌍 목록", responses=_reads())
 async def admin_list_conflicts(query: Annotated[ConflictListQuery, Query()], keeper: PairKeeper) -> ConflictListResponse:
     return await pairs.list_conflicts(keeper, query)
+
+
+@router.get(CANDIDATES, summary="올릴 때 찾은 충돌 후보 목록", responses=_reads())
+async def admin_list_conflict_candidates(query: Annotated[CandidateListQuery, Query()], keeper: PairKeeper) -> ConflictCandidateListResponse:
+    return await candidates.list_candidates(keeper, query)
+
+
+@router.get(CANDIDATES + "/{task_id}", summary="충돌 후보의 두 조항", responses=_reads() | error_responses({404: _CANDIDATE_404}))
+async def admin_get_conflict_candidate(task_id: UUID, keeper: PairKeeper) -> ConflictCandidateResponse:
+    return await candidates.get_candidate(keeper, task_id)
+
+
+@router.post(CANDIDATES + "/{task_id}/approve", summary="충돌 맞음: 쌍으로 등록",
+             responses=_writes("CONFLICT: 이미 답함(CANDIDATE_DECIDED) · 올린 판이 아직 검수 대기(NOT_PUBLISHED) · 이미 등록한 쌍(CONFLICT_EXISTS)", _CANDIDATE_404, forbidden=_PAIR_403))
+async def admin_approve_conflict_candidate(task_id: UUID, keeper: PairKeeper, body: CandidateApproveRequest | None = None) -> ConflictResponse:
+    return await candidates.approve_candidate(keeper, task_id, body or CandidateApproveRequest())
+
+
+@router.post(CANDIDATES + "/{task_id}/reject", summary="충돌 아님", responses=_writes("CONFLICT: 이미 답함(CANDIDATE_DECIDED)", _CANDIDATE_404))
+async def admin_reject_conflict_candidate(task_id: UUID, keeper: PairKeeper, body: NoteRequest | None = None) -> CandidateDecisionResponse:
+    return await candidates.reject_candidate(keeper, task_id, body.note if body else None)
 
 
 @router.post(CONFLICTS, summary="규정 충돌 쌍 등록", status_code=201, responses=_writes("CONFLICT: 이미 등록한 쌍(CONFLICT_EXISTS)", None, ok=201, forbidden=_PAIR_403))

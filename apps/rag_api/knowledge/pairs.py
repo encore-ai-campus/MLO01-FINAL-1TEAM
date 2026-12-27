@@ -90,7 +90,7 @@ async def _read(conn, keeper: Keeper, filters: Sql, tail: Sql = Sql("")) -> list
     today, view = today_kst(), keeper.who.view
     if keeper.depts != "all":
         filters += Sql(" AND (da.dept_owner = ANY($?::text[]) OR db.dept_owner = ANY($?::text[]))", (list(keeper.depts), list(keeper.depts)))
-    sql, args = render(CONFLICT_PAIRS_SQL, doc_a=_document("da"), doc_b=_document("db"), current_a=current_predicate(today, "da", "va"), current_b=current_predicate(today, "db", "vb"), task_seen=seen_sql(keeper, today),
+    sql, args = render(CONFLICT_PAIRS_SQL, doc_a=_document("da"), doc_b=_document("db"), current_a=current_predicate(today, "da", "va"), current_b=current_predicate(today, "db", "vb"), task_seen=seen_sql(view, keeper.depts, today),
                        seen_a=view_sql(view, "da") + Sql(" AND ") + derivable_sql("da"), seen_b=view_sql(view, "db") + Sql(" AND ") + derivable_sql("db"),
                        filters=filters, tail=tail)
     return [{**dict(row), "pair": _pair(row)} for row in await conn.fetch(sql, *args)]
@@ -112,7 +112,7 @@ async def _one(conn, keeper: Keeper, conflict_id: UUID) -> dict:
     return rows[0]
 
 
-async def _response(conn, keeper: Keeper, conflict_id: UUID, warnings: Sequence[str] = ()) -> ConflictResponse:
+async def response(conn, keeper: Keeper, conflict_id: UUID, warnings: Sequence[str] = ()) -> ConflictResponse:
     row = await _one(conn, keeper, conflict_id)
     pair = row["pair"]
     undecided = ["PRIORITY_UNDECIDED"] if pair.priority is None and rule_on(pair, keeper.policy.default).kind == "ask_owner" else []
@@ -233,7 +233,7 @@ async def register(conn, keeper: Keeper, body: ConflictCreateRequest, reason: st
 async def create_conflict(keeper: Keeper, body: ConflictCreateRequest) -> ConflictResponse:
     reason, warnings = keeper.checked(body.reason)
     async with keeper.writing() as conn:
-        return await _response(conn, keeper, await register(conn, keeper, body, reason), warnings)
+        return await response(conn, keeper, await register(conn, keeper, body, reason), warnings)
 
 
 async def _locked(conn, keeper: Keeper, conflict_id: UUID) -> dict:
@@ -267,7 +267,7 @@ async def update_conflict(keeper: Keeper, conflict_id: UUID, body: ConflictUpdat
             pair = _with_priority(pair.sides, pair.clauses, body)
         _check_keeper(keeper, pair.sides, sets_priority=(pair.priority, pair.priority_doc_id) != (row["pair"].priority, row["pair"].priority_doc_id))
         await _still_holds(conn, keeper, row, pair, reason)
-        return await _response(conn, keeper, conflict_id, warnings)
+        return await response(conn, keeper, conflict_id, warnings)
 
 
 async def confirm_conflict(keeper: Keeper, conflict_id: UUID, note: str | None) -> ConflictResponse:
@@ -275,7 +275,7 @@ async def confirm_conflict(keeper: Keeper, conflict_id: UUID, note: str | None) 
     async with keeper.writing() as conn:
         row = await _locked(conn, keeper, conflict_id)
         await _still_holds(conn, keeper, row, row["pair"], note)
-        return await _response(conn, keeper, conflict_id, warnings)
+        return await response(conn, keeper, conflict_id, warnings)
 
 
 async def revoke_conflict(keeper: Keeper, conflict_id: UUID, reason: str) -> ConflictResponse:
@@ -283,4 +283,4 @@ async def revoke_conflict(keeper: Keeper, conflict_id: UUID, reason: str) -> Con
     async with keeper.writing() as conn:
         await _locked(conn, keeper, conflict_id)
         await apply_revoke(conn, keeper, conflict_id, reason)
-        return await _response(conn, keeper, conflict_id, warnings)
+        return await response(conn, keeper, conflict_id, warnings)

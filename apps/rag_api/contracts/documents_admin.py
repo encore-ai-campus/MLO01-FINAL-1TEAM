@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool
 
 from rag_api.contracts.common import DocTypeOut, PgText
+from rag_api.contracts.conflict_candidates import CONFLICTS_NOTE, ConflictCandidateDetail
 from rag_api.shared.reasons import normalize_reason
 from rag_shared.errors import ErrorDetail
 from rag_shared.policy_settings.document_permissions import ManageAction
@@ -235,6 +236,8 @@ class VersionDiffResponse(BaseModel):
     target: DiffVersionRef
     frontmatter: DiffFrontmatter
     hunks: list[DiffHunk]
+    conflicts: list[ConflictCandidateDetail]  # 숫자가 다른 조항. 상대 문서를 볼 수 있는 것만
+    conflicts_note: str = CONFLICTS_NOTE
     trace_id: str
 
 

@@ -1,4 +1,4 @@
-"""관계 · 충돌 쌍 · 충돌 후보의 요청과 응답."""
+"""관계 · 충돌 쌍의 요청과 응답, 충돌 후보의 요청(응답은 `contracts/conflict_candidates.py`)."""
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
@@ -99,6 +99,20 @@ class PairTerms(_Request):
 class ConflictCreateRequest(PairTerms):
     doc_ids: Annotated[list[DocId], Field(min_length=2, max_length=2)]
     priority: PairPriority = "setting"
+
+
+class CandidateApproveRequest(PairTerms):
+    """`clauses` 를 안 보내면 찾은 두 줄이 든 조."""
+    priority: PairPriority = "setting"
+
+
+class CandidateListQuery(_Request):
+    doc_id: DocId | None = None
+    limit: PageLimit
+    cursor: PgText | None = None
+
+    def page(self) -> str:
+        return "conflict-candidates"
 
 
 class ConflictUpdateRequest(PairTerms):

@@ -26,7 +26,9 @@ SCREENS = {
     "edit_dept_questions": [("PUT", "/admin/v1/departments/NONE/ojt-questions")],
     "edit_public_questions": [("PUT", "/admin/v1/ojt/public-questions")],
     "review_knowledge": [("GET", "/admin/v1/conflicts"), ("POST", "/admin/v1/conflicts"), ("PATCH", f"/admin/v1/conflicts/{USERS[0]}"), ("POST", f"/admin/v1/conflicts/{USERS[0]}/confirm"),
-                         ("POST", f"/admin/v1/conflicts/{USERS[0]}/revoke")],
+                         ("POST", f"/admin/v1/conflicts/{USERS[0]}/revoke"),
+                         ("GET", "/admin/v1/conflicts/candidates"), ("GET", f"/admin/v1/conflicts/candidates/{USERS[0]}"), ("POST", f"/admin/v1/conflicts/candidates/{USERS[0]}/approve"),
+                         ("POST", f"/admin/v1/conflicts/candidates/{USERS[0]}/reject")],
     "manage_departments": [],
 }
 RULES = {

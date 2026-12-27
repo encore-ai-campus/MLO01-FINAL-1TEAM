@@ -16,6 +16,7 @@ from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader
 
 log = logging.getLogger(__name__)
+Depts = Literal["all"] | tuple[str, ...]
 CONFLICTS_WITH = "conflictsWith"
 # 관계 · 할 일의 행보다 먼저, 늘 같은 차례로. 열람 값이나 판을 바꾸는 요청과 겹치면 한쪽이 기다림
 DOCUMENT_LOCK_SQL = 'SELECT FROM document WHERE doc_id = ANY($1::text[]) ORDER BY doc_id COLLATE "C" FOR SHARE'
@@ -30,7 +31,7 @@ class Keeper:
     ip: str | None
     pii_block: Collection[str]
     policy: Policy  # 충돌 쌍의 기본 우선순위와 글
-    depts: Literal["all"] | tuple[str, ...] = "all"
+    depts: Depts = "all"
 
     @property
     def ctx(self) -> AuthContext:

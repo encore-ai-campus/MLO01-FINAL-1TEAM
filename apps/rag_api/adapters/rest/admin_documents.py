@@ -37,6 +37,7 @@ from rag_api.contracts.documents_admin import (
 )
 from rag_api.documents import admin as documents_admin
 from rag_api.documents.admin import Access
+from rag_api.settings.display import request_display
 from rag_shared.errors import error_responses
 from rag_shared.policy.permission import Action
 
@@ -101,7 +102,7 @@ async def admin_get_document(request: Request, response: Response, doc_id: DocId
             })
 async def admin_get_version_diff(request: Request, response: Response, doc_id: DocIdPath, version_id: UUID,
                                  who: DocReader) -> VersionDiffResponse:
-    result = await documents_admin.get_version_diff(request.app.state.pool, doc_id, version_id, who)
+    result = await documents_admin.get_version_diff(request.app.state.pool, doc_id, version_id, who, request_display(request).departments)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 

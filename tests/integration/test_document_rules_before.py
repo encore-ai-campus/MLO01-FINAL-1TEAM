@@ -6,7 +6,8 @@
 문서를 관리하고 검수하던 20줄과 부서 관리자의 목록 SQL(19차 39줄), 부서 관리자의 존재 공개(22차 78줄), 볼 수 없는 문서를 번호로 연 96줄의 감사와 번호로 읽는 SQL 글(서비스 기획서 v2.0 46줄, 응답은 그대로),
 반려 · 내리기 · 확인이 할 일을 닫고 검수 표시를 다시 세는 SQL 글(경계 계약 4.16, 서비스 기획서 v2.0 137줄. 응답 · 감사는 그대로),
 판을 읽는 SQL 글에 접수(`source_intake_id`)가 더해진 것(서비스 기획서 v2.0 55줄. 회사가 올린 문서로 넣어 응답 · 감사는 그대로),
-문서 상세 26줄에 감사의 분기를 읽는 SQL 하나가 더해진 것(떼어 낸 분기의 반려를 밀려난 것과 가름. 응답 · 감사는 그대로).
+문서 상세 26줄에 감사의 분기를 읽는 SQL 하나가 더해진 것(떼어 낸 분기의 반려를 밀려난 것과 가름. 응답 · 감사는 그대로),
+변경점 13줄에 충돌 후보를 읽는 SQL 하나, A급을 내리는 4줄에 꺼진 충돌 쌍을 읽는 SQL 하나가 더해진 것(사용자 12-28. 응답의 다른 칸 · 감사는 그대로).
 """
 import asyncio
 import hashlib
@@ -189,9 +190,9 @@ def compared(calls: list) -> list:
 
 
 def old_keys(body):
-    """모으기 전에는 없던 칸(`allowed_actions`)을 뺀 응답."""
+    """모으기 전에는 없던 칸(`allowed_actions`, 변경점의 충돌 후보)을 뺀 응답."""
     if isinstance(body, dict):
-        return {k: old_keys(v) for k, v in body.items() if k != "allowed_actions"}
+        return {k: old_keys(v) for k, v in body.items() if k not in ("allowed_actions", "conflicts", "conflicts_note")}
     return [old_keys(v) for v in body] if isinstance(body, list) else body
 
 

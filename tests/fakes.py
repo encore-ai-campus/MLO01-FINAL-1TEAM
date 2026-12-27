@@ -21,7 +21,7 @@ from rag_shared.policy_settings.search_tuning import SearchTuning
 
 def settings_snapshot(**values) -> SimpleNamespace:
     """손으로 만든 설정 스냅샷: 정책 키는 모두 기본값이고 `values` 만 바꿈(정책 키를 더해도 시험을 고치지 않게)."""
-    return SimpleNamespace(**{"active_pack": "it_service", **DEFAULTS, **values})
+    return SimpleNamespace(**{"active_pack": "it_service", "departments": {}, **DEFAULTS, **values})
 
 
 def limited(**values) -> SimpleNamespace:
