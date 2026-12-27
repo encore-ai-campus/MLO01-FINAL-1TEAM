@@ -26,8 +26,12 @@ def test_grade_pairs_match_before():
 
 
 def test_checked_departments_match_before(monkeypatch):
+    """보낸 칸이 지금 값과 다를 때 묻는 부서는 전과 같음. 같은 값을 다시 보내면 묻지 않음(이미 든 부서는 꺼졌어도 됨).
+    고정 파일의 A · X 등급은 용어에 없는 등급이라 뺌."""
     for case in BEFORE["check_depts"]:
         level, sent = case["input"]
+        if level not in get_args(ConceptLevel):
+            continue
         seen = []
 
         async def active_codes(_conn, codes):
@@ -35,8 +39,11 @@ def test_checked_departments_match_before(monkeypatch):
             return set(codes)
 
         monkeypatch.setattr(ontology_admin.dept_store, "active_codes", active_codes)
-        row = {"dept_owner": "FIN", "security_level": level, "allowed_depts": ["HR"]}
-        asyncio.run(ontology_admin._check_depts(None, row, set(sent)))
+        row = {"dept_owner": "FIN", "security_level": level, "allowed_depts": {"C": ["ALL_EMP"], "D": ["PUBLIC"]}.get(level, ["HR"])}
+        before = {"dept_owner": "OPS"} if "dept_owner" in sent else {"allowed_depts": ["SLS"]} if sent != ["description"] else {}
+        asyncio.run(ontology_admin._check_depts(None, row | before, row))
+        assert seen == case["output"], case["input"]
+        asyncio.run(ontology_admin._check_depts(None, row, row))
         assert seen == case["output"], case["input"]
 
 
