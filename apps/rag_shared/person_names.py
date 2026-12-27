@@ -19,6 +19,7 @@ _PHRASE = re.compile(rf"[^{SURNAMES}].*[의해한는된할]")  # 직함 앞의 �
 AFTER_TITLE = NOT_NAMES | frozenset("이상 이하 이내 이외 이후 제외 전원 임금 성과급 지급 인상 한도 구간 기간 연간 기준표".split())
 _NAME_AFTER_ROLE = re.compile(rf"(?:성명|성함|이름|근로자|직원|사원|피고용인)[\s*_]*[:：]?[\s*_]*({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `근로자 홍길동(이하 “을”)`
 _HONORIFIC = re.compile(r"(?<![가-힣])[가-힣]{2,4}\s?(?:씨|님|귀하)(?:(?![가-힣])|(?=[의은는이가을를께도와과에]))")
+_BARE_NAME = re.compile(r"(?<![가-힣\d])([가-힣]{3})(?<![은이가인한시상성서용형기을를만다고하나지])(?:은|는|이|가|의|을|를|에게|께)?(?![가-힣])")
 _LABELLED_NAME = re.compile(rf"(?:성명|성함|이름)[\s*_]*[:：][\s*_]*({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `성명: 홍길동`
 
 # --- 표의 칸 ---
@@ -85,6 +86,11 @@ def is_about_a_person(sentence: str) -> bool:
     if introduces_a_person(sentence) or _HONORIFIC.search(sentence) is not None:
         return True
     return any(is_clear_name(name, name) and _without_particle(name) not in AFTER_TITLE for name in named)
+
+
+def has_a_bare_name(sentence: str) -> bool:
+    """직함 없이 이름만: `홍길동은 월 300만 원에`. 흔한 뒷말로 끝나는 것(`인정한` · `기준은`)은 이름으로 보지 않음."""
+    return any(is_clear_name(m[1], m[1]) for m in _BARE_NAME.finditer(sentence))
 
 
 def _without_particle(word: str) -> str:

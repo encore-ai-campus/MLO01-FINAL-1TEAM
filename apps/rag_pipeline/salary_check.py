@@ -27,9 +27,8 @@ async def versions_with_pay(conn) -> AsyncIterator[tuple[str, str, str, str]]:
     """(문서 번호, 판, 현행인지, 급여가 남았는지 확인할 것인지)."""
     after = UUID(int=0)
     while rows := await conn.fetch(NEXT_SQL, after, PAGE):
-        for row in rows:
-            if found := _found(row):
-                yield row["doc_id"], row["doc_version"], "현행" if row["is_current"] else "지난 판이나 대기 판", found
+        for row, found in ((row, found) for row in rows if (found := _found(row))):
+            yield row["doc_id"], row["doc_version"], "현행" if row["is_current"] else "지난 판이나 대기 판", found
         after = rows[-1]["version_id"]
 
 

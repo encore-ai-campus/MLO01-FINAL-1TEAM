@@ -146,8 +146,9 @@ def _is_clear_name(cell: _Cell) -> bool:
     if len(cell.text) > _CELL_READ_MAX:
         return False
     text = cell.text.strip(" *")
-    in_unit = _IN_UNIT.fullmatch(text)
-    return is_clear_name(cell.label, text) or (in_unit is not None and is_clear_name(in_unit[1], in_unit[1]))
+    if in_unit := _IN_UNIT.fullmatch(text):
+        return is_clear_name(in_unit[1], in_unit[1])
+    return is_clear_name(cell.label, text)
 
 
 def _names_people(rows: _Rows) -> bool:
@@ -178,7 +179,9 @@ def _holds_people(column: Sequence[_Cell]) -> bool:
 
 def _names_beside(row: Sequence[_Cell]) -> bool:
     """이름표의 바로 오른쪽에 이름: `이름 | 홍길동`."""
-    return any((_is_label(label, _NAME_LABELS) and _is_name(value)) or (_is_label(label, _MAYBE_PERSON) and _is_clear_name(value)) for label, value in pairwise(row))
+    pairs = [*pairwise(row)]
+    by_name = any(_is_name(value) for label, value in pairs if _is_label(label, _NAME_LABELS))
+    return by_name or any(_is_clear_name(value) for label, value in pairs if _is_label(label, _MAYBE_PERSON))
 
 
 def _is_total(row: Sequence[_Cell]) -> bool:
@@ -203,7 +206,7 @@ def _is_one_persons(table: _Table, near: Sequence[str], before: _Table | None) -
     labels = {cell.label for row in table.rows for cell in row}
     if len(labels & _TITLES) > 1 or any(_KIND.fullmatch(cell.label) for cell in table.rows[0][:1]):
         return False
-    return _is_about_one(near) or (before is not None and _is_profile(before.rows))
+    return _is_about_one(near) or _is_profile(before.rows if before else [])
 
 
 def _is_about_one(near: Sequence[str]) -> bool:
@@ -236,8 +239,9 @@ def _amounts(rows: _Rows) -> Iterable[tuple[int, int]]:
 def _figures(cell: _Cell, least: int | None) -> Iterable[tuple[int, int]]:
     """금액이 분명한 수와, `least` 자리가 넘는 수."""
     for m in _FIGURE.finditer(cell.text):
-        is_long = least is not None and not m["other"] and sum(map(str.isdigit, m[0])) >= least
-        if is_long or m["won"] or _THOUSANDS.search(m[0]):
+        is_read = least is not None and not m["other"]
+        is_money = bool(m["won"] or _THOUSANDS.search(m[0]))
+        if is_money or (is_read and sum(map(str.isdigit, m[0])) >= least):
             yield cell.start + m.start(), cell.start + m.end()
 
 
