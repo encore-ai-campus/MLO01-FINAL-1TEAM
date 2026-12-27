@@ -47,14 +47,14 @@ SET LOCAL ROLE rag_app;
 SELECT pg_temp.expect('search_tuning', v, '') FROM (VALUES
     (pg_temp.tuning()), (pg_temp.tuning('{candidates,keyword}', '5')), (pg_temp.tuning('{candidates,vector}', '100')), (pg_temp.tuning('{candidates,results}', '10')),
     (pg_temp.tuning('{fusion,graph}', '0')), (pg_temp.tuning('{fusion,expansion}', '0.0')), (pg_temp.tuning('{fusion,related_documents}', '0.01')), (pg_temp.tuning('{fusion,keyword}', '10')),
-    (pg_temp.tuning('{expansion,mode}', '"hierarchical"')), (pg_temp.tuning('{display,related_laws}', '0')), (pg_temp.tuning('{min_ms}', '1000'))) AS ok(v);
+    (pg_temp.tuning('{expansion,mode}', '"hierarchical"')), (pg_temp.tuning('{display,related_laws}', '0')), (pg_temp.tuning('{min_ms}', '300')), (pg_temp.tuning('{min_ms}', '1000'))) AS ok(v);
 SELECT pg_temp.expect('search_tuning', v, '23514') FROM (VALUES
     ('null'::jsonb), ('{}'), ('[]'), (pg_temp.tuning() || '{"typo": 1}'), (pg_temp.tuning() - 'min_ms'), (pg_temp.tuning() - 'fusion'), (pg_temp.tuning() #- '{display,references}'),
     (pg_temp.tuning('{graph,typo}', '1')), (pg_temp.tuning('{candidates}', 'null')), (pg_temp.tuning('{candidates,keyword}', '31')), (pg_temp.tuning('{candidates,keyword}', '4')),
     (pg_temp.tuning('{candidates,keyword}', '"30"')), (pg_temp.tuning('{candidates,vector}', '101')), (pg_temp.tuning('{candidates,results}', '9')), (pg_temp.tuning('{fusion,keyword}', '0')),
     (pg_temp.tuning('{fusion,vector}', '0')), (pg_temp.tuning('{fusion,graph}', '0.009')), (pg_temp.tuning('{fusion,graph}', '-1')), (pg_temp.tuning('{fusion,graph}', '1e400')), (pg_temp.tuning('{fusion,graph}', 'false')),
     (pg_temp.tuning('{fusion,rrf_k}', '0')), (pg_temp.tuning('{fusion,rrf_k}', '60.5')), (pg_temp.tuning('{expansion,mode}', '"on"')), (pg_temp.tuning('{expansion,mode}', 'false')), (pg_temp.tuning('{graph,hops}', '6')),
-    (pg_temp.tuning('{display,snippet_chars}', '49')), (pg_temp.tuning('{display,snippets_per_document}', '0')), (pg_temp.tuning('{min_ms}', '0')), (pg_temp.tuning('{min_ms}', '499')), (pg_temp.tuning('{expansion,tokens}', '21')), (pg_temp.tuning('{min_ms}', '1001'))) AS bad(v);
+    (pg_temp.tuning('{display,snippet_chars}', '49')), (pg_temp.tuning('{display,snippets_per_document}', '0')), (pg_temp.tuning('{min_ms}', '0')), (pg_temp.tuning('{min_ms}', '299')), (pg_temp.tuning('{expansion,tokens}', '21')), (pg_temp.tuning('{min_ms}', '1001'))) AS bad(v);
 SELECT pg_temp.expect('pack_gate', v, '') FROM (VALUES (pg_temp.gate()), (pg_temp.gate('{"recall_at_5": 1, "evaluation_days": 1}')), (pg_temp.gate('{"citation_precision": 0.01, "evaluation_days": 90}'))) AS ok(v);
 SELECT pg_temp.expect('pack_gate', v, '23514') FROM (VALUES
     ('null'::jsonb), ('{}'), (pg_temp.gate() - 'evaluation_days'), (pg_temp.gate('{"law_mix_count": 1}')), (pg_temp.gate('{"acl_leak_count": 0}')), (pg_temp.gate('{"recall_at_5": 0}')), (pg_temp.gate('{"recall_at_5": 1.01}')),

@@ -21,7 +21,7 @@ RANGES = {
     "candidates.keyword": (5, 30), "candidates.vector": (5, 100), "candidates.results": (10, 100), "fusion.rrf_k": (1, 1000),
     "expansion.concepts": (1, 20), "expansion.tokens": (1, 20), "graph.seed_documents": (1, 10), "graph.hops": (1, 5),
     "display.snippet_chars": (50, 1000), "display.snippets_per_document": (1, 5), "display.references": (0, 20), "display.related_laws": (0, 10),
-    "display.hidden_notices": (0, 10), "min_ms": (500, 1000)}
+    "display.hidden_notices": (0, 10), "min_ms": (300, 1000)}
 WEIGHTS = ("keyword", "vector", "graph", "expansion", "related_documents")
 
 

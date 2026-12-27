@@ -26,7 +26,7 @@ OptionalWeight = Annotated[float, Field(strict=True, ge=0, le=10), AfterValidato
 
 
 class Candidates(PolicyModel):
-    keyword: _count(5, 30)  # 위 끝은 원문의 값. 더 크면 걸린 시간이 `min_ms` 를 넘는 질문이 늘어 못 보는 문서의 낱말이 드러남
+    keyword: _count(5, 30)  # 위 끝은 원문의 값
     vector: _count(5, 100)
     results: _count(10, 100)  # 합친 뒤 남기는 조각. `answer_evidence.coverage.chunks` 보다 적으면 덮음 판정도 이만큼만 봄
 
@@ -45,7 +45,7 @@ class Expansion(PolicyModel):
     """질문에 맞은 용어의 동의어로 넓히기."""
     mode: Literal["off", "flat", "hierarchical"]  # flat 은 질문과 한 번에, hierarchical 은 따로 찾아 비중을 달리해 합침
     concepts: _count(1, 20)  # 넓히는 데 쓰는 용어 수. 개념 칩은 자르지 않음
-    tokens: _count(1, 20)  # 더하는 낱말 수. 낱말이 많을수록 오래 걸려 위 끝도 원문의 값. 존재 안내의 제목 맞추기에는 `off` 여도 쓰임
+    tokens: _count(1, 20)  # 더하는 낱말 수. 위 끝은 원문의 값. 존재 안내의 제목 맞추기에는 `off` 여도 쓰임
 
 
 class Graph(PolicyModel):
@@ -68,9 +68,10 @@ class SearchTuning(PolicyModel):
     expansion: Expansion
     graph: Graph
     display: Display
-    # 찾기 하나(이전 자료도)가 적어도 걸리는 시간: 못 보는 문서의 낱말이 걸린 시간으로 드러나지 않게. 낱말이 여럿이고 중간쯤 흔하면 DB 가 맞는 조각을 모두 꺼내
-    # 후보 수와 관계없이 400ms 를 넘기도 함. 500 으로도 다 가리지는 못해 넘은 횟수를 지표로 냄(조각 37,677개에서 잼, 크게 늘면 다시 잼). 위 끝은 응답 p95 1초(00 기획서 136줄)
-    min_ms: _count(500, 1000)
+    # 찾기 하나(이전 자료도)가 적어도 걸리는 시간: 못 보는 문서의 낱말이 걸린 시간으로 드러나지 않게. 색인을 점수 차례로 읽으며 못 보는 조각을 건너뛰어,
+    # 못 보는 문서에만 있는 흔한 낱말 30개 넘게를 넣은 질문은 조각 37,677개에서 230 ~ 298ms 가 걸리고 조각 수에 비례해 늚. 이 값을 넘은 찾기는 가리지 못해
+    # 지표 `rag_search_over_min_total` 로 셈. 위 끝은 응답 p95 1초(00 기획서 136줄)
+    min_ms: _count(300, 1000)
 
 
 DEFAULT_SEARCH_TUNING = SearchTuning(
