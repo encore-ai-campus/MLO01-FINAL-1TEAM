@@ -7,15 +7,12 @@ v2.2 세 표(16차 3절): 작업 `pipeline_job` 을 `reserved` 로 먼저 넣고
 반영(정제·마스킹·청크 분할·임베딩·게시)은 문서 처리 작업이 뒤에서 합니다. 여기서는 받기만 합니다.
 """
 import asyncio
-import contextlib
-import hashlib
 import re
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import asdict
 from typing import Annotated, Any, Literal
 
-import asyncpg
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from starlette.datastructures import FormData
@@ -23,9 +20,10 @@ from starlette.datastructures import FormData
 from rag_pipeline.builder_upload import BUILDER, Rule, check_publishing, read_publishing
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.document_lookup import DocInfo, pg_lookup, pg_previous  # noqa: F401
-from rag_pipeline.intake_store import Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT, normalize_warning_codes
+from rag_pipeline.intake_store import Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, normalize_warning_codes
 from rag_pipeline.settings_snapshot import request_pipe_departments
-from rag_pipeline.storage import StorageError, UploadReservation, VersionRef, original_key
+from rag_pipeline.storage import UploadReservation, VersionRef
+from rag_pipeline.take_in import Arrival, take_in
 from rag_pipeline.upload_docs import EVENTS_RESPONSES, JOB_ERRORS, UPLOAD_BODY, UPLOAD_RESPONSES, Accepted, JobView
 from rag_pipeline.upload_file import read_upload, upload_format
 from rag_shared import audit
@@ -44,7 +42,6 @@ from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
 from rag_shared.source_check import DOC_ID, security_level, validate_source
 from rag_shared.source_header import header_pii, invalid, number_prefix, trial_number, with_header, write_replaces
-from rag_shared.upload_formats import FORMATS
 from rag_shared.workflow_policy import evaluate_upload, upload_review_policy  # 요청에 고정한 스냅샷의 값
 
 FORM_DOC_ID = re.compile(r"(IT|STD|BM)-[A-Z0-9_]+-[0-9]{3,}")  # 화면이 머리말 없는 새 문서에 직접 넣은 ID 의 형식
@@ -244,48 +241,18 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         await check_publishing(publishing, Rule(None if assign else meta["doc_id"], accepted_scope, who.view), request.app.state.lookup_doc,
                                lambda detail: _deny(request, ctx, {**detail, "mode": mode, "actor_role": ctx.role.lower()}))
     await enforce(request, ctx, "upload", tid)
-    job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     source_type = BUILDER if publishing is not None else SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
-    reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope,
-                              source_format=source_format)
-    job = None
-    try:
-        async with intake.upload_session(job_id) as session:
-            doc_id = await session.reserve(job_id, meta["doc_id"], uploader=uploader, new_doc=mode == "new", trace_id=tid,
-                                           assign=assign, reservation=reservation)
-            if assign:
-                text, given = with_header(uploaded.text, values, doc_id, fallback=fallback)
-            if replaces := publishing and publishing.replaces_doc_id:
-                text = write_replaces(text, replaces)
-            data = uploaded.stored(text, rewritten=bool(given or replaces))
-            key = original_key(doc_id)
-            sha = hashlib.sha256(data).hexdigest()
-            await session.prepare_put(job_id, sha, len(data))
-            try:
-                ref = await put_raw(request.app.state, doc_id, data, UploadReservation(
-                    intake_id, uploader, len(data), sha, media_type=FORMATS[source_format].media_type))
-            except Exception as exc:
-                if isinstance(exc, StorageError) and exc.definitive_put_failure:
-                    await session.abandon(job_id, doc_id, "OPS:RAW_PUT_FAILED", tid)
-                if isinstance(exc, RuntimeError):
-                    raise
-                raise ApiError(503, "SERVICE_UNAVAILABLE", "원본을 저장하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
-            job = Job(job_id, uploader, doc_id, ref.uri, ref.version_id, sha, intake_id,
-                      warnings=warnings, trace_id=tid, requires_review=requires_review, source_format=source_format)
-            detail = {"intake_id": intake_id, "doc_id": doc_id, "mode": mode, "object_key": key, "object_version": ref.version_id,
-                      "sha256": sha, "reason": reason[:REASON_MAX], "warnings": len(warnings),
-                      "requires_review": requires_review, "source_format": source_format, "trace_id": tid, **(publishing.detail() if publishing is not None else {})}
-            await session.record_intake(job, source_type=source_type, detail=detail, ip=audit.client_ip(request))
-    except (ApiError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError, RuntimeError):
-        # A final COMMIT response can be lost. Verify the exact receipt once the session returns.
-        confirmed = False
-        if job is not None:
-            with contextlib.suppress(*TRANSIENT):
-                confirmed = await intake.confirmed(job)
-        if not confirmed:
-            raise
+    replaces = publishing and publishing.replaces_doc_id
+
+    def content(doc_id: str) -> bytes:
+        numbered, written = with_header(uploaded.text, values, doc_id, fallback=fallback) if assign else (text, given)
+        return uploaded.stored(write_replaces(numbered, replaces) if replaces else numbered, rewritten=bool(written or replaces))
+    job = await take_in(intake, lambda *stored: put_raw(request.app.state, *stored), Arrival(
+        meta["doc_id"], assign, mode == "new", uploader, tid,
+        Reservation(str(uuid.uuid4()), source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope, source_format=source_format),
+        {"mode": mode, "reason": reason[:REASON_MAX], **(publishing.detail() if publishing is not None else {})}, audit.client_ip(request)), content)
     base = f"/admin/v1/ingestion/uploads/{job.job_id}"
-    return {"job_id": job.job_id, "status": job.status, "doc_id": doc_id, "status_url": base, "events_url": f"{base}/events",
+    return {"job_id": job.job_id, "status": job.status, "doc_id": job.doc_id, "status_url": base, "events_url": f"{base}/events",
             "warnings": job.warnings, "trace_id": tid}
 
 
