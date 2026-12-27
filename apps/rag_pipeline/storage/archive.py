@@ -57,6 +57,15 @@ class ArchiveStore:
             raise StorageContentError("Archive object identity or checksum differs", cause_name="ValueError")
         return data
 
+    def read_all(self, version_id: str | UUID) -> list[bytes]:
+        """그 이름으로 남은 모든 것. 퇴사자 폐기용."""
+        found = self.storage.versions(archive_key(version_id))
+        return [self.storage.read(v.key, None if is_unpinned(v.version_id) else v.version_id) for v in found]
+
+    def remove(self, version_id: str | UUID) -> None:
+        """그 이름으로 남은 모든 것을 되돌릴 수 없게 지움. 퇴사자 폐기용."""
+        self.storage.delete(list(self.storage.versions(archive_key(version_id))))
+
     def _is_intact(self, stored: StoredVersion, version_id: str, data: bytes, expected_sha256: str) -> bool:
         if stored.version_id != version_id or stored.size != len(data):
             return False

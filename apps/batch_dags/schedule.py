@@ -17,6 +17,7 @@ TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 JOBS = {
     "expire_due": ("00:05", PIPELINE),
     "quarterly_overdue": ("00:30", PIPELINE),  # 종료 작업이 닫은 문서의 점검도 닫게 그 뒤에
+    "purge_offboarded": ("01:00", PIPELINE),  # 한 번에 1시간 50분까지. 03:00 묶음 앞에 끝남
     "law_sync": ("02:00", PIPELINE),
     "retag": (NIGHTLY, PIPELINE),
     "purge_chunks": (NIGHTLY, BATCH),

@@ -13,6 +13,7 @@ from rag_pipeline.storage.factory import (
     build_audit_archive,
     build_law_raw_store,
     build_lineage_lake,
+    build_original_remover,
     build_original_store,
     open_storage,
 )
@@ -68,6 +69,7 @@ __all__ = [
     "build_audit_archive",
     "build_law_raw_store",
     "build_lineage_lake",
+    "build_original_remover",
     "build_original_store",
     "can_delete_own",
     "check_store",

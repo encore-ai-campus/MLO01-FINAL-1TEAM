@@ -16,18 +16,19 @@ def test_every_registered_job_has_a_time_and_the_runner_of_its_account():
 
 
 def test_default_plan_is_expiry_then_overdue_after_midnight_and_one_nightly_bundle_ending_with_maintenance():
-    nightly, expiry, overdue, laws = schedule.plan({})
+    nightly, expiry, overdue, offboarding, laws = schedule.plan({})
     assert (expiry.dag_id, expiry.cron, expiry.jobs) == ("rag_expire_due", "5 0 * * *", ("expire_due",))
     assert (overdue.dag_id, overdue.cron, overdue.jobs) == ("rag_quarterly_overdue", "30 0 * * *", ("quarterly_overdue",))
+    assert (offboarding.dag_id, offboarding.cron, offboarding.jobs) == ("rag_purge_offboarded", "0 1 * * *", ("purge_offboarded",))
     assert (laws.dag_id, laws.cron, laws.jobs) == ("rag_law_sync", "0 2 * * *", ("law_sync",))
     assert (nightly.dag_id, nightly.cron, nightly.jobs[-1]) == ("rag_nightly", "0 3 * * *", "maintain")
-    assert set(nightly.jobs) | {"expire_due", "quarterly_overdue", "law_sync"} == set(schedule.JOBS)
+    assert set(nightly.jobs) | {"expire_due", "quarterly_overdue", "purge_offboarded", "law_sync"} == set(schedule.JOBS)
 
 
 def test_a_changed_time_moves_only_that_job():
     times, problems = schedule.read_times('{"retag": "01:30", "expire_due": "00:10", "purge_chunks": "03:00"}')
     plans = {p.dag_id: p for p in schedule.plan(times)}
-    assert problems == [] and set(plans) == {"rag_nightly", "rag_expire_due", "rag_quarterly_overdue", "rag_law_sync", "rag_retag"}
+    assert problems == [] and set(plans) == {"rag_nightly", "rag_expire_due", "rag_quarterly_overdue", "rag_purge_offboarded", "rag_law_sync", "rag_retag"}
     assert (plans["rag_retag"].cron, plans["rag_expire_due"].cron) == ("30 1 * * *", "10 0 * * *")
     assert "retag" not in plans["rag_nightly"].jobs and "purge_chunks" in plans["rag_nightly"].jobs
 

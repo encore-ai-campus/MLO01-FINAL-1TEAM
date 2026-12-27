@@ -424,9 +424,14 @@ def test_user_id_log_check_leaves_other_calls():
     assert not _flagged('math.log(user_id)') and not _flagged('log.info("x", extra={"key": key, "version": v})')
 
 
-def test_only_the_lake_deletes_from_storage():
-    """저장소에서 지우는 곳(저장소 독립 계획 2.0): 지금은 문서 이력과, 자기가 쓴 확인용 파일(`can_delete_own`)뿐. 원본과 보관본을 지우는 길은 없음."""
-    callers = {name for name, tree in trees(PIPELINE) for node in ast.walk(tree)
-               if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "delete"
-               and ast.unparse(node.func.value).endswith("storage")}
-    assert callers == {"rag_pipeline/storage/lineage_lake.py", "rag_pipeline/storage/ports.py"}
+def test_where_storage_is_deleted_from():
+    """저장소에서 지우는 곳(저장소 독립 계획 2.0): 문서 이력, 자기가 쓴 확인용 파일(`can_delete_own`), 그리고 퇴사자 폐기의 원본과 보관본.
+    원본은 전용 열쇠로 연 저장소(`remover`)로만 지우고, 원본과 보관본의 지우기를 부르는 곳은 폐기 하나."""
+    calls = {(name, node.func.attr, ast.unparse(node.func.value)) for name, tree in trees(PIPELINE) for node in ast.walk(tree)
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
+    deletes = {(name, on) for name, method, on in calls if method == "delete" and on.endswith(("storage", "remover"))}
+    assert deletes == {("rag_pipeline/storage/lineage_lake.py", "self.storage"), ("rag_pipeline/storage/ports.py", "storage"),
+                       ("rag_pipeline/storage/archive.py", "self.storage"), ("rag_pipeline/storage/original.py", "remover")}
+    removers = {name for name, tree in trees(PIPELINE) for node in ast.walk(tree) if isinstance(node, ast.Attribute) and node.attr == "remove"
+                and ast.unparse(node.value).endswith(("archive", "original", "store"))}
+    assert removers == {"rag_pipeline/offboarding/places.py"}

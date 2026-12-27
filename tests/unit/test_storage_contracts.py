@@ -581,7 +581,7 @@ def test_build_original_store_wires_config_kms_key_id_into_put_object(monkeypatc
     from rag_pipeline.storage import s3 as s3_adapter
 
     client = _stub_client()
-    monkeypatch.setattr(s3_adapter, "make_s3_client", lambda _cfg, *, max_attempts=None: client)
+    monkeypatch.setattr(s3_adapter, "make_s3_client", lambda _cfg, *, max_attempts=None, key=None: client)
     cfg = Config(database_url="postgresql://unused/x", raw_bucket="raw", kms_key_id="arn:aws:kms:key/cfg-1")
     store = build_original_store(cfg)
     assert store.storage._encryption["SSEKMSKeyId"] == "arn:aws:kms:key/cfg-1"
@@ -609,7 +609,7 @@ def test_build_original_store_wires_config_kms_key_id_into_put_object(monkeypatc
 
     # kms_key_id 미설정 시 SSE-KMS 인자를 보내지 않는다.
     plain_client = _stub_client()
-    monkeypatch.setattr(s3_adapter, "make_s3_client", lambda _cfg, *, max_attempts=None: plain_client)
+    monkeypatch.setattr(s3_adapter, "make_s3_client", lambda _cfg, *, max_attempts=None, key=None: plain_client)
     plain_store = build_original_store(Config(database_url="postgresql://unused/x", raw_bucket="raw", kms_key_id=None))
     assert plain_store.storage._encryption == {}
     with Stubber(plain_client) as stub:
@@ -1094,7 +1094,7 @@ def test_archived_chunks_are_stored_with_the_same_key_as_the_original(monkeypatc
     from rag_pipeline.storage import s3 as s3_adapter
 
     client = _stub_client()
-    monkeypatch.setattr(s3_adapter, "make_s3_client", lambda _cfg, *, max_attempts=None: client)
+    monkeypatch.setattr(s3_adapter, "make_s3_client", lambda _cfg, *, max_attempts=None, key=None: client)
     store = build_archive_store(Config("postgresql://unused/x", "raw", kms_key_id=key, chunk_archive_bucket="archive"))
     with Stubber(client) as stub:
         stub.add_response("put_object", {"VersionId": "v1"}, {

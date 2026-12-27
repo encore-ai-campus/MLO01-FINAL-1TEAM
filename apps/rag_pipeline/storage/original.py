@@ -66,6 +66,14 @@ class OriginalStore:
             raise StorageContentError("Original checksum differs", cause_name="ValueError")
         return data
 
+    def read(self, doc_id: str, version_id: str, expected_sha256: str) -> bytes:
+        return self.read_version(VersionRef(original_uri(doc_id), version_id), expected_sha256)
+
+    def remove(self, doc_id: str, version_id: str, remover: Storage) -> None:
+        """그 판 하나를 되돌릴 수 없게 지움. `remover` 는 판 삭제 전용 열쇠로 연 같은 저장소(16차 171줄): 이 공간의 보통 열쇠로는 지우지 않음."""
+        if found := self.storage.find(original_key(doc_id), version_id):
+            remover.delete([found])
+
     def has_version(self, doc_id: str, version_id: str) -> bool:
         """지정한 원본 판이 저장소에 실존하는지 목록이 아니라 판 ID 로 직접 확인한다."""
         if is_unpinned(version_id):

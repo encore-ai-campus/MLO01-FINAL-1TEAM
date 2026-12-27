@@ -196,11 +196,13 @@ class S3Storage(Storage):
                     f"{len(errors)} objects were not deleted", cause_name=errors[0].get("Code"))
 
 
-def make_s3_client(cfg: Config, *, max_attempts: int = S3_ATTEMPTS):
-    return boto3.client("s3", endpoint_url=cfg.s3_endpoint_url, config=S3Config(
+def make_s3_client(cfg: Config, *, max_attempts: int = S3_ATTEMPTS, key: tuple[str, str] | None = None):
+    """`key`(번호, 비밀)를 주지 않으면 boto3 가 환경에서 찾는 보통 열쇠."""
+    chosen = dict(zip(("aws_access_key_id", "aws_secret_access_key"), key)) if key else {}
+    return boto3.client("s3", endpoint_url=cfg.s3_endpoint_url, **chosen, config=S3Config(
         connect_timeout=cfg.s3_connect_timeout_s, read_timeout=cfg.s3_read_timeout_s,
         retries={"mode": "legacy", "total_max_attempts": max_attempts}))
 
 
-def open_bucket(cfg: Config, bucket: str, *, max_attempts: int = S3_ATTEMPTS) -> S3Storage:
-    return S3Storage(make_s3_client(cfg, max_attempts=max_attempts), bucket, kms_key_id=cfg.kms_key_id)
+def open_bucket(cfg: Config, bucket: str, *, max_attempts: int = S3_ATTEMPTS, key: tuple[str, str] | None = None) -> S3Storage:
+    return S3Storage(make_s3_client(cfg, max_attempts=max_attempts, key=key), bucket, kms_key_id=cfg.kms_key_id)
