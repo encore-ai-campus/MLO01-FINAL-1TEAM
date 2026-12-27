@@ -13,14 +13,22 @@ def _iso(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _changed_at(op: str, committed_ms: int, row: dict, before: dict | None) -> str:
+    """판이 바뀐 때(표에 없음). 스냅샷에서 다시 본 판은 그대로면 앞의 때, 달라졌으면 끊긴 사이에 바뀐 것이라 스냅샷을 읽은 때(history.sql 과 같음)."""
+    if op == "r" and before and before["status"] == row["version_status"]:
+        return before["changed_at"]
+    return row["created_at"] if before is None and op != "u" else _iso(committed_ms)
+
+
 def add(held: dict, table: str, op: str, lsn: int, committed_ms: int, row: dict) -> dict:
     """줄 하나를 더한 상태."""
     if table == "document_version":
         versions = held.setdefault("versions", {})
-        if lsn >= versions.get(row["version_id"], {}).get("lsn", -1):
+        before = versions.get(row["version_id"])  # 한 판의 줄은 한 토픽에 차례로 있음. 두 번 온 앞의 줄만 거름
+        if before is None or lsn > before["lsn"]:
             versions[row["version_id"]] = {
                 "lsn": lsn, "status": row["version_status"], "created_at": row["created_at"], "from_intake": row["source_intake_id"] is not None,
-                "pinned": row["chunk_archive_sha256"] is not None, "changed_at": _iso(committed_ms) if op == "u" else row["created_at"]}
+                "pinned": row["chunk_archive_sha256"] is not None, "changed_at": _changed_at(op, committed_ms, row, before)}
     elif table == "document_intake" and row["kind"] == "ingest":
         found = {"id": row["intake_id"], "via": row["via"], "at": row["created_at"], "trace_id": row["trace_id"]}
         held["first"] = min(held.get("first", found), found, key=lambda i: (i["at"], i["id"]))

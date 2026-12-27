@@ -72,6 +72,13 @@ def test_what_is_not_a_document_has_no_row():
     assert state([intake("i", 1, kind="delete")]) is None
 
 
+def test_reading_the_snapshot_again_does_not_move_the_time_back():
+    down = [version("v", "active", 1), version("v", "archived", 9, op="u")]
+    assert state(down + [version("v", "archived", 20, op="r")]) == state(down)
+    # 끊긴 사이에 내림: 언제인지는 몰라 스냅샷을 읽은 때
+    assert state(down[:1] + [version("v", "archived", 20, op="r")])["updated_at"] == "2026-12-27T00:00:00.020000Z"
+
+
 def test_a_kept_copy_and_the_time_of_a_change():
     now = state([version("v", "active", 1), version("v", "archived", 9, op="u", pinned="sha")])
     assert now["archive_pinned"] and now["updated_at"] == "2026-12-27T00:00:00.009000Z"
