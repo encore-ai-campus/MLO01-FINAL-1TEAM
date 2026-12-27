@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from uuid import UUID
 
+from rag_pipeline.jobs import job_lock
+from rag_pipeline.reservation_locks import RECONCILE_LOCK
 from rag_shared.audit import AccountEvent
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
 
@@ -44,6 +46,15 @@ ON CONFLICT (user_id) DO UPDATE SET
     deactivated_at = $2, reason = $3, by_hand = $4, searched = $5
 """
 PERSON_SQL = "UPDATE offboarding_purge SET left_ids = $2, purged_docs = $3 WHERE user_id = $1"
+# 저장소에 다시 넣은 원본을 다음 폐기가 읽게 함: 훑는 사람은 그것만, 멈춘 사람은 이어 할 때 처음부터(찾은 칸을 비움)
+LOOK_AGAIN_SQL = """
+UPDATE offboarding_purge p SET left_ids = CASE WHEN p.state IN ('open', 'done') THEN p.left_ids || items.ids ELSE p.left_ids END,
+    searched = CASE WHEN p.state IN ('open', 'done') THEN p.searched ELSE '{}' END
+FROM (SELECT array_agg(coalesce(v.version_id, i.intake_id)) AS ids
+      FROM document_intake i LEFT JOIN document_version v ON v.source_intake_id = i.intake_id
+      JOIN unnest($1::text[], $2::text[]) AS o(lineage, version) ON i.doc_lineage_key = o.lineage AND i.object_version_id = o.version
+      WHERE i.kind = 'ingest') items
+"""
 LAP_SQL = "UPDATE offboarding_purge SET lap_from = $2, lap_at = $3, lap_id = $4 WHERE user_id = ANY($1::uuid[])"
 LAP_END_SQL = "UPDATE offboarding_purge SET seen_until = $2, lap_from = NULL, lap_at = NULL, lap_id = NULL WHERE user_id = ANY($1::uuid[])"
 FINISH_SQL = """
@@ -128,3 +139,14 @@ def _place(user: UUID, leave: Leave, rule: Rule, chosen: Chosen) -> None:
         chosen.waiting[user] = leave
     else:
         chosen.ready[user] = leave
+
+
+async def look_again(conn, originals: Collection[tuple[str, str]]) -> bool:
+    """저장소에 다시 넣은 (문서, 판 ID)를 다음 폐기가 다시 보게 함: 폐기로 지운 것을 백업에서 되살렸거나, 글에는 없던 값이 원본에 있을 수 있음.
+    부르는 쪽 트랜잭션 안에서. 폐기가 도는 중이면 적은 것이 덮어써지므로 하지 않고 False."""
+    if not await conn.fetchval("SELECT to_regclass('public.offboarding_purge') IS NOT NULL"):
+        return True
+    if not await conn.fetchval("SELECT pg_try_advisory_xact_lock($1, hashtext($2))", RECONCILE_LOCK, job_lock("purge_offboarded")):
+        return False
+    await conn.execute(LOOK_AGAIN_SQL, *map(list, zip(*originals)))
+    return True

@@ -1,15 +1,18 @@
 """퇴사자 폐기의 재검토(2026-12-27)가 찾은 실패 보기: 멈춘 사람의 원본, 모르는 이메일, 쌓인 문서 수, 멈출 시각, 누가 짚었는지. 사람과 값은 모두 지어낸 것."""
 import asyncio
+import hashlib
 import json
 from uuid import UUID
 
 import pytest
 from offboarding_common import BY, EMAIL, LEAVER, LEFT, Scene
-from test_offboarding_purge import CLEAN, _Db, job_logs, scene, tokenizer  # noqa: F401
+from test_offboarding_purge import CLEAN, WORD, _Db, job_logs, scene, tokenizer  # noqa: F401
 from test_offboarding_review import A, ASK, B, removed, state, untouched
 
-from rag_pipeline.jobs import offboarding
+from rag_pipeline.jobs import job_lock, offboarding
+from rag_pipeline.reservation_locks import RECONCILE_LOCK
 from rag_pipeline.storage import OriginalStore
+from rag_pipeline.store_gone import MoveError
 from rag_pipeline.store_move import check_recent_originals
 
 __all__ = ["job_logs", "scene", "tokenizer"]
@@ -188,4 +191,66 @@ def test_the_guide_undoes_a_wrong_pick_and_passes_a_lost_original(scene):
         await k.owner.execute(k.guide("무르기", user_id=LEAVER))
         await k.publish("IT-FIN-802", ASK)
         assert await k.purge() == (0, 0, 0) and await untouched(k, "IT-FIN-802") and await state(k) == "reactivated"
+    scene(go)
+
+
+# --- 저장소에 없다고 적은 원본 ---------------------------------------------------------------------------------------
+def test_a_person_with_a_lost_original_is_finished(scene):
+    """잃은 원본은 지울 것이 없는 것. DB 의 글은 가리고, 이력에 원본을 지웠다고 적지 않음."""
+    async def go(k: Scene):
+        async def lose(doc_id: str) -> None:
+            k.s.s3.delete_object(Bucket=k.s.raw, Key=f"{doc_id}.md", VersionId=(await k.intakes(doc_id))[0]["object_version_id"])
+        await k.publish("IT-FIN-802", CLEAN)
+        await lose("IT-FIN-802")
+        await k.leaves()
+        assert await k.purge() == (1, 0, 1) and await state(k) == "open"  # 적기 앞에는 끝난 것으로 보지 않음
+        await k.publish("IT-FIN-801", ASK)
+        await lose("IT-FIN-801")
+        await k.gone("IT-FIN-801", "IT-FIN-802")
+        assert await k.purge() == (0, 1, 0) and await state(k) == "done" and EMAIL not in (await k.current("IT-FIN-801"))["raw_markdown"]
+        told = await k.owner.fetch("SELECT doc_id, metrics_json->>'original' AS original FROM doc_lineage_event WHERE stage = 'redacted'")
+        assert [tuple(row) for row in told] == [("IT-FIN-801", "false")]
+        await k.publish("IT-FIN-801", "## 제1조 (문의)\n총무팀에 묻는다.\n", mode="new_version")
+        assert "총무팀" in (await k.current("IT-FIN-801"))["raw_markdown"]
+    scene(go)
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["going_on", "stopped_meanwhile"])
+@pytest.mark.parametrize("what", ["purged_intake_without_a_version", "lost_with_the_value_only_in_it"])
+def test_an_original_that_comes_back_is_looked_at_again(scene, what, stopped):
+    """`gone --found` 는 폐기한 판의 원본을 거절하지만, 판이 되지 않은 접수의 것과 글에 값이 없던 것은 모름. 다음 폐기가 다시 읽음."""
+    async def go(k: Scene):
+        if what == "purged_intake_without_a_version":
+            doc_id = (await k.s.accepted("규정.docx", WORD, "admin"))["doc_id"]
+            await k.s.run()
+            await k.owner.execute("UPDATE document_version SET version_status = 'rejected' WHERE doc_id = $1", doc_id)
+            await k.s.accepted("규정.docx", WORD, "admin", mode="new_version", doc_id=doc_id)
+            await k.s.run()
+        else:
+            doc_id = "IT-FIN-801"
+            await k.publish(doc_id, f"<!-- {EMAIL} -->\n## 제1조 (기한)\n14일 안에 한다.\n")
+        intake = (await k.intakes(doc_id))[-1]
+        stored, body = k.originals.find(f"{doc_id}.md", intake["object_version_id"]), k.original(doc_id, intake["object_version_id"])
+        await k.leaves()
+        if what == "lost_with_the_value_only_in_it":
+            k.originals.delete([stored])
+            await k.gone(doc_id)
+        assert (await k.purge())[::2] == (0, 0) and await state(k) == "done"
+        assert k.original(doc_id, intake["object_version_id"]) is None
+
+        k.originals.bring(stored, body, hashlib.sha256(body).hexdigest())  # 백업에서 되살림
+        async with k.s.pipe_pool.acquire() as conn, conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock($1, hashtext($2))", RECONCILE_LOCK, job_lock("purge_offboarded"))
+            with pytest.raises(MoveError, match="폐기가 도는 중"):
+                await k.gone(doc_id, found=True)
+        if stopped:
+            await k.setting(reasons=["퇴사"])
+            assert await k.purge() == (0, 0, 0) and await state(k) == "stopped"
+        await k.gone(doc_id, found=True)
+        if stopped:
+            assert await k.purge() == (0, 0, 0) and k.original(doc_id, intake["object_version_id"])
+            await k.setting()
+        assert await k.purge() == (0, 1, 0) and await state(k) == "done"
+        assert k.original(doc_id, intake["object_version_id"]) is None and (await k.intakes(doc_id))[-1]["original_gone_at"]
+        assert await k.purge() == (0, 0, 0)
     scene(go)

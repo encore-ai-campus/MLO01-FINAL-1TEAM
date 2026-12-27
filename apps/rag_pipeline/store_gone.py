@@ -5,11 +5,13 @@ import hashlib
 import logging
 from collections.abc import Mapping, Sequence
 
+from rag_pipeline.offboarding.accounts import look_again
 from rag_pipeline.storage import OriginalStore, original_key
 
 log = logging.getLogger(__name__)
 
-# 문서 하나의 접수. `redacted` 는 퇴사자 폐기로 글을 지운 판의 원본이라 다시 있는 것으로 돌리지 않음
+# 문서 하나의 접수. `redacted` 는 퇴사자 폐기로 글을 지운 판의 원본이라 다시 있는 것으로 돌리지 않음.
+# 판이 되지 않은 접수의 원본은 폐기로 지운 것인지 알 수 없어, 다시 있는 것으로 적되 다음 폐기가 다시 읽게 함
 INTAKES_SQL = """
 SELECT i.object_version_id, i.file_hash, bool_or(i.original_gone_at IS NOT NULL) AS gone, bool_or(v.pii_purged_at IS NOT NULL) AS redacted
 FROM document_intake i LEFT JOIN document_version v ON v.source_intake_id = i.intake_id
@@ -55,6 +57,8 @@ async def mark_gone(conn, store: OriginalStore, documents: Sequence[str], *, fou
             await _check_found(store, doc_id, picked)
         chosen += [(doc_id, row["object_version_id"]) for row in picked]
     async with conn.transaction():
+        if found and not await look_again(conn, chosen):
+            raise MoveError("퇴사자 폐기가 도는 중입니다. 끝난 뒤에 다시 부릅니다")
         await conn.executemany(GONE_SQL, [(*original, not found) for original in chosen])
     log.warning("원본 %d개를 저장소에 %s 것으로 적음", len(chosen), "다시 있는" if found else "없는",
                 extra={"event": "store_move.original_found" if found else "store_move.original_gone"})
