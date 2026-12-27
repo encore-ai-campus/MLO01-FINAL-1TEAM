@@ -234,7 +234,7 @@ def golden_evidence(cited: list) -> list:
     return [cite for cite in cited if cite[0] is not None] + held_back
 
 
-def _kst(value: datetime | None) -> datetime | None:
+def kst(value: datetime | None) -> datetime | None:
     return value.astimezone(KST) if value else None
 
 
@@ -246,9 +246,9 @@ def item_fields(row, cited: list) -> dict:
         reporter=ReviewReporter(user_id=row["reporter_id"], name=row["reporter_name"], dept_code=row["dept_code"]),
         question=row["query_text"], comment=row["comment"],
         cited=[citation(chunk_id, cited_row, judgment) for chunk_id, cited_row, judgment in cited if chunk_id is not None],
-        resolved_by=row["resolved_by"], resolved_at=_kst(row["resolved_at"]),
+        resolved_by=row["resolved_by"], resolved_at=kst(row["resolved_at"]),
         resolution_note=row["resolution_note"], is_golden_candidate=row["is_golden_candidate"],
-        golden_candidate_at=_kst(row["golden_candidate_at"]),
+        golden_candidate_at=kst(row["golden_candidate_at"]),
     )
 
 

@@ -16,8 +16,7 @@ import json
 import asyncpg
 
 from rag_api.contracts.common import page_key
-from rag_api.contracts.ontology import cleaned, invalid
-from rag_api.contracts.ontology_candidates import TASK_TYPES, Candidate, CandidateResponse, candidate_key
+from rag_api.contracts.ontology_candidates import Candidate, CandidateResponse
 from rag_api.documents.admin.common import _conflict
 from rag_api.ontology_requests.contracts import (
     ChangeRequest,
@@ -29,8 +28,10 @@ from rag_api.ontology_requests.contracts import (
 )
 from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _acl, _concepts, _pii
-from rag_api.settings.ontology_candidates import _shown, found_task, next_page, read_candidates, request_scope
+from rag_api.settings.ontology_candidates import _shown, found_task, next_page, read_candidates
 from rag_shared.concept_access import concept_in_view
+from rag_shared.concept_candidates import TASK_TYPES, candidate_key, request_scope
+from rag_shared.concept_input import cleaned, invalid
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, view_sql
 from rag_shared.sql import Sql

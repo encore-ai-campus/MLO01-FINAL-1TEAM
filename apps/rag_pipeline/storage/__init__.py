@@ -13,12 +13,16 @@ from rag_pipeline.storage.factory import (
     build_audit_archive,
     build_law_raw_store,
     build_lineage_lake,
+    build_original_remover,
     build_original_store,
+    build_swap_backup,
+    build_training_store,
     open_storage,
 )
 from rag_pipeline.storage.folder import FolderStorage
 from rag_pipeline.storage.law_raw import LawRawStore, law_raw_key
 from rag_pipeline.storage.lineage_lake import LineageLake
+from rag_pipeline.storage.model_swap import SwapBackup
 from rag_pipeline.storage.original import OriginalStore
 from rag_pipeline.storage.ports import (
     STORE_ERROR_CODES,
@@ -42,6 +46,7 @@ from rag_pipeline.storage.ports import (
     store_error_code,
 )
 from rag_pipeline.storage.s3 import S3Storage
+from rag_pipeline.storage.training import TrainingStore
 
 __all__ = [
     "ArchiveStore",
@@ -63,6 +68,8 @@ __all__ = [
     "StorageRequestError",
     "StorageTransientError",
     "StoredVersion",
+    "SwapBackup",
+    "TrainingStore",
     "UploadReservation",
     "VersionRef",
     "archive_key",
@@ -71,7 +78,10 @@ __all__ = [
     "build_audit_archive",
     "build_law_raw_store",
     "build_lineage_lake",
+    "build_original_remover",
     "build_original_store",
+    "build_swap_backup",
+    "build_training_store",
     "can_delete_own",
     "check_store",
     "is_unpinned",

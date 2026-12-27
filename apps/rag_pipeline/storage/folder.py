@@ -49,7 +49,7 @@ KINDS = {errno.ENOENT: StorageNotFoundError,
 def _version_name(version_id: str) -> str:
     """판 ID → 파일 이름. S3 에서 옮겨 온 판 ID 에는 파일 이름이 될 수 없는 글자가 있을 수 있음. `unquote` 로 되돌림."""
     name = re.sub(r"[^A-Za-z0-9_.-]", lambda m: quote(m[0], safe=""), version_id)
-    return "%2E" + name[1:] if name.startswith(".") else name
+    return f"%{ord(name[0]):02X}{name[1:]}" if name[0] in ".~" else name  # 이 둘로 시작하는 파일은 우리 것으로 보지 않음(`SEGMENT`)
 
 
 class FolderStorage(Storage):

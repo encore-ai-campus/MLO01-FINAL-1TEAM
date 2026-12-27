@@ -11,9 +11,9 @@ from pydantic import BaseModel
 from rag_api.contracts.qa import ConversationTurn
 from rag_api.qa.prompt import _inert, format_history
 from rag_api.shared.config import Config
-from rag_api.shared.llm import LLMClient, LLMFailed
-from rag_api.shared.llm_policy import InputScope, REWRITE_FIELDS
 from rag_shared.cleanse import protect_pii
+from rag_shared.llm import LLMClient, LLMFailed
+from rag_shared.llm_policy import InputScope, REWRITE_FIELDS
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.tokenize import tokenize_ko
 

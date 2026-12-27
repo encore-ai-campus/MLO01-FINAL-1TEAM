@@ -2,7 +2,7 @@
 
 - 숨김: 출처(LLM 후보의 출처 문서, 있는 개념 후보면 그 개념의 출처 문서)가 볼 수 없는 문서면 없는 후보처럼(목록에 없음, 404). 관리 목록을 지나가는 사람이 아니면
   후보의 개념을 지금 값과 요청 때 값 둘 다로 볼 수 있어야 함(`_seen_sql`). 판정은 용어 사전과 같은 `ontology_admin.docs_sql`. 자기가 낸 요청은 A급만 봄(`read_candidates`). 내용은 정해진 항목 · 꼴만 내고(`_shown`), 관련 문서 ID 도
-  같은 판정으로 빼고 보여 줌. 변경 요청의 응답(제출 · 내 요청)도 같은 조회(`read_candidates`)와 `_shown` 을 지남.
+  같은 판정으로 빼고 보여 줌. LLM 후보는 누구든 그 문서를 볼 수 있어야 보임(`_drawn_seen_sql`). 변경 요청의 응답(제출 · 내 요청)도 같은 조회(`read_candidates`)와 `_shown` 을 지남.
 - 수정 후보는 표기 · 동의어 · 설명만(`CandidateUpdate`, 경계 계약 `dict_candidate`) — 관련 문서 · 열람 값을 바꾸지 않음.
 - 승인: 작업 행 `FOR UPDATE` → `pending` 아니면 409 → `op` 별로 용어 사전 서비스(`ontology_admin`)의 추가 · 수정 · 회수를
   같은 트랜잭션에서 부름(검사 · 사전 잠금 · `dict_update` 감사는 그쪽, 감사에 task_id · origin 을 더함) → 결정 열.
@@ -20,29 +20,25 @@ from uuid import UUID
 from pydantic import BaseModel, ValidationError
 
 from rag_api.contracts.common import page_cursor, page_key
-from rag_api.contracts.ontology import Concept, ConceptCreateRequest, cleaned
+from rag_api.contracts.ontology import Concept
 from rag_api.contracts.ontology_candidates import (
-    CONCEPT_TASK,
-    SOURCE_TYPES,
-    TASK_TYPES,
     Candidate,
     CandidateApproveRequest,
     CandidateApproveResponse,
     CandidateListQuery,
     CandidateListResponse,
-    CandidatePayload,
     CandidateRejectRequest,
-    CandidateScope,
     CandidateResponse,
-    CandidateUpdate,
 )
 from rag_api.documents.admin.common import _conflict, _to_kst
 from rag_api.settings import ontology_admin
-from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _pii, docs_sql
+from rag_api.settings.ontology_admin import ACL_FIELDS, WHOLE_DEPTS, Edit, _pii, docs_sql
 from rag_shared.concept_access import concept_view_sql
+from rag_shared.concept_candidates import CONCEPT_TASK, CandidatePayload, CandidateUpdate, SOURCE_TYPES, TASK_TYPES, may_add_words, request_scope, still_for_the_same_people
+from rag_shared.concept_input import ConceptCreateRequest, cleaned
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import Reader, passes_unseen
+from rag_shared.policy.document_view import Reader, passes_unseen, view_sql
 from rag_shared.policy.protection import Gate
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import Sql, render
@@ -62,12 +58,13 @@ LEFT JOIN ontology_concept c ON c.concept_id = CASE
 LEFT JOIN document s ON s.doc_id = c.source_doc_id
 WHERE t.task_type = ANY({types}::text[])
   AND NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id IN (t.payload_json->>'source_doc_id', c.source_doc_id) AND NOT {visible})
+  AND NOT EXISTS (SELECT 1 FROM document d WHERE t.payload_json->>'origin' = 'llm' AND d.doc_id = t.payload_json->>'source_doc_id' AND NOT {drawn_visible})
   {filters}
 {tail}
 """
 # 출처 문서의 지금 열람 값. A급({derivable} 이 뺌)이거나 현행 판이 없으면 행 없음
 SOURCE_DOC_SQL = """
-SELECT security_level, allowed_depts FROM document
+SELECT security_level, allowed_depts, doc_type FROM document
 WHERE doc_id = {doc_id} AND {derivable} AND current_version_id IS NOT NULL FOR SHARE
 """
 # 새 용어 후보의 출처 문서가 있는지. 못 보는 출처는 `CANDIDATES_SQL` 이 이미 뺌
@@ -170,17 +167,26 @@ def _seen_sql(who: Reader) -> Sql:
     return Sql("AND coalesce(") + now + Sql(" AND ") + level + Sql(" IS NOT NULL AND ") + concept_view_sql(who.view, level, depts, kind) + Sql(", FALSE) ")
 
 
+def _drawn_seen_sql(who: Reader) -> Sql:
+    """관리 목록을 지나가는 사람에게도 LLM 후보는 뽑은 때의 값까지 볼 수 있을 때만: 설명이 문서의 본문에서 온 글(22차 회신 82줄, 본문 비노출).
+    모든 부서를 보는 사람(기본)은 뽑은 때도 볼 수 있던 것이라 묻지 않음(적어 둔 값이 손상된 후보도 반려할 수 있게)."""
+    if who.view.every_dept:
+        return Sql("")
+    return Sql("AND (t.payload_json->>'origin' IS DISTINCT FROM 'llm' OR (TRUE ") + _seen_sql(who) + Sql(")) ")
+
+
 async def _candidates(conn, who, filters: Sql, tail: Sql) -> list[dict]:
     """사전 편집 화면에서 이 사람이 볼 수 있는 후보."""
-    seen = Sql("") if passes_unseen(Gate.RECORD, who) else _seen_sql(who)
-    return await read_candidates(conn, docs_sql(who), seen + filters, tail)
+    seen = _drawn_seen_sql(who) if passes_unseen(Gate.RECORD, who) else _seen_sql(who)
+    return await read_candidates(conn, docs_sql(who), seen + filters, tail, drawn_visible=view_sql(who.view, "d"))
 
 
-async def read_candidates(conn, visible: Sql, filters: Sql, tail: Sql) -> list[dict]:
+async def read_candidates(conn, visible: Sql, filters: Sql, tail: Sql, *, drawn_visible: Sql | None = None) -> list[dict]:
     """응답에 나가는 후보는 모두 이 조회로 읽음(목록 · 상세 · 결정 · 내 요청 · 제출): 숨김이 `LIMIT` 앞에서 걸림.
+    `drawn_visible` = LLM 이 읽은 문서를 볼 수 있는지(관리 목록을 지나가는 사람도 피하지 못함), 없으면 `visible`.
     `tail` = 순서 · `LIMIT` · 잠금(목록은 오래된 순, 내 요청은 최근 순)."""
     sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=visible,
-                       filters=filters, tail=tail)
+                       drawn_visible=drawn_visible or visible, filters=filters, tail=tail)
     return [_candidate(r) for r in await conn.fetch(sql, *args)]
 
 
@@ -234,40 +240,48 @@ async def _locked_pending(conn, edit: Edit, task_id: UUID) -> dict:
     return task
 
 
-async def _source_acl(conn, doc_id: str) -> dict:
-    """출처 문서의 지금 열람 값(후보에 적힌 값은 쓰지 않음). A급이거나 현행 판이 없으면 409(계획 2.1 승인 규칙 2)."""
+async def _source(conn, doc_id: str) -> dict:
+    """출처 문서의 지금 열람 값과 종류(후보에 적힌 값은 쓰지 않음). A급이거나 현행 판이 없으면 409(계획 2.1 승인 규칙 2)."""
     await lock_dictionary(conn, shared=False)  # 문서 행 잠금보다 먼저(dictionary_lock 순서)
     sql, args = render(SOURCE_DOC_SQL, doc_id=doc_id, derivable=derivable_sql("document"))
     doc = await conn.fetchrow(sql, *args)
     if doc is None:
         raise _conflict("SOURCE_UNAVAILABLE", "출처 문서가 A급이거나 현행 판이 없습니다.")
-    return {"security_level": doc["security_level"], "allowed_depts": list(doc["allowed_depts"])}
+    return dict(doc)
 
 
-def request_scope(concept: dict) -> CandidateScope:
-    """요청 때 열람 범위(`CandidatePayload.scope`). `_concepts` 가 돌려준 개념 행 하나만 보는 순수 함수(출처 문서 값은 같은 문장에서
-    읽음) — 제출이 저장하고 승인이 잠근 행으로 다시 만들어 대조함. 부서는 정렬(순서만 다르면 같음)."""
-    source_depts = concept["source_allowed_depts"]
-    return CandidateScope(status=concept["status"], security_level=concept["security_level"],
-                          allowed_depts=sorted(concept["allowed_depts"]), source_doc_id=concept["source_doc_id"],
-                          source_security_level=concept["source_security_level"],
-                          source_allowed_depts=None if source_depts is None else sorted(source_depts))
-
-
-async def _check_before(conn, edit: Edit, concept_id: str, payload: CandidatePayload) -> None:
+async def _check_before(conn, edit: Edit, concept_id: str, payload: CandidatePayload) -> dict:
     """요청 때 값(`before`)이나 열람 범위(`scope`)가 잠근 행과 하나라도 다르면 409(낡은 요청, 계획 2.1). 무엇이 바뀌었는지는
-    알리지 않음(바뀐 등급 · 부서 · 문서 ID 가 요청한 부서 밖일 수 있음)."""
+    알리지 않음(바뀐 등급 · 부서 · 문서 ID 가 요청한 부서 밖일 수 있음). 잠근 개념을 돌려줌."""
     current = await ontology_admin.locked_live(conn, edit, concept_id)
     stored = ontology_admin.stored_values(current)
     if request_scope(current) != payload.scope or any(stored.get(name) != value for name, value in payload.before.items()):
         raise _conflict("CONCEPT_CHANGED", "요청 뒤 개념 값이 바뀌었습니다.")
+    return current
+
+
+async def _checked_concept(conn, edit: Edit, concept_id: str, payload: CandidatePayload) -> None:
+    """요청 때와 같은 개념인지, 그리고 LLM 이 말을 뽑은 문서를 용어를 보는 사람이 지금도 모두 볼 수 있는지(`may_add_words`). 그사이 A급이 되거나
+    내려갔거나 부서가 좁아졌거나 회사가 그 종류의 보기를 좁혔으면 409. 말을 뽑은 문서를 개념보다 먼저 잠금."""
+    drawn = None if payload.source_doc_id is None else await _source(conn, payload.source_doc_id)
+    concept = await _check_before(conn, edit, concept_id, payload)
+    if drawn is not None and not may_add_words(drawn, concept, edit.view):
+        raise _conflict("SOURCE_UNAVAILABLE", "출처 문서를 볼 수 있는 사람이 용어를 볼 수 있는 사람보다 적습니다.")
+
+
+def _source_values(source: dict, payload: CandidatePayload) -> dict:
+    """새 용어의 출처와 열람 값(문서의 지금 값). 뽑은 때 못 보던 사람이 지금 문서를 볼 수 있으면 409: 후보의 설명은 그때의 글에서 왔고,
+    검수하는 사람은 그사이 문서가 넓어진 것을 알 수 없음(경계 계약 1.3 "지금 값과 이 값을 둘 다"). 새 판에서 다시 뽑힘."""
+    if payload.scope is not None and not still_for_the_same_people(source, payload.scope):
+        raise _conflict("SOURCE_ACCESS_CHANGED", "후보를 뽑은 뒤 출처 문서를 볼 수 있는 사람이 달라졌습니다. 반려해 주세요.")
+    return {"source_doc_id": payload.source_doc_id} | {name: source[name] for name in ACL_FIELDS}
 
 
 async def _create(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tuple[dict, list[str]]:
     sent = ontology_admin.create_fields(edit, _parsed(ConceptCreateRequest, payload.values))
     sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
     if payload.source_doc_id is not None:
-        sent |= await _source_acl(conn, payload.source_doc_id) | {"source_doc_id": payload.source_doc_id}
+        sent |= _source_values(await _source(conn, payload.source_doc_id), payload)
     concept = await ontology_admin.insert_concept(conn, edit, sent | {"source_type": SOURCE_TYPES[payload.origin]})
     return concept, warnings
 
@@ -277,7 +291,7 @@ async def _update(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tu
     warnings = []
     if "description" in sent:
         sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
-    await _check_before(conn, edit, task["target_id"], payload)
+    await _checked_concept(conn, edit, task["target_id"], payload)
     return await ontology_admin.apply_update(conn, edit, task["target_id"], sent), warnings
 
 

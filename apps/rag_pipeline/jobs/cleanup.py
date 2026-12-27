@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+from argparse import ArgumentParser
 
 import asyncpg
 
@@ -137,7 +138,11 @@ async def _maintain_one(conn, tally, statement: str, limit_s: int) -> bool:
     return not problems
 
 
-async def maintain(conn, tally) -> None:
+def maintain_arguments(parser: ArgumentParser) -> None:
+    parser.add_argument("--reindex", action="store_true", help="일요일이 아니어도 청크 색인을 다시 만듦(임베딩 모델을 바꾼 뒤)")
+
+
+async def maintain(conn, tally, reindex: bool = False) -> None:
     """정리로 줄이 많이 지워지는 표의 자리 거두기 · 통계. 한국 날짜로 일요일이면 청크 색인 다시 만들기."""
     for table in VACUUM_TABLES:
         await _maintain_one(conn, tally, f"VACUUM (ANALYZE) {table}", STATEMENT_LIMIT_S)
@@ -145,7 +150,7 @@ async def maintain(conn, tally) -> None:
         tally.failed += 1
         log.error("못 쓰는 색인이 남아 있음(DBA 가 지워야 함). 지울 때까지 색인을 다시 만들지 않음", extra={"event": "job.invalid_index"})
         return
-    if today_kst().weekday() != SUNDAY:
+    if not reindex and today_kst().weekday() != SUNDAY:
         return
     for index in await conn.fetch(INDEXES_SQL, list(REINDEX_TABLES)):
         limit_s = VECTOR_INDEX_LIMIT_S if index["is_vector"] else STATEMENT_LIMIT_S

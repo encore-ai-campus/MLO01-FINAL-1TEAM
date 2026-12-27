@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from rag_pipeline.embedding_slots import embedding_slot
+from rag_pipeline.embedding_slots import batches, embedding_slot
 from rag_shared.embed_check import cosine
 from rag_shared.embedding import EMBED_DIM
 
@@ -63,6 +63,8 @@ def vector_text(row: bytes) -> str:
 async def lowest_cosine(conn, chunks: Sequence[tuple[bytes, str]], embedder, slots: int) -> float:
     """(담아 온 벡터, 입력 글) 가운데 고르게 몇 개를 이 서버에서 계산해 견줌. 가장 낮은 코사인."""
     sample = chunks[::max(1, len(chunks) // SAMPLES)][:SAMPLES]
-    async with embedding_slot(conn, slots):
-        made = await asyncio.to_thread(embedder.embed_passages, [text for _, text in sample])
+    made = []
+    for batch in batches(embedder, sample):
+        async with embedding_slot(conn, slots):
+            made += await asyncio.to_thread(embedder.embed_passages, [text for _, text in batch])
     return min(cosine(_ROW.unpack(packed), vector) for (packed, _), vector in zip(sample, made, strict=True))

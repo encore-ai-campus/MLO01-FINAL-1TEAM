@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from rag_api.contracts.common import PgText, csv_choices, page_cursor, page_key
 from rag_api.contracts.documents_admin import StrictDate
-from rag_api.contracts.feedback import Normalized
+from rag_api.contracts.feedback import ChunkId, Normalized
 from rag_shared.request_limits import MaxChars, page_size
 
 ReviewStatus = Literal["open", "in_review", "resolved", "dismissed"]
@@ -16,6 +16,7 @@ ReviewSort = Literal["newest", "oldest"]
 DEFAULT_STATUS = "open,in_review"
 DEFAULT_TYPES = "error_report,revision_request"
 ExportFormat = Literal["json", "csv"]
+EvidenceLabel = Literal["sufficient", "insufficient", "partial", "conflict"]  # 충분 · 부족 · 일부만 · 서로 어긋남
 
 
 def review_cursor(sort: ReviewSort, created_at: datetime, feedback_id: UUID) -> str:
@@ -109,11 +110,24 @@ class HiddenEvidence(BaseModel):
 Evidence = VisibleEvidence | DeptHiddenEvidence | HiddenEvidence
 
 
+class LabelCandidate(BaseModel):
+    """답변이 고른 후보 가운데 검수자가 열 수 있는 조각. 글은 원문 보기로."""
+    chunk_id: str
+    doc_id: str
+    title: str
+    section_path: str | None
+
+
 class FeedbackDetail(ReviewListItem):
     answer: str | None = Field(description="못 보는 A급 · 머리말 손상 · 계보 미확인 인용이 하나라도 있으면 null")
     can_finish: bool = Field(description="볼 권한이 없어 답변이 가려진 것이 아니면 true. false 면 이 신고를 끝낼 수 없음(검토 중 · 메모는 됨)")
     evidence: list[Evidence]
     answer_trace_id: str | None = Field(description="신고한 답변의 trace_id(감사 조회의 `trace_id` 로 찾음). 이어지지 않은 신고는 null")
+    evidence_label: EvidenceLabel | None = Field(description="검수자가 본 근거: 충분 · 부족 · 일부만 · 서로 어긋남. 표시하지 않았으면 null")
+    useful_chunk_ids: list[str] | None = Field(description="답이 있던 조각. 고르지 않았으면 null, 하나도 없으면 빈 목록. 검수자가 열 수 있는 것만")
+    labeled_by: UUID | None
+    labeled_at: datetime | None
+    candidates: list[LabelCandidate] = Field(description="useful_chunk_ids 로 고를 수 있는 조각. 이어지지 않은 신고와 기록이 지워진 답변은 빈 목록")
 
 
 class FeedbackDetailResponse(FeedbackDetail):
@@ -126,17 +140,20 @@ class FeedbackUpdateResponse(FeedbackDetail):
 
 
 class FeedbackUpdateRequest(BaseModel):
-    """보낸 필드만 바꿈. `resolution_note` 를 null 이나 빈 글로 보내면 메모를 지움."""
+    """보낸 필드만 바꿈. `resolution_note` 를 null 이나 빈 글로 보내면 메모를, `evidence_label` 을 null 로 보내면 표시를 지움."""
     model_config = ConfigDict(extra="forbid")
     review_status: ReviewStatus | None = None
     resolution_note: Annotated[PgText, MaxChars("feedback_comment_max_chars"), Normalized] | None = None
     is_golden_candidate: bool | None = None
+    evidence_label: EvidenceLabel | None = Field(default=None, description="null 이면 표시를 지움(고른 조각도)")
+    useful_chunk_ids: Annotated[list[ChunkId], Field(max_length=100)] | None = Field(
+        default=None, description="상세의 candidates 가운데 답이 있던 조각. null 이면 고른 것을 지움")
 
     @model_validator(mode="after")
     def check_any(self):
         values = (self.review_status, self.is_golden_candidate)
-        if all(value is None for value in values) and "resolution_note" not in self.model_fields_set:
-            raise ValueError("review_status, resolution_note, is_golden_candidate 중 하나 이상을 보내세요.")
+        if all(value is None for value in values) and not self.model_fields_set & {"resolution_note", "evidence_label", "useful_chunk_ids"}:
+            raise ValueError("review_status, resolution_note, is_golden_candidate, evidence_label, useful_chunk_ids 중 하나 이상을 보내세요.")
         return self
 
 

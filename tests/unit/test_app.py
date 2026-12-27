@@ -250,6 +250,10 @@ def startup_runner(monkeypatch, create_app, *, on_started=None, llm_client=None)
     monkeypatch.setattr(main.asyncpg, "create_pool", create_pool)
     monkeypatch.setattr(main.ontology, "reload_if_changed", no_op)
     monkeypatch.setattr(main, "load_app_snapshot", no_snapshot)
+
+    async def never_changed(conn, embedder, reference_sha256, at_start=False):  # 모델을 바꾼 적이 없는 DB(test_api_stored_model.py)
+        return None
+    monkeypatch.setattr(main, "follow_stored_model", never_changed)
     monkeypatch.setattr(main.term_stats, "refresh", no_op)
     monkeypatch.setattr(main, "LLMClient", llm_client or FakeLLM)
     for f in dataclasses.fields(Config):

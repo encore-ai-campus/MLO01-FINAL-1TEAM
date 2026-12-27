@@ -24,7 +24,7 @@ def run_loop(monkeypatch, reload, ticks, every_s=0.01):
     monkeypatch.setattr(main.ontology, "reload_if_changed", fake)
 
     async def go():
-        task = asyncio.create_task(main._refresh_ontology(FakePool(), every_s, 1.0))
+        task = asyncio.create_task(main._refresh_ontology(FakePool(), every_s, 1.0, main._nothing))
         while len(calls) < ticks:
             await asyncio.sleep(every_s)
         task.cancel()

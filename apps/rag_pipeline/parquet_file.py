@@ -22,9 +22,11 @@ ROWS, CONTENT_SHA256 = "rows", "content_sha256"  # 파일 메타에 늘 적는 �
 TYPES = {
     "text": pa.string(),
     "int": pa.int64(),
+    "float": pa.float64(),
     "bool": pa.bool_(),
     "time": pa.timestamp("us", tz="Asia/Seoul"),
     "texts": pa.list_(pa.string()),
+    "bytes": pa.binary(),
 }
 
 
@@ -40,6 +42,8 @@ def file_sha256(path: Path) -> str:
 
 
 def _plain(value: object) -> str:
+    if isinstance(value, bytes):
+        return value.hex()
     if isinstance(value, datetime) and value.tzinfo is not None:
         return value.astimezone(UTC).isoformat(timespec="microseconds")
     raise ValueError(f"Parquet 에 담지 못하는 값: {type(value).__name__}")  # 시간대가 없는 시각은 Arrow 가 말없이 UTC 로 읽음
@@ -67,6 +71,7 @@ class ParquetWriter:
     def __init__(self, path: Path, columns: Mapping[str, str], metadata: Mapping[str, str]) -> None:
         self._path, self._metadata, self._counter = path, dict(metadata), ContentCounter()
         self._schema = pa.schema([(name, TYPES[kind]) for name, kind in columns.items()])
+        self._binary = {name for name, kind in columns.items() if kind == "bytes"}
         self._writer = pq.ParquetWriter(path, self._schema, compression="zstd")
 
     def __enter__(self) -> "ParquetWriter":
@@ -87,6 +92,8 @@ class ParquetWriter:
         names = set(self._schema.names)
         if any(set(row.keys()) != names for row in rows):
             raise ValueError("줄의 칸이 정한 칸과 다름")
+        if any(isinstance(value, bytes) and name not in self._binary for row in rows for name, value in row.items()):
+            raise ValueError("Parquet 에 담지 못하는 값: bytes")  # Arrow 는 글 칸에 말없이 받음
         self._counter.add(rows)
         self._writer.write_batch(pa.RecordBatch.from_pylist([dict(row) for row in rows], schema=self._schema))
 

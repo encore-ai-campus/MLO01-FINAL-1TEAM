@@ -8,18 +8,12 @@ from rag_api.adapters.rest.deps import (_FEATURE_403, _PRIVATE_NO_STORE, _PRIVAT
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import PgText, trace_id
 from rag_api.contracts.documents_admin import ReasonValidationError
-from rag_api.contracts.ontology import (
-    ConceptCreateRequest,
-    ConceptListQuery,
-    ConceptListResponse,
-    ConceptResponse,
-    ConceptRevokeRequest,
-    ConceptUpdateRequest,
-)
+from rag_api.contracts.ontology import ConceptListQuery, ConceptListResponse, ConceptResponse, ConceptRevokeRequest, ConceptUpdateRequest
 from rag_api.settings import ontology_admin
 from rag_shared.audit import client_ip
+from rag_shared.concept_input import ConceptCreateRequest
 from rag_shared.errors import error_responses
-from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
+from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader, view_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 
 
@@ -53,7 +47,7 @@ def _write_errors(conflict: str, *, ok: int = 200, not_found: bool = True) -> di
 def _edit(request: Request, ctx) -> ontology_admin.Edit:
     return ontology_admin.Edit(request.app.state.pool, request_reader(request, ctx), trace_id(request), client_ip(request),
                                request_policy(request, "ontology_policy"), pii_block(request),  # 요청 고정 스냅샷
-                               request_policy(request, "request_limits"))
+                               request_policy(request, "request_limits"), view_policy(request))
 
 
 @router.get(CONCEPTS, summary="용어 사전 목록",

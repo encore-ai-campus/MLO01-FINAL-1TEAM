@@ -19,16 +19,17 @@ API = HTTP | AUDIT | DENIED | {
     "rag_search_latency_seconds": set(), "rag_qa_latency_seconds": set(), "rag_embed_latency_seconds": set(),
     "rag_ke_stage_duration_seconds": {"stage"}, "rag_search_fallback_total": {"reason"}, "rag_qa_fallback_total": {"reason"},
     "rag_search_llm_calls_total": set(), "rag_search_over_min_total": set(), "rag_qa_insufficient_total": set(), "rag_qa_citations_dropped_total": set(),
-    "rag_feedback_link_failures_total": set(), "rag_feedback_received_total": {"type"}, "rag_qa_llm_slot_wait_seconds": set()}
+    "rag_feedback_link_failures_total": set(), "rag_feedback_received_total": {"type"}, "rag_qa_llm_slot_wait_seconds": set(),
+    "rag_model_info": {"slot"}, "rag_model_shadow_total": {"slot", "agree"}, "rag_model_skipped_total": {"slot", "reason"}}
 WORKER = AUDIT | {
     "pipeline_documents_total": {"outcome"}, "pipeline_last_success_timestamp_seconds": set(), "rag_ingest_duration_seconds": set(),
     "rag_ingest_embed_slot_wait_seconds": set(), "rag_reconcile_diff_total": {"kind"}, "rag_ingest_queue_items": {"status"},
     "rag_ingest_queue_oldest_pending_seconds": set(), "rag_ingest_processing_stuck_items": set(),
     "rag_pipeline_checkpoint_age_seconds": {"pipeline"}, "rag_documents_pending_review_items": set(),
     "rag_documents_unverified_items": set(), "rag_documents_consistency_errors": set(), "rag_review_tasks_pending_items": {"type"},
-    "rag_ingest_masked_items_total": {"kind"}}
+    "rag_ingest_masked_items_total": {"kind"}, "rag_embedding_swap_stopped_seconds": set()}
 COUNTS = {"queue": {"pending": 2}, "oldest_pending_s": 3.5, "stuck": 0, "checkpoint_age_s": {"retag": 60.0},
-          "pending_review": 1, "review_tasks": {"doc_classify": 1}, "inconsistent": 0}
+          "pending_review": 1, "review_tasks": {"doc_classify": 1}, "inconsistent": 0, "swap_s": 60.0}
 
 
 def samples(text: str) -> list:
@@ -57,6 +58,14 @@ def test_each_app_shows_only_its_own_metrics_without_login(app_and_names):
     assert response.status_code == 200 and response.headers["content-type"].startswith("text/plain; version=")
     assert shape(response.text) == names
     assert metrics.PATH not in app.openapi()["paths"]
+
+
+def test_the_swap_metric_is_there_only_while_a_swap_is_under_way():
+    for age in (None, 60.0):
+        metrics.db_counts.put(COUNTS | {"swap_s": age}, 60)
+        text = metrics.generate_latest(metrics.registry(metrics.WORKER)).decode()
+        metrics.db_counts.forget()
+        assert ("rag_embedding_swap_stopped_seconds" in shape(text)) is (age is not None)
 
 
 def test_worker_metrics_and_monitoring_names():
@@ -132,7 +141,7 @@ def broken(*args, **kwargs):
 
 def test_a_broken_metric_never_reaches_the_caller(monkeypatch):
     for kind in (metrics.Counter, metrics.Histogram, metrics.Gauge):
-        for method in ("labels", "inc", "observe", "set_to_current_time"):
+        for method in ("labels", "inc", "observe", "set", "set_to_current_time"):
             if hasattr(kind, method):
                 monkeypatch.setattr(kind, method, broken)
     with metrics.search(), metrics.embedding():
@@ -145,6 +154,9 @@ def test_a_broken_metric_never_reaches_the_caller(monkeypatch):
     metrics.llm_slot_waited(1.0)
     metrics.items_masked({"phone_number": 1})
     metrics.feedback_link_failed()
+    metrics.model_in_use("ranking", 1)
+    metrics.model_shadow("ranking", True)
+    metrics.model_skipped("ranking", "slow")
     metrics.audit_written("acl_denied", "not_found")
     metrics.audit_lost("doc_view")
     metrics.job_ended("done", 1.0)

@@ -31,7 +31,7 @@ from openai.lib._parsing import type_to_response_format_param
 from rag_api.knowledge_engine.types import DocMeta, RetrievedChunk
 from rag_api.qa.service import LLMAnswer, messages, validate
 from rag_api.shared.config import Config
-from rag_api.shared.llm import anthropic_messages
+from rag_shared.llm import anthropic_messages
 
 OPENAI_MODEL = "gpt-4.1-mini"
 CLAUDE_MODEL = "claude-sonnet-4-5"

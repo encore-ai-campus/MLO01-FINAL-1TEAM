@@ -173,7 +173,7 @@ def test_real_rustfs_recovers_late_put_after_session_loss_with_exact_receipt():
                 await reserve(session, j)
                 await age(owner, j)
                 pid = await session.conn.fetchval("SELECT pg_backend_pid()")
-                assert not await owner.fetchval("SELECT xact_start IS NOT NULL FROM pg_stat_activity WHERE pid=$1", pid)
+                assert await owner.fetchval("SELECT state FROM pg_stat_activity WHERE pid=$1", pid) == "idle"
                 client = Paginated(s3)
                 await reconcile_reservations(pool, OriginalStore(S3Storage(client, bucket)))
                 assert client.pages == 0 and await snapshot(owner, j)
@@ -289,7 +289,7 @@ def test_http_retry_only_succeeds_for_the_exact_recovered_version(monkeypatch, c
                 assert await owner.fetchval("""
                     SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING(pid)
                     WHERE l.locktype='advisory' AND l.classid=2 AND l.granted
-                      AND a.datname=current_database() AND a.usename='rag_pipeline' AND a.xact_start IS NULL
+                      AND a.datname=current_database() AND a.usename='rag_pipeline' AND a.state='idle'
                 """) == 1
                 await put_original(s3_state, key, body, reservation)
                 raise ReadTimeoutError(endpoint_url=os.environ["RAG_RECOVERY_S3"])

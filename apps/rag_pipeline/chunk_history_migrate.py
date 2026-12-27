@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 
 import asyncpg
@@ -17,10 +18,11 @@ from pydantic import ValidationError
 from rag_pipeline.chunk_history import demote_noncurrent_document_chunks, read_retention, retained_archived_predicate, retention_args
 from rag_pipeline.config import Config
 from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks
-from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot, load_embedder
+from rag_pipeline.embedding_slots import batches, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.reservation_locks import LOCK_SESSION, connection_lost
 from rag_pipeline.storage import ArchiveStore, VersionRef, build_archive_store, check_store, storage_error_name
+from rag_pipeline.swap_gate import Model, require_stored_model, writing
 from rag_shared import logs
 from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens
@@ -114,14 +116,10 @@ def _backfill_index_inputs(head: Mapping, document: Mapping):
     return title, acl
 
 
-async def _embed_chunks(
-    conn, embedder, embed_slots: int, chunks: Sequence[Chunk], *, embed_batch_size: int | None = None
-) -> dict[str, list[float]]:
+async def _embed_chunks(conn, embedder, embed_slots: int, chunks: Sequence[Chunk]) -> dict[str, list[float]]:
     vectors: dict[str, list[float]] = {}
     todo = list(dict.fromkeys(c.embed_text for c in chunks))
-    batch_size = EMBED_BATCH if embed_batch_size is None else embed_batch_size
-    for i in range(0, len(todo), batch_size):
-        batch = todo[i:i + batch_size]
+    for batch in batches(embedder, todo):
         async with embedding_slot(conn, embed_slots):
             got = await asyncio.to_thread(embedder.embed_passages, batch)
         if len(got) != len(batch):
@@ -197,7 +195,6 @@ async def migrate_chunk_history(
     tok=None,
     embed_slots: int = 1,
     embed_max_tokens: int = EMBED_MAX_TOKENS,
-    embed_batch_size: int | None = None,
     archive_io_timeout_s: float | None = None,
     dry_run: bool = False,
 ) -> MigrationReport:
@@ -246,7 +243,7 @@ async def migrate_chunk_history(
                 continue
 
             try:
-                vectors = await _embed_chunks(conn, embedder, embed_slots, chunks, embed_batch_size=embed_batch_size)
+                vectors = await _embed_chunks(conn, embedder, embed_slots, chunks)
                 async with conn.transaction():
                     await lock_dictionary(conn)
                     doc = await conn.fetchrow(
@@ -295,6 +292,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+@asynccontextmanager
+async def _no_swap(conn, cfg: Config):
+    async with writing(conn) as may_write:
+        if not may_write:
+            raise SystemExit("임베딩 모델을 바꾸는 중이라 이관을 시작하지 않았습니다. 교체가 끝난 뒤 다시 실행해 주세요.")
+        model = Model.of(cfg)
+        await require_stored_model(conn, model.reference_sha256, model.tokenizer_sha256)
+        yield
+
+
 async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
     args = parse_args(argv)
     logs.setup("rag_pipeline_chunk_history_migrate")
@@ -306,17 +313,17 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
         if archive_store is not None:
             await check_store(archive_store, timeout_s=cfg.archive_io_timeout_s)
         conn = await asyncpg.connect(cfg.database_url, server_settings=LOCK_SESSION)
-        report = await migrate_chunk_history(
-            conn,
-            archive_store=archive_store,
-            embedder=None if args.dry_run else embedder,
-            tok=tok,
-            embed_slots=cfg.embed_slots,
-            embed_max_tokens=cfg.embed_max_tokens,
-            embed_batch_size=cfg.embed_batch_size,
-            archive_io_timeout_s=cfg.archive_io_timeout_s,
-            dry_run=args.dry_run,
-        )
+        async with _no_swap(conn, cfg):
+            report = await migrate_chunk_history(
+                conn,
+                archive_store=archive_store,
+                embedder=None if args.dry_run else embedder,
+                tok=tok,
+                embed_slots=cfg.embed_slots,
+                embed_max_tokens=cfg.embed_max_tokens,
+                archive_io_timeout_s=cfg.archive_io_timeout_s,
+                dry_run=args.dry_run,
+            )
     except ValidationError:
         raise SystemExit("system_setting('retention_policy') 값이 검증을 통과하지 못해 이관을 시작하지 않았습니다"
                          "(바뀐 것 없음). 정책 설정 화면에서 고친 뒤 다시 실행해 주세요.") from None

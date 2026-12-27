@@ -255,6 +255,11 @@ SELECT format('ALTER TABLE %s OWNER TO rag_db_migrator', c.oid::regclass) FROM p
 WHERE c.oid = 'public.auth_audit_log'::regclass OR c.oid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = 'public.auth_audit_log'::regclass) \gexec
 SQL
             ;;
+        20261229_01_offboarding_purge.sql)
+            if apply; then echo 'Missing account read privilege was accepted'; exit 1; fi
+            grep -El '^ERROR: +rag_pipeline must read login_id, email and employee_no' "$state"/backup-*/deploy.log
+            psql_fixture -d "$db" -c 'GRANT SELECT (user_id, login_id, email, employee_no, status) ON public.user_account TO rag_pipeline'
+            ;;
     esac
     apply
     if [[ $name == 20261208_03_api_rate_limits.sql ]]; then

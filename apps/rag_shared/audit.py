@@ -1,11 +1,12 @@
 """이벤트 로그(`auth_audit_log`) 쓰기와 문서 관리용 감사 읽기 — 서버와 파이프라인 앱이 같이 씀(audit.md, architecture.md 7.3).
-`auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`·`get_restore_request_audit`)와 감사 조회 화면의 읽기(`fetch_logs`·`iter_logs`)와 감사 조회 · 신고 검수가 같이 쓰는 보관 범위(`partition_ranges`)도 여기에 둡니다. 내 가입 신청의 마지막 메시지는 해당 기능 구현 때 정리합니다.
+`auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`·`get_restore_request_audit`)와 퇴사자 폐기의 읽기(`last_account_events`)와 감사 조회 화면의 읽기(`fetch_logs`·`iter_logs`)와 감사 조회 · 신고 검수가 같이 쓰는 보관 범위(`partition_ranges`)도 여기에 둡니다. 내 가입 신청의 마지막 메시지는 해당 기능 구현 때 정리합니다.
 
 `record` 는 부르는 쪽의 트랜잭션 연결로 씁니다: 감사와 같이 바뀌는 쓰기는 같은 트랜잭션이라 감사를 못 쓰면 변경도 되돌아갑니다.
 `try_record` 는 상태를 바꾸지 않는 기록(`login`, 업로드 입구의 `acl_denied`)용입니다(API 의 `acl_denied`·`doc_view`·`qa_answer` 는 응답 뒤에 `rag_api/audit/later.py`): 쓰지 못해도 요청을 진행하고 서버 로그에 코드·trace_id 만 남깁니다.
 """
 import json
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import NamedTuple
@@ -20,14 +21,15 @@ from rag_shared.sql import Sql, render
 
 log = logging.getLogger(__name__)
 
-# 감사 액션 32종(경계 계약 1.3: init_v2.4.sql 주석의 28종 + 12-20 policy_update · ojt_update + 12-21 golden_export + 12-26 qa_answer).
+# 감사 액션 34종(경계 계약 1.3: init_v2.4.sql 주석의 28종 + 12-20 policy_update · ojt_update + 12-21 golden_export + 12-26 qa_answer
+# + 12-27 offboarding_purge: 사람이 퇴사자 폐기를 짚음 · original_mark: 사람이 원본이 저장소에 없다고 · 다시 있다고 적음).
 # DB 에 CHECK 가 없어 앱이 거름
 AUDIT_ACTIONS = (
     "signup", "approve", "deactivate", "reactivate", "role_dept_change", "login", "acl_denied",
     "signup_revision_requested", "signup_reject", "doc_approve", "doc_reject", "doc_abandon", "doc_unpublish",
     "doc_verify", "doc_extend", "doc_expire", "doc_reactivate", "doc_acl_update", "doc_acl_rollback", "doc_rollback",
     "review_revoke", "builder_publish", "pack_switch", "dict_update", "relation_type_update", "doc_view", "doc_upload",
-    "audit_log_view", "golden_export", "policy_update", "ojt_update", "qa_answer",
+    "audit_log_view", "golden_export", "policy_update", "ojt_update", "qa_answer", "offboarding_purge", "original_mark",
 )
 DENIAL_REASONS = ("dept_forbidden", "grade_a_denied", "not_found", "role_required", "header_unreadable")  # `acl_denied` 의 detail_json.reason(22차 회신 1-3)
 metrics.audit_lists(AUDIT_ACTIONS, DENIAL_REASONS)
@@ -161,6 +163,28 @@ async def expiry_recorded(conn, doc_id: str, version_id: UUID, effective_to: str
         " AND detail_json->>'doc_id' = $1 AND detail_json->>'version_id' = $2"
         " AND COALESCE(detail_json->>'effective_to', detail_json#>>'{after,effective_to}') = $3)",
         doc_id, str(version_id), effective_to)
+
+
+class AccountEvent(NamedTuple):
+    """계정을 막거나(`deactivate`) 되살린(`reactivate`) 감사 한 줄."""
+    user_id: UUID
+    at: datetime
+    action: str
+    reason: str | None
+
+
+# 같은 시각이면 되살린 쪽: 폐기는 확실할 때만 함
+LAST_ACCOUNT_EVENTS_SQL = """
+SELECT DISTINCT ON (target_user_id) target_user_id, created_at, action, detail_json->>'reason' AS reason
+FROM auth_audit_log WHERE action IN ('deactivate', 'reactivate') AND target_user_id IS NOT NULL AND created_at >= $1
+  AND ($2::uuid[] IS NULL OR target_user_id = ANY($2))
+ORDER BY target_user_id, created_at DESC, (action = 'reactivate') DESC
+"""
+
+
+async def last_account_events(conn, since: datetime, users: Collection[UUID] | None = None) -> list[AccountEvent]:
+    """`since` 뒤에 막히거나 되살아난 계정(`users` 를 주면 그 가운데)마다 마지막 한 줄. 퇴사자 폐기용."""
+    return [AccountEvent(*row) for row in await conn.fetch(LAST_ACCOUNT_EVENTS_SQL, since, None if users is None else list(users))]
 
 
 _RESTORE_ACTION_KIND = {
