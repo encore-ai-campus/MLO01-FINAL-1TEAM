@@ -1,7 +1,8 @@
 -- Undo 20261231_05. First put back the older applications and PIPE, then run this as the migration role.
 -- It stops when a stored setting uses an item the older applications do not know: they would not start on it. Save it without that item first.
 -- The rows stay: registered pairs, relations taken back, added types and departments, the row document_conflicts and the audit rows.
--- With the older trigger, taking a document down turns off its row of a registered pair for good.
+-- With the older trigger, taking a document down turns off its row of a registered pair for good, and a new version published by the
+-- older worker brings back relations that a person took back.
 DO $stored_items$
 BEGIN
     IF EXISTS (SELECT FROM public.system_setting s, jsonb_array_elements(s.setting_value -> 'rules') AS r(item)
@@ -18,7 +19,6 @@ REVOKE UPDATE (status, is_active, condition_json, clause_ref, approved_by, appro
 REVOKE INSERT (relation_type, description, is_symmetric), UPDATE (description, is_symmetric, is_active) ON public.ontology_relation_type FROM rag_app;
 REVOKE INSERT (dept_code, default_name, layer_group, ad_group_name, mission_profile, focus_concept_ids),
       UPDATE (default_name, pack_labels_json, ad_group_name, mission_profile, focus_concept_ids, is_active) ON public.department FROM rag_app;
-REVOKE SELECT (role, dept_code, extra_depts) ON public.user_account FROM rag_pipeline;
 
 ALTER TABLE public.system_setting DROP CONSTRAINT IF EXISTS chk_system_setting_document_conflicts;
 DROP FUNCTION IF EXISTS public.fn_check_setting_document_conflicts(JSONB);

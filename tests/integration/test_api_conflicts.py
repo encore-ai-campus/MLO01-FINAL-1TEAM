@@ -212,6 +212,20 @@ def test_grade_a_closes_the_pair_and_a_person_opens_it_again():
     go(steps)
 
 
+def test_both_documents_raised_to_grade_a_at_once():
+    """서로 자기 줄을 잡고 상대 줄을 기다리면 한쪽이 500 이고 막으려던 문서가 그대로 남음."""
+    async def steps(w):
+        await w.register("CO-1", "SLS-1")
+        for _ in range(8):
+            both = [w.call("ceo", "PATCH", f"{DOCUMENTS}/{doc}/acl", {"security_level": "A", "allowed_depts": [dept]}) for doc, dept in (("CO-1", "HR"), ("SLS-1", "SLS"))]
+            assert [status for status, _ in await asyncio.gather(*both)] == [200, 200]
+            assert [r[3] for r in await w.rows("CO-1", "SLS-1")] == [False, False]
+            for doc in ("CO-1", "SLS-1"):
+                await w.access(doc, "C")
+            await w.register("CO-1", "SLS-1")
+    go(steps)
+
+
 def test_two_people_register_the_same_pair_at_once():
     async def steps(w):
         got = await asyncio.gather(*(w.call(actor, "POST", CONFLICTS, {"doc_ids": docs}) for actor, docs in (("admin", ["CO-1", "SLS-1"]), ("ceo", ["SLS-1", "CO-1"]))))

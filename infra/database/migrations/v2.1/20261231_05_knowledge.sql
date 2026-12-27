@@ -14,9 +14,9 @@
 --    department may be called PUBLIC or ALL_EMP: allowed_depts would change its meaning.
 -- 6. Rights of rag_app: change the state, the priority and the clause of a relation (never its ends, its source or its access values); add
 --    and change relation types and departments. INSERT on department is not in the table of the 14th reply (line 74), but a new TF
---    (05 scenario, line 150) needs it. Nobody gains DELETE. rag_pipeline also reads the role and the departments of an account: a company
---    may hold an upload for review because of a conflict, and it must not be held because of a document the uploader cannot see.
--- Release order: this increment, then PIPE (intake, workers, batch), then every application instance, then save settings. PIPE of an older
+--    (05 scenario, line 150) needs it. Nobody gains DELETE.
+-- Release order: this increment, then PIPE (intake, workers, batch), then every application instance, then save settings. PIPE goes
+-- first because a new version published by an older worker brings back relations that a person took back. PIPE of an older
 -- release keeps running but does not start again (digest of the audit guard). An older application does not start on a stored
 -- feature_permissions, answer_texts or ontology_policy that uses a new item.
 -- If a stored row fails a new check the migration stops. Undo: proposals/v2.4/knowledge.rollback.sql. Safe to run twice.
@@ -86,7 +86,13 @@ BEGIN
         UPDATE public.ontology_concept SET is_active = FALSE WHERE source_doc_id = NEW.doc_id AND is_active = TRUE;
         -- A pair that a person registered stays while its document is only taken down: readers look at current documents only.
         -- At grade A both rows of the pair go, also the one read from the other document. They stay off when the grade is lowered
-        -- again, until a person says that the pair still holds.
+        -- again, until a person says that the pair still holds. Both rows are locked first and in one order: two documents of a
+        -- pair raised at the same time would otherwise each hold their own row and wait for the other.
+        IF NEW.security_level = 'A' THEN
+            PERFORM FROM public.knowledge_assertion
+             WHERE relation_type = 'conflictsWith' AND source_type = 'manual' AND NEW.doc_id IN (subject_key, object_key)
+             ORDER BY assertion_id FOR UPDATE;
+        END IF;
         UPDATE public.knowledge_assertion SET is_active = FALSE
          WHERE source_doc_id = NEW.doc_id AND is_active = TRUE
            AND (NEW.security_level = 'A' OR source_type <> 'manual' OR evidence_version_id IS NOT NULL);
@@ -317,4 +323,3 @@ GRANT UPDATE (status, is_active, condition_json, clause_ref, approved_by, approv
 GRANT INSERT (relation_type, description, is_symmetric), UPDATE (description, is_symmetric, is_active) ON public.ontology_relation_type TO rag_app;
 GRANT INSERT (dept_code, default_name, layer_group, ad_group_name, mission_profile, focus_concept_ids),
       UPDATE (default_name, pack_labels_json, ad_group_name, mission_profile, focus_concept_ids, is_active) ON public.department TO rag_app;
-GRANT SELECT (role, dept_code, extra_depts) ON public.user_account TO rag_pipeline;
