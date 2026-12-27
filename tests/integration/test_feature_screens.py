@@ -20,7 +20,7 @@ SCREENS = {
     "edit_dictionary": [("GET", "/admin/v1/ontology/concepts"), ("POST", "/admin/v1/ontology/concepts"), ("PATCH", "/admin/v1/ontology/concepts/NONE"), ("POST", "/admin/v1/ontology/concepts/NONE/revoke"),
                         ("GET", "/admin/v1/ontology/candidates"), ("GET", f"/admin/v1/ontology/candidates/{USERS[0]}"), ("POST", f"/admin/v1/ontology/candidates/{USERS[0]}/approve"), ("POST", f"/admin/v1/ontology/candidates/{USERS[0]}/reject"),
                         ("GET", "/admin/v1/ontology/relations"), ("POST", f"/admin/v1/ontology/relations/{USERS[0]}/revoke"), ("POST", f"/admin/v1/ontology/relations/{USERS[0]}/restore"),
-                        ("GET", "/admin/v1/ontology/relation-types"), ("POST", "/admin/v1/ontology/relation-types"), ("PATCH", "/admin/v1/ontology/relation-types/none")],
+                        ("GET", "/admin/v1/ontology/unregistered-terms"), ("GET", "/admin/v1/ontology/relation-types"), ("POST", "/admin/v1/ontology/relation-types"), ("PATCH", "/admin/v1/ontology/relation-types/none")],
     "review_feedback": [("GET", "/admin/v1/feedback"), ("GET", f"/admin/v1/feedback/{USERS[0]}"), ("PATCH", f"/admin/v1/feedback/{USERS[0]}")],
     "export_golden": [("GET", "/admin/v1/feedback/golden-candidates/export")],
     "manage_packs": [("GET", "/admin/v1/packs"), ("PUT", "/admin/v1/packs/active")],

@@ -58,6 +58,7 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("PATCH", "/admin/v1/departments/{dept_code}"),
         ("GET", "/admin/v1/review-tasks/{task_id}"),
         ("POST", "/admin/v1/review-tasks/{task_id}/decision"),
+        ("GET", "/admin/v1/ontology/unregistered-terms"),
         ("GET", "/admin/v1/ontology/relation-types"),
         ("POST", "/admin/v1/ontology/relation-types"),
         ("PATCH", "/admin/v1/ontology/relation-types/{relation_type}"),

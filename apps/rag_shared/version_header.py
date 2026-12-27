@@ -19,9 +19,10 @@ HASH_META_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack"
                   "glossary_terms", "required_form_id", "source_org", "source_url")  # 5.2
 HEADER_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
                "allowed_depts", "security_level", "effective_from", "source_org", "source_url", "classification_method",
-               "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id")  # 5.1 의 순서
+               "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id", "glossary_terms")  # 5.1 의 순서
 
 HEAD_CHARS = 4096  # 머리말을 읽으려고 본문 앞에서 가져오는 글자 수. 이보다 긴 머리말은 읽을 수 없는 것으로 봄
+TERMS_ROOM = 3500  # 용어 목록까지 넣은 머리말이 이보다 길면 목록을 비움: 용어 때문에 문서가 닫히지 않게
 
 INT_TEXT = re.compile(r"[0-9]+")  # 정수로 읽는 글: ASCII 숫자만(자릿수 무관, 정제 스크립트와 같음). `²`·아랍 숫자는 문자열로 남아 검사가 값 오류로 돌려줌
 
@@ -94,10 +95,13 @@ def own_header(raw: str | None, doc_id: str) -> dict:
 
 
 def render_header(meta: Mapping[str, Any]) -> str:
-    """5.1 버전 머리말(`---` 두 줄 포함). 키와 순서는 HEADER_KEYS 로 고정하고 없는 키는 null."""
-    head = yaml.safe_dump({k: meta.get(k) for k in HEADER_KEYS}, allow_unicode=True, sort_keys=False,
-                          default_flow_style=None, width=10**6)
-    return f"---\n{head}---\n"
+    """5.1 버전 머리말(`---` 두 줄 포함). 키와 순서는 HEADER_KEYS 로 고정하고 없는 키는 null. 용어 목록은 자리가 남을 때만."""
+    def rendered(terms: Any) -> str:
+        head = yaml.safe_dump({k: meta.get(k) for k in HEADER_KEYS} | {"glossary_terms": terms}, allow_unicode=True, sort_keys=False,
+                              default_flow_style=None, width=10**6)
+        return f"---\n{head}---\n"
+    header = rendered(meta.get("glossary_terms"))
+    return header if len(header) <= TERMS_ROOM else rendered(None)
 
 
 def split_header(raw: str) -> tuple[dict, str]:

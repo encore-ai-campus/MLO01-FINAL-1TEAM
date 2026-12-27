@@ -124,6 +124,7 @@ CODES = {
     ("PATCH", "/admin/v1/departments/{dept_code}"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
     ("GET", "/admin/v1/review-tasks/{task_id}"): {200: [], 404: ["NOT_FOUND"], 409: ["CONFLICT"], **ADMIN_COMMON},
     ("POST", "/admin/v1/review-tasks/{task_id}/decision"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/ontology/unregistered-terms"): {200: [], **ADMIN_COMMON},
     ("GET", RELATION_TYPES): {200: [], **ADMIN_COMMON},
     ("POST", RELATION_TYPES): {201: [], 400: ["VALIDATION_FAILED"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
     ("PATCH", RELATION_TYPES + "/{relation_type}"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},

@@ -130,6 +130,9 @@ class Finder:
         if not head:  # 머리말이 없거나 이미 읽을 수 없음
             return self.redact(raw)
         changed = {key: self.redact(head[key]) for key in HEADER_TEXTS if self.found(_text(head.get(key)))}
+        terms = [str(term) for term in head.get("glossary_terms") or ()]
+        if self.found(*terms):
+            changed["glossary_terms"] = [self.redact(term) for term in terms]
         header = render_header(head | changed) if changed else raw[:len(raw) - len(body)]
         return header + self.redact(body)
 

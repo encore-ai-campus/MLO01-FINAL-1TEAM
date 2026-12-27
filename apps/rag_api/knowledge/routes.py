@@ -14,7 +14,9 @@ from rag_api.knowledge.access import Keeper
 from rag_api.knowledge.contracts import (CandidateApproveRequest, CandidateListQuery, ConflictCreateRequest, ConflictListQuery, ConflictListResponse, ConflictResponse, ConflictUpdateRequest, NoteRequest,
                                          ReasonRequest, RelationListQuery, RelationListResponse, RelationResponse, RelationTypeCreateRequest, RelationTypeListResponse, RelationTypeResponse,
                                          RelationTypeUpdateRequest, RestoreRequest)
+from rag_api.contracts.unregistered_terms import UnregisteredTermsQuery, UnregisteredTermsResponse
 from rag_api.settings.display import request_display
+from rag_api.settings.unregistered_terms import list_terms
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
 from rag_shared.policy.features import Feature
@@ -22,6 +24,7 @@ from rag_shared.policy_settings import request_reader
 
 router = APIRouter(dependencies=[Depends(_no_store)])
 RELATIONS, RELATION_TYPES, CONFLICTS = "/ontology/relations", "/ontology/relation-types", "/conflicts"
+UNREGISTERED_TERMS = "/ontology/unregistered-terms"
 CANDIDATES = CONFLICTS + "/candidates"
 _WRITE_503 = "SERVICE_UNAVAILABLE: DB 장애, 또는 관계를 고치는 권한이 아직 서버 DB 에 없음"
 _READ = {401: None, 403: _FEATURE_403, 422: None, 500: None, 503: None}
@@ -85,6 +88,11 @@ async def admin_create_relation_type(body: RelationTypeCreateRequest, keeper: Re
               responses=_writes("CONFLICT: 기본 종류는 설명만 고침(BUILT_IN_TYPE) · 관계가 있는 종류의 대칭은 못 바꿈(TYPE_IN_USE)", "NOT_FOUND: 없는 종류"))
 async def admin_update_relation_type(relation_type: PgText, body: RelationTypeUpdateRequest, keeper: RelationKeeper) -> RelationTypeResponse:
     return await relation_types.update_type(keeper, relation_type, body)
+
+
+@router.get(UNREGISTERED_TERMS, summary="문서에 적혔는데 사전에 없는 용어", responses=_reads())
+async def admin_list_unregistered_terms(query: Annotated[UnregisteredTermsQuery, Query()], keeper: RelationKeeper) -> UnregisteredTermsResponse:
+    return await list_terms(keeper.pool, keeper.who, query.limit, keeper.trace_id)
 
 
 @router.get(CONFLICTS, summary="규정 충돌 쌍 목록", responses=_reads())
