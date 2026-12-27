@@ -4,7 +4,9 @@ name: rag-stream
 x-flink: &flink
   image: ${RAG_STREAM_IMAGE:?RAG_STREAM_IMAGE required}
   restart: unless-stopped
-  volumes: ["checkpoints:/checkpoints"]
+  # 레이크를 폴더에 두면 관리와 일꾼이 같은 경로로 봄. 버킷이면 쓰지 않는 빈 볼륨
+  volumes: ["checkpoints:/checkpoints", "${LINEAGE_LAKE_FOLDER:-lake}:${LINEAGE_LAKE_FOLDER:-/lake}"]
+  group_add: ["${LINEAGE_LAKE_GID:-9999}"]
   extra_hosts: ["host.docker.internal:host-gateway"]
   environment:
     KAFKA_BOOTSTRAP: kafka:9092
@@ -13,7 +15,8 @@ x-flink: &flink
     PGDATABASE: ${RAG_CDC_DB:?}
     PGUSER: rag_ops_writer
     PGPASSWORD: ${RAG_OPS_PASSWORD:?}
-    LINEAGE_LAKE_URL: s3://${LINEAGE_LAKE_BUCKET:?}
+    LINEAGE_LAKE_URL: ${LINEAGE_LAKE_URL:-s3://${LINEAGE_LAKE_BUCKET:-}}
+    LINEAGE_LAKE_BUCKET: ${LINEAGE_LAKE_BUCKET:-}
     LINEAGE_CHECKPOINT_INTERVAL: ${LINEAGE_CHECKPOINT_INTERVAL:-5min}
     FLINK_PROPERTIES: |
       jobmanager.rpc.address: jobmanager
@@ -25,8 +28,8 @@ x-flink: &flink
       execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
       s3.endpoint: ${S3_ENDPOINT_URL:-https://s3.ap-northeast-2.amazonaws.com}
       s3.path.style.access: ${S3_PATH_STYLE:-false}
-      s3.access-key: ${LINEAGE_S3_ACCESS_KEY:?}
-      s3.secret-key: ${LINEAGE_S3_SECRET_KEY:?}
+      s3.access-key: ${LINEAGE_S3_ACCESS_KEY:-}
+      s3.secret-key: ${LINEAGE_S3_SECRET_KEY:-}
 
 services:
   kafka:
@@ -88,14 +91,15 @@ services:
     <<: *flink
     mem_limit: 1200m  # 작업을 올리는 명령이 이 안에서 따로 돎
     # 관리가 다시 뜨면 작업을 잃으므로 뜰 때마다 이어 올림
-    command: [bash, -c, "/opt/rag/rag_stream/start-jobs.sh & exec /docker-entrypoint.sh jobmanager"]
+    command: [bash, -c, ". /opt/rag/rag_stream/lake.sh; /opt/rag/rag_stream/start-jobs.sh & exec /docker-entrypoint.sh jobmanager"]
 
   taskmanager:
     <<: *flink
     mem_limit: 2000m
     depends_on: [jobmanager]
-    command: taskmanager
+    command: [bash, -c, ". /opt/rag/rag_stream/lake.sh; exec /docker-entrypoint.sh taskmanager"]
 
 volumes:
   kafka:
   checkpoints:
+  lake:
