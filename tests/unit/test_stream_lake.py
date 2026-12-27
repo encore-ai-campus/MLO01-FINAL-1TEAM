@@ -55,3 +55,13 @@ echo 'Job has been submitted'; printf '2026-12-20 00:00:00\\treceived\\n'
                           env={"PATH": f"{tmp_path}:/usr/bin:/bin", "LINEAGE_LAKE_URL": f"file://{tmp_path}"})
     assert (done.returncode, done.stdout.splitlines()) == (code, lines), done.stderr
     assert len((tmp_path / "runs").read_text().splitlines()) == runs and ("읽지 못했습니다" in done.stderr) == bool(code)
+
+
+def test_an_empty_lake_is_not_a_failure(tmp_path):
+    (tmp_path / ".rag-store").write_text("lineage\n")
+    (tmp_path / "flink").write_text("#!/bin/bash\necho Job\necho empty-lake\n")
+    (tmp_path / "flink").chmod(0o755)
+    text = HISTORY.read_text(encoding="utf-8").replace("/opt/rag/rag_stream/lake.sh", str(SCRIPT))
+    done = subprocess.run(["bash", "-c", text, "history.sh", "IT-FIN-001"], capture_output=True, text=True,
+                          env={"PATH": f"{tmp_path}:/usr/bin:/bin", "LINEAGE_LAKE_URL": f"file://{tmp_path}"})
+    assert (done.returncode, done.stdout) == (0, "") and "아직 아무것도 쌓이지 않았습니다" in done.stderr
