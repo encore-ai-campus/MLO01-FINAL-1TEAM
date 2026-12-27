@@ -54,9 +54,13 @@ def test_closes_only_versions_past_their_end_date_and_only_once(monkeypatch, cap
             ends = {"EXP-LONG": today - timedelta(days=40), "EXP-YESTERDAY": today - timedelta(days=1), "EXP-TODAY": today, "EXP-NONE": None}
             vids = {doc_id: await _seed(owner, doc_id, end) for doc_id, end in ends.items()}
             pending = await _insert_ver(owner, "EXP-YESTERDAY", "v1.1", "pending_review", chunk_table="chunk_history")
+            await owner.execute("INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, status)"
+                                " SELECT 'quarterly_overdue', 'document', d, 'HR', 'pending' FROM unnest($1::text[]) d", ["EXP-YESTERDAY", "EXP-TODAY"])
             assert await call("expire_due") == (jobs.OK, 2, 0)
             assert [await _state(owner, vids[d]) for d in ends] == [CLOSED, CLOSED, OPEN, OPEN]
             assert await _state(owner, pending) == ("pending_review", False, 0, 1)
+            # 끝난 문서의 분기 점검은 함께 닫힘: 볼 현행 판이 없음
+            assert [r[0] for r in await owner.fetch("SELECT target_id FROM review_task WHERE task_type = 'quarterly_overdue' AND status = 'pending'")] == ["EXP-TODAY"]
             audits = await owner.fetch(AUDITS_SQL)
             assert [a["actor_user_id"] for a in audits] == [None, None]
             assert [json.loads(a["detail"]) for a in audits] == [

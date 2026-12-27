@@ -9,7 +9,7 @@
   잠금을 놓음(10초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`). 정책 값이 틀리면 마지막으로 통과한 값으로 처리하고,
   그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨).
 
-실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` 와 `restore` 를 맡습니다.
+실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` · `restore` · `delete` 를 맡습니다.
 """
 import asyncio
 import logging
@@ -62,6 +62,7 @@ from rag_pipeline.storage import (
 from rag_pipeline.store_move import check_recent_archives, check_recent_originals
 from rag_pipeline.swap_gate import ClosedNotice, Model, require_stored_model, writing
 from rag_pipeline.worker_metrics import start_metrics
+from rag_pipeline.worker_remove import run_remove
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs, metrics
 from rag_shared.age import verify_age_ready
@@ -86,7 +87,7 @@ CODE = re.compile(r"(DATA|SKIP|TEMP|OPS):[A-Za-z0-9_:.\-]+")  # 결과의 error_
 
 CLAIM_SQL = """
 SELECT j.job_id, j.doc_lineage_key FROM pipeline_job j
-WHERE j.job_status = 'pending' AND j.job_type IN ('ingest', 'restore')
+WHERE j.job_status = 'pending' AND j.job_type IN ('ingest', 'restore', 'delete')
   AND j.next_run_at <= now() AND NOT (j.job_id = ANY($1::uuid[]))
   AND ($2 OR NOT EXISTS (SELECT 1 FROM document_intake i           -- 변환할 차례를 못 잡았으면 바꿀 것이 없는 작업만(convert_step)
                          WHERE i.intake_id = j.intake_id AND i.source_format <> $3))
@@ -286,7 +287,7 @@ class Worker:
 
     async def process(self, conn, job: Claimed) -> bool:
         try:
-            outcome = await self._restore(conn, job) if job.job_type == "restore" else await self._process(conn, job)
+            outcome = await {"restore": self._restore, "delete": self._remove}.get(job.job_type, self._process)(conn, job)
         except JobError as e:
             if e.code.startswith("TEMP:"):
                 await self._retry(conn, job, e.code)
@@ -387,6 +388,9 @@ class Worker:
 
     async def _restore(self, conn, job: Claimed) -> None:
         await run_restore(self, conn, job)
+
+    async def _remove(self, conn, job: Claimed) -> None:
+        await run_remove(self, conn, job)
 
     # --- ② 원본 읽기 -----------------------------------------------------------------------------------------
     async def _read(self, conn, job: Claimed) -> tuple[Original, list[str]]:

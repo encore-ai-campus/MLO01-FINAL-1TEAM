@@ -75,7 +75,7 @@ async def finished_versions(conn, lineage: str) -> list[Finished]:
     rows = await conn.fetch(
         "SELECT i.object_version_id, to_jsonb(i) ->> 'original_gone_at' IS NOT NULL AS purged, i.created_at AS accepted_at"
         " FROM pipeline_job_result r JOIN document_intake i ON i.intake_id = r.intake_id"
-        " WHERE r.doc_lineage_key = $1 AND r.outcome IN ('done', 'skipped')",
+        " WHERE r.doc_lineage_key = $1 AND r.outcome IN ('done', 'skipped') AND i.kind = 'ingest'",  # 지움의 접수에는 저장소에 없는 판 번호가 적힘
         lineage,
     )
     return [Finished(r["object_version_id"], r["purged"], r["accepted_at"]) for r in rows]

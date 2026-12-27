@@ -10,8 +10,10 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from rag_pipeline.chunk_history import demote_version_chunks
 from rag_pipeline.index_dictionary import IndexDictionary, version_index_inputs
 from rag_shared.chunking import Chunk
+from rag_shared.review_tasks import DocTask, close_task, refresh_flags
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import tsv_source
 from rag_shared.upload_formats import MARKDOWN
@@ -103,6 +105,15 @@ async def insert_chunks(conn, owner: ChunkOwner, chunks: Sequence[Chunk], vector
         f"INSERT INTO {'chunk_history' if owner.pending else 'chunk'} (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv,"
         " embedding, concept_ids, applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9, $10)",
         rows)
+
+
+async def retire(conn, doc_id: str, version_id: uuid.UUID, *, end: date | None = None) -> None:
+    """현행 판을 닫음(종료일이 지남 · 원본이 지워짐): 지난 판이 되고, 청크를 내리고, 열린 분기 점검은 필요가 없어짐. `end` 가 없으면 종료일 그대로."""
+    await conn.execute("UPDATE document_version SET version_status = 'archived', effective_to = coalesce($2, effective_to) WHERE version_id = $1", version_id, end)
+    await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = $1", doc_id)
+    await demote_version_chunks(conn, doc_id, version_id)
+    await close_task(conn, DocTask("quarterly_overdue", doc_id))
+    await refresh_flags(conn, doc_id)
 
 
 async def link_replaced(conn, head: Mapping[str, Any], trace_id: str | None) -> None:
