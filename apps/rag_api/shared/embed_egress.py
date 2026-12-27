@@ -32,11 +32,14 @@ class PolicyCheckedEmbedder:
         self.inner = inner
         self.cfg = cfg
         self._approve = approve
+        self.closed: str | None = None  # 저장된 벡터가 이 모델의 것이 아닌 까닭(`stored_model`). 있으면 `ClosedEmbedder` 와 같음
         self._origin = origin(cfg.embed_base_url, env_name="EMBED_BASE_URL") if cfg.vector_channel_enabled else None
 
     def embed_query(self, text: str, *, pack: str | None = None, trace_id: str | None = None,
                     question_text: str | None = None) -> list[float]:
         """`question_text` 가 있으면 `text` 에 앞 대화가 섞임: 이력까지 승인되면 섞인 글, 아니면 이번 질문만 보냄."""
+        if self.closed:
+            raise EmbeddingModelMismatch
         if self.cfg.embed_is_local:
             return self.inner.embed_query(text)
         destination = self._origin or origin(self.cfg.embed_base_url, env_name="EMBED_BASE_URL")

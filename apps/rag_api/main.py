@@ -9,8 +9,10 @@ qa 부서 정보, 검색 통계(뒤에서 주기 갱신), 임베딩 클라이언
 import asyncio
 import logging
 import os
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from functools import partial
+from typing import Any
 
 import asyncpg
 from fastapi import FastAPI
@@ -31,6 +33,7 @@ from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_api.settings.snapshot import load_app_snapshot, reload_app_snapshot
 from rag_api.shared.config import Config
 from rag_api.shared.embed_egress import ClosedEmbedder, PolicyCheckedEmbedder
+from rag_api.shared.stored_model import follow_stored_model
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import ApproveTransfer, LLMClient
 from rag_api.shared.llm_options import origin
@@ -78,13 +81,15 @@ async def _refresh_term_stats(keyword_index: KeywordIndex, every_s: float, limit
                         extra={"event": "term_stats.refresh_failed", "code": type(e).__name__})
 
 
-async def _refresh_ontology(pool, every_s: float, limit_s: float) -> None:
+async def _refresh_ontology(pool, every_s: float, limit_s: float, look_first: Callable[[Any], Awaitable[None]] | None = None) -> None:
     """온톨로지 지문을 ONTOLOGY_REFRESH_S 마다 읽어 올린 사전과 다르면 다시 올림(경계 계약 2.6). 워커 프로세스마다 돎: 사전은 프로세스 메모리.
-    실패 · 시간 초과(limit_s)여도 다음 주기에(예외 글은 남기지 않음: 종류만)."""
+    `look_first(conn)` 는 같은 주기에 먼저 볼 것(저장된 벡터의 모델). 실패 · 시간 초과(limit_s)여도 다음 주기에(예외 글은 남기지 않음: 종류만)."""
     while True:
         await asyncio.sleep(every_s)
         try:
             async with asyncio.timeout(limit_s), pool.acquire() as conn:
+                if look_first:
+                    await look_first(conn)
                 await ontology.reload_if_changed(conn)
         except Exception as e:
             log.warning("사전 다시 읽기 실패, 다음 주기에 다시: %s", type(e).__name__,
@@ -170,10 +175,14 @@ async def lifespan(app: FastAPI):
             snap = await load_app_snapshot(conn)
         embed_approval = policy.approval(app.state.llm_approval)
         if cfg.vector_channel_enabled and not await asyncio.to_thread(_embeds_as_promised, cfg, embed_reference, embed_approval, snap.active_pack):
-            embedder = ClosedEmbedder()
+            embedder, look_at_model = ClosedEmbedder(), None
         else:
             raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
             embedder = PolicyCheckedEmbedder(raw_embedder, cfg, approve=embed_approval)
+            look_at_model = partial(follow_stored_model, embedder=embedder, reference_sha256=embed_reference.digest) if cfg.vector_channel_enabled else None
+        if look_at_model:
+            async with pool.acquire() as conn:
+                await look_at_model(conn)
         search = build_search(pool, embedder, cfg)
         await term_stats.refresh(search.keyword)
 
@@ -201,7 +210,7 @@ async def lifespan(app: FastAPI):
             asyncio.create_task(_refresh_term_stats(search.keyword, cfg.term_stats_refresh_s,
                                                     max(cfg.term_stats_refresh_s, cfg.db_connect_timeout_s))),
             asyncio.create_task(_refresh_ontology(pool, cfg.ontology_refresh_s,
-                                                  max(cfg.ontology_refresh_s, cfg.db_connect_timeout_s))),
+                                                  max(cfg.ontology_refresh_s, cfg.db_connect_timeout_s), look_at_model)),
             asyncio.create_task(_refresh_settings(app, pool, cfg.settings_refresh_s,
                                                   max(cfg.settings_refresh_s, cfg.db_connect_timeout_s))),
         ))
