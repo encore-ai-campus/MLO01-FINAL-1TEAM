@@ -46,7 +46,7 @@ WHERE (d.current_version_id IS NOT NULL AND v.version_status IS DISTINCT FROM 'a
 """
 # 가장 짧은 주기로는 기한이 지났을 현행 문서. 나머지 문서의 원문은 읽지 않음
 MAYBE_UNVERIFIED_SQL = """
-SELECT d.doc_type, d.last_verified_at, v.created_at, left(v.raw_markdown, {head}) AS head
+SELECT d.doc_type, d.last_verified_at, v.source_intake_id, v.created_at, left(v.raw_markdown, {head}) AS head
 FROM document d JOIN document_version v ON v.doc_id = d.doc_id AND {current}
 WHERE greatest(d.last_verified_at, v.created_at) < {before}
 """
