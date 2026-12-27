@@ -18,9 +18,9 @@ from rag_shared.current_version import today_kst
 from rag_shared.knowledge_tasks import DOCUMENT_DEPT, DOCUMENT_LAW
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.permission import Action
+from rag_shared.policy.protection import is_open_to
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_tasks import Decision
-from rag_shared.source_check import WHOLE
 from rag_shared.sql import Sql
 
 ANSWERED_HERE = (DOCUMENT_DEPT, DOCUMENT_LAW)
@@ -74,7 +74,7 @@ async def _open_document(conn, pool, by: Editor, found: tuple) -> UUID | None:
     """추천한 부서를 문서의 열람 부서에 더함. 그새 이미 열렸으면 바꾸지 않음. 감사 번호."""
     task, doc, versions = found
     dept, depts = task["payload"]["dept"], list(doc["allowed_depts"])
-    if not {dept, *WHOLE}.intersection(depts):
+    if not is_open_to(depts, dept):
         depts.append(dept)
     if any(await inactive_added(conn, doc, depts, doc["dept_owner"])):
         raise _conflict("DEPT_INACTIVE", "끈 부서에는 새로 열 수 없습니다.")

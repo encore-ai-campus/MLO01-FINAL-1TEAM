@@ -28,6 +28,11 @@ def active_packs(ctx: AuthContext, include_benchmark: bool) -> list[str]:
     return ["base", ctx.active_pack, *(["benchmark"] if include_benchmark else [])]
 
 
+def not_reference(d: str = "d") -> str:
+    """외부 참고 사례가 아닌 문서."""
+    return f"{d}.doc_type <> 'benchmark_reference'"
+
+
 def _derives(gate: Gate) -> bool:
     """ⓐ2 갈래인지. 여기는 검색 · 답변 · 원문의 조건이라 다른 갈래가 조용히 읽기로 풀리지 않게 오류를 냄."""
     if gate not in (Gate.READ, Gate.DERIVE):
@@ -51,7 +56,7 @@ def visible_predicate(who: Reader, packs: list[str], d: str = "d", *, gate: Gate
     21·22차 회신: include_benchmark=false(benchmark 팩 미포함)이면 it_service·ecommerce 팩의 benchmark_reference 도 doc_type 으로 제외."""
     sql = Sql(f"{d}.knowledge_pack = ANY($?::text[])", (packs,))
     if "benchmark" not in packs:
-        sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
+        sql += Sql(f" AND {not_reference(d)}")
     return sql + _view(who.reads, packs, _derives(gate), d)
 
 
@@ -151,7 +156,7 @@ def scope_predicate_sql(scope: AuthorizationScope, d: str = "d", v: str = "v") -
     """AuthorizationScope 를 PG SQL 조각으로 번역합니다(현행 판 + 활성 팩 + 열람 집합)."""
     sql = current_predicate(scope.today, d, v) + Sql(f" AND {d}.knowledge_pack = ANY($?::text[])", (list(scope.packs),))
     if scope.exclude_benchmark_reference:
-        sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
+        sql += Sql(f" AND {not_reference(d)}")
     return sql + _view(scope.viewer, scope.packs, scope.derive, d)
 
 
@@ -192,7 +197,7 @@ def acl_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: s
 
 def denied_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql:
     """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). 모든 부서를 보는 사람도 못 보는 A급이 있어 누구에게나 같은 조건."""
-    bench = "" if "benchmark" in packs else f" AND {d}.doc_type <> 'benchmark_reference'"
+    bench = "" if "benchmark" in packs else f" AND {not_reference(d)}"
     return current_predicate(today, d, v) + Sql(
         f" AND {d}.knowledge_pack = ANY($?::text[]){bench} AND ", (packs,)) + not_view_sql(_among(who.reads, packs), d)
 

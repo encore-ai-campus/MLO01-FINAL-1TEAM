@@ -8,10 +8,11 @@ from collections.abc import Iterable, Mapping
 import yaml
 
 from rag_api.contracts.unregistered_terms import UnregisteredTerm, UnregisteredTermsResponse
+from rag_api.knowledge_engine.acl import not_reference
 from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.policy.document_view import Reader, view_sql
 from rag_shared.policy.protection_sql import derivable_sql
-from rag_shared.sql import render
+from rag_shared.sql import Sql, render
 from rag_shared.term_overlap import term_key
 from rag_shared.version_header import HEAD_CHARS
 
@@ -20,7 +21,7 @@ DOCS_SHOWN = 5
 HEADER_TERMS_SQL = r"""
 SELECT d.doc_id, h.terms FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 CROSS JOIN LATERAL (SELECT substring(split_part(left(v.raw_markdown, {head}), E'\n---\n', 1) FROM E'\nglossary_terms: ([^\n]+)') AS terms) h
-WHERE {current} AND {derivable} AND {seen} AND d.doc_type <> 'benchmark_reference' AND d.knowledge_pack <> 'benchmark' AND h.terms <> 'null'
+WHERE {current} AND {derivable} AND {seen} AND {own} AND d.knowledge_pack <> 'benchmark' AND h.terms <> 'null'
 ORDER BY d.doc_id
 """
 KNOWN_SQL = "SELECT canonical_term, synonyms FROM ontology_concept"  # 회수한 것도: 쓰지 않기로 한 말을 다시 권하지 않음
@@ -50,7 +51,7 @@ def missing(rows: Iterable[Mapping], known: set[str], limit: int) -> list[Unregi
 
 async def list_terms(pool, who: Reader, limit: int, trace_id: str) -> UnregisteredTermsResponse:
     """요청자가 열 수 있는 현행 문서의 말과 수만."""
-    sql, args = render(HEADER_TERMS_SQL, head=HEAD_CHARS, current=current_predicate(today_kst()), derivable=derivable_sql(), seen=view_sql(who.view))
+    sql, args = render(HEADER_TERMS_SQL, head=HEAD_CHARS, current=current_predicate(today_kst()), derivable=derivable_sql(), seen=view_sql(who.view), own=Sql(not_reference()))
     async with pool.acquire() as conn:
         rows = await conn.fetch(sql, *args)
         known = {term_key(term) for row in await conn.fetch(KNOWN_SQL) for term in (row["canonical_term"], *row["synonyms"])}

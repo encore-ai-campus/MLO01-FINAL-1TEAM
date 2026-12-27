@@ -9,8 +9,7 @@
 from rag_api.knowledge_engine.pg_backend import KEYWORD_SQL
 from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.knowledge_tasks import DEPT_KIND, DOCUMENT_DEPT, replace_tasks
-from rag_shared.policy.protection_sql import derivable_sql
-from rag_shared.source_check import WHOLE
+from rag_shared.policy.protection_sql import derivable_sql, open_to_sql
 from rag_shared.sql import Sql, render
 from rag_shared.tokenize import tokenize_ko
 
@@ -43,7 +42,7 @@ async def _found(conn, dept_code: str, limit: int) -> dict[str, list[str]]:
     dept = await conn.fetchrow("SELECT mission_profile, focus_concept_ids, is_active FROM department WHERE dept_code = $1", dept_code)
     if not dept["is_active"]:
         return {}
-    closed = Sql(" AND NOT d.allowed_depts && $?::text[] AND ", ([dept_code, *WHOLE],))
+    closed = Sql(" AND NOT ") + open_to_sql(dept_code) + Sql(" AND ")
     where = current_predicate(today_kst()) + Sql(" AND ") + derivable_sql() + closed + Sql(_DECIDED, (dept_code,))
     sql, args = render(FOCUS_DOCS_SQL, focus=dept["focus_concept_ids"], where=where, limit=limit)
     found = {row["doc_id"]: row["concepts"] for row in await conn.fetch(sql, *args)}

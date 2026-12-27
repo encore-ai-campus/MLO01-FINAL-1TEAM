@@ -15,9 +15,8 @@ from rag_pipeline.rule_rows import SourceVersion
 from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.knowledge_tasks import CONFLICT_PAIR, DOCUMENT_DEPT, DOCUMENT_LAW, KIND_OF, registered_sql
 from rag_shared.law_names import LawNames
-from rag_shared.policy.protection import derivable, share_readers
+from rag_shared.policy.protection import derivable, is_open_to, share_readers
 from rag_shared.policy.protection_sql import derivable_sql
-from rag_shared.source_check import WHOLE
 from rag_shared.sql import render
 
 CLOSED_HERE = sorted(KIND_OF.keys() - {DOCUMENT_LAW})  # 법령은 `ask_about_laws` 가 닫음
@@ -62,7 +61,7 @@ def stale(task: Mapping, facts: Facts) -> bool:
     if task["target_type"] == CONFLICT_PAIR:
         return task["target_id"] not in facts.pairs
     if task["target_type"] == DOCUMENT_DEPT:
-        return payload["dept"] not in facts.open_depts or not {payload["dept"], *WHOLE}.isdisjoint(named[0]["allowed_depts"])
+        return payload["dept"] not in facts.open_depts or is_open_to(named[0]["allowed_depts"], payload["dept"])
     return frozenset(payload["docs"]) in facts.pairs.values() or not share_readers(*named)
 
 
