@@ -280,9 +280,12 @@ def _source_values(source: dict, payload: CandidatePayload) -> dict:
 async def _create(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tuple[dict, list[str]]:
     sent = ontology_admin.create_fields(edit, _parsed(ConceptCreateRequest, payload.values))
     sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
+    had: list[str] = []
     if payload.source_doc_id is not None:
-        sent |= _source_values(await _source(conn, payload.source_doc_id), payload)
-    concept = await ontology_admin.insert_concept(conn, edit, sent | {"source_type": SOURCE_TYPES[payload.origin]})
+        source = await _source(conn, payload.source_doc_id)
+        sent |= _source_values(source, payload)
+        had = source["allowed_depts"]  # 이미 그 부서에 열린 문서의 용어라, 그사이 끈 부서여도 새로 여는 것이 아님
+    concept = await ontology_admin.insert_concept(conn, edit, sent | {"source_type": SOURCE_TYPES[payload.origin]}, had)
     return concept, warnings
 
 

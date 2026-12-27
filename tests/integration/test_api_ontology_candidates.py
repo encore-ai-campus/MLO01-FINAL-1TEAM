@@ -125,6 +125,28 @@ def test_llm_create_takes_the_current_source_acl_and_grade_a_source_is_hidden():
     asyncio.run(run())
 
 
+def test_a_department_turned_off_does_not_stop_a_term_from_a_document_already_open_to_it():
+    """새로 여는 것만 막음(서비스 기획서 v2.0 136줄): 이미 그 부서에 열린 문서에서 나온 용어는 승인되고, 출처 없이 그 부서를 적은 것은 그대로 막힘."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _setup(db)
+            await _doc(owner, "CAND-OFF", "B", ["FIN", "LGL"])
+            drawn = _new("CON-OFF-001", "끈부서후보", "CAND-OFF")
+            drawn["scope"] |= {"security_level": "B", "allowed_depts": ["FIN", "LGL"], "source_security_level": "B", "source_allowed_depts": ["FIN", "LGL"]}
+            asked = _new("CON-OFF-002", "끈부서요청", origin="dept_manager")
+            asked["values"] |= {"security_level": "B", "allowed_depts": ["LGL"]}
+            t1, t2 = [await _task(owner, "ontology_candidate", name, payload) for name, payload in (("끈부서후보", drawn), ("끈부서요청", asked))]
+            await owner.execute("UPDATE department SET is_active = FALSE WHERE dept_code = 'LGL'")
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                ok = await client.post(f"{TASKS}/{t1}/approve")
+                assert ok.status_code == 200 and ok.json()["concept"]["allowed_depts"] == ["FIN", "LGL"], ok.text
+                refused = await client.post(f"{TASKS}/{t2}/approve")
+                assert (refused.status_code, refused.json()["error"]["field"]) == (422, "allowed_depts"), refused.text
+                assert await _status(owner, t2) == "pending"
+    asyncio.run(run())
+
+
 def test_two_admins_approving_at_once_only_one_wins_and_stale_requests_are_409():
     async def run():
         async with isolated_db() as db:
