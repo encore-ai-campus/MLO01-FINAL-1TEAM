@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10 · 20261228_03 · 20261228_05 · 20261228_06 · 20261229_01 · 20261230_01)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10 · 20261228_03 · 20261228_05 · 20261228_06 · 20261229_01 · 20261230_01 · 20261231_05)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -172,7 +172,9 @@ def _checks(*mins: tuple[str, object], **changes) -> dict:
 
 
 # 문구의 칸 → 그 칸에 정해진 이름. 앞의 것은 꼭 있어야 함
-SENTENCES = {"insufficient": (), "cooperation_request": ("dept_name", "dept_owner"), "standard_template_header": ("title",), "scheduled_revision": ("effective_from",)}
+SENTENCES = {"insufficient": (), "cooperation_request": ("dept_name", "dept_owner"), "standard_template_header": ("title",), "scheduled_revision": ("effective_from",),
+             "conflict_priority": ("title", "dept_name"), "conflict_ask_owner": ("dept_names",), "conflict_each_own": ("title", "dept_name", "other_title", "other_dept_name")}
+NEEDED = {key: slots if key == "conflict_each_own" else slots[:1] for key, slots in SENTENCES.items()}  # 꼭 있어야 하는 이름
 PARTS_OF_TEXT = ("{dept_name}", "{dept_owner}", "{title}", "{effective_from}", "{", "}", "{{", "}}", "{}", "{0}", "{title:>9}", "{title!r}", "{ title }", "dept_name", ":", "가", "문의", "a", " ",
                  "\n", "\t", "\r", "\x01", "\x1f", "\x7f", "\x85", "\u00a0", "\u2028", "\u2029", "\u200b", "\u3000", "\\", "|", "$", "<b>", "\U0001f600", "e\u0301")
 
@@ -183,8 +185,9 @@ def _random_texts(count: int) -> Iterator[dict]:
     for _ in range(count):
         key = rng.choice(tuple(SENTENCES))
         parts = rng.choices(PARTS_OF_TEXT, k=rng.randint(0, 5)) if rng.random() < 0.5 else rng.choices(("가", "문의", " ", "a", *(f"{{{s}}}" for s in SENTENCES[key])), k=rng.randint(1, 5))
-        if SENTENCES[key] and rng.random() < 0.7:
-            parts.insert(rng.randint(0, len(parts)), f"{{{SENTENCES[key][0]}}}")
+        if NEEDED[key] and rng.random() < 0.7:
+            for name in NEEDED[key]:
+                parts.insert(rng.randint(0, len(parts)), f"{{{name}}}")
         yield {key: "".join(parts)}
 
 
@@ -226,7 +229,7 @@ BASES: dict[str, list] = {
     ],
     "ontology_policy": [
         DEFAULTS["ontology_policy"].model_dump(mode="json"), {},
-        {"create_defaults": {"term_type": "policy", "security_level": "D"}, "change_requests": {"enabled": False, "roles": []}},
+        {"create_defaults": {"term_type": "policy", "security_level": "D"}, "change_requests": {"enabled": False, "roles": []}, "recommend_documents_max": 0},
     ],
     "retention_policy": [
         DEFAULTS["retention_policy"].model_dump(mode="json"),
@@ -270,6 +273,7 @@ BASES: dict[str, list] = {
     "public_ojt_questions": [["첫 주 준비 사항을 알려주세요.", "계정 등록 절차는 어떻게 되나요?"], []],
     "answer_evidence": [_evidence(), _covers(), _checks(("official", 1), ("distinct", 2)), _checks(("distinct", 5))],
     "answer_texts": [DEFAULTS["answer_texts"].model_dump(mode="json")],
+    "document_conflicts": [DEFAULTS["document_conflicts"].model_dump(mode="json"), {"priority": "ask_owner", "on_upload": "hold", "chunk_similarity_min": 1, "line_similarity_min": 0.01}],
     "search_tuning": [_tuning(), _tuning(expansion__mode="hierarchical", fusion__graph=0, fusion__expansion=0.01, fusion__related_documents=10, fusion__keyword=1)],
     "offboarding_purge": [DEFAULTS["offboarding_purge"].model_dump(mode="json"), {"enabled": False, "reasons": ["퇴사", "계약 끝"], "wait_days": 0, "min_digits": 7, "max_documents": 1}],
     "pack_gate": [DEFAULTS["pack_gate"].model_dump(mode="json"), {"recall_at_5": 1, "citation_precision": 0.5, "evaluation_days": 90}],
@@ -303,7 +307,7 @@ RELATED: dict[str, list] = {
         {"feedback_review": {"roles": {"ADMIN": {"scope": "own_dept"}}}},
         {"audit_logs": {"roles": ["DEPT_MANAGER"]}},
     ],
-    "ontology_policy": [{"change_requests": {"roles": [role]}} for role in ROLE_NAMES],
+    "ontology_policy": [*({"change_requests": {"roles": [role]}} for role in ROLE_NAMES), *({"recommend_documents_max": n} for n in (0, 200, 201, -1, 20.0, None))],
     "feedback_policy": [
         {"transitions": {"in_review": ["resolved"]}},                                    # open 에서 시작
         {"final_states": ["resolved", "dismissed", "in_review"]},                        # 끝 상태에서 나가는 전이
@@ -388,7 +392,7 @@ RELATED: dict[str, list] = {
     "feature_permissions": [
         {"rules": [_feature(), _feature()]},
         *({"rules": [_feature(scope=scope, actions=actions)]} for scope in ("all", "own_dept", ["FIN"], ["*"], ["all"], ["own_dept", "FIN"], "FIN", [], ["가" * 33])
-          for actions in (*([name] for name in FEATURES), ["review_feedback", "edit_dept_questions"], ["edit_dept_questions", "view_audit"], ["browse"])),
+          for actions in (*([name] for name in FEATURES), ["review_feedback", "edit_dept_questions"], ["edit_dept_questions", "view_audit"], ["review_knowledge", "manage_departments"], ["browse"])),
         *({"rules": [_feature(who={"roles": [role]})]} for role in ROLE_NAMES),
     ],
     "answer_evidence": [
@@ -405,7 +409,8 @@ RELATED: dict[str, list] = {
         *({"legal_disclaimer": {"depts": depts}} for depts in (["*"], ["all"], ["own_dept"], "HR", None, [1], ["가" * 32], ["가" * 33])),
         *({key: "가" * n + "".join(f"{{{s}}}" for s in slots)} for key, slots in SENTENCES.items() for n in (1, 499, 500, 501)),
         *({key: "가" * (500 - len(slots[0]) - 2) + f"{{{slots[0]}}}"} for key, slots in SENTENCES.items() if slots),
-        *({key: f"{{{name}}}"} for key in SENTENCES for name in ("dept_name", "dept_owner", "title", "effective_from")),
+        *({"conflict_each_own": "".join(f"{{{s}}}" for s in SENTENCES["conflict_each_own"] if s != left)} for left in SENTENCES["conflict_each_own"]),
+        *({key: f"{{{name}}}"} for key in SENTENCES for name in ("dept_names", "dept_name", "dept_owner", "title", "effective_from")),
         *({"personal_guides": {name: "포털"}} for name in ("payroll", "default", "vacation")),
         *_random_texts(6000),
     ],
@@ -425,6 +430,8 @@ RELATED: dict[str, list] = {
     "offboarding_purge": [_changed("offboarding_purge", **{name: v}) for name, low, high in (("wait_days", 0, 365), ("min_digits", 7, 20), ("max_documents", 1, 100000))
                           for v in (low, high, low - 1, high + 1, float(low), None)]
         + [_changed("offboarding_purge", reasons=v) for v in ([], ["a", "a"], ["*"], ["*", "a"], [" a"], ["a\n"], ["가" * 100], ["가" * 101], [1])],
+    "document_conflicts": [_changed("document_conflicts", **{name: v}) for name in ("chunk_similarity_min", "line_similarity_min") for v in (0, 5e-324, 1, 1.0001, -0.1, "0.3")]
+        + [_changed("document_conflicts", priority=v) for v in ("department", "company_wide", "ask_owner", "each_own", "document", None)],
     "pack_gate": [_changed("pack_gate", **{name: v}) for name in ("recall_at_5", "citation_precision") for v in (0, 5e-324, 0.01, 1, 1.0, 1.0001, -0.1)]
         + [_changed("pack_gate", evaluation_days=v) for v in (0, 1, 90, 91)] + [_changed("pack_gate", law_mix_count=1)],
     "model_ranking": [{"champion": MODEL | change, "shadow": None} for change in ({"version": 0}, {"version": 1.0}, {"version": 999_999_999}, {"version": 1_000_000_000}, {"version": "1"}, {"sha256": "AB" * 32},

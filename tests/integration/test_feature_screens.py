@@ -24,6 +24,8 @@ SCREENS = {
     "manage_packs": [("GET", "/admin/v1/packs"), ("PUT", "/admin/v1/packs/active")],
     "edit_dept_questions": [("PUT", "/admin/v1/departments/NONE/ojt-questions")],
     "edit_public_questions": [("PUT", "/admin/v1/ojt/public-questions")],
+    "review_knowledge": [],
+    "manage_departments": [],
 }
 RULES = {
     "기본값": DEFAULTS[KEY], "모두 끔": feature_rules(), "시스템 관리자에게서 감사 · 사전을 뺌": without("view_audit", "edit_dictionary"),
@@ -95,8 +97,8 @@ def test_a_company_with_only_the_old_row_keeps_its_rules_until_it_saves(monkeypa
 
             async def listed(actor):
                 return (await client.get("/api/v1/ui/context", headers={"x-actor": actor})).json()["workflow_capabilities"]["features"]
-            assert await listed("admin") == ["edit_dictionary", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions"]
-            assert (await listed("mgr_fin"), await listed("emp_fin")) == (["edit_dept_questions"], ["review_feedback"])
+            assert await listed("admin") == ["edit_dictionary", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions", "review_knowledge", "manage_departments"]
+            assert (await listed("mgr_fin"), await listed("emp_fin")) == (["edit_dept_questions", "review_knowledge"], ["review_feedback"])
             item = next(i for i in (await client.get(POLICIES, headers=head)).json()["items"] if i["key"] == KEY)
             assert (item["version"], item["is_default"], item["is_valid"]) == (0, False, True)
             r = await client.put(f"{POLICIES}/admin_features", headers=head, json={"version": 1, "value": {}, "reason": "옛 이름"})

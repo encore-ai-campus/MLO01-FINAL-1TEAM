@@ -11,7 +11,8 @@ from test_qa import dictionary, stats  # noqa: F401  (autouse 고정물)
 from rag_api.knowledge_engine.types import DiscoverHint
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 
-SLOTS = {"insufficient": (), "cooperation_request": ("dept_name", "dept_owner"), "standard_template_header": ("title",), "scheduled_revision": ("effective_from",)}
+SLOTS = {"insufficient": (), "cooperation_request": ("dept_name", "dept_owner"), "standard_template_header": ("title",), "scheduled_revision": ("effective_from",),
+         "conflict_priority": ("title", "dept_name"), "conflict_ask_owner": ("dept_names",), "conflict_each_own": ("title", "dept_name", "other_title", "other_dept_name")}
 
 
 def test_the_defaults_are_the_agreed_texts():
@@ -43,6 +44,7 @@ def test_a_company_may_write_these(raw):
     *({key: f"{{{slots[0]}{more}}}"} for key, slots in SLOTS.items() if slots for more in (":>9999999", "!r", ".x", "[0]", ":{x}", " ")),  # 채우기 문법
     *({key: f"{{{slots[0]}}} {{{slots[0]}:>9}}"} for key, slots in SLOTS.items() if slots),
     {"cooperation_request": "문구만"}, {"cooperation_request": "{dept_owner} 만"}, {"standard_template_header": "제목 없음"}, {"scheduled_revision": "날짜 없음"},
+    {"conflict_priority": "{dept_name} 우선"}, {"conflict_ask_owner": "문의"}, {"conflict_each_own": "{title} {dept_name} {other_title}"},
     {"insufficient": "{dept_name}"}, {"standard_template_header": "{{title}}"}, {"standard_template_header": "{{title}title}"},
     {"legal_disclaimer": {"text": "{title}"}}, {"legal_disclaimer": {"depts": ["HR", "HR"]}}, {"legal_disclaimer": {"depts": ["*"]}}, {"legal_disclaimer": {"depts": ["all"]}},
     {"legal_disclaimer": {"depts": ["own_dept"]}}, {"legal_disclaimer": {"depts": [" HR"]}}, {"legal_disclaimer": {"depts": None}}, {"legal_disclaimer": "글"},

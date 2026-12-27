@@ -19,6 +19,7 @@ from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.answer_record import AnswerRecordPolicy
 from rag_shared.policy_settings.answer_texts import AnswerTexts
 from rag_shared.policy_settings.candidate_extraction import CandidateExtractionPolicy
+from rag_shared.policy_settings.document_conflicts import DocumentConflicts
 from rag_shared.policy_settings.document_permissions import DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DocumentTermsPolicy
@@ -112,6 +113,7 @@ class AppSettingsSnapshot:
     training_data: TrainingData = DEFAULTS["training_data"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 함수와 PIPE 의 작업
     offboarding_purge: OffboardingPurge = DEFAULTS["offboarding_purge"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 작업
     candidate_extraction: CandidateExtractionPolicy = DEFAULTS["candidate_extraction"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 작업
+    document_conflicts: DocumentConflicts = DEFAULTS["document_conflicts"]  # 우선순위는 APP, 올릴 때 찾기는 워커
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

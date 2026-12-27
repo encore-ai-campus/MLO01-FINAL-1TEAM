@@ -9,7 +9,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["upload_review_permissions", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "model_ranking", "model_gate", "training_data", "offboarding_purge", "candidate_extraction"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "model_ranking", "model_gate", "training_data", "offboarding_purge", "candidate_extraction", "document_conflicts"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -19,8 +19,8 @@ def test_registry_lists_optional_keys_with_defaults():
 def test_defaults_match_current_behavior():
     assert DEFAULTS["feature_permissions"].model_dump(mode="json", exclude_defaults=True) == {"rules": [
         {"who": {"roles": ["ADMIN"]}, "scope": "all",
-         "actions": ["view_audit", "edit_dictionary", "review_feedback", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions"]},
-        {"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["review_feedback", "edit_dept_questions"]}]}
+         "actions": ["view_audit", "edit_dictionary", "review_feedback", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions", "review_knowledge", "manage_departments"]},
+        {"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["review_feedback", "edit_dept_questions", "review_knowledge"]}]}
     feedback = DEFAULTS["feedback_policy"]
     assert feedback.transitions == {"open": ("in_review", "resolved", "dismissed"), "in_review": ("resolved", "dismissed")}
     assert feedback.final_states == ("resolved", "dismissed") and feedback.golden_export_levels == ("C", "D")
@@ -41,6 +41,9 @@ def test_defaults_match_current_behavior():
     assert DEFAULTS["answer_evidence"].model_dump(mode="json") == EVIDENCE  # 02 아키텍처 v2.0 28줄, QA 기준서 27줄
     assert DEFAULTS["search_tuning"].model_dump(mode="json") == TUNING
     assert DEFAULTS["pack_gate"].model_dump(mode="json") == {"recall_at_5": 0.85, "citation_precision": 0.90, "evaluation_days": 14}  # 26차 26 · 28줄
+    assert DEFAULTS["document_conflicts"].model_dump(mode="json") == {"priority": "department", "on_upload": "notify", "chunk_similarity_min": 0.35,
+                                                                      "line_similarity_min": 0.30}  # 우선순위는 서비스 기획서 v2.0 65줄, 두 하한은 잰 값
+    assert onto.recommend_documents_max == 20
     assert DEFAULTS["candidate_extraction"].model_dump(mode="json") == {"enabled": True, "open_limit": 500, "docs_per_night": 50, "retry_days": 90}  # 500 은 04 ERD v2.5 464줄, 나머지는 원문 없음
     # 규칙의 칸이 늘면 여기서 실패함: 뒤 단계의 칸은 그 단계의 키의 하위 모델에만 더함(옛 앱이 저장된 값을 못 읽음)
     every = {"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"], "security_levels": ["A", "B", "C", "D"]}

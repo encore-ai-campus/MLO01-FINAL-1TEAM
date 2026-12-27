@@ -21,6 +21,7 @@ from rag_shared.policy_settings.answer_evidence import DEFAULT_ANSWER_EVIDENCE, 
 from rag_shared.policy_settings.answer_record import DEFAULT_ANSWER_RECORD, AnswerRecordPolicy
 from rag_shared.policy_settings.answer_texts import DEFAULT_ANSWER_TEXTS, AnswerTexts
 from rag_shared.policy_settings.candidate_extraction import DEFAULT_CANDIDATE_EXTRACTION, CandidateExtractionPolicy
+from rag_shared.policy_settings.document_conflicts import DEFAULT_DOCUMENT_CONFLICTS, DocumentConflicts
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DEFAULT_REVIEW_CYCLE, DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DEFAULT_DOCUMENT_TERMS, DocumentTermsPolicy
@@ -123,8 +124,9 @@ KEYS: dict[str, type[BaseModel]] = {
     "training_data": TrainingData,
     "offboarding_purge": OffboardingPurge,
     "candidate_extraction": CandidateExtractionPolicy,
+    "document_conflicts": DocumentConflicts,
 }
-# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · offboarding_purge · candidate_extraction 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
+# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · offboarding_purge · candidate_extraction 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_conflicts 는 워커가 작업마다, document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
 PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
@@ -154,6 +156,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "training_data": DEFAULT_TRAINING_DATA,
     "offboarding_purge": DEFAULT_OFFBOARDING_PURGE,
     "candidate_extraction": DEFAULT_CANDIDATE_EXTRACTION,
+    "document_conflicts": DEFAULT_DOCUMENT_CONFLICTS,
 }
 
 
