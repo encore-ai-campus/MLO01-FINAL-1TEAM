@@ -14,7 +14,8 @@ log = logging.getLogger(__name__)
 # DB 에 연결하지 못함 → 503(약속서 00 4.3). SQL 오류 등은 500. 풀이 다 차면 시간 제한 없이 기다리고,
 # TimeoutError 는 새 연결을 맺을 때(DB_CONNECT_TIMEOUT_S)만 나며 OSError 하위라 여기서 잡힘.
 # 그래서 다른 시간 초과(LLM 등)를 그 자리에서 잡지 않고 올리면 503 이 됨 — 그런 곳은 직접 잡을 것
-DB_UNAVAILABLE = (OSError, asyncpg.PostgresConnectionError, asyncpg.CannotConnectNowError, asyncpg.TooManyConnectionsError)
+DB_UNAVAILABLE = (OSError, asyncpg.PostgresConnectionError, asyncpg.CannotConnectNowError, asyncpg.TooManyConnectionsError,
+                  asyncpg.AdminShutdownError, asyncpg.CrashShutdownError)  # 뒤의 둘은 DB 가 내려가며 끊은 연결
 # 회사 규칙이 막은 403 의 글. 무엇이 모자란지는 규칙이 여럿이라 하나로 말할 수 없음
 NOT_ALLOWED = "이 일을 할 권한이 없습니다."
 

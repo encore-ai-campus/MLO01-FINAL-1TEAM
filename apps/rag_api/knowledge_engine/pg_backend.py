@@ -17,6 +17,7 @@ from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
 from rag_api.knowledge_engine.acl import (AccessFilter, Account, AuthorizationScope, Sql, access_filter, hidden_predicate,
                                           predicate, render, scope_predicate_sql, visible_predicate)
 from rag_api.knowledge_engine.engine import KnowledgeEngine, wait_out
+from rag_api.knowledge_engine.failures import index_failure
 from rag_api.knowledge_engine.pg_graph import PgGraphStore
 from rag_api.knowledge_engine.ports import Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit, LawRow, VectorHit
 from rag_api.knowledge_engine.term_stats import TermStats
@@ -238,6 +239,7 @@ class PgKeywordIndex:
     def __init__(self, pool):
         self.pool = pool
 
+    @index_failure("키워드 색인 조회 실패")
     async def search(self, flt: AccessFilter, query: str, k: int) -> list[KeywordHit]:
         if not query.strip() or k <= 0:
             return []
@@ -247,6 +249,7 @@ class PgKeywordIndex:
         rows = sorted(rows, key=lambda r: (-r["bm25"], r["chunk_id"]))
         return [KeywordHit(r["chunk_id"], r["doc_id"], r["bm25"]) for r in rows]
 
+    @index_failure("대표 청크 조회 실패")
     async def representative(self, flt: AccessFilter, doc_ids: Sequence[str], query: str) -> list[KeywordHit]:
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
@@ -268,6 +271,7 @@ class PgVectorIndex:
     def __init__(self, pool):
         self.pool = pool
 
+    @index_failure("벡터 색인 조회 실패")
     async def search(self, flt: AccessFilter, vector: list[float], k: int) -> list[VectorHit]:
         if k <= 0:
             return []

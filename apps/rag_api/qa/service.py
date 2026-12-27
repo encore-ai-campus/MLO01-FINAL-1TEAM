@@ -264,10 +264,10 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
 
     # R2: 충돌은 근거 문서의 그래프 메타 conflicts 만(임시 규칙은 7차 회신 3절로 폐기). LLM 앞에서 한 번 읽어
     # <CONFLICT_RULES> 와 (인용 검증 뒤 남은 근거 문서의) 카드에 같이 씀
-    owners = {c.doc.doc_id: c.doc.dept_owner for c in evidence}
-    titles = {c.doc.doc_id: c.doc.title for c in evidence}
-    graph = {g.source_doc_id: g.meta.get("conflicts", [])
-             for g in await engine.procedure_graph(list(owners), who, today=today, gate=gate, hops=settings.tuning.graph.hops)}
+    owners, titles = {c.doc.doc_id: c.doc.dept_owner for c in evidence}, {c.doc.doc_id: c.doc.title for c in evidence}
+    related = await engine.procedure_graph(list(owners), who, today=today, gate=gate, hops=settings.tuning.graph.hops)
+    status.is_fallback |= related is None  # 충돌이 있는지 확인하지 못한 답이라 정상으로 내지 않음
+    graph = {g.source_doc_id: g.meta.get("conflicts", []) for g in related or []}
     base = {d for d in (ctx.dept_code, *ctx.extra_depts, *analysis.depts) if d}  # 기준 부서(qa.md §3 R2)
     # 주 · 보조 근거 우선(R1)은 시스템 프롬프트 2번 규칙. 충돌 병기(R2)는 쌍의 두 문서가 모두 근거에 있을 때만 <CONFLICT_RULES> 에
     # (기준서 1.1 "상위 5개 결과로 임의 충돌 추측 금지"). 상대를 더 불러오지 않음

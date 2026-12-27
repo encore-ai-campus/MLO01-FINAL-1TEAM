@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 
 from rag_api.knowledge_engine.acl import AccessFilter, predicate, render
+from rag_api.knowledge_engine.failures import index_failure
 from rag_api.knowledge_engine.ports import Direction, GraphEdge, RelationType
 from rag_api.knowledge_engine.types import GraphBudget
 from rag_shared.policy.protection_sql import derivable_sql
@@ -55,6 +56,7 @@ class PgGraphStore:
         self.pool = pool
         self.timeout_ms = timeout_ms
 
+    @index_failure("관계 조회 실패")
     async def step_edges(
         self,
         flt: AccessFilter,
