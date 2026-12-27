@@ -1,6 +1,7 @@
 """파이프라인 저장소 포트(공간 1 원본 · 공간 2 이전 판 조각)와 중립 오류 형."""
 import asyncio
 from dataclasses import dataclass
+from datetime import date
 from typing import Literal, Protocol
 from uuid import UUID
 
@@ -152,6 +153,16 @@ class LawRawStore(Protocol):
 
     def put_once(self, key: str, data: bytes) -> str | None:
         """한 번 쓰면 바꾸지 않음. 저장한 주소, 같은 이름에 다른 글이 이미 있으면 None. 같은 글이 있으면 그 주소."""
+        ...
+
+    def close(self) -> None: ...
+
+
+class LineageLake(Protocol):
+    """리니지 레이크(스트리밍이 쌓는 이력) 저장소 포트. 문서의 이력은 지우지 않음."""
+
+    def delete_answer_runs_before(self, day: date) -> int:
+        """이 날보다 앞의 답변 기록을 지움. 지운 수."""
         ...
 
     def close(self) -> None: ...

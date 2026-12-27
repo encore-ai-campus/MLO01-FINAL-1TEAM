@@ -65,6 +65,7 @@ class Config:
     embed_max_tokens: int = EMBED_MAX_TOKENS
     chunk_archive_bucket: str | None = None
     law_raw_bucket: str | None = None  # 법령 원본(법제처의 답) 버킷. 작업 `law_sync` 만 씀
+    lineage_lake_bucket: str | None = None  # 문서 이력 레이크 버킷(스트리밍이 쌓음). 작업 `purge_lineage_lake` 만 씀
     # 접수 앱만 씀: APP01 에서 LOCAL 세션을 확인하는 주소 · 화면 주소 · CA 파일. 셋 다 비우면 익명 요청만(개발 인스턴스)
     auth_app_origin: str = ""
     auth_public_origin: str = ""
@@ -94,6 +95,8 @@ class Config:
     def __post_init__(self) -> None:
         if self.chunk_archive_bucket is not None and self.chunk_archive_bucket == self.raw_bucket:
             raise ValueError("CHUNK_ARCHIVE_BUCKET must be separate from RAW_BUCKET")
+        if self.lineage_lake_bucket is not None and self.lineage_lake_bucket in (self.raw_bucket, self.chunk_archive_bucket, self.law_raw_bucket):
+            raise ValueError("LINEAGE_LAKE_BUCKET must be separate from the other buckets")  # 이 버킷에서는 지우는 작업이 돎
         if isinstance(self.embed_max_tokens, bool) or self.embed_max_tokens < 1:
             raise ValueError("EMBED_MAX_TOKENS must be positive")
         # 0 이면 워커 없이 바로 끝나거나(W) 임베딩 슬롯을 끝없이 기다림(C). 시간 제한 0·음수는 묶음마다 실패, inf 는 상한 없음
@@ -170,6 +173,7 @@ class Config:
                    convert_memory_mb=number("CONVERT_MEMORY_MB", int, cls.convert_memory_mb),
                    embed_max_tokens=number("EMBED_MAX_TOKENS", int, cls.embed_max_tokens),
                    chunk_archive_bucket=e("CHUNK_ARCHIVE_BUCKET") or None, law_raw_bucket=e("LAW_RAW_BUCKET") or None,
+                   lineage_lake_bucket=e("LINEAGE_LAKE_BUCKET") or None,
                    auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""), auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),
                    auth_ca_file=e("PIPE_AUTH_CA_FILE", ""),
                    settings_refresh_s=number("SETTINGS_REFRESH_S", float, cls.settings_refresh_s),

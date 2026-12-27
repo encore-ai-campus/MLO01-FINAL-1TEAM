@@ -1,7 +1,7 @@
 """S3 호환 저장소 어댑터(RustFS · AWS S3). 파이프라인 안에서 유일하게 boto3/botocore 를 import 한다."""
 import base64
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
 from time import monotonic
 from typing import Any
 from uuid import UUID
@@ -30,6 +30,8 @@ from rag_pipeline.storage.ports import (
     UploadReservation,
     VersionRef,
 )
+
+DELETE_AT_ONCE = 1000  # S3 가 한 번에 받는 수
 
 
 def _checksum_b64(sha256: str) -> str:
@@ -76,6 +78,27 @@ def read_object(client: Any, **kw: Any) -> bytes:
             return body.read()
     except (ClientError, BotoCoreError) as exc:
         raise _translate_s3_error(exc) from None
+
+
+def object_versions(client: Any, **kw: Any) -> Iterator[tuple[str, str]]:
+    """(이름, 판). 판을 남기지 않는 버킷이면 판은 `null`, 지운 표시도 판 하나로 나옴."""
+    try:
+        for page in client.get_paginator("list_object_versions").paginate(**kw):
+            yield from ((item["Key"], item["VersionId"]) for kind in ("Versions", "DeleteMarkers") for item in page.get(kind, ()))
+    except (ClientError, BotoCoreError) as exc:
+        raise _translate_s3_error(exc) from None
+
+
+def delete_versions(client: Any, bucket: str, versions: Sequence[tuple[str, str]]) -> None:
+    """판까지 지움(버킷이 지난 판을 남겨 두어도 남지 않게). 하나라도 못 지우면 오류."""
+    for start in range(0, len(versions), DELETE_AT_ONCE):
+        objects = [{"Key": key, "VersionId": version} for key, version in versions[start:start + DELETE_AT_ONCE]]
+        try:
+            result = client.delete_objects(Bucket=bucket, Delete={"Objects": objects, "Quiet": True})
+        except (ClientError, BotoCoreError) as exc:
+            raise _translate_s3_error(exc) from None
+        if errors := result.get("Errors"):
+            raise StorageAccessError(f"{len(errors)} objects were not deleted", cause_name=errors[0].get("Code"))
 
 
 def _parse_s3_ref(ref: VersionRef, expected_bucket: str, label: str) -> tuple[str, str]:

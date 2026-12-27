@@ -3,7 +3,7 @@ from argparse import ArgumentParser
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from rag_pipeline.jobs import cleanup, expiry, law, overdue, retag
+from rag_pipeline.jobs import cleanup, expiry, law, lineage_lake, overdue, retag
 
 PIPELINE, BATCH = "rag_pipeline", "rag_batch"
 DEFAULT_LIMIT_S = 2 * 3600.0
@@ -27,6 +27,7 @@ JOBS: dict[str, Job] = {
     "purge_job_results": Job(cleanup.purge_job_results, BATCH),
     "purge_answer_runs": Job(cleanup.purge_answer_runs, BATCH),
     "purge_answer_pending": Job(cleanup.purge_answer_pending, BATCH),
+    "purge_lineage_lake": Job(lineage_lake.purge_lineage_lake, BATCH),
     "purge_ops_incidents": Job(cleanup.purge_ops_incidents, BATCH),
     "purge_rate_counters": Job(cleanup.purge_rate_counters, BATCH),
     "ensure_partitions": Job(cleanup.ensure_partitions, BATCH),

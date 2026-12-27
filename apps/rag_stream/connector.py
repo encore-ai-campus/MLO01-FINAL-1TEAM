@@ -9,8 +9,8 @@ DAY_MS = 86_400_000
 TOPICS = {"auth_audit_log": "audit", "document_intake": "intake", "pipeline_job_result": "job_result", "document_version": "version",
           "data_sync_log": "data_sync", "answer_feedback": "feedback", "answer_run": "answer_run", "doc_lineage_event": "lineage_outbox",
           "cdc_heartbeat": "heartbeat"}
-# 토픽 → 두는 날. 감사 토픽에만 사람과 사유의 글이 있어 가장 짧게
-KEEP_DAYS = {"audit": 7, "job_result": 14}
+# 토픽 → 두는 날. 감사 토픽에만 사람과 사유의 글이 있어 가장 짧게. 답변 기록은 회사가 정할 수 있는 가장 짧은 보관(answer_record.keep_days 7)을 넘지 않게
+KEEP_DAYS = {"audit": 7, "answer_run": 7, "job_result": 14}
 KEEP_DAYS_DEFAULT = 30
 _NAMES = r"([a-z0-9_]+(?:,\s*[a-z0-9_]+)*)"
 
