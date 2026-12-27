@@ -17,7 +17,7 @@ from rag_pipeline.convert.errors import Limits
 from rag_pipeline.jobs import JobConfigError, check_or_config_error, job_config, job_setting
 from rag_pipeline.offboarding import accounts
 from rag_pipeline.offboarding.account_values import Targets, Values, count_documents, read_values
-from rag_pipeline.offboarding.accounts import Chosen, Leave, Rule, account_number, choose
+from rag_pipeline.offboarding.accounts import Chosen, Rule, account_number, choose
 from rag_pipeline.offboarding.embedding import Embedding
 from rag_pipeline.offboarding.items import items_again
 from rag_pipeline.offboarding.places import Places
@@ -28,6 +28,7 @@ from rag_shared import audit
 from rag_shared.account_state import is_usable
 from rag_shared.audit import last_account_events
 from rag_shared.current_version import KST
+from rag_shared.offboarding import Leave
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
 
 log = logging.getLogger(__name__)

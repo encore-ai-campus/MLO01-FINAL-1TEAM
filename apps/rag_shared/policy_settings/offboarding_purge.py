@@ -12,7 +12,6 @@ from rag_shared.current_version import KST
 from rag_shared.policy.who import PolicyModel, check_unique
 
 END_DATE_PASSED = "access_end_date_expired"  # 이용 종료일이 지나 꺼진 까닭(23차 74줄, DB 함수 fn_deactivate_expired_accounts)
-CLOSES_AT = time(3)  # 그 함수를 부르는 새벽 작업의 기본 시각(batch_dags/schedule.py)
 
 
 def _trimmed(reason: str) -> str:
@@ -45,13 +44,11 @@ class OffboardingPurge(PolicyModel):
             return None
         return closed_at.astimezone(KST).date() + timedelta(days=self.wait_days + 1)
 
-    def planned_removal(self, last_day: date, now: datetime) -> date | None:
-        """아직 켜져 있는 사람의 예정일: 종료일 다음 날 새벽(이미 지났으면 다음 새벽)에 꺼진다고 봄.
-        shortcut: 회사가 새벽 작업의 시각을 옮겼으면 하루 어긋날 수 있음(시각은 Airflow 에만 있음), 꺼진 뒤에는 실제 때로 셈."""
-        now = now.astimezone(KST)
-        tonight = now.date() + timedelta(days=now.time() >= CLOSES_AT)
+    def planned_removal(self, last_day: date, today: date) -> date | None:
+        """아직 켜져 있는 사람의 값을 지울 수 있는 가장 빠른 날: 종료일 다음 날(이미 지났으면 오늘) 꺼진다고 봄.
+        끄는 작업의 시각은 회사가 옮기고 낮에 손으로도 부르므로 시각은 셈에 넣지 않음. 실제로 더 늦게 꺼지면 그만큼 늦어질 뿐 일러지지 않음."""
         try:
-            return self.removal_on(datetime.combine(max(last_day + timedelta(days=1), tonight), CLOSES_AT, KST), END_DATE_PASSED)
+            return self.removal_on(datetime.combine(max(last_day + timedelta(days=1), today), time(), KST), END_DATE_PASSED)
         except OverflowError:  # 9999년
             return None
 

@@ -1,16 +1,17 @@
 """계정을 다루는 사람이 무엇을 할 수 있는지와 계정 찾기. 판정은 설정 `account_permissions` 와 거기서 고정한 것(`Reach`)."""
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from typing import Any
 from uuid import UUID
 
 from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, AssignableRole
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
-from rag_shared.account_state import approved, usable
+from rag_shared.account_state import approved, deactivated, usable
 from rag_shared.audit import EVER, last_account_events
-from rag_shared.current_version import KST
+from rag_shared.current_version import today_kst
+from rag_shared import offboarding
 from rag_shared.policy.who import CEO
 from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, REACTIVATE, SET_END_DATE, AccountAction, AccountPermissions, Reach, reach
@@ -21,7 +22,7 @@ from rag_shared.sql import Sql, render
 # 계정의 상태 → (그 상태의 SQL, 그때 할 수 있는 일)
 BY_STATUS: dict[str, tuple[Callable[[str], str], tuple[AccountAction, ...]]] = {
     "ACTIVE": (approved, (CHANGE_ROLE, SET_END_DATE)),
-    "INACTIVE": (lambda u: f"{u}.status = 'inactive'", (REACTIVATE,)),
+    "INACTIVE": (deactivated, (REACTIVATE,)),
 }
 COLUMNS = "u.user_id, u.name, u.dept_code, u.extra_depts, u.role, u.status, u.access_end_date"
 CHIEFS_SQL = f"SELECT count(*) FROM user_account u WHERE u.role = $1 AND {usable('u')}"
@@ -67,19 +68,18 @@ class Display:
 
 
 async def removal_days(conn, rows: Iterable[Mapping[str, Any]]) -> dict[UUID, date | None]:
-    """계정마다 이메일 · 사번이 문서에서 지워지는 날. 셈은 퇴사자 폐기가 쓰는 것(`OffboardingPurge.removal_on`).
+    """계정마다 이메일 · 사번이 문서에서 지워지는 가장 빠른 날. 셈은 퇴사자 폐기가 쓰는 것(`rag_shared.offboarding`).
     shortcut: 폐기를 켜기 전에 꺼진 사람은 폐기가 고르지 않는데도 날이 나옴(켠 때는 rag_app 이 읽지 못하는 표에 있음), 그 구분이 필요하면 그 칸을 읽게 함."""
     policy: OffboardingPurge = await read_policy(conn, "offboarding_purge")
-    if not policy.enabled:
-        return {}
-    now, days, closed = datetime.now(KST), {}, []
+    today, days, closed = today_kst(), {}, []
     for row in rows:
         if row["status"] == "inactive":
             closed.append(row["user_id"])
-        elif row["access_end_date"] is not None:
-            days[row["user_id"]] = policy.planned_removal(row["access_end_date"], now)
+        elif policy.enabled and row["access_end_date"] is not None:
+            days[row["user_id"]] = policy.planned_removal(row["access_end_date"], today)
     if closed:
-        days |= {event.user_id: policy.removal_on(event.at, event.reason) for event in await last_account_events(conn, EVER, closed) if event.action == "deactivate"}
+        events = {event.user_id: event for event in await last_account_events(conn, EVER, closed)}
+        days |= await offboarding.removal_days(conn, policy, events, closed)
     return days
 
 

@@ -11,7 +11,7 @@ from test_api_account_ends import back, day, end, found
 from test_api_rate_limits import isolated_db
 
 from rag_pipeline.jobs import __main__ as jobs
-from rag_pipeline.offboarding.accounts import STATUS_SQL, Rule, choose
+from rag_pipeline.offboarding.accounts import RECORDS_SQL, STATUS_SQL, Rule, choose
 from rag_shared.audit import last_account_events
 from rag_shared.current_version import KST, today_kst
 from rag_shared.policy_settings import DEFAULTS
@@ -37,9 +37,10 @@ async def chosen(db, when: datetime) -> set:
     conn = await asyncpg.connect(db.dsn("rag_pipeline"))
     try:
         rule = Rule.of(DEFAULTS["offboarding_purge"], when - timedelta(days=400), when)
+        records = {row["user_id"]: row for row in await conn.fetch(RECORDS_SQL)}
         events = await last_account_events(conn, rule.since)
-        statuses = {r["user_id"]: r["status"] for r in await conn.fetch(STATUS_SQL, [e.user_id for e in events])}
-        return set(choose({}, events, statuses, rule).ready)
+        statuses = {r["user_id"]: r["status"] for r in await conn.fetch(STATUS_SQL, [*records, *(e.user_id for e in events)])}
+        return set(choose(records, events, statuses, rule).ready)
     finally:
         await conn.close()
 

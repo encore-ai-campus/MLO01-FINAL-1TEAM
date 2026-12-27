@@ -13,9 +13,10 @@ from rag_pipeline.jobs import job_lock
 from rag_pipeline.reservation_locks import RECONCILE_LOCK
 from rag_shared.audit import AccountEvent
 from rag_shared.current_version import KST
+from rag_shared.offboarding import DONE, REACTIVATED, Leave, later_event, recorded_leave  # noqa: F401 (DONE · REACTIVATED 는 이 모듈의 이름으로 씀)
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
 
-OPEN, DONE, REACTIVATED = "open", "done", "reactivated"
+OPEN = "open"
 WAITING, STOPPED, TOO_MANY = "waiting", "stopped", "too_many"  # 기다리는 날이 안 지남 · 지금 설정에 맞지 않음 · 값이 든 문서가 너무 많음
 CHECKPOINT = "offboarding-purge"  # 이 설정이 켜진 것을 처음 본 때. 그 앞의 퇴사자는 `--since` 로만
 
@@ -86,14 +87,6 @@ class Rule:
         return cls(policy, since, now.astimezone(KST).date())
 
 
-@dataclass(frozen=True)
-class Leave:
-    """계정이 막힌 일 하나. 사람이 짚은 계정이면 `at` 은 짚은 때이고 까닭은 보지 않음."""
-    at: datetime
-    reason: str | None = None
-    by_hand: bool = False
-
-
 @dataclass
 class Chosen:
     ready: dict[UUID, Leave] = field(default_factory=dict)
@@ -109,19 +102,6 @@ def account_number(text: str) -> UUID:
         return UUID(text)
     except ValueError:  # 이메일을 적었을 수 있어 글을 되풀이하지 않음
         raise ArgumentTypeError("계정 번호(user_id)여야 합니다") from None
-
-
-def recorded_leave(record: Mapping | None) -> Leave | None:
-    if record is None or record["state"] == REACTIVATED:
-        return None
-    return Leave(record["deactivated_at"], record["reason"], record["by_hand"])
-
-
-def later_event(event: AccountEvent | None, record: Mapping | None) -> AccountEvent | None:
-    """기록한 뒤에 있은 일."""
-    if event is None or record is None:
-        return event
-    return event if event.at > record["deactivated_at"] else None
 
 
 def choose(records: Mapping[UUID, Mapping], events: Iterable[AccountEvent], statuses: Mapping[UUID, str], rule: Rule) -> Chosen:

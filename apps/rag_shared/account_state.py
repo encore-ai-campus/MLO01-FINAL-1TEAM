@@ -3,6 +3,7 @@
 비슷해 보이지만 다른 물음이라 나눠 두고, 묻는 자리는 모두 여기 것을 부른다. 인자 `u` 는 `user_account` 의 별칭.
 
 - `approved`: 고칠 수 있는 계정인지. 종료일은 안 봄: 종료일이 막 지난 사람도 새벽 작업이 끄기 전에는 연장할 수 있어야 함
+- `deactivated`: 꺼진 계정인지. 되살릴 수 있는 것
 - `usable`: 지금 쓸 수 있는 사람인지. 종료일은 그날 23:59:59(한국 시각)까지이고 다음 날 00:00 부터 지난 것
 - `staying`: 종료일 없이 남는 사람인지
 - `refuse_closed`: 이 요청을 막을지. 승인 전 · 거절된 계정은 공개 문서를 볼 수 있어 보지 않음(22차 43줄)
@@ -28,6 +29,10 @@ CLOSED = {"ACCOUNT_INACTIVE": "중지된 계정입니다.", "ACCOUNT_EXPIRED": "
 
 def approved(u: str) -> str:
     return f"{u}.status = 'active'"
+
+
+def deactivated(u: str) -> str:
+    return f"{u}.status = 'inactive'"
 
 
 def expired(u: str) -> str:
@@ -72,25 +77,26 @@ async def read_account(state, user_id: UUID):
 
 async def refuse_closed(request: Request, ctx: "AuthContext") -> None:
     """승인된 사람으로 들어온 요청마다 계정을 다시 읽어, 꺼졌거나 종료일이 지났으면 403. 읽지 못하면 그 오류를 그대로 올림(부르는 쪽이 503).
-    연결을 기다리는 시간도 상한 안이라, 풀이 다 찼을 때 끝없이 기다리지 않음."""
+    연결을 기다리는 시간도 상한 안이라, 풀이 다 찼을 때 끝없이 기다리지 않음. 감사의 상한은 따로: 감사가 느린 것이 까닭을 가리지 않게."""
     if ctx.principal_type != "user" or ctx.status != "ACTIVE":
         return
     state = request.app.state
-    async with asyncio.timeout(getattr(state, "account_timeout_s", DEFAULT_TIMEOUT_S)):
+    limit_s = getattr(state, "account_timeout_s", DEFAULT_TIMEOUT_S)
+    async with asyncio.timeout(limit_s):
         row = await read_account(state, ctx.user_id)
-        if row is None or not row["approved"]:
-            raise closed("ACCOUNT_INACTIVE")
-        if row["expired"]:
-            await _record(request, ctx, row["access_end_date"].isoformat())
-            raise closed("ACCOUNT_EXPIRED")
+    if row is None or not row["approved"]:
+        raise closed("ACCOUNT_INACTIVE")
+    if row["expired"]:
+        await _record(request, ctx, row["access_end_date"].isoformat(), limit_s)
+        raise closed("ACCOUNT_EXPIRED")
 
 
-async def _record(request: Request, ctx: "AuthContext", last_day: str) -> None:
-    """남기지 못해도 막음."""
+async def _record(request: Request, ctx: "AuthContext", last_day: str, limit_s: float) -> None:
+    """남기지 못하거나 늦어도 막음."""
     trace = request.state.trace_id
     detail = {"via": "account", "reason": "account_expired", "access_end_date": last_day, "actor_role": ctx.role.lower(), "trace_id": trace}
     try:
-        async with request.app.state.pool.acquire() as conn:
+        async with asyncio.timeout(limit_s), request.app.state.pool.acquire() as conn:
             await audit.record_once_a_day(conn, ctx.user_id, detail, audit.client_ip(request))
     except Exception as e:
         audit.write_failed("acl_denied", trace, e)

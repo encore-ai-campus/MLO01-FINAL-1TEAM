@@ -7,6 +7,8 @@
 --    ends the sessions of a closed account.
 -- 3. rag_app reads and changes the column, rag_pipeline reads it: both refuse the requests of an account whose last day has passed.
 --    Nobody gains another column.
+--    rag_app also reads five columns of offboarding_purge (20261229_01): the screen names the day a person's data leaves the documents, and
+--    for an account picked by hand, or one whose audit row has left the database, only that table knows it. No other column, no write.
 -- 4. The rules of the setting account_permissions may name actions (change_role, set_end_date, reactivate), with the same judgement as
 --    rag_shared/policy_settings/account_permissions.py; test_system_setting_checks.py compares both. A rule without actions is accepted
 --    as before and means change_role. No stored row is changed, and every value that was accepted still is.
@@ -29,6 +31,7 @@ ALTER TABLE public.user_account ADD COLUMN IF NOT EXISTS access_end_date DATE;
 COMMENT ON COLUMN public.user_account.access_end_date IS 'Last day the account may be used, until 23:59:59 in Asia/Seoul. NULL: no end.';
 GRANT SELECT (access_end_date), UPDATE (access_end_date) ON public.user_account TO rag_app;
 GRANT SELECT (access_end_date) ON public.user_account TO rag_pipeline;
+GRANT SELECT (user_id, deactivated_at, reason, by_hand, state) ON public.offboarding_purge TO rag_app;
 
 CREATE OR REPLACE FUNCTION public.fn_deactivate_expired_accounts()
 RETURNS INT

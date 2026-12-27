@@ -9,12 +9,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import UUID
 
-from rag_pipeline.offboarding.accounts import RECORDS_SQL, Leave, later_event, recorded_leave
+from rag_pipeline.offboarding.accounts import RECORDS_SQL
 from rag_pipeline.offboarding.items import TEXTS_SQL
 from rag_pipeline.offboarding.values import Finder, is_certain
+from rag_shared.account_state import deactivated
 from rag_shared.audit import EVER, last_account_events
+from rag_shared.offboarding import Leave, last_leave
 
-VALUES_SQL = "SELECT user_id, login_id, email, employee_no FROM user_account WHERE user_id = ANY($1::uuid[]) AND status = 'inactive'"
+VALUES_SQL = f"SELECT u.user_id, u.login_id, u.email, u.employee_no FROM user_account u WHERE u.user_id = ANY($1::uuid[]) AND {deactivated('u')}"
 # 고른 계정이 아닌데 같은 값을 가진 사람(재입사 · 이메일 재사용 · 휴직 중인 사람)
 HOLDERS_SQL = """
 SELECT DISTINCT lower(btrim(held.value)) AS value, u.user_id, u.status FROM user_account u, unnest(ARRAY[u.login_id, u.email, u.employee_no]) AS held(value)
@@ -68,15 +70,13 @@ async def _other_reasons(conn, users: Collection[UUID], values: Collection[str])
     reasons = defaultdict(set)
     for row in holders:
         user = row["user_id"]
-        reasons[row["value"]].add(_last_reason(records.get(user), events.get(user)) if user in closed else ACTIVE)
+        reasons[row["value"]].add(_last_reason(events.get(user), records.get(user)) if user in closed else ACTIVE)
     return reasons
 
 
-def _last_reason(record: Mapping | None, event) -> str | None:
-    recorded = recorded_leave(record)
-    if later := later_event(event, record):
-        return later.reason if later.action == "deactivate" else None
-    return recorded.reason if recorded else None
+def _last_reason(event, record: Mapping | None) -> str | None:
+    leave = last_leave(event, record)
+    return leave.reason if leave else None
 
 
 async def read_values(conn, targets: Targets) -> Values:

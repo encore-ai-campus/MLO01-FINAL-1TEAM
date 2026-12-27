@@ -1,6 +1,7 @@
 """이용 종료일이 지난 계정과 꺼진 계정은 어느 길로도 들어오지 못함(23차 66 · 73줄, 18차 69줄). 실제 PostgreSQL + `rag_app` · `rag_pipeline`."""
 import asyncio
 import logging
+import os
 from uuid import UUID
 
 import asyncpg
@@ -11,9 +12,11 @@ from test_api_rate_limits import isolated_db
 from test_company_view_rules import both_apps
 from view_rules import person
 
+from rag_api import main as api_main
 from rag_api.settings.account_lock import current_actor
+from rag_pipeline import main as pipe_main
 from rag_pipeline.store_gone import CannotMark, can_mark
-from rag_shared.account_state import check_readable, is_usable
+from rag_shared.account_state import is_usable
 from rag_shared.audit import record_once_a_day
 from rag_shared.auth_context import AuthContext
 from rag_shared.logs import JsonFormatter
@@ -165,6 +168,21 @@ def test_a_line_that_cannot_be_written_does_not_open_the_door(monkeypatch, caplo
     asyncio.run(run())
 
 
+def test_a_slow_audit_does_not_hide_the_reason(monkeypatch, caplog):
+    """감사 표가 잠겨도(분기를 떼는 동안) 403 이고, 쓰지 못한 것은 알림."""
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            await add(owner, "boss", "ceo")
+            await ends(owner, "boss", -1)
+            client._transport.app.state.account_timeout_s = 0.5
+            async with owner.transaction():
+                await owner.execute("LOCK TABLE auth_audit_log IN ACCESS EXCLUSIVE MODE")
+                async with asyncio.timeout(5):
+                    assert answer(await client.get("/api/v1/ui/context", headers={"x-actor": "boss"})) == (403, "ACCOUNT_EXPIRED")
+            assert "audit.write_failed" in {getattr(rec, "event", None) for rec in caplog.records}
+    asyncio.run(run())
+
+
 def test_an_expired_person_does_not_save_or_ask_for_a_purge_while_waiting(monkeypatch):
     """문을 지난 뒤 기다리는 사이에 끝난 사람: 저장할 때 다시 읽음. 명령을 부르는 사람도 같음."""
     async def run():
@@ -190,16 +208,25 @@ def test_an_expired_person_does_not_save_or_ask_for_a_purge_while_waiting(monkey
     asyncio.run(run())
 
 
-def test_the_apps_do_not_start_before_the_increment():
+def test_both_apps_take_their_own_time_limit_and_do_not_start_before_the_increment(monkeypatch):
+    """두 앱을 실제로 켬. 칸이 없거나 읽을 수 없는 DB 에서는 증분의 이름과 함께 멈춤."""
+    monkeypatch.setenv("DB_CONNECT_TIMEOUT_S", "2.5")
+    monkeypatch.setenv("PIPE_AUTH_TIMEOUT_S", "1.5")
+
+    async def refuses(app) -> None:
+        with pytest.raises(RuntimeError, match="20261231_02"):
+            async with app.router.lifespan_context(app):
+                pass
+
     async def run():
-        async with isolated_db() as db:
-            for role in ("rag_app", "rag_pipeline"):
-                conn = await asyncpg.connect(db.dsn(role))
-                await check_readable(conn)
-                await conn.close()
-            await db.owner.execute("ALTER TABLE user_account DROP COLUMN access_end_date")
-            conn = await asyncpg.connect(db.dsn("rag_app"))
-            with pytest.raises(RuntimeError, match="20261231_02"):
-                await check_readable(conn)
-            await conn.close()
+        async with two_apps(monkeypatch) as (owner, client, intake):
+            api, pipe = client._transport.app, intake._transport.app
+            assert (api.state.account_timeout_s, pipe.state.account_timeout_s) == (2.5, 1.5)
+            pipe_dsn = os.environ["DATABASE_URL"]
+            for change in ("REVOKE SELECT (access_end_date) ON user_account FROM rag_app, rag_pipeline", "ALTER TABLE user_account DROP COLUMN access_end_date"):
+                await owner.execute(change)
+                monkeypatch.setenv("DATABASE_URL", pipe_dsn.replace("rag_pipeline", "rag_app"))
+                await refuses(api_main.create_app())
+                monkeypatch.setenv("DATABASE_URL", pipe_dsn)
+                await refuses(pipe_main.create_app())
     asyncio.run(run())

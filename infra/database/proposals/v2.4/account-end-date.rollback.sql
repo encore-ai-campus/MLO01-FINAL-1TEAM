@@ -15,6 +15,7 @@ END;
 $stored_actions$;
 
 DROP FUNCTION IF EXISTS public.fn_deactivate_expired_accounts();
+REVOKE SELECT (user_id, deactivated_at, reason, by_hand, state) ON public.offboarding_purge FROM rag_app;
 
 -- The check of 20261227_05.
 CREATE OR REPLACE FUNCTION public.fn_check_setting_account_permissions(p_value JSONB)
