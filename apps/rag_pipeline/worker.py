@@ -72,7 +72,7 @@ from rag_shared.embedding import version_embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
 from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
 from rag_shared.source_check import approval_scope_fits, security_level
-from rag_shared.version_header import split_header
+from rag_shared.version_header import body_of, split_header
 from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.upload_formats import MARKDOWN
@@ -177,6 +177,13 @@ async def reusable_embeddings(conn, version_id) -> dict[str, list[float]]:
     meta, _ = split_header(raw or "")
     rows = await conn.fetch("SELECT section_path, content, embedding::text AS e FROM chunk WHERE version_id = $1", version_id)
     return {version_embed_text(meta, r["section_path"], r["content"]): json.loads(r["e"]) for r in rows}
+
+
+async def latest_body(conn, doc_id: str) -> str | None:
+    """가장 최근 판(상태와 관계없음, `read_state` 와 같은 차례)의 저장된 본문."""
+    raw = await conn.fetchval("SELECT raw_markdown FROM document_version WHERE doc_id = $1"
+                              " ORDER BY fn_parse_doc_version_key(doc_version) DESC, created_at DESC LIMIT 1", doc_id)
+    return None if raw is None else body_of(raw)
 
 
 @dataclass(frozen=True)
@@ -388,7 +395,8 @@ class Worker:
             state, prev, doc = await read_state(conn, job.lineage)
             if prev is not None:
                 prev = Previous(prev.latest_content_hash, prev.classification_method, prev.used_versions,
-                                embeddings=await reusable_embeddings(conn, state.current_version_id))
+                                embeddings=await reusable_embeddings(conn, state.current_version_id),
+                                latest_body=await latest_body(conn, job.lineage))
             p = process_document(source, prev, departments=departments, tok=self.tok, max_tokens=self.embed_max_tokens)
             kind = p.branch.kind
             if kind == "failed":

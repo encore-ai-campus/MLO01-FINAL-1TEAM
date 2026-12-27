@@ -260,6 +260,29 @@ def test_same_content_again_is_skipped(with_pool, tok):
     assert (r["outcome"], r["result_code"], n, status) == ("skipped", "SKIP:UNCHANGED", 1, "skipped")
 
 
+def test_the_same_file_again_replaces_a_version_that_still_shows_pay(with_pool, tok):
+    """앞 판이 새 가리기 규칙보다 먼저 들어와 연봉이 남아 있음: 같은 파일을 다시 올리면 가린 새 판이 현행이 되고, 그다음부터는 건너뜀."""
+    text = doc("IT-FIN-857", body="## 제1조\n| 성명 | 연봉 |\n|---|---|\n| 홍길동 | 52,000,000 |\n")
+
+    async def go(pool):
+        store = MemoryOriginalStore()
+        w = make(pool, store, tok)
+        await upload(pool, store, text, "IT-FIN-857")
+        await run_all(pool, w)
+        await pool.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, '[급여]', '52,000,000') WHERE doc_id = 'IT-FIN-857'")
+        got = []
+        for _ in range(2):
+            job = await upload(pool, store, text, "IT-FIN-857")
+            await run_all(pool, w)
+            got.append((await result(pool, job))["result_code"])
+        now = await pool.fetchrow("SELECT v.doc_version, v.raw_markdown FROM document d JOIN document_version v ON v.version_id = d.current_version_id"
+                                  " WHERE d.doc_id = 'IT-FIN-857'")
+        return got, now
+    got, now = with_pool(go)
+    assert got == [None, "SKIP:UNCHANGED"] and now["doc_version"] == "v1.1"
+    assert "52,000,000" not in now["raw_markdown"] and "[급여]" in now["raw_markdown"]
+
+
 def test_older_source_version_committed_late_is_skipped_as_superseded(with_pool, tok, caplog):
     """T1: 같은 키의 두 판에서 새 판이 먼저 처리되면, 늦게 온 옛 판은 현행이 되지 않음(SKIP:SUPERSEDED, 불변식 8)."""
     async def go(pool):
