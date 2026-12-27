@@ -9,7 +9,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["upload_review_permissions", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "model_ranking", "model_gate", "training_data", "offboarding_purge", "candidate_extraction"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "pack_gate_mode", "model_ranking", "model_gate", "training_data", "offboarding_purge", "candidate_extraction"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -26,6 +26,7 @@ def test_defaults_match_current_behavior():
     assert feedback.final_states == ("resolved", "dismissed") and feedback.golden_export_levels == ("C", "D")
     pii = DEFAULTS["input_pii_policy"]
     assert set(pii.block_types) == PII_BLOCK and set(pii.mask_types) == {"phone_number", "salary"}
+    assert DEFAULTS["pack_gate_mode"].enforce is False  # 26차 41줄
     onto = DEFAULTS["ontology_policy"]
     assert (onto.create_defaults.term_type, onto.create_defaults.security_level) == ("jargon", "C")
     assert onto.change_requests.enabled is True and onto.change_requests.roles == ("DEPT_MANAGER",)

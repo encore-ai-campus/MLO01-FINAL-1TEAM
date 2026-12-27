@@ -8,7 +8,7 @@ from rag_api.contracts.common import ApiError
 from rag_api.contracts.packs import PackListResponse, PackSwitchRequest, PackSwitchResponse, SyncDetails
 from rag_api.documents.admin.common import _conflict
 from rag_api.settings.pipe_sync import sync_pipe
-from rag_api.settings.snapshot import parse_gate_enforce, reload_app_snapshot
+from rag_api.settings.snapshot import reload_app_snapshot
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import KST
@@ -29,12 +29,6 @@ SELECT setting_value::text AS val, version
 FROM system_setting
 WHERE setting_key = 'active_packs'
 FOR UPDATE
-"""
-
-_GET_GATE_MODE_SQL = """
-SELECT setting_value::text AS val
-FROM system_setting
-WHERE setting_key = 'pack_gate_mode'
 """
 
 # 평가 종류(retrieval · qa · full)마다 가장 새 것 하나씩, 새 것부터
@@ -185,8 +179,7 @@ async def switch_active_pack(
             if current_pack == target:
                 target_ver = current_ver
             else:
-                gate_mode_row = await conn.fetchrow(_GET_GATE_MODE_SQL)
-                enforce = parse_gate_enforce(gate_mode_row["val"]) if gate_mode_row is not None else False
+                enforce = (await read_policy(conn, "pack_gate_mode")).enforce
                 criteria = await read_policy(conn, "pack_gate")
                 evals = await conn.fetch(_LATEST_EVALS_SQL, target, criteria.evaluation_days)
                 gate = evaluate_pack_gate(evals, enforce=enforce, criteria=criteria)

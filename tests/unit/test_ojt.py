@@ -35,8 +35,6 @@ def _snapshot(*, ojt_map=None, public_questions=PUBLIC_QUESTIONS, active_pack="i
         active_packs_version=1,
         public_ojt_questions=tuple(public_questions),
         public_ojt_version=1,
-        pack_gate_enforce=False,
-        pack_gate_version=1,
         departments={},
         qa_departments=QADepartments({}, ojt_map) if ojt_map is not None else None,
         fingerprint="unit-fp",

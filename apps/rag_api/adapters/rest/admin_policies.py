@@ -49,7 +49,7 @@ async def get_policies(request: Request, response: Response, who: Annotated[Read
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     400: _REASON_400, 401: None, 403: _403 + "이 설정을 고칠 권한 필요",
-                    404: "NOT_FOUND: 고칠 수 있는 정책 설정 키가 아님(active_packs · pack_gate_mode · public_ojt_questions 포함)",
+                    404: "NOT_FOUND: 고칠 수 있는 정책 설정 키가 아님(active_packs · public_ojt_questions 포함)",
                     409: "CONFLICT: detail.reason = VERSION_MISMATCH(판이 다름) · SETTING_MOVED(이름이 바뀐 설정, 새 이름은 detail.moved_to) · "
                          "ROLE_IN_USE(빼려는 역할을 계정이나 다른 설정이 씀, 사람 수와 설정 이름은 detail.roles)",
                     413: None,

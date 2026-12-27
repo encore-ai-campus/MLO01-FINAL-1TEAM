@@ -198,11 +198,11 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
             assert (r.status_code, r.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
     listed = (await client.get(POLICIES_URL, headers=admin)).json()["items"]
     assert [i["key"] for i in listed] == list(KEYS)
-    assert all(i["version"] == 0 and i["is_default"] for i in listed)
+    assert {i["key"]: i["value"] for i in listed if i["version"] or not i["is_default"]} == {"pack_gate_mode": {"enforce": False}}  # 증분이 심은 줄(판 1). 나머지는 판 0 · 기본값
     assert listed[0]["value"] == DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json")
 
     # 받지 않는 키 404, 넣을 수 없는 값 422(틀린 자리), 판이 다르면 409
-    for key in ("active_packs", "pack_gate_mode", "public_ojt_questions", "nope"):
+    for key in ("active_packs", "public_ojt_questions", "nope"):
         r = await client.put(f"{POLICIES_URL}/{key}", headers=admin, json={"version": 0, "value": {}, "reason": "변경"})
         assert (r.status_code, r.json()["error"]["code"]) == (404, "NOT_FOUND")
     for key, value in (*(("feature_permissions", {"rules": [{"who": {"roles": [role]}, "scope": scope, "actions": ["view_audit"]}]})

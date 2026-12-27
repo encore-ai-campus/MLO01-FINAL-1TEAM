@@ -261,6 +261,7 @@ def test_one_wrong_key_is_flagged_and_the_list_and_a_fix_still_work(monkeypatch)
                 db_version = await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = 'feature_permissions'")
                 assert (bad["is_valid"], bad["version"], bad["value"], bad["is_default"]) == (False, db_version, in_use, False)
                 assert bad["applied_version"] == (0 if n == 1 else db_version - 1)  # 이전 값 · 이전 판을 계속 씀
+                assert items.pop("pack_gate_mode")["version"] == 1  # 증분이 심은 줄
                 assert all(i["is_valid"] and i["is_default"] and i["version"] == 0 for i in items.values())
                 r = await client.put(f"{POLICIES_URL}/feature_permissions", headers=ADMIN,
                                      json={"version": db_version, "value": in_use, "reason": "틀린 값 바로잡음"})

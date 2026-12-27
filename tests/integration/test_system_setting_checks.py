@@ -4,7 +4,7 @@
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
 DB 는 한 연결 · 한 트랜잭션에서 PL/pgSQL 예외 블록(savepoint)으로 예마다 되돌림. 모델에 항목 · 허용 값을 더하고 CHECK 를
 빠뜨리면 기본값 예 · 허용 값 넣기 예가 어긋나 실패한다(맨 아래 시험이 가짜 항목으로 확인).
-active_packs · pack_gate_mode 는 읽는 코드보다 DB 가 좁다(앱이 쓰는 꼴만): 코드는 받고 DB 는 막는 예는 `DB_STRICTER` 의
+active_packs 는 읽는 코드보다 DB 가 좁다(앱이 쓰는 꼴만): 코드는 받고 DB 는 막는 예는 `DB_STRICTER` 의
 이름 붙인 경우만 되고, 그 밖에서 판정이 다르면 실패. 앱이 실제로 쓰는 꼴과 씨앗 행은 양쪽 모두 받아야 한다.
 """
 import asyncio
@@ -38,8 +38,8 @@ from rag_shared.policy_settings.request_limits import ORDERED, RequestLimitsPoli
 STRIPPED = tuple(c for c in map(chr, range(sys.maxunicode + 1)) if c.isspace())
 KEPT = ("\u200b", "\ufeff", "\u180e", "\u2060")
 
-# 정책 키 밖 셋(코드 자리: packs.py parse_active_packs_setting · snapshot.py parse_gate_enforce · ojt.py 읽기 · 저장 검증)
-OTHER_KEYS = ("active_packs", "pack_gate_mode", "public_ojt_questions")
+# 정책 키 밖 둘(코드 자리: packs.py parse_active_packs_setting · ojt.py 읽기 · 저장 검증)
+OTHER_KEYS = ("active_packs", "public_ojt_questions")
 UUID = "00000000-0000-4000-8000-0000000000aa"
 MODEL = {"version": 1, "sha256": "ab" * 32}
 # 옮긴 키의 옛 행도 읽는 원본이고, 섞여 도는 동안 앞 판의 앱이 고칠 수 있어 계속 견줌
@@ -496,7 +496,7 @@ def _seeds() -> dict[str, list]:
     """증분 20261209_03 의 씨앗 행 셋(그 SQL 에서 읽음)."""
     sql = (MIGRATIONS / "20261209_03_settings.sql").read_text(encoding="utf-8")
     rows = re.findall(r"\('(\w+)', '((?:[^']|'')*)'::jsonb\)", sql)
-    assert {key for key, _ in rows} == set(OTHER_KEYS)
+    assert {key for key, _ in rows} == {*OTHER_KEYS, "pack_gate_mode"}
     return {key: [json.loads(raw.replace("''", "'"))] for key, raw in rows}
 
 
@@ -529,13 +529,12 @@ WHITESPACE: dict[str, list] = {
     "active_packs": [{"active_pack": p, "active_packs": ["base", p]} for c in (*STRIPPED, *KEPT) for p in (c + "hr", "hr" + c)],
 }
 
-# 코드(읽기)는 받지만 DB 는 막는 경우(active_packs · pack_gate_mode 는 앱이 쓰는 꼴만 받음). 이 밖에서 다르면 실패
+# 코드(읽기)는 받지만 DB 는 막는 경우(active_packs 는 앱이 쓰는 꼴만 받음). 이 밖에서 다르면 실패
 DB_STRICTER: dict[str, dict[str, Callable[[object], bool]]] = {
     "active_packs": {
         "모르는 항목": lambda v: bool(set(v) - {"active_pack", "active_packs"}),
         "목록 중복": lambda v: len(v["active_packs"]) != len(set(v["active_packs"])),
     },
-    "pack_gate_mode": {"모르는 항목": lambda v: bool(set(v) - {"enforce"})},
 }
 
 
@@ -563,14 +562,6 @@ def _accepts(check: Callable[[str], object], text: str) -> bool:
     return True
 
 
-def _gate(text: str) -> None:
-    # snapshot.py parse_gate_enforce 는 거부 대신 False 로 읽음: 그 대체(객체에 참/거짓 enforce 가 없음)를 거부로 셈.
-    # 모르는 항목은 읽기가 무시해 받는 쪽(DB 는 막음, DB_STRICTER)
-    value = json.loads(text)
-    if not (isinstance(value, dict) and isinstance(value.get("enforce"), bool)):
-        raise ValueError("pack_gate_mode falls back to enforce=false")
-
-
 def _ojt(text: str) -> None:
     # 읽기(sanitize_questions)가 빈 목록으로 대체하지 않고, 저장 검증(개수 · 길이 상한은 request_limits 설정 값이라 빼고)을
     # 거친 저장 꼴과 같아야 받음
@@ -584,7 +575,6 @@ def _ojt(text: str) -> None:
 CODE: dict[str, Callable[[str], object]] = {
     **{key: model.model_validate_json for key, model in MODELS.items()},
     "active_packs": parse_active_packs_setting,
-    "pack_gate_mode": _gate,
     "public_ojt_questions": _ojt,
 }
 

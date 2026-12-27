@@ -485,10 +485,13 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                             )
 
                             # 게이트 8: pack_gate_mode.enforce = true → 미달/없음 시 사유가 있어도 409 차단
-                            await owner.execute("""
-                                UPDATE system_setting SET setting_value = '{"enforce": true}'::jsonb
-                                WHERE setting_key = 'pack_gate_mode'
-                            """)
+                            async def save_mode(actor, version, enforce):
+                                return await client.put("/admin/v1/settings/policies/pack_gate_mode", headers={"x-actor": actor},
+                                                        json={"version": version, "value": {"enforce": enforce}, "reason": "자동 차단 승인"})
+                            assert (await save_mode("dept_manager_fin", 1, True)).status_code == 403
+                            assert (await save_mode("admin", 1, True)).json()["version"] == 2
+                            saved = json.loads(await owner.fetchval("SELECT detail_json FROM auth_audit_log WHERE action = 'policy_update' AND detail_json ->> 'key' = 'pack_gate_mode'"))
+                            assert (saved["before"], saved["after"], saved["reason"]) == ({"enforce": False}, {"enforce": True}, "자동 차단 승인")
                             r_enf = await client.put(
                                 PACK_ACTIVE_URL,
                                 json={"active_pack": "ecommerce", "reason": "사유 제출"},
