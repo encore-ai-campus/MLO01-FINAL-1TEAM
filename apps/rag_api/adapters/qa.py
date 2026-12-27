@@ -6,6 +6,7 @@ from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.qa import service, trail_store
 from rag_api.qa.trail import AnswerTrail
+from rag_api.settings import models
 from rag_api.settings.snapshot import request_departments, request_qa_departments
 from rag_shared import metrics
 from rag_shared.audit import client_ip
@@ -23,7 +24,7 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
         max_question_chars=request_policy(request, "request_limits").qa_question_max_chars,
         history=request_policy(request, "qa_history"), review_cycle=request_policy(request, "document_review_cycle"),
         evidence=request_policy(request, "answer_evidence"), texts=request_policy(request, "answer_texts"),
-        tuning=request_policy(request, "search_tuning"))
+        tuning=request_policy(request, "search_tuning"), ranker=models.ranker(state, pin_settings_snapshot(request), "champion"))
     trail = AnswerTrail()
     asked = trail_store.Asked(ctx.user_id, client_ip(request), request_policy(request, "answer_record").mode, pin_settings_snapshot(request))
     response = None

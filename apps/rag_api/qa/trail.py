@@ -3,13 +3,13 @@
 응답을 돌려준 뒤 `event()` · `run()` 이 두 줄을 만듦: 앞은 사람이 본 일(`auth_audit_log` 의 `qa_answer`), 뒤는 계산한 과정(`answer_run`).
 질문 · 답변 · 다시 쓴 질문의 글과 제목은 어느 쪽에도 넣지 않고, 뒤에는 사용자도 없음. 모양은 DB 가 다시 봄(증분 20261226_04).
 """
-import math
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
 from rag_api.contracts.qa import Answered, FallbackExcerpts, InsufficientEvidence
+from rag_api.knowledge_engine.ranking import number, numbers
 from rag_api.knowledge_engine.types import RetrievalResult, RetrievedChunk
 from rag_api.qa.evidence import Judged, Piece
 from rag_shared.current_version import KST
@@ -18,13 +18,6 @@ RESULTS = {"answered": "answered", "insufficient_evidence": "insufficient", "fal
 FAILED = "failed"  # 근거가 LLM 으로 나간 뒤 예외로 끝나 응답이 없음
 SHOWN_IN = {"answered": "evidence", "fallback_excerpts": "excerpts"}  # 문서의 글이 실리는 응답 칸. 근거 부족에는 없음
 NAME_MAX = 200  # 판 이름의 길이 상한. DB CHECK 와 같음
-
-
-def number(value: float | None, digits: int = 4) -> float | None:
-    """DB 의 JSON 은 NaN · 무한을 받지 않음. 그 값 하나만 비움(줄이 통째로 빠지지 않게). 참 · 거짓(판정 조각)은 그대로."""
-    if value is None or isinstance(value, bool):
-        return value
-    return round(value, digits) if math.isfinite(value) else None
 
 
 def name(value: str | None) -> str | None:
@@ -55,9 +48,7 @@ class Attempt:
 
 
 def candidate(chunk: RetrievedChunk) -> dict:
-    scores = {"bm25": number(chunk.bm25), "keyword_rank": chunk.keyword_rank, "cosine": number(chunk.cosine),
-              "vector_rank": chunk.vector_rank, "graph_rank": chunk.graph_rank, "rrf": number(chunk.rrf, 6)}
-    return {"chunk_id": chunk.chunk_id, "grade": chunk.doc.security_level, **{k: v for k, v in scores.items() if v is not None}}
+    return {"chunk_id": chunk.chunk_id, "grade": chunk.doc.security_level, **numbers(chunk)}
 
 
 @dataclass

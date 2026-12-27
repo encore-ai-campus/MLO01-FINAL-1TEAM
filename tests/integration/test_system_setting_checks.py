@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10 · 20261228_03)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -41,6 +41,7 @@ KEPT = ("\u200b", "\ufeff", "\u180e", "\u2060")
 # 정책 키 밖 셋(코드 자리: packs.py parse_active_packs_setting · snapshot.py parse_gate_enforce · ojt.py 읽기 · 저장 검증)
 OTHER_KEYS = ("active_packs", "pack_gate_mode", "public_ojt_questions")
 UUID = "00000000-0000-4000-8000-0000000000aa"
+MODEL = {"version": 1, "sha256": "ab" * 32}
 # 옮긴 키의 옛 행도 읽는 원본이고, 섞여 도는 동안 앞 판의 앱이 고칠 수 있어 계속 견줌
 MODELS = {**KEYS, **{moved.old_key: moved.model for moved in MOVED.values()}}
 VALUES = {**DEFAULTS, "document_workflow_policy": DEFAULT_WORKFLOW_POLICY, "admin_features": AdminFeatures()}
@@ -268,6 +269,7 @@ BASES: dict[str, list] = {
     "answer_texts": [DEFAULTS["answer_texts"].model_dump(mode="json")],
     "search_tuning": [_tuning(), _tuning(expansion__mode="hierarchical", fusion__graph=0, fusion__expansion=0.01, fusion__related_documents=10, fusion__keyword=1)],
     "pack_gate": [DEFAULTS["pack_gate"].model_dump(mode="json"), {"recall_at_5": 1, "citation_precision": 0.5, "evaluation_days": 90}],
+    "model_ranking": [{"champion": None, "shadow": None}, {"champion": MODEL, "shadow": None}, {"champion": MODEL, "shadow": {"version": 999_999_999, "sha256": "0" * 64}}],
 }
 
 # 규칙에 적는 역할: 있는 이름, 회사가 만든 이름, 적지 못하는 이름, 꼴이 틀린 이름
@@ -412,6 +414,8 @@ RELATED: dict[str, list] = {
         + [_tuning(expansion__mode=mode) for mode in ("off", "flat", "hierarchical", "FLAT", "", "on", True)],
     "pack_gate": [_changed("pack_gate", **{name: v}) for name in ("recall_at_5", "citation_precision") for v in (0, 5e-324, 0.01, 1, 1.0, 1.0001, -0.1)]
         + [_changed("pack_gate", evaluation_days=v) for v in (0, 1, 90, 91)] + [_changed("pack_gate", law_mix_count=1)],
+    "model_ranking": [{"champion": MODEL | change, "shadow": None} for change in ({"version": 0}, {"version": 1.0}, {"version": 999_999_999}, {"version": 1_000_000_000}, {"version": "1"}, {"sha256": "AB" * 32},
+                                                                                {"sha256": "ab" * 31}, {"sha256": "ab" * 32 + "\n"}, {"slot": "ranking"})] + [{"champion": None, "shadow": None, "on_failure": "rule"}],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},
         {"active_pack": "hr", "active_packs": ["hr"]},

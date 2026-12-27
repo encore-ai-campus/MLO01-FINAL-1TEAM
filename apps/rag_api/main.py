@@ -26,7 +26,7 @@ from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.ports import KeywordIndex
 from rag_api.qa.versions import app_versions
 from rag_api.rules import values as rules
-from rag_api.settings import ontology
+from rag_api.settings import models, ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_api.settings.snapshot import load_app_snapshot, reload_app_snapshot
 from rag_api.shared.config import Config
@@ -184,6 +184,8 @@ async def lifespan(app: FastAPI):
         app.state.split_version = partial(version_chunks, tok=tokenizer, max_tokens=cfg.embed_max_tokens)  # 신고 상세: 정리된 근거 조각
         app.state.versions = await asyncio.to_thread(app_versions, cfg)  # 답변 기록에 적음
         app.state.settings_snapshot = snap
+        async with pool.acquire() as conn:
+            await models.follow(app.state, conn)
         app.state.on_pack_change = on_pack_change
         injected_pipe_sync = getattr(app.state, "_injected_pipe_sync_client", None)
         if injected_pipe_sync is not None:

@@ -1,0 +1,37 @@
+"""모델이 들어갈 수 있는 자리의 표. 등록 · 관문 · 저장 · 부르는 쪽이 모두 이 표를 읽음. 자리마다의 설정은 `model_<자리>`.
+
+회사가 정하는 것은 어느 판을 쓰는지뿐이고, 틀렸을 때 할 일(`on_failure`)은 여기서만 바뀜: 비밀을 지키는 자리는 규칙으로 돌아가지 않고 멈춤.
+"""
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Literal, NamedTuple
+
+
+class Features(NamedTuple):
+    """모델이 보는 숫자. 학습과 서버가 같은 함수를 씀. `measure` 는 후보마다의 숫자(답변 기록에 남는 이름과 반올림, 없는 값은 빠짐)를
+    받아 `names` 차례의 숫자를 돌려줌. 받은 차례에는 뜻이 없음(지금 쓰는 모델의 차례일 수 있음). 없는 값을 무엇으로 볼지는 이 함수가 정함."""
+    names: tuple[str, ...]
+    measure: Callable[[Sequence[Mapping[str, float]]], Sequence[Sequence[float]]]
+
+
+@dataclass(frozen=True)
+class Slot:
+    app: Literal["server", "pipeline"]  # 부르는 앱
+    on_failure: Literal["rule", "stop"]  # 모델이 없거나 답이 이상하면: 지금 규칙으로 · 멈춤
+    kind: Literal["inline", "served"]  # 앱 안에서 계산 · 모델 서버
+    shadow: Literal["answer_run"] | None  # 그림자의 점수를 남기는 곳. 없으면 평가로만 정함
+    features: Features | None = None  # `inline` 만. 모델을 붙일 때 채움
+
+
+SLOTS: dict[str, Slot] = {
+    "ranking": Slot("server", "rule", "inline", "answer_run"),  # 답변이 찾은 후보의 차례
+}
+
+
+def setting_key(slot: str) -> str:
+    return f"model_{slot}"
+
+
+def slot_of(key: str) -> str | None:
+    """설정의 이름 → 자리. 자리의 설정이 아니면 None."""
+    return next((slot for slot in SLOTS if setting_key(slot) == key), None)

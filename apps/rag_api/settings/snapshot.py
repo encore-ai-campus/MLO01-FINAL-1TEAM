@@ -8,7 +8,7 @@ from types import MappingProxyType
 
 from fastapi import Request
 
-from rag_api.settings import departments
+from rag_api.settings import departments, models
 from rag_api.settings.departments import QADepartments, sanitize_questions
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
@@ -26,6 +26,7 @@ from rag_shared.policy_settings.feature_permissions import FeaturePermissions
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.law_sync import LawSyncPolicy
+from rag_shared.policy_settings.model_slot import ModelChoice
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.pack_gate import PackGate
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
@@ -102,6 +103,7 @@ class AppSettingsSnapshot:
     search_tuning: SearchTuning = DEFAULTS["search_tuning"]
     pack_gate: PackGate = DEFAULTS["pack_gate"]  # 목록 · 저장만. 전환은 그 트랜잭션에서 DB 를 바로 읽음(packs.py)
     anomaly_rules: AnomalyRules = DEFAULTS["anomaly_rules"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 정리 함수와 스트리밍
+    model_ranking: ModelChoice = DEFAULTS["model_ranking"]  # 가리킨 모델은 따로 읽음(models.py)
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 
@@ -184,11 +186,13 @@ async def reload_app_snapshot(app, conn) -> AppSettingsSnapshot:
     """스냅샷 읽기 + 적용(주기 갱신 · 저장 직후 · 팩 조회 · 전환 공용). 읽기 차례 번호로 늦게 끝난 옛 읽기는 적용하지 않음
     (`reload_in_order`, PIPE 와 같은 규칙). 돌려주는 것은 이 읽기."""
     state = app.state
-    return await reload_in_order(
+    snapshot = await reload_in_order(
         state,
         lambda current: load_app_snapshot(conn, current=current),
         lambda snap: apply_app_snapshot(app, snap, on_pack_change=getattr(state, "on_pack_change", None)),
     )
+    await models.follow(state, conn)
+    return snapshot
 
 
 async def refresh_app_snapshot(app, conn) -> bool:
