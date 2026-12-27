@@ -3,7 +3,7 @@ from argparse import ArgumentParser
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
-from rag_pipeline.jobs import archive, candidates, cleanup, expiry, lake_compaction, law, lineage_lake, offboarding, overdue, retag, swap_backup, training
+from rag_pipeline.jobs import accounts, archive, candidates, cleanup, expiry, lake_compaction, law, lineage_lake, offboarding, overdue, retag, swap_backup, training
 
 PIPELINE, BATCH = "rag_pipeline", "rag_batch"
 DEFAULT_LIMIT_S = 2 * 3600.0
@@ -25,6 +25,7 @@ JOBS: dict[str, Job] = {
     "quarterly_overdue": Job(overdue.quarterly_overdue, PIPELINE, writes_chunks=False),
     "law_sync": Job(law.law_sync, PIPELINE, arguments=law.arguments, writes_chunks=True),
     "purge_offboarded": Job(offboarding.purge_offboarded, PIPELINE, arguments=offboarding.arguments, writes_chunks=True),
+    "deactivate_expired": Job(accounts.deactivate_expired, BATCH, writes_chunks=False),
     "retag": Job(retag.retag, PIPELINE, writes_chunks=True),
     "llm_candidates": Job(candidates.llm_candidates, PIPELINE, candidates.LIMIT_S, writes_chunks=False),
     "purge_chunks": Job(cleanup.purge_chunks, BATCH, writes_chunks=True),

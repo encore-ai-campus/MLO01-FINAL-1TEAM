@@ -10,6 +10,7 @@ from batch_dags import schedule
 from rag_pipeline.jobs import JobConfigError
 from rag_pipeline.jobs.offboarding import NIGHTLY_AT, time_left
 from rag_pipeline.jobs.registry import JOBS
+from rag_shared.policy_settings.offboarding_purge import CLOSES_AT
 
 RUNNERS = {"rag_pipeline": schedule.PIPELINE, "rag_batch": schedule.BATCH}
 
@@ -52,6 +53,10 @@ def test_the_purge_knows_the_time_of_the_bundle_of_the_company():
 def test_a_retry_of_the_purge_does_not_start_beside_the_nightly_bundle(at):
     with pytest.raises(JobConfigError):
         time_left(datetime.fromisoformat(f"2027-06-01T{at}+09:00"), NIGHTLY_AT)
+
+
+def test_the_planned_day_of_removal_uses_the_default_time_of_the_closing_job():
+    assert f"{CLOSES_AT:%H:%M}" == schedule.JOBS["deactivate_expired"][0]
 
 
 def test_a_changed_time_moves_only_that_job():
