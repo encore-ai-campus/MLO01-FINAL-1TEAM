@@ -1,4 +1,5 @@
 """정해진 시각 작업(pipeline.md §8). 실행: `python -m rag_pipeline.jobs <이름>`"""
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import contextmanager
@@ -21,6 +22,14 @@ async def job_setting(conn, key: str):
         return await read_policy(conn, key)
     except ValueError:
         raise JobConfigError(f"{key} 설정 값이 틀립니다") from None
+
+
+async def check_or_config_error(store) -> None:
+    """저장소가 스스로 보는 것(폴더의 표시 파일 · 하드 링크)이 틀리면 다시 해도 같음. 닿지 않는 것은 그대로 올려 실패로."""
+    try:
+        await asyncio.to_thread(store.check)
+    except RuntimeError as e:
+        raise JobConfigError(str(e)) from None
 
 
 def job_lock(name: str) -> str:

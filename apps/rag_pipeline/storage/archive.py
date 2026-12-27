@@ -2,7 +2,7 @@
 import hashlib
 from uuid import UUID
 
-from rag_pipeline.storage.address import archive_key, pinned_key
+from rag_pipeline.storage.address import archive_key, archive_uri, pinned_key, same_place
 from rag_pipeline.storage.ports import (
     Storage,
     StorageContentError,
@@ -24,13 +24,10 @@ class ArchiveStore:
     def check(self) -> None:
         self.storage.check()
         if not self.storage.supports("pins"):
-            raise RuntimeError("CHUNK_ARCHIVE_BUCKET must have versioning enabled")
-
-    def _uri(self, version_id: str | UUID) -> str:
-        return f"{self.storage.url}/{archive_key(version_id)}"
+            raise RuntimeError(f"보관본 저장소 {self.storage.url} 가 판 ID 를 주지 않습니다. CHUNK_ARCHIVE_BUCKET must have versioning enabled")
 
     def matches_uri(self, version_id: str | UUID, uri: str | None) -> bool:
-        return uri == self._uri(version_id)
+        return same_place(uri, self.storage, "archive", archive_key(version_id))
 
     def put_once(self, version_id: str | UUID, data: bytes, sha256: str) -> VersionRef | None:
         """이미 있으면 내용을 읽지 않고 None. 부르는 쪽이 트랜잭션 밖에서 `latest_ref` · `read_pinned` 로 견줌."""
@@ -39,7 +36,7 @@ class ArchiveStore:
             return None
         if is_unpinned(put_version):
             raise ValueError("Archive PUT did not return a VersionId")
-        return VersionRef(self._uri(version_id), put_version)
+        return VersionRef(archive_uri(version_id), put_version)
 
     def latest_ref(self, version_id: str | UUID) -> VersionRef:
         found = self.storage.find(archive_key(version_id))
@@ -47,10 +44,10 @@ class ArchiveStore:
             raise StorageNotFoundError(f"Missing archive of {version_id}")
         if is_unpinned(found.version_id):
             raise StorageContentError("Archive object identity or checksum differs", cause_name="ValueError")
-        return VersionRef(self._uri(version_id), found.version_id)
+        return VersionRef(archive_uri(version_id), found.version_id)
 
     def read_pinned(self, ref: VersionRef, expected_sha256: str) -> bytes:
-        key = pinned_key(self.storage.url, ref, "Archive")
+        key = pinned_key(ref, self.storage, "archive")
         try:
             with self.storage.open(key, ref.version_id) as opened:
                 data = opened.read()

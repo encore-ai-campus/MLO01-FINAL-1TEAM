@@ -112,6 +112,13 @@ class MemoryStorage(Storage):
                 del self.held[version.key]
 
 
+def prepare_folder(root: Path, space: str) -> Path:
+    """설치하는 사람이 하는 일(apps/rag_pipeline/storage/README.md)."""
+    (root / ".staging").mkdir(parents=True)
+    (root / ".rag-store").write_text(f"{space}\n시험 설치\n", encoding="utf-8")
+    return root
+
+
 class _InMemory:
     """공간의 규칙은 실제 것이고 저장소만 메모리."""
 

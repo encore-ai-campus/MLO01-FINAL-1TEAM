@@ -4,8 +4,7 @@ from rag_pipeline.storage.address import (
     archive_uri,
     original_key,
     original_uri,
-    parse_s3_uri,
-    same_archive_uri,
+    store_uri,
 )
 from rag_pipeline.storage.archive import ArchiveStore
 from rag_pipeline.storage.factory import (
@@ -15,6 +14,7 @@ from rag_pipeline.storage.factory import (
     build_original_store,
     open_storage,
 )
+from rag_pipeline.storage.folder import FolderStorage
 from rag_pipeline.storage.law_raw import LawRawStore, law_raw_key
 from rag_pipeline.storage.lineage_lake import LineageLake
 from rag_pipeline.storage.original import OriginalStore
@@ -41,6 +41,7 @@ from rag_pipeline.storage.s3 import S3Storage
 
 __all__ = [
     "ArchiveStore",
+    "FolderStorage",
     "LawRawStore",
     "LineageLake",
     "OriginalStore",
@@ -70,8 +71,7 @@ __all__ = [
     "open_storage",
     "original_key",
     "original_uri",
-    "parse_s3_uri",
-    "same_archive_uri",
     "storage_error_name",
     "store_error_code",
+    "store_uri",
 ]
