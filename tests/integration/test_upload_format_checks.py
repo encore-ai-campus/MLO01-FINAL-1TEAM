@@ -7,17 +7,18 @@ import pytest
 from integration_common import FORMATS, MIGRATIONS
 from test_api_rate_limits import isolated_db, role_pool
 
-from rag_pipeline.convert.errors import NOTICE, NOTICES
+from rag_pipeline.convert.errors import IMPORT_NOTICES, NOTICE, NOTICES
 from rag_shared.db_contract_v24 import FEATURES
 from rag_shared.upload_formats import FORMATS as UPLOAD_FORMATS
 
-GOOD = [f"WARN:CONVERT_{name}:{rest}" for name in sorted(NOTICES) for rest in ("1", "12:p3", "10:p1,p5-7,p300")] + ["WARN:SALARY_HIDDEN:1", "WARN:SALARY_LEFT:120"]
+GOOD = [f"WARN:CONVERT_{name}:{rest}" for name in sorted(NOTICES) for rest in ("1", "12:p3", "10:p1,p5-7,p300")] + ["WARN:SALARY_HIDDEN:1", "WARN:SALARY_LEFT:120", *IMPORT_NOTICES]
 BAD = [
     "", "WARN:CONVERT_IMAGE", "WARN:CONVERT_IMAGE:", "WARN:CONVERT_IMAGE:0", "WARN:CONVERT_IMAGE:01", "WARN:CONVERT_IMAGE:-1", "WARN:CONVERT_IMAGE:١",
     "WARN:CONVERT_IMAGE:1:", "WARN:CONVERT_IMAGE:1:p", "WARN:CONVERT_IMAGE:1:p3,", "WARN:CONVERT_IMAGE:1:p3-", "WARN:CONVERT_IMAGE:1:p3, p4", "WARN:CONVERT_IMAGE:1:p３",
     "WARN:CONVERT_NOBODY:1", "WARN:CONVERT_image:1", "warn:CONVERT_IMAGE:1", " WARN:CONVERT_IMAGE:1", "WARN:CONVERT_IMAGE:1 ", "WARN:CONVERT_IMAGE:1\n",
     "\nWARN:CONVERT_IMAGE:1", "WARN:CONVERT_IMAGE:1\nWARN:CONVERT_TOC:1", "WARN:CONVERT_IMAGE:1:p3 홍길동", "WARN:PII_IN_HEADER:title:salary", "DATA:CONVERT_EMPTY",
     "WARN:SALARY_HIDDEN", "WARN:SALARY_HIDDEN:0", "WARN:SALARY_HIDDEN:1:p3", "WARN:CONVERT_SALARY_HIDDEN:1", "WARN:SALARY_TABLE_LEFT:1", "WARN:SALARY_HIDDEN:52,000,000", "WARN:SALARY_HIDDEN:1\nWARN:SALARY_HIDDEN:1", "WARN:IMAGE:1",
+    "WARN:DEPT_OWNER_DIFF:1", "WARN:DEPT_OWNER_DIFF ", "WARN:DEPT_OWNER_DIFFER", "WARN:DEPT_OWNER_DIFF\nWARN:DEPT_OWNER_DIFF", "WARN:CHANGED",
 ]
 INSERT = ("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, source_format, convert_warnings)"
           " VALUES ('IT-FIN-700', 'v1.0', 'x', 'x', 'pdf', $1)")
