@@ -57,7 +57,9 @@ def _name_in(label: str, text: str) -> str | None:
 def is_name(label: str, text: str) -> bool:
     """`이름` 칸의 값이 사람 이름인지. 이름 자리에 온 것이라 알려진 다른 말이 아니면 이름으로 봄."""
     name = _name_in(label, text)
-    return name is not None and _NOT_A_NAME.search(name) is None and name not in _OTHER_WORDS
+    if name is None or name in _OTHER_WORDS:
+        return False
+    return _NOT_A_NAME.search(name) is None
 
 
 def is_clear_name(label: str, text: str) -> bool:

@@ -5,7 +5,7 @@
 """
 # shortcut: `|` 로 그린 표만 봄(탭 · 쉼표 · HTML 표 · 목록, 순번으로만 이어진 두 표, 한글로 적은 금액은 남음), 급여를 찾는 모델을 넣을 때 함께 풂
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import NamedTuple
 
 from rag_shared.person_names import TITLES, is_clear_name, is_labelled_with_a_name, is_name
@@ -137,18 +137,20 @@ def _names_people(table: _Table) -> bool:
 
 
 def _has_person_label(rows: _Rows) -> bool:
-    last_name: dict[int, int] = {}  # 열 → 사람 이름 모양의 칸이 있는 마지막 줄
-    last_clear: dict[int, int] = {}
-    for r, row in enumerate(rows):
-        last_name.update((c, r) for c, cell in enumerate(row) if _is_name(cell))
-        last_clear.update((c, r) for c, cell in enumerate(row) if c in last_name and _is_clear_name(cell))
-    for r, row in enumerate(rows):
-        if any(_PERSON.fullmatch(cell.label) for cell in row) or _heads_are_people(row):
+    if any(_PERSON.fullmatch(cell.label) for row in rows for cell in row) or any(map(_heads_are_people, rows)):
+        return True
+    return _names_under(rows, _NAME_LABELS, _is_name) or _names_under(rows, _MAYBE_PERSON, _is_clear_name)
+
+
+def _names_under(rows: _Rows, labels: frozenset[str], is_person: Callable[[_Cell], bool]) -> bool:
+    """이름표의 바로 오른쪽이나 아래에 사람 이름이 있는지."""
+    labelled: set[int] = set()  # 위에 이름표가 있는 열
+    for row in rows:
+        marks = {c for c, cell in enumerate(row) if _is_label(cell, labels)}
+        beside = {c + 1 for c in marks}
+        if any(is_person(cell) for c, cell in enumerate(row) if c in labelled or c in beside):
             return True
-        for c, cell in enumerate(row):
-            below, is_person = (last_name, _is_name) if _is_label(cell, _NAME_LABELS) else (last_clear, _is_clear_name)
-            if _is_label(cell, _NAME_LABELS | _MAYBE_PERSON) and (below.get(c, -1) > r or any(map(is_person, row[c + 1:c + 2]))):
-                return True
+        labelled |= marks
     return False
 
 
@@ -168,12 +170,9 @@ def _heads_are_people(row: Sequence[_Cell]) -> bool:
 def _has_name_column(rows: _Rows) -> bool:
     """이름표 없이 급여 이름표의 아래 줄이 모두 사람 이름인 열: `구분 | 연봉` 아래의 `홍길동`."""
     head = next(r for r, row in enumerate(rows) if any(_is_pay(cell.label) for cell in row))
-    names: dict[int, bool] = {}  # 열 → 지금까지 모두 이름인지
-    for row in rows[head + 1:]:
-        for c, cell in enumerate(row):
-            if cell.label.strip("-") and names.get(c, True):
-                names[c] = _is_clear_name(cell)
-    return any(names.values())
+    filled = [(c, cell) for row in rows[head + 1:] for c, cell in enumerate(row) if cell.label.strip("-")]
+    not_names = {c for c, cell in filled if not _is_clear_name(cell)}
+    return any(c not in not_names for c, _ in filled)
 
 
 def _is_one_persons(table: _Table) -> bool:
@@ -187,10 +186,8 @@ def _is_one_persons(table: _Table) -> bool:
 # --- 금액의 자리 --------------------------------------------------------------------------------------------------
 def _amounts(rows: _Rows) -> Iterable[tuple[int, int]]:
     """급여 이름표에 이어진 수, 그리고 어느 열이든 `원` 이나 천 단위 쉼표가 든 수(합계 · 식대 · 실수령)."""
-    for cell, is_pay in _with_pay(rows):
-        for m in _FIGURE.finditer(cell.text):
-            if _is_money(m) or (is_pay and not m["other"]):
-                yield cell.start + m.start(), cell.start + m.end()
+    figures = ((cell.start, m, is_pay) for cell, is_pay in _with_pay(rows) for m in _FIGURE.finditer(cell.text))
+    return ((start + m.start(), start + m.end()) for start, m, is_pay in figures if _is_money(m) or (is_pay and not m["other"]))
 
 
 def _has_pay_money(rows: _Rows) -> bool:
