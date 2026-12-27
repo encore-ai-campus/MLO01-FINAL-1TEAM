@@ -43,7 +43,7 @@ SELECT pg_temp.expect('rag_pipeline', 'UPDATE public.ontology_concept SET is_act
 SELECT pg_temp.expect('rag_app', format('INSERT INTO public.system_setting (setting_key, setting_value) VALUES (''document_review_cycle'', %L) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value',
     '{"default_months": 6, "expiry_notice_days": 30, "rules": [{"doc_types": ["official_policy"], "chapters": ["ch01"], "months": 12}]}'::jsonb || change), want) FROM (VALUES
     ('{}'::jsonb, ''), ('{"doc_types": ["official_policy", "ojt_guide"]}', ''), ('{"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]}', ''),
-    ('{"doc_types": []}', '23514'), ('{"doc_types": null}', '23514'), ('{"doc_types": "ojt_guide"}', '23514'), ('{"doc_types": ["law"]}', '23514'), ('{"doc_types": ["ojt_guide", "ojt_guide"]}', '23514'), ('{"typo": 1}', '23514'), ('{"rules": null}', '23514')) AS c(change, want);
+    ('{"doc_types": []}', '23514'), ('{"doc_types": null}', '23514'), ('{"doc_types": "ojt_guide"}', '23514'), ('{"doc_types": ["law"]}', '23514'), ('{"doc_types": ["ojt_guide", "ojt_guide"]}', '23514'), ('{"include_packs": true}', ''), ('{"include_packs": false}', ''), ('{"include_packs": null}', '23514'), ('{"include_packs": "true"}', '23514'), ('{"include_packs": 1}', '23514'), ('{"typo": 1}', '23514'), ('{"rules": null}', '23514')) AS c(change, want);
 ROLLBACK;
 SQL
 
@@ -123,4 +123,4 @@ test "$(state)" = "$before"
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261227_06 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261227_06 review cycle types, audit guard, term update revoked, names, open tasks, flags, owner gate, idempotent\n'
+printf 'PASS: 20261227_06 review cycle types and packs, audit guard, term update revoked, names, open tasks, flags, owner gate, idempotent\n'

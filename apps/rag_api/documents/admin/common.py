@@ -34,7 +34,7 @@ ORDER BY d.doc_id ASC
 
 _VERSION_ROW = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.pii_purged_at, v.uploaded_by, v.source_format, v.convert_warnings,
+       v.effective_to, v.source_intake_id, v.created_at, v.pii_purged_at, v.uploaded_by, v.source_format, v.convert_warnings,
        left(v.raw_markdown, {head}) AS head"""  # 판 하나를 문서 모양으로 만들 때 읽는 칸(`build_document`)
 
 VERSIONS_FOR_DOCS_SQL = _VERSION_ROW + """
