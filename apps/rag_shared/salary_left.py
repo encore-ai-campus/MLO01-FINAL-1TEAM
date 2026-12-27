@@ -26,12 +26,13 @@ def pay_left(title: str, masked: str) -> int:
     title, sections = closed_up(title), list(_sections(masked))
     is_titled = WIDE_PAY.search(title) is not None
     names_a_person = any(map(_mentions_a_person, (title, *(line for headings, lines in sections for line in (*headings[-1:], *lines)))))
-    count = int((is_titled and has_amount(title)) or (names_a_person and has_money(title)))
+    count = int(has_amount(title) if is_titled else names_a_person and has_money(title))
     carried = False  # 바로 앞 절이 급여를 말하고 금액 없이 끝남: `연봉 현황` 아래의 `인사팀`
     for headings, lines in sections:
         named = is_titled or any(map(WIDE_PAY.search, headings))
         own = [*headings[-1:], *lines]
-        shown = _shows_pay(own, named or carried) or (names_a_person and any(map(has_money, own)))
+        is_a_persons = names_a_person and any(map(has_money, own))
+        shown = is_a_persons or _shows_pay(own, named or carried)
         count += shown
         is_intro = not shown and all(len(line) <= _SHORT for line in lines)
         carried = is_intro and any(WIDE_PAY.search(line) and not line.rstrip(" .").endswith("다") for line in (*headings, *lines))
@@ -55,9 +56,9 @@ def _sections(text: str) -> Iterator[tuple[list[str], list[str]]]:
 def _mentions_a_person(line: str) -> bool:
     """이름 + 직함 · 님, 이름표(`성명`), 이름만 든 칸. 직함 없는 이름은 짧은 문장에서만: 긴 글에는 이름처럼 읽히는 말(`마진율`)이 많음."""
     cells = [cell.strip(" *") for cell in _CELL_END.split(line)]
-    if is_about_a_person(line) or any(is_person_label(cell) or is_clear_name(cell, cell) for cell in cells):
+    if is_about_a_person(line) or any(map(is_person_label, cells)):
         return True
-    return any(has_a_bare_name(sentence) for _, sentence in sentences(line) if len(sentence) <= _NEAR)
+    return any(is_clear_name(cell, cell) for cell in cells) or any(has_a_bare_name(sentence) for _, sentence in sentences(line) if len(sentence) <= _NEAR)
 
 
 def _shows_pay(lines: Sequence[str], is_named: bool) -> bool:
