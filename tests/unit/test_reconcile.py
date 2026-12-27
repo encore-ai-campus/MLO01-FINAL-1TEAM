@@ -77,6 +77,7 @@ def test_reconcile_one_propagates_requires_review():
     """예약 대조 복구가 reservation_requires_review 값을 Job 및 감사 detail로 그대로 전달한다."""
     import asyncio
     from types import SimpleNamespace
+    from uuid import UUID
 
     from rag_pipeline import reconcile
     from rag_pipeline.storage import VersionRef
@@ -97,7 +98,7 @@ def test_reconcile_one_propagates_requires_review():
             "job_id": "00000000-0000-4000-8000-000000000101",
             "doc_lineage_key": "IT-ENG-777",
             "trace_id": "trace-rec-1",
-            "reservation_intake_id": "00000000-0000-4000-8000-000000000202",
+            "reservation_intake_id": UUID("00000000-0000-4000-8000-000000000202"),
             "reservation_uploaded_by": "00000000-0000-4000-8000-000000000303",
             "reservation_source_type": "ojt_guide",
             "reservation_warnings": [],

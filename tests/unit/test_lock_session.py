@@ -4,7 +4,7 @@ from pathlib import Path
 
 import rag_pipeline
 
-NO_SESSION_LOCK = {"age_maintenance.py"}  # 트랜잭션 잠금만 씀
+NO_SESSION_LOCK = {"age_maintenance.py", "original_reconcile.py", "salary_check.py"}  # 트랜잭션 잠금만 씀
 
 
 def connections():
