@@ -13,7 +13,7 @@ from integration_common import apply_increment
 from test_api_ontology_admin import ADMIN_UID, CONTENT_INCREMENT, WAITERS, _as, _audits, _err, _make_app, _seed
 from test_api_rate_limits import http, isolated_db, role_pool
 
-from rag_api.contracts.ontology_candidates import candidate_key
+from rag_shared.concept_candidates import candidate_key
 from rag_shared.dictionary_lock import lock_dictionary
 
 TASKS = "/admin/v1/ontology/candidates"

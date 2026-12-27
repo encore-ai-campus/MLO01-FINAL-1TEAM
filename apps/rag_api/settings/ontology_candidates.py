@@ -20,26 +20,22 @@ from uuid import UUID
 from pydantic import BaseModel, ValidationError
 
 from rag_api.contracts.common import page_cursor, page_key
-from rag_api.contracts.ontology import Concept, ConceptCreateRequest, cleaned
+from rag_api.contracts.ontology import Concept
 from rag_api.contracts.ontology_candidates import (
-    CONCEPT_TASK,
-    SOURCE_TYPES,
-    TASK_TYPES,
     Candidate,
     CandidateApproveRequest,
     CandidateApproveResponse,
     CandidateListQuery,
     CandidateListResponse,
-    CandidatePayload,
     CandidateRejectRequest,
-    CandidateScope,
     CandidateResponse,
-    CandidateUpdate,
 )
 from rag_api.documents.admin.common import _conflict, _to_kst
 from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _pii, docs_sql
 from rag_shared.concept_access import concept_view_sql
+from rag_shared.concept_candidates import CONCEPT_TASK, CandidatePayload, CandidateUpdate, SOURCE_TYPES, TASK_TYPES, request_scope
+from rag_shared.concept_input import ConceptCreateRequest, cleaned
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, passes_unseen
@@ -242,16 +238,6 @@ async def _source_acl(conn, doc_id: str) -> dict:
     if doc is None:
         raise _conflict("SOURCE_UNAVAILABLE", "출처 문서가 A급이거나 현행 판이 없습니다.")
     return {"security_level": doc["security_level"], "allowed_depts": list(doc["allowed_depts"])}
-
-
-def request_scope(concept: dict) -> CandidateScope:
-    """요청 때 열람 범위(`CandidatePayload.scope`). `_concepts` 가 돌려준 개념 행 하나만 보는 순수 함수(출처 문서 값은 같은 문장에서
-    읽음) — 제출이 저장하고 승인이 잠근 행으로 다시 만들어 대조함. 부서는 정렬(순서만 다르면 같음)."""
-    source_depts = concept["source_allowed_depts"]
-    return CandidateScope(status=concept["status"], security_level=concept["security_level"],
-                          allowed_depts=sorted(concept["allowed_depts"]), source_doc_id=concept["source_doc_id"],
-                          source_security_level=concept["source_security_level"],
-                          source_allowed_depts=None if source_depts is None else sorted(source_depts))
 
 
 async def _check_before(conn, edit: Edit, concept_id: str, payload: CandidatePayload) -> None:

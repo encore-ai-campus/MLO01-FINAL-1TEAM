@@ -10,16 +10,12 @@ from feature_rules import feature_rules, without
 from pydantic import ValidationError
 from asgi_client import request
 
-from rag_api.contracts.ontology import (
-    ConceptCreateRequest,
-    ConceptListResponse,
-    ConceptUpdateRequest,
-    cleaned,
-)
+from rag_api.contracts.ontology import ConceptListResponse, ConceptUpdateRequest
 from rag_api.settings import ontology_admin
 from rag_api.main import create_app
 from rag_shared.auth_context import AuthContext, get_auth_context
 from readers import default_reader
+from rag_shared.concept_input import ConceptCreateRequest, cleaned
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.cleanse import PII_BLOCK
 from rag_shared.errors import ApiError

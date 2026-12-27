@@ -16,15 +16,11 @@ from uuid import UUID
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.ontology import (
     Concept,
-    ConceptCreateRequest,
-    ConceptLevel,
     ConceptListQuery,
     ConceptListResponse,
     ConceptResponse,
     ConceptRevokeRequest,
     ConceptUpdateRequest,
-    cleaned,
-    invalid,
 )
 from rag_api.documents.admin.common import _conflict, _escape_like, _validate_grade_depts
 from rag_api.settings import departments as dept_store
@@ -32,6 +28,7 @@ from rag_api.shared.column_update import RowUpdate, update_changed
 from rag_api.shared.reasons import check_reason, normalize_reason
 from rag_shared import audit
 from rag_shared.concept_access import concept_in_view, concept_view_sql
+from rag_shared.concept_input import ConceptCreateRequest, ConceptLevel, cleaned, invalid
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, Viewer, passes_unseen, view_sql
