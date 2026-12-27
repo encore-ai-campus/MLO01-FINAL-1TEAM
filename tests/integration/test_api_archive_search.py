@@ -21,6 +21,7 @@ from rag_api.search import archive
 from rag_shared import rate_limits
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import today_kst
+from rag_shared.sql import render
 from rag_shared.tokenize import tokenize_ko, tsv_source
 from rag_shared.version_header import split_header
 from integration_accounts import LOGIN
@@ -367,6 +368,35 @@ def test_archive_search_plans_with_values_on_repeated_runs(test_dsn, archive_doc
     plans = asyncio.run(run())
     assert modes == ["force_custom_plan"] * 7  # 이 검색의 트랜잭션 안에서만(SET LOCAL)
     assert [(p["generic_plans"], p["custom_plans"] >= 7) for p in plans] == [(0, True), (0, True)]  # 청크 경로 · 원문 경로 문장
+
+
+def _scans(plan: dict, cte: str) -> list[int]:
+    """`cte` 를 읽는 자리마다 처음부터 다시 읽은 횟수."""
+    own = [plan["Actual Loops"]] if plan.get("CTE Name") == cte else []
+    return own + [loops for child in plan.get("Plans", ()) for loops in _scans(child, cte)]
+
+
+def test_a_common_word_reads_the_hits_once_and_not_once_per_version(test_dsn, archive_docs):
+    """많은 판이 가진 낱말 하나: 맞은 판마다 맞은 조각을 처음부터 다시 읽으면 판 7,000개에서 0.5초가 35초가 됨. 시간은 흔들려 계획을 봄."""
+    ctx = AuthContext(principal_type="user", user_id=UUID(int=11), status="ACTIVE", role="EMPLOYEE",
+                      active_pack="it_service", snapshot_at=datetime.now(UTC))
+
+    async def run():
+        conn = await asyncpg.connect(test_dsn)
+        undo = conn.transaction()
+        await undo.start()
+        try:
+            for n in range(40):
+                await add_document(conn, f"AX-MANY-{n:02d}", published="두루미 안내", archived=front("두루미 안내"), archived_chunks=True)
+            await conn.execute("ANALYZE document, document_version, chunk, chunk_history")
+            await conn.execute("SET LOCAL enable_seqscan = on; SET LOCAL enable_sort = on; SET LOCAL plan_cache_mode = force_custom_plan")
+            sql, args = render(archive.CHUNK_SQL, where=archive.archive_where(ArchiveSearchRequest(query="두루미"), default_reader(ctx), today_kst()), lexemes=["두루미"])
+            plan = json.loads(await conn.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args))[0]["Plan"]
+            return len(await conn.fetch(sql, *args)), _scans(plan, "hits")
+        finally:
+            await undo.rollback()
+            await conn.close()
+    assert asyncio.run(run()) == (80, [1, 1])
 
 
 async def capture_plan(conn, query, output):

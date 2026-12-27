@@ -56,6 +56,7 @@ LEXEMES_SQL = "SELECT coalesce(array_agg(lexeme), '{}') FROM unnest(to_tsvector(
 # Versions whose stored chunk tokens hold every query lexeme (across chunks); score = sum of each chunk's OR-query rank.
 # The readable versions come first, so words of versions the reader cannot open do not change the time. Each tsv is unpacked once
 # (`|| ''` behind OFFSET 0) instead of once per lexeme, and only versions holding every lexeme are ranked.
+# IS TRUE keeps that IN out of the joins: PostgreSQL expects a few hits and would read all of them again for every version.
 CHUNK_SQL = """
 WITH terms AS MATERIALIZED (
     SELECT array_agg(quote_literal(term)::tsquery) AS each, string_agg(quote_literal(term), ' | ')::tsquery AS any
@@ -80,7 +81,8 @@ WITH terms AS MATERIALIZED (
     GROUP BY version_id HAVING count(DISTINCT n) = (SELECT cardinality(each) FROM terms)
 ), ranked AS (
     SELECT version_id, sum(score) AS score, (array_agg(chunk_id ORDER BY score DESC, chunk_index))[1] AS best_chunk
-    FROM (SELECT hits.*, ts_rank_cd(hits.tsv, terms.any) AS score FROM hits JOIN covered USING (version_id), terms) AS scored
+    FROM (SELECT hits.*, ts_rank_cd(hits.tsv, terms.any) AS score FROM hits, terms
+          WHERE (version_id IN (SELECT version_id FROM covered)) IS TRUE) AS scored
     GROUP BY version_id
 )
 SELECT lv.version_id, lv.doc_version, lv.version_status, lv.effective_from, lv.effective_to,
