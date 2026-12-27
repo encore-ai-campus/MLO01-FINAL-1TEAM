@@ -32,7 +32,7 @@ FOR UPDATE
 """
 
 # 평가 종류(retrieval · qa · full)마다 가장 새 것 하나씩, 새 것부터
-_LATEST_EVALS_SQL = """
+LATEST_EVALS_SQL = """
 SELECT * FROM (
     SELECT DISTINCT ON (eval_scope) eval_id, eval_scope, recall_at_5, citation_precision,
            acl_leak_count, law_mix_count, passed, evaluated_at
@@ -181,7 +181,7 @@ async def switch_active_pack(
             else:
                 enforce = (await read_policy(conn, "pack_gate_mode")).enforce
                 criteria = await read_policy(conn, "pack_gate")
-                evals = await conn.fetch(_LATEST_EVALS_SQL, target, criteria.evaluation_days)
+                evals = await conn.fetch(LATEST_EVALS_SQL, target, criteria.evaluation_days)
                 gate = evaluate_pack_gate(evals, enforce=enforce, criteria=criteria)
                 if not gate.security_ok:
                     raise _conflict(gate.failure_code, "보안 검증(ACL 누수 또는 법령 혼입)에 위반된 팩으로는 전환할 수 없습니다.")

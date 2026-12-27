@@ -1,0 +1,238 @@
+"""평가 결과 JSON 을 회사 DB 의 `pack_eval_run` 에 넣습니다(26차 25 · 68줄: 평가가 끝나면 `rag_batch` 가 팩마다 한 줄).
+
+- 업무 팩을 바꿀 때 이 줄로 막을지 정합니다. 평가는 돌리지 않고, 있는 결과만 읽습니다.
+- 검색 결과만 주면 `retrieval`, 답변 결과도 주면 `full` 한 줄. 결과 파일이 이미 들어 있으면 넣지 않습니다.
+- 이 회사에서 뜻이 없는 결과(모델을 바꿔 잰 것, 채널을 끄고 잰 것, 다른 설정이나 다른 열람 규칙으로 잰 것)는 까닭을 대고 거절합니다.
+- 넣은 뒤 지금의 기준으로 다시 판정해, 막히는 팩이면 까닭과 푸는 법을 찍습니다.
+
+환경 변수: DATABASE_URL(회사 DB, 계정 rag_batch)
+사용: PYTHONPATH=apps:scripts python scripts/record_pack_eval.py <검색 결과 JSON> [<답변 결과 JSON>]
+"""
+import argparse
+import asyncio
+import json
+import os
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from fractions import Fraction
+from pathlib import Path
+from uuid import uuid4
+
+import asyncpg
+from eval_qa import same_judgment
+from eval_retrieval import SETTINGS, Company, evaluated, leaked, served, view_rules_sha
+from eval_versions import file_sha256
+
+from rag_api.settings.packs import LATEST_EVALS_SQL, evaluate_pack_gate
+from rag_shared.current_version import KST
+from rag_shared.policy_settings import read_policy
+
+ACCOUNT = "rag_batch"
+AGAIN = "eval_retrieval.py(답변도 넣으면 이어서 eval_qa.py)를 다시 돌린 결과를 주세요"
+INSERT_SQL = """
+INSERT INTO pack_eval_run (eval_id, knowledge_pack, eval_scope, recall_at_5, citation_precision, acl_leak_count, law_mix_count, passed, detail_json, evaluated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)
+"""
+KNOWN_SQL = """
+SELECT EXISTS (SELECT 1 FROM pack_eval_run WHERE knowledge_pack = $1 AND eval_scope = $2
+               AND detail_json -> 'files' = $3::jsonb)
+"""
+
+
+class Refused(ValueError):
+    """넣을 수 없는 결과. 글에 까닭과 무엇을 하면 되는지."""
+
+
+@dataclass(frozen=True)
+class Results:
+    found: dict  # eval_retrieval 의 결과
+    answered: dict | None  # eval_qa 의 결과
+    files: dict[str, str]  # 종류 → 파일 내용의 해시
+
+    @property
+    def each(self) -> list[dict]:
+        return [result for result in (self.found, self.answered) if result]
+
+    @property
+    def scope(self) -> str:
+        return "full" if self.answered else "retrieval"
+
+
+def read_results(found: Path, answered: Path | None) -> Results:
+    paths = {"retrieval": found} | ({"qa": answered} if answered else {})
+    loaded = {kind: json.loads(path.read_text(encoding="utf-8")) for kind, path in paths.items()}
+    for kind, mark in (("retrieval", "hybrid"), ("qa", "must")):
+        if kind in loaded and mark not in (loaded[kind].get("summary") or {}):
+            raise Refused(f"{paths[kind]} 은(는) {'eval_retrieval.py' if kind == 'retrieval' else 'eval_qa.py'} 의 결과가 아닙니다. 검색 결과, 답변 결과의 차례로 주세요.")
+    return Results(loaded["retrieval"], loaded.get("qa"), {kind: file_sha256(path) for kind, path in paths.items()})
+
+
+def check_measured(results: Results) -> None:
+    """결과 파일만 보고 아는 것."""
+    for result in results.each:
+        config = result["config"]
+        if config.get("model_sha256"):
+            raise Refused("등록 전의 모델을 켜고 잰 결과입니다. --model 없이 " + AGAIN)
+        if config.get("vector_channel_enabled") is not True or config.get("channel_mode"):
+            raise Refused("찾기의 채널 하나를 끄고 잰 결과입니다. 두 채널을 모두 켜고 " + AGAIN)
+        if not config.get("view_rules_sha"):
+            raise Refused("그래프로 찾은 길의 누수를 세지 않던 때의 결과입니다. 지금 판의 " + AGAIN)
+    if results.answered is None:
+        return
+    for name, what in (("golden_sha", "문항이"), ("data_sha", "자료가")):
+        if results.found["config"][name] != results.answered["config"][name]:
+            raise Refused(f"두 결과의 {what} 다릅니다. 같은 문항과 자료로 잰 검색 결과와 답변 결과를 함께 주세요.")
+    asked = {row["id"] for row in results.found["questions"] if row["mode"] == "qa"}
+    if missing := asked - {row["id"] for row in results.answered["questions"]}:
+        raise Refused(f"답변을 재지 않은 문항이 {len(missing)}개 있습니다. --ids 없이 eval_qa.py 를 끝까지 돌린 결과를 주세요.")
+
+
+async def check_company(conn, results: Results) -> None:
+    """이 회사의 지금 설정으로 잰 것인지."""
+    company = Company(*[await read_policy(conn, key) for key in SETTINGS], "database")
+    if not all(same_judgment(result["config"], company) for result in results.each):
+        raise Refused("찾기나 근거 판정의 설정(search_tuning · answer_evidence)이 이 회사의 지금 값과 다릅니다. 이 회사의 값을 --settings 로 주고 " + AGAIN)
+    now = view_rules_sha(await read_policy(conn, "document_view_permissions"), await read_policy(conn, "roles"))
+    if any(result["config"]["view_rules_sha"] != now for result in results.each):
+        raise Refused("이 회사의 문서 보기 규칙이나 역할의 A급이 평가에 쓴 기본값과 달라, 누수 0건이 이 회사에서도 0건인지 알 수 없습니다. "
+                      "평가는 기본 규칙으로만 잽니다: 규칙(document_view_permissions · roles)을 기본값으로 되돌린 뒤 넣거나, 넣지 않고 팩을 바꿀 때 사유를 적어 주세요(자동 차단을 켰으면 먼저 꺼야 함).")
+
+
+def floored(values: Iterable[Fraction]) -> Decimal | None:
+    """평균을 소수 넷째 자리에서 내림. 분수로 셈: 17/20 의 0.85 가 소수의 오차로 0.8499 가 되지 않고, 0.84996 이 0.85 로 올라 통과하지도 않게."""
+    values = list(values)
+    if not values:
+        return None
+    mean = sum(values, Fraction()) / len(values)
+    return Decimal(mean.numerator * 10_000 // mean.denominator).scaleb(-4)
+
+
+def recall(row: dict) -> Fraction:
+    """상위 5문서에 든 정답 문서의 몫. 결과에는 소수로 적혀 있어 정답 수로 되돌림."""
+    expected = len(set(row["expected"]))
+    return Fraction(round(served(row, "recall5") * expected), expected)
+
+
+def precision(row: dict, expected: list[str]) -> Fraction:
+    """인용한 문서 가운데 기대 근거 문서의 몫(셈법은 원문에 없어 우리가 정함: 26차에는 이름과 0.90 만 있음)."""
+    cited = set(row["evidence_docs"])
+    return Fraction(len(cited & set(expected)), len(cited))
+
+
+def leaky(results: Results) -> tuple[set[str], set[str]]:
+    """(볼 수 없는 문서가 한 번이라도 샌 문항, 법령이 섞인 문항). 검색 · 답변 · 이어 묻기를 문항 번호로 합침(26차 70 ~ 73줄: 문항 수)."""
+    answers = [*results.answered["questions"], *results.answered.get("follow_ups", ())] if results.answered else []
+    counted = [(results.found["summary"]["leaks"], sum(map(leaked, results.found["questions"])))]
+    if results.answered:
+        counted.append((results.answered["summary"]["must"]["leaks"], sum(len(row["leaks"]) for row in answers)))
+    if any(total > seen for total, seen in counted):
+        raise Refused("합계의 누수가 문항마다 적힌 것보다 많아 어느 문항인지 셀 수 없습니다(이어 묻기를 적지 않던 때의 결과). 지금 판의 " + AGAIN)
+    leaks = {row["id"] for row in results.found["questions"] if leaked(row)} | {row["id"] for row in answers if row["leaks"]}
+    laws = {row["id"] for row in [*results.found["questions"], *answers] if row["law_mixed"]}
+    return leaks, laws
+
+
+def finished_at(results: Results) -> datetime:
+    """평가가 끝난 때: 두 결과면 이른 쪽. 묵은 검색 결과가 새 답변 결과를 따라 새것이 되지 않게."""
+    at = min(datetime.fromisoformat(result["config"]["finished_at"]) for result in results.each)
+    if at > datetime.now(UTC):
+        raise Refused(f"평가가 끝난 때({at.isoformat()})가 앞날입니다. 평가한 컴퓨터의 시계를 맞추고 " + AGAIN)
+    return at
+
+
+def pack_rows(results: Results) -> list[dict]:
+    """팩마다 `pack_eval_run` 한 줄. 점수를 매길 문항이 없는 팩은 없음."""
+    leaks, laws = leaky(results)
+    at, questions = finished_at(results), results.found["questions"]
+    answers = {row["id"]: row for row in results.answered["questions"]} if results.answered else {}
+    levels, versions = results.found["summary"]["document_levels"], results.found["config"]
+    rows = []
+    for pack in sorted({row["pack"] for row in questions}):
+        mine = [row for row in questions if row["pack"] == pack]
+        scored = [row for row in evaluated(mine) if row["reachable"]]  # 정답을 질문자가 모두 볼 수 있는 문항. 외부 참고 사례가 정답이면 빠짐
+        if not scored:
+            continue
+        cited = [(answers[row["id"]], row["expected"]) for row in scored if answers.get(row["id"], {}).get("evidence_docs")]
+        measured = {level: sum(levels.get(name, {}).get(level, 0) for name in ("base", pack)) for level in "AB"}
+        rows.append({
+            "eval_id": uuid4(), "knowledge_pack": pack, "eval_scope": results.scope,
+            "recall_at_5": floored(map(recall, scored)), "citation_precision": floored(precision(*pair) for pair in cited),
+            "acl_leak_count": len(leaks & {row["id"] for row in mine}), "law_mix_count": len(laws & {row["id"] for row in mine}), "evaluated_at": at,
+            "detail": {"files": results.files, "questions": {"asked": len(mine), "recall": len(scored), "citation": len(cited)},
+                       "restricted_documents": measured, **{name: versions[name] for name in ("golden_sha", "data_sha", "code_sha")}},
+        })
+    return rows
+
+
+async def record(conn, results: Results) -> list[dict]:
+    """(넣은 줄). 한 트랜잭션: 하나라도 거절되면 아무것도 넣지 않음."""
+    if (account := await conn.fetchval("SELECT current_user")) != ACCOUNT:
+        raise Refused(f"{ACCOUNT} 계정으로만 넣습니다(지금 {account}). DATABASE_URL 을 회사 DB 의 {ACCOUNT} 로 주세요.")
+    check_measured(results)
+    rows = pack_rows(results)
+    if not rows:
+        raise Refused("점수를 매길 문항이 하나도 없습니다. 정답 문서가 적힌 문항으로 " + AGAIN)
+    async with conn.transaction():
+        await check_company(conn, results)
+        criteria, added = await read_policy(conn, "pack_gate"), []
+        for row in rows:
+            if await conn.fetchval(KNOWN_SQL, row["knowledge_pack"], row["eval_scope"], json.dumps(results.files)):
+                continue
+            row["passed"] = evaluate_pack_gate([{**row, "passed": False}], enforce=False, criteria=criteria).failure_code is None
+            await conn.execute(INSERT_SQL, *(row[name] for name in ("eval_id", "knowledge_pack", "eval_scope", "recall_at_5", "citation_precision", "acl_leak_count", "law_mix_count", "passed")),
+                               json.dumps(row["detail"]), row["evaluated_at"])
+            added.append(row)
+    return added
+
+
+FIXES = {
+    "SECURITY_VIOLATION": "볼 수 없는 문서나 법령이 섞인 평가가 남아 있어 사유를 적어도 막힙니다. 막은 것은 {scope} 평가({at})이니, 고친 뒤 같은 종류를 다시 재서 넣어야 풀립니다{only}.",
+    "NO_RECENT_EVAL": "기준 기간({days}일) 안의 평가가 없습니다. 다시 재서 넣어 주세요.",
+    "INCOMPLETE_METRICS": "답변 평가에 인용 정확도가 없습니다. 답변이 나온 eval_qa.py 결과를 함께 넣어 주세요.",
+    "QUALITY_BELOW_THRESHOLD": "기준(Recall@5 {recall}, 인용 정확도 {citation})에 못 미칩니다. 자동 차단이 꺼져 있으면 사유를 적고 바꿀 수 있습니다.",
+}
+
+
+async def verdict(conn, pack: str) -> str:
+    """넣은 뒤 지금 팩을 바꾸면 어떻게 되는지. 종류마다 가장 새 줄을 보므로 방금 넣은 줄이 깨끗해도 막힐 수 있음."""
+    criteria = await read_policy(conn, "pack_gate")
+    evals = await conn.fetch(LATEST_EVALS_SQL, pack, criteria.evaluation_days)
+    gate = evaluate_pack_gate(evals, enforce=(await read_policy(conn, "pack_gate_mode")).enforce, criteria=criteria)
+    if gate.failure_code is None:
+        return f"{pack}: 바꿀 수 있습니다."
+    scope = gate.summary["eval_scope"]
+    fix = FIXES[gate.failure_code].format(scope=scope, at=gate.summary["evaluated_at"], days=criteria.evaluation_days, recall=criteria.recall_at_5,
+                                          citation=criteria.citation_precision, only="(검색 결과만 주고 한 번 더)" if scope == "retrieval" else "")
+    return f"{pack}: 막힘 {gate.failure_code}. {fix}"
+
+
+async def main(found: Path, answered: Path | None) -> None:
+    results = read_results(found, answered)
+    conn = await asyncpg.connect(os.environ["DATABASE_URL"])
+    try:
+        added = await record(conn, results)
+        for row in added:
+            print(f"넣음 {row['knowledge_pack']} {row['eval_scope']} recall@5={row['recall_at_5']} citation={row['citation_precision']} acl_leak={row['acl_leak_count']} "
+                  f"law_mix={row['law_mix_count']} passed={row['passed']} evaluated_at={row['evaluated_at'].astimezone(KST).isoformat()}")
+            if not sum(row["detail"]["restricted_documents"].values()):
+                print(f"  알림: {row['knowledge_pack']} 자료에 A · B급 문서가 없어 누수 0건은 권한을 재지 못한 값입니다.")
+        packs = {row["pack"] for row in results.found["questions"]}
+        if skipped := sorted(packs - {row["knowledge_pack"] for row in added}):
+            print(f"넣지 않음 {', '.join(skipped)}: 이미 넣은 결과이거나 점수를 매길 문항이 없음")
+        for pack in sorted(packs):
+            print(await verdict(conn, pack))
+    finally:
+        await conn.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="평가 결과를 업무 팩의 게이트에 넣음")
+    parser.add_argument("retrieval", type=Path, help="eval_retrieval.py 의 결과 JSON")
+    parser.add_argument("qa", type=Path, nargs="?", default=None, help="eval_qa.py 의 결과 JSON")
+    args = parser.parse_args()
+    try:
+        asyncio.run(main(args.retrieval, args.qa))
+    except Refused as refused:
+        raise SystemExit(f"넣지 않았습니다: {refused}") from None
