@@ -300,6 +300,9 @@ def test_an_original_put_straight_into_the_store_is_only_counted(on_folder):
             os.utime(path, (path.stat().st_mtime - 7200,) * 2)
         c.leave(docs[0])
         assert (await c.cycle())["unregistered"] == 2 and await c.receipts() == before
+        # 저장은 됐고 접수를 확정하기 전인 것은 예약 대조의 몫
+        await c.owner.execute("INSERT INTO pipeline_job (job_type, job_status, doc_lineage_key) VALUES ('ingest', 'reserved', 'IT-FIN-900')")
+        assert (await c.cycle())["unregistered"] == 1
     on_folder(go)
 
 
