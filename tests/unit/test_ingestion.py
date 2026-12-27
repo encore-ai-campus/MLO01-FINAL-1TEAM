@@ -10,6 +10,7 @@ import asyncpg
 import pytest
 from asgi_client import request
 from intake_fakes import MemoryIntake
+from readers import default_reader
 from storage_fakes import MemoryOriginalStore
 
 from rag_pipeline import ingestion, intake_store
@@ -1015,7 +1016,9 @@ def test_reservation_carries_the_scope_fixed_at_intake(app, actor, text, mode, d
     act_as(app, who(*actor))
     res = upload(app, text, mode=mode, stored=[], **({"doc_id": doc_id} if doc_id else {}))
     assert res.status_code == 202, res.text
-    accepted = app.state.intake.reservations[res.json()["job_id"]].accepted_scope
+    kept = app.state.intake.reservations[res.json()["job_id"]]
+    accepted = kept.accepted_scope
+    assert kept.uploader_view == default_reader(who(*actor)).reads  # 워커가 다시 묻지 않게, 올린 사람이 볼 수 있던 범위도
     assert accepted == scope and type(accepted["allowed_depts"]) is list  # 튜플이면 승인 판정이 늘 거짓
 
 

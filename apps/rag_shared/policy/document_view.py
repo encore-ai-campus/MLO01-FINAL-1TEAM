@@ -5,7 +5,7 @@
 - 갈래(`Gate`)마다 볼 수 없어도 지나가는 사람은 `passes_unseen`. 누구에게도 쓰지 않는 ⓐ2 는 `protection.derivable` · `protection_sql`.
 """
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from rag_shared.auth_context import AuthContext
@@ -73,6 +73,18 @@ class Viewer:
     def among(self, kinds: tuple[str, ...]) -> "Viewer":
         """`kinds` 의 문서만 찾을 때의 범위: 그 종류를 모두 적은 규칙은 종류를 가리지 않는 것과 같아 SQL 이 짧아짐."""
         return replace(self, groups=_merged(((g.depts, g.doc_types) for g in self.groups), kinds))
+
+
+def stored_view(v: Viewer) -> dict[str, Any]:
+    """작업 행에 적어 둘 꼴(JSON). 누구의 것인지는 적지 않음."""
+    return asdict(v)
+
+
+def restored_view(stored: Mapping[str, Any]) -> Viewer:
+    """`stored_view` 가 적은 것 → 접수한 때 그 사람이 볼 수 있던 범위."""
+    def names(value):
+        return None if value is None else tuple(value)
+    return Viewer(tuple(Group(names(g["depts"]), names(g["doc_types"])) for g in stored["groups"]), names(stored["grade_a"]), tuple(stored["lent"]))
 
 
 def _codes(names: Iterable[str], ctx: AuthContext) -> tuple[str, ...]:

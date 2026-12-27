@@ -223,6 +223,20 @@ def test_a_no_can_be_given_while_the_version_waits():
     go(steps)
 
 
+def test_a_waiting_version_is_hidden_from_who_could_not_read_its_header():
+    """문서는 그 뒤 전 직원에게 열렸어도 대기 판의 머리말은 인사팀만: 후보에 답할 수도, 상세로 볼 수도 없음."""
+    async def steps(w):
+        await w.publish("FIN-9", dept="FIN", body=TWELVE)
+        await w.publish("HR-27", dept="HR", body=meal("12,000원"), allowed=("HR",))
+        await w.publish("HR-27", body=TEN, review=True, uploader="hr")
+        await w.access("HR-27", "C")
+        path = f"{CANDIDATES}/{await w.owner.fetchval("SELECT task_id::text FROM review_task WHERE target_type = 'version_pair'")}"
+        assert await w.refused("fin", "POST", path + "/reject") == (404, "NOT_FOUND")
+        assert {await w.refused(actor, "GET", path) for actor in ("fin", "hr", "admin")} == {(404, "NOT_FOUND")}  # 대기 판의 두 줄은 검수 화면에만
+        assert (await w.call("hr", "POST", path + "/reject"))[0] == 200
+    go(steps)
+
+
 def test_two_people_saying_yes_at_once_make_one_pair():
     async def steps(w):
         await two(w)
@@ -288,15 +302,45 @@ def test_the_weights_are_made_from_the_current_rules_without_grade_a():
     go(steps)
 
 
-def test_the_uploader_is_judged_by_the_account_as_it_is_now():
+def test_the_hold_looks_at_what_the_uploader_could_see_when_the_upload_was_taken_in():
     async def steps(w):
         await on_upload(w, "hold")
         await w.publish("FIN-9", dept="FIN", body=TWELVE, allowed=("FIN", "SLS"))
-        await w.publish("SLS-1", dept="SLS", body=TEN, uploader="sls")
-        assert await current(w, "SLS-1") is None  # 볼 수 있는 상대
-        await w.owner.execute("UPDATE user_account SET status = 'inactive' WHERE user_id = $1", uid("sls"))
-        await w.publish("SLS-2", dept="SLS", body=meal("9천 원"), uploader="sls")
-        assert await current(w, "SLS-2") is not None
+        job = await w.queue("SLS-1", dept="SLS", body=TEN, uploader="sls")
+        kept = json.loads(await w.owner.fetchval("SELECT restore_payload::text FROM pipeline_job WHERE job_id = $1::uuid", job))
+        assert set(kept) == {"uploader_view"} and str(uid("sls")) not in json.dumps(kept)
+        await w.owner.execute("UPDATE user_account SET dept_code = 'CX' WHERE user_id = $1", uid("sls"))  # 접수한 뒤 바뀐 것은 안 들음
+        await w.run()
+        assert await current(w, "SLS-1") is None
+        w.unknown.add("sls")  # 범위를 적지 않은 옛 접수: 검수로 돌리지 않고 후보만
+        await w.publish("SLS-2", dept="SLS", body=meal("9천 원"), allowed=("SLS",), uploader="sls")
+        assert await current(w, "SLS-2") is not None and [t[0].split()[1] for t in await w.tasks("version_pair")].count("FIN-9") == 2
+        await w.publish("CX-1", dept="CX", body=meal("8천 원"), allowed=("CX",), uploader="cx")
+        assert await current(w, "CX-1") is not None
+        w.lent["cx"] = ("FIN",)  # 한시로 열린 부서의 문서도 볼 수 있음
+        await w.publish("CX-2", dept="CX", body=meal("7천 원"), uploader="cx")
+        assert await current(w, "CX-2") is None
+    go(steps)
+
+
+def test_documents_the_uploader_cannot_see_do_not_take_the_place_of_one_they_can(monkeypatch):
+    """못 보는 문서가 더 닮아 자리를 다 채워도: 검수로 가고, 볼 수 있는 후보가 남음."""
+    monkeypatch.setattr(conflict_check, "DOCS_PER_UPLOAD", 2)
+
+    async def steps(w):
+        for n in range(3):
+            await w.publish(f"FIN-{n}", dept="FIN", body=meal(f"{n + 2}만 원"), allowed=("FIN",))
+        await w.publish("COM-1", dept="COMMON", body="## 제3조 (식대)\n평일 점심 식대는 1일 12,000원 한도로 직원에게 준다.\n")
+        before = len(await w.tasks("version_pair"))
+        await on_upload(w, "hold")
+        await w.publish("HR-27", dept="HR", body=TEN, uploader="hr")
+        assert await current(w, "HR-27") is None
+        others = [t[0].split()[1] for t in await w.tasks("version_pair")][before:]
+        assert len(others) == 2 and "COM-1" in others
+        w.unknown.add("hr")
+        await on_upload(w, "notify")
+        await w.publish("HR-28", dept="HR", body=TEN, uploader="hr")  # 범위를 모르면 전 직원에게 열린 것부터
+        assert "COM-1" in [t[0].split()[1] for t in await w.tasks("version_pair")][before + 2:]
     go(steps)
 
 

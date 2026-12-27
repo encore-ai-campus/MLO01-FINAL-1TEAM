@@ -21,6 +21,7 @@ from rag_pipeline.intake_store import PgIntake, Reservation
 from rag_pipeline.worker import Worker
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
+from readers import default_reader
 from integration_common import apply_increment
 
 # 이름 → (역할, 주 부서, 겸직)
@@ -49,6 +50,7 @@ class World:
     worker: Worker
     files: MemoryOriginalStore
     lent: dict  # 사람 → 한시로 열린 부서(`resolve_auth_context` 가 채우는 값)
+    unknown: set = field(default_factory=set)  # 범위를 적지 않은 옛 접수로 올리는 사람
     used: dict = field(default_factory=dict)  # 문서 → 마지막으로 올린 것(새 판을 올릴 때 바꾸지 않은 값)
 
     async def call(self, actor, method, path, body=None, **params):
@@ -61,6 +63,14 @@ class World:
         error = out["error"]
         return status, error.get("detail", {}).get("reason") or error.get("field") or error["code"]
 
+    def view_of(self, name: str):
+        """접수 API 가 적는 것: 이 사람이 지금 볼 수 있는 범위."""
+        if name in self.unknown:
+            return None
+        role, dept, extra = PEOPLE[name]
+        ctx = _ctx(uid(name), role, dept, extra=extra).model_copy(update={"granted_depts": list(self.lent.get(name, ()))})
+        return default_reader(ctx).reads
+
     async def queue(self, doc_id, *, uploader="admin", review=False, **changes) -> str:
         self.used[doc_id] = values = self.used.get(doc_id, {}) | changes
         data = text_of(doc_id, **values).encode()
@@ -68,7 +78,7 @@ class World:
                   requires_review=review)
         async with PgIntake(self.pipe).upload_session(job.job_id) as session:
             await session.reserve(job.job_id, doc_id, uploader=job.uploader, new_doc=False, trace_id=job.trace_id,
-                                  reservation=Reservation(job.intake_id, "official_policy", job.warnings, requires_review=review))
+                                  reservation=Reservation(job.intake_id, "official_policy", job.warnings, requires_review=review, uploader_view=self.view_of(uploader)))
             await session.prepare_put(job.job_id, job.sha256, len(data))
             ref = self.files.put(doc_id, data, intake_id=job.intake_id, uploaded_by=job.uploader)
             job.object_uri, job.object_version = ref.uri, ref.version_id

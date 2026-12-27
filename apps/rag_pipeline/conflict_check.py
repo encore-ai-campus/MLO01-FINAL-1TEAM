@@ -9,7 +9,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from itertools import product
 from typing import Any, NamedTuple
@@ -22,10 +22,9 @@ from rag_shared import metrics
 from rag_shared.clause_numbers import Line, Weights, likeness, lines_of
 from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.knowledge_tasks import VERSION_PAIR, open_tasks
-from rag_shared.policy.document_view import can_view
-from rag_shared.policy.protection import derivable, share_readers
+from rag_shared.policy.document_view import Viewer, can_view
+from rag_shared.policy.protection import department_only, derivable, share_readers
 from rag_shared.policy.protection_sql import derivable_sql
-from rag_shared.policy_settings import account_reader
 from rag_shared.policy_settings.document_conflicts import DocumentConflicts
 from rag_shared.source_check import security_level
 from rag_shared.sql import render
@@ -109,7 +108,7 @@ class Upload:
     access: Mapping[str, Any]  # 문서의 지금 열람 값. 새 문서면 머리말
     chunks: Sequence[tuple[str, str]]  # (chunk_id, 글)
     vectors: Sequence[Any]
-    uploader: UUID | None
+    uploader_view: Viewer | None  # 올린 사람이 접수한 때 볼 수 있던 범위. 모르면 None
     is_rule: bool  # 견줄 문서인지: 사규이고, 문서도 새 판의 머리말도 A급이 아님
 
 
@@ -175,16 +174,20 @@ def matches(chunks: Sequence[tuple[str, str]], near: Iterable[Mapping[str, Any]]
     return found
 
 
-def best(found: Iterable[Match], answered: set) -> dict[str, list[Match]]:
-    """답한 것을 뺀 뒤 상대 문서마다 가장 닮은 줄 쌍 셋, 가장 닮은 것이 든 문서 열까지. 겹쳐 자른 조각의 같은 줄은 하나로."""
-    taken, chosen = set(answered), {}
+def unanswered(found: Iterable[Match], answered: set) -> dict[str, list[Match]]:
+    """답한 것을 뺀 줄 쌍: 상대 문서 → 닮은 순. 문서도 닮은 순이고, 겹쳐 자른 조각의 같은 줄은 하나로."""
+    taken, left = set(answered), {}
     for match in sorted(found, key=lambda m: (-m.likeness, m.mine[:2], m.theirs[:2])):
-        if match.digests in taken:
-            continue
-        taken.add(match.digests)
-        if match.other_id in chosen or len(chosen) < DOCS_PER_UPLOAD:
-            chosen.setdefault(match.other_id, []).append(match)
-    return {doc_id: some[:LINES_PER_DOC] for doc_id, some in chosen.items()}
+        if match.digests not in taken:
+            taken.add(match.digests)
+            left.setdefault(match.other_id, []).append(match)
+    return left
+
+
+def best(left: Mapping[str, list[Match]], first: Set[str]) -> dict[str, list[Match]]:
+    """문서 열과 문서마다 줄 쌍 셋. `first` 의 문서부터: 못 보는 문서들이 자리를 차지해 볼 수 있는 것이 빠지지 않게."""
+    ordered = sorted(left, key=lambda doc_id: doc_id not in first)  # 같은 쪽끼리는 닮은 순 그대로
+    return {doc_id: left[doc_id][:LINES_PER_DOC] for doc_id in ordered[:DOCS_PER_UPLOAD]}
 
 
 # --- 찾기 -----------------------------------------------------------------------------------------------------
@@ -213,12 +216,12 @@ async def _find(conn, upload: Upload, policy: DocumentConflicts, scale: Scale) -
         near = await _fetch(conn, deadline, _NEAR_SQL, [v if isinstance(v, str) else str(list(v)) for v in upload.vectors],
                             [row["current_version_id"] for row in others.values()], policy.chunk_similarity_min, NEAR_CHUNKS)
         answered = await _answered(conn, deadline, upload.doc_id)
-    found = best(await asyncio.to_thread(matches, upload.chunks, near, scale), answered)
-    hold = False
-    if found and policy.on_upload == "hold":  # 올린 사람이 볼 수 없는 문서 때문에 검수로 가면 그런 문서가 있다는 것을 알게 됨
-        who = await account_reader(conn, upload.uploader)
-        hold = who is not None and any(can_view(who.view, others[doc_id]) for doc_id in found)
-    return Checked({doc_id: (str(others[doc_id]["current_version_id"]), some) for doc_id, some in found.items()}, hold)
+    left = unanswered(await asyncio.to_thread(matches, upload.chunks, near, scale), answered)
+    # 올린 사람이 볼 수 없는 문서 때문에 검수로 가면 그런 문서가 있다는 것을 알게 됨. 볼 수 있는 범위를 모르면 돌리지 않고, 전 직원에게 열린 문서부터 담음
+    view = upload.uploader_view
+    seen = {doc_id for doc_id in left if (can_view(view, others[doc_id]) if view else not department_only(others[doc_id]["security_level"]))}
+    hold = policy.on_upload == "hold" and view is not None and bool(seen)
+    return Checked({doc_id: (str(others[doc_id]["current_version_id"]), some) for doc_id, some in best(left, seen).items()}, hold)
 
 
 async def check(conn, upload: Upload, policy: DocumentConflicts, weights: Weights) -> Checked:
@@ -235,10 +238,10 @@ async def check(conn, upload: Upload, policy: DocumentConflicts, weights: Weight
         return Checked(hold=policy.on_upload == "hold")
 
 
-def upload_of(p, doc: Mapping[str, Any] | None, vectors: Mapping[str, Any], uploader: UUID | None) -> Upload:
+def upload_of(p, doc: Mapping[str, Any] | None, vectors: Mapping[str, Any], uploader_view: Viewer | None) -> Upload:
     """처리 계획(`Processed`)과 지금 문서에서."""
     head = {"security_level": security_level(p.meta), "allowed_depts": p.meta["allowed_depts"]}
     access = doc or head
     return Upload(p.meta["doc_id"], p.meta["knowledge_pack"], access, [(c.chunk_id, c.content) for c in p.chunks],
-                  [p.reuse.get(c.chunk_id) or vectors[c.embed_text] for c in p.chunks], uploader,
+                  [p.reuse.get(c.chunk_id) or vectors[c.embed_text] for c in p.chunks], uploader_view,
                   p.meta["doc_type"] == RULES and all(derivable(values["security_level"]) for values in (access, head)))

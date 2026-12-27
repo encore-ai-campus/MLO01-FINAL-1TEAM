@@ -1,11 +1,12 @@
 """볼 수 있나(`rag_shared.policy.document_view`)가 기획 원문의 표(`permission_table`)와 같은지. 같은 표를 SQL 로 고르는 것은 `integration/test_document_view_db`."""
+import json
 from typing import get_args
 
 import pytest
 from permission_table import DOCUMENTS, VIEW, WHAT, does, opened, requester
 
 from readers import default_reader, sees
-from rag_shared.policy.document_view import can_view, can_view_version, not_view_sql, view_sql
+from rag_shared.policy.document_view import EVERY_DEPT, Group, Viewer, can_view, can_view_version, not_view_sql, restored_view, stored_view, view_sql
 from rag_shared.policy.permission import Action, Decision, decide, granted
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, ManageAction
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
@@ -87,3 +88,8 @@ def test_an_unseen_document_is_hidden_with_the_reason_of_its_grade(level, reason
     doc = {"dept_owner": "HR", "allowed_depts": ["LGL"], "security_level": level, "doc_type": "official_policy"}
     g = granted(default_reader(requester("부서 관리자")), DEFAULT_DOCUMENT_PERMISSIONS.rules)
     assert decide(g, Action.UNPUBLISH, doc) == Decision(False, reason, hidden=True)
+
+
+def test_a_view_written_on_a_job_comes_back_the_same():
+    for v in (Viewer((EVERY_DEPT,), None), Viewer((Group(("FIN", "PUBLIC"), None), Group(None, ("ojt_guide",))), ("FIN",), ("SLS",)), Viewer((Group(("PUBLIC",), None),), ())):
+        assert restored_view(json.loads(json.dumps(stored_view(v)))) == v

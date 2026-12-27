@@ -71,6 +71,7 @@ from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.embedding import version_embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
+from rag_shared.policy.document_view import Viewer, restored_view
 from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
 from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.version_header import split_header
@@ -124,7 +125,7 @@ class Claimed:
     job_type: str = "ingest"
     doc_id: str | None = None
     target_version_id: uuid.UUID | None = None
-    restore_payload: str | None = None
+    restore_payload: str | None = None  # 되돌리기의 요청. 올린 작업이면 올린 사람이 볼 수 있던 범위(`uploader_view`)
     requires_review: bool = False
     source_format: str = MARKDOWN  # 접수 기록이 없는 작업(되돌리기 등)은 바꿀 것이 없음
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
@@ -134,6 +135,11 @@ class Claimed:
     published: bool = False
     masked: Mapping[str, int] = field(default_factory=dict)  # 끝낸 판의 본문에서 가린 개인정보의 종류 → 수
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위(작업 행, 20261220_01). 배포 전에 예약된 작업은 None
+
+    def uploader_view(self) -> Viewer | None:
+        """접수한 때 올린 사람이 볼 수 있던 범위. 적지 않은 옛 접수면 None."""
+        stored = json.loads(self.restore_payload or "{}").get("uploader_view")
+        return restored_view(stored) if stored else None
 
     def reflected_s(self) -> float | None:
         """접수부터 게시까지(초). 게시한 작업이 아니면 None."""
@@ -420,7 +426,7 @@ class Worker:
             job.convert_warnings = with_pii_left(converted, p.body)
             await self._embed(conn, p.compute, vectors)
             policy = await job_policy(conn, "document_conflicts", self.last_policy, job.trace_id)
-            conflicts = await conflict_check.check(conn, conflict_check.upload_of(p, doc, vectors, job.uploaded_by), policy, self.conflict_weights.now)
+            conflicts = await conflict_check.check(conn, conflict_check.upload_of(p, doc, vectors, job.uploader_view()), policy, self.conflict_weights.now)
             if conflicts.hold and p.branch.kind in ("new_doc", "version_up"):
                 p = _for_review(p)
             if hook := self.hooks.get("before_publish"):

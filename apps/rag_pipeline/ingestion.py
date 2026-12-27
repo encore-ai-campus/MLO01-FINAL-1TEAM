@@ -338,7 +338,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     source_type = SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
     reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope,
-                              source_format=source_format)
+                              source_format=source_format, uploader_view=who.reads)
     job = None
     try:
         async with intake.upload_session(job_id) as session:
