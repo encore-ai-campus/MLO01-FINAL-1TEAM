@@ -136,7 +136,7 @@ def test_an_administrator_without_the_three_does_not_reach_grade_a(monkeypatch):
 
 # 시험 자료에 없는 번호로만 물을 수 있는 길: 404 는 "없음"
 NOT_SEEDED = {"/admin/v1/documents/restore-jobs/{job_id}", "/admin/v1/ontology/candidates/{task_id}", "/admin/v1/ontology/candidates/{task_id}/approve", "/admin/v1/ontology/candidates/{task_id}/reject",
-              "/admin/v1/ontology/relations/{assertion_id}/revoke", "/admin/v1/ontology/relations/{assertion_id}/restore", "/admin/v1/conflicts/{conflict_id}",
+              "/admin/v1/accounts/{user_id}/dept-grants/{grant_id}/revoke", "/admin/v1/ontology/relations/{assertion_id}/revoke", "/admin/v1/ontology/relations/{assertion_id}/restore", "/admin/v1/conflicts/{conflict_id}",
               "/admin/v1/conflicts/{conflict_id}/confirm", "/admin/v1/conflicts/{conflict_id}/revoke", "/admin/v1/conflicts/candidates/{task_id}",
               "/admin/v1/conflicts/candidates/{task_id}/approve", "/admin/v1/conflicts/candidates/{task_id}/reject", "/api/v1/laws/{law_id}", "/admin/v1/ingestion/uploads/{job_id}", "/admin/v1/ingestion/uploads/{job_id}/events"}
 REAUTH = "/admin/v1/packs/active"  # 서버 재인증을 잇기 전에는 누구에게나 막힘(권한이 아님)
@@ -155,7 +155,7 @@ def test_no_address_refuses_the_company_administrator(monkeypatch):
             await owner.execute("UPDATE document_version SET source_format = 'docx' WHERE version_id = $1", version)  # 글로 바꾼 판 받기
             await seat(owner, "chief")
             report = await owner.fetchval("SELECT feedback_id FROM answer_feedback WHERE answer_snapshot = $1", f"답변 {mark('V-LGL-A')}")
-            names = {"doc_id": "V-LGL-A", "version_id": version, "dept_code": "LGL", "key": "roles", "user_id": USERS[0], "feedback_id": report, "concept_id": "CON-V-LGL-B", "job_id": uuid4(), "task_id": uuid4(), "law_id": "001872", "assertion_id": uuid4(), "conflict_id": uuid4()}
+            names = {"doc_id": "V-LGL-A", "version_id": version, "dept_code": "LGL", "key": "roles", "user_id": USERS[0], "feedback_id": report, "concept_id": "CON-V-LGL-B", "job_id": uuid4(), "task_id": uuid4(), "law_id": "001872", "assertion_id": uuid4(), "conflict_id": uuid4(), "grant_id": uuid4()}
             query = {"/admin/v1/audit-logs": {"from": "2026-12-01", "to": "2026-12-31"}, "/admin/v1/audit-logs/export": {"from": "2026-12-01", "to": "2026-12-31"}}
             refused, stopped = [], 0
             for ask in (client, intake):
