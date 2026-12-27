@@ -16,7 +16,7 @@ import sys
 from argparse import ArgumentParser
 from collections.abc import Iterator, Mapping, Sequence, Set
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from itertools import groupby
 
 import asyncpg
@@ -37,7 +37,7 @@ from rag_pipeline.storage import (
     original_key,
     store_uri,
 )
-from rag_pipeline.store_gone import GONE_SQL, MoveError, NotMigrated, can_mark, mark_gone
+from rag_pipeline.store_gone import GONE_SQL, RECENT, MoveError, NotMigrated, can_mark, confirm_place, mark_gone, recent_missing
 from rag_pipeline.store_places import PLACES
 from rag_shared import logs
 
@@ -46,7 +46,7 @@ SPACES = ("original", "archive", "law")
 TICK = timedelta(microseconds=1)
 ANY_TYPE = "application/octet-stream"
 NEEDS_MIGRATION = 2
-RECENT = 10
+AHEAD = timedelta(minutes=1)  # 두 시계의 몇 초 차이는 넘어감. 옮긴 뒤 설정을 바꿔 띄우고 새로 올리기까지는 이보다 오래 걸림
 
 BUSY_SQL = """
 SELECT (SELECT count(*) FROM pipeline_job WHERE job_type = 'ingest' AND job_status IN ('reserved', 'pending', 'processing')) AS uploads,
@@ -55,17 +55,14 @@ SELECT (SELECT count(*) FROM pipeline_job WHERE job_type = 'ingest' AND job_stat
 # 접수한 원본. 저장소에 없다고 적은 것(`purged`: 퇴사자 폐기로 지웠거나 사람이 확인함)은 없는 것이 맞고, 남아 있어도 옮기지 않음.
 # original_gone_at 은 칸이 없는 DB(증분 20261227_11 전)에서도 NULL 로 읽힘: 앱이 먼저 배포돼도 워커가 뜸
 ORIGINALS_SQL = """
-SELECT i.doc_lineage_key, i.object_version_id, i.file_hash, bool_or(to_jsonb(i) ->> 'original_gone_at' IS NOT NULL) AS purged
-FROM document_intake i WHERE i.kind = 'ingest' AND i.object_version_id IS NOT NULL
+SELECT i.doc_lineage_key, i.object_version_id, i.file_hash, bool_or(to_jsonb(i) ->> 'original_gone_at' IS NOT NULL) AS purged,
+       bool_or(v.pii_purged_at IS NOT NULL) AS redacted
+FROM document_intake i LEFT JOIN document_version v ON v.source_intake_id = i.intake_id
+WHERE i.kind = 'ingest' AND i.object_version_id IS NOT NULL
 GROUP BY 1, 2, 3
 """
 ARCHIVES_SQL = """
 SELECT version_id, chunk_archive_uri, chunk_archive_version_id, chunk_archive_sha256, pii_purged_at FROM document_version WHERE chunk_archive_uri IS NOT NULL
-"""
-RECENT_SQL = """
-SELECT i.doc_lineage_key, i.object_version_id FROM document_version v JOIN document_intake i ON i.intake_id = v.source_intake_id
-WHERE v.version_status IN ('active', 'archived') AND to_jsonb(i) ->> 'original_gone_at' IS NULL AND i.object_version_id IS NOT NULL
-ORDER BY v.created_at DESC LIMIT $1
 """
 RECENT_ARCHIVES_SQL = """
 SELECT version_id, chunk_archive_uri, chunk_archive_version_id FROM document_version
@@ -77,11 +74,10 @@ LAW_SQL = "SELECT raw_uri FROM law_reference WHERE raw_uri IS NOT NULL UNION SEL
 async def check_recent_originals(pool, store: OriginalStore, *, timeout_s: float) -> None:
     """워커가 시작할 때: 옮기지 않은(덜 옮긴) 저장소로 설정만 바꾼 것을 막음. 그대로 뜨면 끝난 판을 새 판으로 보아
     그 문서들의 새 업로드가 오류 없이 모두 건너뛰어짐."""
-    missing = []
-    for doc_id, version_id in await pool.fetch(RECENT_SQL, RECENT):
-        async with asyncio.timeout(timeout_s):
-            if not await asyncio.to_thread(store.has_version, doc_id, version_id):
-                missing.append(doc_id)
+    missing, nothing_here = await recent_missing(pool, store, timeout_s=timeout_s)
+    if nothing_here:
+        raise RuntimeError(f"최근 게시한 판의 원본이 {store.storage.url} 에 하나도 없습니다({len(missing)}개). 저장소의 자리가 맞는지 먼저 봅니다."
+                           " 저장소를 바꿨으면 rag_pipeline.store_move --to 로 먼저 옮깁니다(storage/README.md 3절)")
     if missing:
         documents = " ".join(dict.fromkeys(missing))
         raise RuntimeError(f"최근 게시한 판의 원본 {len(missing)}개가 {store.storage.url} 에 없습니다: {documents}."
@@ -137,8 +133,9 @@ def _copy(source: Storage, target: Storage, version: StoredVersion, at: datetime
 def move_versions(source: Storage, target: Storage, purged: Set[tuple[str, str]] = frozenset()) -> dict[tuple[str, str], str]:
     """판이 쌓이는 공간: `purged`(저장소에 없다고 적은 것)를 뺀 모든 판을 오래된 것부터, ID 와 때를 그대로. (이름, 판 ID) → SHA-256.
     이름도 가장 새 판이 오래된 것부터라, 덜 옮긴 저장소로는 `check_recent_originals` 를 지나지 못함."""
-    moved = {}
-    for key, found in sorted(_names(source), key=lambda named: named[1][0].modified):
+    moved, names = {}, sorted(_names(source), key=lambda named: named[1][0].modified)
+    _refuse_future([version for _, found in names for version in found if (version.key, version.version_id) not in purged])
+    for key, found in names:
         at, versions = None, [version for version in found if (key, version.version_id) not in purged]
         for version in reversed(versions):  # 같은 때의 판도 차례가 남게 한 눈금씩 뒤로
             at = version.modified if at is None else max(version.modified, at + TICK)
@@ -147,6 +144,13 @@ def move_versions(source: Storage, target: Storage, purged: Set[tuple[str, str]]
         if [v.version_id for v in target.versions(key) if v.version_id in wanted] != wanted:
             raise MoveError(f"{key}: 새 저장소의 판 순서가 다릅니다")
     return moved
+
+
+def _refuse_future(versions: Sequence[StoredVersion]) -> None:
+    """앞선 시각을 그대로 옮기면, 시각을 스스로 매기는 저장소(S3)에서는 그 뒤에 올린 판이 옛 판이 되어 건너뛰어짐."""
+    limit = datetime.now(timezone.utc) + AHEAD
+    if late := [f"{version.key} {version.version_id}" for version in versions if version.modified > limit]:
+        raise MoveError(f"시각이 지금보다 뒤인 판이 {len(late)}개 있습니다. storage/README.md 3절대로 시각을 맞춘 뒤 옮깁니다: {', '.join(late[:20])}")
 
 
 def move_single(source: Storage, target: Storage) -> dict[str, tuple[str, str]]:
@@ -158,14 +162,18 @@ def move_single(source: Storage, target: Storage) -> dict[str, tuple[str, str]]:
     return moved
 
 
-async def _purged_originals(conn, *storages: Storage) -> Set[tuple[str, str]]:
-    """저장소에 없다고 적은 원본. 아직 있는 저장소가 있으면 알림: 옮긴 뒤에는 아무도 그것을 다시 보지 않음."""
-    purged = {(original_key(row["doc_lineage_key"]), row["object_version_id"]) for row in await conn.fetch(ORIGINALS_SQL) if row["purged"]}
-    for storage in storages:
-        if left := [key for key, version_id in sorted(purged) if await asyncio.to_thread(storage.find, key, version_id)]:
+async def _purged_originals(conn, source: Storage, target: Storage) -> Set[tuple[str, str]]:
+    """저장소에 없다고 적은 원본. 아직 있으면 알림: 옮긴 뒤에는 아무도 그것을 다시 보지 않음.
+    옛 자리에 있는데 폐기한 판(`redacted`)이 아니면 잘못 적은 것이라 멈춤: 두고 가면 옛 저장소를 지울 때 잃음."""
+    purged = {(original_key(row["doc_lineage_key"]), row["object_version_id"]): row for row in await conn.fetch(ORIGINALS_SQL) if row["purged"]}
+    for storage in (source, target):
+        left = [name for name in sorted(purged) if await asyncio.to_thread(storage.find, *name)]
+        if storage is source and (wrong := " ".join(dict.fromkeys(purged[name]["doc_lineage_key"] for name in left if not purged[name]["redacted"]))):
+            raise MoveError(f"없다고 적은 원본이 {source.url} 에 있습니다: {wrong}. python -m rag_pipeline.store_move gone --found {wrong} 뒤에 다시 옮깁니다")
+        if left:
             log.warning("없다고 적은 원본이 %s 에 %d개 남아 있음(예: %s). 옮기지 않음. 퇴사자 폐기로 지울 것이면 사람이 지우고, 다시 찾은 것이면"
-                        " store_move gone --found 뒤에 다시 옮김", storage.url, len(left), left[0], extra={"event": "store_move.purged_left"})
-    return purged
+                        " store_move gone --found 뒤에 다시 옮김", storage.url, len(left), left[0][0], extra={"event": "store_move.purged_left"})
+    return set(purged)
 
 
 async def _check_originals(conn, target: Storage, moved: Mapping[tuple[str, str], str]) -> list[tuple[str, str]]:
@@ -242,7 +250,7 @@ def with_places(cfg: Config, urls: Mapping[str, str]) -> Config:
     return replace(cfg, **changes)
 
 
-async def move(conn, cfg: Config, urls: Mapping[str, str], *, accept_missing: bool = False) -> dict[str, int]:
+async def move(conn, cfg: Config, urls: Mapping[str, str], *, accept_missing: bool = False, all_lost: str | None = None) -> dict[str, int]:
     """공간마다 옮긴 수. DB 는 모두 확인한 뒤 마지막에 한 번에 고침."""
     new_cfg = with_places(cfg, urls)
     if same := [space for space in urls if cfg.store_urls.get(space) in (None, new_cfg.store_urls[space])]:
@@ -259,6 +267,8 @@ async def move(conn, cfg: Config, urls: Mapping[str, str], *, accept_missing: bo
             if PLACES[space].versioned and not await asyncio.to_thread(target.supports, "versions"):
                 raise MoveError(f"{target.url}: 버전 관리가 켜져 있지 않습니다")
             if space == "original":
+                if accept_missing:
+                    await confirm_place(conn, OriginalStore(source), all_lost)
                 moved = await asyncio.to_thread(move_versions, source, target, await _purged_originals(conn, source, target))
             else:
                 moved = await asyncio.to_thread(move_versions if PLACES[space].versioned else move_single, source, target)
@@ -293,11 +303,11 @@ def _place(text: str) -> tuple[str, str]:
     return space, url
 
 
-async def _mark(conn, cfg: Config, documents: Sequence[str], found: bool) -> int:
+async def _mark(conn, cfg: Config, documents: Sequence[str], **how) -> int:
     store = build_original_store(cfg)
     try:
-        for doc_id, version_id in await mark_gone(conn, store, documents, found=found):
-            print(f"{doc_id} {version_id}: 원본이 {'다시 있음' if found else '없음'}")
+        for doc_id, version_id in await mark_gone(conn, store, documents, **how):
+            print(f"{doc_id} {version_id}: 원본이 {'다시 있음' if how['found'] else '없음'}")
     finally:
         store.close()
     return 0
@@ -310,6 +320,8 @@ async def main(argv: list[str] | None = None) -> int:
     gone = parser.add_subparsers(dest="command").add_parser("gone", help="저장소에 정말 없는 원본을 DB 에 적음")
     gone.add_argument("documents", nargs="+", metavar="<문서 번호>")
     gone.add_argument("--found", action="store_true", help="다시 찾아 저장소에 넣었음: 적은 것을 지움")
+    for command in (parser, gone):
+        command.add_argument("--all-lost", metavar="<저장소 주소>", help="최근 원본이 하나도 없는데 자리는 맞음: 지금 저장소의 주소를 다시 적음")
     args = parser.parse_args(argv)
     if (args.command is None) == (args.to is None) or (args.command and args.accept_missing):
         parser.error("--to 나 gone 가운데 하나만 적습니다")
@@ -319,8 +331,8 @@ async def main(argv: list[str] | None = None) -> int:
         conn = await asyncpg.connect(cfg.database_url, server_settings=LOCK_SESSION)
         try:
             if args.command:
-                return await _mark(conn, cfg, args.documents, args.found)
-            counts = await move(conn, cfg, dict(args.to), accept_missing=args.accept_missing)
+                return await _mark(conn, cfg, args.documents, found=args.found, all_lost=args.all_lost)
+            counts = await move(conn, cfg, dict(args.to), accept_missing=args.accept_missing, all_lost=args.all_lost)
         finally:
             await conn.close()
     except NotMigrated as exc:
