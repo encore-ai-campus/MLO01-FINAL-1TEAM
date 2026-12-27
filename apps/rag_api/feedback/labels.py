@@ -10,20 +10,26 @@ from uuid import UUID
 
 from rag_api.contracts.feedback_review import FeedbackUpdateRequest
 from rag_api.feedback.service import readable
+from rag_api.knowledge_engine.acl import acl_predicate, active_packs, render
+from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader
+from rag_shared.policy.protection import Gate
 
 if TYPE_CHECKING:  # `detail` 이 이 파일을 부름
     from rag_api.feedback.detail import Loaded
 
 CANDIDATES_SQL = "SELECT chunk_id FROM fn_answer_candidates($1)"
+# 고를 수 있는지는 `readable` 이 정하고, 제목을 읽을 때 열람 조건을 다시 걺
 NAMED_SQL = """
 SELECT asked.chunk_id, d.doc_id, d.title, coalesce(c.section_path, ch.section_path) AS section_path
-FROM unnest($1::text[], $2::uuid[]) WITH ORDINALITY AS asked(chunk_id, version_id, at)
+FROM unnest({ids}::text[], {versions}::uuid[]) WITH ORDINALITY AS asked(chunk_id, version_id, at)
 JOIN document_version lv ON lv.version_id = asked.version_id
 JOIN document d ON d.doc_id = lv.doc_id
+JOIN document_version v ON v.version_id = d.current_version_id AND v.doc_id = d.doc_id
 LEFT JOIN chunk c ON c.version_id = lv.version_id AND c.chunk_id = asked.chunk_id
 LEFT JOIN chunk_history ch ON ch.version_id = lv.version_id AND ch.chunk_id = asked.chunk_id
+WHERE {where}
 ORDER BY asked.at
 """
 
@@ -44,8 +50,10 @@ async def choices(conn, who: Reader, trace_id: str | None, useful: list[str] | N
     found = [row["chunk_id"] for row in await conn.fetch(CANDIDATES_SQL, trace_id)]
     known: dict[str, UUID] = await readable(conn, who, list(dict.fromkeys([*found, *(useful or ())])))
     ids = [chunk_id for chunk_id in found if chunk_id in known]
-    rows = await conn.fetch(NAMED_SQL, ids, [known[chunk_id] for chunk_id in ids]) if ids else []
-    return Choices(tuple(map(dict, rows)), known.keys())
+    if not ids:
+        return Choices(open_ids=known.keys())
+    sql, args = render(NAMED_SQL, where=acl_predicate(who, active_packs(who.ctx, False), today_kst(), gate=Gate.READ), ids=ids, versions=[known[chunk_id] for chunk_id in ids])
+    return Choices(tuple(map(dict, await conn.fetch(sql, *args))), known.keys())
 
 
 def label_changes(loaded: "Loaded", body: FeedbackUpdateRequest, by: UUID) -> dict:
