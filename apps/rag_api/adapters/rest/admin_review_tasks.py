@@ -30,6 +30,6 @@ async def require_inbox(request: Request, ctx: Annotated[AuthContext, Depends(re
                 **error_responses({401: None, 403: _FEATURE_403, 422: None, 500: None, 503: None}),
             })
 async def get_review_tasks(query: Annotated[InboxQuery, Query()], request: Request, response: Response, inbox: Annotated[Inbox, Depends(require_inbox)]) -> ReviewTaskList:
-    """검수를 기다리는 문서, 점검 기한이 지난 문서, 사전 후보, 답변 신고, 규정 충돌의 후보와 다시 확인 가운데 내가 처리할 수 있는 것. 처리는 종류마다의 API 로 합니다."""
+    """검수를 기다리는 문서, 점검 기한이 지난 문서, 사전 후보, 답변 신고, 규정 충돌의 후보와 다시 확인, 부서에 추천한 문서, 바뀐 법을 가리키는 사규 가운데 내가 처리할 수 있는 것. 처리는 종류마다의 API 로 합니다."""
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return await list_tasks(request.app.state.pool, inbox, query)

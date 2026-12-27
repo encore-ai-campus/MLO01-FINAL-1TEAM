@@ -12,11 +12,13 @@ from feature_rules import feature_rules
 from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from jobs_common import caller
 from knowledge_common import CONFLICTS, PEOPLE as KEEPERS, world
+from test_api_departments import add, concept
 from test_api_documents_admin import DOCS
 from test_document_permissions import ACTIONS, WHO, running_app, save, seeded
 from test_document_rules_before import VERSIONS
+from test_law_links import LONG_AGO, SOON, law, night
 
-from rag_api.inbox import NOT_YET, SOURCES
+from rag_api.inbox import SOURCES
 from rag_shared.policy.document_view import can_view
 from rag_shared.policy_settings import DEFAULTS
 
@@ -164,10 +166,10 @@ def test_pages_put_together_are_the_whole_list(monkeypatch, capsys):
             assert len(all_kinds) > 4 and [task for task in all_kinds if task["kind"] == "feedback"] == (await ask("admin", kind="feedback")).json()["tasks"]
             other = (await ask("admin", kind="feedback", limit=1)).json()["next_cursor"]
             assert (await ask("admin", kind="feedback, feedback", limit=1, cursor=other)).status_code == 200
-            for wrong in ({"kind": "law_impact"}, {"kind": "feedback,"}, {"cursor": other}, {"cursor": "x"}, {"limit": 0}, {"limit": 10_000}, {"page": 1}):
+            for wrong in ({"kind": "law"}, {"kind": "feedback,"}, {"cursor": other}, {"cursor": "x"}, {"limit": 0}, {"limit": 10_000}, {"page": 1}):
                 r = await ask("admin", **wrong)
                 assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED"), wrong
-            assert (await ask("emp", kind="law_impact")).status_code == 403
+            assert (await ask("emp", kind="law")).status_code == 403
     asyncio.run(run())
 
 
@@ -267,7 +269,60 @@ def test_conflicts_wait_for_the_same_people_as_on_their_screens():
     asyncio.run(run())
 
 
-def test_every_kind_the_database_takes_is_listed_or_known_to_be_missing(test_dsn):
+ANSWERED = "dept_recommend,law_impact"
+MANAGERS = ("DEPT_MANAGER", "own_dept", ["review_knowledge"])
+SEE_ALL_EMP = {"rules": [{"who": {"roles": ["DEPT_MANAGER", "ADMIN", "EMPLOYEE"]}, "allowed_depts": ["ALL_EMP"]}], "hide_answers_citing_levels": []}
+SETTINGS = {  # 회사마다 (설정, 두 종류의 할 일이 나오는 사람)
+    "기본값": ({}, {"ceo", "admin", "hr", "cx"}),
+    "사원은 모든 부서, 부서장은 고객지원 부서와 재무팀을 맡음": ({"feature_permissions": feature_rules(("EMPLOYEE", "all", ["review_knowledge"]), ("DEPT_MANAGER", ["CX", "FIN"], ["review_knowledge"]))}, {"ceo", "both", "cx", "emp"}),
+    "전 직원 문서만 봄": ({"feature_permissions": feature_rules(MANAGERS), "document_view_permissions": SEE_ALL_EMP}, {"ceo", "hr"}),
+}
+
+
+async def opened(w, name) -> dict[str, dict]:
+    """목록에 나온 것은 상세가 열리고 같은 칸의 값이 같으며, 안 나온 것은 없는 것과 같은지. 목록에 나온 것."""
+    code, mine = await w.call(name, "GET", URL, kind=ANSWERED, limit=200)
+    assert code in (200, 403), (name, mine)
+    listed = {task["task_id"]: task for task in mine.get("tasks", ())}
+    missing = await w.refused(name, "GET", f"{URL}/{UUID(int=1)}")
+    for row in await w.owner.fetch("SELECT task_id::text AS id FROM review_task WHERE task_type = ANY($1::text[]) AND status = 'pending'", ANSWERED.split(",")):
+        status, one = await w.call(name, "GET", f"{URL}/{row['id']}")
+        if row["id"] in listed:
+            assert status == 200, (name, one)
+            assert {key: one[key] for key in one.keys() & listed[row["id"]].keys()} == {key: listed[row["id"]][key] for key in ("task_id", "kind", "reason", "title", "dept_owner", "doc_id", "created_at")}
+        else:
+            assert (status, one["error"]["code"]) == missing, name
+    assert missing[0] in (403, 404) and (missing[0] == 404 or not listed)
+    return listed
+
+
+def test_what_is_listed_opens_and_what_is_not_does_not_exist():
+    """부서에 추천한 문서와 바뀐 법을 가리키는 사규: 회사의 규칙이 바뀌어도 목록과 상세가 같은 사람에게 같은 것을 보임."""
+    async def run():
+        async with world() as w:
+            await w.publish("CX-1", dept="CX", allowed=["CX"])
+            await w.publish("HR-1", dept="HR", body="## 제1조 (근거)\n근로기준법 제61조\n")
+            await concept(w, "OPEN", "CX-1")
+            await add(w, focus_concept_ids=["OPEN"])
+            await law(w, (LONG_AGO, {61: "가"}), (SOON, {61: "나"}))
+            await night(w)
+            for name, (policies, people) in SETTINGS.items():
+                w.set(**{key: DEFAULTS[key].model_validate(value) if isinstance(value, dict) else value for key, value in policies.items()})
+                seen = {who: await opened(w, who) for who in KEEPERS}
+                assert {who for who, tasks in seen.items() if tasks} == people, name
+                assert {task["kind"] for task in seen["ceo"].values()} == {"dept_recommend", "law_impact"}, name
+            w.set()
+            for task in (await opened(w, "ceo")).values():
+                assert (await w.call("ceo", "POST", f"{URL}/{task['task_id']}/decision", {"decision": "reject"}))[0] == 200
+            assert await opened(w, "ceo") == {}  # 답한 것은 목록에서 빠짐
+            await concept(w, "HR-ONLY", "HR-2", level="B", depts=["HR"])
+            await w.publish("HR-2", dept="CX", allowed=["CX"])
+            assert (await w.call("ceo", "PATCH", "/admin/v1/departments/TF_AI_SEC", {"focus_concept_ids": ["HR-ONLY"]}))[0] == 200
+            assert {who: [task["reason"] for task in (await opened(w, who)).values()] for who in ("cx", "admin")} == {"cx": ["mission"], "admin": ["focus"]}  # 못 보는 용어로 맞았다는 말이 목록에도 없음
+    asyncio.run(run())
+
+
+def test_every_kind_the_database_takes_is_listed(test_dsn):
     """DB 의 CHECK 에 종류를 더하고 여기에 안 넣으면 그 할 일이 말없이 빠짐."""
     async def kinds():
         conn = await asyncpg.connect(test_dsn)
@@ -276,4 +331,4 @@ def test_every_kind_the_database_takes_is_listed_or_known_to_be_missing(test_dsn
             return set(re.findall(r"'(\w+)'", check))
         finally:
             await conn.close()
-    assert asyncio.run(kinds()) == (set(SOURCES) - {"feedback"}) | NOT_YET and not set(SOURCES) & NOT_YET
+    assert asyncio.run(kinds()) == set(SOURCES) - {"feedback"}

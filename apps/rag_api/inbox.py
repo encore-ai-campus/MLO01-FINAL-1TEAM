@@ -16,7 +16,7 @@ from rag_api.documents.admin.access import Access, manageable_docs
 from rag_api.documents.admin.common import OVERDUE_DOCS_SQL, WAITING_VERSIONS_SQL, _to_kst
 from rag_api.documents.admin.queries import reviewable
 from rag_api.feedback.review import PAGE_SQL, review_scope
-from rag_api.knowledge import pairs
+from rag_api.knowledge import answers, pairs
 from rag_api.knowledge.access import Keeper
 from rag_api.knowledge.candidate_lines import documents_of
 from rag_api.knowledge.tasks import read_tasks, seen_sql
@@ -35,7 +35,7 @@ class ReviewTask(BaseModel):
     task_id: UUID  # 신고면 신고 번호, 할 일 줄이 없는 옛 대기 판이면 판 번호
     title: str
     dept_owner: str | None  # 신고와, 소관이 서로 다른 두 문서의 할 일은 없음
-    reason: str | None  # 문서는 검수 사유, 신고는 신고 종류, 충돌은 그 할 일이 생긴 까닭
+    reason: str | None  # 문서는 검수 사유, 신고는 신고 종류, 나머지는 그 할 일이 생긴 까닭
     doc_id: str | None = None
     version_id: UUID | None = None
     via: str | None = None  # 문서가 들어온 길(`document_intake.via`)
@@ -122,6 +122,12 @@ async def conflicts(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
     return found
 
 
+async def documents_to_answer(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
+    """부서에 추천한 문서와, 바뀐 법을 가리키는 사규. `GET /admin/v1/review-tasks/{task_id}` 가 여는 것과 같은 것."""
+    rows = await answers.waiting(conn, inbox.knowledge.who, inbox.knowledge.depts, kind)
+    return [ReviewTask(kind=kind, created_at=_to_kst(row["created_at"]), **{name: row[name] for name in ("task_id", "title", "dept_owner", "reason", "doc_id")}) for row in rows]
+
+
 # 할 일의 종류를 더할 때는 여기에 한 줄. 이름은 `review_task.task_type`(신고만 제 표)
 SOURCES: dict[str, Reader] = {
     "doc_classify": waiting_versions,
@@ -130,8 +136,9 @@ SOURCES: dict[str, Reader] = {
     "dict_candidate": candidates,
     "feedback": reports,
     "knowledge_candidate": conflicts,
+    "dept_recommend": documents_to_answer,
+    "law_impact": documents_to_answer,
 }
-NOT_YET = frozenset({"law_impact", "dept_recommend"})  # DB 는 받지만 넣는 코드가 아직 없는 종류
 
 
 class InboxQuery(BaseModel):
