@@ -280,7 +280,7 @@ def _source_values(source: dict, payload: CandidatePayload) -> dict:
 async def _create(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tuple[dict, list[str]]:
     sent = ontology_admin.create_fields(edit, _parsed(ConceptCreateRequest, payload.values))
     sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
-    had: list[str] = []
+    had = None
     if payload.source_doc_id is not None:
         source = await _source(conn, payload.source_doc_id)
         sent |= _source_values(source, payload)
