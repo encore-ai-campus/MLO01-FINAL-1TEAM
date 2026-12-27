@@ -7,8 +7,8 @@
 --    a document raised to grade A turns off both rows of its pairs, also the one read from the other document;
 --    a document that comes back passes on the access values that changed while it was down.
 -- 3. Settings: new key document_conflicts; feature_permissions knows review_knowledge (by department) and manage_departments; answer_texts
---    takes three sentences about conflicts; ontology_policy takes recommend_documents_max. Same judgement as rag_shared/policy_settings;
---    test_system_setting_checks.py compares both. Every value that was accepted still is.
+--    takes three sentences about conflicts; ontology_policy takes recommend_documents_max and recommend_overlap_min. Same judgement as
+--    rag_shared/policy_settings; test_system_setting_checks.py compares both. Every value that was accepted still is.
 -- 4. The audit guard takes relation_update and dept_update from rag_app. Everything else is the body of 20261229_01.
 -- 5. The six relation types the application knows cannot be turned off or change their direction, COMMON cannot be turned off, and no
 --    department may be called PUBLIC or ALL_EMP: allowed_depts would change its meaning.
@@ -270,8 +270,9 @@ LANGUAGE sql
 IMMUTABLE
 SET search_path = pg_catalog, pg_temp
 AS $$
-    SELECT public.fn_setting_is_object(p_value, ARRAY['create_defaults', 'change_requests', 'recommend_documents_max'])
+    SELECT public.fn_setting_is_object(p_value, ARRAY['create_defaults', 'change_requests', 'recommend_documents_max', 'recommend_overlap_min'])
        AND public.fn_setting_is_int(coalesce(p_value -> 'recommend_documents_max', '20'), 0, 200)
+       AND public.fn_setting_is_ratio(coalesce(p_value -> 'recommend_overlap_min', '0.3'))
        AND public.fn_setting_is_object(coalesce(p_value -> 'create_defaults', '{}'), ARRAY['term_type', 'security_level'])
        AND public.fn_setting_is_choice(coalesce(p_value #> '{create_defaults,term_type}', '"jargon"'),
                                        ARRAY['policy', 'form', 'process', 'jargon'])

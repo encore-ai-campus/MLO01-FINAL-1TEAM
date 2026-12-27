@@ -229,7 +229,7 @@ BASES: dict[str, list] = {
     ],
     "ontology_policy": [
         DEFAULTS["ontology_policy"].model_dump(mode="json"), {},
-        {"create_defaults": {"term_type": "policy", "security_level": "D"}, "change_requests": {"enabled": False, "roles": []}, "recommend_documents_max": 0},
+        {"create_defaults": {"term_type": "policy", "security_level": "D"}, "change_requests": {"enabled": False, "roles": []}, "recommend_documents_max": 0, "recommend_overlap_min": 1},
     ],
     "retention_policy": [
         DEFAULTS["retention_policy"].model_dump(mode="json"),
@@ -308,7 +308,8 @@ RELATED: dict[str, list] = {
         {"feedback_review": {"roles": {"ADMIN": {"scope": "own_dept"}}}},
         {"audit_logs": {"roles": ["DEPT_MANAGER"]}},
     ],
-    "ontology_policy": [*({"change_requests": {"roles": [role]}} for role in ROLE_NAMES), *({"recommend_documents_max": n} for n in (0, 200, 201, -1, 20.0, None))],
+    "ontology_policy": [*({"change_requests": {"roles": [role]}} for role in ROLE_NAMES), *({"recommend_documents_max": n} for n in (0, 200, 201, -1, 20.0, None)),
+                        *({"recommend_overlap_min": n} for n in (0, 0.0, 1e-9, 0.3, 1, 1.0, 1.0001, -0.1, "0.3", True, None))],
     "feedback_policy": [
         {"transitions": {"in_review": ["resolved"]}},                                    # open 에서 시작
         {"final_states": ["resolved", "dismissed", "in_review"]},                        # 끝 상태에서 나가는 전이
