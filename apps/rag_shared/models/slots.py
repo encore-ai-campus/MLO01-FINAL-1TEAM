@@ -11,6 +11,13 @@ from typing import Literal, NamedTuple
 REASONS = ("missing", "unreadable", "not_passed", "hash", "format", "features", "embedding", "tuning", "channel", "not_finite", "slow", "error", "grade_a")
 
 
+class Gate(NamedTuple):
+    """관문이 보는 것. 새 자리는 여기에 이름을 적고, 평가가 그 이름의 값을 냄(`scripts/model_gate.py`)."""
+    zero: tuple[str, ...]  # 하나라도 있으면 막음. 회사가 정하지 못함
+    not_lower: tuple[str, ...] = ()  # 지금보다 낮아지면 막음. 내려가도 되는 폭은 설정 `model_gate.may_drop`(없는 이름은 0)
+    not_higher: tuple[str, ...] = ()  # 지금보다 늘면 막음. 늘어도 되는 만큼은 설정 `not_refused_may_rise`(그 이름만, 나머지는 0)
+
+
 class Features(NamedTuple):
     """모델이 보는 숫자. 학습과 서버가 같은 함수를 씀. `measure` 는 후보마다의 숫자(답변 기록에 남는 이름과 반올림, 없는 값은 빠짐)를
     받아 `names` 차례의 숫자를 돌려줌. 받은 차례에는 뜻이 없음(지금 쓰는 모델의 차례일 수 있음). 없는 값을 무엇으로 볼지는 이 함수가 정함."""
@@ -24,11 +31,14 @@ class Slot:
     on_failure: Literal["rule", "stop"]  # 모델이 없거나 답이 이상하면: 지금 규칙으로 · 멈춤
     kind: Literal["inline", "served"]  # 앱 안에서 계산 · 모델 서버
     shadow: Literal["answer_run"] | None  # 그림자의 점수를 남기는 곳. 없으면 평가로만 정함
+    gate: Gate
     features: Features | None = None  # `inline` 만. 모델을 붙일 때 채움
 
 
 SLOTS: dict[str, Slot] = {
-    "ranking": Slot("server", "rule", "inline", "answer_run"),  # 답변이 찾은 후보의 차례
+    # 답변이 찾은 후보의 차례. 근거가 바뀌므로 답변까지의 평가를 모두 봄(MLOps 설계초안 v0.2 283줄)
+    "ranking": Slot("server", "rule", "inline", "answer_run",
+                    Gate(zero=("leaks", "law_mixed", "non_current", "model_not_used"), not_lower=("recall", "answer_points", "faithfulness"), not_higher=("not_refused",))),
 }
 
 

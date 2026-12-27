@@ -1,5 +1,4 @@
 """검수자의 표시(`evidence_label` · `useful_chunk_ids`): 신고 행에만 남고, 좋아요와 끝난 신고에도 되고, 못 여는 조각이 후보에 있었는지는 드러나지 않음."""
-import asyncio
 import json
 import uuid
 

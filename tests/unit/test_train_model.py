@@ -5,34 +5,17 @@ import json
 import httpx
 import pytest
 from fake_mlflow import FakeMLflow
+from trial_lab import ROWS, data, train
 from trial_model import trained
 
 import train_model as cmd
 from mlflow_rest import Server
 from rag_shared.models.inline import parse
 
-ROWS = [{"answer": a, "group": a // 2, "label": "sufficient", "useful": c == 2, "rrf": 0.03 - c / 100, "cosine": 0.2 + c / 10, "keyword_rank": c + 1, "vector_rank": None}
-        for a in range(20) for c in range(3)]  # 답은 늘 RRF 가 가장 낮은 조각에
-
-
-def data(folder, rows=ROWS, **changes):
-    file = folder / "rows.jsonl"
-    file.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-    manifest = {"slot": "ranking", "file": file.name, "sha256": hashlib.sha256(file.read_bytes()).hexdigest(), "grade_a": 0, "rows": len(rows),
-                "trained_with": trained("m"), "versions": {"code": "c0de", "embedding": "m"}} | changes
-    path = folder / "manifest.json"
-    path.write_text(json.dumps({k: v for k, v in manifest.items() if v is not ...}, ensure_ascii=False), encoding="utf-8")
-    return path
-
-
 @pytest.fixture
 def server(monkeypatch):
     monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://mlflow.test")
     return FakeMLflow()
-
-
-def train(server, path, out, trainer="trial_trainer:by_weight"):
-    return cmd.main(["--trainer", trainer, "--data", str(path), "--out", str(out)], transport=server)
 
 
 def test_a_model_is_trained_measured_once_and_recorded_with_its_hashes(tmp_path, server):

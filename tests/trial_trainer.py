@@ -26,3 +26,7 @@ def careless(learn, choose) -> Trained:
 
 def talkative(learn, choose) -> Trained:
     return Trained({"features": NAMES, "weights": [1.0, 0, 0, 0]}, {"note": "질문의 글"}, lambda rows: {})
+
+
+def served(learn, choose) -> Trained:
+    return Trained({"name": "pii-reader", "version": "3"}, {}, lambda rows: {"left_amounts": 0})

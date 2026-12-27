@@ -21,6 +21,7 @@ from rag_api.settings import models
 from rag_shared.models import inline, store
 from rag_shared.models.inline import Unusable, parse, score
 from rag_shared.models.slots import SLOTS, Features, Slot
+from rag_shared.models.slots import Gate as SlotGate
 from rag_shared.models.store import Held, ModelStopped, usable
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings import DEFAULTS, parse_setting
@@ -161,7 +162,7 @@ def test_a_row_that_cannot_be_used_says_why(reason, row_of):
 
 def test_a_slot_that_must_stop_never_falls_back_to_the_rule(monkeypatch):
     """비밀을 지키는 자리(시험용): 이름과 판을 읽고, 없거나 틀리면 멈춤. 회사 설정에는 그것을 바꾸는 칸이 없음."""
-    monkeypatch.setitem(SLOTS, "secret_test", Slot("pipeline", "stop", "served", None))
+    monkeypatch.setitem(SLOTS, "secret_test", Slot("pipeline", "stop", "served", None, SlotGate(zero=("left_amounts",))))
     text = json.dumps({"name": "pii-reader", "version": "3"})
     model = store.read_row("secret_test", ref(text), table_row(text, kind="served"))
     assert (model.name, model.version) == ("pii-reader", "3") and usable("secret_test", Held(ref(text), model)) == model
