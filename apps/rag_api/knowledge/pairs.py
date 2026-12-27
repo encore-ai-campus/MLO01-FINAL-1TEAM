@@ -259,7 +259,7 @@ class Answer(NamedTuple):
 
 
 async def _still_holds(conn, keeper: Keeper, row: dict, answer: Answer) -> None:
-    """쌍이 아직 맞다는 답: 바뀐 것을 저장하고, A급이었다가 꺼져 있으면 다시 켜고, 열린 "다시 확인"을 닫음. 바뀐 것이 없으면 감사도 없음."""
+    """쌍이 아직 맞다는 답: 바뀐 것을 저장하고, A급이었다가 꺼져 있으면 다시 켜고, 열린 "다시 확인"을 닫음. 바뀐 것이 없으면 감사도 없고 적은 글은 닫는 할 일에 남음."""
     pair, reason = answer
     before, after = _values(row["pair"]) | {"is_active": row["is_active"]}, _values(pair) | {"is_active": True}
     changed = [key for key in after if before[key] != after[key]]
@@ -267,7 +267,9 @@ async def _still_holds(conn, keeper: Keeper, row: dict, answer: Answer) -> None:
         await conn.execute(_UPDATE_SQL, [row["assertion_id"], row["mate_id"]], *_stored(pair), keeper.ctx.user_id)
         await keeper.record(conn, "relation_update", _detail(pair, row["assertion_id"], {
             "op": "update", "before": {key: before[key] for key in changed}, "after": {key: after[key] for key in changed}, "reason": reason}))
-    await close_rechecks(conn, [str(row["assertion_id"])], Decision("approved", keeper.ctx.user_id), None if changed else reason)
+    closed = await close_rechecks(conn, [str(row["assertion_id"])], Decision("approved", keeper.ctx.user_id), None if changed else reason)
+    if reason is not None and not changed and not closed:  # 적은 글을 말없이 버리지 않음
+        raise _conflict("NO_OPEN_RECHECK", "바뀐 것도 열린 \"다시 확인\"도 없어 적은 글을 남길 자리가 없습니다.")
 
 
 async def update_conflict(keeper: Keeper, conflict_id: UUID, body: ConflictUpdateRequest) -> ConflictResponse:

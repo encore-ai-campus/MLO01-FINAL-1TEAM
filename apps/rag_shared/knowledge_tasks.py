@@ -63,9 +63,10 @@ async def replace_recommendations(conn, dept_code: str, rows: list[tuple[str, st
     await open_tasks(conn, DOCUMENT_DEPT, rows)
 
 
-async def close_rechecks(conn, pair_ids: list[str], decision: Decision = REVOKED, note: str | None = None) -> None:
-    """`note` 는 감사가 남지 않는 답일 때만: 감사가 있으면 까닭은 그 한 줄에."""
-    await conn.execute(_CLOSE_SQL + f"t.target_type = '{CONFLICT_PAIR}' AND t.target_id = ANY($4::text[])", *decision, note, pair_ids)
+async def close_rechecks(conn, pair_ids: list[str], decision: Decision = REVOKED, note: str | None = None) -> bool:
+    """닫은 것이 있는지. `note` 는 감사가 남지 않는 답일 때만: 감사가 있으면 까닭은 그 한 줄에."""
+    closed = await conn.execute(_CLOSE_SQL + f"t.target_type = '{CONFLICT_PAIR}' AND t.target_id = ANY($4::text[])", *decision, note, pair_ids)
+    return closed != "UPDATE 0"
 
 
 async def close_candidates_between(conn, doc_ids: list[str], decision: Decision = REVOKED, *, but: UUID | None = None) -> None:

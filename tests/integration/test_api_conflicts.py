@@ -190,6 +190,22 @@ def test_a_department_opened_for_a_while_is_for_reading_only():
     go(steps)
 
 
+def test_a_note_with_nowhere_to_stay_is_refused():
+    """바뀐 것이 없으면 감사가 없고, 열린 "다시 확인"도 없으면 적은 글이 말없이 사라짐."""
+    async def steps(w):
+        cid = await w.register("CO-1", "SLS-1")
+        path = f"{CONFLICTS}/{cid}"
+        assert (await w.call("sls", "POST", path + "/confirm"))[0] == 200 and (await w.call("sls", "PATCH", path, {}))[0] == 200
+        assert await w.refused("sls", "POST", path + "/confirm", {"note": "그대로"}) == (409, "NO_OPEN_RECHECK")
+        assert await w.refused("sls", "PATCH", path, {"reason": "그대로"}) == (409, "NO_OPEN_RECHECK")
+        assert (await w.call("sls", "PATCH", path, {"clauses": ["제2조", "제3조"], "reason": "조항을 정함"}))[0] == 200
+        assert (await w.audits("relation_update"))[-1]["reason"] == "조항을 정함"
+        await w.publish("SLS-1", body="## 제3조 (할인)\n할인은 20% 까지.\n")
+        assert (await w.call("sls", "PATCH", path, {"reason": "그대로"}))[0] == 200
+        assert await w.owner.fetchval("SELECT decision_note FROM review_task WHERE target_type = 'conflict_pair' AND status = 'approved'") == "그대로"
+    go(steps)
+
+
 def test_grade_a_closes_the_pair_and_a_person_opens_it_again():
     async def steps(w):
         cid = await w.register("CO-1", "SLS-1", clauses=["제2조", "제3조"])

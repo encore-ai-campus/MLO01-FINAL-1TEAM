@@ -28,6 +28,7 @@ _READ = {401: None, 403: _FEATURE_403, 422: None, 500: None, 503: None}
 _PAIR_403 = _FEATURE_403 + " · 두 문서의 소관을 모두 맡지 않은 사람이 우선순위를 정함"
 _PAIR_404 = "NOT_FOUND: 없는 쌍(볼 수 없거나 A급인 문서가 든 쌍, 맡지 않은 쌍 포함)"
 _CANDIDATE_404 = "NOT_FOUND: 없는 후보(볼 수 없거나 A급이거나 지난 판이 된 문서가 든 후보, 맡지 않은 후보 포함)"
+_KEPT_409 = "CONFLICT: 거둔 쌍(CONFLICT_REVOKED) · 바뀐 것도 열린 다시 확인도 없어 적은 글을 남길 자리가 없음(NO_OPEN_RECHECK)"
 _RELATION_404 = "NOT_FOUND: 없는 관계(볼 수 없는 문서의 관계 포함)"
 
 
@@ -118,13 +119,12 @@ async def admin_create_conflict(body: ConflictCreateRequest, keeper: PairKeeper)
 
 
 @router.patch(CONFLICTS + "/{conflict_id}", summary="규정 충돌 쌍의 조항 · 우선순위 고치기",
-              responses=_writes("CONFLICT: 거둔 쌍(CONFLICT_REVOKED)", _PAIR_404, forbidden=_PAIR_403))
+              responses=_writes(_KEPT_409, _PAIR_404, forbidden=_PAIR_403))
 async def admin_update_conflict(conflict_id: UUID, body: ConflictUpdateRequest, keeper: PairKeeper) -> ConflictResponse:
     return await pairs.update_conflict(keeper, conflict_id, body)
 
 
-@router.post(CONFLICTS + "/{conflict_id}/confirm", summary="규정 충돌 쌍이 아직 맞음",
-             responses=_writes("CONFLICT: 거둔 쌍(CONFLICT_REVOKED)", _PAIR_404))
+@router.post(CONFLICTS + "/{conflict_id}/confirm", summary="규정 충돌 쌍이 아직 맞음", responses=_writes(_KEPT_409, _PAIR_404))
 async def admin_confirm_conflict(conflict_id: UUID, keeper: PairKeeper, body: NoteRequest | None = None) -> ConflictResponse:
     return await pairs.confirm_conflict(keeper, conflict_id, body.note if body else None)
 
