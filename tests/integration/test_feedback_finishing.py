@@ -93,7 +93,7 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                         where = (hide, who, name)
                         status, body = await ask("GET", name, who)
                         assert (status, body["can_finish"]) == (200, name not in lacked), where
-                        hidden = lacked | ALWAYS_HIDDEN | {"내린 법무 A급", "빠진 내린 법무 A급", "A급이던 내린 인사 B급의 지난 판"} | (set() if who == "ceo" else {"머리말을 못 읽는 지난 판"})
+                        hidden = lacked | ALWAYS_HIDDEN | (set() if who == "ceo" else {"머리말을 못 읽는 지난 판"})
                         assert body["answer"] == (None if name in hidden else "답변 글"), where
                         if "참고 사례" in name:  # 사내 근거로 확인된 것처럼 보이지 않음. 함께 인용한 사규는 그대로
                             assert [(cite["visible"], bool(cite.get("text"))) for cite in body["evidence"]] == [(True, True), (False, False)], where
