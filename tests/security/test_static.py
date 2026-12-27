@@ -70,6 +70,10 @@ EXEMPT = {
     # 지식의 할 일: `seen_sql` 이 앞의 글 바로 뒤에 `view_sql` 을 잇고, 뒤의 글은 늘 그것과 함께 걸림
     "TASK_DOCS_SQL": None,
     "TASK_KEPT_SQL": None,
+    # 부서 목록: 소관 문서의 수(볼 수 있는 것만). 추천할 문서의 소관 부서(할 일에 적고 응답에 내지 않음), `seen_sql` 을 지난 할 일의 제목
+    "DEPARTMENTS_SQL": ("{seen}",),
+    "OWNERS_SQL": None,
+    "TASK_TITLES_SQL": None,
     # 게시하는 쪽이 여는 "다시 확인": 등록된 쌍의 번호 · 부서만 읽고 응답에 내지 않음
     # 문서의 열람 값 · 소관을 바꿀 때: 등록된 쌍의 상대 문서에서 등급 · 부서만 읽어 우선하는 쪽이 달라지는지 봄. 응답에 내지 않음
     "PRIORITY_PAIRS_SQL": None,
@@ -77,7 +81,7 @@ EXEMPT = {
 }
 BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "LINEAGE_SQL", "RESTRICTED_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
             "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_SEEN_SQL", "SOURCE_DOC_SQL",
-            "DOCUMENT_LOCK_SQL", "PAIR_INSERT_SQL", "CONFLICT_PAIRS_SQL", "RELATIONS_SQL", "RELATION_TYPES_SQL", "TASK_DOCS_SQL", "TASK_KEPT_SQL", "PRIORITY_PAIRS_SQL", "REGISTERED_PAIRS_SQL")
+            "DOCUMENT_LOCK_SQL", "PAIR_INSERT_SQL", "CONFLICT_PAIRS_SQL", "RELATIONS_SQL", "RELATION_TYPES_SQL", "DEPARTMENTS_SQL", "OWNERS_SQL", "TASK_TITLES_SQL", "TASK_DOCS_SQL", "TASK_KEPT_SQL", "PRIORITY_PAIRS_SQL", "REGISTERED_PAIRS_SQL")
 
 
 ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py"})

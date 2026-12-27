@@ -137,7 +137,7 @@ def test_an_administrator_without_the_three_does_not_reach_grade_a(monkeypatch):
 # 시험 자료에 없는 번호로만 물을 수 있는 길: 404 는 "없음"
 NOT_SEEDED = {"/admin/v1/documents/restore-jobs/{job_id}", "/admin/v1/ontology/candidates/{task_id}", "/admin/v1/ontology/candidates/{task_id}/approve", "/admin/v1/ontology/candidates/{task_id}/reject",
               "/admin/v1/accounts/{user_id}/dept-grants/{grant_id}/revoke", "/admin/v1/ontology/relations/{assertion_id}/revoke", "/admin/v1/ontology/relations/{assertion_id}/restore", "/admin/v1/conflicts/{conflict_id}",
-              "/admin/v1/conflicts/{conflict_id}/confirm", "/admin/v1/ontology/relation-types/{relation_type}", "/admin/v1/conflicts/{conflict_id}/revoke", "/admin/v1/conflicts/candidates/{task_id}",
+              "/admin/v1/conflicts/{conflict_id}/confirm", "/admin/v1/ontology/relation-types/{relation_type}", "/admin/v1/review-tasks/{task_id}", "/admin/v1/review-tasks/{task_id}/decision", "/admin/v1/conflicts/{conflict_id}/revoke", "/admin/v1/conflicts/candidates/{task_id}",
               "/admin/v1/conflicts/candidates/{task_id}/approve", "/admin/v1/conflicts/candidates/{task_id}/reject", "/api/v1/laws/{law_id}", "/admin/v1/ingestion/uploads/{job_id}", "/admin/v1/ingestion/uploads/{job_id}/events"}
 REAUTH = "/admin/v1/packs/active"  # 서버 재인증을 잇기 전에는 누구에게나 막힘(권한이 아님)
 

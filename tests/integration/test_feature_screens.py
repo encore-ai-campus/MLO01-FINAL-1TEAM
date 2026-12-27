@@ -29,8 +29,8 @@ SCREENS = {
     "review_knowledge": [("GET", "/admin/v1/conflicts"), ("POST", "/admin/v1/conflicts"), ("PATCH", f"/admin/v1/conflicts/{USERS[0]}"), ("POST", f"/admin/v1/conflicts/{USERS[0]}/confirm"),
                          ("POST", f"/admin/v1/conflicts/{USERS[0]}/revoke"),
                          ("GET", "/admin/v1/conflicts/candidates"), ("GET", f"/admin/v1/conflicts/candidates/{USERS[0]}"), ("POST", f"/admin/v1/conflicts/candidates/{USERS[0]}/approve"),
-                         ("POST", f"/admin/v1/conflicts/candidates/{USERS[0]}/reject")],
-    "manage_departments": [],
+                         ("POST", f"/admin/v1/conflicts/candidates/{USERS[0]}/reject"), ("GET", f"/admin/v1/review-tasks/{USERS[0]}"), ("POST", f"/admin/v1/review-tasks/{USERS[0]}/decision")],
+    "manage_departments": [("GET", "/admin/v1/departments"), ("POST", "/admin/v1/departments"), ("PATCH", "/admin/v1/departments/NONE")],
 }
 RULES = {
     "기본값": DEFAULTS[KEY], "모두 끔": feature_rules(), "시스템 관리자에게서 감사 · 사전을 뺌": without("view_audit", "edit_dictionary"),

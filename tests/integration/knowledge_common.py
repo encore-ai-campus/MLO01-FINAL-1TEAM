@@ -21,6 +21,7 @@ from rag_pipeline.intake_store import PgIntake, Reservation
 from rag_pipeline.worker import Worker
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.tokenize import load_dictionary
 from readers import default_reader
 from integration_common import apply_increment
 
@@ -147,6 +148,7 @@ async def world():
             role, dept, extra = PEOPLE[name]
             return _ctx(uid(name), role, dept, extra=extra).model_copy(update={"granted_depts": list(lent.get(name, ()))})
         app.dependency_overrides[get_auth_context] = sign_in
+        load_dictionary([], "시험")  # 서버는 뜰 때 읽음
         files = MemoryOriginalStore()
         worker = Worker(pipe, files, CountingEmbedder(), load_tokenizer(real_tokenizer_path()))
         async with http(app) as client:

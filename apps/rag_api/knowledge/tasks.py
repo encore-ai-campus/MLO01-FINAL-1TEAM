@@ -6,15 +6,15 @@ from uuid import UUID
 from rag_api.knowledge.access import Depts, Keeper, lock_documents
 from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.errors import ApiError
-from rag_shared.knowledge_tasks import KIND, VERSION_PAIR
+from rag_shared.knowledge_tasks import KIND_OF, VERSION_PAIR
 from rag_shared.policy.document_view import Viewer, view_sql
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.review_tasks import Decision
 from rag_shared.sql import Sql, render
 
 _TASKS_SQL = """
-SELECT t.task_id, t.target_type, t.target_id, t.payload_json::text AS payload, t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at
-FROM review_task t WHERE t.task_type = {kind} AND {seen}{filters}
+SELECT t.task_id, t.task_type, t.target_type, t.target_id, t.reason, t.payload_json::text AS payload, t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at
+FROM review_task t WHERE t.task_type = ANY({kinds}::text[]) AND {seen}{filters}
 {tail}
 """
 # `seen_sql` 이 잇는 앞쪽 글
@@ -41,14 +41,18 @@ def _task(row) -> dict:
 
 
 async def read_tasks(conn, seen: Sql, filters: Sql, tail: Sql = Sql("")) -> list[dict]:
-    sql, args = render(_TASKS_SQL, kind=KIND, seen=seen, filters=Sql(" AND ") + filters, tail=tail)
+    sql, args = render(_TASKS_SQL, kinds=sorted(set(KIND_OF.values())), seen=seen, filters=Sql(" AND ") + filters, tail=tail)
     return [_task(row) for row in await conn.fetch(sql, *args)]
 
 
 async def read_candidate(conn, keeper: Keeper, task_id: UUID, *, answering: bool = False) -> dict:
+    """볼 수 있는 충돌 후보 하나. 답할 때는 올린 판이 아직 검수 대기인 것도."""
+    return await read_task(conn, keeper, task_id, seen_sql(keeper.who.view, keeper.depts, waiting=answering) + Sql(" AND t.target_type = $?", (VERSION_PAIR,)), answering=answering)
+
+
+async def read_task(conn, keeper: Keeper, task_id: UUID, seen: Sql, *, answering: bool = False) -> dict:
     """볼 수 있는 할 일 하나. `answering` 이면 문서를 먼저 잠그고(워커와 같은 차례) 할 일을 잠가 다시 읽음. 없거나 못 보는 것은 같은 404."""
-    seen = seen_sql(keeper.who.view, keeper.depts, waiting=answering)
-    wanted = Sql("t.target_type = $? AND t.task_id = $?", (VERSION_PAIR, task_id))
+    wanted = Sql("t.task_id = $?", (task_id,))
     rows = await read_tasks(conn, seen, wanted)
     if rows and answering:
         await lock_documents(conn, rows[0]["payload"]["docs"])
