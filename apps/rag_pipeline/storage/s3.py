@@ -4,7 +4,9 @@ import binascii
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from itertools import groupby
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,7 @@ from rag_pipeline.storage.ports import (
 TAG = "intake_id"  # `tag` 를 두는 메타데이터의 이름. 이미 쌓인 객체와 같아야 함
 LOCK = "COMPLIANCE"  # GOVERNANCE 로 잠근 판은 우회해 지울 수 있음
 DELETE_AT_ONCE = 1000  # S3 가 한 번에 받는 수
+ANY_TYPE = "application/octet-stream"
 # S3 는 판 ID 와 시각을 스스로 정하므로, 이관한 판은 이름에 적어 둠: <이름>@<마이크로초>@<판 ID>
 KEPT = re.compile(r"(?P<key>.+)@(?P<at>[0-9]{17})@(?P<version>[^@/]+)")
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -82,24 +85,31 @@ def _s3_errors(*, is_put: bool = False):
         raise _translate_s3_error(exc, is_put=is_put) from None
 
 
-def _kept_key(key: str, keep: StoredVersion) -> str:
-    return f"{key}@{(keep.modified - EPOCH) // timedelta(microseconds=1):017d}@{quote(keep.version_id, safe='')}"
+@dataclass(frozen=True)
+class _Kept(StoredVersion):
+    """이관한 판."""
+    place: str = ""  # 실제로 있는 이름
+
+
+def _kept_key(version: StoredVersion) -> str:
+    return f"{version.key}@{(version.modified - EPOCH) // timedelta(microseconds=1):017d}@{quote(version.version_id, safe='')}"
 
 
 def _listed(item: dict) -> StoredVersion:
     size = item.get("Size", 0)
     if kept := KEPT.fullmatch(item["Key"]):
-        return StoredVersion(kept["key"], unquote(kept["version"]), size, EPOCH + timedelta(microseconds=int(kept["at"])), place=item["Key"])
+        return _Kept(kept["key"], unquote(kept["version"]), size, EPOCH + timedelta(microseconds=int(kept["at"])), place=item["Key"])
     return StoredVersion(item["Key"], item["VersionId"], size, item.get("LastModified"))
 
 
 def _stored(key: str, answer: dict) -> StoredVersion:
     """HEAD · GET 의 답."""
     notes = dict(answer.get("Metadata", {}))
-    return StoredVersion(key, answer.get("VersionId") or NO_VERSION, answer.get("ContentLength", 0), answer.get("LastModified"),
-                         tag=notes.pop(TAG, None), notes=notes, sha256=_checksum_hex(answer.get("ChecksumSHA256")),
-                         locked_until=answer.get("ObjectLockRetainUntilDate") if answer.get("ObjectLockMode") == LOCK else None,
-                         media_type=answer.get("ContentType"), place=answer.get("Place"))
+    make = partial(_Kept, place=answer["Place"]) if "Place" in answer else StoredVersion
+    return make(key, answer.get("VersionId") or NO_VERSION, answer.get("ContentLength", 0), answer.get("LastModified"),
+                tag=notes.pop(TAG, None), notes=notes, sha256=_checksum_hex(answer.get("ChecksumSHA256")),
+                locked_until=answer.get("ObjectLockRetainUntilDate") if answer.get("ObjectLockMode") == LOCK else None,
+                media_type=answer.get("ContentType"))
 
 
 class S3Storage(Storage):
@@ -148,15 +158,11 @@ class S3Storage(Storage):
                 raise
 
     def put(self, key: str, body: bytes | Path, sha256: str, *, media_type: str, tag: str | None = None,
-            notes: Mapping[str, str] | None = None, create_once: bool = False, lock_until: datetime | None = None,
-            keep: StoredVersion | None = None) -> str | None:
-        if keep and self._in_list(key, keep.version_id):
-            return keep.version_id
-        request = {"Bucket": self.bucket, "Key": _kept_key(key, keep) if keep else key, "ContentType": media_type, "ChecksumSHA256": _checksum_b64(sha256),
-                   **self._encryption}
+            notes: Mapping[str, str] | None = None, create_once: bool = False, lock_until: datetime | None = None) -> str | None:
+        request = {"Bucket": self.bucket, "Key": key, "ContentType": media_type, "ChecksumSHA256": _checksum_b64(sha256), **self._encryption}
         if metadata := ({TAG: tag} if tag else {}) | dict(notes or {}):
             request["Metadata"] = metadata
-        if create_once or keep:
+        if create_once:
             request["IfNoneMatch"] = "*"
         if lock_until:
             if lock_until.microsecond or lock_until.tzinfo is None:  # 저장소가 초에서 자르므로 돌려받은 값과 견줄 수 없게 됨
@@ -167,9 +173,13 @@ class S3Storage(Storage):
                 answer = self._send(request, body)
             except ClientError as exc:
                 if "IfNoneMatch" in request and exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 412:
-                    return keep.version_id if keep else None
+                    return None
                 raise
-        return keep.version_id if keep else answer.get("VersionId") or NO_VERSION
+        return answer.get("VersionId") or NO_VERSION
+
+    def bring(self, version: StoredVersion, body: bytes, sha256: str) -> None:
+        if self._in_list(version.key, version.version_id) is None:
+            self.put(_kept_key(version), body, sha256, media_type=version.media_type or ANY_TYPE, tag=version.tag, notes=version.notes, create_once=True)
 
     def _send(self, request: dict, body: bytes | Path) -> dict:
         if isinstance(body, bytes):
@@ -190,10 +200,13 @@ class S3Storage(Storage):
                 error = _translate_s3_error(exc)
         if not isinstance(error, (StorageNotFoundError, StorageRequestError)):
             raise error
-        found = self._in_list(key, version_id)
+        try:
+            found = self._in_list(key, version_id)
+        except StorageAccessError:  # 목록을 볼 권한이 없는 열쇠. "없음"이 "권한"으로 바뀌지 않게
+            raise error from None
         if found is None and version_id:
             raise StorageNotFoundError(str(error), cause_name=error.cause_name)
-        if found is None or not found.place:
+        if not isinstance(found, _Kept):
             raise error
         with _s3_errors():
             return call(Bucket=self.bucket, Key=found.place, **options) | {
@@ -220,12 +233,9 @@ class S3Storage(Storage):
         return (version for version in self.scan(key) if version.key == key)
 
     def scan(self, folder: str = "", *, with_leftovers: bool = False) -> Iterator[StoredVersion]:
-        """차례는 S3 가 주는 그대로이고, 이관한 판이 있는 이름만 시각으로 다시 세움."""
+        """한 이름의 판을 시각으로 세움(이관한 판은 이름 순으로 옴). 같은 시각이면 S3 가 준 차례."""
         for _, group in groupby(self._scan(folder, with_leftovers), key=lambda version: version.key):
-            found = list(group)
-            if any(version.place for version in found):
-                found.sort(key=lambda version: version.modified, reverse=True)
-            yield from found
+            yield from sorted(group, key=lambda version: version.modified, reverse=True)
 
     def _scan(self, folder: str, with_leftovers: bool) -> Iterator[StoredVersion]:
         with _s3_errors():
@@ -235,11 +245,11 @@ class S3Storage(Storage):
 
     def _objects(self, version: StoredVersion) -> list[dict[str, str]]:
         """지울 객체. 이관한 판은 그 이름의 객체 판을 모두."""
-        if not (place := version.place):
+        if not isinstance(version, _Kept):
             return [{"Key": version.key, "VersionId": version.version_id}]
         with _s3_errors():
-            listed = self.client.list_object_versions(Bucket=self.bucket, Prefix=place)
-        return [{"Key": place, "VersionId": item["VersionId"]} for kind in ("Versions", "DeleteMarkers") for item in listed.get(kind, ())]
+            listed = self.client.list_object_versions(Bucket=self.bucket, Prefix=version.place)
+        return [{"Key": version.place, "VersionId": item["VersionId"]} for kind in ("Versions", "DeleteMarkers") for item in listed.get(kind, ())]
 
     def delete(self, versions: Sequence[StoredVersion]) -> None:
         """판까지 지움(버킷이 지난 판을 남겨 두어도 남지 않게)."""
