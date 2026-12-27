@@ -111,16 +111,30 @@ def _purged_after(version: Version, record: SwapRecord) -> bool:
     return version.purged_at is not None and version.purged_at >= datetime.fromisoformat(record.taken_at)
 
 
-async def why_not_done(conn, server: Server, record: SwapRecord) -> str | None:
-    """모두 다시 썼는지. 남은 판 0, 쓴 조각 수 = 지금 조각 수, 뽑아 본 벡터가 서버가 다시 낸 값과 같음. 아니면 까닭."""
+async def why_not_done(conn, server: Server, record: SwapRecord, backups: Mapping[str, Path] | None = None) -> str | None:
+    """모두 다시 썼는지. 남은 판 0, 쓴 조각 수 = 지금 조각 수, 벡터가 그 모델의 것. 아니면 까닭.
+
+    백업으로 되돌린 것은 백업과 모두 견줌: 옛 번호의 법령처럼 처음 임베딩한 글을 DB 에서 다시 만들 수 없는 조각이 있음."""
     if record.stage != DONE:
         return "아직 쓰지 않은 판이 있습니다"
     if (total := await conn.fetchval(COUNT_SQL)) != record.rewritten:
         return f"쓴 조각은 {record.rewritten}개인데 지금 조각은 {total}개입니다"
+    if backups:
+        wrong = sum([await _unlike_backup(conn, record, kind, OldVectors(path)) for kind, path in backups.items()])
+        return f"백업과 다른 벡터가 {wrong}개 있습니다" if wrong else None
     samples = [sample for kind, sql in SAMPLE_SQL.values() for sample in await _samples(conn, kind, sql)]
     made = await server.embed(conn, [text for text, _ in samples])
     wrong = sum(cosine(unpack_vector(stored), vector) < MIN_COSINE for (_, stored), vector in zip(samples, made, strict=True))
     return f"뽑아 본 조각 {len(samples)}개 가운데 {wrong}개가 이 모델의 벡터가 아닙니다" if wrong else None
+
+
+async def _unlike_backup(conn, record: SwapRecord, kind: str, old: OldVectors) -> int:
+    wrong = 0
+    async for page in pages(conn, kind, vectors=True):
+        kept, purged = old.upto(page.versions[-1].id), {version.id for version in page.versions if _purged_after(version, record)}
+        wrong += sum(chunk["version_id"] not in purged and kept.get((chunk["version_id"], chunk["chunk_id"]), chunk["embedding"]) != chunk["embedding"]
+                     for chunk in page.chunks)
+    return wrong
 
 
 async def _samples(conn, kind: str, sql: str) -> list[tuple[str, bytes]]:

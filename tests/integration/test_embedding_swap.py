@@ -49,6 +49,8 @@ def stored_files(tmp_path) -> set[str]:
 
 def test_whole_swap_and_the_way_back_is_the_same_to_the_byte(run):
     async def go(swap):
+        # 옛 번호의 법령 팩은 장이 든 글로 임베딩했고 그 장은 DB 에 없음(경계 계약 3.2)
+        await swap.db.owner.execute("UPDATE law_chunk SET embedding = $1::text::halfvec WHERE law_chunk_id = 'LAW-T-1::2026::c001'", str(vector_of(OLD, "제3장 다른 글")))
         before, others = await swap.vectors(), await swap.other_columns()
         out = await swap.begin()
         assert f"벡터 {len(before)}개를 떠 두고" in out and "다음: 임베딩 서버의 모델과" in out
@@ -67,7 +69,7 @@ def test_whole_swap_and_the_way_back_is_the_same_to_the_byte(run):
         sent = len(swap.server.passages)
         await swap.ok("restore", "--vector-channel-off")
         assert await swap.vectors() == before and await swap.other_columns() == others
-        assert len(swap.server.passages) - sent <= 24  # 확인하려고 뽑아 본 것뿐. 되돌리는 시간은 다시 계산하지 않음
+        assert len(swap.server.passages) == sent  # 되돌릴 때는 다시 계산하지 않음
         assert (await swap.record())["current"] == "old"
         await swap.ok("cleanup")
         assert (await swap.record())["status"] == "closed"

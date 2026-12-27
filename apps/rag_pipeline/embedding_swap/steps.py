@@ -143,9 +143,9 @@ async def reembed(desk: Desk) -> None:
     desk.say(f"조각 {desk.record.rewritten}개를 새 모델로 다시 임베딩했습니다")
 
 
-async def _check_done(desk: Desk, server: Server) -> None:
+async def _check_done(desk: Desk, server: Server, backups: dict | None = None) -> None:
     """덜 됐으면 처음부터 다시 쓰게 되돌려 둠: 어느 판이 틀렸는지 알 수 없음."""
-    if why := await why_not_done(desk.conn, server, desk.record):
+    if why := await why_not_done(desk.conn, server, desk.record, backups):
         again = "reembedding" if desk.status == "reembedded" else desk.status
         await desk.save(desk.record.from_start(again))
         raise SwapRefused(f"{why}. 처음부터 다시 써야 합니다")
@@ -176,7 +176,7 @@ async def restore(desk: Desk, *, channel_off: bool, recompute: bool) -> None:
         await desk.close_gate()
         server = await desk.server(desk.record.old, "옛")
         desk.record = await Rewriter(desk.conn, server, desk.say, backups).run(desk.record)
-    await _check_done(desk, server)
+        await _check_done(desk, server, backups)
     await desk.save(replace(desk.record, status="restored", current=OLD))
     desk.say(AFTER.format(name=desk.record.old.name))
 
