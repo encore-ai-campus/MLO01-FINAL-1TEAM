@@ -18,7 +18,7 @@ from test_ingest_reservation_recovery import rustfs
 from rag_api import main
 from rag_pipeline.jobs import __main__ as jobs, archive
 from rag_pipeline.parquet_file import ParquetWriter, count_content, read_metadata, read_rows
-from rag_pipeline.storage import AuditArchive, StorageTransientError, factory
+from rag_pipeline.storage import AuditArchive, FolderStorage, StorageAccessError, StorageTransientError, audit_archive, store_uri
 from rag_shared.auth_context import get_auth_context
 from rag_shared.current_version import KST
 
@@ -83,7 +83,7 @@ def test_old_quarters_move_once_and_cannot_be_deleted(scenario, tmp_path):
         partition = f"auth_audit_log_{name_of(OLD)}"
         record = json.loads(await owner.fetchval(CHECKPOINT, partition))
         key = f"audit/{name_of(OLD)}.parquet"
-        assert record["uri"] == f"s3://{bucket}/{key}" and record["rows"] == 3
+        assert record["uri"] == f"store://audit/{key}" and record["rows"] == 3
         path = tmp_path / "file"
         s3.download_file(bucket, key, str(path), ExtraArgs={"VersionId": record["version_id"]})
         assert count_content(path).sha256 == record["content_sha256"] and read_metadata(path)["from"] == start_of(OLD).isoformat()
@@ -214,7 +214,7 @@ def test_a_file_with_one_changed_row_or_a_weak_lock_never_detaches(scenario, mon
         def governed(self, key, path, now):
             body = path.read_bytes()
             answer = s3.put_object(Bucket=bucket, Key=key, Body=body, ObjectLockMode="GOVERNANCE", ObjectLockRetainUntilDate=now + timedelta(days=2000))
-            return archive.VersionRef(f"s3://{bucket}/{key}", answer["VersionId"])
+            return archive.VersionRef(store_uri("audit", key), answer["VersionId"])
 
         def broken(self, key, path, now):
             (tmp_path / "broken").write_bytes(path.read_bytes()[:-20])
@@ -233,7 +233,7 @@ def test_a_store_that_lets_us_delete_is_refused(scenario, monkeypatch, versions)
     async def work(owner, call, s3, bucket, db):
         assert await call("archive_quarters") == (jobs.MISCONFIGURED, 0, 0)
         assert await attached(owner) == ALL and not any(name.endswith(".parquet") for name in files(s3, bucket))
-        monkeypatch.setattr(factory, "can_delete_own", lambda storage: False)  # 지우기 권한을 뺀 계정
+        monkeypatch.setattr(audit_archive, "can_delete_own", lambda storage: False)  # 지우기 권한을 뺀 계정
         assert await call("archive_quarters") == ((jobs.OK, 4, 0) if versions else (jobs.MISCONFIGURED, 0, 0))
         for name in ("RAW_BUCKET", "LAW_RAW_BUCKET", "LINEAGE_LAKE_BUCKET", "CHUNK_ARCHIVE_BUCKET"):
             with monkeypatch.context() as patch:
@@ -242,6 +242,38 @@ def test_a_store_that_lets_us_delete_is_refused(scenario, monkeypatch, versions)
                 await add_partition(owner, "auth_audit_log", name_of(OLD), start_of(OLD), start_of(NEXT))
                 assert await call("archive_quarters") == (jobs.MISCONFIGURED, 0, 0)
     scenario(work, lock=False, versions=versions)
+
+
+def test_a_folder_is_taken_only_when_this_account_cannot_delete_in_it(scenario, monkeypatch, tmp_path):
+    root = tmp_path / "audit"
+    (root / ".staging").mkdir(parents=True)
+    (root / ".rag-store").write_text("audit\n")
+    kept = lambda: sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and not p.name.startswith("."))  # noqa: E731
+
+    def denied(self, versions):  # 지우기를 막는 파일 서버. 폴더의 쓰기 권한을 빼면 새 파일도 못 써서 흉내 냄
+        raise StorageAccessError("not permitted", cause_name="PermissionError")
+
+    async def work(owner, call, s3, bucket, db):
+        monkeypatch.setenv("AUDIT_ARCHIVE_STORE", f"file://{root}")
+        for _ in range(2):
+            assert await call("archive_quarters") == (jobs.MISCONFIGURED, 0, 0) and kept() == []
+        assert await attached(owner) == ALL
+        monkeypatch.setattr(FolderStorage, "delete", denied)
+        with monkeypatch.context() as patch:
+            cut_at(patch, "before_upload")
+            assert await call("archive_quarters") == (jobs.FAILED, 0, 0)
+        assert await call("archive_quarters") == (jobs.OK, 4, 0) and await attached(owner) == KEPT
+        probes = [name for name in kept() if name.startswith("rag-delete-probe")]
+        assert len(probes) == 1 and len(kept()) == 5  # 여러 번 돌아도 확인용 파일은 하나
+        record = json.loads(await owner.fetchval(CHECKPOINT, f"auth_audit_log_{name_of(OLD)}"))
+        assert record["uri"] == f"store://audit/audit/{name_of(OLD)}.parquet" and record["locked_until"] is None
+        assert count_content(root / "audit" / name_of(OLD) / f"{record['version_id']}.parquet").sha256 == record["content_sha256"]
+        assert not list((root / ".staging").iterdir())
+        (root / ".rag-store").write_text("original\n")  # 다른 공간의 폴더
+        await owner.execute(f"DROP TABLE auth_audit_log_{name_of(OLD)}")
+        await add_partition(owner, "auth_audit_log", name_of(OLD), start_of(OLD), start_of(NEXT))
+        assert await call("archive_quarters") == (jobs.MISCONFIGURED, 0, 0)
+    scenario(work)
 
 
 def test_a_failing_store_leaves_everything_attached(scenario, monkeypatch, caplog):
