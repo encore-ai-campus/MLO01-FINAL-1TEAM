@@ -14,7 +14,8 @@
 --    department may be called PUBLIC or ALL_EMP: allowed_depts would change its meaning.
 -- 6. Rights of rag_app: change the state, the priority and the clause of a relation (never its ends, its source or its access values); add
 --    and change relation types and departments. INSERT on department is not in the table of the 14th reply (line 74), but a new TF
---    (05 scenario, line 150) needs it. Nobody gains DELETE.
+--    (05 scenario, line 150) needs it. Nobody gains DELETE. rag_pipeline also reads the role and the departments of an account: a company
+--    may hold an upload for review because of a conflict, and it must not be held because of a document the uploader cannot see.
 -- Release order: this increment, then PIPE (intake, workers, batch), then every application instance, then save settings. PIPE of an older
 -- release keeps running but does not start again (digest of the audit guard). An older application does not start on a stored
 -- feature_permissions, answer_texts or ontology_policy that uses a new item.
@@ -316,3 +317,4 @@ GRANT UPDATE (status, is_active, condition_json, clause_ref, approved_by, approv
 GRANT INSERT (relation_type, description, is_symmetric), UPDATE (description, is_symmetric, is_active) ON public.ontology_relation_type TO rag_app;
 GRANT INSERT (dept_code, default_name, layer_group, ad_group_name, mission_profile, focus_concept_ids),
       UPDATE (default_name, pack_labels_json, ad_group_name, mission_profile, focus_concept_ids, is_active) ON public.department TO rag_app;
+GRANT SELECT (role, dept_code, extra_depts) ON public.user_account TO rag_pipeline;

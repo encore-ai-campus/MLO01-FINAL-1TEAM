@@ -18,6 +18,7 @@ REVOKE UPDATE (status, is_active, condition_json, clause_ref, approved_by, appro
 REVOKE INSERT (relation_type, description, is_symmetric), UPDATE (description, is_symmetric, is_active) ON public.ontology_relation_type FROM rag_app;
 REVOKE INSERT (dept_code, default_name, layer_group, ad_group_name, mission_profile, focus_concept_ids),
       UPDATE (default_name, pack_labels_json, ad_group_name, mission_profile, focus_concept_ids, is_active) ON public.department FROM rag_app;
+REVOKE SELECT (role, dept_code, extra_depts) ON public.user_account FROM rag_pipeline;
 
 ALTER TABLE public.system_setting DROP CONSTRAINT IF EXISTS chk_system_setting_document_conflicts;
 DROP FUNCTION IF EXISTS public.fn_check_setting_document_conflicts(JSONB);
