@@ -1,7 +1,7 @@
 import pytest
 
 from rag_shared import tokenize
-from rag_shared.tokenize import ConceptTerm, current_dict_version, load_dictionary, tokenize_ko, tsv_source
+from rag_shared.tokenize import ConceptTerm, current_dict_version, load_dictionary, morphemes, tokenize_ko, tsv_source
 
 # 경계 계약 2.5 의 사전
 DICT_25 = [ConceptTerm(t) for t in ["지결", "영수증처리", "계약서 사전검토", "반차", "비용정산", "e-러닝"]]
@@ -88,3 +88,20 @@ def test_same_terms_and_version_do_not_rebuild_kiwi_but_a_changed_term_or_versio
     assert len(built) == 3 and tokenize_ko("근태 휴가 신청") == ["근태휴가", "신청"]
     load_dictionary([*DICT_25, ConceptTerm("근태휴가", ())], "t-2.6")
     assert len(built) == 4 and tokenize_ko("근태 휴가 신청") != ["근태휴가", "신청"]  # 옛 접기 패턴이 남지 않음
+
+
+# 기호가 든 용어: 빗금 · & · 쉼표 · 마침표, 기호뿐인 것, 품사 이름처럼 끝나는 것
+SYMBOL_TERMS = ("CI/CD", "R&D", "A/B 테스트", "결재/승인", "a/b/c", "1,000만원", "node.js", "//", "--", "…!", "/", "결재/", "/결재", "정산/NNG", "정산/NNP", "전자결재")
+
+
+def test_terms_with_symbols_load_and_do_not_hide_the_words_inside():
+    """하나씩도 한꺼번에도 올라가고, `morphemes` 는 용어가 없을 때와 똑같이 나눔(그 안의 낱말이 보임)."""
+    def parts():
+        return {term: [(m.form, m.tag) for m in morphemes(f"{term.lower()} 진행 현황")] for term in SYMBOL_TERMS}
+    load_dictionary([], "none")
+    plain = parts()
+    assert ("결재", "NNG") in plain["결재/승인"] and ("승인", "NNG") in plain["결재/승인"]
+    for terms in (*((term,) for term in SYMBOL_TERMS), SYMBOL_TERMS):
+        load_dictionary([ConceptTerm("정산", terms)], "symbols")  # 동의어로
+        assert parts() == plain, terms
+    assert [tokenize_ko(term) for term in ("CI/CD", "R&D", "a/b 테스트", "결재/승인", "//")] == [["cicd"], ["rd"], ["ab테스트"], ["결재승인"], []]  # 검색에서는 한 낱말
