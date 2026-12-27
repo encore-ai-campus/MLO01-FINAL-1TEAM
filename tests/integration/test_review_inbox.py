@@ -140,6 +140,37 @@ def test_the_line_says_what_waits_from_the_oldest(monkeypatch, capsys):
     asyncio.run(run())
 
 
+def test_pages_put_together_are_the_whole_list(monkeypatch, capsys):
+    """어느 거름 · 어느 크기로 나눠 받아도 이어 붙이면 전체와 같고, 건수는 어느 쪽에서나 보이는 것의 수."""
+    async def run():
+        async with inbox(monkeypatch, capsys) as (owner, _, ask):
+            await owner.execute("UPDATE review_task SET created_at = '2026-12-20 09:00:00+09'")  # 때가 같은 것끼리 번호로 가름
+            for actor in ("admin", "fin", "hr"):
+                for kind in (None, "feedback", "quarterly_overdue,doc_classify", "dict_candidate"):
+                    asked = {"kind": kind} if kind else {}
+                    whole = (await ask(actor, **asked)).json()
+                    assert whole["total"] == len(whole["tasks"]) and whole["next_cursor"] is None
+                    assert {task["kind"] for task in whole["tasks"]} <= set((kind or ",".join(SOURCES)).split(","))
+                    for size in (1, 2, 3):
+                        parts, cursor = [], None
+                        while True:
+                            page = (await ask(actor, limit=size, **asked, **({"cursor": cursor} if cursor else {}))).json()
+                            assert page["total"] == whole["total"] and len(page["tasks"]) <= size
+                            parts += page["tasks"]
+                            if (cursor := page["next_cursor"]) is None:
+                                break
+                        assert parts == whole["tasks"], (actor, kind, size)
+            all_kinds = (await ask("admin")).json()["tasks"]
+            assert len(all_kinds) > 4 and [task for task in all_kinds if task["kind"] == "feedback"] == (await ask("admin", kind="feedback")).json()["tasks"]
+            other = (await ask("admin", kind="feedback", limit=1)).json()["next_cursor"]
+            assert (await ask("admin", kind="feedback, feedback", limit=1, cursor=other)).status_code == 200
+            for wrong in ({"kind": "law_impact"}, {"kind": "feedback,"}, {"cursor": other}, {"cursor": "x"}, {"limit": 0}, {"limit": 10_000}, {"page": 1}):
+                r = await ask("admin", **wrong)
+                assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED"), wrong
+            assert (await ask("emp", kind="law_impact")).status_code == 403
+    asyncio.run(run())
+
+
 def test_a_hidden_task_leaves_no_trace(monkeypatch):
     """볼 수 없는 할 일이 있는 응답과 아예 없는 응답이 글자까지 같고, 문서를 A급으로 올리거나 부서를 옮기면 다음 조회부터 바뀜."""
     async def run():
@@ -165,11 +196,18 @@ def test_a_hidden_task_leaves_no_trace(monkeypatch):
 def test_who_may_open_the_list(monkeypatch):
     async def run():
         async with inbox(monkeypatch) as (owner, client, ask):
+            async def menu_is_the_door():
+                """화면이 메뉴를 보이는 사람은 403 이 아닌 사람."""
+                for actor in WHO:
+                    shown = (await ask(actor, "/api/v1/ui/context")).json()["workflow_capabilities"]["can_open_review_tasks"]
+                    assert shown == ((await ask(actor)).status_code != 403), actor
+            await menu_is_the_door()
             assert [(await ask(actor)).status_code for actor in ("emp", "newhire", "no_dept", "admin_blank")] == [403, 403, 503, 200]
             await save(client, "document_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ACTIONS}]}, 0)
             await save(client, "upload_review_permissions", {**DEFAULTS["upload_review_permissions"].model_dump(mode="json"), "rules": []}, 0)
             await save(client, "feature_permissions", feature_rules(("EMPLOYEE", "all", ["edit_dictionary"])).model_dump(mode="json"), 0)
             assert set(await listed(ask, "emp")) == {"ontology_candidate"}  # 사전만 맡은 사람
+            await menu_is_the_door()
             assert (await ask("fin")).status_code == 403
             # 한 종류라도 못 읽으면 빠진 목록이 아니라 오류
             await owner.execute("REVOKE SELECT ON answer_feedback FROM rag_app")

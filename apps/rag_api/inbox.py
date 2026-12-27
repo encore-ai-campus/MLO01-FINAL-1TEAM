@@ -6,11 +6,12 @@
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, get_args
+from typing import Annotated, Any, get_args
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
+from rag_api.contracts.common import PgText, csv_choices, page_cursor, page_key
 from rag_api.documents.admin.access import Access, manageable_docs
 from rag_api.documents.admin.common import OVERDUE_DOCS_SQL, WAITING_VERSIONS_SQL, _to_kst
 from rag_api.documents.admin.queries import reviewable
@@ -24,6 +25,7 @@ from rag_shared.knowledge_tasks import CONFLICT_PAIR, VERSION_PAIR
 from rag_shared.policy.features import Features
 from rag_shared.policy.permission import Action, decide
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy, FeedbackState
+from rag_shared.request_limits import page_size
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import HEAD_CHARS, split_header
 
@@ -43,6 +45,8 @@ class ReviewTask(BaseModel):
 
 class ReviewTaskList(BaseModel):
     tasks: list[ReviewTask]
+    total: int = Field(description="거름에 맞는, 이 사람에게 보이는 할 일의 수(모든 쪽)")
+    next_cursor: str | None
     trace_id: str
 
 
@@ -130,12 +134,36 @@ SOURCES: dict[str, Reader] = {
 NOT_YET = frozenset({"law_impact", "dept_recommend"})  # DB 는 받지만 넣는 코드가 아직 없는 종류
 
 
-async def list_tasks(pool, inbox: Inbox) -> ReviewTaskList:
-    """오래된 것부터."""
-    # shortcut: 쪽을 나누지 않고 모두 읽음, 한 사람의 할 일이 수천 건을 넘으면 종류마다 앞부분만
+class InboxQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Annotated[PgText, csv_choices(tuple(SOURCES))] | None = Field(default=None, description=f"{', '.join(SOURCES)} 중 쉼표로 구분한 목록. 없으면 모두")
+    limit: page_size("concept_candidate_limit")  # 사전 후보 · 규정 충돌 목록과 같은 회사 설정(request_limits)
+    cursor: PgText | None = None
+
+    @property
+    def kinds(self) -> list[str]:
+        """차례는 `SOURCES` 대로: 같은 종류를 다른 차례로 적어도 같은 쪽."""
+        return [kind for kind in SOURCES if self.kind is None or kind in self.kind.split(",")]
+
+    def page(self) -> str:
+        return f"review-tasks:{','.join(self.kinds)}"
+
+
+async def list_tasks(pool, inbox: Inbox, query: InboxQuery) -> ReviewTaskList:
+    """오래된 것부터. 건수까지 내려면 볼 수 있는지를 모두 봐야 하므로, 한 시점에 다 읽고 차례를 매긴 뒤 자름."""
+    after = page_key(query.cursor, query.page())
+    # shortcut: 쪽마다 모두 다시 읽음, 한 사람의 할 일이 수천 건을 넘으면 종류마다 앞부분만
     tasks: list[ReviewTask] = []
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        for kind, read in SOURCES.items():
-            tasks += await read(conn, inbox, kind)
-    tasks.sort(key=lambda task: (task.created_at, str(task.task_id)))
-    return ReviewTaskList(tasks=tasks, trace_id=inbox.who.trace_id)
+        for kind in query.kinds:
+            tasks += await SOURCES[kind](conn, inbox, kind)
+    tasks.sort(key=_place)
+    rest = [task for task in tasks if after is None or _place(task) > after]
+    page = rest[:query.limit]
+    cursor = page_cursor(query.page(), *_place(page[-1])) if len(rest) > len(page) else None
+    return ReviewTaskList(tasks=page, total=len(tasks), next_cursor=cursor, trace_id=inbox.who.trace_id)
+
+
+def _place(task: ReviewTask) -> tuple[datetime, UUID]:
+    return task.created_at, task.task_id

@@ -164,7 +164,7 @@ async def ask(app, recorder, actor, method, path, kw) -> dict:
         logs = await recorder.conn.fetch("SELECT action, actor_user_id::text AS actor, detail_json::text AS detail FROM auth_audit_log WHERE created_at = now() ORDER BY action, detail_json::text")
         body = plain(res.json()) if res.headers.get("content-type", "").startswith("application/json") else plain(res.text)
         if path.endswith("/ui/context"):
-            body = {name: value for name, value in body["workflow_capabilities"].items() if name != "features"}  # 옮긴 뒤에 생긴 칸. `test_feature_screens` 가 봄
+            body = {name: value for name, value in body["workflow_capabilities"].items() if name not in ("features", "can_open_review_tasks")}  # 옮긴 뒤에 생긴 칸. `test_feature_screens` · `test_review_inbox` 가 봄
         return {"status": res.status_code, "body": body, "sql": plain(compared(recorder.calls)), "audit": [[r["action"], r["actor"], plain(json.loads(r["detail"]))] for r in logs]}
     finally:
         await tr.rollback()
