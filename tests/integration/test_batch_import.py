@@ -374,10 +374,15 @@ def test_a_new_version_is_published_only_while_the_document_is_as_it_was_importe
         assert {name: got[f"{name}.md"][0] for name in names} == dict.fromkeys(names, "검수 대기") | {"그대로": "게시"}
         assert got["부서가 바뀐 글.md"][2] == "OPS(문서는 ENG)" and got["그대로.md"][2] == "ENG"
         rows = {r["doc_id"]: r for r in await b.owner.fetch(
-            "SELECT d.doc_id, d.dept_owner, d.allowed_depts, d.security_level, v.version_status, i.warnings FROM document d JOIN LATERAL"
+            "SELECT d.doc_id, d.dept_owner, d.allowed_depts, d.security_level, v.version_status, v.convert_warnings AS told, i.warnings, i.intake_id FROM document d JOIN LATERAL"
             " (SELECT * FROM document_version WHERE doc_id = d.doc_id ORDER BY created_at DESC LIMIT 1) v ON TRUE JOIN document_intake i ON i.intake_id = v.source_intake_id")}
         assert {name for name in names if rows[ids[name]]["version_status"] == "active"} == {"그대로"}
-        assert {name for name in names if "WARN:DEPT_OWNER_DIFF" in rows[ids[name]]["warnings"]} == {"부서가 바뀐 글", "소관만 바꿈"}
+        differs, changed = "WARN:DEPT_OWNER_DIFF", "WARN:CHANGED_SINCE_IMPORT"
+        why = {name: rows[ids[name]]["told"] for name in names}  # 검수 화면이 읽는 판의 경고
+        assert why == {"그대로": [], "넓힘": [changed], "등급을 올림": [changed], "부서가 바뀐 글": [differs], "되돌림": [changed], "소관만 바꿈": [differs, changed]}
+        assert {name: rows[ids[name]]["warnings"] for name in names} == why
+        job = await b.owner.fetchval("SELECT job_id FROM pipeline_job_result WHERE intake_id = $1", rows[ids["소관만 바꿈"]]["intake_id"])
+        assert (await PgIntake(b.c.s.pipe_pool).get(str(job))).warnings == [differs, changed]  # 접수와 판에 같은 코드가 있어도 한 번
         kept = {name: (rows[ids[name]]["dept_owner"], rows[ids[name]]["allowed_depts"], rows[ids[name]]["security_level"]) for name in names}  # 문서의 값은 그대로
         # 끈 부서가 이미 든 문서의 새 판은 그대로 들어감
         await b.owner.execute("UPDATE document SET allowed_depts = ARRAY['ENG', 'OPS'] WHERE doc_id = $1", ids["그대로"])

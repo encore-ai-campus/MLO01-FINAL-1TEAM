@@ -26,6 +26,7 @@ from rag_pipeline.auto_classify import Classified, Company, Term, classify, look
 from rag_pipeline.batch_files import CannotImport, ImportedText, SourceFile, find_files, folder_under, read_file, same_name_twice
 from rag_pipeline.batch_report import HELD, MOVED, PUBLISHED, REFUSED, SKIPPED, WAITS, WHY, Line, head, total
 from rag_pipeline.config import Config
+from rag_pipeline.convert.errors import CHANGED_SINCE_IMPORT, DEPT_OWNER_DIFF
 from rag_pipeline.document_lookup import pg_previous
 from rag_pipeline.intake_store import BATCH, PgIntake, Reservation
 from rag_pipeline.offboarding.accounts import account_number
@@ -120,10 +121,12 @@ def receipt_number(share: str, path: str, nth: int) -> uuid.UUID:
     return uuid.uuid5(uuid.NAMESPACE_URL, f"batch/{share}/{path}#{nth}")
 
 
-def _is_as_imported(document: Mapping[str, Any], dept: str | None) -> bool:
-    """문서가 이관해 게시한 그대로이고, 다시 분류해도 그 부서인지."""
-    depts = [dept]
-    return (document["dept_owner"], document["allowed_depts"], document["security_level"]) == (dept, depts, security_level({"allowed_depts": depts})) and document["is_newest"]
+def _why_review(document: Mapping[str, Any], dept: str | None) -> tuple[str, ...]:
+    """새 판을 바로 게시하지 않고 사람이 볼 까닭(판의 경고). 이관해 게시한 그대로이고 다시 분류해도 그 부서면 빔.
+    부서를 정하지 못한 것은 검수 사유(`judged.hold`)가 말하므로 넣지 않음."""
+    owner, depts = document["dept_owner"], [document["dept_owner"]]
+    is_kept = document["is_newest"] and (document["allowed_depts"], document["security_level"]) == (depts, security_level({"allowed_depts": depts}))
+    return (() if dept in (None, owner) else (DEPT_OWNER_DIFF,)) + (() if is_kept else (CHANGED_SINCE_IMPORT,))
 
 
 @dataclass
@@ -155,25 +158,24 @@ class Importer:
         if looks_top_secret(text.paper):
             raise CannotImport("극비로 보임. 등급을 정해 직접 올릴 것")
         judged = classify(text.paper, self.rules.company, self.rules.policy)
-        is_moved = document is not None and not _is_as_imported(document, judged.dept)
-        needs_review = any((judged.hold, is_moved, self._always_reviews(text)))
-        await self._take(text, earlier, await self._header(text, judged, document), needs_review)
+        why = _why_review(document, judged.dept) if document else ()
+        needs_review = any((judged.hold, why, self._always_reviews(text)))
+        await self._take(text, earlier, await self._header(text, judged, document, why), needs_review)
         outcome = PUBLISHED if not needs_review else HELD if judged.hold and document is None else WAITS
-        reason = " ".join(filter(None, (WHY.get(judged.hold), is_moved and MOVED, document and "(새 판)")))
+        reason = " ".join(filter(None, (WHY.get(judged.hold), why and MOVED, document and "(새 판)")))
         return Line(source.path, outcome, reason, judged, document and document["dept_owner"])
 
     def _always_reviews(self, text: ImportedText) -> bool:
         return not self.rules.policy.publish_clear or text.uploaded.source_format in self.rules.formats.review
 
-    async def _header(self, text: ImportedText, judged: Classified, document: Mapping[str, Any] | None) -> Header:
+    async def _header(self, text: ImportedText, judged: Classified, document: Mapping[str, Any] | None, why: tuple[str, ...]) -> Header:
         """새 문서는 분류한 값, 있는 문서의 새 판은 그 문서의 지금 값(사람이 정한 부서와 등급이 그대로 감)."""
         marks = {"classification_method": AUTO, "confidence_score": str(judged.confidence), "review_reason": judged.hold}
         today = {"effective_from": today_kst().isoformat()}  # 적재일(경계 계약 4.4)
         if document is None:
             return Header(True, self._new_document(text, judged) | today, marks)
         kept = await pg_previous(self.pool)(document["doc_id"])
-        return Header(False, today, {**kept, "security_level": document["security_level"], **marks},
-                      ("WARN:DEPT_OWNER_DIFF",) if judged.dept not in (None, document["dept_owner"]) else ())
+        return Header(False, today, {**kept, "security_level": document["security_level"], **marks}, why)
 
     async def _take(self, text: ImportedText, earlier: Earlier, header: Header, needs_review: bool) -> None:
         """업로드와 같은 검사를 지난 것만 접수함. 확인만 하는 때는 검사까지."""

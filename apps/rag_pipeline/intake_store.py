@@ -337,6 +337,6 @@ class PgIntake:
         return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
                    version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
-                   finished_at=_kst(row["finished_at"]), warnings=[*(row["warnings"] or []), *(row["convert_warnings"] or [])], trace_id=row["trace_id"],
+                   finished_at=_kst(row["finished_at"]), warnings=[*dict.fromkeys([*(row["warnings"] or []), *(row["convert_warnings"] or [])])], trace_id=row["trace_id"],
                    source_format=row["source_format"], reject_reason=reason,
                    replaces_doc_id=own_header(row["published_rule"], row["doc_lineage_key"]).get(REPLACES_KEY))
