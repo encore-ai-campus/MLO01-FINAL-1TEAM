@@ -21,8 +21,9 @@ from rag_shared.sql import Sql, render
 
 log = logging.getLogger(__name__)
 
-# 감사 액션 34종(경계 계약 1.3: init_v2.4.sql 주석의 28종 + 12-20 policy_update · ojt_update + 12-21 golden_export + 12-26 qa_answer
-# + 12-27 offboarding_purge: 사람이 퇴사자 폐기를 짚음 · original_mark: 사람이 원본이 저장소에 없다고 · 다시 있다고 적음).
+# 감사 액션 36종(경계 계약 1.3: init_v2.4.sql 주석의 28종 + 12-20 policy_update · ojt_update + 12-21 golden_export + 12-26 qa_answer
+# + 12-27 offboarding_purge: 사람이 퇴사자 폐기를 짚음 · original_mark: 사람이 원본이 저장소에 없다고 · 다시 있다고 적음
+# + 12-28 relation_update: 관계를 등록 · 고침 · 되살림 · dept_update: 부서를 만듦 · 고침 · 끔).
 # DB 에 CHECK 가 없어 앱이 거름
 AUDIT_ACTIONS = (
     "signup", "approve", "deactivate", "reactivate", "role_dept_change", "login", "acl_denied",
@@ -30,6 +31,7 @@ AUDIT_ACTIONS = (
     "doc_verify", "doc_extend", "doc_expire", "doc_reactivate", "doc_acl_update", "doc_acl_rollback", "doc_rollback",
     "review_revoke", "builder_publish", "pack_switch", "dict_update", "relation_type_update", "doc_view", "doc_upload",
     "audit_log_view", "golden_export", "policy_update", "ojt_update", "qa_answer", "offboarding_purge", "original_mark",
+    "relation_update", "dept_update",
 )
 # `acl_denied` 의 detail_json.reason(22차 회신 1-3, `account_expired` 는 23차 73줄)
 DENIAL_REASONS = ("dept_forbidden", "grade_a_denied", "not_found", "role_required", "header_unreadable", "account_expired")
