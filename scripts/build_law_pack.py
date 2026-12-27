@@ -14,6 +14,9 @@ import asyncpg
 import pack_writer
 from pack_writer import json_line, new_folder, vector_info
 
+from rag_pipeline.swap_gate import read_record, require_stored_model
+from rag_shared.embed_check import load_reference
+from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 from rag_shared.embedding import EMBED_DIM, embed_text
 from rag_shared.laws import NUMBERED_SQL, source_url
 
@@ -71,12 +74,25 @@ async def write_files(conn, root: Path) -> tuple[int, list[str]]:
 
 def write_manifest(root: Path, args: argparse.Namespace, inputs: list[str]) -> None:
     pack_writer.write_manifest(root, {"pack_id": args.pack_id, "version": args.version, "kind": "law"}, (LAWS, CHUNKS, VECTORS),
-                               vector_info(VECTORS, inputs, args.model, args.model_revision))
+                               vector_info(VECTORS, inputs, args.model, args.model_revision) | {"tokenizer_sha256": args.tokenizer_sha256})
+
+
+async def check_model(conn, model: str) -> str:
+    """벡터는 DB 의 것을 그대로 담으므로, 임베딩 모델을 바꾼 DB 면 그 모델의 이름과 기준이어야 함. 그 모델의 토크나이저 지문을 돌려줌."""
+    if (record := await read_record(conn)) is None:
+        return KURE_V3_TOKENIZER_SHA256
+    if record.in_progress:
+        raise SystemExit("임베딩 모델을 바꾸는 중입니다. 끝난 뒤 다시 돌려야 합니다")
+    await require_stored_model(conn, load_reference(os.environ.get("EMBED_REFERENCE_PATH", "")).digest)
+    if model != record.stored_model.name:
+        raise SystemExit(f"저장된 벡터의 모델은 {record.stored_model.name} 입니다. --model 을 맞춰야 합니다")
+    return record.stored_model.tokenizer_sha256
 
 
 async def build(args: argparse.Namespace) -> None:
     conn = await asyncpg.connect(os.environ["DATABASE_URL"], server_settings={"timezone": "Asia/Seoul"})
     try:
+        args.tokenizer_sha256 = await check_model(conn, args.model)
         count, inputs = await write_files(conn, args.folder)
     finally:
         await conn.close()
