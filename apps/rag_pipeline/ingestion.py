@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from starlette.datastructures import FormData
 
-from rag_pipeline.builder_upload import BUILDER, check_publishing, read_publishing
+from rag_pipeline.builder_upload import BUILDER, Rule, check_publishing, read_publishing
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.document_lookup import DocInfo, pg_lookup, pg_previous  # noqa: F401
 from rag_pipeline.intake_store import Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT, normalize_warning_codes
@@ -241,7 +241,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         })
         raise
     if publishing is not None:
-        await check_publishing(publishing, None if assign else meta["doc_id"], accepted_scope, who.view, request.app.state.lookup_doc,
+        await check_publishing(publishing, Rule(None if assign else meta["doc_id"], accepted_scope, who.view), request.app.state.lookup_doc,
                                lambda detail: _deny(request, ctx, {**detail, "mode": mode, "actor_role": ctx.role.lower()}))
     await enforce(request, ctx, "upload", tid)
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())

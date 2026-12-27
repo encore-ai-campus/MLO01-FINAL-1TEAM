@@ -27,7 +27,8 @@ async def versions_with_pay(conn) -> AsyncIterator[tuple[str, str, bool]]:
     after = UUID(int=0)
     while rows := await conn.fetch(NEXT_SQL, after, PAGE):
         for row in rows:
-            if mask_pii(body_of(row["raw_markdown"] or ""), ["salary"])[1]["salary"]:
+            _, counts = mask_pii(body_of(row["raw_markdown"] or ""), ["salary"])
+            if counts["salary"]:
                 yield row["doc_id"], row["doc_version"], bool(row["is_current"])
         after = rows[-1]["version_id"]
 

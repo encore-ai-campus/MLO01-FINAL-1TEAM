@@ -60,34 +60,44 @@ def read_publishing(form: FormData, max_sources: int) -> Publishing | None:
 
 def _open(view: Viewer, doc: DocInfo | None) -> bool:
     """근거 · 양식으로 쓸 수 있는 문서: 게시돼 있고(승인 전 초안은 등급과 상관없이 없는 것, 서비스 기획서 v2.0 42줄) 볼 수 있음."""
-    return doc is not None and doc.is_published and can_view(view, asdict(doc))
+    if doc is None or not doc.is_published:
+        return False
+    return can_view(view, asdict(doc))
 
 
-async def check_publishing(publishing: Publishing, doc_id: str | None, scope: Mapping[str, Any], view: Viewer, lookup: LookupDoc,
-                           deny: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
-    """`doc_id` 는 발행할 사규(서버가 매길 번호면 None), `scope` 는 그 등급과 허용 부서.
+@dataclass(frozen=True)
+class Rule:
+    """발행할 사규와 발행하는 사람이 볼 수 있는 범위."""
+    doc_id: str | None  # 서버가 매길 번호면 None
+    scope: Mapping[str, Any]  # 등급과 허용 부서
+    view: Viewer
+
+
+async def check_publishing(publishing: Publishing, rule: Rule, lookup: LookupDoc, deny: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
+    """근거와 대신할 양식을 봄.
     없는 문서와 못 보는 문서는 응답도 하는 일도 같음: 모두 찾아보고, 막은 것마다 `acl_denied` 를 남김(16차 92줄)."""
     named = tuple(dict.fromkeys((*publishing.source_doc_ids, *([publishing.replaces_doc_id] if publishing.replaces_doc_id else ()))))
     docs = {name: await lookup(name) for name in named}
-    if hidden := [name for name in named if not _open(view, docs[name])]:
+    if hidden := [name for name in named if not _open(rule.view, docs[name])]:
         for name in hidden:
             doc = docs[name]
             reason = denial_reason(doc.security_level) if doc is not None and doc.is_published else "not_found"
             await deny({"via": "builder_sources", "doc_id": name, "http_status": 404, "reason": reason})
         raise ApiError(404, "NOT_FOUND", "근거로 고른 문서를 찾을 수 없습니다.")
-    if wider := [name for name in publishing.source_doc_ids if not approval_scope_fits(scope, {"security_level": docs[name].security_level, "allowed_depts": list(docs[name].allowed_depts)})]:
+    if wider := [name for name in publishing.source_doc_ids if not approval_scope_fits(rule.scope, {"security_level": docs[name].security_level, "allowed_depts": list(docs[name].allowed_depts)})]:
         raise invalid([f"SCOPE_WIDER_THAN_SOURCE:{name}" for name in wider], "근거 문서를 볼 수 없는 사람에게 공개할 수 없습니다.")
     if publishing.replaces_doc_id is not None:
-        await _check_template(publishing.replaces_doc_id, docs[publishing.replaces_doc_id], doc_id, scope, view, lookup)
+        await _check_template(publishing.replaces_doc_id, docs[publishing.replaces_doc_id], rule, lookup)
 
 
-async def _check_template(name: str, template: DocInfo, doc_id: str | None, scope: Mapping[str, Any], view: Viewer, lookup: LookupDoc) -> None:
+async def _check_template(name: str, template: DocInfo, rule: Rule, lookup: LookupDoc) -> None:
     """A급 사규는 대신할 수 없음: 양식을 보는 사람에게 그 번호가 드러남."""
-    if template.doc_type != TEMPLATE or name == doc_id or withheld(scope["security_level"]):
+    is_template = template.doc_type == TEMPLATE and name != rule.doc_id
+    if not is_template or withheld(rule.scope["security_level"]):
         raise invalid([f"DATA:INVALID_VALUE:{REPLACES_KEY}"], "표준 양식만 대신할 수 있고, A급 사규는 양식을 대신할 수 없습니다.")
-    if template.replaced_by in (None, doc_id):
+    if template.replaced_by in (None, rule.doc_id):
         return
-    if _open(view, await lookup(template.replaced_by)):
+    if _open(rule.view, await lookup(template.replaced_by)):
         raise ApiError(409, "CONFLICT", "이미 다른 사규가 대신한 양식입니다.")
     # 대신한 사규를 볼 수 없으면 있다는 것도 알리지 않음(관리 상세도 null). 접수하고, 게시할 때 앞의 연결을 덮지 않음
 

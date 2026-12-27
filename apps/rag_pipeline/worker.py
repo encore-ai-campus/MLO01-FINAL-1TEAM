@@ -323,12 +323,11 @@ class Worker:
         plan_retries = PLAN_RETRIES if self.plan_retries is None else self.plan_retries
         for _ in range(plan_retries):
             state, prev, doc = await read_state(conn, job.lineage)
-            head = {}
             if prev is not None:
                 head, body = await latest_version(conn, job.lineage)
-                prev = replace(prev, embeddings=await reusable_embeddings(conn, state.current_version_id), latest_body=body)
-            p = process_document(source, prev, departments=departments, tok=self.tok, max_tokens=self.embed_max_tokens,
-                                 is_relinked=replaces is not None and replaces != head.get(REPLACES_KEY))
+                prev = replace(prev, embeddings=await reusable_embeddings(conn, state.current_version_id), latest_body=body,
+                               is_relinked=replaces is not None and replaces != head.get(REPLACES_KEY))
+            p = process_document(source, prev, departments=departments, tok=self.tok, max_tokens=self.embed_max_tokens)
             p = replace(p, meta={**p.meta, REPLACES_KEY: replaces})
             kind = p.branch.kind
             if kind == "failed":

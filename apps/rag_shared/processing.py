@@ -45,6 +45,7 @@ class Previous:
     other_live_paths: int = 0  # 이 원본 경로 말고 같은 문서 ID 를 가진 살아 있는 원본 경로 수
     embeddings: Mapping[str, Sequence[float]] = field(default_factory=dict)  # 직전 버전 청크의 임베딩 입력 글 → 벡터
     latest_body: str | None = None  # 가장 최근 버전의 저장된 본문(정제 · 가림을 마친 글). 가리는 규칙이 늘었는지 봄
+    is_relinked: bool = False  # 이번 원본이 머리말에 없는 연결(대신할 양식)을 새로 정함
 
 
 @dataclass(frozen=True)
@@ -85,13 +86,18 @@ def _is_same_content(prev: Previous, digest: str | None) -> bool:
     return digest is not None and digest == prev.latest_content_hash
 
 
-def _hides_more(prev: Previous | None, body: str, pii_types: Iterable[str]) -> bool:
+def _hides_more(prev: Previous, body: str, pii_types: Iterable[str]) -> bool:
     """내용은 같은데 가리는 규칙이 늘어, 지금 가리면 저장된 글보다 더 가려지는지. 다시 올리면 새 판이 되어야 남은 값이 현행에서 사라짐.
     정제나 다른 까닭으로 달라진 글은 아님: 저장된 글을 한 번 더 가린 것과 같을 때만."""
-    if prev is None or prev.latest_body is None:
+    if prev.latest_body is None:
         return False
     now = mask_pii(cleanse(body), pii_types)[0]
     return now != prev.latest_body and now == mask_pii(prev.latest_body, pii_types)[0]
+
+
+def _is_worth_a_version(prev: Previous, body: str, pii_types: Iterable[str]) -> bool:
+    """내용이 같아도 새 판으로 받을지."""
+    return prev.is_relinked or _hides_more(prev, body, pii_types)
 
 
 def decide_branch(source: Source, prev: Previous | None, *, errors: Sequence[str] = (), is_deleted: bool = False,
@@ -147,16 +153,16 @@ def plan_embeddings(chunks: Iterable[Chunk], prev: Mapping[str, Sequence[float]]
 
 def process_document(source: Source, prev: Previous | None, *, departments: Mapping[str, bool], tok: Tokenizer,
                      mask: bool = True, pii_types: Iterable[str] = DEFAULT_PII_TYPES, is_deleted: bool = False,
-                     path_doc_id_before: str | None = None, max_tokens: int = EMBED_MAX_TOKENS, is_relinked: bool = False) -> Processed:
+                     path_doc_id_before: str | None = None, max_tokens: int = EMBED_MAX_TOKENS) -> Processed:
     """B.1~B.5 를 잇습니다. 새 문서·버전 올림이면 청크와 임베딩 계획까지, 그 밖의 분기는 분기만 돌려줍니다.
-    같은 내용이라도 가리는 규칙이 늘었거나 머리말에 없는 연결이 달라졌으면(`is_relinked`) 새 판입니다.
+    같은 내용이라도 가리는 규칙이 늘었거나 연결이 달라졌으면 새 판입니다.
     `mask` 는 사내 문서·사규 빌더 경로에서만 참(데이터 팩·법령은 마스킹하지 않음, 경계 계약 5.5)."""
     meta = dict(source.meta)
     errors, warnings = ([], []) if is_deleted or not source.has_header else validate_source(meta, departments=departments)
     digest = content_hash(meta, source.body) if source.has_header and not errors else None  # 정제·마스킹 전 본문(5.2)
     branch = decide_branch(source, prev, errors=errors, is_deleted=is_deleted, path_doc_id_before=path_doc_id_before,
                            digest=digest)
-    if branch.kind == "skip" and not is_deleted and (is_relinked or (mask and _hides_more(prev, source.body, pii_types))):
+    if branch.kind == "skip" and not is_deleted and _is_worth_a_version(prev, source.body, pii_types if mask else ()):
         branch = Branch("version_up")
     if branch.kind not in ("new_doc", "version_up"):
         return Processed(branch, meta, digest, warnings=tuple(warnings))
