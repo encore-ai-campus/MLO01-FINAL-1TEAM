@@ -207,6 +207,12 @@ async def _answered(conn, deadline: float, doc_id: str) -> set:
     return answered
 
 
+def _seen_by_uploader(upload: Upload, other: Mapping[str, Any]) -> bool:
+    if upload.uploader_view is None:
+        return not department_only(other["security_level"])
+    return can_view(upload.uploader_view, other)
+
+
 async def _find(conn, upload: Upload, policy: DocumentConflicts, scale: Scale) -> Checked:
     deadline = scale.deadline
     async with conn.transaction(isolation="repeatable_read", readonly=True):
@@ -217,9 +223,8 @@ async def _find(conn, upload: Upload, policy: DocumentConflicts, scale: Scale) -
         answered = await _answered(conn, deadline, upload.doc_id)
     left = unanswered(await asyncio.to_thread(matches, upload.chunks, near, scale), answered)
     # 올린 사람이 볼 수 없는 문서 때문에 검수로 가면 그런 문서가 있다는 것을 알게 됨. 볼 수 있는 범위를 모르면 돌리지 않고, 전 직원에게 열린 문서부터 담음
-    view = upload.uploader_view
-    seen = {doc_id for doc_id in left if (can_view(view, others[doc_id]) if view else not department_only(others[doc_id]["security_level"]))}
-    hold = policy.on_upload == "hold" and view is not None and bool(seen)
+    seen = {doc_id for doc_id in left if _seen_by_uploader(upload, others[doc_id])}
+    hold = policy.on_upload == "hold" and bool(upload.uploader_view and seen)
     return Checked({doc_id: (str(others[doc_id]["current_version_id"]), some) for doc_id, some in best(left, seen).items()}, hold)
 
 
