@@ -295,7 +295,7 @@ RETENTION_TABLES = ("auth_audit_log", "answer_feedback")
 # 읽음. 경계는 세션 시간대로 글이 되므로 같은 세션에서 timestamptz 로 되돌림
 # shortcut: FROM MINVALUE · TO MAXVALUE 경계의 파티션은 통째로 빠짐(지금 DDL 에 없음), 그런 파티션을 만들면 함께 고침
 PARTITIONS_SQL = r"""
-SELECT bounds[1]::timestamptz AS lo, bounds[2]::timestamptz AS hi
+SELECT c.relname AS name, bounds[1]::timestamptz AS lo, bounds[2]::timestamptz AS hi
 FROM pg_catalog.pg_inherits i
 JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
 CROSS JOIN LATERAL regexp_match(pg_catalog.pg_get_expr(c.relpartbound, c.oid),
@@ -305,8 +305,17 @@ ORDER BY lo
 """
 
 
-async def partition_ranges(conn, table: str) -> list[tuple[datetime, datetime]]:
-    """허용 목록 표에 붙은 정규 범위 파티션마다 `[lo, hi)`(하한 순). 정규 파티션이 없으면 빈 목록."""
+async def _partitions(conn, table: str) -> list:
     if table not in RETENTION_TABLES:
         raise ValueError(f"보관 범위를 읽지 않는 표: {table}")
-    return [(row["lo"], row["hi"]) for row in await conn.fetch(PARTITIONS_SQL, f"public.{table}")]
+    return await conn.fetch(PARTITIONS_SQL, f"public.{table}")
+
+
+async def partition_ranges(conn, table: str) -> list[tuple[datetime, datetime]]:
+    """허용 목록 표에 붙은 정규 범위 파티션마다 `[lo, hi)`(하한 순). 정규 파티션이 없으면 빈 목록."""
+    return [(row["lo"], row["hi"]) for row in await _partitions(conn, table)]
+
+
+async def named_partitions(conn, table: str) -> list[tuple[str, datetime, datetime]]:
+    """`partition_ranges` 에 파티션의 이름까지."""
+    return [(row["name"], row["lo"], row["hi"]) for row in await _partitions(conn, table)]
