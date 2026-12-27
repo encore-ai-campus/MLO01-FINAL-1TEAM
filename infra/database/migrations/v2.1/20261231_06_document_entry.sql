@@ -6,7 +6,9 @@
 -- 3. CHECK constraints for three setting keys: original_reconcile, auto_classify, builder_limits. Same judgement as the models in
 --    rag_shared/policy_settings; test_system_setting_checks.py compares both on generated values. Every item is required.
 -- 4. document_version.convert_warnings also takes WARN:SALARY_HIDDEN:<count> (figures hidden as the pay of one person) and
---    WARN:SALARY_LEFT:<count> (sections that still show figures that look like pay). The other forms stay as in 20261226_01. The form is the one in
+--    WARN:SALARY_LEFT:<count> (sections that still show figures that look like pay), and for a new version of an imported document
+--    WARN:DEPT_OWNER_DIFF (the import now reads another department) and WARN:CHANGED_SINCE_IMPORT (a person changed the department or the
+--    level, or went back to an older version). The other forms stay as in 20261226_01. The form is the one in
 --    rag_pipeline/convert/errors.py; test_upload_format_checks.py compares both. A worker of this release that runs before this increment
 --    fails the documents that need such a warning.
 -- No table, column, row or grant on a table changes. The three check functions may be run by rag_app only.
@@ -115,7 +117,7 @@ ALTER TABLE public.document_version
              WHEN array_ndims(convert_warnings) <> 1 THEN false
              ELSE array_position(convert_warnings, NULL) IS NULL
                   AND strpos(array_to_string(convert_warnings, ''), chr(10)) = 0
-                  AND array_to_string(convert_warnings, chr(10)) || chr(10) ~ ('^(WARN:(CONVERT_('
+                  AND array_to_string(convert_warnings, chr(10)) || chr(10) ~ ('^(WARN:(DEPT_OWNER_DIFF|CHANGED_SINCE_IMPORT|CONVERT_('
                       'BULLET|CHART|COMMENT|EMBEDDED|FILLED_FIELD|FORMULA|HEADER_FOOTER|HEADING_IN_TABLE|HIDDEN|IMAGE|MARGIN_LINE|'
                       'NUMBER_SHAPE|OCR_LAYER|OVERLAP|PII_ACCOUNT_NUMBER|PII_CARD_NUMBER|PII_DRIVER_LICENSE_NUMBER|'
                       'PII_PASSPORT_NUMBER|PII_PHONE_NUMBER|PII_RESIDENT_REGISTRATION_NUMBER|PLACEHOLDER|ROTATED|RUBY|SMARTART|'

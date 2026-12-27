@@ -116,7 +116,7 @@ def test_only_the_third_rule_changes_for_an_answer_with_a_conflict():
     fourth = next(line for line in before if line.startswith("4. "))
     assert after[:first] == before[:first] and after[after.index(fourth):] == before[before.index(fourth):]
     rule = "\n".join(after[first:after.index(fourth)])
-    assert "우선 적용 기준" not in rule and "정해지지 않았다고 적혀 있으면" in rule and "`priority_rule`" in rule and "`regulations`" in rule
+    assert "부서 최신 세칙" not in rule and "두 근거를 모두 인용" in rule and "소속 부서를 보고 우선순위를 스스로 바꾸지 말고" in rule and "정해지지 않았다고 적혀 있으면" in rule and "`priority_rule`" in rule and "`regulations`" in rule
     assert "어느 쪽을 따를지 정해지지 않았습니다" in user
     assert _messages([for_llm(Pair((HR, FIN)), POLICY)], [ConversationTurn(role="user", content="앞")])[0]["content"] == system + prompt.MULTITURN_SYSTEM_APPENDIX
 

@@ -69,9 +69,9 @@ SYSTEM_PROMPT = """[SYSTEM PROMPT — QA_MODE_V2_2]
 
 # 3번 규칙은 충돌 쌍이 있는 답변에서만 갈아 끼움: 없는 답변의 글은 한 글자도 바뀌지 않음(QA 기준서 65줄의 "부서 최신 세칙 우선"은 회사 설정의 기본값이 됨)
 _CONFLICT_RULE = SYSTEM_PROMPT[SYSTEM_PROMPT.index("3. 전사 공통 규정"):SYSTEM_PROMPT.index("4. 선후행 협업 절차")]
-CONFLICT_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(_CONFLICT_RULE, """3. 서로 다른 두 규정의 충돌 시 처리:
-   - <CONFLICT_RULES>에 적힌 쌍마다 두 규정(`regulations`)의 기준을 **나란히 병기**하고, 어느 규정의 기준인지 문서명으로 밝히며 각각의 근거를 인용하세요.
-   - 이어서 `priority_rule`에 적힌 대로 안내하세요. 정해지지 않았다고 적혀 있으면 어느 쪽이 우선이라고 단정하지 마세요.
+CONFLICT_SYSTEM_PROMPT = SYSTEM_PROMPT.replace(_CONFLICT_RULE, """3. 서로 다른 두 규정의 충돌 시 처리 (이번 질문에 충돌 쌍이 있으므로 반드시 지키세요):
+   - <CONFLICT_RULES>의 `regulations`에 적힌 두 규정은 같은 일의 기준을 서로 다르게 정했습니다. 한쪽 기준만 답하지 말고, 먼저 두 규정의 기준을 문서명과 함께 **나란히 병기**하고 두 근거를 모두 인용하세요.
+   - 이어서 `priority_rule`에 적힌 것을 **우선 적용 기준**으로 안내하세요. 질문자의 소속 부서를 보고 우선순위를 스스로 바꾸지 말고, 정해지지 않았다고 적혀 있으면 어느 쪽이 우선이라고 단정하지 마세요.
 
 """)
 

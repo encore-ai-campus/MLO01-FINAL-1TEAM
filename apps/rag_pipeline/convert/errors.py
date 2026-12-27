@@ -45,7 +45,9 @@ NOTICES = frozenset((
     "UNREAD_PAGE",  # 글자를 읽지 못한 쪽
     "UNUSED_HEADING",  # 조문 제목으로 시작하지만 제목으로 쓰지 못한 줄
 ))
-NOTICE = re.compile(rf"WARN:(?:CONVERT_(?:{'|'.join(sorted(NOTICES))}):[1-9][0-9]*(?::p[0-9]+(?:-[0-9]+)?(?:,p[0-9]+(?:-[0-9]+)?)*)?|(?:{'|'.join(SALARY_NOTICES)}):[1-9][0-9]*)")  # 판에 남기는 경고 하나의 꼴. DB CHECK(20261231_06)와 같음
+DEPT_OWNER_DIFF, CHANGED_SINCE_IMPORT = "WARN:DEPT_OWNER_DIFF", "WARN:CHANGED_SINCE_IMPORT"
+IMPORT_NOTICES = (DEPT_OWNER_DIFF, CHANGED_SINCE_IMPORT)  # 이관한 문서의 새 판이 검수로 간 까닭: 다시 분류한 부서가 다름, 사람이 부서 · 등급을 바꿨거나 판을 되돌림
+NOTICE = re.compile(rf"WARN:(?:CONVERT_(?:{'|'.join(sorted(NOTICES))}):[1-9][0-9]*(?::p[0-9]+(?:-[0-9]+)?(?:,p[0-9]+(?:-[0-9]+)?)*)?|(?:{'|'.join(SALARY_NOTICES)}):[1-9][0-9]*)|{'|'.join(IMPORT_NOTICES)}")  # 판에 남기는 경고 하나의 꼴. DB CHECK(20261231_06)와 같음
 
 
 class ConvertError(Exception):
