@@ -500,8 +500,9 @@ class Worker:
         job.published = True
 
     async def _open_tasks(self, conn, job: Claimed, p: Processed, conflicts: conflict_check.Checked) -> None:
-        if job.outcome == "done":  # 새 판을 넣지 않고 끝난 작업(건너뜀 · 실패)에는 가리킬 판이 없음
-            await conflicts.open_tasks(conn, p.meta["doc_id"], uuid.UUID(p.version_id), p.meta["dept_owner"])
+        if job.outcome == "done" and conflicts.found:  # 새 판을 넣지 않고 끝난 작업(건너뜀 · 실패)에는 가리킬 판이 없음
+            owner = await conn.fetchval("SELECT dept_owner FROM document WHERE doc_id = $1", p.meta["doc_id"])  # 이관하며 보류한 문서는 머리말의 소관이 추천일 뿐임
+            await conflicts.open_tasks(conn, p.meta["doc_id"], uuid.UUID(p.version_id), owner)
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
         """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8)."""

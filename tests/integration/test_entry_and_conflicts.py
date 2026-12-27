@@ -86,4 +86,10 @@ def test_an_imported_document_is_compared_but_never_held_for_a_conflict(batch):
         await b.c.work()
         assert [d["version_status"] for d in await b.documents()] == ["active", "active"]
         assert await b.owner.fetchval("SELECT count(*) FROM review_task WHERE target_type = 'version_pair' AND status = 'pending'") == 1
+        # 보류한 문서의 후보는 추천한 부서가 아니라 보류한 부서의 할 일
+        await b.owner.execute("UPDATE document SET security_level = 'C', allowed_depts = ARRAY['ALL_EMP']")
+        b.put("개발/대외비/셋.md", rule.format("셋", "9,000원"))
+        assert (await b.apply())["개발/대외비/셋.md"][0] == "보류"
+        owners = await b.owner.fetch("SELECT target_dept_owner FROM review_task WHERE target_type = 'version_pair' ORDER BY created_at OFFSET 1")
+        assert owners and {r[0] for r in owners} == {"COMMON"}
     batch(steps)
