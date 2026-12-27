@@ -32,6 +32,7 @@ from rag_shared.policy_settings.model_gate import ModelGate
 from rag_shared.policy_settings.model_slot import ModelChoice
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.original_reconcile import OriginalReconcilePolicy
 from rag_shared.policy_settings.pack_gate import PackGate
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
@@ -114,6 +115,7 @@ class AppSettingsSnapshot:
     offboarding_purge: OffboardingPurge = DEFAULTS["offboarding_purge"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 작업
     candidate_extraction: CandidateExtractionPolicy = DEFAULTS["candidate_extraction"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 작업
     builder_limits: BuilderLimits = DEFAULTS["builder_limits"]  # 사규 빌더. 근거의 개수는 접수 앱도 봄
+    original_reconcile: OriginalReconcilePolicy = DEFAULTS["original_reconcile"]  # APP 은 목록 · 저장만, 쓰는 곳은 워커의 대조
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

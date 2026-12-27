@@ -41,6 +41,7 @@ from rag_pipeline.document_state import State, finished_versions, latest_version
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
 from rag_pipeline.job_setting import SETTING_INVALID, JobError, job_policy
 from rag_pipeline.original import Original, unpack
+from rag_pipeline.original_reconcile import watch_originals
 from rag_pipeline.publish import (MANUAL, PIPELINE, ChunkOwner, NewVersion, Review, insert_chunks, insert_document, insert_version,
                                   link_replaced, point_to_version, version_head)
 from rag_pipeline.reconcile import watch_reservations
@@ -590,7 +591,7 @@ async def main() -> None:
     cfg = Config.from_env()
     reject_retired_env()
     tok, embedder = load_embedder(cfg)
-    # 배경 루프 다섯(watch_archives · watch_reservations · watch_noncurrent_chunks · watch_dictionary · watch_counts) + take_over 여유 하나(DEFAULT_DB_POOL_MAX_SIZE).
+    # 배경 루프 여섯(watch_archives · watch_reservations · watch_originals · watch_noncurrent_chunks · watch_dictionary · watch_counts) + take_over 여유 하나(DEFAULT_DB_POOL_MAX_SIZE).
     pool = await asyncpg.create_pool(
         cfg.database_url,
         min_size=cfg.db_pool_min_size,
@@ -633,6 +634,7 @@ async def main() -> None:
                     s3_io_timeout_s=cfg.s3_io_timeout_s,
                 )
             ))
+            background.append(asyncio.create_task(watch_originals(pool, original_store, period_s=cfg.reconcile_period_s, timeout_s=cfg.s3_io_timeout_s)))
             background.append(asyncio.create_task(watch_noncurrent_chunks(pool, period_s=cfg.reconcile_period_s)))
             background.append(asyncio.create_task(watch_dictionary(pool)))
             background += start_metrics(pool, cfg)

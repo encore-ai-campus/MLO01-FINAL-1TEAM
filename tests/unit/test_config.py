@@ -259,7 +259,7 @@ def test_pipeline_operational_constants_env_and_validation(monkeypatch):
         defaults.s3_io_timeout_s, defaults.archive_io_timeout_s, defaults.auth_timeout_s, defaults.worker_poll_s,
         defaults.worker_plan_retries, defaults.worker_retry_delays_s, defaults.embed_batch_size,
         defaults.reconcile_period_s, defaults.reconcile_stale_minutes, defaults.sse_poll_s,
-    ) == (1, 6, 5.0, 15.0, 30.0, 10.0, 3.0, 1.0, 3, (10, 60, 300), 32, 300.0, 10, 1.0)
+    ) == (1, 7, 5.0, 15.0, 30.0, 10.0, 3.0, 1.0, 3, (10, 60, 300), 32, 300.0, 10, 1.0)
 
     overrides = {
         "PIPE_DB_POOL_MIN_SIZE": "2",

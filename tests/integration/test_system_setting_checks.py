@@ -253,6 +253,7 @@ BASES: dict[str, list] = {
     "candidate_extraction": [DEFAULTS["candidate_extraction"].model_dump(mode="json"), {"enabled": False, "open_limit": 1, "docs_per_night": 1, "retry_days": 0},
                              {"enabled": True, "open_limit": 100000, "docs_per_night": 1000, "retry_days": 3650}],
     "builder_limits": [_changed("builder_limits")],
+    "original_reconcile": [_changed("original_reconcile"), _changed("original_reconcile", close_removed=False, confirm_minutes=1440, max_removed=1000)],
     "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
                              {"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["unpublish"], "scope": "own_dept"}]}],
     "upload_review_permissions": [_work({})],  # 모든 칸이 한 번씩. 기본값은 바꾸지 않은 채로 `MUST_ACCEPT` 에
@@ -346,6 +347,8 @@ RELATED: dict[str, list] = {
         {"open_limit": 0}, {"open_limit": 100001}, {"docs_per_night": 0}, {"docs_per_night": 1001}, {"retry_days": -1}, {"retry_days": 3651}, {"open_limit": 500.0}, {"enabled": 1})],
     "builder_limits": [_changed("builder_limits", **{name: edge}) for name in DEFAULTS["builder_limits"].model_dump() for low, high in ((1, 200), (100, 200_000))
                        for edge in (low, low - 1, high, high + 1)],
+    "original_reconcile": [_changed("original_reconcile", **change) for change in (
+        *({"confirm_minutes": n} for n in (9, 10, 1440, 1441, 30.0)), *({"max_removed": n} for n in (0, 1, 1000, 1001, 5.0)), {"close_removed": 1}, {"close_removed": None})],
     "document_permissions": [
         {"rules": []}, {"rules": [_rule(), _rule()]},                                       # 똑같은 줄은 받음
         *({"rules": [_rule(), _rule(**change)]} for change in (

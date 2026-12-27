@@ -35,6 +35,7 @@ from rag_shared.policy_settings.model_gate import DEFAULT_MODEL_GATE, ModelGate
 from rag_shared.policy_settings.model_slot import NO_MODEL, ModelChoice
 from rag_shared.policy_settings.offboarding_purge import DEFAULT_OFFBOARDING_PURGE, OffboardingPurge
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.original_reconcile import DEFAULT_ORIGINAL_RECONCILE, OriginalReconcilePolicy
 from rag_shared.policy_settings.pack_gate import DEFAULT_PACK_GATE, PackGate
 from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
@@ -125,8 +126,9 @@ KEYS: dict[str, type[BaseModel]] = {
     "offboarding_purge": OffboardingPurge,
     "candidate_extraction": CandidateExtractionPolicy,
     "builder_limits": BuilderLimits,
+    "original_reconcile": OriginalReconcilePolicy,
 }
-# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · offboarding_purge · candidate_extraction 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
+# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · offboarding_purge · candidate_extraction · original_reconcile 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
 PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles", "builder_limits")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
@@ -157,6 +159,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "offboarding_purge": DEFAULT_OFFBOARDING_PURGE,
     "candidate_extraction": DEFAULT_CANDIDATE_EXTRACTION,
     "builder_limits": DEFAULT_BUILDER_LIMITS,
+    "original_reconcile": DEFAULT_ORIGINAL_RECONCILE,
 }
 
 

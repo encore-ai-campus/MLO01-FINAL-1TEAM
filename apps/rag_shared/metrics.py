@@ -90,7 +90,7 @@ MODEL_SKIPPED = _per_slot(Counter, "rag_model_skipped_total", "reason", [f"{role
 REFLECTED_SECONDS = _plain(Histogram, "rag_ingest_duration_seconds", buckets=REFLECTED)
 MASKED = _labelled(Counter, "rag_ingest_masked_items_total", "kind", LABELS)
 SLOT_WAIT_SECONDS = _plain(Histogram, "rag_ingest_embed_slot_wait_seconds", buckets=SLOT_WAIT)
-RECONCILE_FOUND = _labelled(Counter, "rag_reconcile_diff_total", "kind", ("reservation", "noncurrent_chunks", "archive"))
+RECONCILE_FOUND = _labelled(Counter, "rag_reconcile_diff_total", "kind", ("reservation", "noncurrent_chunks", "archive", "original_removed", "original_unregistered"))
 # DB 에서 읽은 수: 이름 → (지표, 라벨)
 _DB_COUNTS = {
     "queue": ("rag_ingest_queue_items", "status"),
@@ -100,6 +100,7 @@ _DB_COUNTS = {
     "pending_review": ("rag_documents_pending_review_items", None),
     "review_tasks": ("rag_review_tasks_pending_items", "type"),
     "inconsistent": ("rag_documents_consistency_errors", None),
+    "originals_held": ("rag_reconcile_held_items", None),  # 원본이 없는데 내리지 않고 사람을 기다리는 문서. 대조가 돈 적이 없으면 None
     "swap_s": ("rag_embedding_swap_stopped_seconds", None),  # 임베딩 모델을 바꾸느라 적재가 멈춘 지. 진행 중이 아니면 None
 }
 
