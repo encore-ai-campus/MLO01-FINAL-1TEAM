@@ -437,8 +437,9 @@ async def _execute(db, sql: str) -> None:
 
 
 async def go(parts: list[str], s3, raw: str) -> int:
-    lake, passwords = f"lineage-{uuid.uuid4().hex}", new_passwords()
-    s3.create_bucket(Bucket=lake)
+    lake, passwords = None if os.environ.get("E2E_LAKE") == "folder" else f"lineage-{uuid.uuid4().hex}", new_passwords()
+    if lake:
+        s3.create_bucket(Bucket=lake)
     async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=3) as pipe_pool, role_pool(db, "rag_app") as app_pool:
         await _prepare_both(db.owner)
         for role, option in (("rag_cdc", "REPLICATION"), ("rag_ops_writer", "")):

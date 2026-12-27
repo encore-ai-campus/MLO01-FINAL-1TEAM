@@ -7,6 +7,8 @@ PYTHONPATH=apps:scripts:tests:tests/integration python tests/streaming/e2e.py   
 PYTHONPATH=apps:scripts:tests:tests/integration python tests/streaming/e2e.py story rules  # 고른 것만
 ```
 
+레이크는 일회용 RustFS 의 버킷입니다. `E2E_LAKE=folder` 면 S3 열쇠 없이 폴더(볼륨 `lake`)에 쌓고, `E2E_COMPOSE=<파일>` 로 그 볼륨을 NFS 로 바꿀 수 있습니다.
+
 `long_snapshot` 은 감사 150만 줄을 넣어 디스크 4GB 와 5분을 더 쓰므로 이름을 적을 때만 돕니다.
 
 컨테이너는 `rag-stream-e2e` 라는 이름으로 뜨고 끝나면 볼륨까지 지워집니다. 메모리는 5GB 까지 씁니다.
