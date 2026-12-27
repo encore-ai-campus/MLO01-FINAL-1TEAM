@@ -38,6 +38,7 @@ SELECT (SELECT coalesce(extract(epoch FROM now() - min(created_at)), 0)::float8 
         WHERE job_status = 'processing' AND locked_at < now() - make_interval(mins => $1)) AS stuck,
        (SELECT count(*) FROM document WHERE is_admin_review_needed) AS pending_review,
        (SELECT (metadata_json->>'held')::int FROM pipeline_checkpoint WHERE pipeline_name = 'original-reconcile') AS originals_held,
+       (SELECT (metadata_json->>'unregistered')::int FROM pipeline_checkpoint WHERE pipeline_name = 'original-reconcile') AS originals_unknown,
        (SELECT extract(epoch FROM now() - (metadata_json->>'stopped_at')::timestamptz)::float8 FROM pipeline_checkpoint
         WHERE pipeline_name = 'embedding-swap' AND metadata_json->>'status' = ANY($2)) AS swap_s
 """

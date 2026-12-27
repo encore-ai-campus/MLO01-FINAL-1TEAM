@@ -1,9 +1,10 @@
 """밖에서 지워진 원본의 문서를 내릴지 정하는 규칙(`original_reconcile.judge`): 잘못 내리지 않는 쪽으로."""
 import uuid
+from dataclasses import replace
 
 import pytest
 
-from rag_pipeline.original_reconcile import Missing, Survey, _gone_version, judge
+from rag_pipeline.original_reconcile import Memory, Missing, Survey, _gone_version, judge
 from rag_shared.policy_settings.original_reconcile import DEFAULT_ORIGINAL_RECONCILE
 
 MINUTE = 60.0
@@ -70,6 +71,22 @@ def test_a_short_listing_counts_nothing_without_a_trace():
 def test_many_at_once_wait_for_a_person_even_with_markers(missing, compared, lately, changes, held):
     verdict = judge(look(*(gone(str(n), f"m{n}") for n in range(missing)), compared=compared, lately=lately), {}, policy(**changes), GAP)
     assert (len(verdict.close), len(verdict.held)) == ((0, missing) if held else (missing, 0))
+
+
+def test_an_original_newer_than_everything_in_the_store_waits_for_a_person():
+    late = replace(gone("a"), is_ahead=True)
+    verdict = judge(look(late, gone("b"), now=60 * MINUTE), {name: ["v1", 0.0, 55 * MINUTE] for name in "ab"}, policy(), GAP)
+    assert names(verdict.close) == ["b"] and verdict.held == (late,) and list(verdict.since) == ["b"]
+    marked = replace(gone("a", "m1"), is_ahead=True)
+    assert judge(look(marked), {}, policy(), GAP).close == (marked,)  # 표시는 지웠다는 흔적
+
+
+def test_a_document_brought_back_has_to_be_seen_with_its_original_first():
+    taken = replace(gone("a", "m1"), taken_at=100.0)
+    for alive, counted in (({}, 0), ({"a": 90.0}, 0), ({"a": 110.0}, 1)):
+        assert len(Memory({}, alive, {}).new_only(look(taken)).missing) == counted
+    seen = replace(look(taken, now=200.0), alive=("b",), returned=(("c", "v1"),))
+    assert Memory({}, {"a": 90.0, "gone": 1.0}, {}).alive_after(seen) == {"a": 90.0, "b": 200.0, "c": 200.0}
 
 
 def test_switched_off_it_only_counts():

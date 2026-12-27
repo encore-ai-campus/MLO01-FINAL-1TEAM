@@ -181,6 +181,7 @@ def test_a_document_of_two_versions_goes_down_and_can_be_written_again(on_both):
     async def go(c):
         doc_id, *others = await c.some(3)
         await c.publish("고친 규정이다.", doc_id, effective_to=(today_kst() + timedelta(days=90)).isoformat())
+        others += await c.some(1)
         await c.owner.execute("INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, status) VALUES ('quarterly_overdue', 'document', $1, 'FIN', 'pending')", doc_id)
         await c.setting(max_removed=1)
         c.remove(doc_id)
@@ -191,7 +192,7 @@ def test_a_document_of_two_versions_goes_down_and_can_be_written_again(on_both):
         assert await c.waiting() == 1 and await c.receipts() == before + 1
         assert await c.work() == 1
 
-        assert await c.state(doc_id) == DOWN and [await c.state(other) for other in others] == [UP, UP]
+        assert await c.state(doc_id) == DOWN and [await c.state(other) for other in others] == [UP] * 3
         v = await c.owner.fetchrow("SELECT version_status, effective_to, raw_markdown FROM document_version WHERE doc_id = $1 AND doc_version = 'v1.1'", doc_id)
         assert (v["version_status"], v["effective_to"]) == ("archived", today_kst()) and "고친 규정" in v["raw_markdown"]
         (actor, detail), = await c.audits()
@@ -228,6 +229,54 @@ def test_brought_back_by_an_administrator_it_stays_up_until_it_is_removed_again(
     on_both(go)
 
 
+def test_a_version_covered_by_a_marker_may_be_erased_after_the_document_is_brought_back(on_s3):
+    """버킷의 규칙이 표시 밑에 남은 판을 나중에 마저 지움. 다시 살린 문서는 관리자가 정한 대로 둠."""
+    async def go(c):
+        doc_id, *_ = await c.some(3)
+        c.remove(doc_id)
+        await c.cycle()
+        await c.work()
+        await c.reactivate(doc_id)
+        found = c.s.s3.list_object_versions(Bucket=c.s.raw, Prefix=doc_id)
+        for old in (*found["Versions"], *found["DeleteMarkers"]):
+            c.s.s3.delete_object(Bucket=c.s.raw, Key=old["Key"], VersionId=old["VersionId"])
+        assert (await c.wait_out())["held"] == 0
+        assert await c.work() == 0 and await c.state(doc_id) == UP and len(await c.audits()) == 1
+    on_s3(go)
+
+
+def test_a_store_older_than_the_database_takes_nothing_down(on_folder):
+    """옛 백업이 붙음: 백업 뒤에 올린 문서가 없는 것은 지운 것이 아님. 다른 문서가 올라오면 지운 것으로 셈."""
+    async def go(c):
+        *old, late = await c.some(4)
+        c.remove(late)
+        assert (await c.wait_out())["held"] == 1 and await c.waiting() == 0
+        await c.publish("그 뒤에 올린 규정이다.")
+        assert (await c.wait_out())["held"] == 0
+        assert await c.work() == 1 and await c.state(late) == DOWN and [await c.state(doc_id) for doc_id in old] == [UP] * 3
+    on_folder(go)
+
+
+def test_one_returned_original_that_is_not_the_same_does_not_stop_the_others(on_folder, caplog):
+    async def go(c):
+        wrong, right, *_ = sorted(await c.some(5))
+        c.remove(wrong)
+        c.remove(right)
+        await c.wait_out()
+        await c.work()
+        c.bring_back(wrong)
+        c.bring_back(right)
+        for path in c.folder(wrong).iterdir():
+            path.chmod(0o600)
+            path.write_text("다른 글", encoding="utf-8")
+        await c.cycle()
+        marked = await c.owner.fetch("SELECT doc_lineage_key FROM document_intake WHERE original_gone_at IS NOT NULL")
+        assert [r[0] for r in marked] == [wrong]
+    with caplog.at_level(logging.WARNING, logger=original_reconcile.log.name):
+        on_folder(go)
+    assert [r.event for r in caplog.records if r.event.startswith("original.return")] == ["original.return_failed", "original.returned"]
+
+
 def test_an_original_back_before_the_worker_looks_stays_up(on_both):
     async def go(c):
         doc_id, *_ = await c.some(3)
@@ -258,9 +307,11 @@ def test_the_wrong_place_takes_nothing_down_and_takes_nothing_in(on_folder, tmp_
             theirs.leave(name)
         seen = await c.wait_out(elsewhere["empty"])
         assert (seen["held"], seen["unregistered"]) == (3, 0) and (await read_counts(c.s.pipe_pool, stale_minutes=10, period_s=PERIOD))["originals_held"] == 3
+        assert (await read_counts(c.s.pipe_pool, stale_minutes=10, period_s=PERIOD))["originals_unknown"] == 0
         await c.owner.execute("DELETE FROM pipeline_checkpoint WHERE pipeline_name = 'original-reconcile'")
         seen = await c.wait_out(elsewhere["theirs"])
         assert (seen["held"], seen["unregistered"]) == (3, 5)
+        assert (await read_counts(c.s.pipe_pool, stale_minutes=10, period_s=PERIOD))["originals_unknown"] == 5
         assert await c.waiting() == 0 and await c.receipts() == before and [await c.state(doc_id) for doc_id in docs] == [UP] * 3
         (tmp_path / "empty" / ".rag-store").unlink()
         with pytest.raises(StorageError):
@@ -269,7 +320,7 @@ def test_the_wrong_place_takes_nothing_down_and_takes_nothing_in(on_folder, tmp_
     with caplog.at_level(logging.WARNING, logger=original_reconcile.log.name):
         on_folder(go)
     told = [r.getMessage() for r in caplog.records]
-    assert any("3개를 내리지 않고" in m for m in told) and any("접수되지 않은 원본 5개" in m for m in told)
+    assert [sum(text in m for m in told) for text in ("3개를 내리지 않고", "접수되지 않은 원본 5개")] == [2, 1]  # 수가 바뀐 주기에만
     assert not any("IT-" in m or "STD-" in m for m in told)  # 운영 로그에 문서 번호 없음
 
 
@@ -285,6 +336,18 @@ def test_the_command_lists_what_the_cycle_only_counts(on_folder, monkeypatch, ca
         out = capsys.readouterr().out
         assert f"{docs[1]} " in out and "흔적 없이 없음, 정한 시간이 될 때까지 기다림" in out and "접수되지 않은 원본: IT-FIN-900.md" in out
         assert await c.receipts() == before and await c.waiting() == 0 and await c.owner.fetchval("SELECT count(*) FROM pipeline_checkpoint") == 0
+        await c.setting(close_removed=False)
+        await c.wait_out()
+        for closing, told in ((False, "close_removed 가 꺼져 있어"), (True, "max_removed 를 올립니다")):
+            await c.setting(close_removed=closing)
+            if closing:
+                c.remove(docs[0])  # 견준 문서의 절반 이상
+            assert await original_reconcile.main() == 0 and told in capsys.readouterr().out
+
+        def slow(*_, **__):
+            raise TimeoutError
+        monkeypatch.setattr(original_reconcile, "survey", slow)
+        assert await original_reconcile.main() == 1 and "견주지 못함: TimeoutError" in capsys.readouterr().err
     on_folder(go)
 
 
