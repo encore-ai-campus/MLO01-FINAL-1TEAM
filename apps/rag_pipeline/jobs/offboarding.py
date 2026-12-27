@@ -38,6 +38,7 @@ STOP_BEFORE, START_AFTER = timedelta(minutes=10), timedelta(minutes=30)
 NIGHTLY, BY_HAND = "offboarding", "offboarding: account picked by hand"  # 감사의 사유 글
 READY_SQL = """
 SELECT to_regclass('public.offboarding_purge') IS NOT NULL
+   AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'public.document_intake'::regclass AND attname = 'original_gone_at' AND NOT attisdropped)
    AND bool_and(has_column_privilege('public.user_account', name, 'SELECT')) FROM unnest(ARRAY['login_id', 'email', 'employee_no']) AS name
 """
 
@@ -199,7 +200,7 @@ async def _open_places(conn, order: _Order, targets: Targets, values: Values) ->
 async def purge_offboarded(conn, tally, **asked) -> None:
     """`asked` 는 `arguments` 의 값. `done` 은 값을 지운 판과 접수의 수(`--dry-run` 이면 지울 것의 수), `remaining` 은 시간이 다 되어 보지 못한 수."""
     if not await conn.fetchval(READY_SQL):
-        raise JobConfigError("증분 20261229_01 과 user_account 의 칸 읽기 권한(rag-v2.4.26.prepare.sql)이 있어야 합니다")
+        raise JobConfigError("증분 20261227_11 · 20261229_01 과 user_account 의 칸 읽기 권한(rag-v2.4.31.prepare.sql)이 있어야 합니다")
     policy, now = await job_setting(conn, "offboarding_purge"), await conn.fetchval("SELECT now()")
     order = _Order(policy, now, asked["since"], asked["account"] or (), asked["by"], asked["nightly_at"], asked["dry_run"])
     chosen = await _choose(conn, order, await _enabled_since(conn, order))

@@ -7,14 +7,13 @@ undo_file="infra/database/proposals/v2.4/offboarding-purge.rollback.sql"
 catalog="
 SELECT conname, pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conname LIKE 'chk\_%offboarding\_purge%' ORDER BY conname;
 SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('fn_check_setting_offboarding_purge', 'fn_redact_offboarded_section', 'v21_guard_audit_action') ORDER BY proname;
-SELECT relowner, relacl FROM pg_class WHERE oid = 'public.offboarding_purge'::regclass;
-SELECT attname, attacl FROM pg_attribute WHERE attrelid = 'public.document_intake'::regclass AND attname = 'original_purged_at';"
+SELECT relowner, relacl FROM pg_class WHERE oid = 'public.offboarding_purge'::regclass;"
 
 # 1. Who may do what: rag_pipeline alone uses the table and never deletes, reads the three columns of an account and never the password,
-#    and changes one column of the intake ledger.
+#    and changes no column of the intake ledger but the one of 20261227_11.
 test "$(psql_fixture -c "SELECT string_agg(r || ':' || p, ',' ORDER BY r, p) FROM unnest(ARRAY['rag_app', 'rag_batch', 'rag_pipeline']) AS r, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS p WHERE has_table_privilege(r, 'public.offboarding_purge', p)")" = rag_pipeline:INSERT,rag_pipeline:SELECT,rag_pipeline:UPDATE
 test "$(psql_fixture -c "SELECT string_agg(attname, ',' ORDER BY attname) FROM pg_attribute WHERE attrelid = 'public.user_account'::regclass AND attnum > 0 AND NOT attisdropped AND has_column_privilege('rag_pipeline', attrelid, attnum, 'SELECT')")" = email,employee_no,login_id,status,user_id
-test "$(psql_fixture -c "SELECT string_agg(attname, ',') FROM pg_attribute WHERE attrelid = 'public.document_intake'::regclass AND attnum > 0 AND NOT attisdropped AND has_column_privilege('rag_pipeline', attrelid, attnum, 'UPDATE')")" = original_purged_at
+test "$(psql_fixture -c "SELECT string_agg(attname, ',') FROM pg_attribute WHERE attrelid = 'public.document_intake'::regclass AND attnum > 0 AND NOT attisdropped AND has_column_privilege('rag_pipeline', attrelid, attnum, 'UPDATE')")" = original_gone_at
 test "$(psql_fixture -c "SELECT prosecdef AND proowner = 'rag_db_migrator'::regrole AND proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND has_function_privilege('rag_pipeline', oid, 'EXECUTE') AND NOT has_function_privilege('rag_app', oid, 'EXECUTE') AND NOT has_function_privilege('rag_batch', oid, 'EXECUTE') FROM pg_proc WHERE proname = 'fn_redact_offboarded_section'")" = t
 
 # 2. The setting: the default and company values pass, every wrong value is a check violation. The heading path changes only in a version
@@ -87,8 +86,8 @@ $section$;
 ROLLBACK;
 SQL
 
-# 3. The migration stops when the account columns are not readable or the password is.
-for wrong in 'REVOKE SELECT (email) ON public.user_account FROM rag_pipeline|rag_pipeline must read login_id' 'GRANT SELECT (password_hash) ON public.user_account TO rag_pipeline|rag_pipeline must not read'; do
+# 3. The migration stops when the account columns are not readable, the password is, or the column of 20261227_11 is missing.
+for wrong in 'ALTER TABLE public.document_intake DROP COLUMN original_gone_at|requires document_intake.original_gone_at' 'REVOKE SELECT (email) ON public.user_account FROM rag_pipeline|rag_pipeline must read login_id' 'GRANT SELECT (password_hash) ON public.user_account TO rag_pipeline|rag_pipeline must not read'; do
     if output=$({ printf 'BEGIN;\n%s;\nSET LOCAL ROLE rag_db_migrator;\n' "${wrong%%|*}"; cat "$mig_file"; printf '\nROLLBACK;\n'; } | psql_fixture 2>&1); then
         echo "contract 20261229_01: accepted after: ${wrong%%|*}"
         exit 1
@@ -117,7 +116,7 @@ if grep -F marker_value_7c1d <<<"$output"; then
     exit 1
 fi
 
-# 5. Applied twice, and after the undo, everything is as before. The undo keeps the table and the column.
+# 5. Applied twice, and after the undo, everything is as before. The undo keeps the table.
 before=$(psql_fixture -c "$catalog")
 after=$({
     printf 'BEGIN;\nSET LOCAL ROLE rag_db_migrator;\nSET LOCAL search_path = pg_catalog, pg_temp;\n'
@@ -130,4 +129,4 @@ test "$after" = "$before"
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261229_01 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261229_01 offboarding_purge setting check, record table for rag_pipeline only, one ledger column, heading path of removed versions, audit of a picked account, account columns without the password, undo and apply again\n'
+printf 'PASS: 20261229_01 offboarding_purge setting check, record table for rag_pipeline only, the ledger as before, heading path of removed versions, audit of a picked account, account columns without the password, undo and apply again\n'

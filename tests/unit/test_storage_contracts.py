@@ -538,7 +538,7 @@ def test_archive_store_check_enforces_versioning(backend):
     ok_store, _ = _make_archive(backend, versioning=True)
     ok_store.check()
     bad_store, _ = _make_archive(backend, versioning=False)
-    with pytest.raises(RuntimeError, match="must have versioning enabled"):
+    with pytest.raises(RuntimeError, match="판 ID 를 주지 않습니다"):
         bad_store.check()
 
 

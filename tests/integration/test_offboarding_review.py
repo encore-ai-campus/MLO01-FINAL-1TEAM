@@ -17,7 +17,7 @@ ASK = f"## 제1조 (문의)\n{EMAIL}\n"
 
 
 async def untouched(k: Scene, doc_id: str) -> bool:
-    kept = [k.original(doc_id, i["object_version_id"]) is not None and i["original_purged_at"] is None for i in await k.intakes(doc_id)]
+    kept = [k.original(doc_id, i["object_version_id"]) is not None and i["original_gone_at"] is None for i in await k.intakes(doc_id)]
     return all(kept) and MARK not in (await k.current(doc_id))["raw_markdown"]
 
 
@@ -170,7 +170,7 @@ def test_an_original_that_is_not_in_the_store_is_not_called_removed(scene):
         k.originals = k.remover = S3Storage(k.s.s3, name)  # 저장소를 옮기는 중
         assert await k.purge() == (1, 0, 2) and await state(k) == "open"
         assert not await k.owner.fetchval("SELECT count(*) FROM doc_lineage_event WHERE stage = 'redacted'")
-        assert not [i for d in ("IT-FIN-801", "IT-FIN-802") for i in await k.intakes(d) if i["original_purged_at"]]
+        assert not [i for d in ("IT-FIN-801", "IT-FIN-802") for i in await k.intakes(d) if i["original_gone_at"]]
         k.originals = k.remover = old
         assert await k.purge() == (0, 2, 0) and await state(k) == "done" and await removed(k, "IT-FIN-801") and await removed(k, "IT-FIN-802")
     scene(go)

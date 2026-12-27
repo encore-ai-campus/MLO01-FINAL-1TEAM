@@ -1,7 +1,7 @@
 """퇴사자 폐기: 판(또는 판이 되지 않은 접수) 하나의 세 곳 — DB 의 글, 옛 조각 JSON, 원본 — 을 따로 보고, 한 곳에라도 값이 있으면 셋을 모두 처리.
 
 올릴 때 이미 가리거나 뺀 글이 있어 DB 에는 없고 원본에만 있는 것이 흔함. 차례는 DB → JSON → 원본이고, 끊기면 다음 실행이 폐기한 판의 남은 것을
-읽지 않고 지움. 원본은 지우기 앞에 `document_intake.original_purged_at` 을 찍음: 지운 뒤에 찍다 끊기면 그 문서의 다음 업로드가 건너뛰어짐.
+읽지 않고 지움. 원본은 지우기 앞에 `document_intake.original_gone_at` 을 찍음: 지운 뒤에 찍다 끊기면 그 문서의 다음 업로드가 건너뛰어짐.
 """
 import asyncio
 import json
@@ -22,12 +22,11 @@ from rag_shared.upload_formats import MARKDOWN
 # 바꾸며 글을 읽지 못한 것(변환 경고). 여기 든 값은 찾지 못하므로 건수로 알림. 그림은 뺌(경계 계약 5.5: 그림 안의 이름은 찾지 못함)
 UNREAD = frozenset(f"WARN:CONVERT_{name}" for name in (
     "COMMENT", "EMBEDDED", "FILLED_FIELD", "HEADER_FOOTER", "HIDDEN", "MARGIN_LINE", "OCR_LAYER", "PLACEHOLDER", "ROTATED", "UNREADABLE", "UNREAD_PAGE", "UNUSED_NOTE"))
-MARK_SQL = "UPDATE document_intake SET original_purged_at = coalesce(original_purged_at, now()) WHERE intake_id = $1"
+MARK_SQL = "UPDATE document_intake SET original_gone_at = coalesce(original_gone_at, now()) WHERE intake_id = $1"
 DONE_SQL = """
 INSERT INTO doc_lineage_event (doc_lineage_key, doc_id, version_id, intake_id, stage, outcome, metrics_json)
 SELECT $1::varchar, (SELECT doc_id FROM document WHERE doc_id = $2::varchar), $3, $4, 'redacted', 'ok', $5::jsonb
 """
-METRICS = json.dumps({"trigger": "offboarding", "original": True})  # 원본까지 지운 것만 여기에 옴
 
 
 class CannotPurge(Exception):
@@ -93,7 +92,7 @@ class Places:
             await self._remove_original(item)
         else:
             self.must_have_original(item, look)
-        await self._confirm(item)
+        await self._confirm(item, removed=look.original or look.unfinished)
 
     async def doubts(self, item: Item, look: Look, *, purged: bool) -> set[str]:
         """남은 글에 있는, 남의 이메일일 수도 있는 값."""
@@ -101,7 +100,7 @@ class Places:
 
     @staticmethod
     def must_have_original(item: Item, look: Look) -> None:
-        """지운 적이 없는데 저장소에 없음: 다른 저장소에 남았을 수 있어 끝난 것으로 보지 않음."""
+        """없다고 적지 않았는데 저장소에 없음: 다른 저장소에 남았을 수 있어 끝난 것으로 보지 않음."""
         if not look.original and not item.marked:
             raise CannotPurge("OPS:ORIGINAL_MISSING")
 
@@ -161,11 +160,12 @@ class Places:
         await self.conn.execute(MARK_SQL, item.intake_id)
         await asyncio.to_thread(self.original.remove, item.lineage, item.object_version_id, self.remover)
 
-    async def _confirm(self, item: Item) -> None:
+    async def _confirm(self, item: Item, *, removed: bool) -> None:
         """세 곳을 다시 읽어 없는 것을 본 뒤에만 끝난 것(경계 계약 5.5)."""
         if any((await self._in_database(item), await self._archived(item), await self._has_original(item))):
             raise CannotPurge("OPS:STILL_THERE")
-        await self.conn.execute(DONE_SQL, item.lineage, item.doc_id, item.version_id, item.intake_id, METRICS)
+        await self.conn.execute(DONE_SQL, item.lineage, item.doc_id, item.version_id, item.intake_id,
+                                json.dumps({"trigger": "offboarding", "original": removed}))
 
     def close(self) -> None:
         for store in filter(None, (self.original, self.archive, self.remover)):

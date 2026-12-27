@@ -138,7 +138,7 @@ def test_counting_is_inside_the_time_limit(scene, monkeypatch):
 def test_the_worker_starts_before_the_increment(scene):
     async def go(k: Scene):
         await k.publish("IT-FIN-801", CLEAN)
-        await k.owner.execute("ALTER TABLE document_intake DROP COLUMN original_purged_at")
+        await k.owner.execute("ALTER TABLE document_intake DROP COLUMN original_gone_at")
         await check_recent_originals(k.s.pipe_pool, OriginalStore(k.originals), timeout_s=10)
     scene(go)
 
@@ -183,7 +183,7 @@ def test_the_guide_undoes_a_wrong_pick_and_passes_a_lost_original(scene):
         lost = (await k.intakes("IT-FIN-801"))[0]
         k.s.s3.delete_object(Bucket=k.s.raw, Key="IT-FIN-801.md", VersionId=lost["object_version_id"])
         assert await k.pick(LEAVER) == (1, 0, 1) and await state(k) == "open"
-        await k.owner.execute(k.guide("잃은 원본", raw_id=(await k.current("IT-FIN-801"))["version_id"]))
+        await k.gone("IT-FIN-801")
         assert await k.purge() == (0, 0, 0) and await state(k) == "done"
         await k.owner.execute(k.guide("무르기", user_id=LEAVER))
         await k.publish("IT-FIN-802", ASK)

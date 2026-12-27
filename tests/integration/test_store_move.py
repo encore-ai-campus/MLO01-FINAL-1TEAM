@@ -18,8 +18,9 @@ from test_pipeline_worker import CountingEmbedder, doc
 from rag_pipeline import store_move, worker
 from rag_pipeline.config import Config
 from rag_pipeline.intake_store import Job, PgIntake, Reservation
-from rag_pipeline.storage import StorageTransientError, UploadReservation, archive_key, build_archive_store, build_law_raw_store, build_original_store
-from rag_pipeline.store_move import MoveError, check_recent_originals, move, with_places
+from rag_pipeline.storage import (StorageTransientError, StoredVersion, UploadReservation, archive_key, build_archive_store, build_law_raw_store,
+                                  build_original_store)
+from rag_pipeline.store_move import MoveError, check_recent_archives, check_recent_originals, mark_gone, move, with_places
 
 __all__ = ["tokenizer"]
 
@@ -41,6 +42,7 @@ class Company:
         original, archive = build_original_store(cfg), build_archive_store(cfg)
         async with role_pool(self.db, "rag_pipeline", max_size=2) as pool:
             await check_recent_originals(pool, original, timeout_s=10)
+            await check_recent_archives(pool, archive, timeout_s=10)
             yield pool, worker.Worker(pool, original, CountingEmbedder(), self.tokenizer, archive_store=archive)
 
     async def move(self, cfg: Config, urls: dict[str, str], **options) -> dict[str, int]:
@@ -50,8 +52,21 @@ class Company:
         finally:
             await conn.close()
 
+    async def gone(self, *documents: str, cfg: Config | None = None, **options) -> list[tuple[str, str]]:
+        conn = await asyncpg.connect(self.db.dsn("rag_pipeline"))
+        try:
+            return await mark_gone(conn, build_original_store(cfg or self.cfg), documents, **options)
+        finally:
+            await conn.close()
+
+    async def marked(self) -> list[str]:
+        return [r[0] for r in await self.db.owner.fetch("SELECT object_version_id FROM document_intake WHERE original_gone_at IS NOT NULL ORDER BY 1")]
+
     async def pins(self):
         return await self.db.owner.fetch("SELECT version_id, chunk_archive_uri, chunk_archive_version_id, chunk_archive_sha256 FROM document_version ORDER BY 1")
+
+    async def pins_of(self, doc_version: str):
+        return next(r for r in await self.pins() if r["version_id"] == self.rows[doc_version]["version_id"])
 
 
 @pytest.fixture
@@ -129,7 +144,7 @@ def test_move_to_folders_and_back(company):
         raw, archive = f"s3://{c.raw}", f"s3://{c.raw}-archive"
         assert await c.move(folder_cfg, {"original": raw, "archive": archive}) == {"original": 8, "archive": 1}
         back = build_original_store(c.cfg)
-        assert back.versions(DOC) == in_folder and len({v.place for v in back.storage.versions(f"{DOC}.md")}) == 2  # 새로 옮긴 것은 하나뿐
+        assert back.versions(DOC) == in_folder and sum(type(v) is not StoredVersion for v in back.storage.versions(f"{DOC}.md")) == 1  # 새로 옮긴 것은 하나뿐
         async with c.running(c.cfg) as (pool, task):
             await _publish(c, pool, task, c.cfg, 1)
             assert back.versions(DOC)[1:] == in_folder
@@ -145,7 +160,7 @@ def test_half_moved_store_does_not_start(company, monkeypatch):
         def broken(*args, **how):
             if len(copied) == 5:
                 raise StorageTransientError("끊김")
-            copied.append(args[2])
+            copied.append(args[2].key)
             return real(*args, **how)
         monkeypatch.setattr(store_move, "_copy", broken)
         with pytest.raises(StorageTransientError):
@@ -172,14 +187,15 @@ def test_between_buckets_and_what_is_missing(company, caplog):
         await owner.execute("DELETE FROM pipeline_job")
         gone = c.s3.list_object_versions(Bucket=c.raw, Prefix="IT-FIN-977.md")["Versions"][0]["VersionId"]
         c.s3.delete_object(Bucket=c.raw, Key="IT-FIN-977.md", VersionId=gone)
-        still_there, purged = build_original_store(c.cfg).versions(DOC)[-2:]  # 퇴사자 폐기로 지웠다고 적은 원본 둘. 하나는 지우지 못하고 남음
+        still_there, purged = build_original_store(c.cfg).versions(DOC)[-2:]  # 저장소에 없다고 적은 원본 둘. 하나는 남아 있음
         c.s3.delete_object(Bucket=c.raw, Key=f"{DOC}.md", VersionId=purged)
-        await owner.execute("UPDATE document_intake SET original_purged_at = now() WHERE object_version_id = ANY($1)", [still_there, purged])
+        await owner.execute("UPDATE document_intake SET original_gone_at = now() WHERE object_version_id = ANY($1)", [still_there, purged])
         with pytest.raises(MoveError, match=f"없는 것이 1개.*IT-FIN-977 {gone}"):
             await c.move(c.cfg, second)
         caplog.clear()
         assert await c.move(c.cfg, second, accept_missing=True) == {"original": 5}
         assert [r.args[1] for r in caplog.records if getattr(r, "event", "") == "store_move.purged_left"] == [1]
+        assert await c.marked() == sorted([still_there, purged, gone])
         new = build_original_store(with_places(c.cfg, second))
         assert new.versions(DOC) == [v for v in build_original_store(c.cfg).versions(DOC) if v != still_there] and new.storage.find(f"{DOC}.md", new.versions(DOC)[0]).media_type
         await owner.execute("UPDATE document_intake SET file_hash = $1 WHERE object_version_id = $2", "0" * 64, new.versions(DOC)[0])
@@ -206,6 +222,190 @@ def test_archives_that_differ_stop_before_anything_changes(company):
     company(check)
 
 
+def test_what_the_old_store_still_has_is_not_missing(company):
+    """되돌리기: 새 자리에서 잃었어도 옛 저장소에 남아 있으면 없다고 적지 않음."""
+    async def check(c: Company):
+        await c.move(c.cfg, {"original": c.folders["original"]})
+        cfg = with_places(c.cfg, {"original": c.folders["original"]})
+        storage = build_original_store(cfg).storage
+        storage.delete([storage.find(f"{DOC}.md")])
+        assert await c.move(cfg, {"original": f"s3://{c.raw}"}, accept_missing=True) == {"original": 6}
+        assert await c.marked() == [] and await _starts(c, c.cfg)
+    company(check)
+
+
+def test_the_operator_says_an_original_is_gone_and_later_finds_it(company):
+    async def check(c: Company):
+        store = build_original_store(c.cfg)
+        newest = store.versions(DOC)[0]
+        body, at = store.storage.read(f"{DOC}.md", newest), next(store.storage.versions(f"{DOC}.md"))
+        for documents, message in (((DOC,), "모두 있거나"), (("IT-NONE-1",), "접수 기록이 없습니다")):  # 있는 원본은 적지 않음
+            with pytest.raises(MoveError, match=message):
+                await c.gone(*documents)
+        c.s3.delete_object(Bucket=c.raw, Key=f"{DOC}.md", VersionId=newest)
+        with pytest.raises(RuntimeError, match=f"store_move gone {DOC}"):  # 막은 까닭과 할 일을 알려 줌
+            async with c.running(c.cfg):
+                pass
+        with pytest.raises(MoveError, match="접수 기록이"):  # 하나라도 틀리면 아무것도 적지 않음
+            await c.gone(DOC, "IT-NONE-1")
+        assert await c.marked() == []
+        assert await c.gone(DOC) == [(DOC, newest)] and await c.marked() == [newest]
+        with pytest.raises(MoveError, match="이미 없다고"):
+            await c.gone(DOC)
+        with pytest.raises(MoveError, match="저장소에 있는 것이 없습니다"):
+            await c.gone(DOC, found=True)
+        async with c.running(c.cfg) as (pool, task):
+            await _publish(c, pool, task, c.cfg, 0)  # 새 판이 건너뛰어지지 않음
+
+        store.storage.bring(at, b"other", hashlib.sha256(b"other").hexdigest())  # 다른 파일을 넣음
+        with pytest.raises(MoveError, match="해시와 다릅니다"):
+            await c.gone(DOC, found=True)
+        store.storage.delete([store.storage.find(f"{DOC}.md", newest)])
+        store.storage.bring(at, body, hashlib.sha256(body).hexdigest())
+        redacted = "UPDATE document_version SET pii_purged_at = {} WHERE source_intake_id = (SELECT intake_id FROM document_intake WHERE object_version_id = $1)"
+        await c.db.owner.execute(redacted.format("now()"), newest)
+        with pytest.raises(MoveError, match="퇴사자 폐기"):  # 지워야 할 원본을 다시 있는 것으로 돌리지 않음
+            await c.gone(DOC, found=True)
+        await c.db.owner.execute("ALTER TABLE document_version DISABLE TRIGGER USER")
+        await c.db.owner.execute(redacted.format("NULL"), newest)
+        await c.db.owner.execute("ALTER TABLE document_version ENABLE TRIGGER USER")
+        assert await c.gone(DOC, found=True) == [(DOC, newest)] and await c.marked() == []
+        async with c.running(c.cfg) as (pool, task):
+            assert store.versions(DOC)[1] == newest  # 찾은 판은 제 차례로 돌아옴
+            await _publish(c, pool, task, c.cfg, 1)
+    company(check)
+
+
+def test_an_unmounted_folder_is_not_a_lost_original(company):
+    async def check(c: Company):
+        await c.move(c.cfg, {"original": c.folders["original"]})
+        root = Path(c.folders["original"].removeprefix("file://"))
+        root.rename(root.with_name("unmounted"))
+        root.mkdir()
+        with pytest.raises(StorageTransientError):
+            await c.gone(DOC, cfg=with_places(c.cfg, {"original": c.folders["original"]}))
+        assert await c.marked() == []
+    company(check)
+
+
+def test_the_application_before_the_increment(company, monkeypatch, capsys):
+    """칸이 없는 DB(앱이 증분보다 먼저 배포됨): 워커가 뜨고 처리하고, 적는 명령만 증분을 먼저 넣으라고 함."""
+    async def check(c: Company):
+        await c.db.owner.execute("ALTER TABLE document_intake DROP COLUMN original_gone_at")
+        async with c.running(c.cfg) as (pool, task):
+            await _publish(c, pool, task, c.cfg, 0)
+        assert await c.move(c.cfg, {"original": c.folders["original"]}) == {"original": 8}
+        for name, value in {"DATABASE_URL": c.db.dsn("rag_pipeline"), "RAW_BUCKET": c.raw, "S3_ENDPOINT_URL": c.cfg.s3_endpoint_url}.items():
+            monkeypatch.setenv(name, value)
+        for arguments in (["gone", DOC], ["gone", "--found", DOC], ["--to", f"original={c.folders['original']}", "--accept-missing"]):
+            assert await store_move.main(arguments) == 2 and "증분 20261227_11 을 먼저" in capsys.readouterr().err
+    company(check)
+
+
+def test_one_lost_archive_does_not_stop_the_worker(company, caplog):
+    """보관본이 하나도 없으면 자리가 틀린 것이라 막고, 일부만 없으면 잃은 것이라 알리고 뜸."""
+    async def check(c: Company):
+        pin = await c.pins_of("v1.0")
+        key = archive_key(pin["version_id"])
+        other = next(r["version_id"] for r in await c.pins() if r["version_id"] != pin["version_id"])
+        assert not await _starts(c, with_places(c.cfg, {"archive": c.folders["archive"]}))  # 옮기지 않고 설정만 바꿈
+        ref = build_archive_store(c.cfg).put_once(other, b"{}", hashlib.sha256(b"{}").hexdigest())
+        await c.db.owner.execute("UPDATE document_version SET chunk_archive_uri = $2, chunk_archive_version_id = $3, chunk_archive_sha256 = $4 WHERE version_id = $1",
+                                 other, ref.uri, ref.version_id, hashlib.sha256(b"{}").hexdigest())
+        c.s3.delete_object(Bucket=c.raw + "-archive", Key=key, VersionId=pin["chunk_archive_version_id"])
+        caplog.clear()
+        assert await _starts(c, c.cfg)
+        assert [r.event for r in caplog.records if getattr(r, "code", "") == "DATA:ARCHIVE_MISSING"] == ["worker.archive_missing"]
+        c.s3.delete_object(Bucket=c.raw + "-archive", Key=archive_key(other), VersionId=ref.version_id)
+        assert not await _starts(c, c.cfg)
+        await c.db.owner.execute("UPDATE document_version SET chunk_archive_uri = NULL, chunk_archive_version_id = NULL, chunk_archive_sha256 = NULL")  # README 3절
+        assert await _starts(c, c.cfg)
+    company(check)
+
+
+async def _starts(c: Company, cfg: Config) -> bool:
+    try:
+        async with c.running(cfg):
+            return True
+    except RuntimeError:
+        return False
+
+
+def test_a_lost_original_can_be_accepted(company):
+    """최근 게시한 판의 원본 하나가 정말 없는 회사: 확인하고 옮기면 워커가 뜨고 그 문서의 새 판도 게시됨."""
+    async def check(c: Company):
+        newest = build_original_store(c.cfg).versions(DOC)[0]
+        c.s3.delete_object(Bucket=c.raw, Key=f"{DOC}.md", VersionId=newest)
+        assert not await _starts(c, c.cfg)
+        with pytest.raises(MoveError, match=newest):
+            await c.move(c.cfg, {"original": c.folders["original"]})
+        assert not await _starts(c, c.cfg)  # 확인하지 않은 것은 그대로 막음
+        assert await c.move(c.cfg, {"original": c.folders["original"]}, accept_missing=True) == {"original": 6}
+        cfg = with_places(c.cfg, {"original": c.folders["original"]})
+        async with c.running(cfg) as (pool, task):
+            await _publish(c, pool, task, cfg, 0)
+    company(check)
+
+
+def test_only_the_original_was_switched(company):
+    """원본과 보관본을 함께 옮기고 환경 변수는 원본만 바꾸면, 되돌리기가 `DATA:ARCHIVE_MISSING` 으로 끝나므로 뜨지 않음."""
+    async def check(c: Company):
+        await c.move(c.cfg, {"original": c.folders["original"], "archive": c.folders["archive"]})
+        assert not await _starts(c, with_places(c.cfg, {"original": c.folders["original"]}))
+        assert await _starts(c, with_places(c.cfg, {s: c.folders[s] for s in ("original", "archive")}))
+    company(check)
+
+
+def test_moving_stops_before_the_newest_document(company, monkeypatch):
+    """최근 판이 모두 앞 이름의 문서에 있고 옮기다 끊김: 문서도 오래된 것부터라 가장 최근 것이 빠지고 워커가 뜨지 않음."""
+    async def check(c: Company):
+        other, real = "IT-ZZZ-001", store_move._copy
+        async with c.running(c.cfg) as (pool, task):
+            await upload(pool, c.s3, c.raw, doc(other, title="다른 문서", start="2020-01-01", body="## 제1조 (기준)\n다른 문서의 글\n"), other)
+            await one(task, pool)
+            await asyncio.sleep(1.1)  # RustFS 의 시각은 초 단위로 견줌
+            for n in range(4):
+                await _publish(c, pool, task, c.cfg, n)
+        await c.db.owner.execute("UPDATE document_version SET created_at = created_at - interval '1 year' WHERE doc_id = $1", other)
+        copied = []
+
+        def broken(source, target, version, at):
+            if len({*copied, version.key}) == 2:
+                raise StorageTransientError("끊김")
+            copied.append(version.key)
+            return real(source, target, version, at)
+        monkeypatch.setattr(store_move, "_copy", broken)
+        with pytest.raises(StorageTransientError):
+            await c.move(c.cfg, {"original": c.folders["original"]})
+        assert set(copied) == {f"{other}.md"}
+        assert not await _starts(c, with_places(c.cfg, {"original": c.folders["original"]}))
+    company(check)
+
+
+def test_deleted_names_do_not_stop_the_move(company):
+    """보관 · 법령 버킷에 지운 표시가 붙은 이름이 있어도 끝까지 옮김. 표시 밑의 판도 고정돼 있으면 S3 에서는 읽히므로 옮김."""
+    async def check(c: Company):
+        low = (await c.pins_of("v1.0"))["version_id"]
+        for bucket, key in ((c.raw + "-archive", archive_key(uuid4())), (c.raw + "-archive", archive_key(low)), (c.raw + "-law", "law/a/1.json")):
+            if key != archive_key(low):
+                c.s3.put_object(Bucket=bucket, Key=key, Body=b"{}")
+            c.s3.delete_object(Bucket=bucket, Key=key)
+        assert await c.move(c.cfg, {"archive": c.folders["archive"], "law": c.folders["law"]}) == {"archive": 2, "law": 1}
+        pin = await c.pins_of("v1.0")
+        assert build_archive_store(with_places(c.cfg, {"archive": c.folders["archive"]})).storage.find(archive_key(low), pin["chunk_archive_version_id"])
+    company(check)
+
+
+def test_law_that_is_not_in_the_store_is_told(company):
+    async def check(c: Company):
+        for uri in (f"s3://{c.raw}-law/law/none/1.json", "store://law/law/none/2.json"):
+            await c.db.owner.execute("INSERT INTO data_sync_log (sync_kind, source_key, raw_uri, changed_count, status) VALUES ('law_sync', 'x', $1, 1, 'synced')", uri)
+        with pytest.raises(MoveError, match="없는 것이 2개.*law/none/1.json.*law/none/2.json"):
+            await c.move(c.cfg, {"law": c.folders["law"]})
+        assert await c.move(c.cfg, {"law": c.folders["law"]}, accept_missing=True) == {"law": 0}
+    company(check)
+
+
 def test_law_addresses_follow(company):
     async def check(c: Company):
         owner, key = c.db.owner, "law/LAW-API-001872/20261208-285279.json"
@@ -228,5 +428,8 @@ def test_command_line(monkeypatch, capsys):
     for wrong in ("audit=s3://x", "original", "lineage=file:///x"):  # 옮기지 않는 공간
         with pytest.raises(SystemExit):
             asyncio.run(store_move.main(["--to", wrong]))
+    for wrong in ([], ["gone"], ["--accept-missing", "gone", DOC], ["--to", "original=s3://new", "gone", DOC]):
+        with pytest.raises(SystemExit):
+            asyncio.run(store_move.main(wrong))
     monkeypatch.delenv("RAW_BUCKET")
     assert asyncio.run(store_move.main(["--to", "original=s3://new"])) == 1 and "옮기지 못함" in capsys.readouterr().err

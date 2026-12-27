@@ -12,11 +12,11 @@ OVERLAP = timedelta(days=1)
 _BUSY = "EXISTS (SELECT FROM pipeline_job j WHERE j.intake_id = i.intake_id)"
 _ITEMS = f"""
 SELECT v.created_at, v.version_id AS item_id, v.doc_id, i.doc_lineage_key AS lineage, v.version_id, v.pii_purged_at IS NOT NULL AS redacted, i.intake_id,
-       i.object_version_id, i.file_hash, i.original_purged_at IS NOT NULL AS marked
+       i.object_version_id, i.file_hash, i.original_gone_at IS NOT NULL AS marked
 FROM document_version v JOIN document_intake i ON i.intake_id = v.source_intake_id AND i.kind = 'ingest'
 UNION ALL
 SELECT i.created_at, i.intake_id, i.doc_lineage_key, i.doc_lineage_key, NULL, FALSE, i.intake_id, i.object_version_id, i.file_hash,
-       i.original_purged_at IS NOT NULL
+       i.original_gone_at IS NOT NULL
 FROM document_intake i
 WHERE i.kind = 'ingest' AND NOT EXISTS (SELECT FROM document_version v WHERE v.source_intake_id = i.intake_id) AND NOT {_BUSY}
 """
@@ -45,7 +45,7 @@ class Item:
     intake_id: UUID
     object_version_id: str | None
     file_hash: str | None
-    marked: bool  # 원본을 지웠다고 적음
+    marked: bool  # 원본이 저장소에 없다고 적음: 폐기로 지웠거나, 잃은 것을 사람이 확인함(store_move gone)
 
     @property
     def position(self) -> Position:

@@ -5,14 +5,14 @@
 -- 2. Table offboarding_purge, one row per account whose data is removed. The audit row that says the account was closed leaves the
 --    database with its quarter, so this table is what later nights read. It holds no e-mail address, employee number or login name:
 --    the job reads them from user_account each time. Only rag_pipeline reads and writes it, and nobody deletes a row.
--- 3. document_intake.original_purged_at: the original file of this intake was removed from the store. rag_pipeline may change this
---    column and no other: the intake stays a ledger.
+-- 3. The job marks an original it removes in document_intake.original_gone_at of 20261227_11, which must be there: every part of PIPE that
+--    expects an original in the store already looks at that column.
 -- 4. fn_redact_offboarded_section(): the two functions of 20261202_01 and 20261208_00 rewrite the document and the text of a chunk but
 --    not the heading path of a chunk, which repeats the headings of the document. Like them it works on a version already marked removed.
 -- 5. The audit guard takes offboarding_purge from rag_pipeline when it names who asked (actor) and whose data (target): the job writes it
 --    before it removes anything for an account that a person picked (--account). rag_app may not write it. Everything else stays.
 -- rag_pipeline must be able to read login_id, email and employee_no of user_account (17th reply, line 60), and must not be able to read
--- password_hash. Only an administrator can be sure to give that right: releases/rag-v2.4.26.prepare.sql.
+-- password_hash. Only an administrator can be sure to give that right: releases/rag-v2.4.31.prepare.sql.
 -- Release order: the prepare file, this increment, then every worker of PIPE, then the nightly job. A worker of an older release skips
 -- the next upload of a document whose original was removed.
 -- Undo: proposals/v2.4/offboarding-purge.rollback.sql. What was removed from documents and from the store does not come back.
@@ -22,15 +22,19 @@ DO $offboarding_contract$
 BEGIN
     IF EXISTS (
         SELECT FROM pg_catalog.pg_class
-        WHERE oid IN ('public.system_setting'::regclass, 'public.document_intake'::regclass, 'public.chunk'::regclass,
+        WHERE oid IN ('public.system_setting'::regclass, 'public.chunk'::regclass,
                       'public.chunk_history'::regclass, to_regclass('public.offboarding_purge'))
           AND relowner <> current_user::regrole
     ) THEN
-        RAISE EXCEPTION 'The offboarding purge requires system_setting, document_intake, chunk and chunk_history to be owned by the migration role';
+        RAISE EXCEPTION 'The offboarding purge requires system_setting, chunk and chunk_history to be owned by the migration role';
     END IF;
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_proc WHERE oid = 'public.v21_guard_audit_action()'::regprocedure
                      AND proowner = current_user::regrole AND NOT prosecdef) THEN
         RAISE EXCEPTION 'The migration role must own the audit guard';
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid = 'public.document_intake'::regclass
+                     AND attname = 'original_gone_at' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'The offboarding purge requires document_intake.original_gone_at (20261227_11)';
     END IF;
     IF NOT (has_column_privilege('rag_pipeline', 'public.user_account', 'login_id', 'SELECT')
             AND has_column_privilege('rag_pipeline', 'public.user_account', 'email', 'SELECT')
@@ -103,9 +107,6 @@ CREATE TABLE IF NOT EXISTS public.offboarding_purge (
 );
 REVOKE ALL ON public.offboarding_purge FROM PUBLIC, rag_app, rag_pipeline, rag_batch;
 GRANT SELECT, INSERT, UPDATE ON public.offboarding_purge TO rag_pipeline;
-
-ALTER TABLE public.document_intake ADD COLUMN IF NOT EXISTS original_purged_at TIMESTAMPTZ;
-GRANT UPDATE (original_purged_at) ON public.document_intake TO rag_pipeline;
 
 CREATE OR REPLACE FUNCTION public.v21_guard_audit_action() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $guard$

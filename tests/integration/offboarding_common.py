@@ -18,6 +18,7 @@ from rag_pipeline.jobs import offboarding
 from rag_pipeline.offboarding import embedding
 from rag_pipeline.storage import ArchiveStore, OriginalStore, S3Storage, StorageNotFoundError
 from rag_pipeline.storage.folder import FolderStorage
+from rag_pipeline.store_gone import mark_gone
 from rag_pipeline.store_places import PLACES
 from rag_shared.chunking import archive_json
 
@@ -59,6 +60,11 @@ class Scene:
             assert f"<{name}>" in sql
             sql = sql.replace(f"<{name}>", str(value))
         return sql
+
+    async def gone(self, *documents: str, found=False) -> None:
+        """`python -m rag_pipeline.store_move gone`."""
+        async with self.s.pipe_pool.acquire() as conn:
+            await mark_gone(conn, OriginalStore(self.originals), documents, found=found)
 
     # --- 사람 ----------------------------------------------------------------------------------------------
     async def person(self, user: UUID = LEAVER, *, email=EMAIL, number=NUMBER, login="leaver01", status="inactive"):

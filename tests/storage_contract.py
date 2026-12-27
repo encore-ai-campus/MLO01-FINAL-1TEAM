@@ -17,6 +17,7 @@ import pytest
 
 from rag_pipeline.storage import (
     ArchiveStore,
+    FolderStorage,
     LawRawStore,
     LineageLake,
     OriginalStore,
@@ -151,12 +152,16 @@ def test_scan_keeps_versions_of_one_name_together(place):
 def test_moved_versions_keep_their_id_time_and_order(place):
     """이관: 접수 원장의 판 ID 는 고칠 수 없으므로 어느 저장소로 옮겨도 그대로여야 함."""
     storage, key = place.open(), new_key()
-    needs(storage, "versions", "pins")
+    if not storage.supports("versions"):
+        if isinstance(storage, FolderStorage):  # S3 는 묻지 않고 받음. 이관 도구가 먼저 봄
+            with pytest.raises(StorageRequestError):
+                storage.bring(StoredVersion(key, "v", 1, datetime(2026, 12, 1, tzinfo=timezone.utc)), b"x", sha(b"x"))
+        pytest.skip("판이 쌓이지 않는 자리")
     old = [StoredVersion(key, version_id, 1, datetime(2026, 12, 1, 9, tzinfo=timezone.utc) + timedelta(microseconds=n))
            for n, version_id in enumerate(("v+1/a=", "0f8fad5b-d9cb-469f-a165-70867728950e", ".x@1"))]
     for n, version in enumerate(old):
         for _ in range(2):  # 끊긴 뒤 다시 해도 같음
-            assert put(storage, key, bytes([n]), keep=version) == version.version_id
+            storage.bring(version, bytes([n]), sha(bytes([n])))
     assert [(v.version_id, v.modified) for v in storage.versions(key)] == [(v.version_id, v.modified) for v in old[::-1]]
     assert [storage.read(key, v.version_id) for v in old] == [b"\0", b"\1", b"\2"] and storage.find(key, old[0].version_id).modified == old[0].modified
     new = put(storage, key, b"new", tag="intake-new")

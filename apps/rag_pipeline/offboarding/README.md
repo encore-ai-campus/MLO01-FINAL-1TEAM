@@ -36,13 +36,13 @@ WHERE '<raw_id>' = ANY(left_ids);
 
 ### 잃은 원본: 되찾을 수 없다고 확인한 문서
 
-```sql
-UPDATE document_intake SET original_purged_at = now()
-WHERE original_purged_at IS NULL
-  AND intake_id IN (SELECT source_intake_id FROM document_version WHERE version_id = '<raw_id>' UNION SELECT '<raw_id>'::uuid);
+SQL 이 아니라 명령입니다. 저장소에 정말 없는 판만 적고, 모두 있으면 거절합니다(`storage/README.md` 의 "원본을 잃었을 때").
+
+```
+python -m rag_pipeline.store_move gone <문서 번호>
 ```
 
-찍은 원본은 저장소에 없는 것이 맞는 것으로 봅니다. 다른 저장소에 남아 있어도 다시 지우지 않습니다.
+그 뒤로 폐기는 그 원본을 없는 것으로 보고 지나갑니다. DB 의 글에 값이 있으면 글은 가립니다. 나중에 찾아 `gone --found` 로 되돌리면 다음 폐기가 그 원본을 다시 읽고, 퇴사자의 값이 있으면 지웁니다. 폐기로 지운 것을 백업에서 되살려도 같습니다.
 
 ### 무르기: 잘못 짚은 계정
 

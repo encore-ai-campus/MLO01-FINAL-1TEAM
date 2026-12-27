@@ -24,7 +24,7 @@ class ArchiveStore:
     def check(self) -> None:
         self.storage.check()
         if not self.storage.supports("pins"):
-            raise RuntimeError(f"보관본 저장소 {self.storage.url} 가 판 ID 를 주지 않습니다. CHUNK_ARCHIVE_BUCKET must have versioning enabled")
+            raise RuntimeError(f"보관본 저장소 {self.storage.url} 가 판 ID 를 주지 않습니다(버킷이면 버전 관리를 켬)")
 
     def matches_uri(self, version_id: str | UUID, uri: str | None) -> bool:
         return same_place(uri, self.storage, "archive", archive_key(version_id))

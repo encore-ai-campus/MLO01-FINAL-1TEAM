@@ -95,12 +95,12 @@ def test_everything_of_a_person_who_left_is_removed_and_nothing_else(scene, monk
         await k.assert_searchable_as_it_reads()
         for doc_id in made["docs"]:
             for intake in await k.intakes(doc_id):
-                assert k.original(doc_id, intake["object_version_id"]) is None and intake["original_purged_at"] is not None
+                assert k.original(doc_id, intake["object_version_id"]) is None and intake["original_gone_at"] is not None
         assert list(k.archives.versions(f"content/{made['old']}.json")) == []
         assert await k.owner.fetchval("SELECT count(*) FROM document_version WHERE pii_purged_at IS NOT NULL AND chunk_archive_uri IS NULL") == 5
 
         now = await k.current("IT-FIN-703"), [(i["object_version_id"], k.original("IT-FIN-703", i["object_version_id"])) for i in await k.intakes("IT-FIN-703")]
-        assert now == before and now[1][0][1] and (await k.intakes("IT-FIN-703"))[0]["original_purged_at"] is None
+        assert now == before and now[1][0][1] and (await k.intakes("IT-FIN-703"))[0]["original_gone_at"] is None
 
         assert await k.redactions() == 5  # 판마다 한 줄. 판이 아닌 접수는 문서 이력에만
         events = await k.owner.fetch("SELECT doc_id, version_id, metrics_json::text AS m FROM doc_lineage_event WHERE stage = 'redacted' AND outcome = 'ok'")
@@ -205,7 +205,7 @@ def test_the_first_night_takes_nobody_and_a_switched_off_setting_forgets_its_sta
         day = await k.owner.fetchval("SELECT (now() - interval '41 days')::date::text")
         assert await k.purge("--since", day, "--dry-run") == (0, 1, 0)
         assert EMAIL in await k.everything() and await k.record() is None and await k.redactions() == 0
-        assert (await k.intakes("IT-FIN-701"))[0]["original_purged_at"] is None
+        assert (await k.intakes("IT-FIN-701"))[0]["original_gone_at"] is None
         assert await k.purge("--since", day) == (0, 1, 0) and EMAIL not in await k.everything()
     scene(go)
 
@@ -328,7 +328,7 @@ def test_a_killed_run_is_finished_by_the_next_one(scene, monkeypatch, where):
         assert (code, failed) == (0, 0) and (await k.record())["state"] == "done"
         assert EMAIL not in await k.everything() and list(k.archives.versions(f"content/{old['version_id']}.json")) == []
         first = (await k.intakes("IT-FIN-701"))[0]
-        assert k.original("IT-FIN-701", first["object_version_id"]) is None and first["original_purged_at"] and await k.redactions() == 1
+        assert k.original("IT-FIN-701", first["object_version_id"]) is None and first["original_gone_at"] and await k.redactions() == 1
     scene(go)
 
 
