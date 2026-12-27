@@ -22,6 +22,7 @@ from rag_pipeline.storage import (
     StorageNotFoundError,
     StorageRequestError,
     StorageTransientError,
+    StoredVersion,
     UploadReservation,
     VersionRef,
     build_archive_store,
@@ -76,6 +77,53 @@ def test_order_is_the_servers_time_then_the_name(original):
     assert OriginalStore(original).versions("IT-FIN-001") == ["c", "b", "a"]
 
 
+def test_a_clock_that_went_back_does_not_reorder(original):
+    """파일 서버의 시계가 뒤로 가도 나중에 올린 판이 새 판. 아니면 그 업로드가 `SKIP:SUPERSEDED` 로 건너뛰어짐."""
+    put(original, DOC, b"one", tag="first")
+    ahead = original.root / "IT-FIN-001/first.md"
+    os.utime(ahead, ns=(ahead.stat().st_mtime_ns + 600 * 10**9,) * 2)
+    for name in ("second", "third"):
+        put(original, DOC, name.encode(), tag=name)
+    assert OriginalStore(original).versions("IT-FIN-001") == ["third", "second", "first"]
+    times = [v.modified for v in original.versions(DOC)]
+    assert times[0] > times[1] > times[2]
+
+
+def test_links_inside_the_store_are_refused(original, archive, tmp_path):
+    """뿌리는 링크여도 되고, 그 안의 링크는 따라가지 않음."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "v.md").write_bytes(b"secret")
+    (original.root / "IT-FIN-002").symlink_to(outside)
+    (original.root / "batch").symlink_to(outside)
+    (original.root / "IT-FIN-003").mkdir()
+    (original.root / "IT-FIN-003/v.md").symlink_to(outside / "v.md")
+    version = StoredVersion("IT-FIN-002.md", "v", 6, datetime.now(timezone.utc))
+    for call in (lambda: original.read("IT-FIN-002.md", "v"), lambda: original.find("IT-FIN-003.md", "v"), lambda: list(original.versions("IT-FIN-002.md")),
+                 lambda: list(original.versions("IT-FIN-003.md")), lambda: put(original, "IT-FIN-002.md", b"new", tag="w"), lambda: put(original, "batch/a.md", b"new", tag="w"),
+                 lambda: original.delete([version]), lambda: list(original.scan())):
+        with pytest.raises(StorageRequestError) as caught:
+            call()
+        assert storage_error_name(caught.value) == "ELOOP"
+    assert _files(outside) == {"v.md"} and [p.name for p in outside.iterdir()] == ["v.md"]
+    (tmp_path / "link").symlink_to(archive.root)
+    linked = FolderStorage(tmp_path / "link", "archive", versioned=False)
+    linked.check()
+    assert put(linked, "content/a.json", b"{}", create_once=True) and archive.read("content/a.json") == b"{}"
+
+
+def test_what_a_nas_adds_is_not_a_version(original, archive):
+    put(original, DOC, b"one", tag="i")
+    put(archive, "content/v-1.json", b"{}", create_once=True)
+    for root, folder in ((original.root, "IT-FIN-001"), (archive.root, "content")):
+        for name in ("@eaDir/thumb.jpg", "#recycle/old.md", "desktop.ini", "Thumbs.db", "~$lock.md", f"{folder}/@eaDir/i.md@SynoEAStream", f"{folder}/desktop.ini", f"{folder}/Thumbs.db"):
+            (root / name).parent.mkdir(exist_ok=True)
+            (root / name).write_bytes(b"x")
+    (original.root / "notes.txt").write_bytes(b"x")  # 판은 이름마다의 폴더 안에만 있음
+    assert [(v.key, v.version_id) for v in original.scan()] == [(DOC, "i")] == [(v.key, v.version_id) for v in original.versions(DOC)]
+    assert [v.key for v in archive.scan()] == ["content/v-1.json"] == [v.key for v in archive.scan(with_leftovers=True)]
+
+
 @pytest.mark.parametrize("key", ["", "/etc/passwd", "../x.md", "a/../b.md", "a//b.md", ".staging/x.md", "a/.x.md", "a\0.md"])
 def test_names_cannot_leave_the_folder(original, archive, key):
     for storage in (original, archive):
@@ -100,7 +148,7 @@ def test_changed_content_is_noticed(original, archive):
     (archive.root / "content/v-1.json").write_bytes(b"[]")
     with pytest.raises(StorageContentError):
         OriginalStore(original).read_version(ref, sha(b"one"))
-    with pytest.raises(StorageNotFoundError):  # 판 ID 가 내용의 해시라 그 판이 없어진 것
+    with pytest.raises(StorageContentError):  # 없어진 것과 다름(저장소 독립 계획 2.1)
         ArchiveStore(archive).read_pinned(pin, sha(b"{}"))
 
 
@@ -192,6 +240,8 @@ def test_listed_but_not_found_is_a_late_cache_not_missing(original, archive, mon
 
 def test_check_is_repeatable_and_leaves_one_file(original):
     original.check(), original.check()
+    (original.root / ".rag-store").write_text("original\n시험 설치 · 담당이 바뀜\n", encoding="utf-8")  # 둘째 줄부터는 메모
+    original.check()
     assert _files(original.root) == {".rag-store", ".rag-probe"} and list(original.scan()) == []
 
 

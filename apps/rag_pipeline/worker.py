@@ -58,7 +58,7 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
-from rag_pipeline.store_move import check_recent_originals
+from rag_pipeline.store_move import check_recent_archives, check_recent_originals
 from rag_pipeline.worker_metrics import start_metrics
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs, metrics
@@ -179,14 +179,29 @@ async def reusable_embeddings(conn, version_id) -> dict[str, list[float]]:
             json.loads(r["e"]) for r in rows}
 
 
-async def _finished_versions(conn, lineage: str) -> list[str]:
-    """같은 계보에서 이미 끝난(done · skipped) 원본 판 ID 목록."""
+@dataclass(frozen=True)
+class Finished:
+    """같은 계보에서 이미 끝난(done · skipped) 원본 판."""
+    version_id: str
+    purged: bool  # 퇴사자 폐기가 지웠거나 사람이 없다고 확인한 원본: 저장소의 목록에 없는 것이 맞음
+    accepted_at: datetime
+
+    def newer_than(self, job: Claimed, order: Sequence[str]) -> bool:
+        """이 작업의 판보다 새 판인가. 차례는 저장소의 것이고, 지운 원본은 저장소에 차례가 없어 접수한 차례로 봄. 그 밖에 목록에 없는 것은 목록을 읽은 뒤 올라온 판."""
+        if self.version_id in order:
+            return job.object_version not in order or order.index(self.version_id) < order.index(job.object_version)
+        return not self.purged or job.accepted_at is None or self.accepted_at > job.accepted_at
+
+
+async def _finished_versions(conn, lineage: str) -> list[Finished]:
+    # original_gone_at 은 칸이 없는 DB(증분 20261227_11 전)에서도 NULL 로 읽힘
     rows = await conn.fetch(
-        "SELECT i.object_version_id FROM pipeline_job_result r JOIN document_intake i ON i.intake_id = r.intake_id"
+        "SELECT i.object_version_id, to_jsonb(i) ->> 'original_gone_at' IS NOT NULL AS purged, i.created_at AS accepted_at"
+        " FROM pipeline_job_result r JOIN document_intake i ON i.intake_id = r.intake_id"
         " WHERE r.doc_lineage_key = $1 AND r.outcome IN ('done', 'skipped')",
         lineage,
     )
-    return [r["object_version_id"] for r in rows]
+    return [Finished(r["object_version_id"], r["purged"], r["accepted_at"]) for r in rows]
 
 
 def _embed_code(e: Exception) -> str:
@@ -439,7 +454,8 @@ class Worker:
         if job.object_version not in order:
             raise JobError("TEMP:STORE_READ")
         listed = set(order)
-        missing_done = list(dict.fromkeys(v for v in await _finished_versions(conn, job.lineage) if v and v not in listed))
+        missing_done = list(dict.fromkeys(f.version_id for f in await _finished_versions(conn, job.lineage)
+                                          if f.version_id and f.version_id not in listed and not f.purged))
         for version_id in missing_done:
             try:
                 exists = await asyncio.to_thread(self.original_store.has_version, job.lineage, version_id)
@@ -527,12 +543,11 @@ class Worker:
         job.published = True
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
-        """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8). 목록을 읽은 뒤 올라온 판(목록에 없음)도 새 판."""
-        done = await _finished_versions(conn, job.lineage)
-        mine = order.index(job.object_version) if job.object_version in order else len(order)
-        superseding = [vid for vid in done if vid not in order or order.index(vid) < mine]
+        """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8)."""
+        superseding = [f.version_id for f in await _finished_versions(conn, job.lineage) if f.newer_than(job, order)]
         if not superseding:
             return False
+        mine = order.index(job.object_version) if job.object_version in order else len(order)
         prior = min(superseding, key=lambda vid: (-1, vid) if vid not in order else (order.index(vid), vid))
         mine_pos = mine if job.object_version in order else "missing"
         prior_pos = order.index(prior) if prior in order else "missing"
@@ -646,6 +661,7 @@ async def main() -> None:
             await check_recent_originals(pool, original_store, timeout_s=cfg.s3_io_timeout_s)
             if archive_store is not None:
                 await check_store(archive_store, timeout_s=cfg.archive_io_timeout_s)
+                await check_recent_archives(pool, archive_store, timeout_s=cfg.archive_io_timeout_s)
                 background.append(asyncio.create_task(
                     watch_archives(
                         pool,
