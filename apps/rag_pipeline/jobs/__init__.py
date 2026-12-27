@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 import asyncpg
 
+from rag_pipeline.config import Config
 from rag_shared.policy_settings import read_policy
 
 log = logging.getLogger(__name__)
@@ -21,6 +22,16 @@ async def job_setting(conn, key: str):
         return await read_policy(conn, key)
     except ValueError:
         raise JobConfigError(f"{key} 설정 값이 틀립니다") from None
+
+
+def job_config() -> Config:
+    """저장소를 쓰는 작업의 환경 변수."""
+    try:
+        return Config.from_env()
+    except KeyError as e:
+        raise JobConfigError(f"{e.args[0]} 이 없습니다") from None
+    except ValueError as e:
+        raise JobConfigError(str(e)) from None
 
 
 def job_lock(name: str) -> str:

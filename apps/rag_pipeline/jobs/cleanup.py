@@ -86,10 +86,14 @@ async def purge_rate_counters(conn, tally) -> None:
     tally.done = await conn.fetchval("SELECT api_rate.purge_expired_counters()")
 
 
+async def check_partition_owner(conn) -> None:
+    if await conn.fetchval(PARTITION_OWNER_SQL, [f"public.{table}" for table in RETENTION_TABLES]):
+        raise JobConfigError("분기 칸이 있는 표의 주인이 칸을 만들고 떼는 함수의 주인과 다릅니다(릴리스 준비 파일 확인)")
+
+
 async def ensure_partitions(conn, tally) -> None:
     """칸이 다 있어도 주인부터 봄: 주인이 다르면 새 칸을 만들어야 하는 날에야 실패하므로 미리 알림."""
-    if await conn.fetchval(PARTITION_OWNER_SQL, [f"public.{table}" for table in RETENTION_TABLES]):
-        raise JobConfigError("분기 칸이 있는 표의 주인이 칸을 만드는 함수의 주인과 다릅니다(릴리스 준비 파일 확인)")
+    await check_partition_owner(conn)
     tally.done = len(await conn.fetchval("SELECT fn_ensure_next_quarter_partitions()"))
     with skip_failed(conn, tally, "doc_lineage_event 의 다음 분기 칸을"):  # 문서 이력의 칸. 함수가 없는 옛 DB 에서도 감사의 칸은 위에서 이미 만들어짐
         tally.done += len(await conn.fetchval("SELECT fn_ensure_doc_lineage_partitions()"))

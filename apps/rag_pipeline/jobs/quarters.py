@@ -100,15 +100,20 @@ async def _batches(conn, found: Quarter, columns: dict[str, tuple[str, str]]) ->
         yield rows
 
 
+async def _copy(batches: AsyncIterator[list], out: ParquetWriter) -> Content:
+    with out:
+        async for rows in batches:
+            out.write(rows)
+    return out.content
+
+
 async def write_quarter(conn, found: Quarter, path: Path) -> Content:
     """한 시점의 모든 칸 · 모든 줄. 신고를 고치는 사람을 막지 않게 잠그지 않음: 그 사이 바뀐 것은 떼기 앞의 `count_quarter` 가 찾음."""
     metadata = {"table": found.table, "quarter": found.name, "from": found.lo.astimezone(KST).isoformat(), "to": found.hi.astimezone(KST).isoformat()}
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         columns = await _columns(conn, found)
-        with ParquetWriter(path, {name: kind for name, (kind, _) in columns.items()}, metadata) as out:
-            async for rows in _batches(conn, found, columns):
-                out.write(rows)
-    return out.content
+        out = ParquetWriter(path, {name: kind for name, (kind, _) in columns.items()}, metadata)
+        return await _copy(_batches(conn, found, columns), out)
 
 
 async def count_quarter(conn, found: Quarter) -> Content:

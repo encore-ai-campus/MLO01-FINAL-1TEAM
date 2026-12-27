@@ -3,8 +3,7 @@ import asyncio
 import os
 from datetime import timedelta
 
-from rag_pipeline.config import Config
-from rag_pipeline.jobs import JobConfigError, job_setting
+from rag_pipeline.jobs import job_config, job_setting
 from rag_pipeline.storage import build_lineage_lake
 from rag_shared.current_version import today_kst
 
@@ -14,12 +13,7 @@ async def purge_lineage_lake(conn, tally) -> None:
     if not os.environ.get("LINEAGE_LAKE_BUCKET"):
         return
     policy = await job_setting(conn, "answer_record")
-    try:
-        cfg = Config.from_env()
-    except KeyError as e:
-        raise JobConfigError(f"{e.args[0]} 이 없습니다") from None
-    except ValueError as e:
-        raise JobConfigError(str(e)) from None
+    cfg = job_config()
     lake = build_lineage_lake(cfg, cfg.lineage_lake_bucket)
     try:
         tally.done = await asyncio.to_thread(lake.delete_answer_runs_before, today_kst() - timedelta(days=policy.keep_days))
