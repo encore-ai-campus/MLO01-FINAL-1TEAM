@@ -83,9 +83,10 @@ def test_old_quarters_move_once_and_cannot_be_deleted(scenario, tmp_path):
         partition = f"auth_audit_log_{name_of(OLD)}"
         record = json.loads(await owner.fetchval(CHECKPOINT, partition))
         key = f"audit/{name_of(OLD)}.parquet"
-        assert record["uri"] == f"store://audit/{key}" and record["rows"] == 3
+        assert record["uri"] == f"store://audit/{key}" and record["rows"] == 3 and record["detached_at"]
         path = tmp_path / "file"
         s3.download_file(bucket, key, str(path), ExtraArgs={"VersionId": record["version_id"]})
+        assert audit_archive.file_sha256(path) == record["file_sha256"]
         assert count_content(path).sha256 == record["content_sha256"] and read_metadata(path)["from"] == start_of(OLD).isoformat()
         ids = {row["log_id"] for rows in read_rows(path) for row in rows}
         assert ids == {str(row[0]) for row in await owner.fetch(f"SELECT log_id FROM {partition}")}  # 뗀 표는 DBA 가 지울 때까지 남음
@@ -327,10 +328,113 @@ def test_what_it_cannot_move_is_told(scenario, caplog):
         caplog.clear()
         await owner.execute("DELETE FROM auth_audit_log_default")
         assert await call("archive_quarters") == (jobs.OK, 0, 0) and "7일" not in caplog.text
-        await owner.execute("UPDATE pipeline_checkpoint SET last_processed_at = now() - interval '8 days'")
+        await owner.execute("UPDATE pipeline_checkpoint SET last_processed_at = now() - interval '8 days'")  # 확인한 때는 상관없음
+        assert await call("archive_quarters") == (jobs.OK, 0, 0) and "7일" not in caplog.text
+        await owner.execute("UPDATE pipeline_checkpoint SET metadata_json = metadata_json || jsonb_build_object('detached_at', now() - interval '8 days')")
         await owner.execute(f"DROP TABLE auth_audit_log_{name_of(OLD)}")  # DBA 가 지움
         assert await call("archive_quarters") == (jobs.OK, 0, 0)
         assert f"뗀 지 7일이 넘은 표가 남아 있음(DBA 가 지움): answer_feedback_{name_of(OLD)}, answer_feedback_{name_of(NEXT)}, auth_audit_log_{name_of(NEXT)}" in caplog.text
+    scenario(work)
+
+
+def test_a_table_detached_without_our_check_is_not_to_be_dropped(scenario, monkeypatch, caplog):
+    async def work(owner, call, s3, bucket, db):
+        first, second = (f"auth_audit_log_{name_of(i)}" for i in (OLD, NEXT))
+        with monkeypatch.context() as patch:
+            cut_at(patch, "after_record")  # 확인한 기록만 있고 떼지는 못함
+            assert await call("archive_quarters") == (jobs.FAILED, 0, 0)
+        for name in (first, second):  # DBA 가 손으로 뗌
+            await owner.execute(f"ALTER TABLE auth_audit_log DETACH PARTITION {name}")
+        await owner.execute("UPDATE pipeline_checkpoint SET last_processed_at = now() - interval '30 days'")
+        assert await call("archive_quarters") == (jobs.FAILED, 2, 2)
+        assert f"지우지 말 것: {first}, {second}" in caplog.text and "7일" not in caplog.text
+    scenario(work)
+
+
+def test_a_quarter_made_again_never_replaces_the_archived_file(scenario, caplog):
+    async def work(owner, call, s3, bucket, db):
+        name = f"auth_audit_log_{name_of(OLD)}"
+        assert await call("archive_quarters") == (jobs.OK, 4, 0)
+        record = await owner.fetchval(CHECKPOINT, name)
+        # 뗀 표를 그대로 다시 붙이면 파일을 다시 확인하고 뗌
+        await owner.execute(f"ALTER TABLE auth_audit_log ATTACH PARTITION {name} FOR VALUES FROM ('{start_of(OLD).isoformat()}') TO ('{start_of(NEXT).isoformat()}')")
+        assert await call("archive_quarters") == (jobs.OK, 1, 0) and files(s3, bucket) == MOVED
+        await owner.execute(f"DROP TABLE {name}")
+        await add_partition(owner, "auth_audit_log", name_of(OLD), start_of(OLD), start_of(NEXT))
+        await add_audit(owner, start_of(OLD))
+        for _ in range(2):
+            assert await call("archive_quarters") == (jobs.FAILED, 0, 1) and files(s3, bucket) == MOVED
+        now, then = json.loads(await owner.fetchval(CHECKPOINT, name)), json.loads(record)
+        assert now.pop("detached_at") > then.pop("detached_at") and now == then and name_of(OLD) in await attached(owner)
+        assert [r.code for r in caplog.records if getattr(r, "event", None) == "archive.quarter_failed"] == ["QuarterRebuilt"] * 2
+    scenario(work)
+
+
+@pytest.mark.parametrize("error", [OSError(28, "No space left on device"), asyncpg.InsufficientPrivilegeError("no")], ids=["disk", "db"])
+def test_an_unexpected_error_costs_only_its_own_quarter(scenario, monkeypatch, caplog, error):
+    async def work(owner, call, s3, bucket, db):
+        real, bad = archive.write_quarter, f"answer_feedback_{name_of(OLD)}"
+
+        async def failing(conn, found, path):
+            if found.partition == bad:
+                raise error
+            return await real(conn, found, path)
+        monkeypatch.setattr(archive, "write_quarter", failing)
+        assert await call("archive_quarters") == (jobs.FAILED, 3, 1)
+        assert [r.getMessage() for r in caplog.records if getattr(r, "event", None) == "archive.quarter_failed"] == [f"{bad} 을 옮기지 못함"]
+    scenario(work)
+
+
+def test_a_lost_connection_ends_the_run(scenario, monkeypatch):
+    async def work(owner, call, s3, bucket, db):
+        async def lost(conn, found, path):
+            conn.terminate()
+            raise ConnectionResetError
+        monkeypatch.setattr(archive, "write_quarter", lost)
+        assert await call("archive_quarters") == (jobs.FAILED, 0, 0)
+    scenario(work)
+
+
+def test_a_frozen_run_lets_go_of_the_audit_table(scenario, monkeypatch):
+    async def work(owner, call, s3, bucket, db):
+        real = asyncpg.Connection.fetchval
+
+        async def frozen(self, query, *args, **more):
+            answer = await real(self, query, *args, **more)
+            if "fn_detach_archived_partition" in query:
+                await asyncio.sleep(6)
+            return answer
+        monkeypatch.setattr(asyncpg.Connection, "fetchval", frozen)
+        monkeypatch.setattr(archive, "FROZEN_TIMEOUT", "1s")
+        running = asyncio.create_task(call("archive_quarters"))
+        app = await asyncpg.connect(db.dsn("rag_app"))
+        slowest = 0.0
+        while not running.done():
+            started = monotonic()
+            await app.execute("INSERT INTO auth_audit_log (action, detail_json) VALUES ('doc_view', '{}')")
+            slowest = max(slowest, monotonic() - started)
+            await asyncio.sleep(0.02)
+        await app.close()
+        assert (await running)[0] == jobs.FAILED and 0.5 < slowest < 3 and await attached(owner) == ALL
+    scenario(work)
+
+
+def test_golden_candidates_that_leave_are_counted(scenario, caplog):
+    async def work(owner, call, s3, bucket, db):
+        await owner.execute("UPDATE answer_feedback SET is_golden_candidate = true, golden_candidate_at = now()")
+        assert await call("archive_quarters") == (jobs.OK, 4, 0)
+        told = [r.getMessage() for r in caplog.records if getattr(r, "event", None) == "archive.golden_moved"]
+        assert told == [f"answer_feedback_{name_of(i)} 의 Golden 후보 1건은 이제 내보내기에 나오지 않음" for i in (OLD, NEXT)]
+    scenario(work)
+
+
+def test_a_wrong_address_is_told_before_anything_is_due(scenario, monkeypatch):
+    async def work(owner, call, s3, bucket, db):
+        assert await call("archive_quarters") == (jobs.OK, 4, 0) and await call("archive_quarters") == (jobs.OK, 0, 0)
+        monkeypatch.setenv("AUDIT_ARCHIVE_STORE", "s3://no/such")
+        assert await call("archive_quarters") == (jobs.MISCONFIGURED, 0, 0)
+        monkeypatch.setenv("AUDIT_ARCHIVE_STORE", "s3://no-such-bucket")
+        assert await call("archive_quarters") == (jobs.FAILED, 0, 0)
     scenario(work)
 
 

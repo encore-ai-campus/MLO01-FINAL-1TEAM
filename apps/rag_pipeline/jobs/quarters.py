@@ -79,8 +79,12 @@ async def stray_rows(conn, table: str, before: datetime) -> int:
 
 async def unfinished_feedback(conn, found: Quarter, policy: FeedbackPolicy) -> int:
     """아직 처리할 수 있는 신고. 좋아요는 처리 대상이 아니라 상태가 처음 그대로 남음."""
-    waiting = [state for state in get_args(FeedbackState) if not policy.ended(state)]
+    waiting = [state for state in get_args(FeedbackState) if policy.unhandled(state)]
     return await conn.fetchval(f"SELECT count(*) FROM public.{found.partition} WHERE feedback_type <> 'like' AND review_status = ANY($1::text[])", waiting)
+
+
+async def golden_candidates(conn, found: Quarter) -> int:
+    return await conn.fetchval(f"SELECT count(*) FROM public.{found.partition} WHERE is_golden_candidate")
 
 
 async def _columns(conn, found: Quarter) -> dict[str, tuple[str, str]]:
