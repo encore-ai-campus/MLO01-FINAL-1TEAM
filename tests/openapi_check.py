@@ -58,6 +58,7 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("PUT", "/admin/v1/accounts/{user_id}/role"),
         ("PUT", "/admin/v1/accounts/{user_id}/access-end-date"),
         ("POST", "/admin/v1/accounts/{user_id}/reactivate"),
+        ("GET", "/admin/v1/review-tasks"),  # 1.0 밖(할 일 목록)
         ("GET", "/api/v1/laws"),  # 1.0 밖(법령 조회)
         ("GET", "/api/v1/laws/{law_id}"),
     },

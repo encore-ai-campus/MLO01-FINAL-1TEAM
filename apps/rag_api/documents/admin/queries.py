@@ -67,7 +67,7 @@ def _pending_meta(versions: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
     return split_header(pending["head"])[0] if pending is not None else {}
 
 
-def _reviewable(who: Access, doc: Mapping[str, Any], pending: Mapping[str, Any], meta: Mapping[str, Any]) -> bool:
+def reviewable(who: Access, doc: Mapping[str, Any], pending: Mapping[str, Any], meta: Mapping[str, Any]) -> bool:
     """변경점을 열 수 있는 대기 판만 검수 목록에 둠: 검수 화면 권한(`_review_access`)과, 문서와 대기 판의 종류 · 등급을 둘 다 보는 검수 규칙."""
     if _review_access(who.reader, doc, pending, meta).blocked:
         return False
@@ -129,7 +129,7 @@ async def list_documents(
 
     docs = [d for _, d in built]
     if query.view == "review":
-        docs = [d for r, d in built if d.pending is not None and _reviewable(who, r, _find_pending(by_doc[r["doc_id"]]), metas[r["doc_id"]])]
+        docs = [d for r, d in built if d.pending is not None and reviewable(who, r, _find_pending(by_doc[r["doc_id"]]), metas[r["doc_id"]])]
         docs.sort(key=lambda d: (d.pending.uploaded_at, d.doc_id))
     elif query.view == "expiring":
         docs = [d for d in docs if d.flags.expiring and d.current is not None and d.current.effective_to is not None]

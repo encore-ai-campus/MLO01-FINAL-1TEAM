@@ -55,6 +55,9 @@ CODES = {
         200: [], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON},
     ("PUT", "/admin/v1/ojt/public-questions"): {
         200: [], 413: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/review-tasks"): {200: [], 401: ["UNAUTHENTICATED"],
+                                        403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
+                                        500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("GET", "/admin/v1/packs"): {200: [], 401: ["UNAUTHENTICATED"],
                                  403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
                                  500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},

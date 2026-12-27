@@ -1,0 +1,118 @@
+"""할 일을 한 목록으로(서비스 기획서 v2.0 137줄 "통합 검토 작업함"). 승인 · 반려는 종류마다 있는 API 가 그대로 함.
+
+볼 수 있는지는 여기서 정하지 않음: 종류마다 그 화면이 쓰는 판정을 부르고 결과만 잇는다. 볼 수 없는 할 일은 수도, 있다는 것도 알리지 않는다.
+한 종류라도 못 읽으면 전체가 오류다(빠진 채로 내면 "할 일 없음"으로 읽힘).
+"""
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, get_args
+from uuid import UUID
+
+from pydantic import BaseModel
+
+from rag_api.documents.admin.access import Access, manageable_docs
+from rag_api.documents.admin.common import OVERDUE_DOCS_SQL, WAITING_VERSIONS_SQL, _to_kst
+from rag_api.documents.admin.queries import reviewable
+from rag_api.feedback.review import PAGE_SQL, review_scope
+from rag_api.settings.ontology_candidates import _candidates, _shown
+from rag_shared.policy.features import Features
+from rag_shared.policy.permission import Action, decide
+from rag_shared.policy_settings.feedback_policy import FeedbackPolicy, FeedbackState
+from rag_shared.sql import Sql, render
+from rag_shared.version_header import HEAD_CHARS, split_header
+
+
+class ReviewTask(BaseModel):
+    kind: str  # `SOURCES` 의 이름
+    task_id: UUID  # 신고면 신고 번호, 할 일 줄이 없는 옛 대기 판이면 판 번호
+    title: str
+    dept_owner: str | None
+    reason: str | None  # 문서는 검수 사유, 신고는 신고 종류
+    doc_id: str | None = None
+    version_id: UUID | None = None
+    via: str | None = None  # 문서가 들어온 길(`document_intake.via`)
+    created_at: datetime
+
+
+class ReviewTaskList(BaseModel):
+    tasks: list[ReviewTask]
+    trace_id: str
+
+
+@dataclass(frozen=True)
+class Inbox:
+    """목록을 연 사람과, 이 요청에 고정한 회사 규칙."""
+    who: Access
+    features: Features
+    feedback: FeedbackPolicy
+    title_chars: int  # 신고의 질문을 자르는 길이
+
+
+Reader = Callable[[Any, Inbox, str], Awaitable[list[ReviewTask]]]
+
+
+def _document_task(kind: str, row: Mapping[str, Any]) -> ReviewTask:
+    return ReviewTask(kind=kind, task_id=row["task_id"], title=row["title"], dept_owner=row["dept_owner"], reason=row["reason"],
+                      doc_id=row["doc_id"], version_id=row["version_id"], via=row.get("via"), created_at=_to_kst(row["created_at"]))
+
+
+async def waiting_versions(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
+    """문서 관리의 검수 목록(`view=review`)에 나오는 것과 같은 문서."""
+    sql, args = render(WAITING_VERSIONS_SQL, scope=manageable_docs(inbox.who, review=True), head=HEAD_CHARS)
+    rows = await conn.fetch(sql, *args)
+    return [_document_task(kind, row) for row in rows if reviewable(inbox.who, row, row, split_header(row["head"])[0])]
+
+
+async def overdue_documents(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
+    """점검을 끝낼 수 있는 사람(확인하거나 내릴 수 있는 사람)에게."""
+    sql, args = render(OVERDUE_DOCS_SQL, scope=manageable_docs(inbox.who, review=False))
+    rows = await conn.fetch(sql, *args)
+    return [_document_task(kind, row) for row in rows if any(decide(inbox.who.manage, action, row).allowed for action in (Action.VERIFY, Action.UNPUBLISH))]
+
+
+def _term(payload: Mapping[str, Any], target_id: str) -> str:
+    named = (payload.get(name) or {} for name in ("before", "values"))
+    return next((values["canonical_term"] for values in named if values.get("canonical_term")), target_id)
+
+
+async def candidates(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
+    if not inbox.features.may("edit_dictionary"):
+        return []
+    rows = await _candidates(conn, inbox.who.reader, Sql("AND t.status = 'pending' AND t.task_type = $?", (kind,)), Sql(""))
+    return [ReviewTask(kind=kind, task_id=row["task_id"], title=_term(row["payload"], row["target_id"]), dept_owner=row["target_dept_owner"],
+                       reason=row["reason"], created_at=row["created_at"]) for row in map(_shown, rows)]
+
+
+async def reports(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
+    """아직 아무도 끝내지 않은 신고. 신고 검수 목록과 같은 범위. 제목은 질문의 앞부분."""
+    if not inbox.features.may("review_feedback"):
+        return []
+    waiting = [status for status in get_args(FeedbackState) if inbox.feedback.unhandled(status)]
+    where = await review_scope(conn, inbox.features.depts("review_feedback"))
+    where += Sql(" AND f.feedback_type <> 'like' AND f.review_status = ANY($?::text[])", (waiting,))
+    sql, args = render(PAGE_SQL, where=where, ordering=Sql("f.created_at"), fetch_size=Sql("ALL"))
+    return [ReviewTask(kind=kind, task_id=row["feedback_id"], title=row["query_text"][:inbox.title_chars], dept_owner=None,
+                       reason=row["feedback_type"], created_at=_to_kst(row["created_at"])) for row in await conn.fetch(sql, *args)]
+
+
+# 할 일의 종류를 더할 때는 여기에 한 줄. 이름은 `review_task.task_type`(신고만 제 표)
+SOURCES: dict[str, Reader] = {
+    "doc_classify": waiting_versions,
+    "quarterly_overdue": overdue_documents,
+    "ontology_candidate": candidates,
+    "dict_candidate": candidates,
+    "feedback": reports,
+}
+NOT_YET = frozenset({"knowledge_candidate", "law_impact", "dept_recommend"})  # DB 는 받지만 넣는 코드가 아직 없는 종류
+
+
+async def list_tasks(pool, inbox: Inbox) -> ReviewTaskList:
+    """오래된 것부터."""
+    # shortcut: 쪽을 나누지 않고 모두 읽음, 한 사람의 할 일이 수천 건을 넘으면 종류마다 앞부분만
+    tasks: list[ReviewTask] = []
+    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        for kind, read in SOURCES.items():
+            tasks += await read(conn, inbox, kind)
+    tasks.sort(key=lambda task: (task.created_at, str(task.task_id)))
+    return ReviewTaskList(tasks=tasks, trace_id=inbox.who.trace_id)

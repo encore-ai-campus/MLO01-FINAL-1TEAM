@@ -38,19 +38,19 @@ class Features:
     """한 사람에게 맞는 줄만 추린 것."""
     granted: Granted
 
-    def _of(self, feature: Feature) -> Granted:
+    def granted_for(self, feature: Feature) -> Granted:
         return Granted(self.granted.who, tuple(rule for rule in self.granted.rules if feature in rule.actions))
 
     def may(self, feature: Feature) -> bool:
-        return bool(self._of(feature).rules)
+        return bool(self.granted_for(feature).rules)
 
     def needs_dept(self, feature: Feature) -> bool:
         """맞는 줄이 모두 자기 부서까지인데 주 부서를 모름."""
-        return self._of(feature).needs_dept
+        return self.granted_for(feature).needs_dept
 
     def depts(self, feature: Feature) -> Literal["all"] | tuple[str, ...]:
         """이 일을 할 수 있는 부서: 맞는 줄을 모두 합친 것. 비면 아무 부서도 아님."""
-        rules, mine = self._of(feature).rules, own_dept(self.granted.ctx)
+        rules, mine = self.granted_for(feature).rules, own_dept(self.granted.ctx)
         if any(rule.scope == "all" for rule in rules):
             return "all"
         named = (((mine,) if mine else ()) if rule.scope == "own_dept" else rule.scope for rule in rules)

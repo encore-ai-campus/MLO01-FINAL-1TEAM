@@ -71,6 +71,30 @@ WHERE {scope} AND d.doc_id = {doc_id}
 ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 """
 
+# 검수를 기다리는 판: 검수 목록과 같이 판의 상태로 고름(할 일 줄이 없는 옛 대기 판도 나오고, 끝난 판에 남은 할 일은 안 나옴)
+WAITING_VERSIONS_SQL = """
+SELECT coalesce(t.task_id, v.version_id) AS task_id, coalesce(t.created_at, v.created_at) AS created_at,
+       coalesce(t.reason, d.review_reason) AS reason, d.doc_id, d.title, d.doc_type, d.dept_owner, d.security_level, d.allowed_depts,
+       v.version_id, v.uploaded_by, left(v.raw_markdown, {head}) AS head, i.via
+FROM document_version v
+JOIN document d ON d.doc_id = v.doc_id
+LEFT JOIN document_intake i ON i.intake_id = v.source_intake_id
+LEFT JOIN LATERAL (
+    SELECT task_id, created_at, reason FROM review_task
+    WHERE status = 'pending' AND task_type = 'doc_classify'
+      AND ((target_type = 'document_version' AND target_id = v.version_id::text) OR (target_type = 'document' AND target_id = d.doc_id))
+    ORDER BY created_at LIMIT 1) t ON TRUE
+WHERE {scope} AND v.version_status = 'pending_review'
+"""
+
+OVERDUE_DOCS_SQL = """
+SELECT t.task_id, t.created_at, t.reason, d.doc_id, d.title, d.doc_type, d.dept_owner, d.security_level, d.allowed_depts,
+       d.current_version_id AS version_id
+FROM review_task t
+JOIN document d ON t.target_type = 'document' AND t.target_id = d.doc_id
+WHERE {scope} AND t.status = 'pending' AND t.task_type = 'quarterly_overdue'
+"""
+
 DIFF_VERSION_SQL = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
        v.effective_to, v.created_at, v.uploaded_by, v.content_hash, v.source_format, v.pii_purged_at, v.raw_markdown, left(v.raw_markdown, {head}) AS head
