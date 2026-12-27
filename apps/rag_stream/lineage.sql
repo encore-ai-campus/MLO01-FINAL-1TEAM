@@ -58,6 +58,7 @@ SELECT *,
         WHEN 'answer_run' THEN JSON_VALUE(`after`, '$.trace_id')
         WHEN 'doc_lineage_event' THEN JSON_VALUE(`after`, '$.event_id')
     END AS pk,
+    CAST(TO_TIMESTAMP_LTZ(committed_ms, 3) AS TIMESTAMP(3)) AS committed_at,
     -- 판이 바뀐 때는 표에 없어 커밋된 때를 씀
     CASE WHEN op = 'u' THEN CAST(TO_TIMESTAMP_LTZ(committed_ms, 3) AS TIMESTAMP(3)) ELSE
         TO_TIMESTAMP(REPLACE(SUBSTR(COALESCE(
@@ -81,7 +82,7 @@ WHERE source_table IS NULL OR `after` IS NULL OR op IS NULL OR lsn IS NULL OR co
 
 -- 감사는 문서를 바꾼 일의 다섯 칸만: 사람 · 사유 · 바뀐 값은 레이크에 가지 않음
 INSERT INTO events
-SELECT occurred_at, pk, op, lsn, doc_id,
+SELECT occurred_at, committed_at, pk, op, lsn, doc_id,
     CASE source_table
         WHEN 'auth_audit_log' THEN JSON_VALUE(JSON_VALUE(`after`, '$.detail_json'), '$.version_id')
         ELSE JSON_VALUE(`after`, '$.version_id') END,

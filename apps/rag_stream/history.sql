@@ -2,11 +2,15 @@
 -- 같은 줄이 다시 온 것(커넥터가 다시 뜸, 스냅샷을 다시 읽음)은 앞줄과 같으므로 한 번만 냄
 WITH mine AS (
     SELECT *, LAG(`after`) OVER (PARTITION BY source_table, pk ORDER BY lsn) AS before_it FROM events WHERE doc_id = '${DOC_ID}'
+), happened AS (
+    -- 이미 본 줄이 스냅샷에서 달라져 있으면 끊긴 사이에 바뀐 것: 언제인지는 몰라 스냅샷을 읽은 때로 적음
+    SELECT *, CASE WHEN op = 'r' AND before_it IS NOT NULL THEN committed_at ELSE occurred_at END AS happened_at
+    FROM mine WHERE before_it IS NULL OR before_it <> `after`
 ), names AS (
     SELECT version_id AS named_id, MAX(JSON_VALUE(`after`, '$.doc_version')) AS doc_version
     FROM events WHERE doc_id = '${DOC_ID}' AND source_table = 'document_version' GROUP BY version_id
 )
-SELECT DATE_FORMAT(occurred_at, 'yyyy-MM-dd HH:mm:ss') AS at_kst,
+SELECT DATE_FORMAT(happened_at, 'yyyy-MM-dd HH:mm:ss') AS at_kst,
     CASE source_table
         WHEN 'document_intake' THEN 'received'
         WHEN 'pipeline_job_result' THEN 'finished'
@@ -20,6 +24,5 @@ SELECT DATE_FORMAT(occurred_at, 'yyyy-MM-dd HH:mm:ss') AS at_kst,
             || COALESCE(' ' || JSON_VALUE(`after`, '$.result_code'), '')
         WHEN 'doc_lineage_event' THEN JSON_VALUE(`after`, '$.outcome') END AS detail,
     trace_id
-FROM mine LEFT JOIN names ON version_id = named_id
-WHERE before_it IS NULL OR before_it <> `after`
-ORDER BY occurred_at, lsn
+FROM happened LEFT JOIN names ON version_id = named_id
+ORDER BY happened_at, lsn
