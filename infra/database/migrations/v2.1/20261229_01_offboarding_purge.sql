@@ -10,7 +10,8 @@
 -- 4. fn_redact_offboarded_section(): the two functions of 20261202_01 and 20261208_00 rewrite the document and the text of a chunk but
 --    not the heading path of a chunk, which repeats the headings of the document. Like them it works on a version already marked removed.
 -- 5. The audit guard takes offboarding_purge from rag_pipeline when it names who asked (actor) and whose data (target): the job writes it
---    before it removes anything for an account that a person picked (--account). rag_app may not write it. Everything else stays.
+--    before it removes anything for an account that a person picked (--account). rag_app may not write it. The same goes for
+--    original_mark with an actor: a person said that an original is not in the store, or is back (store_move). Everything else stays.
 -- rag_pipeline must be able to read login_id, email and employee_no of user_account (17th reply, line 60), and must not be able to read
 -- password_hash. Only an administrator can be sure to give that right: releases/rag-v2.4.31.prepare.sql.
 -- Release order: the prepare file, this increment, then every worker of PIPE, then the nightly job. A worker of an older release skips
@@ -121,8 +122,11 @@ BEGIN
         IF NEW.action = 'offboarding_purge' AND NEW.actor_user_id IS NOT NULL AND NEW.target_user_id IS NOT NULL THEN
             RETURN NEW;
         END IF;
+        IF NEW.action = 'original_mark' AND NEW.actor_user_id IS NOT NULL THEN
+            RETURN NEW;
+        END IF;
         IF NEW.action IS NULL OR NEW.action NOT IN ('doc_upload', 'acl_denied', 'builder_publish') THEN
-            RAISE EXCEPTION 'rag_pipeline can only write doc_upload, acl_denied and builder_publish audits, doc_expire without an actor, and offboarding_purge with an actor and a target' USING ERRCODE = '42501';
+            RAISE EXCEPTION 'rag_pipeline can only write doc_upload, acl_denied and builder_publish audits, doc_expire without an actor, original_mark with an actor, and offboarding_purge with an actor and a target' USING ERRCODE = '42501';
         END IF;
     ELSIF session_user = 'rag_app' OR current_user = 'rag_app' THEN
         IF NEW.action NOT IN ('signup','approve','deactivate','reactivate','role_dept_change','login',

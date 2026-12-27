@@ -42,7 +42,7 @@ SELECT pg_temp.expect(v, '') FROM (VALUES ('{}'::jsonb), ('{"enabled": false}'),
 SELECT pg_temp.expect(v, '23514') FROM (VALUES ('{"typo": 1}'::jsonb), ('{"enabled": "true"}'), ('{"wait_days": 366}'), ('{"wait_days": -1}'), ('{"wait_days": "30"}'),
     ('{"wait_days": 1.5}'), ('{"min_digits": 6}'), ('{"min_digits": 21}'), ('{"min_digits": null}'), ('{"max_documents": 0}'), ('{"max_documents": 100001}'), ('{"max_documents": "20"}'), ('{"reasons": []}'), ('{"reasons": "left"}'), ('{"reasons": ["a", "a"]}'), ('{"reasons": [" a"]}'), ('{"reasons": [""]}'), ('{"reasons": [1]}'), ('{"reasons": null}')) AS bad(v);
 RESET ROLE;
--- The audit guard: rag_pipeline writes offboarding_purge only with an actor and a target, rag_app never; the rest is as before.
+-- The audit guard: rag_pipeline writes offboarding_purge only with an actor and a target and original_mark only with an actor, rag_app neither; the rest is as before.
 CREATE FUNCTION pg_temp.audited(p_role text, p_action text, p_actor boolean, p_target boolean, p_want text) RETURNS void LANGUAGE plpgsql AS $f$
 DECLARE
     v_user uuid := (SELECT user_id FROM public.user_account LIMIT 1);
@@ -63,6 +63,7 @@ END;
 $f$;
 SELECT pg_temp.audited(role, action, actor, target, want) FROM (VALUES
     ('rag_pipeline', 'offboarding_purge', true, true, ''), ('rag_pipeline', 'offboarding_purge', false, true, '42501'), ('rag_pipeline', 'offboarding_purge', true, false, '42501'),
+    ('rag_pipeline', 'original_mark', true, false, ''), ('rag_pipeline', 'original_mark', false, false, '42501'), ('rag_app', 'original_mark', true, false, '42501'),
     ('rag_app', 'offboarding_purge', true, true, '42501'), ('rag_pipeline', 'doc_expire', false, false, ''), ('rag_pipeline', 'doc_expire', true, false, '42501'),
     ('rag_pipeline', 'doc_upload', true, false, ''), ('rag_pipeline', 'doc_view', true, false, '42501'), ('rag_app', 'policy_update', true, false, ''), ('rag_app', 'builder_publish', true, false, '42501')
 ) AS c(role, action, actor, target, want);
@@ -129,4 +130,4 @@ test "$after" = "$before"
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261229_01 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261229_01 offboarding_purge setting check, record table for rag_pipeline only, the ledger as before, heading path of removed versions, audit of a picked account, account columns without the password, undo and apply again\n'
+printf 'PASS: 20261229_01 offboarding_purge setting check, record table for rag_pipeline only, the ledger as before, heading path of removed versions, audit of a picked account and of a marked original, account columns without the password, undo and apply again\n'
