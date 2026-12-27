@@ -36,7 +36,9 @@ def read_pdf(data: bytes, max_pages: int, notices: Notices) -> list[Block]:
             raise MemoryError from None
         raise ConvertError("ENCRYPTED" if any(isinstance(cause, (PDFPasswordIncorrect, PDFEncryptionError)) for cause in causes) else "BROKEN") from None
     kept, removed = without_margins([page.lines for page in pages])
-    notices.add("MARGIN_LINE", removed)
+    notices.add("MARGIN_LINE", len(removed))
+    notices.left_out += [line.text for line in removed]
+    notices.is_unread |= any(page.look.unread for page in pages)
     if not any(lines or page.tables for lines, page in zip(kept, pages) if not page.look.unread):  # 도장이나 문서 번호뿐인 스캔본도
         raise ConvertError("SCANNED" if any(page.look.unread or page.look.pictured for page in pages) else "EMPTY")
     joined = join_tables([_in_order(lines, page.tables) for lines, page in zip(kept, pages)])

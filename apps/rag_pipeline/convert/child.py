@@ -5,6 +5,7 @@ import resource
 import sys
 import threading
 import time
+from dataclasses import asdict
 
 from rag_pipeline.convert.errors import OUT_OF_MEMORY, ConvertError, Limits
 from rag_pipeline.convert.read import run
@@ -29,7 +30,7 @@ def _end_with_parent(parent: int) -> None:
 def _answer(kind: str, limits: Limits) -> bytes:
     try:
         done = run(sys.stdin.buffer.read(), kind, limits)
-        return json.dumps({"markdown": done.markdown, "warnings": done.warnings}).encode()
+        return json.dumps(asdict(done)).encode()
     except ConvertError as e:
         code = e.code
     except MemoryError:

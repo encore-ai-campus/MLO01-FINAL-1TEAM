@@ -40,15 +40,17 @@ class Line:
     goes_on: bool = False  # 앞줄에서 이어진 줄: 제목처럼 보여도 문장의 가운데
 
 
-def without_margins(pages: list[list[Line]]) -> tuple[list[list[Line]], int]:
-    """(머리글 · 바닥글 · 쪽 번호를 뺀 쪽들, 뺀 줄 수). 규정집은 규정마다 머리글이 달라 가까운 쪽끼리 견줌."""
+def without_margins(pages: list[list[Line]]) -> tuple[list[list[Line]], list[Line]]:
+    """(머리글 · 바닥글 · 쪽 번호를 뺀 쪽들, 뺀 줄). 규정집은 규정마다 머리글이 달라 가까운 쪽끼리 견줌."""
     margins = [[(_shapes(line, number), line.top) for line in lines if line.in_margin] for number, lines in enumerate(pages)]
-    kept = []
+    kept, removed = [], []
     for number, lines in enumerate(pages):
         before = margins[max(0, number - NEAR_PAGES):number]
         near = [*before, *margins[number:number + NEAR_PAGES + 1]]
-        kept.append([line for line in lines if not _is_running_head(line, number, near) or _is_first_title(line, before)])
-    return kept, sum(map(len, pages)) - sum(map(len, kept))
+        heads = [_is_running_head(line, number, near) and not _is_first_title(line, before) for line in lines]
+        kept.append([line for line, is_head in zip(lines, heads) if not is_head])
+        removed += [line for line, is_head in zip(lines, heads) if is_head]
+    return kept, removed
 
 
 def _is_running_head(line: Line, number: int, near: list[list[tuple[set[str], float]]]) -> bool:

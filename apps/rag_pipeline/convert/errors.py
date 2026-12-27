@@ -1,6 +1,6 @@
 """변환이 돌려주는 것: 글과 경고, 또는 실패 코드. 상한도 여기 둠."""
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 
 from rag_shared.salary import SALARY_NOTICES
@@ -68,6 +68,8 @@ class Limits:
 class Converted:
     markdown: str
     warnings: tuple[str, ...]
+    left_out: str = ""  # 뺀 글(머리글 · 바닥글 · 메모 · 숨긴 글). 저장하지 않고, 이관이 비밀 표시를 찾을 때만 봄
+    is_unread: bool = False  # 머리글 · 바닥글이나 쪽이 그림이라 무슨 글인지 모름
 
 
 @dataclass
@@ -75,6 +77,14 @@ class Notices:
     """경고 모음. `WARN:CONVERT_<이름>:<개수>`, 쪽을 알면 뒤에 `:p3,p5-7`."""
     counts: dict[str, int] = field(default_factory=dict)
     pages: dict[str, set[int]] = field(default_factory=dict)
+    left_out: list[str] = field(default_factory=list)
+    is_unread: bool = False
+
+    def leave_out(self, name: str, texts: Sequence[str]) -> None:
+        """뺀 글 한 덩어리. 글이 빈 조각은 그림."""
+        self.add(name)
+        self.left_out.append("".join(texts))
+        self.is_unread |= name == "HEADER_FOOTER" and not all(texts)
 
     def add(self, name: str, count: int = 1, page: int | None = None) -> None:
         if count:
