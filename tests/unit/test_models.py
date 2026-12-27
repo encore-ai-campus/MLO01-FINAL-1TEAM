@@ -45,7 +45,7 @@ def test_a_model_adds_its_weights_and_the_leaf_of_every_tree():
     model_text(features=["RRF", "b", "c", "d"]), model_text(features=["IT-FIN-008", "b", "c", "d"]), model_text(features=["rrf\n", "b", "c", "d"]), model_text(features=["a", "a", "c", "d"]),
     model_text(trained_with={"embedding": "kure"}), model_text(slot="Ranking"),
     tree_model([]), tree_model([[0, 1.0, 0, 1], LEAF]), tree_model([[0, 1.0, 1, 2], [0, 1.0, 1, 2], LEAF]), tree_model([[0, 1.0, 1, 5], LEAF]), tree_model([[4, 1.0, 1, 2], LEAF, LEAF]),
-    tree_model([[0, 1.0, 1], LEAF]), tree_model([[-1, 1.0, 1, 2], LEAF, LEAF]), 
+    tree_model([[0, 1.0, 1], LEAF]), tree_model([[-1, 1.0, 1, 2], LEAF, LEAF]),
     tree_model([LEAF] * (inline.MAX_NODES + 1)), tree_model(*[[LEAF]] * (inline.MAX_NODES + 1)), model_text(slot="a" * (inline.MAX_BYTES + 1))])
 def test_a_model_that_could_loop_or_carry_text_is_refused(text):
     with pytest.raises(ValueError):
@@ -265,3 +265,21 @@ def test_the_number_and_the_log_say_the_rule_while_the_rule_answers(monkeypatch,
     state.settings_snapshot = before
     follow(state, table)
     assert in_use() == 1 and models.not_used(state, "search_tuning") == []
+
+
+@pytest.mark.parametrize("on_failure", ["rule", "stop"])
+def test_every_slot_of_the_server_is_told_by_its_own_model(monkeypatch, caplog, on_failure):
+    """시험용 자리 하나를 더함: 그 자리에서 읽은 것으로 말하고, `stop` 자리도 갱신을 끊지 않음."""
+    monkeypatch.setitem(SLOTS, "trial_test", Slot("server", on_failure, "served", None, SlotGate(zero=("left_amounts",))))
+    text = json.dumps({"name": "reader", "version": "3"})
+
+    class Served:
+        async def fetchrow(self, sql, slot, version):
+            return table_row(text, kind="served") if (slot, version) == ("trial_test", 4) else None
+    shown = lambda: {s.labels["slot"]: s.value for s in metrics.MODEL_INFO.collect()[0].samples}
+    state = state_of()
+    state.settings_snapshot.model_trial_test = parse_setting("model_ranking", chosen(ref(text, 4), ref(text, 5)))
+    asyncio.run(models.follow(state, Served()))
+    assert (shown()["trial_test"], shown()["ranking"]) == (4, 0)
+    assert [(r.key, r.version, r.code) for r in caplog.records if getattr(r, "event", None) == "model.unusable"] == [("model_trial_test", 5, "missing")]
+    assert models.not_used(state, "search_tuning") == ["WARN:MODEL_NOT_USED:model_trial_test:shadow:missing"]

@@ -45,7 +45,7 @@ def _tell_what_answers(state) -> None:
     now = {}
     for slot in slots_in("server"):
         choice = getattr(state.settings_snapshot, setting_key(slot))
-        why = {role: (slot, ref, reason) for role in ROLES if (ref := getattr(choice, role)) and (reason := _why_not(state, ref))}
+        why = {role: (slot, ref, reason) for role in ROLES if (ref := getattr(choice, role)) and (reason := _why_not(state, slot, ref))}
         metrics.model_in_use(slot, choice.champion.version if choice.champion and "champion" not in why else 0)
         now |= {(slot, role): found for role, found in why.items()}
     state.models_not_used = now
@@ -53,7 +53,11 @@ def _tell_what_answers(state) -> None:
         log.warning("모델을 쓰지 못함: %s 판 %d(%s)", slot, ref.version, reason, extra={"event": "model.unusable", "key": setting_key(slot), "version": ref.version, "code": reason})
 
 
-def _why_not(state, ref: ModelRef) -> str | None:
+def _why_not(state, slot: str, ref: ModelRef) -> str | None:
+    """읽은 것이 없으면 그 까닭. `ranking` 은 배운 때와 지금이 같은지도 봄."""
+    held = state.models.get((slot, ref), Held(ref, reason="missing"))
+    if held.reason or slot != ranking.SLOT:
+        return held.reason
     try:
         _ready(state, state.settings_snapshot, ref)
     except Unusable as e:
