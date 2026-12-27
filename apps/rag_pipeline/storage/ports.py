@@ -142,6 +142,8 @@ class StoredVersion:
     notes: Mapping[str, str] | None = None  # 쓸 때 준 덧붙임. 적어 두지 않는 저장소는 None
     sha256: str | None = None  # 저장소가 적어 둔 값(`checksum`). `open` 만 채움
     locked_until: datetime | None = None  # 누구도 못 지우는 잠금일 때만. 초 단위
+    media_type: str | None = None  # 적어 두지 않는 저장소는 None
+    place: str | None = None  # 이관한 판이 실제로 있는 이름. 그 저장소만 봄
 
 
 @dataclass(frozen=True)
@@ -161,9 +163,11 @@ class Storage(ABC):
 
     @abstractmethod
     def put(self, key: str, body: bytes | Path, sha256: str, *, media_type: str, tag: str | None = None,
-            notes: Mapping[str, str] | None = None, create_once: bool = False, lock_until: datetime | None = None) -> str | None:
+            notes: Mapping[str, str] | None = None, create_once: bool = False, lock_until: datetime | None = None,
+            keep: StoredVersion | None = None) -> str | None:
         """쓴 판의 ID(판을 남기지 않으면 `NO_VERSION`). `create_once` 인데 이미 있으면 None.
-        `lock_until` 은 시간대가 있는 초 단위. 잠그지 못하는 저장소는 거절함."""
+        `lock_until` 은 시간대가 있는 초 단위. 잠그지 못하는 저장소는 거절함.
+        `keep` 은 이관: 이 판의 ID 와 시각을 그대로 가짐(판이 쌓이는 공간만). 이미 옮긴 판이면 아무 일도 하지 않음."""
 
     @abstractmethod
     def open(self, key: str, version_id: str | None = None) -> AbstractContextManager[OpenedVersion]:
