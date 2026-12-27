@@ -14,6 +14,8 @@ REPORTS = {
     "모두 봄": ((OPEN,), ()), "인사 A급": ((OPEN, "V-HR-A"), ()), "빠진 인사 A급": ((OPEN,), ("V-HR-A",)), "빠진 법무 B급": ((OPEN,), ("V-LGL-B",)),
     "모름": ((OPEN,), (GONE,)), "인사 A급과 모름": ((OPEN, "V-HR-A"), (GONE,)), "참고 사례": ((OPEN, "V-ALL-R"), ()), "인사 B급 참고 사례": ((OPEN, "V-HR-R"), ()),
     "내린 C급": ((OPEN, "V-ALL-C"), ()), "빠진 내린 C급": ((OPEN,), ("V-ALL-C",)), "빠진 내린 법무 A급": ((OPEN,), ("V-LGL-A",)), "내린 법무 A급": ((OPEN, "V-LGL-A"), ()),
+    "내린 재무 B급": ((OPEN, "V-FIN-O"), ()), "내린 인사 B급": ((OPEN, "V-HR-W"), ()), "빠진 내린 인사 B급": ((OPEN,), ("V-HR-W",)),
+    "A급이던 내린 인사 B급의 지난 판": ((OPEN, "V-HR-W::v1.0"), ()),
     "머리말을 못 읽는 지난 판": ((OPEN, "V-FIN-B::v1.0"), ()),
     "A급이던 인사 B급의 지난 판": ((OPEN, "V-HR-B::v1.0"), ()),
 }
@@ -26,7 +28,8 @@ def lacks_right(who: str, hide: tuple) -> set[str]:
         return set()
     lacked = {"내린 법무 A급", "빠진 내린 법무 A급"}
     if who == "mgr_fin":
-        lacked |= {"인사 A급", "빠진 인사 A급", "인사 A급과 모름", "A급이던 인사 B급의 지난 판"} | ({"빠진 법무 B급", "인사 B급 참고 사례"} if "B" in hide else set())
+        lacked |= {"인사 A급", "빠진 인사 A급", "인사 A급과 모름", "A급이던 인사 B급의 지난 판", "A급이던 내린 인사 B급의 지난 판"} | (
+            {"빠진 법무 B급", "인사 B급 참고 사례", "내린 인사 B급", "빠진 내린 인사 B급"} if "B" in hide else set())
     return lacked
 
 
@@ -64,8 +67,14 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                                 " VALUES ('V-HR-R', '인사 참고 사례', 'benchmark_reference', 2, 'it_service', 'HR', '{HR}', 'B')")
             await owner.execute("WITH v AS (INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash) VALUES ('V-HR-R', 'v2.0', $1, repeat('0', 64)) RETURNING version_id)"
                                 " UPDATE document SET current_version_id = v.version_id FROM v WHERE doc_id = 'V-HR-R'", "---\nsecurity_level: B\nallowed_depts: [HR]\n---\n인사 참고 글")
+            await owner.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level)"
+                                " VALUES ('V-HR-W', '내릴 인사 규정', 'official_policy', 1, 'base', 'HR', '{HR}', 'B')")
+            for tag, level, status in (("v1.0", "A", "archived"), ("v2.0", "B", "active")):
+                await owner.execute("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status) VALUES ('V-HR-W', $1, $2, repeat('0', 64), $3)",
+                                    tag, f"---\nsecurity_level: {level}\nallowed_depts: [HR]\n---\n내릴 인사 글", status)
+            await owner.execute("UPDATE document SET current_version_id = (SELECT version_id FROM document_version WHERE doc_id = 'V-HR-W' AND doc_version = 'v2.0') WHERE doc_id = 'V-HR-W'")
             made = await receive(owner)
-            for doc in ("V-ALL-C", "V-LGL-A"):
+            for doc in ("V-ALL-C", "V-LGL-A", "V-FIN-O", "V-HR-W"):
                 await withdraw(owner, doc)
 
             async def ask(method: str, name: str, who: str, **body):
@@ -84,7 +93,7 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                         where = (hide, who, name)
                         status, body = await ask("GET", name, who)
                         assert (status, body["can_finish"]) == (200, name not in lacked), where
-                        hidden = lacked | ALWAYS_HIDDEN | {"내린 법무 A급", "빠진 내린 법무 A급"} | (set() if who == "ceo" else {"머리말을 못 읽는 지난 판"})
+                        hidden = lacked | ALWAYS_HIDDEN | {"내린 법무 A급", "빠진 내린 법무 A급", "A급이던 내린 인사 B급의 지난 판"} | (set() if who == "ceo" else {"머리말을 못 읽는 지난 판"})
                         assert body["answer"] == (None if name in hidden else "답변 글"), where
                         if "참고 사례" in name:  # 사내 근거로 확인된 것처럼 보이지 않음. 함께 인용한 사규는 그대로
                             assert [(cite["visible"], bool(cite.get("text"))) for cite in body["evidence"]] == [(True, True), (False, False)], where

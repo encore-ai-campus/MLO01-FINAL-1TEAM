@@ -13,7 +13,7 @@ from rag_api.knowledge_engine.acl import active_packs, visible_predicate
 from rag_shared.audit import partition_ranges
 from rag_shared.current_version import KST, current_predicate
 from rag_shared.policy.document_view import Reader, Viewer, can_view_version, readable_depts, version_level
-from rag_shared.policy.protection import GRADE_A, Gate, denial_reason, department_only, withheld
+from rag_shared.policy.protection import GRADE_A, Gate, denial_reason, department_only, derivable, withheld
 from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
@@ -42,7 +42,7 @@ LIMIT {fetch_size}
 """
 
 # 신고가 적은 판마다 한 행. 나오지 않는 판(활성 팩 · 판 상태 밖)은 계보를 확인하지 못한 것(`unverified`). 현행이 없는 문서(급히 내림 · 기간이 끝남)는
-# `has_current` 가 거짓인 행으로 나와, 등급이 모두 C · D 인지와 볼 권한이 있는지만 보고 역시 `unverified`. 외부 참고 사례는 사내 근거로 확인하지
+# `has_current` 가 거짓인 행으로 나와, 등급에 A 가 있는지와 볼 권한이 있는지만 보고 역시 `unverified`. 외부 참고 사례는 사내 근거로 확인하지
 # 않으므로(24차 4절) 현행이 있어도 같은 길로 감
 CITATIONS_SQL = """
 SELECT f.feedback_id, f.created_at, d.doc_id, d.title, d.dept_owner, d.security_level,
@@ -70,7 +70,7 @@ class Judgment:
     levels: tuple[str, ...] = ()
     reason: str | None = None
     unseen: tuple[str, ...] = ()  # 누구도 확인할 수 없는 인용인데 볼 권한도 함께 없는 문서 · 판의 등급(`levels` 는 이때 비어 있음)
-    whole: bool = False  # 확인하지 못하지만 그 까닭만으로는 가리지 않음: 문서의 지금 등급과 인용한 판의 등급이 모두 C · D 이거나 외부 참고 사례
+    whole: bool = False  # 확인하지 못하지만 그 까닭만으로는 가리지 않음: 문서의 지금 등급과 인용한 판의 등급이 모두 A 가 아니거나 외부 참고 사례
 
     def lacks_right(self, hide_levels: Collection[str]) -> bool:
         """볼 권한이 없어서 저장 답변을 가리는지: 못 보는 A급은 늘(22차 1-2), 그 밖은 회사가 고른 등급(`document_view_permissions.hide_answers_citing_levels`)에 들 때."""
@@ -79,7 +79,7 @@ class Judgment:
 
     @property
     def unknown(self) -> bool:
-        """누구도 확인할 수 없어서 저장 답변을 가리는지: 계보 미확인 · 머리말 손상(계획 B.2 `answer`). 급히 내린 C · D급은 그 까닭으로 가리지 않음(22차 1-2 는 A급만 말함)."""
+        """누구도 확인할 수 없어서 저장 답변을 가리는지: 계보 미확인 · 머리말 손상(계획 B.2 `answer`). 급히 내렸거나 기간이 끝난 문서는 A급이 아니면 그 까닭으로 가리지 않음(22차 1-2 는 A급만 말함)."""
         return not self.whole if self.state == "unverified" else self.reason == "header_unreadable"
 
     def hides_answer(self, hide_levels: Collection[str]) -> bool:
@@ -176,7 +176,7 @@ def _without_current(row, v: Viewer) -> Judgment:
     level, allowed = grade
     if not (row["is_current"] or allowed):
         unseen += (level,)
-    return Judgment("unverified", unseen=unseen, whole=row["is_reference"] or not (department_only(document_level) or department_only(level)))
+    return Judgment("unverified", unseen=unseen, whole=row["is_reference"] or (derivable(document_level) and derivable(level)))
 
 
 # 신고가 적은 판(번호 없이 판만 적힌 근거도)이 가려질 수 있는 등급의 문서이거나 지난 판
