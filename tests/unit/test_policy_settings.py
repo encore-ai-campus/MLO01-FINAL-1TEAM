@@ -218,15 +218,18 @@ ANOMALY = {
 def test_anomaly_rules_default_and_ends():
     """v0.4 510 ~ 515줄, 보관은 25차 76줄."""
     assert DEFAULTS["anomaly_rules"].model_dump(mode="json") == ANOMALY
-    for change in ({"keep_days": 7}, {"keep_days": 365}, {"restore_stuck": {"enabled": False, "seconds": 86400}}, {"mass_answer_view": ANOMALY["mass_answer_view"] | {"levels": []}}):
+    for change in ({"keep_days": 7}, {"keep_days": 365}, {"restore_stuck": {"enabled": False, "seconds": 86400}}, {"restore_stuck": {"enabled": True, "seconds": 30}},
+                   {"mass_answer_view": ANOMALY["mass_answer_view"] | {"levels": [], "enabled": False}}, {"mass_document_view": ANOMALY["mass_document_view"] | {"levels": []}},
+                   {"mass_document_view": ANOMALY["mass_document_view"] | {"levels": [], "other_depts": False, "enabled": False}}):
         assert parse_setting("anomaly_rules", ANOMALY | change).model_dump(mode="json") == ANOMALY | change
 
 
 @pytest.mark.parametrize("raw", [
     *({k: v for k, v in ANOMALY.items() if k != name} for name in ANOMALY), ANOMALY | {"typo": 1}, ANOMALY | {"keep_days": 6}, ANOMALY | {"keep_days": 366},
-    *(ANOMALY | {"restore_stuck": {"enabled": True, "seconds": v}} for v in (0, 86401, "300")), *(ANOMALY | {"grade_a_probe": {"enabled": True, "count": 5, "minutes": v}} for v in (0, 10081)),
+    *(ANOMALY | {"restore_stuck": {"enabled": True, "seconds": v}} for v in (29, 86401, "300")), *(ANOMALY | {"grade_a_probe": {"enabled": True, "count": 5, "minutes": v}} for v in (0, 10081)),
     ANOMALY | {"feedback_spike": {"enabled": True, "minutes": 5, "count": 100001}}, ANOMALY | {"mass_answer_view": ANOMALY["mass_answer_view"] | {"levels": ["B", "B"]}},
-    ANOMALY | {"mass_answer_view": ANOMALY["mass_document_view"]}])
+    ANOMALY | {"mass_answer_view": ANOMALY["mass_document_view"]}, ANOMALY | {"mass_answer_view": ANOMALY["mass_answer_view"] | {"levels": []}},  # 켰는데 셀 것이 없음
+    ANOMALY | {"mass_document_view": ANOMALY["mass_document_view"] | {"levels": [], "other_depts": False}}])
 def test_anomaly_rules_rejects_what_the_db_check_rejects(raw):
     with pytest.raises(ValidationError):
         parse_setting("anomaly_rules", raw)

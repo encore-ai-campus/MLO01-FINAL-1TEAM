@@ -200,11 +200,15 @@ AS $$
                                                      AND public.fn_setting_is_int(p_value -> name -> 'count', 1, 100000)))
                  AND (NOT 'levels' = ANY (keys) OR public.fn_setting_is_list(p_value -> name -> 'levels', ARRAY['A', 'B', 'C', 'D'])), false)) FROM items)
         AND jsonb_typeof(p_value #> '{mass_document_view,other_depts}') = 'boolean'
-        AND public.fn_setting_is_int(p_value #> '{restore_stuck,seconds}', 1, 86400)
+        -- A rule that is on must have something to count.
+        AND (p_value #> '{mass_answer_view,enabled}' = 'false' OR p_value #> '{mass_answer_view,levels}' <> '[]')
+        AND (p_value #> '{mass_document_view,enabled}' = 'false' OR p_value #> '{mass_document_view,levels}' <> '[]'
+             OR p_value #> '{mass_document_view,other_depts}' = 'true')
+        AND public.fn_setting_is_int(p_value #> '{restore_stuck,seconds}', 30, 86400)
         AND public.fn_setting_is_object(p_value #> '{ingestion_stuck,seconds}', ARRAY['markdown', 'converted', 'batch'], ARRAY['markdown', 'converted', 'batch'])
-        AND public.fn_setting_is_int(p_value #> '{ingestion_stuck,seconds,markdown}', 1, 86400)
-        AND public.fn_setting_is_int(p_value #> '{ingestion_stuck,seconds,converted}', 1, 86400)
-        AND public.fn_setting_is_int(p_value #> '{ingestion_stuck,seconds,batch}', 1, 86400), false)
+        AND public.fn_setting_is_int(p_value #> '{ingestion_stuck,seconds,markdown}', 30, 86400)
+        AND public.fn_setting_is_int(p_value #> '{ingestion_stuck,seconds,converted}', 30, 86400)
+        AND public.fn_setting_is_int(p_value #> '{ingestion_stuck,seconds,batch}', 30, 86400), false)
 $$;
 
 CREATE OR REPLACE FUNCTION public.fn_purge_ops_debug_incidents()

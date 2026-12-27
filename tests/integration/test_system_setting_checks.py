@@ -140,7 +140,7 @@ def _random_anomaly(rnd: random.Random) -> dict:
         if isinstance(node, bool):
             return rnd.random() < 0.5
         if isinstance(node, int):
-            return rnd.randint(7, 365)
+            return rnd.randint(30, 365)
         return rnd.sample("ABCD", rnd.randint(0, 4))
     return fill(_anomaly())
 
@@ -222,7 +222,7 @@ BASES: dict[str, list] = {
     "account_permissions": [DEFAULTS["account_permissions"].model_dump(mode="json"), {"rules": []},
                             {"rules": [{"who": {"roles": ["DIVISION_HEAD"], "depts": ["HR"], "users": [UUID]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}]}],
     "feature_permissions": [DEFAULTS["feature_permissions"].model_dump(mode="json"), {"rules": []}, {"rules": [_feature()]}, {"rules": [_feature(scope="all", actions=["view_audit", "review_feedback"])]}],
-    "anomaly_rules": [_anomaly(), _anomaly(keep_days=7, ingestion_stuck__enabled=False, mass_document_view__other_depts=False, mass_answer_view__levels=[])],
+    "anomaly_rules": [_anomaly(), _anomaly(keep_days=7, ingestion_stuck__enabled=False, mass_document_view__levels=[], mass_answer_view__enabled=False, mass_answer_view__levels=[])],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
@@ -339,9 +339,12 @@ RELATED: dict[str, list] = {
         *({"rules": [_feature(who={"roles": [role]})]} for role in ROLE_NAMES),
     ],
     "anomaly_rules": [_anomaly(**{path: edge}) for path, low, high in (
-        ("keep_days", 7, 365), *((f"ingestion_stuck__seconds__{name}", 1, 86400) for name in ("markdown", "converted", "batch")), ("restore_stuck__seconds", 1, 86400),
+        ("keep_days", 7, 365), *((f"ingestion_stuck__seconds__{name}", 30, 86400) for name in ("markdown", "converted", "batch")), ("restore_stuck__seconds", 30, 86400),
         *((f"{name}__{item}", 1, top) for name in ("grade_a_probe", "mass_document_view", "mass_answer_view", "feedback_spike") for item, top in (("minutes", 10080), ("count", 100000))))
-        for edge in (low, low - 1, high, high + 1)] + [_random_anomaly(random.Random(seed)) for seed in range(300)],
+        for edge in (low, low - 1, high, high + 1)]
+        + [_anomaly(**{f"{name}__enabled": on, f"{name}__levels": levels, **extra}) for on in (True, False) for levels in ([], ["C"]) for name, extra in (  # 켠 규칙에 셀 것이 있는지
+            ("mass_answer_view", {}), ("mass_document_view", {"mass_document_view__other_depts": False}), ("mass_document_view", {"mass_document_view__other_depts": True}))]
+        + [_random_anomaly(random.Random(seed)) for seed in range(300)],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},
         {"active_pack": "hr", "active_packs": ["hr"]},
