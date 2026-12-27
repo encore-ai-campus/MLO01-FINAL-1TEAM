@@ -45,6 +45,7 @@ def test_the_score_of_the_best_department(title, body, folders, dept, confidence
     *((judge("배포와 코드 리뷰", f"이 글은 {word} 이다"), "manual_review") for word in ("정리 해고", "기밀", "대외비", "비공개")),
     (judge("배포와 코드 리뷰", "이 글은 기밀 이다", hold_words=()), None),
     (judge("배포와 코드 리뷰", "문의 010-1234-5678"), "manual_review"), (judge("배포와 코드 리뷰", "| 성명 | 연봉 |\n|---|---|\n| 홍길동 | 52,000,000 |"), "manual_review"),
+    (judge("배포와 코드 리뷰", "| 직급 | 연봉 |\n|---|---|\n| 과장 | 52,000,000원 |"), "manual_review"), (judge("배포와 코드 리뷰", "서버 한도는 52,000,000원이다."), None),  # 가리지 않고 남는 급여
 ])
 def test_anything_doubtful_is_held(got, hold):
     assert got.hold == hold

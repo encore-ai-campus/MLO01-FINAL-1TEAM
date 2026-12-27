@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 
 from rag_shared.cleanse import DEFAULT_PII_TYPES, cleanse, mask_pii
 from rag_shared.policy_settings.auto_classify import AutoClassifyPolicy
+from rag_shared.salary_left import pay_left
 from rag_shared.source_check import COMMON_DEPT
 from rag_shared.tokenize import dictionary_match_key
 
@@ -107,7 +108,9 @@ def _doc_type(paper: Paper, policy: AutoClassifyPolicy) -> str:
 
 
 def _has_personal(paper: Paper) -> bool:
-    return any(mask_pii(cleanse(f"{paper.title}\n{paper.body}"), DEFAULT_PII_TYPES)[1].values())
+    """가릴 개인정보가 있거나, 가린 뒤에도 급여로 보이는 금액이 남는지. 급여는 워커가 게시하지 않으므로(`tells_of_pay`) 확인 표에도 그렇게 나와야 함."""
+    masked, found = mask_pii(cleanse(paper.body), DEFAULT_PII_TYPES)
+    return any(found.values()) or any(mask_pii(paper.title, DEFAULT_PII_TYPES)[1].values()) or pay_left(paper.title, masked) > 0
 
 
 def _hold_reason(paper: Paper, scores: Mapping[str, int], best: Classified, rules: tuple[Company, AutoClassifyPolicy]) -> str | None:
