@@ -38,7 +38,7 @@ CREATE FUNCTION pg_temp.tuning(p_path text[] DEFAULT NULL, p_value jsonb DEFAULT
     SELECT CASE WHEN p_path IS NULL THEN v ELSE jsonb_set(v, p_path, p_value) END FROM (SELECT '{"candidates": {"keyword": 30, "vector": 30, "results": 15},
         "fusion": {"rrf_k": 60, "keyword": 1.0, "vector": 1.0, "graph": 1.0, "expansion": 0.4, "related_documents": 0.25},
         "expansion": {"mode": "off", "concepts": 5, "tokens": 20}, "graph": {"seed_documents": 3, "hops": 5},
-        "display": {"snippet_chars": 200, "snippets_per_document": 2, "references": 5, "related_laws": 3, "hidden_notices": 3}, "min_ms": 200}'::jsonb AS v) AS d
+        "display": {"snippet_chars": 200, "snippets_per_document": 2, "references": 5, "related_laws": 3, "hidden_notices": 3}, "min_ms": 500}'::jsonb AS v) AS d
 $f$;
 CREATE FUNCTION pg_temp.gate(p_change jsonb DEFAULT '{}') RETURNS jsonb LANGUAGE sql AS $f$
     SELECT '{"recall_at_5": 0.85, "citation_precision": 0.90, "evaluation_days": 14}'::jsonb || p_change
@@ -54,7 +54,7 @@ SELECT pg_temp.expect('search_tuning', v, '23514') FROM (VALUES
     (pg_temp.tuning('{candidates,keyword}', '"30"')), (pg_temp.tuning('{candidates,vector}', '101')), (pg_temp.tuning('{candidates,results}', '9')), (pg_temp.tuning('{fusion,keyword}', '0')),
     (pg_temp.tuning('{fusion,vector}', '0')), (pg_temp.tuning('{fusion,graph}', '0.009')), (pg_temp.tuning('{fusion,graph}', '-1')), (pg_temp.tuning('{fusion,graph}', '1e400')), (pg_temp.tuning('{fusion,graph}', 'false')),
     (pg_temp.tuning('{fusion,rrf_k}', '0')), (pg_temp.tuning('{fusion,rrf_k}', '60.5')), (pg_temp.tuning('{expansion,mode}', '"on"')), (pg_temp.tuning('{expansion,mode}', 'false')), (pg_temp.tuning('{graph,hops}', '6')),
-    (pg_temp.tuning('{display,snippet_chars}', '49')), (pg_temp.tuning('{display,snippets_per_document}', '0')), (pg_temp.tuning('{min_ms}', '0')), (pg_temp.tuning('{min_ms}', '199')), (pg_temp.tuning('{min_ms}', '1001'))) AS bad(v);
+    (pg_temp.tuning('{display,snippet_chars}', '49')), (pg_temp.tuning('{display,snippets_per_document}', '0')), (pg_temp.tuning('{min_ms}', '0')), (pg_temp.tuning('{min_ms}', '499')), (pg_temp.tuning('{expansion,tokens}', '21')), (pg_temp.tuning('{min_ms}', '1001'))) AS bad(v);
 SELECT pg_temp.expect('pack_gate', v, '') FROM (VALUES (pg_temp.gate()), (pg_temp.gate('{"recall_at_5": 1, "evaluation_days": 1}')), (pg_temp.gate('{"citation_precision": 0.01, "evaluation_days": 90}'))) AS ok(v);
 SELECT pg_temp.expect('pack_gate', v, '23514') FROM (VALUES
     ('null'::jsonb), ('{}'), (pg_temp.gate() - 'evaluation_days'), (pg_temp.gate('{"law_mix_count": 1}')), (pg_temp.gate('{"acl_leak_count": 0}')), (pg_temp.gate('{"recall_at_5": 0}')), (pg_temp.gate('{"recall_at_5": 1.01}')),

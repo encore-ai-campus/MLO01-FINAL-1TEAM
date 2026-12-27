@@ -242,7 +242,7 @@ def test_answer_gets_every_running_setting(app, monkeypatch):
     expected = [service.QASettings({"FIN": "재무"}, QADepartments({"FIN": ("재무",)}, {}), kinds, 500, DEFAULTS["qa_history"], cycle, evidence, texts, tuning),
                 service.QASettings({"FIN": "회계"}, QADepartments({"FIN": ("회계",)}, {}), (*kinds, "phone_number"), 900, changed,
                                    cycle.model_copy(update={"default_months": 3}), evidence.model_copy(update={"similarity_min": 0.55}),
-                                   texts.model_copy(update={"insufficient": "근거 없음"}), tuning.model_copy(update={"min_ms": 300}))]
+                                   texts.model_copy(update={"insufficient": "근거 없음"}), tuning.model_copy(update={"min_ms": 700}))]
     for want in expected:
         app.state.settings_snapshot = settings_snapshot(
             departments=want.departments, qa_departments=want.qa_departments, qa_history=want.history,

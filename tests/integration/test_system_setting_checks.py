@@ -405,9 +405,9 @@ RELATED: dict[str, list] = {
             ("mass_answer_view", {}), ("mass_document_view", {"mass_document_view__other_depts": False}), ("mass_document_view", {"mass_document_view__other_depts": True}))]
         + [_random_anomaly(random.Random(seed)) for seed in range(300)],
     "search_tuning": [_tuning(**{path: edge}) for path, low, high in (
-        ("candidates__keyword", 5, 30), ("candidates__vector", 5, 100), ("candidates__results", 10, 100), ("fusion__rrf_k", 1, 1000), ("expansion__concepts", 1, 20), ("expansion__tokens", 1, 100),
+        ("candidates__keyword", 5, 30), ("candidates__vector", 5, 100), ("candidates__results", 10, 100), ("fusion__rrf_k", 1, 1000), ("expansion__concepts", 1, 20), ("expansion__tokens", 1, 20),
         ("graph__seed_documents", 1, 10), ("graph__hops", 1, 5), ("display__snippet_chars", 50, 1000), ("display__snippets_per_document", 1, 5), ("display__references", 0, 20),
-        ("display__related_laws", 0, 10), ("display__hidden_notices", 0, 10), ("min_ms", 200, 1000)) for edge in (low, low - 1, high, high + 1)]
+        ("display__related_laws", 0, 10), ("display__hidden_notices", 0, 10), ("min_ms", 500, 1000)) for edge in (low, low - 1, high, high + 1)]
         + [_tuning(**{f"fusion__{name}": weight}) for name in ("keyword", "vector", "graph", "expansion", "related_documents") for weight in (0, 0.0, 0.009, 0.01, 0.0100001, 10, 10.0, 10.01, -0.01)]
         + [_tuning(expansion__mode=mode) for mode in ("off", "flat", "hierarchical", "FLAT", "", "on", True)],
     "pack_gate": [_changed("pack_gate", **{name: v}) for name in ("recall_at_5", "citation_precision") for v in (0, 5e-324, 0.01, 1, 1.0, 1.0001, -0.1)]

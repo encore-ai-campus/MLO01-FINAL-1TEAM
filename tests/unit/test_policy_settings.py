@@ -53,7 +53,7 @@ TUNING = {
     "candidates": {"keyword": 30, "vector": 30, "results": 15},  # ERD v2.1 584 · 598 · 610줄
     "fusion": {"rrf_k": 60, "keyword": 1.0, "vector": 1.0, "graph": 1.0, "expansion": 0.4, "related_documents": 0.25},
     "expansion": {"mode": "off", "concepts": 5, "tokens": 20}, "graph": {"seed_documents": 3, "hops": 5},
-    "display": {"snippet_chars": 200, "snippets_per_document": 2, "references": 5, "related_laws": 3, "hidden_notices": 3}, "min_ms": 200}
+    "display": {"snippet_chars": 200, "snippets_per_document": 2, "references": 5, "related_laws": 3, "hidden_notices": 3}, "min_ms": 500}
 EVIDENCE = {"evidence_chunks": 5, "similarity_min": 0.21, "followup_min": 0.25, "coverage": {"chunks": 10, "min": 0.40, "procedure": None}, "checks": []}
 OFFICIAL, DISTINCT = ({"piece": name, "min": 2} for name in ("official_documents", "distinct_documents"))
 

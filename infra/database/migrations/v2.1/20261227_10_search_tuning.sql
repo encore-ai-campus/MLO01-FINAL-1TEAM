@@ -1,8 +1,10 @@
 -- CHECK constraints for two setting keys. Same judgement as the application models; the integration test
 -- test_system_setting_checks.py compares both on generated values. Every item is required in both.
 -- 1. search_tuning (rag_shared/policy_settings/search_tuning.py): how many candidates a search takes, how they are merged and how much
---    is shown. candidates.keyword stops at 30: from about 35 on, the database no longer reads the index in order, a search takes longer than
---    min_ms and the time tells which words hidden documents hold. min_ms cannot go below 200 for the same reason.
+--    is shown. No search answers before min_ms, so that the time does not tell which words hidden documents hold. With many words of
+--    middling frequency the database fetches every matching chunk instead of reading the index in order, and a search takes more than
+--    400 ms whatever the number of candidates: min_ms cannot go below 500. candidates.keyword (30) and expansion.tokens (20) stop at the
+--    agreed values because more of them make such searches longer.
 --    A weight of 0 switches a channel off; the question itself (keyword, vector) cannot be switched off.
 -- 2. pack_gate (rag_shared/policy_settings/pack_gate.py): what the evaluation of a pack must reach before the pack is switched.
 --    Leaks and mixed laws are not here: any of them always stops the switch.
@@ -51,7 +53,7 @@ DECLARE
 BEGIN
     RETURN coalesce(
         public.fn_setting_is_object(p_value, parts, parts)
-        AND public.fn_setting_is_int(p_value -> 'min_ms', 200, 1000)
+        AND public.fn_setting_is_int(p_value -> 'min_ms', 500, 1000)
         AND public.fn_setting_is_object(p_value -> 'candidates', found, found)
         AND public.fn_setting_is_int(p_value #> '{candidates,keyword}', 5, 30)
         AND public.fn_setting_is_int(p_value #> '{candidates,vector}', 5, 100)
@@ -66,7 +68,7 @@ BEGIN
         AND public.fn_setting_is_object(p_value -> 'expansion', widening, widening)
         AND public.fn_setting_is_choice(p_value #> '{expansion,mode}', ARRAY['off', 'flat', 'hierarchical'])
         AND public.fn_setting_is_int(p_value #> '{expansion,concepts}', 1, 20)
-        AND public.fn_setting_is_int(p_value #> '{expansion,tokens}', 1, 100)
+        AND public.fn_setting_is_int(p_value #> '{expansion,tokens}', 1, 20)
         AND public.fn_setting_is_object(p_value -> 'graph', steps, steps)
         AND public.fn_setting_is_int(p_value #> '{graph,seed_documents}', 1, 10)
         AND public.fn_setting_is_int(p_value #> '{graph,hops}', 1, 5)
