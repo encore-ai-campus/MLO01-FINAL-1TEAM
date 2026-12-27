@@ -2,6 +2,8 @@
 import errno
 import hashlib
 import os
+import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
@@ -17,10 +19,13 @@ class File(NamedTuple):
 
 
 def look(path: Path) -> File | None:
+    """링크면 따라가지 않고 거절함: 저장소의 폴더 밖을 읽고 쓰고 지우게 됨."""
     try:
         info = path.stat(follow_symlinks=False)
     except (FileNotFoundError, NotADirectoryError):
         return None
+    if stat.S_ISLNK(info.st_mode):
+        raise OSError(errno.ELOOP, "Links are not followed inside a store", str(path))
     return File(info.st_mtime_ns, path.name, info.st_size, path)
 
 
@@ -38,12 +43,13 @@ def look_twice(path: Path) -> File | None:
     return file
 
 
-def entries(folder: Path) -> list[tuple[File, bool]]:
-    """폴더 안의 (파일, 폴더인지), 새것부터. 읽는 사이에 없어진 것은 빼고, 아직 없는 폴더는 빈 것."""
+def entries(folder: Path, wanted: Callable[[str], bool]) -> list[tuple[File, bool]]:
+    """폴더 안에서 이름이 맞는 것의 (파일, 폴더인지), 새것부터. 읽는 사이에 없어진 것은 빼고, 아직 없는 폴더는 빈 것."""
     found = []
     try:
         with os.scandir(folder) as listing:
-            found = [(file, entry.is_dir(follow_symlinks=False)) for entry in listing if (file := look(folder / entry.name))]
+            found = [(file, entry.is_dir(follow_symlinks=False)) for entry in listing
+                     if wanted(entry.name) and (file := look(folder / entry.name))]
     except (FileNotFoundError, NotADirectoryError):
         pass
     return sorted(found, reverse=True)
