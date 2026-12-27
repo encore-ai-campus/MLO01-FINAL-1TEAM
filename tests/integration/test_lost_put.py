@@ -8,14 +8,14 @@ from test_ingest_reservation_recovery import job, put, receipt, reserve, rustfs,
 
 from rag_pipeline.intake_store import PgIntake
 from rag_pipeline.reconcile import reconcile_reservations
-from rag_pipeline.storage import S3OriginalStore
+from rag_pipeline.storage import OriginalStore, S3Storage
 from rag_shared.errors import ApiError
 
 
 def scene(fn):
     async def go(s3, bucket):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=3) as pool:
-            await fn(s3, bucket, db.owner, pool, S3OriginalStore(s3, bucket))
+            await fn(s3, bucket, db.owner, pool, OriginalStore(S3Storage(s3, bucket)))
     with rustfs() as (s3, bucket):
         asyncio.run(go(s3, bucket))
 
@@ -66,13 +66,13 @@ def test_a_put_that_did_arrive_is_received_however_late_it_is_looked_at():
 
 
 def test_a_store_that_cannot_be_read_closes_nothing():
-    class Down(S3OriginalStore):
+    class Down(OriginalStore):
         def find_reserved(self, *args, **kwargs):
             raise TimeoutError
 
     async def go(s3, bucket, owner, pool, store):
         j = job("IT-FIN-983", bucket)
         await started(owner, pool, j, 600)
-        await reconcile_reservations(pool, Down(s3, bucket))
+        await reconcile_reservations(pool, Down(S3Storage(s3, bucket)))
         assert (await snapshot(owner, j))["job_status"] == "reserved"
     scene(go)

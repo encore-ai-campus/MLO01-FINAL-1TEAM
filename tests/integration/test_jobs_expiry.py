@@ -16,7 +16,7 @@ from test_pipeline_worker import CountingEmbedder, doc
 
 from rag_pipeline import worker
 from rag_pipeline.jobs import __main__ as jobs, expiry
-from rag_pipeline.storage import S3OriginalStore
+from rag_pipeline.storage import OriginalStore, S3Storage
 from rag_shared.current_version import today_kst
 from rag_shared.dictionary_lock import lock_dictionary
 
@@ -206,7 +206,7 @@ def test_publishing_a_new_version_at_the_same_time_finishes_both(tokenizer, monk
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
             owner, call = db.owner, caller(db, monkeypatch, capsys)
             await prepare(owner)
-            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
+            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
             await upload(pool, s3, raw, doc(DOC, start="2024-01-01"))
             await one(task, pool)
             await owner.execute("UPDATE document_version SET effective_to = $1", today_kst() - timedelta(days=1))

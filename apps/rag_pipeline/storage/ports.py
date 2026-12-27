@@ -1,13 +1,31 @@
-"""파이프라인 저장소 포트(공간 1 원본 · 공간 2 이전 판 조각)와 중립 오류 형."""
+"""저장소의 공통 인터페이스 `Storage` 와 중립 오류 형.
+
+저장소 종류(S3 호환 · 폴더)마다 구현 하나. 공간(원본 · 보관본 · 법령 원본 · 문서 이력)의 규칙은 그 위에 하나씩이고 저장소를 모름."""
 import asyncio
+import hashlib
+import os
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from datetime import date
-from typing import Literal, Protocol
-from uuid import UUID
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Literal
 
 from rag_shared.upload_formats import FORMATS, MARKDOWN
 
 StorageErrorKind = Literal["missing", "access", "request", "transient"]
+Feature = Literal[
+    "versions",  # 한 이름에 지난 판이 남음
+    "pins",  # 쓰면 판 ID 를 주고, 그 판만 짚어 읽음
+    "create_once",  # 없을 때만 씀
+    "lock",  # 기한까지 누구도 못 지움
+    "expire",  # 기한이 지나면 저절로 지움
+    "checksum",  # 쓸 때의 SHA-256 을 저장소가 적어 둠
+]
+DELETE_PROBE = "rag-delete-probe.txt"
+NO_VERSION = "null"  # 판을 남기지 않는 저장소의 판 ID(S3 의 이름)
+READ_CHUNK = 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -30,7 +48,7 @@ class UploadReservation:
 
 
 class StorageError(Exception):
-    """저장소 포트가 돌려주는 네 갈래 오류 기본형.
+    """저장소가 돌려주는 네 갈래 오류 기본형.
 
     `definitive_put_failure`: PUT 호출에서 객체가 저장되지 않았음이 확실할 때만 True.
     """
@@ -73,6 +91,10 @@ class StorageTransientError(StorageError):
     kind: StorageErrorKind = "transient"
 
 
+class StorageDamagedError(StorageTransientError):
+    """받는 동안 저장소의 체크섬과 어긋남. 다시 받으면 맞을 수 있어 일시."""
+
+
 class StorageContentError(ValueError):
     """내용 불일치(네 갈래와 별도): 해시 · 길이 · 판 고정 불일치."""
 
@@ -108,67 +130,98 @@ def store_error_code(exc: StorageError | TimeoutError) -> str:
     return STORE_ERROR_CODES["transient" if isinstance(exc, TimeoutError) else exc.kind]
 
 
-class OriginalStore(Protocol):
-    """공간 1(원본 문서) 저장소 포트."""
+@dataclass(frozen=True)
+class StoredVersion:
+    """저장소에 있는 판 하나. 목록(`versions` · `scan`)이 채우는 것은 이름 · 판 ID · 크기 · 시각이고, 나머지는 `find` · `open` 이 채움."""
 
-    def put_version(self, doc_id: str, reservation: UploadReservation, data: bytes, sha256: str) -> VersionRef: ...
-
-    def read_version(self, ref: VersionRef, expected_sha256: str) -> bytes: ...
-
-    def has_version(self, doc_id: str, version_id: str) -> bool: ...
-
-    def versions(self, doc_id: str) -> list[str]: ...
-
-    def find_reserved(
-        self,
-        doc_id: str,
-        reservation: UploadReservation,
-        *,
-        deadline: float | None = None,
-    ) -> VersionRef | None: ...
-
-    def check(self) -> None: ...
-
-    def close(self) -> None: ...
+    key: str
+    version_id: str
+    size: int
+    modified: datetime
+    tag: str | None = None  # 쓸 때 준 표시(접수 ID)
+    notes: Mapping[str, str] | None = None  # 쓸 때 준 덧붙임. 적어 두지 않는 저장소는 None
+    sha256: str | None = None  # 저장소가 적어 둔 값(`checksum`). `open` 만 채움
+    locked_until: datetime | None = None  # 누구도 못 지우는 잠금일 때만. 초 단위
 
 
-class ArchiveStore(Protocol):
-    """공간 2(이전 판 조각 보관본) 저장소 포트."""
-
-    def matches_uri(self, version_id: str | UUID, uri: str | None) -> bool: ...
-
-    def put_once(self, version_id: str | UUID, data: bytes, sha256: str) -> VersionRef | None: ...
-
-    def latest_ref(self, version_id: str | UUID) -> VersionRef: ...
-
-    def read_pinned(self, ref: VersionRef, expected_sha256: str) -> bytes: ...
-
-    def check(self) -> None: ...
-
-    def close(self) -> None: ...
+@dataclass(frozen=True)
+class OpenedVersion:
+    stored: StoredVersion
+    read: Callable[..., bytes]
 
 
-class LawRawStore(Protocol):
-    """법령 원본(주는 곳의 답 그대로) 저장소 포트."""
+class Storage(ABC):
+    """저장소 종류마다 구현 하나. 문서 · 등급 · 접수를 모름. 오류는 `StorageError` 네 갈래."""
 
-    def put_once(self, key: str, data: bytes) -> str | None:
-        """한 번 쓰면 바꾸지 않음. 저장한 주소, 같은 이름에 다른 글이 이미 있으면 None. 같은 글이 있으면 그 주소."""
-        ...
+    url: str  # 뿌리의 주소. 맨 뒤에 / 가 없음
 
-    def close(self) -> None: ...
+    @abstractmethod
+    def supports(self, feature: Feature) -> bool:
+        """지금 이 자리가 그 일을 하는지. S3 의 판과 잠금은 버킷마다 다르므로 물어봄."""
+
+    @abstractmethod
+    def put(self, key: str, body: bytes | Path, sha256: str, *, media_type: str, tag: str | None = None,
+            notes: Mapping[str, str] | None = None, create_once: bool = False, lock_until: datetime | None = None) -> str | None:
+        """쓴 판의 ID(판을 남기지 않으면 `NO_VERSION`). `create_once` 인데 이미 있으면 None.
+        `lock_until` 은 시간대가 있는 초 단위. 잠그지 못하는 저장소는 거절함."""
+
+    @abstractmethod
+    def open(self, key: str, version_id: str | None = None) -> AbstractContextManager[OpenedVersion]:
+        """나눠 읽을 때. 판을 적지 않으면 가장 새것."""
+
+    @abstractmethod
+    def find(self, key: str, version_id: str | None = None) -> StoredVersion | None: ...
+
+    @abstractmethod
+    def versions(self, key: str) -> Iterator[StoredVersion]:
+        """그 이름의 판을 새것부터 끝까지."""
+
+    @abstractmethod
+    def scan(self, folder: str = "", *, with_leftovers: bool = False) -> Iterator[StoredVersion]:
+        """`folder`(빈 글이거나 / 로 끝남) 아래의 모든 이름의 모든 판. 한 이름의 판은 이어서, 새것부터.
+        `with_leftovers` 는 남김없이 지울 때: 지운 표시와 쓰다 만 것도."""
+
+    @abstractmethod
+    def delete(self, versions: Sequence[StoredVersion]) -> None:
+        """그 판들을 되돌릴 수 없게 지움. 없는 것은 지운 것으로 봄."""
+
+    @abstractmethod
+    def check(self) -> None:
+        """시작할 때 이 종류의 저장소가 스스로 보는 것. 어떤 성질이 있어야 하는지는 공간이 `supports` 로 봄."""
+
+    def close(self) -> None:
+        return None
+
+    def read(self, key: str, version_id: str | None = None) -> bytes:
+        with self.open(key, version_id) as opened:
+            return opened.read()
+
+    def download(self, key: str, version_id: str | None, to: Path) -> None:
+        """큰 파일. 받은 파일은 이 계정만 읽음."""
+        with self.open(key, version_id) as opened, open(os.open(to, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as file:
+            os.fchmod(file.fileno(), 0o600)
+            while data := opened.read(READ_CHUNK):
+                file.write(data)
 
 
-class LineageLake(Protocol):
-    """리니지 레이크(스트리밍이 쌓는 이력) 저장소 포트. 문서의 이력은 지우지 않음."""
+def can_delete_own(storage: Storage) -> bool:
+    """이 계정이 자기가 쓴 것을 지울 수 있는지 하나를 써서 지워 봄. 못 지우면 남으므로 이름 하나를 다시 씀.
+    잠금 대신 쓰기 · 지우기 권한 나누기로 지키는 자리는 이것이 거짓이어야 함."""
+    if (probe := storage.find(DELETE_PROBE)) is None:
+        storage.put(DELETE_PROBE, b"probe", hashlib.sha256(b"probe").hexdigest(), media_type="text/plain")
+        probe = storage.find(DELETE_PROBE)
+    try:
+        storage.delete([probe])
+    except StorageAccessError:
+        return False
+    return True
 
-    def delete_answer_runs_before(self, day: date) -> int:
-        """이 날보다 앞의 답변 기록을 지움. 지운 수."""
-        ...
 
-    def close(self) -> None: ...
+def is_unpinned(version_id: str | None) -> bool:
+    return not version_id or version_id == NO_VERSION
 
 
-async def check_store(store: OriginalStore | ArchiveStore, *, timeout_s: float) -> None:
+async def check_store(store: Any, *, timeout_s: float) -> None:
     """저장소 기동 확인을 지정한 시간 상한 안에서 실행한다."""
     async with asyncio.timeout(timeout_s):
         await asyncio.to_thread(store.check)

@@ -21,8 +21,9 @@ from rag_pipeline import document_archive as archives, worker
 from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.main import create_app
 from rag_pipeline.storage import (
-    S3ArchiveStore,
-    S3OriginalStore,
+    ArchiveStore,
+    OriginalStore,
+    S3Storage,
     VersionRef,
     archive_key,
     archive_uri,
@@ -153,8 +154,8 @@ async def hidden_restore(pool, job_id):
 
 async def archived_fixture(owner, pool, s3, raw, bucket, tok):
     """7개 판(v1.0~v1.6)을 게시하고 v1.0만 3년 경과·최근 5판 밖으로 만들어 S3 보관 고정한다."""
-    archive_store = S3ArchiveStore(s3, bucket)
-    task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tok, archive_store=archive_store)
+    archive_store = ArchiveStore(S3Storage(s3, bucket))
+    task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tok, archive_store=archive_store)
     originals = {}
     for index in range(7):
         effective = f"{2020 + index}-01-01"
@@ -217,7 +218,7 @@ def test_real_archive_purge_rollback_and_reactivate(tokenizer):
                     await batch.execute(statement)
             low_row = rows["v1.0"]
             original_blob = await asyncio.to_thread(
-                S3ArchiveStore(s3, bucket).read_pinned,
+                ArchiveStore(S3Storage(s3, bucket)).read_pinned,
                 VersionRef(low_row["chunk_archive_uri"], low_row["chunk_archive_version_id"]),
                 low_row["chunk_archive_sha256"],
             )
@@ -437,7 +438,7 @@ def test_conditional_archive_and_late_put_after_offboarding(tokenizer, caplog, m
 
             monkeypatch.setattr(s3, "put_object", late_put)
             monkeypatch.setattr(archives, "ARCHIVE_IO_TIMEOUT_S", 0.15)
-            archive_store = S3ArchiveStore(s3, bucket)
+            archive_store = ArchiveStore(S3Storage(s3, bucket))
             async with pool.acquire() as conn:
                 with pytest.raises(TimeoutError):
                     await archives.archive_version(conn, archive_store, DOC, second)
@@ -463,7 +464,7 @@ def test_internal_pending_stage_keeps_proposal_and_excludes_edges(tokenizer, exi
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
+            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
             if existing:
                 j = await upload(pool, s3, raw, doc(DOC, start="2020-01-01"))
                 await one(task, pool)
@@ -544,7 +545,7 @@ def test_archive_readback_leaves_lock_free_and_rechecks_offboarding(tokenizer, m
             await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = $1", second)
 
             await_read, release = Event(), Event()
-            archive_store = S3ArchiveStore(s3, bucket)
+            archive_store = ArchiveStore(S3Storage(s3, bucket))
             original_read = archive_store.read_pinned
 
             def held_read(*args):
@@ -584,7 +585,7 @@ def test_restore_reads_only_the_verified_rustfs_version(tokenizer, monkeypatch, 
             low = rows["v1.0"]
             vid, version, sha = low["version_id"], low["chunk_archive_version_id"], low["chunk_archive_sha256"]
             original = await asyncio.to_thread(
-                S3ArchiveStore(s3, bucket).read_pinned, VersionRef(low["chunk_archive_uri"], version), sha
+                ArchiveStore(S3Storage(s3, bucket)).read_pinned, VersionRef(low["chunk_archive_uri"], version), sha
             )
             assert await batch.fetchval(PURGE, DOC) == len(originals[vid])
             await shift_to_middle(owner, rows)
@@ -661,11 +662,11 @@ def test_legacy_archive_uri_without_pin_is_preserved(tokenizer):
 
 def test_archive_bucket_requires_versioning():
     async def go(s3, raw):
-        await check_store(S3ArchiveStore(s3, raw), timeout_s=archives.ARCHIVE_IO_TIMEOUT_S)
+        await check_store(ArchiveStore(S3Storage(s3, raw)), timeout_s=archives.ARCHIVE_IO_TIMEOUT_S)
         cold = raw + "-unversioned"
         await asyncio.to_thread(s3.create_bucket, Bucket=cold)
         with pytest.raises(RuntimeError, match="must have versioning enabled"):
-            await check_store(S3ArchiveStore(s3, cold), timeout_s=archives.ARCHIVE_IO_TIMEOUT_S)
+            await check_store(ArchiveStore(S3Storage(s3, cold)), timeout_s=archives.ARCHIVE_IO_TIMEOUT_S)
 
     with rustfs() as fixture:
         asyncio.run(go(*fixture))
@@ -718,7 +719,7 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
+            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
             first_job = await upload(pool, s3, raw, doc(DOC, start="2020-01-01"))
             await one(task, pool)
             first_row = await outcome(owner, UUID(first_job.job_id))
@@ -810,7 +811,7 @@ def test_failed_archive_candidate_does_not_block_the_next_version(tokenizer):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
+            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
             for i in range(8):
                 j = await upload(pool, s3, raw, doc(DOC, start=f"{2020 + i}-01-01", body=f"## 제1조\n보관 시험 {i}"))
                 await one(task, pool)
@@ -823,7 +824,7 @@ def test_failed_archive_candidate_does_not_block_the_next_version(tokenizer):
             bad = b'{"fixture":"wrong archive"}'
             await asyncio.to_thread(s3.put_object, Bucket=bucket, Key=archive_key(broken),
                                     Body=bad, ChecksumSHA256=base64.b64encode(hashlib.sha256(bad).digest()).decode())
-            await archives.reconcile_archives(pool, S3ArchiveStore(s3, bucket))
+            await archives.reconcile_archives(pool, ArchiveStore(S3Storage(s3, bucket)))
             saved = await versions(owner)
             assert saved["v1.1"]["chunk_archive_uri"] is None and saved["v1.1"]["chunk_archive_version_id"] is None
             assert saved["v1.0"]["chunk_archive_uri"] == archive_uri(bucket, healthy)
@@ -844,9 +845,9 @@ def test_same_lineage_can_publish_while_prior_archive_reads_back(tokenizer, monk
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
             owner = db.owner
             await prepare(owner)
-            archive_store = S3ArchiveStore(s3, bucket)
-            first = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, archive_store=archive_store)
-            second = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, archive_store=archive_store)
+            archive_store = ArchiveStore(S3Storage(s3, bucket))
+            first = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer, archive_store=archive_store)
+            second = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer, archive_store=archive_store)
 
             async def queued(number):
                 return await upload(pool, s3, raw, doc(DOC, start=f"{2020 + number}-01-01", body=f"## 제1조\n합성 내용 {number}"))
@@ -887,7 +888,7 @@ def test_same_lineage_can_publish_while_prior_archive_reads_back(tokenizer, monk
             rows = await versions(owner)
             stored = rows["v1.0"]
             archive = await asyncio.to_thread(
-                S3ArchiveStore(s3, bucket).read_pinned,
+                ArchiveStore(S3Storage(s3, bucket)).read_pinned,
                 VersionRef(stored["chunk_archive_uri"], stored["chunk_archive_version_id"]),
                 stored["chunk_archive_sha256"],
             )
@@ -904,7 +905,7 @@ def test_only_one_archive_cycle_can_scan_the_same_database(tokenizer, monkeypatc
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
+            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
             for i in range(7):
                 await upload(pool, s3, raw, doc(DOC, start=f"{2020 + i}-01-01", body=f"## 제1조\n보관 대조 {i}"))
                 await one(task, pool)
@@ -926,7 +927,7 @@ def test_only_one_archive_cycle_can_scan_the_same_database(tokenizer, monkeypatc
 
             monkeypatch.setattr(archives, "archive_document", paused)
             monkeypatch.setattr(s3, "put_object", tracked_put)
-            archive_store = S3ArchiveStore(s3, bucket)
+            archive_store = ArchiveStore(S3Storage(s3, bucket))
             first = asyncio.create_task(archives.reconcile_archives(pool, archive_store))
             try:
                 await asyncio.wait_for(entered.wait(), 3)
@@ -948,7 +949,7 @@ def test_rollback_and_reactivate_restore_doc_type_and_title_keeping_db_acl(token
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, role_pool(db, "rag_app") as app:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
+            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
             await upload(pool, s3, raw, doc(DOC, title="원래 공식 사규", doc_type="official_policy", start="2024-01-01"))
             await one(task, pool)
             v2_md = doc(
