@@ -35,6 +35,8 @@
   "topic.creation.answer_run.retention.ms": "604800000",
   "topic.creation.job_result.include": "rag\\.cdc\\.job_result\\.v1",
   "topic.creation.job_result.retention.ms": "1209600000",
+  "topic.creation.audit.segment.ms": "86400000",
+  "topic.creation.answer_run.segment.ms": "86400000",
   "transforms.audit.type": "org.apache.kafka.connect.transforms.RegexRouter",
   "transforms.audit.regex": "rag\\.cdc\\.public\\.auth_audit_log",
   "transforms.audit.replacement": "rag.cdc.audit.v1",

@@ -12,6 +12,8 @@ TOPICS = {"auth_audit_log": "audit", "document_intake": "intake", "pipeline_job_
 # 토픽 → 두는 날. 감사 토픽에만 사람과 사유의 글이 있어 가장 짧게. 답변 기록은 회사가 정할 수 있는 가장 짧은 보관(answer_record.keep_days 7)을 넘지 않게
 KEEP_DAYS = {"audit": 7, "answer_run": 7, "job_result": 14}
 KEEP_DAYS_DEFAULT = 30
+# Kafka 는 줄이 아니라 파일 조각째 지우고 조각은 기본 7일마다 닫힘: 날수를 지켜야 하는 토픽은 하루마다 닫음
+CLOSE_DAILY = ("audit", "answer_run")
 _NAMES = r"([a-z0-9_]+(?:,\s*[a-z0-9_]+)*)"
 
 
@@ -74,6 +76,7 @@ def config(sql: str) -> dict[str, str]:
     }
     for topic, days in KEEP_DAYS.items():
         made |= {f"topic.creation.{topic}.include": rf"rag\.cdc\.{topic}\.v1", f"topic.creation.{topic}.retention.ms": str(days * DAY_MS)}
+    made |= {f"topic.creation.{topic}.segment.ms": str(DAY_MS) for topic in CLOSE_DAILY}
     for table in columns:
         topic = TOPICS[table]
         made |= {f"transforms.{topic}.type": "org.apache.kafka.connect.transforms.RegexRouter",

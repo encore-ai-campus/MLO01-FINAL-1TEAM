@@ -37,6 +37,8 @@ def test_the_connector_reads_only_what_is_published():
 def test_people_stay_the_shortest_time():
     made = connector.config(SQL)
     keep = {topic: int(made[f"topic.creation.{topic}.retention.ms"]) for topic in connector.KEEP_DAYS}
+    # 조각째 지우므로, 조각을 하루마다 닫아야 7일이 지나고 하루 안에 지워짐
+    assert [made[f"topic.creation.{topic}.segment.ms"] for topic in ("audit", "answer_run")] == [str(connector.DAY_MS)] * 2
     assert keep["audit"] == min(keep.values()) == 7 * connector.DAY_MS < int(made["topic.creation.default.retention.ms"])
 
 
