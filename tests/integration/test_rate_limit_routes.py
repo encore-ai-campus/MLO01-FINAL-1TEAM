@@ -4,8 +4,9 @@ import re
 from collections import Counter
 from uuid import uuid4
 
+from fastapi.routing import iter_route_contexts
 from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
-from test_company_roles import _routes, server_apps
+from test_company_roles import server_apps
 from test_company_view_rules import UPLOAD, WORDS, file_of
 
 from rag_shared.rate_accounting import Decision
@@ -24,8 +25,12 @@ COUNTED = {
     "GET /admin/v1/documents/{doc_id}/versions/{version_id}/markdown": ("document", {}),
     f"POST {UPLOAD}": ("upload", {"data": {"mode": "new_version", "doc_id": "V-LGL-A"}, "files": {"file": ("a.md", file_of("V-LGL-A").encode())}}),
 }
-# 세지 않는 주소. 화면의 메뉴 · 추천 질문, 업로드 진행, 관리 화면(목록 · 상세 · 고치기)
+# 세지 않는 주소. 운영(상태 · 지표 · 두 앱 사이), 업로드 진행, 화면의 메뉴 · 추천 질문, 관리 화면(목록 · 상세 · 고치기)
 NOT_COUNTED = """
+GET /health
+GET /healthz
+GET /metrics
+POST /internal/v1/settings/sync
 GET /admin/v1/ingestion/uploads/{job_id}
 GET /admin/v1/ingestion/uploads/{job_id}/events
 GET /api/v1/ojt/questions
@@ -103,6 +108,11 @@ PUT /admin/v1/settings/policies/{key}
 """.split("\n")[1:-1]
 
 
+def routes_of(app) -> list[tuple[str, str]]:
+    """명세에서 감춘 주소까지. Swagger 화면은 뺌."""
+    return [(method, route.path) for route in iter_route_contexts(app.routes) if "HEAD" not in route.methods for method in sorted(route.methods)]
+
+
 def test_every_address_is_known_to_be_counted_or_not(monkeypatch):
     async def run():
         seen = Counter()
@@ -120,12 +130,12 @@ def test_every_address_is_known_to_be_counted_or_not(monkeypatch):
             found = {}
             for ask in (client, intake):
                 ask._transport.app.state.rate_limiter = Full()
-                for method, path in _routes(ask):
+                for method, path in routes_of(ask._transport.app):
                     seen.clear()
                     _, sent = COUNTED.get(f"{method} {path}", (None, {} if method == "GET" else {"json": {}}))
                     r = await ask.request(method, re.sub(r"\{(\w+)[^}]*\}", lambda name: "V-HUB-D" if name[1] == "doc_id" else str(uuid4()), path), headers={"x-actor": "ceo"}, **sent)
                     assert (r.status_code == 429) == bool(seen), (method, path, r.status_code)
                     found[f"{method} {path}"] = next(iter(seen), None)
         assert {route: feature for route, feature in found.items() if feature} == {route: feature for route, (feature, _) in COUNTED.items()}
-        assert sorted(route for route, feature in found.items() if feature is None) == sorted(NOT_COUNTED)
+        assert sorted(route for route, feature in found.items() if feature is None) == sorted(NOT_COUNTED)  # 새 주소면 세는지 정해 위의 목록에
     asyncio.run(run())
