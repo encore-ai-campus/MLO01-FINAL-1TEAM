@@ -30,6 +30,7 @@ JOBS = {
     "purge_answer_pending": (NIGHTLY, BATCH),
     "purge_lineage_lake": (NIGHTLY, BATCH),
     "compact_lineage_lake": (NIGHTLY, BATCH),
+    "detach_lineage_quarters": (NIGHTLY, BATCH),
     "purge_ops_incidents": (NIGHTLY, BATCH),
     "purge_rate_counters": (NIGHTLY, BATCH),
     "ensure_partitions": (NIGHTLY, BATCH),
