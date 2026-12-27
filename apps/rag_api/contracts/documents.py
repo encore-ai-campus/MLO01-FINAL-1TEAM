@@ -82,6 +82,7 @@ class DocumentComparison(BaseModel):
     base: ComparedVersion
     target: ComparedVersion
     hunks: list[DiffHunk]
+    is_coarse: bool  # 줄이 되풀이되는 긴 글이라 줄 단위로 견주지 못하고, 바뀐 자리 전체를 지움 · 더함 한 덩어리로 냄
     trace_id: str
 
 

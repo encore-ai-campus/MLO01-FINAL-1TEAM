@@ -4,7 +4,7 @@ import json
 from requester import headers
 from test_api_documents import DOC_TABLE, WHO, _requester, audit_rows, doc_views, docs, hdr, open_doc  # noqa: F401 (고정물)
 
-from rag_api.documents.compare import COMPARE_MAX_LINES
+from rag_api.documents import compare as comparing
 
 
 async def compare(client, who, doc_id, **params):
@@ -97,14 +97,14 @@ def test_the_recorded_grade_is_the_stricter_one_and_grade_a_stays_closed(api):
     api(run)
 
 
-def test_a_text_over_the_line_limit_is_not_compared(api):
+def test_a_text_too_tangled_to_line_up_comes_in_one_piece(api, monkeypatch):
+    """줄 단위로 못 견준 것을 화면이 알림. 글은 그대로 다 옴."""
     async def run(client, conn):
-        try:
-            for lines, status in ((COMPARE_MAX_LINES - 1, 200), (COMPARE_MAX_LINES, 422)):
-                await conn.execute("UPDATE document_version SET raw_markdown = $1 WHERE doc_id = 'V-PUB' AND doc_version = 'v0.5'", hdr("V-PUB", "PUBLIC") + "줄\n" * lines)
-                found = await compare(client, "anonymous", "V-PUB", doc_version="v0.5")
-                assert found.status_code == status, lines
-            assert "따로" in found.json()["error"]["message"] and not await doc_views(conn, found.json()["error"]["trace_id"])
-        finally:
-            await conn.execute("UPDATE document_version SET raw_markdown = $1 WHERE doc_id = 'V-PUB' AND doc_version = 'v0.5'", hdr("V-PUB", "PUBLIC") + "본문\n")
+        found = (await compare(client, "hr", "V-ALL", doc_version="v2.0")).json()
+        assert found["is_coarse"] is False
+        monkeypatch.setattr(comparing, "MAX_STEPS", 1)
+        coarse = (await compare(client, "hr", "V-ALL", doc_version="v2.0")).json()
+        assert coarse["is_coarse"] is True and {hunk["op"] for hunk in coarse["hunks"]} >= {"delete", "insert"}
+        for left_out in ("insert", "delete"):
+            assert "".join(h["text"] for h in coarse["hunks"] if h["op"] != left_out) == "".join(h["text"] for h in found["hunks"] if h["op"] != left_out)
     api(run)

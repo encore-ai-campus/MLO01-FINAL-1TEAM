@@ -232,6 +232,7 @@ class VersionDiffResponse(BaseModel):
     target: DiffVersionRef
     frontmatter: DiffFrontmatter
     hunks: list[DiffHunk]
+    is_coarse: bool  # 줄이 되풀이되는 긴 글이라 줄 단위로 견주지 못하고, 바뀐 자리 전체를 지움 · 더함 한 덩어리로 냄
     conflicts: list[ConflictCandidateDetail]  # 숫자가 다른 조항. 상대 문서를 볼 수 있는 것만
     conflicts_note: str = CONFLICTS_NOTE
     trace_id: str

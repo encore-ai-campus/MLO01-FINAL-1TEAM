@@ -265,7 +265,7 @@ async def get_version_diff(
         conflicts, read = await for_review(conn, who.reader.view, version_id, who.conflict_policy.departments)
 
     base_body = body_of(base["raw_markdown"]) if base is not None else None
-    hunks = await asyncio.to_thread(diff_markdown, base_body, target_body)
+    diff = await asyncio.to_thread(diff_markdown, base_body, target_body)
 
     fm_owner = target_meta.get("dept_owner")
     fm_allowed = target_meta.get("allowed_depts")
@@ -292,7 +292,8 @@ async def get_version_diff(
         base=DiffVersionRef(version_id=base["version_id"], doc_version=base["doc_version"]) if base is not None else None,
         target=DiffVersionRef(version_id=target["version_id"], doc_version=target["doc_version"]),
         frontmatter=frontmatter,
-        hunks=hunks,
+        hunks=diff.hunks,
+        is_coarse=diff.is_coarse,
         conflicts=conflicts,
         trace_id=trace_id,
     )

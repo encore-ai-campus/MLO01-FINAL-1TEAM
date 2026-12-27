@@ -187,12 +187,12 @@ def test_verify_due_on_and_expiry_notice_days_boundaries():
 
 
 def test_diff_markdown_new_doc_and_updates():
-    new_hunks = diff_markdown(None, "# 제목\n첫 줄\n")
+    new_hunks = diff_markdown(None, "# 제목\n첫 줄\n").hunks
     assert [(h.op, h.text) for h in new_hunks] == [("insert", "# 제목\n첫 줄\n")]
 
     base = "# 기준\n정산은 30일 이내입니다.\n끝.\n"
     target = "# 기준\n정산은 20일 이내입니다.\n끝.\n"
-    hunks = diff_markdown(base, target)
+    hunks = diff_markdown(base, target).hunks
     assert [(h.op, h.text) for h in hunks] == [
         ("equal", "# 기준\n"),
         ("delete", "정산은 30일 이내입니다.\n"),
@@ -201,8 +201,9 @@ def test_diff_markdown_new_doc_and_updates():
     ]
 
 
-def pieces(base, target):
-    hunks = diff_markdown(base, target)
+def pieces(base, target, *, is_coarse=False):
+    hunks, coarse = diff_markdown(base, target)
+    assert coarse is is_coarse
     assert "".join(h.text for h in hunks if h.op != "insert") == base  # 두 글이 한 글자도 빠지지 않음
     assert "".join(h.text for h in hunks if h.op != "delete") == target
     assert all(x.op != y.op for x, y in zip(hunks, hunks[1:])) and all(h.text for h in hunks)
@@ -227,6 +228,17 @@ def test_a_full_rewrite_of_5000_lines_is_compared_within_a_second(line):
     assert time.process_time() - began < 1
     changed_once = [*old[:1200], "제1200조 바꿈", *old[1201:]]
     assert pieces(base, f"\n{line}\n".join(changed_once))[1:3] == [("delete", old[1200] + "\n"), ("insert", "제1200조 바꿈\n")]
+
+
+def test_short_lines_that_keep_coming_back_do_not_hold_the_server():
+    """조항은 모두 바뀌고 사이의 짧은 줄만 되풀이됨: 줄 단위로 끝까지 견주면 9,999줄에 80초."""
+    def text(word, lines):
+        return "".join(f"담당: {i // 2 % 60}팀\n" if i % 2 else f"제{i}조 {word} 내용 {i}\n" for i in range(lines))
+    began = time.process_time()
+    big = pieces("머리\n" + text("옛", 9999) + "끝\n", "머리\n" + text("새", 9999) + "끝\n", is_coarse=True)
+    assert time.process_time() - began < 3
+    assert [op for op, _ in big] == ["equal", "delete", "insert", "equal"] and big[0][1] == "머리\n"
+    assert len(pieces(text("옛", 1000), text("새", 1000))) == 1500  # 짧은 글은 줄 단위로
 
 
 # --- 사유 개인정보 · 계약 입력 검증 ---------------------------------------------------------------------------

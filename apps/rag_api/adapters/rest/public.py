@@ -25,7 +25,7 @@ from rag_api.contracts.ojt import OjtQuestionsResponse
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import service as documents
-from rag_api.documents.compare import COMPARE_MAX_LINES, compare
+from rag_api.documents.compare import compare
 from rag_api.feedback import service as feedback
 from rag_api.settings import ojt
 from rag_api.settings.display import request_display
@@ -170,7 +170,7 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: D
                     401: "UNAUTHENTICATED: 세션이 틀리거나 만료됨(비로그인도 됨)",
                     403: ("ACL_DENIED: 승인된 계정이 볼 수 없는 문서이고, 그 문서가 존재 공개 문서임 · " + CLOSED_403, AclDenied | AccountClosed),
                     404: "NOT_FOUND: 원문 보기에서 열 수 없는 문서·판, 반려되었거나 검수를 기다리는 판",
-                    422: f"VALIDATION_FAILED: doc_version 이 없거나 지금 현행인 판임, 두 판 가운데 하나가 {COMPARE_MAX_LINES:,}줄을 넘음",
+                    422: "VALIDATION_FAILED: doc_version 이 없거나 지금 현행인 판임",
                     429: None, 500: None, 503: None}),
             })
 async def compare_document(request: Request, response: Response, ctx: Ctx, doc_id: DocIdPath,
