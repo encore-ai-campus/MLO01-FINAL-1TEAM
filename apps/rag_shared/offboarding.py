@@ -50,7 +50,7 @@ def removal_day(policy: OffboardingPurge, event: AccountEvent | None, record: Ma
     leave = last_leave(event, record)
     if leave is None:
         return None
-    finished = record is not None and record["state"] == DONE and leave == recorded_leave(record)
+    finished = leave == recorded_leave(record) and record["state"] == DONE
     if not (policy.enabled or finished):
         return None
     return leave.at.astimezone(KST).date() if leave.by_hand else policy.removal_on(leave.at, leave.reason)
