@@ -1,5 +1,5 @@
 """이벤트 로그(`auth_audit_log`) 쓰기와 문서 관리용 감사 읽기 — 서버와 파이프라인 앱이 같이 씀(audit.md, architecture.md 7.3).
-`auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`·`get_restore_request_audit`)와 감사 조회 화면의 읽기(`fetch_logs`·`iter_logs`)와 감사 조회 · 신고 검수가 같이 쓰는 보관 범위(`partition_ranges`)도 여기에 둡니다. 내 가입 신청의 마지막 메시지는 해당 기능 구현 때 정리합니다.
+`auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`·`get_restore_request_audit`)와 퇴사자 폐기의 읽기(`last_account_events`)와 감사 조회 화면의 읽기(`fetch_logs`·`iter_logs`)와 감사 조회 · 신고 검수가 같이 쓰는 보관 범위(`partition_ranges`)도 여기에 둡니다. 내 가입 신청의 마지막 메시지는 해당 기능 구현 때 정리합니다.
 
 `record` 는 부르는 쪽의 트랜잭션 연결로 씁니다: 감사와 같이 바뀌는 쓰기는 같은 트랜잭션이라 감사를 못 쓰면 변경도 되돌아갑니다.
 `try_record` 는 상태를 바꾸지 않는 기록(`login`, 업로드 입구의 `acl_denied`)용입니다(API 의 `acl_denied`·`doc_view`·`qa_answer` 는 응답 뒤에 `rag_api/audit/later.py`): 쓰지 못해도 요청을 진행하고 서버 로그에 코드·trace_id 만 남깁니다.
@@ -161,6 +161,27 @@ async def expiry_recorded(conn, doc_id: str, version_id: UUID, effective_to: str
         " AND detail_json->>'doc_id' = $1 AND detail_json->>'version_id' = $2"
         " AND COALESCE(detail_json->>'effective_to', detail_json#>>'{after,effective_to}') = $3)",
         doc_id, str(version_id), effective_to)
+
+
+class AccountEvent(NamedTuple):
+    """계정을 막거나(`deactivate`) 되살린(`reactivate`) 감사 한 줄."""
+    user_id: UUID
+    at: datetime
+    action: str
+    reason: str | None
+
+
+# 같은 시각이면 되살린 쪽: 폐기는 확실할 때만 함
+LAST_ACCOUNT_EVENTS_SQL = """
+SELECT DISTINCT ON (target_user_id) target_user_id, created_at, action, detail_json->>'reason' AS reason
+FROM auth_audit_log WHERE action IN ('deactivate', 'reactivate') AND target_user_id IS NOT NULL AND created_at >= $1
+ORDER BY target_user_id, created_at DESC, (action = 'reactivate') DESC
+"""
+
+
+async def last_account_events(conn, since: datetime) -> list[AccountEvent]:
+    """`since` 뒤에 막히거나 되살아난 계정마다 마지막 한 줄. 퇴사자 폐기용."""
+    return [AccountEvent(*row) for row in await conn.fetch(LAST_ACCOUNT_EVENTS_SQL, since)]
 
 
 _RESTORE_ACTION_KIND = {
