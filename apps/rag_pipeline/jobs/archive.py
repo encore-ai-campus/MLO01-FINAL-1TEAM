@@ -59,6 +59,18 @@ class Record:
         return Content(self.rows, self.content_sha256)
 
 
+@dataclass(frozen=True)
+class Draft:
+    """옮기는 중인 분기: DB 에서 센 내용과 임시 폴더."""
+    found: Quarter
+    content: Content
+    folder: Path
+
+    @property
+    def key(self) -> str:
+        return f"{FOLDERS[self.found.table]}/{self.found.name}.parquet"
+
+
 def _checkpoint(found: Quarter) -> str:
     return f"parquet_archive_{found.partition}"
 
@@ -69,32 +81,32 @@ async def _saved(conn, found: Quarter) -> Record | None:
     return Record(**fields) if fields.get("row_count_verified") else None
 
 
-async def _confirm(archive: AuditArchive, ref: VersionRef, found: Quarter, content: Content, folder: Path) -> Record:
+async def _confirm(archive: AuditArchive, ref: VersionRef, draft: Draft) -> Record:
     """올린 판을 다시 받아 줄마다 세고 DB 의 것과 견줌."""
-    path = folder / "back.parquet"
-    stored = await asyncio.to_thread(archive.fetch, ref, path, found.hi)
+    path, content = draft.folder / "back.parquet", draft.content
+    stored = await asyncio.to_thread(archive.fetch, ref, path, draft.found.hi)
     if await asyncio.to_thread(count_content, path) != content:
         raise NotTheSame("올린 파일의 줄이 DB 와 다릅니다")
     return Record(ref.uri, ref.version_id, content.rows, content.sha256, stored.locked_until and stored.locked_until.isoformat())
 
 
-async def _reuse(archive: AuditArchive, key: str, found: Quarter, content: Content, folder: Path) -> Record | None:
+async def _reuse(archive: AuditArchive, draft: Draft) -> Record | None:
     """올린 뒤 기록하기 앞에서 끊겼으면 그 파일을 씀: 잠근 파일은 지울 수 없어 다시 올리면 3년 동안 둘이 됨."""
-    ref = await asyncio.to_thread(archive.latest, key)
+    ref = await asyncio.to_thread(archive.latest, draft.key)
     try:
-        return ref and await _confirm(archive, ref, found, content, folder)
+        return ref and await _confirm(archive, ref, draft)
     except ValueError:
         return None
 
 
 async def _store(conn, archive: AuditArchive, found: Quarter, folder: Path) -> None:
-    path, key = folder / "quarter.parquet", f"{FOLDERS[found.table]}/{found.name}.parquet"
+    path = folder / "quarter.parquet"
     path.touch(mode=0o600)
-    content = await write_quarter(conn, found, path)
-    record = await _reuse(archive, key, found, content, folder)
+    draft = Draft(found, await write_quarter(conn, found, path), folder)
+    record = await _reuse(archive, draft)
     if record is None:
-        ref = await asyncio.to_thread(archive.put, key, path, await conn.fetchval("SELECT now()"))
-        record = await _confirm(archive, ref, found, content, folder)
+        ref = await asyncio.to_thread(archive.put, draft.key, path, await conn.fetchval("SELECT now()"))
+        record = await _confirm(archive, ref, draft)
     await conn.execute(SAVE_SQL, _checkpoint(found), json.dumps(asdict(record)))
 
 
@@ -114,7 +126,7 @@ async def _move(conn, archive: AuditArchive, found: Quarter) -> int:
             await _store(conn, archive, found, folder)
             record = await _saved(conn, found)
         else:
-            await _confirm(archive, record.ref, found, record.content, folder)
+            await _confirm(archive, record.ref, Draft(found, record.content, folder))
     await _detach(conn, found, record.content)
     return record.rows
 
@@ -163,6 +175,14 @@ def _open_archive() -> AuditArchive:
         raise JobConfigError(str(e)) from None
 
 
+async def _move_all(conn, archive: AuditArchive, due: list[Quarter], tally) -> None:
+    audit_stopped = False  # 가운데 분기가 비면 그 앞뒤를 묻는 감사 조회가 거절되므로 앞이 막히면 뒤도 두고 감
+    for found in due:
+        is_audit = found.table == AUDIT
+        if not (is_audit and audit_stopped):
+            audit_stopped |= not await _try_move(conn, archive, found, tally) and is_audit
+
+
 async def archive_quarters(conn, tally) -> None:
     keep = (await job_setting(conn, "retention_policy")).audit_db_keep_quarters
     before = await keep_from(conn, keep)
@@ -174,12 +194,7 @@ async def archive_quarters(conn, tally) -> None:
         return
     await check_partition_owner(conn)
     archive = await asyncio.to_thread(_open_archive)
-    audit_stopped = False
     try:
-        for found in due:
-            if found.table == AUDIT and audit_stopped:  # 가운데 분기가 비면 그 앞뒤를 묻는 감사 조회가 거절됨
-                continue
-            moved = await _try_move(conn, archive, found, tally)
-            audit_stopped |= found.table == AUDIT and not moved
+        await _move_all(conn, archive, due, tally)
     finally:
         archive.close()

@@ -42,7 +42,7 @@ class AuditArchive:
         stored = self._storage.find(key, ref.version_id)
         if stored is None:
             raise StorageContentError("The archived file is gone")
-        if self._locks and (stored.locked_until is None or stored.locked_until < kept_since + KEEP):
+        if self._locks and not (stored.locked_until and stored.locked_until >= kept_since + KEEP):
             raise StorageContentError("The archived file is not locked for the whole period")
         self._storage.download(key, ref.version_id, to)
         return stored
