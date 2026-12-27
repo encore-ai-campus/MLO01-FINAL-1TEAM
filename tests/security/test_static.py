@@ -426,7 +426,7 @@ def test_user_id_log_check_leaves_other_calls():
 
 def test_only_the_lake_deletes_from_storage():
     """저장소에서 지우는 곳(저장소 독립 계획 2.0): 지금은 문서 이력과 모델 교체의 백업, 자기가 쓴 확인용 파일(`can_delete_own`)뿐. 원본과 보관본을 지우는 길은 없음."""
+    # 받는 쪽의 이름을 가리지 않음: `source.delete(…)` 도 저장소일 수 있음. 저장소가 아닌 것의 `delete` 가 생기면 그 파일을 여기서 가름
     callers = {name for name, tree in trees(PIPELINE) for node in ast.walk(tree)
-               if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "delete"
-               and ast.unparse(node.func.value).endswith("storage")}
+               if isinstance(node, ast.Attribute) and node.attr == "delete"}
     assert callers == {"rag_pipeline/storage/lineage_lake.py", "rag_pipeline/storage/model_swap.py", "rag_pipeline/storage/ports.py"}

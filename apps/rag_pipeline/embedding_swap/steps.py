@@ -233,6 +233,6 @@ async def cleanup(desk: Desk) -> None:
 
 async def close_record(conn, store: SwapBackup, record: SwapRecord) -> int:
     """끝난 교체의 백업을 지우고 기록을 닫음. 지운 파일의 수. 새벽 작업도 부름."""
-    deleted = await asyncio.to_thread(store.delete, record.swap_id)
+    deleted = await asyncio.to_thread(store.discard, record.swap_id)
     await save_record(conn, replace(record, status="closed"))
     return deleted

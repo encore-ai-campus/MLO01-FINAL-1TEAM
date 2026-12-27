@@ -38,7 +38,7 @@ class SwapBackup:
     def fetch(self, swap_id: str, name: str, to: Path) -> None:
         self._storage.download(f"swap-{swap_id}/{name}", None, to)
 
-    def delete(self, swap_id: str) -> int:
+    def discard(self, swap_id: str) -> int:
         """그 교체의 파일을 지난 판까지. 이미 없으면 0."""
         return self._delete(f"swap-{swap_id}/", None)
 

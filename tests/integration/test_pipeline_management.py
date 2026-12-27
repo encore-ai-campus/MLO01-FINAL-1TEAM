@@ -665,7 +665,7 @@ def test_archive_bucket_requires_versioning():
         await check_store(ArchiveStore(S3Storage(s3, raw)), timeout_s=archives.ARCHIVE_IO_TIMEOUT_S)
         cold = raw + "-unversioned"
         await asyncio.to_thread(s3.create_bucket, Bucket=cold)
-        with pytest.raises(RuntimeError, match="must have versioning enabled"):
+        with pytest.raises(RuntimeError, match="판 ID 를 주지 않습니다"):
             await check_store(ArchiveStore(S3Storage(s3, cold)), timeout_s=archives.ARCHIVE_IO_TIMEOUT_S)
 
     with rustfs() as fixture:

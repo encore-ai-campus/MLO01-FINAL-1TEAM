@@ -96,7 +96,7 @@ def test_rustfs_archive_store_put_once_read_pinned_and_check():
 
         cold = raw_bucket + "-archive-cold"
         s3.create_bucket(Bucket=cold)
-        with pytest.raises(RuntimeError, match="must have versioning enabled"):
+        with pytest.raises(RuntimeError, match="판 ID 를 주지 않습니다"):
             ArchiveStore(S3Storage(s3, cold)).check()
 
 
