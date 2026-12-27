@@ -422,3 +422,11 @@ def test_user_id_log_check_catches_the_reviewed_gaps(src):
 
 def test_user_id_log_check_leaves_other_calls():
     assert not _flagged('math.log(user_id)') and not _flagged('log.info("x", extra={"key": key, "version": v})')
+
+
+def test_only_the_lake_deletes_from_storage():
+    """저장소에서 지우는 곳(저장소 독립 계획 2.0): 지금은 문서 이력과, 자기가 쓴 확인용 파일(`can_delete_own`)뿐. 원본과 보관본을 지우는 길은 없음."""
+    callers = {name for name, tree in trees(PIPELINE) for node in ast.walk(tree)
+               if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "delete"
+               and ast.unparse(node.func.value).endswith("storage")}
+    assert callers == {"rag_pipeline/storage/lineage_lake.py", "rag_pipeline/storage/ports.py"}

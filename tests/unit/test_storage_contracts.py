@@ -161,7 +161,7 @@ class _InMemoryS3Client:
 
 def _memory_error_injector(store):
     def inject(kind: str) -> None:
-        store.fail["read"] = {
+        store.fail["open"] = {
             "missing": StorageNotFoundError("missing"),
             "access": StorageAccessError("denied"),
             "request": StorageRequestError("bad request"),
@@ -186,13 +186,7 @@ def _s3_error_injector(client, *, transient: Exception):
 def _make_original(backend: str, *, bucket: str = "raw", versioning: bool = True):
     if backend == "memory":
         store = MemoryOriginalStore(bucket=bucket, versioning_enabled=versioning)
-
-        def set_modified(doc_id: str, version_id: str, ts: datetime) -> None:
-            for entry in store._versions[doc_id]:
-                if entry.version_id == version_id:
-                    entry.modified_at = ts
-
-        return store, set_modified, store.hide_from_listing, _memory_error_injector(store)
+        return store, store.set_modified, store.hide_from_listing, _memory_error_injector(store)
 
     client = _InMemoryS3Client(versioning_status="Enabled" if versioning else "Suspended")
     store = OriginalStore(S3Storage(client, bucket))
@@ -220,7 +214,7 @@ def _remove_original(backend: str, store, doc_id: str, version_id: str) -> None:
 
 def _inject_has_version_error(backend: str, store, kind: str) -> None:
     if backend == "memory":
-        store.fail["has_version"] = {
+        store.fail["find"] = {
             "missing": StorageNotFoundError("missing"),
             "access": StorageAccessError("denied"),
             "request": StorageRequestError("bad request"),
@@ -628,6 +622,36 @@ def test_build_original_store_wires_config_kms_key_id_into_put_object(monkeypatc
         )
         plain_store.put_version("IT-FIN-012", UploadReservation("in-plain", "u-plain"), data, sha)
         stub.assert_no_pending_responses()
+
+
+DAYS, OLD = {"Expiration": {"Days": 3}}, {"NoncurrentVersionExpiration": {"NoncurrentDays": 1}}
+
+
+@pytest.mark.parametrize("versioning, rules, expires", [
+    (None, [], False),
+    (None, [DAYS], True),
+    (None, [DAYS | {"Filter": {"Prefix": ""}}], True),
+    (None, [DAYS | {"Filter": {"Prefix": "swap/"}}], False),  # 버킷의 일부에만 걸림
+    (None, [DAYS | {"Prefix": "swap/"}], False),
+    (None, [DAYS | {"Filter": {"Tag": {"Key": "a", "Value": "b"}}}], False),
+    (None, [DAYS | {"Status": "Disabled"}], False),
+    ("Enabled", [DAYS], False),  # 지운 표시만 붙고 지난 판이 남음
+    ("Suspended", [DAYS], False),
+    ("Enabled", [OLD], False),
+    ("Enabled", [DAYS | OLD], True),
+    ("Enabled", [DAYS, OLD], True),
+    ("Suspended", [DAYS, OLD], True),
+    ("Enabled", [DAYS, OLD | {"Status": "Disabled"}], False),
+])
+def test_s3_expires_only_when_the_whole_bucket_is_really_emptied(versioning, rules, expires):
+    client = _stub_client()
+    with Stubber(client) as stub:
+        if rules:
+            stub.add_response("get_bucket_lifecycle_configuration", {"Rules": [{"ID": str(n), "Status": "Enabled"} | r for n, r in enumerate(rules)]})
+        else:
+            stub.add_client_error("get_bucket_lifecycle_configuration", "NoSuchLifecycleConfiguration", http_status_code=404)
+        stub.add_response("get_bucket_versioning", {"Status": versioning} if versioning else {})
+        assert S3Storage(client, "swap").supports("expire") is expires
 
 
 def test_s3_original_put_without_version_id_raises_runtime_error():
