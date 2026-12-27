@@ -16,6 +16,7 @@ from rag_api.contracts.documents_admin import (
     DocumentListQuery,
     LastRejection,
     RestoreJobSummary,
+    ArchivedRejection,
     SupersededRejection,
     VersionDiffResponse,
     VersionRejection,
@@ -140,6 +141,13 @@ async def list_documents(
     return AdminDocumentListResponse(documents=docs, trace_id=trace_id)
 
 
+def _rejection(version, info: dict | None, kept: list[tuple[datetime, datetime]]) -> VersionRejection | SupersededRejection | ArchivedRejection:
+    """반려 감사가 없으면 더 새 판에 밀려난 것. 판을 만든 때의 감사가 DB 에 없으면 어느 쪽인지 모름."""
+    if info is not None:
+        return VersionRejection(reason=info["reason"], rejected_by=info["rejected_by"], rejected_at=_to_kst(info["rejected_at"]))
+    return ArchivedRejection() if kept and version["created_at"] < kept[0][0] else SupersededRejection()
+
+
 async def get_document(
     pool,
     doc_id: str,
@@ -174,6 +182,9 @@ async def get_document(
             else None
         )
 
+        # 반려 감사를 읽은 뒤에 읽음: 그 사이 분기가 떼어져도 옮겨진 것을 밀려난 것으로 보지 않음
+        kept = await audit.partition_ranges(conn, "auth_audit_log")
+
     summary = build_document(doc, ver_rows, day, cycle, who=who)
     if job_row is not None and not manages:
         can_approve_doc = evaluate_review(who.review_policy, who.review, Action.APPROVE, doc) is None
@@ -181,17 +192,8 @@ async def get_document(
             job_row = None
     versions: list[AdminVersionItem] = []
     for v in ver_rows:
-        rej_obj: VersionRejection | SupersededRejection | None = None
-        if v["version_status"] == "rejected" and show_rej:
-            info = rej_map.get(str(v["version_id"]))
-            if info is not None:
-                rej_obj = VersionRejection(
-                    reason=info["reason"],
-                    rejected_by=info["rejected_by"],
-                    rejected_at=_to_kst(info["rejected_at"]),
-                )
-            else:
-                rej_obj = SupersededRejection()
+        shown = v["version_status"] == "rejected" and show_rej
+        rej_obj = _rejection(v, rej_map.get(str(v["version_id"])), kept) if shown else None
         versions.append(
             AdminVersionItem(
                 version_id=v["version_id"],

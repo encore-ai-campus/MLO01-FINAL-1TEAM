@@ -133,6 +133,9 @@ def test_only_feedback_someone_can_still_handle_holds_a_quarter_back():
         # 검토 중에서 더 가지 않게 정한 회사에서는 그것이 끝난 상태
         company = FeedbackPolicy(transitions={"open": ("in_review",)}, final_states=("in_review",))
         assert await unfinished_feedback(batch, found, company) == 0
+        reopens = FeedbackPolicy(transitions={"open": ("resolved",), "in_review": ("resolved",), "resolved": ("in_review",)}, final_states=("dismissed",))
+        assert not reopens.ended("resolved") and not reopens.unhandled("resolved")
+        assert await unfinished_feedback(batch, found, reopens) == 1  # 다시 열 수 있어도 처리한 것은 옮김. 검토 중인 하나만
         await set_policy(owner, "feedback_policy", company.model_dump(mode="json"))  # DB 도 받는 설정
         await add_feedback(owner, at, "error_report", "open")
         assert await unfinished_feedback(batch, found, company) == 1
