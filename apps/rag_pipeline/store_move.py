@@ -109,8 +109,7 @@ def _is_there(storage: Storage, key: str, version_id: str) -> bool:
 
 
 def _names(storage: Storage) -> Iterator[tuple[str, list]]:
-    for key, group in groupby(storage.scan(), key=lambda version: version.key):
-        yield key, list(group)
+    return ((key, list(group)) for key, group in groupby(storage.scan(), key=lambda version: version.key))
 
 
 def _copy(source: Storage, target: Storage, version: StoredVersion, at: datetime | None = None) -> tuple[str | None, str]:
@@ -223,14 +222,13 @@ async def _missing_law(conn, old: Storage, target: Storage, moved: Mapping[str, 
 
 
 async def _write(conn, pins: list[tuple], old_law: str | None) -> None:
-    async with conn.transaction():
-        await conn.executemany("""
-            UPDATE document_version SET chunk_archive_uri = $2, chunk_archive_version_id = $3
-            WHERE version_id = $1 AND chunk_archive_uri = $4 AND chunk_archive_version_id IS NOT DISTINCT FROM $5
-        """, pins)
-        for table in ("law_reference", "data_sync_log") if old_law else ():
-            await conn.execute(f"UPDATE {table} SET raw_uri = $2 || substr(raw_uri, length($1) + 1) WHERE starts_with(raw_uri, $1)",
-                               old_law, store_uri("law", ""))
+    """부르는 쪽 트랜잭션 안에서."""
+    await conn.executemany("""
+        UPDATE document_version SET chunk_archive_uri = $2, chunk_archive_version_id = $3
+        WHERE version_id = $1 AND chunk_archive_uri = $4 AND chunk_archive_version_id IS NOT DISTINCT FROM $5
+    """, pins)
+    for table in ("law_reference", "data_sync_log") if old_law else ():
+        await conn.execute(f"UPDATE {table} SET raw_uri = $2 || substr(raw_uri, length($1) + 1) WHERE starts_with(raw_uri, $1)", old_law, store_uri("law", ""))
 
 
 async def _stopped(conn) -> None:
@@ -242,10 +240,7 @@ async def _stopped(conn) -> None:
 
 
 def with_places(cfg: Config, urls: Mapping[str, str]) -> Config:
-    changes = {}
-    for space, url in urls.items():
-        changes |= {PLACES[space].bucket.lower(): "", PLACES[space].url.lower(): url}
-    return replace(cfg, **changes)
+    return replace(cfg, **{PLACES[space].bucket.lower(): "" for space in urls}, **{PLACES[space].url.lower(): url for space, url in urls.items()})
 
 
 async def move(conn, cfg: Config, urls: Mapping[str, str], *, accept: Mark | None = None) -> dict[str, int]:
