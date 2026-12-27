@@ -33,5 +33,5 @@ JOBS: dict[str, Job] = {
     "ensure_partitions": Job(cleanup.ensure_partitions, BATCH),
     "archive_quarters": Job(archive.archive_quarters, BATCH),
     "prune_graph": Job(cleanup.prune_graph, BATCH),
-    "maintain": Job(cleanup.maintain, BATCH, cleanup.MAINTAIN_LIMIT_S),
+    "maintain": Job(cleanup.maintain, BATCH, cleanup.MAINTAIN_LIMIT_S, cleanup.maintain_arguments),
 }
