@@ -81,7 +81,7 @@ async def _refresh_term_stats(keyword_index: KeywordIndex, every_s: float, limit
                         extra={"event": "term_stats.refresh_failed", "code": type(e).__name__})
 
 
-async def _nothing(conn) -> None:
+async def _nothing(conn, at_start: bool = False) -> None:
     """벡터 채널을 쓰지 않는 서버: 저장된 벡터의 모델을 볼 것이 없음."""
 
 
@@ -184,7 +184,7 @@ async def lifespan(app: FastAPI):
             embedder = PolicyCheckedEmbedder(raw_embedder, cfg, approve=embed_approval)
             look_at_model = partial(follow_stored_model, embedder=embedder, reference_sha256=embed_reference.digest) if cfg.vector_channel_enabled else _nothing
         async with pool.acquire() as conn:
-            await look_at_model(conn)
+            await look_at_model(conn, at_start=True)
         search = build_search(pool, embedder, cfg)
         await term_stats.refresh(search.keyword)
 

@@ -23,11 +23,15 @@ async def _why_closed(conn, reference_sha256: str) -> str | None:
     return None if row["reference_sha256"] == reference_sha256 else OTHER_MODEL
 
 
-async def follow_stored_model(conn, embedder: PolicyCheckedEmbedder, reference_sha256: str) -> None:
+async def follow_stored_model(conn, embedder: PolicyCheckedEmbedder, reference_sha256: str, at_start: bool = False) -> None:
     """벡터 채널을 닫거나 다시 엶. 까닭이 바뀔 때만 로그 한 줄. 읽지 못하면 앞의 상태 그대로."""
     try:
         why = await _why_closed(conn, reference_sha256)
-    except (asyncpg.UndefinedFunctionError, asyncpg.InsufficientPrivilegeError):  # 증분 20261231_01 이 없는 DB
+    except asyncpg.UndefinedFunctionError:  # 증분 20261231_01 이 없는 DB
+        return
+    except asyncpg.InsufficientPrivilegeError as e:
+        if at_start:
+            log.warning("저장된 벡터의 모델을 볼 권한이 없어 확인하지 않음", extra={"event": "startup.stored_model_unreadable", "code": e.sqlstate})
         return
     if why == embedder.closed:
         return

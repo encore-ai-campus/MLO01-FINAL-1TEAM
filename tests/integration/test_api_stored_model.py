@@ -2,6 +2,7 @@
 import asyncio
 import json
 
+import asyncpg
 import pytest
 from integration_accounts import LOGIN
 from integration_common import apply_increment, keep_process_dictionary
@@ -109,3 +110,16 @@ def test_an_unreadable_record_changes_nothing():
     assert embedder.closed == stored_model.OTHER_MODEL
 
 
+
+
+def test_a_missing_right_is_told_once_at_the_start(caplog):
+    class NoRight:
+        async def fetchrow(self, sql):
+            raise asyncpg.InsufficientPrivilegeError("secret")
+
+    class Embedder:
+        closed = None
+    for at_start in (True, False, False):
+        asyncio.run(stored_model.follow_stored_model(NoRight(), Embedder(), MINE, at_start=at_start))
+    line, = [r for r in caplog.records if getattr(r, "event", "") == "startup.stored_model_unreadable"]
+    assert line.code == "42501" and "secret" not in line.getMessage() and Embedder.closed is None
