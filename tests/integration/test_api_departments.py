@@ -181,13 +181,21 @@ def test_who_sees_a_recommendation_and_which_terms():
             "recommendation": {"dept_code": "TF_AI_SEC", "dept_name": "TF_AI_SEC", "concepts": [{"concept_id": "OPEN", "canonical_term": "OPEN"}]}, "law_change": None, "trace_id": 0}
         assert out["created_at"].endswith("+09:00")
         assert [c["concept_id"] for c in (await w.call("admin", "GET", task))[1]["recommendation"]["concepts"]] == ["HR-ONLY", "OPEN"]
+        # 맞은 용어를 하나도 볼 수 없으면 용어로 맞았다는 것도 안 나옴
+        await concept(w, "HR-TWO", "SEC-E", level="B", depts=["HR"])
+        await w.publish("SEC-E", dept="CX", allowed=["CX"], body="## 제1조 (목적)\n다른 글.\n")
+        assert (await w.call("admin", "PATCH", f"{DEPARTMENTS}/TF_AI_SEC", {"focus_concept_ids": ["HR-ONLY", "OPEN", "HR-TWO"]}))[0] == 200
+        only = await w.owner.fetchval("SELECT task_id FROM review_task WHERE target_id = 'SEC-E TF_AI_SEC' AND status = 'pending'")
+        for actor, reason, terms in (("cx", "mission", []), ("admin", "focus", ["HR-TWO"])):
+            seen = (await w.call(actor, "GET", f"{TASKS}/{only}"))[1]
+            assert (seen["reason"], [c["concept_id"] for c in seen["recommendation"]["concepts"]]) == (reason, terms), actor
         for actor in ("hr", "fin", "sls"):
             for ask in (("GET", task), ("POST", task + "/decision", {"decision": "reject"})):
                 assert await w.refused(actor, *ask) == (404, "NOT_FOUND"), actor
         assert await w.refused("emp", "GET", task) == (403, "ROLE_REQUIRED")
         async with w.app.state.pool.acquire() as conn:
             seen = {name: sorted(t["doc_id"] for t in await waiting(conn, default_reader(_ctx(uid(name), "DEPT_MANAGER", dept)), (dept,), "dept_recommend")) for name, dept in (("cx", "CX"), ("hr", "HR"))}
-        assert seen == {"cx": ["SEC-B", "SEC-D"], "hr": []}
+        assert seen == {"cx": ["SEC-B", "SEC-D", "SEC-E"], "hr": []}
         # A급이 되면 없음
         await w.access("SEC-B", "A", "CX")
         for actor in ("cx", "admin", "ceo"):

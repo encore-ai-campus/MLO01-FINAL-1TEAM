@@ -29,20 +29,27 @@ TASK_TITLES_SQL = "SELECT d.doc_id, d.title, d.dept_owner FROM document d WHERE 
 
 async def waiting(conn, who: Reader, depts: Depts, kind: str) -> list[dict]:
     """한 종류의 답 안 한 할 일 가운데 이 사람이 볼 수 있는 것(할 일 목록이 부름): 할 일의 칸 + `doc_id` · `title` · `dept_owner`."""
-    return await _with_documents(conn, await read_tasks(conn, seen_sql(who.view, depts), Sql("t.task_type = $? AND t.status = 'pending'", (kind,)), Sql("ORDER BY t.created_at, t.task_id")))
+    return await _shown(conn, who, await read_tasks(conn, seen_sql(who.view, depts), Sql("t.task_type = $? AND t.status = 'pending'", (kind,)), Sql("ORDER BY t.created_at, t.task_id")))
 
 
-async def _with_documents(conn, tasks: list[dict]) -> list[dict]:
-    """`seen_sql` 을 지난 할 일에 문서의 제목과 소관을 붙임."""
+async def _shown(conn, who: Reader, tasks: list[dict]) -> list[dict]:
+    """`seen_sql` 을 지난 할 일에 문서의 제목 · 소관과, 추천이면 맞은 용어(`concepts`)를 붙임. 용어는 볼 수 있는 것만이고,
+    하나도 없으면 까닭도 목적의 글로 냄: 용어로 맞았는데 목록이 비면 못 볼 용어가 있다는 말이 됨."""
     titles = {row["doc_id"]: dict(row) for row in await conn.fetch(TASK_TITLES_SQL, sorted({task["payload"]["docs"][0] for task in tasks}))}
-    return [task | titles[task["payload"]["docs"][0]] for task in tasks]
+    named = sorted({concept for task in tasks for concept in task["payload"].get("concepts", ())})
+    seen = await _concepts(conn, who, Sql(" AND c.concept_id = ANY($?::text[])", (named,))) if named else []
+    shown = []
+    for task in tasks:
+        concepts = [concept for concept in seen if concept["concept_id"] in task["payload"].get("concepts", ())]
+        reason = "mission" if task["reason"] == "focus" and not concepts else task["reason"]
+        shown.append(task | titles[task["payload"]["docs"][0]] | {"concepts": concepts, "reason": reason})
+    return shown
 
 
-async def _recommendation(conn, keeper: Keeper, payload: Mapping[str, Any]) -> Recommendation:
-    """맞은 용어는 요청자가 볼 수 있는 것만: 다른 부서의 용어가 소관 부서장에게 새지 않게."""
-    concepts = await _concepts(conn, keeper.who, Sql(" AND c.concept_id = ANY($?::text[])", (payload["concepts"],)))
-    return Recommendation(dept_code=payload["dept"], dept_name=keeper.policy.departments.get(payload["dept"], payload["dept"]),
-                          concepts=[RecommendedConcept(concept_id=row["concept_id"], canonical_term=row["canonical_term"]) for row in concepts])
+def _recommendation(keeper: Keeper, task: Mapping[str, Any]) -> Recommendation:
+    dept = task["payload"]["dept"]
+    return Recommendation(dept_code=dept, dept_name=keeper.policy.departments.get(dept, dept),
+                          concepts=[RecommendedConcept(concept_id=row["concept_id"], canonical_term=row["canonical_term"]) for row in task["concepts"]])
 
 
 async def _read(conn, keeper: Keeper, task_id: UUID, *, answering: bool = False) -> dict:
@@ -54,11 +61,11 @@ async def _read(conn, keeper: Keeper, task_id: UUID, *, answering: bool = False)
 
 async def get_task(keeper: Keeper, task_id: UUID) -> ReviewTaskResponse:
     async with keeper.pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        [task] = await _with_documents(conn, [await _read(conn, keeper, task_id)])
+        [task] = await _shown(conn, keeper.who, [await _read(conn, keeper, task_id)])
         if task["target_type"] == DOCUMENT_LAW:
             about = {"law_change": await change_of(conn, task["payload"], task["reason"])}
         else:
-            about = {"recommendation": await _recommendation(conn, keeper, task["payload"])}
+            about = {"recommendation": _recommendation(keeper, task)}
         return ReviewTaskResponse(**{name: task[name] for name in ("task_id", "status", "reason", "doc_id", "title", "dept_owner")}, kind=task["task_type"],
                                   dept_name=keeper.policy.departments.get(task["dept_owner"], task["dept_owner"]), created_at=_to_kst(task["created_at"]), **about, trace_id=keeper.trace_id)
 
