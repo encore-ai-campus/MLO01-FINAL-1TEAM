@@ -28,9 +28,13 @@ ORDER = "볼 수 있는 것으로 거른 뒤 보여 주는 차례와 기준 부�
 SAME = "두 열람 값이 같은지. 요청자를 보지 않음"
 GUARD = "DB 의 제약이 이 글 그대로인지. 문서를 보지 않음"
 REAL = "부서 표에 있는 코드인지. 요청자를 보지 않음"
+RULES = "두 규정이 같은 사람에게 적용되는지, 어느 쪽이 부서 세칙인지. 요청자를 보지 않음"
 TYPE = "넘겨받은 범위의 형 표기. 만들지 않음"
 SCREEN = "사전 화면에서 관리 목록을 지나가는 사람(시스템 관리자)과 자기가 낸 변경 요청 목록: 출처 문서의 A급만 가림(22차 82줄). 그 밖의 사람은 `who.view` 그대로"
 ALLOWED = {
+    ("rag_api/knowledge_engine/conflict_priority.py", "base.isdisjoint({rule.dept_owner, *(rule.allowed_depts if rule.closed else ())})"): RULES,
+    ("rag_api/knowledge_engine/conflict_priority.py", "self.dept_owner not in self.allowed_depts"): RULES,
+    ("rag_api/knowledge_engine/conflict_priority.py", "set(a.allowed_depts).isdisjoint(b.allowed_depts)"): RULES,
     ("rag_api/settings/ontology_candidates.py", ".every_dept"): "모든 부서를 보는 사람에게는 LLM 후보를 뽑은 때의 값을 묻지 않음. 문서를 볼 수 있는지는 `view_sql` 이 따로 봄",
     ("rag_api/auth/account_operations.py", "'\\x00' in data.dept_code"): SHAPE,
     ("rag_shared/source_header.py", 'k not in form'): SHAPE,

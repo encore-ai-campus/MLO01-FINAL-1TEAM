@@ -59,9 +59,16 @@ EXEMPT = {
     "CANDIDATES_SQL": "{visible}",
     "SOURCE_SEEN_SQL": None,
     "SOURCE_DOC_SQL": "{derivable}",
+    # 관계의 문서를 잠그기만 함
+    "DOCUMENT_LOCK_SQL": None,
+    # 관계의 목록: 양쪽 문서에 열람 조각을 따로 넣음. 제목만 읽음
+    "RELATIONS_SQL": ("{visible}", "{subject_open}", "{object_open}"),
+    # 게시하는 쪽이 여는 "다시 확인": 등록된 쌍의 번호 · 부서만 읽고 응답에 내지 않음
+    "REGISTERED_PAIRS_SQL": ("{derivable}", "{other_derivable}"),
 }
 BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "LINEAGE_SQL", "RESTRICTED_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
-            "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_SEEN_SQL", "SOURCE_DOC_SQL")
+            "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_SEEN_SQL", "SOURCE_DOC_SQL",
+            "DOCUMENT_LOCK_SQL", "RELATIONS_SQL", "REGISTERED_PAIRS_SQL")
 
 
 ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py"})
