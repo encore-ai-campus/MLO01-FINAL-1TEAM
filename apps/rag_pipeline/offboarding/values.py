@@ -88,9 +88,8 @@ def _squeezed(text: str) -> str:
 
 def _matches(values: tuple[str, ...], text: str) -> Iterable[re.Match]:
     for match in _surely(values).finditer(text) if values else ():
-        if "@" not in match[0] and "%40" not in match[0] and "&#64;" not in match[0]:
-            yield match
-        elif not _JOINED_BEFORE.search(text, max(0, match.start() - _LOOK_BACK), match.start()):
+        joined = _JOINED_BEFORE.search(text, max(0, match.start() - _LOOK_BACK), match.start())
+        if not (joined and re.search(_AT, match[0])):
             yield match
 
 

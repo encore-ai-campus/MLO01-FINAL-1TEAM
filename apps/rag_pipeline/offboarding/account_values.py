@@ -107,11 +107,15 @@ async def count_documents(conn, values: Values, deadline: float) -> dict[UUID, d
         return found
     async with conn.transaction(readonly=True):
         async for doc_id, created_at, *texts in conn.cursor(TEXTS_SQL, prefetch=20):
-            if time.monotonic() >= deadline:
-                raise TimeoutError
+            _in_time(deadline)
             here = finder.values(*texts)
             _add(found, [user for user, mine in values.by_user.items() if not here.isdisjoint(mine.values())], doc_id, created_at)
     return found
+
+
+def _in_time(deadline: float) -> None:
+    if time.monotonic() >= deadline:
+        raise TimeoutError
 
 
 def _add(found: dict[UUID, dict[str, datetime]], users: Collection[UUID], doc_id: str, at: datetime) -> None:

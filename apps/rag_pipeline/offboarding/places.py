@@ -67,18 +67,22 @@ class Places:
         kept = await self._archived(item)
         original = await self._has_original(item)
         texts = await self._database_texts(item)
-        if mine and item.redacted and (kept or original):
+        remains = bool(kept) or original
+        if mine and item.redacted and remains:
             return Look(kept, original, texts, frozenset(), unfinished=True)
         texts += _archived_texts(kept)
-        values = self.finder.values(*texts)
         if original:
-            try:
-                texts.append(await self._original_text(item))
-            except (CannotPurge, StorageContentError):
-                if not values:  # 읽을 수 없어도 DB 의 글에 값이 있으면 지울 것
-                    raise
-            values |= self.finder.values(texts[-1])
-        return Look(kept, original, texts, frozenset(values))
+            texts.append(await self._readable(item, here=self.finder.found(*texts)))
+        return Look(kept, original, texts, frozenset(self.finder.values(*texts)))
+
+    async def _readable(self, item: Item, *, here: bool) -> str | None:
+        """원본의 글. 읽을 수 없어도 DB 의 글에 값이 있으면(`here`) 지울 것이라 넘어감."""
+        try:
+            return await self._original_text(item)
+        except (CannotPurge, StorageContentError):
+            if here:
+                return None
+            raise
 
     async def purge(self, item: Item, look: Look) -> None:
         if await self._must_redact(item):

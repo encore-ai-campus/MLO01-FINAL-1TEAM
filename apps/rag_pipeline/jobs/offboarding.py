@@ -144,13 +144,14 @@ async def _hold(conn, leaves: Mapping[UUID, Leave], state: str) -> None:
 type _Documents = dict[UUID, dict[str, datetime]]
 
 
-async def _begin(conn, order: _Order, targets: Targets, values: Values, documents: _Documents) -> None:
-    """지우기 앞에 표와, 사람이 짚었으면 감사를 함께 적음: 감사를 남기지 못하면 아무것도 지우지 않음."""
-    async with conn.transaction():
-        for user in order.picked:
-            await audit.record(conn, "offboarding_purge", order.by, user, {"via": "cli", "documents": len(documents.get(user, ()))}, None)
-        await conn.executemany(accounts.BEGIN_SQL, [(user, leave.at, leave.reason, leave.by_hand, sorted(values.by_user.get(user, {})))
-                                                    for user, leave in targets.leaves.items()])
+async def _begin(conn, targets: Targets, values: Values) -> None:
+    await conn.executemany(accounts.BEGIN_SQL, [
+        (user, leave.at, leave.reason, leave.by_hand, sorted(values.by_user.get(user, {}))) for user, leave in targets.leaves.items()])
+
+
+async def _record_picks(conn, order: _Order, documents: _Documents) -> None:
+    for user in dict.fromkeys(order.picked):
+        await audit.record(conn, "offboarding_purge", order.by, user, {"via": "cli", "documents": len(documents.get(user, ()))}, None)
 
 
 async def _without_shared_mailboxes(conn, order: _Order, chosen: Chosen, documents: _Documents) -> Targets:
@@ -230,7 +231,9 @@ async def _purge(conn, tally, order: _Order, chosen: Chosen) -> None:
     _notice(values.held, "held", "흔한 글과 겹치거나 다른 사람의 것일 수 있어 찾지 않은 값 %d개. 사람이 확인해야 함")
     held = await _paused(conn, order, targets)
     if not order.dry_run:
-        await _begin(conn, order, targets, values, documents)
+        async with conn.transaction():  # 지우기 앞에 표와 함께: 감사를 남기지 못하면 아무것도 지우지 않음
+            await _record_picks(conn, order, documents)
+            await _begin(conn, targets, values)
     log.info("폐기할 계정 %d명", len(values.users), extra={"event": "offboarding.accounts"})
     if not values.users:
         return
@@ -263,6 +266,7 @@ async def _walk(run: Run, values: Values) -> None:
     _notice(run.unsure, "unsure_total", "줄이 나뉘어 남의 이메일일 수도 있어 지우지 않은 판과 접수 %d개. 사람이 확인해야 함(offboarding/README.md)")
     if run.places.dry_run:
         return
-    done = [user for user, person in run.people.items() if ended and user in values.whole and not person.left]
+    whole = values.whole if ended else ()
+    done = [user for user, person in run.people.items() if user in whole and not person.left]
     await run.conn.execute(accounts.FINISH_SQL, done, accounts.DONE)
     await run.conn.execute(accounts.FINISH_SQL, [user for user in run.people if user not in done], accounts.OPEN)
