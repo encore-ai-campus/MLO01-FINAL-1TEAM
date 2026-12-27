@@ -9,7 +9,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["upload_review_permissions", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "candidate_extraction"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -39,6 +39,7 @@ def test_defaults_match_current_behavior():
     assert DEFAULTS["answer_evidence"].model_dump(mode="json") == EVIDENCE  # 02 아키텍처 v2.0 28줄, QA 기준서 27줄
     assert DEFAULTS["search_tuning"].model_dump(mode="json") == TUNING
     assert DEFAULTS["pack_gate"].model_dump(mode="json") == {"recall_at_5": 0.85, "citation_precision": 0.90, "evaluation_days": 14}  # 26차 26 · 28줄
+    assert DEFAULTS["candidate_extraction"].model_dump(mode="json") == {"enabled": True, "open_limit": 500, "docs_per_night": 50, "retry_days": 90}  # 500 은 04 ERD v2.5 464줄, 나머지는 원문 없음
     # 규칙의 칸이 늘면 여기서 실패함: 뒤 단계의 칸은 그 단계의 키의 하위 모델에만 더함(옛 앱이 저장된 값을 못 읽음)
     every = {"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"], "security_levels": ["A", "B", "C", "D"]}
     states = ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify"]

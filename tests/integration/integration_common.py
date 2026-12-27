@@ -169,6 +169,7 @@ INCREMENTS = {
     "20261227_10_search_tuning": "SELECT to_regprocedure('public.fn_check_setting_search_tuning(jsonb)') IS NOT NULL",
     "20261228_01_quarter_kst": "SELECT prosrc LIKE '%Asia/Seoul%' FROM pg_proc WHERE oid = 'public.fn_ensure_next_quarter_partitions()'::regprocedure",
     "20261228_02_batch_checkpoint": "SELECT has_table_privilege('rag_batch', 'public.pipeline_checkpoint', 'INSERT, UPDATE')",
+    "20261230_01_candidate_extraction": "SELECT to_regprocedure('public.fn_check_setting_candidate_extraction(jsonb)') IS NOT NULL",
 }
 FORMATS = "20261226_01_upload_formats"
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
@@ -178,7 +179,8 @@ OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_poli
                     "20261226_03_narrow_document_access", "20261226_04_answer_record", "20261227_01_document_permissions",
                     "20261227_02_upload_review_permissions", "20261227_03_admin_without_extra_depts", "20261227_04_document_view_permissions",
                     "20261227_05_account_roles", "20261227_06_doc_align", "20261227_07_feature_permissions", "20261227_08_answer_rules",
-                    "20261227_09_lineage_tables", "20261227_10_search_tuning", "20261228_01_quarter_kst", "20261228_02_batch_checkpoint")
+                    "20261227_09_lineage_tables", "20261227_10_search_tuning", "20261228_01_quarter_kst", "20261228_02_batch_checkpoint",
+                    "20261230_01_candidate_extraction")
 SETTING_CHECKS = "20261223_02_system_setting_checks"
 VALUE_CHECKS = "20261223_05_stored_value_checks"
 LIMIT_CHECKS = "20261225_01_request_limits_check"

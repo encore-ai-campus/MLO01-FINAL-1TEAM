@@ -20,6 +20,7 @@ from rag_shared.policy_settings.anomaly_rules import DEFAULT_ANOMALY_RULES, Anom
 from rag_shared.policy_settings.answer_evidence import DEFAULT_ANSWER_EVIDENCE, AnswerEvidence
 from rag_shared.policy_settings.answer_record import DEFAULT_ANSWER_RECORD, AnswerRecordPolicy
 from rag_shared.policy_settings.answer_texts import DEFAULT_ANSWER_TEXTS, AnswerTexts
+from rag_shared.policy_settings.candidate_extraction import DEFAULT_CANDIDATE_EXTRACTION, CandidateExtractionPolicy
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DEFAULT_REVIEW_CYCLE, DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DEFAULT_DOCUMENT_TERMS, DocumentTermsPolicy
@@ -113,8 +114,9 @@ KEYS: dict[str, type[BaseModel]] = {
     "anomaly_rules": AnomalyRules,
     "search_tuning": SearchTuning,
     "pack_gate": PackGate,
+    "candidate_extraction": CandidateExtractionPolicy,
 }
-# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
+# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · candidate_extraction 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
 PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
@@ -139,6 +141,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "anomaly_rules": DEFAULT_ANOMALY_RULES,
     "search_tuning": DEFAULT_SEARCH_TUNING,
     "pack_gate": DEFAULT_PACK_GATE,
+    "candidate_extraction": DEFAULT_CANDIDATE_EXTRACTION,
 }
 
 
