@@ -3,6 +3,7 @@
 - 사내 공식 사규(`source_tier = 1`)만: 점검은 자사 문서에만(서비스 기획서 v2.0 55줄).
 - 문서의 지금 판이 시행된 뒤에 바뀌는 것만: 바뀐 법에 맞춰 이미 고쳐 올린 사규는 뺌.
 - 문서 · 법마다 하나만 엶: 이미 시행된 것 가운데 가장 나중 것, 그것에 답했으면 다음 시행분. 먼 미래의 판은 그 차례가 와야 엶.
+  조문은 마지막으로 답한 변경 뒤에 바뀐 것을 모두 적음.
 - 판이 들어온 날 열어 시행 전에 고칠 시간을 줌. 답한 것은 다시 열지 않음.
 """
 from collections.abc import Collection, Mapping, Sequence
@@ -72,8 +73,17 @@ def ask_about(doc: Mapping, changes: Sequence[Change], answered: Collection[str]
     cited = set() if "" in cited else cited  # 법 이름만 적은 곳이 있으면 법 전체
     after = [Asked(f"{doc['doc_id']} {change.law_version_id}{' end' if change.ended else ''}", change, change.touches(cited)) for change in changes if change.on > doc["effective_from"]]
     asked = [item for item in after if item.articles or item.change.ended]
-    due, ahead = [item for item in asked if item.change.on <= today], [item for item in asked if item.change.on > today]
-    return next((item for item in (*due[-1:], *ahead[:1]) if item.target_id not in answered), None)
+    due, ahead = [n for n, item in enumerate(asked) if item.change.on <= today], [n for n, item in enumerate(asked) if item.change.on > today]
+    place = next((n for n in (*due[-1:], *ahead[:1]) if asked[n].target_id not in answered), None)
+    if place is None:
+        return None
+    last = max((n for n in range(place) if asked[n].target_id in answered), default=-1)
+    return asked[place]._replace(articles=_all_changed(asked[last + 1:place + 1]))
+
+
+def _all_changed(asked: Sequence[Asked]) -> tuple[str, ...]:
+    """마지막으로 답한 변경 뒤로 바뀐 조문 모두: 답하기 전에 다음 판에 밀려난 것도 빠지지 않게. 폐지면 볼 조문이 없음."""
+    return () if asked[-1].change.ended else tuple(dict.fromkeys(article for item in asked for article in item.articles))
 
 
 async def ask_about_laws(conn, today: date) -> int:

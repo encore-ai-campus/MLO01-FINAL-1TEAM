@@ -1,5 +1,6 @@
 """사규와 법령: 게시할 때와 밤의 잇기, 원문 화면의 법령, 법이 바뀔 때의 할 일과 그 답(진짜 워커 · 실제 계정)."""
 import asyncio
+import json
 from datetime import date, timedelta
 
 from feature_rules import feature_rules
@@ -27,6 +28,12 @@ def go(steps):
     asyncio.run(run())
 
 
+def named(number) -> str:
+    """60 → 제60조, "61의2" → 제61조의2."""
+    main, _, branch = str(number).partition("의")
+    return f"제{main}조" + (f"의{branch}" if branch else "")
+
+
 async def law(w, *versions, number=LAW, title="근로기준법") -> list[str]:
     """법의 판을 이것으로 바꿈: (시행일, {조문: 글}). 일련번호는 차례. 판의 번호들."""
     code = f"LAW-API-{number}"
@@ -34,7 +41,7 @@ async def law(w, *versions, number=LAW, title="근로기준법") -> list[str]:
     ids = []
     for n, (start, articles) in enumerate(versions, 1):
         end = versions[n][0] - timedelta(days=1) if n < len(versions) else None
-        markdown = f"# {title}\n\n" + "\n\n".join(f"### 제{name}조 (제목)\n{text}" for name, text in articles.items()) + "\n"
+        markdown = f"# {title}\n\n" + "\n\n".join(f"### {named(name)} (제목)\n{text}" for name, text in articles.items()) + "\n"
         ids.append(str(await w.owner.fetchval(
             "INSERT INTO law_reference (doc_code, law_version, title, effective_from, effective_to, source_type, content_markdown) VALUES ($1, $2, $3, $4, $5, 'api', $6)"
             " ON CONFLICT (doc_code, law_version) DO UPDATE SET status = 'active', effective_to = EXCLUDED.effective_to, content_markdown = EXCLUDED.content_markdown RETURNING law_version_id",
@@ -182,6 +189,35 @@ def test_only_the_next_change_is_asked_and_it_follows_the_law_and_the_document()
         # 법이 없어진 뒤에 시행되는 새 판을 올리면 물을 것이 없음
         await w.publish("HR-1", start=LATER.isoformat(), dept="FIN")
         assert (await night(w))["law_tasks_open"] == 0 and await asked(w) == []
+    go(steps)
+
+
+def test_every_article_changed_since_the_last_answer_is_told():
+    """답하기 전에 다음 판에 밀려도, 첫 밤에 이미 여럿이 시행됐어도 앞서 바뀐 조문이 빠지지 않음. "같은 법" 으로 적은 조도."""
+    async def steps(w):
+        days = [TODAY - timedelta(days=n) for n in (90, 60, 30)]
+        await w.publish("HR-1", dept="HR", body="## 제1조 (근거)\n근로기준법 제60조와 제61조\n", start="2024-01-01")
+        await w.publish("HR-2", dept="HR", body="## 제1조 (근거)\n근로기준법 제60조에 따른다. 같은 법 제61조에 따라 촉진한다.\n", start="2024-01-01")
+        texts = [(LONG_AGO, OLD), (days[0], OLD | {60: "가"}), (days[1], OLD | {60: "가", 61: "나"}), (days[2], OLD | {60: "가", 61: "나", "61의2": "다"}), (SOON, OLD | {60: "라", 61: "나", "61의2": "다"})]
+
+        async def told(doc_id) -> tuple:
+            row = await w.owner.fetchrow("SELECT task_id, target_id, payload_json -> 'articles' #>> '{}' AS articles FROM review_task WHERE status = 'pending' AND payload_json -> 'docs' ? $1", doc_id)
+            return row and (row["target_id"].split()[1], json.loads(row["articles"]))
+
+        async def answer(doc_id) -> None:
+            task = await w.owner.fetchval("SELECT task_id FROM review_task WHERE status = 'pending' AND payload_json -> 'docs' ? $1", doc_id)
+            assert (await w.call("hr", "POST", f"{TASKS}/{task}/decision", {"decision": "approve"}))[0] == 200
+        ids = await law(w, *texts[:2])
+        await night(w)
+        assert await told("HR-1") == (ids[1], ["제60조"])
+        ids = await law(w, *texts[:3])  # 답하기 전에 다음 판이 시행됨
+        await night(w)
+        assert await told("HR-1") == (ids[2], ["제60조", "제61조"]) == await told("HR-2")
+        await answer("HR-1")
+        ids = await law(w, *texts)
+        await night(w)
+        assert await told("HR-1") == (ids[4], ["제60조"])  # 답한 것 뒤로 바뀐 것만
+        assert await told("HR-2") == (ids[3], ["제60조", "제61조", "제61조의2"])  # 법 전체를 봄: 적지 않은 조문까지
     go(steps)
 
 
