@@ -8,6 +8,7 @@ from readers import default_reader
 from test_api_documents_admin import _ctx
 
 from rag_api.knowledge.answers import waiting
+from rag_shared.knowledge_tasks import replace_tasks
 from rag_shared.policy_settings import DEFAULTS
 
 DEPARTMENTS, TASKS = "/admin/v1/departments", "/admin/v1/review-tasks"
@@ -286,6 +287,27 @@ def test_two_people_at_once_and_a_failed_audit():
         task = await w.owner.fetchval("SELECT task_id FROM review_task WHERE status = 'pending'")
         got = await asyncio.gather(*(w.call(actor, "POST", f"{TASKS}/{task}/decision", {"decision": "approve"}) for actor in ("admin", "ceo")))
         assert sorted(status for status, _ in got) == [200, 409] and len(await w.audits("doc_acl_update")) == 1
+    go(steps)
+
+
+def test_an_answer_given_while_the_tasks_are_made_again_stays_answered():
+    """찾은 뒤 넣기 전에 부서장이 답함: 넣는 쪽이 기다렸다가 그 답을 봄."""
+    async def steps(w):
+        await w.publish("SEC-1", dept="CX", allowed=["CX"], body=SECURITY)
+        await concept(w, "OPEN", "SEC-1")
+        await add(w, focus_concept_ids=["OPEN"])
+        async with w.app.state.pool.acquire() as answering, w.app.state.pool.acquire() as making:
+            async with making.transaction():
+                rows = [("SEC-1 TF_AI_SEC", "CX", "focus", {"docs": ["SEC-1"], "versions": {}, "dept": "TF_AI_SEC", "concepts": ["OPEN"]})]
+                tx = answering.transaction()
+                await tx.start()
+                await answering.execute("UPDATE review_task SET status = 'rejected', decided_by = $1, decided_at = now() WHERE status = 'pending'", uid("cx"))
+                again = asyncio.create_task(replace_tasks(making, "document_dept", rows, dept="TF_AI_SEC"))
+                await asyncio.sleep(0.3)
+                assert not again.done()
+                await tx.commit()
+                await again
+        assert await recommended(w) == [] and len(await recommended(w, "rejected")) == 1
     go(steps)
 
 

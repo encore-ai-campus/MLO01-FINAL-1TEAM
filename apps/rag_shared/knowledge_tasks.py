@@ -15,6 +15,7 @@ from rag_shared.sql import Sql, render
 KIND, DEPT_KIND, LAW_KIND = "knowledge_candidate", "dept_recommend", "law_impact"  # review_task.task_type
 VERSION_PAIR, CONFLICT_PAIR, DOCUMENT_DEPT, DOCUMENT_LAW = "version_pair", "conflict_pair", "document_dept", "document_law"  # review_task.target_type
 KIND_OF = {VERSION_PAIR: KIND, CONFLICT_PAIR: KIND, DOCUMENT_DEPT: DEPT_KIND, DOCUMENT_LAW: LAW_KIND}
+ASKED_ONCE = {DOCUMENT_DEPT, DOCUMENT_LAW}  # 사람이 답하면 끝. 충돌은 판이 바뀌면 다시 물음
 
 
 def pair_row_sql(ka: str) -> Sql:
@@ -42,9 +43,12 @@ UPDATE review_task t SET status = $1, decided_by = $2, decision_note = $3, decid
 WHERE t.task_type = '{KIND}' AND t.status = 'pending' AND
 """
 _OPEN_SQL = """
-INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, reason, payload_json) VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, reason, payload_json) SELECT $1::text, $2::text, $3::text, $4, $5, $6::jsonb
+WHERE NOT $7::boolean OR NOT EXISTS (SELECT FROM review_task t WHERE t.task_type = $1 AND t.target_type = $2 AND t.target_id = $3 AND t.status IN ('approved', 'rejected'))
 ON CONFLICT (task_type, target_type, target_id) WHERE status = 'pending' DO NOTHING
 """
+# 답하는 중인 사람을 기다림: 그 뒤의 문장부터 그 답이 보임
+_LOCK_SQL = "SELECT FROM review_task WHERE task_type = $1 AND target_type = $2 AND status = 'pending' ORDER BY task_id FOR UPDATE"
 _CLOSE_OTHERS_SQL = """
 UPDATE review_task t SET status = 'revoked', decided_at = now()
 WHERE t.task_type = $1 AND t.target_type = $2 AND t.status = 'pending' AND ($5::text IS NULL OR t.payload_json ->> 'dept' = $5)
@@ -53,12 +57,14 @@ WHERE t.task_type = $1 AND t.target_type = $2 AND t.status = 'pending' AND ($5::
 
 
 async def open_tasks(conn, target_type: str, rows: list[tuple[str, str, str, dict]]) -> None:
-    """`rows` 는 (대상 번호, 소관 부서, 까닭, 내용). 같은 대상의 할 일이 이미 열려 있으면 그대로 둠."""
-    await conn.executemany(_OPEN_SQL, [(KIND_OF[target_type], target_type, target_id, dept, reason, json.dumps(payload, ensure_ascii=False)) for target_id, dept, reason, payload in rows])
+    """`rows` 는 (대상 번호, 소관 부서, 까닭, 내용). 같은 대상의 할 일이 이미 열려 있으면 그대로 두고, 한 번만 묻는 종류는 답한 것을 다시 열지 않음."""
+    await conn.executemany(_OPEN_SQL, [(KIND_OF[target_type], target_type, target_id, dept, reason, json.dumps(payload, ensure_ascii=False), target_type in ASKED_ONCE)
+                                       for target_id, dept, reason, payload in rows])
 
 
 async def replace_tasks(conn, target_type: str, rows: list[tuple[str, str, str, dict]], *, dept: str | None = None) -> None:
     """이 종류의 답 안 한 할 일을 이것으로 바꿈: 여기에 없거나 내용이 달라진 것은 닫고, 없는 것만 엶. 비면 모두 닫음. `dept` 는 이 부서에 추천한 것만."""
+    await conn.execute(_LOCK_SQL, KIND_OF[target_type], target_type)
     await conn.execute(_CLOSE_OTHERS_SQL, KIND_OF[target_type], target_type, [row[0] for row in rows], [json.dumps(row[3], ensure_ascii=False) for row in rows], dept)
     await open_tasks(conn, target_type, rows)
 
