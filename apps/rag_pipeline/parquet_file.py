@@ -87,14 +87,18 @@ class ParquetWriter:
         return self._counter.content
 
 
+def _opened(path: Path) -> pq.ParquetFile:
+    return pq.ParquetFile(path, pre_buffer=False)  # 기본값은 읽을 것을 미리 모두 메모리에 올림
+
+
 def read_rows(path: Path, batch_rows: int = BATCH_ROWS) -> Iterator[list[dict[str, Any]]]:
-    with pq.ParquetFile(path) as file:
+    with _opened(path) as file:
         for batch in file.iter_batches(batch_size=batch_rows):
             yield batch.to_pylist()
 
 
 def read_metadata(path: Path) -> dict[str, str]:
-    with pq.ParquetFile(path) as file:
+    with _opened(path) as file:
         return {k.decode(): v.decode() for k, v in (file.metadata.metadata or {}).items() if k != b"ARROW:schema"}
 
 

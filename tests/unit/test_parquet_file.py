@@ -1,10 +1,12 @@
 """Parquet 모듈: 되읽은 줄이 쓴 줄과 같고, 하나라도 다르면 내용 해시가 다르며, 실패한 쓰기는 파일을 남기지 않음."""
 import re
+from hashlib import sha256
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from rag_pipeline import parquet_file
 from rag_pipeline.parquet_file import (
     CONTENT_SHA256,
     ROWS,
@@ -74,6 +76,15 @@ def test_a_value_arrow_turns_into_another_is_caught_by_reading_back(tmp_path):
 def test_a_missing_column_is_refused(tmp_path):
     with pytest.raises(ValueError):
         write(tmp_path / "a", [[{"id": 1}]])
+
+
+def test_reading_back_holds_one_batch_and_not_the_file(tmp_path):
+    def most(rows: int) -> int:
+        with ParquetWriter(tmp_path / "a", {"body": "text"}, {}) as out:
+            for start in range(0, rows, 10_000):
+                out.write([{"body": sha256(str(i).encode()).hexdigest() * 4} for i in range(start, start + 10_000)])
+        return max(parquet_file.pa.total_allocated_bytes() for _ in read_rows(tmp_path / "a"))
+    assert most(120_000) < 1.5 * most(30_000)
 
 
 def test_only_this_module_calls_pyarrow():

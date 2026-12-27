@@ -230,10 +230,11 @@ def test_database_counts_follow_the_tables(with_pool, tok, test_dsn):
             await change.rollback()
 
         await pool.execute("INSERT INTO pipeline_checkpoint (pipeline_name, last_processed_at) VALUES ('retag', now() - interval '1 hour'),"
-                           " ('external-pack:abc', now() - interval '2 hours') ON CONFLICT (pipeline_name) DO UPDATE SET last_processed_at = EXCLUDED.last_processed_at")
+                           " ('external-pack:abc', now() - interval '2 hours'), ('parquet_archive_auth_audit_log_2020_q1', now()) ON CONFLICT (pipeline_name) DO UPDATE SET last_processed_at = EXCLUDED.last_processed_at")
         ages = (await counts())["checkpoint_age_s"]
-        assert 3600 <= ages["retag"] < 3660 and ages["other"] <= 7260 and set(ages) <= {"retag", "dictionary-applied", "other"}
-        await pool.execute("DELETE FROM pipeline_checkpoint WHERE pipeline_name IN ('retag', 'external-pack:abc')")
+        assert 3600 <= ages["retag"] < 3660 and ages["other"] <= 7260 and set(ages) <= {"retag", "dictionary-applied", "archive_quarters", "other"}
+        assert ages["archive_quarters"] < 60 < ages["other"]
+        await pool.execute("DELETE FROM pipeline_checkpoint WHERE pipeline_name IN ('retag', 'external-pack:abc', 'parquet_archive_auth_audit_log_2020_q1')")
         await pool.execute("DELETE FROM pipeline_job")
         await reader.close()
         await reading.close()
