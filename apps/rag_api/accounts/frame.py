@@ -2,11 +2,12 @@
 
 한 줄로 서는 잠금(`account_lock`)을 잡은 뒤에 요청자의 지금 역할, 설정, 바꿀 계정, 사람 수를 다시 읽어 판정하고, 바꾼 것은 같은 트랜잭션의 감사 한 줄, 허락되지 않은 것은 되돌린 뒤
 `acl_denied` 한 줄. 일마다 다른 것은 판정 함수(`Judge`) 하나다: `changes`(역할 · 종료일 · 바로 끄기 · 되살리기)와 `dept_access`(한시 열람 · 겸직).
-겸직으로 다른 부서 A급이 새로 열리는지는 일마다 묻지 않고 틀이 바꾸기 앞뒤를 견준다: 어느 일을 어떤 차례로 이어도 그 문을 지난다.
+겸직으로 다른 부서 A급이 새로 열리거나 더 오래 열리는지는 일마다 묻지 않고 틀이 바꾸기 앞뒤를 견준다: 어느 일을 어떤 차례로 이어도 그 문을 지난다.
 바뀐 것은 그 사람의 다음 요청부터 듣고, 로그인을 끊는 것은 계정이 꺼질 때 로그인 모듈의 트리거가 한다.
 """
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 from uuid import UUID
 
@@ -19,7 +20,7 @@ from rag_api.documents.admin.common import _conflict
 from rag_api.settings.account_lock import current_actor, lock_accounts
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
-from rag_shared.account_state import staying, usable
+from rag_shared.account_state import staying
 from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, DEACTIVATE, GRANT_DEPT, NOBODY, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, SOLE_HOLDERS, AccountAction, Reach, reach
 from rag_shared.policy_settings.roles import RolesPolicy
@@ -28,7 +29,7 @@ VIA: dict[AccountAction, str] = {CHANGE_ROLE: "account_role", SET_END_DATE: "acc
                                  SET_EXTRA_DEPTS: "account_extra_depts", DEACTIVATE: "account_deactivate"}  # 막힌 것의 감사
 STATUSES: dict[AccountAction, list[str]] = {action: [status for status, (_, actions) in BY_STATUS.items() if action in actions] for action in ACTIONS}  # 어느 상태의 계정에 하는 일인지
 MISSING = {"ACTIVE": "승인된 계정을 찾을 수 없습니다.", "INACTIVE": "꺼진 계정을 찾을 수 없습니다."}
-ROW_SQL = f"SELECT {COLUMNS}, {usable('u')} AS usable FROM user_account u WHERE u.user_id = $1"
+ROW_SQL = f"SELECT {COLUMNS} FROM user_account u WHERE u.user_id = $1"
 TARGET_SQL = ROW_SQL + " AND ({status}) FOR UPDATE"
 OTHERS_STAY_SQL = f"SELECT EXISTS (SELECT FROM user_account u WHERE u.role = $1 AND u.user_id <> $2 AND {staying('u')})"
 
@@ -84,8 +85,8 @@ type Judge = Callable[[Locked], Awaitable[Edit | None]]
 
 class Refused(Exception):
     """허락되지 않은 바꾸기. 트랜잭션을 되돌린 뒤 감사를 씀."""
-    def __init__(self, role: str | None = None):
-        self.role = role
+    def __init__(self, role: str | None = None, opened: list[str] | None = None, message: str | None = None):
+        self.role, self.opened, self.message = role, opened, message
 
 
 def refused(asked: Asked, **known: Any) -> ApiError:
@@ -118,24 +119,39 @@ async def _lock_and_read(conn, asked: Asked, reason: str | None) -> Locked:
     return Locked(conn, asked.action, may, roles, row, asked.caller.ctx.user_id, reason)
 
 
-async def _write(locked: Locked, asked: Asked, edit: Edit) -> None:
+async def _write(locked: Locked, asked: Asked, edit: Edit) -> Mapping[str, Any]:
+    """바꾼 뒤의 계정. 감사는 막힐 것을 모두 본 뒤에: 되돌아간 것이 감사의 수(지표)에 세어지지 않게."""
     if edit.sql is not None:
         await locked.conn.execute(edit.sql, asked.target, *edit.args)
+    row = await locked.conn.fetchrow(ROW_SQL, asked.target)
+    _check_extra_a(locked, row)
     await audit.record(locked.conn, edit.audited, locked.actor, asked.target, {"reason": locked.reason, **edit.detail, "trace_id": asked.caller.trace_id}, asked.caller.ip)
+    return row
 
 
-def _opened(roles: RolesPolicy, row: Mapping[str, Any]) -> frozenset[str]:
-    """겸직으로 지금 A급이 열려 있는 부서. 못 쓰는 계정에는 없음: 되살리거나 지난 종료일을 늦추는 것도 다시 여는 것."""
-    return roles.opened_by_extra(row["role"].upper(), row["dept_code"], row["extra_depts"]) if row["usable"] else frozenset()
+def _opened(roles: RolesPolicy, row: Mapping[str, Any]) -> dict[str, date]:
+    """겸직으로 A급이 열려 있는 부서와 그 마지막 날. 못 쓰는 계정에는 없음: 되살리거나 지난 종료일을 늦추는 것도 다시 여는 것."""
+    if not row["usable"]:
+        return {}
+    return dict.fromkeys(roles.opened_by_extra(row["role"].upper(), row["dept_code"], row["extra_depts"]), row["access_end_date"] or date.max)
+
+
+def _check_extra_a(locked: Locked, after: Mapping[str, Any]) -> None:
+    """겸직으로 다른 부서 A급이 새로 열리거나, 열린 것의 끝이 늦어지면 `open_extra_a` 가 있는 사람만: 누가 정한 끝을 남이 없애는 것도 여는 것."""
+    before = _opened(locked.roles, locked.row)
+    wider = sorted(dept for dept, last in _opened(locked.roles, after).items() if last > before.get(dept, date.min))
+    if not wider or locked.may.opens_extra_a:
+        return
+    who = " · ".join(locked.roles.names_with("open_extra_a"))
+    first = "" if locked.action == SET_EXTRA_DEPTS else "겸직 부서를 먼저 빼거나, "
+    raise Refused(locked.role, wider, f"이 바꾸기로 겸직 부서({', '.join(wider)})의 A급 문서가 열리거나 더 오래 열립니다. {first}{who}에게 요청해 주세요.")
 
 
 async def _change_locked(conn, asked: Asked, judge: Judge, reason: str | None) -> AccountItem:
     locked = await _lock_and_read(conn, asked, reason)
-    if (edit := await judge(locked)) is not None:
-        await _write(locked, asked, edit)
-    row = await conn.fetchrow(ROW_SQL, asked.target)
-    if not locked.may.opens_extra_a and _opened(locked.roles, row) - _opened(locked.roles, locked.row):
-        raise Refused(locked.role)  # 쓴 것은 트랜잭션과 함께 되돌아감
+    edit, row = await judge(locked), locked.row
+    if edit is not None:
+        row = await _write(locked, asked, edit)
     [item] = await Display(locked.actor, locked.may, locked.roles).items(conn, [row])
     return item
 
@@ -147,7 +163,12 @@ async def change(asked: Asked, written: str | None, wanted: Mapping[str, Any], j
         async with asked.pool.acquire() as conn, conn.transaction():
             return await _change_locked(conn, asked, judge, reason)
     except Refused as stopped:
-        raise refused(asked, from_role=stopped.role and stopped.role.lower(), **wanted) from None
+        raise _forbidden(asked, stopped, wanted) from None
+
+
+def _forbidden(asked: Asked, stopped: Refused, wanted: Mapping[str, Any]) -> ApiError:
+    error = refused(asked, from_role=stopped.role and stopped.role.lower(), opens_extra_a=stopped.opened, **wanted)
+    return not_allowed(stopped.message, reason="OPENS_EXTRA_A", depts=stopped.opened) if stopped.message else error
 
 
 # --- 여러 일이 함께 묻는 것 ------------------------------------------------------------------------------------------

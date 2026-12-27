@@ -2,6 +2,7 @@
 import asyncio
 import itertools
 import random
+from datetime import timedelta
 
 import pytest
 from account_rules import Person, may_touch
@@ -13,10 +14,16 @@ from test_api_deactivate import close
 from test_api_dept_access import field, lend, reads, take_back
 
 from rag_api.audit import later
+from rag_shared import metrics
+from rag_shared.current_version import today_kst
+from rag_shared.policy_settings.document_view_permissions import VIEW_WORDS
 
 B, A = "/api/v1/documents/V-LGL-B", "/api/v1/documents/V-LGL-A"
 GATED = roles_with(DIVISION_HEAD=HEAD, TEAM_LEAD=LEAD, OPENER={"name": "비서실", "can": ["open_extra_a"]}, WIDE={"name": "실장", "grade_a": ["own_dept", "extra_depts"]})
 WIDEST = {"rules": [{"who": {"roles": ["ADMIN", "DEPT_MANAGER", "TEAM_LEAD"]}, "roles": ["*"], "actions": ["change_role", "set_end_date", "reactivate", "deactivate", "set_extra_depts", "grant_dept"]}]}
+
+SEEN = {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"},
+                  {"who": {"roles": ["DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE", "WIDE", "TEAM_LEAD"]}, "allowed_depts": list(VIEW_WORDS)}], "hide_answers_citing_levels": []}
 
 
 async def also(client, actor: str, target: str, plus=(), minus=(), **more) -> tuple[int, dict]:
@@ -65,14 +72,14 @@ def test_who_adds_a_department_to_whom_follows_the_sentences(monkeypatch, rules)
             for actor, role in itertools.product(actors, GATED["roles"]):
                 await owner.execute("UPDATE user_account SET role = $2, extra_depts = '{}' WHERE user_id = $1", uid("target"), role.lower())
                 may, opens = may_touch(company, GATED, actor, Person("target", role, "FIN"), "set_extra_depts"), "extra_depts" in GATED["roles"][role].get("grade_a", [])
-                want = "ROLE_REQUIRED" if not may else "SYSTEM_ADMIN" if role == "ADMIN" else "ROLE_REQUIRED" if opens and actor.role not in ("CEO", "OPENER") else "ok"
+                want = "ROLE_REQUIRED" if not may else "SYSTEM_ADMIN" if role == "ADMIN" else "OPENS_EXTRA_A" if opens and actor.role not in ("CEO", "OPENER") else "ok"
                 r = await client.get("/admin/v1/accounts", headers={"x-actor": actor.name}, params={"q": "target"})
                 [listed] = [item["can"] for item in r.json().get("accounts", [])] or [[]]
                 got = code(*await also(client, actor.name, "target", ["LGL"]))
                 assert (got, "set_extra_depts" in listed) == (want, want == "ok"), (actor, role)
                 assert await extras(owner, "target") == (["LGL"] if want == "ok" else [])
                 seen.add((want, may))
-            assert seen >= {("ok", True), ("ROLE_REQUIRED", False)} and (rules != "기본" or ("ROLE_REQUIRED", True) in seen)
+            assert seen >= {("ok", True), ("ROLE_REQUIRED", False)} and (rules != "기본" or ("OPENS_EXTRA_A", True) in seen)
             await later.drain()
             assert {line["via"] for line in await audits(owner, "acl_denied")} == {"account_extra_depts"}
     asyncio.run(run())
@@ -139,9 +146,9 @@ def test_an_appointment_does_not_open_grade_a_through_an_earlier_second_departme
                 await add(owner, name, "employee", "FIN")
             assert code(*await also(client, "admin", "one", ["LGL"])) == "ok"
             for actor in ("admin", "hr"):
-                assert code(*await change(client, actor, "one", "DEPT_MANAGER")) == "ROLE_REQUIRED"
+                assert code(*await change(client, actor, "one", "DEPT_MANAGER")) == "OPENS_EXTRA_A"
             assert code(*await change(client, "admin", "two", "DEPT_MANAGER")) == "ok"
-            assert code(*await also(client, "admin", "two", ["LGL"])) == "ROLE_REQUIRED"
+            assert code(*await also(client, "admin", "two", ["LGL"])) == "OPENS_EXTRA_A"
             assert [await reads(client, name, A) for name in ("one", "two")] == [404, 404]
             await later.drain()
             assert [(line["via"], line["from_role"], line.get("to_role"), line.get("add")) for line in await audits(owner, "acl_denied") if line.get("via", "").startswith("account_")] == [
@@ -149,9 +156,9 @@ def test_an_appointment_does_not_open_grade_a_through_an_earlier_second_departme
             assert len(await audits(owner, "role_dept_change")) == 2
             # 대표이사가 연 뒤: 낮추고 빼는 것은 되고, 다른 부서를 더하거나 낮춘 것을 되돌리는 것은 다시 대표이사의 일
             assert code(*await change(client, "ceo", "one", "DEPT_MANAGER")) == "ok" and await reads(client, "one", A) == 200
-            assert code(*await also(client, "admin", "one", ["OPS"])) == "ROLE_REQUIRED"
-            assert code(*await end(client, "admin", "one", day(9))) == "ok"  # A급이 이미 열린 사람의 다른 일은 그대로
-            assert code(*await change(client, "admin", "one", "EMPLOYEE")) == "ok" and code(*await change(client, "admin", "one", "DEPT_MANAGER")) == "ROLE_REQUIRED"
+            assert code(*await also(client, "admin", "one", ["OPS"])) == "OPENS_EXTRA_A"
+            assert code(*await end(client, "admin", "one", day(9))) == "ok"  # 끝을 앞당기는 것은 그대로
+            assert code(*await change(client, "admin", "one", "EMPLOYEE")) == "ok" and code(*await change(client, "admin", "one", "DEPT_MANAGER")) == "OPENS_EXTRA_A"
     asyncio.run(run())
 
 
@@ -165,10 +172,70 @@ def test_bringing_an_account_back_opens_its_departments_again(monkeypatch):
             await owner.execute("UPDATE user_account SET status = 'inactive' WHERE user_id = ANY($1::uuid[])", [uid("one"), uid("two")])
             shown = {who: (await found(client, who, status="INACTIVE"))["one"]["can"] for who in ("ceo", "admin")}
             assert ["reactivate" in can for can in shown.values()] == [True, False] and "set_extra_depts" in shown["admin"]
-            assert code(*await back(client, "admin", "one")) == "ROLE_REQUIRED" and code(*await back(client, "ceo", "one")) == "ok"
+            assert code(*await back(client, "admin", "one")) == "OPENS_EXTRA_A" and code(*await back(client, "ceo", "one")) == "ok"
             assert code(*await also(client, "admin", "two", (), ["LGL"])) == code(*await back(client, "admin", "two")) == "ok"
             assert code(*await end(client, "admin", "late", day(-1))) == "ok"
-            assert code(*await end(client, "admin", "late", day(5))) == "ROLE_REQUIRED" and code(*await end(client, "ceo", "late", day(5))) == "ok"
+            assert code(*await end(client, "admin", "late", day(5))) == "OPENS_EXTRA_A" and code(*await end(client, "ceo", "late", day(5))) == "ok"
+    asyncio.run(run())
+
+
+def test_the_last_day_somebody_set_is_not_taken_away_by_another(monkeypatch):
+    """A급이 열린 채로 끝을 늦추는 것도 여는 것: 앞당기기는 되고, 겸직이 없거나 A급이 안 열리는 사람의 연장은 그대로."""
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            await people(owner, ("ceo", "ceo"), ("admin", "admin"))
+            await add(owner, "mgr", "dept_manager", "FIN", extra=("LGL", "OPS"))
+            await add(owner, "plain", "dept_manager", "FIN")
+            await add(owner, "staff", "employee", "FIN", extra=("LGL",))
+            for name in ("mgr", "plain", "staff"):
+                assert code(*await end(client, "ceo", name, day(3))) == "ok"
+                want = "OPENS_EXTRA_A" if name == "mgr" else "ok"
+                assert [code(*await end(client, "admin", name, last)) for last in (day(4), None, day(2), day(3))] == [want, want, "ok", want], name
+            assert await owner.fetchval("SELECT access_end_date FROM user_account WHERE user_id = $1", uid("mgr")) == today_kst() + timedelta(days=2)
+            assert code(*await end(client, "ceo", "mgr", None)) == "ok" and code(*await end(client, "admin", "mgr", day(9))) == "ok"
+            assert code(*await also(client, "admin", "mgr", (), ["LGL", "OPS"])) == code(*await end(client, "admin", "mgr", None)) == "ok"
+    asyncio.run(run())
+
+
+def test_someone_stopped_is_told_what_to_do_and_a_stopped_change_is_not_counted(monkeypatch):
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            await people(owner, ("ceo", "ceo"), ("admin", "admin"))
+            assert (await put(client, "ceo", "roles", roles_with(OPENER=GATED["roles"]["OPENER"])))[0] == 200
+            await add(owner, "mgr", "dept_manager", "FIN", extra=("OPS", "LGL"))
+            await add(owner, "staff", "employee", "FIN", extra=("LGL",))
+            await add(owner, "plain", "dept_manager", "FIN")
+            counted, real = [], metrics.audit_written
+            monkeypatch.setattr(metrics, "audit_written", lambda action, reason: (counted.append(action), real(action, reason)))
+            await owner.execute("UPDATE user_account SET access_end_date = $2 WHERE user_id = $1", uid("mgr"), today_kst())
+            status, body = await end(client, "admin", "mgr", None)
+            assert (status, body["error"]["code"], body["error"]["detail"]) == (403, "ROLE_REQUIRED", {"reason": "OPENS_EXTRA_A", "depts": ["LGL", "OPS"]})
+            assert body["error"]["message"] == "이 바꾸기로 겸직 부서(LGL, OPS)의 A급 문서가 열리거나 더 오래 열립니다. 겸직 부서를 먼저 빼거나, 대표이사 · 비서실에게 요청해 주세요."
+            adding = (await also(client, "admin", "plain", ["LGL"]))[1]["error"]["message"]
+            assert "먼저 빼거나" not in adding and adding.endswith("대표이사 · 비서실에게 요청해 주세요.")
+            await later.drain()
+            assert counted == ["acl_denied", "acl_denied"] and await audits(owner, "role_dept_change") == []
+            assert [line["opens_extra_a"] for line in await audits(owner, "acl_denied") if line.get("via") in ("account_end_date", "account_extra_depts")] == [["LGL", "OPS"], ["LGL"]]
+            # 누르기 전에도 앎: 지금 역할이나 줄 수 있는 역할에서 A급이 열리는 사람
+            listed = await found(client, "admin")
+            assert {name: listed[name]["extra_a_blocked"] for name in ("admin", "mgr", "staff", "plain")} == {"admin": False, "mgr": True, "staff": True, "plain": False}
+            assert not any(item["extra_a_blocked"] for item in (await found(client, "ceo")).values())
+    asyncio.run(run())
+
+
+def test_an_account_past_its_last_day_takes_no_new_department(monkeypatch):
+    """아니면 A급이 안 열린 채로 쌓였다가, 남이 종료일을 늦출 때 함께 열림."""
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            await people(owner, ("ceo", "ceo"), ("admin", "admin"))
+            await add(owner, "bare", "employee", "FIN")
+            await add(owner, "held", "dept_manager", "FIN", extra=("OPS",))
+            await owner.execute("UPDATE user_account SET access_end_date = $1 WHERE name IN ('role-bare', 'role-held')", today_kst() - timedelta(days=1))
+            listed = await found(client, "ceo")
+            assert ["set_extra_depts" in listed[name]["can"] for name in ("bare", "held")] == [False, True]
+            assert [code(*await also(client, who, name, ["LGL"])) for who in ("admin", "ceo") for name in ("bare", "held")] == ["ACCOUNT_EXPIRED"] * 4
+            assert (await also(client, "admin", "held", (), ["OPS"]))[1]["extra_depts"] == []
+            assert await extras(owner, "bare") == [] and code(*await end(client, "admin", "bare", day(0))) == code(*await also(client, "admin", "bare", ["LGL"])) == "ok"
     asyncio.run(run())
 
 
@@ -181,6 +248,7 @@ def test_no_order_of_changes_by_people_without_the_work_opens_grade_a_elsewhere(
         async with two_apps(monkeypatch) as (owner, client, _):
             await add(owner, "setter", "ceo")
             assert (await put(client, "setter", "roles", GATED))[0] == 200
+            assert (await put(client, "setter", "document_view_permissions", SEEN))[0] == 200  # 아니면 만든 역할은 문이 없어도 A급을 못 봄
             await people(owner, ("a1", "admin"), ("a2", "admin"), ("hr", "dept_manager"), ("lead", "team_lead"))
             assert (await put(client, "a1", "account_permissions", WIDEST))[0] == 200
             for name in ("x", "y"):
@@ -199,7 +267,7 @@ def test_no_order_of_changes_by_people_without_the_work_opens_grade_a_elsewhere(
                 done[name, got] = done.get((name, got), 0) + 1
                 for row in await owner.fetch("SELECT name FROM user_account WHERE name IN ('role-x', 'role-y') AND status = 'active'"):  # 꺼진 계정은 로그인하지 못함
                     assert await reads(client, row["name"].removeprefix("role-"), A) in (403, 404), (step, name, whom, row["name"])
-            assert done["역할", "ok"] and done["겸직", "ok"] and done.get(("겸직", "ROLE_REQUIRED"), 0) + done.get(("역할", "ROLE_REQUIRED"), 0) > 0, done
+            assert done["역할", "ok"] and done["겸직", "ok"] and done.get(("겸직", "OPENS_EXTRA_A"), 0) + done.get(("역할", "OPENS_EXTRA_A"), 0) > 0, done
     asyncio.run(run())
 
 
@@ -211,7 +279,7 @@ def test_the_company_gives_the_work_to_another_role(monkeypatch):
             await add(owner, "mgr", "dept_manager", "FIN")
             given = roles_with(ADMIN={"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["change_a_access", "review_a", "edit_permissions", "open_extra_a"]})
             assert (await put(client, "admin", "roles", given))[0] == 403
-            assert code(*await also(client, "admin", "mgr", ["LGL"])) == "ROLE_REQUIRED"
+            assert code(*await also(client, "admin", "mgr", ["LGL"])) == "OPENS_EXTRA_A"
             assert (await put(client, "ceo", "roles", given))[0] == 200
             assert code(*await also(client, "admin", "mgr", ["LGL"])) == "ok" and await reads(client, "mgr", A) == 200
             assert code(*await take_back(client, "admin", "mgr", str(uid("x")))) == "NOT_FOUND"

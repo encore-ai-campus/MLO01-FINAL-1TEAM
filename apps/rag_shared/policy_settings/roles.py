@@ -70,6 +70,10 @@ class RolesPolicy(PolicyModel):
         role = self.roles.get(ctx.role)
         return frozenset(get_args(Ability) if has_role(ctx) else role.can if role else ())
 
+    def names_with(self, ability: Ability) -> list[str]:
+        """이 일을 하는 역할들의 이름(누구에게 부탁할지 알릴 때). 전사 관리자는 모두 함."""
+        return [role.name for key, role in self.roles.items() if key == CEO or ability in role.can]
+
     def name_of(self, key: str) -> str:
         """화면에 보이는 이름. 설정에 없는 역할은 역할 값 그대로."""
         return self.roles[key].name if key in self.roles else key

@@ -17,7 +17,7 @@ from rag_shared.policy_settings import request_policy, role_policy
 from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, DEACTIVATE, GRANT_DEPT, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, AccountAction, changes_any
 
 _403 = ACCOUNT_403 + " · ROLE_REQUIRED: "
-_EXTRA_A = ", 겸직으로 다른 부서 A급이 새로 열리는데 그 일(`open_extra_a`)이 없음"
+_EXTRA_A = ", 겸직으로 다른 부서 A급이 새로 열리거나 더 오래 열리는데 그 일(`open_extra_a`)이 없음(detail.reason = OPENS_EXTRA_A, detail.depts)"
 _LAST = "LAST_HOLDER(종료일 없이 남는 전사 관리자나 시스템 관리자가 없게 됨)"
 
 
@@ -91,7 +91,7 @@ async def post_reactivate(body: ReactivateRequest, asked: Annotated[frame.Asked,
 
 
 @router.patch("/accounts/{user_id}/extra-depts", summary="겸직 부서 더하고 빼기(꺼진 계정에서는 빼기만)", responses=_answers(
-    "이 역할의 계정의 겸직을 바꿀 수 없음" + _EXTRA_A, "없거나 승인되지 않은 계정", "OWN_ACCOUNT(자기 계정) · SYSTEM_ADMIN(시스템 관리자는 겸직할 수 없음)",
+    "이 역할의 계정의 겸직을 바꿀 수 없음" + _EXTRA_A, "없거나 승인되지 않은 계정", "OWN_ACCOUNT(자기 계정) · SYSTEM_ADMIN(시스템 관리자는 겸직할 수 없음) · ACCOUNT_EXPIRED(종료일이 지난 계정에는 빼기만)",
     "없거나 폐지된 부서, 주 부서, 둘 다 비었거나 양쪽에 적힌 부서"))
 async def patch_extra_depts(body: ExtraDeptsRequest, asked: Annotated[frame.Asked, Depends(_changer(SET_EXTRA_DEPTS))]) -> AccountItem:
     return await dept_access.set_extra_depts(asked, body)

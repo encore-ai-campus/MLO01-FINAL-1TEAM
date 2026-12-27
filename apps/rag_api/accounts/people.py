@@ -28,7 +28,7 @@ BY_STATUS: dict[str, tuple[Callable[[str], str], tuple[AccountAction, ...]]] = {
 }
 # 꺼진 계정에는 거두기만 하는 일 → 거둘 것이 있는지
 TAKE_BACK: dict[AccountAction, Callable[[str], str]] = {SET_EXTRA_DEPTS: lambda u: f"cardinality({u}.extra_depts) > 0", GRANT_DEPT: has_grants}
-COLUMNS = "u.user_id, u.name, u.dept_code, u.extra_depts, u.role, u.status, u.access_end_date"
+COLUMNS = f"u.user_id, u.name, u.dept_code, u.extra_depts, u.role, u.status, u.access_end_date, {usable('u')} AS usable"
 GRANTS_SQL = f"SELECT g.user_id, g.grant_id, g.dept_code, g.valid_from, g.valid_until FROM user_dept_grant g WHERE g.user_id = ANY($1::uuid[]) AND {kept_grant('g')} ORDER BY g.valid_from, g.dept_code"
 CHIEFS_SQL = f"SELECT count(*) FROM user_account u WHERE u.role = $1 AND {usable('u')}"
 LIST_SQL = f"""
@@ -46,8 +46,8 @@ class Asker:
     rules: AccountPermissions
 
 
-def not_allowed() -> ApiError:
-    return ApiError(403, "ROLE_REQUIRED", "이 계정에 이 일을 할 권한이 없습니다.")
+def not_allowed(message: str = "이 계정에 이 일을 할 권한이 없습니다.", **detail: Any) -> ApiError:
+    return ApiError(403, "ROLE_REQUIRED", message, {"detail": detail} if detail else None)
 
 
 async def count_chiefs(conn) -> int:
@@ -82,7 +82,7 @@ class Display:
         if action == GRANT_DEPT:
             return lent or takes_more
         if action == SET_EXTRA_DEPTS and not row["extra_depts"]:
-            return takes_more and self._may_open_a(self.roles.extra_opens_a(role))
+            return takes_more and row["usable"] and self._may_open_a(self.roles.extra_opens_a(role))
         if action == REACTIVATE:
             return self._may_open_a(self.roles.opened_by_extra(role, row["dept_code"], row["extra_depts"]))
         return True
@@ -90,12 +90,17 @@ class Display:
     def _may_open_a(self, opened: Collection[str] | bool) -> bool:
         return self.may.opens_extra_a or not opened
 
+    def _held(self, row: Mapping[str, Any], role: str) -> bool:
+        """겸직 부서의 A급이 이 역할이나 이 요청자가 줄 수 있는 역할에서 열려, 되살리기 · 역할 올리기 · 종료일 늦추기가 막힐 수 있는 계정인지."""
+        opened = [key for key in {role, *self.may.give} if self.roles.opened_by_extra(key, row["dept_code"], row["extra_depts"])]
+        return not self._may_open_a(opened)
+
     def _item(self, row: Mapping[str, Any], removal: date | None, grants: list[DeptGrant]) -> AccountItem:
         role, status = row["role"].upper(), row["status"].upper()
         return AccountItem(
             user_id=row["user_id"], name=row["name"], dept_code=row["dept_code"], extra_depts=list(row["extra_depts"]), dept_grants=grants, role=role, role_name=self.roles.name_of(role),
             status=status, access_end_date=row["access_end_date"], can=self._can(row, role, bool(grants)),
-            personal_data_removal_on=removal)
+            extra_a_blocked=self._held(row, role), personal_data_removal_on=removal)
 
 
 async def removal_days(conn, rows: Iterable[Mapping[str, Any]]) -> dict[UUID, date | None]:

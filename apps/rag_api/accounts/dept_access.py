@@ -115,6 +115,8 @@ async def _extra_depts(locked: Locked, body: ExtraDeptsRequest) -> Edit | None:
     new = [code for code in dict.fromkeys(body.add) if code not in before]
     if locked.row["dept_code"] in new:
         raise invalid("add", "주 부서는 겸직에 넣을 수 없습니다.")
+    if new and not locked.row["usable"]:  # 남이 종료일을 늦출 때 모르고 함께 열지 않게
+        raise _conflict("ACCOUNT_EXPIRED", "이용 종료일이 지난 계정에는 겸직을 더할 수 없습니다. 종료일을 먼저 늦춰 주세요.")
     await _check_real(locked.conn, "add", new)
     after = [code for code in before if code not in body.remove] + new
     if after == before:

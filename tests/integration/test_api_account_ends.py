@@ -87,7 +87,7 @@ def test_the_whole_life_of_an_end_date(monkeypatch):
             await add(owner, "hr", "dept_manager")
             status, body = await end(client, "hr", "staff", day(10), reason="계약 만료 010-1234-5678")
             assert (status, body) == (200, {"user_id": str(uid("staff")), "name": "role-staff", "dept_code": "HR", "extra_depts": [], "dept_grants": [], "role": "EMPLOYEE", "role_name": "사원", "status": "ACTIVE",
-                                            "access_end_date": day(10), "can": ["change_role", "set_end_date", "grant_dept"], "personal_data_removal_on": day(10 + 1 + 31)})
+                                            "access_end_date": day(10), "can": ["change_role", "set_end_date", "grant_dept"], "extra_a_blocked": False, "personal_data_removal_on": day(10 + 1 + 31)})
             assert (await end(client, "hr", "staff", day(10)))[0] == 200  # 같은 값: 감사 없음
             assert (await client.get("/api/v1/ui/context", headers={"x-actor": "staff"})).status_code == 200
             assert (await end(client, "hr", "staff", day(-1)))[0] == 200
