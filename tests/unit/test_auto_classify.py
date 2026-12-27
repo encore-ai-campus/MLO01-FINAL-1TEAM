@@ -3,7 +3,7 @@ import random
 
 import pytest
 
-from rag_shared.auto_classify import Company, Term, classify
+from rag_shared.auto_classify import Company, Paper, Term, classify
 from rag_shared.policy_settings import DEFAULTS
 
 NAMES = {"HR": "인사팀", "FIN": "재무팀", "ENG": "개발팀", "SLS": "영업팀", "COMMON": "전사 공통", "OLD": "폐지팀"}
@@ -13,7 +13,7 @@ COMPANY = Company(TERMS, NAMES, frozenset(NAMES) - {"OLD"})
 
 
 def judge(title="", body="", *folders, **policy):
-    return classify(title, body, folders, COMPANY, DEFAULTS["auto_classify"].model_copy(update=policy))
+    return classify(Paper(title, body, folders), COMPANY, DEFAULTS["auto_classify"].model_copy(update=policy))
 
 
 @pytest.mark.parametrize("title, body, folders, dept, confidence", [

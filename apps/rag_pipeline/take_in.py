@@ -30,6 +30,18 @@ class Arrival:
     ip: str | None = None
 
 
+async def _stored(putting: Awaitable[VersionRef], abandon: Callable[[], Awaitable[None]]) -> VersionRef:
+    """저장되지 않은 것이 확실할 때만 예약을 버림. 모르면 남겨 두어 대조가 저장소를 보고 정함."""
+    try:
+        return await putting
+    except Exception as exc:
+        if isinstance(exc, StorageError) and exc.definitive_put_failure:
+            await abandon()
+        if isinstance(exc, RuntimeError):
+            raise
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "원본을 저장하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
+
+
 async def take_in(intake: PgIntake, put: Put, arrival: Arrival, content: Callable[[str], bytes]) -> Job:
     """`content` 는 정한 문서 번호로 저장할 바이트를 만듦."""
     job, job_id, reservation, trace_id = None, str(uuid.uuid4()), arrival.reservation, arrival.trace_id
@@ -40,15 +52,9 @@ async def take_in(intake: PgIntake, put: Put, arrival: Arrival, content: Callabl
             data = content(doc_id)
             sha = hashlib.sha256(data).hexdigest()
             await session.prepare_put(job_id, sha, len(data))
-            try:
-                ref = await put(doc_id, data, UploadReservation(
-                    reservation.intake_id, arrival.uploader, len(data), sha, media_type=FORMATS[reservation.source_format].media_type))
-            except Exception as exc:
-                if isinstance(exc, StorageError) and exc.definitive_put_failure:
-                    await session.abandon(job_id, doc_id, "OPS:RAW_PUT_FAILED", trace_id)
-                if isinstance(exc, RuntimeError):
-                    raise
-                raise ApiError(503, "SERVICE_UNAVAILABLE", "원본을 저장하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
+            ref = await _stored(put(doc_id, data, UploadReservation(
+                reservation.intake_id, arrival.uploader, len(data), sha, media_type=FORMATS[reservation.source_format].media_type)),
+                lambda: session.abandon(job_id, doc_id, "OPS:RAW_PUT_FAILED", trace_id))
             job = Job(job_id, arrival.uploader, doc_id, ref.uri, ref.version_id, sha, reservation.intake_id, warnings=reservation.warnings,
                       trace_id=trace_id, requires_review=reservation.requires_review, source_format=reservation.source_format)
             detail = {"intake_id": reservation.intake_id, "doc_id": doc_id, "object_key": original_key(doc_id), "object_version": ref.version_id,

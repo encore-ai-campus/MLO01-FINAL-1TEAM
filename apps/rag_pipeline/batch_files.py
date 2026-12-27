@@ -13,6 +13,7 @@ from rag_pipeline.convert.package import check_format
 from rag_pipeline.convert.process import convert
 from rag_pipeline.original import text_of, unpack
 from rag_pipeline.upload_file import UploadedFile
+from rag_shared.auto_classify import Paper
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.processing import read_source
 from rag_shared.source_check import TITLE_MAX
@@ -34,9 +35,7 @@ class SourceFile:
 @dataclass(frozen=True)
 class ImportedText:
     """파일 하나에서 읽은 것."""
-    title: str
-    body: str  # 분류할 때 볼 글
-    folders: tuple[str, ...]
+    paper: Paper
     uploaded: UploadedFile
 
     def is_in(self, stored: bytes) -> bool:
@@ -77,7 +76,7 @@ async def read_file(source: SourceFile, formats: UploadFormatsPolicy, max_bytes:
     heading = _TITLE_LINE.search(body)
     # 큰따옴표는 머리말에 쓰지 못하는 글자
     title = (heading[1] if heading else Path(source.path).stem).replace('"', "'").strip()[:TITLE_MAX]
-    return ImportedText(title, body, Path(source.path).parts[:-1], uploaded)
+    return ImportedText(Paper(title, body, Path(source.path).parts[:-1]), uploaded)
 
 
 async def _text(data: bytes, kind: str, formats: UploadFormatsPolicy) -> tuple[UploadedFile, str]:

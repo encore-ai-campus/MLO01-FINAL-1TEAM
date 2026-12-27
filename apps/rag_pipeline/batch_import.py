@@ -14,8 +14,8 @@ import uuid
 from argparse import ArgumentParser
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from contextlib import closing
-from dataclasses import dataclass, replace
+from contextlib import AsyncExitStack, closing
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +98,7 @@ class Rules:
 @dataclass(frozen=True)
 class Header:
     """머리말에 쓸 값. `fallback` 은 화면에서 받지 않는 칸도 쓸 수 있음(`with_header`)."""
+    is_new: bool
     values: dict[str, Any]
     fallback: dict[str, Any]
 
@@ -152,10 +153,10 @@ class Importer:
         text = await read_file(source, self.rules.formats, self.rules.max_bytes)
         earlier = await self._earlier(source.path)
         document = await self._document(earlier.receipt, text) if earlier.receipt else None
-        judged = classify(text.title, text.body, text.folders, self.rules.company, self.rules.policy)
+        judged = classify(text.paper, self.rules.company, self.rules.policy)
         held = judged.hold is not None
         needs_review = held or self._always_reviews(text)
-        await self._take(text, earlier, await self._header(text, judged, document), Reservation(str(earlier.intake_id), "", [], needs_review), document is None)
+        await self._take(text, earlier, await self._header(text, judged, document), needs_review)
         outcome = PUBLISHED if not needs_review else HELD if held and document is None else WAITS
         return Line(source.path, outcome, " ".join(filter(None, (WHY.get(judged.hold), document and "(새 판)"))), judged)
 
@@ -167,11 +168,11 @@ class Importer:
         marks = {"classification_method": AUTO, "confidence_score": str(judged.confidence), "review_reason": judged.hold}
         today = {"effective_from": today_kst().isoformat()}  # 적재일(경계 계약 4.4)
         if document is None:
-            return Header(self._new_document(text, judged) | today, marks)
+            return Header(True, self._new_document(text, judged) | today, marks)
         kept = await pg_previous(self.pool)(document["doc_id"])
-        return Header(today, {**kept, "security_level": document["security_level"], **marks})
+        return Header(False, today, {**kept, "security_level": document["security_level"], **marks})
 
-    async def _take(self, text: ImportedText, earlier: Earlier, header: Header, reservation: Reservation, is_new: bool) -> None:
+    async def _take(self, text: ImportedText, earlier: Earlier, header: Header, needs_review: bool) -> None:
         """업로드와 같은 검사를 지난 것만 접수함. 확인만 하는 때는 검사까지."""
         def written(doc_id: str) -> str:
             return with_header(text.uploaded.text, header.values, doc_id, fallback=header.fallback)[0]
@@ -182,9 +183,9 @@ class Importer:
             return
         scope = {"security_level": security_level(meta), "allowed_depts": meta["allowed_depts"]}
         await take_in(PgIntake(self.pool), self._put, Arrival(
-            doc_id, prefix, is_new, str(self.by), f"batch-{uuid.uuid4().hex}",
-            replace(reservation, source_type=meta["doc_type"], warnings=warnings, accepted_scope=scope, source_format=text.uploaded.source_format),
-            {"via": BATCH, "mode": "new" if is_new else "new_version", "reason": ""}), lambda number: text.uploaded.stored(written(number), rewritten=True))
+            doc_id, prefix, header.is_new, str(self.by), f"batch-{uuid.uuid4().hex}",
+            Reservation(str(earlier.intake_id), meta["doc_type"], warnings, needs_review, scope, text.uploaded.source_format),
+            {"via": BATCH, "mode": "new" if header.is_new else "new_version", "reason": ""}), lambda number: text.uploaded.stored(written(number), rewritten=True))
 
     async def _earlier(self, path: str) -> Earlier:
         nth, receipt = 1, None
@@ -200,9 +201,10 @@ class Importer:
         if state["is_busy"]:
             raise Skip("앞에서 넣은 것을 처리하는 중")
         exists = state["security_level"] is not None
-        code = receipt["result_code"] or ""
-        if (exists or code.startswith("DATA:")) and await self._is_same(receipt, text):
-            raise Skip(f"바뀌지 않음{f'({code})' if not exists else ''}")
+        code = "" if exists else receipt["result_code"] or ""
+        worth_comparing = exists or code.startswith("DATA:")  # 일시 오류로 끝난 것은 같은 글이어도 다시 넣음
+        if worth_comparing and await self._is_same(receipt, text):
+            raise Skip(f"바뀌지 않음{code and f'({code})'}")
         if not exists:
             return None
         if state["is_touched"]:
@@ -225,7 +227,7 @@ class Importer:
         """보류한 문서는 보류 부서에만 열리고, 머리말의 소관에는 추천을 남김(관리 상세의 `recommended_dept_owner`)."""
         hold = self.rules.policy.hold_dept
         guess = judged.dept if judged.dept in self.rules.company.active else hold
-        return {"title": text.title, "doc_type": judged.doc_type, "source_tier": "1", "knowledge_pack": self.rules.pack, "dept_owner": guess,
+        return {"title": text.paper.title, "doc_type": judged.doc_type, "source_tier": "1", "knowledge_pack": self.rules.pack, "dept_owner": guess,
                 "allowed_depts": [guess if judged.hold is None else hold], "security_level": judged.security_level}
 
     def _checked(self, text: str) -> tuple[dict[str, Any], list[str]]:
@@ -271,8 +273,7 @@ async def main(argv: list[str] | None = None) -> int:
     try:
         cfg = Config.from_env()
         async with asyncpg.create_pool(cfg.database_url, min_size=1, max_size=3, server_settings=LOCK_SESSION) as pool:
-            with closing(build_original_store(cfg)) as store:
-                lines = await _import(pool, store, cfg, args)
+            lines = await _import(pool, cfg, args)
     except (RuntimeError, StorageError, ValueError, TimeoutError) as exc:
         print(f"옮기지 못함: {exc}", file=sys.stderr)
         return 1
@@ -280,9 +281,11 @@ async def main(argv: list[str] | None = None) -> int:
     return 1 if any(line.outcome == REFUSED for line in lines) else 0
 
 
-async def _import(pool, store: OriginalStore, cfg: Config, args) -> list[Line]:
-    async with pool.acquire() as conn, advisory_lock(conn, RECONCILE_LOCK, "batch-import") as held:
-        if not held:
+async def _import(pool, cfg: Config, args) -> list[Line]:
+    async with AsyncExitStack() as opened:
+        store = opened.enter_context(closing(build_original_store(cfg)))
+        conn = await opened.enter_async_context(pool.acquire())
+        if not await opened.enter_async_context(advisory_lock(conn, RECONCILE_LOCK, "batch-import")):
             raise RuntimeError("다른 이관이 도는 중입니다")
         if not await conn.fetchval(TAKES_BATCH_SQL):
             raise RuntimeError("이관한 문서를 DB 가 받지 않습니다. 증분 20261231_06 을 먼저 넣습니다")

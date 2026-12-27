@@ -7,7 +7,7 @@ import re
 import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from rag_shared.cleanse import DEFAULT_PII_TYPES, cleanse, mask_pii
 from rag_shared.policy.protection import GRADE_A
@@ -41,12 +41,20 @@ class Company:
 
 
 @dataclass(frozen=True)
+class Paper:
+    """분류할 문서."""
+    title: str
+    body: str  # 가리기 전의 글
+    folders: tuple[str, ...] = ()  # 파일이 든 폴더의 이름들
+
+
+@dataclass(frozen=True)
 class Classified:
     doc_type: str
     dept: str | None  # 가장 그럴듯한 부서. 근거가 없으면 None
     confidence: float
     security_level: str
-    hold: str | None  # 보류하는 까닭(`review_reason`). 분명하면 None
+    hold: str | None = None  # 보류하는 까닭(`review_reason`). 분명하면 None
 
 
 class _Text:
@@ -71,42 +79,45 @@ def _weight(words: Iterable[str], title: _Text, article: _Text, body: _Text) -> 
     return LIGHT if any(body.has(word) for word in words) else 0
 
 
-def _scores(title: str, body: str, folders: Iterable[str], company: Company) -> dict[str, int]:
+def _scores(paper: Paper, company: Company) -> dict[str, int]:
     """부서 → 점수. 전사 공통은 부서가 아니라 세지 않음."""
-    first = _ARTICLE_1.search(body)
-    texts = _Text(title), _Text(first[0] if first else ""), _Text(body)
+    first = _ARTICLE_1.search(paper.body)
+    texts = _Text(paper.title), _Text(first[0] if first else ""), _Text(paper.body)
     scores: dict[str, int] = defaultdict(int)
     for term in company.terms:
         scores[term.dept] += _weight(term.words, *texts)
-    named = {dictionary_match_key(_TEAM.sub("", folder.strip())) for folder in folders}
+    named = {dictionary_match_key(_TEAM.sub("", folder.strip())) for folder in paper.folders}
     for code, name in company.departments.items():
         if named & {dictionary_match_key(_TEAM.sub("", part)) for part in (name, *name.split("·"))}:
             scores[code] += HEAVY
     return {code: score for code, score in scores.items() if score and code != COMMON_DEPT}
 
 
-def _doc_type(title: str, body: str) -> str:
-    if _FORM_TITLE.search(title):
+def _doc_type(paper: Paper) -> str:
+    if _FORM_TITLE.search(paper.title):
         return "standard_template"
-    return "official_policy" if _RULE_TITLE.search(title.strip()) or _ARTICLE_1.search(body) else "ojt_guide"
+    return "official_policy" if _RULE_TITLE.search(paper.title.strip()) or _ARTICLE_1.search(paper.body) else "ojt_guide"
 
 
-def classify(title: str, body: str, folders: Iterable[str], company: Company, policy: AutoClassifyPolicy) -> Classified:
-    """`folders` 는 파일이 든 폴더의 이름들. `body` 는 가리기 전의 글."""
-    scores = _scores(title, body, folders, company)
-    total = sum(scores.values())
+def _hold_reason(paper: Paper, scores: Mapping[str, int], best: Classified, rules: tuple[Company, AutoClassifyPolicy]) -> str | None:
+    """보류하는 까닭. 사람이 꼭 보아야 하는 것이 먼저."""
+    company, policy = rules
+    whole = _Text(f"{paper.title}\n{paper.body}")
+    if best.security_level == GRADE_A or any(whole.has(word) for word in policy.hold_words):
+        return "manual_review"
+    if any(mask_pii(cleanse(f"{paper.title}\n{paper.body}"), DEFAULT_PII_TYPES)[1].values()):
+        return "manual_review"
+    share = sum(score for code, score in scores.items() if code in policy.sensitive_depts) / max(sum(scores.values()), 1)
+    if best.dept in policy.sensitive_depts or (scores and share >= policy.sensitive_share):
+        return "sensitive_dept"
+    return "low_confidence" if best.confidence < policy.min_confidence or best.dept not in company.active else None
+
+
+def classify(paper: Paper, company: Company, policy: AutoClassifyPolicy) -> Classified:
+    scores = _scores(paper, company)
     dept = max(scores, key=lambda code: (scores[code], code), default=None)
-    confidence = round(scores[dept] / (total + DOUBT), 4) if dept else 0.0
-    whole = _Text(f"{title}\n{body}")
-    is_secret = whole.has(TOP_SECRET)
-    has_personal = sum(mask_pii(cleanse(f"{title}\n{body}"), DEFAULT_PII_TYPES)[1].values()) > 0
-
-    def reason() -> str | None:
-        if is_secret or has_personal or any(whole.has(word) for word in policy.hold_words):
-            return "manual_review"
-        sensitive = sum(score for code, score in scores.items() if code in policy.sensitive_depts)
-        if dept in policy.sensitive_depts or (total and sensitive / total >= policy.sensitive_share):
-            return "sensitive_dept"
-        return "low_confidence" if confidence < policy.min_confidence or dept not in company.active else None
+    confidence = round(scores[dept] / (sum(scores.values()) + DOUBT), 4) if dept else 0.0
+    is_secret = _Text(f"{paper.title}\n{paper.body}").has(TOP_SECRET)
     level = GRADE_A if is_secret else security_level({"allowed_depts": [policy.hold_dept]})  # 부서 하나에만 열리는 등급
-    return Classified(_doc_type(title, body), dept, confidence, level, reason())
+    best = Classified(_doc_type(paper), dept, confidence, level)
+    return replace(best, hold=_hold_reason(paper, scores, best, (company, policy)))
