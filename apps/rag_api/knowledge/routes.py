@@ -7,12 +7,13 @@ from fastapi import APIRouter, Depends, Query, Request
 from rag_api.adapters.rest.admin_ontology import _no_store
 from rag_api.adapters.rest.deps import _FEATURE_403, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_block, request_features, require_feature
 from rag_api.auth.context import AuthContext
-from rag_api.contracts.common import trace_id
+from rag_api.contracts.common import PgText, trace_id
 from rag_api.contracts.conflict_candidates import CandidateDecisionResponse, ConflictCandidateListResponse, ConflictCandidateResponse
-from rag_api.knowledge import candidates, pairs, relations
+from rag_api.knowledge import candidates, pairs, relation_types, relations
 from rag_api.knowledge.access import Keeper
 from rag_api.knowledge.contracts import (CandidateApproveRequest, CandidateListQuery, ConflictCreateRequest, ConflictListQuery, ConflictListResponse, ConflictResponse, ConflictUpdateRequest, NoteRequest,
-                                         ReasonRequest, RelationListQuery, RelationListResponse, RelationResponse, RestoreRequest)
+                                         ReasonRequest, RelationListQuery, RelationListResponse, RelationResponse, RelationTypeCreateRequest, RelationTypeListResponse, RelationTypeResponse,
+                                         RelationTypeUpdateRequest, RestoreRequest)
 from rag_api.settings.display import request_display
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
@@ -20,7 +21,7 @@ from rag_shared.policy.features import Feature
 from rag_shared.policy_settings import request_reader
 
 router = APIRouter(dependencies=[Depends(_no_store)])
-RELATIONS, CONFLICTS = "/ontology/relations", "/conflicts"
+RELATIONS, RELATION_TYPES, CONFLICTS = "/ontology/relations", "/ontology/relation-types", "/conflicts"
 CANDIDATES = CONFLICTS + "/candidates"
 _WRITE_503 = "SERVICE_UNAVAILABLE: DB 장애, 또는 관계를 고치는 권한이 아직 서버 DB 에 없음"
 _READ = {401: None, 403: _FEATURE_403, 422: None, 500: None, 503: None}
@@ -67,6 +68,22 @@ async def admin_revoke_relation(assertion_id: UUID, body: ReasonRequest, keeper:
                                " · 같은 충돌 쌍이 새로 등록됨(CONFLICT_EXISTS)", _RELATION_404))
 async def admin_restore_relation(assertion_id: UUID, keeper: RelationKeeper, body: RestoreRequest | None = None) -> RelationResponse:
     return await relations.restore_relation(keeper, assertion_id, body.reason if body else None)
+
+
+@router.get(RELATION_TYPES, summary="관계 종류 목록", responses=_reads())
+async def admin_list_relation_types(keeper: RelationKeeper) -> RelationTypeListResponse:
+    return await relation_types.list_types(keeper)
+
+
+@router.post(RELATION_TYPES, summary="관계 종류 추가", status_code=201, responses=_writes("CONFLICT: 이미 있는 종류(TYPE_EXISTS)", None, ok=201))
+async def admin_create_relation_type(body: RelationTypeCreateRequest, keeper: RelationKeeper) -> RelationTypeResponse:
+    return await relation_types.create_type(keeper, body)
+
+
+@router.patch(RELATION_TYPES + "/{relation_type}", summary="관계 종류 수정",
+              responses=_writes("CONFLICT: 기본 종류는 설명만 고침(BUILT_IN_TYPE) · 관계가 있는 종류의 대칭은 못 바꿈(TYPE_IN_USE)", "NOT_FOUND: 없는 종류"))
+async def admin_update_relation_type(relation_type: PgText, body: RelationTypeUpdateRequest, keeper: RelationKeeper) -> RelationTypeResponse:
+    return await relation_types.update_type(keeper, relation_type, body)
 
 
 @router.get(CONFLICTS, summary="규정 충돌 쌍 목록", responses=_reads())

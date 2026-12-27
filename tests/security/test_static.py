@@ -65,6 +65,8 @@ EXEMPT = {
     # 충돌 쌍의 목록과 관계의 목록: 양쪽 문서에 열람 조각을 따로 넣음. 제목 · 등급 · 부서만 읽음
     "CONFLICT_PAIRS_SQL": ("{seen_a}", "{seen_b}"),
     "RELATIONS_SQL": ("{visible}", "{subject_open}", "{object_open}"),
+    # 관계 종류마다 이 화면에서 볼 수 있는 관계의 수만
+    "RELATION_TYPES_SQL": ("{visible}",),
     # 지식의 할 일: `seen_sql` 이 앞의 글 바로 뒤에 `view_sql` 을 잇고, 뒤의 글은 늘 그것과 함께 걸림
     "TASK_DOCS_SQL": None,
     "TASK_KEPT_SQL": None,
@@ -75,7 +77,7 @@ EXEMPT = {
 }
 BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "LINEAGE_SQL", "RESTRICTED_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
             "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_SEEN_SQL", "SOURCE_DOC_SQL",
-            "DOCUMENT_LOCK_SQL", "PAIR_INSERT_SQL", "CONFLICT_PAIRS_SQL", "RELATIONS_SQL", "TASK_DOCS_SQL", "TASK_KEPT_SQL", "PRIORITY_PAIRS_SQL", "REGISTERED_PAIRS_SQL")
+            "DOCUMENT_LOCK_SQL", "PAIR_INSERT_SQL", "CONFLICT_PAIRS_SQL", "RELATIONS_SQL", "RELATION_TYPES_SQL", "TASK_DOCS_SQL", "TASK_KEPT_SQL", "PRIORITY_PAIRS_SQL", "REGISTERED_PAIRS_SQL")
 
 
 ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py"})

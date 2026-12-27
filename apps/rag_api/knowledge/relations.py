@@ -24,6 +24,9 @@ _CURRENT = """(ka.evidence_version_id IS NULL OR (ka.evidence_version_id IS NOT 
     SELECT FROM knowledge_assertion newer WHERE newer.source_doc_id = ka.source_doc_id AND newer.evidence_version_id = ka.evidence_version_id
       AND newer.relation_type = ka.relation_type AND newer.subject_key = ka.subject_key AND newer.object_key = ka.object_key
       AND (newer.created_at, newer.assertion_id) > (ka.created_at, ka.assertion_id))))"""
+# 목록에 나오는 줄: 충돌 쌍은 두 줄 가운데 하나만
+LISTED = Sql(f'{_CURRENT} AND NOT ({pair_row_sql("ka").text} AND ka.subject_key COLLATE "C" > ka.object_key COLLATE "C")')
+TURNED_ON = Sql(" AND ka.status = 'approved' AND ka.is_active")
 # 양 끝 가운데 이 화면에서 볼 수 없는 문서({visible} 밖)가 있으면 줄째로 없음. 화면에서는 보이지만 열 수 없는 문서는 번호와 `restricted` 만(22차 82줄).
 # 관계가 가리키는 번호의 문서가 없을 수도 있음(머리말에 적은 앞뒤 단계). `mate_id` 는 충돌 쌍의 짝 줄: 같은 때 같은 상태가 된 것
 RELATIONS_SQL = """
@@ -69,9 +72,8 @@ def _shown(row: dict) -> dict:
 
 
 async def list_relations(keeper: Keeper, query: RelationListQuery) -> RelationListResponse:
-    """지금 판의 관계만: 지난 판의 줄은 되살릴 수 없음. 충돌 쌍은 두 줄 가운데 하나만."""
-    filters = Sql(f'{_CURRENT} AND NOT ({pair_row_sql("ka").text} AND ka.subject_key COLLATE "C" > ka.object_key COLLATE "C")')
-    filters += Sql(" AND ka.status = 'revoked'") if query.status == "revoked" else Sql(" AND ka.status = 'approved' AND ka.is_active")
+    """지금 판의 관계만: 지난 판의 줄은 되살릴 수 없음."""
+    filters = LISTED + (Sql(" AND ka.status = 'revoked'") if query.status == "revoked" else TURNED_ON)
     if query.doc_id is not None:
         filters += Sql(" AND $? IN (ka.subject_key, ka.object_key)", (query.doc_id,))
     if query.relation_type is not None:

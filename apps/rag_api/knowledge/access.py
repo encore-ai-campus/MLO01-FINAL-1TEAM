@@ -40,9 +40,13 @@ class Keeper:
     def keeps(self, dept_owner: str) -> bool:
         return self.depts == "all" or dept_owner in self.depts
 
-    def checked(self, text: str | None) -> tuple[str | None, list[str]]:
-        """사람이 적은 글의 개인정보 두 단계."""
-        return check_reason(text, self.pii_block)
+    def checked(self, text: str | None, field: str | None = None) -> tuple[str | None, list[str]]:
+        """사람이 적은 글의 개인정보 두 단계. `field` 는 사유가 아닌 칸의 이름(`error.field`)."""
+        try:
+            return check_reason(text, self.pii_block)
+        except ApiError as e:
+            e.extra |= {"field": field} if field else {}
+            raise
 
     async def record(self, conn, action: str, detail: dict) -> UUID:
         return await audit.record(conn, action, self.ctx.user_id, None, {**detail, "trace_id": self.trace_id}, self.ip)

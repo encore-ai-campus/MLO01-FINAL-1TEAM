@@ -6,14 +6,15 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from rag_api.contracts.common import PgText
-from rag_api.contracts.documents_admin import OptionalReason, RequiredReason
-from rag_shared.request_limits import page_size
+from rag_api.contracts.documents_admin import NormalizedReason, OptionalReason, RequiredReason
+from rag_shared.request_limits import MaxChars, page_size
 from rag_shared.source_check import DOC_ID_MAX
 
 CLAUSE_MAX = 128  # knowledge_assertion.clause_ref VARCHAR(128)
 DocId = Annotated[PgText, Field(min_length=1, max_length=DOC_ID_MAX)]
 Clause = Annotated[PgText, StringConstraints(strip_whitespace=True, max_length=CLAUSE_MAX)]
 PairPriority = Literal["setting", "document", "ask_owner", "each_own"]  # setting 은 회사 설정(`document_conflicts.priority`)을 따름
+Description = Annotated[PgText, Field(min_length=1), MaxChars("concept_description_max_chars"), NormalizedReason]  # 용어의 설명과 같은 회사 설정
 PageLimit = page_size("concept_candidate_limit")  # 사전 후보 목록과 같은 회사 설정(request_limits)
 
 
@@ -74,6 +75,41 @@ class RelationListResponse(BaseModel):
 class RelationResponse(Relation):
     warnings: list[str] = []
     note: str | None = None  # 되살렸을 때만
+    trace_id: str
+
+
+# --- 관계 종류 ------------------------------------------------------------------------------------------------
+
+
+class RelationTypeCreateRequest(_Request):
+    relation_type: Annotated[str, Field(pattern=r"^[a-z][A-Za-z]{1,63}$")]  # DB CHECK 와 같음
+    description: Description
+    is_symmetric: bool = False
+
+
+class RelationTypeUpdateRequest(_Request):
+    """보낸 칸만 바꿈. 이름은 못 바꿈: 관계의 줄이 이름으로 가리킴."""
+    description: Description = None
+    is_symmetric: bool = None
+    is_active: bool = None
+
+
+class RelationType(BaseModel):
+    relation_type: str
+    description: str
+    is_symmetric: bool
+    is_active: bool
+    built_in: bool  # 처음부터 있는 여섯. 설명만 고칠 수 있음
+    relations: int  # 지금 켜진 관계의 수. 요청자가 볼 수 있는 것만
+
+
+class RelationTypeListResponse(BaseModel):
+    relation_types: list[RelationType]
+    trace_id: str
+
+
+class RelationTypeResponse(RelationType):
+    warnings: list[str] = []
     trace_id: str
 
 
