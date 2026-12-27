@@ -379,6 +379,11 @@ def test_a_new_version_is_published_only_while_the_document_is_as_it_was_importe
         assert {name for name in names if rows[ids[name]]["version_status"] == "active"} == {"그대로"}
         assert {name for name in names if "WARN:DEPT_OWNER_DIFF" in rows[ids[name]]["warnings"]} == {"부서가 바뀐 글", "소관만 바꿈"}
         kept = {name: (rows[ids[name]]["dept_owner"], rows[ids[name]]["allowed_depts"], rows[ids[name]]["security_level"]) for name in names}  # 문서의 값은 그대로
+        # 끈 부서가 이미 든 문서의 새 판은 그대로 들어감
+        await b.owner.execute("UPDATE document SET allowed_depts = ARRAY['ENG', 'OPS'] WHERE doc_id = $1", ids["그대로"])
+        await b.owner.execute("UPDATE department SET is_active = FALSE WHERE dept_code = 'OPS'")
+        b.put("그대로.md", CLEAR + "그대\n끈 뒤의 판\n")
+        assert (await b.apply())["그대로.md"][0] in ("게시", "검수 대기")
         assert (kept["부서가 바뀐 글"], kept["넓힘"], kept["등급을 올림"]) == (("ENG", ["ENG"], "B"), ("ENG", ["ALL_EMP"], "C"), ("ENG", ["ENG"], "A"))
     batch(go)
 

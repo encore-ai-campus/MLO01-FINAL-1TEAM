@@ -14,7 +14,8 @@ def test_the_department_that_holds_documents_has_nobody_in_it(monkeypatch):
         async with running(monkeypatch) as (owner, _app, client, _):
             setting = Setting(client, "auto_classify")
             await owner.execute("INSERT INTO department (dept_code, default_name, layer_group) VALUES ('INBOX', '이관함', 'common')")
-            for change, field in (({"hold_dept": "FIN"}, "value.hold_dept"), ({"hold_dept": "NONE"}, "value.hold_dept"), ({"sensitive_depts": ["HR", "NONE"]}, "value.sensitive_depts")):
+            await owner.execute("INSERT INTO department (dept_code, default_name, layer_group, is_active) VALUES ('SHUT', '끈 부서', 'common', FALSE)")
+            for change, field in (({"hold_dept": "FIN"}, "value.hold_dept"), ({"hold_dept": "SHUT"}, "value.hold_dept"), ({"hold_dept": "NONE"}, "value.hold_dept"), ({"sensitive_depts": ["HR", "NONE"]}, "value.sensitive_depts")):
                 refused = await setting.put(422, BASE | {"hold_dept": "INBOX"} | change)
                 assert refused["error"]["field"] == field
             await setting.put(200, BASE | {"hold_dept": "INBOX", "min_confidence": 0.8})

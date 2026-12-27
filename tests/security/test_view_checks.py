@@ -74,7 +74,6 @@ ALLOWED = {
     ("rag_pipeline/batch_import.py", "(document['dept_owner'], document['allowed_depts'], document['security_level']) == (dept, depts, security_level({'allowed_depts': depts}))"): SAME,
     ("rag_shared/term_overlap.py", "allowed_depts <@ $3::"): SAME,
     ("rag_shared/term_overlap.py", "allowed_depts @> $3::"): SAME,
-    ("rag_api/settings/ontology_admin.py", "d not in active"): REAL,
     ("rag_pipeline/pack_knowledge.py", "used - known"): REAL,
     ("rag_pipeline/pack_knowledge.py", "{code for row in owned for code in (row['dept_owner'], *row['allowed_depts'])} - WHOLE.keys()"): REAL,
     ("rag_pipeline/pack_knowledge_input.py", "{code for row in (*(doc.meta for doc in docs), *concepts) for code in (row['dept_owner'], *row['allowed_depts'])} - WHOLE.keys()"): REAL,

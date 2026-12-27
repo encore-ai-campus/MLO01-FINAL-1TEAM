@@ -203,7 +203,8 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     source = read_source(text)
     if source.parse_error:
         raise invalid([source.parse_error])
-    errors, warnings = validate_source(source.meta, departments=request_pipe_departments(request))
+    had = existing.allowed_depts if _can_see(who, existing) else ()
+    errors, warnings = validate_source(source.meta, departments=request_pipe_departments(request), had=had)
     if errors:
         raise invalid(errors)
     meta = source.meta

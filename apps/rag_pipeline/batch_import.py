@@ -181,7 +181,7 @@ class Importer:
             return with_header(text.uploaded.text, header.values, doc_id, fallback=header.fallback)[0]
         prefix = None if earlier.receipt else number_prefix(header.values | {"dept_owner": header.values["allowed_depts"][0]})
         doc_id = trial_number(prefix) if prefix else earlier.receipt["doc_id"]
-        meta, warnings = self._checked(written(doc_id), header.warnings)
+        meta, warnings = self._checked(written(doc_id), header)
         if not self.apply:
             return
         scope = {"security_level": security_level(meta), "allowed_depts": meta["allowed_depts"]}
@@ -233,14 +233,14 @@ class Importer:
         return {"title": text.paper.title, "doc_type": judged.doc_type, "source_tier": "1", "knowledge_pack": self.rules.pack, "dept_owner": guess,
                 "allowed_depts": [guess if judged.hold is None else hold]}  # 등급을 적지 않으면 부서 하나의 등급 B
 
-    def _checked(self, text: str, warnings: Sequence[str]) -> tuple[dict[str, Any], list[str]]:
+    def _checked(self, text: str, header: Header) -> tuple[dict[str, Any], list[str]]:
         """업로드와 같은 머리말 검사."""
         meta = read_source(text).meta
-        errors, found = validate_source(meta, departments=self.rules.departments)
+        errors, found = validate_source(meta, departments=self.rules.departments, had=header.fallback.get("allowed_depts", ()))
         blocked, warned = header_pii(meta, self.rules.block_types)
         if errors or blocked:
             raise CannotImport(" ".join((*errors, *blocked)))
-        return meta, normalize_warning_codes([*found, *warned, *warnings])
+        return meta, normalize_warning_codes([*found, *warned, *header.warnings])
 
     async def _put(self, doc_id: str, data: bytes, reservation) -> VersionRef:
         async with asyncio.timeout(self.timeout_s):

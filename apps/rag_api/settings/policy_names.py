@@ -60,13 +60,15 @@ def _named_roles(value: Mapping[str, Any]) -> Named:
 
 
 async def check_depts(conn, key: str, value: Mapping[str, Any]) -> None:
-    """오타가 부서 코드로 저장되면 그 줄이 아무에게도 안 닿음. 폐지된 부서는 받음: 그 부서의 문서가 남아 있음."""
+    """오타가 부서 코드로 저장되면 그 줄이 아무에게도 안 닿음. 폐지된 부서는 받음: 그 부서의 문서가 남아 있음(보류한 문서를 둘 부서만은 켜져 있어야 함)."""
     named = list(_named_depts(value)) if key in _NAMES_DEPTS else []
     rows = await conn.fetch("SELECT dept_code FROM department WHERE dept_code = ANY($1::text[])", [code for code, _ in named])
     known = {r["dept_code"] for r in rows}
     for code, field in named:
         if code not in known:
             raise _refused(field, f"'{code}' 은(는) 없는 부서 코드입니다.")
+    if key == "auto_classify" and not await conn.fetchval("SELECT is_active FROM department WHERE dept_code = $1", value["hold_dept"]):
+        raise _refused("value.hold_dept", "끈 부서입니다. 이관이 멈추므로 켜져 있는 부서를 고릅니다.")
     if key == "auto_classify" and await conn.fetchval(_HOLDS_PEOPLE_SQL, value["hold_dept"]):
         raise _refused("value.hold_dept", "직원이 있는 부서입니다. 보류한 문서가 그 직원들에게 보이므로 직원이 없는 부서를 고릅니다.")
 

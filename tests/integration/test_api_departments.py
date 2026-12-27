@@ -35,6 +35,20 @@ def test_a_closed_department_stays_in_the_documents_it_was_in():
         status, out = await change("BUY-1", security_level="B", allowed_depts=["FIN", "TF_OLD", "SLS"], dept_owner="TF_OWN")
         assert status == 200 and out["allowed_depts"] == ["FIN", "TF_OLD", "SLS"], out
         added = out["audit_log_id"]
+        # 올리기: 이미 든 문서의 새 판은 되고, 새 문서와 새로 더하는 것은 안 됨(워커의 검사. 입구는 test_ingestion)
+        await w.owner.execute("UPDATE document SET dept_owner = 'FIN' WHERE doc_id = 'BUY-1'")
+        await w.publish("BUY-1", allowed=["FIN", "TF_OLD", "SLS"], body="## 제1조 (목적)\n고친 글.\n")
+        job = await w.queue("BUY-3", allowed=["FIN", "TF_OLD"])
+        await w.run()
+        assert tuple(await w.owner.fetchrow("SELECT outcome, result_code FROM pipeline_job_result WHERE job_id = $1::uuid", job)) == ("failed", "DATA:UNKNOWN_DEPT")
+        assert not await w.owner.fetchval("SELECT EXISTS (SELECT FROM document WHERE doc_id = 'BUY-3')")
+        await w.owner.execute("UPDATE document SET dept_owner = 'TF_OWN' WHERE doc_id = 'BUY-1'")
+        # 용어도 같음
+        await concept(w, "TERM", level="B", depts=["FIN", "TF_OLD"])
+        path = "/admin/v1/ontology/concepts/TERM"
+        assert (await w.call("admin", "PATCH", path, {"allowed_depts": ["FIN", "TF_OLD", "SLS"]}))[0] == 200
+        assert await w.refused("admin", "PATCH", path, {"allowed_depts": ["FIN", "TF_OLD", "TF_NEW"]}) == (422, "allowed_depts")
+        assert await w.refused("admin", "PATCH", path, {"dept_owner": "TF_OLD"}) == (422, "dept_owner")
         for body in ({"security_level": "B", "allowed_depts": ["FIN", "TF_OLD", "TF_NEW"]}, {"dept_owner": "TF_OLD"}):
             assert (await change("BUY-1", **body))[0] == 422, body
         assert (await change("BUY-2", security_level="B", allowed_depts=["FIN", "TF_OLD"]))[0] == 422

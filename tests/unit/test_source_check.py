@@ -43,6 +43,15 @@ def check(**changes):
     return validate_source(meta, departments=DEPTS)
 
 
+def test_a_closed_department_is_refused_only_when_it_is_added():
+    """끄면 새 배정만 막음(서비스 기획서 v2.0 136줄)."""
+    meta = parse_source(SRC)[0] | {"dept_owner": "FIN", "allowed_depts": ["FIN", "OLD"]}
+    assert validate_source(meta, departments=DEPTS)[0] == validate_source(meta, departments=DEPTS, had=["FIN"])[0] == ["DATA:UNKNOWN_DEPT"]
+    assert validate_source(meta, departments=DEPTS, had=["HR", "OLD"])[0] == []
+    assert validate_source(meta | {"dept_owner": "OLD"}, departments=DEPTS, had=["OLD"])[0] == ["DATA:UNKNOWN_DEPT"]
+    assert validate_source(meta | {"allowed_depts": ["GONE"]}, departments=DEPTS, had=["GONE"])[0] == ["DATA:UNKNOWN_DEPT"]
+
+
 
 def test_valid_source_has_no_errors_or_warnings():
     assert check() == ([], [])
@@ -99,7 +108,6 @@ def test_invalid_values(changes, code):
 
 @pytest.mark.parametrize("changes", [
     {"allowed_depts": ["FIN", "HR"]},
-    {"allowed_depts": ["OLD"]},                                         # 허용 부서는 폐지 코드도 부서 코드
     {"allowed_depts": ["PUBLIC"], "security_level": "D"},
     {"allowed_depts": ["FIN"], "security_level": "A"},
     {"allowed_depts": ["FIN"], "security_level": "B"},

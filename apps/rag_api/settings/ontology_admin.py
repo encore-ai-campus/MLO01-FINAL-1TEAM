@@ -10,7 +10,6 @@
 """
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from typing import get_args
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
@@ -33,7 +32,7 @@ from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, Viewer, passes_unseen, view_sql
 from rag_shared.policy.protection import Gate
-from rag_shared.source_check import COMMON_DEPT, WHOLE
+from rag_shared.source_check import COMMON_DEPT, WHOLE, added_depts
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
@@ -66,7 +65,6 @@ SELECT dict_version FROM ontology_concept WHERE status = 'approved' AND is_activ
 GROUP BY dict_version ORDER BY count(*) DESC, dict_version DESC LIMIT 1
 """
 WHOLE_DEPTS = {level: [dept] for dept, level in WHOLE.items()}  # 서버가 채우는 열람 값(명세 3.2 3번, 등급 짝 계약 값)
-DEPT_SCOPED = frozenset(get_args(ConceptLevel)) - set(WHOLE_DEPTS)  # 열람 값이 부서 코드인 사전 등급(B)
 ACL_FIELDS = ("security_level", "allowed_depts")
 SOURCE_FIELDS = ("source_type", "source_doc_id")  # 추가 때만 받는 출처(후보 승인)
 TERM_FIELDS = {"canonical_term", "synonyms", *ACL_FIELDS}
@@ -155,9 +153,10 @@ def _acl(level: str, depts: list[str] | None, sent: set[str]) -> list[str]:
     return deduped
 
 
-async def _check_depts(conn, row: dict, sent: set[str]) -> None:
-    owner = [row["dept_owner"]] if "dept_owner" in sent else []
-    depts = row["allowed_depts"] if row["security_level"] in DEPT_SCOPED and sent & set(ACL_FIELDS) else []
+async def _check_depts(conn, current: dict, row: dict) -> None:
+    """새로 더하는 부서만 켜져 있는지 봄(문서의 열람 부서와 같음). 추가는 지금 값이 없어 모두."""
+    owner = [row["dept_owner"]] if row["dept_owner"] != current.get("dept_owner") else []
+    depts = added_depts(row["allowed_depts"] or (), current["allowed_depts"] or ())
     active = await dept_store.active_codes(conn, [*owner, *depts]) if owner or depts else set()
     if any(d not in active for d in owner):
         raise invalid("dept_owner", "있는 부서 코드가 아닙니다.")
@@ -196,7 +195,7 @@ async def _resolve(conn, who: Reader, current: dict, sent: dict) -> dict:
         _check_seen(who, row)
     if names & {"canonical_term", "synonyms"}:
         row["synonyms"] = [s for s in row["synonyms"] if s != row["canonical_term"]]
-    await _check_depts(conn, row, names)
+    await _check_depts(conn, current, row)
     if "related_doc_ids" in names:
         hidden = [d for d in current["stored_related_doc_ids"] if d not in current["related_doc_ids"]]
         row["related_doc_ids"] = await _related(conn, who, row["related_doc_ids"], hidden)

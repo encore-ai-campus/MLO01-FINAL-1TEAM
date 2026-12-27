@@ -22,7 +22,7 @@ from rag_shared.current_version import today_kst
 from rag_shared.policy.permission import JUDGED_AFTER, Action, Decision, Granted, decide
 from rag_shared.policy.protection import can_be_discoverable
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
-from rag_shared.source_check import WHOLE
+from rag_shared.source_check import added_depts
 
 
 def acl_refusal(g: Granted, doc: Mapping[str, Any], after: Mapping[str, Any]) -> Decision | None:
@@ -42,9 +42,9 @@ class InactiveDepts(NamedTuple):
 
 
 async def inactive_added(conn, doc: Mapping[str, Any], depts: Sequence[str], owner: str) -> InactiveDepts:
-    """새로 더하는 부서 가운데 없거나 꺼진 것. 이미 든 부서는 묻지 않음: 꺼도 있던 문서는 그대로(서비스 기획서 v2.0 136줄)라 다른 칸을 고칠 수 있어야 함."""
+    """새로 더하는 부서(`added_depts`) 가운데 없거나 꺼진 것. 소관도 바뀔 때만."""
     owners = [owner] if owner != doc["dept_owner"] else []
-    added = [dept for dept in depts if dept not in (*doc["allowed_depts"], *WHOLE)]
+    added = added_depts(depts, doc["allowed_depts"])
     active = await dept_store.active_codes(conn, [*owners, *added]) if owners or added else set()
     return InactiveDepts([code for code in owners if code not in active], [code for code in added if code not in active])
 

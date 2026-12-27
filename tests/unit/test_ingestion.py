@@ -454,6 +454,19 @@ def test_new_version_with_the_same_access_values_or_no_level_is_accepted(app):
                   doc_id="IT-FIN-008", stored=[]).status_code == 202
 
 
+def test_a_closed_department_is_refused_only_where_it_is_added(app):
+    """끈 부서: 새 문서의 열람 부서로는 못 적고, 이미 든 문서의 새 판은 받음(서비스 기획서 v2.0 136줄)."""
+    text = DOC.replace("allowed_depts: [FIN]", "allowed_depts: [FIN, OLD]")
+    res = upload(app, text.replace("IT-FIN-008", "IT-FIN-010"))
+    assert res.status_code == 422 and issues(res) == ["DATA:UNKNOWN_DEPT"], res.text
+    assert upload(app, text, mode="new_version", doc_id="IT-FIN-008").status_code == 422
+
+    async def lookup(doc_id):
+        return DocInfo("FIN", ("FIN", "OLD"), "B")
+    app.state.lookup_doc = lookup
+    assert upload(app, text, mode="new_version", doc_id="IT-FIN-008", stored=[]).status_code == 202
+
+
 def test_dept_manager_uploads_own_department(app):
     act_as(app, who("DEPT_MANAGER", "FIN"))
     assert upload(app, mode="new_version", doc_id="IT-FIN-008", stored=[]).status_code == 202
