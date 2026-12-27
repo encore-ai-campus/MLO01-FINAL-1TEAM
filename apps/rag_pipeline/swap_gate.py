@@ -81,8 +81,21 @@ class SwapRecord:
         return datetime.fromisoformat(self.taken_at).astimezone(KST) + KEEP if self.taken_at else None
 
     @property
+    def is_over(self) -> bool:
+        """끝난 교체이고 백업을 지울 때가 지났음: 기록을 닫아도 됨."""
+        until = self.restorable_until
+        return self.status in ("finished", "restored") and until is not None and until <= datetime.now(KST)
+
+    @property
     def is_overdue(self) -> bool:
-        return self.in_progress and self.stopped_at is not None and datetime.now(KST) - datetime.fromisoformat(self.stopped_at) > OVERDUE
+        if not self.in_progress or self.stopped_at is None:
+            return False
+        return datetime.now(KST) - datetime.fromisoformat(self.stopped_at) > OVERDUE
+
+    @property
+    def can_go_back(self) -> bool:
+        """다 끝난 교체를 되돌리기 시작했지만 한 조각도 고치지 않음."""
+        return self.status == "restoring" and self.came_from in ("reembedded", "finished") and self.rewritten == 0
 
     def from_start(self, status: str) -> "SwapRecord":
         return replace(self, status=status, stage="documents", after=None, rewritten=0)

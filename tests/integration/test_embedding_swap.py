@@ -175,7 +175,7 @@ def test_killed_at_every_step_and_called_again(run, monkeypatch):
             assert (await swap.call(*swap.begin_args()))[0] == 1
         first = await swap.record()
         await swap.begin()
-        assert (await swap.record())["swap_id"] == first["swap_id"]
+        assert [(await swap.record())[key] for key in ("swap_id", "stopped_at")] == [first["swap_id"], first["stopped_at"]]
 
         await swap.switch()
         await killed(["reembed"], 6)  # 둘째 쪽의 가운데

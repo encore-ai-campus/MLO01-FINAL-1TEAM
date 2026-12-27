@@ -21,9 +21,12 @@ async def purge_swap_backup(conn, tally) -> None:
     try:
         await check_or_config_error(store)
         tally.done = await asyncio.to_thread(store.delete_before, datetime.now(KST) - KEEP)
-        async with advisory_lock(conn, RECONCILE_LOCK, COMMAND_KEY) as alone:  # 교체 명령이 돌고 있으면 기록은 다음 날 닫음
-            record = await read_record(conn) if alone else None
-            if record and record.status in ("finished", "restored") and record.restorable_until and record.restorable_until <= datetime.now(KST):
-                tally.done += await close_record(conn, store, record)
+        tally.done += await _close_if_over(conn, store)
     finally:
         store.close()
+
+
+async def _close_if_over(conn, store) -> int:
+    async with advisory_lock(conn, RECONCILE_LOCK, COMMAND_KEY) as alone:  # 교체 명령이 돌고 있으면 기록은 다음 날 닫음
+        record = await read_record(conn) if alone else None
+        return await close_record(conn, store, record) if record and record.is_over else 0

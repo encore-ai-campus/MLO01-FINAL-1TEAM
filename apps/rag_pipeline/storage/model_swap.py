@@ -47,7 +47,7 @@ class SwapBackup:
         return self._delete("", moment)
 
     def _delete(self, folder: str, before: datetime | None) -> int:
-        found = [v for v in self._storage.scan(folder, with_leftovers=True)
-                 if v.key.startswith("swap-") and (before is None or v.modified < before)]
+        ours = (v for v in self._storage.scan(folder, with_leftovers=True) if v.key.startswith("swap-"))
+        found = [v for v in ours if before is None or v.modified < before]
         self._storage.delete(found)
         return len(found)

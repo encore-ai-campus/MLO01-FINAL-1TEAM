@@ -111,8 +111,9 @@ async def begin(desk: Desk, new_model: NewModel, *, channel_off: bool) -> None:
     desk.say(f"조각 {chunks}개. 지금 모델로 재 보니 모두 다시 임베딩하는 데 {took} 쯤 걸릴 것입니다(시:분:초). 그동안 적재가 멈춥니다")
     if took >= KEEP:
         desk.say("3일을 넘기면 백업이 지워져, 되돌리려면 `restore --recompute` 로 그만큼 다시 계산해야 합니다")
-    swap_id = desk.record.swap_id if desk.status == "preparing" else f"{datetime.now(KST):%Y%m%d%H%M%S}"
-    await desk.save(SwapRecord(swap_id, "preparing", old, new, stopped_at=_now()))
+    again = desk.record if desk.status == "preparing" else None  # 끊긴 준비를 이음: 번호와 멈춘 때는 처음 것
+    swap_id = again.swap_id if again else f"{datetime.now(KST):%Y%m%d%H%M%S}"
+    await desk.save(SwapRecord(swap_id, "preparing", old, new, stopped_at=again.stopped_at if again else _now()))
     await desk.close_gate()
     try:
         await refuse_unfinished_pack(desk.conn)
@@ -151,7 +152,7 @@ async def _who_deletes(desk: Desk) -> str:
 async def reembed(desk: Desk) -> None:
     desk.require("backed_up", "reembedding", "restoring")
     server = await desk.server(desk.record.new, "새")
-    if desk.status == "restoring" and desk.record.came_from in ("reembedded", "finished") and not desk.record.rewritten:
+    if desk.record.can_go_back:
         await _back_to_reembedded(desk)
         return
     if desk.status != "reembedding":
