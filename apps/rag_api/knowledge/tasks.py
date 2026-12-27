@@ -1,6 +1,7 @@
 """지식의 할 일을 누가 보는지와 결정. 할 일의 꼴은 `rag_shared/knowledge_tasks.py`."""
 import json
 from datetime import date
+from typing import NamedTuple
 from uuid import UUID
 
 from rag_api.knowledge.access import Depts, Keeper, lock_documents
@@ -48,18 +49,24 @@ async def read_tasks(conn, seen: Sql, filters: Sql, tail: Sql = Sql("")) -> list
 
 async def read_candidate(conn, keeper: Keeper, task_id: UUID, *, answering: bool = False) -> dict:
     """볼 수 있는 충돌 후보 하나. 답할 때는 올린 판이 아직 검수 대기인 것도."""
-    return await read_task(conn, keeper, task_id, seen_sql(keeper.who.view, keeper.depts, waiting=answering) + Sql(" AND t.target_type = $?", (VERSION_PAIR,)), answering=answering)
+    seen = seen_sql(keeper.who.view, keeper.depts, waiting=answering) + Sql(" AND t.target_type = $?", (VERSION_PAIR,))
+    return await read_task(conn, keeper, Asked(task_id, seen), answering=answering)
 
 
-async def read_task(conn, keeper: Keeper, task_id: UUID, seen: Sql, *, answering: bool = False) -> dict:
+class Asked(NamedTuple):
+    task_id: UUID
+    seen: Sql  # 이 화면에서 보이는 할 일
+
+
+async def read_task(conn, keeper: Keeper, asked: Asked, *, answering: bool = False) -> dict:
     """볼 수 있는 할 일 하나. `answering` 이면 문서를 먼저 잠그고(워커와 같은 차례) 할 일을 잠가 다시 읽음. 없거나 못 보는 것은 같은 404."""
-    wanted = Sql("t.task_id = $?", (task_id,))
-    rows = await read_tasks(conn, seen, wanted)
+    wanted = Sql("t.task_id = $?", (asked.task_id,))
+    rows = await read_tasks(conn, asked.seen, wanted)
     if rows and answering:
         await lock_documents(conn, rows[0]["payload"]["docs"])
-        rows = await read_tasks(conn, seen, wanted, Sql("FOR UPDATE OF t"))
+        rows = await read_tasks(conn, asked.seen, wanted, Sql("FOR UPDATE OF t"))
     if not rows:
-        raise await keeper.refuse_unseen(conn, Sql(TASK_DOCS_OF, (task_id, sorted(set(KIND_OF.values())))), task_not_found())
+        raise await keeper.refuse_unseen(conn, Sql(TASK_DOCS_OF, (asked.task_id, sorted(set(KIND_OF.values())))), task_not_found())
     return rows[0]
 
 

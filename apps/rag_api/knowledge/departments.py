@@ -60,9 +60,9 @@ async def _departments(conn, keeper: Keeper, settings: DeptSettings, wanted: Sql
              "focus_concept_ids": [concept for concept in row["focus_concept_ids"] if concept in seen]} for row in rows]
 
 
-async def _response(conn, keeper: Keeper, settings: DeptSettings, dept_code: str, warnings: list[str]) -> DepartmentResponse:
+async def _response(conn, keeper: Keeper, settings: DeptSettings, dept_code: str) -> DepartmentResponse:
     [row] = await _departments(conn, keeper, settings, Sql("t.dept_code = $?", (dept_code,)))
-    return DepartmentResponse(**row, warnings=warnings, trace_id=keeper.trace_id)
+    return DepartmentResponse(**row, trace_id=keeper.trace_id)
 
 
 async def list_departments(keeper: Keeper, settings: DeptSettings) -> DepartmentListResponse:
@@ -104,7 +104,23 @@ async def create_department(keeper: Keeper, body: DepartmentCreateRequest, setti
             raise _conflict("DEPT_EXISTS", "이미 있는 부서 코드입니다(끈 부서 포함).") from None
         await keeper.record(conn, "dept_update", {"dept_code": body.dept_code, "op": "create", "before": None, "after": sent})
         await recommend(conn, body.dept_code, settings.recommend_max)
-        return await _response(conn, keeper, settings, body.dept_code, warnings)
+        made = await _response(conn, keeper, settings, body.dept_code)
+    return made.model_copy(update={"warnings": warnings})
+
+
+async def _apply(conn, keeper: Keeper, dept_code: str, sent: dict) -> set[str]:
+    """부서의 행을 잠그고 바뀐 칸만 고침. 그 칸의 이름."""
+    row = await conn.fetchrow(_LOCK_SQL, dept_code)
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", "부서를 찾을 수 없습니다.")
+    current = {**dict(row), "pack_labels": json.loads(row["labels"])}
+    if "focus_concept_ids" in sent:
+        sent = sent | {"focus_concept_ids": await _focus(conn, keeper, sent["focus_concept_ids"], current["focus_concept_ids"])}
+    if changes := changed(current, sent):
+        after = {**current, **changes}
+        await conn.execute(_UPDATE_SQL, dept_code, *(json.dumps(after[name], ensure_ascii=False) if name == "pack_labels" else after[name] for name in _EDITED))
+        await keeper.record(conn, "dept_update", {"dept_code": dept_code, "op": "update", "before": {name: current[name] for name in changes}, "after": changes})
+    return set(changes)
 
 
 async def update_department(keeper: Keeper, dept_code: str, body: DepartmentUpdateRequest, settings: DeptSettings) -> DepartmentResponse:
@@ -112,16 +128,7 @@ async def update_department(keeper: Keeper, dept_code: str, body: DepartmentUpda
     if dept_code == COMMON_DEPT and sent.get("is_active") is False:
         raise _conflict("COMMON_DEPT", "전사 공통은 끌 수 없습니다.")
     async with keeper.writing() as conn:
-        row = await conn.fetchrow(_LOCK_SQL, dept_code)
-        if row is None:
-            raise ApiError(404, "NOT_FOUND", "부서를 찾을 수 없습니다.")
-        current = {**dict(row), "pack_labels": json.loads(row["labels"])}
-        if "focus_concept_ids" in sent:
-            sent["focus_concept_ids"] = await _focus(conn, keeper, sent["focus_concept_ids"], current["focus_concept_ids"])
-        if changes := changed(current, sent):
-            after = {**current, **changes}
-            await conn.execute(_UPDATE_SQL, dept_code, *(json.dumps(after[name], ensure_ascii=False) if name == "pack_labels" else after[name] for name in _EDITED))
-            await keeper.record(conn, "dept_update", {"dept_code": dept_code, "op": "update", "before": {name: current[name] for name in changes}, "after": changes})
-            if changes.keys() & _RECOMMENDED_BY:
-                await recommend(conn, dept_code, settings.recommend_max)
-        return await _response(conn, keeper, settings, dept_code, warnings)
+        if await _apply(conn, keeper, dept_code, sent) & _RECOMMENDED_BY:
+            await recommend(conn, dept_code, settings.recommend_max)
+        made = await _response(conn, keeper, settings, dept_code)
+    return made.model_copy(update={"warnings": warnings})

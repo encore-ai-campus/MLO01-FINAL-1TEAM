@@ -14,6 +14,7 @@ from rag_pipeline.law_links import law_names, link_laws
 from rag_pipeline.rule_rows import SourceVersion
 from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.knowledge_tasks import CONFLICT_PAIR, DOCUMENT_DEPT, DOCUMENT_LAW, KIND_OF, registered_sql
+from rag_shared.law_names import LawNames
 from rag_shared.policy.protection import derivable, share_readers
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.source_check import WHOLE
@@ -74,16 +75,20 @@ async def _close_stale(conn) -> int:
     return len(await conn.fetch(_CLOSE_SQL, [task["task_id"] for task in tasks if stale(task, facts)]))
 
 
+async def _relink_one(conn, names: LawNames, wanted: Mapping[str, object]) -> int:
+    async with conn.transaction():
+        sql, args = render(_CURRENT_SQL, **wanted)
+        row = await conn.fetchrow(sql, *args)
+        return await link_laws(conn, SourceVersion(row["doc_id"], row["version_id"], row["security_level"], row["allowed_depts"]), names, row["raw_markdown"]) if row else 0
+
+
 async def _relink(conn, tally) -> int:
     """현행 문서마다 한 트랜잭션. 바뀐 줄 수."""
     names, wanted, changed = await law_names(conn), {"current": current_predicate(today_kst()), "derivable": derivable_sql()}, 0
     every, dates = render(_CURRENT_DOCS_SQL, **wanted)
     for doc_id in [row["doc_id"] for row in await conn.fetch(every, *dates)]:
         with skip_failed(conn, tally, "사규와 법령을 잇는 문서 하나를"):
-            async with conn.transaction():
-                sql, args = render(_CURRENT_SQL, doc_id=doc_id, **wanted)
-                if row := await conn.fetchrow(sql, *args):
-                    changed += await link_laws(conn, SourceVersion(doc_id, row["version_id"], row["security_level"], row["allowed_depts"]), names, row["raw_markdown"])
+            changed += await _relink_one(conn, names, {"doc_id": doc_id, **wanted})
     return changed
 
 

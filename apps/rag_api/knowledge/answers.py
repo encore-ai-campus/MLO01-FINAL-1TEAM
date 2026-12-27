@@ -11,7 +11,7 @@ from rag_api.documents.admin.acl import _commit_acl_change, inactive_added
 from rag_api.documents.admin.common import _conflict, _fetch_managed, _to_kst
 from rag_api.knowledge.access import Depts, Keeper
 from rag_api.knowledge.department_contracts import Recommendation, RecommendedConcept, ReviewTaskResponse, TaskDecisionRequest, TaskDecisionResponse
-from rag_api.knowledge.tasks import decide, read_task, read_tasks, seen_sql
+from rag_api.knowledge.tasks import Asked, decide, read_task, read_tasks, seen_sql
 from rag_api.laws.references import change_of
 from rag_api.settings.ontology_admin import _concepts
 from rag_shared.current_version import today_kst
@@ -46,7 +46,7 @@ async def _recommendation(conn, keeper: Keeper, payload: Mapping[str, Any]) -> R
 
 
 async def _read(conn, keeper: Keeper, task_id: UUID, *, answering: bool = False) -> dict:
-    task = await read_task(conn, keeper, task_id, seen_sql(keeper.who.view, keeper.depts), answering=answering)
+    task = await read_task(conn, keeper, Asked(task_id, seen_sql(keeper.who.view, keeper.depts)), answering=answering)
     if task["target_type"] not in ANSWERED_HERE:
         raise _conflict("OTHER_SCREEN", "충돌 쌍의 화면에서 답하는 할 일입니다.")
     return task

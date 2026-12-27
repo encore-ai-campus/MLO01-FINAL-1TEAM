@@ -272,7 +272,8 @@ async def _still_holds(conn, keeper: Keeper, row: dict, answer: Answer) -> None:
         await keeper.record(conn, "relation_update", _detail(pair, row["assertion_id"], {
             "op": "update", "before": {key: before[key] for key in changed}, "after": {key: after[key] for key in changed}, "reason": reason}))
     closed = await close_rechecks(conn, [str(row["assertion_id"])], Decision("approved", keeper.ctx.user_id), None if changed else reason)
-    if reason is not None and not changed and not closed:  # 적은 글을 말없이 버리지 않음
+    kept = bool(changed) or closed
+    if reason is not None and not kept:  # 적은 글을 말없이 버리지 않음
         raise _conflict("NO_OPEN_RECHECK", "바뀐 것도 열린 \"다시 확인\"도 없어 적은 글을 남길 자리가 없습니다.")
 
 
