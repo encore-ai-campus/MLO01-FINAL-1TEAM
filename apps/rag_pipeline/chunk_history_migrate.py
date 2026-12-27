@@ -18,7 +18,7 @@ from pydantic import ValidationError
 from rag_pipeline.chunk_history import demote_noncurrent_document_chunks, read_retention, retained_archived_predicate, retention_args
 from rag_pipeline.config import Config
 from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks
-from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot, load_embedder
+from rag_pipeline.embedding_slots import batches, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.reservation_locks import LOCK_SESSION, connection_lost
 from rag_pipeline.storage import ArchiveStore, VersionRef, build_archive_store, check_store, storage_error_name
@@ -116,14 +116,10 @@ def _backfill_index_inputs(head: Mapping, document: Mapping):
     return title, acl
 
 
-async def _embed_chunks(
-    conn, embedder, embed_slots: int, chunks: Sequence[Chunk], *, embed_batch_size: int | None = None
-) -> dict[str, list[float]]:
+async def _embed_chunks(conn, embedder, embed_slots: int, chunks: Sequence[Chunk]) -> dict[str, list[float]]:
     vectors: dict[str, list[float]] = {}
     todo = list(dict.fromkeys(c.embed_text for c in chunks))
-    batch_size = EMBED_BATCH if embed_batch_size is None else embed_batch_size
-    for i in range(0, len(todo), batch_size):
-        batch = todo[i:i + batch_size]
+    for batch in batches(embedder, todo):
         async with embedding_slot(conn, embed_slots):
             got = await asyncio.to_thread(embedder.embed_passages, batch)
         if len(got) != len(batch):
@@ -199,7 +195,6 @@ async def migrate_chunk_history(
     tok=None,
     embed_slots: int = 1,
     embed_max_tokens: int = EMBED_MAX_TOKENS,
-    embed_batch_size: int | None = None,
     archive_io_timeout_s: float | None = None,
     dry_run: bool = False,
 ) -> MigrationReport:
@@ -248,7 +243,7 @@ async def migrate_chunk_history(
                 continue
 
             try:
-                vectors = await _embed_chunks(conn, embedder, embed_slots, chunks, embed_batch_size=embed_batch_size)
+                vectors = await _embed_chunks(conn, embedder, embed_slots, chunks)
                 async with conn.transaction():
                     await lock_dictionary(conn)
                     doc = await conn.fetchrow(
@@ -326,7 +321,6 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
                 tok=tok,
                 embed_slots=cfg.embed_slots,
                 embed_max_tokens=cfg.embed_max_tokens,
-                embed_batch_size=cfg.embed_batch_size,
                 archive_io_timeout_s=cfg.archive_io_timeout_s,
                 dry_run=args.dry_run,
             )

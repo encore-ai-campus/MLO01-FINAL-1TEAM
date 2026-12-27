@@ -8,7 +8,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
+from rag_pipeline.embedding_slots import batches, embedding_slot
 from rag_pipeline.index_dictionary import IndexDictionary
 from rag_pipeline.law.ports import Entry
 from rag_pipeline.law.versions import Slot, Stored
@@ -38,8 +38,7 @@ def _is_bad_vector(v) -> bool:
 
 async def embed_law(conn, chunks, embedder, slots):
     result = []
-    for start in range(0, len(chunks), EMBED_BATCH):
-        batch = chunks[start:start + EMBED_BATCH]
+    for batch in batches(embedder, chunks):
         try:
             async with embedding_slot(conn, slots):
                 vectors = await asyncio.to_thread(embedder.embed_passages, [r["embed_text"] for r in batch])

@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 
 from rag_pipeline.store_places import PLACES, store_urls
+from rag_shared import embed_check
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, KURE_V3_TOKENIZER_SHA256
 from rag_shared.internal_http import normalize_internal_token
@@ -21,7 +22,7 @@ DEFAULT_AUTH_TIMEOUT_S = 3.0
 DEFAULT_WORKER_POLL_S = 1.0
 DEFAULT_WORKER_PLAN_RETRIES = 3
 DEFAULT_WORKER_RETRY_DELAYS_S: tuple[int, ...] = (10, 60, 300)
-DEFAULT_EMBED_BATCH_SIZE = 32
+DEFAULT_EMBED_BATCH_SIZE = embed_check.BATCH
 DEFAULT_RECONCILE_PERIOD_S = 300.0
 DEFAULT_RECONCILE_STALE_MINUTES = 10
 DEFAULT_SSE_POLL_S = 1.0

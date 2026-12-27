@@ -6,19 +6,18 @@ import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from itertools import batched
 from pathlib import Path
 from typing import Any
 
 import openai
 
 from rag_pipeline.config import Config
-from rag_pipeline.embedding_slots import embedding_slot
+from rag_pipeline.embedding_slots import batches, embedding_slot
 from rag_pipeline.embedding_swap import SwapInterrupted, SwapRefused
 from rag_pipeline.embedding_swap.backup import OldVectors
 from rag_pipeline.embedding_swap.texts import COUNT_SQL, KINDS, Page, Version, pack_vector, pages, unpack_vector, versions_of
 from rag_pipeline.swap_gate import SwapRecord, save_record
-from rag_shared.embed_check import MIN_COSINE, CheckedEmbedder, EmbeddingModelMismatch, Reference, cosine, same_model
+from rag_shared.embed_check import MIN_COSINE, CheckedEmbedder, EmbeddingModelMismatch, cosine, same_model
 
 DONE = "done"  # `SwapRecord.stage`: 남은 판이 없음
 SAY_EVERY = 1_000
@@ -34,13 +33,12 @@ LOCK_DOCS_SQL = "SELECT FROM document WHERE doc_id = ANY($1::text[]) ORDER BY do
 @dataclass(frozen=True)
 class Server:
     """임베딩 서버와, 그 서버가 내야 할 모델의 기준 벡터."""
-    client: Any
-    reference: Reference
+    embedder: CheckedEmbedder
     cfg: Config
 
     async def check(self) -> None:
         try:
-            same = await asyncio.to_thread(same_model, self.client.embed_query, self.reference)
+            same = await asyncio.to_thread(same_model, self.embedder.client.embed_query, self.embedder.reference)
         except openai.OpenAIError as e:
             raise SwapInterrupted(f"임베딩 서버가 답하지 않습니다({type(e).__name__})") from None
         if not same:
@@ -52,14 +50,14 @@ class Server:
     async def embed(self, conn, texts: Sequence[str]) -> list[list[float]]:
         """묶음마다 그 벡터를 낸 모델을 봄: 도중에 다른 모델로 바뀐 서버의 값을 쓰지 않음."""
         made: list[list[float]] = []
-        for batch in batched(texts, self.cfg.embed_batch_size):
+        for batch in batches(self.embedder, texts):
             async with embedding_slot(conn, self.cfg.embed_slots):
-                made += await self._send(list(batch))
+                made += await self._send(batch)
         return made
 
     async def _send(self, batch: list[str]) -> list[list[float]]:
         try:
-            return await asyncio.to_thread(CheckedEmbedder(self.client, self.reference).embed_passages, batch)
+            return await asyncio.to_thread(self.embedder.embed_passages, batch)
         except EmbeddingModelMismatch:
             raise self._other_model() from None
         except (openai.OpenAIError, ValueError) as e:

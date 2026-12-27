@@ -44,7 +44,7 @@ from rag_pipeline.publish import (MANUAL, ChunkOwner, NewVersion, Review, insert
                                   point_to_version, version_head)
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, LOCK_SESSION, advisory_lock, try_advisory_lock, unlock_advisory
-from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot, load_embedder
+from rag_pipeline.embedding_slots import batches, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.storage import (
     ArchiveStore,
@@ -247,7 +247,6 @@ class Worker:
     poll_s: float | None = None
     plan_retries: int | None = None
     retry_delays_s: tuple[int | float, ...] | None = None
-    embed_batch_size: int | None = None
     archive_io_timeout_s: float | None = None
     convert_memory_bytes: int | None = None
     upload_review_policy: UploadReviewPermissions | None = None
@@ -483,11 +482,9 @@ class Worker:
 
     # --- ④ 임베딩 --------------------------------------------------------------------------------------------
     async def _embed(self, conn, chunks: Sequence[Chunk], vectors: dict[str, list[float]]) -> None:
-        """새로 계산할 조각만(재사용은 `p.reuse`), 32개씩. 묶음마다 임베딩 몫(잠금 3, 1..C) 하나를 잡고 보냄(§4.8). 트랜잭션 없음."""
+        """새로 계산할 조각만(재사용은 `p.reuse`). 묶음마다 임베딩 몫(잠금 3, 1..C) 하나를 잡고 보냄(§4.8). 트랜잭션 없음."""
         todo = [c.embed_text for c in chunks if c.embed_text not in vectors]
-        batch_size = EMBED_BATCH if self.embed_batch_size is None else self.embed_batch_size
-        for i in range(0, len(todo), batch_size):
-            batch = todo[i:i + batch_size]
+        for batch in batches(self.embedder, todo):
             async with embedding_slot(conn, self.embed_slots):
                 try:
                     got = await asyncio.to_thread(self.embedder.embed_passages, batch)
@@ -701,7 +698,7 @@ async def main() -> None:
                                           embed_max_tokens=cfg.embed_max_tokens,
                                           archive_store=archive_store, graph_sync=graph_sync,
                                           poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
-                                          retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
+                                          retry_delays_s=cfg.worker_retry_delays_s,
                                           archive_io_timeout_s=cfg.archive_io_timeout_s,
                                           convert_memory_bytes=cfg.convert_memory_mb << 20, model=Model.of(cfg), closed_gate=closed_gate,
                                           last_policy=last_policy).loop(cfg.database_url, stop)

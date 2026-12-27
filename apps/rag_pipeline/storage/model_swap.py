@@ -1,4 +1,5 @@
 """모델 교체 백업 공간: 교체마다 폴더 하나(`swap-<번호>/`)에 벡터 파일. 3일 뒤 저장소의 만료 규칙이나 새벽 작업 `purge_swap_backup` 이 지움."""
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 
@@ -34,6 +35,9 @@ class SwapBackup:
         # shortcut: S3 는 한 번에 올리는 파일이 5GB 까지(조각 240만 개쯤), 그보다 큰 회사가 생기면 나눠 올림
         self._storage.put(key, path, file_sha256(path), media_type=MEDIA_TYPE)
         return store_uri("swap", key)
+
+    def has(self, swap_id: str, names: Iterable[str]) -> bool:
+        return all(self._storage.find(f"swap-{swap_id}/{name}") for name in names)
 
     def fetch(self, swap_id: str, name: str, to: Path) -> None:
         self._storage.download(f"swap-{swap_id}/{name}", None, to)

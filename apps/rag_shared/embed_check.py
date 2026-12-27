@@ -15,6 +15,7 @@ from typing import Any
 DEFAULT_PATH = Path(__file__).with_name("embed_reference.json")
 # 2026-12-27 에 잰 가장 낮은 코사인: 같은 모델의 8비트 양자화 0.99996, 4비트로 거칠게 반올림 0.983. 이 모델의 바탕 모델 0.924, 앞 세대(KURE-v1) 0 근처
 MIN_COSINE = 0.98
+BATCH = 32  # 임베딩 요청 하나의 글 수(경계 계약 3.4)
 MISMATCH = "임베딩 서버의 모델이나 판이 기준과 다릅니다"
 log = logging.getLogger(__name__)
 
@@ -94,6 +95,15 @@ class CheckedEmbedder:
     동안 서버의 모델이 바뀌어도 다른 모델의 벡터를 저장함."""
     client: Any
     reference: Reference
+    batch: int = BATCH  # 요청 하나의 글 수. 기준 글까지 셈
+
+    def __post_init__(self) -> None:
+        if self.passages_per_request < 1:
+            raise ValueError(f"EMBED_BATCH_SIZE: 요청마다 기준 글 {len(self.reference.texts)}개가 함께 가므로 그보다 커야 합니다 ({self.batch})")
+
+    @property
+    def passages_per_request(self) -> int:
+        return self.batch - len(self.reference.texts)
 
     def embed_passages(self, texts: list[str]) -> list[list[float]]:
         if not texts:
@@ -104,9 +114,9 @@ class CheckedEmbedder:
         return made[:len(texts)]
 
 
-def require_model(client, path: str | Path = "") -> CheckedEmbedder:
+def require_model(client, path: str | Path = "", batch: int = BATCH) -> CheckedEmbedder:
     """벡터를 저장하는 쪽(워커 · 팩과 법령 설치 · 팩 만들기)이 쓸 임베딩 연결. 시작할 때 이미 다른 모델이면 예외: 틀린 벡터가 섞이면 전체를 다시 임베딩해야 함."""
-    reference = load_reference(path)
-    if same_model_at_start(client.embed_query, reference) is False:
+    checked = CheckedEmbedder(client, load_reference(path), batch)
+    if same_model_at_start(client.embed_query, checked.reference) is False:
         raise EmbeddingModelMismatch(MISMATCH)
-    return CheckedEmbedder(client, reference)
+    return checked

@@ -9,7 +9,7 @@ from typing import Any
 from rag_pipeline.config import Config
 from rag_pipeline.embedding_slots import embed_client
 from rag_pipeline.embedding_swap import SwapRefused
-from rag_pipeline.embedding_swap.backup import fetch_all, take_backup, work_folder
+from rag_pipeline.embedding_swap.backup import FILES, fetch_all, take_backup, work_folder
 from rag_pipeline.embedding_swap.rewrite import DONE, Rewriter, Server, why_not_done
 from rag_pipeline.embedding_swap.start import (NewModel, check_database, expected_time, refuse_same_or_wrong, refuse_too_long,
                                                refuse_unfinished_pack, refuse_unusable_store)
@@ -18,7 +18,7 @@ from rag_pipeline.reservation_locks import RECONCILE_LOCK, try_advisory_lock
 from rag_pipeline.storage import StorageError, SwapBackup
 from rag_pipeline.swap_gate import GATE_KEY, KEEP, NEW, OLD, Model, SwapRecord, read_record, save_record
 from rag_shared.current_version import KST
-from rag_shared.embed_check import load_reference
+from rag_shared.embed_check import CheckedEmbedder, load_reference
 
 log = logging.getLogger(__name__)
 WAIT_S = 1.0
@@ -89,9 +89,10 @@ class Desk:
             raise SwapRefused(f"EMBED_REFERENCE_PATH · EMBED_TOKENIZER_SHA256 · EMBED_MAX_TOKENS 가 {which} 모델({model.name})의 것이 아닙니다")
         try:
             _, client = embed_client(self.cfg)
+            embedder = CheckedEmbedder(client, load_reference(self.cfg.embed_reference_path), self.cfg.embed_batch_size)
         except (OSError, ValueError) as e:
             raise SwapRefused(str(e)) from None
-        server = Server(client, load_reference(self.cfg.embed_reference_path), self.cfg)
+        server = Server(embedder, self.cfg)
         await server.check()
         return server
 
@@ -151,6 +152,8 @@ async def _who_deletes(desk: Desk) -> str:
 
 async def reembed(desk: Desk) -> None:
     desk.require("backed_up", "reembedding", "restoring")
+    if desk.status == "backed_up":
+        await _require_backup(desk)
     server = await desk.server(desk.record.new, "새")
     if desk.record.can_go_back:
         await _back_to_reembedded(desk)
@@ -161,6 +164,12 @@ async def reembed(desk: Desk) -> None:
     desk.record = await Rewriter(desk.conn, server, desk.say).run(desk.record)
     await desk.save(replace(desk.record, status="reembedded"))
     desk.say(f"조각 {desk.record.rewritten}개를 새 모델로 다시 임베딩했습니다")
+
+
+async def _require_backup(desk: Desk) -> None:
+    """아직 아무것도 고치지 않은 마지막 자리: 되돌릴 백업 없이 첫 벡터를 고치지 않음."""
+    if desk.record.restorable_until <= datetime.now(KST) or not await asyncio.to_thread(desk.store.has, desk.record.swap_id, FILES.values()):
+        raise SwapRefused("백업을 뜬 지 3일이 지났거나 백업이 없어 되돌릴 수 없습니다. `restore` 로 닫고 `cleanup` 뒤에 `begin` 을 다시 부르세요")
 
 
 async def _back_to_reembedded(desk: Desk) -> None:
@@ -174,7 +183,7 @@ async def _check_done(desk: Desk, server: Server, backups: dict | None = None) -
     """덜 됐으면 처음부터 다시 쓰게 되돌려 둠: 어느 판이 틀렸는지 알 수 없음."""
     if why := await why_not_done(desk.conn, server, desk.record, backups):
         again = "reembedding" if desk.status == "reembedded" else desk.status
-        await desk.save(desk.record.from_start(again))
+        await desk.save(replace(desk.record.from_start(again), came_from=None, came_with=0))  # 고친 뒤이므로 앞 상태로 건너뛰지 못함
         raise SwapRefused(f"{why}. 처음부터 다시 써야 합니다")
 
 

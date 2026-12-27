@@ -72,7 +72,7 @@ async def refuse_unusable_store(store: SwapBackup, chunks: int) -> None:
 async def expected_time(conn, server: Server, chunks: int) -> timedelta:
     """실제 글 한 묶음을 지금 모델로 재서 어림함. 새 모델이 더 크면 더 걸림."""
     async for page in pages(conn, KINDS[0]):
-        texts = [text for _, _, text in page.texts()][:server.cfg.embed_batch_size]
+        texts = [text for _, _, text in page.texts()][:server.embedder.passages_per_request]
         started = time.monotonic()
         await server.embed(conn, texts)
         return timedelta(seconds=round((time.monotonic() - started) / len(texts) * chunks))

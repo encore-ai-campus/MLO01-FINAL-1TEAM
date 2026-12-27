@@ -21,7 +21,7 @@ from rag_pipeline.pack_vectors import lowest_cosine, vector_text
 from rag_pipeline.reservation_locks import LOCK_SESSION, RECONCILE_LOCK, advisory_lock
 from rag_pipeline.swap_gate import require_stored_model, writing
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_graph_backend, verify_age_ready
-from rag_shared.embed_check import MIN_COSINE, EmbeddingModelMismatch, load_reference, require_model
+from rag_shared.embed_check import BATCH, MIN_COSINE, EmbeddingModelMismatch, load_reference, require_model
 from rag_shared.embedding import OpenAIEmbeddingClient
 
 DEFAULT_PACK_EMBED_TIMEOUT_S = 30.0
@@ -162,7 +162,7 @@ def _embedding_from_env(tokenizer):
     client = OpenAIEmbeddingClient(url, os.environ.get("RAG_PACK_EMBED_MODEL", "nlpai-lab/KURE-v3"), timeout_s,
                                    os.environ.get("RAG_PACK_EMBED_API_KEY") or "unused", tokenizer=tokenizer)
     try:
-        return require_model(client, os.environ.get("RAG_PACK_EMBED_REFERENCE_PATH", ""))
+        return require_model(client, os.environ.get("RAG_PACK_EMBED_REFERENCE_PATH", ""), int(os.environ.get("EMBED_BATCH_SIZE") or BATCH))
     except ValueError as e:
         raise InstallError(str(e)) from None
 
