@@ -153,10 +153,10 @@ def _acl(level: str, depts: list[str] | None, sent: set[str]) -> list[str]:
     return deduped
 
 
-async def _check_depts(conn, current: dict, row: dict, had: Collection[str]) -> None:
-    """새로 더하는 부서만 켜져 있는지 봄(문서의 열람 부서와 같음). `had` 는 이미 열려 있는 부서."""
+async def _check_depts(conn, current: dict, row: dict, had: Collection[str] = ()) -> None:
+    """새로 더하는 부서만 켜져 있는지 봄(문서의 열람 부서와 같음). `had` 는 지금 값 말고도 이미 열려 있는 부서."""
     owner = [row["dept_owner"]] if row["dept_owner"] != current.get("dept_owner") else []
-    depts = added_depts(row["allowed_depts"] or (), had)
+    depts = added_depts(row["allowed_depts"] or (), (*(current["allowed_depts"] or ()), *had))
     active = await dept_store.active_codes(conn, [*owner, *depts]) if owner or depts else set()
     if any(d not in active for d in owner):
         raise invalid("dept_owner", "있는 부서 코드가 아닙니다.")
@@ -195,7 +195,7 @@ async def _resolve(conn, who: Reader, current: dict, sent: dict, had: Collection
         _check_seen(who, row)
     if names & {"canonical_term", "synonyms"}:
         row["synonyms"] = [s for s in row["synonyms"] if s != row["canonical_term"]]
-    await _check_depts(conn, current, row, (*(current["allowed_depts"] or ()), *had))
+    await _check_depts(conn, current, row, had)
     if "related_doc_ids" in names:
         hidden = [d for d in current["stored_related_doc_ids"] if d not in current["related_doc_ids"]]
         row["related_doc_ids"] = await _related(conn, who, row["related_doc_ids"], hidden)
