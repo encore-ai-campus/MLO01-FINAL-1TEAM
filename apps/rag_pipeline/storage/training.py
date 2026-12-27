@@ -12,6 +12,9 @@ class TrainingStore:
     def __init__(self, storage: Storage) -> None:
         self._storage = storage
 
+    def check(self) -> None:
+        self._storage.check()
+
     def close(self) -> None:
         self._storage.close()
 

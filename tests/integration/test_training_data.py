@@ -7,8 +7,8 @@ import asyncpg
 import pytest
 from jobs_common import caller
 from test_api_rate_limits import isolated_db
+from storage_fakes import prepare_folder
 from test_ingest_reservation_recovery import rustfs
-from trial_store import FolderStorage
 
 from rag_pipeline.jobs import __main__ as jobs, training
 from rag_pipeline.parquet_file import read_rows
@@ -38,11 +38,10 @@ def lab(monkeypatch, capsys, tmp_path):
     """`lab(async (owner, call, answer, made))`. `answer` 는 표시된 답변 하나를 넣고, `made` 는 만든 자료를 읽음."""
     monkeypatch.setenv("RAW_BUCKET", "raw")
     monkeypatch.setenv("EMBED_MODEL", EMBED)
-    monkeypatch.setenv("TRAINING_STORE", "s3://training-test")
-    monkeypatch.setattr(factory, "open_storage", lambda cfg, url: FolderStorage(tmp_path))
+    monkeypatch.setenv("TRAINING_STORE", f"file://{prepare_folder(tmp_path / 'store', 'training')}")
 
     def made():
-        (path,) = tmp_path.glob("training/ranking/*/manifest.json")
+        (path,) = tmp_path.glob("store/training/ranking/*/manifest.json")
         manifest = json.loads(path.read_text())
         return manifest, [row for rows in read_rows(path.with_name(manifest["file"])) for row in rows], path
 
@@ -131,6 +130,17 @@ def test_nothing_is_made_unless_the_company_turned_it_on(lab):
         await answer(run_of(chunk("C1")))
         assert await call("build_training_data") == (jobs.MISCONFIGURED, 0, 0)
     lab(work, enabled=False)
+
+
+def test_a_missing_or_wrong_place_is_a_setting_to_fix(lab, monkeypatch, tmp_path):
+    async def work(owner, call, answer, made):
+        await answer(run_of(chunk("C1")))
+        (tmp_path / "store" / ".rag-store").write_text("original\n")  # 다른 공간의 폴더
+        assert await call("build_training_data") == (jobs.MISCONFIGURED, 0, 0)
+        monkeypatch.delenv("TRAINING_STORE")
+        assert await call("build_training_data") == (jobs.MISCONFIGURED, 0, 0)
+        assert not list(tmp_path.glob("store/training/*"))
+    lab(work)
 
 
 def test_the_job_account_reads_neither_table(lab):

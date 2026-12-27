@@ -9,18 +9,17 @@ from fake_mlflow import FakeMLflow
 from integration_accounts import LOGIN
 from integration_common import apply_increment
 from requester import headers
+from storage_fakes import prepare_folder
 from test_answer_feedback import report
 from test_answer_record import QUESTION, app_account, rows, set_policy  # noqa: F401
 from test_api_search import _requester  # noqa: F401  (autouse 고정물)
 from test_model_ranking import clean_models, shadowed  # noqa: F401
 from trial_lab import side
 from trial_model import chosen, open_slot
-from trial_store import FolderStorage
 
 import model_gate
 import train_model
 from rag_pipeline.jobs import __main__ as jobs
-from rag_pipeline.storage import factory
 
 ASKED = (QUESTION, "출장비 정산 기한", "출장비 증빙 서류", "정산 기준 문서", "출장비 한도와 정산", "출장 신청과 정산 절차", "정산 증빙 보관")
 
@@ -76,10 +75,10 @@ async def lifecycle(client, conn, monkeypatch, folder, *, evaluate, transport):
     await label_everything(client, conn)
     await put(client, "training_data", {"enabled": True})
     with monkeypatch.context() as env:
-        for name, value in {"DATABASE_URL": as_pipe, "RAW_BUCKET": "raw", "TRAINING_STORE": "s3://training-test", "EMBED_MODEL": app.state.cfg.embed_model}.items():
+        for name, value in {"DATABASE_URL": as_pipe, "RAW_BUCKET": "raw", "TRAINING_STORE": f"file://{folder / 'store'}", "EMBED_MODEL": app.state.cfg.embed_model}.items():
             env.setenv(name, value)
         assert await asyncio.to_thread(jobs.main, ["build_training_data"]) == 0
-        (manifest,) = folder.glob("training/ranking/*/manifest.json")
+        (manifest,) = folder.glob("store/training/ranking/*/manifest.json")
         # 학습 → 평가 → 관문
         model = folder / "model.json"
         run_id = await asyncio.to_thread(train_model.main, ["--trainer", "trial_trainer:by_weight", "--data", str(manifest), "--out", str(model)], transport=transport)
@@ -108,7 +107,7 @@ async def lifecycle(client, conn, monkeypatch, folder, *, evaluate, transport):
 @pytest.fixture
 def folder_store(monkeypatch, tmp_path):
     open_slot(monkeypatch)
-    monkeypatch.setattr(factory, "open_storage", lambda cfg, url: FolderStorage(tmp_path))
+    prepare_folder(tmp_path / "store", "training")
     return tmp_path
 
 

@@ -491,7 +491,7 @@ def test_chunk_history_migrate_dry_run_backfill_and_idempotency(tokenizer, monke
             )
             await owner.execute(
                 "UPDATE document_version SET chunk_archive_uri=$2, chunk_archive_version_id=$3, chunk_archive_sha256=$4 WHERE version_id=$1",
-                d2_old, archive_uri(bucket, d2_old), put["VersionId"], arch_sha,
+                d2_old, archive_uri(d2_old), put["VersionId"], arch_sha,
             )
 
             # Doc 3: 퇴사자 폐기 판 + S3 URI 잔존 -> S3 를 읽지 않고 가려진 raw_markdown 으로 소급
@@ -514,7 +514,7 @@ def test_chunk_history_migrate_dry_run_backfill_and_idempotency(tokenizer, monke
             )
             await owner.execute(
                 "UPDATE document_version SET chunk_archive_uri=$2, chunk_archive_version_id=$3, chunk_archive_sha256=$4 WHERE version_id=$1",
-                d3_old, archive_uri(bucket, d3_old), put_r["VersionId"], bad_sha,
+                d3_old, f"s3://{bucket}/{archive_key(d3_old)}", put_r["VersionId"], bad_sha,
             )
 
             # Doc 4 (재확인 P2-2): 현행 문서는 C급이나 옛 판 머리말이 A급 -> 원문 소급 시 concept_ids 빈 배열

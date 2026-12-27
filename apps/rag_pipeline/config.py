@@ -2,7 +2,9 @@
 import math
 import os
 from dataclasses import dataclass, field
+from functools import cached_property
 
+from rag_pipeline.store_places import PLACES, store_urls
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, KURE_V3_TOKENIZER_SHA256
 from rag_shared.internal_http import normalize_internal_token
@@ -47,9 +49,9 @@ def _parse_retry_delays(name: str, raw: str | None, default: tuple[int, ...]) ->
 
 @dataclass(frozen=True)
 class Config:
-    """환경 변수(이름은 필드 이름의 대문자). 원천 버킷 접근 키는 boto3 가 `AWS_ACCESS_KEY_ID`·`AWS_SECRET_ACCESS_KEY` 에서 읽음."""
+    """환경 변수(이름은 필드 이름의 대문자). S3 의 접근 키는 boto3 가 `AWS_ACCESS_KEY_ID`·`AWS_SECRET_ACCESS_KEY` 에서 읽음."""
     database_url: str
-    raw_bucket: str                  # 원천 버킷 이름
+    raw_bucket: str = ""             # 원본의 자리: 이 버킷이거나 아래 `original_store`(`rag_pipeline/store_places.py`)
     s3_endpoint_url: str | None = None  # RustFS 등. 비우면 AWS S3
     kms_key_id: str | None = None    # 운영 S3 의 SSE-KMS 키. RustFS 시험은 비움
     embed_tokenizer_path: str = ""   # 임베딩 토크나이저 파일. 없으면 시작하지 않음(계약 3.4)
@@ -66,8 +68,13 @@ class Config:
     chunk_archive_bucket: str | None = None
     law_raw_bucket: str | None = None  # 법령 원본(법제처의 답) 버킷. 작업 `law_sync` 만 씀
     lineage_lake_bucket: str | None = None  # 문서 이력 레이크 버킷(스트리밍이 쌓음). 작업 `purge_lineage_lake` 만 씀
-    audit_archive_store: str | None = None  # 장기 감사의 자리(`s3://<버킷>`). 작업 `archive_quarters` 만 씀
-    training_store: str | None = None  # 모델과 학습 자료의 자리(`s3://<버킷>`). 작업 `build_training_data` 만 씀
+    # 공간마다의 자리를 주소로(`s3://<버킷>` · `file:///<폴더>`). 위의 버킷 이름과 하나만 적음
+    original_store: str | None = None
+    chunk_archive_store: str | None = None
+    law_raw_store: str | None = None
+    lineage_lake_url: str | None = None
+    audit_archive_store: str | None = None  # 장기 감사. 작업 `archive_quarters` 만 씀
+    training_store: str | None = None  # 모델과 학습 자료. 작업 `build_training_data` 만 씀
     # 접수 앱만 씀: APP01 에서 LOCAL 세션을 확인하는 주소 · 화면 주소 · CA 파일. 셋 다 비우면 익명 요청만(개발 인스턴스)
     auth_app_origin: str = ""
     auth_public_origin: str = ""
@@ -95,15 +102,8 @@ class Config:
     worker_metrics_address: str = "127.0.0.1"  # 로그인 없이 열리므로 기본은 이 서버 안에서만
 
     def __post_init__(self) -> None:
-        if self.chunk_archive_bucket is not None and self.chunk_archive_bucket == self.raw_bucket:
-            raise ValueError("CHUNK_ARCHIVE_BUCKET must be separate from RAW_BUCKET")
-        if self.lineage_lake_bucket is not None and self.lineage_lake_bucket in (self.raw_bucket, self.chunk_archive_bucket, self.law_raw_bucket):
-            raise ValueError("LINEAGE_LAKE_BUCKET must be separate from the other buckets")  # 이 버킷에서는 지우는 작업이 돎
-        others = {f"s3://{bucket}" for bucket in (self.raw_bucket, self.chunk_archive_bucket, self.law_raw_bucket, self.lineage_lake_bucket) if bucket}
-        if self.audit_archive_store and self.audit_archive_store.rstrip("/") in others:
-            raise ValueError("AUDIT_ARCHIVE_STORE must be separate from the other stores")
-        if self.training_store and self.training_store.rstrip("/") in others | {(self.audit_archive_store or "").rstrip("/")}:
-            raise ValueError("TRAINING_STORE must be separate from the other stores")
+        if "original" not in self.store_urls:
+            raise ValueError("ORIGINAL_STORE(또는 RAW_BUCKET) 가 없습니다")
         if isinstance(self.embed_max_tokens, bool) or self.embed_max_tokens < 1:
             raise ValueError("EMBED_MAX_TOKENS must be positive")
         # 0 이면 워커 없이 바로 끝나거나(W) 임베딩 슬롯을 끝없이 기다림(C). 시간 제한 0·음수는 묶음마다 실패, inf 는 상한 없음
@@ -139,11 +139,8 @@ class Config:
         ):
             if isinstance(value, bool) or not 0 < value < math.inf:  # nan 은 비교가 거짓이라 여기서 걸림
                 raise ValueError(f"{name}: 0 보다 큰 유한한 값이어야 합니다 ({value})")
-        # 저장 한 번의 가장 긴 시간 = 시도 5번 × (연결 + TLS 악수 + 보내기(둘의 제한은 연결과 같음) + 100-continue 기다림 1초 + 응답)
-        # + 시도 사이 1 + 2 + 4 + 8초. 기본값이면 170초
-        longest_put_s = S3_ATTEMPTS * (3 * self.s3_connect_timeout_s + 1 + self.s3_read_timeout_s) + 15
-        if longest_put_s >= self.reconcile_stale_minutes * 60:  # 돌고 있는 저장을 대조가 포기함
-            raise ValueError(f"PIPE_S3_READ_TIMEOUT_S · PIPE_S3_CONNECT_TIMEOUT_S: 저장 한 번이 길어야 {longest_put_s:g}초라"
+        if self.longest_put_s >= self.reconcile_stale_minutes * 60:  # 돌고 있는 저장을 대조가 포기함
+            raise ValueError(f"PIPE_S3_READ_TIMEOUT_S · PIPE_S3_CONNECT_TIMEOUT_S: 저장 한 번이 길어야 {self.longest_put_s:g}초라"
                              f" RECONCILE_STALE_MINUTES({self.reconcile_stale_minutes}분)보다 짧아야 합니다")
         if (not isinstance(self.worker_retry_delays_s, tuple) or not self.worker_retry_delays_s
                 or any(isinstance(d, bool) or not isinstance(d, (int, float)) or not 0 < d < math.inf
@@ -152,6 +149,18 @@ class Config:
         normalize_internal_token(self.pipe_settings_sync_token, "PIPE_SETTINGS_SYNC_TOKEN")
         validate_graph_backend(self.graph_backend)
         validate_age_graph_name(self.age_graph_name)
+
+    @cached_property
+    def store_urls(self) -> dict[str, str]:
+        """공간 → 저장소의 자리."""
+        names = [name for place in PLACES.values() for name in place[:2] if name]
+        return store_urls({name: getattr(self, name.lower()) for name in names})
+
+    @property
+    def longest_put_s(self) -> float:
+        """저장 한 번의 가장 긴 시간. S3 = 시도 5번 × (연결 + TLS 악수 + 보내기(둘의 제한은 연결과 같음) + 100-continue 기다림 1초 + 응답)
+        + 시도 사이 1 + 2 + 4 + 8초. 기본값이면 170초. 폴더는 이 시간을 넘기면 스스로 그만둠."""
+        return S3_ATTEMPTS * (3 * self.s3_connect_timeout_s + 1 + self.s3_read_timeout_s) + 15
 
     def pipe_auth_enabled(self) -> bool:
         """PIPE 인증 설정 셋(PIPE_AUTH_*)은 함께 채우거나 함께 비움. 접수 앱 시작만 부름(워커는 쓰지 않음)"""
@@ -170,7 +179,7 @@ class Config:
                 return default if raw is None else typ(raw)
             except ValueError:
                 raise ValueError(f"{name}: {'정수' if typ is int else '수'}여야 합니다 ({raw!r})") from None
-        return cls(os.environ["DATABASE_URL"], os.environ["RAW_BUCKET"],
+        return cls(os.environ["DATABASE_URL"], e("RAW_BUCKET", ""),
                    e("S3_ENDPOINT_URL") or None, e("KMS_KEY_ID") or None,
                    e("EMBED_TOKENIZER_PATH", ""), e("EMBED_TOKENIZER_SHA256", KURE_V3_TOKENIZER_SHA256),
                    e("EMBED_BASE_URL", cls.embed_base_url), e("EMBED_MODEL", cls.embed_model), e("EMBED_API_KEY", cls.embed_api_key),
@@ -181,6 +190,8 @@ class Config:
                    embed_max_tokens=number("EMBED_MAX_TOKENS", int, cls.embed_max_tokens),
                    chunk_archive_bucket=e("CHUNK_ARCHIVE_BUCKET") or None, law_raw_bucket=e("LAW_RAW_BUCKET") or None,
                    lineage_lake_bucket=e("LINEAGE_LAKE_BUCKET") or None,
+                   original_store=e("ORIGINAL_STORE") or None, chunk_archive_store=e("CHUNK_ARCHIVE_STORE") or None,
+                   law_raw_store=e("LAW_RAW_STORE") or None, lineage_lake_url=e("LINEAGE_LAKE_URL") or None,
                    audit_archive_store=e("AUDIT_ARCHIVE_STORE") or None, training_store=e("TRAINING_STORE") or None,
                    auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""), auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),
                    auth_ca_file=e("PIPE_AUTH_CA_FILE", ""),

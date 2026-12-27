@@ -3,7 +3,7 @@ import hashlib
 from collections.abc import Iterator
 from time import monotonic
 
-from rag_pipeline.storage.address import original_key, pinned_key
+from rag_pipeline.storage.address import original_key, original_uri, pinned_key
 from rag_pipeline.storage.ports import (
     OpenedVersion,
     Storage,
@@ -53,18 +53,15 @@ class OriginalStore:
         if not self.storage.supports("versions"):
             raise RuntimeError(f"원본 저장소 {self.storage.url} 의 버전 관리가 켜져 있지 않습니다")
 
-    def _ref(self, doc_id: str, version_id: str) -> VersionRef:
-        return VersionRef(f"{self.storage.url}/{original_key(doc_id)}", version_id)
-
     def put_version(self, doc_id: str, reservation: UploadReservation, data: bytes, sha256: str) -> VersionRef:
         version_id = self.storage.put(original_key(doc_id), data, sha256, media_type=reservation.media_type,
                                       tag=reservation.intake_id, notes={"uploaded_by": reservation.uploaded_by})
         if is_unpinned(version_id):
             raise RuntimeError("원본 저장소가 판 ID 를 돌려주지 않았습니다(버전 관리 확인)")
-        return self._ref(doc_id, version_id)
+        return VersionRef(original_uri(doc_id), version_id)
 
     def read_version(self, ref: VersionRef, expected_sha256: str) -> bytes:
-        data = self.storage.read(pinned_key(self.storage.url, ref, "Original"), ref.version_id)
+        data = self.storage.read(pinned_key(ref, self.storage, "original"), ref.version_id)
         if hashlib.sha256(data).hexdigest() != expected_sha256:
             raise StorageContentError("Original checksum differs", cause_name="ValueError")
         return data
@@ -100,7 +97,7 @@ class OriginalStore:
                 newest = version.version_id
         if ambiguous:
             raise StorageContentError("Reserved object identity, size or checksum differs", cause_name="ValueError")
-        return self._ref(doc_id, newest) if newest is not None else None
+        return VersionRef(original_uri(doc_id), newest) if newest is not None else None
 
     def _compare_reserved(self, listed: StoredVersion, reservation: UploadReservation, deadline: float | None) -> bool | None:
         """None: 다른 접수의 판. False: 같은 접수인데 올린 이 · 크기 · 본문이 다름. True: 완전 일치."""
@@ -108,7 +105,7 @@ class OriginalStore:
         if found is None:
             raise StorageNotFoundError(f"Listed version {listed.version_id} is gone")
         if found.version_id != listed.version_id:
-            raise StorageContentError("S3 returned a different version", cause_name="ValueError")
+            raise StorageContentError("Storage returned a different version", cause_name="ValueError")
         if found.tag != reservation.intake_id:
             return None
         if found.notes is not None and found.notes.get("uploaded_by") != reservation.uploaded_by:

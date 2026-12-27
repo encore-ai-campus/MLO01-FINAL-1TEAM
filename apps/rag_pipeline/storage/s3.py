@@ -99,15 +99,25 @@ class S3Storage(Storage):
 
     def supports(self, feature: Feature) -> bool:
         if feature in ("versions", "pins"):
-            with _s3_errors():
-                return self.client.get_bucket_versioning(Bucket=self.bucket).get("Status") == "Enabled"
+            return self._versioning() == "Enabled"
         if feature == "lock":
             lock = self._bucket_config("get_object_lock_configuration", "ObjectLockConfigurationNotFoundError")
             return lock.get("ObjectLockConfiguration", {}).get("ObjectLockEnabled") == "Enabled"
         if feature == "expire":
-            rules = self._bucket_config("get_bucket_lifecycle_configuration", "NoSuchLifecycleConfiguration").get("Rules", ())
-            return any(rule.get("Status") == "Enabled" and "Expiration" in rule for rule in rules)
+            return self._expires()
         return True
+
+    def _versioning(self) -> str | None:
+        with _s3_errors():
+            return self.client.get_bucket_versioning(Bucket=self.bucket).get("Status")
+
+    def _expires(self) -> bool:
+        """버킷 전체에 걸린 규칙만 봄. 판을 남긴 적이 있는 버킷에서 `Expiration` 은 지운 표시만 붙이므로 지난 판을 지우는 규칙도 있어야 함."""
+        rules = self._bucket_config("get_bucket_lifecycle_configuration", "NoSuchLifecycleConfiguration").get("Rules", ())
+        whole = [rule for rule in rules if rule.get("Status") == "Enabled" and not rule.get("Prefix")
+                 and not any(rule.get("Filter", {}).values())]
+        needed = {"Expiration", "NoncurrentVersionExpiration"} if self._versioning() else {"Expiration"}
+        return needed <= {action for rule in whole for action in rule}
 
     def _bucket_config(self, method: str, unset: str) -> dict:
         """버킷의 설정. 정하지 않았으면 빈 것."""

@@ -74,7 +74,7 @@ class Paginated:
 
 
 def job(doc, bucket):
-    return Job(str(uuid4()), str(FIN), doc, f"s3://{bucket}/{doc}.md", None, hashlib.sha256(DATA).hexdigest(),
+    return Job(str(uuid4()), str(FIN), doc, f"store://original/{doc}.md", None, hashlib.sha256(DATA).hexdigest(),
                str(uuid4()), warnings=WARNINGS, trace_id=f"adm-{uuid4().hex}")
 
 

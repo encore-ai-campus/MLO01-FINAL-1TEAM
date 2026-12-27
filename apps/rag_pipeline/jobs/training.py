@@ -14,9 +14,9 @@ from datetime import datetime
 from itertools import combinations
 from pathlib import Path
 
-from rag_pipeline.jobs import JobConfigError, job_config, job_setting
+from rag_pipeline.jobs import JobConfigError, check_or_config_error, job_config, job_setting
 from rag_pipeline.parquet_file import ParquetWriter
-from rag_pipeline.storage import build_training_store
+from rag_pipeline.storage import TrainingStore, build_training_store
 from rag_pipeline.storage.audit_archive import file_sha256
 from rag_shared.current_version import KST
 from rag_shared.models import trained_with
@@ -89,7 +89,7 @@ class Now:
 class Material:
     """자료가 되는 답변과 그 묶음 번호, 뺀 답변의 까닭마다의 수."""
     answers: list[Answer]
-    groups: list[int]
+    group_of: list[int]
     left_out: Mapping[str, int]
 
 
@@ -147,7 +147,7 @@ def _one_name(values: Iterable) -> str | None:
 def manifest_of(material: Material, now: Now, at: datetime) -> dict:
     kept = material.answers
     grades = [grade for answer in kept for doc, then in answer.docs.items() for grade in (*then, now.levels.get(doc))]
-    return {"slot": SLOT, "made_at": at.isoformat(timespec="seconds"), "answers": len(kept), "groups": len(set(material.groups)), "with_useful_chunks": sum(a.useful is not None for a in kept),
+    return {"slot": SLOT, "made_at": at.isoformat(timespec="seconds"), "answers": len(kept), "groups": len(set(material.group_of)), "with_useful_chunks": sum(a.useful is not None for a in kept),
             "labels": dict(sorted(Counter(a.label for a in kept).items())), "left_out": dict(material.left_out), "grade_a": sum(not derivable(grade) for grade in grades),
             "trained_with": {"embedding": trained_with.of_embedding(now.embedding), "search_tuning": now.tuning, "dictionary": now.dictionary},
             "versions": {name: _one_name(answer.versions[name] for answer in kept) for name in VERSIONS}}
@@ -156,7 +156,7 @@ def manifest_of(material: Material, now: Now, at: datetime) -> dict:
 def write(material: Material, manifest: dict, folder: Path) -> tuple[Path, bytes]:
     path = folder / "rows.parquet"
     with ParquetWriter(path, COLUMNS, {"slot": SLOT}) as out:
-        for number, (group, answer) in enumerate(zip(material.groups, material.answers, strict=True)):
+        for number, (group, answer) in enumerate(zip(material.group_of, material.answers, strict=True)):
             out.write(rows_of(number, group, answer))
     whole = manifest | {"file": path.name, "sha256": file_sha256(path), "rows": out.content.rows}
     return path, json.dumps(whole, ensure_ascii=False, indent=1).encode()
@@ -177,19 +177,22 @@ async def build_training_data(conn, tally) -> None:
     manifest = manifest_of(material, now, at)
     place = None
     if kept:
-        place = await asyncio.to_thread(_store, cfg, material, manifest, at)
+        place = await _store(cfg, material, manifest, at)
         tally.done = len(kept)
     print(json.dumps({"place": place, **{name: manifest[name] for name in ("answers", "groups", "with_useful_chunks", "labels", "left_out")}}, ensure_ascii=False), flush=True)
 
 
-def _store(cfg, material: Material, manifest: dict, at: datetime) -> str:
+async def _store(cfg, material: Material, manifest: dict, at: datetime) -> str:
+    if (store := build_training_store(cfg)) is None:
+        raise JobConfigError("학습 자료를 둘 자리 TRAINING_STORE 가 없습니다")
     try:
-        store = build_training_store(cfg)
-    except ValueError as e:
-        raise JobConfigError(str(e)) from None
-    try:
-        with tempfile.TemporaryDirectory() as folder:  # 이 계정만 읽는 폴더
-            path, described = write(material, manifest, Path(folder))
-            return store.put(f"training/{SLOT}/{at:%Y%m%dT%H%M%S}-{file_sha256(path)[:8]}", path, described)
+        await check_or_config_error(store)
+        return await asyncio.to_thread(_upload, store, material, manifest, at)
     finally:
         store.close()
+
+
+def _upload(store: TrainingStore, material: Material, manifest: dict, at: datetime) -> str:
+    with tempfile.TemporaryDirectory() as folder:  # 이 계정만 읽는 폴더
+        path, described = write(material, manifest, Path(folder))
+        return store.put(f"training/{SLOT}/{at:%Y%m%dT%H%M%S}-{file_sha256(path)[:8]}", path, described)
