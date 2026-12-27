@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from storage_fakes import MemoryStorage
 
 from rag_pipeline.storage import (
     ArchiveStore,
@@ -21,6 +22,7 @@ from rag_pipeline.storage import (
     LawRawStore,
     LineageLake,
     OriginalStore,
+    Removal,
     Storage,
     StorageAccessError,
     StorageContentError,
@@ -43,6 +45,7 @@ class Place:
     opener: Callable[..., Storage]
     arguments: tuple = ()
     processes: bool = True
+    mark_deleted: Callable[[Storage, str], str] | None = None  # 판을 지우지 않는 보통 삭제. 얹은 표시의 판 ID
     break_it: Callable[[Storage, str], None] | None = None  # (저장소, "access" | "request" | "transient"): 그 뒤의 읽기가 그 오류로 끝나게
 
     def open(self) -> Storage:
@@ -182,6 +185,57 @@ def test_deleted_is_gone_and_the_rest_stays(place):
     storage.delete(list(storage.versions(key)))
     storage.delete([])
     assert storage.find(key) is None and storage.read(other) == b"kept"
+
+
+def test_what_is_live_and_what_is_removed(place):
+    """판 자체를 지우면 흔적 없이 사라지고, 지우지 않은 판은 그대로 있음."""
+    storage, key, other = place.open(), new_key(), new_key()
+    needs(storage, "versions", "pins")
+    old, new = put(storage, key, b"old", tag="old"), put(storage, key, b"new", tag="new")
+    kept = put(storage, other, b"kept", tag="kept")
+    live = lambda: {(v.key, v.version_id) for v in storage.live() if v.key in (key, other)}  # noqa: E731
+    assert live() == {(key, old), (key, new), (other, kept)}
+    assert storage.removed(key, old) is storage.removed(key, new) is None
+    assert storage.removed(key, "nowhere") == storage.removed(new_key(), old) == Removal(None)
+    storage.delete([storage.find(key, new)])
+    assert live() == {(key, old), (other, kept)} and storage.removed(key, new) == Removal(None) and storage.removed(key, old) is None
+
+
+def test_a_delete_marker_removes_every_version_under_it(place):
+    if place.mark_deleted is None:
+        pytest.skip("삭제 표시를 남기지 않는 자리")
+    storage, key, other = place.open(), new_key(), new_key()
+    old, new = put(storage, key, b"old", tag="old"), put(storage, key, b"new", tag="new")
+    kept = put(storage, other, b"kept", tag="kept")
+    live = lambda: {(v.key, v.version_id) for v in storage.live() if v.key in (key, other)}  # noqa: E731
+    marker = place.mark_deleted(storage, key)
+    assert live() == {(other, kept)} and storage.removed(key, old) == storage.removed(key, new) == Removal(marker) and storage.removed(other, kept) is None
+    again = place.mark_deleted(storage, key)  # 표시 위에 표시: 지금 덮은 것
+    assert again != marker and storage.removed(key, new) == Removal(again)
+    newest = put(storage, key, b"newest", tag="newest")  # 표시 위에 새 판: 셋 다 다시 살아 있음
+    assert live() == {(key, old), (key, new), (key, newest), (other, kept)} and storage.removed(key, old) is None
+    if isinstance(storage, MemoryStorage):  # 묻힌 옛 표시는 흉내 내지 않음
+        return
+    storage.delete([storage.find(key, newest)])  # 새 판을 영구 삭제하면 옛 표시가 맨 위: 새 판에게는 이 지움의 흔적이 아님
+    assert storage.removed(key, newest) == Removal(None) and storage.removed(key, new) == Removal(again)
+
+
+def test_a_moved_version_is_removed_on_its_own(place):
+    """이관한 판은 S3 에서 저마다 다른 이름이라 하나만 지울 수 있음."""
+    storage, key = place.open(), new_key()
+    needs(storage, "versions", "pins")
+    old = [StoredVersion(key, version_id, 1, datetime(2026, 12, 1, 9, tzinfo=timezone.utc) + timedelta(hours=n)) for n, version_id in enumerate(("a/1=", "b"))]
+    for n, version in enumerate(old):
+        storage.bring(version, bytes([n]), sha(bytes([n])))
+    assert {v.version_id for v in storage.live() if v.key == key} == {"a/1=", "b"}
+    if place.mark_deleted is not None and not isinstance(storage, MemoryStorage):
+        found = storage.find(key, "a/1=")
+        marker = place.mark_deleted(storage, found.place)
+        assert storage.removed(key, "a/1=") == Removal(marker)
+    else:
+        storage.delete([storage.find(key, "a/1=")])
+        assert storage.removed(key, "a/1=") == Removal(None)
+    assert {v.version_id for v in storage.live() if v.key == key} == {"b"} and storage.removed(key, "b") is None
 
 
 def test_deleting_twice_is_not_an_error(place):

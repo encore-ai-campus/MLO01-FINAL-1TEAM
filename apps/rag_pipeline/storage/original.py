@@ -6,6 +6,7 @@ from time import monotonic
 from rag_pipeline.storage.address import original_key, original_uri, pinned_key
 from rag_pipeline.storage.ports import (
     OpenedVersion,
+    Removal,
     Storage,
     StorageContentError,
     StorageNotFoundError,
@@ -80,6 +81,13 @@ class OriginalStore:
             return False
         found = self.storage.find(original_key(doc_id), version_id)
         return found is not None and found.version_id == version_id
+
+    def live(self) -> Iterator[StoredVersion]:
+        """지금 지워지지 않은 판 모두. 이름은 저장소의 것(`original_key`)."""
+        return self.storage.live()
+
+    def removed(self, doc_id: str, version_id: str) -> Removal | None:
+        return self.storage.removed(original_key(doc_id), version_id)
 
     def _listed(self, doc_id: str, deadline: float | None = None) -> Iterator[StoredVersion]:
         for version in self.storage.versions(original_key(doc_id)):
