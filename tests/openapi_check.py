@@ -50,9 +50,14 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("GET", "/admin/v1/ontology/candidates/{task_id}"),
         ("POST", "/admin/v1/ontology/candidates/{task_id}/approve"),
         ("POST", "/admin/v1/ontology/candidates/{task_id}/reject"),
-        ("GET", "/admin/v1/ontology/relations"),  # 1.0 밖(관계 거두기)
+        ("GET", "/admin/v1/ontology/relations"),  # 1.0 밖(관계 거두기와 충돌 쌍)
         ("POST", "/admin/v1/ontology/relations/{assertion_id}/revoke"),
         ("POST", "/admin/v1/ontology/relations/{assertion_id}/restore"),
+        ("GET", "/admin/v1/conflicts"),
+        ("POST", "/admin/v1/conflicts"),
+        ("PATCH", "/admin/v1/conflicts/{conflict_id}"),
+        ("POST", "/admin/v1/conflicts/{conflict_id}/confirm"),
+        ("POST", "/admin/v1/conflicts/{conflict_id}/revoke"),
         ("POST", "/admin/v1/ontology/requests"),  # 1.0 밖(계획 2.2, 빼면 이 세 줄도)
         ("GET", "/admin/v1/ontology/requests/mine"),
         ("GET", "/admin/v1/ontology/requests/concepts"),

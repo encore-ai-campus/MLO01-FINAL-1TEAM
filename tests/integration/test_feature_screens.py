@@ -25,7 +25,8 @@ SCREENS = {
     "manage_packs": [("GET", "/admin/v1/packs"), ("PUT", "/admin/v1/packs/active")],
     "edit_dept_questions": [("PUT", "/admin/v1/departments/NONE/ojt-questions")],
     "edit_public_questions": [("PUT", "/admin/v1/ojt/public-questions")],
-    "review_knowledge": [],
+    "review_knowledge": [("GET", "/admin/v1/conflicts"), ("POST", "/admin/v1/conflicts"), ("PATCH", f"/admin/v1/conflicts/{USERS[0]}"), ("POST", f"/admin/v1/conflicts/{USERS[0]}/confirm"),
+                         ("POST", f"/admin/v1/conflicts/{USERS[0]}/revoke")],
     "manage_departments": [],
 }
 RULES = {

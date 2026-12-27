@@ -1,0 +1,58 @@
+"""지식의 할 일을 누가 보는지와 결정. 할 일의 꼴은 `rag_shared/knowledge_tasks.py`."""
+import json
+from datetime import date
+from uuid import UUID
+
+from rag_api.knowledge.access import Keeper, lock_documents
+from rag_shared.current_version import current_predicate, today_kst
+from rag_shared.errors import ApiError
+from rag_shared.knowledge_tasks import KIND
+from rag_shared.policy.document_view import view_sql
+from rag_shared.policy.protection_sql import derivable_sql
+from rag_shared.sql import Sql, render
+
+_TASKS_SQL = """
+SELECT t.task_id, t.target_type, t.target_id, t.payload_json::text AS payload, t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at
+FROM review_task t WHERE t.task_type = {kind} AND {seen}{filters}
+{tail}
+"""
+# `seen_sql` 이 잇는 앞쪽 글
+TASK_DOCS_SQL = """NOT EXISTS (SELECT FROM jsonb_array_elements_text(t.payload_json -> 'docs') AS n(doc_id) LEFT JOIN document d USING (doc_id)
+                    LEFT JOIN document_version v ON v.version_id = d.current_version_id WHERE NOT coalesce("""
+TASK_KEPT_SQL = " AND EXISTS (SELECT FROM jsonb_array_elements_text(t.payload_json -> 'docs') AS n(doc_id) JOIN document d USING (doc_id) WHERE d.dept_owner = ANY($?::text[]))"
+_DECIDE_SQL = "UPDATE review_task SET status = $2, decided_by = $3, decision_note = $4, decided_at = now() WHERE task_id = $1"
+
+
+def seen_sql(keeper: Keeper, today: date | None = None) -> Sql:
+    """할 일 `t` 가 보이는 조건 하나: 든 문서를 모두 볼 수 있고(관리 목록을 지나가는 예외를 쓰지 않음), A급이 아니고, 현행이고, 적힌 판이 지금 판이고,
+    가운데 하나라도 맡은 부서의 것. 아니면 목록 · 번호 조회 어디에도 없고 숨은 것이 있다는 말도 없음."""
+    seen = (Sql(TASK_DOCS_SQL) + current_predicate(today or today_kst()) + Sql(" AND ") + view_sql(keeper.who.view) + Sql(" AND ") + derivable_sql()
+            + Sql(" AND coalesce(t.payload_json -> 'versions' ->> d.doc_id, d.current_version_id::text) = d.current_version_id::text, false))"))
+    if keeper.depts == "all":
+        return seen
+    return seen + Sql(TASK_KEPT_SQL, (list(keeper.depts),))
+
+
+def _task(row) -> dict:
+    return {**dict(row), "payload": json.loads(row["payload"])}
+
+
+async def read_tasks(conn, keeper: Keeper, filters: Sql, tail: Sql = Sql("")) -> list[dict]:
+    sql, args = render(_TASKS_SQL, kind=KIND, seen=seen_sql(keeper), filters=Sql(" AND ") + filters, tail=tail)
+    return [_task(row) for row in await conn.fetch(sql, *args)]
+
+
+async def read_task(conn, keeper: Keeper, target_type: str, task_id: UUID, *, lock: bool = False) -> dict:
+    """볼 수 있는 할 일 하나. `lock` 이면 문서를 먼저 잠그고(워커와 같은 차례) 할 일을 잠가 다시 읽음. 없거나 못 보는 것은 같은 404."""
+    wanted = Sql("t.target_type = $? AND t.task_id = $?", (target_type, task_id))
+    rows = await read_tasks(conn, keeper, wanted)
+    if rows and lock:
+        await lock_documents(conn, rows[0]["payload"]["docs"])
+        rows = await read_tasks(conn, keeper, wanted, Sql("FOR UPDATE OF t"))
+    if not rows:
+        raise ApiError(404, "NOT_FOUND", "할 일을 찾을 수 없습니다.")
+    return rows[0]
+
+
+async def decide(conn, keeper: Keeper, task_id: UUID, status: str, note: str | None) -> None:
+    await conn.execute(_DECIDE_SQL, task_id, status, keeper.ctx.user_id, note)

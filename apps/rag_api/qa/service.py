@@ -7,7 +7,6 @@ LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그
 """
 import dataclasses
 import logging
-import re
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date
@@ -29,6 +28,7 @@ from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanit
 from rag_api.qa.trail import AnswerTrail, Attempt
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
+from rag_api.shared.clauses import clause_label
 from rag_shared import metrics
 from rag_shared.current_version import today_kst
 from rag_shared.llm import LLMClient, LLMFailed
@@ -50,16 +50,6 @@ def select_evidence(chunks: list[RetrievedChunk], n: int) -> list[RetrievedChunk
     """근거 선택(R1, 7차 회신 1절 4절): 상위 n 청크의 공식 사규(주 근거)와 표준 양식(보조 근거)을 모두 넘김.
     근거 번호(E1…) 순서 = 공식 사규 먼저, 구역 안에서는 검색 순위대로."""
     return sorted(chunks[:n], key=lambda c: c.doc.source_tier != 1)
-
-
-# 조각(` > `·` & ` 로 나뉨)마다 맨 앞 조만. 괄호 안 제목의 다른 법 조(제2조 (상법 제289조 …))는 잡지 않음
-CLAUSE = re.compile(r"(?:^|> |& )(제\s*\d+\s*조(?:의\s*\d+)?)")
-
-
-def clause_label(title: str, section_path: str) -> str:
-    """`[문서명 제1조·제2조]`, 조가 없으면 `[문서명]`(qa 계획 3.4)."""
-    clauses = CLAUSE.findall(section_path)
-    return f"[{title} {'·'.join(clauses)}]" if clauses else f"[{title}]"
 
 
 @dataclass(frozen=True)

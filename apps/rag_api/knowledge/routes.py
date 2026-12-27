@@ -1,4 +1,4 @@
-"""지식 관계(`/admin/v1/ontology/relations*`, 일 `edit_dictionary`)의 REST 서브 라우터."""
+"""지식 관계(`/admin/v1/ontology/relations*`, 일 `edit_dictionary`)와 규정 충돌 쌍(`/admin/v1/conflicts*`, 일 `review_knowledge`)의 REST 서브 라우터."""
 from typing import Annotated
 from uuid import UUID
 
@@ -8,9 +8,10 @@ from rag_api.adapters.rest.admin_ontology import _no_store
 from rag_api.adapters.rest.deps import _FEATURE_403, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_block, request_features, require_feature
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import trace_id
-from rag_api.knowledge import relations
+from rag_api.knowledge import pairs, relations
 from rag_api.knowledge.access import Keeper
-from rag_api.knowledge.contracts import ReasonRequest, RelationListQuery, RelationListResponse, RelationResponse, RestoreRequest
+from rag_api.knowledge.contracts import (ConflictCreateRequest, ConflictListQuery, ConflictListResponse, ConflictResponse, ConflictUpdateRequest, NoteRequest,
+                                         ReasonRequest, RelationListQuery, RelationListResponse, RelationResponse, RestoreRequest)
 from rag_api.settings.display import request_display
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
@@ -18,9 +19,11 @@ from rag_shared.policy.features import Feature
 from rag_shared.policy_settings import request_reader
 
 router = APIRouter(dependencies=[Depends(_no_store)])
-RELATIONS = "/ontology/relations"
+RELATIONS, CONFLICTS = "/ontology/relations", "/conflicts"
 _WRITE_503 = "SERVICE_UNAVAILABLE: DB 장애, 또는 관계를 고치는 권한이 아직 서버 DB 에 없음"
 _READ = {401: None, 403: _FEATURE_403, 422: None, 500: None, 503: None}
+_PAIR_403 = _FEATURE_403 + " · 두 문서의 소관을 모두 맡지 않은 사람이 우선순위를 정함"
+_PAIR_404 = "NOT_FOUND: 없는 쌍(볼 수 없거나 A급인 문서가 든 쌍, 맡지 않은 쌍 포함)"
 _RELATION_404 = "NOT_FOUND: 없는 관계(볼 수 없는 문서의 관계 포함)"
 
 
@@ -33,6 +36,7 @@ def keeper_for(feature: Feature):
 
 
 RelationKeeper = Annotated[Keeper, Depends(keeper_for("edit_dictionary"))]
+PairKeeper = Annotated[Keeper, Depends(keeper_for("review_knowledge"))]
 
 
 def _reads(**more) -> dict:
@@ -60,3 +64,31 @@ async def admin_revoke_relation(assertion_id: UUID, body: ReasonRequest, keeper:
                                " · 같은 충돌 쌍이 새로 등록됨(CONFLICT_EXISTS)", _RELATION_404))
 async def admin_restore_relation(assertion_id: UUID, keeper: RelationKeeper, body: RestoreRequest | None = None) -> RelationResponse:
     return await relations.restore_relation(keeper, assertion_id, body.reason if body else None)
+
+
+@router.get(CONFLICTS, summary="규정 충돌 쌍 목록", responses=_reads())
+async def admin_list_conflicts(query: Annotated[ConflictListQuery, Query()], keeper: PairKeeper) -> ConflictListResponse:
+    return await pairs.list_conflicts(keeper, query)
+
+
+@router.post(CONFLICTS, summary="규정 충돌 쌍 등록", status_code=201, responses=_writes("CONFLICT: 이미 등록한 쌍(CONFLICT_EXISTS)", None, ok=201, forbidden=_PAIR_403))
+async def admin_create_conflict(body: ConflictCreateRequest, keeper: PairKeeper) -> ConflictResponse:
+    return await pairs.create_conflict(keeper, body)
+
+
+@router.patch(CONFLICTS + "/{conflict_id}", summary="규정 충돌 쌍의 조항 · 우선순위 고치기",
+              responses=_writes("CONFLICT: 거둔 쌍(CONFLICT_REVOKED)", _PAIR_404, forbidden=_PAIR_403))
+async def admin_update_conflict(conflict_id: UUID, body: ConflictUpdateRequest, keeper: PairKeeper) -> ConflictResponse:
+    return await pairs.update_conflict(keeper, conflict_id, body)
+
+
+@router.post(CONFLICTS + "/{conflict_id}/confirm", summary="규정 충돌 쌍이 아직 맞음",
+             responses=_writes("CONFLICT: 거둔 쌍(CONFLICT_REVOKED)", _PAIR_404))
+async def admin_confirm_conflict(conflict_id: UUID, keeper: PairKeeper, body: NoteRequest | None = None) -> ConflictResponse:
+    return await pairs.confirm_conflict(keeper, conflict_id, body.note if body else None)
+
+
+@router.post(CONFLICTS + "/{conflict_id}/revoke", summary="규정 충돌 쌍 거두기",
+             responses=_writes("CONFLICT: 거둔 쌍(CONFLICT_REVOKED)", _PAIR_404))
+async def admin_revoke_conflict(conflict_id: UUID, body: ReasonRequest, keeper: PairKeeper) -> ConflictResponse:
+    return await pairs.revoke_conflict(keeper, conflict_id, body.reason)
