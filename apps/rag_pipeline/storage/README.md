@@ -112,7 +112,7 @@ UPDATE document_version SET chunk_archive_uri = NULL, chunk_archive_version_id =
   python -m rag_pipeline.original_reconcile
   ```
 - 세 값은 설정 `original_reconcile` 이고 다음 주기부터 듣습니다. **저장소를 백업으로 되돌리기 전에 `close_removed` 를 거짓으로 저장합니다.** 백업 뒤에 고친 문서가 지워진 것으로 보입니다. DB 를 백업으로 되돌린 뒤에는 업로드를 열기 전에 위 명령으로 접수되지 않은 원본을 봅니다. 새 문서가 잃은 문서의 번호를 받으면 그 원본이 묻힙니다.
-- 이 기능이 든 워커를 처음 띄울 때는 API 앱을 먼저 바꾸고, `close_removed` 를 거짓으로 저장하고, 워커를 바꾼 다음, 위 명령의 수가 설명되면 켭니다.
+- 이 기능이 든 워커를 처음 띄울 때는 옛 워커를 멈추고 증분을 넣은 뒤 API 앱을 먼저 바꾸고, `close_removed` 를 거짓으로 저장하고, 새 워커를 띄운 다음, 위 명령의 수가 설명되면 켭니다.
 
 ## 5. 저장소 종류를 더할 때
 
