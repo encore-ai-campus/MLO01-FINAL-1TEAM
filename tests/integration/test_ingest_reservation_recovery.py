@@ -13,7 +13,6 @@ import boto3
 import pytest
 from botocore.config import Config
 from botocore.exceptions import EndpointConnectionError
-from integration_common import apply_increment
 from test_api_rate_limits import FIN, isolated_db, role_pool
 
 from rag_pipeline.ingestion import Job, PgIntake, Reservation
@@ -109,15 +108,11 @@ async def receipt(conn, j):
     """, UUID(j.intake_id), UUID(j.job_id))
 
 
-def test_real_rustfs_legacy_cutover_and_unstarted_only(monkeypatch):
-    raw = os.environ.get("RAG_RECOVERY_RECEIVED_SQL")
-    if raw is None:
-        pytest.skip("Supply the received v2.3 SQL for the cutover fixture")
-    monkeypatch.setenv("RAG_INIT_SQL", raw)
-
+def test_real_rustfs_legacy_and_unstarted_only():
+    """예약 증분(20261208_01) 앞에 만든 예약은 되찾을 정보가 없음: 대조가 건드리지 않고, 사람이 닫을 때까지 같은 문서를 받지 않음.
+    그 증분을 넣는 길은 보지 않음: 병합된 SQL 은 고치지 않음."""
     async def go(s3, bucket):
-        async with isolated_db(increments=("20261208_03_api_rate_limits",)) as db, \
-                role_pool(db, "rag_pipeline", max_size=3) as pool:
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=3) as pool:
             owner, intake = db.owner, PgIntake(pool)
             legacy = job("IT-FIN-961", bucket)
             await owner.execute("""
@@ -125,14 +120,6 @@ def test_real_rustfs_legacy_cutover_and_unstarted_only(monkeypatch):
                 VALUES($1,'ingest','reserved',$2,$3,clock_timestamp()-interval '11 minutes')
             """, UUID(legacy.job_id), legacy.doc_id, legacy.trace_id)
             before = await snapshot(owner, legacy)
-            migration_notices = []
-            owner.add_log_listener(lambda _, event: migration_notices.append(event.message))
-            assert await apply_increment(owner, "20261208_01_ingest_reservation_recovery")  # 증분 전 DB 에 넣는 경로를 봄
-            assert await apply_increment(owner, "20261210_01_document_workflow_review")
-            assert await apply_increment(owner, "20261220_01_ingest_accepted_scope")
-            after = await snapshot(owner, legacy)
-            assert after == before | dict.fromkeys(after.keys() - before.keys())
-            assert any("1 legacy ingest reservations" in line for line in migration_notices)
 
             assert await pool.fetchval("SELECT session_user = 'rag_pipeline' AND current_user = 'rag_pipeline'")
             new = job("IT-FIN-962", bucket)
@@ -141,7 +128,7 @@ def test_real_rustfs_legacy_cutover_and_unstarted_only(monkeypatch):
             await age(owner, new, started=False)
             other_version = await put(s3, bucket, new, intake_id=str(uuid4()))
             await reconcile_reservations(pool, OriginalStore(S3Storage(s3, bucket)))
-            assert await snapshot(owner, legacy) == after
+            assert await snapshot(owner, legacy) == before
             assert await snapshot(owner, new) is None
             assert await owner.fetchval("SELECT result_code FROM pipeline_job_result WHERE job_id=$1", UUID(new.job_id)) == (
                 "OPS:RAW_PUT_NOT_STARTED")
