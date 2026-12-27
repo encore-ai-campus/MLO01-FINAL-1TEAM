@@ -390,7 +390,7 @@ def test_body_has_no_version_header():
     assert r.body == "# 제목\n본문" and "allowed_depts" not in r.model_dump_json()
 
 
-def test_workflow_only_with_current_view():
+def test_workflow_is_todays_graph_for_every_version():
     cur, old = version("v2.0", True), version("v1.0")
     graph = {"workflow_name": "시험 절차", "current_step": 2,
              "prev_steps": [{"step": 1, "doc_id": "P", "title": "앞", "dept_code": "FIN", "is_active": True, "source_doc_id": "D"}],
@@ -404,7 +404,7 @@ def test_workflow_only_with_current_view():
     assert r.workflow.prev_steps[0].required_form_id is None and r.workflow.conflicts[0].target_doc_id == "X"
     assert "target_dept_owner" not in r.model_dump_json()  # 엔진 안쪽 키는 내지 않음(03B 와 같음)
     engine = Engine(graph)
-    assert view(Pool([cur, old], body_for(cur, old)), engine=engine, doc_version="v1.0").workflow is None and engine.calls == []
+    assert view(Pool([cur, old], body_for(cur, old)), engine=engine, doc_version="v1.0").workflow == r.workflow and engine.calls == [["D"]]
     assert view(Pool([cur], body_for(cur)), engine=Engine(None)).workflow is None  # 그래프 없는 문서
 
 

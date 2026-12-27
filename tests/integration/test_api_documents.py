@@ -382,10 +382,13 @@ def test_old_version_needs_both_current_doc_and_its_own_header(api):
     api(run)
 
 
-def test_previous_version_badge_and_no_workflow(api):
+def test_previous_version_badge_and_todays_workflow(api):
     async def run(client, conn):
         r = (await open_doc(client, "anonymous", "V-PUB", doc_version="v1.0")).json()
-        assert (r["is_current"], r["version_badge"], r["workflow"]) == (False, "previous", None)
+        assert (r["is_current"], r["version_badge"], r["workflow"]) == (False, "previous", None)  # 볼 수 없는 단계에서 멈추는 것도 현행 판과 같음
+        for who in ("fin", "hr"):
+            old, now = [(await open_doc(client, who, "V-PUB", **params)).json()["workflow"] for params in ({"doc_version": "v1.0"}, {})]
+            assert old == now and old["next_steps"], who
         assert (r["effective_from"], r["effective_to"]) == ("2025-01-01", "2025-12-31")
         cur = (await open_doc(client, "fin", "V-PUB")).json()
         assert (cur["version_badge"], cur["doc_version"]) == (None, "v2.0") and cur["workflow"] is not None

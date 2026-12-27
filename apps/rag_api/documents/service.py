@@ -235,12 +235,11 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id:
         location = Location(chunk_id=chunk_id, found=kept, section_path=body_row["section_path"],
                             text=locate(body, body_row["content"]) if kept else None)
 
-    is_current = wanted["is_current"]
-    workflow = None
-    if is_current:  # 흐름도는 문서의 현행 그래프라 현행 판을 볼 때만
-        graph = await engine.procedure_graph([doc_id], who, today=visit.today, gate=Gate.READ, hops=settings.tuning.graph.hops)
-        workflow = Workflow.model_validate(graph[0].meta) if graph else None
+    # 지난 판을 열어도 지금 승인된 관계로 그림(22차 137줄)
+    graph = await engine.procedure_graph([doc_id], who, today=visit.today, gate=Gate.READ, hops=settings.tuning.graph.hops)
+    workflow = Workflow.model_validate(graph[0].meta) if graph else None
 
+    is_current = wanted["is_current"]
     owner: str = wanted["dept_owner"]
     response = DocumentResponse(
         doc_id=doc_id, title=wanted["title"], doc_type=wanted["doc_type"], source_tier=wanted["source_tier"],
