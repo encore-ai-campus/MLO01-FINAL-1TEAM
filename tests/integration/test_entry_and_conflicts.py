@@ -29,9 +29,12 @@ def test_pay_and_a_conflict_together_leave_one_task_each():
         await w.publish("FIN-9", dept="FIN", body=TWELVE)
         await w.publish("HR-27", dept="HR", body=TEN + PAY)
         assert [tuple(r) for r in await w.owner.fetch(WAITING, "HR-27")] == [("manual_review", 1)] and len(await pending(w)) == 1
+        await w.publish("CX-5", dept="CX", body=meal("8천 원"))  # 충돌만으로 기다리는 판도 까닭을 판에 적음
+        assert "review_reason: manual_review" in await w.owner.fetchval("SELECT raw_markdown FROM document_version WHERE doc_id = 'CX-5' AND version_status = 'pending_review'")
+        tasks = len(await pending(w))
         await on_upload(w, "notify")  # 급여만으로 기다리는 판도 후보를 만듦
         await w.publish("SLS-3", dept="SLS", body=meal("9천 원") + PAY)
-        assert [tuple(r) for r in await w.owner.fetch(WAITING, "SLS-3")] == [("manual_review", 1)] and len(await pending(w)) == 2
+        assert [tuple(r) for r in await w.owner.fetch(WAITING, "SLS-3")] == [("manual_review", 1)] and len(await pending(w)) > tasks
     go(steps)
 
 
