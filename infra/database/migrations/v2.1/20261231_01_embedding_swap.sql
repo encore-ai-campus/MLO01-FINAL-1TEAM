@@ -5,7 +5,11 @@
 -- that vectors are being rewritten. At any other time a changed vector would only move search results.
 -- p_kind: 'documents' = chunk and chunk_history (a version may move between them while the swap runs), 'laws' = law_chunk.
 -- Returns the number of chunks changed; the caller compares it with what it sent. The caller holds the document rows.
--- Release order: this increment, then PIPE. An older application is not affected. Safe to run twice.
+-- fn_stored_embedding_model() tells the API which model the stored vectors come from (the hash of its reference vectors) and whether they
+-- are being rewritten, so that a question is never compared with vectors of another model. rag_app may not read pipeline_checkpoint, and
+-- the function gives it neither the model's name nor the place of the backup. No row: the model was never changed.
+-- Release order: this increment, then PIPE and the API. An older application is not affected, and a newer API without the increment
+-- answers as before. Safe to run twice.
 -- Undo: proposals/v2.4/embedding-swap.rollback.sql, only while no swap is under way.
 
 DO $embedding_swap_contract$
@@ -57,3 +61,17 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.fn_swap_embeddings(TEXT, TEXT[], public.halfvec[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.fn_swap_embeddings(TEXT, TEXT[], public.halfvec[]) TO rag_pipeline;
+
+CREATE OR REPLACE FUNCTION public.fn_stored_embedding_model()
+RETURNS TABLE (reference_sha256 TEXT, in_progress BOOLEAN)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+    SELECT metadata_json->(metadata_json->>'current')->>'reference_sha256',
+           metadata_json->>'status' IN ('preparing', 'backed_up', 'reembedding', 'reembedded', 'restoring')
+      FROM public.pipeline_checkpoint WHERE pipeline_name = 'embedding-swap';
+$$;
+REVOKE ALL ON FUNCTION public.fn_stored_embedding_model() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.fn_stored_embedding_model() TO rag_app;

@@ -169,7 +169,7 @@ INCREMENTS = {
     "20261227_10_search_tuning": "SELECT to_regprocedure('public.fn_check_setting_search_tuning(jsonb)') IS NOT NULL",
     "20261228_01_quarter_kst": "SELECT prosrc LIKE '%Asia/Seoul%' FROM pg_proc WHERE oid = 'public.fn_ensure_next_quarter_partitions()'::regprocedure",
     "20261228_02_batch_checkpoint": "SELECT has_table_privilege('rag_batch', 'public.pipeline_checkpoint', 'INSERT, UPDATE')",
-    "20261231_01_embedding_swap": "SELECT to_regprocedure('public.fn_swap_embeddings(text, text[], public.halfvec[])') IS NOT NULL",
+    "20261231_01_embedding_swap": "SELECT to_regprocedure('public.fn_stored_embedding_model()') IS NOT NULL",
 }
 FORMATS = "20261226_01_upload_formats"
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)

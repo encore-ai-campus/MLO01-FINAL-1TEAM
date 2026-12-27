@@ -5,11 +5,21 @@ psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U post
 mig_file="infra/database/migrations/v2.1/20261231_01_embedding_swap.sql"
 undo_file="infra/database/proposals/v2.4/embedding-swap.rollback.sql"
 signature="public.fn_swap_embeddings(text,text[],public.halfvec[])"
+asked="public.fn_stored_embedding_model()"
 
 # 1. Only rag_pipeline may call it, it runs as its owner with a fixed search_path, and nobody gained UPDATE on a vector.
 test "$(psql_fixture -c "SELECT string_agg(r, ',' ORDER BY r) FROM unnest(ARRAY['rag_app', 'rag_batch', 'rag_pipeline']) AS r WHERE has_function_privilege(r, '$signature', 'EXECUTE')")" = rag_pipeline
 test "$(psql_fixture -c "SELECT prosecdef, proowner = (SELECT relowner FROM pg_class WHERE oid = 'public.chunk'::regclass), proconfig FROM pg_proc WHERE oid = '$signature'::regprocedure")" = 't|t|{"search_path=pg_catalog, pg_temp"}'
 test "$(psql_fixture -c "SELECT count(*) FROM unnest(ARRAY['chunk', 'chunk_history', 'law_chunk']) AS t, unnest(ARRAY['rag_app', 'rag_batch', 'rag_pipeline']) AS r WHERE has_column_privilege(r, 'public.' || t, 'embedding', 'UPDATE')")" = 0
+test "$(psql_fixture -c "SELECT string_agg(r, ',' ORDER BY r) FROM unnest(ARRAY['rag_app', 'rag_batch', 'rag_pipeline']) AS r WHERE has_function_privilege(r, '$asked', 'EXECUTE')")" = rag_app
+test "$(psql_fixture -c "SELECT prosecdef, provolatile, proconfig FROM pg_proc WHERE oid = '$asked'::regprocedure")" = 't|s|{"search_path=pg_catalog, pg_temp"}'
+test "$({
+    printf '%s\n' 'BEGIN;' 'SET LOCAL ROLE rag_app;' 'SELECT count(*) FROM public.fn_stored_embedding_model();' 'RESET ROLE;'
+    printf '%s\n' "INSERT INTO public.pipeline_checkpoint (pipeline_name, metadata_json) VALUES ('embedding-swap', '{\"status\": \"restoring\", \"current\": \"new\", \"old\": {\"reference_sha256\": \"a\"}, \"new\": {\"reference_sha256\": \"b\", \"name\": \"n\"}}');"
+    printf '%s\n' 'SET LOCAL ROLE rag_app;' 'SELECT * FROM public.fn_stored_embedding_model();' 'RESET ROLE;'
+    printf '%s\n' "UPDATE public.pipeline_checkpoint SET metadata_json = metadata_json || '{\"status\": \"closed\", \"current\": \"old\"}' WHERE pipeline_name = 'embedding-swap';"
+    printf '%s\n' 'SET LOCAL ROLE rag_app;' 'SELECT * FROM public.fn_stored_embedding_model();' 'ROLLBACK;'
+} | psql_fixture | paste -sd' ' -)" = '0 b|t a|f'
 
 # 2. It answers only while vectors are being rewritten, changes the vector and nothing else, and refuses uneven input.
 psql_fixture <<'SQL'
@@ -73,9 +83,9 @@ SQL
 test "$({
     printf '%s\n' 'BEGIN;' 'SET LOCAL ROLE rag_db_migrator;'
     cat "$undo_file"
-    printf '%s\n' "SELECT to_regprocedure('$signature') IS NULL;"
+    printf '%s\n' "SELECT to_regprocedure('$signature') IS NULL AND to_regprocedure('$asked') IS NULL;"
     cat "$mig_file" "$mig_file"
-    printf '%s\n' "SELECT has_function_privilege('rag_pipeline', '$signature', 'EXECUTE');" 'ROLLBACK;'
+    printf '%s\n' "SELECT has_function_privilege('rag_pipeline', '$signature', 'EXECUTE') AND has_function_privilege('rag_app', '$asked', 'EXECUTE');" 'ROLLBACK;'
 } | psql_fixture 2>/dev/null | paste -sd' ' -)" = 't t'
 
 # 4. A role that does not own the tables is refused before any change.
@@ -89,4 +99,4 @@ grep -F 'to be owned by the migration role' <<<"$output"
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261231_01 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261231_01 vectors change only during a swap and only the vector, rag_pipeline only, undo and apply twice, owner gate\n'
+printf 'PASS: 20261231_01 vectors change only during a swap and only the vector, rag_pipeline only, rag_app learns only which model is stored, undo and apply twice, owner gate\n'
