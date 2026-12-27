@@ -32,7 +32,7 @@ from rag_api.search import archive as archive_search, service as search_service
 from rag_api.settings import departments as api_departments
 from rag_pipeline import ingestion, main as pipeline_main
 from rag_pipeline.main import Config, create_app as pipeline_app
-from rag_shared import rate_limits as rate, tokenize
+from rag_shared import metrics, rate_limits as rate, tokenize
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.errors import ApiError
 from rag_shared.rate_settings import (
@@ -243,6 +243,8 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
                 app.state.llm = app.state.qa_departments = app.state.pool = None
                 return app
 
+            alerts = metrics.RATE_LIMIT_ALERTS.labels("document_daily")._value.get
+            alerted = alerts()
             app, other_app = api(first), api(second)
             pipe = app_state(pipeline_app(), pipeline)
             pipe.state.cfg = Config(db.dsn("rag_pipeline"), "raw")
@@ -310,7 +312,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
             assert all(r.subject_kind == "user" and r.reset_at.endswith("+09:00") for r in blocked)
             assert any(getattr(r, "event", None) == "rate_limit.repeated" for r in caplog.records)
             daily = [r for r in caplog.records if getattr(r, "event", None) == "rate_limit.document_daily"]
-            assert len(daily) == 1 and daily[0].api_path == "/api/v1/documents/{doc_id}"
+            assert len(daily) == 1 and daily[0].api_path == "/api/v1/documents/{doc_id}" and alerts() == alerted + 1
             log_line = JsonFormatter("test").format(blocked[0])
             assert str(FIN) not in log_line and "IT-FIN" not in log_line
 
@@ -329,7 +331,6 @@ def test_versioned_reload_is_shared_and_preserves_live_usage(tmp_path, monkeypat
             temporary.replace(path)
 
         install(initial)
-        monkeypatch.setattr(rate, "settings_path", lambda: path)
         monkeypatch.setattr(rate, "startup_settings", lambda: initial)
         monkeypatch.setattr(rate, "rate_key", lambda: KEY)
         async with isolated_db() as db, role_pool(db, "rag_app") as api, role_pool(db, "rag_pipeline") as pipe:
@@ -834,6 +835,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     current["rate"]["limits"]["manager"]["archive"] = {"minute": 1, "day": 10}
     original = yaml.safe_load(DEFAULT_PATH.read_text())
     original["version"] = 2
+    original["rate"]["enabled"] = False
     for feature in ("archive", "feedback"):
         del original["rate"]["features"][feature]
         for profile in ("employee", "manager"):
