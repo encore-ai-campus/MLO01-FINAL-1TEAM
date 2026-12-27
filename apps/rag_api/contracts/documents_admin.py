@@ -181,6 +181,12 @@ class SupersededRejection(BaseModel):
     superseded: Literal[True] = True
 
 
+class ArchivedRejection(BaseModel):
+    """판을 만든 분기의 감사가 장기 보관으로 옮겨져, 누가 왜 반려했는지 여기서는 알 수 없음."""
+    reason: None = None
+    archived: Literal[True] = True
+
+
 class AdminVersionItem(BaseModel):
     version_id: UUID
     doc_version: str
@@ -191,7 +197,7 @@ class AdminVersionItem(BaseModel):
     has_chunks: bool
     pii_purged: bool
     source_format: FormatName = Field(description="올린 파일의 형식. `md` 가 아니면 서버가 글로 바꾼 판")
-    rejection: VersionRejection | SupersededRejection | None = None
+    rejection: VersionRejection | SupersededRejection | ArchivedRejection | None = None
 
 
 class RestoreJobSummary(BaseModel):
