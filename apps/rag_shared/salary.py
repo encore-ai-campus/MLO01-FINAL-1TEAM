@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterable
 
 from rag_shared.person_names import names_a_person
+from rag_shared.salary_table import salary_table_spans
 
 _SALARY_WORDS = re.compile("급여|연봉|월급|기본급|상여")
 _HONORIFIC = re.compile(r"[가-힣A-Za-z]\s?(?:씨|님)(?:(?![가-힣])|(?=[의은는이가을를께도와과]))|사번")  # 뒤에 조사는 됨, "씨앗"은 아님
@@ -19,7 +20,18 @@ def _has_person(unit: str) -> bool:
     return _HONORIFIC.search(unit) is not None or names_a_person(unit)
 
 
-def salary_spans(text: str) -> Iterable[tuple[int, int]]:
+def salary_spans(text: str) -> list[tuple[int, int]]:
+    """특정 사람의 급여 금액의 위치. 두 규칙(문장 · 표)이 함께 잡은 자리는 하나로 합쳐 앞에서부터."""
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted((*_sentence_spans(text), *salary_table_spans(text))):
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _sentence_spans(text: str) -> Iterable[tuple[int, int]]:
     """한 문장(표는 한 행)에 급여 단어·사람을 가리키는 말이 함께 있으면 금액의 위치를 찾음."""
     offset = 0
     for line in text.split("\n"):
