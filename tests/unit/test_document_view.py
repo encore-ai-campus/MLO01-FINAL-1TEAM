@@ -2,7 +2,7 @@
 from typing import get_args
 
 import pytest
-from permission_table import DOCUMENTS, NOTHING, VIEW, WHAT, opened, requester
+from permission_table import DOCUMENTS, VIEW, WHAT, does, opened, requester
 
 from readers import default_reader, sees
 from rag_shared.policy.document_view import can_view, can_view_version, not_view_sql, view_sql
@@ -18,21 +18,21 @@ def a_doc(level: str, depts: list[str], doc_type: str | None = "official_policy"
 
 @pytest.mark.parametrize("who", VIEW)
 def test_who_views_which_document(who):
-    v = default_reader(requester(who)).view
+    v = default_reader(requester(who)).reads
     assert {cell for cell, (_, depts, level) in DOCUMENTS.items() if can_view(v, a_doc(level, depts))} == opened(VIEW[who])
 
 
 @pytest.mark.parametrize("who", VIEW)
 def test_an_older_version_is_judged_by_its_own_header(who):
     """문서가 지금 C급이어도 A급이던 판은 A급으로 봄."""
-    v = default_reader(requester(who)).view
+    v = default_reader(requester(who)).reads
     assert {cell for cell, (_, depts, level) in DOCUMENTS.items()
             if can_view_version(v, {"security_level": level, "allowed_depts": depts}, "C")} == opened(VIEW[who])
 
 
 @pytest.mark.parametrize("meta", [{}, {"security_level": "C"}, {"security_level": "C", "allowed_depts": "ALL_EMP"}, {"allowed_depts": ["ALL_EMP", 3]}])
 def test_an_unreadable_header_is_closed_but_to_whoever_sees_every_document(meta):
-    assert [who for who in VIEW if can_view_version(default_reader(requester(who)).view, meta, "C")] == ["전사 관리자"]
+    assert [who for who in VIEW if can_view_version(default_reader(requester(who)).reads, meta, "C")] == ["전사 관리자"]
 
 
 def test_a_header_without_a_grade_takes_the_documents_grade():
@@ -79,7 +79,7 @@ def test_what_each_role_does_by_default(who, actions, rows):
     g = granted(default_reader(requester(who)), policy.rules)
     for action in map(Action, actions):
         docs = {cell: {"dept_owner": owner, "allowed_depts": depts, "security_level": level, "doc_type": "ojt_guide"} for cell, (owner, depts, level) in DOCUMENTS.items()}
-        assert {cell for cell, doc in docs.items() if decide(g, action, doc, doc).allowed} == opened(rows.get(who, NOTHING)), action
+        assert {cell for cell, doc in docs.items() if decide(g, action, doc, doc).allowed} == opened(does(rows, who)), action
 
 
 @pytest.mark.parametrize("level, reason", [("A", "grade_a_denied"), ("B", "dept_forbidden")])

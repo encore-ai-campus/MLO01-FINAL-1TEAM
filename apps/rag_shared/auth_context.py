@@ -34,6 +34,7 @@ class AuthContext(BaseModel):
     status: Literal["PENDING", "REVISION_REQ", "REJECTED", "ACTIVE"] | None = None  # INACTIVE 는 인증 모듈과 `account_state.refuse_closed` 에서 막힘
     dept_code: str | None = None         # users.dept_code
     extra_depts: list[str] = []          # users.extra_depts (겸직)
+    granted_depts: list[str] = []        # 지금 한시로 열린 부서. 인증 모듈이 아니라 `resolve_auth_context` 가 채움. B급까지의 읽기에만 들음(`document_view.Reader.reads`)
     role: RoleKey | None = None
     active_pack: str                     # system_setting('active_packs') 스냅샷에서 읽음
     snapshot_at: datetime                # 판정에 쓴 스냅샷 시각 (감사용)
@@ -77,7 +78,7 @@ async def get_auth_context(request: Request) -> AuthContext:
 async def resolve_auth_context(request: Request, resolver: AuthResolver) -> AuthContext:
     """APP의 현재 활성 팩에 대해 인증 제공자가 반환한 컨텍스트를 검증합니다. 503 은 늘 원인(from)과 함께 올려
     api_error 처리기가 응답과 같은 trace_id 로 로그 한 줄을 남기게 합니다(검사에 막히면 값 없는 고정 문구).
-    승인된 사람은 계정의 지금 상태를 DB 에서 다시 읽어, 꺼졌거나 이용 종료일이 지났으면 여기서 막습니다(`account_state`)."""
+    승인된 사람은 계정의 지금 상태를 DB 에서 다시 읽어, 꺼졌거나 이용 종료일이 지났으면 여기서 막고, 한시로 열린 부서를 채웁니다(`account_state`)."""
     def unavailable() -> ApiError:
         return ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
 
@@ -102,6 +103,8 @@ async def resolve_auth_context(request: Request, resolver: AuthResolver) -> Auth
 
     if ctx.active_pack != pack:
         raise unavailable() from CheckFailed("인증 제공자 응답의 팩이 활성 팩과 다름")
+    if ctx.granted_depts:
+        raise unavailable() from CheckFailed("서버가 채우는 granted_depts 가 인증 제공자 응답에 있음")
     if ctx.principal_type == "user":
         if ctx.user_id is None or ctx.status is None or (ctx.status == "ACTIVE" and ctx.role is None):
             raise unavailable() from CheckFailed("사용자 응답에 user_id · status · (승인 계정의) role 이 빠짐")
@@ -110,12 +113,12 @@ async def resolve_auth_context(request: Request, resolver: AuthResolver) -> Auth
     elif any(value is not None for value in (ctx.user_id, ctx.status, ctx.role, ctx.dept_code)) or ctx.extra_depts:
         raise unavailable() from CheckFailed("사용자가 아닌 응답에 사용자 값이 있음")
     try:
-        await refuse_closed(request, ctx)
+        granted = await refuse_closed(request, ctx)
     except ApiError:
         raise
     except Exception as exc:  # 계정을 확인하지 못하면 열지 않음
         raise unavailable() from exc
-    return ctx
+    return ctx.model_copy(update={"granted_depts": granted})
 
 
 def install_auth_resolver(app: FastAPI, resolver: AuthResolver) -> None:

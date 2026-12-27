@@ -435,13 +435,13 @@ class KnowledgeEngine:
         return await self._visible(access_filter(who, active_packs(who.ctx, False), today, doc_ids=list(dict.fromkeys(doc_ids)), gate=gate))
 
     async def watch(self, who: Reader, *, today: date, gate: Gate) -> Callable[[list[str]], Awaitable[list[str]]]:
-        """요청 처음에 부름. 돌려준 함수는 `visible_doc_ids` 를 요청 도중에 다시 보되, 요청자의 계정이 그사이 중지됐거나 역할 · 부서가 바뀌었으면 빈 값.
+        """요청 처음에 부름. 돌려준 함수는 `visible_doc_ids` 를 요청 도중에 다시 보되, 요청자의 계정이 그사이 중지됐거나 역할 · 부서가 바뀌었거나 한시로 열린 부서가 닫혔으면 빈 값.
         계정 줄이 처음부터 없으면(비로그인 · 시스템 토큰 · 평가, 계정이 다른 곳에 있음) 문서만 봄."""
         account = await self.store.account(who.ctx.user_id) if who.ctx.user_id else None
 
         async def still_visible(doc_ids: list[str]) -> list[str]:
             flt = access_filter(who, active_packs(who.ctx, False), today, doc_ids=list(dict.fromkeys(doc_ids)), gate=gate)
-            return await self._visible(replace(flt, account=account))
+            return await self._visible(replace(flt, account=account and replace(account, granted_depts=tuple(who.ctx.granted_depts))))
         return still_visible
 
     async def _visible(self, flt: AccessFilter) -> list[str]:

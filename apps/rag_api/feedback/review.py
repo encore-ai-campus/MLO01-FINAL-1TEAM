@@ -204,7 +204,7 @@ async def judge_citations(conn, who: Reader, rows, at: datetime) -> dict:
                        feedback_ids=[row["feedback_id"] for row in rows], created_ats=[row["created_at"] for row in rows])
     judged = defaultdict(dict)
     for row in await conn.fetch(sql, *args):
-        judged[row["created_at"], row["feedback_id"]][row["cited_version_id"]] = (row, judge(row, who.view))
+        judged[row["created_at"], row["feedback_id"]][row["cited_version_id"]] = (row, judge(row, who.reads))
     return judged
 
 

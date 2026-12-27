@@ -2,6 +2,7 @@
 
 글자가 아니라 코드 구조를 읽는다. 다음을 찾고, 볼 수 있는지를 정하는 것이 아니면 까닭을 적는다.
 - 요청자의 겸직 부서(`.extra_depts`)를 읽음: 자기 부서를 모두 모으는 자리는 여기뿐이어야 함.
+- 한시로 열린 부서(`.granted_depts` · `.reads` · `.lent`)를 읽음: 읽기에만 듣는 것이라 관리 · 검수 · 올리기가 쓰면 그 부서의 관리가 열림.
 - 요청자의 부서나 문서의 열람 부서(담은 이름 포함)를 견주거나 집합으로 겹침.
 - 볼 수 있는 범위를 요청의 규칙(`request_reader`) 밖에서 만들거나 넓힘: `document_view` 의 `viewer` · `reader` · `Viewer` · `EVERY_DEPT` · `Group` 을 가져옴(모듈째, 그리고 다른 `rag_` 모듈이
   다시 내보낸 것도 이름만 보고),
@@ -29,8 +30,13 @@ SAME = "두 열람 값이 같은지. 요청자를 보지 않음"
 GUARD = "DB 의 제약이 이 글 그대로인지. 문서를 보지 않음"
 REAL = "부서 표에 있는 코드인지. 요청자를 보지 않음"
 TYPE = "넘겨받은 범위의 형 표기. 만들지 않음"
+READS = "읽기의 자리: 한시로 열린 부서까지(23차 121줄). 관리 · 검수 · 올리기는 `who.view`"
 SCREEN = "사전 화면에서 관리 목록을 지나가는 사람(시스템 관리자)과 자기가 낸 변경 요청 목록: 출처 문서의 A급만 가림(22차 82줄). 그 밖의 사람은 `who.view` 그대로"
 ALLOWED = {
+    ("rag_shared/auth_context.py", ".granted_depts"): "인증 제공자가 채워 보내면 막음. 문서를 보지 않음",
+    ("rag_api/knowledge_engine/engine.py", ".granted_depts"): "답을 만드는 사이에 닫혔는지 견줄 값을 넘김",
+    ("rag_api/knowledge_engine/acl.py", ".granted_depts"): "답을 만드는 사이에 닫혔는지. 문서와 견주지 않음",
+    **dict.fromkeys((("rag_api/" + name, ".reads") for name in ("knowledge_engine/acl.py", "documents/service.py", "search/archive.py", "feedback/service.py", "feedback/review.py")), READS),
     ("rag_api/settings/ontology_candidates.py", ".every_dept"): "모든 부서를 보는 사람에게는 LLM 후보를 뽑은 때의 값을 묻지 않음. 문서를 볼 수 있는지는 `view_sql` 이 따로 봄",
     ("rag_api/auth/account_operations.py", "'\\x00' in data.dept_code"): SHAPE,
     ("rag_shared/source_header.py", 'k not in form'): SHAPE,
@@ -88,7 +94,7 @@ SQL = re.compile(rf"allowed_depts{CAST}\s*\)*{CAST}\s*(?:&&|@>|<@)[^A-Z]{{0,20}}
                  rf"|\S+\s*(?:=|<>|!=)\s*(?:ANY|ALL|SOME)\s*\(+\s*[\w.$]*allowed_depts{CAST}\s*\)|(?:unnest|array_positions?)\s*\(+\s*[\w.$]*allowed_depts", re.I)
 
 KINDS = re.compile(rf"doc_type{CAST}\s*\)*{CAST}\s*(?:(?:=|<>|!=)\s*(?:ANY|ALL|SOME)|(?:NOT\s+)?IN)\b", re.I)
-MODULE, MAKES, RANGE = "document_view", {"viewer", "reader", "Viewer", "EVERY_DEPT", "Group", "*"}, {"any_dept", "any_type", "among", "every_dept", "groups", "grade_a"}
+MODULE, MAKES, RANGE = "document_view", {"viewer", "reader", "Viewer", "EVERY_DEPT", "Group", "*"}, {"any_dept", "any_type", "among", "every_dept", "groups", "grade_a", "granted_depts", "reads", "lent"}
 
 
 def _may_hand_on(n: ast.ImportFrom) -> bool:
@@ -231,6 +237,7 @@ def test_asking_or_passing_the_values_on_is_not_a_check(body):
     "from rag_shared.policy.document_view import *", "from .document_view import viewer", "from rag_shared.policy.document_view import EVERY_DEPT",
     "def f(who):\n    return view_sql(who.view.any_dept())", "def f(who, doc):\n    return can_view(who.view.any_type(), doc)", "widen = Viewer.any_dept",
     "def f(who, doc):\n    return any(doc['doc_type'] in (g.doc_types or ()) for g in who.view.groups)", "def f(who, depts):\n    return replace(who.view, grade_a=depts)",
+    "def f(who, doc):\n    return can_view(who.reads, doc)", "def f(v):\n    return v.lent", "def f(ctx):\n    return list(ctx.granted_depts)",
     "def f():\n    return 'SELECT 1 FROM document d WHERE d.doc_type = ANY($1)'", "def f():\n    return 'WHERE (d.doc_type)::text <> ALL($1)'", "def f():\n    return 'WHERE d.doc_type NOT IN ($1)'",
 ])
 def test_a_range_made_or_widened_outside_the_request_is_caught(source):

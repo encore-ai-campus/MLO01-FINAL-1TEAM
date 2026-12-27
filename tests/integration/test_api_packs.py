@@ -39,7 +39,7 @@ def assert_error(response, status, code):
     ("missing_status", 503, "SERVICE_UNAVAILABLE"),
 ])
 def test_pack_list_auth_stops_before_select(monkeypatch, actor, status, code):
-    monkeypatch.setattr(account_state, "read_account", AsyncMock(return_value={"approved": True, "expired": False}))
+    monkeypatch.setattr(account_state, "read_account", AsyncMock(return_value={"approved": True, "expired": False, "granted_depts": []}))
     contexts = {
         "system": AuthContext(principal_type="system", active_pack="it_service", snapshot_at=NOW),
         "pending": user(role=None, status="PENDING"),
