@@ -384,21 +384,26 @@ def test_who_says_it_is_written_with_the_mark(company, monkeypatch):
     company(check)
 
 
-def test_what_the_purge_marked_is_left_behind_and_never_called_back(company, caplog):
+def test_what_the_purge_marked_is_left_behind_and_never_called_back(company, caplog, capsys):
     """판이 되지 않은 접수에는 폐기한 판의 표시가 없음. 폐기의 기록으로 앎."""
     async def check(c: Company):
         owner, folder = c.db.owner, {"original": c.folders["original"]}
-        oldest = build_original_store(c.cfg).versions(DOC)[-1]
-        await owner.execute("UPDATE document_intake SET original_gone_at = now() WHERE object_version_id = $1", oldest)
+        *_, second, oldest = build_original_store(c.cfg).versions(DOC)
+        await owner.execute("UPDATE document_intake SET original_gone_at = now() WHERE object_version_id = ANY($1)", [oldest, second])
         with pytest.raises(MoveError, match=f"gone --found {DOC} --by"):
             await c.move(c.cfg, folder)
         await owner.execute("INSERT INTO offboarding_purge (user_id, deactivated_at, reason, removed_originals)"
-                            " SELECT $1, now(), 'x', array_agg(intake_id) FROM document_intake WHERE object_version_id = $2", HR, oldest)
-        with pytest.raises(MoveError, match="지운 원본이라 되돌리지 않습니다"):
+                            " SELECT $1, now(), 'x', array_agg(intake_id) FROM document_intake WHERE object_version_id = ANY($2)", HR, [oldest, second])
+        with pytest.raises(MoveError, match="지운 원본이라 되돌리지 않습니다") as refused:
             await c.gone(DOC, found=True)
+        assert all(f"{DOC} {version_id}" in str(refused.value) for version_id in (oldest, second))
         caplog.clear()
-        assert await c.move(c.cfg, folder) == {"original": 6} and await c.marked() == [oldest] and await owner.fetch(MARKS) == []
-        assert [r.args[1] for r in caplog.records if getattr(r, "event", "") == "store_move.purged_left"] == [1]
+        capsys.readouterr()
+        assert await c.move(c.cfg, folder) == {"original": 5} and await c.marked() == sorted([oldest, second]) and await owner.fetch(MARKS) == []
+        [told] = [r for r in caplog.records if getattr(r, "event", "") == "store_move.purged_left"]
+        assert told.args[1] == 2 and oldest not in told.getMessage() and second not in told.getMessage()  # 운영 로그에는 수와 예 하나
+        shown = capsys.readouterr().err  # 부른 사람에게는 모두
+        assert all(f"{DOC} {version_id}" in shown for version_id in (oldest, second))
     company(check)
 
 

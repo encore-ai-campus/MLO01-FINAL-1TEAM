@@ -11,7 +11,8 @@ from test_offboarding_review import A, ASK, B, removed, state, untouched
 
 from rag_pipeline.jobs import job_lock, offboarding
 from rag_pipeline.reservation_locks import RECONCILE_LOCK
-from rag_pipeline.storage import OriginalStore
+from rag_pipeline.offboarding.places import CannotPurge, Places
+from rag_pipeline.storage import OriginalStore, S3Storage, StorageAccessError, StorageTransientError
 from rag_pipeline.store_gone import MoveError
 from rag_pipeline.store_move import check_recent_originals
 
@@ -245,8 +246,10 @@ def test_an_original_that_comes_back_is_looked_at_again(scene, what, stopped):
             with pytest.raises(MoveError, match="새벽 작업이 도는 중"):
                 await k.gone(doc_id, found=True)
         if what == "purged_intake_without_a_version":  # 폐기로 지운 것은 되돌리지 않음
-            with pytest.raises(MoveError, match="지운 원본이라 되돌리지 않습니다"):
+            with pytest.raises(MoveError, match=f"지운 원본이라 되돌리지 않습니다: {doc_id} {intake['object_version_id']}. 다시 넣은 파일은 저장소에서 지웁니다"):
                 await k.gone(doc_id, found=True)
+            listed = [tuple(row) for row in await k.owner.fetch(k.guide("잃은 원본"))]  # 운영 글: 백업에서 되살린 뒤 다시 지울 것
+            assert listed == sorted((doc_id, i["object_version_id"]) for i in await k.intakes(doc_id))
             return
         if stopped:
             await k.setting(reasons=["퇴사"])
@@ -258,4 +261,102 @@ def test_an_original_that_comes_back_is_looked_at_again(scene, what, stopped):
         assert await k.purge() == (0, 1, 0) and await state(k) == "done"
         assert k.original(doc_id, intake["object_version_id"]) is None and (await k.intakes(doc_id))[-1]["original_gone_at"]
         assert await k.purge() == (0, 0, 0)
+    scene(go)
+
+
+# --- 마지막 재검토: 다시 볼 것(left_ids)은 지우기 시작한 것이 아님 -------------------------------------------------------------
+LEE = "lee@example.com"
+
+
+async def another_leaves(k: Scene, user: UUID = A, email: str = LEE, number: str = "E77777") -> None:
+    await k.person(user, email=email, number=number, login=number.lower())
+    await k.account_event(31, user=user)
+
+
+@pytest.mark.parametrize("then", ["no_answer_once", "unsure_address_of_another", "address_of_another"])
+def test_an_original_kept_for_a_person_who_came_back_goes_only_for_another_persons_value(scene, monkeypatch, then):
+    async def go(k: Scene):
+        extra = {"no_answer_once": "", "unsure_address_of_another": f"\nTel. {LEE} 이다.\n", "address_of_another": f"\n문의: {LEE}\n"}[then]
+        await k.publish("IT-FIN-801", ASK + extra)
+        await k.leaves()
+        keep, k.remover = k.remover, None  # 글만 가려진 채
+        assert await k.purge() == (1, 0, 1)
+        k.remover = keep
+        await k.owner.execute("UPDATE user_account SET status = 'active' WHERE user_id = $1", LEAVER)
+        await another_leaves(k)
+        assert await k.purge() == (0, 0, 0) and await original_is_there(k, "IT-FIN-801")
+        await k.owner.execute(k.guide("멈춘 사람", user_id=LEAVER))  # 원본은 그대로 두기로 함
+        if then == "no_answer_once":
+            await another_leaves(k, B, "park@example.com", "E88888")  # 처음부터 훑는 밤
+
+            def down(*args):
+                raise StorageTransientError("down")
+            with monkeypatch.context() as patched:
+                patched.setattr(k.originals, "read", down)
+                assert await k.purge() == (1, 0, 1)
+        goes = then == "address_of_another"
+        assert await k.purge() == (0, int(goes), 0)
+        for _ in range(2):
+            assert await original_is_there(k, "IT-FIN-801") is not goes
+            assert await state(k, A) == ("open" if then == "unsure_address_of_another" else "done")
+            assert await k.purge() == (0, 0, 0)
+    scene(go)
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["already_marked", "never_begun"])
+def test_only_an_original_already_marked_goes_without_being_read(scene, monkeypatch, caplog, marked):
+    """지우려고 표시한 것은 읽을 수 없어도 이어서 지움. 열쇠가 없어 시작하지 못한 것은 다시 읽어야 함."""
+    async def go(k: Scene):
+        await k.publish("IT-FIN-801", ASK)
+        await k.leaves()
+
+        class Denied(S3Storage):
+            def delete(self, versions):
+                raise StorageAccessError("denied")
+        keep, k.remover = k.remover, Denied(k.s.s3, k.s.raw) if marked else None
+        assert await k.purge() == (1, 0, 1) and bool((await k.record())["removed_originals"]) is marked
+        k.remover = keep
+
+        async def unreadable(*args):
+            raise CannotPurge("DATA:BROKEN")
+        with monkeypatch.context() as patched:
+            patched.setattr(Places, "_original_text", unreadable)
+            caplog.clear()
+            assert await k.purge() == (0, int(marked), 0) and await original_is_there(k, "IT-FIN-801") is not marked
+            assert [r.code for r in events(caplog, "offboarding.left")] == ([] if marked else ["DATA:BROKEN"])
+        assert await k.purge() == (0, int(not marked), 0) and await removed(k, "IT-FIN-801") and await state(k) == "done"
+    scene(go)
+
+
+def test_passing_an_unsure_address_does_not_forget_what_was_begun_for_another(scene):
+    async def go(k: Scene):
+        await k.publish("IT-FIN-801", f"{TEL}\n## 제2조 (문의)\n{LEE} 에 묻는다.\n")
+        await k.leaves()
+        assert await k.purge() == (0, 0, 0) and await state(k) == "open"
+        await k.owner.execute("UPDATE document_version SET created_at = created_at - interval '9 days'")
+        await another_leaves(k)
+        keep, k.remover = k.remover, None
+        assert await k.purge() == (1, 0, 1)
+        k.remover = keep
+        await k.owner.execute(k.guide("넘기기", raw_id=(await k.current("IT-FIN-801"))["version_id"]))
+        assert await k.purge() == (0, 1, 0) and not await original_is_there(k, "IT-FIN-801")
+        assert await state(k) == await state(k, A) == "done"
+    scene(go)
+
+
+def test_a_document_nobody_began_is_not_held_for_a_person_who_came_back(scene, monkeypatch, caplog):
+    async def go(k: Scene):
+        await k.publish("IT-FIN-801", f"## 제1조 (문의)\n{LEE} 에 묻는다.\n")
+        await k.leaves()
+        await another_leaves(k)
+
+        def down(*args):
+            raise StorageTransientError("down")
+        with monkeypatch.context() as patched:  # 누구의 것인지 몰라 모두의 다시 볼 것에 오름
+            patched.setattr(k.originals, "find", down)
+            assert (await k.purge())[0] == 1
+        await k.owner.execute("UPDATE user_account SET status = 'active' WHERE user_id = $1", LEAVER)
+        caplog.clear()
+        assert await k.purge() == (0, 1, 0) and not await original_is_there(k, "IT-FIN-801") and not events(caplog, "offboarding.paused")
+        assert await state(k, A) == "done"
     scene(go)

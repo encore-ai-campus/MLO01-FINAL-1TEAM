@@ -15,6 +15,7 @@ import logging
 import sys
 from argparse import ArgumentParser
 from collections.abc import Iterator, Mapping, Sequence, Set
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from itertools import groupby
@@ -172,6 +173,7 @@ async def _purged_originals(conn, source: Storage, target: Storage) -> Set[tuple
         if left:
             log.warning("없다고 적은 원본이 %s 에 %d개 남아 있음(예: %s). 옮기지 않음. 퇴사자 폐기로 지울 것이면 사람이 지우고, 다시 찾은 것이면"
                         " store_move gone --found 뒤에 다시 옮김", storage.url, len(left), left[0][0], extra={"event": "store_move.purged_left"})
+            print(f"{storage.url} 에 남아 있는, 없다고 적은 원본: " + ", ".join(f"{purged[name]} {name[1]}" for name in left), file=sys.stderr)
     return set(purged)
 
 
@@ -302,12 +304,9 @@ def _place(text: str) -> tuple[str, str]:
 
 
 async def _mark(conn, cfg: Config, documents: Sequence[str], mark: Mark) -> int:
-    store = build_original_store(cfg)
-    try:
+    with closing(build_original_store(cfg)) as store:
         for doc_id, version_id in await mark_gone(conn, store, documents, mark):
             print(f"{doc_id} {version_id}: 원본이 {'다시 있음' if mark.found else '없음'}")
-    finally:
-        store.close()
     return 0
 
 

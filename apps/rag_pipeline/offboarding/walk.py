@@ -48,6 +48,7 @@ class Person:
     left: set[UUID] = field(default_factory=set)  # 끝내지 못해 다음에 다시 볼 것
     checked: frozenset[UUID] = frozenset()  # 남의 이메일이라고 사람이 확인한 것
     docs: set[str] = field(default_factory=set)  # 이 사람 때문에 지운 문서
+    removed: frozenset[UUID] = frozenset()  # 이 사람 때문에 원본을 지운(지우려고 표시한) 접수
     picked_at: datetime | None = None  # 사람이 짚은 때. 그 앞에 만든 것은 세지 않음
 
     def counts(self, created_at: datetime) -> bool:
@@ -151,11 +152,12 @@ class Run:
         if time.monotonic() >= self.deadline:
             log.info("시간이 다 되어 다음 실행이 이어서 함", extra={"event": "job.partial"})
             raise OutOfTime
+        begun = [user for user, person in self.people.items() if item.intake_id in person.removed]
         try:
-            look = await self.places.look(item, bool(self._waiting_for(item)))
+            look = await self.places.look(item, bool(begun))
         except (CannotPurge, StorageError, ValueError, OSError, asyncpg.PostgresError) as e:
             return self._failed(item, e, self.people)  # 누구의 값이 있는지 모름
-        users = self._waiting_for(item) if look.unfinished else self._with(look.values)
+        users = list(dict.fromkeys([*(begun if look.unfinished else ()), *self._with(look.values)]))
         try:
             await self._purge(item, look, users)
         except (CannotPurge, VersionMoved, StorageError, ValueError, OSError, asyncpg.PostgresError) as e:

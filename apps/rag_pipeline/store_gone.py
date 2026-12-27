@@ -117,7 +117,7 @@ async def _come_back(conn, originals: Sequence[tuple[str, str]]) -> None:
     if not await look_again(conn, originals):
         raise MoveError("새벽 작업이 도는 중입니다. 끝난 뒤에 다시 부릅니다")
     if removed := sorted(set(originals) & await purged_originals(conn)):
-        raise MoveError(f"{' '.join(removed[0])}: 지운 원본이라 되돌리지 않습니다")
+        raise MoveError(f"지운 원본이라 되돌리지 않습니다: {', '.join(map(' '.join, removed))}. 다시 넣은 파일은 저장소에서 지웁니다")
 
 
 async def _check_found(store: OriginalStore, doc_id: str, rows: Sequence[Mapping]) -> None:

@@ -1,7 +1,7 @@
 """퇴사자 폐기: 판(또는 판이 되지 않은 접수) 하나의 세 곳 — DB 의 글, 옛 조각 JSON, 원본 — 을 따로 보고, 한 곳에라도 값이 있으면 셋을 모두 처리.
 
-올릴 때 이미 가리거나 뺀 글이 있어 DB 에는 없고 원본에만 있는 것이 흔함. 차례는 DB → JSON → 원본이고, 끊기면 다음 실행이 폐기한 판의 남은 것을
-읽지 않고 지움. 원본은 지우기 앞에 `document_intake.original_gone_at` 을 찍음: 지운 뒤에 찍다 끊기면 그 문서의 다음 업로드가 건너뛰어짐.
+올릴 때 이미 가리거나 뺀 글이 있어 DB 에는 없고 원본에만 있는 것이 흔함. 차례는 DB → JSON → 원본이고, 끊기면 다음 실행이 남은 것을 다시 읽고
+이어서 지움. 원본은 지우기 앞에 `document_intake.original_gone_at` 을 찍고, 그렇게 표시한 것은 읽지 않고 지움: 지운 뒤에 찍다 끊기면 그 문서의 다음 업로드가 건너뛰어짐.
 """
 import asyncio
 import json
@@ -49,7 +49,7 @@ class Look:
     original: bool  # 원본이 있음
     texts: list[str | None] = field(repr=False)
     values: frozenset[str] = field(repr=False)  # 세 곳에 있는 값
-    unfinished: bool = False  # 지우다 만 것
+    unfinished: bool = False  # 지우려고 표시한 원본이 남음
 
 
 @dataclass
@@ -67,15 +67,14 @@ class Places:
     removed: set[UUID] = field(default_factory=set)  # 폐기가 원본을 지운 접수
     partly_read: int = 0  # 읽지 못한 글이 있는 원본의 수
 
-    async def look(self, item: Item, mine: bool) -> Look:
-        """`mine` 은 대상 계정이 끝내지 못하고 남긴 것. 그런 판이 이미 폐기됐으면 남은 원본 · 보관본은 읽지 않아도 지울 것."""
+    async def look(self, item: Item, begun: bool) -> Look:
+        """`begun` 은 대상 계정 때문에 원본을 지우려고 이미 표시한 것(`removed_originals`). 그 원본만 읽지 않아도 지울 것이고,
+        나머지는 읽어서 지금 대상인 사람의 값이 있을 때만: 다시 볼 것(`left_ids`)에는 못 읽은 것과 모르는 이메일도 있음."""
         kept = await self._archived(item)
         original = await self._has_original(item)
-        texts = await self._database_texts(item)
-        begun, remains = mine and item.redacted, bool(kept) or original
-        if begun and remains:
-            return Look(kept, original, texts, frozenset(), unfinished=True)
-        texts += _archived_texts(kept)
+        texts = [*await self._database_texts(item), *_archived_texts(kept)]
+        if begun and original:
+            return Look(kept, original, texts, frozenset(self.finder.values(*texts)), unfinished=True)
         if original:
             texts.append(await self._readable(item, here=self.finder.found(*texts)))
         return Look(kept, original, texts, frozenset(self.finder.values(*texts)))

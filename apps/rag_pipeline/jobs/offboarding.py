@@ -166,15 +166,15 @@ async def _without_shared_mailboxes(conn, order: _Order, chosen: Chosen, documen
 
 
 async def _paused(conn, order: _Order, targets: Targets) -> set[UUID]:
-    """멈춘 사람이 끝내지 못하고 남긴 것. 다른 사람의 밤이 건드리지 않고, 밤마다 알림."""
+    """멈춘 사람이 지우다 만 것(폐기한 판이거나 원본에 표시가 찍힘). 다른 사람의 밤이 건드리지 않고, 밤마다 알림."""
     rows = [row for row in await conn.fetch(accounts.RECORDS_SQL) if row["user_id"] not in targets.leaves]
     if order.picked:  # 이번에 보지 않을 뿐 멈추지 않은 사람은 뺌
         rows = [row for row in rows if row["state"] not in (accounts.OPEN, accounts.DONE)]
-    left = {item for row in rows for item in row["left_ids"]}
+    left = [item for item in await items_again(conn, {item for row in rows for item in row["left_ids"]}) if item.redacted or item.marked]
     if left:
-        docs = sorted({item.doc_id for item in await items_again(conn, left)})
+        docs = sorted({item.doc_id for item in left})
         log.warning("멈춘 계정 때문에 지우다 만 문서 %d건을 그대로 둠: %s", len(docs), ", ".join(docs[:20]), extra={"event": "offboarding.paused"})
-    return left
+    return {item.item_id for item in left}
 
 
 async def _open_places(conn, order: _Order, targets: Targets, values: Values) -> Places:
@@ -251,6 +251,7 @@ def _person(row: Mapping | None, found: Mapping[str, str], leave: Leave) -> Pers
     person = Person(frozenset(found.values()), picked_at=leave.at if leave.by_hand else None)
     if row is not None:
         person.left, person.checked, person.docs = set(row["left_ids"]), frozenset(row["checked_ids"]), set(row["purged_docs"])
+        person.removed = frozenset(row["removed_originals"])
     return person
 
 

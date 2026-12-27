@@ -28,11 +28,11 @@ python -m rag_pipeline.jobs purge_offboarded --account <지울 계정의 user_id
 ### 넘기기: 남의 이메일이라고 확인한 문서
 
 ```sql
-UPDATE offboarding_purge SET checked_ids = array_append(checked_ids, '<raw_id>'), left_ids = array_remove(left_ids, '<raw_id>')
+UPDATE offboarding_purge SET checked_ids = array_append(checked_ids, '<raw_id>')
 WHERE '<raw_id>' = ANY(left_ids);
 ```
 
-그 판에서 지금 대상인 사람들에게만 듣습니다. 뒤에 다른 사람이 퇴사해 같은 판이 다시 걸리면 다시 알립니다.
+다음 밤에 다시 보고 알림이 그칩니다. `left_ids` 에서 손으로 빼지 않습니다: 그 문서를 다른 사람 때문에 지우던 중이면 남은 원본을 잊습니다. 그 판에서 지금 대상인 사람들에게만 듣습니다. 뒤에 다른 사람이 퇴사해 같은 판이 다시 걸리면 다시 알립니다.
 
 ### 잃은 원본: 되찾을 수 없다고 확인한 문서
 
@@ -42,7 +42,14 @@ SQL 이 아니라 명령입니다. 저장소에 정말 없는 판만 적고, 모
 python -m rag_pipeline.store_move gone <문서 번호> --by <적는 사람의 user_id>
 ```
 
-그 뒤로 폐기는 그 원본을 없는 것으로 보고 지나갑니다. DB 의 글에 값이 있으면 글은 가립니다. 나중에 찾아 `gone --found` 로 되돌리면 다음 폐기가 그 원본을 다시 읽고, 퇴사자의 값이 있으면 지웁니다. 폐기로 지운 원본은 되돌리지 않습니다.
+그 뒤로 폐기는 그 원본을 없는 것으로 보고 지나갑니다. DB 의 글에 값이 있으면 글은 가립니다. 나중에 찾아 `gone --found` 로 되돌리면 다음 폐기가 그 원본을 다시 읽고, 퇴사자의 값이 있으면 지웁니다. 폐기로 지운 원본은 되돌리지 않고, 명령이 알려 준 문서와 판 ID 의 파일을 저장소에서 지워야 합니다.
+
+**버킷이나 폴더를 백업에서 되살리면 폐기한 원본이 돌아옵니다.** 오래된 문서는 밤 작업이 다시 훑지 않으므로 사람이 다시 지웁니다. 지울 것의 목록(DBA):
+
+```sql
+SELECT doc_lineage_key, object_version_id FROM document_intake
+WHERE intake_id IN (SELECT unnest(removed_originals) FROM offboarding_purge) ORDER BY 1, 2;
+```
 
 ### 무르기: 잘못 짚은 계정
 
