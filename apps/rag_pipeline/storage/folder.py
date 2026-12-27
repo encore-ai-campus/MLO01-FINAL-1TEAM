@@ -288,7 +288,7 @@ class FolderStorage(Storage):
     def _walk(self, folder: Path, prefix: str, with_leftovers: bool) -> Iterator[StoredVersion]:
         """`with_leftovers` 는 지우려는 것이므로, 지울 것이 아직 없어도 지울 수 없는 폴더면 바로 알림."""
         def ours(name: str) -> bool:
-            return bool(SEGMENT.fullmatch(name)) or (with_leftovers and name.startswith(".") and name not in (MARKER, PROBE))
+            return (with_leftovers and name not in (MARKER, PROBE)) if name.startswith(".") else bool(SEGMENT.fullmatch(name))
         files = []
         for file, is_dir in entries(folder, ours):
             if is_dir and not file.name.startswith("."):
