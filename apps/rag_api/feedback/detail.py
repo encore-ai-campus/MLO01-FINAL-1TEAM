@@ -169,8 +169,8 @@ def _audit_views(pool, loaded: Loaded, caller: Caller) -> None:
         if row is None:
             continue
         level = row["security_level"] if row["is_current"] else read_level(header_or_empty(row["head"]), row["security_level"])
-        grade_a = any(map(withheld, (row["security_level"], level)))
-        if loaded.text_of(chunk_id) or (grade_a and answered):
+        wrote_from_a = answered and any(map(withheld, (row["security_level"], level)))
+        if loaded.text_of(chunk_id) or wrote_from_a:
             read[row["cited_version_id"]] = (row, level)
     for version_id, (row, level) in read.items():
         opened = Opened(row["doc_id"], row["dept_owner"], version_id, row["doc_version"], level, "feedback")

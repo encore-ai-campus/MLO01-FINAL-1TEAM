@@ -50,9 +50,9 @@ async def locked_relations(dsn):
 
 @asynccontextmanager
 async def slow_check():
-    """간선은 찾지만 원본에서 다시 확인하는 문장만 시간 상한에 끊기게(57014)."""
+    """간선은 찾지만 원본에서 다시 확인하는 문장만 건 시간 상한(200ms)에 끊기게(57014). 기본 상한(2초)보다는 짧게 멈춤."""
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(pg_backend, "VERIFY_ASSERTIONS_SQL", pg_backend.VERIFY_ASSERTIONS_SQL.replace("WHERE ", "WHERE (SELECT pg_sleep(5)) IS NOT NULL AND ", 1))
+        patch.setattr(pg_backend, "VERIFY_ASSERTIONS_SQL", pg_backend.VERIFY_ASSERTIONS_SQL.replace("WHERE ", "WHERE (SELECT pg_sleep(1)) IS NOT NULL AND ", 1))
         yield
 
 

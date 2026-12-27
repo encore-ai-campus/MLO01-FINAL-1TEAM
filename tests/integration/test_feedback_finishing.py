@@ -17,7 +17,7 @@ REPORTS = {
     "내린 재무 B급": ((OPEN, "V-FIN-O"), ()), "내린 인사 B급": ((OPEN, "V-HR-W"), ()), "빠진 내린 인사 B급": ((OPEN,), ("V-HR-W",)),
     "A급이던 내린 인사 B급의 지난 판": ((OPEN, "V-HR-W::v1.0"), ()),
     "머리말을 못 읽는 지난 판": ((OPEN, "V-FIN-B::v1.0"), ()),
-    "A급이던 인사 B급의 지난 판": ((OPEN, "V-HR-B::v1.0"), ()),
+    "A급이던 인사 B급의 지난 판": ((OPEN, "V-HR-B::v1.0"), ()), "B급이던 인사 A급의 지난 판": ((OPEN,), ("V-HR-A::v1.0",)),
 }
 ALWAYS_HIDDEN = {"모름", "인사 A급과 모름"}  # 누구도 확인할 수 없는 근거: 대표이사에게도 가려짐
 
@@ -28,7 +28,7 @@ def lacks_right(who: str, hide: tuple) -> set[str]:
         return set()
     lacked = {"내린 법무 A급", "빠진 내린 법무 A급"}
     if who == "mgr_fin":
-        lacked |= {"인사 A급", "빠진 인사 A급", "인사 A급과 모름", "A급이던 인사 B급의 지난 판", "A급이던 내린 인사 B급의 지난 판"} | (
+        lacked |= {"인사 A급", "빠진 인사 A급", "인사 A급과 모름", "A급이던 인사 B급의 지난 판", "B급이던 인사 A급의 지난 판", "A급이던 내린 인사 B급의 지난 판"} | (
             {"빠진 법무 B급", "인사 B급 참고 사례", "내린 인사 B급", "빠진 내린 인사 B급"} if "B" in hide else set())
     return lacked
 
@@ -57,6 +57,7 @@ async def seed(owner) -> dict[str, str]:
     await owner.execute("DELETE FROM answer_feedback")
     await owner.execute("UPDATE document SET dept_owner = 'FIN' WHERE doc_id = $1", OPEN)
     await owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'security_level: B', 'security_level: A') WHERE doc_id = 'V-HR-B' AND doc_version = 'v1.0'")
+    await owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'security_level: A', 'security_level: B') WHERE doc_id = 'V-HR-A' AND doc_version = 'v1.0'")
     await owner.execute("UPDATE document_version SET raw_markdown = '머리말 없는 글' WHERE doc_id = 'V-FIN-B' AND doc_version = 'v1.0'")
     await owner.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level)"
                         " VALUES ('V-HR-R', '인사 참고 사례', 'benchmark_reference', 2, 'it_service', 'HR', '{HR}', 'B')")
@@ -128,6 +129,7 @@ READ_BY_CEO = {
     "인사 A급": [("V-HR-A", "v2.0", "A")], "빠진 인사 A급": [("V-HR-A", "v2.0", "A")],
     "내린 법무 A급": [("V-LGL-A", "v2.0", "A")], "빠진 내린 법무 A급": [("V-LGL-A", "v2.0", "A")],
     "A급이던 내린 인사 B급의 지난 판": [("V-HR-W", "v1.0", "A")], "A급이던 인사 B급의 지난 판": [("V-HR-B", "v1.0", "A")],
+    "B급이던 인사 A급의 지난 판": [("V-HR-A", "v1.0", "B")],
     "인사 A급과 모름": [("V-HR-A", "v2.0", "A")],  # 답변은 가려졌지만 근거의 글이 나감
     "내린 재무 B급": [], "내린 인사 B급": [], "빠진 법무 B급": [], "내린 C급": [], "참고 사례": [], "모름": [],
 }
