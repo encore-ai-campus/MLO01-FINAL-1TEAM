@@ -396,7 +396,7 @@ def test_worker_listing_lag_retry_and_superseded_reason_contract(backend, caplog
 
         async def fetch(self, sql, *args):
             self.fetches += 1
-            return [{"object_version_id": vid} for vid in self.done]
+            return [{"object_version_id": vid, "purged": False, "accepted_at": None} for vid in self.done]
 
     def job_for(ref: VersionRef, raw: bytes, trace: str) -> Claimed:
         return Claimed(uuid.uuid4(), doc_id, 0, trace, uuid.uuid4(), ref.uri, ref.version_id, _sha(raw), uuid.uuid4())
