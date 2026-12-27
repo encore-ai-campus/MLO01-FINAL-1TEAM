@@ -7,6 +7,7 @@ from rag_pipeline.storage.lineage_lake import LineageLake
 from rag_pipeline.storage.original import OriginalStore
 from rag_pipeline.storage.ports import Storage, can_delete_own
 from rag_pipeline.storage.s3 import open_bucket
+from rag_pipeline.storage.training import TrainingStore
 
 
 def open_storage(cfg: Config, url: str, *, max_attempts: int = S3_ATTEMPTS) -> Storage:
@@ -33,6 +34,12 @@ def build_law_raw_store(cfg: Config, bucket: str) -> LawRawStore:
 
 def build_lineage_lake(cfg: Config, bucket: str) -> LineageLake:
     return LineageLake(open_storage(cfg, f"s3://{bucket}"))
+
+
+def build_training_store(cfg: Config) -> TrainingStore:
+    if not cfg.training_store:
+        raise ValueError("학습 자료를 둘 자리 TRAINING_STORE 가 없습니다")
+    return TrainingStore(open_storage(cfg, cfg.training_store))
 
 
 def build_audit_archive(cfg: Config) -> AuditArchive:

@@ -18,6 +18,7 @@ ROWS, CONTENT_SHA256 = "rows", "content_sha256"  # 파일 메타에 늘 적는 �
 TYPES = {
     "text": pa.string(),
     "int": pa.int64(),
+    "float": pa.float64(),
     "bool": pa.bool_(),
     "time": pa.timestamp("us", tz="Asia/Seoul"),
     "texts": pa.list_(pa.string()),

@@ -35,6 +35,7 @@ from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
 from rag_shared.policy_settings.roles import RolesPolicy
 from rag_shared.policy_settings.search_tuning import SearchTuning
+from rag_shared.policy_settings.training_data import TrainingData
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.settings_order import reload_in_order
@@ -106,6 +107,7 @@ class AppSettingsSnapshot:
     anomaly_rules: AnomalyRules = DEFAULTS["anomaly_rules"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 정리 함수와 스트리밍
     model_ranking: ModelChoice = DEFAULTS["model_ranking"]  # 가리킨 모델은 따로 읽음(models.py)
     model_gate: ModelGate = DEFAULTS["model_gate"]  # APP 은 목록 · 저장만, 쓰는 곳은 관문 명령
+    training_data: TrainingData = DEFAULTS["training_data"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 함수와 PIPE 의 작업
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

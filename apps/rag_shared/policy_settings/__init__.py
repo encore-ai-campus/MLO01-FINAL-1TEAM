@@ -38,6 +38,7 @@ from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, Re
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
 from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
 from rag_shared.policy_settings.search_tuning import DEFAULT_SEARCH_TUNING, SearchTuning
+from rag_shared.policy_settings.training_data import DEFAULT_TRAINING_DATA, TrainingData
 from rag_shared.policy_settings.upload_formats import DEFAULT_UPLOAD_FORMATS, UploadFormatsPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions, from_workflow_policy
 
@@ -117,6 +118,7 @@ KEYS: dict[str, type[BaseModel]] = {
     "pack_gate": PackGate,
     "model_ranking": ModelChoice,
     "model_gate": ModelGate,
+    "training_data": TrainingData,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
 PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles")
@@ -145,6 +147,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "pack_gate": DEFAULT_PACK_GATE,
     "model_ranking": NO_MODEL,
     "model_gate": DEFAULT_MODEL_GATE,
+    "training_data": DEFAULT_TRAINING_DATA,
 }
 
 

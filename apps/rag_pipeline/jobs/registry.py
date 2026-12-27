@@ -3,7 +3,7 @@ from argparse import ArgumentParser
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from rag_pipeline.jobs import archive, cleanup, expiry, law, lineage_lake, overdue, retag
+from rag_pipeline.jobs import archive, cleanup, expiry, law, lineage_lake, overdue, retag, training
 
 PIPELINE, BATCH = "rag_pipeline", "rag_batch"
 DEFAULT_LIMIT_S = 2 * 3600.0
@@ -15,6 +15,7 @@ class Job:
     account: str
     limit_s: float = DEFAULT_LIMIT_S
     arguments: Callable[[ArgumentParser], None] = lambda parser: None  # 이 작업만 받는 인자
+    scheduled: bool = True  # 거짓이면 사람이 부를 때만: 시각 표에 없음
 
 
 JOBS: dict[str, Job] = {
@@ -33,5 +34,6 @@ JOBS: dict[str, Job] = {
     "ensure_partitions": Job(cleanup.ensure_partitions, BATCH),
     "archive_quarters": Job(archive.archive_quarters, BATCH),
     "prune_graph": Job(cleanup.prune_graph, BATCH),
+    "build_training_data": Job(training.build_training_data, PIPELINE, scheduled=False),
     "maintain": Job(cleanup.maintain, BATCH, cleanup.MAINTAIN_LIMIT_S),
 }
