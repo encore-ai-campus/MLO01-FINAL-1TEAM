@@ -77,6 +77,7 @@ chown -R 10001:10001 /mnt/rag/original && chmod 2750 /mnt/rag/original /mnt/rag/
 
 - S3 의 접속 주소(`S3_ENDPOINT_URL`)는 하나라, 주소가 다른 S3 끼리(RustFS → AWS S3)는 한 번에 옮기지 못합니다. 폴더로 한 번 옮기고, 접속 주소를 바꾼 뒤 폴더에서 다시 옮깁니다.
 - 옮기기 전에 두 저장소의 시각이 맞는지 봅니다. 옛 저장소의 시계가 빨랐으면 S3 로 옮긴 뒤 올린 판이 옮긴 판보다 옛것으로 보여 `SKIP:SUPERSEDED` 로 건너뛰어집니다(폴더로 옮긴 것은 괜찮습니다).
+- 시각이 지금보다 1분 넘게 뒤인 판이 있으면 도구가 옮기기 전에 멈추고 이름을 알려 줍니다. 폴더면 알려 준 파일의 시각을 접수한 시각으로 맞춥니다: `touch -d '<created_at>' /mnt/rag/original/<문서 번호>/<판 ID>.md`. 시각은 `SELECT object_version_id, created_at FROM document_intake WHERE doc_lineage_key = '<문서 번호>' ORDER BY created_at;` 로 봅니다. S3 의 시각은 바꿀 수 없으므로 그 시각이 지난 뒤에 옮깁니다.
 
 **원본을 잃었을 때**
 
@@ -87,6 +88,8 @@ python -m rag_pipeline.store_move gone IT-FIN-001            # 저장소에 정�
 python -m rag_pipeline.store_move gone --found IT-FIN-001    # 다시 찾아 넣은 뒤. 접수할 때의 해시가 맞아야 지움
 ```
 
+- **최근 10판의 원본이 하나도 없으면 저장소의 자리(환경 변수)가 틀린 것으로 보고 `gone` 과 `--accept-missing` 을 거절합니다.** 자리가 맞는데 정말 모두 잃었으면(버킷을 비운 개발 환경 등) 저장소의 주소를 다시 적습니다: `gone --all-lost s3://<버킷> <문서 번호>…`, 옮길 때는 `--accept-missing --all-lost s3://<버킷>`.
+- 없다고 적은 원본이 옛 자리에 있으면 옮기기가 멈춥니다. 자리를 잘못 보고 적은 것이니 `gone --found` 로 지우고 다시 옮깁니다. 퇴사자 폐기로 글을 지운 판이면 경고만 하고 옮기지 않습니다.
 - 적은 뒤에는 워커가 뜨고, 그 문서에 새 판을 올리면 게시됩니다. 게시된 글과 검색은 원본과 상관없이 그대로입니다. 적은 원본은 저장소를 옮길 때 옮기지 않습니다.
 - 다시 찾은 파일은 폴더면 `<문서 번호>/<판 ID>.md`, S3 면 `<문서 번호>.md@<접수한 시각의 마이크로초 17자리>@<판 ID>` 라는 이름으로 넣습니다. 폴더에서는 파일의 수정 시각도 접수한 시각으로 맞춥니다(`touch -d`).
 
