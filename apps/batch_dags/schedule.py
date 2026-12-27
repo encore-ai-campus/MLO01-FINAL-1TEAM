@@ -10,6 +10,7 @@ TIMEZONE = "Asia/Seoul"
 VARIABLE = "rag_job_schedule"
 NIGHTLY = "03:00"
 LAST = "maintain"  # 같은 묶음의 다른 작업이 끝난 뒤(성공 · 실패 상관없이)
+ONCE = frozenset({"llm_candidates"})  # 실패해도 다시 부르지 않고 다음 밤에 잇는 작업: 다시 부르면 `LAST` 가 그만큼 더 기다림
 PIPELINE, BATCH = "RAG_JOB_RUNNER_PIPELINE", "RAG_JOB_RUNNER_BATCH"  # 명령 앞부분을 적는 환경 변수. DB 계정마다 하나
 TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 

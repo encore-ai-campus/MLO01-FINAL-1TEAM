@@ -21,6 +21,7 @@ def test_default_plan_is_expiry_then_overdue_after_midnight_and_one_nightly_bund
     assert (overdue.dag_id, overdue.cron, overdue.jobs) == ("rag_quarterly_overdue", "30 0 * * *", ("quarterly_overdue",))
     assert (laws.dag_id, laws.cron, laws.jobs) == ("rag_law_sync", "0 2 * * *", ("law_sync",))
     assert (nightly.dag_id, nightly.cron, nightly.jobs[-1]) == ("rag_nightly", "0 3 * * *", "maintain")
+    assert schedule.ONCE == {"llm_candidates"} <= set(nightly.jobs) and JOBS["llm_candidates"].limit_s == 1800  # `maintain` 이 기다리는 길이
     assert set(nightly.jobs) | {"expire_due", "quarterly_overdue", "law_sync"} == set(schedule.JOBS)
 
 

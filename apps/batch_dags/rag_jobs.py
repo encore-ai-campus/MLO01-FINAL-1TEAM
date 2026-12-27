@@ -10,7 +10,7 @@ from datetime import timedelta
 
 from airflow.sdk import DAG, CronTriggerTimetable, TriggerRule, Variable, get_current_context, task
 from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
-from schedule import JOBS, LAST, TIMEZONE, VARIABLE, plan, read_times
+from schedule import JOBS, LAST, ONCE, TIMEZONE, VARIABLE, plan, read_times
 
 MISCONFIGURED, BUSY = 2, 3  # rag_pipeline.jobs 의 종료 코드
 DEFAULTS = {
@@ -55,7 +55,7 @@ def report_failure() -> None:
 for item in plan(times):
     with DAG(dag_id=item.dag_id, schedule=CronTriggerTimetable(item.cron, timezone=TIMEZONE, run_immediately=JUST_MISSED), catchup=False,
              max_active_runs=1, is_paused_upon_creation=False, default_args=DEFAULTS, tags=["rag"]) as dag:
-        calls = {name: run_job.override(task_id=name, trigger_rule=TriggerRule.ALL_DONE)(name, JOBS[name][1]) for name in item.jobs}
+        calls = {name: run_job.override(task_id=name, trigger_rule=TriggerRule.ALL_DONE, retries=0 if name in ONCE else DEFAULTS["retries"])(name, JOBS[name][1]) for name in item.jobs}
         if LAST in calls and len(calls) > 1:
             [call for name, call in calls.items() if name != LAST] >> calls[LAST]
         if item.dag_id == "rag_nightly":
