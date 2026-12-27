@@ -440,7 +440,7 @@ def test_recording_parse_forwards_kwargs_and_preserves_answer_last_on_rewrite():
     from eval_qa import Recording
     from rag_api.qa.prompt import LLMAnswer
     from rag_api.qa.rewrite import RewriteOutput
-    from rag_api.shared.llm_policy import InputScope, REWRITE_FIELDS
+    from rag_shared.llm_policy import InputScope, REWRITE_FIELDS
 
     seen = []
 

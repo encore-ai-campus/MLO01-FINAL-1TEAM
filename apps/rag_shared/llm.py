@@ -11,11 +11,11 @@ import openai
 import pydantic
 from openai import AsyncOpenAI
 
-from rag_api.shared.config import Config
-from rag_api.shared.llm_options import origin
-from rag_api.shared.llm_policy import ApproveTransfer, BASE_FIELDS, GRADES, REWRITE_FIELDS, InputScope, Transfer
-from rag_api.shared.llm_transport import MeasuredTransport, Transmission, observe_transmission
 from rag_shared import metrics
+from rag_shared.llm_config import LLMConfig
+from rag_shared.llm_options import origin
+from rag_shared.llm_policy import ApproveTransfer, BASE_FIELDS, GRADES, REWRITE_FIELDS, InputScope, Transfer
+from rag_shared.llm_transport import MeasuredTransport, Transmission, observe_transmission
 
 T = TypeVar("T", bound=pydantic.BaseModel)
 log = logging.getLogger(__name__)
@@ -38,7 +38,7 @@ async def _check_before_sending(scope: InputScope | None) -> None:
 
 
 class LLMClient:
-    def __init__(self, cfg: Config, *, approve: ApproveTransfer | None = None, transport=None):
+    def __init__(self, cfg: LLMConfig, *, approve: ApproveTransfer | None = None, transport=None):
         self.cfg, self._approve = cfg, approve
         self._origin = origin(cfg.llm_url)
         self._options = cfg.llm_request_options

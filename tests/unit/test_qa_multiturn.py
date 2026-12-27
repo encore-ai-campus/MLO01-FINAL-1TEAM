@@ -21,7 +21,7 @@ from rag_api.qa.prompt import LLMAnswer, MULTITURN_SYSTEM_APPENDIX, SYSTEM_PROMP
 from rag_api.qa.rewrite import RewriteOutput, novel_tokens, rule_rewrite, sanitize_history, should_rewrite
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
-from rag_api.shared.llm import LLMClient
+from rag_shared.llm import LLMClient
 from rag_shared.cleanse import PII_BLOCK
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings import DEFAULTS

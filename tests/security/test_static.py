@@ -145,9 +145,10 @@ def imported(tree) -> list[tuple[int, str]]:
 
 
 def test_no_generation_llm_import():
-    # 답변 LLM 클라이언트(shared.llm)·openai·qa 를 어떤 import 모양으로 써도 잡는지(qa 계획 4.2). qa 는 LLM 을 쓰는 쪽이라 검사 대상 밖
-    for src in ("import openai", "from openai import AsyncOpenAI", "from rag_api.shared.llm import LLMClient",
-                "from rag_api.shared import llm", "from rag_api import qa", "import rag_api.qa.service", "from . import llm"):
+    # LLM 클라이언트(rag_shared.llm)·openai·qa 를 어떤 import 모양으로 써도 잡는지(qa 계획 4.2). qa 는 LLM 을 쓰는 쪽이라 검사 대상 밖
+    for src in ("import openai", "from openai import AsyncOpenAI", "from rag_shared.llm import LLMClient", "import rag_shared.llm",
+                "from rag_shared import llm", "from rag_shared import llm_config", "from rag_shared.llm_policy import InputScope",
+                "from rag_api import qa", "import rag_api.qa.service", "from . import llm"):
         assert any(LLM_MODULES.search(m) for _, m in imported(ast.parse(src))), src
     for src in ("from rag_api.shared import config", "from rag_api.knowledge_engine.types import RetrievalQuery"):
         assert not any(LLM_MODULES.search(m) for _, m in imported(ast.parse(src))), src
@@ -156,6 +157,11 @@ def test_no_generation_llm_import():
     for name, tree in trees(KE, SEARCH, DOCUMENTS):
         for lineno, m in imported(tree):
             assert not LLM_MODULES.search(m), f"{name}:{lineno} {m}"
+    # 검색이 쓰는 공용 함수를 거쳐서도 닿지 않게: 공용에서 LLM 을 부르는 것은 llm*.py 뿐(openai 는 임베딩도 씀)
+    for name, tree in trees(SHARED):
+        if not name.startswith("rag_shared/llm"):
+            found = [m for _, m in imported(tree) if LLM_MODULES.search(m)]
+            assert not found or name == "rag_shared/embedding.py" and all(m.startswith("openai") for m in found), f"{name} {found}"
 
 
 def uses_audit_sql(name: str, text: str) -> bool:

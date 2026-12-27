@@ -13,7 +13,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 
 from rag_api.qa.service import QASettings
 from rag_api.settings.departments import QADepartments
-from rag_api.shared.llm import LLMFailed, _check_before_sending
+from rag_shared.llm import LLMFailed, _check_before_sending
 from rag_shared.embed_check import load_reference
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.policy_settings.search_tuning import SearchTuning

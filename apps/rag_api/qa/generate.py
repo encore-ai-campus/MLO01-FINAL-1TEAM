@@ -4,7 +4,7 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from rag_api.qa.prompt import CITATION_RETRY, LLMAnswer, stray
-from rag_api.shared.llm import LLMFailed
+from rag_shared.llm import LLMFailed
 
 log = logging.getLogger(__name__)
 

@@ -56,9 +56,9 @@ from rag_shared.policy.document_view import reader
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
 from rag_shared.policy_settings.roles import DEFAULT_ROLES
 from rag_shared.policy_settings import DEFAULTS, reject_retired_env
-from rag_api.shared.llm import ApproveTransfer, LLMClient, LLMFailed
-from rag_api.shared.llm_options import origin
-from rag_api.shared.llm_transport import Transmission
+from rag_shared.llm import ApproveTransfer, LLMClient, LLMFailed
+from rag_shared.llm_options import origin
+from rag_shared.llm_transport import Transmission
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 REPO = Path(__file__).resolve().parents[1]

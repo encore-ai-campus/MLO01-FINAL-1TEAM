@@ -9,7 +9,7 @@ from test_qa import FakeEngine, ask, chunk, dictionary, result, sentences, stats
 
 from rag_api.qa import generate
 from rag_api.qa.prompt import LLMAnswer, cited_positions
-from rag_api.shared.llm import LLMFailed
+from rag_shared.llm import LLMFailed
 from rag_shared.policy_settings import DEFAULTS
 
 GOOD = sentences(("정산은 30일.", [1]), ("100만 원이 넘으면 본부장 승인.", [2]))

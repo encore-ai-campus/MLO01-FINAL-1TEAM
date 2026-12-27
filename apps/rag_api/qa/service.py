@@ -31,6 +31,8 @@ from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared import metrics
 from rag_shared.current_version import today_kst
+from rag_shared.llm import LLMClient, LLMFailed
+from rag_shared.llm_policy import BASE_FIELDS, InputScope
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.policy_settings.answer_evidence import AnswerEvidence
@@ -39,8 +41,6 @@ from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.source_check import COMMON_DEPT
-from rag_api.shared.llm import LLMClient, LLMFailed
-from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
 from rag_shared.tokenize import tokenize_ko
 
 log = logging.getLogger(__name__)
