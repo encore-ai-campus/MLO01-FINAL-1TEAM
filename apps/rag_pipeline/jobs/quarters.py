@@ -2,8 +2,9 @@
 
 분기는 한국 시각(증분 20261228_01). 넘었는지는 떼는 함수 `fn_detach_archived_partition` 과 같은 식으로 DB 가 판정함.
 """
+import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -32,6 +33,12 @@ KINDS = {
     "text[]": ("texts", "text[]"),
     "character varying[]": ("texts", "text[]"),
 }
+DETACH_LOCK_TIMEOUT = "3s"  # 떼려고 기다리는 동안 뒤에 온 로그인 · 답변의 감사도 줄을 서므로 짧게 물러남
+FROZEN_TIMEOUT = "3s"  # 뗀 뒤 커밋하기 전에 이 프로세스가 멈추면 DB 가 되돌리고 잠금을 풂
+PROOF_SQL = """
+INSERT INTO pipeline_checkpoint AS p (pipeline_name, metadata_json) VALUES ($1, $2::jsonb)
+ON CONFLICT (pipeline_name) DO UPDATE SET metadata_json = p.metadata_json || EXCLUDED.metadata_json, last_processed_at = now()
+"""
 KEEP_FROM_SQL = """
 SELECT (date_trunc('quarter', NOW() AT TIME ZONE 'Asia/Seoul') - make_interval(months => $1 * 3)) AT TIME ZONE 'Asia/Seoul'
 """
@@ -57,10 +64,12 @@ class Detachable:
     tables: tuple[str, ...]
     checkpoint: str
     at_column: str
+    detach: str  # 떼는 함수. 인자는 `takes`
+    takes: tuple[str, ...]  # `Quarter` 의 칸
 
 
-ARCHIVED = Detachable(RETENTION_TABLES, "parquet_archive_", "created_at")
-LINEAGE = Detachable((LINEAGE_TABLE,), "lineage_archive_", "occurred_at")
+ARCHIVED = Detachable(RETENTION_TABLES, "parquet_archive_", "created_at", "fn_detach_archived_partition($1, $2)", ("table", "name"))
+LINEAGE = Detachable((LINEAGE_TABLE,), "lineage_archive_", "occurred_at", "fn_detach_doc_lineage_partition($1)", ("name",))
 
 
 @dataclass(frozen=True)
@@ -102,7 +111,7 @@ async def keep_from(conn, quarters: int) -> datetime:
 
 async def stray_rows(conn, table: str, before: datetime, since: datetime | None = None) -> int:
     """제 분기가 아니라 기본 파티션에 있는 줄. 정상이면 0."""
-    at = (LINEAGE if table in LINEAGE.tables else ARCHIVED).at_column
+    at = owner_of(table).at_column
     return await conn.fetchval(f"SELECT count(*) FROM public.{table}_default WHERE {at} < $1 AND ($2::timestamptz IS NULL OR {at} >= $2)", before, since)
 
 
@@ -119,6 +128,21 @@ async def report_left(conn, mine: Detachable, before: datetime, tally) -> None:
         tally.failed += len(unchecked)
         log.error("이 작업이 확인하고 뗀 것이 아닌 표가 있음. 장기 보관 파일이 없을 수 있으니 지우지 말 것: %s", ", ".join(unchecked),
                   extra={"event": "archive.unchecked_left"})
+
+
+def owner_of(table: str) -> Detachable:
+    return LINEAGE if table in LINEAGE.tables else ARCHIVED
+
+
+async def detach(conn, found: Quarter, check: Callable[[], Awaitable[None]], proof: Mapping[str, object]) -> None:
+    """확인한 분기를 뗌. `check` 는 그 뒤에 줄이 바뀌지 못하게 잠그고 다시 견줌(다르면 오류). 떼는 함수는 확인 기록이 있는 것만 떼므로 `proof` 를 먼저 적음."""
+    mine = owner_of(found.table)
+    async with conn.transaction():
+        await conn.execute(f"SET LOCAL lock_timeout = '{DETACH_LOCK_TIMEOUT}'")
+        await check()
+        await conn.execute(PROOF_SQL, mine.checkpoint + found.partition, json.dumps({**proof, "detached_at": datetime.now(KST).isoformat()}))
+        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = '{FROZEN_TIMEOUT}'")
+        await conn.fetchval(f"SELECT {mine.detach}", *(getattr(found, name) for name in mine.takes))
 
 
 async def unfinished_feedback(conn, found: Quarter, policy: FeedbackPolicy) -> int:

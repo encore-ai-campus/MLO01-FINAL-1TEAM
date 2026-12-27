@@ -3,25 +3,22 @@
 줄 수가 아니라 번호로 봄: 레이크에는 같은 줄이 두 번 있을 수 있어(`rag_stream/README.md` 8절) 빠진 줄을 수로는 모름. 뗀 표를 지우는 것은 DBA.
 """
 import asyncio
-import json
 import logging
 import tempfile
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 import asyncpg
 
-from rag_pipeline.jobs import check_or_config_error, job_config
-from rag_pipeline.jobs.archive import DETACH_LOCK_TIMEOUT, FROZEN_TIMEOUT, SAVE_SQL
+from rag_pipeline.jobs import check_or_config_error, job_config, job_setting
 from rag_pipeline.jobs.lineage_lake import has_lake
-from rag_pipeline.jobs.quarters import LINEAGE, Quarter, keep_from, read_quarters, report_left
+from rag_pipeline.jobs.quarters import LINEAGE, Quarter, detach, keep_from, read_quarters, report_left
 from rag_pipeline.parquet_file import read_column
 from rag_pipeline.storage import LineageLake, StorageError, build_lineage_lake
 from rag_shared.audit import LINEAGE_TABLE
 from rag_shared.current_version import KST, kst_date_range
 
 log = logging.getLogger(__name__)
-KEEP_QUARTERS = 2  # 떼는 함수(증분 20261228_01)의 반년과 같음
 
 
 class NotInTheLake(ValueError):
@@ -53,15 +50,11 @@ async def _check(conn, lake: LineageLake, found: Quarter) -> int:
 
 
 async def _detach(conn, found: Quarter, rows: int) -> None:
-    async with conn.transaction():
-        await conn.execute(f"SET LOCAL lock_timeout = '{DETACH_LOCK_TIMEOUT}'")
+    async def unchanged() -> None:
         await conn.execute(f"LOCK TABLE public.{found.partition} IN SHARE MODE")
         if await conn.fetchval(f"SELECT count(*) FROM public.{found.partition}") != rows:
             raise NotInTheLake("확인하는 사이 줄이 늘었음")
-        proof = {"row_count_verified": True, "rows": rows, "detached_at": datetime.now(KST).isoformat()}
-        await conn.execute(SAVE_SQL, LINEAGE.checkpoint + found.partition, json.dumps(proof))
-        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = '{FROZEN_TIMEOUT}'")
-        await conn.fetchval("SELECT fn_detach_doc_lineage_partition($1)", found.name)
+    await detach(conn, found, unchanged, {"row_count_verified": True, "rows": rows})
 
 
 async def _try_detach(conn, lake: LineageLake, found: Quarter, tally) -> None:
@@ -81,10 +74,10 @@ async def _try_detach(conn, lake: LineageLake, found: Quarter, tally) -> None:
 
 
 async def detach_lineage_quarters(conn, tally) -> None:
-    """레이크를 쓰지 않는 회사는 확인할 곳이 없어 떼지 않음."""
+    """DB 에 두는 분기는 감사 · 신고와 같은 회사 설정(04ERD_v2.5 428줄 "1년 경과 감사·리니지 파티션 정리"). 레이크를 쓰지 않는 회사는 확인할 곳이 없어 떼지 않음."""
     if not has_lake():
         return
-    before = await keep_from(conn, KEEP_QUARTERS)
+    before = await keep_from(conn, (await job_setting(conn, "retention_policy")).audit_db_keep_quarters)
     await report_left(conn, LINEAGE, before, tally)
     if not (due := [found for found in await read_quarters(conn, LINEAGE_TABLE) if found.lo < before]):
         return

@@ -1,6 +1,7 @@
 """새벽 작업 `detach_lineage_quarters`: 문서 이력의 지난 분기는 줄마다 레이크에 있는 것을 확인한 뒤에만 떨어짐. 실제 `rag_batch` 계정과 저장소."""
 import asyncio
 import io
+import json
 import logging
 from datetime import datetime, timedelta
 
@@ -15,9 +16,10 @@ from test_ingest_reservation_recovery import rustfs
 
 from rag_pipeline.jobs import __main__ as jobs
 from rag_shared.current_version import KST
+from rag_shared.policy_settings import DEFAULTS
 
 NOW = index_of(datetime.now(KST))
-OLD, KEPT = NOW - 3, NOW - 2  # 반년보다 앞은 하나
+OLD, KEPT = NOW - 5, NOW - 4  # 기본 네 분기보다 앞은 하나
 TABLE = "doc_lineage_event"
 PART = f"{TABLE}_{name_of(OLD)}"
 ATTACHED = "SELECT inhrelid::regclass::text FROM pg_inherits WHERE inhparent = 'doc_lineage_event'::regclass AND inhrelid::regclass::text !~ '_default$' ORDER BY 1"
@@ -128,6 +130,20 @@ def test_rows_out_of_place_and_tables_left_behind_are_told_like_the_audit(scenar
         await owner.execute(f"ALTER TABLE {TABLE} DETACH PARTITION {TABLE}_{name_of(KEPT)}")  # 확인 없이 손으로 뗌
         assert await call("detach_lineage_quarters") == (jobs.FAILED, 0, 1) and f"지우지 말 것: {TABLE}_{name_of(KEPT)}" in caplog.text
         assert await call("archive_quarters") == (jobs.OK, 0, 0)  # 감사의 작업은 이력의 표를 세지 않음
+    scenario(work)
+
+
+def test_the_company_decides_how_many_quarters_stay(scenario):
+    """감사 · 신고와 같은 설정. 재시작 없이 다음 실행부터."""
+    async def work(owner, call, put, rows, db):
+        async def keep(quarters):
+            value = {**DEFAULTS["retention_policy"].model_dump(mode="json"), "audit_db_keep_quarters": quarters}
+            await owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('retention_policy', $1::jsonb) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value", json.dumps(value))
+        put(rows)
+        await keep(5)
+        assert await call("detach_lineage_quarters") == (jobs.OK, 0, 0) and await attached(owner) == ALL
+        await keep(4)
+        assert await call("detach_lineage_quarters") == (jobs.OK, 1, 0) and await attached(owner) == ALL[1:]
     scenario(work)
 
 

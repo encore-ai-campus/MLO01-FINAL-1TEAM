@@ -8,26 +8,22 @@ import logging
 import os
 import tempfile
 from dataclasses import asdict, dataclass
-from datetime import datetime
 from pathlib import Path
 
 import asyncpg
 
 from rag_pipeline.jobs import JobConfigError, check_or_config_error, job_config, job_setting
 from rag_pipeline.jobs.cleanup import check_partition_owner
-from rag_pipeline.jobs.quarters import ARCHIVED, Quarter, count_quarter, golden_candidates, keep_from, read_quarters, report_left, unfinished_feedback, write_quarter
+from rag_pipeline.jobs.quarters import ARCHIVED, Quarter, count_quarter, detach, golden_candidates, keep_from, read_quarters, report_left, unfinished_feedback, write_quarter
 from rag_pipeline.parquet_file import Content, count_content, file_sha256
 from rag_pipeline.storage import AuditArchive, StorageError, VersionRef, build_audit_archive, storage_error_name
 from rag_pipeline.store_places import PLACES
 from rag_shared.audit import RETENTION_TABLES
-from rag_shared.current_version import KST
 
 log = logging.getLogger(__name__)
 
 AUDIT, FEEDBACK = RETENTION_TABLES
 FOLDERS = {AUDIT: "audit", FEEDBACK: "feedback"}  # 경계 계약 4.11
-DETACH_LOCK_TIMEOUT = "3s"  # 떼려고 기다리는 동안 뒤에 온 로그인 · 답변의 감사도 줄을 서므로 짧게 물러남
-FROZEN_TIMEOUT = "3s"  # 뗀 뒤 커밋하기 전에 이 프로세스가 멈추면 DB 가 되돌리고 잠금을 풂
 SAVE_SQL = """
 INSERT INTO pipeline_checkpoint (pipeline_name, metadata_json) VALUES ($1, $2::jsonb)
 ON CONFLICT (pipeline_name) DO UPDATE SET metadata_json = EXCLUDED.metadata_json, last_processed_at = now()
@@ -134,13 +130,10 @@ async def _refuse_rebuilt(conn, found: Quarter, record: Record) -> None:
 
 
 async def _detach(conn, found: Quarter, content: Content) -> None:
-    async with conn.transaction():
-        await conn.execute(f"SET LOCAL lock_timeout = '{DETACH_LOCK_TIMEOUT}'")
+    async def unchanged() -> None:
         if await count_quarter(conn, found) != content:
             raise NotTheSame("확인한 뒤에 DB 의 줄이 바뀌었습니다")
-        await conn.execute(MERGE_SQL, _checkpoint(found), json.dumps({"detached_at": datetime.now(KST).isoformat()}))
-        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = '{FROZEN_TIMEOUT}'")
-        await conn.fetchval("SELECT fn_detach_archived_partition($1, $2)", found.table, found.name)
+    await detach(conn, found, unchanged, {})
 
 
 async def _move(conn, archive: AuditArchive, found: Quarter) -> int:
