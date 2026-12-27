@@ -4,16 +4,25 @@
 않음) 이미 하던 일이 문의 공유 잠금을 놓기를 기다림. 접수와 사전 따라가기 · 지난 판 내리기는 벡터를 만들지 않으므로 멈추지 않음.
 """
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timedelta
+from time import monotonic
 from typing import Any
 
 from rag_pipeline.config import Config
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, shared_lock
+from rag_shared.current_version import KST
 from rag_shared.embed_check import EmbeddingModelMismatch, load_reference
 
+log = logging.getLogger(__name__)
 CHECKPOINT = "embedding-swap"
+COMMAND_KEY = "embedding-swap-command"  # 교체 명령과, 기록을 닫는 새벽 작업이 하나만 돌게
+KEEP = timedelta(days=3)  # 백업을 뜬 뒤 되돌릴 수 있는 기간(16차 회신 257줄, 04 ERD v2.5 104줄)
+OVERDUE = timedelta(days=1)  # 이만큼 멈춰 있으면 정해진 시각 작업이 "건너뜀"이 아니라 실패로 알림
+SAY_CLOSED_EVERY_S = 3600.0
 GATE_KEY = "embedding-swap-gate"
 IN_PROGRESS = ("preparing", "backed_up", "reembedding", "reembedded", "restoring")
 OLD, NEW = "old", "new"
@@ -54,6 +63,9 @@ class SwapRecord:
     after: str | None = None
     rewritten: int = 0
     finished_at: str | None = None
+    stopped_at: str | None = None  # 조각을 쓰는 일을 멈춘 때
+    came_from: str | None = None  # 되돌리기를 시작할 때의 상태와 그때까지 쓴 조각 수
+    came_with: int = 0
 
     @property
     def in_progress(self) -> bool:
@@ -62,6 +74,15 @@ class SwapRecord:
     @property
     def stored_model(self) -> Model:
         return self.new if self.current == NEW else self.old
+
+    @property
+    def restorable_until(self) -> datetime | None:
+        """백업을 지우는 때. 뜨기 앞이면 None."""
+        return datetime.fromisoformat(self.taken_at).astimezone(KST) + KEEP if self.taken_at else None
+
+    @property
+    def is_overdue(self) -> bool:
+        return self.in_progress and self.stopped_at is not None and datetime.now(KST) - datetime.fromisoformat(self.stopped_at) > OVERDUE
 
     def from_start(self, status: str) -> "SwapRecord":
         return replace(self, status=status, stage="documents", after=None, rewritten=0)
@@ -86,6 +107,20 @@ async def writing(conn) -> AsyncIterator[bool]:
     async with shared_lock(conn, RECONCILE_LOCK, GATE_KEY) as held:
         record = await read_record(conn) if held else None
         yield held and not (record and record.in_progress)
+
+
+class ClosedNotice:
+    """문이 닫힌 것을 처음 볼 때와 한 시간마다 운영 로그 한 줄. 열리면 처음부터."""
+
+    def __init__(self) -> None:
+        self.next_at: float | None = None
+
+    def saw(self, is_open: bool) -> None:
+        if is_open:
+            self.next_at = None
+        elif self.next_at is None or monotonic() >= self.next_at:
+            self.next_at = monotonic() + SAY_CLOSED_EVERY_S
+            log.warning("임베딩 모델을 바꾸는 중이라 새 작업을 집지 않음. 끝낼 때까지 업로드가 기다림", extra={"event": "worker.swap_in_progress"})
 
 
 async def require_stored_model(conn, reference_sha256: str, tokenizer_sha256: str | None = None) -> None:

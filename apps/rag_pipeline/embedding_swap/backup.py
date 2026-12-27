@@ -81,8 +81,9 @@ async def fetch_all(store: SwapBackup, record: SwapRecord, folder: Path) -> dict
 class OldVectors:
     """백업 파일을 앞에서부터 한 번 읽으며 판마다의 벡터를 꺼냄. 파일도 판의 번호 순이라 통째로 올리지 않음."""
 
-    def __init__(self, path: Path) -> None:
-        self._rows = (row for rows in read_rows(path, WRITE_ROWS) for row in rows)
+    def __init__(self, path: Path, after: str | None = None) -> None:
+        """`after` 까지의 판은 이미 되돌렸으므로 읽으면서 버림."""
+        self._rows = (row for rows in read_rows(path, WRITE_ROWS) for row in rows if after is None or row["version_id"] > after)
         self._next = next(self._rows, None)
 
     def upto(self, version_id: str) -> dict[tuple[str, str], bytes]:

@@ -3,7 +3,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from rag_pipeline.config import Config
@@ -11,15 +11,16 @@ from rag_pipeline.embedding_slots import embed_client
 from rag_pipeline.embedding_swap import SwapRefused
 from rag_pipeline.embedding_swap.backup import fetch_all, take_backup, work_folder
 from rag_pipeline.embedding_swap.rewrite import DONE, Rewriter, Server, why_not_done
-from rag_pipeline.embedding_swap.start import NewModel, check_database, refuse_same_or_wrong, refuse_too_long, refuse_unfinished_pack
+from rag_pipeline.embedding_swap.start import (NewModel, check_database, expected_time, refuse_same_or_wrong, refuse_too_long,
+                                               refuse_unfinished_pack, refuse_unusable_store)
+from rag_pipeline.embedding_swap.texts import COUNT_SQL
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, try_advisory_lock
-from rag_pipeline.storage import SwapBackup
-from rag_pipeline.swap_gate import GATE_KEY, NEW, OLD, Model, SwapRecord, read_record, save_record
+from rag_pipeline.storage import StorageError, SwapBackup
+from rag_pipeline.swap_gate import GATE_KEY, KEEP, NEW, OLD, Model, SwapRecord, read_record, save_record
 from rag_shared.current_version import KST
 from rag_shared.embed_check import load_reference
 
 log = logging.getLogger(__name__)
-KEEP = timedelta(days=3)  # 백업을 뜬 뒤 되돌릴 수 있는 기간(16차 회신 257줄, 04 ERD v2.5 104줄)
 WAIT_S = 1.0
 CHANNEL = "서버의 벡터 채널을 끄세요(VECTOR_CHANNEL_ENABLED=false 로 다시 띄움). 이 명령은 그것을 볼 수 없습니다. 껐으면 --vector-channel-off 를 붙여 다시 부르세요"
 WHERE = {
@@ -35,12 +36,13 @@ WHERE = {
 }
 NEXT = {
     None: "바꾸려면 `begin`",
-    "preparing": "`begin` 을 다시 부르거나, 그만두려면 `restore`",
-    "backed_up": "임베딩 서버의 모델과 이 명령의 EMBED_* 설정을 새 모델로 바꾸고 `reembed`. 그만두려면 `restore`",
+    "preparing": "`begin` 을 다시 부르거나, 그만두려면 임베딩 서버를 옛 모델로 둔 채 `restore`",
+    "backed_up": "임베딩 서버의 모델과 이 명령의 EMBED_* 설정을 새 모델로 바꾸고 `reembed`. 그만두려면 둘 다 옛 모델로 되돌린 뒤 `restore`",
     "reembedding": "`reembed` 를 다시 부르면 이어집니다. 그만두려면 `restore`",
     "reembedded": "`finish`. 되돌리려면 `restore`",
     "finished": "나빠졌으면 `restore`, 기간이 지나면 `cleanup`",
-    "restoring": "임베딩 서버의 모델과 이 명령의 EMBED_* 설정을 옛 모델로 두고 `restore` 를 다시",
+    "restoring": "임베딩 서버의 모델과 이 명령의 EMBED_* 설정을 옛 모델로 두고 `restore` 를 다시."
+                 " 되돌리지 않기로 했으면 둘 다 새 모델로 두고 `reembed`",
     "restored": "`cleanup`",
     "closed": "바꾸려면 `begin`",
 }
@@ -102,13 +104,15 @@ async def begin(desk: Desk, new_model: NewModel, *, channel_off: bool) -> None:
     new, reference, tokenizer = new_model.load()
     refuse_same_or_wrong(load_reference(desk.cfg.embed_reference_path), reference)
     old = desk.record.stored_model if desk.record else Model.of(desk.cfg)
-    await desk.server(old, "지금")
-    try:
-        await asyncio.to_thread(desk.store.check)
-    except RuntimeError as e:  # 폴더의 표시 파일 · 하드 링크
-        raise SwapRefused(str(e)) from None
+    server = await desk.server(old, "지금")
+    chunks = await desk.conn.fetchval(COUNT_SQL)
+    await refuse_unusable_store(desk.store, chunks)
+    took = await expected_time(desk.conn, server, chunks)
+    desk.say(f"조각 {chunks}개. 지금 모델로 재 보니 모두 다시 임베딩하는 데 {took} 쯤 걸릴 것입니다(시:분:초). 그동안 적재가 멈춥니다")
+    if took >= KEEP:
+        desk.say("3일을 넘기면 백업이 지워져, 되돌리려면 `restore --recompute` 로 그만큼 다시 계산해야 합니다")
     swap_id = desk.record.swap_id if desk.status == "preparing" else f"{datetime.now(KST):%Y%m%d%H%M%S}"
-    await desk.save(SwapRecord(swap_id, "preparing", old, new))
+    await desk.save(SwapRecord(swap_id, "preparing", old, new, stopped_at=_now()))
     await desk.close_gate()
     try:
         await refuse_unfinished_pack(desk.conn)
@@ -119,28 +123,50 @@ async def begin(desk: Desk, new_model: NewModel, *, channel_off: bool) -> None:
     taken_at, files = await take_backup(desk.conn, desk.store, swap_id)
     await desk.save(replace(desk.record, status="backed_up", taken_at=taken_at.isoformat(), files=files))
     desk.say(f"교체 {swap_id}: 벡터 {sum(f['rows'] for f in files.values())}개를 떠 두고 되읽어 확인했습니다")
-    desk.say(f"{_until(desk.record):%Y-%m-%d %H:%M} 까지 되돌릴 수 있습니다. {await _who_deletes(desk)}")
+    desk.say(f"{_until(desk.record)}. {await _who_deletes(desk)}")
 
 
-def _until(record: SwapRecord) -> datetime:
-    return datetime.fromisoformat(record.taken_at).astimezone(KST) + KEEP
+def _now() -> str:
+    return datetime.now(KST).isoformat()
+
+
+def _until(record: SwapRecord) -> str:
+    if record.restorable_until > datetime.now(KST):
+        return f"{record.restorable_until:%Y-%m-%d %H:%M} 까지 되돌릴 수 있습니다"
+    return "백업을 뜬 지 3일이 지나 지워졌거나 곧 지워집니다. 되돌리려면 `restore --recompute` 로 모두 다시 계산해야 합니다"
 
 
 async def _who_deletes(desk: Desk) -> str:
-    if await asyncio.to_thread(desk.store.expires):
+    """백업은 이미 기록했으므로, 물어보지 못해도 실패가 아님."""
+    try:
+        expires = await asyncio.to_thread(desk.store.expires)
+    except StorageError:
+        expires = None
+    if expires:
         return "그 뒤에는 저장소가 백업을 지웁니다"
-    return "이 저장소는 백업을 저절로 지우지 않으므로 그 뒤에 `cleanup` 을 꼭 부르세요"
+    what = "저장소가 백업을 저절로 지우는지 알 수 없습니다" if expires is None else "이 저장소는 백업을 저절로 지우지 않습니다"
+    return f"{what}. 새벽 작업 purge_swap_backup 이 지우고, 그 작업을 돌리지 않으면 그 뒤에 `cleanup` 을 꼭 부르세요"
 
 
 async def reembed(desk: Desk) -> None:
-    desk.require("backed_up", "reembedding")
+    desk.require("backed_up", "reembedding", "restoring")
     server = await desk.server(desk.record.new, "새")
-    if desk.status == "backed_up":
+    if desk.status == "restoring" and desk.record.came_from in ("reembedded", "finished") and not desk.record.rewritten:
+        await _back_to_reembedded(desk)
+        return
+    if desk.status != "reembedding":
         await desk.save(desk.record.from_start("reembedding"))
     await desk.close_gate()
     desk.record = await Rewriter(desk.conn, server, desk.say).run(desk.record)
     await desk.save(replace(desk.record, status="reembedded"))
     desk.say(f"조각 {desk.record.rewritten}개를 새 모델로 다시 임베딩했습니다")
+
+
+async def _back_to_reembedded(desk: Desk) -> None:
+    """다 끝난 교체를 되돌리려다 한 조각도 고치지 않고 마음을 바꿈. 맞는지는 `finish` 가 평소처럼 봄. 끝난 뒤에는 새 판이 들어왔으므로 지금 수로 셈."""
+    written = desk.record.came_with if desk.record.came_from == "reembedded" else await desk.conn.fetchval(COUNT_SQL)
+    await desk.save(replace(desk.record, status="reembedded", stage=DONE, after=None, rewritten=written))
+    desk.say("되돌리기를 시작했지만 고친 조각이 없어 다시 임베딩하지 않습니다")
 
 
 async def _check_done(desk: Desk, server: Server, backups: dict | None = None) -> None:
@@ -156,14 +182,15 @@ async def finish(desk: Desk) -> None:
     server = await desk.server(desk.record.new, "새")
     await desk.close_gate()
     await _check_done(desk, server)
-    await desk.save(replace(desk.record, status="finished", current=NEW, finished_at=datetime.now(KST).isoformat()))
+    await desk.save(replace(desk.record, status="finished", current=NEW, finished_at=_now()))
     desk.say(AFTER.format(name=desk.record.new.name))
-    desk.say(f"{_until(desk.record):%Y-%m-%d %H:%M} 까지 되돌릴 수 있습니다. 그때까지 옛 모델({desk.record.old.name})의 파일을 서버에서 지우지 마세요")
+    desk.say(f"{_until(desk.record)}. 되돌릴 수 있는 동안 옛 모델({desk.record.old.name})의 파일을 서버에서 지우지 마세요")
 
 
 async def restore(desk: Desk, *, channel_off: bool, recompute: bool) -> None:
     desk.require("preparing", "backed_up", "reembedding", "reembedded", "finished", "restoring")
     if desk.status in ("preparing", "backed_up"):  # 벡터를 아직 하나도 고치지 않음
+        await _require_old_server(desk)
         await desk.save(replace(desk.record, status="restored"))
         desk.say("바꾼 벡터가 없어 그대로 그만둡니다. 서버를 옛 모델로 두고 벡터 채널을 켜세요")
         return
@@ -172,13 +199,22 @@ async def restore(desk: Desk, *, channel_off: bool, recompute: bool) -> None:
     with work_folder() as folder:
         backups = None if recompute else await _backups(desk, folder)  # 백업을 쓸 수 있는 것을 본 뒤에만 적재를 멈춤
         if desk.status != "restoring":
-            await desk.save(desk.record.from_start("restoring"))
+            await desk.save(replace(desk.record.from_start("restoring"), came_from=desk.status, came_with=desk.record.rewritten,
+                                    stopped_at=desk.record.stopped_at if desk.record.in_progress else _now()))
         await desk.close_gate()
         server = await desk.server(desk.record.old, "옛")
         desk.record = await Rewriter(desk.conn, server, desk.say, backups).run(desk.record)
         await _check_done(desk, server, backups)
     await desk.save(replace(desk.record, status="restored", current=OLD))
     desk.say(AFTER.format(name=desk.record.old.name))
+
+
+async def _require_old_server(desk: Desk) -> None:
+    """문을 열면 기다리던 업로드를 바로 임베딩함."""
+    try:
+        await desk.server(desk.record.old, "옛")
+    except SwapRefused as e:
+        raise SwapRefused(f"{e}. 임베딩 서버와 이 명령의 EMBED_* 설정을 옛 모델로 되돌린 뒤 다시 부르세요") from None
 
 
 async def _backups(desk: Desk, folder) -> dict:
@@ -190,8 +226,13 @@ async def _backups(desk: Desk, folder) -> dict:
 
 async def cleanup(desk: Desk) -> None:
     desk.require("finished", "restored")
-    if desk.status == "finished" and datetime.now(KST) < _until(desk.record):
-        raise SwapRefused(f"{_until(desk.record):%Y-%m-%d %H:%M} 까지는 되돌릴 수 있게 백업을 둡니다")
-    deleted = await asyncio.to_thread(desk.store.delete, desk.record.swap_id)
-    await desk.save(replace(desk.record, status="closed"))
-    desk.say(f"백업 파일 {deleted}개를 지웠습니다")
+    if desk.status == "finished" and datetime.now(KST) < desk.record.restorable_until:
+        raise SwapRefused(f"{desk.record.restorable_until:%Y-%m-%d %H:%M} 까지는 되돌릴 수 있게 백업을 둡니다")
+    desk.say(f"백업 파일 {await close_record(desk.conn, desk.store, desk.record)}개를 지웠습니다")
+
+
+async def close_record(conn, store: SwapBackup, record: SwapRecord) -> int:
+    """끝난 교체의 백업을 지우고 기록을 닫음. 지운 파일의 수. 새벽 작업도 부름."""
+    deleted = await asyncio.to_thread(store.delete, record.swap_id)
+    await save_record(conn, replace(record, status="closed"))
+    return deleted

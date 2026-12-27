@@ -98,6 +98,9 @@ def test_every_command_out_of_turn_is_refused_and_says_what_to_do(run):
         swap.use(NEW)
         code, out = await swap.call("reembed")  # 서버가 아직 옛 모델
         assert code == 2 and "값을 내지 않습니다" in out and (await swap.record())["status"] == "backed_up"
+        code, out = await swap.call("restore")  # 명령의 설정이 새 모델
+        assert code == 2 and "옛 모델로 되돌린 뒤" in out
+        swap.use(OLD)
         await swap.ok("restore")  # 벡터를 고치기 전이면 그대로 그만둠
         assert (await swap.models()).keys() == {OLD}
         await swap.ok("cleanup")
@@ -175,7 +178,7 @@ def test_killed_at_every_step_and_called_again(run, monkeypatch):
         assert (await swap.record())["swap_id"] == first["swap_id"]
 
         await swap.switch()
-        await killed(["reembed"], 14)  # 둘째 쪽의 가운데
+        await killed(["reembed"], 6)  # 둘째 쪽의 가운데
         middle = await swap.record()
         assert middle["status"] == "reembedding" and middle["after"] and 0 < middle["rewritten"] < len(before)
         assert (await swap.models()).keys() == {OLD, NEW}
@@ -212,7 +215,7 @@ def test_server_that_stops_or_goes_back_to_the_old_model_writes_nothing_wrong(ru
         await swap.switch()
 
         def stop(count, texts):
-            swap.server.down = count >= 14
+            swap.server.down = count >= 6
         swap.server.count, swap.server.on_request = 0, stop
         code, out = await swap.call("reembed")
         assert code == 1 and "같은 명령을 다시" in out

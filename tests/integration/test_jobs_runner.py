@@ -44,7 +44,7 @@ async def _bad_value(conn, tally):
 ])
 @pytest.mark.usefixtures("job_logs")
 def test_exit_code_and_single_result_line(run, limit, role, code, counts, logged, monkeypatch, capsys):
-    monkeypatch.setitem(JOBS, "fixture", Job(run, "rag_batch", limit))
+    monkeypatch.setitem(JOBS, "fixture", Job(run, "rag_batch", limit, writes_chunks=False))
 
     async def go():
         async with isolated_db(()) as db:
@@ -65,7 +65,7 @@ def test_exit_code_and_single_result_line(run, limit, role, code, counts, logged
 
 
 def test_a_database_or_account_that_does_not_exist_is_a_configuration_error(monkeypatch):
-    monkeypatch.setitem(JOBS, "fixture", Job(_done, "rag_batch"))
+    monkeypatch.setitem(JOBS, "fixture", Job(_done, "rag_batch", writes_chunks=False))
 
     async def go():
         async with isolated_db(()) as db:
@@ -84,7 +84,7 @@ def test_only_jobs_that_lock_documents_give_up_waiting_for_a_lock(account, limit
 
     async def go():
         async with isolated_db(()) as db:
-            monkeypatch.setitem(JOBS, "fixture", Job(show, account))
+            monkeypatch.setitem(JOBS, "fixture", Job(show, account, writes_chunks=False))
             monkeypatch.setenv("DATABASE_URL", db.dsn(account))
             assert await asyncio.to_thread(jobs.main, ["fixture"]) == jobs.OK
     asyncio.run(go())
@@ -92,7 +92,7 @@ def test_only_jobs_that_lock_documents_give_up_waiting_for_a_lock(account, limit
 
 
 def test_running_twice_at_once_is_busy_not_failed(monkeypatch):
-    monkeypatch.setitem(JOBS, "fixture", Job(_done, "rag_batch"))
+    monkeypatch.setitem(JOBS, "fixture", Job(_done, "rag_batch", writes_chunks=False))
 
     async def go():
         async with isolated_db(()) as db:

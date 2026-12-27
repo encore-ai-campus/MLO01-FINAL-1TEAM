@@ -87,6 +87,7 @@ _DB_COUNTS = {
     "pending_review": ("rag_documents_pending_review_items", None),
     "review_tasks": ("rag_review_tasks_pending_items", "type"),
     "inconsistent": ("rag_documents_consistency_errors", None),
+    "swap_s": ("rag_embedding_swap_stopped_seconds", None),  # 임베딩 모델을 바꾸느라 적재가 멈춘 지. 진행 중이 아니면 None
 }
 
 
@@ -111,7 +112,8 @@ class _Reading:
         for key, (name, label) in self.names.items():
             family = GaugeMetricFamily(name, name, labels=[label] if label else [])
             for value, number in values[key].items() if label else (("", values[key]),):
-                family.add_metric([value] if label else [], number)
+                if number is not None:
+                    family.add_metric([value] if label else [], number)
             yield family
 
 

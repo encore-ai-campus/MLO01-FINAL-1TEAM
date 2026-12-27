@@ -24,13 +24,12 @@ from rag_pipeline.embedding_swap.texts import use_binary_vectors
 from rag_pipeline.jobs.registry import PIPELINE
 from rag_pipeline.reservation_locks import LOCK_SESSION, RECONCILE_LOCK, try_advisory_lock
 from rag_pipeline.storage import StorageError, build_swap_backup, storage_error_name
-from rag_pipeline.swap_gate import read_record
+from rag_pipeline.swap_gate import COMMAND_KEY, read_record
 from rag_shared import logs
 from rag_shared.embed_check import load_reference
 
 log = logging.getLogger(__name__)
 OK, INTERRUPTED, REFUSED, BUSY = 0, 1, 2, 3
-COMMAND_KEY = "embedding-swap-command"
 CONNECT_TIMEOUT_S, STATEMENT_TIMEOUT_S = 10, 1800
 SESSION = LOCK_SESSION | {"lock_timeout": "1min", "application_name": "rag_embedding_swap"}
 
@@ -91,11 +90,11 @@ async def _command(step) -> int:
 
 
 def write_reference(out: Path, revision: str) -> int:
-    """지금 EMBED_BASE_URL · EMBED_MODEL 의 서버로 기준 파일을 만듦. 글은 앱에 든 파일의 것(회사 자료가 아님)."""
+    """지금 EMBED_BASE_URL · EMBED_MODEL 의 서버로 기준 파일을 만듦. 글은 지금 기준 파일(EMBED_REFERENCE_PATH)의 것: 같은 글이어야 두 모델을 견줌."""
     try:
         cfg = _config()
         _, client = embed_client(cfg)
-        items = [{"text": text, "vector": [round(x, 6) for x in client.embed_query(text)]} for text in load_reference().texts]
+        items = [{"text": text, "vector": [round(x, 6) for x in client.embed_query(text)]} for text in load_reference(cfg.embed_reference_path).texts]
         out.write_text(json.dumps({"model": cfg.embed_model, "revision": revision, "items": items}, ensure_ascii=False), encoding="utf-8")
     except openai.OpenAIError as e:
         say(f"멈춤: 임베딩 서버가 답하지 않습니다({type(e).__name__})")

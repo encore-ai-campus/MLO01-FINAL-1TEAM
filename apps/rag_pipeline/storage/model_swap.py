@@ -1,9 +1,10 @@
-"""모델 교체 백업 공간: 교체마다 폴더 하나(`swap-<번호>/`)에 벡터 파일. 3일 뒤 저장소가 지우고, 저장소가 지우지 못하면 `cleanup` 이 지움."""
+"""모델 교체 백업 공간: 교체마다 폴더 하나(`swap-<번호>/`)에 벡터 파일. 3일 뒤 저장소의 만료 규칙이나 새벽 작업 `purge_swap_backup` 이 지움."""
+from datetime import datetime
 from pathlib import Path
 
 from rag_pipeline.storage.address import store_uri
 from rag_pipeline.storage.audit_archive import MEDIA_TYPE, file_sha256
-from rag_pipeline.storage.ports import Storage
+from rag_pipeline.storage.ports import Storage, StorageAccessError, can_delete_own
 
 
 class SwapBackup:
@@ -16,8 +17,16 @@ class SwapBackup:
     def check(self) -> None:
         self._storage.check()
 
-    def expires(self) -> bool:
-        return self._storage.supports("expire")
+    def can_write_and_delete(self) -> bool:
+        """하나를 써서 지워 봄. 쓰지 못하면 `StorageError`."""
+        return can_delete_own(self._storage)
+
+    def expires(self) -> bool | None:
+        """저장소가 저절로 지우는지. 만료 규칙을 볼 권한이 없으면 None."""
+        try:
+            return self._storage.supports("expire")
+        except StorageAccessError:
+            return None
 
     def put(self, swap_id: str, name: str, path: Path) -> str:
         """이름이 같으면 덮어씀: 백업이 끝나기 전에 끊긴 교체가 다시 올림. DB 에 적을 주소를 돌려줌."""
@@ -31,6 +40,14 @@ class SwapBackup:
 
     def delete(self, swap_id: str) -> int:
         """그 교체의 파일을 지난 판까지. 이미 없으면 0."""
-        found = list(self._storage.scan(f"swap-{swap_id}/", with_leftovers=True))
+        return self._delete(f"swap-{swap_id}/", None)
+
+    def delete_before(self, moment: datetime) -> int:
+        """그 앞에 쓴 백업을 모두. 어느 교체의 것인지는 보지 않음(저장소의 만료 규칙과 같음)."""
+        return self._delete("", moment)
+
+    def _delete(self, folder: str, before: datetime | None) -> int:
+        found = [v for v in self._storage.scan(folder, with_leftovers=True)
+                 if v.key.startswith("swap-") and (before is None or v.modified < before)]
         self._storage.delete(found)
         return len(found)

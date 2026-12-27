@@ -30,6 +30,7 @@ JOBS = {
     "ensure_partitions": (NIGHTLY, BATCH),
     "archive_quarters": (NIGHTLY, BATCH),
     "prune_graph": (NIGHTLY, BATCH),
+    "purge_swap_backup": (NIGHTLY, PIPELINE),
     LAST: (NIGHTLY, BATCH),
 }
 

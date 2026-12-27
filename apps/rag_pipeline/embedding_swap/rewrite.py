@@ -18,7 +18,7 @@ from rag_pipeline.embedding_swap import SwapInterrupted, SwapRefused
 from rag_pipeline.embedding_swap.backup import OldVectors
 from rag_pipeline.embedding_swap.texts import COUNT_SQL, KINDS, Page, Version, pack_vector, pages, unpack_vector, versions_of
 from rag_pipeline.swap_gate import SwapRecord, save_record
-from rag_shared.embed_check import MIN_COSINE, Reference, cosine, same_model
+from rag_shared.embed_check import MIN_COSINE, CheckedEmbedder, EmbeddingModelMismatch, Reference, cosine, same_model
 
 DONE = "done"  # `SwapRecord.stage`: 남은 판이 없음
 SAY_EVERY = 1_000
@@ -44,22 +44,24 @@ class Server:
         except openai.OpenAIError as e:
             raise SwapInterrupted(f"임베딩 서버가 답하지 않습니다({type(e).__name__})") from None
         if not same:
-            raise SwapRefused(f"임베딩 서버가 {self.cfg.embed_model} 의 값을 내지 않습니다. 서버의 모델을 확인하세요")
+            raise self._other_model()
+
+    def _other_model(self) -> SwapRefused:
+        return SwapRefused(f"임베딩 서버가 {self.cfg.embed_model} 의 값을 내지 않습니다. 서버의 모델을 확인하세요")
 
     async def embed(self, conn, texts: Sequence[str]) -> list[list[float]]:
-        """묶음마다 바로 앞에서, 그리고 다 받은 뒤에 서버의 모델을 봄: 도중에 다른 모델로 바뀐 서버의 값을 쓰지 않음."""
+        """묶음마다 그 벡터를 낸 모델을 봄: 도중에 다른 모델로 바뀐 서버의 값을 쓰지 않음."""
         made: list[list[float]] = []
         for batch in batched(texts, self.cfg.embed_batch_size):
             async with embedding_slot(conn, self.cfg.embed_slots):
-                await self.check()
                 made += await self._send(list(batch))
-        if made:
-            await self.check()
         return made
 
     async def _send(self, batch: list[str]) -> list[list[float]]:
         try:
-            return await asyncio.to_thread(self.client.embed_passages, batch)
+            return await asyncio.to_thread(CheckedEmbedder(self.client, self.reference).embed_passages, batch)
+        except EmbeddingModelMismatch:
+            raise self._other_model() from None
         except (openai.OpenAIError, ValueError) as e:
             raise SwapInterrupted(f"임베딩하지 못했습니다({type(e).__name__})") from None
 
@@ -73,7 +75,7 @@ class Rewriter:
 
     async def run(self, record: SwapRecord) -> SwapRecord:
         for kind in KINDS[KINDS.index(record.stage):] if record.stage != DONE else ():
-            old = OldVectors(self.backups[kind]) if self.backups else None
+            old = OldVectors(self.backups[kind], record.after) if self.backups else None
             async for page in pages(self.conn, kind, record.after):
                 before, record = record.rewritten, await self._write(record, page, await self._vectors(record, page, old))
                 if before // SAY_EVERY < record.rewritten // SAY_EVERY:

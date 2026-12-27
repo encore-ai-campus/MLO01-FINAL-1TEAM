@@ -59,7 +59,7 @@ from rag_pipeline.storage import (
     store_error_code as _store_code,
 )
 from rag_pipeline.store_move import check_recent_originals
-from rag_pipeline.swap_gate import Model, require_stored_model, writing
+from rag_pipeline.swap_gate import ClosedNotice, Model, require_stored_model, writing
 from rag_pipeline.worker_metrics import start_metrics
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs, metrics
@@ -237,6 +237,7 @@ class Worker:
     convert_memory_bytes: int | None = None
     upload_review_policy: UploadReviewPermissions | None = None
     model: Model | None = None  # 이 프로세스의 임베딩 모델. 저장된 벡터의 모델과 견줌
+    closed_gate: ClosedNotice = field(default_factory=ClosedNotice)  # main 이 한 프로세스의 워커들에 같은 것을 넘김
     last_policy: dict = field(default_factory=dict)  # 마지막으로 검증을 통과한 정책 값. main 이 한 프로세스의 워커들에 같은 dict 를 넘김
 
     _restore_header = staticmethod(restore_header)
@@ -295,6 +296,7 @@ class Worker:
     async def run_once(self, conn) -> bool:
         """할 일이 있었으면 True. 임베딩 모델을 바꾸는 동안에는 새 작업을 집지 않음(접수된 작업은 끝난 뒤에 처리됨). 다른 모델로 뜬 워커면 예외."""
         async with writing(conn) as may_write:
+            self.closed_gate.saw(may_write)
             if not may_write:
                 return False
             if self.model is not None:
@@ -677,6 +679,7 @@ async def main() -> None:
             background.append(asyncio.create_task(watch_dictionary(pool)))
             background += start_metrics(pool, cfg)
             last_policy: dict = {}
+            closed_gate = ClosedNotice()
             await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
                                           name=f"{socket.gethostname()}:{os.getpid()}:{n}",
                                           embed_max_tokens=cfg.embed_max_tokens,
@@ -684,7 +687,7 @@ async def main() -> None:
                                           poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                           retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
                                           archive_io_timeout_s=cfg.archive_io_timeout_s,
-                                          convert_memory_bytes=cfg.convert_memory_mb << 20, model=Model.of(cfg),
+                                          convert_memory_bytes=cfg.convert_memory_mb << 20, model=Model.of(cfg), closed_gate=closed_gate,
                                           last_policy=last_policy).loop(cfg.database_url, stop)
                                    for n in range(cfg.worker_concurrency)))
         finally:

@@ -1,16 +1,24 @@
 """`begin`: 바꿔도 되는지 보고, 조각을 쓰는 일을 멈추고, 지금 벡터를 떠 둠. 벡터는 아직 고치지 않음."""
+import asyncio
 import hashlib
+import shutil
+import tempfile
+import time
 from collections import Counter
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 
 from rag_pipeline.embedding_swap import SwapRefused
+from rag_pipeline.embedding_swap.rewrite import Server
 from rag_pipeline.embedding_swap.texts import KINDS, pages
+from rag_pipeline.storage import StorageError, StorageTransientError, SwapBackup, storage_error_name
 from rag_pipeline.swap_gate import Model
 from rag_shared.embed_check import MIN_COSINE, Reference, cosine, load_reference
 from rag_shared.embed_tokens import count_embed_tokens, load_verified_tokenizer
 from rag_shared.embedding import EMBED_DIM
 
+BYTES_PER_CHUNK = 2200  # 벡터 2,052 와 번호 둘. 3만 조각에 57MB 를 재고 여유를 둠
 FUNCTION = "public.fn_swap_embeddings(text, text[], public.halfvec[])"
 UNFINISHED_PACK_SQL = "SELECT EXISTS (SELECT FROM pipeline_checkpoint WHERE pipeline_name LIKE 'external-pack:%' AND metadata_json->>'status' = 'installing')"
 
@@ -40,6 +48,35 @@ def refuse_same_or_wrong(old: Reference, new: Reference) -> None:
         raise SwapRefused("새 모델의 기준 파일이 지금 기준 파일과 다른 글로 만들어졌습니다. `reference` 명령으로 만드세요")
     if min(cosine(a, b) for a, b in zip(old.vectors, new.vectors, strict=True)) >= MIN_COSINE:
         raise SwapRefused("새 모델의 기준 파일이 지금 모델의 값과 같습니다. 바꿀 것이 없거나, 옛 모델이 켜진 서버로 만든 파일입니다")
+
+
+def free_bytes() -> int:
+    return shutil.disk_usage(tempfile.gettempdir()).free
+
+
+async def refuse_unusable_store(store: SwapBackup, chunks: int) -> None:
+    """적재를 멈추기 앞에 봄: 저장소에 쓰고 지울 수 있는지, 두 파일이 임시 폴더에 들어가는지."""
+    try:
+        await asyncio.to_thread(store.check)
+        usable = await asyncio.to_thread(store.can_write_and_delete)
+    except StorageTransientError:
+        raise
+    except (RuntimeError, StorageError) as e:  # 앞의 것은 폴더의 표시 파일 · 하드 링크
+        raise SwapRefused(f"MODEL_SWAP_STORE 에 쓸 수 없습니다({e if isinstance(e, RuntimeError) else storage_error_name(e)})") from None
+    if not usable:
+        raise SwapRefused("MODEL_SWAP_STORE 에 쓴 것을 지울 수 없습니다. 백업은 3일 뒤 지워야 합니다")
+    if (needed := chunks * BYTES_PER_CHUNK) > (free := free_bytes()):
+        raise SwapRefused(f"임시 폴더의 빈 자리가 {free >> 20}MB 인데 백업에 {(needed >> 20) + 1}MB 가 듭니다. TMPDIR 을 넓은 곳으로 두세요")
+
+
+async def expected_time(conn, server: Server, chunks: int) -> timedelta:
+    """실제 글 한 묶음을 지금 모델로 재서 어림함. 새 모델이 더 크면 더 걸림."""
+    async for page in pages(conn, KINDS[0]):
+        texts = [text for _, _, text in page.texts()][:server.cfg.embed_batch_size]
+        started = time.monotonic()
+        await server.embed(conn, texts)
+        return timedelta(seconds=round((time.monotonic() - started) / len(texts) * chunks))
+    return timedelta(0)
 
 
 async def check_database(conn) -> None:

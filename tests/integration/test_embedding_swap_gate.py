@@ -23,7 +23,7 @@ from rag_pipeline.pack_database import InstallError
 from rag_pipeline.pack_input import load_pack
 from rag_pipeline.pack_store import apply_pack
 from rag_pipeline.worker import Worker
-from rag_shared.embed_check import EmbeddingModelMismatch
+from rag_shared.embed_check import EmbeddingModelMismatch, require_model
 from rag_shared.embedding import OpenAIEmbeddingClient
 
 __all__ = ["keep_process_dictionary"]
@@ -32,7 +32,7 @@ __all__ = ["keep_process_dictionary"]
 class Bench:
     def __init__(self, swap, pool, app):
         self.swap, self.pool, self.app, self.owner, self.store = swap, pool, app, swap.db.owner, MemoryOriginalStore()
-        self.embedder = OpenAIEmbeddingClient(swap.server.url, "any", 10)
+        self.embedder, self.embedders = OpenAIEmbeddingClient(swap.server.url, "any", 10), {}
 
     def worker(self, model: str, **kw) -> Worker:
         """`model` 의 설정으로 띄운 워커. 임베딩은 지금 서버의 것."""
@@ -41,7 +41,10 @@ class Bench:
         env = self.swap.env
         cfg = Config(env["DATABASE_URL"], original_store=env["ORIGINAL_STORE"], embed_model=model, embed_reference_path=self.swap.references[model],
                      embed_tokenizer_sha256=env["EMBED_TOKENIZER_SHA256"])
-        return Worker(self.pool, self.store, self.embedder, TOKENIZER, model=Model.of(cfg), **kw)
+        embedder = self.embedders.get(model)  # 뜰 때 한 번 만든 것을 계속 씀: 오래 떠 있던 워커
+        if embedder is None:
+            embedder = self.embedders[model] = require_model(self.embedder, self.swap.references[model])
+        return Worker(self.pool, self.store, embedder, TOKENIZER, model=Model.of(cfg), **kw)
 
     async def drain(self, model: str) -> int:
         done = 0
@@ -109,6 +112,7 @@ def test_uploads_and_rollbacks_wait_and_then_get_the_vectors_of_the_model_in_use
             await swap.ok("restore", "--vector-channel-off")
 
         other = {NEW: OLD, OLD: NEW}[ends]
+        bench.embedders.setdefault(other, bench.embedder)
         with pytest.raises(EmbeddingModelMismatch):  # 다시 띄우지 않은 워커
             await bench.drain(other)
         assert await bench.outcome(waiting.job_id) is None
@@ -153,13 +157,16 @@ def test_a_swap_waits_for_the_work_under_way_and_backs_it_up(run):
     run(go)
 
 
-def test_no_scheduled_job_runs_during_a_swap(run, monkeypatch, capsys):
+def test_jobs_that_write_chunks_do_not_run_during_a_swap(run, monkeypatch, capsys):
     async def go(bench):
         call = caller(bench.swap.db, monkeypatch, capsys)
         await bench.swap.begin()
         before = await bench.swap.other_columns()
-        for name in JOBS:
-            assert await call(name) == (3, 0, 0), name
+        for name, job in JOBS.items():
+            if job.writes_chunks:
+                assert await call(name) == (3, 0, 0), name
+        for name in ("purge_answer_pending", "ensure_partitions", "quarterly_overdue"):
+            assert (await call(name))[0] == 0, name
         assert await bench.swap.other_columns() == before
         await bench.swap.ok("restore")
         assert (await call("purge_chunks"))[0] == 0

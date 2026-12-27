@@ -2,6 +2,7 @@
 
 Airflow 도 사람도 같은 명령을 부름. 마지막 줄에 결과 한 줄(JSON)을 내고 종료 코드로 알림:
 0 끝남 / 1 실패(다시 하면 될 수 있음) / 2 설정 잘못(다시 해도 같음) / 3 같은 작업이 이미 돌고 있거나 임베딩 모델을 바꾸는 중.
+조각의 표를 쓰는 작업(`Job.writes_chunks`)만 바꾸는 동안 멈추고, 하루를 넘기면 3 이 아니라 1 로 알림.
 """
 import argparse
 import asyncio
@@ -17,7 +18,7 @@ import asyncpg
 from rag_pipeline.jobs import JobConfigError, Tally, job_lock
 from rag_pipeline.jobs.registry import JOBS, PIPELINE
 from rag_pipeline.reservation_locks import LOCK_SESSION, RECONCILE_LOCK, try_advisory_lock
-from rag_pipeline.swap_gate import writing
+from rag_pipeline.swap_gate import read_record, writing
 from rag_shared import logs
 from rag_shared.current_version import KST
 
@@ -44,12 +45,22 @@ async def _run_alone(conn, name: str, options: dict, tally: Tally) -> int:
         raise JobConfigError(f"이 작업의 DB 계정은 {job.account} 입니다")
     if not await try_advisory_lock(conn, RECONCILE_LOCK, job_lock(name)):  # 연결을 닫을 때 풀림
         return BUSY
+    if not job.writes_chunks:
+        await job.run(conn, tally, **options)
+        return FAILED if tally.failed else OK
     async with writing(conn) as may_write:
         if not may_write:
-            log.warning("임베딩 모델을 바꾸는 중이라 돌지 않음", extra={"event": "job.swap_in_progress"})
-            return BUSY
+            return await _stopped_by_swap(conn)
         await job.run(conn, tally, **options)
     return FAILED if tally.failed else OK
+
+
+async def _stopped_by_swap(conn) -> int:
+    if (record := await read_record(conn)) and record.is_overdue:
+        log.error("임베딩 모델 교체가 하루 넘게 끝나지 않아 돌지 못함", extra={"event": "job.swap_overdue"})
+        return FAILED
+    log.warning("임베딩 모델을 바꾸는 중이라 돌지 않음", extra={"event": "job.swap_in_progress"})
+    return BUSY
 
 
 async def _connect(name: str):

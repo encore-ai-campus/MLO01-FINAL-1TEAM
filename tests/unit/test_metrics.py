@@ -26,9 +26,9 @@ WORKER = AUDIT | {
     "rag_ingest_queue_oldest_pending_seconds": set(), "rag_ingest_processing_stuck_items": set(),
     "rag_pipeline_checkpoint_age_seconds": {"pipeline"}, "rag_documents_pending_review_items": set(),
     "rag_documents_unverified_items": set(), "rag_documents_consistency_errors": set(), "rag_review_tasks_pending_items": {"type"},
-    "rag_ingest_masked_items_total": {"kind"}}
+    "rag_ingest_masked_items_total": {"kind"}, "rag_embedding_swap_stopped_seconds": set()}
 COUNTS = {"queue": {"pending": 2}, "oldest_pending_s": 3.5, "stuck": 0, "checkpoint_age_s": {"retag": 60.0},
-          "pending_review": 1, "review_tasks": {"doc_classify": 1}, "inconsistent": 0}
+          "pending_review": 1, "review_tasks": {"doc_classify": 1}, "inconsistent": 0, "swap_s": 60.0}
 
 
 def samples(text: str) -> list:
@@ -57,6 +57,14 @@ def test_each_app_shows_only_its_own_metrics_without_login(app_and_names):
     assert response.status_code == 200 and response.headers["content-type"].startswith("text/plain; version=")
     assert shape(response.text) == names
     assert metrics.PATH not in app.openapi()["paths"]
+
+
+def test_the_swap_metric_is_there_only_while_a_swap_is_under_way():
+    for age in (None, 60.0):
+        metrics.db_counts.put(COUNTS | {"swap_s": age}, 60)
+        text = metrics.generate_latest(metrics.registry(metrics.WORKER)).decode()
+        metrics.db_counts.forget()
+        assert ("rag_embedding_swap_stopped_seconds" in shape(text)) is (age is not None)
 
 
 def test_worker_metrics_and_monitoring_names():
