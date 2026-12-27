@@ -105,7 +105,8 @@ SELECT pg_temp.task(v.label, v.kind, v.target_type, v.target, v.status, v.note) 
     ('e other version', 'doc_classify', 'document_version', '00000000-0000-4000-8000-0000000000a2', 'rejected', 'reason 1'),
     ('f other action', 'quarterly_overdue', 'document', 'R-1', 'rejected', 'reason 1'),
     ('g dictionary', 'ontology_candidate', 'ontology_concept', 'R-1', 'rejected', 'reason 1'),
-    ('h approved', 'quarterly_overdue', 'document', 'R-1', 'approved', 'reason 2')) AS v(label, kind, target_type, target, status, note);
+    ('h approved', 'quarterly_overdue', 'document', 'R-1', 'approved', 'reason 2'),
+    ('i candidate from a document', 'dict_candidate', 'document', 'R-1', 'rejected', 'reason 1')) AS v(label, kind, target_type, target, status, note);
 SQL
     notes="SELECT string_agg(left(label, 1) || CASE WHEN decision_note IS NULL THEN '-' ELSE '+' END, ' ' ORDER BY label) FROM kept JOIN public.review_task USING (task_id) WHERE status <> 'pending' AND decided_by IS NOT NULL AND decided_at IS NOT NULL;"
     as_migrator "$mig_file"
@@ -114,7 +115,7 @@ SQL
     printf '%s\n' "$notes" 'ROLLBACK;'
 } | psql_fixture 2>&1)
 grep -F '3 rejected tasks keep decision_note' <<<"$result" > /dev/null
-test "$(grep -c '^a- b- c- d+ e+ f+ g+ h+$' <<<"$result")" = 2
+test "$(grep -c '^a- b- c- d+ e+ f+ g+ h+ i+$' <<<"$result")" = 2
 
 # 4. A pinned blank address already in the table stops the migration with the number of rows only, and a role that does not own the tables is refused.
 if output=$({
