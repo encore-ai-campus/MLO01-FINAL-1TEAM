@@ -8,6 +8,7 @@ from rag_pipeline.storage.audit_archive import AuditArchive
 from rag_pipeline.storage.folder import FolderStorage
 from rag_pipeline.storage.law_raw import LawRawStore
 from rag_pipeline.storage.lineage_lake import LineageLake
+from rag_pipeline.storage.model_swap import SwapBackup
 from rag_pipeline.storage.original import OriginalStore
 from rag_pipeline.storage.ports import Storage
 from rag_pipeline.storage.s3 import open_bucket
@@ -45,3 +46,7 @@ def build_lineage_lake(cfg: Config) -> LineageLake | None:
 
 def build_audit_archive(cfg: Config) -> AuditArchive | None:
     return AuditArchive(storage) if (storage := open_storage(cfg, "audit")) else None
+
+
+def build_swap_backup(cfg: Config) -> SwapBackup | None:
+    return SwapBackup(storage) if (storage := open_storage(cfg, "swap")) else None

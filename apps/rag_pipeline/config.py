@@ -74,6 +74,7 @@ class Config:
     law_raw_store: str | None = None
     lineage_lake_url: str | None = None
     audit_archive_store: str | None = None  # 장기 감사. 작업 `archive_quarters` 만 씀
+    model_swap_store: str | None = None  # 모델 교체 백업. 명령 `rag_pipeline.embedding_swap` 만 씀
     # 접수 앱만 씀: APP01 에서 LOCAL 세션을 확인하는 주소 · 화면 주소 · CA 파일. 셋 다 비우면 익명 요청만(개발 인스턴스)
     auth_app_origin: str = ""
     auth_public_origin: str = ""
@@ -191,7 +192,7 @@ class Config:
                    lineage_lake_bucket=e("LINEAGE_LAKE_BUCKET") or None,
                    original_store=e("ORIGINAL_STORE") or None, chunk_archive_store=e("CHUNK_ARCHIVE_STORE") or None,
                    law_raw_store=e("LAW_RAW_STORE") or None, lineage_lake_url=e("LINEAGE_LAKE_URL") or None,
-                   audit_archive_store=e("AUDIT_ARCHIVE_STORE") or None,
+                   audit_archive_store=e("AUDIT_ARCHIVE_STORE") or None, model_swap_store=e("MODEL_SWAP_STORE") or None,
                    auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""), auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),
                    auth_ca_file=e("PIPE_AUTH_CA_FILE", ""),
                    settings_refresh_s=number("SETTINGS_REFRESH_S", float, cls.settings_refresh_s),

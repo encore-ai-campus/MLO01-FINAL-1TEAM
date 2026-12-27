@@ -92,3 +92,11 @@ def test_only_this_module_calls_pyarrow():
     calls = re.compile(r"^\s*(import|from) pyarrow", re.MULTILINE)
     assert [p.name for name in ("rag_pipeline", "rag_api", "rag_shared") for p in (apps / name).rglob("*.py")
             if calls.search(p.read_text(encoding="utf-8"))] == ["parquet_file.py"]
+
+
+def test_bytes_come_back_as_they_were(tmp_path):
+    rows = [{"id": "a", "raw": bytes(range(256))}, {"id": "b", "raw": b""}]
+    with ParquetWriter(tmp_path / "a", {"id": "text", "raw": "bytes"}, {}) as out:
+        out.write(rows)
+    assert [row for part in read_rows(tmp_path / "a") for row in part] == rows
+    assert count_content(tmp_path / "a") == out.content

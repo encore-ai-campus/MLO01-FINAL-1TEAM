@@ -14,11 +14,13 @@ from rag_pipeline.storage.factory import (
     build_law_raw_store,
     build_lineage_lake,
     build_original_store,
+    build_swap_backup,
     open_storage,
 )
 from rag_pipeline.storage.folder import FolderStorage
 from rag_pipeline.storage.law_raw import LawRawStore, law_raw_key
 from rag_pipeline.storage.lineage_lake import LineageLake
+from rag_pipeline.storage.model_swap import SwapBackup
 from rag_pipeline.storage.original import OriginalStore
 from rag_pipeline.storage.ports import (
     STORE_ERROR_CODES,
@@ -60,6 +62,7 @@ __all__ = [
     "StorageRequestError",
     "StorageTransientError",
     "StoredVersion",
+    "SwapBackup",
     "UploadReservation",
     "VersionRef",
     "archive_key",
@@ -69,6 +72,7 @@ __all__ = [
     "build_law_raw_store",
     "build_lineage_lake",
     "build_original_store",
+    "build_swap_backup",
     "can_delete_own",
     "check_store",
     "law_raw_key",
