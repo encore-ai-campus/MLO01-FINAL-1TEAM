@@ -8,6 +8,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -133,30 +134,34 @@ def row_count(path: Path) -> int:
         return file.metadata.num_rows
 
 
+def _batches(path: Path) -> Iterator[pa.RecordBatch]:
+    with _opened(path) as file:
+        yield from file.iter_batches(batch_size=BATCH_ROWS)
+
+
 def _tables(paths: Sequence[Path]) -> Iterator[pa.Table]:
     """파일들의 줄을 이어 `BATCH_ROWS` 줄쯤씩. 작은 파일마다 묶음(row group)이 하나씩 생기지 않게."""
-    held: list[pa.RecordBatch] = []
-    for path in paths:
-        with _opened(path) as file:
-            for batch in file.iter_batches(batch_size=BATCH_ROWS):
-                held.append(batch)
-                if sum(b.num_rows for b in held) >= BATCH_ROWS:
-                    yield pa.Table.from_batches(held)
-                    held = []
+    held, rows = [], 0
+    for batch in chain.from_iterable(map(_batches, paths)):
+        held.append(batch)
+        rows += batch.num_rows
+        if rows >= BATCH_ROWS:
+            yield pa.Table.from_batches(held)
+            held, rows = [], 0
     if held:
         yield pa.Table.from_batches(held)
 
 
+@_unreadable_is_value_error()
 def join_files(paths: Sequence[Path], to: Path, metadata: Mapping[str, str]) -> None:
     """`stored_shape` 가 같은 파일들의 줄을 차례대로 한 파일로. 칸의 형은 그대로(Flink 는 시각을 INT96 으로 씀). 줄의 뜻은 모름."""
-    with _unreadable_is_value_error():
-        with _opened(paths[0]) as first:
-            schema = first.schema_arrow
-        int96 = any(column[1] == "INT96" for column in stored_shape(paths[0]))
-        with pq.ParquetWriter(to, schema, use_deprecated_int96_timestamps=int96) as writer:
-            for table in _tables(paths):
-                writer.write_table(table)
-            writer.add_key_value_metadata(dict(metadata))
+    with _opened(paths[0]) as first:
+        schema = first.schema_arrow
+    int96 = any(column[1] == "INT96" for column in stored_shape(paths[0]))
+    with pq.ParquetWriter(to, schema, use_deprecated_int96_timestamps=int96) as writer:
+        for table in _tables(paths):
+            writer.write_table(table)
+        writer.add_key_value_metadata(dict(metadata))
 
 
 class _Reader:
@@ -175,9 +180,8 @@ class _Reader:
         """다음 `rows` 줄이 `path` 의 모든 줄과 같은지. 어느 쪽이든 그만큼 나아감."""
         same, left = path is not None and row_count(path) == rows, rows
         if same:
-            with _opened(path) as file:
-                for batch in file.iter_batches(batch_size=BATCH_ROWS):
-                    same &= self.take(batch.num_rows).equals(pa.Table.from_batches([batch]))
+            for batch in _batches(path):
+                same &= self.take(batch.num_rows).equals(pa.Table.from_batches([batch]))
             return same
         while left > 0:
             self.take(step := min(left, BATCH_ROWS))

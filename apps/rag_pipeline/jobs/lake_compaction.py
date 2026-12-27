@@ -55,9 +55,7 @@ class FolderCompaction:
 
     def run(self) -> None:
         if _left_behind(self._folder):
-            for name in filter(_is_merged, self._folder.files):
-                if name in self._files:  # 다른 합친 파일에 들어 있어 방금 지웠을 수 있음
-                    self._delete_pieces(name)
+            self._finish_last_night()
         if sum(not _is_merged(name) for name in self._files) < SMALL_FILES:
             return
         alike = defaultdict(list)  # 칸이 늘어난 날에는 스키마가 둘
@@ -67,6 +65,11 @@ class FolderCompaction:
         for names in alike.values():
             if len(names) > 1:
                 self._merge(names)
+
+    def _finish_last_night(self) -> None:
+        for name in filter(_is_merged, self._folder.files):
+            if name in self._files:  # 다른 합친 파일에 들어 있어 방금 지웠을 수 있음
+                self._delete_pieces(name)
 
     def _fetch(self, name: str) -> Path | None:
         """목록을 읽은 뒤 없어졌으면 None."""
