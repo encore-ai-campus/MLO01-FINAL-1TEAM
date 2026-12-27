@@ -11,7 +11,7 @@ DB 가 바뀐 것을 Debezium 이 Kafka 로 보내고, Flink 작업 둘이 읽�
 - **PostgreSQL 17**: `wal_level = logical`(DB 를 다시 띄워야 함), `max_replication_slots` · `max_wal_senders` 에 빈 자리 하나 이상, `max_slot_wal_keep_size` 에 한도(커넥터가 멈춘 동안 붙잡아 둘 WAL 의 끝. 없으면 멈춘 커넥터가 DB 디스크를 채우므로 `activate.sql` 이 거절함), 증분 `20261227_09`.
 - **계정 둘**(DBA 가 만듦): `CREATE ROLE rag_cdc LOGIN REPLICATION PASSWORD …`, `CREATE ROLE rag_ops_writer LOGIN PASSWORD …`. `pg_hba.conf` 에서 두 계정의 접속을 이 서버의 주소와 이 DB 로 좁힙니다(`rag_cdc` 는 `replication` 줄도).
 - **레이크의 자리 하나**(리니지 전용). A급 문서의 번호가 들어 있으므로 보는 사람을 정합니다. 둘 가운데 고릅니다.
-  - **S3 버킷**: 읽고 쓰는 열쇠 하나와, 새벽에 지우는 PIPE 배치의 열쇠(`ListBucketVersions` · `DeleteObject` · `DeleteObjectVersion`)를 나눕니다. 버킷 규칙에 `AbortIncompleteMultipartUpload`(7일)를 둡니다. 일꾼이 갑자기 죽으면 올리다 만 조각이 남는데 앱에서는 보이지 않습니다.
+  - **S3 버킷**: 읽고 쓰는 열쇠 하나와, 새벽에 지우고 합치는 PIPE 배치의 열쇠(`ListBucketVersions` · `GetObject` · `PutObject` · `DeleteObject` · `DeleteObjectVersion`)를 나눕니다. 버킷 규칙에 `AbortIncompleteMultipartUpload`(7일)를 둡니다. 일꾼이 갑자기 죽으면 올리다 만 조각이 남는데 앱에서는 보이지 않습니다.
   - **폴더**(NFS · SAN 처럼 서버가 마운트한 것): 이 서버와 PIPE 배치가 도는 서버가 함께 마운트합니다. S3 열쇠는 비워 둡니다. 준비는 파일 서버의 관리자가 한 번 합니다. 그룹은 PIPE 배치의 계정(10001)이 드는 것으로 만들고, 그 번호를 `LINEAGE_LAKE_GID` 에 적습니다. 그룹이 다르면 Flink 가 만든 날짜 폴더에서 배치가 지우지 못합니다.
     ```
     mkdir -p /mnt/rag/lineage/.staging && echo lineage > /mnt/rag/lineage/.rag-store
@@ -24,7 +24,7 @@ DB 가 바뀐 것을 Debezium 이 Kafka 로 보내고, Flink 작업 둘이 읽�
 1. `psql -v ON_ERROR_STOP=1 -f activate.sql`(DBA). 하나라도 맞지 않으면 모두 되돌아갑니다.
 2. 이미지를 짓고(`docker build -f apps/rag_stream/Dockerfile -t <이름> .`, 저장소 맨 위에서) 이 폴더에서 `.env.example` 을 `.env` 로 복사해 채운 뒤(비밀번호는 작은따옴표로 쌈) `docker compose up -d`. 아래의 `docker compose` 명령도 모두 이 폴더에서 돌립니다.
 3. 커넥터를 올립니다: `curl -X PUT -H 'Content-Type: application/json' --data @connector.json http://127.0.0.1:8083/connectors/rag-cdc/config`. 비밀번호는 Connect 의 환경 변수에서 읽으므로 이 파일에 적지 않습니다.
-4. PIPE 배치의 환경 변수에 `LINEAGE_LAKE_BUCKET`(폴더면 `LINEAGE_LAKE_URL`, 배치 서버가 마운트한 경로)을 더합니다. 새벽 작업 `purge_lineage_lake` 가 답변 기록을 `answer_record.keep_days` 까지만 레이크에 둡니다. 다른 공간의 자리와 겹치면 거절합니다. 폴더에서 지울 수 없으면 지울 것이 없는 첫날부터 실패로 알립니다.
+4. PIPE 배치의 환경 변수에 `LINEAGE_LAKE_BUCKET`(폴더면 `LINEAGE_LAKE_URL`, 배치 서버가 마운트한 경로)을 더합니다. 새벽 작업 `purge_lineage_lake` 가 답변 기록을 `answer_record.keep_days` 까지만 레이크에 두고, `compact_lineage_lake` 가 문서 이력의 작은 파일을 합칩니다(5절). 다른 공간의 자리와 겹치면 거절합니다. 폴더에서 지울 수 없으면 지울 것이 없는 첫날부터 실패로 알립니다.
 
 켠 뒤 확인:
 - 4절의 첫 명령에 `rag-lineage` · `rag-anomalies` 가 `RUNNING`. DB 나 Kafka 가 늦게 뜨면 올라갈 때까지 30초마다 다시 합니다.
@@ -81,7 +81,9 @@ docker compose run --rm --no-deps -T jobmanager /opt/rag/rag_stream/history.sh I
 
 때 · 일 · 판 · 결과 · `trace_id` 를 때 순서로 냅니다. 레이크에는 `LINEAGE_CHECKPOINT_INTERVAL`(기본 5분)마다 쌓이므로 방금 한 일은 그만큼 늦게 보입니다.
 
-문서의 표마다 그 주기로 파일이 하나씩 늘어 조회가 조금씩 느려집니다. **조회가 1분을 넘으면** 지난 날짜의 파일을 하루 한 개로 합치는 일을 만듭니다(지금은 없음).
+종료 코드가 `0` 이면 읽은 것이고(줄이 없으면 그 문서의 이력이 없음), `1` 이면 읽지 못한 것입니다. 레이크가 비어 있거나, 자리나 열쇠가 틀려도 `1` 입니다.
+
+문서의 표마다 그 주기로 파일이 하나씩 늘므로, 새벽 작업 `compact_lineage_lake` 가 지난 날짜의 폴더마다 하나(`merged-….parquet`)로 합칩니다. 합친 파일을 되읽어 줄이 그대로인 것을 확인한 뒤에 옛 파일을 지웁니다. 한 시간을 넘기면 나머지는 다음 밤에 잇습니다. 깨진 파일이 있는 폴더는 그대로 두고 작업이 실패로 알립니다(로그에 표와 날짜). 합치는 동안 조회하면 한 번 더 읽고, 그래도 안 되면 실패로 끝나므로 잠시 뒤 다시 돌립니다.
 
 ## 6. 슬롯이 버려졌을 때
 

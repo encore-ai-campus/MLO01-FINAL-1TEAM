@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).parents[2] / "apps" / "rag_stream" / "lake.sh"
+HISTORY = SCRIPT.with_name("history.sh")
 
 
 def _start(**env) -> subprocess.CompletedProcess:
@@ -36,3 +37,21 @@ def test_folder_needs_its_marker_and_lets_the_group_delete(tmp_path):
 def test_bucket_starts_with_its_keys():
     done = _start(LINEAGE_LAKE_URL="s3://lake", LINEAGE_LAKE_BUCKET="lake", FLINK_PROPERTIES="s3.access-key: a\ns3.secret-key: b\n")
     assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("fails, code, lines, runs", [(0, 0, ["2026-12-20 00:00:00\treceived"], 1), (1, 0, ["2026-12-20 00:00:00\treceived"], 2), (2, 1, [], 2)])
+def test_history_reads_once_more_and_never_looks_empty_when_it_failed(tmp_path, fails, code, lines, runs):
+    """합치는 동안 읽던 파일이 없어지면 앞의 읽기는 실패함. 반만 읽은 줄은 내지 않음."""
+    (tmp_path / ".rag-store").write_text("lineage\n")
+    flink = tmp_path / "flink"
+    flink.write_text(f"""#!/bin/bash
+echo run >> {tmp_path}/runs
+if (( $(wc -l < {tmp_path}/runs) <= {fails} )); then printf 'half\\tline\\n'; exit 1; fi
+echo 'Job has been submitted'; printf '2026-12-20 00:00:00\\treceived\\n'
+""")
+    flink.chmod(0o755)
+    text = HISTORY.read_text(encoding="utf-8").replace("/opt/rag/rag_stream/lake.sh", str(SCRIPT))
+    done = subprocess.run(["bash", "-c", text, "history.sh", "IT-FIN-001"], capture_output=True, text=True,
+                          env={"PATH": f"{tmp_path}:/usr/bin:/bin", "LINEAGE_LAKE_URL": f"file://{tmp_path}"})
+    assert (done.returncode, done.stdout.splitlines()) == (code, lines), done.stderr
+    assert len((tmp_path / "runs").read_text().splitlines()) == runs and ("읽지 못했습니다" in done.stderr) == bool(code)
