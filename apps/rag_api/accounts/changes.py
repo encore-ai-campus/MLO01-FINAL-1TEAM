@@ -46,7 +46,7 @@ class Caller:
 
 
 @dataclass(frozen=True)
-class Seat:
+class Locked:
     """잠근 뒤에 다시 읽은 것."""
     conn: Any
     may: Reach
@@ -68,7 +68,7 @@ class Edit:
     detail: Mapping[str, Any]
 
 
-type Judge = Callable[[Seat], Awaitable[Edit | None]]
+type Judge = Callable[[Locked], Awaitable[Edit | None]]
 
 
 @dataclass(frozen=True)
@@ -103,7 +103,7 @@ async def _reach_now(conn, ctx: AuthContext, roles: RolesPolicy) -> Reach:
     return reach(actor, roles, await read_policy(conn, "account_permissions"), chiefs=await count_chiefs(conn))
 
 
-async def _take_seat(conn, ask: Ask) -> Seat:
+async def _lock_and_read(conn, ask: Ask) -> Locked:
     await lock_accounts(conn)
     roles = await read_policy(conn, "roles")
     may = await _reach_now(conn, ask.caller.ctx, roles)
@@ -113,7 +113,7 @@ async def _take_seat(conn, ask: Ask) -> Seat:
     row = await conn.fetchrow(TARGET_SQL.format(status=BY_STATUS[status][0]("u")), ask.target)
     if row is None:
         raise ApiError(404, "NOT_FOUND", MISSING[status])
-    return Seat(conn, may, roles, row, own=ask.target == ask.caller.ctx.user_id)
+    return Locked(conn, may, roles, row, own=ask.target == ask.caller.ctx.user_id)
 
 
 async def _write(conn, ask: Ask, edit: Edit, reason: str | None) -> None:
@@ -121,12 +121,12 @@ async def _write(conn, ask: Ask, edit: Edit, reason: str | None) -> None:
     await audit.record(conn, edit.audited, ask.caller.ctx.user_id, ask.target, {**edit.detail, "reason": reason, "trace_id": ask.caller.trace_id}, ask.caller.ip)
 
 
-async def _in_line(conn, ask: Ask, judge: Judge, reason: str | None) -> AccountItem:
-    seat = await _take_seat(conn, ask)
-    if (edit := await judge(seat)) is not None:
+async def _change_locked(conn, ask: Ask, judge: Judge, reason: str | None) -> AccountItem:
+    locked = await _lock_and_read(conn, ask)
+    if (edit := await judge(locked)) is not None:
         await _write(conn, ask, edit, reason)
     row = await conn.fetchrow(ROW_SQL, ask.target)
-    return Display(ask.caller.ctx.user_id, seat.may, seat.roles, await removal_days(conn, [row])).item(row)
+    return Display(ask.caller.ctx.user_id, locked.may, locked.roles, await removal_days(conn, [row])).item(row)
 
 
 async def _change(pool, ask: Ask, judge: Judge) -> AccountItem:
@@ -134,14 +134,14 @@ async def _change(pool, ask: Ask, judge: Judge) -> AccountItem:
     reason, _ = check_reason(ask.reason, ask.caller.pii_block)
     try:
         async with pool.acquire() as conn, conn.transaction():
-            return await _in_line(conn, ask, judge, reason)
+            return await _change_locked(conn, ask, judge, reason)
     except _Refused as stopped:
         raise refused(pool, ask.caller, ask.target, ask.action, from_role=stopped.role and stopped.role.lower(), **ask.wanted) from None
 
 
-async def _keep_one(seat: Seat) -> None:
+async def _keep_one(locked: Locked) -> None:
     """전사 관리자나 시스템 관리자가 줄어드는 바꾸기: 종료일 없는 사람이 따로 남아야 함. 종료일이 있는 사람만 남으면 그날 뒤에 고칠 사람이 아무도 없음. 회사가 바꿀 수 없음."""
-    if seat.role in SOLE_HOLDERS and not await seat.conn.fetchval(OTHERS_STAY_SQL, seat.row["role"], seat.row["user_id"]):
+    if locked.role in SOLE_HOLDERS and not await locked.conn.fetchval(OTHERS_STAY_SQL, locked.row["role"], locked.row["user_id"]):
         raise _conflict("LAST_HOLDER", "이용 종료일 없이 남는 사람이 없게 됩니다. 이 역할의 다음 사람을 먼저 정해 주세요.")
 
 
@@ -151,26 +151,26 @@ async def _check_role_exists(conn, role: str, roles: RolesPolicy) -> None:
         raise ApiError(422, "VALIDATION_FAILED", f"role: '{role}' 은(는) 없는 역할입니다.", {"field": "role"})
 
 
-async def _role(seat: Seat, after: str) -> Edit | None:
-    await _check_role_exists(seat.conn, after, seat.roles)
-    if not seat.may.allows(seat.role, after):
-        raise _Refused(seat.role)
-    if after == seat.role:
+async def _role(locked: Locked, after: str) -> Edit | None:
+    await _check_role_exists(locked.conn, after, locked.roles)
+    if not locked.may.allows(locked.role, after):
+        raise _Refused(locked.role)
+    if after == locked.role:
         return None
     # 허락된 사람에게도 막는 것. 회사가 바꿀 수 없음
-    if seat.own:
+    if locked.own:
         raise _conflict("OWN_ROLE", "자기 역할은 다른 사람이 바꿔야 합니다.")
-    if seat.row["usable"]:  # 이미 못 쓰는 사람이면 줄어드는 것이 없음
-        await _keep_one(seat)
-    if seat.may.names_first(after) and seat.row["access_end_date"] is not None:  # 그날 뒤 다시 0명이 되어 이 길이 되풀이됨
+    if locked.row["usable"]:  # 이미 못 쓰는 사람이면 줄어드는 것이 없음
+        await _keep_one(locked)
+    if locked.may.names_first(after) and locked.row["access_end_date"] is not None:  # 그날 뒤 다시 0명이 되어 이 길이 되풀이됨
         raise _conflict("HAS_END_DATE", "첫 전사 관리자는 이용 종료일이 없는 사람이어야 합니다. 종료일을 먼저 비워 주세요.")
-    if seat.row["extra_depts"] and after == ADMIN:  # 25차 36줄
+    if locked.row["extra_depts"] and after == ADMIN:  # 25차 36줄
         raise _conflict("HAS_EXTRA_DEPTS", "겸직 부서가 있는 사람은 시스템 관리자가 될 수 없습니다. 겸직을 먼저 비워 주세요.")
-    return Edit(ROLE_SQL, after.lower(), "role_dept_change", {"from_role": seat.row["role"], "to_role": after.lower()})
+    return Edit(ROLE_SQL, after.lower(), "role_dept_change", {"from_role": locked.row["role"], "to_role": after.lower()})
 
 
 async def change_role(pool, target: UUID, body: RoleChangeRequest, caller: Caller) -> AccountItem:
-    return await _change(pool, Ask(target, CHANGE_ROLE, caller, body.reason, {"to_role": body.role.lower()}), lambda seat: _role(seat, body.role))
+    return await _change(pool, Ask(target, CHANGE_ROLE, caller, body.reason, {"to_role": body.role.lower()}), lambda locked: _role(locked, body.role))
 
 
 # --- 이용 종료일 -------------------------------------------------------------------------------------------------
@@ -178,13 +178,13 @@ def _written(day: date | None) -> str | None:
     return day and day.isoformat()
 
 
-def _check_may(seat: Seat, action: AccountAction) -> None:
-    if not seat.may.may(action, seat.role):
-        raise _Refused(seat.role)
+def _check_may(locked: Locked, action: AccountAction) -> None:
+    if not locked.may.may(action, locked.role):
+        raise _Refused(locked.role)
 
 
-def _check_other(seat: Seat) -> None:
-    if seat.own:
+def _check_other(locked: Locked) -> None:
+    if locked.own:
         raise _conflict("OWN_ACCOUNT", "자기 계정은 다른 사람이 바꿔야 합니다.")
 
 
@@ -195,32 +195,32 @@ def _sooner(after: date | None, before: date | None) -> bool:
     return before is None or after < before
 
 
-async def _end_date(seat: Seat, after: date | None) -> Edit | None:
-    _check_may(seat, SET_END_DATE)
-    before = seat.row["access_end_date"]
+async def _end_date(locked: Locked, after: date | None) -> Edit | None:
+    _check_may(locked, SET_END_DATE)
+    before = locked.row["access_end_date"]
     if after == before:
         return None
-    _check_other(seat)
+    _check_other(locked)
     if _sooner(after, before):  # 늦추거나 비우는 것은 혼자 남은 사람에게도 됨
-        await _keep_one(seat)
+        await _keep_one(locked)
     return Edit(END_DATE_SQL, after, "role_dept_change", {"from_access_end_date": _written(before), "to_access_end_date": _written(after)})
 
 
 async def set_end_date(pool, target: UUID, body: EndDateRequest, caller: Caller) -> AccountItem:
     """만료 전 계정만. 종료일이 지났어도 새벽 작업이 끄기 전이면 고칠 수 있음."""
     after = body.access_end_date
-    return await _change(pool, Ask(target, SET_END_DATE, caller, body.reason, {"to_access_end_date": _written(after)}), lambda seat: _end_date(seat, after))
+    return await _change(pool, Ask(target, SET_END_DATE, caller, body.reason, {"to_access_end_date": _written(after)}), lambda locked: _end_date(locked, after))
 
 
 # --- 되살리기 ----------------------------------------------------------------------------------------------------
-async def _reactivation(seat: Seat, last_day: date | None) -> Edit:
+async def _reactivation(locked: Locked, last_day: date | None) -> Edit:
+    _check_may(locked, REACTIVATE)
     if last_day is not None and last_day < today_kst():  # 되살리자마자 다시 막힘
         raise ApiError(422, "VALIDATION_FAILED", "access_end_date: 오늘이나 그 뒤여야 합니다.", {"field": "access_end_date"})
-    _check_may(seat, REACTIVATE)
     return Edit(REACTIVATE_SQL, last_day, "reactivate", {"access_end_date": _written(last_day)})
 
 
 async def reactivate(pool, target: UUID, body: ReactivateRequest, caller: Caller) -> AccountItem:
     """꺼진 계정만. 사람이 늘기만 하는 일이라 마지막 사람은 볼 것이 없고, 꺼진 사람은 요청자가 될 수 없어 자기 계정도 볼 것이 없음."""
     last_day = body.access_end_date
-    return await _change(pool, Ask(target, REACTIVATE, caller, body.reason, {"to_access_end_date": _written(last_day)}), lambda seat: _reactivation(seat, last_day))
+    return await _change(pool, Ask(target, REACTIVATE, caller, body.reason, {"to_access_end_date": _written(last_day)}), lambda locked: _reactivation(locked, last_day))

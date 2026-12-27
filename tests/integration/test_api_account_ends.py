@@ -1,11 +1,13 @@
 """이용 종료일과 되살리기 API: 누가 누구에게 하는지는 따로 짠 판정기(`account_rules.may_touch`)와 견주고, 마지막 사람 · 지워지는 날 · 감사를 실제 PostgreSQL + `rag_app` 에서 봄."""
 import asyncio
 import itertools
+import json
 from datetime import date, datetime, timedelta
 
+import asyncpg
 import pytest
 from account_rules import Person, may_touch
-from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
+from integration_common import MIGRATIONS, keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from roles_common import add, audits, put, two_apps, uid
 from test_api_accounts import DEFAULT_RULES, HR_MANAGER, MADE, RULES, change, code, only
 
@@ -121,6 +123,8 @@ def test_only_a_closed_account_comes_back_and_only_with_a_day_that_is_not_over(m
             assert (await found(client, "admin", status="INACTIVE"))["gone"]["can"] == ["reactivate"] and "gone" not in await found(client, "admin")
             assert code(*await back(client, "hr", "gone")) == "ROLE_REQUIRED"
             assert code(*await back(client, "admin", "gone", day(-1))) == "VALIDATION_FAILED"
+            await add(owner, "chief", "ceo", status="inactive")
+            assert code(*await back(client, "admin", "chief", day(-1))) == "ROLE_REQUIRED"  # 권한을 먼저 봄: 막힌 것이 감사에 남게
             assert [(await back(client, "admin", name))[0] for name in ("staff", "waits", "nobody")] == [404] * 3
             status, body = await back(client, "admin", "gone", day(0), reason="재계약")
             assert (status, body["status"], body["access_end_date"], body["can"]) == (200, "ACTIVE", day(0), ["change_role", "set_end_date"])
@@ -227,4 +231,32 @@ def test_someone_who_may_not_is_stopped_before_the_body(monkeypatch):
             assert (await client.post(f"/admin/v1/accounts/{uid('staff')}/reactivate", headers={"x-actor": "hr"}, json={"wrong": 1})).status_code == 403  # 다른 일만 할 수 있는 사람
             await later.drain()
             assert [line["via"] for line in await audits(owner, "acl_denied")] == ["account_end_date", "account_reactivate", "account_reactivate"]
+    asyncio.run(run())
+
+
+async def stored_rules(owner) -> str:
+    return await owner.fetchval("SELECT setting_value::text FROM system_setting WHERE setting_key = 'account_permissions'")
+
+
+@pytest.mark.parametrize("written", [{}, {"actions": ["change_role"]}])
+def test_a_saved_rule_for_roles_stays_readable_for_an_older_app_and_can_be_undone(monkeypatch, written):
+    """기본값과 같은 `actions` 는 저장되지 않음. 새 일을 적은 회사는 되돌리기가 멈추고, 그 줄을 빼고 다시 저장하면 지나감."""
+    undo = (MIGRATIONS.parents[1] / "proposals" / "v2.4" / "account-end-date.rollback.sql").read_text(encoding="utf-8")
+    rule = {"who": {"roles": ["ADMIN"]}, "roles": ["*"]}
+
+    async def undone(owner) -> None:
+        async with owner.transaction():
+            await owner.execute("SET LOCAL ROLE rag_db_migrator")
+            await owner.execute(undo)
+
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            await add(owner, "ceo", "ceo")
+            assert (await put(client, "ceo", "account_permissions", {"rules": [rule | written, rule | {"actions": ["set_end_date"]}]}))[0] == 200
+            assert [line.get("actions") for line in json.loads(await stored_rules(owner))["rules"]] == [None, ["set_end_date"]]
+            with pytest.raises(asyncpg.RaiseError, match="names actions"):
+                await undone(owner)
+            assert (await put(client, "ceo", "account_permissions", {"rules": [rule | written]}, 1))[0] == 200
+            assert "actions" not in await stored_rules(owner)
+            await undone(owner)
     asyncio.run(run())

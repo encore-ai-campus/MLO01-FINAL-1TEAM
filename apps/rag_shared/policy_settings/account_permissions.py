@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Literal, get_args
 
-from pydantic import AfterValidator
+from pydantic import AfterValidator, model_serializer
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy import ADMIN
@@ -26,6 +26,14 @@ class AccountRule(PolicyModel):
     who: Who
     roles: Annotated[tuple[Literal["*"] | RoleName, ...], AfterValidator(listed)]
     actions: Annotated[tuple[AccountAction, ...], AfterValidator(listed)] = (CHANGE_ROLE,)
+
+    @model_serializer(mode="wrap")
+    def _written_only(self, dump):
+        """기본값과 같은 `actions` 는 저장할 값에 적지 않음: 이 칸을 모르는 옛 APP 은 적힌 줄을 거부하고, 되돌리기 SQL 도 멈춤."""
+        written = dump(self)
+        if self.actions == (CHANGE_ROLE,):
+            written.pop("actions", None)
+        return written
 
 
 class AccountPermissions(PolicyModel):
