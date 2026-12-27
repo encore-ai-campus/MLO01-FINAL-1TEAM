@@ -24,6 +24,7 @@ from rag_shared.policy_settings import DEFAULTS
 __all__ = ["job_logs"]
 CLEAR = "# 배포 절차와 코드 리뷰\n\n## 제1조 (목적)\n배포 절차를 정한다.\n"  # 개발 용어 둘이 제목에
 UNSURE = "# 사내 안내\n\n안내 글이다.\n"
+SUPPLIES = "# 비품과 청사 관리\n\n## 제1조 (목적)\n비품을 정한다.\n"
 SENSITIVE = "# 연차 규정\n\n## 제1조 (목적)\n연차를 정한다.\n"
 SHOWN = "SELECT d.*, v.version_status, v.raw_markdown, v.uploaded_by, v.effective_from FROM document d JOIN document_version v USING (doc_id) ORDER BY v.created_at, d.doc_id"
 
@@ -43,15 +44,15 @@ class Batch:
         file.write_bytes(text if isinstance(text, bytes) else text.encode())
         return file
 
-    async def command(self, *args: str, by=ADMIN_UID) -> tuple[int, str, str]:
+    async def command(self, *args: str, by=ADMIN_UID, share="자료실") -> tuple[int, str, str]:
         self.capsys.readouterr()
-        code = await batch_import.main([str(self.folder), "--by", str(by), *args])
+        code = await batch_import.main([str(self.folder), "--share", share, "--by", str(by), *args])
         out, err = self.capsys.readouterr()
         return code, "\n".join(line for line in out.splitlines() if not line.startswith("{")), err
 
-    async def apply(self, *, run=True) -> dict[str, list[str]]:
+    async def apply(self, *args: str, run=True, **kw) -> dict[str, list[str]]:
         """경로 → 결과와 그 뒤의 칸."""
-        code, out, err = await self.command("--apply")
+        code, out, err = await self.command("--apply", *args, **kw)
         assert err == "", err
         if run:
             await self.c.work()
@@ -67,7 +68,8 @@ class Batch:
         return [(r["actor_user_id"], json.loads(r["d"])) for r in rows]
 
     async def setting(self, **changes) -> None:
-        value = {"min_confidence": 0.6, "sensitive_depts": ["HR", "FIN"], "sensitive_share": 0.2, "publish_clear": True, "hold_dept": "COMMON", "hold_words": []} | changes
+        value = {"min_confidence": 0.6, "sensitive_depts": ["HR", "FIN"], "sensitive_share": 0.2, "publish_clear": True, "hold_dept": "COMMON", "hold_words": [],
+                 "rule_title_words": ["규정"], "form_title_words": ["양식"]} | changes
         await self.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('auto_classify', $1::jsonb)"
                                  " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value", json.dumps(value))
 
@@ -83,9 +85,11 @@ def batch(request, tokenizer, tmp_path, capsys, monkeypatch, job_logs):
         async def go(c):
             await c.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('active_packs', '{\"active_pack\": \"it_service\", \"active_packs\": [\"base\", \"it_service\"]}')"
                                   " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value")
+            await c.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('auto_classify', $1::jsonb)", DEFAULTS["auto_classify"].model_dump_json())
             await c.owner.execute("DELETE FROM ontology_concept")
             await c.owner.executemany("INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, dept_owner, description) VALUES ($1, $2, $3, $4, '시험')",
-                                      [("T-1", "배포", ["릴리스"], "ENG"), ("T-2", "코드 리뷰", [], "ENG"), ("T-3", "연차", [], "HR"), ("T-4", "회의", [], "COMMON")])
+                                      [("T-1", "배포", ["릴리스"], "ENG"), ("T-2", "코드 리뷰", [], "ENG"), ("T-3", "연차", [], "HR"), ("T-4", "회의", [], "COMMON"),
+                                       ("T-5", "비품", [], "OPS"), ("T-6", "청사 관리", [], "OPS")])
             monkeypatch.setenv("DATABASE_URL", c.s.pipe_pool._connect_args[0])
             if c.root:
                 monkeypatch.setenv("ORIGINAL_STORE", c.store.storage.url)
@@ -108,8 +112,8 @@ def test_looking_writes_nothing_and_says_what_waits_first(batch):
         b.put("안내.md", UNSURE)
         before = await b.owner.fetchval("SELECT count(*) FROM auth_audit_log")
         code, out, _ = await b.command()
-        first, _, *rows, last = out.splitlines()
-        assert code == 0 and first.startswith("보류 1개, 검수 대기 0개, 게시 1개, 건너뜀 0개, 못 넣음 0개") and "--apply" in last
+        first, _, *rows, counts, last = out.splitlines()
+        assert code == 0 and first == f"공유 폴더 자료실, 맨 위 폴더 {b.folder}" and counts.startswith("보류 1개, 검수 대기 0개, 게시 1개, 건너뜀 0개, 못 넣음 0개") and "--apply" in last
         assert rows == ["개발/배포.md | 게시 | official_policy | ENG | 0.75", "안내.md | 보류 | ojt_guide | - | 0.00 | 부서를 확신하지 못함"]
         assert await b.c.receipts() == 0 and await b.owner.fetchval("SELECT count(*) FROM pipeline_job") == 0
         assert await b.owner.fetchval("SELECT count(*) FROM auth_audit_log") == before and list(b.c.store.live()) == []
@@ -255,6 +259,128 @@ def test_what_failed_is_tried_again_under_the_same_number(batch, monkeypatch):
 
 
 @in_folder
+def test_a_failure_outside_the_file_is_tried_again(batch):
+    async def go(b):
+        b.put("배포.md", CLEAR)
+        await b.apply(run=False)
+        await b.owner.execute("UPDATE department SET is_active = FALSE WHERE dept_code = 'ENG'")
+        await b.c.work()
+        assert await b.owner.fetchval("SELECT result_code FROM pipeline_job_result") == "DATA:UNKNOWN_DEPT"
+        await b.owner.execute("UPDATE department SET is_active = TRUE WHERE dept_code = 'ENG'")
+        assert (await b.apply())["배포.md"][0] == "게시"
+        assert [d["version_status"] for d in await b.documents()] == ["active"]
+    batch(go)
+
+
+@in_folder
+def test_a_store_that_does_not_answer_costs_one_line(batch, monkeypatch):
+    async def go(b):
+        b.put("가.md", CLEAR)
+        await b.apply()
+        b.put("나.md", CLEAR + "둘\n")
+
+        def slow(*_):
+            raise TimeoutError
+        with monkeypatch.context() as m:
+            m.setattr(type(b.c.store), "read_version", slow)
+            got = await b.apply(run=False)
+        assert got["가.md"] == ["못 넣음", "TEMP:STORE_READ"] and got["나.md"][0] == "게시"
+        # 도중에 멈춰도 거기까지의 줄은 이미 나와 있음
+        b.put("다.md", CLEAR + "셋\n")
+
+        async def dies(*_, **__):
+            raise RuntimeError("끊김")
+        monkeypatch.setattr(PgIntake, "record_intake", dies)
+        code, out, err = await b.command("--apply")
+        assert code == 1 and "끊김" in err and "가.md | 건너뜀" in out
+    batch(go)
+
+
+@in_folder
+def test_files_of_the_same_name_in_two_folders_stay_two_documents(batch, tmp_path):
+    """부서 폴더를 하나씩 옮겨도, 다른 공유 폴더의 같은 경로여도 남남의 파일."""
+    async def go(b):
+        b.put("개발팀/안내.md", CLEAR)
+        b.put("총무팀/안내.md", SUPPLIES)
+        code, out, _ = await b.command("--only", "개발팀")
+        assert code == 0 and out.splitlines()[0].endswith(", 그 안의 개발팀 만") and "총무팀" not in out
+        assert set(await b.apply("--only", "개발팀")) == {"개발팀/안내.md"}
+        assert set(await b.apply("--only", unicodedata.normalize("NFD", "총무팀/"))) == {"총무팀/안내.md"}
+        assert {(d["dept_owner"], *d["allowed_depts"], d["version_status"]) for d in await b.documents()} == {("ENG", "ENG", "active"), ("OPS", "OPS", "active")}
+        assert {row[1] for row in (await b.apply()).values()} == {"바뀌지 않음"}  # 전체를 옮길 때도 같은 파일
+        assert {row[1] for row in (await b.apply(share=unicodedata.normalize("NFD", " 자료실 "))).values()} == {"바뀌지 않음"}
+        assert {row[0] for row in (await b.apply(share="옛 자료실")).values()} == {"게시"} and await b.owner.fetchval("SELECT count(*) FROM document") == 4
+        (b.folder / "링크").symlink_to(tmp_path, target_is_directory=True)
+        (b.folder / ".숨김").mkdir()
+        for only in ("없음", "..", "개발팀/../총무팀", str(b.folder), "링크", ".숨김", "개발팀/안내.md"):
+            code, out, err = await b.command("--only", only)
+            assert code == 2 and "그 폴더가 없습니다" in err and out == "", only
+        for share in ("", " ", "가/나"):
+            with pytest.raises(SystemExit):
+                await b.command(share=share)
+    batch(go)
+
+
+@in_folder
+def test_marks_of_secrecy_in_names_and_headers(batch):
+    def word(*lines, **parts):
+        return docx(*(p(f"<w:r><w:t>{text}</w:t></w:r>") for text in lines), **parts)
+
+    def stamp(text):
+        return p("".join(f"<w:r><w:t>{letter}</w:t></w:r>" for letter in text))
+
+    async def go(b):
+        rule = "제1조(목적) 배포와 코드 리뷰를 정한다.", "제2조(기한) 하루 안에 한다."
+        for path in ("개발팀/극비/계획.md", "개발팀/극비_인수합병_배포.md", "개발팀/대외비/단가.md", "개발팀/배포(대외비).md"):
+            b.put(path, CLEAR + path)
+        b.put("개발팀/머리글 규정.docx", word(*rule, header1=stamp("극비")))
+        b.put("개발팀/바닥글 규정.docx", word(*rule, footer1=stamp("대외비")))
+        b.put("개발팀/로고 규정.docx", word(*rule, header1=p("<w:r><w:drawing><pic:pic/></w:drawing></w:r>")))
+        b.put("개발팀/보통 규정.docx", word(*rule, header1=stamp("사규집")))
+        got = {path.removeprefix("개발팀/"): row[0] for path, row in (await b.apply()).items()}
+        assert got == {"극비/계획.md": "못 넣음", "극비_인수합병_배포.md": "못 넣음", "머리글 규정.docx": "못 넣음", "대외비/단가.md": "보류", "배포(대외비).md": "보류",
+                       "바닥글 규정.docx": "보류", "로고 규정.docx": "보류", "보통 규정.docx": "검수 대기"}
+        assert {d["title"]: d["allowed_depts"] for d in await b.documents()} == {"배포 절차와 코드 리뷰": ["COMMON"], "바닥글 규정": ["COMMON"], "로고 규정": ["COMMON"], "보통 규정": ["ENG"]}
+        assert await b.owner.fetchval("SELECT count(*) FROM document_version v WHERE v::text LIKE '%사규집%'") == 0  # 뺀 글은 저장하지 않음
+    batch(go)
+
+
+@in_folder
+def test_a_new_version_is_published_only_while_the_document_is_as_it_was_imported(batch):
+    async def go(b):
+        names = ("그대로", "넓힘", "등급을 올림", "부서가 바뀐 글", "되돌림", "소관만 바꿈")
+        for name in names:
+            b.put(f"{name}.md", CLEAR + f"{name[:2]}\n")
+        assert {row[0] for row in (await b.apply()).values()} == {"게시"}
+        ids = {name: next(d["doc_id"] for d in await b.documents() if d["raw_markdown"].rstrip().endswith(name[:2])) for name in names}
+
+        async def acl(name, **values):
+            await b.owner.execute(f"UPDATE document SET {', '.join(f'{key} = ${n}' for n, key in enumerate(values, 2))} WHERE doc_id = $1", ids[name], *values.values())
+        await acl("넓힘", allowed_depts=["ALL_EMP"], security_level="C")
+        await acl("등급을 올림", security_level="A")
+        await acl("소관만 바꿈", dept_owner="OPS")
+        b.put("되돌림.md", CLEAR + "되돌\n둘째 판\n")
+        assert (await b.apply())["되돌림.md"][0] == "게시"
+        await b.owner.execute("UPDATE document_version SET version_status = 'archived' WHERE doc_id = $1 AND doc_version = 'v1.1'", ids["되돌림"])
+        await b.owner.execute("UPDATE document_version SET version_status = 'active' WHERE doc_id = $1 AND doc_version = 'v1.0'", ids["되돌림"])
+        await b.owner.execute("UPDATE document SET current_version_id = (SELECT version_id FROM document_version WHERE doc_id = $1 AND doc_version = 'v1.0') WHERE doc_id = $1", ids["되돌림"])
+
+        for name in names:
+            b.put(f"{name}.md", SUPPLIES if name == "부서가 바뀐 글" else CLEAR + f"{name[:2]}\n접속 정보를 더한 판\n")
+        got = await b.apply()
+        assert {name: got[f"{name}.md"][0] for name in names} == dict.fromkeys(names, "검수 대기") | {"그대로": "게시"}
+        assert got["부서가 바뀐 글.md"][2] == "OPS(문서는 ENG)" and got["그대로.md"][2] == "ENG"
+        rows = {r["doc_id"]: r for r in await b.owner.fetch(
+            "SELECT d.doc_id, d.dept_owner, d.allowed_depts, d.security_level, v.version_status, i.warnings FROM document d JOIN LATERAL"
+            " (SELECT * FROM document_version WHERE doc_id = d.doc_id ORDER BY created_at DESC LIMIT 1) v ON TRUE JOIN document_intake i ON i.intake_id = v.source_intake_id")}
+        assert {name for name in names if rows[ids[name]]["version_status"] == "active"} == {"그대로"}
+        assert {name for name in names if "WARN:DEPT_OWNER_DIFF" in rows[ids[name]]["warnings"]} == {"부서가 바뀐 글", "소관만 바꿈"}
+        kept = {name: (rows[ids[name]]["dept_owner"], rows[ids[name]]["allowed_depts"], rows[ids[name]]["security_level"]) for name in names}  # 문서의 값은 그대로
+        assert (kept["부서가 바뀐 글"], kept["넓힘"], kept["등급을 올림"]) == (("ENG", ["ENG"], "B"), ("ENG", ["ALL_EMP"], "C"), ("ENG", ["ENG"], "A"))
+    batch(go)
+
+
+@in_folder
 def test_files_it_refuses(batch, tmp_path):
     async def go(b):
         b.put("머리말.md", "---\ntitle: 있음\n---\n" + CLEAR)
@@ -294,6 +420,9 @@ def test_word_files_and_the_settings_of_the_company(batch):
         rows = {d["title"]: d for d in await b.documents()}
         assert set(rows) == {"배포 규정", "배포 절차와 코드 리뷰"} and {(d["dept_owner"], d["review_reason"], d["version_status"]) for d in rows.values()} == {("ENG", "manual_review", "pending_review")}
         assert (await b.apply())["개발/배포 규정.docx"] == ["건너뜀", "바뀌지 않음"]
+        await b.owner.execute("DELETE FROM system_setting WHERE setting_key = 'auto_classify'")
+        code, _, err = await b.command("--apply")
+        assert code == 1 and "auto_classify 를 저장한 적이 없습니다" in err and "hold_dept" in err and (await b.command())[0] == 0  # 확인만은 됨
         await b.setting(hold_dept="NONE")
         code, _, err = await b.command("--apply")
         assert code == 1 and "hold_dept" in err

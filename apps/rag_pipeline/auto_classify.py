@@ -16,10 +16,9 @@ from rag_shared.tokenize import dictionary_match_key
 
 HEAVY, LIGHT = 3, 1  # 제목 · 제1조 · 폴더 이름은 세 배(04 ERD v2.1 701줄)
 DOUBT = 3  # 근거가 적으면 신뢰도가 스스로 낮아지게 분모에 더함: 제목 하나만 맞으면 3 / 6. 원문 없음
-TOP_SECRET = "극비"  # A급 문서의 말(서비스 기획서 v2.0 46줄). 회사가 고르는 보류 낱말과 달리 끌 수 없음
+# A급 문서의 말(서비스 기획서 v2.0 46줄). 회사가 고르는 보류 낱말과 달리 끌 수 없음. 띄어 쓴 것은 낱말로 설 때만(`적극 비교` 는 아님)
+_TOP_SECRET = re.compile(r"극비|(?<!\w)극\s+비(?!\w)")
 _ARTICLE_1 = re.compile(r"제\s*1\s*조(?!\s*의).*?(?=\n#+\s|\n\s*제\s*2\s*조|\Z)", re.S)
-_RULE_TITLE = re.compile(r"(?:규정|규칙|세칙|내규|지침)$")
-_FORM_TITLE = re.compile(r"양식|서식|신청서")
 _TEAM = re.compile(r"(?<=..)(?:팀|부|실|본부|부서)$")  # `인사팀` 폴더와 `인사·노무` 부서를 같은 것으로
 _ASCII = re.compile(r"[\x00-\x7f]+")
 
@@ -44,7 +43,15 @@ class Paper:
     """분류할 문서."""
     title: str
     body: str  # 가리기 전의 글
-    folders: tuple[str, ...] = ()  # 파일이 든 폴더의 이름들
+    folders: tuple[str, ...] = ()  # 파일이 든 폴더의 이름들. 공유 폴더의 맨 위부터
+    name: str = ""  # 파일 이름
+    left_out: str = ""  # 변환기가 본문에서 뺀 글
+    is_unread: bool = False  # 글을 알 수 없는 머리글 · 바닥글이나 쪽이 있음
+
+    @property
+    def everything(self) -> str:
+        """비밀 표시를 찾는 자리. 표시는 대개 본문이 아니라 폴더 · 파일 이름과 머리글에 있음."""
+        return "\n".join((*self.folders, self.name, self.title, self.body, self.left_out))
 
 
 @dataclass(frozen=True)
@@ -91,19 +98,23 @@ def _scores(paper: Paper, company: Company) -> dict[str, int]:
     return {code: score for code, score in scores.items() if score and code != COMMON_DEPT}
 
 
-def _doc_type(paper: Paper) -> str:
-    if _FORM_TITLE.search(paper.title):
+def _doc_type(paper: Paper, policy: AutoClassifyPolicy) -> str:
+    title = _Text(paper.title)
+    if any(title.has(word) for word in policy.form_title_words):
         return "standard_template"
-    return "official_policy" if _RULE_TITLE.search(paper.title.strip()) or _ARTICLE_1.search(paper.body) else "ojt_guide"
+    is_rule = any(title.joined.endswith(dictionary_match_key(word)) for word in policy.rule_title_words)
+    return "official_policy" if is_rule or _ARTICLE_1.search(paper.body) else "ojt_guide"
+
+
+def _has_personal(paper: Paper) -> bool:
+    return any(mask_pii(cleanse(f"{paper.title}\n{paper.body}"), DEFAULT_PII_TYPES)[1].values())
 
 
 def _hold_reason(paper: Paper, scores: Mapping[str, int], best: Classified, rules: tuple[Company, AutoClassifyPolicy]) -> str | None:
     """보류하는 까닭. 사람이 꼭 보아야 하는 것이 먼저."""
     company, policy = rules
-    whole = _Text(f"{paper.title}\n{paper.body}")
-    if any(whole.has(word) for word in policy.hold_words):
-        return "manual_review"
-    if any(mask_pii(cleanse(f"{paper.title}\n{paper.body}"), DEFAULT_PII_TYPES)[1].values()):
+    whole = _Text(paper.everything)
+    if paper.is_unread or any(whole.has(word) for word in policy.hold_words) or _has_personal(paper):
         return "manual_review"
     share = sum(score for code, score in scores.items() if code in policy.sensitive_depts) / max(sum(scores.values()), 1)
     if best.dept in policy.sensitive_depts or share >= policy.sensitive_share:
@@ -112,12 +123,12 @@ def _hold_reason(paper: Paper, scores: Mapping[str, int], best: Classified, rule
 
 
 def looks_top_secret(paper: Paper) -> bool:
-    return _Text(f"{paper.title}\n{paper.body}").has(TOP_SECRET)
+    return _TOP_SECRET.search(unicodedata.normalize("NFKC", paper.everything)) is not None
 
 
 def classify(paper: Paper, company: Company, policy: AutoClassifyPolicy) -> Classified:
     scores = _scores(paper, company)
     dept = max(scores, key=lambda code: (scores[code], code), default=None)
     confidence = round(scores[dept] / (sum(scores.values()) + DOUBT), 4) if dept else 0.0
-    best = Classified(_doc_type(paper), dept, confidence)
+    best = Classified(_doc_type(paper, policy), dept, confidence)
     return replace(best, hold=_hold_reason(paper, scores, best, (company, policy)))

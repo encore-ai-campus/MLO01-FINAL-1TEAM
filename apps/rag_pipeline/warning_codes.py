@@ -18,6 +18,8 @@ def normalize_warning_codes(warnings: list[str]) -> list[str]:
                     result.append(warning)
                 case ["WARN", "PII_IN_REASON", kind] if kind in LABELS:  # 업로드 사유 경고(16차 2절 #7)
                     result.append(warning)
+                case ["WARN", "DEPT_OWNER_DIFF"]:  # 이관이 다시 분류한 부서가 문서의 부서와 다름
+                    result.append(warning)
                 case _ if NOTICE.fullmatch(warning):  # 변환 경고(코드 · 개수 · 쪽). 판에서 읽음
                     result.append(warning)
     return result

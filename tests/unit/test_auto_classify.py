@@ -52,6 +52,21 @@ def test_anything_doubtful_is_held(got, hold):
 
 def test_a_top_secret_paper_is_told_apart():
     assert looks_top_secret(Paper("", "이 글은 극 비 이다")) and looks_top_secret(Paper("극비 안내", "")) and not looks_top_secret(Paper("대외비", "기밀"))
+    for text in ("적극 비교한다", "소극\n비용", "태극 비치"):
+        assert not looks_top_secret(Paper("", text))
+
+
+@pytest.mark.parametrize("place", [{"folders": ("개발팀", "{}")}, {"name": "배포({})"}, {"name": "{}_배포"}, {"left_out": "본사 {} 1부"}, {"title": "{} 배포와 코드 리뷰"}, {"body": "{}"}])
+def test_marks_of_secrecy_count_wherever_they_are(place):
+    def paper(word):
+        return Paper(**{"title": "배포와 코드 리뷰", "body": ""} | {key: tuple(v.format(word) for v in value) if isinstance(value, tuple) else value.format(word) for key, value in place.items()})
+    policy = DEFAULTS["auto_classify"]
+    assert looks_top_secret(paper("극비")) and not looks_top_secret(paper("대외비"))
+    assert classify(paper("대외비"), COMPANY, policy).hold == "manual_review" and classify(paper("공개"), COMPANY, policy).hold is None
+
+
+def test_a_header_that_cannot_be_read_waits_for_a_person():
+    assert classify(Paper("배포와 코드 리뷰", "", is_unread=True), COMPANY, DEFAULTS["auto_classify"]).hold == "manual_review"
 
 
 def test_only_a_plain_department_is_published():
@@ -68,3 +83,9 @@ def test_only_a_plain_department_is_published():
 ])
 def test_the_kind_of_the_document(title, body, kind):
     assert judge(title, body).doc_type == kind
+
+
+def test_the_company_chooses_the_words_of_the_title():
+    words = {"rule_title_words": ("기준서",), "form_title_words": ("신고서",)}
+    assert [judge(title, **words).doc_type for title in ("출장 기준서", "기준서 안내", "분실 신고서 모음", "출장 규정", "휴가 신청서")] == [
+        "official_policy", "ojt_guide", "standard_template", "ojt_guide", "ojt_guide"]

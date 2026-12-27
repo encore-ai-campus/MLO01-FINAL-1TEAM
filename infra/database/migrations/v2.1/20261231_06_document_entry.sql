@@ -140,9 +140,9 @@ IMMUTABLE
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-    keys CONSTANT TEXT[] := ARRAY['min_confidence', 'sensitive_depts', 'sensitive_share', 'publish_clear', 'hold_dept', 'hold_words'];
+    words CONSTANT TEXT[] := ARRAY['hold_words', 'rule_title_words', 'form_title_words'];
+    keys CONSTANT TEXT[] := ARRAY['min_confidence', 'sensitive_depts', 'sensitive_share', 'publish_clear', 'hold_dept'] || words;
     v_depts JSONB := p_value -> 'sensitive_depts';
-    v_words JSONB := p_value -> 'hold_words';
 BEGIN
     IF NOT coalesce(
         public.fn_setting_is_object(p_value, keys, keys)
@@ -152,13 +152,13 @@ BEGIN
         AND public.fn_setting_is_codes(jsonb_build_array(p_value -> 'hold_dept'), 32)
         AND (p_value ->> 'hold_dept') NOT IN ('*', 'PUBLIC', 'ALL_EMP')
         AND public.fn_setting_is_list(v_depts, NULL)
-        AND public.fn_setting_is_list(v_words, NULL),
+        AND (SELECT bool_and(public.fn_setting_is_list(p_value -> name, NULL)) FROM unnest(words) AS w(name)),
         false) THEN
         RETURN false;
     END IF;
-    RETURN jsonb_array_length(v_depts) <= 50 AND jsonb_array_length(v_words) <= 50
+    RETURN jsonb_array_length(v_depts) <= 50 AND (SELECT bool_and(jsonb_array_length(p_value -> name) <= 50) FROM unnest(words) AS w(name))
        AND (jsonb_array_length(v_depts) = 0 OR (public.fn_setting_is_codes(v_depts, 32) AND NOT v_depts ?| ARRAY['*', 'PUBLIC', 'ALL_EMP']))
-       AND NOT EXISTS (SELECT FROM jsonb_array_elements(v_words) AS e(item)
+       AND NOT EXISTS (SELECT FROM unnest(words) AS w(name), jsonb_array_elements(p_value -> w.name) AS e(item)
                        WHERE NOT public.fn_setting_is_trimmed(e.item, 40) OR length(e.item #>> '{}') < 2);
 END;
 $$;

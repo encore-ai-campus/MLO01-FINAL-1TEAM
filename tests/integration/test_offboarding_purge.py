@@ -18,6 +18,7 @@ from rag_pipeline import batch_import
 from rag_pipeline.offboarding.values import MARK
 from rag_pipeline.storage import S3Storage, StorageAccessError, StorageTransientError
 from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.policy_settings import DEFAULTS
 
 __all__ = ["job_logs"]
 CLEAN = "## 제1조 (정산)\n출장비는 영수증을 붙여 정산한다. 문의: akim@example.com\n"
@@ -463,9 +464,10 @@ def test_an_imported_document_is_purged_like_any_other(scene, tmp_path, monkeypa
     """이관한 문서의 접수도 문서 번호로 찾으므로 원본까지 지워짐."""
     async def go(k):
         (tmp_path / "문의.md").write_text(f"# 배포 안내\n\n## 제1조 (문의)\n{EMAIL}으로 보낸다.\n", encoding="utf-8")
+        await k.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('auto_classify', $1::jsonb)", DEFAULTS["auto_classify"].model_dump_json())
         monkeypatch.setenv("DATABASE_URL", k.s.pipe_pool._connect_args[0])
         monkeypatch.setenv("S3_ENDPOINT_URL", k.s.s3.meta.endpoint_url)
-        assert await batch_import.main([str(tmp_path), "--by", str(ADMIN_UID), "--apply"]) == 0
+        assert await batch_import.main([str(tmp_path), "--share", "자료실", "--by", str(ADMIN_UID), "--apply"]) == 0
         await k.s.run()
         [intake] = await k.owner.fetch("SELECT * FROM document_intake")
         doc_id, version = intake["doc_lineage_key"], intake["object_version_id"]

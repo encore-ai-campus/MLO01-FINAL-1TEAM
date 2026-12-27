@@ -26,7 +26,7 @@ BEGIN;
 CREATE FUNCTION pg_temp.expect(p_key text, p_change jsonb, p_want text) RETURNS void LANGUAGE plpgsql AS $f$
 DECLARE
     v_base jsonb := ('{"original_reconcile": {"close_removed": true, "confirm_minutes": 30, "max_removed": 5},
-        "auto_classify": {"min_confidence": 0.60, "sensitive_depts": ["HR", "FIN"], "sensitive_share": 0.20, "publish_clear": true, "hold_dept": "COMMON", "hold_words": ["극비", "기밀"]},
+        "auto_classify": {"min_confidence": 0.60, "sensitive_depts": ["HR", "FIN"], "sensitive_share": 0.20, "publish_clear": true, "hold_dept": "COMMON", "hold_words": ["극비", "기밀"], "rule_title_words": ["규정", "규칙"], "form_title_words": ["양식"]},
         "builder_limits": {"instructions_max_chars": 1000, "sources_max_items": 10, "sections_max_items": 50, "heading_max_chars": 200, "section_text_max_chars": 4000,
                            "evidence_max_chars": 12000, "markdown_max_chars": 20000}}'::jsonb) -> p_key;
     v_got text := '';
@@ -47,7 +47,7 @@ $f$;
 SET LOCAL ROLE rag_app;
 SELECT pg_temp.expect(k, v, '') FROM (VALUES ('original_reconcile', '{}'::jsonb), ('original_reconcile', '{"close_removed": false, "confirm_minutes": 10, "max_removed": 1}'),
     ('original_reconcile', '{"confirm_minutes": 1440, "max_removed": 1000}'),
-    ('auto_classify', '{}'), ('auto_classify', '{"min_confidence": 0.5, "sensitive_share": 0, "sensitive_depts": [], "hold_words": []}'), ('auto_classify', '{"min_confidence": 1, "sensitive_share": 1, "publish_clear": false}'),
+    ('auto_classify', '{}'), ('auto_classify', '{"min_confidence": 0.5, "sensitive_share": 0, "sensitive_depts": [], "hold_words": [], "rule_title_words": [], "form_title_words": []}'), ('auto_classify', '{"min_confidence": 1, "sensitive_share": 1, "publish_clear": false}'),
     ('builder_limits', '{}'), ('builder_limits', '{"instructions_max_chars": 100, "sources_max_items": 1}'), ('builder_limits', '{"markdown_max_chars": 200000, "sections_max_items": 200}')) AS ok(k, v);
 SELECT pg_temp.expect(k, v, '23514') FROM (VALUES
     ('original_reconcile', '[]'::jsonb), ('original_reconcile', '{"adopt": true}'), ('original_reconcile', '{"close_removed": null}'), ('original_reconcile', '{"close_removed": "true"}'),
@@ -55,7 +55,8 @@ SELECT pg_temp.expect(k, v, '23514') FROM (VALUES
     ('auto_classify', '"x"'), ('auto_classify', '{"min_confidence": 0.49}'), ('auto_classify', '{"min_confidence": 1.01}'), ('auto_classify', '{"min_confidence": "0.6"}'), ('auto_classify', '{"sensitive_share": -0.1}'),
     ('auto_classify', '{"sensitive_share": 1.1}'), ('auto_classify', '{"sensitive_depts": ["HR", "HR"]}'), ('auto_classify', '{"sensitive_depts": ["*"]}'), ('auto_classify', '{"sensitive_depts": "HR"}'),
     ('auto_classify', '{"hold_dept": "PUBLIC"}'), ('auto_classify', '{"hold_dept": "ALL_EMP"}'), ('auto_classify', '{"hold_dept": "*"}'), ('auto_classify', '{"hold_dept": ["COMMON"]}'), ('auto_classify', '{"hold_dept": ""}'),
-    ('auto_classify', '{"hold_words": ["x"]}'), ('auto_classify', '{"hold_words": [" 극비"]}'), ('auto_classify', '{"hold_words": [1]}'), ('auto_classify', '{"publish_clear": null}'), ('auto_classify', '{"typo": 1}'),
+    ('auto_classify', '{"hold_words": ["x"]}'), ('auto_classify', '{"hold_words": [" 극비"]}'), ('auto_classify', '{"hold_words": [1]}'), ('auto_classify', '{"rule_title_words": ["규정", "규정"]}'), ('auto_classify', '{"form_title_words": ["x"]}'), ('auto_classify', '{"form_title_words": null}'),
+    ('auto_classify', '{"publish_clear": null}'), ('auto_classify', '{"typo": 1}'),
     ('builder_limits', '{"heading_max_chars": 99}'), ('builder_limits', '{"heading_max_chars": 200001}'), ('builder_limits', '{"sources_max_items": 0}'), ('builder_limits', '{"sections_max_items": 201}'),
     ('builder_limits', '{"evidence_max_chars": null}'), ('builder_limits', '{"typo": 1}')) AS bad(k, v);
 RESET ROLE;
