@@ -38,10 +38,12 @@ def missing(rows: Iterable[Mapping], known: set[str], limit: int) -> list[Unregi
     """사전에 없는 말을 문서가 많은 순으로. 빈칸 · 대소문자만 다른 것은 같은 말이고, 가장 많이 쓴 표기로 보임."""
     docs, written = defaultdict(list), defaultdict(Counter)
     for row in rows:
-        for key, term in {term_key(term): term for term in _terms(row["terms"])}.items():
-            if key and key not in known:
-                docs[key].append(row["doc_id"])
-                written[key][term] += 1
+        spelled = defaultdict(set)
+        for term in _terms(row["terms"]):
+            spelled[term_key(term)].add(term)
+        for key in spelled.keys() - known - {""}:
+            docs[key].append(row["doc_id"])
+            written[key].update(spelled[key])
     order = sorted(docs, key=lambda key: (-len(docs[key]), key))[:limit]
     return [UnregisteredTerm(term=min(written[key], key=lambda term: (-written[key][term], term)), documents=len(docs[key]), doc_ids=docs[key][:DOCS_SHOWN]) for key in order]
 
