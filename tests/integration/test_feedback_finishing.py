@@ -51,6 +51,29 @@ async def withdraw(owner, doc: str) -> None:
     await owner.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = $1", doc)
 
 
+async def seed(owner) -> dict[str, str]:
+    """등급 · 상태가 다른 문서와 그것을 인용한 신고. 신고 → 번호."""
+    await apply_increment(owner, "20261221_01_rag_app_feedback_ontology_update")
+    await owner.execute("DELETE FROM answer_feedback")
+    await owner.execute("UPDATE document SET dept_owner = 'FIN' WHERE doc_id = $1", OPEN)
+    await owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'security_level: B', 'security_level: A') WHERE doc_id = 'V-HR-B' AND doc_version = 'v1.0'")
+    await owner.execute("UPDATE document_version SET raw_markdown = '머리말 없는 글' WHERE doc_id = 'V-FIN-B' AND doc_version = 'v1.0'")
+    await owner.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level)"
+                        " VALUES ('V-HR-R', '인사 참고 사례', 'benchmark_reference', 2, 'it_service', 'HR', '{HR}', 'B')")
+    await owner.execute("WITH v AS (INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash) VALUES ('V-HR-R', 'v2.0', $1, repeat('0', 64)) RETURNING version_id)"
+                        " UPDATE document SET current_version_id = v.version_id FROM v WHERE doc_id = 'V-HR-R'", "---\nsecurity_level: B\nallowed_depts: [HR]\n---\n인사 참고 글")
+    await owner.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level)"
+                        " VALUES ('V-HR-W', '내릴 인사 규정', 'official_policy', 1, 'base', 'HR', '{HR}', 'B')")
+    for tag, level, status in (("v1.0", "A", "archived"), ("v2.0", "B", "active")):
+        await owner.execute("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status) VALUES ('V-HR-W', $1, $2, repeat('0', 64), $3)",
+                            tag, f"---\nsecurity_level: {level}\nallowed_depts: [HR]\n---\n내릴 인사 글", status)
+    await owner.execute("UPDATE document SET current_version_id = (SELECT version_id FROM document_version WHERE doc_id = 'V-HR-W' AND doc_version = 'v2.0') WHERE doc_id = 'V-HR-W'")
+    made = await receive(owner)
+    for doc in ("V-ALL-C", "V-LGL-A", "V-FIN-O", "V-HR-W"):
+        await withdraw(owner, doc)
+    return made
+
+
 def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
     def rules(hide):
         return {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}, {"who": {"roles": ["DEPT_MANAGER"]}, "allowed_depts": ["ALL_EMP", "own_dept"]}],
@@ -58,24 +81,7 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
 
     async def run():
         async with both_apps(monkeypatch) as (owner, client, _):
-            await apply_increment(owner, "20261221_01_rag_app_feedback_ontology_update")
-            await owner.execute("DELETE FROM answer_feedback")
-            await owner.execute("UPDATE document SET dept_owner = 'FIN' WHERE doc_id = $1", OPEN)
-            await owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'security_level: B', 'security_level: A') WHERE doc_id = 'V-HR-B' AND doc_version = 'v1.0'")
-            await owner.execute("UPDATE document_version SET raw_markdown = '머리말 없는 글' WHERE doc_id = 'V-FIN-B' AND doc_version = 'v1.0'")
-            await owner.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level)"
-                                " VALUES ('V-HR-R', '인사 참고 사례', 'benchmark_reference', 2, 'it_service', 'HR', '{HR}', 'B')")
-            await owner.execute("WITH v AS (INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash) VALUES ('V-HR-R', 'v2.0', $1, repeat('0', 64)) RETURNING version_id)"
-                                " UPDATE document SET current_version_id = v.version_id FROM v WHERE doc_id = 'V-HR-R'", "---\nsecurity_level: B\nallowed_depts: [HR]\n---\n인사 참고 글")
-            await owner.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, allowed_depts, security_level)"
-                                " VALUES ('V-HR-W', '내릴 인사 규정', 'official_policy', 1, 'base', 'HR', '{HR}', 'B')")
-            for tag, level, status in (("v1.0", "A", "archived"), ("v2.0", "B", "active")):
-                await owner.execute("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status) VALUES ('V-HR-W', $1, $2, repeat('0', 64), $3)",
-                                    tag, f"---\nsecurity_level: {level}\nallowed_depts: [HR]\n---\n내릴 인사 글", status)
-            await owner.execute("UPDATE document SET current_version_id = (SELECT version_id FROM document_version WHERE doc_id = 'V-HR-W' AND doc_version = 'v2.0') WHERE doc_id = 'V-HR-W'")
-            made = await receive(owner)
-            for doc in ("V-ALL-C", "V-LGL-A", "V-FIN-O", "V-HR-W"):
-                await withdraw(owner, doc)
+            made = await seed(owner)
 
             async def ask(method: str, name: str, who: str, **body):
                 r = await client.request(method, f"{FEEDBACK}/{made[name]}", headers={"x-actor": who}, json=body or None)
@@ -114,4 +120,39 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
             told = "SELECT count(*) FROM auth_audit_log WHERE detail_json ->> 'doc_id' IN ('V-ALL-R', 'V-HR-R')"
             assert await owner.fetchval(told) == 0  # 참고 사례는 권한 거부도 열람도 아님
             assert {r["role"] for r in rows} == {"admin", "dept_manager"}, json.dumps([dict(r) for r in rows])  # 전사 관리자에게는 못 보는 근거가 없음
+    asyncio.run(run())
+
+
+# 신고 → 대표이사가 열면 `doc_view` 가 남는 (문서, 판, 그 판의 등급). 모든 신고가 함께 인용한 사규(`OPEN`)는 뺌
+READ_BY_CEO = {
+    "인사 A급": [("V-HR-A", "v2.0", "A")], "빠진 인사 A급": [("V-HR-A", "v2.0", "A")],
+    "내린 법무 A급": [("V-LGL-A", "v2.0", "A")], "빠진 내린 법무 A급": [("V-LGL-A", "v2.0", "A")],
+    "A급이던 내린 인사 B급의 지난 판": [("V-HR-W", "v1.0", "A")], "A급이던 인사 B급의 지난 판": [("V-HR-B", "v1.0", "A")],
+    "인사 A급과 모름": [("V-HR-A", "v2.0", "A")],  # 답변은 가려졌지만 근거의 글이 나감
+    "내린 재무 B급": [], "내린 인사 B급": [], "빠진 법무 B급": [], "내린 C급": [], "참고 사례": [], "모름": [],
+}
+
+
+def test_reading_an_answer_written_from_a_grade_a_document_is_recorded(monkeypatch):
+    """근거의 글이 안 나가도(내린 문서 · 신고에서 빠진 근거) A급으로 쓴 답변을 읽었으면 판마다 한 줄. 글로 이미 남긴 판과 겹치지 않음."""
+    async def run():
+        async with both_apps(monkeypatch) as (owner, client, _):
+            made = await seed(owner)
+
+            async def recorded(method: str, name: str, who: str, **body) -> tuple:
+                await owner.execute("TRUNCATE auth_audit_log")
+                r = await client.request(method, f"{FEEDBACK}/{made[name]}", headers={"x-actor": who}, json=body or None)
+                assert r.status_code == 200, r.text
+                await later.drain()
+                rows = await owner.fetch("SELECT detail_json ->> 'doc_id' AS doc, detail_json ->> 'doc_version' AS tag, detail_json ->> 'security_level' AS level, detail_json ->> 'via' AS via,"
+                                         " detail_json ->> 'feedback_id' AS feedback FROM auth_audit_log WHERE action = 'doc_view' ORDER BY 1, 2")
+                assert {(row["via"], row["feedback"]) for row in rows} <= {("feedback", made[name])}
+                return r.json()["answer"], [(row["doc"], row["tag"], row["level"]) for row in rows if row["doc"] != OPEN]
+
+            for name, expected in READ_BY_CEO.items():
+                answer, rows = await recorded("GET", name, "ceo")
+                assert rows == expected and (answer is None) is (name in ALWAYS_HIDDEN), name
+            assert (await recorded("PATCH", "내린 법무 A급", "ceo", review_status="in_review"))[1] == READ_BY_CEO["내린 법무 A급"]
+            for name in ("내린 법무 A급", "빠진 인사 A급"):  # 답변을 못 받은 사람은 읽은 것이 아님
+                assert await recorded("GET", name, "mgr_fin") == (None, []), name
     asyncio.run(run())

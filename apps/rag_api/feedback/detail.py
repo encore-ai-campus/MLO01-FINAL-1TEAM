@@ -1,7 +1,7 @@
 """신고 상세(`api/feedback.md` 4절, 9경로 계획 B.2): 목록 한 건 + 저장 답변 + 지금 검수자 열람으로 다시 읽은 근거.
 
-없는 신고 · PG 에 붙은 정규 분기 밖(DEFAULT 파티션 행 포함) · 검수 범위(맡은 부서의 소관) 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`, 글을 보여 준 인용은
-판마다 `doc_view`(둘 다 `via=feedback`)를 응답 경로 밖에서 씀(처리 PATCH 는 커밋 뒤). 계보를 확인하지 못한 인용은 감사하지 않음(거짓 기록 금지, audit.md 2절).
+없는 신고 · PG 에 붙은 정규 분기 밖(DEFAULT 파티션 행 포함) · 검수 범위(맡은 부서의 소관) 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`, 글을 보여 준 인용과
+A급이 근거인 답변을 보여 준 때의 그 A급은 판마다 `doc_view`(둘 다 `via=feedback`)를 응답 경로 밖에서 씀(처리 PATCH 는 커밋 뒤). 계보를 확인하지 못한 인용은 감사하지 않음(거짓 기록 금지, audit.md 2절).
 """
 import asyncio
 import hashlib
@@ -20,7 +20,7 @@ from rag_shared.chunking import Chunk, archive_json
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, read_level
-from rag_shared.policy.protection import Gate
+from rag_shared.policy.protection import Gate, withheld
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import body_of, header_or_empty
@@ -83,6 +83,10 @@ class Loaded:
         body = self.bodies.get(chunk_id)
         return body if body is not None and body["content"] is not None else None
 
+    def answer(self, hide_levels: Collection[str]) -> str | None:
+        """이 사람에게 보여 줄 저장 답변. 가리는 인용이 하나라도 있으면 None."""
+        return None if any(judgment.hides_answer(hide_levels) for *_, judgment in self.cited) else self.row["answer_snapshot"]
+
     def can_finish(self, hide_levels: Collection[str]) -> bool:
         """볼 권한이 없어 답변이 가려진 인용이 없는지. 누구도 확인할 수 없어서만 가려진 신고는 끝낼 수 있음: 안 그러면 영영 남음."""
         return not any(judgment.lacks_right(hide_levels) for *_, judgment in self.cited)
@@ -141,7 +145,7 @@ def _evidence(cite: tuple, body, departments: Mapping[str, str]):
 
 def detail_fields(loaded: Loaded, departments: Mapping[str, str], hide_levels: Collection[str]) -> dict:
     fields = review.item_fields(loaded.row, loaded.cited)
-    fields["answer"] = None if any(judgment.hides_answer(hide_levels) for *_, judgment in loaded.cited) else loaded.row["answer_snapshot"]
+    fields["answer"] = loaded.answer(hide_levels)
     fields["can_finish"] = loaded.can_finish(hide_levels)
     fields["answer_trace_id"] = loaded.row["answer_trace_id"]
     fields |= {"evidence_label": loaded.row["evidence_label"], "useful_chunk_ids": loaded.offered.shown(loaded.row["useful_chunk_ids"]),
@@ -157,10 +161,17 @@ def audit_reading(pool, loaded: Loaded, caller: Caller) -> None:
 
 
 def _audit_views(pool, loaded: Loaded, caller: Caller) -> None:
-    """글을 보여 준 판마다 `doc_view` 한 줄. 한 문서의 두 판은 두 줄, 한 판의 여러 조각은 한 줄."""
-    shown = {row["cited_version_id"]: row for chunk_id, row, _ in loaded.cited if loaded.text_of(chunk_id)}
-    for version_id, row in shown.items():
+    """글을 보여 준 판마다 `doc_view` 한 줄. 한 문서의 두 판은 두 줄, 한 판의 여러 조각은 한 줄. A급이 근거인 답변을 보여 준 때는 근거의 글이 안 나갔어도
+    (내린 문서 · 정리된 조각 · 신고에서 빠진 근거) 그 판의 줄을 남김: A급으로 쓴 글을 읽은 일."""
+    answered = loaded.answer(caller.hide_levels) is not None
+    read = {}
+    for chunk_id, row, _ in loaded.cited:
+        if row is None:
+            continue
         level = row["security_level"] if row["is_current"] else read_level(header_or_empty(row["head"]), row["security_level"])
+        if loaded.text_of(chunk_id) or (answered and any(map(withheld, (row["security_level"], level)))):
+            read[row["cited_version_id"]] = (row, level)
+    for version_id, (row, level) in read.items():
         opened = Opened(row["doc_id"], row["dept_owner"], version_id, row["doc_version"], level, "feedback")
         audit_later(pool, caller.trace_id, caller.ctx.user_id, opened.detail(caller.ctx, caller.trace_id, feedback_id=str(loaded.row["feedback_id"])), caller.ip, action="doc_view")
 
