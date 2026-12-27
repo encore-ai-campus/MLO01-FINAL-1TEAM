@@ -38,6 +38,7 @@ from rag_shared.concept_candidates import CONCEPT_TASK, CandidatePayload, Candid
 from rag_shared.concept_input import ConceptCreateRequest, cleaned
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
+from rag_shared.policy import approval_scope_fits
 from rag_shared.policy.document_view import Reader, passes_unseen
 from rag_shared.policy.protection import Gate
 from rag_shared.policy.protection_sql import derivable_sql
@@ -249,6 +250,15 @@ async def _check_before(conn, edit: Edit, concept_id: str, payload: CandidatePay
         raise _conflict("CONCEPT_CHANGED", "요청 뒤 개념 값이 바뀌었습니다.")
 
 
+async def _check_drawn_from(conn, payload: CandidatePayload) -> None:
+    """LLM 이 말을 뽑은 문서를 용어를 보는 사람이 지금도 모두 볼 수 있는지. 그사이 A급이 되거나 내려갔거나 부서가 좁아졌으면 409
+    (그 문서의 말이 못 보는 사람의 사전에 들어가지 않게). 용어의 열람 값은 `_check_before` 가 요청 때와 같은지 봄."""
+    if payload.source_doc_id is None:
+        return
+    if not approval_scope_fits(payload.scope.model_dump(), await _source_acl(conn, payload.source_doc_id)):
+        raise _conflict("SOURCE_UNAVAILABLE", "출처 문서를 볼 수 있는 사람이 용어를 볼 수 있는 사람보다 적습니다.")
+
+
 async def _create(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tuple[dict, list[str]]:
     sent = ontology_admin.create_fields(edit, _parsed(ConceptCreateRequest, payload.values))
     sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
@@ -263,6 +273,7 @@ async def _update(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tu
     warnings = []
     if "description" in sent:
         sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
+    await _check_drawn_from(conn, payload)
     await _check_before(conn, edit, task["target_id"], payload)
     return await ontology_admin.apply_update(conn, edit, task["target_id"], sent), warnings
 

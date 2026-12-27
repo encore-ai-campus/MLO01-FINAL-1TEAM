@@ -433,3 +433,28 @@ def test_approved_candidates_reach_the_dictionary_and_hidden_ones_are_not_listed
         await w.version("CAND-C", "v1.1")
         assert (await w.run()).dropped == {"known_term": 2, "rejected_before": 1}
     world(go)
+
+
+@pytest.mark.parametrize("change,reason", [("security_level = 'B', allowed_depts = ARRAY['FIN']", "SOURCE_UNAVAILABLE"), ("security_level = 'A', allowed_depts = ARRAY['COMMON']", "SOURCE_UNAVAILABLE"),
+                                           ("current_version_id = NULL", "SOURCE_UNAVAILABLE"), ("title = '새 제목'", None)])
+def test_a_word_is_not_added_after_its_document_became_narrower(world, change, reason):
+    """후보를 넣은 뒤 출처가 좁아지면, 전사 용어에 그 문서의 말을 붙이는 승인은 받지 않음."""
+    async def go(w):
+        for increment in ("20261209_01_review_task_update_grant", CONTENT_INCREMENT):
+            await apply_increment(w.owner, increment)
+        await w.owner.execute("INSERT INTO user_account (user_id, login_id, name, dept_code, role, status) VALUES ($1, 'ont_admin', '사전관리자', 'COMMON', 'admin', 'active')"
+                              " ON CONFLICT (user_id) DO NOTHING", ADMIN_UID)
+        await w.concept("CON-CARD", "법인카드")
+        await w.doc("CAND-C")
+        w.reply = lambda asked: [item("카드", known=1)]
+        assert (await w.run()).done == 1
+        await w.owner.execute(f"UPDATE document SET {change} WHERE doc_id = 'CAND-C'")
+        async with role_pool(w.db, "rag_app") as pool, http(_make_app(pool)) as client:
+            [task] = [str(r["task_id"]) for r in await w.owner.fetch("SELECT task_id FROM review_task WHERE target_type = 'concept'")]
+            r = await client.post(f"{TASKS}/{task}/approve")
+            if reason is None:
+                assert r.status_code == 200, r.text
+            else:
+                assert (r.status_code, r.json()["error"]["detail"]["reason"]) == (409, reason)
+            assert await w.owner.fetchval("SELECT synonyms FROM ontology_concept WHERE concept_id = 'CON-CARD'") == (["카드"] if reason is None else [])
+    world(go)
