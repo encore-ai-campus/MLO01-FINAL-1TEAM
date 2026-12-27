@@ -10,8 +10,16 @@
 --    rag_pipeline/convert/errors.py; test_upload_format_checks.py compares both. A worker of this release that runs before this increment
 --    fails the documents that need such a warning.
 -- No table, column, row or grant on a table changes. The three check functions may be run by rag_app only.
--- Release order: this increment, then all workers and the intake application, then the API. An image that does not know the two bodies does
--- not start, so do not leave the old one running. Before publishing from the builder or importing, this increment must be in.
+-- Release order, one for 20261231_05 and 20261231_06, together or one after the other:
+--   1. stop the older workers and batch jobs; uploads are still taken in and wait
+--   2. the increments
+--   3. every application instance
+--   4. with 20261231_06: save original_reconcile with close_removed = false (only the new application knows the key)
+--   5. PIPE: intake, workers, batch
+--   6. look at the counts of python -m rag_pipeline.original_reconcile, set close_removed = true, then save the other settings with new items
+-- Older workers stop first because a version they publish brings back relations that a person took back in the new application. New
+-- workers start last because without step 4 their first cycles take down the documents whose original is already gone.
+-- An image that does not know the two bodies does not start. Before publishing from the builder or importing, this increment must be in.
 -- If a stored row already fails a check the migration stops and names the key (never the value). Safe to run twice.
 
 DO $document_entry_contract$

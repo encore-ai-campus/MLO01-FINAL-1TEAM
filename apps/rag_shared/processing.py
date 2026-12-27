@@ -43,6 +43,7 @@ class Previous:
     embeddings: Mapping[str, Sequence[float]] = field(default_factory=dict)  # 직전 버전 청크의 임베딩 입력 글 → 벡터
     current_body: str | None = None  # 현행 버전의 저장된 본문(정제 · 가림을 마친 글). 가리는 규칙이 늘었는지 봄. 되돌렸거나 반려했으면 가장 최근 버전이 아님
     is_relinked: bool = False  # 이번 원본이 머리말에 없는 연결(대신할 양식)을 새로 정함
+    allowed_depts: tuple[str, ...] = ()  # 문서의 지금 열람 부서: 그 가운데 꺼진 부서는 새로 더하는 것이 아님
 
 
 @dataclass(frozen=True)
@@ -141,7 +142,7 @@ def process_document(source: Source, prev: Previous | None, *, departments: Mapp
     같은 내용이라도 가리는 규칙이 늘었거나 연결이 달라졌으면 새 판입니다.
     `mask` 는 사내 문서·사규 빌더 경로에서만 참(데이터 팩·법령은 마스킹하지 않음, 경계 계약 5.5)."""
     meta = dict(source.meta)
-    errors, warnings = validate_source(meta, departments=departments) if source.has_header else ([], [])
+    errors, warnings = validate_source(meta, departments=departments, had=prev.allowed_depts if prev else ()) if source.has_header else ([], [])
     digest = content_hash(meta, source.body) if source.has_header and not errors else None  # 정제·마스킹 전 본문(5.2)
     branch = decide_branch(source, prev, errors=errors, digest=digest, pii_types=pii_types if mask else ())
     if branch.kind not in ("new_doc", "version_up"):

@@ -161,8 +161,11 @@ class Asker:
             now = await self.ask(f"원문 {doc}", "GET", f"/api/v1/documents/{doc}", ok=(200, 404))
             old = await self.ask(f"지난 판 {doc}", "GET", f"/api/v1/documents/{doc}", params={"doc_version": "v1.0"}, ok=(200, 404))
             assert now.status_code == old.status_code, (self.name, doc)
+            compared = await self.ask(f"비교 {doc}", "GET", f"/api/v1/documents/{doc}/compare", params={"doc_version": "v1.0"}, ok=(200, 404))
+            assert compared.status_code == now.status_code, (self.name, doc)
             if now.status_code == 200:
                 self.opened.add(doc)
+            await self.ask(f"지난 용어 {doc}", "POST", "/api/v1/search/archive", json={"query": term(doc)})
             await self.ask(f"용어 {doc}", "POST", "/api/v1/search/documents", json={"query": term(doc)})
             await self.ask(f"고른 문서 {doc}", "POST", "/api/v1/qa/answers", json={"question": WORDS, "doc_ids": [doc]})
             up = await self.ask(f"올리기 {doc}", "POST", UPLOAD, app=self.intake, ok=(403, 404, 422), data={"mode": "new_version", "doc_id": doc},
@@ -171,6 +174,7 @@ class Asker:
                 self.uploadable.add(doc)
         if ctx.role in ("ADMIN", "DEPT_MANAGER", "CEO") or self.manages:
             await self.ask("관리 목록", "GET", "/admin/v1/documents")
+            await self.ask("할 일", "GET", "/admin/v1/review-tasks")
             for doc in DOCS:
                 await self.ask(f"관리 상세 {doc}", "GET", f"/admin/v1/documents/{doc}", ok=(200, 404))
             reports = await self.ask("신고 목록", "GET", "/admin/v1/feedback", params={"limit": 50})

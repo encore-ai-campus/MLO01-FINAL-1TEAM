@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from rag_shared.version_header import HASH_META_KEYS, content_hash, own_header, parse_source, render_header, split_header, version_id
+from rag_shared.version_header import HASH_META_KEYS, HEAD_CHARS, TERMS_ROOM, content_hash, header_or_empty, own_header, parse_source, render_header, split_header, version_id
 
 SRC = """---
 doc_id: IT-FIN-008
@@ -101,9 +101,24 @@ def test_render_header_round_trips_through_split_header():
     assert list(head) == ["doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name",
                           "dept_owner", "allowed_depts", "security_level", "effective_from", "source_org", "source_url",
                           "classification_method", "confidence_score", "review_reason", "step_prev", "step_next",
-                          "required_form_id"]  # 5.1 의 19키·순서 고정
+                          "required_form_id", "glossary_terms"]  # 5.1 의 20키·순서 고정
     assert {k: head[k] for k in meta if k in head} == {k: v for k, v in meta.items() if k != "not_a_header_key"}
     assert head["doc_type"] is None and body == "# 제목\n본문"
+
+
+def test_the_terms_are_kept_only_when_the_header_stays_short():
+    """용어 목록이 길어 머리말이 읽는 길이(4,096자)를 넘으면 문서가 닫힘: 그 전에 목록만 비움."""
+    meta, body = parse_source(SRC)
+    kept = split_header(render_header(meta) + body)[0]
+    assert kept["glossary_terms"] == ["증빙"]
+    room = TERMS_ROOM - len(render_header({**meta, "glossary_terms": [""]})) + 2  # 빈 글은 따옴표 둘
+    for extra, terms in ((0, ["가" * room]), (1, None)):
+        raw = render_header({**meta, "glossary_terms": ["가" * (room + extra)]}) + body
+        assert len(raw) - len(body) <= TERMS_ROOM < HEAD_CHARS and header_or_empty(raw[:HEAD_CHARS]) == kept | {"glossary_terms": terms}
+    assert split_header(render_header({"doc_id": "D-1"}))[0]["glossary_terms"] is None
+    # 판의 번호와 내용 해시는 머리말을 다시 쓰는 것과 상관없음
+    digest = content_hash(meta, body)
+    assert digest == "d2d2588244a7b3b8af9b2a26ee9077b75277e05ac75b704467f7b1cd7bd0c533" and version_id(meta["doc_id"], "v1.0", digest) == "da1ef2eb-dd06-505c-ab99-0ec21cc1b568"
 
 
 def test_header_carries_level_and_rule_edge_keys_without_changing_the_content_hash():

@@ -203,7 +203,8 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     source = read_source(text)
     if source.parse_error:
         raise invalid([source.parse_error])
-    errors, warnings = validate_source(source.meta, departments=request_pipe_departments(request))
+    had = existing.allowed_depts if _can_see(who, existing) else ()
+    errors, warnings = validate_source(source.meta, departments=request_pipe_departments(request), had=had)
     if errors:
         raise invalid(errors)
     meta = source.meta
@@ -249,8 +250,9 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     job = await take_in(intake, lambda *stored: put_raw(request.app.state, *stored), Arrival(
         meta["doc_id"], assign, mode == "new", uploader, tid,
         Reservation(str(uuid.uuid4()), source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope,
-                    source_format=source_format, uploader_view=who.reads),
-        {"mode": mode, "reason": reason[:REASON_MAX], **(publishing.detail() if publishing is not None else {})}, audit.client_ip(request)), content)
+                    source_format=source_format, uploader_view=who.reads,
+                    stated={"mode": mode, **(publishing.detail() if publishing is not None else {})}),
+        {"reason": reason[:REASON_MAX]}, audit.client_ip(request)), content)
     base = f"/admin/v1/ingestion/uploads/{job.job_id}"
     return {"job_id": job.job_id, "status": job.status, "doc_id": job.doc_id, "status_url": base, "events_url": f"{base}/events",
             "warnings": job.warnings, "trace_id": tid}

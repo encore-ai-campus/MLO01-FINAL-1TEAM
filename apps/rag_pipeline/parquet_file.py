@@ -112,6 +112,13 @@ def read_rows(path: Path, batch_rows: int = BATCH_ROWS) -> Iterator[list[dict[st
             yield batch.to_pylist()
 
 
+def read_column(path: Path, name: str) -> Iterator[list[Any]]:
+    """칸 하나만."""
+    with _opened(path) as file:
+        for batch in file.iter_batches(batch_size=BATCH_ROWS, columns=[name]):
+            yield batch.column(0).to_pylist()
+
+
 def read_metadata(path: Path) -> dict[str, str]:
     with _opened(path) as file:
         return {k.decode(): v.decode() for k, v in (file.metadata.metadata or {}).items() if k != b"ARROW:schema"}

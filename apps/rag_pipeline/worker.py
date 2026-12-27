@@ -76,7 +76,7 @@ from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.policy.document_view import Viewer, restored_view
 from rag_shared.processing import Branch, Processed, process_document, read_source
-from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
+from rag_shared.review_tasks import DocTask, open_task, refresh_flags, reject_pending
 from rag_shared.salary import tells_of_pay
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
@@ -476,8 +476,7 @@ class Worker:
             policy = await self._upload_review_policy(conn, job) if pending else None
             if policy is not None and policy.block_overwrite_pending_review:
                 return await self._finish(conn, job, "failed", "DATA:PENDING_REVIEW_EXISTS", None)
-            await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
-            await close_task(conn, DocTask("doc_classify", doc_id, state.pending_review_id))
+            await reject_pending(conn, doc_id, state.pending_review_id)
         vid = uuid.UUID(p.version_id)
         head = version_head(meta, doc, start, review)
         await insert_version(conn, NewVersion(vid, p.doc_version, p.content_hash, head, p.body, this_quarter, job.intake_id, job.uploaded_by,

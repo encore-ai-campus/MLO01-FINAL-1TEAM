@@ -28,7 +28,7 @@ from rag_api.ontology_requests.contracts import (
 )
 from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _acl, _concepts, _pii
-from rag_api.settings.ontology_candidates import _shown, found_task, next_page, read_candidates
+from rag_api.settings.ontology_candidates import found_task, next_page, read_candidates, shown_candidate
 from rag_shared.concept_access import concept_in_view
 from rag_shared.concept_candidates import TASK_TYPES, candidate_key, request_scope
 from rag_shared.concept_input import cleaned, invalid
@@ -60,7 +60,7 @@ def _own_docs_sql(who: Reader) -> Sql:
 
 def _mine(who: Reader, task: dict) -> dict:
     """내 요청 한 줄. 요청 때 적어 둔 개념의 옛 값(`before`)은 그 개념을 지금 볼 수 있을 때만. 자기가 써낸 값(`values`)은 그대로."""
-    shown, level = _shown(task), task["concept_level"]
+    shown, level = shown_candidate(task), task["concept_level"]
     if level is None or not concept_in_view(who.view, level, task["concept_depts"], task["source_doc_type"]):
         shown["payload"].pop("before", None)
     return shown

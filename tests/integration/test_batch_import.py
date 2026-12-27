@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from convert_files import docx, p
 from fakes import real_tokenizer_path
+from formats_common import check_number
 from job_logs import job_logs
 from test_api_documents_admin import ADMIN_UID, _ctx
 from test_api_rate_limits import FIN
@@ -128,6 +129,8 @@ def test_a_clear_document_opens_to_its_department_and_the_rest_waits_out_of_sigh
         got = await b.apply()
         assert [got[name][0] for name in ("홍길동/배포.md", "홍길동/연차.md", "극비.md")] == ["게시", "보류", "못 넣음"]
         assert got["극비.md"][1] == "극비로 보임. 등급을 정해 직접 올릴 것"
+        for doc in await b.documents():
+            await check_number(b.owner, b.c.store, doc["doc_id"])
         clear, held = sorted(await b.documents(), key=lambda d: d["title"] == "연차 규정")
         assert (clear["doc_id"], clear["dept_owner"], clear["security_level"], clear["allowed_depts"], clear["version_status"]) == ("IT-ENG-001", "ENG", "B", ["ENG"], "active")
         assert (clear["classification_method"], clear["is_admin_review_needed"], clear["effective_from"], clear["uploaded_by"]) == ("auto_dict_rule", False, today_kst(), ADMIN_UID)
@@ -376,6 +379,11 @@ def test_a_new_version_is_published_only_while_the_document_is_as_it_was_importe
         assert {name for name in names if rows[ids[name]]["version_status"] == "active"} == {"그대로"}
         assert {name for name in names if "WARN:DEPT_OWNER_DIFF" in rows[ids[name]]["warnings"]} == {"부서가 바뀐 글", "소관만 바꿈"}
         kept = {name: (rows[ids[name]]["dept_owner"], rows[ids[name]]["allowed_depts"], rows[ids[name]]["security_level"]) for name in names}  # 문서의 값은 그대로
+        # 끈 부서가 이미 든 문서의 새 판은 그대로 들어감
+        await b.owner.execute("UPDATE document SET allowed_depts = ARRAY['ENG', 'OPS'] WHERE doc_id = $1", ids["그대로"])
+        await b.owner.execute("UPDATE department SET is_active = FALSE WHERE dept_code = 'OPS'")
+        b.put("그대로.md", CLEAR + "그대\n끈 뒤의 판\n")
+        assert (await b.apply())["그대로.md"][0] in ("게시", "검수 대기")
         assert (kept["부서가 바뀐 글"], kept["넓힘"], kept["등급을 올림"]) == (("ENG", ["ENG"], "B"), ("ENG", ["ALL_EMP"], "C"), ("ENG", ["ENG"], "A"))
     batch(go)
 

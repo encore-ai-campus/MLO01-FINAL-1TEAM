@@ -156,7 +156,7 @@ def settings(kind: str, config: dict, name: str) -> tuple[dict[str, str], dict[s
     known = named((RENAMED.get(k, k), ",".join(map(str, v)) if isinstance(v, list) else str(v))
                   for k, v in flat(config) if v not in (None, "", []))
     if kind != "ragas":
-        if "vector_channel_enabled" in known:
+        if "vector_channel_enabled" in known and "channel_mode" not in known:  # 벡터만 잰 결과는 스스로 적음
             known["channel_mode"] = "hybrid" if known["vector_channel_enabled"] == "True" else "bm25"
         known = dict.fromkeys(SEARCH_PARAMS, UNKNOWN) | known
     tags = {k: known.get(k, UNKNOWN) for k in TAGS[kind]}

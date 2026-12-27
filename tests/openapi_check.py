@@ -42,6 +42,7 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("PATCH", "/admin/v1/ontology/concepts/{concept_id}"),
         ("POST", "/admin/v1/ontology/concepts/{concept_id}/revoke"),
         ("GET", "/api/v1/documents/{doc_id}"),
+        ("GET", "/api/v1/documents/{doc_id}/compare"),  # 1.0 밖(지난 판 비교표)
         ("GET", "/admin/v1/audit-logs"),
         ("GET", "/admin/v1/audit-logs/export"),
         ("GET", "/admin/v1/settings/policies"),  # 1.0 밖(정책 설정화 계획 0.3)
@@ -53,6 +54,15 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("GET", "/admin/v1/ontology/relations"),  # 1.0 밖(관계 거두기와 충돌 쌍)
         ("POST", "/admin/v1/ontology/relations/{assertion_id}/revoke"),
         ("POST", "/admin/v1/ontology/relations/{assertion_id}/restore"),
+        ("GET", "/admin/v1/departments"),
+        ("POST", "/admin/v1/departments"),
+        ("PATCH", "/admin/v1/departments/{dept_code}"),
+        ("GET", "/admin/v1/review-tasks/{task_id}"),
+        ("POST", "/admin/v1/review-tasks/{task_id}/decision"),
+        ("GET", "/admin/v1/ontology/unregistered-terms"),
+        ("GET", "/admin/v1/ontology/relation-types"),
+        ("POST", "/admin/v1/ontology/relation-types"),
+        ("PATCH", "/admin/v1/ontology/relation-types/{relation_type}"),
         ("GET", "/admin/v1/conflicts"),
         ("POST", "/admin/v1/conflicts"),
         ("GET", "/admin/v1/conflicts/candidates"),
@@ -73,6 +83,7 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("PATCH", "/admin/v1/accounts/{user_id}/extra-depts"),
         ("POST", "/admin/v1/accounts/{user_id}/dept-grants"),
         ("POST", "/admin/v1/accounts/{user_id}/dept-grants/{grant_id}/revoke"),
+        ("GET", "/admin/v1/review-tasks"),  # 1.0 밖(할 일 목록)
         ("GET", "/api/v1/laws"),  # 1.0 밖(법령 조회)
         ("GET", "/api/v1/laws/{law_id}"),
     },

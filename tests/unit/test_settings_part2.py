@@ -488,8 +488,6 @@ def test_ojt_get_503_chains_check_failed_and_logs_request_error(caplog):
         active_packs_version=1,
         public_ojt_questions=("공개1", "공개2", "공개3"),
         public_ojt_version=1,
-        pack_gate_enforce=False,
-        pack_gate_version=1,
         departments={"FIN": "재무"},
         qa_departments=departments.QADepartments({"FIN": ("재무",)}, {"FIN": ["질문"]}),
         fingerprint="fp",

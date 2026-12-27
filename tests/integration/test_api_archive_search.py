@@ -172,7 +172,7 @@ async def find(client, query=TERM, actor=FIN, **params):
     response = await client.post(PATH, json={"query": query, **params}, headers=actor)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert set(body) == {"results", "status", "trace_id"}
+    assert set(body) == {"results", "term_cards", "status", "trace_id"}
     assert body["trace_id"].startswith("arch-")
     assert body["status"] == {"complete": True, "is_fallback": False, "reason_codes": []}
     for row in body["results"]:
@@ -208,6 +208,22 @@ def test_archive_date_edges_and_existing_document_view(api, archive_docs, monkey
         active, = (await find(client, doc_id="AX-CURRENT", as_of_date="2024-01-01"))["results"]
         assert (active["is_current"], active["version_status"], active["effective_to"]) == (True, "active", None)
 
+    api(run)
+
+
+def test_term_cards_are_the_ones_of_the_basic_search(api, monkeypatch):
+    install(monkeypatch)
+
+    async def run(client, conn):
+        async def cards(login, query):
+            found = await client.post("/api/v1/search/documents", json={"query": query}, headers=headers(login))
+            body = await find(client, query=query, actor=headers(login), as_of_date="1999-01-01")
+            assert body["term_cards"] == found.json()["term_cards"], (login, query)
+            return [card["concept_id"] for card in body["term_cards"]], len(body["results"])
+        assert await cards(LOGIN["fin"], "지결") == (["CON-FIN-001"], 0)  # 결과가 없어도 뜻은 나옴
+        assert await cards(LOGIN["hr"], "연봉밴드") == (["CON-HR-002B"], 0)  # 인사팀 B급 용어
+        assert (await cards(LOGIN["fin"], "연봉밴드"))[0] == []
+        assert (await cards(LOGIN["fin"], "정산 기한"))[0] == []
     api(run)
 
 

@@ -99,5 +99,6 @@ class ArchiveHit(BaseModel):
 
 class ArchiveSearchResponse(BaseModel):
     results: list[ArchiveHit]
+    term_cards: list[TermCard]  # 사전은 늘 지금 것(22차 137줄). 결과가 0건이어도 나옴
     status: Status
     trace_id: str

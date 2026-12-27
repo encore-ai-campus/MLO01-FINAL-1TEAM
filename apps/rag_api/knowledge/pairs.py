@@ -110,10 +110,18 @@ def _shown(keeper: Keeper, row: dict) -> dict:
             "applied": AppliedPriority(doc_id=doc_id, text=text), "status": row["status"], "is_active": row["is_active"], "recheck": row["recheck"]}
 
 
+async def registered_ids(conn, keeper: Keeper, conflict_ids: list[UUID]) -> set[UUID]:
+    """이 가운데 이 사람의 목록에 나오는 등록된 쌍."""
+    if not conflict_ids:
+        return set()
+    return {row["assertion_id"] for row in await _read(conn, keeper, Sql(" AND a.status = 'approved' AND a.assertion_id = ANY($?::uuid[])", (conflict_ids,)))}
+
+
 async def _one(conn, keeper: Keeper, conflict_id: UUID) -> dict:
     rows = await _read(conn, keeper, Sql(" AND a.assertion_id = $?", (conflict_id,)))
     if not rows:
-        raise ApiError(404, "NOT_FOUND", "충돌 쌍을 찾을 수 없습니다.")
+        ends = Sql("SELECT unnest(ARRAY[ka.subject_key, ka.object_key]) FROM knowledge_assertion ka WHERE ka.assertion_id = $? AND ", (conflict_id,)) + pair_row_sql("ka")
+        raise await keeper.refuse_unseen(conn, ends, ApiError(404, "NOT_FOUND", "충돌 쌍을 찾을 수 없습니다."))
     return rows[0]
 
 
@@ -145,12 +153,15 @@ def _open_to(keeper: Keeper) -> Sql:
 
 
 async def _sides(conn, keeper: Keeper, doc_ids: Sequence[str]) -> tuple[Side, Side]:
-    """잠근 두 문서(번호 순). 하나라도 볼 수 있는 현행이 아니거나 A급이면 422."""
-    await lock_documents(conn, doc_ids)
+    """잠근 두 문서(번호 순). 하나라도 볼 수 있는 현행이 아니거나 A급이면 422. 볼 수 없는 문서는 잠그지 않음: 누가 고치는 중이면 기다린 시간으로 있다는 것이 드러남."""
     sql, args = render(_DOCS_SQL, doc_ids=list(doc_ids), where=_open_to(keeper))
-    found = {row["doc_id"]: Side(row["doc_id"], row["title"], row["dept_owner"], row["security_level"], tuple(row["allowed_depts"])) for row in await conn.fetch(sql, *args)}
-    if len(found) != 2:
-        raise invalid("doc_ids", "볼 수 있는 현행 문서 둘을 고르세요.")
+    rows = await conn.fetch(sql, *args)
+    if len(rows) == 2:
+        await lock_documents(conn, doc_ids)
+        rows = await conn.fetch(sql, *args)
+    if len(rows) != 2:
+        raise await keeper.refuse_unseen(conn, Sql("SELECT unnest($?::text[])", (list(doc_ids),)), invalid("doc_ids", "볼 수 있는 현행 문서 둘을 고르세요."))
+    found = {row["doc_id"]: Side(row["doc_id"], row["title"], row["dept_owner"], row["security_level"], tuple(row["allowed_depts"])) for row in rows}
     return tuple(found[doc_id] for doc_id in sorted(found))
 
 
@@ -259,7 +270,7 @@ class Answer(NamedTuple):
 
 
 async def _still_holds(conn, keeper: Keeper, row: dict, answer: Answer) -> None:
-    """쌍이 아직 맞다는 답: 바뀐 것을 저장하고, A급이었다가 꺼져 있으면 다시 켜고, 열린 "다시 확인"을 닫음. 바뀐 것이 없으면 감사도 없음."""
+    """쌍이 아직 맞다는 답: 바뀐 것을 저장하고, A급이었다가 꺼져 있으면 다시 켜고, 열린 "다시 확인"을 닫음. 바뀐 것이 없으면 감사도 없고 적은 글은 닫는 할 일에 남음."""
     pair, reason = answer
     before, after = _values(row["pair"]) | {"is_active": row["is_active"]}, _values(pair) | {"is_active": True}
     changed = [key for key in after if before[key] != after[key]]
@@ -267,7 +278,10 @@ async def _still_holds(conn, keeper: Keeper, row: dict, answer: Answer) -> None:
         await conn.execute(_UPDATE_SQL, [row["assertion_id"], row["mate_id"]], *_stored(pair), keeper.ctx.user_id)
         await keeper.record(conn, "relation_update", _detail(pair, row["assertion_id"], {
             "op": "update", "before": {key: before[key] for key in changed}, "after": {key: after[key] for key in changed}, "reason": reason}))
-    await close_rechecks(conn, [str(row["assertion_id"])], Decision("approved", keeper.ctx.user_id), None if changed else reason)
+    closed = await close_rechecks(conn, [str(row["assertion_id"])], Decision("approved", keeper.ctx.user_id), None if changed else reason)
+    kept = bool(changed) or closed
+    if reason is not None and not kept:  # 적은 글을 말없이 버리지 않음
+        raise _conflict("NO_OPEN_RECHECK", "바뀐 것도 열린 \"다시 확인\"도 없어 적은 글을 남길 자리가 없습니다.")
 
 
 async def update_conflict(keeper: Keeper, conflict_id: UUID, body: ConflictUpdateRequest) -> ConflictResponse:

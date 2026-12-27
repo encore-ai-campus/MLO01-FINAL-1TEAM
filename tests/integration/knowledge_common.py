@@ -15,12 +15,14 @@ from test_pipeline_management import prepare
 from test_pipeline_worker import CountingEmbedder
 
 from rag_api.audit import later
+from rag_api.knowledge_engine import term_stats
 from rag_api.settings import departments
 from rag_pipeline.ingestion import Job
 from rag_pipeline.intake_store import PgIntake, Reservation
 from rag_pipeline.worker import Worker
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.tokenize import load_dictionary
 from readers import default_reader
 from integration_common import apply_increment
 
@@ -116,6 +118,13 @@ class World:
         return [{"action": r["action"], "actor": r["actor_user_id"], **json.loads(r["d"])} for r in await self.owner.fetch(
             "SELECT action, actor_user_id, detail_json::text AS d FROM auth_audit_log WHERE action = ANY($1::text[]) ORDER BY created_at, log_id", list(actions))]
 
+    async def denied(self) -> list[tuple]:
+        """남은 `acl_denied`: (사람, 문서, 까닭). 읽고 나면 비움."""
+        found = await self.audits("acl_denied")
+        assert all(a["via"] == "knowledge" and a["actor_role"] and a["trace_id"] for a in found), found
+        await self.owner.execute("ALTER TABLE auth_audit_log DISABLE TRIGGER USER; DELETE FROM auth_audit_log WHERE action = 'acl_denied'; ALTER TABLE auth_audit_log ENABLE TRIGGER USER")
+        return sorted((next(name for name in PEOPLE if uid(name) == a["actor"]), a["doc_id"], a["reason"]) for a in found)
+
     def set(self, **policies) -> None:
         """재시작 없이 바뀐 설정."""
         self.app.state.settings_snapshot = settings_snapshot(departments=self.app.state.settings_snapshot.departments, qa_departments=self.app.state.settings_snapshot.qa_departments, **policies)
@@ -147,6 +156,8 @@ async def world():
             role, dept, extra = PEOPLE[name]
             return _ctx(uid(name), role, dept, extra=extra).model_copy(update={"granted_depts": list(lent.get(name, ()))})
         app.dependency_overrides[get_auth_context] = sign_in
+        load_dictionary([], "시험")  # 서버는 뜰 때 읽음
+        term_stats._current = term_stats.TermStats(0, {})  # 서버는 뜰 때와 5분마다 읽음. 여기서는 낱말의 무게가 모두 같음
         files = MemoryOriginalStore()
         worker = Worker(pipe, files, CountingEmbedder(), load_tokenizer(real_tokenizer_path()))
         async with http(app) as client:

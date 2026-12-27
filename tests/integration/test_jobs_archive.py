@@ -16,7 +16,7 @@ from test_api_rate_limits import http, isolated_db, role_pool, user
 from test_ingest_reservation_recovery import rustfs
 
 from rag_api import main
-from rag_pipeline.jobs import __main__ as jobs, archive
+from rag_pipeline.jobs import __main__ as jobs, archive, quarters
 from rag_pipeline.parquet_file import ParquetWriter, count_content, file_sha256, read_metadata, read_rows
 from rag_pipeline.storage import AuditArchive, FolderStorage, StorageAccessError, StorageTransientError, audit_archive, store_uri
 from rag_shared.auth_context import get_auth_context
@@ -405,7 +405,7 @@ def test_a_frozen_run_lets_go_of_the_audit_table(scenario, monkeypatch):
                 await asyncio.sleep(6)
             return answer
         monkeypatch.setattr(asyncpg.Connection, "fetchval", frozen)
-        monkeypatch.setattr(archive, "FROZEN_TIMEOUT", "1s")
+        monkeypatch.setattr(quarters, "FROZEN_TIMEOUT", "1s")
         running = asyncio.create_task(call("archive_quarters"))
         app = await asyncpg.connect(db.dsn("rag_app"))
         slowest = 0.0

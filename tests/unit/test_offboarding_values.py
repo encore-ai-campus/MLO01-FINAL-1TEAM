@@ -115,6 +115,11 @@ def test_the_header_is_read_as_values_and_written_again():
                                            "source_url": f"https://example.com/{MARK}"}
 
 
+def test_the_terms_of_the_header_are_cleaned_too():
+    raw = render_header(HEAD | {"title": "휴가 안내", "chapter_name": "공통", "source_org": None, "source_url": None, "glossary_terms": ["안심번호", "문의 kim@example.com"]})
+    assert split_header(FINDER.redact_version(raw))[0]["glossary_terms"] == ["안심번호", f"문의 {MARK}"]
+
+
 def test_a_header_without_the_value_keeps_every_byte():
     header = "---\n# 사람이 쓴 줄\ndoc_id: HR-001\ntitle:   휴가 안내\nother: 1\n---\n"
     assert FINDER.redact_version(header + "kim@example.com") == header + MARK

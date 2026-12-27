@@ -34,6 +34,7 @@ import statistics
 import sys
 import time
 from collections import Counter
+from collections.abc import Set
 from contextlib import AsyncExitStack, ExitStack
 from dataclasses import fields
 from datetime import date, datetime
@@ -42,7 +43,7 @@ from urllib.parse import urlsplit
 
 import eval_model
 import yaml
-from eval_retrieval import EXPANSIONS, CachedEmbedder, Company, actor, dumped, load_meta, measured_settings, open_engine, outside_repo, searched, visible, widened
+from eval_retrieval import EXPANSIONS, CachedEmbedder, Company, actor, asker, dumped, load_meta, measured_settings, open_engine, outside_repo, searched, view_rules_sha, visible, widened
 from eval_versions import code_files, file_sha256, numbered, rough_tokens, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
@@ -52,11 +53,11 @@ from rag_api.qa.trail import AnswerTrail
 from rag_api.rules import values
 from rag_api.settings import departments
 from rag_api.shared.config import Config
+from rag_shared.clause_numbers import numbers
 from rag_shared.current_version import KST, today_kst
+from rag_shared.embed_check import load_reference
 from rag_shared.embedding import OpenAIEmbeddingClient
-from rag_shared.policy.document_view import reader
-from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
-from rag_shared.policy_settings.roles import DEFAULT_ROLES
+from rag_shared.policy.protection import withheld
 from rag_shared.policy_settings import DEFAULTS, reject_retired_env
 from rag_shared.llm import ApproveTransfer, LLMClient, LLMFailed
 from rag_shared.llm_options import origin
@@ -75,13 +76,29 @@ ANSWER_EXPECTED_BEHAVIORS = frozenset({
 NO_ANSWER = re.compile(r"(명시|언급|기재|규정|나와|포함|제시)\s*(되어|돼)?\s*있지\s*않|확인할\s*수\s*없|알\s*수\s*없|"
                        r"(제공된|주어진)\s*(자료|근거|문서|정보)(에는|에서는)")
 DRY_ANSWER = "답" * 180  # 세기만 할 때 답 자리에 넣는 글. 지난 답 86개의 평균(한글 168자, 영문 · 숫자 101자)과 어림 토큰이 같음
-LOW_OVERLAP = 0.5  # 토큰 겹침이 이보다 낮은 문장을 목록으로
+MIN_OVERLAP = 0.5  # 인용이 문장을 뒷받침한다고 볼 토큰 겹침(원문 없음: 평가의 기술 값). 낮은 문장은 목록으로
+KEY_NUMBERS = ("기한", "날짜", "금액", "비율")  # 통합설계 246줄 "핵심 수치(일수·금액·비율)"
 
 
 def overlap(text: str, lexemes: set[str]) -> float | None:
     """문장 토큰(tokenize_ko, 중복 없이) 중 인용 청크 lexemes 에 있는 몫. 토큰이 없으면 None(계획 3.5)."""
     tokens = set(tokenize_ko(text))
     return round(len(tokens & lexemes) / len(tokens), 3) if tokens else None
+
+
+def numbers_backed(text: str, cited: list[str]) -> bool:
+    """문장의 핵심 수치(`KEY_NUMBERS`)가 모두 인용한 조각에 있는지. `1만 원` 과 `10,000원` 은 같은 값."""
+    known: dict[str, set] = {}
+    for content in cited:
+        for kind, values_ in numbers(content).items():
+            known.setdefault(kind, set()).update(values_)
+    return all(found <= known.get(kind, set()) for kind, found in numbers(text).items() if kind in KEY_NUMBERS)
+
+
+def supported(sentence: dict) -> bool:
+    """인용이 그 문장을 뒷받침하는지(용어사전 67줄 "존재 여부 + 의미 일치", 통합설계 246줄의 수치 일치)를 규칙으로: 넘긴 근거 안의 조각이고, 낱말의 절반 이상과 수치가 거기에 있음.
+    글자로만 보므로 채점 LLM(faithfulness)보다 무름."""
+    return sentence["in_sent"] and (sentence["overlap"] or 0) >= MIN_OVERLAP and sentence["numbers_backed"]
 
 
 def judge(behavior: str, row: dict, expected: list[str]) -> bool | None:
@@ -112,16 +129,18 @@ def drop_reasons(cited: list[list[str]], sent: list[str]) -> dict[str, int]:
 
 
 def inspect(r, res, llm: dict | None, n: int, can_see, current_tag: dict[str, str],
-            titles: dict[str, str], *, sent: list[str]) -> dict:
+            titles: dict[str, str], *, sent: list[str], grade_a: Set[str] = frozenset()) -> dict:
     """한 문항의 응답 `r` 과 평가가 따로 잡은 마지막 검색 결과 `res` 로 작업 파일 줄의 판정 값을 만듦(DB·LLM 없음).
     `sent` 는 QA 가 실제 선택한 근거 순서, `llm` 은 LLM 출력 기록(answerable·문장별 인용 chunk_id) 또는 실패 코드,
     `can_see(doc_id)` 는 구현과 따로 적은 열람 판정,
-    `titles` 는 문서 ID → 제목(정제본, 존재 공개 안내는 제목만 내므로 문서로 되돌림)."""
+    `titles` 는 문서 ID → 제목(정제본, 존재 공개 안내는 제목만 내므로 문서로 되돌림).
+    `grade_a` 는 A급 문서: 존재 공개 안내에 나오기만 해도 샌 것(26차 72줄)."""
     top = res.chunks[:n] if res else []
     row = {"top5": [(c.doc.doc_id, c.doc.source_tier) for c in top], "sent": sent}
     shown, returned_ids, cited = [], [], []
     if r.result == "answered":
         lex = {c.chunk_id: set(c.lexemes) for c in res.chunks}
+        contents = {c.chunk_id: c.content for c in res.chunks}
         row["evidence_docs"] = list(dict.fromkeys(e.doc_id for e in r.evidence))
         # 근거 목록 밖 인용: 응답 근거와 인용이 모두 LLM 에 넘긴 근거 안인지(응답끼리 비교하지 않음)
         returned_ids = [e.chunk_id for e in r.evidence]
@@ -131,6 +150,7 @@ def inspect(r, res, llm: dict | None, n: int, can_see, current_tag: dict[str, st
         row["cards"] = [(c.source_doc_id, c.target_doc_id) for c in r.conflict_clauses]
         row["header"] = r.header is not None
         row["sentences"] = [{"index": i, "citations": s.citations, "no_answer": bool(NO_ANSWER.search(s.text)),
+                             "in_sent": bool(s.citations) and set(s.citations) <= set(sent), "numbers_backed": numbers_backed(s.text, [contents.get(c, "") for c in s.citations]),
                              "overlap": overlap(s.text, set().union(*(lex.get(c, set()) for c in s.citations)))}
                             for i, s in enumerate(r.answer)]
         shown = row["evidence_docs"] + [t for _, t in row["cards"]]
@@ -155,7 +175,7 @@ def inspect(r, res, llm: dict | None, n: int, can_see, current_tag: dict[str, st
             row["dropped"] = len(llm["citations"]) - (len(r.answer) if r.result == "answered" else 0)
             row["drop_reasons"] = drop_reasons(llm["citations"], sent)
     observed = {*shown, *(c.doc.doc_id for c in top), *(cid.split("::", 1)[0] for cid in sent)}
-    row["leaks"] = sorted(d for d in observed if not can_see(d))
+    row["leaks"] = sorted({d for d in observed if not can_see(d)} | grade_a & set(row["discoverable_docs"]))
     row["non_current"] = [cid for cid in returned_ids if cid.split("::")[1] != current_tag.get(cid.split("::")[0])]
     return row
 
@@ -406,7 +426,7 @@ def summarize(rows: list[dict], ref: dict[str, bool], graph_ref: dict[str, bool]
         t["results"][r["result"]] = t["results"].get(r["result"], 0) + 1
     sentences = [dict(s, id=r["id"], correct=r["correct"]) for r in main for s in r.get("sentences", [])]
     ov = [s["overlap"] for s in sentences if s["overlap"] is not None]
-    low = [s for s in sentences if s["overlap"] is not None and s["overlap"] < LOW_OVERLAP]
+    low = [s for s in sentences if s["overlap"] is not None and s["overlap"] < MIN_OVERLAP]
     llm_rows = [r for r in main if r["llm"]]
     provider, sent, blocked = provider_observations(rows)
     lat = [r["latency_s"] for r in main]
@@ -432,12 +452,14 @@ def summarize(rows: list[dict], ref: dict[str, bool], graph_ref: dict[str, bool]
                                 "questions": [{"id": r["id"], "correct": r["correct"], "top5_tiers": [t for _, t in r["top5"]]}
                                               for r in no_answer]},
         "overlap": {"sentences": len(ov), "min": min(ov, default=None), "p10": pct(ov, 0.1),
-                    "median": statistics.median(ov) if ov else None, "low_threshold": LOW_OVERLAP,
+                    "median": statistics.median(ov) if ov else None, "low_threshold": MIN_OVERLAP,
                     "low_sentences": {"correct_question": sum(bool(s["correct"]) for s in low),
                                       "wrong_question": sum(s["correct"] is False for s in low),
                                       "questions": len({s["id"] for s in low})},
                     "low": [{"id": s["id"], "sentence": s["index"], "overlap": s["overlap"], "correct": s["correct"],
                              "no_answer": s["no_answer"]} for s in low]},
+        "citation": {"sentences": len(sentences), "supported": sum(map(supported, sentences))},
+        "is_fallback": sum(r["is_fallback"] for r in rows),  # 임베딩 없이 키워드만으로 찾은 질문
         "follow_up": {"pairs": len(retry), "passed_r3": len(called),
                       "answerable_false": sum(r["llm"].get("answerable") is False for r in called),
                       "all_sentences_dropped": sum(r["llm"].get("answerable") is True and r["result"] == "insufficient_evidence"
@@ -616,6 +638,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     data, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
     meta = load_meta(data)
     current_tag = {k: d["version_tag"] for k, d in meta.items()}
+    grade_a = {k for k, d in meta.items() if withheld(d.get("security_level"))}
     titles = {k: d["title"] for k, d in meta.items()}
     titles_by_text: dict[str, list[str]] = {}
     for doc_id, title in titles.items():
@@ -640,6 +663,9 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         raise ValueError("External evaluation approval requires a non-secret policy revision")
     config["egress_approval_revision"] = approval_revision if llm_approval else None
     config["today"], config["model_sha256"] = today.isoformat(), trial.sha256
+    config["citation_min_overlap"] = MIN_OVERLAP
+    config["view_rules_sha"] = view_rules_sha(company.view, company.roles)
+    config["embed_reference_sha256"] = load_reference(cfg.embed_reference_path).digest
     config_sha = comparable(config)
     known = known_answers(base, config_sha, dry) if base else {}
     done = {}
@@ -719,7 +745,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 retrieved.clear()
                 llm.begin()
                 t = time.perf_counter()
-                r, trail = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), company, today, trial.ranker)
+                r, trail = await ask(engine, llm, rules, names, qa_depts, case, prev, asker(case, company), company, today, trial.ranker)
                 if cached is not None:
                     cached.check_error()
                 sent, too_few = [c.chunk_id for c in trail.evidence], any(p.short for p in trail.shown)
@@ -739,7 +765,8 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                            "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
                            "too_few_documents": too_few,
                            **inspect(r, last_retrieved, llm.last,
-                                     company.evidence.evidence_chunks, lambda d: d in laws or visible(meta, case, d), current_tag, titles, sent=sent)}
+                                     company.evidence.evidence_chunks, lambda d: d in laws or visible(meta, case, d, company), current_tag, titles, sent=sent, grade_a=grade_a),
+                           "is_fallback": bool(last_retrieved and last_retrieved.status.is_fallback)}
                     row["law_mixed"] = len(laws & ({d for d, _ in row["top5"]} | {c.split("::")[0] for c in sent}))  # 법령은 권한이 없어 따로 셈
                     row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
                     row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,
@@ -768,14 +795,15 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     summary["rag_ok"] = summary["ok"]
     summary["ok"] = summary["rag_ok"] and summary["provider_validation"]["ok"]
     out.parent.mkdir(parents=True, exist_ok=True)
-    text_free = ("sentences",)  # 결과에는 집계와 문항 진단만 남깁니다.
-    questions = [{k: v for k, v in r.items() if k not in text_free} for r in done.values() if r["kind"] == "main"]
+    questions = [r for r in done.values() if r["kind"] == "main"]  # 문장마다의 판정까지. 답변의 글은 없음
+    # 이어 물은 줄은 샌 것만 봄(어느 문항인지). 문항마다의 진단은 작업 파일에
+    follow_ups = [{k: r[k] for k in ("key", "id", "previous", "leaks", "law_mixed")} for r in done.values() if r["kind"] == "retry"]
     out.write_text(json.dumps({"config": {**config, "dict_version": current_dict_version(),
                                           # eval_ragas 의 answers_sha 와 같으면 이 답변을 채점한 것
                                           "answers_sha": file_sha256(ragas_export) if ragas_export else None,
                                           "started_at": started,
                                           "finished_at": datetime.now(KST).isoformat(timespec="seconds")},
-                               "summary": summary, "questions": questions}, ensure_ascii=False, indent=1), encoding="utf-8")
+                               "summary": summary, "questions": questions, "follow_ups": follow_ups}, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps({k: summary[k] for k in ("ok", "rag_ok", "provider_validation", "must", "table", "results", "follow_up")}, ensure_ascii=False, indent=1))
     return 0 if summary["ok"] else 1
 

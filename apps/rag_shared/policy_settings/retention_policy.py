@@ -14,7 +14,7 @@ from rag_shared.policy.who import PolicyModel
 class RetentionPolicy(PolicyModel):
     chunk_keep_versions: Annotated[StrictInt, Field(ge=1, le=50)]  # 현행 밖 최근 N판의 조각은 DB 에 남김
     chunk_keep_years: Annotated[StrictInt, Field(ge=1, le=10)]  # 최근 M년 안의 판 조각도 남김
-    audit_db_keep_quarters: Annotated[StrictInt, Field(ge=2, le=20)]  # 감사 · 신고 DB 분기 파티션(S3 3년 보관은 따로)
+    audit_db_keep_quarters: Annotated[StrictInt, Field(ge=2, le=20)]  # 감사 · 신고 · 문서 이력의 DB 분기 파티션(S3 3년 보관은 따로)
     job_result_keep_days: Annotated[StrictInt, Field(ge=7, le=365)]  # 작업 결과(진행 상태 조회)
 
 

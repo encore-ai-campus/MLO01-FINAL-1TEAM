@@ -9,6 +9,7 @@ from rag_api.contracts.common import Status
 from rag_api.contracts.search import ArchiveHit, ArchiveSearchRequest, ArchiveSearchResponse
 from rag_api.documents.service import HEAD_CHARS
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
+from rag_api.search.service import term_cards
 from rag_shared.current_version import today_kst
 from rag_shared.policy.document_view import Reader, Viewer, can_open_version, readable_depts, version_level
 from rag_shared.policy.protection import Gate, withheld
@@ -342,4 +343,5 @@ async def search(pool, req: ArchiveSearchRequest, who: Reader, trace_id: str, sn
             results = await chunk_hits(conn, req, who, today, tokens, lexemes, snippet_chars)
         if len(results) < req.limit:  # Versions with chunks come first, so skipping this when they fill `limit` keeps the result.
             results += await text_hits(conn, req, who, today, snippet_chars, req.limit - len(results), bool(lexemes))
-    return ArchiveSearchResponse(results=results, status=Status(), trace_id=trace_id)
+    cards = term_cards(req.query, who, active_packs(who.ctx, False))
+    return ArchiveSearchResponse(results=results, term_cards=cards, status=Status(), trace_id=trace_id)

@@ -226,8 +226,6 @@ def startup_runner(monkeypatch, create_app, *, on_started=None, llm_client=None)
             active_packs_version=1,
             public_ojt_questions=(),
             public_ojt_version=1,
-            pack_gate_enforce=False,
-            pack_gate_version=1,
             departments={},
             qa_departments=departments.QADepartments({}, {}),
             fingerprint="unit-fp",

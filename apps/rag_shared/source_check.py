@@ -4,7 +4,7 @@
 (`DOC_ID_CHANGED`·`FRONTMATTER_REMOVED`)와 빈 본문(`EMPTY_BODY`)은 워커와 문서 유입 분기에서 합니다.
 """
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -186,8 +186,13 @@ def validate_header_fields(meta: Mapping[str, Any], *, require_effective_from: b
     ]
 
 
-def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool]) -> tuple[list[str], list[str]]:
-    """(오류, 경고). 오류가 하나라도 있으면 그 원본은 받지 않음. `departments` 는 부서 코드 → 활성 여부(`department`).
+def added_depts(depts: Iterable[str], had: Collection[str]) -> list[str]:
+    """새로 더하는 열람 부서: 켜져 있어야 함. 이미 든 부서는 꺼졌어도 그대로 둠(서비스 기획서 v2.0 136줄: 새 배정만 막고 기존 문서는 그대로)."""
+    return [dept for dept in depts if dept not in (*had, *WHOLE)]
+
+
+def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool], had: Collection[str] = ()) -> tuple[list[str], list[str]]:
+    """(오류, 경고). 오류가 하나라도 있으면 그 원본은 받지 않음. `departments` 는 부서 코드 → 활성 여부(`department`), `had` 는 문서의 지금 열람 부서(새 문서면 빔).
     오류 코드: `DATA:MISSING_FIELD:{키}`·`DATA:INVALID_VALUE:{키}`·`DATA:ALLOWED_DEPTS`·`DATA:UNKNOWN_DEPT`.
     경고: 모르는 키 `WARN:UNKNOWN_KEY:{키}`(무시하고 진행).
     `parse_source` 가 돌려주는 어떤 값(문자열·정수·목록)이 와도 예외를 내지 않고 오류 코드로 돌려줍니다(업로드 입구가 500 이 아니라 422 로 끝나도록)."""
@@ -207,7 +212,7 @@ def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool])
     if present("allowed_depts"):
         if not _str_list(depts) or (len(depts) > 1 and any(d in WHOLE for d in depts)):  # PUBLIC·ALL_EMP 는 혼자만
             errors.append("DATA:ALLOWED_DEPTS")
-        elif any(d not in WHOLE and d not in departments for d in depts):
+        elif any(d not in WHOLE and d not in departments for d in depts) or not all(map(departments.get, added_depts(depts, had))):
             errors.append("DATA:UNKNOWN_DEPT")
         else:
             depts_ok = True

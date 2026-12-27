@@ -3,7 +3,7 @@ from argparse import ArgumentParser
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
-from rag_pipeline.jobs import accounts, archive, candidates, cleanup, expiry, knowledge, lake_compaction, law, lineage_lake, offboarding, overdue, retag, swap_backup, training
+from rag_pipeline.jobs import accounts, archive, audit_report, candidates, cleanup, expiry, knowledge, lake_compaction, law, lineage_lake, lineage_quarters, offboarding, overdue, retag, swap_backup, training
 
 PIPELINE, BATCH = "rag_pipeline", "rag_batch"
 DEFAULT_LIMIT_S = 2 * 3600.0
@@ -37,10 +37,12 @@ JOBS: dict[str, Job] = {
     "purge_answer_pending": Job(cleanup.purge_answer_pending, BATCH, writes_chunks=False),
     "purge_lineage_lake": Job(lineage_lake.purge_lineage_lake, BATCH, writes_chunks=False),
     "compact_lineage_lake": Job(lake_compaction.compact_lineage_lake, BATCH, writes_chunks=False),
+    "detach_lineage_quarters": Job(lineage_quarters.detach_lineage_quarters, BATCH, writes_chunks=False),
     "purge_ops_incidents": Job(cleanup.purge_ops_incidents, BATCH, writes_chunks=False),
     "purge_rate_counters": Job(cleanup.purge_rate_counters, BATCH, writes_chunks=False),
     "ensure_partitions": Job(cleanup.ensure_partitions, BATCH, writes_chunks=False),
     "archive_quarters": Job(archive.archive_quarters, BATCH, writes_chunks=False),
+    "audit_report": Job(audit_report.audit_report, BATCH, arguments=audit_report.arguments, scheduled=False, writes_chunks=False),
     "prune_graph": Job(cleanup.prune_graph, BATCH, writes_chunks=False),
     "build_training_data": Job(training.build_training_data, PIPELINE, scheduled=False, writes_chunks=False),
     "purge_swap_backup": Job(swap_backup.purge_swap_backup, PIPELINE, writes_chunks=False),

@@ -36,7 +36,7 @@ def test_render_raw_has_contract_5_1_header_that_the_viewer_reads_back():
     assert rest == body  # 뷰어가 머리말을 떼면 정제 본문 그대로
     assert list(meta) == ["doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
                           "allowed_depts", "security_level", "effective_from", "source_org", "source_url", "classification_method",
-                          "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id"]  # 5.1 의 19키·순서
+                          "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id", "glossary_terms"]  # 5.1 의 20키·순서
     assert (meta["security_level"], meta["step_prev"], meta["step_next"], meta["required_form_id"]) == ("B", [], [], None)  # 부서 둘 → B
     assert meta["title"] == "시험 규정: 작성 및 정산" and meta["allowed_depts"] == ["FIN", "HR"] and meta["effective_from"] == "2026-12-01"
     assert meta["source_org"] is None and meta["source_url"] is None and meta["review_reason"] is None

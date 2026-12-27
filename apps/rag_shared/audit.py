@@ -336,6 +336,7 @@ def client_ip(request: Request) -> str | None:
 
 # 보관 분기 범위를 읽는 표(허용 목록, 정책 설정화 계획 1.1 C2 · C6 · C7 · D1). 표 이름은 SQL 에 잇지 않고 값으로 넘김
 RETENTION_TABLES = ("auth_audit_log", "answer_feedback")
+LINEAGE_TABLE = "doc_lineage_event"  # 문서 이력. 옮기는 두 표와 달리 스트리밍이 레이크에 이미 실은 것이라 떼기만 함
 # 지금 붙어 있는 정규 파티션 하나하나의 범위 경계(DEFAULT 는 모양이 달라 빠짐). 앱은 "최근 몇 분기" 숫자를 갖지 않고 실제 PG 보관을
 # 읽음. 경계는 세션 시간대로 글이 되므로 같은 세션에서 timestamptz 로 되돌림
 # shortcut: FROM MINVALUE · TO MAXVALUE 경계의 파티션은 통째로 빠짐(지금 DDL 에 없음), 그런 파티션을 만들면 함께 고침
@@ -351,7 +352,7 @@ ORDER BY lo
 
 
 async def _partitions(conn, table: str) -> list:
-    if table not in RETENTION_TABLES:
+    if table not in (*RETENTION_TABLES, LINEAGE_TABLE):
         raise ValueError(f"보관 범위를 읽지 않는 표: {table}")
     return await conn.fetch(PARTITIONS_SQL, f"public.{table}")
 

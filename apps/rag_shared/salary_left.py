@@ -6,8 +6,8 @@
 - 틀림없는 사람의 이름과 분명한 금액이 한 문서(제목까지)에 있음. 급여 낱말이 없어도 됨.
 """
 import re
-from collections.abc import Iterator, Sequence
-from operator import and_
+from collections.abc import Callable, Iterator, Sequence
+from operator import and_, or_
 
 from rag_shared.person_names import has_a_bare_name, is_about_a_person, is_clear_name
 from rag_shared.salary_table import is_person_label
@@ -22,34 +22,40 @@ _HEADING = re.compile(r"(#{1,6})\s(.*)")
 
 
 def pay_left(title: str, masked: str) -> int:
-    """급여로 보이는 금액이 남은 절의 수. 제목에 금액이 있으면 하나로 셈."""
-    title, sections = closed_up(title), list(_sections(masked))
+    """급여로 보이는 금액이 남은 절의 수. 제목에 금액이 있으면 하나로 셈.
+    적힌 대로 읽은 것과 벌어진 글자를 붙여 읽은 것 가운데 하나라도 걸리면 듦: 붙이면 `허준 님 월` 의 이름이 `님월` 에 묻힘."""
+    readings = [(read(title), list(_sections(masked, read))) for read in (str, closed_up)]
+    lines = (line for head, sections in readings for line in (head, *(line for headings, body in sections for line in (*headings[-1:], *body))))
+    names_a_person = any(map(_mentions_a_person, lines))
+    return sum(map(or_, *(_shown(head, sections, names_a_person) for head, sections in readings)))
+
+
+def _shown(title: str, sections: Sequence[tuple[list[str], list[str]]], names_a_person: bool) -> Iterator[bool]:
+    """제목과 절마다 급여로 보이는 금액이 있는지."""
     is_titled = WIDE_PAY.search(title) is not None
-    names_a_person = any(map(_mentions_a_person, (title, *(line for headings, lines in sections for line in (*headings[-1:], *lines)))))
-    count = int(has_amount(title) if is_titled else names_a_person and has_money(title))
+    yield has_amount(title) if is_titled else names_a_person and has_money(title)
     carried = False  # 바로 앞 절이 급여를 말하고 금액 없이 끝남: `연봉 현황` 아래의 `인사팀`
     for headings, lines in sections:
         named = is_titled or any(map(WIDE_PAY.search, headings))
         own = [*headings[-1:], *lines]
         is_a_persons = names_a_person and any(map(has_money, own))
         shown = is_a_persons or _shows_pay(own, named or carried)
-        count += shown
+        yield shown
         is_intro = not shown and all(len(line) <= _SHORT for line in lines)
         carried = is_intro and any(WIDE_PAY.search(line) and not line.rstrip(" .").endswith("다") for line in (*headings, *lines))
-    return count
 
 
-def _sections(text: str) -> Iterator[tuple[list[str], list[str]]]:
-    """(이 절의 제목과 그 위의 제목들, 줄들). 벌어진 글자는 붙임."""
+def _sections(text: str, read: Callable[[str], str]) -> Iterator[tuple[list[str], list[str]]]:
+    """(이 절의 제목과 그 위의 제목들, 줄들)."""
     above: list[tuple[int, str]] = []
     lines: list[str] = []
     for line in text.split("\n"):
         if m := _HEADING.match(line):
             yield [heading for _, heading in above], lines
-            above = [*((level, heading) for level, heading in above if level < len(m[1])), (len(m[1]), closed_up(m[2]))]
+            above = [*((level, heading) for level, heading in above if level < len(m[1])), (len(m[1]), read(m[2]))]
             lines = []
         elif line.strip():
-            lines.append(closed_up(line))
+            lines.append(read(line))
     yield [heading for _, heading in above], lines
 
 

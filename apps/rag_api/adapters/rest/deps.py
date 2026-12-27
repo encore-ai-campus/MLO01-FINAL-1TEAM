@@ -106,6 +106,13 @@ def doc_access(request: Request, ctx: AuthContext) -> Access:
                   conflict_policy=request_display(request).conflict_policy)
 
 
+def inbox_jobs(request: Request, ctx: AuthContext) -> list[Granted]:
+    """할 일 목록에 할 일이 올 수 있는 일마다, 이 사람에게 맞는 규칙. 경로의 문과 화면의 메뉴(`ui/context`)가 같이 씀."""
+    who, mine = doc_access(request, ctx), request_features(request, ctx)
+    documents = Granted(who.reader, (*who.manage.rules, *who.review.rules))  # `require_doc_reader` 와 같이 합쳐서 봄
+    return [documents, *(mine.granted_for(feature) for feature in ("edit_dictionary", "review_feedback", "review_knowledge"))]
+
+
 def _check_dept(g: Granted) -> None:
     if g.needs_dept:
         raise _no_dept()

@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import json
 import uuid
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
@@ -51,6 +52,7 @@ class Reservation:
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위 `{security_level, allowed_depts}`. 작업 행에 남아 재시도 · 복구에도 그대로
     source_format: str = MARKDOWN
     uploader_view: Viewer | None = None  # 올린 사람이 이때 볼 수 있던 문서의 범위(한시로 열린 부서도). 부딪치는 규정 때문에 검수로 돌릴지 워커가 봄
+    stated: Mapping[str, Any] = field(default_factory=dict)  # 접수할 때 정해 감사에 적을 칸(모드, 빌더의 근거 · 양식 · 수치 확인). 끊긴 접수를 대조가 확정해도 같게 적음. 사유 글은 두지 않음
 
 
 @dataclass
@@ -130,7 +132,7 @@ RESERVED_SQL = f"""
 SELECT job_id, doc_lineage_key, trace_id, reservation_intake_id, reservation_uploaded_by,
        reservation_source_type, reservation_warnings, reservation_requires_review,
        coalesce(reservation_source_format, '{MARKDOWN}') AS reservation_source_format,
-       reservation_sha256, reservation_bytes, reservation_put_started_at
+       reservation_sha256, reservation_bytes, reservation_put_started_at, restore_payload -> 'stated' AS stated
 FROM pipeline_job WHERE job_id = $1 AND job_type = 'ingest' AND job_status = 'reserved'
 """
 CONFIRMED_SQL = """
@@ -187,13 +189,15 @@ class PgIntake:
                    reservation.warnings, bool(reservation.requires_review), reservation.source_format) if reservation else (None,) * 6
             scope = reservation.accepted_scope if reservation else None
             accepted = (scope["security_level"], list(scope["allowed_depts"])) if scope else (None, None)
-            seen = {"uploader_view": stored_view(reservation.uploader_view)} if reservation and reservation.uploader_view else {}
+            kept = {"stated": dict(reservation.stated)} if reservation and reservation.stated else {}
+            if reservation and reservation.uploader_view:
+                kept["uploader_view"] = stored_view(reservation.uploader_view)
             await conn.execute("""
                 INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id,
                     reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
                     reservation_requires_review, reservation_source_format, accepted_security_level, accepted_allowed_depts, restore_payload)
                 VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
-            """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted, json.dumps(seen))
+            """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted, json.dumps(kept))
         return doc_id
 
     async def prepare_put(self, job_id: str, sha256: str, size: int) -> None:

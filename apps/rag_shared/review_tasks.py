@@ -57,3 +57,10 @@ async def close_task(conn, task: DocTask, decision: Decision = REVOKED) -> None:
 
 async def refresh_flags(conn, doc_id: str) -> None:
     await conn.execute(FLAGS_SQL, doc_id)
+
+
+async def reject_pending(conn, doc_id: str, version_id: UUID, decision: Decision = REVOKED) -> None:
+    """검수를 기다리던 판을 닫음: 판 · 할 일 · 문서의 검수 표시를 함께. 사람의 반려, 더 새 판에 밀림, 원본이 지워짐이 모두 이 길."""
+    await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1 AND doc_id = $2", version_id, doc_id)
+    await close_task(conn, DocTask("doc_classify", doc_id, version_id), decision)
+    await refresh_flags(conn, doc_id)

@@ -39,7 +39,7 @@ from rag_shared.policy_settings.model_slot import NO_MODEL, ModelChoice
 from rag_shared.policy_settings.offboarding_purge import DEFAULT_OFFBOARDING_PURGE, OffboardingPurge
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.original_reconcile import DEFAULT_ORIGINAL_RECONCILE, OriginalReconcilePolicy
-from rag_shared.policy_settings.pack_gate import DEFAULT_PACK_GATE, PackGate
+from rag_shared.policy_settings.pack_gate import DEFAULT_PACK_GATE, DEFAULT_PACK_GATE_MODE, PackGate, PackGateMode
 from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
@@ -123,6 +123,7 @@ KEYS: dict[str, type[BaseModel]] = {
     "anomaly_rules": AnomalyRules,
     "search_tuning": SearchTuning,
     "pack_gate": PackGate,
+    "pack_gate_mode": PackGateMode,
     "model_ranking": ModelChoice,
     "model_gate": ModelGate,
     "training_data": TrainingData,
@@ -159,6 +160,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "anomaly_rules": DEFAULT_ANOMALY_RULES,
     "search_tuning": DEFAULT_SEARCH_TUNING,
     "pack_gate": DEFAULT_PACK_GATE,
+    "pack_gate_mode": DEFAULT_PACK_GATE_MODE,
     "model_ranking": NO_MODEL,
     "model_gate": DEFAULT_MODEL_GATE,
     "training_data": DEFAULT_TRAINING_DATA,

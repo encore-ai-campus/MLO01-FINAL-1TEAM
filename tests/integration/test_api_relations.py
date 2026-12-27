@@ -1,5 +1,6 @@
 """지식 관계의 목록 · 거두기 · 되살리기(`/admin/v1/ontology/relations`). 새 판과 되돌리기는 진짜 워커로."""
 import asyncio
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -35,7 +36,7 @@ def test_a_revoked_relation_stays_away_in_every_later_version_until_it_is_restor
         relation = await _only(w, doc_id="BUY-1")
         assert relation | {"assertion_id": 0} == {
             "assertion_id": 0, "relation_type": "precedes", "subject": {"doc_id": "BUY-1", "title": "BUY-1 규정", "restricted": False},
-            "object": {"doc_id": "EXIT-1", "title": "EXIT-1 규정", "restricted": False}, "source_doc_id": "BUY-1", "source_type": "rule", "clause": None, "status": "approved", "is_active": True}
+            "object": {"doc_id": "EXIT-1", "title": "EXIT-1 규정", "restricted": False}, "source_doc_id": "BUY-1", "source_type": "rule", "clause": None, "object_reference_code": None, "status": "approved", "is_active": True}
         path = f"{RELATIONS}/{relation['assertion_id']}"
         assert (await w.refused("admin", "POST", path + "/restore")) == (409, "RELATION_NOT_REVOKED")
         status, out = await w.call("admin", "POST", path + "/revoke", {"reason": "머리말이 틀림"})
@@ -54,7 +55,7 @@ def test_a_revoked_relation_stays_away_in_every_later_version_until_it_is_restor
 
         gone = await _only(w, status="revoked")
         status, out = await w.call("admin", "POST", f"{RELATIONS}/{gone['assertion_id']}/restore", {"reason": "맞았음"})
-        assert "다음 새벽" in out["note"]
+        assert out["note"] is None  # 그래프 저장소를 안 쓰는 서버에서는 바로 나옴
         assert status == 200 and out["is_active"], out
         await w.publish("BUY-1", body="## 제1조 (목적)\n고친 글 4.\n")
         assert await w.rows("BUY-1") == [("precedes", "EXIT-1", "approved", True)]
@@ -63,6 +64,22 @@ def test_a_revoked_relation_stays_away_in_every_later_version_until_it_is_restor
             "action": "review_revoke", "actor": uid("admin"), "target_type": "knowledge_assertion", "target_id": relation["assertion_id"], "relation_type": "precedes", "doc_id": "BUY-1",
             "other_doc_id": "EXIT-1", "before": {"status": "approved"}, "after": {"status": "revoked"}, "reason": "머리말이 틀림", "trace_id": 0}
         assert (restore["op"], restore["target_id"], restore["after"]) == ("restore", gone["assertion_id"], {"status": "approved"})
+    go(steps)
+
+
+def test_the_restore_note_is_only_for_relations_kept_in_the_graph_store():
+    async def steps(w):
+        await w.publish("EXIT-1", dept="HR")
+        await w.publish("BUY-1", extra=LINKED)
+        w.app.state.cfg = replace(w.app.state.cfg, graph_backend="age")
+        paths = {r["relation_type"]: f"{RELATIONS}/{r['assertion_id']}" for r in (await w.call("admin", "GET", RELATIONS))[1]["relations"]}
+        paths["conflictsWith"] = f"{RELATIONS}/{await w.register('BUY-1', 'EXIT-1')}"
+        notes = {}
+        for kind, path in paths.items():
+            status, out = await w.call("admin", "POST", path + "/revoke", {"reason": "확인"})
+            assert (status, out["note"]) == (200, None)
+            notes[kind] = (await w.call("admin", "POST", path + "/restore"))[1]["note"]
+        assert notes["conflictsWith"] is None and "다음 새벽" in notes["precedes"]
     go(steps)
 
 
@@ -99,8 +116,12 @@ def test_what_is_hidden_and_who_may_enter():
         from rag_shared.policy_settings import parse_setting
         w.set(document_view_permissions=parse_setting("document_view_permissions", settings(rule(MINE, ["ADMIN"]))))
         assert (await _only(w))["object"] == {"doc_id": "EXIT-1", "title": None, "restricted": True}
-        w.set()
+        await w.access("BUY-1", "B", "FIN")
         await w.access("EXIT-1", "A", "HR")
+        assert (await w.refused("admin", "POST", f"{RELATIONS}/{aid}/revoke", {"reason": "x"})) == (404, "NOT_FOUND")
+        assert ("admin", "EXIT-1", "grade_a_denied") in (denied := await w.denied()) and "BUY-1" not in {doc for _, doc, _ in denied}  # 번호는 보이는 문서라 막은 까닭이 아님
+        w.set()
+        await w.access("BUY-1", "C")
         assert (await w.call("admin", "GET", RELATIONS))[1]["relations"] == []
         assert (await w.refused("admin", "POST", f"{RELATIONS}/{aid}/revoke", {"reason": "x"})) == (404, "NOT_FOUND")
         # 개인정보가 든 사유
