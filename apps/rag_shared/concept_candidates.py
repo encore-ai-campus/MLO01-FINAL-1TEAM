@@ -5,13 +5,16 @@
 사람 요청은 `'concept_request'`(야간 500건 셈에서 뺌). 같은 대상 대기 하나(`uq_review_task_pending`)의 대상 ID 는
 새 개념이면 `candidate_key(대표어, B급이면 부서)`, 있는 개념이면 `concept_id`.
 """
+import hashlib
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
+from rag_shared.policy import approval_scope_fits
+from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.term_overlap import term_key
 
 TASK_TYPES = ("ontology_candidate", "dict_candidate")  # review_task.task_type CHECK(계약 값)
@@ -19,6 +22,11 @@ CONCEPT_TASK = "dict_candidate"  # 대상 ID 가 concept_id 인 작업 종류
 Op = Literal["create", "update", "revoke"]
 Origin = Literal["llm", "dept_manager"]
 SOURCE_TYPES: dict[str, str] = {"llm": "llm_approved", "dept_manager": "manual"}  # 계획 2.1 승인 규칙 4
+
+
+def dept_key(depts: Sequence[str]) -> str:
+    """`candidate_key` 앞에 붙일 부서. 여럿이면 짧은 해시: 다 적으면 128자에서 용어가 잘려 다른 용어와 같은 대상이 됨."""
+    return depts[0] if len(depts) == 1 else "#" + hashlib.sha256(",".join(sorted(depts)).encode()).hexdigest()[:8]
 
 
 def candidate_key(term: str, dept: str | None = None) -> str:
@@ -66,6 +74,7 @@ class CandidatePayload(BaseModel):
     values: dict[str, Any] = {}  # 바꿀 값: create 는 개념 추가 본문, update 는 CandidateUpdate
     before: dict[str, Any] | None = None  # update · revoke 의 요청 때 개념 값(다르면 승인 409), 비지 않음
     source_doc_id: str | None = None  # LLM 후보의 출처 문서(create 는 승인 때 이 문서의 지금 열람 값을 씀)
+    source_version_id: UUID | None = Field(default=None, exclude=True)  # LLM 이 읽은 판. DB 트리거가 옛 판의 글로 쓴 용어를 넓히지 않는 데 씀, 응답에 내지 않음
     scope: CandidateScope | None = Field(default=None, exclude=True)  # 사람의 create 만 없음(적어 낸 `values` 가 그때 값), 응답에 내지 않음
 
     @model_validator(mode="after")
@@ -79,6 +88,23 @@ class CandidatePayload(BaseModel):
         if (on_concept or self.origin == "llm") != (self.scope is not None):
             raise ValueError("scope 는 update · revoke 와 LLM 후보에 꼭, 사람의 create 에는 없음")
         return self
+
+
+def seen_by_everyone_who_sees(view: DocumentViewPermissions, doc_type: str) -> bool:
+    """이 종류의 문서를, 같은 부서의 다른 종류 문서를 보는 사람이면 모두 보는지: 회사의 보기 규칙에 이 종류를 뺀 줄이 없음."""
+    return all(doc_type in rule.doc_types for rule in view.rules)
+
+
+def may_add_words(doc: Mapping[str, Any], concept: Mapping[str, Any], view: DocumentViewPermissions) -> bool:
+    """문서의 말을 이 용어에 붙여도 되는지: 용어를 보는 사람이 모두 문서도 볼 수 있음. `doc` 은 `security_level` · `allowed_depts` · `doc_type`,
+    `concept` 은 앞의 둘과 `source_doc_type`(출처 문서가 없으면 None: 종류를 가리지 않고 보임)."""
+    same_kind = concept["source_doc_type"] == doc["doc_type"]
+    return approval_scope_fits(concept, doc) and (same_kind or seen_by_everyone_who_sees(view, doc["doc_type"]))
+
+
+def still_for_the_same_people(doc: Mapping[str, Any], scope: CandidateScope) -> bool:
+    """새 용어의 후보를 승인할 수 있는지: 문서를 지금 보는 사람이 모두 뽑은 때도 볼 수 있던 사람."""
+    return approval_scope_fits(doc, {"security_level": scope.security_level, "allowed_depts": scope.allowed_depts})
 
 
 def request_scope(concept: Mapping[str, Any]) -> CandidateScope:

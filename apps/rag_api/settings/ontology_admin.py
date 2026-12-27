@@ -34,6 +34,7 @@ from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, Viewer, passes_unseen, view_sql
 from rag_shared.policy.protection import Gate
 from rag_shared.source_check import COMMON_DEPT, WHOLE
+from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.sql import Sql, render
@@ -75,7 +76,8 @@ NEW_CONCEPT = {"stored_related_doc_ids": [], "related_doc_ids": [], "allowed_dep
 @dataclass(frozen=True)
 class Edit:
     """쓰기 요청 묶음. `policy` · `pii_block` 은 요청에 고정한 스냅샷의 `ontology_policy` · `input_pii_policy.block_types`,
-    `limits` 는 `request_limits`."""
+    `limits` 는 `request_limits`, `view` 는
+    `document_view_permissions`."""
     pool: object
     who: Reader
     trace_id: str
@@ -83,6 +85,7 @@ class Edit:
     policy: OntologyPolicy
     pii_block: tuple[str, ...]
     limits: RequestLimitsPolicy
+    view: DocumentViewPermissions
     audit: dict = field(default_factory=dict)  # dict_update 에 더할 키(후보 승인의 task_id · origin)
 
     @property

@@ -50,7 +50,7 @@ async def admin_get_candidate(request: Request, task_id: UUID, ctx: ConceptAdmin
 
 @router.post(CANDIDATES + "/{task_id}/approve", summary="사전 후보 승인",
              responses=_decide_errors("CONFLICT: 이미 결정함(CANDIDATE_DECIDED) · 요청 뒤 개념이 바뀜(CONCEPT_CHANGED) · "
-                                      "출처가 A급이거나 현행 판 없음(SOURCE_UNAVAILABLE) · 내용이 사전 형식에 맞지 않음"
+                                      "출처가 A급이거나 현행 판 없음(SOURCE_UNAVAILABLE) · 뽑은 뒤 출처를 보는 사람이 달라짐(SOURCE_ACCESS_CHANGED) · 내용이 사전 형식에 맞지 않음"
                                       "(CANDIDATE_INVALID) · 같은 ID(CONCEPT_EXISTS) · 표기 충돌(TERM_CONFLICT) · "
                                       "회수한 개념(CONCEPT_REVOKED)", _WRITE_503))
 async def admin_approve_candidate(request: Request, task_id: UUID, ctx: ConceptAdmin,

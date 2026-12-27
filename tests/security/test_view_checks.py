@@ -31,6 +31,7 @@ REAL = "부서 표에 있는 코드인지. 요청자를 보지 않음"
 TYPE = "넘겨받은 범위의 형 표기. 만들지 않음"
 SCREEN = "사전 화면에서 관리 목록을 지나가는 사람(시스템 관리자)과 자기가 낸 변경 요청 목록: 출처 문서의 A급만 가림(22차 82줄). 그 밖의 사람은 `who.view` 그대로"
 ALLOWED = {
+    ("rag_api/settings/ontology_candidates.py", ".every_dept"): "모든 부서를 보는 사람에게는 LLM 후보를 뽑은 때의 값을 묻지 않음. 문서를 볼 수 있는지는 `view_sql` 이 따로 봄",
     ("rag_api/auth/account_operations.py", "'\\x00' in data.dept_code"): SHAPE,
     ("rag_shared/source_header.py", 'k not in form'): SHAPE,
     ("rag_shared/source_header.py", "line.partition(':')[0].strip() not in given"): SHAPE,
