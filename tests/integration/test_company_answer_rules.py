@@ -6,13 +6,17 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
 from fakes import FakeLLM
 from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from test_api_policy_settings import POLICIES_URL, _policy_audits
+from test_api_rate_limits import isolated_db
 from test_api_request_limits import ADMIN, QA, SEARCH, Setting, running
+from test_pipe_startup_accepted_scope import PIPE_UPDATE, Stop, _env, _serve
 
 from rag_api.audit.later import drain
 from rag_api.knowledge_engine import term_stats
+from rag_pipeline import main as pipeline_main, worker
 from rag_pipeline.settings_snapshot import load_pipe_snapshot
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.tokenize import tokenize_ko, tsv_source
@@ -166,4 +170,28 @@ def test_the_cooperation_text_is_the_same_in_the_three_places(monkeypatch):
             assert opened.status_code == 403
             texts = [searched.json()["notices"][0]["text"], answered["notices"][0]["text"], opened.json()["error"]["text"]]
             assert texts == [f"{name}(HR) 포털에서 신청"] * 3
+    asyncio.run(run())
+
+
+def test_the_intake_app_and_the_worker_start_beside_the_saved_settings(monkeypatch):
+    """둘은 이 설정을 읽지 않음. 저장된 줄이 있어도 시작 확인을 지나 다음 단계로 감."""
+    async def stop(*args, **kwargs):
+        raise Stop
+
+    def stop_sync(*args, **kwargs):
+        raise Stop
+
+    async def run():
+        async with isolated_db() as db:
+            await db.owner.execute("REVOKE UPDATE ON pipeline_job FROM rag_pipeline")  # 팀 DB 의 권한(열 단위)으로: 시작 확인이 봄
+            await db.owner.execute(f"GRANT UPDATE ({', '.join(PIPE_UPDATE)}) ON pipeline_job TO rag_pipeline")
+            for key, change in (("answer_evidence", {"checks": [DISTINCT]}), ("answer_texts", {"insufficient": "회사 문구"})):
+                await db.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ($1, $2::jsonb)", key, json.dumps(RAW[key] | change))
+            _env(monkeypatch, db)
+            monkeypatch.setattr(pipeline_main, "create_limiter", stop)
+            monkeypatch.setattr(worker, "build_original_store", stop_sync)
+            for start in (_serve, worker.main):
+                with pytest.raises(Stop):
+                    await start()
+            assert await load_pipe_snapshot(db.owner)
     asyncio.run(run())

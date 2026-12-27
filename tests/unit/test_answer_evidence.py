@@ -160,7 +160,9 @@ def test_no_accepted_value_blocks_ample_evidence_and_none_lets_nothing_through()
         body = {"question": question} | rng.choice(({}, {"doc_ids": ["P0"]}))
         full = [dataclasses.replace(c, lexemes=t.tokenize_ko(question)) for c in ample][: 1 if "doc_ids" in body else 5]
         assert ask(company, t.FakeEngine(t.result(full, cosine=1.0)), everything, **body)[0].result == "answered", company
+        asked = len(everything.calls)
         assert ask(company, t.FakeEngine(t.result([])), everything, **body)[0].result == "insufficient_evidence", company
+        assert len(everything.calls) == asked  # LLM 도 부르지 않음
         bare = [t.chunk(f"P{i}", lexemes=()) for i in range(5)]
         assert ask(company, t.FakeEngine(t.result(bare, is_fallback=True)), everything, **body)[0].result == "insufficient_evidence", company
 
