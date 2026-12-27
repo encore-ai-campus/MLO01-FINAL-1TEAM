@@ -57,6 +57,7 @@ class Concept(BaseModel):
     term_type: str
     dept_owner: str
     related_doc_ids: list[str]  # 요청자가 못 보는 A급 문서 ID 는 뺌(22차 회신)
+    restricted_doc_ids: list[str] = []  # 그 가운데 있는 것은 알지만 열 수 없는 문서: 화면은 번호와 "열람 제한"만 보임(22차 82줄)
     knowledge_pack: str
     security_level: str
     allowed_depts: list[str]

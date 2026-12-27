@@ -40,13 +40,15 @@ from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.sql import Sql, render
 from rag_shared.term_overlap import find_overlap
 
-# {visible} = 이 화면에서 볼 수 있는 문서(`docs_sql`). 문서는 ID · 등급 · 허용 부서만 읽음.
+# {visible} = 이 화면에서 볼 수 있는 문서(`docs_sql`), {open} = 열 수도 있는 문서. 문서는 ID · 등급 · 허용 부서만 읽음.
 # 출처 문서의 등급 · 부서 · 종류(source_*, 사전 후보의 열람 범위용, `Concept` 응답에 없음)는 개념과 같은 문장에서 읽음(사이에 바뀐 값이 섞이지 않게)
 ADMIN_CONCEPTS_SQL = """
 SELECT c.concept_id, c.canonical_term, c.synonyms, c.description, c.term_type,
        coalesce(c.dept_owner, {common}) AS dept_owner, c.related_doc_ids AS stored_related_doc_ids,
        ARRAY(SELECT r.doc_id FROM unnest(c.related_doc_ids) WITH ORDINALITY AS r(doc_id, n)
              WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = r.doc_id AND NOT {visible}) ORDER BY r.n) AS related_doc_ids,
+       ARRAY(SELECT r.doc_id FROM unnest(c.related_doc_ids) WITH ORDINALITY AS r(doc_id, n)
+             WHERE EXISTS (SELECT 1 FROM document d WHERE d.doc_id = r.doc_id AND {visible} AND NOT {open}) ORDER BY r.n) AS restricted_doc_ids,
        c.knowledge_pack, c.security_level, c.allowed_depts, c.status, c.is_active, c.source_type, c.source_doc_id, c.dict_version,
        s.security_level AS source_security_level, s.allowed_depts AS source_allowed_depts, s.doc_type AS source_doc_type
 FROM ontology_concept c
@@ -106,7 +108,7 @@ def docs_sql(who: Reader) -> Sql:
 async def _concepts(conn, who: Reader, filters: Sql, *, lock: bool = False) -> list[dict]:
     """사전 화면(편집 · 변경 요청)에서 이 사람이 볼 수 있는 개념."""
     seen = concept_view_sql(screen_view(who), Sql("c.security_level"), Sql("c.allowed_depts"), Sql("s.doc_type"))
-    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=docs_sql(who), filters=Sql(" AND ") + seen + filters,
+    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=docs_sql(who), open=view_sql(who.view), filters=Sql(" AND ") + seen + filters,
                        lock=Sql(" FOR UPDATE OF c" if lock else ""))
     return [dict(r) for r in await conn.fetch(sql, *args)]
 
