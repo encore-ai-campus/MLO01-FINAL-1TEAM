@@ -1,0 +1,97 @@
+# 참고 설치본(서버 하나). 값은 모두 환경 변수(.env.example). 서버의 자리와 Kafka 의 복제 수는 인프라가 정함.
+name: rag-stream
+
+x-flink: &flink
+  image: ${RAG_STREAM_IMAGE:?RAG_STREAM_IMAGE required}
+  restart: unless-stopped
+  volumes: ["checkpoints:/checkpoints"]
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  environment:
+    KAFKA_BOOTSTRAP: kafka:9092
+    OPS_DATABASE_URL: postgresql://rag_ops_writer:${RAG_OPS_PASSWORD:?}@${RAG_CDC_HOST:?}:${RAG_CDC_PORT:?}/${RAG_CDC_DB:?}
+    LINEAGE_LAKE_URL: s3://${LINEAGE_LAKE_BUCKET:?}
+    LINEAGE_CHECKPOINT_INTERVAL: ${LINEAGE_CHECKPOINT_INTERVAL:-5min}
+    FLINK_PROPERTIES: |
+      jobmanager.rpc.address: jobmanager
+      jobmanager.memory.process.size: 850m
+      taskmanager.memory.process.size: 1600m
+      taskmanager.numberOfTaskSlots: 2
+      parallelism.default: 1
+      execution.checkpointing.interval: 30s
+      execution.checkpointing.externalized-checkpoint-retention: RETAIN_ON_CANCELLATION
+      s3.endpoint: ${S3_ENDPOINT_URL:-https://s3.ap-northeast-2.amazonaws.com}
+      s3.path.style.access: ${S3_PATH_STYLE:-false}
+      s3.access-key: ${LINEAGE_S3_ACCESS_KEY:?}
+      s3.secret-key: ${LINEAGE_S3_SECRET_KEY:?}
+
+services:
+  kafka:
+    image: apache/kafka:4.3.1
+    restart: unless-stopped
+    mem_limit: 768m
+    volumes: ["kafka:/var/lib/kafka/data"]
+    environment:
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx384m
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+
+  # 읽지 못한 메시지의 자리(토픽 · 위치 · 코드만). 나머지 토픽은 커넥터가 만듦
+  dead-letters:
+    image: apache/kafka:4.3.1
+    mem_limit: 256m
+    depends_on: [kafka]
+    restart: on-failure
+    environment: {KAFKA_HEAP_OPTS: -Xmx128m}
+    entrypoint: [/opt/kafka/bin/kafka-topics.sh, --bootstrap-server, "kafka:9092", --create, --if-not-exists, --topic, rag.dlq.v1,
+                 --config, retention.ms=2592000000]
+
+  connect:
+    image: quay.io/debezium/connect:3.7.1.Final
+    restart: unless-stopped
+    mem_limit: 1100m
+    depends_on: [kafka]
+    ports: ["127.0.0.1:${CONNECT_PORT:-8083}:8083"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment:
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx640m
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: rag-stream
+      CONFIG_STORAGE_TOPIC: connect.configs
+      OFFSET_STORAGE_TOPIC: connect.offsets
+      STATUS_STORAGE_TOPIC: connect.status
+      CONNECT_TOPIC_CREATION_ENABLE: "true"
+      # connector.json 의 ${env:RAG_CDC_…}: 비밀번호가 설정 토픽에 남지 않음
+      CONNECT_CONFIG_PROVIDERS: env
+      CONNECT_CONFIG_PROVIDERS_ENV_CLASS: org.apache.kafka.common.config.provider.EnvVarConfigProvider
+      CONNECT_CONFIG_PROVIDERS_ENV_PARAM_ALLOWLIST_PATTERN: RAG_CDC_.*
+      RAG_CDC_HOST: ${RAG_CDC_HOST:?}
+      RAG_CDC_PORT: ${RAG_CDC_PORT:?}
+      RAG_CDC_DB: ${RAG_CDC_DB:?}
+      RAG_CDC_PASSWORD: ${RAG_CDC_PASSWORD:?}
+      RAG_CDC_REPLICATION: ${RAG_CDC_REPLICATION:-1}
+
+  jobmanager:
+    <<: *flink
+    mem_limit: 950m
+    # 관리가 다시 뜨면 작업을 잃으므로 뜰 때마다 이어 올림
+    command: [bash, -c, "/opt/rag/rag_stream/start-jobs.sh & exec /docker-entrypoint.sh jobmanager"]
+
+  taskmanager:
+    <<: *flink
+    mem_limit: 1700m
+    depends_on: [jobmanager]
+    command: taskmanager
+
+volumes:
+  kafka:
+  checkpoints:

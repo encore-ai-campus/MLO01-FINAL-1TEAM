@@ -1,0 +1,7 @@
+**
+!apps/
+!apps/rag_stream/
+!apps/rag_stream/**
+**/__pycache__
+**/.env
+**/.env.*
