@@ -28,29 +28,23 @@ NO_HEADER = read_source("# 제목\n본문")
 
 
 def prev(**kw):
-    return Previous(**{"latest_content_hash": "old", "classification_method": "manual_frontmatter", "used_versions": ("v1.0",),
+    return Previous(**{"latest_content_hash": "old", "used_versions": ("v1.0",),
                        **kw})
 
 
 @pytest.mark.parametrize("source, p, kw, want", [
-    (HEADER, prev(), {"is_deleted": True}, Branch("retire")),                       # 1 삭제, 다른 경로 없음
-    (HEADER, prev(other_live_paths=1), {"is_deleted": True}, Branch("skip")),       # 1 다른 경로가 같은 문서를 가짐
-    (HEADER, None, {"is_deleted": True}, Branch("skip")),                           # 1 모르는 문서의 삭제
     (HEADER, None, {"errors": ["DATA:MISSING_FIELD:title"]}, Branch("failed", ("DATA:MISSING_FIELD:title",))),  # 2
     (HEADER, prev(latest_content_hash="h"), {"digest": "h"}, Branch("skip")),       # 3 같은 내용(반려된 내용 포함)
     (HEADER, None, {"digest": "h"}, Branch("new_doc")),                             # 4
-    (NO_HEADER, None, {}, Branch("classify")),                                      # 5
     (HEADER, prev(), {"digest": "h"}, Branch("version_up")),                        # 6
-    (NO_HEADER, prev(classification_method="auto_dict_rule"), {}, Branch("classify")),  # 7
 ])
 def test_branch_table_rows(source, p, kw, want):
     assert decide_branch(source, p, **kw) == want
 
 
 @pytest.mark.parametrize("source, p, kw, code", [
-    (HEADER, prev(), {"path_doc_id_before": "T-FIN-999", "digest": "h"}, "DATA:DOC_ID_CHANGED"),
-    (HEADER, prev(other_live_paths=1), {"digest": "h"}, "DATA:DUPLICATE_DOC_ID"),
-    (NO_HEADER, prev(), {}, "DATA:FRONTMATTER_REMOVED"),  # 머리말로 들어왔던 문서가 머리말 없이 옴
+    (NO_HEADER, None, {}, "DATA:FRONTMATTER_PARSE"),  # 접수를 지나지 않은 원본
+    (NO_HEADER, prev(), {}, "DATA:FRONTMATTER_REMOVED"),
     (read_source("---\ndoc_id: X\n본문"), None, {}, "DATA:FRONTMATTER_PARSE"),
 ])
 def test_checks_that_need_previous_state(source, p, kw, code):
@@ -99,6 +93,30 @@ def test_process_skips_same_content_and_reuses_embeddings_on_edit(kure):
     r = process_document(edited, p, departments=DEPTS, tok=kure)
     assert r.branch == Branch("version_up") and r.doc_version == "v1.1"
     assert r.chunks[0].chunk_id == "T-FIN-001::v1.1::c001"
+
+
+PAY = TEXT + "\n| 성명 | 연봉 |\n|---|---|\n| 홍길동 | 52,000,000 |\n"
+
+
+def _stored(kure, body, **kw):
+    """앞 판의 저장된 본문이 `body` 인 문서에 같은 파일(`PAY`)을 다시 올림."""
+    source = read_source(PAY)
+    first = process_document(source, None, departments=DEPTS, tok=kure)
+    return first, process_document(source, prev(latest_content_hash=first.content_hash, current_body=body(first.body)), departments=DEPTS, tok=kure, **kw)
+
+
+def test_the_same_file_becomes_a_new_version_only_when_the_rules_hide_more(kure):
+    """연봉이 남은 현행 판에 같은 파일을 다시 올리면 건너뛰지 않음. 달라진 까닭이 가림이 아니면 그대로 건너뜀."""
+    first, again = _stored(kure, lambda body: body.replace("[급여]", "52,000,000"))
+    assert again.branch == Branch("version_up") and again.doc_version == "v1.1" and "52,000,000" not in again.body
+    assert "[급여]" in first.body and again.content_hash == first.content_hash and again.version_id != first.version_id
+    for body in (lambda b: b,                                      # 규칙이 그대로
+                 lambda b: b.replace("52,000,000", "") + "\n옛 정제가 남긴 줄",  # 가림 말고 다른 것이 다름
+                 lambda b: b.replace("[급여]", "52,000,000") + "\n옛 정제가 남긴 줄",
+                 lambda b: b.replace("홍길동", "[이름]"),          # 앞 판이 더 가렸음
+                 lambda b: None):
+        assert _stored(kure, body)[1].branch == Branch("skip")
+    assert _stored(kure, lambda body: body.replace("[급여]", "52,000,000"), mask=False)[1].branch == Branch("skip")
 
 
 def test_process_without_masking_for_data_packs(kure):

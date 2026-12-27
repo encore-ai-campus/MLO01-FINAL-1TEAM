@@ -6,6 +6,7 @@
 신고와 감사 306줄은 분기를 읽는 SQL 글에 파티션의 이름이 더해져 다시 떴다(분기 이관이 같은 글을 씀. 응답 · 감사는 그대로. 인자도 같으나 시각은 이 시험이 가려서 견주지 않음).
 신고의 상세와 처리가 검수자의 표시와 고를 후보를 읽고 돌려줘 다시 떴다(SQL 246줄, 응답 152줄. 표시가 없으면 빈 값이고 감사는 같음).
 사전 후보와 변경 요청의 SQL 글이 LLM 이 뽑은 후보를 출처 문서를 볼 수 있는 사람에게만 보이고, 승인할 때 출처 문서의 종류를 함께 읽어 다시 떴다(85줄, 응답과 감사는 같음).
+사전과 변경 요청의 SQL 글이 관련 문서 가운데 열람이 제한된 것을 함께 읽어 다시 떴다(115줄, 감사는 같음). 그 칸(`restricted_doc_ids`)은 원문에 따라 더한 것이라 견줄 때 빼며, 빼면 응답도 옛 지문과 같다.
 신고 상세 · 목록 · 처리 · 내보내기의 204줄은 외부 참고 사례를 사내 근거로 확인하지 않게 SQL 글에 조건 하나가 더해져 다시 떴다(24차 회신 4절. 인자와 감사는 같음). 그 가운데 15줄은 응답도 달라짐: 현행이 없는
 B급 문서를 인용한 신고를 볼 수 있는 다섯 사람에게 답변(`answer`)이 보임(답변을 가리는 것은 볼 권한이 없을 때, 22차 회신 1-2).
 감사를 문서로 찾는 6줄은 충돌 쌍의 상대 문서로도 찾게 SQL 의 글과 인자가 하나씩 늘어 다시 떴다(응답과 감사는 같음).
@@ -22,7 +23,7 @@ from integration_common import apply_increment, keep_process_dictionary  # noqa:
 from test_api_documents_admin import ADMIN_UID, _ctx, _make_app
 from test_api_rate_limits import HR, http, isolated_db
 from test_document_rules_before import PEOPLE as MANAGERS
-from test_document_rules_before import VERSIONS, Recorder, digest, plain, seed, sign_in
+from test_document_rules_before import VERSIONS, Recorder, digest, old_keys, plain, seed, sign_in
 
 from rag_api.audit import later
 from rag_api.settings.snapshot import APP_SETTING_KEYS, load_app_snapshot
@@ -192,12 +193,15 @@ async def snapshot() -> dict[str, dict]:
     return out
 
 
+NEW_KEYS = ("restricted_doc_ids",)  # 고정 파일을 뜬 뒤에 더한 칸(22차 회신 81 · 82줄). 값은 `test_api_restricted_docs` 가 봄
+
+
 def short(seen: dict) -> list:
     """고정 파일의 한 줄: 상태 코드 · 오류 코드 · 감사(종류:길:까닭) · 응답 · SQL · 감사의 지문."""
     error = seen["body"].get("error") if isinstance(seen["body"], dict) else None
     code = "" if error is None else error["code"] + (f":{error['detail']['reason']}" if (error.get("detail") or {}).get("reason") else "")
     return [seen["status"], code, [":".join(filter(None, (a, d.get("via"), d.get("reason") if a == "acl_denied" else None))) for a, _, d in seen["audit"]],
-            digest(seen["body"]), digest(seen["sql"]), digest(seen["audit"])]
+            digest(old_keys(seen["body"], NEW_KEYS)), digest(seen["sql"]), digest(seen["audit"])]
 
 
 def test_everything_is_what_it_was_when_the_company_changed_nothing():

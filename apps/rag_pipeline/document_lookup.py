@@ -14,17 +14,19 @@ class DocInfo:
     security_level: str
     doc_type: str = "official_policy"
     has_pending_review: bool = False
+    is_published: bool = True  # 현행 판이 있음
+    replaced_by: str | None = None  # 이 양식을 대신한 사규
 
 
 LookupDoc = Callable[[str], Awaitable[DocInfo | None]]
 
 
 def pg_lookup(pool) -> LookupDoc:
-    """이미 있는 문서의 소관 부서·허용 부서·보안 등급·문서 유형·검수 대기 여부(PostgreSQL)."""
+    """이미 있는 문서의 소관 부서·허용 부서·보안 등급·문서 유형·검수 대기 여부·게시 여부·대신한 사규(PostgreSQL)."""
     async def lookup(doc_id: str) -> DocInfo | None:
         row = await pool.fetchrow(
             """
-            SELECT d.dept_owner, d.allowed_depts, d.security_level, d.doc_type,
+            SELECT d.dept_owner, d.allowed_depts, d.security_level, d.doc_type, d.current_version_id IS NOT NULL AS is_published, d.replaced_by_doc_id,
                    EXISTS (
                        SELECT 1 FROM document_version v
                        WHERE v.doc_id = d.doc_id AND v.version_status = 'pending_review'
@@ -41,6 +43,8 @@ def pg_lookup(pool) -> LookupDoc:
                 row["security_level"],
                 row["doc_type"],
                 bool(row["has_pending_review"]),
+                row["is_published"],
+                row["replaced_by_doc_id"],
             )
             if row
             else None

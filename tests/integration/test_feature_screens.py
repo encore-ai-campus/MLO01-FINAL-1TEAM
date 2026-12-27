@@ -19,7 +19,8 @@ SCREENS = {
     "view_audit": [("GET", f"/admin/v1/audit-logs?from={DAY}&to={DAY}"), ("GET", f"/admin/v1/audit-logs/export?from={DAY}&to={DAY}")],
     "edit_dictionary": [("GET", "/admin/v1/ontology/concepts"), ("POST", "/admin/v1/ontology/concepts"), ("PATCH", "/admin/v1/ontology/concepts/NONE"), ("POST", "/admin/v1/ontology/concepts/NONE/revoke"),
                         ("GET", "/admin/v1/ontology/candidates"), ("GET", f"/admin/v1/ontology/candidates/{USERS[0]}"), ("POST", f"/admin/v1/ontology/candidates/{USERS[0]}/approve"), ("POST", f"/admin/v1/ontology/candidates/{USERS[0]}/reject"),
-                        ("GET", "/admin/v1/ontology/relations"), ("POST", f"/admin/v1/ontology/relations/{USERS[0]}/revoke"), ("POST", f"/admin/v1/ontology/relations/{USERS[0]}/restore")],
+                        ("GET", "/admin/v1/ontology/relations"), ("POST", f"/admin/v1/ontology/relations/{USERS[0]}/revoke"), ("POST", f"/admin/v1/ontology/relations/{USERS[0]}/restore"),
+                        ("GET", "/admin/v1/ontology/unregistered-terms"), ("GET", "/admin/v1/ontology/relation-types"), ("POST", "/admin/v1/ontology/relation-types"), ("PATCH", "/admin/v1/ontology/relation-types/none")],
     "review_feedback": [("GET", "/admin/v1/feedback"), ("GET", f"/admin/v1/feedback/{USERS[0]}"), ("PATCH", f"/admin/v1/feedback/{USERS[0]}")],
     "export_golden": [("GET", "/admin/v1/feedback/golden-candidates/export")],
     "manage_packs": [("GET", "/admin/v1/packs"), ("PUT", "/admin/v1/packs/active")],
@@ -28,8 +29,8 @@ SCREENS = {
     "review_knowledge": [("GET", "/admin/v1/conflicts"), ("POST", "/admin/v1/conflicts"), ("PATCH", f"/admin/v1/conflicts/{USERS[0]}"), ("POST", f"/admin/v1/conflicts/{USERS[0]}/confirm"),
                          ("POST", f"/admin/v1/conflicts/{USERS[0]}/revoke"),
                          ("GET", "/admin/v1/conflicts/candidates"), ("GET", f"/admin/v1/conflicts/candidates/{USERS[0]}"), ("POST", f"/admin/v1/conflicts/candidates/{USERS[0]}/approve"),
-                         ("POST", f"/admin/v1/conflicts/candidates/{USERS[0]}/reject")],
-    "manage_departments": [],
+                         ("POST", f"/admin/v1/conflicts/candidates/{USERS[0]}/reject"), ("GET", f"/admin/v1/review-tasks/{USERS[0]}"), ("POST", f"/admin/v1/review-tasks/{USERS[0]}/decision")],
+    "manage_departments": [("GET", "/admin/v1/departments"), ("POST", "/admin/v1/departments"), ("PATCH", "/admin/v1/departments/NONE")],
 }
 RULES = {
     "기본값": DEFAULTS[KEY], "모두 끔": feature_rules(), "시스템 관리자에게서 감사 · 사전을 뺌": without("view_audit", "edit_dictionary"),

@@ -19,7 +19,7 @@ UPLOADS = "/admin/v1/ingestion/uploads"
 ADMIN_DOCS = "/admin/v1/documents"
 CONCEPTS = "/admin/v1/ontology/concepts"
 CANDIDATES = "/admin/v1/ontology/candidates"
-RELATIONS, CONFLICTS = "/admin/v1/ontology/relations", "/admin/v1/conflicts"
+RELATIONS, RELATION_TYPES, CONFLICTS = "/admin/v1/ontology/relations", "/admin/v1/ontology/relation-types", "/admin/v1/conflicts"
 REQUESTS = "/admin/v1/ontology/requests"
 # 명세(docs/api/*.md)의 상태 코드 → 그 코드의 오류 코드(설명에 있어야 함). 공통 오류는 api/common.md 4.2 · 4.3
 COMMON = {401: ["UNAUTHENTICATED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]}
@@ -123,6 +123,15 @@ CODES = {
                                                           409: ["CONFLICT", "OWN_ACCOUNT", "SYSTEM_ADMIN", "ALREADY_OPEN"], 413: [], **ADMIN_COMMON},
     ("POST", "/admin/v1/accounts/{user_id}/dept-grants/{grant_id}/revoke"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT", "OWN_ACCOUNT"], 413: [], **ADMIN_COMMON},
     ("GET", RELATIONS): {200: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/departments"): {200: [], **ADMIN_COMMON},
+    ("POST", "/admin/v1/departments"): {201: [], 400: ["VALIDATION_FAILED"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("PATCH", "/admin/v1/departments/{dept_code}"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/review-tasks/{task_id}"): {200: [], 404: ["NOT_FOUND"], 409: ["CONFLICT"], **ADMIN_COMMON},
+    ("POST", "/admin/v1/review-tasks/{task_id}/decision"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/ontology/unregistered-terms"): {200: [], **ADMIN_COMMON},
+    ("GET", RELATION_TYPES): {200: [], **ADMIN_COMMON},
+    ("POST", RELATION_TYPES): {201: [], 400: ["VALIDATION_FAILED"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("PATCH", RELATION_TYPES + "/{relation_type}"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
     **{("POST", f"{path}/{action}"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON}
        for path, actions in ((RELATIONS + "/{assertion_id}", ("revoke", "restore")), (CONFLICTS + "/{conflict_id}", ("confirm", "revoke")),
                              (CONFLICTS + "/candidates/{task_id}", ("approve", "reject"))) for action in actions},

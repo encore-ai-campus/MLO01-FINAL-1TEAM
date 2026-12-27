@@ -8,7 +8,7 @@ from test_api_rate_limits import http, isolated_db, role_pool
 from test_document_workflow_e2e import _prepare_both
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_management import one, upload, versions
-from test_pipeline_worker import CountingEmbedder, doc as published_doc
+from test_pipeline_worker import REPLACES_WAITING, CountingEmbedder, doc as published_doc, imported
 
 from rag_pipeline import worker
 from rag_pipeline.storage import OriginalStore, S3Storage
@@ -44,17 +44,11 @@ def test_a_waiting_version_has_one_open_task_until_it_is_decided_or_replaced(tok
             await _prepare_both(owner)
             app = _make_app(app_pool)
             app.dependency_overrides[get_auth_context] = lambda: _ctx(ADMIN_UID, "ADMIN", "COMMON")
-            task = worker.Worker(pipe, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
+            task = worker.Worker(pipe, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer, upload_review_policy=REPLACES_WAITING)
             reason = "sensitive_dept"
 
-            async def classify(job, source):
-                return {"doc_id": DOC, "title": "검수 제안", "doc_type": "official_policy", "source_tier": 1, "knowledge_pack": "it_service",
-                        "dept_owner": "FIN", "allowed_depts": ["FIN"], "security_level": "B", "review_reason": reason,
-                        "confidence_score": 0.2, "effective_from": "2020-01-01"}
-            task.hooks["classify"] = classify
-
             async def wait(text):
-                await upload(pipe, s3, raw, f"## 제1조\n{text}\n", doc_id=DOC)
+                await upload(pipe, s3, raw, imported(DOC, f"## 제1조\n{text}\n", reason=reason, start="2020-01-01"), doc_id=DOC, is_batch=True)
                 await one(task, pipe)
 
             async def vid(tag):
@@ -112,12 +106,6 @@ def test_a_failed_publication_leaves_no_task(tokenizer):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pipe:
             await _prepare_both(db.owner)
             task = worker.Worker(pipe, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
-
-            async def classify(job, source):
-                return {"doc_id": DOC, "title": "검수 제안", "doc_type": "official_policy", "source_tier": 1, "knowledge_pack": "it_service",
-                        "dept_owner": "FIN", "allowed_depts": ["FIN"], "security_level": "B", "review_reason": "low_confidence",
-                        "confidence_score": 0.2, "effective_from": "2020-01-01"}
-            task.hooks["classify"] = classify
             finish = task._finish
 
             async def broken(conn, job, outcome, code, version):
@@ -125,7 +113,7 @@ def test_a_failed_publication_leaves_no_task(tokenizer):
                     raise OSError("fixture")
                 await finish(conn, job, outcome, code, version)
             task._finish = broken
-            await upload(pipe, s3, raw, "## 제1조\n되돌려질 판\n", doc_id=DOC)
+            await upload(pipe, s3, raw, imported(DOC, "## 제1조\n되돌려질 판\n"), doc_id=DOC, is_batch=True)
             await one(task, pipe)
             assert await db.owner.fetchval("SELECT count(*) FROM review_task") == 0
             assert await db.owner.fetchval("SELECT count(*) FROM document WHERE doc_id = $1", DOC) == 0

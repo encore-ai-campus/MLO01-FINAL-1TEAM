@@ -35,7 +35,7 @@ class World:
 
     def __init__(self, number, items, today, title="시험법"):
         self.number, self.title = number, title
-        self.fail, self.asked = {}, []
+        self.fail, self.asked, self.alias = {}, [], None
         self.on(today, items)
 
     def on(self, today, items):
@@ -49,7 +49,7 @@ class World:
         return "current" if item == last and item[3] not in REPEALS else "past"
 
     async def versions(self, number, since):
-        found = [Entry(day(i[0]), day(i[1]), i[2], self._state(i), i[3] in REPEALS) for i in self.items]
+        found = [Entry(day(i[0]), day(i[1]), i[2], self._state(i), i[3] in REPEALS, self.alias) for i in self.items]
         return [e for e in found if since is None or e.effective >= since]
 
     async def law(self, serial, effective):

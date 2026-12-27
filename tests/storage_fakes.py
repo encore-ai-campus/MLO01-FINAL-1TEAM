@@ -17,6 +17,7 @@ from rag_pipeline.storage import (
     StorageAccessError,
     StorageNotFoundError,
     StorageRequestError,
+    Removal,
     StoredVersion,
     UploadReservation,
     VersionRef,
@@ -38,6 +39,7 @@ class MemoryStorage(Storage):
     def __init__(self, url: str = "s3://memory", *, versions: bool = True, lock: bool = True) -> None:
         self.url, self.features = url, {"create_once", "checksum", *(("versions", "pins") if versions else ()), *(("lock",) if lock else ())}
         self.held: dict[str, list[_Held]] = {}  # 오래된 것부터
+        self.markers: dict[str, str] = {}  # 맨 위가 삭제 표시인 이름 → 그 표시의 판 ID
         self.fail: dict[str, Exception] = {}
         self.closed = False
         self._clock = datetime(2026, 12, 2, tzinfo=timezone.utc)
@@ -72,6 +74,7 @@ class MemoryStorage(Storage):
             stored = StoredVersion(key, version_id, len(data), self._clock, tag, dict(notes or {}), sha256, lock_until, media_type)
             kept = self.held.setdefault(key, []) if "versions" in self.features else self.held.__setitem__(key, []) or self.held[key]
             kept.append(_Held(stored, data))
+            self.markers.pop(key, None)
         return version_id
 
     def bring(self, version, body, sha256):
@@ -109,6 +112,20 @@ class MemoryStorage(Storage):
         for key in sorted(self.held):
             if key.startswith(folder):
                 yield from self.versions(key)
+
+    def live(self):
+        return (version for version in self.scan() if version.key not in self.markers)
+
+    def removed(self, key, version_id):
+        self._raise("find")
+        if not any(h.stored.version_id == version_id for h in self.held.get(key, ())):
+            return Removal()
+        return Removal(self.markers[key]) if key in self.markers else None
+
+    def mark_deleted(self, key: str) -> str:
+        """판을 지우지 않는 보통 삭제: 표시만 얹힘."""
+        self.markers[key] = f"marker-{uuid.uuid4().hex}"
+        return self.markers[key]
 
     def delete(self, versions):
         for version in versions:

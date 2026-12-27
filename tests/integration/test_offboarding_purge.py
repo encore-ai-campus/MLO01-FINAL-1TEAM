@@ -12,12 +12,15 @@ from formats_common import site
 from job_logs import job_logs
 from jobs_common import caller
 from offboarding_common import EMAIL, LEAVER, NUMBER, WORDS, Scene, connect
+from test_api_documents_admin import ADMIN_UID
 from test_ingest_reservation_recovery import rustfs
 
+from rag_pipeline import batch_import
 from rag_pipeline.offboarding.values import MARK
 from rag_pipeline.storage import S3Storage, StorageAccessError, StorageTransientError
 from rag_shared.current_version import today_kst
 from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.policy_settings import DEFAULTS
 
 __all__ = ["job_logs"]
 CLEAN = "## 제1조 (정산)\n출장비는 영수증을 붙여 정산한다. 문의: akim@example.com\n"
@@ -485,4 +488,23 @@ def test_only_the_pipeline_account_sees_the_record_and_the_password_stays_unread
                     await conn.fetch(refused)
         await k.owner.execute("REVOKE SELECT (email) ON user_account FROM rag_pipeline")
         assert (await k.purge())[0] == 2
+    scene(go)
+
+
+def test_an_imported_document_is_purged_like_any_other(scene, tmp_path, monkeypatch):
+    """이관한 문서의 접수도 문서 번호로 찾으므로 원본까지 지워짐."""
+    async def go(k):
+        (tmp_path / "문의.md").write_text(f"# 배포 안내\n\n## 제1조 (문의)\n{EMAIL}으로 보낸다.\n", encoding="utf-8")
+        await k.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('auto_classify', $1::jsonb)", DEFAULTS["auto_classify"].model_dump_json())
+        monkeypatch.setenv("DATABASE_URL", k.s.pipe_pool._connect_args[0])
+        monkeypatch.setenv("S3_ENDPOINT_URL", k.s.s3.meta.endpoint_url)
+        assert await batch_import.main([str(tmp_path), "--share", "자료실", "--by", str(ADMIN_UID), "--apply"]) == 0
+        await k.s.run()
+        [intake] = await k.owner.fetch("SELECT * FROM document_intake")
+        doc_id, version = intake["doc_lineage_key"], intake["object_version_id"]
+        assert intake["via"] == "batch_import" and EMAIL.encode() in k.original(doc_id, version)
+        await k.leaves()
+        await k.setting()
+        assert await k.purge() == (0, 1, 0)
+        assert k.original(doc_id, version) is None and (await k.intakes(doc_id))[0]["original_gone_at"] is not None
     scene(go)

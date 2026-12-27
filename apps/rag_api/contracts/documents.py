@@ -46,6 +46,13 @@ class Workflow(BaseModel):
     conflicts: list[ConflictClause] = []  # 03B 의 충돌 카드와 같은 모양
 
 
+class LawReference(BaseModel):
+    """본문이 가리키는 법령. 조문은 `GET /api/v1/laws/{law_id}` 로 엶."""
+    law_id: str
+    title: str
+    articles: list[str]  # `제61조` · `제61조의2`. 비면 법 이름만 적음
+
+
 class DocumentResponse(BaseModel):
     doc_id: str
     title: str
@@ -63,6 +70,7 @@ class DocumentResponse(BaseModel):
     location: Location | None
     versions: list[VersionItem]
     workflow: Workflow | None
+    law_references: list[LawReference] = []  # 현행 판을 볼 때, 오늘 시행 중인 법만
     trace_id: str
 
 

@@ -4,7 +4,6 @@
 지난번에 맞춘 사전을 `pipeline_checkpoint('dictionary-applied')` 에 적고, 달라진 용어의 옛 표기 · 새 표기가 든 판만 다시 표시합니다.
 지난 판 · 열람 값이 바뀐 문서 · 토큰화 규칙이 바뀐 때는 `retag` 의 몫입니다.
 """
-import asyncio
 import json
 import logging
 from dataclasses import asdict, dataclass, field
@@ -12,6 +11,7 @@ from dataclasses import asdict, dataclass, field
 from rag_pipeline.index_dictionary import IndexDictionary, dictionary_fingerprint, index_concepts, lock_dictionary
 from rag_pipeline.jobs import Tally, skip_failed
 from rag_pipeline.lineage import retagging
+from rag_pipeline.periodic import Failure, repeat
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
 from rag_pipeline.retag_chunks import DictionaryChanged, changed_chunks, look_again, retag_one
 from rag_shared.tokenize import dictionary_match_key
@@ -121,10 +121,4 @@ async def follow_dictionary(pool) -> int:
 
 
 async def watch_dictionary(pool) -> None:
-    while True:
-        await asyncio.sleep(PERIOD_S)
-        try:
-            await follow_dictionary(pool)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("바뀐 사전에 청크를 맞추지 못함. 다음 바퀴에 다시 함",
-                        extra={"event": "dictionary.follow_failed", "code": type(exc).__name__})
+    await repeat(PERIOD_S, lambda: follow_dictionary(pool), Failure(log, "바뀐 사전에 청크를 맞추지 못함. 다음 바퀴에 다시 함", "dictionary.follow_failed"))

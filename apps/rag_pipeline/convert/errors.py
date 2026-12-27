@@ -1,8 +1,9 @@
 """변환이 돌려주는 것: 글과 경고, 또는 실패 코드. 상한도 여기 둠."""
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 
+from rag_shared.salary import SALARY_NOTICES
 from rag_shared.upload_formats import CONVERTED as FORMATS  # noqa: F401
 
 MAX_XML_BYTES = 50 << 20  # 읽는 XML 의 합. 회사 정책이 아니라 서버를 지키는 값
@@ -44,7 +45,7 @@ NOTICES = frozenset((
     "UNREAD_PAGE",  # 글자를 읽지 못한 쪽
     "UNUSED_HEADING",  # 조문 제목으로 시작하지만 제목으로 쓰지 못한 줄
 ))
-NOTICE = re.compile(rf"WARN:CONVERT_(?:{'|'.join(sorted(NOTICES))}):[1-9][0-9]*(?::p[0-9]+(?:-[0-9]+)?(?:,p[0-9]+(?:-[0-9]+)?)*)?")  # 경고 하나의 꼴. DB CHECK(20261226_01)와 같음
+NOTICE = re.compile(rf"WARN:(?:CONVERT_(?:{'|'.join(sorted(NOTICES))}):[1-9][0-9]*(?::p[0-9]+(?:-[0-9]+)?(?:,p[0-9]+(?:-[0-9]+)?)*)?|(?:{'|'.join(SALARY_NOTICES)}):[1-9][0-9]*)")  # 판에 남기는 경고 하나의 꼴. DB CHECK(20261231_06)와 같음
 
 
 class ConvertError(Exception):
@@ -67,6 +68,8 @@ class Limits:
 class Converted:
     markdown: str
     warnings: tuple[str, ...]
+    left_out: str = ""  # 뺀 글(머리글 · 바닥글 · 메모 · 숨긴 글). 저장하지 않고, 이관이 비밀 표시를 찾을 때만 봄
+    is_unread: bool = False  # 머리글 · 바닥글이나 쪽이 그림이라 무슨 글인지 모름
 
 
 @dataclass
@@ -74,6 +77,14 @@ class Notices:
     """경고 모음. `WARN:CONVERT_<이름>:<개수>`, 쪽을 알면 뒤에 `:p3,p5-7`."""
     counts: dict[str, int] = field(default_factory=dict)
     pages: dict[str, set[int]] = field(default_factory=dict)
+    left_out: list[str] = field(default_factory=list)
+    is_unread: bool = False
+
+    def leave_out(self, name: str, texts: Sequence[str]) -> None:
+        """뺀 글 한 덩어리. 글이 빈 조각은 그림."""
+        self.add(name)
+        self.left_out.append("".join(texts))
+        self.is_unread |= name == "HEADER_FOOTER" and not all(texts)
 
     def add(self, name: str, count: int = 1, page: int | None = None) -> None:
         if count:

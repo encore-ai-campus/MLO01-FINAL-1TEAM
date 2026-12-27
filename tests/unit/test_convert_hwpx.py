@@ -45,6 +45,8 @@ def test_parts_mixed_into_the_body_are_told_apart():
         hp(ctrl('<hp:fieldBegin type="CLICK_HERE"><hp:parameters><hp:stringParam>이름을 쓰세요</hp:stringParam></hp:parameters></hp:fieldBegin>') + ctrl("<hp:fieldEnd/>") + hrun("셋째")))
     assert text == "본문[각주 1]이다.\n\n[각주 1] 각주 글\n\n둘째\n\n셋째\n"
     assert codes == ("COMMENT:2", "HEADER_FOOTER:1", "PLACEHOLDER:1")
+    done = convert(hwpx(hp(hrun("본문") + ctrl(f"<hp:header>{sub('극비')}</hp:header>"))), "hwpx", LIMITS)
+    assert (done.left_out, done.is_unread) == ("극비", False)
 
 
 def test_shapes_formulas_and_pictures():

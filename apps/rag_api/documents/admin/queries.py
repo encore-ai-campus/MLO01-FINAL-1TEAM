@@ -50,10 +50,12 @@ from rag_api.documents.admin.common import (
 )
 from rag_api.documents.admin.view import build_document
 from rag_api.documents.compare import diff_markdown
-from rag_api.documents.service import HEAD_CHARS, Opened, audit_later, not_found
+from rag_api.documents.service import HEAD_CHARS, Opened, not_found
 from rag_api.knowledge.candidate_lines import for_review
+from rag_api.shared.access_audit import audit_later
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.policy.document_view import view_sql
 from rag_shared.policy.permission import Action, decide, permitted
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import SECURITY_LEVELS
@@ -150,6 +152,14 @@ def _rejection(version, info: dict | None, kept: list[tuple[datetime, datetime]]
     return ArchivedRejection() if kept and version["created_at"] < kept[0][0] else SupersededRejection()
 
 
+async def _replaced_by(conn, doc_id: str | None, who: Access) -> str | None:
+    """대신한 사규의 번호. 게시돼 있고 이 사람이 볼 수 있을 때만: 업로드의 `409`(대신할 양식이 이미 있음)와 같은 조건."""
+    if doc_id is None:
+        return None
+    sql, args = render("SELECT d.doc_id FROM document d WHERE d.doc_id = {doc_id} AND d.current_version_id IS NOT NULL AND {where}", doc_id=doc_id, where=view_sql(who.reader.view))
+    return await conn.fetchval(sql, *args)
+
+
 async def get_document(
     pool,
     doc_id: str,
@@ -184,6 +194,7 @@ async def get_document(
             else None
         )
 
+        replaced_by = await _replaced_by(conn, doc["replaced_by_doc_id"], who)
         # 반려 감사를 읽은 뒤에 읽음: 그 사이 분기가 떼어져도 옮겨진 것을 밀려난 것으로 보지 않음
         kept = await audit.partition_ranges(conn, "auth_audit_log")
 
@@ -219,7 +230,7 @@ async def get_document(
         if job_row is not None
         else None
     )
-    return AdminDocumentDetailResponse(**summary.model_dump(), versions=versions, restore_job=restore_job, trace_id=trace_id)
+    return AdminDocumentDetailResponse(**summary.model_dump(), versions=versions, restore_job=restore_job, replaced_by_doc_id=replaced_by, trace_id=trace_id)
 
 
 async def get_version_diff(

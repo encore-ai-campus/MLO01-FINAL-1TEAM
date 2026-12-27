@@ -1,7 +1,6 @@
 """QA LLM 구조화 출력 모델 · 시스템 프롬프트 · 인젝션 방어 · 프롬프트 조립 · 인용 검증(QA 기준서 2026-12-01)."""
 import json
 import re
-import unicodedata
 from collections.abc import Sequence
 from datetime import date
 from typing import Literal
@@ -10,7 +9,7 @@ from pydantic import BaseModel
 
 from rag_api.contracts.qa import ConversationTurn
 from rag_api.knowledge_engine.types import RetrievedChunk
-from rag_shared.tokenize import _FULLWIDTH
+from rag_api.shared.inert import inert
 
 
 class LLMSentence(BaseModel):
@@ -84,29 +83,18 @@ MULTITURN_SYSTEM_APPENDIX = (
 # 넘기지 않은 근거를 인용한 답을 다시 만들 때 첫 물음의 글 끝에 붙이는 말(기준서 1.2). 앞 답은 무엇이 들었는지 모르는 글이라 다시 보내지 않음
 CITATION_RETRY = "앞의 답이 <EVIDENCE> 에 없는 chunk_id 를 인용했습니다. <EVIDENCE> 에 있는 chunk_id 만 인용해 같은 질문에 다시 답하세요."
 
-# 열거나 닫는 `<` 의 모양: 뒤(공백 허용)에 `|`(`<|im_end|>` 꼴), 또는 `/`(공백 허용)와 함께 구분자·개발 Qwen 의 태그형 토큰이 옴
-TAG = re.compile(
-    r"<(?=\s*(?:\||/?\s*(?:evidence|question|conflict_rules|conversation_history|think|tool_call|tool_response|tts_)))",
-    re.IGNORECASE,
-)
+DELIMITERS = ("evidence", "question", "conflict_rules", "conversation_history")  # 이 프롬프트의 구분자
 # 근거 구역 표시(기준서 2.1, 7차 회신 1절 4절 1). 시스템 프롬프트 2번 규칙이 [주 근거]·[보조 근거]로 가리킴
 # ponytail: 보조 구역은 "공공 표준 양식" 하나. 답변 검색은 외부 참고 사례를 넣지 않음(include_benchmark 없음). 답변에 외부 사례를 켜면
 # 기준서 1.1 블록 C([외부 참고 사례 (사내 규정 아님)])를 따로 둘 것(외부 사례를 표준 양식이라 알리지 않게)
 PRIMARY, SECONDARY = "[주 근거 — 사내 공식 사규 (1순위)]", "[보조 근거 — 공공 표준 양식 (2순위 · 사내 규정 아님)]"
 # 넣는 글이 구역 표시나 [USER_CONTEXT] 를 흉내 내지 못하게 `[`·`【` 뒤에 공백
 SECTION = re.compile(r"([\[【])(?=\s*(?:(?:주|보조)\s*근거|USER_CONTEXT))", re.IGNORECASE)
-# Cf 가 아니면서 보이지 않는 글자: CGJ, 한글 채움, 변형 선택자, 몽골 자유 변형 선택자·모음 구분, 크메르 내재 모음
-INVISIBLE = re.compile("[\u034f\u115f\u1160\u3164\uffa0\ufe00-\ufe0f\U000e0100-\U000e01ef\u180b-\u180f\u17b4\u17b5]")
 
 
 def _inert(text: str) -> str:
-    """넣는 글이 구분자·역할 토큰을 열거나 닫지 못하게. 판정 전에 모양을 맞춤: 서식 문자(Cf)와 보이지 않는 글자를 지우고 전각 ASCII 를
-    반각으로(NFKC 는 한글 호환 자모·①·㈜ 까지 바꾸므로 쓰지 않음). 그런 뒤 `<` 를 `&lt;` 로: 토크나이저는 글자가 정확히 같을 때만
-    특수 토큰으로 읽으므로 `<` 가 없으면 토큰이 되지 않음. 대상은 `<|…|>` 꼴, `evidence`·`question` 구분자, 개발 Qwen 의 태그형 토큰
-    (`think`·`tool_call`·`tool_response`·`tts_*`)와 `CONFLICT_RULES`. 구역 표시 · `[USER_CONTEXT]` 는 `[`·`【` 뒤에 공백을 넣음.
-    ponytail: 다른 모델 계열(Gemma `<start_of_turn>`, Mistral `[INST]`, Llama2 `<<SYS>>` 등)의 토큰은 운영 모델을 정할 때 더함."""
-    text = INVISIBLE.sub("", "".join(c for c in text if unicodedata.category(c) != "Cf")).translate(_FULLWIDTH)
-    return TAG.sub("&lt;", SECTION.sub(r"\1 ", text))
+    """넣는 글이 이 프롬프트의 구분자 · 역할 토큰 · 구역 표시(`[USER_CONTEXT]` 포함)를 흉내 내지 못하게."""
+    return SECTION.sub(r"\1 ", inert(text, DELIMITERS))
 
 
 def _line(text: str) -> str:

@@ -3,23 +3,23 @@ import asyncio
 import contextlib
 import json
 import uuid
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
 
 import asyncpg
 
+from rag_pipeline.builder_upload import BUILDER
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S
-from rag_pipeline.convert.errors import NOTICE
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, connection_lost
+from rag_pipeline.warning_codes import normalize_warning_codes
 from rag_shared import audit
-from rag_shared.cleanse import LABELS
 from rag_shared.current_version import KST, quarter
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Viewer, stored_view
 from rag_shared.upload_formats import MARKDOWN
-
-HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "source_url", "glossary_terms")  # 개인정보를 검사하는 머리말 글 값(15차 1절 2번)
+from rag_shared.version_header import REPLACES_KEY, own_header
 
 # 접수 기록의 일시 오류: 같은 요청 안에서 다시 씀(pipeline.md §3.2). 그 밖의 오류는 바로 올림
 TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.SerializationError,
@@ -27,6 +27,7 @@ TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.Se
 DEFAULT_INTAKE_RETRY_DELAYS_S = (0.2, 0.6, 1.2)
 RETRY_DELAYS_S = DEFAULT_INTAKE_RETRY_DELAYS_S  # 합쳐 2초 안 [제안]
 S3_IO_TIMEOUT_S = DEFAULT_S3_IO_TIMEOUT_S
+BATCH = "batch_import"  # 이관 명령이 접수한 길(`via`)
 
 
 def reservation_conflict() -> ApiError:
@@ -37,25 +38,9 @@ class ReservationChanged(RuntimeError):
     pass
 
 
-def normalize_warning_codes(warnings: list[str]) -> list[str]:
-    """Keep machine-generated warning codes without retaining uploaded field names.
-    개인정보 종류는 고정 목록(cleanse.LABELS 7종, 계약 값)으로만 거름 — 거부 · 가림 설정을 보지 않음(워커에 스냅샷이 없음)."""
-    result = []
-    for warning in warnings:
-        if warning.startswith("WARN:UNKNOWN_KEY:"):
-            # The key comes from uploaded text and can itself contain PII.
-            result.append("WARN:UNKNOWN_KEY:redacted")
-        else:
-            prefix, *parts = warning.split(":")
-            if (prefix == "WARN" and len(parts) == 3 and parts[0] == "PII_IN_HEADER"
-                    and parts[1] in HEADER_TEXT_KEYS and parts[2] in LABELS):
-                result.append(warning)
-            elif (prefix == "WARN" and len(parts) == 2 and parts[0] == "PII_IN_REASON"  # 업로드 사유 경고(16차 2절 #7)
-                    and parts[1] in LABELS):
-                result.append(warning)
-            elif NOTICE.fullmatch(warning):  # 변환 경고(코드 · 개수 · 쪽). 판에서 읽음
-                result.append(warning)
-    return result
+def is_batch(intake_id: uuid.UUID) -> bool:
+    """이관 명령의 접수인지. 그 접수 번호만 경로에서 나온 uuid5 라, 끊긴 접수를 대조가 확정할 때도 앎."""
+    return intake_id.version == 5
 
 
 @dataclass(frozen=True)
@@ -67,6 +52,7 @@ class Reservation:
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위 `{security_level, allowed_depts}`. 작업 행에 남아 재시도 · 복구에도 그대로
     source_format: str = MARKDOWN
     uploader_view: Viewer | None = None  # 올린 사람이 이때 볼 수 있던 문서의 범위(한시로 열린 부서도). 부딪치는 규정 때문에 검수로 돌릴지 워커가 봄
+    stated: Mapping[str, Any] = field(default_factory=dict)  # 접수할 때 정해 감사에 적을 칸(모드, 빌더의 근거 · 양식 · 수치 확인). 끊긴 접수를 대조가 확정해도 같게 적음. 사유 글은 두지 않음
 
 
 @dataclass
@@ -90,6 +76,7 @@ class Job:
     requires_review: bool = False
     source_format: str | None = MARKDOWN  # 접수 기록이 없는 작업 결과(abandoned)는 모름
     reject_reason: str | None = None
+    replaces_doc_id: str | None = None  # 빌더가 발행한 판이 대신하려던 표준 양식
 
     def __post_init__(self) -> None:
         self.warnings = normalize_warning_codes(self.warnings)
@@ -98,7 +85,7 @@ class Job:
         """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID·내부 검수 플래그는 내보내지 않음.
         반려 사유는 올린 본인에게만: 남의 작업을 보는 시스템 관리자에게 소속 밖 A급의 사유가 새지 않게."""
         out = asdict(self)
-        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id", "requires_review"):
+        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id", "requires_review", "replaces_doc_id"):
             del out[k]
         if viewer is None or viewer != self.uploader:
             out["reject_reason"] = None
@@ -118,7 +105,8 @@ SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.up
        i.file_hash, i.intake_id, i.source_format, {warnings} AS warnings,
        CASE WHEN j.job_status = 'pending' THEN
            (SELECT count(*) FROM pipeline_job p LEFT JOIN document_intake pi ON pi.intake_id = p.intake_id
-            WHERE p.job_status = 'pending' AND p.created_at < j.created_at
+            WHERE p.job_status = 'pending'
+              AND (coalesce(pi.via = 'batch_import', FALSE), p.created_at) < (coalesce(i.via = 'batch_import', FALSE), j.created_at)
               AND (i.source_format <> $2 OR coalesce(pi.source_format, $2) = $2 OR p.doc_lineage_key = j.doc_lineage_key))
        END AS ahead
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id
@@ -127,7 +115,7 @@ WHERE j.job_id = $1 AND j.job_type = 'ingest'"""
 RESULT_SQL = """
 SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
        i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.source_format, i.created_at,
-       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings
+       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings, CASE WHEN v.source_origin = 'builder' THEN v.raw_markdown END AS published_rule
 FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
 LEFT JOIN document_version v ON v.version_id = r.version_id
 WHERE r.job_id = $1 AND r.job_type = 'ingest'"""
@@ -144,7 +132,7 @@ RESERVED_SQL = f"""
 SELECT job_id, doc_lineage_key, trace_id, reservation_intake_id, reservation_uploaded_by,
        reservation_source_type, reservation_warnings, reservation_requires_review,
        coalesce(reservation_source_format, '{MARKDOWN}') AS reservation_source_format,
-       reservation_sha256, reservation_bytes, reservation_put_started_at
+       reservation_sha256, reservation_bytes, reservation_put_started_at, restore_payload -> 'stated' AS stated
 FROM pipeline_job WHERE job_id = $1 AND job_type = 'ingest' AND job_status = 'reserved'
 """
 CONFIRMED_SQL = """
@@ -201,13 +189,15 @@ class PgIntake:
                    reservation.warnings, bool(reservation.requires_review), reservation.source_format) if reservation else (None,) * 6
             scope = reservation.accepted_scope if reservation else None
             accepted = (scope["security_level"], list(scope["allowed_depts"])) if scope else (None, None)
-            seen = {"uploader_view": stored_view(reservation.uploader_view)} if reservation and reservation.uploader_view else {}
+            kept = {"stated": dict(reservation.stated)} if reservation and reservation.stated else {}
+            if reservation and reservation.uploader_view:
+                kept["uploader_view"] = stored_view(reservation.uploader_view)
             await conn.execute("""
                 INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id,
                     reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
                     reservation_requires_review, reservation_source_format, accepted_security_level, accepted_allowed_depts, restore_payload)
                 VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
-            """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted, json.dumps(seen))
+            """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted, json.dumps(kept))
         return doc_id
 
     async def prepare_put(self, job_id: str, sha256: str, size: int) -> None:
@@ -277,7 +267,10 @@ class PgIntake:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "접수를 기록하지 못했습니다. 잠시 뒤 다시 올려 주세요.")
 
     async def finalize_intake(self, job: Job, source_type: str, detail: dict[str, Any], ip: str | None,
-                              *, via: str = "upload", expected=None) -> None:
+                              *, via: str | None = None, expected=None) -> None:
+        """감사는 사람이 한 일 그대로: 빌더의 발행은 `doc_upload` 대신 `builder_publish` 한 줄(16차 104 · 106줄), 끊긴 접수를 대조가 확정할 때도."""
+        is_builder = source_type == BUILDER
+        via = via or (BUILDER if is_builder else BATCH if is_batch(uuid.UUID(job.intake_id)) else "upload")
         async with self._connection() as conn, conn.transaction():
             jid, iid, actor = uuid.UUID(job.job_id), uuid.UUID(job.intake_id), uuid.UUID(job.uploader)
             row = await conn.fetchrow(RESERVED_SQL + " FOR UPDATE", jid)
@@ -309,7 +302,7 @@ class PgIntake:
                     reservation_sha256 = NULL, reservation_bytes = NULL, reservation_put_started_at = NULL
                 WHERE job_id = $1
             """, jid, iid)
-            await audit.record(conn, "doc_upload", actor, None, detail, ip)
+            await audit.record(conn, "builder_publish" if is_builder else "doc_upload", actor, None, detail, ip)
 
     async def acl_denied(self, actor, detail: dict[str, Any], ip: str | None, trace_id: str) -> None:
         """올리기 권한 거부 감사(상태를 바꾸지 않는 기록이라 쓰지 못해도 진행, audit.try_record)."""
@@ -345,4 +338,5 @@ class PgIntake:
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
                    version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
                    finished_at=_kst(row["finished_at"]), warnings=[*(row["warnings"] or []), *(row["convert_warnings"] or [])], trace_id=row["trace_id"],
-                   source_format=row["source_format"], reject_reason=reason)
+                   source_format=row["source_format"], reject_reason=reason,
+                   replaces_doc_id=own_header(row["published_rule"], row["doc_lineage_key"]).get(REPLACES_KEY))

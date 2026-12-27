@@ -8,7 +8,8 @@ from uuid import UUID
 
 from rag_api.documents.admin.access import Access, _review_access, check_can_review, manageable_docs, review_level
 from rag_api.documents.admin.common import DIFF_VERSION_SQL, GET_DOC_SQL, _review_version_changed, unseen_reason
-from rag_api.documents.service import HEAD_CHARS, Opened, audit_later, not_found
+from rag_api.documents.service import HEAD_CHARS, Opened, not_found
+from rag_api.shared.access_audit import audit_later
 from rag_shared.policy.document_view import view_sql
 from rag_shared.source_header import render_upload
 from rag_shared.sql import Sql, render

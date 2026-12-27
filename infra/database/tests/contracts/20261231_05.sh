@@ -136,7 +136,8 @@ f
 
 # 5. The undo stops while a stored setting uses a new item.
 for stored in "'feature_permissions', '{\"rules\": [{\"who\": {\"roles\": [\"ADMIN\"]}, \"scope\": \"all\", \"actions\": [\"manage_departments\"]}]}'" \
-              "'answer_texts', '{\"conflict_ask_owner\": \"{dept_names}\"}'" "'ontology_policy', '{\"recommend_documents_max\": 5}'"; do
+              "'answer_texts', '{\"conflict_ask_owner\": \"{dept_names}\"}'" "'ontology_policy', '{\"recommend_documents_max\": 5}'" \
+              "'ontology_policy', '{\"recommend_overlap_min\": 0.5}'"; do
     if output=$({
         printf "BEGIN;\nINSERT INTO public.system_setting (setting_key, setting_value) VALUES (%s) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;\nSET LOCAL ROLE rag_db_migrator;\n" "$stored"
         cat "$undo_file"

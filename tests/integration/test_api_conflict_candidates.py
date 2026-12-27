@@ -5,6 +5,7 @@ import time
 
 import asyncpg
 import pytest
+from feature_rules import feature_rules
 from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from knowledge_common import CONFLICTS, DOCUMENTS, uid, world
 
@@ -147,6 +148,19 @@ def test_nobody_learns_of_a_document_they_cannot_see():
     go(steps)
 
 
+def test_calling_a_candidate_with_an_unseen_document_is_audited():
+    async def steps(w):
+        await w.publish("MEAL-1", dept="FIN", body=TEN)
+        await w.publish("MEAL-2", dept="SLS", allowed=["SLS"], body=TWELVE)
+        w.set(feature_permissions=feature_rules(("DEPT_MANAGER", "all", ["review_knowledge"])))
+        task = await w.owner.fetchval("SELECT task_id FROM review_task WHERE target_type = 'version_pair'")
+        for method, tail in (("GET", ""), ("POST", "/approve"), ("POST", "/reject")):
+            for number, found in ((task, [("hr", "MEAL-2", "dept_forbidden")]), (uid("none"), [])):
+                assert await w.refused("hr", method, f"{CANDIDATES}/{number}{tail}") == (404, "NOT_FOUND")
+                assert await w.denied() == found, tail
+    go(steps)
+
+
 @pytest.mark.parametrize("setting, held, tasks", [("off", False, 0), ("notify", False, 1), ("hold", True, 1)])
 def test_what_the_company_chose_happens_on_a_find(setting, held, tasks):
     async def steps(w):
@@ -231,7 +245,7 @@ def test_a_waiting_version_is_hidden_from_who_could_not_read_its_header():
         await w.publish("HR-27", body=TEN, review=True, uploader="hr")
         await w.access("HR-27", "C")
         path = f"{CANDIDATES}/{await w.owner.fetchval("SELECT task_id::text FROM review_task WHERE target_type = 'version_pair'")}"
-        assert await w.refused("fin", "POST", path + "/reject") == (404, "NOT_FOUND")
+        assert await w.refused("fin", "POST", path + "/reject") == (404, "NOT_FOUND") and await w.denied() == [("fin", "HR-27", "dept_forbidden")]
         assert {await w.refused(actor, "GET", path) for actor in ("fin", "hr", "admin")} == {(404, "NOT_FOUND")}  # 대기 판의 두 줄은 검수 화면에만
         assert (await w.call("hr", "POST", path + "/reject"))[0] == 200
     go(steps)

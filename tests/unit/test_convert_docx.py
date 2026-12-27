@@ -128,6 +128,15 @@ def test_controls_links_fields_and_formulas_keep_their_text():
     assert codes == ("FORMULA:1", "RUBY:1", "SYMBOL:9", "WORD_ART:1")
 
 
+def test_what_is_left_out_can_be_searched():
+    """이관이 비밀 표시를 찾는 자리. 낱말이 조각으로 나뉘어도 이어짐."""
+    done = convert(docx("본문", header1=p(run("극") + run("비")), footer2=p('<w:r><w:pict><v:shape><v:textpath string="대외비"/></v:shape></w:pict></w:r>'),
+                        comments=p(run("메모 글"))), "docx", LIMITS)
+    assert set(done.left_out.split("\n")) == {"극비", "대외비", "메모 글"} and not done.is_unread and done.markdown == "본문\n"
+    picture = p("<w:r><w:drawing><pic:pic/></w:drawing></w:r>")
+    assert convert(docx("본문", header1=picture), "docx", LIMITS).is_unread and not convert(docx("본문", picture), "docx", LIMITS).is_unread
+
+
 def test_what_is_left_out_is_counted_by_kind():
     text, codes = read(
         "본문", p(run("숨긴 글", "<w:rPr><w:vanish/></w:rPr>") + run("모양으로 숨김", '<w:rPr><w:rStyle w:val="Secret"/></w:rPr>') + run("보임", '<w:rPr><w:vanish w:val="0"/></w:rPr>')),

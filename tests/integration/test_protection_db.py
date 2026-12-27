@@ -17,8 +17,8 @@ from rag_api.knowledge_engine.pg_backend import DocumentStore, PgGraphStore
 from rag_pipeline.age_maintenance import _active_assertions
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy.document_view import can_view, not_view_sql, view_sql
-from rag_shared.policy.protection import Gate, can_be_discoverable, withheld
-from rag_shared.policy.protection_sql import derivable_sql
+from rag_shared.policy.protection import Gate, can_be_discoverable, is_open_to, withheld
+from rag_shared.policy.protection_sql import derivable_sql, open_to_sql
 from rag_shared.sql import render
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 
@@ -52,6 +52,8 @@ def test_sql_picks_the_documents_the_python_decision_lets_through():
                     assert await _picked(db.owner, view_sql(v)) == inside
                     assert await _picked(db.owner, not_view_sql(v)) == ACCESS.keys() - inside
             assert await _picked(db.owner, derivable_sql()) == {doc_id for doc_id, (level, _) in ACCESS.items() if not withheld(level)}
+            for dept in ("HR", "OPS", "FIN"):
+                assert await _picked(db.owner, open_to_sql(dept)) == {doc_id for doc_id, (_, depts) in ACCESS.items() if is_open_to(depts, dept)}
     asyncio.run(run())
 
 

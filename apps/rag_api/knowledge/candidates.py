@@ -7,22 +7,23 @@ from uuid import UUID
 from rag_api.contracts.common import page_cursor, page_key
 from rag_api.contracts.conflict_candidates import (CandidateDecisionResponse, ConflictCandidate, ConflictCandidateDetail, ConflictCandidateListResponse,
                                                    ConflictCandidateResponse)
+from rag_api.documents.admin.access import _unseen_reason
 from rag_api.documents.admin.common import _conflict
-from rag_api.documents.service import audit_later
 from rag_api.knowledge import pairs
 from rag_api.knowledge.access import Keeper
 from rag_api.knowledge.candidate_lines import details, documents_of, summary
 from rag_api.knowledge.contracts import CLAUSE_MAX, CandidateApproveRequest, CandidateListQuery, ConflictCreateRequest, ConflictResponse
 from rag_api.knowledge.tasks import decide, read_candidate, read_tasks, seen_sql, task_not_found
+from rag_api.shared.access_audit import audit_later
 from rag_api.shared.clauses import clauses_in
 from rag_shared.knowledge_tasks import VERSION_PAIR
-from rag_shared.policy.document_view import can_view_version, view_sql
+from rag_shared.policy.document_view import view_sql
 from rag_shared.review_tasks import Decision
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
 
 _WAITING_SQL = """
-SELECT v.raw_markdown, d.security_level FROM document_version v JOIN document d ON d.doc_id = v.doc_id 
+SELECT v.raw_markdown, d.doc_id, d.security_level, d.allowed_depts, d.doc_type FROM document_version v JOIN document d ON d.doc_id = v.doc_id
 WHERE v.version_id = ANY({versions}::uuid[]) AND v.version_status = 'pending_review' AND {where}
 """
 
@@ -62,7 +63,10 @@ async def _undecided(conn, keeper: Keeper, task_id: UUID) -> tuple[dict, bool]:
         raise _conflict("CANDIDATE_DECIDED", "이미 답한 후보입니다.")
     sql, args = render(_WAITING_SQL, versions=[UUID(version) for version in task["payload"]["versions"].values()], where=view_sql(keeper.who.view))
     waiting = await conn.fetch(sql, *args)
-    if not all(can_view_version(keeper.who.view, split_header(row["raw_markdown"])[0], row["security_level"]) for row in waiting):
+    unseen = {row["doc_id"]: reason for row in waiting if (reason := _unseen_reason(keeper.who.view, row, split_header(row["raw_markdown"])[0]))}
+    for doc_id, reason in unseen.items():
+        keeper.audit_denial(doc_id, reason)
+    if unseen:
         raise task_not_found()
     return task, bool(waiting)
 

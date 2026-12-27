@@ -14,7 +14,7 @@ import pytest
 from fakes import real_tokenizer_path
 from prometheus_client.parser import text_string_to_metric_families
 from storage_fakes import MemoryArchiveStore, MemoryOriginalStore
-from test_pipeline_worker import CountingEmbedder, _own_rows, doc, make, run_all, tok, upload  # noqa: F401
+from test_pipeline_worker import REPLACES_WAITING, CountingEmbedder, _own_rows, doc, imported, make, run_all, tok, upload  # noqa: F401
 
 from rag_pipeline import chunk_history, document_archive, reconcile, worker, worker_metrics
 from rag_pipeline.config import DEFAULT_DB_POOL_MAX_SIZE
@@ -232,7 +232,7 @@ def test_database_counts_follow_the_tables(with_pool, tok, test_dsn):
         await pool.execute("INSERT INTO pipeline_checkpoint (pipeline_name, last_processed_at) VALUES ('retag', now() - interval '1 hour'),"
                            " ('external-pack:abc', now() - interval '2 hours'), ('parquet_archive_auth_audit_log_2020_q1', now()) ON CONFLICT (pipeline_name) DO UPDATE SET last_processed_at = EXCLUDED.last_processed_at")
         ages = (await counts())["checkpoint_age_s"]
-        assert 3600 <= ages["retag"] < 3660 and ages["other"] <= 7260 and set(ages) <= {"retag", "dictionary-applied", "archive_quarters", "llm_candidates", "embedding-swap", "other"}
+        assert 3600 <= ages["retag"] < 3660 and ages["other"] <= 7260 and set(ages) <= {"retag", "dictionary-applied", "archive_quarters", "llm_candidates", "embedding-swap", "original-reconcile", "other"}
         assert ages["archive_quarters"] < 60 < ages["other"]
         await pool.execute("DELETE FROM pipeline_checkpoint WHERE pipeline_name IN ('retag', 'external-pack:abc', 'parquet_archive_auth_audit_log_2020_q1')")
         await pool.execute("DELETE FROM pipeline_job")
@@ -245,20 +245,14 @@ def test_a_version_waiting_for_review_is_one_task_until_it_is_decided(with_pool,
     """문서를 검수로 넘기면 할 일이 하나 열림(경계 계약 4.16). 문서 수와 할 일 수가 같은 것을 가리킴."""
     async def go(pool):
         store = MemoryOriginalStore()
-        w = make(pool, store, tok)
-
-        async def classify(job, source):
-            return {"doc_id": "IT-FIN-881", "title": "검수 제안", "doc_type": "official_policy", "source_tier": 1, "knowledge_pack": "it_service",
-                    "dept_owner": "FIN", "allowed_depts": ["FIN"], "security_level": "B", "review_reason": "sensitive_dept",
-                    "confidence_score": 0.2, "effective_from": "2020-01-01"}
-        w.hooks["classify"] = classify
+        w = make(pool, store, tok, upload_review_policy=REPLACES_WAITING)
 
         async def waiting() -> tuple[int, int]:
             now = await worker_metrics.read_counts(pool, stale_minutes=10, period_s=300.0)
             return now["review_tasks"]["doc_classify"], now["pending_review"]
         tasks, documents = await waiting()
         for text in ("첫 제안", "고친 제안"):  # 새 판이 앞의 검수 대기 판을 대신하면 할 일도 바뀔 뿐 늘지 않음
-            await upload(pool, store, f"## 제1조\n{text}\n", "IT-FIN-881")
+            await upload(pool, store, imported("IT-FIN-881", f"## 제1조\n{text}\n"), "IT-FIN-881", is_batch=True)
             await run_all(pool, w)
             assert await waiting() == (tasks + 1, documents + 1)
         async with pool.acquire() as conn, conn.transaction():
@@ -437,11 +431,11 @@ def test_no_connection_is_held_while_headers_are_read(with_pool, tok, test_dsn, 
 
 
 def test_jobs_go_on_while_every_background_loop_holds_a_connection(with_pool, tok, test_dsn):
-    """배경 루프 여섯이 연결을 하나씩 쥐어도, 놀던 워커(`take_over`)가 막히지 않고 새 작업을 가져감."""
+    """배경 루프 일곱이 연결을 하나씩 쥐어도, 놀던 워커(`take_over`)가 막히지 않고 새 작업을 가져감."""
     async def go(pool):
         store, stop = MemoryOriginalStore(), asyncio.Event()
         async with asyncpg.create_pool(test_dsn, min_size=1, max_size=DEFAULT_DB_POOL_MAX_SIZE) as shared:
-            held = [await shared.acquire() for _ in range(6)]
+            held = [await shared.acquire() for _ in range(DEFAULT_DB_POOL_MAX_SIZE - 1)]
             running = asyncio.create_task(make(shared, store, tok, poll_s=0.02).loop(test_dsn, stop))
             await asyncio.sleep(0.3)
             job = await upload(pool, store, doc("IT-FIN-886"), "IT-FIN-886")

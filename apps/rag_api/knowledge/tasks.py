@@ -1,20 +1,21 @@
 """지식의 할 일을 누가 보는지와 결정. 할 일의 꼴은 `rag_shared/knowledge_tasks.py`."""
 import json
 from datetime import date
+from typing import NamedTuple
 from uuid import UUID
 
 from rag_api.knowledge.access import Depts, Keeper, lock_documents
 from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.errors import ApiError
-from rag_shared.knowledge_tasks import KIND, VERSION_PAIR
+from rag_shared.knowledge_tasks import KIND_OF, VERSION_PAIR
 from rag_shared.policy.document_view import Viewer, view_sql
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.review_tasks import Decision
 from rag_shared.sql import Sql, render
 
 _TASKS_SQL = """
-SELECT t.task_id, t.target_type, t.target_id, t.reason, t.payload_json::text AS payload, t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at
-FROM review_task t WHERE t.task_type = {kind} AND {seen}{filters}
+SELECT t.task_id, t.task_type, t.target_type, t.target_id, t.reason, t.payload_json::text AS payload, t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at
+FROM review_task t WHERE t.task_type = ANY({kinds}::text[]) AND {seen}{filters}
 {tail}
 """
 # `seen_sql` 이 잇는 앞쪽 글
@@ -24,6 +25,7 @@ TASK_KEPT_SQL = " AND EXISTS (SELECT FROM jsonb_array_elements_text(t.payload_js
 _WAITING = """ OR EXISTS (SELECT FROM document_version w WHERE w.doc_id = d.doc_id AND w.version_id::text = t.payload_json -> 'versions' ->> d.doc_id
                                        AND w.version_status = 'pending_review')"""
 _DECIDE_SQL = "UPDATE review_task SET status = $2, decided_by = $3, decision_note = $4, decided_at = now() WHERE task_id = $1"
+TASK_DOCS_OF = "SELECT jsonb_array_elements_text(t.payload_json -> 'docs') FROM review_task t WHERE t.task_id = $? AND t.task_type = ANY($?::text[])"
 
 
 def seen_sql(view: Viewer, depts: Depts = "all", today: date | None = None, *, waiting: bool = False) -> Sql:
@@ -41,20 +43,30 @@ def _task(row) -> dict:
 
 
 async def read_tasks(conn, seen: Sql, filters: Sql, tail: Sql = Sql("")) -> list[dict]:
-    sql, args = render(_TASKS_SQL, kind=KIND, seen=seen, filters=Sql(" AND ") + filters, tail=tail)
+    sql, args = render(_TASKS_SQL, kinds=sorted(set(KIND_OF.values())), seen=seen, filters=Sql(" AND ") + filters, tail=tail)
     return [_task(row) for row in await conn.fetch(sql, *args)]
 
 
 async def read_candidate(conn, keeper: Keeper, task_id: UUID, *, answering: bool = False) -> dict:
+    """볼 수 있는 충돌 후보 하나. 답할 때는 올린 판이 아직 검수 대기인 것도."""
+    seen = seen_sql(keeper.who.view, keeper.depts, waiting=answering) + Sql(" AND t.target_type = $?", (VERSION_PAIR,))
+    return await read_task(conn, keeper, Asked(task_id, seen), answering=answering)
+
+
+class Asked(NamedTuple):
+    task_id: UUID
+    seen: Sql  # 이 화면에서 보이는 할 일
+
+
+async def read_task(conn, keeper: Keeper, asked: Asked, *, answering: bool = False) -> dict:
     """볼 수 있는 할 일 하나. `answering` 이면 문서를 먼저 잠그고(워커와 같은 차례) 할 일을 잠가 다시 읽음. 없거나 못 보는 것은 같은 404."""
-    seen = seen_sql(keeper.who.view, keeper.depts, waiting=answering)
-    wanted = Sql("t.target_type = $? AND t.task_id = $?", (VERSION_PAIR, task_id))
-    rows = await read_tasks(conn, seen, wanted)
+    wanted = Sql("t.task_id = $?", (asked.task_id,))
+    rows = await read_tasks(conn, asked.seen, wanted)
     if rows and answering:
         await lock_documents(conn, rows[0]["payload"]["docs"])
-        rows = await read_tasks(conn, seen, wanted, Sql("FOR UPDATE OF t"))
+        rows = await read_tasks(conn, asked.seen, wanted, Sql("FOR UPDATE OF t"))
     if not rows:
-        raise task_not_found()
+        raise await keeper.refuse_unseen(conn, Sql(TASK_DOCS_OF, (asked.task_id, sorted(set(KIND_OF.values())))), task_not_found())
     return rows[0]
 
 

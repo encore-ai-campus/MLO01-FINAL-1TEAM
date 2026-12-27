@@ -64,6 +64,8 @@ class Pool:
     async def fetch(self, sql, *args):
         self.sqls.append(sql)
         self.args.append(args)
+        if "FROM knowledge_assertion ka JOIN law_reference" in sql:  # 본문이 가리키는 법령
+            return []
         assert "FROM document d" in sql and "{" not in sql  # 문서를 읽는 SQL 은 모두 조각이 채워진 채로
         return self.versions
 

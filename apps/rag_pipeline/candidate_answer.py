@@ -9,7 +9,8 @@ from collections.abc import Collection, Iterable, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
-from rag_shared.cleanse import LABELS, names_a_person, reason_pii
+from rag_shared.cleanse import LABELS, reason_pii
+from rag_shared.person_names import names_a_person
 from rag_shared.term_overlap import term_key
 
 PIECE_CHARS = 4000  # 한 번에 보내는 글. 용어 · 답과 함께 8천 토큰 안에 들게(작은 로컬 모델의 문맥)

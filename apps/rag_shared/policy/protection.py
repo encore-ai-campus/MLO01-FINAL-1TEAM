@@ -4,7 +4,7 @@
 - 흐름 코드는 갈래(`Gate`)와 여기의 함수 이름만 말하고 등급을 견주지 않는다(`tests/security/test_grade_checks.py`). SQL 은 `protection_sql`.
 - 행위마다 어느 갈래인지와 회사 규칙은 `permission`. 여기 없는 갈래: 남의 업로드 작업(`ADMIN` 과 올린 사람만이라 등급을 보지 않는다).
 """
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from enum import Enum
 from typing import Any, Literal
 
@@ -49,6 +49,11 @@ def share_readers(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     """두 문서(`security_level` · `allowed_depts`)를 함께 볼 수 있는 부서가 있는지. 없으면 둘 다 지켜야 하는 사람이 없음."""
     closed = department_only(a["security_level"]) and department_only(b["security_level"])
     return not closed or not set(a["allowed_depts"]).isdisjoint(b["allowed_depts"])
+
+
+def is_open_to(allowed_depts: Iterable[str], dept: str) -> bool:
+    """그 부서 사람 모두에게 이미 열린 문서인지. SQL 은 `protection_sql.open_to_sql`."""
+    return not {dept, *WHOLE}.isdisjoint(allowed_depts)
 
 
 def denial_reason(*levels: Any) -> Literal["grade_a_denied", "dept_forbidden"]:
