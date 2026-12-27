@@ -13,7 +13,7 @@ from rag_api.knowledge.access import CONFLICTS_WITH, Keeper, lock_documents
 from rag_api.knowledge.contracts import Relation, RelationEnd, RelationListQuery, RelationListResponse, RelationResponse
 from rag_api.settings.ontology_admin import docs_sql
 from rag_shared.errors import ApiError
-from rag_shared.knowledge_tasks import close_rechecks
+from rag_shared.knowledge_tasks import close_rechecks, pair_row_sql
 from rag_shared.policy.document_view import view_sql
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.review_tasks import Decision
@@ -33,8 +33,7 @@ SELECT ka.assertion_id, ka.relation_type, ka.subject_key, ka.object_key, ka.sour
        {is_current} AS is_current,
        src.current_version_id IS NOT NULL AND {source_usable} AND coalesce({object_usable}, true) AS usable,
        (SELECT m.assertion_id FROM knowledge_assertion m
-        WHERE ka.relation_type = 'conflictsWith' AND ka.source_type = 'manual' AND m.relation_type = ka.relation_type AND m.source_type = 'manual'
-          AND m.subject_key = ka.object_key AND m.object_key = ka.subject_key AND m.status = ka.status AND m.approved_at IS NOT DISTINCT FROM ka.approved_at) AS mate_id
+        WHERE {pair_row} AND {mate_row} AND m.subject_key = ka.object_key AND m.object_key = ka.subject_key AND m.status = ka.status AND m.approved_at IS NOT DISTINCT FROM ka.approved_at) AS mate_id
 FROM knowledge_assertion ka
 JOIN document src ON src.doc_id = ka.source_doc_id
 LEFT JOIN document s ON s.doc_id = ka.subject_key
@@ -52,12 +51,11 @@ UPDATE knowledge_assertion SET status = 'approved', is_active = TRUE, approved_b
 RESTORED_NOTE = "그래프 저장소(AGE)를 쓰는 서버에서는 흐름도에 다음 새벽 정리가 끝난 뒤부터 다시 나옵니다."
 # 짝의 두 줄을 늘 같은 차례로: 어느 쪽 번호로 불러도 서로 기다리다 막히지 않게
 LOCK_ROWS_SQL = "SELECT FROM knowledge_assertion WHERE assertion_id = ANY($1::uuid[]) ORDER BY assertion_id FOR UPDATE"
-_PAIR_ROW = "ka.relation_type = 'conflictsWith' AND ka.source_type = 'manual'"
 
 
 async def _relations(conn, keeper: Keeper, filters: Sql, tail: Sql = Sql("")) -> list[dict]:
     view = keeper.who.view
-    sql, args = render(RELATIONS_SQL, is_current=Sql(_CURRENT), visible=docs_sql(keeper.who), subject_open=view_sql(view, "s"), object_open=view_sql(view, "o"),
+    sql, args = render(RELATIONS_SQL, is_current=Sql(_CURRENT), pair_row=pair_row_sql("ka"), mate_row=pair_row_sql("m"), visible=docs_sql(keeper.who), subject_open=view_sql(view, "s"), object_open=view_sql(view, "o"),
                        source_usable=derivable_sql("src"), object_usable=derivable_sql("o"), filters=Sql(" AND ") + filters, tail=tail)
     return [dict(row) for row in await conn.fetch(sql, *args)]
 
@@ -72,7 +70,7 @@ def _shown(row: dict) -> dict:
 
 async def list_relations(keeper: Keeper, query: RelationListQuery) -> RelationListResponse:
     """지금 판의 관계만: 지난 판의 줄은 되살릴 수 없음. 충돌 쌍은 두 줄 가운데 하나만."""
-    filters = Sql(f'{_CURRENT} AND NOT ({_PAIR_ROW} AND ka.subject_key COLLATE "C" > ka.object_key COLLATE "C")')
+    filters = Sql(f'{_CURRENT} AND NOT ({pair_row_sql("ka").text} AND ka.subject_key COLLATE "C" > ka.object_key COLLATE "C")')
     filters += Sql(" AND ka.status = 'revoked'") if query.status == "revoked" else Sql(" AND ka.status = 'approved' AND ka.is_active")
     if query.doc_id is not None:
         filters += Sql(" AND $? IN (ka.subject_key, ka.object_key)", (query.doc_id,))

@@ -21,7 +21,7 @@ from rag_pipeline.job_setting import JobError
 from rag_shared import metrics
 from rag_shared.clause_numbers import Line, Weights, likeness, lines_of
 from rag_shared.current_version import current_predicate, today_kst
-from rag_shared.knowledge_tasks import VERSION_PAIR, open_tasks
+from rag_shared.knowledge_tasks import KIND, VERSION_PAIR, open_tasks, registered_sql
 from rag_shared.policy.document_view import Viewer, can_view
 from rag_shared.policy.protection import department_only, derivable, share_readers
 from rag_shared.policy.protection_sql import derivable_sql
@@ -40,8 +40,7 @@ _OTHERS_SQL = """
 SELECT d.doc_id, d.current_version_id, d.doc_type, d.security_level, d.allowed_depts
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE d.doc_type = {rules} AND d.doc_id <> {doc_id} AND {derivable} AND {current} AND (d.knowledge_pack = {pack}::text OR 'base' IN (d.knowledge_pack, {pack}::text))
-  AND NOT EXISTS (SELECT FROM knowledge_assertion ka WHERE ka.relation_type = 'conflictsWith' AND ka.source_type = 'manual' AND ka.status = 'approved'
-                    AND ka.subject_key = {doc_id} AND ka.object_key = d.doc_id)
+  AND NOT EXISTS (SELECT FROM knowledge_assertion ka WHERE {registered} AND ka.subject_key = {doc_id} AND ka.object_key = d.doc_id)
 """
 # 색인은 어림이라 쓰지 않음(두 WITH 를 먼저 만들어 둠). 글을 벡터로 바꾸는 것도 조각마다 한 번만
 _NEAR_SQL = """
@@ -50,9 +49,9 @@ WITH mine AS MATERIALIZED (SELECT n, e::halfvec AS e FROM unnest($1::text[]) WIT
 SELECT m.n - 1 AS n, t.chunk_id, t.doc_id, t.content
 FROM mine m CROSS JOIN LATERAL (SELECT o.*, o.embedding <=> m.e AS distance FROM theirs o ORDER BY distance, o.chunk_id LIMIT $4) t WHERE 1 - t.distance >= $3
 """
-_ANSWERED_SQL = """
+_ANSWERED_SQL = f"""
 SELECT payload_json::text FROM review_task
-WHERE task_type = 'knowledge_candidate' AND target_type = 'version_pair' AND status = 'rejected' AND payload_json -> 'docs' ? $1
+WHERE task_type = '{KIND}' AND target_type = '{VERSION_PAIR}' AND status = 'rejected' AND payload_json -> 'docs' ? $1
 """
 _CORPUS_SQL = """
 SELECT c.content FROM chunk c JOIN document d ON d.doc_id = c.doc_id AND d.current_version_id = c.version_id WHERE d.doc_type = {rules} AND {derivable}
@@ -211,7 +210,7 @@ async def _answered(conn, deadline: float, doc_id: str) -> set:
 async def _find(conn, upload: Upload, policy: DocumentConflicts, scale: Scale) -> Checked:
     deadline = scale.deadline
     async with conn.transaction(isolation="repeatable_read", readonly=True):
-        sql, args = render(_OTHERS_SQL, rules=RULES, doc_id=upload.doc_id, pack=upload.pack, derivable=derivable_sql(), current=current_predicate(today_kst()))
+        sql, args = render(_OTHERS_SQL, rules=RULES, doc_id=upload.doc_id, pack=upload.pack, derivable=derivable_sql(), current=current_predicate(today_kst()), registered=registered_sql("ka"))
         others = {row["doc_id"]: row for row in await _fetch(conn, deadline, sql, *args) if share_readers(upload.access, row)}
         near = await _fetch(conn, deadline, _NEAR_SQL, [v if isinstance(v, str) else str(list(v)) for v in upload.vectors],
                             [row["current_version_id"] for row in others.values()], policy.chunk_similarity_min, NEAR_CHUNKS)

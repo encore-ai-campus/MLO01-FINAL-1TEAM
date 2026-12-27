@@ -7,6 +7,7 @@ from rag_api.documents.service import Opened
 from rag_api.knowledge.tasks import read_tasks, seen_sql
 from rag_shared.clause_numbers import lines_of
 from rag_shared.current_version import KST
+from rag_shared.knowledge_tasks import VERSION_PAIR
 from rag_shared.policy.document_view import Viewer, view_sql
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import Sql, render
@@ -75,5 +76,5 @@ async def details(conn, view: Viewer, tasks: list[dict], dept_names: DeptNames) 
 async def for_review(conn, view: Viewer, version_id: UUID, dept_names: DeptNames) -> tuple[list[ConflictCandidateDetail], dict[str, Opened]]:
     """검수 화면: 이 대기 판의 답 안 한 후보. 상대 문서를 볼 수 없는 것은 있다는 말도 없음."""
     tasks = await read_tasks(conn, seen_sql(view, waiting=True),
-                             Sql("t.target_type = 'version_pair' AND t.status = 'pending' AND t.target_id LIKE $?", (f"{version_id} %",)), Sql("ORDER BY t.target_id"))
+                             Sql("t.target_type = $? AND t.status = 'pending' AND t.target_id LIKE $?", (VERSION_PAIR, f"{version_id} %")), Sql("ORDER BY t.target_id"))
     return await details(conn, view, tasks, dept_names) if tasks else ([], {})

@@ -25,7 +25,7 @@ from rag_api.shared.clauses import clauses_in, compact
 from rag_shared.concept_input import invalid
 from rag_shared.current_version import current_predicate, today_kst
 from rag_shared.errors import NOT_ALLOWED, ApiError
-from rag_shared.knowledge_tasks import close_candidates_between, close_rechecks
+from rag_shared.knowledge_tasks import CONFLICT_PAIR, KIND, close_candidates_between, close_rechecks, pair_row_sql, registered_sql
 from rag_shared.policy.document_view import view_sql
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.review_tasks import Decision
@@ -46,16 +46,20 @@ SELECT a.assertion_id, b.assertion_id AS mate_id, a.condition_json::text AS term
        a.is_active AND b.is_active AS is_active, a.created_at,
        {doc_a}::text AS doc, {doc_b}::text AS other_doc,
        coalesce({current_a}, false) AS is_current, coalesce({current_b}, false) AS other_is_current,
-       EXISTS (SELECT FROM review_task t WHERE t.task_type = 'knowledge_candidate' AND t.target_type = 'conflict_pair' AND t.target_id = a.assertion_id::text
+       EXISTS (SELECT FROM review_task t WHERE t.task_type = {task} AND t.target_type = {recheck} AND t.target_id = a.assertion_id::text
                  AND t.status = 'pending' AND {task_seen}) AS recheck
 FROM knowledge_assertion a
-JOIN knowledge_assertion b ON b.relation_type = a.relation_type AND b.source_type = 'manual' AND b.subject_key = a.object_key AND b.object_key = a.subject_key
+JOIN knowledge_assertion b ON {pair_b} AND b.subject_key = a.object_key AND b.object_key = a.subject_key
                           AND b.status = a.status AND b.approved_at IS NOT DISTINCT FROM a.approved_at
 JOIN document da ON da.doc_id = a.subject_key LEFT JOIN document_version va ON va.version_id = da.current_version_id
 JOIN document db ON db.doc_id = a.object_key LEFT JOIN document_version vb ON vb.version_id = db.current_version_id
-WHERE a.relation_type = 'conflictsWith' AND a.source_type = 'manual' AND a.subject_key COLLATE "C" < a.object_key COLLATE "C"
+WHERE {pair_a} AND a.subject_key COLLATE "C" < a.object_key COLLATE "C"
   AND {seen_a} AND {seen_b}{filters}
 {tail}
+"""
+_EXISTING_SQL = """
+SELECT ka.assertion_id, ka.is_active FROM knowledge_assertion ka
+WHERE {registered} AND ((ka.subject_key, ka.object_key) = ({a}, {b}) OR (ka.subject_key, ka.object_key) = ({b}, {a})) ORDER BY ka.subject_key COLLATE "C"
 """
 PAIR_INSERT_SQL = """
 INSERT INTO knowledge_assertion (assertion_id, relation_type, subject_key, subject_name, object_key, object_name, condition_json, clause_ref, source_doc_id,
@@ -90,7 +94,8 @@ async def _read(conn, keeper: Keeper, filters: Sql, tail: Sql = Sql("")) -> list
     today, view = today_kst(), keeper.who.view
     if keeper.depts != "all":
         filters += Sql(" AND (da.dept_owner = ANY($?::text[]) OR db.dept_owner = ANY($?::text[]))", (list(keeper.depts), list(keeper.depts)))
-    sql, args = render(CONFLICT_PAIRS_SQL, doc_a=_document("da"), doc_b=_document("db"), current_a=current_predicate(today, "da", "va"), current_b=current_predicate(today, "db", "vb"), task_seen=seen_sql(view, keeper.depts, today),
+    sql, args = render(CONFLICT_PAIRS_SQL, task=KIND, recheck=CONFLICT_PAIR, pair_a=pair_row_sql("a"), pair_b=pair_row_sql("b"),
+                       doc_a=_document("da"), doc_b=_document("db"), current_a=current_predicate(today, "da", "va"), current_b=current_predicate(today, "db", "vb"), task_seen=seen_sql(view, keeper.depts, today),
                        seen_a=view_sql(view, "da") + Sql(" AND ") + derivable_sql("da"), seen_b=view_sql(view, "db") + Sql(" AND ") + derivable_sql("db"),
                        filters=filters, tail=tail)
     return [{**dict(row), "pair": _pair(row)} for row in await conn.fetch(sql, *args)]
@@ -195,9 +200,12 @@ def _detail(pair: Pair, conflict_id: UUID, change: dict[str, Any]) -> dict:
 
 async def _existing(conn, sides: Sequence[Side]) -> list:
     """이 두 문서의 등록된 줄(번호 순 문서의 차례). A급이었다가 내려와 꺼져 있을 수 있음."""
-    return await conn.fetch("SELECT assertion_id, is_active FROM knowledge_assertion WHERE relation_type = 'conflictsWith' AND source_type = 'manual' AND status = 'approved'"
-                            " AND ((subject_key, object_key) = ($1, $2) OR (subject_key, object_key) = ($2, $1)) ORDER BY subject_key COLLATE \"C\" FOR UPDATE",
-                            *(side.doc_id for side in sides))
+    a, b = (side.doc_id for side in sides)
+    sql, args = render(_EXISTING_SQL, a=a, b=b, registered=registered_sql("ka"))
+    if rows := await conn.fetch(sql, *args):
+        await conn.execute(LOCK_ROWS_SQL, [row["assertion_id"] for row in rows])
+        rows = await conn.fetch(sql, *args)
+    return rows
 
 
 async def register(conn, keeper: Keeper, body: ConflictCreateRequest, *, task_id: UUID | None = None) -> UUID:

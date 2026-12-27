@@ -12,11 +12,12 @@ from contextvars import ContextVar
 from http import HTTPStatus
 
 from fastapi import FastAPI, Response
-from prometheus_client import (CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, disable_created_metrics, generate_latest, start_http_server)
-from prometheus_client.core import GaugeMetricFamily
+from prometheus_client import (CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, disable_created_metrics,
+                               generate_latest, start_http_server)
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from rag_shared.cleanse import LABELS
+from rag_shared.metric_reading import Reading
 from rag_shared.models.slots import REASONS, slots_in
 
 PATH = "/metrics"
@@ -66,7 +67,8 @@ LAST_SUCCESS = _plain(Gauge, "pipeline_last_success_timestamp_seconds")
 SEARCH_SECONDS = _plain(Histogram, "rag_search_latency_seconds", buckets=LATENCY)
 QA_SECONDS = _plain(Histogram, "rag_qa_latency_seconds", buckets=LATENCY)
 EMBED_SECONDS = _plain(Histogram, "rag_embed_latency_seconds", buckets=LATENCY)
-STAGE_SECONDS = _labelled(Histogram, "rag_ke_stage_duration_seconds", "stage", ("embed", "versions", "keyword", "vector", "hydrate", "graph", "total"), buckets=LATENCY)
+STAGE_SECONDS = _labelled(Histogram, "rag_ke_stage_duration_seconds", "stage",
+                          ("embed", "versions", "keyword", "vector", "hydrate", "graph", "total"), buckets=LATENCY)
 # 찾는 데(이전 자료도) 걸린 시간이 `search_tuning.min_ms` 를 넘은 횟수: 넘은 만큼은 걸린 시간이 가려지지 않으므로, 늘면 그 값을 다시 재야 함
 SEARCH_OVER_MIN = _plain(Counter, "rag_search_over_min_total")
 SEARCH_FALLBACKS = _labelled(Counter, "rag_search_fallback_total", "reason", ("embedding", "vector", "keyword", "law", "graph"))
@@ -103,34 +105,8 @@ _DB_COUNTS = {
 }
 
 
-class _Reading:
-    """한 번에 읽은 DB 의 수. 못 읽었거나 읽은 지 오래면 아무것도 내지 않음: 옛 값을 새것처럼 보이지 않게(값이 없는 것은 `absent()` 로 알림)."""
-
-    def __init__(self, names: Mapping[str, tuple[str, str | None]]) -> None:
-        self.names = names
-        self.forget()
-
-    def put(self, values: Mapping, fresh_s: float) -> None:
-        """방금 읽은 값(`names` 의 이름마다). 다음에 읽지 못해도 `fresh_s` 뒤에는 내지 않음."""
-        self.read = (values, time.monotonic() + fresh_s)
-
-    def forget(self) -> None:
-        self.read: tuple[Mapping, float] = ({}, 0.0)
-
-    def collect(self) -> Iterator[GaugeMetricFamily]:
-        values, fresh_until = self.read
-        if not values or time.monotonic() > fresh_until:
-            return
-        for key, (name, label) in self.names.items():
-            family = GaugeMetricFamily(name, name, labels=[label] if label else [])
-            for value, number in values[key].items() if label else (("", values[key]),):
-                if number is not None:
-                    family.add_metric([value] if label else [], number)
-            yield family
-
-
-db_counts = _Reading(_DB_COUNTS)
-unverified = _Reading({"unverified": ("rag_documents_unverified_items", None)})  # 읽는 주기가 달라 따로
+db_counts = Reading(_DB_COUNTS)
+unverified = Reading({"unverified": ("rag_documents_unverified_items", None)})  # 읽는 주기가 달라 따로
 _AUDIT = (AUDIT_EVENTS, AUDIT_FAILURES)
 PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, *_AUDIT)
 API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_OVER_MIN, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,

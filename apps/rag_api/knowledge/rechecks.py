@@ -4,14 +4,15 @@ from collections.abc import Mapping
 from typing import Any
 
 from rag_api.knowledge_engine.conflict_priority import Pair, Side, rule_on
-from rag_shared.knowledge_tasks import open_rechecks
+from rag_shared.knowledge_tasks import open_rechecks, registered_sql
 from rag_shared.policy.protection import withheld
 from rag_shared.policy_settings.document_conflicts import Priority
+from rag_shared.sql import render
 
 PRIORITY_PAIRS_SQL = """
 SELECT own.condition_json::text AS terms, o.doc_id, o.title, o.dept_owner, o.security_level, o.allowed_depts
 FROM knowledge_assertion own JOIN document o ON o.doc_id = own.object_key
-WHERE own.subject_key = $1 AND own.relation_type = 'conflictsWith' AND own.source_type = 'manual' AND own.status = 'approved'
+WHERE own.subject_key = {doc_id} AND {registered}
 """
 
 
@@ -28,7 +29,8 @@ async def ask_again(conn, before: Mapping[str, Any], after: Mapping[str, Any], d
         await open_rechecks(conn, before["doc_id"])
         return
     turned = set()
-    for row in await conn.fetch(PRIORITY_PAIRS_SQL, before["doc_id"]):
+    sql, args = render(PRIORITY_PAIRS_SQL, doc_id=before["doc_id"], registered=registered_sql("own"))
+    for row in await conn.fetch(sql, *args):
         terms = json.loads(row["terms"])
         was, now = (rule_on(Pair((_side(doc), _side(row)), priority=terms.get("priority"), priority_doc_id=terms.get("priority_doc_id")), default)
                     for doc in (before, {**before, **after}))

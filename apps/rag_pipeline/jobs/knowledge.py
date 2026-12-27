@@ -6,8 +6,9 @@
 import json
 from collections.abc import Mapping
 
-from rag_shared.knowledge_tasks import CONFLICT_PAIR, KIND, VERSION_PAIR
+from rag_shared.knowledge_tasks import CONFLICT_PAIR, KIND, VERSION_PAIR, registered_sql
 from rag_shared.policy.protection import derivable, share_readers
+from rag_shared.sql import render
 
 _TASKS_SQL = "SELECT task_id, target_type, target_id, payload_json::text AS payload FROM review_task WHERE task_type = $1 AND target_type = ANY($2::text[]) AND status = 'pending'"
 _DOCS_SQL = """
@@ -16,7 +17,7 @@ SELECT doc_id, security_level, allowed_depts, current_version_id::text AS curren
 FROM document d WHERE doc_id = ANY($1::text[])
 """
 _PAIRS_SQL = """
-SELECT assertion_id::text AS id, subject_key, object_key FROM knowledge_assertion WHERE relation_type = 'conflictsWith' AND source_type = 'manual' AND status = 'approved'
+SELECT ka.assertion_id::text AS id, ka.subject_key, ka.object_key FROM knowledge_assertion ka WHERE {registered}
 """
 _CLOSE_SQL = "UPDATE review_task SET status = 'revoked', decided_at = now() WHERE task_id = ANY($1::uuid[]) AND status = 'pending' RETURNING task_id"
 
@@ -40,5 +41,6 @@ def stale(task: Mapping, docs: Mapping[str, Mapping], pairs: Mapping[str, frozen
 async def knowledge_upkeep(conn, tally) -> None:
     tasks = await conn.fetch(_TASKS_SQL, KIND, [VERSION_PAIR, CONFLICT_PAIR])
     docs = {row["doc_id"]: row for row in await conn.fetch(_DOCS_SQL, sorted({doc for task in tasks for doc in json.loads(task["payload"])["docs"]}))}
-    pairs = {row["id"]: frozenset((row["subject_key"], row["object_key"])) for row in await conn.fetch(_PAIRS_SQL)}
+    sql, args = render(_PAIRS_SQL, registered=registered_sql("ka"))
+    pairs = {row["id"]: frozenset((row["subject_key"], row["object_key"])) for row in await conn.fetch(sql, *args)}
     tally.done = len(await conn.fetch(_CLOSE_SQL, [task["task_id"] for task in tasks if stale(task, docs, pairs)]))

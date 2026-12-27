@@ -10,27 +10,38 @@ from uuid import UUID
 
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.review_tasks import REVOKED, Decision
-from rag_shared.sql import render
+from rag_shared.sql import Sql, render
 
 KIND = "knowledge_candidate"
 VERSION_PAIR, CONFLICT_PAIR = "version_pair", "conflict_pair"
+
+
+def pair_row_sql(ka: str) -> Sql:
+    """충돌 쌍의 한 줄(거둔 것도). `ka` 는 `knowledge_assertion` 의 별칭."""
+    return Sql(f"{ka}.relation_type = 'conflictsWith' AND {ka}.source_type = 'manual'")
+
+
+def registered_sql(ka: str) -> Sql:
+    """등록되어 있는 쌍의 한 줄. A급이라 꺼져 있을 수도 있음."""
+    return pair_row_sql(ka) + Sql(f" AND {ka}.status = 'approved'")
+
+
 # 등록한 쌍의 번호는 문서 번호가 앞인(파이썬의 `min` 과 같은 차례) 줄의 번호
 REGISTERED_PAIRS_SQL = """
 SELECT CASE WHEN own.subject_key COLLATE "C" < own.object_key COLLATE "C" THEN own.assertion_id ELSE other.assertion_id END::text AS pair_id,
        own.object_key AS other_id, d.dept_owner, d.current_version_id, own.is_active AND other.is_active AS is_on
 FROM knowledge_assertion own
-JOIN knowledge_assertion other ON other.relation_type = own.relation_type AND other.subject_key = own.object_key AND other.object_key = own.subject_key
-                              AND other.source_type = 'manual' AND other.status = 'approved'
+JOIN knowledge_assertion other ON other.subject_key = own.object_key AND other.object_key = own.subject_key AND {other}
 JOIN document d ON d.doc_id = own.subject_key AND d.current_version_id IS NOT NULL AND {derivable}
 JOIN document o ON o.doc_id = own.object_key AND o.current_version_id IS NOT NULL AND {other_derivable}
-WHERE own.subject_key = {doc_id} AND own.relation_type = 'conflictsWith' AND own.source_type = 'manual' AND own.status = 'approved'
+WHERE own.subject_key = {doc_id} AND {own}
 """
-_CLOSE_SQL = """
+_CLOSE_SQL = f"""
 UPDATE review_task t SET status = $1, decided_by = $2, decision_note = $3, decided_at = now()
-WHERE t.task_type = 'knowledge_candidate' AND t.status = 'pending' AND
+WHERE t.task_type = '{KIND}' AND t.status = 'pending' AND
 """
-_OPEN_SQL = """
-INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, reason, payload_json) VALUES ('knowledge_candidate', $1, $2, $3, $4, $5::jsonb)
+_OPEN_SQL = f"""
+INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, reason, payload_json) VALUES ('{KIND}', $1, $2, $3, $4, $5::jsonb)
 ON CONFLICT (task_type, target_type, target_id) WHERE status = 'pending' DO NOTHING
 """
 
@@ -42,19 +53,19 @@ async def open_tasks(conn, target_type: str, rows: list[tuple[str, str, str, dic
 
 async def close_rechecks(conn, pair_ids: list[str], decision: Decision = REVOKED, note: str | None = None) -> None:
     """`note` 는 감사가 남지 않는 답일 때만: 감사가 있으면 까닭은 그 한 줄에."""
-    await conn.execute(_CLOSE_SQL + "t.target_type = 'conflict_pair' AND t.target_id = ANY($4::text[])", *decision, note, pair_ids)
+    await conn.execute(_CLOSE_SQL + f"t.target_type = '{CONFLICT_PAIR}' AND t.target_id = ANY($4::text[])", *decision, note, pair_ids)
 
 
 async def close_candidates_between(conn, doc_ids: list[str], decision: Decision = REVOKED, *, but: UUID | None = None) -> None:
     """두 문서 사이의 답 안 한 후보를 모두 닫음(`but` 은 지금 답하는 것)."""
-    await conn.execute(_CLOSE_SQL + "t.target_type = 'version_pair' AND t.payload_json -> 'docs' @> to_jsonb($4::text[]) AND t.task_id IS DISTINCT FROM $5",
+    await conn.execute(_CLOSE_SQL + f"t.target_type = '{VERSION_PAIR}' AND t.payload_json -> 'docs' @> to_jsonb($4::text[]) AND t.task_id IS DISTINCT FROM $5",
                        *decision, None, doc_ids, but)
 
 
 async def open_rechecks(conn, doc_id: str, *, only: Collection[str] | None = None, reason: str = "new_version") -> int:
     """이 문서가 든 등록된 쌍마다 "다시 확인"을 하나 엶. 앞의 것이 답 없이 남아 있으면 닫고 새 판으로 다시 엶: 그대로 두면 옛 판이 적힌 할 일이라 보이지 않음.
     상대가 현행이 아니거나 A급이면 열지 않음(돌아올 때 그 문서가 엶). `only` 는 이 상대들과의 쌍만."""
-    sql, args = render(REGISTERED_PAIRS_SQL, doc_id=doc_id, derivable=derivable_sql(), other_derivable=derivable_sql("o"))
+    sql, args = render(REGISTERED_PAIRS_SQL, doc_id=doc_id, own=registered_sql("own"), other=registered_sql("other"), derivable=derivable_sql(), other_derivable=derivable_sql("o"))
     found = [row for row in await conn.fetch(sql, *args) if only is None or row["other_id"] in only]
     if found:
         await close_rechecks(conn, [row["pair_id"] for row in found])
