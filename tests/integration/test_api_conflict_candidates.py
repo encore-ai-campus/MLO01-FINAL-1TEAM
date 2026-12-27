@@ -283,6 +283,16 @@ def test_a_version_that_comes_back_brings_its_unanswered_candidate():
     go(steps)
 
 
+def test_clauses_that_do_not_fit_become_the_whole_document():
+    async def steps(w):
+        await two(w)
+        path = " & ".join(f"제{n}조" for n in range(100, 140))
+        await w.owner.execute("UPDATE chunk SET section_path = $1 WHERE doc_id = 'FIN-9'", path)
+        status, pair = await w.call("admin", "POST", f"{CANDIDATES}/{await only(w)}/approve")
+        assert status == 200 and [d["clause"] for d in pair["documents"]] == ["", "제3조"]
+    go(steps)
+
+
 def test_a_line_masked_after_the_find_is_left_out():
     async def steps(w):
         await two(w)

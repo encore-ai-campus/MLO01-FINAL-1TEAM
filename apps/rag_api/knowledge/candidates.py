@@ -12,7 +12,7 @@ from rag_api.documents.service import audit_later
 from rag_api.knowledge import pairs
 from rag_api.knowledge.access import Keeper
 from rag_api.knowledge.candidate_lines import details, documents_of, summary
-from rag_api.knowledge.contracts import CandidateApproveRequest, CandidateListQuery, ConflictCreateRequest, ConflictResponse
+from rag_api.knowledge.contracts import CLAUSE_MAX, CandidateApproveRequest, CandidateListQuery, ConflictCreateRequest, ConflictResponse
 from rag_api.knowledge.tasks import decide, read_candidate, read_tasks, seen_sql, task_not_found
 from rag_api.shared.clauses import clauses_in
 from rag_shared.knowledge_tasks import VERSION_PAIR
@@ -81,9 +81,10 @@ async def approve_candidate(keeper: Keeper, task_id: UUID, body: CandidateApprov
 
 
 async def _clauses(conn, keeper: Keeper, task: dict) -> list[str]:
-    """찾은 두 줄이 든 조. 문서의 차례대로."""
+    """찾은 두 줄이 든 조. 문서의 차례대로. 칸에 안 들어가게 많으면 문서 전체(빈 글)."""
     detail, _ = await _shown(conn, keeper, task)
-    return ["·".join(dict.fromkeys(clause for match in detail.matches for clause in clauses_in(match.lines[side].section_path))) for side in (0, 1)]
+    found = ["·".join(dict.fromkeys(clause for match in detail.matches for clause in clauses_in(match.lines[side].section_path))) for side in (0, 1)]
+    return [clauses if len(clauses) <= CLAUSE_MAX else "" for clauses in found]
 
 
 async def reject_candidate(keeper: Keeper, task_id: UUID, note: str | None) -> CandidateDecisionResponse:

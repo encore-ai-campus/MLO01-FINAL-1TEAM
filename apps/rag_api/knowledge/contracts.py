@@ -10,8 +10,9 @@ from rag_api.contracts.documents_admin import OptionalReason, RequiredReason
 from rag_shared.request_limits import page_size
 from rag_shared.source_check import DOC_ID_MAX
 
+CLAUSE_MAX = 128  # knowledge_assertion.clause_ref VARCHAR(128)
 DocId = Annotated[PgText, Field(min_length=1, max_length=DOC_ID_MAX)]
-Clause = Annotated[PgText, StringConstraints(strip_whitespace=True, max_length=128)]
+Clause = Annotated[PgText, StringConstraints(strip_whitespace=True, max_length=CLAUSE_MAX)]
 PairPriority = Literal["setting", "document", "ask_owner", "each_own"]  # setting 은 회사 설정(`document_conflicts.priority`)을 따름
 PageLimit = page_size("concept_candidate_limit")  # 사전 후보 목록과 같은 회사 설정(request_limits)
 
