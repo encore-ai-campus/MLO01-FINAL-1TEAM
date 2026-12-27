@@ -7,11 +7,13 @@ import asyncpg
 import pytest
 from jobs_common import caller
 from test_api_rate_limits import isolated_db
+from test_ingest_reservation_recovery import rustfs
 from trial_store import FolderStorage
 
 from rag_pipeline.jobs import __main__ as jobs, training
 from rag_pipeline.parquet_file import read_rows
-from rag_pipeline.storage import factory
+from rag_pipeline.config import Config
+from rag_pipeline.storage import StorageContentError, factory
 from rag_shared.models import trained_with
 from rag_shared.policy_settings import DEFAULTS
 
@@ -153,3 +155,19 @@ def test_labeled_answers_outlive_the_purge_only_while_it_is_on(lab):
         await owner.execute("UPDATE system_setting SET setting_value = '{\"enabled\": false}' WHERE setting_key = 'training_data'")
         assert await call("purge_answer_runs") == (jobs.OK, 1, 0)
     lab(work)
+
+
+def test_what_was_made_once_is_never_written_over(monkeypatch, tmp_path):
+    """실제 S3 저장소."""
+    with rustfs() as (s3, bucket):
+        for name, value in {"DATABASE_URL": "x", "RAW_BUCKET": "raw", "S3_ENDPOINT_URL": s3.meta.endpoint_url, "TRAINING_STORE": f"s3://{bucket}", "AWS_DEFAULT_REGION": "us-east-1"}.items():
+            monkeypatch.setenv(name, value)
+        store, rows = factory.build_training_store(Config.from_env()), tmp_path / "rows.parquet"
+        rows.write_bytes(b"first")
+        assert store.put("training/ranking/a", rows, b"{}") == f"s3://{bucket}/training/ranking/a"
+        rows.write_bytes(b"second")
+        with pytest.raises(StorageContentError):
+            store.put("training/ranking/a", rows, b"{}")
+        assert s3.get_object(Bucket=bucket, Key="training/ranking/a/rows.parquet")["Body"].read() == b"first"
+        assert [v["Key"].rpartition("/")[2] for v in s3.list_object_versions(Bucket=bucket)["Versions"]] == ["manifest.json", "rows.parquet"]
+        store.close()
