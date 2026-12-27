@@ -65,9 +65,9 @@ async def _converted(original: Original, limits: Limits, trace_id: str | None) -
         raise JobError("TEMP:CONVERT_START") from None
 
 
-def version_warnings(converted: tuple[str, ...] | None, masked: str, salaries: int) -> tuple[str, ...]:
-    """판에 남길 경고: 변환 경고, 가린 본문에 남은 번호, 급여로 보고 가리거나 둔 것. 바꾸지 않은 글이면 급여의 것만."""
-    salary = salary_notices(masked, salaries)
+def version_warnings(converted: tuple[str, ...] | None, title: str, masked: str, salaries: int) -> tuple[str, ...]:
+    """판에 남길 경고: 변환 경고, 가린 본문에 남은 번호, 급여로 보고 가렸거나 급여로 보이는데 남은 것. 바꾸지 않은 글이면 급여의 것만."""
+    salary = salary_notices(title, masked, salaries)
     if converted is None:
         return salary
     left = Notices()

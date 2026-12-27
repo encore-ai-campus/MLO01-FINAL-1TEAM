@@ -8,12 +8,12 @@ PAY = "---\ndoc_id: {0}\n---\n| 성명 | 연봉 |\n|---|---|\n| 홍길동 | {1} 
 
 
 def test_only_numbers_of_versions_that_still_show_pay_are_told(with_pool, test_dsn, monkeypatch, capsys):
-    bodies = {("T-SAL-1", "v1.0"): "52,000,000", ("T-SAL-1", "v1.1"): "[급여]", ("T-SAL-2", "v1.0"): "41,000,000"}
+    bodies = {("T-SAL-1", "v1.0"): "52,000,000", ("T-SAL-1", "v1.1"): "[급여]", ("T-SAL-2", "v1.0"): "41,000,000", ("T-SAL-3", "v1.0"): "오천이백"}
 
     async def fill(pool):
-        for doc_id in ("T-SAL-1", "T-SAL-2"):
+        for doc_id in ("T-SAL-1", "T-SAL-2", "T-SAL-3"):
             await pool.execute("INSERT INTO document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts)"
-                               " VALUES ($1, '급여 대장', 'official_policy', 'HR', 'B', ARRAY['HR'])", doc_id)
+                               " VALUES ($1, '명단', 'official_policy', 'HR', 'B', ARRAY['HR'])", doc_id)
         for (doc_id, version), pay in bodies.items():
             vid = await pool.fetchval("INSERT INTO document_version (version_id, doc_id, doc_version, raw_markdown, content_hash, version_status)"
                                       " VALUES ($1, $2, $3, $4, $5, 'archived') RETURNING version_id",
@@ -32,5 +32,5 @@ def test_only_numbers_of_versions_that_still_show_pay_are_told(with_pool, test_d
         with_pool(clean)
     out = capsys.readouterr().out
     told = [line for line in out.splitlines() if line.startswith("T-SAL")]
-    assert told == ["T-SAL-1 v1.0 지난 판이나 대기 판", "T-SAL-2 v1.0 현행"]
-    assert "홍길동" not in out and "000" not in out
+    assert told == ["T-SAL-1 v1.0 지난 판이나 대기 판 급여가 남음", "T-SAL-2 v1.0 현행 급여가 남음", "T-SAL-3 v1.0 현행 확인 필요"]
+    assert "홍길동" not in out and "000" not in out and "오천" not in out

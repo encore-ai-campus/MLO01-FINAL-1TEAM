@@ -33,7 +33,7 @@ class JobView(BaseModel):
     errors: list[str] = Field(description=ERRORS_TEXT)
     warnings: list[str] = Field(description="접수 때의 경고와, 문서를 글로 바꾼 판이면 변환 경고"
                                 "(`WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`). `WARN:SALARY_HIDDEN:{개수}` 는 특정 사람의 급여로 보고 가린 자리의 수, "
-                                "`WARN:SALARY_TABLE_LEFT:{개수}` 는 급여가 있지만 기준표로 보고 가리지 않은 표의 수(이름과 급여가 함께 있는지 확인), "
+                                "`WARN:SALARY_TABLE_LEFT:{개수}` 는 가린 뒤에도 급여로 보이는 금액이 남은 절의 수(특정 사람의 급여인지 확인). 둘 가운데 하나라도 있으면 올린 사람이 누구든 검수 대기가 됨. "
                                 "`WARN:REPLACES_TAKEN` 은 양식을 다른 사규가 먼저 대신해 이어지지 않았음. 없으면 빈 배열입니다.")
     accepted_at: str
     finished_at: str | None

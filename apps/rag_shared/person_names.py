@@ -17,6 +17,8 @@ _TITLED_NAME = re.compile(rf"(?:{TITLES})(?=\s+({_SURNAME}[가-힣]{{1,2}})(?:[�
 # shortcut: 이 밖의 말("과장 기본 연봉")은 이름으로 보아 기준표 문장도 가림(연봉이 남는 쪽보다 더 가리는 쪽), 탐지 모델로 바꿀 때 함께 풂
 _PHRASE = re.compile(rf"[^{SURNAMES}].*[의해한는된할]")  # 직함 앞의 꾸미는 말: `회사의 사원` · `부여해 팀장`
 AFTER_TITLE = NOT_NAMES | frozenset("이상 이하 이내 이외 이후 제외 전원 임금 성과급 지급 인상 한도 구간 기간 연간 기준표".split())
+_NAME_AFTER_ROLE = re.compile(rf"(?:성명|성함|이름|근로자|직원|사원|피고용인)[\s*_]*[:：]?[\s*_]*({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `근로자 홍길동(이하 “을”)`
+_HONORIFIC = re.compile(r"(?<![가-힣])[가-힣]{2,4}\s?(?:씨|님|귀하)(?:(?![가-힣])|(?=[의은는이가을를께도와과에]))")
 _LABELLED_NAME = re.compile(rf"(?:성명|성함|이름)[\s*_]*[:：][\s*_]*({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `성명: 홍길동`
 
 # --- 표의 칸 ---
@@ -72,9 +74,26 @@ def is_labelled_with_a_name(text: str) -> bool:
     return any(is_name(m[1], m[1]) for m in _LABELLED_NAME.finditer(text))
 
 
+def introduces_a_person(line: str) -> bool:
+    """표 앞의 글이 그 표의 사람을 밝히는지: `성명: 홍길동` · `근로자 홍길동(이하 “을”)`."""
+    return any(is_clear_name(m[1], m[1]) and _without_particle(m[1]) not in AFTER_TITLE for m in _NAME_AFTER_ROLE.finditer(line))
+
+
+def is_about_a_person(sentence: str) -> bool:
+    """틀림없는 이름 + 직함, `이름 씨 · 님 · 귀하`, `근로자 이름`. 결재선의 `기획 실장` 은 아님."""
+    named = (*(m[1] for m in _NAMED_TITLE.finditer(sentence)), *(m[1] for m in _TITLED_NAME.finditer(sentence)))
+    if introduces_a_person(sentence) or _HONORIFIC.search(sentence) is not None:
+        return True
+    return any(is_clear_name(name, name) and _without_particle(name) not in AFTER_TITLE for name in named)
+
+
+def _without_particle(word: str) -> str:
+    return re.sub("[의은는이가을를도와과]$", "", word)
+
+
 def _has_titled_name(unit: str) -> bool:
     """직함 + 이름. `이상은` 처럼 말 + 조사로도 읽히면 이름으로 보지 않음."""
-    return any(AFTER_TITLE.isdisjoint((m[1], re.sub("[의은는이가을를도와과]$", "", m[1]))) for m in _TITLED_NAME.finditer(unit))
+    return any(AFTER_TITLE.isdisjoint((m[1], _without_particle(m[1]))) for m in _TITLED_NAME.finditer(unit))
 
 
 def names_a_person(unit: str) -> bool:

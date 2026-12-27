@@ -6,7 +6,7 @@
 -- 3. CHECK constraints for three setting keys: original_reconcile, auto_classify, builder_limits. Same judgement as the models in
 --    rag_shared/policy_settings; test_system_setting_checks.py compares both on generated values. Every item is required.
 -- 4. document_version.convert_warnings also takes WARN:SALARY_HIDDEN:<count> (figures hidden as the pay of one person) and
---    WARN:SALARY_TABLE_LEFT:<count> (tables with pay that name nobody). The other forms stay as in 20261226_01. The form is the one in
+--    WARN:SALARY_TABLE_LEFT:<count> (sections that still show figures that look like pay). The other forms stay as in 20261226_01. The form is the one in
 --    rag_pipeline/convert/errors.py; test_upload_format_checks.py compares both. A worker of this release that runs before this increment
 --    fails the documents that need such a warning.
 -- No table, column, row or grant on a table changes. The three check functions may be run by rag_app only.
