@@ -8,6 +8,8 @@ from readers import default_reader
 from test_api_documents_admin import _ctx
 
 from rag_api.knowledge.answers import waiting
+from rag_api.knowledge_engine import term_stats
+from rag_api.knowledge_engine.pg_backend import PgKeywordIndex
 from rag_shared.knowledge_tasks import replace_tasks
 from rag_shared.policy_settings import DEFAULTS
 
@@ -229,6 +231,26 @@ def test_the_mission_finds_documents_after_the_focus_terms_and_within_the_limit(
         assert (await w.call("admin", "PATCH", path, {"mission_profile": "점심 식대"}))[0] == 200 and len(await recommended(w)) == 1
         assert (await w.call("admin", "PATCH", path, {"is_active": False}))[0] == 200 and await recommended(w) == []
         assert (await w.call("admin", "PATCH", path, {"is_active": True}))[0] == 200 and len(await recommended(w)) == 1
+    go(steps)
+
+
+def test_a_common_word_is_not_enough_to_recommend():
+    """상관없는 목적이면 0건: 흔한 낱말만 같은 문서는 뺌. 하한은 회사가 정함(1 이면 모든 낱말)."""
+    async def steps(w):
+        for n, about in enumerate(("출장 여비", "연차 휴가", "법인 카드", "회의실 예약")):
+            await w.publish(f"CX-{n}", dept="CX", allowed=["CX"], body=f"## 제1조 (운영)\n{about} 운영 방안을 정한다.\n")
+        await term_stats.refresh(PgKeywordIndex(w.app.state.pool))
+        await add(w, mission_profile="사내 어린이집 설립과 운영 방안")
+        assert await recommended(w) == []
+
+        async def found(mission, **policy) -> list[str]:
+            w.set(ontology_policy=DEFAULTS["ontology_policy"].model_copy(update=policy))
+            assert (await w.call("admin", "PATCH", f"{DEPARTMENTS}/TF_AI_SEC", {"mission_profile": mission}))[0] == 200
+            return [target.split()[0] for target, *_ in await recommended(w)]
+        assert await found("법인 카드 운영 방안 점검") == ["CX-2"]
+        assert await found("법인 카드 운영 방안 점검표", recommend_overlap_min=1.0) == []
+        assert await found("법인 카드 운영", recommend_overlap_min=1.0) == ["CX-2"]
+        assert sorted(await found("어린이집 운영 방안", recommend_overlap_min=0.01)) == ["CX-0", "CX-1", "CX-2", "CX-3"]
     go(steps)
 
 

@@ -18,6 +18,7 @@ from rag_api.shared.column_update import changed
 from rag_shared.concept_input import invalid
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import view_sql
+from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.source_check import COMMON_DEPT, WHOLE
 from rag_shared.sql import Sql, render
 
@@ -43,7 +44,7 @@ _RECOMMENDED_BY = {"mission_profile", "focus_concept_ids", "is_active"}
 
 class DeptSettings(NamedTuple):
     active_pack: str
-    recommend_max: int  # `ontology_policy.recommend_documents_max`
+    ontology: OntologyPolicy  # 추천의 수와 하한
     hold_dept: str  # `auto_classify.hold_dept`: 옮겨 오다 보류한 문서를 두는 부서
 
 
@@ -104,7 +105,7 @@ async def create_department(keeper: Keeper, body: DepartmentCreateRequest, setti
         except asyncpg.UniqueViolationError:
             raise _conflict("DEPT_EXISTS", "이미 있는 부서 코드입니다(끈 부서 포함).") from None
         await keeper.record(conn, "dept_update", {"dept_code": body.dept_code, "op": "create", "before": None, "after": sent})
-        await recommend(conn, body.dept_code, settings.recommend_max)
+        await recommend(conn, body.dept_code, settings.ontology)
         made = await _response(conn, keeper, settings, body.dept_code)
     return made.model_copy(update={"warnings": warnings})
 
@@ -137,6 +138,6 @@ async def update_department(keeper: Keeper, dept_code: str, body: DepartmentUpda
         _check_closable(dept_code, settings)
     async with keeper.writing() as conn:
         if await _apply(conn, keeper, dept_code, sent) & _RECOMMENDED_BY:
-            await recommend(conn, dept_code, settings.recommend_max)
+            await recommend(conn, dept_code, settings.ontology)
         made = await _response(conn, keeper, settings, dept_code)
     return made.model_copy(update={"warnings": warnings})

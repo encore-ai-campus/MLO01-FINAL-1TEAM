@@ -18,7 +18,7 @@ DEPARTMENTS = "/departments"
 
 
 def dept_settings(request: Request) -> DeptSettings:
-    return DeptSettings(pin_settings_snapshot(request).active_pack, request_policy(request, "ontology_policy").recommend_documents_max, request_policy(request, "auto_classify").hold_dept)
+    return DeptSettings(pin_settings_snapshot(request).active_pack, request_policy(request, "ontology_policy"), request_policy(request, "auto_classify").hold_dept)
 
 
 DeptKeeper = Annotated[Keeper, Depends(keeper_for("manage_departments"))]
