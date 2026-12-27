@@ -54,8 +54,10 @@ class InlineModel(PolicyModel):
 
     @model_validator(mode="after")
     def _bounded(self):
-        if not (self.weights or self.trees) or self.weights and len(self.weights) != len(self.features):
-            raise ValueError("weights must match features, or trees must be given")
+        if not (self.weights or self.trees):
+            raise ValueError("weights or trees must be given")
+        if self.weights and len(self.weights) != len(self.features):
+            raise ValueError("weights must match features")
         if sum(map(len, self.trees)) > MAX_NODES:
             raise ValueError("too many nodes")
         for tree in self.trees:
@@ -66,9 +68,11 @@ class InlineModel(PolicyModel):
 def _check_tree(tree: Tree, features: int) -> None:
     if not tree:
         raise ValueError("a tree must not be empty")
-    for at, node in enumerate(tree):
-        if len(node) == 4 and not (node[0] < features and at < node[2] < len(tree) and at < node[3] < len(tree)):
-            raise ValueError("a node must point to a known feature and to later nodes")
+    splits = [(at, *node) for at, node in enumerate(tree) if len(node) == 4]
+    if any(feature >= features for _, feature, *_ in splits):
+        raise ValueError("a node must use a known feature")
+    if any(not at < child < len(tree) for at, _, _, *children in splits for child in children):
+        raise ValueError("a node must point to later nodes")
 
 
 def parse(text: str) -> InlineModel:

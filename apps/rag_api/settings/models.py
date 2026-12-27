@@ -31,7 +31,7 @@ async def follow(state, conn) -> None:
     for slot, ref in _wanted(state.settings_snapshot):
         before = held.get((slot, ref))
         after = now[slot, ref] = before if before and before.model else await _read(conn, slot, ref)
-        if after.reason and (before is None or before.reason != after.reason):
+        if after.reason and after.reason != (before and before.reason):
             log.warning("모델을 쓰지 못함: %s 판 %d(%s)", slot, ref.version, after.reason, extra={"event": "model.unusable", "key": setting_key(slot), "version": ref.version, "code": after.reason})
     wanted = set(_wanted(state.settings_snapshot))  # 읽는 사이 더 새 설정이 적용됐으면 그쪽이 읽은 것을 지우지 않음
     good = {key: h for key, h in getattr(state, "models", {}).items() if h.model}
