@@ -1,0 +1,167 @@
+"""지난 해까지의 감사 · 신고 추이를 달마다의 표(CSV)로(부를 때만, 계정 `rag_batch`). 떼어 낸 분기는 DB 에 되살리지 않고 장기 감사 공간의 파일에서 읽음(14차 45줄).
+
+수만 냄: 누가 무엇을 봤는지가 든 파일은 감사 조회이고, 서버 명령은 누가 불렀는지 몰라 그것을 감사에 남길 수 없음(14차 7번).
+보고서의 칸은 원문에 없어 우리가 정함. 한 분기라도 읽지 못하면 만들지 않음: 빠진 달이 "없었음"으로 읽힘.
+"""
+import asyncio
+import csv
+import json
+import os
+import tempfile
+from argparse import ArgumentParser
+from collections import defaultdict
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+from rag_pipeline.jobs import JobConfigError, check_or_config_error, job_config
+from rag_pipeline.jobs.archive import AUDIT, FEEDBACK, FOLDERS, Record, saved_record
+from rag_pipeline.jobs.quarters import Quarter, quarter_at, read_batches, read_quarters, stray_rows
+from rag_pipeline.parquet_file import file_sha256, read_rows
+from rag_pipeline.storage import AuditArchive, build_audit_archive
+from rag_shared.audit import DENIAL_REASONS, RETENTION_TABLES
+from rag_shared.current_version import KST, kst_date_range, today_kst
+from rag_shared.source_check import SECURITY_LEVELS
+
+COLUMNS = ("month", "source", "kind", "detail", "count", "people")
+OTHER = "other"  # 정해 둔 말이 아닌 값: 글이 보고서에 나가지 않게
+
+
+def arguments(parser: ArgumentParser) -> None:
+    parser.add_argument("--from", dest="start", type=date.fromisoformat, required=True, help="첫날 YYYY-MM-DD(한국 날짜)")
+    parser.add_argument("--to", dest="end", type=date.fromisoformat, required=True, help="마지막 날(든 채로)")
+    parser.add_argument("--out", type=Path, required=True, help="만들 CSV. 있으면 덮어쓰지 않음")
+
+
+def _known(value: object, words: Iterable[str]) -> str:
+    return value if isinstance(value, str) and value in words else OTHER
+
+
+def _audit_line(row: Mapping[str, Any]) -> tuple[str, str, object]:
+    """(종류, 더 나눈 것, 한 사람)."""
+    detail = json.loads(row["detail_json"] or "{}")
+    if row["action"] == "acl_denied":
+        return row["action"], _known(detail.get("reason"), DENIAL_REASONS), row["actor_user_id"]
+    if row["action"] == "doc_view":
+        return row["action"], _known(detail.get("security_level"), SECURITY_LEVELS), row["actor_user_id"]
+    return row["action"], "", row["actor_user_id"]
+
+
+def _feedback_line(row: Mapping[str, Any]) -> tuple[str, str, object]:
+    return row["feedback_type"], row["review_status"], row["user_id"]
+
+
+LINES = {AUDIT: _audit_line, FEEDBACK: _feedback_line}
+
+
+@dataclass
+class Counts:
+    """DB 의 줄과 파일의 줄을 같은 셈으로."""
+    start: datetime
+    end: datetime
+    rows: dict[tuple[str, str, str, str], int] = field(default_factory=lambda: defaultdict(int))
+    people: dict[tuple[str, str, str, str], set] = field(default_factory=lambda: defaultdict(set))
+
+    def add(self, table: str, rows: Iterable[Mapping[str, Any]]) -> None:
+        for row in rows:
+            if self.start <= row["created_at"] < self.end:
+                kind, detail, person = LINES[table](row)
+                key = (f"{row['created_at'].astimezone(KST):%Y-%m}", FOLDERS[table], kind, detail)
+                self.rows[key] += 1
+                if person is not None:  # 퇴사자 폐기로 비운 것과 비로그인은 세지 않음
+                    self.people[key].add(str(person))
+
+    def lines(self) -> list[tuple]:
+        return [(*key, count, len(self.people[key])) for key, count in sorted(self.rows.items())]
+
+
+@dataclass(frozen=True)
+class Sources:
+    """기간의 분기마다 읽을 곳: DB 에 붙어 있는 것과, 떼어 낸 것."""
+    attached: list[Quarter]
+    moved: list[tuple[Quarter, Record]]
+
+
+def _quarters_of(table: str, start: datetime, end: datetime) -> list[Quarter]:
+    found, at = [], start
+    while at < end:
+        found.append(quarter_at(table, at))
+        at = found[-1].hi
+    return found
+
+
+async def _sources(conn, start: datetime, end: datetime) -> Sources:
+    attached, moved, missing = [], [], []
+    for table in RETENTION_TABLES:
+        if rows := await stray_rows(conn, table, end, since=start):
+            raise JobConfigError(f"그 기간의 {rows}줄이 제 분기가 아니라 {table}_default 에 있습니다. DBA 가 옮긴 뒤 다시 부릅니다")
+        here = {quarter.name for quarter in await read_quarters(conn, table)}
+        for quarter in _quarters_of(table, start, end):
+            if quarter.name in here:
+                attached.append(quarter)
+            elif (record := await saved_record(conn, quarter)) and record.row_count_verified and record.detached_at:
+                moved.append((quarter, record))
+            else:
+                missing.append(quarter.partition)
+    if missing:
+        raise JobConfigError(f"DB 에도 장기 보관에도 없는 분기가 있습니다: {', '.join(missing)}. 기록을 시작한 날 뒤로 --from 을 옮기거나 DBA 에게 물어 주세요")
+    return Sources(attached, moved)
+
+
+async def _read_moved(archive: AuditArchive, quarter: Quarter, record: Record, counts: Counts) -> None:
+    with tempfile.TemporaryDirectory(prefix="rag-report-") as folder:  # 0700, 실패해도 지움. 한 번에 파일 하나만
+        path = Path(folder) / "quarter.parquet"
+        await asyncio.to_thread(archive.fetch, record.ref, path, quarter.hi)
+        if await asyncio.to_thread(file_sha256, path) != record.file_sha256:
+            raise JobConfigError(f"장기 보관의 {quarter.partition} 파일이 확인 기록과 다릅니다")
+        for rows in read_rows(path):
+            await asyncio.to_thread(counts.add, quarter.table, rows)
+
+
+async def _count_attached(conn, counts: Counts) -> Sources:
+    """한 시점의 DB: 읽는 동안 떼어지는 분기도 이 시점의 것으로."""
+    async with conn.transaction(isolation="repeatable_read", readonly=True):
+        sources = await _sources(conn, counts.start, counts.end)
+        for quarter in sources.attached:
+            async for rows in read_batches(conn, quarter):
+                counts.add(quarter.table, rows)
+    return sources
+
+
+async def _count_moved(sources: Sources, counts: Counts) -> None:
+    if not sources.moved:
+        return
+    if (archive := build_audit_archive(job_config())) is None:
+        raise JobConfigError("떼어 낸 분기를 읽어야 하는데 AUDIT_ARCHIVE_STORE 가 없습니다")
+    try:
+        await check_or_config_error(archive)
+        for quarter, record in sources.moved:
+            await _read_moved(archive, quarter, record, counts)
+    finally:
+        archive.close()
+
+
+def _write(out: Path, lines: list[tuple]) -> None:
+    """다 쓴 뒤에만 제 이름이 됨. 이 계정만 읽음."""
+    draft = out.with_name(f".{out.name}.part")
+    try:
+        with open(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8", newline="") as file:
+            csv.writer(file).writerows([COLUMNS, *lines])
+        os.link(draft, out)  # 그사이 생긴 파일도 덮어쓰지 않음
+    finally:
+        draft.unlink(missing_ok=True)
+
+
+async def audit_report(conn, tally, start: date, end: date, out: Path) -> None:
+    if not start <= end <= today_kst():
+        raise JobConfigError("--from 은 --to 보다 늦을 수 없고, --to 는 오늘까지입니다")
+    if out.exists() or not out.parent.is_dir():
+        raise JobConfigError("--out 의 폴더가 없거나 같은 이름의 파일이 이미 있습니다")
+    counts = Counts(*kst_date_range(start, end))
+    await _count_moved(await _count_attached(conn, counts), counts)
+    lines = counts.lines()
+    await asyncio.to_thread(_write, out, lines)
+    tally.done = len(lines)
+    tally.more["rows"] = sum(counts.rows.values())
