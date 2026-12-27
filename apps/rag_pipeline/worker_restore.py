@@ -6,7 +6,7 @@ from rag_pipeline.chunk_history import (demote_version_chunks, promote_version_c
                                         retag_current_version_chunks)
 from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks
 from rag_pipeline.index_dictionary import lock_dictionary
-from rag_pipeline.publish import ChunkOwner, insert_chunks, point_to_version
+from rag_pipeline.publish import ChunkOwner, insert_chunks, link_replaced, point_to_version
 from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.storage import (
     StorageAddressError,
@@ -102,6 +102,7 @@ async def finish_approve(worker, conn, job, request: RestoreRequest, doc, target
     await conn.execute("UPDATE document_version SET version_status = 'active' WHERE version_id = $1", vid)
     updated_doc = {**doc, "title": head["title"], "knowledge_pack": head["knowledge_pack"]}
     await point_to_version(conn, vid, head, target["sync_quarter"])
+    await link_replaced(conn, head, job.trace_id)
     await promote_version_chunks(conn, job.doc_id, vid, head, updated_doc)
     await worker._edges(conn, head, vid, updated_doc)
     await close_task(conn, DocTask("doc_classify", job.doc_id, vid), Decision("approved", request.requested_by))

@@ -147,16 +147,16 @@ def plan_embeddings(chunks: Iterable[Chunk], prev: Mapping[str, Sequence[float]]
 
 def process_document(source: Source, prev: Previous | None, *, departments: Mapping[str, bool], tok: Tokenizer,
                      mask: bool = True, pii_types: Iterable[str] = DEFAULT_PII_TYPES, is_deleted: bool = False,
-                     path_doc_id_before: str | None = None, max_tokens: int = EMBED_MAX_TOKENS) -> Processed:
+                     path_doc_id_before: str | None = None, max_tokens: int = EMBED_MAX_TOKENS, is_relinked: bool = False) -> Processed:
     """B.1~B.5 를 잇습니다. 새 문서·버전 올림이면 청크와 임베딩 계획까지, 그 밖의 분기는 분기만 돌려줍니다.
-    같은 내용이라도 가리는 규칙이 늘었으면 새 판입니다.
+    같은 내용이라도 가리는 규칙이 늘었거나 머리말에 없는 연결이 달라졌으면(`is_relinked`) 새 판입니다.
     `mask` 는 사내 문서·사규 빌더 경로에서만 참(데이터 팩·법령은 마스킹하지 않음, 경계 계약 5.5)."""
     meta = dict(source.meta)
     errors, warnings = ([], []) if is_deleted or not source.has_header else validate_source(meta, departments=departments)
     digest = content_hash(meta, source.body) if source.has_header and not errors else None  # 정제·마스킹 전 본문(5.2)
     branch = decide_branch(source, prev, errors=errors, is_deleted=is_deleted, path_doc_id_before=path_doc_id_before,
                            digest=digest)
-    if branch.kind == "skip" and not is_deleted and mask and _hides_more(prev, source.body, pii_types):
+    if branch.kind == "skip" and not is_deleted and (is_relinked or (mask and _hides_more(prev, source.body, pii_types))):
         branch = Branch("version_up")
     if branch.kind not in ("new_doc", "version_up"):
         return Processed(branch, meta, digest, warnings=tuple(warnings))

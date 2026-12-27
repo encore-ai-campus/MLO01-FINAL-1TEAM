@@ -26,6 +26,7 @@ import asyncpg
 import openai
 
 from rag_pipeline.age_sync import AgeGraphSync
+from rag_pipeline.builder_upload import BUILDER, take_replaces
 from rag_pipeline.chunk_history import demote_version_chunks, watch_noncurrent_chunks
 from rag_pipeline.config import (
     Config,
@@ -36,12 +37,12 @@ from rag_pipeline.config import (
 from rag_pipeline.convert_step import ConvertTurn, convert_original, with_pii_left
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
-from rag_pipeline.document_state import State, finished_versions, latest_body, read_state, reusable_embeddings
+from rag_pipeline.document_state import State, finished_versions, latest_version, read_state, reusable_embeddings
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
 from rag_pipeline.job_setting import SETTING_INVALID, JobError, job_policy
 from rag_pipeline.original import Original, unpack
-from rag_pipeline.publish import (MANUAL, ChunkOwner, NewVersion, Review, insert_chunks, insert_document, insert_version,
-                                  point_to_version, version_head)
+from rag_pipeline.publish import (MANUAL, PIPELINE, ChunkOwner, NewVersion, Review, insert_chunks, insert_document, insert_version,
+                                  link_replaced, point_to_version, version_head)
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, LOCK_SESSION, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_pipeline.embedding_slots import batches, embedding_slot, load_embedder
@@ -68,12 +69,13 @@ from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
-from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
+from rag_shared.processing import Branch, Processed, Source, process_document, read_source
 from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
 from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.upload_formats import MARKDOWN
+from rag_shared.version_header import REPLACES_KEY
 
 log = logging.getLogger(__name__)
 
@@ -96,7 +98,7 @@ FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 
 JOB_SQL = """
 SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by, i.created_at AS accepted_at,
-       coalesce(i.requires_review, FALSE) AS requires_review, i.source_format,
+       coalesce(i.requires_review, FALSE) AS requires_review, i.source_format, i.source_type,
        j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
@@ -121,6 +123,7 @@ class Claimed:
     target_version_id: uuid.UUID | None = None
     restore_payload: str | None = None
     requires_review: bool = False
+    from_builder: bool = False  # 사규 빌더의 발행
     source_format: str = MARKDOWN  # 접수 기록이 없는 작업(되돌리기 등)은 바꿀 것이 없음
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
     convert_warnings: tuple[str, ...] = ()  # 바꾼 뒤에 채움. 판에 남김
@@ -220,7 +223,7 @@ class Worker:
                                        r["object_version_id"], r["file_hash"], r["uploaded_by"],
                                        job_type=r["job_type"], doc_id=r["doc_id"], target_version_id=r["target_version_id"],
                                        restore_payload=r["restore_payload"],
-                                       requires_review=bool(r["requires_review"]), source_format=r["source_format"] or MARKDOWN,
+                                       requires_review=bool(r["requires_review"]), from_builder=r["source_type"] == BUILDER, source_format=r["source_format"] or MARKDOWN,
                                        accepted_at=r["accepted_at"],
                                        accepted_scope=None if r["accepted_security_level"] is None else {
                                            "security_level": r["accepted_security_level"],
@@ -311,7 +314,7 @@ class Worker:
             raise JobError("OPS:INTAKE_MISSING")
         original, order = await self._read(conn, job)
         text, converted = await convert_original(self, conn, job, original)
-        source = read_source(text)
+        source, replaces = take_replaces(read_source(text)) if job.from_builder else (read_source(text), None)
         doc_id = source.meta.get("doc_id") if source.has_header else None
         if doc_id is not None and doc_id != job.lineage:  # 계보 키는 문서 ID(단건 업로드). 머리말이 다른 ID 면 받지 않음
             raise JobError("DATA:DOC_ID_CHANGED")
@@ -320,11 +323,13 @@ class Worker:
         plan_retries = PLAN_RETRIES if self.plan_retries is None else self.plan_retries
         for _ in range(plan_retries):
             state, prev, doc = await read_state(conn, job.lineage)
+            head = {}
             if prev is not None:
-                prev = Previous(prev.latest_content_hash, prev.classification_method, prev.used_versions,
-                                embeddings=await reusable_embeddings(conn, state.current_version_id),
-                                latest_body=await latest_body(conn, job.lineage))
-            p = process_document(source, prev, departments=departments, tok=self.tok, max_tokens=self.embed_max_tokens)
+                head, body = await latest_version(conn, job.lineage)
+                prev = replace(prev, embeddings=await reusable_embeddings(conn, state.current_version_id), latest_body=body)
+            p = process_document(source, prev, departments=departments, tok=self.tok, max_tokens=self.embed_max_tokens,
+                                 is_relinked=replaces is not None and replaces != head.get(REPLACES_KEY))
+            p = replace(p, meta={**p.meta, REPLACES_KEY: replaces})
             kind = p.branch.kind
             if kind == "failed":
                 return "failed", " ".join(p.branch.errors), None
@@ -470,7 +475,8 @@ class Worker:
         access = {"security_level": security_level(meta), "allowed_depts": meta["allowed_depts"]} if is_auto_classify else doc
         head = version_head(meta, access, start, review)
         await insert_version(conn, NewVersion(vid, p.doc_version, p.content_hash, head, p.body, this_quarter, job.intake_id, job.uploaded_by,
-                                              sum(p.pii_counts.values()), job.source_format, job.convert_warnings), pending=pending)
+                                              sum(p.pii_counts.values()), job.source_format, job.convert_warnings,
+                                              BUILDER if job.from_builder else PIPELINE), pending=pending)
         await insert_chunks(conn, ChunkOwner(doc_id, vid, head, head, pending), p.chunks,
                             [p.reuse.get(c.chunk_id) or vectors[c.embed_text] for c in p.chunks])
         if pending:
@@ -482,6 +488,7 @@ class Worker:
             return
         await refresh_flags(conn, doc_id)
         await point_to_version(conn, vid, head, this_quarter)
+        await link_replaced(conn, head, job.trace_id)
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
         job.published = True

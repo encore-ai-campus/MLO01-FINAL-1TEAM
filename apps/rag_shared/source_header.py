@@ -8,7 +8,7 @@ from typing import Any
 from rag_shared.cleanse import reason_pii
 from rag_shared.errors import ApiError
 from rag_shared.source_check import ID_PREFIX
-from rag_shared.version_header import FRONTMATTER, INT_TEXT, body_of, own_header, parse_source
+from rag_shared.version_header import FRONTMATTER, INT_TEXT, REPLACES_KEY, body_of, own_header, parse_source
 
 # 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
 FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
@@ -96,6 +96,12 @@ def header_pii(meta: dict[str, Any], kinds) -> tuple[list[str], list[str]]:
         block += [f"DATA:PII_IN_HEADER:{key}:{k}" for k in b]
         warn += [f"WARN:PII_IN_HEADER:{key}:{k}" for k in w]
     return block, warn
+
+
+def write_replaces(text: str, doc_id: str) -> str:
+    """검사를 마친 글의 머리말 끝에 대신할 양식을 적음."""
+    m = FRONTMATTER.match(text)
+    return f"{text[:m.end(1)]}\n{_line(REPLACES_KEY, doc_id)}{text[m.end(1):]}"
 
 
 def render_upload(document: Mapping[str, Any], raw: str, *, effective_from: date, effective_to: date | None) -> str:

@@ -68,6 +68,11 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
         "doc_id": {"type": "string", "description": "mode=new_version 이면 필수(고른 문서). 머리말 없는 새 문서에서 비우면 서버가 매김"},
         "reason": {"type": "string", "description": f"올리는 까닭. 앞 200자만 업로드 기록에. {_PII_BLOCK_TEXT} "
                                                    f"모양이면 400, {_PII_MASK_TEXT} 모양은 가리고 경고"},
+        "via": {"type": "string", "enum": ["upload", "builder"], "default": "upload", "description": "사규 빌더의 발행이면 builder. 아래 세 칸은 그때만(아니면 422)"},
+        "figures_confirmed": {"type": "string", "enum": ["true"], "description": "핵심 수치를 확인했음. via=builder 면 필수"},
+        "source_doc_ids": {"type": "array", "items": _TEXT, "description": "근거로 고른 문서 ID 모두. via=builder 면 필수이고, 법령만 썼으면 빈 글자. "
+                                                                          "여러 번 또는 쉼표로 이음. 개수는 설정 `builder_limits.sources_max_items` 까지"},
+        "replaces_doc_id": {"type": "string", "description": "이 사규가 대신할 표준 양식 하나. 게시할 때 그 양식에 연결을 남김"},
         "effective_to": {"type": "string", "format": "date", "description": "효력 종료일. 머리말이 있는 파일에도 넣을 수 있음"},
         # 아래는 파일에 머리말이 없을 때만(있는데 보내면 422). 뜻 · 허용 값은 경계 계약 5.4
         "title": _TEXT, "doc_type": {"type": "string", "enum": list(ID_PREFIX)},
@@ -83,8 +88,8 @@ UPLOAD_RESPONSES = error_responses({
     401: None,
     403: "ROLE_REQUIRED: 워크플로우 정책상 허용되지 않은 역할·업로드 방식·문서 유형·보안 등급·소관 부서 · "
          + ACCOUNT_403,
-    404: "NOT_FOUND: mode=new_version 인데 그 문서가 없거나 볼 수 없음, 열람 부서에 들지 않은 A급 문서의 새 판",
-    409: "CONFLICT: mode=new 인데 그 문서 ID가 이미 등록됐거나, 같은 문서 ID의 업로드가 처리 중이거나, 검수 대기 판이 이미 있음",
+    404: "NOT_FOUND: mode=new_version 인데 그 문서가 없거나 볼 수 없음, 열람 부서에 들지 않은 A급 문서의 새 판, 근거나 대신할 양식이 없거나 볼 수 없거나 게시돼 있지 않음",
+    409: "CONFLICT: mode=new 인데 그 문서 ID가 이미 등록됐거나, 같은 문서 ID의 업로드가 처리 중이거나, 검수 대기 판이 이미 있거나, 대신할 양식을 이미 다른 사규가 대신함",
     413: "파일이 크기 상한을 넘음. 받는 도중에 끊으므로 본문 모양이 다를 수 있음",
     422: ("VALIDATION_FAILED: 입력·머리말 검사에 걸림(error.issues 에 오류 코드 목록)", IssuesError),
     429: None,

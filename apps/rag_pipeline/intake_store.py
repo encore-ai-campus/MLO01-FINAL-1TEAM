@@ -8,6 +8,7 @@ from typing import Any
 
 import asyncpg
 
+from rag_pipeline.builder_upload import BUILDER
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S
 from rag_pipeline.convert.errors import NOTICE
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, connection_lost
@@ -272,7 +273,10 @@ class PgIntake:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "접수를 기록하지 못했습니다. 잠시 뒤 다시 올려 주세요.")
 
     async def finalize_intake(self, job: Job, source_type: str, detail: dict[str, Any], ip: str | None,
-                              *, via: str = "upload", expected=None) -> None:
+                              *, via: str | None = None, expected=None) -> None:
+        """감사는 사람이 한 일 그대로: 빌더의 발행은 `doc_upload` 대신 `builder_publish` 한 줄(16차 104 · 106줄), 끊긴 접수를 대조가 확정할 때도."""
+        is_builder = source_type == BUILDER
+        via = via or (BUILDER if is_builder else "upload")
         async with self._connection() as conn, conn.transaction():
             jid, iid, actor = uuid.UUID(job.job_id), uuid.UUID(job.intake_id), uuid.UUID(job.uploader)
             row = await conn.fetchrow(RESERVED_SQL + " FOR UPDATE", jid)
@@ -304,7 +308,7 @@ class PgIntake:
                     reservation_sha256 = NULL, reservation_bytes = NULL, reservation_put_started_at = NULL
                 WHERE job_id = $1
             """, jid, iid)
-            await audit.record(conn, "doc_upload", actor, None, detail, ip)
+            await audit.record(conn, "builder_publish" if is_builder else "doc_upload", actor, None, detail, ip)
 
     async def acl_denied(self, actor, detail: dict[str, Any], ip: str | None, trace_id: str) -> None:
         """올리기 권한 거부 감사(상태를 바꾸지 않는 기록이라 쓰지 못해도 진행, audit.try_record)."""

@@ -21,6 +21,8 @@ HEADER_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "
                "allowed_depts", "security_level", "effective_from", "source_org", "source_url", "classification_method",
                "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id")  # 5.1 의 순서
 
+REPLACES_KEY = "replaces_doc_id"  # 이 사규가 대신할 표준 양식. 빌더의 발행에서 서버만 적고, 게시할 때 그 양식에 연결을 남김
+
 HEAD_CHARS = 4096  # 머리말을 읽으려고 본문 앞에서 가져오는 글자 수. 이보다 긴 머리말은 읽을 수 없는 것으로 봄
 
 INT_TEXT = re.compile(r"[0-9]+")  # 정수로 읽는 글: ASCII 숫자만(자릿수 무관, 정제 스크립트와 같음). `²`·아랍 숫자는 문자열로 남아 검사가 값 오류로 돌려줌
@@ -94,8 +96,9 @@ def own_header(raw: str | None, doc_id: str) -> dict:
 
 
 def render_header(meta: Mapping[str, Any]) -> str:
-    """5.1 버전 머리말(`---` 두 줄 포함). 키와 순서는 HEADER_KEYS 로 고정하고 없는 키는 null."""
-    head = yaml.safe_dump({k: meta.get(k) for k in HEADER_KEYS}, allow_unicode=True, sort_keys=False,
+    """5.1 버전 머리말(`---` 두 줄 포함). 키와 순서는 HEADER_KEYS 로 고정하고 없는 키는 null. 대신할 양식은 있을 때만."""
+    replaces = {REPLACES_KEY: meta[REPLACES_KEY]} if meta.get(REPLACES_KEY) else {}
+    head = yaml.safe_dump({k: meta.get(k) for k in HEADER_KEYS} | replaces, allow_unicode=True, sort_keys=False,
                           default_flow_style=None, width=10**6)
     return f"---\n{head}---\n"
 

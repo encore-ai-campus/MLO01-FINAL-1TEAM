@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from time import monotonic
 from typing import NamedTuple
 
+from rag_pipeline.builder_upload import BUILDER
 from rag_pipeline.config import DEFAULT_RECONCILE_PERIOD_S, DEFAULT_RECONCILE_STALE_MINUTES
 from rag_pipeline.intake_store import RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake
 from rag_pipeline.reservation_locks import JOB_LOCK, RECONCILE_LOCK, advisory_lock, connection_lost
@@ -92,7 +93,7 @@ async def _reconcile_one(
     detail = {"via": "reconcile", "trace_id": original_trace, "reconcile_trace_id": cycle, "intake_id": intake_id,
               "doc_id": doc_id, "object_key": key, "object_version": ref.version_id, "sha256": job.sha256,
               "reason": "", "warnings": len(job.warnings), "requires_review": job.requires_review,
-              "source_format": job.source_format}
+              "source_format": job.source_format, **({"source_origin": BUILDER} if row["reservation_source_type"] == BUILDER else {})}
     await intake.finalize_intake(job, row["reservation_source_type"], detail, None, via="reconcile", expected=row)
 
 

@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from starlette.datastructures import FormData
 
+from rag_pipeline.builder_upload import BUILDER, check_publishing, read_publishing
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.document_lookup import DocInfo, pg_lookup, pg_previous  # noqa: F401
 from rag_pipeline.intake_store import Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT, normalize_warning_codes
@@ -42,7 +43,7 @@ from rag_shared.policy_settings.upload_review_permissions import UploadReviewPer
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
 from rag_shared.source_check import DOC_ID, security_level, validate_source
-from rag_shared.source_header import header_pii, invalid, number_prefix, trial_number, with_header
+from rag_shared.source_header import header_pii, invalid, number_prefix, trial_number, with_header, write_replaces
 from rag_shared.upload_formats import FORMATS
 from rag_shared.workflow_policy import evaluate_upload, upload_review_policy  # 요청에 고정한 스냅샷의 값
 
@@ -185,6 +186,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         raise invalid(["DATA:INVALID_VALUE:mode"])
     if mode == "new_version" and not target:
         raise invalid(["DATA:MISSING_FIELD:doc_id"])
+    publishing = read_publishing(form, request_policy(request, "builder_limits").sources_max_items)
     uploaded = await read_upload(file, source_format)
     formed = not uploaded.text.startswith("---")  # 머리말 없는 파일
     assign = None  # 머리말 없는 새 문서에 문서 ID 가 없으면 서버가 매김(명세 v0.5 2절). 검사는 임시 번호로 하고 예약 때 번호를 정함
@@ -238,9 +240,12 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             "http_status": e.http_status, "reason": e.reason, "actor_role": ctx.role.lower(),
         })
         raise
+    if publishing is not None:
+        await check_publishing(publishing, None if assign else meta["doc_id"], accepted_scope, who.view, request.app.state.lookup_doc,
+                               lambda detail: _deny(request, ctx, {**detail, "mode": mode, "actor_role": ctx.role.lower()}))
     await enforce(request, ctx, "upload", tid)
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
-    source_type = SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
+    source_type = BUILDER if publishing is not None else SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
     reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope,
                               source_format=source_format)
     job = None
@@ -250,7 +255,9 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
                                            assign=assign, reservation=reservation)
             if assign:
                 text, given = with_header(uploaded.text, values, doc_id, fallback=fallback)
-            data = uploaded.stored(text, rewritten=bool(given))
+            if replaces := publishing and publishing.replaces_doc_id:
+                text = write_replaces(text, replaces)
+            data = uploaded.stored(text, rewritten=bool(given or replaces))
             key = original_key(doc_id)
             sha = hashlib.sha256(data).hexdigest()
             await session.prepare_put(job_id, sha, len(data))
@@ -267,7 +274,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
                       warnings=warnings, trace_id=tid, requires_review=requires_review, source_format=source_format)
             detail = {"intake_id": intake_id, "doc_id": doc_id, "mode": mode, "object_key": key, "object_version": ref.version_id,
                       "sha256": sha, "reason": reason[:REASON_MAX], "warnings": len(warnings),
-                      "requires_review": requires_review, "source_format": source_format, "trace_id": tid}
+                      "requires_review": requires_review, "source_format": source_format, "trace_id": tid, **(publishing.detail() if publishing is not None else {})}
             await session.record_intake(job, source_type=source_type, detail=detail, ip=audit.client_ip(request))
     except (ApiError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError, RuntimeError):
         # A final COMMIT response can be lost. Verify the exact receipt once the session returns.

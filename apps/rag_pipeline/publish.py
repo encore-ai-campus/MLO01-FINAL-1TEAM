@@ -3,6 +3,7 @@
 모두 부르는 쪽 트랜잭션 안에서, 사전을 공유로 잠근 뒤(`lock_dictionary`)에 부름. 무엇을 게시할지(접수 · 열람 범위 · 검수 · 더 새 판)와
 날짜 · 분기는 부르는 쪽이 정해 넘김.
 """
+import logging
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -14,8 +15,10 @@ from rag_shared.chunking import Chunk
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import tsv_source
 from rag_shared.upload_formats import MARKDOWN
-from rag_shared.version_header import render_header
+from rag_shared.version_header import REPLACES_KEY, render_header
 
+log = logging.getLogger(__name__)
+PIPELINE = "pipeline"  # 판의 `source_origin`. 사규 빌더의 발행은 `builder`
 MANUAL = "manual_frontmatter"  # 머리말을 사람이 적은 문서의 분류 방법
 
 
@@ -40,6 +43,7 @@ class NewVersion:
     pii_masked_count: int = 0
     source_format: str = MARKDOWN
     convert_warnings: tuple[str, ...] = ()  # 바꾸며 달라지거나 빠진 것(코드 · 개수 · 쪽). 판이 있는 동안 남음
+    source_origin: str = PIPELINE
 
 
 @dataclass(frozen=True)
@@ -78,11 +82,11 @@ async def insert_version(conn, version: NewVersion, *, pending: bool = False) ->
         "INSERT INTO document_version (version_id, doc_id, doc_version, sync_quarter, source_origin, source_intake_id, uploaded_by,"
         " raw_markdown, pii_masked_count, content_hash, version_status, effective_from, effective_to, source_org, source_url,"
         " source_format, convert_warnings)"
-        " VALUES ($1, $2, $3, $4, 'pipeline', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
+        " VALUES ($1, $2, $3, $4, $17, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
         version.version_id, head["doc_id"], version.doc_version, version.sync_quarter, version.intake_id, version.uploaded_by,
         render_header(head) + version.body, version.pii_masked_count, version.content_hash, "pending_review" if pending else "active",
         date.fromisoformat(head["effective_from"]), date.fromisoformat(head["effective_to"]) if head.get("effective_to") else None,
-        head["source_org"], head["source_url"], version.source_format, list(version.convert_warnings))
+        head["source_org"], head["source_url"], version.source_format, list(version.convert_warnings), version.source_origin)
 
 
 async def insert_chunks(conn, owner: ChunkOwner, chunks: Sequence[Chunk], vectors: Sequence[Sequence[float] | str]) -> None:
@@ -99,6 +103,18 @@ async def insert_chunks(conn, owner: ChunkOwner, chunks: Sequence[Chunk], vector
         f"INSERT INTO {'chunk_history' if owner.pending else 'chunk'} (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv,"
         " embedding, concept_ids, applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9, $10)",
         rows)
+
+
+async def link_replaced(conn, head: Mapping[str, Any], trace_id: str | None) -> None:
+    """게시한 판이 표준 양식을 대신하면 그 양식에 연결을 남김(04 ERD v2.5 89줄). 양식은 그대로 게시돼 있고, 사규가 내려가도 연결은 이력으로 남음.
+    그사이 다른 사규가 먼저 대신했으면 덮지 않음: 칸이 하나라 앞의 이력이 지워짐."""
+    template = head.get(REPLACES_KEY)
+    if not template:
+        return
+    linked = await conn.fetchval("UPDATE document SET replaced_by_doc_id = $2 WHERE doc_id = $1 AND doc_type = 'standard_template'"
+                                 " AND (replaced_by_doc_id IS NULL OR replaced_by_doc_id = $2) RETURNING doc_id", template, head["doc_id"])
+    if linked is None:
+        log.warning("대신할 양식을 이미 다른 사규가 대신함: 연결하지 않고 게시함", extra={"event": "worker.replaces_taken", "trace_id": trace_id, "code": "WARN:REPLACES_TAKEN"})
 
 
 async def point_to_version(conn, vid: uuid.UUID, head: Mapping[str, Any], sync_quarter: str) -> None:
