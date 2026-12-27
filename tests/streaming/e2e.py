@@ -422,6 +422,7 @@ async def go(parts: list[str], s3, raw: str) -> int:
                     if name in parts:
                         print(f"== {name}", flush=True)
                         await part(run)
+                run.check("메모리가 모자라 죽은 것 없음", await asyncio.to_thread(stack.out_of_memory), dict.fromkeys(SERVICES, 0))
                 if "off" in parts:
                     print("== off", flush=True)
                     await off(run, access)

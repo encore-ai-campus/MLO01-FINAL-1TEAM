@@ -98,6 +98,10 @@ class Stack:
                 self.most[name] = max(self.most[name], round(float(size) * (1024 if unit == "GiB" else 1)))
             time.sleep(3)
 
+    def out_of_memory(self) -> dict[str, int]:
+        """켜진 뒤 메모리가 모자라 죽은 프로세스의 수."""
+        return {name: int(re.search(r"oom_kill (\d+)", self.compose("exec", "-T", name, "cat", "/sys/fs/cgroup/memory.events"))[1]) for name in SERVICES}
+
     def messages(self) -> list[str]:
         """모든 토픽의 모든 줄. 소비자는 하나만(여럿이면 메모리가 모자람)."""
         done = subprocess.run(["docker", "run", "--rm", "--memory", READER_LIMIT, "--network", "rag-stream-e2e_default", "-e", "KAFKA_HEAP_OPTS=-Xmx160m",
