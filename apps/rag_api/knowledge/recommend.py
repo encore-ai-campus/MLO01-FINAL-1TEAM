@@ -27,7 +27,11 @@ CROSS JOIN LATERAL (
 WHERE {where} AND m.concepts IS NOT NULL
 ORDER BY cardinality(m.concepts) DESC, d.doc_id LIMIT {limit}
 """
-LEXEMES_SQL = "SELECT chunk_id, tsvector_to_array(tsv) AS lexemes FROM chunk WHERE chunk_id = ANY($1)"
+LEXEMES_SQL = """
+SELECT c.chunk_id, tsvector_to_array(c.tsv) AS lexemes
+FROM chunk c JOIN document_version v ON v.version_id = c.version_id JOIN document d ON d.current_version_id = v.version_id
+WHERE {where} AND c.chunk_id = ANY({chunks})
+"""
 OWNERS_SQL = "SELECT doc_id, dept_owner FROM document WHERE doc_id = ANY($1::text[])"
 _DECIDED = f"""NOT EXISTS (SELECT FROM review_task t WHERE t.task_type = '{DEPT_KIND}' AND t.target_type = '{DOCUMENT_DEPT}' AND t.target_id = d.doc_id || ' ' || $?
                            AND t.status IN ('approved', 'rejected'))"""
@@ -40,7 +44,8 @@ async def _by_mission(conn, mission: str | None, where: Sql, policy: OntologyPol
         return []
     sql, args = render(KEYWORD_SQL, where=where, q=" ".join(words), k=policy.recommend_documents_max * CHUNKS_PER_DOCUMENT)
     found, stats = await conn.fetch(sql, *args), term_stats.current()
-    lexemes = dict(await conn.fetch(LEXEMES_SQL, [row["chunk_id"] for row in found]))
+    sql, args = render(LEXEMES_SQL, where=where, chunks=[row["chunk_id"] for row in found])
+    lexemes = dict(await conn.fetch(sql, *args))
     return list(dict.fromkeys(row["doc_id"] for row in found if stats.coverage(words, lexemes[row["chunk_id"]]) >= policy.recommend_overlap_min))
 
 
