@@ -99,11 +99,11 @@ class FakeEngine:
         self.todays.append(today)
         return self.stale & set(doc_ids)
 
-    async def discoverable_hints(self, q, ctx, *, today):
+    async def discoverable_hints(self, q, ctx, *, today, tuning):
         self.todays.append(today)
         return self.hints
 
-    async def procedure_graph(self, doc_ids, ctx, *, today, gate):
+    async def procedure_graph(self, doc_ids, ctx, *, today, gate, hops):
         self.graph_calls.append(doc_ids)
         self.graph_gates.append(gate)
         self.todays.append(today)

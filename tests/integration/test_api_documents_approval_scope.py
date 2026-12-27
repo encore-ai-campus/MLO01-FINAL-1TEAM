@@ -32,7 +32,7 @@ ACTORS = {
 
 def _app(pool):
     app = _make_app(pool)
-    app.state.engine = build_pg_search(pool, FakeEmbedder(), app.state.cfg).engine
+    app.state.engine = build_pg_search(pool, FakeEmbedder(), app.state.cfg, waits=False).engine
     app.state.rules = rules.load(app.state.cfg.rules_path)
     app.state.departments = {"FIN": "재무", "HR": "인사", "COMMON": "공통"}
 

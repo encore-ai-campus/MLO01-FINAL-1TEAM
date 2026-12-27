@@ -389,15 +389,14 @@ class PgGraphStore:
 class PgArchiveSearch:
     """이전 자료 검색의 PG 어댑터(계획 3.1절 · 결정 2 (가)). `search/archive.py` 를 그대로 감쌉니다."""
 
-    def __init__(self, pool, snippet_chars: int):
+    def __init__(self, pool):
         self.pool = pool
-        self.snippet_chars = snippet_chars
 
     async def search(self, body: ArchiveSearchRequest, who: Reader, trace_id: str,
-                     *, today: date | None = None) -> ArchiveSearchResponse:
+                     *, snippet_chars: int, today: date | None = None) -> ArchiveSearchResponse:
         from rag_api.search import archive
 
-        return await archive.search(self.pool, body, who, trace_id, self.snippet_chars, today=today)
+        return await archive.search(self.pool, body, who, trace_id, snippet_chars, today=today)
 
 
 class DocumentStore:
@@ -502,26 +501,26 @@ class PgSearchBundle:
     engine: KnowledgeEngine
 
 
-def build_pg_search(pool, embedder: Embedder, cfg: Config) -> PgSearchBundle:
-    """PG 검색 어댑터 5종·원본 저장소·KnowledgeEngine 을 한 번에 조립합니다."""
+def build_pg_search(pool, embedder: Embedder, cfg: Config, *, waits: bool = True) -> PgSearchBundle:
+    """PG 검색 어댑터 5종·원본 저장소·KnowledgeEngine 을 한 번에 조립합니다. `waits` 는 `KnowledgeEngine` 의 것."""
     keyword = PgKeywordIndex(pool)
     vector = PgVectorIndex(pool)
     laws = PgLawIndex(pool, ef_search=cfg.law_ef_search)
     graph = PgGraphStore(pool, timeout_ms=cfg.graph_timeout_ms)
     store = DocumentStore(pool)
-    archive_search = PgArchiveSearch(pool, cfg.snippet_chars)
-    engine = KnowledgeEngine(keyword, vector, laws, graph, store, embedder, cfg)
+    archive_search = PgArchiveSearch(pool)
+    engine = KnowledgeEngine(keyword, vector, laws, graph, store, embedder, cfg, waits=waits)
     return PgSearchBundle(keyword, vector, laws, graph, store, archive_search, engine)
 
 
-def build_search(pool, embedder: Embedder, cfg: Config) -> PgSearchBundle:
+def build_search(pool, embedder: Embedder, cfg: Config, *, waits: bool = True) -> PgSearchBundle:
     """설정(`GRAPH_BACKEND`)에 따라 PG 또는 AGE+PG 폴백 그래프 어댑터로 검색 번들을 조립합니다(계획 2.5절)."""
     if cfg.graph_backend == "pg":
-        return build_pg_search(pool, embedder, cfg)
+        return build_pg_search(pool, embedder, cfg, waits=waits)
     from rag_api.knowledge_engine.age_backend import AgeGraphStore, FallbackGraphStore
 
     pg = build_pg_search(pool, embedder, cfg)  # PG 조립을 다시 짜지 않음: 그래프와 엔진만 바꿔 끼움
     age_graph = AgeGraphStore(pool, cfg.age_graph_name, timeout_ms=cfg.graph_timeout_ms, store=pg.store)
     graph: GraphStore = FallbackGraphStore(age_graph, pg.graph)
-    engine = KnowledgeEngine(pg.keyword, pg.vector, pg.laws, graph, pg.store, embedder, cfg)
+    engine = KnowledgeEngine(pg.keyword, pg.vector, pg.laws, graph, pg.store, embedder, cfg, waits=waits)
     return replace(pg, graph=graph, engine=engine)

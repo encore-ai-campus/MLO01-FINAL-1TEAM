@@ -5,6 +5,7 @@ from typing import Literal
 from uuid import UUID
 
 from rag_shared.policy.protection import Gate
+from rag_shared.policy_settings.search_tuning import SearchTuning
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,7 @@ class RetrievalQuery:
     doc_ids: tuple[str, ...] = ()  # 사용자가 고른 문서 안에서만(qa 5-13). 열람 조건 위에 더함
     law_min: float | None = None  # 관련 법령(참고)도 같은 질의로 따로 찾을 때의 유사도 하한(경계 계약 4.15, 회사 설정 `answer_evidence.similarity_min`). None 이면 찾지 않음. 검색 첫 쪽·답변 첫 찾기만
     gate: Gate = field(kw_only=True)  # 기본값 없음: 빠뜨리면 오류. OJT 추천 질문에서 온 질문은 DERIVE(설정 계획 v0.2 4절 D)
+    tuning: SearchTuning = field(kw_only=True)  # 기본값 없음: 회사 설정 `search_tuning` 한 벌 그대로
     law_text: str | None = None  # None 이면 text 와 동일. 멀티턴 rule_rewrite 폴백 시 법령만 원 질문 유지
     question_text: str | None = None  # text 에 앞 대화가 섞였을 때의 이번 질문. None 이면 섞이지 않음
 
@@ -92,7 +94,7 @@ class RelatedLaw:
     title: str
     law_version: str
     section_path: str
-    text: str  # 조각 앞 snippet_chars 자
+    text: str  # 조각 앞 `display.snippet_chars` 자
     effective_from: date
 
 
@@ -120,7 +122,7 @@ class DiscoverHint:
 @dataclass(frozen=True)
 class GraphBudget:
     """그래프 탐색량 예산(P0-1 · 계약 3). 홉 수뿐 아니라 방문 정점·간선·프런티어·시간을 함께 제한합니다."""
-    max_hops: int = 5  # 앞뒤 각각(메인기획 정제 스크립트 build_pgvector_chunks.py 의 MAX_GRAPH_HOPS 와 같음)
+    max_hops: int  # 앞뒤 각각. 회사 설정 `search_tuning.graph.hops`
     max_visited_vertices: int = 64
     max_edges: int = 256
     frontier_limit: int = 32

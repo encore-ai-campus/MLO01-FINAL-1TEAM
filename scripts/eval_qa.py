@@ -34,7 +34,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
-from eval_retrieval import Company, actor, dumped, load_meta, measured_settings, open_engine, outside_repo, visible
+from eval_retrieval import Company, actor, dumped, load_meta, measured_settings, open_engine, outside_repo, tuned, visible
 from eval_versions import code_files, file_sha256, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
@@ -473,7 +473,7 @@ async def ask(engine, llm, rules, names, qa_depts, case, prev, who, company: Com
     trail = AnswerTrail()
     settings = service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
                                   max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
-                                  review_cycle=DEFAULTS["document_review_cycle"], evidence=company.evidence, texts=company.texts)
+                                  review_cycle=DEFAULTS["document_review_cycle"], evidence=company.evidence, texts=company.texts, tuning=company.tuning)
     response = await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                     QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
                                     who, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
@@ -554,7 +554,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                ragas_export: Path | None = None, settings: Path | None = None,
                llm_approval: ApproveTransfer | None = None, approval_revision: str | None = None) -> int:
     reject_retired_env()
-    cfg = Config.from_env({**os.environ, "SEARCH_MIN_MS": "0"})  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
+    cfg = Config.from_env()
     if not cfg.llm_url:
         raise SystemExit("LLM 공급자 주소가 없습니다")
     if ragas_export is not None:
@@ -575,8 +575,9 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         raise AssertionError(f"is_discoverable=True 문서에 같은 제목이 있어 존재 공개 안내가 모호함: {sorted(discoverable_dups)}")
     cases = yaml.safe_load(golden.read_text(encoding="utf-8"))["cases"]
     ref_data = json.loads(ref_path.read_text(encoding="utf-8"))
-    if (ref_data.get("config") or {}).get("answer_evidence") != dumped(company)["answer_evidence"]:
-        raise SystemExit(f"1단계 결과 {ref_path} 의 answer_evidence 가 지금과 다르거나 없습니다. 같은 --settings 로 eval_retrieval.py 를 다시 돌리세요")
+    judged_by = {"answer_evidence": dumped(company)["answer_evidence"], **tuned(company.tuning)}
+    if {name: (ref_data.get("config") or {}).get(name) for name in judged_by} != judged_by:
+        raise SystemExit(f"1단계 결과 {ref_path} 의 answer_evidence 나 search_tuning 이 지금과 다르거나 없습니다. 같은 --settings 로 eval_retrieval.py 를 다시 돌리세요")
     ref_rows = ref_data.get("rows") or ref_data["questions"]
     ref = {q["id"]: q["insufficient"] for q in ref_rows}
     graph_ref = {q["id"]: q["graph_insufficient"] for q in ref_rows if "graph_insufficient" in q}

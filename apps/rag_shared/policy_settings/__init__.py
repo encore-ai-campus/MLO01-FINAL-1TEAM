@@ -34,6 +34,7 @@ from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryP
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
 from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
+from rag_shared.policy_settings.search_tuning import DEFAULT_SEARCH_TUNING, SearchTuning
 from rag_shared.policy_settings.upload_formats import DEFAULT_UPLOAD_FORMATS, UploadFormatsPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions, from_workflow_policy
 
@@ -60,6 +61,29 @@ RETIRED_ENV = {
     "R3_EVIDENCE_UNION_MIN": "DB system_setting('answer_evidence') 의 coverage.procedure.joined",
     "R3_EVIDENCE_SINGLE_MIN": "DB system_setting('answer_evidence') 의 두 자리 followup_min 과 coverage.procedure.one",
     "GRAPH_PATH_ACL_ENABLED": "코드의 고정 규칙(흐름도는 못 보는 문서 너머로 이어 가지 않음, 회사가 끄는 값이 아님)",
+    **{name: f"DB system_setting('search_tuning') 의 {part}" for name, part in {
+        "KEYWORD_TOP_K": "candidates.keyword",
+        "VECTOR_TOP_K": "candidates.vector",
+        "RESULT_TOP_N": "candidates.results",
+        "RRF_K": "fusion.rrf_k",
+        "RRF_WEIGHT_KEYWORD": "fusion.keyword",
+        "RRF_WEIGHT_VECTOR": "fusion.vector",
+        "RRF_WEIGHT_GRAPH": "fusion.graph",
+        "RRF_WEIGHT_EXPANSION": "fusion.expansion",
+        "RRF_WEIGHT_RELATED_DOCS": "fusion.related_documents",
+        "ONTOLOGY_EXPANSION_ENABLED": "expansion.mode(false 는 off)",
+        "ONTOLOGY_EXPANSION_MODE": "expansion.mode",
+        "ONTOLOGY_EXPANSION_MAX_TOKENS": "expansion.tokens",
+        "ONTOLOGY_EXPANSION_LIMIT": "expansion.concepts",
+        "GRAPH_SEED_DOCS": "graph.seed_documents",
+        "GRAPH_MAX_HOPS": "graph.hops",
+        "SNIPPET_CHARS": "display.snippet_chars",
+        "SNIPPETS_PER_DOC": "display.snippets_per_document",
+        "REFERENCE_TEMPLATES_MAX": "display.references",
+        "DISCOVER_HINT_LIMIT": "display.hidden_notices",
+        "SEARCH_MIN_MS": "min_ms",
+    }.items()},
+    **dict.fromkeys(("PROXIMITY_BOOST_ENABLED", "RERANK_ENABLED"), "없앤 기능(켤 수 없던 자리라 옮길 값이 없음, 지우기만 하면 됨)"),
 }
 
 KEYS: dict[str, type[BaseModel]] = {
@@ -83,6 +107,7 @@ KEYS: dict[str, type[BaseModel]] = {
     "answer_evidence": AnswerEvidence,
     "answer_texts": AnswerTexts,
     "anomaly_rules": AnomalyRules,
+    "search_tuning": SearchTuning,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
 PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles")
@@ -107,6 +132,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "answer_evidence": DEFAULT_ANSWER_EVIDENCE,
     "answer_texts": DEFAULT_ANSWER_TEXTS,
     "anomaly_rules": DEFAULT_ANOMALY_RULES,
+    "search_tuning": DEFAULT_SEARCH_TUNING,
 }
 
 

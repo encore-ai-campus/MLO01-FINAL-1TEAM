@@ -4,6 +4,7 @@ import json
 import random
 
 import pytest
+from fakes import TUNING, tuned
 from integration_common import FakeEmbedder
 from readers import default_reader
 from test_api_documents_admin import _insert_doc
@@ -55,13 +56,14 @@ def test_the_sql_picks_what_the_sentences_say():
 @pytest.mark.parametrize("raw", [SPLIT, NARROW], ids=["split", "narrow"])
 def test_searching_by_number_gives_the_same_answer(with_pool, monkeypatch, raw, strategy):
     async def go(pool):
-        engine = build_pg_search(pool, FakeEmbedder(), cfg(vector_top_k=100)).engine  # 가짜 임베딩은 거리가 같은 조각이 많아, 상위 20개의 경계에 걸린 동점이 갈리지 않게
+        engine = build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine
         out = {}
         for few in (engine_module.FEW_VERSIONS, -1):  # -1 이면 늘 처음 조건(CASE)으로
             monkeypatch.setattr(engine_module, "FEW_VERSIONS", few)
             for name in ("hr", "fin_hr", "admin"):
                 for text in ("출장비 정산", "급여 지급", "계약 검토", "휴가"):
-                    q = RetrievalQuery(text, strategy=strategy, include_benchmark=True, gate=Gate.READ)
+                    # 가짜 임베딩은 거리가 같은 조각이 많아, 상위 몇 개의 경계에 걸린 동점이 갈리지 않게
+                    q = RetrievalQuery(text, strategy=strategy, include_benchmark=True, gate=Gate.READ, tuning=tuned(candidates__vector=100))
                     res = await engine.retrieve(q, reader(REQUESTERS[name], loaded(raw), DEFAULT_ROLES), today=TODAY)
                     out[few, name, text] = [(c.chunk_id, c.doc.doc_id, round(c.rrf, 12)) for c in res.chunks]
         return out
@@ -80,9 +82,9 @@ def test_a_document_closed_after_the_numbers_were_read_does_not_come_out(with_po
     async def go(pool):
         version = await pool.fetchval("SELECT current_version_id FROM document WHERE doc_id = 'T-ALL'")
         read_twice = []
-        engine = build_pg_search(pool, FakeEmbedder(), cfg()).engine
+        engine = build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine
         read = engine.store.visible_versions
-        who, q = reader(REQUESTERS["fin_hr"], loaded(SPLIT), DEFAULT_ROLES), RetrievalQuery("출장비 정산 절차 계약 휴가 급여", gate=Gate.READ)
+        who, q = reader(REQUESTERS["fin_hr"], loaded(SPLIT), DEFAULT_ROLES), RetrievalQuery("출장비 정산 절차 계약 휴가 급여", gate=Gate.READ, tuning=TUNING)
 
         async def closing(flt, limit):
             ids = await read(flt, limit)

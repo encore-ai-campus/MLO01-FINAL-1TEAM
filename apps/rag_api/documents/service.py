@@ -199,7 +199,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id:
 
     workflow = None
     if is_current:  # 흐름도는 문서의 현행 그래프라 현행 판을 볼 때만
-        graph = await engine.procedure_graph([doc_id], who, today=today, gate=Gate.READ)
+        graph = await engine.procedure_graph([doc_id], who, today=today, gate=Gate.READ, hops=settings.tuning.graph.hops)
         workflow = Workflow.model_validate(graph[0].meta) if graph else None
 
     owner: str = wanted["dept_owner"]

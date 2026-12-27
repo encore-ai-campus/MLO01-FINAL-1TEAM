@@ -63,27 +63,28 @@ def term_cards(query: str, who: Reader, packs: list[str]) -> list[TermCard]:
 
 async def search_documents(engine: KnowledgeEngine, settings: DisplaySettings, req: SearchRequest,
                            who: Reader, trace_id: str, today: date | None = None) -> SearchResponse:
-    cfg, departments = engine.cfg, settings.departments
+    show, departments = settings.tuning.display, settings.departments
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     offset = _decode_cursor(req.cursor)
     first = offset == 0
     # 표준 양식·외부 참고 사례는 doc_types 와 관계없이 따로 오므로 유형 필터에 늘 더함
     # (외부 참고 사례는 include_benchmark 가 아니면 doc_type <> 'benchmark_reference' 로 걸러져 결과가 늘지 않음)
     doc_types = tuple(dict.fromkeys([*req.doc_types, TEMPLATE, CASE])) if req.doc_types else ()
-    # ponytail: 쪽마다 다시 찾음. 결과 상위 N(RESULT_TOP_N) 이 그대로라 순서가 같음. 상위 N 밖으로는 쪽을 넘기지 못함
+    # ponytail: 쪽마다 다시 찾음. 결과 상위 N(`candidates.results`) 이 그대로라 순서가 같음. 상위 N 밖으로는 쪽을 넘기지 못함
     res = await engine.retrieve(RetrievalQuery(req.query, "hybrid", tuple(req.dept_filter), doc_types,
-                                               req.include_benchmark, law_min=settings.evidence.similarity_min if first else None, gate=Gate.READ), who, today=today)
+                                               req.include_benchmark, law_min=settings.evidence.similarity_min if first else None,
+                                               gate=Gate.READ, tuning=settings.tuning), who, today=today)
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in res.chunks], who, today=today, cycle=settings.review_cycle)
-    hits = group(res.chunks, departments, cfg.snippets_per_doc, cfg.snippet_chars, today, stale)
+    hits = group(res.chunks, departments, show.snippets_per_document, show.snippet_chars, today, stale)
     documents = [h for h in hits if h.doc_type not in (TEMPLATE, CASE)]
     # 존재 공개 안내는 결과 건수와 관계없이 첫 쪽에(7차 회신 2.3절). 대상 판정(승인된 사용자)·볼 수 없는 문서만은 엔진이 함
-    notices = discoverable_notices(await engine.discoverable_hints(req.query, who, today=today), departments,
+    notices = discoverable_notices(await engine.discoverable_hints(req.query, who, today=today, tuning=settings.tuning), departments,
                                    settings.texts.cooperation_request) if first else []
     end = offset + req.limit
     return SearchResponse(
         total=len(documents), active_pack=who.ctx.active_pack, documents=documents[offset:end],
-        reference_templates=[h for h in hits if h.doc_type == TEMPLATE][:cfg.reference_templates_max] if first else [],
-        reference_cases=[h for h in hits if h.doc_type == CASE][:cfg.reference_templates_max] if first and req.include_benchmark else [],  # ponytail: 상한은 양식과 같은 설정을 같이 씀(따로 필요하면 설정을 나눔)
+        reference_templates=[h for h in hits if h.doc_type == TEMPLATE][:show.references] if first else [],
+        reference_cases=[h for h in hits if h.doc_type == CASE][:show.references] if first and req.include_benchmark else [],  # ponytail: 상한은 양식과 같은 설정을 같이 씀(따로 필요하면 설정을 나눔)
         term_cards=term_cards(req.query, who, active_packs(who.ctx, req.include_benchmark)) if first else [],
         concepts=[ConceptChip(concept_id=c.concept_id, canonical_term=c.canonical_term)
                   for c in res.matched_concepts] if first else [],

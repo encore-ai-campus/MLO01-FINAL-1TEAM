@@ -22,7 +22,8 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
         departments=request_departments(request), qa_departments=request_qa_departments(request), pii_block=pii_block(request),
         max_question_chars=request_policy(request, "request_limits").qa_question_max_chars,
         history=request_policy(request, "qa_history"), review_cycle=request_policy(request, "document_review_cycle"),
-        evidence=request_policy(request, "answer_evidence"), texts=request_policy(request, "answer_texts"))
+        evidence=request_policy(request, "answer_evidence"), texts=request_policy(request, "answer_texts"),
+        tuning=request_policy(request, "search_tuning"))
     trail = AnswerTrail()
     asked = trail_store.Asked(ctx.user_id, client_ip(request), request_policy(request, "answer_record").mode, pin_settings_snapshot(request))
     response = None

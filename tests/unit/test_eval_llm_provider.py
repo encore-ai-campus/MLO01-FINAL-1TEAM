@@ -60,9 +60,10 @@ def test_fingerprint_covers_effective_destination_request_and_input(tmp_path):
     assert capture(cfg)["data_sha"] != current["data_sha"]
 
 
-@pytest.mark.parametrize("ref", [{"rows": []}, {"config": {"answer_evidence": DEFAULTS["answer_evidence"].model_dump(mode="json") | {"similarity_min": 0.55}}, "rows": []}])
+@pytest.mark.parametrize("ref", [{"rows": []}, {"config": {"answer_evidence": DEFAULTS["answer_evidence"].model_dump(mode="json") | {"similarity_min": 0.55}}, "rows": []},
+                                 {"config": eval_retrieval.dumped(eval_retrieval.company_settings(None)) | {"vector_top_k": 7}, "rows": []}])
 def test_the_first_stage_must_have_used_the_same_settings(tmp_path, monkeypatch, ref):
-    """1단계의 근거 판정이 다른 기준이면 견주지 않고 멈춤(기준이 적히지 않은 옛 결과도)."""
+    """1단계의 근거 판정이나 찾는 값이 다르면 견주지 않고 멈춤(기준이 적히지 않은 옛 결과도)."""
     (tmp_path / "documents.yaml").write_text("[]")
     golden, reference = tmp_path / "golden.yaml", tmp_path / "ref.json"
     golden.write_text("cases: []")
@@ -208,7 +209,7 @@ def test_module_app_lifespan_uses_same_configured_policy(provider, scenario, tmp
     evidence = chunk("A")
     evidence.doc = dataclasses.replace(evidence.doc, security_level="D")
     engine = FakeEngine(result([evidence]))
-    monkeypatch.setattr(main, "build_search", lambda *args: SimpleNamespace(keyword=object(), archive=None, engine=engine))
+    monkeypatch.setattr(main, "build_search", lambda *args, **options: SimpleNamespace(keyword=object(), archive=None, engine=engine))
     monkeypatch.setattr(main.term_stats, "_current", main.term_stats.TermStats(100, {}))
     monkeypatch.setattr(main.app, "state", State({"llm_approval": None}))
     monkeypatch.setitem(main.app.dependency_overrides, get_auth_context, user)

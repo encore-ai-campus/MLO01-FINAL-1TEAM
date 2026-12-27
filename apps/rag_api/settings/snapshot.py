@@ -31,6 +31,7 @@ from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
 from rag_shared.policy_settings.roles import RolesPolicy
+from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.settings_order import reload_in_order
@@ -97,6 +98,7 @@ class AppSettingsSnapshot:
     feature_permissions: FeaturePermissions = DEFAULTS["feature_permissions"]
     answer_evidence: AnswerEvidence = DEFAULTS["answer_evidence"]
     answer_texts: AnswerTexts = DEFAULTS["answer_texts"]
+    search_tuning: SearchTuning = DEFAULTS["search_tuning"]
     anomaly_rules: AnomalyRules = DEFAULTS["anomaly_rules"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 정리 함수와 스트리밍
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))

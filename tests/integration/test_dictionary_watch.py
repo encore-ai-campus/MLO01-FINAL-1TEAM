@@ -10,6 +10,7 @@ import asyncpg
 import pytest
 import test_api_ontology_admin as ontology_admin
 import test_pipeline_management as management
+from fakes import TUNING
 from integration_common import FakeEmbedder, apply_increment
 from jobs_common import caller
 from storage_fakes import MemoryOriginalStore
@@ -96,8 +97,8 @@ def test_search_and_answer_recover_within_one_round_however_the_term_changed(sce
             async def look():
                 """(키워드로 찾은 문서, 답변 가능). 서버가 몇 초마다 하는 사전 읽기 · 통계 읽기를 한 뒤."""
                 await ontology.reload_if_changed(owner)
-                bundle = build_pg_search(app, FakeEmbedder(), cfg())
-                found = await bundle.engine.retrieve(RetrievalQuery(QUESTION, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=today_kst())
+                bundle = build_pg_search(app, FakeEmbedder(), cfg(), waits=False)
+                found = await bundle.engine.retrieve(RetrievalQuery(QUESTION, gate=Gate.READ, tuning=TUNING), default_reader(REQUESTERS["hr"]), today=today_kst())
                 await term_stats.refresh(bundle.keyword)
                 lacking = judge(found, Question(tokenize_ko(QUESTION)), term_stats.current(), DEFAULTS["answer_evidence"].model_copy(update={"similarity_min": 1e-9})).lacking
                 return sorted({c.doc.doc_id for c in found.chunks if c.bm25}), not lacking

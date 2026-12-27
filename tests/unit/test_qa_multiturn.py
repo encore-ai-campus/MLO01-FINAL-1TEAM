@@ -10,7 +10,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from fakes import FakeLLM
+from fakes import FakeLLM, TUNING
 from readers import default_reader
 from rag_api.contracts.qa import ConversationTurn, QARequest
 from rag_api.knowledge_engine import term_stats
@@ -567,7 +567,7 @@ def test_18_query_analysis_union_case_status_procedure_depts_hints_laws(monkeypa
             super().__init__(*args, **kwargs)
             self.hint_queries = []
 
-        async def discoverable_hints(self, q, ctx, *, today):
+        async def discoverable_hints(self, q, ctx, *, today, tuning):
             self.hint_queries.append(q)
             if "급여" in q:
                 return [DiscoverHint("HR-PAY", "급여 규정", "인사·노무", "HR")]
@@ -592,7 +592,7 @@ def test_18_query_analysis_union_case_status_procedure_depts_hints_laws(monkeypa
     monkeypatch.setattr(ontology, "_current", ontology.OntologyDictionary("fp", ()))
     ports = FakePorts()
     asyncio.run(ports.engine().retrieve(
-        RetrievalQuery("법인카드 정산 기한은? 그럼 금액 한도는?", law_min=0.21, law_text="그럼 금액 한도는?", gate=Gate.READ),
+        RetrievalQuery("법인카드 정산 기한은? 그럼 금액 한도는?", law_min=0.21, law_text="그럼 금액 한도는?", gate=Gate.READ, tuning=TUNING),
         default_reader(HR), today=D1,
     ))
     assert ports.calls["law_keyword"] == (D1, "금액 한도", 15)

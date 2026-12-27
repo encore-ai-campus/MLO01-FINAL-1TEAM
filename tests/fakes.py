@@ -16,6 +16,7 @@ from rag_api.settings.departments import QADepartments
 from rag_api.shared.llm import LLMFailed, _check_before_sending
 from rag_shared.embed_check import load_reference
 from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings.search_tuning import SearchTuning
 
 
 def settings_snapshot(**values) -> SimpleNamespace:
@@ -28,10 +29,23 @@ def limited(**values) -> SimpleNamespace:
     return settings_snapshot(departments={"FIN": "재무"}, request_limits=DEFAULTS["request_limits"].model_copy(update=values))
 
 
+TUNING = DEFAULTS["search_tuning"]
+
+
+def tuned(**values) -> SearchTuning:
+    """기본값에서 `묶음__칸`(또는 `min_ms`)을 바꾼 검색 조정. 검사하지 않아 회사가 저장하지 못하는 값도 됨."""
+    parts: dict[str, dict] = {}
+    for path, value in values.items():
+        part, _, name = path.partition("__")
+        parts.setdefault(part, {})[name] = value
+    return TUNING.model_copy(update={part: v[""] if "" in v else getattr(TUNING, part).model_copy(update=v) for part, v in parts.items()})
+
+
 # `qa.service.answer` 가 요청의 설정에서 받는 값(기본값)
 QA_SETTINGS = QASettings(departments={}, qa_departments=QADepartments({}, {}), pii_block=DEFAULTS["input_pii_policy"].block_types,
                          max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
-                         review_cycle=DEFAULTS["document_review_cycle"], evidence=DEFAULTS["answer_evidence"], texts=DEFAULTS["answer_texts"])
+                         review_cycle=DEFAULTS["document_review_cycle"], evidence=DEFAULTS["answer_evidence"], texts=DEFAULTS["answer_texts"],
+                         tuning=TUNING)
 
 
 @functools.cache

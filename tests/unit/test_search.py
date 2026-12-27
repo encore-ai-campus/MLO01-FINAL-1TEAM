@@ -25,7 +25,7 @@ from asgi_client import post
 
 TODAY = date(2026, 11, 22)
 DEPTS = {"FIN": "재무·회계·세무", "HR": "인사·노무", "COMMON": "전사 공통"}
-DISPLAY = DisplaySettings(DEPTS, DEFAULTS["document_review_cycle"], DEFAULTS["answer_evidence"], DEFAULTS["answer_texts"])
+DISPLAY = DisplaySettings(DEPTS, DEFAULTS["document_review_cycle"], DEFAULTS["answer_evidence"], DEFAULTS["answer_texts"], DEFAULTS["search_tuning"])
 NOW = datetime(2026, 11, 22, tzinfo=UTC)
 ANON = AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=NOW)
 HR_USER = AuthContext(principal_type="user", user_id=uuid.UUID(int=1), status="ACTIVE", dept_code="HR",
@@ -56,7 +56,7 @@ class FakeEngine:
         self.todays.append(today)
         return self.stale & set(doc_ids)
 
-    async def discoverable_hints(self, q, ctx, *, today):
+    async def discoverable_hints(self, q, ctx, *, today, tuning):
         self.hint_calls += 1
         self.todays.append(today)
         return self.hints

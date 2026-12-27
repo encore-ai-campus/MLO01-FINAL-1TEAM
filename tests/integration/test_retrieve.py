@@ -5,6 +5,7 @@ from datetime import date, datetime
 
 import asyncpg
 import pytest
+from fakes import TUNING, tuned
 from integration_common import BOUNDARY_DAY, CURRENT_LAWS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
 
 from readers import default_reader
@@ -58,7 +59,7 @@ def visible_chunks(doc_ids):
 
 
 def cfg(**kw):
-    return Config(database_url="unused", **{"search_min_ms": 0, **kw})
+    return Config(database_url="unused", **kw)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -86,8 +87,8 @@ def test_no_chunk_outside_acl(with_pool, who, include_benchmark):
     async def run(pool):
         kw = await PgKeywordIndex(pool).search(flt, " ".join(tokenize_ko(query)), 100)
         vec = await PgVectorIndex(pool).search(flt, fake_vec(query), 100)
-        res = await build_pg_search(pool, FakeEmbedder(), cfg(result_top_n=100)).engine.retrieve(
-            RetrievalQuery(query, include_benchmark=include_benchmark, gate=Gate.READ), default_reader(ctx), today=TODAY)
+        res = await build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine.retrieve(
+            RetrievalQuery(query, include_benchmark=include_benchmark, gate=Gate.READ, tuning=tuned(candidates__results=100)), default_reader(ctx), today=TODAY)
         return kw, vec, res
 
     kw, vec, res = with_pool(run)
@@ -113,8 +114,8 @@ def test_related_docs_respect_acl_and_pick_best_chunk(with_pool, who):
         return next((cid for cid, src in chunks.items() if qtok & set(tokenize_ko("\n".join(src)))), next(iter(chunks)))
 
     async def run(pool):
-        config = cfg(ontology_expansion_enabled=True, keyword_top_k=0, vector_channel_enabled=False, result_top_n=100)
-        return await build_pg_search(pool, FakeEmbedder(), config).engine.retrieve(RetrievalQuery(query, gate=Gate.READ), default_reader(ctx), today=TODAY)
+        tuning = tuned(expansion__mode="flat", candidates__keyword=0, candidates__results=100)
+        return await build_pg_search(pool, FakeEmbedder(), cfg(vector_channel_enabled=False), waits=False).engine.retrieve(RetrievalQuery(query, gate=Gate.READ, tuning=tuning), default_reader(ctx), today=TODAY)
 
     res = with_pool(run)
     assert [c.concept_id for c in res.matched_concepts] == ["CON-T-001"]
@@ -176,8 +177,8 @@ def test_halfvec_text_argument(with_pool):
 
 def test_embedding_failure_degrades_to_keyword(with_pool):
     async def run(pool):
-        eng = build_pg_search(pool, FakeEmbedder(fail=ConnectionError("down")), cfg()).engine
-        return await eng.retrieve(RetrievalQuery("출장비 정산 기준", gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
+        eng = build_pg_search(pool, FakeEmbedder(fail=ConnectionError("down")), cfg(), waits=False).engine
+        return await eng.retrieve(RetrievalQuery("출장비 정산 기준", gate=Gate.READ, tuning=TUNING), default_reader(REQUESTERS["hr"]), today=TODAY)
 
     res = with_pool(run)
     assert res.status.is_fallback and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
@@ -219,8 +220,8 @@ def steps(item, key):
 
 @pytest.mark.parametrize("who", REQUESTERS)
 def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
-    items = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg()).engine.procedure_graph(
-        ["T-PUB", "T-ALL", "T-HR"], default_reader(REQUESTERS[who]), today=TODAY, gate=Gate.READ))
+    items = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine.procedure_graph(
+        ["T-PUB", "T-ALL", "T-HR"], default_reader(REQUESTERS[who]), today=TODAY, gate=Gate.READ, hops=5))
     by_src = {i.source_doc_id: i for i in items}
     if who in PUBLIC_WHO:  # 남는 단계도 충돌도 없으면 그래프가 없음
         assert items == []
@@ -259,8 +260,8 @@ def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
 @pytest.mark.parametrize("who", REQUESTERS)
 def test_graph_channel_adds_seed_and_only_visible_neighbors(with_pool, who):
     """셋째 목록 = 상위 문서(T-PUB) 자신, 그 뒤에 앞뒤 단계 중 볼 수 있는 현행 문서만(단계 순)."""
-    res = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg(graph_seed_docs=1, result_top_n=100)).engine.retrieve(
-        RetrievalQuery("회사 소개", strategy="graph_hybrid", gate=Gate.READ), default_reader(REQUESTERS[who]), today=TODAY))
+    res = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine.retrieve(
+        RetrievalQuery("회사 소개", strategy="graph_hybrid", gate=Gate.READ, tuning=tuned(graph__seed_documents=1, candidates__results=100)), default_reader(REQUESTERS[who]), today=TODAY))
     order = ["T-ALL", "T-ECO", "T-FIN", "T-REV", "T-BADPTR", "T-PENDING", "T-RETIRED", "NO-SUCH-DOC"]  # 단계 순(같은 단계는 ID 순)
     expected = ["T-PUB", *(d for d in order if d in VISIBLE[who] and who not in PUBLIC_WHO)]  # 비로그인 · 승인 전은 T-ALL 에서 끊김
     ranked = sorted((c for c in res.chunks if c.graph_rank), key=lambda c: c.graph_rank)
@@ -273,15 +274,15 @@ def test_discoverable_hints_per_requester(with_pool, who):
     """요청자가 볼 수 없는(열람 집합과 겹치지 않는) 공개 표시·현행·활성 팩 문서만, 승인된 사용자에게만.
     hr: T-FIN 만. hr 가 볼 수 없는 T-LGL-ECO(다른 팩)·T-LGL-OLD(폐기, 포인터 NULL)·T-LGL-BAD(포인터가 archived)는
     팩·현행 조건으로 빠짐. T-ECO·T-RETIRED·T-PUB 은 ALL_EMP·PUBLIC 이라 hr 가 볼 수 있는 열람 대상이어서 애초에 대상 아님."""
-    hints = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg()).engine.discoverable_hints(
-        "인사 규정 문의", default_reader(REQUESTERS[who]), today=TODAY))
+    hints = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine.discoverable_hints(
+        "인사 규정 문의", default_reader(REQUESTERS[who]), today=TODAY, tuning=TUNING))
     assert [h.doc_id for h in hints] == (["T-FIN"] if who == "hr" else [])
 
 
 def test_discoverable_hints_order_limit_and_fields(with_pool):
     lgl = user("ACTIVE", "LGL")
-    hints = lambda pool, n: build_pg_search(pool, FakeEmbedder(), cfg(discover_hint_limit=n)).engine.discoverable_hints(
-        "인사 규정 문의", default_reader(lgl), today=TODAY)
+    hints = lambda pool, n: build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine.discoverable_hints(
+        "인사 규정 문의", default_reader(lgl), today=TODAY, tuning=tuned(display__hidden_notices=n))
     three, one = with_pool(lambda pool: asyncio.gather(hints(pool, 3), hints(pool, 1)))
     assert three == [DiscoverHint("T-HR", "인사 규정", "인사·노무", "HR"), DiscoverHint("T-FIN", "재무 규정", "재무·회계·세무", "FIN")]
     assert one == three[:1]  # 겹친 토큰 수(2, 1) 순
@@ -308,12 +309,12 @@ def test_related_laws_current_versions_one_per_law_top3_same_for_everyone(with_p
     async def run(pool):
         out = {}
         for who in ("anonymous", "hr", "admin"):
-            res = await build_pg_search(pool, FakeEmbedder(), cfg()).engine.retrieve(
-                RetrievalQuery("출장비 정산 기준", law_min=0.21, gate=Gate.READ), default_reader(REQUESTERS[who]), today=TODAY)
+            res = await build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine.retrieve(
+                RetrievalQuery("출장비 정산 기준", law_min=0.21, gate=Gate.READ, tuning=TUNING), default_reader(REQUESTERS[who]), today=TODAY)
             out[who] = res
-        plain = await build_pg_search(pool, FakeEmbedder(), cfg()).engine.retrieve(RetrievalQuery("출장비 정산 기준", gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
-        down = await build_pg_search(pool, FakeEmbedder(fail=RuntimeError("down")), cfg()).engine.retrieve(
-            RetrievalQuery("출장비 정산 기준", law_min=0.21, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
+        plain = await build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine.retrieve(RetrievalQuery("출장비 정산 기준", gate=Gate.READ, tuning=TUNING), default_reader(REQUESTERS["hr"]), today=TODAY)
+        down = await build_pg_search(pool, FakeEmbedder(fail=RuntimeError("down")), cfg(), waits=False).engine.retrieve(
+            RetrievalQuery("출장비 정산 기준", law_min=0.21, gate=Gate.READ, tuning=TUNING), default_reader(REQUESTERS["hr"]), today=TODAY)
         return out, plain, down
 
     out, plain, down = with_pool(run)
@@ -355,8 +356,8 @@ def test_law_versions_in_force_on_their_first_and_last_day(with_pool, query):
         laws = PgLawIndex(pool)
         kw = await laws.keyword(BOUNDARY_DAY, " ".join(tokenize_ko(query)), 100)
         vec = await laws.vector(BOUNDARY_DAY, fake_vec(query), 100)
-        res = await build_pg_search(pool, FakeEmbedder(), cfg()).engine.retrieve(
-            RetrievalQuery(query, law_min=0.21, gate=Gate.READ), default_reader(REQUESTERS["anonymous"]), today=BOUNDARY_DAY)
+        res = await build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine.retrieve(
+            RetrievalQuery(query, law_min=0.21, gate=Gate.READ, tuning=TUNING), default_reader(REQUESTERS["anonymous"]), today=BOUNDARY_DAY)
         return kw, vec, res
 
     kw, vec, res = with_pool(run)
@@ -382,9 +383,9 @@ def test_unrelated_question_gets_no_related_laws(with_pool, embedder):
     """관련 법령 노출 하한(18차 회신 2절 2): 관련 없는 질문은 벡터 코사인이 하한 아래 · 키워드 일치도 없어 빈 목록.
     관련 있는 질문은 그대로 나옴(임베딩이 없으면 키워드 일치 법령만)."""
     async def run(pool):
-        eng = build_pg_search(pool, embedder, cfg()).engine
-        far = await eng.retrieve(RetrievalQuery("회사 근처 점심 맛집 추천해 줘", law_min=0.21, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
-        near = await eng.retrieve(RetrievalQuery("출장비 정산 기준", law_min=0.21, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
+        eng = build_pg_search(pool, embedder, cfg(), waits=False).engine
+        far = await eng.retrieve(RetrievalQuery("회사 근처 점심 맛집 추천해 줘", law_min=0.21, gate=Gate.READ, tuning=TUNING), default_reader(REQUESTERS["hr"]), today=TODAY)
+        near = await eng.retrieve(RetrievalQuery("출장비 정산 기준", law_min=0.21, gate=Gate.READ, tuning=TUNING), default_reader(REQUESTERS["hr"]), today=TODAY)
         return far, near
     far, near = with_pool(run)
     assert far.related_laws == []
@@ -399,15 +400,9 @@ def test_hierarchical_expansion_respects_acl_and_sets_vector_rank(with_pool, who
     query = "여비규정 접속 코딩"
 
     async def run(pool):
-        config = cfg(
-            ontology_expansion_enabled=True,
-            ontology_expansion_mode="hierarchical",
-            rrf_weight_expansion=0.4,
-            rrf_weight_related_docs=0.25,
-            result_top_n=100,
-        )
-        return await build_pg_search(pool, FakeEmbedder(), config).engine.retrieve(
-            RetrievalQuery(query, gate=Gate.READ), default_reader(ctx), today=TODAY
+        tuning = tuned(expansion__mode="hierarchical", fusion__expansion=0.4, fusion__related_documents=0.25, candidates__results=100)
+        return await build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine.retrieve(
+            RetrievalQuery(query, gate=Gate.READ, tuning=tuning), default_reader(ctx), today=TODAY
         )
 
     res = with_pool(run)

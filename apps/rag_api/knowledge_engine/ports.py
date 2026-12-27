@@ -93,7 +93,7 @@ class GraphStore(Protocol):
 
 class ArchiveSearch(Protocol):
     async def search(self, body: ArchiveSearchRequest, who: Reader, trace_id: str,
-                     *, today: date | None = None) -> ArchiveSearchResponse: ...
+                     *, snippet_chars: int, today: date | None = None) -> ArchiveSearchResponse: ...
 
 
 class Embedder(Protocol):
