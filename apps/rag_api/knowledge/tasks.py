@@ -62,5 +62,6 @@ def task_not_found() -> ApiError:
     return ApiError(404, "NOT_FOUND", "할 일을 찾을 수 없습니다.")
 
 
-async def decide(conn, task_id: UUID, decision: Decision) -> None:
-    await conn.execute(_DECIDE_SQL, task_id, *decision)
+async def decide(conn, task_id: UUID, decision: Decision, note: str | None = None) -> None:
+    """`note` 는 감사가 남지 않는 답(충돌 아님)일 때만."""
+    await conn.execute(_DECIDE_SQL, task_id, *decision, note)

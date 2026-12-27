@@ -27,6 +27,7 @@ JOBS: dict[str, Job] = {
     "knowledge_upkeep": Job(knowledge.knowledge_upkeep, PIPELINE, writes_chunks=False),
     "purge_offboarded": Job(offboarding.purge_offboarded, PIPELINE, arguments=offboarding.arguments, writes_chunks=True),
     "deactivate_expired": Job(accounts.deactivate_expired, BATCH, writes_chunks=False),
+    "purge_login_records": Job(accounts.purge_login_records, BATCH, writes_chunks=False),
     "retag": Job(retag.retag, PIPELINE, writes_chunks=True),
     "llm_candidates": Job(candidates.llm_candidates, PIPELINE, candidates.LIMIT_S, writes_chunks=False),
     "purge_chunks": Job(cleanup.purge_chunks, BATCH, writes_chunks=True),

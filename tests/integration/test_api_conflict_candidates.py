@@ -47,6 +47,11 @@ async def only(w, actor="admin") -> str:
     return candidate["task_id"]
 
 
+async def note(w, status) -> str | None:
+    """할 일에 적힌 메모. 감사가 남는 답이면 까닭은 감사에만."""
+    return await w.owner.fetchval("SELECT decision_note FROM review_task WHERE task_type = 'knowledge_candidate' AND status = $1", status)
+
+
 async def two(w, **second) -> None:
     await w.publish("FIN-9", dept="FIN", body=TWELVE)
     await w.publish("HR-27", **{"dept": "HR", "body": TEN, **second})
@@ -71,10 +76,10 @@ def test_the_two_clauses_are_shown_side_by_side_and_a_yes_becomes_a_pair():
         assert [(a["doc_id"], a["via"], a["version_id"]) for a in await w.audits("doc_view")] == [(doc, "conflict", await current(w, doc)) for doc in ("FIN-9", "HR-27")]
         payload = await w.owner.fetchval("SELECT payload_json::text FROM review_task WHERE target_type = 'version_pair'")
         assert not any(word in payload for word in ("식대", "12,000", "규정"))
-        status, pair = await w.call("admin", "POST", path + "/approve")
+        status, pair = await w.call("admin", "POST", path + "/approve", {"reason": "식대 기준이 다름"})
         assert status == 200 and [d["clause"] for d in pair["documents"]] == ["제3조", "제3조"] and pair["priority"] == "setting"
         [audit] = await w.audits("relation_update")
-        assert audit["task_id"] == candidate["task_id"] and audit["assertion_id"] == pair["conflict_id"]
+        assert audit["task_id"] == candidate["task_id"] and audit["assertion_id"] == pair["conflict_id"] and audit["reason"] == "식대 기준이 다름" and await note(w, "approved") is None
         assert await w.refused("admin", "POST", path + "/approve") == await w.refused("admin", "POST", path + "/reject") == (409, "CANDIDATE_DECIDED")
         assert await listed(w) == [] and [t[1:] for t in await w.tasks("version_pair")] == [("approved", "numbers_differ")]
         await w.publish("HR-27", body=meal("9천 원"))  # 등록한 쌍은 찾지 않고 "다시 확인"만
@@ -86,7 +91,7 @@ def test_a_no_holds_until_one_of_the_two_lines_changes():
     async def steps(w):
         await two(w)
         assert (await w.call("fin", "POST", f"{CANDIDATES}/{await only(w)}/reject", {"note": "범위가 다름"}))[1]["status"] == "rejected"
-        assert not await w.audits("relation_update")
+        assert not await w.audits("relation_update") and await note(w, "rejected") == "범위가 다름"
         other = "\n## 제4조 (회식)\n회식비는 분기마다 3만 원이다.\n"
         await w.publish("HR-27", body=TEN + other)  # 같은 줄, 다른 조가 더해짐
         await w.publish("FIN-9", body=TWELVE + "\n## 제9조 (기록)\n기록은 남긴다.\n")  # 상대 쪽에서 올려도

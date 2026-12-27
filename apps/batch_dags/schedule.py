@@ -22,6 +22,7 @@ JOBS = {
     "law_sync": ("02:00", PIPELINE),
     "knowledge_upkeep": ("02:30", PIPELINE),  # 법령을 받은 뒤
     "deactivate_expired": (NIGHTLY, BATCH),
+    "purge_login_records": (NIGHTLY, BATCH),
     "retag": (NIGHTLY, PIPELINE),
     "llm_candidates": (NIGHTLY, PIPELINE),
     "purge_chunks": (NIGHTLY, BATCH),

@@ -39,14 +39,15 @@ async def open_tasks(conn, target_type: str, rows: list[tuple[str, str, str, dic
     await conn.executemany(_OPEN_SQL, [(target_type, target_id, dept, reason, json.dumps(payload, ensure_ascii=False)) for target_id, dept, reason, payload in rows])
 
 
-async def close_rechecks(conn, pair_ids: list[str], decision: Decision = REVOKED) -> None:
-    await conn.execute(_CLOSE_SQL + "t.target_type = 'conflict_pair' AND t.target_id = ANY($4::text[])", *decision, pair_ids)
+async def close_rechecks(conn, pair_ids: list[str], decision: Decision = REVOKED, note: str | None = None) -> None:
+    """`note` 는 감사가 남지 않는 답일 때만: 감사가 있으면 까닭은 그 한 줄에."""
+    await conn.execute(_CLOSE_SQL + "t.target_type = 'conflict_pair' AND t.target_id = ANY($4::text[])", *decision, note, pair_ids)
 
 
 async def close_candidates_between(conn, doc_ids: list[str], decision: Decision = REVOKED, *, but: UUID | None = None) -> None:
     """두 문서 사이의 답 안 한 후보를 모두 닫음(`but` 은 지금 답하는 것)."""
     await conn.execute(_CLOSE_SQL + "t.target_type = 'version_pair' AND t.payload_json -> 'docs' @> to_jsonb($4::text[]) AND t.task_id IS DISTINCT FROM $5",
-                       *decision, doc_ids, but)
+                       *decision, None, doc_ids, but)
 
 
 async def open_rechecks(conn, doc_id: str) -> int:

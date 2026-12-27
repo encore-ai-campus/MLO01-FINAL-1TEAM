@@ -76,7 +76,7 @@ async def approve_candidate(keeper: Keeper, task_id: UUID, body: CandidateApprov
         clauses = body.clauses or await _clauses(conn, keeper, task)
         asked = ConflictCreateRequest(doc_ids=task["payload"]["docs"], clauses=clauses, priority=body.priority, priority_doc_id=body.priority_doc_id, reason=reason)
         conflict_id = await pairs.register(conn, keeper, asked, task_id=task_id)
-        await decide(conn, task_id, Decision("approved", keeper.ctx.user_id, reason))
+        await decide(conn, task_id, Decision("approved", keeper.ctx.user_id))
         return await pairs.response(conn, keeper, conflict_id, warnings)
 
 
@@ -90,5 +90,5 @@ async def reject_candidate(keeper: Keeper, task_id: UUID, note: str | None) -> C
     note, warnings = keeper.checked(note)
     async with keeper.writing() as conn:
         await _undecided(conn, keeper, task_id)
-        await decide(conn, task_id, Decision("rejected", keeper.ctx.user_id, note))
+        await decide(conn, task_id, Decision("rejected", keeper.ctx.user_id), note)
     return CandidateDecisionResponse(task_id=task_id, status="rejected", warnings=warnings, trace_id=keeper.trace_id)

@@ -259,7 +259,7 @@ async def _still_holds(conn, keeper: Keeper, row: dict, answer: Answer) -> None:
         await conn.execute(_UPDATE_SQL, [row["assertion_id"], row["mate_id"]], *_stored(pair), keeper.ctx.user_id)
         await keeper.record(conn, "relation_update", _detail(pair, row["assertion_id"], {
             "op": "update", "before": {key: before[key] for key in changed}, "after": {key: after[key] for key in changed}, "reason": reason}))
-    await close_rechecks(conn, [str(row["assertion_id"])], Decision("approved", keeper.ctx.user_id, reason))
+    await close_rechecks(conn, [str(row["assertion_id"])], Decision("approved", keeper.ctx.user_id), None if changed else reason)
 
 
 async def update_conflict(keeper: Keeper, conflict_id: UUID, body: ConflictUpdateRequest) -> ConflictResponse:

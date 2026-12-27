@@ -9,6 +9,9 @@ DECLARE
     review_update boolean;
     document_review boolean;
     upload_formats boolean;
+    report_update boolean;
+    answer_label boolean;
+    intake_read boolean;
     version text;
     expected text[] := ARRAY[]::text[];
     pipeline_update_columns text[] := ARRAY[
@@ -37,6 +40,9 @@ BEGIN
     review_update := '20261209_01' = ANY(applied);
     document_review := '20261210_01' = ANY(applied);
     upload_formats := '20261226_01' = ANY(applied);
+    report_update := '20261221_01' = ANY(applied);
+    answer_label := '20261228_04' = ANY(applied);
+    intake_read := '20261231_03' = ANY(applied);
     IF current_database() <> 'rag_v21_teamdev'
        OR current_setting('server_version_num')::int / 10000 <> 17
        OR EXISTS (
@@ -293,6 +299,33 @@ BEGIN
         ) OR (review_update AND (SELECT relowner FROM pg_class WHERE oid='public.review_task'::regclass)
                               <> 'rag_db_migrator'::regrole) THEN
             RAISE EXCEPTION 'review_task UPDATE grants do not match the migration history';
+        END IF;
+        -- 30th reply, line 93: exactly these columns, and no right on the whole table.
+        IF has_table_privilege('rag_app','public.answer_feedback','UPDATE')
+           OR has_table_privilege('rag_app','public.ontology_concept','UPDATE') OR EXISTS (
+            SELECT FROM pg_attribute a
+            WHERE a.attrelid='public.answer_feedback'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+              AND has_column_privilege('rag_app',a.attrelid,a.attnum,'UPDATE') IS DISTINCT FROM
+                  (a.attname IN ('is_golden_candidate','golden_candidate_at')
+                   OR (report_update AND a.attname IN ('review_status','resolved_by','resolved_at','resolution_note'))
+                   OR (answer_label AND a.attname IN ('evidence_label','useful_chunk_ids','labeled_by','labeled_at')))
+        ) OR EXISTS (
+            SELECT FROM pg_attribute a
+            WHERE a.attrelid='public.ontology_concept'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+              AND has_column_privilege('rag_app',a.attrelid,a.attnum,'UPDATE') IS DISTINCT FROM
+                  (a.attname IN ('status','allowed_depts')
+                   OR (report_update AND a.attname IN ('canonical_term','synonyms','description','term_type','dept_owner',
+                                                       'related_doc_ids','knowledge_pack','security_level')))
+        ) THEN
+            RAISE EXCEPTION 'answer_feedback or ontology_concept UPDATE grants do not match the migration history';
+        END IF;
+        IF has_table_privilege('rag_app','public.document_intake','SELECT') OR EXISTS (
+            SELECT FROM pg_attribute a
+            WHERE a.attrelid='public.document_intake'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+              AND has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT') IS DISTINCT FROM
+                  (intake_read AND a.attname IN ('intake_id','kind','via','source_type','source_format','trace_id','created_at'))
+        ) THEN
+            RAISE EXCEPTION 'document_intake read grants do not match the migration history';
         END IF;
     END IF;
 

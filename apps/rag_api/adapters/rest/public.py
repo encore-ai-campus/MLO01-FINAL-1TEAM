@@ -75,7 +75,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
 
 
 @router.post("/search/documents", summary="문서·용어 바로 찾기",
-             responses=error_responses({401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(검색은 비로그인도 됨)", 413: None,
+             responses=error_responses({401: "UNAUTHENTICATED: 세션이 틀리거나 만료됨(검색은 비로그인도 됨)", 413: None,
                                         403: CLOSED_403, 422: "VALIDATION_FAILED: 검색 입력 형식 또는 요청 스키마의 제한을 위반함",
                                         429: None, 500: None, 503: None}))
 async def search_documents(body: SearchRequest, request: Request, ctx: Ctx) -> SearchResponse:
@@ -100,7 +100,7 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
-                    401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(비로그인은 200 공개 질문)",
+                    401: "UNAUTHENTICATED: 세션이 틀리거나 만료됨(비로그인은 200 공개 질문)",
                     403: CLOSED_403 + "(승인 전·거절은 200 공개 질문)",
                     500: None,
                     503: "SERVICE_UNAVAILABLE: 요청자의 계정 상태·정보 또는 추천 질문 설정을 확인하지 못함",
@@ -139,7 +139,7 @@ async def post_feedback(body: FeedbackRequest, request: Request,
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
-                    401: "UNAUTHENTICATED: 토큰이 틀리거나 만료·위조됨(원문 보기는 비로그인도 됨)",
+                    401: "UNAUTHENTICATED: 세션이 틀리거나 만료됨(원문 보기는 비로그인도 됨)",
                     403: ("ACL_DENIED: 승인된 계정이 볼 수 없는 문서이고, 그 문서가 존재 공개 문서임 · " + CLOSED_403, AclDenied | AccountClosed),
                     404: "NOT_FOUND: 없는 문서·없는 판, 볼 수 없는 문서 중 존재 공개가 아닌 것, 비로그인·승인 전 계정이 볼 수 없는 문서, "
                          "볼 수 없는 이전 버전",

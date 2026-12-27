@@ -12,7 +12,7 @@ import logging
 import asyncpg
 
 from rag_api.knowledge_engine.acl import AccessFilter
-from rag_api.knowledge_engine.pg_backend import isolated_tx
+from rag_api.knowledge_engine.pg_graph import isolated_tx
 from rag_api.knowledge_engine.ports import Direction, GraphEdge, GraphStore, IndexUnavailable, RelationType
 from rag_api.knowledge_engine.types import GraphBudget
 from rag_shared import metrics

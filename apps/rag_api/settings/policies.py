@@ -21,9 +21,11 @@ from rag_api.settings.policy_names import PERMISSION_KEYS
 from rag_api.settings.snapshot import refresh_app_snapshot
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
+from rag_shared.account_state import usable
 from rag_shared.policy import ADMIN
 from rag_shared.policy.who import has_role
 from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, MOVED_TO, PIPE_KEYS, STORED_SQL, parse_setting, parse_stored, read_policy, stored_keys, stored_row
+from rag_shared.policy_settings.roles import RolesPolicy
 
 _LOCK_SQL = "SELECT setting_value::text AS val, version FROM system_setting WHERE setting_key = $1 FOR UPDATE"
 _INSERT_SQL = """
@@ -40,6 +42,7 @@ RETURNING version
 """
 
 
+_WITH_EXTRA_SQL = f"SELECT u.role, u.dept_code, u.extra_depts FROM user_account u WHERE cardinality(u.extra_depts) > 0 AND {usable('u')}"
 _ADD_ROLES_SQL = "INSERT INTO account_role (role_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING"  # 이름은 지우지 않음: 계정이 가리킴
 
 
@@ -159,6 +162,17 @@ async def _prepare(conn, key: str, after: dict, ctx: AuthContext) -> None:
         await conn.execute(_ADD_ROLES_SQL, [name.lower() for name in after["roles"]])
 
 
+async def _opened_by_extra(conn, before: dict, after: dict) -> int:
+    """이 `roles` 저장으로 겸직 부서의 A급이 새로 열리는, 지금 쓸 수 있는 사람의 수: 남이 준 겸직이 모르는 사이에 A급까지 열지 않게 알림."""
+    new = parse_setting("roles", after)
+    try:
+        old = parse_setting("roles", before)
+    except ValueError:  # DB 를 직접 고쳐 틀린 옛 값: 고치는 저장을 막지 않고, 열리는 사람을 모두 셈
+        old = RolesPolicy.model_construct(roles={})
+    people = [(row["role"].upper(), row["dept_code"], row["extra_depts"]) for row in await conn.fetch(_WITH_EXTRA_SQL)]
+    return sum(bool(new.opened_by_extra(*person) - old.opened_by_extra(*person)) for person in people)
+
+
 async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthContext, trace_id: str, *,
                         ip: str | None, pii_block: Collection[str]) -> PolicyUpdateResponse:
     after = _validated(key, body.value)
@@ -167,6 +181,7 @@ async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthConte
         async with conn.transaction():
             await _prepare(conn, key, after, ctx)
             before_version, after_version, before = await _write(conn, key, body, after, ctx)
+            opened = await _opened_by_extra(conn, before, after) if key == "roles" else 0
             await audit.record_new_action(conn, "policy_update", ctx.user_id, {
                 "key": key, "before_version": before_version, "after_version": after_version,
                 "before": before, "after": after, "reason": masked_reason, "trace_id": trace_id,
@@ -179,6 +194,7 @@ async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthConte
         pipe_state = await sync_pipe(getattr(app.state, "pipe_sync_client", None), "reload", after_version, key)
     details = PolicySyncDetails(app="synced" if in_use else "stale", pipe=pipe_state)
     saved = PolicyUpdateResponse(key=key, value=after, version=after_version, sync_details=details)
-    if in_use and (warnings := models.not_used(app.state, key)):
+    warnings = [*(models.not_used(app.state, key) if in_use else []), *([f"WARN:EXTRA_A_OPENED:{opened}"] if opened else [])]
+    if warnings:
         saved.warnings = warnings
     return saved

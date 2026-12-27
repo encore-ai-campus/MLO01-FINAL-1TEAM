@@ -48,6 +48,7 @@ class World:
     client: Any
     worker: Worker
     files: MemoryOriginalStore
+    lent: dict  # 사람 → 한시로 열린 부서(`resolve_auth_context` 가 채우는 값)
     used: dict = field(default_factory=dict)  # 문서 → 마지막으로 올린 것(새 판을 올릴 때 바꾸지 않은 값)
 
     async def call(self, actor, method, path, body=None, **params):
@@ -129,12 +130,14 @@ async def world():
         names, qa = await departments.load(db.owner, "it_service")
         app.state.settings_snapshot = settings_snapshot(departments=names, qa_departments=qa)
 
+        lent: dict[str, tuple[str, ...]] = {}
+
         async def sign_in(request: Request):
             name = request.headers["x-actor"]
             role, dept, extra = PEOPLE[name]
-            return _ctx(uid(name), role, dept, extra=extra)
+            return _ctx(uid(name), role, dept, extra=extra).model_copy(update={"granted_depts": list(lent.get(name, ()))})
         app.dependency_overrides[get_auth_context] = sign_in
         files = MemoryOriginalStore()
         worker = Worker(pipe, files, CountingEmbedder(), load_tokenizer(real_tokenizer_path()))
         async with http(app) as client:
-            yield World(db.owner, pipe, app, client, worker, files)
+            yield World(db.owner, pipe, app, client, worker, files, lent)

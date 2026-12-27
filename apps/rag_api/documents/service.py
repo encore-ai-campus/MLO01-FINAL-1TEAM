@@ -170,7 +170,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id:
     if not rows:
         await _deny(pool, who, settings, doc_id, doc_version, trace_id, ip, today)
 
-    openable = [r for r in rows if can_open_version(who.view, r)]
+    openable = [r for r in rows if can_open_version(who.reads, r)]
     wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
     if wanted is None:
         raise not_found()

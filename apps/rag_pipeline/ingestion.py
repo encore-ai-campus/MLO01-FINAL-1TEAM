@@ -9,7 +9,6 @@ v2.2 세 표(16차 3절): 작업 `pipeline_job` 을 `reserved` 로 먼저 넣고
 import asyncio
 import contextlib
 import hashlib
-import re
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import asdict
@@ -43,12 +42,11 @@ from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
-from rag_shared.source_check import DOC_ID, ID_PREFIX, SOURCE_ORG_MAX, security_level, validate_source
+from rag_shared.source_check import DOC_ID, FORM_DOC_ID, ID_PREFIX, SOURCE_ORG_MAX, security_level, validate_source
 from rag_shared.source_header import invalid, with_header
 from rag_shared.upload_formats import FORMATS, FormatName, shown
 from rag_shared.workflow_policy import evaluate_upload, upload_review_policy  # 요청에 고정한 스냅샷의 값
 
-FORM_DOC_ID = re.compile(r"(IT|STD|BM)-[A-Z0-9_]+-[0-9]{3,}")  # 화면이 머리말 없는 새 문서에 직접 넣은 ID 의 형식
 SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type ← 문서 종류. 나머지는 같은 이름(15차 2절 5번)
 # 머리말 글 값 · 업로드 사유의 개인정보(15차 1절 2번, 16차 2절 #7): 치명적인 것은 입구에서 400, 연락처·급여 모양은 경고만.
 # 머리말은 내용 해시에 들어가 가리지 않고, 사유는 가린 값만 감사(doc_upload)에 남김. 검사할 머리말 키는 HEADER_TEXT_KEYS(intake_store)

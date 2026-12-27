@@ -255,16 +255,17 @@ BASES: dict[str, list] = {
                       {"mode": "feedback_only", "pending_hours": 168, "keep_days": 365}],
     "candidate_extraction": [DEFAULTS["candidate_extraction"].model_dump(mode="json"), {"enabled": False, "open_limit": 1, "docs_per_night": 1, "retry_days": 0},
                              {"enabled": True, "open_limit": 100000, "docs_per_night": 1000, "retry_days": 3650}],
+    "dept_grants": [DEFAULTS["dept_grants"].model_dump(mode="json"), {"max_days": 1}, {"max_days": 3660}],
     "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
                              {"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["unpublish"], "scope": "own_dept"}]}],
     "upload_review_permissions": [_work({})],  # 모든 칸이 한 번씩. 기본값은 바꾸지 않은 채로 `MUST_ACCEPT` 에
     "document_view_permissions": [DEFAULTS["document_view_permissions"].model_dump(mode="json"), _views({}, hide=["B", "C"]),
                                   {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}],
-    "roles": [DEFAULTS["roles"].model_dump(mode="json"), _roles(DIVISION_HEAD={"name": "본부장", "grade_a": ["own_dept", "ENG"], "can": ["change_a_access", "edit_permissions"]},
+    "roles": [DEFAULTS["roles"].model_dump(mode="json"), _roles(DIVISION_HEAD={"name": "본부장", "grade_a": ["own_dept", "ENG"], "can": ["change_a_access", "edit_permissions", "open_extra_a"]},
                                                                 C_LEVEL={"name": "임원", "grade_a": "all"}, ADMIN={"name": "전산"})],
     "account_permissions": [DEFAULTS["account_permissions"].model_dump(mode="json"), {"rules": []},
                             {"rules": [{"who": {"roles": ["DIVISION_HEAD"], "depts": ["HR"], "users": [UUID]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}]},
-                            {"rules": [{"who": {"roles": ["DIVISION_HEAD"]}, "roles": ["*"], "actions": ["set_end_date", "reactivate"]}]}],
+                            {"rules": [{"who": {"roles": ["DIVISION_HEAD"]}, "roles": ["*"], "actions": ["set_end_date", "reactivate", "deactivate", "set_extra_depts", "grant_dept"]}]}],
     "feature_permissions": [DEFAULTS["feature_permissions"].model_dump(mode="json"), {"rules": []}, {"rules": [_feature()]}, {"rules": [_feature(scope="all", actions=["view_audit", "review_feedback"])]}],
     "anomaly_rules": [_anomaly(), _anomaly(keep_days=7, ingestion_stuck__enabled=False, mass_document_view__levels=[], mass_answer_view__enabled=False, mass_answer_view__levels=[])],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
@@ -347,6 +348,7 @@ RELATED: dict[str, list] = {
         {"pending_hours": 0}, {"pending_hours": 169}, {"keep_days": 6}, {"keep_days": 366}, {"mode": "ALL"}, {"mode": ["all"]})],
     "candidate_extraction": [DEFAULTS["candidate_extraction"].model_dump(mode="json") | change for change in (
         {"open_limit": 0}, {"open_limit": 100001}, {"docs_per_night": 0}, {"docs_per_night": 1001}, {"retry_days": -1}, {"retry_days": 3651}, {"open_limit": 500.0}, {"enabled": 1})],
+    "dept_grants": [{"max_days": v} for v in (0, 1, 3660, 3661, 366.0, None, "366", True)],
     "document_permissions": [
         {"rules": []}, {"rules": [_rule(), _rule()]},                                       # 똑같은 줄은 받음
         *({"rules": [_rule(), _rule(**change)]} for change in (
@@ -379,7 +381,7 @@ RELATED: dict[str, list] = {
             "all", [], ["own_dept"], ["extra_depts"], ["extra_depts", "own_dept"], ["HR"], ["own_dept", "HR"], ["own_dept", "own_dept"], ["own_dept", "all"], ["*"], ["PUBLIC"], ["HR", "ALL_EMP"], "HR",
             ["own_dept", "가" * 32], ["own_dept", "가" * 33], ["own_dept", 1], [["own_dept"]])),
         *(_roles(**{role: {"name": "바꾼 이름", "can": can}}) for role in ("CEO", "ADMIN", "EMPLOYEE", "DIVISION_HEAD") for can in (
-            [], ["review_a"], ["change_a_access"], ["edit_permissions", "change_a_access"], ["change_a_access", "change_a_access"], ["approve"], "review_a")),
+            [], ["review_a"], ["change_a_access"], ["edit_permissions", "change_a_access"], ["change_a_access", "change_a_access"], ["open_extra_a"], ["approve"], "review_a")),
         *(_roles(HEAD={"name": name}) for name in ("사원", "사원 ", "가" * 50, "가" * 51, "A", "a\x00b")),
     ],
     "account_permissions": [
@@ -387,7 +389,7 @@ RELATED: dict[str, list] = {
         *({"rules": [{"who": {"roles": [role]}, "roles": ["*"]}]} for role in ROLE_NAMES),
         {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}] * 2},
         *({"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": actions}]} for actions in (
-            ["change_role"], ["reactivate", "change_role", "set_end_date"], [], None, "change_role", ["*"], ["change_role", "change_role"], ["deactivate"], ["change_role", 1], [["change_role"]])),
+            ["change_role"], ["reactivate", "change_role", "set_end_date"], [], None, "change_role", ["*"], ["change_role", "change_role"], ["deactivate"], ["grant_dept", "set_extra_depts"], ["signup"], ["change_role", 1], [["change_role"]])),
     ],
     "feature_permissions": [
         {"rules": [_feature(), _feature()]},

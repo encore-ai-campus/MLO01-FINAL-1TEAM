@@ -17,7 +17,7 @@ def _no_worker_metrics_port(monkeypatch):
 @pytest.fixture
 def open_accounts(monkeypatch):
     """DB 없는 앱에 승인된 사람으로 들어오는 시험: 그 계정이 있고 이용 종료일이 없음. 막히는 쪽은 통합 시험 `test_account_end_date.py`."""
-    monkeypatch.setattr(account_state, "read_account", AsyncMock(return_value={"approved": True, "expired": False, "access_end_date": None}))
+    monkeypatch.setattr(account_state, "read_account", AsyncMock(return_value={"approved": True, "expired": False, "access_end_date": None, "granted_depts": []}))
 
 
 @pytest.fixture(scope="session")

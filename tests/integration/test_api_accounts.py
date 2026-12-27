@@ -13,8 +13,8 @@ from rag_shared.policy_settings import DEFAULTS
 HEAD, LEAD = {"name": "본부장", "grade_a": ["own_dept", "FIN"]}, {"name": "팀장", "grade_a": ["own_dept"]}
 MADE = roles_with(DIVISION_HEAD=HEAD, TEAM_LEAD=LEAD)
 HR_MANAGER = {"roles": ["DEPT_MANAGER"], "depts": ["HR"]}
-DEFAULT_RULES = {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": ["change_role", "set_end_date", "reactivate"]},
-                           {"who": HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"]}, {"who": HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE"], "actions": ["set_end_date"]}]}
+DEFAULT_RULES = {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": ["change_role", "set_end_date", "reactivate", "deactivate", "set_extra_depts", "grant_dept"]},
+                           {"who": HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"]}, {"who": HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE"], "actions": ["set_end_date", "grant_dept"]}]}
 RULES = {"기본": DEFAULT_RULES, "0줄": {"rules": []}, "회사": {"rules": [{"who": {"roles": ["TEAM_LEAD"]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}, {"who": {"roles": ["ADMIN"]}, "roles": ["NEW_HIRE", "ADMIN"]}]},
          "일을 옮김": {"rules": [{"who": {"roles": ["ADMIN", "TEAM_LEAD", "DEPT_MANAGER"]}, "roles": ["*"]}]}}
 WORKS = ["change_a_access", "edit_permissions"]
@@ -182,8 +182,8 @@ def test_a_change_holds_from_the_next_request_and_leaves_one_line(monkeypatch):
             await add(owner, "staff", "employee", "FIN")
             assert (await client.get("/admin/v1/documents", headers={"x-actor": "staff"})).status_code == 403
             status, body = await change(client, "ceo", "staff", "DEPT_MANAGER", reason="승진 010-1234-5678")
-            assert (status, body) == (200, {"user_id": str(uid("staff")), "name": "role-staff", "dept_code": "FIN", "extra_depts": [], "role": "DEPT_MANAGER", "role_name": "부서 관리자",
-                                              "status": "ACTIVE", "access_end_date": None, "can": ["change_role", "set_end_date"], "personal_data_removal_on": None})
+            assert (status, body) == (200, {"user_id": str(uid("staff")), "name": "role-staff", "dept_code": "FIN", "extra_depts": [], "dept_grants": [], "role": "DEPT_MANAGER", "role_name": "부서 관리자",
+                                              "status": "ACTIVE", "access_end_date": None, "can": ["change_role", "set_end_date", "deactivate", "set_extra_depts", "grant_dept"], "extra_a_blocked": False, "personal_data_removal_on": None})
             assert (await client.get("/admin/v1/documents", headers={"x-actor": "staff"})).status_code == 200
             assert (await change(client, "ceo", "staff", "DEPT_MANAGER"))[0] == 200  # 같은 역할은 바꾸지 않고 감사도 없음
             [line] = await audits(owner, "role_dept_change")
@@ -227,7 +227,7 @@ def test_the_list_shows_only_the_people_whose_role_can_change(monkeypatch):
             names, body = await found("c-mgr")
             assert names == ["a-staff", "b-new", "c-mgr"] and body["total"] == 3 and body["next_cursor"] is None
             assert body["assignable_roles"] == [{"role": "DEPT_MANAGER", "name": "부서 관리자"}, {"role": "EMPLOYEE", "name": "사원"}, {"role": "NEW_HIRE", "name": "신입"}]
-            assert set(body["accounts"][0]) == {"user_id", "name", "dept_code", "extra_depts", "role", "role_name", "status", "access_end_date", "can", "personal_data_removal_on"}
+            assert set(body["accounts"][0]) == {"user_id", "name", "dept_code", "extra_depts", "dept_grants", "role", "role_name", "status", "access_end_date", "can", "extra_a_blocked", "personal_data_removal_on"}
             names, body = await found("d-admin")  # 전사 관리자가 없어 한 명을 정할 수 있음
             assert names == ["a-staff", "b-new", "c-mgr", "d-admin", "e-lead"] and "CEO" in {r["role"] for r in body["assignable_roles"]}
             await add(owner, "h-ceo", "ceo")

@@ -9,7 +9,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["upload_review_permissions", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "model_ranking", "model_gate", "training_data", "offboarding_purge", "candidate_extraction", "document_conflicts"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "model_ranking", "model_gate", "training_data", "offboarding_purge", "candidate_extraction", "dept_grants", "document_conflicts"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -33,8 +33,8 @@ def test_defaults_match_current_behavior():
                                                          "audit_db_keep_quarters": 4, "job_result_keep_days": 90}
     assert DEFAULTS["document_review_cycle"].model_dump(mode="json") == CYCLE
     assert DEFAULTS["document_terms"].turn_on_after_grade_a is False
-    assert DEFAULTS["offboarding_purge"].model_dump(mode="json") == {"enabled": True, "reasons": ["access_end_date_expired"], "wait_days": 30,
-                                                                     "min_digits": 8, "max_documents": 20}  # 25차 39줄, 수 셋은 원문 없음
+    assert DEFAULTS["offboarding_purge"].model_dump(mode="json") == {"enabled": True, "reasons": ["access_end_date_expired", "resigned"], "wait_days": 30,
+                                                                     "min_digits": 8, "max_documents": 20}  # 25차 39줄, 16차 248줄, 수 셋은 원문 없음
     assert DEFAULTS["law_sync"].model_dump(mode="json") == {"enabled": True, "extra_law_ids": [], "excluded_law_ids": []}
     assert DEFAULTS["upload_formats"].model_dump(mode="json") == FORMATS
     assert DEFAULTS["answer_record"].model_dump(mode="json") == {"mode": "all", "pending_hours": 24, "keep_days": 90}
@@ -45,6 +45,7 @@ def test_defaults_match_current_behavior():
                                                                       "line_similarity_min": 0.30}  # 우선순위는 서비스 기획서 v2.0 65줄, 두 하한은 잰 값
     assert onto.recommend_documents_max == 20
     assert DEFAULTS["candidate_extraction"].model_dump(mode="json") == {"enabled": True, "open_limit": 500, "docs_per_night": 50, "retry_days": 90}  # 500 은 04 ERD v2.5 464줄, 나머지는 원문 없음
+    assert DEFAULTS["dept_grants"].model_dump(mode="json") == {"max_days": 366}  # 끝날이 꼭 있는 것은 23차 120줄, 상한의 수는 원문 없음
     # 규칙의 칸이 늘면 여기서 실패함: 뒤 단계의 칸은 그 단계의 키의 하위 모델에만 더함(옛 앱이 저장된 값을 못 읽음)
     every = {"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"], "security_levels": ["A", "B", "C", "D"]}
     states = ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify"]

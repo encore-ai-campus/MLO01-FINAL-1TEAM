@@ -1,6 +1,7 @@
 """이 사람이 이 문서를 볼 수 있나(APP · PIPE 공용). 검색 · 답변 · 원문 · 지난 판 · 용어 · 신고 · 관리 · 검수 · 올리기가 모두 여기에 묻는다.
 
 - 파이썬 판정(`can_view`)과 그 SQL(`view_sql`)이 나란히 있다. 다른 파일은 부서를 문서의 열람 부서와 견주지 않는다.
+- 한시로 열린 부서(23차 121줄)는 읽기에만 듣는다: 읽는 자리는 `Reader.reads`, 관리 · 검수 · 올리기는 그 부서를 모르는 `Reader.view` 에 묻는다.
 - 갈래(`Gate`)마다 볼 수 없어도 지나가는 사람은 `passes_unseen`. 누구에게도 쓰지 않는 ⓐ2 는 `protection.derivable` · `protection_sql`.
 """
 from collections.abc import Iterable, Mapping
@@ -49,6 +50,7 @@ class Viewer:
     """한 사람이 볼 수 있는 문서의 범위."""
     groups: tuple[Group, ...]  # 하나라도 맞으면 닿음. 공개 문서의 묶음은 늘 있음
     grade_a: tuple[str, ...] | None  # A급이 열리는 부서. 비면 A급을 못 봄, None 은 모든 부서
+    lent: tuple[str, ...] = ()  # 한시로 열린 부서: 종류를 가리지 않고 B급까지. `groups` 에 섞으면 A급의 문이 따로 열려 있던 사람에게 A급이 열림
 
     @property
     def every_dept(self) -> bool:
@@ -113,6 +115,11 @@ class Reader:
     view: Viewer
     can: frozenset[str]  # `policy_settings.roles.Ability`
 
+    @property
+    def reads(self) -> Viewer:
+        """읽기(검색 · 답변 · 원문 · 용어 · 신고의 인용)의 범위: 한시로 열린 부서까지."""
+        return replace(self.view, lent=tuple(self.ctx.granted_depts))
+
 
 def reader(ctx: AuthContext, policy: "DocumentViewPermissions", roles: "RolesPolicy") -> Reader:
     return Reader(ctx, viewer(ctx, policy, roles), roles.abilities(ctx))
@@ -126,10 +133,13 @@ def _reaches(group: Group, doc: Mapping[str, Any]) -> bool:
 
 def can_view(v: Viewer, doc: Mapping[str, Any]) -> bool:
     """`doc` 은 문서의 `security_level` · `allowed_depts` · `doc_type`. 종류를 모르면(None) 종류를 가리지 않는 묶음에만 듦."""
-    if not any(_reaches(group, doc) for group in v.groups):
-        return False
-    if not withheld(doc["security_level"]):
-        return True
+    reached = any(_reaches(group, doc) for group in v.groups)
+    if withheld(doc["security_level"]):
+        return reached and _opens_grade_a(v, doc)
+    return reached or not set(v.lent).isdisjoint(doc["allowed_depts"])
+
+
+def _opens_grade_a(v: Viewer, doc: Mapping[str, Any]) -> bool:
     return v.grade_a is None or not set(v.grade_a).isdisjoint(doc["allowed_depts"])
 
 
@@ -181,6 +191,15 @@ def _group_sql(group: Group, d: str) -> Sql:
 
 def view_sql(v: Viewer, d: str = "d") -> Sql:
     """`can_view` 와 같은 조건. `d` 는 문서 표의 별칭. 앞에 `NOT` 을 붙여도 되게 괄호로 묶어 냄."""
+    own = _own_sql(v, d)
+    if not v.lent or v.every_dept:
+        return own
+    lent = Sql(f" OR {d}.security_level <> '{GRADE_A}' AND {d}.allowed_depts && $?::text[]", (list(v.lent),))
+    return Sql("(CASE WHEN ") + own + lent + Sql(" THEN true ELSE false END)")  # CASE 인 까닭은 `_own_sql` 과 같음
+
+
+def _own_sql(v: Viewer, d: str) -> Sql:
+    """한시로 열린 부서를 뺀 범위."""
     grade = Sql(f"{d}.security_level <> '{GRADE_A}'")
     if v.grade_a is None:
         grade = Sql("TRUE")

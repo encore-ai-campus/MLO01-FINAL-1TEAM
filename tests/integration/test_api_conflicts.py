@@ -8,7 +8,7 @@ from knowledge_common import CONFLICTS, DOCUMENTS, RELATIONS, uid, world
 from rag_api.knowledge_engine.age_backend import FallbackGraphStore
 from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_api.shared.config import Config
-from rag_shared.policy_settings import parse_setting
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 COMPANY = dict(dept="COMMON", title="위임전결 규정", body="## 제2조 (할인)\n할인은 10% 까지 팀장이 정한다.\n\n## 제3조 (구매)\n구매는 품의한다.\n")
 SALES = dict(dept="SLS", title="영업 할인 세칙", body="## 제3조 (할인)\n할인은 15% 까지 팀장이 정한다.\n")
@@ -160,6 +160,32 @@ def test_taking_a_document_down_and_back_keeps_the_pair_with_the_new_access():
         assert await w.rows("CO-1", "SLS-1") == [("conflictsWith", "SLS-1", "approved", True), ("conflictsWith", "CO-1", "approved", True)]
         assert await w.owner.fetchval("SELECT allowed_depts FROM knowledge_assertion WHERE subject_key = 'SLS-1'") == ["SLS"]
         assert (await cards(w, "CO-1"))[0][0] == "SLS-1" and await cards(w, "CO-1", "fin") == []
+    go(steps)
+
+
+def test_a_department_opened_for_a_while_is_for_reading_only():
+    """한시로 열린 부서(23차 121줄): 원문 화면의 충돌 카드에는 들고, 쌍 · 후보 · 관계를 관리하는 화면에는 안 들음."""
+    async def steps(w):
+        await w.access("SLS-1", "B", "SLS")
+        cid = await w.register("CO-1", "SLS-1", actor="ceo")
+        await w.owner.execute("UPDATE system_setting SET setting_value = $1::jsonb WHERE setting_key = 'document_conflicts'", conflict_setting(on_upload="notify").model_dump_json())
+        meal = "## 제3조 (식대)\n평일 점심 식대는 1일 {} 한도로 지원한다.\n"
+        await w.publish("SLS-9", dept="SLS", allowed=("SLS",), body=meal.format("12,000원"))
+        await w.publish("HR-9", dept="HR", body=meal.format("1만 원"), extra="step_next: [SLS-9]\n")
+        [task] = (await w.call("admin", "GET", CONFLICTS + "/candidates"))[1]["candidates"]
+        rules = DEFAULTS["feature_permissions"]
+        everyone = rules.model_copy(update={"rules": (*rules.rules, *(rule.model_copy(update={"who": rules.rules[0].who.model_copy(update={"roles": ("DEPT_MANAGER",)})}) for rule in rules.rules))})
+        w.set(feature_permissions=everyone)
+
+        async def managed() -> list:
+            seen = [(await w.call("hr", "GET", path))[1] for path in (CONFLICTS, CONFLICTS + "/candidates", RELATIONS)]
+            return [*seen[0]["conflicts"], *seen[1]["candidates"], *(r for r in seen[2]["relations"] if not r["object"]["restricted"])]
+        assert await cards(w, "CO-1", "hr") == [] and await managed() == []
+        w.lent["hr"] = ("SLS",)
+        assert [c[0] for c in await cards(w, "CO-1", "hr")] == ["SLS-1"] and await managed() == []
+        assert (await w.call("hr", "GET", "/api/v1/documents/SLS-9"))[0] == 200
+        for path in (f"{CONFLICTS}/{cid}/confirm", f"{CONFLICTS}/candidates/{task['task_id']}/reject"):
+            assert await w.refused("hr", "POST", path) == (404, "NOT_FOUND")
     go(steps)
 
 

@@ -209,7 +209,7 @@ async def purge_offboarded(conn, tally, **asked) -> None:
     if not order.dry_run:
         await conn.execute(accounts.STATE_SQL, chosen.stopped, accounts.STOPPED)
         await _hold(conn, chosen.waiting, accounts.WAITING)
-    _notice(chosen.unlisted, "unlisted", "까닭이 퇴사로 정한 값이 아니어서 지우지 않은 계정 %d명. 퇴사면 offboarding_purge 의 reasons 에 더하거나 --account 로 짚음")
+    _notice(chosen.unlisted, "unlisted", "까닭이 퇴사로 정한 값이 아니어서 지우지 않은 계정 %d명. 퇴사면 계정 화면에서 까닭을 퇴사로 고치거나, offboarding_purge 의 reasons 에 더하거나, --account 로 짚음")
     _notice(len(chosen.stopped), "stopped", "까닭이 이제 offboarding_purge 의 reasons 에 없어 멈춘 계정 %d명")
     await _purge(conn, tally, order, chosen)
 

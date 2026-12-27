@@ -48,6 +48,10 @@ def test_valid_source_has_no_errors_or_warnings():
     assert check() == ([], [])
 
 
+def test_a_department_code_with_an_underscore_fits_every_document_number():
+    assert check(doc_id="IT-CS_OPS-001", step_prev=["IT-CS_OPS-002"], step_next=["BM-CS_OPS-0003"], required_form_id="STD-CS_OPS-001") == ([], [])
+
+
 @pytest.mark.parametrize("key", ["doc_id", "title", "doc_type", "knowledge_pack", "dept_owner", "allowed_depts", "source_tier"])
 def test_each_required_key_missing_or_blank(key):
     assert f"DATA:MISSING_FIELD:{key}" in check(**{key: DROP})[0]
@@ -57,6 +61,9 @@ def test_each_required_key_missing_or_blank(key):
 @pytest.mark.parametrize("changes, code", [
     ({"doc_id": "t-fin-001"}, "DATA:INVALID_VALUE:doc_id"),           # 소문자
     ({"doc_id": "T--FIN"}, "DATA:INVALID_VALUE:doc_id"),
+    ({"doc_id": "IT-CS OPS-001"}, "DATA:INVALID_VALUE:doc_id"),
+    ({"doc_id": "IT-CS_OPS-001\n"}, "DATA:INVALID_VALUE:doc_id"),
+    ({"doc_id": "IT-CS_OPS/../X"}, "DATA:INVALID_VALUE:doc_id"),
     ({"doc_id": "A" * 65}, "DATA:INVALID_VALUE:doc_id"),
     ({"title": "가" * 256}, "DATA:INVALID_VALUE:title"),
     ({"doc_type": "policy"}, "DATA:INVALID_VALUE:doc_type"),
