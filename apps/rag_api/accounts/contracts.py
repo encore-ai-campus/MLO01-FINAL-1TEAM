@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from rag_api.contracts.common import PgText
-from rag_api.contracts.documents_admin import OptionalReason, StrictDate
+from rag_api.contracts.documents_admin import DeptCode, OptionalReason, StrictDate
 from rag_shared.auth_context import RoleKey
 from rag_shared.policy_settings.account_permissions import AccountAction
 from rag_shared.source_check import DEPT_CODE_MAX
@@ -25,16 +25,24 @@ class AccountQuery(BaseModel):
     limit: Annotated[int, Field(ge=1, le=PAGE_MAX)] = 20
 
 
+class DeptGrant(BaseModel):
+    grant_id: UUID
+    dept_code: str
+    valid_from: date
+    valid_until: date = Field(description="열려 있는 마지막 날(한국 날짜, 그날 23:59:59 까지)")
+
+
 class AccountItem(BaseModel):
     user_id: UUID
     name: str
     dept_code: str | None
     extra_depts: list[str]
+    dept_grants: list[DeptGrant] = Field(description="정한 날까지 B급을 열어 준 다른 부서. 거두지 않았고 끝나지 않은 것만(아직 시작하지 않은 것도)")
     role: str
     role_name: str = Field(description="설정 `roles` 의 이름")
     status: AccountStatus
     access_end_date: date | None = Field(description="이용할 수 있는 마지막 날(한국 날짜, 그날 23:59:59 까지). null 이면 기한 없음")
-    can: list[AccountAction] = Field(description="요청자가 이 계정에 할 수 있는 일. 자기 계정이면 비어 있음")
+    can: list[AccountAction] = Field(description="요청자가 이 계정에 할 수 있는 일. 자기 계정이면 비어 있음. 꺼진 계정의 grant_dept 는 거두기만")
     personal_data_removal_on: date | None = Field(
         description="이 사람의 이메일 · 사번을 문서에서 지우는 가장 빠른 날. 지우면 되돌릴 수 없음. 켜진 계정은 종료일로, 꺼진 계정은 꺼진 때(사람이 짚었으면 짚은 때)로 셈함. "
                     "지난 날이면 이미 지웠거나 다음 밤에 지움. null 이면 지우지 않음. 지운 뒤에 회사가 폐기 설정을 바꾸면 새 설정으로 셈한 날이 나오므로, 이 칸으로는 이미 지웠는지 알 수 없음")
@@ -61,6 +69,14 @@ class RoleChangeRequest(BaseModel):
 class EndDateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     access_end_date: StrictDate | None = Field(description="이용할 수 있는 마지막 날. 지난 날도 받고, 어제나 그 앞이면 바로 막힘. null 이면 기한 없음")
+    reason: OptionalReason = None
+
+
+class DeptGrantRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dept_code: DeptCode
+    valid_from: StrictDate | None = Field(default=None, description="여는 첫날. 오늘(한국)이나 그 뒤. 없으면 오늘")
+    valid_until: StrictDate = Field(description="열려 있는 마지막 날. 첫날부터 설정 `dept_grants` 의 `max_days` 일까지")
     reason: OptionalReason = None
 
 

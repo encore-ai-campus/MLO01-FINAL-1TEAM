@@ -1,19 +1,20 @@
-"""계정 찾기와 바꾸기 REST 서브 라우터(`/admin/v1/accounts*`, 4경로)."""
+"""계정 찾기와 바꾸기 REST 서브 라우터(`/admin/v1/accounts*`, 6경로)."""
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from rag_api.accounts import changes, frame, people
-from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, EndDateRequest, ReactivateRequest, RoleChangeRequest
+from rag_api.accounts import changes, dept_access, frame, people
+from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, DeptGrantRequest, EndDateRequest, ReactivateRequest, RoleChangeRequest
 from rag_api.adapters.rest.deps import _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_block, require_trusted_active
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import trace_id
+from rag_api.contracts.documents_admin import OptionalReasonRequest
 from rag_shared.audit import client_ip
 from rag_shared.errors import ACCOUNT_403, error_responses
 from rag_shared.policy_settings import request_policy, role_policy
-from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, REACTIVATE, SET_END_DATE, AccountAction, changes_any
+from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, GRANT_DEPT, REACTIVATE, SET_END_DATE, AccountAction, changes_any
 
 _403 = ACCOUNT_403 + " · ROLE_REQUIRED: "
 _LAST = "LAST_HOLDER(종료일 없이 남는 전사 관리자나 시스템 관리자가 없게 됨)"
@@ -65,7 +66,7 @@ async def get_accounts(request: Request, query: Annotated[AccountQuery, Query()]
 
 @router.put("/accounts/{user_id}/role", summary="계정의 역할 바꾸기", responses=_answers(
     "앞이나 뒤의 역할을 주고 거둘 수 없음", "없거나 승인되지 않은 계정",
-    f"OWN_ROLE(자기 역할) · {_LAST} · HAS_END_DATE(첫 전사 관리자로 종료일이 있는 사람을) · HAS_EXTRA_DEPTS(겸직이 있는 사람을 시스템 관리자로)", "없는 역할"))
+    f"OWN_ROLE(자기 역할) · {_LAST} · HAS_END_DATE(첫 전사 관리자로 종료일이 있는 사람을) · HAS_EXTRA_DEPTS · HAS_DEPT_GRANTS(겸직이나 한시 열람이 있는 사람을 시스템 관리자로)", "없는 역할"))
 async def put_account_role(request: Request, user_id: UUID, body: RoleChangeRequest, caller: Annotated[frame.Caller, Depends(_changer(CHANGE_ROLE))]) -> AccountItem:
     return await changes.change_role(request.app.state.pool, user_id, body, caller)
 
@@ -80,3 +81,18 @@ async def put_access_end_date(request: Request, user_id: UUID, body: EndDateRequ
     "이 역할의 계정을 되살릴 수 없음", "없거나 꺼지지 않은 계정", None, "지난 날짜"))
 async def post_reactivate(request: Request, user_id: UUID, body: ReactivateRequest, caller: Annotated[frame.Caller, Depends(_changer(REACTIVATE))]) -> AccountItem:
     return await changes.reactivate(request.app.state.pool, user_id, body, caller)
+
+
+@router.post("/accounts/{user_id}/dept-grants", summary="다른 부서의 B급을 정한 날까지 열기", responses=_answers(
+    "이 역할의 계정에 한시 열람을 줄 수 없음", "없거나 승인되지 않은 계정",
+    "OWN_ACCOUNT(자기 계정) · SYSTEM_ADMIN(시스템 관리자는 받을 수 없음) · ALREADY_OPEN(주 부서나 겸직 부서이거나 기간이 겹치는 한시 열람이 있음)",
+    "없거나 폐지된 부서, 지난 시작일, 시작보다 앞서거나 너무 먼 끝날"))
+async def post_dept_grant(request: Request, user_id: UUID, body: DeptGrantRequest, caller: Annotated[frame.Caller, Depends(_changer(GRANT_DEPT))]) -> AccountItem:
+    return await dept_access.grant_dept(request.app.state.pool, user_id, body, caller)
+
+
+@router.post("/accounts/{user_id}/dept-grants/{grant_id}/revoke", summary="한시 열람 거두기(꺼진 계정의 것도)", responses=_answers(
+    "이 역할의 계정의 한시 열람을 거둘 수 없음", "없거나 승인된 적이 없는 계정, 또는 그 사람의 것이 아닌 한시 열람", "OWN_ACCOUNT(자기 계정)", "글이 아닌 까닭"))
+async def post_dept_grant_revoke(request: Request, user_id: UUID, grant_id: UUID, body: OptionalReasonRequest,
+                                 caller: Annotated[frame.Caller, Depends(_changer(GRANT_DEPT))]) -> AccountItem:
+    return await dept_access.revoke_dept(request.app.state.pool, user_id, grant_id, body, caller)

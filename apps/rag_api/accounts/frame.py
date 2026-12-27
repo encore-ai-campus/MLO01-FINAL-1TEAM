@@ -1,7 +1,7 @@
 """한 계정을 바꾸는 틀: 모든 바꾸기가 `change` 하나를 지난다(23차 75 · 120줄).
 
 한 줄로 서는 잠금(`account_lock`)을 잡은 뒤에 요청자의 지금 역할, 설정, 바꿀 계정, 사람 수를 다시 읽어 판정하고, 바꾼 것은 같은 트랜잭션의 감사 한 줄, 허락되지 않은 것은 되돌린 뒤
-`acl_denied` 한 줄. 일마다 다른 것은 판정 함수(`Judge`) 하나다: `changes`(역할 · 종료일 · 되살리기).
+`acl_denied` 한 줄. 일마다 다른 것은 판정 함수(`Judge`) 하나다: `changes`(역할 · 종료일 · 되살리기)와 `dept_access`(한시 열람).
 바뀐 것은 그 사람의 다음 요청부터 듣고, 로그인을 끊는 것은 계정이 꺼질 때 로그인 모듈의 트리거가 한다.
 """
 from collections.abc import Awaitable, Callable, Collection, Mapping
@@ -10,7 +10,7 @@ from typing import Any
 from uuid import UUID
 
 from rag_api.accounts.contracts import AccountItem
-from rag_api.accounts.people import BY_STATUS, COLUMNS, Display, count_chiefs, not_allowed, removal_days
+from rag_api.accounts.people import BY_STATUS, COLUMNS, count_chiefs, items, not_allowed
 from rag_api.audit.later import write_later
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
@@ -20,13 +20,13 @@ from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.account_state import staying, usable
 from rag_shared.policy_settings import read_policy
-from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, NOBODY, REACTIVATE, SET_END_DATE, SOLE_HOLDERS, AccountAction, Reach, reach
+from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, GRANT_DEPT, NOBODY, REACTIVATE, SET_END_DATE, SOLE_HOLDERS, AccountAction, Reach, reach
 from rag_shared.policy_settings.roles import RolesPolicy
 
-VIA: dict[AccountAction, str] = {CHANGE_ROLE: "account_role", SET_END_DATE: "account_end_date", REACTIVATE: "account_reactivate"}  # 막힌 것의 감사
-STATUS: dict[AccountAction, str] = {action: status for status, (_, actions) in BY_STATUS.items() for action in actions}  # 어느 상태의 계정에 하는 일인지
+VIA: dict[AccountAction, str] = {CHANGE_ROLE: "account_role", SET_END_DATE: "account_end_date", REACTIVATE: "account_reactivate", GRANT_DEPT: "account_dept_grant"}  # 막힌 것의 감사
+STATUSES: dict[AccountAction, list[str]] = {action: [status for status, (_, actions) in BY_STATUS.items() if action in actions] for action in ACTIONS}  # 어느 상태의 계정에 하는 일인지
 MISSING = {"ACTIVE": "승인된 계정을 찾을 수 없습니다.", "INACTIVE": "꺼진 계정을 찾을 수 없습니다."}
-TARGET_SQL = f"SELECT {COLUMNS}, {usable('u')} AS usable FROM user_account u WHERE u.user_id = $1 AND {{status}} FOR UPDATE"
+TARGET_SQL = f"SELECT {COLUMNS}, {usable('u')} AS usable FROM user_account u WHERE u.user_id = $1 AND ({{status}}) FOR UPDATE"
 ROW_SQL = f"SELECT {COLUMNS} FROM user_account u WHERE u.user_id = $1"
 OTHERS_STAY_SQL = f"SELECT EXISTS (SELECT FROM user_account u WHERE u.role = $1 AND u.user_id <> $2 AND {staying('u')})"
 
@@ -108,10 +108,10 @@ async def _lock_and_read(conn, ask: Ask, reason: str | None) -> Locked:
     may = await _reach_now(conn, ask.caller.ctx, roles)
     if not may.take(ask.action):
         raise Refused()
-    status = STATUS[ask.action]
-    row = await conn.fetchrow(TARGET_SQL.format(status=BY_STATUS[status][0]("u")), ask.target)
+    statuses = STATUSES[ask.action]
+    row = await conn.fetchrow(TARGET_SQL.format(status=" OR ".join(BY_STATUS[status][0]("u") for status in statuses)), ask.target)
     if row is None:
-        raise ApiError(404, "NOT_FOUND", MISSING[status])
+        raise ApiError(404, "NOT_FOUND", MISSING[statuses[0]])
     return Locked(conn, may, roles, row, ask.caller.ctx.user_id, reason)
 
 
@@ -125,7 +125,8 @@ async def _change_locked(conn, ask: Ask, judge: Judge, reason: str | None) -> Ac
     if (edit := await judge(locked)) is not None:
         await _write(locked, ask, edit)
     row = await conn.fetchrow(ROW_SQL, ask.target)
-    return Display(locked.actor, locked.may, locked.roles, await removal_days(conn, [row])).item(row)
+    [item] = await items(conn, [row], locked.actor, locked.may, locked.roles)
+    return item
 
 
 async def change(pool, ask: Ask, judge: Judge) -> AccountItem:
@@ -139,6 +140,16 @@ async def change(pool, ask: Ask, judge: Judge) -> AccountItem:
 
 
 # --- 여러 일이 함께 묻는 것 ------------------------------------------------------------------------------------------
+def invalid(field: str, message: str) -> ApiError:
+    return ApiError(422, "VALIDATION_FAILED", f"{field}: {message}", {"field": field})
+
+
+def check_active(locked: Locked) -> None:
+    """꺼진 계정에도 거두기는 하는 일에서, 새로 여는 쪽."""
+    if locked.row["status"] != "active":
+        raise ApiError(404, "NOT_FOUND", MISSING["ACTIVE"])
+
+
 def check_may(locked: Locked, action: AccountAction) -> None:
     if not locked.may.may(action, locked.role):
         raise Refused(locked.role)

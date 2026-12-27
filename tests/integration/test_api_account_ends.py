@@ -86,8 +86,8 @@ def test_the_whole_life_of_an_end_date(monkeypatch):
             await people(owner, ("ceo", "ceo"), ("staff", "employee"))
             await add(owner, "hr", "dept_manager")
             status, body = await end(client, "hr", "staff", day(10), reason="계약 만료 010-1234-5678")
-            assert (status, body) == (200, {"user_id": str(uid("staff")), "name": "role-staff", "dept_code": "HR", "extra_depts": [], "role": "EMPLOYEE", "role_name": "사원", "status": "ACTIVE",
-                                            "access_end_date": day(10), "can": ["change_role", "set_end_date"], "personal_data_removal_on": day(10 + 1 + 31)})
+            assert (status, body) == (200, {"user_id": str(uid("staff")), "name": "role-staff", "dept_code": "HR", "extra_depts": [], "dept_grants": [], "role": "EMPLOYEE", "role_name": "사원", "status": "ACTIVE",
+                                            "access_end_date": day(10), "can": ["change_role", "set_end_date", "grant_dept"], "personal_data_removal_on": day(10 + 1 + 31)})
             assert (await end(client, "hr", "staff", day(10)))[0] == 200  # 같은 값: 감사 없음
             assert (await client.get("/api/v1/ui/context", headers={"x-actor": "staff"})).status_code == 200
             assert (await end(client, "hr", "staff", day(-1)))[0] == 200
@@ -127,7 +127,7 @@ def test_only_a_closed_account_comes_back_and_only_with_a_day_that_is_not_over(m
             assert code(*await back(client, "admin", "chief", day(-1))) == "ROLE_REQUIRED"  # 권한을 먼저 봄: 막힌 것이 감사에 남게
             assert [(await back(client, "admin", name))[0] for name in ("staff", "waits", "nobody")] == [404] * 3
             status, body = await back(client, "admin", "gone", day(0), reason="재계약")
-            assert (status, body["status"], body["access_end_date"], body["can"]) == (200, "ACTIVE", day(0), ["change_role", "set_end_date"])
+            assert (status, body["status"], body["access_end_date"], body["can"]) == (200, "ACTIVE", day(0), ["change_role", "set_end_date", "grant_dept"])
             assert (await client.get("/api/v1/ui/context", headers={"x-actor": "gone"})).status_code == 200
             [line] = await audits(owner, "reactivate")
             assert line == {"actor": uid("admin"), "target": uid("gone"), "access_end_date": day(0), "reason": "재계약", "trace_id": line["trace_id"]}

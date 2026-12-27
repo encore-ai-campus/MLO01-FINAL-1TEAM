@@ -37,6 +37,7 @@ ALLOWED = {
     ("rag_api/knowledge_engine/engine.py", ".granted_depts"): "답을 만드는 사이에 닫혔는지 견줄 값을 넘김",
     ("rag_api/knowledge_engine/acl.py", ".granted_depts"): "답을 만드는 사이에 닫혔는지. 문서와 견주지 않음",
     **dict.fromkeys((("rag_api/" + name, ".reads") for name in ("knowledge_engine/acl.py", "documents/service.py", "search/archive.py", "feedback/service.py", "feedback/review.py")), READS),
+    ("rag_api/accounts/dept_access.py", "body.dept_code in (locked.row['dept_code'], *locked.row['extra_depts'])"): "바꿀 사람에게 이미 열려 있는 부서인지. 문서를 보지 않음",
     ("rag_api/settings/ontology_candidates.py", ".every_dept"): "모든 부서를 보는 사람에게는 LLM 후보를 뽑은 때의 값을 묻지 않음. 문서를 볼 수 있는지는 `view_sql` 이 따로 봄",
     ("rag_api/auth/account_operations.py", "'\\x00' in data.dept_code"): SHAPE,
     ("rag_shared/source_header.py", 'k not in form'): SHAPE,

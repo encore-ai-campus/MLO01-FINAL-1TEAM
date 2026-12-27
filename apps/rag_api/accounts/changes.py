@@ -3,23 +3,32 @@ from datetime import date
 from uuid import UUID
 
 from rag_api.accounts.contracts import AccountItem, EndDateRequest, ReactivateRequest, RoleChangeRequest
-from rag_api.accounts.frame import Ask, Caller, Edit, Locked, Refused, change, check_may, check_other, keep_one
-from rag_api.contracts.common import ApiError
+from rag_api.accounts.frame import Ask, Caller, Edit, Locked, Refused, change, check_may, check_other, invalid, keep_one
+from rag_api.accounts.people import TAKE_BACK
 from rag_api.documents.admin.common import _conflict
 from rag_shared.current_version import today_kst
 from rag_shared.policy import ADMIN
-from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, REACTIVATE, SET_END_DATE
+from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, GRANT_DEPT, REACTIVATE, SET_END_DATE
 from rag_shared.policy_settings.roles import RolesPolicy
 
 ROLE_SQL = "UPDATE user_account SET role = $2 WHERE user_id = $1"
 END_DATE_SQL = "UPDATE user_account SET access_end_date = $2 WHERE user_id = $1"
+HAS_GRANTS_SQL = f"SELECT {TAKE_BACK[GRANT_DEPT].format(u='u')} FROM user_account u WHERE u.user_id = $1"
 REACTIVATE_SQL = "UPDATE user_account SET status = 'active', access_end_date = $2 WHERE user_id = $1"
 
 
 # --- 역할 ------------------------------------------------------------------------------------------------------
 async def _check_role_exists(conn, role: str, roles: RolesPolicy) -> None:
     if role not in roles.roles or not await conn.fetchval("SELECT EXISTS (SELECT FROM account_role WHERE role_id = $1)", role.lower()):
-        raise ApiError(422, "VALIDATION_FAILED", f"role: '{role}' 은(는) 없는 역할입니다.", {"field": "role"})
+        raise invalid("role", f"'{role}' 은(는) 없는 역할입니다.")
+
+
+async def _check_no_other_dept(locked: Locked) -> None:
+    """시스템 관리자는 겸직도 한시 열람도 없음(25차 36줄)."""
+    if locked.row["extra_depts"]:
+        raise _conflict("HAS_EXTRA_DEPTS", "겸직 부서가 있는 사람은 시스템 관리자가 될 수 없습니다. 겸직을 먼저 비워 주세요.")
+    if await locked.conn.fetchval(HAS_GRANTS_SQL, locked.row["user_id"]):
+        raise _conflict("HAS_DEPT_GRANTS", "한시로 열린 부서가 있는 사람은 시스템 관리자가 될 수 없습니다. 먼저 거두어 주세요.")
 
 
 async def _role(locked: Locked, after: str) -> Edit | None:
@@ -35,8 +44,8 @@ async def _role(locked: Locked, after: str) -> Edit | None:
         await keep_one(locked)
     if locked.may.names_first(after) and locked.row["access_end_date"] is not None:  # 그날 뒤 다시 0명이 되어 이 길이 되풀이됨
         raise _conflict("HAS_END_DATE", "첫 전사 관리자는 이용 종료일이 없는 사람이어야 합니다. 종료일을 먼저 비워 주세요.")
-    if locked.row["extra_depts"] and after == ADMIN:  # 25차 36줄
-        raise _conflict("HAS_EXTRA_DEPTS", "겸직 부서가 있는 사람은 시스템 관리자가 될 수 없습니다. 겸직을 먼저 비워 주세요.")
+    if after == ADMIN:
+        await _check_no_other_dept(locked)
     return Edit(ROLE_SQL, (after.lower(),), "role_dept_change", {"from_role": locked.row["role"], "to_role": after.lower()})
 
 
@@ -77,7 +86,7 @@ async def set_end_date(pool, target: UUID, body: EndDateRequest, caller: Caller)
 async def _reactivation(locked: Locked, last_day: date | None) -> Edit:
     check_may(locked, REACTIVATE)
     if last_day is not None and last_day < today_kst():  # 되살리자마자 다시 막힘
-        raise ApiError(422, "VALIDATION_FAILED", "access_end_date: 오늘이나 그 뒤여야 합니다.", {"field": "access_end_date"})
+        raise invalid("access_end_date", "오늘이나 그 뒤여야 합니다.")
     return Edit(REACTIVATE_SQL, (last_day,), "reactivate", {"access_end_date": _written(last_day)})
 
 

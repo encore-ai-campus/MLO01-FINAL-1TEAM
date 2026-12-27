@@ -6,7 +6,7 @@
 - `deactivated`: 꺼진 계정인지. 되살릴 수 있는 것
 - `usable`: 지금 쓸 수 있는 사람인지. 종료일은 그날 23:59:59(한국 시각)까지이고 다음 날 00:00 부터 지난 것
 - `staying`: 종료일 없이 남는 사람인지
-- `granted_depts`: 지금 한시로 열려 있는 다른 부서(23차 105 ~ 115줄)
+- `kept_grant` · `granted_depts`: 살아 있는 한시 열람의 줄, 지금 한시로 열려 있는 다른 부서(23차 105 ~ 117줄)
 - `refuse_closed`: 이 요청을 막을지. 승인 전 · 거절된 계정은 공개 문서를 볼 수 있어 보지 않음(22차 43줄)
 """
 import asyncio
@@ -48,10 +48,13 @@ def staying(u: str) -> str:
     return f"({approved(u)} AND {u}.access_end_date IS NULL)"
 
 
+def kept_grant(g: str) -> str:
+    """거두지 않았고 끝나지 않은 줄(`g` 는 `user_dept_grant`). 아직 시작하지 않은 것도 듦. 끝날 그날까지이고, 끝날이 빈 줄은 안 듦: 꼭 있어야 하는데(23차 120줄) 표는 빈 값을 받음."""
+    return f"({g}.revoked_at IS NULL AND {g}.valid_until >= {_TODAY})"
+
+
 def granted_depts(u: str) -> str:
-    """끝날 그날까지. 끝날이 빈 줄은 `BETWEEN` 이 거짓이라 안 열림: 끝날은 꼭 있어야 하는데(23차 120줄) 표는 빈 값을 받음."""
-    return (f"ARRAY(SELECT DISTINCT g.dept_code::text FROM user_dept_grant g WHERE g.user_id = {u}.user_id AND g.revoked_at IS NULL"
-            f" AND {_TODAY} BETWEEN g.valid_from AND g.valid_until ORDER BY 1)")
+    return f"ARRAY(SELECT DISTINCT g.dept_code::text FROM user_dept_grant g WHERE g.user_id = {u}.user_id AND {kept_grant('g')} AND g.valid_from <= {_TODAY} ORDER BY 1)"
 
 
 def _account_sql(granted: str) -> str:

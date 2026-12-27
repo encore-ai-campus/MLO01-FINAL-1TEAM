@@ -1,30 +1,35 @@
 """계정을 다루는 사람이 무엇을 할 수 있는지와 계정 찾기. 판정은 설정 `account_permissions` 와 거기서 고정한 것(`Reach`)."""
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
 from uuid import UUID
 
-from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, AssignableRole
+from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, AssignableRole, DeptGrant
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
-from rag_shared.account_state import approved, deactivated, usable
+from rag_shared.account_state import approved, deactivated, kept_grant, usable
 from rag_shared.audit import EVER, last_account_events
 from rag_shared.current_version import today_kst
 from rag_shared import offboarding
+from rag_shared.policy import ADMIN
 from rag_shared.policy.who import CEO
 from rag_shared.policy_settings import read_policy
-from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, REACTIVATE, SET_END_DATE, AccountAction, AccountPermissions, Reach, reach
+from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, GRANT_DEPT, REACTIVATE, SET_END_DATE, AccountAction, AccountPermissions, Reach, reach
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
 from rag_shared.policy_settings.roles import FIRST_ROLES, RolesPolicy
-from rag_shared.sql import Sql, render
+from rag_shared.sql import Sql, joined, render
 
 # 계정의 상태 → (그 상태의 SQL, 그때 할 수 있는 일)
 BY_STATUS: dict[str, tuple[Callable[[str], str], tuple[AccountAction, ...]]] = {
-    "ACTIVE": (approved, (CHANGE_ROLE, SET_END_DATE)),
-    "INACTIVE": (deactivated, (REACTIVATE,)),
+    "ACTIVE": (approved, (CHANGE_ROLE, SET_END_DATE, GRANT_DEPT)),
+    "INACTIVE": (deactivated, (REACTIVATE, GRANT_DEPT)),
 }
+# 꺼진 계정에는 거두기만 하는 일 → 거둘 것이 있는지(`{u}` 는 계정)
+TAKE_BACK: dict[AccountAction, str] = {GRANT_DEPT: f"EXISTS (SELECT FROM user_dept_grant g WHERE g.user_id = {{u}}.user_id AND {kept_grant('g')})"}
 COLUMNS = "u.user_id, u.name, u.dept_code, u.extra_depts, u.role, u.status, u.access_end_date"
+GRANTS_SQL = f"SELECT g.user_id, g.grant_id, g.dept_code, g.valid_from, g.valid_until FROM user_dept_grant g WHERE g.user_id = ANY($1::uuid[]) AND {kept_grant('g')} ORDER BY g.valid_from, g.dept_code"
 CHIEFS_SQL = f"SELECT count(*) FROM user_account u WHERE u.role = $1 AND {usable('u')}"
 LIST_SQL = f"""
 SELECT {COLUMNS} FROM user_account u WHERE {{where}}
@@ -52,19 +57,39 @@ async def count_chiefs(conn) -> int:
 
 @dataclass(frozen=True)
 class Display:
-    """계정을 응답에 낼 때 보는 것: 누가 보는지, 역할의 이름, 퇴사자 폐기의 설정과 꺼진 때."""
+    """계정을 응답에 낼 때 보는 것: 누가 보는지, 역할의 이름, 값이 지워지는 날, 살아 있는 한시 열람."""
     user_id: UUID
     may: Reach
     roles: RolesPolicy
     removal: Mapping[UUID, date | None]
+    grants: Mapping[UUID, list[DeptGrant]]
+
+    def _can(self, row: Mapping[str, Any], role: str) -> list[AccountAction]:
+        """요청자가 이 계정에 할 수 있는 일. 어떻게 보내도 막힐 일은 뺌."""
+        if row["user_id"] == self.user_id:
+            return []
+        blocked = set() if self._opens_depts(row, role) else {GRANT_DEPT}
+        return [action for action in BY_STATUS[row["status"].upper()][1] if self.may.may(action, role) and action not in blocked]
+
+    def _opens_depts(self, row: Mapping[str, Any], role: str) -> bool:
+        """한시 열람을 주거나 거둘 수 있는 계정인지: 시스템 관리자와 꺼진 계정은 남은 것을 거두기만."""
+        return bool(self.grants.get(row["user_id"])) or row["status"] == "active" and role != ADMIN
 
     def item(self, row: Mapping[str, Any]) -> AccountItem:
         role, status = row["role"].upper(), row["status"].upper()
-        own = row["user_id"] == self.user_id
         return AccountItem(
-            user_id=row["user_id"], name=row["name"], dept_code=row["dept_code"], extra_depts=list(row["extra_depts"]), role=role, role_name=self.roles.name_of(role),
-            status=status, access_end_date=row["access_end_date"], can=[] if own else [action for action in BY_STATUS[status][1] if self.may.may(action, role)],
+            user_id=row["user_id"], name=row["name"], dept_code=row["dept_code"], extra_depts=list(row["extra_depts"]), dept_grants=self.grants.get(row["user_id"], []), role=role, role_name=self.roles.name_of(role),
+            status=status, access_end_date=row["access_end_date"], can=self._can(row, role),
             personal_data_removal_on=self.removal.get(row["user_id"]))
+
+
+async def items(conn, rows: list[Mapping[str, Any]], user_id: UUID, may: Reach, roles: RolesPolicy) -> list[AccountItem]:
+    """계정들을 응답의 꼴로. `user_id` 는 보는 사람."""
+    grants = defaultdict(list)
+    for row in await conn.fetch(GRANTS_SQL, [row["user_id"] for row in rows]):
+        grants[row["user_id"]].append(DeptGrant(grant_id=row["grant_id"], dept_code=row["dept_code"], valid_from=row["valid_from"], valid_until=row["valid_until"]))
+    display = Display(user_id, may, roles, await removal_days(conn, rows), grants)
+    return [display.item(row) for row in rows]
 
 
 async def removal_days(conn, rows: Iterable[Mapping[str, Any]]) -> dict[UUID, date | None]:
@@ -89,10 +114,19 @@ def _in_order(roles: RolesPolicy) -> list[str]:
 
 
 def _shown(may: Reach, status: str, u: str = "u") -> Sql:
-    """요청자에게 보이는 계정: 그 상태에서 할 수 있는 일이 하나라도 있는 역할의 사람."""
+    """요청자에게 보이는 계정: 그 상태에서 할 수 있는 일이 하나라도 있는 역할의 사람. 꺼진 계정에 거두기만 할 수 있으면 거둘 것이 있는 사람만."""
     in_status, actions = BY_STATUS[status]
     where = Sql(in_status(u))
-    return where if may.everyone else where + Sql(f" AND {u}.role = ANY($?::text[])", ([role.lower() for role in may.take(*actions)],))
+    if may.everyone:
+        return where
+    only_back = [action for action in actions if status == "INACTIVE" and action in TAKE_BACK]
+    seen = [_in_roles(may, u, *(action for action in actions if action not in only_back)),
+            *(_in_roles(may, u, action) + Sql(f" AND {TAKE_BACK[action].format(u=u)}") for action in only_back)]
+    return where + Sql(" AND (") + joined(seen, " OR ") + Sql(")")
+
+
+def _in_roles(may: Reach, u: str, *actions: AccountAction) -> Sql:
+    return Sql(f"{u}.role = ANY($?::text[])", ([role.lower() for role in may.take(*actions)],))
 
 
 def _matching(query: AccountQuery, may: Reach) -> Sql:
@@ -111,7 +145,7 @@ async def list_accounts(pool, query: AccountQuery, asker: Asker) -> AccountListR
     roles = asker.roles
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         may = reach(asker.ctx, roles, asker.rules, chiefs=await count_chiefs(conn))
-        if not may.take(CHANGE_ROLE, SET_END_DATE, REACTIVATE):
+        if not may.take(*ACTIONS):
             raise not_allowed()
         where = _matching(query, may)
         sql, args = render(COUNT_SQL, where=where)
@@ -123,7 +157,7 @@ async def list_accounts(pool, query: AccountQuery, asker: Asker) -> AccountListR
         sql, args = render(LIST_SQL, where=where, fetch_size=query.limit + 1)
         rows = await conn.fetch(sql, *args)
         page = rows[:query.limit]
-        display = Display(asker.ctx.user_id, may, roles, await removal_days(conn, page))
+        accounts = await items(conn, page, asker.ctx.user_id, may, roles)
     return AccountListResponse(
         total=total, assignable_roles=[AssignableRole(role=key, name=roles.name_of(key)) for key in _in_order(roles) if key in may.give],
-        accounts=[display.item(row) for row in page], next_cursor=page[-1]["user_id"] if len(rows) > len(page) else None)
+        accounts=accounts, next_cursor=page[-1]["user_id"] if len(rows) > len(page) else None)
