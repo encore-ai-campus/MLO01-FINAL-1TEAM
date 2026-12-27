@@ -267,7 +267,7 @@ BASES: dict[str, list] = {
     "answer_evidence": [_evidence(), _covers(), _checks(("official", 1), ("distinct", 2)), _checks(("distinct", 5))],
     "answer_texts": [DEFAULTS["answer_texts"].model_dump(mode="json")],
     "search_tuning": [_tuning(), _tuning(expansion__mode="hierarchical", fusion__graph=0, fusion__expansion=0.01, fusion__related_documents=10, fusion__keyword=1)],
-    "offboarding_purge": [DEFAULTS["offboarding_purge"].model_dump(mode="json"), {"enabled": False, "reasons": ["퇴사", "계약 끝"], "wait_days": 0}],
+    "offboarding_purge": [DEFAULTS["offboarding_purge"].model_dump(mode="json"), {"enabled": False, "reasons": ["퇴사", "계약 끝"], "wait_days": 0, "min_digits": 7, "max_documents": 1}],
     "pack_gate": [DEFAULTS["pack_gate"].model_dump(mode="json"), {"recall_at_5": 1, "citation_precision": 0.5, "evaluation_days": 90}],
 }
 
@@ -411,7 +411,8 @@ RELATED: dict[str, list] = {
         ("display__related_laws", 0, 10), ("display__hidden_notices", 0, 10), ("min_ms", 300, 1000)) for edge in (low, low - 1, high, high + 1)]
         + [_tuning(**{f"fusion__{name}": weight}) for name in ("keyword", "vector", "graph", "expansion", "related_documents") for weight in (0, 0.0, 0.009, 0.01, 0.0100001, 10, 10.0, 10.01, -0.01)]
         + [_tuning(expansion__mode=mode) for mode in ("off", "flat", "hierarchical", "FLAT", "", "on", True)],
-    "offboarding_purge": [_changed("offboarding_purge", wait_days=v) for v in (0, 365, 366, -1, 1.0)]
+    "offboarding_purge": [_changed("offboarding_purge", **{name: v}) for name, low, high in (("wait_days", 0, 365), ("min_digits", 7, 20), ("max_documents", 1, 100000))
+                          for v in (low, high, low - 1, high + 1, float(low), None)]
         + [_changed("offboarding_purge", reasons=v) for v in ([], ["a", "a"], ["*"], ["*", "a"], [" a"], ["a\n"], ["가" * 100], ["가" * 101], [1])],
     "pack_gate": [_changed("pack_gate", **{name: v}) for name in ("recall_at_5", "citation_precision") for v in (0, 5e-324, 0.01, 1, 1.0, 1.0001, -0.1)]
         + [_changed("pack_gate", evaluation_days=v) for v in (0, 1, 90, 91)] + [_changed("pack_gate", law_mix_count=1)],

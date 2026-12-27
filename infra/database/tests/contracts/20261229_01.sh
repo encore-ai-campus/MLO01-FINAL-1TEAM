@@ -27,7 +27,7 @@ DECLARE
 BEGIN
     BEGIN
         INSERT INTO public.system_setting (setting_key, setting_value)
-        VALUES ('offboarding_purge', '{"enabled": true, "reasons": ["access_end_date_expired"], "wait_days": 30}'::jsonb || p_change)
+        VALUES ('offboarding_purge', '{"enabled": true, "reasons": ["access_end_date_expired"], "wait_days": 30, "min_digits": 8, "max_documents": 20}'::jsonb || p_change)
         ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;
         RAISE EXCEPTION USING ERRCODE = 'P0099';
     EXCEPTION WHEN SQLSTATE 'P0099' THEN NULL;
@@ -39,9 +39,9 @@ BEGIN
 END;
 $f$;
 SET LOCAL ROLE rag_app;
-SELECT pg_temp.expect(v, '') FROM (VALUES ('{}'::jsonb), ('{"enabled": false}'), ('{"wait_days": 0}'), ('{"wait_days": 365}'), ('{"reasons": ["access_end_date_expired", "left"]}')) AS ok(v);
+SELECT pg_temp.expect(v, '') FROM (VALUES ('{}'::jsonb), ('{"enabled": false}'), ('{"wait_days": 0}'), ('{"wait_days": 365}'), ('{"min_digits": 7}'), ('{"min_digits": 20}'), ('{"max_documents": 1}'), ('{"max_documents": 100000}'), ('{"reasons": ["access_end_date_expired", "left"]}')) AS ok(v);
 SELECT pg_temp.expect(v, '23514') FROM (VALUES ('{"typo": 1}'::jsonb), ('{"enabled": "true"}'), ('{"wait_days": 366}'), ('{"wait_days": -1}'), ('{"wait_days": "30"}'),
-    ('{"wait_days": 1.5}'), ('{"reasons": []}'), ('{"reasons": "left"}'), ('{"reasons": ["a", "a"]}'), ('{"reasons": [" a"]}'), ('{"reasons": [""]}'), ('{"reasons": [1]}'), ('{"reasons": null}')) AS bad(v);
+    ('{"wait_days": 1.5}'), ('{"min_digits": 6}'), ('{"min_digits": 21}'), ('{"min_digits": null}'), ('{"max_documents": 0}'), ('{"max_documents": 100001}'), ('{"max_documents": "20"}'), ('{"reasons": []}'), ('{"reasons": "left"}'), ('{"reasons": ["a", "a"]}'), ('{"reasons": [" a"]}'), ('{"reasons": [""]}'), ('{"reasons": [1]}'), ('{"reasons": null}')) AS bad(v);
 RESET ROLE;
 INSERT INTO public.document_version (version_id, doc_id, doc_version, raw_markdown, content_hash) VALUES
     ('00000000-0000-4000-8000-0000000002a1', 'fixture-doc', 'v91', 'x', 'x'), ('00000000-0000-4000-8000-0000000002a2', 'fixture-doc', 'v92', 'x', 'x');

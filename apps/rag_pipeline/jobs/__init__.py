@@ -53,6 +53,7 @@ class Tally:
     """작업이 도는 동안 채움: 시간 상한에 걸려도 그때까지 한 일이 결과 줄에 남음."""
     done: int = 0
     failed: int = 0
+    remaining: int | None = None  # 시간이 다 되어 보지 못하고 남은 판과 접수(퇴사자 폐기)
     held_feedback: int | None = None  # 처리가 끝나지 않아 분기 이관이 남겨 둔 신고
     docs: set[str] = field(default_factory=set)  # 다시 매기며 청크를 고친 문서
 

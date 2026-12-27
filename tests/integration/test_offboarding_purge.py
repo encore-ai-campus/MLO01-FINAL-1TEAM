@@ -187,7 +187,7 @@ def test_an_unsure_person_changes_nothing(scene, who):
         before = await k.current("IT-FIN-701")
         assert await k.purge() == (0, 0, 0)
         assert await k.current("IT-FIN-701") == before and k.original("IT-FIN-701", (await k.intakes("IT-FIN-701"))[0]["object_version_id"])
-        assert (await k.record() or {"state": "open"})["state"] == "open"  # 끝났다고 적지 않음
+        assert (await k.record() or {"state": "open"})["state"] != "done"  # 끝났다고 적지 않음
     scene(go)
 
 
@@ -217,7 +217,7 @@ def test_a_run_out_of_time_goes_on_the_next_night(scene, monkeypatch):
         await k.leaves()
         from rag_pipeline.jobs import offboarding
         with monkeypatch.context() as patched:
-            patched.setattr(offboarding, "BUDGET_S", -1.0)
+            patched.setattr(offboarding, "time_left", lambda now: -1.0)
             assert await k.purge() == (0, 0, 0) and (await k.record())["state"] == "open"
         assert await k.purge() == (0, 1, 0) and (await k.record())["state"] == "done"
     scene(go)
@@ -262,14 +262,14 @@ def test_a_person_who_comes_back_during_the_run_stops_it(scene, monkeypatch):
         for n in (1, 2):
             await k.publish(f"IT-FIN-70{n}", f"## 제1조 (문의)\n{EMAIL}\n")
         await k.leaves()
-        from rag_pipeline.jobs import offboarding
-        loop, real = asyncio.get_running_loop(), offboarding._Run._one
+        from rag_pipeline.offboarding import walk
+        loop, real = asyncio.get_running_loop(), walk.Run._one
 
         async def comes_back(self, item):
             await real(self, item)
             await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
                 k.owner.execute("UPDATE user_account SET status = 'active' WHERE user_id = $1", LEAVER), loop))
-        monkeypatch.setattr(offboarding._Run, "_one", comes_back)
+        monkeypatch.setattr(walk.Run, "_one", comes_back)
         assert await k.purge() == (1, 1, 1)
         assert (await k.current("IT-FIN-702"))["pii_purged_at"] is None and (await k.record())["state"] == "open"
     scene(go)
@@ -281,7 +281,7 @@ def test_an_original_still_being_processed_waits(scene):
         await k.leaves()
         await k.owner.execute("UPDATE document_intake SET created_at = now() - interval '5 days'")
         assert await k.purge() == (0, 0, 0)
-        assert (await k.record())["scanned_through"] < await k.owner.fetchval("SELECT now() - interval '4 days'")
+        assert (await k.record())["seen_until"] < await k.owner.fetchval("SELECT now() - interval '4 days'")
         await k.owner.execute("UPDATE pipeline_job SET created_at = now()")
         await k.s.run()
         assert (await k.s.result(got["job_id"]))["outcome"] == "done"
@@ -302,7 +302,7 @@ def test_a_killed_run_is_finished_by_the_next_one(scene, monkeypatch, where):
         await k.publish("IT-FIN-701", "## 제1조 (문의)\n총무팀에 묻는다.\n", mode="new_version")
         await k.keep_archive(old["version_id"])
         await k.leaves()
-        from rag_pipeline.jobs import offboarding
+        from rag_pipeline.offboarding import walk
         from rag_pipeline.storage import ArchiveStore, OriginalStore
 
         def die(*args, **kwargs):
@@ -315,7 +315,7 @@ def test_a_killed_run_is_finished_by_the_next_one(scene, monkeypatch, where):
             return run
         place = {"after_database": (ArchiveStore, "remove", die), "after_archive": (ArchiveStore, "remove", then_die(ArchiveStore.remove)),
                  "after_mark": (OriginalStore, "remove", die), "after_original": (OriginalStore, "remove", then_die(OriginalStore.remove)),
-                 "before_progress": (offboarding._Run, "_save", die)}[where]
+                 "before_progress": (walk.Run, "_save_lap", die)}[where]
         with monkeypatch.context() as patched:
             patched.setattr(*place)
             with pytest.raises(Killed):
@@ -380,7 +380,7 @@ def test_a_store_that_does_not_answer_stops_the_run(scene, monkeypatch):
             raise StorageTransientError("down")
         with monkeypatch.context() as patched:
             patched.setattr(S3Storage, "find", down)
-            assert await k.purge() == (1, 0, 6)  # 다섯 번 실패하고 멈춤
+            assert await k.purge() == (1, 0, 6)  # 다섯 번 답이 없으면 멈춤
         assert await k.purge() == (0, 7, 0) and EMAIL not in await k.everything()
     scene(go)
 
@@ -390,8 +390,8 @@ def test_a_version_published_meanwhile_is_computed_again(scene, monkeypatch):
         await k.publish("IT-FIN-701", f"## 제1조 (문의)\n{EMAIL}\n")
         old = await k.current("IT-FIN-701")
         await k.leaves()
-        from rag_pipeline.jobs import offboarding
-        loop, real, seen = asyncio.get_running_loop(), offboarding._Embedding.__call__, []
+        from rag_pipeline.offboarding import embedding
+        loop, real, seen = asyncio.get_running_loop(), embedding.Embedding.__call__, []
 
         async def publish_first(self, texts):
             if not seen:
@@ -399,7 +399,7 @@ def test_a_version_published_meanwhile_is_computed_again(scene, monkeypatch):
                 await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
                     k.publish("IT-FIN-701", "## 제1조 (문의)\n총무팀에 묻는다.\n", mode="new_version"), loop))
             return await real(self, texts)
-        monkeypatch.setattr(offboarding._Embedding, "__call__", publish_first)
+        monkeypatch.setattr(embedding.Embedding, "__call__", publish_first)
         assert await k.purge() == (0, 1, 0)
         now = await k.current("IT-FIN-701")
         assert now["version_id"] != old["version_id"] and "총무팀" in now["raw_markdown"] and now["pii_purged_at"] is None

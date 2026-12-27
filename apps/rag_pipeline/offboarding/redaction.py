@@ -18,7 +18,6 @@ from rag_shared.source_check import TITLE_MAX
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import header_or_empty
 
-REASON = "offboarding"  # 감사의 `reason`. 누구 때문인지는 적지 않음
 SOURCE_ORG_MAX = 128  # document_version.source_org 의 길이
 RETRIES = 3  # 계산하는 사이에 판이 바뀌면 다시 계산하는 수
 TABLES = ("chunk", "chunk_history")
@@ -122,7 +121,7 @@ async def _write_chunks(conn, text: VersionText, plan: _Plan) -> None:
         await conn.execute(doc_update(table), json.dumps(items), dictionary.version)
 
 
-async def _write(conn, item: Item, text: VersionText, plan: _Plan) -> None:
+async def _write(conn, item: Item, text: VersionText, plan: _Plan, reason: str) -> None:
     """부르는 쪽 트랜잭션 안에서. 잠그는 차례는 게시 · 복원과 같음(사전 → 문서)."""
     await lock_dictionary(conn)
     await conn.execute(LOCK_SQL, item.doc_id)
@@ -130,7 +129,7 @@ async def _write(conn, item: Item, text: VersionText, plan: _Plan) -> None:
         raise VersionMoved
     # 글이 그대로면 해시도 그대로: 같은 원본을 다시 올린 것은 바뀐 것이 없는 업로드로 끝남
     new_hash = redacted_hash(plan.raw) if plan.raw != text.row["raw_markdown"] else None
-    await conn.execute(VERSION_FUNCTION, item.version_id, plan.raw, new_hash, REASON)
+    await conn.execute(VERSION_FUNCTION, item.version_id, plan.raw, new_hash, reason)
     if plan.chunks:
         await _write_chunks(conn, text, plan)
     if plan.title != text.row["title"]:
@@ -138,18 +137,18 @@ async def _write(conn, item: Item, text: VersionText, plan: _Plan) -> None:
     await conn.execute(SOURCE_SQL, item.version_id, plan.source_org, plan.source_url)
 
 
-async def _redact(conn, item: Item, finder: Finder, embed: Embed) -> None:
+async def _redact(conn, item: Item, finder: Finder, embed: Embed, reason: str) -> None:
     text = await VersionText.read(conn, item.version_id)
     plan = _plan(text, finder)
     todo = list(dict.fromkeys(chunk.text for chunk in plan.chunks if chunk.new_text))
     plan.vectors.update(zip(todo, await embed(todo), strict=True))
     async with conn.transaction():
-        await _write(conn, item, text, plan)
+        await _write(conn, item, text, plan, reason)
 
 
-async def redact_in_database(conn, item: Item, finder: Finder, embed: Embed) -> None:
-    """값이 DB 의 글에 없어도 폐기한 판으로 적음(`pii_purged_at`): 남은 원본이나 보관본에서 다시 만들지 않게."""
+async def redact_in_database(conn, item: Item, finder: Finder, embed: Embed, reason: str) -> None:
+    """`reason` 은 감사에 남는 글이고 누구 때문인지는 적지 않음. 값이 DB 의 글에 없어도 폐기한 판으로 적음(`pii_purged_at`): 남은 원본이나 보관본에서 다시 만들지 않게."""
     for _ in range(RETRIES - 1):
         with suppress(VersionMoved):
-            return await _redact(conn, item, finder, embed)
-    await _redact(conn, item, finder, embed)
+            return await _redact(conn, item, finder, embed, reason)
+    await _redact(conn, item, finder, embed, reason)

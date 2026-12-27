@@ -5,6 +5,7 @@
 """
 import asyncio
 import json
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
@@ -20,6 +21,7 @@ from rag_pipeline.reservation_locks import advisory_lock
 from rag_pipeline.storage import ArchiveStore, OriginalStore, Storage
 from rag_shared.upload_formats import MARKDOWN
 
+log = logging.getLogger(__name__)
 Result = Literal["clean", "found", "purged"]
 # 바꾸며 글을 읽지 못한 것(변환 경고). 여기 든 값은 찾지 못하므로 건수로 알림. 그림은 뺌(경계 계약 5.5: 그림 안의 이름은 찾지 못함)
 UNREAD = frozenset(f"WARN:CONVERT_{name}" for name in (
@@ -27,8 +29,9 @@ UNREAD = frozenset(f"WARN:CONVERT_{name}" for name in (
 MARK_SQL = "UPDATE document_intake SET original_purged_at = coalesce(original_purged_at, now()) WHERE intake_id = $1"
 DONE_SQL = """
 INSERT INTO doc_lineage_event (doc_lineage_key, doc_id, version_id, intake_id, stage, outcome, metrics_json)
-SELECT $1::varchar, (SELECT doc_id FROM document WHERE doc_id = $1::varchar), $2, $3, 'redacted', 'ok', $4::jsonb
+SELECT $1::varchar, (SELECT doc_id FROM document WHERE doc_id = $2::varchar), $3, $4, 'redacted', 'ok', $5::jsonb
 """
+METRICS = json.dumps({"trigger": "offboarding", "original": True})  # 원본까지 지운 것만 여기에 옴
 
 
 class CannotPurge(Exception):
@@ -49,24 +52,30 @@ class Places:
     limits: Limits
     embed: Embed
     before_writing: Callable[[], Awaitable[None]]  # 대상 계정이 그대로인지 되돌릴 수 없는 일 앞에서 다시 봄
+    reason: str  # 감사의 사유 글: 밤 작업인지 사람이 짚은 것인지
     dry_run: bool = False
     partly_read: int = 0  # 읽지 못한 글이 있는 원본의 수
+    unsure: int = 0  # 줄이 나뉘어 남의 이메일일 수도 있는 글이 있는 판 · 접수의 수
 
     async def purge(self, item: Item) -> Result:
         """`found` 는 `--dry-run` 이라 지우지 않았다는 뜻."""
         kept = await self._archived(item)
         original = await self._has_original(item)
         if not await self._is_here(item, kept, original):
+            if not original:
+                self._must_be_marked(item)
             return "clean"
         if self.dry_run:
             return "found"
         await self.before_writing()
         if await self._must_redact(item):
-            await redact_in_database(self.conn, item, self.finder, self.embed)
+            await redact_in_database(self.conn, item, self.finder, self.embed, self.reason)
         if kept:
             await asyncio.to_thread(self.archive.remove, item.version_id)
         if original:
             await self._remove_original(item)
+        else:
+            self._must_be_marked(item)
         await self._confirm(item)
         return "purged"
 
@@ -74,9 +83,21 @@ class Places:
         remains = bool(kept) or original
         if item.redacted and remains:
             return True
-        if await self._in_database(item) or self.finder.found(*_archived_texts(kept)):
-            return True
-        return original and self.finder.found(await self._original_text(item))
+        texts = [*await self._database_texts(item), *_archived_texts(kept)]
+        here = self.finder.found(*texts)
+        if original and not here:
+            texts.append(await self._original_text(item))
+            here = self.finder.found(texts[-1])
+        if not here and self.finder.unsure(*texts):
+            self.unsure += 1
+            log.warning("문서 %s 에 줄이 나뉘어 남의 이메일일 수도 있는 글이 있음", item.doc_id, extra={"event": "offboarding.unsure", "raw_id": str(item.item_id)})
+        return here
+
+    @staticmethod
+    def _must_be_marked(item: Item) -> None:
+        """지운 적이 없는데 저장소에 없음: 다른 저장소에 남았을 수 있어 끝난 것으로 보지 않음."""
+        if not item.marked:
+            raise CannotPurge("OPS:ORIGINAL_MISSING")
 
     async def _must_redact(self, item: Item) -> bool:
         """DB 에 값이 없어도 한 번은 부름: 폐기한 판이라는 표시(`pii_purged_at`)와 감사를 남김."""
@@ -84,8 +105,11 @@ class Places:
             return False
         return not item.redacted or await self._in_database(item)
 
+    async def _database_texts(self, item: Item) -> list[str | None]:
+        return [] if item.version_id is None else (await VersionText.read(self.conn, item.version_id)).texts()
+
     async def _in_database(self, item: Item) -> bool:
-        return item.version_id is not None and self.finder.found(*(await VersionText.read(self.conn, item.version_id)).texts())
+        return self.finder.found(*await self._database_texts(item))
 
     async def _archived(self, item: Item) -> list[bytes]:
         """DB 의 고정이 아니라 이름으로 찾음: 고정하기 앞에 끊긴 것과 고정을 비운 뒤에 끊긴 것도 있음."""
@@ -98,15 +122,13 @@ class Places:
         return await asyncio.to_thread(self.archive.read_all, item.version_id)
 
     async def _has_original(self, item: Item) -> bool:
-        if item.intake_id is None:
-            return False
         if not item.object_version_id:  # 어느 것인지 모르지만 있음: DB 의 글까지는 가리고, 읽거나 지울 때 알림
             return True
-        return await asyncio.to_thread(self.original.has_version, item.doc_id, item.object_version_id)
+        return await asyncio.to_thread(self.original.has_version, item.lineage, item.object_version_id)
 
     async def _original_text(self, item: Item) -> str:
         self._pinned(item)
-        data = await asyncio.to_thread(self.original.read, item.doc_id, item.object_version_id, item.file_hash)
+        data = await asyncio.to_thread(self.original.read, item.lineage, item.object_version_id, item.file_hash)
         try:
             original = unpack(data)
         except ValueError:
@@ -131,14 +153,13 @@ class Places:
         if self.remover is None:
             raise CannotPurge("OPS:PURGE_KEY_MISSING")
         await self.conn.execute(MARK_SQL, item.intake_id)
-        await asyncio.to_thread(self.original.remove, item.doc_id, item.object_version_id, self.remover)
+        await asyncio.to_thread(self.original.remove, item.lineage, item.object_version_id, self.remover)
 
     async def _confirm(self, item: Item) -> None:
         """세 곳을 다시 읽어 없는 것을 본 뒤에만 끝난 것(경계 계약 5.5)."""
         if any((await self._in_database(item), await self._archived(item), await self._has_original(item))):
             raise CannotPurge("OPS:STILL_THERE")
-        metrics = json.dumps({"trigger": "offboarding", "original": item.intake_id is not None})
-        await self.conn.execute(DONE_SQL, item.doc_id, item.version_id, item.intake_id, metrics)
+        await self.conn.execute(DONE_SQL, item.lineage, item.doc_id, item.version_id, item.intake_id, METRICS)
 
     def close(self) -> None:
         for store in filter(None, (self.original, self.archive, self.remover)):

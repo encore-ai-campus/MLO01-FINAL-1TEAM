@@ -1,10 +1,13 @@
 """정해진 시각 작업의 시각 표(Airflow 없이): 작업 등록부와 맞는지, 회사가 적은 시각을 어떻게 읽는지."""
 import ast
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from batch_dags import schedule
 
+from rag_pipeline.jobs import JobConfigError
+from rag_pipeline.jobs.offboarding import time_left
 from rag_pipeline.jobs.registry import JOBS
 
 RUNNERS = {"rag_pipeline": schedule.PIPELINE, "rag_batch": schedule.BATCH}
@@ -23,6 +26,18 @@ def test_default_plan_is_expiry_then_overdue_after_midnight_and_one_nightly_bund
     assert (laws.dag_id, laws.cron, laws.jobs) == ("rag_law_sync", "0 2 * * *", ("law_sync",))
     assert (nightly.dag_id, nightly.cron, nightly.jobs[-1]) == ("rag_nightly", "0 3 * * *", "maintain")
     assert set(nightly.jobs) | {"expire_due", "quarterly_overdue", "purge_offboarded", "law_sync"} == set(schedule.JOBS)
+
+
+@pytest.mark.parametrize("at, minutes", [
+    ("00:00", 110), ("01:00", 110), ("01:10", 100), ("02:49", 1), ("03:30", 110), ("14:00", 110), ("23:30", 110)])
+def test_the_purge_stops_before_the_nightly_bundle(at, minutes):
+    assert time_left(datetime.fromisoformat(f"2027-06-01T{at}+09:00").astimezone(UTC)) == minutes * 60
+
+
+@pytest.mark.parametrize("at", ["02:50", "03:00", "03:10", "03:29"])
+def test_a_retry_of_the_purge_does_not_start_beside_the_nightly_bundle(at):
+    with pytest.raises(JobConfigError):
+        time_left(datetime.fromisoformat(f"2027-06-01T{at}+09:00"))
 
 
 def test_a_changed_time_moves_only_that_job():

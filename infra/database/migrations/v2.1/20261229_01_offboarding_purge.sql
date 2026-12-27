@@ -44,12 +44,14 @@ IMMUTABLE
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-    keys CONSTANT TEXT[] := ARRAY['enabled', 'reasons', 'wait_days'];
+    keys CONSTANT TEXT[] := ARRAY['enabled', 'reasons', 'wait_days', 'min_digits', 'max_documents'];
 BEGIN
     IF NOT coalesce(
         public.fn_setting_is_object(p_value, keys, keys)
         AND jsonb_typeof(p_value -> 'enabled') = 'boolean'
         AND public.fn_setting_is_int(p_value -> 'wait_days', 0, 365)
+        AND public.fn_setting_is_int(p_value -> 'min_digits', 7, 20)
+        AND public.fn_setting_is_int(p_value -> 'max_documents', 1, 100000)
         AND public.fn_setting_is_list(p_value -> 'reasons', NULL, 1),
         false) THEN
         RETURN false;
@@ -74,13 +76,22 @@ $setting_validate$;
 
 CREATE TABLE IF NOT EXISTS public.offboarding_purge (
     user_id         UUID PRIMARY KEY REFERENCES public.user_account (user_id) ON DELETE CASCADE,
-    deactivated_at  TIMESTAMPTZ NOT NULL,           -- time of the audit row that closed the account
+    deactivated_at  TIMESTAMPTZ NOT NULL,           -- time of the audit row that closed the account; for by_hand the time it was picked
+    reason          TEXT,                           -- reason in that audit row, compared with the setting every night; NULL for by_hand
+    by_hand         BOOLEAN NOT NULL DEFAULT false, -- picked by a person (--account): the setting is not looked at
+    state           VARCHAR(16) NOT NULL DEFAULT 'open' CONSTRAINT chk_offboarding_purge_row_state
+                    -- waiting: wait_days not over; stopped: the setting no longer names the reason; too_many: over max_documents
+                    CHECK (state IN ('open', 'done', 'reactivated', 'waiting', 'stopped', 'too_many')),
     first_done_at   TIMESTAMPTZ,                    -- first time every place was read again and held none of the values
-    scanned_through TIMESTAMPTZ,                    -- versions and intakes created up to here were looked at
-    state           VARCHAR(16) NOT NULL DEFAULT 'open' CONSTRAINT chk_offboarding_purge_row_state CHECK (state IN ('open', 'done', 'reactivated')),
+    seen_until      TIMESTAMPTZ,                    -- everything created up to here was looked at by a walk that reached the end
+    lap_from        TIMESTAMPTZ,                    -- the walk that has not reached the end: what seen_until becomes, and where to go on
+    lap_at          TIMESTAMPTZ,
+    lap_id          UUID,
     searched        TEXT[] NOT NULL DEFAULT '{}'    -- names of the account columns that were looked for, never their values
                     CONSTRAINT chk_offboarding_purge_row_searched CHECK (searched <@ ARRAY['email', 'employee_no', 'login_id']),
-    left_ids        UUID[] NOT NULL DEFAULT '{}'    -- versions and intakes to look at again: could not be read or removed
+    left_ids        UUID[] NOT NULL DEFAULT '{}',   -- versions and intakes to look at again: could not be read or removed
+    CONSTRAINT chk_offboarding_purge_row_lap CHECK (num_nulls(lap_from, lap_at, lap_id) IN (0, 3)),
+    CONSTRAINT chk_offboarding_purge_row_reason CHECK (by_hand OR reason IS NOT NULL)
 );
 REVOKE ALL ON public.offboarding_purge FROM PUBLIC, rag_app, rag_pipeline, rag_batch;
 GRANT SELECT, INSERT, UPDATE ON public.offboarding_purge TO rag_pipeline;

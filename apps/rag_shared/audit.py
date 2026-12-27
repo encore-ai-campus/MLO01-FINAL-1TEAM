@@ -6,6 +6,7 @@
 """
 import json
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import NamedTuple
@@ -175,13 +176,14 @@ class AccountEvent(NamedTuple):
 LAST_ACCOUNT_EVENTS_SQL = """
 SELECT DISTINCT ON (target_user_id) target_user_id, created_at, action, detail_json->>'reason' AS reason
 FROM auth_audit_log WHERE action IN ('deactivate', 'reactivate') AND target_user_id IS NOT NULL AND created_at >= $1
+  AND ($2::uuid[] IS NULL OR target_user_id = ANY($2))
 ORDER BY target_user_id, created_at DESC, (action = 'reactivate') DESC
 """
 
 
-async def last_account_events(conn, since: datetime) -> list[AccountEvent]:
-    """`since` 뒤에 막히거나 되살아난 계정마다 마지막 한 줄. 퇴사자 폐기용."""
-    return [AccountEvent(*row) for row in await conn.fetch(LAST_ACCOUNT_EVENTS_SQL, since)]
+async def last_account_events(conn, since: datetime, users: Collection[UUID] | None = None) -> list[AccountEvent]:
+    """`since` 뒤에 막히거나 되살아난 계정(`users` 를 주면 그 가운데)마다 마지막 한 줄. 퇴사자 폐기용."""
+    return [AccountEvent(*row) for row in await conn.fetch(LAST_ACCOUNT_EVENTS_SQL, since, None if users is None else list(users))]
 
 
 _RESTORE_ACTION_KIND = {

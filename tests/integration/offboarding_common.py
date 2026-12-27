@@ -14,6 +14,7 @@ from test_document_workflow_e2e import _md
 from test_pipeline_worker import CountingEmbedder
 
 from rag_pipeline.jobs import offboarding
+from rag_pipeline.offboarding import embedding
 from rag_pipeline.storage import ArchiveStore, OriginalStore, S3Storage, StorageNotFoundError
 from rag_pipeline.storage.folder import FolderStorage
 from rag_pipeline.store_places import PLACES
@@ -65,7 +66,7 @@ class Scene:
         await self.enabled()
 
     async def setting(self, **changes):
-        value = {"enabled": True, "reasons": [LEFT], "wait_days": 30} | changes
+        value = {"enabled": True, "reasons": [LEFT], "wait_days": 30, "min_digits": 8, "max_documents": 20} | changes
         await self.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('offboarding_purge', $1::jsonb)"
                                  " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value", json.dumps(value))
 
@@ -146,4 +147,5 @@ def connect(scene: Scene, monkeypatch, *, folders: Path | None = None) -> None:
     monkeypatch.setattr(offboarding, "build_original_store", lambda cfg: OriginalStore(scene.originals))
     monkeypatch.setattr(offboarding, "build_archive_store", lambda cfg: ArchiveStore(scene.archives))
     monkeypatch.setattr(offboarding, "build_original_remover", lambda cfg: scene.remover)
-    monkeypatch.setattr(offboarding, "load_embedder", lambda cfg: (None, scene.embedder))
+    monkeypatch.setattr(embedding, "load_embedder", lambda cfg: (None, scene.embedder))
+    monkeypatch.setattr(offboarding, "time_left", lambda now: 6600.0)  # 시험은 하루 중 아무 때나 돎
