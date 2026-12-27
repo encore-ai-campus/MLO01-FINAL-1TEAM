@@ -15,7 +15,12 @@ from rag_api.documents.admin.access import Access, manageable_docs
 from rag_api.documents.admin.common import OVERDUE_DOCS_SQL, WAITING_VERSIONS_SQL, _to_kst
 from rag_api.documents.admin.queries import reviewable
 from rag_api.feedback.review import PAGE_SQL, review_scope
-from rag_api.settings.ontology_candidates import _candidates, _shown
+from rag_api.knowledge import pairs
+from rag_api.knowledge.access import Keeper
+from rag_api.knowledge.candidate_lines import documents_of
+from rag_api.knowledge.tasks import read_tasks, seen_sql
+from rag_api.settings.ontology_candidates import find_candidates, shown_candidate
+from rag_shared.knowledge_tasks import CONFLICT_PAIR, VERSION_PAIR
 from rag_shared.policy.features import Features
 from rag_shared.policy.permission import Action, decide
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy, FeedbackState
@@ -27,11 +32,12 @@ class ReviewTask(BaseModel):
     kind: str  # `SOURCES` 의 이름
     task_id: UUID  # 신고면 신고 번호, 할 일 줄이 없는 옛 대기 판이면 판 번호
     title: str
-    dept_owner: str | None
-    reason: str | None  # 문서는 검수 사유, 신고는 신고 종류
+    dept_owner: str | None  # 신고와, 소관이 서로 다른 두 문서의 할 일은 없음
+    reason: str | None  # 문서는 검수 사유, 신고는 신고 종류, 충돌은 그 할 일이 생긴 까닭
     doc_id: str | None = None
     version_id: UUID | None = None
     via: str | None = None  # 문서가 들어온 길(`document_intake.via`)
+    conflict_id: UUID | None = None  # 등록한 충돌 쌍을 다시 확인하는 할 일이면 그 쌍. 없는 충돌 할 일은 아직 답하지 않은 후보
     created_at: datetime
 
 
@@ -46,6 +52,7 @@ class Inbox:
     who: Access
     features: Features
     feedback: FeedbackPolicy
+    knowledge: Keeper  # 규정 충돌 화면이 받는 것과 같은 사람 · 맡은 부서
     title_chars: int  # 신고의 질문을 자르는 길이
 
 
@@ -79,9 +86,9 @@ def _term(payload: Mapping[str, Any], target_id: str) -> str:
 async def candidates(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
     if not inbox.features.may("edit_dictionary"):
         return []
-    rows = await _candidates(conn, inbox.who.reader, Sql("AND t.status = 'pending' AND t.task_type = $?", (kind,)), Sql(""))
+    rows = await find_candidates(conn, inbox.who.reader, Sql("AND t.status = 'pending' AND t.task_type = $?", (kind,)), Sql(""))
     return [ReviewTask(kind=kind, task_id=row["task_id"], title=_term(row["payload"], row["target_id"]), dept_owner=row["target_dept_owner"],
-                       reason=row["reason"], created_at=row["created_at"]) for row in map(_shown, rows)]
+                       reason=row["reason"], created_at=row["created_at"]) for row in map(shown_candidate, rows)]
 
 
 async def reports(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
@@ -94,6 +101,23 @@ async def reports(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
                        reason=row["feedback_type"], created_at=_to_kst(row["created_at"])) for row in await conn.fetch(sql, *args)]
 
 
+async def conflicts(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
+    """답하지 않은 충돌 후보와, 다시 확인할 등록된 쌍. 후보 화면과 쌍 화면(`recheck`)에 나오는 것과 같은 것."""
+    keeper = inbox.knowledge
+    tasks = await read_tasks(conn, seen_sql(keeper.who.view, keeper.depts), Sql("t.status = 'pending' AND t.target_type = ANY($?::text[])", ([VERSION_PAIR, CONFLICT_PAIR],)))
+    registered = await pairs.registered_ids(conn, keeper, [UUID(task["target_id"]) for task in tasks if task["target_type"] == CONFLICT_PAIR])
+    documents = await documents_of(conn, keeper.who.view, tasks, {})
+    found = []
+    for task in tasks:
+        conflict_id = UUID(task["target_id"]) if task["target_type"] == CONFLICT_PAIR else None
+        if conflict_id is None or conflict_id in registered:
+            sides = [documents[doc][0] for doc in task["payload"]["docs"]]
+            owners = {side.dept_owner for side in sides}
+            found.append(ReviewTask(kind=kind, task_id=task["task_id"], title=" ↔ ".join(side.title for side in sides), dept_owner=owners.pop() if len(owners) == 1 else None,
+                                    reason=task["reason"], conflict_id=conflict_id, created_at=_to_kst(task["created_at"])))
+    return found
+
+
 # 할 일의 종류를 더할 때는 여기에 한 줄. 이름은 `review_task.task_type`(신고만 제 표)
 SOURCES: dict[str, Reader] = {
     "doc_classify": waiting_versions,
@@ -101,8 +125,9 @@ SOURCES: dict[str, Reader] = {
     "ontology_candidate": candidates,
     "dict_candidate": candidates,
     "feedback": reports,
+    "knowledge_candidate": conflicts,
 }
-NOT_YET = frozenset({"knowledge_candidate", "law_impact", "dept_recommend"})  # DB 는 받지만 넣는 코드가 아직 없는 종류
+NOT_YET = frozenset({"law_impact", "dept_recommend"})  # DB 는 받지만 넣는 코드가 아직 없는 종류
 
 
 async def list_tasks(pool, inbox: Inbox) -> ReviewTaskList:

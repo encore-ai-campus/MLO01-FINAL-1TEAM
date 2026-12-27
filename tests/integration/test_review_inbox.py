@@ -9,12 +9,15 @@ from uuid import UUID
 import asyncpg
 import pytest
 from feature_rules import feature_rules
+from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from jobs_common import caller
+from knowledge_common import CONFLICTS, PEOPLE as KEEPERS, world
 from test_api_documents_admin import DOCS
 from test_document_permissions import ACTIONS, WHO, running_app, save, seeded
 from test_document_rules_before import VERSIONS
 
-from rag_api.review_tasks import NOT_YET, SOURCES
+from rag_api.inbox import NOT_YET, SOURCES
+from rag_shared.policy.document_view import can_view
 from rag_shared.policy_settings import DEFAULTS
 
 URL = "/admin/v1/review-tasks"
@@ -172,6 +175,57 @@ def test_who_may_open_the_list(monkeypatch):
             await owner.execute("REVOKE SELECT ON answer_feedback FROM rag_app")
             await save(client, "feature_permissions", feature_rules(("EMPLOYEE", "all", ["edit_dictionary", "review_feedback"])).model_dump(mode="json"), 1)
             assert (await ask("emp")).status_code >= 500
+    asyncio.run(run())
+
+
+def meal(price) -> str:
+    return f"## 제3조 (식대)\n평일 점심 식대는 1일 {price} 한도로 지원한다.\n"
+
+
+async def knowledge(w, name) -> tuple[set, set]:
+    """(그 사람의 충돌 화면 둘에서 답을 기다리는 것, 할 일 목록에 나오는 것)."""
+    (code, found), (_, pairs), (opened, mine) = [await w.call(name, "GET", path) for path in (CONFLICTS + "/candidates", CONFLICTS, URL)]
+    assert opened in ((200,) if code == 200 else (200, 403)), (name, mine)
+    waiting = {("후보", item["task_id"]) for item in found.get("candidates", ())} | {("다시 확인", item["conflict_id"]) for item in pairs.get("conflicts", ()) if item["recheck"]}
+    return waiting, {("다시 확인", task["conflict_id"]) if task["conflict_id"] else ("후보", task["task_id"]) for task in mine.get("tasks", ()) if task["kind"] == "knowledge_candidate"}
+
+
+def test_conflicts_wait_for_the_same_people_as_on_their_screens():
+    """후보 · 다시 확인이 열리고 닫히고 보이지 않게 될 때마다 모든 사람의 목록이 두 화면과 같음. 한시로 열린 부서는 할 일을 넓히지 않음(23차 122줄)."""
+    async def run():
+        async with world() as w:
+            async def everyone() -> dict[str, set[str]]:
+                seen = {name: await knowledge(w, name) for name in KEEPERS}
+                assert {name: got for name, (_, got) in seen.items()} == {name: want for name, (want, _) in seen.items()}
+                return {name: {kind for kind, _ in got} for name, (_, got) in seen.items() if got}
+            await w.publish("FIN-9", dept="FIN", body=meal("12,000원"), title="식대 지침")
+            await w.publish("HR-27", dept="HR", body=meal("1만 원"), title="복리후생 규정")
+            both = {"ceo", "admin", "hr", "fin"}
+            assert await everyone() == dict.fromkeys(both, {"후보"})
+            [task] = (await w.call("hr", "GET", URL))[1]["tasks"]
+            assert [task[key] for key in ("kind", "title", "dept_owner", "doc_id", "conflict_id")] == ["knowledge_candidate", "식대 지침 ↔ 복리후생 규정", None, None, None]
+
+            await w.access("FIN-9", "B", "FIN")
+            assert await everyone() == dict.fromkeys(both - {"hr"}, {"후보"})  # 상대 문서를 못 보면 자기 규정의 것도 없음
+            w.lent["hr"] = ("FIN",)
+            assert can_view(w.view_of("hr"), {"security_level": "B", "allowed_depts": ["FIN"], "doc_type": "official_policy"}) and "hr" not in await everyone()  # 읽을 수는 있음
+            w.lent.clear()
+            await w.access("FIN-9", "C")
+
+            await w.call("admin", "POST", f"{CONFLICTS}/candidates/{task['task_id']}/approve")
+            assert await everyone() == {}
+            await w.publish("HR-27", body=meal("9천 원"))
+            now = await everyone()
+            assert set(now) == both and all("다시 확인" in kinds for kinds in now.values())
+            [again] = [task for task in (await w.call("fin", "GET", URL))[1]["tasks"] if task["conflict_id"]]
+            assert (again["title"], again["reason"]) == ("식대 지침 ↔ 복리후생 규정", "new_version")
+            await w.access("FIN-9", "A", "FIN")
+            assert await everyone() == {}
+            await w.access("FIN-9", "C")
+            now = await everyone()
+            assert set(now) == both and all("다시 확인" in kinds for kinds in now.values())
+            assert (await w.call("fin", "POST", f"{CONFLICTS}/{again['conflict_id']}/confirm"))[0] == 200
+            assert not any("다시 확인" in kinds for kinds in (await everyone()).values())
     asyncio.run(run())
 
 

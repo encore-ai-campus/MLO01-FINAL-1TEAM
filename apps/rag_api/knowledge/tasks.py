@@ -13,7 +13,7 @@ from rag_shared.review_tasks import Decision
 from rag_shared.sql import Sql, render
 
 _TASKS_SQL = """
-SELECT t.task_id, t.target_type, t.target_id, t.payload_json::text AS payload, t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at
+SELECT t.task_id, t.target_type, t.target_id, t.reason, t.payload_json::text AS payload, t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at
 FROM review_task t WHERE t.task_type = {kind} AND {seen}{filters}
 {tail}
 """

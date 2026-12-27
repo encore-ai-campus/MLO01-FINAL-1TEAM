@@ -30,11 +30,15 @@ _CANDIDATE_404 = "NOT_FOUND: 없는 후보(볼 수 없거나 A급이거나 지�
 _RELATION_404 = "NOT_FOUND: 없는 관계(볼 수 없는 문서의 관계 포함)"
 
 
-def keeper_for(feature: Feature):
+def keeper_of(request: Request, ctx: AuthContext, feature: Feature) -> Keeper:
     """그 일을 하는 사람과 맡은 부서, 이 요청에 고정한 설정."""
+    return Keeper(request.app.state.pool, request_reader(request, ctx), trace_id(request), client_ip(request), pii_block(request),
+                  request_display(request).conflict_policy, request_features(request, ctx).depts(feature))
+
+
+def keeper_for(feature: Feature):
     async def dependency(request: Request, ctx: Annotated[AuthContext, Depends(require_feature(feature))]) -> Keeper:
-        return Keeper(request.app.state.pool, request_reader(request, ctx), trace_id(request), client_ip(request), pii_block(request),
-                      request_display(request).conflict_policy, request_features(request, ctx).depts(feature))
+        return keeper_of(request, ctx, feature)
     return dependency
 
 

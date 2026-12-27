@@ -110,6 +110,13 @@ def _shown(keeper: Keeper, row: dict) -> dict:
             "applied": AppliedPriority(doc_id=doc_id, text=text), "status": row["status"], "is_active": row["is_active"], "recheck": row["recheck"]}
 
 
+async def registered_ids(conn, keeper: Keeper, conflict_ids: list[UUID]) -> set[UUID]:
+    """이 가운데 이 사람의 목록에 나오는 등록된 쌍."""
+    if not conflict_ids:
+        return set()
+    return {row["assertion_id"] for row in await _read(conn, keeper, Sql(" AND a.status = 'approved' AND a.assertion_id = ANY($?::uuid[])", (conflict_ids,)))}
+
+
 async def _one(conn, keeper: Keeper, conflict_id: UUID) -> dict:
     rows = await _read(conn, keeper, Sql(" AND a.assertion_id = $?", (conflict_id,)))
     if not rows:

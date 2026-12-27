@@ -19,7 +19,7 @@ from rag_api.ontology_requests import service as requests
 from rag_api.ontology_requests.contracts import UpdateChange
 from rag_api.ontology_requests.routes import require_requester
 from rag_api.settings import ontology_candidates
-from rag_api.settings.ontology_candidates import CONCEPT_FIELDS, PAYLOAD_FIELDS, _fields, _shown
+from rag_api.settings.ontology_candidates import CONCEPT_FIELDS, PAYLOAD_FIELDS, _fields, shown_candidate
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.concept_candidates import CandidatePayload, CandidateScope, CandidateUpdate, SOURCE_TYPES, candidate_key, request_scope
 from rag_shared.concept_input import ConceptCreateRequest
@@ -188,17 +188,17 @@ def test_shown_payload_keeps_defined_fields_in_stored_order_only():
     normal = {"op": "update", "origin": "llm", "values": {"synonyms": ["새말"], "description": "새 설명"},
               "before": {"status": "approved", "description": "설명", "related_doc_ids": ["D-1"]},
               "requested_by": None, "source_doc_id": "D-SRC"}
-    shown = _shown({"payload": json.loads(json.dumps(normal | {"scope": SCOPE})), "hidden_doc_ids": []})["payload"]
+    shown = shown_candidate({"payload": json.loads(json.dumps(normal | {"scope": SCOPE})), "hidden_doc_ids": []})["payload"]
     assert json.dumps(shown) == json.dumps(normal)  # 요청 때 열람 범위(출처 문서 ID 포함)는 내지 않음
     bad = {"related_doc_ids": ["H"], "op": "create", "origin": "llm", "source_doc_id": {"id": "H"},
            "values": {"related_doc_ids": "H", "description": ["H"], "extra": "H", "synonyms": [1], "canonical_term": "용어",
                       "allowed_depts": None},
            "before": [{"related_doc_ids": ["H"]}]}
-    assert _shown({"payload": bad, "hidden_doc_ids": ["H"]})["payload"] == {
+    assert shown_candidate({"payload": bad, "hidden_doc_ids": ["H"]})["payload"] == {
         "op": "create", "origin": "llm", "values": {"canonical_term": "용어", "allowed_depts": None}}
-    kept = _shown({"payload": {"values": {"related_doc_ids": ["H", "D-1"]}}, "hidden_doc_ids": ["H"]})["payload"]
+    kept = shown_candidate({"payload": {"values": {"related_doc_ids": ["H", "D-1"]}}, "hidden_doc_ids": ["H"]})["payload"]
     assert kept == {"values": {"related_doc_ids": ["D-1"]}}
-    assert _shown({"payload": ["H"]})["payload"] == {}  # 객체 아닌 내용(DB 제약 전 행)
+    assert shown_candidate({"payload": ["H"]})["payload"] == {}  # 객체 아닌 내용(DB 제약 전 행)
 
 
 SAMPLES = {"text": "글", "texts": ["글"], "object": {}, "null": None}

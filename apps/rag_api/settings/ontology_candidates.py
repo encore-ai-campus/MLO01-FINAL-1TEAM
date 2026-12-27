@@ -1,8 +1,8 @@
 """사전 후보 검수: 목록 · 상세 · 승인 · 반려(정책 설정화 계획 2.1, 1.0 밖). LLM 후보와 부서 관리자 요청이 같이 씀.
 
 - 숨김: 출처(LLM 후보의 출처 문서, 있는 개념 후보면 그 개념의 출처 문서)가 볼 수 없는 문서면 없는 후보처럼(목록에 없음, 404). 관리 목록을 지나가는 사람이 아니면
-  후보의 개념을 지금 값과 요청 때 값 둘 다로 볼 수 있어야 함(`_seen_sql`). 판정은 용어 사전과 같은 `ontology_admin.docs_sql`. 자기가 낸 요청은 A급만 봄(`read_candidates`). 내용은 정해진 항목 · 꼴만 내고(`_shown`), 관련 문서 ID 도
-  같은 판정으로 빼고 보여 줌. LLM 후보는 누구든 그 문서를 볼 수 있어야 보임(`_drawn_seen_sql`). 변경 요청의 응답(제출 · 내 요청)도 같은 조회(`read_candidates`)와 `_shown` 을 지남.
+  후보의 개념을 지금 값과 요청 때 값 둘 다로 볼 수 있어야 함(`_seen_sql`). 판정은 용어 사전과 같은 `ontology_admin.docs_sql`. 자기가 낸 요청은 A급만 봄(`read_candidates`). 내용은 정해진 항목 · 꼴만 내고(`shown_candidate`), 관련 문서 ID 도
+  같은 판정으로 빼고 보여 줌. LLM 후보는 누구든 그 문서를 볼 수 있어야 보임(`_drawn_seen_sql`). 변경 요청의 응답(제출 · 내 요청)도 같은 조회(`read_candidates`)와 `shown_candidate` 을 지남.
 - 수정 후보는 표기 · 동의어 · 설명만(`CandidateUpdate`, 경계 계약 `dict_candidate`) — 관련 문서 · 열람 값을 바꾸지 않음.
 - 승인: 작업 행 `FOR UPDATE` → `pending` 아니면 409 → `op` 별로 용어 사전 서비스(`ontology_admin`)의 추가 · 수정 · 회수를
   같은 트랜잭션에서 부름(검사 · 사전 잠금 · `dict_update` 감사는 그쪽, 감사에 task_id · origin 을 더함) → 결정 열.
@@ -44,7 +44,7 @@ from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import Sql, render
 
 # 있는 개념 후보(작업 종류나 op 어느 한쪽이라도)와 승인되어 개념이 된 새 용어는 개념 출처도 숨김에 걸림. hidden_doc_ids = 내용(values · before)의 관련 문서
-# ID 중 보는 사람이 볼 수 없는 것(_shown 이 뺌, 용어 사전의 관련 문서 숨김과 같은 규칙). concept_* 와 source_doc_type 은 그 개념의 지금 값(내 요청이 옛 값을 낼지 정함, 응답에 없음)
+# ID 중 보는 사람이 볼 수 없는 것(shown_candidate 이 뺌, 용어 사전의 관련 문서 숨김과 같은 규칙). concept_* 와 source_doc_type 은 그 개념의 지금 값(내 요청이 옛 값을 낼지 정함, 응답에 없음)
 CANDIDATES_SQL = """
 SELECT t.task_id, t.task_type, t.target_type, t.target_id, t.target_dept_owner, t.reason, t.payload_json::text AS payload,
        t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at,
@@ -106,7 +106,7 @@ def _shape(annotation, name: str) -> str:
 
 
 def _fields(model: type[BaseModel], *, objects: bool = True) -> dict:
-    """응답에 낼 필드 → 꼴 검사. `Field(exclude=True)` 필드(요청 때 열람 범위 `scope`)는 표에 없어 `_shown` 이 뺌."""
+    """응답에 낼 필드 → 꼴 검사. `Field(exclude=True)` 필드(요청 때 열람 범위 `scope`)는 표에 없어 `shown_candidate` 이 뺌."""
     shapes = {name: _shape(f.annotation, name) for name, f in model.model_fields.items() if not f.exclude}
     if not objects and (inner := [name for name, shape in shapes.items() if shape == "object"]):
         raise TypeError(f"개념 필드에 객체 꼴(숨길 문서 ID 찾기 SQL 은 한 단계 깊이만): {inner}")
@@ -130,7 +130,7 @@ def _picked(data, fields: dict, hidden: set[str]) -> dict:
     return picked
 
 
-def _shown(task: dict) -> dict:
+def shown_candidate(task: dict) -> dict:
     """응답에 낼 후보: 내용은 정해진 항목만(모르는 키 · 꼴은 뺌), 관련 문서 ID 에서 보는 사람에게 숨길 것을 뺌.
     승인 판정은 저장값 그대로 씀. 숨길 ID(`hidden_doc_ids`)는 내는 관련 문서 ID 를 모두 덮음(`lax $.*.related_doc_ids[*]`)."""
     hidden = set(task.pop("hidden_doc_ids", ()))
@@ -175,7 +175,7 @@ def _drawn_seen_sql(who: Reader) -> Sql:
     return Sql("AND (t.payload_json->>'origin' IS DISTINCT FROM 'llm' OR (TRUE ") + _seen_sql(who) + Sql(")) ")
 
 
-async def _candidates(conn, who, filters: Sql, tail: Sql) -> list[dict]:
+async def find_candidates(conn, who, filters: Sql, tail: Sql) -> list[dict]:
     """사전 편집 화면에서 이 사람이 볼 수 있는 후보."""
     seen = _drawn_seen_sql(who) if passes_unseen(Gate.RECORD, who) else _seen_sql(who)
     return await read_candidates(conn, docs_sql(who), seen + filters, tail, drawn_visible=view_sql(who.view, "d"))
@@ -191,7 +191,7 @@ async def read_candidates(conn, visible: Sql, filters: Sql, tail: Sql, *, drawn_
 
 
 async def _task(conn, who, task_id: UUID, *, lock: bool = False) -> dict:
-    rows = await _candidates(conn, who, Sql("AND t.task_id = $?", (task_id,)), Sql(" FOR UPDATE OF t" if lock else ""))
+    rows = await find_candidates(conn, who, Sql("AND t.task_id = $?", (task_id,)), Sql(" FOR UPDATE OF t" if lock else ""))
     return found_task(rows)
 
 
@@ -214,15 +214,15 @@ async def list_candidates(pool, query: CandidateListQuery, who: Reader, trace_id
     if key := page_key(query.cursor, query.page()):  # 순서(created_at, task_id) 열쇠라 넘기는 사이 결정해도 건너뛰지 않음
         filters += Sql(" AND (t.created_at, t.task_id) > ($?, $?)", key)
     async with pool.acquire() as conn:
-        rows = await _candidates(conn, who, filters, Sql("ORDER BY t.created_at, t.task_id LIMIT $?", (query.limit + 1,)))
+        rows = await find_candidates(conn, who, filters, Sql("ORDER BY t.created_at, t.task_id LIMIT $?", (query.limit + 1,)))
     page, cursor = next_page(query, rows)
-    return CandidateListResponse(candidates=[Candidate(**_shown(r)) for r in page], next_cursor=cursor, trace_id=trace_id)
+    return CandidateListResponse(candidates=[Candidate(**shown_candidate(r)) for r in page], next_cursor=cursor, trace_id=trace_id)
 
 
 async def get_candidate(pool, task_id: UUID, who: Reader, trace_id: str) -> CandidateResponse:
     async with pool.acquire() as conn:
         row = await _task(conn, who, task_id)
-    return CandidateResponse(**_shown(row), trace_id=trace_id)
+    return CandidateResponse(**shown_candidate(row), trace_id=trace_id)
 
 
 def _parsed(model: type[BaseModel], data, **context):
@@ -312,7 +312,7 @@ async def approve_candidate(edit: Edit, task_id: UUID, body: CandidateApproveReq
         tagged = replace(edit, audit={"task_id": str(task_id), "origin": payload.origin})
         concept, more = await APPLY[payload.op](conn, tagged, task, payload)
         await conn.execute(DECIDE_SQL, task_id, "approved", edit.ctx.user_id, note)
-        decided = _shown(await _task(conn, edit.who, task_id))
+        decided = shown_candidate(await _task(conn, edit.who, task_id))
     return CandidateApproveResponse(**decided, concept=Concept(**concept), warnings=[*dict.fromkeys(warnings + more)],
                                     trace_id=edit.trace_id)
 
@@ -322,5 +322,5 @@ async def reject_candidate(edit: Edit, task_id: UUID, body: CandidateRejectReque
     async with edit.pool.acquire() as conn, conn.transaction():
         await _locked_pending(conn, edit, task_id)
         await conn.execute(DECIDE_SQL, task_id, "rejected", edit.ctx.user_id, reason)
-        decided = _shown(await _task(conn, edit.who, task_id))
+        decided = shown_candidate(await _task(conn, edit.who, task_id))
     return CandidateResponse(**decided, warnings=warnings, trace_id=edit.trace_id)
