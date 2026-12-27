@@ -12,9 +12,10 @@ from botocore.stub import ANY, Stubber
 from storage_fakes import MemoryArchiveStore, MemoryLawRawStore, MemoryOriginalStore
 
 from rag_pipeline.storage import (
-    S3ArchiveStore,
-    S3LawRawStore,
-    S3OriginalStore,
+    ArchiveStore,
+    LawRawStore,
+    OriginalStore,
+    S3Storage,
     StorageAccessError,
     StorageAddressError,
     StorageContentError,
@@ -194,7 +195,7 @@ def _make_original(backend: str, *, bucket: str = "raw", versioning: bool = True
         return store, set_modified, store.hide_from_listing, _memory_error_injector(store)
 
     client = _InMemoryS3Client(versioning_status="Enabled" if versioning else "Suspended")
-    store = S3OriginalStore(client, bucket)
+    store = OriginalStore(S3Storage(client, bucket))
 
     def set_modified(doc_id: str, version_id: str, ts: datetime) -> None:
         for entry in client.objects[(bucket, original_key(doc_id))]:
@@ -214,7 +215,7 @@ def _remove_original(backend: str, store, doc_id: str, version_id: str) -> None:
     if backend == "memory":
         store.remove_version(doc_id, version_id)
     else:
-        store._client.delete_version(store.bucket, original_key(doc_id), version_id)
+        store.storage.client.delete_version(store.storage.bucket, original_key(doc_id), version_id)
 
 
 def _inject_has_version_error(backend: str, store, kind: str) -> None:
@@ -226,7 +227,7 @@ def _inject_has_version_error(backend: str, store, kind: str) -> None:
             "transient": StorageTransientError("transient"),
         }[kind]
     else:
-        store._client.fail["head"] = {
+        store.storage.client.fail["head"] = {
             "missing": ClientError({"Error": {"Code": "404"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "HeadObject"),
             "access": ClientError({"Error": {"Code": "AccessDenied"}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "HeadObject"),
             "request": ClientError({"Error": {"Code": "InvalidArgument"}, "ResponseMetadata": {"HTTPStatusCode": 400}}, "HeadObject"),
@@ -240,7 +241,7 @@ def _make_archive(backend: str, *, bucket: str = "archive", versioning: bool = T
         return store, _memory_error_injector(store)
 
     client = _InMemoryS3Client(versioning_status="Enabled" if versioning else None)
-    store = S3ArchiveStore(client, bucket)
+    store = ArchiveStore(S3Storage(client, bucket))
     return store, _s3_error_injector(client, transient=EndpointConnectionError(endpoint_url="http://127.0.0.1"))
 
 
@@ -548,7 +549,7 @@ def _stub_client():
 
 def test_s3_original_put_sends_kms_checksum_and_metadata():
     client = _stub_client()
-    store = S3OriginalStore(client, "raw", kms_key_id="arn:aws:kms:key/1")
+    store = OriginalStore(S3Storage(client, "raw", kms_key_id="arn:aws:kms:key/1"))
     data = b"# doc\nbody\n"
     sha = _sha(data)
     captured = []
@@ -584,7 +585,7 @@ def test_build_original_store_wires_config_kms_key_id_into_put_object(monkeypatc
     monkeypatch.setattr(s3_adapter, "make_s3_client", lambda _cfg, *, max_attempts=None: client)
     cfg = Config(database_url="postgresql://unused/x", raw_bucket="raw", kms_key_id="arn:aws:kms:key/cfg-1")
     store = build_original_store(cfg)
-    assert store.kms_key_id == "arn:aws:kms:key/cfg-1"
+    assert store.storage._encryption["SSEKMSKeyId"] == "arn:aws:kms:key/cfg-1"
 
     data = b"# doc\nbody\n"
     sha = _sha(data)
@@ -611,7 +612,7 @@ def test_build_original_store_wires_config_kms_key_id_into_put_object(monkeypatc
     plain_client = _stub_client()
     monkeypatch.setattr(s3_adapter, "make_s3_client", lambda _cfg, *, max_attempts=None: plain_client)
     plain_store = build_original_store(Config(database_url="postgresql://unused/x", raw_bucket="raw", kms_key_id=None))
-    assert plain_store.kms_key_id is None
+    assert plain_store.storage._encryption == {}
     with Stubber(plain_client) as stub:
         stub.add_response(
             "put_object",
@@ -631,7 +632,7 @@ def test_build_original_store_wires_config_kms_key_id_into_put_object(monkeypatc
 
 def test_s3_original_put_without_version_id_raises_runtime_error():
     client = _stub_client()
-    store = S3OriginalStore(client, "raw")
+    store = OriginalStore(S3Storage(client, "raw"))
     data = b"body"
     with Stubber(client) as stub:
         stub.add_response("put_object", {}, None)
@@ -641,7 +642,7 @@ def test_s3_original_put_without_version_id_raises_runtime_error():
 
 def test_s3_original_has_version_uses_pinned_head_object_and_maps_404_and_errors():
     client = _stub_client()
-    store = S3OriginalStore(client, "raw")
+    store = OriginalStore(S3Storage(client, "raw"))
     with Stubber(client) as stub:
         stub.add_response(
             "head_object",
@@ -685,7 +686,7 @@ def test_s3_put_definitive_vs_ambiguous_failure_classification(code, status, ret
                 "PutObject",
             )
 
-    store = S3OriginalStore(FailingClient(), "raw")
+    store = OriginalStore(S3Storage(FailingClient(), "raw"))
     with pytest.raises(exc_type) as caught:
         store.put_version("IT-FIN-010", UploadReservation("in-1", "u-1"), b"x", _sha(b"x"))
     assert caught.value.definitive_put_failure is definitive
@@ -715,7 +716,7 @@ def test_s3_archive_checksum_stream_errors_raise_storage_content_error(err):
             return {"Body": _BrokenBody(err), "VersionId": "v1", "ContentLength": 1, "ChecksumSHA256": _b64(_sha(b"x"))}
 
     vid = uuid.uuid4()
-    store = S3ArchiveStore(BrokenClient(), "archive")
+    store = ArchiveStore(S3Storage(BrokenClient(), "archive"))
     with pytest.raises(StorageContentError, match="Archive checksum differs"):
         store.read_pinned(VersionRef(archive_uri("archive", vid), "v1"), _sha(b"x"))
 
@@ -729,7 +730,7 @@ def test_s3_original_checksum_stream_errors_raise_transient_for_retry(err):
         def get_object(self, **_kwargs):
             return {"Body": _BrokenBody(err)}
 
-    store = S3OriginalStore(BrokenClient(), "raw")
+    store = OriginalStore(S3Storage(BrokenClient(), "raw"))
     with pytest.raises(StorageTransientError) as caught:
         store.read_version(VersionRef(original_uri("raw", "IT-FIN-010"), "v1"), _sha(b"x"))
     assert store_error_code(caught.value) == "TEMP:STORE_READ"
@@ -783,7 +784,7 @@ def test_archive_version_412_resolves_and_reads_once_outside_transaction(caplog)
             self.updates.append(args)
 
     client = _InMemoryS3Client()
-    store = S3ArchiveStore(client, "archive")
+    store = ArchiveStore(S3Storage(client, "archive"))
     # 이미 같은 내용의 보관 객체가 올라가 있는 412 상황 준비
     existing = store.put_once(vid, expected_bytes, expected_sha)
     assert existing is not None
@@ -871,7 +872,7 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
     ):
         client = _InMemoryS3Client()
         client.fail["get"] = raw_exc
-        store = S3OriginalStore(client, "raw")
+        store = OriginalStore(S3Storage(client, "raw"))
         with pytest.raises(expected_type) as caught:
             store.read_version(VersionRef(original_uri("raw", "IT-FIN-001"), "v1"), _sha(b"x"))
         assert caught.value.cause_name == expected_name
@@ -879,7 +880,7 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
 
     # 내용 불일치(ValueError 하위)도 S3 어댑터는 원래 ValueError 이름을 유지한다.
     client_v = _InMemoryS3Client()
-    orig_store = S3OriginalStore(client_v, "raw")
+    orig_store = OriginalStore(S3Storage(client_v, "raw"))
     ref = orig_store.put_version("IT-FIN-001", UploadReservation("in-1", "u-1"), b"abc", _sha(b"abc"))
     with pytest.raises(StorageContentError) as content_err:
         orig_store.read_version(ref, "0" * 64)
@@ -924,7 +925,7 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
     failing_orig_client.fail["list"] = EndpointConnectionError(endpoint_url="http://127.0.0.1:9000")
     caplog.clear()
     with caplog.at_level("WARNING"):
-        asyncio.run(reconcile.reconcile_reservations(FakePool(), S3OriginalStore(failing_orig_client, "raw")))
+        asyncio.run(reconcile.reconcile_reservations(FakePool(), OriginalStore(S3Storage(failing_orig_client, "raw"))))
     assert any(
         getattr(r, "event", None) == "ingest.reconcile_unverified" and getattr(r, "code", None) == "EndpointConnectionError"
         for r in caplog.records
@@ -960,7 +961,7 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
     failing_arch_client.fail["put"] = ReadTimeoutError(endpoint_url="http://127.0.0.1:9000")
     caplog.clear()
     with caplog.at_level("WARNING"):
-        asyncio.run(archives.archive_document(FakeArchiveConn(), S3ArchiveStore(failing_arch_client, "archive"), "IT-FIN-001"))
+        asyncio.run(archives.archive_document(FakeArchiveConn(), ArchiveStore(S3Storage(failing_arch_client, "archive")), "IT-FIN-001"))
     assert any(
         getattr(r, "event", None) == "archive.json_failed" and getattr(r, "code", None) == "ReadTimeoutError"
         for r in caplog.records
@@ -1013,7 +1014,7 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
         report = asyncio.run(
             chunk_history_migrate.migrate_chunk_history(
                 FakeMigrateConn(),
-                archive_store=S3ArchiveStore(failing_mig_client, "archive"),
+                archive_store=ArchiveStore(S3Storage(failing_mig_client, "archive")),
                 dry_run=False,
             )
         )
@@ -1028,7 +1029,7 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
 
 @pytest.mark.parametrize("backend", ["memory", "s3"])
 def test_law_raw_is_written_once(backend):
-    store = MemoryLawRawStore() if backend == "memory" else S3LawRawStore(_InMemoryS3Client(), "law")
+    store = MemoryLawRawStore() if backend == "memory" else LawRawStore(S3Storage(_InMemoryS3Client(), "law"))
     key = law_raw_key("LAW-API-001872", "20261208-285279", "json")
     assert key == "law/LAW-API-001872/20261208-285279.json"
     assert store.put_once(key, b"one") == f"s3://law/{key}"
@@ -1043,13 +1044,13 @@ def test_law_raw_keeps_type_and_encryption():
         stub.add_response("put_object", {"VersionId": "v1"}, {
             "Bucket": "law", "Key": "law/a/1.xml", "Body": b"x", "ContentType": "application/xml; charset=utf-8",
             "ChecksumSHA256": _b64(_sha(b"x")), "IfNoneMatch": "*", "ServerSideEncryption": "aws:kms", "SSEKMSKeyId": "key-1"})
-        assert S3LawRawStore(client, "law", kms_key_id="key-1").put_once("law/a/1.xml", b"x") == "s3://law/law/a/1.xml"
+        assert LawRawStore(S3Storage(client, "law", kms_key_id="key-1")).put_once("law/a/1.xml", b"x") == "s3://law/law/a/1.xml"
 
 
 @pytest.mark.parametrize("operation", ["put", "get"])
 def test_law_raw_translates_errors(operation):
     client = _InMemoryS3Client()
-    store = S3LawRawStore(client, "law")
+    store = LawRawStore(S3Storage(client, "law"))
     store.put_once("law/a/1.json", b"one")
     client.fail[operation] = EndpointConnectionError(endpoint_url="http://x")
     with pytest.raises(StorageTransientError):

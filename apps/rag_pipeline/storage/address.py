@@ -4,6 +4,8 @@
 """
 from uuid import UUID
 
+from rag_pipeline.storage.ports import StorageAddressError, VersionRef, is_unpinned
+
 
 def original_key(doc_id: str) -> str:
     return f"{doc_id}.md"
@@ -35,3 +37,12 @@ def same_archive_uri(uri: str | None, bucket: str, version_id: str | UUID) -> bo
     if not bucket or not isinstance(uri, str):
         return False
     return uri == archive_uri(bucket, version_id)
+
+
+def pinned_key(root: str, ref: VersionRef, label: str) -> str:
+    """DB 에 적힌 주소에서 이 저장소(`root`)의 이름을 꺼냄. 다른 저장소의 주소나 판이 없는 것은 거절."""
+    inside = isinstance(ref.uri, str) and ref.uri.startswith(f"{root}/")
+    key = ref.uri.removeprefix(f"{root}/") if inside else ""
+    if not key or is_unpinned(ref.version_id):
+        raise StorageAddressError(f"{label} URI bucket or version differs", cause_name="ValueError")
+    return key
