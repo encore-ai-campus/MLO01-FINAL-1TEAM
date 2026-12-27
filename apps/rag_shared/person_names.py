@@ -1,4 +1,4 @@
-"""글에서 사람을 이름으로 가리키는 자리를 찾음(이름 + 직함, 직함 + 이름). 급여 가리기와 용어 후보가 같이 씀."""
+"""글과 표의 칸에서 사람을 이름으로 가리키는 자리를 찾음. 이름인지의 판정은 이 파일 한 곳이고 급여 가리기와 용어 후보가 같이 씀."""
 import re
 
 TITLES = "사원|주임|대리|과장|차장|부장|팀장|실장|본부장|이사|상무|전무|사장|대표|선임|책임|수석"
@@ -11,10 +11,63 @@ NOT_NAMES = frozenset([
 SURNAMES = ("김이박최정강조윤장임한오서신권황안송류전홍고문양손배백허유남심노하곽성차주우구민진지엄채원천방공현함변염여추도소석선설마길"
              "연위표명기반왕금옥육인맹제모나라탁국어은편용")
 LONG_SURNAMES = "남궁|황보|제갈|선우|독고|사공|서문"
-_TITLED_NAME = re.compile(rf"(?:{TITLES})(?=\s+((?:{LONG_SURNAMES}|[{SURNAMES}])[가-힣]{{1,2}})(?:[의은는이가을를께도와과]|에게|께서)?(?![가-힣]))")
+_SURNAME = rf"(?:{LONG_SURNAMES}|[{SURNAMES}])"
+_TITLED_NAME = re.compile(rf"(?:{TITLES})(?=\s+({_SURNAME}[가-힣]{{1,2}})(?:[의은는이가을를께도와과]|에게|께서)?(?![가-힣]))")
 # 성씨 글자로 시작하지만 직함 뒤에 흔한 말. `NOT_NAMES` 에 더하지 않음: 이름 + 직함 판정까지 느슨해짐
 # shortcut: 이 밖의 말("과장 기본 연봉")은 이름으로 보아 기준표 문장도 가림(연봉이 남는 쪽보다 더 가리는 쪽), 탐지 모델로 바꿀 때 함께 풂
+_PHRASE = re.compile(rf"[^{SURNAMES}].*[의해한는된할]")  # 직함 앞의 꾸미는 말: `회사의 사원` · `부여해 팀장`
 AFTER_TITLE = NOT_NAMES | frozenset("이상 이하 이내 이외 이후 제외 전원 임금 성과급 지급 인상 한도 구간 기간 연간 기준표".split())
+_LABELLED_NAME = re.compile(rf"(?:성명|성함|이름)[\s*_]*[:：][\s*_]*({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `성명: 홍길동`
+
+# --- 표의 칸 ---
+_NAME = re.compile(rf"({_SURNAME}[가-힣○]{{1,2}})(?:씨|님)?")
+_NAME_TITLE = re.compile(rf"(?:({_SURNAME}[가-힣○]{{1,2}})[\s/·,]+|({_SURNAME}[가-힣○]{{2}}))(?:{TITLES})")
+_TITLE_NAME = re.compile(rf"(?:{TITLES})[\s/·,]+({_SURNAME}[가-힣○]{{2}})")
+# 성씨 글자로 시작하는 다른 말의 끝 글자와 앞머리: 정규직 · 지급액 · 연구팀 · 지원금, 부서 이름, 때(인상 전 · 조정 후)
+_NOT_A_NAME = re.compile(
+    r"[직급액률팀금]$|^(?:주니어|(?:인사|노무|정보|지원|기획|전산|전략|안전|구매|홍보)[팀부실]?)$|^(?:연봉|임금|수당)|^(?:인상|조정|변경|정산|전환|신청|지급|기준|공제|소급|이전|이후)(?:전|후|일|분|월)$")
+# 성씨 글자로 시작하는 2 ~ 3자의 다른 말. 앞의 묶음은 급여 규정에서 사람 자리에 오는 말, 뒤는 사규 · 양식의 표에 실제로 나온 말
+_OTHER_WORDS = frozenset("""
+ 배우자 조부모 조모 고모 모친 장인 장모 자녀 손자녀 유족 유가족 임신부 임산부 유공자 신규자 고령자 장애인 연장자 지원자 신청인 신청자 신고인 신고자 피해자 이용자 구매자 소비자
+ 채용자 임용자 우수자 인수자 노동자 제안자 제공자 추천자 여행자 방문자 방문객 공급자 고용인 고용주 광고주 지배인 전문가 강사 강연자 조교수
+ 연구원 공무원 임직원 구성원 조리원 안내원 지도원 조사원 주방원 임원 임원진 경영진 직원 소장 원장 지점장 지사장 공장장 이사회 이사장 조장 반장 연구소 연구직
+ 전년도 금년도 전년 금년 전월 당월 전분기 하반기 성수기 정수기 신호기 임신기 육아기 기준일 공고일 변경일 공휴일 주휴일 지급처 추가분 주간조 국내 국외 인원수 기준선 전용선 남성용 여성용
+ 유류비 인건비 연구비 연료비 노무비 진료비 유지비 구입비 공사비 주거비 주차비 임차비 전기비 수도비 홍보비 도서비 고정비 변동비 여비 정비 장비
+ 안정성 유해성 우수성 유용성 안전성 전문성 공정성 정확성 신뢰성
+ 설명 구분 이름 성명 기능 한국 권고 선택 방식 용어 허용 공통 조의 인정 서브넷 유형 성공 전결 조건부 선물 공가 제도 제도명 기타 주민세 조항 기본값 방향 기관 윤리 소계 성적 나이 고졸 공식 고객 구독 주체 은행 마스터 노드
+ 주문서 모바일 국가 홍콩 정산 주류 장물 송신 임의 최대값 라우트 표기 노란색 연산자 원격 권한 유럽 정상 주의 공지 문서 제목 표시 신규 유지 이상 이하 이전 이후 본인 직접 현금 현장 주간 야간 연간 기간 전원 공휴
+ 우수상 모범상 공로상 인재상 최우수 고정형 이동형 유지형 변동형 이상형 신유형 정수형 금고형 고정식 이동식 표현식 전화기 소화기 전동기 채용시 임용시 전환시 용인시 원주시 나주시
+ 민원인 송화인 변호인 진정인 유용인 원고인 원주민 이재민 소유주 도우미 현재원 국정원 연수원 방호원 원예원 고시원 원민원 천만원 백만원 유효성 표준성 최신성 신규성 도덕성 민주성 인화성 유동성
+ 이미지 소재지 주소지 차고지 연고지 국유지 홍보지 인근지 정보화 표준화 최소화 문서화 이유서 제안서 지원서 신고서 명세서 기준서 진정서 고지서 지정서 인지세 이동성 기동성 조정자 지시자 주정자
+""".split()) | NOT_NAMES
+# 이름에 흔한 글자. 이름표가 없는 자리에서는 두 글자가 모두 여기 들 때만 이름으로 봄
+_GIVEN = "지민재준서다수하정태예성우동현진은규연영채찬혜윤결빈훈시주종승희소나유상경아리루한병보건세원창신용고효광강균슬범순미형두철석인옥길웅덕만율안근숙일선호익학홍환화향춘○"
+_CLEAR = re.compile(rf"{_SURNAME}(?:[{_GIVEN}도해기나이][{_GIVEN}가겸교온완욱이탁택란람림린섭식엽중혁흠기]|[영순미정경숙춘옥명말화]자|[지시]후)")
+
+
+def _name_in(label: str, text: str) -> str | None:
+    """칸에 이름만, 또는 이름과 직함만 있으면 그 이름. `label` 은 꾸밈과 빈칸을 뗀 글."""
+    if m := _NAME.fullmatch(label):
+        return m[1]
+    if m := _NAME_TITLE.fullmatch(text) or _TITLE_NAME.fullmatch(text):
+        return next(filter(None, m.groups()))
+    return None
+
+
+def is_name(label: str, text: str) -> bool:
+    """`이름` 칸의 값이 사람 이름인지. 이름 자리에 온 것이라 알려진 다른 말이 아니면 이름으로 봄."""
+    name = _name_in(label, text)
+    return name is not None and _NOT_A_NAME.search(name) is None and name not in _OTHER_WORDS
+
+
+def is_clear_name(label: str, text: str) -> bool:
+    """이름표가 없거나 `대상자` 처럼 사람이 아닌 말도 오는 자리에서도 이름으로 볼 만한지. 이름 두 글자가 모두 이름에 흔한 글자."""
+    return is_name(label, text) and _CLEAR.fullmatch(_name_in(label, text) or "") is not None
+
+
+def is_labelled_with_a_name(text: str) -> bool:
+    """`성명: 홍길동`."""
+    return any(is_name(m[1], m[1]) for m in _LABELLED_NAME.finditer(text))
 
 
 def _has_titled_name(unit: str) -> bool:
@@ -23,7 +76,7 @@ def _has_titled_name(unit: str) -> bool:
 
 
 def names_a_person(unit: str) -> bool:
-    """이름 + 직함이나 직함 + 이름."""
-    if _has_titled_name(unit):
+    """`성명: 이름`, 이름 + 직함이나 직함 + 이름."""
+    if is_labelled_with_a_name(unit) or _has_titled_name(unit):
         return True
-    return any(m[1] not in NOT_NAMES for m in _NAMED_TITLE.finditer(unit))
+    return any(m[1] not in NOT_NAMES and _PHRASE.fullmatch(m[1]) is None for m in _NAMED_TITLE.finditer(unit))
