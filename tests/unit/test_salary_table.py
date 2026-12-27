@@ -130,7 +130,7 @@ KEPT = [
 @pytest.mark.parametrize("rows", KEPT)
 def test_figures_of_a_rule_stay_and_are_named_for_a_person_to_look_at(rows):
     text = cleanse(table(*rows))
-    assert masked(text) == text and salary_notices(text, 0) in ((), ("WARN:SALARY_TABLE_LEFT:1",))
+    assert masked(text) == text and salary_notices("", text, 0) == ("WARN:SALARY_LEFT:1",)
 
 
 @pytest.mark.parametrize("text", [
@@ -141,14 +141,24 @@ def test_a_person_nearby_does_not_hide_the_figures_of_a_rule(text):
     assert masked(text) == text
 
 
-def test_what_a_person_has_to_look_at():
-    ledger, grades = table("성명 | 연봉", "홍길동 | 5,200", "김철수 | 4,100"), table("직급 | 연봉", "과장 | 5,200만 원")
-    foreign, numbers = table("이름 | 연봉", "Maria Santos | 41,000,000원"), table("순번 | 연봉", "1 | 52,000,000원")
-    text, counts = mask_pii("\n\n".join((ledger, grades, foreign, numbers)), ["salary"])
-    assert salary_notices(text, counts["salary"]) == ("WARN:SALARY_HIDDEN:2", "WARN:SALARY_TABLE_LEFT:3")
-    assert salary_notices(mask_pii(ledger)[0], 2) == ("WARN:SALARY_HIDDEN:2",)
-    # 급여 칸에 금액이 없으면 알리지 않음: 비율 · 기간, 급여와 상관없는 열의 금액
-    assert salary_notices(table("구분 | 가산수당 | 비고", "야간 | 통상임금의 50% | 한도 1,000만 원"), 0) == () == salary_notices(table("제도 | 급여 기준", "출산휴가 | 최초 60일 유급, 축하금 100만 원"), 0) == salary_notices("글만 있음", 0)
+@pytest.mark.parametrize("text, left", [
+    ("급여명세서\n\n" + table("성명 | 홍길동 | 사번 | 10234", "부서 | 인사팀 | 직급 | 과장") + "\n\n지급 내역\n\n" + table("항목 | 금액", "기본급 | 3,500,000원", "실수령액 | 3290000"), ["10234"]),  # 앞 표의 사람
+    ("성명: 홍길동\n\n직급: 과장\n\n" + table("계약 연봉 | 52,000,000원", "계약일 | 2026-01-01"), ["2026-01-01"]), ("회사와 근로자 홍길동(이하 “을”)은 정한다.\n\n" + table("연봉 총액 | 52,000,000원", "기간 | 1년"), []),
+    ("2026년 급여 지급 내역\n\n" + table("성명 | 1월", "홍길동 | 3,500,000"), []),  # 앞 글의 급여
+    (table("구분 | 연봉", "홍길동 | 52,000,000원", "김철수 | 41,000,000원", "김산 | 39,000,000원", "합계 | 132,000,000원"), ["김산"]), (table("구분 | 홍길동 | 합계", "상여 | 3,500,000 | 6,500,000"), []),
+    (table("소속 | 연봉", "인사팀 홍길동 | 52,000,000원"), []), (table("성명 | 기본급 | 합계 | 입사일", "홍길동 | 350 | 370 | 20260102"), ["20260102"]),
+    ("홍길동의 2026년 연봉은 52,000,000원이다.", []), ("홍길동(과장)의 연봉은 52,000,000원이다.", []), ("홍길동 부장의 연봉은 1억 2,000만 원이다.", [])])
+def test_pay_of_a_person_named_nearby(text, left):
+    got = masked(text)
+    assert "[급여]" in got and not any(n in got for n in (",000", "3290000", "370", "1억")) and all(word in got for word in left)
+
+
+@pytest.mark.parametrize("text", [
+    table("성명 | 홍길동") + "\n\n" + table("직급 | 연봉", "과장 | 5,200만 원"), table("성명 | 홍길동") + "\n\n## 제2조\n\n" + table("구분 | 수당", "당직 | 50,000원"),
+    table("직종 | 시급", "조경원 | 11,200원", "전기원 | 13,500원"), table("지역 | 지급액", "제주시 | 120,000원", "전주시 | 70,000원"), table("대상자 | 수당", "주재원 | 1,500,000원", "단기 파견자 | 60,000원"),
+    "사원 이상은 다음과 같다.\n\n" + table("구분 | 수당", "당직 | 50,000원")])
+def test_a_table_of_kinds_is_not_a_table_of_people(text):
+    assert masked(text) == cleanse(text)
 
 
 def test_a_ledger_that_runs_over_a_pdf_page():

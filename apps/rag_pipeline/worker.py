@@ -74,6 +74,7 @@ from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.processing import Branch, Processed, process_document, read_source
 from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
+from rag_shared.salary import tells_of_pay
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
@@ -352,11 +353,13 @@ class Worker:
                 return "failed", " ".join(p.branch.errors), None
             if kind == "skip":
                 return "skipped", "SKIP:UNCHANGED", None
+            if p.body is not None:
+                job.convert_warnings = version_warnings(converted, p.meta["title"], p.body, p.pii_counts.get("salary", 0))
+                job.requires_review |= tells_of_pay(job.convert_warnings)  # 올린 사람이 누구든 사람이 본 뒤에 게시
             if kind in ("new_doc", "version_up") and job.requires_review:
                 p = replace(p, branch=Branch("stage_pending"))
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            job.convert_warnings = version_warnings(converted, p.body, p.pii_counts.get("salary", 0))
             await self._embed(conn, p.compute, vectors)
             if hook := self.hooks.get("before_publish"):
                 await hook(conn, job, p)

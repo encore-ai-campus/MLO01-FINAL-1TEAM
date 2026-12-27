@@ -6,7 +6,7 @@
 -- 3. CHECK constraints for three setting keys: original_reconcile, auto_classify, builder_limits. Same judgement as the models in
 --    rag_shared/policy_settings; test_system_setting_checks.py compares both on generated values. Every item is required.
 -- 4. document_version.convert_warnings also takes WARN:SALARY_HIDDEN:<count> (figures hidden as the pay of one person) and
---    WARN:SALARY_TABLE_LEFT:<count> (tables with pay that name nobody). The other forms stay as in 20261226_01. The form is the one in
+--    WARN:SALARY_LEFT:<count> (sections that still show figures that look like pay). The other forms stay as in 20261226_01. The form is the one in
 --    rag_pipeline/convert/errors.py; test_upload_format_checks.py compares both. A worker of this release that runs before this increment
 --    fails the documents that need such a warning.
 -- No table, column, row or grant on a table changes. The three check functions may be run by rag_app only.
@@ -112,7 +112,7 @@ ALTER TABLE public.document_version
                       'NUMBER_SHAPE|OCR_LAYER|OVERLAP|PII_ACCOUNT_NUMBER|PII_CARD_NUMBER|PII_DRIVER_LICENSE_NUMBER|'
                       'PII_PASSPORT_NUMBER|PII_PHONE_NUMBER|PII_RESIDENT_REGISTRATION_NUMBER|PLACEHOLDER|ROTATED|RUBY|SMARTART|'
                       'SYMBOL|TEXT_BESIDE_TABLE|TOC|TWO_COLUMNS|UNREADABLE|UNREAD_PAGE|UNUSED_HEADING|UNUSED_NOTE|WORD_ART'
-                      '):[1-9][0-9]*(:p[0-9]+(-[0-9]+)?(,p[0-9]+(-[0-9]+)?)*)?|(SALARY_HIDDEN|SALARY_TABLE_LEFT):[1-9][0-9]*)\n)+$') END);
+                      '):[1-9][0-9]*(:p[0-9]+(-[0-9]+)?(,p[0-9]+(-[0-9]+)?)*)?|(SALARY_HIDDEN|SALARY_LEFT):[1-9][0-9]*)\n)+$') END);
 
 CREATE OR REPLACE FUNCTION public.fn_check_setting_original_reconcile(p_value JSONB)
 RETURNS BOOLEAN
