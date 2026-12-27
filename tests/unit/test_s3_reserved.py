@@ -56,7 +56,7 @@ def _store(*objects, extra=()):
 
 def test_newest_full_match_is_returned_and_other_keys_are_ignored():
     store = _store(_obj("v2"), _obj("v1"), extra=[{"Key": KEY + ".bak", "VersionId": "x"}])
-    assert store.find_reserved("doc", RES) == VersionRef(original_uri("raw", "doc"), "v2")
+    assert store.find_reserved("doc", RES) == VersionRef(original_uri("doc"), "v2")
 
 
 def test_other_intake_is_skipped_without_reading_the_body():
@@ -106,7 +106,7 @@ def test_one_ambiguous_version_fails_even_when_another_matches():
 @pytest.mark.parametrize("vid, head, message", [
     ("null", {}, "Unverifiable object version"),
     ("", {}, "Unverifiable object version"),
-    ("v1", {"VersionId": "v9"}, "S3 returned a different version"),
+    ("v1", {"VersionId": "v9"}, "Storage returned a different version"),
 ])
 def test_unverifiable_listing_raises(vid, head, message):
     store = OriginalStore(S3Storage(_Fake([{"Key": KEY, "VersionId": vid}], {vid: _obj(vid, head=head)}), "raw"))

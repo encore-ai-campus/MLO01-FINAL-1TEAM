@@ -13,7 +13,7 @@ from pathlib import Path
 
 import asyncpg
 
-from rag_pipeline.jobs import JobConfigError, job_config, job_setting
+from rag_pipeline.jobs import JobConfigError, check_or_config_error, job_config, job_setting
 from rag_pipeline.jobs.cleanup import check_partition_owner
 from rag_pipeline.jobs.quarters import Quarter, count_quarter, keep_from, read_quarters, stray_rows, unfinished_feedback, write_quarter
 from rag_pipeline.parquet_file import Content, count_content
@@ -168,13 +168,6 @@ async def _movable(conn, found: Quarter, policy) -> bool:
     return not waiting
 
 
-def _open_archive() -> AuditArchive:
-    try:
-        return build_audit_archive(job_config())
-    except (ValueError, RuntimeError) as e:  # 자리가 없거나, 지울 수 없게 지키지 못하는 저장소
-        raise JobConfigError(str(e)) from None
-
-
 async def _move_all(conn, archive: AuditArchive, due: list[Quarter], tally) -> None:
     audit_stopped = False  # 가운데 분기가 비면 그 앞뒤를 묻는 감사 조회가 거절되므로 앞이 막히면 뒤도 두고 감
     for found in due:
@@ -193,8 +186,10 @@ async def archive_quarters(conn, tally) -> None:
     if not due:  # 첫 한 해에는 저장소를 정하지 않아도 됨
         return
     await check_partition_owner(conn)
-    archive = await asyncio.to_thread(_open_archive)
+    if (archive := build_audit_archive(job_config())) is None:
+        raise JobConfigError("옮길 분기가 있는데 AUDIT_ARCHIVE_STORE 가 없습니다")
     try:
+        await check_or_config_error(archive)
         await _move_all(conn, archive, due, tally)
     finally:
         archive.close()

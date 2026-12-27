@@ -103,5 +103,5 @@ def test_rustfs_archive_store_put_once_read_pinned_and_check():
 def test_rustfs_law_raw_is_never_overwritten():
     with rustfs() as (s3, bucket):
         store, key = LawRawStore(S3Storage(s3, bucket)), "law/LAW-API-001872/20261208-285279.json"
-        assert [store.put_once(key, body) for body in (b"one", b"one", b"two")] == [f"s3://{bucket}/{key}"] * 2 + [None]
+        assert [store.put_once(key, body) for body in (b"one", b"one", b"two")] == [f"store://law/{key}"] * 2 + [None]
         assert s3.get_object(Bucket=bucket, Key=key)["Body"].read() == b"one"

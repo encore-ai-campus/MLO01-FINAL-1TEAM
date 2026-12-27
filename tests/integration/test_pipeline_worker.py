@@ -328,7 +328,7 @@ def test_no_permission_on_s3_or_pg_fails_without_retry(with_pool, tok):
     async def go(pool):
         store = MemoryOriginalStore()
         a = await upload(pool, store, doc("IT-FIN-808"), "IT-FIN-808")
-        store.fail["read"] = StorageAccessError("AccessDenied")
+        store.fail["open"] = StorageAccessError("AccessDenied")
         await run_all(pool, make(pool, store, tok))
         store.fail.clear()
         b = await upload(pool, store, doc("IT-FIN-809"), "IT-FIN-809")

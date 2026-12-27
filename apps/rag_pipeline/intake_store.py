@@ -71,7 +71,7 @@ class Job:
     job_id: str
     uploader: str | None  # 접수 기록이 없는 작업 결과(abandoned)는 모름 → 관리자만 봄
     doc_id: str
-    object_uri: str | None  # 접수 기록의 object_uri: `s3://<원천 버킷>/{doc_id}.md`(v2.2 DDL 176행 단일 키 규약)
+    object_uri: str | None  # 접수 기록의 object_uri: `store://original/{doc_id}.md`(앞서 적은 것은 `s3://<원천 버킷>/…`)
     object_version: str | None  # 원천 버킷의 객체 버전(versionId). 버전 관리를 끈 저장소면 None
     sha256: str | None
     intake_id: str | None = None

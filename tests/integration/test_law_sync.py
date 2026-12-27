@@ -205,7 +205,7 @@ def test_only_the_changed_text_is_embedded_and_logged(run):
             SELECT count(*) FROM law_chunk a JOIN law_chunk b USING (section_path, content) WHERE a.embedding::text <> b.embedding::text""") == 0
         rows = await bench.conn.fetch("SELECT sync_kind, source_key, sync_version, changed_count, status, raw_uri FROM data_sync_log ORDER BY executed_at, sync_version")
         assert [tuple(r)[:5] for r in rows[-3:]] == [("law_sync", CODE, name, 1, "synced") for name in second.added]
-        assert rows[-1]["raw_uri"] == f"s3://law/law/{CODE}/20280101-102.2.json" and len(bench.raw.objects) == 7
+        assert rows[-1]["raw_uri"] == f"store://law/law/{CODE}/20280101-102.2.json" and len(bench.raw.objects) == 7
         stored = await bench.conn.fetchrow("SELECT * FROM law_reference WHERE law_version = '20270610-101.2'")
         assert (stored["source_type"], stored["category"], stored["title"]) == ("api", "company_added", "시험법")
     run(check)

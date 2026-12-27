@@ -313,7 +313,7 @@ def test_restore_guards_and_rolls_back_atomically(tokenizer, case, expected):
                     """, low, malformed["VersionId"], digest.hexdigest())
             if case == "wrong_uri":
                 await owner.execute("UPDATE document_version SET chunk_archive_uri=$2 WHERE version_id=$1",
-                                    low, archive_uri(raw, low))
+                                    low, f"s3://{raw}/content/{low}.json")
             if case == "write_failure":
                 await owner.execute("""
                     CREATE FUNCTION fixture_reject_restore() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -827,7 +827,7 @@ def test_failed_archive_candidate_does_not_block_the_next_version(tokenizer):
             await archives.reconcile_archives(pool, ArchiveStore(S3Storage(s3, bucket)))
             saved = await versions(owner)
             assert saved["v1.1"]["chunk_archive_uri"] is None and saved["v1.1"]["chunk_archive_version_id"] is None
-            assert saved["v1.0"]["chunk_archive_uri"] == archive_uri(bucket, healthy)
+            assert saved["v1.0"]["chunk_archive_uri"] == archive_uri(healthy)
             assert saved["v1.0"]["chunk_archive_version_id"]
             assert saved["v1.2"]["chunk_archive_uri"] is None
 

@@ -9,7 +9,7 @@ import boto3
 import pytest
 from botocore.exceptions import ChecksumError, ClientError, EndpointConnectionError, FlexibleChecksumError
 from botocore.stub import ANY, Stubber
-from storage_fakes import MemoryArchiveStore, MemoryLawRawStore, MemoryOriginalStore
+from storage_fakes import MemoryArchiveStore, MemoryLawRawStore, MemoryOriginalStore, MemoryStorage
 
 from rag_pipeline.storage import (
     ArchiveStore,
@@ -29,10 +29,10 @@ from rag_pipeline.storage import (
     law_raw_key,
     original_key,
     original_uri,
-    parse_s3_uri,
-    same_archive_uri,
     store_error_code,
+    store_uri,
 )
+from rag_pipeline.storage.address import pinned_key
 from rag_shared.policy_settings import STORED_SQL
 
 BASE_TIME = datetime(2026, 12, 2, 10, 0, 0, tzinfo=timezone.utc)
@@ -161,7 +161,7 @@ class _InMemoryS3Client:
 
 def _memory_error_injector(store):
     def inject(kind: str) -> None:
-        store.fail["read"] = {
+        store.fail["open"] = {
             "missing": StorageNotFoundError("missing"),
             "access": StorageAccessError("denied"),
             "request": StorageRequestError("bad request"),
@@ -186,13 +186,7 @@ def _s3_error_injector(client, *, transient: Exception):
 def _make_original(backend: str, *, bucket: str = "raw", versioning: bool = True):
     if backend == "memory":
         store = MemoryOriginalStore(bucket=bucket, versioning_enabled=versioning)
-
-        def set_modified(doc_id: str, version_id: str, ts: datetime) -> None:
-            for entry in store._versions[doc_id]:
-                if entry.version_id == version_id:
-                    entry.modified_at = ts
-
-        return store, set_modified, store.hide_from_listing, _memory_error_injector(store)
+        return store, store.set_modified, store.hide_from_listing, _memory_error_injector(store)
 
     client = _InMemoryS3Client(versioning_status="Enabled" if versioning else "Suspended")
     store = OriginalStore(S3Storage(client, bucket))
@@ -220,7 +214,7 @@ def _remove_original(backend: str, store, doc_id: str, version_id: str) -> None:
 
 def _inject_has_version_error(backend: str, store, kind: str) -> None:
     if backend == "memory":
-        store.fail["has_version"] = {
+        store.fail["find"] = {
             "missing": StorageNotFoundError("missing"),
             "access": StorageAccessError("denied"),
             "request": StorageRequestError("bad request"),
@@ -251,15 +245,20 @@ def test_address_helpers_build_parse_and_check_bucket():
     vid = uuid.uuid4()
     assert original_key("IT-FIN-001") == "IT-FIN-001.md"
     assert archive_key(vid) == f"content/{vid}.json"
-    assert original_uri("raw-bkt", "IT-FIN-001") == "s3://raw-bkt/IT-FIN-001.md"
-    assert archive_uri("arc-bkt", vid) == f"s3://arc-bkt/content/{vid}.json"
-    assert parse_s3_uri("s3://raw-bkt/IT-FIN-001.md") == ("raw-bkt", "IT-FIN-001.md")
-    assert parse_s3_uri(f"s3://arc-bkt/content/{vid}.json") == ("arc-bkt", f"content/{vid}.json")
-    for bad in (None, "", "http://raw/a.md", "s3://only-bucket", "s3://only-bucket/", "s3:///key.md"):
-        with pytest.raises(ValueError):
-            parse_s3_uri(bad)
-    assert same_archive_uri(f"s3://arc-bkt/content/{vid}.json", "arc-bkt", vid)
-    assert not same_archive_uri(f"s3://raw-bkt/content/{vid}.json", "arc-bkt", vid)
+    assert original_uri("IT-FIN-001") == "store://original/IT-FIN-001.md"
+    assert archive_uri(vid) == f"store://archive/content/{vid}.json"
+    here = MemoryStorage("s3://arc-bkt")
+    for uri in (archive_uri(vid), f"s3://arc-bkt/content/{vid}.json"):  # 앞서 적은 주소는 그 버킷을 쓰는 동안만
+        assert pinned_key(VersionRef(uri, "v1"), here, "archive") == f"content/{vid}.json"
+        assert ArchiveStore(here).matches_uri(vid, uri)
+    for bad in (None, "", "http://raw/a.md", "s3://only-bucket", "s3://arc-bkt/", "s3:///key.md", "store://archive/", "store://original/content/a.json",
+                f"s3://raw-bkt/content/{vid}.json", store_uri("law", "a.json")):
+        assert not ArchiveStore(here).matches_uri(vid, bad)
+        with pytest.raises(StorageAddressError):
+            pinned_key(VersionRef(bad, "v1"), here, "archive")
+    for unpinned in (None, "", "null"):
+        with pytest.raises(StorageAddressError):
+            pinned_key(VersionRef(archive_uri(vid), unpinned), here, "archive")
 
 
 # --- OriginalStore 공통 계약(포트 가짜 · S3 어댑터) -----------------------------------------------------------
@@ -488,11 +487,11 @@ def test_archive_store_put_once_read_pinned_and_mismatch(backend):
     payload = b'{"chunks":[{"chunk_index":1}]}'
     sha = _sha(payload)
 
-    assert store.matches_uri(vid, archive_uri("archive", vid))
-    assert not store.matches_uri(vid, archive_uri("raw", vid))
+    assert store.matches_uri(vid, archive_uri(vid)) and store.matches_uri(vid, f"s3://archive/content/{vid}.json")
+    assert not store.matches_uri(vid, f"s3://raw/content/{vid}.json")
 
     first = store.put_once(vid, payload, sha)
-    assert first is not None and first.uri == archive_uri("archive", vid) and first.version_id
+    assert first is not None and first.uri == archive_uri(vid) and first.version_id
     # 이미 객체가 있으면 put_once 는 본문을 읽지 않고 None 을 돌려준다(412 / 없을 때만 쓰기).
     assert store.put_once(vid, payload, sha) is None
     other = b'{"chunks":[{"chunk_index":2}]}'
@@ -507,7 +506,7 @@ def test_archive_store_put_once_read_pinned_and_mismatch(backend):
     with pytest.raises(StorageContentError):
         store.read_pinned(first, "0" * 64)
     with pytest.raises(StorageAddressError):
-        store.read_pinned(VersionRef(archive_uri("other-bucket", vid), first.version_id), sha)
+        store.read_pinned(VersionRef(f"s3://other-bucket/content/{vid}.json", first.version_id), sha)
     with pytest.raises(StorageNotFoundError):
         store.read_pinned(VersionRef(first.uri, "missing-ver"), sha)
     with pytest.raises(StorageNotFoundError):
@@ -571,7 +570,7 @@ def test_s3_original_put_sends_kms_checksum_and_metadata():
         )
         ref = store.put_version("IT-FIN-010", UploadReservation("in-1", "u-1"), data, sha)
         stub.assert_no_pending_responses()
-    assert ref == VersionRef("s3://raw/IT-FIN-010.md", "ver-kms-1")
+    assert ref == VersionRef("store://original/IT-FIN-010.md", "ver-kms-1")
     assert captured[0]["Body"] == data
 
 
@@ -606,7 +605,7 @@ def test_build_original_store_wires_config_kms_key_id_into_put_object(monkeypatc
         )
         ref = store.put_version("IT-FIN-011", UploadReservation("in-cfg", "u-cfg"), data, sha)
         stub.assert_no_pending_responses()
-    assert ref == VersionRef("s3://raw/IT-FIN-011.md", "ver-cfg-kms")
+    assert ref == VersionRef("store://original/IT-FIN-011.md", "ver-cfg-kms")
 
     # kms_key_id 미설정 시 SSE-KMS 인자를 보내지 않는다.
     plain_client = _stub_client()
@@ -628,6 +627,36 @@ def test_build_original_store_wires_config_kms_key_id_into_put_object(monkeypatc
         )
         plain_store.put_version("IT-FIN-012", UploadReservation("in-plain", "u-plain"), data, sha)
         stub.assert_no_pending_responses()
+
+
+DAYS, OLD = {"Expiration": {"Days": 3}}, {"NoncurrentVersionExpiration": {"NoncurrentDays": 1}}
+
+
+@pytest.mark.parametrize("versioning, rules, expires", [
+    (None, [], False),
+    (None, [DAYS], True),
+    (None, [DAYS | {"Filter": {"Prefix": ""}}], True),
+    (None, [DAYS | {"Filter": {"Prefix": "swap/"}}], False),  # 버킷의 일부에만 걸림
+    (None, [DAYS | {"Prefix": "swap/"}], False),
+    (None, [DAYS | {"Filter": {"Tag": {"Key": "a", "Value": "b"}}}], False),
+    (None, [DAYS | {"Status": "Disabled"}], False),
+    ("Enabled", [DAYS], False),  # 지운 표시만 붙고 지난 판이 남음
+    ("Suspended", [DAYS], False),
+    ("Enabled", [OLD], False),
+    ("Enabled", [DAYS | OLD], True),
+    ("Enabled", [DAYS, OLD], True),
+    ("Suspended", [DAYS, OLD], True),
+    ("Enabled", [DAYS, OLD | {"Status": "Disabled"}], False),
+])
+def test_s3_expires_only_when_the_whole_bucket_is_really_emptied(versioning, rules, expires):
+    client = _stub_client()
+    with Stubber(client) as stub:
+        if rules:
+            stub.add_response("get_bucket_lifecycle_configuration", {"Rules": [{"ID": str(n), "Status": "Enabled"} | r for n, r in enumerate(rules)]})
+        else:
+            stub.add_client_error("get_bucket_lifecycle_configuration", "NoSuchLifecycleConfiguration", http_status_code=404)
+        stub.add_response("get_bucket_versioning", {"Status": versioning} if versioning else {})
+        assert S3Storage(client, "swap").supports("expire") is expires
 
 
 def test_s3_original_put_without_version_id_raises_runtime_error():
@@ -718,7 +747,7 @@ def test_s3_archive_checksum_stream_errors_raise_storage_content_error(err):
     vid = uuid.uuid4()
     store = ArchiveStore(S3Storage(BrokenClient(), "archive"))
     with pytest.raises(StorageContentError, match="Archive checksum differs"):
-        store.read_pinned(VersionRef(archive_uri("archive", vid), "v1"), _sha(b"x"))
+        store.read_pinned(VersionRef(archive_uri(vid), "v1"), _sha(b"x"))
 
 
 @pytest.mark.parametrize("err", [
@@ -732,7 +761,7 @@ def test_s3_original_checksum_stream_errors_raise_transient_for_retry(err):
 
     store = OriginalStore(S3Storage(BrokenClient(), "raw"))
     with pytest.raises(StorageTransientError) as caught:
-        store.read_version(VersionRef(original_uri("raw", "IT-FIN-010"), "v1"), _sha(b"x"))
+        store.read_version(VersionRef(original_uri("IT-FIN-010"), "v1"), _sha(b"x"))
     assert store_error_code(caught.value) == "TEMP:STORE_READ"
     assert store_error_code(TimeoutError("t")) == "TEMP:STORE_READ"
 
@@ -874,7 +903,7 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
         client.fail["get"] = raw_exc
         store = OriginalStore(S3Storage(client, "raw"))
         with pytest.raises(expected_type) as caught:
-            store.read_version(VersionRef(original_uri("raw", "IT-FIN-001"), "v1"), _sha(b"x"))
+            store.read_version(VersionRef(original_uri("IT-FIN-001"), "v1"), _sha(b"x"))
         assert caught.value.cause_name == expected_name
         assert storage_error_name(caught.value) == expected_name
 
@@ -982,7 +1011,7 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
                     "doc_version": "v1.0",
                     "raw_markdown": "---\ndoc_id: IT-FIN-001\ntitle: 시험\n---\n본문\n",
                     "pii_purged_at": None,
-                    "chunk_archive_uri": archive_uri("archive", vid),
+                    "chunk_archive_uri": archive_uri(vid),
                     "chunk_archive_version_id": "ver-1",
                     "chunk_archive_sha256": _sha(b"{}"),
                 }]
@@ -1032,10 +1061,10 @@ def test_law_raw_is_written_once(backend):
     store = MemoryLawRawStore() if backend == "memory" else LawRawStore(S3Storage(_InMemoryS3Client(), "law"))
     key = law_raw_key("LAW-API-001872", "20261208-285279", "json")
     assert key == "law/LAW-API-001872/20261208-285279.json"
-    assert store.put_once(key, b"one") == f"s3://law/{key}"
-    assert store.put_once(key, b"one") == f"s3://law/{key}"  # 끊긴 뒤 다시 해도 같은 글이면 그 주소
+    assert store.put_once(key, b"one") == f"store://law/{key}"
+    assert store.put_once(key, b"one") == f"store://law/{key}"  # 끊긴 뒤 다시 해도 같은 글이면 그 주소
     assert store.put_once(key, b"two") is None
-    assert store.put_once(key, b"one") == f"s3://law/{key}"  # 앞의 글이 그대로 있음
+    assert store.put_once(key, b"one") == f"store://law/{key}"  # 앞의 글이 그대로 있음
 
 
 def test_law_raw_keeps_type_and_encryption():
@@ -1044,7 +1073,7 @@ def test_law_raw_keeps_type_and_encryption():
         stub.add_response("put_object", {"VersionId": "v1"}, {
             "Bucket": "law", "Key": "law/a/1.xml", "Body": b"x", "ContentType": "application/xml; charset=utf-8",
             "ChecksumSHA256": _b64(_sha(b"x")), "IfNoneMatch": "*", "ServerSideEncryption": "aws:kms", "SSEKMSKeyId": "key-1"})
-        assert LawRawStore(S3Storage(client, "law", kms_key_id="key-1")).put_once("law/a/1.xml", b"x") == "s3://law/law/a/1.xml"
+        assert LawRawStore(S3Storage(client, "law", kms_key_id="key-1")).put_once("law/a/1.xml", b"x") == "store://law/law/a/1.xml"
 
 
 @pytest.mark.parametrize("operation", ["put", "get"])
@@ -1071,4 +1100,4 @@ def test_archived_chunks_are_stored_with_the_same_key_as_the_original(monkeypatc
         stub.add_response("put_object", {"VersionId": "v1"}, {
             "Bucket": "archive", "Key": archive_key("ver-1"), "Body": b"{}", "ContentType": "application/json",
             "ChecksumSHA256": _b64(_sha(b"{}")), "IfNoneMatch": "*", **sent})
-        assert store.put_once("ver-1", b"{}", _sha(b"{}")) == VersionRef(archive_uri("archive", "ver-1"), "v1")
+        assert store.put_once("ver-1", b"{}", _sha(b"{}")) == VersionRef(archive_uri("ver-1"), "v1")

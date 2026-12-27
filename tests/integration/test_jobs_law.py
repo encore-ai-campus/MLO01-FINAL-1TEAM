@@ -48,7 +48,7 @@ class Day:
         self.dsn = db.dsn("rag_pipeline")
         self.source, self.raw, self.embedder = LawGoKr(world_of(A), world_of(B)), MemoryLawRawStore(), CountingEmbedder()
         monkeypatch.setattr(job.LawGoKrSource, "from_env", lambda: self.source)
-        monkeypatch.setattr(job, "build_law_raw_store", lambda cfg, bucket: self.raw)
+        monkeypatch.setattr(job, "build_law_raw_store", lambda cfg: self.raw)
         monkeypatch.setattr(job, "load_embedder", lambda cfg: (TOKENIZER, self.embedder))
         monkeypatch.setattr(job, "LawTools", partial(job.LawTools, today=day("2026-12-25")))
 

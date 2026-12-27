@@ -111,7 +111,7 @@ class Claimed:
     attempt_count: int
     trace_id: str | None
     intake_id: uuid.UUID | None  # 접수 기록이 없는 ingest 작업(있으면 안 됨)은 None → OPS:INTAKE_MISSING
-    object_uri: str | None  # s3://<원천 버킷>/{doc_id}.md(v2.2 DDL 단일 키 규약)
+    object_uri: str | None  # store://original/{doc_id}.md. 앞서 적은 것은 s3://<원천 버킷>/{doc_id}.md
     object_version: str | None
     file_hash: str | None
     uploaded_by: uuid.UUID | None
