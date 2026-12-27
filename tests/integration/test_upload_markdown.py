@@ -4,7 +4,7 @@ import json
 import uuid
 
 import pytest
-from fakes import real_tokenizer_path
+from fakes import TUNING, real_tokenizer_path
 from formats_common import FILES, FIRST, FORM, SECOND, site
 from integration_common import FakeEmbedder
 from test_ingest_reservation_recovery import rustfs
@@ -94,8 +94,8 @@ def test_a_rejected_new_document_is_fixed_and_comes_back_as_an_answer(on_site, n
         assert (second["effective_from"], second["effective_to"], second["source_org"], second["source_url"]) == (
             first["effective_from"], first["effective_to"], first["source_org"], first["source_url"])
         await approve(s, doc_id, second)
-        engine = build_pg_search(s.apps[1].state.pool, FakeEmbedder(), s.apps[1].state.cfg).engine
-        found = await engine.retrieve(RetrievalQuery("출장비 정산 기한", gate=Gate.READ), default_reader(s.contexts["fin"]), today=today_kst())
+        engine = build_pg_search(s.apps[1].state.pool, FakeEmbedder(), s.apps[1].state.cfg, waits=False).engine
+        found = await engine.retrieve(RetrievalQuery("출장비 정산 기한", gate=Gate.READ, tuning=TUNING), default_reader(s.contexts["fin"]), today=today_kst())
         assert any(c.doc.doc_id == doc_id and "제2조" in c.section_path and FIXED in c.content for c in found.chunks), found.chunks
         view = {"version_id": str(first["version_id"]), "doc_version": "v1.0", "doc_id": doc_id, "security_level": "B", "via": "version_markdown", "other_dept": False}
         assert [{k: d[k] for k in view} for d in await audited(s, "doc_view")] == [view, view]

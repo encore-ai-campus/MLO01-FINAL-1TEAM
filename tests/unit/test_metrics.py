@@ -18,7 +18,7 @@ DENIED = {"rag_acl_denied_requests_total": {"reason"}}
 API = HTTP | AUDIT | DENIED | {
     "rag_search_latency_seconds": set(), "rag_qa_latency_seconds": set(), "rag_embed_latency_seconds": set(),
     "rag_ke_stage_duration_seconds": {"stage"}, "rag_search_fallback_total": {"reason"}, "rag_qa_fallback_total": {"reason"},
-    "rag_search_llm_calls_total": set(), "rag_qa_insufficient_total": set(), "rag_qa_citations_dropped_total": set(),
+    "rag_search_llm_calls_total": set(), "rag_search_over_min_total": set(), "rag_qa_insufficient_total": set(), "rag_qa_citations_dropped_total": set(),
     "rag_feedback_link_failures_total": set(), "rag_feedback_received_total": {"type"}, "rag_qa_llm_slot_wait_seconds": set()}
 WORKER = AUDIT | {
     "pipeline_documents_total": {"outcome"}, "pipeline_last_success_timestamp_seconds": set(), "rag_ingest_duration_seconds": set(),

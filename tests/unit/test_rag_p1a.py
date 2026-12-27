@@ -10,6 +10,7 @@ from uuid import UUID
 
 import pytest
 
+from fakes import TUNING, tuned
 from readers import default_reader
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.qa import QARequest
@@ -30,6 +31,8 @@ from rag_shared.tokenize import ConceptTerm, load_dictionary
 from test_engine import CONCEPTS, D1, HR, Embedder, FakePorts, cfg, row
 from test_qa import FIN, RULES, SETTINGS, STEPS, FakeEngine, chunk, result
 
+K = TUNING.candidates.keyword
+
 
 @pytest.fixture(autouse=True)
 def reset_dictionary():
@@ -41,7 +44,7 @@ def reset_dictionary():
 def test_vector_rank_recorded_in_fuse_and_none_without_vector():
     kw_rows = [row("A", bm25=3.0), row("B", bm25=2.0)]
     vec_rows = [row("B", distance=0.1), row("C", distance=0.3)]
-    out = fuse(kw_rows, vec_rows, {"지결"}, cfg())
+    out = fuse(kw_rows, vec_rows, {"지결"}, TUNING)
     by_id = {c.chunk_id: c for c in out}
     assert by_id["B"].vector_rank == 1 and by_id["C"].vector_rank == 2
     assert by_id["A"].vector_rank is None
@@ -184,16 +187,11 @@ def test_hierarchical_expansion_separates_lanes_avoids_double_counting_and_prese
         vector_rows=[vec_row],
         rep_rows=[rel_row],
     )
-    hcfg = cfg(
-        ontology_expansion_enabled=True,
-        ontology_expansion_mode="hierarchical",
-        rrf_weight_expansion=0.4,
-        rrf_weight_related_docs=0.25,
-    )
-    res = asyncio.run(ports.engine(config=hcfg).retrieve(RetrievalQuery("지결 기한", gate=Gate.READ), default_reader(HR), today=D1))
+    tuning = tuned(expansion__mode="hierarchical", fusion__expansion=0.4, fusion__related_documents=0.25)
+    res = asyncio.run(ports.engine().retrieve(RetrievalQuery("지결 기한", gate=Gate.READ, tuning=tuning), default_reader(HR), today=D1))
 
     # Lane 1 = 원본 토큰만, Lane 2 = 확장 전용 토큰만(원본 "지결", "기한" 미포함!)
-    assert ports.keyword_queries == [("지결 기한", 20), ("지출결의서 비용정산", 20)]
+    assert ports.keyword_queries == [("지결 기한", K), ("지출결의서 비용정산", K)]
     # Lane 3 = 대표 사규 + 원본 질의
     assert ports.rep_calls == [(["XX-FIN-901", "XX-FIN-902"], "지결 기한")]
 
@@ -228,24 +226,24 @@ def test_hierarchical_keyword_lane_failure_follows_flat_rules(caplog, fail, kept
         [row("REL-1", doc_id="XX-FIN-902", bm25=None)],
         fail=fail,
     )
-    hcfg = cfg(ontology_expansion_enabled=True, ontology_expansion_mode="hierarchical")
+    tuning = tuned(expansion__mode="hierarchical")
     with caplog.at_level("WARNING", logger="rag_api.knowledge_engine.engine"):
-        res = asyncio.run(ports.engine(config=hcfg).retrieve(RetrievalQuery("지결 기한", gate=Gate.READ), default_reader(HR), today=D1))
+        res = asyncio.run(ports.engine().retrieve(RetrievalQuery("지결 기한", gate=Gate.READ, tuning=tuning), default_reader(HR), today=D1))
     assert {c.chunk_id for c in res.chunks} == kept
     assert res.status.is_fallback is fallback and res.status.reason_codes == ()
     assert [getattr(r, "event", None) for r in caplog.records] == ["search.keyword_fallback"]
 
 
 def test_hierarchical_disabled_expansion_or_zero_related_weight_skips_extra_lanes():
-    """확장 꺼짐 시 Lane 2·3 미실행, rrf_weight_related_docs=0 시 Lane 3 미실행."""
+    """확장 꺼짐 시 Lane 2·3 미실행, `fusion.related_documents` 0 이면 Lane 3 미실행."""
     orig_row = row("ORIG-1", doc_id="D-ORIG", bm25=3.0)
     ports = _MultiLanePorts({"지결 기한": [orig_row]}, [], [row("REL-1", doc_id="XX-FIN-901", bm25=None)])
     res_off = asyncio.run(
-        ports.engine(config=cfg(ontology_expansion_enabled=False, ontology_expansion_mode="hierarchical")).retrieve(
-            RetrievalQuery("지결 기한", gate=Gate.READ), default_reader(HR), today=D1
+        ports.engine().retrieve(
+            RetrievalQuery("지결 기한", gate=Gate.READ, tuning=TUNING), default_reader(HR), today=D1
         )
     )
-    assert ports.keyword_queries == [("지결 기한", 20)] and ports.rep_calls == []
+    assert ports.keyword_queries == [("지결 기한", K)] and ports.rep_calls == []
     assert [c.chunk_id for c in res_off.chunks] == ["ORIG-1"]
 
     ports2 = _MultiLanePorts(
@@ -254,11 +252,9 @@ def test_hierarchical_disabled_expansion_or_zero_related_weight_skips_extra_lane
         [row("REL-1", doc_id="XX-FIN-901", bm25=None)],
     )
     res_no_rel = asyncio.run(
-        ports2.engine(
-            config=cfg(ontology_expansion_enabled=True, ontology_expansion_mode="hierarchical", rrf_weight_related_docs=0.0)
-        ).retrieve(RetrievalQuery("지결 기한", gate=Gate.READ), default_reader(HR), today=D1)
+        ports2.engine().retrieve(RetrievalQuery("지결 기한", gate=Gate.READ, tuning=tuned(expansion__mode="hierarchical", fusion__related_documents=0.0)), default_reader(HR), today=D1)
     )
-    assert ports2.keyword_queries == [("지결 기한", 20), ("지출결의서 비용정산", 20)]
+    assert ports2.keyword_queries == [("지결 기한", K), ("지출결의서 비용정산", K)]
     assert ports2.rep_calls == []
     assert [c.chunk_id for c in res_no_rel.chunks] == ["ORIG-1", "EXP-1"]
 
@@ -279,13 +275,8 @@ def test_hierarchical_graph_hybrid_seeds_and_hydrate_drop_filter():
         edge_sources={"D-SEED": None},
         drop_chunk_ids=("DROP-L1",),
     )
-    hcfg = cfg(
-        ontology_expansion_enabled=True,
-        ontology_expansion_mode="hierarchical",
-        rrf_weight_related_docs=0.0,
-        graph_seed_docs=2,
-    )
-    res = asyncio.run(ports.engine(config=hcfg).retrieve(RetrievalQuery("지결 기한", strategy="graph_hybrid", gate=Gate.READ), default_reader(HR), today=D1))
+    tuning = tuned(expansion__mode="hierarchical", fusion__related_documents=0.0, graph__seed_documents=2)
+    res = asyncio.run(ports.engine().retrieve(RetrievalQuery("지결 기한", strategy="graph_hybrid", gate=Gate.READ, tuning=tuning), default_reader(HR), today=D1))
     assert "DROP-L1" not in [c.chunk_id for c in res.chunks]
     # 1차 RRF 씨앗에 Lane 2(D-SEED)가 포함되고 _graph() 대표 청크 조회는 orig_query("지결 기한") 사용
     assert ports.rep_calls == [(["D-SEED", "D-NEXT"], "지결 기한")]

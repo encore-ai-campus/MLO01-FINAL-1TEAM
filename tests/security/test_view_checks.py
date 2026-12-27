@@ -74,7 +74,6 @@ ALLOWED = {
     ("rag_api/settings/ontology_admin.py", ".any_dept"): SCREEN,
     ("rag_api/ontology_requests/service.py", ".any_dept"): SCREEN,
     ("rag_api/knowledge_engine/acl.py", ".among"): "참고 사례를 빼고 찾을 때 SQL 을 짧게 함. 뺀 종류는 옆의 조건이 막아 넓어지지 않음",
-    ("rag_api/knowledge_engine/acl.py", ".groups"): "묶음의 수만 셈(번호 먼저 읽기)",
     ("rag_api/knowledge_engine/acl.py", "doc_type = ANY"): "찾기의 종류 필터. 보기 조건 위에 좁히기만 함",
     ("rag_shared/policy/permission_sql.py", "doc_type = ANY"): "권한 규칙의 종류. 볼 수 있는지는 `view_sql` 이 따로 봄",
     ("rag_shared/source_check.py", "d in WHOLE"): "등급과 열람 부서의 짝",

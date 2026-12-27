@@ -5,6 +5,7 @@
 청크 본문 · 문서 메타 · 명제 출처 판의 원본은 PG 이며 `DocumentStore` 가 열람 · 현행 조건을 다시 걸어 읽습니다.
 값 자리 이름은 SQL 안의 글자(JSON 키 등)와 겹치지 않게 짓습니다(`render` 는 따옴표 안도 바꿈).
 """
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date
@@ -15,7 +16,7 @@ import asyncpg
 from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
 from rag_api.knowledge_engine.acl import (AccessFilter, Account, AuthorizationScope, Sql, access_filter, hidden_predicate,
                                           predicate, render, scope_predicate_sql, visible_predicate)
-from rag_api.knowledge_engine.engine import KnowledgeEngine
+from rag_api.knowledge_engine.engine import KnowledgeEngine, wait_out
 from rag_api.knowledge_engine.ports import (Direction, Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit,
                                             LawRow, RelationType, VectorHit)
 from rag_api.knowledge_engine.types import GraphBudget
@@ -26,6 +27,7 @@ from rag_shared.laws import NUMBERED_SQL
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy.protection_sql import derivable_sql
+from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.version_header import HEAD_CHARS
 
 # 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
@@ -189,7 +191,7 @@ FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where}
 """
 
-# 조건에 드는 현행 판의 번호(규칙이 종류를 나눈 회사의 찾기). `{where}` 는 후보 찾기와 같은 조건
+# 조건에 드는 현행 판의 번호(문서 찾기가 먼저 읽음). `{where}` 는 후보 찾기와 같은 조건
 VISIBLE_VERSIONS_SQL = """
 SELECT v.version_id
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
@@ -387,17 +389,21 @@ class PgGraphStore:
 
 
 class PgArchiveSearch:
-    """이전 자료 검색의 PG 어댑터(계획 3.1절 · 결정 2 (가)). `search/archive.py` 를 그대로 감쌉니다."""
+    """이전 자료 검색의 PG 어댑터(계획 3.1절 · 결정 2 (가)). `search/archive.py` 를 그대로 감쌉니다.
+    문서 찾기와 같은 까닭으로 `tuning.min_ms` 는 걸립니다(`wait_out`, 실패는 기다리지 않음). `waits` 는 `KnowledgeEngine` 의 것."""
 
-    def __init__(self, pool, snippet_chars: int):
-        self.pool = pool
-        self.snippet_chars = snippet_chars
+    def __init__(self, pool, *, waits: bool = True):
+        self.pool, self.waits = pool, waits
 
     async def search(self, body: ArchiveSearchRequest, who: Reader, trace_id: str,
-                     *, today: date | None = None) -> ArchiveSearchResponse:
+                     *, tuning: SearchTuning, today: date | None = None) -> ArchiveSearchResponse:
         from rag_api.search import archive
 
-        return await archive.search(self.pool, body, who, trace_id, self.snippet_chars, today=today)
+        started = time.monotonic()
+        found = await archive.search(self.pool, body, who, trace_id, tuning.display.snippet_chars, today=today)
+        if self.waits:
+            await wait_out(started, tuning.min_ms)
+        return found
 
 
 class DocumentStore:
@@ -502,26 +508,26 @@ class PgSearchBundle:
     engine: KnowledgeEngine
 
 
-def build_pg_search(pool, embedder: Embedder, cfg: Config) -> PgSearchBundle:
-    """PG 검색 어댑터 5종·원본 저장소·KnowledgeEngine 을 한 번에 조립합니다."""
+def build_pg_search(pool, embedder: Embedder, cfg: Config, *, waits: bool = True) -> PgSearchBundle:
+    """PG 검색 어댑터 5종·원본 저장소·KnowledgeEngine 을 한 번에 조립합니다. `waits` 는 `KnowledgeEngine` 의 것."""
     keyword = PgKeywordIndex(pool)
     vector = PgVectorIndex(pool)
     laws = PgLawIndex(pool, ef_search=cfg.law_ef_search)
     graph = PgGraphStore(pool, timeout_ms=cfg.graph_timeout_ms)
     store = DocumentStore(pool)
-    archive_search = PgArchiveSearch(pool, cfg.snippet_chars)
-    engine = KnowledgeEngine(keyword, vector, laws, graph, store, embedder, cfg)
+    archive_search = PgArchiveSearch(pool, waits=waits)
+    engine = KnowledgeEngine(keyword, vector, laws, graph, store, embedder, cfg, waits=waits)
     return PgSearchBundle(keyword, vector, laws, graph, store, archive_search, engine)
 
 
-def build_search(pool, embedder: Embedder, cfg: Config) -> PgSearchBundle:
+def build_search(pool, embedder: Embedder, cfg: Config, *, waits: bool = True) -> PgSearchBundle:
     """설정(`GRAPH_BACKEND`)에 따라 PG 또는 AGE+PG 폴백 그래프 어댑터로 검색 번들을 조립합니다(계획 2.5절)."""
     if cfg.graph_backend == "pg":
-        return build_pg_search(pool, embedder, cfg)
+        return build_pg_search(pool, embedder, cfg, waits=waits)
     from rag_api.knowledge_engine.age_backend import AgeGraphStore, FallbackGraphStore
 
     pg = build_pg_search(pool, embedder, cfg)  # PG 조립을 다시 짜지 않음: 그래프와 엔진만 바꿔 끼움
     age_graph = AgeGraphStore(pool, cfg.age_graph_name, timeout_ms=cfg.graph_timeout_ms, store=pg.store)
     graph: GraphStore = FallbackGraphStore(age_graph, pg.graph)
-    engine = KnowledgeEngine(pg.keyword, pg.vector, pg.laws, graph, pg.store, embedder, cfg)
+    engine = KnowledgeEngine(pg.keyword, pg.vector, pg.laws, graph, pg.store, embedder, cfg, waits=waits)
     return replace(pg, graph=graph, engine=engine)

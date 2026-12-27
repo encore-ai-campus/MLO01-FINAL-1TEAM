@@ -72,11 +72,6 @@ class AuthorizationScope:
     def exclude_benchmark_reference(self) -> bool:
         return "benchmark" not in self.packs
 
-    @property
-    def split(self) -> bool:
-        """규칙이 종류를 나눠 조건이 둘 이상의 묶음인지. 좁게 보는 사람은 그 조건으로 바로 찾으면 색인을 끝까지 읽음."""
-        return len(_among(self.viewer, self.packs).groups) > 1
-
 
 @dataclass(frozen=True)
 class SearchCriteria:

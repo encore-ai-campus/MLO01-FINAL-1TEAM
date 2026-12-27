@@ -37,6 +37,7 @@ from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.answer_texts import AnswerTexts
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
+from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.source_check import COMMON_DEPT
 from rag_api.shared.llm import LLMClient, LLMFailed
 from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
@@ -90,6 +91,7 @@ class QASettings:
     review_cycle: DocumentReviewCycle  # `unverified` 배지
     evidence: AnswerEvidence  # 근거가 충분한지의 기준값, 넘기는 근거 수, 관련 법령의 하한
     texts: AnswerTexts
+    tuning: SearchTuning
 
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
@@ -112,14 +114,14 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         """존재 공개 안내(03B 3.3). 근거 부족·답변 모두, 근거 건수와 관계없이(7차 회신 2.3절). 대상 판정(승인된 사용자)·
         볼 수 없는 문서만은 엔진이 함. 대체 응답에도 붙임(LLM 이 죽어도 협조전 안내가 빠지지 않게, 백엔드 결정).
         멀티턴 재작성 시 원 질문 + 재작성 질문 합집합 보강(P1-1)."""
-        hints = list(await engine.discoverable_hints(req.question, who, today=today))
+        hints = list(await engine.discoverable_hints(req.question, who, today=today, tuning=settings.tuning))
         if search_query != req.question:
             seen_ids = {h.doc_id for h in hints}
-            for h in await engine.discoverable_hints(search_query, who, today=today):
+            for h in await engine.discoverable_hints(search_query, who, today=today, tuning=settings.tuning):
                 if h.doc_id not in seen_ids:
                     seen_ids.add(h.doc_id)
                     hints.append(h)
-            hints = hints[: cfg.discover_hint_limit]
+            hints = hints[: settings.tuning.display.hidden_notices]
         return discoverable_notices(hints, settings.departments, texts.cooperation_request)
 
     async def insufficient(status: Status) -> InsufficientEvidence:
@@ -197,7 +199,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     async def look(kind: str, text: str, asked: Question, **options) -> tuple[RetrievalResult, Judged]:
         """한 번 찾고 근거가 부족한지 판정."""
         with trail.timed("retrieve"):
-            found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, **options), who, today=today)
+            found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, tuning=settings.tuning, **options), who, today=today)
         judged = judge(found, asked, stats, settings.evidence)
         trail.attempts.append(Attempt(kind, strategy, found, judged))
         return found, judged
@@ -264,7 +266,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     owners = {c.doc.doc_id: c.doc.dept_owner for c in evidence}
     titles = {c.doc.doc_id: c.doc.title for c in evidence}
     graph = {g.source_doc_id: g.meta.get("conflicts", [])
-             for g in await engine.procedure_graph(list(owners), who, today=today, gate=gate)}
+             for g in await engine.procedure_graph(list(owners), who, today=today, gate=gate, hops=settings.tuning.graph.hops)}
     base = {d for d in (ctx.dept_code, *ctx.extra_depts, *analysis.depts) if d}  # 기준 부서(qa.md §3 R2)
     # 주 · 보조 근거 우선(R1)은 시스템 프롬프트 2번 규칙. 충돌 병기(R2)는 쌍의 두 문서가 모두 근거에 있을 때만 <CONFLICT_RULES> 에
     # (기준서 1.1 "상위 5개 결과로 임의 충돌 추측 금지"). 상대를 더 불러오지 않음
@@ -283,10 +285,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     # P2-1: LLM Rewrite가 주제 전환(is_followup=False)을 확정한 경우 구 주제 이력을 프롬프트에서 제거
     topic_shifted = rewrite_res.source == "llm" and not rewrite_res.is_followup
     history_for_prompt = () if topic_shifted else (clean_history if llm_is_local else rewrite_history)
-    prompt_history = (
-        history_for_prompt[-settings.history.prompt_turns :]
-        if (history_for_prompt and settings.history.prompt_turns > 0) else ()
-    )
+    prompt_history = history_for_prompt[-settings.history.prompt_turns :] if settings.history.prompt_turns > 0 else ()
     fields = BASE_FIELDS | {"conflicts"} if conflicts else BASE_FIELDS
     grades = tuple(c.doc.security_level for c in evidence)
     if prompt_history:

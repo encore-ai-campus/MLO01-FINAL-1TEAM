@@ -8,12 +8,13 @@ from rag_api.contracts.common import ApiError
 from rag_api.contracts.packs import PackListResponse, PackSwitchRequest, PackSwitchResponse, SyncDetails
 from rag_api.settings.pipe_sync import sync_pipe
 from rag_api.settings.snapshot import parse_gate_enforce, reload_app_snapshot
-from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import KST
 from rag_shared.errors import CheckFailed
 from rag_shared.packs import active_packs_setting_value, parse_active_packs_setting
+from rag_shared.policy_settings import read_policy
+from rag_shared.policy_settings.pack_gate import PackGate
 
 AVAILABLE_PACKS_SQL = """
         SELECT DISTINCT knowledge_pack
@@ -70,10 +71,9 @@ def evaluate_pack_gate(
     evals: Sequence[Mapping[str, object]],
     *,
     enforce: bool,
-    recall5_min: float,
-    citation_precision_min: float,
+    criteria: PackGate,
 ) -> GateEvaluation:
-    """`pack_eval_run` 의 지표로 보안 · 품질 게이트를 직접 계산합니다(26차 3-2~3-5). `evals` 는 평가 종류마다 가장 새 것 하나씩, 새 것부터.
+    """`pack_eval_run` 의 지표로 보안 · 품질 게이트를 직접 계산합니다(26차 3-2~3-5). `summary` 는 감사에 남는 것이라 그때의 기준도 적습니다. `evals` 는 평가 종류마다 가장 새 것 하나씩, 새 것부터.
     보안 위반은 하나라도 있으면 막고(그 종류를 다시 돌려 깨끗하면 풀림), 품질은 지표마다 가장 새 값을 봅니다."""
     if not evals:
         return GateEvaluation(
@@ -91,10 +91,11 @@ def evaluate_pack_gate(
                 "acl_leak_count": None,
                 "law_mix_count": None,
                 "evaluated_at": None,
+                "criteria": criteria.model_dump(),
             },
         )
     unsafe = next((row for row in evals if row["acl_leak_count"] or row["law_mix_count"]), None)
-    failure_code, blamed = ("SECURITY_VIOLATION", unsafe) if unsafe else _judge_quality(evals, recall5_min, citation_precision_min)
+    failure_code, blamed = ("SECURITY_VIOLATION", unsafe) if unsafe else _judge_quality(evals, criteria)
     row = blamed or evals[0]  # 막은 까닭이 된 줄, 없으면 가장 새 줄
 
     summary: dict[str, object] = {
@@ -109,6 +110,7 @@ def evaluate_pack_gate(
         "law_mix_count": int(row["law_mix_count"]),
         "row_passed": bool(row["passed"]),
         "evaluated_at": row["evaluated_at"].astimezone(KST).isoformat(),
+        "criteria": criteria.model_dump(),
     }
     return GateEvaluation(security_ok=unsafe is None, quality_ok=failure_code is None, failure_code=failure_code, summary=summary)
 
@@ -117,12 +119,11 @@ def _number(value: object) -> float | None:
     return None if value is None else float(value)
 
 
-def _judge_quality(evals: Sequence[Mapping[str, object]], recall5_min: float, citation_precision_min: float
-                   ) -> tuple[str | None, Mapping[str, object] | None]:
+def _judge_quality(evals: Sequence[Mapping[str, object]], criteria: PackGate) -> tuple[str | None, Mapping[str, object] | None]:
     """(막은 까닭, 그 줄). 검색 평가만 있으면 Recall@5 만 봄(26차 3-2)."""
-    needed = {"recall_at_5": recall5_min}
+    needed = {"recall_at_5": criteria.recall_at_5}
     if any(row["eval_scope"] != "retrieval" for row in evals):
-        needed["citation_precision"] = citation_precision_min
+        needed["citation_precision"] = criteria.citation_precision
     newest = {metric: next((row for row in evals if row[metric] is not None), None) for metric in needed}
     if None in newest.values():
         return "INCOMPLETE_METRICS", None
@@ -155,7 +156,6 @@ async def switch_active_pack(
     pool,
     body: PackSwitchRequest,
     ctx: AuthContext,
-    cfg: Config,
     trace_id: str,
     *,
     ip: str | None,
@@ -186,13 +186,9 @@ async def switch_active_pack(
             else:
                 gate_mode_row = await conn.fetchrow(_GET_GATE_MODE_SQL)
                 enforce = parse_gate_enforce(gate_mode_row["val"]) if gate_mode_row is not None else False
-                evals = await conn.fetch(_LATEST_EVALS_SQL, target, cfg.pack_gate_eval_max_age_days)
-                gate = evaluate_pack_gate(
-                    evals,
-                    enforce=enforce,
-                    recall5_min=cfg.pack_gate_recall5_min,
-                    citation_precision_min=cfg.pack_gate_citation_precision_min,
-                )
+                criteria = await read_policy(conn, "pack_gate")
+                evals = await conn.fetch(_LATEST_EVALS_SQL, target, criteria.evaluation_days)
+                gate = evaluate_pack_gate(evals, enforce=enforce, criteria=criteria)
                 if not gate.security_ok:
                     raise ApiError(
                         409,

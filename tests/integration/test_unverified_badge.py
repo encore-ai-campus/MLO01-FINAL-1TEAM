@@ -147,7 +147,7 @@ def test_unverified_lookup_only_for_visible_current_docs(with_pool):
     ids = ["T-ALL", "T-FIN", "T-LGL", "T-ECO", "T-RETIRED", "T-PENDING", "T-BADPTR", "NO-SUCH"]
 
     async def run(pool):
-        e = build_pg_search(pool, FakeEmbedder(), cfg()).engine
+        e = build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine
         lookup = lambda: e.unverified_doc_ids(ids, default_reader(hr), today=today, cycle=cycle)  # noqa: E731
         async with pool.acquire() as conn:
             assert await lookup() == set()  # 낡지 않은 상태

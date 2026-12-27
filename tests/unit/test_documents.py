@@ -32,7 +32,7 @@ from rag_shared.version_header import header_or_empty, split_header
 NOW = datetime(2026, 11, 23, tzinfo=UTC)
 TODAY = date(2026, 11, 23)
 DEPTS = {"FIN": "재무·회계·세무", "HR": "인사·노무", "COMMON": "전사 공통"}
-DISPLAY = DisplaySettings(DEPTS, DEFAULTS["document_review_cycle"], DEFAULTS["answer_evidence"], DEFAULTS["answer_texts"])
+DISPLAY = DisplaySettings(DEPTS, DEFAULTS["document_review_cycle"], DEFAULTS["answer_evidence"], DEFAULTS["answer_texts"], DEFAULTS["search_tuning"])
 UID = uuid.UUID(int=7)
 
 
@@ -89,7 +89,7 @@ class Engine:
     def __init__(self, graph=None):
         self.graph, self.calls, self.todays, self.cfg = graph, [], [], Config(database_url="x")
 
-    async def procedure_graph(self, doc_ids, ctx, *, today, gate):
+    async def procedure_graph(self, doc_ids, ctx, *, today, gate, hops):
         self.calls.append(doc_ids)
         self.todays.append(today)
         return [GraphItem(doc_ids[0], self.graph)] if self.graph else []

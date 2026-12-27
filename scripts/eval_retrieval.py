@@ -5,15 +5,15 @@
   평가 문항은 열람 차단·근거 없는 질문·이전 버전 보기를 뺀 것, "닿는 문항"은 정답 문서가 모두 질문자 열람·팩 안인 것.
 - 질문자: actor_dept 가 PUBLIC 이면 비로그인, 아니면 그 부서의 ACTIVE 직원. 팩은 문항 pack(없으면 it_service).
 - 근거 부족 판정 재측정(`docs/research/근거 부족 판정 실측.md`): 후보 상위 10 청크의 IDF 덮음 최댓값 < 0.40 또는
-  벡터 1위 코사인 < 0.21 이면 근거 부족(기본값). 질의 토큰이 없으면 코사인만. 기준값은 회사 설정 `answer_evidence`(--settings).
-- 벡터 1위 코사인은 엔진이 따로 넘기는 값(`RetrievalResult.vector_top1_cosine`)을 씁니다. 결과 상한은 설정 기본값입니다.
+  벡터 1위 코사인 < 0.21 이면 근거 부족(기본값). 질의 토큰이 없으면 코사인만. 기준값은 회사 설정 `answer_evidence`, 찾는 값은 `search_tuning`(--settings).
+- 벡터 1위 코사인은 엔진이 따로 넘기는 값(`RetrievalResult.vector_top1_cosine`)을 씁니다. 찾기의 최소 시간(`min_ms`)은 걸린 시간을 재려고 끕니다.
 - 권한 밖 결과는 정제본 documents.yaml 의 열람·팩으로 따로 셉니다(구현과 다른 판정으로 확인).
 
 환경 변수: DATABASE_URL(개발 DB), RAG_GOLDEN_QA(golden_qa_v2.yaml), RAG_DATA_DIR(rag_ready 폴더),
 EMBED_BASE_URL·EMBED_MODEL·EMBED_TIMEOUT_S 등(shared.config)
 사용: PYTHONPATH=apps python scripts/eval_retrieval.py [결과 경로(기본 eval/results/retrieval_eval.json)]
       [--snapshot 경로] [--embed-cache 경로] [--bench N] [--today YYYY-MM-DD] [--settings 경로]
---settings 는 회사 설정 파일({"answer_evidence": {…}, "answer_texts": {…}}, 안 적은 설정은 기본값). 없으면 재는 DB 에 저장된 값을 씁니다.
+--settings 는 회사 설정 파일({"answer_evidence": {…}, "answer_texts": {…}, "search_tuning": {…}}, 안 적은 설정은 기본값). 없으면 재는 DB 에 저장된 값을 씁니다.
 결과의 config 에 값과 어디서 읽었는지(`settings_from`)를 적습니다.
 결과·캐시·스냅샷에는 집계와 문항 ID 단위 값만 담습니다(질의·본문 없음). 캐시·스냅샷은 저장소 밖 경로만 허용합니다.
 """
@@ -54,6 +54,7 @@ from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.answer_texts import AnswerTexts
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
 from rag_shared.policy_settings.roles import DEFAULT_ROLES
+from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.policy.protection import Gate
 from rag_shared.sql import render
 from rag_shared.tokenize import current_dict_version, tokenize_ko
@@ -63,12 +64,13 @@ NOW = datetime(2026, 11, 21)
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
-SETTINGS = ("answer_evidence", "answer_texts")  # 평가가 회사 값으로 받는 설정
+SETTINGS = ("answer_evidence", "answer_texts", "search_tuning")  # 평가가 회사 값으로 받는 설정
 
 
 class Company(NamedTuple):
     evidence: AnswerEvidence
     texts: AnswerTexts
+    tuning: SearchTuning
     source: str  # file(--settings) · database(재는 DB) · default(DB 를 쓰지 않음)
 
 
@@ -91,9 +93,27 @@ async def measured_settings(path: Path | None, database_url: str) -> Company:
         await conn.close()
 
 
+def searched(tuning: SearchTuning) -> dict:
+    """찾기와 근거 판정을 바꾸는 값. 이름은 결과와 MLflow 에 적어 온 그대로: 앞서 잰 것과 이름으로 견줌."""
+    found, fusion, expansion = tuning.candidates, tuning.fusion, tuning.expansion
+    return {"keyword_top_k": found.keyword, "vector_top_k": found.vector, "result_top_n": found.results, "rrf_k": fusion.rrf_k,
+            "rrf_weight_keyword": fusion.keyword, "rrf_weight_vector": fusion.vector, "rrf_weight_graph": fusion.graph,
+            "rrf_weight_expansion": fusion.expansion, "rrf_weight_related_docs": fusion.related_documents,
+            "ontology_expansion_enabled": expansion.mode != "off", "ontology_expansion_mode": expansion.mode,
+            "ontology_expansion_limit": expansion.concepts, "ontology_expansion_max_tokens": expansion.tokens,
+            "graph_seed_docs": tuning.graph.seed_documents, "graph_max_hops": tuning.graph.hops}
+
+
+def tuned(tuning: SearchTuning) -> dict:
+    """찾는 값에 화면에 보이는 수까지."""
+    show = tuning.display
+    return {**searched(tuning), "snippet_chars": show.snippet_chars, "snippets_per_doc": show.snippets_per_document, "reference_templates_max": show.references,
+            "related_laws_max": show.related_laws, "discover_hint_limit": show.hidden_notices}
+
+
 def dumped(company: Company) -> dict:
     """결과의 `config` 에 적는 모양. 문구는 해시만: 결과에는 글을 담지 않음."""
-    return {"answer_evidence": company.evidence.model_dump(mode="json"), "settings_from": company.source,
+    return {**tuned(company.tuning), "answer_evidence": company.evidence.model_dump(mode="json"), "settings_from": company.source,
             "answer_texts_sha": hashlib.sha256(company.texts.model_dump_json().encode()).hexdigest()[:16]}
 
 
@@ -512,7 +532,7 @@ async def open_engine(cfg: Config, *, embedder=None, warmup: bool = True,
     need_warmup = embedder is None and warmup
     if embedder is None:
         embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
-    search = build_search(pool, embedder, cfg)
+    search = build_search(pool, embedder, cfg, waits=False)  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
     async with pool.acquire() as conn:
         if cfg.graph_backend == "age":
             await verify_age_ready(conn, cfg.age_graph_name)
@@ -543,7 +563,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                bench: int = 0, bench_concurrency: int = 1, bench_with_laws: bool = False,
                today: date | None = None, settings: Path | None = None) -> None:
     reject_retired_env()  # 옛 이름으로 준 기준이 말없이 빠진 채 재지 않게
-    cfg = Config.from_env({**os.environ, "SEARCH_MIN_MS": "0"})  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
+    cfg = Config.from_env()
     data_dir, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
     started = datetime.now(KST).isoformat(timespec="seconds")
     versions = source_versions(Path(cfg.rules_path or values.DEFAULT_PATH), data_dir, golden)
@@ -570,7 +590,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
         embedder = cached
 
     company = await measured_settings(settings, cfg.database_url)
-    evidence = company.evidence
+    evidence, tuning = company.evidence, company.tuning
     pool, engine = await open_engine(cfg, embedder=embedder, warmup=warmup, today=today)
     stats = term_stats.current()
     in_force = await laws_in_force(pool, today) if snapshot is not None else set()
@@ -592,7 +612,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
             snap_row = {"id": case["id"], "actor": case["actor_dept"], "pack": ctx.active_pack}
             for strategy in ("hybrid", "graph_hybrid"):
                 t = time.perf_counter()
-                res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy, gate=Gate.READ), who, today=today)
+                res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy, gate=Gate.READ, tuning=tuning), who, today=today)
                 if cached is not None:
                     cached.check_error()
                 ms = (time.perf_counter() - t) * 1000
@@ -624,7 +644,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                     insufficient=judge(res, Question(tokens), stats, evidence).lacking)  # qa 와 같은 판정 함수
             if snapshot is not None:
                 law_res = await engine.retrieve(
-                    RetrievalQuery(case["query"], strategy="hybrid", law_min=evidence.similarity_min, gate=Gate.READ), who, today=today)
+                    RetrievalQuery(case["query"], strategy="hybrid", law_min=evidence.similarity_min, gate=Gate.READ, tuning=tuning), who, today=today)
                 if cached is not None:
                     cached.check_error()
                 snap_row["related_laws"] = [
@@ -640,7 +660,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                     for law in law_res.related_laws
                 ]
             if case["id"] == "GQA-ACL-003":
-                hints = [h.doc_id for h in await engine.discoverable_hints(case["query"], who, today=today)]
+                hints = [h.doc_id for h in await engine.discoverable_hints(case["query"], who, today=today, tuning=tuning)]
                 row["discoverable_hints"] = hints
                 if snapshot is not None:
                     snap_row["discoverable_hints"] = hints
@@ -666,7 +686,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                             cached.set_case(case["id"], case["query"])
                             t = time.perf_counter()
                             await engine.retrieve(
-                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ),
+                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning),
                                 reader(actor(case), DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), today=today,
                             )
                             cached.check_error()
@@ -679,7 +699,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                             cached.set_case(case["id"], case["query"])
                             t = time.perf_counter()
                             await engine.retrieve(
-                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ),
+                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ, tuning=tuning),
                                 reader(actor(case), DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), today=today,
                             )
                             cached.check_error()
@@ -754,15 +774,9 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
     if bench_summary is not None:
         summary["bench"] = bench_summary
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"config": {"keyword_top_k": cfg.keyword_top_k, "vector_top_k": cfg.vector_top_k,
-                                          "rrf_k": cfg.rrf_k, "result_top_n": cfg.result_top_n,
-                                          "embed_model": cfg.embed_model, "expansion": cfg.ontology_expansion_enabled,
-                                          "ontology_expansion_mode": cfg.ontology_expansion_mode,
-                                          "rrf_weight_expansion": cfg.rrf_weight_expansion,
-                                          "rrf_weight_related_docs": cfg.rrf_weight_related_docs,
+    out.write_text(json.dumps({"config": {"embed_model": cfg.embed_model,
                                           **dumped(company),
                                           "vector_channel_enabled": cfg.vector_channel_enabled,
-                                          "ontology_expansion_limit": cfg.ontology_expansion_limit,
                                           "include_benchmark": RetrievalQuery.include_benchmark,
                                           "hnsw_max_scan_tuples": hnsw_max_scan_tuples,
                                           "graph_backend": cfg.graph_backend,

@@ -4,6 +4,7 @@
 신고 · 관리 · 올리기의 어느 응답에도 없어야 하고, 보이는 문서는 직접 열려야 한다. 기대값은 규칙의 문장(`view_rules.may_view`)이다.
 """
 import asyncio
+import functools
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
@@ -21,6 +22,7 @@ from view_rules import COMPANIES, MADE, ONE_PERSON, may_view, person
 
 from rag_api import main as api_main
 from rag_api.audit import later
+from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.settings import ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_pipeline import main as pipe_main
@@ -120,8 +122,9 @@ async def both_apps(monkeypatch, sign_in=_sign_in):
     """설정을 주기로 다시 읽지 않는(60초) 두 앱: 저장이 곧바로 듣는지."""
     async with isolated_db() as db:
         await seed(db.owner)
-        for k, v in _base_app_env(db.dsn("rag_app"), {"SETTINGS_REFRESH_S": "60", "SEARCH_MIN_MS": "0"}).items():
+        for k, v in _base_app_env(db.dsn("rag_app"), {"SETTINGS_REFRESH_S": "60"}).items():
             monkeypatch.setenv(k, v)
+        monkeypatch.setattr(api_main, "build_search", functools.partial(build_search, waits=False))
         app = api_main.create_app(auth_resolver=sign_in)
         async with app.router.lifespan_context(app), http(app) as client:
             for k, v in _base_pipe_env(db.dsn("rag_pipeline"), {"SETTINGS_REFRESH_S": "60"}).items():

@@ -16,6 +16,7 @@ from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
 from rag_api.knowledge_engine.acl import AccessFilter
 from rag_api.knowledge_engine.term_stats import TermStats
 from rag_shared.policy.document_view import Reader
+from rag_shared.policy_settings.search_tuning import SearchTuning
 
 
 class IndexUnavailable(Exception):
@@ -93,7 +94,7 @@ class GraphStore(Protocol):
 
 class ArchiveSearch(Protocol):
     async def search(self, body: ArchiveSearchRequest, who: Reader, trace_id: str,
-                     *, today: date | None = None) -> ArchiveSearchResponse: ...
+                     *, tuning: SearchTuning, today: date | None = None) -> ArchiveSearchResponse: ...
 
 
 class Embedder(Protocol):

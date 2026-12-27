@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -119,8 +119,16 @@ def _views(*rules: dict, hide=()) -> dict:
 
 
 def _anomaly(**changes) -> dict:
-    """기본값에서 `규칙__칸` 을 바꾼 것."""
-    raw = DEFAULTS["anomaly_rules"].model_dump(mode="json")
+    return _changed("anomaly_rules", **changes)
+
+
+def _tuning(**changes) -> dict:
+    return _changed("search_tuning", **changes)
+
+
+def _changed(key: str, **changes) -> dict:
+    """기본값에서 `묶음__칸` 을 바꾼 것."""
+    raw = DEFAULTS[key].model_dump(mode="json")
     for path, value in changes.items():
         *head, last = path.split("__")
         node = raw
@@ -258,6 +266,8 @@ BASES: dict[str, list] = {
     "public_ojt_questions": [["첫 주 준비 사항을 알려주세요.", "계정 등록 절차는 어떻게 되나요?"], []],
     "answer_evidence": [_evidence(), _covers(), _checks(("official", 1), ("distinct", 2)), _checks(("distinct", 5))],
     "answer_texts": [DEFAULTS["answer_texts"].model_dump(mode="json")],
+    "search_tuning": [_tuning(), _tuning(expansion__mode="hierarchical", fusion__graph=0, fusion__expansion=0.01, fusion__related_documents=10, fusion__keyword=1)],
+    "pack_gate": [DEFAULTS["pack_gate"].model_dump(mode="json"), {"recall_at_5": 1, "citation_precision": 0.5, "evaluation_days": 90}],
 }
 
 # 규칙에 적는 역할: 있는 이름, 회사가 만든 이름, 적지 못하는 이름, 꼴이 틀린 이름
@@ -394,6 +404,14 @@ RELATED: dict[str, list] = {
         + [_anomaly(**{f"{name}__enabled": on, f"{name}__levels": levels, **extra}) for on in (True, False) for levels in ([], ["C"]) for name, extra in (  # 켠 규칙에 셀 것이 있는지
             ("mass_answer_view", {}), ("mass_document_view", {"mass_document_view__other_depts": False}), ("mass_document_view", {"mass_document_view__other_depts": True}))]
         + [_random_anomaly(random.Random(seed)) for seed in range(300)],
+    "search_tuning": [_tuning(**{path: edge}) for path, low, high in (
+        ("candidates__keyword", 5, 30), ("candidates__vector", 5, 100), ("candidates__results", 10, 100), ("fusion__rrf_k", 1, 1000), ("expansion__concepts", 1, 20), ("expansion__tokens", 1, 20),
+        ("graph__seed_documents", 1, 10), ("graph__hops", 1, 5), ("display__snippet_chars", 50, 1000), ("display__snippets_per_document", 1, 5), ("display__references", 0, 20),
+        ("display__related_laws", 0, 10), ("display__hidden_notices", 0, 10), ("min_ms", 300, 1000)) for edge in (low, low - 1, high, high + 1)]
+        + [_tuning(**{f"fusion__{name}": weight}) for name in ("keyword", "vector", "graph", "expansion", "related_documents") for weight in (0, 0.0, 0.009, 0.01, 0.0100001, 10, 10.0, 10.01, -0.01)]
+        + [_tuning(expansion__mode=mode) for mode in ("off", "flat", "hierarchical", "FLAT", "", "on", True)],
+    "pack_gate": [_changed("pack_gate", **{name: v}) for name in ("recall_at_5", "citation_precision") for v in (0, 5e-324, 0.01, 1, 1.0, 1.0001, -0.1)]
+        + [_changed("pack_gate", evaluation_days=v) for v in (0, 1, 90, 91)] + [_changed("pack_gate", law_mix_count=1)],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},
         {"active_pack": "hr", "active_packs": ["hr"]},

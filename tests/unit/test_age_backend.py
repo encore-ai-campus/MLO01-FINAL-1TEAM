@@ -34,8 +34,8 @@ HR = AuthContext(principal_type="user", status="ACTIVE", dept_code="HR", role="E
 def test_graph_config_validation_for_api_and_pipeline():
     cfg = ApiConfig(database_url="x")
     assert (cfg.graph_backend, cfg.age_graph_name) == ("pg", "rag_graph")
-    assert (cfg.graph_max_hops, cfg.graph_max_visited, cfg.graph_max_edges,
-            cfg.graph_frontier_limit, cfg.graph_timeout_ms) == (5, 64, 256, 32, 2000)
+    assert (cfg.graph_max_visited, cfg.graph_max_edges,
+            cfg.graph_frontier_limit, cfg.graph_timeout_ms) == (64, 256, 32, 2000)
     assert ApiConfig(database_url="x", graph_backend="age", age_graph_name="rag_graph_2").graph_backend == "age"
 
     for bad_backend in ("neo4j", "", "PG"):
@@ -50,7 +50,7 @@ def test_graph_config_validation_for_api_and_pipeline():
         with pytest.raises(ValueError, match="AGE_GRAPH_NAME"):
             PipeConfig(database_url="x", raw_bucket="b", age_graph_name=bad_name)
 
-    for field_name in ("graph_max_hops", "graph_max_visited", "graph_max_edges", "graph_frontier_limit", "graph_timeout_ms"):
+    for field_name in ("graph_max_visited", "graph_max_edges", "graph_frontier_limit", "graph_timeout_ms"):
         for bad_val in (0, -1, True, False):
             with pytest.raises(ValueError, match=field_name.upper()):
                 ApiConfig(database_url="x", **{field_name: bad_val})

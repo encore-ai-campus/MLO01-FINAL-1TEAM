@@ -59,6 +59,8 @@ QA_SECONDS = _plain(Histogram, "rag_qa_latency_seconds", buckets=LATENCY)
 EMBED_SECONDS = _plain(Histogram, "rag_embed_latency_seconds", buckets=LATENCY)
 STAGE_SECONDS = _labelled(Histogram, "rag_ke_stage_duration_seconds", "stage",
                           ("embed", "versions", "keyword", "vector", "hydrate", "graph", "total"), buckets=LATENCY)
+# 찾는 데(이전 자료도) 걸린 시간이 `search_tuning.min_ms` 를 넘은 횟수: 넘은 만큼은 걸린 시간이 가려지지 않으므로, 늘면 그 값을 다시 재야 함
+SEARCH_OVER_MIN = _plain(Counter, "rag_search_over_min_total")
 SEARCH_FALLBACKS = _labelled(Counter, "rag_search_fallback_total", "reason", ("embedding", "vector", "keyword", "law", "graph"))
 QA_FALLBACKS = _labelled(Counter, "rag_qa_fallback_total", "reason", ("LLM_UNAVAILABLE", "LLM_TIMEOUT", "LLM_SATURATED"))
 SEARCH_LLM_CALLS = _plain(Counter, "rag_search_llm_calls_total")
@@ -117,7 +119,7 @@ db_counts = _Reading(_DB_COUNTS)
 unverified = _Reading({"unverified": ("rag_documents_unverified_items", None)})  # 읽는 주기가 달라 따로
 _AUDIT = (AUDIT_EVENTS, AUDIT_FAILURES)
 PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, *_AUDIT)
-API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,
+API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_OVER_MIN, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,
        QA_INSUFFICIENT, CITATIONS_DROPPED, LLM_SLOT_WAIT_SECONDS, FEEDBACK_RECEIVED, FEEDBACK_LINK_FAILURES)
 WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, MASKED, SLOT_WAIT_SECONDS, RECONCILE_FOUND, db_counts, unverified, *_AUDIT)
 
@@ -234,6 +236,10 @@ def embedding():
 def stages(ms: Mapping[str, int]) -> None:
     for stage, spent in ms.items():
         _observe(STAGE_SECONDS, spent / 1000, stage)
+
+
+def search_over_min() -> None:
+    _add(SEARCH_OVER_MIN)
 
 
 def search_fallback(reason: str) -> None:

@@ -60,9 +60,10 @@ def test_fingerprint_covers_effective_destination_request_and_input(tmp_path):
     assert capture(cfg)["data_sha"] != current["data_sha"]
 
 
-@pytest.mark.parametrize("ref", [{"rows": []}, {"config": {"answer_evidence": DEFAULTS["answer_evidence"].model_dump(mode="json") | {"similarity_min": 0.55}}, "rows": []}])
+@pytest.mark.parametrize("ref", [{"rows": []}, {"config": {"answer_evidence": DEFAULTS["answer_evidence"].model_dump(mode="json") | {"similarity_min": 0.55}}, "rows": []},
+                                 {"config": eval_retrieval.dumped(eval_retrieval.company_settings(None)) | {"vector_top_k": 7}, "rows": []}])
 def test_the_first_stage_must_have_used_the_same_settings(tmp_path, monkeypatch, ref):
-    """1단계의 근거 판정이 다른 기준이면 견주지 않고 멈춤(기준이 적히지 않은 옛 결과도)."""
+    """1단계의 근거 판정이나 찾는 값이 다르면 견주지 않고 멈춤(기준이 적히지 않은 옛 결과도)."""
     (tmp_path / "documents.yaml").write_text("[]")
     golden, reference = tmp_path / "golden.yaml", tmp_path / "ref.json"
     golden.write_text("cases: []")
@@ -73,6 +74,16 @@ def test_the_first_stage_must_have_used_the_same_settings(tmp_path, monkeypatch,
         monkeypatch.setenv(key, value)
     with pytest.raises(SystemExit, match="answer_evidence"):
         asyncio.run(eval_qa.main(tmp_path / "work.jsonl", tmp_path / "out.json", reference, settings=settings))
+
+
+def test_a_first_stage_that_only_showed_another_amount_still_counts():
+    """발췌 길이 · 양식 수는 찾기와 판정을 바꾸지 않아 1단계를 다시 돌리지 않음."""
+    company = eval_retrieval.company_settings(None)
+    config = eval_retrieval.dumped(company)
+    shown = {name: 1 for name in ("snippet_chars", "snippets_per_doc", "reference_templates_max", "related_laws_max", "discover_hint_limit")}
+    assert shown.keys() == config.keys() - eval_retrieval.searched(company.tuning).keys() - {"answer_evidence", "answer_texts_sha", "settings_from"}
+    assert eval_qa.same_judgment(config | shown, company)
+    assert not any(eval_qa.same_judgment(config | {name: -1}, company) for name in eval_retrieval.searched(company.tuning))
 
 
 @pytest.mark.parametrize("run", [lambda p: eval_qa.main(p / "work.jsonl", p / "out.json", p / "ref.json"), lambda p: eval_retrieval.main(p / "out.json")])
@@ -208,7 +219,7 @@ def test_module_app_lifespan_uses_same_configured_policy(provider, scenario, tmp
     evidence = chunk("A")
     evidence.doc = dataclasses.replace(evidence.doc, security_level="D")
     engine = FakeEngine(result([evidence]))
-    monkeypatch.setattr(main, "build_search", lambda *args: SimpleNamespace(keyword=object(), archive=None, engine=engine))
+    monkeypatch.setattr(main, "build_search", lambda *args, **options: SimpleNamespace(keyword=object(), archive=None, engine=engine))
     monkeypatch.setattr(main.term_stats, "_current", main.term_stats.TermStats(100, {}))
     monkeypatch.setattr(main.app, "state", State({"llm_approval": None}))
     monkeypatch.setitem(main.app.dependency_overrides, get_auth_context, user)

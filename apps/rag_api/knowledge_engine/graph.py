@@ -7,13 +7,11 @@ from rag_api.knowledge_engine.acl import AccessFilter
 from rag_api.knowledge_engine.ports import Direction, GraphEdge, GraphStore, RelationType
 from rag_api.knowledge_engine.types import GraphBudget
 
-MAX_GRAPH_HOPS = GraphBudget.max_hops
-
 
 def _hops(
     start: str,
     adj: dict[str, list[str]],
-    max_hops: int = MAX_GRAPH_HOPS,
+    max_hops: int,
     blocked_intermediates: set[str] | frozenset[str] | None = None,
 ) -> list[tuple[int, str]]:
     """넓이 우선, max_hops 까지, 이미 본 문서는 다시 가지 않음(순환 안전).
@@ -204,7 +202,7 @@ def build_graph_meta(
     title: str,
     edges: Sequence[GraphEdge],
     *,
-    max_hops: int = MAX_GRAPH_HOPS,
+    max_hops: int,
     blocked_intermediates: set[str] | frozenset[str] | None = None,
 ) -> dict | None:
     """명제 → 협업 그래프 메타(옛 ontology_graph_meta 모양). 메인기획 정제 스크립트의 precompile_ontology_graph_meta 와 같은

@@ -200,5 +200,5 @@ def test_the_intake_app_the_worker_and_the_evaluation_meet_the_saved_settings(mo
             assert (saved.source, saved.texts.insufficient, [c.piece for c in saved.evidence.checks]) == ("database", "회사 문구", ["distinct_documents"])
             (tmp_path / "settings.json").write_text("{}")
             given = await measured_settings(tmp_path / "settings.json", db.dsn("rag_app"))
-            assert given == (DEFAULTS["answer_evidence"], DEFAULTS["answer_texts"], "file")
+            assert given == (DEFAULTS["answer_evidence"], DEFAULTS["answer_texts"], DEFAULTS["search_tuning"], "file")
     asyncio.run(run())
