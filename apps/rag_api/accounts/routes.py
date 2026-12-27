@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from rag_api.accounts import changes, people
+from rag_api.accounts import changes, frame, people
 from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, EndDateRequest, ReactivateRequest, RoleChangeRequest
 from rag_api.adapters.rest.deps import _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_block, require_trusted_active
 from rag_api.auth.context import AuthContext
@@ -39,12 +39,12 @@ async def _reader(asker: Asker) -> people.Asker:
     return asker
 
 
-def _changer(action: AccountAction) -> Callable[..., Awaitable[changes.Caller]]:
-    async def dependency(request: Request, user_id: UUID, asker: Asker) -> changes.Caller:
+def _changer(action: AccountAction) -> Callable[..., Awaitable[frame.Caller]]:
+    async def dependency(request: Request, user_id: UUID, asker: Asker) -> frame.Caller:
         """본문을 읽기 전에 막음. 막힌 것은 감사에 남김."""
-        caller = changes.Caller(asker.ctx, trace_id(request), client_ip(request), pii_block(request))
+        caller = frame.Caller(asker.ctx, trace_id(request), client_ip(request), pii_block(request))
         if not changes_any(asker.ctx, asker.roles, asker.rules, action):
-            raise changes.refused(request.app.state.pool, caller, user_id, action)
+            raise frame.refused(request.app.state.pool, caller, user_id, action)
         return caller
     return dependency
 
@@ -66,17 +66,17 @@ async def get_accounts(request: Request, query: Annotated[AccountQuery, Query()]
 @router.put("/accounts/{user_id}/role", summary="계정의 역할 바꾸기", responses=_answers(
     "앞이나 뒤의 역할을 주고 거둘 수 없음", "없거나 승인되지 않은 계정",
     f"OWN_ROLE(자기 역할) · {_LAST} · HAS_END_DATE(첫 전사 관리자로 종료일이 있는 사람을) · HAS_EXTRA_DEPTS(겸직이 있는 사람을 시스템 관리자로)", "없는 역할"))
-async def put_account_role(request: Request, user_id: UUID, body: RoleChangeRequest, caller: Annotated[changes.Caller, Depends(_changer(CHANGE_ROLE))]) -> AccountItem:
+async def put_account_role(request: Request, user_id: UUID, body: RoleChangeRequest, caller: Annotated[frame.Caller, Depends(_changer(CHANGE_ROLE))]) -> AccountItem:
     return await changes.change_role(request.app.state.pool, user_id, body, caller)
 
 
 @router.put("/accounts/{user_id}/access-end-date", summary="계정의 이용 종료일 정하기 · 늦추기 · 비우기", responses=_answers(
     "이 역할의 계정의 종료일을 바꿀 수 없음", "없거나 승인되지 않은 계정", f"OWN_ACCOUNT(자기 계정) · {_LAST}", "없는 날짜"))
-async def put_access_end_date(request: Request, user_id: UUID, body: EndDateRequest, caller: Annotated[changes.Caller, Depends(_changer(SET_END_DATE))]) -> AccountItem:
+async def put_access_end_date(request: Request, user_id: UUID, body: EndDateRequest, caller: Annotated[frame.Caller, Depends(_changer(SET_END_DATE))]) -> AccountItem:
     return await changes.set_end_date(request.app.state.pool, user_id, body, caller)
 
 
 @router.post("/accounts/{user_id}/reactivate", summary="꺼진 계정 되살리기", responses=_answers(
     "이 역할의 계정을 되살릴 수 없음", "없거나 꺼지지 않은 계정", None, "지난 날짜"))
-async def post_reactivate(request: Request, user_id: UUID, body: ReactivateRequest, caller: Annotated[changes.Caller, Depends(_changer(REACTIVATE))]) -> AccountItem:
+async def post_reactivate(request: Request, user_id: UUID, body: ReactivateRequest, caller: Annotated[frame.Caller, Depends(_changer(REACTIVATE))]) -> AccountItem:
     return await changes.reactivate(request.app.state.pool, user_id, body, caller)

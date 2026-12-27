@@ -24,7 +24,7 @@ ALLOWED = {
     ("rag_shared/policy/who.py", "ctx.role in roles"): "위와 같은 함수",
     ("rag_shared/policy/who.py", "role == CEO"): VALUES,
     ("rag_shared/policy_settings/account_permissions.py", "after == CEO"): "첫 전사 관리자를 정하는 길. 주려는 역할을 봄",
-    ("rag_api/accounts/changes.py", "locked.role in SOLE_HOLDERS"): "마지막 전사 관리자 · 시스템 관리자를 지킴. 요청자가 아니라 바꿀 사람의 역할",
+    ("rag_api/accounts/frame.py", "locked.role in SOLE_HOLDERS"): "마지막 전사 관리자 · 시스템 관리자를 지킴. 요청자가 아니라 바꿀 사람의 역할",
     ("rag_api/accounts/changes.py", "after == ADMIN"): "겸직이 있는 사람은 시스템 관리자가 되지 못함. 주려는 역할을 봄",
     ("rag_shared/policy_settings/roles.py", "key == CEO"): VALUES + ". 다른 부서 A급이 열리는 역할인지는 주고 거둘 역할을 봄",
     ("rag_shared/policy_settings/roles.py", "key != ADMIN"): VALUES,

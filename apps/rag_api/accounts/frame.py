@@ -1,0 +1,155 @@
+"""한 계정을 바꾸는 틀: 모든 바꾸기가 `change` 하나를 지난다(23차 75 · 120줄).
+
+한 줄로 서는 잠금(`account_lock`)을 잡은 뒤에 요청자의 지금 역할, 설정, 바꿀 계정, 사람 수를 다시 읽어 판정하고, 바꾼 것은 같은 트랜잭션의 감사 한 줄, 허락되지 않은 것은 되돌린 뒤
+`acl_denied` 한 줄. 일마다 다른 것은 판정 함수(`Judge`) 하나다: `changes`(역할 · 종료일 · 되살리기).
+바뀐 것은 그 사람의 다음 요청부터 듣고, 로그인을 끊는 것은 계정이 꺼질 때 로그인 모듈의 트리거가 한다.
+"""
+from collections.abc import Awaitable, Callable, Collection, Mapping
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+from rag_api.accounts.contracts import AccountItem
+from rag_api.accounts.people import BY_STATUS, COLUMNS, Display, count_chiefs, not_allowed, removal_days
+from rag_api.audit.later import write_later
+from rag_api.auth.context import AuthContext
+from rag_api.contracts.common import ApiError
+from rag_api.documents.admin.common import _conflict
+from rag_api.settings.account_lock import current_actor, lock_accounts
+from rag_api.shared.reasons import check_reason
+from rag_shared import audit
+from rag_shared.account_state import staying, usable
+from rag_shared.policy_settings import read_policy
+from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, NOBODY, REACTIVATE, SET_END_DATE, SOLE_HOLDERS, AccountAction, Reach, reach
+from rag_shared.policy_settings.roles import RolesPolicy
+
+VIA: dict[AccountAction, str] = {CHANGE_ROLE: "account_role", SET_END_DATE: "account_end_date", REACTIVATE: "account_reactivate"}  # 막힌 것의 감사
+STATUS: dict[AccountAction, str] = {action: status for status, (_, actions) in BY_STATUS.items() for action in actions}  # 어느 상태의 계정에 하는 일인지
+MISSING = {"ACTIVE": "승인된 계정을 찾을 수 없습니다.", "INACTIVE": "꺼진 계정을 찾을 수 없습니다."}
+TARGET_SQL = f"SELECT {COLUMNS}, {usable('u')} AS usable FROM user_account u WHERE u.user_id = $1 AND {{status}} FOR UPDATE"
+ROW_SQL = f"SELECT {COLUMNS} FROM user_account u WHERE u.user_id = $1"
+OTHERS_STAY_SQL = f"SELECT EXISTS (SELECT FROM user_account u WHERE u.role = $1 AND u.user_id <> $2 AND {staying('u')})"
+
+
+@dataclass(frozen=True)
+class Caller:
+    ctx: AuthContext
+    trace_id: str
+    ip: str | None
+    pii_block: Collection[str]
+
+
+@dataclass(frozen=True)
+class Locked:
+    """잠근 뒤에 다시 읽은 것."""
+    conn: Any
+    may: Reach
+    roles: RolesPolicy
+    row: Mapping[str, Any]  # 바꿀 계정
+    actor: UUID
+    reason: str | None  # 개인정보를 가린 적은 글
+
+    @property
+    def role(self) -> str:
+        return self.row["role"].upper()
+
+    @property
+    def own(self) -> bool:
+        return self.row["user_id"] == self.actor
+
+
+@dataclass(frozen=True)
+class Edit:
+    """바꾸는 SQL(`$1` 계정, 그 뒤 `args`)과 남길 감사. 적은 글은 감사의 `reason` 이고, `detail` 이 그 칸을 쓰면 `detail` 의 것이 남음."""
+    sql: str
+    args: tuple[Any, ...]
+    audited: str
+    detail: Mapping[str, Any]
+
+
+type Judge = Callable[[Locked], Awaitable[Edit | None]]
+
+
+@dataclass(frozen=True)
+class Ask:
+    """바꾸기 하나: 누가 어느 계정에 무슨 일을. `wanted` 는 막혔을 때 감사에 적을 요청한 값."""
+    target: UUID
+    action: AccountAction
+    caller: Caller
+    reason: str | None
+    wanted: Mapping[str, Any]
+
+
+class Refused(Exception):
+    """허락되지 않은 바꾸기. 트랜잭션을 되돌린 뒤 감사를 씀."""
+    def __init__(self, role: str | None = None):
+        self.role = role
+
+
+def refused(pool, caller: Caller, target: UUID, action: AccountAction, **known: Any) -> ApiError:
+    """감사 한 줄을 남기고 던질 403(22차 153줄). `from_role` 은 바꿀 계정의 역할이고, 그 계정을 읽은 뒤에 막혔을 때만 앎. 나머지는 본문을 읽었을 때만."""
+    detail = {"via": VIA[action], "reason": "role_required", "actor_role": caller.ctx.role.lower(), **{field: value for field, value in known.items() if value is not None},
+              "trace_id": caller.trace_id}
+    write_later(pool, "acl_denied", caller.trace_id, lambda conn: audit.record(conn, "acl_denied", caller.ctx.user_id, target, detail, caller.ip))
+    return not_allowed()
+
+
+async def _reach_now(conn, ctx: AuthContext, roles: RolesPolicy) -> Reach:
+    """기다린 뒤의 요청자와 설정으로 다시 셈."""
+    actor = await current_actor(conn, ctx)
+    if actor is None:
+        return NOBODY
+    return reach(actor, roles, await read_policy(conn, "account_permissions"), chiefs=await count_chiefs(conn))
+
+
+async def _lock_and_read(conn, ask: Ask, reason: str | None) -> Locked:
+    await lock_accounts(conn)
+    roles = await read_policy(conn, "roles")
+    may = await _reach_now(conn, ask.caller.ctx, roles)
+    if not may.take(ask.action):
+        raise Refused()
+    status = STATUS[ask.action]
+    row = await conn.fetchrow(TARGET_SQL.format(status=BY_STATUS[status][0]("u")), ask.target)
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", MISSING[status])
+    return Locked(conn, may, roles, row, ask.caller.ctx.user_id, reason)
+
+
+async def _write(locked: Locked, ask: Ask, edit: Edit) -> None:
+    await locked.conn.execute(edit.sql, ask.target, *edit.args)
+    await audit.record(locked.conn, edit.audited, locked.actor, ask.target, {"reason": locked.reason, **edit.detail, "trace_id": ask.caller.trace_id}, ask.caller.ip)
+
+
+async def _change_locked(conn, ask: Ask, judge: Judge, reason: str | None) -> AccountItem:
+    locked = await _lock_and_read(conn, ask, reason)
+    if (edit := await judge(locked)) is not None:
+        await _write(locked, ask, edit)
+    row = await conn.fetchrow(ROW_SQL, ask.target)
+    return Display(locked.actor, locked.may, locked.roles, await removal_days(conn, [row])).item(row)
+
+
+async def change(pool, ask: Ask, judge: Judge) -> AccountItem:
+    """`judge` 는 바꿀 것을 정함(이미 그 값이면 None)."""
+    reason, _ = check_reason(ask.reason, ask.caller.pii_block)
+    try:
+        async with pool.acquire() as conn, conn.transaction():
+            return await _change_locked(conn, ask, judge, reason)
+    except Refused as stopped:
+        raise refused(pool, ask.caller, ask.target, ask.action, from_role=stopped.role and stopped.role.lower(), **ask.wanted) from None
+
+
+# --- 여러 일이 함께 묻는 것 ------------------------------------------------------------------------------------------
+def check_may(locked: Locked, action: AccountAction) -> None:
+    if not locked.may.may(action, locked.role):
+        raise Refused(locked.role)
+
+
+def check_other(locked: Locked) -> None:
+    if locked.own:
+        raise _conflict("OWN_ACCOUNT", "자기 계정은 다른 사람이 바꿔야 합니다.")
+
+
+async def keep_one(locked: Locked) -> None:
+    """전사 관리자나 시스템 관리자가 줄어드는 바꾸기: 종료일 없는 사람이 따로 남아야 함. 종료일이 있는 사람만 남으면 그날 뒤에 고칠 사람이 아무도 없음. 회사가 바꿀 수 없음."""
+    if locked.role in SOLE_HOLDERS and not await locked.conn.fetchval(OTHERS_STAY_SQL, locked.row["role"], locked.row["user_id"]):
+        raise _conflict("LAST_HOLDER", "이용 종료일 없이 남는 사람이 없게 됩니다. 이 역할의 다음 사람을 먼저 정해 주세요.")
