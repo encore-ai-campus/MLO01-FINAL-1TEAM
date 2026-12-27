@@ -32,7 +32,7 @@ from rag_pipeline.storage import OriginalStore, StorageError, StorageNotFoundErr
 from rag_pipeline.take_in import Arrival, take_in
 from rag_shared import logs
 from rag_shared.account_state import is_usable
-from rag_shared.auto_classify import Classified, Company, Term, classify
+from rag_shared.auto_classify import Classified, Company, Term, classify, looks_top_secret
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
 from rag_shared.packs import parse_active_packs_setting
@@ -153,6 +153,8 @@ class Importer:
         text = await read_file(source, self.rules.formats, self.rules.max_bytes)
         earlier = await self._earlier(source.path)
         document = await self._document(earlier.receipt, text) if earlier.receipt else None
+        if looks_top_secret(text.paper):
+            raise CannotImport("극비로 보임. 등급을 정해 직접 올릴 것")
         judged = classify(text.paper, self.rules.company, self.rules.policy)
         held = judged.hold is not None
         needs_review = held or self._always_reviews(text)
@@ -228,7 +230,7 @@ class Importer:
         hold = self.rules.policy.hold_dept
         guess = judged.dept if judged.dept in self.rules.company.active else hold
         return {"title": text.paper.title, "doc_type": judged.doc_type, "source_tier": "1", "knowledge_pack": self.rules.pack, "dept_owner": guess,
-                "allowed_depts": [guess if judged.hold is None else hold], "security_level": judged.security_level}
+                "allowed_depts": [guess if judged.hold is None else hold]}  # 등급을 적지 않으면 부서 하나의 등급 B
 
     def _checked(self, text: str) -> tuple[dict[str, Any], list[str]]:
         """업로드와 같은 머리말 검사."""

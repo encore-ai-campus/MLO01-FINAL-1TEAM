@@ -1,7 +1,7 @@
 """머리말 없이 옮겨 오는 문서의 종류 · 부서 · 등급을 용어 사전으로 정함(04 ERD v2.1 62 · 701줄). 부르는 곳은 이관 명령 하나.
 
-틀렸을 때 넓게 열리지 않는 것이 먼저임: 정하는 등급은 부서 하나에만 열리는 `B` 나 `A` 뿐이고, 조금이라도 애매하면 직원이 없는 부서에
-두고 사람이 정함. 전 직원 공개가 맞는 문서는 사람이 나중에 넓힘.
+틀렸을 때 넓게 열리지 않는 것이 먼저임: 부서 하나에만 열고(그래서 등급은 `B` 하나뿐), 조금이라도 애매하면 직원이 없는 부서에 두고
+사람이 정함. 전 직원 공개가 맞는 문서는 사람이 나중에 넓힘. `A` 는 추론하지 않음(경계 계약 1.2): 극비로 보이는 문서는 분류하지 않고 돌려보냄.
 """
 import re
 import unicodedata
@@ -10,14 +10,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from rag_shared.cleanse import DEFAULT_PII_TYPES, cleanse, mask_pii
-from rag_shared.policy.protection import GRADE_A
 from rag_shared.policy_settings.auto_classify import AutoClassifyPolicy
-from rag_shared.source_check import COMMON_DEPT, security_level
+from rag_shared.source_check import COMMON_DEPT
 from rag_shared.tokenize import dictionary_match_key
 
 HEAVY, LIGHT = 3, 1  # 제목 · 제1조 · 폴더 이름은 세 배(04 ERD v2.1 701줄)
 DOUBT = 3  # 근거가 적으면 신뢰도가 스스로 낮아지게 분모에 더함: 제목 하나만 맞으면 3 / 6. 원문 없음
-TOP_SECRET = "극비"  # A급으로 두는 말(서비스 기획서 v2.0 46줄)
+TOP_SECRET = "극비"  # A급 문서의 말(서비스 기획서 v2.0 46줄). 회사가 고르는 보류 낱말과 달리 끌 수 없음
 _ARTICLE_1 = re.compile(r"제\s*1\s*조(?!\s*의).*?(?=\n#+\s|\n\s*제\s*2\s*조|\Z)", re.S)
 _RULE_TITLE = re.compile(r"(?:규정|규칙|세칙|내규|지침)$")
 _FORM_TITLE = re.compile(r"양식|서식|신청서")
@@ -53,7 +52,6 @@ class Classified:
     doc_type: str
     dept: str | None  # 가장 그럴듯한 부서. 근거가 없으면 None
     confidence: float
-    security_level: str
     hold: str | None = None  # 보류하는 까닭(`review_reason`). 분명하면 None
 
 
@@ -103,7 +101,7 @@ def _hold_reason(paper: Paper, scores: Mapping[str, int], best: Classified, rule
     """보류하는 까닭. 사람이 꼭 보아야 하는 것이 먼저."""
     company, policy = rules
     whole = _Text(f"{paper.title}\n{paper.body}")
-    if best.security_level == GRADE_A or any(whole.has(word) for word in policy.hold_words):
+    if any(whole.has(word) for word in policy.hold_words):
         return "manual_review"
     if any(mask_pii(cleanse(f"{paper.title}\n{paper.body}"), DEFAULT_PII_TYPES)[1].values()):
         return "manual_review"
@@ -113,11 +111,13 @@ def _hold_reason(paper: Paper, scores: Mapping[str, int], best: Classified, rule
     return "low_confidence" if best.confidence < policy.min_confidence or best.dept not in company.active else None
 
 
+def looks_top_secret(paper: Paper) -> bool:
+    return _Text(f"{paper.title}\n{paper.body}").has(TOP_SECRET)
+
+
 def classify(paper: Paper, company: Company, policy: AutoClassifyPolicy) -> Classified:
     scores = _scores(paper, company)
     dept = max(scores, key=lambda code: (scores[code], code), default=None)
     confidence = round(scores[dept] / (sum(scores.values()) + DOUBT), 4) if dept else 0.0
-    is_secret = _Text(f"{paper.title}\n{paper.body}").has(TOP_SECRET)
-    level = GRADE_A if is_secret else security_level({"allowed_depts": [policy.hold_dept]})  # 부서 하나에만 열리는 등급
-    best = Classified(_doc_type(paper), dept, confidence, level)
+    best = Classified(_doc_type(paper), dept, confidence)
     return replace(best, hold=_hold_reason(paper, scores, best, (company, policy)))

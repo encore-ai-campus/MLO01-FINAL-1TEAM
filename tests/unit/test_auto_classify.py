@@ -3,7 +3,7 @@ import random
 
 import pytest
 
-from rag_shared.auto_classify import Company, Paper, Term, classify
+from rag_shared.auto_classify import Company, Paper, Term, classify, looks_top_secret
 from rag_shared.policy_settings import DEFAULTS
 
 NAMES = {"HR": "인사팀", "FIN": "재무팀", "ENG": "개발팀", "SLS": "영업팀", "COMMON": "전사 공통", "OLD": "폐지팀"}
@@ -42,8 +42,7 @@ def test_the_score_of_the_best_department(title, body, folders, dept, confidence
     (judge("배포 코드 리뷰", "연차"), None), (judge("배포 코드 리뷰", "연차 정산"), "sensitive_dept"),       # 1/7 = 0.14, 2/8 = 0.25
     (judge("배포 코드 리뷰", "연차", sensitive_share=1 / 7), "sensitive_dept"),
     (judge("팩스", "", "폐지팀"), "low_confidence"),                                                          # 폐지된 부서
-    *((judge("배포와 코드 리뷰", f"이 글은 {word} 이다"), "manual_review") for word in ("극비", "정리 해고", "기밀", "대외비", "비공개")),
-    (judge("배포와 코드 리뷰", "이 글은 극비 이다", hold_words=()), "manual_review"),                            # 회사가 낱말을 비워도 A급의 말은 남음
+    *((judge("배포와 코드 리뷰", f"이 글은 {word} 이다"), "manual_review") for word in ("정리 해고", "기밀", "대외비", "비공개")),
     (judge("배포와 코드 리뷰", "이 글은 기밀 이다", hold_words=()), None),
     (judge("배포와 코드 리뷰", "문의 010-1234-5678"), "manual_review"), (judge("배포와 코드 리뷰", "| 성명 | 연봉 |\n|---|---|\n| 홍길동 | 52,000,000 |"), "manual_review"),
 ])
@@ -51,14 +50,16 @@ def test_anything_doubtful_is_held(got, hold):
     assert got.hold == hold
 
 
-def test_the_level_is_never_wider_than_one_department():
-    assert judge("배포와 코드 리뷰").security_level == judge("연차").security_level == judge("", "대외비").security_level == "B"
-    assert judge("", "극 비").security_level == "A"
+def test_a_top_secret_paper_is_told_apart():
+    assert looks_top_secret(Paper("", "이 글은 극 비 이다")) and looks_top_secret(Paper("극비 안내", "")) and not looks_top_secret(Paper("대외비", "기밀"))
+
+
+def test_only_a_plain_department_is_published():
     pick = random.Random(7)
-    words = [word for term in TERMS for word in term.words] + ["극비", "전 직원", "공개", "제1조", "\n", "ALL_EMP", "PUBLIC"]
+    words = [word for term in TERMS for word in term.words] + ["대외비", "전 직원", "공개", "제1조", "\n", "ALL_EMP", "PUBLIC"]
     for _ in range(300):
         got = judge(" ".join(pick.choices(words, k=4)), " ".join(pick.choices(words, k=20)), pick.choice(list(NAMES.values())))
-        assert got.security_level in "AB" and (got.hold is not None or (got.security_level == "B" and got.dept in COMPANY.active - {"HR", "FIN", "COMMON"}))
+        assert got.hold is not None or got.dept in COMPANY.active - {"HR", "FIN", "COMMON"}
 
 
 @pytest.mark.parametrize("title, body, kind", [

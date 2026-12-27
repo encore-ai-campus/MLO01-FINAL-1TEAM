@@ -50,4 +50,4 @@ class AutoClassifyPolicy(PolicyModel):
 
 
 DEFAULT_AUTO_CLASSIFY = AutoClassifyPolicy(min_confidence=0.60, sensitive_depts=("HR", "FIN"), sensitive_share=0.20, publish_clear=True,
-                                           hold_dept=COMMON_DEPT, hold_words=("극비", "정리해고", "기밀", "대외비", "비공개"))
+                                           hold_dept=COMMON_DEPT, hold_words=("정리해고", "기밀", "대외비", "비공개"))

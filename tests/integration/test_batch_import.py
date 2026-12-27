@@ -122,22 +122,21 @@ def test_a_clear_document_opens_to_its_department_and_the_rest_waits_out_of_sigh
         b.put("홍길동/연차.md", SENSITIVE)
         b.put("극비.md", "# 인수 안내\n\n이 글은 극비이다.\n")
         got = await b.apply()
-        assert [got[name][0] for name in ("홍길동/배포.md", "홍길동/연차.md", "극비.md")] == ["게시", "보류", "보류"]
-        clear, held, secret = sorted(await b.documents(), key=lambda d: d["title"] == "연차 규정" or 2 * (d["title"] == "인수 안내"))
+        assert [got[name][0] for name in ("홍길동/배포.md", "홍길동/연차.md", "극비.md")] == ["게시", "보류", "못 넣음"]
+        assert got["극비.md"][1] == "극비로 보임. 등급을 정해 직접 올릴 것"
+        clear, held = sorted(await b.documents(), key=lambda d: d["title"] == "연차 규정")
         assert (clear["doc_id"], clear["dept_owner"], clear["security_level"], clear["allowed_depts"], clear["version_status"]) == ("IT-ENG-001", "ENG", "B", ["ENG"], "active")
         assert (clear["classification_method"], clear["is_admin_review_needed"], clear["effective_from"], clear["uploaded_by"]) == ("auto_dict_rule", False, today_kst(), ADMIN_UID)
         assert "confidence_score: 0.6667" in clear["raw_markdown"]
         assert (held["dept_owner"], held["security_level"], held["allowed_depts"], held["version_status"], held["review_reason"]) == ("COMMON", "B", ["COMMON"], "pending_review", "sensitive_dept")
-        assert (secret["security_level"], secret["allowed_depts"], secret["review_reason"]) == ("A", ["COMMON"], "manual_review")
-        # 누가 보는지: 분명한 것은 그 부서, 보류는 시스템 관리자(A급이면 목록의 제목까지만)
+        # 누가 보는지: 분명한 것은 그 부서, 보류는 시스템 관리자
         s = b.c.s
         assert [(await s.call("GET", f"/{clear['doc_id']}", who)).status_code for who in ("eng", "hr", "fin")] == [200, 404, 404]
-        for doc in (held, secret):
-            assert [(await s.call("GET", f"/{doc['doc_id']}", who)).status_code for who in ("eng", "hr", "fin", "admin")] == [404, 404, 404, 200]
+        assert [(await s.call("GET", f"/{held['doc_id']}", who)).status_code for who in ("eng", "hr", "fin", "admin")] == [404, 404, 404, 200]
         assert (await s.call("GET", f"/{held['doc_id']}", "admin")).json()["pending"]["recommended_dept_owner"] == "HR"
         # 감사는 파일마다 한 줄, 올린 사람 이름으로. 경로(사람 이름이 있을 수 있음)는 DB 어디에도 없음
         audits = await b.audits()
-        assert len(audits) == 3 and {actor for actor, _ in audits} == {ADMIN_UID} and {d["via"] for _, d in audits} == {"batch_import"}
+        assert len(audits) == 2 and {actor for actor, _ in audits} == {ADMIN_UID} and {d["via"] for _, d in audits} == {"batch_import"}
         for table in ("document_intake", "pipeline_job_result", "auth_audit_log", "document", "document_version"):
             assert await b.owner.fetchval(f"SELECT count(*) FROM {table} t WHERE t::text LIKE '%홍길동%'") == 0
         assert {r["via"] for r in await b.owner.fetch("SELECT via FROM document_intake")} == {"batch_import"}
@@ -187,6 +186,8 @@ def test_running_it_again(batch):
         assert got["개발/배포.md"][0] == "게시" and got["개발/배포.md"][-1] == "(새 판)" and got["안내.md"] == ["건너뜀", "앞의 판이 검수를 기다림"]
         assert await b.owner.fetchval("SELECT count(*) FROM document") == 2
         assert [r[0] for r in await b.owner.fetch("SELECT doc_version FROM document_version WHERE doc_id = 'IT-ENG-001' ORDER BY 1")] == ["v1.0", "v1.1"]
+        b.put("개발/배포.md", CLEAR + "\n극비로 바뀐 글이다.\n")  # 있는 문서의 새 판도
+        assert (await b.apply())["개발/배포.md"][0] == "못 넣음"
         # 사람이 새 판을 올린 뒤에는 건드리지 않음
         await b.c.publish("사람이 고쳤다.", "IT-ENG-001")
         b.put("개발/배포.md", CLEAR + "\n또 고친 글이다.\n")
