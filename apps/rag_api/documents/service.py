@@ -139,7 +139,7 @@ class Visit:
     today: date  # 현행 판 조건 · 배지가 같은 "오늘"을 씀(요청마다 한 번)
 
     def audit(self, action: str, detail: dict) -> None:
-        audit_later(self.pool, self.trace_id, self.who.ctx.user_id, detail, self.ip, action)
+        audit_later(self.pool, self.trace_id, self.who.ctx.user_id, detail, self.ip, action=action)
 
     def denied(self, doc_id: str, doc_version: str | None, reason: str) -> None:
         via = "direct_view" if doc_version is None else "archive_view"
