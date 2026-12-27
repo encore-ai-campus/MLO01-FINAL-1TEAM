@@ -85,9 +85,7 @@ async def candidates(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
 
 
 async def reports(conn, inbox: Inbox, kind: str) -> list[ReviewTask]:
-    """아직 아무도 끝내지 않은 신고. 신고 검수 목록과 같은 범위. 제목은 질문의 앞부분."""
-    if not inbox.features.may("review_feedback"):
-        return []
+    """아직 아무도 끝내지 않은 신고. 신고 검수 목록과 같은 범위(맡은 부서가 없으면 아무것도 안 나옴). 제목은 질문의 앞부분."""
     waiting = [status for status in get_args(FeedbackState) if inbox.feedback.unhandled(status)]
     where = await review_scope(conn, inbox.features.depts("review_feedback"))
     where += Sql(" AND f.feedback_type <> 'like' AND f.review_status = ANY($?::text[])", (waiting,))

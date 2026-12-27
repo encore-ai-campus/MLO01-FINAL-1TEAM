@@ -118,7 +118,10 @@ def test_the_line_says_what_waits_from_the_oldest(monkeypatch, capsys):
         async with inbox(monkeypatch, capsys) as (owner, _, ask):
             await owner.execute("UPDATE document_intake SET via = 'upload' WHERE intake_id = (SELECT source_intake_id FROM document_version WHERE version_id = $1)", VERSIONS["R-C", "v1.2"])
             await owner.execute("DELETE FROM review_task WHERE target_id = $1", str(VERSIONS["R-SELF", "v1.0"]))  # 할 일 줄이 없는 옛 대기 판
+            odd = json.dumps({"op": "create", "origin": "dept_manager", "values": {"canonical_term": {"꼴": "틀림"}}})
+            await owner.execute("INSERT INTO review_task (task_type, target_type, target_id, payload_json) VALUES ('ontology_candidate', 'concept_request', '손상된 요청', $1::jsonb)", odd)
             tasks = (await ask("admin")).json()["tasks"]
+            assert "손상된 요청" in [task["title"] for task in tasks]  # 꼴이 틀린 후보 하나가 목록 전체를 막지 않음
             times = [datetime.fromisoformat(task["created_at"]) for task in tasks]
             assert times == sorted(times) and all(task["created_at"].endswith("+09:00") for task in tasks)
             one = {(task["kind"], task["doc_id"] or task["task_id"]): task for task in tasks}

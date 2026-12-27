@@ -214,6 +214,7 @@ def test_diff_shows_only_what_changed_around_blank_lines():
     assert pieces("가\n\n나\n", "가\n\n나\n\n다\n") == [("equal", "가\n\n나\n"), ("insert", "\n다\n")]  # 끝에 더한 조항만
     assert pieces("가\n나\n다\n", "가\n \n\n나\n다\n") == [("equal", "가\n"), ("insert", " \n\n"), ("equal", "나\n다\n")]  # 빈 줄만 더함
     assert pieces("가\r\n\r\n나\r\n", "가\r\n\r\n라\r\n") == [("equal", "가\r\n\r\n"), ("delete", "나\r\n"), ("insert", "라\r\n")]
+    assert pieces("가\n\n나\n\n끝", "다\n\n라\n\n끝") == [("delete", "가\n\n나\n"), ("insert", "다\n\n라\n"), ("equal", "\n끝")]  # 사이의 빈 줄이 "같은 줄"로 끼지 않음
     assert pieces("", "") == [] and pieces("", "가\n") == [("insert", "가\n")]
 
 
