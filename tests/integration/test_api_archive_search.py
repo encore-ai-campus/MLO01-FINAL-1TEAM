@@ -359,7 +359,7 @@ def test_archive_search_plans_with_values_on_repeated_runs(test_dsn, archive_doc
                 assert [(hit.doc_id, hit.doc_version) for hit in found] == [("AX-CN-OPEN", "v1.0")]
             async with pool.acquire() as conn:
                 return await conn.fetch("SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE"
-                                        " (statement LIKE '%WITH terms AS MATERIALIZED%' OR statement LIKE '%current_chunkless%')"
+                                        " (statement LIKE '%WITH terms AS MATERIALIZED%' OR statement LIKE '%WITH chunkless AS MATERIALIZED%')"
                                         " AND statement NOT LIKE '%pg_prepared_statements%'")  # 이 조회 자신은 뺌
         finally:
             await pool.close()
