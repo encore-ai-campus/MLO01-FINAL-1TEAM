@@ -153,7 +153,7 @@ def test_pages_put_together_are_the_whole_list(monkeypatch, capsys):
                     assert {task["kind"] for task in whole["tasks"]} <= set((kind or ",".join(SOURCES)).split(","))
                     for size in (1, 2, 3):
                         parts, cursor = [], None
-                        while True:
+                        for _ in range(whole["total"] + 1):  # 커서가 나아가지 않아도 끝남
                             page = (await ask(actor, limit=size, **asked, **({"cursor": cursor} if cursor else {}))).json()
                             assert page["total"] == whole["total"] and len(page["tasks"]) <= size
                             parts += page["tasks"]
