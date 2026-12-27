@@ -10,9 +10,8 @@ from itertools import pairwise
 from typing import NamedTuple
 
 from rag_shared.person_names import TITLES, introduces_a_person, is_clear_name, is_name
+from rag_shared.salary_words import CELL_FIGURE, LABEL_PAY, PAY, THOUSANDS
 
-PAY_WORDS = "급여|연봉|월급|기본급|상여|임금|성과급|인센티브|퇴직금|봉급"  # 글과 표에서 모두 급여인 말(`salary.py`)
-_PAY = re.compile(PAY_WORDS + "|수당|(?:수령|지급)(?:금?액|총액)|총지급|시급(?!성)|일급|주급|(?<!유지)(?<!하자)(?<!개)보수(?!교육|공사)|salary")
 _PERSON = re.compile(r".*성명|성명(?:[/·,]|및).*|사원명(?:(?:[/·,]|및).*)?|성함|(?:임?직원|근로자|종업원|대상자|수급자|수령인|담당자|강사)명"
                      r"|(?:임?직원|사원|근로자|종업원|대상자|수급자|수령인|담당자|강사)이름|사번|사원번호|직원번호")
 _NAME_LABELS = frozenset(("이름", "name"))  # 값이 사람 이름 모양이면 사람
@@ -32,12 +31,6 @@ _NOISE = re.compile(r"\[[^\]]*\]|\([^)]*\)|<[^>]*>|[\s*_`~\\]")  # 가린 자리
 _LINE_MARKS = re.compile(r"^[\s#>*-]+|[\s*]+$")
 _SPLIT = re.compile(r"(?<!\\)\|")
 _NONE = frozenset(("", "-", "없음", "협의", "해당없음", "별도협의"))  # 값이 없다는 칸: 옆의 급여 값이 이어짐
-# 앞의 것(날짜 · 등급 · 작은 수 + 단위)은 금액이 아님. 숫자는 한 번에 지나감(되짚지 않음)
-_FIGURE = re.compile(
-    r"(?P<other>(?:19|20)\d\d(?:\s*년|\s*[-./]\s*\d{1,2}(?:\s*[-./]\s*\d{1,2})?(?![\d,]))|[A-Za-z]-?\d{1,2}(?![\d,.])"
-    r"|(?<!\d)\d{1,3}(?:\.\d+)?\s*(?:[일월%년회차]|호봉|명|개월|시간|등급|급(?!여)))"
-    r"|\d[\d,]*+(?:\.\d++)?(?:\s*+[십백천만억]++)?(?P<won>\s*+원)?")
-_THOUSANDS = re.compile(r"\d,\d{3}(?!\d)")
 _VALUE = re.compile(r"(?:[연월약총금\W]|세전|세후|원|[십백천만억])*+")
 
 
@@ -68,7 +61,7 @@ def _is_persons_pay(table: _Table, before: _Table | None) -> bool:
     near = [line for line in table.above[-_NEAR:] if len(line) <= 2 * _CELL_READ_MAX]
     if _has_pay(table.rows):
         return _names_people(table.rows) or _is_one_persons(table, near, before)
-    return any(_PERSON.fullmatch(cell.label) for row in table.rows for cell in row) and any(re.search(PAY_WORDS, line) for line in near)
+    return any(_PERSON.fullmatch(cell.label) for row in table.rows for cell in row) and any(PAY.search(line) for line in near)
 
 
 # --- 표 나누기 ---------------------------------------------------------------------------------------------------
@@ -103,7 +96,7 @@ def _goes_on(last: _Table, table: _Table) -> bool:
     is_apart = len(table.above) > 1 or any(line.startswith("#") for line in table.above)
     if is_apart or len(last.rows[0]) != len(table.rows[0]):
         return False
-    starts_with_values = any(not m["other"] for cell in table.rows[0] for m in _FIGURE.finditer(cell.text))
+    starts_with_values = any(not m["other"] for cell in table.rows[0] for m in CELL_FIGURE.finditer(cell.text))
     return starts_with_values and not any(_is_pay(cell.label) or _PERSON.fullmatch(cell.label) for row in table.rows for cell in row)
 
 
@@ -125,7 +118,7 @@ def _label(text: str) -> str:
 # --- 급여와 사람이 있는지 -------------------------------------------------------------------------------------------
 def _is_pay(label: str) -> bool:
     label = _PERIOD.sub("", label)
-    if len(label) > _LABEL_MAX or _PAY.search(label) is None:
+    if len(label) > _LABEL_MAX or LABEL_PAY.search(label) is None:
         return False
     return not re.search(r"\d{3}", label)  # `연봉5,200` 은 값
 
@@ -238,9 +231,9 @@ def _amounts(rows: _Rows) -> Iterable[tuple[int, int]]:
 
 def _figures(cell: _Cell, least: int | None) -> Iterable[tuple[int, int]]:
     """금액이 분명한 수와, `least` 자리가 넘는 수."""
-    for m in _FIGURE.finditer(cell.text):
+    for m in CELL_FIGURE.finditer(cell.text):
         digits = 0 if least is None or m["other"] else sum(map(str.isdigit, m[0]))
-        is_money = bool(m["won"] or _THOUSANDS.search(m[0]))
+        is_money = bool(m["won"] or THOUSANDS.search(m[0]))
         if is_money or 0 < (least or 0) <= digits:
             yield cell.start + m.start(), cell.start + m.end()
 
@@ -276,5 +269,5 @@ def _continues(cell: _Cell) -> bool:
         return True
     if len(cell.text) > _CELL_READ_MAX:
         return False
-    rest = _FIGURE.sub("", cell.text)
+    rest = CELL_FIGURE.sub("", cell.text)
     return rest != cell.text and _VALUE.fullmatch(_NOISE.sub("", rest)) is not None

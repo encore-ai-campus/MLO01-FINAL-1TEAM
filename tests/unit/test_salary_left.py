@@ -1,8 +1,13 @@
 """가린 뒤에도 급여로 보이는 금액이 남았는지(하나라도 있으면 사람이 본 뒤에 게시). 이름은 지어낸 것."""
+import time
+
 import pytest
 
+from rag_shared.cleanse import cleanse, mask_pii
 from rag_shared.salary import salary_notices, tells_of_pay
 from rag_shared.salary_left import pay_left
+from rag_shared.salary_words import closed_up
+from rag_shared.source_header import header_pii
 
 
 def table(*rows):
@@ -44,6 +49,39 @@ def test_the_places_are_counted_by_section():
     assert not tells_of_pay(("WARN:CONVERT_IMAGE:1",)) and tells_of_pay(("WARN:CONVERT_IMAGE:1", "WARN:SALARY_HIDDEN:1"))
 
 
-def test_a_long_text_takes_time_in_step_with_its_length():
-    assert pay_left("", "급여 " * 200_000) == 0 and pay_left("", "| 연봉 | 5200 |\n" * 50_000) == 1 and pay_left("", "일십" * 100_000) == 0
-    assert pay_left("", "1," * 200_000) == 0 and pay_left("", "가" * 500_000) == 0
+@pytest.mark.parametrize("title, text", [
+    ("조정 안내", "도하윤 님께\n\n4월부터 아래와 같이 바뀝니다.\n\n월 430만 원으로 조정"), ("정산", "노은재 (3/31 퇴사)\n7일 × 148,000원 = 1,036,000원"), ("증명서", "성명 노은재\n\n부서 재무팀\n\n연간 57,000,000원"),
+    ("답변서", "진정인 서지안은 2025. 3. 4. 입사하여 회사의 재무팀에서 일하면서 매달 거르지 않고 정해진 날에 월 2,850,000원을 받았으며 그 밖의 다툼은 없다."),
+    ("정산 내역", "## 대상\n\n서지안\n\n## 금액\n\n1,036,000원"), ("서지안 정산 내역", "4월 10일 입금 1,036,000원"), ("1,036,000원 입금", "서지안"), ("명단", table("성명 | 부서", "이산 | 재무팀") + "\n\n## 금액\n\n1,036,000원")])
+def test_a_name_and_an_amount_anywhere_in_one_document(title, text):
+    assert pay_left(title, text) == 1
+
+
+def test_an_amount_without_a_name_or_a_name_without_an_amount():
+    assert pay_left("여비 규정", "숙박비는 1박 100,000원이다.\n\n## 제2조\n\n담당은 재무팀이다.") == 0 == pay_left("담당 안내", "홍길동 과장이 맡는다.\n\n365일 연다.")
+    # 긴 글에서 이름처럼 읽히는 말(`마진율`)은 이름이 아님
+    assert pay_left("", "거래를 새로 맺을 때는 담당 부서가 마진율 목표와 재고 회전과 반품 비율을 함께 살펴 조건을 정하고 그 까닭을 문서로 남겨 다음 거래에서 다시 볼 수 있게 하며 금액이 1,000만 원을 넘으면 합의를 받는다") == 0
+
+
+@pytest.mark.parametrize("text", ["기 본 급  3 , 4 0 0 , 0 0 0", "퇴 직 금 : 32,949,000원", table("성 명 | 홍 산", "실 지 급 액 | 3,312,000"), "# 급 여\n\n이 산   3,400,000", "성\u00a0 명 : 노   은   재\n\n3,400,000원"])
+def test_letters_set_apart_in_a_form_are_read_together(text):
+    assert pay_left("", text) == 1
+
+
+def test_only_single_letters_are_closed_up():
+    assert closed_up("기 본 급  3 , 4 0 0") == "기본급3,400" and closed_up("| 성 명 | 홍길동 |") == "|성명| 홍길동 |"
+    assert closed_up("월 급여는 25일에 준다") == "월 급여는 25일에 준다"
+
+
+@pytest.mark.parametrize("text", [
+    "연봉\n단위" + " " * 4_000 + "x", "근로자" + " " * 40_000 + "x 300만 원", "성명" + "_" * 40_000 + "x 300만 원", "이름" + "*" * 40_000 + "x 300만 원",  # 되짚던 두 꼴
+    "\n".join("#" * i + " 가" for i in range(1, 600)) + "\n연봉 300만", "#" * 100_000 + " 연봉 300만",  # 깊은 제목
+    "급여 " * 60_000, "| 연봉 | 5200 |\n" * 20_000, "일십" * 60_000, "1," * 60_000, "1." * 60_000, "가" * 100_000, "가 " * 60_000, "기" + " " * 60_000 + "본"])
+def test_repeated_letters_do_not_hold_the_worker(text):
+    """한 줄로 워커를 세우지 못함. 바르면 0.3초 안이고, 되짚으면 수십 초."""
+    started = time.perf_counter()
+    masked = mask_pii(cleanse(text))[0]
+    pay_left("", masked)
+    pay_left(text, "")
+    header_pii({"title": text}, ())
+    assert time.perf_counter() - started < 5

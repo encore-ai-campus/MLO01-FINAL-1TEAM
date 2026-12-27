@@ -7,22 +7,18 @@ from collections.abc import Iterable
 
 from rag_shared.person_names import is_clear_name, names_a_person
 from rag_shared.salary_left import pay_left
-from rag_shared.salary_table import PAY_WORDS, salary_table_spans
+from rag_shared.salary_table import salary_table_spans
+from rag_shared.salary_words import HONORIFIC, PAY, PAY_WORDS, WON, sentences
 
 SALARY_NOTICES = ("SALARY_HIDDEN", "SALARY_LEFT")
-_SALARY_WORDS = re.compile(PAY_WORDS)
 # `홍길동의 급여` · `홍길동 연봉` · `홍길동(과장)의 2026년 연봉`. 조사가 없는 꼴은 조사나 흔한 뒷말로 끝나면(`인정한 급여` · `채용시 임금`) 이름으로 보지 않음
 _NAMED_PAY = re.compile(rf"(?<![가-힣])([가-힣]{{3,4}}?)(?:\([^)]{{1,10}}\))?(?:의\s*|(?<![은이가인한시상성서용형기])\s+)"
                         rf"(?:(?:19|20)\d\d년도?\s*|[상하]반기\s*|계약\s*|월\s*|기준\s*)*(?:{PAY_WORDS})")
-_HONORIFIC = re.compile(r"[가-힣A-Za-z]\s?(?:씨|님)(?:(?![가-힣])|(?=[의은는이가을를께도와과]))|사번")  # 뒤에 조사는 됨, "씨앗"은 아님
-# 숫자는 금액이 아니어도 이어진 것을 한 번에 지나감(되짚거나 가운데에서 다시 찾지 않음). `원` 까지 맞은 것만 금액
-_AMOUNT = re.compile(r"\d[\d,]*+(?:\.\d++)?(?:\s*+(?:[십백천만억]++\s*+\d[\d,]*+(?:\.\d++)?\s*+)*+[십백천만억]*+\s*+(원))?")  # `1억 2,000만 원` 도 하나
-_SENTENCE_END = re.compile(r"(?<=[.!?])(\s+)")
 
 
 def _has_person(unit: str) -> bool:
     """사람을 가리키는 말: 씨·님·사번, `성명: 이름`, 이름 + 직함, 직함 + 이름, 이름 + 급여. 직함만 있는 급여 기준표(직급별 금액)는 사람이 아님."""
-    if _HONORIFIC.search(unit) is not None or names_a_person(unit):
+    if HONORIFIC.search(unit) is not None or names_a_person(unit):
         return True
     return any(is_clear_name(m[1], m[1]) for m in _NAMED_PAY.finditer(unit))
 
@@ -54,18 +50,17 @@ def _sentence_spans(text: str) -> Iterable[tuple[int, int]]:
     """한 문장(표는 한 행)에 급여 단어·사람을 가리키는 말이 함께 있으면 금액의 위치를 찾음."""
     offset = 0
     for line in text.split("\n"):
-        units = [line] if line.lstrip().startswith("|") else _SENTENCE_END.split(line)
-        yield from _unit_salary_spans(units, offset)
-        offset += sum(map(len, units)) + 1
+        units = [(0, line)] if line.lstrip().startswith("|") else sentences(line)
+        for start, unit in units:
+            yield from _unit_salary_spans(unit, offset + start)
+        offset += len(line) + 1
 
 
-def _unit_salary_spans(units: list[str], offset: int) -> Iterable[tuple[int, int]]:
-    """한 줄을 나눈 조각(짝수 자리가 문장, 홀수 자리가 문장 사이 공백) 중 급여 문장의 금액 위치."""
-    for i, unit in enumerate(units):
-        if i % 2 == 0 and _is_salary_sentence(unit):
-            yield from ((offset + m.start(), offset + m.end()) for m in _AMOUNT.finditer(unit) if m[1])
-        offset += len(unit)
+def _unit_salary_spans(unit: str, offset: int) -> Iterable[tuple[int, int]]:
+    if not _is_salary_sentence(unit):
+        return ()
+    return ((offset + m.start(), offset + m.end()) for m in WON.finditer(unit) if m[1])
 
 
 def _is_salary_sentence(unit: str) -> bool:
-    return _SALARY_WORDS.search(unit) is not None and _has_person(unit)
+    return PAY.search(unit) is not None and _has_person(unit)
