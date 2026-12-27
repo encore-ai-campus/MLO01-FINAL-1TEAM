@@ -3,6 +3,7 @@ set -euo pipefail
 container=$1 database=$2
 psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 -d "$database" "$@"; }
 mig_file="infra/database/migrations/v2.1/20261227_06_doc_align.sql"
+data_file="infra/database/proposals/v2.4/doc-align.data.sql"
 state() {
     psql_fixture -c "SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_check_setting_document_review_cycle(jsonb)'::regprocedure) ORDER BY 1"
     psql_fixture -c "SELECT relname, relowner::regrole, relacl FROM pg_class WHERE oid IN ('public.ontology_concept'::regclass, 'public.knowledge_assertion'::regclass, 'public.review_task'::regclass) ORDER BY 1"
@@ -47,9 +48,10 @@ SELECT pg_temp.expect('rag_app', format('INSERT INTO public.system_setting (sett
 ROLLBACK;
 SQL
 
-# 3. Rows left by older releases: names become numbers, waiting versions and an old quarterly flag get one open task each, and nothing else changes.
+# 3. Rows left by older releases. The migration alone changes none of them: the release tool would refuse it. With the separate file names become numbers, waiting versions and an old quarterly flag get one open task each, and nothing else changes.
 #    Flags follow the open tasks of waiting versions: AL-NONE had lost its flag, AL-DONE had kept one, and the task left on the rejected version of AL-KEEP does not count.
 #    Run twice in the same transaction: the second run adds nothing.
+rows="SELECT md5(string_agg(line, ' ' ORDER BY line)) FROM (SELECT t::text AS line FROM public.review_task t UNION ALL SELECT d::text FROM public.document d UNION ALL SELECT k::text FROM public.knowledge_assertion k) AS r;"
 got=$({
     cat <<'SQL'
 BEGIN;
@@ -69,7 +71,10 @@ INSERT INTO public.knowledge_assertion (relation_type, subject_key, subject_name
     ('AL_PRECEDES', 'AL-NONE', 'a title', 'AL-A', 'marker_title_4b8e', 'AL-NONE', 'rule', 'approved'), ('AL_PRECEDES', 'AL-NONE', 'kept', 'AL-B', 'kept', 'AL-NONE', 'manual', 'approved');
 SET LOCAL ROLE rag_db_migrator;
 SQL
-    cat "$mig_file" "$mig_file"
+    printf 'SELECT %s || (%s);\n' "'kept '" "${rows%;}"
+    cat "$mig_file"
+    printf 'SELECT %s || (%s);\n' "'kept '" "${rows%;}"
+    cat "$data_file" "$data_file"
     cat <<'SQL'
 RESET ROLE;
 SELECT 'task ' || concat_ws(' ', target_id, task_type, target_dept_owner, reason, status) FROM public.review_task WHERE target_id LIKE 'AL-%' OR target_id LIKE '00000000-0000-4000-8000-0000000006a%' ORDER BY target_id;
@@ -77,8 +82,9 @@ SELECT 'flag ' || concat_ws(' ', doc_id, is_admin_review_needed, review_reason, 
 SELECT 'edge ' || concat_ws(' ', subject_name, object_name) FROM public.knowledge_assertion WHERE source_doc_id = 'AL-NONE' ORDER BY source_type;
 ROLLBACK;
 SQL
-} | psql_fixture | grep -E '^(task|flag|edge) ')
-test "$got" = 'task 00000000-0000-4000-8000-0000000006a1 doc_classify HR low_confidence pending
+} | psql_fixture | grep -E '^(kept|task|flag|edge) ')
+test "$(grep -c '^kept ' <<<"$got") $(grep '^kept ' <<<"$got" | sort -u | wc -l | tr -d ' ')" = '2 1'
+test "$(grep -v '^kept ' <<<"$got")" = 'task 00000000-0000-4000-8000-0000000006a1 doc_classify HR low_confidence pending
 task 00000000-0000-4000-8000-0000000006a2 doc_classify HR sensitive_dept pending
 task 00000000-0000-4000-8000-0000000006a3 doc_classify HR manual_review pending
 task 00000000-0000-4000-8000-0000000006a5 doc_classify pending
@@ -123,4 +129,4 @@ test "$(state)" = "$before"
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261227_06 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261227_06 review cycle types and packs, audit guard, term update revoked, names, open tasks, flags, owner gate, idempotent\n'
+printf 'PASS: 20261227_06 review cycle types and packs, audit guard, term update revoked, existing rows kept, names, open tasks and flags by the separate file, owner gate, idempotent\n'
