@@ -4,7 +4,6 @@
 """
 from rag_api.documents.admin.acl import rollback_acl, set_discoverable, update_acl
 from rag_api.documents.admin.access import Access, can_view_rejection
-from rag_api.documents.admin.common import diff_markdown
 from rag_api.documents.admin.markdown import get_version_markdown
 from rag_api.documents.admin.mutations import (
     abandon_document,
@@ -28,7 +27,6 @@ __all__ = [
     "build_document",
     "can_view_rejection",
     "check_reason",
-    "diff_markdown",
     "expire_document",
     "extend_document",
     "get_document",

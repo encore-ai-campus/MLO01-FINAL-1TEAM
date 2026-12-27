@@ -1,5 +1,6 @@
 """문서 관리 API 단위 시험: 상태 판정 · 기한/배지 · 변경점 · 사유 개인정보 · 권한 가드 · 계약 검증."""
 import asyncio
+import time
 import unicodedata
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -25,7 +26,8 @@ from rag_api.contracts.documents_admin import (
     RollbackVersionRequest,
     UnpublishRequest,
 )
-from rag_api.documents.admin import Access, build_document, can_view_rejection, check_reason, diff_markdown
+from rag_api.documents.admin import Access, build_document, can_view_rejection, check_reason
+from rag_api.documents.compare import diff_markdown
 from rag_api.main import create_app
 from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.worker import Claimed, JobError, Worker
@@ -197,6 +199,33 @@ def test_diff_markdown_new_doc_and_updates():
         ("insert", "정산은 20일 이내입니다.\n"),
         ("equal", "끝.\n"),
     ]
+
+
+def pieces(base, target):
+    hunks = diff_markdown(base, target)
+    assert "".join(h.text for h in hunks if h.op != "insert") == base  # 두 글이 한 글자도 빠지지 않음
+    assert "".join(h.text for h in hunks if h.op != "delete") == target
+    assert all(x.op != y.op for x, y in zip(hunks, hunks[1:])) and all(h.text for h in hunks)
+    return [(h.op, h.text) for h in hunks]
+
+
+def test_diff_shows_only_what_changed_around_blank_lines():
+    assert pieces("가\n\n나", "가\n\n나\n\n다") == [("equal", "가\n\n"), ("delete", "나"), ("insert", "나\n\n다")]
+    assert pieces("가\n\n나\n", "가\n\n나\n\n다\n") == [("equal", "가\n\n나\n"), ("insert", "\n다\n")]  # 끝에 더한 조항만
+    assert pieces("가\n나\n다\n", "가\n \n\n나\n다\n") == [("equal", "가\n"), ("insert", " \n\n"), ("equal", "나\n다\n")]  # 빈 줄만 더함
+    assert pieces("가\r\n\r\n나\r\n", "가\r\n\r\n라\r\n") == [("equal", "가\r\n\r\n"), ("delete", "나\r\n"), ("insert", "라\r\n")]
+    assert pieces("", "") == [] and pieces("", "가\n") == [("insert", "가\n")]
+
+
+@pytest.mark.parametrize("line", ["", "| - | - |"])  # 문서의 절반이 빈 줄, 절반이 같은 표 줄
+def test_a_full_rewrite_of_5000_lines_is_compared_within_a_second(line):
+    old = [f"제{i}조 이 조항은 {i % 97} 에 관한 것이다" for i in range(2500)]
+    base, target = f"\n{line}\n".join(old), f"\n{line}\n".join(text + " 개정" for text in old)
+    began = time.process_time()
+    diff_markdown(base, target)
+    assert time.process_time() - began < 1
+    changed_once = [*old[:1200], "제1200조 바꿈", *old[1201:]]
+    assert pieces(base, f"\n{line}\n".join(changed_once))[1:3] == [("delete", old[1200] + "\n"), ("insert", "제1200조 바꿈\n")]
 
 
 # --- 사유 개인정보 · 계약 입력 검증 ---------------------------------------------------------------------------

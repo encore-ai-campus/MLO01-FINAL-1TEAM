@@ -5,11 +5,9 @@ READS_DOCS 대상 SQL 은 모두 `{scope}`(회사 규칙으로 보이는 문서,
 """
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
-from difflib import SequenceMatcher
 from typing import Any
 
 from rag_api.contracts.common import ApiError
-from rag_api.contracts.documents_admin import DiffHunk
 from rag_api.documents.admin.access import VIA_REVIEW, Access, manageable_docs, via_of
 from rag_api.documents.service import HEAD_CHARS
 from rag_shared.current_version import KST
@@ -176,26 +174,6 @@ def _classify_reason(meta: Mapping[str, Any], fallback_reason: str | None) -> st
     if reason in _CLASSIFY_REASONS:
         return reason
     return fallback_reason if fallback_reason in _CLASSIFY_REASONS else None
-
-
-def diff_markdown(base_body: str | None, target_body: str) -> list[DiffHunk]:
-    """줄 단위 변경점 계산(3.3). 현행이 없으면 새 문서이므로 insert 한 덩어리."""
-    if base_body is None:
-        return [DiffHunk(op="insert", text=target_body)]
-    a = base_body.splitlines(keepends=True)
-    b = target_body.splitlines(keepends=True)
-    hunks: list[DiffHunk] = []
-    for tag, i1, i2, j1, j2 in SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes():
-        if tag == "equal":
-            hunks.append(DiffHunk(op="equal", text="".join(a[i1:i2])))
-        elif tag == "delete":
-            hunks.append(DiffHunk(op="delete", text="".join(a[i1:i2])))
-        elif tag == "insert":
-            hunks.append(DiffHunk(op="insert", text="".join(b[j1:j2])))
-        elif tag == "replace":
-            hunks.append(DiffHunk(op="delete", text="".join(a[i1:i2])))
-            hunks.append(DiffHunk(op="insert", text="".join(b[j1:j2])))
-    return hunks
 
 
 def _conflict(reason: str, message: str, **detail: Any) -> ApiError:

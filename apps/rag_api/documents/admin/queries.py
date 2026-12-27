@@ -1,4 +1,5 @@
 """문서 관리 조회 3종(목록 · 상세 · 변경점, documents_admin.md §3)."""
+import asyncio
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
@@ -45,10 +46,10 @@ from rag_api.documents.admin.common import (
     _meta_date,
     _review_version_changed,
     _to_kst,
-    diff_markdown,
     unseen_reason,
 )
 from rag_api.documents.admin.view import build_document
+from rag_api.documents.compare import diff_markdown
 from rag_api.documents.service import HEAD_CHARS, Opened, audit_later, not_found
 from rag_shared import audit
 from rag_shared.current_version import today_kst
@@ -261,7 +262,7 @@ async def get_version_diff(
                 base = cand
 
     base_body = body_of(base["raw_markdown"]) if base is not None else None
-    hunks = diff_markdown(base_body, target_body)
+    hunks = await asyncio.to_thread(diff_markdown, base_body, target_body)
 
     fm_owner = target_meta.get("dept_owner")
     fm_allowed = target_meta.get("allowed_depts")

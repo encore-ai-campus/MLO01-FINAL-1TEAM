@@ -66,6 +66,11 @@ class DocumentResponse(BaseModel):
     trace_id: str
 
 
+class DiffHunk(BaseModel):
+    op: Literal["equal", "delete", "insert"]
+    text: str
+
+
 class AclDeniedDetail(ErrorDetail):
     """원문 403 ACL_DENIED 의 `error`: 공통 필드 + 소관 부서 · 협조전 문구(documents_view.md 4절, 약속서 00 4.2)."""
     dept_owner: str

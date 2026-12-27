@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool
 
 from rag_api.contracts.common import DocTypeOut, PgText
+from rag_api.contracts.documents import DiffHunk
 from rag_api.shared.reasons import normalize_reason
 from rag_shared.errors import ErrorDetail
 from rag_shared.policy_settings.document_permissions import ManageAction
@@ -222,11 +223,6 @@ class DiffFrontmatter(BaseModel):
     security_level: SecurityLevel
     effective_from: date | None
     review_reason: str | None
-
-
-class DiffHunk(BaseModel):
-    op: Literal["equal", "delete", "insert"]
-    text: str
 
 
 class VersionDiffResponse(BaseModel):
