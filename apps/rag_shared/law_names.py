@@ -5,11 +5,14 @@ from collections.abc import Iterable, Mapping
 Reference = tuple[str, str | None]  # (법령 번호, 조문 `제61조의2`). 조문이 없으면 법 전체
 
 _DOTS = str.maketrans(dict.fromkeys("ㆍ・‧․•∙⋅", "·"))
+_GAP = r"[^\S\n]*"  # 줄을 넘지 않음: "관련 법령: 「근로기준법」" 다음 줄의 "제1조(목적)" 은 우리 규정의 조
 _ARTICLE = r"제\s*\d+\s*조(?:\s*의\s*\d+)?"
 _BELOW = r"(?:\s*\([^()\n]*\))?(?:\s*제\s*\d+\s*(?:항|호))*"  # 조문 뒤의 제목 · 항 · 호
 _AND = r"\s*(?:,|·|및|또는|과|와)\s*"
-_LISTED = re.compile(rf"[」』》〉]?(?:\s*\([^()\n]*\))?\s*({_ARTICLE}{_BELOW}(?:{_AND}{_ARTICLE}{_BELOW})*)(\s*(?:부터|내지|~|∼|～|-|–))?")
+_LISTED = re.compile(rf"[」』》〉]?(?:{_GAP}\([^()\n]*\))?{_GAP}({_ARTICLE}{_BELOW}(?:{_AND}{_ARTICLE}{_BELOW})*)(\s*(?:부터|내지|~|∼|～|-|–))?")
 _NUMBER = re.compile(r"제\s*(\d+)\s*조(?:\s*의\s*(\d+))?")
+_SAME_LAW = re.compile(r"(?<![가-힣A-Za-z0-9])(?:같은\s*법(?![인원칙정])|동\s*법(?![인원칙정])|법\s*제\s*\d+\s*조)")  # 앞에 적은 어느 법인지는 맞히지 않음
+_OTHER_WORD = re.compile(r"인|정|무|률\s*사무소")  # "특허 법인" 처럼 다른 말의 앞부분
 
 
 def _key(name: str) -> str:
@@ -34,11 +37,21 @@ class LawNames:
         self._pattern = re.compile(rf"(?<![가-힣A-Za-z0-9])(?:{names})(?!\s*시행(?:령|규칙|법))") if names else None
 
     def references(self, body: str) -> set[Reference]:
-        """본문이 가리키는 (법령, 조문). 범위(`제60조부터 제62조까지`)는 법 전체로 봄: 적게 알리는 것보다 많이 알리는 쪽.
-        shortcut: "같은 법" · "동법" 은 잇지 않음, 그렇게 쓰는 회사 문서가 나오면 바로 앞의 법으로 이음."""
+        """본문이 가리키는 (법령, 조문). 많이 알리는 쪽으로: 범위(`제60조부터 제62조까지`)는 법 전체, 본문에 "같은 법" · "동법" · "법 제N조" 가 있으면
+        적은 조문이 다가 아니므로 모든 법에 법 전체를 더함."""
         body, found = body.translate(_DOTS), set()
         for name in self._pattern.finditer(body) if self._pattern else ():
-            number, listed = self._numbers[_key(name[0])], _LISTED.match(body, name.end())
-            articles = [f"제{int(n)}조" + (f"의{int(sub)}" if sub else "") for n, sub in _NUMBER.findall(listed[1])] if listed and not listed[2] else [None]
-            found.update((number, article) for article in articles)
-        return found
+            if not _is_other_word(name, body):
+                found |= self._cited(name, body)
+        return found | {(number, None) for number, _ in found} if _SAME_LAW.search(body) else found
+
+    def _cited(self, name: re.Match, body: str) -> set[Reference]:
+        number, listed = self._numbers[_key(name[0])], _LISTED.match(body, name.end())
+        if listed is None or listed[2]:
+            return {(number, None)}
+        return {(number, f"제{int(n)}조" + (f"의{int(sub)}" if sub else "")) for n, sub in _NUMBER.findall(listed[1])}
+
+
+def _is_other_word(name: re.Match, body: str) -> bool:
+    """빈칸을 무시해 "특허 법인" 의 "특허 법" 이 법이 된 것. "개인정보 보호 법령" 처럼 뜻이 그 법인 것은 둠."""
+    return re.search(r"\s법$", name[0]) is not None and _OTHER_WORD.match(body, name.end()) is not None
