@@ -133,6 +133,9 @@ def test_eval_cli_uses_configured_policy_and_separate_provider_result(provider, 
         write_policy(policy, provider, origin_by_provider[provider], "qa" if scenario == "wrong-scope" else "evaluation")
 
     class Pool:
+        async def fetch(self, sql):
+            return []  # 법령 번호
+
         @asynccontextmanager
         async def acquire(self):
             yield None

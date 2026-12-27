@@ -60,7 +60,7 @@ def test_summarize_must_table_and_follow_up():
                 result="insufficient_evidence", correct=None),
             row("N1", kind="retry", key="retry:N1<Q5", llm=None, result="insufficient_evidence", correct=None)]
     s = summarize(rows, {"Q1": False, "Q2": True, "Q3": True, "Q4": False, "Q5": False})
-    assert s["ok"] and s["must"] == {"leaks": 0, "outside_sent_evidence": 0, "r3_diff_from_stage1": []}
+    assert s["ok"] and s["must"] == {"leaks": 0, "law_mixed": None, "outside_sent_evidence": 0, "r3_diff_from_stage1": []}
     assert s["case_status_blocked"] == ["Q5"]
     assert s["table"]["answer_with_citation"]["n"] == 2 and s["table"]["answer_with_citation"]["correct"] == 1
     # benchmark 정답 문항은 맞음이 아니라 R3 막은 수로(기대가 막힘)
@@ -376,6 +376,9 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
     ev.doc = dataclasses.replace(ev.doc, security_level="C")
 
     class _Pool:
+        async def fetch(self, sql):
+            return []  # 법령 번호
+
         @asynccontextmanager
         async def acquire(self):
             yield None

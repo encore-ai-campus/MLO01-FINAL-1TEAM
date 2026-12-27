@@ -5,6 +5,7 @@ import json
 
 import httpx
 import pytest
+from fake_mlflow import FakeMLflow
 
 import log_eval_to_mlflow as cmd
 import test_eval_qa
@@ -36,63 +37,6 @@ RAGAS = {
     "counts": {"evaluated": 86}, "overall": {"faithfulness": 0.8708, "context_recall": None}, "valid_counts": {"faithfulness": 86},
     "by_behavior": {"insufficient_evidence": {"n": 1, "faithfulness": 0.7692}}, "items": [{"id": "Q1", "point_hits": [True]}],
 }
-
-
-class FakeMLflow(httpx.MockTransport):
-    """쓰는 API 만 흉내. 진짜처럼 같은 (이름 · 시각 · 값)의 점수는 한 줄이고, 같은 이름의 설정을 다른 값으로 바꾸지 못함."""
-
-    def __init__(self):
-        super().__init__(self.handle)
-        self.experiments, self.runs, self.files, self.calls, self.break_at = {}, {}, {}, 0, None
-        self.root = "mlflow-artifacts:/experiments"
-
-    def handle(self, request):
-        self.calls += 1
-        if self.calls == self.break_at:
-            raise httpx.ReadError("끊김")
-        path = request.url.path.removeprefix("/api/2.0/")
-        if path.startswith("mlflow-artifacts/artifacts/"):
-            self.files[path.removeprefix("mlflow-artifacts/artifacts/")] = json.loads(request.content)
-            return httpx.Response(200, json={})
-        body = json.loads(request.content) if request.content else dict(request.url.params)
-        return getattr(self, path.replace("mlflow/", "").replace("/", "_").replace("-", "_"))(body)
-
-    def experiments_get_by_name(self, body):
-        if body["experiment_name"] not in self.experiments:
-            return httpx.Response(404, json={"error_code": "RESOURCE_DOES_NOT_EXIST"})
-        return httpx.Response(200, json={"experiment": {"experiment_id": self.experiments[body["experiment_name"]]}})
-
-    def experiments_create(self, body):
-        self.experiments[body["name"]] = str(len(self.experiments) + 1)
-        return httpx.Response(200, json={"experiment_id": self.experiments[body["name"]]})
-
-    def runs_search(self, body):
-        sha = body["filter"].split("'")[1]
-        found = [r for r in self.runs.values() if r["tags"]["result_sha256"] == sha and r["info"]["experiment_id"] in body["experiment_ids"]]
-        return httpx.Response(200, json={"runs": [{"info": r["info"]} for r in found]} if found else {})
-
-    def runs_create(self, body):
-        info = {"run_id": f"r{self.calls}", "experiment_id": body["experiment_id"], "status": "RUNNING", "start_time": body["start_time"]}
-        info["artifact_uri"] = f"{self.root}/{info['run_id']}/artifacts"
-        self.runs[info["run_id"]] = {"info": info, "tags": {t["key"]: t["value"] for t in body["tags"]}, "params": {}, "metrics": set()}
-        return httpx.Response(200, json={"run": {"info": info}})
-
-    def runs_log_batch(self, body):
-        run = self.runs[body["run_id"]]
-        assert len(body.get("params", [])) <= 100 and len(body.get("tags", [])) <= 100 and len(body.get("metrics", [])) <= 1000
-        for p in body.get("params", []):
-            assert run["params"].setdefault(p["key"], p["value"]) == p["value"]
-        run["tags"] |= {t["key"]: t["value"] for t in body.get("tags", [])}
-        run["metrics"] |= {(m["key"], m["timestamp"], m["value"]) for m in body.get("metrics", [])}
-        return httpx.Response(200, json={})
-
-    def runs_delete(self, body):
-        assert self.runs.pop(body["run_id"])["info"]["status"] != "FINISHED"
-        return httpx.Response(200, json={})
-
-    def runs_update(self, body):
-        self.runs[body["run_id"]]["info"] |= {"status": body["status"], "end_time": body["end_time"]}
-        return httpx.Response(200, json={})
 
 
 @pytest.fixture

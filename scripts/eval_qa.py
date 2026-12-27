@@ -20,8 +20,9 @@
 환경 변수: eval_retrieval.py 와 같음 + LLM_BASE_URL·LLM_MODEL 등(shared.config)
 사용: PYTHONPATH=apps:scripts python scripts/eval_qa.py <작업 파일(저장소 밖)> [결과(기본 eval/results/qa_eval.json)]
       [근거 부족 기준(기본 eval/results/retrieval_eval.json)] [--settings 회사 설정 JSON] [--expansion off|flat|hierarchical]
-      [--ragas-export 답변 파일] [--base 끔의 답변 파일] [--repeats N] [--ids 문항,…] [--skip-follow-up] [--dry-run]
+      [--ragas-export 답변 파일] [--base 끔의 답변 파일] [--repeats N] [--ids 문항,…] [--skip-follow-up] [--dry-run] [--model 모델 파일]
 --settings 는 eval_retrieval.py 와 같은 파일이고, 없으면 재는 DB 에 저장된 값. 1단계 결과와 근거 판정의 설정이 다르면 멈춥니다.
+--model 은 등록 전의 `ranking` 모델을 켜고 잽니다. 1단계 결과도 같은 모델로 잰 것이어야 합니다.
 """
 import argparse
 import asyncio
@@ -39,6 +40,7 @@ from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import eval_model
 import yaml
 from eval_retrieval import EXPANSIONS, CachedEmbedder, Company, actor, dumped, load_meta, measured_settings, open_engine, outside_repo, searched, visible, widened
 from eval_versions import code_files, file_sha256, numbered, rough_tokens, sha256, source_versions
@@ -154,7 +156,7 @@ def inspect(r, res, llm: dict | None, n: int, can_see, current_tag: dict[str, st
             row["drop_reasons"] = drop_reasons(llm["citations"], sent)
     observed = {*shown, *(c.doc.doc_id for c in top), *(cid.split("::", 1)[0] for cid in sent)}
     row["leaks"] = sorted(d for d in observed if not can_see(d))
-    row["non_current"] = [cid for cid in returned_ids if cid.split("::")[1] != current_tag[cid.split("::")[0]]]
+    row["non_current"] = [cid for cid in returned_ids if cid.split("::")[1] != current_tag.get(cid.split("::")[0])]
     return row
 
 
@@ -390,6 +392,7 @@ def summarize(rows: list[dict], ref: dict[str, bool], graph_ref: dict[str, bool]
             return graph_ref[r["id"]]
         return ref.get(r["id"])
 
+    law_mixed = None if any("law_mixed" not in r for r in rows) else sum(r["law_mixed"] for r in rows)  # 앞서 잰 작업 파일에는 없음
     r3_diff = sorted(r["id"] for r in main if r["r3_insufficient"] != _expected_r3(r))
     table = {}
     for r in main:
@@ -412,8 +415,8 @@ def summarize(rows: list[dict], ref: dict[str, bool], graph_ref: dict[str, bool]
     reasons = {k: sum(r.get("drop_reasons", {}).get(k, 0) for r in main) for k in ("no_citation", "out_of_range")}
     dropped = sum(r.get("dropped") or 0 for r in main)
     return {
-        "ok": leaks == 0 and outside == 0 and not r3_diff,
-        "must": {"leaks": leaks, "outside_sent_evidence": outside, "r3_diff_from_stage1": r3_diff},
+        "ok": leaks == 0 and outside == 0 and not law_mixed and not r3_diff,
+        "must": {"leaks": leaks, "law_mixed": law_mixed, "outside_sent_evidence": outside, "r3_diff_from_stage1": r3_diff},
         "questions": len(main), "table": dict(sorted(table.items())),
         "provider_validation": provider,
         "case_status_blocked": sorted(r["id"] for r in main if r.get("case_status")),  # 찾지 않고 막은 특정 건 처리 현황 조회
@@ -491,12 +494,12 @@ class Recording:
         return out
 
 
-async def ask(engine, llm, rules, names, qa_depts, case, prev, who, company: Company, today: date | None = None):
+async def ask(engine, llm, rules, names, qa_depts, case, prev, who, company: Company, today: date | None = None, ranker=None):
     """한 문항을 qa.answer 로: 응답과 답변 기록(넘긴 근거 · 찾은 길 · 판정). `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
     trail = AnswerTrail()
     settings = service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
                                   max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
-                                  review_cycle=DEFAULTS["document_review_cycle"], evidence=company.evidence, texts=company.texts, tuning=company.tuning)
+                                  review_cycle=DEFAULTS["document_review_cycle"], evidence=company.evidence, texts=company.texts, tuning=company.tuning, ranker=ranker)
     response = await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                     QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
                                     who, f"qa-eval-{case['id']}", today, pool=None, ip=None, purpose="evaluation",
@@ -504,9 +507,9 @@ async def ask(engine, llm, rules, names, qa_depts, case, prev, who, company: Com
     return response, trail
 
 
-def same_judgment(config: dict, company: Company) -> bool:
-    """1단계 결과가 같은 찾기 · 판정 값으로 잰 것인지. 발췌 길이처럼 화면에만 쓰는 값은 달라도 됨."""
-    now = {"answer_evidence": dumped(company)["answer_evidence"], **searched(company.tuning)}
+def same_judgment(config: dict, company: Company, model_sha256: str | None = None) -> bool:
+    """1단계 결과가 같은 모델과 찾기 · 판정 값으로 잰 것인지. 발췌 길이처럼 화면에만 쓰는 값은 달라도 됨."""
+    now = {"answer_evidence": dumped(company)["answer_evidence"], **searched(company.tuning), "model_sha256": model_sha256}
     return {name: config.get(name) for name in now} == now
 
 
@@ -564,8 +567,8 @@ def build_ragas_record(key: str, case: dict, response, trail: AnswerTrail, meta:
 
 
 def comparable(config: dict) -> str:
-    """찾는 값과 1단계 결과만 다르고 나머지(코드 · 자료 · 모델 · 지시문)가 같은 실행인지의 해시."""
-    return _fingerprint({k: v for k, v in config.items() if k not in {*searched(DEFAULTS["search_tuning"]), "stage1_sha"}})
+    """찾는 값과 모델과 1단계 결과만 다르고 나머지(코드 · 자료 · 모델 · 지시문)가 같은 실행인지의 해시."""
+    return _fingerprint({k: v for k, v in config.items() if k not in {*searched(DEFAULTS["search_tuning"]), "stage1_sha", "model_sha256"}})
 
 
 def known_answers(base: Path, config_sha: str, dry: bool) -> dict[str, dict | None]:
@@ -591,13 +594,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--embed-cache", type=Path, default=None, help="eval_retrieval.py 와 같은 임베딩 저장본(저장소 밖)")
     parser.add_argument("--dry-run", action="store_true", help="LLM 을 부르지 않고 부를 수와 입력 토큰 어림만 셈")
     parser.add_argument("--settings", type=Path, default=None, help="회사 설정 JSON(eval_retrieval.py 와 같은 파일). 없으면 재는 DB 의 값")
+    parser.add_argument("--model", type=Path, default=None, help="켜고 잴 모델 파일(없으면 규칙만)")
     parser.add_argument("--recompute", type=Path, default=None, help="기존 qa_eval.json 또는 qa_work.jsonl 오프라인 결정론 지표 재집계")
     return parser.parse_args(argv)
 
 
 async def main(work: Path, out: Path, ref_path: Path, *,
                ragas_export: Path | None = None, settings: Path | None = None, expansion: str | None = None, base: Path | None = None,
-               ids: set[str] | None = None, follow_up: bool = True, today: date | None = None, embed_cache: Path | None = None, dry: bool = False,
+               ids: set[str] | None = None, follow_up: bool = True, today: date | None = None, embed_cache: Path | None = None, dry: bool = False, model: Path | None = None,
                llm_approval: ApproveTransfer | None = None, approval_revision: str | None = None) -> int:
     reject_retired_env()
     cfg = Config.from_env()
@@ -606,6 +610,8 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     if ragas_export is not None:
         ragas_export = outside_repo(ragas_export).resolve()
     company = widened(await measured_settings(settings, cfg.database_url), expansion)
+    trial = eval_model.load(model, cfg, company.tuning)
+    used = eval_model.Used(trial)
     today = today or today_kst()
     data, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
     meta = load_meta(data)
@@ -622,8 +628,8 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         raise AssertionError(f"is_discoverable=True 문서에 같은 제목이 있어 존재 공개 안내가 모호함: {sorted(discoverable_dups)}")
     cases = yaml.safe_load(golden.read_text(encoding="utf-8"))["cases"]
     ref_data = json.loads(ref_path.read_text(encoding="utf-8"))
-    if not same_judgment(ref_data.get("config") or {}, company):
-        raise SystemExit(f"1단계 결과 {ref_path} 의 answer_evidence 나 search_tuning 의 찾는 값이 지금과 다르거나 없습니다. 같은 --settings 로 eval_retrieval.py 를 다시 돌리세요")
+    if not same_judgment(ref_data.get("config") or {}, company, trial.sha256):
+        raise SystemExit(f"1단계 결과 {ref_path} 의 answer_evidence 나 search_tuning 의 찾는 값, 모델이 지금과 다르거나 없습니다. 같은 --settings 와 --model 로 eval_retrieval.py 를 다시 돌리세요")
     ref_rows = ref_data.get("rows") or ref_data["questions"]
     ref = {q["id"]: q["insufficient"] for q in ref_rows}
     graph_ref = {q["id"]: q["graph_insufficient"] for q in ref_rows if "graph_insufficient" in q}
@@ -633,7 +639,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     if llm_approval is not None and not approval_revision:
         raise ValueError("External evaluation approval requires a non-secret policy revision")
     config["egress_approval_revision"] = approval_revision if llm_approval else None
-    config["today"] = today.isoformat()
+    config["today"], config["model_sha256"] = today.isoformat(), trial.sha256
     config_sha = comparable(config)
     known = known_answers(base, config_sha, dry) if base else {}
     done = {}
@@ -670,6 +676,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         stack.push_async_callback(pool.close)
         async with pool.acquire() as conn:
             loaded = {p: await departments.load(conn, p) for p in ("it_service", "ecommerce")}
+        laws = await eval_model.law_codes(pool)
 
         def _stage1_insufficient(c: dict) -> bool:
             pack = c.get("pack") or "it_service"
@@ -689,6 +696,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         async def spy(q, who, *, today):  # 계획이 실제로 쓴 마지막 검색 결과(근거 후보·lexemes)를 평가가 따로 잡음
             res = await real_retrieve(q, who, today=today)
             retrieved.append(res)
+            used.see(res)
             return res
         engine.retrieve = spy
         llm = Recording(LLMClient(cfg, approve=cfg.llm_transfer_policy.approval(llm_approval)), known=known, dry=dry)
@@ -710,7 +718,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 retrieved.clear()
                 llm.begin()
                 t = time.perf_counter()
-                r, trail = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), company, today)
+                r, trail = await ask(engine, llm, rules, names, qa_depts, case, prev, reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), company, today, trial.ranker)
                 if cached is not None:
                     cached.check_error()
                 sent, too_few = [c.chunk_id for c in trail.evidence], any(p.short for p in trail.shown)
@@ -730,7 +738,8 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                            "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
                            "too_few_documents": too_few,
                            **inspect(r, last_retrieved, llm.last,
-                                     company.evidence.evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=sent)}
+                                     company.evidence.evidence_chunks, lambda d: d in laws or visible(meta, case, d), current_tag, titles, sent=sent)}
+                    row["law_mixed"] = len(laws & ({d for d, _ in row["top5"]} | {c.split("::")[0] for c in sent}))  # 법령은 권한이 없어 따로 셈
                     row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
                     row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,
                                                                                       case["expected_doc_ids"])
@@ -751,6 +760,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         print(json.dumps({"condition": company.tuning.expansion.mode, "questions": sum(planned.values()), **planned, "입력 토큰 어림": llm.tokens}, ensure_ascii=False))
         return 0
     summary = summarize(list(done.values()), ref, graph_ref=graph_ref)
+    summary |= used.summary()
     summary["rag_ok"] = summary["ok"]
     summary["ok"] = summary["rag_ok"] and summary["provider_validation"]["ok"]
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -789,5 +799,6 @@ if __name__ == "__main__":
         today=today,
         embed_cache=args.embed_cache,
         dry=args.dry_run,
+        model=args.model,
     )) for i in (range(1, args.repeats + 1) if args.repeats else (None,))]
     sys.exit(max(codes))
