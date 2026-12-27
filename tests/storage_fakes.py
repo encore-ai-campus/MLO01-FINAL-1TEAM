@@ -57,7 +57,7 @@ class MemoryStorage(Storage):
     def close(self) -> None:
         self.closed = True
 
-    def put(self, key, body, sha256, *, media_type, tag=None, notes=None, create_once=False, lock_until=None):
+    def put(self, key, body, sha256, *, media_type, tag=None, notes=None, create_once=False, lock_until=None, keep=None):
         self._raise("put")
         data = body.read_bytes() if isinstance(body, Path) else body
         if hashlib.sha256(data).hexdigest() != sha256:
@@ -67,9 +67,15 @@ class MemoryStorage(Storage):
         with self._one:
             if create_once and self.held.get(key):
                 return None
+            if keep:
+                if not any(h.stored.version_id == keep.version_id for h in self.held.get(key, ())):
+                    stored = StoredVersion(key, keep.version_id, len(data), keep.modified, tag, dict(notes or {}), sha256, media_type=media_type)
+                    self.held.setdefault(key, []).append(_Held(stored, data))
+                    self.held[key].sort(key=lambda h: h.stored.modified)
+                return keep.version_id
             self._clock += timedelta(seconds=1)
             version_id = uuid.uuid4().hex if "versions" in self.features else "null"
-            stored = StoredVersion(key, version_id, len(data), self._clock, tag, dict(notes or {}), sha256, lock_until)
+            stored = StoredVersion(key, version_id, len(data), self._clock, tag, dict(notes or {}), sha256, lock_until, media_type)
             kept = self.held.setdefault(key, []) if "versions" in self.features else self.held.__setitem__(key, []) or self.held[key]
             kept.append(_Held(stored, data))
         return version_id

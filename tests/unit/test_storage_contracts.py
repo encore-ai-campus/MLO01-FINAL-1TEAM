@@ -366,9 +366,11 @@ def test_original_store_has_version_and_error_categories(backend):
         ("request", StorageRequestError),
         ("transient", StorageTransientError),
     ):
+        store.storage.__dict__.get("fail", {}).clear()
+        there = store.put_version("DOC-HAS", UploadReservation(f"in-{kind}", "actor-1"), b"v2", _sha(b"v2"))
         _inject_has_version_error(backend, store, kind)
         with pytest.raises(exc_type) as caught:
-            store.has_version("DOC-HAS", "any-ver")
+            store.has_version("DOC-HAS", there.version_id)
         assert caught.value.kind == kind
 
 
@@ -685,6 +687,7 @@ def test_s3_original_has_version_uses_pinned_head_object_and_maps_404_and_errors
             http_status_code=404,
             expected_params={"Bucket": "raw", "Key": "IT-FIN-010.md", "VersionId": "ver-missing"},
         )
+        stub.add_response("list_object_versions", {}, {"Bucket": "raw", "Prefix": "IT-FIN-010.md"})  # 이관한 판인지 봄
         assert store.has_version("IT-FIN-010", "ver-missing") is False
         stub.add_client_error(
             "head_object",
