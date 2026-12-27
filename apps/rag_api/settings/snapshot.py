@@ -26,6 +26,7 @@ from rag_shared.policy_settings.feature_permissions import FeaturePermissions
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.law_sync import LawSyncPolicy
+from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.pack_gate import PackGate
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
@@ -102,6 +103,7 @@ class AppSettingsSnapshot:
     search_tuning: SearchTuning = DEFAULTS["search_tuning"]
     pack_gate: PackGate = DEFAULTS["pack_gate"]  # 목록 · 저장만. 전환은 그 트랜잭션에서 DB 를 바로 읽음(packs.py)
     anomaly_rules: AnomalyRules = DEFAULTS["anomaly_rules"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 정리 함수와 스트리밍
+    offboarding_purge: OffboardingPurge = DEFAULTS["offboarding_purge"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 작업
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

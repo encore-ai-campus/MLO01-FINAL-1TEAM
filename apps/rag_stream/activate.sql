@@ -6,7 +6,7 @@
 -- 표에 칸이 새로 생기면 시험이 실패함: 발행에 더하거나 아래 "보내지 않음"에 적음.
 -- 보내지 않음(제목 · 본문 · 질문 · 답변 · 의견 · 메모 · 오류 글 · 주소 · 사람 · 부서):
 --   auth_audit_log: target_user_id
---   document_intake: object_uri, object_version_id, uploaded_by, warnings
+--   document_intake: object_uri, object_version_id, uploaded_by, warnings, original_purged_at
 --   pipeline_job_result: error_message
 --   document_version: uploaded_by, snapshot_uri, raw_markdown, chunk_archive_uri, chunk_archive_version_id, source_org, source_url, convert_warnings
 --   data_sync_log: raw_uri, executed_by

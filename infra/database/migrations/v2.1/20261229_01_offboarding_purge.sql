@@ -1,0 +1,111 @@
+-- Removing the e-mail address and the employee number of people who left from the documents (job purge_offboarded of PIPE).
+-- 1. CHECK for the setting key offboarding_purge, with the same judgement as rag_shared/policy_settings/offboarding_purge.py;
+--    test_system_setting_checks.py compares both on generated values. The CHECK is chk_system_setting_offboarding_purge. Do not take it
+--    for the table below: the setting says who is removed and when, the table says how far the removal got.
+-- 2. Table offboarding_purge, one row per account whose data is removed. The audit row that says the account was closed leaves the
+--    database with its quarter, so this table is what later nights read. It holds no e-mail address, employee number or login name:
+--    the job reads them from user_account each time. Only rag_pipeline reads and writes it, and nobody deletes a row.
+-- 3. document_intake.original_purged_at: the original file of this intake was removed from the store. rag_pipeline may change this
+--    column and no other: the intake stays a ledger.
+-- 4. fn_redact_offboarded_section(): the two functions of 20261202_01 and 20261208_00 rewrite the document and the text of a chunk but
+--    not the heading path of a chunk, which repeats the headings of the document. Like them it works on a version already marked removed.
+-- rag_pipeline must be able to read login_id, email and employee_no of user_account (17th reply, line 60), and must not be able to read
+-- password_hash. Only an administrator can be sure to give that right: releases/rag-v2.4.26.prepare.sql.
+-- Release order: the prepare file, this increment, then every worker of PIPE, then the nightly job. A worker of an older release skips
+-- the next upload of a document whose original was removed.
+-- Undo: proposals/v2.4/offboarding-purge.rollback.sql. What was removed from documents and from the store does not come back.
+-- If a stored offboarding_purge row already fails the check the migration stops and names the key (never the value). Safe to run twice.
+
+DO $offboarding_contract$
+BEGIN
+    IF EXISTS (
+        SELECT FROM pg_catalog.pg_class
+        WHERE oid IN ('public.system_setting'::regclass, 'public.document_intake'::regclass, 'public.chunk'::regclass,
+                      'public.chunk_history'::regclass, to_regclass('public.offboarding_purge'))
+          AND relowner <> current_user::regrole
+    ) THEN
+        RAISE EXCEPTION 'The offboarding purge requires system_setting, document_intake, chunk and chunk_history to be owned by the migration role';
+    END IF;
+    IF NOT (has_column_privilege('rag_pipeline', 'public.user_account', 'login_id', 'SELECT')
+            AND has_column_privilege('rag_pipeline', 'public.user_account', 'email', 'SELECT')
+            AND has_column_privilege('rag_pipeline', 'public.user_account', 'employee_no', 'SELECT')) THEN
+        RAISE EXCEPTION 'rag_pipeline must read login_id, email and employee_no of public.user_account (release prepare file)';
+    END IF;
+    IF has_column_privilege('rag_pipeline', 'public.user_account', 'password_hash', 'SELECT') THEN
+        RAISE EXCEPTION 'rag_pipeline must not read public.user_account.password_hash';
+    END IF;
+END;
+$offboarding_contract$;
+
+CREATE OR REPLACE FUNCTION public.fn_check_setting_offboarding_purge(p_value JSONB)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    keys CONSTANT TEXT[] := ARRAY['enabled', 'reasons', 'wait_days'];
+BEGIN
+    IF NOT coalesce(
+        public.fn_setting_is_object(p_value, keys, keys)
+        AND jsonb_typeof(p_value -> 'enabled') = 'boolean'
+        AND public.fn_setting_is_int(p_value -> 'wait_days', 0, 365)
+        AND public.fn_setting_is_list(p_value -> 'reasons', NULL, 1),
+        false) THEN
+        RETURN false;
+    END IF;
+    RETURN NOT EXISTS (SELECT FROM jsonb_array_elements(p_value -> 'reasons') AS e(item) WHERE NOT public.fn_setting_is_trimmed(e.item, 100));
+END;
+$$;
+REVOKE ALL ON FUNCTION public.fn_check_setting_offboarding_purge(JSONB) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.fn_check_setting_offboarding_purge(JSONB) TO rag_app;
+
+ALTER TABLE public.system_setting
+    DROP CONSTRAINT IF EXISTS chk_system_setting_offboarding_purge,
+    ADD CONSTRAINT chk_system_setting_offboarding_purge CHECK (
+        setting_key <> 'offboarding_purge' OR coalesce(public.fn_check_setting_offboarding_purge(setting_value), false)) NOT VALID;
+DO $setting_validate$
+BEGIN
+    ALTER TABLE public.system_setting VALIDATE CONSTRAINT chk_system_setting_offboarding_purge;
+EXCEPTION WHEN check_violation THEN
+    RAISE EXCEPTION 'system_setting values fail the new checks for: offboarding_purge. Fix that row through the policy API or by hand, then re-run';
+END;
+$setting_validate$;
+
+CREATE TABLE IF NOT EXISTS public.offboarding_purge (
+    user_id         UUID PRIMARY KEY REFERENCES public.user_account (user_id) ON DELETE CASCADE,
+    deactivated_at  TIMESTAMPTZ NOT NULL,           -- time of the audit row that closed the account
+    first_done_at   TIMESTAMPTZ,                    -- first time every place was read again and held none of the values
+    scanned_through TIMESTAMPTZ,                    -- versions and intakes created up to here were looked at
+    state           VARCHAR(16) NOT NULL DEFAULT 'open' CONSTRAINT chk_offboarding_purge_row_state CHECK (state IN ('open', 'done', 'reactivated')),
+    searched        TEXT[] NOT NULL DEFAULT '{}'    -- names of the account columns that were looked for, never their values
+                    CONSTRAINT chk_offboarding_purge_row_searched CHECK (searched <@ ARRAY['email', 'employee_no', 'login_id']),
+    left_ids        UUID[] NOT NULL DEFAULT '{}'    -- versions and intakes to look at again: could not be read or removed
+);
+REVOKE ALL ON public.offboarding_purge FROM PUBLIC, rag_app, rag_pipeline, rag_batch;
+GRANT SELECT, INSERT, UPDATE ON public.offboarding_purge TO rag_pipeline;
+
+ALTER TABLE public.document_intake ADD COLUMN IF NOT EXISTS original_purged_at TIMESTAMPTZ;
+GRANT UPDATE (original_purged_at) ON public.document_intake TO rag_pipeline;
+
+CREATE OR REPLACE FUNCTION public.fn_redact_offboarded_section(p_chunk_id VARCHAR(128), p_section_path TEXT)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    UPDATE public.chunk c SET section_path = p_section_path
+      FROM public.document_version dv
+     WHERE c.chunk_id = p_chunk_id AND c.version_id = dv.version_id AND dv.pii_purged_at IS NOT NULL;
+    IF FOUND THEN
+        RETURN TRUE;
+    END IF;
+    UPDATE public.chunk_history c SET section_path = p_section_path
+      FROM public.document_version dv
+     WHERE c.chunk_id = p_chunk_id AND c.version_id = dv.version_id AND dv.pii_purged_at IS NOT NULL;
+    RETURN FOUND;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.fn_redact_offboarded_section(VARCHAR, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.fn_redact_offboarded_section(VARCHAR, TEXT) TO rag_pipeline;
