@@ -261,7 +261,7 @@ async def get_version_diff(
             if cand is not None and _is_current_version(doc, cand, day):
                 base = cand
 
-        conflicts, read = await for_review(conn, who.reader.view, version_id, who.dept_names)
+        conflicts, read = await for_review(conn, who.reader.view, version_id, who.conflict_policy.departments)
 
     base_body = body_of(base["raw_markdown"]) if base is not None else None
     hunks = diff_markdown(base_body, target_body)

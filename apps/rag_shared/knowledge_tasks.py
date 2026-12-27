@@ -5,6 +5,7 @@
 부르는 쪽이 문서 행을 잠근 트랜잭션 안에서 부른다(차례: 문서 → 할 일).
 """
 import json
+from collections.abc import Collection
 from uuid import UUID
 
 from rag_shared.policy.protection_sql import derivable_sql
@@ -50,14 +51,14 @@ async def close_candidates_between(conn, doc_ids: list[str], decision: Decision 
                        *decision, None, doc_ids, but)
 
 
-async def open_rechecks(conn, doc_id: str) -> int:
+async def open_rechecks(conn, doc_id: str, *, only: Collection[str] | None = None, reason: str = "new_version") -> int:
     """이 문서가 든 등록된 쌍마다 "다시 확인"을 하나 엶. 앞의 것이 답 없이 남아 있으면 닫고 새 판으로 다시 엶: 그대로 두면 옛 판이 적힌 할 일이라 보이지 않음.
-    상대가 현행이 아니거나 A급이면 열지 않음(돌아올 때 그 문서가 엶)."""
+    상대가 현행이 아니거나 A급이면 열지 않음(돌아올 때 그 문서가 엶). `only` 는 이 상대들과의 쌍만."""
     sql, args = render(REGISTERED_PAIRS_SQL, doc_id=doc_id, derivable=derivable_sql(), other_derivable=derivable_sql("o"))
-    found = await conn.fetch(sql, *args)
+    found = [row for row in await conn.fetch(sql, *args) if only is None or row["other_id"] in only]
     if found:
         await close_rechecks(conn, [row["pair_id"] for row in found])
         await open_tasks(conn, CONFLICT_PAIR, [
-            (row["pair_id"], row["dept_owner"], "new_version" if row["is_on"] else "turned_off",
+            (row["pair_id"], row["dept_owner"], reason if row["is_on"] else "turned_off",
              {"docs": sorted((doc_id, row["other_id"])), "versions": {doc_id: str(row["current_version_id"])}}) for row in found])
     return len(found)

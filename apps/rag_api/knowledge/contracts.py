@@ -72,6 +72,7 @@ class RelationListResponse(BaseModel):
 
 class RelationResponse(Relation):
     warnings: list[str] = []
+    note: str | None = None  # 되살렸을 때만
     trace_id: str
 
 

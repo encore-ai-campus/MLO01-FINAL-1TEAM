@@ -216,8 +216,8 @@ def test_logs_sql_binds_every_value():
                              "target_user_id": UUID(int=3), "doc_id": "IT-1", "trace_id": "T-1"}, OWN, 101, after)
     sql, args = audit._logs_sql(q)
     assert "a.action = 'acl_denied' AND a.detail_json->>'reason' = ANY($5::text[])" in sql
-    assert "a.log_id <> $3" in sql and "(a.created_at, a.log_id) < ($11, $12)" in sql and sql.rstrip().endswith("LIMIT $13")
-    assert args == [*Q4, OWN, ["doc_view"], ["not_found"], ADMIN, UUID(int=3), "IT-1", "IT-1", "T-1", *after, 101]
+    assert "a.log_id <> $3" in sql and "(a.created_at, a.log_id) < ($12, $13)" in sql and sql.rstrip().endswith("LIMIT $14")
+    assert args == [*Q4, OWN, ["doc_view"], ["not_found"], ADMIN, UUID(int=3), "IT-1", "IT-1", "IT-1", "T-1", *after, 101]
     assert "IT-1" not in sql and "T-1" not in sql
 
 

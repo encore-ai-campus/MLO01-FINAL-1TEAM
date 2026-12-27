@@ -226,6 +226,35 @@ def test_both_documents_raised_to_grade_a_at_once():
     go(steps)
 
 
+def test_a_change_that_turns_the_priority_over_asks_the_keeper_again():
+    async def steps(w):
+        await w.publish("FIN-1", dept="FIN")
+        cid = await w.register("FIN-1", "SLS-1")
+        await w.access("SLS-1", "D")  # 전 직원 공개끼리: 그대로 정해지지 않음
+        assert await w.tasks("conflict_pair") == []
+        await w.access("SLS-1", "B", "SLS")  # 이제 영업 세칙이 우선
+        [pair] = await listed(w)
+        assert pair["applied"]["doc_id"] == "SLS-1" and pair["recheck"] and await w.tasks("conflict_pair") == [(cid, "pending", "priority_changed")]
+        assert (await w.call("admin", "POST", f"{CONFLICTS}/{cid}/confirm"))[0] == 200
+        w.set(document_conflicts=conflict_setting(priority="ask_owner"))  # 회사가 늘 물어보라고 정했으면 뒤집힐 것이 없음
+        await w.access("SLS-1", "C")
+        assert [t[1] for t in await w.tasks("conflict_pair")] == ["approved"]
+        await w.call("ceo", "PATCH", f"{DOCUMENTS}/SLS-1/acl", {"dept_owner": "COMMON"})
+        w.set(document_conflicts=OFF)
+        await w.call("ceo", "PATCH", f"{DOCUMENTS}/SLS-1/acl", {"dept_owner": "SLS"})  # 소관이 바뀌어 재무 세칙 우선이 풀림
+        assert [t[1:] for t in await w.tasks("conflict_pair")] == [("approved", "priority_changed"), ("pending", "priority_changed")]
+    go(steps)
+
+
+def test_both_documents_find_the_same_record_in_the_audit():
+    async def steps(w):
+        await w.register("CO-1", "SLS-1")
+        for doc in ("CO-1", "SLS-1"):
+            status, out = await w.call("admin", "GET", "/admin/v1/audit-logs", action="relation_update", doc_id=doc, **{"from": "2026-12-01", "to": "2027-11-30"})
+            assert status == 200 and len(out["logs"]) == 1, out
+    go(steps)
+
+
 def test_two_people_register_the_same_pair_at_once():
     async def steps(w):
         got = await asyncio.gather(*(w.call(actor, "POST", CONFLICTS, {"doc_ids": docs}) for actor, docs in (("admin", ["CO-1", "SLS-1"]), ("ceo", ["SLS-1", "CO-1"]))))

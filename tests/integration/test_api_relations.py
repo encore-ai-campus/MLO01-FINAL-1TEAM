@@ -1,11 +1,15 @@
 """지식 관계의 목록 · 거두기 · 되살리기(`/admin/v1/ontology/relations`). 새 판과 되돌리기는 진짜 워커로."""
 import asyncio
+from types import SimpleNamespace
+from uuid import UUID
 
 import asyncpg
 import pytest
 from feature_rules import feature_rules
 from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from knowledge_common import DOCUMENTS, RELATIONS, uid, world
+
+from rag_pipeline.pack_knowledge import _leave_other_document
 
 LINKED = "step_next: [EXIT-1]\n"
 
@@ -50,6 +54,7 @@ def test_a_revoked_relation_stays_away_in_every_later_version_until_it_is_restor
 
         gone = await _only(w, status="revoked")
         status, out = await w.call("admin", "POST", f"{RELATIONS}/{gone['assertion_id']}/restore", {"reason": "맞았음"})
+        assert "다음 새벽" in out["note"]
         assert status == 200 and out["is_active"], out
         await w.publish("BUY-1", body="## 제1조 (목적)\n고친 글 4.\n")
         assert await w.rows("BUY-1") == [("precedes", "EXIT-1", "approved", True)]
@@ -62,11 +67,16 @@ def test_a_revoked_relation_stays_away_in_every_later_version_until_it_is_restor
 
 
 def test_a_relation_a_pack_turned_off_comes_back_with_the_company_version():
-    """팩 설치가 끈 줄에는 거둔 사람이 없음."""
+    """팩 설치가 끈 줄에는 거둔 사람이 없음. 사람이 거뒀다가 되살린 줄이어도."""
     async def steps(w):
         await w.publish("EXIT-1", dept="HR")
-        await w.publish("BUY-1", extra=LINKED)
-        await w.owner.execute("UPDATE knowledge_assertion SET status = 'revoked', is_active = FALSE")
+        version = await w.publish("BUY-1", extra=LINKED)
+        path = f"{RELATIONS}/{(await _only(w))['assertion_id']}"
+        for step in ("revoke", "restore"):
+            assert (await w.call("admin", "POST", f"{path}/{step}", {"reason": "확인"}))[0] == 200
+        async with w.pipe.acquire() as conn:
+            await _leave_other_document(SimpleNamespace(conn=conn, state={}, pack=SimpleNamespace(docs=[SimpleNamespace(version_id=UUID(version))])), SimpleNamespace(doc_id="EXIT-1"))
+        assert await w.rows("BUY-1") == [("precedes", "EXIT-1", "revoked", False)]
         await w.publish("BUY-1", body="## 제1조 (목적)\n회사의 글.\n")
         assert await w.rows("BUY-1") == [("precedes", "EXIT-1", "approved", True)]
     go(steps)

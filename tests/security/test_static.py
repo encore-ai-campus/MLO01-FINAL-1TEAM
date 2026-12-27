@@ -69,11 +69,13 @@ EXEMPT = {
     "TASK_DOCS_SQL": None,
     "TASK_KEPT_SQL": None,
     # 게시하는 쪽이 여는 "다시 확인": 등록된 쌍의 번호 · 부서만 읽고 응답에 내지 않음
+    # 문서의 열람 값 · 소관을 바꿀 때: 등록된 쌍의 상대 문서에서 등급 · 부서만 읽어 우선하는 쪽이 달라지는지 봄. 응답에 내지 않음
+    "PRIORITY_PAIRS_SQL": None,
     "REGISTERED_PAIRS_SQL": ("{derivable}", "{other_derivable}"),
 }
 BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "LINEAGE_SQL", "RESTRICTED_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
             "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_SEEN_SQL", "SOURCE_DOC_SQL",
-            "DOCUMENT_LOCK_SQL", "PAIR_INSERT_SQL", "CONFLICT_PAIRS_SQL", "RELATIONS_SQL", "TASK_DOCS_SQL", "TASK_KEPT_SQL", "REGISTERED_PAIRS_SQL")
+            "DOCUMENT_LOCK_SQL", "PAIR_INSERT_SQL", "CONFLICT_PAIRS_SQL", "RELATIONS_SQL", "TASK_DOCS_SQL", "TASK_KEPT_SQL", "PRIORITY_PAIRS_SQL", "REGISTERED_PAIRS_SQL")
 
 
 ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py"})

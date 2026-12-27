@@ -46,7 +46,7 @@ async def read_tasks(conn, seen: Sql, filters: Sql, tail: Sql = Sql("")) -> list
 
 
 async def read_candidate(conn, keeper: Keeper, task_id: UUID, *, answering: bool = False) -> dict:
-    """볼 수 있는 할 일 하나. `lock` 이면 문서를 먼저 잠그고(워커와 같은 차례) 할 일을 잠가 다시 읽음. 없거나 못 보는 것은 같은 404."""
+    """볼 수 있는 할 일 하나. `answering` 이면 문서를 먼저 잠그고(워커와 같은 차례) 할 일을 잠가 다시 읽음. 없거나 못 보는 것은 같은 404."""
     seen = seen_sql(keeper.who.view, keeper.depts, waiting=answering)
     wanted = Sql("t.target_type = $? AND t.task_id = $?", (VERSION_PAIR, task_id))
     rows = await read_tasks(conn, seen, wanted)

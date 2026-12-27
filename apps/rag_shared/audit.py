@@ -244,9 +244,9 @@ _LOG_FILTERS = {
     "reason": "a.action = 'acl_denied' AND a.detail_json->>'reason' = ANY($?::text[])",
     "actor_user_id": "a.actor_user_id = $?",
     "target_user_id": "a.target_user_id = $?",
-    # 답변은 근거 문서가 목록: 화면에 보이지 않고 LLM 에만 보낸 것도 나오고, 상세의 `shown` · `sent` 로 가림
+    # 관계와 충돌 쌍은 두 문서의 일이라 상대(`other_doc_id`)로도. 답변은 근거 문서가 목록: 화면에 보이지 않고 LLM 에만 보낸 것도 나오고, 상세의 `shown` · `sent` 로 가림
     # shortcut: 문서 목록에 색인이 없어 기간 안의 줄을 모두 읽음(50만 줄 90일 0.15초), 감사가 훨씬 많아지면 qa_answer 만의 GIN 색인
-    "doc_id": "(a.detail_json->>'doc_id' = $? OR (a.action = 'qa_answer'"
+    "doc_id": "(a.detail_json->>'doc_id' = $? OR a.detail_json->>'other_doc_id' = $? OR (a.action = 'qa_answer'"
               " AND a.detail_json->'docs' @> jsonb_build_array(jsonb_build_object('doc_id', $?::text))))",
     "trace_id": "a.detail_json->>'trace_id' = $?",
 }

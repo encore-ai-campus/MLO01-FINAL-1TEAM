@@ -48,6 +48,8 @@ UPDATE knowledge_assertion SET status = 'revoked', is_active = FALSE, approved_b
 _RESTORE_SQL = """
 UPDATE knowledge_assertion SET status = 'approved', is_active = TRUE, approved_by = $2, approved_at = now() WHERE assertion_id = ANY($1::uuid[])
 """
+# 거두기는 읽을 때마다 PG 를 다시 봐서 바로 듣지만, 되살린 것을 그래프 저장소에 다시 넣는 것은 밤 작업 `prune_graph`
+RESTORED_NOTE = "그래프 저장소(AGE)를 쓰는 서버에서는 흐름도에 다음 새벽 정리가 끝난 뒤부터 다시 나옵니다."
 # 짝의 두 줄을 늘 같은 차례로: 어느 쪽 번호로 불러도 서로 기다리다 막히지 않게
 LOCK_ROWS_SQL = "SELECT FROM knowledge_assertion WHERE assertion_id = ANY($1::uuid[]) ORDER BY assertion_id FOR UPDATE"
 _PAIR_ROW = "ka.relation_type = 'conflictsWith' AND ka.source_type = 'manual'"
@@ -143,7 +145,7 @@ async def restore_relation(keeper: Keeper, assertion_id: UUID, reason: str | Non
         except asyncpg.UniqueViolationError:
             raise _conflict("CONFLICT_EXISTS", "같은 두 문서의 충돌이 이미 새로 등록되어 있습니다.") from None
         await keeper.record(conn, "relation_update", {"op": "restore", **_detail(row, "approved", reason)})
-        return await _response(conn, keeper, assertion_id, warnings)
+        return (await _response(conn, keeper, assertion_id, warnings)).model_copy(update={"note": RESTORED_NOTE})
 
 
 async def _response(conn, keeper: Keeper, assertion_id: UUID, warnings: list[str]) -> RelationResponse:

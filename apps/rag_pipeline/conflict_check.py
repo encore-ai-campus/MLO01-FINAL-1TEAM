@@ -81,7 +81,7 @@ class Match(NamedTuple):
 
 @dataclass
 class ConflictWeights:
-    """한 프로세스의 워커들이 같이 쓰는 드문 글자의 무게. 아직 못 만들었으면 모두 같은 무게(잰 값: `docs/api/conflicts.md`)."""
+    """한 프로세스의 워커들이 같이 쓰는 드문 글자의 무게. 아직 못 만들었으면 모두 같은 무게(그때는 21건 가운데 10건: 놓치는 것은 늘지 않고 헛짚음만 늚)."""
     now: Weights = field(default_factory=Weights)
 
     async def refresh(self, pool) -> None:

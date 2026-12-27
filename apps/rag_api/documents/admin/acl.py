@@ -16,11 +16,11 @@ from rag_api.documents.admin.common import _ACL_KEYS, _conflict, _fetch_managed,
 from rag_api.documents.admin.view import build_document
 from rag_api.settings import departments as dept_store
 from rag_api.shared.reasons import check_reason
+from rag_api.knowledge.rechecks import ask_again
 from rag_shared import audit
 from rag_shared.current_version import today_kst
-from rag_shared.knowledge_tasks import open_rechecks
 from rag_shared.policy.permission import JUDGED_AFTER, Action, Decision, Granted, decide
-from rag_shared.policy.protection import can_be_discoverable, withheld
+from rag_shared.policy.protection import can_be_discoverable
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import DEPT_LEVELS
 
@@ -67,8 +67,8 @@ async def _commit_acl_change(
         " WHERE doc_id = $1",
         doc_id, new_level, new_depts, new_owner, new_disc,
     )
-    if withheld(doc["security_level"]) and not withheld(new_level):
-        await open_rechecks(conn, doc_id)  # A급인 동안 꺼진 충돌 쌍은 저절로 켜지지 않으므로 담당자에게 물음
+    if after.keys() - {"is_discoverable"}:
+        await ask_again(conn, doc, after, who.conflict_policy.default)
     detail: dict[str, Any] = {"doc_id": doc_id, **(extra_detail or {}), "before": before, "after": after, "trace_id": who.trace_id}
     if masked_reason is not None:
         detail["reason"] = masked_reason

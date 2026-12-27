@@ -1,17 +1,19 @@
 """문서 관리를 부른 사람의 권한: 보이는 문서, 할 수 있는 일, 검수 화면. 막힘의 감사도 여기서 남김."""
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, NamedTuple, get_args
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.documents.service import audit_later, denial_detail, not_found
+from rag_api.knowledge_engine.conflict_priority import Policy
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import permission
 from rag_shared.policy.document_view import Reader, Viewer, blocks, can_view, can_view_version, passes_unseen, read_level, readable_depts, version_doc_type, version_level
 from rag_shared.policy.permission import Action, Decision, Granted, covers, decide
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy.protection import Gate, denial_reason
+from rag_shared.policy_settings.answer_texts import DEFAULT_ANSWER_TEXTS
 from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.sql import Sql
@@ -37,7 +39,7 @@ class Access:
     review_policy: UploadReviewPermissions  # 자기가 올린 것의 승인 · 반려 금지
     trace_id: str
     ip: str | None = None
-    dept_names: Mapping[str, str] = field(default_factory=dict)  # 부서 코드 → 표시 이름
+    conflict_policy: Policy = Policy("department", DEFAULT_ANSWER_TEXTS, {})  # 충돌 쌍의 기본 우선순위와 부서의 표시 이름
 
     @property
     def ctx(self) -> AuthContext:
