@@ -133,9 +133,10 @@ def test_graph_edges_from_steps_form_and_both_conflict_directions():
     rows = graph_edges(head, conflicts)
     assert [(r[0], r[1], r[3], r[6], r[7], r[8]) for r in rows] == [
         ("precedes", "A", "B", "A", "va", "C"), ("requiresForm", "A", "F", "A", "va", "C"),
-        ("conflictsWith", "A", "B", "A", "va", "C"), ("conflictsWith", "B", "A", "B", "vb", "B")]
-    assert rows[2][4] == "나" and rows[1][4] == "F"  # 이름은 가리키는 문서 제목, 없는 문서면 키
-    assert yaml.safe_load(rows[3][5]) == {"clause_pair": "b2 ↔ a3", "priority_rule": "B 우선"}
+        ("conflictsWith", "A", "B", "A", None, "C"), ("conflictsWith", "B", "A", "B", None, "B")]
+    assert rows[0][4] == "나" and rows[1][4] == "F"  # 이름은 가리키는 문서 제목, 없는 문서면 키
+    assert [r[10] for r in rows] == ["rule", "rule", "manual", "manual"] and rows[2][4] == "B"  # 화면에서 등록한 쌍과 같은 꼴
+    assert yaml.safe_load(rows[3][5]) == {"clause_pair": "b2 ↔ a3"}
 
 
 def test_blank_turns_empty_strings_into_null_only():

@@ -17,7 +17,7 @@ from rag_api.contracts.common import Status, discoverable_notices, version_badge
 from rag_api.contracts.qa import (Answered, ConflictClause, ConversationTurn, Evidence, Excerpt, FallbackExcerpts, GuideNotice,
                                   InsufficientEvidence, QARequest, ScheduledNotice, Sentence)
 from rag_api.documents.service import audit_later, denial_detail
-from rag_api.knowledge_engine import ranking, term_stats
+from rag_api.knowledge_engine import conflict_priority, ranking, term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
 from rag_api.qa.evidence import Judged, Question, check_documents, judge
@@ -37,10 +37,10 @@ from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.answer_texts import AnswerTexts
+from rag_shared.policy_settings.document_conflicts import DEFAULT_DOCUMENT_CONFLICTS, DocumentConflicts
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.search_tuning import SearchTuning
-from rag_shared.source_check import COMMON_DEPT
 from rag_shared.tokenize import tokenize_ko
 
 log = logging.getLogger(__name__)
@@ -62,24 +62,6 @@ def clause_label(title: str, section_path: str) -> str:
     return f"[{title} {'·'.join(clauses)}]" if clauses else f"[{title}]"
 
 
-def conflict_cards(graph: dict[str, list[dict]], owners: dict[str, str], base: set[str], present: set[str]
-                   ) -> dict[frozenset, dict]:
-    """R2(qa 계획 3.6, 7차 회신 3절): 근거 문서의 conflicts 중 낼 것. 쌍 → 항목. COMMON 이 아닌 쪽(부서 세칙) 문서가
-    근거(`present`)에 있거나 그 소관 부서가 기준 부서일 때(양쪽 다 부서 문서면 어느 한쪽, 양쪽 다 COMMON 이면 늘).
-    같은 쌍의 양쪽 문서가 모두 근거에 있으면 한 장, COMMON 문서의 항목."""
-    cards: dict[frozenset, dict] = {}
-    for doc_id, entries in graph.items():
-        for c in entries:
-            sides = {doc_id: owners[doc_id], c["target_doc_id"]: c["target_dept_owner"]}
-            dept_docs = {d for d, o in sides.items() if o != COMMON_DEPT}
-            if dept_docs and not {sides[d] for d in dept_docs} & base and not dept_docs & present:
-                continue
-            pair = frozenset(sides)
-            if pair not in cards or owners[doc_id] == COMMON_DEPT:
-                cards[pair] = c
-    return cards
-
-
 @dataclass(frozen=True)
 class QASettings:
     """답변 하나가 쓰는 회사 설정: 요청에 고정한 스냅샷의 값."""
@@ -92,6 +74,7 @@ class QASettings:
     evidence: AnswerEvidence  # 근거가 충분한지의 기준값, 넘기는 근거 수, 관련 법령의 하한
     texts: AnswerTexts
     tuning: SearchTuning
+    conflicts: DocumentConflicts = DEFAULT_DOCUMENT_CONFLICTS  # 충돌 쌍의 기본 우선순위
     ranker: ranking.Ranker | None = None  # 회사가 고른 `ranking` 모델(`model_ranking.champion`). None 이면 규칙의 차례
 
 
@@ -264,20 +247,15 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
 
     # R2: 충돌은 근거 문서의 그래프 메타 conflicts 만(임시 규칙은 7차 회신 3절로 폐기). LLM 앞에서 한 번 읽어
     # <CONFLICT_RULES> 와 (인용 검증 뒤 남은 근거 문서의) 카드에 같이 씀
-    owners = {c.doc.doc_id: c.doc.dept_owner for c in evidence}
-    titles = {c.doc.doc_id: c.doc.title for c in evidence}
     graph = {g.source_doc_id: g.meta.get("conflicts", [])
-             for g in await engine.procedure_graph(list(owners), who, today=today, gate=gate, hops=settings.tuning.graph.hops)}
+             for g in await engine.procedure_graph(sent_docs, who, today=today, gate=gate, hops=settings.tuning.graph.hops)}
     base = {d for d in (ctx.dept_code, *ctx.extra_depts, *analysis.depts) if d}  # 기준 부서(qa.md §3 R2)
     # 주 · 보조 근거 우선(R1)은 시스템 프롬프트 2번 규칙. 충돌 병기(R2)는 쌍의 두 문서가 모두 근거에 있을 때만 <CONFLICT_RULES> 에
     # (기준서 1.1 "상위 5개 결과로 임의 충돌 추측 금지"). 상대를 더 불러오지 않음
     # ponytail: 상대 조항이 근거에 없어 병기가 빠지는 문항이 나오면 상대 청크를 근거에 더함
-    conflicts = []
-    for pair, c in conflict_cards(graph, owners, base, set(owners)).items():
-        if pair <= set(owners):
-            a, b = sorted(pair, key=lambda d: owners[d] != COMMON_DEPT)  # 전사 공통 쪽이 a
-            conflicts.append({"common_doc_id": a, "common_title": titles[a], "dept_doc_id": b, "dept_title": titles[b],
-                              "clause_pair": c["clause_pair"], "priority_rule": c["priority_rule"]})
+    conflict_policy = conflict_priority.Policy(settings.conflicts.priority, texts, settings.departments)
+    conflicts = [conflict_priority.for_llm(pair, conflict_policy) for docs, pair in conflict_priority.to_show(graph, base, set(sent_docs)).items()
+                 if docs.issubset(sent_docs)]
     # 질문자 소속 부서(기준서 2.1 [USER_CONTEXT]): 승인된 계정의 소속 · 겸직. 비로그인 · 승인 전은 없음
     depts = ([(d, settings.departments.get(d, d)) for d in dict.fromkeys((ctx.dept_code, *ctx.extra_depts)) if d]
              if ctx.principal_type == "user" and ctx.status == "ACTIVE" else [])
@@ -332,9 +310,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                 for d in by_doc.values() if version_badge(d.effective_from, today)]
     if any(d.dept_owner in texts.legal_disclaimer.depts for d in by_doc.values()):
         notices.append(GuideNotice(kind="legal_disclaimer", text=texts.legal_disclaimer.text))
-    # ponytail: 응답 카드는 인용된 문서의 conflicts 만 읽음. 충돌이 COMMON 쪽에만 적히면 부서 세칙만 인용될 때 카드가 안 나옴.
-    # 지금 데이터는 양쪽에 적힘
-    cards = conflict_cards({d: graph.get(d, []) for d in by_doc}, owners, base, set(by_doc))
+    cards = conflict_priority.to_show({d: graph.get(d, []) for d in by_doc}, base, set(by_doc))  # 쌍은 두 문서에 한 줄씩이라 어느 쪽만 인용해도 나옴
     visible = await still_visible({d for pair in cards for d in pair})
     if not visible.issuperset(sent_docs):  # 인용하지 않은 근거도 봄: LLM 이 읽은 글이 다른 문장에 섞였을 수 있음
         return await insufficient(status)
@@ -346,5 +322,5 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                            clause_label=clause_label(c.doc.title, c.section_path),
                            source_badge="official" if c.doc.source_tier == 1 else None,
                            version_badge=version_badge(c.doc.effective_from, today, stale=c.doc.doc_id in stale)) for c in cited],
-        conflict_clauses=[ConflictClause.model_validate(c) for pair, c in cards.items() if pair <= visible],  # 엔진 안쪽 키(target_dept_owner)는 버림
+        conflict_clauses=[ConflictClause(**conflict_priority.card(pair, conflict_policy)) for docs, pair in cards.items() if docs <= visible],
         notices=notices, related_laws=laws, status=status, trace_id=trace_id)

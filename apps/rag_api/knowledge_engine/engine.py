@@ -492,9 +492,7 @@ class KnowledgeEngine:
         packs = active_packs(who.ctx, False)
         scope = authorization_scope(who, packs, today, gate=gate)
         metas = await self._graph_meta(AccessFilter(scope, SearchCriteria()), doc_ids, hops)
-        targets = set().union(*map(_referenced_ids, metas.values()))
-        visible, owners, titles = (
-            await self.store.graph_targets(who, packs, sorted(targets), today, gate=gate)
-            if targets else ({}, {}, {}))
-        shown = {d: filter_graph(d, metas[d], visible, owners, titles) for d in doc_ids if metas.get(d)}
+        targets = set().union(*map(_referenced_ids, metas.values()), (d for d, meta in metas.items() if meta["conflicts"]))
+        docs = await self.store.graph_targets(who, packs, sorted(targets), today, gate=gate) if targets else {}
+        shown = {d: filter_graph(d, metas[d], docs) for d in doc_ids if metas.get(d)}
         return [GraphItem(d, meta) for d, meta in shown.items() if meta]

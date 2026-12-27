@@ -19,7 +19,7 @@ from rag_api.knowledge_engine.acl import (AccessFilter, Account, AuthorizationSc
 from rag_api.knowledge_engine.engine import KnowledgeEngine, wait_out
 from rag_api.knowledge_engine.ports import (Direction, Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit,
                                             LawRow, RelationType, VectorHit)
-from rag_api.knowledge_engine.types import GraphBudget
+from rag_api.knowledge_engine.types import GraphBudget, GraphDoc
 from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
@@ -241,7 +241,7 @@ WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
 # 한 번도 게시되지 않은 초안 · 반려 문서는 등급과 상관없이 뺌(서비스 기획서 v2.0 42줄).
 # `{current}` 는 현행 판 조건(종료일 지난 대상은 폐기로 보임. 포인터가 없으면 LEFT JOIN 의 NULL 이라 거짓)
 GRAPH_TARGETS_SQL = """
-SELECT d.doc_id, coalesce({current}, false) AS is_active, d.dept_owner, d.title
+SELECT d.doc_id, coalesce({current}, false) AS is_active, d.title, d.dept_owner, d.security_level, d.allowed_depts
 FROM document d LEFT JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND d.doc_id = ANY({target_ids}::text[])
   AND EXISTS (SELECT 1 FROM document_version p WHERE p.doc_id = d.doc_id AND p.version_status IN ('active', 'archived'))
@@ -449,16 +449,14 @@ class DocumentStore:
         return {r["doc_id"]: r["title"] for r in rows}
 
     async def graph_targets(self, who: Reader, packs: list[str], target_ids: Sequence[str], today: date, *,
-                            gate: Gate
-                            ) -> tuple[dict[str, bool], dict[str, str], dict[str, str]]:
-        """볼 수 있는 문서만: (문서 ID → 현행 포인터가 active 버전을 가리키는지, 문서 ID → 소관 부서, 문서 ID → 제목)."""
+                            gate: Gate) -> dict[str, GraphDoc]:
+        """문서 ID → 그 문서. 볼 수 있는 문서만."""
         ids = list(dict.fromkeys(target_ids))
         if not ids:
-            return {}, {}, {}
+            return {}
         rows = await _fetch(self.pool, GRAPH_TARGETS_SQL, current=current_predicate(today),
                             where=visible_predicate(who, packs, gate=gate), target_ids=ids)
-        return ({r["doc_id"]: r["is_active"] for r in rows}, {r["doc_id"]: r["dept_owner"] for r in rows},
-                {r["doc_id"]: r["title"] for r in rows})
+        return {r["doc_id"]: GraphDoc(r["is_active"], r["title"], r["dept_owner"], r["security_level"], tuple(r["allowed_depts"])) for r in rows}
 
     async def visible_docs(self, flt: AccessFilter) -> dict[str, str]:
         """조건에 드는 현행 문서 ID → 등급(거부 감사의 reason 등에 씀)."""

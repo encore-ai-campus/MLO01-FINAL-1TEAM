@@ -128,6 +128,8 @@ class FallbackGraphStore:
         direction: Direction,
         limit: int,
     ) -> list[GraphEdge]:
+        if relation_type == "conflictsWith":  # 한 단계 조회라 그래프로 얻는 것이 없고, 화면에서 등록한 쌍이 밤을 기다리지 않고 바로 듣게
+            return await self.fallback.step_edges(flt, frontier, relation_type=relation_type, direction=direction, limit=limit)
         try:
             return await self.primary.step_edges(
                 flt, frontier, relation_type=relation_type, direction=direction, limit=limit

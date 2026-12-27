@@ -57,8 +57,8 @@ def v(tag, status="archived", allowed: str | None = "ALL_EMP", chunks=2, eff="20
 # V-PUB 이 출처인 명제(시험이라 단계 사슬 전체를 V-PUB 출처로 둠: 출처가 늘 보여 대상 문서의 열람만 가름)
 GRAPH = [["precedes", "V-PUB", "V-ALL"], ["precedes", "V-ALL", "V-HR2"], ["precedes", "V-HR2", "V-RETIRED"],
          ["requiresForm", "V-ALL", "V-NARROW"],
-         ["conflictsWith", "V-PUB", "V-NARROW", {"clause_pair": "제1조 ↔ 제1조", "priority_rule": "규칙"}],
-         ["conflictsWith", "V-PUB", "V-ALL", {"clause_pair": "제2조 ↔ 제1조", "priority_rule": "규칙"}]]
+         ["conflictsWith", "V-PUB", "V-NARROW", {"clause_pair": "제1조 ↔ 제1조"}],
+         ["conflictsWith", "V-PUB", "V-ALL", {"clause_pair": "제2조 ↔ 제1조"}]]
 
 # doc_id → (허용, 소관, 공개, 팩, 문서 유형, 판 목록, 그래프)
 DOC_TABLE = {
@@ -471,7 +471,7 @@ def test_workflow_hides_unviewable_targets_per_requester(api):
             assert [s["doc_id"] for s in w["next_steps"] if s["required_form_id"]] == forms, who
             assert [c["target_doc_id"] for c in w["conflicts"]] == conflicts, who
             assert not title_leaks(json.dumps(r, ensure_ascii=False), OPEN[who] | {"V-RETIRED"}), who
-            assert "target_dept_owner" not in json.dumps(r), who
+            assert all(set(c) == {"source_doc_id", "target_doc_id", "target_title", "clause_pair", "priority_rule", "priority_doc_id"} for c in w["conflicts"]), who
     api(run)
 
 

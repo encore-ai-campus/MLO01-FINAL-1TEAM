@@ -15,6 +15,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, version_badge
 from rag_api.contracts.documents import DocumentResponse, Location, VersionItem, Workflow
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_predicate, render
+from rag_api.knowledge_engine.conflict_priority import card
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import today_kst
@@ -200,7 +201,9 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id:
     workflow = None
     if is_current:  # 흐름도는 문서의 현행 그래프라 현행 판을 볼 때만
         graph = await engine.procedure_graph([doc_id], who, today=today, gate=Gate.READ, hops=settings.tuning.graph.hops)
-        workflow = Workflow.model_validate(graph[0].meta) if graph else None
+        if graph:
+            meta = graph[0].meta
+            workflow = Workflow.model_validate({**meta, "conflicts": [card(pair, settings.conflict_policy) for pair in meta.get("conflicts", [])]})
 
     owner: str = wanted["dept_owner"]
     response = DocumentResponse(
