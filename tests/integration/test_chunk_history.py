@@ -29,7 +29,7 @@ from test_pipeline_management import (
 from test_pipeline_worker import CountingEmbedder, doc
 
 from rag_pipeline import chunk_history, chunk_history_migrate, document_archive as archives, worker
-from rag_pipeline.storage import S3ArchiveStore, S3OriginalStore, archive_key, archive_uri
+from rag_pipeline.storage import ArchiveStore, OriginalStore, S3Storage, archive_key, archive_uri
 from rag_shared.current_version import today_kst
 from rag_shared.version_header import render_header, split_header
 
@@ -47,7 +47,7 @@ def test_promote_retags_for_grade_a_promotion_without_s3_or_embedding(tokenizer,
                 INSERT INTO ontology_concept (concept_id, dict_version, canonical_term, description, knowledge_pack, allowed_depts)
                 VALUES ('CH-PROMO-1', 'ch-v1', '정산표식', '합성 개념', 'base', ARRAY['ALL_EMP'])
             """)
-            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, archive_store=S3ArchiveStore(s3, bucket))
+            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer, archive_store=ArchiveStore(S3Storage(s3, bucket)))
             for idx, start in enumerate(("2024-01-01", "2025-01-01")):
                 text = doc(
                     DOC,
@@ -122,7 +122,7 @@ def test_reactivate_immediately_after_unpublish_retags_in_chunk_without_s3(token
                 INSERT INTO ontology_concept (concept_id, dict_version, canonical_term, description, knowledge_pack, allowed_depts)
                 VALUES ('CH-RETAG-1', 'ch-v1', '정산표식', '합성 개념', 'base', ARRAY['ALL_EMP'])
             """)
-            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, archive_store=S3ArchiveStore(s3, bucket))
+            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer, archive_store=ArchiveStore(S3Storage(s3, bucket)))
             j = await upload(pool, s3, raw, doc(DOC, title="출장비 정산", start="2024-01-01",
                                                 body="## 제1조\n정산표식 확인 본문.\n"))
             await one(task, pool)
@@ -275,7 +275,7 @@ def test_restore_races_purge_backfill_and_archive_pin(tokenizer):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, role_pool(db, "rag_app") as app:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, archive_store=S3ArchiveStore(s3, bucket))
+            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer, archive_store=ArchiveStore(S3Storage(s3, bucket)))
             for idx in range(7):
                 j = await upload(pool, s3, raw, doc(DOC, title="출장비 정산", start=f"{2020 + idx}-01-01",
                                                     body=f"## 제1조\n보관 경합 시험 {idx}.\n"))
@@ -289,7 +289,7 @@ def test_restore_races_purge_backfill_and_archive_pin(tokenizer):
             assert (await versions(owner))["v1.0"]["chunk_archive_uri"] is None
             jid = await enqueue(owner, app, low, "rollback")
             # 큐 적재 뒤 복원 실행 전에 보관 대조가 고정 셋을 채움.
-            await archives.reconcile_archives(pool, S3ArchiveStore(s3, bucket))
+            await archives.reconcile_archives(pool, ArchiveStore(S3Storage(s3, bucket)))
             assert (await versions(owner))["v1.0"]["chunk_archive_version_id"] is not None
             await one(task, pool)
             assert tuple((await outcome(owner, jid)).values()) == ("done", None, low)
@@ -305,7 +305,7 @@ def test_demote_reconcile_moves_noncurrent_and_skips_rejected(tokenizer):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, role_pool(db, "rag_batch") as batch:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
+            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
             j1 = await upload(pool, s3, raw, doc(DOC, title="대조 문서", start="2024-01-01", body="## 제1조\n첫 판 본문.\n"))
             await one(task, pool)
             v1 = (await outcome(owner, UUID(j1.job_id)))["version_id"]
@@ -374,7 +374,7 @@ def test_document_view_keeps_chunk_location_when_version_moves_between_queries(t
             owner = db.owner
             await prepare(owner)
             await owner.execute("GRANT SELECT ON document, document_version, chunk, chunk_history, department TO rag_app")
-            task = worker.Worker(pipe, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
+            task = worker.Worker(pipe, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
             j1 = await upload(pipe, s3, raw, doc(DOC, title="원문 이동 시험", start="2024-01-01",
                                                  body="## 제1조\n이동 중에도 찾을 문장입니다.\n"))
             await one(task, pipe)
@@ -556,7 +556,7 @@ def test_chunk_history_migrate_dry_run_backfill_and_idempotency(tokenizer, monke
             monkeypatch.setattr(s3, "get_object", track_get)
             embedder = CountingEmbedder()
 
-            archive_store = S3ArchiveStore(s3, bucket)
+            archive_store = ArchiveStore(S3Storage(s3, bucket))
             # 1) --dry-run: 아무것도 바꾸지 않고 임베더·S3 호출 0.
             async with pool.acquire() as conn:
                 dry = await chunk_history_migrate.migrate_chunk_history(
@@ -679,7 +679,7 @@ def test_restore_pg_path_rejects_missing_header_like_s3_path(tokenizer):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, role_pool(db, "rag_app") as app:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, archive_store=S3ArchiveStore(s3, bucket))
+            task = worker.Worker(pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer, archive_store=ArchiveStore(S3Storage(s3, bucket)))
             for idx, start in enumerate(("2024-01-01", "2025-01-01")):
                 j = await upload(pool, s3, raw, doc(DOC, title="머리말 검증", start=start, body=f"## 제1조\n본문 {idx}\n"))
                 await one(task, pool)

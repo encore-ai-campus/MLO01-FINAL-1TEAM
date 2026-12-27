@@ -1,4 +1,4 @@
-"""파이프라인 저장소 포트 · 주소 함수 · 어댑터 팩토리."""
+"""파이프라인 저장소: 공통 인터페이스 · 공간의 규칙 · 주소 함수 · 고르는 자리."""
 from rag_pipeline.storage.address import (
     archive_key,
     archive_uri,
@@ -7,14 +7,22 @@ from rag_pipeline.storage.address import (
     parse_s3_uri,
     same_archive_uri,
 )
-from rag_pipeline.storage.law_raw import S3LawRawStore, build_law_raw_store, law_raw_key
-from rag_pipeline.storage.lineage_lake import S3LineageLake, build_lineage_lake
+from rag_pipeline.storage.archive import ArchiveStore
+from rag_pipeline.storage.audit_archive import AuditArchive
+from rag_pipeline.storage.factory import (
+    build_archive_store,
+    build_audit_archive,
+    build_law_raw_store,
+    build_lineage_lake,
+    build_original_store,
+    open_storage,
+)
+from rag_pipeline.storage.law_raw import LawRawStore, law_raw_key
+from rag_pipeline.storage.lineage_lake import LineageLake
+from rag_pipeline.storage.original import OriginalStore
 from rag_pipeline.storage.ports import (
     STORE_ERROR_CODES,
-    ArchiveStore,
-    LawRawStore,
-    LineageLake,
-    OriginalStore,
+    Storage,
     StorageAccessError,
     StorageAddressError,
     StorageContentError,
@@ -23,29 +31,25 @@ from rag_pipeline.storage.ports import (
     StorageNotFoundError,
     StorageRequestError,
     StorageTransientError,
+    StoredVersion,
     UploadReservation,
     VersionRef,
+    can_delete_own,
     check_store,
     storage_error_name,
     store_error_code,
 )
-from rag_pipeline.storage.s3 import (
-    S3ArchiveStore,
-    S3OriginalStore,
-    build_archive_store,
-    build_original_store,
-)
+from rag_pipeline.storage.s3 import S3Storage
 
 __all__ = [
     "ArchiveStore",
+    "AuditArchive",
     "LawRawStore",
     "LineageLake",
     "OriginalStore",
-    "S3ArchiveStore",
-    "S3LawRawStore",
-    "S3LineageLake",
-    "S3OriginalStore",
+    "S3Storage",
     "STORE_ERROR_CODES",
+    "Storage",
     "StorageAccessError",
     "StorageAddressError",
     "StorageContentError",
@@ -54,16 +58,20 @@ __all__ = [
     "StorageNotFoundError",
     "StorageRequestError",
     "StorageTransientError",
+    "StoredVersion",
     "UploadReservation",
     "VersionRef",
     "archive_key",
     "archive_uri",
     "build_archive_store",
+    "build_audit_archive",
     "build_law_raw_store",
     "build_lineage_lake",
     "build_original_store",
+    "can_delete_own",
     "check_store",
     "law_raw_key",
+    "open_storage",
     "original_key",
     "original_uri",
     "parse_s3_uri",

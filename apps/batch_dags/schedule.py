@@ -28,6 +28,7 @@ JOBS = {
     "purge_ops_incidents": (NIGHTLY, BATCH),
     "purge_rate_counters": (NIGHTLY, BATCH),
     "ensure_partitions": (NIGHTLY, BATCH),
+    "archive_quarters": (NIGHTLY, BATCH),
     "prune_graph": (NIGHTLY, BATCH),
     LAST: (NIGHTLY, BATCH),
 }

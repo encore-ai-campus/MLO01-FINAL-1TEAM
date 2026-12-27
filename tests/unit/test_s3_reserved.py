@@ -1,11 +1,11 @@
-"""원천 예약 대조(S3OriginalStore.find_reserved)와 보관본 읽기(S3ArchiveStore.read_pinned)의 갈래별 결과 — 연결 없는 가짜 클라이언트.
+"""원천 예약 대조(OriginalStore.find_reserved)와 보관본 읽기(ArchiveStore.read_pinned)의 갈래별 결과 — 연결 없는 가짜 클라이언트.
 앞 조건이 거짓이면 본문을 읽지 않는지(단락)와 시간 제한 갈래까지 봄."""
 import hashlib
 import io
 
 import pytest
 
-from rag_pipeline.storage import S3ArchiveStore, S3OriginalStore
+from rag_pipeline.storage import ArchiveStore, OriginalStore, S3Storage
 from rag_pipeline.storage.address import original_key, original_uri
 from rag_pipeline.storage.ports import StorageContentError, UploadReservation, VersionRef
 from rag_pipeline.storage.s3 import _checksum_b64
@@ -51,7 +51,7 @@ def _obj(vid, *, head=None, got=None, body=None):
 
 def _store(*objects, extra=()):
     listing = [{"Key": KEY, "VersionId": o[0]["VersionId"]} for o in objects] + list(extra)
-    return S3OriginalStore(_Fake(listing, {o[0]["VersionId"]: o for o in objects}), "raw")
+    return OriginalStore(S3Storage(_Fake(listing, {o[0]["VersionId"]: o for o in objects}), "raw"))
 
 
 def test_newest_full_match_is_returned_and_other_keys_are_ignored():
@@ -109,21 +109,21 @@ def test_one_ambiguous_version_fails_even_when_another_matches():
     ("v1", {"VersionId": "v9"}, "S3 returned a different version"),
 ])
 def test_unverifiable_listing_raises(vid, head, message):
-    store = S3OriginalStore(_Fake([{"Key": KEY, "VersionId": vid}], {vid: _obj(vid, head=head)}), "raw")
+    store = OriginalStore(S3Storage(_Fake([{"Key": KEY, "VersionId": vid}], {vid: _obj(vid, head=head)}), "raw"))
     with pytest.raises(StorageContentError, match=message):
         store.find_reserved("doc", RES)
 
 
 @pytest.mark.parametrize("listing", [[], [{"Key": KEY + ".bak", "VersionId": "x"}]], ids=["after-page", "per-item"])
 def test_elapsed_deadline_stops_listing(listing):
-    store = S3OriginalStore(_Fake(listing, {}), "raw")
+    store = OriginalStore(S3Storage(_Fake(listing, {}), "raw"))
     with pytest.raises(TimeoutError, match="Reservation comparison timed out"):
         store.find_reserved("doc", RES, deadline=0)
 
 
 def test_versions_lists_without_deadline():
     store = _store(_obj("v1"))
-    store._client.listing[0]["LastModified"] = 1
+    store.storage.client.listing[0]["LastModified"] = 1
     assert store.versions("doc") == ["v1"]
 
 
@@ -140,7 +140,7 @@ REF = VersionRef("s3://archive/doc.json", "v1")
 
 
 def test_read_pinned_returns_matching_data():
-    assert S3ArchiveStore(_Archive(GOOD), "archive").read_pinned(REF, SHA) == DATA
+    assert ArchiveStore(S3Storage(_Archive(GOOD), "archive")).read_pinned(REF, SHA) == DATA
 
 
 @pytest.mark.parametrize("result, sha", [
@@ -153,4 +153,4 @@ def test_read_pinned_returns_matching_data():
 ], ids=["no-version", "null", "other-version", "sha", "length", "checksum"])
 def test_read_pinned_rejects_identity_or_checksum_mismatch(result, sha):
     with pytest.raises(StorageContentError, match="Archive object identity or checksum differs"):
-        S3ArchiveStore(_Archive(result), "archive").read_pinned(REF, sha)
+        ArchiveStore(S3Storage(_Archive(result), "archive")).read_pinned(REF, sha)

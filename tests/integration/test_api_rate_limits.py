@@ -98,6 +98,8 @@ async def isolated_db(increments=(
     "20261227_08_answer_rules",
     "20261227_09_lineage_tables",
     "20261227_10_search_tuning",
+    "20261228_01_quarter_kst",
+    "20261228_02_batch_checkpoint",
     "20261228_03_model_artifact",
     "20261228_04_answer_label",
     "20261228_05_model_gate",

@@ -247,6 +247,14 @@ SQL
             grep -El '^ERROR: +Migration role must read public[.]law_reference' "$state"/backup-*/deploy.log
             psql_fixture -d "$db" -c 'GRANT SELECT ON public.law_reference TO rag_db_migrator'
             ;;
+        20261228_01_quarter_kst.sql)
+            if apply; then echo 'Missing audit table ownership was accepted'; exit 1; fi
+            grep -El '^ERROR: +Quarter bounds require the three partitioned tables' "$state"/backup-*/deploy.log
+            psql_fixture -d "$db" <<'SQL'
+SELECT format('ALTER TABLE %s OWNER TO rag_db_migrator', c.oid::regclass) FROM pg_class c
+WHERE c.oid = 'public.auth_audit_log'::regclass OR c.oid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = 'public.auth_audit_log'::regclass) \gexec
+SQL
+            ;;
     esac
     apply
     if [[ $name == 20261208_03_api_rate_limits.sql ]]; then

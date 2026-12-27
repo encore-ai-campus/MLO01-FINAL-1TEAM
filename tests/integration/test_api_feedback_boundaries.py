@@ -7,6 +7,8 @@ from test_api_feedback_followup import BASE, EXPORT, STORED, Api, add_doc, clock
 from test_api_feedback_review import add_feedback
 from test_api_rate_limits import http, isolated_db, role_pool, user
 
+from rag_shared.current_version import KST
+
 PARTITION = "SELECT tableoid::regclass::text FROM answer_feedback WHERE feedback_id = $1"
 TICK = timedelta(microseconds=1)
 
@@ -30,8 +32,8 @@ def test_rows_outside_attached_regular_partitions_are_out_of_scope(clock):
             # 붙은 정규 분기: 2026 Q4 · (가운데 2027 Q1 을 떼어 냄) · 2027 Q2, 지금은 마지막 상한 뒤인 2027 Q3
             await owner.execute("ALTER TABLE answer_feedback DETACH PARTITION answer_feedback_2027_q1")
             clock.at = datetime(2027, 8, 10, 3, tzinfo=UTC)
-            q4, q1, q2, q3 = (datetime(2026, 10, 1, tzinfo=UTC), datetime(2027, 1, 1, tzinfo=UTC),
-                              datetime(2027, 4, 1, tzinfo=UTC), datetime(2027, 7, 1, tzinfo=UTC))
+            q4, q1, q2, q3 = (datetime(2026, 10, 1, tzinfo=KST), datetime(2027, 1, 1, tzinfo=KST),
+                              datetime(2027, 4, 1, tzinfo=KST), datetime(2027, 7, 1, tzinfo=KST))
 
             async def add(key, created):
                 return await add_feedback(owner, key, [ok[0]], [ok[1]], created=created, golden=True)

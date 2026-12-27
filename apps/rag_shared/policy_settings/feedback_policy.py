@@ -17,6 +17,10 @@ class FeedbackPolicy(PolicyModel):
     final_states: tuple[FeedbackState, ...] = ("resolved", "dismissed")
     golden_export_levels: tuple[Literal["C", "D"], ...] = ("C", "D")  # A 제외는 ①, B 는 보안 회신 전이라 좁히기만
 
+    def ended(self, status: str) -> bool:
+        """더 갈 곳이 없는 상태도 끝난 것."""
+        return status in self.final_states or not self.transitions.get(status)
+
     @model_validator(mode="after")
     def check_table(self):
         check_unique(self.final_states, "final_states")

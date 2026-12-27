@@ -19,7 +19,7 @@ from rag_pipeline.jobs import __main__ as jobs, retag
 
 LINEAGE = "20261227_09_lineage_tables"
 SKIPPED = ("20261208_02_document_archive_pin", "20261209_01_review_task_update_grant", "20261209_02_pipeline_job_result_select_grant",
-           "20261221_01_rag_app_feedback_ontology_update", LINEAGE)
+           "20261221_01_rag_app_feedback_ontology_update", LINEAGE, "20261228_01_quarter_kst")
 OLD_DB = tuple(name for name in INCREMENTS if name not in SKIPPED)
 
 
@@ -176,6 +176,7 @@ def test_the_nightly_jobs_on_a_db_without_the_increment_still_make_the_audit_par
         owner = db.owner
         await prepare_release(owner)
         await call("ensure_partitions")
+        # 이 DB 의 함수는 증분 20261228_01 앞이라 UTC 로 셈
         label = await owner.fetchval("SELECT to_char(NOW() AT TIME ZONE 'UTC' + interval '6 months', 'YYYY\"_q\"Q')")
         await owner.execute(f"DROP TABLE auth_audit_log_{label}; DROP TABLE answer_feedback_{label}")
         assert await call("ensure_partitions") == (jobs.FAILED, 2, 1)  # 감사의 칸은 만들고, 문서 이력의 칸만 실패로 셈

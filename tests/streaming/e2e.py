@@ -26,7 +26,7 @@ from test_pipeline_management import versions
 from test_pipeline_worker import CountingEmbedder
 
 from rag_pipeline import worker
-from rag_pipeline.storage import S3OriginalStore
+from rag_pipeline.storage import OriginalStore, S3Storage
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
 
@@ -452,7 +452,7 @@ async def go(parts: list[str], s3, raw: str) -> int:
                     "fin_emp": _ctx(EMP_UID, "EMPLOYEE", "FIN")}
         pipe_app, api_app = _make_pipe_app(pipe_pool, s3, raw, contexts), _app(app_pool)
         api_app.dependency_overrides[get_auth_context] = pipe_app.dependency_overrides[get_auth_context]
-        work = worker.Worker(pipe_pool, S3OriginalStore(s3, raw), CountingEmbedder(), load_tokenizer(real_tokenizer_path()))
+        work = worker.Worker(pipe_pool, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), load_tokenizer(real_tokenizer_path()))
         stack = Stack(db.name, db.root.port, lake, passwords)
         async with http(pipe_app) as pipe, http(api_app) as api:
             run = Run(db, stack, pipe, api, work, pipe_pool, app_pool)

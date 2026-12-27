@@ -279,7 +279,7 @@ def test_storage_imports_stay_behind_pipeline_s3_adapter():
         "import rag_pipeline.storage",
         "from rag_pipeline import storage",
         "from rag_pipeline.storage import ports",
-        "from rag_pipeline.storage.s3 import S3OriginalStore",
+        "from rag_pipeline.storage.s3 import S3Storage",
         'importlib.import_module("rag_pipeline.storage.s3")',
         'importlib.import_module(".s3", package="rag_pipeline.storage")',
         '__import__("rag_pipeline.storage")',

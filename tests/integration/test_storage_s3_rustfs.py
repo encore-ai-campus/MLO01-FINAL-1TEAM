@@ -7,9 +7,10 @@ import pytest
 from test_ingest_reservation_recovery import rustfs
 
 from rag_pipeline.storage import (
-    S3ArchiveStore,
-    S3LawRawStore,
-    S3OriginalStore,
+    ArchiveStore,
+    LawRawStore,
+    OriginalStore,
+    S3Storage,
     StorageContentError,
     StorageNotFoundError,
     UploadReservation,
@@ -24,7 +25,7 @@ def _sha(data: bytes) -> str:
 def test_rustfs_original_store_versions_order_distinct_and_same_second():
     """RustFS 에서 서로 다른 초 · 같은 초 연속 업로드 모두 versions() 가 새것부터 순서를 지킨다."""
     with rustfs() as (s3, bucket):
-        store = S3OriginalStore(s3, bucket)
+        store = OriginalStore(S3Storage(s3, bucket))
         store.check()
 
         # 1) 서로 다른 시각(1초 간격) + 같은 접두어의 다른 키 격리 확인
@@ -49,7 +50,7 @@ def test_rustfs_original_store_versions_order_distinct_and_same_second():
         unversioned = bucket + "-cold"
         s3.create_bucket(Bucket=unversioned)
         with pytest.raises(RuntimeError, match="버전 관리"):
-            S3OriginalStore(s3, unversioned).check()
+            OriginalStore(S3Storage(s3, unversioned)).check()
 
         # 3) 같은 시각(LastModified)에 올라간 판들: list_object_versions 원문에 같은 LastModified 쌍이 실제로 있는지 확인한다.
         same_doc = "IT-FIN-S3-ORD-SAME"
@@ -73,7 +74,7 @@ def test_rustfs_archive_store_put_once_read_pinned_and_check():
         s3.create_bucket(Bucket=archive_bucket)
         s3.put_bucket_versioning(Bucket=archive_bucket, VersioningConfiguration={"Status": "Enabled"})
 
-        store = S3ArchiveStore(s3, archive_bucket)
+        store = ArchiveStore(S3Storage(s3, archive_bucket))
         store.check()
 
         vid = uuid4()
@@ -96,11 +97,11 @@ def test_rustfs_archive_store_put_once_read_pinned_and_check():
         cold = raw_bucket + "-archive-cold"
         s3.create_bucket(Bucket=cold)
         with pytest.raises(RuntimeError, match="must have versioning enabled"):
-            S3ArchiveStore(s3, cold).check()
+            ArchiveStore(S3Storage(s3, cold)).check()
 
 
 def test_rustfs_law_raw_is_never_overwritten():
     with rustfs() as (s3, bucket):
-        store, key = S3LawRawStore(s3, bucket), "law/LAW-API-001872/20261208-285279.json"
+        store, key = LawRawStore(S3Storage(s3, bucket)), "law/LAW-API-001872/20261208-285279.json"
         assert [store.put_once(key, body) for body in (b"one", b"one", b"two")] == [f"s3://{bucket}/{key}"] * 2 + [None]
         assert s3.get_object(Bucket=bucket, Key=key)["Body"].read() == b"one"

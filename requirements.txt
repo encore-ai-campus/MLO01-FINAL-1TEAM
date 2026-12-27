@@ -19,6 +19,7 @@ python-multipart==0.0.34  # 통합 적재 API 의 파일 업로드(multipart) �
 pdfplumber==0.11.11  # 업로드한 PDF 의 글자와 표 읽기(rag_pipeline/convert)
 prometheus_client==0.27.0  # 지표 /metrics(rag_shared/metrics.py)
 boto3==1.43.120  # 원본 저장소(S3·RustFS)에 원본 저장
+pyarrow==26.0.1  # Parquet 쓰기 · 읽기(rag_pipeline/parquet_file.py)
 
 # 위 라이브러리가 함께 설치하는 것
 annotated-doc==0.0.7

@@ -14,7 +14,7 @@ from rag_pipeline.convert.errors import NOTICE, Converted, Limits
 from rag_pipeline.intake_store import PgIntake, ReservationChanged
 from rag_pipeline.original import unpack
 from rag_pipeline.reconcile import reconcile_reservations
-from rag_pipeline.storage import S3OriginalStore
+from rag_pipeline.storage import OriginalStore, S3Storage
 from rag_shared.embed_tokens import load_tokenizer
 
 MD = "## 제1조 (목적)\n{}번째 규정이다.\n"
@@ -301,7 +301,7 @@ def test_an_upload_cut_after_the_store_keeps_its_format(on_site, monkeypatch):
             assert (await s.upload("a.pdf", FILES["pdf"], doc_id="IT-FIN-501", title="규정", doc_type="official_policy", source_tier="1", dept_owner="FIN",
                                    allowed_depts="FIN", effective_from="2026-12-01")).status_code == 503
         await s.owner.execute("UPDATE pipeline_job SET reservation_put_started_at = now() - interval '11 minutes'")
-        await reconcile_reservations(s.pipe_pool, S3OriginalStore(s.s3, s.raw))
+        await reconcile_reservations(s.pipe_pool, OriginalStore(S3Storage(s.s3, s.raw)))
         intake = await s.owner.fetchrow("SELECT via, source_format, requires_review FROM document_intake")
         assert tuple(intake) == ("reconcile", "pdf", True)
         assert json.loads(await s.owner.fetchval("SELECT detail_json::text FROM auth_audit_log WHERE action = 'doc_upload'"))["source_format"] == "pdf"
