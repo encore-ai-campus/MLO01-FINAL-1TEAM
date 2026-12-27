@@ -21,7 +21,8 @@ _503 = "SERVICE_UNAVAILABLE: 요청자 정보 · 공용 호출 한도 또는 DB 
 
 def _reader(request: Request, response: Response) -> service.LawReader:
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
-    return service.LawReader(request.app.state.pool, request_policy(request, "law_sync").enabled, trace_id(request))
+    return service.LawReader(request.app.state.pool, request_policy(request, "law_sync").enabled,
+                             request_policy(request, "answer_evidence").similarity_min, trace_id(request))
 
 
 Reader = Annotated[service.LawReader, Depends(_reader)]

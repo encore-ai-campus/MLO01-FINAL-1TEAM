@@ -244,6 +244,10 @@ def test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypa
     load_dictionary([], "v1.0")
     monkeypatch.setattr(term_stats, "_current", term_stats.TermStats(100, {}))
     monkeypatch.setattr(eval_retrieval, "open_engine", open_engine)
+
+    async def nothing_saved(path, database_url):
+        return eval_retrieval.company_settings(path)
+    monkeypatch.setattr(eval_retrieval, "measured_settings", nothing_saved)
     asyncio.run(eval_retrieval.main(out, today=date(2026, 12, 26)))
     config = json.loads(out.read_text(encoding="utf-8"))["config"]
     assert all(config[k] for k in ("code_sha", "shared_code_sha", "rules_sha", "golden_sha", "data_sha", "started_at", "finished_at"))

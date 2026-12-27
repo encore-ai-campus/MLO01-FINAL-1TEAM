@@ -851,7 +851,7 @@ def test_retrieve_finds_laws_alongside_with_one_embedding_and_unexpanded_tokens(
                       law_kw=[law("L1", "LAW-1")], law_vec=[law("L2", "LAW-2", distance=0.05)])
     emb = Embedder()
     res = run(p.engine(embedder=emb, config=cfg(ontology_expansion_enabled=True)),
-              RetrievalQuery("지결 올릴 때 영수증은?", with_laws=True, gate=Gate.READ))
+              RetrievalQuery("지결 올릴 때 영수증은?", law_min=0.21, gate=Gate.READ))
     assert emb.texts == ["지결 올릴 때 영수증은?"]  # 임베딩은 한 번(사내·법령이 같이 씀)
     assert p.calls["keyword"][1] == "지결 때 영수증 지출결의서 비용정산"  # 사내는 확장
     assert p.calls["law_keyword"] == (D1, "지결 때 영수증", engine.LAW_TOP_K)  # 법령은 이번 질의 토큰만(확장 없음)
@@ -876,7 +876,7 @@ def test_law_current_picks_active_versions_in_force_on_today():
 ])
 def test_laws_fall_back_to_keyword_when_embedding_is_unavailable(embedder, config):
     p = AsyncLawPorts(kw=[row("A", bm25=1.0)], law_kw=[law("L1", "LAW-1")], law_vec=[law("L2", "LAW-2")])
-    res = run(p.engine(embedder=embedder, config=config), RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ))
+    res = run(p.engine(embedder=embedder, config=config), RetrievalQuery("지결 기한", law_min=0.21, gate=Gate.READ))
     assert "law_vector" not in p.calls and [x.doc_code for x in res.related_laws] == ["LAW-1"]
     assert len(embedder.texts) <= 1  # 실패해도 다시 부르지 않음
 
@@ -889,7 +889,7 @@ def test_laws_only_when_asked_and_same_for_every_requester():
     seen = []
     for ctx in (anon, HR):
         res = asyncio.run(p.engine(config=cfg(ontology_expansion_enabled=True)).retrieve(
-            RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ), default_reader(ctx), today=D1))
+            RetrievalQuery("지결 기한", law_min=0.21, gate=Gate.READ), default_reader(ctx), today=D1))
         seen.append((p.calls["law_keyword"], p.calls["law_vector"], res.related_laws))
     assert seen[0] == seen[1]  # 비로그인과 승인 직원이 같은 법령 질의·결과(HR 은 지결 개념이 맞아도 법령에는 안 넣음)
 
@@ -914,7 +914,7 @@ def test_law_db_error_leaves_laws_empty_and_keeps_the_internal_result(caplog, fa
     wrapped.__cause__ = err
     p = AsyncLawPorts(kw=[row("A", bm25=1.0)], vec=[row("B", distance=0.2)], law_kw=[law("L1", "LAW-1")],
                       law_vec=[law("L2", "LAW-2")], fail={failing: wrapped})
-    res = run(p.engine(), RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ))
+    res = run(p.engine(), RetrievalQuery("지결 기한", law_min=0.21, gate=Gate.READ))
     assert res.related_laws == [] and [c.chunk_id for c in res.chunks] == ["A", "B"]
     assert res.status == engine.Status()  # 새 reason_code 없음
     name = type(err).__name__
@@ -924,7 +924,7 @@ def test_law_db_error_leaves_laws_empty_and_keeps_the_internal_result(caplog, fa
 
 def test_law_bare_index_unavailable_logs_own_class(caplog):
     p = AsyncLawPorts(kw=[row("A", bm25=1.0)], fail={"law_keyword": IndexUnavailable("secret message")})
-    res = run(p.engine(), RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ))
+    res = run(p.engine(), RetrievalQuery("지결 기한", law_min=0.21, gate=Gate.READ))
     assert res.related_laws == [] and [c.chunk_id for c in res.chunks] == ["A"]
     assert [(r.getMessage(), r.code) for r in caplog.records] == [("관련 법령 찾기 실패, 빈 목록으로: IndexUnavailable", "IndexUnavailable")]
     assert "secret message" not in caplog.text
@@ -935,7 +935,7 @@ def test_law_non_db_error_is_not_swallowed():
         asyncio.run(PgLawIndex(FakePool(fail=RuntimeError("코드 오류"))).keyword(D1, "지결", 15))
     p = AsyncLawPorts(kw=[row("A", bm25=1.0)], fail={"law_keyword": RuntimeError("코드 오류")})
     with pytest.raises(RuntimeError):
-        run(p.engine(), RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ))
+        run(p.engine(), RetrievalQuery("지결 기한", law_min=0.21, gate=Gate.READ))
 
 
 @pytest.mark.parametrize("failing", ["keyword", "law_keyword"])
@@ -948,7 +948,7 @@ def test_a_failing_channel_cancels_the_others_and_raises_its_own_error(failing):
 
     async def go():
         with pytest.raises(type(err)):
-            await eng.retrieve(RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ), default_reader(HR), today=D1)
+            await eng.retrieve(RetrievalQuery("지결 기한", law_min=0.21, gate=Gate.READ), default_reader(HR), today=D1)
         await asyncio.sleep(0.4)  # 남은 작업이 돌았다면 그동안 사건이 남음
     asyncio.run(go())
     started = {label for e, label in p.events if e == "start"}
@@ -961,7 +961,7 @@ def test_law_db_error_does_not_cancel_the_internal_vector_channel():
     """법령 키워드의 IndexUnavailable 로 법령 벡터가 취소돼도, 같은 임베딩을 기다리는 사내 벡터 채널은 끝까지 돎(shield)."""
     p = AsyncLawPorts(kw=[row("A", bm25=1.0)], vec=[row("B", distance=0.2)],
                       fail={"law_keyword": IndexUnavailable("x")}, delay={"law_keyword": 0})
-    res = run(p.engine(embedder=Embedder(sleep=0.05)), RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ))
+    res = run(p.engine(embedder=Embedder(sleep=0.05)), RetrievalQuery("지결 기한", law_min=0.21, gate=Gate.READ))
     assert [c.chunk_id for c in res.chunks] == ["A", "B"] and not res.status.is_fallback and res.related_laws == []
     assert "law_vector" not in {label for e, label in p.events if e == "start"}
 
@@ -988,7 +988,7 @@ def test_a_failing_channel_also_stops_the_embedding_wait(caplog):
 
     async def go():
         with pytest.raises(asyncpg.exceptions.UndefinedTableError):
-            await eng.retrieve(RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ), default_reader(HR), today=D1)
+            await eng.retrieve(RetrievalQuery("지결 기한", law_min=0.21, gate=Gate.READ), default_reader(HR), today=D1)
         await asyncio.sleep(0.3)  # 임베딩 스레드가 끝나 실패할 때까지
     asyncio.run(go())
     assert not [r for r in caplog.records if r.getMessage().startswith("임베딩 실패")]
@@ -997,7 +997,7 @@ def test_a_failing_channel_also_stops_the_embedding_wait(caplog):
 def test_channels_use_their_own_top_k():
     """사내 키워드·벡터는 설정의 K, 법령 채널은 LAW_TOP_K(15). 서로 바뀌지 않음."""
     p = AsyncLawPorts(kw=[row("A", bm25=1.0)])
-    run(p.engine(config=cfg(keyword_top_k=7, vector_top_k=9)), RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ))
+    run(p.engine(config=cfg(keyword_top_k=7, vector_top_k=9)), RetrievalQuery("지결 기한", law_min=0.21, gate=Gate.READ))
     assert (p.calls["keyword"][2], p.calls["vector"][2]) == (7, 9)
     assert (p.calls["law_keyword"][2], p.calls["law_vector"][2]) == (engine.LAW_TOP_K, engine.LAW_TOP_K) == (15, 15)
 
@@ -1025,12 +1025,14 @@ def test_fuse_laws_without_embedding_shows_only_keyword_matches():
     assert engine.fuse_laws([], None, 60, 200, 0.21) == []
 
 
-def test_law_floor_is_the_same_setting_as_the_qa_cosine_floor():
-    """노출 하한은 새 설정 없이 근거 부족 판정의 INSUFFICIENT_COSINE_MIN 을 함께 씀."""
+def test_the_law_floor_comes_with_each_question():
+    """노출 하한은 엔진이 붙잡아 두지 않고 부르는 쪽이 요청마다 넘김(회사 설정 `answer_evidence.similarity_min`)."""
     p = AsyncLawPorts(kw=[row("A", bm25=1.0)], law_kw=[law("L1", "LAW-1")], law_vec=[law("L1", "LAW-1", distance=0.6)])
-    q = RetrievalQuery("지결 기한", with_laws=True, gate=Gate.READ)
-    assert [x.doc_code for x in run(p.engine(config=cfg(insufficient_cosine_min=0.3)), q).related_laws] == ["LAW-1"]
-    assert run(p.engine(config=cfg(insufficient_cosine_min=0.5)), q).related_laws == []  # 코사인 0.4 < 0.5
+    eng = p.engine()
+    assert [x.doc_code for x in run(eng, RetrievalQuery("지결 기한", law_min=0.3, gate=Gate.READ)).related_laws] == ["LAW-1"]
+    assert run(eng, RetrievalQuery("지결 기한", law_min=0.5, gate=Gate.READ)).related_laws == []  # 코사인 0.4 < 0.5
+    with pytest.raises(TypeError):
+        asyncio.run(eng.find_laws("지결 기한", pack="it_service", on=D1, k=5))  # 조문 찾기에도 기본값이 없음
 
 
 def test_pg_law_vector_widens_hnsw_only_for_laws():

@@ -20,6 +20,7 @@ from rag_api.documents.service import audit_later, denial_detail
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
+from rag_api.qa.evidence import Judged, Question, check_documents, judge
 from rag_api.qa.generate import generate
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
                                LLMAnswer, LLMSentence, _inert, _line, extended, messages, validate)
@@ -32,6 +33,8 @@ from rag_shared import metrics
 from rag_shared.current_version import today_kst
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate, denial_reason
+from rag_shared.policy_settings.answer_evidence import AnswerEvidence
+from rag_shared.policy_settings.answer_texts import AnswerTexts
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.source_check import COMMON_DEPT
@@ -85,6 +88,8 @@ class QASettings:
     max_question_chars: int  # `request_limits.qa_question_max_chars`. 다시 쓴 질문도 이 길이까지
     history: QaHistoryPolicy
     review_cycle: DocumentReviewCycle  # `unverified` 배지
+    evidence: AnswerEvidence  # 근거가 충분한지의 기준값, 넘기는 근거 수, 관련 법령의 하한
+    texts: AnswerTexts
 
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
@@ -94,7 +99,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
     부르는 쪽이 빠뜨려 감사가 조용히 빠지지 않게(재검토 N1). `pool=None` 이면 감사를 남기지 않음(평가 스크립트: 개발 DB 에
     감사 로그를 쓰지 않게, 검토 K2)를 부르는 쪽이 명시적으로 고름. `trail`(답변 기록)에는 지나온 값을 넣기만 하고 읽지 않음."""
-    ctx, trail = who.ctx, trail or AnswerTrail()
+    ctx, trail, texts = who.ctx, trail or AnswerTrail(), settings.texts
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     cfg = engine.cfg
     orig_analysis = analyze(req.question, rules, settings.qa_departments.name_parts)
@@ -115,14 +120,14 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                     seen_ids.add(h.doc_id)
                     hints.append(h)
             hints = hints[: cfg.discover_hint_limit]
-        return discoverable_notices(hints, settings.departments, rules.cooperation_request)
+        return discoverable_notices(hints, settings.departments, texts.cooperation_request)
 
     async def insufficient(status: Status) -> InsufficientEvidence:
         """근거 부족 응답(03B 3.4): R3 문구 + 존재 공개 안내 + (개인·실시간 조회면) 그룹웨어 안내 + 주 부서 OJT 질문."""
         notices = await discoverable()
         if analysis.personal_lookup or analysis.case_status:
-            notices.append(GuideNotice(kind="personal_data_guide", text=analysis.guide or rules.groupware_guide_default))
-        return InsufficientEvidence(message=rules.insufficient_message, notices=notices,
+            notices.append(GuideNotice(kind="personal_data_guide", text=getattr(texts.personal_guides, analysis.guide or "default")))
+        return InsufficientEvidence(message=texts.insufficient, notices=notices,
                                     suggested_questions=settings.qa_departments.ojt_questions.get(ctx.dept_code or "", []),
                                     related_laws=laws, status=status, trace_id=trace_id)
 
@@ -184,60 +189,53 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
 
     strategy = "graph_hybrid" if analysis.procedure else "hybrid"
     stats = term_stats.current()
-    # R3 판정 토큰(P1-1):
-    # - 단발·previous_query·rule_rewrite 폴백: 반드시 이번 질문의 tokenize_ko(req.question)만 사용
-    # - LLM Rewrite(is_followup=True): standalone_query 1차 R3 통과 후, 현재 질문 고유 내용어(novel) 존재 시
-    #   상위 근거 청크 합집합에서 novel 덮음 최소 기준 AND 게이트 강제
-    orig_tokens = tokenize_ko(req.question)
-    is_multi_hop = strategy == "graph_hybrid"
+    # 판정하는 낱말은 이번 질문의 것만. LLM 이 다시 쓴 이어 묻기만 그 글의 낱말로 보고 이번 질문의 새 낱말을 더 봄
+    law_min = settings.evidence.similarity_min  # 사내 근거와 같은 하한(18차 회신 2절 2)
+    own = Question(tokenize_ko(req.question), analysis.procedure, picked=len(set(req.doc_ids)))
     question_text = req.question if search_query != req.question else None  # 검색 글에 앞 대화가 섞였을 때만
 
-    async def look(kind: str, text: str, tokens: list[str], **options) -> tuple[RetrievalResult, bool]:
+    async def look(kind: str, text: str, asked: Question, **options) -> tuple[RetrievalResult, Judged]:
         """한 번 찾고 근거가 부족한지 판정."""
         with trail.timed("retrieve"):
             found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, **options), who, today=today)
-        judged: dict = {}
-        short = term_stats.insufficient(found, tokens, stats, cfg, multi_hop=is_multi_hop, note=judged)
-        trail.attempts.append(Attempt(kind, strategy, found, judged, short))
-        return found, short
+        judged = judge(found, asked, stats, settings.evidence)
+        trail.attempts.append(Attempt(kind, strategy, found, judged))
+        return found, judged
 
     if rewrite_res.source == "llm" and rewrite_res.is_followup:
-        res, lacking = await look("rewritten", search_query, tokenize_ko(search_query), with_laws=True, question_text=question_text)
+        follow = Question(tokenize_ko(search_query), analysis.procedure, novel_tokens(req.question, rewrite_history), own.picked)
+        res, judged = await look("rewritten", search_query, follow, law_min=law_min, question_text=question_text)
         laws = res.related_laws
-        if not lacking:
-            novel = novel_tokens(req.question, rewrite_history)
-            if novel:
-                selected = res.chunks[: cfg.qa_evidence_chunks]
-                novel_cov = term_stats.evidence_union_coverage(selected, novel, stats)
-                if novel_cov is None or novel_cov <= 0.0 or novel_cov < cfg.r3_evidence_single_min:
-                    lacking = True
-                trail.judge_again("novel", novel_cov, cfg.r3_evidence_single_min, lacking)
     elif rewrite_res.source == "rule":
-        res, lacking = await look("rewritten", search_query, orig_tokens, with_laws=True, law_text=question_text, question_text=question_text)
+        res, judged = await look("rewritten", search_query, own, law_min=law_min, law_text=question_text, question_text=question_text)
         laws = res.related_laws
     else:
-        res, lacking = await look("question", req.question, orig_tokens, with_laws=True)
+        res, judged = await look("question", req.question, own, law_min=law_min)
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
         # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
         prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], settings.history,
                                  pii_block=settings.pii_block, trace_id=trace_id)
-                if lacking and not clean_history and req.previous_query else ())
+                if judged.lacking and not clean_history and req.previous_query else ())
         if prev:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
-            res, lacking = await look("with_previous", f"{prev[0].content} {req.question}", orig_tokens, question_text=req.question)  # 코사인도 새 결과의 것
+            res, judged = await look("with_previous", f"{prev[0].content} {req.question}", own, question_text=req.question)  # 코사인도 새 결과의 것
     status = Status(is_fallback=res.status.is_fallback, reason_codes=list(res.status.reason_codes))
-    if lacking:
+    if judged.lacking:
         return await insufficient(status)
 
-    evidence = trail.evidence = select_evidence(res.chunks, cfg.qa_evidence_chunks)
+    evidence = trail.evidence = select_evidence(res.chunks, settings.evidence.evidence_chunks)
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], who, today=today,
                                             cycle=settings.review_cycle)  # 낡은 문서 배지(4.11)
-
     sent_docs = list(dict.fromkeys(c.doc.doc_id for c in evidence))
 
     async def still_visible(others: Collection[str] = ()) -> set[str]:
         """근거 문서와 `others` 가운데 지금의 DB 로도 볼 수 있는 것. 답을 만드는 사이 문서나 요청자의 계정이 바뀌었을 수 있음."""
         with trail.timed("recheck"):
             return set(await visible_now([*sent_docs, *others]))
+
+    def too_few(shown: list[RetrievedChunk]) -> bool:
+        """응답에 싣는 근거가 회사가 더한 조건에 모자란지. 넘길 때는 여럿이었어도 인용이나 남은 발췌는 하나일 수 있음."""
+        trail.shown = check_documents((c.doc for c in shown), settings.evidence, own.picked)
+        return any(p.short for p in trail.shown)
 
     async def check_before_sending() -> None:
         if not (await still_visible()).issuperset(sent_docs):
@@ -248,12 +246,13 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         그사이 볼 수 없게 된 문서의 발췌는 빼고, 남는 것이 없으면 근거 부족."""
         trail.llm_error = code
         notices, visible = await discoverable(), await still_visible()
-        if not visible:
+        left = [c for c in evidence if c.doc.doc_id in visible]
+        if not left or too_few(left):
             return await insufficient(status)
         return FallbackExcerpts(
             excerpts=[Excerpt(**dataclasses.asdict(c.doc), chunk_id=c.chunk_id, section_path=c.section_path, text=c.content,
                               version_badge=version_badge(c.doc.effective_from, today, stale=c.doc.doc_id in stale))
-                      for c in evidence if c.doc.doc_id in visible],
+                      for c in left],
             notices=notices, related_laws=laws,
             status=Status(is_fallback=True, reason_codes=[*status.reason_codes, code]), trace_id=trace_id)
 
@@ -324,13 +323,15 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     if not kept:  # 근거로 답할 수 없다고 했거나 인용이 있는 문장이 없음
         return await insufficient(status)
     cited = [evidence[i] for i in sorted({i for _, idx in kept for i in idx})]
+    if too_few(cited):
+        return await insufficient(status)
     by_doc = {c.doc.doc_id: c.doc for c in cited}  # 인용 문서(처음 나온 순서)
     notices = await discoverable()
     notices += [ScheduledNotice(kind="scheduled_revision", doc_id=d.doc_id, effective_from=d.effective_from,
-                                text=rules.scheduled_revision_notice.format(effective_from=d.effective_from.isoformat()))
+                                text=texts.scheduled_revision.format(effective_from=d.effective_from.isoformat()))
                 for d in by_doc.values() if version_badge(d.effective_from, today)]
-    if any(d.dept_owner in rules.legal_disclaimer_depts for d in by_doc.values()):
-        notices.append(GuideNotice(kind="legal_disclaimer", text=rules.legal_disclaimer))
+    if any(d.dept_owner in texts.legal_disclaimer.depts for d in by_doc.values()):
+        notices.append(GuideNotice(kind="legal_disclaimer", text=texts.legal_disclaimer.text))
     # ponytail: 응답 카드는 인용된 문서의 conflicts 만 읽음. 충돌이 COMMON 쪽에만 적히면 부서 세칙만 인용될 때 카드가 안 나옴.
     # 지금 데이터는 양쪽에 적힘
     cards = conflict_cards({d: graph.get(d, []) for d in by_doc}, owners, base, set(by_doc))
@@ -338,8 +339,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     if not visible.issuperset(sent_docs):  # 인용하지 않은 근거도 봄: LLM 이 읽은 글이 다른 문장에 섞였을 수 있음
         return await insufficient(status)
     return Answered(
-        header=None if any(c.doc.source_tier == 1 for c in cited) else rules.standard_template_header.format(
-            title=cited[0].doc.title),
+        header=None if any(c.doc.source_tier == 1 for c in cited) else texts.standard_template_header.format(title=cited[0].doc.title),
         answer=[Sentence(text=t, citations=[evidence[i].chunk_id for i in idx]) for t, idx in kept],
         evidence=[Evidence(**dataclasses.asdict(c.doc), chunk_id=c.chunk_id, section_path=c.section_path, text=c.content,
                            dept_name=settings.departments.get(c.doc.dept_owner, c.doc.dept_owner),

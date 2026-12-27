@@ -6,11 +6,12 @@
 import math
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
 from rag_api.contracts.qa import Answered, FallbackExcerpts, InsufficientEvidence
 from rag_api.knowledge_engine.types import RetrievalResult, RetrievedChunk
+from rag_api.qa.evidence import Judged, Piece
 from rag_shared.current_version import KST
 
 RESULTS = {"answered": "answered", "insufficient_evidence": "insufficient", "fallback_excerpts": "fallback"}
@@ -32,14 +33,14 @@ def name(value: str | None) -> str | None:
 
 @dataclass
 class Attempt:
-    """한 번 찾은 것과 그 판정. `judged` 는 판정 함수가 채운 {"chunks": 본 청크 수, "pieces": 본 조각들}. 같은 조각을 두 번 볼 수 있어 목록."""
+    """한 번 찾은 것과 그 판정."""
     query: str  # question(질문 그대로) · rewritten(다시 쓴 질문) · with_previous(앞 질문을 보탬)
     strategy: str
     found: RetrievalResult
-    judged: dict
-    lacking: bool
+    judged: Judged
 
-    def row(self, number_of: int) -> dict:
+    def row(self, number_of: int, shown: tuple[Piece, ...] = ()) -> dict:
+        """`shown` 은 응답에 싣는 근거로 한 번 더 센 것(`AnswerTrail.shown`)."""
         trace, status = self.found.trace, self.found.status
         return {
             "attempt_no": number_of, "query": self.query, "strategy": self.strategy,
@@ -47,8 +48,8 @@ class Attempt:
             "hits": {"keyword": trace.keyword_hits, "vector": trace.vector_hits, "graph": trace.graph_hits},
             "ms": dict(trace.ms),
             # 여섯 자리: 네 자리면 0.39996 이 기준 0.4 와 같게 적혀 까닭이 보이지 않음
-            "judged": {"lacking": self.lacking, "chunks": self.judged["chunks"], "pieces": [
-                {**p, "value": number(p["value"], 6), "min": number(p["min"], 6)} for p in self.judged["pieces"]]},
+            "judged": {"lacking": self.judged.lacking or any(p.short for p in shown), "chunks": self.judged.chunks, "pieces": [
+                {**asdict(p), "value": number(p.value, 6), "min": number(p.min, 6)} for p in (*self.judged.pieces, *shown)]},
             "candidates": [candidate(chunk) for chunk in self.found.chunks],
         }
 
@@ -63,6 +64,7 @@ def candidate(chunk: RetrievedChunk) -> dict:
 class AnswerTrail:
     attempts: list[Attempt] = field(default_factory=list)
     evidence: list[RetrievedChunk] = field(default_factory=list)
+    shown: tuple[Piece, ...] = ()  # 응답에 싣는 근거로 회사가 더한 조건을 다시 센 것. 마지막 찾기의 판정 뒤에 이어 적음
     rewrite: str = "none"
     llm: str = "none"  # 답변 LLM 을 불렀으면 local(앱 서버 안) · remote(앱 서버 밖, 전송 정책이 허용한 주소). 회사 안인지는 모름
     sent: bool = False  # 근거가 LLM 으로 나갔는지(정책이 막음 · 자리 없음 · 접속 실패면 아님)
@@ -83,12 +85,6 @@ class AnswerTrail:
         finally:
             self.ms[step] = self.ms.get(step, 0) + _elapsed(started)
 
-    def judge_again(self, piece: str, value: float | None, least: float, lacking: bool) -> None:
-        """마지막 찾기에 판정 조각 하나를 더 봄."""
-        last = self.attempts[-1]
-        last.judged["pieces"].append({"piece": piece, "value": value, "min": least})
-        last.lacking = lacking
-
     def finish(self, trace_id: str, response: Answered | InsufficientEvidence | FallbackExcerpts | None) -> None:
         self.trace_id, self.response, self.answered_at = trace_id, response, datetime.now(KST)
         self.ms["total"] = _elapsed(self.started)
@@ -108,7 +104,7 @@ class AnswerTrail:
         """`versions` 는 앱이 아는 판(코드 · 지시문 · 임베딩 · 자료 · 정책). 사전 판은 찾을 때 쓴 것."""
         dictionary = self.attempts[-1].found.trace.dict_version if self.attempts else None
         return {
-            "attempts": [attempt.row(i) for i, attempt in enumerate(self.attempts)],
+            "attempts": [attempt.row(i, self.shown if attempt is self.attempts[-1] else ()) for i, attempt in enumerate(self.attempts)],
             "evidence": [chunk.chunk_id for chunk in self.evidence],
             "rewrite": self.rewrite, "sentences": self.sentences, "llm_error": self.llm_error, "ms": self.ms,
             "versions": {"dictionary": name(dictionary), **versions},

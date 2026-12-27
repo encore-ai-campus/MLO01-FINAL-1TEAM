@@ -326,7 +326,7 @@ def test_app_starts_with_defaults(startup):
     assert not hasattr(app.state, "active_pack") and not hasattr(app.state, "departments") and not hasattr(app.state, "qa_departments")
     # 기본값 = asyncpg 기본 풀·연결 제한 5초. DB 시간대 설정과 무관하게 연결은 한국 시각(auth 계획 3.1)
     assert app.state.pool.kwargs == {"min_size": 10, "max_size": 10, "timeout": 5.0, "server_settings": {"timezone": "Asia/Seoul"}}
-    assert app.state.rules.cooperation_request.startswith("[열람 권한 안내]")  # 패키지 안 rules.yaml
+    assert app.state.rules.groupware_guides[0].guide == "approval"  # 패키지 안 rules.yaml
     assert not hasattr(app.state, "hasher")  # 인증용 작업자는 본체가 만들지 않음
 
 
@@ -334,11 +334,13 @@ def test_startup_reads_pool_and_rules_settings(startup, tmp_path):
     app = startup(DB_POOL_SIZE="3", DB_CONNECT_TIMEOUT_S="2.5")
     assert app.state.pool.kwargs == {"min_size": 3, "max_size": 3, "timeout": 2.5,
                                      "server_settings": {"timezone": "Asia/Seoul"}}
-    ok = rules_file(tmp_path, cooperation_request="{dept_name} 문의")
-    assert startup(RULES_PATH=str(ok)).state.rules.cooperation_request == "{dept_name} 문의"
+    ok = rules_file(tmp_path, groupware_guides=[{"words": ["연차"], "guide": "attendance"}])
+    assert [g.guide for g in startup(RULES_PATH=str(ok)).state.rules.groupware_guides] == ["attendance"]
     (tmp_path / "bad.yaml").write_text("other: x\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="cooperation_request"):  # 빠진 키면 시작하지 않음
+    with pytest.raises(ValueError, match="groupware_guides"):  # 빠진 키면 시작하지 않음
         startup(RULES_PATH=str(tmp_path / "bad.yaml"))
+    with pytest.raises(ValueError, match="answer_texts"):  # 회사가 고쳐 둔 문구가 남은 옛 파일
+        startup(RULES_PATH=str(rules_file(tmp_path, insufficient_message="회사 문구")))
 
 
 def test_llm_client_from_settings_closed_at_end(startup):
