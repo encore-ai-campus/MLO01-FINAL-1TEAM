@@ -1,7 +1,7 @@
 """종료일이 지난 현행 판 닫기(경계 계약 4.11, 계정 `rag_pipeline`)."""
-from rag_pipeline.chunk_history import demote_version_chunks
 from rag_pipeline.index_dictionary import lock_dictionary
 from rag_pipeline.jobs import for_each
+from rag_pipeline.publish import retire
 from rag_shared import audit
 from rag_shared.current_version import today_kst
 
@@ -24,9 +24,7 @@ async def expire_document(conn, doc_id: str, today) -> bool:
         if version is None:
             return False
         version_id, end = version["version_id"], version["effective_to"].isoformat()
-        await conn.execute("UPDATE document_version SET version_status = 'archived' WHERE version_id = $1", version_id)
-        await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = $1", doc_id)
-        await demote_version_chunks(conn, doc_id, version_id)
+        await retire(conn, doc_id, version_id)
         if not await audit.expiry_recorded(conn, doc_id, version_id, end):
             await audit.record(conn, "doc_expire", None, None, {
                 "doc_id": doc_id, "version_id": str(version_id), "effective_to": end, "trigger": "scheduled_expire"}, None)

@@ -9,7 +9,7 @@
   잠금을 놓음(10초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`). 정책 값이 틀리면 마지막으로 통과한 값으로 처리하고,
   그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨).
 
-실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` 와 `restore` 를 맡습니다.
+실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` · `restore` · `delete` 를 맡습니다.
 """
 import asyncio
 import json
@@ -27,6 +27,7 @@ import asyncpg
 import openai
 
 from rag_pipeline.age_sync import AgeGraphSync
+from rag_pipeline.builder_upload import BUILDER, take_replaces
 from rag_pipeline.chunk_history import demote_version_chunks, watch_noncurrent_chunks
 from rag_pipeline.config import (
     Config,
@@ -35,14 +36,17 @@ from rag_pipeline.config import (
     DEFAULT_WORKER_RETRY_DELAYS_S,
 )
 from rag_pipeline import conflict_check
-from rag_pipeline.convert_step import ConvertTurn, convert_original, with_pii_left
+from rag_pipeline.convert_step import ConvertTurn, convert_original, version_warnings
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
+from rag_pipeline.document_state import State, finished_versions, read_state, reusable_embeddings, stored_texts
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
+from rag_pipeline.intake_store import BATCH
 from rag_pipeline.job_setting import SETTING_INVALID, JobError, job_policy
 from rag_pipeline.original import Original, unpack
-from rag_pipeline.publish import (MANUAL, ChunkOwner, NewVersion, Review, insert_chunks, insert_document, insert_version,
-                                  point_to_version, version_head)
+from rag_pipeline.original_reconcile import watch_originals
+from rag_pipeline.publish import (AUTO, MANUAL, PIPELINE, ChunkOwner, NewVersion, Review, insert_chunks, insert_document, insert_version,
+                                  link_replaced, point_to_version, version_head)
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, LOCK_SESSION, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_pipeline.embedding_slots import batches, embedding_slot, load_embedder
@@ -62,6 +66,7 @@ from rag_pipeline.storage import (
 from rag_pipeline.store_move import check_recent_archives, check_recent_originals
 from rag_pipeline.swap_gate import ClosedNotice, Model, require_stored_model, writing
 from rag_pipeline.worker_metrics import start_metrics
+from rag_pipeline.worker_remove import run_remove
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs, metrics
 from rag_shared.age import verify_age_ready
@@ -69,15 +74,15 @@ from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
-from rag_shared.embedding import version_embed_text
-from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
 from rag_shared.policy.document_view import Viewer, restored_view
+from rag_shared.processing import Branch, Processed, process_document, read_source
 from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
-from rag_shared.source_check import approval_scope_fits, security_level
-from rag_shared.version_header import split_header
+from rag_shared.salary import tells_of_pay
+from rag_shared.source_check import approval_scope_fits
 from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.upload_formats import MARKDOWN
+from rag_shared.version_header import REPLACES_KEY
 
 log = logging.getLogger(__name__)
 
@@ -90,19 +95,20 @@ MANUAL_REVIEW = "manual_review"  # 검수 사유: 올린 사람의 권한이나 
 
 CLAIM_SQL = """
 SELECT j.job_id, j.doc_lineage_key FROM pipeline_job j
-WHERE j.job_status = 'pending' AND j.job_type IN ('ingest', 'restore')
+WHERE j.job_status = 'pending' AND j.job_type IN ('ingest', 'restore', 'delete')
   AND j.next_run_at <= now() AND NOT (j.job_id = ANY($1::uuid[]))
   AND ($2 OR NOT EXISTS (SELECT 1 FROM document_intake i           -- 변환할 차례를 못 잡았으면 바꿀 것이 없는 작업만(convert_step)
                          WHERE i.intake_id = j.intake_id AND i.source_format <> $3))
   AND NOT EXISTS (SELECT 1 FROM pipeline_job p                     -- 같은 계보에 처리 중이거나 먼저 온 대기 작업이 없음(불변식 9, §4.6)
                   WHERE p.doc_lineage_key = j.doc_lineage_key AND p.job_id <> j.job_id
                     AND (p.job_status = 'processing' OR (p.job_status = 'pending' AND (p.created_at, p.job_id) < (j.created_at, j.job_id))))
-ORDER BY j.created_at, j.job_id
+ORDER BY EXISTS (SELECT FROM document_intake b WHERE b.intake_id = j.intake_id AND b.via = 'batch_import'),  -- 한꺼번에 옮기는 문서는 사람의 업로드 뒤로
+         j.created_at, j.job_id
 FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 
 JOB_SQL = """
 SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by, i.created_at AS accepted_at,
-       coalesce(i.requires_review, FALSE) AS requires_review, i.source_format,
+       coalesce(i.requires_review, FALSE) AS requires_review, i.source_format, i.source_type, i.via,
        j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
@@ -127,9 +133,11 @@ class Claimed:
     target_version_id: uuid.UUID | None = None
     restore_payload: str | None = None  # 되돌리기의 요청. 올린 작업이면 올린 사람이 볼 수 있던 범위(`uploader_view`)
     requires_review: bool = False
+    from_builder: bool = False  # 사규 빌더의 발행
+    from_batch: bool = False  # 이관 명령
     source_format: str = MARKDOWN  # 접수 기록이 없는 작업(되돌리기 등)은 바꿀 것이 없음
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
-    convert_warnings: tuple[str, ...] = ()  # 바꾼 뒤에 채움. 판에 남김
+    convert_warnings: tuple[str, ...] = ()  # 바꾸고 가린 뒤에 채움. 판에 남김
     accepted_at: datetime | None = None  # 접수 확정(`202`) 시각
     outcome: str | None = None  # 끝냈으면 그 결과(지표). 다시 시도로 돌리면 비움
     published: bool = False
@@ -147,70 +155,6 @@ class Claimed:
             return None
         # shortcut: 접수는 DB 의 시계, 지금은 워커의 시계라 두 서버의 시각이 어긋난 만큼 틀림, 시각을 맞추지 않는 곳에 두면 DB 시각으로 셈
         return max(0.0, (datetime.now(KST) - self.accepted_at).total_seconds())
-
-
-@dataclass(frozen=True)
-class State:
-    """전제 다시 확인에 견주는 문서 상태(§4.4 ⑤-2). 문서가 없으면 `None`."""
-    current_version_id: Any
-    latest_content_hash: str
-    used_versions: tuple[str, ...]
-    pending_review_id: Any
-    allowed_depts: tuple[str, ...]
-    security_level: str
-    dept_owner: str
-    doc_type: str
-
-
-async def read_state(conn, doc_id: str, *, lock: bool = False) -> tuple[State | None, Previous | None, dict | None]:
-    """(견줄 상태, 처리 함수의 직전 상태, 문서 행). `lock` 이면 문서 행을 FOR UPDATE 로 잠금(경계 계약 1.4)."""
-    doc = await conn.fetchrow("SELECT doc_id, title, doc_type, dept_owner, allowed_depts, security_level, classification_method,"
-                              " current_version_id, is_admin_review_needed, review_reason FROM document WHERE doc_id = $1" + (" FOR UPDATE" if lock else ""), doc_id)
-    if doc is None:
-        return None, None, None
-    versions = await conn.fetch("SELECT version_id, doc_version, content_hash, version_status FROM document_version WHERE doc_id = $1"
-                                " ORDER BY fn_parse_doc_version_key(doc_version) DESC, created_at DESC", doc_id)
-    latest = versions[0]["content_hash"] if versions else ""
-    pending = next((v["version_id"] for v in versions if v["version_status"] == "pending_review"), None)
-    state = State(doc["current_version_id"], latest, tuple(v["doc_version"] for v in versions), pending, tuple(doc["allowed_depts"]),
-                  doc["security_level"], doc["dept_owner"], doc["doc_type"])
-    prev = Previous(latest, doc["classification_method"], state.used_versions)
-    return state, prev, dict(doc)
-
-
-async def reusable_embeddings(conn, version_id) -> dict[str, list[float]]:
-    """직전 현행 판 조각의 임베딩 입력 글 → 벡터(경계 계약 3.5, 같은 글이면 다시 계산하지 않음)."""
-    if version_id is None:
-        return {}
-    raw = await conn.fetchval("SELECT raw_markdown FROM document_version WHERE version_id = $1", version_id)
-    meta, _ = split_header(raw or "")
-    rows = await conn.fetch("SELECT section_path, content, embedding::text AS e FROM chunk WHERE version_id = $1", version_id)
-    return {version_embed_text(meta, r["section_path"], r["content"]): json.loads(r["e"]) for r in rows}
-
-
-@dataclass(frozen=True)
-class Finished:
-    """같은 계보에서 이미 끝난(done · skipped) 원본 판."""
-    version_id: str
-    purged: bool  # 퇴사자 폐기가 지웠거나 사람이 없다고 확인한 원본: 저장소의 목록에 없는 것이 맞음
-    accepted_at: datetime
-
-    def newer_than(self, job: Claimed, order: Sequence[str]) -> bool:
-        """이 작업의 판보다 새 판인가. 차례는 저장소의 것이고, 지운 원본은 저장소에 차례가 없어 접수한 차례로 봄. 그 밖에 목록에 없는 것은 목록을 읽은 뒤 올라온 판."""
-        if self.version_id in order:
-            return job.object_version not in order or order.index(self.version_id) < order.index(job.object_version)
-        return not self.purged or job.accepted_at is None or self.accepted_at > job.accepted_at
-
-
-async def _finished_versions(conn, lineage: str) -> list[Finished]:
-    # original_gone_at 은 칸이 없는 DB(증분 20261227_11 전)에서도 NULL 로 읽힘
-    rows = await conn.fetch(
-        "SELECT i.object_version_id, to_jsonb(i) ->> 'original_gone_at' IS NOT NULL AS purged, i.created_at AS accepted_at"
-        " FROM pipeline_job_result r JOIN document_intake i ON i.intake_id = r.intake_id"
-        " WHERE r.doc_lineage_key = $1 AND r.outcome IN ('done', 'skipped')",
-        lineage,
-    )
-    return [Finished(r["object_version_id"], r["purged"], r["accepted_at"]) for r in rows]
 
 
 def _embed_code(e: Exception) -> str:
@@ -232,6 +176,19 @@ def _pg_code(e: Exception) -> str | None:
     return None
 
 
+def _review(job: Claimed, p: Processed) -> Review:
+    """판에 적을 분류. 이관 명령이 접수한 원본의 것만 믿음: 올린 파일에 같은 칸이 있어도 사람이 적은 머리말로 봄."""
+    method, confidence, reason = MANUAL, 1.0, MANUAL_REVIEW
+    if job.from_batch:
+        method, confidence, reason = AUTO, float(p.meta["confidence_score"]), p.meta.get("review_reason") or reason
+    return Review(method, confidence, reason if p.branch.kind == "stage_pending" else None)
+
+
+def _document_row(job: Claimed, meta: Mapping[str, Any]) -> Mapping[str, Any]:
+    """새 문서의 값. 이관하며 보류한 문서의 소관은 보류한 부서(열람 부서)이고, 머리말의 소관은 사람이 볼 추천으로 남음."""
+    return {**meta, "dept_owner": meta["allowed_depts"][0]} if job.from_batch else meta
+
+
 def _widened_since_intake(doc: Mapping[str, Any] | None, scope: Mapping[str, Any] | None) -> bool:
     """잠근 문서의 현행 열람 값이 접수 때 확정한 범위를 넘는지(승인과 같은 판정: 부서 순서 무시, 축소는 통과).
     문서가 없거나 접수 범위가 없으면 거짓."""
@@ -242,9 +199,8 @@ def _widened_since_intake(doc: Mapping[str, Any] | None, scope: Mapping[str, Any
 
 
 def _for_review(p: Processed) -> Processed:
-    """게시할 판을 사람의 검수로 돌림."""
-    return replace(p, meta={**p.meta, "review_reason": MANUAL_REVIEW, "classification_method": "manual_frontmatter", "confidence_score": 1.0},
-                   branch=Branch("stage_pending"))
+    """게시할 판을 사람의 검수로 돌림. 판에 적을 까닭은 `_review`."""
+    return replace(p, branch=Branch("stage_pending"))
 
 
 @dataclass
@@ -255,7 +211,7 @@ class Worker:
     tok: Any
     embed_slots: int = 1
     name: str = field(default_factory=lambda: f"{socket.gethostname()}:{os.getpid()}")
-    hooks: dict = field(default_factory=dict)  # 시험용 훅: before_publish · classify · before_restore_commit · in_restore_lock
+    hooks: dict = field(default_factory=dict)  # 시험용 훅: before_publish · before_restore_commit · in_restore_lock
     embed_max_tokens: int = EMBED_MAX_TOKENS
     archive_store: ArchiveStore | None = None
     graph_sync: GraphSync = field(default_factory=PgGraphSync)
@@ -302,7 +258,7 @@ class Worker:
                                        r["object_version_id"], r["file_hash"], r["uploaded_by"],
                                        job_type=r["job_type"], doc_id=r["doc_id"], target_version_id=r["target_version_id"],
                                        restore_payload=r["restore_payload"],
-                                       requires_review=bool(r["requires_review"]), source_format=r["source_format"] or MARKDOWN,
+                                       requires_review=bool(r["requires_review"]), from_builder=r["source_type"] == BUILDER, from_batch=r["via"] == BATCH, source_format=r["source_format"] or MARKDOWN,
                                        accepted_at=r["accepted_at"],
                                        accepted_scope=None if r["accepted_security_level"] is None else {
                                            "security_level": r["accepted_security_level"],
@@ -365,7 +321,7 @@ class Worker:
 
     async def process(self, conn, job: Claimed) -> bool:
         try:
-            outcome = await self._restore(conn, job) if job.job_type == "restore" else await self._process(conn, job)
+            outcome = await {"restore": self._restore, "delete": self._remove}.get(job.job_type, self._process)(conn, job)
         except JobError as e:
             if e.code.startswith("TEMP:"):
                 await self._retry(conn, job, e.code)
@@ -393,7 +349,7 @@ class Worker:
             raise JobError("OPS:INTAKE_MISSING")
         original, order = await self._read(conn, job)
         text, converted = await convert_original(self, conn, job, original)
-        source = read_source(text)
+        source, replaces = take_replaces(read_source(text)) if job.from_builder else (read_source(text), None)
         doc_id = source.meta.get("doc_id") if source.has_header else None
         if doc_id is not None and doc_id != job.lineage:  # 계보 키는 문서 ID(단건 업로드). 머리말이 다른 ID 면 받지 않음
             raise JobError("DATA:DOC_ID_CHANGED")
@@ -403,27 +359,23 @@ class Worker:
         for _ in range(plan_retries):
             state, prev, doc = await read_state(conn, job.lineage)
             if prev is not None:
-                prev = Previous(prev.latest_content_hash, prev.classification_method, prev.used_versions,
-                                embeddings=await reusable_embeddings(conn, state.current_version_id))
+                head, body = await stored_texts(conn, job.lineage, state.current_version_id)
+                prev = replace(prev, embeddings=await reusable_embeddings(conn, state.current_version_id), current_body=body,
+                               is_relinked=replaces is not None and replaces != head.get(REPLACES_KEY))
             p = process_document(source, prev, departments=departments, tok=self.tok, max_tokens=self.embed_max_tokens)
+            p = replace(p, meta={**p.meta, REPLACES_KEY: replaces})
             kind = p.branch.kind
             if kind == "failed":
                 return "failed", " ".join(p.branch.errors), None
             if kind == "skip":
                 return "skipped", "SKIP:UNCHANGED", None
-            if kind == "classify":
-                p = await self._pending_plan(job, source, prev, departments)
-                if p.branch.kind == "failed":
-                    return "failed", " ".join(p.branch.errors), None
-                if p.branch.kind == "skip":
-                    return "skipped", "SKIP:UNCHANGED", None
-            if kind == "retire":
-                return "failed", "OPS:UNSUPPORTED_JOB", None
+            if p.body is not None:
+                job.convert_warnings = version_warnings(converted, p.meta["title"], p.body, p.pii_counts.get("salary", 0))
+                job.requires_review |= tells_of_pay(job.convert_warnings)  # 올린 사람이 누구든 사람이 본 뒤에 게시
             if kind in ("new_doc", "version_up") and job.requires_review:
                 p = _for_review(p)
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            job.convert_warnings = with_pii_left(converted, p.body)
             await self._embed(conn, p.compute, vectors)
             policy = await job_policy(conn, "document_conflicts", self.last_policy, job.trace_id)
             conflicts = await conflict_check.check(conn, conflict_check.upload_of(p, doc, vectors, job.uploader_view()), policy, self.conflict_weights.now)
@@ -440,26 +392,11 @@ class Worker:
                 continue
         raise JobError("TEMP:PLAN_CONFLICT")
 
-    async def _pending_plan(self, job, source, prev, departments) -> Processed:
-        """내부 분류 결과만 받아 기존 검증·정제·청킹을 그대로 거칩니다."""
-        classify = self.hooks.get("classify")
-        if not classify:
-            raise JobError("DATA:CLASSIFY_UNAVAILABLE")
-        meta = await classify(job, source)
-        if meta is None:
-            raise JobError("DATA:CLASSIFY_UNAVAILABLE")
-        if not isinstance(meta, Mapping):
-            raise JobError("DATA:CLASSIFY_INVALID")
-        confidence = meta.get("confidence_score")
-        if (meta.get("doc_id") != job.lineage or meta.get("review_reason") not in ("low_confidence", "sensitive_dept")
-                or type(confidence) not in (int, float) or not 0 <= confidence <= 1):
-            raise JobError("DATA:CLASSIFY_INVALID")
-        plan = process_document(Source(dict(meta), source.body, True), prev, departments=departments, tok=self.tok,
-                                max_tokens=self.embed_max_tokens)
-        return replace(plan, branch=Branch("stage_pending")) if plan.branch.kind in ("new_doc", "version_up") else plan
-
     async def _restore(self, conn, job: Claimed) -> None:
         await run_restore(self, conn, job)
+
+    async def _remove(self, conn, job: Claimed) -> None:
+        await run_remove(self, conn, job)
 
     # --- ② 원본 읽기 -----------------------------------------------------------------------------------------
     async def _read(self, conn, job: Claimed) -> tuple[Original, list[str]]:
@@ -477,7 +414,7 @@ class Worker:
         if job.object_version not in order:
             raise JobError("TEMP:STORE_READ")
         listed = set(order)
-        missing_done = list(dict.fromkeys(f.version_id for f in await _finished_versions(conn, job.lineage)
+        missing_done = list(dict.fromkeys(f.version_id for f in await finished_versions(conn, job.lineage)
                                           if f.version_id and f.version_id not in listed and not f.purged))
         for version_id in missing_done:
             try:
@@ -514,17 +451,15 @@ class Worker:
         job.masked = p.pii_counts
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
-        is_auto_classify = pending and meta.get("classification_method") != "manual_frontmatter"
-        review_reason = meta.get("review_reason") if pending else None
-        review = Review("auto_dict_rule" if is_auto_classify else MANUAL, meta.get("confidence_score", 1.0) if pending else 1.0, review_reason)
+        review = _review(job, p)
         this_quarter = quarter(datetime.now(KST))
         # 새 문서: 행을 넣고 잠금. 다른 쪽이 먼저 만들었으면 계획이 틀림(T5)
-        if planned is None and not await insert_document(conn, meta, this_quarter, review):
+        if planned is None and not await insert_document(conn, _document_row(job, meta), this_quarter, review):
             raise PlanChanged
         state, _, doc = await read_state(conn, doc_id, lock=True)
         if planned is not None and state != planned:
             raise PlanChanged
-        if not is_auto_classify and planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
+        if planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
             return await self._finish(conn, job, "failed", "DATA:DEPT_OWNER_CHANGED", None)
         # shortcut: 검수 없이 게시할 판도 문서의 종류 · 등급이 접수 뒤에 바뀌었는지는 다시 보지 않음, 문서 보기 규칙을 옮길 때(2c) 접수 때의 종류를 작업에 적어 견줌
         if _widened_since_intake(doc, job.accepted_scope):  # 접수 뒤 열람 범위가 넓어짐: 기존 판 그대로, 문서 ACL 도 되돌리지 않음
@@ -538,38 +473,40 @@ class Worker:
                                state.current_version_id, start - timedelta(days=1))
             await demote_version_chunks(conn, doc_id, state.current_version_id)
         if state.pending_review_id is not None:  # 수동 검수 대기 경합은 보존 차단; 즉시 게시는 경계 계약 4.3대로 기존 대기 판 rejected 전환
-            policy = await self._upload_review_policy(conn, job) if review_reason == MANUAL_REVIEW else None
+            policy = await self._upload_review_policy(conn, job) if pending else None
             if policy is not None and policy.block_overwrite_pending_review:
                 return await self._finish(conn, job, "failed", "DATA:PENDING_REVIEW_EXISTS", None)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
             await close_task(conn, DocTask("doc_classify", doc_id, state.pending_review_id))
         vid = uuid.UUID(p.version_id)
-        access = {"security_level": security_level(meta), "allowed_depts": meta["allowed_depts"]} if is_auto_classify else doc
-        head = version_head(meta, access, start, review)
+        head = version_head(meta, doc, start, review)
         await insert_version(conn, NewVersion(vid, p.doc_version, p.content_hash, head, p.body, this_quarter, job.intake_id, job.uploaded_by,
-                                              sum(p.pii_counts.values()), job.source_format, job.convert_warnings), pending=pending)
+                                              sum(p.pii_counts.values()), job.source_format, job.convert_warnings,
+                                              BUILDER if job.from_builder else PIPELINE), pending=pending)
         await insert_chunks(conn, ChunkOwner(doc_id, vid, head, head, pending), p.chunks,
                             [p.reuse.get(c.chunk_id) or vectors[c.embed_text] for c in p.chunks])
         if pending:
             if planned is not None:
                 await conn.execute("UPDATE document SET is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1", doc_id)
-            await open_task(conn, DocTask("doc_classify", doc_id, vid), doc["dept_owner"], review_reason)
+            await open_task(conn, DocTask("doc_classify", doc_id, vid), doc["dept_owner"], review.reason)
             await refresh_flags(conn, doc_id)
             await self._finish(conn, job, "done", None, vid)
             return
         await refresh_flags(conn, doc_id)
         await point_to_version(conn, vid, head, this_quarter)
+        await link_replaced(conn, head, job.trace_id)
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
         job.published = True
 
     async def _open_tasks(self, conn, job: Claimed, p: Processed, conflicts: conflict_check.Checked) -> None:
-        if job.outcome == "done":  # 새 판을 넣지 않고 끝난 작업(건너뜀 · 실패)에는 가리킬 판이 없음
-            await conflicts.open_tasks(conn, p.meta["doc_id"], uuid.UUID(p.version_id), p.meta["dept_owner"])
+        if job.outcome == "done" and conflicts.found:  # 새 판을 넣지 않고 끝난 작업(건너뜀 · 실패)에는 가리킬 판이 없음
+            owner = await conn.fetchval("SELECT dept_owner FROM document WHERE doc_id = $1", p.meta["doc_id"])  # 이관하며 보류한 문서는 머리말의 소관이 추천일 뿐임
+            await conflicts.open_tasks(conn, p.meta["doc_id"], uuid.UUID(p.version_id), owner)
 
     async def _superseded(self, conn, job: Claimed, order: Sequence[str]) -> bool:
         """같은 계보에서 이 원본 판보다 새 판이 이미 게시되거나 건너뛰어졌나(불변식 8)."""
-        superseding = [f.version_id for f in await _finished_versions(conn, job.lineage) if f.newer_than(job, order)]
+        superseding = [f.version_id for f in await finished_versions(conn, job.lineage) if f.newer_than(job, order)]
         if not superseding:
             return False
         mine = order.index(job.object_version) if job.object_version in order else len(order)
@@ -661,7 +598,7 @@ async def main() -> None:
     cfg = Config.from_env()
     reject_retired_env()
     tok, embedder = load_embedder(cfg)
-    # 배경 루프 여섯(watch_archives · watch_reservations · watch_noncurrent_chunks · watch_dictionary · watch_counts · conflict_weights) + take_over 여유 하나(DEFAULT_DB_POOL_MAX_SIZE).
+    # 배경 루프 일곱(watch_archives · watch_reservations · watch_originals · watch_noncurrent_chunks · watch_dictionary · watch_counts · conflict_weights) + take_over 여유 하나(DEFAULT_DB_POOL_MAX_SIZE).
     pool = await asyncpg.create_pool(
         cfg.database_url,
         min_size=cfg.db_pool_min_size,
@@ -704,6 +641,7 @@ async def main() -> None:
                     s3_io_timeout_s=cfg.s3_io_timeout_s,
                 )
             ))
+            background.append(asyncio.create_task(watch_originals(pool, original_store, period_s=cfg.reconcile_period_s, timeout_s=cfg.s3_io_timeout_s)))
             background.append(asyncio.create_task(watch_noncurrent_chunks(pool, period_s=cfg.reconcile_period_s)))
             background.append(asyncio.create_task(watch_dictionary(pool)))
             background += start_metrics(pool, cfg)

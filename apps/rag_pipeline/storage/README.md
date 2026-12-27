@@ -100,7 +100,21 @@ python -m rag_pipeline.store_move gone --found IT-FIN-001 --by <user_id>    # �
 UPDATE document_version SET chunk_archive_uri = NULL, chunk_archive_version_id = NULL, chunk_archive_sha256 = NULL WHERE version_id IN ('<판>');
 ```
 
-## 4. 저장소 종류를 더할 때
+## 4. 원본을 저장소에서 직접 지우거나 놓았을 때
+
+문서는 관리 화면에서 내립니다. 저장소에서 원본을 직접 지우면 워커가 5분마다 저장소와 DB 를 견주어 그 문서를 내리고, 감사 `doc_unpublish` 에 사람 없이 `trigger: original_removed` 로 남깁니다. 글은 남아 있어 관리 화면의 되살리기로 돌아옵니다.
+
+- S3 는 삭제 표시가 있어 다음 주기에, 폴더는 흔적이 없어 `confirm_minutes`(기본 30분) 동안 계속 없을 때 내립니다. 폴더는 그사이 워커를 다시 띄우면 3절의 "원본을 잃었을 때"에 걸려 뜨지 않습니다.
+- 하루에 `max_removed`(기본 5)개를 넘거나 **견준 문서의 절반 이상**이 없으면 한 건도 내리지 않고 지표 `rag_reconcile_held_items` 와 경고 `original.held` 로 알립니다. 자리가 틀린 것인지 먼저 봅니다. 정말 지운 것이면 관리 화면에서 내리거나 `max_removed` 를 올립니다. 폴더에서 저장소의 가장 새 파일보다 나중에 접수된 원본이 없으면 저장소가 옛것(백업 · 옛 자리)일 때가 많아 내리지 않고 잡아 둡니다. 가장 최근에 올린 문서를 지웠을 때도 그렇고, 다른 문서를 올리면 풀립니다.
+- 업로드 화면을 지나지 않고 저장소에 놓은 파일은 접수하지 않습니다. 수만 셉니다(`rag_reconcile_unregistered_items`).
+- 이름은 로그에 없습니다. 아래 명령이 보여 주고, 아무것도 바꾸지 않습니다.
+  ```
+  python -m rag_pipeline.original_reconcile
+  ```
+- 세 값은 설정 `original_reconcile` 이고 다음 주기부터 듣습니다. **저장소를 백업으로 되돌리기 전에 `close_removed` 를 거짓으로 저장합니다.** 백업 뒤에 고친 문서가 지워진 것으로 보입니다. DB 를 백업으로 되돌린 뒤에는 업로드를 열기 전에 위 명령으로 접수되지 않은 원본을 봅니다. 새 문서가 잃은 문서의 번호를 받으면 그 원본이 묻힙니다.
+- 이 기능이 든 워커를 처음 띄울 때는 API 앱을 먼저 바꾸고, `close_removed` 를 거짓으로 저장하고, 워커를 바꾼 다음, 위 명령의 수가 설명되면 켭니다.
+
+## 5. 저장소 종류를 더할 때
 
 1. `Storage`(`ports.py`)를 구현한 클래스 하나를 만듭니다. 할 수 없는 일은 `supports` 로 알리고, 시키면 거절합니다.
 2. `factory.py` 의 `open_storage` 와 `store_places.py` 의 주소 꼴에 앞자리를 더합니다.

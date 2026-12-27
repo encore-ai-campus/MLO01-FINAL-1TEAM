@@ -14,9 +14,10 @@ GRADES = frozenset({"A", "B", "C", "D"})
 BASE_FIELDS = frozenset({"question", "evidence", "titles", "departments"})
 REWRITE_FIELDS = frozenset({"question", "history"})
 EXTRACTION_FIELDS = frozenset({"evidence", "titles", "terms"})  # 문서의 글 · 제목 · 그 문서를 보는 사람이 볼 수 있는 용어
-FIELDS = BASE_FIELDS | {"conflicts", "history", "terms"}
-Purpose = Literal["qa", "evaluation", "embedding", "qa_rewrite", "candidate_extraction"]
-REQUIRED_FIELDS: dict[str, frozenset[str]] = {"qa_rewrite": REWRITE_FIELDS, "candidate_extraction": EXTRACTION_FIELDS}  # 그 밖의 쓰임새는 `BASE_FIELDS`
+DRAFT_FIELDS = frozenset({"instructions", "draft", "evidence", "titles"})  # 사규 빌더: 요청 사항 · 쓰던 글 · 근거 · 제목
+FIELDS = BASE_FIELDS | {"conflicts", "history", "terms", "instructions", "draft"}
+Purpose = Literal["qa", "evaluation", "embedding", "qa_rewrite", "candidate_extraction", "builder_draft"]
+REQUIRED_FIELDS: dict[str, frozenset[str]] = {"qa_rewrite": REWRITE_FIELDS, "candidate_extraction": EXTRACTION_FIELDS, "builder_draft": DRAFT_FIELDS}  # 그 밖의 쓰임새는 `BASE_FIELDS`
 PURPOSES = frozenset(get_args(Purpose))
 log = logging.getLogger(__name__)
 

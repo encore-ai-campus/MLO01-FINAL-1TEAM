@@ -10,13 +10,15 @@ from rag_shared.policy_settings.document_view_permissions import VIEW_WORDS
 from rag_shared.policy_settings.roles import GRADE_A_WORDS, RolesPolicy
 
 PERMISSION_KEYS = tuple(key for key in KEYS if key.endswith("_permissions"))  # 규칙에 "누가"를 적는 설정. 이름으로 골라 새 권한 설정도 저절로 듦
-_NAMES_DEPTS = (*PERMISSION_KEYS, "roles", "answer_texts")
+_NAMES_DEPTS = (*PERMISSION_KEYS, "roles", "answer_texts", "auto_classify")
 _WRITES_ROLES = (*PERMISSION_KEYS, "ontology_policy")  # 역할 이름을 가리키는 설정
 NAMES_ROLES = (*_WRITES_ROLES, "roles")
 _IN_USE_SQL = """
 SELECT upper(role) AS role, count(*) AS accounts FROM user_account
 WHERE status <> 'inactive' AND upper(role) <> ALL($1::text[]) GROUP BY role
 """
+# 보류한 문서를 볼 수 있게 되는 사람: 소속이나 겸직이 그 부서인, 퇴사하지 않은 계정
+_HOLDS_PEOPLE_SQL = "SELECT EXISTS (SELECT FROM user_account WHERE status <> 'inactive' AND (dept_code = $1 OR $1 = ANY(extra_depts)))"
 Named = Iterator[tuple[str, str]]  # (적은 이름, 그 칸)
 
 
@@ -42,6 +44,9 @@ def _named_depts(value: Mapping[str, Any]) -> Named:
     for name, role in value.get("roles", {}).items():
         yield from _listed(f"value.roles.{name}.grade_a", role.get("grade_a"), GRADE_A_WORDS)
     yield from _listed("value.legal_disclaimer.depts", value.get("legal_disclaimer", {}).get("depts"))
+    yield from _listed("value.sensitive_depts", value.get("sensitive_depts"))
+    if "hold_dept" in value:
+        yield value["hold_dept"], "value.hold_dept"
 
 
 def _named_roles(value: Mapping[str, Any]) -> Named:
@@ -62,6 +67,8 @@ async def check_depts(conn, key: str, value: Mapping[str, Any]) -> None:
     for code, field in named:
         if code not in known:
             raise _refused(field, f"'{code}' 은(는) 없는 부서 코드입니다.")
+    if key == "auto_classify" and await conn.fetchval(_HOLDS_PEOPLE_SQL, value["hold_dept"]):
+        raise _refused("value.hold_dept", "직원이 있는 부서입니다. 보류한 문서가 그 직원들에게 보이므로 직원이 없는 부서를 고릅니다.")
 
 
 async def check_roles(conn, key: str, value: Mapping[str, Any]) -> None:

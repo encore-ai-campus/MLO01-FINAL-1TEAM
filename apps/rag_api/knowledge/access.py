@@ -9,7 +9,7 @@ from uuid import UUID
 import asyncpg
 
 from rag_api.auth.context import AuthContext
-from rag_api.documents.service import audit_later, denial_detail
+from rag_api.shared.access_audit import audit_later, denial_detail
 from rag_api.knowledge_engine.conflict_priority import Policy
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit

@@ -129,7 +129,8 @@ class PendingVersionSummary(BaseModel):
     can_approve: bool = True
     can_reject: bool = True
     source_format: FormatName = Field(MARKDOWN, description="올린 파일의 형식. `md` 가 아니면 서버가 글로 바꾼 판")
-    warnings: list[str] = Field([], description="글로 바꾸며 달라지거나 빠진 것. `WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`")
+    warnings: list[str] = Field([], description="글로 바꾸며 달라지거나 빠진 것. `WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`. "
+                                             "`WARN:SALARY_HIDDEN:{개수}` 는 특정 사람의 급여로 보고 가린 자리의 수, `WARN:SALARY_LEFT:{개수}` 는 가린 뒤에도 급여로 보이는 금액이 남은 절의 수(특정 사람의 급여인지 확인)")
 
 
 class DocumentFlags(BaseModel):
@@ -209,6 +210,7 @@ class RestoreJobSummary(BaseModel):
 class AdminDocumentDetailResponse(AdminDocument):
     versions: list[AdminVersionItem]
     restore_job: RestoreJobSummary | None
+    replaced_by_doc_id: str | None = Field(description="이 표준 양식을 대신한 자사 사규. 게시돼 있고 볼 수 있을 때만, 아니면 null")
     trace_id: str
 
 

@@ -21,6 +21,7 @@ from rag_pipeline.storage.ports import (
     NO_VERSION,
     Feature,
     OpenedVersion,
+    Removal,
     Storage,
     StorageAccessError,
     StorageDamagedError,
@@ -29,6 +30,7 @@ from rag_pipeline.storage.ports import (
     StorageRequestError,
     StorageTransientError,
     StoredVersion,
+    is_unpinned,
 )
 
 TAG = "intake_id"  # `tag` 를 두는 메타데이터의 이름. 이미 쌓인 객체와 같아야 함
@@ -242,6 +244,31 @@ class S3Storage(Storage):
             for page in self.client.get_paginator("list_object_versions").paginate(Bucket=self.bucket, Prefix=folder):
                 for item in (*page.get("Versions", ()), *(page.get("DeleteMarkers", ()) if with_leftovers else ())):
                     yield _listed(item)
+
+    def _history(self, prefix: str) -> tuple[list[dict], dict[str, str]]:
+        """(판 모두, 맨 위가 삭제 표시인 객체의 이름 → 그 표시의 판 ID). 한 이름의 판과 표시는 쪽을 넘어 나뉠 수 있어 끝까지 읽음."""
+        versions: list[dict] = []
+        markers: dict[str, str] = {}
+        with _s3_errors():
+            for page in self.client.get_paginator("list_object_versions").paginate(Bucket=self.bucket, Prefix=prefix):
+                versions += page.get("Versions", ())
+                markers |= {item["Key"]: item["VersionId"] for item in page.get("DeleteMarkers", ()) if item.get("IsLatest")}
+        return versions, markers
+
+    def live(self) -> Iterator[StoredVersion]:
+        """이관한 판은 실제 이름마다 따로 지워지므로 실제 이름으로 봄."""
+        versions, markers = self._history("")
+        return (_listed(item) for item in versions if item["Key"] not in markers)
+
+    def removed(self, key: str, version_id: str) -> Removal | None:
+        """표시는 지금 그 판을 덮고 있는 것만: 판 자체가 없으면 그 자리에 남은 옛 표시는 이 지움의 흔적이 아님."""
+        versions, markers = self._history(key)
+        for item in versions:
+            found = _listed(item)
+            if (found.key, found.version_id) == (key, version_id):
+                marker = markers.get(item["Key"])
+                return None if marker is None else Removal(None if is_unpinned(marker) else marker)
+        return Removal()
 
     def _objects(self, version: StoredVersion) -> list[dict[str, str]]:
         """지울 객체. 이관한 판은 그 이름의 객체 판을 모두."""

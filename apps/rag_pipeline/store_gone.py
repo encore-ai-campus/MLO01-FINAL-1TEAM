@@ -113,6 +113,19 @@ async def mark_gone(conn, store: OriginalStore, documents: Sequence[str], mark: 
     return chosen
 
 
+async def clear_returned(conn, store: OriginalStore, originals: Sequence[tuple[str, str]]) -> int:
+    """대조가 다시 본 판의 표시를 지움. `mark_gone --found` 와 같은 확인을 지나고(해시, 폐기한 원본은 그대로), 사람이 한 일이 아니라 감사는 없음."""
+    returned = sorted(set(originals) - await purged_originals(conn))
+    for doc_id, version_id in returned:
+        rows = await conn.fetch(INTAKES_SQL, doc_id)
+        await _check_found(store, doc_id, [row for row in rows if row["object_version_id"] == version_id])
+    if returned:
+        async with conn.transaction():
+            await _come_back(conn, returned)
+            await conn.executemany(GONE_SQL, [(*original, False) for original in returned])
+    return len(returned)
+
+
 async def _come_back(conn, originals: Sequence[tuple[str, str]]) -> None:
     """폐기가 돌지 않는 것을 잡아 둔 채로 봄: 보는 사이에 폐기가 지우려고 표시할 수 있음."""
     if not await look_again(conn, originals):

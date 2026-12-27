@@ -15,7 +15,7 @@ from test_api_search import _requester, search  # noqa: F401  (autouse 고정물
 
 from rag_api import main
 from rag_api.audit.later import drain
-from rag_api.documents import service as documents
+from rag_api.shared import access_audit
 from rag_api.knowledge_engine import pg_backend
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.qa import trail_store
@@ -240,7 +240,7 @@ def test_an_audit_that_cannot_be_written_is_counted_as_lost(app_account, monkeyp
     async def run(client, conn):
         async def fail(*args):
             raise OSError
-        monkeypatch.setattr(documents.audit, "record", fail)
+        monkeypatch.setattr(access_audit.audit, "record", fail)
 
         async def act():
             assert (await client.get("/api/v1/documents/T-ALL", headers=headers(LOGIN["fin"]))).status_code == 200

@@ -21,6 +21,8 @@ HEADER_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "
                "allowed_depts", "security_level", "effective_from", "source_org", "source_url", "classification_method",
                "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id", "glossary_terms")  # 5.1 의 순서
 
+REPLACES_KEY = "replaces_doc_id"  # 이 사규가 대신할 표준 양식. 빌더의 발행에서 서버만 적고, 게시할 때 그 양식에 연결을 남김
+
 HEAD_CHARS = 4096  # 머리말을 읽으려고 본문 앞에서 가져오는 글자 수. 이보다 긴 머리말은 읽을 수 없는 것으로 봄
 TERMS_ROOM = 3500  # 용어 목록까지 넣은 머리말이 이보다 길면 목록을 비움: 용어 때문에 문서가 닫히지 않게
 
@@ -95,9 +97,11 @@ def own_header(raw: str | None, doc_id: str) -> dict:
 
 
 def render_header(meta: Mapping[str, Any]) -> str:
-    """5.1 버전 머리말(`---` 두 줄 포함). 키와 순서는 HEADER_KEYS 로 고정하고 없는 키는 null. 용어 목록은 자리가 남을 때만."""
+    """5.1 버전 머리말(`---` 두 줄 포함). 키와 순서는 HEADER_KEYS 로 고정하고 없는 키는 null. 대신할 양식은 있을 때만, 용어 목록은 자리가 남을 때만."""
+    replaces = {REPLACES_KEY: meta[REPLACES_KEY]} if meta.get(REPLACES_KEY) else {}
+
     def rendered(terms: Any) -> str:
-        head = yaml.safe_dump({k: meta.get(k) for k in HEADER_KEYS} | {"glossary_terms": terms}, allow_unicode=True, sort_keys=False,
+        head = yaml.safe_dump({k: meta.get(k) for k in HEADER_KEYS} | {"glossary_terms": terms} | replaces, allow_unicode=True, sort_keys=False,
                               default_flow_style=None, width=10**6)
         return f"---\n{head}---\n"
     header = rendered(meta.get("glossary_terms"))

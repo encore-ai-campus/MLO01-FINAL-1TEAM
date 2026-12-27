@@ -13,9 +13,10 @@ from uuid import UUID
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback_review import DeptHiddenEvidence, FeedbackDetailResponse, HiddenEvidence, VisibleEvidence
-from rag_api.documents.service import Opened, audit_later, denial_detail, locate
+from rag_api.documents.service import Opened, locate
 from rag_api.feedback import labels, review
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
+from rag_api.shared.access_audit import audit_later, denial_detail
 from rag_shared.chunking import Chunk, archive_json
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError

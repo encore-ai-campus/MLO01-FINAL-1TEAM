@@ -49,6 +49,8 @@ def test_running_heads_and_page_numbers_go_but_articles_stay():
     found, codes = read(*pages)
     assert "규정집" not in found and "- 1 -" not in found and found.count("### ") == 4 and found.count("그 밖은 따로 정한다.") == 4
     assert codes == ("MARGIN_LINE:8",)
+    left_out = convert(pdf(*pages), "pdf", LIMITS).left_out
+    assert left_out.count("여비 규정집") == 4 and "- 1 -" in left_out and "한도" not in left_out
 
 
 def test_tables_keep_rows_merges_and_open_sides():

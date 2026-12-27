@@ -9,12 +9,12 @@ from rag_api.contracts.conflict_candidates import (CandidateDecisionResponse, Co
                                                    ConflictCandidateResponse)
 from rag_api.documents.admin.access import _unseen_reason
 from rag_api.documents.admin.common import _conflict
-from rag_api.documents.service import audit_later
 from rag_api.knowledge import pairs
 from rag_api.knowledge.access import Keeper
 from rag_api.knowledge.candidate_lines import details, documents_of, summary
 from rag_api.knowledge.contracts import CLAUSE_MAX, CandidateApproveRequest, CandidateListQuery, ConflictCreateRequest, ConflictResponse
 from rag_api.knowledge.tasks import decide, read_candidate, read_tasks, seen_sql, task_not_found
+from rag_api.shared.access_audit import audit_later
 from rag_api.shared.clauses import clauses_in
 from rag_shared.knowledge_tasks import VERSION_PAIR
 from rag_shared.policy.document_view import view_sql

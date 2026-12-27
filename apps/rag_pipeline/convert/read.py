@@ -22,4 +22,4 @@ def run(data: bytes, kind: str, limits: Limits) -> Converted:
         ledger.check(written.everything)
     if not written.markdown.strip():
         raise ConvertError("EMPTY")
-    return Converted(written.markdown, notices.codes())
+    return Converted(written.markdown, notices.codes(), "\n".join(notices.left_out), notices.is_unread)

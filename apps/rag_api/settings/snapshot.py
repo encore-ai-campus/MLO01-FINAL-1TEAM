@@ -18,6 +18,8 @@ from rag_shared.policy_settings.anomaly_rules import AnomalyRules
 from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.answer_record import AnswerRecordPolicy
 from rag_shared.policy_settings.answer_texts import AnswerTexts
+from rag_shared.policy_settings.auto_classify import AutoClassifyPolicy
+from rag_shared.policy_settings.builder_limits import BuilderLimits
 from rag_shared.policy_settings.candidate_extraction import CandidateExtractionPolicy
 from rag_shared.policy_settings.dept_grants import DeptGrantsPolicy
 from rag_shared.policy_settings.document_conflicts import DocumentConflicts
@@ -33,6 +35,7 @@ from rag_shared.policy_settings.model_gate import ModelGate
 from rag_shared.policy_settings.model_slot import ModelChoice
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.original_reconcile import OriginalReconcilePolicy
 from rag_shared.policy_settings.pack_gate import PackGate
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
@@ -116,6 +119,9 @@ class AppSettingsSnapshot:
     candidate_extraction: CandidateExtractionPolicy = DEFAULTS["candidate_extraction"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 작업
     dept_grants: DeptGrantsPolicy = DEFAULTS["dept_grants"]  # 목록 · 저장만. 한시 열람은 그 트랜잭션에서 DB 를 바로 읽음
     document_conflicts: DocumentConflicts = DEFAULTS["document_conflicts"]  # 우선순위는 APP, 올릴 때 찾기는 워커
+    builder_limits: BuilderLimits = DEFAULTS["builder_limits"]  # 사규 빌더. 근거의 개수는 접수 앱도 봄
+    original_reconcile: OriginalReconcilePolicy = DEFAULTS["original_reconcile"]  # APP 은 목록 · 저장만, 쓰는 곳은 워커의 대조
+    auto_classify: AutoClassifyPolicy = DEFAULTS["auto_classify"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 이관 명령
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

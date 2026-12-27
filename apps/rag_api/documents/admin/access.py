@@ -5,8 +5,9 @@ from typing import Any, NamedTuple, get_args
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
-from rag_api.documents.service import audit_later, denial_detail, not_found
+from rag_api.documents.service import not_found
 from rag_api.knowledge_engine.conflict_priority import Policy
+from rag_api.shared.access_audit import audit_later, denial_detail
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import permission
 from rag_shared.policy.document_view import Reader, Viewer, blocks, can_view, can_view_version, passes_unseen, read_level, readable_depts, version_doc_type, version_level

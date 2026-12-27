@@ -354,10 +354,10 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                         for pipe, every in ((pipe_app, "60"), (pipe_poller_app, "0.1")):
                             monkeypatch.setenv("SETTINGS_REFRESH_S", every)
                             await running.enter_async_context(pipe.router.lifespan_context(pipe))
-                        # rag_pipeline 실제 권한 확인: default_name 조회는 거부(42501), 스냅샷은 정상 적재
+                        # rag_pipeline 실제 권한 확인: 부서 업무 소개 조회는 거부(42501), 스냅샷은 정상 적재
                         assert await pipe_app.state.pool.fetchval("SELECT current_user") == "rag_pipeline"
                         with pytest.raises(Exception):
-                            await pipe_app.state.pool.fetch("SELECT default_name FROM department")
+                            await pipe_app.state.pool.fetch("SELECT mission_profile FROM department")
                         assert pipe_app.state.settings_snapshot.active_pack == "it_service"
                         assert pipe_app.state.settings_snapshot.departments["FIN"] is True
 

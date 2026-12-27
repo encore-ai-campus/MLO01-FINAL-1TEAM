@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from rag_pipeline.chunk_history import purgeable_archived_predicate, read_retention, retention_args
 from rag_pipeline.config import DEFAULT_ARCHIVE_IO_TIMEOUT_S
+from rag_pipeline.periodic import Failure, repeat
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
 from rag_pipeline.storage import ArchiveStore, archive_key, storage_error_name
@@ -176,9 +177,5 @@ async def reconcile_archives(pool, archive_store: ArchiveStore, *, timeout_s: fl
 
 async def watch_archives(pool, archive_store: ArchiveStore, *, period_s: float | None = None, timeout_s: float | None = None):
     kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
-    while True:
-        await asyncio.sleep(RECONCILE_PERIOD_S if period_s is None else period_s)
-        try:
-            await reconcile_archives(pool, archive_store, **kwargs)
-        except Exception as exc:
-            log.warning("청크 보관 대조 실패", extra={"event": "archive.json_failed", "code": storage_error_name(exc)})
+    await repeat(RECONCILE_PERIOD_S if period_s is None else period_s, lambda: reconcile_archives(pool, archive_store, **kwargs),
+                 Failure(log, "청크 보관 대조 실패", "archive.json_failed"))

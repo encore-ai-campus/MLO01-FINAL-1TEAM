@@ -1,7 +1,7 @@
 """원본 머리말 입력 검사(경계 계약 5.4, 오류 코드는 W1-R4-03A 4.1). 통합 적재 API·데이터 팩 설치가 같은 함수를 부름.
 
 `meta` 는 `version_header.parse_source` 결과(선택 키 기본값이 채워진 값)입니다. 이전 상태가 있어야 아는 검사
-(`DOC_ID_CHANGED`·`FRONTMATTER_REMOVED`·`DUPLICATE_DOC_ID`)와 빈 본문(`EMPTY_BODY`)은 문서 유입 분기에서 합니다.
+(`DOC_ID_CHANGED`·`FRONTMATTER_REMOVED`)와 빈 본문(`EMPTY_BODY`)은 워커와 문서 유입 분기에서 합니다.
 """
 import re
 from collections.abc import Collection, Mapping
@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from rag_shared.upload_formats import HEADER_KEY
+from rag_shared.version_header import REPLACES_KEY
 
 _ID_PART = "[A-Z0-9_]+"  # 부서 코드에 밑줄이 들 수 있음(18차 1절 2)
 DOC_ID = re.compile(f"{_ID_PART}(?:-{_ID_PART})*")  # 마디를 `-` 로 이음
@@ -20,7 +21,8 @@ CHUNK_ID_MAX = 128  # chunk.chunk_id VARCHAR(128)(DB 열 폭)
 TITLE_MAX = 255
 SOURCE_ORG_MAX = 128  # document_version.source_org VARCHAR(128)(DB 열 폭)
 DEPT_CODE_MAX = 32  # department.dept_code VARCHAR(32)(DB 열 폭)
-DOC_TYPES = ("official_policy", "standard_template", "ojt_guide", "benchmark_reference")
+RULE, TEMPLATE = "official_policy", "standard_template"  # 자사 사규와, 사규가 대신할 수 있는 표준 양식(04 ERD v2.5 89줄, 서비스 기획서 v2.0 69줄 "공식 사규 발행")
+DOC_TYPES = (RULE, TEMPLATE, "ojt_guide", "benchmark_reference")
 # 머리말 없는 새 문서의 번호 접두사 ← 문서 종류(명세 v0.5 2절, 18차 1절 2). `{접두사}-{소관 부서}-{순번}`
 ID_PREFIX = {"official_policy": "IT", "ojt_guide": "IT", "standard_template": "STD", "benchmark_reference": "BM"}
 KNOWLEDGE_PACKS = ("base", "it_service", "ecommerce", "benchmark")
@@ -56,7 +58,7 @@ def is_valid_title(v: Any) -> bool:
     return is_nonempty_title(v) and len(v) <= TITLE_MAX
 
 
-def _is_doc_id(v: Any) -> bool:
+def is_doc_id(v: Any) -> bool:
     return isinstance(v, str) and len(v) <= DOC_ID_MAX and DOC_ID.fullmatch(v) is not None
 
 
@@ -129,7 +131,7 @@ def _check_header_core(meta: Mapping[str, Any]) -> list[str]:
     bad = lambda key: errors.append(f"DATA:INVALID_VALUE:{key}")  # noqa: E731
     present = lambda key: not _blank(meta.get(key))  # noqa: E731
 
-    if present("doc_id") and not _is_doc_id(meta["doc_id"]):
+    if present("doc_id") and not is_doc_id(meta["doc_id"]):
         bad("doc_id")
     if present("title") and not is_valid_title(meta["title"]):
         bad("title")
@@ -161,9 +163,9 @@ def _check_header_optional(meta: Mapping[str, Any], *, require_effective_from: b
         bad("source_url")
     for key in ("step_prev", "step_next"):
         val = meta.get(key)
-        if val is not None and not (isinstance(val, list) and all(_is_doc_id(x) for x in val)):
+        if val is not None and not (isinstance(val, list) and all(is_doc_id(x) for x in val)):
             bad(key)
-    if present("required_form_id") and not _is_doc_id(meta["required_form_id"]):
+    if present("required_form_id") and not is_doc_id(meta["required_form_id"]):
         bad("required_form_id")
     terms = meta.get("glossary_terms")
     if terms is not None and not _str_list(terms):
@@ -220,8 +222,9 @@ def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool])
     errors.extend(_check_header_optional(meta, require_effective_from=True))
     # 안 적은 것은 없음과 빈 글자뿐. 빈 목록을 안 적은 것으로 보면 틀린 값을 짐작으로 채우게 됨
     errors.extend(f"DATA:INVALID_VALUE:{k}" for k in OPTIONAL_VALUES if meta.get(k) == [] and f"DATA:MISSING_FIELD:{k}" not in errors)
-    if HEADER_KEY in meta:  # 서버만 적는 칸
-        bad(HEADER_KEY)
+    for key in (HEADER_KEY, REPLACES_KEY):  # 서버만 적는 칸
+        if key in meta:
+            bad(key)
 
     warnings = [f"WARN:UNKNOWN_KEY:{k}" for k in meta if k not in KNOWN_KEYS]
     return errors, warnings
