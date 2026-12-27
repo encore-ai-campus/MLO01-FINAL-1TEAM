@@ -154,14 +154,16 @@ def judge(seen: Survey, before: Mapping[str, list], policy: OriginalReconcilePol
     since = dict(before)
     if not seen.unsure:  # 목록이 덜 온 주기의 흔적 없는 사라짐은 세지 않음
         since = {m.doc_id: _sighting(m, before.get(m.doc_id), seen.now, gap_s) for m in seen.missing if m.marker is None}
-    ripe = tuple(m for m in seen.missing if m.marker is not None or (not seen.unsure and seen.now - since[m.doc_id][1] >= policy.confirm_minutes * 60))
+    waited = set() if seen.unsure else {doc_id for doc_id, (_, first, _) in since.items() if seen.now - first >= policy.confirm_minutes * 60}
+    ripe = tuple(m for m in seen.missing if m.marker is not None or m.doc_id in waited)
     if len(seen.missing) + seen.lately > policy.max_removed or 2 * len(seen.missing) >= max(seen.compared, 1):
         return Verdict((), seen.missing, since)
     return Verdict(ripe, (), since) if policy.close_removed else Verdict((), ripe, since)
 
 
 def _sighting(missing: Missing, before: list | None, now: float, gap_s: float) -> list:
-    follows = before is not None and before[0] == missing.original and now - before[2] <= gap_s
+    is_same = before is not None and before[0] == missing.original
+    follows = is_same and now - before[2] <= gap_s
     return [missing.original, before[1] if follows else now, now]
 
 
