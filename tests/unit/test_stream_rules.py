@@ -27,8 +27,14 @@ def audit(action, detail, **changes):
     return {"log_id": "l-1", "action": action, "actor_user_id": "u-1", "ip_address": "192.0.2.1", "detail_json": json.dumps({"trace_id": "t-1"} | detail)} | changes
 
 
-def found(table, row, op="c", settings=RULES):
-    return [(s.rule, s.key, s.facts) for s in rules.signals(table, op, row, 1000, settings)]
+def found(table, row, op="c"):
+    return [(s.rule, s.key, s.facts) for s in rules.signals(table, op, row, 1000)]
+
+
+def viewed(detail, settings=RULES):
+    [(rule, key, facts)] = found("auth_audit_log", audit("doc_view", {"doc_id": "D-1"} | detail))
+    assert (rule, key) == ("mass_document_view", "u-1")
+    return rules.counted(facts["items"], settings[rule])
 
 
 @pytest.mark.parametrize("changes, kind", [({}, "markdown"), ({"via": "builder"}, "markdown"), ({"source_format": "pdf"}, "converted"),
@@ -62,25 +68,25 @@ def test_a_restore_is_waited_for_from_its_request():
     ({"security_level": TOP}, True), ({"security_level": NEXT, "other_dept": False}, True), ({"security_level": "C", "other_dept": True}, True),
     ({"security_level": "C", "other_dept": False}, False), ({"security_level": "C", "other_dept": None}, False), ({"security_level": "C"}, False)])
 def test_which_documents_count_as_opened(detail, counted):
-    assert [key for _, key, _ in found("auth_audit_log", audit("doc_view", {"doc_id": "D-1"} | detail))] == (["u-1"] if counted else [])
+    assert viewed(detail) == (["D-1"] if counted else [])
 
 
 def test_the_company_chooses_what_counts():
     mine = copy.deepcopy(RULES)
     mine["mass_document_view"] |= {"levels": ["C"], "other_depts": False}
-    seen = [bool(found("auth_audit_log", audit("doc_view", {"doc_id": "D-1", **d}), settings=mine)) for d in (
-        {"security_level": "C"}, {"security_level": TOP, "other_dept": True})]
-    assert seen == [True, False]
+    assert viewed({"security_level": "C"}, mine) == ["D-1"] and viewed({"security_level": TOP, "other_dept": True}, mine) == []
 
 
 def test_an_answer_counts_only_what_was_shown():
     docs = [{"doc_id": f"D-{i}", "security_level": level, "shown": shown} for i, (level, shown) in enumerate([(TOP, True), (TOP, False), ("C", True), (NEXT, True)])]
-    assert found("auth_audit_log", audit("qa_answer", {"docs": docs})) == [("mass_answer_view", "u-1", {"trigger": "l-1", "trace_id": "t-1", "items": ["D-0", "D-3"]})]
+    [(rule, key, facts)] = found("auth_audit_log", audit("qa_answer", {"docs": docs}))
+    assert (rule, key, facts["trigger"], facts["trace_id"]) == ("mass_answer_view", "u-1", "l-1", "t-1")
+    assert rules.counted(facts["items"], RULES[rule]) == ["D-0", "D-3"]
 
 
 def test_probing_is_counted_by_request_and_by_address_without_login():
     denied = audit("acl_denied", {"reason": "not_found"}, actor_user_id=None)
-    assert found("auth_audit_log", denied) == [("grade_a_probe", "192.0.2.1", {"trigger": "l-1", "trace_id": "t-1", "items": ["t-1"]})]
+    assert found("auth_audit_log", denied) == [("grade_a_probe", "192.0.2.1", {"trigger": "l-1", "trace_id": "t-1", "items": {"t-1": [None, None]}})]
     assert found("auth_audit_log", audit("acl_denied", {"reason": "dept_forbidden"})) == []
 
 
@@ -90,21 +96,17 @@ def test_only_new_complaints_count():
     assert found("answer_feedback", row, op="u") == [] == found("answer_feedback", row | {"feedback_type": "like"})
 
 
-def seen(at, *items):
-    return rules.Signal("r", "k", at, {"items": list(items)})
-
-
 def test_counting_different_things_within_the_time():
     rule, held = {"minutes": 5, "count": 3}, {}
     for at, items in ((0, "ab"), (1 * MIN, "ab"), (5 * MIN + 1, "c")):  # a · b 는 1분에 다시 보였으므로 아직 5분 안
-        held, hit = rules.count(held, seen(at, *items), rule)
+        held, hit = rules.count(held, items, at, rule)
     assert held == {} and hit == {"count": 3, "limit": 3, "minutes": 5, "from_ms": MIN, "to_ms": 5 * MIN + 1}
-    held, hit = rules.count({"a": 0, "b": 0}, seen(5 * MIN, "c"), rule)
+    held, hit = rules.count({"a": 0, "b": 0}, "c", 5 * MIN, rule)
     assert hit is None and held == {"c": 5 * MIN}
     # 늦게 읽힌 줄도 셈
-    assert rules.count({"b": 2 * MIN, "c": 3 * MIN}, seen(MIN, "a"), rule)[1]["count"] == 3
+    assert rules.count({"b": 2 * MIN, "c": 3 * MIN}, "a", MIN, rule)[1]["count"] == 3
     # 기준을 줄이면 모아 둔 것에 바로 들음
-    assert rules.count({"a": 0}, seen(1, "b"), rule | {"count": 2})[1]["count"] == 2
+    assert rules.count({"a": 0}, "b", 1, rule | {"count": 2})[1]["count"] == 2
     assert rules.forget({"a": 0, "b": MIN}, 5 * MIN, rule) == {"b": MIN}
 
 
