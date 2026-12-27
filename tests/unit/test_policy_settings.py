@@ -92,17 +92,17 @@ def test_upload_formats_rejects_what_the_db_check_rejects(raw):
 
 
 RULE = {"doc_types": ["official_policy"], "chapters": ["ch01"], "months": 12}
-OLD_CYCLE = {"default_months": 6, "rules": [RULE], "expiry_notice_days": 30}  # `doc_types` 칸이 생기기 전에 저장한 값
-CYCLE = {"doc_types": ["official_policy", "ojt_guide"], **OLD_CYCLE}
+OLD_CYCLE = {"default_months": 6, "rules": [RULE], "expiry_notice_days": 30}  # `doc_types` · `include_packs` 칸이 생기기 전에 저장한 값
+CYCLE = {"doc_types": ["official_policy", "ojt_guide", "standard_template"], "include_packs": False, **OLD_CYCLE}
 
 
-def test_a_review_cycle_saved_before_the_document_types_reads_as_the_default_types():
+def test_a_review_cycle_saved_before_the_document_types_and_packs_reads_as_the_default():
     assert parse_setting("document_review_cycle", OLD_CYCLE) == parse_setting("document_review_cycle", CYCLE) == DEFAULTS["document_review_cycle"]
 
 
 @pytest.mark.parametrize("change", [
     {"default_months": 1, "expiry_notice_days": 1, "rules": []}, {"default_months": 120, "expiry_notice_days": 365},
-    {"rules": [RULE | {"chapters": []}, RULE | {"doc_types": ["ojt_guide", "benchmark_reference"], "months": 1}]}])
+    {"include_packs": True}, {"rules": [RULE | {"chapters": []}, RULE | {"doc_types": ["ojt_guide", "benchmark_reference"], "months": 1}]}])
 def test_review_cycle_accepts_the_ends_and_a_rule_for_a_whole_document_type(change):
     assert parse_setting("document_review_cycle", CYCLE | change).model_dump(mode="json") == CYCLE | change
 
@@ -110,6 +110,7 @@ def test_review_cycle_accepts_the_ends_and_a_rule_for_a_whole_document_type(chan
 @pytest.mark.parametrize("raw", [
     *({k: v for k, v in CYCLE.items() if k != name} for name in OLD_CYCLE),  # 빠진 칸을 기본으로 채우지 않음
     *(CYCLE | {"doc_types": v} for v in ([], None, ["law"], "ojt_guide", ["ojt_guide", "ojt_guide"])),
+    *(CYCLE | {"include_packs": v} for v in (None, 1, "true")),
     *(CYCLE | {"rules": [{k: v for k, v in RULE.items() if k != name}]} for name in RULE),
     CYCLE | {"typo": 1}, CYCLE | {"rules": [RULE | {"typo": 1}]}, CYCLE | {"rules": RULE}, CYCLE | {"rules": None},
     *(CYCLE | {"default_months": v} for v in (0, 121, 6.0, "6", True, None)),

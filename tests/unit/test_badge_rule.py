@@ -35,8 +35,8 @@ def test_version_badge_scheduled_wins_over_unverified():
 HEAD = "---\ndoc_id: D\nchapter_id: {}\n---\n# 제목\n"
 
 
-def stale(doc_type="official_policy", verified=None, created=datetime(2026, 5, 24, 9), head=HEAD.format("ch03"), cycle=CYCLE):
-    return review_overdue({"doc_type": doc_type, "last_verified_at": verified, "created_at": created, "head": head}, cycle, TODAY)
+def stale(doc_type="official_policy", verified=None, created=datetime(2026, 5, 24, 9), head=HEAD.format("ch03"), cycle=CYCLE, intake=1):
+    return review_overdue({"doc_type": doc_type, "source_intake_id": intake, "last_verified_at": verified, "created_at": created, "head": head}, cycle, TODAY)
 
 
 @pytest.mark.parametrize("created, chapter, expected", [
@@ -85,7 +85,7 @@ def test_the_first_matching_rule_decides_and_the_default_covers_the_rest():
         {"doc_types": ["ojt_guide"], "chapters": ["ch01"], "months": 4}]})
 
     def due(doc_type, head):
-        return review_due_on({"doc_type": doc_type, "last_verified_at": None, "created_at": datetime(2026, 1, 31, 12), "head": head}, cycle)
+        return review_due_on({"doc_type": doc_type, "source_intake_id": 1, "last_verified_at": None, "created_at": datetime(2026, 1, 31, 12), "head": head}, cycle)
     assert due("official_policy", HEAD.format("ch02")) == date(2026, 3, 31)
     assert due("official_policy", HEAD.format("ch03")) == due("official_policy", "머리말 없음") == date(2026, 4, 30)  # 장을 비운 규칙
     assert due("ojt_guide", HEAD.format("ch01")) == date(2026, 4, 30)  # 앞 규칙에 가려 넷째 달이 되지 않음
@@ -93,11 +93,15 @@ def test_the_first_matching_rule_decides_and_the_default_covers_the_rest():
 
 
 def test_only_the_company_documents_are_reviewed_again():
-    """서비스 기획서 v2.0 55줄 "자사 사내 문서에만 적용", 이용 시나리오 128줄 `company_internal`."""
-    old = datetime(2020, 1, 1)
-    assert stale("official_policy", created=old) and stale("ojt_guide", created=old)
-    for doc_type in ("standard_template", "benchmark_reference"):
-        assert not stale(doc_type, created=old)
-        assert review_due_on({"doc_type": doc_type, "last_verified_at": None, "created_at": old, "head": ""}, CYCLE) is None
-    templates = parse_setting("document_review_cycle", CYCLE.model_dump(mode="json") | {"doc_types": ["standard_template"]})
-    assert stale("standard_template", created=old, cycle=templates) and not stale("official_policy", created=old, cycle=templates)
+    """서비스 기획서 v2.0 55줄 "자사 사내 문서에만 적용", 이용 시나리오 128줄 `company_internal`: 회사가 올린(접수가 있는) 문서.
+    외부 참고 사례는 회사가 올려도 아님."""
+    old, own = datetime(2020, 1, 1), ("official_policy", "ojt_guide", "standard_template")
+
+    def reviewed(cycle, intake):
+        return tuple(t for t in (*own, "benchmark_reference") if stale(t, created=old, cycle=cycle, intake=intake))
+    assert reviewed(CYCLE, 1) == own and reviewed(CYCLE, None) == ()
+    assert review_due_on({"doc_type": "official_policy", "source_intake_id": None, "last_verified_at": None, "created_at": old, "head": ""}, CYCLE) is None
+    packs = parse_setting("document_review_cycle", CYCLE.model_dump(mode="json") | {"include_packs": True})
+    assert reviewed(packs, 1) == reviewed(packs, None) == own
+    cases = parse_setting("document_review_cycle", CYCLE.model_dump(mode="json") | {"doc_types": ["benchmark_reference"]})
+    assert reviewed(cases, 1) == ("benchmark_reference",) and reviewed(cases, None) == ()

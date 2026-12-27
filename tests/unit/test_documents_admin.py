@@ -63,6 +63,7 @@ def _doc(**overrides):
 
 def _ver(vid=V1, tag="v1.0", status="active", *, start=date(2026, 1, 1), end=None, created=None, head=""):
     return {
+        "source_intake_id": 1,
         "version_id": vid,
         "doc_id": "IT-FIN-001",
         "doc_version": tag,
@@ -165,9 +166,10 @@ def test_verify_due_on_and_expiry_notice_days_boundaries():
     # non-official_policy 는 ch01 이어도 짧은 주기
     d_ojt = build_document(_doc(doc_type="ojt_guide"), [ch01_ver], TODAY, CYCLE)
     assert d_ojt.verify_due_on == date(2026, 12, 1) and d_ojt.flags.unverified is True
-    # 표준 양식은 점검하지 않아 기한이 없음(서비스 기획서 v2.0 55줄)
-    d_tpl = build_document(_doc(doc_type="standard_template"), [ch01_ver], TODAY, CYCLE)
-    assert d_tpl.verify_due_on is None and d_tpl.flags.unverified is False
+    # 외부 참고 사례와 팩으로 들어온 문서(접수가 없음)는 점검하지 않아 기한이 없음(서비스 기획서 v2.0 55줄)
+    for kind, intake in (("benchmark_reference", 1), ("standard_template", None)):
+        none = build_document(_doc(doc_type=kind), [{**ch01_ver, "source_intake_id": intake}], TODAY, CYCLE)
+        assert none.verify_due_on is None and none.flags.unverified is False
 
     # expiry_notice_days 경계(기본 30일 vs 사용자 지정 7일)
     end_30 = _ver(V1, "v1.0", "active", end=TODAY + timedelta(days=30))
@@ -347,7 +349,7 @@ def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
         "updated_at": datetime(2026, 12, 10, 10, 0, tzinfo=KST),
     }
     ver_row = {
-        "version_id": V1, "doc_id": "IT-HR-001", "doc_version": "v1.0", "version_status": "pending_review",
+        "version_id": V1, "doc_id": "IT-HR-001", "doc_version": "v1.0", "version_status": "pending_review", "source_intake_id": 1,
         "effective_from": date(2026, 12, 10), "effective_to": None,
         "created_at": datetime(2026, 12, 10, 10, 0, tzinfo=KST), "pii_purged_at": None,
         "uploaded_by": mgr_id,
