@@ -4,7 +4,7 @@ import json
 import uuid
 
 import pytest
-from formats_common import FORM, site
+from formats_common import FORM, check_number, site
 from fakes import real_tokenizer_path
 from test_ingest_reservation_recovery import rustfs
 
@@ -67,6 +67,7 @@ def test_publishing_leaves_one_line_and_links_the_template(on_site):
         assert tuple(intake) == ("builder", "builder")
         v = await s.version(doc_id)
         assert v["source_origin"] == "builder" and f"replaces_doc_id: {template}" in v["raw_markdown"]
+        await check_number(s.owner, OriginalStore(S3Storage(s.s3, s.raw)), template)
         assert await s.owner.fetchval("SELECT doc_type FROM document WHERE doc_id = $1", doc_id) == "official_policy"
         other = await s.version(template)
         assert other["source_origin"] == "pipeline" and "replaces_doc_id" not in other["raw_markdown"]

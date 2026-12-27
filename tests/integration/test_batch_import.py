@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from convert_files import docx, p
 from fakes import real_tokenizer_path
+from formats_common import check_number
 from job_logs import job_logs
 from test_api_documents_admin import ADMIN_UID, _ctx
 from test_api_rate_limits import FIN
@@ -128,6 +129,8 @@ def test_a_clear_document_opens_to_its_department_and_the_rest_waits_out_of_sigh
         got = await b.apply()
         assert [got[name][0] for name in ("홍길동/배포.md", "홍길동/연차.md", "극비.md")] == ["게시", "보류", "못 넣음"]
         assert got["극비.md"][1] == "극비로 보임. 등급을 정해 직접 올릴 것"
+        for doc in await b.documents():
+            await check_number(b.owner, b.c.store, doc["doc_id"])
         clear, held = sorted(await b.documents(), key=lambda d: d["title"] == "연차 규정")
         assert (clear["doc_id"], clear["dept_owner"], clear["security_level"], clear["allowed_depts"], clear["version_status"]) == ("IT-ENG-001", "ENG", "B", ["ENG"], "active")
         assert (clear["classification_method"], clear["is_admin_review_needed"], clear["effective_from"], clear["uploaded_by"]) == ("auto_dict_rule", False, today_kst(), ADMIN_UID)

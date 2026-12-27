@@ -116,8 +116,12 @@ def test_what_is_hidden_and_who_may_enter():
         from rag_shared.policy_settings import parse_setting
         w.set(document_view_permissions=parse_setting("document_view_permissions", settings(rule(MINE, ["ADMIN"]))))
         assert (await _only(w))["object"] == {"doc_id": "EXIT-1", "title": None, "restricted": True}
-        w.set()
+        await w.access("BUY-1", "B", "FIN")
         await w.access("EXIT-1", "A", "HR")
+        assert (await w.refused("admin", "POST", f"{RELATIONS}/{aid}/revoke", {"reason": "x"})) == (404, "NOT_FOUND")
+        assert ("admin", "EXIT-1", "grade_a_denied") in (denied := await w.denied()) and "BUY-1" not in {doc for _, doc, _ in denied}  # 번호는 보이는 문서라 막은 까닭이 아님
+        w.set()
+        await w.access("BUY-1", "C")
         assert (await w.call("admin", "GET", RELATIONS))[1]["relations"] == []
         assert (await w.refused("admin", "POST", f"{RELATIONS}/{aid}/revoke", {"reason": "x"})) == (404, "NOT_FOUND")
         # 개인정보가 든 사유

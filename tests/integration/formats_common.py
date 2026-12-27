@@ -15,6 +15,8 @@ from test_pipeline_worker import CountingEmbedder
 from rag_pipeline import worker
 from rag_pipeline.storage import OriginalStore, S3Storage
 from rag_shared.auth_context import get_auth_context
+from rag_shared.processing import read_source
+from rag_shared.version_header import content_hash, split_header, version_id
 
 FIRST = "출장비는 실비로 정산하고 영수증을 붙인다."
 SECOND = "정산은 귀임한 날부터 14일 안에 한다."
@@ -82,6 +84,15 @@ class Site:
     async def advisory_locks(self, kind: int | None = None) -> int:
         return await self.owner.fetchval("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = coalesce($1, classid::int)"
                                          " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", kind)
+
+
+async def check_number(owner, store, doc_id) -> None:
+    """판의 번호와 내용 해시는 저장한 원본의 것 그대로(경계 계약 4.10 · 5.2): 판의 머리말에 무엇을 더 남기든 안 바뀜."""
+    row = await owner.fetchrow("SELECT v.*, i.object_version_id, i.file_hash FROM document_version v JOIN document_intake i ON i.intake_id = v.source_intake_id WHERE v.doc_id = $1", doc_id)
+    source = read_source(store.read(doc_id, row["object_version_id"], row["file_hash"]).decode())
+    digest = content_hash(source.meta, source.body)
+    assert (row["content_hash"], str(row["version_id"])) == (digest, version_id(doc_id, row["doc_version"], digest))
+    assert split_header(row["raw_markdown"])[0]["glossary_terms"] == []  # 화면 입력과 이관에는 용어 칸이 없음
 
 
 LIMIT_S = 60  # 규칙이 깨지면 워커가 서로 기다리는 시험이 있어, 매달리지 않고 실패하게 함
