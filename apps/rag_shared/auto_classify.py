@@ -108,7 +108,7 @@ def _hold_reason(paper: Paper, scores: Mapping[str, int], best: Classified, rule
     if any(mask_pii(cleanse(f"{paper.title}\n{paper.body}"), DEFAULT_PII_TYPES)[1].values()):
         return "manual_review"
     share = sum(score for code, score in scores.items() if code in policy.sensitive_depts) / max(sum(scores.values()), 1)
-    if best.dept in policy.sensitive_depts or (scores and share >= policy.sensitive_share):
+    if best.dept in policy.sensitive_depts or share >= policy.sensitive_share:
         return "sensitive_dept"
     return "low_confidence" if best.confidence < policy.min_confidence or best.dept not in company.active else None
 

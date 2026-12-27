@@ -63,10 +63,12 @@ async def take_in(intake: PgIntake, put: Put, arrival: Arrival, content: Callabl
             await session.record_intake(job, source_type=reservation.source_type, detail=detail, ip=arrival.ip)
     except (ApiError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError, RuntimeError):
         # A final COMMIT response can be lost. Verify the exact receipt once the session returns.
-        confirmed = False
-        if job is not None:
-            with contextlib.suppress(*TRANSIENT):
-                confirmed = await intake.confirmed(job)
-        if not confirmed:
+        if job is None or not await _confirmed(intake, job):
             raise
     return job
+
+
+async def _confirmed(intake: PgIntake, job: Job) -> bool:
+    with contextlib.suppress(*TRANSIENT):
+        return await intake.confirmed(job)
+    return False
