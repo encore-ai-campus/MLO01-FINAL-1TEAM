@@ -6,7 +6,7 @@ from time import monotonic
 
 from rag_pipeline.builder_upload import BUILDER
 from rag_pipeline.config import DEFAULT_RECONCILE_PERIOD_S, DEFAULT_RECONCILE_STALE_MINUTES
-from rag_pipeline.intake_store import RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake
+from rag_pipeline.intake_store import BATCH, RESERVED_SQL, S3_IO_TIMEOUT_S, Job, PgIntake
 from rag_pipeline.reservation_locks import JOB_LOCK, RECONCILE_LOCK, advisory_lock, connection_lost
 from rag_pipeline.storage import OriginalStore, UploadReservation, original_key, storage_error_name
 from rag_shared import metrics
@@ -92,7 +92,8 @@ async def _reconcile_one(
               "doc_id": doc_id, "object_key": key, "object_version": ref.version_id, "sha256": job.sha256,
               "reason": "", "warnings": len(job.warnings), "requires_review": job.requires_review,
               "source_format": job.source_format, **({"source_origin": BUILDER} if row["reservation_source_type"] == BUILDER else {})}
-    await intake.finalize_intake(job, row["reservation_source_type"], detail, None, via="reconcile", expected=row)
+    via = BATCH if row["reservation_intake_id"].version == 5 else "reconcile"  # 이관한 것은 워커가 분류를 읽을 수 있게 그 길로
+    await intake.finalize_intake(job, row["reservation_source_type"], detail, None, via=via, expected=row)
 
 
 async def watch_reservations(

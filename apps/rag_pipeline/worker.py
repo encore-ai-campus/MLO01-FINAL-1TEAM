@@ -39,10 +39,11 @@ from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
 from rag_pipeline.document_state import State, finished_versions, latest_version, read_state, reusable_embeddings
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
+from rag_pipeline.intake_store import BATCH
 from rag_pipeline.job_setting import SETTING_INVALID, JobError, job_policy
 from rag_pipeline.original import Original, unpack
 from rag_pipeline.original_reconcile import watch_originals
-from rag_pipeline.publish import (MANUAL, PIPELINE, ChunkOwner, NewVersion, Review, insert_chunks, insert_document, insert_version,
+from rag_pipeline.publish import (AUTO, MANUAL, PIPELINE, ChunkOwner, NewVersion, Review, insert_chunks, insert_document, insert_version,
                                   link_replaced, point_to_version, version_head)
 from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, LOCK_SESSION, advisory_lock, try_advisory_lock, unlock_advisory
@@ -71,9 +72,9 @@ from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
-from rag_shared.processing import Branch, Processed, Source, process_document, read_source
+from rag_shared.processing import Branch, Processed, process_document, read_source
 from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
-from rag_shared.source_check import approval_scope_fits, security_level
+from rag_shared.source_check import approval_scope_fits
 from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.upload_formats import MARKDOWN
@@ -95,12 +96,13 @@ WHERE j.job_status = 'pending' AND j.job_type IN ('ingest', 'restore', 'delete')
   AND NOT EXISTS (SELECT 1 FROM pipeline_job p                     -- 같은 계보에 처리 중이거나 먼저 온 대기 작업이 없음(불변식 9, §4.6)
                   WHERE p.doc_lineage_key = j.doc_lineage_key AND p.job_id <> j.job_id
                     AND (p.job_status = 'processing' OR (p.job_status = 'pending' AND (p.created_at, p.job_id) < (j.created_at, j.job_id))))
-ORDER BY j.created_at, j.job_id
+ORDER BY EXISTS (SELECT FROM document_intake b WHERE b.intake_id = j.intake_id AND b.via = 'batch_import'),  -- 한꺼번에 옮기는 문서는 사람의 업로드 뒤로
+         j.created_at, j.job_id
 FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 
 JOB_SQL = """
 SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by, i.created_at AS accepted_at,
-       coalesce(i.requires_review, FALSE) AS requires_review, i.source_format, i.source_type,
+       coalesce(i.requires_review, FALSE) AS requires_review, i.source_format, i.source_type, i.via,
        j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
@@ -126,6 +128,7 @@ class Claimed:
     restore_payload: str | None = None
     requires_review: bool = False
     from_builder: bool = False  # 사규 빌더의 발행
+    from_batch: bool = False  # 이관 명령
     source_format: str = MARKDOWN  # 접수 기록이 없는 작업(되돌리기 등)은 바꿀 것이 없음
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
     convert_warnings: tuple[str, ...] = ()  # 바꾼 뒤에 채움. 판에 남김
@@ -162,6 +165,19 @@ def _pg_code(e: Exception) -> str | None:
     return None
 
 
+def _review(job: Claimed, meta: Mapping[str, Any]) -> Review:
+    """판에 적을 분류. 이관 명령이 접수한 원본의 것만 믿음: 올린 파일에 같은 칸이 있어도 사람이 적은 머리말로 봄."""
+    method, confidence, reason = MANUAL, 1.0, "manual_review"
+    if job.from_batch:
+        method, confidence, reason = AUTO, float(meta["confidence_score"]), meta.get("review_reason") or reason
+    return Review(method, confidence, reason if job.requires_review else None)
+
+
+def _document_row(job: Claimed, meta: Mapping[str, Any]) -> Mapping[str, Any]:
+    """새 문서의 값. 이관하며 보류한 문서의 소관은 보류한 부서(열람 부서)이고, 머리말의 소관은 사람이 볼 추천으로 남음."""
+    return {**meta, "dept_owner": meta["allowed_depts"][0]} if job.from_batch else meta
+
+
 def _widened_since_intake(doc: Mapping[str, Any] | None, scope: Mapping[str, Any] | None) -> bool:
     """잠근 문서의 현행 열람 값이 접수 때 확정한 범위를 넘는지(승인과 같은 판정: 부서 순서 무시, 축소는 통과).
     문서가 없거나 접수 범위가 없으면 거짓."""
@@ -179,7 +195,7 @@ class Worker:
     tok: Any
     embed_slots: int = 1
     name: str = field(default_factory=lambda: f"{socket.gethostname()}:{os.getpid()}")
-    hooks: dict = field(default_factory=dict)  # 시험용 훅: before_publish · classify · before_restore_commit · in_restore_lock
+    hooks: dict = field(default_factory=dict)  # 시험용 훅: before_publish · before_restore_commit · in_restore_lock
     embed_max_tokens: int = EMBED_MAX_TOKENS
     archive_store: ArchiveStore | None = None
     graph_sync: GraphSync = field(default_factory=PgGraphSync)
@@ -225,7 +241,7 @@ class Worker:
                                        r["object_version_id"], r["file_hash"], r["uploaded_by"],
                                        job_type=r["job_type"], doc_id=r["doc_id"], target_version_id=r["target_version_id"],
                                        restore_payload=r["restore_payload"],
-                                       requires_review=bool(r["requires_review"]), from_builder=r["source_type"] == BUILDER, source_format=r["source_format"] or MARKDOWN,
+                                       requires_review=bool(r["requires_review"]), from_builder=r["source_type"] == BUILDER, from_batch=r["via"] == BATCH, source_format=r["source_format"] or MARKDOWN,
                                        accepted_at=r["accepted_at"],
                                        accepted_scope=None if r["accepted_security_level"] is None else {
                                            "security_level": r["accepted_security_level"],
@@ -336,25 +352,10 @@ class Worker:
                 return "failed", " ".join(p.branch.errors), None
             if kind == "skip":
                 return "skipped", "SKIP:UNCHANGED", None
-            if kind == "classify":
-                p = await self._pending_plan(job, source, prev, departments)
-                if p.branch.kind == "failed":
-                    return "failed", " ".join(p.branch.errors), None
-                if p.branch.kind == "skip":
-                    return "skipped", "SKIP:UNCHANGED", None
             if kind == "retire":
                 return "failed", "OPS:UNSUPPORTED_JOB", None
             if kind in ("new_doc", "version_up") and job.requires_review:
-                p = replace(
-                    p,
-                    meta={
-                        **p.meta,
-                        "review_reason": "manual_review",
-                        "classification_method": "manual_frontmatter",
-                        "confidence_score": 1.0,
-                    },
-                    branch=Branch("stage_pending"),
-                )
+                p = replace(p, branch=Branch("stage_pending"))
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
             job.convert_warnings = with_pii_left(converted, p.body)
@@ -368,24 +369,6 @@ class Worker:
             except PlanChanged:
                 continue
         raise JobError("TEMP:PLAN_CONFLICT")
-
-    async def _pending_plan(self, job, source, prev, departments) -> Processed:
-        """내부 분류 결과만 받아 기존 검증·정제·청킹을 그대로 거칩니다."""
-        classify = self.hooks.get("classify")
-        if not classify:
-            raise JobError("DATA:CLASSIFY_UNAVAILABLE")
-        meta = await classify(job, source)
-        if meta is None:
-            raise JobError("DATA:CLASSIFY_UNAVAILABLE")
-        if not isinstance(meta, Mapping):
-            raise JobError("DATA:CLASSIFY_INVALID")
-        confidence = meta.get("confidence_score")
-        if (meta.get("doc_id") != job.lineage or meta.get("review_reason") not in ("low_confidence", "sensitive_dept")
-                or type(confidence) not in (int, float) or not 0 <= confidence <= 1):
-            raise JobError("DATA:CLASSIFY_INVALID")
-        plan = process_document(Source(dict(meta), source.body, True), prev, departments=departments, tok=self.tok,
-                                max_tokens=self.embed_max_tokens)
-        return replace(plan, branch=Branch("stage_pending")) if plan.branch.kind in ("new_doc", "version_up") else plan
 
     async def _restore(self, conn, job: Claimed) -> None:
         await run_restore(self, conn, job)
@@ -446,17 +429,15 @@ class Worker:
         job.masked = p.pii_counts
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
-        is_auto_classify = pending and meta.get("classification_method") != "manual_frontmatter"
-        review_reason = meta.get("review_reason") if pending else None
-        review = Review("auto_dict_rule" if is_auto_classify else MANUAL, meta.get("confidence_score", 1.0) if pending else 1.0, review_reason)
+        review = _review(job, meta)
         this_quarter = quarter(datetime.now(KST))
         # 새 문서: 행을 넣고 잠금. 다른 쪽이 먼저 만들었으면 계획이 틀림(T5)
-        if planned is None and not await insert_document(conn, meta, this_quarter, review):
+        if planned is None and not await insert_document(conn, _document_row(job, meta), this_quarter, review):
             raise PlanChanged
         state, _, doc = await read_state(conn, doc_id, lock=True)
         if planned is not None and state != planned:
             raise PlanChanged
-        if not is_auto_classify and planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
+        if planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
             return await self._finish(conn, job, "failed", "DATA:DEPT_OWNER_CHANGED", None)
         # shortcut: 검수 없이 게시할 판도 문서의 종류 · 등급이 접수 뒤에 바뀌었는지는 다시 보지 않음, 문서 보기 규칙을 옮길 때(2c) 접수 때의 종류를 작업에 적어 견줌
         if _widened_since_intake(doc, job.accepted_scope):  # 접수 뒤 열람 범위가 넓어짐: 기존 판 그대로, 문서 ACL 도 되돌리지 않음
@@ -476,8 +457,7 @@ class Worker:
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
             await close_task(conn, DocTask("doc_classify", doc_id, state.pending_review_id))
         vid = uuid.UUID(p.version_id)
-        access = {"security_level": security_level(meta), "allowed_depts": meta["allowed_depts"]} if is_auto_classify else doc
-        head = version_head(meta, access, start, review)
+        head = version_head(meta, doc, start, review)
         await insert_version(conn, NewVersion(vid, p.doc_version, p.content_hash, head, p.body, this_quarter, job.intake_id, job.uploaded_by,
                                               sum(p.pii_counts.values()), job.source_format, job.convert_warnings,
                                               BUILDER if job.from_builder else PIPELINE), pending=pending)
@@ -486,7 +466,7 @@ class Worker:
         if pending:
             if planned is not None:
                 await conn.execute("UPDATE document SET is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1", doc_id)
-            await open_task(conn, DocTask("doc_classify", doc_id, vid), doc["dept_owner"], review_reason)
+            await open_task(conn, DocTask("doc_classify", doc_id, vid), doc["dept_owner"], review.reason)
             await refresh_flags(conn, doc_id)
             await self._finish(conn, job, "done", None, vid)
             return

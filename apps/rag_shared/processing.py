@@ -16,7 +16,7 @@ from rag_shared.cleanse import DEFAULT_PII_TYPES, cleanse, mask_pii
 from rag_shared.source_check import validate_source
 from rag_shared.version_header import content_hash, parse_source, version_id
 
-BranchKind = Literal["skip", "retire", "new_doc", "version_up", "classify", "stage_pending", "failed"]
+BranchKind = Literal["skip", "retire", "new_doc", "version_up", "stage_pending", "failed"]
 _VERSION = re.compile(r"v(\d+)\.(\d+)")
 
 
@@ -40,7 +40,6 @@ class Source:
 class Previous:
     """그 문서 ID 의 직전 상태(PostgreSQL). 처음 보는 문서면 `None` 을 넘깁니다."""
     latest_content_hash: str  # 가장 최근 버전(상태와 관계없음: 반려·급히 내린 내용이 그대로 다시 와도 건너뜀)
-    classification_method: str  # manual_frontmatter | auto_dict_rule
     used_versions: tuple[str, ...]  # 그 문서가 쓴 문서 버전 값 전부(반려 포함, 4.5)
     other_live_paths: int = 0  # 이 원본 경로 말고 같은 문서 ID 를 가진 살아 있는 원본 경로 수
     embeddings: Mapping[str, Sequence[float]] = field(default_factory=dict)  # 직전 버전 청크의 임베딩 입력 글 → 벡터
@@ -78,10 +77,6 @@ def _is_doc_id_changed(doc_id, path_doc_id_before: str | None) -> bool:
     return bool(path_doc_id_before) and doc_id != path_doc_id_before
 
 
-def _has_manual_classification(prev: Previous | None) -> bool:
-    return prev is not None and prev.classification_method != "auto_dict_rule"
-
-
 def _is_same_content(prev: Previous, digest: str | None) -> bool:
     return digest is not None and digest == prev.latest_content_hash
 
@@ -112,15 +107,15 @@ def decide_branch(source: Source, prev: Previous | None, *, errors: Sequence[str
         errs.append("DATA:DOC_ID_CHANGED")
     if prev is not None and prev.other_live_paths > 0:
         errs.append("DATA:DUPLICATE_DOC_ID")
-    if not source.has_header and _has_manual_classification(prev):
-        errs.append("DATA:FRONTMATTER_REMOVED")  # 자동 분류로 열람 대상이 몰래 바뀌는 것을 막음
+    if not source.has_header and not errs:  # 머리말은 접수가 씀: 없는 원본은 접수를 지나지 않은 것
+        errs.append("DATA:FRONTMATTER_REMOVED" if prev is not None else "DATA:FRONTMATTER_PARSE")
     if errs:
         return Branch("failed", tuple(errs))
     if prev is not None and _is_same_content(prev, digest):  # 3
         return Branch("skip")
     if prev is None:  # 4·5
-        return Branch("new_doc" if source.has_header else "classify")
-    return Branch("version_up" if source.has_header else "classify")  # 6·7
+        return Branch("new_doc")
+    return Branch("version_up")  # 6
 
 
 def next_doc_version(used: Iterable[str]) -> str:

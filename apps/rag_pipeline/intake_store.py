@@ -25,6 +25,7 @@ TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.Se
 DEFAULT_INTAKE_RETRY_DELAYS_S = (0.2, 0.6, 1.2)
 RETRY_DELAYS_S = DEFAULT_INTAKE_RETRY_DELAYS_S  # 합쳐 2초 안 [제안]
 S3_IO_TIMEOUT_S = DEFAULT_S3_IO_TIMEOUT_S
+BATCH = "batch_import"  # 이관 명령이 접수한 길(`via`). 그 접수 번호만 경로에서 나온 uuid5 라, 끊긴 접수를 대조가 확정할 때도 앎
 
 
 def reservation_conflict() -> ApiError:
@@ -115,7 +116,8 @@ SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.up
        i.file_hash, i.intake_id, i.source_format, {warnings} AS warnings,
        CASE WHEN j.job_status = 'pending' THEN
            (SELECT count(*) FROM pipeline_job p LEFT JOIN document_intake pi ON pi.intake_id = p.intake_id
-            WHERE p.job_status = 'pending' AND p.created_at < j.created_at
+            WHERE p.job_status = 'pending'
+              AND (coalesce(pi.via = 'batch_import', FALSE), p.created_at) < (coalesce(i.via = 'batch_import', FALSE), j.created_at)
               AND (i.source_format <> $2 OR coalesce(pi.source_format, $2) = $2 OR p.doc_lineage_key = j.doc_lineage_key))
        END AS ahead
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id
@@ -276,7 +278,7 @@ class PgIntake:
                               *, via: str | None = None, expected=None) -> None:
         """감사는 사람이 한 일 그대로: 빌더의 발행은 `doc_upload` 대신 `builder_publish` 한 줄(16차 104 · 106줄), 끊긴 접수를 대조가 확정할 때도."""
         is_builder = source_type == BUILDER
-        via = via or (BUILDER if is_builder else "upload")
+        via = via or (BUILDER if is_builder else BATCH if uuid.UUID(job.intake_id).version == 5 else "upload")
         async with self._connection() as conn, conn.transaction():
             jid, iid, actor = uuid.UUID(job.job_id), uuid.UUID(job.intake_id), uuid.UUID(job.uploader)
             row = await conn.fetchrow(RESERVED_SQL + " FOR UPDATE", jid)

@@ -22,6 +22,7 @@ from rag_shared.version_header import REPLACES_KEY, render_header
 log = logging.getLogger(__name__)
 PIPELINE = "pipeline"  # 판의 `source_origin`. 사규 빌더의 발행은 `builder`
 MANUAL = "manual_frontmatter"  # 머리말을 사람이 적은 문서의 분류 방법
+AUTO = "auto_dict_rule"  # 이관하며 용어 사전으로 정한 것
 
 
 @dataclass(frozen=True)

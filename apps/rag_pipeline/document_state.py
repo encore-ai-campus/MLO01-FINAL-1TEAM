@@ -35,7 +35,7 @@ async def read_state(conn, doc_id: str, *, lock: bool = False) -> tuple[State | 
     pending = next((v["version_id"] for v in versions if v["version_status"] == "pending_review"), None)
     state = State(doc["current_version_id"], latest, tuple(v["doc_version"] for v in versions), pending, tuple(doc["allowed_depts"]),
                   doc["security_level"], doc["dept_owner"], doc["doc_type"])
-    prev = Previous(latest, doc["classification_method"], state.used_versions)
+    prev = Previous(latest, state.used_versions)
     return state, prev, dict(doc)
 
 

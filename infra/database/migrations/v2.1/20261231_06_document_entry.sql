@@ -164,6 +164,9 @@ REVOKE ALL ON FUNCTION public.fn_check_setting_original_reconcile(JSONB), public
 GRANT EXECUTE ON FUNCTION public.fn_check_setting_original_reconcile(JSONB), public.fn_check_setting_auto_classify(JSONB),
     public.fn_check_setting_builder_limits(JSONB) TO rag_app;
 
+-- The import command matches folder names with department names. The other columns stay closed.
+GRANT SELECT (default_name) ON public.department TO rag_pipeline;
+
 ALTER TABLE public.system_setting
     DROP CONSTRAINT IF EXISTS chk_system_setting_original_reconcile,
     DROP CONSTRAINT IF EXISTS chk_system_setting_auto_classify,

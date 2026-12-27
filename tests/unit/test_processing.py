@@ -28,7 +28,7 @@ NO_HEADER = read_source("# 제목\n본문")
 
 
 def prev(**kw):
-    return Previous(**{"latest_content_hash": "old", "classification_method": "manual_frontmatter", "used_versions": ("v1.0",),
+    return Previous(**{"latest_content_hash": "old", "used_versions": ("v1.0",),
                        **kw})
 
 
@@ -39,9 +39,7 @@ def prev(**kw):
     (HEADER, None, {"errors": ["DATA:MISSING_FIELD:title"]}, Branch("failed", ("DATA:MISSING_FIELD:title",))),  # 2
     (HEADER, prev(latest_content_hash="h"), {"digest": "h"}, Branch("skip")),       # 3 같은 내용(반려된 내용 포함)
     (HEADER, None, {"digest": "h"}, Branch("new_doc")),                             # 4
-    (NO_HEADER, None, {}, Branch("classify")),                                      # 5
     (HEADER, prev(), {"digest": "h"}, Branch("version_up")),                        # 6
-    (NO_HEADER, prev(classification_method="auto_dict_rule"), {}, Branch("classify")),  # 7
 ])
 def test_branch_table_rows(source, p, kw, want):
     assert decide_branch(source, p, **kw) == want
@@ -50,7 +48,8 @@ def test_branch_table_rows(source, p, kw, want):
 @pytest.mark.parametrize("source, p, kw, code", [
     (HEADER, prev(), {"path_doc_id_before": "T-FIN-999", "digest": "h"}, "DATA:DOC_ID_CHANGED"),
     (HEADER, prev(other_live_paths=1), {"digest": "h"}, "DATA:DUPLICATE_DOC_ID"),
-    (NO_HEADER, prev(), {}, "DATA:FRONTMATTER_REMOVED"),  # 머리말로 들어왔던 문서가 머리말 없이 옴
+    (NO_HEADER, None, {}, "DATA:FRONTMATTER_PARSE"),  # 접수를 지나지 않은 원본
+    (NO_HEADER, prev(), {}, "DATA:FRONTMATTER_REMOVED"),
     (read_source("---\ndoc_id: X\n본문"), None, {}, "DATA:FRONTMATTER_PARSE"),
 ])
 def test_checks_that_need_previous_state(source, p, kw, code):

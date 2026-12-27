@@ -14,6 +14,10 @@ SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc)
 test "$(psql_fixture -c "SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass AND contype = 'c' AND convalidated AND conname IN ('chk_system_setting_original_reconcile', 'chk_system_setting_auto_classify', 'chk_system_setting_builder_limits')")" = 3
 test "$(psql_fixture -c "SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ($names) AND proowner = 'rag_db_migrator'::regrole AND provolatile = 'i' AND NOT prosecdef AND proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND has_function_privilege('rag_app', oid, 'EXECUTE') AND NOT has_function_privilege('rag_pipeline', oid, 'EXECUTE') AND NOT has_function_privilege('rag_batch', oid, 'EXECUTE')")" = 3
 
+# The import reads the name of a department and none of its other columns.
+names_only="SELECT string_agg(attname, ',' ORDER BY attname) FROM pg_attribute WHERE attrelid = 'public.department'::regclass AND attnum > 0 AND NOT attisdropped AND has_column_privilege('rag_pipeline', attrelid, attnum, 'SELECT')"
+test "$(psql_fixture -c "$names_only")" = default_name,dept_code,is_active
+
 # 2. Behavior inside a rolled-back transaction.
 psql_fixture <<'SQL'
 BEGIN;
@@ -150,6 +154,7 @@ as_migrator "$undo_file"
 as_migrator "$undo_file"
 test "$(psql_fixture -c "SELECT string_agg(encode(sha256(convert_to(prosrc, 'UTF8')), 'hex'), ',' ORDER BY proname) FROM pg_proc WHERE oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_guard_pipeline_intake_link()'::regprocedure)")" = 2effe99cbd9c116ee638f31bf0c277b8298a6f47a132625318285ea1771ebfaf,c3d726ef346ae0809f73965655f8e6f198f1532e73597fe4d542046aed9eacca
 test "$(psql_fixture -c "SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ($names)")" = 0
+test "$(psql_fixture -c "$names_only")" = dept_code,is_active
 as_migrator "$mig_file"
 test "$(psql_fixture -c "$catalog")" = "$before"
 

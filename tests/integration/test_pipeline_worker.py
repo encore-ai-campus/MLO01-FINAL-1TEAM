@@ -32,6 +32,7 @@ from rag_pipeline.storage import (
 from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_check import EmbeddingModelMismatch, require_model
 from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
 FIN = f"SELECT user_id FROM user_account WHERE login_id = '{LOGIN['fin']}'"
 
@@ -40,6 +41,14 @@ def doc(doc_id, *, title="외주 대금 정산 안내", body="## 제1조 (목적
         doc_type="official_policy", dept="FIN", start="2026-12-01", extra="") -> str:
     return (f'---\ndoc_id: {doc_id}\ntitle: "{title}"\ndoc_type: {doc_type}\nsource_tier: 1\nknowledge_pack: it_service\n'
             f'dept_owner: {dept}\nallowed_depts: [{dept}]\neffective_from: "{start}"\n{extra}---\n# {title}\n\n{body}')
+
+
+def imported(doc_id, body, *, reason="low_confidence", confidence=0.4, extra="", **kw) -> str:
+    """이관 명령이 분류를 적은 원본. 이 판은 검수를 기다림(`upload(..., is_batch=True)`)."""
+    return doc(doc_id, body=body, extra=f'classification_method: "auto_dict_rule"\nconfidence_score: "{confidence}"\nreview_reason: "{reason}"\n{extra}', **kw)
+
+
+REPLACES_WAITING = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_copy(update={"block_overwrite_pending_review": False})  # 새 판이 앞의 대기 판을 밀어내는 회사
 
 
 class CountingEmbedder(FakeEmbedder):
@@ -80,15 +89,17 @@ def _own_rows(test_dsn):
                     "DELETE FROM document_intake WHERE doc_lineage_key LIKE $1"))
 
 
-async def upload(pool, store: MemoryOriginalStore, text: str, doc_id: str) -> Job:
+async def upload(pool, store: MemoryOriginalStore, text: str, doc_id: str, *, is_batch: bool = False) -> Job:
     """업로드 접수(B1 의 PgIntake)와 같은 길: 예약 → 저장소 판 → 확정."""
     uploader, intake = str(await pool.fetchval(FIN)), PgIntake(pool)
     data = text.encode()
     job = Job(str(uuid.uuid4()), uploader, doc_id, f"s3://{store.bucket}/{doc_id}.md", None, hashlib.sha256(data).hexdigest(), str(uuid.uuid4()),
-              trace_id="adm-w")
+              trace_id="adm-w", requires_review=is_batch)
+    if is_batch:
+        job.intake_id = str(uuid.uuid5(uuid.NAMESPACE_URL, job.job_id))
     async with intake.upload_session(job.job_id) as session:
         await session.reserve(job.job_id, doc_id, uploader=uploader, new_doc=False, trace_id="adm-w",
-                              reservation=Reservation(job.intake_id, "official_policy", job.warnings))
+                              reservation=Reservation(job.intake_id, "official_policy", job.warnings, requires_review=is_batch))
         await session.prepare_put(job.job_id, job.sha256, len(data))
         ref = store.put(doc_id, data, intake_id=job.intake_id, uploaded_by=uploader)
         job.object_uri, job.object_version = ref.uri, ref.version_id
@@ -676,14 +687,14 @@ def test_source_without_header_or_with_another_doc_id_fails(with_pool, tok):
                                     " WHERE d.doc_id = 'IT-FIN-837'")
         return await result(pool, a), await result(pool, b), await result(pool, c), start
     a, b, c, start = with_pool(go)
-    assert a["result_code"] == "DATA:CLASSIFY_UNAVAILABLE" and b["result_code"] == "DATA:DOC_ID_CHANGED"
+    assert a["result_code"] == "DATA:FRONTMATTER_PARSE" and b["result_code"] == "DATA:DOC_ID_CHANGED"
     assert c["outcome"] == "done" and start == datetime.now(timezone(timedelta(hours=9))).date()  # 표준 양식은 시행일이 없으면 적재일(4.4)
 
 
-def test_jobs_other_than_ingest_are_left_alone(with_pool, tok):
-    """지금 워커는 ingest 만(delete 는 대조 v2.2, restore 는 청크 복원 작업 — 시연 뒤)."""
+def test_a_reserved_job_is_left_alone(with_pool, tok):
+    """접수가 끝나지 않은 예약은 대조의 몫."""
     async def go(pool):
-        await pool.execute("INSERT INTO pipeline_job (job_type, doc_lineage_key) VALUES ('delete', 'IT-FIN-838')")
+        await pool.execute("INSERT INTO pipeline_job (job_type, job_status, doc_lineage_key) VALUES ('ingest', 'reserved', 'IT-FIN-838')")
         async with pool.acquire() as conn:
             got = await make(pool, MemoryOriginalStore(), tok).claim(conn)
         await pool.execute("DELETE FROM pipeline_job WHERE doc_lineage_key = 'IT-FIN-838'")

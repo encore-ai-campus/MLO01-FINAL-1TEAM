@@ -1,0 +1,301 @@
+"""예전 공유 폴더의 문서를 한꺼번에 옮김(04 ERD v2.5 74줄, 16차 106줄). 부서 · 종류 · 등급은 용어 사전으로 정함(`rag_shared.auto_classify`).
+
+    python -m rag_pipeline.batch_import <폴더> --by <사용자 ID>            파일마다 어떻게 될지만 보여 줌. 아무것도 쓰지 않음
+    python -m rag_pipeline.batch_import <폴더> --by <사용자 ID> --apply    넣음. 감사에는 그 사람이 올린 것으로 남음(`doc_upload`)
+
+- 분명한 문서는 정한 부서에만 게시됨. 애매한 것 · 민감한 것은 직원이 없는 부서(설정 `auto_classify.hold_dept`)에서 검수를 기다림:
+  관리 화면에서 승인한 다음 열람 부서와 소관을 바꾸면 그 부서에 열림. 차례가 바뀌면 승인이 409.
+- 몇 번을 돌려도 됨. 같은 파일인지는 경로로 앎(접수 번호가 경로에서 나옴). 바뀐 파일은 그 문서의 새 판이 되고, 사람이 손댄 문서는 건드리지 않음.
+"""
+import asyncio
+import logging
+import sys
+import uuid
+from argparse import ArgumentParser
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from contextlib import closing
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+import asyncpg
+
+from rag_pipeline.batch_files import CannotImport, ImportedText, SourceFile, find_files, read_file, same_name_twice
+from rag_pipeline.config import Config
+from rag_pipeline.document_lookup import pg_previous
+from rag_pipeline.intake_store import BATCH, PgIntake, Reservation, normalize_warning_codes
+from rag_pipeline.offboarding.accounts import account_number
+from rag_pipeline.publish import AUTO
+from rag_pipeline.reservation_locks import LOCK_SESSION, RECONCILE_LOCK, advisory_lock
+from rag_pipeline.storage import OriginalStore, StorageError, StorageNotFoundError, VersionRef, build_original_store, check_store, store_error_code
+from rag_pipeline.take_in import Arrival, take_in
+from rag_shared import logs
+from rag_shared.account_state import is_usable
+from rag_shared.auto_classify import Classified, Company, Term, classify
+from rag_shared.current_version import today_kst
+from rag_shared.errors import ApiError
+from rag_shared.packs import parse_active_packs_setting
+from rag_shared.policy_settings import read_policy
+from rag_shared.policy_settings.auto_classify import AutoClassifyPolicy
+from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
+from rag_shared.processing import read_source
+from rag_shared.source_check import security_level, validate_source
+from rag_shared.source_header import header_pii, number_prefix, trial_number, with_header
+
+log = logging.getLogger(__name__)
+TAKES_BATCH_SQL = "SELECT prosrc LIKE '%batch_import%' FROM pg_proc WHERE oid = 'public.fn_guard_pipeline_intake_link()'::regprocedure"
+TERMS_SQL = """
+SELECT dept_owner, array_prepend(canonical_term, synonyms) AS words FROM ontology_concept
+WHERE status = 'approved' AND is_active AND dept_owner IS NOT NULL AND knowledge_pack IN ('base', $1)
+"""
+RECEIPT_SQL = """
+SELECT i.doc_lineage_key AS doc_id, i.object_uri, i.object_version_id, i.file_hash,
+       (SELECT r.result_code FROM pipeline_job_result r WHERE r.intake_id = i.intake_id ORDER BY r.finished_at DESC LIMIT 1) AS result_code
+FROM document_intake i WHERE i.intake_id = $1
+"""
+RESERVED_SQL = "SELECT EXISTS (SELECT FROM pipeline_job WHERE reservation_intake_id = $1)"
+STATE_SQL = """
+SELECT EXISTS (SELECT FROM pipeline_job WHERE doc_lineage_key = $1) AS is_busy, d.security_level, d.current_version_id IS NOT NULL AS is_published,
+       EXISTS (SELECT FROM document_version v WHERE v.doc_id = $1 AND v.version_status = 'pending_review') AS is_waiting,
+       (SELECT i.via FROM document_version v LEFT JOIN document_intake i ON i.intake_id = v.source_intake_id WHERE v.doc_id = $1
+        ORDER BY v.created_at DESC LIMIT 1) IS DISTINCT FROM $2 AS is_touched
+FROM (SELECT) AS one LEFT JOIN document d ON d.doc_id = $1
+"""
+WHY = {"low_confidence": "부서를 확신하지 못함", "sensitive_dept": "민감한 부서의 문서로 보임", "manual_review": "사람이 보아야 하는 말이나 개인정보가 있음"}
+HELD, WAITS, PUBLISHED, SKIPPED, REFUSED = "보류", "검수 대기", "게시", "건너뜀", "못 넣음"
+
+
+class Skip(Exception):
+    """넣을 것이 없음. 까닭은 부른 사람에게 보임."""
+
+
+@dataclass(frozen=True)
+class Line:
+    """확인 표의 한 줄."""
+    path: str
+    outcome: str
+    reason: str = ""
+    judged: Classified | None = None
+
+    def __str__(self) -> str:
+        judged = (self.judged.doc_type, self.judged.dept or "-", f"{self.judged.confidence:.2f}") if self.judged else ()
+        return " | ".join((" ".join(self.path.split()), self.outcome, *judged, *([self.reason] if self.reason else [])))
+
+
+@dataclass(frozen=True)
+class Rules:
+    """이번에 쓰는 회사의 설정과 사전. 도는 동안 바뀌지 않음."""
+    policy: AutoClassifyPolicy
+    formats: UploadFormatsPolicy
+    max_bytes: int
+    block_types: Sequence[str]
+    pack: str
+    company: Company
+    departments: Mapping[str, bool]
+
+
+@dataclass(frozen=True)
+class Header:
+    """머리말에 쓸 값. `fallback` 은 화면에서 받지 않는 칸도 쓸 수 있음(`with_header`)."""
+    values: dict[str, Any]
+    fallback: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Earlier:
+    """앞서 이 경로로 넣은 것."""
+    intake_id: uuid.UUID  # 이번 접수에 쓸 번호
+    receipt: Mapping[str, Any] | None  # 마지막 접수
+
+
+async def load_rules(conn) -> Rules:
+    departments = await conn.fetch("SELECT dept_code, default_name, is_active FROM department")
+    pack = parse_active_packs_setting(await conn.fetchval("SELECT setting_value::text FROM system_setting WHERE setting_key = 'active_packs'"))
+    terms = [Term(row["dept_owner"], tuple(row["words"])) for row in await conn.fetch(TERMS_SQL, pack)]
+    active = {row["dept_code"]: row["is_active"] for row in departments}
+    company = Company(terms, {row["dept_code"]: row["default_name"] for row in departments}, frozenset(code for code, on in active.items() if on))
+    policy = await read_policy(conn, "auto_classify")
+    if policy.hold_dept not in company.active:
+        raise RuntimeError("보류한 문서를 둘 부서(설정 auto_classify.hold_dept)가 없거나 폐지됐습니다")
+    return Rules(policy, await read_policy(conn, "upload_formats"), (await read_policy(conn, "request_limits")).upload_max_bytes,
+                 (await read_policy(conn, "input_pii_policy")).block_types, pack, company, active)
+
+
+def receipt_number(path: str, nth: int) -> uuid.UUID:
+    """그 경로의 몇 번째 접수. 정해져 있어 다시 돌려도 앞의 것을 알아보고, 원장에 경로를 남기지 않아도 됨(파일 이름에 사람 이름이 있을 수 있음)."""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"batch/{path}#{nth}")
+
+
+@dataclass
+class Importer:
+    pool: Any
+    store: OriginalStore
+    rules: Rules
+    by: uuid.UUID
+    apply: bool
+    timeout_s: float
+
+    async def line(self, source: SourceFile) -> Line:
+        try:
+            return await self._one(source)
+        except Skip as exc:
+            return Line(source.path, SKIPPED, str(exc))
+        except CannotImport as exc:
+            return Line(source.path, REFUSED, str(exc))
+        except StorageError as exc:
+            return Line(source.path, REFUSED, store_error_code(exc))
+        except ApiError as exc:
+            return Line(source.path, REFUSED, " ".join(exc.extra.get("issues", ())) or exc.message)
+
+    async def _one(self, source: SourceFile) -> Line:
+        text = await read_file(source, self.rules.formats, self.rules.max_bytes)
+        earlier = await self._earlier(source.path)
+        document = await self._document(earlier.receipt, text) if earlier.receipt else None
+        judged = classify(text.title, text.body, text.folders, self.rules.company, self.rules.policy)
+        held = judged.hold is not None
+        needs_review = held or self._always_reviews(text)
+        await self._take(text, earlier, await self._header(text, judged, document), Reservation(str(earlier.intake_id), "", [], needs_review), document is None)
+        outcome = PUBLISHED if not needs_review else HELD if held and document is None else WAITS
+        return Line(source.path, outcome, " ".join(filter(None, (WHY.get(judged.hold), document and "(새 판)"))), judged)
+
+    def _always_reviews(self, text: ImportedText) -> bool:
+        return not self.rules.policy.publish_clear or text.uploaded.source_format in self.rules.formats.review
+
+    async def _header(self, text: ImportedText, judged: Classified, document: Mapping[str, Any] | None) -> Header:
+        """새 문서는 분류한 값, 있는 문서의 새 판은 그 문서의 지금 값(사람이 정한 부서와 등급이 그대로 감)."""
+        marks = {"classification_method": AUTO, "confidence_score": str(judged.confidence), "review_reason": judged.hold}
+        today = {"effective_from": today_kst().isoformat()}  # 적재일(경계 계약 4.4)
+        if document is None:
+            return Header(self._new_document(text, judged) | today, marks)
+        kept = await pg_previous(self.pool)(document["doc_id"])
+        return Header(today, {**kept, "security_level": document["security_level"], **marks})
+
+    async def _take(self, text: ImportedText, earlier: Earlier, header: Header, reservation: Reservation, is_new: bool) -> None:
+        """업로드와 같은 검사를 지난 것만 접수함. 확인만 하는 때는 검사까지."""
+        def written(doc_id: str) -> str:
+            return with_header(text.uploaded.text, header.values, doc_id, fallback=header.fallback)[0]
+        prefix = None if earlier.receipt else number_prefix(header.values | {"dept_owner": header.values["allowed_depts"][0]})
+        doc_id = trial_number(prefix) if prefix else earlier.receipt["doc_id"]
+        meta, warnings = self._checked(written(doc_id))
+        if not self.apply:
+            return
+        scope = {"security_level": security_level(meta), "allowed_depts": meta["allowed_depts"]}
+        await take_in(PgIntake(self.pool), self._put, Arrival(
+            doc_id, prefix, is_new, str(self.by), f"batch-{uuid.uuid4().hex}",
+            replace(reservation, source_type=meta["doc_type"], warnings=warnings, accepted_scope=scope, source_format=text.uploaded.source_format),
+            {"via": BATCH, "mode": "new" if is_new else "new_version", "reason": ""}), lambda number: text.uploaded.stored(written(number), rewritten=True))
+
+    async def _earlier(self, path: str) -> Earlier:
+        nth, receipt = 1, None
+        while row := await self.pool.fetchrow(RECEIPT_SQL, receipt_number(path, nth)):
+            nth, receipt = nth + 1, row
+        if await self.pool.fetchval(RESERVED_SQL, receipt_number(path, nth)):
+            raise Skip("앞에서 끊긴 접수를 대조가 확정하는 중입니다. 15분 뒤에 다시 돌립니다")
+        return Earlier(receipt_number(path, nth), receipt)
+
+    async def _document(self, receipt: Mapping[str, Any], text: ImportedText) -> Mapping[str, Any] | None:
+        """새 판을 받을 문서. 앞의 접수가 문서가 되지 못했으면 None(같은 번호로 다시 넣음)."""
+        state = await self.pool.fetchrow(STATE_SQL, receipt["doc_id"], BATCH)
+        if state["is_busy"]:
+            raise Skip("앞에서 넣은 것을 처리하는 중")
+        exists = state["security_level"] is not None
+        code = receipt["result_code"] or ""
+        if (exists or code.startswith("DATA:")) and await self._is_same(receipt, text):
+            raise Skip(f"바뀌지 않음{f'({code})' if not exists else ''}")
+        if not exists:
+            return None
+        if state["is_touched"]:
+            raise Skip("사람이 새 판을 올린 문서")
+        if state["is_waiting"]:
+            raise Skip("앞의 판이 검수를 기다림")
+        if not state["is_published"]:
+            raise Skip("반려됐거나 내려간 문서")
+        return {"doc_id": receipt["doc_id"], "security_level": state["security_level"]}
+
+    async def _is_same(self, receipt: Mapping[str, Any], text: ImportedText) -> bool:
+        try:
+            async with asyncio.timeout(self.timeout_s):
+                stored = await asyncio.to_thread(self.store.read_version, VersionRef(receipt["object_uri"], receipt["object_version_id"]), receipt["file_hash"])
+        except StorageNotFoundError:
+            return False
+        return text.is_in(stored)
+
+    def _new_document(self, text: ImportedText, judged: Classified) -> dict[str, Any]:
+        """보류한 문서는 보류 부서에만 열리고, 머리말의 소관에는 추천을 남김(관리 상세의 `recommended_dept_owner`)."""
+        hold = self.rules.policy.hold_dept
+        guess = judged.dept if judged.dept in self.rules.company.active else hold
+        return {"title": text.title, "doc_type": judged.doc_type, "source_tier": "1", "knowledge_pack": self.rules.pack, "dept_owner": guess,
+                "allowed_depts": [guess if judged.hold is None else hold], "security_level": judged.security_level}
+
+    def _checked(self, text: str) -> tuple[dict[str, Any], list[str]]:
+        """업로드와 같은 머리말 검사."""
+        meta = read_source(text).meta
+        errors, warnings = validate_source(meta, departments=self.rules.departments)
+        blocked, warned = header_pii(meta, self.rules.block_types)
+        if errors or blocked:
+            raise CannotImport(" ".join((*errors, *blocked)))
+        return meta, normalize_warning_codes([*warnings, *warned])
+
+    async def _put(self, doc_id: str, data: bytes, reservation) -> VersionRef:
+        async with asyncio.timeout(self.timeout_s):
+            return await asyncio.to_thread(self.store.put_version, doc_id, reservation, data, reservation.sha256)
+
+
+async def import_folder(importer: Importer, root: Path) -> list[Line]:
+    files, unread = await asyncio.to_thread(find_files, root)
+    twice = same_name_twice(files)
+    lines = [Line(path, REFUSED, "폴더를 읽지 못했습니다") for path in unread]
+    for source in files:
+        lines.append(Line(source.path, REFUSED, "같은 이름의 파일이 둘입니다") if source.path in twice else await importer.line(source))
+    return lines
+
+
+def shown_lines(lines: Sequence[Line], apply: bool) -> str:
+    counts = Counter(line.outcome for line in lines)
+    total = ", ".join(f"{name} {counts[name]}개" for name in (HELD, WAITS, PUBLISHED, SKIPPED, REFUSED))
+    head = f"{total}. 보류와 검수 대기는 사람이 하나씩 승인해야 열립니다"
+    return "\n".join([head, "경로 | 결과 | 종류 | 부서 | 신뢰도 | 까닭", *map(str, lines), "" if apply else "확인만 했습니다. 넣으려면 --apply 를 더합니다"]).strip()
+
+
+async def main(argv: list[str] | None = None) -> int:
+    parser = ArgumentParser(description="예전 공유 폴더의 문서를 옮김")
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--by", type=account_number, required=True, metavar="<계정 번호>", help="올린 사람으로 남을 활성 계정의 user_id")
+    parser.add_argument("--apply", action="store_true", help="실제로 넣음")
+    args = parser.parse_args(argv)
+    logs.setup("rag_pipeline_batch_import")
+    if not args.folder.is_dir():
+        print("폴더가 아닙니다", file=sys.stderr)
+        return 2
+    try:
+        cfg = Config.from_env()
+        async with asyncpg.create_pool(cfg.database_url, min_size=1, max_size=3, server_settings=LOCK_SESSION) as pool:
+            with closing(build_original_store(cfg)) as store:
+                lines = await _import(pool, store, cfg, args)
+    except (RuntimeError, StorageError, ValueError, TimeoutError) as exc:
+        print(f"옮기지 못함: {exc}", file=sys.stderr)
+        return 1
+    print(shown_lines(lines, args.apply))
+    return 1 if any(line.outcome == REFUSED for line in lines) else 0
+
+
+async def _import(pool, store: OriginalStore, cfg: Config, args) -> list[Line]:
+    async with pool.acquire() as conn, advisory_lock(conn, RECONCILE_LOCK, "batch-import") as held:
+        if not held:
+            raise RuntimeError("다른 이관이 도는 중입니다")
+        if not await conn.fetchval(TAKES_BATCH_SQL):
+            raise RuntimeError("이관한 문서를 DB 가 받지 않습니다. 증분 20261231_06 을 먼저 넣습니다")
+        if not await is_usable(conn, args.by):
+            raise RuntimeError("--by 는 활성 계정이고 이용 종료일이 지나지 않아야 합니다")
+        await check_store(store, timeout_s=cfg.s3_io_timeout_s)
+        rules = await load_rules(conn)
+        run = f"batch-{uuid.uuid4().hex}"
+        log.info("이관을 시작함", extra={"event": "batch_import.started", "trace_id": run})
+        lines = await import_folder(Importer(pool, store, rules, args.by, args.apply, cfg.s3_io_timeout_s), args.folder)
+        log.info("이관을 마침: %s", dict(Counter(line.outcome for line in lines)), extra={"event": "batch_import.ended", "trace_id": run})
+        return lines
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

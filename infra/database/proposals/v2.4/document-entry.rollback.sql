@@ -16,6 +16,7 @@ ALTER TABLE public.system_setting
     DROP CONSTRAINT IF EXISTS chk_system_setting_original_reconcile,
     DROP CONSTRAINT IF EXISTS chk_system_setting_auto_classify,
     DROP CONSTRAINT IF EXISTS chk_system_setting_builder_limits;
+REVOKE SELECT (default_name) ON public.department FROM rag_pipeline;
 DROP FUNCTION IF EXISTS public.fn_check_setting_original_reconcile(JSONB);
 DROP FUNCTION IF EXISTS public.fn_check_setting_auto_classify(JSONB);
 DROP FUNCTION IF EXISTS public.fn_check_setting_builder_limits(JSONB);

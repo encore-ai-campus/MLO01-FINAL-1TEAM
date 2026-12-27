@@ -14,7 +14,7 @@ import pytest
 from fakes import real_tokenizer_path
 from prometheus_client.parser import text_string_to_metric_families
 from storage_fakes import MemoryArchiveStore, MemoryOriginalStore
-from test_pipeline_worker import CountingEmbedder, _own_rows, doc, make, run_all, tok, upload  # noqa: F401
+from test_pipeline_worker import REPLACES_WAITING, CountingEmbedder, _own_rows, doc, imported, make, run_all, tok, upload  # noqa: F401
 
 from rag_pipeline import chunk_history, document_archive, reconcile, worker, worker_metrics
 from rag_pipeline.config import DEFAULT_DB_POOL_MAX_SIZE
@@ -245,20 +245,14 @@ def test_a_version_waiting_for_review_is_one_task_until_it_is_decided(with_pool,
     """문서를 검수로 넘기면 할 일이 하나 열림(경계 계약 4.16). 문서 수와 할 일 수가 같은 것을 가리킴."""
     async def go(pool):
         store = MemoryOriginalStore()
-        w = make(pool, store, tok)
-
-        async def classify(job, source):
-            return {"doc_id": "IT-FIN-881", "title": "검수 제안", "doc_type": "official_policy", "source_tier": 1, "knowledge_pack": "it_service",
-                    "dept_owner": "FIN", "allowed_depts": ["FIN"], "security_level": "B", "review_reason": "sensitive_dept",
-                    "confidence_score": 0.2, "effective_from": "2020-01-01"}
-        w.hooks["classify"] = classify
+        w = make(pool, store, tok, upload_review_policy=REPLACES_WAITING)
 
         async def waiting() -> tuple[int, int]:
             now = await worker_metrics.read_counts(pool, stale_minutes=10, period_s=300.0)
             return now["review_tasks"]["doc_classify"], now["pending_review"]
         tasks, documents = await waiting()
         for text in ("첫 제안", "고친 제안"):  # 새 판이 앞의 검수 대기 판을 대신하면 할 일도 바뀔 뿐 늘지 않음
-            await upload(pool, store, f"## 제1조\n{text}\n", "IT-FIN-881")
+            await upload(pool, store, imported("IT-FIN-881", f"## 제1조\n{text}\n"), "IT-FIN-881", is_batch=True)
             await run_all(pool, w)
             assert await waiting() == (tasks + 1, documents + 1)
         async with pool.acquire() as conn, conn.transaction():
