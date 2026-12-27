@@ -16,6 +16,8 @@ FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "ch
 LINK_KEYS = ("step_prev", "step_next", "required_form_id")
 REFUSED_KEYS = (*LINK_KEYS, "glossary_terms")  # 화면 입력으로 받지 않는 칸. 값을 보내면 거부하고, 연결 칸의 빈 값은 "연결을 비움"
 HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "source_url", "glossary_terms")  # 개인정보를 검사하는 머리말 글 값(15차 1절 2번)
+# 회사가 정한 종류 말고도 머리말에서 늘 막는 것: 특정 사람의 급여(2026-12-27 사용자: 어느 문서에도 남으면 안 됨). 머리말은 해시에 들어가 가릴 수 없음
+HEADER_BLOCKS = frozenset({"salary"})
 # 개정에서 화면이 보내지 않으면 잇는 값(`kept_values`). 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음
 _ACCESS_KEYS = ("dept_owner", "allowed_depts")  # 늘 문서의 지금 값
 _DOCUMENT_KEYS = ("title", "doc_type", "source_tier", "knowledge_pack")  # 게시된 적이 있으면 문서의 지금 값
@@ -85,7 +87,7 @@ def trial_number(prefix: str) -> str:
 
 
 def header_pii(meta: dict[str, Any], kinds) -> tuple[list[str], list[str]]:
-    """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`. `kinds` 는 막을 종류(설정)."""
+    """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`. `kinds` 는 막을 종류(`HEADER_BLOCKS` 를 더한 설정)."""
     block, warn = [], []
     for key in HEADER_TEXT_KEYS:
         value = meta.get(key)
