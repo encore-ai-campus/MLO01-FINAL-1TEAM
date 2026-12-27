@@ -42,7 +42,7 @@ class NewVersion:
     uploaded_by: uuid.UUID | None = None
     pii_masked_count: int = 0
     source_format: str = MARKDOWN
-    convert_warnings: tuple[str, ...] = ()  # 바꾸며 달라지거나 빠진 것(코드 · 개수 · 쪽). 판이 있는 동안 남음
+    convert_warnings: tuple[str, ...] = ()  # 바꾸며 달라지거나 빠진 것과 급여로 가리거나 둔 것(코드 · 개수 · 쪽). 판이 있는 동안 남음
     source_origin: str = PIPELINE
 
 

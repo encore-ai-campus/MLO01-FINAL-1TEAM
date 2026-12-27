@@ -34,7 +34,7 @@ from rag_pipeline.config import (
     DEFAULT_WORKER_POLL_S,
     DEFAULT_WORKER_RETRY_DELAYS_S,
 )
-from rag_pipeline.convert_step import ConvertTurn, convert_original, with_pii_left
+from rag_pipeline.convert_step import ConvertTurn, convert_original, version_warnings
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
 from rag_pipeline.document_state import State, finished_versions, latest_version, read_state, reusable_embeddings
@@ -126,7 +126,7 @@ class Claimed:
     from_builder: bool = False  # 사규 빌더의 발행
     source_format: str = MARKDOWN  # 접수 기록이 없는 작업(되돌리기 등)은 바꿀 것이 없음
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
-    convert_warnings: tuple[str, ...] = ()  # 바꾼 뒤에 채움. 판에 남김
+    convert_warnings: tuple[str, ...] = ()  # 바꾸고 가린 뒤에 채움. 판에 남김
     accepted_at: datetime | None = None  # 접수 확정(`202`) 시각
     outcome: str | None = None  # 끝냈으면 그 결과(지표). 다시 시도로 돌리면 비움
     published: bool = False
@@ -355,7 +355,7 @@ class Worker:
                 )
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            job.convert_warnings = with_pii_left(converted, p.body)
+            job.convert_warnings = version_warnings(converted, p.body, p.pii_counts.get("salary", 0))
             await self._embed(conn, p.compute, vectors)
             if hook := self.hooks.get("before_publish"):
                 await hook(conn, job, p)
