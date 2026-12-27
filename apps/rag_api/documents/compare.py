@@ -1,10 +1,24 @@
-"""두 글의 줄 비교. 관리자의 검수 변경점과 지난 판 비교표가 같이 씀."""
+"""두 글의 줄 비교(관리자의 검수 변경점이 같이 씀)와 지난 판 비교표(documents_view.md, 시나리오 v2.0 129 · 339줄)."""
+import asyncio
 import re
 from difflib import SequenceMatcher
 from itertools import groupby
 from os.path import commonprefix
 
-from rag_api.contracts.documents import DiffHunk
+from rag_api.contracts.common import ApiError
+from rag_api.contracts.documents import ComparedVersion, DiffHunk, DocumentComparison
+from rag_api.documents.service import Opened, Visit, badge_of, find_version, not_found, shown_level, version_item
+from rag_shared.sql import render
+from rag_shared.version_header import body_of
+
+# 두 판의 본문을 한 시점에. 판 목록을 읽은 뒤 현행이 바뀌었으면 행이 없음(문서 문을 다시 걸고, 열 수 있다고 본 두 판 그대로만)
+BODIES_SQL = """
+SELECT lv.raw_markdown AS base, v.raw_markdown AS target
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+                 JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.version_id = {base_id} AND lv.version_status = 'archived'
+WHERE {where} AND d.doc_id = {doc_id} AND v.version_id = {target_id}
+"""
+COMPARE_MAX_LINES = 10_000  # 기술 값: 같은 줄이 조금씩 되풀이되는 글은 이보다 길면 비교에 수십 초가 걸림
 
 # 한 줄과 바로 뒤의 빈 줄들을 한 단위로: 빈 줄을 따로 견주면 문서의 절반이 같은 줄이라 전면 개정된 5,000줄에 몇 분이 걸림
 _UNITS = re.compile(r"[^\n]*\n(?:[^\S\n]*\n)*|[^\n]+")
@@ -32,3 +46,29 @@ def diff_markdown(base_body: str | None, target_body: str) -> list[DiffHunk]:
         parts += [("equal", old)] if tag == "equal" else _changed(old, new)
     grouped = groupby((part for part in parts if part[1]), key=lambda part: part[0])
     return [DiffHunk(op=op, text="".join(text for _, text in same)) for op, same in grouped]
+
+
+async def compare(visit: Visit, doc_id: str, doc_version: str) -> DocumentComparison:
+    """지난 판과 지금 현행 판. 여는 권한 · 막힌 답 · 거부 감사는 원문 보기와 같음(`find_version`)."""
+    found = await find_version(visit, doc_id, doc_version)
+    old, current = found.wanted, next(row for row in found.openable if row["is_current"])
+    if old["is_current"]:
+        raise ApiError(422, "VALIDATION_FAILED", "doc_version: 지금 현행인 판입니다. 견줄 지난 판을 고르세요.")
+    sql, args = render(BODIES_SQL, where=found.where, doc_id=doc_id, base_id=old["version_id"], target_id=current["version_id"])
+    row = await visit.pool.fetchrow(sql, *args)
+    if row is None:
+        raise not_found()
+    base, target = body_of(row["base"]), body_of(row["target"])
+    if max(base.count("\n"), target.count("\n")) >= COMPARE_MAX_LINES:
+        raise ApiError(422, "VALIDATION_FAILED", f"doc_version: {COMPARE_MAX_LINES:,}줄이 넘는 글은 비교표를 만들지 않습니다. 두 판을 따로 열어 보세요.")
+    hunks = await asyncio.to_thread(diff_markdown, base, target)
+
+    # 한 번 본 일이라 한 줄. 등급은 둘 가운데 엄한 쪽
+    opened = Opened(doc_id, old["dept_owner"], old["version_id"], old["doc_version"], min(shown_level(old), shown_level(current)), "compare")
+    visit.audit("doc_view", opened.detail(visit.who.ctx, visit.trace_id, compared_with=current["doc_version"]))
+    return DocumentComparison(doc_id=doc_id, title=current["title"], base=_compared(old, visit), target=_compared(current, visit),
+                              hunks=hunks, trace_id=visit.trace_id)
+
+
+def _compared(row, visit: Visit) -> ComparedVersion:
+    return ComparedVersion(**version_item(row).model_dump(), version_badge=badge_of(row, visit))

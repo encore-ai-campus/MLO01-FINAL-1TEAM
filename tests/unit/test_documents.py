@@ -504,7 +504,7 @@ def test_department_label_of_active_pack_wins_in_403():
 
 async def _deny_with(departments):
     with pytest.raises(ApiError) as e:
-        await service._deny(Pool(denied=denied()), default_reader(FIN), dataclasses.replace(DISPLAY, departments=departments), "HR-1", None, "doc-test", None, TODAY)
+        await service._deny(service.Visit(Pool(denied=denied()), default_reader(FIN), dataclasses.replace(DISPLAY, departments=departments), "doc-test", None, TODAY), "HR-1", None)
     await later.drain()
     return e.value
 

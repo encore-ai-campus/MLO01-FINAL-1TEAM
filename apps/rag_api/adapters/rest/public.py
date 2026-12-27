@@ -1,4 +1,4 @@
-"""사용자 공개·임직원 REST 서브 라우터(`/api/v1/*`, 7라우트 / OpenAPI 6경로)."""
+"""사용자 공개·임직원 REST 서브 라우터(`/api/v1/*`, 8라우트 / OpenAPI 7경로)."""
 from typing import Annotated, Any, get_args
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -19,12 +19,13 @@ from rag_api.adapters.rest.deps import (
 from rag_api.adapters.search import run_search
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, PgText, trace_id
-from rag_api.contracts.documents import AclDenied, DocumentResponse
+from rag_api.contracts.documents import AclDenied, DocumentComparison, DocumentResponse
 from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest, FeedbackValidationError
 from rag_api.contracts.ojt import OjtQuestionsResponse
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import service as documents
+from rag_api.documents.compare import COMPARE_MAX_LINES, compare
 from rag_api.feedback import service as feedback
 from rag_api.settings import ojt
 from rag_api.settings.display import request_display
@@ -32,6 +33,7 @@ from rag_api.settings.snapshot import request_departments
 from rag_shared import rate_limits
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
+from rag_shared.current_version import today_kst
 from rag_shared.errors import ACCOUNT_403, CLOSED_403, AccountClosed, error_responses
 from rag_shared.policy.features import FEATURES
 from rag_shared.policy.permission import Action, granted, permitted
@@ -159,3 +161,23 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: D
     await rate_limits.enforce(request, ctx, "document", tid)
     return await documents.view(s.engine, s.pool, request_display(request), doc_id, doc_version, chunk_id,
                                 request_reader(request, ctx), tid, ip=client_ip(request))
+
+
+@router.get("/documents/{doc_id}/compare", summary="지난 판과 현행 판 비교",
+            responses={
+                200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                **error_responses({
+                    401: "UNAUTHENTICATED: 세션이 틀리거나 만료됨(비로그인도 됨)",
+                    403: ("ACL_DENIED: 승인된 계정이 볼 수 없는 문서이고, 그 문서가 존재 공개 문서임 · " + CLOSED_403, AclDenied | AccountClosed),
+                    404: "NOT_FOUND: 원문 보기에서 열 수 없는 문서·판, 반려되었거나 검수를 기다리는 판",
+                    422: f"VALIDATION_FAILED: doc_version 이 없거나 지금 현행인 판임, 두 판 가운데 하나가 {COMPARE_MAX_LINES:,}줄을 넘음",
+                    429: None, 500: None, 503: None}),
+            })
+async def compare_document(request: Request, response: Response, ctx: Ctx, doc_id: DocIdPath,
+                           doc_version: Annotated[PgText, Query(min_length=1, max_length=DOC_VERSION_MAX)]) -> DocumentComparison:
+    """고른 지난 판이 지금 현행 판과 달라진 줄. 원문 보기로 열 수 있는 판만 견줍니다."""
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    tid = trace_id(request)
+    await rate_limits.enforce(request, ctx, "document", tid)
+    visit = documents.Visit(request.app.state.pool, request_reader(request, ctx), request_display(request), tid, client_ip(request), today_kst())
+    return await compare(visit, doc_id, doc_version)

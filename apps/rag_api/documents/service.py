@@ -4,9 +4,10 @@
 이전 버전은 그 버전 머리말의 `allowed_depts` 도 통과해야 엽니다(5차 회신 2번). 판의 등급이 A 면 ADMIN 도(계약 4.14). 문서 문 SQL 에는 모두 `{where}` 가 있습니다.
 """
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
-from typing import NoReturn
+from typing import Any, Literal, NoReturn
 from uuid import UUID
 
 from rag_api.audit import service as audit
@@ -21,6 +22,7 @@ from rag_shared.current_version import today_kst
 from rag_shared.policy.document_view import Reader, can_open_version, other_dept, read_level, version_level
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.review_cycle import review_overdue
+from rag_shared.sql import Sql
 from rag_shared.version_header import HEAD_CHARS, body_of, header_or_empty
 
 # 현행 문서의 판 목록(검수 대기본 제외). `{where}` 는 acl_predicate(문서 문: 현행 + 활성 팩 + 열람 집합)
@@ -126,29 +128,84 @@ def denial_detail(ctx: AuthContext, doc_id: str, via: str, reason: str, trace_id
     return detail
 
 
-def _audit_denial(pool, ctx: AuthContext, doc_id: str, doc_version: str | None, reason: str, trace_id: str,
-                  ip: str | None) -> None:
-    via = "direct_view" if doc_version is None else "archive_view"
-    audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, via, reason, trace_id, doc_version), ip)
+@dataclass(frozen=True)
+class Visit:
+    """문서의 글을 열려는 요청 하나."""
+    pool: Any
+    who: Reader
+    settings: DisplaySettings
+    trace_id: str
+    ip: str | None
+    today: date  # 현행 판 조건 · 배지가 같은 "오늘"을 씀(요청마다 한 번)
+
+    def audit(self, action: str, detail: dict) -> None:
+        audit_later(self.pool, self.trace_id, self.who.ctx.user_id, detail, self.ip, action)
+
+    def denied(self, doc_id: str, doc_version: str | None, reason: str) -> None:
+        via = "direct_view" if doc_version is None else "archive_view"
+        self.audit("acl_denied", denial_detail(self.who.ctx, doc_id, via, reason, self.trace_id, doc_version))
 
 
-async def _deny(pool, who: Reader, settings: DisplaySettings, doc_id: str, doc_version: str | None, trace_id: str,
-                ip: str | None, today: date) -> NoReturn:
+@dataclass(frozen=True)
+class Found:
+    """열 수 있는 판. `where` 는 본문을 읽을 때 다시 거는 문서 문."""
+    where: Sql
+    openable: list[Mapping[str, Any]]
+    wanted: Mapping[str, Any]
+
+
+async def _deny(visit: Visit, doc_id: str, doc_version: str | None) -> NoReturn:
     """문서 문에서 걸림(설계 §2.3). 있는데 볼 수 없는 문서면 감사 ACL_DENIED 한 줄, 존재 공개 ∧ ACTIVE 계정이면 403, 아니면 404.
     없는 문서·현행이 아닌 문서·활성 팩 밖 문서는 감사 없이 404(거짓 기록 금지). 어느 경우든 같은 404 본문."""
-    ctx = who.ctx
-    sql, args = render(DENIED_SQL, denied=denied_predicate(who, active_packs(ctx, True), today), doc_id=doc_id, doc_version=doc_version)
-    row = await pool.fetchrow(sql, *args)
+    ctx, settings = visit.who.ctx, visit.settings
+    sql, args = render(DENIED_SQL, denied=denied_predicate(visit.who, active_packs(ctx, True), visit.today), doc_id=doc_id, doc_version=doc_version)
+    row = await visit.pool.fetchrow(sql, *args)
     if row is None:
         raise not_found()
     archived = row["asked_version"] is not None and not row["asked_current"]
-    _audit_denial(pool, ctx, doc_id, row["asked_version"] if archived else None,
-                  denial_reason(row["security_level"]), trace_id, ip)
+    visit.denied(doc_id, row["asked_version"] if archived else None, denial_reason(row["security_level"]))
     if ctx.principal_type == "user" and ctx.status == "ACTIVE" and row["is_discoverable"]:
         name = settings.departments.get(row["dept_owner"], row["dept_name"])
         raise ApiError(403, "ACL_DENIED", "열람 권한이 없는 문서입니다.",
                        {"dept_owner": row["dept_owner"], "dept_name": name, "text": settings.texts.cooperation_request.format(dept_name=name, dept_owner=row["dept_owner"])})
     raise not_found()
+
+
+async def find_version(visit: Visit, doc_id: str, doc_version: str | None) -> Found:
+    """요청한 판(없으면 현행)을 찾음. 문서의 지금 값과 그 판의 머리말을 둘 다 지나야 하고, 막힌 답과 감사도 여기서 정함."""
+    where = acl_predicate(visit.who, active_packs(visit.who.ctx, True), visit.today, gate=Gate.READ)  # 벤치마크 팩 문서도 원문은 엶(계획 2절)
+    sql, args = render(VERSIONS_SQL, where=where, doc_id=doc_id, head=HEAD_CHARS)
+    rows = await visit.pool.fetch(sql, *args)
+    if not rows:
+        await _deny(visit, doc_id, doc_version)
+
+    openable = [r for r in rows if can_open_version(visit.who.view, r)]
+    wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
+    if wanted is None:
+        raise not_found()
+    if wanted not in openable:  # 있는 판인데 머리말이 막음(머리말이 없거나 읽을 수 없으면 모든 문서를 보는 사람만 엶)
+        meta = header_or_empty(wanted["head"])
+        reason = "header_unreadable" if not meta else denial_reason(version_level(meta, wanted["security_level"]))
+        visit.denied(doc_id, wanted["doc_version"], reason)
+        raise not_found()
+    return Found(where, openable, wanted)
+
+
+def badge_of(row: Mapping[str, Any], visit: Visit) -> Literal["scheduled", "previous", "unverified"] | None:
+    if not row["is_current"]:
+        return "previous"  # 이전 판은 배지가 이것 하나
+    stale = review_overdue({**row, "created_at": row["current_created_at"]}, visit.settings.review_cycle, visit.today)
+    return version_badge(row["effective_from"], visit.today, stale=stale)
+
+
+def shown_level(row: Mapping[str, Any]) -> str:
+    """그 판의 글을 보여 준 기록의 등급."""
+    return row["security_level"] if row["is_current"] else read_level(header_or_empty(row["head"]), row["security_level"])
+
+
+def version_item(row: Mapping[str, Any]) -> VersionItem:
+    return VersionItem(version_id=row["version_id"], doc_version=row["doc_version"], effective_from=row["effective_from"],
+                       effective_to=row["effective_to"], is_current=row["is_current"])
 
 
 async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id: str, doc_version: str | None,
@@ -162,24 +219,11 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id:
             raise ApiError(422, "VALIDATION_FAILED", "chunk_id: doc_version 과 다른 버전의 청크입니다.")
         doc_version = chunk_tag
 
-    today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
-    where = acl_predicate(who, active_packs(who.ctx, True), today, gate=Gate.READ)  # 벤치마크 팩 문서도 원문은 엶(계획 2절)
-    sql, args = render(VERSIONS_SQL, where=where, doc_id=doc_id, head=HEAD_CHARS)
-    rows = await pool.fetch(sql, *args)
-    if not rows:
-        await _deny(pool, who, settings, doc_id, doc_version, trace_id, ip, today)
+    visit = Visit(pool, who, settings, trace_id, ip, today or today_kst())
+    found = await find_version(visit, doc_id, doc_version)
+    wanted = found.wanted
 
-    openable = [r for r in rows if can_open_version(who.view, r)]
-    wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
-    if wanted is None:
-        raise not_found()
-    if wanted not in openable:  # 있는 판인데 머리말이 막음(머리말이 없거나 읽을 수 없으면 모든 문서를 보는 사람만 엶)
-        meta = header_or_empty(wanted["head"])
-        reason = "header_unreadable" if not meta else denial_reason(version_level(meta, wanted["security_level"]))
-        _audit_denial(pool, who.ctx, doc_id, wanted["doc_version"], reason, trace_id, ip)
-        raise not_found()
-
-    sql, args = render(BODY_SQL, where=where, doc_id=doc_id, version_id=wanted["version_id"], chunk_id=chunk_id)
+    sql, args = render(BODY_SQL, where=found.where, doc_id=doc_id, version_id=wanted["version_id"], chunk_id=chunk_id)
     body_row = await pool.fetchrow(sql, *args)
     if body_row is None:  # 판 목록을 읽은 뒤 바뀜
         raise not_found()
@@ -187,19 +231,14 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id:
     body = body_of(body_row["raw_markdown"])
     location = None
     if chunk_id:
-        found = body_row["chunk_id"] is not None
-        location = Location(chunk_id=chunk_id, found=found, section_path=body_row["section_path"],
-                            text=locate(body, body_row["content"]) if found else None)
+        kept = body_row["chunk_id"] is not None
+        location = Location(chunk_id=chunk_id, found=kept, section_path=body_row["section_path"],
+                            text=locate(body, body_row["content"]) if kept else None)
 
     is_current = wanted["is_current"]
-    badge = "previous"  # 이전 판은 배지가 이것 하나
-    if is_current:
-        stale = review_overdue({**wanted, "created_at": wanted["current_created_at"]}, settings.review_cycle, today)
-        badge = version_badge(wanted["effective_from"], today, stale=stale)
-
     workflow = None
     if is_current:  # 흐름도는 문서의 현행 그래프라 현행 판을 볼 때만
-        graph = await engine.procedure_graph([doc_id], who, today=today, gate=Gate.READ, hops=settings.tuning.graph.hops)
+        graph = await engine.procedure_graph([doc_id], who, today=visit.today, gate=Gate.READ, hops=settings.tuning.graph.hops)
         workflow = Workflow.model_validate(graph[0].meta) if graph else None
 
     owner: str = wanted["dept_owner"]
@@ -207,12 +246,10 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id:
         doc_id=doc_id, title=wanted["title"], doc_type=wanted["doc_type"], source_tier=wanted["source_tier"],
         dept_owner=owner, dept_name=settings.departments.get(owner, owner),
         version_id=wanted["version_id"], doc_version=wanted["doc_version"], effective_from=wanted["effective_from"],
-        effective_to=wanted["effective_to"], is_current=is_current, version_badge=badge,
+        effective_to=wanted["effective_to"], is_current=is_current, version_badge=badge_of(wanted, visit),
         body=body, location=location,
-        versions=[VersionItem(version_id=r["version_id"], doc_version=r["doc_version"], effective_from=r["effective_from"],
-                              effective_to=r["effective_to"], is_current=r["is_current"]) for r in openable],
+        versions=[version_item(r) for r in found.openable],
         workflow=workflow, trace_id=trace_id)
-    level = wanted["security_level"] if is_current else read_level(header_or_empty(wanted["head"]), wanted["security_level"])
-    opened = Opened(doc_id, owner, response.version_id, response.doc_version, level, "current" if is_current else "archive")
-    audit_later(pool, trace_id, who.ctx.user_id, opened.detail(who.ctx, trace_id), ip, action="doc_view")
+    opened = Opened(doc_id, owner, response.version_id, response.doc_version, shown_level(wanted), "current" if is_current else "archive")
+    visit.audit("doc_view", opened.detail(who.ctx, trace_id))
     return response

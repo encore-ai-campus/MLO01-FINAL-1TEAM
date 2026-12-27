@@ -42,6 +42,7 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("PATCH", "/admin/v1/ontology/concepts/{concept_id}"),
         ("POST", "/admin/v1/ontology/concepts/{concept_id}/revoke"),
         ("GET", "/api/v1/documents/{doc_id}"),
+        ("GET", "/api/v1/documents/{doc_id}/compare"),  # 1.0 밖(지난 판 비교표)
         ("GET", "/admin/v1/audit-logs"),
         ("GET", "/admin/v1/audit-logs/export"),
         ("GET", "/admin/v1/settings/policies"),  # 1.0 밖(정책 설정화 계획 0.3)

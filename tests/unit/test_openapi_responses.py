@@ -40,6 +40,7 @@ CODES = {
     ("POST", "/api/v1/feedback"): {201: [], 400: ["VALIDATION_FAILED"], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED"],
                                  413: [], 422: ["VALIDATION_FAILED"], **COMMON},
     ("GET", "/api/v1/documents/{doc_id}"): {200: [], 403: ["ACL_DENIED"], 404: ["NOT_FOUND"], 422: ["VALIDATION_FAILED"], **COMMON},
+    ("GET", "/api/v1/documents/{doc_id}/compare"): {200: [], 403: ["ACL_DENIED"], 404: ["NOT_FOUND"], 422: ["VALIDATION_FAILED"], **COMMON},
     ("GET", "/admin/v1/feedback"): {200: [], 401: ["UNAUTHENTICATED"],
                                     403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ROLE_REQUIRED"],
                                     422: ["VALIDATION_FAILED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},

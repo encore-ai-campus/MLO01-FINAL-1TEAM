@@ -71,6 +71,20 @@ class DiffHunk(BaseModel):
     text: str
 
 
+class ComparedVersion(VersionItem):
+    version_badge: Literal["scheduled", "previous", "unverified"] | None
+
+
+class DocumentComparison(BaseModel):
+    """지난 판(`base`)이 지금 현행 판(`target`)과 달라진 줄."""
+    doc_id: str
+    title: str
+    base: ComparedVersion
+    target: ComparedVersion
+    hunks: list[DiffHunk]
+    trace_id: str
+
+
 class AclDeniedDetail(ErrorDetail):
     """원문 403 ACL_DENIED 의 `error`: 공통 필드 + 소관 부서 · 협조전 문구(documents_view.md 4절, 약속서 00 4.2)."""
     dept_owner: str
