@@ -2,8 +2,8 @@
 -- Before this: save close_removed = false in original_reconcile, wait until no pipeline_job row has job_type delete and no reserved or
 -- pending job came by builder or batch_import, then put the earlier images back in the order API, intake application, workers.
 -- Documents that were taken down stay down; an administrator brings them back. The setting rows, receipts and audit rows stay: an older
--- application does not read those keys. The wider check on document_version.convert_warnings stays too: versions already hold the two pay
--- warnings, and an older application never writes them and passes over them. Run in one transaction as the migration role. Safe to run twice.
+-- application does not read those keys. The wider check on document_version.convert_warnings stays too: versions already hold the pay
+-- and import warnings, and an older application never writes them and passes over them. Run in one transaction as the migration role. Safe to run twice.
 
 DO $document_entry_undo$
 BEGIN

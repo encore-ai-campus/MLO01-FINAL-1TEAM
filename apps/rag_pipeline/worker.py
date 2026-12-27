@@ -36,6 +36,7 @@ from rag_pipeline.config import (
     DEFAULT_WORKER_RETRY_DELAYS_S,
 )
 from rag_pipeline import conflict_check
+from rag_pipeline.convert.errors import IMPORT_NOTICES
 from rag_pipeline.convert_step import ConvertTurn, convert_original, version_warnings
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
@@ -108,7 +109,7 @@ FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 
 JOB_SQL = """
 SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by, i.created_at AS accepted_at,
-       coalesce(i.requires_review, FALSE) AS requires_review, i.source_format, i.source_type, i.via,
+       coalesce(i.requires_review, FALSE) AS requires_review, i.source_format, i.source_type, i.via, i.warnings,
        j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
@@ -135,6 +136,7 @@ class Claimed:
     requires_review: bool = False
     from_builder: bool = False  # 사규 빌더의 발행
     from_batch: bool = False  # 이관 명령
+    import_notices: tuple[str, ...] = ()  # 이관 명령이 접수에 적은, 검수하는 사람이 볼 까닭
     source_format: str = MARKDOWN  # 접수 기록이 없는 작업(되돌리기 등)은 바꿀 것이 없음
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
     convert_warnings: tuple[str, ...] = ()  # 바꾸고 가린 뒤에 채움. 판에 남김
@@ -258,7 +260,8 @@ class Worker:
                                        r["object_version_id"], r["file_hash"], r["uploaded_by"],
                                        job_type=r["job_type"], doc_id=r["doc_id"], target_version_id=r["target_version_id"],
                                        restore_payload=r["restore_payload"],
-                                       requires_review=bool(r["requires_review"]), from_builder=r["source_type"] == BUILDER, from_batch=r["via"] == BATCH, source_format=r["source_format"] or MARKDOWN,
+                                       requires_review=bool(r["requires_review"]), from_builder=r["source_type"] == BUILDER, from_batch=r["via"] == BATCH,
+                                       import_notices=tuple(code for code in r["warnings"] or () if code in IMPORT_NOTICES), source_format=r["source_format"] or MARKDOWN,
                                        accepted_at=r["accepted_at"],
                                        accepted_scope=None if r["accepted_security_level"] is None else {
                                            "security_level": r["accepted_security_level"],
@@ -370,7 +373,7 @@ class Worker:
             if kind == "skip":
                 return "skipped", "SKIP:UNCHANGED", None
             if p.body is not None:
-                job.convert_warnings = version_warnings(converted, p.meta["title"], p.body, p.pii_counts.get("salary", 0))
+                job.convert_warnings = version_warnings(converted, p.meta["title"], p.body, p.pii_counts.get("salary", 0)) + job.import_notices
                 job.requires_review |= tells_of_pay(job.convert_warnings)  # 올린 사람이 누구든 사람이 본 뒤에 게시
             if kind in ("new_doc", "version_up") and job.requires_review:
                 p = _for_review(p)
