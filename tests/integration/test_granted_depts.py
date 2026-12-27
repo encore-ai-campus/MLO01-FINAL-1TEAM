@@ -42,7 +42,7 @@ def test_grade_b_opens_on_every_path_of_reading_and_nothing_else_changes(monkeyp
                 for doc in DOCS.keys() - after.opened:
                     assert not after.told(doc), (name, doc, after.told(doc))
                 for doc in new:
-                    assert {"검색", "답변", "이전 자료", f"원문 {doc}", f"지난 판 {doc}", f"용어 {doc}", f"고른 문서 {doc}"} <= set(after.told(doc)), (name, doc)
+                    assert {"검색", "답변", "이전 자료", f"원문 {doc}", f"지난 판 {doc}", f"비교 {doc}", f"용어 {doc}", f"지난 용어 {doc}", f"고른 문서 {doc}"} <= set(after.told(doc)), (name, doc)
                     assert [path for path in after.told(doc) if path.startswith("관리")] == [path for path in before.told(doc) if path.startswith("관리")], (name, doc)
             # 인사팀을 한시로 받은 재무팀 부서 관리자가 인사팀장의 일을 하지 못함(23차 122줄)
             await lend(owner, "mgr_fin", "HR")
