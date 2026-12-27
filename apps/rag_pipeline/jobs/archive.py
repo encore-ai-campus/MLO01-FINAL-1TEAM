@@ -56,6 +56,10 @@ class Record:
     detached_at: str | None = None
 
     @property
+    def is_detached(self) -> bool:
+        return self.row_count_verified and self.detached_at is not None
+
+    @property
     def ref(self) -> VersionRef:
         return VersionRef(self.uri, self.version_id)
 

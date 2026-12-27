@@ -67,21 +67,17 @@ class Counts:
     def add(self, table: str, rows: Iterable[Mapping[str, Any]]) -> None:
         for row in rows:
             if self.start <= row["created_at"] < self.end:
-                kind, detail, person = LINES[table](row)
-                key = (f"{row['created_at'].astimezone(KST):%Y-%m}", FOLDERS[table], kind, detail)
-                self.rows[key] += 1
-                if person is not None:  # 퇴사자 폐기로 비운 것과 비로그인은 세지 않음
-                    self.people[key].add(str(person))
+                self._add(table, row)
+
+    def _add(self, table: str, row: Mapping[str, Any]) -> None:
+        kind, detail, person = LINES[table](row)
+        key = (f"{row['created_at'].astimezone(KST):%Y-%m}", FOLDERS[table], kind, detail)
+        self.rows[key] += 1
+        if person is not None:  # 퇴사자 폐기로 비운 것과 비로그인은 세지 않음
+            self.people[key].add(str(person))
 
     def lines(self) -> list[tuple]:
         return [(*key, count, len(self.people[key])) for key, count in sorted(self.rows.items())]
-
-
-@dataclass(frozen=True)
-class Sources:
-    """기간의 분기마다 읽을 곳: DB 에 붙어 있는 것과, 떼어 낸 것."""
-    attached: list[Quarter]
-    moved: list[tuple[Quarter, Record]]
 
 
 def _quarters_of(table: str, start: datetime, end: datetime) -> list[Quarter]:
@@ -92,22 +88,31 @@ def _quarters_of(table: str, start: datetime, end: datetime) -> list[Quarter]:
     return found
 
 
-async def _sources(conn, start: datetime, end: datetime) -> Sources:
-    attached, moved, missing = [], [], []
-    for table in RETENTION_TABLES:
-        if rows := await stray_rows(conn, table, end, since=start):
-            raise JobConfigError(f"그 기간의 {rows}줄이 제 분기가 아니라 {table}_default 에 있습니다. DBA 가 옮긴 뒤 다시 부릅니다")
-        here = {quarter.name for quarter in await read_quarters(conn, table)}
-        for quarter in _quarters_of(table, start, end):
-            if quarter.name in here:
-                attached.append(quarter)
-            elif (record := await saved_record(conn, quarter)) and record.row_count_verified and record.detached_at:
-                moved.append((quarter, record))
-            else:
-                missing.append(quarter.partition)
-    if missing:
+async def _find(conn, table: str, start: datetime, end: datetime) -> dict[Quarter, Record | None]:
+    """기간의 분기마다 읽을 곳: DB 에 붙어 있으면 None, 떼어 냈으면 확인 기록."""
+    if rows := await stray_rows(conn, table, end, since=start):
+        raise JobConfigError(f"그 기간의 {rows}줄이 제 분기가 아니라 {table}_default 에 있습니다. DBA 가 옮긴 뒤 다시 부릅니다")
+    here = {quarter.name for quarter in await read_quarters(conn, table)}
+    places = {quarter: None if quarter.name in here else await saved_record(conn, quarter) for quarter in _quarters_of(table, start, end)}
+    if missing := [quarter.partition for quarter, record in places.items() if quarter.name not in here and not (record and record.is_detached)]:
         raise JobConfigError(f"DB 에도 장기 보관에도 없는 분기가 있습니다: {', '.join(missing)}. 기록을 시작한 날 뒤로 --from 을 옮기거나 DBA 에게 물어 주세요")
-    return Sources(attached, moved)
+    return places
+
+
+async def _count_quarter(conn, quarter: Quarter, counts: Counts) -> None:
+    async for rows in read_batches(conn, quarter):
+        counts.add(quarter.table, rows)
+
+
+async def _count_attached(conn, counts: Counts) -> dict[Quarter, Record]:
+    """한 시점의 DB: 읽는 동안 떼어지는 분기도 이 시점의 것으로. 떼어 낸 분기를 돌려줌."""
+    async with conn.transaction(isolation="repeatable_read", readonly=True):
+        places = {}
+        for table in RETENTION_TABLES:
+            places |= await _find(conn, table, counts.start, counts.end)
+        for quarter in [quarter for quarter, record in places.items() if record is None]:
+            await _count_quarter(conn, quarter, counts)
+    return {quarter: record for quarter, record in places.items() if record}
 
 
 async def _read_moved(archive: AuditArchive, quarter: Quarter, record: Record, counts: Counts) -> None:
@@ -120,24 +125,14 @@ async def _read_moved(archive: AuditArchive, quarter: Quarter, record: Record, c
             await asyncio.to_thread(counts.add, quarter.table, rows)
 
 
-async def _count_attached(conn, counts: Counts) -> Sources:
-    """한 시점의 DB: 읽는 동안 떼어지는 분기도 이 시점의 것으로."""
-    async with conn.transaction(isolation="repeatable_read", readonly=True):
-        sources = await _sources(conn, counts.start, counts.end)
-        for quarter in sources.attached:
-            async for rows in read_batches(conn, quarter):
-                counts.add(quarter.table, rows)
-    return sources
-
-
-async def _count_moved(sources: Sources, counts: Counts) -> None:
-    if not sources.moved:
+async def _count_moved(moved: dict[Quarter, Record], counts: Counts) -> None:
+    if not moved:
         return
     if (archive := build_audit_archive(job_config())) is None:
         raise JobConfigError("떼어 낸 분기를 읽어야 하는데 AUDIT_ARCHIVE_STORE 가 없습니다")
     try:
         await check_or_config_error(archive)
-        for quarter, record in sources.moved:
+        for quarter, record in moved.items():
             await _read_moved(archive, quarter, record, counts)
     finally:
         archive.close()
@@ -154,14 +149,26 @@ def _write(out: Path, lines: list[tuple]) -> None:
         draft.unlink(missing_ok=True)
 
 
-async def audit_report(conn, tally, start: date, end: date, out: Path) -> None:
-    if not start <= end <= today_kst():
-        raise JobConfigError("--from 은 --to 보다 늦을 수 없고, --to 는 오늘까지입니다")
-    if out.exists() or not out.parent.is_dir():
-        raise JobConfigError("--out 의 폴더가 없거나 같은 이름의 파일이 이미 있습니다")
-    counts = Counts(*kst_date_range(start, end))
+@dataclass(frozen=True)
+class Asked:
+    """명령이 받은 인자(`arguments`)."""
+    start: date
+    end: date
+    out: Path
+
+    def check(self) -> None:
+        if not self.start <= self.end <= today_kst():
+            raise JobConfigError("--from 은 --to 보다 늦을 수 없고, --to 는 오늘까지입니다")
+        if self.out.exists() or not self.out.parent.is_dir():
+            raise JobConfigError("--out 의 폴더가 없거나 같은 이름의 파일이 이미 있습니다")
+
+
+async def audit_report(conn, tally, **asked) -> None:
+    report = Asked(**asked)
+    report.check()
+    counts = Counts(*kst_date_range(report.start, report.end))
     await _count_moved(await _count_attached(conn, counts), counts)
     lines = counts.lines()
-    await asyncio.to_thread(_write, out, lines)
+    await asyncio.to_thread(_write, report.out, lines)
     tally.done = len(lines)
     tally.more["rows"] = sum(counts.rows.values())
