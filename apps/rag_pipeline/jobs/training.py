@@ -2,7 +2,8 @@
 
 질문의 글은 비슷한 질문을 한 묶음으로 두는 데만 쓰고 자료에 넣지 않음. 문서 · 조각 · 답변 · 신고의 번호와 사용자 · 시각도 없음.
 A급이 하나라도 있거나 등급을 모르는 답변은 통째로 뺌(답할 때와 지금 가운데 엄한 쪽). B급은 써도 되는지 원문이 없어 함께 뺌.
-DB 함수가 번호를 주지 않음: 이 계정은 감사를 읽으므로 답변마다의 문서 묶음을 알면 누가 물었는지 이어짐.
+이 계정은 감사를 읽으므로 DB 함수가 번호를 주지 않고 차례도 감사로 만들 수 없음: 번호와 차례로는 누가 물었는지 이어지지 않음.
+질문의 글로 다시 찾거나 자료가 바뀐 시각(`versions.data`)으로 답한 때를 좁히면 이어질 수 있음. 묶음을 나누려면 글이 필요해 받아들임(기본은 꺼짐).
 """
 import asyncio
 import hashlib
@@ -60,11 +61,11 @@ class Now:
     tunings: dict[int, str]  # 설정의 판 → 찾는 값의 해시
     dictionary: str
 
-    def why_not(self, answer: Answer) -> str | None:
-        """이 답변을 빼는 까닭. 등급은 어느 것이었는지 적지 않음."""
+    def why_not(self, answer: Answer, *, golden: bool) -> str | None:
+        """이 답변을 빼는 까닭. 등급은 어느 것이었는지 적지 않음. `golden` 은 그 묶음에 재는 문항이 있는지."""
         if not all(map(derivable, answer.levels)) or any(map(department_only, answer.levels)):
             return "grade"
-        if answer.golden:  # 재는 문항으로 배우지 않음(MLOps 설계초안 v0.2 234줄)
+        if golden:  # 재는 문항으로 배우지 않음(MLOps 설계초안 v0.2 234줄)
             return "golden"
         if answer.is_fallback or not answer.candidates:
             return "channel_failed"
@@ -114,6 +115,14 @@ def group_numbers(questions: list[str]) -> list[int]:
     return [names[g] for g in group]
 
 
+def chosen(answers: list[Answer], groups: list[int], now: Now) -> Material:
+    """자료가 되는 답변. Golden 후보가 하나라도 든 묶음은 통째로 뺌."""
+    golden = {group for answer, group in zip(answers, groups, strict=True) if answer.golden}
+    reasons = [now.why_not(answer, golden=group in golden) for answer, group in zip(answers, groups, strict=True)]
+    kept = [i for i, reason in enumerate(reasons) if reason is None]
+    return Material([answers[i] for i in kept], [groups[i] for i in kept], Counter(filter(None, reasons)))
+
+
 def rows_of(number: int, group: int, answer: Answer) -> list[dict]:
     """후보마다 한 줄. `useful` 은 고른 것만 참, 검수자가 "맞는 것이 없음"이라고 했을 때만 모두 거짓, 나머지는 빔(초안 v0.2 222줄 "미평가 행은 NULL 유지")."""
     return [{"answer": number, "group": group, "label": answer.evidence_label, "graph": answer.strategy == "graph_hybrid", "handed": chunk["handed"], "useful": chunk["useful"],
@@ -137,7 +146,6 @@ def manifest_of(material: Material, now: Now, at: datetime) -> dict:
     judged = [[chunk["useful"] is not None for chunk in answer.candidates] for answer in kept]
     return {"slot": SLOT, "made_at": at.isoformat(timespec="seconds"), "answers": len(kept), "groups": len(set(material.group_of)), "with_useful_chunks": sum(map(any, judged)),
             "rows_not_judged": sum(row.count(False) for row in judged), "useful_null": "not_judged",  # 빈 줄은 "아님"이 아님: `train_model.judged` 가 뺌
-           
             "labels": dict(sorted(Counter(a.evidence_label for a in kept).items())), "left_out": dict(material.left_out), "grade_a": sum(not derivable(level) for a in kept for level in a.levels),
             "trained_with": {"embedding": trained_with.of_embedding(now.embedding), "search_tuning": now.tuning, "dictionary": now.dictionary},
             "versions": {name: _one_name(answer.versions[name] for answer in kept) for name in VERSIONS}}
@@ -160,10 +168,9 @@ async def build_training_data(conn, tally) -> None:
     async with conn.transaction(isolation="repeatable_read", readonly=True):
         answers = await _answers(conn)
         now = await _now(conn, cfg.embed_model)
-    reasons = {id(answer): now.why_not(answer) for answer in answers}
-    kept = [answer for answer in answers if reasons[id(answer)] is None]
-    groups = await asyncio.to_thread(group_numbers, [answer.question for answer in kept])
-    material = Material(kept, groups, Counter(filter(None, reasons.values())))
+    groups = await asyncio.to_thread(group_numbers, [answer.question for answer in answers])
+    material = chosen(answers, groups, now)
+    kept = material.answers
     manifest = manifest_of(material, now, at)
     place = None
     if kept:

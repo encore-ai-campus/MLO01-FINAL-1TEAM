@@ -2,8 +2,11 @@
 -- 1. A CHECK for system_setting training_data (rag_shared/policy_settings/training_data.py): enabled or not. Not stored means off.
 --    test_system_setting_checks.py compares both.
 -- 2. fn_training_answers(): the answers a reviewer labeled, for the job build_training_data. Nothing while the company has it off. No
---    trace number, no report number, no user, no time and no chunk or document number: rag_pipeline reads the audit log, and any of them
---    would join a person to a question (the set of documents of an answer is nearly always its own). candidates are those of the last
+--    trace number, no report number, no user and no chunk or document number, and the rows come in an order that the audit log cannot
+--    give: rag_pipeline reads the audit log, and any of these would join a person to a question (the set of documents of an answer is
+--    nearly always its own). So numbers and order do not join them. What still can: searching again with the text of the question finds
+--    the same documents, and versions says when the documents last changed, which narrows when it was asked. That is accepted, because
+--    groups of alike questions need the text; it is off until the company turns it on. candidates are those of the last
 --    search, numbers only. useful is true for a chunk the reviewer picked, false only when the reviewer said that none of them held the
 --    answer (an empty list), and null otherwise: not picked is not "wrong". levels are the grades found among all candidates of all
 --    searches, then and now, once each; null is a grade nobody knows. The question is returned only so that the job can put alike
@@ -55,7 +58,7 @@ AS $$
     JOIN public.answer_run r ON r.trace_id = f.trace_id
     WHERE jsonb_array_length(r.run -> 'attempts') > 0
       AND (SELECT s.setting_value -> 'enabled' = 'true' FROM public.system_setting s WHERE s.setting_key = 'training_data')
-    ORDER BY md5(f.trace_id)
+    ORDER BY md5(f.query_text), md5(r.run::text)
 $$;
 REVOKE ALL ON FUNCTION public.fn_training_answers() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.fn_training_answers() TO rag_pipeline;

@@ -19,7 +19,7 @@ from rag_shared.policy.protection import Gate
 if TYPE_CHECKING:  # `detail` 이 이 파일을 부름
     from rag_api.feedback.detail import Loaded
 
-# 못 여는 조각을 남긴 채 "내가 여는 것 가운데는 없음"(`[]`)을 적는 빈 글: `null` 을 보낸 것과 갈리지 않으면 못 여는 조각이 있었다는 것이 드러남
+# 보이지 않은 후보가 있는 검수자의 "보이는 것 가운데는 없음"(`[]`)을 적는 빈 글. 응답은 그대로 `[]`(다르면 못 여는 조각이 있었다는 것이 드러남), 자료에서는 못 본 조각까지 틀렸다고 하지 않음
 NONE_OF_MINE = ""
 CANDIDATES_SQL = "SELECT chunk_id FROM fn_answer_candidates($1)"
 # 고를 수 있는지는 `readable` 이 정하고, 제목을 읽을 때 열람 조건을 다시 걺
@@ -41,6 +41,7 @@ class Choices:
     """검수자가 고를 수 있는 후보와, 이 사람이 열 수 있는 조각의 번호(전에 고른 것까지)."""
     rows: tuple[dict, ...] = ()
     open_ids: Collection[str] = ()
+    all_shown: bool = True  # 답변의 후보가 모두 이 사람에게 보이는지. 응답에 내지 않음
 
     def shown(self, useful: list[str] | None) -> list[str] | None:
         """이 사람에게 보일 값. 못 여는 조각만 있으면 고르지 않은 것과 같음."""
@@ -57,9 +58,10 @@ async def choices(conn, who: Reader, trace_id: str | None, useful: list[str] | N
     known: dict[str, UUID] = await readable(conn, who, list(dict.fromkeys([*found, *filter(None, useful or ())])))
     ids = [chunk_id for chunk_id in found if chunk_id in known]
     if not ids:
-        return Choices(open_ids=known.keys())
+        return Choices(open_ids=known.keys(), all_shown=not found)
     sql, args = render(NAMED_SQL, where=acl_predicate(who, active_packs(who.ctx, False), today_kst(), gate=Gate.READ), ids=ids, versions=[known[chunk_id] for chunk_id in ids])
-    return Choices(tuple(map(dict, await conn.fetch(sql, *args))), known.keys())
+    rows = tuple(map(dict, await conn.fetch(sql, *args)))
+    return Choices(rows, known.keys(), len(rows) == len(found))
 
 
 def label_changes(loaded: "Loaded", body: FeedbackUpdateRequest, by: UUID) -> dict:
@@ -85,7 +87,7 @@ def _useful(row: dict, body: FeedbackUpdateRequest, offered: Choices) -> list[st
     if body.useful_chunk_ids is None:
         return hidden or None
     if not body.useful_chunk_ids:
-        return [NONE_OF_MINE, *hidden] if hidden else []
+        return [NONE_OF_MINE, *hidden] if hidden or not offered.all_shown else []
     names = [c["chunk_id"] for c in offered.rows]
     if not set(body.useful_chunk_ids) <= set(names):  # 없는 번호와 못 여는 번호가 같은 답
         raise ApiError(422, "VALIDATION_FAILED", "useful_chunk_ids: 이 답변의 후보에 없는 조각입니다.", {"field": "useful_chunk_ids"})

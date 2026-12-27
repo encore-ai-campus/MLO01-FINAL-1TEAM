@@ -124,3 +124,28 @@ def test_a_report_without_its_answer_has_no_candidates(app_account, test_dsn):
             await parsed.fetch("SELECT * FROM answer_run")
         await parsed.close()
     app_account(run)
+
+
+@pytest.mark.parametrize("other, prepare", [(HR, None), (ALL, "UPDATE document_version SET effective_to = current_date - 1 WHERE doc_id = 'T-ALL'")])
+def test_none_of_them_speaks_only_of_what_was_shown(app_account, other, prepare):
+    """후보 가운데 이 검수자에게 보이지 않은 것이 있으면(다른 부서, 답한 뒤 만료) `[]` 이 그것까지 틀렸다는 말이 되지 않음."""
+    async def run(client, conn):
+        feedback_id = await labeled(conn, client, FIN, other)
+        try:
+            if prepare:
+                await conn.execute(prepare)
+            await conn.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('training_data', '{\"enabled\": true}')")
+            taught = lambda: conn.fetchval("SELECT jsonb_path_query_array(candidates, '$[*].useful')::text FROM fn_training_answers() WHERE evidence_label = 'insufficient'")
+            patch, get = reviewer(client, feedback_id)
+            assert [c["chunk_id"] for c in (await get())["candidates"]] == [FIN]
+            assert (await patch(evidence_label="insufficient", useful_chunk_ids=[]))["useful_chunk_ids"] == [] == (await get())["useful_chunk_ids"]
+            assert json.loads(await taught()) == [None, None]
+            if prepare is None:  # 모두 본 검수자의 같은 말
+                wide, _ = reviewer(client, feedback_id, "admin")
+                await wide(useful_chunk_ids=[])
+                assert json.loads(await taught()) == [False, False]
+            await patch(useful_chunk_ids=None)
+            assert (await get())["useful_chunk_ids"] is None
+        finally:
+            await conn.execute("DELETE FROM system_setting WHERE setting_key = 'training_data'; UPDATE document_version SET effective_to = NULL WHERE doc_id = 'T-ALL'; DELETE FROM answer_feedback")
+    app_account(run)

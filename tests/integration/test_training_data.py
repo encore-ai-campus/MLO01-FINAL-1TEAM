@@ -151,13 +151,14 @@ def test_only_what_the_reviewer_said_is_taught(lab, useful, seen):
 
 
 def test_what_is_measured_with_is_not_taught(lab):
-    """Golden 후보인 신고의 답변과, 그 질문을 그대로 물은 다른 답변."""
+    """Golden 후보인 신고의 답변과, 그 질문과 한 묶음인 다른 답변."""
     async def work(owner, call, answer, made):
         trace = await answer(run_of(chunk("C1")), "외주 대금 정산 기한", golden=True)
         await owner.execute("INSERT INTO answer_feedback (query_text, answer_snapshot, feedback_type, trace_id, evidence_label, labeled_at) VALUES ('같은 답변의 다른 신고', '답', 'like', $1, 'partial', now() + interval '1 hour')", trace)
         await answer(run_of(chunk("C1")), "외주 대금 정산 기한")
+        await answer(run_of(chunk("C1")), "외주 대금 정산 기한?")  # 글은 다르고 낱말은 같음
         await answer(run_of(chunk("C2")), "휴가")
-        assert await call("build_training_data") == (jobs.OK, 1, 0) and made()[0]["left_out"] == {"golden": 2}
+        assert await call("build_training_data") == (jobs.OK, 1, 0) and made()[0]["left_out"] == {"golden": 3}
     lab(work)
 
 
@@ -166,6 +167,13 @@ WITH taught AS (SELECT t.question, to_jsonb(t) - 'question' AS rest FROM fn_trai
 named AS (SELECT question, (SELECT array_agg(DISTINCT m[1]) FROM regexp_matches(rest::text, '([A-Z0-9-]+)::v', 'g') m) AS docs FROM taught)
 SELECT question, a.actor_user_id FROM named JOIN auth_audit_log a ON a.action = 'qa_answer'
     AND named.docs @> (SELECT array_agg(d ->> 'doc_id') FROM jsonb_array_elements(a.detail_json -> 'docs') d)
+"""
+
+
+BY_ORDER = """
+WITH taught AS (SELECT question, row_number() OVER () AS n FROM fn_training_answers()),
+seen AS (SELECT actor_user_id, row_number() OVER (ORDER BY {order}) AS n FROM auth_audit_log WHERE action = 'qa_answer')
+SELECT question, actor_user_id::text AS who FROM taught JOIN seen USING (n)
 """
 
 
@@ -181,6 +189,21 @@ def test_the_job_account_cannot_join_a_question_to_a_person(lab):
         given = await owner.fetchval("SELECT to_jsonb(t)::text FROM fn_training_answers() t")
         await owner.execute("RESET ROLE")
         assert not [w for w in ("::", "C1", "D1", "qa-", "chunk_id") if w in given]
+        # 표시한 답변이 감사의 답변 전부일 때: 감사로 만들 수 있는 차례와 줄 번호로 이음
+        await owner.execute("DELETE FROM auth_audit_log WHERE action = 'qa_answer'; TRUNCATE answer_run, answer_feedback")
+        people = [str(r["user_id"]) for r in await owner.fetch("SELECT user_id FROM user_account ORDER BY user_id LIMIT 4")]
+        truth = {f"질문 {n} 은 무엇인가요": people[n % len(people)] for n in range(20)}
+        for question, who in truth.items():
+            trace = await answer(run_of(chunk("C1"), chunk("D1")), question)
+            await owner.execute("INSERT INTO auth_audit_log (action, actor_user_id, detail_json) VALUES ('qa_answer', $1, $2::jsonb)", who, json.dumps({
+                "trace_id": trace, "answered_at": "2026-12-27T10:00:00.000+09:00", "result": "answered", "llm": "local",
+                "docs": [{"doc_id": "C1", "version_id": str(uuid4()), "security_level": "C", "shown": True, "sent": True}]}))
+        await owner.execute("SET ROLE rag_pipeline")
+        for order in ("md5(detail_json ->> 'trace_id')", "detail_json ->> 'trace_id'", "created_at, log_id"):
+            found = {r["question"]: r["who"] for r in await owner.fetch(BY_ORDER.format(order=order))}
+            assert len(found) == 20 and found != truth, order
+        assert await owner.fetch("SELECT question FROM fn_training_answers()") == await owner.fetch("SELECT question FROM fn_training_answers()")
+        await owner.execute("RESET ROLE")
     lab(work)
 
 

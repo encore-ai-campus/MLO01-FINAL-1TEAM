@@ -1,7 +1,7 @@
 -- What a reviewer says about the evidence of an answer, for training a model later. Kept in the report row, like the rest of the handling.
 -- 1. answer_feedback: evidence_label (was the evidence enough), useful_chunk_ids (which candidates held the answer; NULL is not told,
---    an empty list is none of them; an empty string beside other chunks is a later reviewer who may not open those and said none of
---    the rest held it), labeled_by and labeled_at. Without a label the other three are empty.
+--    an empty list is none of them; an empty string says "none of those shown to me", when some
+--    candidates were not shown to that reviewer; chunks beside it were picked by another), labeled_by and labeled_at. Without a label the other three are empty.
 -- 2. fn_answer_candidates(): the chunk numbers an answer chose from, of the last search first. Only for an answer that a report is
 --    about. rag_app still cannot read answer_run. The application shows and takes only the ones the reviewer may open.
 -- Service accounts: rag_app may UPDATE the four columns and call the function. Nothing else changes.
