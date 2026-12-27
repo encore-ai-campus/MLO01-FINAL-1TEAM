@@ -69,7 +69,7 @@ FEATURES = {
                    '530646f00a9f9f57ed7176996b25412e075d735fa03439948b764c179fee0e65',
                    '3fe0db8f045b1d739740c7727cddf05bb70403af5598cde03cd31155482a27d6',
                    'c3d726ef346ae0809f73965655f8e6f198f1532e73597fe4d542046aed9eacca',
-                   '7966bf6793ce29410eead542be1ad398018a77cfdb8aa64efbea8beeda8f6b33']),
+                   'ed937019e51d9c71b0c282554167876bc357400374c76d4cacb8615837d40ab4']),
             ('public.pipeline_job'::regclass, 'trg_pipeline_guard_intake_link',
              'public.fn_guard_pipeline_intake_link()'::regprocedure,
              ARRAY['2effe99cbd9c116ee638f31bf0c277b8298a6f47a132625318285ea1771ebfaf',
