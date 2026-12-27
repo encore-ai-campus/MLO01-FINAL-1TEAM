@@ -1024,7 +1024,7 @@ def test_reservation_carries_the_scope_fixed_at_intake(app, actor, text, mode, d
 
 def test_a_department_opened_for_a_while_is_in_the_view_kept_for_the_worker(app):
     act_as(app, who("ADMIN", "FIN").model_copy(update={"granted_depts": ["SLS"]}))
-    res = upload(app, DOC, mode="new", stored=[])
+    res = upload(app, DOC, mode="new_version", doc_id="IT-FIN-008", stored=[])
     assert res.status_code == 202, res.text
     assert app.state.intake.reservations[res.json()["job_id"]].uploader_view.lent == ("SLS",)
 
