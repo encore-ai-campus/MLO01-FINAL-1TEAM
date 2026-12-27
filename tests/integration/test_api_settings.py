@@ -390,7 +390,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
 
                             # 게이트 1: 평가 없음 → 사유 없으면 409
                             r_no_eval = await client.put(PACK_ACTIVE_URL, json={"active_pack": "ecommerce"})
-                            assert r_no_eval.status_code == 409 and r_no_eval.json()["error"]["reason"] == "NO_RECENT_EVAL"
+                            assert r_no_eval.status_code == 409 and r_no_eval.json()["error"]["detail"]["reason"] == "NO_RECENT_EVAL"
 
                             # 게이트 2: 강제 전환 사유에 치명 PII(주민번호) → 400 VALIDATION_FAILED, DB 미변경
                             r_pii_block = await client.put(
@@ -448,7 +448,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                                 VALUES ('it_service', 'qa', NULL, 0.98, 0, 0, true, NOW())
                             """)
                             r_qa = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service"})
-                            assert r_qa.status_code == 409 and r_qa.json()["error"]["reason"] == "INCOMPLETE_METRICS"
+                            assert r_qa.status_code == 409 and r_qa.json()["error"]["detail"]["reason"] == "INCOMPLETE_METRICS"
 
                             # 게이트 6: 보안 위반(acl_leak_count=1 또는 law_mix_count=1) → 사유가 있어도 409 절대 차단!
                             await owner.execute("""
@@ -460,7 +460,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                                 PACK_ACTIVE_URL,
                                 json={"active_pack": "it_service", "reason": "긴급 강제 전환 사유"},
                             )
-                            assert r_sec.status_code == 409 and r_sec.json()["error"]["reason"] == "SECURITY_VIOLATION"
+                            assert r_sec.status_code == 409 and r_sec.json()["error"]["detail"]["reason"] == "SECURITY_VIOLATION"
 
                             # 게이트 7: 뒤에 온 검색 평가가 깨끗해도 full 평가의 보안 위반은 그대로 막고(26차 3-2), full 을 다시 돌리면 풀림
                             add_eval = """
@@ -470,7 +470,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                             """
                             await owner.execute(add_eval, "retrieval", None, 2)
                             r_still = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service", "reason": "긴급 강제 전환 사유"})
-                            assert r_still.status_code == 409 and r_still.json()["error"]["reason"] == "SECURITY_VIOLATION"
+                            assert r_still.status_code == 409 and r_still.json()["error"]["detail"]["reason"] == "SECURITY_VIOLATION"
                             await owner.execute(add_eval, "full", 0.95, 3)
                             r_ret = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service"})
                             assert r_ret.status_code == 200 and r_ret.json()["active_pack"] == "it_service"
@@ -508,7 +508,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                                 assert r.status_code == 200, r.text
                             await save_gate(0, {"recall_at_5": 0.95, "citation_precision": 0.9, "evaluation_days": 14})
                             r_strict = await client.put(PACK_ACTIVE_URL, json={"active_pack": "ecommerce"})
-                            assert r_strict.status_code == 409 and r_strict.json()["error"]["reason"] == "QUALITY_BELOW_THRESHOLD"
+                            assert r_strict.status_code == 409 and r_strict.json()["error"]["detail"]["reason"] == "QUALITY_BELOW_THRESHOLD"
                             loose = {"recall_at_5": 0.5, "citation_precision": 0.5, "evaluation_days": 30}
                             await save_gate(1, loose)
 
