@@ -82,23 +82,34 @@ def test_the_company_picks_which_unseen_grades_hide_the_answer(judgment, by_leve
     # 두 까닭이 한 인용에 섞임: 권한이 없는 쪽
     (row("A", allowed=False, current=False, head="no header"), {(): True}, {(): False}),
     (row("B", allowed=False, current=False, head="no header"), {(): True, ("B",): True}, {(): True, ("B",): False}),
-    # 급히 내려 현행이 없음: 지금 등급과 인용한 판의 등급이 모두 C · D 면 가리지 않음
+    # 급히 내려 현행이 없음(외부 참고 사례도 같은 길): 그 까닭으로는 가리지 않음. 못 보는 사람에게만 A급은 늘, 나머지는 회사가 고른 등급일 때(22차 37줄)
     (row("C", has_current=False, head=header("C", "[ALL_EMP]")), {(): False, ("B", "C"): False}, {(): True, ("B", "C"): True}),
     (row("D", current=False, has_current=False, head=header("C", "[ALL_EMP]")), {(): False}, {(): True}),
-    (row("C", has_current=False, head=header("B")), {(): True}, {(): True}),
-    (row("B", has_current=False, head=header("C", "[ALL_EMP]")), {(): True}, {(): True}),
+    (row("C", has_current=False, head=header("B")), {(): False, ("B",): False}, {(): True, ("B",): True}),
+    (row("B", has_current=False, head=header("C", "[ALL_EMP]")), {(): False, ("B",): False}, {(): True, ("B",): True}),
+    (row("B", current=False, has_current=False, head=header("B", "[HR]")), {(): False, ("B",): False}, {(): True, ("B",): True}),
+    (row("B", allowed=False, current=False, has_current=False, head=header("B")), {(): False, ("B",): True, ("C",): False}, {(): True, ("B",): False}),
+    (row("B", current=False, has_current=False, head=header("A")), {(): True}, {(): False}),  # 지난 판은 A급이던 B급 문서
+    (row("A", has_current=False, head=header("A", "[HR]")), {(): False, ("B",): False}, {(): True, ("B",): True}),
+    (row("A", has_current=False, head=header("B", "[HR]")), {(): False}, {(): True}),
+    (row("B", current=False, has_current=False, head=header("A", "[HR]")), {(): False}, {(): True}),  # A급이던 판을 볼 수 있음
+    (row("B", has_current=False, head=header("Z", "[HR]")), {(): False}, {(): True}),  # 모르는 등급의 판은 문서의 등급으로 봄(계약 1.2)
+    (row("B", current=False, has_current=False, head="no header"), {(): True}, {(): True}),
     (row("C", current=False, has_current=False, head=header("A")), {(): True}, {(): False}),
     (row("A", allowed=False, has_current=False, head=header("A")), {(): True}, {(): False}),
     (row("C", has_current=False, head="no header"), {(): True}, {(): True}),
+    (row("B", has_current=False, head=header("B", "[HR]")), {("B", "C"): False}, {("B", "C"): True}),
+    (row("B", allowed=False, has_current=False, head=header("B")), {(): False, ("B",): True}, {(): True, ("B",): False}),
     # C급을 못 보게 좁힌 회사: 내려간 C급도 그 사람에게는 가림
     (row("C", allowed=False, has_current=False, head=header("C", "[ALL_EMP]")), {(): False, ("C",): True}, {(): True, ("C",): False}),
 ])
 def test_why_the_answer_is_hidden_decides_who_finishes(cited, hides, finishes):
-    judgment = judge(cited, sees(("PUBLIC", "ALL_EMP"), ("HR",)))
+    judgment = judge(cited, sees(("PUBLIC", "ALL_EMP", "HR"), ("HR",)))
     assert {levels: judgment.hides_answer(levels) for levels in hides} == hides
     assert {levels: Loaded({}, [("c", cited, judgment)], {}).can_finish(levels) for levels in finishes} == finishes
     if not cited["has_current"]:  # 근거로는 여전히 확인하지 못한 것: 후보로 표시하지도 내보내지도 못함
         assert (judgment.state, judgment.levels) == ("unverified", ())
+        assert not exportable([("c", cited, judgment)], ("A", "B", "C", "D")) and golden_evidence([(None, cited, judgment)]) == [(None, None, UNVERIFIED)]
 
 
 def test_one_citation_without_the_right_is_enough():

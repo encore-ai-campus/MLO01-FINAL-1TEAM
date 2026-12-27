@@ -73,7 +73,7 @@ def test_a_waiting_version_has_one_open_task_until_it_is_decided_or_replaced(tok
 
                 rejected = await client.post(f"{DOCS}/{DOC}/versions/{await vid('v1.1')}/reject", json={"reason": "근거 보완"}, headers=_as("admin"))
                 assert rejected.status_code == 200 and rejected.json()["review_reason"] is None
-                assert (await tasks(owner))[1] == ("v1.1", "FIN", reason, "rejected", ADMIN_UID, "근거 보완")
+                assert (await tasks(owner))[1] == ("v1.1", "FIN", reason, "rejected", ADMIN_UID, None)  # 사유는 감사에만
                 assert await flags(owner) == (False, None)
                 await owner.execute("UPDATE review_task SET status = 'pending' WHERE status = 'rejected'")  # 끝난 판에 남은 할 일은 표시에 세지 않음
                 await refresh_flags(owner, DOC)

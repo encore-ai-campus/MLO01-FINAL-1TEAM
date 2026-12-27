@@ -298,8 +298,8 @@ def test_unpublishing_is_the_rejection_of_the_open_review(monkeypatch, capsys):
             assert await _states(owner, "OD-DOWN", "OD-WAIT", "OD-PLAIN") == [
                 (False, None, ["rejected"]), (True, "low_confidence", ["rejected"]), NONE]
             closed = await owner.fetch("SELECT decided_by, decision_note, decided_at IS NOT NULL FROM review_task WHERE task_type = 'quarterly_overdue'")
-            assert [tuple(r) for r in closed] == [(FIN, "더 쓰지 않음", True)] * 2
-            assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'doc_unpublish'") == 3
+            assert [tuple(r) for r in closed] == [(FIN, None, True)] * 2  # 사유는 감사에만
+            assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'doc_unpublish' AND detail_json ->> 'reason' = '더 쓰지 않음'") == 3
             assert await call("quarterly_overdue") == (jobs.OK, 0, 0)
     asyncio.run(go())
 

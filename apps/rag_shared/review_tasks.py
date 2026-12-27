@@ -14,9 +14,9 @@ class DocTask(NamedTuple):
 
 
 class Decision(NamedTuple):
+    """정한 까닭은 감사(`detail_json.reason`)에만 남김(documents_admin.md 8절)."""
     status: Literal["approved", "rejected", "revoked"]
     by: UUID | None = None
-    note: str | None = None
 
 
 REVOKED = Decision("revoked")  # 사람이 정하지 않고 필요가 없어진 할 일
@@ -25,7 +25,7 @@ INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, r
 ON CONFLICT (task_type, target_type, target_id) WHERE status = 'pending' DO NOTHING
 """
 CLOSE_SQL = """
-UPDATE review_task SET status = $4, decided_by = $5, decision_note = $6, decided_at = now()
+UPDATE review_task SET status = $4, decided_by = $5, decided_at = now()
 WHERE task_type = $1 AND status = 'pending'
   AND ((target_type = 'document' AND target_id = $2) OR (target_type = 'document_version' AND target_id = $3))
 """

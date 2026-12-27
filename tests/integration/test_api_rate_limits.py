@@ -110,6 +110,7 @@ async def isolated_db(increments=(
     "20261230_02_llm_term_access",
     "20261231_01_embedding_swap",
     "20261231_02_account_end_date",
+    "20261231_03_archive_pin_intake_read",
     "20261231_04_account_access",
 )):
     """기준 DB(RAG_INIT_SQL) + 없는 증분. 이 브랜치의 접수 예약은 20261208_01 을 씀. 증분 전 DB 를 보는 시험은 increments 를 줄여 부름"""

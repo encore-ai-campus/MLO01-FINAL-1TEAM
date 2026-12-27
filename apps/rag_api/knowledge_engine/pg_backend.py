@@ -17,10 +17,11 @@ from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
 from rag_api.knowledge_engine.acl import (AccessFilter, Account, AuthorizationScope, Sql, access_filter, hidden_predicate,
                                           predicate, render, scope_predicate_sql, visible_predicate)
 from rag_api.knowledge_engine.engine import KnowledgeEngine, wait_out
-from rag_api.knowledge_engine.ports import (Direction, Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit,
-                                            LawRow, RelationType, VectorHit)
-from rag_api.knowledge_engine.types import GraphBudget
+from rag_api.knowledge_engine.failures import index_failure
+from rag_api.knowledge_engine.pg_graph import PgGraphStore, edge_of
+from rag_api.knowledge_engine.ports import Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit, LawRow, VectorHit
 from rag_api.knowledge_engine.term_stats import TermStats
+from rag_api.knowledge_engine.types import GraphBudget
 from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
 from rag_shared.laws import NUMBERED_SQL
@@ -199,38 +200,6 @@ WHERE {where}
 LIMIT {limit}
 """
 
-# 그래프 1-hop 관계별 탐색(경계 계약 4.9 · 계획 2.3절): 출처 문서 현행·열람 + 승인·활성 + 비A급 + 근거 판 일치(또는 수동 NULL).
-# direction='out' 은 subject_key(idx_knowledge_assertion_walk 활용), direction='in' 은 object_key 기준 결정적 정렬 + LIMIT
-GRAPH_STEP_OUT_SQL = """
-SELECT ka.assertion_id, ka.relation_type, ka.subject_key, ka.object_key,
-       ka.condition_json::text AS cond, ka.source_doc_id, ka.evidence_version_id
-FROM knowledge_assertion ka
-JOIN document d ON d.doc_id = ka.source_doc_id
-JOIN document_version v ON v.version_id = d.current_version_id
-WHERE {where} AND ka.status = 'approved' AND ka.is_active
-  AND {derivable}
-  AND ka.relation_type = {relation_type}
-  AND ka.subject_key = ANY({frontier}::text[])
-  AND (ka.evidence_version_id IS NULL OR ka.evidence_version_id = d.current_version_id)
-ORDER BY ka.subject_key, ka.object_key, ka.assertion_id
-LIMIT {limit}
-"""
-
-GRAPH_STEP_IN_SQL = """
-SELECT ka.assertion_id, ka.relation_type, ka.subject_key, ka.object_key,
-       ka.condition_json::text AS cond, ka.source_doc_id, ka.evidence_version_id
-FROM knowledge_assertion ka
-JOIN document d ON d.doc_id = ka.source_doc_id
-JOIN document_version v ON v.version_id = d.current_version_id
-WHERE {where} AND ka.status = 'approved' AND ka.is_active
-  AND {derivable}
-  AND ka.relation_type = {relation_type}
-  AND ka.object_key = ANY({frontier}::text[])
-  AND (ka.evidence_version_id IS NULL OR ka.evidence_version_id = d.current_version_id)
-ORDER BY ka.subject_key, ka.object_key, ka.assertion_id
-LIMIT {limit}
-"""
-
 GRAPH_DOCS_SQL = """
 SELECT d.doc_id, d.title
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
@@ -271,6 +240,7 @@ class PgKeywordIndex:
     def __init__(self, pool):
         self.pool = pool
 
+    @index_failure("키워드 색인 조회 실패")
     async def search(self, flt: AccessFilter, query: str, k: int) -> list[KeywordHit]:
         if not query.strip() or k <= 0:
             return []
@@ -280,6 +250,7 @@ class PgKeywordIndex:
         rows = sorted(rows, key=lambda r: (-r["bm25"], r["chunk_id"]))
         return [KeywordHit(r["chunk_id"], r["doc_id"], r["bm25"]) for r in rows]
 
+    @index_failure("대표 청크 조회 실패")
     async def representative(self, flt: AccessFilter, doc_ids: Sequence[str], query: str) -> list[KeywordHit]:
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
@@ -301,6 +272,7 @@ class PgVectorIndex:
     def __init__(self, pool):
         self.pool = pool
 
+    @index_failure("벡터 색인 조회 실패")
     async def search(self, flt: AccessFilter, vector: list[float], k: int) -> list[VectorHit]:
         if k <= 0:
             return []
@@ -348,46 +320,6 @@ class PgLawIndex:
         ]
 
 
-def isolated_tx(conn, *, readonly: bool = True):
-    """공유 커넥션이 이미 트랜잭션 안이면 SAVEPOINT 로, 아니면 독립 읽기 전용 트랜잭션으로 감쌉니다."""
-    in_tx = getattr(conn, "is_in_transaction", None)
-    if callable(in_tx) and in_tx():
-        return conn.transaction()
-    return conn.transaction(readonly=readonly)
-
-
-class PgGraphStore:
-    """`knowledge_assertion` 기반 PG 그래프 어댑터(1-hop 관계별 탐색 + statement_timeout)."""
-
-    def __init__(self, pool, *, timeout_ms: int = GraphBudget.statement_timeout_ms):
-        self.pool = pool
-        self.timeout_ms = timeout_ms
-
-    async def step_edges(
-        self,
-        flt: AccessFilter,
-        frontier: Sequence[str],
-        *,
-        relation_type: RelationType,
-        direction: Direction,
-        limit: int,
-    ) -> list[GraphEdge]:
-        nodes = list(dict.fromkeys(frontier))
-        if not nodes or limit <= 0:
-            return []
-        template = GRAPH_STEP_OUT_SQL if direction == "out" else GRAPH_STEP_IN_SQL
-        sql, args = render(template, where=predicate(flt), derivable=derivable_sql(), relation_type=relation_type, frontier=nodes,
-                           limit=int(limit))
-        async with self.pool.acquire() as conn, isolated_tx(conn, readonly=True):
-            await conn.execute(f"SET LOCAL statement_timeout = {int(self.timeout_ms)}")
-            rows = await conn.fetch(sql, *args)
-        return [
-            GraphEdge(r["relation_type"], r["subject_key"], r["object_key"], r["cond"],
-                      r["source_doc_id"], r["evidence_version_id"], r["assertion_id"])
-            for r in rows
-        ]
-
-
 class PgArchiveSearch:
     """이전 자료 검색의 PG 어댑터(계획 3.1절 · 결정 2 (가)). `search/archive.py` 를 그대로 감쌉니다.
     문서 찾기와 같은 까닭으로 `tuning.min_ms` 는 걸립니다(`wait_out`, 실패는 기다리지 않음). `waits` 는 `KnowledgeEngine` 의 것."""
@@ -407,10 +339,11 @@ class PgArchiveSearch:
 
 
 class DocumentStore:
-    """PG 원본 저장소(계획 3.2절, 포트 아님). 검색 후보 채우기·명제 출처 재확인·문서 메타 조회를 맡습니다."""
+    """PG 원본 저장소(계획 3.2절, 포트 아님). 검색 후보 채우기·명제 출처 재확인·문서 메타 조회를 맡습니다. `graph_timeout_ms` 는 명제 재확인의 시간 상한."""
 
-    def __init__(self, pool):
+    def __init__(self, pool, *, graph_timeout_ms: int = GraphBudget.statement_timeout_ms):
         self.pool = pool
+        self.graph_timeout_ms = graph_timeout_ms
 
     async def hydrate_chunks(self, flt: AccessFilter, chunk_ids: Sequence[str]) -> dict[str, dict]:
         ids = list(dict.fromkeys(chunk_ids))
@@ -419,19 +352,14 @@ class DocumentStore:
         rows = await _fetch(self.pool, HYDRATE_CHUNKS_SQL, where=predicate(flt), chunk_ids=ids)
         return {r["chunk_id"]: dict(r) for r in rows}
 
+    @index_failure("관계 확인 실패")
     async def verify_assertions(self, flt: AccessFilter, assertion_ids: Sequence[UUID]) -> dict[UUID, GraphEdge]:
         """외부 그래프 어댑터가 돌려준 `assertion_id` 목록을 PG 원본 `knowledge_assertion` 에서 직접 검증합니다(P0-3)."""
         ids = list(dict.fromkeys(a for a in assertion_ids if a is not None))
         if not ids:
             return {}
-        rows = await _fetch(self.pool, VERIFY_ASSERTIONS_SQL, where=predicate(flt), derivable=derivable_sql(), assertion_ids=ids)
-        return {
-            r["assertion_id"]: GraphEdge(
-                r["relation_type"], r["subject_key"], r["object_key"], r["cond"],
-                r["source_doc_id"], r["evidence_version_id"], r["assertion_id"],
-            )
-            for r in rows
-        }
+        rows = await _fetch_with(self.pool, (f"statement_timeout = {int(self.graph_timeout_ms)}",), VERIFY_ASSERTIONS_SQL, where=predicate(flt), derivable=derivable_sql(), assertion_ids=ids)
+        return {r["assertion_id"]: edge_of(r) for r in rows}
 
     async def visible_graph_nodes(self, scope: AuthorizationScope, node_ids: Sequence[str]) -> set[str]:
         """경로 단위 ACL(P0-1): `AuthorizationScope` 만으로 현행 + 열람 권한 통과 정점 집합을 반환합니다."""
@@ -514,7 +442,7 @@ def build_pg_search(pool, embedder: Embedder, cfg: Config, *, waits: bool = True
     vector = PgVectorIndex(pool)
     laws = PgLawIndex(pool, ef_search=cfg.law_ef_search)
     graph = PgGraphStore(pool, timeout_ms=cfg.graph_timeout_ms)
-    store = DocumentStore(pool)
+    store = DocumentStore(pool, graph_timeout_ms=cfg.graph_timeout_ms)
     archive_search = PgArchiveSearch(pool, waits=waits)
     engine = KnowledgeEngine(keyword, vector, laws, graph, store, embedder, cfg, waits=waits)
     return PgSearchBundle(keyword, vector, laws, graph, store, archive_search, engine)
