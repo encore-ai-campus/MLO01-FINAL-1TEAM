@@ -73,7 +73,7 @@ async def reject_version(
             version_id,
             doc_id,
         )
-        await close_task(conn, DocTask("doc_classify", doc_id, version_id), Decision("rejected", who.ctx.user_id, masked_reason))
+        await close_task(conn, DocTask("doc_classify", doc_id, version_id), Decision("rejected", who.ctx.user_id))
         await refresh_flags(conn, doc_id)
         await audit.record(
             conn,
@@ -161,7 +161,7 @@ async def unpublish_document(
             doc_id,
         )
         await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = $1", doc_id)
-        await close_task(conn, DocTask("quarterly_overdue", doc_id), Decision("rejected", who.ctx.user_id, masked_reason))
+        await close_task(conn, DocTask("quarterly_overdue", doc_id), Decision("rejected", who.ctx.user_id))
         await refresh_flags(conn, doc_id)
         await audit.record(
             conn,
