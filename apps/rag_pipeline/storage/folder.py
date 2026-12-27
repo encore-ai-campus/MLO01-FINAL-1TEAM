@@ -5,7 +5,6 @@
 - 뿌리의 `.rag-store` 는 설치하는 사람이 둠. 없으면 마운트가 풀린 것으로 보고, 없는 파일을 "없음"으로 답하지 않음.
 """
 import errno
-import hashlib
 import os
 import re
 import uuid
@@ -14,12 +13,11 @@ from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from time import monotonic
-from typing import BinaryIO, NamedTuple
 from urllib.parse import quote, unquote
 
+from rag_pipeline.storage.folder_files import File, copy, entries, file_hash, look_twice
 from rag_pipeline.storage.ports import (
     NO_VERSION,
-    READ_CHUNK,
     Feature,
     OpenedVersion,
     Storage,
@@ -43,56 +41,10 @@ KINDS = {errno.ENOENT: StorageNotFoundError,
          **dict.fromkeys((errno.ENAMETOOLONG, errno.EINVAL, errno.ENOTDIR, errno.EISDIR, errno.ELOOP), StorageRequestError)}
 
 
-class _File(NamedTuple):
-    """차례가 곧 오래된 것부터(같은 때면 이름 순)."""
-    modified_ns: int
-    name: str
-    size: int
-    path: Path
-
-
 def _version_name(version_id: str) -> str:
     """판 ID → 파일 이름. S3 에서 옮겨 온 판 ID 에는 파일 이름이 될 수 없는 글자가 있을 수 있음. `unquote` 로 되돌림."""
     name = re.sub(r"[^A-Za-z0-9_.-]", lambda m: quote(m[0], safe=""), version_id)
     return "%2E" + name[1:] if name.startswith(".") else name
-
-
-def _file(path: Path) -> _File | None:
-    try:
-        info = path.stat(follow_symlinks=False)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    return _File(info.st_mtime_ns, path.name, info.st_size, path)
-
-
-def _seen(path: Path) -> _File | None:
-    """"없음"은 목록으로 한 번 더 확인함: SMB 는 없던 이름을 1초쯤 기억하고, 목록을 읽어야 잊음.
-    목록에는 있는데 열리지 않으면 이 서버의 캐시가 늦은 것이므로 없다고 하지 않음(`ESTALE` 은 일시 오류)."""
-    if (file := _file(path)) is not None:
-        return file
-    try:
-        listed = path.name in os.listdir(path.parent)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    if listed and (file := _file(path)) is None:
-        raise OSError(errno.ESTALE, "Listed but cannot be opened yet", str(path))
-    return file
-
-
-def _entries(folder: Path) -> list[tuple[_File, bool]]:
-    """폴더 안의 (파일, 폴더인지), 새것부터. 읽는 사이에 없어진 것은 빼고, 아직 없는 폴더는 빈 것."""
-    found = []
-    try:
-        with os.scandir(folder) as entries:
-            found = [(file, entry.is_dir(follow_symlinks=False)) for entry in entries if (file := _file(folder / entry.name))]
-    except (FileNotFoundError, NotADirectoryError):
-        pass
-    return sorted(found, reverse=True)
-
-
-def _hash(path: Path) -> str:
-    with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 class FolderStorage(Storage):
@@ -142,13 +94,14 @@ class FolderStorage(Storage):
 
     # --- 쓰기 --------------------------------------------------------------------------------------------------
     def put(self, key: str, body: bytes | Path, sha256: str, *, media_type: str, tag: str | None = None,
-            notes: Mapping[str, str] | None = None, create_once: bool = False, lock_until: datetime | None = None) -> str | None:
+            notes: Mapping[str, str] | None = None, create_once: bool = False, lock_until: datetime | None = None,
+            keep: StoredVersion | None = None) -> str | None:
         """`media_type` 과 `notes` 는 둘 자리가 없어 버림(올린 이는 DB 의 접수 기록에 있음)."""
-        if lock_until is not None or create_once and self.versioned:
+        if lock_until is not None or (create_once if self.versioned else keep is not None):
             raise StorageRequestError("This folder cannot do that", definitive_put_failure=True, cause_name="Unsupported")
         began = monotonic()
         self._marker()
-        version_id = (tag or uuid.uuid4().hex) if self.versioned else sha256
+        version_id = (keep.version_id if keep else tag or uuid.uuid4().hex) if self.versioned else sha256
         final = self._version_path(key, version_id) if self.versioned else self._path(key)
         placing = False
         try:
@@ -156,6 +109,8 @@ class FolderStorage(Storage):
                 self._make_folder(final.parent)
                 if self.put_limit_s is not None and monotonic() - began > self.put_limit_s:
                     raise StorageTransientError("Write took too long", definitive_put_failure=True, cause_name="PutTooLate")
+                if keep:
+                    os.utime(temp, ns=(ns := (keep.modified - EPOCH) // timedelta(microseconds=1) * 1000, ns))
                 placing = True
                 if not self._place(temp, final, sha256, create_once):
                     return None
@@ -170,7 +125,7 @@ class FolderStorage(Storage):
         elif not self._link(temp, final):
             if create_once:
                 return False
-            if _hash(final) != sha256:  # 같은 접수를 두 번 쓴 것이면 내용이 같아야 함
+            if file_hash(final) != sha256:  # 같은 접수를 두 번 쓴 것이면 내용이 같아야 함
                 raise StorageRequestError(f"{final.name} exists with other content", cause_name="VersionExists")
         return True
 
@@ -180,7 +135,7 @@ class FolderStorage(Storage):
         temp = self.root / STAGING / (TEMP + uuid.uuid4().hex)
         try:
             with open(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640), "wb") as file:
-                digest = _copy(body, file)
+                digest = copy(body, file)
                 file.flush()
                 os.fsync(file.fileno())
             if sha256 not in (None, digest):
@@ -195,7 +150,7 @@ class FolderStorage(Storage):
     def _sweep(own: Path) -> None:
         """쓰다 죽어 남은 임시 파일. 때는 방금 쓴 파일과 견줌(파일 서버의 시계 하나로 셈)."""
         now = own.stat().st_mtime_ns
-        for file, _ in _entries(own.parent):
+        for file, _ in entries(own.parent):
             if file.name.startswith(TEMP) and now - file.modified_ns > STALE_NS:
                 file.path.unlink(missing_ok=True)  # 다른 서버가 먼저 지웠을 수 있음
 
@@ -254,7 +209,7 @@ class FolderStorage(Storage):
         """뿌리에서 `folder` 까지 하나씩 엶. NFS 는 폴더를 열 때만 서버에 다시 물으므로, 그냥 찾으면 다른 서버가 방금 쓴 것을
         수십 초 동안 "없음"으로 답함(이름으로 바로 찾아도 같음)."""
         for level in self._levels(folder):
-            if _seen(level) is None:
+            if look_twice(level) is None:
                 return
             with suppress(NotADirectoryError):
                 os.close(os.open(level, os.O_RDONLY))
@@ -266,15 +221,15 @@ class FolderStorage(Storage):
         else:
             path = self._version_path(key, version_id) if self.versioned else self._path(key)
             self._look_again(path.parent)
-            file = _seen(path)
+            file = look_twice(path)
         if file is None:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), key)
-        stored = self._stored(key, file, None if self.versioned else _hash(file.path))
+        stored = self._stored(key, file, None if self.versioned else file_hash(file.path))
         if version_id not in (None, stored.version_id):
             raise FileNotFoundError(errno.ENOENT, "No such version", key)
         return stored, file.path
 
-    def _stored(self, key: str, file: _File, sha256: str | None = None) -> StoredVersion:
+    def _stored(self, key: str, file: File, sha256: str | None = None) -> StoredVersion:
         """판이 하나인 공간의 목록에서는 내용을 읽지 않아 판 ID 를 모름(`NO_VERSION`)."""
         modified = EPOCH + timedelta(microseconds=file.modified_ns // 1000)
         if not self.versioned:
@@ -289,7 +244,7 @@ class FolderStorage(Storage):
                 yield from [self._stored(key, file) for file in self._version_files(key)]
                 return
             self._look_again(self._path(key).parent)
-            if file := _seen(self._path(key)):
+            if file := look_twice(self._path(key)):
                 yield self._stored(key, file)
 
     def scan(self, folder: str = "", *, with_leftovers: bool = False) -> Iterator[StoredVersion]:
@@ -302,7 +257,7 @@ class FolderStorage(Storage):
     def _walk(self, folder: Path, prefix: str, with_leftovers: bool) -> Iterator[StoredVersion]:
         """`with_leftovers` 는 지우려는 것이므로, 지울 것이 아직 없어도 지울 수 없는 폴더면 바로 알림."""
         files = []
-        for file, is_dir in _entries(folder):
+        for file, is_dir in entries(folder):
             hidden = file.name.startswith(".")
             if is_dir and not hidden:
                 yield from self._walk(file.path, f"{prefix}{file.name}/", with_leftovers)
@@ -342,10 +297,10 @@ class FolderStorage(Storage):
         path = self._path(key)
         return path.with_suffix("") / (_version_name(version_id) + path.suffix)
 
-    def _version_files(self, key: str) -> list[_File]:
+    def _version_files(self, key: str) -> list[File]:
         path = self._path(key)
         self._look_again(path.with_suffix(""))
-        return [file for file, _ in _entries(path.with_suffix("")) if file.path.suffix == path.suffix and not file.name.startswith(".")]
+        return [file for file, _ in entries(path.with_suffix("")) if file.path.suffix == path.suffix and not file.name.startswith(".")]
 
     @contextmanager
     def _errors(self) -> Iterator[None]:
@@ -360,15 +315,3 @@ class FolderStorage(Storage):
             self._marker()
         cause = errno.errorcode.get(exc.errno, type(exc).__name__)
         return KINDS.get(exc.errno, StorageTransientError)(str(exc), definitive_put_failure=definitive, cause_name=cause)
-
-
-def _copy(body: bytes | Path, file: BinaryIO) -> str:
-    if isinstance(body, bytes):
-        file.write(body)
-        return hashlib.sha256(body).hexdigest()
-    digest = hashlib.sha256()
-    with body.open("rb") as source:
-        while data := source.read(READ_CHUNK):
-            digest.update(data)
-            file.write(data)
-    return digest.hexdigest()

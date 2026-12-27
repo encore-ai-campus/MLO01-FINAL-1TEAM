@@ -31,6 +31,7 @@ from rag_pipeline.storage import (
     storage_error_name,
 )
 from rag_pipeline.storage import folder as folder_module
+from rag_pipeline.storage import folder_files
 
 DOC = "IT-FIN-001.md"
 HOUR = 3600
@@ -172,14 +173,14 @@ def test_listed_but_not_found_is_a_late_cache_not_missing(original, archive, mon
     """NFS · SMB: 다른 서버가 방금 쓴 것을 이 서버가 아직 없는 것으로 기억함. "없음"으로 답하면 작업이 영구 실패로 끝남."""
     put(original, DOC, b"one", tag="i")
     put(archive, "content/v-1.json", b"{}", create_once=True)
-    real, late = folder_module._file, {"i.md": 99, "v-1.json": 1}
+    real, late = folder_files.look, {"i.md": 99, "v-1.json": 1}
 
     def remembered(path):  # 앞의 것은 끝내 안 보이고, 뒤의 것은 목록을 읽으면 보임
         if late.get(path.name, 0) > 0:
             late[path.name] -= 1
             return None
         return real(path)
-    monkeypatch.setattr(folder_module, "_file", remembered)
+    monkeypatch.setattr(folder_files, "look", remembered)
     for look in (lambda: original.find(DOC, "i"), lambda: original.read(DOC, "i")):
         with pytest.raises(StorageTransientError) as caught:
             look()

@@ -27,6 +27,7 @@ from rag_pipeline.storage import (
     StorageNotFoundError,
     StorageRequestError,
     StorageTransientError,
+    StoredVersion,
     UploadReservation,
     can_delete_own,
 )
@@ -145,6 +146,23 @@ def test_scan_keeps_versions_of_one_name_together(place):
     order = [seen.setdefault(v.key, []).append(v.version_id) or v.key for v in storage.scan(f"{top}/")]
     assert {key.removeprefix(f"{top}/").removesuffix(".md"): found for key, found in seen.items()} == ids
     assert [key for n, key in enumerate(order) if key != order[n - 1]] == list(seen)
+
+
+def test_moved_versions_keep_their_id_time_and_order(place):
+    """이관: 접수 원장의 판 ID 는 고칠 수 없으므로 어느 저장소로 옮겨도 그대로여야 함."""
+    storage, key = place.open(), new_key()
+    needs(storage, "versions", "pins")
+    old = [StoredVersion(key, version_id, 1, datetime(2026, 12, 1, 9, tzinfo=timezone.utc) + timedelta(microseconds=n))
+           for n, version_id in enumerate(("v+1/a=", "0f8fad5b-d9cb-469f-a165-70867728950e", ".x@1"))]
+    for n, version in enumerate(old):
+        for _ in range(2):  # 끊긴 뒤 다시 해도 같음
+            assert put(storage, key, bytes([n]), keep=version) == version.version_id
+    assert [(v.version_id, v.modified) for v in storage.versions(key)] == [(v.version_id, v.modified) for v in old[::-1]]
+    assert [storage.read(key, v.version_id) for v in old] == [b"\0", b"\1", b"\2"] and storage.find(key, old[0].version_id).modified == old[0].modified
+    new = put(storage, key, b"new", tag="intake-new")
+    assert [v.version_id for v in storage.versions(key)] == [new, *(v.version_id for v in old[::-1])] == [v.version_id for v in storage.scan("docs/") if v.key == key]
+    storage.delete([storage.find(key, old[1].version_id)])
+    assert [v.version_id for v in storage.versions(key)] == [new, old[2].version_id, old[0].version_id]
 
 
 def test_deleted_is_gone_and_the_rest_stays(place):
