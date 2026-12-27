@@ -1,4 +1,4 @@
-"""바뀐 사전으로 청크를 다시 매긴 것의 기록(`doc_lineage_event`, 로그 · 이벤트 파이프라인 설계 v0.4 165줄)과, 적지 못할 때 원래 일이 그대로인지.
+"""사전이나 열람 값이 바뀌어 청크를 다시 매긴 것의 기록(`doc_lineage_event`, 로그 · 이벤트 파이프라인 설계 v0.4 165줄)과, 적지 못할 때 원래 일이 그대로인지.
 실제 PG · 실제 계정. 새 코드를 증분 20261227_09 앞의 DB 에 먼저 올린 때도 봄(문서 이력 설계 2절의 배포 차례)."""
 import asyncio
 import json
@@ -171,7 +171,7 @@ def test_chunks_follow_the_dictionary_even_when_the_line_cannot_be_written(scena
     scenario(go, *([OLD_DB] if broken == "old_db" else []))
 
 
-def test_the_nightly_jobs_on_a_db_without_the_increment_still_make_the_audit_partitions(scenario):
+def test_the_nightly_jobs_on_a_db_without_the_increment_still_make_the_audit_partitions(scenario, caplog):
     async def go(db, pipe, call):
         owner = db.owner
         await prepare_release(owner)
@@ -179,6 +179,8 @@ def test_the_nightly_jobs_on_a_db_without_the_increment_still_make_the_audit_par
         label = await owner.fetchval("SELECT to_char(NOW() AT TIME ZONE 'UTC' + interval '6 months', 'YYYY\"_q\"Q')")
         await owner.execute(f"DROP TABLE auth_audit_log_{label}; DROP TABLE answer_feedback_{label}")
         assert await call("ensure_partitions") == (jobs.FAILED, 2, 1)  # 감사의 칸은 만들고, 문서 이력의 칸만 실패로 셈
+        failed = [r for r in caplog.records if getattr(r, "event", None) == "job.item_failed"][-1]
+        assert (failed.getMessage(), failed.code) == ("doc_lineage_event 의 다음 분기 칸을 처리하지 못함", "42883")
         assert await owner.fetchval("SELECT count(*) FROM pg_inherits WHERE inhrelid IN ($1::text::regclass, $2::text::regclass)",
                                     f"auth_audit_log_{label}", f"answer_feedback_{label}") == 2
         assert await call("purge_ops_incidents") == (jobs.FAILED, 0, 0)

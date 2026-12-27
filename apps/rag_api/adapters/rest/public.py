@@ -157,5 +157,5 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: D
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "document", tid)
-    return await documents.view(s.engine, s.pool, request_display(request), s.rules, doc_id, doc_version, chunk_id,
+    return await documents.view(s.engine, s.pool, request_display(request), doc_id, doc_version, chunk_id,
                                 request_reader(request, ctx), tid, ip=client_ip(request))

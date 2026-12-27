@@ -307,11 +307,11 @@ def test_details_go_only_to_people_who_pass_or_see_every_document():
 def test_without_the_details_only_the_way_and_the_request_are_left(path, monkeypatch):
     """감사 담당(사원급): 문서 번호 · 사유 · 앞뒤 값이 없고, 문서 번호나 까닭으로는 찾지 못함(찾아지는지로 있는지 알게 됨). 403 이면 조회 기록도 없음."""
     monkeypatch.setattr(view, "reads_details", lambda who: False)
-    secret = row(1, action="doc_acl_update") | {"detail_json": json.dumps({"doc_id": "HR-A-1", "reason": "희망퇴직 명단", "via": "review", "trace_id": "adm-x", "before": {"allowed_depts": ["HR"]}, "job_id": 3, "own_dept": False})}
+    secret = row(1, action="doc_acl_update") | {"detail_json": json.dumps({"doc_id": "HR-A-1", "reason": "희망퇴직 명단", "via": "review", "trace_id": "adm-x", "before": {"allowed_depts": ["HR"]}, "job_id": 3, "other_dept": False})}
     odd = row(2) | {"detail_json": json.dumps({"via": {"doc_id": "HR-A-1"}, "trace_id": None})}
     conn, day = FakeConn([secret, odd]), {"from": "2026-12-01", "to": "2026-12-02"}
     res = request(app_with(conn), "GET", path, params=day)
-    assert res.status_code == 200 and not [word for word in ("HR-A-1", "희망퇴직", "before", "job_id", "own_dept") if word in res.text]
+    assert res.status_code == 200 and not [word for word in ("HR-A-1", "희망퇴직", "before", "job_id", "other_dept") if word in res.text]
     if path == LIST:
         assert [item["detail"] for item in res.json()["logs"]] == [{"via": "review", "trace_id": "adm-x", "detail_hidden": True}, {"detail_hidden": True}]
         assert res.json()["logs"][0]["actor"]["name"] == "관리자" and res.json()["logs"][0]["action"] == "doc_acl_update"

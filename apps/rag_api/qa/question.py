@@ -17,7 +17,7 @@ class Analysis:
     procedure: bool         # 절차 질문 → graph_hybrid
     personal_lookup: bool   # 개인·실시간 조회 → 근거 부족 응답의 그룹웨어 안내에만 씀
     case_status: bool       # 특정 건의 처리 현황 조회 → 찾지 않고 근거 부족 + 그룹웨어 안내
-    guide: str | None       # 그룹웨어 안내의 문구. 맞는 메뉴가 없으면 None
+    guide: str | None       # 그룹웨어 안내의 이름(`answer_texts.personal_guides`). 맞는 메뉴가 없으면 None
     depts: tuple[str, ...]  # 질의가 지목한 부서(R2 기준 부서, 2단계)
 
 
@@ -63,7 +63,7 @@ def analyze(question: str, rules: Rules, name_parts: dict[str, tuple[str, ...]])
     hit = lambda patterns: any(p.search(question) for p in patterns)
     status, maybe = hit(rules.case_status_patterns) or read.asks(rules.case_status.sure), read.asks(rules.case_status.unsure)
     personal = any((hit(rules.personal_lookup_patterns), maybe, *map(read.asks, rules.personal_values)))
-    guide = next((g.text for g in rules.groupware_guides if read.has(g.words + g.status_words if status or maybe else g.words)), None)
+    guide = next((g.guide for g in rules.groupware_guides if read.has(g.words + g.status_words if status or maybe else g.words)), None)
     depts = tuple(code for code, parts in name_parts.items()
                   if any(re.search(re.escape(p) + r"\s*(부서|팀|세칙)", question) for p in parts))
     return Analysis(question, hit(rules.procedure_patterns), personal, status, guide, depts)

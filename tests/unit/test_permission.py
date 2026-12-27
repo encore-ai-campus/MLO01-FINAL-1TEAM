@@ -9,7 +9,7 @@ from test_protection import person
 
 from readers import default_reader
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy.document_view import in_own_dept
+from rag_shared.policy.document_view import other_dept
 from rag_shared.policy.permission import CHANGES, GATES, JUDGED_AFTER, JUDGED_WITH_VERSION, RESTORES, Action, Decision, Granted, allowed_actions, decide, granted, permitted
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions, ManageAction
@@ -36,13 +36,15 @@ def given(ctx, *actions: str, **more) -> Granted:
     return granted(default_reader(ctx), rules({"who": {"roles": [ctx.role]}, "actions": actions, **more}))
 
 
-def test_own_dept_of_a_view_is_the_main_or_an_extra_dept_and_unknown_without_a_person():
-    """열람 기록의 `own_dept`: 볼 수 있는지가 아니라 소관이 그 사람의 부서인지."""
+def test_other_dept_of_a_view_is_another_business_dept_and_unknown_without_a_dept():
+    """열람 기록의 `other_dept`: 소관이 내 부서도 전사 공통도 아님. 볼 수 있는지와는 상관없음."""
     mine = person("DEPT_MANAGER", "FIN", extra=["HR"])
-    assert [in_own_dept(mine, dept) for dept in ("FIN", "HR", "LGL")] == [True, True, False]
-    assert [in_own_dept(person("CEO", dept), "FIN") for dept in ("FIN", "HR", None)] == [True, False, False]
-    assert [in_own_dept(person("EMPLOYEE", dept), "") for dept in (None, "", " ")] == [False] * 3
-    assert in_own_dept(AuthContext(principal_type="anonymous", active_pack="base", snapshot_at=mine.snapshot_at), "FIN") is None
+    assert [other_dept(mine, dept) for dept in ("FIN", "HR", "COMMON", "LGL")] == [False, False, False, True]
+    assert [other_dept(person("CEO", "HR"), dept) for dept in ("HR", "COMMON", "FIN")] == [False, False, True]
+    nobody = AuthContext(principal_type="anonymous", active_pack="base", snapshot_at=mine.snapshot_at)
+    for ctx in (nobody, *(person("EMPLOYEE", dept) for dept in (None, "", " "))):
+        assert [other_dept(ctx, dept) for dept in ("FIN", "COMMON")] == [None, None]
+    assert other_dept(person("EMPLOYEE", None, extra=["HR"]), "FIN") is True
 
 
 def test_every_action_has_a_gate():

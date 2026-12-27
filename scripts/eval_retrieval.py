@@ -5,19 +5,22 @@
   평가 문항은 열람 차단·근거 없는 질문·이전 버전 보기를 뺀 것, "닿는 문항"은 정답 문서가 모두 질문자 열람·팩 안인 것.
 - 질문자: actor_dept 가 PUBLIC 이면 비로그인, 아니면 그 부서의 ACTIVE 직원. 팩은 문항 pack(없으면 it_service).
 - 근거 부족 판정 재측정(`docs/research/근거 부족 판정 실측.md`): 후보 상위 10 청크의 IDF 덮음 최댓값 < 0.40 또는
-  벡터 1위 코사인 < 0.21 이면 근거 부족. 질의 토큰이 없으면 코사인만. 기준값은 rules.md 의 값이고 바꾸지 않습니다.
+  벡터 1위 코사인 < 0.21 이면 근거 부족(기본값). 질의 토큰이 없으면 코사인만. 기준값은 회사 설정 `answer_evidence`(--settings).
 - 벡터 1위 코사인은 엔진이 따로 넘기는 값(`RetrievalResult.vector_top1_cosine`)을 씁니다. 결과 상한은 설정 기본값입니다.
 - 권한 밖 결과는 정제본 documents.yaml 의 열람·팩으로 따로 셉니다(구현과 다른 판정으로 확인).
 
 환경 변수: DATABASE_URL(개발 DB), RAG_GOLDEN_QA(golden_qa_v2.yaml), RAG_DATA_DIR(rag_ready 폴더),
 EMBED_BASE_URL·EMBED_MODEL·EMBED_TIMEOUT_S 등(shared.config)
 사용: PYTHONPATH=apps python scripts/eval_retrieval.py [결과 경로(기본 eval/results/retrieval_eval.json)]
-      [--snapshot 경로] [--embed-cache 경로] [--bench N] [--today YYYY-MM-DD]
+      [--snapshot 경로] [--embed-cache 경로] [--bench N] [--today YYYY-MM-DD] [--settings 경로]
+--settings 는 회사 설정 파일({"answer_evidence": {…}, "answer_texts": {…}}, 안 적은 설정은 기본값). 없으면 재는 DB 에 저장된 값을 씁니다.
+결과의 config 에 값과 어디서 읽었는지(`settings_from`)를 적습니다.
 결과·캐시·스냅샷에는 집계와 문항 ID 단위 값만 담습니다(질의·본문 없음). 캐시·스냅샷은 저장소 밖 경로만 허용합니다.
 """
 import argparse
 import asyncio
 import contextvars
+import hashlib
 import json
 import math
 import os
@@ -27,6 +30,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from datetime import date, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 import asyncpg
 import yaml
@@ -38,12 +42,16 @@ from rag_api.knowledge_engine.age_backend import verify_age_ready
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.pg_backend import build_search, law_current
 from rag_api.knowledge_engine.types import RetrievalQuery
+from rag_api.qa.evidence import Question, judge
 from rag_api.rules import values
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_shared.current_version import KST, today_kst
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_shared.policy.document_view import reader
+from rag_shared.policy_settings import DEFAULTS, parse_setting, read_policy, reject_retired_env
+from rag_shared.policy_settings.answer_evidence import AnswerEvidence
+from rag_shared.policy_settings.answer_texts import AnswerTexts
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
 from rag_shared.policy_settings.roles import DEFAULT_ROLES
 from rag_shared.policy.protection import Gate
@@ -53,6 +61,40 @@ from rag_shared.tokenize import current_dict_version, tokenize_ko
 REPO = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 11, 21)
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+SETTINGS = ("answer_evidence", "answer_texts")  # 평가가 회사 값으로 받는 설정
+
+
+class Company(NamedTuple):
+    evidence: AnswerEvidence
+    texts: AnswerTexts
+    source: str  # file(--settings) · database(재는 DB) · default(DB 를 쓰지 않음)
+
+
+def company_settings(path: Path | None) -> Company:
+    """회사 설정 파일. 앱과 같은 검증을 거치고, 없거나 안 적은 설정은 기본값."""
+    raw = json.loads(path.read_text(encoding="utf-8")) if path else {}
+    if unknown := sorted(raw.keys() - set(SETTINGS)):
+        raise SystemExit(f"--settings 에 쓸 수 없는 설정: {unknown}")
+    return Company(*(parse_setting(key, raw[key]) if key in raw else DEFAULTS[key] for key in SETTINGS), "file" if path else "default")
+
+
+async def measured_settings(path: Path | None, database_url: str) -> Company:
+    """재는 설정: 파일을 주면 그것, 아니면 앱처럼 그 DB 에 저장된 값(저장한 적이 없으면 기본값). eval_qa 도 씀."""
+    if path:
+        return company_settings(path)
+    conn = await asyncpg.connect(database_url)
+    try:
+        return Company(*[await read_policy(conn, key) for key in SETTINGS], "database")
+    finally:
+        await conn.close()
+
+
+def dumped(company: Company) -> dict:
+    """결과의 `config` 에 적는 모양. 문구는 해시만: 결과에는 글을 담지 않음."""
+    return {"answer_evidence": company.evidence.model_dump(mode="json"), "settings_from": company.source,
+            "answer_texts_sha": hashlib.sha256(company.texts.model_dump_json().encode()).hexdigest()[:16]}
 
 
 def outside_repo(path: Path) -> Path:
@@ -444,7 +486,7 @@ def recompute_file(
     )
 
 
-def _snapshot_strategy(res, tokens: list[str], stats, cfg: Config, *, multi_hop: bool = False) -> dict:
+def _snapshot_strategy(res, tokens: list[str], stats, evidence: AnswerEvidence, *, procedure: bool = False) -> dict:
     return {
         "chunks": [
             {
@@ -458,7 +500,7 @@ def _snapshot_strategy(res, tokens: list[str], stats, cfg: Config, *, multi_hop:
             for c in res.chunks
         ],
         "vector_top1_cosine": res.vector_top1_cosine,
-        "insufficient": term_stats.insufficient(res, tokens, stats, cfg, multi_hop=multi_hop),
+        "insufficient": judge(res, Question(tokens, procedure), stats, evidence).lacking,
         "is_fallback": res.status.is_fallback,
     }
 
@@ -491,6 +533,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--bench-concurrency", type=int, default=1, help="--bench 동시 요청 수(기본 1)")
     parser.add_argument("--bench-with-laws", action="store_true", help="--bench 측정 시 관련 법령 채널 포함")
     parser.add_argument("--today", type=str, default=None, help="기준일 YYYY-MM-DD(기본 한국 오늘 날짜)")
+    parser.add_argument("--settings", type=Path, default=None, help="회사 설정 JSON(안 적은 설정은 기본값). 없으면 재는 DB 의 값")
     parser.add_argument("--recompute", type=Path, default=None, help="기존 retrieval_eval.json 오프라인 결정론 지표 재집계(DB 불필요)")
     parser.add_argument("--data-dir", type=Path, default=None, help="--recompute 시 정제본 메타 디렉터리(미지정 시 RAG_DATA_DIR)")
     return parser.parse_args(argv)
@@ -498,7 +541,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | None = None,
                bench: int = 0, bench_concurrency: int = 1, bench_with_laws: bool = False,
-               today: date | None = None) -> None:
+               today: date | None = None, settings: Path | None = None) -> None:
+    reject_retired_env()  # 옛 이름으로 준 기준이 말없이 빠진 채 재지 않게
     cfg = Config.from_env({**os.environ, "SEARCH_MIN_MS": "0"})  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
     data_dir, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
     started = datetime.now(KST).isoformat(timespec="seconds")
@@ -525,6 +569,8 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
             warmup = False
         embedder = cached
 
+    company = await measured_settings(settings, cfg.database_url)
+    evidence = company.evidence
     pool, engine = await open_engine(cfg, embedder=embedder, warmup=warmup, today=today)
     stats = term_stats.current()
     in_force = await laws_in_force(pool, today) if snapshot is not None else set()
@@ -551,20 +597,20 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                     cached.check_error()
                 ms = (time.perf_counter() - t) * 1000
                 if snapshot is not None:
-                    snap_row[strategy] = _snapshot_strategy(res, tokens, stats, cfg, multi_hop=(strategy == "graph_hybrid"))
+                    snap_row[strategy] = _snapshot_strategy(res, tokens, stats, evidence, procedure=(strategy == "graph_hybrid"))
                 docs = doc_order([c.chunk_id for c in res.chunks])
                 key = "" if strategy == "hybrid" else "graph_"
                 row[key + "top_docs"] = docs[:10]
                 if case["expected_doc_ids"]:
                     row[key + "recall5"], row[key + "rr10"] = recall_rr(case["expected_doc_ids"], docs)
                     row[key + "ndcg5"] = round(ndcg_at_5(case["expected_doc_ids"], docs), 6)
-                top5_single, top5_union = _top_chunk_coverages(res.chunks, tokens, stats, cfg.qa_evidence_chunks)
+                top5_single, top5_union = _top_chunk_coverages(res.chunks, tokens, stats, evidence.evidence_chunks)
                 if strategy == "graph_hybrid":
                     row["graph_top5_single_max"] = None if top5_single is None else round(top5_single, 3)
                     row["graph_top5_union_coverage"] = None if top5_union is None else round(top5_union, 3)
-                    row["graph_insufficient"] = term_stats.insufficient(res, tokens, stats, cfg, multi_hop=True)
+                    row["graph_insufficient"] = judge(res, Question(tokens, True), stats, evidence).lacking
                     continue
-                coverage = term_stats.top_coverage(res, tokens, stats, cfg.insufficient_coverage_chunks)
+                coverage = term_stats.top_coverage(res, tokens, stats, evidence.coverage.chunks)
                 cosine = res.vector_top1_cosine
                 row.update(
                     latency_ms=round(ms, 1), is_fallback=res.status.is_fallback, chunks=len(res.chunks),
@@ -575,10 +621,10 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                     top5_single_max=None if top5_single is None else round(top5_single, 3),
                     top5_union_coverage=None if top5_union is None else round(top5_union, 3),
                     cosine=None if cosine is None else round(cosine, 3),
-                    insufficient=term_stats.insufficient(res, tokens, stats, cfg, multi_hop=False))  # qa 와 같은 판정 함수
+                    insufficient=judge(res, Question(tokens), stats, evidence).lacking)  # qa 와 같은 판정 함수
             if snapshot is not None:
                 law_res = await engine.retrieve(
-                    RetrievalQuery(case["query"], strategy="hybrid", with_laws=True, gate=Gate.READ), who, today=today)
+                    RetrievalQuery(case["query"], strategy="hybrid", law_min=evidence.similarity_min, gate=Gate.READ), who, today=today)
                 if cached is not None:
                     cached.check_error()
                 snap_row["related_laws"] = [
@@ -620,7 +666,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                             cached.set_case(case["id"], case["query"])
                             t = time.perf_counter()
                             await engine.retrieve(
-                                RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws, gate=Gate.READ),
+                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ),
                                 reader(actor(case), DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), today=today,
                             )
                             cached.check_error()
@@ -633,7 +679,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                             cached.set_case(case["id"], case["query"])
                             t = time.perf_counter()
                             await engine.retrieve(
-                                RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws, gate=Gate.READ),
+                                RetrievalQuery(case["query"], strategy=strategy, law_min=evidence.similarity_min if bench_with_laws else None, gate=Gate.READ),
                                 reader(actor(case), DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), today=today,
                             )
                             cached.check_error()
@@ -688,7 +734,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
         "leaks": sum(r["leaks"] for r in rows), "non_current_chunks": sum(r["non_current_chunks"] for r in rows),
         "acl_003": next(({k: r[k] for k in ("leaks", "chunks", "top_docs", "discoverable_hints")}
                          for r in rows if r["id"] == "GQA-ACL-003"), None),
-        "r3": {"thresholds": {"coverage": cfg.insufficient_coverage_min, "cosine": cfg.insufficient_cosine_min},
+        "r3": {"thresholds": {"coverage": evidence.coverage.min, "cosine": evidence.similarity_min},
                "should_block": len(neg), "blocked": sum(r["insufficient"] for r in neg),
                "answered": len(answered), "wrongly_blocked": sum(r["insufficient"] for r in answered),
                "missed": [r["id"] for r in neg if not r["insufficient"]],
@@ -714,10 +760,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                                           "ontology_expansion_mode": cfg.ontology_expansion_mode,
                                           "rrf_weight_expansion": cfg.rrf_weight_expansion,
                                           "rrf_weight_related_docs": cfg.rrf_weight_related_docs,
-                                          "r3_mode": cfg.r3_mode,
-                                          "r3_evidence_union_min": cfg.r3_evidence_union_min,
-                                          "r3_evidence_single_min": cfg.r3_evidence_single_min,
-                                          "insufficient_coverage_chunks": cfg.insufficient_coverage_chunks,
+                                          **dumped(company),
                                           "vector_channel_enabled": cfg.vector_channel_enabled,
                                           "ontology_expansion_limit": cfg.ontology_expansion_limit,
                                           "include_benchmark": RetrievalQuery.include_benchmark,
@@ -749,4 +792,5 @@ if __name__ == "__main__":
             bench_concurrency=args.bench_concurrency,
             bench_with_laws=args.bench_with_laws,
             today=eval_today,
+            settings=args.settings,
         ))

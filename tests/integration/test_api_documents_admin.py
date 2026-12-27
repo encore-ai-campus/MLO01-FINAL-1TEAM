@@ -990,8 +990,8 @@ def test_review_access_uses_pending_header_as_real_rag_app():
                     # 2. ADMIN: 변경점 200 + doc_view 1건(대기 판 version_id)
                     assert (await client.get(diff("RVA-GEN-001"), headers=_as("admin"))).status_code == 200
                     views = await audits("doc_view", "RVA-GEN-001")
-                    assert [(v["version_id"], v["via"], v["security_level"], v["own_dept"]) for v in views] == [
-                        (str(pend["RVA-GEN-001"]), "review_diff", "A", False)
+                    assert [(v["version_id"], v["via"], v["security_level"], v["other_dept"]) for v in views] == [
+                        (str(pend["RVA-GEN-001"]), "review_diff", "A", True)
                     ]
 
                     # 3. 문서는 자기 부서 A급이어도 대기 판이 다른 부서 A급이면 부서 관리자 404

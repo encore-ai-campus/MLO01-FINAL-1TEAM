@@ -182,7 +182,7 @@ def test_engine_passes_active_pack_to_both_main_and_law_remote_embeddings(tmp_pa
     checked = PolicyCheckedEmbedder(RecordingEmbedder(), remote_cfg, approve=policy.approval(spy_approve))
     ports = FakePorts(keyword_rows=[row("A", doc_id="D1", bm25=2.0)], vector_rows=[row("B", doc_id="D2", distance=0.1)])
     eng = ports.engine(embedder=checked, config=remote_cfg)
-    res = asyncio.run(eng.retrieve(RetrievalQuery("지결 정산", with_laws=True, law_text="원본 법령 질문", gate=Gate.READ), default_reader(HR), today=D1))
+    res = asyncio.run(eng.retrieve(RetrievalQuery("지결 정산", law_min=0.21, law_text="원본 법령 질문", gate=Gate.READ), default_reader(HR), today=D1))
 
     assert res.status.is_fallback is False and res.status.reason_codes == ()
     assert set(embedded) == {"지결 정산", "원본 법령 질문"}

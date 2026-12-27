@@ -41,21 +41,21 @@ class Tally:
         if written and (doc_id := row.get("doc_id")):  # 법령의 판에는 없음
             self.docs.add(doc_id)
 
-    def fail(self, error: Exception) -> None:
+    def fail(self, error: Exception, what: str) -> None:
         self.failed += 1
-        log.warning("항목 하나를 처리하지 못함", extra={"event": "job.item_failed",
+        log.warning("%s 처리하지 못함", what, extra={"event": "job.item_failed",
                                               "code": getattr(error, "sqlstate", None) or type(error).__name__})
 
 
 @contextmanager
-def skip_failed(conn, tally: Tally):
-    """문서 하나의 DB 오류를 세고 다음 문서로 넘어가게 함. 연결이 끊겼으면 그대로 올림."""
+def skip_failed(conn, tally: Tally, what: str = "항목 하나를"):
+    """문서 하나(`what`)의 DB 오류를 세고 다음 문서로 넘어가게 함. 연결이 끊겼으면 그대로 올림."""
     try:
         yield
     except asyncpg.PostgresError as e:
         if conn.is_closed():
             raise
-        tally.fail(e)
+        tally.fail(e, what)
 
 
 async def for_each(conn, tally: Tally, doc_ids: Iterable[str], act: Callable[[str], Awaitable[int]]) -> None:

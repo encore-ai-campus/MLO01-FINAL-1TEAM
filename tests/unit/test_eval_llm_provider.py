@@ -16,6 +16,7 @@ from rag_api.shared import llm
 from rag_api.shared.llm import LLMClient
 from test_external_llm import config, response
 from test_qa import DEPTS, QA_DEPTS, FakeEngine, chunk, result
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 
 
@@ -29,8 +30,8 @@ def test_fingerprint_covers_effective_destination_request_and_input(tmp_path):
     golden.write_text("cases: []")
     reference.write_text("{}")
 
-    def capture(cfg):
-        return eval_qa.evaluation_config(cfg, data, golden, reference)
+    def capture(cfg, company=eval_retrieval.company_settings(None)):
+        return eval_qa.evaluation_config(cfg, data, golden, reference, company)
 
     cfg = config("compatible", llm_base_url="https://a.example.test/v1",
                  database_url="postgresql://db_user:db-secret@db.example.test/db?token=db-secret",
@@ -41,13 +42,46 @@ def test_fingerprint_covers_effective_destination_request_and_input(tmp_path):
     assert all(s not in json.dumps(current) for s in ("db-secret", "embed-secret", "synthetic-provider-key"))
     for change in ({"llm_base_url": "https://b.example.test/v1"},
                    {"llm_base_url": "https://a.example.test/other"},
-                   {"llm_top_p": .8}, {"llm_model": "other-model"}, {"qa_evidence_chunks": 4},
+                   {"llm_top_p": .8}, {"llm_model": "other-model"},
                    {"llm_provider": "openai", "llm_base_url": "", "llm_model": "gpt-4.1-mini"}):
         assert capture(dataclasses.replace(cfg, **change)) != current
     assert capture(dataclasses.replace(cfg, llm_api_key="other-secret")) == current
+    stricter = tmp_path / "settings.json"
+    stricter.write_text(json.dumps({"answer_evidence": DEFAULTS["answer_evidence"].model_dump(mode="json") | {"similarity_min": 0.55}}))
+    assert capture(cfg, eval_retrieval.company_settings(stricter)) != current  # 다른 기준의 작업 파일에 이어 돌지 않음
+    stricter.write_text(json.dumps({"answer_texts": {"insufficient": "근거 없음"}}))
+    other = capture(cfg, eval_retrieval.company_settings(stricter))
+    assert other != current and "근거 없음" not in json.dumps(other, ensure_ascii=False)
+    stricter.write_text(json.dumps({"qa_history": {}}))
+    with pytest.raises(SystemExit, match="qa_history"):
+        eval_retrieval.company_settings(stricter)
     assert {"prompt_sha", "schema_sha", "golden_sha", "stage1_sha", "data_sha", "request_options"} <= current.keys()
     packed.write_text("[1]")
     assert capture(cfg)["data_sha"] != current["data_sha"]
+
+
+@pytest.mark.parametrize("ref", [{"rows": []}, {"config": {"answer_evidence": DEFAULTS["answer_evidence"].model_dump(mode="json") | {"similarity_min": 0.55}}, "rows": []}])
+def test_the_first_stage_must_have_used_the_same_settings(tmp_path, monkeypatch, ref):
+    """1단계의 근거 판정이 다른 기준이면 견주지 않고 멈춤(기준이 적히지 않은 옛 결과도)."""
+    (tmp_path / "documents.yaml").write_text("[]")
+    golden, reference = tmp_path / "golden.yaml", tmp_path / "ref.json"
+    golden.write_text("cases: []")
+    reference.write_text(json.dumps(ref))
+    settings = tmp_path / "settings.json"
+    settings.write_text("{}")
+    for key, value in {"RAG_DATA_DIR": str(tmp_path), "RAG_GOLDEN_QA": str(golden), "DATABASE_URL": "x", "LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "m"}.items():
+        monkeypatch.setenv(key, value)
+    with pytest.raises(SystemExit, match="answer_evidence"):
+        asyncio.run(eval_qa.main(tmp_path / "work.jsonl", tmp_path / "out.json", reference, settings=settings))
+
+
+@pytest.mark.parametrize("run", [lambda p: eval_qa.main(p / "work.jsonl", p / "out.json", p / "ref.json"), lambda p: eval_retrieval.main(p / "out.json")])
+def test_an_old_name_for_a_limit_stops_the_evaluation(tmp_path, monkeypatch, run):
+    """옛 환경 변수로 준 기준이 말없이 빠진 채 기본값으로 재지 않음."""
+    monkeypatch.setenv("DATABASE_URL", "x")
+    monkeypatch.setenv("R3_MODE", "evidence_set")
+    with pytest.raises(RuntimeError, match="R3_MODE.*answer_evidence"):
+        asyncio.run(run(tmp_path))
 
 
 def write_policy(tmp, provider, url, purpose, **changes):
@@ -73,7 +107,7 @@ def test_eval_cli_uses_configured_policy_and_separate_provider_result(provider, 
     question, answer = "정산 방법에 관한 합성 질문", "기록하지 않을 합성 답변"
     golden.write_text(json.dumps({"cases": [{"id": "Q", "query": question, "mode": "qa", "category": "test",
         "actor_dept": "FIN", "expected_doc_ids": ["A"], "expected_behavior": "answer_with_citation"}]}))
-    reference.write_text(json.dumps({"rows": [{"id": "Q", "insufficient": False}]}))
+    reference.write_text(json.dumps({"config": eval_retrieval.dumped(eval_retrieval.company_settings(None)), "rows": [{"id": "Q", "insufficient": False}]}))
     origin_by_provider = {"openai": "https://api.openai.com", "anthropic": "https://api.anthropic.com",
                           "compatible": "https://compatible.example.test"}
     base = origin_by_provider[provider] + "/v1" if provider == "compatible" else ""
@@ -113,7 +147,11 @@ def test_eval_cli_uses_configured_policy_and_separate_provider_result(provider, 
         body = json.dumps({"status": "answered", "answer": [{"text": answer, "citations": [evidence.chunk_id]}]})
         return response(provider, body)
 
+    async def nothing_saved(path, database_url):
+        return eval_retrieval.company_settings(path)
+
     monkeypatch.setattr(eval_retrieval, "open_engine", open_engine)
+    monkeypatch.setattr(eval_retrieval, "measured_settings", nothing_saved)
     monkeypatch.setattr(eval_qa.departments, "load", load)
     monkeypatch.setattr(llm, "LLMClient", lambda cfg, **kw: LLMClient(cfg, transport=httpx.MockTransport(handler), **kw))
     script = str(eval_qa.REPO / "scripts/eval_qa.py")

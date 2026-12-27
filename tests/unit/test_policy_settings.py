@@ -9,7 +9,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["upload_review_permissions", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "anomaly_rules"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -36,6 +36,7 @@ def test_defaults_match_current_behavior():
     assert DEFAULTS["law_sync"].model_dump(mode="json") == {"enabled": True, "extra_law_ids": [], "excluded_law_ids": []}
     assert DEFAULTS["upload_formats"].model_dump(mode="json") == FORMATS
     assert DEFAULTS["answer_record"].model_dump(mode="json") == {"mode": "all", "pending_hours": 24, "keep_days": 90}
+    assert DEFAULTS["answer_evidence"].model_dump(mode="json") == EVIDENCE  # 02 아키텍처 v2.0 28줄, QA 기준서 27줄
     # 규칙의 칸이 늘면 여기서 실패함: 뒤 단계의 칸은 그 단계의 키의 하위 모델에만 더함(옛 앱이 저장된 값을 못 읽음)
     every = {"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"], "security_levels": ["A", "B", "C", "D"]}
     states = ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify"]
@@ -43,6 +44,32 @@ def test_defaults_match_current_behavior():
         {"who": {"roles": ["ADMIN"], "depts": ["*"], "users": ["*"]}, "scope": "all", **every,
          "actions": [*states, "set_discoverable", "rollback", "reactivate", "update_acl", "change_owner"]},
         {"who": {"roles": ["DEPT_MANAGER"], "depts": ["*"], "users": ["*"]}, "scope": "own_dept", **every, "actions": states}]}
+
+
+EVIDENCE = {"evidence_chunks": 5, "similarity_min": 0.21, "followup_min": 0.25, "coverage": {"chunks": 10, "min": 0.40, "procedure": None}, "checks": []}
+OFFICIAL, DISTINCT = ({"piece": name, "min": 2} for name in ("official_documents", "distinct_documents"))
+
+
+@pytest.mark.parametrize("change", [{"evidence_chunks": 1}, {"similarity_min": 1}, {"followup_min": 1e-9}, {"coverage": {"chunks": 20, "min": 1.0}},
+                                    {"coverage": {"chunks": 1, "min": 0.4, "procedure": {"one": 0.25, "joined": 1}}},
+                                    {"checks": [DISTINCT, OFFICIAL | {"min": 1}]}, {"checks": [DISTINCT, OFFICIAL], "evidence_chunks": 2}, {"checks": [OFFICIAL | {"min": 5}]}])
+def test_answer_evidence_accepts_the_ends(change):
+    parse_setting("answer_evidence", EVIDENCE | change)
+
+
+@pytest.mark.parametrize("raw", [
+    *({k: v for k, v in EVIDENCE.items() if k != name} for name in EVIDENCE), EVIDENCE | {"typo": 1},
+    *(EVIDENCE | {"evidence_chunks": v} for v in (0, 6, 5.0, "5", True, None)),
+    *(EVIDENCE | {name: v} for name in ("similarity_min", "followup_min") for v in (0, -0.1, 1.01, "0.2", True, None)),  # 0 이면 그 조건을 끈 것과 같음
+    *(EVIDENCE | {"coverage": EVIDENCE["coverage"] | c} for c in ({"chunks": 0}, {"chunks": 21}, {"min": 0}, {"min": 1.1}, {"procedure": {}}, {"procedure": {"one": 0.2}},
+                                                                 {"procedure": {"one": 0, "joined": 0.5}}, {"typo": 1})),
+    *(EVIDENCE | {"checks": c} for c in ([DISTINCT, DISTINCT], [OFFICIAL, OFFICIAL | {"min": 1}], [DISTINCT | {"min": 1}], [OFFICIAL | {"min": 0}], [OFFICIAL | {"min": 6}], [{"piece": "distinct_documents"}],
+                                         [DISTINCT | {"min": 2.0}], [DISTINCT | {"piece": "coverage"}], [DISTINCT | {"typo": 1}], ["distinct_documents"], None, {})),
+    EVIDENCE | {"checks": [DISTINCT | {"min": 3}], "evidence_chunks": 2},  # 넘기는 조각보다 많은 문서: 늘 답하지 않게 됨
+    EVIDENCE | {"coverage": None}, EVIDENCE | {"coverage": {"chunks": 10}}])
+def test_answer_evidence_refuses_values_that_turn_a_condition_off(raw):
+    with pytest.raises(ValidationError):
+        parse_setting("answer_evidence", raw)
 
 
 FORMATS = {"allowed": ["md", "docx", "hwpx", "pdf"], "review": ["docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60}
@@ -218,15 +245,18 @@ ANOMALY = {
 def test_anomaly_rules_default_and_ends():
     """v0.4 510 ~ 515줄, 보관은 25차 76줄."""
     assert DEFAULTS["anomaly_rules"].model_dump(mode="json") == ANOMALY
-    for change in ({"keep_days": 7}, {"keep_days": 365}, {"restore_stuck": {"enabled": False, "seconds": 86400}}, {"mass_answer_view": ANOMALY["mass_answer_view"] | {"levels": []}}):
+    for change in ({"keep_days": 7}, {"keep_days": 365}, {"restore_stuck": {"enabled": False, "seconds": 86400}}, {"restore_stuck": {"enabled": True, "seconds": 30}},
+                   {"mass_answer_view": ANOMALY["mass_answer_view"] | {"levels": [], "enabled": False}}, {"mass_document_view": ANOMALY["mass_document_view"] | {"levels": []}},
+                   {"mass_document_view": ANOMALY["mass_document_view"] | {"levels": [], "other_depts": False, "enabled": False}}):
         assert parse_setting("anomaly_rules", ANOMALY | change).model_dump(mode="json") == ANOMALY | change
 
 
 @pytest.mark.parametrize("raw", [
     *({k: v for k, v in ANOMALY.items() if k != name} for name in ANOMALY), ANOMALY | {"typo": 1}, ANOMALY | {"keep_days": 6}, ANOMALY | {"keep_days": 366},
-    *(ANOMALY | {"restore_stuck": {"enabled": True, "seconds": v}} for v in (0, 86401, "300")), *(ANOMALY | {"grade_a_probe": {"enabled": True, "count": 5, "minutes": v}} for v in (0, 10081)),
+    *(ANOMALY | {"restore_stuck": {"enabled": True, "seconds": v}} for v in (29, 86401, "300")), *(ANOMALY | {"grade_a_probe": {"enabled": True, "count": 5, "minutes": v}} for v in (0, 10081)),
     ANOMALY | {"feedback_spike": {"enabled": True, "minutes": 5, "count": 100001}}, ANOMALY | {"mass_answer_view": ANOMALY["mass_answer_view"] | {"levels": ["B", "B"]}},
-    ANOMALY | {"mass_answer_view": ANOMALY["mass_document_view"]}])
+    ANOMALY | {"mass_answer_view": ANOMALY["mass_document_view"]}, ANOMALY | {"mass_answer_view": ANOMALY["mass_answer_view"] | {"levels": []}},  # 켰는데 셀 것이 없음
+    ANOMALY | {"mass_document_view": ANOMALY["mass_document_view"] | {"levels": [], "other_depts": False}}])
 def test_anomaly_rules_rejects_what_the_db_check_rejects(raw):
     with pytest.raises(ValidationError):
         parse_setting("anomaly_rules", raw)

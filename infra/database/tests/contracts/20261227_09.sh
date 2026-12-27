@@ -54,11 +54,14 @@ CREATE FUNCTION pg_temp.save(p_value jsonb) RETURNS text LANGUAGE sql AS $f$
 $f$;
 SET LOCAL ROLE rag_app;
 SELECT pg_temp.expect(pg_temp.save(v), '') FROM (VALUES
-    (pg_temp.rules()), (pg_temp.rules('{keep_days}', '7')), (pg_temp.rules('{keep_days}', '365')), (pg_temp.rules('{mass_answer_view,levels}', '[]')),
+    (pg_temp.rules()), (pg_temp.rules('{keep_days}', '7')), (pg_temp.rules('{keep_days}', '365')), (pg_temp.rules('{mass_answer_view}', '{"enabled": false, "minutes": 10, "count": 30, "levels": []}')),
+    (pg_temp.rules('{mass_document_view,levels}', '[]')), (pg_temp.rules('{mass_document_view,other_depts}', 'false')), (pg_temp.rules('{restore_stuck,seconds}', '30')),
+    (pg_temp.rules('{mass_document_view}', '{"enabled": false, "minutes": 10, "count": 30, "levels": [], "other_depts": false}')),
     (pg_temp.rules('{ingestion_stuck,seconds,batch}', '86400')), (pg_temp.rules('{feedback_spike,minutes}', '10080')), (pg_temp.rules('{grade_a_probe,count}', '100000'))) AS ok(v);
 SELECT pg_temp.expect(pg_temp.save(v), '23514') FROM (VALUES
     ('null'::jsonb), ('{}'), ('[]'), (pg_temp.rules() || '{"typo": 1}'), (pg_temp.rules('{keep_days}', '6')), (pg_temp.rules('{keep_days}', '366')), (pg_temp.rules('{keep_days}', '"90"')),
-    (pg_temp.rules('{restore_stuck,seconds}', '0')), (pg_temp.rules('{restore_stuck,seconds}', '86401')), (pg_temp.rules('{ingestion_stuck,seconds}', '300')),
+    (pg_temp.rules('{mass_answer_view,levels}', '[]')), (pg_temp.rules('{mass_document_view}', '{"enabled": true, "minutes": 10, "count": 30, "levels": [], "other_depts": false}')),
+    (pg_temp.rules('{restore_stuck,seconds}', '29')), (pg_temp.rules('{ingestion_stuck,seconds,markdown}', '29')), (pg_temp.rules('{restore_stuck,seconds}', '86401')), (pg_temp.rules('{ingestion_stuck,seconds}', '300')),
     (pg_temp.rules('{ingestion_stuck,seconds,typo}', '1')), (pg_temp.rules() #- '{ingestion_stuck,seconds,batch}'), (pg_temp.rules('{grade_a_probe,minutes}', '10081')),
     (pg_temp.rules('{grade_a_probe,count}', '100001')), (pg_temp.rules('{grade_a_probe,levels}', '[]')), (pg_temp.rules('{grade_a_probe,enabled}', '1')),
     (pg_temp.rules('{mass_document_view,levels}', '["A", "A"]')), (pg_temp.rules('{mass_document_view,levels}', '["E"]')), (pg_temp.rules('{mass_document_view,other_depts}', 'null')),

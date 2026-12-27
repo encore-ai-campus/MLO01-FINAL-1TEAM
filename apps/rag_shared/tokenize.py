@@ -82,7 +82,7 @@ def load_dictionary(concepts: list[ConceptTerm], dict_version: str) -> None:
     kiwi.tokenize("")  # 첫 분석 준비(약 0.6초)를 교체 전에 끝냄
     # 2.2의 4번: 긴 용어부터, 공백 여러 칸도 같은 것으로
     alts = [r"\s+".join(map(re.escape, t.split())) for t in sorted(spaced, key=len, reverse=True)]
-    _state = (kiwi, dict_version, re.compile("|".join(alts)) if alts else None, MorphemeSet(kiwi, [f"{w}/NNP" for w in words]))
+    _state = (kiwi, dict_version, re.compile("|".join(alts)) if alts else None, MorphemeSet(kiwi, [(w, "NNP") for w in words]))  # `낱말/품사` 글로 넘기면 용어 안의 `/` 뒤를 품사로 읽음
     _loaded_key = key
 
 

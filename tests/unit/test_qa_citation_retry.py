@@ -5,11 +5,12 @@ import dataclasses
 import pytest
 from fakes import FakeLLM
 from test_llm import hang, mock_llm
-from test_qa import RULES, FakeEngine, ask, chunk, dictionary, result, sentences, stats  # noqa: F401  (autouse 고정물)
+from test_qa import FakeEngine, ask, chunk, dictionary, result, sentences, stats  # noqa: F401  (autouse 고정물)
 
 from rag_api.qa import generate
 from rag_api.qa.prompt import LLMAnswer, cited_positions
 from rag_api.shared.llm import LLMFailed
+from rag_shared.policy_settings import DEFAULTS
 
 GOOD = sentences(("정산은 30일.", [1]), ("100만 원이 넘으면 본부장 승인.", [2]))
 WRONG = sentences(("정산은 30일.", [1]), ("100만 원이 넘으면 본부장 승인.", [9]))
@@ -79,7 +80,7 @@ def test_a_sentence_without_a_citation_is_only_dropped(caplog):
 
 def test_a_refusal_the_second_time_is_insufficient_evidence():
     r = ask(engine(), llm=Plays(WRONG, REFUSED))
-    assert r.result == "insufficient_evidence" and r.message == RULES.insufficient_message
+    assert r.result == "insufficient_evidence" and r.message == DEFAULTS["answer_texts"].insufficient
 
 
 @pytest.mark.parametrize("code", ["LLM_TIMEOUT", "LLM_SATURATED", "LLM_UNAVAILABLE"])

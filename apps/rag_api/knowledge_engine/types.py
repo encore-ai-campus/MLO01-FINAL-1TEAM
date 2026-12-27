@@ -15,7 +15,7 @@ class RetrievalQuery:
     doc_types: tuple[str, ...] = ()
     include_benchmark: bool = False
     doc_ids: tuple[str, ...] = ()  # 사용자가 고른 문서 안에서만(qa 5-13). 열람 조건 위에 더함
-    with_laws: bool = False  # 관련 법령(참고)도 같은 질의로 따로 찾음(경계 계약 4.15). 검색 첫 쪽·답변 첫 찾기만
+    law_min: float | None = None  # 관련 법령(참고)도 같은 질의로 따로 찾을 때의 유사도 하한(경계 계약 4.15, 회사 설정 `answer_evidence.similarity_min`). None 이면 찾지 않음. 검색 첫 쪽·답변 첫 찾기만
     gate: Gate = field(kw_only=True)  # 기본값 없음: 빠뜨리면 오류. OJT 추천 질문에서 온 질문은 DERIVE(설정 계획 v0.2 4절 D)
     law_text: str | None = None  # None 이면 text 와 동일. 멀티턴 rule_rewrite 폴백 시 법령만 원 질문 유지
     question_text: str | None = None  # text 에 앞 대화가 섞였을 때의 이번 질문. None 이면 섞이지 않음
@@ -105,7 +105,7 @@ class RetrievalResult:
     # 벡터 채널 1위 청크의 코사인(근거 부족 판정, qa.md §2). 합친 결과 밖으로 밀려도 남도록 따로 둠.
     # 벡터 채널을 안 돌았거나(is_fallback) 후보가 없으면 None. 점수 원값이라 응답에 내지 않습니다(설계 §2.2)
     vector_top1_cosine: float | None = None
-    related_laws: list[RelatedLaw] = field(default_factory=list)  # with_laws 일 때만 채움
+    related_laws: list[RelatedLaw] = field(default_factory=list)  # `law_min` 을 줄 때만 채움
 
 
 @dataclass(frozen=True)

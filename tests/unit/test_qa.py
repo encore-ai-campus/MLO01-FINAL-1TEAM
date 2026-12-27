@@ -24,11 +24,14 @@ from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, Re
                                             Trace)
 from rag_api.main import create_app
 from rag_api.qa import service
+from rag_api.qa.evidence import Judged, Question, judge
 from rag_api.qa.trail import AnswerTrail
 from rag_api.rules import values
 from rag_api.settings.departments import QADepartments
 from rag_api.shared.config import Config
 from rag_shared.policy.protection import Gate
+from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings.answer_evidence import Coverage
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 from asgi_client import post
 from fakes import QA_SETTINGS, FakeLLM
@@ -36,7 +39,7 @@ from test_llm import SECRET, completion, empty_body, mock_llm
 
 TODAY = date(2026, 11, 22)
 NOW = datetime(2026, 11, 22, tzinfo=UTC)
-RULES = values.load()
+RULES, TEXTS = values.load(), DEFAULTS["answer_texts"]
 DEPTS = {"HR": "인사·노무", "FIN": "재무·회계·세무", "SLS": "B2B영업·마케팅", "COMMON": "전사 공통"}
 QA_DEPTS = QADepartments({"HR": ("인사", "노무"), "FIN": ("재무", "회계", "세무"), "SLS": ("B2B영업", "마케팅", "영업"),
                           "COMMON": ("전사 공통",)},
@@ -153,17 +156,18 @@ def test_insufficient_boundaries():
     tokens = ["a", "b", "c", "d", "e"]
     res = result([chunk("A", lexemes=("a", "b"))], cosine=0.21)
     cov = term_stats.top_coverage(res, tokens, stats, 10)
-    at = Config(database_url="x", insufficient_coverage_min=cov, insufficient_cosine_min=0.21)
-    assert term_stats.insufficient(res, tokens, stats, at) is False  # 기준값과 같으면 통과(< 만 부족)
-    assert term_stats.insufficient(res, tokens, stats, Config(database_url="x", insufficient_coverage_min=cov + 1e-9))
-    assert term_stats.insufficient(result([chunk("A", lexemes=tokens)], cosine=0.2099), tokens, stats, at)  # 코사인 미달
-    assert term_stats.insufficient(result([]), tokens, stats, at)  # 청크 0건
+    least = lambda value: DEFAULTS["answer_evidence"].model_copy(update={"coverage": Coverage(chunks=10, min=value)})
+    at = least(cov)
+    assert judge(res, Question(tokens), stats, at).lacking is False  # 기준값과 같으면 통과(< 만 부족)
+    assert judge(res, Question(tokens), stats, least(cov + 1e-9)).lacking
+    assert judge(result([chunk("A", lexemes=tokens)], cosine=0.2099), Question(tokens), stats, at).lacking  # 코사인 미달
+    assert judge(result([]), Question(tokens), stats, at).lacking  # 청크 0건
     # 임베딩 장애: 코사인 없이 덮음만
-    assert term_stats.insufficient(result([chunk("A", lexemes=tokens)], is_fallback=True), tokens, stats, at) is False
-    assert term_stats.insufficient(result([chunk("A", lexemes=())], is_fallback=True), tokens, stats, at)
+    assert judge(result([chunk("A", lexemes=tokens)], is_fallback=True), Question(tokens), stats, at).lacking is False
+    assert judge(result([chunk("A", lexemes=())], is_fallback=True), Question(tokens), stats, at).lacking
     # 질의 토큰 없음: 덮음 없이 코사인만
-    assert term_stats.insufficient(result([chunk("A", lexemes=())], cosine=0.5), [], stats, at) is False
-    assert term_stats.insufficient(result([chunk("A", lexemes=())], cosine=0.1), [], stats, at)
+    assert judge(result([chunk("A", lexemes=())], cosine=0.5), Question([]), stats, at).lacking is False
+    assert judge(result([chunk("A", lexemes=())], cosine=0.1), Question([]), stats, at).lacking
 
 
 def test_coverage_looks_at_top_n_chunks_only():
@@ -211,7 +215,7 @@ def test_procedure_question_uses_graph_hybrid_and_r3_on_that_result():
 @pytest.mark.parametrize("previous, retrieves", [(None, 1), ("   ", 1), ("법인카드 사용", 2)])
 def test_retry_only_when_insufficient_and_previous_query(monkeypatch, previous, retrieves):
     seen = []
-    monkeypatch.setattr(service.term_stats, "insufficient", lambda res, tokens, stats, cfg, **kw: seen.append(tokens) or True)
+    monkeypatch.setattr(service, "judge", lambda res, asked, stats, rule: seen.append(asked.tokens) or Judged(True, 10))
     engine = FakeEngine(result([chunk("A")]))
     r = ask(engine, question="정산 기한", previous_query=previous)
     assert r.result == "insufficient_evidence" and len(engine.queries) == retrieves
@@ -332,7 +336,7 @@ def test_case_status_question_is_insufficient_without_retrieve_or_llm(enough):
 def test_groupware_guide_by_menu_and_default():
     guide = lambda q: ask(FakeEngine(result([])), question=q).notices[-1].text
     assert "[재무 정산 시스템]" in guide(NEG_PERSONAL[1]) and "[급여/연말정산]" in guide(NEG_PERSONAL[2])
-    assert "[근태/휴가]" in guide(NEG_PERSONAL[4]) and guide("오늘 구내식당 메뉴") == RULES.groupware_guide_default
+    assert "[근태/휴가]" in guide(NEG_PERSONAL[4]) and guide("오늘 구내식당 메뉴") == TEXTS.personal_guides.default
 
 
 # --- doc_ids(5-13) ----------------------------------------------------------------------------------------
@@ -427,7 +431,7 @@ def test_fallback_excerpts_until_llm():
 
 @pytest.fixture
 def enough(monkeypatch):
-    monkeypatch.setattr(service.term_stats, "insufficient", lambda *a, **kw: False)  # R3 는 위에서 따로 봄
+    monkeypatch.setattr(service, "judge", lambda *a, **kw: Judged(False, 10))  # R3 는 위에서 따로 봄
 
 
 def sentences(*pairs):
@@ -489,7 +493,7 @@ def test_answered_r1_primary_and_secondary_evidence(enough):
 
 def test_secondary_only_citation_gets_header_and_no_instruction_without_secondary(enough):
     r = ask(FakeEngine(result([chunk("S0", tier=2), chunk("P0")])), llm=FakeLLM(sentences(("답.", [2]))))  # E2 = S0
-    assert [e.doc_id for e in r.evidence] == ["S0"] and r.header == RULES.standard_template_header.format(title="S0 제목")
+    assert [e.doc_id for e in r.evidence] == ["S0"] and r.header == TEXTS.standard_template_header.format(title="S0 제목")
     llm = FakeLLM()
     ask(FakeEngine(result([chunk("P0"), chunk("P1", 2)])), llm=llm)  # 1순위만이면 보조 구역·우선 지시 없음
     user_msg = llm.calls[0][1]["content"]
@@ -510,7 +514,7 @@ def test_header_follows_standard_template_and_cards_say_which_tier_of_evidence(e
     21·22차 회신: 외부 참고 사례는 QA 후보에서 제외되어 표준 양식 머리말만 씀."""
     engine = FakeEngine(result([chunk("S0", tier=2), chunk("S1", 2, tier=2)]))  # 근거 E1~E2
     r = ask(engine, llm=FakeLLM(sentences(("답.", [1]))))
-    assert r.header == RULES.standard_template_header.format(title="S0 제목")
+    assert r.header == TEXTS.standard_template_header.format(title="S0 제목")
     assert [e.doc_type for e in r.evidence] == ["standard_template"]
     assert r.evidence[0].source_tier == 2 and r.evidence[0].source_badge is None  # 호환 필드는 그대로
     r = ask(FakeEngine(result([chunk("P0"), chunk("S0", tier=2)])), llm=FakeLLM(sentences(("답.", [1, 2]))))  # 사규 인용이 있으면 없음
@@ -534,7 +538,7 @@ def test_citation_validation(enough):
     dropped = ask(FakeEngine(result([chunk("A")], is_fallback=True)), llm=FakeLLM(sentences(("없음.", []))))
     assert dropped.result == "insufficient_evidence" and dropped.status.reason_codes == ["EMBEDDING_UNAVAILABLE"]
     refused = ask(engine, llm=FakeLLM(lambda ids: {"status": "insufficient", "answer": [{"text": "답.", "citations": ids[:1]}]}))
-    assert refused.result == "insufficient_evidence" and refused.message == RULES.insufficient_message
+    assert refused.result == "insufficient_evidence" and refused.message == TEXTS.insufficient
 
 
 def test_citation_limit_is_evidence_sent_not_search_result(enough):
@@ -572,7 +576,7 @@ def test_notices_scheduled_and_disclaimer(enough):
     assert [n.model_dump() for n in r.notices] == [
         {"kind": "scheduled_revision", "doc_id": "P0", "effective_from": later,
          "text": "[안내] 본 규정은 2026-11-23 시행 예정인 개정판 기준입니다."},  # 문서마다 하나, 오늘 시행(P1)은 아님
-        {"kind": "legal_disclaimer", "text": RULES.legal_disclaimer}]  # 그룹웨어 안내는 답변에 붙지 않음(근거 부족 응답에만)
+        {"kind": "legal_disclaimer", "text": TEXTS.legal_disclaimer.text}]  # 그룹웨어 안내는 답변에 붙지 않음(근거 부족 응답에만)
     assert [e.version_badge for e in r.evidence] == ["scheduled", "scheduled", None, None]
     r = ask(engine, llm=FakeLLM(sentences(("답.", [4]))))  # 인용한 문서만 봄
     assert r.notices == []
@@ -585,7 +589,7 @@ def test_answered_also_gets_discoverable_notice(enough):
     r = ask(FakeEngine(result([chunk("P0", effective=date(2026, 11, 23))]), hints=[hint]), llm=FakeLLM())
     assert r.result == "answered" and [n.kind for n in r.notices] == ["discoverable", "scheduled_revision"]
     assert r.notices[0].model_dump() == {"kind": "discoverable", "title": "직급별 연봉 밴드", "dept_owner": "HR",
-                                         "dept_name": "인사·노무", "text": RULES.cooperation_request.format(dept_name="인사·노무", dept_owner="HR")}
+                                         "dept_name": "인사·노무", "text": TEXTS.cooperation_request.format(dept_name="인사·노무", dept_owner="HR")}
     assert [e.doc_id for e in r.evidence] == ["P0"]  # 안내 문서는 근거에 섞지 않음
 
 
@@ -596,7 +600,7 @@ def test_fallback_also_gets_discoverable_notice(enough, llm):
     r = ask(FakeEngine(result([chunk("P0")]), hints=[hint]), llm=llm)
     assert r.result == "fallback_excerpts" and [n.model_dump() for n in r.notices] == [
         {"kind": "discoverable", "title": "직급별 연봉 밴드", "dept_owner": "HR", "dept_name": "인사·노무",
-         "text": RULES.cooperation_request.format(dept_name="인사·노무", dept_owner="HR")}]
+         "text": TEXTS.cooperation_request.format(dept_name="인사·노무", dept_owner="HR")}]
     assert [e.doc_id for e in r.excerpts] == ["P0"]  # 안내 문서는 발췌에 섞지 않음
 
 
@@ -853,7 +857,7 @@ def test_bad_request_422(app, body):
 
 
 def test_limits_inclusive_and_fallback_shape(app, monkeypatch):
-    monkeypatch.setattr(service.term_stats, "insufficient", lambda *a, **kw: False)  # 긴 질문도 근거 충분으로
+    monkeypatch.setattr(service, "judge", lambda *a, **kw: Judged(False, 10))  # 긴 질문도 근거 충분으로
     r = post(app, QA, {"question": " " + "가" * 500 + " ", "doc_ids": ["A"] + ["x" * 64] * 9, "previous_query": "나" * 500})
     body = r.json()
     assert r.status_code == 200 and body["trace_id"].startswith("qa-")
@@ -871,7 +875,7 @@ def test_insufficient_response_shape(app):
 
 
 def test_answered_response_shape(app, monkeypatch):
-    monkeypatch.setattr(service.term_stats, "insufficient", lambda *a, **kw: False)
+    monkeypatch.setattr(service, "judge", lambda *a, **kw: Judged(False, 10))
     app.state.engine = pair_engine("C", "S")
     app.state.llm, app.state.ctx = FakeLLM(), user(dept="SLS")
     body = post(app, QA, {"question": "정산"}).json()
@@ -894,7 +898,7 @@ async def secret_output(request):
 @pytest.mark.parametrize("handler", [empty_body, secret_output])
 def test_broken_llm_output_is_200_fallback_without_output_in_log(app, monkeypatch, caplog, handler):
     """실제 LLMClient(HTTP 만 가짜)로 라우트까지: 모양이 깨진 200·파싱 실패도 500 이 아니라 대체 응답, 로그에 LLM 출력 없음."""
-    monkeypatch.setattr(service.term_stats, "insufficient", lambda *a, **kw: False)
+    monkeypatch.setattr(service, "judge", lambda *a, **kw: Judged(False, 10))
     app.state.llm, _ = mock_llm(monkeypatch, handler)
     with caplog.at_level(logging.INFO):
         r = post(app, QA, {"question": "정산"})
@@ -939,7 +943,7 @@ def test_related_laws_on_every_result_and_never_in_evidence_or_prompt(lexemes, l
     engine = FakeEngine(with_law(result([chunk("A", lexemes=lexemes)])), visible={"A"})
     r = ask(engine, llm=llm, doc_ids=list(picked))
     assert r.result == outcome and [x.model_dump() for x in r.related_laws] == [LAW_OUT]
-    assert engine.queries[0].with_laws and engine.queries[0].doc_ids == picked
+    assert engine.queries[0].law_min == 0.21 and engine.queries[0].doc_ids == picked
     body = r.model_dump_json(exclude={"related_laws"})
     assert "LAW-API" not in body and "근로기준법" not in body  # 근거·발췌·인용·안내에 없음
     assert not any(LAW.text in m["content"] or LAW.doc_code in m["content"] for call in (llm.calls if llm else []) for m in call)  # LLM 입력에 없음
@@ -955,7 +959,7 @@ def test_laws_come_from_the_first_retrieve_and_are_empty_when_nothing_is_searche
     engine = FakeEngine(with_law(result([chunk("A", lexemes=())])), result([chunk("B")]))
     r = ask(engine, previous_query="법인카드 사용")
     assert r.result == "fallback_excerpts" and [x.doc_code for x in r.related_laws] == ["LAW-API-001"]
-    assert [q.with_laws for q in engine.queries] == [True, False]  # 완화 재검색은 법령을 다시 찾지 않음
+    assert [q.law_min for q in engine.queries] == [0.21, None]  # 완화 재검색은 법령을 다시 찾지 않음
     assert ask(FakeEngine(with_law(result([chunk("A")]))), question=CASE_STATUS[0]).related_laws == []  # 찾지 않는 응답
     assert ask(FakeEngine(with_law(result([chunk("A")])), visible=set()), doc_ids=["X"]).related_laws == []
 

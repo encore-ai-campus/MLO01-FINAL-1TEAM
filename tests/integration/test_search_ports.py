@@ -729,7 +729,7 @@ def test_contract_13_law_index_unavailable_isolation(run_ports):
             raise IndexUnavailable("law vector index down")
 
     async def go(bundle, _pool):
-        q = RetrievalQuery("계약검증", with_laws=True, gate=Gate.READ)
+        q = RetrievalQuery("계약검증", law_min=0.21, gate=Gate.READ)
         normal = await bundle.engine.retrieve(q, default_reader(ACTORS["hr"]), today=TODAY)
         degraded_eng = KnowledgeEngine(bundle.keyword, bundle.vector, FailingLaws(), bundle.graph,
                                        bundle.store, FakeEmbedder(), _cfg())

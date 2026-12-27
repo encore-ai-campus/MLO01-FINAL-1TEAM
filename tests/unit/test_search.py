@@ -13,7 +13,6 @@ from rag_api.contracts.search import SearchRequest
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, MatchedConcept, RelatedLaw, RetrievalResult, RetrievedChunk,
                                             Status, Trace)
 from rag_api.main import create_app
-from rag_api.rules import values
 from rag_api.search import service
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
@@ -26,7 +25,7 @@ from asgi_client import post
 
 TODAY = date(2026, 11, 22)
 DEPTS = {"FIN": "재무·회계·세무", "HR": "인사·노무", "COMMON": "전사 공통"}
-DISPLAY = DisplaySettings(DEPTS, DEFAULTS["document_review_cycle"])
+DISPLAY = DisplaySettings(DEPTS, DEFAULTS["document_review_cycle"], DEFAULTS["answer_evidence"], DEFAULTS["answer_texts"])
 NOW = datetime(2026, 11, 22, tzinfo=UTC)
 ANON = AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=NOW)
 HR_USER = AuthContext(principal_type="user", user_id=uuid.UUID(int=1), status="ACTIVE", dept_code="HR",
@@ -44,14 +43,14 @@ class FakeEngine:
     def __init__(self, chunks, hints=(), is_fallback=False, matched=(), laws=()):
         self.cfg = Config(database_url="x")
         self.chunks, self.hints, self.is_fallback, self.matched = chunks, list(hints), is_fallback, list(matched)
-        self.laws = list(laws)  # 엔진처럼 with_laws 일 때만 돌려줌
+        self.laws = list(laws)  # 엔진처럼 `law_min` 을 줄 때만 돌려줌
         self.queries, self.hint_calls, self.todays, self.stale = [], 0, [], set()
 
     async def retrieve(self, q, ctx, *, today):
         self.queries.append(q)
         self.todays.append(today)
         status = Status(True, ("EMBEDDING_UNAVAILABLE",)) if self.is_fallback else Status()
-        return RetrievalResult(self.chunks, self.matched, Trace("v1.0", (), 0, 0), status, 0.9, self.laws if q.with_laws else [])
+        return RetrievalResult(self.chunks, self.matched, Trace("v1.0", (), 0, 0), status, 0.9, self.laws if q.law_min is not None else [])
 
     async def unverified_doc_ids(self, doc_ids, ctx, *, today, cycle):
         self.todays.append(today)
@@ -75,8 +74,8 @@ def dictionary():
     ontology._current = OntologyDictionary("v1.0:5", concepts)
 
 
-def search(engine, ctx=ANON, today: date | None = TODAY, rules=values.load(), **req):
-    return asyncio.run(service.search_documents(engine, DISPLAY, rules, SearchRequest(**{"query": "정산 기준", **req}),
+def search(engine, ctx=ANON, today: date | None = TODAY, display=DISPLAY, **req):
+    return asyncio.run(service.search_documents(engine, display, SearchRequest(**{"query": "정산 기준", **req}),
                                                 default_reader(ctx), "srch-test", today))
 
 
@@ -241,8 +240,9 @@ def test_notices_on_first_page_with_or_without_documents():
         "kind": "discoverable", "title": "임원 보수 지급 기준", "dept_owner": "HR", "dept_name": "인사·노무",
         "text": "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무(HR) 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
                 "표준 업무협조전(STD-OPS-021)을 통해 인사·노무 부서장에게 열람 협조를 요청해 주세요."}]  # 표시 이름은 활성 팩 부서 표
-    r = search(engine, ctx=HR_USER, rules=dataclasses.replace(values.load(), cooperation_request="{dept_name} 에 문의"))
-    assert r.notices[0].text == "인사·노무 에 문의"  # 문구는 받은 규칙(rules.yaml)에서
+    texts = DISPLAY.texts.model_copy(update={"cooperation_request": "{dept_name} 에 문의"})
+    r = search(engine, ctx=HR_USER, display=dataclasses.replace(DISPLAY, texts=texts))
+    assert r.notices[0].text == "인사·노무 에 문의"  # 문구는 회사 설정 `answer_texts` 에서
     # 7차 회신 2.3절: 볼 수 있는 문서가 나와도 존재 공개 안내를 함께. 안내 문서는 결과에 섞지 않음
     engine = FakeEngine([chunk("A", 1), chunk("B", 1)], hints=[hint])
     p1 = search(engine, ctx=HR_USER, limit=1)
@@ -263,7 +263,7 @@ def test_related_laws_first_page_only_and_apart_from_documents():
                                                           "effective_from": date(2026, 1, 1)}]  # 점수 필드 없음
     assert p1.total == 12 and all(d.doc_id.startswith("D") for d in p1.documents)  # 사내 결과·건수에 안 섞임
     p2 = search(engine, limit=10, cursor=p1.next_cursor)
-    assert p2.related_laws == [] and [q.with_laws for q in engine.queries] == [True, False]  # 다음 쪽은 찾지도 않음
+    assert p2.related_laws == [] and [q.law_min for q in engine.queries] == [0.21, None]  # 다음 쪽은 찾지도 않음
 
 
 def test_status_concepts_and_no_scores():
@@ -281,7 +281,6 @@ def app():
     app = create_app()  # lifespan 대신 상태를 직접 둠
     app.state.cfg = Config(database_url="x")
     app.state.engine, app.state.departments, app.state.active_pack = FakeEngine([chunk("A", 1)]), DEPTS, "it_service"
-    app.state.rules = values.load()
     return app
 
 
