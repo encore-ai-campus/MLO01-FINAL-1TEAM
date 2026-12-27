@@ -21,6 +21,7 @@ JOBS = {
     "purge_offboarded": ("01:00", PIPELINE),  # 1시간 50분까지. 묶음의 10분 앞에 멈추고 30분 뒤까지 시작하지 않으므로 그때로 옮기지 않음
     "law_sync": ("02:00", PIPELINE),
     "deactivate_expired": (NIGHTLY, BATCH),
+    "purge_login_records": (NIGHTLY, BATCH),
     "retag": (NIGHTLY, PIPELINE),
     "llm_candidates": (NIGHTLY, PIPELINE),
     "purge_chunks": (NIGHTLY, BATCH),
