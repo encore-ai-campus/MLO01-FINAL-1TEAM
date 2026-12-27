@@ -43,7 +43,7 @@ def test_defaults_match_current_behavior():
     assert DEFAULTS["pack_gate"].model_dump(mode="json") == {"recall_at_5": 0.85, "citation_precision": 0.90, "evaluation_days": 14}  # 26차 26 · 28줄
     assert DEFAULTS["document_conflicts"].model_dump(mode="json") == {"priority": "department", "on_upload": "notify", "chunk_similarity_min": 0.35,
                                                                       "line_similarity_min": 0.30}  # 우선순위는 서비스 기획서 v2.0 65줄, 두 하한은 잰 값
-    assert onto.recommend_documents_max == 20
+    assert (onto.recommend_documents_max, onto.recommend_overlap_min) == (20, 0.3)  # 하한은 시연 문서로 잰 값
     assert DEFAULTS["candidate_extraction"].model_dump(mode="json") == {"enabled": True, "open_limit": 500, "docs_per_night": 50, "retry_days": 90}  # 500 은 04 ERD v2.5 464줄, 나머지는 원문 없음
     assert DEFAULTS["dept_grants"].model_dump(mode="json") == {"max_days": 366}  # 끝날이 꼭 있는 것은 23차 120줄, 상한의 수는 원문 없음
     assert DEFAULTS["builder_limits"].model_dump(mode="json") == {
@@ -227,6 +227,7 @@ def test_changed_values_are_accepted(key, value):
     ("ontology_policy", {"create_defaults": {"term_type": "slang"}}),
     ("ontology_policy", {"create_defaults": {"security_level": "B"}}),
     ("ontology_policy", {"change_requests": {"enabled": "yes"}}),
+    *(("ontology_policy", {"recommend_overlap_min": n}) for n in (0, 1.01, "0.3", True, None)),
 ])
 def test_values_that_widen_or_break_the_rules_are_rejected(key, value):
     with pytest.raises(ValidationError):
