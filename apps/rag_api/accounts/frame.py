@@ -1,7 +1,7 @@
 """한 계정을 바꾸는 틀: 모든 바꾸기가 `change` 하나를 지난다(23차 75 · 120줄).
 
 한 줄로 서는 잠금(`account_lock`)을 잡은 뒤에 요청자의 지금 역할, 설정, 바꿀 계정, 사람 수를 다시 읽어 판정하고, 바꾼 것은 같은 트랜잭션의 감사 한 줄, 허락되지 않은 것은 되돌린 뒤
-`acl_denied` 한 줄. 일마다 다른 것은 판정 함수(`Judge`) 하나다: `changes`(역할 · 종료일 · 되살리기)와 `dept_access`(한시 열람 · 겸직).
+`acl_denied` 한 줄. 일마다 다른 것은 판정 함수(`Judge`) 하나다: `changes`(역할 · 종료일 · 바로 끄기 · 되살리기)와 `dept_access`(한시 열람 · 겸직).
 겸직으로 다른 부서 A급이 새로 열리는지는 일마다 묻지 않고 틀이 바꾸기 앞뒤를 견준다: 어느 일을 어떤 차례로 이어도 그 문을 지난다.
 바뀐 것은 그 사람의 다음 요청부터 듣고, 로그인을 끊는 것은 계정이 꺼질 때 로그인 모듈의 트리거가 한다.
 """
@@ -21,11 +21,11 @@ from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.account_state import staying, usable
 from rag_shared.policy_settings import read_policy
-from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, GRANT_DEPT, NOBODY, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, SOLE_HOLDERS, AccountAction, Reach, reach
+from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, DEACTIVATE, GRANT_DEPT, NOBODY, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, SOLE_HOLDERS, AccountAction, Reach, reach
 from rag_shared.policy_settings.roles import RolesPolicy
 
 VIA: dict[AccountAction, str] = {CHANGE_ROLE: "account_role", SET_END_DATE: "account_end_date", REACTIVATE: "account_reactivate", GRANT_DEPT: "account_dept_grant",
-                                 SET_EXTRA_DEPTS: "account_extra_depts"}  # 막힌 것의 감사
+                                 SET_EXTRA_DEPTS: "account_extra_depts", DEACTIVATE: "account_deactivate"}  # 막힌 것의 감사
 STATUSES: dict[AccountAction, list[str]] = {action: [status for status, (_, actions) in BY_STATUS.items() if action in actions] for action in ACTIONS}  # 어느 상태의 계정에 하는 일인지
 MISSING = {"ACTIVE": "승인된 계정을 찾을 수 없습니다.", "INACTIVE": "꺼진 계정을 찾을 수 없습니다."}
 ROW_SQL = f"SELECT {COLUMNS}, {usable('u')} AS usable FROM user_account u WHERE u.user_id = $1"
@@ -62,8 +62,8 @@ class Locked:
 
 @dataclass(frozen=True)
 class Edit:
-    """바꾸는 SQL(`$1` 계정, 그 뒤 `args`)과 남길 감사. 적은 글은 감사의 `reason` 이고, `detail` 이 그 칸을 쓰면 `detail` 의 것이 남음."""
-    sql: str
+    """바꾸는 SQL(`$1` 계정, 그 뒤 `args`, 없으면 감사만)과 남길 감사. 적은 글은 감사의 `reason` 이고, `detail` 이 그 칸을 쓰면 `detail` 의 것이 남음."""
+    sql: str | None
     args: tuple[Any, ...]
     audited: str
     detail: Mapping[str, Any]
@@ -118,7 +118,8 @@ async def _lock_and_read(conn, ask: Ask, reason: str | None) -> Locked:
 
 
 async def _write(locked: Locked, ask: Ask, edit: Edit) -> None:
-    await locked.conn.execute(edit.sql, ask.target, *edit.args)
+    if edit.sql is not None:
+        await locked.conn.execute(edit.sql, ask.target, *edit.args)
     await audit.record(locked.conn, edit.audited, locked.actor, ask.target, {"reason": locked.reason, **edit.detail, "trace_id": ask.caller.trace_id}, ask.caller.ip)
 
 
@@ -169,7 +170,7 @@ def check_other(locked: Locked) -> None:
         raise _conflict("OWN_ACCOUNT", "자기 계정은 다른 사람이 바꿔야 합니다.")
 
 
-async def keep_one(locked: Locked) -> None:
+async def keep_one(locked: Locked, way_out: str = "이 역할의 다음 사람을 먼저 정해 주세요.") -> None:
     """전사 관리자나 시스템 관리자가 줄어드는 바꾸기: 종료일 없는 사람이 따로 남아야 함. 종료일이 있는 사람만 남으면 그날 뒤에 고칠 사람이 아무도 없음. 회사가 바꿀 수 없음."""
     if locked.role in SOLE_HOLDERS and not await locked.conn.fetchval(OTHERS_STAY_SQL, locked.row["role"], locked.row["user_id"]):
-        raise _conflict("LAST_HOLDER", "이용 종료일 없이 남는 사람이 없게 됩니다. 이 역할의 다음 사람을 먼저 정해 주세요.")
+        raise _conflict("LAST_HOLDER", "이용 종료일 없이 남는 사람이 없게 됩니다. " + way_out)

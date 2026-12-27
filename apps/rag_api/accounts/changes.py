@@ -1,19 +1,24 @@
-"""한 계정의 역할 · 이용 종료일 · 되살리기(23차 75줄). 잠금 · 감사 · 막힌 것의 기록은 틀(`frame.change`)이 하고, 여기는 일마다의 판정 함수와 부르는 자리다."""
+"""한 계정의 역할 · 이용 종료일 · 바로 끄기 · 되살리기(23차 75줄). 잠금 · 감사 · 막힌 것의 기록은 틀(`frame.change`)이 하고, 여기는 일마다의 판정 함수와 부르는 자리다."""
 from datetime import date
 from uuid import UUID
 
-from rag_api.accounts.contracts import AccountItem, EndDateRequest, ReactivateRequest, RoleChangeRequest
+from rag_api.accounts.contracts import AccountItem, DeactivateRequest, EndDateRequest, ReactivateRequest, RoleChangeRequest
 from rag_api.accounts.frame import Ask, Caller, Edit, Locked, Refused, change, check_may, check_other, invalid, keep_one
 from rag_api.accounts.people import TAKE_BACK
 from rag_api.documents.admin.common import _conflict
 from rag_shared.current_version import today_kst
+from rag_shared.offboarding import closing_reason
 from rag_shared.policy import ADMIN
-from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, GRANT_DEPT, REACTIVATE, SET_END_DATE
+from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, DEACTIVATE, GRANT_DEPT, REACTIVATE, SET_END_DATE
+from rag_shared.policy_settings.offboarding_purge import Cause
 from rag_shared.policy_settings.roles import RolesPolicy
 
 ROLE_SQL = "UPDATE user_account SET role = $2 WHERE user_id = $1"
 END_DATE_SQL = "UPDATE user_account SET access_end_date = $2 WHERE user_id = $1"
 HAS_GRANTS_SQL = f"SELECT {TAKE_BACK[GRANT_DEPT].format(u='u')} FROM user_account u WHERE u.user_id = $1"
+DEACTIVATE_SQL = "UPDATE user_account SET status = 'inactive' WHERE user_id = $1"
+# 대표이사가 한 명인 회사(기본)에서 그 계정이 샜을 때: 끄면 시스템 관리자가 다음 대표이사를 정하게 되므로 끄지 못함. 비밀번호가 바뀌면 로그인 모듈의 트리거가 세션을 끊음
+ONLY_ONE = "이 역할의 다음 사람을 먼저 정해 주세요. 계정이 샜다면 비밀번호를 바꾸세요. 바꾸면 들어와 있는 로그인이 모두 끊깁니다."
 REACTIVATE_SQL = "UPDATE user_account SET status = 'active', access_end_date = $2 WHERE user_id = $1"
 
 
@@ -80,6 +85,25 @@ async def set_end_date(pool, target: UUID, body: EndDateRequest, caller: Caller)
     """만료 전 계정만. 종료일이 지났어도 새벽 작업이 끄기 전이면 고칠 수 있음."""
     after = body.access_end_date
     return await change(pool, Ask(target, SET_END_DATE, caller, body.reason, {"to_access_end_date": _written(after)}), lambda locked: _end_date(locked, after))
+
+
+# --- 바로 끄기 ---------------------------------------------------------------------------------------------------
+async def _deactivation(locked: Locked, cause: Cause) -> Edit | None:
+    """감사의 `reason` 은 고른 값이고(새벽 작업이 남기는 줄과 폐기가 그 칸을 값으로 읽음) 적은 글은 `note`. 이미 꺼진 계정은 까닭만 고침: 폐기는 마지막 줄을 보므로
+    퇴사로 잘못 끈 사람은 안 지워지고, 퇴사로 고치면 고친 날부터 기다림. 다시 켰다가 끌 필요가 없음."""
+    check_may(locked, DEACTIVATE)
+    detail = {"reason": cause, "note": locked.reason}
+    if locked.row["status"] != "active":
+        return None if await closing_reason(locked.conn, locked.row["user_id"]) == cause else Edit(None, (), "deactivate", detail)
+    check_other(locked)
+    if locked.row["usable"]:
+        await keep_one(locked, ONLY_ONE)
+    return Edit(DEACTIVATE_SQL, (), "deactivate", detail)
+
+
+async def deactivate(pool, target: UUID, body: DeactivateRequest, caller: Caller) -> AccountItem:
+    """종료일 · 역할 · 겸직 · 한시 열람은 그대로 둠: 되살리면 함께 돌아옴. 다음 요청부터 막히고(`account_state`), 로그인은 로그인 모듈의 트리거가 같은 트랜잭션에서 끊음."""
+    return await change(pool, Ask(target, DEACTIVATE, caller, body.reason, {"cause": body.cause}), lambda locked: _deactivation(locked, body.cause))
 
 
 # --- 되살리기 ----------------------------------------------------------------------------------------------------

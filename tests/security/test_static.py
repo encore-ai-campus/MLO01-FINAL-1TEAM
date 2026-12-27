@@ -202,11 +202,11 @@ def test_audit_trigger_oid_does_not_exempt_audit_data_access():
 
 
 def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
-    """올라가는 본체가 `user_account` 를 고치는 것은 역할 · 이용 종료일 · 되살리기 · 겸직뿐이고(그 밖은 인증 모듈 몫, 끄기는 DB 함수), 감사 로그 SQL 은 rag_shared/audit.py 에만(인증분리 계획 1.3, 두 앱이 같이 씀).
+    """올라가는 본체가 `user_account` 를 고치는 것은 역할 · 이용 종료일 · 바로 끄기 · 되살리기 · 겸직뿐이고(그 밖은 인증 모듈 몫, 새벽에 끄는 것은 DB 함수), 감사 로그 SQL 은 rag_shared/audit.py 에만(인증분리 계획 1.3, 두 앱이 같이 씀).
     문자열 SQL 을 AST 로 훑음."""
     users_write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+user_account\b", re.I)
     ours = {("accounts/changes.py", f"UPDATE user_account SET {what} WHERE user_id = $1")
-            for what in ("role = $2", "access_end_date = $2", "status = 'active', access_end_date = $2")}
+            for what in ("role = $2", "access_end_date = $2", "status = 'inactive'", "status = 'active', access_end_date = $2")}
     ours.add(("accounts/dept_access.py", "UPDATE user_account SET extra_depts = $2 WHERE user_id = $1"))
     hits = {"users": set(), "audit": set()}
     for name, tree in trees():

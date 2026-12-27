@@ -2,11 +2,11 @@
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
-from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, AssignableRole, DeptGrant
+from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, AssignableRole, DeactivateCause, DeptGrant
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_shared.account_state import approved, deactivated, kept_grant, usable
@@ -16,15 +16,15 @@ from rag_shared import offboarding
 from rag_shared.policy import ADMIN
 from rag_shared.policy.who import CEO
 from rag_shared.policy_settings import read_policy
-from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, GRANT_DEPT, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, AccountAction, AccountPermissions, Reach, reach
-from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
+from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, DEACTIVATE, GRANT_DEPT, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, AccountAction, AccountPermissions, Reach, reach
+from rag_shared.policy_settings.offboarding_purge import CAUSES, OffboardingPurge
 from rag_shared.policy_settings.roles import FIRST_ROLES, RolesPolicy
 from rag_shared.sql import Sql, joined, render
 
 # 계정의 상태 → (그 상태의 SQL, 그때 할 수 있는 일)
 BY_STATUS: dict[str, tuple[Callable[[str], str], tuple[AccountAction, ...]]] = {
-    "ACTIVE": (approved, (CHANGE_ROLE, SET_END_DATE, SET_EXTRA_DEPTS, GRANT_DEPT)),
-    "INACTIVE": (deactivated, (REACTIVATE, SET_EXTRA_DEPTS, GRANT_DEPT)),
+    "ACTIVE": (approved, (CHANGE_ROLE, SET_END_DATE, DEACTIVATE, SET_EXTRA_DEPTS, GRANT_DEPT)),
+    "INACTIVE": (deactivated, (REACTIVATE, DEACTIVATE, SET_EXTRA_DEPTS, GRANT_DEPT)),
 }
 # 꺼진 계정에는 거두기만 하는 일 → 거둘 것이 있는지(`{u}` 는 계정)
 TAKE_BACK: dict[AccountAction, str] = {SET_EXTRA_DEPTS: "cardinality({u}.extra_depts) > 0", GRANT_DEPT: f"EXISTS (SELECT FROM user_dept_grant g WHERE g.user_id = {{u}}.user_id AND {kept_grant('g')})"}
@@ -114,6 +114,15 @@ async def removal_days(conn, rows: Iterable[Mapping[str, Any]]) -> dict[UUID, da
     return days
 
 
+async def _causes(conn, may: Reach) -> list[DeactivateCause]:
+    """까닭마다 지금 끄면 지워지는 날. 셈은 폐기가 쓰는 것."""
+    if not may.take(DEACTIVATE):
+        return []
+    policy: OffboardingPurge = await read_policy(conn, "offboarding_purge")
+    now = datetime.now(UTC)
+    return [DeactivateCause(cause=cause, personal_data_removal_on=policy.removal_on(now, cause) if policy.enabled else None) for cause in CAUSES]
+
+
 def _in_order(roles: RolesPolicy) -> list[str]:
     """처음부터 있는 역할, 그다음 회사가 만든 역할(이름 차례). DB 의 JSON 은 적은 차례를 두지 않음."""
     return [*FIRST_ROLES, *sorted(roles.roles.keys() - FIRST_ROLES.keys())]
@@ -163,7 +172,7 @@ async def list_accounts(pool, query: AccountQuery, asker: Asker) -> AccountListR
         sql, args = render(LIST_SQL, where=where, fetch_size=query.limit + 1)
         rows = await conn.fetch(sql, *args)
         page = rows[:query.limit]
-        accounts = await items(conn, page, asker.ctx.user_id, may, roles)
+        accounts, causes = await items(conn, page, asker.ctx.user_id, may, roles), await _causes(conn, may)
     return AccountListResponse(
         total=total, assignable_roles=[AssignableRole(role=key, name=roles.name_of(key)) for key in _in_order(roles) if key in may.give],
-        accounts=accounts, next_cursor=page[-1]["user_id"] if len(rows) > len(page) else None)
+        deactivate_causes=causes, accounts=accounts, next_cursor=page[-1]["user_id"] if len(rows) > len(page) else None)

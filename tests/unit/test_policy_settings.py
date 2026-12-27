@@ -33,8 +33,8 @@ def test_defaults_match_current_behavior():
                                                          "audit_db_keep_quarters": 4, "job_result_keep_days": 90}
     assert DEFAULTS["document_review_cycle"].model_dump(mode="json") == CYCLE
     assert DEFAULTS["document_terms"].turn_on_after_grade_a is False
-    assert DEFAULTS["offboarding_purge"].model_dump(mode="json") == {"enabled": True, "reasons": ["access_end_date_expired"], "wait_days": 30,
-                                                                     "min_digits": 8, "max_documents": 20}  # 25차 39줄, 수 셋은 원문 없음
+    assert DEFAULTS["offboarding_purge"].model_dump(mode="json") == {"enabled": True, "reasons": ["access_end_date_expired", "resigned"], "wait_days": 30,
+                                                                     "min_digits": 8, "max_documents": 20}  # 25차 39줄, 16차 248줄, 수 셋은 원문 없음
     assert DEFAULTS["law_sync"].model_dump(mode="json") == {"enabled": True, "extra_law_ids": [], "excluded_law_ids": []}
     assert DEFAULTS["upload_formats"].model_dump(mode="json") == FORMATS
     assert DEFAULTS["answer_record"].model_dump(mode="json") == {"mode": "all", "pending_hours": 24, "keep_days": 90}

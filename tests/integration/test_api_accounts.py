@@ -183,7 +183,7 @@ def test_a_change_holds_from_the_next_request_and_leaves_one_line(monkeypatch):
             assert (await client.get("/admin/v1/documents", headers={"x-actor": "staff"})).status_code == 403
             status, body = await change(client, "ceo", "staff", "DEPT_MANAGER", reason="승진 010-1234-5678")
             assert (status, body) == (200, {"user_id": str(uid("staff")), "name": "role-staff", "dept_code": "FIN", "extra_depts": [], "dept_grants": [], "role": "DEPT_MANAGER", "role_name": "부서 관리자",
-                                              "status": "ACTIVE", "access_end_date": None, "can": ["change_role", "set_end_date", "set_extra_depts", "grant_dept"], "personal_data_removal_on": None})
+                                              "status": "ACTIVE", "access_end_date": None, "can": ["change_role", "set_end_date", "deactivate", "set_extra_depts", "grant_dept"], "personal_data_removal_on": None})
             assert (await client.get("/admin/v1/documents", headers={"x-actor": "staff"})).status_code == 200
             assert (await change(client, "ceo", "staff", "DEPT_MANAGER"))[0] == 200  # 같은 역할은 바꾸지 않고 감사도 없음
             [line] = await audits(owner, "role_dept_change")

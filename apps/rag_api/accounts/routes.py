@@ -1,4 +1,4 @@
-"""계정 찾기와 바꾸기 REST 서브 라우터(`/admin/v1/accounts*`, 7경로)."""
+"""계정 찾기와 바꾸기 REST 서브 라우터(`/admin/v1/accounts*`, 8경로)."""
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 from uuid import UUID
@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, Response
 
 from rag_api.accounts import changes, dept_access, frame, people
-from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, DeptGrantRequest, EndDateRequest, ExtraDeptsRequest, ReactivateRequest, RoleChangeRequest
+from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, DeactivateRequest, DeptGrantRequest, EndDateRequest, ExtraDeptsRequest, ReactivateRequest, RoleChangeRequest
 from rag_api.adapters.rest.deps import _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_block, require_trusted_active
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import trace_id
@@ -14,7 +14,7 @@ from rag_api.contracts.documents_admin import OptionalReasonRequest
 from rag_shared.audit import client_ip
 from rag_shared.errors import ACCOUNT_403, error_responses
 from rag_shared.policy_settings import request_policy, role_policy
-from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, GRANT_DEPT, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, AccountAction, changes_any
+from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, DEACTIVATE, GRANT_DEPT, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, AccountAction, changes_any
 
 _403 = ACCOUNT_403 + " · ROLE_REQUIRED: "
 _EXTRA_A = ", 겸직으로 다른 부서 A급이 새로 열리는데 그 일(`open_extra_a`)이 없음"
@@ -76,6 +76,12 @@ async def put_account_role(request: Request, user_id: UUID, body: RoleChangeRequ
     "이 역할의 계정의 종료일을 바꿀 수 없음" + _EXTRA_A, "없거나 승인되지 않은 계정", f"OWN_ACCOUNT(자기 계정) · {_LAST}", "없는 날짜"))
 async def put_access_end_date(request: Request, user_id: UUID, body: EndDateRequest, caller: Annotated[frame.Caller, Depends(_changer(SET_END_DATE))]) -> AccountItem:
     return await changes.set_end_date(request.app.state.pool, user_id, body, caller)
+
+
+@router.post("/accounts/{user_id}/deactivate", summary="계정을 그 자리에서 끄기(꺼진 계정이면 까닭 고치기)", responses=_answers(
+    "이 역할의 계정을 끌 수 없음", "없거나 승인된 적이 없는 계정", f"OWN_ACCOUNT(자기 계정) · {_LAST}", "없는 까닭"))
+async def post_deactivate(request: Request, user_id: UUID, body: DeactivateRequest, caller: Annotated[frame.Caller, Depends(_changer(DEACTIVATE))]) -> AccountItem:
+    return await changes.deactivate(request.app.state.pool, user_id, body, caller)
 
 
 @router.post("/accounts/{user_id}/reactivate", summary="꺼진 계정 되살리기", responses=_answers(

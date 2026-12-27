@@ -111,6 +111,7 @@ CODES = {
                                                    409: ["CONFLICT", "OWN_ROLE", "LAST_HOLDER", "HAS_END_DATE", "HAS_EXTRA_DEPTS", "HAS_DEPT_GRANTS"], 413: [], **ADMIN_COMMON},
     ("PUT", "/admin/v1/accounts/{user_id}/access-end-date"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT", "OWN_ACCOUNT", "LAST_HOLDER"],
                                                               413: [], **ADMIN_COMMON},
+    ("POST", "/admin/v1/accounts/{user_id}/deactivate"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT", "OWN_ACCOUNT", "LAST_HOLDER"], 413: [], **ADMIN_COMMON},
     ("POST", "/admin/v1/accounts/{user_id}/reactivate"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON},
     ("PATCH", "/admin/v1/accounts/{user_id}/extra-depts"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT", "OWN_ACCOUNT", "SYSTEM_ADMIN"], 413: [], **ADMIN_COMMON},
     ("POST", "/admin/v1/accounts/{user_id}/dept-grants"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"],

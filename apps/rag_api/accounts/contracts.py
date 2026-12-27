@@ -9,6 +9,7 @@ from rag_api.contracts.common import PgText
 from rag_api.contracts.documents_admin import DeptCode, OptionalReason, StrictDate
 from rag_shared.auth_context import RoleKey
 from rag_shared.policy_settings.account_permissions import AccountAction
+from rag_shared.policy_settings.offboarding_purge import Cause
 from rag_shared.source_check import DEPT_CODE_MAX
 
 NAME_MAX, PAGE_MAX = 64, 100  # 계정 이름의 열 폭, 한 쪽의 상한
@@ -42,7 +43,7 @@ class AccountItem(BaseModel):
     role_name: str = Field(description="설정 `roles` 의 이름")
     status: AccountStatus
     access_end_date: date | None = Field(description="이용할 수 있는 마지막 날(한국 날짜, 그날 23:59:59 까지). null 이면 기한 없음")
-    can: list[AccountAction] = Field(description="요청자가 이 계정에 할 수 있는 일. 자기 계정이면 비어 있음. 꺼진 계정의 grant_dept 와 set_extra_depts 는 거두기와 빼기만")
+    can: list[AccountAction] = Field(description="요청자가 이 계정에 할 수 있는 일. 자기 계정이면 비어 있음. 꺼진 계정의 grant_dept 와 set_extra_depts 는 거두기와 빼기만, deactivate 는 까닭 고치기")
     personal_data_removal_on: date | None = Field(
         description="이 사람의 이메일 · 사번을 문서에서 지우는 가장 빠른 날. 지우면 되돌릴 수 없음. 켜진 계정은 종료일로, 꺼진 계정은 꺼진 때(사람이 짚었으면 짚은 때)로 셈함. "
                     "지난 날이면 이미 지웠거나 다음 밤에 지움. null 이면 지우지 않음. 지운 뒤에 회사가 폐기 설정을 바꾸면 새 설정으로 셈한 날이 나오므로, 이 칸으로는 이미 지웠는지 알 수 없음")
@@ -53,9 +54,15 @@ class AssignableRole(BaseModel):
     name: str
 
 
+class DeactivateCause(BaseModel):
+    cause: Cause
+    personal_data_removal_on: date | None = Field(description="지금 이 까닭으로 끄면 그 사람의 이메일 · 사번을 문서에서 지우는 날. 되돌릴 수 없으므로 끄기 전에 보임. null 이면 지우지 않음")
+
+
 class AccountListResponse(BaseModel):
     total: int = Field(description="거름에 맞는 사람 수")
     assignable_roles: list[AssignableRole] = Field(description="요청자가 줄 수 있는 역할")
+    deactivate_causes: list[DeactivateCause] = Field(description="바로 끌 때 고를 수 있는 까닭. 끌 수 있는 사람이 없으면 비어 있음")
     accounts: list[AccountItem]
     next_cursor: UUID | None
 
@@ -86,6 +93,12 @@ class ExtraDeptsRequest(BaseModel):
     add: list[DeptCode] = Field(default=[], max_length=PAGE_MAX, description="더할 부서. 이미 있는 것은 그대로")
     remove: list[DeptCode] = Field(default=[], max_length=PAGE_MAX, description="뺄 부서. 없는 것은 그대로")
     reason: OptionalReason = None
+
+
+class DeactivateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cause: Cause = Field(description="security: 계정이 샜거나 의심됨 · on_leave: 휴직 · resigned: 퇴사. 어느 것을 퇴사로 보고 문서의 이메일 · 사번을 지울지는 설정 `offboarding_purge` 의 `reasons`")
+    reason: OptionalReason = Field(default=None, description="적은 글. 감사의 `note` 에 남음")
 
 
 class ReactivateRequest(BaseModel):

@@ -1,10 +1,10 @@
 """`system_setting('offboarding_purge')` — 퇴사자의 이메일 · 사번을 문서에서 지우는 밤 작업(`purge_offboarded`)이 누구를 언제 지울지.
 
-원문: 가리기는 17차 58 ~ 60줄, 퇴사 처리의 값 `access_end_date_expired` 는 23차 74줄과 25차 39줄. `wait_days` · `min_digits` · `max_documents` 의 기본값은 원문이 없다.
+원문: 가리기는 17차 58 ~ 60줄, 퇴사 처리의 값 `access_end_date_expired` 는 23차 74줄과 25차 39줄, `resigned` 는 사람이 퇴사로 끈 것(17차 58줄, 16차 248줄 "사유: 퇴사"). `wait_days` · `min_digits` · `max_documents` 의 기본값은 원문이 없다.
 모든 칸이 필수(기본을 채우지 않음). DB CHECK(증분 20261229_01)와 판정이 같고 통합 시험이 견준다.
 """
 from datetime import date, datetime, time, timedelta
-from typing import Annotated
+from typing import Annotated, Literal, get_args
 
 from pydantic import AfterValidator, Field, StrictBool, StrictInt, StringConstraints, field_validator
 
@@ -12,6 +12,9 @@ from rag_shared.current_version import KST
 from rag_shared.policy.who import PolicyModel, check_unique
 
 END_DATE_PASSED = "access_end_date_expired"  # 이용 종료일이 지나 꺼진 까닭(23차 74줄, DB 함수 fn_deactivate_expired_accounts)
+# 사람이 바로 끌 때 고르는 까닭: 계정이 샜거나 의심됨 · 휴직 · 퇴사. 글로 받지 않음: 되돌릴 수 없는 폐기가 이 값을 봄. 어느 것을 퇴사로 볼지는 `reasons`
+Cause = Literal["security", "on_leave", "resigned"]
+CAUSES = _, _, RESIGNED = get_args(Cause)
 
 
 def _trimmed(reason: str) -> str:
@@ -53,4 +56,4 @@ class OffboardingPurge(PolicyModel):
             return None
 
 
-DEFAULT_OFFBOARDING_PURGE = OffboardingPurge(enabled=True, reasons=(END_DATE_PASSED,), wait_days=30, min_digits=8, max_documents=20)
+DEFAULT_OFFBOARDING_PURGE = OffboardingPurge(enabled=True, reasons=(END_DATE_PASSED, RESIGNED), wait_days=30, min_digits=8, max_documents=20)

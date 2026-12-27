@@ -9,6 +9,7 @@ from integration_common import keep_process_dictionary  # noqa: F401 (저절로 
 from roles_common import add, audits, put, roles_with, two_apps, uid
 from test_api_account_ends import back, day, end, found, people
 from test_api_accounts import HEAD, LEAD, RULES, change, code, only
+from test_api_deactivate import close
 from test_api_dept_access import field, lend, reads, take_back
 
 from rag_api.audit import later
@@ -189,14 +190,13 @@ def test_no_order_of_changes_by_people_without_the_work_opens_grade_a_elsewhere(
                 "겸직": lambda who, whom: also(client, who, whom, *rnd.choice([(["LGL"], []), (["OPS", "LGL"], []), ([], ["LGL"]), (["OPS"], ["LGL"])])),
                 "종료일": lambda who, whom: end(client, who, whom, rnd.choice([None, day(-1), day(3)])),
                 "되살리기": lambda who, whom: back(client, who, whom),
+                "끄기": lambda who, whom: close(client, who, whom),
                 "한시": lambda who, whom: lend(client, who, whom),
             }
             for step in range(120):
-                name, whom = rnd.choice(list(asks)), rnd.choice("xy")
+                [name], whom = rnd.choices(list(asks), (4, 4, 1, 3, 1, 1)), rnd.choice("xy")
                 got = code(*await asks[name](rnd.choice(["a1", "a2", "hr", "lead"]), whom))
                 done[name, got] = done.get((name, got), 0) + 1
-                if rnd.random() < .04:
-                    await owner.execute("UPDATE user_account SET status = 'inactive' WHERE user_id = $1", uid(whom))
                 for row in await owner.fetch("SELECT name FROM user_account WHERE name IN ('role-x', 'role-y') AND status = 'active'"):  # 꺼진 계정은 로그인하지 못함
                     assert await reads(client, row["name"].removeprefix("role-"), A) in (403, 404), (step, name, whom, row["name"])
             assert done["역할", "ok"] and done["겸직", "ok"] and done.get(("겸직", "ROLE_REQUIRED"), 0) + done.get(("역할", "ROLE_REQUIRED"), 0) > 0, done
