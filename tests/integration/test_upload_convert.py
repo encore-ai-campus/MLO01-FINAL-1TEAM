@@ -78,7 +78,7 @@ def test_one_document_converts_while_other_jobs_go_on_in_order(on_site, monkeypa
             seen.append(file)
             busy.set()
             assert await s.owner.fetchval("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND usename = 'rag_pipeline'"
-                                          " AND xact_start IS NOT NULL") == 0  # 바꾸는 동안 열린 트랜잭션 없음
+                                          " AND state <> 'idle'") == 0  # 바꾸는 동안 열린 트랜잭션 없음
             await finish.wait()
             return Converted("### 제1조(목적)\n\n규정이다.\n", ())
         monkeypatch.setattr(convert_step, "convert", slow)

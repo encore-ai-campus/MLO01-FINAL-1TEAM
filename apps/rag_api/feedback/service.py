@@ -37,8 +37,8 @@ RETURNING feedback_id
 LINKED_INSERT_SQL = INSERT_SQL.replace("cited_version_ids)", "cited_version_ids, trace_id)").replace("$9)", "$9, $10)")
 
 
-async def _readable(conn, who: Reader, ids: list[str]) -> dict[str, UUID]:
-    """조각 번호 → 신고한 사람이 지금 읽을 수 있는 그 판. 못 읽는 것과 없는 것은 똑같이 빠짐."""
+async def readable(conn, who: Reader, ids: list[str]) -> dict[str, UUID]:
+    """조각 번호 → 이 사람(신고한 사람 · 표시하는 검수자)이 지금 읽을 수 있는 그 판. 못 읽는 것과 없는 것은 똑같이 빠짐."""
     if not ids:
         return {}
     docs, versions = zip(*map(parse_chunk_id, ids), strict=True)
@@ -58,7 +58,7 @@ async def _citations(conn, who: Reader, ids: list[str], link: Link) -> list[tupl
     """저장할 (조각 번호, 판 번호). 번호로 적는 것은 신고한 사람이 지금 읽을 수 있거나 이어진 자기 답변이 보여 준 판뿐이고, 나머지는 모두 NULL:
     짐작한 번호를 검수 화면에서 열어 못 보는 문서가 있는지 알 수 없음(서비스 기획서 v2.0 46 · 47줄)."""
     shown = {(doc.doc_id, doc.doc_version): doc.version_id for doc in link.shown}
-    known = {chunk_id: shown[key] for chunk_id in ids if (key := parse_chunk_id(chunk_id)) in shown} | await _readable(conn, who, ids)
+    known = {chunk_id: shown[key] for chunk_id in ids if (key := parse_chunk_id(chunk_id)) in shown} | await readable(conn, who, ids)
     return [(chunk_id, known[chunk_id]) if chunk_id in known else (None, None) for chunk_id in ids]
 
 

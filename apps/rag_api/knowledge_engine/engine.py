@@ -13,6 +13,7 @@ from rag_api.knowledge_engine.acl import (AccessFilter, SearchCriteria, access_f
                                           authorization_scope, hidden_predicate, usable_concepts)
 from rag_api.knowledge_engine.graph import _referenced_ids, _step_doc_ids, build_graph_meta, collect_graph_edges, filter_graph
 from rag_api.knowledge_engine.laws import LAW_TOP_K, LawQuery, fuse_laws, rank_laws
+from rag_api.knowledge_engine import ranking
 from rag_api.knowledge_engine.ports import (Embedder, GraphStore, IndexUnavailable, KeywordHit, KeywordIndex,
                                             LawIndex, LawRow, VectorHit, VectorIndex)
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept, RelatedLaw,
@@ -269,6 +270,8 @@ class KnowledgeEngine:
             graph_query = (orig_query or exp_only_query) if hierarchical else query
             graph_rows = await _timed(ms, "graph", self._graph(flt, seeds[: tuning.graph.seed_documents], graph_query, hydrated, tuning.graph.hops))
         chunks = fuse(keyword_rows, vector_rows, kw_set, tuning, graph_rows, expansion_rows=exp_rows, related_rows=related_rows)
+        # 모델은 합친 뒤의 차례에만. 그래프의 씨앗과 근거 판정의 코사인은 규칙 그대로
+        ordered = ranking.reorder(q.ranker, chunks, degraded=status.is_fallback)
         kw_hit_count = (
             len({r["chunk_id"] for r in (*keyword_rows, *exp_rows, *related_rows)})
             if hierarchical else len(keyword_rows)
@@ -276,7 +279,7 @@ class KnowledgeEngine:
         trace = Trace(dict_version, tuple(kw_tokens), kw_hit_count, len(vector_rows), len(graph_rows), ms)
         concepts_out = [MatchedConcept(c.concept_id, c.canonical_term, c.synonyms, c.description) for c in matched]
         top1 = 1 - vector_rows[0]["distance"] if vector_rows else None  # 채우기를 통과한 벡터 1위
-        return RetrievalResult(chunks, concepts_out, trace, status, top1, laws)
+        return RetrievalResult(ordered or chunks, concepts_out, trace, status, top1, laws, q.ranker.version if ordered else None)
 
     async def _by_version(self, flt: AccessFilter) -> AccessFilter:
         """볼 수 있는 현행 판이 적으면 그 번호로 찾는 조건, 많으면 받은 조건 그대로. 열람 조건으로 바로 찾으면 DB 가 낱말마다의 통계(못 보는 문서의 낱말도 듦)로

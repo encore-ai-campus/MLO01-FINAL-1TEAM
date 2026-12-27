@@ -9,7 +9,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["upload_review_permissions", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "candidate_extraction"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "model_ranking", "model_gate", "training_data", "offboarding_purge", "candidate_extraction"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -33,6 +33,8 @@ def test_defaults_match_current_behavior():
                                                          "audit_db_keep_quarters": 4, "job_result_keep_days": 90}
     assert DEFAULTS["document_review_cycle"].model_dump(mode="json") == CYCLE
     assert DEFAULTS["document_terms"].turn_on_after_grade_a is False
+    assert DEFAULTS["offboarding_purge"].model_dump(mode="json") == {"enabled": True, "reasons": ["access_end_date_expired"], "wait_days": 30,
+                                                                     "min_digits": 8, "max_documents": 20}  # 25차 39줄, 수 셋은 원문 없음
     assert DEFAULTS["law_sync"].model_dump(mode="json") == {"enabled": True, "extra_law_ids": [], "excluded_law_ids": []}
     assert DEFAULTS["upload_formats"].model_dump(mode="json") == FORMATS
     assert DEFAULTS["answer_record"].model_dump(mode="json") == {"mode": "all", "pending_hours": 24, "keep_days": 90}

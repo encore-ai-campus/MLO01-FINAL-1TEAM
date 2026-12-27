@@ -18,6 +18,7 @@ TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 JOBS = {
     "expire_due": ("00:05", PIPELINE),
     "quarterly_overdue": ("00:30", PIPELINE),  # 종료 작업이 닫은 문서의 점검도 닫게 그 뒤에
+    "purge_offboarded": ("01:00", PIPELINE),  # 1시간 50분까지. 묶음의 10분 앞에 멈추고 30분 뒤까지 시작하지 않으므로 그때로 옮기지 않음
     "law_sync": ("02:00", PIPELINE),
     "retag": (NIGHTLY, PIPELINE),
     "llm_candidates": (NIGHTLY, PIPELINE),
@@ -46,6 +47,11 @@ class DagPlan:
     def cron(self) -> str:
         hour, minute = self.at.split(":")
         return f"{int(minute)} {int(hour)} * * *"
+
+
+def options(job: str, times: dict[str, str]) -> list[str]:
+    """명령에 더 적을 것. 퇴사자 폐기는 새벽 묶음과 겹치지 않게 묶음의 시각을 알아야 함."""
+    return ["--nightly-at", times.get(LAST, NIGHTLY)] if job == "purge_offboarded" else []
 
 
 def read_times(raw: str) -> tuple[dict[str, str], list[str]]:

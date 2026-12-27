@@ -19,7 +19,7 @@ from rag_shared.upload_formats import MARKDOWN
 
 log = logging.getLogger(__name__)
 CONVERT_LOCK = 7  # 잠금 종류 번호(pipeline.md §2)
-_KEY = "convert"
+CONVERT_KEY = "convert"
 
 
 @dataclass
@@ -29,12 +29,12 @@ class ConvertTurn:
     held: bool = False
 
     async def take(self) -> bool:
-        self.held = await try_advisory_lock(self.conn, CONVERT_LOCK, _KEY)
+        self.held = await try_advisory_lock(self.conn, CONVERT_LOCK, CONVERT_KEY)
         return self.held
 
     async def give(self) -> None:
         if self.held and not connection_lost(self.conn):
-            await unlock_advisory(self.conn, CONVERT_LOCK, _KEY)
+            await unlock_advisory(self.conn, CONVERT_LOCK, CONVERT_KEY)
         self.held = False
 
 

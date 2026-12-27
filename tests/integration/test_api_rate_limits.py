@@ -101,6 +101,11 @@ async def isolated_db(increments=(
     "20261227_11_original_gone",
     "20261228_01_quarter_kst",
     "20261228_02_batch_checkpoint",
+    "20261228_03_model_artifact",
+    "20261228_04_answer_label",
+    "20261228_05_model_gate",
+    "20261228_06_training_data",
+    "20261229_01_offboarding_purge",
     "20261230_01_candidate_extraction",
     "20261230_02_llm_term_access",
 )):

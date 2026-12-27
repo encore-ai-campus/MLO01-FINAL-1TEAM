@@ -74,6 +74,10 @@ class Config:
     law_raw_store: str | None = None
     lineage_lake_url: str | None = None
     audit_archive_store: str | None = None  # 장기 감사. 작업 `archive_quarters` 만 씀
+    training_store: str | None = None  # 모델과 학습 자료. 작업 `build_training_data` 만 씀
+    # S3 에서 원본의 판을 지우는 전용 열쇠. 작업 `purge_offboarded` 만 씀. 워커 · 접수 앱에는 주지 않음(16차 171줄: 업로드 역할에 판 삭제 권한 없음)
+    original_purge_access_key_id: str | None = None
+    original_purge_secret_access_key: str | None = field(default=None, repr=False)
     # 접수 앱만 씀: APP01 에서 LOCAL 세션을 확인하는 주소 · 화면 주소 · CA 파일. 셋 다 비우면 익명 요청만(개발 인스턴스)
     auth_app_origin: str = ""
     auth_public_origin: str = ""
@@ -103,6 +107,8 @@ class Config:
     def __post_init__(self) -> None:
         if "original" not in self.store_urls:
             raise ValueError("ORIGINAL_STORE(또는 RAW_BUCKET) 가 없습니다")
+        if bool(self.original_purge_access_key_id) != bool(self.original_purge_secret_access_key):
+            raise ValueError("ORIGINAL_PURGE_ACCESS_KEY_ID 와 ORIGINAL_PURGE_SECRET_ACCESS_KEY 는 함께 적어야 합니다")
         if isinstance(self.embed_max_tokens, bool) or self.embed_max_tokens < 1:
             raise ValueError("EMBED_MAX_TOKENS must be positive")
         # 0 이면 워커 없이 바로 끝나거나(W) 임베딩 슬롯을 끝없이 기다림(C). 시간 제한 0·음수는 묶음마다 실패, inf 는 상한 없음
@@ -156,6 +162,10 @@ class Config:
         return store_urls({name: getattr(self, name.lower()) for name in names})
 
     @property
+    def original_purge_key(self) -> tuple[str, str] | None:
+        return (self.original_purge_access_key_id, self.original_purge_secret_access_key) if self.original_purge_access_key_id else None
+
+    @property
     def longest_put_s(self) -> float:
         """저장 한 번의 가장 긴 시간. S3 = 시도 5번 × (연결 + TLS 악수 + 보내기(둘의 제한은 연결과 같음) + 100-continue 기다림 1초 + 응답)
         + 시도 사이 1 + 2 + 4 + 8초. 기본값이면 170초. 폴더는 이 시간을 넘기면 스스로 그만둠."""
@@ -178,6 +188,8 @@ class Config:
                 return default if raw is None else typ(raw)
             except ValueError:
                 raise ValueError(f"{name}: {'정수' if typ is int else '수'}여야 합니다 ({raw!r})") from None
+        if e("ORIGINAL_PURGE_ACCESS_KEY_ID") and e("ORIGINAL_PURGE_ACCESS_KEY_ID") == e("AWS_ACCESS_KEY_ID"):
+            raise ValueError("ORIGINAL_PURGE_ACCESS_KEY_ID: 보통 열쇠(AWS_ACCESS_KEY_ID)와 달라야 합니다")
         return cls(os.environ["DATABASE_URL"], e("RAW_BUCKET", ""),
                    e("S3_ENDPOINT_URL") or None, e("KMS_KEY_ID") or None,
                    e("EMBED_TOKENIZER_PATH", ""), e("EMBED_TOKENIZER_SHA256", KURE_V3_TOKENIZER_SHA256),
@@ -191,7 +203,9 @@ class Config:
                    lineage_lake_bucket=e("LINEAGE_LAKE_BUCKET") or None,
                    original_store=e("ORIGINAL_STORE") or None, chunk_archive_store=e("CHUNK_ARCHIVE_STORE") or None,
                    law_raw_store=e("LAW_RAW_STORE") or None, lineage_lake_url=e("LINEAGE_LAKE_URL") or None,
-                   audit_archive_store=e("AUDIT_ARCHIVE_STORE") or None,
+                   audit_archive_store=e("AUDIT_ARCHIVE_STORE") or None, training_store=e("TRAINING_STORE") or None,
+                   original_purge_access_key_id=e("ORIGINAL_PURGE_ACCESS_KEY_ID") or None,
+                   original_purge_secret_access_key=e("ORIGINAL_PURGE_SECRET_ACCESS_KEY") or None,
                    auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""), auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),
                    auth_ca_file=e("PIPE_AUTH_CA_FILE", ""),
                    settings_refresh_s=number("SETTINGS_REFRESH_S", float, cls.settings_refresh_s),

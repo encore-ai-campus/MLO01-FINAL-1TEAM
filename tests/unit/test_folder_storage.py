@@ -61,7 +61,7 @@ def test_files_are_where_the_plan_says(original, archive):
     assert (original.root / "IT-FIN-001/intake-1.md").stat().st_mode & 0o007 == 0
 
 
-@pytest.mark.parametrize("version_id", ["3sL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY+MTRCxf3vjVBH40Nr8X8gdRQBpUMLUo", "a/b", "..", ".hidden", "100%", "가", "x.md", "a%2Fb"])
+@pytest.mark.parametrize("version_id", ["3sL4kqtJlcpXroDTDmJ+rmSpXd3dIbrHY+MTRCxf3vjVBH40Nr8X8gdRQBpUMLUo", "a/b", "..", ".hidden", "~abc", "a~b", "100%", "가", "x.md", "a%2Fb"])
 def test_version_ids_from_s3_come_back_unchanged(original, version_id):
     put(original, DOC, b"moved", tag=version_id)
     assert [v.version_id for v in original.versions(DOC)] == [version_id] == [v.version_id for v in original.scan()]

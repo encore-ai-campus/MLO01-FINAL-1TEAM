@@ -30,6 +30,9 @@ from rag_shared.policy_settings.feature_permissions import DEFAULT_FEATURE_PERMI
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.law_sync import DEFAULT_LAW_SYNC, LawSyncPolicy
+from rag_shared.policy_settings.model_gate import DEFAULT_MODEL_GATE, ModelGate
+from rag_shared.policy_settings.model_slot import NO_MODEL, ModelChoice
+from rag_shared.policy_settings.offboarding_purge import DEFAULT_OFFBOARDING_PURGE, OffboardingPurge
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.pack_gate import DEFAULT_PACK_GATE, PackGate
 from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryPolicy
@@ -37,6 +40,7 @@ from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, Re
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
 from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
 from rag_shared.policy_settings.search_tuning import DEFAULT_SEARCH_TUNING, SearchTuning
+from rag_shared.policy_settings.training_data import DEFAULT_TRAINING_DATA, TrainingData
 from rag_shared.policy_settings.upload_formats import DEFAULT_UPLOAD_FORMATS, UploadFormatsPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions, from_workflow_policy
 
@@ -114,9 +118,13 @@ KEYS: dict[str, type[BaseModel]] = {
     "anomaly_rules": AnomalyRules,
     "search_tuning": SearchTuning,
     "pack_gate": PackGate,
+    "model_ranking": ModelChoice,
+    "model_gate": ModelGate,
+    "training_data": TrainingData,
+    "offboarding_purge": OffboardingPurge,
     "candidate_extraction": CandidateExtractionPolicy,
 }
-# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · candidate_extraction 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
+# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · offboarding_purge · candidate_extraction 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
 PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
@@ -141,6 +149,10 @@ DEFAULTS: dict[str, BaseModel] = {
     "anomaly_rules": DEFAULT_ANOMALY_RULES,
     "search_tuning": DEFAULT_SEARCH_TUNING,
     "pack_gate": DEFAULT_PACK_GATE,
+    "model_ranking": NO_MODEL,
+    "model_gate": DEFAULT_MODEL_GATE,
+    "training_data": DEFAULT_TRAINING_DATA,
+    "offboarding_purge": DEFAULT_OFFBOARDING_PURGE,
     "candidate_extraction": DEFAULT_CANDIDATE_EXTRACTION,
 }
 

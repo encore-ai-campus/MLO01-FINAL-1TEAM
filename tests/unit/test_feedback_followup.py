@@ -34,7 +34,7 @@ UNREADABLE = Judgment("denied", reason="header_unreadable")
 def feedback(kind="error_report", status="open", golden=False, note=None):
     return {"feedback_id": FEEDBACK, "created_at": AT, "feedback_type": kind, "review_status": status,
             "resolution_note": note, "resolved_by": None, "resolved_at": None, "is_golden_candidate": golden,
-            "golden_candidate_at": AT if golden else None}
+            "golden_candidate_at": AT if golden else None, "evidence_label": None, "useful_chunk_ids": None, "labeled_by": None, "labeled_at": None}
 
 
 def cite(doc_id="D-1", judgment=VISIBLE_C, version="v1.0", current=True):
