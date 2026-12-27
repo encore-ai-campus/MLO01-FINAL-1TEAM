@@ -269,7 +269,7 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
     422: ("VALIDATION_FAILED: 입력·머리말 검사에 걸림(error.issues 에 오류 코드 목록)", IssuesError),
     429: None,
     500: None,
-    503: "SERVICE_UNAVAILABLE: 원본 S3 저장에 실패했거나, 일시 오류 재시도 후에도 PostgreSQL 접수 확정을 확인하지 못했습니다. "
+    503: "SERVICE_UNAVAILABLE: 원본 저장에 실패했거나, 일시 오류 재시도 후에도 PostgreSQL 접수 확정을 확인하지 못했습니다. "
          "마지막 커밋 응답이 유실된 경우 실제 접수가 기록되어 있을 수 있습니다. "
          "호출 한도를 확인하지 못한 경우에도 반환합니다.",
 }))

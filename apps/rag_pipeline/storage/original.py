@@ -80,8 +80,8 @@ class OriginalStore:
         _check_deadline(deadline)
 
     def versions(self, doc_id: str) -> list[str]:
-        """그 문서의 판 ID 를 새것부터 끝까지(같은 시각은 저장소의 목록 순서 유지)."""
-        return [v.version_id for v in sorted(self._listed(doc_id), key=lambda v: v.modified, reverse=True)]
+        """그 문서의 판 ID 를 새것부터 끝까지."""
+        return [v.version_id for v in self._listed(doc_id)]
 
     def find_reserved(self, doc_id: str, reservation: UploadReservation, *, deadline: float | None = None) -> VersionRef | None:
         """그 문서의 모든 판을 끝까지 확인한 뒤 가장 새 완전 일치 판을 돌려준다."""

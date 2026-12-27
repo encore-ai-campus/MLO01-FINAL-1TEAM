@@ -50,7 +50,7 @@ def _obj(vid, *, head=None, got=None, body=None):
 
 
 def _store(*objects, extra=()):
-    listing = [{"Key": KEY, "VersionId": o[0]["VersionId"]} for o in objects] + list(extra)
+    listing = [{"Key": KEY, "VersionId": o[0]["VersionId"], "LastModified": 1} for o in objects] + list(extra)
     return OriginalStore(S3Storage(_Fake(listing, {o[0]["VersionId"]: o for o in objects}), "raw"))
 
 
@@ -123,7 +123,6 @@ def test_elapsed_deadline_stops_listing(listing):
 
 def test_versions_lists_without_deadline():
     store = _store(_obj("v1"))
-    store.storage.client.listing[0]["LastModified"] = 1
     assert store.versions("doc") == ["v1"]
 
 
