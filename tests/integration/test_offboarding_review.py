@@ -8,7 +8,8 @@ from test_api_documents_admin import _header, _insert_doc, _insert_ver
 from test_offboarding_purge import CLEAN, WORD, job_logs, scene, tokenizer  # noqa: F401
 
 from rag_pipeline.offboarding.values import MARK
-from rag_pipeline.storage import S3Storage, StorageAccessError
+from rag_pipeline.storage import OriginalStore, S3Storage, StorageAccessError
+from rag_pipeline.store_move import check_recent_originals
 
 __all__ = ["job_logs", "scene", "tokenizer"]
 A, B = UUID(int=9101), UUID(int=9102)
@@ -369,4 +370,21 @@ def test_the_original_of_a_batch_import_is_found_by_its_lineage(scene):
         assert k.original("batch/a", moved) is None and k.original("IT-FIN-801", intake["object_version_id"]) is not None
         event = await k.owner.fetchrow("SELECT doc_lineage_key, doc_id FROM doc_lineage_event WHERE stage = 'redacted'")
         assert tuple(event) == ("batch/a", "IT-FIN-801")
+    scene(go)
+
+
+def test_the_worker_starts_after_the_recent_originals_were_purged(scene):
+    """워커는 최근 판의 원본이 저장소에 없으면 뜨지 않음. 폐기로 지운 것은 없는 것이 맞음."""
+    async def go(k: Scene):
+        await k.publish("IT-FIN-801", ASK)
+        await k.publish("IT-FIN-802", ASK)
+        await k.leaves()
+        assert await k.purge() == (0, 2, 0) and await removed(k, "IT-FIN-801")
+        store = OriginalStore(k.originals)
+        await check_recent_originals(k.s.pipe_pool, store, timeout_s=10)
+        await k.publish("IT-FIN-803", CLEAN)
+        await check_recent_originals(k.s.pipe_pool, store, timeout_s=10)
+        k.s.s3.delete_object(Bucket=k.s.raw, Key="IT-FIN-803.md", VersionId=(await k.intakes("IT-FIN-803"))[0]["object_version_id"])
+        with pytest.raises(RuntimeError, match="store_move"):  # 잃은 것은 그대로 막음
+            await check_recent_originals(k.s.pipe_pool, store, timeout_s=10)
     scene(go)

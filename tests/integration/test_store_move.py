@@ -162,7 +162,7 @@ def test_half_moved_store_does_not_start(company, monkeypatch):
     company(check)
 
 
-def test_between_buckets_and_what_is_missing(company):
+def test_between_buckets_and_what_is_missing(company, caplog):
     async def check(c: Company):
         owner, second = c.db.owner, {"original": f"s3://{c.raw}-second"}
         async with role_pool(c.db, "rag_pipeline", max_size=2) as pool:
@@ -172,14 +172,16 @@ def test_between_buckets_and_what_is_missing(company):
         await owner.execute("DELETE FROM pipeline_job")
         gone = c.s3.list_object_versions(Bucket=c.raw, Prefix="IT-FIN-977.md")["Versions"][0]["VersionId"]
         c.s3.delete_object(Bucket=c.raw, Key="IT-FIN-977.md", VersionId=gone)
-        purged = build_original_store(c.cfg).versions(DOC)[-1]  # 퇴사자 폐기로 지운 원본
+        still_there, purged = build_original_store(c.cfg).versions(DOC)[-2:]  # 퇴사자 폐기로 지웠다고 적은 원본 둘. 하나는 지우지 못하고 남음
         c.s3.delete_object(Bucket=c.raw, Key=f"{DOC}.md", VersionId=purged)
-        await owner.execute("UPDATE document_version SET pii_purged_at = now(), raw_markdown = '[퇴사자정보폐기]' WHERE version_id = $1", c.rows["v1.0"]["version_id"])
+        await owner.execute("UPDATE document_intake SET original_purged_at = now() WHERE object_version_id = ANY($1)", [still_there, purged])
         with pytest.raises(MoveError, match=f"없는 것이 1개.*IT-FIN-977 {gone}"):
             await c.move(c.cfg, second)
-        assert await c.move(c.cfg, second, accept_missing=True) == {"original": 6}
+        caplog.clear()
+        assert await c.move(c.cfg, second, accept_missing=True) == {"original": 5}
+        assert [r.args[1] for r in caplog.records if getattr(r, "event", "") == "store_move.purged_left"] == [1]
         new = build_original_store(with_places(c.cfg, second))
-        assert new.versions(DOC) == build_original_store(c.cfg).versions(DOC) and new.storage.find(f"{DOC}.md", new.versions(DOC)[0]).media_type
+        assert new.versions(DOC) == [v for v in build_original_store(c.cfg).versions(DOC) if v != still_there] and new.storage.find(f"{DOC}.md", new.versions(DOC)[0]).media_type
         await owner.execute("UPDATE document_intake SET file_hash = $1 WHERE object_version_id = $2", "0" * 64, new.versions(DOC)[0])
         with pytest.raises(MoveError, match="접수할 때의 해시"):
             await c.move(c.cfg, {"original": c.folders["original"]}, accept_missing=True)

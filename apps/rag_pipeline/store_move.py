@@ -11,7 +11,7 @@ import json
 import logging
 import sys
 from argparse import ArgumentParser
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Set
 from dataclasses import replace
 from datetime import timedelta
 from itertools import groupby
@@ -34,11 +34,10 @@ BUSY_SQL = """
 SELECT (SELECT count(*) FROM pipeline_job WHERE job_type = 'ingest' AND job_status IN ('reserved', 'pending', 'processing')) AS uploads,
        (SELECT count(*) FROM pg_stat_activity WHERE usename = current_user AND datname = current_database() AND pid <> pg_backend_pid()) AS sessions
 """
-# 원본이 있어야 하는 판. 퇴사자 폐기로 지운 것(`purged`)은 없어도 됨
+# 접수한 원본. 퇴사자 폐기로 지운 것(`purged`)은 없는 것이 맞고, 남아 있어도 옮기지 않음
 ORIGINALS_SQL = """
-SELECT i.doc_lineage_key, i.object_version_id, i.file_hash, bool_or(v.pii_purged_at IS NOT NULL) AS purged
-FROM document_intake i LEFT JOIN document_version v ON v.source_intake_id = i.intake_id
-WHERE i.kind = 'ingest' AND i.object_version_id IS NOT NULL
+SELECT doc_lineage_key, object_version_id, file_hash, bool_or(original_purged_at IS NOT NULL) AS purged
+FROM document_intake WHERE kind = 'ingest' AND object_version_id IS NOT NULL
 GROUP BY 1, 2, 3
 """
 ARCHIVES_SQL = """
@@ -46,7 +45,7 @@ SELECT version_id, chunk_archive_uri, chunk_archive_version_id, chunk_archive_sh
 """
 RECENT_SQL = """
 SELECT i.doc_lineage_key, i.object_version_id FROM document_version v JOIN document_intake i ON i.intake_id = v.source_intake_id
-WHERE v.version_status IN ('active', 'archived') AND v.pii_purged_at IS NULL AND i.object_version_id IS NOT NULL
+WHERE v.version_status IN ('active', 'archived') AND i.original_purged_at IS NULL AND i.object_version_id IS NOT NULL
 ORDER BY v.created_at DESC LIMIT $1
 """
 
@@ -84,12 +83,12 @@ def _copy(source: Storage, target: Storage, key: str, version_id: str | None, **
     return new_id, digest
 
 
-def move_versions(source: Storage, target: Storage) -> dict[tuple[str, str], str]:
-    """판이 쌓이는 공간: 모든 판을 오래된 것부터, ID 와 때를 그대로. (이름, 판 ID) → SHA-256.
+def move_versions(source: Storage, target: Storage, purged: Set[tuple[str, str]] = frozenset()) -> dict[tuple[str, str], str]:
+    """판이 쌓이는 공간: `purged`(퇴사자 폐기로 지운 것)를 뺀 모든 판을 오래된 것부터, ID 와 때를 그대로. (이름, 판 ID) → SHA-256.
     가장 새 판이 마지막이라, 덜 옮긴 저장소로는 `check_recent_originals` 를 지나지 못함."""
     moved = {}
-    for key, versions in _names(source):
-        at = None
+    for key, found in _names(source):
+        at, versions = None, [version for version in found if (key, version.version_id) not in purged]
         for version in reversed(versions):  # 같은 때의 판도 차례가 남게 한 눈금씩 뒤로
             at = version.modified if at is None else max(version.modified, at + TICK)
             moved[key, version.version_id] = _copy(source, target, key, version.version_id, keep=replace(version, modified=at))[1]
@@ -106,6 +105,16 @@ def move_single(source: Storage, target: Storage) -> dict[str, tuple[str, str]]:
         new_id, digest = _copy(source, target, key, None, create_once=True)
         moved[key] = (new_id or target.find(key).version_id, digest)
     return moved
+
+
+async def _purged_originals(conn, *storages: Storage) -> Set[tuple[str, str]]:
+    """폐기로 지웠다고 적은 원본. 아직 있는 저장소가 있으면 알림: 옮긴 뒤의 폐기 작업은 그것을 다시 보지 않음."""
+    purged = {(original_key(row["doc_lineage_key"]), row["object_version_id"]) for row in await conn.fetch(ORIGINALS_SQL) if row["purged"]}
+    for storage in storages:
+        if left := [key for key, version_id in sorted(purged) if await asyncio.to_thread(storage.find, key, version_id)]:
+            log.warning("퇴사자 폐기로 지워야 할 원본이 %s 에 %d개 남아 있음. 옮기지 않으므로 사람이 지워야 함(예: %s)", storage.url, len(left), left[0],
+                        extra={"event": "store_move.purged_left"})
+    return purged
 
 
 async def _check_originals(conn, moved: Mapping[tuple[str, str], str]) -> list[str]:
@@ -179,7 +188,10 @@ async def move(conn, cfg: Config, urls: Mapping[str, str], *, accept_missing: bo
                 await asyncio.to_thread(storage.check)
             if PLACES[space].versioned and not await asyncio.to_thread(target.supports, "versions"):
                 raise MoveError(f"{target.url}: 버전 관리가 켜져 있지 않습니다")
-            moved = await asyncio.to_thread(move_versions if PLACES[space].versioned else move_single, source, target)
+            if space == "original":
+                moved = await asyncio.to_thread(move_versions, source, target, await _purged_originals(conn, source, target))
+            else:
+                moved = await asyncio.to_thread(move_versions if PLACES[space].versioned else move_single, source, target)
             if space == "original":
                 missing += await _check_originals(conn, moved)
             elif space == "archive":
