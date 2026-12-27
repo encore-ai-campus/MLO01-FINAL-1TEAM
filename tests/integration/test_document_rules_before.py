@@ -192,11 +192,11 @@ def compared(calls: list) -> list:
     return out
 
 
-def old_keys(body):
+def old_keys(body, new=("allowed_actions", "conflicts", "conflicts_note")):
     """모으기 전에는 없던 칸(`allowed_actions`, 변경점의 충돌 후보)을 뺀 응답."""
     if isinstance(body, dict):
-        return {k: old_keys(v) for k, v in body.items() if k not in ("allowed_actions", "conflicts", "conflicts_note")}
-    return [old_keys(v) for v in body] if isinstance(body, list) else body
+        return {k: old_keys(v, new) for k, v in body.items() if k not in new}
+    return [old_keys(v, new) for v in body] if isinstance(body, list) else body
 
 
 def digest(value) -> str:
