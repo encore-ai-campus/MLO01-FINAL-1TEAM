@@ -60,7 +60,7 @@ def test_the_two_clauses_are_shown_side_by_side_and_a_yes_becomes_a_pair():
     async def steps(w):
         await two(w)
         [candidate] = await listed(w)
-        assert [d["doc_id"] for d in candidate["documents"]] == ["FIN-9", "HR-27"] and candidate["kinds"] == ["금액"]
+        assert [d["doc_id"] for d in candidate["documents"]] == ["FIN-9", "HR-27"] and candidate["kinds"] == ["금액"] and candidate["created_at"].endswith("+09:00")
         assert await listed(w, doc_id="FIN-9") == [candidate] and await listed(w, doc_id="FIN") == []
         path = f"{CANDIDATES}/{candidate['task_id']}"
         status, shown = await w.call("hr", "GET", path)
@@ -102,7 +102,7 @@ def test_a_no_holds_until_one_of_the_two_lines_changes():
     ({"allowed": ("ALL_EMP",), "dept": "HR"}, {"allowed": ("SLS",), "dept": "SLS"}, True),
     ({"dept": "HR", "body": meal("12,000원 또는 1만 원")}, {}, False),  # 값이 하나라도 겹침
     ({"dept": "HR", "body": meal("10%")}, {}, False),  # 종류가 다름
-    ({"dept": "HR", "doc_type": "ojt_guide"}, {}, False),
+    ({"dept": "HR", "doc_type": "ojt_guide"}, {}, False), ({"dept": "HR"}, {"doc_type": "ojt_guide"}, False),
     ({"dept": "HR", "pack": "ecommerce"}, {}, False), ({"dept": "HR", "pack": "base"}, {}, True),
 ])
 def test_which_documents_and_lines_are_compared(mine, theirs, found):
@@ -224,6 +224,20 @@ def test_two_people_saying_yes_at_once_make_one_pair():
         path = f"{CANDIDATES}/{await only(w)}/approve"
         assert sorted([status for status, _ in await asyncio.gather(*(w.call(actor, "POST", path) for actor in ("admin", "ceo")))]) == [200, 409]
         assert len(await w.rows("FIN-9", "HR-27")) == 2 and len(await w.audits("relation_update")) == 1
+    go(steps)
+
+
+def test_an_answer_waits_for_the_one_being_given():
+    async def steps(w):
+        await two(w)
+        task = await only(w)
+        async with w.owner.transaction():
+            await w.owner.execute("UPDATE review_task SET status = 'rejected', decided_at = now() WHERE task_id = $1::uuid", task)
+            late = asyncio.create_task(w.refused("admin", "POST", f"{CANDIDATES}/{task}/reject"))
+            async with asyncio.timeout(10):
+                while not await w.owner.fetchval("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock')"):
+                    await asyncio.sleep(0.02)
+        assert await late == (409, "CANDIDATE_DECIDED")
     go(steps)
 
 

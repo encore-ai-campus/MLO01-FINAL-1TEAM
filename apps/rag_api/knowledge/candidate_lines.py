@@ -6,6 +6,7 @@ from rag_api.contracts.conflict_candidates import CandidateDocument, CandidateLi
 from rag_api.documents.service import Opened
 from rag_api.knowledge.tasks import read_tasks, seen_sql
 from rag_shared.clause_numbers import lines_of
+from rag_shared.current_version import KST
 from rag_shared.policy.document_view import Viewer, view_sql
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import Sql, render
@@ -35,7 +36,7 @@ async def documents_of(conn, view: Viewer, tasks: Iterable[dict], dept_names: De
 
 def summary(task: dict, documents: dict) -> dict:
     return {"task_id": task["task_id"], "documents": [documents[doc][0] for doc in task["payload"]["docs"]],
-            "kinds": sorted({kind for item in task["payload"]["found"] for kind in item["kinds"]}), "created_at": task["created_at"]}
+            "kinds": sorted({kind for item in task["payload"]["found"] for kind in item["kinds"]}), "created_at": task["created_at"].astimezone(KST)}
 
 
 def _line(chunks: dict, version_id: str, doc_id: str, at: dict) -> CandidateLine | None:
@@ -48,6 +49,12 @@ def _line(chunks: dict, version_id: str, doc_id: str, at: dict) -> CandidateLine
     return CandidateLine(doc_id=doc_id, section_path=chunk["section_path"], text=line.text, table_header=line.head or None)
 
 
+def _matches(chunks: dict, payload: dict) -> list[CandidateMatch]:
+    """두 줄이 모두 그대로인 것만."""
+    pairs = [(item["kinds"], [_line(chunks, payload["versions"][doc], doc, item["lines"][doc]) for doc in payload["docs"]]) for item in payload["found"]]
+    return [CandidateMatch(kinds=kinds, lines=lines) for kinds, lines in pairs if None not in lines]
+
+
 async def details(conn, view: Viewer, tasks: list[dict], dept_names: DeptNames) -> tuple[list[ConflictCandidateDetail], dict[str, Opened]]:
     """할 일들의 두 줄과, 글이 나간 판(문서 → 열람 기록)."""
     documents = await documents_of(conn, view, tasks, dept_names)
@@ -56,11 +63,8 @@ async def details(conn, view: Viewer, tasks: list[dict], dept_names: DeptNames) 
     versions = {version: row["doc_version"] for (version, _), row in chunks.items()}
     shown, opened = [], {}
     for task in tasks:
-        payload, matches = task["payload"], []
-        for item in payload["found"]:
-            lines = [_line(chunks, payload["versions"][doc], doc, item["lines"][doc]) for doc in payload["docs"]]
-            if None not in lines:
-                matches.append(CandidateMatch(kinds=item["kinds"], lines=lines))
+        payload = task["payload"]
+        matches = _matches(chunks, payload)
         for doc in payload["docs"] if matches else ():
             version, (document, level) = payload["versions"][doc], documents[doc]
             opened[doc] = Opened(doc, document.dept_owner, UUID(version), versions[version], level, "conflict")
