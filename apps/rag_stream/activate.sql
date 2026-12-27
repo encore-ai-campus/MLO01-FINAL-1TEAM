@@ -10,7 +10,7 @@
 --   pipeline_job_result: error_message
 --   document_version: uploaded_by, snapshot_uri, raw_markdown, chunk_archive_uri, chunk_archive_version_id, source_org, source_url, convert_warnings
 --   data_sync_log: raw_uri, executed_by
---   answer_feedback: user_id, dept_code, query_text, answer_snapshot, comment, resolved_by, resolution_note, golden_candidate_at
+--   answer_feedback: user_id, dept_code, query_text, answer_snapshot, comment, resolved_by, resolution_note, golden_candidate_at, evidence_label, useful_chunk_ids, labeled_by, labeled_at
 BEGIN;
 CREATE PUBLICATION pub_rag_cdc FOR TABLE
     -- 사람(번호 · 접속 주소)과 문서를 관리한 사유의 글은 이 토픽에만 감. 줄도 거름: 스트리밍이 읽는 종류만.

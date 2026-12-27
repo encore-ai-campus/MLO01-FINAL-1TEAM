@@ -104,7 +104,7 @@ async def get_feedback_detail(request: Request, feedback_id: UUID, caller: Revie
     return await detail.get_feedback(request.app.state.pool, feedback_id, caller)
 
 
-@router.patch("/feedback/{feedback_id}", summary="신고 처리 · Golden QA 후보 표시",
+@router.patch("/feedback/{feedback_id}", summary="신고 처리 · Golden QA 후보와 근거 표시",
               responses={
                   200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                   **error_responses({

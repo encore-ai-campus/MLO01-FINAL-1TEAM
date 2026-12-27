@@ -109,6 +109,7 @@ def test_dsn():
         await apply_increment(conn, "20261226_04_answer_record")  # 답변마다 두 줄을 씀
         await apply_increment(conn, "20261227_03_admin_without_extra_depts")
         await apply_increment(conn, "20261228_03_model_artifact")  # 답변이 쓰는 모델을 두는 표
+        await apply_increment(conn, "20261228_04_answer_label")  # 신고 상세가 읽는 표시 칸
         await conn.executemany(
             "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
             " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, CASE WHEN $4::varchar IS NULL THEN NULL ELSE NOW() END)"
