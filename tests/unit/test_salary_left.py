@@ -69,6 +69,12 @@ def test_letters_set_apart_in_a_form_are_read_together(text):
     assert pay_left("", text) == 1
 
 
+@pytest.mark.parametrize("text", ["허준 님 월 3,290,000원", "월 급여는 허준 님 몫으로 3 , 2 9 0 , 0 0 0 원", "## 허준 님 월\n\n3,290,000원"])
+def test_a_line_is_read_as_written_and_closed_up(text):
+    """붙인 글만 보면 이름이 `님월` 에 묻히고, 적힌 글만 보면 벌어진 금액이 안 보임."""
+    assert pay_left("", text) == 1
+
+
 def test_only_single_letters_are_closed_up():
     assert closed_up("기 본 급  3 , 4 0 0") == "기본급3,400" and closed_up("| 성 명 | 홍길동 |") == "|성명| 홍길동 |"
     assert closed_up("월 급여는 25일에 준다") == "월 급여는 25일에 준다"

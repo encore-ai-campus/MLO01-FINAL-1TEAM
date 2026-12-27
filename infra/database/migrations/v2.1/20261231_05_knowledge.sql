@@ -7,18 +7,25 @@
 --    a document raised to grade A turns off both rows of its pairs, also the one read from the other document;
 --    a document that comes back passes on the access values that changed while it was down.
 -- 3. Settings: new key document_conflicts; feature_permissions knows review_knowledge (by department) and manage_departments; answer_texts
---    takes three sentences about conflicts; ontology_policy takes recommend_documents_max. Same judgement as rag_shared/policy_settings;
---    test_system_setting_checks.py compares both. Every value that was accepted still is.
+--    takes three sentences about conflicts; ontology_policy takes recommend_documents_max and recommend_overlap_min. Same judgement as
+--    rag_shared/policy_settings; test_system_setting_checks.py compares both. Every value that was accepted still is.
 -- 4. The audit guard takes relation_update and dept_update from rag_app. Everything else is the body of 20261229_01.
 -- 5. The six relation types the application knows cannot be turned off or change their direction, COMMON cannot be turned off, and no
 --    department may be called PUBLIC or ALL_EMP: allowed_depts would change its meaning.
 -- 6. Rights of rag_app: change the state, the priority and the clause of a relation (never its ends, its source or its access values); add
 --    and change relation types and departments. INSERT on department is not in the table of the 14th reply (line 74), but a new TF
 --    (05 scenario, line 150) needs it. Nobody gains DELETE.
--- Release order: this increment, then PIPE (intake, workers, batch), then every application instance, then save settings. PIPE goes
--- first because a new version published by an older worker brings back relations that a person took back. PIPE of an older
--- release keeps running but does not start again (digest of the audit guard). An older application does not start on a stored
--- feature_permissions, answer_texts or ontology_policy that uses a new item.
+-- Release order, one for 20261231_05 and 20261231_06, together or one after the other:
+--   1. stop the older workers and batch jobs; uploads are still taken in and wait
+--   2. the increments
+--   3. every application instance
+--   4. with 20261231_06: save original_reconcile with close_removed = false (only the new application knows the key)
+--   5. PIPE: intake, workers, batch
+--   6. look at the counts of python -m rag_pipeline.original_reconcile, set close_removed = true, then save the other settings with new items
+-- Older workers stop first because a version they publish brings back relations that a person took back in the new application. New
+-- workers start last because without step 4 their first cycles take down the documents whose original is already gone.
+-- PIPE of an older release keeps running after this increment but does not start again (digest of the audit guard). An older application
+-- does not start on a stored feature_permissions, answer_texts or ontology_policy that uses a new item.
 -- If a stored row fails a new check the migration stops. Undo: proposals/v2.4/knowledge.rollback.sql. Safe to run twice.
 
 DO $knowledge_contract$
@@ -270,8 +277,9 @@ LANGUAGE sql
 IMMUTABLE
 SET search_path = pg_catalog, pg_temp
 AS $$
-    SELECT public.fn_setting_is_object(p_value, ARRAY['create_defaults', 'change_requests', 'recommend_documents_max'])
+    SELECT public.fn_setting_is_object(p_value, ARRAY['create_defaults', 'change_requests', 'recommend_documents_max', 'recommend_overlap_min'])
        AND public.fn_setting_is_int(coalesce(p_value -> 'recommend_documents_max', '20'), 0, 200)
+       AND public.fn_setting_is_ratio(coalesce(p_value -> 'recommend_overlap_min', '0.3'))
        AND public.fn_setting_is_object(coalesce(p_value -> 'create_defaults', '{}'), ARRAY['term_type', 'security_level'])
        AND public.fn_setting_is_choice(coalesce(p_value #> '{create_defaults,term_type}', '"jargon"'),
                                        ARRAY['policy', 'form', 'process', 'jargon'])

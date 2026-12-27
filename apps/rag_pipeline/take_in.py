@@ -59,7 +59,7 @@ async def take_in(intake: PgIntake, put: Put, arrival: Arrival, content: Callabl
                       trace_id=trace_id, requires_review=reservation.requires_review, source_format=reservation.source_format)
             detail = {"intake_id": reservation.intake_id, "doc_id": doc_id, "object_key": original_key(doc_id), "object_version": ref.version_id,
                       "sha256": sha, "warnings": len(reservation.warnings), "requires_review": reservation.requires_review,
-                      "source_format": reservation.source_format, "trace_id": trace_id, **arrival.detail}
+                      "source_format": reservation.source_format, "trace_id": trace_id, **reservation.stated, **arrival.detail}
             await session.record_intake(job, source_type=reservation.source_type, detail=detail, ip=arrival.ip)
     except (ApiError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError, RuntimeError):
         # A final COMMIT response can be lost. Verify the exact receipt once the session returns.

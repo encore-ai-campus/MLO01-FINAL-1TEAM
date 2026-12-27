@@ -9,7 +9,7 @@ BEGIN
                WHERE s.setting_key = 'feature_permissions' AND r.item -> 'actions' ?| ARRAY['review_knowledge', 'manage_departments'])
        OR EXISTS (SELECT FROM public.system_setting
                   WHERE (setting_key = 'answer_texts' AND setting_value ?| ARRAY['conflict_priority', 'conflict_ask_owner', 'conflict_each_own'])
-                     OR (setting_key = 'ontology_policy' AND setting_value ? 'recommend_documents_max')) THEN
+                     OR (setting_key = 'ontology_policy' AND setting_value ?| ARRAY['recommend_documents_max', 'recommend_overlap_min'])) THEN
         RAISE EXCEPTION 'A stored feature_permissions, answer_texts or ontology_policy uses an item of 20261231_05. Save it without that item first';
     END IF;
 END;

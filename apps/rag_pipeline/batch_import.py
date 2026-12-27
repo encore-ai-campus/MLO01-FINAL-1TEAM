@@ -187,8 +187,9 @@ class Importer:
         scope = {"security_level": security_level(meta), "allowed_depts": meta["allowed_depts"]}
         await take_in(PgIntake(self.pool), self._put, Arrival(
             doc_id, prefix, header.is_new, str(self.by), f"batch-{uuid.uuid4().hex}",
-            Reservation(str(earlier.intake_id), meta["doc_type"], warnings, needs_review, scope, text.uploaded.source_format),
-            {"via": BATCH, "mode": "new" if header.is_new else "new_version", "reason": ""}), lambda number: text.uploaded.stored(written(number), rewritten=True))
+            Reservation(str(earlier.intake_id), meta["doc_type"], warnings, needs_review, scope, text.uploaded.source_format,
+                        stated={"mode": "new" if header.is_new else "new_version"}),
+            {"via": BATCH, "reason": ""}), lambda number: text.uploaded.stored(written(number), rewritten=True))
 
     async def _earlier(self, path: str) -> Earlier:
         nth, receipt = 1, None

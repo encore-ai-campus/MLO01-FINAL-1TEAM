@@ -386,6 +386,8 @@ def test_a_draft_waiting_for_review_goes_only_with_its_own_original(on_folder):
                                    " FROM document_version v WHERE doc_id = ANY($1) AND doc_version = 'v1.1' ORDER BY doc_id = $2 DESC", [kept, dropped], kept)
         assert [tuple(r)[1:] for r in rows] == [("pending_review", 1), ("rejected", 0)]
         assert await c.state(kept) == await c.state(dropped) == DOWN
+        flags = await c.owner.fetch("SELECT is_admin_review_needed, review_reason IS NULL AS no_reason FROM document WHERE doc_id = ANY($1) ORDER BY doc_id = $2 DESC", [kept, dropped], kept)
+        assert [tuple(r) for r in flags] == [(True, False), (False, True)]  # 닫힌 판의 검수 표시도 함께 꺼짐
     on_folder(go)
 
 

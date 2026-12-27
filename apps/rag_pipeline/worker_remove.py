@@ -8,7 +8,7 @@ from rag_pipeline.publish import retire
 from rag_pipeline.storage import Removal, StorageError, is_unpinned, store_error_code
 from rag_shared import audit
 from rag_shared.current_version import today_kst
-from rag_shared.review_tasks import DocTask, close_task
+from rag_shared.review_tasks import reject_pending
 
 ORIGINALS_SQL = """
 SELECT intake_id, object_version_id FROM document_intake
@@ -60,8 +60,7 @@ async def _reject_pending(conn, doc_id: str, gone: Mapping) -> None:
     """검수를 기다리는 판은 그 원본도 없을 때만 닫음. 남은 글을 버릴 까닭이 없음."""
     for row in await conn.fetch(PENDING_SQL, doc_id):
         if row["source_intake_id"] in gone:
-            await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", row["version_id"])
-            await close_task(conn, DocTask("doc_classify", doc_id, row["version_id"]))
+            await reject_pending(conn, doc_id, row["version_id"])
 
 
 def _detail(job, current: Mapping, removal: Removal, marked: int) -> dict:
