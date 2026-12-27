@@ -43,7 +43,7 @@ class AccountClosed(BaseModel):
 
 # 공통 오류의 설명(약속서 00 4.2 · 4.3 문구를 짧게). 경로는 `error_responses` 에 자기 문구만 덮어씀
 COMMON_ERRORS = {
-    401: "UNAUTHENTICATED: 로그인이 필요한 기능에 토큰이 없음, 또는 토큰이 만료·위조됨",
+    401: "UNAUTHENTICATED: 로그인이 필요한 기능에 세션이 없음, 또는 세션이 만료됨",
     413: "본문이 너무 큼. 받는 도중에 끊으므로 본문 모양이 다를 수 있음",
     422: "VALIDATION_FAILED: 입력 형식이 틀림",
     429: "RATE_LIMITED: 분당 또는 일일 호출 한도를 넘음",
