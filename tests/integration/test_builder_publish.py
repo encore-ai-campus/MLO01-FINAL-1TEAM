@@ -13,7 +13,8 @@ from rag_pipeline.storage import OriginalStore, S3Storage
 from rag_shared.embed_tokens import load_tokenizer
 
 BODY = "## 제1조 (목적)\n{} 규정이다.\n"
-RULE = FORM | {"doc_type": "ojt_guide"}
+RULE = FORM | {"doc_type": "official_policy"}
+GUIDE = FORM | {"doc_type": "ojt_guide"}  # 일반 직원도 올릴 수 있음
 TEMPLATE = {"title": "표준 취업규칙", "doc_type": "standard_template", "source_tier": "2", "dept_owner": "HR", "allowed_depts": "PUBLIC"}
 PUBLISH = {"via": "builder", "figures_confirmed": "true", "source_doc_ids": ""}
 
@@ -66,7 +67,7 @@ def test_publishing_leaves_one_line_and_links_the_template(on_site):
         assert tuple(intake) == ("builder", "builder")
         v = await s.version(doc_id)
         assert v["source_origin"] == "builder" and f"replaces_doc_id: {template}" in v["raw_markdown"]
-        assert await s.owner.fetchval("SELECT doc_type FROM document WHERE doc_id = $1", doc_id) == "ojt_guide"
+        assert await s.owner.fetchval("SELECT doc_type FROM document WHERE doc_id = $1", doc_id) == "official_policy"
         other = await s.version(template)
         assert other["source_origin"] == "pipeline" and "replaces_doc_id" not in other["raw_markdown"]
         assert await replaced_by(s, template) == doc_id
@@ -83,9 +84,9 @@ def test_publishing_leaves_one_line_and_links_the_template(on_site):
 def test_the_link_waits_for_the_approval(on_site):
     async def go(s):
         template = await published(s, "표준", **TEMPLATE, effective_from="")
-        got = await s.accepted("글.md", BODY.format("자사").encode(), "emp", **RULE, **PUBLISH | {"replaces_doc_id": template})
+        got = await s.accepted("글.md", BODY.format("자사").encode(), "fin", **RULE, **PUBLISH | {"replaces_doc_id": template})
         await s.run()
-        assert (await s.status(got["job_id"], "emp"))["status"] == "pending_review" and await replaced_by(s, template) is None
+        assert (await s.status(got["job_id"], "fin"))["status"] == "pending_review" and await replaced_by(s, template) is None
         v = await s.version(got["doc_id"])
         res = await s.call("POST", f"/{got['doc_id']}/versions/{v['version_id']}/approve", "admin", json={})
         assert res.status_code == 202, res.text
@@ -104,6 +105,7 @@ def test_two_rules_for_one_template(on_site):
         await s.run(2)
         assert [(await s.status(g["job_id"], "admin"))["status"] for g in got] == ["published", "published"]
         assert await replaced_by(s, template) == got[0]["doc_id"]
+        assert [(await s.status(g["job_id"], "admin"))["warnings"] for g in got] == [[], ["WARN:REPLACES_TAKEN"]]  # 앞의 사규를 볼 수 있는 사람에게만
         res = await s.upload("글.md", BODY.format("셋째").encode(), "admin", **RULE, **link)
         assert res.status_code == 409, res.text
         # 대신한 사규의 새 판은 됨. 양식만 더해 같은 글을 올려도 새 판(판의 머리말에 남아야 게시할 때 이어짐)
@@ -152,11 +154,11 @@ def test_sources_are_judged_from_the_database(on_site):
     """승인 전 초안은 그 부서 사람에게도 없는 문서, 못 보는 문서도 같은 404. 넓게 여는 사규는 422."""
     async def go(s):
         seen, hidden = await published(s, "재무", **RULE), await published(s, "인사", **RULE | {"dept_owner": "HR", "allowed_depts": "HR"})
-        draft = await s.accepted("글.md", BODY.format("초안").encode(), "emp", **RULE)
+        draft = await s.accepted("글.md", BODY.format("초안").encode(), "emp", **GUIDE)
         await s.run()
         answers = []
         for name in (draft["doc_id"], hidden, "IT-FIN-999"):
-            res = await s.upload("글.md", BODY.format("새").encode(), "emp", **RULE, **PUBLISH | {"source_doc_ids": name})
+            res = await s.upload("글.md", BODY.format("새").encode(), "emp", **GUIDE, **PUBLISH | {"source_doc_ids": name})
             answers.append((res.status_code, res.json()["error"]["message"]))
         assert answers == [(404, "근거로 고른 문서를 찾을 수 없습니다.")] * 3
         assert [(d["doc_id"], d["reason"]) for _, _, d in await audits(s, "acl_denied")] == [
@@ -164,4 +166,29 @@ def test_sources_are_judged_from_the_database(on_site):
         res = await s.upload("글.md", BODY.format("새").encode(), "admin", **RULE | {"allowed_depts": "FIN,HR"}, **PUBLISH | {"source_doc_ids": seen})
         assert (res.status_code, res.json()["error"]["issues"]) == (422, [f"SCOPE_WIDER_THAN_SOURCE:{seen}"])
         assert await s.owner.fetchval("SELECT count(*) FROM pipeline_job") == 0 and uuid.UUID(draft["job_id"])
+    on_site(go)
+
+
+def test_a_rule_that_the_publisher_may_not_see_is_not_told(on_site):
+    async def go(s):
+        template = await published(s, "표준", **TEMPLATE, effective_from="")
+        await published(s, "인사만", **RULE | {"dept_owner": "HR", "allowed_depts": "HR"}, **PUBLISH | {"replaces_doc_id": template})
+        got = await s.accepted("글.md", BODY.format("재무").encode(), "fin", **RULE, **PUBLISH | {"replaces_doc_id": template})
+        await s.run()
+        v = await s.version(got["doc_id"])
+        assert (await s.call("POST", f"/{got['doc_id']}/versions/{v['version_id']}/approve", "admin", json={})).status_code == 202
+        await s.run()
+        mine = await s.status(got["job_id"], "fin")
+        assert (mine["status"], mine["warnings"]) == ("published", []) and "replaces_doc_id" not in mine
+        await s.owner.execute("UPDATE document SET allowed_depts = '{HR,FIN}' WHERE dept_owner = 'HR' AND doc_type = 'official_policy'")
+        assert (await s.status(got["job_id"], "fin"))["warnings"] == ["WARN:REPLACES_TAKEN"]
+    on_site(go)
+
+
+def test_a_template_does_not_replace_a_template(on_site):
+    async def go(s):
+        first = await published(s, "표준 A", **TEMPLATE, effective_from="")
+        res = await s.upload("글.md", BODY.format("표준 B").encode(), "admin", **TEMPLATE, **PUBLISH | {"replaces_doc_id": first})
+        assert (res.status_code, res.json()["error"]["issues"]) == (422, ["DATA:INVALID_VALUE:replaces_doc_id"])
+        assert await replaced_by(s, first) is None
     on_site(go)

@@ -15,6 +15,7 @@ from rag_pipeline.convert.process import convert
 from rag_pipeline.job_setting import JobError, job_policy
 from rag_pipeline.original import Original
 from rag_pipeline.reservation_locks import connection_lost, try_advisory_lock, unlock_advisory
+from rag_shared.salary import salary_notices
 from rag_shared.upload_formats import MARKDOWN
 
 log = logging.getLogger(__name__)
@@ -64,10 +65,11 @@ async def _converted(original: Original, limits: Limits, trace_id: str | None) -
         raise JobError("TEMP:CONVERT_START") from None
 
 
-def with_pii_left(converted: tuple[str, ...] | None, masked: str) -> tuple[str, ...]:
-    """판에 남길 경고: 변환 경고와, 가린 본문에 남은 번호의 경고. 바꾸지 않은 글이면 없음."""
+def version_warnings(converted: tuple[str, ...] | None, masked: str, salaries: int) -> tuple[str, ...]:
+    """판에 남길 경고: 변환 경고, 가린 본문에 남은 번호, 급여로 보고 가리거나 둔 것. 바꾸지 않은 글이면 급여의 것만."""
+    salary = salary_notices(masked, salaries)
     if converted is None:
-        return ()
+        return salary
     left = Notices()
     note_pii_left(masked, left)
-    return tuple(sorted((*converted, *left.codes())))
+    return (*sorted((*converted, *left.codes())), *salary)

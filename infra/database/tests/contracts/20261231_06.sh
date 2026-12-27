@@ -6,6 +6,7 @@ mig_file="infra/database/migrations/v2.1/20261231_06_document_entry.sql"
 undo_file="infra/database/proposals/v2.4/document-entry.rollback.sql"
 names="'fn_check_setting_original_reconcile', 'fn_check_setting_auto_classify', 'fn_check_setting_builder_limits'"
 catalog="
+SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conname = 'chk_document_version_convert_warnings';
 SELECT conname, pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass AND contype = 'c' ORDER BY conname;
 SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
    AND proname IN ($names, 'v21_guard_audit_action', 'fn_guard_pipeline_intake_link') ORDER BY proname;"
@@ -59,15 +60,15 @@ SELECT pg_temp.expect(k, v, '23514') FROM (VALUES
     ('builder_limits', '{"evidence_max_chars": null}'), ('builder_limits', '{"typo": 1}')) AS bad(k, v);
 RESET ROLE;
 
--- The audit guard: rag_pipeline takes a document down only without an actor and only for a removed original. The rows of before stay.
-CREATE FUNCTION pg_temp.audited(p_role text, p_action text, p_actor boolean, p_detail jsonb, p_want text) RETURNS void LANGUAGE plpgsql AS $f$
+-- The audit guard: rag_pipeline takes a named document down only without an actor or a target person and only for a removed original. The rows of before stay.
+CREATE FUNCTION pg_temp.audited(p_role text, p_action text, p_actor boolean, p_detail jsonb, p_want text, p_target boolean DEFAULT false) RETURNS void LANGUAGE plpgsql AS $f$
 DECLARE
     v_user uuid := (SELECT user_id FROM public.user_account LIMIT 1);
     v_got text := '';
 BEGIN
     BEGIN
         EXECUTE format('SET LOCAL ROLE %I', p_role);
-        INSERT INTO public.auth_audit_log (action, actor_user_id, detail_json) VALUES (p_action, CASE WHEN p_actor THEN v_user END, p_detail);
+        INSERT INTO public.auth_audit_log (action, actor_user_id, target_user_id, detail_json) VALUES (p_action, CASE WHEN p_actor THEN v_user END, CASE WHEN p_target THEN v_user END, p_detail);
         RAISE EXCEPTION USING ERRCODE = 'P0099';
     EXCEPTION WHEN SQLSTATE 'P0099' THEN NULL;
     WHEN OTHERS THEN v_got := SQLSTATE;
@@ -78,10 +79,13 @@ BEGIN
 END;
 $f$;
 SELECT pg_temp.audited(role, action, actor, detail::jsonb, want) FROM (VALUES
-    ('rag_pipeline', 'doc_unpublish', false, '{"trigger": "original_removed"}', ''), ('rag_pipeline', 'doc_unpublish', true, '{"trigger": "original_removed"}', '42501'),
-    ('rag_pipeline', 'doc_unpublish', false, '{"trigger": "other"}', '42501'), ('rag_pipeline', 'doc_unpublish', false, '{}', '42501'), ('rag_pipeline', 'doc_unpublish', false, NULL, '42501'),
+    ('rag_pipeline', 'doc_unpublish', false, '{"trigger": "original_removed", "doc_id": "IT-HR-901"}', ''), ('rag_pipeline', 'doc_unpublish', true, '{"trigger": "original_removed", "doc_id": "IT-HR-901"}', '42501'),
+    ('rag_pipeline', 'doc_unpublish', false, '{"trigger": "original_removed"}', '42501'), ('rag_pipeline', 'doc_unpublish', false, '{"trigger": "original_removed", "doc_id": ""}', '42501'),
+    ('rag_pipeline', 'doc_unpublish', false, '{"trigger": "original_removed", "doc_id": null}', '42501'), ('rag_pipeline', 'doc_unpublish', false, '[{"trigger": "original_removed", "doc_id": "IT-HR-901"}]', '42501'),
+    ('rag_pipeline', 'doc_unpublish', false, '{"trigger": "other", "doc_id": "IT-HR-901"}', '42501'), ('rag_pipeline', 'doc_unpublish', false, '{}', '42501'), ('rag_pipeline', 'doc_unpublish', false, NULL, '42501'),
     ('rag_app', 'doc_unpublish', true, '{}', ''), ('rag_pipeline', 'doc_expire', false, '{}', ''), ('rag_pipeline', 'original_mark', true, '{}', ''), ('rag_pipeline', 'builder_publish', true, '{}', ''),
     ('rag_pipeline', 'doc_view', true, '{}', '42501'), ('rag_app', 'builder_publish', true, '{}', '42501'), ('rag_app', 'policy_update', true, '{}', '')) AS c(role, action, actor, detail, want);
+SELECT pg_temp.audited('rag_pipeline', 'doc_unpublish', false, '{"trigger": "original_removed", "doc_id": "IT-HR-901"}', '42501', true);
 
 -- The intake link guard: a reserved job is linked to a receipt of an upload, the builder or the import, and of nothing else.
 CREATE FUNCTION pg_temp.linked(p_via text, p_type text, p_lineage text, p_want text) RETURNS void LANGUAGE plpgsql AS $f$
@@ -109,6 +113,27 @@ SELECT pg_temp.linked(via, kind, lineage, want) FROM (VALUES
     ('upload', 'official_policy', 'IT-HR-901', ''), ('builder', 'builder', 'IT-HR-901', ''), ('batch_import', 'ojt_guide', 'IT-HR-901', ''),
     ('builder', 'official_policy', 'IT-HR-901', '42501'), ('reconcile', 'official_policy', 'IT-HR-901', '42501'),
     ('builder', 'builder', 'IT-HR-902', '42501'), ('batch_import', 'ojt_guide', 'batch/a.md', '42501')) AS c(via, kind, lineage, want);
+
+-- The warnings of a version: the two about pay with a count and nothing more. The conversion warnings of before stay.
+CREATE FUNCTION pg_temp.warned(p_warnings text[], p_want text) RETURNS void LANGUAGE plpgsql AS $f$
+DECLARE
+    v_got text := '';
+BEGIN
+    BEGIN
+        SET LOCAL ROLE rag_pipeline;
+        INSERT INTO public.document_version (doc_id, doc_version, raw_markdown, content_hash, convert_warnings) VALUES ('fixture-doc', 'v9.9', 'x', 'x', p_warnings);
+        RAISE EXCEPTION USING ERRCODE = 'P0099';
+    EXCEPTION WHEN SQLSTATE 'P0099' THEN NULL;
+    WHEN OTHERS THEN v_got := SQLSTATE;
+    END;
+    IF v_got <> p_want THEN
+        RAISE EXCEPTION 'contract 20261231_06 warnings % : expected [%], got [%]', p_warnings, p_want, v_got;
+    END IF;
+END;
+$f$;
+SELECT pg_temp.warned(w, e) FROM (VALUES
+    ('{}'::text[], ''), (ARRAY['WARN:SALARY_HIDDEN:3', 'WARN:SALARY_TABLE_LEFT:1'], ''), (ARRAY['WARN:CONVERT_IMAGE:1:p3', 'WARN:SALARY_HIDDEN:12'], ''),
+    (ARRAY['WARN:SALARY_HIDDEN:0'], '23514'), (ARRAY['WARN:SALARY_HIDDEN:1:p3'], '23514'), (ARRAY['WARN:SALARY_HIDDEN:52,000,000'], '23514'), (ARRAY['WARN:SALARY:1'], '23514')) AS c(w, e);
 ROLLBACK;
 SQL
 

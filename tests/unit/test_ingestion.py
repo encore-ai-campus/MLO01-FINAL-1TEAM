@@ -275,7 +275,7 @@ def test_pg_status_reloads_the_versioned_warning_array(completed, has_warnings):
                object_uri=None, object_version_id=None, file_hash=None, intake_id=None,
                ahead=0, created_at=now, trace_id=None, outcome="done", version_status="published",
                result_code=None, error_message=None, doc_version="v1", version_id=None, finished_at=now,
-               warnings=["WARN:UNKNOWN_KEY:unrecognized"] if has_warnings else None, convert_warnings=["WARN:CONVERT_IMAGE:2:p3-4", "문서의 글", "WARN:CONVERT_IMAGE:2 문서의 글"],
+               warnings=["WARN:UNKNOWN_KEY:unrecognized"] if has_warnings else None, convert_warnings=["WARN:CONVERT_IMAGE:2:p3-4", "문서의 글", "WARN:CONVERT_IMAGE:2 문서의 글"], published_rule=None,
                source_format="pdf")
     pool = MagicMock()
     pool.fetchval = AsyncMock(return_value=has_warnings)
@@ -556,7 +556,19 @@ def test_header_pii_blocks_upload(app, line, code):
     assert code in issues(res) and app.state.intake.jobs == {}
 
 
-def test_header_phone_and_salary_only_warn(app):
+@pytest.mark.parametrize("line", ['title: "홍길동 과장 연봉 5,200만 원 조정 통보"', 'title: "홍길동 연봉 52,000,000원"', 'chapter_name: "성명: 홍길동 연봉: 52,000,000원"', 'glossary_terms: [지출결의, 홍길동 과장 급여 350만원]'])
+def test_a_persons_pay_in_the_header_is_refused_whatever_the_setting_says(app, line):
+    """머리말은 가릴 수 없고 특정 사람의 급여는 어느 문서에도 남으면 안 됨(2026-12-27 사용자). 기준의 금액은 받음."""
+    key = line.partition(":")[0]
+    header = "".join(row + "\n" for row in DOC.replace("IT-FIN-008", "IT-FIN-010").split("---\n")[1].splitlines() if not row.startswith(key + ":"))
+    text = f"---\n{header}{{}}\n---\n# 지출\n본문.\n"
+    res = upload(app, text.format(line))
+    assert (res.status_code, issues(res), app.state.intake.jobs) == (400, [f"DATA:PII_IN_HEADER:{key}:salary"], {}), res.text
+    assert res.json()["error"]["message"] == "머리말 글 값에 주민·외국인등록·여권·운전면허·카드·계좌번호·급여가 있습니다." and "길동" not in res.text
+    assert upload(app, text.format('title: "과장급 연봉 5,200만 원 기준표"'), stored=[]).status_code == 202
+
+
+def test_header_phone_only_warns(app):
     text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace('title: "지출결의서 작성 매뉴얼"', 'title: "재무팀 02-1234-5678 안내"')
     res = upload(app, text, stored=[])
     assert res.status_code == 202, res.text

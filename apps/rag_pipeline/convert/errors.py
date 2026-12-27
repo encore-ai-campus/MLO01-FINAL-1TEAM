@@ -3,6 +3,7 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
+from rag_shared.salary import SALARY_NOTICES
 from rag_shared.upload_formats import CONVERTED as FORMATS  # noqa: F401
 
 MAX_XML_BYTES = 50 << 20  # 읽는 XML 의 합. 회사 정책이 아니라 서버를 지키는 값
@@ -44,7 +45,7 @@ NOTICES = frozenset((
     "UNREAD_PAGE",  # 글자를 읽지 못한 쪽
     "UNUSED_HEADING",  # 조문 제목으로 시작하지만 제목으로 쓰지 못한 줄
 ))
-NOTICE = re.compile(rf"WARN:CONVERT_(?:{'|'.join(sorted(NOTICES))}):[1-9][0-9]*(?::p[0-9]+(?:-[0-9]+)?(?:,p[0-9]+(?:-[0-9]+)?)*)?")  # 경고 하나의 꼴. DB CHECK(20261226_01)와 같음
+NOTICE = re.compile(rf"WARN:(?:CONVERT_(?:{'|'.join(sorted(NOTICES))}):[1-9][0-9]*(?::p[0-9]+(?:-[0-9]+)?(?:,p[0-9]+(?:-[0-9]+)?)*)?|(?:{'|'.join(SALARY_NOTICES)}):[1-9][0-9]*)")  # 판에 남기는 경고 하나의 꼴. DB CHECK(20261231_06)와 같음
 
 
 class ConvertError(Exception):

@@ -14,14 +14,13 @@ from rag_shared.policy import approval_scope_fits
 from rag_shared.policy.document_view import Viewer, can_view
 from rag_shared.policy.protection import denial_reason, withheld
 from rag_shared.processing import Source
-from rag_shared.source_check import is_doc_id
+from rag_shared.source_check import RULE, TEMPLATE, is_doc_id
 from rag_shared.source_header import invalid
 from rag_shared.version_header import REPLACES_KEY
 
 BUILDER = "builder"  # 접수의 길(`via`) · 종류(`source_type`)와 판의 `source_origin` 이 같은 낱말(15차 2절 5번)
 VIAS = ("upload", BUILDER)
 BUILDER_FIELDS = ("figures_confirmed", "source_doc_ids", REPLACES_KEY)
-TEMPLATE = "standard_template"  # 사규가 대신할 수 있는 문서의 종류(04 ERD v2.5 89줄)
 
 
 @dataclass(frozen=True)
@@ -69,6 +68,7 @@ def _open(view: Viewer, doc: DocInfo | None) -> bool:
 class Rule:
     """발행할 사규와 발행하는 사람이 볼 수 있는 범위."""
     doc_id: str | None  # 서버가 매길 번호면 None
+    doc_type: str
     scope: Mapping[str, Any]  # 등급과 허용 부서
     view: Viewer
 
@@ -91,15 +91,24 @@ async def check_publishing(publishing: Publishing, rule: Rule, lookup: LookupDoc
 
 
 async def _check_template(name: str, template: DocInfo, rule: Rule, lookup: LookupDoc) -> None:
-    """A급 사규는 대신할 수 없음: 양식을 보는 사람에게 그 번호가 드러남."""
-    is_template = template.doc_type == TEMPLATE and name != rule.doc_id
-    if not is_template or withheld(rule.scope["security_level"]):
-        raise invalid([f"DATA:INVALID_VALUE:{REPLACES_KEY}"], "표준 양식만 대신할 수 있고, A급 사규는 양식을 대신할 수 없습니다.")
+    """사규가 표준 양식을 대신함(04 ERD v2.5 89줄). A급 사규는 대신할 수 없음: 양식을 보는 사람에게 그 번호가 드러남."""
+    is_rule_for_template = (rule.doc_type, template.doc_type) == (RULE, TEMPLATE)
+    if not is_rule_for_template or withheld(rule.scope["security_level"]):
+        raise invalid([f"DATA:INVALID_VALUE:{REPLACES_KEY}"], "사규만 표준 양식을 대신할 수 있고, A급 사규는 대신할 수 없습니다.")
     if template.replaced_by in (None, rule.doc_id):
         return
     if _open(rule.view, await lookup(template.replaced_by)):
         raise ApiError(409, "CONFLICT", "이미 다른 사규가 대신한 양식입니다.")
     # 대신한 사규를 볼 수 없으면 있다는 것도 알리지 않음(관리 상세도 null). 접수하고, 게시할 때 앞의 연결을 덮지 않음
+
+
+async def replaces_notices(doc_id: str, template_id: str, view: Viewer, lookup: LookupDoc) -> tuple[str, ...]:
+    """게시했지만 양식을 다른 사규가 먼저 대신해 이어지지 않았으면 그 경고. 앞의 사규를 볼 수 없는 사람에게는 알리지 않음."""
+    template = await lookup(template_id)
+    first = template.replaced_by if template is not None else None
+    if first in (None, doc_id) or not _open(view, await lookup(first)):
+        return ()
+    return ("WARN:REPLACES_TAKEN",)
 
 
 def take_replaces(source: Source) -> tuple[Source, str | None]:

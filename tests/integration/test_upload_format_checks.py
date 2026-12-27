@@ -1,4 +1,4 @@
-"""판의 변환 경고 CHECK(증분 20261226_01)와 코드의 꼴(`convert.errors.NOTICE`)이 같은 판정인지."""
+"""판의 경고 CHECK(증분 20261231_06, 꼴의 처음은 20261226_01)와 코드의 꼴(`convert.errors.NOTICE`)이 같은 판정인지."""
 import asyncio
 import re
 
@@ -11,22 +11,23 @@ from rag_pipeline.convert.errors import NOTICE, NOTICES
 from rag_shared.db_contract_v24 import FEATURES
 from rag_shared.upload_formats import FORMATS as UPLOAD_FORMATS
 
-GOOD = [f"WARN:CONVERT_{name}:{rest}" for name in sorted(NOTICES) for rest in ("1", "12:p3", "10:p1,p5-7,p300")]
+GOOD = [f"WARN:CONVERT_{name}:{rest}" for name in sorted(NOTICES) for rest in ("1", "12:p3", "10:p1,p5-7,p300")] + ["WARN:SALARY_HIDDEN:1", "WARN:SALARY_TABLE_LEFT:120"]
 BAD = [
     "", "WARN:CONVERT_IMAGE", "WARN:CONVERT_IMAGE:", "WARN:CONVERT_IMAGE:0", "WARN:CONVERT_IMAGE:01", "WARN:CONVERT_IMAGE:-1", "WARN:CONVERT_IMAGE:١",
     "WARN:CONVERT_IMAGE:1:", "WARN:CONVERT_IMAGE:1:p", "WARN:CONVERT_IMAGE:1:p3,", "WARN:CONVERT_IMAGE:1:p3-", "WARN:CONVERT_IMAGE:1:p3, p4", "WARN:CONVERT_IMAGE:1:p３",
     "WARN:CONVERT_NOBODY:1", "WARN:CONVERT_image:1", "warn:CONVERT_IMAGE:1", " WARN:CONVERT_IMAGE:1", "WARN:CONVERT_IMAGE:1 ", "WARN:CONVERT_IMAGE:1\n",
     "\nWARN:CONVERT_IMAGE:1", "WARN:CONVERT_IMAGE:1\nWARN:CONVERT_TOC:1", "WARN:CONVERT_IMAGE:1:p3 홍길동", "WARN:PII_IN_HEADER:title:salary", "DATA:CONVERT_EMPTY",
+    "WARN:SALARY_HIDDEN", "WARN:SALARY_HIDDEN:0", "WARN:SALARY_HIDDEN:1:p3", "WARN:CONVERT_SALARY_HIDDEN:1", "WARN:SALARY_LEFT:1", "WARN:SALARY_HIDDEN:52,000,000", "WARN:SALARY_HIDDEN:1\nWARN:SALARY_HIDDEN:1", "WARN:IMAGE:1",
 ]
 INSERT = ("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, source_format, convert_warnings)"
           " VALUES ('IT-FIN-700', 'v1.0', 'x', 'x', 'pdf', $1)")
 
 
 def test_the_migration_lists_every_warning_and_format_of_the_code():
+    for name in (FORMATS, "20261231_06_document_entry"):
+        sql = (MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8")
+        assert sorted("".join(re.findall(r"^ +'([A-Z_|]+)'$", sql, re.M)).split("|")) == sorted(NOTICES)
     sql = (MIGRATIONS / f"{FORMATS}.sql").read_text(encoding="utf-8")
-    listed = re.search(r"WARN:CONVERT_\('(.*?)'\):", re.sub(r"'\s*\n\s*'", "", sql), re.S)
-    names = "".join(re.findall(r"[A-Z_|]+", listed[1])) if listed else "".join(re.findall(r"^ +'([A-Z_|]+)'$", sql, re.M))
-    assert sorted(names.split("|")) == sorted(NOTICES)
     assert {tuple(re.findall(r"'(\w+)'", group)) for group in re.findall(r"source_format IN \(([^)]*)\)", sql)} == {tuple(UPLOAD_FORMATS)}
 
 

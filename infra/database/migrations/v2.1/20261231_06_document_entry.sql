@@ -1,10 +1,14 @@
 -- How a document enters: publishing from the rule builder, the import of an old shared folder, and an original that was removed outside the service.
--- 1. public.v21_guard_audit_action: rag_pipeline may also write doc_unpublish, only without an actor and only with trigger = original_removed
---    (the worker takes down a document whose original is gone, reply 16 line 172). The other rows are those of 20261229_01.
+-- 1. public.v21_guard_audit_action: rag_pipeline may also write doc_unpublish, only without an actor or a target person, with trigger =
+--    original_removed and the document number (the worker takes down a document whose original is gone, reply 16 line 172). The other rows are those of 20261229_01.
 -- 2. public.fn_guard_pipeline_intake_link: a reserved job may also be linked to a receipt that came by the builder (source_type builder, too)
 --    or by the import command. Every other condition stays as in 20261208_04. The lineage of an imported document is its document number.
 -- 3. CHECK constraints for three setting keys: original_reconcile, auto_classify, builder_limits. Same judgement as the models in
 --    rag_shared/policy_settings; test_system_setting_checks.py compares both on generated values. Every item is required.
+-- 4. document_version.convert_warnings also takes WARN:SALARY_HIDDEN:<count> (figures hidden as the pay of one person) and
+--    WARN:SALARY_TABLE_LEFT:<count> (tables with pay that name nobody). The other forms stay as in 20261226_01. The form is the one in
+--    rag_pipeline/convert/errors.py; test_upload_format_checks.py compares both. A worker of this release that runs before this increment
+--    fails the documents that need such a warning.
 -- No table, column, row or grant on a table changes. The three check functions may be run by rag_app only.
 -- Release order: this increment, then all workers and the intake application, then the API. An image that does not know the two bodies does
 -- not start, so do not leave the old one running. Before publishing from the builder or importing, this increment must be in.
@@ -21,8 +25,10 @@ BEGIN
     END IF;
     IF NOT EXISTS (
         SELECT FROM pg_catalog.pg_class WHERE oid = 'public.system_setting'::regclass AND relowner = current_user::regrole
+    ) OR NOT EXISTS (
+        SELECT FROM pg_catalog.pg_class WHERE oid = 'public.document_version'::regclass AND relowner = current_user::regrole
     ) THEN
-        RAISE EXCEPTION 'The document entry checks require public.system_setting to be owned by the migration role';
+        RAISE EXCEPTION 'The document entry checks require public.system_setting and public.document_version to be owned by the migration role';
     END IF;
 END;
 $document_entry_contract$;
@@ -43,11 +49,12 @@ BEGIN
         IF NEW.action = 'original_mark' AND NEW.actor_user_id IS NOT NULL THEN
             RETURN NEW;
         END IF;
-        IF NEW.action = 'doc_unpublish' AND NEW.actor_user_id IS NULL AND NEW.detail_json ->> 'trigger' = 'original_removed' THEN
+        IF NEW.action = 'doc_unpublish' AND NEW.actor_user_id IS NULL AND NEW.target_user_id IS NULL
+           AND NEW.detail_json ->> 'trigger' = 'original_removed' AND coalesce(NEW.detail_json ->> 'doc_id', '') <> '' THEN
             RETURN NEW;
         END IF;
         IF NEW.action IS NULL OR NEW.action NOT IN ('doc_upload', 'acl_denied', 'builder_publish') THEN
-            RAISE EXCEPTION 'rag_pipeline can only write doc_upload, acl_denied and builder_publish audits, doc_expire without an actor, doc_unpublish without an actor for a removed original, original_mark with an actor, and offboarding_purge with an actor and a target' USING ERRCODE = '42501';
+            RAISE EXCEPTION 'rag_pipeline can only write doc_upload, acl_denied and builder_publish audits, doc_expire without an actor, doc_unpublish of a named document without an actor for a removed original, original_mark with an actor, and offboarding_purge with an actor and a target' USING ERRCODE = '42501';
         END IF;
     ELSIF session_user = 'rag_app' OR current_user = 'rag_app' THEN
         IF NEW.action NOT IN ('signup','approve','deactivate','reactivate','role_dept_change','login',
@@ -91,6 +98,21 @@ BEGIN
     RETURN NEW;
 END;
 $guard$;
+
+-- One text of lines, as in 20261226_01: an item with a line break is refused first, and CASE keeps array_position away from other shapes.
+ALTER TABLE public.document_version
+    DROP CONSTRAINT IF EXISTS chk_document_version_convert_warnings,
+    ADD CONSTRAINT chk_document_version_convert_warnings CHECK (
+        CASE WHEN cardinality(convert_warnings) = 0 THEN true
+             WHEN array_ndims(convert_warnings) <> 1 THEN false
+             ELSE array_position(convert_warnings, NULL) IS NULL
+                  AND strpos(array_to_string(convert_warnings, ''), chr(10)) = 0
+                  AND array_to_string(convert_warnings, chr(10)) || chr(10) ~ ('^(WARN:(CONVERT_('
+                      'BULLET|CHART|COMMENT|EMBEDDED|FILLED_FIELD|FORMULA|HEADER_FOOTER|HEADING_IN_TABLE|HIDDEN|IMAGE|MARGIN_LINE|'
+                      'NUMBER_SHAPE|OCR_LAYER|OVERLAP|PII_ACCOUNT_NUMBER|PII_CARD_NUMBER|PII_DRIVER_LICENSE_NUMBER|'
+                      'PII_PASSPORT_NUMBER|PII_PHONE_NUMBER|PII_RESIDENT_REGISTRATION_NUMBER|PLACEHOLDER|ROTATED|RUBY|SMARTART|'
+                      'SYMBOL|TEXT_BESIDE_TABLE|TOC|TWO_COLUMNS|UNREADABLE|UNREAD_PAGE|UNUSED_HEADING|UNUSED_NOTE|WORD_ART'
+                      '):[1-9][0-9]*(:p[0-9]+(-[0-9]+)?(,p[0-9]+(-[0-9]+)?)*)?|(SALARY_HIDDEN|SALARY_TABLE_LEFT):[1-9][0-9]*)\n)+$') END);
 
 CREATE OR REPLACE FUNCTION public.fn_check_setting_original_reconcile(p_value JSONB)
 RETURNS BOOLEAN
