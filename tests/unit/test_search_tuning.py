@@ -123,6 +123,15 @@ def test_scores_tie_exactly_when_they_are_equal(k, first, second):
         assert [c.chunk_id for c in out] == sorted(names, key=lambda name: (-exact[name], name))
 
 
+def test_weights_are_read_as_the_company_wrote_them():
+    """0.1 + 0.2 는 0.3 과 같아 공식 사규가 앞, 1.0000000001 은 1 보다 커서 표준 양식이라도 앞."""
+    one = lambda name, tier: [row(name, tier=tier, bm25=1.0, distance=0.1)]
+    out = fuse(one("OFFICIAL", 1), one("FORM", 2), set(), tuned(fusion__keyword=0.3, fusion__vector=0.1, fusion__graph=0.2), one("FORM", 2))
+    assert [c.chunk_id for c in out] == ["OFFICIAL", "FORM"]
+    out = fuse(one("OFFICIAL", 1), one("FORM", 2), set(), tuned(fusion__rrf_k=1000, fusion__vector=1.0000000001))
+    assert [c.chunk_id for c in out] == ["FORM", "OFFICIAL"]
+
+
 def test_laws_of_the_same_score_keep_the_order_of_their_ids():
     one, two = law("Z", "LAW-Z"), law("Y", "LAW-Y")
     for k in (1, 60, 1000):
