@@ -69,7 +69,7 @@ async def update_feedback(pool, feedback_id: UUID, body: FeedbackUpdateRequest, 
         if finishes(changes, caller.policy) and not loaded.can_finish(caller.hide_levels):
             raise _conflict("FEEDBACK_ANSWER_HIDDEN", "볼 권한이 없어 답변이 가려진 신고는 끝낼 수 없습니다. 볼 수 있는 사람에게 넘겨 주세요.")
         changes |= golden_changes(row, body.is_golden_candidate, loaded.cited, at)
-        changes |= labels.label_changes(row, body, loaded.offered, caller.ctx.user_id, at)
+        changes |= labels.label_changes(loaded, body, caller.ctx.user_id)
         where = Sql("feedback_id = $? AND created_at = $?", (row["feedback_id"], row["created_at"]))
         row |= await update_changed(conn, RowUpdate("answer_feedback", where, "신고 처리", caller.trace_id), row, changes)
     detail.audit_reading(pool, loaded, caller)

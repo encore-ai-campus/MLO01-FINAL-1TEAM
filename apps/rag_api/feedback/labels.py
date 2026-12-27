@@ -5,13 +5,16 @@
 """
 from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import datetime
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from rag_api.contracts.feedback_review import FeedbackUpdateRequest
 from rag_api.feedback.service import readable
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader
+
+if TYPE_CHECKING:  # `detail` 이 이 파일을 부름
+    from rag_api.feedback.detail import Loaded
 
 CANDIDATES_SQL = "SELECT chunk_id FROM fn_answer_candidates($1)"
 NAMED_SQL = """
@@ -45,17 +48,18 @@ async def choices(conn, who: Reader, trace_id: str | None, useful: list[str] | N
     return Choices(tuple(map(dict, rows)), known.keys())
 
 
-def label_changes(row: dict, body: FeedbackUpdateRequest, offered: Choices, by: UUID, at: datetime) -> dict:
+def label_changes(loaded: "Loaded", body: FeedbackUpdateRequest, by: UUID) -> dict:
     """표시 가운데 바뀌는 열. 좋아요와 끝난 신고에도 받음: 나쁜 답만 모이면 "충분"의 예가 없음."""
+    row = loaded.row
     label = body.evidence_label if "evidence_label" in body.model_fields_set else row["evidence_label"]
-    useful = _useful(row, body, offered)
+    useful = _useful(row, body, loaded.offered)
     if label is None:
         if body.useful_chunk_ids is not None:
             raise ApiError(422, "VALIDATION_FAILED", "useful_chunk_ids: evidence_label 과 함께 보내 주세요.", {"field": "useful_chunk_ids"})
         useful = None
     if (label, useful) == (row["evidence_label"], row["useful_chunk_ids"]):
         return {}
-    marked = {"labeled_by": by, "labeled_at": at} if label else {"labeled_by": None, "labeled_at": None}
+    marked = {"labeled_by": by, "labeled_at": loaded.at} if label else {"labeled_by": None, "labeled_at": None}
     return {"evidence_label": label, "useful_chunk_ids": useful, **marked}
 
 
