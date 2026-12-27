@@ -44,6 +44,7 @@ _RECOMMENDED_BY = {"mission_profile", "focus_concept_ids", "is_active"}
 class DeptSettings(NamedTuple):
     active_pack: str
     recommend_max: int  # `ontology_policy.recommend_documents_max`
+    hold_dept: str  # `auto_classify.hold_dept`: 옮겨 오다 보류한 문서를 두는 부서
 
 
 async def _seen_concepts(conn, keeper: Keeper, ids: list[str]) -> set[str]:
@@ -108,6 +109,13 @@ async def create_department(keeper: Keeper, body: DepartmentCreateRequest, setti
     return made.model_copy(update={"warnings": warnings})
 
 
+def _check_closable(dept_code: str, settings: DeptSettings) -> None:
+    if dept_code == COMMON_DEPT:
+        raise _conflict("COMMON_DEPT", "전사 공통은 끌 수 없습니다.")
+    if dept_code == settings.hold_dept:  # 끄면 이관이 멈춤
+        raise _conflict("HOLD_DEPT", "옮겨 오다 보류한 문서를 두는 부서입니다. 설정(auto_classify)에서 다른 부서로 바꾼 뒤에 끄세요.")
+
+
 async def _apply(conn, keeper: Keeper, dept_code: str, sent: dict) -> set[str]:
     """부서의 행을 잠그고 바뀐 칸만 고침. 그 칸의 이름."""
     row = await conn.fetchrow(_LOCK_SQL, dept_code)
@@ -125,8 +133,8 @@ async def _apply(conn, keeper: Keeper, dept_code: str, sent: dict) -> set[str]:
 
 async def update_department(keeper: Keeper, dept_code: str, body: DepartmentUpdateRequest, settings: DeptSettings) -> DepartmentResponse:
     sent, warnings = _checked(keeper, body.model_dump(exclude_unset=True))
-    if dept_code == COMMON_DEPT and sent.get("is_active") is False:
-        raise _conflict("COMMON_DEPT", "전사 공통은 끌 수 없습니다.")
+    if sent.get("is_active") is False:
+        _check_closable(dept_code, settings)
     async with keeper.writing() as conn:
         if await _apply(conn, keeper, dept_code, sent) & _RECOMMENDED_BY:
             await recommend(conn, dept_code, settings.recommend_max)

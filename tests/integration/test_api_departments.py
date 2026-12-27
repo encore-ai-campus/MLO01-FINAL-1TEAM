@@ -116,6 +116,11 @@ def test_refused_departments():
         assert await w.owner.fetchval("SELECT focus_concept_ids FROM department WHERE dept_code = 'TF_X'") == ["HR-ONLY", "OPEN"]
         w.set()
         assert await w.refused("admin", "PATCH", f"{DEPARTMENTS}/COMMON", {"is_active": False}) == (409, "COMMON_DEPT")
+        # 이관하다 보류한 문서를 두는 부서를 끄면 이관이 멈춤: 설정에서 다른 부서로 바꾼 뒤에
+        w.set(auto_classify=DEFAULTS["auto_classify"].model_copy(update={"hold_dept": "TF_X"}))
+        assert await w.refused("admin", "PATCH", f"{DEPARTMENTS}/TF_X", {"is_active": False}) == (409, "HOLD_DEPT")
+        assert (await w.call("admin", "PATCH", f"{DEPARTMENTS}/TF_X", {"default_name": "보류함"}))[0] == 200
+        w.set()
         assert await w.refused("admin", "PATCH", f"{DEPARTMENTS}/NONE", {"is_active": False}) == (404, "NOT_FOUND")
         for body in ({"default_name": None}, {"is_active": None}, {"focus_concept_ids": None}, {"pack_labels": {"other": "이름"}}, {"dept_code": "TF_Y"}):
             assert (await w.call("admin", "PATCH", f"{DEPARTMENTS}/TF_X", body))[0] == 422, body
@@ -159,7 +164,7 @@ def test_who_sees_a_recommendation_and_which_terms():
         status, out = await w.call("cx", "GET", task)
         assert status == 200 and out | {"task_id": 0, "created_at": 0, "trace_id": 0} == {
             "task_id": 0, "kind": "dept_recommend", "status": "pending", "reason": "focus", "doc_id": "SEC-B", "title": "SEC-B 규정", "dept_owner": "CX", "dept_name": out["dept_name"], "created_at": 0,
-            "recommendation": {"dept_code": "TF_AI_SEC", "dept_name": "TF_AI_SEC", "concepts": [{"concept_id": "OPEN", "canonical_term": "OPEN"}]}, "trace_id": 0}
+            "recommendation": {"dept_code": "TF_AI_SEC", "dept_name": "TF_AI_SEC", "concepts": [{"concept_id": "OPEN", "canonical_term": "OPEN"}]}, "law_change": None, "trace_id": 0}
         assert out["created_at"].endswith("+09:00")
         assert [c["concept_id"] for c in (await w.call("admin", "GET", task))[1]["recommendation"]["concepts"]] == ["HR-ONLY", "OPEN"]
         for actor in ("hr", "fin", "sls"):
@@ -195,6 +200,10 @@ def test_the_mission_finds_documents_after_the_focus_terms_and_within_the_limit(
         w.set()
         assert (await w.call("admin", "PATCH", path, {"mission_profile": "점심 식대", "focus_concept_ids": []}))[0] == 200
         assert [target for target, *_ in await recommended(w)] == ["FOOD-1 TF_AI_SEC"]
+        await w.access("FOOD-1", "B", "CX", "TF_AI_SEC")  # 이미 열린 문서
+        assert (await w.call("admin", "PATCH", path, {"mission_profile": "점심 식대 한도"}))[0] == 200 and await recommended(w) == []
+        await w.access("FOOD-1", "B", "CX")
+        assert (await w.call("admin", "PATCH", path, {"mission_profile": "점심 식대"}))[0] == 200 and len(await recommended(w)) == 1
         assert (await w.call("admin", "PATCH", path, {"is_active": False}))[0] == 200 and await recommended(w) == []
         assert (await w.call("admin", "PATCH", path, {"is_active": True}))[0] == 200 and len(await recommended(w)) == 1
     go(steps)

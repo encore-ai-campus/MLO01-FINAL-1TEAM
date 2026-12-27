@@ -24,7 +24,7 @@ _OTHER = "CONFLICT: 다른 화면에서 답하는 할 일(OTHER_SCREEN)"
 
 
 def dept_settings(request: Request) -> DeptSettings:
-    return DeptSettings(pin_settings_snapshot(request).active_pack, request_policy(request, "ontology_policy").recommend_documents_max)
+    return DeptSettings(pin_settings_snapshot(request).active_pack, request_policy(request, "ontology_policy").recommend_documents_max, request_policy(request, "auto_classify").hold_dept)
 
 
 DeptKeeper = Annotated[Keeper, Depends(keeper_for("manage_departments"))]
@@ -41,7 +41,7 @@ async def admin_create_department(body: DepartmentCreateRequest, keeper: DeptKee
     return await departments.create_department(keeper, body, settings)
 
 
-@router.patch(DEPARTMENTS + "/{dept_code}", summary="부서 고치기 · 끄기", responses=_writes("CONFLICT: 전사 공통은 끌 수 없음(COMMON_DEPT)", "NOT_FOUND: 없는 부서"))
+@router.patch(DEPARTMENTS + "/{dept_code}", summary="부서 고치기 · 끄기", responses=_writes("CONFLICT: 전사 공통은 끌 수 없음(COMMON_DEPT) · 보류한 문서를 두는 부서는 끌 수 없음(HOLD_DEPT)", "NOT_FOUND: 없는 부서"))
 async def admin_update_department(dept_code: PgText, body: DepartmentUpdateRequest, keeper: DeptKeeper, settings: Settings) -> DepartmentResponse:
     return await departments.update_department(keeper, dept_code, body, settings)
 
