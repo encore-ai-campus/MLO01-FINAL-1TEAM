@@ -127,7 +127,7 @@ def test_only_a_closed_account_comes_back_and_only_with_a_day_that_is_not_over(m
             assert code(*await back(client, "admin", "chief", day(-1))) == "ROLE_REQUIRED"  # 권한을 먼저 봄: 막힌 것이 감사에 남게
             assert [(await back(client, "admin", name))[0] for name in ("staff", "waits", "nobody")] == [404] * 3
             status, body = await back(client, "admin", "gone", day(0), reason="재계약")
-            assert (status, body["status"], body["access_end_date"], body["can"]) == (200, "ACTIVE", day(0), ["change_role", "set_end_date", "grant_dept"])
+            assert (status, body["status"], body["access_end_date"], body["can"]) == (200, "ACTIVE", day(0), ["change_role", "set_end_date", "set_extra_depts", "grant_dept"])
             assert (await client.get("/api/v1/ui/context", headers={"x-actor": "gone"})).status_code == 200
             [line] = await audits(owner, "reactivate")
             assert line == {"actor": uid("admin"), "target": uid("gone"), "access_end_date": day(0), "reason": "재계약", "trace_id": line["trace_id"]}

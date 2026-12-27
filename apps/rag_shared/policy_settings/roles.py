@@ -5,7 +5,7 @@
 - 안 적은 칸은 "없음"이다. 저장할 때도 적지 않은 채로 둔다.
 - 역할의 이름은 `account_role` 표에도 있고(계정이 가리킴) 거기서는 지우지 않는다.
 """
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Annotated, Literal, get_args
 
 from pydantic import AfterValidator, StringConstraints, model_serializer, model_validator
@@ -80,6 +80,16 @@ class RolesPolicy(PolicyModel):
         if key == CEO or grade_a == "all":
             return True
         return not set(grade_a) <= set(GRADE_A_WORDS)
+
+    def extra_opens_a(self, key: str) -> bool:
+        """겸직 부서의 A급까지 열리는 역할인지. "all" 은 겸직과 상관없이 이미 열려 있음."""
+        role = self.roles.get(key)
+        return role is not None and role.grade_a != "all" and "extra_depts" in role.grade_a
+
+    def opened_by_extra(self, key: str, dept_code: str | None, extra_depts: Iterable[str]) -> frozenset[str]:
+        """이 역할이 이 겸직을 가지면 A급이 열리는 주 부서 밖의 부서. 역할 · 겸직 · 계정의 상태를 바꾸는 길은 모두 앞뒤의 이것을 견줌: 새로 열리는 부서가 있으면
+        `open_extra_a` 가 있는 사람만 함("A급을 누가 읽는지는 대표이사만 정함", 12-27 사용자). 하나씩 보면 겸직 주기와 역할 올리기가 따로 지나가 A급이 열림."""
+        return frozenset(extra_depts) - {dept_code} if self.extra_opens_a(key) else frozenset()
 
 
 # 회사가 안 바꿨을 때(서비스 기획서 v2.0 46 ~ 48줄, 14차 37줄, 19차 36줄, 25차 36 ~ 38줄): 사원과 신입은 A급을 못 봄

@@ -1,7 +1,8 @@
 """한 계정을 바꾸는 틀: 모든 바꾸기가 `change` 하나를 지난다(23차 75 · 120줄).
 
 한 줄로 서는 잠금(`account_lock`)을 잡은 뒤에 요청자의 지금 역할, 설정, 바꿀 계정, 사람 수를 다시 읽어 판정하고, 바꾼 것은 같은 트랜잭션의 감사 한 줄, 허락되지 않은 것은 되돌린 뒤
-`acl_denied` 한 줄. 일마다 다른 것은 판정 함수(`Judge`) 하나다: `changes`(역할 · 종료일 · 되살리기)와 `dept_access`(한시 열람).
+`acl_denied` 한 줄. 일마다 다른 것은 판정 함수(`Judge`) 하나다: `changes`(역할 · 종료일 · 되살리기)와 `dept_access`(한시 열람 · 겸직).
+겸직으로 다른 부서 A급이 새로 열리는지는 일마다 묻지 않고 틀이 바꾸기 앞뒤를 견준다: 어느 일을 어떤 차례로 이어도 그 문을 지난다.
 바뀐 것은 그 사람의 다음 요청부터 듣고, 로그인을 끊는 것은 계정이 꺼질 때 로그인 모듈의 트리거가 한다.
 """
 from collections.abc import Awaitable, Callable, Collection, Mapping
@@ -20,14 +21,15 @@ from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.account_state import staying, usable
 from rag_shared.policy_settings import read_policy
-from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, GRANT_DEPT, NOBODY, REACTIVATE, SET_END_DATE, SOLE_HOLDERS, AccountAction, Reach, reach
+from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, GRANT_DEPT, NOBODY, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, SOLE_HOLDERS, AccountAction, Reach, reach
 from rag_shared.policy_settings.roles import RolesPolicy
 
-VIA: dict[AccountAction, str] = {CHANGE_ROLE: "account_role", SET_END_DATE: "account_end_date", REACTIVATE: "account_reactivate", GRANT_DEPT: "account_dept_grant"}  # 막힌 것의 감사
+VIA: dict[AccountAction, str] = {CHANGE_ROLE: "account_role", SET_END_DATE: "account_end_date", REACTIVATE: "account_reactivate", GRANT_DEPT: "account_dept_grant",
+                                 SET_EXTRA_DEPTS: "account_extra_depts"}  # 막힌 것의 감사
 STATUSES: dict[AccountAction, list[str]] = {action: [status for status, (_, actions) in BY_STATUS.items() if action in actions] for action in ACTIONS}  # 어느 상태의 계정에 하는 일인지
 MISSING = {"ACTIVE": "승인된 계정을 찾을 수 없습니다.", "INACTIVE": "꺼진 계정을 찾을 수 없습니다."}
-TARGET_SQL = f"SELECT {COLUMNS}, {usable('u')} AS usable FROM user_account u WHERE u.user_id = $1 AND ({{status}}) FOR UPDATE"
-ROW_SQL = f"SELECT {COLUMNS} FROM user_account u WHERE u.user_id = $1"
+ROW_SQL = f"SELECT {COLUMNS}, {usable('u')} AS usable FROM user_account u WHERE u.user_id = $1"
+TARGET_SQL = ROW_SQL + " AND ({status}) FOR UPDATE"
 OTHERS_STAY_SQL = f"SELECT EXISTS (SELECT FROM user_account u WHERE u.role = $1 AND u.user_id <> $2 AND {staying('u')})"
 
 
@@ -120,11 +122,18 @@ async def _write(locked: Locked, ask: Ask, edit: Edit) -> None:
     await audit.record(locked.conn, edit.audited, locked.actor, ask.target, {"reason": locked.reason, **edit.detail, "trace_id": ask.caller.trace_id}, ask.caller.ip)
 
 
+def _opened(roles: RolesPolicy, row: Mapping[str, Any]) -> frozenset[str]:
+    """겸직으로 지금 A급이 열려 있는 부서. 못 쓰는 계정에는 없음: 되살리거나 지난 종료일을 늦추는 것도 다시 여는 것."""
+    return roles.opened_by_extra(row["role"].upper(), row["dept_code"], row["extra_depts"]) if row["usable"] else frozenset()
+
+
 async def _change_locked(conn, ask: Ask, judge: Judge, reason: str | None) -> AccountItem:
     locked = await _lock_and_read(conn, ask, reason)
     if (edit := await judge(locked)) is not None:
         await _write(locked, ask, edit)
     row = await conn.fetchrow(ROW_SQL, ask.target)
+    if not locked.may.opens_extra_a and _opened(locked.roles, row) - _opened(locked.roles, locked.row):
+        raise Refused(locked.role)  # 쓴 것은 트랜잭션과 함께 되돌아감
     [item] = await items(conn, [row], locked.actor, locked.may, locked.roles)
     return item
 

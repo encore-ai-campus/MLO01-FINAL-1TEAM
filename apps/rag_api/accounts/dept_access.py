@@ -1,13 +1,14 @@
-"""다른 부서를 여는 일: 정한 날까지의 한시 열람(`user_dept_grant`, 23차 79 ~ 122줄). 틀은 `frame.change`.
+"""다른 부서를 여는 일: 정한 날까지의 한시 열람(`user_dept_grant`, 23차 79 ~ 122줄)과 늘 여는 겸직(`extra_depts`, 23차 120줄, 25차 36 · 38줄). 틀은 `frame.change`.
 
 한시 열람은 그 부서의 B급까지만 연다(판정은 `rag_shared.policy.document_view`). 줄은 지우지 않고 거둔 때와 거둔 사람을 적는다.
+겸직은 역할에 따라 A급까지 연다. 그런 바꾸기를 누가 하는지는 틀이 본다. 일반 직원과 인사팀장의 겸직은 막지 않는다(12-27 사용자, 25차 39 · 40줄과 다름).
 """
 from collections.abc import Mapping
 from datetime import date
 from typing import Any
 from uuid import UUID, uuid4
 
-from rag_api.accounts.contracts import AccountItem, DeptGrantRequest
+from rag_api.accounts.contracts import AccountItem, DeptGrantRequest, ExtraDeptsRequest
 from rag_api.accounts.frame import Ask, Caller, Edit, Locked, change, check_active, check_may, check_other, invalid
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import OptionalReasonRequest
@@ -17,13 +18,19 @@ from rag_shared.account_state import kept_grant
 from rag_shared.current_version import today_kst
 from rag_shared.policy import ADMIN
 from rag_shared.policy_settings import read_policy
-from rag_shared.policy_settings.account_permissions import GRANT_DEPT
+from rag_shared.policy_settings.account_permissions import GRANT_DEPT, SET_EXTRA_DEPTS
 from rag_shared.source_check import COMMON_DEPT
 
 GRANT_SQL = "INSERT INTO user_dept_grant (user_id, grant_id, dept_code, valid_from, valid_until, reason, granted_by) VALUES ($1, $2, $3, $4, $5, $6, $7)"
 REVOKE_SQL = "UPDATE user_dept_grant SET revoked_at = now(), revoked_by = $3 WHERE user_id = $1 AND grant_id = $2"
 OVERLAPS_SQL = """
 SELECT EXISTS (SELECT FROM user_dept_grant g WHERE g.user_id = $1 AND g.dept_code = $2 AND g.revoked_at IS NULL AND g.valid_from <= $4 AND g.valid_until >= $3)
+"""
+KEPT_SQL = f"SELECT g.grant_id FROM user_dept_grant g WHERE g.user_id = $1 AND g.dept_code = ANY($2::text[]) AND {kept_grant('g')} ORDER BY g.valid_from"
+# 겸직이 된 부서의 한시 열람도 함께 거둠: 남겨 두면 겸직을 빼도 B급이 계속 보임
+EXTRA_SQL = """
+WITH taken_back AS (UPDATE user_dept_grant SET revoked_at = now(), revoked_by = $3 WHERE user_id = $1 AND grant_id = ANY($4::uuid[]))
+UPDATE user_account SET extra_depts = $2 WHERE user_id = $1
 """
 ONE_SQL = f"SELECT g.dept_code, g.valid_from, g.valid_until, coalesce({kept_grant('g')}, false) AS kept FROM user_dept_grant g WHERE g.user_id = $1 AND g.grant_id = $2"
 
@@ -94,3 +101,30 @@ async def _revoking(locked: Locked, grant_id: UUID) -> Edit | None:
 
 async def revoke_dept(pool, target: UUID, grant_id: UUID, body: OptionalReasonRequest, caller: Caller) -> AccountItem:
     return await change(pool, Ask(target, GRANT_DEPT, caller, body.reason, {"op": "revoke", "grant_id": str(grant_id)}), lambda locked: _revoking(locked, grant_id))
+
+
+# --- 겸직 -------------------------------------------------------------------------------------------------------
+async def _extra_depts(locked: Locked, body: ExtraDeptsRequest) -> Edit | None:
+    if body.add:  # 꺼진 계정에서는 빼기만
+        check_active(locked)
+    check_may(locked, SET_EXTRA_DEPTS)
+    if body.add:
+        _not_for_the_administrator(locked)
+    if not (body.add or body.remove) or set(body.add) & set(body.remove):
+        raise invalid("add", "더하거나 뺄 부서를 적고, 한 부서는 한쪽에만 적어 주세요.")
+    before = list(locked.row["extra_depts"])
+    new = [code for code in dict.fromkeys(body.add) if code not in before]
+    if locked.row["dept_code"] in new:
+        raise invalid("add", "주 부서는 겸직에 넣을 수 없습니다.")
+    await _check_real(locked.conn, "add", new)
+    after = [code for code in before if code not in body.remove] + new
+    if after == before:
+        return None
+    check_other(locked)
+    lent = [row["grant_id"] for row in await locked.conn.fetch(KEPT_SQL, locked.row["user_id"], new)]
+    detail = {"from_extra_depts": before, "to_extra_depts": after, **({"revoked_grant_ids": [str(grant_id) for grant_id in lent]} if lent else {})}
+    return Edit(EXTRA_SQL, (after, locked.actor, lent), "role_dept_change", detail)
+
+
+async def set_extra_depts(pool, target: UUID, body: ExtraDeptsRequest, caller: Caller) -> AccountItem:
+    return await change(pool, Ask(target, SET_EXTRA_DEPTS, caller, body.reason, {"add": body.add, "remove": body.remove}), lambda locked: _extra_depts(locked, body))

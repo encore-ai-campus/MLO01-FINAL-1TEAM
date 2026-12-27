@@ -16,18 +16,18 @@ from rag_shared import offboarding
 from rag_shared.policy import ADMIN
 from rag_shared.policy.who import CEO
 from rag_shared.policy_settings import read_policy
-from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, GRANT_DEPT, REACTIVATE, SET_END_DATE, AccountAction, AccountPermissions, Reach, reach
+from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, GRANT_DEPT, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, AccountAction, AccountPermissions, Reach, reach
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
 from rag_shared.policy_settings.roles import FIRST_ROLES, RolesPolicy
 from rag_shared.sql import Sql, joined, render
 
 # 계정의 상태 → (그 상태의 SQL, 그때 할 수 있는 일)
 BY_STATUS: dict[str, tuple[Callable[[str], str], tuple[AccountAction, ...]]] = {
-    "ACTIVE": (approved, (CHANGE_ROLE, SET_END_DATE, GRANT_DEPT)),
-    "INACTIVE": (deactivated, (REACTIVATE, GRANT_DEPT)),
+    "ACTIVE": (approved, (CHANGE_ROLE, SET_END_DATE, SET_EXTRA_DEPTS, GRANT_DEPT)),
+    "INACTIVE": (deactivated, (REACTIVATE, SET_EXTRA_DEPTS, GRANT_DEPT)),
 }
 # 꺼진 계정에는 거두기만 하는 일 → 거둘 것이 있는지(`{u}` 는 계정)
-TAKE_BACK: dict[AccountAction, str] = {GRANT_DEPT: f"EXISTS (SELECT FROM user_dept_grant g WHERE g.user_id = {{u}}.user_id AND {kept_grant('g')})"}
+TAKE_BACK: dict[AccountAction, str] = {SET_EXTRA_DEPTS: "cardinality({u}.extra_depts) > 0", GRANT_DEPT: f"EXISTS (SELECT FROM user_dept_grant g WHERE g.user_id = {{u}}.user_id AND {kept_grant('g')})"}
 COLUMNS = "u.user_id, u.name, u.dept_code, u.extra_depts, u.role, u.status, u.access_end_date"
 GRANTS_SQL = f"SELECT g.user_id, g.grant_id, g.dept_code, g.valid_from, g.valid_until FROM user_dept_grant g WHERE g.user_id = ANY($1::uuid[]) AND {kept_grant('g')} ORDER BY g.valid_from, g.dept_code"
 CHIEFS_SQL = f"SELECT count(*) FROM user_account u WHERE u.role = $1 AND {usable('u')}"
@@ -68,12 +68,18 @@ class Display:
         """요청자가 이 계정에 할 수 있는 일. 어떻게 보내도 막힐 일은 뺌."""
         if row["user_id"] == self.user_id:
             return []
-        blocked = set() if self._opens_depts(row, role) else {GRANT_DEPT}
-        return [action for action in BY_STATUS[row["status"].upper()][1] if self.may.may(action, role) and action not in blocked]
+        return [action for action in BY_STATUS[row["status"].upper()][1] if self.may.may(action, role) and self._gets_through(action, row, role)]
 
-    def _opens_depts(self, row: Mapping[str, Any], role: str) -> bool:
-        """한시 열람을 주거나 거둘 수 있는 계정인지: 시스템 관리자와 꺼진 계정은 남은 것을 거두기만."""
-        return bool(self.grants.get(row["user_id"])) or row["status"] == "active" and role != ADMIN
+    def _gets_through(self, action: AccountAction, row: Mapping[str, Any], role: str) -> bool:
+        """설정이 허락한 일이 지나갈 수 있는지: 시스템 관리자와 꺼진 계정은 남은 부서를 거두기만, 겸직으로 A급이 열리는 쪽은 `open_extra_a` 가 있는 사람만."""
+        opens = row["status"] == "active" and role != ADMIN  # 새 부서를 열 수 있는 계정
+        if action == GRANT_DEPT:
+            return opens or bool(self.grants.get(row["user_id"]))
+        if action == SET_EXTRA_DEPTS:
+            return bool(row["extra_depts"]) or opens and (self.may.opens_extra_a or not self.roles.extra_opens_a(role))
+        if action == REACTIVATE:
+            return self.may.opens_extra_a or not self.roles.opened_by_extra(role, row["dept_code"], row["extra_depts"])
+        return True
 
     def item(self, row: Mapping[str, Any]) -> AccountItem:
         role, status = row["role"].upper(), row["status"].upper()
