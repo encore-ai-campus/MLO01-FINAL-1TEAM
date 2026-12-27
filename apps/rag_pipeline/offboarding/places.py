@@ -55,14 +55,14 @@ class Places:
     async def purge(self, item: Item) -> Result:
         """`found` 는 `--dry-run` 이라 지우지 않았다는 뜻."""
         kept = await self._archived(item)
-        original = item.intake_id is not None and await self._has_original(item)
+        original = await self._has_original(item)
         if not await self._is_here(item, kept, original):
             return "clean"
         if self.dry_run:
             return "found"
         await self.before_writing()
-        if item.version_id is not None and (not item.redacted or await self._in_database(item)):
-            await redact_in_database(self.conn, item.version_id, item.doc_id, self.finder, self.embed)
+        if await self._must_redact(item):
+            await redact_in_database(self.conn, item, self.finder, self.embed)
         if kept:
             await asyncio.to_thread(self.archive.remove, item.version_id)
         if original:
@@ -71,11 +71,18 @@ class Places:
         return "purged"
 
     async def _is_here(self, item: Item, kept: list[bytes], original: bool) -> bool:
-        if item.redacted and (kept or original):
+        remains = bool(kept) or original
+        if item.redacted and remains:
             return True
         if await self._in_database(item) or self.finder.found(*_archived_texts(kept)):
             return True
         return original and self.finder.found(await self._original_text(item))
+
+    async def _must_redact(self, item: Item) -> bool:
+        """DB 에 값이 없어도 한 번은 부름: 폐기한 판이라는 표시(`pii_purged_at`)와 감사를 남김."""
+        if item.version_id is None:
+            return False
+        return not item.redacted or await self._in_database(item)
 
     async def _in_database(self, item: Item) -> bool:
         return item.version_id is not None and self.finder.found(*(await VersionText.read(self.conn, item.version_id)).texts())
@@ -91,11 +98,14 @@ class Places:
         return await asyncio.to_thread(self.archive.read_all, item.version_id)
 
     async def _has_original(self, item: Item) -> bool:
-        if not item.object_version_id:
-            raise CannotPurge("OPS:ORIGINAL_UNPINNED")
+        if item.intake_id is None:
+            return False
+        if not item.object_version_id:  # 어느 것인지 모르지만 있음: DB 의 글까지는 가리고, 읽거나 지울 때 알림
+            return True
         return await asyncio.to_thread(self.original.has_version, item.doc_id, item.object_version_id)
 
     async def _original_text(self, item: Item) -> str:
+        self._pinned(item)
         data = await asyncio.to_thread(self.original.read, item.doc_id, item.object_version_id, item.file_hash)
         try:
             original = unpack(data)
@@ -111,7 +121,13 @@ class Places:
         self.partly_read += any(":".join(warning.split(":")[:2]) in UNREAD for warning in done.warnings)
         return f"{original.text}\n{done.markdown}"
 
+    @staticmethod
+    def _pinned(item: Item) -> None:
+        if not item.object_version_id:
+            raise CannotPurge("OPS:ORIGINAL_UNPINNED")
+
     async def _remove_original(self, item: Item) -> None:
+        self._pinned(item)
         if self.remover is None:
             raise CannotPurge("OPS:PURGE_KEY_MISSING")
         await self.conn.execute(MARK_SQL, item.intake_id)
@@ -119,10 +135,14 @@ class Places:
 
     async def _confirm(self, item: Item) -> None:
         """세 곳을 다시 읽어 없는 것을 본 뒤에만 끝난 것(경계 계약 5.5)."""
-        if await self._in_database(item) or await self._archived(item) or (item.intake_id is not None and await self._has_original(item)):
+        if any((await self._in_database(item), await self._archived(item), await self._has_original(item))):
             raise CannotPurge("OPS:STILL_THERE")
         metrics = json.dumps({"trigger": "offboarding", "original": item.intake_id is not None})
         await self.conn.execute(DONE_SQL, item.doc_id, item.version_id, item.intake_id, metrics)
+
+    def close(self) -> None:
+        for store in filter(None, (self.original, self.archive, self.remover)):
+            store.close()
 
 
 def _archived_texts(kept: list[bytes]) -> list[str]:

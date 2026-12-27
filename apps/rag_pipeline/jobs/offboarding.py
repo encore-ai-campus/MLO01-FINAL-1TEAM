@@ -113,32 +113,32 @@ class _Run:
     deadline: float = field(default_factory=lambda: time.monotonic() + BUDGET_S)
     silent: int = 0  # 저장소가 연달아 실패한 수
     unread: int = 0  # 읽을 수 없는 파일
+    again: frozenset[UUID] = frozenset()  # 못 끝낸 것 가운데 이번에 이미 다시 본 것
 
     async def all(self, since: datetime) -> bool:
         """끝까지 봤으면 True."""
         try:
-            again = await items_again(self.conn, self.left)
-            for item in again:
+            unfinished = await items_again(self.conn, self.left)
+            for item in unfinished:
                 await self._one(item)
             await self._save(None)
-            await self._pages(since, {item.item_id for item in again})
+            self.again = frozenset(item.item_id for item in unfinished)
+            await self._pages(since)
         except _Stop as e:
             self.tally.failed += e.failed
             return False
         return True
 
-    async def _pages(self, at: datetime, skip: Collection[UUID]) -> None:
-        """`skip` 은 이번 실행이 이미 본 것."""
+    async def _pages(self, at: datetime) -> None:
         item_id = BEFORE_ALL
         while page := await items_after(self.conn, at, item_id):
-            at, item_id = await self._page(page, skip)
+            at, item_id = await self._page(page)
 
-    async def _page(self, page: list[Item], skip: Collection[UUID]) -> tuple[datetime, UUID]:
+    async def _page(self, page: list[Item]) -> tuple[datetime, UUID]:
         seen = None
         try:
             for item in page:
-                if item.item_id not in skip:
-                    await self._one(item)
+                await self._one(item)
                 seen = item
         finally:
             if seen is not None and not connection_lost(self.conn):
@@ -150,6 +150,8 @@ class _Run:
             await self.conn.execute(accounts.SAVE_SQL, self.users, through, sorted(self.left))
 
     async def _one(self, item: Item) -> None:
+        if item.item_id in self.again:
+            return
         if time.monotonic() >= self.deadline:
             log.info("시간이 다 되어 다음 실행이 이어서 함", extra={"event": "job.partial"})
             raise _OutOfTime
@@ -175,7 +177,7 @@ class _Run:
 
     def _failed(self, item: Item, error: Exception) -> None:
         self.left.add(item.item_id)
-        code = getattr(error, "code", None) or getattr(error, "sqlstate", None) or storage_error_name(error)
+        code = _why(error)
         if code.startswith("DATA:"):  # 파일을 읽을 수 없음: 값이 있는지 모름
             self.unread += 1
         else:
@@ -186,6 +188,13 @@ class _Run:
         if self.silent == MAX_SILENT:
             log.error("저장소가 연달아 %d번 실패해 그만둠", MAX_SILENT, extra={"event": "offboarding.store_down", "code": code})
             raise _Stop from None
+
+
+def _why(error: Exception) -> str:
+    """까닭의 이름. 예외의 글은 남기지 않음(DB 의 값이 들 수 있음)."""
+    if isinstance(error, CannotPurge):
+        return error.code
+    return getattr(error, "sqlstate", None) or storage_error_name(error)
 
 
 async def _enabled_since(conn, policy: OffboardingPurge, now: datetime, *, write: bool) -> datetime:
@@ -210,7 +219,10 @@ def _notice(count: int, event: str, message: str) -> None:
         log.warning(message, count, extra={"event": f"offboarding.{event}"})
 
 
-def _open_places(conn, values: Values, limits: Limits, cfg: Config) -> Places:
+async def _open_places(conn, values: Values) -> Places:
+    formats, cfg = await job_setting(conn, "upload_formats"), job_config()
+    limits = Limits(formats.max_pages, formats.timeout_seconds, memory_bytes=cfg.convert_memory_mb << 20)
+
     async def unchanged() -> None:
         if await read_values(conn, values.by_user) != values:
             log.warning("대상 계정이나 그 값을 쓰는 사람이 바뀌어 멈춤", extra={"event": "offboarding.accounts_changed"})
@@ -241,7 +253,8 @@ async def _walk(run: _Run, since: datetime, values: Values) -> None:
         return
     if ended:
         await run.conn.execute(accounts.SAVE_SQL, run.users, run.until, sorted(run.left))
-    done = [user for user in run.users if ended and not run.left and user in values.whole]
+    whole = values.whole if ended and not run.left else ()
+    done = [user for user in run.users if user in whole]
     await run.conn.execute(accounts.FINISH_SQL, done, accounts.DONE)
     await run.conn.execute(accounts.FINISH_SQL, [user for user in run.users if user not in done], accounts.OPEN)
 
@@ -261,19 +274,16 @@ async def purge_offboarded(conn, tally, since: datetime | None = None, dry_run: 
     _notice(values.held, "held", "흔한 글과 겹치거나 다른 사람이 쓰고 있어 찾지 않은 값 %d개. 사람이 확인해야 함")
     if not dry_run:
         await _begin(conn, chosen, values)
-    users = [user for user in chosen.ready if values.by_user.get(user)]
-    log.info("폐기할 계정 %d명", len(users), extra={"event": "offboarding.accounts"})
-    if users:
-        await _purge(conn, tally, users, values, dry_run)
+    log.info("폐기할 계정 %d명", len(values.users), extra={"event": "offboarding.accounts"})
+    if values.users:
+        await _purge(conn, tally, values, dry_run)
 
 
-async def _purge(conn, tally, users: list[UUID], values: Values, dry_run: bool) -> None:
-    formats = await job_setting(conn, "upload_formats")
-    cfg = job_config()
-    limits = Limits(formats.max_pages, formats.timeout_seconds, memory_bytes=cfg.convert_memory_mb << 20)
+async def _purge(conn, tally, values: Values, dry_run: bool) -> None:
+    users = values.users
     records = [row for row in await conn.fetch(accounts.RECORDS_SQL) if row["user_id"] in users]
     until = await conn.fetchval(LIMIT_SQL)
-    places = _open_places(conn, values, limits, cfg)
+    places = await _open_places(conn, values)
     places.dry_run = dry_run
     if places.remover is None and not dry_run:
         log.warning("판 삭제 전용 열쇠가 없어 원본은 지우지 못함", extra={"event": "offboarding.no_purge_key"})
@@ -283,6 +293,4 @@ async def _purge(conn, tally, users: list[UUID], values: Values, dry_run: bool) 
         run = _Run(conn, places, users, tally, until, {item for row in records for item in row["left_ids"]})
         await _walk(run, _starting_point(records, users, values), values)
     finally:
-        for store in (places.original, places.archive, places.remover):
-            if store is not None:
-                store.close()
+        places.close()

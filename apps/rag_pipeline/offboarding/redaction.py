@@ -5,10 +5,12 @@
 """
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, field
 from uuid import UUID
 
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
+from rag_pipeline.offboarding.items import Item
 from rag_pipeline.offboarding.values import Finder, redacted_hash
 from rag_pipeline.retag_sql import doc_update
 from rag_shared.embedding import embed_text
@@ -82,6 +84,7 @@ class _Plan:
     source_org: str | None
     source_url: str | None
     chunks: tuple[_Chunk, ...]  # 고칠 조각만
+    vectors: dict[str, list[float]] = field(default_factory=dict)  # 임베딩에 넣은 글 → 벡터
 
 
 def _embed_input(head: Mapping, section: str, content: str) -> str:
@@ -104,14 +107,14 @@ def _plan(text: VersionText, finder: Finder) -> _Plan:
     return _Plan(raw, title, source_org[:SOURCE_ORG_MAX] or None, source_url or None, tuple(chunks))
 
 
-async def _write_chunks(conn, text: VersionText, plan: _Plan, vectors: Mapping[str, list[float]]) -> None:
+async def _write_chunks(conn, text: VersionText, plan: _Plan) -> None:
     dictionary = await IndexDictionary.load(conn)
     title, acl = version_index_inputs(header_or_empty(plan.raw), text.row | {"title": plan.title}, pending=text.row["version_status"] == "pending_review")
     items = []
     for chunk in plan.chunks:
         source = tsv_source(title, chunk.section, chunk.content)
         items.append({"id": chunk.chunk_id, "source": source, "concepts": dictionary.concepts(source, *acl)})
-        vector = json.dumps(vectors[chunk.text]) if chunk.new_text else None
+        vector = json.dumps(plan.vectors[chunk.text]) if chunk.new_text else None
         await conn.execute(CHUNK_FUNCTION, chunk.chunk_id, chunk.content, source, vector)
         if chunk.new_section:
             await conn.execute(SECTION_FUNCTION, chunk.chunk_id, chunk.section)
@@ -119,33 +122,34 @@ async def _write_chunks(conn, text: VersionText, plan: _Plan, vectors: Mapping[s
         await conn.execute(doc_update(table), json.dumps(items), dictionary.version)
 
 
-async def _write(conn, version_id: UUID, doc_id: str, text: VersionText, plan: _Plan, vectors: Mapping[str, list[float]]) -> None:
+async def _write(conn, item: Item, text: VersionText, plan: _Plan) -> None:
     """부르는 쪽 트랜잭션 안에서. 잠그는 차례는 게시 · 복원과 같음(사전 → 문서)."""
     await lock_dictionary(conn)
-    await conn.execute(LOCK_SQL, doc_id)
-    if await VersionText.read(conn, version_id) != text:
+    await conn.execute(LOCK_SQL, item.doc_id)
+    if await VersionText.read(conn, item.version_id) != text:
         raise VersionMoved
     # 글이 그대로면 해시도 그대로: 같은 원본을 다시 올린 것은 바뀐 것이 없는 업로드로 끝남
     new_hash = redacted_hash(plan.raw) if plan.raw != text.row["raw_markdown"] else None
-    await conn.execute(VERSION_FUNCTION, version_id, plan.raw, new_hash, REASON)
+    await conn.execute(VERSION_FUNCTION, item.version_id, plan.raw, new_hash, REASON)
     if plan.chunks:
-        await _write_chunks(conn, text, plan, vectors)
+        await _write_chunks(conn, text, plan)
     if plan.title != text.row["title"]:
-        await conn.execute(TITLE_SQL, doc_id, plan.title)
-    await conn.execute(SOURCE_SQL, version_id, plan.source_org, plan.source_url)
+        await conn.execute(TITLE_SQL, item.doc_id, plan.title)
+    await conn.execute(SOURCE_SQL, item.version_id, plan.source_org, plan.source_url)
 
 
-async def redact_in_database(conn, version_id: UUID, doc_id: str, finder: Finder, embed: Embed) -> None:
+async def _redact(conn, item: Item, finder: Finder, embed: Embed) -> None:
+    text = await VersionText.read(conn, item.version_id)
+    plan = _plan(text, finder)
+    todo = list(dict.fromkeys(chunk.text for chunk in plan.chunks if chunk.new_text))
+    plan.vectors.update(zip(todo, await embed(todo), strict=True))
+    async with conn.transaction():
+        await _write(conn, item, text, plan)
+
+
+async def redact_in_database(conn, item: Item, finder: Finder, embed: Embed) -> None:
     """값이 DB 의 글에 없어도 폐기한 판으로 적음(`pii_purged_at`): 남은 원본이나 보관본에서 다시 만들지 않게."""
-    vectors: dict[str, list[float]] = {}
-    for _ in range(RETRIES):
-        text = await VersionText.read(conn, version_id)
-        plan = _plan(text, finder)
-        todo = [text for text in dict.fromkeys(chunk.text for chunk in plan.chunks if chunk.new_text) if text not in vectors]
-        vectors |= zip(todo, await embed(todo), strict=True)
-        try:
-            async with conn.transaction():
-                return await _write(conn, version_id, doc_id, text, plan, vectors)
-        except VersionMoved:
-            continue
-    raise VersionMoved
+    for _ in range(RETRIES - 1):
+        with suppress(VersionMoved):
+            return await _redact(conn, item, finder, embed)
+    await _redact(conn, item, finder, embed)

@@ -82,7 +82,9 @@ def choose(records: Mapping[UUID, Mapping], events: Iterable[AccountEvent], stat
 
 def _left_at(recorded: datetime | None, event: AccountEvent | None, rule: Rule, chosen: Chosen) -> datetime | None:
     """퇴사로 볼 시각. 기록한 뒤에 다른 일이 있었으면 그 일로 다시 살핌."""
-    if event is None or (recorded is not None and event.at <= recorded):
+    if event is None:
+        return recorded
+    if recorded is not None and event.at <= recorded:
         return recorded
     return event.at if _left(event, rule, chosen) else None
 
@@ -102,6 +104,11 @@ class Values:
     by_user: Mapping[UUID, Mapping[str, str]] = field(repr=False)  # 계정 → 칸 이름 → 값(소문자)
     held: int  # 흔한 낱말이거나 다른 사람이 쓰고 있어 찾지 않는 값의 수
     whole: frozenset[UUID]  # 가진 값을 모두 찾는 계정. 이 계정만 끝날 수 있음
+
+    @property
+    def users(self) -> list[UUID]:
+        """찾을 값이 있는 계정."""
+        return [user for user, values in self.by_user.items() if values]
 
     @property
     def all(self) -> frozenset[str]:
