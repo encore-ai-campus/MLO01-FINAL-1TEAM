@@ -92,7 +92,9 @@ def _quarters_of(table: str, start: datetime, end: datetime) -> list[Quarter]:
 async def _refuse_rebuilt(conn, quarter: Quarter) -> None:
     """옮기고 뗀 분기와 같은 이름의 파티션이 다시 있으면 멈춤: 그것만 읽으면 옮긴 줄이 말없이 빠짐."""
     record = await saved_record(conn, quarter)
-    if record and record.is_detached and await conn.fetchval(f"SELECT count(*) FROM public.{quarter.partition}") != record.rows:
+    if not (record and record.is_detached):
+        return
+    if await conn.fetchval(f"SELECT count(*) FROM public.{quarter.partition}") != record.rows:
         raise JobConfigError(f"장기 보관으로 옮긴 {quarter.partition} 이 다른 줄 수로 DB 에 다시 있습니다. DBA 가 둘을 맞춘 뒤 다시 부릅니다")
 
 
