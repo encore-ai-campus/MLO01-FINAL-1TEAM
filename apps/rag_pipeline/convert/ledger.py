@@ -47,14 +47,15 @@ class Ledger:
         """본문이 아닌 부분들. 싣지 않기로 한 것은 종류를 알리고, 목록에 없는 부분에 글이 있으면 표시가 남아 실패."""
         for name in names:
             reasons = [reason for pattern, reason in left_out if pattern.fullmatch(name)]
-            found: list[str] = []
-            for unit in package.elements(name, 2):
-                self.open(unit)
-                if reasons:
-                    found += self._take(unit)
+            found = [text for unit in package.elements(name, 2) for text in self._skipped(unit, bool(reasons))]
             if found and reasons[0]:
                 self._notices.leave_out(reasons[0], found)
         self.close()
+
+    def _skipped(self, unit: Element, is_known: bool) -> list[str]:
+        """본문이 아닌 부분의 한 덩어리에서 뺀 글. 모르는 부분이면 표시를 남겨 둠."""
+        self.open(unit)
+        return self._take(unit) if is_known else []
 
     def close(self) -> None:
         """연 조각이 모두 표시됐는지."""

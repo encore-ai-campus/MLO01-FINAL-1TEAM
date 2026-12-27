@@ -156,7 +156,7 @@ class Importer:
             raise CannotImport("극비로 보임. 등급을 정해 직접 올릴 것")
         judged = classify(text.paper, self.rules.company, self.rules.policy)
         is_moved = document is not None and not _is_as_imported(document, judged.dept)
-        needs_review = judged.hold is not None or is_moved or self._always_reviews(text)
+        needs_review = any((judged.hold, is_moved, self._always_reviews(text)))
         await self._take(text, earlier, await self._header(text, judged, document), needs_review)
         outcome = PUBLISHED if not needs_review else HELD if judged.hold and document is None else WAITS
         reason = " ".join(filter(None, (WHY.get(judged.hold), is_moved and MOVED, document and "(새 판)")))
@@ -205,7 +205,7 @@ class Importer:
             raise Skip("앞에서 넣은 것을 처리하는 중")
         exists = state["doc_id"] is not None
         code = "" if exists else receipt["result_code"] or ""
-        worth_comparing = exists or bool(code) and FROM_TEXT.issuperset(code.split())
+        worth_comparing = exists or code in FROM_TEXT
         if worth_comparing and await self._is_same(receipt, text):
             raise Skip(f"바뀌지 않음{code and f'({code})'}")
         if not exists:

@@ -110,14 +110,15 @@ def _doc_type(paper: Paper, policy: AutoClassifyPolicy) -> str:
 def _has_personal(paper: Paper) -> bool:
     """가릴 개인정보가 있거나, 가린 뒤에도 급여로 보이는 금액이 남는지. 급여는 워커가 게시하지 않으므로(`tells_of_pay`) 확인 표에도 그렇게 나와야 함."""
     masked, found = mask_pii(cleanse(paper.body), DEFAULT_PII_TYPES)
-    return any(found.values()) or any(mask_pii(paper.title, DEFAULT_PII_TYPES)[1].values()) or pay_left(paper.title, masked) > 0
+    return any((*found.values(), *mask_pii(paper.title, DEFAULT_PII_TYPES)[1].values(), pay_left(paper.title, masked)))
 
 
 def _hold_reason(paper: Paper, scores: Mapping[str, int], best: Classified, rules: tuple[Company, AutoClassifyPolicy]) -> str | None:
     """보류하는 까닭. 사람이 꼭 보아야 하는 것이 먼저."""
     company, policy = rules
     whole = _Text(paper.everything)
-    if paper.is_unread or any(whole.has(word) for word in policy.hold_words) or _has_personal(paper):
+    is_marked = paper.is_unread or any(whole.has(word) for word in policy.hold_words)
+    if is_marked or _has_personal(paper):
         return "manual_review"
     share = sum(score for code, score in scores.items() if code in policy.sensitive_depts) / max(sum(scores.values()), 1)
     if best.dept in policy.sensitive_depts or share >= policy.sensitive_share:

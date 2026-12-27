@@ -50,7 +50,8 @@ def folder_under(root: Path, only: str | None) -> Path:
     """맨 위 폴더에서 이름을 하나씩 찾아 내려감: 풀어 쓴 한글 이름도 찾고, 링크나 `..` 로 밖에 나가지 않음."""
     folder = root
     for name in PurePosixPath(unicodedata.normalize("NFC", only or "")).parts:
-        found = [child for child in folder.iterdir() if unicodedata.normalize("NFC", child.name) == name and child.is_dir() and not child.is_symlink()]
+        folders = [child for child in folder.iterdir() if child.is_dir() and not child.is_symlink()]
+        found = [child for child in folders if unicodedata.normalize("NFC", child.name) == name]
         if len(found) != 1 or name.startswith("."):
             raise CannotImport(f"맨 위 폴더 밑에 그 폴더가 없습니다: {only}")
         folder = found[0]
