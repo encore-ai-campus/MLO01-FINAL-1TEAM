@@ -162,7 +162,8 @@ def process_document(source: Source, prev: Previous | None, *, departments: Mapp
     digest = content_hash(meta, source.body) if source.has_header and not errors else None  # 정제·마스킹 전 본문(5.2)
     branch = decide_branch(source, prev, errors=errors, is_deleted=is_deleted, path_doc_id_before=path_doc_id_before,
                            digest=digest)
-    if branch.kind == "skip" and not is_deleted and _is_worth_a_version(prev, source.body, pii_types if mask else ()):
+    is_same_text = branch.kind == "skip" and not is_deleted
+    if is_same_text and _is_worth_a_version(prev, source.body, pii_types if mask else ()):
         branch = Branch("version_up")
     if branch.kind not in ("new_doc", "version_up"):
         return Processed(branch, meta, digest, warnings=tuple(warnings))

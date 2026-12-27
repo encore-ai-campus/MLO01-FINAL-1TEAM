@@ -26,11 +26,14 @@ async def versions_with_pay(conn) -> AsyncIterator[tuple[str, str, bool]]:
     """(문서 번호, 판, 현행인지)."""
     after = UUID(int=0)
     while rows := await conn.fetch(NEXT_SQL, after, PAGE):
-        for row in rows:
-            _, counts = mask_pii(body_of(row["raw_markdown"] or ""), ["salary"])
-            if counts["salary"]:
-                yield row["doc_id"], row["doc_version"], bool(row["is_current"])
+        for row in filter(_has_pay, rows):
+            yield row["doc_id"], row["doc_version"], bool(row["is_current"])
         after = rows[-1]["version_id"]
+
+
+def _has_pay(row) -> bool:
+    _, counts = mask_pii(body_of(row["raw_markdown"] or ""), ["salary"])
+    return bool(counts["salary"])
 
 
 async def main() -> int:

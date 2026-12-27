@@ -125,7 +125,8 @@ def _pay_heads(row: Sequence[_Cell]) -> set[int]:
     """급여 이름표가 덮는 열: 그 칸과, 가로로 합쳐 비어 있는 오른쪽 칸."""
     heads: set[int] = set()
     for c, cell in enumerate(row):
-        if _is_pay(cell.label) or (c - 1 in heads and not cell.text.strip()):
+        is_merged = c - 1 in heads and not cell.text.strip()
+        if is_merged or _is_pay(cell.label):
             heads.add(c)
     return heads
 
@@ -135,9 +136,12 @@ def _beside_pay(row: Sequence[_Cell]) -> set[int]:
     beside: set[int] = set()
     follows = False
     for c, cell in enumerate(row):
-        is_label = _is_pay(cell.label)
-        follows = is_label or (follows and _continues(cell))
-        if follows and not (is_label and ":" not in cell.text):
+        if _is_pay(cell.label):
+            follows = True
+            has_value = ":" in cell.text
+        else:
+            follows = has_value = follows and _continues(cell)
+        if has_value:
             beside.add(c)
     return beside
 
