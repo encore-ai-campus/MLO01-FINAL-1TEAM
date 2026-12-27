@@ -18,6 +18,7 @@ from prometheus_client.core import GaugeMetricFamily
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from rag_shared.cleanse import LABELS
+from rag_shared.models.slots import REASONS, slots_in
 
 PATH = "/metrics"
 OTHER = "other"
@@ -40,6 +41,15 @@ def _allow(metric, values: Iterable[str], preset: Iterable[str] | None = None) -
 def _labelled(kind, name: str, label: str, values: Iterable[str], **options):
     metric = kind(name, name, [label], registry=None, **options)
     _allow(metric, values)
+    return metric
+
+
+def _per_slot(kind, name: str, label: str | None = None, values: Iterable[str] = ()):
+    """모델 자리마다. 서버가 부르는 자리만: 지금 여는 것이 그것뿐."""
+    metric = kind(name, name, ["slot", *([label] if label else [])], registry=None)
+    for slot in slots_in("server"):
+        for value in values if label else (None,):
+            metric.labels(slot, *([value] if label else []))
     return metric
 
 
@@ -73,6 +83,9 @@ FEEDBACK_RECEIVED = Counter("rag_feedback_received_total", "rag_feedback_receive
 FEEDBACK_LINK_FAILURES = _plain(Counter, "rag_feedback_link_failures_total")
 AUDIT_EVENTS = Counter("rag_audit_events_total", "rag_audit_events_total", ["action"], registry=None)
 AUDIT_FAILURES = Counter("rag_audit_write_failures_total", "rag_audit_write_failures_total", ["action"], registry=None)
+MODEL_INFO = _per_slot(Gauge, "rag_model_info")  # 지금 쓰는 모델의 판. 0 이면 규칙
+MODEL_SHADOW = _per_slot(Counter, "rag_model_shadow_total", "agree", ("true", "false"))  # 그림자가 LLM 에 넘길 조각을 똑같이 골랐는지
+MODEL_SKIPPED = _per_slot(Counter, "rag_model_skipped_total", "reason", [f"{role}{reason}" for role in ("", "shadow_") for reason in REASONS])
 
 REFLECTED_SECONDS = _plain(Histogram, "rag_ingest_duration_seconds", buckets=REFLECTED)
 MASKED = _labelled(Counter, "rag_ingest_masked_items_total", "kind", LABELS)
@@ -120,7 +133,7 @@ unverified = _Reading({"unverified": ("rag_documents_unverified_items", None)}) 
 _AUDIT = (AUDIT_EVENTS, AUDIT_FAILURES)
 PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, *_AUDIT)
 API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_OVER_MIN, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,
-       QA_INSUFFICIENT, CITATIONS_DROPPED, LLM_SLOT_WAIT_SECONDS, FEEDBACK_RECEIVED, FEEDBACK_LINK_FAILURES)
+       QA_INSUFFICIENT, CITATIONS_DROPPED, LLM_SLOT_WAIT_SECONDS, FEEDBACK_RECEIVED, FEEDBACK_LINK_FAILURES, MODEL_INFO, MODEL_SHADOW, MODEL_SKIPPED)
 WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, MASKED, SLOT_WAIT_SECONDS, RECONCILE_FOUND, db_counts, unverified, *_AUDIT)
 
 
@@ -271,6 +284,22 @@ def feedback_received(kind: str) -> None:
 
 def feedback_link_failed() -> None:
     _add(FEEDBACK_LINK_FAILURES)
+
+
+def model_in_use(slot: str, version: int) -> None:
+    with suppress(Exception):
+        MODEL_INFO.labels(slot).set(version)
+
+
+def model_shadow(slot: str, agree: bool) -> None:
+    with suppress(Exception):
+        MODEL_SHADOW.labels(slot, str(agree).lower()).inc()
+
+
+def model_skipped(slot: str, reason: str, *, shadow: bool = False) -> None:
+    """고른 모델을 쓰지 못한 답변(찾기마다). `reason` 은 `slots.REASONS`."""
+    with suppress(Exception):
+        MODEL_SKIPPED.labels(slot, f"{'shadow_' if shadow else ''}{reason}").inc()
 
 
 def audit_lists(actions: Iterable[str], denial_reasons: Iterable[str]) -> None:

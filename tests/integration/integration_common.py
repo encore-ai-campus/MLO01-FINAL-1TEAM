@@ -173,6 +173,10 @@ INCREMENTS = {
     ),
     "20261228_01_quarter_kst": "SELECT prosrc LIKE '%Asia/Seoul%' FROM pg_proc WHERE oid = 'public.fn_ensure_next_quarter_partitions()'::regprocedure",
     "20261228_02_batch_checkpoint": "SELECT has_table_privilege('rag_batch', 'public.pipeline_checkpoint', 'INSERT, UPDATE')",
+    "20261228_03_model_artifact": "SELECT to_regclass('public.model_artifact') IS NOT NULL",
+    "20261228_04_answer_label": "SELECT to_regprocedure('public.fn_answer_candidates(text)') IS NOT NULL",
+    "20261228_05_model_gate": "SELECT to_regprocedure('public.fn_check_setting_model_gate(jsonb)') IS NOT NULL",
+    "20261228_06_training_data": "SELECT to_regprocedure('public.fn_training_answers()') IS NOT NULL",
     "20261229_01_offboarding_purge": "SELECT to_regclass('public.offboarding_purge') IS NOT NULL",
 }
 FORMATS = "20261226_01_upload_formats"
@@ -184,7 +188,8 @@ OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_poli
                     "20261227_02_upload_review_permissions", "20261227_03_admin_without_extra_depts", "20261227_04_document_view_permissions",
                     "20261227_05_account_roles", "20261227_06_doc_align", "20261227_07_feature_permissions", "20261227_08_answer_rules",
                     "20261227_09_lineage_tables", "20261227_10_search_tuning", "20261227_11_original_gone", "20261228_01_quarter_kst",
-                    "20261228_02_batch_checkpoint", "20261229_01_offboarding_purge")
+                    "20261228_02_batch_checkpoint", "20261228_03_model_artifact", "20261228_04_answer_label", "20261228_05_model_gate",
+                    "20261228_06_training_data", "20261229_01_offboarding_purge")
 SETTING_CHECKS = "20261223_02_system_setting_checks"
 VALUE_CHECKS = "20261223_05_stored_value_checks"
 LIMIT_CHECKS = "20261225_01_request_limits_check"

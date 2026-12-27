@@ -9,7 +9,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["upload_review_permissions", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "offboarding_purge"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "model_ranking", "model_gate", "training_data", "offboarding_purge"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)

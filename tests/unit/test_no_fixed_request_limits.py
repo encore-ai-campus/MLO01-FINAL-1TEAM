@@ -23,6 +23,7 @@ ALLOWED = {
     ("rag_api/contracts/audit_logs.py", "max_length=64"): "서버가 만드는 커서(시각 26자 + | + UUID 36자)",
     ("rag_api/contracts/documents_admin.py", "max_length=DEPT_CODE_MAX"): DB_WIDTH,
     ("rag_api/contracts/feedback.py", "max_length=CHUNK_ID_MAX"): DB_WIDTH,
+    ("rag_api/contracts/feedback_review.py", "max_length=100"): "answer_feedback.useful_chunk_ids 의 DB CHECK. 실제 상한은 그 답변의 후보 수(search_tuning)",
     ("rag_api/contracts/packs.py", "max_length=32"): "document.knowledge_pack VARCHAR(32)",
     ("rag_api/contracts/qa.py", "max_length=DOC_ID_MAX"): DB_WIDTH,
     ("rag_api/contracts/search.py", "max_length=len(DOC_TYPES)"): "문서 종류의 개수",

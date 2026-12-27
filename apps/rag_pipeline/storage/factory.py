@@ -11,6 +11,7 @@ from rag_pipeline.storage.lineage_lake import LineageLake
 from rag_pipeline.storage.original import OriginalStore
 from rag_pipeline.storage.ports import Storage
 from rag_pipeline.storage.s3 import open_bucket
+from rag_pipeline.storage.training import TrainingStore
 from rag_pipeline.store_places import PLACES, folder_of
 
 log = logging.getLogger(__name__)
@@ -54,3 +55,7 @@ def build_lineage_lake(cfg: Config) -> LineageLake | None:
 
 def build_audit_archive(cfg: Config) -> AuditArchive | None:
     return AuditArchive(storage) if (storage := open_storage(cfg, "audit")) else None
+
+
+def build_training_store(cfg: Config) -> TrainingStore | None:
+    return TrainingStore(storage) if (storage := open_storage(cfg, "training")) else None

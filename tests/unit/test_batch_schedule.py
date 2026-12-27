@@ -15,7 +15,7 @@ RUNNERS = {"rag_pipeline": schedule.PIPELINE, "rag_batch": schedule.BATCH}
 
 
 def test_every_registered_job_has_a_time_and_the_runner_of_its_account():
-    assert {name: runner for name, (_, runner) in schedule.JOBS.items()} == {name: RUNNERS[job.account] for name, job in JOBS.items()}
+    assert {name: runner for name, (_, runner) in schedule.JOBS.items()} == {name: RUNNERS[job.account] for name, job in JOBS.items() if job.scheduled}
     assert all(schedule.TIME.fullmatch(at) for at, _ in schedule.JOBS.values())
 
 

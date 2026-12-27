@@ -11,9 +11,10 @@ _pending: dict[asyncio.Task, tuple[str, str]] = {}  # 쓰기 작업 → (감사 
 _slots: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # 이벤트 루프마다 세마포어(시험은 루프를 여러 번 만듦)
 
 
-def write_later(pool, action: str, trace_id: str, write: Callable[..., Awaitable]) -> None:
+def write_later(pool, action: str, trace_id: str, write: Callable[..., Awaitable], *, first: Callable[[], None] | None = None) -> None:
     """`write(conn)` 을 응답 뒤에 부름. 쓰지 못하면(만드는 중의 오류 · 시간 상한도) `audit.write_failed` 로 알리고 응답은 그대로.
     연결을 기다리는 시간은 재지 않음: 바쁠 때 멀쩡한 줄을 잃지 않게.
+    `first` 는 자리와 연결을 얻기 전에 다른 스레드에서 부르는 계산: 그동안 다른 요청의 응답과 다른 감사가 기다리지 않음.
     예외로 나가는 403·404 에도 걸려야 해서 BackgroundTasks 가 아니라 asyncio 작업.
     ponytail: 쌓이는 작업 수에 상한이 없고(동시 쓰기만 AUDIT_CONCURRENCY), 앞 요청이 쓰기를 띄웠는지가 다음 요청 시간에 조금
     (+0.04ms) 남음. 호출 한도(429)를 만들 때 같이 볼 것."""
@@ -22,6 +23,8 @@ def write_later(pool, action: str, trace_id: str, write: Callable[..., Awaitable
 
     async def run() -> None:
         try:
+            if first is not None:
+                await asyncio.to_thread(first)
             async with slots, pool.acquire() as conn, asyncio.timeout(WRITE_LIMIT_S):
                 await write(conn)
         except Exception as e:  # CancelledError 는 BaseException 이라 그대로 올라감

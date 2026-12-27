@@ -34,3 +34,6 @@ RAG_TEST_DATABASE_URL=... RAG_INIT_SQL=db/legacy/init-v1.12.sql pytest
 ```
 
 시험은 설정 환경 변수를 모두 지운 뒤 필요한 것만 정하므로, 셸에 설정이 있어도 실제 임베딩·LLM 서버에 닿지 않습니다.
+
+`tests/conftest.py` 는 모든 시험이 포트 `11434`(Ollama)와 `5432`(운영 PostgreSQL)에 붙지 못하게 막고, 붙으려 한 시험을 실패시킵니다.
+그래서 시험용 PostgreSQL 은 `5432` 가 아닌 포트에 띄웁니다. 시험이 띄운 하위 프로세스에는 걸리지 않으므로 `EMBED_BASE_URL=http://127.0.0.1:1/v1` 같은 닫힌 주소를 줍니다.

@@ -231,6 +231,9 @@ def test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypa
         monkeypatch.setenv(key, value)
 
     class Pool:
+        async def fetch(self, sql):
+            return []  # 법령 번호
+
         async def fetchval(self, sql):
             return "20000"
 

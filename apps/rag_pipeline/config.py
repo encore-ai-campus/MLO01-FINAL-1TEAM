@@ -74,6 +74,7 @@ class Config:
     law_raw_store: str | None = None
     lineage_lake_url: str | None = None
     audit_archive_store: str | None = None  # 장기 감사. 작업 `archive_quarters` 만 씀
+    training_store: str | None = None  # 모델과 학습 자료. 작업 `build_training_data` 만 씀
     # S3 에서 원본의 판을 지우는 전용 열쇠. 작업 `purge_offboarded` 만 씀. 워커 · 접수 앱에는 주지 않음(16차 171줄: 업로드 역할에 판 삭제 권한 없음)
     original_purge_access_key_id: str | None = None
     original_purge_secret_access_key: str | None = field(default=None, repr=False)
@@ -202,7 +203,7 @@ class Config:
                    lineage_lake_bucket=e("LINEAGE_LAKE_BUCKET") or None,
                    original_store=e("ORIGINAL_STORE") or None, chunk_archive_store=e("CHUNK_ARCHIVE_STORE") or None,
                    law_raw_store=e("LAW_RAW_STORE") or None, lineage_lake_url=e("LINEAGE_LAKE_URL") or None,
-                   audit_archive_store=e("AUDIT_ARCHIVE_STORE") or None,
+                   audit_archive_store=e("AUDIT_ARCHIVE_STORE") or None, training_store=e("TRAINING_STORE") or None,
                    original_purge_access_key_id=e("ORIGINAL_PURGE_ACCESS_KEY_ID") or None,
                    original_purge_secret_access_key=e("ORIGINAL_PURGE_SECRET_ACCESS_KEY") or None,
                    auth_app_origin=e("PIPE_AUTH_APP_ORIGIN", ""), auth_public_origin=e("PIPE_AUTH_PUBLIC_ORIGIN", ""),
