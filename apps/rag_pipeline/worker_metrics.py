@@ -25,7 +25,7 @@ TASK_TYPES = ("doc_classify", "quarterly_overdue", "knowledge_candidate", "dict_
 TASKS_SQL = "SELECT task_type, count(*) FROM review_task WHERE status = 'pending' GROUP BY task_type"
 # 팩 설치의 기록은 이름에 팩의 해시가 들어가 `other` 로 모음(가장 최근 것)
 CHECKPOINTS_SQL = """
-SELECT CASE WHEN pipeline_name IN ('retag', 'dictionary-applied') THEN pipeline_name
+SELECT CASE WHEN pipeline_name IN ('retag', 'dictionary-applied', 'embedding-swap') THEN pipeline_name
             WHEN starts_with(pipeline_name, 'parquet_archive_') THEN 'archive_quarters' ELSE 'other' END,
        extract(epoch FROM now() - max(last_processed_at))::float8
 FROM pipeline_checkpoint GROUP BY 1

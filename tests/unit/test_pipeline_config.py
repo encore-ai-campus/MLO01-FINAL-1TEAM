@@ -369,6 +369,14 @@ def test_chunk_history_migrate_cli_checks_only_archive_store_with_timeout(env):
         async def close(self) -> None:
             self.closed = True
 
+        def is_closed(self) -> bool:
+            return self.closed
+
+        async def fetchval(self, sql, *args):  # 교체 중이 아님: 문의 잠금은 잡히고 기록은 없음
+            return True if "advisory" in sql else None
+
+        async def execute(self, sql, *args) -> None: ...
+
     connected: list[str] = []
     migrated: list[object] = []
 

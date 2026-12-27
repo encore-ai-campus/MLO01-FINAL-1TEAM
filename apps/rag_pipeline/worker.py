@@ -58,6 +58,7 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
+from rag_pipeline.swap_gate import Model, require_stored_model, writing
 from rag_pipeline.worker_metrics import start_metrics
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs, metrics
@@ -66,7 +67,7 @@ from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
-from rag_shared.embedding import embed_text
+from rag_shared.embedding import version_embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
 from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
 from rag_shared.source_check import approval_scope_fits, security_level
@@ -174,8 +175,7 @@ async def reusable_embeddings(conn, version_id) -> dict[str, list[float]]:
     raw = await conn.fetchval("SELECT raw_markdown FROM document_version WHERE version_id = $1", version_id)
     meta, _ = split_header(raw or "")
     rows = await conn.fetch("SELECT section_path, content, embedding::text AS e FROM chunk WHERE version_id = $1", version_id)
-    return {embed_text(meta.get("title") or "", meta.get("chapter_id"), meta.get("chapter_name"), r["section_path"], r["content"]):
-            json.loads(r["e"]) for r in rows}
+    return {version_embed_text(meta, r["section_path"], r["content"]): json.loads(r["e"]) for r in rows}
 
 
 async def _finished_versions(conn, lineage: str) -> list[str]:
@@ -235,6 +235,7 @@ class Worker:
     archive_io_timeout_s: float | None = None
     convert_memory_bytes: int | None = None
     upload_review_policy: UploadReviewPermissions | None = None
+    model: Model | None = None  # 이 프로세스의 임베딩 모델. 저장된 벡터의 모델과 견줌
     last_policy: dict = field(default_factory=dict)  # 마지막으로 검증을 통과한 정책 값. main 이 한 프로세스의 워커들에 같은 dict 를 넘김
 
     _restore_header = staticmethod(restore_header)
@@ -291,7 +292,16 @@ class Worker:
 
     # --- 한 작업 ---------------------------------------------------------------------------------------------
     async def run_once(self, conn) -> bool:
-        """할 일이 있었으면 True. 로그의 번호는 다음 작업을 찾을 때까지 이 작업의 것: 끝내지 못했거나 연결이 끊긴 줄도 `loop` 에서 같은 번호로 남음."""
+        """할 일이 있었으면 True. 임베딩 모델을 바꾸는 동안에는 새 작업을 집지 않음(접수된 작업은 끝난 뒤에 처리됨). 다른 모델로 뜬 워커면 예외."""
+        async with writing(conn) as may_write:
+            if not may_write:
+                return False
+            if self.model is not None:
+                await require_stored_model(conn, self.model.reference_sha256, self.model.tokenizer_sha256)
+            return await self._run_next(conn)
+
+    async def _run_next(self, conn) -> bool:
+        """로그의 번호는 다음 작업을 찾을 때까지 이 작업의 것: 끝내지 못했거나 연결이 끊긴 줄도 `loop` 에서 같은 번호로 남음."""
         logs.current_trace.set(None)
         turn = ConvertTurn(conn)
         try:
@@ -672,7 +682,7 @@ async def main() -> None:
                                           poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                           retry_delays_s=cfg.worker_retry_delays_s, embed_batch_size=cfg.embed_batch_size,
                                           archive_io_timeout_s=cfg.archive_io_timeout_s,
-                                          convert_memory_bytes=cfg.convert_memory_mb << 20,
+                                          convert_memory_bytes=cfg.convert_memory_mb << 20, model=Model.of(cfg),
                                           last_policy=last_policy).loop(cfg.database_url, stop)
                                    for n in range(cfg.worker_concurrency)))
         finally:

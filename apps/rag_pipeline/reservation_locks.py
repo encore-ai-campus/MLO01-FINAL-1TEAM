@@ -47,6 +47,18 @@ async def _release(conn, namespace: int, key: str) -> None:
         await unlock_advisory(conn, namespace, key)
 
 
+@asynccontextmanager
+async def shared_lock(conn, namespace: int, key: str):
+    """여럿이 함께 쥐는 잠금. 혼자 쥔 쪽이 있으면 기다리지 않고 거짓."""
+    held = await conn.fetchval("SELECT pg_try_advisory_lock_shared($1, hashtext($2))", namespace, key)
+    try:
+        yield held
+    finally:
+        if held and not connection_lost(conn):
+            with suppress(asyncpg.PostgresConnectionError, asyncpg.InterfaceError, OSError):
+                await conn.execute("SELECT pg_advisory_unlock_shared($1, hashtext($2))", namespace, key)
+
+
 async def lock_document_id(conn, doc_id: str) -> None:
     """업로드 예약(`PgIntake.reserve`)의 채번(6) · 문서 번호(5) 잠금을 같은 차례로. 이 트랜잭션이 넣는 번호를 업로드가 함께 가져가지 않게."""
     await conn.execute("SELECT pg_advisory_xact_lock(6, hashtext($1))", "".join(doc_id.rpartition("-")[:2]))

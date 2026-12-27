@@ -3,6 +3,7 @@
 서버가 알리는 모델 이름은 설치마다 달라 믿지 않고, 고정 글을 임베딩해 공식 가중치로 만든 벡터와 견줌. 기준은 `embed_reference.json`(회사 자료가 아닌 글)이고,
 모델을 바꾸는 회사(3.5)는 `EMBED_REFERENCE_PATH` 로 자기 기준 파일을 가리킴.
 """
+import hashlib
 import json
 import logging
 import math
@@ -27,6 +28,11 @@ class Reference:
     """`embed_query` 로 만든 고정 글의 벡터."""
     texts: tuple[str, ...]
     vectors: tuple[tuple[float, ...], ...]
+
+    @property
+    def digest(self) -> str:
+        """글과 벡터의 지문. 파일의 띄어쓰기나 모델 이름 칸에는 매이지 않음."""
+        return hashlib.sha256(json.dumps([self.texts, self.vectors], ensure_ascii=False).encode()).hexdigest()
 
     def usable(self) -> bool:
         return bool(self.texts) and all(any(v) and all(map(math.isfinite, v)) for v in self.vectors)

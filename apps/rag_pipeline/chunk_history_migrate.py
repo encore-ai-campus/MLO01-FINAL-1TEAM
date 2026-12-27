@@ -21,6 +21,7 @@ from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot, load_embed
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.reservation_locks import LOCK_SESSION, connection_lost
 from rag_pipeline.storage import ArchiveStore, VersionRef, build_archive_store, check_store, storage_error_name
+from rag_pipeline.swap_gate import Model, require_stored_model, writing
 from rag_shared import logs
 from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens
@@ -306,17 +307,22 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
         if archive_store is not None:
             await check_store(archive_store, timeout_s=cfg.archive_io_timeout_s)
         conn = await asyncpg.connect(cfg.database_url, server_settings=LOCK_SESSION)
-        report = await migrate_chunk_history(
-            conn,
-            archive_store=archive_store,
-            embedder=None if args.dry_run else embedder,
-            tok=tok,
-            embed_slots=cfg.embed_slots,
-            embed_max_tokens=cfg.embed_max_tokens,
-            embed_batch_size=cfg.embed_batch_size,
-            archive_io_timeout_s=cfg.archive_io_timeout_s,
-            dry_run=args.dry_run,
-        )
+        async with writing(conn) as may_write:
+            if not may_write:
+                raise SystemExit("임베딩 모델을 바꾸는 중이라 이관을 시작하지 않았습니다. 교체가 끝난 뒤 다시 실행해 주세요.")
+            model = Model.of(cfg)
+            await require_stored_model(conn, model.reference_sha256, model.tokenizer_sha256)
+            report = await migrate_chunk_history(
+                conn,
+                archive_store=archive_store,
+                embedder=None if args.dry_run else embedder,
+                tok=tok,
+                embed_slots=cfg.embed_slots,
+                embed_max_tokens=cfg.embed_max_tokens,
+                embed_batch_size=cfg.embed_batch_size,
+                archive_io_timeout_s=cfg.archive_io_timeout_s,
+                dry_run=args.dry_run,
+            )
     except ValidationError:
         raise SystemExit("system_setting('retention_policy') 값이 검증을 통과하지 못해 이관을 시작하지 않았습니다"
                          "(바뀐 것 없음). 정책 설정 화면에서 고친 뒤 다시 실행해 주세요.") from None

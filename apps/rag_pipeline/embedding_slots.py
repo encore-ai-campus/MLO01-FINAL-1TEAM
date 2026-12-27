@@ -11,11 +11,17 @@ from rag_shared.embedding import OpenAIEmbeddingClient
 EMBED_BATCH = DEFAULT_EMBED_BATCH_SIZE
 
 
-def load_embedder(cfg: Config):
-    """(토크나이저, 임베딩 연결). 토크나이저 파일이 없거나 판이 다르면, 임베딩 서버가 다른 모델의 값을 내면 예외."""
+def embed_client(cfg: Config):
+    """(토크나이저, 임베딩 연결). 토크나이저 파일이 없거나 판이 다르면 예외. 서버가 어느 모델인지는 보지 않음."""
     tokenizer = embed_tokens.load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     client = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
                                    tokenizer=tokenizer, max_tokens=cfg.embed_max_tokens)
+    return tokenizer, client
+
+
+def load_embedder(cfg: Config):
+    """(토크나이저, 임베딩 연결). 임베딩 서버가 다른 모델의 값을 내도 예외."""
+    tokenizer, client = embed_client(cfg)
     return tokenizer, require_model(client, cfg.embed_reference_path)
 
 
