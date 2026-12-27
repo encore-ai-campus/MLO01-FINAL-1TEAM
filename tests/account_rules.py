@@ -20,12 +20,14 @@ def opens_other(roles: Mapping[str, Any], role: str) -> bool:
     return opened == "all" or any(dept not in ("own_dept", "extra_depts") for dept in opened)
 
 
-def _rule_reaches(rules: Mapping[str, Any], roles: Mapping[str, Any], who: Person, role: str) -> bool:
+def _rule_reaches(rules: Mapping[str, Any], roles: Mapping[str, Any], who: Person, role: str, action: str = "change_role") -> bool:
     if opens_other(roles, role):
         return False
     if any(work not in roles["roles"][who.role].get("can", []) for work in roles["roles"][role].get("can", [])):  # 자기에게 없는 일은 주지도 거두지도 못함
         return False
     for line in rules["rules"]:
+        if action not in line.get("actions", ["change_role"]):
+            continue
         depts = line["who"].get("depts", ["*"])
         if who.role in line["who"]["roles"] and (depts == ["*"] or who.dept in depts) and (line["roles"] == ["*"] or role in line["roles"]):
             return True

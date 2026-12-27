@@ -260,7 +260,8 @@ BASES: dict[str, list] = {
     "roles": [DEFAULTS["roles"].model_dump(mode="json"), _roles(DIVISION_HEAD={"name": "본부장", "grade_a": ["own_dept", "ENG"], "can": ["change_a_access", "edit_permissions"]},
                                                                 C_LEVEL={"name": "임원", "grade_a": "all"}, ADMIN={"name": "전산"})],
     "account_permissions": [DEFAULTS["account_permissions"].model_dump(mode="json"), {"rules": []},
-                            {"rules": [{"who": {"roles": ["DIVISION_HEAD"], "depts": ["HR"], "users": [UUID]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}]}],
+                            {"rules": [{"who": {"roles": ["DIVISION_HEAD"], "depts": ["HR"], "users": [UUID]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}]},
+                            {"rules": [{"who": {"roles": ["DIVISION_HEAD"]}, "roles": ["*"], "actions": ["set_end_date", "reactivate"]}]}],
     "feature_permissions": [DEFAULTS["feature_permissions"].model_dump(mode="json"), {"rules": []}, {"rules": [_feature()]}, {"rules": [_feature(scope="all", actions=["view_audit", "review_feedback"])]}],
     "anomaly_rules": [_anomaly(), _anomaly(keep_days=7, ingestion_stuck__enabled=False, mass_document_view__levels=[], mass_answer_view__enabled=False, mass_answer_view__levels=[])],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
@@ -381,6 +382,8 @@ RELATED: dict[str, list] = {
         *({"rules": [{"who": {"roles": ["ADMIN"]}, "roles": roles}]} for roles in (["*"], ["*", "EMPLOYEE"], [], "*", ["EMPLOYEE", "EMPLOYEE"], ["EMPLOYEE", 1], *([role] for role in ROLE_NAMES))),
         *({"rules": [{"who": {"roles": [role]}, "roles": ["*"]}]} for role in ROLE_NAMES),
         {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}] * 2},
+        *({"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": actions}]} for actions in (
+            ["change_role"], ["reactivate", "change_role", "set_end_date"], [], None, "change_role", ["*"], ["change_role", "change_role"], ["deactivate"], ["change_role", 1], [["change_role"]])),
     ],
     "feature_permissions": [
         {"rules": [_feature(), _feature()]},

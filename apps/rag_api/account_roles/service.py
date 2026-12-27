@@ -18,7 +18,7 @@ from rag_shared import audit
 from rag_shared.policy import ADMIN
 from rag_shared.policy.who import CEO
 from rag_shared.policy_settings import read_policy
-from rag_shared.policy_settings.account_permissions import NOBODY, SOLE_HOLDERS, AccountPermissions, Reach, reach
+from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, NOBODY, SOLE_HOLDERS, AccountPermissions, Reach, reach
 from rag_shared.policy_settings.roles import FIRST_ROLES, RolesPolicy
 from rag_shared.sql import Sql, render
 
@@ -87,7 +87,7 @@ def _in_order(roles: RolesPolicy) -> list[str]:
 def _shown(may: Reach, u: str = "u") -> Sql:
     """요청자에게 보이는 계정: 승인된 사람 가운데 그 역할을 바꿀 수 있는 사람."""
     active = Sql(f"{u}.status = 'active'")
-    return active if may.everyone else active + Sql(f" AND {u}.role = ANY($?::text[])", ([role.lower() for role in may.take],))
+    return active if may.everyone else active + Sql(f" AND {u}.role = ANY($?::text[])", ([role.lower() for role in may.take(CHANGE_ROLE)],))
 
 
 def _matching(query: AccountQuery, may: Reach) -> Sql:
@@ -106,7 +106,7 @@ async def list_accounts(pool, query: AccountQuery, asker: Asker) -> AccountListR
     roles = asker.roles
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         may = asker.reach(await _holders(conn, CEO))
-        if not may.take:
+        if not may.take(CHANGE_ROLE):
             raise not_allowed()
         where = _matching(query, may)
         sql, args = render(COUNT_SQL, where=where)
@@ -151,7 +151,7 @@ async def _change(conn, target: UUID, body: RoleChangeRequest, caller: Caller) -
     await lock_accounts(conn)
     roles = await read_policy(conn, "roles")
     may = await _reach_now(conn, caller.ctx, roles)
-    if not may.take:
+    if not may.take(CHANGE_ROLE):
         raise _Refused()
     row = await conn.fetchrow(TARGET_SQL, target)
     if row is None:

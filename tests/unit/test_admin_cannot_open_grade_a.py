@@ -13,7 +13,7 @@ from view_rules import COMPANY_PEOPLE, MADE, PEOPLE, STAFF, person, random_roles
 from rag_shared.policy.document_view import can_view, reader
 from rag_shared.policy.permission import GATES, Action, decide, granted
 from rag_shared.policy.protection import Gate
-from rag_shared.policy_settings.account_permissions import AccountPermissions, reach
+from rag_shared.policy_settings.account_permissions import ACTIONS, AccountPermissions, reach
 from rag_shared.policy_settings.document_permissions import DocumentPermissions, ManageAction
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.roles import RolesPolicy
@@ -36,7 +36,8 @@ def _manage(rnd: random.Random) -> DocumentPermissions:
 def _accounts(rnd: random.Random) -> AccountPermissions:
     names = ["ADMIN", *STAFF, *MADE]
     return AccountPermissions.model_validate({"rules": [
-        {"who": {"roles": rnd.sample(names, rnd.randint(1, len(names)))}, "roles": rnd.choice([["*"], rnd.sample(names, rnd.randint(1, len(names)))])} for _ in range(rnd.randint(0, 3))]})
+        {"who": {"roles": rnd.sample(names, rnd.randint(1, len(names)))}, "roles": rnd.choice([["*"], rnd.sample(names, rnd.randint(1, len(names)))]),
+         "actions": rnd.sample(ACTIONS, rnd.randint(1, 3))} for _ in range(rnd.randint(0, 3))]})
 
 
 def _opened_by_role(roles: dict, ctx, doc: dict) -> bool:
@@ -75,9 +76,9 @@ def test_no_change_an_administrator_makes_opens_grade_a(seed):
                                    (doc, {"security_level": "A", "allowed_depts": [ctx.dept_code or "HR"]}), (OPEN_DOC, {"security_level": "A", "allowed_depts": ["HR"]})))
             if ctx.principal_type == "user" and ctx.role != "CEO":  # 다른 부서 A급이 열리는 역할은 규칙에 이름으로 적혀 있어도 주지 못함
                 may = reach(ctx, roles, accounts, chiefs=rnd.randint(0, 2))
-                assert not [key for key in may.take if roles.opens_other_depts(key)] and not [key for key in may.shared if roles.opens_other_depts(key)]
+                assert not [key for key in may.take(*ACTIONS) if roles.opens_other_depts(key)] and not [key for key in may.shared if roles.opens_other_depts(key)]
                 works = {key: set(role.get("can", [])) for key, role in raw["roles"].items()}
-                assert not [key for key in may.shared if works[key] - works.get(ctx.role, set())] and may.give <= may.shared | {"CEO"}  # 자기에게 없는 일도 주거나 거두지 못함
+                assert not [key for roles_ in may.by_action.values() for key in roles_ if works[key] - works.get(ctx.role, set())] and may.give <= may.shared | {"CEO"}  # 자기에게 없는 일도 주거나 거두지 못함
 
 
 def test_the_samples_reach_every_side():
