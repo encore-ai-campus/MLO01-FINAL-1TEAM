@@ -1,6 +1,7 @@
 """저장소 이관(`rag_pipeline.store_move`)과, 옮기지 않고 설정만 바꾼 저장소로는 워커가 뜨지 않는 것. S3 는 실제 RustFS."""
 import asyncio
 import hashlib
+import os
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -190,6 +191,9 @@ def test_between_buckets_and_what_is_missing(company, caplog):
         still_there, purged = build_original_store(c.cfg).versions(DOC)[-2:]  # 저장소에 없다고 적은 원본 둘. 하나는 남아 있음
         c.s3.delete_object(Bucket=c.raw, Key=f"{DOC}.md", VersionId=purged)
         await owner.execute("UPDATE document_intake SET original_gone_at = now() WHERE object_version_id = ANY($1)", [still_there, purged])
+        with pytest.raises(MoveError, match=f"gone --found {DOC}"):  # 폐기한 판이 아닌데 옛 자리에 있음: 두고 가면 옛 저장소를 지울 때 잃음
+            await c.move(c.cfg, second)
+        await owner.execute("UPDATE document_version SET pii_purged_at = now() WHERE source_intake_id = (SELECT intake_id FROM document_intake WHERE object_version_id = $1)", still_there)
         with pytest.raises(MoveError, match=f"없는 것이 1개.*IT-FIN-977 {gone}"):
             await c.move(c.cfg, second)
         caplog.clear()
@@ -273,6 +277,70 @@ def test_the_operator_says_an_original_is_gone_and_later_finds_it(company):
         async with c.running(c.cfg) as (pool, task):
             assert store.versions(DOC)[1] == newest  # 찾은 판은 제 차례로 돌아옴
             await _publish(c, pool, task, c.cfg, 1)
+    company(check)
+
+
+def test_the_wrong_place_is_not_a_lost_original(company):
+    """버킷의 이름을 잘못 적음: 원본이 하나도 없는 자리에서는 없다고 적지 않고, 워커도 그 명령을 권하지 않음."""
+    async def check(c: Company):
+        c.s3.create_bucket(Bucket=c.raw + "-wrong")
+        c.s3.put_bucket_versioning(Bucket=c.raw + "-wrong", VersioningConfiguration={"Status": "Enabled"})
+        place, to = f"s3://{c.raw}-wrong", {"original": c.folders["original"]}
+        wrong = with_places(c.cfg, {"original": place})
+        with pytest.raises(RuntimeError, match=f"{place} 에 하나도 없습니다.*자리가 맞는지 먼저") as stopped:
+            async with c.running(wrong):
+                pass
+        assert "gone" not in str(stopped.value)
+        for all_lost in (None, f"s3://{c.raw}"):  # 다른 주소를 적은 것은 확인한 것이 아님
+            with pytest.raises(MoveError, match="자리가 맞는지 먼저"):
+                await c.gone(DOC, cfg=wrong, all_lost=all_lost)
+            with pytest.raises(MoveError, match="자리가 맞는지 먼저"):
+                await c.move(wrong, to, accept_missing=True, all_lost=all_lost)
+        assert await c.marked() == [] and build_original_store(with_places(c.cfg, to)).versions(DOC) == []
+        assert await _starts(c, c.cfg) and await c.move(c.cfg, to) == {"original": 7}
+    company(check)
+
+
+@pytest.mark.parametrize("how", ["gone", "move"])
+def test_everything_is_lost(company, how, monkeypatch):
+    """버킷을 비운 곳: 저장소의 주소를 다시 적으면 지나감."""
+    async def check(c: Company):
+        storage, cfg = build_original_store(c.cfg).storage, c.cfg
+        storage.delete(list(storage.versions(f"{DOC}.md")))
+        if how == "gone":
+            for name, value in {"DATABASE_URL": c.db.dsn("rag_pipeline"), "RAW_BUCKET": c.raw, "S3_ENDPOINT_URL": c.cfg.s3_endpoint_url}.items():
+                monkeypatch.setenv(name, value)
+            assert await store_move.main(["gone", DOC]) == 1 and await store_move.main(["gone", "--all-lost", f"s3://{c.raw}", DOC]) == 0
+        else:
+            assert await c.move(c.cfg, {"original": c.folders["original"]}, accept_missing=True, all_lost=f"s3://{c.raw}") == {"original": 0}
+            cfg = with_places(c.cfg, {"original": c.folders["original"]})
+        assert len(await c.marked()) == 7
+        async with c.running(cfg) as (pool, task):
+            await _publish(c, pool, task, cfg, 0)
+    company(check)
+
+
+def test_a_version_from_the_future_stops_the_move(company):
+    """시계가 앞선 때의 파일을 S3 로 옮기면 그 뒤에 올린 판이 `SKIP:SUPERSEDED`. 때를 접수한 시각으로 맞추면 옮겨지고 새 판도 게시됨(README 3절)."""
+    async def check(c: Company):
+        await c.move(c.cfg, {"original": c.folders["original"]})
+        cfg, second = with_places(c.cfg, {"original": c.folders["original"]}), {"original": f"s3://{c.raw}-second"}
+        store = build_original_store(cfg)
+        newest = store.versions(DOC)[0]
+        path = store.storage.root / DOC / f"{newest}.md"
+        now = path.stat().st_mtime_ns
+
+        def ahead(seconds: float) -> None:
+            os.utime(path, ns=(now + int(seconds * 10**9),) * 2)
+        ahead(86400)
+        with pytest.raises(MoveError, match=f"{DOC}.md {newest}"):
+            await c.move(cfg, second)
+        assert build_original_store(with_places(c.cfg, second)).versions(DOC) == []  # 옮기기 전에 멈춤
+        accepted = await c.db.owner.fetchval("SELECT created_at FROM document_intake WHERE object_version_id = $1", newest)
+        os.utime(path, (accepted.timestamp(),) * 2)
+        assert await c.move(cfg, second) == {"original": 7}
+        async with c.running(with_places(c.cfg, second)) as (pool, task):
+            await _publish(c, pool, task, with_places(c.cfg, second), 0)
     company(check)
 
 
