@@ -162,6 +162,19 @@ def _why(folder: DayFolder, error: Exception) -> str:
     return f"{where} 에 깨진 파일이 있어({error}) 그 폴더를" if isinstance(error, BrokenFiles) else f"{where} 의 파일을"
 
 
+async def _compact_one(lake: LineageLake, folder: DayFolder, tally) -> bool:
+    """다음 폴더로 갈지."""
+    try:
+        done = await asyncio.to_thread(compact_folder, lake, folder)
+    except (ValueError, OSError, StorageError) as e:
+        tally.fail(e, _why(folder, e))
+        return not isinstance(e, StorageAccessError)  # 권한이 없으면 다른 폴더도 같음
+    if done.removed:
+        tally.done += 1
+        log.info("%s %s 의 파일 %d개(새로 쓴 줄 %d)를 합침", folder.table, folder.day, done.removed, done.rows, extra={"event": "lake.compacted"})
+    return True
+
+
 async def _compact_all(conn, lake: LineageLake, today: date, tally) -> None:
     until = time.monotonic() + WORK_S
     folders = [folder for folder in await asyncio.to_thread(lake.history_before, today) if needs_work(folder.files)]
@@ -171,16 +184,8 @@ async def _compact_all(conn, lake: LineageLake, today: date, tally) -> None:
             return
         if connection_lost(conn):  # 같은 작업이 둘 돌지 않게 하는 잠금도 풀렸음
             raise ConnectionError("DB 연결이 끊겨 멈춤")
-        try:
-            done = await asyncio.to_thread(compact_folder, lake, folder)
-        except (ValueError, OSError, StorageError) as e:
-            tally.fail(e, _why(folder, e))
-            if isinstance(e, StorageAccessError):  # 다른 폴더도 같음
-                return
-            continue
-        if done.removed:
-            tally.done += 1
-            log.info("%s %s 의 파일 %d개(새로 쓴 줄 %d)를 합침", folder.table, folder.day, done.removed, done.rows, extra={"event": "lake.compacted"})
+        if not await _compact_one(lake, folder, tally):
+            return
 
 
 async def compact_lineage_lake(conn, tally) -> None:

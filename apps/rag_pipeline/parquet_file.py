@@ -4,6 +4,7 @@
 """
 import hashlib
 import json
+from collections import deque
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -163,8 +164,7 @@ def is_broken(path: Path) -> bool:
     """끝까지 읽어 봄. 메모리나 디스크 탓에 읽지 못하면 UnreadParquet."""
     try:
         with _unread_is_value_error():
-            for _ in _batches(path):
-                pass
+            deque(_batches(path), maxlen=0)
     except BrokenParquet:
         return True
     return False
