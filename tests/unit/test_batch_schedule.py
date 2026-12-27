@@ -20,14 +20,15 @@ def test_every_registered_job_has_a_time_and_the_runner_of_its_account():
 
 
 def test_default_plan_is_expiry_then_overdue_after_midnight_and_one_nightly_bundle_ending_with_maintenance():
-    nightly, expiry, overdue, offboarding, laws = schedule.plan({})
+    nightly, expiry, overdue, offboarding, laws, knowledge = schedule.plan({})
     assert (expiry.dag_id, expiry.cron, expiry.jobs) == ("rag_expire_due", "5 0 * * *", ("expire_due",))
     assert (overdue.dag_id, overdue.cron, overdue.jobs) == ("rag_quarterly_overdue", "30 0 * * *", ("quarterly_overdue",))
     assert (offboarding.dag_id, offboarding.cron, offboarding.jobs) == ("rag_purge_offboarded", "0 1 * * *", ("purge_offboarded",))
     assert (laws.dag_id, laws.cron, laws.jobs) == ("rag_law_sync", "0 2 * * *", ("law_sync",))
+    assert (knowledge.dag_id, knowledge.cron, knowledge.jobs) == ("rag_knowledge_upkeep", "30 2 * * *", ("knowledge_upkeep",))
     assert (nightly.dag_id, nightly.cron, nightly.jobs[-1]) == ("rag_nightly", "0 3 * * *", "maintain")
     assert schedule.ONCE == {"llm_candidates"} <= set(nightly.jobs) and JOBS["llm_candidates"].limit_s == 1800  # `maintain` 이 기다리는 길이
-    assert set(nightly.jobs) | {"expire_due", "quarterly_overdue", "purge_offboarded", "law_sync"} == set(schedule.JOBS)
+    assert set(nightly.jobs) | {"expire_due", "quarterly_overdue", "purge_offboarded", "law_sync", "knowledge_upkeep"} == set(schedule.JOBS)
 
 
 @pytest.mark.parametrize("at, minutes", [
@@ -57,7 +58,7 @@ def test_a_retry_of_the_purge_does_not_start_beside_the_nightly_bundle(at):
 def test_a_changed_time_moves_only_that_job():
     times, problems = schedule.read_times('{"retag": "01:30", "expire_due": "00:10", "purge_chunks": "03:00"}')
     plans = {p.dag_id: p for p in schedule.plan(times)}
-    assert problems == [] and set(plans) == {"rag_nightly", "rag_expire_due", "rag_quarterly_overdue", "rag_purge_offboarded", "rag_law_sync", "rag_retag"}
+    assert problems == [] and set(plans) == {"rag_nightly", "rag_expire_due", "rag_quarterly_overdue", "rag_purge_offboarded", "rag_law_sync", "rag_knowledge_upkeep", "rag_retag"}
     assert (plans["rag_retag"].cron, plans["rag_expire_due"].cron) == ("30 1 * * *", "10 0 * * *")
     assert "retag" not in plans["rag_nightly"].jobs and "purge_chunks" in plans["rag_nightly"].jobs
 
