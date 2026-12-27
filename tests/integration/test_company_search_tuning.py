@@ -55,7 +55,7 @@ def test_the_running_app_follows_the_saved_numbers(monkeypatch):
             await rule.put(200, changed(display={"snippet_chars": 50}, graph={"hops": 1}))
             docs, short, old_short, steps = await look()
             assert (docs, short, steps) == (["T-1"], 50, 1) and old_short <= 65 < old_snippet  # 이전 자료는 <mark> 만큼 더 긺
-            await rule.put(422, changed(candidates={"keyword": 31}))
+            await rule.put(422, changed(candidates={"keyword": 101}))
             assert app.state.engine is engine  # 앱도 엔진도 그대로
 
             audits = await _policy_audits(owner)
