@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from uuid import uuid4
 
+from ad_worker.journal import Stale
 from ad_worker.lab_access import evaluate
 from ad_worker.lab_policy import Event, installation, role_group
 from ad_worker.lab_roster import Roster
@@ -604,3 +605,105 @@ if hr.approve(e)!='accepted' or LabWorker(hr,port).process(e)!='retry_wait':
         self.assertEqual(final.ou, first.ou)
         self.assertEqual(final.groups, {self.co.route("ENG")[1], role_group(self.co, "dept_manager")})
         self.assertNotIn("done_admin_move", self.audit(role))
+
+    def interrupted_rehire(self, confirm=True):
+        guid = self.run_event(self.event).guid
+        retired = self.next_event(self.event, "retire")
+        self.run_event(retired)
+        back = self.next_event(retired, "rehire", verified_guid=guid, extras=("HR",))
+        self.assertEqual(self.hr.approve(back), "accepted")
+        self.directory.lose_reply = "enable"
+        self.assertEqual(self.worker.process(back), "manual_review")
+        self.assertTrue(self.directory.read(guid).enabled)
+        if confirm:
+            self.worker.confirm_receipt(back)
+            self.assertEqual(self.work_state(back), ("retry_wait", None, 1))
+        return back, self.next_event(back, "retire")
+
+    def work_state(self, event):
+        with self.hr.tx() as db:
+            return tuple(db.execute("""SELECT status,pending,reserved FROM work
+                JOIN identity_map USING(owner) WHERE job=?""", (event.key,)).fetchone())
+
+    def test_confirmed_rehire_yields_to_retirement(self):
+        back, out = self.interrupted_rehire()
+        guid = back.verified_guid
+        foreign = uuid4()
+        img = self.directory.read(guid)
+        self.directory.entries[guid] = replace(img, groups=img.groups | {foreign})
+        self.assertEqual(self.hr.approve(out), "accepted")
+        self.assertFalse(self.hr.session_current(back.user, back.version))
+        self.restart()
+        self.assertEqual(self.worker.run_job(out.key), "succeeded")
+        final = self.directory.read(guid)
+        self.assertEqual((final.enabled, final.groups, final.ou), (False, {foreign}, self.co.retired))
+        self.assertEqual(self.work_state(out), ("succeeded", None, 1))
+        self.assertEqual(self.work_state(back)[0], "superseded")
+        self.assertEqual(self.hr.approve(out), "duplicate")
+        self.assertEqual(self.hr.approve(back), "duplicate")
+        self.assertEqual(self.worker.run_job(back.key), "not_current")
+        self.assertEqual(self.worker.run_job(out.key), "succeeded")
+        self.assertEqual(self.audit(back).count("done_enable"), 1)
+        self.assertEqual(self.audit(out).count("done_disable"), 1)
+        self.assertEqual(self.audit(out).count("previous_sessions_invalidated"), 1)
+        self.assertEqual(self.directory.read(guid), final)
+
+    def test_rehire_lease_cannot_delay_or_reverse_retirement(self):
+        back, out = self.interrupted_rehire()
+        status, token = self.hr.claim(back)
+        self.assertEqual(status, "leased")
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            self.assertCountEqual(workers.map(self.hr.approve, [out, out]), ["accepted", "duplicate"])
+        self.assertEqual(self.work_state(back), ("superseded", None, 0))
+        with self.assertRaises(Stale):
+            self.hr.finish(back.key, token, "succeeded", reserve=False)
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            results = list(workers.map(self.worker.process, [out, back, out]))
+        self.assertIn("succeeded", results)
+        self.assertEqual(results[1], "not_current")
+        self.assertTrue(set(results) <= {"busy", "succeeded", "not_current"})
+        self.assertEqual(self.audit(out).count("prior_rehire_reservation_released"), 1)
+        self.assertEqual(self.audit(out).count("done_disable"), 1)
+        self.assertEqual(self.audit(back).count("superseded_after_enable"), 1)
+        self.assertEqual(self.worker.inspect(out), set())
+        self.assertFalse(self.directory.read(back.verified_guid).enabled)
+
+    def test_unconfirmed_enable_requires_review_even_for_retirement(self):
+        back, out = self.interrupted_rehire(confirm=False)
+        self.assertEqual(self.hr.approve(out), "accepted")
+        self.assertEqual(self.worker.process(out), "manual_review")
+        self.assertFalse(self.hr.session_current(back.user, back.version))
+        self.assertEqual(self.work_state(back), ("manual_review", "enable", 1))
+        self.assertNotIn("prior_rehire_reservation_released", self.audit(out))
+
+    def test_rehire_proof_mismatch_does_not_release_reservation(self):
+        back, out = self.interrupted_rehire()
+        with self.hr.tx() as db:
+            db.execute("UPDATE identity_map SET guid=? WHERE guid=?", (str(uuid4()), str(back.verified_guid)))
+        self.assertEqual(self.hr.approve(out), "accepted")
+        self.assertEqual(self.worker.process(out), "manual_review")
+        self.assertEqual(self.work_state(back), ("retry_wait", None, 1))
+        self.assertFalse(self.hr.session_current(back.user, back.version))
+        self.assertNotIn("start_disable", self.audit(out))
+
+    def test_retirement_after_enable_survives_audit_outage_and_directory_restart(self):
+        back, out = self.interrupted_rehire()
+        self.fail_audit("prior_rehire_reservation_released")
+        self.assertEqual(self.hr.approve(out), "audit_unavailable")
+        self.restart()
+        self.assertFalse(self.hr.session_current(back.user, back.version))
+        self.assertEqual(self.worker.process(back), "not_current")
+        self.assertEqual(self.work_state(back), ("retry_wait", None, 1))
+        self.assertNotIn("superseded_after_enable", self.audit(back))
+        self.clear_failure()
+        self.assertEqual(self.hr.approve(out), "accepted")
+        self.directory.offline = True
+        self.assertEqual(self.worker.process(out), "retry_wait")
+        self.restart()
+        self.directory.offline = False
+        self.now += 45
+        self.assertEqual(self.worker.run_job(out.key), "succeeded")
+        self.assertEqual(self.audit(out).count("prior_rehire_reservation_released"), 1)
+        self.assertEqual(self.audit(out).count("audit_restored"), 1)
+        self.assertEqual(self.worker.inspect(out), set())
+        self.assertEqual(self.worker.process(back), "not_current")

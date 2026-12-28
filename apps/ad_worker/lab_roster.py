@@ -142,6 +142,8 @@ class Roster(Journal):
         if e.action == "rehire" and self.mapping(db, e) != str(e.verified_guid):
             raise ValueError("rehire proof mismatch")
         self.check_manager(db, e)
+        if old and e.action in ("retire", "leave", "disable"):
+            self._supersede_enabled_rehire(db, old, e)
         db.execute("INSERT INTO lab_approvals VALUES(?,?,?,?,?,?,?)",
                    (e.key, str(e.user), e.version, digest, str(e.proposer), str(e.approver), self.clock()))
         db.execute("""INSERT INTO lab_hr VALUES(?,?,?,?,?,?,?,?,?)
@@ -156,27 +158,57 @@ class Roster(Journal):
             self.record(db, e.key, "previous_sessions_invalidated")
         return "accepted"
 
+    def _supersede_enabled_rehire(self, db, old, e):
+        """Fence only a proven enable, in the same transaction as the newer revocation."""
+        owner = f"{e.company}/{e.user}"
+        row = db.execute("""SELECT w.job, m.guid FROM work w
+            JOIN identity_map m ON m.owner=w.owner AND m.reserved=1
+            JOIN lab_approvals a ON a.job=w.job AND a.digest=w.digest
+            WHERE w.job=? AND w.owner=? AND w.digest=? AND w.version=?
+              AND a.person=? AND a.version=w.version AND w.pending IS NULL
+              AND w.status IN ('retry_wait','leased')
+              AND EXISTS (SELECT 1 FROM audit WHERE job=w.job AND event='done_enable')""",
+                         (old["job"], owner, old["digest"], old["version"], str(e.user))).fetchone()
+        if not row:
+            return  # Pending writes and missing proof still follow normal review gates.
+        try:
+            back = self._load_event(db, row["job"])
+        except ValueError:
+            return  # Keep access revoked even if the previous snapshot is unreadable.
+        if (back.action != "rehire" or back.user != e.user or back.version != old["version"]
+                or str(back.verified_guid) != row["guid"]):
+            return
+        # An earlier retry may already own a lease. Invalidate it before releasing
+        # the temporary flag. The GUID and the permanent HR login claim never change.
+        db.execute("UPDATE work SET status='superseded',lease=NULL,until=0 WHERE job=?", (back.key,))
+        db.execute("UPDATE identity_map SET reserved=0 WHERE owner=? AND guid=?", (owner, row["guid"]))
+        self.record(db, back.key, "superseded_after_enable")
+        self.record(db, e.key, "prior_rehire_reservation_released")
+
     def load_event(self, key):
         """Decode an immutable lab approval. Never deserialize code or accept a caller payload."""
         with self.tx() as db:
-            row = db.execute("""SELECT a.digest,p.body FROM lab_approvals a
-                JOIN lab_payload p ON p.job=a.job WHERE a.job=?""", (key,)).fetchone()
-            if not row:
-                raise ValueError("missing approval")
-            try:
-                fields = json.loads(row["body"])
-                for name in ("company", "user", "request", "proposer", "approver", "manager", "verified_guid"):
-                    if fields[name] is not None:
-                        fields[name] = UUID(fields[name])
-                fields["extras"] = tuple(fields["extras"])
-                fields["hire_date"] = date.fromisoformat(fields["hire_date"])
-                event = Event(**fields)
-                event.validate(self.company)
-            except (AttributeError, KeyError, TypeError, ValueError) as exc:
-                raise ValueError("malformed approval") from exc
-            if event.key != key or fingerprint(event) != row["digest"]:
-                raise ValueError("approval digest mismatch")
-            return event
+            return self._load_event(db, key)
+
+    def _load_event(self, db, key):
+        row = db.execute("""SELECT a.digest,p.body FROM lab_approvals a
+            JOIN lab_payload p ON p.job=a.job WHERE a.job=?""", (key,)).fetchone()
+        if not row:
+            raise ValueError("missing approval")
+        try:
+            fields = json.loads(row["body"])
+            for name in ("company", "user", "request", "proposer", "approver", "manager", "verified_guid"):
+                if fields[name] is not None:
+                    fields[name] = UUID(fields[name])
+            fields["extras"] = tuple(fields["extras"])
+            fields["hire_date"] = date.fromisoformat(fields["hire_date"])
+            event = Event(**fields)
+            event.validate(self.company)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError("malformed approval") from exc
+        if event.key != key or fingerprint(event) != row["digest"]:
+            raise ValueError("approval digest mismatch")
+        return event
 
     @staticmethod
     def mapping(db, e):
