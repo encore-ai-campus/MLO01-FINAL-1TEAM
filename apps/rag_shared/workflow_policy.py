@@ -12,10 +12,9 @@ from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.permission import PUBLISHES, UPLOADS, Action, Granted, Rule, decide, granted, only_dept_missing
 from rag_shared.policy.who import ANY, own_dept
-from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, REVIEWS, UploadReviewPermissions
 from rag_shared.upload_formats import FORMATS, FormatName
 
-REVIEWS = (Action.APPROVE, Action.REJECT)
 _UPLOAD_ACTIONS = (*UPLOADS.values(), Action.CHANGE_DOC_TYPE, *PUBLISHES.values())
 BATCH = "batch_import"  # 이관 명령이 접수한 길(`document_intake.via`)
 REVIEW_REASONS = ("low_confidence", "sensitive_dept", "manual_review")
