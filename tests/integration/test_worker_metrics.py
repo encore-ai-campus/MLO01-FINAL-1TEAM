@@ -68,11 +68,11 @@ def test_finished_jobs_are_counted_by_outcome_after_the_commit(with_pool, tok):
         assert growth[("rag_ingest_embed_slot_wait_seconds_count",)] == 1 and growth[("pipeline_last_success_timestamp_seconds",)] > 0
         assert 0 <= growth[("rag_ingest_duration_seconds_sum",)] < 60
 
-        async def masked():
+        async def with_numbers():
             await upload(pool, store, doc("IT-FIN-888", body="## 제1조\n문의는 010-1234-5678 또는 010-2345-6789 로 한다.\n"), "IT-FIN-888")
             await run_all(pool, make(pool, store, tok))
-        growth = await grown(masked)
-        assert growth[("rag_ingest_masked_items_total", "phone_number")] == 2 and "1234" not in str(growth)
+        growth = await grown(with_numbers)
+        assert growth[("pipeline_documents_total", "done")] == 1 and "masked" not in str(growth) and "1234" not in str(growth)  # 가리지 않고 검수로 보냄
 
         async def unchanged():
             await upload(pool, store, doc("IT-FIN-890"), "IT-FIN-890")
