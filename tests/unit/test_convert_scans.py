@@ -25,8 +25,8 @@ FIXTURES = Path(__file__).parents[1] / "fixtures/text_reading"
 
 
 def at(top, words, left=60, right=500, form="line"):
-    """200dpi 그림에서 위에서 `top` 포인트에 있는 줄."""
-    k = 200 / 72
+    """그림에서 위에서 `top` 포인트에 있는 줄."""
+    k = scans.DPI / 72
     return Text(words, form, (left * k, top * k, right * k, (top + 12) * k))
 
 
@@ -76,13 +76,13 @@ def test_too_many_scanned_pages_stop_before_the_first_is_read():
     data = pdf(SCAN, lines("글자가 있는 쪽은 세지 않으므로 끝에 들지 않는다."), SCAN)
     assert len(read(data, [at(100, "가")], [at(100, "나")], max_pages=2)[1]) == 2
     seen = []
-    with pytest.raises(ConvertError, match="SCAN_TOO_LONG"):
+    with pytest.raises(ConvertError, match="SCAN_TOO_MANY_PAGES"):
         run(data, "pdf", LIMITS, Pictures(1, seen.append))
     assert seen == []
 
 
 # --- 그림 ---
-@pytest.mark.parametrize("box, more, size", [((595, 842), "", (1653, 2339)), ((842, 595), "/Rotate 90", (1653, 2339)), ((3000, 4000), "", None)])
+@pytest.mark.parametrize("box, more, size", [((595, 842), "", (2479, 3508)), ((842, 595), "/Rotate 90", (2479, 3508)), ((3000, 4000), "", None)])
 def test_the_picture_is_the_page_as_people_see_it(box, more, size):
     data = pdf(("", box, [], more)).replace(b"/MediaBox [0 0 595 842]", b"/MediaBox [0 0 %d %d]" % box)
     [picture] = read(data, [Text("가")])[1]
@@ -101,9 +101,7 @@ def saved(name):
 
 @pytest.mark.parametrize("name, guessed", [("ocr_table", True), ("layout_table", False)])
 def test_a_real_answer_becomes_clauses_and_a_table(name, guessed):
-    found = saved(name)
-    # 저장된 답은 300dpi 그림의 자리
-    found = [Text(b.text, b.form, tuple(v * 2 / 3 for v in b.box)) if isinstance(b, Text) else b for b in found]
+    found = saved(name)  # 300dpi 그림의 답
     done, _ = read(pdf(SCAN), found)
     text_ = "".join(done.markdown.split())
     assert "|계약|용역계약체결|600만원이하|1,800만원이하|1,800만원초과||계약|공사도급계약|800만원이하|" in text_
@@ -216,7 +214,7 @@ def test_waiting_for_the_reader_is_not_converting():
     limits = Limits(max_pages=20, timeout_seconds=2)
     assert "본문" in converted(pdf(SCAN, SCAN, SCAN), Reader(wait=0.8), limits=limits).markdown
     slow, started = Reader(wait=0.8), time.monotonic()
-    with pytest.raises(ConvertError, match="SCAN_TOO_LONG"):
+    with pytest.raises(ConvertError, match="SCAN_TIMEOUT"):
         converted(pdf(SCAN, SCAN, SCAN), slow, timeout_seconds=1)
     assert slow.seen == 2 and slow.held == 0 and time.monotonic() - started < 5  # 합으로 셈
 

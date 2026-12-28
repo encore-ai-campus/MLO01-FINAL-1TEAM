@@ -9,7 +9,7 @@ import httpx
 
 from rag_shared import metrics
 from rag_shared.internal_http import internal_https_client
-from rag_shared.text_reading import BAD_ANSWER, BUSY, CERTIFICATE, REFUSED, TIMEOUT, UNREACHABLE, Block, ReadFailed, TextReader, wire
+from rag_shared.text_reading import BAD_ANSWER, BUSY, CERTIFICATE, REFUSED, SERVER_ERROR, TIMEOUT, UNREACHABLE, Block, ReadFailed, TextReader, wire
 from rag_shared.text_reading.settings import ORIGIN, TextReadingSettings
 
 log = logging.getLogger(__name__)
@@ -77,7 +77,7 @@ class HttpTextReader:
     async def _ask(self, image: bytes) -> bytes:
         async with self._http.stream("POST", **wire.request(self._api, image)) as response:
             if response.status_code != 200:
-                raise ReadFailed(REFUSED)
+                raise ReadFailed(SERVER_ERROR if response.status_code >= 500 else REFUSED)
             return await _body(response)
 
     async def close(self) -> None:

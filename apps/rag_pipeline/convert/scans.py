@@ -16,8 +16,8 @@ from rag_pipeline.convert.pdf_text import MARGIN_SHARE
 from rag_pipeline.convert.pii_left import note_misread
 from rag_shared.text_reading import Block, Table, Text
 
-# 읽는 모델을 잰 스캔과 같은 해상도. 큰 종이는 화소의 끝에 맞춰 줄임(A3 까지는 그대로)
-DPI, PIXELS_MAX = 200, 10_000_000
+# 글자 읽기에 널리 쓰는 해상도이고, 잰 스캔에서도 200 보다 나았음. 큰 종이는 화소의 끝에 맞춰 줄임(A4 는 그대로)
+DPI, PIXELS_MAX = 300, 10_000_000
 JPEG_QUALITY = 90
 STAMP_RED, STAMP_SHARE = 60, 0.0005  # 붉은색이 다른 색보다 이만큼 진한 화소가 쪽의 이만큼이면 도장이 있는 쪽
 

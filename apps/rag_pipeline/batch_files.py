@@ -102,7 +102,7 @@ async def _text(data: bytes, kind: str, formats: UploadFormatsPolicy, reading: R
     except ConvertError as exc:
         raise CannotImport(GUIDES.get(exc.code, exc.code)) from None
     except ReadFailed as exc:
-        raise CannotImport(f"스캔본의 글자를 읽는 서버가 답하지 않았습니다({exc.code}). 잠시 뒤에 다시 돌립니다") from None
+        raise CannotImport(f"스캔본의 글자를 읽지 못했습니다({exc.code}). 글자 읽기 서버를 확인하고 다시 돌립니다") from None
     return UploadedFile(kind, data), done
 
 

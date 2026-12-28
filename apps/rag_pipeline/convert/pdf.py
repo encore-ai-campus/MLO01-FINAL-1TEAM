@@ -70,7 +70,7 @@ def read_pdf(data: bytes, max_pages: int, notices: Notices, pictures: Pictures |
 
 def _with_scans(data: bytes, pages: list[_Page], pictures: Pictures, notices: Notices) -> list[_Page]:
     if sum(page.is_scan for page in pages) > pictures.max_pages:
-        raise ConvertError("SCAN_TOO_LONG")
+        raise ConvertError("SCAN_TOO_MANY_PAGES")
     if not any(page.is_scan for page in pages):
         return pages
     try:

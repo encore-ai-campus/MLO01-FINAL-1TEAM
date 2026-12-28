@@ -21,7 +21,8 @@ FAILURES = frozenset(f"DATA:CONVERT_{name}" for name in (
     "TEXT_LOST",  # 설명 안 된 빠짐
     "TRACKED_CHANGES",  # 정리되지 않은 변경 내용
     "SCANNED",  # 글자가 없는 PDF
-    "SCAN_TOO_LONG",  # 스캔한 쪽의 수나 읽는 시간이 회사 설정(`scan`)을 넘음
+    "SCAN_TOO_MANY_PAGES",  # 스캔한 쪽의 수가 회사 설정 `scan.max_pages` 를 넘음
+    "SCAN_TIMEOUT",  # 그림을 읽는 시간이 `scan.timeout_seconds` 를 넘음
     "UNREADABLE_FONT",  # 글자를 알 수 없는 글꼴
     "EMPTY",  # 바꾸고 보니 글이 없음
     "FAILED",  # 위에 없는 까닭(변환기의 결함)

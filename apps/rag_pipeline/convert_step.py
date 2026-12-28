@@ -55,7 +55,7 @@ async def convert_original(worker, conn, job, original: Original) -> tuple[str, 
 
 
 async def _converted(original: Original, limits: Limits, reading: Reading | None, trace_id: str | None) -> Converted:
-    """변환 실패의 이름은 작업 결과에 그대로 남고 다시 하지 않음. 글자 읽기 서버가 답하지 않은 것만 다시 함."""
+    """변환 실패의 이름은 작업 결과에 그대로 남고 다시 하지 않음. 글자 읽기 서버가 답하지 않은 것은 다시 함."""
     started = monotonic()
     try:
         return await convert(original.file, original.source_format, limits, reading)
@@ -64,7 +64,7 @@ async def _converted(original: Original, limits: Limits, reading: Reading | None
                                            "format": original.source_format, "duration_ms": round((monotonic() - started) * 1000)})
         raise JobError(e.code) from None
     except ReadFailed as e:
-        raise JobError(f"TEMP:TEXT_READING_{e.code}") from None
+        raise JobError(e.job_code) from None
     except OSError:  # 프로세스 수나 메모리가 모자라 띄우지 못함. DB 오류와 갈라 다시 함
         raise JobError("TEMP:CONVERT_START") from None
 

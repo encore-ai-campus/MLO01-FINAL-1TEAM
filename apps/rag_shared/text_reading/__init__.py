@@ -10,15 +10,22 @@ BUSY = "BUSY"  # 자리가 나지 않음
 TIMEOUT = "TIMEOUT"
 UNREACHABLE = "UNREACHABLE"  # 꺼짐 · 연결이 끊김
 CERTIFICATE = "CERTIFICATE"  # 회사 인증서가 아니거나 이름이 다름
-REFUSED = "REFUSED"  # 200 이 아닌 답. 다른 곳으로 가라는 답도(따라가지 않음)
+SERVER_ERROR = "SERVER_ERROR"  # 5xx
+REFUSED = "REFUSED"  # 그 밖에 200 이 아닌 답. 다른 곳으로 가라는 답도(따라가지 않음)
 BAD_ANSWER = "BAD_ANSWER"  # 약속한 모양이 아니거나 너무 긴 답
-FAILURES = (BUSY, TIMEOUT, UNREACHABLE, CERTIFICATE, REFUSED, BAD_ANSWER)
+FAILURES = (BUSY, TIMEOUT, UNREACHABLE, SERVER_ERROR, CERTIFICATE, REFUSED, BAD_ANSWER)
+PASSING = frozenset((BUSY, TIMEOUT, UNREACHABLE, SERVER_ERROR))  # 잠시 뒤에 다시 할 만한 것. 나머지는 고쳐야 함
 
 
 class ReadFailed(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+    @property
+    def job_code(self) -> str:
+        """작업에 남길 이름(pipeline.md §4.6): 답이 없거나 5xx 면 다시 하고, 설정이나 답의 규격이 틀리면 다시 하지 않음."""
+        return f"{'TEMP' if self.code in PASSING else 'OPS'}:TEXT_READING_{self.code}"
 
 
 type Box = tuple[float, float, float, float]  # 그림에서의 왼쪽 · 위 · 오른쪽 · 아래(화소)

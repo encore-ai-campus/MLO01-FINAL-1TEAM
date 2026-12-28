@@ -158,8 +158,10 @@ def test_pieces_of_another_shape_leave_only_a_code(texts, corners):
 
 def test_a_refusal_leaves_only_a_code():
     with reading_server() as server:
-        server.status, server.answer = 500, MARK.encode()
-        assert failure(server.url) == "REFUSED"
+        for status, code, job in ((500, "SERVER_ERROR", "TEMP"), (503, "SERVER_ERROR", "TEMP"), (422, "REFUSED", "OPS"), (404, "REFUSED", "OPS")):
+            server.status, server.answer = status, MARK.encode()
+            assert failure(server.url) == code and ReadFailed(code).job_code == f"{job}:TEXT_READING_{code}"
+    assert {code for code in FAILURES if ReadFailed(code).job_code.startswith("TEMP:")} == {"BUSY", "TIMEOUT", "UNREACHABLE", "SERVER_ERROR"}
 
 
 def test_an_endless_answer_is_cut():

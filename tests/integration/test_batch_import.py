@@ -192,7 +192,7 @@ def test_a_clear_scan_waits_for_a_person(batch, monkeypatch):
         with reading_server() as reader:
             monkeypatch.setenv("TEXT_READING_ORIGIN", reader.url)
             reader.status = 500
-            assert "답하지 않았습니다(REFUSED)" in (await b.apply())["개발/배포.pdf"][1] and await b.c.receipts() == 0
+            assert "읽지 못했습니다(SERVER_ERROR)" in (await b.apply())["개발/배포.pdf"][1] and await b.c.receipts() == 0
             reader.status = 200
             reader.says("제1조(배포 절차와 코드 리뷰) 배포 절차를 정한다.", top=600)
             row = (await b.apply(run=False))["개발/배포.pdf"]

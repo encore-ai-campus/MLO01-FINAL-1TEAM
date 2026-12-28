@@ -3,7 +3,7 @@
     done = await convert(data, "docx", Limits(max_pages=300, timeout_seconds=60))   # Converted(markdown, warnings)
     실패는 ConvertError.code — `DATA:CONVERT_*`. 다시 해도 같으므로 재시도하지 않음
 
-스캔한 쪽은 프로세스가 내보낸 그림을 여기서 글자 읽기 서버에 보내고 읽은 글을 돌려줌(`Reading`). 그 서버의 실패는 `ReadFailed` 이고 다시 할 일.
+스캔한 쪽은 프로세스가 내보낸 그림을 여기서 글자 읽기 서버에 보내고 읽은 글을 돌려줌(`Reading`). 그 서버의 실패는 `ReadFailed`.
 """
 import asyncio
 import json
@@ -69,7 +69,7 @@ async def _talk(child: asyncio.subprocess.Process, data: bytes, seconds: float, 
         (kind, message), seconds = await _within(seconds, _exchange(child, kind, message), ConvertError("TIMEOUT"))
         if kind != PICTURE:
             return message
-        message, reading_seconds = await _within(reading_seconds, reading.read(message), ConvertError("SCAN_TOO_LONG"))
+        message, reading_seconds = await _within(reading_seconds, reading.read(message), ConvertError("SCAN_TIMEOUT"))
         kind = BLOCKS
 
 

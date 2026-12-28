@@ -154,7 +154,7 @@ class Places:
         except ConvertError as e:
             raise CannotPurge(e.code) from None
         except ReadFailed as e:  # 다음 실행이 다시 봄
-            raise CannotPurge(f"TEMP:TEXT_READING_{e.code}") from None
+            raise CannotPurge(e.job_code) from None
         self.partly_read += any(":".join(warning.split(":")[:2]) in UNREAD for warning in done.warnings)
         return f"{original.text}\n{done.markdown}"
 

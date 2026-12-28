@@ -77,6 +77,12 @@ def test_a_reader_that_does_not_answer_is_tried_again_and_nothing_is_published(o
         view = await s.status(job["job_id"], "company_admin")
         assert view["status"] == "failed" and await s.owner.fetchval("SELECT count(*) FROM document_version WHERE doc_id = $1", job["doc_id"]) == 0
         assert {r.code for r in caplog.records if getattr(r, "event", None) == "worker.retry"} == {"TEMP:TEXT_READING_UNREACHABLE"}
+        with reading_server() as server:  # 규격이 틀린 답은 다시 해도 같음
+            server.answer, wrong = b"{}", reader_of(server)
+            bad = await s.accepted("규정.pdf", SCANNED, "company_admin", title="틀린 답")
+            await s.run(w=s.worker(text_reader=wrong))
+            await wrong.close()
+        assert (await s.result(bad["job_id"]))["result_code"] == "OPS:TEXT_READING_BAD_ANSWER"
         with reading_server() as server:  # 살아난 뒤에 다시 올리면 됨
             server.says("제1조(목적) 여비를 정한다.", top=600)
             back = reader_of(server)
@@ -101,7 +107,7 @@ def test_the_company_s_setting_is_the_one_at_the_time_of_the_job(on_site):  # no
             await scan_setting(s, enabled=False)
             assert await result(text_reader=reader) == "DATA:CONVERT_SCANNED"
             await scan_setting(s, max_pages=1)
-            assert await result(text_reader=reader) == "DATA:CONVERT_SCAN_TOO_LONG" and server.received == []
+            assert await result(text_reader=reader) == "DATA:CONVERT_SCAN_TOO_MANY_PAGES" and server.received == []
             await scan_setting(s, max_pages=2)
             assert await result(text_reader=reader) is None and len(server.received) == 2
             await reader.close()
