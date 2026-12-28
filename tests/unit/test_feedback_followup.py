@@ -49,6 +49,7 @@ def admin() -> AuthContext:
 
 
 POLICY = DEFAULTS["feedback_policy"]
+PII = DEFAULTS["input_pii_policy"]
 CALLER = detail.Caller(default_reader(admin()), {}, "adm-t", None, "all", POLICY, DEFAULTS["input_pii_policy"], (), split=lambda version: {})
 
 
@@ -219,12 +220,15 @@ def test_export_selection_keys_and_csv():
         assert not export.exportable(cited, levels)
     row = {"feedback_id": FEEDBACK, "feedback_type": "like", "dept_code": "FIN", "knowledge_pack": "it_service",
            "query_text": "=SUM(A1)"}
-    case = export.golden_case(row, [cite("D-1"), cite("D-2"), cite("D-1", version="v0.9")])
+    case = export.golden_case(row, [cite("D-1"), cite("D-2"), cite("D-1", version="v0.9")], PII)
     assert case.model_dump(mode="json") == {
         "id": f"GQA-FB-{FEEDBACK}", "category": None, "mode": "qa", "actor_dept": "FIN", "pack": "it_service",
         "query": "=SUM(A1)", "expected_doc_ids": ["D-1", "D-2"], "expected_behavior": "answer_with_citation",
         "expected_answer_points": [], "source_feedback_id": str(FEEDBACK)}
-    assert export.golden_case({**row, "feedback_type": "error_report"}, [cite()]).expected_behavior is None
+    assert export.golden_case({**row, "feedback_type": "error_report"}, [cite()], PII).expected_behavior is None
+    told = {**row, "query_text": "900101-1234567 탁봄 매니저 연봉 5,200만 원이 맞나요?"}  # 질문을 가리지 않는 회사여도 파일에는 가려서 냄
+    for changes, pay in (({}, "5,200만 원"), ({"questions": "mask"}, "5,200만 원"), ({"person_titles": ["매니저"]}, "[급여]")):
+        assert export.golden_case(told, [cite()], parse_setting("input_pii_policy", changes)).query == f"[주민번호] 탁봄 매니저 연봉 {pay}이 맞나요?"
     file = asyncio.run(export.write_cases([case]))
     raw = file.read()
     file.close()
@@ -305,7 +309,7 @@ def test_routes_match_openapi(monkeypatch):
 
     async def golden_cases(pool, caller, query):
         return [export.golden_case({"feedback_id": FEEDBACK, "feedback_type": "error_report", "dept_code": None,
-                                    "knowledge_pack": "base", "query_text": "q"}, [cite()])]
+                                    "knowledge_pack": "base", "query_text": "q"}, [cite()], PII)]
 
     monkeypatch.setattr(detail, "get_feedback", get_feedback)
     monkeypatch.setattr(process, "update_feedback", update_feedback)
