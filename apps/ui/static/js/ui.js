@@ -521,19 +521,13 @@ function clearRecentView() {
 }
 
 renderRecentSidebar();
-const sessionChanges = "BroadcastChannel" in window ? new BroadcastChannel("upmutok.session-change") : null;
-sessionChanges?.addEventListener("message", () => {
+document.addEventListener("upmutok:session-change", () => {
   clearRecentView();
   clearHandoffStorage();
-  location.reload();
 });
 if (recentSidebar) {
   window.addEventListener("pagehide", clearRecentView);
 }
-window.addEventListener("pageshow", event => {
-  if (event.persisted && sessionAccount !== undefined) location.reload();
-});
-
 /* HTMX Fragment Swap & Citation Focus */
 document.addEventListener("htmx:beforeSwap", event => {
   if (event.detail.xhr.getResponseHeader("X-Upmutok-Fragment") === "true") {
@@ -564,7 +558,9 @@ document.addEventListener("htmx:afterSwap", event => {
 });
 
 function showRequestError(event) {
-  const target = document.querySelector("#ui-result") || document.querySelector("#gw-widget-result");
+  const upload = event.detail.target?.id === "upload-job-area";
+  const target = upload ? event.detail.target :
+    document.querySelector("#ui-result") || document.querySelector("#gw-widget-result");
   if (!target || event.detail.xhr?.getResponseHeader("X-Upmutok-Fragment") === "true") return;
   const notice = document.createElement("p");
   notice.className = "state-note";
@@ -574,6 +570,14 @@ function showRequestError(event) {
     : "요청을 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.";
   const staticViewerEl = document.getElementById("guest-static-viewer");
   if (staticViewerEl) staticViewerEl.hidden = true;
+  if (upload) {
+    // Keep the previous job card and the unsent form intact.
+    target.querySelector("[data-upload-error]")?.remove();
+    notice.dataset.uploadError = "";
+    target.prepend(notice);
+    notice.scrollIntoView({block: "nearest"});
+    return;
+  }
   target.replaceChildren(notice);
 }
 
@@ -861,27 +865,6 @@ document.addEventListener("keydown", event => {
   if (event.key === "Escape") {
     if (accountPopover && !accountPopover.hidden) accountPopover.hidden = true;
     document.querySelectorAll(".modal-backdrop:not([hidden])").forEach(m => { m.hidden = true; });
-  }
-});
-
-/* Logout Form */
-document.querySelector("#ui-logout")?.addEventListener("submit", async event => {
-  event.preventDefault();
-  const button = event.currentTarget.querySelector("button");
-  button.disabled = true;
-  try {
-    const response = await fetch(event.currentTarget.action, {method: "POST"});
-    if (response.ok || response.status === 401) {
-      clearRecentView();
-      clearHandoffStorage();
-      sessionChanges?.postMessage("changed");
-      location.assign("/login");
-    }
-    else showRequestError({detail: {}});
-  } catch {
-    showRequestError({detail: {}});
-  } finally {
-    button.disabled = false;
   }
 });
 

@@ -44,7 +44,8 @@ def test_manager_uses_app_session_for_upload_and_status(connect_app):
         return httpx.Response(200, json=account)
 
     app = connect_app(verify)
-    accepted = request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN, "X-Role": "ADMIN"},
+    accepted = request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN, "X-Role": "ADMIN",
+                                                     "X-Upmutok-Session": "observe"},
                        files={"file": ("doc.md", DOC.replace("IT-FIN-008", "IT-FIN-010"))}, data={"mode": "new"})
     assert accepted.status_code == 202, accepted.text
     assert len(app.state.original_store.stored) == 1
@@ -52,7 +53,22 @@ def test_manager_uses_app_session_for_upload_and_status(connect_app):
     assert request(app, "GET", path, headers={"Cookie": COOKIE}).status_code == 200
     account["user_id"] = str(UUID(int=2))
     assert request(app, "GET", path, headers={"Cookie": COOKIE}).status_code == 404
-    assert len(calls) == 3
+    assert [r.headers.get("X-Upmutok-Session") for r in calls] == [None, "observe", "observe"]
+
+
+@pytest.mark.parametrize("suffix", ["", "/events"])
+def test_status_checks_observe_session_and_reject_expiry(connect_app, suffix):
+    calls = []
+
+    def expired(upstream):
+        calls.append(upstream.headers.get("X-Upmutok-Session"))
+        return httpx.Response(401)
+
+    app = connect_app(expired)
+    response = request(app, "GET", f"{URL}/{UUID(int=1)}{suffix}",
+                       headers={"Cookie": COOKIE, "X-Upmutok-Session": "renew"})
+    assert response.status_code == 401
+    assert calls == ["observe"]
 
 
 def test_credentials_and_csrf_are_checked_before_calling_app(connect_app):
