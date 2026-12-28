@@ -8,7 +8,7 @@ from rag_pipeline.convert.errors import Limits
 from rag_pipeline.convert.read import run
 from rag_shared.cleanse import cleanse, find_pii
 
-LICENCE, CARD, ACCOUNT, PASSPORT = ("driver_license_number", "card_number", "account_number", "passport_number")
+RRN, LICENCE, CARD, ACCOUNT, PASSPORT = ("resident_registration_number", "driver_license_number", "card_number", "account_number", "passport_number")
 
 
 def found(text):
@@ -31,6 +31,18 @@ def test_the_name_of_the_column_tells_what_the_number_is(name, number, kind):
 def test_a_word_table_is_read_the_same():
     body = run(docx("제1조(운전자)", tbl(("성명", "면허번호", "차량"), ("홍길동", "11-22-333333-44", "승합"), ("김철수", "12-22-444444-44", "승용"))), "docx", Limits(300, 60)).markdown
     assert found(cleanse(body)) == [(LICENCE, "11-22-333333-44"), (LICENCE, "12-22-444444-44")]
+
+
+@pytest.mark.parametrize("text", [
+    table("거래처 | 법인등록번호 | 비고", "가나상사 | 110111-1234567 | 본점이 있는 곳을 확인함", "다라상사 | 110111-8234567 | 없음"), "법인등록번호 110111-1234567", "| 법인등록번호 | 110111-7654321 |", "법인번호: 1101111234567", "법인 등록번호(110111-1234567)"])
+def test_a_number_of_a_company_is_not_a_persons(text):
+    assert found(text) == []
+
+
+@pytest.mark.parametrize("text", [
+    table("성명 | 주민등록번호(법인등록번호)", "홍길동 | 900101-1234567"), "주민등록번호/법인등록번호: 900101-1234567", "법인등록번호는 없음. 대표 900101-1234567", table("법인등록번호 | 대표 주민번호", "110111-1234567 | 900101-1234567")])
+def test_a_persons_number_beside_the_words_of_a_company_is_still_found(text):
+    assert found(text) == [(RRN, "900101-1234567")]
 
 
 @pytest.mark.parametrize("rows, number", [

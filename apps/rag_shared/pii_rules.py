@@ -69,10 +69,16 @@ def _is_time(digits: str, shape: str) -> bool:
     return True
 
 
+_is_companys = _called(r"법인\s*(?:등록)?")
+
+
 def _is_registration(m: re.Match, written: Written) -> bool:
-    """월 · 일이 맞고(윤년의 2월 29일까지), 뒷자리가 모두 가려진 예시가 아님."""
+    """월 · 일이 맞고(윤년의 2월 29일까지), 뒷자리가 모두 가려진 예시가 아니며, 꼴이 같은 법인등록번호도 아님."""
     front, back = m[1], m[2]
-    return back[1:] != "******" and _is_time(f"2000{front[2:]}", "%Y%m%d")
+    if back[1:] == "******" or not _is_time(f"2000{front[2:]}", "%Y%m%d"):
+        return False
+    named = m.string[max(0, m.start() - CONTEXT_CHARS):m.start()] + written.column(m).name
+    return "주민" in named or not _is_companys(m, written)  # `주민(법인)등록번호` 처럼 함께 적은 칸은 사람의 것일 수 있음
 
 
 def _luhn(m: re.Match, written: Written) -> bool:
