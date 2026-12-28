@@ -126,3 +126,12 @@ def test_a_chart_is_a_table_and_pictures_say_nothing():
 def test_a_table_of_another_shape_is_refused(html):
     with pytest.raises((IndexError, ValueError)):
         laid("table", html)
+
+
+def test_a_table_without_cells_comes_as_lines():
+    """PaddleX 는 표의 모양을 찾지 못하면 HTML 이 아니라 읽은 글을 그대로 보냄."""
+    def of(content):
+        return laid("table", content)
+    assert of("팀장 300만원 이하\n\n본부장 3,000만원 < 이하") == [Text("팀장 300만원 이하", "paragraph"), Text("본부장 3,000만원 < 이하", "paragraph")]
+    assert of("<table><caption>전결</caption></table>") == [Text("전결", "paragraph")]
+    assert of("<table></table>") == of("") == []

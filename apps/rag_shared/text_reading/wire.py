@@ -4,6 +4,7 @@
 """
 import base64
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -13,6 +14,7 @@ from rag_shared.text_reading.html_table import cells_of
 from rag_shared.text_reading.pieces import blocks_of
 
 IMAGE = 1  # `fileType`: 그림(0 은 PDF)
+TAG = re.compile(r"</?[a-zA-Z][^>]*>")
 
 
 def _ocr(result: dict[str, Any]) -> list[Block]:
@@ -29,16 +31,16 @@ def _layout(result: dict[str, Any]) -> list[Block]:
 
 
 def _parts(found: dict[str, Any]) -> list[Block]:
-    label, content = found["block_label"], found["block_content"]
-    if label == "table":
-        cells = cells_of(content)
+    label, content, cells = found["block_label"], found["block_content"], ()
+    if label == "table":  # 표의 모양을 찾지 못하면 HTML 이 아니라 읽은 글 그대로 옴
+        cells, content = cells_of(content), TAG.sub("", content)
     elif label == "chart":  # HTML 이 아니라 `|` 로 나눈 줄
         rows = [line.split("|") for line in content.splitlines() if line.strip()]
         cells = tuple(Cell(row, column, 1, 1, text.strip()) for row, texts in enumerate(rows) for column, text in enumerate(texts))
-    else:
-        left, top, right, bottom = map(float, found["block_bbox"])
-        return [Text(line, "paragraph", (left, top, right, bottom)) for line in content.splitlines() if line.strip()]
-    return [Table(cells, chart=label == "chart")] if cells else []
+    if cells:
+        return [Table(cells, chart=label == "chart")]
+    left, top, right, bottom = map(float, found["block_bbox"])
+    return [Text(line, "paragraph", (left, top, right, bottom)) for line in content.splitlines() if line.strip()]
 
 
 @dataclass(frozen=True)
