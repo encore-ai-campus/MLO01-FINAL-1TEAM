@@ -14,33 +14,22 @@ import time
 import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from uuid import UUID
+from discord_cards import (KST, LABELS, COLORS, uuid, parsed_time, timestamp, safe_text, clean_discord,
+                           comment_text, units, excerpt, preview_fields, detail_embed, embed, valid_icon)
 
 LOG = logging.getLogger("plane-notify")
-KST = timezone(timedelta(hours=9), "KST")
 MAX_BODY = 1024 * 1024
 EVENTS = {"issue": "ticket", "issue_comment": "comment",
           "workitem.created": "ticket", "workitem.comment.created": "comment",
           "page.created": "page"}
-LABELS = {"ticket": "신규 티켓", "comment": "신규 댓글", "page": "신규 페이지"}
-COLORS = {"ticket": 0x2ECC71, "comment": 0x3498DB, "page": 0x2ECC71}
 SNOWFLAKE = re.compile(r"[0-9]{17,20}")
-
-
-def uuid(value):
-    if isinstance(value, dict):
-        value = value.get("id")
-    try:
-        return str(UUID(str(value)))
-    except (ValueError, TypeError, AttributeError):
-        return ""
 
 
 def assignees(data):
@@ -54,20 +43,6 @@ def signed(raw, signature, secret):
     expected = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
     return (isinstance(signature, str) and re.fullmatch(r"[0-9a-f]{64}", signature) is not None
             and hmac.compare_digest(expected, signature))
-
-
-def parsed_time(value):
-    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if dt.tzinfo is None:
-        raise ValueError
-    return dt
-
-
-def timestamp(value):
-    try:
-        return parsed_time(value).astimezone(KST).strftime("%Y-%m-%d %H:%M:%S KST"), "발생 일시"
-    except (AttributeError, TypeError, ValueError):
-        return datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S KST"), "감지 일시"
 
 
 @dataclass(frozen=True)
@@ -131,7 +106,7 @@ class Config:
         if archive_details not in {"0", "1"}:
             raise ValueError("Invalid archive detail policy")
         icon = get("PLANE_ICON_URL", "")
-        if icon and not re.fullmatch(r"https://cdn\.discordapp\.com/(?:icons|avatars)/[0-9]{17,20}/[a-f0-9]{32}\.png", icon):
+        if icon and not valid_icon(icon):
             raise ValueError("Invalid approved icon")
         identifier = get("PLANE_IDENTIFIER", "")
         names = json.loads(get("PLANE_NAMES", "{}"))
@@ -378,67 +353,6 @@ def event_author(data):
             or uuid(data.get("created_by_id")) or uuid(data.get("created_by")))
 
 
-def safe_text(value, limit=180):
-    if not isinstance(value, str):
-        return ""
-    return clean_discord(" ".join(value.split()))[:limit]
-
-
-# Suppress the entire field before clipping, including multiline and split HTML secrets.
-SENSITIVE = re.compile(
-    r"(?i)(?:api[\s_-]*key|(?:access|refresh|auth|bot|session|id)?[\s_-]*token|pass(?:word|wd)|"
-    r"authorization|cookie|secret|private[\s_-]*key|webhook|비밀번호|암호|인증키|토큰|개인키|웹후크|"
-    r"bearer\s+\S|basic\s+[a-z0-9+/=]{8,}|-----BEGIN|(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-)|"
-    r"(?:AKIA|ASIA)[A-Z0-9]{16}|[a-z0-9+.-]{1,21}://[^/\s]*@|discord(?:app)?\.com/api/|"
-    r"[\w-]{16,32}\.[\w-]{6,32}\.[\w-]{12,}|\b(?=[a-z0-9+/_=-]{0,64}[0-9])(?=[a-z0-9+/_=-]{0,64}[a-z])[a-z0-9+/_=-]{32,})", re.ASCII)
-
-
-# Match labels on a comparison-only copy. Preserve the original paragraph layout.
-LOCAL_CREDENTIAL = re.compile(
-    r"비밀번호|패스워드|비밀키|인증키|인증헤더|개인키|토큰|웹후크|웹훅|"
-    r"액세스키|접근키|api키|accesskey", re.IGNORECASE)
-
-
-def clean_discord(value):
-    value = "".join(c for c in unicodedata.normalize("NFKC", value)
-                    if c == "\n" or unicodedata.category(c) not in {"Cf", "Cc", "Cs"})
-    value = re.sub(r"(?i)(?:[a-z][a-z0-9+.-]{0,20}://|www\.|discord\.gg/)\S+", "〔링크〕", value)
-    compact = re.sub(r"[\s_‐‑–—-]+", "", value)
-    if (SENSITIVE.search(value) or LOCAL_CREDENTIAL.search(compact)
-            or re.search(r"(?i)password|apikey|privatekey|authorization", compact)):
-        return "〔민감정보 비공개〕"
-    value = re.sub(r"(?m)^(\s*)[-+](?=\s)", r"\1•", value)
-    value = re.sub(r"(?<=\w)\.(?=[a-zA-Z])", "．", value)
-    value = value.translate(str.maketrans({"@": "＠", "<": "＜", ">": "＞", "[": "［", "]": "］",
-                                          "*": "＊", "_": "＿", "~": "～", "`": "｀", "|": "｜",
-                                          "\\": "＼", "#": "＃"}))
-    return value
-
-
-def comment_text(value):
-    if not isinstance(value, str):
-        return ""
-    lines = [" ".join(line.split()) for line in value.splitlines()]
-    return clean_discord(re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip())
-
-
-def units(value):
-    # Count non-BMP characters conservatively for Discord embed limits.
-    return len(value.encode("utf-16-le", "replace")) // 2
-
-
-def excerpt(value, limit):
-    if units(value) <= limit:
-        return value, False
-    chunk = value.encode("utf-16-le", "replace")[:2 * (limit - 1)].decode("utf-16-le", "ignore")
-    for separator in ("\n", ". ", " "):
-        pos = chunk.rfind(separator)
-        if pos > len(chunk) * 0.6:
-            chunk = chunk[:pos + 1] if separator == ". " else chunk[:pos]
-            break
-    return chunk.rstrip() + "…", True
-
-
 def project_read(config, resource):
     path = f"/api/v1/workspaces/{config.slug}/projects/{config.project_id}/"
     return exchange(config.base_url + path + resource, headers={"X-API-Key": config.api_key})
@@ -464,66 +378,6 @@ def private_details(config, event):
     except Exception:
         LOG.warning("Comment preview unavailable")
         return {}
-
-
-def preview_fields(body, label):
-    # Discord field values are limited to 1024 units. Keep a single embed/message.
-    fields = []
-    while body:
-        part = body.encode("utf-16-le")[:2048].decode("utf-16-le", "ignore")
-        if len(part) < len(body):
-            boundary = part.rfind("\n")
-            if boundary > len(part) // 2:
-                part = part[:boundary + 1]
-        name = label if not fields else f"{label} · {len(fields) + 1}"
-        fields.append({"name": name, "value": part, "inline": False})
-        body = body[len(part):]
-    return fields
-
-
-def detail_embed(config, event, users, item, details):
-    msg = embed(config, event, users)
-    card = msg["embeds"][0]
-    fields = card["fields"]
-    link = fields.pop()
-
-    def protected(value):
-        if not isinstance(value, str):
-            return ""
-        if any(key and key in value for key in (config.secret, config.api_key)):
-            return "〔민감정보 비공개〕"
-        return value
-
-    title = safe_text(protected(item.get("name")), 512)
-    if title:
-        heading = f"{card['title']} | {title}"
-        if units(heading) <= 256:
-            card["title"] = heading
-        else:
-            card["description"] = title
-    names = config.names or {}
-    owners = ", ".join(safe_text(names.get(uid), 60) for uid in event["assignees"] if names.get(uid))
-    state = item.get("state")
-    state_name = state.get("name") if isinstance(state, dict) else (config.states or {}).get(uuid(state))
-    for label, value in (("프로젝트", config.project_name), ("업무 작성자", names.get(item.get("creator"))),
-                         ("이벤트 발생자", names.get(event["actor"])), ("담당자", owners),
-                         ("상태", state_name), ("우선순위", item.get("priority"))):
-        value = safe_text(protected(value), 400 if label == "담당자" else 80)
-        if value:
-            fields.append({"name": label, "value": value, "inline": True})
-    comment = event["kind"] == "comment"
-    limit = (3200 if config.long_comments else 400) if users and comment else 200
-    text = details.get("comment") if comment else item.get("body")
-    # Leave space for the link, the footer, continuation labels and ellipsis.
-    used = units(card["title"] + card.get("description", "") + card["footer"]["text"])
-    used += sum(units(f["name"] + f["value"]) for f in [*fields, link])
-    used += units(card.get("author", {}).get("name", ""))
-    body, clipped = excerpt(protected(text), max(1, min(limit, 6000 - used - 64)))
-    fields.extend(preview_fields(body, "댓글" if comment else "본문"))
-    if clipped and comment:
-        link["value"] = f"[Plane에서 댓글 전체 확인]({card['url']})"
-    fields.append(link)
-    return msg
 
 
 def lookup_item(config, event, *, required=False, display=None):
@@ -775,34 +629,6 @@ def personal_message(config, event, destinations, hook, channel, users):
     return embed(config, current, users)
 
 
-def embed(config, event, users=()):
-    kind = event["kind"]
-    project = f"{config.base_url}/{config.slug}/projects/{config.project_id}"
-    if kind == "page":
-        users = ()
-        link = f"{project}/pages/{event['item']}/"
-        heading, target = "프로젝트 문서", "페이지"
-    else:
-        link = f"{project}/issues/{event['item']}/"
-        target = "티켓"
-        if kind == "comment":
-            link += f"#comment-{event['id']}"
-            target = "댓글"
-        seq = event.get("sequence")
-        heading = f"{config.identifier}-{seq}" if config.identifier and seq else (f"#{seq}" if seq else "Plane")
-    when, caption = event["time"]
-    users = sorted(set(users))
-    fields = [{"name": "이벤트", "value": LABELS[kind], "inline": True},
-              {"name": caption, "value": when, "inline": True},
-              {"name": "원문", "value": f"[Plane에서 {target} 확인]({link})", "inline": False}]
-    return {"username": "Plane Notification", **({"avatar_url": config.icon} if config.icon else {}),
-            "content": " ".join(f"<@{uid}>" for uid in users),
-            "allowed_mentions": {"parse": [], "users": users, "roles": []},
-            "embeds": [{"title": heading, "url": link, "color": COLORS[kind], "fields": fields,
-                        **({"author": {"name": "Plane", "icon_url": config.icon}} if config.icon else {}),
-                        "footer": {"text": "업무톡 | Plane Notifications"}}]}
-
-
 def post_discord(url, payload):
     try:
         response = exchange(discord_url(url, True), payload)
@@ -928,16 +754,19 @@ class Queue:
             state = "SKIPPED"
         elif kind == "ticket" and (config.ticket_mode == "off" or (users and config.ticket_mode != "full")):
             state = "SKIPPED"
-        elif hook == config.archive and (not users or kind == "page"):
-            message = archive_message(config, event, channel)
+        else:
+            # No transport has run at this point. A rejected render is a hold, never a lost ACK.
+            try:
+                if hook == config.archive and (not users or kind == "page"):
+                    message = archive_message(config, event, channel)
+                else:
+                    message = personal_message(config, event, destinations, hook, channel, users)
+            except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
+                message = None
             if message is None:
                 state = "HELD"
             else:
                 state, receipt, next_try = post(hook, message)
-        elif message := personal_message(config, event, destinations, hook, channel, users):
-            state, receipt, next_try = post(hook, message)
-        else:
-            state = "HELD"
         if state == "RETRY" and attempts >= 4:
             state = "FAILED"
         with self.db() as db:

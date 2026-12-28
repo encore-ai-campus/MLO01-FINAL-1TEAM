@@ -85,9 +85,10 @@ configure_routes() {
         }
     }
     require_running
+    local cards="${app%/*}/discord_cards.py"
     stage=$(mktemp -d "$etc/setup.XXXXXXXX")
-    trap 'rm -f "$stage/configure.py" "$stage/relay.py"; rmdir "$stage"' EXIT
-    install -m 0600 relay.py "$stage/"
+    trap 'rm -f "$stage/configure.py" "$stage/relay.py" "$stage/discord_cards.py"; rmdir "$stage"' EXIT
+    install -m 0600 relay.py discord_cards.py "$stage/"
     if [[ "$mode" == upgrade ]]; then
         test -s "$etc/recipients.env" && test -s "$drop/60-recipients.conf" || {
             echo "개인 알림 설정을 먼저 확인하세요."; exit 1;
@@ -114,6 +115,7 @@ configure_routes() {
     require_running
     backup=$(mktemp -d "$etc/previous.XXXXXXXX")
     echo "이전 설정 백업  $backup"
+    if [[ -f "$cards" ]]; then cp -p "$cards" "$backup/discord_cards.py"; fi
     cp -p "$app" "$backup/relay.py"
     install -d -m 0755 "$drop"
     if [[ -f "$drop/60-recipients.conf" ]]; then cp -p "$drop/60-recipients.conf" "$backup/"; fi
@@ -121,6 +123,12 @@ configure_routes() {
     rollback() {
         trap - ERR
         echo "새 버전 기동 실패. 이전 설정으로 복구합니다."
+        rm -f "$cards.next" "$app.next"
+        if [[ -f "$backup/discord_cards.py" ]]; then
+            install -m 0644 "$backup/discord_cards.py" "$cards"
+        else
+            rm -f "$cards"
+        fi
         install -m 0644 "$backup/relay.py" "$app"
         if [[ -f "$backup/60-recipients.conf" ]]; then cp -p "$backup/60-recipients.conf" "$drop/"
         else rm -f "$drop/60-recipients.conf"; fi
@@ -131,6 +139,8 @@ configure_routes() {
         exit 1
     }
     trap rollback ERR
+    install -m 0644 "$stage/discord_cards.py" "$cards.next"
+    mv "$cards.next" "$cards"
     install -m 0644 "$stage/relay.py" "$app.next"
     mv "$app.next" "$app"
     if [[ "$mode" != upgrade ]] || (( $# > 1 )); then

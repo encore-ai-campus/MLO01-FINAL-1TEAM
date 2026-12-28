@@ -30,7 +30,7 @@
 
 ### 상세 정보 발송 직전의 권한 판정
 
-설치된 서비스가 접근할 수 있는 Plane API와 Discord 웹후크의 채널 ID만으로 실제 열람 권한은 증명되지 않는다. 이 PR은 로컬 판정 클라이언트만 제공한다. 실제 ACL 원천 연결과 운영 판정자 배치는 별도 승인 사항이다. 상수 허용 응답, 이름 추정, 과거 권한 캐시와 `PLANE_AUDIENCE_VERIFIED=yes`로 대체하지 않는다.
+설치된 서비스가 접근할 수 있는 Plane API와 Discord 웹후크의 채널 ID만으로 실제 열람 권한은 증명되지 않는다. 이 PR은 로컬 판정 클라이언트와 판정 계약 및 단건 처리 함수(`access_authority.py`)를 제공한다. 실제 데이터 공급자, 실행 워커와 systemd 소켓·서비스는 별도 검토 대상이다. 상수 허용 응답, 이름 추정, 과거 권한 캐시와 `PLANE_AUDIENCE_VERIFIED=yes`로 대체하지 않는다.
 
 1. 최초 발송과 429 재시도 때마다 공용 요약·페이지도 실제 채널을 대조한다. 채널이 바뀌었거나 조회하지 못하면 HELD로 남긴다. 모든 개인 건은 현재 업무와 프로젝트의 활성 멤버를 조회한다. 명단이 불완전하거나 멤버가 비활성이면 요약도 보류한다. 신규 티켓 본인 제외 모드에서는 원본 작성자를 다시 대조하고 미확인 시 개인 건을 보류한다. 개인 상세는 단일 수신자 바인딩도 확인한다. 비공개 표시, 업무 범위 누락, 삭제, 댓글 작성자 불일치에서는 상세를 차단한다.
 2. 권한 판정자는 `/run/plane-notify-access/check.sock`에서 한 연결당 UTF-8 JSON 한 줄을 받는다. Linux SO_PEERCRED의 UID 0인 로컬 상대만 신뢰한다. 요청 키는 `v=1`, `workspace`, `project`, `item`, `kind`, `event`, `channel`, `audience`(archive 또는 personal), `recipients`(공용은 빈 객체, 개인은 Plane ID → Discord ID)다. 원문과 인증정보는 보내지 않는다.
@@ -71,7 +71,7 @@
 - 등록·추가·교체·복구 시 `PLANE_TICKET_MODE`와 `PLANE_INCLUDE_SELF`를 각각 확인한다. recipients.env의 명시값을 먼저 유지하고, 누락된 항목만 systemd가 relay.env에서 읽은 값으로 채운다. 양쪽 모두 없을 때는 각각 `off`, `0`을 사용한다. 기존 `full`도 유지한다. 빈 문자열이나 허용되지 않은 값은 적용을 중단한다. 복구 대상 백업에서 발송 정책을 가져오지 않는다.
 - 최종 화면에서 티켓 범위, 등록자 본인 포함 여부, 상세 알림, 댓글 길이와 전체 명단을 확인한다. 본인 포함은 `full`의 티켓 등록자에게만 적용하며 댓글 작성자는 항상 제외한다. 개인 수신자 추가 또는 계정·채널 변경이 있으면 `expand`로 해당 대상에 대한 발송을 별도 확인한다. 취소하면 기존 수신자 파일을 교체하지 않는다. 개인 상세 알림은 열람 권한 및 운영 승인 확인 후에만 선택한다.
 - 개인 전송 전에 현재 티켓을 다시 조회한다. 티켓 알림에는 번호, 제목, 등록자, 담당자, 상태, 우선순위, 댓글 알림에는 번호, 제목, 작성자, 문단·번호 목록을 살린 미리 보기와 해당 댓글 링크를 표시한다. 발생 시각 필드에 한국 시각을 적는다. 조회할 수 없는 필드는 생략한다. 멤버 이름과 상태명은 설치 시점 기준이다. 본문과 제목은 SQLite에 저장하지 않는다. 개인 채널에 전송한 내용은 Discord에 남는다.
-- 설치 전 버전은 /etc/plane-notify/previous.*에 백업하고 기동 실패 시 이전 버전으로 복구한다. 수동 복구 시 서비스를 중지한 뒤 해당 백업의 relay.py, recipients.env, 60-recipients.conf를 원위치로 복사한다. 이전에 개인 설정이 없었다면 추가된 드롭인만 제거한다. daemon-reload 후 서비스를 재시작한다. 수신자 설정에는 비밀값이 있으므로 백업을 외부로 전송하지 않는다.
+- 설치 전 버전은 /etc/plane-notify/previous.*에 백업하고 기동 실패 시 이전 버전으로 복구한다. 수동 복구 시 기존 실행·부팅 상태를 기록하고 쓰기를 중지한다. 백업의 relay.py와 discord_cards.py를 한 버전으로 복원하고 recipients.env, 60-recipients.conf도 원위치로 복사한다. 단일 파일 버전으로 복귀할 때는 이번에 추가한 공통 모듈을 제거한다. 이전에 개인 설정이 없었다면 추가된 드롭인만 제거한다. daemon-reload 후 원래 실행 중이던 서비스만 다시 기동한다. 수신자 설정에는 비밀값이 있으므로 백업을 외부로 전송하지 않는다.
 - 새 터널은 주소 확인이 성공한 뒤에만 부팅 시 시작하도록 등록한다. 기존 터널의 부팅 설정은 유지한다. 주소 확인 실패 시 이번 실행에서 시작한 터널만 중지하고 새로 설치한 유닛만 제거한다. **Quick Tunnel 주소는 고정되지 않는다.** 재기동 시 `sudo bash agent01.sh url`로 현재 주소를 확인하고 변경되면 Plane에서 갱신한다. 갱신 전 이벤트가 누락될 수 있다. 장기 사용 시 [고정 호스트명 Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)을 구성한다. 기존 주소 대신 고정 주소를 연결하고 확인한 뒤 임시 서비스만 `sudo systemctl disable --now plane-notify-tunnel`로 중지한다.
 
 ## 목적과 범위
@@ -122,6 +122,18 @@ Plane 또는 GitHub의 업무 상태, 배포 승인, PR, DB, 기존 웹훅·디�
 - Discord Incoming Webhook인지 GET 메타데이터로 검증하고 채널 중복을 차단한다.
 - API 및 Discord HTTP 리다이렉트는 금지한다.
 
+## 중앙 Notice와 공통 카드 연동 경계
+
+댓글 릴레이와 중앙 Notice가 같은 `discord_cards.py`를 사용할 수 있다. 중앙 원본의 감시·분류·발송·장부는 이 저장소에서 설치하거나 교체하지 않는다. 아래 어댑터는 별도 발송기나 신규 구독을 만들지 않는다.
+
+1. 기존 발송자가 선택한 한 사건과 목적지마다 `notice_adapter.prepare_notice`에 기존 payload, 최신 목적지 확인 함수와 원자적 예약 함수를 넘긴다. 전환 후 생성된 사건만 명시적으로 허용한다. 기존 사건 키와 물리 채널로 모든 이전 이력과 경합을 확인해 영속 예약이 성공한 경우만 발송할 수 있다. 반환값이 None이면 보내거나 완료 처리하지 않는다.
+2. 최소 카드는 기존 업무 링크, 번호, 분류, 발생 또는 감지 시각(KST), Plane Notification 이름과 공통 푸터로 구성한다. 기존 아이콘을 유지한다. 공용은 멘션이 없고 개인은 기존 원문과 허용 목록이 모두 허용한 단일 멘션만 유지한다. 중앙 경로에서 공용 상세는 열지 않는다.
+3. 개인 상세를 명시적으로 선택한 경우에만 사건, 업무, 현재 담당자, 등록, 채널 전체 열람권을 대조한다. 증명 실패 시 HELD로 남기고 같은 사건의 요약을 추가로 만들지 않는다. 관련·선행 업무 번호는 개별 확인한 건만 표시한다. 재시도 때도 원래 예약을 유지하면서 모든 권한과 목적지를 다시 검사할 수 있어야 한다.
+4. `notice_cutover.reconcile`은 구형 미결을 기존 큐에 남긴다. 구형 응답 대조는 기존 지문과 원래 비교 함수에 맡긴다. 신형은 기존 사건 키에 형식과 지문을 연결하고 채널·웹후크·메시지 ID 및 카드 필드를 대조한다. 전송 후 결과 불명은 재전송 없이 대조 대상으로 남긴다. 형식 구분이나 예약의 원자성이 입증되지 않으면 전환하지 않는다.
+5. 적용 전 쓰기를 멈춘 시점의 state와 outbox 전체, SQLite 일관 백업, 설정·코드를 보호된 위치에 보존한다. 격리 복원 후 체크포인트·키·영수증을 비교한다. 복귀할 때에는 백업 이후의 성공 기록도 유지한다. 구형 코드가 신형 미결을 해석할 수 없으면 자동 재개하지 않는다.
+
+실제 중앙 함수 계약과 장부 구조에 맞춘 연결 검증, 별도 운영 승인과 시험 발송 승인이 남아 있다. 단위 시험은 합성 데이터와 임시 SQLite로 수행한다. 독립 회귀 조합은 별도로 `python3 -IB regression14.py`를 실행한다.
+
 ## 신규 수동 설치 절차
 
 1. AGENT01에 기존 서비스·포트·디스크·TLS·DNS·외부 송수신 현황을 읽기 전용 확인한다.
@@ -133,7 +145,7 @@ Plane 또는 GitHub의 업무 상태, 배포 승인, PR, DB, 기존 웹훅·디�
 ```sh
 python3 -B -m unittest discover -s infra/plane-notify -p 'test_*.py' -v
 sudo install -d -m 0755 /opt/plane-notify
-sudo install -m 0644 infra/plane-notify/relay.py /opt/plane-notify/relay.py
+sudo install -m 0644 infra/plane-notify/discord_cards.py infra/plane-notify/relay.py /opt/plane-notify/
 sudo install -d -m 0700 /etc/plane-notify
 # Playbook: 기존 파일이 있으면 덮어쓰지 말고 먼저 백업 및 검토.
 sudo test ! -e /etc/plane-notify/relay.env && \

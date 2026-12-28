@@ -16,6 +16,7 @@ class UpgradeTests(unittest.TestCase):
         self.stage = self.root / "candidate"
         self.stage.mkdir()
         (self.stage / "relay.py").write_text("new")
+        (self.stage / "discord_cards.py").write_text("new cards")
         for name in ("relay.env", "recipients.env", "plane-notify.service.d/60-recipients.conf"):
             path = self.root / name
             path.parent.mkdir(exist_ok=True)
@@ -63,6 +64,9 @@ configure_routes() {""" + function + "\nconfigure_routes upgrade\n"
         self.assertEqual(log.read_text().splitlines() if log.exists() else [], starts)
         self.assertEqual(result.returncode == 0, success, result.stderr)
         self.assertEqual(self.app.read_text(), "new" if success else "old")
+        cards = self.root / "discord_cards.py"
+        self.assertEqual(cards.read_text() if cards.exists() else None,
+                         "new cards" if success else getattr(self, "previous_cards", None))
         self.assertEqual((self.root / "recipients.env").read_text(), "fixture")
 
     def test_stopped_service_not_started(self):
@@ -86,3 +90,13 @@ configure_routes() {""" + function + "\nconfigure_routes upgrade\n"
 
     def test_failed_health_restores_running_version(self):
         self.upgrade("unhealthy", False, ["new", "old"])
+
+    def test_existing_module_restored_on_failure(self):
+        self.previous_cards = "old cards"
+        (self.root / "discord_cards.py").write_text(self.previous_cards)
+        self.upgrade("failed", False, ["new", "old"])
+
+    def test_missing_module_aborts_before_restart(self):
+        (self.stage / "discord_cards.py").unlink()
+        self.upgrade("active", False, [])
+        self.assertFalse((self.root / "validated").exists())
