@@ -48,7 +48,7 @@ def test_pii_checks_with_default_block_types_are_unchanged():
     assert [[t, list(protect_pii(t, block))] for t, _ in BEFORE["protect_pii"]] == BEFORE["protect_pii"]
     for text, expected in BEFORE["check_reason"]:
         try:
-            got = {"ok": list(check_reason(text, block))}
+            got = {"ok": list(check_reason(text, DEFAULTS["input_pii_policy"]))}
         except ApiError as e:
             got = {"error": [e.http_status, e.code, e.message, e.extra]}
         assert got == expected, text

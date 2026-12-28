@@ -25,6 +25,7 @@ from rag_shared.concept_candidates import CandidatePayload, CandidateScope, Cand
 from rag_shared.concept_input import ConceptCreateRequest
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.term_overlap import term_key
 
 NEW, ON_CONCEPT = "ontology_candidate", "dict_candidate"
@@ -36,7 +37,7 @@ REVOKE = {"op": "revoke", "origin": "llm", "before": {"status": "approved"}}
 def test_update_candidates_are_cleaned_with_the_limits_of_the_request(monkeypatch):
     """승인(후보 → 사전)과 부서의 변경 요청 모두. 한도를 넘으면 사전에 쓰기 전에 422."""
     values = {"canonical_term": "가나다"}
-    edit = SimpleNamespace(limits=limited(concept_term_max_chars=2).request_limits, ctx=SimpleNamespace(dept_code="FIN"), pii_block=())
+    edit = SimpleNamespace(limits=limited(concept_term_max_chars=2).request_limits, ctx=SimpleNamespace(dept_code="FIN"), pii_policy=DEFAULTS["input_pii_policy"])
 
     async def own_concept(*_):
         return SCOPE

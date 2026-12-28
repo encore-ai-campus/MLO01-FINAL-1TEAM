@@ -8,7 +8,6 @@
   감사를 못 쓰면 함께 되돌림(500). 내용 열 UPDATE 권한이 아직 서버 DB 에 없으면 그 UPDATE 만 503(`column_update`).
 - 사전 반영은 서버의 5초 지문 재적재(`settings/ontology.py`)가 함. 청크 재태깅은 하지 않음(명세 1절 대체 경로).
 """
-from collections.abc import Collection
 from dataclasses import dataclass, field
 from uuid import UUID
 
@@ -32,6 +31,7 @@ from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, Viewer, passes_unseen, view_sql
 from rag_shared.policy.protection import Gate
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.source_check import COMMON_DEPT, WHOLE, added_depts
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
@@ -75,7 +75,7 @@ NEW_CONCEPT = {"stored_related_doc_ids": [], "related_doc_ids": [], "allowed_dep
 
 @dataclass(frozen=True)
 class Edit:
-    """쓰기 요청 묶음. `policy` · `pii_block` 은 요청에 고정한 스냅샷의 `ontology_policy` · `input_pii_policy.block_types`,
+    """쓰기 요청 묶음. `policy` · `pii_policy` 은 요청에 고정한 스냅샷의 `ontology_policy` · `input_pii_policy`,
     `limits` 는 `request_limits`, `view` 는
     `document_view_permissions`."""
     pool: object
@@ -83,7 +83,7 @@ class Edit:
     trace_id: str
     ip: str | None
     policy: OntologyPolicy
-    pii_block: tuple[str, ...]
+    pii_policy: InputPiiPolicy
     limits: RequestLimitsPolicy
     view: DocumentViewPermissions
     audit: dict = field(default_factory=dict)  # dict_update 에 더할 키(후보 승인의 task_id · origin)
@@ -133,11 +133,11 @@ async def list_concepts(pool, query: ConceptListQuery, who: Reader, trace_id: st
     return ConceptListResponse(concepts=[Concept(**r) for r in rows], trace_id=trace_id)
 
 
-def _pii(field: str, text: str | None, block: Collection[str]) -> tuple[str | None, list[str]]:
+def _pii(field: str, text: str | None, policy: InputPiiPolicy) -> tuple[str | None, list[str]]:
     """관리자 사유와 같은 개인정보 두 단계(치명 400, 연락처 등은 가림 + 경고). 감사 `before` · `after` 에 남기 때문.
-    `block` 은 요청에 고정한 스냅샷의 `input_pii_policy.block_types`."""
+    `policy` 는 요청에 고정한 스냅샷의 `input_pii_policy`."""
     try:
-        return check_reason(text, block)
+        return check_reason(text, policy)
     except ApiError as e:
         e.extra["field"] = field
         raise
@@ -237,7 +237,7 @@ async def insert_concept(conn, edit: Edit, sent: dict, had: list[str] | None = N
 
 async def create_concept(edit: Edit, body: ConceptCreateRequest) -> ConceptResponse:
     sent = create_fields(edit, body)
-    sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
+    sent["description"], warnings = _pii("description", sent["description"], edit.pii_policy)
     async with edit.pool.acquire() as conn, conn.transaction():
         concept = await insert_concept(conn, edit, sent)
     return ConceptResponse(**concept, warnings=warnings, trace_id=edit.trace_id)
@@ -282,7 +282,7 @@ async def update_concept(edit: Edit, concept_id: str, body: ConceptUpdateRequest
     sent = cleaned(body.model_dump(exclude_unset=True), edit.limits)
     warnings = []
     if "description" in sent:
-        sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
+        sent["description"], warnings = _pii("description", sent["description"], edit.pii_policy)
     async with edit.pool.acquire() as conn, conn.transaction():
         concept = await apply_update(conn, edit, concept_id, sent)
     return ConceptResponse(**concept, warnings=warnings, trace_id=edit.trace_id)
@@ -299,7 +299,7 @@ async def apply_revoke(conn, edit: Edit, concept_id: str, reason: str | None) ->
 
 
 async def revoke_concept(edit: Edit, concept_id: str, body: ConceptRevokeRequest) -> ConceptResponse:
-    reason, warnings = _pii("reason", body.reason, edit.pii_block)
+    reason, warnings = _pii("reason", body.reason, edit.pii_policy)
     async with edit.pool.acquire() as conn, conn.transaction():
         concept = await apply_revoke(conn, edit, concept_id, reason)
     return ConceptResponse(**concept, warnings=warnings, trace_id=edit.trace_id)

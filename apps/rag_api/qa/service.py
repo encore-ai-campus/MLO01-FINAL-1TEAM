@@ -39,6 +39,7 @@ from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.answer_texts import AnswerTexts
 from rag_shared.policy_settings.document_conflicts import DEFAULT_DOCUMENT_CONFLICTS, DocumentConflicts
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.tokenize import tokenize_ko
@@ -57,7 +58,7 @@ class QASettings:
     """답변 하나가 쓰는 회사 설정: 요청에 고정한 스냅샷의 값."""
     departments: dict[str, str]  # 부서 코드 → 표시 이름
     qa_departments: QADepartments
-    pii_block: Collection[str]  # `input_pii_policy.block_types`
+    pii_policy: InputPiiPolicy
     max_question_chars: int  # `request_limits.qa_question_max_chars`. 다시 쓴 질문도 이 길이까지
     history: QaHistoryPolicy
     review_cycle: DocumentReviewCycle  # `unverified` 배지
@@ -135,7 +136,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     # 멀티턴 이력 정제(P1-2, P2-4): 치명 PII 턴 drop + _inert, 유효 user 턴 0건이면 previous_query 경로로 안전 폴백
     llm_cfg = getattr(llm, "cfg", None) or cfg
     llm_is_local = bool(llm_cfg is not None and llm_cfg.llm_is_local)
-    clean_history = sanitize_history(req.history, settings.history, pii_block=settings.pii_block, trace_id=trace_id) if req.history else ()
+    clean_history = sanitize_history(req.history, settings.history, pii_policy=settings.pii_policy, trace_id=trace_id) if req.history else ()
     if clean_history and not any(t.role == "user" for t in clean_history):
         clean_history = ()
     # 재작성문은 원격 임베딩으로도 감: LLM 이나 임베딩 중 하나라도 원격이면 사용자 턴만.
@@ -190,7 +191,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
         # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
         prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], settings.history,
-                                 pii_block=settings.pii_block, trace_id=trace_id)
+                                 pii_policy=settings.pii_policy, trace_id=trace_id)
                 if judged.lacking and not clean_history and req.previous_query else ())
         if prev:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
             res, judged = await look("with_previous", f"{prev[0].content} {req.question}", own, question_text=req.question)  # 코사인도 새 결과의 것

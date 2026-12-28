@@ -1,5 +1,5 @@
 """문서 관리 열람 값 · 소관 · 존재 공개 3종(documents_admin.md §7)."""
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Any, NamedTuple
 
@@ -22,6 +22,7 @@ from rag_shared.current_version import today_kst
 from rag_shared.policy.permission import JUDGED_AFTER, Action, Decision, Granted, decide
 from rag_shared.policy.protection import can_be_discoverable
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.source_check import added_depts
 
 
@@ -99,7 +100,7 @@ async def update_acl(
     cycle: DocumentReviewCycle,
     *,
     today: date | None = None,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
 ) -> AdminDocumentAclResponse:
     """7.1 열람 값 · 소관 부서 변경. 등급이 B가 아니게 되면 is_discoverable=false."""
     if body.security_level is None and body.allowed_depts is None and body.dept_owner is None:
@@ -114,7 +115,7 @@ async def update_acl(
         if bad_field is not None:
             raise ApiError(422, "VALIDATION_FAILED", f"{bad_field}: 보안 등급과 열람 부서 짝이 맞지 않습니다.", {"field": bad_field})
 
-    masked_reason, warnings = check_reason(body.reason, pii_block)
+    masked_reason, warnings = check_reason(body.reason, pii_policy)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
@@ -145,10 +146,10 @@ async def rollback_acl(
     cycle: DocumentReviewCycle,
     *,
     today: date | None = None,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
 ) -> AdminDocumentAclResponse:
     """7.2 열람 값 · 소관 부서 되돌리기. 합친 값이 유효하지 않으면 409 ROLLBACK_INVALID."""
-    masked_reason, warnings = check_reason(body.reason, pii_block)
+    masked_reason, warnings = check_reason(body.reason, pii_policy)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():

@@ -1,5 +1,4 @@
 """문서 관리 동기 상태 변경 6종(반려 · 버림 · 급히 내리기 · 연장 · 종료 · 담당자 확인, documents_admin.md §4~§5)."""
-from collections.abc import Collection
 from datetime import date
 from typing import Any
 from uuid import UUID
@@ -30,6 +29,7 @@ from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy.permission import Action
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.review_tasks import Decision, DocTask, close_task, refresh_flags, reject_pending
 from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import evaluate_review
@@ -44,10 +44,10 @@ async def reject_version(
     cycle: DocumentReviewCycle,
     *,
     today: date | None = None,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
 ) -> AdminDocumentResponse:
     """4.2 검수 대기 판 반려."""
-    masked_reason, warnings = check_reason(body.reason, pii_block)
+    masked_reason, warnings = check_reason(body.reason, pii_policy)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
@@ -100,10 +100,10 @@ async def abandon_document(
     cycle: DocumentReviewCycle,
     *,
     today: date | None = None,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
 ) -> AdminDocumentResponse:
     """4.3 반려된 새 문서(`state == 'draft'`) 버림. 이미 버린 문서 포함 그 밖은 409 NOT_DRAFT."""
-    masked_reason, warnings = check_reason(body.reason, pii_block)
+    masked_reason, warnings = check_reason(body.reason, pii_policy)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
@@ -136,10 +136,10 @@ async def unpublish_document(
     cycle: DocumentReviewCycle,
     *,
     today: date | None = None,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
 ) -> AdminDocumentResponse:
     """5.1 급히 내리기. 현행 판을 archived · 종료일=오늘, 포인터 NULL. 열린 분기 점검이 있으면 그 점검의 반려임(서비스 기획서 v2.0 137줄). 검수 대기 판은 그대로."""
-    masked_reason, warnings = check_reason(body.reason, pii_block)
+    masked_reason, warnings = check_reason(body.reason, pii_policy)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
@@ -195,13 +195,13 @@ async def extend_document(
     cycle: DocumentReviewCycle,
     *,
     today: date | None = None,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
 ) -> AdminDocumentResponse:
     """5.2 현행 판 효력 종료일 연장(또는 종료일 없음). 바뀐 값이 없으면 200 · 감사 0건."""
     day = today or today_kst()
     if body.effective_to is not None and body.effective_to < day:
         raise ApiError(422, "VALIDATION_FAILED", "effective_to: 오늘 이후 날짜여야 합니다.", {"field": "effective_to"})
-    masked_reason, warnings = check_reason(body.reason, pii_block)
+    masked_reason, warnings = check_reason(body.reason, pii_policy)
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.EXTEND)
@@ -244,10 +244,10 @@ async def expire_document(
     cycle: DocumentReviewCycle,
     *,
     today: date | None = None,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
 ) -> AdminDocumentResponse:
     """5.3 현행 판 수동 종료(`effective_to = today`). 이미 오늘이면 200 · 감사 0건."""
-    masked_reason, warnings = check_reason(body.reason, pii_block)
+    masked_reason, warnings = check_reason(body.reason, pii_policy)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():

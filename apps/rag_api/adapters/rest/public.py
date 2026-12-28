@@ -11,7 +11,7 @@ from rag_api.adapters.rest.deps import (
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     inbox_jobs,
-    pii_block,
+    pii_policy,
     request_features,
     require_feedback_user,
     require_trusted_active,
@@ -139,7 +139,7 @@ async def post_feedback(body: FeedbackRequest, request: Request,
                         ctx: Annotated[AuthContext, Depends(require_feedback_user)]) -> FeedbackAccepted:
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "feedback", tid)
-    settings = feedback.FeedbackSettings(pii_block(request), request_policy(request, "answer_record").mode)
+    settings = feedback.FeedbackSettings(pii_policy(request), request_policy(request, "answer_record").mode)
     return await feedback.submit(request.app.state.pool, body, request_reader(request, ctx), tid, settings=settings)
 
 

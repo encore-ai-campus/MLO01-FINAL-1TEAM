@@ -5,7 +5,7 @@
 겸직으로 다른 부서 A급이 새로 열리거나 더 오래 열리는지는 일마다 묻지 않고 틀이 바꾸기 앞뒤를 견준다: 어느 일을 어떤 차례로 이어도 그 문을 지난다.
 바뀐 것은 그 사람의 다음 요청부터 듣고, 로그인을 끊는 것은 계정이 꺼질 때 로그인 모듈의 트리거가 한다.
 """
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -24,6 +24,7 @@ from rag_shared.account_state import staying
 from rag_shared.audit import last_account_events
 from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, DEACTIVATE, GRANT_DEPT, NOBODY, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, SOLE_HOLDERS, AccountAction, Reach, reach
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.roles import RolesPolicy
 
 VIA: dict[AccountAction, str] = {CHANGE_ROLE: "account_role", SET_END_DATE: "account_end_date", REACTIVATE: "account_reactivate", GRANT_DEPT: "account_dept_grant",
@@ -41,7 +42,7 @@ class Caller:
     ctx: AuthContext
     trace_id: str
     ip: str | None
-    pii_block: Collection[str]
+    pii_policy: InputPiiPolicy
 
 
 @dataclass(frozen=True)
@@ -188,7 +189,7 @@ async def _in_order(asked: Asked, judge: Judge, reason: str | None) -> AccountIt
 
 async def change(asked: Asked, written: str | None, wanted: Mapping[str, Any], judge: Judge) -> AccountItem:
     """`judge` 는 바꿀 것을 정함(이미 그 값이면 None). `written` 은 사람이 적은 글, `wanted` 는 막혔을 때 감사에 적을 요청한 값."""
-    reason, _ = check_reason(written, asked.caller.pii_block)
+    reason, _ = check_reason(written, asked.caller.pii_policy)
     try:
         return await _in_order(asked, judge, reason)
     except Refused as stopped:

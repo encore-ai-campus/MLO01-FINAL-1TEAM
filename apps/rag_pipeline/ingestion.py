@@ -206,11 +206,11 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     if errors:
         raise invalid(errors)
     meta = source.meta
-    block = request_policy(request, "input_pii_policy").block_types  # 요청에 고정한 PIPE 스냅샷의 값
-    pii_block, pii_warn = header_pii(meta, block)
-    reason, reason_block, reason_warn = pii(str(form.get("reason") or ""), block)  # 감사에 넣기 전에 거름(16차 2절 #7)
+    policy = request_policy(request, "input_pii_policy")  # 요청에 고정한 PIPE 스냅샷의 값
+    pii_block, pii_warn = header_pii(meta, policy)
+    reason, reason_block, reason_warn = pii(str(form.get("reason") or ""), policy.block_types)  # 감사에 넣기 전에 거름(16차 2절 #7)
     if pii_block or reason_block:
-        where, kinds = ("머리말 글 값", HEADER_BLOCKS.union(block)) if pii_block else ("업로드 사유", block)
+        where, kinds = ("머리말 글 값", HEADER_BLOCKS.union(policy.block_types)) if pii_block else ("업로드 사유", policy.block_types)
         raise ApiError(400, "VALIDATION_FAILED", f"{where}에 {pii_phrase(kinds)}가 있습니다.",
                        {"issues": [*pii_block, *(f"DATA:PII_IN_REASON:{k}" for k in reason_block)]})
     # 예약(되살리기용 reservation_warnings)과 Job 이 같은 값을 갖도록 예약 전에 정규화

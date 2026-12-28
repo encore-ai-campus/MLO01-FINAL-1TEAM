@@ -1,7 +1,7 @@
 """REST와 MCP에서 같은 승인 사용자 QA 실행 경로를 사용합니다."""
 from fastapi import Request
 
-from rag_api.adapters.rest.deps import pii_block
+from rag_api.adapters.rest.deps import pii_policy
 from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.qa import service, trail_store
@@ -21,7 +21,7 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
     await enforce(request, ctx, "qa", trace_id)
     snapshot = pin_settings_snapshot(request)
     settings = service.QASettings(
-        departments=request_departments(request), qa_departments=request_qa_departments(request), pii_block=pii_block(request),
+        departments=request_departments(request), qa_departments=request_qa_departments(request), pii_policy=pii_policy(request),
         max_question_chars=request_policy(request, "request_limits").qa_question_max_chars,
         history=request_policy(request, "qa_history"), review_cycle=request_policy(request, "document_review_cycle"),
         evidence=request_policy(request, "answer_evidence"), texts=request_policy(request, "answer_texts"),

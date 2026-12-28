@@ -23,6 +23,7 @@ from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, read_level
 from rag_shared.policy.protection import Gate, withheld
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import body_of, header_or_empty
 
@@ -62,7 +63,7 @@ class Caller:
     ip: str | None
     depts: Literal["all"] | tuple[str, ...]
     policy: FeedbackPolicy
-    pii_block: tuple[str, ...]
+    pii_policy: InputPiiPolicy
     hide_levels: tuple[str, ...]
     split: Callable[[Mapping], dict[str, Chunk]]  # 판(`BODIES_SQL` 행) → 지금 규칙으로 쪼갠 조각
 

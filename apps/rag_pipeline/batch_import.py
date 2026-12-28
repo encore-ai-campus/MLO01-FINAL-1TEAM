@@ -42,6 +42,7 @@ from rag_shared.errors import ApiError
 from rag_shared.packs import parse_active_packs_setting
 from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.auto_classify import DEFAULT_AUTO_CLASSIFY, AutoClassifyPolicy
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.processing import read_source
 from rag_shared.source_check import security_level, validate_source
@@ -81,7 +82,7 @@ class Rules:
     policy: AutoClassifyPolicy
     formats: UploadFormatsPolicy
     max_bytes: int
-    block_types: Sequence[str]
+    pii: InputPiiPolicy
     pack: str
     company: Company
     departments: Mapping[str, bool]
@@ -113,7 +114,7 @@ async def load_rules(conn) -> Rules:
     if policy.hold_dept not in company.active:
         raise RuntimeError("보류한 문서를 둘 부서(설정 auto_classify.hold_dept)가 없거나 폐지됐습니다")
     return Rules(policy, await read_policy(conn, "upload_formats"), (await read_policy(conn, "request_limits")).upload_max_bytes,
-                 (await read_policy(conn, "input_pii_policy")).block_types, pack, company, active)
+                 await read_policy(conn, "input_pii_policy"), pack, company, active)
 
 
 def receipt_number(share: str, path: str, nth: int) -> uuid.UUID:
@@ -237,7 +238,7 @@ class Importer:
         """업로드와 같은 머리말 검사."""
         meta = read_source(text).meta
         errors, found = validate_source(meta, departments=self.rules.departments, had=header.fallback.get("allowed_depts", ()))
-        blocked, warned = header_pii(meta, self.rules.block_types)
+        blocked, warned = header_pii(meta, self.rules.pii)
         if errors or blocked:
             raise CannotImport(" ".join((*errors, *blocked)))
         return meta, normalize_warning_codes([*found, *warned, *header.warnings])

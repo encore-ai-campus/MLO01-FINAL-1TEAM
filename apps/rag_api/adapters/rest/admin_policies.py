@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Request, Response
 
-from rag_api.adapters.rest.deps import _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_block, require_trusted_active
+from rag_api.adapters.rest.deps import _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_policy, require_trusted_active
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.policies import PolicyListResponse, PolicyUpdateRequest, PolicyUpdateResponse
@@ -61,6 +61,6 @@ async def get_policies(request: Request, response: Response, who: Annotated[Read
 async def put_policy(request: Request, response: Response, key: PolicyKeyPath, body: PolicyUpdateRequest,
                      who: Annotated[Reader, Depends(_policy_editor)]) -> PolicyUpdateResponse:
     result = await policies.update_policy(request.app, key, body, who.ctx, trace_id(request), ip=client_ip(request),
-                                         pii_block=pii_block(request))
+                                         pii_policy=pii_policy(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result

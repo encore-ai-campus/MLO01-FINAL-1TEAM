@@ -1,6 +1,6 @@
 """관계와 충돌 쌍을 고치는 화면이 같이 쓰는 것: 부른 사람, 문서 잠그기, 아직 없는 DB 권한."""
 import logging
-from collections.abc import Collection, Iterable
+from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -17,6 +17,7 @@ from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, view_sql
 from rag_shared.policy.protection import denial_reason
 from rag_shared.policy.protection_sql import derivable_sql
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.sql import Sql, render
 
 log = logging.getLogger(__name__)
@@ -38,7 +39,7 @@ class Keeper:
     who: Reader
     trace_id: str
     ip: str | None
-    pii_block: Collection[str]
+    pii_policy: InputPiiPolicy
     policy: Policy  # 충돌 쌍의 기본 우선순위와 글
     depts: Depts = "all"
 
@@ -52,7 +53,7 @@ class Keeper:
     def checked(self, text: str | None, field: str | None = None) -> tuple[str | None, list[str]]:
         """사람이 적은 글의 개인정보 두 단계. `field` 는 사유가 아닌 칸의 이름(`error.field`)."""
         try:
-            return check_reason(text, self.pii_block)
+            return check_reason(text, self.pii_policy)
         except ApiError as e:
             e.extra |= {"field": field} if field else {}
             raise

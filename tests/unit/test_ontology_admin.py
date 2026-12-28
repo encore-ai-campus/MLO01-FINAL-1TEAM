@@ -165,12 +165,12 @@ def test_term_conflict_is_409_with_term_and_other_concept():
 
 
 def test_description_pii_is_400_with_field_or_masked_with_warning():
-    assert field_of(lambda: ontology_admin._pii("description", "카드 4111-1111-1111-1111 로 결제", PII_BLOCK)) == (400, "description")
-    masked, warnings = ontology_admin._pii("reason", "담당 010-1234-5678 확인", PII_BLOCK)
+    assert field_of(lambda: ontology_admin._pii("description", "카드 4111-1111-1111-1111 로 결제", DEFAULTS["input_pii_policy"])) == (400, "description")
+    masked, warnings = ontology_admin._pii("reason", "담당 010-1234-5678 확인", DEFAULTS["input_pii_policy"])
     assert "010-1234-5678" not in masked and warnings == ["WARN:PII_IN_REASON"]
-    assert ontology_admin._pii("reason", None, PII_BLOCK) == (None, [])
+    assert ontology_admin._pii("reason", None, DEFAULTS["input_pii_policy"]) == (None, [])
     # 설정이 연락처를 막으면(input_pii_policy.block_types) 사전 설명 · 회수 사유도 400
-    assert field_of(lambda: ontology_admin._pii("reason", "담당 010-1234-5678 확인", [*PII_BLOCK, "phone_number"])) == (400, "reason")
+    assert field_of(lambda: ontology_admin._pii("reason", "담당 010-1234-5678 확인", DEFAULTS["input_pii_policy"].model_copy(update={"block_types": (*PII_BLOCK, "phone_number")}))) == (400, "reason")
 
 
 @pytest.mark.parametrize("rules, role, status", [
