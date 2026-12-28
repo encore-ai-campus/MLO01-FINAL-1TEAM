@@ -38,12 +38,12 @@ class ConvertTurn:
         self.held = False
 
 
-async def convert_original(worker, conn, job, original: Original) -> tuple[str, tuple[str, ...] | None]:
-    """(글, 변환 경고). 올린 Markdown 은 그대로이고 경고는 `None`. 상한은 이 작업을 처리할 때의 설정이고, 바꾸는 동안 트랜잭션을 열지 않음."""
+async def convert_original(worker, conn, job, original: Original) -> tuple[str, tuple[str, ...]]:
+    """(글, 변환 경고). 올린 Markdown 은 그대로이고 경고가 없음. 상한은 이 작업을 처리할 때의 설정이고, 바꾸는 동안 트랜잭션을 열지 않음."""
     if original.source_format != job.source_format:  # 접수 기록과 다른 모양의 원본
         raise JobError("DATA:INVALID_VALUE:file")
     if original.source_format == MARKDOWN:
-        return original.text, None
+        return original.text, ()
     policy = await job_policy(conn, "upload_formats", worker.last_policy, job.trace_id)
     done = await _converted(original, Limits(policy.max_pages, policy.timeout_seconds, memory_bytes=worker.convert_memory_bytes), job.trace_id)
     if job.convert_turn is not None:
@@ -64,17 +64,16 @@ async def _converted(original: Original, limits: Limits, trace_id: str | None) -
         raise JobError("TEMP:CONVERT_START") from None
 
 
-def with_pii_left(converted: tuple[str, ...] | None, masked: str) -> tuple[str, ...]:
-    """판에 남길 경고: 변환 경고와, 가린 본문에 남은 번호의 경고. 바꾸지 않은 글이면 없음."""
-    if converted is None:
-        return ()
+def with_pii_left(converted: tuple[str, ...], title: str, masked: str) -> tuple[str, ...]:
+    """판에 남길 경고: 변환 경고와, 제목과 가린 본문에 남은 번호의 경고. 바꾼 글을 받아 Markdown 으로 다시 올릴 수 있으므로 형식을 가리지 않음."""
     left = Notices()
-    note_pii_left(masked, left)
+    for text in (title, masked):
+        note_pii_left(text, left)
     return tuple(sorted((*converted, *left.codes())))
 
 
 async def must_be_read(worker, conn, job) -> bool:
-    """올린 사람이 누구든 사람이 본 뒤에 게시할 판인지: 글로 바꾼 뒤에도 막는 종류(설정 `input_pii_policy.block_types`)의 번호가 남음."""
+    """올린 사람이 누구든 사람이 본 뒤에 게시할 판인지: 가린 뒤에도 막는 종류(설정 `input_pii_policy.block_types`)의 번호가 남음."""
     left = kinds_left(job.convert_warnings)
     if not left:
         return False

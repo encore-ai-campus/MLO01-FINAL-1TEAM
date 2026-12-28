@@ -122,8 +122,10 @@ fi
 #    the old check as they were. After the row is deleted it applies. The undo then gives a row of the new shape the review list the
 #    older release needs, every accepted format but md, under the old check, and leaves a row that already has one alone.
 review_row='{"allowed": ["md", "pdf", "docx"], "review": ["pdf"], "max_pages": 7, "timeout_seconds": 60}'
+undo() { sed -e '/^BEGIN;$/d' -e '/^COMMIT;$/d' "$rollback_file"; }  # its statements inside the transaction of this test
+test "$(grep -cxE 'BEGIN;|COMMIT;' "$rollback_file")" = 2
 as_before() {  # the state of 20261226_01, reached with the undo
-    cat "$rollback_file"
+    undo
     printf "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('upload_formats', '%s') ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;\n" "$review_row"
 }
 stored="SELECT setting_value::text FROM public.system_setting WHERE setting_key = 'upload_formats';"
@@ -141,9 +143,9 @@ output=$({
     printf "DELETE FROM public.system_setting WHERE setting_key = 'upload_formats';\n"
     cat "$mig_file" "$mig_file"
     printf "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('upload_formats', '%s'::jsonb - 'review');\n" "$review_row"
-    cat "$rollback_file"
+    undo
     printf '%s\n' "$stored"
-    cat "$rollback_file"
+    undo
     printf '%s\nROLLBACK;\n' "$stored"
 } | psql_fixture 2>/dev/null)
 undone='{"review": ["pdf", "docx"], "allowed": ["md", "pdf", "docx"], "max_pages": 7, "timeout_seconds": 60}'

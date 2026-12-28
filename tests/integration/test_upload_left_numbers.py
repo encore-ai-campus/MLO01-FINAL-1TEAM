@@ -1,4 +1,4 @@
-"""바로 게시가 열린 사람의 문서라도, 글로 바꾼 뒤에 막는 종류의 번호가 남은 판은 검수로 감(실권한 PG · 저장소 · 워커)."""
+"""바로 게시가 열린 사람의 문서라도, 가린 뒤에 막는 종류의 번호가 남은 판은 검수로 감(실권한 PG · 저장소 · 워커)."""
 import json
 
 import pytest
@@ -46,6 +46,53 @@ def test_a_number_the_company_blocks_keeps_the_version_for_a_reader(on_site, tex
             assert (await s.call("POST", path, "admin", json={})).status_code == 202
             await s.run()
             assert (await s.version(got["doc_id"]))["version_status"] == "active"
+    on_site(go)
+
+
+TABLE = "## 제1조(담당)\n\n| 성명 | 앞 | 뒤 |\n|---|---|---|\n| 홍길동 | {} | {} |\n"
+
+
+@pytest.mark.parametrize(("name", "data", "title", "status", "warning"), [
+    ("a.md", TABLE.format("900101", "1234567").encode(), "여비 규정", "pending_review", "WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1"),
+    ("a.md", TABLE.format("010", "12345678").encode(), "여비 규정", "active", "WARN:CONVERT_PII_PHONE_NUMBER:1"),
+    ("a.md", MD.format("첫").encode(), f"여비 규정 {RRN}", "pending_review", "WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1"),
+    ("a.pdf", pdf(lines(RULE)), f"여비 규정 {RRN}", "pending_review", "WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1")],
+    ids=["md_table", "md_phone_only", "md_title", "pdf_title"])
+def test_the_format_and_the_place_of_the_number_do_not_matter(on_site, name, data, title, status, warning):  # noqa: F811
+    async def go(s):
+        open_pdf(s)
+        got = await s.accepted(name, data, "fin", title=title, **WHERE)
+        await s.run()
+        v = await s.version(got["doc_id"])
+        assert (v["version_status"], v["convert_warnings"]) == (status, [warning])
+        assert (await s.status(got["job_id"]))["warnings"] == [warning]
+    on_site(go)
+
+
+def test_the_text_taken_back_and_sent_as_markdown_is_still_held(on_site):  # noqa: F811
+    """번호가 남아 검수로 간 PDF 의 바뀐 글을 받아, 번호는 두고 다른 낱말만 고쳐 올림."""
+    async def go(s):
+        open_pdf(s)
+        got = await s.accepted("a.pdf", pdf(lines(RULE, RRN)), "fin", **WHERE)
+        await s.run()
+        first = await s.version(got["doc_id"])
+        path = f"/{got['doc_id']}/versions/{first['version_id']}"
+        text = (await s.call("GET", f"{path}/markdown", "fin")).text
+        assert "900101 1234567" in text and "실비로" in text
+
+        async def again(word):
+            res = await s.upload("고침.md", text.replace("실비로", word).encode(), "fin", mode="new_version", doc_id=got["doc_id"])
+            assert res.status_code == 202, res.text
+            await s.run()
+            return await s.result(res.json()["job_id"])
+        assert (await again("실비대로"))["result_code"] == "DATA:PENDING_REVIEW_EXISTS"  # 먼저 온 판을 밀어내지 않음
+        assert (await s.version(got["doc_id"]))["version_id"] == first["version_id"]
+        assert (await s.call("POST", f"{path}/reject", json={"reason": "번호를 지움"})).status_code == 200
+        await again("실비 기준으로")
+        second = await s.version(got["doc_id"])
+        assert (second["doc_version"], second["source_format"], second["version_status"]) == ("v1.1", "md", "pending_review")
+        assert second["convert_warnings"] == ["WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1"]
+        assert await s.owner.fetchval("SELECT current_version_id FROM document") is None and await s.owner.fetchval("SELECT count(*) FROM chunk") == 0
     on_site(go)
 
 
