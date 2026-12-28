@@ -99,3 +99,15 @@ def test_a_system_administrator_waits_for_someone_else_by_default(on_site, name,
         await s.run()
         assert (await s.version(got["doc_id"]))["version_status"] == "active"
     on_site(go)
+
+
+def test_even_the_company_administrator_waits_when_it_looks_like_pay(on_site):  # noqa: F811
+    """급여는 회사 설정이 아니라 지키는 규칙. Markdown 과 바꾼 문서가 같음."""
+    pay = "홍길동 과장의 연봉은 5,200만 원이다."
+    async def go(s):
+        for name, data in (("a.md", f"## 제1조\n{pay}\n".encode()), ("a.docx", docx(f"제1조(급여) {pay}"))):
+            got = await s.accepted(name, data, "ceo", **WHERE)
+            await s.run()
+            v = await s.version(got["doc_id"])
+            assert v["version_status"] == "pending_review" and "WARN:SALARY_HIDDEN:1" in v["convert_warnings"] and "5,200" not in v["raw_markdown"]
+    on_site(go)
