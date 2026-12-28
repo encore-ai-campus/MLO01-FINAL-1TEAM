@@ -1,6 +1,7 @@
 """캡처로 묻기: 그림의 확인, 글을 다듬고 가리고 코드를 찾는 규칙, 경로가 본문보다 먼저 보는 것."""
 import asyncio
 from datetime import UTC, datetime
+from unittest.mock import patch
 from uuid import UUID
 
 import httpx
@@ -12,7 +13,7 @@ from reading_server import jpeg, png
 from rag_api import main
 from rag_api.capture.image import JPEG, PIXELS_MAX, PNG, SEGMENTS_MAX, NotAnImage, check_image
 from rag_api.capture.words import error_codes, shown_lines
-from rag_shared import metrics
+from rag_shared import metrics, rate_limits
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.text_reading import BUSY, FAILURES, ReadFailed
@@ -141,11 +142,11 @@ class Reader:
         return list(self.lines)
 
 
-def app_for(status="ACTIVE", reader=None, **settings):
+def app_for(status="ACTIVE", reader=None, user=1, **settings):
     async def who():
         if status is None:
             return AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=datetime.now(UTC))
-        return AuthContext(principal_type="user", user_id=UUID(int=1), status=status, dept_code="FIN", extra_depts=[], role="EMPLOYEE",
+        return AuthContext(principal_type="user", user_id=UUID(int=user), status=status, dept_code="FIN", extra_depts=[], role="EMPLOYEE",
                            active_pack="it_service", snapshot_at=datetime.now(UTC))
     app = main.create_app()
     app.dependency_overrides[get_auth_context] = who
@@ -237,6 +238,41 @@ def test_a_slow_sender_does_not_hold_the_slot():
     assert send(app_for(reader=reader), slowly()).status_code == 503
     assert reader.taken == 0 and reader.images == []
     assert ended()["NOT_RECEIVED"] == before.get("NOT_RECEIVED", 0) + 1
+
+
+def test_one_person_reads_one_at_a_time():
+    """둘째는 본문을 읽기 전에, 한도를 세기 전에 거절. 다른 사람은 됨. 끝나면(실패해도) 풀림."""
+    async def run():
+        first, second, other = Reader(), Reader(), Reader()
+        started, go = asyncio.Event(), asyncio.Event()
+
+        async def wait(image, media_type):
+            started.set()
+            await go.wait()
+            raise ReadFailed(BUSY)
+        first.read = wait
+
+        async def unread():
+            raise AssertionError("본문을 읽음")
+            yield b""
+
+        def client(app):
+            return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers={"content-type": "image/png"})
+        async with client(app_for(reader=first)) as one, client(app_for(reader=second)) as same, client(app_for(reader=other, user=2)) as another:
+            reading = asyncio.create_task(one.post(URL, content=png()))
+            await started.wait()
+            with patch.object(rate_limits, "enforce", side_effect=AssertionError("한도를 셈")):
+                refused = await same.post(URL, content=unread())
+            assert (refused.status_code, refused.json()["error"]["code"], refused.headers["retry-after"]) == (429, "RATE_LIMITED", "1")
+            assert (await another.post(URL, content=png())).status_code == 200
+            go.set()
+            assert (await reading).status_code == 503
+            assert (await same.post(URL, content=png())).status_code == 200
+            assert (await same.post(URL, content=b"not a picture")).status_code == 422
+            assert (await same.post(URL, content=png())).status_code == 200
+    before = ended()
+    asyncio.run(run())
+    assert ended()["ALREADY_READING"] == before.get("ALREADY_READING", 0) + 1
 
 
 def test_reading_and_wrong_pictures_are_counted():

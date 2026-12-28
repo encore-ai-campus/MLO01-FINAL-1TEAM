@@ -88,7 +88,7 @@ MODEL_INFO = _per_slot(Gauge, "rag_model_info")  # 지금 쓰는 모델의 판. 
 MODEL_SHADOW = _per_slot(Counter, "rag_model_shadow_total", "agree", ("true", "false"))  # 그림자가 LLM 에 넘길 조각을 똑같이 골랐는지
 MODEL_SKIPPED = _per_slot(Counter, "rag_model_skipped_total", "reason", [f"{role}{reason}" for role in ("", "shadow_") for reason in REASONS])
 TEXT_READING_SECONDS = _plain(Histogram, "rag_text_reading_latency_seconds", buckets=LATENCY)  # 글자 읽기 서버를 부른 시간
-CAPTURES = _labelled(Counter, "rag_capture_total", "outcome", ("read", "NOT_AN_IMAGE", "NOT_RECEIVED", *FAILURES))
+CAPTURES = _labelled(Counter, "rag_capture_total", "outcome", ("read", "ALREADY_READING", "NOT_AN_IMAGE", "NOT_RECEIVED", *FAILURES))
 
 REFLECTED_SECONDS = _plain(Histogram, "rag_ingest_duration_seconds", buckets=REFLECTED)
 MASKED = _labelled(Counter, "rag_ingest_masked_items_total", "kind", LABELS)

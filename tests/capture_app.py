@@ -13,7 +13,7 @@ async def who(request: Request) -> AuthContext:
     status, common = request.headers.get("x-actor"), {"active_pack": pinned_active_pack(request), "snapshot_at": datetime.now(KST)}
     if status is None:
         return AuthContext(principal_type="anonymous", **common)
-    return AuthContext(principal_type="user", user_id=UUID(int=0xCAFE), status=status, dept_code="FIN", extra_depts=[], role="EMPLOYEE", **common)
+    return AuthContext(principal_type="user", user_id=UUID(int=int(request.headers.get("x-person", "1"))), status=status, dept_code="FIN", extra_depts=[], role="EMPLOYEE", **common)
 
 
 app = create_app()
