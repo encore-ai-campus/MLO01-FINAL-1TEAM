@@ -23,6 +23,9 @@ AFTER_TITLE = NOT_NAMES | frozenset("이상 이하 이내 이외 이후 제외 �
 _NAME_AFTER_ROLE = re.compile(rf"(?:성명|성함|이름|근로자|직원|사원|피고용인)[\s*_]*+[:：]?[\s*_]*+({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `근로자 홍길동(이하 “을”)`
 _BARE_NAME = re.compile(r"(?<![가-힣\d])([가-힣]{3})(?<![은이가인한시상성서용형기을를만다고하나지])(?:은|는|이|가|의|을|를|에게|께)?(?![가-힣])")
 _LABELLED_NAME = re.compile(rf"(?:성명|성함|이름)[\s*_]*+[:：][\s*_]*+({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `성명: 홍길동`
+# 이름 뒤에 낱말 하나가 더 옴: 목록에 없는 직함(`김민준 매니저`)이나 `본인`. 문장(`salary`)과 표의 칸이 같이 쓰고, 앞의 것이 이름인지는 `is_before_a_word`
+NAME_AND_WORD = r"([가-힣]{3,4}?)\s++[가-힣A-Za-z]{1,10}"
+_NAME_AND_WORD = re.compile(NAME_AND_WORD)
 
 # --- 표의 칸 ---
 _NAME = re.compile(rf"({_SURNAME}[가-힣○]{{1,2}})(?:씨|님)?")
@@ -41,8 +44,14 @@ _OTHER_WORDS = frozenset("""
  주문서 모바일 국가 홍콩 정산 주류 장물 송신 임의 최대값 라우트 표기 노란색 연산자 원격 권한 유럽 정상 주의 공지 문서 제목 표시 신규 유지 이상 이하 이전 이후 본인 직접 현금 현장 주간 야간 연간 기간 전원 공휴
  우수상 모범상 공로상 인재상 최우수 고정형 이동형 유지형 변동형 이상형 신유형 정수형 금고형 고정식 이동식 표현식 전화기 소화기 전동기 채용시 임용시 전환시 용인시 원주시 나주시
  민원인 송화인 변호인 진정인 유용인 원고인 원주민 이재민 소유주 도우미 현재원 국정원 연수원 방호원 원예원 고시원 원민원 천만원 백만원 유효성 표준성 최신성 신규성 도덕성 민주성 인화성 유동성
+ 정해진 최우선 조건상 주재원 기안서 고도화 방한화 문서고
  이미지 소재지 주소지 차고지 연고지 국유지 홍보지 인근지 정보화 표준화 최소화 문서화 이유서 제안서 지원서 신고서 명세서 기준서 진정서 고지서 지정서 인지세 이동성 기동성 조정자 지시자 주정자
 """.split()) | NOT_NAMES
+# `김지은` 처럼 읽히는 `기준은` · `신고는` 의 앞말. 낱말이 뒤에 더 오는 자리에서만 봄
+_BEFORE_PARTICLE = frozenset("""
+ 안건 권한 위원 표준 연결 변경 지원 신고 표현 기한 기일 오해 조건 전환 이용 정지 조정 한정 안정 지정 추정 선정 제정 공정 원정 방지 금지 인지 표지 인하 지하 추가 인가 허가 원가 정가 시가 국가 하나 이주 전주
+ 공주 원주 임시 한시 제시 지시 공시 최소 주소 장소 연소 구성 조성 인성 최고 공고 원고 정보 홍보 공보 전세 조세 기재 소재 주재 인재 형태 문서 이유 이자 유예 전보 이수 지수 연수 인수 특수 진수 우수 주기 정기 분기
+""".split())
 # 이름에 흔한 글자. 이름표가 없는 자리에서는 두 글자가 모두 여기 들 때만 이름으로 봄
 _GIVEN = "지민재준서다수하정태예성우동현진은규연영채찬혜윤결빈훈시주종승희소나유상경아리루한병보건세원창신용고효광강균슬범순미형두철석인옥길웅덕만율안근숙일선호익학홍환화향춘○"
 _CLEAR = re.compile(rf"{_SURNAME}(?:[{_GIVEN}도해기나이][{_GIVEN}가겸교온완욱이탁택란람림린섭식엽중혁흠기]|[영순미정경숙춘옥명말화]자|[지시]후)")
@@ -65,6 +74,7 @@ class People:
         titles = "|".join((TITLES, *map(_added, added)))
         self.titles = frozenset((*TITLES.split("|"), *("".join(title.split()).lower() for title in added)))  # 표의 이름표와 견주는 꼴
         self._not_names, self._after_title, self._other_words = (words | self.titles for words in (NOT_NAMES, AFTER_TITLE, _OTHER_WORDS))
+        self._stems = _BEFORE_PARTICLE | self._after_title | self._other_words
         self._named_title = re.compile(rf"([가-힣]{{1,4}})\s+(?:{titles})(?![가-힣]*급)")  # 이름 + 공백 + 직함. "과장급"은 아님
         self._titled_name = re.compile(rf"(?:{titles})(?=\s+({_SURNAME}[가-힣]{{1,2}}){_PARTICLE}?(?![가-힣]))")
         self._name_title = re.compile(rf"(?:({_SURNAME}[가-힣○]{{1,2}})[\s/·,]+|({_SURNAME}[가-힣○]{{2}}))(?:{titles})")
@@ -86,8 +96,17 @@ class People:
         return _NOT_A_NAME.search(name) is None
 
     def is_clear_name(self, label: str, text: str) -> bool:
-        """이름표가 없거나 `대상자` 처럼 사람이 아닌 말도 오는 자리에서도 이름으로 볼 만한지. 이름 두 글자가 모두 이름에 흔한 글자."""
+        """이름표가 없거나 `대상자` 처럼 사람이 아닌 말도 오는 자리에서도 이름으로 볼 만한지. 이름 두 글자가 모두 이름에 흔한 글자.
+        그런 이름이면 뒤에 모르는 낱말이 하나 더 있어도 됨(`김민준 매니저`)."""
+        if (m := _NAME_AND_WORD.fullmatch(text)) and self.is_before_a_word(m[1]):
+            return True
         return self.is_name(label, text) and _CLEAR.fullmatch(self._name_in(label, text) or "") is not None
+
+    def is_before_a_word(self, name: str) -> bool:
+        """뒤에 모르는 낱말이 하나 오는 말이 틀림없는 이름인지. `우수한 직원` · `기준이 되는` · `기준은 매월` 처럼 꾸미는 말이나 말 + 조사로 읽히면 아님."""
+        stem = _without_particle(name)
+        is_word = name[-1] in "한이가만고" or stem != name and stem in self._stems
+        return not is_word and self.is_clear_name(name, name)
 
     def is_labelled_with_a_name(self, text: str) -> bool:
         """`성명: 홍길동`."""

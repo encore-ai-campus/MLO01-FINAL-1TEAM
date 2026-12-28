@@ -5,22 +5,23 @@
 import re
 from collections.abc import Iterable
 
-from rag_shared.person_names import People, people
+from rag_shared.person_names import NAME_AND_WORD, People, people
 from rag_shared.salary_left import pay_left
 from rag_shared.salary_table import salary_table_spans
 from rag_shared.salary_words import HONORIFIC, PAY, PAY_WORDS, WON, sentences
 
 SALARY_NOTICES = ("SALARY_HIDDEN", "SALARY_LEFT")
-# `홍길동의 급여` · `홍길동 연봉` · `홍길동(과장)의 2026년 연봉`. 조사가 없는 꼴은 조사나 흔한 뒷말로 끝나면(`인정한 급여` · `채용시 임금`) 이름으로 보지 않음
-_NAMED_PAY = re.compile(rf"(?<![가-힣])([가-힣]{{3,4}}?)(?:\([^)]{{1,10}}\))?(?:의\s*|(?<![은이가인한시상성서용형기])\s+)"
-                        rf"(?:(?:19|20)\d\d년도?\s*|[상하]반기\s*|계약\s*|월\s*|기준\s*)*(?:{PAY_WORDS})")
+# `홍길동의 급여` · `홍길동 연봉` · `홍길동(과장)의 2026년 연봉` · `홍길동 매니저의 연봉`. 조사가 없는 꼴은 조사나 흔한 뒷말로 끝나면(`인정한 급여` · `채용시 임금`) 이름으로 보지 않음.
+# 앞을 보기만 함: 앞말과 이름이 이어지면(`지원자 홍길동 연봉`) 말마다 견줘야 함
+_NAMED_PAY = re.compile(rf"(?<![가-힣])(?=(?:([가-힣]{{3,4}}?)(?:\([^)]{{1,10}}\))?(?:의\s*|(?<![은이가인한시상성서용형기])\s+)|{NAME_AND_WORD}\s+)"
+                        rf"(?:(?:19|20)\d\d년도?\s*|[상하]반기\s*|계약\s*|월\s*|기준\s*)*(?:{PAY_WORDS}))")
 
 
 def _has_person(unit: str, who: People) -> bool:
-    """사람을 가리키는 말: 씨·님·사번, `성명: 이름`, 이름 + 직함, 직함 + 이름, 이름 + 급여. 직함만 있는 급여 기준표(직급별 금액)는 사람이 아님."""
+    """사람을 가리키는 말: 씨·님·사번, `성명: 이름`, 이름 + 직함, 직함 + 이름, 이름 + 급여, 이름 + 낱말 하나 + 급여. 직함만 있는 급여 기준표(직급별 금액)는 사람이 아님."""
     if HONORIFIC.search(unit) is not None or who.names_a_person(unit):
         return True
-    return any(who.is_clear_name(m[1], m[1]) for m in _NAMED_PAY.finditer(unit))
+    return any(who.is_before_a_word(m[2]) if m[2] else who.is_clear_name(m[1], m[1]) for m in _NAMED_PAY.finditer(unit))
 
 
 def salary_notices(title: str, masked: str, hidden: int, titles: tuple[str, ...] = ()) -> tuple[str, ...]:
