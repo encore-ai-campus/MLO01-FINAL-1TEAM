@@ -72,7 +72,8 @@ class RolesPolicy(PolicyModel):
 
     def names_with(self, ability: Ability) -> list[str]:
         """이 일을 하는 역할들의 이름(누구에게 부탁할지 알릴 때). 전사 관리자는 모두 함."""
-        return [role.name for key, role in self.roles.items() if key == COMPANY_ADMIN or ability in role.can]
+        named = [role.name for key, role in self.roles.items() if key != COMPANY_ADMIN and ability in role.can]
+        return [self.roles[COMPANY_ADMIN].name, *named]  # 저장한 값은 DB 가 이름의 길이 차례로 돌려줘, 전사 관리자를 앞에 둠
 
     def name_of(self, key: str) -> str:
         """화면에 보이는 이름. 설정에 없는 역할은 역할 값 그대로."""
