@@ -1,6 +1,6 @@
 """AI 답변 `qa.answer`(qa.md, 약속서 03B, qa 계획 3.1~3.6).
 
-요청 확인 → 질문 판별 → 고정 계획(retrieve 1회 + 완화 재검색 1회) → 근거 부족 판정(R3) → 근거 선택(R1)
+요청 확인 → 질문의 개인정보 가리기 → 질문 판별 → 고정 계획(retrieve 1회 + 완화 재검색 1회) → 근거 부족 판정(R3) → 근거 선택(R1)
 → LLM(슬롯, 구조화 출력, R2 병기 지시. 넘기지 않은 근거를 인용하면 한 번 더) → 인용 검증 → 조립(배지·머리말·안내·충돌 카드)
 LLM 으로 보내기 직전마다, 그리고 내보내기 직전에 이 사람이 근거를 지금도 볼 수 있는지 다시 봄(25차 61줄이 승인한 설계).
 LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그대로 내는 대체 응답(fallback_excerpts)입니다.
@@ -29,6 +29,7 @@ from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_api.shared.access_audit import audit_later, denial_detail
 from rag_api.shared.clauses import clause_label
+from rag_api.shared.question_pii import without_pii
 from rag_shared import metrics
 from rag_shared.current_version import today_kst
 from rag_shared.llm import LLMClient, LLMFailed
@@ -79,6 +80,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     ctx, trail, texts = who.ctx, trail or AnswerTrail(), settings.texts
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     cfg = engine.cfg
+    original = " ".join(req.question.split())  # 가리기 전의 글: 추천 질문인지 견주는 데만
+    req = req.model_copy(update={"question": without_pii(req.question, trace_id)})
     orig_analysis = analyze(req.question, rules, settings.qa_departments.name_parts)
     analysis = orig_analysis
     search_query = req.question
@@ -108,7 +111,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                                     suggested_questions=settings.qa_departments.ojt_questions.get(ctx.dept_code or "", []),
                                     related_laws=laws, status=status, trace_id=trace_id)
 
-    suggested = req.from_ojt or settings.qa_departments.suggests(ctx.dept_code, orig_analysis.text)  # 화면이 알리지 않아도 A급을 뺌(22차 4-1)
+    suggested = req.from_ojt or settings.qa_departments.suggests(ctx.dept_code, original)  # 화면이 알리지 않아도 A급을 뺌(22차 4-1)
     gate = Gate.DERIVE if suggested else Gate.READ
     visible_now = await engine.watch(who, today=today, gate=gate)
     doc_ids: tuple[str, ...] = ()

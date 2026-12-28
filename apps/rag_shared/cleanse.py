@@ -173,7 +173,19 @@ def _merge_edits(edits: list[tuple[int, int, str]]) -> list[tuple[int, int, str]
 
 def protect_pii(text: str, block: Collection[str]) -> tuple[str, list[str], bool]:
     """신고의 NFC 본문과 정제본을 검사하고, 원문에서 해당 구간만 가림. `block` 은 막을 종류(설정 `input_pii_policy.block_types`)."""
-    masked = False
+    text, blocked, hidden = _protect(text, block)
+    return text, blocked, bool(hidden)
+
+
+def hide_pii(text: str) -> tuple[str, list[str]]:
+    """`protect_pii` 와 같되 막지 않고 모든 종류를 가림. (가린 글, 가린 종류)."""
+    text, _, hidden = _protect(text, ())
+    return text, hidden
+
+
+def _protect(text: str, block: Collection[str]) -> tuple[str, list[str], list[str]]:
+    """(가린 글, 막을 종류, 가린 종류). 막을 종류가 있으면 거기서 멈춤."""
+    hidden: set[str] = set()
     while True:
         edits: list[tuple[int, int, str]] = []
         wanted = set(LABELS)
@@ -189,9 +201,9 @@ def protect_pii(text: str, block: Collection[str]) -> tuple[str, list[str], bool
             found.update(kind for kind in LABELS if inner[kind])
         blocked = [kind for kind in LABELS if kind in block and kind in found]
         if blocked or not edits:
-            return text, blocked, masked
+            return text, blocked, [kind for kind in LABELS if kind in hidden]
 
         for start, end, label in reversed(_merge_edits(edits)):
             text = text[:start] + label + text[end:]
         # 치환으로 문맥 거리가 줄어든 경우까지 확인. 매 회차 탐지된 숫자는 제거됨.
-        masked = True
+        hidden |= found

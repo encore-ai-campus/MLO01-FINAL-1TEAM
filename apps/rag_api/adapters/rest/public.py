@@ -31,6 +31,7 @@ from rag_api.feedback import service as feedback
 from rag_api.settings import ojt
 from rag_api.settings.display import request_display
 from rag_api.settings.snapshot import request_departments
+from rag_api.shared.question_pii import without_pii
 from rag_shared import rate_limits
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
@@ -100,6 +101,7 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
                          ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> ArchiveSearchResponse:
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "archive", tid)
+    body = body.model_copy(update={"query": without_pii(body.query, tid)})
     return await request.app.state.archive.search(body, request_reader(request, ctx), tid,
                                                    tuning=request_policy(request, "search_tuning"))
 
