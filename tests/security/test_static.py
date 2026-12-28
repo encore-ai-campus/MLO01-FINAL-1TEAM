@@ -82,6 +82,8 @@ EXEMPT = {
     # 문서의 열람 값 · 소관을 바꿀 때: 등록된 쌍의 상대 문서에서 등급 · 부서만 읽어 우선하는 쪽이 달라지는지 봄. 응답에 내지 않음
     "PRIORITY_PAIRS_SQL": None,
     "REGISTERED_PAIRS_SQL": ("{derivable}", "{other_derivable}"),
+    # 쪼갠 사내 문서가 하나라도 있는지(참 · 거짓)만. 문서 번호 · 본문은 읽지 않음. 응답에 나가는 것은 관리자가 쪼개는 숫자를 바꿔 저장할 때의 `409` 하나
+    "HAS_CHUNKS": None,
 }
 BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "LINEAGE_SQL", "RESTRICTED_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
             "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_SEEN_SQL", "SOURCE_DOC_SQL",

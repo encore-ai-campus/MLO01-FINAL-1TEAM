@@ -27,6 +27,8 @@ STAFF = {"x-actor": "ACTIVE", "content-type": "image/png"}
 MARK = "유출표시-갑을병"
 BIG = png(1000, 1000, os.urandom(3_000_000))
 TESTS = Path(__file__).parents[1]
+# 명령(lsof · openssl)을 찾기 전에 봄: DB 가 없는 실행기에는 그 명령이 없어도 실패가 아님
+on_database = pytest.mark.skipif(not (os.environ.get("RAG_TEST_DATABASE_URL") and os.environ.get("RAG_INIT_SQL")), reason="RAG_TEST_DATABASE_URL·RAG_INIT_SQL 이 없음")
 
 
 class Running:
@@ -83,6 +85,7 @@ def send(server, body=BIG, **more):
     return server.client.post(URL, content=body, headers=STAFF | more)
 
 
+@on_database
 def test_the_picture_and_its_text_stay_out_of_disk_and_logs(tmp_path):
     needs("lsof")
 
@@ -174,6 +177,7 @@ def test_someone_who_stops_sending_leaves_nothing_behind(tmp_path):
     asyncio.run(run())
 
 
+@on_database
 def test_a_broken_reading_server_stops_only_this(tmp_path):
     company, stranger = certificate(tmp_path, "company"), certificate(tmp_path, "stranger")
 
