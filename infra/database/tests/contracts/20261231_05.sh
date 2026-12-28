@@ -122,13 +122,13 @@ undone=$({
     printf 'BEGIN;\nSET LOCAL ROLE rag_db_migrator;\n'
     cat "$undo_file"
     printf "SELECT count(*) FROM pg_proc WHERE proname = 'fn_check_setting_document_conflicts';\nSELECT has_any_column_privilege('rag_app', 'public.knowledge_assertion', 'UPDATE') OR has_any_column_privilege('rag_app', 'public.ontology_relation_type', 'INSERT, UPDATE') OR has_any_column_privilege('rag_app', 'public.department', 'INSERT');\n"
-    printf "CREATE TEMP TABLE undone ON COMMIT DROP AS SELECT proname, prosrc FROM pg_proc WHERE proname IN ('fn_sync_doc_acl_to_semantics', 'v21_guard_audit_action', 'fn_check_setting_feature_permissions', 'fn_check_setting_answer_texts', 'fn_check_setting_ontology_policy');\n"
+    printf "RESET ROLE;\nCREATE TEMP TABLE undone ON COMMIT DROP AS SELECT proname, prosrc FROM pg_proc WHERE proname IN ('fn_sync_doc_acl_to_semantics', 'v21_guard_audit_action', 'fn_check_setting_feature_permissions', 'fn_check_setting_answer_texts', 'fn_check_setting_ontology_policy');\nSET LOCAL ROLE rag_db_migrator;\n"
     body 20261230_02_llm_term_access.sql fn_sync_doc_acl_to_semantics
     body 20261229_01_offboarding_purge.sql v21_guard_audit_action
     body 20261227_07_feature_permissions.sql fn_check_setting_feature_permissions
     body 20261227_08_answer_rules.sql fn_check_setting_answer_texts
     body 20261227_05_account_roles.sql fn_check_setting_ontology_policy
-    printf 'SELECT count(*) FROM undone u JOIN pg_proc p USING (proname) WHERE p.prosrc = u.prosrc;\nROLLBACK;\n'
+    printf 'RESET ROLE;\nSELECT count(*) FROM undone u JOIN pg_proc p USING (proname) WHERE p.prosrc = u.prosrc;\nROLLBACK;\n'
 } | psql_fixture 2>/dev/null)
 test "$undone" = "0
 f
