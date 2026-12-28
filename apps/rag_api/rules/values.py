@@ -171,9 +171,10 @@ def with_words(rules: Rules, words: QuestionWords) -> Rules:
         return rules
     leave, money, case = map(_literal, (words.leave, words.money, words.case))
     left = _literal(f"{head} {word}" for head in ("남은", "잔여") for word in words.leave)
+    approval = _literal(f"{word} {tail}" for word in words.leave for tail in ("신청", "승인", "건"))  # 휴가 신청의 승인은 전자결재(협업안내 v2.4 3.1절 ⑤)
     asked = (WordsThen(left, rules.ends.left), WordsThen(leave, rules.ends.used), WordsThen(money, rules.ends.amount), WordsThen(leave + money, rules.ends.spent))
     sure = rules.case_status.sure
     return replace(rules, personal_values=rules.personal_values + asked,
                    case_status=rules.case_status._replace(sure=sure._replace(words=sure.words + leave + case)),
                    procedure_patterns=rules.procedure_patterns + tuple(re.compile(word.pattern, re.I) for word in _literal(words.procedure)),
-                   groupware_guides=(*rules.groupware_guides, Guide(leave, (), "attendance")))
+                   groupware_guides=(Guide((), approval, "approval"), *rules.groupware_guides, Guide(leave, (), "attendance")))

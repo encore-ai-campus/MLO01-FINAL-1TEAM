@@ -29,7 +29,8 @@ LEAVE = (True, False, "attendance", False)
     ({"leave": ["안식월"]}, "남은 안식월 알려줘", NOTHING, LEAVE),
     ({"leave": ["안식월"]}, "잔여 안식월은 며칠이야?", NOTHING, LEAVE),
     ({"leave": ["안식월"]}, "안식월 사용 내역 보여줘", NOTHING, LEAVE),
-    ({"leave": ["안식월"]}, "안식월 신청 승인됐어?", NOTHING, (False, True, "attendance", False)),
+    ({"leave": ["안식월"]}, "안식월 신청 승인됐어?", NOTHING, (False, True, "approval", False)),  # 기본 낱말의 `휴가 신청 승인됐어?` 와 같음
+    ({"leave": ["안식월"]}, "안식월 처리 상태 알려줘", NOTHING, (False, True, "attendance", False)),
     ({"leave": ["리프레시 데이"]}, "리프레시데이 며칠 썼어?", NOTHING, LEAVE),  # 띄어 쓴 자리는 붙여 써도
     ({"money": ["복지포인트"]}, "복지포인트 얼마야?", NOTHING, PERSONAL),
     ({"money": ["복지포인트"]}, "복지포인트 얼마 썼어?", NOTHING, PERSONAL),
