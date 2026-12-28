@@ -2,6 +2,9 @@
 -- record, and from here on the database refuses that. If a newer one has to stay, store answer_record with mode off first.
 -- The names of the LLM are taken out of the rows. With them a waiting row could not be moved to answer_run when feedback comes, and a
 -- restored dump would not load. The other items of those rows stay.
+-- Order when undoing more than one: this file before answer-record.rollback.sql (20261226_04), which stops while this increment is in place.
+-- With event streaming on, the changed rows of answer_run are sent once more and land in the lake under the day of the undo, so those
+-- answers stay there for answer_record.keep_days counted from that day.
 -- The row 20261231_07 stays in db_release.migration_history. Unless the file is applied again at once, an administrator deletes that row
 -- (and only when it is the last one):
 --   DELETE FROM db_release.migration_history WHERE version = '20261231_07';

@@ -106,7 +106,8 @@ class AnswerTrail:
         return {name: version for name, version in found.items() if version is not None}
 
     def run(self, versions: dict) -> dict:
-        """`versions` 는 앱이 아는 판(코드 · 지시문 · 임베딩 · LLM · 자료 · 정책). 사전 판은 찾을 때 쓴 것이고, LLM 은 답변에 불렀거나 질문을 다시 쓴 때만."""
+        """`versions` 는 앱이 아는 판(코드 · 지시문 · 임베딩 · LLM · 자료 · 정책). 사전 판은 찾을 때 쓴 것이고, LLM 은 답변에 부르려 했거나(막혀서
+        못 불렀으면 `llm_error` 에 까닭) 질문을 다시 쓴 때만."""
         dictionary = self.attempts[-1].found.trace.dict_version if self.attempts else None
         used = self.llm != "none" or self.rewrite == "llm"
         return {

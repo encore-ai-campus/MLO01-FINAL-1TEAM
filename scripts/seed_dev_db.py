@@ -580,11 +580,11 @@ async def main(reset: bool, check_only: bool) -> None:
         await conn.execute(init_sql)
         await insert_all(conn, inp, chunk_vecs, law_vecs, dict_version)
         t4 = time.monotonic()
-        loaded = tokenize._loaded_key  # tsv 를 자른 사전(용어 집합)
+        used = tokenize._state.key  # tsv 를 자른 사전의 용어
         ontology._current = None
         await ontology.reload_if_changed(conn)  # 서버가 DB 에서 올리는 사전이 같은 용어·판이어야 함
         named = tokenize.current_dict_version().rpartition("@")[0]  # 서버는 이름 뒤에 지문을 붙임
-        assert (tokenize._loaded_key, named) == (loaded, dict_version), "서버가 올린 사전이 tsv 를 자른 사전과 다름"
+        assert (tokenize._state.key, named) == (used, dict_version), "서버가 올린 사전이 tsv 를 자른 사전과 다름"
         counts = dict(await conn.fetchrow(COUNT_SQL))
     finally:
         await conn.close()

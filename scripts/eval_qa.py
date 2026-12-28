@@ -589,15 +589,39 @@ def build_ragas_record(key: str, case: dict, response, trail: AnswerTrail, meta:
 
 
 def comparable(config: dict) -> str:
-    """찾는 값과 모델과 1단계 결과만 다르고 나머지(코드 · 자료 · 모델 · 지시문)가 같은 실행인지의 해시."""
+    """찾는 값과 모델과 1단계 결과만 다르고 나머지(코드 · 자료 · 사전 · 모델 · 지시문)가 같은 실행인지의 해시."""
     return _fingerprint({k: v for k, v in config.items() if k not in {*searched(DEFAULTS["search_tuning"]), "stage1_sha", "model_sha256"}})
+
+
+def resume(work: Path, config: dict) -> tuple[str, dict[str, dict]]:
+    """작업 파일을 이어 씀(없으면 만듦): 처음 시작한 때와 끝낸 줄. 설정이 하나라도 다르면 멈춤."""
+    if work.exists():
+        head, *lines = work.read_text(encoding="utf-8").splitlines()
+        if json.loads(head)["config"] != config:
+            raise SystemExit(f"작업 파일 {work} 의 설정(코드·데이터 해시와 사전 버전 포함)이 지금과 다릅니다. 지우고 다시 돌리세요")
+        return json.loads(head)["started_at"], {r["key"]: r for r in map(json.loads, lines)}
+    started = datetime.now(KST).isoformat(timespec="seconds")
+    work.parent.mkdir(parents=True, exist_ok=True)
+    work.write_text(json.dumps({"config": config, "started_at": started}, ensure_ascii=False) + "\n", encoding="utf-8")
+    return started, {}
+
+
+def exported(path: Path | None, config_sha: str, model_sha256: str | None) -> set[str]:
+    """답변 파일에 이미 있는 문항."""
+    if path is None:
+        return set()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()] if path.exists() else []
+    if any((row.get("config_sha"), row.get("model_sha256")) != (config_sha, model_sha256) for row in rows):  # 건너뛰면 그 답을 이 모델의 것으로 채점함
+        raise SystemExit(f"{path} 은 다른 모델이나 설정의 답입니다. 새 경로를 주세요")
+    return {row["key"] for row in rows}
 
 
 def known_answers(base: Path, config_sha: str, dry: bool) -> dict[str, dict | None]:
     """끔의 답변 파일에서 보낸 글의 해시 → 받은 답."""
     rows = [json.loads(line) for line in outside_repo(base).read_text(encoding="utf-8").splitlines()]
     if any(row["config_sha"] != config_sha for row in rows):
-        raise SystemExit(f"{base} 는 찾는 값 말고도 다른 것(코드 · 자료 · 모델 · 지시문)이 달라 그 답을 쓸 수 없습니다")
+        raise SystemExit(f"{base} 는 찾는 값 말고도 다른 것(코드 · 자료 · 사전 · 모델 · 지시문)이 달라 그 답을 쓸 수 없습니다")
     return {call["prompt_sha"]: call["output"] for row in rows for call in row["calls"] if dry or call["output"]}
 
 
@@ -666,31 +690,8 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     config["citation_min_overlap"] = MIN_OVERLAP
     config["view_rules_sha"] = view_rules_sha(company.view, company.roles)
     config["embed_reference_sha256"] = load_reference(cfg.embed_reference_path).digest
-    config_sha = comparable(config)
-    known = known_answers(base, config_sha, dry) if base else {}
-    done = {}
-    if dry:
-        if ragas_export and ragas_export.exists():
-            raise SystemExit(f"{ragas_export} 이 이미 있습니다. 세기만 한 줄은 답변과 섞지 않으니 새 경로를 주세요")
-    elif work.exists():
-        head, *lines = work.read_text(encoding="utf-8").splitlines()
-        if json.loads(head)["config"] != config:
-            raise SystemExit(f"작업 파일 {work} 의 설정(코드·데이터 해시 포함)이 지금과 다릅니다. 지우고 다시 돌리세요")
-        started = json.loads(head)["started_at"]
-        done = {r["key"]: r for r in map(json.loads, lines)}
-    else:
-        started = datetime.now(KST).isoformat(timespec="seconds")
-        work.parent.mkdir(parents=True, exist_ok=True)
-        work.write_text(json.dumps({"config": config, "started_at": started}, ensure_ascii=False) + "\n", encoding="utf-8")
-
-    exported_keys: set[str] = set()
-    if ragas_export is not None:
-        ragas_export.parent.mkdir(parents=True, exist_ok=True)
-        if ragas_export.exists():
-            for row in (json.loads(line) for line in ragas_export.read_text(encoding="utf-8").splitlines() if line.strip()):
-                if (row.get("config_sha"), row.get("model_sha256")) != (config_sha, trial.sha256):  # 건너뛰면 그 답을 이 모델의 것으로 채점함
-                    raise SystemExit(f"{ragas_export} 은 다른 모델이나 설정의 답입니다. 새 경로를 주세요")
-                exported_keys.add(row["key"])
+    if dry and ragas_export and ragas_export.exists():
+        raise SystemExit(f"{ragas_export} 이 이미 있습니다. 세기만 한 줄은 답변과 섞지 않으니 새 경로를 주세요")
 
     cases = [c for c in cases if ids is None or c["id"] in ids]
     if ids and (unknown := sorted(ids - {c["id"] for c in cases})):
@@ -701,6 +702,11 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         cached = CachedEmbedder(embed_cache, cfg.embed_model, OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key)) if embed_cache else None
         pool, engine = await open_engine(cfg, embedder=cached, today=today)
         stack.push_async_callback(pool.close)
+        config["dict_version"] = current_dict_version()  # 엔진을 열 때 올린 사전. 끝날 때까지 바뀌지 않음
+        config_sha = comparable(config)
+        known = known_answers(base, config_sha, dry) if base else {}
+        started, done = (None, {}) if dry else resume(work, config)
+        exported_keys = exported(ragas_export, config_sha, trial.sha256)
         async with pool.acquire() as conn:
             loaded = {p: await departments.load(conn, p) for p in ("it_service", "ecommerce")}
         laws = await eval_model.law_codes(pool)
@@ -798,7 +804,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     questions = [r for r in done.values() if r["kind"] == "main"]  # 문장마다의 판정까지. 답변의 글은 없음
     # 이어 물은 줄은 샌 것만 봄(어느 문항인지). 문항마다의 진단은 작업 파일에
     follow_ups = [{k: r[k] for k in ("key", "id", "previous", "leaks", "law_mixed")} for r in done.values() if r["kind"] == "retry"]
-    out.write_text(json.dumps({"config": {**config, "dict_version": current_dict_version(),
+    out.write_text(json.dumps({"config": {**config,
                                           # eval_ragas 의 answers_sha 와 같으면 이 답변을 채점한 것
                                           "answers_sha": file_sha256(ragas_export) if ragas_export else None,
                                           "started_at": started,

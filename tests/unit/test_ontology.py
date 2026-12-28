@@ -47,6 +47,14 @@ class FakeConn:
         self.in_tx = False
 
 
+def serve_dictionary(monkeypatch, *rows) -> str:
+    """서버의 길(`reload_if_changed`)로 사전을 올리고 그 판을 돌려줌. 판을 받는 쪽의 시험은 손으로 적은 이름 대신 이것을 씀. 시험 뒤 되돌아감."""
+    monkeypatch.setattr(tokenize, "_state", tokenize._state)
+    monkeypatch.setattr(ontology, "_current", None)
+    asyncio.run(ontology.reload_if_changed(FakeConn(list(rows or [row("CON-XX-930", "판잇기용어", [])]))))
+    return current_dict_version()
+
+
 def test_load_compare_swap():
     ontology._current = None
     conn = FakeConn([row("CON-XX-901", "지출결의서", ["지결", "비용정산"]),
