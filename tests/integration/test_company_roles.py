@@ -150,6 +150,7 @@ def _routes(client) -> list[tuple[str, str]]:
 def test_no_address_refuses_the_company_administrator(monkeypatch):
     """주소는 앱의 라우트에서 읽어 새 주소도 저절로 듦. 번호는 다른 부서 A급의 것. 본문이 드는 요청은 빈 본문이라 422 가 권한을 지났다는 뜻."""
     async def run():
+        monkeypatch.setenv("TEXT_READING_ORIGIN", "http://127.0.0.1:9")  # 주소가 비면 캡처로 묻기는 누구에게나 404. 빈 본문이라 부르지는 않음
         async with server_apps(monkeypatch) as (owner, client, intake):
             version = await _pending(owner, "V-LGL-A")
             await owner.execute("UPDATE document_version SET source_format = 'docx' WHERE version_id = $1", version)  # 글로 바꾼 판 받기

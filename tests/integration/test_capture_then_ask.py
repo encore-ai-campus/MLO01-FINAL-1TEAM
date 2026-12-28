@@ -40,7 +40,8 @@ def test_the_code_from_a_capture_leads_an_answer_to_the_rule(app_account, monkey
             assert found["documents"][0]["doc_id"] == "IT-FIN-941"
         finally:
             await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = 'IT-FIN-941'")
-            await conn.execute("DELETE FROM chunk WHERE doc_id = 'IT-FIN-941'")
+            for table in ("chunk", "document_version", "document"):  # 다른 시험도 쓰는 DB
+                await conn.execute(f"DELETE FROM {table} WHERE doc_id = 'IT-FIN-941'")
     with reading_server() as reader:
         monkeypatch.setenv("TEXT_READING_ORIGIN", reader.url)
         app_account(run)
