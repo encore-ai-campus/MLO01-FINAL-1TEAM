@@ -701,6 +701,49 @@ def test_s3_original_has_version_uses_pinned_head_object_and_maps_404_and_errors
         stub.assert_no_pending_responses()
 
 
+@pytest.mark.parametrize("head", [{}, {"VersionId": "ver-other"}, {"VersionId": "null"}], ids=["missing", "other", "null"])
+def test_s3_original_has_version_unconfirmed_answer_is_transient_not_absent(head):
+    """200 인데 물은 판이라고 답하지 않으면 있는지 모르는 것이다. '없음'(False)으로 돌려주지 않는다."""
+    client = _stub_client()
+    store = OriginalStore(S3Storage(client, "raw"))
+    with Stubber(client) as stub:
+        stub.add_response("head_object", head, {"Bucket": "raw", "Key": "IT-FIN-010.md", "VersionId": "ver-1"})
+        with pytest.raises(StorageTransientError):
+            store.has_version("IT-FIN-010", "ver-1")
+
+
+@pytest.mark.parametrize("head", [{}, {"VersionId": "ver-other"}], ids=["missing", "other"])
+def test_worker_retries_new_version_when_head_does_not_confirm_the_finished_one(head):
+    """끝난 v1 이 목록에 없고 HEAD 가 확인해 주지 않으면 새 v2 를 건너뛰지 않고 재시도하고, 목록이 돌아오면 지나간다."""
+    import asyncio
+
+    from rag_pipeline.worker import Claimed, JobError, Worker
+
+    store, _, hide, _ = _make_original("s3")
+    client, doc_id, body2 = store.storage.client, "IT-FIN-LAG", b"# v2\n"
+    v1 = store.put_version(doc_id, UploadReservation("in-1", "actor-1"), b"# v1\n", _sha(b"# v1\n"))
+    v2 = store.put_version(doc_id, UploadReservation("in-2", "actor-1"), body2, _sha(body2))
+
+    class FakeConn:
+        async def fetch(self, sql, *args):
+            return [{"object_version_id": v1.version_id, "purged": False, "accepted_at": None}]
+
+    job = Claimed(uuid.uuid4(), doc_id, 0, "trace", uuid.uuid4(), v2.uri, v2.version_id, _sha(body2), uuid.uuid4())
+    worker = Worker(pool=None, original_store=store, embedder=None, tok=None)
+
+    hide(doc_id, v1.version_id)
+    client.head_object = lambda **_: head
+    with pytest.raises(JobError) as lagged:
+        asyncio.run(worker._read(FakeConn(), job))
+    assert lagged.value.code == "TEMP:STORE_READ"
+
+    for entry in client.objects[("raw", original_key(doc_id))]:
+        entry["listed"] = True
+    _, order = asyncio.run(worker._read(FakeConn(), job))
+    assert order == [v2.version_id, v1.version_id]
+    assert asyncio.run(worker._superseded(FakeConn(), job, order)) is False
+
+
 @pytest.mark.parametrize("code, status, retries, exc_type, definitive", [
     ("AccessDenied", 403, 0, StorageAccessError, True),
     ("InvalidArgument", 400, 0, StorageRequestError, True),
