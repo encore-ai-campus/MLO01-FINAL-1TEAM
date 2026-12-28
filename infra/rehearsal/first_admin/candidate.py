@@ -53,6 +53,10 @@ async def check_lab(conn):
     rows = await conn.fetch("""
         SELECT version, filename, checksum, result FROM db_release.migration_history ORDER BY version
     """)
+    require_ledger(rows)
+
+
+def require_ledger(rows):
     if tuple(tuple(row) for row in rows) != tuple((*record, "success") for record in LOCAL_LEDGER):
         raise Refused("Expected the LOCAL rehearsal ledger")
 

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import asyncpg
 
-from candidate import Refused, check_lab
+from candidate import Refused, check_lab, require_ledger
 from exercise import denied, fixture_options
 from exercise_lifecycle import SyntheticAuthority
 from lifecycle import Decision, Supply
@@ -53,7 +53,21 @@ async def exercise(db, service):
     authority = ReviewedAuthority()
     async with db.acquire() as conn:
         await check_lab(conn)
-        for change in ("version='20261210_99'", "checksum=repeat('0',64)", "result='failed'"):
+        # The official schema prevents storing a non-success result. Independently
+        # check that the reader rejects it even if the supplied snapshot is bad.
+        rows = await conn.fetch("""
+            SELECT version, filename, checksum, result FROM db_release.migration_history ORDER BY version
+        """)
+        require_ledger(rows)
+        for column, value in enumerate(("20261210_99", "unexpected.sql", "0" * 64, "failed")):
+            snapshot = [list(row) for row in rows]
+            next(row for row in snapshot if row[0] == "20261210_01")[column] = value
+            try:
+                require_ledger(snapshot)
+            except Refused:
+                continue
+            raise AssertionError("Accepted an invalid ledger snapshot")
+        for change in ("version='20261210_99'", "checksum=repeat('0',64)"):
             tx = conn.transaction()
             await tx.start()
             try:
