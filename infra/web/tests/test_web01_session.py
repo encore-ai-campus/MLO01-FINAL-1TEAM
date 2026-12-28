@@ -44,6 +44,8 @@ class Web01Session(TestCase):
             if self.auth_failure is not None:
                 return self.auth_failure
             return httpx.Response(200, json=self.account) if valid else httpx.Response(401, json=DENIED)
+        if req.url.path == "/api/v1/documents/OPS-001":
+            return self.document_failure
         self.assertEqual(req.url.path, CONTEXT)
         if self.context_failure is not None:
             return self.context_failure
@@ -72,6 +74,24 @@ class Web01Session(TestCase):
         self.assertEqual(self.client.get("/ui/static/login/login.js").status_code, 200)
         self.assertEqual(self.client.get("/healthz").status_code, 200)
         self.assertEqual(self.calls, [ME] * 6)
+
+    def test_protected_document_denial_never_falls_back_to_the_guest_portal(self):
+        for status, code, label in ((403, "FORBIDDEN", "열람 권한을 확인해 주세요"),
+                                    (409, "REVIEW_VERSION_CHANGED", "검수 목록 다시 확인")):
+            self.document_failure = httpx.Response(status, json={
+                "error": {"code": code, "message": "검증용 오류", "trace_id": "fixture"}
+            })
+            path = "/ui/documents/OPS-001"
+            full = self.client.get(path, headers=SESSION)
+            self.closed(full, status)
+            self.assertIn(label, full.text)
+            self.assertIn("검증용 오류", full.text)
+            for marker in ("가입 신청", "공개 문서 포털", "live-shell", "<form"):
+                self.assertNotIn(marker, full.text)
+            partial = self.client.get(path, headers={**SESSION, "HX-Request": "true"})
+            self.assertEqual(partial.status_code, status)
+            self.assertEqual(partial.headers["X-Upmutok-Fragment"], "true")
+            self.assertNotIn("request-title", partial.text)
 
     def test_protected_aliases_and_requests(self):
         for path in (HOME, "/ui", "/ui/", "/ui/guest", "/ui/portal", "/erp", "/ui/admin/settings",
