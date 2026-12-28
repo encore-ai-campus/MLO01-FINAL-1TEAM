@@ -104,11 +104,14 @@ def _listed(item: dict) -> StoredVersion:
     return StoredVersion(item["Key"], item["VersionId"], size, item.get("LastModified"))
 
 
-def _stored(key: str, answer: dict) -> StoredVersion:
-    """HEAD · GET 의 답."""
+def _stored(key: str, answer: dict, asked: str | None) -> StoredVersion:
+    """HEAD · GET 의 답. 판을 적어 물었는데(`asked`) 그 판이라고 답하지 않으면 있는지도 어느 판인지도 모르는 것."""
+    version_id = answer.get("VersionId") or NO_VERSION
+    if asked and version_id != asked:
+        raise StorageTransientError("The store did not confirm the requested version", cause_name="VersionUnconfirmed")
     notes = dict(answer.get("Metadata", {}))
     make = partial(_Kept, place=answer["Place"]) if "Place" in answer else StoredVersion
-    return make(key, answer.get("VersionId") or NO_VERSION, answer.get("ContentLength", 0), answer.get("LastModified"),
+    return make(key, version_id, answer.get("ContentLength", 0), answer.get("LastModified"),
                 tag=notes.pop(TAG, None), notes=notes, sha256=_checksum_hex(answer.get("ChecksumSHA256")),
                 locked_until=answer.get("ObjectLockRetainUntilDate") if answer.get("ObjectLockMode") == LOCK else None,
                 media_type=answer.get("ContentType"))
@@ -222,11 +225,11 @@ class S3Storage(Storage):
     def open(self, key: str, version_id: str | None = None) -> Iterator[OpenedVersion]:
         answer = self._answer("get_object", key, version_id, ChecksumMode="ENABLED")
         with _s3_errors(), answer["Body"] as body:
-            yield OpenedVersion(_stored(key, answer), body.read)
+            yield OpenedVersion(_stored(key, answer, version_id), body.read)
 
     def find(self, key: str, version_id: str | None = None) -> StoredVersion | None:
         try:
-            return _stored(key, self._answer("head_object", key, version_id))
+            return _stored(key, self._answer("head_object", key, version_id), version_id)
         except StorageNotFoundError:
             return None
 

@@ -6,6 +6,7 @@ import hashlib
 import json
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import asyncpg
 import httpx
@@ -24,6 +25,8 @@ from rag_pipeline.ingestion import Job, PgIntake, Reservation, pg_lookup
 from rag_pipeline.main import create_app
 from rag_pipeline.settings_snapshot import load_pipe_snapshot
 from rag_pipeline.storage import (
+    OriginalStore,
+    S3Storage,
     StorageAccessError,
     StorageNotFoundError,
     StorageRequestError,
@@ -607,6 +610,31 @@ def test_a_done_version_missing_from_the_listing_counts_as_newer(with_pool, tok)
     pending, res = with_pool(go)
     assert (pending["job_status"], pending["attempt_count"]) == ("pending", 1)
     assert (res["outcome"], res["result_code"]) == ("skipped", "SKIP:SUPERSEDED")
+
+
+def test_new_version_waits_when_head_does_not_confirm_the_done_version_then_publishes(with_pool, tok):
+    """끝난 옛 판이 목록에 없고 S3 HEAD 가 판 ID 없이 200 을 주면 새 판은 재시도로 남고, 목록이 돌아오면 현행이 된다."""
+    async def go(pool):
+        store = MemoryOriginalStore()
+        old = await upload(pool, store, doc("IT-FIN-856", title="옛 판"), "IT-FIN-856")
+        w = make(pool, store, tok)
+        assert await run_all(pool, w) == 1
+        new = await upload(pool, store, doc("IT-FIN-856", title="새 판"), "IT-FIN-856")
+        store.hide_from_listing("IT-FIN-856", old.object_version)
+        # 확인 판정은 실제 S3 어댑터의 것을 쓴다.
+        store.has_version = OriginalStore(S3Storage(SimpleNamespace(head_object=lambda **_: {}), "raw")).has_version
+        async with pool.acquire() as conn:
+            await w.run_once(conn)
+        pending = await pool.fetchrow("SELECT job_status, attempt_count FROM pipeline_job WHERE job_id = $1", uuid.UUID(new.job_id))
+        store._held("IT-FIN-856", old.object_version).listed = True
+        await pool.execute("UPDATE pipeline_job SET next_run_at = now() - interval '1 second' WHERE job_id = $1", uuid.UUID(new.job_id))
+        await run_all(pool, w)
+        current = await pool.fetchval("SELECT v.raw_markdown FROM document d JOIN document_version v ON v.version_id = d.current_version_id"
+                                    " WHERE d.doc_id = 'IT-FIN-856'")
+        return pending and dict(pending), await result(pool, new), current
+    pending, res, current = with_pool(go)
+    assert pending == {"job_status": "pending", "attempt_count": 1}
+    assert res["outcome"] == "done" and "새 판" in current
 
 
 def test_listing_lag_store_reads_run_outside_the_jobs_transaction(with_pool, tok):
