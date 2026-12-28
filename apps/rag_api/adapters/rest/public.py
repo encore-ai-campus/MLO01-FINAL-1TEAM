@@ -11,7 +11,7 @@ from rag_api.adapters.rest.deps import (
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     inbox_jobs,
-    pii_block,
+    pii_policy,
     request_features,
     require_feedback_user,
     require_trusted_active,
@@ -19,6 +19,7 @@ from rag_api.adapters.rest.deps import (
 )
 from rag_api.adapters.search import run_search
 from rag_api.auth.context import AuthContext
+from rag_api.capture.routes import capture_open
 from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.documents import AclDenied, DocumentComparison, DocumentResponse
 from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest, FeedbackValidationError
@@ -31,6 +32,7 @@ from rag_api.feedback import service as feedback
 from rag_api.settings import ojt
 from rag_api.settings.display import request_display
 from rag_api.settings.snapshot import request_departments
+from rag_api.shared.question_pii import without_pii
 from rag_shared import rate_limits
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
@@ -56,7 +58,7 @@ UI_LIMITS = frozenset((
 
 @router.get("/ui/context", include_in_schema=False)
 async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str, Any]:
-    """WEB 화면의 부서 선택 메뉴 · 내 역할의 이름 · 워크플로우 권한 요약 · 입력칸 한도 · 올릴 수 있는 형식을 제공한다."""
+    """WEB 화면의 부서 선택 메뉴 · 내 역할의 이름 · 워크플로우 권한 요약 · 입력칸 한도 · 올릴 수 있는 형식 · 캡처로 물을 수 있는지를 제공한다."""
     response.headers["Cache-Control"] = "private, no-store"
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
     who = request_reader(request, ctx)
@@ -79,6 +81,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
             "can_change_roles": active and changes_any(ctx, roles, request_policy(request, "account_permissions"))},  # 역할 바꾸기 메뉴
         "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
         "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed"}),
+        "capture": {"available": active and capture_open(request), "max_bytes": request_policy(request, "capture").max_bytes},
     }
 
 
@@ -100,6 +103,7 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
                          ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> ArchiveSearchResponse:
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "archive", tid)
+    body = body.model_copy(update={"query": without_pii(body.query, pii_policy(request), tid)})
     return await request.app.state.archive.search(body, request_reader(request, ctx), tid,
                                                    tuning=request_policy(request, "search_tuning"))
 
@@ -139,7 +143,7 @@ async def post_feedback(body: FeedbackRequest, request: Request,
                         ctx: Annotated[AuthContext, Depends(require_feedback_user)]) -> FeedbackAccepted:
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "feedback", tid)
-    settings = feedback.FeedbackSettings(pii_block(request), request_policy(request, "answer_record").mode)
+    settings = feedback.FeedbackSettings(pii_policy(request), request_policy(request, "answer_record").mode)
     return await feedback.submit(request.app.state.pool, body, request_reader(request, ctx), tid, settings=settings)
 
 

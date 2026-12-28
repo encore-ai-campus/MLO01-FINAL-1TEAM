@@ -1,10 +1,11 @@
 """글과 표의 칸에서 사람을 이름으로 가리키는 자리를 찾음. 이름인지의 판정은 이 파일 한 곳이고 급여 가리기와 용어 후보가 같이 씀."""
 import re
+import unicodedata
+from functools import lru_cache
 
 from rag_shared.salary_words import NAMED_HONORIFIC
 
 TITLES = "사원|주임|대리|과장|차장|부장|팀장|실장|본부장|이사|상무|전무|사장|대표|선임|책임|수석"
-_NAMED_TITLE = re.compile(rf"([가-힣]{{1,4}})\s+(?:{TITLES})(?![가-힣]*급)")  # 이름 + 공백 + 직함. "과장급"은 아님
 # ponytail: 직함 앞이 이름인지는 말 목록으로만 거름. 기준표가 이 목록 밖의 말을 쓰면 잘못 가림 → 사례가 나오면 목록에 더함
 NOT_NAMES = frozenset([
     *"모든 각 해당 전체 일반 신입 정규 소속 담당 기존 경력 직급 동일 상위 하위".split(),
@@ -14,7 +15,7 @@ SURNAMES = ("김이박최정강조윤장임한오서신권황안송류전홍고�
              "연위표명기반왕금옥육인맹제모나라탁국어은편용")
 LONG_SURNAMES = "남궁|황보|제갈|선우|독고|사공|서문"
 _SURNAME = rf"(?:{LONG_SURNAMES}|[{SURNAMES}])"
-_TITLED_NAME = re.compile(rf"(?:{TITLES})(?=\s+({_SURNAME}[가-힣]{{1,2}})(?:[의은는이가을를께도와과]|에게|께서)?(?![가-힣]))")
+_PARTICLE = "(?:[의은는이가을를께도와과]|에게|께서)"
 # 성씨 글자로 시작하지만 직함 뒤에 흔한 말. `NOT_NAMES` 에 더하지 않음: 이름 + 직함 판정까지 느슨해짐
 # shortcut: 이 밖의 말("과장 기본 연봉")은 이름으로 보아 기준표 문장도 가림(연봉이 남는 쪽보다 더 가리는 쪽), 탐지 모델로 바꿀 때 함께 풂
 _PHRASE = re.compile(rf"[^{SURNAMES}].*[의해한는된할]")  # 직함 앞의 꾸미는 말: `회사의 사원` · `부여해 팀장`
@@ -22,11 +23,12 @@ AFTER_TITLE = NOT_NAMES | frozenset("이상 이하 이내 이외 이후 제외 �
 _NAME_AFTER_ROLE = re.compile(rf"(?:성명|성함|이름|근로자|직원|사원|피고용인)[\s*_]*+[:：]?[\s*_]*+({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `근로자 홍길동(이하 “을”)`
 _BARE_NAME = re.compile(r"(?<![가-힣\d])([가-힣]{3})(?<![은이가인한시상성서용형기을를만다고하나지])(?:은|는|이|가|의|을|를|에게|께)?(?![가-힣])")
 _LABELLED_NAME = re.compile(rf"(?:성명|성함|이름)[\s*_]*+[:：][\s*_]*+({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `성명: 홍길동`
+# 이름 뒤에 낱말 하나가 더 옴: 목록에 없는 직함(`김민준 매니저`)이나 `본인`. 문장(`salary`)과 표의 칸이 같이 쓰고, 앞의 것이 이름인지는 `is_before_a_word`
+NAME_AND_WORD = r"([가-힣]{3,4}?)\s++[가-힣A-Za-z]{1,10}"
+_NAME_AND_WORD = re.compile(NAME_AND_WORD)
 
 # --- 표의 칸 ---
 _NAME = re.compile(rf"({_SURNAME}[가-힣○]{{1,2}})(?:씨|님)?")
-_NAME_TITLE = re.compile(rf"(?:({_SURNAME}[가-힣○]{{1,2}})[\s/·,]+|({_SURNAME}[가-힣○]{{2}}))(?:{TITLES})")
-_TITLE_NAME = re.compile(rf"(?:{TITLES})[\s/·,]+({_SURNAME}[가-힣○]{{2}})")
 # 성씨 글자로 시작하는 다른 말의 끝 글자와 앞머리: 정규직 · 지급액 · 연구팀 · 지원금, 부서 이름, 때(인상 전 · 조정 후)
 _NOT_A_NAME = re.compile(
     r"[직급액률팀금]$|^(?:주니어|(?:인사|노무|정보|지원|기획|전산|전략|안전|구매|홍보)[팀부실]?)$|^(?:연봉|임금|수당)|^(?:인상|조정|변경|정산|전환|신청|지급|기준|공제|소급|이전|이후)(?:전|후|일|분|월)$")
@@ -42,69 +44,103 @@ _OTHER_WORDS = frozenset("""
  주문서 모바일 국가 홍콩 정산 주류 장물 송신 임의 최대값 라우트 표기 노란색 연산자 원격 권한 유럽 정상 주의 공지 문서 제목 표시 신규 유지 이상 이하 이전 이후 본인 직접 현금 현장 주간 야간 연간 기간 전원 공휴
  우수상 모범상 공로상 인재상 최우수 고정형 이동형 유지형 변동형 이상형 신유형 정수형 금고형 고정식 이동식 표현식 전화기 소화기 전동기 채용시 임용시 전환시 용인시 원주시 나주시
  민원인 송화인 변호인 진정인 유용인 원고인 원주민 이재민 소유주 도우미 현재원 국정원 연수원 방호원 원예원 고시원 원민원 천만원 백만원 유효성 표준성 최신성 신규성 도덕성 민주성 인화성 유동성
+ 정해진 최우선 조건상 주재원 기안서 고도화 방한화 문서고
  이미지 소재지 주소지 차고지 연고지 국유지 홍보지 인근지 정보화 표준화 최소화 문서화 이유서 제안서 지원서 신고서 명세서 기준서 진정서 고지서 지정서 인지세 이동성 기동성 조정자 지시자 주정자
 """.split()) | NOT_NAMES
+# `김지은` 처럼 읽히는 `기준은` · `신고는` 의 앞말. 낱말이 뒤에 더 오는 자리에서만 봄
+_BEFORE_PARTICLE = frozenset("""
+ 안건 권한 위원 표준 연결 변경 지원 신고 표현 기한 기일 오해 조건 전환 이용 정지 조정 한정 안정 지정 추정 선정 제정 공정 원정 방지 금지 인지 표지 인하 지하 추가 인가 허가 원가 정가 시가 국가 하나 이주 전주
+ 공주 원주 임시 한시 제시 지시 공시 최소 주소 장소 연소 구성 조성 인성 최고 공고 원고 정보 홍보 공보 전세 조세 기재 소재 주재 인재 형태 문서 이유 이자 유예 전보 이수 지수 연수 인수 특수 진수 우수 주기 정기 분기
+""".split())
 # 이름에 흔한 글자. 이름표가 없는 자리에서는 두 글자가 모두 여기 들 때만 이름으로 봄
 _GIVEN = "지민재준서다수하정태예성우동현진은규연영채찬혜윤결빈훈시주종승희소나유상경아리루한병보건세원창신용고효광강균슬범순미형두철석인옥길웅덕만율안근숙일선호익학홍환화향춘○"
 _CLEAR = re.compile(rf"{_SURNAME}(?:[{_GIVEN}도해기나이][{_GIVEN}가겸교온완욱이탁택란람림린섭식엽중혁흠기]|[영순미정경숙춘옥명말화]자|[지시]후)")
-
-
-def _name_in(label: str, text: str) -> str | None:
-    """칸에 이름만, 또는 이름과 직함만 있으면 그 이름. `label` 은 꾸밈과 빈칸을 뗀 글."""
-    if m := _NAME.fullmatch(label):
-        return m[1]
-    if m := _NAME_TITLE.fullmatch(text) or _TITLE_NAME.fullmatch(text):
-        return next(filter(None, m.groups()))
-    return None
-
-
-def is_name(label: str, text: str) -> bool:
-    """`이름` 칸의 값이 사람 이름인지. 이름 자리에 온 것이라 알려진 다른 말이 아니면 이름으로 봄."""
-    name = _name_in(label, text)
-    if name is None or name in _OTHER_WORDS:
-        return False
-    return _NOT_A_NAME.search(name) is None
-
-
-def is_clear_name(label: str, text: str) -> bool:
-    """이름표가 없거나 `대상자` 처럼 사람이 아닌 말도 오는 자리에서도 이름으로 볼 만한지. 이름 두 글자가 모두 이름에 흔한 글자."""
-    return is_name(label, text) and _CLEAR.fullmatch(_name_in(label, text) or "") is not None
-
-
-def is_labelled_with_a_name(text: str) -> bool:
-    """`성명: 홍길동`."""
-    return any(is_name(m[1], m[1]) for m in _LABELLED_NAME.finditer(text))
-
-
-def introduces_a_person(line: str) -> bool:
-    """표 앞의 글이 그 표의 사람을 밝히는지: `성명: 홍길동` · `근로자 홍길동(이하 “을”)`."""
-    return any(is_clear_name(m[1], m[1]) and _without_particle(m[1]) not in AFTER_TITLE for m in _NAME_AFTER_ROLE.finditer(line))
-
-
-def is_about_a_person(sentence: str) -> bool:
-    """틀림없는 이름 + 직함, `이름 씨 · 님 · 귀하`, `근로자 이름`. 결재선의 `기획 실장` 은 아님."""
-    named = (*(m[1] for m in _NAMED_TITLE.finditer(sentence)), *(m[1] for m in _TITLED_NAME.finditer(sentence)))
-    if introduces_a_person(sentence) or NAMED_HONORIFIC.search(sentence) is not None:
-        return True
-    return any(is_clear_name(name, name) and _without_particle(name) not in AFTER_TITLE for name in named)
-
-
-def has_a_bare_name(sentence: str) -> bool:
-    """직함 없이 이름만: `홍길동은 월 300만 원에`. 흔한 뒷말로 끝나는 것(`인정한` · `기준은`)은 이름으로 보지 않음."""
-    return any(is_clear_name(m[1], m[1]) for m in _BARE_NAME.finditer(sentence))
 
 
 def _without_particle(word: str) -> str:
     return re.sub("[의은는이가을를도와과]$", "", word)
 
 
-def _has_titled_name(unit: str) -> bool:
-    """직함 + 이름. `이상은` 처럼 말 + 조사로도 읽히면 이름으로 보지 않음."""
-    return any(AFTER_TITLE.isdisjoint((m[1], _without_particle(m[1]))) for m in _TITLED_NAME.finditer(unit))
+def _added(title: str) -> str:
+    """회사가 더한 직함 하나의 꼴. 글자 그대로이고, 더 긴 말의 앞부분(`프로` 와 `프로그램`)은 아님."""
+    return r"\s+".join(map(re.escape, title.split())) + rf"(?=님?{_PARTICLE}?(?![가-힣A-Za-z]))"
 
 
-def names_a_person(unit: str) -> bool:
-    """`성명: 이름`, 이름 + 직함이나 직함 + 이름."""
-    if is_labelled_with_a_name(unit) or _has_titled_name(unit):
-        return True
-    return any(m[1] not in NOT_NAMES and _PHRASE.fullmatch(m[1]) is None for m in _NAMED_TITLE.finditer(unit))
+class People:
+    """사람 이름 판정 한 벌: 코드의 직함에 회사가 더한 직함(설정 `input_pii_policy.person_titles`)까지. `people` 로 만듦."""
+
+    def __init__(self, added: tuple[str, ...]) -> None:
+        added = tuple(unicodedata.normalize("NFC", title) for title in added)
+        titles = "|".join((TITLES, *map(_added, added)))
+        self.titles = frozenset((*TITLES.split("|"), *("".join(title.split()).lower() for title in added)))  # 표의 이름표와 견주는 꼴
+        self._not_names, self._after_title, self._other_words = (words | self.titles for words in (NOT_NAMES, AFTER_TITLE, _OTHER_WORDS))
+        self._stems = _BEFORE_PARTICLE | self._after_title | self._other_words
+        self._named_title = re.compile(rf"([가-힣]{{1,4}})\s+(?:{titles})(?![가-힣]*급)")  # 이름 + 공백 + 직함. "과장급"은 아님
+        self._titled_name = re.compile(rf"(?:{titles})(?=\s+({_SURNAME}[가-힣]{{1,2}}){_PARTICLE}?(?![가-힣]))")
+        self._name_title = re.compile(rf"(?:({_SURNAME}[가-힣○]{{1,2}})[\s/·,]+|({_SURNAME}[가-힣○]{{2}}))(?:{titles})")
+        self._title_name = re.compile(rf"(?:{titles})[\s/·,]+({_SURNAME}[가-힣○]{{2}})")
+
+    def _name_in(self, label: str, text: str) -> str | None:
+        """칸에 이름만, 또는 이름과 직함만 있으면 그 이름. `label` 은 꾸밈과 빈칸을 뗀 글."""
+        if m := _NAME.fullmatch(label):
+            return m[1]
+        if m := self._name_title.fullmatch(text) or self._title_name.fullmatch(text):
+            return next(filter(None, m.groups()))
+        return None
+
+    def is_name(self, label: str, text: str) -> bool:
+        """`이름` 칸의 값이 사람 이름인지. 이름 자리에 온 것이라 알려진 다른 말이 아니면 이름으로 봄."""
+        name = self._name_in(label, text)
+        if name is None or name in self._other_words:
+            return False
+        return _NOT_A_NAME.search(name) is None
+
+    def is_clear_name(self, label: str, text: str) -> bool:
+        """이름표가 없거나 `대상자` 처럼 사람이 아닌 말도 오는 자리에서도 이름으로 볼 만한지. 이름 두 글자가 모두 이름에 흔한 글자.
+        그런 이름이면 뒤에 모르는 낱말이 하나 더 있어도 됨(`김민준 매니저`)."""
+        if (m := _NAME_AND_WORD.fullmatch(text)) and self.is_before_a_word(m[1]):
+            return True
+        return self.is_name(label, text) and _CLEAR.fullmatch(self._name_in(label, text) or "") is not None
+
+    def is_before_a_word(self, name: str) -> bool:
+        """뒤에 모르는 낱말이 하나 오는 말이 틀림없는 이름인지. `우수한 직원` · `기준이 되는` · `기준은 매월` 처럼 꾸미는 말이나 말 + 조사로 읽히면 아님."""
+        if name[-1] in "한이가만고":
+            return False
+        stem = _without_particle(name)
+        is_word = stem != name and stem in self._stems
+        return not is_word and self.is_clear_name(name, name)
+
+    def is_labelled_with_a_name(self, text: str) -> bool:
+        """`성명: 홍길동`."""
+        return any(self.is_name(m[1], m[1]) for m in _LABELLED_NAME.finditer(text))
+
+    def introduces_a_person(self, line: str) -> bool:
+        """표 앞의 글이 그 표의 사람을 밝히는지: `성명: 홍길동` · `근로자 홍길동(이하 “을”)`."""
+        return any(self.is_clear_name(m[1], m[1]) and _without_particle(m[1]) not in self._after_title for m in _NAME_AFTER_ROLE.finditer(line))
+
+    def is_about_a_person(self, sentence: str) -> bool:
+        """틀림없는 이름 + 직함, `이름 씨 · 님 · 귀하`, `근로자 이름`. 결재선의 `기획 실장` 은 아님."""
+        named = (*(m[1] for m in self._named_title.finditer(sentence)), *(m[1] for m in self._titled_name.finditer(sentence)))
+        if self.introduces_a_person(sentence) or NAMED_HONORIFIC.search(sentence) is not None:
+            return True
+        return any(self.is_clear_name(name, name) and _without_particle(name) not in self._after_title for name in named)
+
+    def has_a_bare_name(self, sentence: str) -> bool:
+        """직함 없이 이름만: `홍길동은 월 300만 원에`. 흔한 뒷말로 끝나는 것(`인정한` · `기준은`)은 이름으로 보지 않음."""
+        return any(self.is_clear_name(m[1], m[1]) for m in _BARE_NAME.finditer(sentence))
+
+    def _has_titled_name(self, unit: str) -> bool:
+        """직함 + 이름. `이상은` 처럼 말 + 조사로도 읽히면 이름으로 보지 않음."""
+        return any(self._after_title.isdisjoint((m[1], _without_particle(m[1]))) for m in self._titled_name.finditer(unit))
+
+    def names_a_person(self, unit: str) -> bool:
+        """`성명: 이름`, 이름 + 직함이나 직함 + 이름."""
+        if self.is_labelled_with_a_name(unit) or self._has_titled_name(unit):
+            return True
+        return any(m[1] not in self._not_names and _PHRASE.fullmatch(m[1]) is None for m in self._named_title.finditer(unit))
+
+
+@lru_cache(maxsize=8)
+def people(titles: tuple[str, ...] = ()) -> People:
+    """`titles` 는 회사가 더한 직함. 같은 목록이면 정규식을 다시 만들지 않음."""
+    return People(titles)

@@ -5,10 +5,11 @@ import unicodedata
 from pathlib import Path
 
 import pytest
-from convert_files import docx, p
+from convert_files import docx, p, pdf
 from fakes import real_tokenizer_path
 from formats_common import FORM, check_number
 from job_logs import job_logs
+from reading_server import reading_server
 from test_api_documents_admin import ADMIN_UID, _ctx
 from test_api_rate_limits import FIN
 from test_original_reconcile import UNDO, _run
@@ -179,6 +180,24 @@ def test_a_held_document_opens_after_it_is_approved_and_then_moved(batch):
         assert (await b.apply())["연차.md"][0] == "검수 대기"
         first, second = await b.documents()
         assert second["version_status"] == "pending_review" and (second["dept_owner"], second["allowed_depts"]) == ("HR", ["HR"]) and second["doc_id"] == first["doc_id"]
+    batch(go)
+
+
+@in_folder
+def test_a_clear_scan_waits_for_a_person(batch, monkeypatch):
+    """분명한 문서는 바로 게시하는 설정이어도 그림에서 읽은 글은 검수로. 읽는 서버가 없거나 멈추면 넣지 않고, 다음에 다시."""
+    async def go(b):
+        b.put("개발/배포.pdf", pdf(("", (595, 842), [])))
+        assert (await b.apply())["개발/배포.pdf"][:2] == ["못 넣음", "글자가 없는 PDF(스캔본)입니다. 원본 문서나 글자를 고를 수 있는 PDF 로 올려 주세요."]
+        with reading_server() as reader:
+            monkeypatch.setenv("TEXT_READING_ORIGIN", reader.url)
+            reader.status = 500
+            assert "읽지 못했습니다(SERVER_ERROR)" in (await b.apply())["개발/배포.pdf"][1] and await b.c.receipts() == 0
+            reader.status = 200
+            reader.says("제1조(배포 절차와 코드 리뷰) 배포 절차를 정한다.", top=600)
+            row = (await b.apply(run=False))["개발/배포.pdf"]
+            assert row[0] == "검수 대기" and row[-1] == "그림에서 읽은 글이라 원본과 견줘야 함"
+            assert await b.owner.fetchval("SELECT requires_review FROM document_intake")
     batch(go)
 
 

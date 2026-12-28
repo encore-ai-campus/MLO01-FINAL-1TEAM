@@ -14,6 +14,7 @@ from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, can_open_version
 from rag_shared.policy.protection import Gate
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 
 metrics.feedback_types(get_args(FeedbackType))
 # 인용한 판 가운데 신고한 사람이 지금 읽을 수 있는 문서의 것. 지난 판은 머리말도 봄
@@ -62,12 +63,12 @@ async def _citations(conn, who: Reader, ids: list[str], link: Link) -> list[tupl
     return [(chunk_id, known[chunk_id]) if chunk_id in known else (None, None) for chunk_id in ids]
 
 
-def protect_texts(fields: dict[str, str | None], block: Collection[str]) -> tuple[dict[str, str | None], list[str]]:
+def protect_texts(fields: dict[str, str | None], policy: InputPiiPolicy) -> tuple[dict[str, str | None], list[str]]:
     """신고 입력 개인정보 두 단계(접수 · 처리 메모 공용): 막을 것은 그 필드로 400, 가린 것이 있으면 경고 하나."""
     texts = {}
     warnings = []
     for field, text in fields.items():
-        texts[field], blocked, masked = protect_pii(text, block) if text is not None else (None, (), False)
+        texts[field], blocked, masked = protect_pii(text, policy.block_types, policy.person_titles) if text is not None else (None, (), False)
         if blocked:
             raise ApiError(400, "VALIDATION_FAILED", "신고 입력에 저장할 수 없는 개인정보가 있습니다.",
                            {"field": field, "issues": [f"DATA:PII_IN_REASON:{kind}" for kind in blocked]})
@@ -79,12 +80,12 @@ def protect_texts(fields: dict[str, str | None], block: Collection[str]) -> tupl
 @dataclass(frozen=True)
 class FeedbackSettings:
     """접수 하나가 쓰는 회사 설정: 요청에 고정한 스냅샷의 값."""
-    pii_block: Collection[str]  # `input_pii_policy.block_types`
+    pii_policy: InputPiiPolicy
     record_mode: str  # `answer_record.mode`
 
 
 async def submit(pool, body: FeedbackRequest, who: Reader, trace_id: str, *, settings: FeedbackSettings) -> FeedbackAccepted:
-    texts, warnings = protect_texts({field: getattr(body, field) for field in ("question", "answer", "comment")}, settings.pii_block)
+    texts, warnings = protect_texts({field: getattr(body, field) for field in ("question", "answer", "comment")}, settings.pii_policy)
     ctx = who.ctx
 
     async with pool.acquire() as conn, conn.transaction():

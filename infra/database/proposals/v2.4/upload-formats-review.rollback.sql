@@ -4,8 +4,9 @@
 -- review gets every accepted format except md, so the older release keeps sending converted documents to review. An empty list
 -- would publish the converted documents of an administrator unread. A row that already has review is left alone.
 -- The rest of 20261227_06 stays: the release before it accepts the longer review cycle setting, the audit guard and the revoked update.
--- A stored upload_review_permissions with a ban that names COMPANY_ADMIN, publish_new or publish_version keeps the older release from starting. Look
--- for one, write it down, and take those bans out through the settings API before the undo. That turns the review of these people off:
+-- It stops and changes nothing when the stored upload_review_permissions has a ban that names COMPANY_ADMIN, publish_new or publish_version,
+-- because the older release does not start on it. Write the bans down and take them out through the settings API before the applications
+-- are stopped. That turns the review of these people off:
 --   SELECT setting_value -> 'deny' FROM public.system_setting WHERE setting_key = 'upload_review_permissions';
 -- The row 20261227_06 stays in db_release.migration_history, so the deployment tool does not apply the file again, and a newer application
 -- then does not start or cannot store upload_formats. Unless the file is applied again at once, an administrator deletes that row
@@ -16,6 +17,15 @@
 --   SELECT setting_value FROM public.system_setting WHERE setting_key = 'upload_formats';
 --   DELETE FROM public.system_setting WHERE setting_key = 'upload_formats';
 BEGIN;
+DO $stored_bans$
+BEGIN
+    IF EXISTS (SELECT FROM public.system_setting s, jsonb_array_elements(s.setting_value -> 'deny') AS d(item)
+               WHERE s.setting_key = 'upload_review_permissions'
+                 AND (d.item -> 'who' -> 'roles' ? 'COMPANY_ADMIN' OR d.item -> 'actions' ?| ARRAY['publish_new', 'publish_version'])) THEN
+        RAISE EXCEPTION 'The stored upload_review_permissions has a ban that names COMPANY_ADMIN, publish_new or publish_version. Save it without that ban first';
+    END IF;
+END;
+$stored_bans$;
 ALTER TABLE public.system_setting DROP CONSTRAINT IF EXISTS chk_system_setting_upload_formats;
 UPDATE public.system_setting
 SET setting_value = setting_value || jsonb_build_object('review', (setting_value -> 'allowed') - 'md'), version = version + 1

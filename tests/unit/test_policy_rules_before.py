@@ -44,11 +44,11 @@ def test_grade_dept_pair_check_now_from_source_check_is_unchanged():
 
 def test_pii_checks_with_default_block_types_are_unchanged():
     block = DEFAULTS["input_pii_policy"].block_types
-    assert [[t, list(reason_pii(t, block))] for t, _ in BEFORE["reason_pii"]] == BEFORE["reason_pii"]
-    assert [[t, list(protect_pii(t, block))] for t, _ in BEFORE["protect_pii"]] == BEFORE["protect_pii"]
+    assert [[t, list(reason_pii(t, block, ()))] for t, _ in BEFORE["reason_pii"]] == BEFORE["reason_pii"]
+    assert [[t, list(protect_pii(t, block, ()))] for t, _ in BEFORE["protect_pii"]] == BEFORE["protect_pii"]
     for text, expected in BEFORE["check_reason"]:
         try:
-            got = {"ok": list(check_reason(text, block))}
+            got = {"ok": list(check_reason(text, DEFAULTS["input_pii_policy"]))}
         except ApiError as e:
             got = {"error": [e.http_status, e.code, e.message, e.extra]}
         assert got == expected, text

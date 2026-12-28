@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable
 from rag_api.knowledge_engine.ports import Embedder
 from rag_api.shared.config import Config
 from rag_shared.embed_check import EmbeddingModelMismatch
-from rag_shared.llm_options import origin
+from rag_shared.env_config import origin
 from rag_shared.llm_policy import REWRITE_FIELDS, ApproveTransfer, InputScope, Transfer
 
 HISTORY, QUESTION, BLOCKED, NONE = SENT = ("history", "question", "blocked", "none")  # 답변 기록에 적는 말(DB 증분 20261231_11). 넓게 나간 것부터

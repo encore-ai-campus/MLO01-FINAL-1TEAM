@@ -27,6 +27,7 @@ from rag_shared.auth_context import get_auth_context
 from rag_shared.chunking import archive_json, chunk_markdown, version_chunks
 from rag_shared.current_version import KST
 from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.policy_settings import parse_setting
 
 BASE = "/admin/v1/feedback/"
 EXPORT = BASE + "golden-candidates/export"
@@ -404,6 +405,17 @@ def test_golden_candidate_export(clock):
                 api.ctx = user()
                 assert (await client.get(EXPORT)).json()["error"]["code"] == "ROLE_REQUIRED"
                 assert len(await owner.fetch(GOLDEN_AUDITS)) == len(cond) + 6  # 422 · 403 은 감사 없음
+
+                # 질문의 개인정보는 설정 `questions` 와 상관없이 늘 가려서 내고, 회사가 더한 직함도 씀. DB 의 글은 그대로
+                told = "900101-1234567 · 010-1234-5678, 탁봄 매니저 연봉 5,200만 원이 맞나요?"
+                await owner.execute("UPDATE answer_feedback SET query_text = $2 WHERE feedback_id = $1", UUID(first), told)
+                api.ctx = user(role="ADMIN")
+                for changes, pay in (({}, "5,200만 원"), ({"questions": "mask"}, "5,200만 원"), ({"person_titles": ["매니저"]}, "[급여]")):
+                    api.app.state.settings_snapshot = settings_snapshot(input_pii_policy=parse_setting("input_pii_policy", changes))
+                    text = (await client.get(EXPORT, params={"format": "csv"})).content.decode("utf-8-sig")
+                    for out in (await cases(), list(csv.DictReader(io.StringIO(text)))):
+                        assert {c["source_feedback_id"]: c["query"] for c in out}[first] == f"[주민번호] · [연락처], 탁봄 매니저 연봉 {pay}이 맞나요?"
+                assert await owner.fetchval("SELECT query_text FROM answer_feedback WHERE feedback_id = $1", UUID(first)) == told
 
     asyncio.run(run())
 

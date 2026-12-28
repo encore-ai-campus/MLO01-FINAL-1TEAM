@@ -13,7 +13,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.shared.config import Config
 from rag_api.shared.embed_egress import EmbeddingTransferBlocked, PolicyCheckedEmbedder, widest
-from rag_shared.llm_options import origin
+from rag_shared.env_config import origin
 from rag_shared.llm_policy import REWRITE_FIELDS, load_transfer_policy
 from rag_shared.embed_check import load_reference
 from rag_shared.policy.protection import Gate

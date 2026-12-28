@@ -6,6 +6,7 @@
 import re
 import unicodedata
 from collections.abc import Callable, Collection, Iterable
+from typing import NamedTuple
 
 from rag_shared.salary import salary_spans
 
@@ -81,7 +82,8 @@ PII_BLOCK = frozenset({"resident_registration_number", "passport_number", "drive
 CONTEXT_CHARS = 20  # 계좌번호·여권번호의 문맥 단어를 찾는 앞쪽 글자 수
 
 # 하이픈 모양 글자(‐ ‑ ‒ – — ― − ﹘ ﹣ －)도 구분자로 봄. 본문은 바꾸지 않고 찾기만 넓힘(보안 검토 2026-11-30)
-_DASHES = "\\-\u2010-\u2015\u2212\ufe58\ufe63\uff0d"  # 문자 클래스 안에 넣는 글자들(앞의 \\- 는 ASCII 하이픈)
+DASHES = "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"
+_DASHES = "\\" + DASHES  # 문자 클래스 안에 넣는 글자들(앞의 ASCII 하이픈은 범위로 읽히지 않게)
 _H = f"[{_DASHES}]"
 _RRN = re.compile(rf"(?<![0-9])\d{{2}}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\s*{_H}\s*([1-8][0-9*]{{6}})(?![0-9*])")
 _DRIVER = re.compile(rf"(?<![\d{_DASHES}])\d{{2}}{_H}\d{{2}}{_H}\d{{6}}{_H}\d{{2}}(?![\d{_DASHES}])")
@@ -113,9 +115,9 @@ def _account(m: re.Match, text: str) -> bool:
     return 10 <= sum(c.isdigit() for c in m[0]) <= 14 and _near(_ACCOUNT_WORDS)(m, text)
 
 
-def _matches(text: str, kind: str) -> Iterable[tuple[int, int]]:
+def _matches(text: str, kind: str, titles: tuple[str, ...]) -> Iterable[tuple[int, int]]:
     if kind == "salary":
-        return salary_spans(text)
+        return salary_spans(text, titles)
     rules = {
         "resident_registration_number": (_RRN, lambda m, _: m[1][1:] != "******"),
         "driver_license_number": (_DRIVER, _always),
@@ -128,15 +130,21 @@ def _matches(text: str, kind: str) -> Iterable[tuple[int, int]]:
     return (m.span() for m in pattern.finditer(text) if keep(m, text))
 
 
-def _mask(body: str, wanted: set[str], offsets: list[int] | None = None,
+class _Asked(NamedTuple):
+    """무엇을 가릴지."""
+    kinds: Collection[str]
+    titles: tuple[str, ...]  # 회사가 더한 직함
+
+
+def _mask(body: str, asked: _Asked, offsets: list[int] | None = None,
           edits: list[tuple[int, int, str]] | None = None) -> tuple[str, dict[str, int]]:
     # 형식 문자(Cf)는 보이지 않아 번호 사이에 끼면 규칙을 빠져나감.
     body = _rewrite(body, ((i, i + 1) for i, ch in enumerate(body) if unicodedata.category(ch) == "Cf"), "", offsets)
     counts: dict[str, int] = {}
     for kind, label in LABELS.items():
-        if kind not in wanted:
+        if kind not in asked.kinds:
             continue
-        spans = list(_matches(body, kind))
+        spans = list(_matches(body, kind, asked.titles))
         if offsets is not None and edits is not None:
             edits.extend((offsets[start], offsets[end - 1] + 1, label) for start, end in spans)
         body = _rewrite(body, spans, label, offsets)
@@ -144,17 +152,17 @@ def _mask(body: str, wanted: set[str], offsets: list[int] | None = None,
     return body, counts
 
 
-def mask_pii(body: str, types: Iterable[str] = DEFAULT_PII_TYPES) -> tuple[str, dict[str, int]]:
-    """(마스킹한 본문, 종류별 건수). LABELS 순서로 적용하고 이미 가린 번호를 뒤 규칙이 다시 잡지 않음."""
+def mask_pii(body: str, types: Iterable[str] = DEFAULT_PII_TYPES, titles: tuple[str, ...] = ()) -> tuple[str, dict[str, int]]:
+    """(마스킹한 본문, 종류별 건수). `titles` 는 회사가 더한 직함(설정 `input_pii_policy.person_titles`). LABELS 순서로 적용하고 이미 가린 번호를 뒤 규칙이 다시 잡지 않음."""
     wanted = set(types)
     if unknown := wanted - set(LABELS):
         raise ValueError(f"모르는 개인정보 종류: {sorted(unknown)}")
-    return _mask(body, wanted)
+    return _mask(body, _Asked(wanted, titles))
 
 
-def reason_pii(text: str, block: Collection[str]) -> tuple[str, list[str], list[str]]:
+def reason_pii(text: str, block: Collection[str], titles: tuple[str, ...]) -> tuple[str, list[str], list[str]]:
     """업로드 머리말·사유의 기존 정제 후 마스킹과 차단 분류. `block` 은 막을 종류(설정 `input_pii_policy.block_types`)."""
-    masked, counts = mask_pii(cleanse(text))
+    masked, counts = mask_pii(cleanse(text), titles=titles)
     found = [kind for kind, n in counts.items() if n]
     return masked, [kind for kind in found if kind in block], [kind for kind in found if kind not in block]
 
@@ -171,27 +179,39 @@ def _merge_edits(edits: list[tuple[int, int, str]]) -> list[tuple[int, int, str]
     return merged
 
 
-def protect_pii(text: str, block: Collection[str]) -> tuple[str, list[str], bool]:
+def protect_pii(text: str, block: Collection[str], titles: tuple[str, ...]) -> tuple[str, list[str], bool]:
     """신고의 NFC 본문과 정제본을 검사하고, 원문에서 해당 구간만 가림. `block` 은 막을 종류(설정 `input_pii_policy.block_types`)."""
-    masked = False
+    text, blocked, hidden = _protect(text, block, titles)
+    return text, blocked, bool(hidden)
+
+
+def hide_pii(text: str, titles: tuple[str, ...]) -> tuple[str, list[str]]:
+    """`protect_pii` 와 같되 막지 않고 모든 종류를 가림. (가린 글, 가린 종류)."""
+    text, _, hidden = _protect(text, (), titles)
+    return text, hidden
+
+
+def _protect(text: str, block: Collection[str], titles: tuple[str, ...]) -> tuple[str, list[str], list[str]]:
+    """(가린 글, 막을 종류, 가린 종류). 막을 종류가 있으면 거기서 멈춤."""
+    hidden: set[str] = set()
+    asked = _Asked(LABELS, titles)
     while True:
         edits: list[tuple[int, int, str]] = []
-        wanted = set(LABELS)
         offsets = list(range(len(text)))
         clean_offsets = offsets.copy()
         cleaned = _cleanse(text, clean_offsets)
-        _, raw = _mask(text, wanted, offsets.copy(), edits)
-        _, clean = _mask(cleaned, wanted, clean_offsets, edits)
+        _, raw = _mask(text, asked, offsets.copy(), edits)
+        _, clean = _mask(cleaned, asked, clean_offsets, edits)
         found = {kind for kind in LABELS if raw[kind] or clean[kind]}
         # 구분자의 '-'가 인접 번호를 끊지 않도록 닫히지 않은 시작 구분자도 공백으로 봄.
         if "<!--" in text:
-            _, inner = _mask(_open_comments(text.translate(_HALFWIDTH)), wanted, offsets, edits)
+            _, inner = _mask(_open_comments(text.translate(_HALFWIDTH)), asked, offsets, edits)
             found.update(kind for kind in LABELS if inner[kind])
         blocked = [kind for kind in LABELS if kind in block and kind in found]
         if blocked or not edits:
-            return text, blocked, masked
+            return text, blocked, [kind for kind in LABELS if kind in hidden]
 
         for start, end, label in reversed(_merge_edits(edits)):
             text = text[:start] + label + text[end:]
         # 치환으로 문맥 거리가 줄어든 경우까지 확인. 매 회차 탐지된 숫자는 제거됨.
-        masked = True
+        hidden |= found

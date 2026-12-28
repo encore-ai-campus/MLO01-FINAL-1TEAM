@@ -7,6 +7,7 @@ from typing import Any
 
 from rag_shared.cleanse import reason_pii
 from rag_shared.errors import ApiError
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.source_check import ID_PREFIX
 from rag_shared.version_header import FRONTMATTER, INT_TEXT, REPLACES_KEY, body_of, own_header, parse_source
 
@@ -86,15 +87,15 @@ def trial_number(prefix: str) -> str:
     return prefix + "000"
 
 
-def header_pii(meta: dict[str, Any], kinds) -> tuple[list[str], list[str]]:
-    """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`. `kinds` 는 막을 종류(설정). `HEADER_BLOCKS` 는 늘 막음."""
+def header_pii(meta: dict[str, Any], policy: InputPiiPolicy) -> tuple[list[str], list[str]]:
+    """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`. 막을 종류는 설정 `policy` 의 것이고 `HEADER_BLOCKS` 는 늘 막음."""
     block, warn = [], []
     for key in HEADER_TEXT_KEYS:
         value = meta.get(key)
         text = " ".join(value) if isinstance(value, list) else value
         if not text:
             continue
-        _, b, w = reason_pii(str(text), HEADER_BLOCKS.union(kinds))
+        _, b, w = reason_pii(str(text), HEADER_BLOCKS.union(policy.block_types), policy.person_titles)
         block += [f"DATA:PII_IN_HEADER:{key}:{k}" for k in b]
         warn += [f"WARN:PII_IN_HEADER:{key}:{k}" for k in w]
     return block, warn

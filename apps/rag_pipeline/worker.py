@@ -83,6 +83,8 @@ from rag_shared.source_check import approval_scope_fits
 from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
 from rag_shared.policy_settings.index_profile import Chunking
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
+from rag_shared.text_reading import TextReader
+from rag_shared.text_reading.client import scan_reader
 from rag_shared.upload_formats import MARKDOWN
 from rag_shared.version_header import REPLACES_KEY
 
@@ -229,6 +231,7 @@ class Worker:
     retry_delays_s: tuple[int | float, ...] | None = None
     archive_io_timeout_s: float | None = None
     convert_memory_bytes: int | None = None
+    text_reader: TextReader | None = None  # 스캔본의 글자를 읽는 서버. main 이 한 프로세스의 워커들에 같은 것을 넘김
     upload_review_policy: UploadReviewPermissions | None = None
     model: Model | None = None  # 이 프로세스의 임베딩 모델. 저장된 벡터의 모델과 견줌
     closed_gate: ClosedNotice = field(default_factory=ClosedNotice)  # main 이 한 프로세스의 워커들에 같은 것을 넘김
@@ -364,6 +367,7 @@ class Worker:
         if doc_id is not None and doc_id != job.lineage:  # 계보 키는 문서 ID(단건 업로드). 머리말이 다른 ID 면 받지 않음
             raise JobError("DATA:DOC_ID_CHANGED")
         departments = {r["dept_code"]: r["is_active"] for r in await conn.fetch("SELECT dept_code, is_active FROM department")}
+        pii = await job_policy(conn, "input_pii_policy", self.last_policy, job.trace_id)  # 문서 하나는 한 값으로 끝까지
         vectors: dict[str, list[float]] = {}
         plan_retries = PLAN_RETRIES if self.plan_retries is None else self.plan_retries
         for _ in range(plan_retries):
@@ -373,7 +377,7 @@ class Worker:
                 prev = replace(prev, embeddings=await reusable_embeddings(conn, state.current_version_id), current_body=body,
                                is_relinked=replaces is not None and replaces != head.get(REPLACES_KEY))
             sizes = await job_sizes(conn)
-            p = process_document(source, prev, departments=departments, cut=Cut(self.tok, self.embed_max_tokens, sizes))
+            p = process_document(source, prev, departments=departments, titles=pii.person_titles, cut=Cut(self.tok, self.embed_max_tokens, sizes))
             p = replace(p, meta={**p.meta, REPLACES_KEY: replaces})
             kind = p.branch.kind
             if kind == "failed":
@@ -382,8 +386,8 @@ class Worker:
                 return "skipped", "SKIP:UNCHANGED", None
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            job.convert_warnings = version_warnings(converted, p.meta["title"], p.body, p.pii_counts.get("salary", 0)) + job.import_notices
-            job.requires_review |= await must_be_read(self, conn, job)
+            job.convert_warnings = version_warnings(converted, p, pii.person_titles) + job.import_notices
+            job.requires_review |= must_be_read(job.convert_warnings, pii)
             if kind in ("new_doc", "version_up") and job.requires_review:
                 p = _for_review(p)
             await self._embed(conn, p.compute, vectors)
@@ -659,16 +663,17 @@ async def main() -> None:
             background.append(asyncio.create_task(conflict_weights.watch(pool)))
             last_policy: dict = {}
             closed_gate = ClosedNotice()
-            await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
-                                          name=f"{socket.gethostname()}:{os.getpid()}:{n}",
-                                          embed_max_tokens=cfg.embed_max_tokens,
-                                          archive_store=archive_store, graph_sync=graph_sync,
-                                          poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
-                                          retry_delays_s=cfg.worker_retry_delays_s,
-                                          archive_io_timeout_s=cfg.archive_io_timeout_s,
-                                          convert_memory_bytes=cfg.convert_memory_mb << 20, model=Model.of(cfg), closed_gate=closed_gate,
-                                          conflict_weights=conflict_weights, last_policy=last_policy).loop(cfg.database_url, stop)
-                                   for n in range(cfg.worker_concurrency)))
+            async with scan_reader() as text_reader:
+                await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
+                                              name=f"{socket.gethostname()}:{os.getpid()}:{n}",
+                                              embed_max_tokens=cfg.embed_max_tokens,
+                                              archive_store=archive_store, graph_sync=graph_sync,
+                                              poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
+                                              retry_delays_s=cfg.worker_retry_delays_s,
+                                              archive_io_timeout_s=cfg.archive_io_timeout_s,
+                                              convert_memory_bytes=cfg.convert_memory_mb << 20, text_reader=text_reader, model=Model.of(cfg), closed_gate=closed_gate,
+                                              conflict_weights=conflict_weights, last_policy=last_policy).loop(cfg.database_url, stop)
+                                       for n in range(cfg.worker_concurrency)))
         finally:
             for task in background:
                 task.cancel()

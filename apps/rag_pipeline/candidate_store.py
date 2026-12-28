@@ -133,6 +133,7 @@ class Rules:
     """회사 설정 가운데 후보를 가리는 데 쓰는 것."""
     limits: RequestLimitsPolicy
     view: DocumentViewPermissions
+    titles: tuple[str, ...]  # 회사가 더한 직함: `input_pii_policy.person_titles`
 
 
 class Judge:
@@ -161,14 +162,14 @@ class Judge:
         return concept
 
     def _create(self, found: Found) -> Candidate:
-        term = surface(found.term, self.text)
+        term = surface(found.term, self.text, self.rules.titles)
         if term_key(term) in self.taken:
             raise Dropped("known_term")
         if term_key(term) == term_key(self.doc["title"]):
             raise Dropped("title")
-        synonyms = surfaces(found.synonyms, self.text, {*self.taken, term_key(term)})
+        synonyms = surfaces(found.synonyms, self.text, {*self.taken, term_key(term)}, self.rules.titles)
         doc, level, depts = self.doc, self.doc["security_level"], sorted(self.doc["allowed_depts"])
-        values = cleaned({"concept_id": f"CON-LLM-{uuid4().hex[:12].upper()}", "canonical_term": term, "description": explained(found.description, (term, *synonyms)),
+        values = cleaned({"concept_id": f"CON-LLM-{uuid4().hex[:12].upper()}", "canonical_term": term, "description": explained(found.description, (term, *synonyms), self.rules.titles),
                           "synonyms": synonyms, "dept_owner": doc["dept_owner"],
                           "knowledge_pack": doc["knowledge_pack"], "security_level": level, "allowed_depts": depts}, self.rules.limits)
         ConceptCreateRequest.model_validate(values)
@@ -179,10 +180,10 @@ class Judge:
 
     def _update(self, found: Found, concept: Mapping[str, Any]) -> Candidate:
         """동의어가 있으면 동의어만, 없으면 설명만: 검수하는 사람이 하나씩 정하게."""
-        if added := surfaces((found.term, *found.synonyms), self.text, self.taken):
+        if added := surfaces((found.term, *found.synonyms), self.text, self.taken, self.rules.titles):
             values = {"synonyms": [*concept["synonyms"], *added]}
         elif self._says_otherwise(found, concept):
-            values = {"description": explained(found.description)}
+            values = {"description": explained(found.description, titles=self.rules.titles)}
         else:
             raise Dropped("known_term")
         values = cleaned(values, self.rules.limits)

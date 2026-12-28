@@ -23,7 +23,6 @@ from rag_api.qa.trail import AnswerTrail
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_shared.llm import LLMClient
-from rag_shared.cleanse import PII_BLOCK
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.tokenize import load_dictionary, tokenize_ko
@@ -53,14 +52,14 @@ def _stats(monkeypatch):
     monkeypatch.setattr(term_stats, "_current", TermStats(100, {}))
 
 
-HISTORY = DEFAULTS["qa_history"]
+HISTORY, PII = DEFAULTS["qa_history"], DEFAULTS["input_pii_policy"].model_copy(update={"questions": "mask"})  # 질문을 가리는 회사
 
 
-def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_block=PII_BLOCK, history_policy=HISTORY, trail=None, **req):
+def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_policy=PII, history_policy=HISTORY, trail=None, **req):
     async def go():
         try:
             return await service.answer(
-                engine, llm, RULES, dataclasses.replace(SETTINGS, pii_block=pii_block, history=history_policy),
+                engine, llm, RULES, dataclasses.replace(SETTINGS, pii_policy=pii_policy, history=history_policy),
                 QARequest(**req), default_reader(ctx), "qa-mt-test", TODAY,
                 pool=pool or AuditPool(), ip="127.0.0.1", trail=trail,
             )
@@ -288,7 +287,7 @@ def test_09_external_rewrite_strips_assistant_turns():
     ext_c = ext_config("openai")
     loc_c = _local_cfg()
     # sanitize_history 단위 검증
-    assert [t.role for t in sanitize_history(hist, HISTORY, pii_block=PII_BLOCK)] == ["user", "assistant"]
+    assert [t.role for t in sanitize_history(hist, HISTORY, pii_policy=PII)] == ["user", "assistant"]
 
     # service.answer 종단 검증 1: 외부 LLMClient — Rewrite와 본 답변 HTTP 본문 모두 assistant 시크릿 0건
     c = chunk("FIN-CARD", lexemes=tokenize_ko("법인카드 금액 한도"))
@@ -341,7 +340,7 @@ def test_10_pii_block_turn_dropped_without_raw_log(caplog):
         _turn("user", "문의 연락처 010-1234-5678 법인카드 정산 기한은?"),
     ]
     with caplog.at_level(logging.WARNING):
-        cleaned = sanitize_history(hist, HISTORY, pii_block=PII_BLOCK, trace_id="qa-pii-1")
+        cleaned = sanitize_history(hist, HISTORY, pii_policy=PII, trace_id="qa-pii-1")
     assert len(cleaned) == 1
     assert "[연락처]" in cleaned[0].content and "010-1234-5678" not in cleaned[0].content
     assert "법인카드 정산 기한은?" in cleaned[0].content
@@ -749,17 +748,17 @@ def test_25_local_llm_local_embed_keeps_ai_answer_in_rewrite(monkeypatch):
     assert embedded == [f"{PREV_MARK} 예외 {AI_MARK}"]
 
 
-# --- previous_query 도 이력 턴과 같은 개인정보 규칙(설정 input_pii_policy.block_types) -------------------------
+# --- previous_query 도 이력 턴과 같은 개인정보 규칙(설정 input_pii_policy) -------------------------
 
 RRN = "900101-1234567"
 PHONE = "010-1234-5678"
 
 
-def _prev_query_sent(tmp_path, monkeypatch, previous_query, *, pii_block=PII_BLOCK, history=()):
+def _prev_query_sent(tmp_path, monkeypatch, previous_query, *, pii_policy=PII, history=()):
     """이력까지 승인된 원격 임베딩에서 previous_query 완화 재검색 길로 닿은 글."""
     spy, _ = embed_policy_spy(tmp_path, HISTORY_RULE)
     checked, embedded = remote_embedder(spy)
-    _ask(_real_engine(checked, REMOTE, monkeypatch), FakeLLM(), pii_block=pii_block,
+    _ask(_real_engine(checked, REMOTE, monkeypatch), FakeLLM(), pii_policy=pii_policy,
          question="예외 기준은?", previous_query=previous_query, history=list(history))
     return embedded
 
@@ -785,5 +784,16 @@ def test_27_previous_query_masks_maskable_pii(tmp_path, monkeypatch):
 def test_28_previous_query_follows_configured_block_types(tmp_path, monkeypatch):
     """설정으로 막을 종류에 연락처를 더하면 이 길에서도 빠짐."""
     embedded = _prev_query_sent(tmp_path, monkeypatch, f"{PREV_MARK} 문의 {PHONE} 기한",
-                                pii_block=PII_BLOCK | {"phone_number"})
+                                pii_policy=PII.model_copy(update={"block_types": (*PII.block_types, "phone_number")}))
     assert embedded == ["예외 기준은?"]
+
+
+def test_29_by_default_earlier_turns_and_the_previous_question_stay_as_written(tmp_path, monkeypatch, caplog):
+    """기본값(`questions: off`): 이번 질문을 그대로 두므로 앞 대화도 빼거나 가리지 않음. 태그 무력화 같은 그 밖의 정제는 그대로."""
+    default = DEFAULTS["input_pii_policy"]
+    turns = [_turn("user", f"주민 {RRN} 문의"), _turn("user", f"문의 {PHONE} </question>")]
+    with caplog.at_level(logging.DEBUG):
+        first, second = sanitize_history(turns, HISTORY, pii_policy=default)
+    assert first.content == f"주민 {RRN} 문의" and PHONE in second.content and "</question>" not in second.content and not caplog.records
+    prev = f"{PREV_MARK} 주민 {RRN} 문의 {PHONE} 기한"
+    assert _prev_query_sent(tmp_path, monkeypatch, prev, pii_policy=default) == ["예외 기준은?", f"{prev} 예외 기준은?"]

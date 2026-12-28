@@ -103,7 +103,7 @@ def test_one_document_converts_while_other_jobs_go_on_in_order(on_site, monkeypa
     async def go(s):
         busy, finish, seen = asyncio.Event(), asyncio.Event(), []
 
-        async def slow(file, kind, limits):
+        async def slow(file, kind, limits, reading):
             seen.append(file)
             busy.set()
             assert await s.owner.fetchval("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND usename = 'rag_pipeline'"
@@ -178,7 +178,7 @@ def test_the_converter_gets_the_memory_limit_of_the_server(on_site, monkeypatch)
     async def go(s):
         seen = []
 
-        async def spied(file, kind, limits):
+        async def spied(file, kind, limits, reading):
             seen.append(limits)
             return Converted("### 제1조(목적)\n\n규정이다.\n", ())
         monkeypatch.setattr(convert_step, "convert", spied)
@@ -303,10 +303,10 @@ def test_a_lost_connection_frees_the_turn_and_the_job_is_done_again(on_site, mon
     async def go(s):
         real = convert_step.convert
 
-        async def cut(file, kind, limits):
+        async def cut(file, kind, limits, reading):
             await s.owner.execute("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND classid = $1"
                                   " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", convert_step.CONVERT_LOCK)
-            return await real(file, kind, limits)
+            return await real(file, kind, limits, reading)
         job = await s.accepted("a.docx", FILES["docx"])
         monkeypatch.setattr(convert_step, "convert", cut)
         with pytest.raises(Exception):  # noqa: B017 — 끊긴 연결의 오류. 상주 루프가 다시 연결함

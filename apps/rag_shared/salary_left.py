@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable, Iterator, Sequence
 from operator import and_, or_
 
-from rag_shared.person_names import has_a_bare_name, is_about_a_person, is_clear_name
+from rag_shared.person_names import People, people
 from rag_shared.salary_table import is_person_label
 from rag_shared.salary_words import UNITS, WIDE_PAY, closed_up, has_amount, has_money, sentences
 
@@ -21,12 +21,13 @@ _NEAR = 100  # 이보다 짧은 문장만 앞뒤 문장에 이어 읽고, 직함
 _HEADING = re.compile(r"(#{1,6})\s(.*)")
 
 
-def pay_left(title: str, masked: str) -> int:
+def pay_left(title: str, masked: str, titles: tuple[str, ...] = ()) -> int:
     """급여로 보이는 금액이 남은 절의 수. 제목에 금액이 있으면 하나로 셈.
     적힌 대로 읽은 것과 벌어진 글자를 붙여 읽은 것 가운데 하나라도 걸리면 듦: 붙이면 `허준 님 월` 의 이름이 `님월` 에 묻힘."""
     readings = [(read(title), list(_sections(masked, read))) for read in (str, closed_up)]
     lines = (line for head, sections in readings for line in (head, *(line for headings, body in sections for line in (*headings[-1:], *body))))
-    names_a_person = any(map(_mentions_a_person, lines))
+    who = people(titles)
+    names_a_person = any(_mentions_a_person(line, who) for line in lines)
     return sum(map(or_, *(_shown(head, sections, names_a_person) for head, sections in readings)))
 
 
@@ -59,12 +60,12 @@ def _sections(text: str, read: Callable[[str], str]) -> Iterator[tuple[list[str]
     yield [heading for _, heading in above], lines
 
 
-def _mentions_a_person(line: str) -> bool:
+def _mentions_a_person(line: str, who: People) -> bool:
     """이름 + 직함 · 님, 이름표(`성명`), 이름만 든 칸. 직함 없는 이름은 짧은 문장에서만: 긴 글에는 이름처럼 읽히는 말(`마진율`)이 많음."""
     cells = [cell.strip(" *") for cell in _CELL_END.split(line)]
-    if is_about_a_person(line) or any(map(is_person_label, cells)):
+    if who.is_about_a_person(line) or any(map(is_person_label, cells)):
         return True
-    return any(is_clear_name(cell, cell) for cell in cells) or any(has_a_bare_name(sentence) for _, sentence in sentences(line) if len(sentence) <= _NEAR)
+    return any(who.is_clear_name(cell, cell) for cell in cells) or any(who.has_a_bare_name(sentence) for _, sentence in sentences(line) if len(sentence) <= _NEAR)
 
 
 def _shows_pay(lines: Sequence[str], is_named: bool) -> bool:

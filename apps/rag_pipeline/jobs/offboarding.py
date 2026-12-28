@@ -8,12 +8,13 @@ import logging
 import time
 from argparse import ArgumentParser, ArgumentTypeError
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from datetime import time as clock_time
 from uuid import UUID
 
 from rag_pipeline.convert.errors import Limits
+from rag_pipeline.convert.process import Reading
 from rag_pipeline.jobs import JobConfigError, check_or_config_error, job_config, job_setting
 from rag_pipeline.offboarding import accounts
 from rag_pipeline.offboarding.account_values import Targets, Values, count_documents, read_values
@@ -30,6 +31,7 @@ from rag_shared.audit import last_account_events
 from rag_shared.current_version import KST
 from rag_shared.offboarding import Leave
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
+from rag_shared.text_reading.client import scan_reader
 
 log = logging.getLogger(__name__)
 
@@ -80,6 +82,7 @@ class _Order:
     by: UUID | None  # 짚은 사람
     nightly_at: clock_time
     dry_run: bool
+    reading: Reading | None = None  # 스캔본을 읽는 법
 
     def targets(self, leaves: Mapping[UUID, Leave]) -> Targets:
         return Targets(leaves, self.policy.reasons, self.policy.min_digits)
@@ -188,7 +191,7 @@ async def _open_places(conn, order: _Order, targets: Targets, values: Values) ->
             log.warning("대상 계정이나 그 값을 쓰는 사람이 바뀌어 멈춤", extra={"event": "offboarding.accounts_changed"})
             raise Stop
 
-    return Places(conn, Finder(values.all), build_original_store(cfg), build_archive_store(cfg), build_original_remover(cfg), limits,
+    return Places(conn, Finder(values.all), build_original_store(cfg), build_archive_store(cfg), build_original_remover(cfg), limits, order.reading,
                   Embedding(conn, cfg), unchanged, BY_HAND if order.picked else NIGHTLY, order.dry_run)
 
 
@@ -211,7 +214,8 @@ async def purge_offboarded(conn, tally, **asked) -> None:
         await _hold(conn, chosen.waiting, accounts.WAITING)
     _notice(chosen.unlisted, "unlisted", "까닭이 퇴사로 정한 값이 아니어서 지우지 않은 계정 %d명. 퇴사면 계정 화면에서 까닭을 퇴사로 고치거나, offboarding_purge 의 reasons 에 더하거나, --account 로 짚음")
     _notice(len(chosen.stopped), "stopped", "까닭이 이제 offboarding_purge 의 reasons 에 없어 멈춘 계정 %d명")
-    await _purge(conn, tally, order, chosen)
+    async with scan_reader() as reader:
+        await _purge(conn, tally, replace(order, reading=Reading.of(reader, await job_setting(conn, "scan"))), chosen)
 
 
 async def _purge(conn, tally, order: _Order, chosen: Chosen) -> None:
@@ -260,7 +264,7 @@ def _person(row: Mapping | None, found: Mapping[str, str], leave: Leave) -> Pers
 async def _walk(run: Run, values: Values) -> None:
     ended = await run.all()
     _notice(run.unread, "unread", "읽을 수 없어 값이 있는지 모르는 파일 %d개")
-    _notice(run.places.partly_read, "partly_read", "메모 · 머리글처럼 글로 바꾸지 못한 부분이 있는 원본 %d개. 그 부분은 찾지 못함")
+    _notice(run.places.partly_read, "partly_read", "메모 · 머리글처럼 글로 바꾸지 못했거나 그림에서 읽어 틀릴 수 있는 부분이 있는 원본 %d개. 그 부분은 찾지 못함")
     _notice(run.gone, "gone", "저장소에 없다고 적혀 있어 읽지 못한 원본 %d개. 옛 저장소나 백업에 남아 있으면 사람이 지워야 함")
     _notice(run.unsure, "unsure_total", "줄이 나뉘어 남의 이메일일 수도 있어 지우지 않은 판과 접수 %d개. 사람이 확인해야 함(offboarding/README.md)")
     if run.places.dry_run:

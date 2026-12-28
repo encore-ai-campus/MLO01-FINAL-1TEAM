@@ -4,6 +4,7 @@ import time
 import pytest
 
 from rag_shared.cleanse import cleanse, mask_pii
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.salary import salary_notices, tells_of_pay
 from rag_shared.salary_left import pay_left
 from rag_shared.salary_words import closed_up
@@ -90,5 +91,5 @@ def test_repeated_letters_do_not_hold_the_worker(text):
     masked = mask_pii(cleanse(text))[0]
     pay_left("", masked)
     pay_left(text, "")
-    header_pii({"title": text}, ())
+    header_pii({"title": text}, DEFAULTS["input_pii_policy"])
     assert time.perf_counter() - started < 5

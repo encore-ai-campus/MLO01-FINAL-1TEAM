@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from itertools import pairwise
 from typing import NamedTuple
 
-from rag_shared.person_names import TITLES, introduces_a_person, is_clear_name, is_name
+from rag_shared.person_names import People
 from rag_shared.salary_words import CELL_FIGURE, LABEL_PAY, PAY, THOUSANDS
 
 _PERSON = re.compile(r".*성명|성명(?:[/·,]|및).*|사원명(?:(?:[/·,]|및).*)?|성함|(?:임?직원|근로자|종업원|대상자|수급자|수령인|담당자|강사)명"
@@ -18,7 +18,6 @@ _NAME_LABELS = frozenset(("이름", "name"))  # 값이 사람 이름 모양이�
 # 사람이 아닌 말(`배우자` · `연구팀`)도 값으로 오는 이름표. 값이 틀림없는 이름일 때만 사람
 _MAYBE_PERSON = frozenset("담당자 직원 사원 임직원 근로자 종업원 대상자 수령인 수급자 강사 부서장 팀장 실장 본부장 대표이사 대표자".split())
 _MAIN_HEADS = frozenset(("", "구분", "항목", "내역", "지급항목"))  # 옆 칸이 모두 사람 이름이면 사람마다 한 열인 표
-_TITLES = frozenset(TITLES.split("|"))
 _KIND = re.compile(r"직종|직군|직무|직급|직급명|직위|직책|지역|도시|근무지|출장지|부서|등급")  # 머리가 이것인 열은 사람이 아님
 _TOTAL = re.compile(r"(?:합|총|소|총합|지급)?계|총액|평균|비고")
 _NOT_PAY_COLUMN = re.compile(r"번호|사번|코드|일자|날짜|연도|년도|입사|퇴사|생년|연락처|전화|시간|일수|근속|나이|no")
@@ -48,19 +47,19 @@ class _Table(NamedTuple):
     above: list[str]  # 같은 절에서 표 앞에 나온 글. 앞 표가 있으면 그 뒤의 것만
 
 
-def salary_table_spans(text: str) -> Iterable[tuple[int, int]]:
+def salary_table_spans(text: str, who: People) -> Iterable[tuple[int, int]]:
     before: _Table | None = None  # 같은 절의 앞 표
     for table in _tables(text):
         is_same_section = not any(line.startswith("#") for line in table.above)
-        if _is_persons_pay(table, before if is_same_section else None):
+        if _is_persons_pay(table, before if is_same_section else None, who):
             yield from _amounts(table.rows)
         before = table
 
 
-def _is_persons_pay(table: _Table, before: _Table | None) -> bool:
+def _is_persons_pay(table: _Table, before: _Table | None, who: People) -> bool:
     near = [line for line in table.above[-_NEAR:] if len(line) <= 2 * _CELL_READ_MAX]
     if _has_pay(table.rows):
-        return _names_people(table.rows) or _is_one_persons(table, near, before)
+        return _names_people(table.rows, who) or _is_one_persons(table, near, before, who)
     return any(_PERSON.fullmatch(cell.label) for row in table.rows for cell in row) and any(PAY.search(line) for line in near)
 
 
@@ -131,23 +130,23 @@ def _has_pay(rows: _Rows) -> bool:
     return any(_is_pay(cell.label) for row in rows for cell in row)
 
 
-def _is_name(cell: _Cell) -> bool:
-    return len(cell.text) <= _CELL_READ_MAX and is_name(cell.label, cell.text.strip(" *"))
+def _is_name(cell: _Cell, who: People) -> bool:
+    return len(cell.text) <= _CELL_READ_MAX and who.is_name(cell.label, cell.text.strip(" *"))
 
 
-def _is_clear_name(cell: _Cell) -> bool:
+def _is_clear_name(cell: _Cell, who: People) -> bool:
     if len(cell.text) > _CELL_READ_MAX:
         return False
     text = cell.text.strip(" *")
     if in_unit := _IN_UNIT.fullmatch(text):
-        return is_clear_name(in_unit[1], in_unit[1])
-    return is_clear_name(cell.label, text)
+        return who.is_clear_name(in_unit[1], in_unit[1])
+    return who.is_clear_name(cell.label, text)
 
 
-def _names_people(rows: _Rows) -> bool:
-    if any(_PERSON.fullmatch(cell.label) for row in rows for cell in row) or any(map(_heads_are_people, rows)):
+def _names_people(rows: _Rows, who: People) -> bool:
+    if any(_PERSON.fullmatch(cell.label) for row in rows for cell in row) or any(_heads_are_people(row, who) for row in rows):
         return True
-    return any(map(_holds_people, _columns(rows))) or any(_names_beside(row) for row in rows)
+    return any(_holds_people(column, who) for column in _columns(rows)) or any(_names_beside(row, who) for row in rows)
 
 
 def _columns(rows: _Rows) -> Iterator[list[_Cell]]:
@@ -159,22 +158,22 @@ def _columns(rows: _Rows) -> Iterator[list[_Cell]]:
             yield [rows[top][c], *(row[c] for row in rows[top + 1:] if c < len(row) and not _is_total(row))]
 
 
-def _holds_people(column: Sequence[_Cell]) -> bool:
+def _holds_people(column: Sequence[_Cell], who: People) -> bool:
     """`이름` 아래는 하나라도, 그 밖의 열은 모두 이름 모양이고 절반 넘게 틀림없는 이름일 때. `대상자` 는 절반 넘게만."""
     head, *below = column
     below = [cell for cell in below if cell.label.strip("-")]
     if _is_label(head, _NAME_LABELS):
-        return any(map(_is_name, below))
-    if _KIND.fullmatch(head.label) or sum(map(_is_clear_name, below)) * 2 <= len(below):
+        return any(_is_name(cell, who) for cell in below)
+    if _KIND.fullmatch(head.label) or sum(_is_clear_name(cell, who) for cell in below) * 2 <= len(below):
         return False
-    return _is_label(head, _MAYBE_PERSON) or all(_is_name(cell) or _is_clear_name(cell) for cell in below)
+    return _is_label(head, _MAYBE_PERSON) or all(_is_name(cell, who) or _is_clear_name(cell, who) for cell in below)
 
 
-def _names_beside(row: Sequence[_Cell]) -> bool:
+def _names_beside(row: Sequence[_Cell], who: People) -> bool:
     """이름표의 바로 오른쪽에 이름: `이름 | 홍길동`."""
     pairs = [*pairwise(row)]
-    by_name = any(_is_name(value) for label, value in pairs if _is_label(label, _NAME_LABELS))
-    return by_name or any(_is_clear_name(value) for label, value in pairs if _is_label(label, _MAYBE_PERSON))
+    by_name = any(_is_name(value, who) for label, value in pairs if _is_label(label, _NAME_LABELS))
+    return by_name or any(_is_clear_name(value, who) for label, value in pairs if _is_label(label, _MAYBE_PERSON))
 
 
 def _is_total(row: Sequence[_Cell]) -> bool:
@@ -186,31 +185,31 @@ def _is_label(cell: _Cell, labels: frozenset[str]) -> bool:
     return not labels.isdisjoint(re.split("[/·,]", cell.label))
 
 
-def _heads_are_people(row: Sequence[_Cell]) -> bool:
+def _heads_are_people(row: Sequence[_Cell], who: People) -> bool:
     """`구분 | 홍길동 | 김철수 | 합계`."""
     heads = [cell for cell in row[1:] if cell.label and not _TOTAL.fullmatch(cell.label)]
     if not heads or row[0].label not in _MAIN_HEADS:
         return False
-    return all(map(_is_clear_name, heads))
+    return all(_is_clear_name(cell, who) for cell in heads)
 
 
-def _is_one_persons(table: _Table, near: Sequence[str], before: _Table | None) -> bool:
+def _is_one_persons(table: _Table, near: Sequence[str], before: _Table | None, who: People) -> bool:
     """사람마다 한 표: 앞 글이 `성명: 홍길동` · `홍길동 과장` 이거나 앞 표가 한 사람의 인적사항. 직급별 기준표는 아님."""
     labels = {cell.label for row in table.rows for cell in row}
-    if len(labels & _TITLES) > 1 or any(_KIND.fullmatch(cell.label) for cell in table.rows[0][:1]):
+    if len(labels & who.titles) > 1 or any(_KIND.fullmatch(cell.label) for cell in table.rows[0][:1]):
         return False
-    return _is_about_one(near) or _is_profile(before.rows if before else [])
+    return _is_about_one(near, who) or _is_profile(before.rows if before else [], who)
 
 
-def _is_about_one(near: Sequence[str]) -> bool:
+def _is_about_one(near: Sequence[str], who: People) -> bool:
     last = _LINE_MARKS.sub("", near[-1]) if near else ""
-    return is_clear_name(_NOISE.sub("", last), last) or any(map(introduces_a_person, near))
+    return who.is_clear_name(_NOISE.sub("", last), last) or any(map(who.introduces_a_person, near))
 
 
-def _is_profile(rows: _Rows) -> bool:
+def _is_profile(rows: _Rows, who: People) -> bool:
     """`성명 | 홍길동 | 사번 | 10234` 처럼 한 사람만 적은 표."""
     is_labelled = any(_PERSON.fullmatch(cell.label) or _is_label(cell, _NAME_LABELS) for row in rows for cell in row)
-    return is_labelled and sum(_is_name(cell) for row in rows for cell in row) == 1
+    return is_labelled and sum(_is_name(cell, who) for row in rows for cell in row) == 1
 
 
 # --- 금액의 자리 --------------------------------------------------------------------------------------------------

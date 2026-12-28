@@ -22,7 +22,8 @@ API = HTTP | AUDIT | DENIED | {
     "rag_ke_stage_duration_seconds": {"stage"}, "rag_search_fallback_total": {"reason"}, "rag_qa_fallback_total": {"reason"},
     "rag_search_llm_calls_total": set(), "rag_search_over_min_total": set(), "rag_qa_insufficient_total": set(), "rag_qa_citations_dropped_total": set(),
     "rag_feedback_link_failures_total": set(), "rag_feedback_received_total": {"type"}, "rag_qa_llm_slot_wait_seconds": set(),
-    "rag_model_info": {"slot"}, "rag_model_shadow_total": {"slot", "agree"}, "rag_model_skipped_total": {"slot", "reason"}}
+    "rag_model_info": {"slot"}, "rag_model_shadow_total": {"slot", "agree"}, "rag_model_skipped_total": {"slot", "reason"},
+    "rag_text_reading_latency_seconds": set(), "rag_capture_total": {"outcome"}}
 WORKER = AUDIT | {
     "pipeline_documents_total": {"outcome"}, "pipeline_last_success_timestamp_seconds": set(), "rag_ingest_duration_seconds": set(),
     "rag_ingest_embed_slot_wait_seconds": set(), "rag_reconcile_diff_total": {"kind"}, "rag_ingest_queue_items": {"status"},

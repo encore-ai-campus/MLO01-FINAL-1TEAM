@@ -49,7 +49,8 @@ def admin() -> AuthContext:
 
 
 POLICY = DEFAULTS["feedback_policy"]
-CALLER = detail.Caller(default_reader(admin()), {}, "adm-t", None, "all", POLICY, PII_BLOCK, (), split=lambda version: {})
+PII = DEFAULTS["input_pii_policy"]
+CALLER = detail.Caller(default_reader(admin()), {}, "adm-t", None, "all", POLICY, DEFAULTS["input_pii_policy"], (), split=lambda version: {})
 
 
 def conflict(call) -> str:
@@ -98,7 +99,7 @@ def test_rejected_transitions_and_unchanged_requests():
 def test_transition_table_follows_the_setting():
     """전이 표를 좁히면 그 전이는 409 FEEDBACK_TRANSITION_INVALID(지금 오류 꼴), 남긴 전이는 그대로."""
     narrow = parse_setting("feedback_policy", {"transitions": {"open": ["in_review"], "in_review": ["resolved", "dismissed"]}})
-    caller = detail.Caller(default_reader(admin()), {}, "adm-t", None, "all", narrow, PII_BLOCK, (), split=lambda version: {})
+    caller = detail.Caller(default_reader(admin()), {}, "adm-t", None, "all", narrow, DEFAULTS["input_pii_policy"], (), split=lambda version: {})
     assert conflict(lambda: process.process_changes(feedback(), {"review_status": "resolved"}, AT, caller)) \
         == "FEEDBACK_TRANSITION_INVALID"
     assert process.process_changes(feedback(), {"review_status": "in_review"}, AT, caller) == {"review_status": "in_review"}
@@ -182,7 +183,7 @@ def test_denial_audit_once_per_document(monkeypatch):
     ctx = admin()
     detail.audit_reading(None, loaded(cite(), cite("D-2", DENIED_A, "v0.9", current=False), cite("D-2", DENIED_B),
                                       cite("D-3", UNVERIFIED), cite("D-4", UNREADABLE, "v0.1", current=False)),
-                         detail.Caller(default_reader(ctx), {}, "adm-t", None, "all", POLICY, PII_BLOCK, (), split=lambda version: {}))
+                         detail.Caller(default_reader(ctx), {}, "adm-t", None, "all", POLICY, DEFAULTS["input_pii_policy"], (), split=lambda version: {}))
     assert written == [
         {"doc_id": "D-2", "trace_id": "adm-t", "actor_role": "admin", "reason": "grade_a_denied", "via": "feedback",
          "doc_version": "v0.9"},
@@ -219,12 +220,15 @@ def test_export_selection_keys_and_csv():
         assert not export.exportable(cited, levels)
     row = {"feedback_id": FEEDBACK, "feedback_type": "like", "dept_code": "FIN", "knowledge_pack": "it_service",
            "query_text": "=SUM(A1)"}
-    case = export.golden_case(row, [cite("D-1"), cite("D-2"), cite("D-1", version="v0.9")])
+    case = export.golden_case(row, [cite("D-1"), cite("D-2"), cite("D-1", version="v0.9")], PII)
     assert case.model_dump(mode="json") == {
         "id": f"GQA-FB-{FEEDBACK}", "category": None, "mode": "qa", "actor_dept": "FIN", "pack": "it_service",
         "query": "=SUM(A1)", "expected_doc_ids": ["D-1", "D-2"], "expected_behavior": "answer_with_citation",
         "expected_answer_points": [], "source_feedback_id": str(FEEDBACK)}
-    assert export.golden_case({**row, "feedback_type": "error_report"}, [cite()]).expected_behavior is None
+    assert export.golden_case({**row, "feedback_type": "error_report"}, [cite()], PII).expected_behavior is None
+    told = {**row, "query_text": "900101-1234567 탁봄 매니저 연봉 5,200만 원이 맞나요?"}  # 질문을 가리지 않는 회사여도 파일에는 가려서 냄
+    for changes, pay in (({}, "5,200만 원"), ({"questions": "mask"}, "5,200만 원"), ({"person_titles": ["매니저"]}, "[급여]")):
+        assert export.golden_case(told, [cite()], parse_setting("input_pii_policy", changes)).query == f"[주민번호] 탁봄 매니저 연봉 {pay}이 맞나요?"
     file = asyncio.run(export.write_cases([case]))
     raw = file.read()
     file.close()
@@ -305,7 +309,7 @@ def test_routes_match_openapi(monkeypatch):
 
     async def golden_cases(pool, caller, query):
         return [export.golden_case({"feedback_id": FEEDBACK, "feedback_type": "error_report", "dept_code": None,
-                                    "knowledge_pack": "base", "query_text": "q"}, [cite()])]
+                                    "knowledge_pack": "base", "query_text": "q"}, [cite()], PII)]
 
     monkeypatch.setattr(detail, "get_feedback", get_feedback)
     monkeypatch.setattr(process, "update_feedback", update_feedback)

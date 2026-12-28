@@ -26,6 +26,7 @@ _VALUES = {"Widget": "V", "FreeText": "Contents"}  # 양식 칸의 값, 메모 �
 class Look:
     unread: bool  # 그림이나 선뿐이라 글자를 읽지 못한 쪽
     pictured: bool  # 큰 그림이 있는 쪽
+    covered: bool = False  # 그림이 쪽을 덮음
 
 
 def check_page(page: Page, notices: Notices) -> Look:
@@ -35,14 +36,12 @@ def check_page(page: Page, notices: Notices) -> Look:
     shares = [abs((image["x1"] - image["x0"]) * (image["bottom"] - image["top"])) / area for image in page.images]
     biggest = max(shares, default=0)
     unread = len(chars) < MIN_PAGE_CHARS and (biggest >= BIG_IMAGE if chars else bool(shares or page.curves))  # 글자를 그림이나 선으로 그린 쪽
-    notices.add("UNREAD_PAGE", unread, number)
-    notices.add("OCR_LAYER", not unread and biggest >= FULL_IMAGE, number)
     notices.add("IMAGE", 0 if unread else sum(BIG_IMAGE <= share < FULL_IMAGE for share in shares), number)
     turned = [char["text"] for char in chars if not char["upright"]]
     notices.add("ROTATED", len(turned), number)
     notices.left_out.append("".join(turned))
     notices.add("FILLED_FIELD", sum(_written(page)), number)
-    return Look(unread, biggest >= BIG_IMAGE)
+    return Look(unread, biggest >= BIG_IMAGE, biggest >= FULL_IMAGE)
 
 
 def check_text(page: Page, chars: list[dict[str, Any]], lines: list[Line], notices: Notices) -> None:

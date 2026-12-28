@@ -1,6 +1,6 @@
 """문서 관리 파이프라인 복원 작업 4종(4.1 승인 · 6.1 되돌리기 · 6.2 되살리기 · 6.3 복원 결과)."""
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from datetime import date
 from typing import Any
 from uuid import UUID
@@ -37,6 +37,7 @@ from rag_shared.policy import ACCESS_KEYS
 from rag_shared.policy.permission import Action, decide
 from rag_shared.policy.document_view import not_view_sql
 from rag_shared.policy.protection import denial_reason
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.sql import render
 from rag_shared.version_header import split_header
@@ -117,10 +118,10 @@ async def approve_version(
     body: OptionalReasonRequest,
     who: Access,
     *,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
 ) -> RestoreJobAcceptedResponse:
     """4.1 검수 대기 판 승인(202). DB 원본 current_version_id · 소관 부서 · 열람 값을 작업에 담아 넘김."""
-    masked_reason, warnings = check_reason(body.reason, pii_block)
+    masked_reason, warnings = check_reason(body.reason, pii_policy)
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_reviewed(pool, conn, who, doc_id)
@@ -155,10 +156,10 @@ async def rollback_version(
     who: Access,
     *,
     today: date | None = None,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
 ) -> RestoreJobAcceptedResponse:
     """6.1 직전 보관 판(N-1)으로 되돌리기(202). 볼 수 없는 문서 · 판은 404 + acl_denied(via=rollback)."""
-    masked_reason, warnings = check_reason(body.reason, pii_block)
+    masked_reason, warnings = check_reason(body.reason, pii_policy)
     day = today or today_kst()
 
     async with pool.acquire() as conn, conn.transaction():
@@ -194,13 +195,13 @@ async def reactivate_version(
     who: Access,
     *,
     today: date | None = None,
-    pii_block: Collection[str],
+    pii_policy: InputPiiPolicy,
 ) -> RestoreJobAcceptedResponse:
     """6.2 보관 판 되살리기(202). 볼 수 없는 문서 · 판은 404 + acl_denied(via=reactivate)."""
     day = today or today_kst()
     if body.effective_to is not None and body.effective_to < day:
         raise ApiError(422, "VALIDATION_FAILED", "effective_to: 오늘 이후 날짜여야 합니다.", {"field": "effective_to"})
-    masked_reason, warnings = check_reason(body.reason, pii_block)
+    masked_reason, warnings = check_reason(body.reason, pii_policy)
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_managed(pool, conn, who, doc_id, Action.REACTIVATE)

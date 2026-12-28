@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 
 from rag_api.accounts import changes, dept_access, frame, people
 from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, DeactivateRequest, DeptGrantRequest, EndDateRequest, ExtraDeptsRequest, ReactivateRequest, RoleChangeRequest
-from rag_api.adapters.rest.deps import _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_block, require_trusted_active
+from rag_api.adapters.rest.deps import _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_policy, require_trusted_active
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import trace_id
 from rag_api.contracts.documents_admin import OptionalReasonRequest
@@ -44,7 +44,7 @@ async def _reader(asker: Asker) -> people.Asker:
 def _changer(action: AccountAction) -> Callable[..., Awaitable[frame.Asked]]:
     async def dependency(request: Request, user_id: UUID, asker: Asker) -> frame.Asked:
         """본문을 읽기 전에 막음. 막힌 것은 감사에 남김."""
-        asked = frame.Asked(request.app.state.pool, user_id, action, frame.Caller(asker.ctx, trace_id(request), client_ip(request), pii_block(request)))
+        asked = frame.Asked(request.app.state.pool, user_id, action, frame.Caller(asker.ctx, trace_id(request), client_ip(request), pii_policy(request)))
         if not changes_any(asker.ctx, asker.roles, asker.rules, action):
             raise frame.refused(asked)
         return asked

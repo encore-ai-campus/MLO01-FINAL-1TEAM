@@ -12,7 +12,7 @@ from fakes import settings_snapshot
 from test_ingestion import DEPTS, DOC, upload
 from test_ingestion import app as app  # noqa: F401  (고정물)
 
-from rag_api.adapters.rest.deps import _REASON_400, pii_block
+from rag_api.adapters.rest.deps import _REASON_400, pii_policy
 from rag_api.contracts.qa import ConversationTurn
 from rag_api.feedback.service import protect_texts
 from rag_api.qa.rewrite import sanitize_history
@@ -25,7 +25,7 @@ from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.policy_settings.input_pii_policy import _NUMBERED, _PLAIN, pii_phrase
 
 BEFORE = json.loads((Path(__file__).parents[1] / "fixtures" / "policy_rules_before.json").read_text(encoding="utf-8"))["texts"]
-PHONE_BLOCKED = parse_setting("input_pii_policy", {"block_types": [*sorted(PII_BLOCK), "phone_number"], "mask_types": ["salary"]})
+PHONE_BLOCKED = parse_setting("input_pii_policy", {"block_types": [*sorted(PII_BLOCK), "phone_number"], "mask_types": ["salary"], "questions": "mask"})
 PHONE = "담당자 010-1234-5678 확인"
 
 
@@ -41,28 +41,30 @@ def test_phrase_covers_every_known_type_and_default_texts_are_byte_same():
 
 
 def test_reason_check_blocks_phone_when_the_company_moves_it_to_block_types():
-    assert check_reason(PHONE, DEFAULTS["input_pii_policy"].block_types) == ("담당자 [연락처] 확인", ["WARN:PII_IN_REASON"])
+    assert check_reason(PHONE, DEFAULTS["input_pii_policy"]) == ("담당자 [연락처] 확인", ["WARN:PII_IN_REASON"])
     with pytest.raises(ApiError) as e:
-        check_reason(PHONE, PHONE_BLOCKED.block_types)
+        check_reason(PHONE, PHONE_BLOCKED)
     assert e.value.http_status == 400 and "연락처" in e.value.message
     assert e.value.extra == {"issues": ["DATA:PII_IN_REASON:phone_number"]}
 
 
 def test_feedback_and_qa_history_follow_the_setting():
-    assert protect_texts({"comment": PHONE}, PII_BLOCK)[1] == ["WARN:PII_IN_REASON"]
+    assert protect_texts({"comment": PHONE}, DEFAULTS["input_pii_policy"])[1] == ["WARN:PII_IN_REASON"]
     with pytest.raises(ApiError) as e:
-        protect_texts({"comment": PHONE}, PHONE_BLOCKED.block_types)
+        protect_texts({"comment": PHONE}, PHONE_BLOCKED)
     assert e.value.http_status == 400 and e.value.extra["issues"] == ["DATA:PII_IN_REASON:phone_number"]
     turns = [ConversationTurn(role="user", content=PHONE)]
     cfg = Config(database_url="x")
-    assert len(sanitize_history(turns, cfg, pii_block=PII_BLOCK)) == 1
-    assert sanitize_history(turns, cfg, pii_block=PHONE_BLOCKED.block_types) == ()
+    assert sanitize_history(turns, cfg, pii_policy=PHONE_BLOCKED) == ()
+    for policy, kept in ((DEFAULTS["input_pii_policy"], PHONE), (parse_setting("input_pii_policy", {"questions": "mask"}), "담당자 [연락처] 확인"),
+                         (PHONE_BLOCKED.model_copy(update={"questions": "off"}), PHONE)):
+        assert [turn.content for turn in sanitize_history(turns, cfg, pii_policy=policy)] == [kept]
 
 
 def test_request_reads_the_pinned_snapshot():
     snap = SimpleNamespace(input_pii_policy=PHONE_BLOCKED)
     req = SimpleNamespace(state=SimpleNamespace(), app=SimpleNamespace(state=SimpleNamespace(settings_snapshot=snap)))
-    assert pii_block(req) == PHONE_BLOCKED.block_types
+    assert pii_policy(req) == PHONE_BLOCKED
 
 
 def test_pipe_upload_blocks_phone_from_the_pipe_snapshot(app):  # noqa: F811

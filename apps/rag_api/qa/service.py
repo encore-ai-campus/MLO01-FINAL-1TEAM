@@ -1,6 +1,6 @@
 """AI 답변 `qa.answer`(qa.md, 약속서 03B, qa 계획 3.1~3.6).
 
-요청 확인 → 질문 판별 → 고정 계획(retrieve 1회 + 완화 재검색 1회) → 근거 부족 판정(R3) → 근거 선택(R1)
+요청 확인 → 질문의 개인정보 가리기(회사가 켰을 때) → 질문 판별 → 고정 계획(retrieve 1회 + 완화 재검색 1회) → 근거 부족 판정(R3) → 근거 선택(R1)
 → LLM(슬롯, 구조화 출력, R2 병기 지시. 넘기지 않은 근거를 인용하면 한 번 더) → 인용 검증 → 조립(배지·머리말·안내·충돌 카드)
 LLM 으로 보내기 직전마다, 그리고 내보내기 직전에 이 사람이 근거를 지금도 볼 수 있는지 다시 봄(25차 61줄이 승인한 설계).
 LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그대로 내는 대체 응답(fallback_excerpts)입니다.
@@ -29,6 +29,7 @@ from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_api.shared.access_audit import audit_later, denial_detail
 from rag_api.shared.clauses import clause_label
+from rag_api.shared.question_pii import without_pii
 from rag_shared import metrics
 from rag_shared.current_version import today_kst
 from rag_shared.llm import LLMClient, LLMFailed
@@ -39,6 +40,7 @@ from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.answer_texts import AnswerTexts
 from rag_shared.policy_settings.document_conflicts import DEFAULT_DOCUMENT_CONFLICTS, DocumentConflicts
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.tokenize import tokenize_ko
@@ -57,7 +59,7 @@ class QASettings:
     """답변 하나가 쓰는 회사 설정: 요청에 고정한 스냅샷의 값."""
     departments: dict[str, str]  # 부서 코드 → 표시 이름
     qa_departments: QADepartments
-    pii_block: Collection[str]  # `input_pii_policy.block_types`
+    pii_policy: InputPiiPolicy
     max_question_chars: int  # `request_limits.qa_question_max_chars`. 다시 쓴 질문도 이 길이까지
     history: QaHistoryPolicy
     review_cycle: DocumentReviewCycle  # `unverified` 배지
@@ -78,6 +80,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     ctx, trail, texts = who.ctx, trail or AnswerTrail(), settings.texts
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     cfg = engine.cfg
+    original = " ".join(req.question.split())  # 가리기 전의 글: 추천 질문인지 견주는 데만
+    req = req.model_copy(update={"question": without_pii(req.question, settings.pii_policy, trace_id)})
     orig_analysis = analyze(req.question, rules, settings.qa_departments.name_parts)
     analysis = orig_analysis
     search_query = req.question
@@ -107,7 +111,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                                     suggested_questions=settings.qa_departments.ojt_questions.get(ctx.dept_code or "", []),
                                     related_laws=laws, status=status, trace_id=trace_id)
 
-    suggested = req.from_ojt or settings.qa_departments.suggests(ctx.dept_code, orig_analysis.text)  # 화면이 알리지 않아도 A급을 뺌(22차 4-1)
+    suggested = req.from_ojt or settings.qa_departments.suggests(ctx.dept_code, original)  # 화면이 알리지 않아도 A급을 뺌(22차 4-1)
     gate = Gate.DERIVE if suggested else Gate.READ
     visible_now = await engine.watch(who, today=today, gate=gate)
     doc_ids: tuple[str, ...] = ()
@@ -135,7 +139,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     # 멀티턴 이력 정제(P1-2, P2-4): 치명 PII 턴 drop + _inert, 유효 user 턴 0건이면 previous_query 경로로 안전 폴백
     llm_cfg = getattr(llm, "cfg", None) or cfg
     llm_is_local = bool(llm_cfg is not None and llm_cfg.llm_is_local)
-    clean_history = sanitize_history(req.history, settings.history, pii_block=settings.pii_block, trace_id=trace_id) if req.history else ()
+    clean_history = sanitize_history(req.history, settings.history, pii_policy=settings.pii_policy, trace_id=trace_id) if req.history else ()
     if clean_history and not any(t.role == "user" for t in clean_history):
         clean_history = ()
     # 재작성문은 원격 임베딩으로도 감: LLM 이나 임베딩 중 하나라도 원격이면 사용자 턴만.
@@ -188,9 +192,9 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     else:
         res, judged = await look("question", req.question, own, law_min=law_min)
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
-        # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
+        # 앞 질문도 이력 턴과 같은 개인정보 규칙(설정 `questions`): `mask` 면 막을 종류가 있는 글은 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
         prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], settings.history,
-                                 pii_block=settings.pii_block, trace_id=trace_id)
+                                 pii_policy=settings.pii_policy, trace_id=trace_id)
                 if judged.lacking and not clean_history and req.previous_query else ())
         if prev:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
             res, judged = await look("with_previous", f"{prev[0].content} {req.question}", own, question_text=req.question)  # 코사인도 새 결과의 것

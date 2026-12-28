@@ -120,6 +120,7 @@ def shared_dsn():
         await apply_increment(conn, "20261231_02_account_end_date")  # 두 앱이 시작할 때와 요청마다 보는 칸
         await apply_increment(conn, "20261231_04_account_access")  # 서버가 시작할 때와 요청마다 보는 표
         await apply_increment(conn, "20261231_06_document_entry")  # 워커가 판에 남기는 급여의 경고
+        await apply_increment(conn, "20261231_10_company_words")  # 질문을 가릴지를 저장하는 시험
         await conn.executemany(
             "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
             " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, CASE WHEN $4::varchar IS NULL THEN NULL ELSE NOW() END)"

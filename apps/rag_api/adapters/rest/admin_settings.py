@@ -10,7 +10,7 @@ from rag_api.adapters.rest.deps import (
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     _REASON_400,
-    pii_block,
+    pii_policy,
     request_features,
     require_feature,
     require_feature_in_pack,
@@ -56,7 +56,7 @@ async def _review_caller(request: Request, response: Response,
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return detail.Caller(request_reader(request, ctx), dict(request_departments(request) or {}), trace_id(request), client_ip(request),
                          request_features(request, ctx).depts("review_feedback"), request_policy(request, "feedback_policy"),
-                         pii_block(request), view_policy(request).hide_answers_citing_levels,  # 의존성과 같은 요청 고정 스냅샷
+                         pii_policy(request), view_policy(request).hide_answers_citing_levels,  # 의존성과 같은 요청 고정 스냅샷
                          request.app.state.split_version)
 
 
@@ -82,7 +82,7 @@ async def export_golden_candidates(request: Request, response: Response, query: 
                                    ctx: Annotated[AuthContext, Depends(require_feature_in_pack("export_golden"))]) -> Response:
     # 범위는 전사(신고 검수 설정과 따로, 계획 1.2), 등급 · 개인정보 종류는 요청 고정 스냅샷
     caller = detail.Caller(request_reader(request, ctx), {}, trace_id(request), client_ip(request), "all",
-                           request_policy(request, "feedback_policy"), pii_block(request), view_policy(request).hide_answers_citing_levels,
+                           request_policy(request, "feedback_policy"), pii_policy(request), view_policy(request).hide_answers_citing_levels,
                            request.app.state.split_version)
     cases = await export.golden_cases(request.app.state.pool, caller, query)
     if query.format == "json":
@@ -214,7 +214,7 @@ async def put_active_pack(
     s = request.app.state
     result = await packs.switch_active_pack(
         request.app, s.pool, body, ctx, trace_id(request), ip=client_ip(request),
-        pii_block=pii_block(request),
+        pii_policy=pii_policy(request),
     )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result

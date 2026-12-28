@@ -45,7 +45,7 @@ def test_splitting_grows_with_the_length_only(cpu_limit, name):
 
 @pytest.mark.parametrize("name", ["숫자 뒤 공백", "연 주석", "긴 숫자"])
 def test_protecting_a_message_grows_with_the_length_only(cpu_limit, name):
-    protect_pii(SHAPES[name][:N // 4], [])
+    protect_pii(SHAPES[name][:N // 4], [], ())
 
 
 @pytest.mark.parametrize("value", ["가" + " " * N + "끝", "가" + "\t" * N + "끝", "# " * (N // 2)])

@@ -11,6 +11,7 @@ from fakes import real_tokenizer_path
 from formats_common import site
 from job_logs import job_logs
 from jobs_common import caller
+from reading_server import reading_server
 from offboarding_common import EMAIL, LEAVER, NUMBER, WORDS, Scene, connect
 from test_api_documents_admin import ADMIN_UID
 from test_ingest_reservation_recovery import rustfs
@@ -505,6 +506,25 @@ def test_a_file_that_cannot_be_read_is_counted_and_not_removed(scene):
         assert k.original(got["doc_id"], (await k.intakes(got["doc_id"]))[0]["object_version_id"])
         assert (await k.record())["state"] == "open" and len((await k.record())["left_ids"]) == 1
         assert await k.purge() == (0, 1, 0) and (await k.record())["state"] == "done"
+    scene(go)
+
+
+def test_a_scanned_original_is_read_like_any_other(scene, monkeypatch):
+    """읽는 서버가 없거나 멈추면 값이 있는지 몰라 남기고, 읽히면 지움. 그림에서 읽은 글은 틀릴 수 있어 건수로 알림."""
+    async def go(k: Scene):
+        got = await k.s.accepted("규정.pdf", pdf(("", (595, 842), [])), "admin")
+        await k.s.run()
+        version = (await k.intakes(got["doc_id"]))[0]["object_version_id"]
+        await k.leaves()
+        assert await k.purge() == (0, 0, 0) and k.original(got["doc_id"], version)
+        with reading_server() as reader:
+            monkeypatch.setenv("TEXT_READING_ORIGIN", reader.url)
+            reader.status = 500
+            assert await k.purge() == (1, 0, 1) and k.original(got["doc_id"], version)
+            assert len((await k.record())["left_ids"]) == 1
+            reader.status = 200
+            reader.says(f"담당은 {EMAIL} 이다.", top=600)
+            assert await k.purge() == (0, 1, 0) and k.original(got["doc_id"], version) is None
     scene(go)
 
 

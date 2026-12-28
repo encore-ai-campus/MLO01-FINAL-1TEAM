@@ -23,6 +23,7 @@ from rag_shared.policy_settings.answer_texts import DEFAULT_ANSWER_TEXTS, Answer
 from rag_shared.policy_settings.auto_classify import DEFAULT_AUTO_CLASSIFY, AutoClassifyPolicy
 from rag_shared.policy_settings.builder_limits import DEFAULT_BUILDER_LIMITS, BuilderLimits
 from rag_shared.policy_settings.candidate_extraction import DEFAULT_CANDIDATE_EXTRACTION, CandidateExtractionPolicy
+from rag_shared.policy_settings.capture import DEFAULT_CAPTURE, CapturePolicy
 from rag_shared.policy_settings.dept_grants import DEFAULT_DEPT_GRANTS, DeptGrantsPolicy
 from rag_shared.policy_settings.document_conflicts import DEFAULT_DOCUMENT_CONFLICTS, DocumentConflicts
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
@@ -42,9 +43,11 @@ from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.original_reconcile import DEFAULT_ORIGINAL_RECONCILE, OriginalReconcilePolicy
 from rag_shared.policy_settings.pack_gate import DEFAULT_PACK_GATE, DEFAULT_PACK_GATE_MODE, PackGate, PackGateMode
 from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryPolicy
+from rag_shared.policy_settings.question_words import DEFAULT_QUESTION_WORDS, QuestionWords
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
 from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
+from rag_shared.policy_settings.scan import DEFAULT_SCAN, ScanPolicy
 from rag_shared.policy_settings.search_tuning import DEFAULT_SEARCH_TUNING, SearchTuning
 from rag_shared.policy_settings.training_data import DEFAULT_TRAINING_DATA, TrainingData
 from rag_shared.policy_settings.upload_formats import DEFAULT_UPLOAD_FORMATS, UploadFormatsPolicy
@@ -135,9 +138,12 @@ KEYS: dict[str, type[BaseModel]] = {
     "builder_limits": BuilderLimits,
     "original_reconcile": OriginalReconcilePolicy,
     "auto_classify": AutoClassifyPolicy,
+    "capture": CapturePolicy,
+    "scan": ScanPolicy,
+    "question_words": QuestionWords,
     "index_profile": IndexProfile,
 }
-# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · offboarding_purge · candidate_extraction · original_reconcile · auto_classify · index_profile 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_conflicts 는 워커가 작업마다, document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
+# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · offboarding_purge · candidate_extraction · original_reconcile · auto_classify · index_profile 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_conflicts · scan 은 워커가 작업마다, document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
 PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles", "builder_limits")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
@@ -173,6 +179,9 @@ DEFAULTS: dict[str, BaseModel] = {
     "builder_limits": DEFAULT_BUILDER_LIMITS,
     "original_reconcile": DEFAULT_ORIGINAL_RECONCILE,
     "auto_classify": DEFAULT_AUTO_CLASSIFY,
+    "capture": DEFAULT_CAPTURE,
+    "scan": DEFAULT_SCAN,
+    "question_words": DEFAULT_QUESTION_WORDS,
     "index_profile": DEFAULT_INDEX_PROFILE,
 }
 

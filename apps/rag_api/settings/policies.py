@@ -25,6 +25,7 @@ from rag_shared.account_state import usable
 from rag_shared.policy import ADMIN
 from rag_shared.policy.who import has_role
 from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, MOVED_TO, PIPE_KEYS, STORED_SQL, parse_setting, parse_stored, read_policy, stored_keys, stored_row
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.roles import RolesPolicy
 
 _LOCK_SQL = "SELECT setting_value::text AS val, version FROM system_setting WHERE setting_key = $1 FOR UPDATE"
@@ -175,9 +176,9 @@ async def _opened_by_extra(conn, before: dict, after: dict) -> int:
 
 
 async def update_policy(app, key: str, body: PolicyUpdateRequest, ctx: AuthContext, trace_id: str, *,
-                        ip: str | None, pii_block: Collection[str]) -> PolicyUpdateResponse:
+                        ip: str | None, pii_policy: InputPiiPolicy) -> PolicyUpdateResponse:
     after = _validated(key, body.value)
-    masked_reason, _ = check_reason(body.reason, pii_block)
+    masked_reason, _ = check_reason(body.reason, pii_policy)
     async with app.state.pool.acquire() as conn:
         async with conn.transaction():
             await _prepare(conn, key, after, ctx)

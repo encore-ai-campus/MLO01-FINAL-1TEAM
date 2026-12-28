@@ -237,17 +237,17 @@ def test_answer_gets_every_running_setting(app, monkeypatch):
     monkeypatch.setattr(service, "answer", answer)
     app.state.engine = app.state.llm = app.state.rules = app.state.pool = None
     changed = parse_setting("qa_history", {"prompt_turns": 0, "include_assistant": False, "rewrite_mode": "off"})
-    kinds, cycle = DEFAULTS["input_pii_policy"].block_types, DEFAULTS["document_review_cycle"]
+    pii, cycle = DEFAULTS["input_pii_policy"], DEFAULTS["document_review_cycle"]
     evidence, texts, tuning = DEFAULTS["answer_evidence"], DEFAULTS["answer_texts"], DEFAULTS["search_tuning"]
-    expected = [service.QASettings({"FIN": "재무"}, QADepartments({"FIN": ("재무",)}, {}), kinds, 500, DEFAULTS["qa_history"], cycle, evidence, texts, tuning),
-                service.QASettings({"FIN": "회계"}, QADepartments({"FIN": ("회계",)}, {}), (*kinds, "phone_number"), 900, changed,
+    expected = [service.QASettings({"FIN": "재무"}, QADepartments({"FIN": ("재무",)}, {}), pii, 500, DEFAULTS["qa_history"], cycle, evidence, texts, tuning),
+                service.QASettings({"FIN": "회계"}, QADepartments({"FIN": ("회계",)}, {}), pii.model_copy(update={"block_types": (*pii.block_types, "phone_number")}), 900, changed,
                                    cycle.model_copy(update={"default_months": 3}), evidence.model_copy(update={"similarity_min": 0.55}),
                                    texts.model_copy(update={"insufficient": "근거 없음"}), tuning.model_copy(update={"min_ms": 700}))]
     for want in expected:
         app.state.settings_snapshot = settings_snapshot(
             departments=want.departments, qa_departments=want.qa_departments, qa_history=want.history,
             document_review_cycle=want.review_cycle, answer_evidence=want.evidence, answer_texts=want.texts, search_tuning=want.tuning,
-            input_pii_policy=DEFAULTS["input_pii_policy"].model_copy(update={"block_types": want.pii_block}),
+            input_pii_policy=want.pii_policy,
             request_limits=LIMITS.model_copy(update={"qa_question_max_chars": want.max_question_chars}))
         assert post(app, QA, {"question": "가" * want.max_question_chars}).status_code == 503
     assert seen == expected
