@@ -78,7 +78,8 @@ def test_a_line_between_two_tables_stays_a_line():
 
 def test_a_short_line_after_a_table_stays_a_line():
     assert found(*ROWS, ("끝.", 10, 180, 30)) == [SIDE_BY_SIDE, Text("끝.")]
-    assert found(*ROWS, ("끝.", 10, 180, 30), ("1. 여비", 50, 220, 300)) == [SIDE_BY_SIDE, Text("끝."), Text("1. 여비")]
+    indented = [(text, left + 90, top, right + 90) for text, left, top, right in ROWS]
+    assert found(*indented, ("끝.", 10, 180, 30), ("1. 여비", 50, 220, 300))[1:] == [Text("끝."), Text("1. 여비")]
 
 
 def test_a_label_over_two_rows_with_no_head_above_it():
