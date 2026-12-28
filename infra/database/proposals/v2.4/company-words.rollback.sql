@@ -1,19 +1,20 @@
 -- Undo 20261231_10, as the migration role and in one transaction. First stop the applications and put back the older ones.
--- It changes nothing and stops while the stored input_pii_policy names person_titles, because an older application does not start on it.
--- The titles are not removed here: without them the pay of the people who carry them is no longer hidden. An administrator saves
--- input_pii_policy with an empty person_titles through the policy API first; the application then leaves the item out.
+-- It changes nothing and stops while the stored input_pii_policy names person_titles or questions, because an older application does not
+-- start on it. They are not removed here: without them the pay of the people who carry the titles and the personal data in questions are
+-- no longer hidden. An administrator saves input_pii_policy with an empty person_titles and questions off through the policy API first;
+-- the application then leaves both items out.
 -- The row question_words stays: an older application does not read it, and applying 20261231_10 again uses it again.
 -- The row 20261231_10 stays in db_release.migration_history. Unless the file is applied again at once, an administrator deletes that row
 -- too, so that the release tool knows it has to apply the file again:
 --   DELETE FROM db_release.migration_history WHERE version = '20261231_10';
 -- Safe to run twice.
-DO $stored_titles$
+DO $stored_items$
 BEGIN
-    IF EXISTS (SELECT FROM public.system_setting WHERE setting_key = 'input_pii_policy' AND setting_value ? 'person_titles') THEN
-        RAISE EXCEPTION 'The stored input_pii_policy names person_titles. Save it with an empty person_titles through the policy API first, then run this again';
+    IF EXISTS (SELECT FROM public.system_setting WHERE setting_key = 'input_pii_policy' AND setting_value ?| ARRAY['person_titles', 'questions']) THEN
+        RAISE EXCEPTION 'The stored input_pii_policy names person_titles or questions. Save it with an empty person_titles and questions off through the policy API first, then run this again';
     END IF;
 END;
-$stored_titles$;
+$stored_items$;
 
 -- The check of 20261223_02.
 CREATE OR REPLACE FUNCTION public.fn_check_setting_input_pii_policy(p_value JSONB)

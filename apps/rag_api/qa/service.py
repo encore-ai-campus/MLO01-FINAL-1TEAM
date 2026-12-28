@@ -1,6 +1,6 @@
 """AI 답변 `qa.answer`(qa.md, 약속서 03B, qa 계획 3.1~3.6).
 
-요청 확인 → 질문의 개인정보 가리기 → 질문 판별 → 고정 계획(retrieve 1회 + 완화 재검색 1회) → 근거 부족 판정(R3) → 근거 선택(R1)
+요청 확인 → 질문의 개인정보 가리기(회사가 켰을 때) → 질문 판별 → 고정 계획(retrieve 1회 + 완화 재검색 1회) → 근거 부족 판정(R3) → 근거 선택(R1)
 → LLM(슬롯, 구조화 출력, R2 병기 지시. 넘기지 않은 근거를 인용하면 한 번 더) → 인용 검증 → 조립(배지·머리말·안내·충돌 카드)
 LLM 으로 보내기 직전마다, 그리고 내보내기 직전에 이 사람이 근거를 지금도 볼 수 있는지 다시 봄(25차 61줄이 승인한 설계).
 LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그대로 내는 대체 응답(fallback_excerpts)입니다.
@@ -192,7 +192,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     else:
         res, judged = await look("question", req.question, own, law_min=law_min)
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
-        # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
+        # 앞 질문도 이력 턴과 같은 개인정보 규칙(설정 `questions`): `mask` 면 막을 종류가 있는 글은 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
         prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], settings.history,
                                  pii_policy=settings.pii_policy, trace_id=trace_id)
                 if judged.lacking and not clean_history and req.previous_query else ())

@@ -16,9 +16,10 @@ from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.processing import Branch, Previous, Processed, Source, decide_branch
 from rag_shared.source_header import header_pii
 
-NONE = DEFAULTS["input_pii_policy"]
+DEFAULT = DEFAULTS["input_pii_policy"]
+NONE = parse_setting("input_pii_policy", {"questions": "mask"})  # 질문도 가리는 회사
 TITLES = ("매니저", "프로", "PM", "총괄 매니저")
-POLICY = parse_setting("input_pii_policy", {"person_titles": list(TITLES)})
+POLICY = parse_setting("input_pii_policy", {"person_titles": list(TITLES), "questions": "mask"})
 PAY = "탁봄 매니저의 연봉은 5,200만 원이다."
 
 
@@ -82,8 +83,8 @@ def test_a_person_with_the_title_is_not_a_term():
 
 def test_the_patterns_are_built_once_and_empty_titles_are_not_written():
     assert people(TITLES) is people(tuple(POLICY.person_titles))
-    assert "person_titles" not in NONE.model_dump(mode="json") and POLICY.model_dump(mode="json")["person_titles"] == list(TITLES)
-    assert parse_setting("input_pii_policy", {"person_titles": []}) == NONE
+    assert "person_titles" not in DEFAULT.model_dump(mode="json") and POLICY.model_dump(mode="json")["person_titles"] == list(TITLES)
+    assert parse_setting("input_pii_policy", {"person_titles": []}) == DEFAULT
 
 
 def test_letters_of_a_title_are_not_a_pattern():

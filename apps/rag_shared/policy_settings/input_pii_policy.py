@@ -2,8 +2,11 @@
 
 보안 회신 전에는 거부 종류를 지금 5종 밖으로 줄이지 못하고(더 막기만), 둘의 합은 알려진 7종(`cleanse.LABELS`)이며 겹치지 않는다(끄기 없음, ①).
 `person_titles` 는 특정 사람의 급여를 찾을 때 코드의 직함(`person_names.TITLES`)에 더하는 회사의 직함이다. 더하기만 하고 빼는 칸은 없다: 빼면 급여가 드러난다. 새로 처리하는 글부터 듣는다.
+`questions` 는 찾기와 답변에 들어온 질문 · 앞 대화를 가릴지이다: `off` 는 쓰인 그대로, `mask` 는 가림(막을 종류가 든 앞 대화는 뺌). 다음 요청부터 듣는다.
 길이와 개수의 한계는 원문 없음: `auto_classify` 의 낱말과 같게 둔다.
 """
+from typing import Literal
+
 from pydantic import model_serializer, model_validator
 
 from rag_shared.cleanse import LABELS, PII_BLOCK
@@ -15,13 +18,15 @@ class InputPiiPolicy(PolicyModel):
     block_types: tuple[str, ...] = tuple(k for k in LABELS if k in PII_BLOCK)
     mask_types: tuple[str, ...] = tuple(k for k in LABELS if k not in PII_BLOCK)
     person_titles: Words = ()
+    questions: Literal["off", "mask"] = "off"
 
     @model_serializer(mode="wrap")
     def _written_only(self, dump):
-        """빈 직함은 저장할 값에 적지 않음: 이 칸을 모르는 옛 앱은 적힌 값을 거부하고, 되돌리기 SQL 도 멈춤."""
+        """뒤에 더한 항목은 기본값이면 저장할 값에 적지 않음: 그 항목을 모르는 옛 앱은 적힌 값을 거부하고, 되돌리기 SQL 도 멈춤."""
         written = dump(self)
-        if not self.person_titles:
-            written.pop("person_titles", None)
+        for name in ("person_titles", "questions"):
+            if getattr(self, name) == type(self).model_fields[name].default:
+                written.pop(name, None)
         return written
 
     @model_validator(mode="after")

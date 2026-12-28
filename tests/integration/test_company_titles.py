@@ -75,8 +75,8 @@ def test_the_worker_hides_from_the_next_document_and_leaves_what_is_stored(on_si
     on_site(go)
 
 
-def test_an_application_that_does_not_know_the_titles(monkeypatch, caplog):
-    """돌고 있던 옛 앱은 이전 값으로 계속 돌고, 다시 띄우면 멈춤. 직함을 저장하지 않은 DB 에서는 그대로 뜸."""
+def test_an_application_that_does_not_know_the_added_items(monkeypatch, caplog):
+    """돌고 있던 옛 앱은 이전 값으로 계속 돌고, 다시 띄우면 멈춤. 더한 항목(직함 · 질문 가리기)을 저장하지 않은 DB 에서는 그대로 뜸."""
     new = KEYS["input_pii_policy"]
     old = create_model("Old", __base__=PolicyModel, **{name: (tuple[str, ...], new.model_fields[name].default) for name in ("block_types", "mask_types")})
 
@@ -86,17 +86,18 @@ def test_an_application_that_does_not_know_the_titles(monkeypatch, caplog):
             await db.owner.execute(STORE_SQL, json.dumps(new().model_dump(mode="json")))  # 새 앱이 저장한 값, 직함 없음
             monkeypatch.setitem(KEYS, "input_pii_policy", old)
             runs = await load_app_snapshot(db.owner)
-            await db.owner.execute(STORE_SQL, json.dumps(NONE | {"person_titles": ["stored-title"]}))
-            after = await load_app_snapshot(db.owner, current=runs)
-            assert after is not runs and after.input_pii_policy is runs.input_pii_policy
-            with pytest.raises(RuntimeError, match=r"system_setting\('input_pii_policy'\)"):
-                await load_app_snapshot(db.owner)
+            for item in ({"person_titles": ["stored-title"]}, {"questions": "mask"}):
+                await db.owner.execute(STORE_SQL, json.dumps(NONE | item))
+                after = await load_app_snapshot(db.owner, current=runs)
+                assert after is not runs and after.input_pii_policy is runs.input_pii_policy
+                with pytest.raises(RuntimeError, match=r"system_setting\('input_pii_policy'\)"):
+                    await load_app_snapshot(db.owner)
 
-            before = await db.owner.fetch("SELECT setting_key, setting_value, version FROM system_setting ORDER BY 1")
-            with pytest.raises(Exception, match="names person_titles. Save it with an empty person_titles through the policy API first"):
-                async with db.owner.transaction():
-                    await db.owner.execute(UNDO.read_text(encoding="utf-8"))
-            assert await db.owner.fetch("SELECT setting_key, setting_value, version FROM system_setting ORDER BY 1") == before
+                before = await db.owner.fetch("SELECT setting_key, setting_value, version FROM system_setting ORDER BY 1")
+                with pytest.raises(Exception, match="names person_titles or questions. Save it with an empty person_titles and questions off through the policy API first"):
+                    async with db.owner.transaction():
+                        await db.owner.execute(UNDO.read_text(encoding="utf-8"))
+                assert await db.owner.fetch("SELECT setting_key, setting_value, version FROM system_setting ORDER BY 1") == before
             assert await db.owner.fetchval("SELECT to_regprocedure('fn_setting_is_words(jsonb)') IS NOT NULL")
             await db.owner.execute(STORE_SQL, json.dumps(new(person_titles=()).model_dump(mode="json")))
             async with db.owner.transaction():

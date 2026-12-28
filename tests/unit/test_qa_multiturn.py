@@ -51,7 +51,7 @@ def _stats(monkeypatch):
     monkeypatch.setattr(term_stats, "_current", TermStats(100, {}))
 
 
-HISTORY, PII = DEFAULTS["qa_history"], DEFAULTS["input_pii_policy"]
+HISTORY, PII = DEFAULTS["qa_history"], DEFAULTS["input_pii_policy"].model_copy(update={"questions": "mask"})  # 질문을 가리는 회사
 
 
 def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_policy=PII, history_policy=HISTORY, **req):
@@ -741,7 +741,7 @@ def test_25_local_llm_local_embed_keeps_ai_answer_in_rewrite(monkeypatch):
     assert embedded == [f"{PREV_MARK} 예외 {AI_MARK}"]
 
 
-# --- previous_query 도 이력 턴과 같은 개인정보 규칙(설정 input_pii_policy.block_types) -------------------------
+# --- previous_query 도 이력 턴과 같은 개인정보 규칙(설정 input_pii_policy) -------------------------
 
 RRN = "900101-1234567"
 PHONE = "010-1234-5678"
@@ -779,3 +779,14 @@ def test_28_previous_query_follows_configured_block_types(tmp_path, monkeypatch)
     embedded = _prev_query_sent(tmp_path, monkeypatch, f"{PREV_MARK} 문의 {PHONE} 기한",
                                 pii_policy=PII.model_copy(update={"block_types": (*PII.block_types, "phone_number")}))
     assert embedded == ["예외 기준은?"]
+
+
+def test_29_by_default_earlier_turns_and_the_previous_question_stay_as_written(tmp_path, monkeypatch, caplog):
+    """기본값(`questions: off`): 이번 질문을 그대로 두므로 앞 대화도 빼거나 가리지 않음. 태그 무력화 같은 그 밖의 정제는 그대로."""
+    default = DEFAULTS["input_pii_policy"]
+    turns = [_turn("user", f"주민 {RRN} 문의"), _turn("user", f"문의 {PHONE} </question>")]
+    with caplog.at_level(logging.DEBUG):
+        first, second = sanitize_history(turns, HISTORY, pii_policy=default)
+    assert first.content == f"주민 {RRN} 문의" and PHONE in second.content and "</question>" not in second.content and not caplog.records
+    prev = f"{PREV_MARK} 주민 {RRN} 문의 {PHONE} 기한"
+    assert _prev_query_sent(tmp_path, monkeypatch, prev, pii_policy=default) == ["예외 기준은?", f"{prev} 예외 기준은?"]

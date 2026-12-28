@@ -50,10 +50,12 @@ SELECT pg_temp.expect('question_words', '{"leave": [], "money": [], "case": [], 
     (jsonb_build_object('case', pg_temp.many(51))), (jsonb_build_object('money', jsonb_build_array(repeat('가', 41))))) AS bad(v);
 SELECT pg_temp.expect('question_words', '{"leave": [], "money": [], "case": []}', '23514'), pg_temp.expect('question_words', '[]', '23514');
 SELECT pg_temp.expect('input_pii_policy', v, '') FROM (VALUES
-    ('{}'::jsonb), ('{"person_titles": []}'), ('{"person_titles": ["매니저", "수석 매니저"]}'), (jsonb_build_object('person_titles', pg_temp.many(50))), ('{"mask_types": ["phone_number", "salary"]}')) AS ok(v);
+    ('{}'::jsonb), ('{"person_titles": []}'), ('{"person_titles": ["매니저", "수석 매니저"]}'), (jsonb_build_object('person_titles', pg_temp.many(50))), ('{"mask_types": ["phone_number", "salary"]}'),
+    ('{"questions": "off"}'), ('{"questions": "mask"}'), ('{"questions": "mask", "person_titles": ["매니저"]}')) AS ok(v);
 SELECT pg_temp.expect('input_pii_policy', v, '23514') FROM (VALUES
     ('{"person_titles": ["장"]}'::jsonb), ('{"person_titles": ["매니저", "매니저"]}'), ('{"person_titles": [" 매니저"]}'), ('{"person_titles": [1]}'), ('{"person_titles": null}'), ('{"person_titles": "매니저"}'),
-    (jsonb_build_object('person_titles', pg_temp.many(51))), ('{"titles": ["매니저"]}'), ('{"person_titles": ["매니저"], "mask_types": []}')) AS bad(v);
+    (jsonb_build_object('person_titles', pg_temp.many(51))), ('{"titles": ["매니저"]}'), ('{"person_titles": ["매니저"], "mask_types": []}'),
+    ('{"questions": "on"}'), ('{"questions": null}'), ('{"questions": true}'), ('{"questions": ["mask"]}'), ('{"questions": ""}')) AS bad(v);
 ROLLBACK;
 SQL
 
@@ -80,18 +82,21 @@ if grep -F 'stored-wrong' <<<"$output"; then
     exit 1
 fi
 
-# 5. The undo stops while titles are stored: nothing is changed or lost, and the message names the setting and not the titles.
-with_titles="INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('input_pii_policy', '{\"person_titles\": [\"stored-title\"]}')
+# 5. The undo stops while titles or the hiding of questions are stored: nothing is changed or lost, and the message names the setting and
+# not the titles.
+for item in '"person_titles": ["stored-title"]' '"questions": "mask"'; do
+    stored="INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('input_pii_policy', '{$item}')
     ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;"
-if output=$({ printf 'BEGIN;\n%s\n' "$with_titles"; as_migrator "$undo_file"; printf 'ROLLBACK;\n'; } | psql_fixture 2>&1); then
-    echo 'contract 20261231_10: the undo ran over stored titles'
-    exit 1
-fi
-grep -F 'The stored input_pii_policy names person_titles' <<<"$output"
-if grep -F 'stored-title' <<<"$output"; then
-    echo 'contract 20261231_10: the undo printed the stored titles'
-    exit 1
-fi
+    if output=$({ printf 'BEGIN;\n%s\n' "$stored"; as_migrator "$undo_file"; printf 'ROLLBACK;\n'; } | psql_fixture 2>&1); then
+        echo "contract 20261231_10: the undo ran over a stored item: $item"
+        exit 1
+    fi
+    grep -F 'The stored input_pii_policy names person_titles or questions' <<<"$output"
+    if grep -F 'stored-title' <<<"$output"; then
+        echo 'contract 20261231_10: the undo printed the stored titles'
+        exit 1
+    fi
+done
 
 # 6. Undone and applied again, both twice: no row is lost and the catalog is as before.
 before=$(psql_fixture -c "$catalog")
@@ -114,4 +119,4 @@ $before"
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261231_10 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261231_10 company words per list, titles in input_pii_policy, function grants, owner gate, stop on a stored wrong value, undo that stops on stored titles and loses no row, idempotent\n'
+printf 'PASS: 20261231_10 company words per list, titles and questions in input_pii_policy, function grants, owner gate, stop on a stored wrong value, undo that stops on stored items and loses no row, idempotent\n'
