@@ -32,6 +32,17 @@
       }
     }).observe(profile, {attributes: true, attributeFilter: ["hidden"]});
 
+    // Keep the document's widget shortcut from moving focus behind the dialog.
+    document.addEventListener("keydown", event => {
+      if (profile.hidden || event.key !== "." || !(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+
+    document.addEventListener("focusin", event => {
+      if (!profile.hidden && !profile.contains(event.target)) actions()[0]?.focus();
+    });
+
     profile.addEventListener("keydown", event => {
       if (event.key !== "Tab") return;
       const buttons = actions();

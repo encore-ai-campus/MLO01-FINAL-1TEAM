@@ -11,7 +11,8 @@ from ui.main import create_app
 
 class WorkspaceControls(unittest.TestCase):
     def setUp(self):
-        self.message = None
+        self.message = "질문하신 내용과 일치하는 사내 규정 근거를 찾지 못했습니다."
+        self.questions = []
 
         def handle(request):
             path = request.url.path
@@ -19,10 +20,17 @@ class WorkspaceControls(unittest.TestCase):
                 return httpx.Response(200, json={"departments": {}, "authenticated": True})
             if path == "/api/v1/auth/me":
                 return httpx.Response(200, json={"name": "테스트", "role": "admin"})
+            if path == "/api/v1/ojt/questions":
+                if self.questions is None:
+                    return httpx.Response(503, json={"error": {"code": "SERVICE_UNAVAILABLE",
+                                                                "message": "일시 장애", "trace_id": "test"}})
+                return httpx.Response(200, json={"audience": "department", "dept_code": "HR",
+                                                 "questions": self.questions, "trace_id": "test"})
             if path == "/api/v1/qa/answers":
                 return httpx.Response(200, json={
-                    "status": {"is_fallback": False}, "trace_id": "test",
-                    "result": "no_evidence", "message": self.message,
+                    "status": {"complete": True, "is_fallback": False, "reason_codes": []},
+                    "trace_id": "test", "result": "insufficient_evidence", "message": self.message,
+                    "notices": [], "suggested_questions": [], "related_laws": [],
                 })
             return httpx.Response(404, json={"error": {"code": "NOT_FOUND", "message": "없음"}})
 
@@ -67,11 +75,45 @@ class WorkspaceControls(unittest.TestCase):
         self.assertIn("visibilitychange", script.text)
         self.assertIn("upmutok:session-change", script.text)
 
-    def test_empty_message_has_a_next_step_and_api_message_wins(self):
-        for self.message in (None, "", "근거 범위를 확인하세요."):
-            response = self.client.post("/ui/qa", data={"question": "출장"},
-                                        headers={"Origin": "https://testserver", "HX-Request": "true"})
-            self.assertEqual(response.status_code, 200)
-            self.assertIn('role="status"', response.text)
-            self.assertIn(self.message or "질문을 구체화", response.text)
-            self.assertNotIn(">None<", response.text)
+    def insufficient_answer(self):
+        response = self.client.post("/ui/qa", data={"question": "출장"},
+                                    headers={"Origin": "https://testserver", "HX-Request": "true"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('role="status"', response.text)
+        return response.text
+
+    def test_insufficient_evidence_keeps_server_message(self):
+        html = self.insufficient_answer()
+        self.assertIn(self.message, html)
+        self.assertNotIn("질문을 구체화", html)
+
+    def test_insufficient_evidence_blank_message_has_next_step(self):
+        for message in ("", "  ", None):
+            with self.subTest(message=message):
+                self.message = message
+                html = self.insufficient_answer()
+                self.assertIn("질문을 구체화하거나 문서를 검색해 주세요.", html)
+                self.assertNotIn(">None<", html)
+
+    def test_ojt_replacement_never_offers_a_truncated_list(self):
+        for path, form in (("/ui/manager", "manager-ojt-form"),
+                           ("/ui/admin/ojt", "admin-ojt-unified-form")):
+            for count in (3, 4, 10):
+                with self.subTest(path=path, count=count):
+                    self.questions = [f"교육 항목 {n}번" for n in range(count)]
+                    response = self.client.get(path)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(f'id="{form}"' in response.text, count == 3)
+                    if count > 3:
+                        self.assertIn("목록만 표시합니다", response.text)
+                        for question in self.questions:
+                            self.assertIn(f"<li>{question}</li>", response.text)
+
+    def test_unavailable_questions_do_not_show_an_empty_editor(self):
+        self.questions = None
+        for path in ("/ui/manager", "/ui/admin/ojt"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("편집을 중단했습니다", response.text)
+                self.assertNotIn('name="questions"', response.text)
