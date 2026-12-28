@@ -68,8 +68,8 @@ python -B -m unittest discover -s tests/unit -p 'test_ad_*.py' -v
 |---|---:|---|
 | [기존 Worker](../../tests/unit/test_ad_worker.py) | 23 | 접근 판정, 승인 경계, 선점, 최초 변경, 부서, 재처리 |
 | [기존 시험 큐](../../tests/unit/test_ad_queue.py) | 9 | 철회, 선점과 예약, 승인된 GUID 연결, LDAP 시험 범위 |
-| [합성 수명주기](../../tests/unit/test_ad_lifecycle_lab.py) | 32 | 기존 19건에 입사일, 동시 처리, 감사 실패, 권한 회수, 작업 키 재시작 등 13건 추가 |
+| [합성 수명주기](../../tests/unit/test_ad_lifecycle_lab.py) | 37 | 입사일, 동시 처리, 감사 실패, 권한 회수, 작업 재시작, 계정 잠금과 세션 검증 |
 | [연결과 배포 후보](../../tests/unit/test_ad_candidate.py) | 8 | 역할 그룹과 승인 목록, 모드 분리, DNS, TLS와 StartTLS 오류 |
-| 합계 | 72 | 12월 24일 기준 51건에 21건 추가 |
+| 합계 | 77 | 12월 24일 기준 51건에 오전 21건과 2차 5건 추가 |
 
 [입력 검증](../../apps/ad_worker/lab_policy.py), [승인 원장](../../apps/ad_worker/lab_roster.py), [디렉터리 처리](../../apps/ad_worker/lab_worker.py), [접근 판정](../../apps/ad_worker/lab_access.py)을 분리했다. 시험의 재시작은 SQLite를 다시 열고 독립 합성 디렉터리 객체를 유지하는 방식이다. 실제 프로세스 강제 종료, 외부 LDAP 쓰기, PostgreSQL 변경, 운영 세션 폐기 및 재배포는 이 결과에 포함하지 않는다.
