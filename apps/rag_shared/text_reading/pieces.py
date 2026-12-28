@@ -19,9 +19,17 @@ type Corners = Sequence[Sequence[float]]  # 왼쪽 위부터 시계 방향
 class Piece:
     text: str
     left: float
+    top: float
     right: float
-    middle: float
-    height: float
+    bottom: float
+
+    @property
+    def middle(self) -> float:
+        return (self.top + self.bottom) / 2
+
+    @property
+    def height(self) -> float:
+        return self.bottom - self.top
 
 
 type Row = list[Piece]  # 왼쪽부터
@@ -35,8 +43,13 @@ def blocks_of(found: Iterable[tuple[str, Corners]]) -> list[Block]:
         if in_table and sum(len(row) > 1 for row in group) > 1:
             blocks.append(_table(group))
         else:
-            blocks += [Text(" | ".join(piece.text for piece in row)) for row in group]
+            blocks += map(_text, group)
     return blocks
+
+
+def _text(row: Row) -> Text:
+    box = row[0].left, min(piece.top for piece in row), max(piece.right for piece in row), max(piece.bottom for piece in row)
+    return Text(" | ".join(piece.text for piece in row), "row" if len(row) > 1 else "line", box)
 
 
 def _straight(found: list[tuple[str, Corners]]) -> Iterator[Piece]:
@@ -45,7 +58,7 @@ def _straight(found: list[tuple[str, Corners]]) -> Iterator[Piece]:
     cos, sin = math.cos(turn), math.sin(turn)
     for text, corners in found:
         across, down = [x * cos - y * sin for x, y in corners], [x * sin + y * cos for x, y in corners]
-        yield Piece(text, min(across), max(across), statistics.fmean(down), max(down) - min(down))
+        yield Piece(text, min(across), min(down), max(across), max(down))
 
 
 def _is_wide(corners: Corners) -> bool:
@@ -86,7 +99,7 @@ def _table(rows: list[Row]) -> Table:
         for piece in row:
             place = height - 1, sum(left <= piece.left for left in lefts) - 1, 2 if len(row) == 1 else 1
             texts.setdefault(place, []).append(piece.text)
-    return Table(tuple(Cell(*place, 1, " ".join(texts[place])) for place in sorted(texts)))
+    return Table(tuple(Cell(*place, 1, " ".join(texts[place])) for place in sorted(texts)), guessed=True)
 
 
 def _columns(rows: list[Row]) -> list[float]:

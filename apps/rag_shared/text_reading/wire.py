@@ -25,18 +25,20 @@ def _ocr(result: dict[str, Any]) -> list[Block]:
 def _layout(result: dict[str, Any]) -> list[Block]:
     """PaddleOCR-VL: 읽는 차례의 블록마다 종류와 내용."""
     [page] = result["layoutParsingResults"]
-    return [block for found in page["prunedResult"]["parsing_res_list"] for block in _parts(found["block_label"], found["block_content"])]
+    return [block for found in page["prunedResult"]["parsing_res_list"] for block in _parts(found)]
 
 
-def _parts(label: str, content: str) -> list[Block]:
+def _parts(found: dict[str, Any]) -> list[Block]:
+    label, content = found["block_label"], found["block_content"]
     if label == "table":
         cells = cells_of(content)
     elif label == "chart":  # HTML 이 아니라 `|` 로 나눈 줄
         rows = [line.split("|") for line in content.splitlines() if line.strip()]
         cells = tuple(Cell(row, column, 1, 1, text.strip()) for row, texts in enumerate(rows) for column, text in enumerate(texts))
     else:
-        return [Text(line) for line in content.splitlines() if line.strip()]
-    return [Table(cells)] if cells else []
+        left, top, right, bottom = map(float, found["block_bbox"])
+        return [Text(line, "paragraph", (left, top, right, bottom)) for line in content.splitlines() if line.strip()]
+    return [Table(cells, chart=label == "chart")] if cells else []
 
 
 @dataclass(frozen=True)

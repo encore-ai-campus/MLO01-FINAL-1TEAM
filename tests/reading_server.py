@@ -39,9 +39,9 @@ class ReadingServer:
     def pictures(self) -> list[bytes]:
         return [base64.b64decode(body["file"]) for _, body in self.received]
 
-    def says(self, *lines: str) -> None:
-        """한 줄에 조각 하나."""
-        corners = [[[10, top], [200, top], [200, top + 20], [10, top + 20]] for top in range(10, 40 * len(lines) + 10, 40)]
+    def says(self, *lines: str, top: int = 10) -> None:
+        """한 줄에 조각 하나. `top` 은 첫 줄의 위(화소)."""
+        corners = [[[10, at], [200, at], [200, at + 20], [10, at + 20]] for at in range(top, 40 * len(lines) + top, 40)]
         self.finds(lines, corners)
 
     def finds(self, texts, corners) -> None:

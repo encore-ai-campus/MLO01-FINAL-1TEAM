@@ -46,9 +46,9 @@ def test_the_picture_goes_in_the_body_and_lines_come_back():
 
 def test_the_other_model_is_only_a_setting():
     with reading_server() as server:
-        blocks = [{"block_label": "text", "block_content": "오류 창"}, {"block_label": "table", "block_content": "<table><tr><td>코드</td><td>ERR-403</td></tr></table>"}]
+        blocks = [{"block_label": "text", "block_content": "오류 창", "block_bbox": [1, 2, 3, 4]}, {"block_label": "table", "block_content": "<table><tr><td>코드</td><td>ERR-403</td></tr></table>"}]
         server.answer = json.dumps({"result": {"layoutParsingResults": [{"prunedResult": {"parsing_res_list": blocks}}]}}).encode()
-        assert read(server.url, text_reading_api="layout") == [Text("오류 창"), Table((Cell(0, 0, 1, 1, "코드"), Cell(0, 1, 1, 1, "ERR-403")))]
+        assert read(server.url, text_reading_api="layout") == [Text("오류 창", "paragraph"), Table((Cell(0, 0, 1, 1, "코드"), Cell(0, 1, 1, 1, "ERR-403")))]
         assert server.received == [("/layout-parsing", BODY | {"useChartRecognition": True, "useSealRecognition": True, "returnMarkdownImages": False})]
         assert failure(server.url) == "BAD_ANSWER"  # 고른 모델과 띄운 모델이 다름
 

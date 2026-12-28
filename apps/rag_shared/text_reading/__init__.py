@@ -3,8 +3,8 @@
 그림과 읽은 글은 메모리에만 있음. 어떤 실패도 코드만 든 `ReadFailed` 로 나감: 처리하지 못한 예외는 uvicorn 이 글째로 찍으므로, 글이 든 예외를 밖으로 내지 않음.
 """
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, field
+from typing import Literal, Protocol
 
 BUSY = "BUSY"  # 자리가 나지 않음
 TIMEOUT = "TIMEOUT"
@@ -21,10 +21,15 @@ class ReadFailed(Exception):
         self.code = code
 
 
+type Box = tuple[float, float, float, float]  # 그림에서의 왼쪽 · 위 · 오른쪽 · 아래(화소)
+
+
 @dataclass(frozen=True)
 class Text:
-    """글 한 줄. 떨어져 있던 조각은 ` | ` 로 이음."""
+    """`line` 은 줄 하나, `row` 는 떨어져 있던 조각을 ` | ` 로 이은 줄(표의 한 줄일 수 있음), `paragraph` 는 줄이 아니라 문단째로 온 글."""
     text: str
+    form: Literal["line", "row", "paragraph"] = "line"
+    box: Box = field(default=(0.0, 0.0, 0.0, 0.0), compare=False)
 
 
 @dataclass(frozen=True)
@@ -40,6 +45,8 @@ class Cell:
 @dataclass(frozen=True)
 class Table:
     cells: tuple[Cell, ...]  # 줄, 열의 차례
+    guessed: bool = False  # 표라고 온 것이 아니라 조각의 자리로 세움
+    chart: bool = False  # 그래프에서 읽은 값
 
 
 type Block = Text | Table

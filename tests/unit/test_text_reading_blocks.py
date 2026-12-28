@@ -58,7 +58,7 @@ def found(*pieces, turn: float = 0.0) -> list:
 
 
 ROWS = (("신청금액", 10, 100, 90), ("1,141,000원", 300, 104, 420), ("사유", 10, 140, 50), ("출장", 300, 138, 340))
-SIDE_BY_SIDE = Table((Cell(0, 0, 1, 1, "신청금액"), Cell(0, 1, 1, 1, "1,141,000원"), Cell(1, 0, 1, 1, "사유"), Cell(1, 1, 1, 1, "출장")))
+SIDE_BY_SIDE = Table((Cell(0, 0, 1, 1, "신청금액"), Cell(0, 1, 1, 1, "1,141,000원"), Cell(1, 0, 1, 1, "사유"), Cell(1, 1, 1, 1, "출장")), guessed=True)
 
 
 @pytest.mark.parametrize("turn", [0, 0.03, -0.03])
@@ -68,7 +68,8 @@ def test_pieces_at_one_height_are_one_row_even_when_tilted(turn):
 
 
 def test_one_row_alone_is_not_a_table():
-    assert found(("여비 규정", 10, 2, 90), ("GA-1", 300, 0, 340), ("제1조", 10, 40, 60)) == [Text("여비 규정 | GA-1"), Text("제1조")]
+    assert found(("여비 규정", 10, 2, 90), ("GA-1", 300, 0, 340), ("제1조", 10, 40, 60)) == [Text("여비 규정 | GA-1", "row"), Text("제1조")]
+    assert [block.box for block in found(("나", 300, 0, 340), ("가", 10, 2, 90))] == [(10, 0, 340, 22)]
 
 
 def test_a_line_between_two_tables_stays_a_line():
@@ -98,7 +99,7 @@ def test_blank_pieces_and_an_empty_picture():
 
 
 def laid(label: str, content: str) -> list:
-    blocks = [{"block_label": label, "block_content": content}]
+    blocks = [{"block_label": label, "block_content": content, "block_bbox": [1, 2, 30, 40]}]
     return wire.blocks(wire.APIS["layout"], json.dumps({"result": {"layoutParsingResults": [{"prunedResult": {"parsing_res_list": blocks}}]}}).encode())
 
 
@@ -115,9 +116,10 @@ def test_a_wrong_number_of_joined_cells_is_cut():
 
 
 def test_a_chart_is_a_table_and_pictures_say_nothing():
-    assert laid("chart", "분기 | 매출\n1분기 | 12\n") == [Table((Cell(0, 0, 1, 1, "분기"), Cell(0, 1, 1, 1, "매출"), Cell(1, 0, 1, 1, "1분기"), Cell(1, 1, 1, 1, "12")))]
+    assert laid("chart", "분기 | 매출\n1분기 | 12\n") == [Table((Cell(0, 0, 1, 1, "분기"), Cell(0, 1, 1, 1, "매출"), Cell(1, 0, 1, 1, "1분기"), Cell(1, 1, 1, 1, "12")), chart=True)]
     assert laid("image", "") == laid("table", "") == laid("chart", " \n") == []
-    assert laid("text", "오류 코드: ERR-1\n\n발생 시각") == [Text("오류 코드: ERR-1"), Text("발생 시각")]
+    assert laid("text", "오류 코드: ERR-1\n\n발생 시각") == [Text("오류 코드: ERR-1", "paragraph"), Text("발생 시각", "paragraph")]
+    assert laid("text", "글")[0].box == (1, 2, 30, 40)
 
 
 @pytest.mark.parametrize("html", ["<table><td>줄 밖</td></table>", '<table><tr><td rowspan="둘">가</td></tr></table>'])
