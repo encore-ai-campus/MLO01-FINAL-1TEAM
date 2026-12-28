@@ -1,5 +1,6 @@
 """표의 HTML → 칸. 답에서 온 표만 읽으므로 `table` 하나의 줄과 칸, 합친 칸(`rowspan` · `colspan`)만 봄."""
 from html.parser import HTMLParser
+from itertools import count
 
 from rag_shared.text_reading import Cell
 
@@ -45,8 +46,7 @@ def cells_of(html: str) -> tuple[Cell, ...]:
     for row, found in enumerate(reader.rows):
         column = 0
         for parts, rows, columns in found:
-            while taken_until.get(column, 0) > row:
-                column += 1
+            column = next(place for place in count(column) if taken_until.get(place, 0) <= row)
             rows = min(rows, len(reader.rows) - row)
             cells.append(Cell(row, column, rows, columns, " ".join("".join(parts).split())))
             taken_until.update(dict.fromkeys(range(column, column + columns), row + rows))

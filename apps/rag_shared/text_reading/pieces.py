@@ -6,7 +6,7 @@ import math
 import statistics
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from itertools import groupby
+from itertools import accumulate, groupby
 
 from rag_shared.text_reading import Block, Cell, Table, Text
 
@@ -81,17 +81,12 @@ def _in_table(rows: list[Row], number: int) -> bool:
 def _table(rows: list[Row]) -> Table:
     """가로로 겹치는 조각끼리 한 열. 걸친 이름표는 위의 줄에서 시작해 두 줄을 차지함."""
     lefts = _columns(rows)
-    texts: dict[tuple[int, int], list[str]] = {}
-    tall: set[tuple[int, int]] = set()
-    height = 0
-    for row in rows:
-        height += len(row) > 1
+    texts: dict[tuple[int, int, int], list[str]] = {}
+    for height, row in zip(accumulate(len(row) > 1 for row in rows), rows):
         for piece in row:
-            place = height - 1, sum(left <= piece.left for left in lefts) - 1
+            place = height - 1, sum(left <= piece.left for left in lefts) - 1, 2 if len(row) == 1 else 1
             texts.setdefault(place, []).append(piece.text)
-            if len(row) == 1:
-                tall.add(place)
-    return Table(tuple(Cell(*place, 1 + (place in tall), 1, " ".join(texts[place])) for place in sorted(texts)))
+    return Table(tuple(Cell(*place, 1, " ".join(texts[place])) for place in sorted(texts)))
 
 
 def _columns(rows: list[Row]) -> list[float]:

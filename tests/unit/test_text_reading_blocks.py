@@ -68,7 +68,7 @@ def test_pieces_at_one_height_are_one_row_even_when_tilted(turn):
 
 
 def test_one_row_alone_is_not_a_table():
-    assert found(("여비 규정", 10, 0, 90), ("GA-1", 300, 0, 340), ("제1조", 10, 40, 60)) == [Text("여비 규정 | GA-1"), Text("제1조")]
+    assert found(("여비 규정", 10, 2, 90), ("GA-1", 300, 0, 340), ("제1조", 10, 40, 60)) == [Text("여비 규정 | GA-1"), Text("제1조")]
 
 
 def test_a_line_between_two_tables_stays_a_line():
@@ -78,6 +78,7 @@ def test_a_line_between_two_tables_stays_a_line():
 
 def test_a_short_line_after_a_table_stays_a_line():
     assert found(*ROWS, ("끝.", 10, 180, 30)) == [SIDE_BY_SIDE, Text("끝.")]
+    assert found(*ROWS, ("끝.", 10, 180, 30), ("1. 여비", 50, 220, 300)) == [SIDE_BY_SIDE, Text("끝."), Text("1. 여비")]
 
 
 def test_a_label_over_two_rows_with_no_head_above_it():
