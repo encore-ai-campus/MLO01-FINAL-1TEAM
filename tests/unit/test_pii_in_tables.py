@@ -79,7 +79,7 @@ def test_a_date_joined_to_the_number_beside_it_is_not_an_account(text):
 
 
 def test_digits_that_only_run_through_a_date_are_an_account():
-    for number in ("352012-01-123456", "32012-01-12-345"):  # 뒤나 앞의 숫자가 날짜에 바로 이어짐
+    for number in ("2012-01-123456", "32012-01-12-345"):  # 뒤나 앞의 숫자가 날짜에 바로 이어짐
         assert found(f"계좌 {number}") == [(ACCOUNT, number)]
 
 
