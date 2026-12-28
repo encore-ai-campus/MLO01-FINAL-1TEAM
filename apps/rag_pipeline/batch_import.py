@@ -159,14 +159,11 @@ class Importer:
             raise CannotImport("극비로 보임. 등급을 정해 직접 올릴 것")
         judged = classify(text.paper, self.rules.company, self.rules.policy)
         why = _why_review(document, judged.dept) if document else ()
-        needs_review = any((judged.hold, why, self._always_reviews(text)))
+        needs_review = any((judged.hold, why, text.uploaded.source_format not in self.rules.policy.publish_formats))
         await self._take(text, earlier, await self._header(text, judged, document, why), needs_review)
         outcome = PUBLISHED if not needs_review else HELD if judged.hold and document is None else WAITS
         reason = " ".join(filter(None, (WHY.get(judged.hold), why and MOVED, document and "(새 판)")))
         return Line(source.path, outcome, reason, judged, document and document["dept_owner"])
-
-    def _always_reviews(self, text: ImportedText) -> bool:
-        return not self.rules.policy.publish_clear or text.uploaded.source_format in self.rules.formats.review
 
     async def _header(self, text: ImportedText, judged: Classified, document: Mapping[str, Any] | None, why: tuple[str, ...]) -> Header:
         """새 문서는 분류한 값, 있는 문서의 새 판은 그 문서의 지금 값(사람이 정한 부서와 등급이 그대로 감)."""

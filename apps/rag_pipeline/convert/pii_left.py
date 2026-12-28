@@ -31,6 +31,13 @@ def note_pii_left(masked: str, notices: Notices) -> None:
         notices.add(_NAMES[kind], count)
 
 
+def left_codes(masked: str) -> tuple[str, ...]:
+    """남은 번호의 경고만."""
+    notices = Notices()
+    note_pii_left(masked, notices)
+    return notices.codes()
+
+
 def kinds_left(warnings: Iterable[str]) -> set[str]:
     """판의 경고(`WARN:CONVERT_<이름>:<개수>`)가 말하는, 가린 뒤에도 남은 번호의 종류."""
     told = {warning.split(":")[1] for warning in warnings}

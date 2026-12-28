@@ -88,7 +88,7 @@ async def read_file(source: SourceFile, formats: UploadFormatsPolicy, max_bytes:
     path, heading = Path(source.path), _TITLE_LINE.search(done.markdown)
     # 큰따옴표는 머리말에 쓰지 못하는 글자
     title = (heading[1] if heading else path.stem).replace('"', "'").strip()[:TITLE_MAX]
-    return ImportedText(Paper(title, done.markdown, path.parts[:-1], path.stem, done.left_out, done.is_unread), uploaded)
+    return ImportedText(Paper(title, done.markdown, path.parts[:-1], path.stem, done.left_out, done.is_unread, kind != MARKDOWN), uploaded)
 
 
 async def _text(data: bytes, kind: str, formats: UploadFormatsPolicy) -> tuple[UploadedFile, Converted]:

@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
-from rag_pipeline.convert.errors import Converted, ConvertError, Limits, Notices
-from rag_pipeline.convert.pii_left import kinds_left, note_pii_left
+from rag_pipeline.convert.errors import Converted, ConvertError, Limits
+from rag_pipeline.convert.pii_left import kinds_left, left_codes
 from rag_pipeline.convert.process import convert
 from rag_pipeline.job_setting import JobError, job_policy
 from rag_pipeline.original import Original
@@ -70,9 +70,7 @@ def version_warnings(converted: tuple[str, ...] | None, title: str, masked: str,
     salary = salary_notices(title, masked, salaries)
     if converted is None:
         return salary
-    left = Notices()
-    note_pii_left(masked, left)
-    return (*sorted((*converted, *left.codes())), *salary)
+    return (*sorted((*converted, *left_codes(masked))), *salary)
 
 
 async def must_be_read(worker, conn, job) -> bool:
