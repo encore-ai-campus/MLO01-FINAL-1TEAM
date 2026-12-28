@@ -80,7 +80,14 @@ DECLARE
             "public.fn_setting_is_codes(jsonb,int)"]},
         {"version": "20261227_02", "setting_checks": ["upload_review_permissions"],
          "setting_functions": ["public.fn_check_setting_upload_review_permissions(jsonb)",
-            "public.fn_setting_is_rule(jsonb,text[])", "public.fn_setting_is_who(jsonb)"]}
+            "public.fn_setting_is_rule(jsonb,text[])", "public.fn_setting_is_who(jsonb)"]},
+        {"version": "20261227_03"},
+        {"version": "20261227_04", "setting_checks": ["document_view_permissions"],
+         "setting_functions": ["public.fn_check_setting_document_view_permissions(jsonb)"]},
+        {"version": "20261227_05", "setting_checks": ["account_permissions", "roles"],
+         "setting_functions": ["public.fn_check_setting_account_permissions(jsonb)",
+            "public.fn_check_setting_roles(jsonb)", "public.fn_setting_is_roles(jsonb,int)"]},
+        {"version": "20261227_06", "audit_guard": "3fe0db8f045b1d739740c7727cddf05bb70403af5598cde03cd31155482a27d6"}
     ]$increments$;
 BEGIN
     IF to_regclass('db_release.migration_history') IS NOT NULL THEN
