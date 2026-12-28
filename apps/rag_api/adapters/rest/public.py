@@ -65,7 +65,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
         "workflow_capabilities": {**capabilities_for(upload_review_policy(request), ctx), "document_actions": [
             name for name in get_args(ManageAction) if permitted(manage, Action(name))]},  # 한 문서라도 할 수 있는 관리 행위(메뉴)
         "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
-        "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed", "review"}),
+        "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed"}),
     }
 
 
