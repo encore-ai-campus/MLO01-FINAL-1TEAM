@@ -12,11 +12,14 @@ from urllib.parse import urlsplit
 DOC_ID = re.compile(r"[A-Z0-9]+(?:-[A-Z0-9]+)*")  # 영문 대문자·숫자를 `-` 로 이음
 DOC_ID_MAX = 64
 TITLE_MAX = 255
+DEPT_CODE_MAX = 32  # department.dept_code VARCHAR(32)(DB 열 폭)
 DOC_TYPES = ("official_policy", "standard_template", "ojt_guide", "benchmark_reference")
 KNOWLEDGE_PACKS = ("base", "it_service", "ecommerce", "benchmark")
 CLASSIFICATION_METHODS = ("manual_frontmatter", "auto_dict_rule")
 SECURITY_LEVELS = ("A", "B", "C", "D")
 WHOLE = {"PUBLIC": "D", "ALL_EMP": "C"}  # 혼자만 쓰는 허용 부서 값 → 짝인 보안 등급
+DEPT_LEVELS = tuple(lv for lv in SECURITY_LEVELS if lv not in WHOLE.values())  # 허용 부서가 부서 코드인 등급(A · B)
+COMMON_DEPT = "COMMON"  # 전사 공통 표시 코드(받은 사전 데이터의 예약 코드, 계약 값)
 NEEDS_EFFECTIVE_FROM = frozenset({"official_policy", "ojt_guide"})  # 사규·OJT 필수
 HEADER_REQUIRED = ("doc_id", "title", "doc_type", "knowledge_pack", "source_tier")
 REQUIRED = ("doc_id", "title", "doc_type", "knowledge_pack", "dept_owner", "allowed_depts", "source_tier")
@@ -85,6 +88,28 @@ def security_level(meta: Mapping[str, Any]) -> str:
         return str(level)
     depts = meta.get("allowed_depts") or []
     return WHOLE.get(depts[0], "B") if len(depts) == 1 else "B"
+
+
+def _dept_list(v: Any) -> bool:
+    """비어 있지 않은 부서 이름 목록인지(빈 이름 없음)."""
+    if not v:
+        return False
+    return _str_list(v) and all(d.strip() for d in v)
+
+
+def _grade_fits_depts(grade: str, depts: list[str]) -> bool:
+    """등급 · 허용 부서 짝: C · D 는 `WHOLE` 값 하나, A · B 는 `WHOLE` 값 없음."""
+    if grade in WHOLE.values():
+        return len(depts) == 1 and WHOLE.get(depts[0]) == grade
+    return not any(d in WHOLE for d in depts)
+
+
+def __getattr__(name: str):
+    """체인에서 온 옛 이름 `approval_scope_fits` 는 `rag_shared.policy` 로 옮김(계획 4.3). 그 모듈이 이 모듈을 가져오므로 늦게 가져옴."""
+    if name == "approval_scope_fits":
+        from rag_shared.policy import approval_scope_fits
+        return approval_scope_fits
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _check_header_core(meta: Mapping[str, Any]) -> list[str]:
@@ -177,10 +202,8 @@ def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool])
     if present("security_level"):
         if level not in SECURITY_LEVELS:
             bad("security_level")
-        elif depts_ok:  # 짝: C ↔ ALL_EMP, D ↔ PUBLIC, A·B 는 부서 목록
-            whole = WHOLE.get(depts[0]) if len(depts) == 1 else None
-            if (level in ("C", "D")) != (whole is not None) or (whole is not None and whole != level):
-                bad("security_level")
+        elif depts_ok and not _grade_fits_depts(level, depts):  # 짝: C ↔ ALL_EMP, D ↔ PUBLIC, A·B 는 부서 목록
+            bad("security_level")
 
     errors.extend(_check_header_optional(meta, require_effective_from=True))
 

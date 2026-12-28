@@ -287,3 +287,25 @@ def test_mcp_tools_list_and_rest_openapi_contract(fixture):
 
     run(scenario)
     auth.assert_awaited_once()
+
+
+def test_qa_tool_schema_and_validation_enforce_strict_from_ojt(fixture):
+    run, _ = fixture
+
+    async def scenario(client):
+        listed_body, listed_headers = wire("tools/list")
+        listed = await client.post(URL, json=listed_body, headers=listed_headers)
+        assert listed.status_code == 200
+        qa_schema = listed.json()["result"]["tools"][1]["inputSchema"]
+        assert qa_schema["properties"]["from_ojt"] == {"default": False, "title": "From Ojt", "type": "boolean"}
+        assert "from_ojt" not in qa_schema["required"]
+
+        for bad in ("true", "false", 1, 0, None):
+            body, headers = wire(tool=QA_TOOL, token="fin", arguments={"question": "출장비 정산", "from_ojt": bad})
+            res = await client.post(URL, json=body, headers=headers)
+            assert res.status_code == 200 and res.headers["Cache-Control"] == "no-store"
+            payload = res.json()["result"]
+            assert payload["isError"] is True
+            assert json.loads(payload["content"][0]["text"])["error"]["code"] == "VALIDATION_FAILED"
+
+    run(scenario)

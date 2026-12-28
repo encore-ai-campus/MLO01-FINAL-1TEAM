@@ -18,7 +18,7 @@ def text(case):
 def test_export_uses_synthetic_inputs_and_shared_schema(mode):
     data = modes.emit(mode)
     material = json.dumps(data, ensure_ascii=False)
-    assert "모의 신호등의 점검 색상" in material and "synthetic-amber::v1.0::c001" in material
+    assert "모의 신호등의 점검 색상" in material and "- chunk_id: E1 |" in material
     assert "LLMAnswer" in material or "json_schema" in material
     if mode == "openai-batch":
         assert all(set(row) == {"custom_id", "method", "url", "body"} and row["url"] == "/v1/chat/completions"

@@ -2,7 +2,9 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-EMBED_BATCH = 32
+from rag_pipeline.config import DEFAULT_EMBED_BATCH_SIZE
+
+EMBED_BATCH = DEFAULT_EMBED_BATCH_SIZE
 
 
 @asynccontextmanager

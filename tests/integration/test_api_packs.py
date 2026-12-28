@@ -73,8 +73,8 @@ def test_pack_list_auth_stops_before_select(actor, status, code):
     asyncio.run(run())
 
 
-def test_pack_list_uses_startup_pack_and_queries_v23_documents(monkeypatch):
-    monkeypatch.setenv("ACTIVE_PACKS", "base,ecommerce")
+def test_pack_list_uses_db_setting_and_queries_v23_documents(monkeypatch):
+    monkeypatch.setenv("ACTIVE_PACKS", "base,ignored_env_pack")
     monkeypatch.setenv("VECTOR_CHANNEL_ENABLED", "false")
     monkeypatch.setenv("EMBED_BASE_URL", "http://127.0.0.1:1/v1")
     monkeypatch.setenv("EMBED_TOKENIZER_PATH", tiny_tokenizer_path())
@@ -90,6 +90,9 @@ def test_pack_list_uses_startup_pack_and_queries_v23_documents(monkeypatch):
             await owner.execute("""
                 GRANT SELECT ON department, ontology_concept, chunk, document_version TO rag_app;
                 GRANT SELECT (current_version_id, knowledge_pack) ON document TO rag_app;
+                UPDATE system_setting
+                SET setting_value = '{"active_pack": "ecommerce", "active_packs": ["base", "ecommerce"]}'::jsonb
+                WHERE setting_key = 'active_packs';
             """)
             monkeypatch.setenv("DATABASE_URL", db.dsn("rag_app"))
             app = create_app(auth_resolver=resolver)
@@ -109,7 +112,12 @@ def test_pack_list_uses_startup_pack_and_queries_v23_documents(monkeypatch):
                     assert response.headers["Cache-Control"] == "private, no-store"
                     body = response.json()
                     assert body.pop("trace_id").startswith("adm-")
-                    assert body == {"active_pack": "ecommerce", "available_packs": packs}
+                    assert body == {
+                        "active_pack": "ecommerce",
+                        "available_packs": packs,
+                        "status": "partial_sync",
+                        "sync_details": {"app": "synced", "pipe": "unreachable"},
+                    }
 
                 await add_documents(("PACK-BASE", "base"), ("PACK-BENCH", "benchmark"))
                 await expect_list([])
@@ -121,9 +129,21 @@ def test_pack_list_uses_startup_pack_and_queries_v23_documents(monkeypatch):
                 await owner.execute("REVOKE SELECT ON document FROM rag_app")
                 assert_error(await client.get(URL), 500, "INTERNAL_ERROR")
                 with monkeypatch.context() as patch:
-                    failure = AsyncMock(side_effect=asyncpg.PostgresConnectionError("synthetic connection loss"))
-                    patch.setattr(app.state, "pool", SimpleNamespace(fetch=failure))
+                    class BrokenAcquire:
+                        async def __aenter__(self):
+                            raise asyncpg.PostgresConnectionError("synthetic connection loss")
+
+                        async def __aexit__(self, *args):
+                            return False
+
+                    called = []
+
+                    def broken_acquire():
+                        called.append(1)
+                        return BrokenAcquire()
+
+                    patch.setattr(app.state, "pool", SimpleNamespace(acquire=broken_acquire))
                     assert_error(await client.get(URL), 503, "SERVICE_UNAVAILABLE")
-                    failure.assert_awaited_once()
+                    assert len(called) == 1
 
     asyncio.run(run())

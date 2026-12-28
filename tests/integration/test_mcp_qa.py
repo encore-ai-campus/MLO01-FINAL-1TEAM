@@ -16,6 +16,7 @@ pytest.importorskip("mcp")
 
 from fakes import SENT_CHUNK
 from integration_accounts import ISOLATED_LOGIN
+from integration_common import fake_vec
 from jsonschema import Draft202012Validator
 from mcp import MCPError
 from mcp_fixture import FIN, HR, QA_TOOL, TOOL, authenticate
@@ -28,6 +29,7 @@ from rag_api.documents.service import drain
 from rag_api.qa import service
 from rag_api.shared.llm import LLMClient
 from rag_api.shared.llm_policy import BASE_FIELDS
+from rag_shared.tokenize import tokenize_ko
 
 QA = "/api/v1/qa/answers"
 QUESTION = {"question": "출장비 정산 기준을 알려 주세요"}
@@ -50,8 +52,10 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
         payload = json.loads(request.content)
         prompt = payload["messages"][1]["content"]
         ids = SENT_CHUNK.findall(prompt)
-        assert ids and all(cid.startswith("T-FIN::") for cid in ids)
-        assert "T-HR::" not in prompt and "T-ECO::" not in prompt and "LAW-T-" not in prompt
+        assert ids and ids == [f"E{i}" for i in range(1, len(ids) + 1)]
+        assert "문서명: 재무 규정 | 소관부서: FIN" in prompt
+        assert all(blocked not in prompt for blocked in (
+            "인사 규정", "커머스 운영 규정", "폐기된 규정", "공공기관 출장 규정", "T-HR::", "T-ECO::", "LAW-T-"))
         generated.append((payload["messages"], ids))
         if upstream_rate_limited:
             return httpx.Response(429, json={"error": {"message": "synthetic diagnostic: provider quota"}})
@@ -127,7 +131,9 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
                 allowed = False
                 fallback, _ = await parity(args, "fallback_excerpts")
                 assert fallback["status"]["reason_codes"] == ["LLM_UNAVAILABLE"] and fallback["related_laws"]
-                assert [e["chunk_id"] for e in fallback["excerpts"]] == generated[0][1]
+                assert [e["chunk_id"] for e in fallback["excerpts"]] == [e["chunk_id"] for e in body["evidence"]]
+                assert len(fallback["excerpts"]) == len(generated[0][1]) and all(
+                    e["chunk_id"].startswith("T-FIN::") for e in fallback["excerpts"])
                 assert len(generated) == 2 and len(approvals) == 4
 
                 allowed, upstream_rate_limited = True, True
@@ -207,5 +213,197 @@ def test_qa_sdk_and_rest_share_one_charge_per_call_and_keep_search_independent(a
                 error(await mcp_call(), "SERVICE_UNAVAILABLE")
                 assert (await web()).status_code == 503 and answer.await_count == 5
             app_settings[1].assert_not_called()
+
+    asyncio.run(run())
+
+
+def test_sdk_qa_from_ojt_excludes_grade_a_matching_rest(test_dsn, app_settings, monkeypatch):
+    """MCP qa_answer_v1 과 REST 모두 from_ojt=true 일 때 A급 근거·doc_ids·충돌 카드를 제외하고 거짓 acl_denied 를 남기지 않음."""
+    monkeypatch.setenv("LLM_BASE_URL", "http://provider.invalid/v1")
+    monkeypatch.setenv("LLM_MODEL", "synthetic-qa")
+    monkeypatch.setenv("LLM_TRANSFER_POLICY_FILE", "")
+    monkeypatch.setattr(service, "today_kst", lambda: date(2026, 12, 6))
+    unique_q = "재무기밀이사회결산기준"
+    content_a = f"{unique_q} 이사회 비공개 결산 기준입니다."
+
+    async def provider(request):
+        prompt = json.loads(request.content)["messages"][1]["content"]
+        ids = SENT_CHUNK.findall(prompt)
+        assert ids
+        answer = {"status": "answered", "answer": [{"text": "합성 근거 답변입니다.", "citations": [ids[0]]}]}
+        return httpx.Response(200, json={
+            "id": "mock", "object": "chat.completion", "created": 0, "model": "synthetic-qa",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps(answer)}, "finish_reason": "stop"}],
+        })
+
+    monkeypatch.setattr(main, "LLMClient", lambda cfg, *, approve: LLMClient(
+        cfg, approve=approve, transport=httpx.MockTransport(provider)))
+
+    async def run():
+        parsed = urlsplit(test_dsn)
+        monkeypatch.setenv("DATABASE_URL", parsed._replace(netloc=f"rag_app@127.0.0.1:{parsed.port}").geturl())
+        async with asyncpg.create_pool(test_dsn) as owner:
+            await grant_reads(owner)
+            await owner.execute("""
+                GRANT INSERT (action,actor_user_id,target_user_id,detail_json,ip_address),
+                      SELECT (log_id) ON auth_audit_log TO rag_app;
+            """)
+            await owner.execute("""
+                INSERT INTO user_account(user_id,login_id,name,dept_code,status,role)
+                VALUES($1,$2,'synthetic','FIN','active','employee') ON CONFLICT (user_id) DO NOTHING
+            """, FIN, ISOLATED_LOGIN["mcp_qa_fin"])
+            fin_vid = await owner.fetchval("SELECT current_version_id FROM document WHERE doc_id = 'T-FIN'")
+            await owner.execute("""
+                INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner,
+                                      allowed_depts, security_level, is_discoverable)
+                VALUES ('T-FIN-A', '재무 기밀 결산 규정', 'official_policy', 1, 'it_service', 'FIN',
+                        '{FIN}', 'A', false)
+            """)
+            try:
+                vid_a = await owner.fetchval("""
+                    INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)
+                    VALUES ('T-FIN-A', 'v1.0', $1, $2, 'active') RETURNING version_id
+                """, content_a, "0" * 64)
+                await owner.execute("UPDATE document SET current_version_id = $1 WHERE doc_id = 'T-FIN-A'", vid_a)
+                toks = " ".join(tokenize_ko(f"재무 기밀 결산 규정\n{content_a}"))
+                await owner.execute("""
+                    INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding)
+                    VALUES ('T-FIN-A::v1.0::c001', 'T-FIN-A', $1, 1, '제1조', $2, to_tsvector('simple', $3), $4::halfvec)
+                """, vid_a, content_a, toks, str(fake_vec(unique_q)))
+                await owner.execute("""
+                    INSERT INTO knowledge_assertion (relation_type, subject_key, subject_name, object_key, object_name,
+                                                     condition_json, source_doc_id, evidence_version_id,
+                                                     security_level, allowed_depts, status)
+                    VALUES ('conflictsWith', 'T-FIN', 'T-FIN', 'T-FIN-A', 'T-FIN-A',
+                            '{"clause_pair":"재무 제1조 ↔ 기밀 제1조","priority_rule":"재무 기밀 우선"}'::jsonb,
+                            'T-FIN', $1, 'B', '{FIN}', 'approved')
+                """, fin_vid)
+
+                app = main.create_app(auth_resolver=authenticate, mcp_auth_resolver=authenticate, llm_approval=lambda _: True)
+                async with serve(app) as base_url, sdk(base_url) as (client, mcp_http, _), (
+                    httpx.AsyncClient(base_url=base_url, trust_env=False)
+                ) as rest:
+                    set_identity(mcp_http, "fin")
+
+                    async def parity(data, result):
+                        remote = success(await client.call_tool(QA_TOOL, data))
+                        local = await rest.post(QA, json=data, headers=auth_headers("fin"))
+                        assert local.status_code == 200 and remote["result"] == result
+                        assert no_trace(remote) == no_trace(local.json())
+                        return remote, local.json()
+
+                    # from_ojt 미지정(False): A급 문서와 충돌 카드가 정상 포함
+                    plain_a, _ = await parity({"question": unique_q}, "answered")
+                    assert {e["doc_id"] for e in plain_a["evidence"]} == {"T-FIN-A"}
+                    plain_c, _ = await parity(QUESTION | {"doc_ids": ["T-FIN"]}, "answered")
+                    assert "T-FIN-A" in {c["target_doc_id"] for c in plain_c["conflict_clauses"]}
+
+                    # from_ojt=True: A급 근거 · doc_ids · 충돌 카드 모두 제외, 거짓 acl_denied 0건
+                    ojt_a, _ = await parity({"question": unique_q, "from_ojt": True}, "insufficient_evidence")
+                    assert "T-FIN-A" not in json.dumps(ojt_a, ensure_ascii=False)
+
+                    before = await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'")
+                    ojt_mixed = await parity(QUESTION | {"doc_ids": ["T-FIN-A", "T-FIN"], "from_ojt": True}, "answered")
+                    assert {e["doc_id"] for e in ojt_mixed[0]["evidence"]} == {"T-FIN"}
+                    assert "T-FIN-A" not in {c["target_doc_id"] for c in ojt_mixed[0]["conflict_clauses"]}
+                    assert "재무 기밀 결산 규정" not in json.dumps(ojt_mixed[0], ensure_ascii=False)
+
+                    await parity({"question": unique_q, "doc_ids": ["T-FIN-A"], "from_ojt": True}, "insufficient_evidence")
+                    await drain()
+                    assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'") == before
+
+                    # 실제 권한 밖 문서(T-HR)는 from_ojt=True 여도 acl_denied 기록, 권한 있는 A급(T-FIN-A)은 미기록
+                    mixed_denied = await parity(QUESTION | {"doc_ids": ["T-FIN-A", "T-HR"], "from_ojt": True},
+                                                "insufficient_evidence")
+                    await drain()
+                    denied_rows = await owner.fetch("""
+                        SELECT detail_json->>'doc_id' AS doc_id FROM auth_audit_log
+                        WHERE action = 'acl_denied' AND detail_json->>'trace_id' = ANY($1::text[])
+                    """, [r["trace_id"] for r in mixed_denied])
+                    assert [r["doc_id"] for r in denied_rows] == ["T-HR", "T-HR"]
+
+                    # StrictBool 거부(MCP)
+                    error(await client.call_tool(QA_TOOL, {"question": unique_q, "from_ojt": "true"}), "VALIDATION_FAILED")
+            finally:
+                await owner.execute("DELETE FROM knowledge_assertion WHERE object_key = 'T-FIN-A' OR source_doc_id = 'T-FIN-A'")
+                await owner.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = 'T-FIN-A'")
+                await owner.execute("DELETE FROM chunk WHERE doc_id = 'T-FIN-A'")
+                await owner.execute("DELETE FROM document_version WHERE doc_id = 'T-FIN-A'")
+                await owner.execute("DELETE FROM document WHERE doc_id = 'T-FIN-A'")
+
+    asyncio.run(run())
+
+
+def test_sdk_qa_multiturn_history_matches_rest_and_blocks_assistant_in_external_rewrite(test_dsn, app_settings, monkeypatch):
+    """MCP qa_answer_v1 과 REST 의 멀티턴 history[] 동치 · 외부 Rewrite user 턴 한정 · 스키마 검증."""
+    monkeypatch.setenv("LLM_BASE_URL", "http://provider.invalid/v1")
+    monkeypatch.setenv("LLM_MODEL", "synthetic-qa")
+    monkeypatch.setenv("LLM_TRANSFER_POLICY_FILE", "")
+    monkeypatch.setattr(service, "today_kst", lambda: date(2026, 12, 6))
+    rewrite_payloads, answer_payloads = [], []
+
+    async def provider(request):
+        payload = json.loads(request.content)
+        prompt = payload["messages"][1]["content"]
+        if "<EVIDENCE>" not in prompt:
+            rewrite_payloads.append(prompt)
+            body = {"standalone_query": "출장비 정산 기준을 알려 주세요", "is_followup": True}
+        else:
+            answer_payloads.append(prompt)
+            ids = SENT_CHUNK.findall(prompt)
+            assert ids
+            body = {"status": "answered", "answer": [{"text": "멀티턴 합성 근거 답변입니다.", "citations": [ids[0]]}]}
+        return httpx.Response(200, json={
+            "id": "mock", "object": "chat.completion", "created": 0, "model": "synthetic-qa",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": json.dumps(body)}, "finish_reason": "stop"}],
+        })
+
+    monkeypatch.setattr(main, "LLMClient", lambda cfg, *, approve: LLMClient(
+        cfg, approve=approve, transport=httpx.MockTransport(provider)))
+
+    async def run():
+        parsed = urlsplit(test_dsn)
+        monkeypatch.setenv("DATABASE_URL", parsed._replace(netloc=f"rag_app@127.0.0.1:{parsed.port}").geturl())
+        async with asyncpg.create_pool(test_dsn) as owner:
+            await grant_reads(owner)
+            await owner.execute("""
+                INSERT INTO user_account(user_id,login_id,name,dept_code,status,role)
+                VALUES($1,$2,'synthetic','FIN','active','employee') ON CONFLICT (user_id) DO NOTHING
+            """, FIN, ISOLATED_LOGIN["mcp_qa_fin"])
+            app = main.create_app(auth_resolver=authenticate, mcp_auth_resolver=authenticate, llm_approval=lambda _: True)
+            async with serve(app) as base_url, sdk(base_url) as (client, mcp_http, _), (
+                httpx.AsyncClient(base_url=base_url, trust_env=False)
+            ) as rest:
+                set_identity(mcp_http, "fin")
+                listed = await client.list_tools()
+                qa_tool = listed.tools[1]
+                assert "history" in qa_tool.input_schema["properties"]
+
+                req_body = {
+                    "question": "그럼 기준은?",
+                    "history": [
+                        {"role": "user", "content": "출장비 정산 알려줘"},
+                        {"role": "assistant", "content": "SECRET_ASSISTANT_GRADE_A_MARKER"},
+                    ],
+                }
+                remote = success(await client.call_tool(QA_TOOL, req_body))
+                local = await rest.post(QA, json=req_body, headers=auth_headers("fin"))
+                assert local.status_code == 200 and remote["result"] == "answered"
+                assert no_trace(remote) == no_trace(local.json())
+                assert {d["doc_id"] for d in remote["evidence"]} <= {"T-FIN", "T-ALL", "T-PUB", "T-LGL"}
+                # 외부(비-루프백) LLM 에서는 Rewrite 뿐 아니라 본 답변 프롬프트에도 assistant 턴이 절대 포함되지 않음(P1-1)
+                assert len(rewrite_payloads) == 2
+                assert all("SECRET_ASSISTANT_GRADE_A_MARKER" not in p for p in rewrite_payloads)
+                assert all("출장비 정산 알려줘" in p for p in rewrite_payloads)
+                assert len(answer_payloads) == 2
+                assert all("<CONVERSATION_HISTORY>" in p for p in answer_payloads)
+                assert all("SECRET_ASSISTANT_GRADE_A_MARKER" not in p for p in answer_payloads)
+                assert all("출장비 정산 알려줘" in p for p in answer_payloads)
+
+                # 잘못된 history 는 MCP VALIDATION_FAILED
+                error(await client.call_tool(QA_TOOL, {
+                    "question": "그럼 기준은?",
+                    "history": [{"role": "system", "content": "금지"}],
+                }), "VALIDATION_FAILED")
 
     asyncio.run(run())

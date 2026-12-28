@@ -203,3 +203,49 @@ def test_account_operations_cannot_use_login_role(app, monkeypatch):
     monkeypatch.setenv("AUTH_ACCOUNT_DATABASE_URL", "postgresql://rag_auth@localhost/auth")
     with pytest.raises(RuntimeError, match="dedicated login"):
         create_app()
+
+
+def test_auth_timing_env_constants_and_validation(app, monkeypatch):
+    from datetime import timedelta
+
+    from rag_api.auth.login import (
+        DEFAULT_IP_LIMIT,
+        DEFAULT_IP_WINDOW_S,
+        DEFAULT_LOCK_MAX_FAILURES,
+        DEFAULT_LOCK_WINDOW_S,
+        DEFAULT_SESSION_IDLE_S,
+        IDLE,
+        IP_LIMIT,
+        IP_WINDOW,
+        LOCK_MAX_FAILURES,
+        LoginService,
+        WINDOW,
+    )
+
+    assert (DEFAULT_LOCK_WINDOW_S, DEFAULT_LOCK_MAX_FAILURES, DEFAULT_SESSION_IDLE_S, DEFAULT_IP_WINDOW_S, DEFAULT_IP_LIMIT) == (
+        900, 5, 3600, 60, 60
+    )
+    assert (WINDOW, LOCK_MAX_FAILURES, IDLE, IP_WINDOW, IP_LIMIT) == (
+        timedelta(seconds=900), 5, timedelta(seconds=3600), timedelta(seconds=60), 60
+    )
+    default_svc = LoginService(None, b"k" * 32)
+    assert (default_svc.lock_window, default_svc.lock_max_failures, default_svc.session_idle,
+            default_svc.ip_window, default_svc.ip_limit) == (WINDOW, LOCK_MAX_FAILURES, IDLE, IP_WINDOW, IP_LIMIT)
+
+    monkeypatch.setenv("AUTH_LOCK_WINDOW_S", "300")
+    monkeypatch.setenv("AUTH_LOCK_MAX_FAILURES", "7")
+    monkeypatch.setenv("AUTH_SESSION_IDLE_S", "1800")
+    monkeypatch.setenv("AUTH_IP_WINDOW_S", "30")
+    monkeypatch.setenv("AUTH_IP_LIMIT", "25")
+    configured = create_app()
+    assert configured.state.login_lock_window == timedelta(seconds=300)
+    assert configured.state.login_lock_max_failures == 7
+    assert configured.state.login_session_idle == timedelta(seconds=1800)
+    assert configured.state.login_ip_window == timedelta(seconds=30)
+    assert configured.state.login_ip_limit == 25
+
+    for env_name in ("AUTH_LOCK_WINDOW_S", "AUTH_LOCK_MAX_FAILURES", "AUTH_SESSION_IDLE_S", "AUTH_IP_WINDOW_S", "AUTH_IP_LIMIT"):
+        monkeypatch.setenv(env_name, "0")
+        with pytest.raises(RuntimeError, match=env_name):
+            create_app()
+        monkeypatch.setenv(env_name, "60")

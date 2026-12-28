@@ -29,6 +29,7 @@ CASES = {
             "test_mcp_checks_credentials_and_bound_subject_before_input_or_service",
             "test_qa_tool_enforces_active_before_validating_arguments",
             "test_mcp_tools_list_and_rest_openapi_contract",
+            "test_qa_tool_schema_and_validation_enforce_strict_from_ojt",
         ),
     },
     "integration": {
@@ -39,6 +40,7 @@ CASES = {
         "tests/integration/test_mcp_qa.py": (
             "test_sdk_qa_matches_rest_acl_laws_citations_and_egress",
             "test_qa_sdk_and_rest_share_one_charge_per_call_and_keep_search_independent",
+            "test_sdk_qa_from_ojt_excludes_grade_a_matching_rest",
         ),
     },
 }

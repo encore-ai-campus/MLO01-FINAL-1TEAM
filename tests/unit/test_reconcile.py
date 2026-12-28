@@ -110,3 +110,39 @@ def test_slow_demote_watch_does_not_delay_reservation_watch(monkeypatch):
             await asyncio.gather(demote_task, reserve_task, return_exceptions=True)
 
     asyncio.run(run())
+
+
+def test_reconcile_one_propagates_requires_review(monkeypatch):
+    """예약 대조 복구가 reservation_requires_review 값을 Job 및 감사 detail로 그대로 전달한다."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from rag_pipeline import reconcile
+
+    captured = []
+
+    class FakeIntake:
+        async def finalize_intake(self, job, source_type, detail, reason, *, via, expected):
+            captured.append((job, source_type, detail, via))
+
+    monkeypatch.setattr(reconcile, "_find_raw", lambda s3, bucket, key, row, deadline: "v-rec-1")
+
+    for expected_flag in (True, False):
+        row = {
+            "job_id": "00000000-0000-4000-8000-000000000101",
+            "doc_lineage_key": "IT-ENG-777",
+            "trace_id": "trace-rec-1",
+            "reservation_intake_id": "00000000-0000-4000-8000-000000000202",
+            "reservation_uploaded_by": "00000000-0000-4000-8000-000000000303",
+            "reservation_source_type": "ojt_guide",
+            "reservation_warnings": [],
+            "reservation_requires_review": expected_flag,
+            "reservation_sha256": "a" * 64,
+            "reservation_bytes": 12,
+            "reservation_put_started_at": SimpleNamespace(),
+        }
+        asyncio.run(reconcile._reconcile_one(FakeIntake(), object(), "raw", row, "reconcile-cycle-1"))
+
+    assert [j.requires_review for j, _, _, _ in captured] == [True, False]
+    assert [d["requires_review"] for _, _, d, _ in captured] == [True, False]
+    assert all(via == "reconcile" for _, _, _, via in captured)

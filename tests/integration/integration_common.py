@@ -72,6 +72,12 @@ INCREMENTS = {
                                                "'public.pipeline_job') AND attname = 'reservation_intake_id' AND NOT attisdropped)",
     "20261208_02_document_archive_pin": "SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass("
                                         "'public.document_version') AND conname = 'chk_document_version_archive_pin')",
+    "20261208_04_pipeline_intake_audit": (
+        "SELECT to_regprocedure('public.fn_guard_pipeline_intake_link()') IS NOT NULL"
+        " AND pg_get_functiondef('public.fn_guard_pipeline_intake_link()'::regprocedure) LIKE '%reconcile%'"
+        " AND to_regprocedure('public.v21_guard_audit_action()') IS NOT NULL"
+        " AND pg_get_functiondef('public.v21_guard_audit_action()'::regprocedure) LIKE '%''doc_upload'', ''acl_denied''%'"
+    ),
     "20261209_01_review_task_update_grant": (
         "SELECT has_column_privilege('rag_app', 'public.review_task', 'status', 'UPDATE')"
         " AND has_column_privilege('rag_app', 'public.review_task', 'decided_by', 'UPDATE')"
@@ -81,7 +87,42 @@ INCREMENTS = {
     "20261209_02_pipeline_job_result_select_grant": (
         "SELECT has_table_privilege('rag_app', 'public.pipeline_job_result', 'SELECT')"
     ),
+    "20261209_03_settings": (
+        "SELECT to_regclass('public.system_setting') IS NOT NULL"
+        " AND to_regclass('public.pack_eval_run') IS NOT NULL"
+        " AND has_column_privilege('rag_app', 'public.department', 'ojt_questions_json', 'UPDATE')"
+    ),
+    "20261210_01_document_workflow_review": (
+        "SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass('public.document')"
+        " AND conname = 'chk_document_review_reason')"
+        " AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('public.document_intake')"
+        " AND attname = 'requires_review' AND NOT attisdropped)"
+        " AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('public.pipeline_job')"
+        " AND attname = 'reservation_requires_review' AND NOT attisdropped)"
+        " AND has_column_privilege('rag_pipeline', 'public.pipeline_job', 'reservation_requires_review', 'UPDATE')"
+    ),
+    "20261220_01_ingest_accepted_scope": (
+        "SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass('public.pipeline_job')"
+        " AND conname = 'chk_pipeline_job_accepted_scope')"
+    ),
+    "20261220_02_audit_policy_ojt_actions": (
+        "SELECT pg_get_functiondef('public.v21_guard_audit_action()'::regprocedure)"
+        " LIKE '%''policy_update'',''ojt_update'',''golden_export''%'"
+    ),
+    "20261221_01_rag_app_feedback_ontology_update": (
+        "SELECT has_column_privilege('rag_app', 'public.answer_feedback', 'review_status', 'UPDATE')"
+        " AND has_column_privilege('rag_app', 'public.ontology_concept', 'canonical_term', 'UPDATE')"
+    ),
+    "20261223_01_retention_policy": "SELECT to_regprocedure('public.fn_purge_pipeline_job_results()') IS NOT NULL",
+    "20261223_02_system_setting_checks": (
+        "SELECT count(*) = 9 FROM pg_constraint WHERE conrelid = to_regclass('public.system_setting')"
+        " AND conname LIKE 'chk\\_system\\_setting\\_%' AND convalidated"
+    ),
 }
+# 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
+OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_policy_ojt_actions", "20261223_01_retention_policy",
+                    "20261223_02_system_setting_checks")
+SETTING_CHECKS = "20261223_02_system_setting_checks"
 
 
 async def apply_increment(conn, name: str) -> bool:
@@ -95,5 +136,30 @@ async def apply_increment(conn, name: str) -> bool:
             " REVOKE ALL ON SCHEMA api_rate FROM PUBLIC;"
             " GRANT USAGE ON SCHEMA api_rate TO rag_app, rag_pipeline, rag_batch;"
         )
+    if name in OWNER_INCREMENTS:  # 바꾸는 함수 · 제약을 더하는 표의 소유자로 넣음
+        if name == SETTING_CHECKS:
+            owner_role = await conn.fetchval("SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public.system_setting'::regclass")
+        else:
+            owner_role = await conn.fetchval(
+                "SELECT pg_get_userbyid(proowner) FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure",
+                "public.fn_purge_doc_chunks(varchar)" if name == "20261223_01_retention_policy"
+                else "public.fn_guard_pipeline_intake_link()",
+            )
+        sql = (MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8")
+        async with conn.transaction():
+            if owner_role:
+                quoted = owner_role.replace('"', '""')
+                if name == "20261223_01_retention_policy":
+                    # 서버는 20261209_03 을 이 역할이 넣어 system_setting 소유자가 같음. 도우미는 postgres 로 넣었으므로 맞춤
+                    await conn.execute(f'ALTER TABLE public.system_setting OWNER TO "{quoted}"')
+                await conn.execute(f'SET LOCAL ROLE "{quoted}"')
+            await conn.execute(sql)
+        return True
     await conn.execute((MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8"))
     return True
+
+
+async def drop_setting_checks(conn, *keys: str) -> None:
+    """증분 20261223_02 전 DB 흉내: 이 격리 DB 에서만 키의 CHECK 를 뺌. DB 에 직접 넣은 틀린 값을 앱이 어떻게 읽는지 보는 시험용."""
+    for key in keys:
+        await conn.execute(f'ALTER TABLE public.system_setting DROP CONSTRAINT IF EXISTS "chk_system_setting_{key}"')

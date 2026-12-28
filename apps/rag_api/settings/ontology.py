@@ -5,6 +5,7 @@ Kiwi 사용자 사전에는 팩과 관계없이 모든 개념을 넣습니다(�
 """
 from dataclasses import dataclass
 
+from rag_shared.source_check import COMMON_DEPT
 from rag_shared.tokenize import ConceptTerm, load_dictionary
 
 # 승인되고 켜진 개념만(v2.1 `status`·`is_active`: 후보·회수한 개념은 사전·형태소에 넣지 않음).
@@ -70,7 +71,7 @@ async def reload_if_changed(conn) -> bool:
     concepts = tuple(
         Concept(r["concept_id"], r["canonical_term"], tuple(r["synonyms"]), tuple(r["related_doc_ids"]),
                 r["description"], r["knowledge_pack"],
-                "COMMON" if r["dept_owner"] is None else r["dept_owner"], tuple(r["allowed_depts"]),
+                COMMON_DEPT if r["dept_owner"] is None else r["dept_owner"], tuple(r["allowed_depts"]),
                 r["security_level"], r["status"], r["is_active"])
         for r in rows
     )

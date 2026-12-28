@@ -4,7 +4,7 @@ from uuid import UUID
 
 import pytest
 
-from rag_api.documents.admin import _review_access
+from rag_api.documents.admin.common import _review_access
 from rag_api.documents.service import HEAD_CHARS
 from rag_shared.auth_context import AuthContext
 

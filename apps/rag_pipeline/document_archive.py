@@ -7,13 +7,15 @@ import logging
 from dataclasses import dataclass
 
 from botocore.exceptions import ChecksumError, ClientError, FlexibleChecksumError
+from pydantic import ValidationError
 
-from rag_pipeline.chunk_history import PURGEABLE_ARCHIVED_PREDICATE
+from rag_pipeline.chunk_history import purgeable_archived_predicate, read_retention, retention_args
+from rag_pipeline.config import DEFAULT_ARCHIVE_IO_TIMEOUT_S
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
 
 log = logging.getLogger(__name__)
-ARCHIVE_IO_TIMEOUT_S = 10
+ARCHIVE_IO_TIMEOUT_S = DEFAULT_ARCHIVE_IO_TIMEOUT_S
 VERSIONS_SQL = """
 SELECT version_id, doc_version, version_status, fn_parse_doc_version_key(doc_version) AS version_key,
        effective_to
@@ -24,12 +26,13 @@ CHUNKS_SQL = """
 SELECT chunk_id, chunk_index, section_path, content FROM chunk_history
 WHERE version_id=$1 AND doc_id=$2 ORDER BY chunk_index, chunk_id
 """
+# $1 문서, $2 · $3 보존 판 수 · 연수(retention_args)
 ARCHIVE_CANDIDATES_SQL = f"""
 SELECT v.version_id, v.doc_version
 FROM document_version v
 JOIN document d ON d.doc_id=v.doc_id
 WHERE v.doc_id=$1 AND v.pii_purged_at IS NULL AND v.chunk_archive_uri IS NULL
-  AND ({PURGEABLE_ARCHIVED_PREDICATE})
+  AND ({purgeable_archived_predicate(2)})
   AND EXISTS (SELECT 1 FROM chunk_history c WHERE c.version_id=v.version_id AND c.doc_id=v.doc_id)
 """
 
@@ -60,8 +63,9 @@ def _checksum(sha256: str) -> str:
     return base64.b64encode(bytes.fromhex(sha256)).decode()
 
 
-async def require_versioning(s3, bucket):
-    async with asyncio.timeout(ARCHIVE_IO_TIMEOUT_S):
+async def require_versioning(s3, bucket, *, timeout_s: float | None = None):
+    io_timeout = ARCHIVE_IO_TIMEOUT_S if timeout_s is None else timeout_s
+    async with asyncio.timeout(io_timeout):
         config = await asyncio.to_thread(s3.get_bucket_versioning, Bucket=bucket)
     if config.get("Status") != "Enabled":
         raise RuntimeError("CHUNK_ARCHIVE_BUCKET must have versioning enabled")
@@ -114,7 +118,8 @@ async def _locked_snapshot(conn, doc_id, version_id):
         SELECT 1 FROM document_version WHERE doc_id=$1 AND version_id=$2 FOR UPDATE
     """, doc_id, version_id):
         return None
-    version = await conn.fetchrow(ARCHIVE_CANDIDATES_SQL + " AND v.version_id=$2", doc_id, version_id)
+    keep = retention_args(await read_retention(conn))  # 잠근 뒤 지금 값으로 후보인지 다시 봄
+    version = await conn.fetchrow(ARCHIVE_CANDIDATES_SQL + " AND v.version_id=$4", doc_id, *keep, version_id)
     if not version:
         return None
     rows = await conn.fetch(CHUNKS_SQL, version_id, doc_id)
@@ -123,9 +128,10 @@ async def _locked_snapshot(conn, doc_id, version_id):
     return version["doc_version"], [dict(row) for row in rows]
 
 
-async def archive_version(conn, s3, bucket, doc_id, version_id):
+async def archive_version(conn, s3, bucket, doc_id, version_id, *, timeout_s: float | None = None):
     key = object_key(version_id)
     put_version = None
+    io_timeout = ARCHIVE_IO_TIMEOUT_S if timeout_s is None else timeout_s
     # The version row also serializes the PUT with the received offboarding function.
     async with conn.transaction():
         snapshot = await _locked_snapshot(conn, doc_id, version_id)
@@ -137,7 +143,7 @@ async def archive_version(conn, s3, bucket, doc_id, version_id):
                            "chunks": chunks}, ensure_ascii=False, separators=(",", ":")).encode()
         digest = hashlib.sha256(data).hexdigest()
         try:
-            async with asyncio.timeout(ARCHIVE_IO_TIMEOUT_S):
+            async with asyncio.timeout(io_timeout):
                 put = await asyncio.to_thread(s3.put_object, Bucket=bucket, Key=key, Body=data,
                                               ContentType="application/json", ChecksumSHA256=_checksum(digest),
                                               IfNoneMatch="*")
@@ -152,7 +158,7 @@ async def archive_version(conn, s3, bucket, doc_id, version_id):
             _put_unknown(version_id, key)
             raise
 
-    async with asyncio.timeout(ARCHIVE_IO_TIMEOUT_S):
+    async with asyncio.timeout(io_timeout):
         saved = await asyncio.to_thread(read_archive, s3, bucket, version_id, put_version, digest)
     async with conn.transaction():
         if await _locked_snapshot(conn, doc_id, version_id) == snapshot:
@@ -168,16 +174,29 @@ def _put_unknown(version_id, key):
                 extra={"event": "archive.put_unknown", "raw_id": str(version_id), "code": "OPS:ARCHIVE_PUT_UNKNOWN"})
 
 
-async def archive_document(conn, s3, bucket, doc_id):
+def _retention_invalid() -> None:
+    log.warning("보관 기간 설정이 검증을 통과하지 못해 이번 청크 보관을 건너뜀(다음 바퀴에 다시)",
+                extra={"event": "archive.retention_invalid", "key": "retention_policy", "code": "SETTING_INVALID"})
+
+
+async def archive_document(conn, s3, bucket, doc_id, *, timeout_s: float | None = None):
+    """문서 하나의 보관 후보를 S3 에 고정. 게시 뒤 워커도 부름: 어떤 실패도 올리지 않고 False(게시는 이미 끝남).
+    보존 판 수 · 연수는 부를 때마다 읽음(재시작 없이 반영)."""
     try:
-        candidates = await conn.fetch(ARCHIVE_CANDIDATES_SQL + " ORDER BY fn_parse_doc_version_key(v.doc_version) DESC", doc_id)
+        keep = retention_args(await read_retention(conn))
+        candidates = await conn.fetch(ARCHIVE_CANDIDATES_SQL + " ORDER BY fn_parse_doc_version_key(v.doc_version) DESC",
+                                      doc_id, *keep)
+    except ValidationError:
+        _retention_invalid()
+        return False
     except Exception as exc:
         log.warning("청크 보관 후보 조회 실패", extra={"event": "archive.json_failed", "code": type(exc).__name__})
         return False
+    kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
     for row in candidates:
         vid = row["version_id"]
         try:
-            await archive_version(conn, s3, bucket, doc_id, vid)
+            await archive_version(conn, s3, bucket, doc_id, vid, **kwargs)
         except Exception as exc:
             log.warning("청크 보관 실패", extra={"event": "archive.json_failed", "raw_id": str(vid), "code": type(exc).__name__})
             if connection_lost(conn) or conn.is_in_transaction():
@@ -185,28 +204,35 @@ async def archive_document(conn, s3, bucket, doc_id):
     return True
 
 
-async def reconcile_archives(pool, s3, bucket):
+async def reconcile_archives(pool, s3, bucket, *, timeout_s: float | None = None):
     async with pool.acquire() as conn, advisory_lock(conn, RECONCILE_LOCK, "chunk-archive") as owns_cycle:
         if not owns_cycle:
+            return
+        try:  # 바퀴마다 읽음. 틀린 값이면 이 바퀴는 건너뛰고 다음 바퀴에 다시
+            keep = retention_args(await read_retention(conn))
+        except ValidationError:
+            _retention_invalid()
             return
         documents = await conn.fetch(f"""
             SELECT DISTINCT v.doc_id
             FROM document_version v
             JOIN document d ON d.doc_id=v.doc_id
             WHERE v.chunk_archive_uri IS NULL AND v.pii_purged_at IS NULL
-              AND ({PURGEABLE_ARCHIVED_PREDICATE})
+              AND ({purgeable_archived_predicate(1)})
               AND EXISTS (SELECT 1 FROM chunk_history c WHERE c.version_id=v.version_id AND c.doc_id=v.doc_id)
             ORDER BY v.doc_id
-        """)
+        """, *keep)
+        kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
         for doc in documents:
-            if not await archive_document(conn, s3, bucket, doc["doc_id"]):
+            if not await archive_document(conn, s3, bucket, doc["doc_id"], **kwargs):
                 return
 
 
-async def watch_archives(pool, s3, bucket):
+async def watch_archives(pool, s3, bucket, *, period_s: float | None = None, timeout_s: float | None = None):
+    kwargs = {"timeout_s": timeout_s} if timeout_s is not None else {}
     while True:
-        await asyncio.sleep(RECONCILE_PERIOD_S)
+        await asyncio.sleep(RECONCILE_PERIOD_S if period_s is None else period_s)
         try:
-            await reconcile_archives(pool, s3, bucket)
+            await reconcile_archives(pool, s3, bucket, **kwargs)
         except Exception as exc:
             log.warning("청크 보관 대조 실패", extra={"event": "archive.json_failed", "code": type(exc).__name__})

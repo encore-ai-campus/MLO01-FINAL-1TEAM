@@ -19,7 +19,7 @@ import openapi_check
 import pytest
 from fakes import FakeLLM, tiny_tokenizer_path, tiny_tokenizer_sha256
 from integration_accounts import ACCOUNTS
-from integration_common import CONCEPTS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
+from integration_common import CONCEPTS, DOCS, LAWS, FakeEmbedder, apply_increment, chunk_embed_text, fake_vec
 
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
@@ -96,6 +96,10 @@ def test_dsn():
         await admin.close()
         conn = await asyncpg.connect(dsn)
         await conn.execute(Path(init_sql).read_text(encoding="utf-8"))
+        await apply_increment(conn, "20261208_01_ingest_reservation_recovery")
+        await apply_increment(conn, "20261209_03_settings")
+        await apply_increment(conn, "20261210_01_document_workflow_review")
+        await apply_increment(conn, "20261220_01_ingest_accepted_scope")
         await conn.executemany(
             "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
             " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, CASE WHEN $4::varchar IS NULL THEN NULL ELSE NOW() END)"
@@ -145,8 +149,8 @@ def api(test_dsn, monkeypatch):
     from rag_api import main  # 쓸 때만 불러옴: 앱이 필요 없는 DB 시험(검색 엔진)은 앱 모듈 없이도 돎
     for f in dataclasses.fields(Config):
         monkeypatch.delenv(f.name.upper(), raising=False)
-    for k, v in {"DATABASE_URL": test_dsn, "ACTIVE_PACKS": "base,it_service",
-                 "VECTOR_CHANNEL_ENABLED": "true", "EMBED_BASE_URL": "http://unused.invalid/v1",
+    for k, v in {"DATABASE_URL": test_dsn,
+                 "VECTOR_CHANNEL_ENABLED": "true", "EMBED_BASE_URL": "http://127.0.0.1:1/v1",
                  "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(),  # 서버는 토크나이저 없이는 시작하지 않음(계약 3.4)
                  "LLM_BASE_URL": "http://unused.invalid/v1", "LLM_MODEL": "unused"}.items():
         monkeypatch.setenv(k, v)

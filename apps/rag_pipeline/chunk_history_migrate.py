@@ -1,7 +1,7 @@
 """v2.4 chunk_history 1회 이관·소급 CLI(`python -m rag_pipeline.chunk_history_migrate [--dry-run]`).
 
 문서마다 ① `chunk` 에 남은 `archived`·`pending_review` 판 청크를 `chunk_history` 로 내리고,
-② 보존 범위(현행 제외 최근 5판 또는 3년 이내 `archived`)인데 두 표 어디에도 청크가 없는 판을
+② 보존 범위(retention_policy, 기본 현행 제외 최근 5판 또는 3년 이내 `archived`)인데 두 표 어디에도 청크가 없는 판을
 고정 S3 보관본(퇴사자 폐기 판 제외) → 판 원문(`raw_markdown`) 순으로 소급한다.
 """
 import argparse
@@ -14,11 +14,9 @@ from dataclasses import asdict, dataclass, field
 import asyncpg
 import boto3
 from botocore.config import Config as S3Config
+from pydantic import ValidationError
 
-from rag_pipeline.chunk_history import (
-    RETAINED_ARCHIVED_PREDICATE,
-    demote_noncurrent_document_chunks,
-)
+from rag_pipeline.chunk_history import demote_noncurrent_document_chunks, read_retention, retained_archived_predicate, retention_args
 from rag_pipeline.config import Config
 from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks, archive_uri, read_archive
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
@@ -34,25 +32,27 @@ from rag_shared.version_header import split_header
 
 log = logging.getLogger(__name__)
 
+# $1 문서, $2 · $3 보존 판 수 · 연수(retention_args)
 BACKFILL_CANDIDATES_SQL = f"""
 SELECT v.version_id, v.doc_version, v.raw_markdown, v.pii_purged_at,
        v.chunk_archive_uri, v.chunk_archive_version_id, v.chunk_archive_sha256
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
 WHERE v.doc_id = $1
-  AND ({RETAINED_ARCHIVED_PREDICATE})
+  AND ({retained_archived_predicate(2)})
   AND NOT EXISTS (SELECT 1 FROM chunk c WHERE c.version_id = v.version_id AND c.doc_id = v.doc_id)
   AND NOT EXISTS (SELECT 1 FROM chunk_history ch WHERE ch.version_id = v.version_id AND ch.doc_id = v.doc_id)
 ORDER BY fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 """
 
+# $1 문서, $2 판, $3 원문, $4 원문 소급 여부, $5 · $6 보존 판 수 · 연수
 STILL_BACKFILL_CANDIDATE_SQL = f"""
 SELECT EXISTS (
     SELECT 1
     FROM document_version v
     JOIN document d ON d.doc_id = v.doc_id
     WHERE v.doc_id = $1 AND v.version_id = $2
-      AND ({RETAINED_ARCHIVED_PREDICATE})
+      AND ({retained_archived_predicate(5)})
       AND v.raw_markdown IS NOT DISTINCT FROM $3
       AND ($4::boolean OR v.pii_purged_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM chunk c WHERE c.version_id = v.version_id AND c.doc_id = v.doc_id)
@@ -114,11 +114,14 @@ def _backfill_index_inputs(head: Mapping, document: Mapping):
     return title, acl
 
 
-async def _embed_chunks(conn, embedder, embed_slots: int, chunks: Sequence[Chunk]) -> dict[str, list[float]]:
+async def _embed_chunks(
+    conn, embedder, embed_slots: int, chunks: Sequence[Chunk], *, embed_batch_size: int | None = None
+) -> dict[str, list[float]]:
     vectors: dict[str, list[float]] = {}
     todo = list(dict.fromkeys(c.embed_text for c in chunks))
-    for i in range(0, len(todo), EMBED_BATCH):
-        batch = todo[i:i + EMBED_BATCH]
+    batch_size = EMBED_BATCH if embed_batch_size is None else embed_batch_size
+    for i in range(0, len(todo), batch_size):
+        batch = todo[i:i + batch_size]
         async with embedding_slot(conn, embed_slots):
             got = await asyncio.to_thread(embedder.embed_passages, batch)
         if len(got) != len(batch):
@@ -128,7 +131,7 @@ async def _embed_chunks(conn, embedder, embed_slots: int, chunks: Sequence[Chunk
 
 
 async def _prepare_chunks(doc_id: str, row, *, s3, archive_bucket: str | None, tok, embed_max_tokens: int,
-                          dry_run: bool) -> tuple[str, dict, list[Chunk]]:
+                          dry_run: bool, archive_io_timeout_s: float | None = None) -> tuple[str, dict, list[Chunk]]:
     raw = row["raw_markdown"]
     if not isinstance(raw, str) or not raw:
         raise _SkipVersion("missing_header")
@@ -152,7 +155,8 @@ async def _prepare_chunks(doc_id: str, row, *, s3, archive_bucket: str | None, t
             raise _SkipVersion("invalid_archive_uri")
         if dry_run:
             return "archive", head, []
-        async with asyncio.timeout(ARCHIVE_IO_TIMEOUT_S):
+        io_timeout = ARCHIVE_IO_TIMEOUT_S if archive_io_timeout_s is None else archive_io_timeout_s
+        async with asyncio.timeout(io_timeout):
             stored = await asyncio.to_thread(
                 read_archive, s3, archive_bucket, vid,
                 row["chunk_archive_version_id"], row["chunk_archive_sha256"],
@@ -194,8 +198,12 @@ async def migrate_chunk_history(
     tok=None,
     embed_slots: int = 1,
     embed_max_tokens: int = EMBED_MAX_TOKENS,
+    embed_batch_size: int | None = None,
+    archive_io_timeout_s: float | None = None,
     dry_run: bool = False,
 ) -> MigrationReport:
+    """보존 범위는 시작 때 한 번 읽음. 틀린 값이면 아무것도 하지 않고 `ValidationError`(run_cli 가 알리고 끝냄)."""
+    keep = retention_args(await read_retention(conn))
     report = MigrationReport(dry_run=dry_run)
     docs = await conn.fetch("SELECT doc_id FROM document ORDER BY doc_id")
     for doc_row in docs:
@@ -211,7 +219,7 @@ async def migrate_chunk_history(
                 return report
             continue
 
-        candidates = await conn.fetch(BACKFILL_CANDIDATES_SQL, doc_id)
+        candidates = await conn.fetch(BACKFILL_CANDIDATES_SQL, doc_id, *keep)
         for row in candidates:
             vid = row["version_id"]
             doc_version = row["doc_version"]
@@ -219,6 +227,7 @@ async def migrate_chunk_history(
                 source_kind, head, chunks = await _prepare_chunks(
                     doc_id, row, s3=s3, archive_bucket=archive_bucket,
                     tok=tok, embed_max_tokens=embed_max_tokens, dry_run=dry_run,
+                    archive_io_timeout_s=archive_io_timeout_s,
                 )
             except _SkipVersion as skip:
                 report.add_skip(doc_id, vid, doc_version, skip.reason)
@@ -237,7 +246,7 @@ async def migrate_chunk_history(
                 continue
 
             try:
-                vectors = await _embed_chunks(conn, embedder, embed_slots, chunks)
+                vectors = await _embed_chunks(conn, embedder, embed_slots, chunks, embed_batch_size=embed_batch_size)
                 async with conn.transaction():
                     await lock_dictionary(conn)
                     doc = await conn.fetchrow(
@@ -250,7 +259,7 @@ async def migrate_chunk_history(
                         continue
                     still_candidate = await conn.fetchval(
                         STILL_BACKFILL_CANDIDATE_SQL,
-                        doc_id, vid, row["raw_markdown"], source_kind == "raw",
+                        doc_id, vid, row["raw_markdown"], source_kind == "raw", *keep,
                     )
                     if not still_candidate:
                         report.add_skip(doc_id, vid, doc_version, "state_changed")
@@ -296,8 +305,15 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
         tokenizer=tok, max_tokens=cfg.embed_max_tokens,
     )
     s3 = (
-        boto3.client("s3", endpoint_url=cfg.s3_endpoint_url,
-                     config=S3Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 1}))
+        boto3.client(
+            "s3",
+            endpoint_url=cfg.s3_endpoint_url,
+            config=S3Config(
+                connect_timeout=cfg.s3_connect_timeout_s,
+                read_timeout=cfg.s3_read_timeout_s,
+                retries={"total_max_attempts": 1},
+            ),
+        )
         if cfg.chunk_archive_bucket else None
     )
     conn = await asyncpg.connect(cfg.database_url, server_settings={"timezone": "Asia/Seoul"})
@@ -310,8 +326,13 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
             tok=tok,
             embed_slots=cfg.embed_slots,
             embed_max_tokens=cfg.embed_max_tokens,
+            embed_batch_size=cfg.embed_batch_size,
+            archive_io_timeout_s=cfg.archive_io_timeout_s,
             dry_run=args.dry_run,
         )
+    except ValidationError:
+        raise SystemExit("system_setting('retention_policy') 값이 검증을 통과하지 못해 이관을 시작하지 않았습니다"
+                         "(바뀐 것 없음). 정책 설정 화면에서 고친 뒤 다시 실행해 주세요.") from None
     finally:
         await conn.close()
         if s3 is not None:

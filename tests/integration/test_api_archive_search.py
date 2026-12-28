@@ -14,10 +14,10 @@ import pytest
 from fastapi import Request
 
 from rag_api import main
-from rag_api.adapters.rest import routes
 from rag_api.contracts.search import ArchiveSearchRequest
 from rag_api.documents.service import drain
 from rag_api.search import archive
+from rag_shared import rate_limits
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import today_kst
 from rag_shared.tokenize import tokenize_ko, tsv_source
@@ -388,7 +388,7 @@ async def capture_plan(conn, query, output):
 def test_archive_authentication_and_validation_precede_counter_and_search(api, monkeypatch):
     real_create = main.create_app
     limiter, backend = AsyncMock(), AsyncMock()
-    monkeypatch.setattr(routes, "enforce", limiter)
+    monkeypatch.setattr(rate_limits, "enforce", limiter)
     monkeypatch.setattr(archive, "search", backend)
 
     async def fake_auth(request: Request):

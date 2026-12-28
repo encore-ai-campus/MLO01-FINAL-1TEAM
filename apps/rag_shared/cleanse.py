@@ -5,7 +5,7 @@
 """
 import re
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 
 # --- 정제 ---
 
@@ -57,6 +57,7 @@ LABELS = {  # 순서가 적용 순서: 묶음이 긴 번호부터(4.3)
     "salary": "[급여]",
 }
 DEFAULT_PII_TYPES = tuple(LABELS)
+# 막을 종류의 기본값 출처(input_pii_policy 모델 기본값). 판정은 설정 값을 인자로 받음(정책 설정화 계획 1.1 C5)
 PII_BLOCK = frozenset({"resident_registration_number", "passport_number", "driver_license_number",
                        "card_number", "account_number"})
 CONTEXT_CHARS = 20  # 계좌번호·여권번호의 문맥 단어를 찾는 앞쪽 글자 수
@@ -157,15 +158,15 @@ def mask_pii(body: str, types: Iterable[str] = DEFAULT_PII_TYPES) -> tuple[str, 
     return _mask(body, wanted)
 
 
-def reason_pii(text: str) -> tuple[str, list[str], list[str]]:
-    """업로드 머리말·사유의 기존 정제 후 마스킹과 차단 분류."""
+def reason_pii(text: str, block: Collection[str]) -> tuple[str, list[str], list[str]]:
+    """업로드 머리말·사유의 기존 정제 후 마스킹과 차단 분류. `block` 은 막을 종류(설정 `input_pii_policy.block_types`)."""
     masked, counts = mask_pii(cleanse(text))
     found = [kind for kind, n in counts.items() if n]
-    return masked, [kind for kind in found if kind in PII_BLOCK], [kind for kind in found if kind not in PII_BLOCK]
+    return masked, [kind for kind in found if kind in block], [kind for kind in found if kind not in block]
 
 
-def protect_pii(text: str) -> tuple[str, list[str], bool]:
-    """신고의 NFC 본문과 정제본을 검사하고, 원문에서 해당 구간만 가림."""
+def protect_pii(text: str, block: Collection[str]) -> tuple[str, list[str], bool]:
+    """신고의 NFC 본문과 정제본을 검사하고, 원문에서 해당 구간만 가림. `block` 은 막을 종류(설정 `input_pii_policy.block_types`)."""
     masked = False
     while True:
         edits: list[tuple[int, int, str]] = []
@@ -181,7 +182,7 @@ def protect_pii(text: str) -> tuple[str, list[str], bool]:
             comments_open = _COMMENT.sub(lambda m: "    " + m[0][4:-3] + "   ", text.translate(_HALFWIDTH))
             _, inner = _mask(comments_open.replace("<!--", "    "), wanted, offsets, edits)
             found.update(kind for kind in LABELS if inner[kind])
-        blocked = [kind for kind in LABELS if kind in PII_BLOCK and kind in found]
+        blocked = [kind for kind in LABELS if kind in block and kind in found]
         if blocked or not edits:
             return text, blocked, masked
 
