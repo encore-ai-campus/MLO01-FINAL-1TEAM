@@ -6,6 +6,8 @@
 --    When a waiting version is rejected, every place found in it is overwritten with the same number of signs and the chunks of that
 --    version are deleted: the version row stays for good, so the values would too. Spaces, line ends, | and - stay, so lines and tables
 --    keep their shape and the rows of the table still point at the right places. content_hash stays: it is the hash of what was sent.
+--    The title of a new document was copied from that version, so what was found in the title is hidden in document.title too. A document
+--    that was ever published keeps its title: it is the title of the published version.
 --    When the text of a version changes (offboarding), its rows are deleted: they no longer point at the right places. rag_pipeline adds
 --    new ones in the same transaction.
 -- 3. Items of the setting input_pii_policy (rag_shared/policy_settings/input_pii_policy.py). Both may be missing, so every value that was
@@ -21,10 +23,10 @@
 DO $pii_review_contract$
 BEGIN
     IF EXISTS (
-        SELECT FROM unnest(ARRAY['public.system_setting', 'public.document_version', 'public.chunk_history']::regclass[]) AS t(name)
+        SELECT FROM unnest(ARRAY['public.system_setting', 'public.document', 'public.document_version', 'public.chunk_history']::regclass[]) AS t(name)
         JOIN pg_catalog.pg_class c ON c.oid = t.name WHERE c.relowner <> current_user::regrole
     ) THEN
-        RAISE EXCEPTION 'The review of personal data requires system_setting, document_version and chunk_history to be owned by the migration role';
+        RAISE EXCEPTION 'The review of personal data requires system_setting, document, document_version and chunk_history to be owned by the migration role';
     END IF;
 END;
 $pii_review_contract$;
@@ -51,6 +53,7 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     v_places INT4MULTIRANGE;
+    v_words TEXT;
 BEGIN
     IF NEW.raw_markdown IS DISTINCT FROM OLD.raw_markdown THEN
         DELETE FROM public.document_pii_finding WHERE version_id = NEW.version_id;
@@ -60,6 +63,14 @@ BEGIN
     END IF;
     SELECT range_agg(int4range(start_at + 1, end_at + 1)) INTO v_places
     FROM public.document_pii_finding WHERE version_id = NEW.version_id;
+    FOR v_words IN
+        SELECT DISTINCT substr(NEW.raw_markdown, start_at + 1, end_at - start_at) FROM public.document_pii_finding
+        WHERE version_id = NEW.version_id AND end_at <= strpos(NEW.raw_markdown, E'\n---\n')  -- in the header: the title
+    LOOP
+        UPDATE public.document d SET title = replace(d.title, v_words, regexp_replace(v_words, '[^\s|-]', '●', 'g'))
+        WHERE d.doc_id = NEW.doc_id AND strpos(d.title, v_words) > 0
+          AND NOT EXISTS (SELECT FROM public.document_version v WHERE v.doc_id = d.doc_id AND v.version_status IN ('active', 'archived'));
+    END LOOP;
     IF v_places IS NOT NULL THEN
         SELECT string_agg(CASE WHEN v_places @> place::int AND letter !~ '[\s|-]' THEN '●' ELSE letter END, '' ORDER BY place)
         INTO NEW.raw_markdown

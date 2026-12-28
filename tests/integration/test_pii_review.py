@@ -197,6 +197,35 @@ def test_a_place_in_the_title_has_no_line(on_site):  # noqa: F811
     on_site(go)
 
 
+def test_an_amount_in_the_title_of_a_new_document_is_gone_after_the_rejection(on_site):  # noqa: F811
+    async def go(s):
+        title, body, words = "홍산: 연봉 5200만원 통지", "## 제1조\n\n본문이다.\n", ("5200만원",)
+        _, waiting = await uploaded(s, body, "글.md", title=title)
+        assert await tables_with(s.owner, words) == {"document", "document_version"}  # 제목의 사본은 여기뿐. 색인의 낱말은 조각과 함께 지워짐
+        assert (await decide(s, waiting, "reject", reason="금액을 지움")).status_code == 200
+        assert await tables_with(s.owner, words) == set() and not await s.owner.fetchval("SELECT count(*) FROM chunk_history")
+        assert (await s.call("GET", f"/{waiting['doc_id']}")).json()["title"] == "홍산: 연봉 ●●●●●● 통지"
+
+        _, fixed = await uploaded(s, body.replace("본문", "고친 본문"), "글.md", title="홍산 통지", mode="new_version", doc_id=waiting["doc_id"])
+        assert fixed["version_status"] == "active" and (await s.call("GET", f"/{waiting['doc_id']}")).json()["title"] == "홍산 통지"
+        _, again = await uploaded(s, body, "글.md", title=title, mode="new_version", doc_id=waiting["doc_id"])
+        assert again["version_status"] == "pending_review" and (await decide(s, again, "reject", reason="금액을 지움")).status_code == 200
+        assert (await s.call("GET", f"/{waiting['doc_id']}")).json()["title"] == "홍산 통지" and await tables_with(s.owner, words) == set()
+    on_site(go)
+
+
+def test_lists_of_accounts_and_licences_wait_for_a_reader(on_site):  # noqa: F811
+    """낱말이 표의 열 이름에만 있음. 대장의 거래일자 · 금액 · 순번은 걸리지 않음."""
+    accounts = docx("제1조(계좌)", tbl(("순번", "거래일자", "은행명", "계좌번호", "입금자명", "입금금액"), ("1", "2026-01-15", "신한", "110-234-567890", "홍길동", "150,000"), ("2", "2026-01-16", "국민은행", "123456-04-123456", "김철수", "98,000")))
+    drivers = docx("제1조(운전자)", tbl(("성명", "면허번호", "차량"), ("홍길동", "11-22-333333-44", "승합")))
+
+    async def go(s):
+        for title, data, want in (("계좌 대장", accounts, ["110-234-567890", "123456-04-123456"]), ("운전자 명단", drivers, ["11-22-333333-44"])):
+            _, waiting = await uploaded(s, data, title=title)
+            assert waiting["version_status"] == "pending_review" and [words for kind, words in await findings(s.owner, waiting["version_id"]) if kind != "salary"] == want
+    on_site(go)
+
+
 def test_the_table_takes_every_kind_the_rules_know(on_site):  # noqa: F811
     async def go(s):
         _, waiting = await uploaded(s)

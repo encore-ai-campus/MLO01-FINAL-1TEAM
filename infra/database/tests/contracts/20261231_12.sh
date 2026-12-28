@@ -94,6 +94,33 @@ test "$result" = "rejected|머리 🙂 계좌 ●●●●●●-●●-●●�
 active|계좌 123456-12-123456|2
 rejected|계좌 없음|3"
 
+# 3-1. What was found in the title goes from the title of a document that was never published, and only there. No other column changes.
+titled="INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts)
+    SELECT 'C12-T' || n, '홍산 연봉 5200만원 통지', 'official_policy', 'HR', 'B', ARRAY['HR'] FROM generate_series(1, 3) AS n;
+INSERT INTO public.document_version (version_id, doc_id, doc_version, raw_markdown, content_hash, version_status)
+    SELECT ('00000000-0000-4000-8000-0000000c12' || n || '0')::uuid, 'C12-T' || n, 'v1.1', E'---\ntitle: 홍산 연봉 5200만원 통지\n---\n본문 5200만원', repeat(n::text, 64), 'pending_review' FROM generate_series(1, 3) AS n;
+INSERT INTO public.document_version (version_id, doc_id, doc_version, raw_markdown, content_hash, version_status) VALUES
+    ('00000000-0000-4000-8000-0000000c1211', 'C12-T2', 'v1.0', '본문', repeat('4', 64), 'archived');
+INSERT INTO public.document_pii_finding SELECT version_id, 'salary', 17, 23, 'rule' FROM public.document_version WHERE doc_id IN ('C12-T1', 'C12-T2');
+INSERT INTO public.document_pii_finding SELECT version_id, 'salary', 34, 40, 'rule' FROM public.document_version WHERE doc_id = 'C12-T3' AND version_status = 'pending_review';"
+result=$(psql_fixture <<SQL
+BEGIN;
+$titled
+CREATE TEMP TABLE was ON COMMIT DROP AS SELECT to_jsonb(d) - 'title' - 'updated_at' AS rest FROM public.document d WHERE doc_id LIKE 'C12-T%';
+SET LOCAL ROLE rag_app;
+UPDATE public.document_version SET version_status = 'rejected' WHERE doc_id LIKE 'C12-T%' AND version_status = 'pending_review';
+RESET ROLE;
+SELECT d.title, split_part(v.raw_markdown, E'\n', 2), split_part(v.raw_markdown, E'\n', 4) FROM public.document d JOIN public.document_version v USING (doc_id)
+WHERE d.doc_id LIKE 'C12-T%' AND v.version_status = 'rejected' ORDER BY d.doc_id;
+SELECT count(*) FROM (SELECT to_jsonb(d) - 'title' - 'updated_at' FROM public.document d WHERE doc_id LIKE 'C12-T%' EXCEPT TABLE was) AS changed;
+ROLLBACK;
+SQL
+)
+test "$result" = "홍산 연봉 ●●●●●● 통지|title: 홍산 연봉 ●●●●●● 통지|본문 5200만원
+홍산 연봉 5200만원 통지|title: 홍산 연봉 ●●●●●● 통지|본문 5200만원
+홍산 연봉 5200만원 통지|title: 홍산 연봉 5200만원 통지|본문 ●●●●●●
+0"
+
 # 4. A changed text loses its places, and a version that goes away takes its places with it.
 test "$(psql_fixture <<SQL
 BEGIN;
@@ -153,4 +180,4 @@ $before"
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261231_12 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261231_12 places of personal data per role, setting items, hidden on rejection in the same length, places dropped with a changed text, owner gate, undo that stops on stored items and waiting versions and loses nothing, idempotent\n'
+printf 'PASS: 20261231_12 places of personal data per role, setting items, hidden on rejection in the same length with the title of a new document, places dropped with a changed text, owner gate, undo that stops on stored items and waiting versions and loses nothing, idempotent\n'

@@ -6,7 +6,7 @@
 -- 2. A waiting version has places of personal data: an older application publishes it without showing them. Approve or reject those
 --    versions first. A rejected version is hidden by the trigger that this file removes.
 -- The rows of document_pii_finding are lost: they hold places, not values. Versions that were approved stay as they were written, and
--- rejected ones stay hidden.
+-- rejected ones stay hidden, as do the titles of their documents.
 -- The row 20261231_12 stays in db_release.migration_history. Unless the file is applied again at once, an administrator deletes that row
 -- too, so that the release tool knows it has to apply the file again:
 --   DELETE FROM db_release.migration_history WHERE version = '20261231_12';
