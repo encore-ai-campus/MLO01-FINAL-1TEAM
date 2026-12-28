@@ -62,7 +62,7 @@
             "severity": "critical"
           },
           "annotations": {
-            "summary": "DC01 DNS 응답 또는 예상 DNS 레코드 검증 실패"
+            "summary": "{{ $labels.server }} {{ $labels.check }} DNS 응답 또는 예상 레코드 검증 실패"
           }
         },
         {

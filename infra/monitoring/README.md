@@ -152,3 +152,27 @@ Compose files that were used for that runtime. Keep the named volumes,
 existing network bindings and secret files. Restore the previous
 `pki-monitor` unit/script and timer state if they were changed. Do not use
 `down -v`. Recheck targets and alerts after rollback.
+
+## DNS 점검 설정
+
+활성화할 검사에만 targets를 설정한다. 기존 dc-dns 단독 구성은 그대로 사용할 수 있다. 다음은 동작 설명용 합성 예시다. 현장에서는 승인된 리졸버와 실제 레코드를 저장소 밖 site.json에 입력한다.
+
+```json
+{
+  "targets": {
+    "dc-dns-internal": "192.0.2.53:53",
+    "dc-dns-external": "192.0.2.53:53"
+  },
+  "dns": {
+    "internal_name": "node.lab.test.",
+    "internal_ipv4": "192.0.2.41",
+    "external_name": "resolver.example."
+  }
+}
+```
+
+- dc-dns-internal은 dns_internal_a 모듈로 비재귀 조회한다. 응답 소유자 이름과 기대 IPv4가 모두 일치하는 A 레코드가 필요하다. 주소가 바뀌면 독립적으로 확인한 기대 IP를 갱신한다.
+- dc-dns-external은 dns_external_a 모듈로 재귀를 요청한다. CNAME 전용 이름을 피하고 질의 이름에 직접 A를 제공하는 승인된 이름을 사용한다.
+- 두 이름은 끝에 점이 있는 절대 이름이다. 활성 검사에 필수값이 없거나 잘못된 경우 렌더링을 중단한다. 각 검사를 끄려면 해당 target을 null로 둔다.
+- 새 출력 디렉터리에서 render.py --site 및 --output으로 생성한다. test_dns.py와 promtool test rules tests/rules.test.yml로 렌더링 및 경보를 확인한다. 격리된 Linux에서 python3 -B tests/test_dns_probe.py /path/to/blackbox_exporter로 합성 UDP 응답 시험을 수행한다.
+- DNSUnavailable은 응답 검증 실패 3분, ProbeTelemetryMissing은 수집 성공 중 상태 지표 누락 5분, TargetUnavailable은 수집 실패 또는 누락 3분이다. 원인과 점검명을 대조하고 정상 표본이 돌아온 뒤 경보 해제까지 확인한다.

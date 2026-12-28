@@ -257,7 +257,7 @@
             "uid": "infra-prometheus"
           },
           "expr": "probe_dns_duration_seconds{check=~\"dc-dns(-internal|-external)?\"}",
-          "legendFormat": "{{phase}}",
+          "legendFormat": "{{check}} · {{phase}}",
           "instant": false,
           "range": true,
           "editorMode": "code"
