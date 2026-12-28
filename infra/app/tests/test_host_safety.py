@@ -22,6 +22,17 @@ class HostSafety(unittest.TestCase):
             db.assert_not_called()
         self.assertFalse((self.root / "state.json").exists())
 
+    def test_legacy_recovered_app02_has_no_bootstrap_to_cancel(self):
+        restored = {**NEW, "ref": "rag-api:cd-rollback-" + NEW["image_id"].split(":")[1]}
+        path = self.root / "state.json"
+        cd.write_state(path, {"current": restored, "previous": None, "failed": {}})
+        before = path.read_bytes()
+        with patch.object(self.app02, "undo_initial") as undo:
+            with self.assertRaisesRegex(RuntimeError, "No recorded previous deployment"):
+                cd.Deployment(self.app02, self.root).run("rollback", None)
+            undo.assert_not_called()
+        self.assertEqual(path.read_bytes(), before)
+
     def test_check_still_allowed(self):
         with patch.object(self.app02, "candidate", return_value=NEW), \
                 patch.object(self.app02, "preflight") as db, patch.object(self.app02, "activate") as up:
