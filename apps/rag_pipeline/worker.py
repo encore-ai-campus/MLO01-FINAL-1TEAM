@@ -107,8 +107,10 @@ WHERE j.job_status = 'pending' AND j.job_type IN ('ingest', 'restore', 'delete')
   AND ($2 OR NOT EXISTS (SELECT 1 FROM document_intake i           -- 변환할 차례를 못 잡았으면 바꿀 것이 없는 작업만(convert_step)
                          WHERE i.intake_id = j.intake_id AND i.source_format <> $3))
   AND NOT EXISTS (SELECT 1 FROM pipeline_job p                     -- 같은 계보에 처리 중이거나 먼저 온 대기 작업이 없음(불변식 9, §4.6)
+                                                                   -- 다시 할 때를 기다리는 앞의 올리기는 뒤의 올리기를 막지 않음: 앞의 것은 SKIP:SUPERSEDED 가 됨
                   WHERE p.doc_lineage_key = j.doc_lineage_key AND p.job_id <> j.job_id
-                    AND (p.job_status = 'processing' OR (p.job_status = 'pending' AND (p.created_at, p.job_id) < (j.created_at, j.job_id))))
+                    AND (p.job_status = 'processing' OR (p.job_status = 'pending' AND (p.created_at, p.job_id) < (j.created_at, j.job_id)
+                                                       AND NOT (p.job_type = 'ingest' AND j.job_type = 'ingest' AND p.next_run_at > now()))))
 ORDER BY EXISTS (SELECT FROM document_intake b WHERE b.intake_id = j.intake_id AND b.via = 'batch_import'),  -- 한꺼번에 옮기는 문서는 사람의 업로드 뒤로
          j.attempt_count > 0,  -- 한 번 실패한 작업은 처음 하는 작업 뒤로: 답 없는 서버에 묻느라 승인과 새 업로드가 밀리지 않게
          j.created_at, j.job_id
@@ -368,6 +370,8 @@ class Worker:
         await ask_store(job, self.original_store, self.original_io_timeout_s)
         await ask_embedder(self, conn, job)
         original, order = await self._read(conn, job)
+        if job.attempt_count and await self._superseded(conn, job, order):  # 기다리는 사이 새 판이 끝남: 쓰지 않을 글을 바꾸려고 서버를 더 기다리지 않음
+            return "skipped", "SKIP:SUPERSEDED", None
         text, converted = await convert_original(self, conn, job, original)
         source, replaces = take_replaces(read_source(text)) if job.from_builder else (read_source(text), None)
         doc_id = source.meta.get("doc_id") if source.has_header else None

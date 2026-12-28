@@ -264,3 +264,59 @@ def test_a_scan_waits_while_only_the_model_behind_the_reading_server_is_off(on_s
             await w.text_reader.close()
         assert (await s.version(got["doc_id"]))["version_status"] == "pending_review"
     on_site(go)
+
+
+@pytest.mark.parametrize("actor, ends", [("company_admin", "active"), ("admin", "pending_review")])
+def test_a_newer_upload_does_not_wait_for_a_scan_that_waits(on_site, actor, ends):  # noqa: F811
+    """글자 읽기 서버가 꺼진 동안 같은 문서를 글로 다시 올림. 스캔본은 다음에 볼 때 더 새 판이 있어 건너뛰고, 남은 승인을 막지 않음."""
+    async def go(s):
+        doc_id = (await s.accepted("규정.md", MD.format("첫").encode(), "company_admin"))["doc_id"]
+        await s.run()
+        with reading_server() as reading:
+            closed = reader_of(reading)
+        w = s.worker(text_reader=closed)
+        scan = await s.accepted("규정.pdf", MIXED, "company_admin", mode="new_version", doc_id=doc_id)
+        await s.run(w=w)
+        text = await s.accepted("규정.md", MD.format("둘").encode(), actor, mode="new_version", doc_id=doc_id)
+        await s.run(w=w)
+        assert (await s.result(text["job_id"]))["outcome"] == "done" and (await s.version(doc_id))["version_status"] == ends
+        assert (await s.status(scan["job_id"], "company_admin"))["status"] == "accepted"
+        if ends == "pending_review":
+            version = (await s.version(doc_id))["version_id"]
+            assert (await s.call("POST", f"/{doc_id}/versions/{version}/approve", "fin", json={})).status_code == 202
+        audits = await s.owner.fetchval("SELECT count(*) FROM auth_audit_log")
+        await s.owner.execute(DUE)
+        await s.run(w=w)  # 서버는 아직 꺼져 있음
+        ended = await s.status(scan["job_id"], "company_admin")
+        assert (await s.result(scan["job_id"]))["result_code"] == "SKIP:SUPERSEDED" and ended["status"] == "skipped"
+        assert await s.owner.fetchval("SELECT count(*) FROM auth_audit_log") == audits
+        if ends == "pending_review":
+            await s.run(w=w)
+        newest = await s.version(doc_id)
+        assert newest["version_status"] == "active" and "둘번째" in newest["raw_markdown"]
+        assert await s.owner.fetchval("SELECT count(*) FROM document_version WHERE doc_id = $1", doc_id) == 2
+        await closed.close()
+    on_site(go)
+
+
+def test_a_scan_that_waited_is_read_when_the_newer_upload_failed(on_site):  # noqa: F811
+    async def go(s):
+        with reading_server() as reading:
+            closed = reader_of(reading)
+        w = s.worker(text_reader=closed)
+        doc_id = (await s.accepted("규정.md", MD.format("첫").encode(), "company_admin"))["doc_id"]
+        await s.run(w=w)
+        scan = await s.accepted("규정.pdf", MIXED, "company_admin", mode="new_version", doc_id=doc_id)
+        await s.run(w=w)
+        empty = await s.accepted("규정.md", b"# \n", "company_admin", mode="new_version", doc_id=doc_id)
+        await s.run(w=w)
+        assert (await s.result(empty["job_id"]))["outcome"] == "failed"
+        with reading_server() as reading:
+            reading.says("제1조(목적) 여비를 정한다.", top=600)
+            w.text_reader = reader_of(reading)
+            await s.owner.execute(DUE)
+            await s.run(w=w)
+            await w.text_reader.close()
+        assert (await s.result(scan["job_id"]))["outcome"] == "done" and (await s.version(doc_id))["version_status"] == "pending_review"
+        await closed.close()
+    on_site(go)
