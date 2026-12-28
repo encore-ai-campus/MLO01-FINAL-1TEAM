@@ -210,12 +210,16 @@ def test_a_removal_waits_for_the_original_store(on_s3, caplog):  # noqa: F811
     on_s3(go)
 
 
+async def worker_dsn(s) -> str:
+    dsn = urlsplit(os.environ["RAG_TEST_DATABASE_URL"])
+    return dsn._replace(netloc=f"rag_pipeline@{dsn.hostname}:{dsn.port}", path="/" + await s.owner.fetchval("SELECT current_database()")).geturl()
+
+
 @pytest.mark.parametrize("server, waiting", [("embed", 12), ("store", 24)])
 def test_waiting_jobs_on_a_silent_server_do_not_hold_up_the_others(on_site, server, waiting):  # noqa: F811
     """한 번 실패한 작업이 다시 할 때마다 상한(1초)까지 기다리고, 한 바퀴 도는 사이 처음 것이 또 돌아옴(간격 5초). 시간은 기본값(30초 · 5분)보다 짧게."""
     async def go(s):
-        dsn = urlsplit(os.environ["RAG_TEST_DATABASE_URL"])
-        dsn = dsn._replace(netloc=f"rag_pipeline@{dsn.hostname}:{dsn.port}", path="/" + await s.owner.fetchval("SELECT current_database()")).geturl()
+        dsn = await worker_dsn(s)
         got = await s.accepted("승인할 규정.md", MD.format("영").encode(), "admin", title="승인할 규정")
         await s.run()
         version = await s.version(got["doc_id"])
@@ -244,6 +248,55 @@ def test_waiting_jobs_on_a_silent_server_do_not_hold_up_the_others(on_site, serv
                     task.cancel()
                 await asyncio.gather(*loops, return_exceptions=True)
         assert await s.owner.fetchval("SELECT count(*) FROM pipeline_job WHERE attempt_count = 1 AND job_status IN ('pending', 'processing')") == waiting + 1
+    on_site(go)
+
+
+def test_an_approval_left_by_a_dead_worker_is_taken_over_by_a_worker_that_never_rests(on_site):  # noqa: F811
+    """승인을 처리하다 죽은 워커 대신 새로 뜬 워커. 답 없는 서버를 기다리는 문서가 많아 할 일이 없는 때가 오지 않음."""
+    async def go(s):
+        got = await s.accepted("승인할 규정.md", MD.format("영").encode(), "admin", title="승인할 규정")
+        await s.run()
+        version = await s.version(got["doc_id"])
+        for n in range(20):
+            await s.accepted("규정.md", MD.format(n).encode(), "company_admin", title=f"기다리는 규정 {n}")
+        await s.owner.execute("UPDATE pipeline_job SET attempt_count = 1")
+        assert (await s.call("POST", f"/{got['doc_id']}/versions/{version['version_id']}/approve", "fin", json={})).status_code == 202
+        await s.owner.execute("UPDATE pipeline_job SET job_status = 'processing', locked_at = now(), locked_by = 'dead' WHERE job_type = 'restore'")  # 주인 세션이 없음
+        dsn, loops = await worker_dsn(s), []
+        with socket.create_server(("127.0.0.1", 0), backlog=200) as silent:
+            for _ in range(2):
+                w = s.worker(retry_delays_s=(5,), poll_s=0.05)
+                w.embedder = Silent(silent.getsockname()[1])
+                loops.append(asyncio.create_task(w.loop(dsn, asyncio.Event())))
+            try:
+                async with asyncio.timeout(20):
+                    while (await s.version(got["doc_id"]))["version_status"] != "active":
+                        await asyncio.sleep(0.05)
+            finally:
+                for task in loops:
+                    task.cancel()
+                await asyncio.gather(*loops, return_exceptions=True)
+    on_site(go)
+
+
+def test_a_worker_that_cannot_take_over_still_works(on_site, caplog):  # noqa: F811
+    async def go(s):
+        got = await s.accepted("규정.md", MD.format("첫").encode(), "company_admin")
+        w = s.worker(poll_s=0.05)
+
+        async def fails():
+            raise ValueError("이어받지 못함")
+        w.take_over = fails
+        running = asyncio.create_task(w.loop(await worker_dsn(s), asyncio.Event()))
+        try:
+            async with asyncio.timeout(20):
+                while await s.result(got["job_id"]) is None:
+                    await asyncio.sleep(0.05)
+        finally:
+            running.cancel()
+            await asyncio.gather(running, return_exceptions=True)
+        assert (await s.result(got["job_id"]))["outcome"] == "done"
+        assert "worker.error" in {getattr(r, "event", None) for r in caplog.records}
     on_site(go)
 
 
