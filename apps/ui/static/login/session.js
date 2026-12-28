@@ -18,9 +18,15 @@ function notifyTabs(kind = "expired") {
   }
 }
 
+function clearPackPassword() {
+  const password = document.querySelector('#pack-switch-form input[type="password"][name="password"]');
+  if (password) password.value = "";
+}
+
 function leave(destination) {
   if (leaving) return;
   leaving = true;
+  clearPackPassword();
   document.dispatchEvent(new Event("upmutok:session-change"));
   document.body.hidden = true;
   location.replace(destination);
@@ -93,6 +99,7 @@ if (account) {
     timer = setTimeout(() => verify(true), Math.min(ms, 2147483647));
   }
   function lockView(message) {
+    clearPackPassword();
     if (!lock) {
       lock = document.createElement("dialog");
       const notice = document.createElement("p");
@@ -117,6 +124,8 @@ if (account) {
   }
   function unlock() {
     if (!lock) return;
+    // Discard any autofill while the form was hidden, without resetting the draft.
+    clearPackPassword();
     lock.close();
     lock.remove();
     lock = null;
