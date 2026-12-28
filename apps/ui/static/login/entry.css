@@ -1,0 +1,129 @@
+/* WEB01 official entry only. No styles shared with authenticated screens. */
+* { box-sizing: border-box; }
+.entry {
+  margin: 0;
+  color: #17243b;
+  background: radial-gradient(ellipse at 50% 18%, #edf4ff, transparent 68%), #f6f8fc;
+  font: 16px/1.55 "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  letter-spacing: -.025em;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.entry [hidden] { display: none; }
+.entry .auth-right {
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 32px 20px;
+  display: flex;
+}
+.entry .auth-box {
+  width: min(100%, 448px);
+  min-width: 0;
+  margin: auto;
+  padding: 34px 44px 24px;
+  border-radius: 24px;
+  border: 1px solid #e0e7f2;
+  background: white;
+  box-shadow: 0 22px 66px -28px #29467533, 0 2px 5px #22396106;
+}
+.entry .wordmark {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  font-size: 30px;
+  letter-spacing: -.065em;
+  font-weight: 800;
+}
+.entry h1, .entry h2 { margin: 0; font-size: 21px; line-height: 1.4; }
+.entry h1 { text-align: center; margin: 10px 0 28px; color: #42536c; font-size: 17px; font-weight: 600; }
+.entry form { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); }
+.entry label { display: block; margin-bottom: 7px; font-weight: 700; font-size: 14px; }
+.entry input, .entry button { font: inherit; letter-spacing: inherit; }
+.entry input {
+  width: 100%;
+  min-width: 0;
+  height: 52px;
+  border-radius: 11px;
+  border: 1px solid #abb8cb;
+  padding: 0 15px;
+  color: inherit;
+  background: white;
+}
+.entry input::placeholder { color: #64748b; font-size: 15px; }
+.entry button { cursor: pointer; border: 0; padding: 0 10px; background: none; color: #435571; min-height: 44px; border-radius: 8px; }
+.entry input:focus { border-color: #2563eb; outline: 3px solid #dae7ff; }
+.entry :is(button, a):focus-visible { outline: 3px solid #1755cb; outline-offset: 3px; }
+.entry .password-row { position: relative; }
+#password { padding-right: 75px; }
+#toggle-pw { position: absolute; top: 4px; right: 5px; min-width: 56px; font-size: 14px; font-weight: 600; }
+#toggle-pw:hover, #toggle-pw[aria-pressed=true], #open-pw-reset-modal:hover { background: #edf4ff; color: #154cba; }
+.entry .primary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  border-radius: 11px;
+  margin-top: 6px;
+  color: #fff;
+  background: #205de0;
+  font-weight: 700;
+  text-decoration: none;
+}
+.entry .primary:enabled:hover { background: #164ec8; }
+.entry .primary:disabled { background: #526989; cursor: wait; }
+.entry [aria-busy=true] .primary::before {
+  content: "";
+  width: 15px;
+  height: 15px;
+  border: 2px solid #ffffff66;
+  border-top-color: white;
+  border-radius: 50%;
+  animation: entry-spin .8s linear infinite;
+}
+@keyframes entry-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .entry [aria-busy=true] .primary::before { animation: none; }
+}
+.entry .login-notice, .entry .entry-info {
+  font-size: 14px;
+  margin: 16px 0 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  color: #98261e;
+  background: #fff2f0;
+}
+.entry .entry-info, .entry [aria-busy=true] + .login-notice {
+  background: #eff6ff;
+  color: #194ca8;
+}
+.entry .entry-info { margin: -6px 0 20px; }
+.entry .hint { display: none; margin: 6px 0 0; font-size: 13px; color: #98261e; }
+.entry input:user-invalid { border-color: #b42318; }
+#identifier:user-invalid:not(:placeholder-shown) + .hint { display: block; }
+.entry .login-notice:empty { display: none; }
+#open-pw-reset-modal { display: flex; align-items: center; gap: 6px; margin: 14px auto 0; font-size: 14px; font-weight: 600; }
+.entry dialog {
+  width: min(392px, calc(100% - 32px));
+  padding: 0;
+  border: 0;
+  border-radius: 18px;
+  color: inherit;
+}
+.entry dialog::backdrop { background: rgb(15 30 55 / 44%); }
+.entry .modal-dialog { padding: 28px; }
+.entry .modal-dialog p { margin: 14px 0 24px; font-size: 15px; line-height: 1.7; }
+@media (max-width: 520px) {
+  .entry { background: white; }
+  .entry .auth-right { padding: 24px clamp(18px, 7vw, 32px); }
+  .entry .auth-box { padding: 0; border: 0; box-shadow: none; }
+}
+@media (max-height: 540px) {
+  .entry .auth-right { padding-block: 16px; }
+  .entry .wordmark { font-size: 23px; }
+  .entry .wordmark img { width: 40px; height: 40px; }
+  .entry h1 { margin: 4px 0 16px; }
+  .entry form { gap: 12px; }
+}
