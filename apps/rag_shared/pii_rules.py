@@ -63,17 +63,16 @@ def _luhn(m: re.Match, text: str) -> bool:
 _near_card, _near_bank = _near("카드"), _near("계좌|예금주|입금|송금|은행|뱅크|농협|수협|신협|새마을금고|우체국")
 _OTHER_NUMBER = re.compile(r"(?:계약|주문|문서|접수|관리|품의|결재|사업자|송장|운송장)\s*(?:등록)?\s*번호\s*[:：]?\s*$")
 _OFFICE_PHONE = re.compile(rf"0(?:2|[3-6]\d|70|80|50\d){_H}\d{{3,4}}{_H}\d{{4}}")
-_MOBILE = rf"01[016-9]{_H}?\d{{3,4}}{_H}?\d{{4}}"
+_MOBILE = re.compile(rf"01[016-9]{_H}?\d{{3,4}}{_H}?\d{{4}}")
+_MONEY_END = re.compile(r"\s*원")
 
 
 def _is_account(m: re.Match, text: str) -> bool:
-    digits = _digits(m[0])
-    if not (10 <= len(digits) <= 14 and _near_bank(m, text)):
+    if not 10 <= len(_digits(m[0])) <= 14 or _is_time(m[0], "%Y%m%d%H%M%S"):
         return False
-    if _OFFICE_PHONE.fullmatch(m[0]) or re.fullmatch(_MOBILE, m[0]) or _is_time(m[0], "%Y%m%d%H%M%S"):
+    if any(phone.fullmatch(m[0]) for phone in (_OFFICE_PHONE, _MOBILE)) or _MONEY_END.match(text, m.end()):
         return False
-    is_money = re.compile(r"\s*원").match(text, m.end()) is not None
-    return not is_money and _OTHER_NUMBER.search(text[max(0, m.start() - CONTEXT_CHARS):m.start()]) is None
+    return _near_bank(m, text) and _OTHER_NUMBER.search(text[max(0, m.start() - CONTEXT_CHARS):m.start()]) is None
 
 
 _ACCOUNT = _Shape(re.compile(rf"{_START}\d+(?:{_H}\d+){{1,3}}{_END}"), _is_account)
