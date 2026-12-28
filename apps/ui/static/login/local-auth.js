@@ -5,11 +5,12 @@ const missing = "로그인 세션을 확인하지 못했습니다. 쿠키 설정
 
 export class AuthError extends Error {}
 
-async function request(path, method, credentials) {
+async function request(path, method, credentials, observe = false) {
   const options = {
     method, credentials: "same-origin", mode: "same-origin", cache: "no-store",
     redirect: "error", signal: AbortSignal.timeout(15000),
   };
+  if (observe) options.headers = {"X-Upmutok-Session": "observe"};
   if (credentials) {
     options.headers = {"Content-Type": "application/json"};
     options.body = JSON.stringify(credentials);
@@ -35,12 +36,14 @@ async function request(path, method, credentials) {
   return response.json().catch(() => { throw new AuthError(unavailable); });
 }
 
-export async function currentAccount() {
-  const account = await request("me", "GET");
+export async function currentAccount(observe = false) {
+  const account = await request("me", "GET", null, observe);
   if (account === null) return null;
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(account?.user_id)
       || account.user_id === "00000000-0000-0000-0000-000000000000"
-      || !["employee", "dept_manager", "admin"].includes(account.role)
+      || !["employee", "new_hire", "dept_manager", "admin"].includes(account.role)
+      || !Object.hasOwn(account, "dept_code")
+      || (account.dept_code !== null && (typeof account.dept_code !== "string" || !/^[A-Za-z0-9_-]{1,32}$/.test(account.dept_code)))
       || typeof account.name !== "string" || !account.name.trim()) {
     throw new AuthError(missing);
   }

@@ -25,7 +25,7 @@ from ui.main import create_app
 
 AUTH = '/api/v1/auth/'
 PASSWORD = secrets.token_urlsafe(18)
-ROLES = {'employee': '시험 일반 직원', 'dept_manager': '시험 부서장', 'admin': '시험 전사 관리자'}
+ROLES = {'new_hire': '시험 신입사원', 'employee': '시험 일반 직원', 'dept_manager': '시험 부서장', 'admin': '시험 전사 관리자'}
 
 
 class SyntheticSessions:
@@ -46,8 +46,11 @@ class SyntheticSessions:
             'extra_depts': [], 'role': identifier, 'name': ROLES[identifier]}
         return token
 
-    async def session(self, token):
-        return self.users.get(token)
+    async def session(self, token, *, observe=False):
+        account = self.users.get(token)
+        if observe and account:
+            return {**account, 'session_remaining_ms': 90000}
+        return account
 
     async def logout(self, token):
         self.users.pop(token, None)
@@ -80,7 +83,7 @@ def run(*, required=True):
     @api.get('/api/v1/ui/context')
     async def context(req: Request):
         user = await routes.current_account(req)
-        return {'departments': {'HR': '인사팀'}, 'authenticated': bool(user),
+        return {'departments': {'HR': '인사팀'}, 'authenticated': bool(user), 'session_idle_s': 90,
                 'account_user_id': user and str(user['user_id']), 'account_role': user and user['role'],
                 'account_dept': user and user['dept_code']}
 
@@ -279,19 +282,46 @@ def run(*, required=True):
                         stale = browser.new_page()
                         stale.goto(origin+'/ui/groupware')
                         expect(stale.get_by_text(name, exact=False).first).to_be_visible()
+                        page.bring_to_front()
+                        page.evaluate("""() => {
+                            const box = document.createElement('textarea');
+                            box.id = 'draft-check';
+                            document.body.append(box);
+                            const file = document.createElement('input');
+                            file.type = 'file';
+                            file.id = 'file-check';
+                            document.body.append(file);
+                        }""")
+                        draft = page.locator('#draft-check')
+                        draft.fill('draft')
+                        attachment = page.locator('#file-check')
+                        attachment.set_input_files({'name': 'local.txt', 'mimeType': 'text/plain', 'buffer': b'local'})
+                        for status in (503, 429):
+                            page.route(origin+AUTH+'me', lambda route: route.fulfill(status=status), times=1)
+                            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                            retry = page.get_by_role('button', name='로그인 상태 다시 확인')
+                            expect(retry).to_be_visible()
+                            expect(draft).not_to_be_visible()
+                            retry.click()
+                            expect(draft).to_have_value('draft')
+                            expect(draft).to_be_visible()
+                            assert attachment.evaluate("x=>x.files.length") == 1
+                        page.clock.fast_forward(31000)
+                        with page.expect_request(origin+AUTH+'me') as renewed:
+                            draft.press('End')
+                        assert 'x-upmutok-session' not in renewed.value.headers
+                        page.wait_for_function("() => !document.querySelector('dialog[open]')")
+                        expect(draft).to_be_visible()
                         sessions.users.clear()
                         assert page.request.get(origin+AUTH+'me').status == 401
                         if mobile:
                             page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
                         else:
-                            checks = []
-                            page.on('request', lambda req: checks.append(1) if req.url == origin+AUTH+'me' else None)
-                            page.clock.fast_forward(3602000)
-                            resume = page.get_by_role('button', name='로그인 상태 확인 후 계속하기')
-                            expect(resume).to_be_visible()
-                            expect(page.get_by_text(name, exact=False).first).not_to_be_visible()
-                            assert not checks
-                            resume.click()
+                            with page.expect_request(origin+AUTH+'me') as observed:
+                                page.clock.fast_forward(91000)
+                            assert observed.value.headers.get('x-upmutok-session') == 'observe'
+                        signed_out(page)
+                        assert not page.locator('#file-check,#draft-check').count()
                         signed_out(stale)
                         expect(stale.get_by_text(name, exact=False)).to_have_count(0)
                         stale.close()

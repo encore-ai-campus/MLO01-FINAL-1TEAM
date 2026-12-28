@@ -91,3 +91,10 @@ WEB01에서 확인한 로그인과 QA 전달 결과를 WEB02의 검증 근거로
   `PYTHONPATH=apps python infra/web/verify_local_login.py`로 실행한다. 임시 TLS와
   합성 세션을 사용하며 외부 브라우저 요청은 차단한다. 화면은 임시 폴더 또는
   `WEB_SCREEN_DIR`에 저장한다. 별도 포털 회귀 시험에는 `--portal`을 붙인다. 운영 DB, 잠금 횟수, 감사 이력 검증은 별도로 수행한다.
+
+### LOCAL 세션 계약과 격리 점검
+
+- 로그인 필수 환경에서 익명 `/readyz`는 APP의 익명 401과 `/api/v1/ui/context`의 `authenticated=false`, 명시적인 null 필드 `account_user_id`, `account_role`, `account_dept`를 확인한다. 이전 APP의 누락 응답과 서비스 장애는 준비 실패다. 로그인 비활성 공개 포털의 기존 계약은 유지한다.
+- 인증된 WEB은 APP이 제공한 네 역할을 그대로 사용한다. `new_hire`에게 별도 관리 권한을 부여하지 않는다. 일반 폼의 세션 만료는 303으로 로그인 화면에 연결한다. API와 HTMX는 401을 유지한다.
+- `session_idle_s`는 서버의 유휴 설정이다. 문서 상태 조회, 탭 복귀와 만료 확인은 `X-Upmutok-Session: observe`로 세션을 읽는다. APP은 만료된 세션을 거부하고 유효한 세션에만 남은 시간을 반환한다. 사용자 동작이 있는 경우만 활성 확인으로 만료를 연장한다. 일시적 확인 장애는 현재 탭을 가린 채 입력과 첨부를 보존한다.
+- 로컬 시험 명령은 저장소 루트에서 `PYTHONPATH=apps python infra/web/verify_local_login.py`, 같은 명령에 `--portal` 추가, `python infra/web/verify_web01_tls.py`다. 마지막 시험은 종료 상태인 WEB02의 예시도 루프백에서만 검증한다. 실제 운영 전환은 별도 승인 대상이다.

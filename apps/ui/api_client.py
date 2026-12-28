@@ -81,6 +81,10 @@ async def _call_client(
     **kwargs,
 ) -> dict:
     headers = _forward_headers(request, client, origin=origin, anonymous=anonymous)
+    # Progress polling must validate identity without extending the idle deadline.
+    route_name = getattr(request.scope.get("route"), "name", "")
+    if route_name in ("ui-doc-job-status", "ready") and path in ("/api/v1/auth/me", "/api/v1/ui/context"):
+        headers["X-Upmutok-Session"] = "observe"
     expected = (success_status,) if isinstance(success_status, int) else tuple(success_status)
 
     status = None

@@ -23,6 +23,7 @@ SESSION = {"Cookie": SESSION_COOKIE + "=synthetic"}
 class Web01Session(TestCase):
     def setUp(self):
         self.calls = []
+        self.observed = []
         self.account = ACCOUNT
         self.auth_failure = None
         self.context_failure = None
@@ -33,10 +34,11 @@ class Web01Session(TestCase):
                                      "WEB_LOGIN_REQUIRED": "false", "APP_API_ORIGIN": "",
                                      "WEB_EXTENDED_API_ENABLED": "true"}):
             web = create_app(api_origin=origin, public_origin=ORIGIN, transport=httpx.MockTransport(self.api))
-        return self.enterContext(TestClient(web, base_url=ORIGIN, follow_redirects=False))
+        return self.enterContext(TestClient(web, base_url=ORIGIN, follow_redirects=False, client=("127.0.0.1", 12001)))
 
     def api(self, req):
         self.calls.append(req.url.path)
+        self.observed.append(req.headers.get("X-Upmutok-Session"))
         valid = req.headers.get("cookie") == SESSION["Cookie"]
         if req.url.path == ME:
             if isinstance(self.auth_failure, Exception):
@@ -46,12 +48,15 @@ class Web01Session(TestCase):
             return httpx.Response(200, json=self.account) if valid else httpx.Response(401, json=DENIED)
         if req.url.path == "/api/v1/documents/OPS-001":
             return self.document_failure
+        if req.url.path.endswith("/ojt-questions"):
+            return httpx.Response(503, json={"error": {"code": "OJTS_UNAVAILABLE", "message": "internal",
+                                                       "trace_id": "app-failure-42"}})
         self.assertEqual(req.url.path, CONTEXT)
         if self.context_failure is not None:
             return self.context_failure
         return httpx.Response(200, json={
             "departments": {}, "authenticated": valid, "account_user_id": ACCOUNT["user_id"] if valid else None,
-            "account_role": ACCOUNT["role"] if valid else None, "account_dept": "HR" if valid else None,
+            "account_role": self.account["role"] if valid else None, "account_dept": "HR" if valid else None,
         })
 
     def closed(self, response, status):
@@ -166,3 +171,58 @@ class Web01Session(TestCase):
                 self.closed(client.get(path), 503)
         self.assertFalse(self.calls)
         self.assertEqual(self.client.get("/readyz").status_code, 200)
+
+    def test_new_hire_is_not_a_manager(self):
+        self.account = ACCOUNT | {"role": "new_hire"}
+        self.assertEqual(self.client.get("/", headers=SESSION).status_code, 303)
+        home = self.client.get(HOME, headers=SESSION)
+        self.assertEqual(home.status_code, 200)
+        self.assertIn('id="ui-logout"', home.text)
+        self.assertNotIn("전사 문서 검수", home.text)
+        for path in ("/ui/manager", "/ui/admin/settings"):
+            self.closed(self.client.get(path, headers=SESSION), 403)
+        self.account = ACCOUNT | {"role": "unsupported"}
+        self.closed(self.client.get(HOME, headers=SESSION), 403)
+
+    def test_form_expired_and_dependency_down(self):
+        path = "/ui/manager/ojt-questions"
+        fields = {"questions": "private draft"}
+        headers = {"Origin": ORIGIN, "Accept": "text/html"}
+        expired = self.client.post(path, headers=headers, data=fields)
+        self.assertEqual((expired.status_code, expired.headers["location"]), (303, "/login"))
+        self.account = ACCOUNT | {"role": "dept_manager"}
+        outage = self.client.post(path, headers=headers | SESSION, data=fields)
+        self.assertEqual(outage.status_code, 503)
+        self.assertIn("text/html", outage.headers["content-type"])
+        for expected in ("OJTS_UNAVAILABLE", "app-failure-42", "문의 번호"):
+            self.assertIn(expected, outage.text)
+        for hidden in ("SESSION_UNAVAILABLE", "private draft", "internal"):
+            self.assertNotIn(hidden, outage.text)
+        api = self.client.post(path, headers=headers | SESSION | {"Accept": "application/json"}, data=fields)
+        self.assertEqual(api.json()["error"]["code"], "OJTS_UNAVAILABLE")
+        self.assertEqual(api.json()["error"]["trace_id"], "app-failure-42")
+
+    def test_readiness_rejects_missing_anonymous_keys(self):
+        anonymous = dict(departments={}, authenticated=False, account_user_id=None, account_role=None, account_dept=None)
+        for key in anonymous:
+            self.context_failure = httpx.Response(200, json={k:v for k,v in anonymous.items() if k != key})
+            self.assertEqual(self.client.get("/readyz").status_code, 503)
+        self.context_failure = None
+        self.assertEqual(self.client.get("/readyz").status_code, 200)
+        self.assertEqual(self.observed[-2:], ["observe", "observe"])
+
+    def test_job_status_cannot_extend_session(self):
+        path = "/ui/documents/jobs/00000000-0000-4000-8000-000000000001"
+        self.assertEqual(self.client.get(path, headers=SESSION).status_code, 403)
+        self.assertEqual(self.observed, ["observe", "observe"])
+        self.client.get(HOME, headers=SESSION)
+        self.assertEqual(self.observed[-2:], [None, None])
+
+    def test_acl_and_contact_information(self):
+        self.document_failure = httpx.Response(403, json={"error": {
+            "code": "ACL_DENIED", "message": "denied", "trace_id": "a123",
+            "dept_name": "인사부", "text": "열람을 신청하세요."}})
+        result = self.client.get("/ui/documents/OPS-001", headers=SESSION)
+        self.closed(result, 403)
+        for expected in ("소관 부서", "인사부", "열람을 신청하세요."):
+            self.assertIn(expected, result.text)

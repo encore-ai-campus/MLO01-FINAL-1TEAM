@@ -47,6 +47,13 @@ def run():
         internal = internal.replace("192.168.0.151", WEB).replace("APP01_TLS_FQDN", fqdn)
         internal = internal.replace("/etc/nginx/ssl/APP01_INTERNAL_CERT", str(d/"app"))
         internal = internal.replace("127.0.0.1:8000", f"127.0.0.1:{upstream.server_port}")
+        with socket.socket() as candidate:
+            candidate.bind(("127.0.0.1", 0))
+            second = candidate.getsockname()[1]
+        legacy = (PROXY/"app01-web02-local-auth.conf.example").read_text()
+        legacy = legacy.replace("192.168.0.158:8444", f"127.0.0.1:{second}").replace("192.168.0.210", WEB)
+        legacy = legacy.replace("/etc/nginx/ssl/APP01_INTERNAL_CERT", str(d/"app"))
+        legacy = legacy.replace("127.0.0.1:18000", f"127.0.0.1:{upstream.server_port}")
         snippet = (PROXY/"upmutok-web-ui-proxy.conf").read_text()
         (d/"ui.inc").write_text(snippet.replace("127.0.0.1:8010", f"127.0.0.1:{upstream.server_port}"))
         public = (PROXY/"web01-ui-candidate.conf").read_text()
@@ -64,7 +71,7 @@ def run():
         public = public.replace("/usr/local/share/ca-certificates/officemanlab-internal-root-ca.crt", str(d/"app.crt"))
         paths = "".join(f"{n}_temp_path {d}/{n};\n" for n in ("client_body", "proxy", "fastcgi", "uwsgi", "scgi"))
         conf = d/"test.conf"
-        conf.write_text(f"pid {d}/pid; error_log stderr; events {{}} http {{ access_log off; {paths}{internal}{public} }}")
+        conf.write_text(f"pid {d}/pid; error_log stderr; events {{}} http {{ access_log off; {paths}{internal}{legacy}{public} }}")
         args = [os.environ.get("NGINX_BIN", "nginx"), "-p", temp+"/", "-e", "stderr", "-c", str(conf)]
         subprocess.run(args + ["-t"], check=True)
         nginx = subprocess.Popen(args + ["-g", "daemon off;"])
@@ -109,6 +116,14 @@ def run():
                 check(app, method, "/api/v1/"+path, WEB, 200, BROWSER)
                 check(app, method, "/api/v1/"+path, BROWSER, 403)
             check(app, "POST", "/api/v1/auth/me", WEB, 403)
+            revision = "/admin/v1/documents/DOC-1/versions/00000000-0000-4000-8000-000000000001/"
+            for path in ("/api/v1/qa/answers", "/api/v1/feedback", revision+"approve", revision+"reject"):
+                check(second, "POST", path, WEB, 200, BROWSER)
+                check(second, "GET", path, WEB, 403)
+                check(second, "POST", path, BROWSER, 403)
+            check(second, "GET", "/admin/v1/packs", WEB, 200, BROWSER)
+            check(second, "POST", "/admin/v1/packs", WEB, 403)
+            check(second, "POST", "/api/v1/auth/applications", WEB, 404)
         finally:
             nginx.terminate()
             nginx.wait(timeout=5)

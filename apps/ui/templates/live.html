@@ -21,7 +21,7 @@
         업무톡
       </div>
       <h1 id="request-title">{{ '열람 권한을 확인해 주세요' if error.http_status == 403 else '요청 안내' }}</h1>
-      <p role="alert" class="login-notice">{{ error.message }}</p>
+      {% include "partials/error.html" %}
       {% if error.code == 'REVIEW_VERSION_CHANGED' %}
       <a class="primary" href="{{ request.url_for('ui-admin-documents') }}">검수 목록 다시 확인</a>
       {% else %}

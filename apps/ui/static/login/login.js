@@ -1,5 +1,5 @@
-import {authenticate, AuthError} from "./local-auth.js?v=20261223b";
-import {signedIn} from "./session.js?v=20261223b";
+import {authenticate, AuthError} from "./local-auth.js?v=20261228c";
+import {signedIn} from "./session.js?v=20261228c";
 
 const form = document.querySelector("#credentials");
 const password = document.querySelector("#password");

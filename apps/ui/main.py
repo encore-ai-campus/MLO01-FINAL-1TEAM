@@ -103,8 +103,8 @@ def _effective_workflow_caps(ctx: dict, *, local_login: bool, extended: bool) ->
     }
 
 
-def session_unavailable():
-    return ApiFailure(503, "SESSION_UNAVAILABLE", "로그인 상태를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.")
+def session_unavailable(trace_id=""):
+    return ApiFailure(503, "SESSION_UNAVAILABLE", "로그인 상태를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", trace_id)
 
 
 async def verified_session(request: Request):
@@ -116,7 +116,9 @@ async def verified_session(request: Request):
     except ApiFailure as exc:
         if exc.http_status == 401 and exc.code == "UNAUTHENTICATED":
             return None
-        raise session_unavailable() from None
+        if exc.http_status == 429:
+            raise
+        raise session_unavailable(exc.trace_id) from None
 
     user_id = account.get("user_id")
     name = account.get("name")
@@ -125,8 +127,13 @@ async def verified_session(request: Request):
             or not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", user_id)
             or not UUID(user_id).int
             or not isinstance(name, str) or not name.strip()
-            or account.get("role") not in ("employee", "dept_manager", "admin")):
+            or "dept_code" not in account
+            or (account["dept_code"] is not None and
+                (not isinstance(account["dept_code"], str) or not DEPT_CODE_RE.fullmatch(account["dept_code"])))
+            or not isinstance(account.get("role"), str) or not account["role"].strip()):
         raise session_unavailable()
+    if account["role"] not in ("employee", "new_hire", "dept_manager", "admin"):
+        raise ApiFailure(403, "ROLE_UNSUPPORTED", "이 계정의 업무 권한을 확인해 주세요.")
     return account
 
 
@@ -149,15 +156,18 @@ async def page_context(request: Request) -> dict:
         data = await call(request, "GET", "/api/v1/ui/context", deadline=5)
     except ApiFailure as exc:
         # A missing or inconsistent context after /me must not bounce through /login.
-        if request.app.state.login_required and exc.http_status in (401, 404):
-            raise session_unavailable() from None
+        if request.app.state.login_required and exc.http_status in (401, 404, 502, 504):
+            raise session_unavailable(exc.trace_id) from None
         raise
     if not isinstance(data.get("departments"), dict):
+        if request.app.state.login_required:
+            raise session_unavailable()
         raise invalid_response()
     data["account"] = None
     if request.app.state.login_required:
         account = request.state.account
-        if (data.get("authenticated") is not (account is not None)
+        if (not {"account_user_id", "account_role", "account_dept"} <= data.keys()
+                or data.get("authenticated") is not (account is not None)
                 or data.get("account_user_id") != (account and account["user_id"])
                 or data.get("account_role") != (account and account["role"])
                 or data.get("account_dept") != (account and account.get("dept_code"))):
@@ -303,23 +313,26 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     @app.exception_handler(ApiFailure)
     async def api_error(request, error):
         if app.state.login_required:
-            api_request = (request.method not in ("GET", "HEAD")
-                           or request.headers.get("HX-Request") == "true"
-                           or "application/json" in request.headers.get("Accept", "")
-                           or request.url.path.startswith("/ui/documents/jobs/"))
-            if error.http_status == 401:
-                if api_request:
-                    return JSONResponse({"error": {"code": "UNAUTHENTICATED"}}, status_code=401,
-                                        headers={"HX-Redirect": "/login"})
+            hx = request.headers.get("HX-Request") == "true"
+            accept = request.headers.get("Accept", "")
+            form = request.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            api_request = (hx or "application/json" in accept
+                           or request.url.path.startswith("/ui/documents/jobs/")
+                           or (request.method not in ("GET", "HEAD") and "text/html" not in accept
+                               and form not in ("application/x-www-form-urlencoded", "multipart/form-data")))
+            trace = error.trace_id or request.state.request_id
+            if error.http_status == 401 and not api_request:
                 return RedirectResponse("/login", status_code=303)
-            if error.http_status >= 500:
-                headers = {"Retry-After": "5"}
-                if api_request:
-                    failure = session_unavailable()
-                    return JSONResponse({"error": {"code": failure.code, "message": failure.message}},
-                                        status_code=503, headers=headers)
-                return templates.TemplateResponse(request, "session_unavailable.html", {},
-                                                  status_code=503, headers=headers)
+            headers = {"Retry-After": "5"} if error.http_status >= 500 else {}
+            if api_request and (not hx or error.http_status == 401 or error.code == "SESSION_UNAVAILABLE"):
+                if error.http_status == 401:
+                    headers["HX-Redirect"] = "/login"
+                return JSONResponse({"error": {"code": error.code, "message": error.message, "trace_id": trace}},
+                                    status_code=error.http_status, headers=headers)
+            if error.http_status >= 500 and not hx:
+                return templates.TemplateResponse(request, "session_unavailable.html",
+                                                  {"error": error, "trace_id": trace},
+                                                  status_code=error.http_status, headers=headers)
         if error.http_status == 401 and app.state.local_login_enabled:
             headers = {"Cache-Control": "private, no-store", "Vary": "HX-Request"}
             if request.headers.get("HX-Request") == "true":
@@ -379,7 +392,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             await page_context(request)
         except ApiFailure as error:
             # A probe must never follow the interactive login redirect to a 200.
-            return JSONResponse({"status": "not_ready"}, status_code=error.http_status)
+            return JSONResponse({"status": "not_ready"}, status_code=503 if app.state.login_required else error.http_status)
         return {"status": "ok"}
 
     @app.get("/")
