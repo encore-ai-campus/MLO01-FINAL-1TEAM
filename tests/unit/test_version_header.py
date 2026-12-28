@@ -162,7 +162,7 @@ def test_parse_source_skips_blank_comment_and_colonless_header_lines(extra):
 @pytest.mark.parametrize("key", ["step_prev", "step_next", "glossary_terms"])
 @pytest.mark.parametrize("written, read", [
     ("IT-FIN-001", ["IT-FIN-001"]), ('"IT-FIN-001"', ["IT-FIN-001"]), ("IT-FIN-001  # 앞 단계", ["IT-FIN-001"]), ("[IT-FIN-001]", ["IT-FIN-001"]),
-    ("", []), ('""', []), ("[]", []), ("null", []), ("7", 7),
+    ("", []), ('""', []), ("[]", []), ("null", []), ("~", []), ("7", 7),
 ])
 def test_a_list_key_takes_one_value_without_brackets(key, written, read):
     assert parse_source(f"---\ndoc_id: D\n{key}: {written}\n---\n본문")[0][key] == read
@@ -172,4 +172,38 @@ def test_one_value_hashes_like_a_list_of_one_and_empty_values_as_before():
     def digest(line):
         return content_hash(*parse_source(f"---\ndoc_id: D\n{line}---\n본문"))
     assert digest("step_prev: D-1\n") == digest("step_prev: [D-1]\n") != digest("")
-    assert {digest(line) for line in ("step_prev:\n", "step_prev: null\n", "step_prev: []\n")} == {digest("")}
+    assert {digest(line) for line in ("step_prev:\n", "step_prev: null\n", "step_prev: ~\n", "step_prev: []\n")} == {digest("")}
+
+
+LIST_CELLS = ["step_prev", "step_next", "glossary_terms", "allowed_depts"]
+
+
+@pytest.mark.parametrize("key", LIST_CELLS)
+@pytest.mark.parametrize("written, read", [
+    ("\n  - A-1\n  - A-2", ["A-1", "A-2"]), ("\n- A-1\n- A-2", ["A-1", "A-2"]), ("\n\n  # 첫째\n  - A-1  # 접수\n\n  - A-2", ["A-1", "A-2"]),
+    (" # 앞 단계\n  - A-1", ["A-1"]), ("\n  -   \"A-1\"  # 접수\n  - 'A-2'\n  - 7", ["A-1", "A-2", "7"]),
+    ("\n  - A, B\n  - \"C: D\"\n  - 10:30", ["A, B", "C: D", "10:30"]), ("\n  -\n  - A-1\n  - \"\"\n  - # 없음", ["A-1"]), ("\n  -", []),
+])
+def test_a_list_key_takes_one_item_per_line(key, written, read):
+    meta, body = parse_source(f"---\ndoc_id: D\n{key}:{written}\ntitle: 제목\n---\n- 본문")
+    assert (meta[key], meta["title"], body) == (read, "제목", "- 본문")
+
+
+@pytest.mark.parametrize("key", LIST_CELLS)
+@pytest.mark.parametrize("written", [
+    "- A-1: B", "- A-1:", "- [A-1]", "- {A-1: B}", "- - A-1", "- |\n    A-1", '- "A-1": B', "- A-1\n    이어짐", "- A-1\n    - A-2", "- A-1\n- A-2"])
+def test_items_that_are_not_one_text_each_are_not_read_as_texts(key, written):
+    """일부만 읽거나 글로 잘못 읽지 않고, 검사가 틀린 값으로 알리게 함."""
+    assert not isinstance(parse_source(f"---\n{key}:\n  {written}\n---\n본문")[0][key], (list, str))
+
+
+def test_dashes_under_other_keys_and_said_values_change_nothing():
+    for line in ("title:", "effective_to:", "step_prev: A-1", 'step_prev: ""', "allowed_depts: [FIN]"):
+        meta, plain = (parse_source(f"---\n{line}\n{more}---\n본문")[0] for more in ("  - A-2\n", ""))
+        assert meta == plain
+
+
+def test_one_item_per_line_hashes_like_brackets():
+    def digest(lines):
+        return content_hash(*parse_source(f"---\ndoc_id: D\n{lines}\n---\n본문"))
+    assert digest("step_prev:\n  - A-1\n  - A-2") == digest("step_prev: [A-1, A-2]")

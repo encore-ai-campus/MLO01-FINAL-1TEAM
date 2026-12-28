@@ -343,6 +343,8 @@ def test_an_empty_list_where_a_value_is_required_is_one_error():
     ("step_prev: T-FIN-000", []), ("glossary_terms: 적격증빙", []), ("step_prev: null", []),
     ("step_prev: 7", ["DATA:INVALID_VALUE:step_prev"]), ("glossary_terms: 2026", ["DATA:INVALID_VALUE:glossary_terms"]),
     ("step_prev: T-FIN-000, T-FIN-009", ["DATA:INVALID_VALUE:step_prev"]), ("step_prev: 외주 규정", ["DATA:INVALID_VALUE:step_prev"]),
+    ("step_prev:\n  - T-FIN-000\n  - T-FIN-009", []), ("step_prev:\n- 외주 규정", ["DATA:INVALID_VALUE:step_prev"]),
+    ("glossary_terms:\n- 연차: 쉬는 날", ["DATA:INVALID_VALUE:glossary_terms"]),
 ])
 def test_a_list_key_written_without_brackets_is_read_or_reported(line, errors):
     """읽지 못한 값을 말없이 비우지 않음."""

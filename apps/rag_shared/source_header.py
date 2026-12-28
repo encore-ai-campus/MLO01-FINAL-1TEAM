@@ -125,7 +125,7 @@ def _parse(text: str) -> dict[str, Any]:
 
 def _depts_unsaid(head: Mapping[str, Any], raw: str) -> bool:
     """머리말에 허용 부서를 적지 않았는지: 칸이 없거나, 한 번 적은 칸이 비었고 바로 다른 칸이나 머리말의 끝이 이어짐(빈 줄은 건너뜀).
-    그 밖의 꼴(여러 줄 목록 · 다음 줄의 값 · 두 번 적음)은 우리가 읽지 못한 값일 수 있어 안 적은 것으로 보지 않음."""
+    그 밖의 꼴(다음 줄의 값 · 두 번 적음)은 우리가 읽지 못한 값일 수 있어 안 적은 것으로 보지 않음."""
     lines = [line for line in raw.splitlines() if line.strip()]
     at = [i for i, line in enumerate(lines) if line.partition(":")[0].strip() == "allowed_depts"]
     if not at:
