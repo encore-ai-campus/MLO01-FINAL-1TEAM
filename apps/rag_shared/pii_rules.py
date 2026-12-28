@@ -20,6 +20,7 @@ _H = f"[{_D}]"
 _APART = rf"[\s|{_D}]*+"  # 빈칸 · 줄바꿈 · 표의 칸으로 갈라진 것도
 _START, _END = rf"(?<![\d{_D}])", rf"(?![\d{_D}])"
 _ALONE, _ENDS = rf"(?<!\d)(?<!\d{_H})", rf"(?!{_H}?\d)"  # 숫자가 바로, 또는 하이픈으로 이어지면 더 긴 문서 번호의 일부
+_DATE = re.compile(rf"(?<!\d)20\d\d\s*{_H}\s*\d\d\s*{_H}\s*\d\d(?!\d)")
 _REGIONS = "서울|부산|경기|강원|충북|충남|전북|전남|경북|경남|제주|대구|인천|광주|대전|울산"
 
 
@@ -27,11 +28,19 @@ class Written:
     """적힌 글. 빈칸과 칸을 뺀 글에서 찾았으면 `places` 가 그 글자마다 적힌 글의 자리."""
 
     def __init__(self, text: str, places: Sequence[int] | None = None) -> None:
-        self._places, self._columns = places, ColumnNames(text)
+        self._text, self._places, self._columns = text, places, ColumnNames(text)
+
+    def _at(self, i: int) -> int:
+        return i if self._places is None else self._places[i]
 
     def column(self, m: re.Match) -> Column:
         """번호가 시작하는 열."""
-        return self._columns.of(m.start() if self._places is None else self._places[m.start()])
+        return self._columns.of(self._at(m.start()))
+
+    def has_date(self, m: re.Match) -> bool:
+        """있는 날짜가 따로 적혀 있음. `352012-01-123456` 처럼 숫자가 이어진 것은 날짜가 아님."""
+        dates = _DATE.finditer(self._text, self._at(m.start()), self._at(m.end() - 1) + 1)
+        return any(_is_time(_digits(date[0]), "%Y%m%d") for date in dates)
 
 
 type _Keep = Callable[[re.Match, Written], bool]
@@ -97,7 +106,7 @@ _MONEY_END = re.compile(r"\s*원")
 
 
 def _is_account(m: re.Match, written: Written) -> bool:
-    if not 10 <= len(_digits(m[0])) <= 14 or _is_time(m[0], "%Y%m%d%H%M%S"):
+    if not 10 <= len(_digits(m[0])) <= 14 or _is_time(m[0], "%Y%m%d%H%M%S") or written.has_date(m):
         return False
     if any(phone.fullmatch(m[0]) for phone in (_OFFICE_PHONE, _MOBILE)) or _MONEY_END.match(m.string, m.end()):
         return False

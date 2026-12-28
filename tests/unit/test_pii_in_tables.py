@@ -6,7 +6,8 @@ from convert_files import docx, tbl
 
 from rag_pipeline.convert.errors import Limits
 from rag_pipeline.convert.read import run
-from rag_shared.cleanse import cleanse, find_pii
+from rag_shared.cleanse import cleanse, find_pii, reason_pii
+from rag_shared.policy_settings import DEFAULTS
 
 RRN, LICENCE, CARD, ACCOUNT, PASSPORT = ("resident_registration_number", "driver_license_number", "card_number", "account_number", "passport_number")
 
@@ -31,6 +32,16 @@ def test_the_name_of_the_column_tells_what_the_number_is(name, number, kind):
 def test_a_word_table_is_read_the_same():
     body = run(docx("제1조(운전자)", tbl(("성명", "면허번호", "차량"), ("홍길동", "11-22-333333-44", "승합"), ("김철수", "12-22-444444-44", "승용"))), "docx", Limits(300, 60)).markdown
     assert found(cleanse(body)) == [(LICENCE, "11-22-333333-44"), (LICENCE, "12-22-444444-44")]
+
+
+LEDGER = table("접수번호 | 순번 | 거래일자 | 은행명 | 계좌번호 | 입금자명 | 입금금액 | 처리 시각",
+               "2026-0115-001 | 1 | 2026-01-15 | 신한은행 | 110-234-567890 | 홍길동 | 150,000 | 2026-01-15 13:20", "2026-0116-002 | 2 | 2026-01-16 | 국민 | 123456-04-123456 | 김철수 | 1298000 | 2026-01-16 09:05",
+               "2026-0117-003 | 3 | 2026-01-17 | 농협 | 352012-01-123456 | 이영희 | 98,000 | 2026-01-17 10:00")
+
+
+def test_only_the_accounts_of_a_ledger_are_found():
+    """접수번호 · 순번 · 거래일자 · 금액 · 시각은 아님. 국민은행의 옛 꼴처럼 하이픈의 자리가 날짜와 겹치는 계좌(`352012-01-12…`)는 계좌."""
+    assert found(LEDGER) == [(ACCOUNT, "110-234-567890"), (ACCOUNT, "123456-04-123456"), (ACCOUNT, "352012-01-123456")]
 
 
 @pytest.mark.parametrize("text", [
@@ -60,6 +71,11 @@ def test_a_number_split_over_two_cells_is_named_by_the_column_it_starts_in():
 def test_a_cell_with_a_bar_in_it_and_a_table_without_outer_bars():
     assert found("성명 | 별명 | 여권번호\n--- | --- | ---\n홍길동 | 가\\|나 | M12345678 ") == [(PASSPORT, "M12345678")]
     assert found("여권번호 | 비고\n--- | ---\n없음 | 없음\n\n표 뒤에 나오는 자재의 코드는 M12345678 이다") == []  # 표 밖
+
+
+@pytest.mark.parametrize("text", ["은행 점검 시간은 2026-01-15 23:30 부터 2026-01-16 04:30 까지이다.", "은행 송금 확인 2026-01-15 13:20", "계좌 변경 신청 2026-01-15 10:30 접수분 반영", "| 1 | 은행 | 2026-01-01 | 12-34 |"])
+def test_a_date_joined_to_the_number_beside_it_is_not_an_account(text):
+    assert found(text) == [] == reason_pii(text, DEFAULTS["input_pii_policy"].block_types, ())[1]
 
 
 def test_a_long_table_is_read_in_time():
