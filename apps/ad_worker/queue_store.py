@@ -61,6 +61,8 @@ class Queue:
 
     def enqueue(self, d):
         """Only the trusted synthetic approval producer calls this method."""
+        if type(d) is not Decision:
+            raise ValueError("extended approvals require their own versioned store")
         d.validate(self.company)
         c, u = str(d.company), str(d.user)
         with self.transaction() as q:

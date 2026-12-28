@@ -1,5 +1,6 @@
 """Reviewed, synthetic HR input. No DN, privilege flag or provider comes from the browser."""
 from dataclasses import dataclass, replace
+from datetime import date
 import re
 from uuid import UUID, uuid5
 
@@ -38,11 +39,14 @@ class Event(Decision):
     position: str
     role: str
     manager: UUID | None
+    hire_date: date
     extras: tuple[str, ...] = ()
     # Record from the separate identity verification step, never an asserted email or name.
     verified_guid: UUID | None = None
 
     def validate(self, company):
+        if type(self.hire_date) is not date:
+            raise ValueError("HR hire date required")
         if self.action not in STATES or company != installation(company.key):
             raise ValueError("unsupported event or mismatched sandbox inventory")
         verb = {"leave": "disable", "resume": "change"}.get(self.action, self.action)

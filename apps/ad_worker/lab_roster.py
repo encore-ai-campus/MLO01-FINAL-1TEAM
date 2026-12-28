@@ -1,4 +1,7 @@
 """Durable synthetic approvals using the existing pilot journal's SQLite transaction."""
+from dataclasses import asdict
+from datetime import date, datetime, timedelta, timezone
+import json
 import sqlite3
 from uuid import UUID
 
@@ -6,14 +9,23 @@ from .journal import Journal, fingerprint
 from .lab_policy import ALLOWED, STATES, Event, installation
 
 
-class Roster(Journal):
-    """One lab per journal. HR decisions are supplied again on replay and checked by digest."""
+def kst_today():
+    return datetime.now(timezone(timedelta(hours=9))).date()
 
-    def __init__(self, path, company, top: UUID, **kwargs):
+
+class AuditUnavailable(RuntimeError):
+    """Stop work. An unconfirmed directory mutation must be reconciled separately."""
+
+
+class Roster(Journal):
+    """One lab per journal. Reload approved snapshots by job key and verify their digest."""
+
+    def __init__(self, path, company, top: UUID, *, today=kst_today, **kwargs):
         if company != installation(company.key) or not top.int:
             raise ValueError("isolated fixture required")
         super().__init__(path, **kwargs)
         self.company, self.top = company, top
+        self.today = today
         with self.tx() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS lab_installation(
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), company TEXT, top TEXT)""")
@@ -24,11 +36,29 @@ class Roster(Journal):
             db.execute("""CREATE TABLE IF NOT EXISTS lab_hr(
                 person TEXT PRIMARY KEY, employee TEXT UNIQUE COLLATE NOCASE NOT NULL,
                 login TEXT UNIQUE COLLATE NOCASE NOT NULL, manager TEXT, state TEXT NOT NULL,
-                version INTEGER NOT NULL, job TEXT UNIQUE NOT NULL, digest TEXT NOT NULL)""")
+                version INTEGER NOT NULL, job TEXT UNIQUE NOT NULL, digest TEXT NOT NULL,
+                hire_date TEXT NOT NULL)""")
+            if "hire_date" not in {r["name"] for r in db.execute("PRAGMA table_info(lab_hr)")}:
+                raise ValueError("legacy fixture: use a fresh lab journal with verified dates")
+            db.execute("""CREATE TABLE IF NOT EXISTS lab_hold(
+                person TEXT PRIMARY KEY, digest TEXT NOT NULL, blocked_at REAL NOT NULL)""")
+            # Synthetic HR data lives outside the audit log. Never persist credentials.
+            db.execute("""CREATE TABLE IF NOT EXISTS lab_payload(
+                job TEXT PRIMARY KEY, body TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS lab_approvals(
                 job TEXT PRIMARY KEY, person TEXT NOT NULL, version INTEGER NOT NULL,
                 digest TEXT NOT NULL, proposer TEXT NOT NULL, approver TEXT NOT NULL,
                 decision_at REAL NOT NULL, CHECK(proposer <> approver), UNIQUE(person, version))""")
+
+    def record(self, db, key, event):
+        try:
+            super().record(db, key, event)
+        except sqlite3.DatabaseError as error:
+            raise AuditUnavailable("audit unavailable") from error
+
+    @staticmethod
+    def hold(db, user):
+        return db.execute("SELECT digest FROM lab_hold WHERE person=?", (str(user),)).fetchone()
 
     @staticmethod
     def person(db, user):
@@ -42,18 +72,36 @@ class Roster(Journal):
         seen, cursor = {str(e.user)}, e.manager
         while cursor is not None:
             parent = self.person(db, cursor)
-            if not parent or parent["state"] != "active" or str(cursor) in seen:
+            if (not parent or parent["state"] != "active" or str(cursor) in seen
+                    or parent["hire_date"] > max(e.hire_date, self.today()).isoformat()
+                    or self.hold(db, cursor)):
                 raise ValueError("unavailable or circular manager")
             seen.add(str(cursor))
             cursor = parent["manager"]
 
     def approve(self, e: Event):
         """Simulate a trusted DB commit. The version also invalidates all earlier sessions."""
+        if type(e) is not Event:
+            raise TypeError("synthetic event required")
         e.validate(self.company)
         with self.tx() as db:
+            hold = self.hold(db, e.user)
+            if hold and hold["digest"] != fingerprint(e):
+                return "access_hold"
             db.execute("SAVEPOINT decision")
             try:
-                return self._approve(db, e)
+                result = self._approve(db, e)
+                if hold:
+                    self.record(db, e.key, "audit_restored")
+                    db.execute("DELETE FROM lab_hold WHERE person=?", (str(e.user),))
+                return result
+            except AuditUnavailable:
+                db.execute("ROLLBACK TO decision")
+                # A failed revocation audit must not leave the preceding session usable.
+                if e.action in ("retire", "leave", "disable"):
+                    db.execute("INSERT OR IGNORE INTO lab_hold VALUES(?,?,?)",
+                               (str(e.user), fingerprint(e), self.clock()))
+                return "audit_unavailable"
             except (ValueError, sqlite3.IntegrityError):
                 db.execute("ROLLBACK TO decision")
                 self.record(db, e.key, "approval_conflict")
@@ -67,6 +115,11 @@ class Roster(Journal):
         if e.action not in ALLOWED[old["state"] if old else None]:
             raise ValueError("invalid lifecycle transition")
         if old:
+            if e.action == "rehire":
+                if e.hire_date.isoformat() < old["hire_date"]:
+                    raise ValueError("rehire before initial hire")
+            elif old["hire_date"] != e.hire_date.isoformat():
+                raise ValueError("hire date changes require a verified rehire")
             if (e.version <= old["version"] or old["login"] != e.login
                     or old["employee"] != e.employee or old["job"] == e.key):
                 raise ValueError("identity or version mismatch")
@@ -81,15 +134,39 @@ class Roster(Journal):
         self.check_manager(db, e)
         db.execute("INSERT INTO lab_approvals VALUES(?,?,?,?,?,?,?)",
                    (e.key, str(e.user), e.version, digest, str(e.proposer), str(e.approver), self.clock()))
-        db.execute("""INSERT INTO lab_hr VALUES(?,?,?,?,?,?,?,?)
+        db.execute("""INSERT INTO lab_hr VALUES(?,?,?,?,?,?,?,?,?)
           ON CONFLICT(person) DO UPDATE SET manager=excluded.manager, state=excluded.state,
-          version=excluded.version, job=excluded.job, digest=excluded.digest""",
+          version=excluded.version, job=excluded.job, digest=excluded.digest, hire_date=excluded.hire_date""",
                    (str(e.user), e.employee, e.login, str(e.manager) if e.manager else None,
-                    STATES[e.action], e.version, e.key, digest))
+                    STATES[e.action], e.version, e.key, digest, e.hire_date.isoformat()))
+        db.execute("INSERT INTO lab_payload VALUES(?,?)",
+                   (e.key, json.dumps(asdict(e), default=str, sort_keys=True)))
         self.record(db, e.key, "approved_" + e.action)
         if old:
             self.record(db, e.key, "previous_sessions_invalidated")
         return "accepted"
+
+    def load_event(self, key):
+        """Decode an immutable lab approval. Never deserialize code or accept a caller payload."""
+        with self.tx() as db:
+            row = db.execute("""SELECT a.digest,p.body FROM lab_approvals a
+                JOIN lab_payload p ON p.job=a.job WHERE a.job=?""", (key,)).fetchone()
+            if not row:
+                raise ValueError("missing approval")
+            try:
+                fields = json.loads(row["body"])
+                for name in ("company", "user", "request", "proposer", "approver", "manager", "verified_guid"):
+                    if fields[name] is not None:
+                        fields[name] = UUID(fields[name])
+                fields["extras"] = tuple(fields["extras"])
+                fields["hire_date"] = date.fromisoformat(fields["hire_date"])
+                event = Event(**fields)
+                event.validate(self.company)
+            except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                raise ValueError("malformed approval") from exc
+            if event.key != key or fingerprint(event) != row["digest"]:
+                raise ValueError("approval digest mismatch")
+            return event
 
     @staticmethod
     def mapping(db, e):
@@ -100,12 +177,13 @@ class Roster(Journal):
     def current(self, e):
         with self.tx() as db:
             row = self.person(db, e.user)
-            return bool(row and row["digest"] == fingerprint(e))
+            return bool(row and row["digest"] == fingerprint(e) and not self.hold(db, e.user))
 
     def session_current(self, user, version):
         """An additional deny gate. Never sufficient to issue a cookie or grant a document."""
         with self.tx() as db:
             row = db.execute("""SELECT 1 FROM lab_hr h JOIN work w ON h.job=w.job AND h.digest=w.digest
-              WHERE h.person=? AND h.version=? AND h.state='active' AND w.status='succeeded'""",
-                             (str(user), version)).fetchone()
+              WHERE h.person=? AND h.version=? AND h.state='active' AND w.status='succeeded'
+              AND h.hire_date<=? AND NOT EXISTS (SELECT 1 FROM lab_hold WHERE person=h.person)""",
+                             (str(user), version, self.today().isoformat())).fetchone()
             return bool(row)

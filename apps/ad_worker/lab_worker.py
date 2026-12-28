@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 from .journal import fingerprint
 from .lab_policy import Event, STATES, managed
-from .lab_roster import Roster
+from .lab_roster import AuditUnavailable, Roster
 from .worker import Entry, Review, Worker
 
 
@@ -22,6 +22,8 @@ class Fixture:
         self.receipts = {}
         self.offline = False
         self.lose_reply = None
+        self.reject_step = None
+        self.refusals = {}
 
     def read(self, guid):
         if self.offline:
@@ -36,6 +38,9 @@ class Fixture:
         key = event.key, step
         if key in self.receipts or self.entries.get(after.guid) != before:
             raise Review()
+        if self.reject_step == step and step.startswith(("remove_", "add_")):
+            self.refusals[key] = fingerprint(event), before
+            raise PermissionError("synthetic directory rejected membership change")
         if before is None and any(
             x.login.casefold() == after.login or x.upn.casefold() == after.upn
             or x.employee.casefold() == after.employee.casefold() or x.user == event.user
@@ -57,13 +62,26 @@ class LabWorker(Worker):
             raise TypeError("synthetic stores required")
         super().__init__(roster.company, fixture, roster)
 
+    def run_job(self, key):
+        try:
+            event = self.journal.load_event(key)
+        except ValueError:
+            return "invalid_approval"
+        return self.process(event)
+
     def process(self, decision):
         if type(decision) is not Event:
             raise TypeError("lab event required")
         decision.validate(self.policy)
         if not self.journal.current(decision):
             return "not_current"
-        return super().process(decision)
+        if STATES[decision.action] == "active" and decision.hire_date > self.journal.today():
+            return "waiting_hire_date"
+        try:
+            return super().process(decision)
+        except AuditUnavailable:
+            # Keep the durable intent and the lease. Never assume the write was undone.
+            return "audit_unavailable"
 
     def _check(self, e):
         if not self.journal.current(e):
@@ -94,7 +112,13 @@ class LabWorker(Worker):
         def apply(step, before, after):
             self._check(e)
             store.intent(e.key, token, step)
-            fixture.apply(e, step, before, after)
+            # Serialize only the in-memory fixture with the last HR check.
+            # Production LDAP cannot share this transaction.
+            with store.tx() as db:
+                store._current(db, e.key, token)
+                if store.person(db, e.user)["digest"] != fingerprint(e) or store.hold(db, e.user):
+                    raise Review()
+                fixture.apply(e, step, before, after)
             if self._read(e, after.guid) != after:
                 raise Review()
             store.complete(e.key, token, step, after.guid if step == "create_disabled" else None)
@@ -150,6 +174,29 @@ class LabWorker(Worker):
             raise Review()
         return "succeeded", e.action == "retire"
 
+    def confirm_refusal(self, e: Event):
+        """Operator confirms a definite, unchanged group refusal. A timeout is not proof."""
+        store = self.journal
+        e.validate(self.policy)
+        self._check(e)
+        with store.tx() as db:
+            row = db.execute("SELECT * FROM work WHERE job=?", (e.key,)).fetchone()
+            if not row or row["status"] != "manual_review" or not row["pending"]:
+                raise Review()
+            step = row["pending"]
+            key = e.key, step
+            refusal = self.directory.refusals.get(key)
+            if (not step.startswith(("remove_", "add_")) or not refusal
+                    or key in self.directory.receipts or step == self.directory.reject_step
+                    or row["digest"] != fingerprint(e) or refusal[0] != row["digest"]
+                    or store.person(db, e.user)["digest"] != row["digest"] or store.hold(db, e.user)
+                    or store.mapping(db, e) != str(refusal[1].guid)
+                    or self._read(e, refusal[1].guid) != refusal[1] or refusal[1].enabled):
+                raise Review()
+            store.record(db, e.key, "confirmed_no_write_" + step)
+            db.execute("UPDATE work SET pending=NULL,status='retry_wait',until=0 WHERE job=?", (e.key,))
+        self.directory.refusals.pop(key, None)
+
     def confirm_receipt(self, e: Event):
         """Explicit lab review after a lost reply. Never replay an uncertain external write."""
         store = self.journal
@@ -159,7 +206,8 @@ class LabWorker(Worker):
             row = db.execute("SELECT * FROM work WHERE job=?", (e.key,)).fetchone()
             digest = fingerprint(e)
             if (not row or row["status"] != "manual_review" or not row["pending"]
-                    or row["digest"] != digest or store.person(db, e.user)["digest"] != digest):
+                    or row["digest"] != digest or store.person(db, e.user)["digest"] != digest
+                    or store.hold(db, e.user)):
                 raise Review()
             step = row["pending"]
             receipt = self.directory.receipts.get((e.key, step))

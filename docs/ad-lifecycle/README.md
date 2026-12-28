@@ -1,6 +1,10 @@
 # 업무톡 AD 사용자 수명주기 검증
 
-2026년 12월 24일 기준. 현재 릴리스는 LOCAL을 우선한다. 이 후보는 합성 회사와 임시 SQLite 원장을 사용하는 시험 코드다. 운영 큐, LDAP 쓰기 어댑터, 로그인 화면, 공통 인증 모듈에서 이 코드를 호출하지 않는다.
+2026년 12월 28일 기준. 최종 발표와 현재 릴리스는 LOCAL을 우선한다. 이 후보는 합성 회사와 임시 SQLite 원장을 사용하는 시험 코드다. 운영 큐, LDAP 쓰기 어댑터, 로그인 화면, 공통 인증 모듈에서 이 코드를 호출하지 않는다.
+
+[12월 28일 구현 대조와 시험 근거](integration.md) · [APP01 적용 후보와 복구 순서](../../infra/ad-worker/CANDIDATE.md)
+
+![업무톡 인증과 인사 처리 구조](figures/architecture.png)
 
 [인증과 하이브리드 연동 계약](handoff.md) · [권한과 장애 복구](operations.md) · [발표 대본과 시연 순서](briefing.md)
 
@@ -64,7 +68,8 @@ python -B -m unittest discover -s tests/unit -p 'test_ad_*.py' -v
 |---|---:|---|
 | [기존 Worker](../../tests/unit/test_ad_worker.py) | 23 | 접근 판정, 승인 경계, 선점, 최초 변경, 부서, 재처리 |
 | [기존 시험 큐](../../tests/unit/test_ad_queue.py) | 9 | 철회, 선점과 예약, 승인된 GUID 연결, LDAP 시험 범위 |
-| [신규 합성 시험](../../tests/unit/test_ad_lifecycle_lab.py) | 19 | 조직·역할, 인사 상태, 오매핑, 동시 예약, 미확인 쓰기 복구, 세션, 감사 |
-| 합계 | 51 | Windows 및 WSL Linux에서 각각 51건 통과 |
+| [합성 수명주기](../../tests/unit/test_ad_lifecycle_lab.py) | 32 | 기존 19건에 입사일, 동시 처리, 감사 실패, 권한 회수, 작업 키 재시작 등 13건 추가 |
+| [연결과 배포 후보](../../tests/unit/test_ad_candidate.py) | 8 | 역할 그룹과 승인 목록, 모드 분리, DNS, TLS와 StartTLS 오류 |
+| 합계 | 72 | 12월 24일 기준 51건에 21건 추가 |
 
 [입력 검증](../../apps/ad_worker/lab_policy.py), [승인 원장](../../apps/ad_worker/lab_roster.py), [디렉터리 처리](../../apps/ad_worker/lab_worker.py), [접근 판정](../../apps/ad_worker/lab_access.py)을 분리했다. 시험의 재시작은 SQLite를 다시 열고 독립 합성 디렉터리 객체를 유지하는 방식이다. 실제 프로세스 강제 종료, 외부 LDAP 쓰기, PostgreSQL 변경, 운영 세션 폐기 및 재배포는 이 결과에 포함하지 않는다.

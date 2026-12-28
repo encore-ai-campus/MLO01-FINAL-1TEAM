@@ -30,12 +30,14 @@ class LabTest(unittest.TestCase):
         self.event = self.join(uuid4(), "fixture-one", "E1", self.top)
 
     def restart(self):
-        self.hr = Roster(self.file, self.co, self.top, clock=lambda: self.now)
+        self.hr = Roster(self.file, self.co, self.top, clock=lambda: self.now,
+                         today=lambda: date(2026, 12, 24))
         self.worker = LabWorker(self.hr, self.directory)
 
     def join(self, user, login, number, manager):
         return Event(self.co.key, user, uuid4(), 1, "join", login, number, "ENG",
-                     uuid4(), uuid4(), True, 1, "Test", "Sample", "P1", "employee", manager)
+                     uuid4(), uuid4(), True, 1, "Test", "Sample", "P1", "employee", manager,
+                     date(2026, 12, 1))
 
     def next_event(self, prev, action, **changes):
         return replace(prev, version=prev.version + 1, request=uuid4(), action=action,
@@ -306,3 +308,216 @@ class LabTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM lab_approvals").fetchone()[0], 2)
         for value in (self.event.login, self.event.first_name, self.event.last_name, "password", "fixture.invalid"):
             self.assertNotIn(value, audit)
+
+    def test_kst_hire_and_future_rehire_do_not_enable_early(self):
+        with self.assertRaises(ValueError):
+            self.hr.approve(replace(self.event, hire_date=None))
+        tomorrow = date(2026, 12, 25)
+        future = replace(self.event, hire_date=tomorrow)
+        self.assertEqual(self.hr.approve(future), "accepted")
+        self.assertEqual(self.worker.process(future), "waiting_hire_date")
+        self.assertFalse(self.hr.session_current(future.user, future.version))
+        self.assertEqual(len(self.directory.entries), 1)
+        self.hr.today = lambda: tomorrow
+        self.assertEqual(self.worker.process(future), "succeeded")
+        moved_date = self.next_event(future, "change", hire_date=date(2026, 12, 23))
+        self.assertEqual(self.hr.approve(moved_date), "rejected")
+        retired = self.next_event(future, "retire")
+        item = self.run_event(retired)
+        back = self.next_event(retired, "rehire", hire_date=date(2026, 12, 30), verified_guid=item.guid)
+        self.assertEqual(self.hr.approve(back), "accepted")
+        self.assertEqual(self.worker.process(back), "waiting_hire_date")
+        self.assertFalse(self.directory.read(item.guid).enabled)
+        self.hr.today = lambda: date(2026, 12, 30)
+        self.assertEqual(self.worker.process(back), "succeeded")
+        self.assertTrue(self.directory.read(item.guid).enabled)
+
+    def test_future_manager_cannot_take_earlier_report(self):
+        manager = replace(self.event, hire_date=date(2027, 1, 10))
+        self.hr.approve(manager)
+        other = self.join(uuid4(), "earlier", "E09", manager.user)
+        self.assertEqual(self.hr.approve(other), "rejected")
+
+    def test_parallel_same_person_same_version(self):
+        self.run_event(self.event)
+        changes = [self.next_event(self.event, "change", department=code) for code in ("HR", "FIN")]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.hr.approve, changes))
+        self.assertCountEqual(results, ["accepted", "rejected"])
+        self.assertFalse(self.hr.session_current(self.event.user, 1))
+        winner = changes[results.index("accepted")]
+        self.assertEqual(self.worker.process(changes[results.index("rejected")]), "not_current")
+        self.assertEqual(self.worker.process(winner), "succeeded")
+        self.assertEqual(self.worker.inspect(winner), set())
+
+    def test_concurrent_workers_do_not_duplicate_same_decision(self):
+        self.hr.approve(self.event)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.worker.process, [self.event, self.event]))
+        self.assertIn("succeeded", results)
+        self.assertLessEqual(set(results), {"busy", "succeeded"})
+        self.assertEqual(self.audit(self.event).count("start_create_disabled"), 1)
+        self.assertEqual(len(self.directory.entries), 2)
+
+    def test_partial_grant_refusal_requires_explicit_recovery(self):
+        e = replace(self.event, extras=("HR", "OPS"))
+        groups = sorted(e.target(self.co)[1])
+        self.directory.reject_step = "add_" + groups[1].hex
+        self.hr.approve(e)
+        self.assertEqual(self.worker.process(e), "manual_review")
+        img = next(i for i in self.directory.entries.values() if i.user == e.user)
+        self.assertEqual(img.groups, {groups[0]})
+        self.assertFalse(img.enabled or self.hr.session_current(e.user, e.version))
+        with self.assertRaises(Review):
+            self.worker.confirm_refusal(e)
+        self.directory.reject_step = None
+        self.worker.confirm_refusal(e)
+        self.assertEqual(self.worker.process(e), "succeeded")
+        self.assertEqual(self.audit(e).count("start_add_" + groups[0].hex), 1)
+        self.assertEqual(self.worker.inspect(e), set())
+
+    def test_retirement_revoke_failure_keeps_both_gates_closed(self):
+        first = self.run_event(self.event)
+        old = self.event
+        retire = self.next_event(old, "retire")
+        self.hr.approve(retire)
+        self.directory.reject_step = "remove_" + sorted(first.groups)[-1].hex
+        self.assertEqual(self.worker.process(retire), "manual_review")
+        self.assertFalse(self.hr.session_current(old.user, old.version))
+        item = self.directory.read(first.guid)
+        self.assertFalse(item.enabled)
+        self.assertEqual(len(item.groups), 1)
+        self.assertNotEqual(item.ou, self.co.retired)
+        self.directory.reject_step = None
+        self.directory.entries[item.guid] = replace(item, enabled=True)
+        with self.assertRaises(Review):
+            self.worker.confirm_refusal(retire)
+        self.directory.entries[item.guid] = item
+        self.worker.confirm_refusal(retire)
+        self.assertEqual(self.worker.process(retire), "succeeded")
+        final = self.directory.read(first.guid)
+        self.assertEqual(final.ou, self.co.retired)
+        self.assertFalse(final.enabled or final.groups)
+
+    def test_move_timeout_cannot_be_treated_as_refusal(self):
+        self.run_event(self.event)
+        event = self.next_event(self.event, "change", department="HR")
+        self.hr.approve(event)
+        self.directory.lose_reply = "admin_move"
+        self.assertEqual(self.worker.process(event), "manual_review")
+        with self.assertRaises(Review):
+            self.worker.confirm_refusal(event)
+        self.directory.offline = True
+        with self.assertRaises(ConnectionError):
+            self.worker.confirm_receipt(event)
+        self.assertFalse(self.hr.session_current(event.user, event.version))
+        self.directory.offline = False
+        self.worker.confirm_receipt(event)
+        self.assertEqual(self.worker.process(event), "succeeded")
+        self.assertEqual(self.audit(event).count("start_admin_move"), 1)
+
+    def fail_audit(self, kind):
+        with self.hr.tx() as db:
+            db.execute("CREATE TABLE inject(event TEXT)")
+            db.execute("INSERT INTO inject VALUES(?)", (kind,))
+            db.execute("""CREATE TRIGGER inject_failure BEFORE INSERT ON audit
+                WHEN NEW.event IN (SELECT event FROM inject)
+                BEGIN SELECT RAISE(ABORT,'test audit unavailable'); END""")
+
+    def clear_failure(self):
+        with self.hr.tx() as db:
+            db.execute("DELETE FROM inject")
+
+    def test_revocation_audit_failure_survives_restart(self):
+        self.run_event(self.event)
+        retire = self.next_event(self.event, "retire")
+        self.fail_audit("previous_sessions_invalidated")
+        self.assertEqual(self.hr.approve(retire), "audit_unavailable")
+        self.restart()
+        self.assertFalse(self.hr.session_current(self.event.user, 1))
+        self.assertEqual(self.worker.process(retire), "not_current")
+        self.assertEqual(self.hr.approve(self.next_event(self.event, "change")), "access_hold")
+        self.clear_failure()
+        self.assertEqual(self.hr.approve(retire), "accepted")
+        self.assertEqual(self.audit(retire).count("approved_retire"), 1)
+        self.assertIn("audit_restored", self.audit(retire))
+        self.assertEqual(self.worker.process(retire), "succeeded")
+
+    def test_intent_audit_failure_before_write(self):
+        self.hr.approve(self.event)
+        self.fail_audit("start_create_disabled")
+        self.assertEqual(self.worker.process(self.event), "audit_unavailable")
+        self.assertEqual(len(self.directory.entries), 1)
+        self.assertFalse(self.hr.session_current(self.event.user, 1))
+        self.clear_failure()
+        self.now += 91
+        self.assertEqual(self.worker.process(self.event), "succeeded")
+
+    def test_audit_loss_after_write_does_not_recreate(self):
+        self.hr.approve(self.event)
+        self.fail_audit("done_create_disabled")
+        self.assertEqual(self.worker.process(self.event), "audit_unavailable")
+        self.assertEqual(len(self.directory.entries), 2)
+        self.clear_failure()
+        self.now += 91
+        self.restart()
+        self.assertEqual(self.worker.process(self.event), "manual_review")
+        self.worker.confirm_receipt(self.event)
+        self.assertEqual(self.worker.process(self.event), "succeeded")
+        self.assertEqual(self.audit(self.event).count("start_create_disabled"), 1)
+
+    def test_process_restart_after_durable_retry(self):
+        import subprocess
+        import sys
+        source = """
+import sys
+from uuid import UUID
+from datetime import date
+from ad_worker.lab_policy import Event, installation
+from ad_worker.lab_worker import LabWorker, Fixture
+from ad_worker.lab_roster import Roster
+company, top, user, req, proposer, approver = map(UUID,sys.argv[2:])
+hr=Roster(sys.argv[1], installation(company), top, clock=lambda:0, today=lambda:date(2026,12,24))
+e=Event(company,user,req,1,'join','fixture-one','E1','ENG',proposer,approver,True,1,
+        'Test','Sample','P1','employee',top,date(2026,12,1))
+port=Fixture()
+port.offline=True
+if hr.approve(e)!='accepted' or LabWorker(hr,port).process(e)!='retry_wait':
+    raise RuntimeError('checkpoint failure')
+"""
+        e = self.event
+        subprocess.run([sys.executable, "-B", "-c", source, str(self.file),
+                        *map(str, (self.co.key, self.top, e.user, e.request, e.proposer, e.approver))],
+                       timeout=30, check=True)
+        self.restart()
+        self.assertEqual(self.worker.run_job(e.key), "retry_wait")
+        self.now = 40
+        self.assertEqual(self.worker.run_job(e.key), "succeeded")
+        self.assertEqual(self.audit(e).count("start_create_disabled"), 1)
+
+    def test_malformed_or_modified_approval_refused_before_write(self):
+        from ad_worker.queue_store import Queue
+        with self.assertRaises(ValueError):
+            Queue(self.co, self.hr).enqueue(self.event)
+        event = replace(self.event, extras=("OPS", "HR"))
+        self.hr.approve(event)
+        self.restart()
+        self.assertEqual(self.hr.load_event(event.key), event)
+        with self.hr.tx() as db:
+            db.execute("UPDATE lab_payload SET body=replace(body,'OPS','FIN') WHERE job=?", (event.key,))
+        self.assertEqual(self.worker.run_job(event.key), "invalid_approval")
+        self.assertEqual(self.worker.run_job("unknown"), "invalid_approval")
+        self.assertEqual(len(self.directory.entries), 1)
+
+    def test_rehire_round_trip_by_job_key(self):
+        item = self.run_event(self.event)
+        retired = self.next_event(self.event, "retire")
+        self.run_event(retired)
+        back = self.next_event(retired, "rehire", verified_guid=item.guid,
+                               hire_date=date(2026, 12, 24), extras=("OPS",))
+        self.hr.approve(back)
+        self.restart()
+        self.assertEqual(self.worker.run_job(retired.key), "not_current")
+        self.assertEqual(self.worker.run_job(back.key), "succeeded")
+        self.assertTrue(self.directory.read(item.guid).enabled)
+        self.assertEqual(self.worker.inspect(back), set())

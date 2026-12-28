@@ -31,7 +31,7 @@ def main():
     empty.verify_flags |= ssl.VERIFY_CRL_CHECK_LEAF
     host = env["AD_SERVER_NAME"]
     checks = {}
-    for port in (636, 3269, 389):
+    for port in (636, 3269, 389, 3268):
         with connect(trusted, host, port) as ch:
             if hashlib.sha256(ch.getpeercert(binary_form=True)).hexdigest() != env["AD_LEAF_SHA256"]:
                 raise ValueError("unexpected endpoint")

@@ -85,13 +85,13 @@ def _upgrade(stream):
 
 
 def connect(ctx, fqdn, port, *, verify_name=None):
-    if port not in (389, 636, 3269) or not ctx.check_hostname or ctx.verify_mode != ssl.CERT_REQUIRED:
+    if port not in (389, 636, 3268, 3269) or not ctx.check_hostname or ctx.verify_mode != ssl.CERT_REQUIRED:
         raise ValueError("strict TLS required")
     if not ctx.verify_flags & ssl.VERIFY_CRL_CHECK_LEAF:
         raise ValueError("revocation checking required")
     raw = socket.create_connection((fqdn, port), timeout=7)
     try:
-        if port == 389:
+        if port in (389, 3268):
             _upgrade(raw)
         return ctx.wrap_socket(raw, server_hostname=verify_name or fqdn)
     except BaseException:

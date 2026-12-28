@@ -22,6 +22,8 @@ def evaluate(worker: LabWorker, event, state: Access, result: str, today: date) 
         return Outcome(503, "unavailable")
     if result != "authenticated" or state.user_authenticated is not True:
         return Outcome(401, "deny")
+    if today < event.hire_date:
+        return Outcome(403, "deny")
     roster = worker.journal
     with roster.tx() as db:
         linked = roster.mapping(db, event)
