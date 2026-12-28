@@ -76,19 +76,18 @@ class UploadReviewPermissions(PolicyModel):
 
 _KINDS = ["official_policy", "ojt_guide", "standard_template", "benchmark_reference"]  # 화면이 고르는 차례
 _LEVELS = ["A", "B", "C", "D"]
-# 회사가 안 바꿨을 때: 시스템 관리자는 Markdown 만 검수 없이 게시(글로 바꾼 문서는 사람이 한 번 봄), 부서 관리자는 자기 부서, 직원 · 신입은 자기 부서의 사규 아닌 B · C급을 검수로
+# 회사가 안 바꿨을 때: 전사 관리자(규칙과 상관없음) 말고는 누가 올려도 다른 사람이 검수. 시스템 관리자는 모든 부서, 부서 관리자는 자기 부서, 직원 · 신입은 자기 부서의
+# 사규 아닌 B · C급을 올림. 검수 없이 게시하게 하려면 회사가 `formats` 를 적은 줄을 더함
 DEFAULT_UPLOAD_REVIEW_PERMISSIONS = UploadReviewPermissions.model_validate({
     "rules": [
         {"who": {"roles": ["ADMIN"]}, "scope": "all", "doc_types": _KINDS, "security_levels": _LEVELS,
          "actions": ["upload_new", "upload_version", "change_doc_type", "approve", "reject"]},
-        {"who": {"roles": ["ADMIN"]}, "scope": "all", "doc_types": _KINDS, "security_levels": _LEVELS, "formats": [MARKDOWN],
-         "actions": ["upload_new", "upload_version", "publish_new", "publish_version"]},
         {"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "doc_types": _KINDS, "security_levels": _LEVELS,
          "actions": ["upload_new", "upload_version", "approve", "reject"]},
         {"who": {"roles": ["EMPLOYEE", "NEW_HIRE"]}, "scope": "own_dept", "doc_types": _KINDS[1:], "security_levels": ["B", "C"],
          "actions": ["upload_new", "upload_version"]},
     ],
-    "deny": [{"who": {"roles": ["DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]}, "actions": ["approve"], "when": "uploaded_by_me"}],
+    "deny": [{"who": {"roles": ["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]}, "actions": ["approve"], "when": "uploaded_by_me"}],
     "block_overwrite_pending_review": True,
 })
 
