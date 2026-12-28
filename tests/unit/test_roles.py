@@ -23,7 +23,7 @@ def test_the_default_is_the_planning_document():
 
 @pytest.mark.parametrize("raw", [ROLES, with_roles(DIVISION_HEAD=HEAD), with_roles(C_LEVEL={"name": "임원", "grade_a": "all"}), with_roles(ADMIN={"name": "전산"})])
 def test_what_is_stored_is_what_was_written(raw):
-    """안 적은 칸이 빈 목록으로 저장되면 DB 가 거부하고, `CEO` 에 이름 말고 다른 칸이 생김."""
+    """안 적은 칸이 빈 목록으로 저장되면 DB 가 거부하고, `COMPANY_ADMIN` 에 이름 말고 다른 칸이 생김."""
     assert loaded(raw).model_dump(mode="json") == raw
 
 
@@ -33,7 +33,7 @@ def test_what_is_stored_is_what_was_written(raw):
     *(with_roles(HEAD=value) for value in ({}, None, {"name": ""}, {"name": " 본부장"}, {"name": "가" * 51}, {"name": "사원"}, {"name": "h", "read": []})),
     *(with_roles(HEAD={"name": "h", "grade_a": depts}) for depts in ([], None, ["all"], ["*"], ["PUBLIC"], ["ALL_EMP", "HR"], ["HR", "HR"], "HR", "own_dept", [""], [" HR"], [1])),
     *(with_roles(HEAD={"name": "h", "can": can}) for can in ([], None, ["review_a"], ["read_all"], ["change_a_access", "change_a_access"], "edit_permissions")),
-    *(with_roles(CEO={"name": "대표"} | more) for more in ({"grade_a": "all"}, {"grade_a": ["own_dept"]}, {"can": ["edit_permissions"]}, {"can": []})),
+    *(with_roles(COMPANY_ADMIN={"name": "대표"} | more) for more in ({"grade_a": "all"}, {"grade_a": ["own_dept"]}, {"can": ["edit_permissions"]}, {"can": []})),
     *(with_roles(ADMIN={"name": "전산", "grade_a": depts}) for depts in ("all", ["HR"], ["extra_depts"], ["own_dept", "extra_depts"])),
     *(with_roles(**{role: {"name": "이름", "grade_a": depts}}) for role in ("DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE") for depts in ("all", ["HR"], ["own_dept", "HR"])),
 ])
@@ -45,7 +45,7 @@ def test_values_that_are_refused(bad):
 def test_which_roles_open_grade_a_of_other_departments():
     """부서 코드나 "all" 이 있는 역할. 주 · 겸직 부서만 적은 역할은 부서 관리자와 같은 것(설계서 3.2)."""
     policy = loaded(with_roles(HEAD=HEAD, C_LEVEL={"name": "임원", "grade_a": "all"}, TEAM={"name": "팀장", "grade_a": ["own_dept", "extra_depts"]}, MIXED={"name": "섞음", "grade_a": ["own_dept", "HR"]}))
-    assert {key for key in policy.roles if policy.opens_other_depts(key)} == {"CEO", "HEAD", "C_LEVEL", "MIXED"}
+    assert {key for key in policy.roles if policy.opens_other_depts(key)} == {"COMPANY_ADMIN", "HEAD", "C_LEVEL", "MIXED"}
 
 
 @pytest.mark.parametrize("seed", range(150))

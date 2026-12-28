@@ -7,7 +7,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 from rag_shared.auth_context import AuthContext, RoleKey
 from rag_shared.source_check import DEPT_CODE_MAX
 
-CEO = "CEO"  # 전사 관리자(기본은 대표이사). 규칙에 적지 않아도 모두 됨
+COMPANY_ADMIN = "COMPANY_ADMIN"  # 전사 관리자(기본은 대표이사). 규칙에 적지 않아도 모두 됨
 DocType = Literal["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]
 SecurityLevel = Literal["A", "B", "C", "D"]
 ScopeWord = Literal["all", "own_dept"]
@@ -34,13 +34,13 @@ def listed(values: tuple[str, ...]) -> tuple[str, ...]:
     return values
 
 
-def _not_the_ceo(role: str) -> str:
-    if role == CEO:  # 줄여 적은 값이 듣는 줄로 읽힘
-        raise ValueError("'CEO' may do everything and is not written in a rule")
+def _not_the_company_admin(role: str) -> str:
+    if role == COMPANY_ADMIN:  # 줄여 적은 값이 듣는 줄로 읽힘
+        raise ValueError("'COMPANY_ADMIN' may do everything and is not written in a rule")
     return role
 
 
-RoleName = Annotated[RoleKey, AfterValidator(_not_the_ceo)]  # 규칙에 적는 역할. 있는 역할인지는 저장하는 API 가 봄
+RoleName = Annotated[RoleKey, AfterValidator(_not_the_company_admin)]  # 규칙에 적는 역할. 있는 역할인지는 저장하는 API 가 봄
 
 
 def some_rules(rules: tuple) -> tuple:
@@ -80,7 +80,7 @@ class Who(PolicyModel):
 
 def has_role(ctx: AuthContext, roles: Collection[str] = ()) -> bool:
     """전사 관리자이거나 이 역할들 가운데 하나인지. 전사 관리자는 안 되는 일이 없어(12-27 사용자) 요청자의 역할은 모두 여기에 물음. `roles` 를 비우면 전사 관리자인지만."""
-    return ctx.role == CEO or ctx.role in roles
+    return ctx.role == COMPANY_ADMIN or ctx.role in roles
 
 
 def own_dept(ctx: AuthContext) -> str | None:

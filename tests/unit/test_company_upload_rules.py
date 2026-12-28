@@ -12,7 +12,7 @@ from readers import default_reader
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.workflow_policy import capabilities_for
 
-WHO = {**PEOPLE, "ceo": person("CEO", "COMMON"), "emp_hr": person("EMPLOYEE", "HR"), "emp_lgl": person("EMPLOYEE", "LGL")}
+WHO = {**PEOPLE, "company_admin": person("COMPANY_ADMIN", "COMMON"), "emp_hr": person("EMPLOYEE", "HR"), "emp_lgl": person("EMPLOYEE", "LGL")}
 FILES = {"md": "# 본문\n\n글.\n".encode(), "docx": docx("글."), "hwpx": hwpx("글."), "pdf": b"%PDF-1.7\n%%EOF\n"}
 NO_RULE, OTHER_DEPT = (403, "role_required"), (403, "dept_forbidden")
 
@@ -45,8 +45,8 @@ async def new_version(app, doc_id: str, kind: str | None = None) -> str | tuple:
                               ("emp", "FIN", "benchmark_reference"): "검수", ("emp", "HR", "ojt_guide"): OTHER_DEPT},
     "다: 모두 검수, 지정 검수자만": {("admin", "HR", "ojt_guide"): "검수", ("fin", "FIN", "ojt_guide"): "검수", ("fin", "FIN", "official_policy"): NO_RULE},
     "라: 부서 관리자의 검수를 끔": {("fin", "FIN", "official_policy", "A"): "게시", ("fin", "FIN", "ojt_guide"): "게시", ("fin", "HR", "ojt_guide"): OTHER_DEPT, ("emp", "FIN", "ojt_guide"): "검수"},
-    "마: 전사 관리자의 검수도 켬": {("ceo", "HR", "official_policy", "A"): "검수", ("ceo", "FIN", "ojt_guide"): "검수", ("admin", "HR", "ojt_guide"): "게시"},
-    "기본값": {("ceo", "HR", "official_policy", "A"): "게시", ("admin", "HR", "official_policy", "A"): "검수", ("admin", "HR", "ojt_guide"): "검수", ("fin", "FIN", "official_policy"): "검수", ("emp", "FIN", "ojt_guide"): "검수"},
+    "마: 전사 관리자의 검수도 켬": {("company_admin", "HR", "official_policy", "A"): "검수", ("company_admin", "FIN", "ojt_guide"): "검수", ("admin", "HR", "ojt_guide"): "게시"},
+    "기본값": {("company_admin", "HR", "official_policy", "A"): "게시", ("admin", "HR", "official_policy", "A"): "검수", ("admin", "HR", "ojt_guide"): "검수", ("fin", "FIN", "official_policy"): "검수", ("emp", "FIN", "ojt_guide"): "검수"},
 }.items())
 def test_each_company_uploads_by_its_own_rules(name, want):
     policy = UploadReviewPermissions.model_validate(COMPANIES[name])
@@ -60,21 +60,21 @@ def test_each_company_uploads_by_its_own_rules(name, want):
 def test_the_company_administrator_publishes_in_every_company_that_does_not_ban_it(name):
     """전사 관리자는 규칙과 상관없음. 화면에도 바로 게시로 보임."""
     policy = UploadReviewPermissions.model_validate(COMPANIES.get(name) or {"rules": [], "deny": [], "block_overwrite_pending_review": True})
-    ceo = person("CEO", "COMMON")
+    company_admin = person("COMPANY_ADMIN", "COMMON")
 
     async def run():
-        assert await new_document(make_pipe(ceo, policy), "FIN", "official_policy", "A") == "게시"
-        seen = await context(ceo, policy)
+        assert await new_document(make_pipe(company_admin, policy), "FIN", "official_policy", "A") == "게시"
+        seen = await context(company_admin, policy)
         assert (seen["can_upload"], seen["always_requires_review"]) == (True, False)
     asyncio.run(run())
-    [row] = capabilities_for(policy, default_reader(ceo))["upload_rules"]
+    [row] = capabilities_for(policy, default_reader(company_admin))["upload_rules"]
     assert "formats" not in row and {"publish_new", "publish_version"} <= {*row["actions"]}
 
 
 def test_a_ban_turns_the_review_of_anybody_on_and_the_screen_says_so():
     """금지가 규칙을 이김: 전사 관리자도, 규칙이 바로 게시를 연 시스템 관리자도. 새 문서만 금지하면 새 판은 그대로 바로 게시."""
     async def run():
-        for who in ("ceo", "admin"):
+        for who in ("company_admin", "admin"):
             for denied, want in ((DIRECT, ("검수", "검수")), (["publish_new"], ("검수", "게시")), (["publish_version"], ("게시", "검수"))):
                 ban = NO_DIRECT | {"who": {"roles": [WHO[who].role]}, "actions": denied}
                 policy = UploadReviewPermissions.model_validate(company(ADMIN, deny=[ban]))
@@ -155,7 +155,7 @@ def test_an_empty_list_for_the_grade_is_refused_instead_of_guessed(form):
 def test_no_rule_opens_a_grade_a_document_of_others_to_a_new_version():
     """무작위 규칙: 소속 밖 A급의 새 판은 전사 관리자도 못 올리고, 답은 없는 문서와 같으며, 감사는 꼭 한 줄."""
     rnd, hidden = random.Random(7), 0
-    active = [actor for actor in WHO.values() if actor.status == "ACTIVE" and actor.role != "CEO"]
+    active = [actor for actor in WHO.values() if actor.status == "ACTIVE" and actor.role != "COMPANY_ADMIN"]
 
     async def outside_a(actor, policy, doc_id: str) -> bool:
         """새 판을 올릴 규칙이 있는 사람이었는지."""

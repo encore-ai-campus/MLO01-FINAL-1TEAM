@@ -62,13 +62,13 @@ def test_the_whole_life_of_a_grant(monkeypatch):
 @pytest.mark.parametrize("rules", EACH)
 def test_who_opens_a_department_to_whom_follows_the_sentences(monkeypatch, rules):
     """요청자 일곱 × 대상의 역할. 목록의 `can` 과 문이 같은 답. 회사가 전에 저장한 줄과 0줄에서는 전사 관리자만."""
-    actors = [Person("ceo", "CEO"), Person("admin", "ADMIN"), Person("hr-mgr", "DEPT_MANAGER"), Person("fin-mgr", "DEPT_MANAGER", "FIN"), Person("lead", "TEAM_LEAD", "FIN"), Person("head", "DIVISION_HEAD"),
+    actors = [Person("company_admin", "COMPANY_ADMIN"), Person("admin", "ADMIN"), Person("hr-mgr", "DEPT_MANAGER"), Person("fin-mgr", "DEPT_MANAGER", "FIN"), Person("lead", "TEAM_LEAD", "FIN"), Person("head", "DIVISION_HEAD"),
               Person("staff", "EMPLOYEE")]
 
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
             await only(owner, client, roles=MADE, account_permissions=EACH[rules])
-            for person in (*actors, Person("ceo-2", "CEO"), Person("target", "EMPLOYEE", "FIN")):
+            for person in (*actors, Person("company_admin-2", "COMPANY_ADMIN"), Person("target", "EMPLOYEE", "FIN")):
                 await add(owner, person.name, person.role.lower(), person.dept)
             seen = set()
             for actor, role in itertools.product(actors, MADE["roles"]):
@@ -85,7 +85,7 @@ def test_who_opens_a_department_to_whom_follows_the_sentences(monkeypatch, rules
             denied = await audits(owner, "acl_denied")
             assert {line["via"] for line in denied} == {"account_dept_grant"}
             if rules == "기본":  # 무엇을 여는 것이 막혔는지는 본문을 읽은 뒤에 막힌 줄에만 있음. 23차 120줄: 인사팀장은 사원 · 신입에게만
-                assert {(line["op"], line["dept_code"], line["from_role"]) for line in denied if "op" in line} == {("grant", "LGL", role) for role in ("ceo", "admin", "dept_manager", "team_lead", "division_head")}
+                assert {(line["op"], line["dept_code"], line["from_role"]) for line in denied if "op" in line} == {("grant", "LGL", role) for role in ("company_admin", "admin", "dept_manager", "team_lead", "division_head")}
                 assert [role for role in MADE["roles"] if may_touch(EACH[rules], MADE, actors[2], Person("t", role), "grant_dept")] == ["EMPLOYEE", "NEW_HIRE"]
     asyncio.run(run())
 
@@ -104,7 +104,7 @@ def test_someone_who_only_opens_departments_finds_the_people(monkeypatch):
 def test_what_is_refused_and_why(monkeypatch):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await people(owner, ("ceo", "ceo"), ("admin", "admin"))
+            await people(owner, ("company_admin", "company_admin"), ("admin", "admin"))
             await add(owner, "hr", "dept_manager")
             await add(owner, "mgr", "dept_manager", "FIN", extra=("OPS",))
             for dept in ("NO_SUCH", "OLD_DEPT", "COMMON", "PUBLIC", "ALL_EMP"):
@@ -114,8 +114,8 @@ def test_what_is_refused_and_why(monkeypatch):
             for body in ({}, {"dept_code": "", "valid_until": day(1)}, {"dept_code": "LGL"}, {"dept_code": "LGL", "valid_until": None}, {"dept_code": "LGL", "valid_until": "2027-02-30"}, {"dept_code": "LGL", "valid_until": day(1), "note": 1}):  # 끝날은 꼭(23차 120줄)
                 assert (await client.post(f"/admin/v1/accounts/{uid('mgr')}/dept-grants", headers={"x-actor": "admin"}, json=body)).status_code == 422, body
             assert [code(*await lend(client, "admin", "mgr", dept)) for dept in ("FIN", "OPS")] == ["ALREADY_OPEN"] * 2  # 주 부서 · 겸직 부서
-            assert code(*await lend(client, "admin", "admin")) == code(*await lend(client, "ceo", "ceo")) == "OWN_ACCOUNT"
-            assert code(*await lend(client, "ceo", "admin")) == "SYSTEM_ADMIN"
+            assert code(*await lend(client, "admin", "admin")) == code(*await lend(client, "company_admin", "company_admin")) == "OWN_ACCOUNT"
+            assert code(*await lend(client, "company_admin", "admin")) == "SYSTEM_ADMIN"
             assert (await lend(client, "admin", "nobody"))[0] == 404
             # 기간: 겹치면 막고, 이어지면 둘 다 됨
             assert [code(*await lend(client, "admin", "mgr", last=last, valid_from=first)) for first, last in ((day(5), day(9)), (day(9), day(12)), (day(1), day(5)), (day(1), day(20)), (day(1), day(4)), (day(10), day(12)))] == [
@@ -166,13 +166,13 @@ def test_an_administrator_has_no_other_department(monkeypatch):
     """한시 열람이 남은 사람은 시스템 관리자가 되지 못함(25차 36줄). 아직 시작하지 않은 것도. 끝난 것은 상관없음."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await people(owner, ("ceo", "ceo"), ("staff", "employee"))
-            grant_id = (await lend(client, "ceo", "staff", last=day(9), valid_from=day(5)))[1]["dept_grants"][0]["grant_id"]
-            assert code(*await change(client, "ceo", "staff", "ADMIN")) == "HAS_DEPT_GRANTS"
-            assert code(*await change(client, "ceo", "staff", "DEPT_MANAGER")) == "ok"
-            await take_back(client, "ceo", "staff", grant_id)
+            await people(owner, ("company_admin", "company_admin"), ("staff", "employee"))
+            grant_id = (await lend(client, "company_admin", "staff", last=day(9), valid_from=day(5)))[1]["dept_grants"][0]["grant_id"]
+            assert code(*await change(client, "company_admin", "staff", "ADMIN")) == "HAS_DEPT_GRANTS"
+            assert code(*await change(client, "company_admin", "staff", "DEPT_MANAGER")) == "ok"
+            await take_back(client, "company_admin", "staff", grant_id)
             await owner.execute("INSERT INTO user_dept_grant (user_id, dept_code, valid_from, valid_until) VALUES ($1, 'LGL', $2::date - 9, $2::date - 1)", uid("staff"), today_kst() - timedelta(days=1))
-            assert code(*await change(client, "ceo", "staff", "ADMIN")) == "ok"
+            assert code(*await change(client, "company_admin", "staff", "ADMIN")) == "ok"
     asyncio.run(run())
 
 
@@ -180,17 +180,17 @@ def test_requests_at_the_same_time_stand_in_line(monkeypatch):
     """같은 부서를 둘이 열면 하나만, 시스템 관리자로 올리기와 열기가 겹치면 하나만, 거두기와 열기는 어느 차례든 줄이 겹치지 않음."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await people(owner, ("ceo", "ceo"), ("ceo2", "ceo"))
+            await people(owner, ("company_admin", "company_admin"), ("company_admin2", "company_admin"))
             for n in range(5):
                 name = f"s{n}"
                 await add(owner, name, "employee")
-                both = await asyncio.gather(lend(client, "ceo", name), lend(client, "ceo2", name))
+                both = await asyncio.gather(lend(client, "company_admin", name), lend(client, "company_admin2", name))
                 assert sorted(code(*one) for one in both) == ["ALREADY_OPEN", "ok"]
                 [grant] = next(body for status, body in both if status == 200)["dept_grants"]
-                taken, again = await asyncio.gather(take_back(client, "ceo", name, grant["grant_id"]), lend(client, "ceo2", name))
+                taken, again = await asyncio.gather(take_back(client, "company_admin", name, grant["grant_id"]), lend(client, "company_admin2", name))
                 assert taken[0] == 200 and code(*again) in ("ok", "ALREADY_OPEN")
                 assert await owner.fetchval("SELECT count(*) FROM user_dept_grant WHERE user_id = $1 AND revoked_at IS NULL", uid(name)) == (code(*again) == "ok")
                 await add(owner, f"up{n}", "employee")
-                raised, lent = await asyncio.gather(change(client, "ceo", f"up{n}", "ADMIN"), lend(client, "ceo2", f"up{n}"))
+                raised, lent = await asyncio.gather(change(client, "company_admin", f"up{n}", "ADMIN"), lend(client, "company_admin2", f"up{n}"))
                 assert (code(*raised), code(*lent)) in (("ok", "SYSTEM_ADMIN"), ("HAS_DEPT_GRANTS", "ok"))
     asyncio.run(run())

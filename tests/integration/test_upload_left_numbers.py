@@ -126,13 +126,13 @@ def test_even_the_company_administrator_reads_a_version_with_a_blocked_number_fi
     async def go(s):
         cases = [(form, data, status) for text, status in ((PHONE, "active"), (RRN, "pending_review")) for form, data in every_format(RULE, text).items()]
         for form, data, status in cases:
-            got = await s.accepted(f"a.{form}", data, "ceo", **WHERE)
+            got = await s.accepted(f"a.{form}", data, "company_admin", **WHERE)
             await s.run()
             v = await s.version(got["doc_id"])
             assert (v["source_format"], v["version_status"]) == (form, status)
             left = "PHONE_NUMBER" if status == "active" else "RESIDENT_REGISTRATION_NUMBER"
-            assert (await s.status(got["job_id"], "ceo"))["warnings"] == v["convert_warnings"] == [f"WARN:CONVERT_PII_{left}:1"]
-        assert (await s.call("POST", f"/{got['doc_id']}/versions/{v['version_id']}/approve", "ceo", json={})).status_code == 202
+            assert (await s.status(got["job_id"], "company_admin"))["warnings"] == v["convert_warnings"] == [f"WARN:CONVERT_PII_{left}:1"]
+        assert (await s.call("POST", f"/{got['doc_id']}/versions/{v['version_id']}/approve", "company_admin", json={})).status_code == 202
         await s.run()
         assert (await s.version(got["doc_id"]))["version_status"] == "active"
     on_site(go)
@@ -159,7 +159,7 @@ def test_even_the_company_administrator_waits_when_it_looks_like_pay(on_site):  
     pay = "홍길동 과장의 연봉은 5,200만 원이다."
     async def go(s):
         for name, data in (("a.md", f"## 제1조\n{pay}\n".encode()), ("a.docx", docx(f"제1조(급여) {pay}"))):
-            got = await s.accepted(name, data, "ceo", **WHERE)
+            got = await s.accepted(name, data, "company_admin", **WHERE)
             await s.run()
             v = await s.version(got["doc_id"])
             assert v["version_status"] == "pending_review" and "WARN:SALARY_HIDDEN:1" in v["convert_warnings"] and "5,200" not in v["raw_markdown"]

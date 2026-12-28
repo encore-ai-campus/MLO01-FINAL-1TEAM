@@ -124,7 +124,7 @@ def test_a_grade_a_document_is_neither_compared_nor_shown():
         await two(w)
         path = f"{CANDIDATES}/{await only(w)}"
         await w.access("FIN-9", "A", "FIN")
-        for actor in ("admin", "ceo", "hr", "fin"):
+        for actor in ("admin", "company_admin", "hr", "fin"):
             assert await listed(w, actor) == [] and await w.refused(actor, "GET", path) == (404, "NOT_FOUND") == await w.refused(actor, "POST", path + "/reject")
         await w.publish("HR-27", body=meal("9천 원"))  # 상대가 A급
         await w.publish("FIN-9", body=meal("8천 원"))  # 올린 쪽이 A급
@@ -255,7 +255,7 @@ def test_two_people_saying_yes_at_once_make_one_pair():
     async def steps(w):
         await two(w)
         path = f"{CANDIDATES}/{await only(w)}/approve"
-        assert sorted([status for status, _ in await asyncio.gather(*(w.call(actor, "POST", path) for actor in ("admin", "ceo")))]) == [200, 409]
+        assert sorted([status for status, _ in await asyncio.gather(*(w.call(actor, "POST", path) for actor in ("admin", "company_admin")))]) == [200, 409]
         assert len(await w.rows("FIN-9", "HR-27")) == 2 and len(await w.audits("relation_update")) == 1
     go(steps)
 

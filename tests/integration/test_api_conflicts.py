@@ -107,7 +107,7 @@ def test_what_cannot_be_registered(body, field):
     async def steps(w):
         await w.owner.execute("UPDATE document SET security_level = 'A', allowed_depts = '{HR}' WHERE doc_id = 'HR-A'")
         await w.owner.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = 'DOWN'")
-        for actor in ("admin", "ceo"):
+        for actor in ("admin", "company_admin"):
             assert await w.refused(actor, "POST", CONFLICTS, {"doc_ids": ["CO-1", "SLS-1"]} | body) == (422, field)
         assert await w.owner.fetchval("SELECT count(*) FROM knowledge_assertion") == 0
     go(steps, ("CO-1", COMPANY), ("SLS-1", SALES), ("SLS-2", SALES), ("HR-A", dict(dept="HR", allowed=["HR"])), ("DOWN", {}))
@@ -169,7 +169,7 @@ def test_a_department_opened_for_a_while_is_for_reading_only():
     """한시로 열린 부서(23차 121줄): 원문 화면의 충돌 카드에는 들고, 쌍 · 후보 · 관계를 관리하는 화면에는 안 들음."""
     async def steps(w):
         await w.access("SLS-1", "B", "SLS")
-        cid = await w.register("CO-1", "SLS-1", actor="ceo")
+        cid = await w.register("CO-1", "SLS-1", actor="company_admin")
         await w.owner.execute("UPDATE system_setting SET setting_value = $1::jsonb WHERE setting_key = 'document_conflicts'", conflict_setting(on_upload="notify").model_dump_json())
         meal = "## 제3조 (식대)\n평일 점심 식대는 1일 {} 한도로 지원한다.\n"
         await w.publish("SLS-9", dept="SLS", allowed=("SLS",), body=meal.format("12,000원"))
@@ -207,7 +207,7 @@ def test_calling_a_document_one_cannot_see_is_audited_and_looks_like_a_missing_o
         assert missing[0] == 422 and await w.denied() == []
         assert await register("hr", "CO-1", "SLS-B") == await register("hr", "SLS-A", "SLS-B") == missing
         assert await w.denied() == [("hr", "SLS-A", "grade_a_denied"), ("hr", "SLS-B", "dept_forbidden"), ("hr", "SLS-B", "dept_forbidden")]
-        assert await register("ceo", "CO-1", "SLS-A") == missing and await w.denied() == [("ceo", "SLS-A", "grade_a_denied")]  # 볼 수 있어도 지식에는 못 씀
+        assert await register("company_admin", "CO-1", "SLS-A") == missing and await w.denied() == [("company_admin", "SLS-A", "grade_a_denied")]  # 볼 수 있어도 지식에는 못 씀
         # 고치는 중인 문서를 기다리지 않음: 기다린 시간으로 있다는 것이 드러남
         async with w.owner.transaction():
             await w.owner.execute("SELECT FROM document WHERE doc_id = 'SLS-B' FOR UPDATE")
@@ -257,7 +257,7 @@ def test_grade_a_closes_the_pair_and_a_person_opens_it_again():
         cid = await w.register("CO-1", "SLS-1", clauses=["제2조", "제3조"])
         await w.access("SLS-1", "A", "SLS")
         assert [r[3] for r in await w.rows("CO-1", "SLS-1")] == [False, False]
-        for actor in ("admin", "ceo", "sls"):  # A급은 볼 수 있는 사람에게도 지식에 없음
+        for actor in ("admin", "company_admin", "sls"):  # A급은 볼 수 있는 사람에게도 지식에 없음
             assert await listed(w, actor) == [] and await cards(w, "CO-1", actor) == []
             assert await w.refused(actor, "POST", f"{CONFLICTS}/{cid}/confirm") == (404, "NOT_FOUND")
         await w.access("SLS-1", "C")
@@ -280,7 +280,7 @@ def test_both_documents_raised_to_grade_a_at_once():
     async def steps(w):
         await w.register("CO-1", "SLS-1")
         for _ in range(8):
-            both = [w.call("ceo", "PATCH", f"{DOCUMENTS}/{doc}/acl", {"security_level": "A", "allowed_depts": [dept]}) for doc, dept in (("CO-1", "HR"), ("SLS-1", "SLS"))]
+            both = [w.call("company_admin", "PATCH", f"{DOCUMENTS}/{doc}/acl", {"security_level": "A", "allowed_depts": [dept]}) for doc, dept in (("CO-1", "HR"), ("SLS-1", "SLS"))]
             assert [status for status, _ in await asyncio.gather(*both)] == [200, 200]
             assert [r[3] for r in await w.rows("CO-1", "SLS-1")] == [False, False]
             for doc in ("CO-1", "SLS-1"):
@@ -303,9 +303,9 @@ def test_a_change_that_turns_the_priority_over_asks_the_keeper_again():
         w.set(document_conflicts=conflict_setting(priority="ask_owner"))  # 회사가 늘 물어보라고 정했으면 뒤집힐 것이 없음
         await w.access("SLS-1", "C")
         assert [t[1] for t in await w.tasks("conflict_pair")] == ["approved"]
-        await w.call("ceo", "PATCH", f"{DOCUMENTS}/SLS-1/acl", {"dept_owner": "COMMON"})
+        await w.call("company_admin", "PATCH", f"{DOCUMENTS}/SLS-1/acl", {"dept_owner": "COMMON"})
         w.set(document_conflicts=OFF)
-        await w.call("ceo", "PATCH", f"{DOCUMENTS}/SLS-1/acl", {"dept_owner": "SLS"})  # 소관이 바뀌어 재무 세칙 우선이 풀림
+        await w.call("company_admin", "PATCH", f"{DOCUMENTS}/SLS-1/acl", {"dept_owner": "SLS"})  # 소관이 바뀌어 재무 세칙 우선이 풀림
         assert [t[1:] for t in await w.tasks("conflict_pair")] == [("approved", "priority_changed"), ("pending", "priority_changed")]
     go(steps)
 
@@ -321,7 +321,7 @@ def test_both_documents_find_the_same_record_in_the_audit():
 
 def test_two_people_register_the_same_pair_at_once():
     async def steps(w):
-        got = await asyncio.gather(*(w.call(actor, "POST", CONFLICTS, {"doc_ids": docs}) for actor, docs in (("admin", ["CO-1", "SLS-1"]), ("ceo", ["SLS-1", "CO-1"]))))
+        got = await asyncio.gather(*(w.call(actor, "POST", CONFLICTS, {"doc_ids": docs}) for actor, docs in (("admin", ["CO-1", "SLS-1"]), ("company_admin", ["SLS-1", "CO-1"]))))
         assert sorted(status for status, _ in got) == [201, 409], got
         assert len(await w.rows("CO-1", "SLS-1")) == 2 and len(await w.audits("relation_update")) == 1
         assert await w.refused("admin", "POST", CONFLICTS, {"doc_ids": ["CO-1", "SLS-1"]}) == (409, "CONFLICT_EXISTS")

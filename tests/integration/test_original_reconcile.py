@@ -45,7 +45,7 @@ class Company:
         return self.s.owner
 
     # --- 문서 ----------------------------------------------------------------------------------------------
-    async def publish(self, text: str, doc_id: str | None = None, *, run=True, actor="ceo", **form) -> tuple[str, str]:
+    async def publish(self, text: str, doc_id: str | None = None, *, run=True, actor="company_admin", **form) -> tuple[str, str]:
         """(문서, 작업)."""
         chosen = {"mode": "new_version", "doc_id": doc_id, "effective_from": FORM["effective_from"]} if doc_id else FORM
         res = await self.s.upload("글.md", f"## 제1조 (목적)\n{text}\n".encode(), actor, **(chosen | form))

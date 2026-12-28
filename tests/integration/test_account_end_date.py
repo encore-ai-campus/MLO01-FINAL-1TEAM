@@ -55,7 +55,7 @@ async def every_way(client, intake, name: str) -> set[tuple[int, str | None]]:
 def test_the_last_day_is_open_and_the_next_day_is_closed_on_every_way(monkeypatch, caplog):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, intake):
-            await add(owner, "boss", "ceo")
+            await add(owner, "boss", "company_admin")
             for days in (None, 0, 1):
                 await ends(owner, "boss", days)
                 assert not {(403, "ACCOUNT_EXPIRED"), (403, "ACCOUNT_INACTIVE")} & await every_way(client, intake, "boss"), days
@@ -66,7 +66,7 @@ def test_the_last_day_is_open_and_the_next_day_is_closed_on_every_way(monkeypatc
             # 되풀이해 불러도 두 앱을 합쳐 하루에 한 줄, 종료일이 바뀌면 새 줄
             [line] = await audits(owner, "acl_denied")
             last = str(await owner.fetchval("SELECT access_end_date FROM user_account WHERE user_id = $1", uid("boss")))
-            assert line == {"actor": uid("boss"), "target": None, "via": "account", "reason": "account_expired", "access_end_date": last, "actor_role": "ceo", "trace_id": line["trace_id"]}
+            assert line == {"actor": uid("boss"), "target": None, "via": "account", "reason": "account_expired", "access_end_date": last, "actor_role": "company_admin", "trace_id": line["trace_id"]}
             await ends(owner, "boss", -2)
             await asyncio.gather(*(every_way(client, intake, "boss") for _ in range(3)))
             assert len(await audits(owner, "acl_denied")) == 2
@@ -138,7 +138,7 @@ def test_nothing_opens_when_the_account_cannot_be_read(monkeypatch, caplog):
     """연결이 모두 나가 있거나 표를 읽지 못하면 시간 안에 503."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, intake):
-            await add(owner, "boss", "ceo")
+            await add(owner, "boss", "company_admin")
             for app in (client._transport.app, intake._transport.app):
                 app.state.account_timeout_s = 0.3
                 pool = app.state.pool
@@ -158,7 +158,7 @@ def test_nothing_opens_when_the_account_cannot_be_read(monkeypatch, caplog):
 def test_a_line_that_cannot_be_written_does_not_open_the_door(monkeypatch, caplog):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, intake):
-            await add(owner, "boss", "ceo")
+            await add(owner, "boss", "company_admin")
             await ends(owner, "boss", -1)
             await owner.execute("CREATE FUNCTION public.no_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no' USING ERRCODE = '42501'; END $$")
             await owner.execute("CREATE TRIGGER no_audit BEFORE INSERT ON auth_audit_log FOR EACH ROW EXECUTE FUNCTION public.no_audit()")
@@ -172,7 +172,7 @@ def test_a_slow_audit_does_not_hide_the_reason(monkeypatch, caplog):
     """감사 표가 잠겨도(분기를 떼는 동안) 403 이고, 쓰지 못한 것은 알림."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await add(owner, "boss", "ceo")
+            await add(owner, "boss", "company_admin")
             await ends(owner, "boss", -1)
             client._transport.app.state.account_timeout_s = 0.5
             async with owner.transaction():
@@ -187,7 +187,7 @@ def test_an_expired_person_does_not_save_or_ask_for_a_purge_while_waiting(monkey
     """문을 지난 뒤 기다리는 사이에 끝난 사람: 저장할 때 다시 읽음. 명령을 부르는 사람도 같음."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await add(owner, "boss", "ceo")
+            await add(owner, "boss", "company_admin")
             pool = client._transport.app.state.pool
             async with owner.transaction():
                 await owner.execute("SELECT pg_advisory_xact_lock(1, hashtext('account-roles'))")
@@ -199,7 +199,7 @@ def test_an_expired_person_does_not_save_or_ask_for_a_purge_while_waiting(monkey
             status, _body = await waiting
             assert status == 403
             async with pool.acquire() as conn:
-                ctx = AuthContext(principal_type="user", user_id=uid("boss"), status="ACTIVE", role="CEO", active_pack="base", snapshot_at="2027-01-01T00:00:00+09:00")
+                ctx = AuthContext(principal_type="user", user_id=uid("boss"), status="ACTIVE", role="COMPANY_ADMIN", active_pack="base", snapshot_at="2027-01-01T00:00:00+09:00")
                 assert await current_actor(conn, ctx) is None
             with pytest.raises(CannotMark, match="이용 종료일이 지나지"):
                 await can_mark(owner, uid("boss"))

@@ -18,7 +18,7 @@ MANAGER = rule(["DEPT_MANAGER"], "own_dept", [*UPLOADS, *REVIEWS])
 WORKERS = rule(["EMPLOYEE", "NEW_HIRE"], "own_dept", UPLOADS, **NOT_POLICY)
 
 
-NO_DIRECT = {"who": {"roles": ["CEO"]}, "actions": DIRECT, "when": "uploaded_by_me"}  # 전사 관리자의 검수를 켬
+NO_DIRECT = {"who": {"roles": ["COMPANY_ADMIN"]}, "actions": DIRECT, "when": "uploaded_by_me"}  # 전사 관리자의 검수를 켬
 
 
 def company(*rules: dict, no_self=STAFF, deny=()) -> dict:
@@ -60,7 +60,7 @@ def new_setting(rnd) -> UploadReviewPermissions:
                 "scope": rnd.choice(["all", "own_dept", ["FIN"], ["HR", "LGL"]]), "doc_types": some(rnd, KINDS, 1), "security_levels": some(rnd, "ABCD", 1)}
     return UploadReviewPermissions.model_validate({
         "rules": [one() for _ in range(rnd.randint(0, 4))], "block_overwrite_pending_review": rnd.random() < 0.5,
-        "deny": [{"who": {"roles": some(rnd, [*EVERY, "CEO"], 1)}, "actions": some(rnd, (*DIRECT, *REVIEWS), 1), "when": "uploaded_by_me"} for _ in range(rnd.randint(0, 2))]})
+        "deny": [{"who": {"roles": some(rnd, [*EVERY, "COMPANY_ADMIN"], 1)}, "actions": some(rnd, (*DIRECT, *REVIEWS), 1), "when": "uploaded_by_me"} for _ in range(rnd.randint(0, 2))]})
 
 
 def read_by_hand(rows: list[dict], action: str, owner: str, kind: str, level: str) -> bool:

@@ -14,7 +14,7 @@ from rag_shared.audit import EVER, last_account_events
 from rag_shared.current_version import today_kst
 from rag_shared import offboarding
 from rag_shared.policy import ADMIN
-from rag_shared.policy.who import CEO
+from rag_shared.policy.who import COMPANY_ADMIN
 from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, DEACTIVATE, GRANT_DEPT, REACTIVATE, SET_END_DATE, SET_EXTRA_DEPTS, AccountAction, AccountPermissions, Reach, reach
 from rag_shared.policy_settings.offboarding_purge import CAUSES, OffboardingPurge
@@ -52,7 +52,7 @@ def not_allowed(message: str = "이 계정에 이 일을 할 권한이 없습니
 
 async def count_chiefs(conn) -> int:
     """지금 쓸 수 있는 전사 관리자의 수."""
-    return await conn.fetchval(CHIEFS_SQL, CEO.lower())
+    return await conn.fetchval(CHIEFS_SQL, COMPANY_ADMIN.lower())
 
 
 @dataclass(frozen=True)

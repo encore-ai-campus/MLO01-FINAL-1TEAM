@@ -114,7 +114,7 @@ IMMUTABLE
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-    first_roles CONSTANT TEXT[] := ARRAY['CEO', 'ADMIN', 'DEPT_MANAGER', 'EMPLOYEE', 'NEW_HIRE'];
+    first_roles CONSTANT TEXT[] := ARRAY['COMPANY_ADMIN', 'ADMIN', 'DEPT_MANAGER', 'EMPLOYEE', 'NEW_HIRE'];
     v_role RECORD;
     v_depts JSONB;
 BEGIN
@@ -126,7 +126,7 @@ BEGIN
         IF v_role.name !~ '^[A-Z][A-Z0-9_]{1,31}$' OR v_role.name = 'SYSTEM'
            OR NOT coalesce(public.fn_setting_is_object(v_role.value, ARRAY['name', 'grade_a', 'can'], ARRAY['name'])
                            AND public.fn_setting_is_trimmed(v_role.value -> 'name', 50), false)
-           OR (v_role.name = 'CEO' AND v_role.value ?| ARRAY['grade_a', 'can']) THEN
+           OR (v_role.name = 'COMPANY_ADMIN' AND v_role.value ?| ARRAY['grade_a', 'can']) THEN
             RETURN false;
         END IF;
         IF v_role.value ? 'can' AND NOT (

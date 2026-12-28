@@ -24,7 +24,7 @@ ALWAYS_HIDDEN = {"모름", "인사 A급과 모름"}  # 누구도 확인할 수 �
 
 def lacks_right(who: str, hide: tuple) -> set[str]:
     """이 사람이 볼 권한이 없어 답변이 가려지는 신고. 규칙의 문장만 보고 적음."""
-    if who == "ceo":
+    if who == "company_admin":
         return set()
     lacked = {"내린 법무 A급", "빠진 내린 법무 A급"}
     if who == "mgr_fin":
@@ -90,7 +90,7 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
 
             for version, hide in enumerate(((), ("B",), ("C",))):
                 await save(client, KEY, rules(hide), version)
-                for who in ("mgr_fin", "admin", "ceo"):
+                for who in ("mgr_fin", "admin", "company_admin"):
                     lacked = lacks_right(who, hide)
                     r = await client.get(FEEDBACK, headers={"x-actor": who}, params={"restricted": "true", "limit": 50})
                     picked = {item["question"] for item in r.json()["feedback"]}
@@ -100,7 +100,7 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                         where = (hide, who, name)
                         status, body = await ask("GET", name, who)
                         assert (status, body["can_finish"]) == (200, name not in lacked), where
-                        hidden = lacked | ALWAYS_HIDDEN | (set() if who == "ceo" else {"머리말을 못 읽는 지난 판"})
+                        hidden = lacked | ALWAYS_HIDDEN | (set() if who == "company_admin" else {"머리말을 못 읽는 지난 판"})
                         assert body["answer"] == (None if name in hidden else "답변 글"), where
                         if "참고 사례" in name:  # 사내 근거로 확인된 것처럼 보이지 않음. 함께 인용한 사규는 그대로
                             assert [(cite["visible"], bool(cite.get("text"))) for cite in body["evidence"]] == [(True, True), (False, False)], where
@@ -113,9 +113,9 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                             else:
                                 assert (status, body["review_status"], body["can_finish"]) == (200, final, True), where
                             await owner.execute("UPDATE answer_feedback SET review_status = 'open', resolved_by = NULL, resolved_at = NULL, resolution_note = NULL")
-            for who in ("mgr_fin", "admin", "ceo"):
+            for who in ("mgr_fin", "admin", "company_admin"):
                 r = await client.get("/api/v1/documents/V-FIN-B", headers={"x-actor": who}, params={"doc_version": "v1.0"})
-                assert r.status_code == (200 if who == "ceo" else 404), who
+                assert r.status_code == (200 if who == "company_admin" else 404), who
             await later.drain()
             rows = await owner.fetch("SELECT detail_json ->> 'actor_role' AS role, detail_json ->> 'doc_id' AS doc FROM auth_audit_log WHERE action = 'acl_denied'")
             told = "SELECT count(*) FROM auth_audit_log WHERE detail_json ->> 'doc_id' IN ('V-ALL-R', 'V-HR-R')"
@@ -125,7 +125,7 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
 
 
 # 신고 → 대표이사가 열면 `doc_view` 가 남는 (문서, 판, 그 판의 등급). 모든 신고가 함께 인용한 사규(`OPEN`)는 뺌
-READ_BY_CEO = {
+READ_BY_COMPANY_ADMIN = {
     "인사 A급": [("V-HR-A", "v2.0", "A")], "빠진 인사 A급": [("V-HR-A", "v2.0", "A")],
     "내린 법무 A급": [("V-LGL-A", "v2.0", "A")], "빠진 내린 법무 A급": [("V-LGL-A", "v2.0", "A")],
     "A급이던 내린 인사 B급의 지난 판": [("V-HR-W", "v1.0", "A")], "A급이던 인사 B급의 지난 판": [("V-HR-B", "v1.0", "A")],
@@ -151,10 +151,10 @@ def test_reading_an_answer_written_from_a_grade_a_document_is_recorded(monkeypat
                 assert {(row["via"], row["feedback"]) for row in rows} <= {("feedback", made[name])}
                 return r.json()["answer"], [(row["doc"], row["tag"], row["level"]) for row in rows if row["doc"] != OPEN]
 
-            for name, expected in READ_BY_CEO.items():
-                answer, rows = await recorded("GET", name, "ceo")
+            for name, expected in READ_BY_COMPANY_ADMIN.items():
+                answer, rows = await recorded("GET", name, "company_admin")
                 assert rows == expected and (answer is None) is (name in ALWAYS_HIDDEN), name
-            assert (await recorded("PATCH", "내린 법무 A급", "ceo", review_status="in_review"))[1] == READ_BY_CEO["내린 법무 A급"]
+            assert (await recorded("PATCH", "내린 법무 A급", "company_admin", review_status="in_review"))[1] == READ_BY_COMPANY_ADMIN["내린 법무 A급"]
             for name in ("내린 법무 A급", "빠진 인사 A급"):  # 답변을 못 받은 사람은 읽은 것이 아님
                 assert await recorded("GET", name, "mgr_fin") == (None, []), name
     asyncio.run(run())

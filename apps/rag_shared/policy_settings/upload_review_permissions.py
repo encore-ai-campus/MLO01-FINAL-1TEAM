@@ -33,7 +33,7 @@ class UploadReviewRule(Rule):
 
 
 class DeniedWho(Who):
-    roles: Annotated[tuple[RoleKey, ...], AfterValidator(listed)]  # 전사 관리자(`CEO`)도 적음
+    roles: Annotated[tuple[RoleKey, ...], AfterValidator(listed)]  # 전사 관리자(`COMPANY_ADMIN`)도 적음
 
 
 class Deny(PolicyModel):
