@@ -227,6 +227,7 @@ BASES: dict[str, list] = {
     "input_pii_policy": [
         DEFAULTS["input_pii_policy"].model_dump(mode="json"), {},
         {"block_types": [*DEFAULTS["input_pii_policy"].block_types, "phone_number"], "mask_types": ["salary"]},
+        DEFAULTS["input_pii_policy"].model_dump(mode="json") | {"person_titles": ["매니저", "수석 매니저"]},
     ],
     "ontology_policy": [
         DEFAULTS["ontology_policy"].model_dump(mode="json"), {},
@@ -331,6 +332,7 @@ RELATED: dict[str, list] = {
         {"mask_types": ["phone_number"]},                                                 # 일곱 종류를 다 나누지 않음
         {"block_types": list(_PII.block_types) + ["salary"], "mask_types": ["phone_number"]},
         {"block_types": list(LABELS), "mask_types": []},
+        *({"person_titles": v} for v in WORD_LISTS),
     ],
     "request_limits": [
         *_limit_edges(),

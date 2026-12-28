@@ -81,7 +81,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     cfg = engine.cfg
     original = " ".join(req.question.split())  # 가리기 전의 글: 추천 질문인지 견주는 데만
-    req = req.model_copy(update={"question": without_pii(req.question, trace_id)})
+    req = req.model_copy(update={"question": without_pii(req.question, settings.pii_policy, trace_id)})
     orig_analysis = analyze(req.question, rules, settings.qa_departments.name_parts)
     analysis = orig_analysis
     search_query = req.question

@@ -258,7 +258,8 @@ async def _extract(conn, tally: Tally, counts: Counter, dropped: Counter) -> Non
         raise _Stop("no_llm")
     try:
         today = today_kst()
-        rules = store.Rules(await job_setting(conn, "request_limits"), await job_setting(conn, "document_view_permissions"))
+        rules = store.Rules(await job_setting(conn, "request_limits"), await job_setting(conn, "document_view_permissions"),
+                            (await job_setting(conn, "input_pii_policy")).person_titles)
         await _Run(conn, llm, policy, rules, today, await Seen.load(conn, today), tally, counts, dropped).go()
     finally:
         await llm.close()

@@ -356,6 +356,7 @@ class Worker:
         if doc_id is not None and doc_id != job.lineage:  # 계보 키는 문서 ID(단건 업로드). 머리말이 다른 ID 면 받지 않음
             raise JobError("DATA:DOC_ID_CHANGED")
         departments = {r["dept_code"]: r["is_active"] for r in await conn.fetch("SELECT dept_code, is_active FROM department")}
+        pii = await job_policy(conn, "input_pii_policy", self.last_policy, job.trace_id)  # 문서 하나는 한 값으로 끝까지
         vectors: dict[str, list[float]] = {}
         plan_retries = PLAN_RETRIES if self.plan_retries is None else self.plan_retries
         for _ in range(plan_retries):
@@ -364,7 +365,7 @@ class Worker:
                 head, body = await stored_texts(conn, job.lineage, state.current_version_id)
                 prev = replace(prev, embeddings=await reusable_embeddings(conn, state.current_version_id), current_body=body,
                                is_relinked=replaces is not None and replaces != head.get(REPLACES_KEY))
-            p = process_document(source, prev, departments=departments, tok=self.tok, max_tokens=self.embed_max_tokens)
+            p = process_document(source, prev, departments=departments, tok=self.tok, titles=pii.person_titles, max_tokens=self.embed_max_tokens)
             p = replace(p, meta={**p.meta, REPLACES_KEY: replaces})
             kind = p.branch.kind
             if kind == "failed":
@@ -373,8 +374,8 @@ class Worker:
                 return "skipped", "SKIP:UNCHANGED", None
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            job.convert_warnings = version_warnings(converted, p.meta["title"], p.body, p.pii_counts.get("salary", 0)) + job.import_notices
-            job.requires_review |= await must_be_read(self, conn, job)
+            job.convert_warnings = version_warnings(converted, p.meta["title"], p.body, p.pii_counts.get("salary", 0), pii.person_titles) + job.import_notices
+            job.requires_review |= must_be_read(job.convert_warnings, pii)
             if kind in ("new_doc", "version_up") and job.requires_review:
                 p = _for_review(p)
             await self._embed(conn, p.compute, vectors)

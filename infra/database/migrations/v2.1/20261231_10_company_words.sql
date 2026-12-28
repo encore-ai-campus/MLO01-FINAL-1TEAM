@@ -1,9 +1,13 @@
--- Words a company adds to the rules that read a question.
--- Setting question_words (rag_shared/policy_settings/question_words.py): four lists of plain words that are added to the packaged rules,
--- never taken away from them. Each word has 2 to 40 characters without spaces around it, a list has at most 50 different words, every
--- list is required and an unknown item is refused. Same judgement as the model; test_system_setting_checks.py compares both.
+-- Words a company adds to the rules of the application. They are only added, never taken away from the packaged ones.
+-- 1. Setting question_words (rag_shared/policy_settings/question_words.py): four lists of plain words for the rules that read a question.
+--    Every list is required and an unknown item is refused.
+-- 2. Item person_titles of the setting input_pii_policy (rag_shared/policy_settings/input_pii_policy.py): titles that follow a person's
+--    name, used to find the pay of one person. The item may be missing, so every value that was accepted still is.
+-- Each word has 2 to 40 characters without spaces around it and a list has at most 50 different words. Same judgement as the models;
+-- test_system_setting_checks.py compares both.
 -- No table, column, row, owner or grant on a table changes. The two new functions may be run by rag_app only.
--- Release order: this increment, then the applications. An older application does not read question_words.
+-- Release order: stop the applications, this increment, every application, intake and worker, then save the settings. An older application
+-- does not read question_words, but does not start on a stored input_pii_policy that names person_titles.
 -- If a stored row already fails a check the migration stops and names the key (never the value).
 -- Undo: infra/database/proposals/v2.4/company-words.rollback.sql. Safe to run twice.
 DO $company_words_contract$
@@ -46,6 +50,33 @@ BEGIN
         public.fn_setting_is_object(p_value, keys, keys)
         AND (SELECT bool_and(public.fn_setting_is_words(p_value -> name)) FROM unnest(keys) AS k(name)),
         false);
+END;
+$$;
+
+-- The check of 20261223_02 with person_titles added.
+CREATE OR REPLACE FUNCTION public.fn_check_setting_input_pii_policy(p_value JSONB)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    labels CONSTANT TEXT[] := ARRAY['resident_registration_number', 'driver_license_number', 'card_number', 'account_number',
+                                    'passport_number', 'phone_number', 'salary'];
+    v_block JSONB := coalesce(p_value -> 'block_types', '["resident_registration_number", "driver_license_number",
+                                                          "card_number", "account_number", "passport_number"]');
+    v_mask JSONB := coalesce(p_value -> 'mask_types', '["phone_number", "salary"]');
+BEGIN
+    IF NOT (public.fn_setting_is_object(p_value, ARRAY['block_types', 'mask_types', 'person_titles'])
+            AND public.fn_setting_is_list(v_block, labels)
+            AND public.fn_setting_is_list(v_mask, labels)
+            AND public.fn_setting_is_words(coalesce(p_value -> 'person_titles', '[]'))) THEN
+        RETURN false;
+    END IF;
+    RETURN v_block @> '["resident_registration_number", "driver_license_number", "card_number", "account_number",
+                        "passport_number"]'
+       AND NOT v_block ?| ARRAY(SELECT jsonb_array_elements_text(v_mask))
+       AND jsonb_array_length(v_block) + jsonb_array_length(v_mask) = cardinality(labels);
 END;
 $$;
 

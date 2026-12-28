@@ -10,12 +10,16 @@ as_migrator() {
     cat "$1"
     printf '\nRESET ROLE;\nRESET search_path;\n'
 }
-catalog="SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ($names) ORDER BY proname;
-SELECT conname, pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conname = 'chk_system_setting_question_words';"
+catalog="SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ($names, 'fn_check_setting_input_pii_policy') ORDER BY proname;
+SELECT conname, pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conname IN ('chk_system_setting_question_words', 'chk_system_setting_input_pii_policy') ORDER BY conname;"
+pii_digest="SELECT encode(sha256(convert_to(prosrc, 'UTF8')), 'hex') FROM pg_proc WHERE oid = 'public.fn_check_setting_input_pii_policy(jsonb)'::regprocedure;"
+# SHA-256 of the body in 20261223_02, which the undo file must bring back.
+old_digest=168faf83e5bd790b7d4977a8e3548676f2cf64e538fd19ecb088b5ad0c3f8523
 rows="SELECT setting_key, version, setting_value FROM public.system_setting ORDER BY setting_key;"
 
 # 1. The new functions belong to the migration role and only rag_app may run them. The check is in force.
 test "$(psql_fixture -c "SELECT count(*) = 2 AND bool_and(proowner = 'rag_db_migrator'::regrole AND NOT prosecdef AND provolatile = 'i' AND proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND has_function_privilege('rag_app', oid, 'EXECUTE') AND NOT has_function_privilege('rag_pipeline', oid, 'EXECUTE') AND NOT has_function_privilege('rag_batch', oid, 'EXECUTE')) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ($names)")" = t
+test "$(psql_fixture -c "SELECT proowner = 'rag_db_migrator'::regrole AND NOT prosecdef AND provolatile = 'i' AND has_function_privilege('rag_app', oid, 'EXECUTE') AND NOT has_function_privilege('rag_pipeline', oid, 'EXECUTE') FROM pg_proc WHERE oid = 'public.fn_check_setting_input_pii_policy(jsonb)'::regprocedure")" = t
 test "$(psql_fixture -c "SELECT convalidated FROM pg_constraint WHERE conname = 'chk_system_setting_question_words'")" = t
 
 # 2. What rag_app may store.
@@ -45,6 +49,11 @@ SELECT pg_temp.expect('question_words', '{"leave": [], "money": [], "case": [], 
     ('{"leave": ["가"]}'::jsonb), ('{"money": [" 가나"]}'), ('{"case": ["가나", "가나"]}'), ('{"procedure": [1]}'), ('{"leave": "가나"}'), ('{"leave": null}'), ('{"typo": []}'),
     (jsonb_build_object('case', pg_temp.many(51))), (jsonb_build_object('money', jsonb_build_array(repeat('가', 41))))) AS bad(v);
 SELECT pg_temp.expect('question_words', '{"leave": [], "money": [], "case": []}', '23514'), pg_temp.expect('question_words', '[]', '23514');
+SELECT pg_temp.expect('input_pii_policy', v, '') FROM (VALUES
+    ('{}'::jsonb), ('{"person_titles": []}'), ('{"person_titles": ["매니저", "수석 매니저"]}'), (jsonb_build_object('person_titles', pg_temp.many(50))), ('{"mask_types": ["phone_number", "salary"]}')) AS ok(v);
+SELECT pg_temp.expect('input_pii_policy', v, '23514') FROM (VALUES
+    ('{"person_titles": ["장"]}'::jsonb), ('{"person_titles": ["매니저", "매니저"]}'), ('{"person_titles": [" 매니저"]}'), ('{"person_titles": [1]}'), ('{"person_titles": null}'), ('{"person_titles": "매니저"}'),
+    (jsonb_build_object('person_titles', pg_temp.many(51))), ('{"titles": ["매니저"]}'), ('{"person_titles": ["매니저"], "mask_types": []}')) AS bad(v);
 ROLLBACK;
 SQL
 
@@ -71,24 +80,38 @@ if grep -F 'stored-wrong' <<<"$output"; then
     exit 1
 fi
 
-# 5. Undone and applied again, both twice: no row is lost and the catalog is as before.
+# 5. The undo stops while titles are stored: nothing is changed or lost, and the message names the setting and not the titles.
+with_titles="INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('input_pii_policy', '{\"person_titles\": [\"stored-title\"]}')
+    ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;"
+if output=$({ printf 'BEGIN;\n%s\n' "$with_titles"; as_migrator "$undo_file"; printf 'ROLLBACK;\n'; } | psql_fixture 2>&1); then
+    echo 'contract 20261231_10: the undo ran over stored titles'
+    exit 1
+fi
+grep -F 'The stored input_pii_policy names person_titles' <<<"$output"
+if grep -F 'stored-title' <<<"$output"; then
+    echo 'contract 20261231_10: the undo printed the stored titles'
+    exit 1
+fi
+
+# 6. Undone and applied again, both twice: no row is lost and the catalog is as before.
 before=$(psql_fixture -c "$catalog")
 result=$({
     printf '%s\n' 'BEGIN;' "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('question_words', '{\"leave\": [\"안식월\"], \"money\": [], \"case\": [], \"procedure\": []}');" \
         "CREATE TEMP TABLE kept ON COMMIT DROP AS ${rows%;};"
     as_migrator "$undo_file"
     as_migrator "$undo_file"
-    printf '%s\n' "SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ($names);"
+    printf '%s\n' "SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ($names);" "$pii_digest"
     as_migrator "$mig_file"
     as_migrator "$mig_file"
     printf '%s\n' "SELECT count(*) FROM (TABLE kept EXCEPT ${rows%;}) AS lost;" "$catalog" 'ROLLBACK;'
 } | psql_fixture)
 test "$result" = "0
+$old_digest
 0
 $before"
 
-# 6. Migration history: every versioned file up to this one, read from the folder.
+# 7. Migration history: every versioned file up to this one, read from the folder.
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261231_10 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261231_10 company words per list, function grants, owner gate, stop on a stored wrong value, undo without a lost row, idempotent\n'
+printf 'PASS: 20261231_10 company words per list, titles in input_pii_policy, function grants, owner gate, stop on a stored wrong value, undo that stops on stored titles and loses no row, idempotent\n'

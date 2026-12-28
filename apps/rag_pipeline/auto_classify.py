@@ -38,6 +38,7 @@ class Company:
     terms: Sequence[Term]
     departments: Mapping[str, str]  # 부서 코드 → 이름
     active: frozenset[str]
+    titles: tuple[str, ...] = ()  # 회사가 더한 직함(설정 `input_pii_policy.person_titles`)
 
 
 @dataclass(frozen=True)
@@ -108,11 +109,11 @@ def _doc_type(paper: Paper, policy: AutoClassifyPolicy) -> str:
     return "official_policy" if is_rule or _ARTICLE_1.search(paper.body) else "ojt_guide"
 
 
-def _has_personal(paper: Paper) -> bool:
+def _has_personal(paper: Paper, titles: tuple[str, ...]) -> bool:
     """가릴 개인정보가 있거나, 가린 뒤에도 급여로 보이는 금액이나 흩어진 번호가 남는지.
     남은 것은 워커가 바로 게시하지 않으므로(`must_be_read`) 확인 표에도 그렇게 나와야 함."""
-    masked, found = mask_pii(cleanse(paper.body), DEFAULT_PII_TYPES)
-    return any((*found.values(), *mask_pii(paper.title, DEFAULT_PII_TYPES)[1].values(), pay_left(paper.title, masked),
+    masked, found = mask_pii(cleanse(paper.body), DEFAULT_PII_TYPES, titles)
+    return any((*found.values(), *mask_pii(paper.title, DEFAULT_PII_TYPES, titles)[1].values(), pay_left(paper.title, masked, titles),
                 left_codes(paper.title, masked)))
 
 
@@ -121,7 +122,7 @@ def _hold_reason(paper: Paper, scores: Mapping[str, int], best: Classified, rule
     company, policy = rules
     whole = _Text(paper.everything)
     is_marked = paper.is_unread or any(whole.has(word) for word in policy.hold_words)
-    if is_marked or _has_personal(paper):
+    if is_marked or _has_personal(paper, company.titles):
         return "manual_review"
     share = sum(score for code, score in scores.items() if code in policy.sensitive_depts) / max(sum(scores.values()), 1)
     if best.dept in policy.sensitive_depts or share >= policy.sensitive_share:

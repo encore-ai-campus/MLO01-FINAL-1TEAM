@@ -95,7 +95,7 @@ def header_pii(meta: dict[str, Any], policy: InputPiiPolicy) -> tuple[list[str],
         text = " ".join(value) if isinstance(value, list) else value
         if not text:
             continue
-        _, b, w = reason_pii(str(text), HEADER_BLOCKS.union(policy.block_types))
+        _, b, w = reason_pii(str(text), HEADER_BLOCKS.union(policy.block_types), policy.person_titles)
         block += [f"DATA:PII_IN_HEADER:{key}:{k}" for k in b]
         warn += [f"WARN:PII_IN_HEADER:{key}:{k}" for k in w]
     return block, warn

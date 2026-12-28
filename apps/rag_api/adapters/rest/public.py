@@ -101,7 +101,7 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
                          ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> ArchiveSearchResponse:
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "archive", tid)
-    body = body.model_copy(update={"query": without_pii(body.query, tid)})
+    body = body.model_copy(update={"query": without_pii(body.query, pii_policy(request), tid)})
     return await request.app.state.archive.search(body, request_reader(request, ctx), tid,
                                                    tuning=request_policy(request, "search_tuning"))
 

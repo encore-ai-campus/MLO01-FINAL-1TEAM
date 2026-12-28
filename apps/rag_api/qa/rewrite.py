@@ -72,7 +72,7 @@ def sanitize_history(
         if turn.role == "assistant" and not policy.include_assistant:
             continue
         normalized = unicodedata.normalize("NFC", turn.content)
-        masked_text, blocked_kinds, _ = protect_pii(normalized, pii_policy.block_types)
+        masked_text, blocked_kinds, _ = protect_pii(normalized, pii_policy.block_types, pii_policy.person_titles)
         if blocked_kinds:
             log.warning(
                 "대화 이력 턴에서 치명 PII가 탐지되어 제외됨: kinds=%s",

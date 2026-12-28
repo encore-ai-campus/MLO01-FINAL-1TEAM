@@ -109,12 +109,13 @@ async def load_rules(conn) -> Rules:
     pack = parse_active_packs_setting(await conn.fetchval("SELECT setting_value::text FROM system_setting WHERE setting_key = 'active_packs'"))
     terms = [Term(row["dept_owner"], tuple(row["words"])) for row in await conn.fetch(TERMS_SQL, pack)]
     active = {row["dept_code"]: row["is_active"] for row in departments}
-    company = Company(terms, {row["dept_code"]: row["default_name"] for row in departments}, frozenset(code for code, on in active.items() if on))
+    pii = await read_policy(conn, "input_pii_policy")
+    company = Company(terms, {row["dept_code"]: row["default_name"] for row in departments}, frozenset(code for code, on in active.items() if on), pii.person_titles)
     policy = await read_policy(conn, "auto_classify")
     if policy.hold_dept not in company.active:
         raise RuntimeError("보류한 문서를 둘 부서(설정 auto_classify.hold_dept)가 없거나 폐지됐습니다")
     return Rules(policy, await read_policy(conn, "upload_formats"), (await read_policy(conn, "request_limits")).upload_max_bytes,
-                 await read_policy(conn, "input_pii_policy"), pack, company, active)
+                 pii, pack, company, active)
 
 
 def receipt_number(share: str, path: str, nth: int) -> uuid.UUID:

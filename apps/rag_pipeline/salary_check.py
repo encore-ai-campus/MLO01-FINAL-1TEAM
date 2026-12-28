@@ -12,6 +12,7 @@ import asyncpg
 
 from rag_pipeline.config import Config
 from rag_shared.cleanse import mask_pii
+from rag_shared.policy_settings import read_policy
 from rag_shared.salary import salary_notices
 from rag_shared.version_header import body_of
 
@@ -25,18 +26,18 @@ WHERE v.version_id > $1 ORDER BY v.version_id LIMIT $2
 
 async def versions_with_pay(conn) -> AsyncIterator[tuple[str, str, str, str]]:
     """(문서 번호, 판, 현행인지, 급여가 남았는지 확인할 것인지)."""
-    after = UUID(int=0)
+    after, titles = UUID(int=0), (await read_policy(conn, "input_pii_policy")).person_titles
     while rows := await conn.fetch(NEXT_SQL, after, PAGE):
-        for row, found in ((row, found) for row in rows if (found := _found(row))):
+        for row, found in ((row, found) for row in rows if (found := _found(row, titles))):
             yield row["doc_id"], row["doc_version"], "현행" if row["is_current"] else "지난 판이나 대기 판", found
         after = rows[-1]["version_id"]
 
 
-def _found(row) -> str | None:
-    text, counts = mask_pii(body_of(row["raw_markdown"] or ""), ["salary"])
+def _found(row, titles: tuple[str, ...]) -> str | None:
+    text, counts = mask_pii(body_of(row["raw_markdown"] or ""), ["salary"], titles)
     if counts["salary"]:
         return "급여가 남음"
-    return "확인 필요" if salary_notices(row["title"], text, 0) else None
+    return "확인 필요" if salary_notices(row["title"], text, 0, titles) else None
 
 
 async def main() -> int:

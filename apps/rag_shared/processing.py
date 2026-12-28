@@ -76,31 +76,31 @@ def _is_same_content(prev: Previous, digest: str | None) -> bool:
     return digest is not None and digest == prev.latest_content_hash
 
 
-def _hides_more(prev: Previous, body: str, pii_types: Iterable[str]) -> bool:
+def _hides_more(prev: Previous, body: str, pii_types: Iterable[str], titles: tuple[str, ...]) -> bool:
     """내용은 같은데 가리는 규칙이 늘어, 지금 가리면 현행 글보다 더 가려지는지. 다시 올리면 새 판이 되어야 남은 값이 현행에서 사라짐.
     정제나 다른 까닭으로 달라진 글은 아님: 저장된 글을 한 번 더 가린 것과 같을 때만."""
     if prev.current_body is None:
         return False
-    now = mask_pii(cleanse(body), pii_types)[0]
-    return now != prev.current_body and now == mask_pii(prev.current_body, pii_types)[0]
+    now = mask_pii(cleanse(body), pii_types, titles)[0]
+    return now != prev.current_body and now == mask_pii(prev.current_body, pii_types, titles)[0]
 
 
-def _is_worth_a_version(prev: Previous, body: str, pii_types: Iterable[str]) -> bool:
+def _is_worth_a_version(prev: Previous, body: str, pii_types: Iterable[str], titles: tuple[str, ...]) -> bool:
     """내용이 같아도 새 판으로 받을지."""
-    return prev.is_relinked or _hides_more(prev, body, pii_types)
+    return prev.is_relinked or _hides_more(prev, body, pii_types, titles)
 
 
 def decide_branch(source: Source, prev: Previous | None, *, errors: Sequence[str] = (),
-                  digest: str | None = None, pii_types: Iterable[str] = ()) -> Branch:
+                  digest: str | None = None, pii_types: Iterable[str] = (), titles: tuple[str, ...] = ()) -> Branch:
     """W1-R4-03A 4.5 의 표를 위에서부터. 원본이 지워진 것(1)은 `worker_remove` 가 함.
-    `errors` 는 입력 검사 결과, `digest` 는 내용 해시, `pii_types` 는 가릴 개인정보 종류."""
+    `errors` 는 입력 검사 결과, `digest` 는 내용 해시, `pii_types` 는 가릴 개인정보 종류, `titles` 는 회사가 더한 직함."""
     errs = [source.parse_error] if source.parse_error else list(errors)  # 2
     if not source.has_header and not errs:  # 머리말은 접수가 씀: 없는 원본은 접수를 지나지 않은 것
         errs.append("DATA:FRONTMATTER_REMOVED" if prev is not None else "DATA:FRONTMATTER_PARSE")
     if errs:
         return Branch("failed", tuple(errs))
     is_same = prev is not None and _is_same_content(prev, digest)
-    if is_same and not _is_worth_a_version(prev, source.body, pii_types):  # 3
+    if is_same and not _is_worth_a_version(prev, source.body, pii_types, titles):  # 3
         return Branch("skip")
     if prev is None:  # 4·5
         return Branch("new_doc")
@@ -137,21 +137,21 @@ def plan_embeddings(chunks: Iterable[Chunk], prev: Mapping[str, Sequence[float]]
 
 def process_document(source: Source, prev: Previous | None, *, departments: Mapping[str, bool], tok: Tokenizer,
                      mask: bool = True, pii_types: Iterable[str] = DEFAULT_PII_TYPES,
-                     max_tokens: int = EMBED_MAX_TOKENS) -> Processed:
+                     titles: tuple[str, ...] = (), max_tokens: int = EMBED_MAX_TOKENS) -> Processed:
     """B.1~B.5 를 잇습니다. 새 문서·버전 올림이면 청크와 임베딩 계획까지, 그 밖의 분기는 분기만 돌려줍니다.
     같은 내용이라도 가리는 규칙이 늘었거나 연결이 달라졌으면 새 판입니다.
-    `mask` 는 사내 문서·사규 빌더 경로에서만 참(데이터 팩·법령은 마스킹하지 않음, 경계 계약 5.5)."""
+    `mask` 는 사내 문서·사규 빌더 경로에서만 참(데이터 팩·법령은 마스킹하지 않음, 경계 계약 5.5). `titles` 는 회사가 더한 직함(설정 `input_pii_policy.person_titles`)."""
     meta = dict(source.meta)
     errors, warnings = validate_source(meta, departments=departments, had=prev.allowed_depts if prev else ()) if source.has_header else ([], [])
     digest = content_hash(meta, source.body) if source.has_header and not errors else None  # 정제·마스킹 전 본문(5.2)
-    branch = decide_branch(source, prev, errors=errors, digest=digest, pii_types=pii_types if mask else ())
+    branch = decide_branch(source, prev, errors=errors, digest=digest, pii_types=pii_types if mask else (), titles=titles)
     if branch.kind not in ("new_doc", "version_up"):
         return Processed(branch, meta, digest, warnings=tuple(warnings))
 
     body = cleanse(source.body)
     pii_counts: Mapping[str, int] = {}
     if mask:
-        body, pii_counts = mask_pii(body, pii_types)
+        body, pii_counts = mask_pii(body, pii_types, titles)
     if not body.strip():
         return Processed(Branch("failed", ("DATA:EMPTY_BODY",)), meta, digest, warnings=tuple(warnings))
     doc_version = next_doc_version(prev.used_versions if prev else ())  # 운영 적재는 머리말의 판 표기를 쓰지 않음(4.5)
