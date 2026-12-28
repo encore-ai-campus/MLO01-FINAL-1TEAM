@@ -260,6 +260,7 @@ BASES: dict[str, list] = {
     "builder_limits": [_changed("builder_limits")],
     "auto_classify": [_changed("auto_classify"), _changed("auto_classify", min_confidence=1, sensitive_share=0, sensitive_depts=[], hold_words=[], rule_title_words=[], form_title_words=[], publish_clear=False)],
     "capture": [_changed("capture"), {"enabled": False, "max_bytes": 10_485_760, "code_prefixes": []}],
+    "scan": [_changed("scan"), {"enabled": False, "max_pages": 1, "timeout_seconds": 3600}],
     "original_reconcile": [_changed("original_reconcile"), _changed("original_reconcile", close_removed=False, confirm_minutes=1440, max_removed=1000)],
     "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
                              {"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["unpublish"], "scope": "own_dept"}]}],
@@ -367,6 +368,8 @@ RELATED: dict[str, list] = {
         *({"max_bytes": n} for n in (0, 1, 10_485_760, 10_485_761, 5.0, "5", True)), {"enabled": 1}, {"enabled": None},
         *({"code_prefixes": v} for v in (["ERR-", "ERR-"], ["E"], ["E" * 20], ["E" * 21], ["ERR_", "HR-"], ["9ERR"], ["-"], ["ERR.*"], ["(E+)+"], ["ERR -"], [" ERR"], ["ERR-\n"], ["오류-"], ["ÉRR"], [""], [1], [["ERR-"]], "ERR-", None,
                                          [f"E{n}-" for n in range(20)], [f"E{n}-" for n in range(21)])))],
+    "scan": [_changed("scan", **change) for change in (
+        *({"max_pages": n} for n in (0, 1, 600, 601, 5.0, "5", True, None)), *({"timeout_seconds": n} for n in (9, 10, 3600, 3601, 60.5)), {"enabled": 1}, {"enabled": None}, {"review": False})],
     "original_reconcile": [_changed("original_reconcile", **change) for change in (
         *({"confirm_minutes": n} for n in (9, 10, 1440, 1441, 30.0)), *({"max_removed": n} for n in (0, 1, 1000, 1001, 5.0)), {"close_removed": 1}, {"close_removed": None})],
     "document_permissions": [

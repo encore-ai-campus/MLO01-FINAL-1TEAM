@@ -41,6 +41,7 @@ from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
 from rag_shared.policy_settings.roles import RolesPolicy
+from rag_shared.policy_settings.scan import ScanPolicy
 from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.policy_settings.training_data import TrainingData
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
@@ -122,6 +123,7 @@ class AppSettingsSnapshot:
     original_reconcile: OriginalReconcilePolicy = DEFAULTS["original_reconcile"]  # APP 은 목록 · 저장만, 쓰는 곳은 워커의 대조
     auto_classify: AutoClassifyPolicy = DEFAULTS["auto_classify"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 이관 명령
     capture: CapturePolicy = DEFAULTS["capture"]
+    scan: ScanPolicy = DEFAULTS["scan"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 워커 · 이관 · 퇴사자 폐기
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

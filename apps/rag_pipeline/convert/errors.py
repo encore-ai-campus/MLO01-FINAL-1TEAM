@@ -21,6 +21,7 @@ FAILURES = frozenset(f"DATA:CONVERT_{name}" for name in (
     "TEXT_LOST",  # 설명 안 된 빠짐
     "TRACKED_CHANGES",  # 정리되지 않은 변경 내용
     "SCANNED",  # 글자가 없는 PDF
+    "SCAN_TOO_LONG",  # 스캔한 쪽의 수나 읽는 시간이 회사 설정(`scan`)을 넘음
     "UNREADABLE_FONT",  # 글자를 알 수 없는 글꼴
     "EMPTY",  # 바꾸고 보니 글이 없음
     "FAILED",  # 위에 없는 까닭(변환기의 결함)
@@ -28,16 +29,20 @@ FAILURES = frozenset(f"DATA:CONVERT_{name}" for name in (
 
 NOTICES = frozenset((
     "BULLET",  # PDF 줄 맨 앞의 알 수 없는 글자를 `-` 로 바꿈
+    "CHART_READ",  # 그래프에서 읽은 값
     "CHART", "EMBEDDED", "IMAGE", "SMARTART",  # 글로 바꾸지 못해 [그림] 만 남김. EMBEDDED 는 끼운 파일 · 하위 문서 · 동영상
     "COMMENT", "HEADER_FOOTER", "HIDDEN", "PLACEHOLDER", "UNUSED_NOTE",  # 뺀 글: 메모, 머리글 · 바닥글, 숨긴 글, 빈 양식 칸의 안내, 본문이 가리키지 않는 각주
     "FILLED_FIELD",  # PDF 의 양식 칸 · 메모 상자에 쓴 글이 있음. 본문에 없음
     "FORMULA", "RUBY", "WORD_ART", "SYMBOL", "NUMBER_SHAPE", "OVERLAP",  # 모양이 달라짐: 수식, 윗주, 꾸민 글, 기호 글꼴, 모르는 번호 모양, 겹쳐 쓴 글자
     "HEADING_IN_TABLE",  # 표 칸의 조문을 나누지 않음
     "MARGIN_LINE",  # PDF 에서 되풀이되는 머리글 · 쪽 번호를 뺌
+    "MAYBE_TABLE",  # 그림에서 떨어진 조각으로 읽은 줄, 또는 그 자리로 세운 표. 칸이 틀릴 수 있음
     "OCR_LAYER",  # 스캔한 그림 위에 글자를 입힌 쪽. 글자가 틀릴 수 있음
     "PII_ACCOUNT_NUMBER", "PII_CARD_NUMBER", "PII_DRIVER_LICENSE_NUMBER",  # 개인정보를 가린 뒤에도 남은 번호 모양(pii_left.py)
     "PII_PASSPORT_NUMBER", "PII_PHONE_NUMBER", "PII_RESIDENT_REGISTRATION_NUMBER",
     "ROTATED",  # 옆으로 돌린 글자를 뺌
+    "SCANNED_PAGE",  # 그림에서 글자를 읽은 쪽. 글자가 틀릴 수 있음
+    "STAMP",  # 그림에서 읽은 쪽에 붉은 도장이 있음. 겹친 글이 빠졌을 수 있음
     "TEXT_BESIDE_TABLE",  # 표의 높이에 있지만 표에 들지 못한 글
     "TOC",  # 차례로 보고 뺀 줄
     "TWO_COLUMNS",  # 두 단으로 보임. 줄이 섞였을 수 있음
@@ -47,7 +52,13 @@ NOTICES = frozenset((
 ))
 DEPT_OWNER_DIFF, CHANGED_SINCE_IMPORT = "WARN:DEPT_OWNER_DIFF", "WARN:CHANGED_SINCE_IMPORT"
 IMPORT_NOTICES = (DEPT_OWNER_DIFF, CHANGED_SINCE_IMPORT)  # 이관한 문서의 새 판이 검수로 간 까닭: 다시 분류한 부서가 다름, 사람이 부서 · 등급을 바꿨거나 판을 되돌림
-NOTICE = re.compile(rf"WARN:(?:CONVERT_(?:{'|'.join(sorted(NOTICES))}):[1-9][0-9]*(?::p[0-9]+(?:-[0-9]+)?(?:,p[0-9]+(?:-[0-9]+)?)*)?|(?:{'|'.join(SALARY_NOTICES)}):[1-9][0-9]*)|{'|'.join(IMPORT_NOTICES)}")  # 판에 남기는 경고 하나의 꼴. DB CHECK(20261231_06)와 같음
+NOTICE = re.compile(rf"WARN:(?:CONVERT_(?:{'|'.join(sorted(NOTICES))}):[1-9][0-9]*(?::p[0-9]+(?:-[0-9]+)?(?:,p[0-9]+(?:-[0-9]+)?)*)?|(?:{'|'.join(SALARY_NOTICES)}):[1-9][0-9]*)|{'|'.join(IMPORT_NOTICES)}")  # 판에 남기는 경고 하나의 꼴. DB CHECK(20261231_09)와 같음
+_FROM_PICTURE = {"WARN:CONVERT_SCANNED_PAGE", "WARN:CONVERT_OCR_LAYER"}
+
+
+def is_from_picture(warnings: Iterable[str]) -> bool:
+    """그림에서 읽은 글자가 든 판인지(우리가 읽었거나, 스캔한 프로그램이 입힘). 금액이 틀릴 수 있어 늘 사람이 본 뒤에 게시하고, 회사가 끌 수 없음."""
+    return not _FROM_PICTURE.isdisjoint(":".join(warning.split(":")[:2]) for warning in warnings)
 
 
 class ConvertError(Exception):
