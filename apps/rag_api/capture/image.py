@@ -5,6 +5,7 @@ PNG, JPEG = "image/png", "image/jpeg"
 MEDIA_TYPES = (PNG, JPEG)
 # 작은 파일이 풀면 수 GB 가 되는 그림을 막음. 4K 화면 셋을 이은 것(2,490만)까지. 서버를 지키는 값이라 회사 설정이 아님
 PIXELS_MAX = 25_000_000
+SEGMENTS_MAX = 1_000  # 크기를 찾으며 살피는 구간의 수(채움 바이트 포함). 채움만 든 그림이 앱 전체를 멈추지 않게
 _PNG_HEAD = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 _NOT_SIZE = (0xC4, 0xC8, 0xCC)  # SOF 자리(C0 ~ CF)에 있지만 크기가 아닌 것
 
@@ -18,11 +19,13 @@ def _png_size(data: bytes) -> tuple[int, int] | None:
 
 
 def _jpeg_size(data: bytes) -> tuple[int, int] | None:
-    """처음 나오는 SOF 의 (가로, 세로). 그 앞은 길이가 적힌 구간뿐이고, 아니면 None."""
+    """처음 나오는 SOF 의 (가로, 세로). 그 앞은 길이가 적힌 구간뿐이고, 아니거나 너무 많으면 None."""
     if not data.startswith(b"\xff\xd8"):
         return None
     at = 2
-    while at + 9 <= len(data) and data[at] == 0xFF:
+    for _ in range(SEGMENTS_MAX):
+        if at + 9 > len(data) or data[at] != 0xFF:
+            return None
         marker = data[at + 1]
         if marker == 0xFF:  # 채움
             at += 1

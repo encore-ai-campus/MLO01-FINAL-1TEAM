@@ -10,7 +10,7 @@ from fakes import settings_snapshot
 from reading_server import jpeg, png
 
 from rag_api import main
-from rag_api.capture.image import JPEG, PIXELS_MAX, PNG, NotAnImage, check_image
+from rag_api.capture.image import JPEG, PIXELS_MAX, PNG, SEGMENTS_MAX, NotAnImage, check_image
 from rag_api.capture.words import error_codes, shown_lines
 from rag_shared import metrics
 from rag_shared.auth_context import AuthContext, get_auth_context
@@ -44,6 +44,24 @@ def test_a_small_file_that_unfolds_too_large(make, kind):
     check_image(make(5000, PIXELS_MAX // 5000), kind)
     with pytest.raises(NotAnImage, match="가로 × 세로"):
         check_image(make(5000, PIXELS_MAX // 5000 + 1), kind)
+
+
+class Counted(bytes):
+    """몇 번 들여다봤는지 셈."""
+    looks = 0
+
+    def __getitem__(self, at):
+        self.looks += 1
+        return bytes.__getitem__(self, at)
+
+
+@pytest.mark.parametrize("before", [b"\xff" * 5_000_000, b"\xff\xe0\x00\x02" * 1_000_000], ids=["채움", "빈 구간"])
+def test_looking_for_the_size_ends(before):
+    data = Counted(jpeg(before=before))
+    with pytest.raises(NotAnImage):
+        check_image(data, JPEG)
+    assert 0 < data.looks <= 3 * SEGMENTS_MAX
+    check_image(jpeg(before=before[:400]), JPEG)
 
 
 # --- 글 ---
