@@ -11,7 +11,8 @@ def run():
         for case, reads, success in [("immediate", 0, True), ("second", 2, True), ("stale", 3, False),
                                      ("unreachable", 3, False), ("other", 1, False), ("denied", 1, False)]:
             page = browser.new_page()
-            page.set_content("""<form id="pack-switch-form" action="/ui/admin/settings/pack">
+            page.set_content("""<section id="pack-snapshot"><strong>반영 완료</strong></section>
+              <form id="pack-switch-form" action="/ui/admin/settings/pack">
               <fieldset><input name="password" value="fixture"><input name="active_pack" value="retail">
               <button>변경</button></fieldset></form><span id="pack-result"></span>""")
             page.evaluate("""scenario => {
@@ -35,6 +36,7 @@ def run():
             page.evaluate("() => { const form = document.forms[0]; form.requestSubmit(); form.requestSubmit(); }")
             pages.append((case, reads, success, page))
         for case, reads, success, page in pages:
+            expect(page.locator("#pack-snapshot")).not_to_contain_text("반영 완료")
             expect(page.locator("#pack-result")).to_contain_text("변경되었습니다" if success else "점검", timeout=14000)
             calls = page.evaluate("calls")
             assert [c[0] for c in calls] == ["POST"] + ["GET"] * reads
@@ -44,7 +46,8 @@ def run():
         for code, expected in [(401, "세션이 만료"), (403, "관리자 권한"), (409, "강제 전환 사유"),
                                (429, "시도 횟수 제한"), (503, "서비스를 사용할 수 없습니다"), (200, "가려서 기록")]:
             page = browser.new_page()
-            page.set_content("""<form id="pack-switch-form"><fieldset><input name="password" value="fixture">
+            page.set_content("""<section id="pack-snapshot"><strong>반영 완료</strong></section>
+              <form id="pack-switch-form"><fieldset><input name="password" value="fixture">
               <input name="active_pack" value="retail"></fieldset></form><span id="pack-result"></span>""")
             page.evaluate("""code => {
               window.calls = [];
@@ -58,6 +61,7 @@ def run():
             }""", code)
             page.add_script_tag(path=str(script))
             page.evaluate("() => { document.forms[0].requestSubmit(); document.forms[0].requestSubmit(); }")
+            expect(page.locator("#pack-snapshot")).not_to_contain_text("반영 완료")
             expect(page.locator("#pack-result")).to_contain_text(expected)
             assert page.evaluate("calls") == ["POST"]
             print("PASS status", code, "POST 1")

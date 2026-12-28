@@ -44,6 +44,14 @@
     event.preventDefault();
     if (form.dataset.sent) return;
     form.dataset.sent = "true";
+    // Only a fresh settings request can confirm the current pack.
+    const snapshot = document.getElementById("pack-snapshot");
+    if (snapshot) {
+      const note = document.createElement("p");
+      note.className = "callout";
+      note.textContent = "변경 요청 전의 상태는 숨겼습니다. 아래에서 처리 결과를 확인하세요.";
+      snapshot.replaceChildren(note);
+    }
     const fields = new URLSearchParams(new FormData(form));
     const target = fields.get("active_pack");
     form.elements.password.value = "";
