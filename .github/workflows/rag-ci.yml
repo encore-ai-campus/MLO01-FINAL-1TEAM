@@ -46,6 +46,11 @@ jobs:
           CHECK_AUXILIARY_INPUTS=1 python3 .github/scripts/classify_changes.py "$BASE" "$HEAD"
           grep -Eq '^settings_ci=(true|false)$' "$GITHUB_OUTPUT"
           grep -Eq '^deploy_tests=(true|false)$' "$GITHUB_OUTPUT"
+          grep -Eq '^plane_cards=(true|false)$' "$GITHUB_OUTPUT"
+
+      - name: Exercise the independent Plane card combinations offline
+        if: steps.scope.outputs.plane_cards == 'true'
+        run: bash .github/scripts/check_plane_cards.sh
 
       - name: Verify recovery tests for changes to the host deployer
         if: steps.scope.outputs.deploy_tests == 'true'

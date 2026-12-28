@@ -59,9 +59,17 @@ def verify(paths):
                            input=data, check=True)
         counts[check] = counts.get(check, 0) + 1
     print("Static inputs checked:", counts)
-    if any(p.startswith("infra/winrm/") and kind(p) == "powershell" for p in paths):
+    if any(p.startswith("infra/winrm/") or p == ".github/workflows/winrm-ci.yml" for p in paths):
         # This is the local AST/fixture test only. Never run the WinRM bootstrap.
         script = Path("infra/winrm/Test-DcTransportChecks.ps1")
-        if not script.is_file() or script.is_symlink():
-            raise ValueError("Missing offline WinRM transport checks")
+        rollback = script.with_name("Test-DcRollback.ps1")
+        windows = Path(".github/workflows/winrm-ci.yml")
+        for source in (script, rollback, windows):
+            if not source.is_file() or source.is_symlink() or any(p.is_symlink() for p in source.parents):
+                raise ValueError(f"Missing offline WinRM contract: {source}")
+        # The Windows workflow owns the actual 5.1/Core matrix and analyzer.
+        workflow = windows.read_text(encoding="utf-8")
+        if not all(marker in workflow for marker in ("windows-", "shell: powershell", "shell: pwsh",
+                                                      "PSScriptAnalyzer", script.name, rollback.name)):
+            raise ValueError("Windows compatibility checks incomplete")
         subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)], check=True)

@@ -6,12 +6,31 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from check_settings_result import check
-from classify_changes import settings_contract, skip_legacy_app
+from classify_changes import classify, contract_jobs, plane_cards, settings_contract, skip_legacy_app
 from require_new_image import require_new
 from verify_inputs import kind, verify
 
 
 class CurrentContractTests(TestCase):
+    def test_offline_feature_scopes(self):
+        for path in ("apps/ui/static/login/local-auth.js", "apps/ui/static/login/session.js",
+                     "infra/web/tests/test_web01_session.py", ".github/scripts/web_session_contract.mjs"):
+            self.assertIn("web_ci", classify([path]), path)
+        for path in ("infra/plane-notify/regression14.py", "infra/plane-notify/test_manager.py",
+                     ".github/workflows/plane-notify-ci.yml"):
+            self.assertTrue(plane_cards(["README.md"] * 3100 + [path]))
+            self.assertFalse(classify([path]) & {"app_image", "pipe_image", "web_image"})
+        for path in ("infra/monitoring/tests/test_dns_probe.py", "infra/monitoring/rules.yml",
+                     "infra/monitoring/render.py", "infra/dns/config.json"):
+            self.assertEqual(contract_jobs([path]), {"monitoring"})
+            self.assertFalse(plane_cards([path]))
+
+    def test_missing_windows_contract_is_not_silently_skipped(self):
+        with patch.object(Path, "is_file", return_value=False), patch("verify_inputs.subprocess.run") as run:
+            with self.assertRaisesRegex(ValueError, "WinRM"):
+                verify([".github/workflows/winrm-ci.yml"])
+            run.assert_not_called()
+
     def test_settings_scope(self):
         for path in ("apps/rag_api/auth/pack_reauth.py", "apps/rag_api/adapters/rest/admin_settings.py",
                      "apps/rag_shared/auth_context.py", "tests/integration/test_api_settings.py",

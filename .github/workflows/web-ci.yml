@@ -64,7 +64,7 @@ jobs:
         if: steps.scope.outputs.web_ci == 'true'
         run: |
           pip install -r requirements.txt -r infra/web/requirements.txt
-          PYTHONPATH=apps python -m unittest discover -s infra/web/tests -v
+          PYTHONPATH=apps python .github/scripts/run_web_tests.py
       - name: Build and verify WEB image and Compose
         if: steps.scope.outputs.web_ci == 'true'
         env:

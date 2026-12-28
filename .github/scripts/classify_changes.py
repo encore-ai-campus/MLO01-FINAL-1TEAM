@@ -222,6 +222,12 @@ def contract_jobs(paths):
     return selected
 
 
+def plane_cards(paths):
+    return any(path.startswith("infra/plane-notify/") or
+               path in {".github/workflows/plane-notify-ci.yml", ".github/scripts/check_plane_cards.sh"}
+               for path in paths)
+
+
 def classify_mcp(paths):
     return any(
         path in MCP_INPUTS or path.startswith(("apps/rag_api/", "apps/rag_shared/", "tests/unit/test_mcp_",
@@ -261,6 +267,7 @@ def main():
                 deploy = any(p.startswith("infra/app/") and not p.endswith(DOC_SUFFIXES)
                              and p != "infra/app/compose.web02-local.yml" for p in paths)
                 results.append(f"deploy_tests={str(deploy).lower()}")
+                results.append(f"plane_cards={str(plane_cards(paths)).lower()}")
             if os.environ.get("CHECK_CONTRACT_INPUTS") == "1":
                 results.append(f"skip_legacy_app={str(skip_legacy_app(paths)).lower()}")
                 jobs = contract_jobs(paths)
