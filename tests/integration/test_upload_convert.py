@@ -69,6 +69,35 @@ def test_a_document_becomes_a_version_waiting_for_review(on_site, name):
     on_site(go)
 
 
+@pytest.mark.parametrize("name", FILES)
+def test_a_new_version_is_not_searched_until_it_is_approved(on_site, name):
+    """관리자가 게시된 문서의 새 판을 올림(설정은 기본값). 승인 전에는 현행 판과 검색이 읽는 `chunk` 가 앞 판 그대로."""
+    async def go(s):
+        async def stored(table):
+            rows = await s.owner.fetch(f"SELECT version_id, content FROM {table} WHERE doc_id = $1", doc_id)
+            return {r["version_id"] for r in rows}, "\n".join(r["content"] for r in rows)
+        current = "SELECT current_version_id FROM document WHERE doc_id = $1"
+        doc_id = (await s.accepted("여비규정.md", MD.format("첫").encode(), "admin"))["doc_id"]
+        await s.run()
+        old = (await s.version(doc_id))["version_id"]
+        assert await s.owner.fetchval(current, doc_id) == old
+        await s.accepted(f"여비규정.{name}", FILES[name], "admin", mode="new_version", doc_id=doc_id)
+        await s.run()
+        new = await s.version(doc_id)
+        assert new["version_id"] != old and new["version_status"] == "pending_review"
+        assert await s.owner.fetchval(current, doc_id) == old
+        versions, text = await stored("chunk")
+        assert versions == {old} and "첫번째 규정이다." in text and FIRST not in text and SECOND not in text
+        versions, text = await stored("chunk_history")
+        assert versions == {new["version_id"]} and FIRST in text and SECOND in text
+        assert (await s.call("POST", f"/{doc_id}/versions/{new['version_id']}/approve", json={})).status_code == 202
+        await s.run()
+        assert await s.owner.fetchval(current, doc_id) == new["version_id"]
+        versions, text = await stored("chunk")
+        assert versions == {new["version_id"]} and FIRST in text and SECOND in text
+    on_site(go)
+
+
 def test_one_document_converts_while_other_jobs_go_on_in_order(on_site, monkeypatch):
     """워커 둘. 하나가 바꾸는 동안 다른 하나는 바꿀 것이 없는 작업만 고르고, 기다리는 문서의 행은 건드리지 않음."""
     async def go(s):
