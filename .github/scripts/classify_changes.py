@@ -187,7 +187,9 @@ def skip_legacy_app(paths):
         "infra/database/tests/rehearse-versioned.sh",
     }
     return os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and bool(paths) and all(
-        path.startswith(independent) or path in files for path in paths
+        path.startswith(independent) or path in files
+        or (path.startswith(("doc/", "docs/")) and path.lower().endswith(DOC_SUFFIXES))
+        for path in paths
     )
 
 

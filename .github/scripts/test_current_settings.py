@@ -64,6 +64,9 @@ class CurrentContractTests(TestCase):
             paths = ["infra/app/compose.web02-local.yml", "apps/ui/main.py",
                      "infra/reverse-proxy/app01-internal-tls.conf.example"]
             self.assertTrue(skip_legacy_app(paths))
+            self.assertTrue(skip_legacy_app(paths + ["docs/server-boundaries.md", "doc/login.rst"]))
+            self.assertFalse(skip_legacy_app(paths + ["docs/example.py"]))
+            self.assertFalse(skip_legacy_app(paths + ["docs/server-boundaries.md", "infra/app/compose.yml"]))
             for other in ("infra/app/compose.yml", "infra/app/pull-deploy.py",
                           "infra/app/tests/test_db_profiles.py", "infra/app/tests/test_pull_deploy.py"):
                 self.assertFalse(skip_legacy_app(paths + [other]))
