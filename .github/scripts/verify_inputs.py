@@ -7,6 +7,8 @@ import subprocess
 
 def kind(name):
     path = Path(name)
+    if path.suffix.lower() in {".ps1", ".psm1", ".psd1"}:
+        return "powershell"
     if name.startswith("infra/rehearsal/first_admin/") and name.endswith(".py"):
         return "first_admin"
     if path.suffix.lower() in {".md", ".adoc", ".rst"}:
@@ -37,6 +39,17 @@ def verify(paths):
         if check == "first_admin":
             # The actual exercise needs a disposable LOCAL database. Never import it here.
             compile(text, name, "exec")
+        elif check == "powershell":
+            # Parse untrusted source as data. Do not import modules or execute bootstrap scripts.
+            parser = (
+                "$ErrorActionPreference='Stop'; $tokens=$null; $errors=$null; "
+                "$null=[System.Management.Automation.Language.Parser]::ParseInput("
+                "[Console]::In.ReadToEnd(),[ref]$tokens,[ref]$errors); "
+                "if ($errors.Count) { throw 'PowerShell syntax error' }"
+            )
+            print(f"Parsing {name!r}")
+            subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", parser],
+                           input=text.encode("utf-8"), check=True)
         elif check == "terraform":
             # Read stdin only. No provider initialization, state access or plan.
             subprocess.run(["terraform", "fmt", "-check", "-"], input=data, check=True)
@@ -46,3 +59,9 @@ def verify(paths):
                            input=data, check=True)
         counts[check] = counts.get(check, 0) + 1
     print("Static inputs checked:", counts)
+    if any(p.startswith("infra/winrm/") and kind(p) == "powershell" for p in paths):
+        # This is the local AST/fixture test only. Never run the WinRM bootstrap.
+        script = Path("infra/winrm/Test-DcTransportChecks.ps1")
+        if not script.is_file() or script.is_symlink():
+            raise ValueError("Missing offline WinRM transport checks")
+        subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)], check=True)

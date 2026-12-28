@@ -44,18 +44,65 @@ jobs:
         run: |
           python3 -m unittest discover -s .github/scripts -v
           CHECK_AUXILIARY_INPUTS=1 python3 .github/scripts/classify_changes.py "$BASE" "$HEAD"
+          grep -Eq '^settings_ci=(true|false)$' "$GITHUB_OUTPUT"
+          grep -Eq '^deploy_tests=(true|false)$' "$GITHUB_OUTPUT"
+
+      - name: Verify recovery tests for changes to the host deployer
+        if: steps.scope.outputs.deploy_tests == 'true'
+        run: |
+          set -euo pipefail
+          cd infra/app/tests
+          test -s ../pull-deploy.py && test -s test_pull_deploy.py || exit 1
+          suites=(test_pull_deploy)
+          if grep -q 'profile_sha256' ../pull-deploy.py || [[ -e test_db_profiles.py ]]; then
+            test -s test_db_profiles.py
+            suites+=(test_db_profiles)
+          fi
+          python3 -m unittest "${suites[@]}"
 
       - name: Python 3.14 설치
         if: steps.scope.outputs.rag_ci == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-          cache: pip
-          cache-dependency-path: requirements.txt
+        id: python
+
+      - name: Restore shared Python downloads
+        if: steps.scope.outputs.rag_ci == 'true'
+        id: downloads
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/pip
+          key: services-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements.txt') }}
 
       - name: 의존성 설치
         if: steps.scope.outputs.rag_ci == 'true'
-        run: pip install -r requirements.txt
+        env:
+          SETTINGS: ${{ steps.scope.outputs.settings_ci }}
+        run: |
+          set -euo pipefail
+          if [[ $SETTINGS == true ]]; then
+            bash infra/database/tests/start-fixture.sh "settings-ci-$GITHUB_RUN_ID" &
+            fixture=$!
+          fi
+          python -m pip install -r requirements.txt
+          if [[ $SETTINGS == true ]]; then wait "$fixture"; fi
+
+      - name: Exercise current settings API with disposable PostgreSQL
+        if: steps.scope.outputs.settings_ci == 'true'
+        env:
+          RAG_TEST_DATABASE_URL: postgresql://postgres:isolated-fixture@127.0.0.1:54329/postgres
+          PGPASSWORD: isolated-fixture
+        run: |
+          set -euo pipefail
+          export RAG_INIT_SQL="$RUNNER_TEMP/settings.sql"
+          bash .github/scripts/prepare-settings.sh "settings-ci-$GITHUB_RUN_ID" > "$RAG_INIT_SQL"
+          python -m pytest -q tests/integration/test_api_settings.py --junitxml="$RUNNER_TEMP/settings.xml"
+          python .github/scripts/check_settings_result.py "$RUNNER_TEMP/settings.xml"
+
+      - name: Remove only the settings fixture
+        if: always() && steps.scope.outputs.settings_ci == 'true'
+        run: docker rm -fv "settings-ci-$GITHUB_RUN_ID"
 
       # 쪼개기 시험이 쓰는 KURE-v3 토크나이저. 모델 파일이라 저장소에 두지 않고 고정 판을 받음(경계 계약 3.4)
       - name: 토크나이저 캐시
@@ -76,7 +123,22 @@ jobs:
 
       - name: 시험 (DB 없이, unit·security)
         if: steps.scope.outputs.rag_ci == 'true'
-        run: pytest -q
+        env:
+          SETTINGS: ${{ steps.scope.outputs.settings_ci }}
+        run: |
+          args=()
+          if [[ $SETTINGS == true ]]; then args+=(--ignore=tests/integration/test_api_settings.py); fi
+          pytest -q "${args[@]}"
+
+      - name: Save shared downloads from the verified protected dev job only
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/dev' && github.ref_protected &&
+          !github.event.created && !github.event.deleted && !github.event.forced &&
+          steps.scope.outputs.rag_ci == 'true' && steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
 
   mcp-contract:
     name: MCP 계약 시험
@@ -143,6 +205,7 @@ jobs:
           set -euo pipefail
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           tag="$IMAGE:sha-$GITHUB_SHA"
+          python3 .github/scripts/require_new_image.py "$IMAGE"
           docker push "$tag" | tee "$RUNNER_TEMP/push.log"
           digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/push.log")
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]

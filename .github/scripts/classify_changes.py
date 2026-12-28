@@ -82,6 +82,24 @@ AUTH_INPUTS = ("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
                "apps/rag_api/adapters/rest/deps.py")
 
 
+def settings_contract(paths):
+    """The current settings API imports APP, shared and PIPE code, not the frozen backends."""
+    return any(
+        not path.lower().endswith(DOC_SUFFIXES) and (
+            path.startswith(("apps/rag_api/", "apps/rag_pipeline/", "apps/rag_shared/",
+                             "infra/database/migrations/v2.1/", "infra/database/proposals/local-auth/",
+                             "tests/integration/",
+                             ".github/scripts/", "infra/rehearsal/fixtures/"))
+            or path in {"db/init.sql", "requirements.txt", "pytest.ini", "tests/conftest.py",
+                        "tests/fakes.py", "tests/openapi_check.py", "tests/integration_accounts.py",
+                        "infra/database/releases/rag-v2.4.prepare.sql",
+                        "infra/database/tests/start-fixture.sh", "infra/database/compose.yml",
+                        "infra/database/schema-v2.1-roles.sql", ".github/workflows/rag-ci.yml",
+                        "apps/ui/static/js/pack-switch.js", "apps/ui/templates/admin_settings.html"}
+        ) for path in paths if not NOTIFY_ONLY.fullmatch(path)
+    )
+
+
 def classify(paths, *, preview=None):
     if preview is None:
         preview = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
@@ -156,6 +174,13 @@ def skip_legacy_app(paths):
         "infra/database/releases/", "infra/database/tests/contracts/",
     )
     files = {
+        # The archived consumers use infra/app/compose.yml and the DB fixtures.
+        # WEB02 overlays and reverse proxy examples are checked by WEB CI.
+        "infra/app/compose.web02-local.yml", "infra/reverse-proxy/README.md",
+        "infra/reverse-proxy/app01-internal-tls.conf.example",
+        "infra/reverse-proxy/app01-web02-local-auth.conf.example",
+        "infra/reverse-proxy/web01-local-auth.conf.example",
+        "infra/reverse-proxy/web02-local-auth.conf.example",
         "infra/database/README.md", "infra/database/migration-verify.sql",
         "infra/database/tests/rehearse-local-auth.py",
         "infra/database/tests/rehearse-successors.py",
@@ -222,11 +247,20 @@ def main():
     args = parser.parse_args()
     paths = changed_paths(args.base, args.head)
     selected = classify(paths)
+    auxiliary = os.environ.get("CHECK_AUXILIARY_INPUTS") == "1"
+    settings = auxiliary and settings_contract(paths)
+    if settings:
+        selected.add("rag_ci")
     results = [f"{scope}={'true' if scope in selected else 'false'}" for scope in SCOPES]
     results.append(f"mcp_ci={str(classify_mcp(paths)).lower()}")
     print(f"Classified {len(paths)} changed path(s): {', '.join(results)}")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a", encoding="utf-8") as stream:
+            if auxiliary:
+                results.append(f"settings_ci={str(settings).lower()}")
+                deploy = any(p.startswith("infra/app/") and not p.endswith(DOC_SUFFIXES)
+                             and p != "infra/app/compose.web02-local.yml" for p in paths)
+                results.append(f"deploy_tests={str(deploy).lower()}")
             if os.environ.get("CHECK_CONTRACT_INPUTS") == "1":
                 results.append(f"skip_legacy_app={str(skip_legacy_app(paths)).lower()}")
                 jobs = contract_jobs(paths)

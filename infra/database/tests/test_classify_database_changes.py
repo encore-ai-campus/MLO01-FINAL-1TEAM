@@ -82,6 +82,18 @@ class DatabaseChangeTests(TestCase):
             with self.subTest(path=path):
                 self.assertFalse(database_input(path))
 
+    def test_current_auth_pr_never_skips_migrations_or_mixed_inputs(self):
+        paths = ["apps/ui/templates/_sidebar.html", "apps/rag_api/auth/login.py",
+                 "tests/integration/test_api_settings.py"]
+        for first in (True, False):
+            self.assertEqual(classify(paths, allow_scoped=True, current_pr=True, first_admin=first),
+                             "versioned")
+            self.assertEqual(classify(paths, allow_scoped=False, current_pr=True, first_admin=first), "full")
+            self.assertEqual(classify(paths, allow_scoped=True, first_admin=first), "full")
+        for dependency in ("db/init.sql", "infra/database/new.py", "infra/database/compose.yml",
+                           "infra/database/releases/rag-v2.4.5.json", "requirements.txt", ".env.example"):
+            self.assertEqual(classify(paths + [dependency], allow_scoped=True, current_pr=True), "full")
+
     @patch("classify_database_changes.subprocess.check_output")
     def test_full_diff_reports_paths_on_both_sides_of_renames(self, git):
         git.return_value = b"db/old.sql\0renamed.sql\0"

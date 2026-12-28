@@ -76,10 +76,25 @@ def database_input(path):
     }
 
 
-def classify(paths, *, allow_scoped=False, first_admin=False):
+# Neither the legacy shadow restore nor the pinned v2.1 worktrees load these
+# current service files. Still run versioned migrations, including LOCAL.
+CURRENT_AUTH = (
+    "apps/rag_api/auth/", "apps/rag_shared/auth_context.py", "apps/ui/main.py",
+    "apps/ui/templates/", "apps/ui/static/login/", "apps/ui/static/js/ui.js",
+    "apps/ui/api_client.py", "apps/rag_api/adapters/rest/public.py",
+    "apps/rag_api/adapters/rest/deps.py", "infra/reverse-proxy/web01-local-auth",
+    "infra/reverse-proxy/web02-local-auth", "infra/reverse-proxy/app01-web02-local-auth",
+)
+
+
+def classify(paths, *, allow_scoped=False, first_admin=False, current_pr=False):
     inputs = [p for p in paths if database_input(p)]
     if not inputs and not first_admin:
         return "none"
+    if allow_scoped and current_pr and inputs and all(
+        p.startswith(CURRENT_AUTH + ("tests/integration/",)) for p in inputs
+    ):
+        return "versioned"
     if allow_scoped and all(p in VERSIONED_FILES or p.startswith(VERSIONED_PREFIXES) for p in inputs):
         return "versioned"
     return "full"
@@ -124,7 +139,8 @@ def main():
         if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
             with Path(summary).open("a", encoding="utf-8") as stream:
                 print(f"First administrator DB exercise selection: {admin}", file=stream)
-    suite = classify(paths, allow_scoped=scoped, first_admin=admin == "required")
+    suite = classify(paths, allow_scoped=scoped, first_admin=admin == "required",
+                     current_pr=event == "pull_request")
     print(f"Database CI: {suite} ({len(paths)} paths, {base}..{args.head})")
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         print(f"database={str(suite != 'none').lower()}", file=output)
