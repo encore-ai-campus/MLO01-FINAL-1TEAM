@@ -1,4 +1,5 @@
 """Single-use authorization for one pack change on the current LOCAL session."""
+import logging
 import secrets
 from time import monotonic
 
@@ -6,6 +7,7 @@ from fastapi import Request, Response
 
 from rag_api.auth.login import COOKIE, digest
 from rag_api.auth.routes import same_origin
+from rag_api.contracts.common import trace_id
 from rag_api.contracts.packs import PackSwitchRequest
 from rag_shared.errors import ApiError
 
@@ -53,10 +55,21 @@ async def authorize(request: Request, response: Response, user_id):
         if not isinstance(password, str) or not 0 < len(password.encode()) <= 72 or "\x00" in password:
             raise denied()
         change = PackSwitchRequest.model_validate(data["change"])
-    except ValueError:
+    except (ValueError, RecursionError):
         raise denied() from None
     service = state.login_service
-    await service.reauthenticate(user_id, session, password, request.client.host)
+    # Technical result only. Never record user data, request bodies, grants or cookies.
+    code = "UNAVAILABLE"
+    try:
+        await service.reauthenticate(user_id, session, password, request.client.host)
+        code = "VERIFIED"
+    except ApiError as exc:
+        code = exc.code
+        raise
+    finally:
+        logging.getLogger(__name__).info("pack.reauth", extra={
+            "event": "pack.reauth", "trace_id": trace_id(request), "code": code,
+        })
     response.headers["Cache-Control"] = "private, no-store"
     return {"grant": state.pack_grants.issue(user_id, session, change)}
 
@@ -70,6 +83,7 @@ async def consume(request: Request, user_id):
     same_origin(request)
     try:
         change = PackSwitchRequest.model_validate(await request.json())
-    except ValueError:
+    except (ValueError, RecursionError):
         raise denied() from None
     state.pack_grants.consume(ticket, user_id, session, change)
+    request.state.pack_reauthenticated = True

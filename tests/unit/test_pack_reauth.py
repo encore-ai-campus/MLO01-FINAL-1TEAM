@@ -61,6 +61,9 @@ def test_single_use_pack_reauth():
         client.headers["Origin"] = "https://other.test"
         assert issue().status_code == 403
         client.headers["Origin"] = ORIGIN
+        for raw in (b"{", b"[]", b"[" * 3000 + b"]" * 3000, b'{"password":42,"change":{}}'):
+            bad = client.post(BASE + "reauth", content=raw, headers={"Content-Type": "application/json"})
+            assert bad.status_code == 403 and bad.json()["error"]["code"] == "REAUTH_REQUIRED"
         ticket = issue().json()["grant"]
         client.headers["Cookie"] = f"{COOKIE}=other"
         assert use(ticket).status_code == 403
@@ -73,3 +76,28 @@ def test_single_use_pack_reauth():
         assert use(ticket).status_code == 200
         assert use(ticket).status_code == 403
         switch.assert_awaited_once()
+
+
+def test_grant_is_bound_to_user_and_session_even_if_change_is_identical():
+    import pytest
+    from rag_shared.errors import ApiError
+    grants = PackGrants()
+    for uid, cookie in ((UUID(int=2), "one"), (UUID(int=1), "two")):
+        ticket = grants.issue(UUID(int=1), "one", CHANGE)
+        with pytest.raises(ApiError):
+            grants.consume(ticket, uid, cookie, CHANGE)
+        with pytest.raises(ApiError):
+            grants.consume(ticket, UUID(int=1), "one", CHANGE)
+
+
+def test_disabled_auth_never_issues_a_grant(monkeypatch):
+    from rag_api.auth.setup import install
+    for key in ("AUTH_DATABASE_URL", "AUTH_HMAC_KEY", "AUTH_PUBLIC_ORIGIN", "AUTH_ACCOUNT_DATABASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("AUTH_MODE", "disabled")
+    monkeypatch.setenv("AUTH_REQUIRED", "false")
+    monkeypatch.setenv("AUTH_ACCOUNT_WRITES_ENABLED", "false")
+    app = FastAPI()
+    install(app)
+    assert not hasattr(app.state, "pack_grants")
+    assert not hasattr(app.state, "login_service")

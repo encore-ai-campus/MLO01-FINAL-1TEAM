@@ -217,7 +217,8 @@ async def put_active_pack(
 ) -> PackSwitchResponse:
     s = request.app.state
     result = await packs.switch_active_pack(
-        request.app, s.pool, body, ctx, s.cfg, trace_id(request), ip=client_ip(request),
+        request.app, s.pool, body, ctx, s.cfg, trace_id(request),
+        reauthenticated=getattr(request.state, "pack_reauthenticated", False), ip=client_ip(request),
         pii_block=pii_block(request),
     )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE

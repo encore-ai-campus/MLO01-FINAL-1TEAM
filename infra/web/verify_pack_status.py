@@ -41,6 +41,26 @@ def run():
             assert all(b[1] - a[1] >= 2990 for a, b in zip(calls, calls[1:]))
             assert page.locator("input[name=password]").input_value() == ""
             print(case, "POST 1 GET", reads, "elapsed_ms", round(calls[-1][1] - calls[0][1]))
+        for code, expected in [(401, "세션이 만료"), (403, "관리자 권한"), (409, "강제 전환 사유"),
+                               (429, "시도 횟수 제한"), (503, "서비스를 사용할 수 없습니다"), (200, "가려서 기록")]:
+            page = browser.new_page()
+            page.set_content("""<form id="pack-switch-form"><fieldset><input name="password" value="fixture">
+              <input name="active_pack" value="retail"></fieldset></form><span id="pack-result"></span>""")
+            page.evaluate("""code => {
+              window.calls = [];
+              window.fetch = async (_, opts) => {
+                calls.push(opts.method);
+                return Response.json({
+                  message:"강제 전환 사유가 필요합니다.", active_pack:"retail", status:"synced",
+                  sync_details:{app:"synced",pipe:"synced"}, warnings:["WARN:PII_IN_REASON"]
+                }, {status:code});
+              };
+            }""", code)
+            page.add_script_tag(path=str(script))
+            page.evaluate("() => { document.forms[0].requestSubmit(); document.forms[0].requestSubmit(); }")
+            expect(page.locator("#pack-result")).to_contain_text(expected)
+            assert page.evaluate("calls") == ["POST"]
+            print("PASS status", code, "POST 1")
         browser.close()
 
 

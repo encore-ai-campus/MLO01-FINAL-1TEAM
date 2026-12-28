@@ -239,6 +239,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     @app.exception_handler(ApiFailure)
     async def api_error(request, error):
         if error.http_status == 401 and app.state.local_login_enabled:
+            if request.url.path == "/ui/admin/settings/pack":
+                return JSONResponse({"error": {"code": "UNAUTHENTICATED"}}, status_code=401)
             headers = {"Cache-Control": "private, no-store", "Vary": "HX-Request"}
             if request.headers.get("HX-Request") == "true":
                 return Response(status_code=204, headers={**headers, "HX-Redirect": "/login"})
@@ -914,7 +916,10 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
         packs_res, packs_err = await optional_api(call(request, "GET", "/admin/v1/packs", deadline=10))
         nonce = None
         session = request.cookies.get(SESSION_COOKIE)
-        if packs_res and session and app.state.public_origin.startswith("https://"):
+        sync = packs_res.get("sync_details") if packs_res else None
+        if (isinstance(sync, dict) and packs_res.get("status") == "synced"
+                and sync.get("app") == sync.get("pipe") == "synced"
+                and session and app.state.public_origin.startswith("https://")):
             now = monotonic()
             for key in list(pack_forms):
                 if pack_forms[key][0] <= now:
@@ -956,15 +961,32 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             verified = await call(request, "POST", "/admin/v1/packs/reauth", origin=app.state.public_origin,
                                   json={"change": change, "password": password}, deadline=10)
         except ApiFailure as exc:
+            if exc.http_status == 401 and exc.code == "UNAUTHENTICATED":
+                raise
             if exc.http_status in (400, 401, 403, 422):
                 raise denied from None
             raise
         ticket = verified.get("grant")
         if not isinstance(ticket, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket):
             raise denied
-        result = await call(request, "PUT", "/admin/v1/packs/active", origin=app.state.public_origin,
-                            pack_grant=ticket, json=change)
-        return JSONResponse({key: result.get(key) for key in ("active_pack", "status", "sync_details")})
+        try:
+            result = await call(request, "PUT", "/admin/v1/packs/active", origin=app.state.public_origin,
+                                pack_grant=ticket, json=change)
+        except ApiFailure as exc:
+            if exc.http_status != 409:
+                raise
+            # Only the three fixed gate messages may cross this boundary.
+            safe = {
+                "최근 검증 기준을 충족한 평가 결과가 없어 강제 전환 사유가 필요합니다.",
+                "검증 게이트 강제 모드에서는 평가 기준을 충족하지 못한 팩으로 전환할 수 없습니다.",
+                "보안 검증(ACL 누수 또는 법령 혼입)에 위반된 팩으로는 전환할 수 없습니다.",
+            }
+            message = exc.message if exc.message in safe else "전환 조건이 충족되지 않아 변경하지 않았습니다."
+            return JSONResponse({"message": message}, status_code=409)
+        payload = {key: result.get(key) for key in ("active_pack", "status", "sync_details")}
+        if isinstance(result.get("warnings"), list) and "WARN:PII_IN_REASON" in result["warnings"]:
+            payload["warnings"] = ["WARN:PII_IN_REASON"]
+        return JSONResponse(payload)
 
     # -----------------------------------------------------------------------
     # External Groupware Embed (Live rag_api-connected floating widget!)
