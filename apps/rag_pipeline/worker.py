@@ -81,6 +81,8 @@ from rag_shared.review_tasks import DocTask, open_task, refresh_flags, reject_pe
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
+from rag_shared.text_reading import TextReader
+from rag_shared.text_reading.client import scan_reader
 from rag_shared.upload_formats import MARKDOWN
 from rag_shared.version_header import REPLACES_KEY
 
@@ -221,6 +223,7 @@ class Worker:
     retry_delays_s: tuple[int | float, ...] | None = None
     archive_io_timeout_s: float | None = None
     convert_memory_bytes: int | None = None
+    text_reader: TextReader | None = None  # 스캔본의 글자를 읽는 서버. main 이 한 프로세스의 워커들에 같은 것을 넘김
     upload_review_policy: UploadReviewPermissions | None = None
     model: Model | None = None  # 이 프로세스의 임베딩 모델. 저장된 벡터의 모델과 견줌
     closed_gate: ClosedNotice = field(default_factory=ClosedNotice)  # main 이 한 프로세스의 워커들에 같은 것을 넘김
@@ -649,16 +652,17 @@ async def main() -> None:
             background.append(asyncio.create_task(conflict_weights.watch(pool)))
             last_policy: dict = {}
             closed_gate = ClosedNotice()
-            await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
-                                          name=f"{socket.gethostname()}:{os.getpid()}:{n}",
-                                          embed_max_tokens=cfg.embed_max_tokens,
-                                          archive_store=archive_store, graph_sync=graph_sync,
-                                          poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
-                                          retry_delays_s=cfg.worker_retry_delays_s,
-                                          archive_io_timeout_s=cfg.archive_io_timeout_s,
-                                          convert_memory_bytes=cfg.convert_memory_mb << 20, model=Model.of(cfg), closed_gate=closed_gate,
-                                          conflict_weights=conflict_weights, last_policy=last_policy).loop(cfg.database_url, stop)
-                                   for n in range(cfg.worker_concurrency)))
+            async with scan_reader() as text_reader:
+                await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
+                                              name=f"{socket.gethostname()}:{os.getpid()}:{n}",
+                                              embed_max_tokens=cfg.embed_max_tokens,
+                                              archive_store=archive_store, graph_sync=graph_sync,
+                                              poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
+                                              retry_delays_s=cfg.worker_retry_delays_s,
+                                              archive_io_timeout_s=cfg.archive_io_timeout_s,
+                                              convert_memory_bytes=cfg.convert_memory_mb << 20, text_reader=text_reader, model=Model.of(cfg), closed_gate=closed_gate,
+                                              conflict_weights=conflict_weights, last_policy=last_policy).loop(cfg.database_url, stop)
+                                       for n in range(cfg.worker_concurrency)))
         finally:
             for task in background:
                 task.cancel()

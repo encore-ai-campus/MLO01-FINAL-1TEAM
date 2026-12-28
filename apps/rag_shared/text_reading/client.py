@@ -1,5 +1,6 @@
 """글자 읽기 서버를 HTTP 로 부름. 회사 인증서를 가진 서버(또는 같은 컴퓨터)만, 리다이렉트와 프록시 환경 변수는 따르지 않음."""
 import asyncio
+import logging
 import ssl
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -11,6 +12,7 @@ from rag_shared.internal_http import internal_https_client
 from rag_shared.text_reading import BAD_ANSWER, BUSY, CERTIFICATE, REFUSED, TIMEOUT, UNREACHABLE, Block, ReadFailed, TextReader, wire
 from rag_shared.text_reading.settings import ORIGIN, TextReadingSettings
 
+log = logging.getLogger(__name__)
 ANSWER_MAX = 1_048_576  # 화면 한 장의 글은 수십 KB. 입력 그림을 돌려주는 답을 메모리에 다 올리지 않음
 
 
@@ -80,6 +82,18 @@ class HttpTextReader:
 
     async def close(self) -> None:
         await self._http.aclose()
+
+
+@asynccontextmanager
+async def scan_reader() -> AsyncIterator[TextReader | None]:
+    """PIPE 의 프로세스 하나(워커 · 이관 · 퇴사자 폐기)가 스캔본에 쓸 것. 환경 변수로 만들고 끝나면 닫음."""
+    reader = text_reader(TextReadingSettings.from_env())
+    log.info("스캔본의 글자 읽기 서버: %s", "있음" if reader else "없음(스캔본은 읽지 않음)", extra={"event": "startup.text_reading"})
+    try:
+        yield reader
+    finally:
+        if reader is not None:
+            await reader.close()
 
 
 def text_reader(cfg: TextReadingSettings) -> TextReader | None:
