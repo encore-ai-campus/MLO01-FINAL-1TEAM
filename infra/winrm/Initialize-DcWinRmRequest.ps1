@@ -12,6 +12,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+if ($Action -ne 'Audit' -and $null -ne (Get-Variable PSSenderInfo -ValueOnly -ErrorAction SilentlyContinue)) {
+    throw 'Run initial enrollment from the DC console.'
+}
 $computer = Get-CimInstance -ClassName Win32_ComputerSystem
 $actualFqdn = "$($computer.DNSHostName).$($computer.Domain)"
 $role = $computer.DomainRole
@@ -65,7 +68,10 @@ $rules = @(
     }
 )
 $serverAuthentication = @(Get-ChildItem Cert:\LocalMachine\My | Where-Object {
-    $_.HasPrivateKey -and @($_.EnhancedKeyUsageList.ObjectId) -contains '1.3.6.1.5.5.7.3.1'
+    $cert = $_
+    $eku = @($cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' })
+    $cert.HasPrivateKey -and ($eku.Count -eq 0 -or
+        @($eku | ForEach-Object { $_.EnhancedKeyUsages } | Select-Object -ExpandProperty Value) -contains '1.3.6.1.5.5.7.3.1')
 } | Select-Object Subject,Thumbprint,NotAfter)
 
 [pscustomobject]@{
@@ -87,8 +93,11 @@ if ($Action -eq 'Audit') { return }
 
 $certificateRequest = Join-Path $OutputDirectory 'server.req'
 $certificateInf = Join-Path $OutputDirectory 'server.inf'
+if (@(Get-ChildItem Cert:\LocalMachine\REQUEST -ErrorAction Stop).Count) {
+    throw 'Review existing pending machine requests before creating another key.'
+}
 if ($serverAuthentication.Count -gt 0) {
-    throw 'A certificate with a private key and Server Authentication already exists. Review it before creating a request.'
+    throw 'An existing key with Server Authentication or unrestricted EKU needs review.'
 }
 if (@($listeners | Where-Object Transport -eq 'HTTPS').Count -gt 0) {
     throw 'An HTTPS listener already exists. Review its certificate before creating a request.'

@@ -29,13 +29,13 @@ $before
 
 ```powershell
 $argsDc = @{ServerFqdn=$fqdn; ServerAddress=$serverIp; ManagementAddress=$pcIp; RootCertificate=$rootDer; ServerCertificate=$leafDer; RootSha256=$rootHash; ServerSha256=$leafHash}
-.\infra\winrm\Enable-DcWinRmHttps.ps1 @argsDc
-.\infra\winrm\Enable-DcWinRmHttps.ps1 @argsDc -Apply
+.\infra\winrm\Enable-DcWinRmHttps.ps1 @argsDc -GuardOtherSources
+.\infra\winrm\Enable-DcWinRmHttps.ps1 @argsDc -GuardOtherSources -Apply
 ```
 
-적용 시 키의 비내보내기 속성과 실제 개인 키 연산을 검사한다. 공개 루트 신뢰, 체인 및 폐기 확인, 머신 요청 수락과 키 재확인 순서로 진행한다. 기존 HTTP 또는 RDP 경로를 유지한다. HTTPS 리스너와 Domain 프로필 방화벽은 서버 IPv4 하나와 관리 PC IPv4 하나만 사용한다.
+적용 시 키의 비내보내기 속성과 실제 개인 키 연산을 검사한다. 관리자가 이미 승인·설치한 공개 루트로 체인과 온라인 폐기 상태를 먼저 확인하고 머신 요청 수락 후 키를 재확인한다. 자동 루트 가져오기는 하지 않는다. 기존 HTTP 또는 RDP 경로를 유지한다. HTTPS 리스너와 모든 프로필(Any)의 허용·차단 규칙은 서버 IPv4 하나와 관리 PC IPv4 하나만 사용한다.
 
-기존 허용 규칙이 겹칠 때는 먼저 프로그램, 서비스, 원본과 인증된 차단 예외를 점검한다. 다른 IP의 차단이 승인된 경우에만 `-GuardOtherSources`를 사전 검사와 적용 양쪽에 추가한다. TCP 5986과 지정된 DC IPv4에 한정해 관리 PC 이외의 유니캐스트 원본을 명시적으로 차단한다. 리스너 생성 전에 영구 정책과 실제 정책의 두 주소 범위를 대조한다. 인증된 차단 예외가 있으면 중단한다. HTTP.sys가 수신하는 환경에서는 PID 4를 확인한 후 System 프로그램에 단일 원본 허용 규칙을 적용한다. 관리 PC의 성공과 별도 비관리 호스트의 실패를 모두 확인한다. [Windows 방화벽 규칙 우선순위](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules)를 적용한다.
+기존 허용 규칙이 겹칠 때는 먼저 프로그램, 서비스, 원본과 인증된 차단 예외를 점검한다. 새 적용은 관리 PC 이외의 원본 차단 승인과 `-GuardOtherSources`가 필요하다. Domain·Private·Public의 실효 정책과 모든 프로필의 겹치는 허용 규칙을 검사한다. 기존 Domain 전용 규칙은 별도 승인한 전환 전까지 거부한다. TCP 5986과 지정된 DC IPv4에 한정해 관리 PC 이외의 유니캐스트 원본을 명시적으로 차단한다. 리스너 생성 전에 영구 정책과 실제 정책의 두 주소 범위를 대조한다. 인증된 차단 예외가 있으면 중단한다. HTTP.sys가 수신하는 환경에서는 PID 4를 확인한 후 System 프로그램에 단일 원본 허용 규칙을 적용한다. 관리 PC의 성공과 별도 비관리 호스트의 실패를 모두 확인한다. [Windows 방화벽 규칙 우선순위](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules)를 적용한다.
 
 ## 관리 PC에서 검증
 
@@ -62,6 +62,14 @@ openssl s_client -connect "$FQDN:389" -starttls ldap -servername "$FQDN" -tls1_2
 
 - 정상 TLS 확인 후에만 승인된 시험 계정으로 암호를 대화형 입력하고 RootDSE 범위만 조회한다. bind 실패 시 자동 재시도를 중단한다. 계정 및 LDAP 응답은 증빙에서 제외한다. AD DS, DNS 서비스, A와 LDAP SRV를 이전 기록과 비교한다.
 
+## 콘솔과 복구 조건
+
+1. 승인된 로컬 콘솔에서 실행한다. 비상 관리 경로를 유지한다. 원격 PowerShell 또는 기존 5986 연결이 있으면 쓰기 전에 중지한다. 네트워크 범주 전환이나 다른 관리자의 변경이 예상되면 작업을 연기한다. 모든 프로필에서 단일 PC 허용과 그 외 원본 차단에 대한 승인을 먼저 확인한다.
+2. 사전 스냅샷의 규칙, HTTP·HTTPS 리스너, 주소, 지문과 원본 범위를 승인 기록에 연결한다. 보존 기한은 작업 시작 전 조직 정책으로 지정하고 복구와 검토가 끝날 때까지 유지한다. 기한이 지나면 책임자가 별도 확인하여 정리한다. 자동 삭제는 없다.
+3. 잘못된 관리 주소로 적용된 경우 새 주소를 넣어 재실행하지 않는다. 콘솔에서 최초 스냅샷에 없던 전용 허용 규칙 한 개만 이름·포트·주소·프로그램·프로필을 양쪽 저장소에서 대조한 뒤 철회한다. 새 HTTPS 리스너만 WSMan 경로, HTTPS, 바인딩 IP, 5986, 호스트명, 지문을 모두 대조한다. 확인된 경우에만 WSMan의 winrm/config/Listener 리소스에 정확한 Address와 Transport=HTTPS 두 선택자를 지정해 제거한다. 와일드카드나 상위 경로 삭제는 금지한다.
+4. 리스너와 5986 수신이 둘 다 없고 원래 차단 규칙도 없었던 경우에만 이번 전용 차단 규칙을 원본 대조 후 제거한다. 수신기나 지문이 다르거나 확인에 실패하면 차단을 유지한다. 기존 HTTP·RDP와 나머지 정책을 기준점과 비교하고 관리 원본을 재승인받는다. 기존 객체의 주소 변경은 최초 설치 도구의 범위 밖이다.
+5. 코드의 자동 복구는 이번 실행에서 생성이 확인된 객체에만 적용된다. 프로세스 종료나 생성 응답 유실은 수동 대조가 필요하다. 인증서·기존 신뢰·머신 키는 자동으로 철회하지 않는다.
+
 ## 복구와 갱신
 
 ### CA 원장과 암호화 백업
@@ -73,6 +81,8 @@ openssl s_client -connect "$FQDN:389" -starttls ldap -servername "$FQDN" -tls1_2
 5. 실제 복구 시 발급을 중지하고 최신 신뢰 지문, 발급 기록과 공개 CRL 번호를 별도 증빙과 대조한다. 백업이 더 오래됐거나 폐기 이력이 누락됐다면 발급과 게시를 보류한다. 검증한 사본을 별도 승인 후 활성화하고 클라이언트 검증과 새 백업을 수행한다.
 
 ### 갱신 및 폐기
+
+**두 스크립트 모두 최초 설치 전용이다.** Initialize는 기존 서버 인증용 키(만료 포함), EKU 제한이 없는 키, 대기 중인 머신 요청 또는 기존 HTTPS 리스너를 발견하면 신규 요청을 거부한다. Enable은 다른 인증서로 바인딩된 리스너를 교체하지 않는다. SAN은 승인한 DNS 이름 하나, EKU는 서버 인증 하나, CA는 false, KeyUsage는 전자서명과 키 암호화, 최초 적용 잔여기간은 최소 30일로 제한한다. 갱신은 별도 작업으로 기존 지문, AD DS 의존성, 새 CSR, 전환 및 이전 유효 바인딩 복구 계획을 승인받는다. 기존 인증서를 지우거나 검사 조건을 낮춰 최초 설치를 반복하지 않는다.
 
 - 갱신은 새 머신 요청과 새 일련번호로 진행한다. 기존 원장과 키를 보존하고 현재 리스너의 지문이 일치할 때만 교체한다. 새 인증서로 모든 TLS 경로와 비상 접근을 확인한 뒤 기존 인증서의 사용 종료를 기록한다.
 - 폐기 대상은 발급자와 일련번호, 지문을 모두 대조한다. 폐기 사유와 승인자를 남기고 발급 원장의 해당 리프만 폐기한다. 증가한 CRL 번호, 폐기 일련번호 포함, 서명 및 다음 갱신 시각을 검증한 후 기존 게시본 해시가 일치할 때만 원자 교체한다. 배포 URL에서 다시 받아 폐기한 인증서의 검증 실패와 유효한 인증서의 검증 성공을 확인한다.

@@ -5,7 +5,9 @@ param(
     [ValidatePattern('^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$')]
     [string]$ServerFqdn,
     [Parameter(Mandatory)]
-    [ipaddress]$ExpectedAddress,
+    [Alias('ExpectedAddress')]
+    [ValidatePattern('^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}\z')]
+    [string]$ExpectedAddressInput,
     [Parameter(Mandatory)]
     [ValidatePattern('^[a-fA-F0-9]{64}$')]
     [string]$ExpectedLeafSha256,
@@ -15,6 +17,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$ExpectedAddress = [ipaddress]$ExpectedAddressInput
 $resolved = @(Resolve-DnsName -Name $ServerFqdn -Type A -DnsOnly | Where-Object Type -eq 'A' | Select-Object -ExpandProperty IPAddress)
 if (@($resolved | Select-Object -Unique).Count -ne 1 -or $resolved[0] -ne $ExpectedAddress.ToString()) {
     throw 'The management PC does not resolve the FQDN to the approved address.'
@@ -54,6 +57,17 @@ $remoteProbe = $null
 $localProbe = $null
 $returnedProbe = $null
 $ownsRemoteProbe = $false
+$removeProbe = {
+    param($TargetSession,$ProbeIdentifier)
+        Invoke-Command -Session $TargetSession -ErrorAction Stop -ScriptBlock {
+            param([string]$Id)
+            if ($Id -notmatch '^[a-f0-9]{32}$') { throw 'Unexpected cleanup ID.' }
+            $dir = Join-Path $env:ProgramData "WinRM-test-$Id"
+            $path = Join-Path $dir 'out.txt'
+            if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -ErrorAction Stop }
+            if (Test-Path -LiteralPath $dir -PathType Container) { [IO.Directory]::Delete($dir,$false) }
+        } -ArgumentList $ProbeIdentifier
+}
 $verified = $false
 try {
     $connection = @{
@@ -135,6 +149,8 @@ try {
     if ($remoteDigest -ne $digest -or (Get-FileHash -LiteralPath $returnedProbe -Algorithm SHA256).Hash -ne $digest) {
         throw 'File transfer round-trip verification failed.'
     }
+    & $removeProbe $session $probeId
+    $ownsRemoteProbe = $false
     $firstId = $session.InstanceId
     Remove-PSSession -Session $session
     $session = $null
@@ -164,14 +180,7 @@ try {
     }
 } finally {
     if ($session -and $ownsRemoteProbe) {
-        Invoke-Command -Session $session -ErrorAction Continue -ScriptBlock {
-            param([string]$Id)
-            if ($Id -notmatch '^[a-f0-9]{32}$') { throw 'Unexpected cleanup ID.' }
-            $dir = Join-Path $env:ProgramData "WinRM-test-$Id"
-            $path = Join-Path $dir 'out.txt'
-            if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -ErrorAction Stop }
-            if (Test-Path -LiteralPath $dir -PathType Container) { [IO.Directory]::Delete($dir,$false) }
-        } -ArgumentList $probeId
+        try { & $removeProbe $session $probeId } catch { Write-Warning 'Check protected probe cleanup on the DC.' }
     }
     if ($probeFolder -and (Test-Path -LiteralPath $probeFolder -PathType Container)) {
         foreach ($probe in @($localProbe,$returnedProbe)) {

@@ -53,7 +53,7 @@ function Assert-Sequence([string]$Source, [string[]]$Terms) {
 }
 Assert-Sequence $enable.Extent.Text @(
     'REQUEST','GetPublicKeyString()', '$overlap.Count', '$PSCmdlet.ShouldProcess',
-    'Assert-ServerKey $pending[0]', 'Import-Certificate', 'Assert-ApprovedLeafChain $leaf $root',
+    'Assert-ServerKey $pending[0]', 'Assert-ApprovedLeafChain $leaf $root',
     'certreq.exe -q -accept -machine', 'Assert-ServerKey (Get-Item', '-Action Block', 'Confirm-OtherSourceBlock',
     'New-Item -Path WSMan:', 'New-NetFirewallRule', 'Assert-ScopedRule $effective', 'Confirm-OtherSourceBlock'
 )
@@ -66,6 +66,7 @@ Assert-Sequence $asts['Save-DcTransportState'].Extent.Text @(
     'SetAccessRuleProtection', 'CreateDirectory', 'AreAccessRulesProtected', 'advfirewall export',
     'winrm.cmd', 'Get-ADRootDSE', 'Get-DnsServerZone', 'Export-Csv', 'Import-Csv', 'Snapshot hash mismatch'
 )
+if ($enable.Extent.Text -match 'Import-Certificate|Remove-Item|Profile Domain|Any\|Domain') { throw 'Unsafe bootstrap operation.' }
 foreach ($ast in $asts.Values) {
     if ($ast.Extent.Text -match 'Skip(CA|CN|Revocation)Check|Set-WSManQuickConfig|Enable-PSRemoting|Export-PfxCertificate|Restart-(Computer|Service)|Set-AD[A-Za-z]+|Set-Dns[A-Za-z]+') {
         throw 'Unexpected sensitive operation in the transport scripts.'
