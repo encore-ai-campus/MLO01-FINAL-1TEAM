@@ -70,13 +70,13 @@ def a_case(rnd) -> tuple:
     meta = {"dept_owner": rnd.choice(("HR", "FIN")), "doc_type": rnd.choice(KINDS), "allowed_depts": list(depts), "security_level": rnd.choice((level, None))}
     if existing and mode == "new_version" and rnd.random() < 0.7:
         meta |= {"dept_owner": existing.dept_owner, "allowed_depts": list(existing.allowed_depts), "security_level": rnd.choice((existing.security_level, None))}
-    return rnd.choice(PEOPLE), mode, meta, existing, rnd.choice(("md", "md", "pdf"))
+    return rnd.choice(PEOPLE), mode, meta, existing
 
 
 def upload_answers(before: DocumentWorkflowPolicy, now: UploadReviewPermissions, case: tuple) -> tuple[tuple, tuple]:
-    ctx, mode, meta, existing, form = case
-    return (answered(old.can_use_upload_mode(before, ctx, mode), lambda: old.check_access(ctx, mode, meta, existing, before, form, ("pdf",))),
-            answered(permitted(granted(default_reader(ctx), now.rules), UPLOADS[mode]), lambda: ingestion._check_access(default_reader(ctx), mode, meta, existing, now, form)))
+    ctx, mode, meta, existing = case
+    return (answered(old.can_use_upload_mode(before, ctx, mode), lambda: old.check_access(ctx, mode, meta, existing, before, "md", ())),
+            answered(permitted(granted(default_reader(ctx), now.rules), UPLOADS[mode]), lambda: ingestion._check_access(default_reader(ctx), mode, meta, existing, now)))
 
 
 def empty(before: DocumentWorkflowPolicy, role: str) -> bool:
@@ -85,7 +85,7 @@ def empty(before: DocumentWorkflowPolicy, role: str) -> bool:
 
 
 def why_upload_differs(before: DocumentWorkflowPolicy, case: tuple, a: tuple, b: tuple) -> str:
-    ctx, _, meta, existing, _ = case
+    ctx, _, meta, existing = case
     if empty(before, ctx.role) and b == (403, "role_required") and a[0] in (403, 404, 409, 422):
         return "올릴 수 있는 것이 없는 역할은 입구에서 403"
     if existing and meta["doc_type"] != existing.doc_type and a[:2] == (202, False) and (b[0] == 409 or b[:2] == (202, True)):
@@ -116,9 +116,9 @@ def test_the_refusal_without_the_visibility_check_before_it():
             ctx, doc, kind = rnd.choice(PEOPLE), rnd.choice(DOCS), rnd.choice(KINDS)
             a = old.evaluate_upload(before, ctx, mode="new_version", doc_type=kind, sec_level=doc.security_level, dept_owner=doc.dept_owner, existing_dept_owner=doc.dept_owner,
                                     existing_doc_type=doc.doc_type, existing_has_pending_review=doc.has_pending_review, existing_sec_level=doc.security_level)
-            b = evaluate_upload(now, granted(default_reader(ctx), now.rules), "md", asdict(doc) | {"doc_type": kind}, asdict(doc))
+            b = evaluate_upload(now, granted(default_reader(ctx), now.rules), asdict(doc) | {"doc_type": kind}, asdict(doc))
             hidden = not can_view(default_reader(ctx).view, asdict(doc))
-            assert b.hidden == hidden and not b.format_only  # 옛 설정에는 형식을 가리는 올리기가 없음
+            assert b.hidden == hidden
             if a.audit_reason != b.refused:
                 why["숨길 문서" if hidden else "모름"] += 1
     assert set(why) == {"숨길 문서"}, why

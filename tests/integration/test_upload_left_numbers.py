@@ -3,7 +3,7 @@ import json
 
 import pytest
 from company_rules import COMPANIES
-from convert_files import docx, lines, pdf
+from convert_files import docx, hwpx, lines, pdf
 from fakes import settings_snapshot
 from test_upload_convert import MD, on_site, tokenizer  # noqa: F401 — 같은 자리에서 돎
 
@@ -11,13 +11,18 @@ from rag_shared.policy_settings.upload_review_permissions import UploadReviewPer
 
 RULE = "제1조(정산) 출장비는 실비로 정산한다."
 RRN, PHONE = "담당 900101 1234567", "연락처 01012345678"  # 하이픈이 없어 본문을 가릴 때는 못 보는 꼴
-MANAGER_PDF = UploadReviewPermissions.model_validate(COMPANIES["라: 부서 관리자는 PDF 까지 바로 게시"])
+UNREAD = UploadReviewPermissions.model_validate(COMPANIES["라: 부서 관리자의 검수를 끔"])
 WHERE = {"security_level": "B"}
 
 
-def open_pdf(s) -> None:
+def every_format(*texts) -> dict[str, bytes]:
+    return {"md": "\n\n".join(("## 제1조(정산)", *texts, "")).encode(), "docx": docx(*texts), "hwpx": hwpx(*texts), "pdf": pdf(lines(*texts))}
+
+
+def review_off(s) -> None:
+    """부서 관리자의 검수를 끈 회사."""
     s.apps[0].state.settings_snapshot = settings_snapshot(
-        departments={"FIN": True, "HR": True, "COMMON": True}, upload_review_permissions=MANAGER_PDF)
+        departments={"FIN": True, "HR": True, "COMMON": True}, upload_review_permissions=UNREAD)
 
 
 @pytest.mark.parametrize(("text", "also_block", "status", "warning"), [
@@ -26,7 +31,7 @@ def open_pdf(s) -> None:
     (PHONE, ("phone_number",), "pending_review", "WARN:CONVERT_PII_PHONE_NUMBER:1")])  # 회사가 연락처도 막기로 함
 def test_a_number_the_company_blocks_keeps_the_version_for_a_reader(on_site, text, also_block, status, warning):  # noqa: F811
     async def go(s):
-        open_pdf(s)
+        review_off(s)
         if also_block:
             blocked = ["resident_registration_number", "driver_license_number", "card_number", "account_number", "passport_number", *also_block]
             await s.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('input_pii_policy', $1::jsonb)",
@@ -60,7 +65,7 @@ TABLE = "## 제1조(담당)\n\n| 성명 | 앞 | 뒤 |\n|---|---|---|\n| 홍길�
     ids=["md_table", "md_phone_only", "md_title", "pdf_title"])
 def test_the_format_and_the_place_of_the_number_do_not_matter(on_site, name, data, title, status, warning):  # noqa: F811
     async def go(s):
-        open_pdf(s)
+        review_off(s)
         got = await s.accepted(name, data, "fin", title=title, **WHERE)
         await s.run()
         v = await s.version(got["doc_id"])
@@ -72,7 +77,7 @@ def test_the_format_and_the_place_of_the_number_do_not_matter(on_site, name, dat
 def test_the_text_taken_back_and_sent_as_markdown_is_still_held(on_site):  # noqa: F811
     """번호가 남아 검수로 간 PDF 의 바뀐 글을 받아, 번호는 두고 다른 낱말만 고쳐 올림."""
     async def go(s):
-        open_pdf(s)
+        review_off(s)
         got = await s.accepted("a.pdf", pdf(lines(RULE, RRN)), "fin", **WHERE)
         await s.run()
         first = await s.version(got["doc_id"])
@@ -99,11 +104,11 @@ def test_the_text_taken_back_and_sent_as_markdown_is_still_held(on_site):  # noq
 def test_it_does_not_push_out_a_version_that_already_waits(on_site):  # noqa: F811
     """접수에서는 바로 게시라 막히지 않으므로, 워커가 접수와 같은 규칙으로 막음. 먼저 온 판과 현행 판은 그대로."""
     async def go(s):
-        open_pdf(s)
+        review_off(s)
         got = await s.accepted("a.md", MD.format("첫").encode(), "fin", **WHERE)
         await s.run()
         now = (await s.version(got["doc_id"]))["version_id"]
-        await s.accepted("a.docx", docx(RULE), "fin", mode="new_version", doc_id=got["doc_id"], **WHERE)
+        await s.accepted("a.docx", docx(RULE, RRN), "fin", mode="new_version", doc_id=got["doc_id"], **WHERE)
         await s.run()
         waiting = await s.version(got["doc_id"])
         assert waiting["version_status"] == "pending_review"
@@ -117,22 +122,23 @@ def test_it_does_not_push_out_a_version_that_already_waits(on_site):  # noqa: F8
 
 
 def test_even_the_company_administrator_reads_a_version_with_a_blocked_number_first(on_site):  # noqa: F811
-    """회사 설정은 기본값. 전사 관리자의 바꾼 문서는 바로 게시되고 경고가 진행 상태에 보임. 막는 번호가 남은 것만 멈추고, 본 뒤에 스스로 승인할 수 있음."""
+    """회사 설정은 기본값. 전사 관리자의 문서는 형식과 상관없이 바로 게시되고 경고가 진행 상태에 보임. 막는 번호가 남은 것만 멈추고, 본 뒤에 스스로 승인할 수 있음."""
     async def go(s):
-        for name, data, status in (("a.docx", docx(RULE), "active"), ("a.pdf", pdf(lines(RULE, PHONE)), "active"), ("a.pdf", pdf(lines(RULE, RRN)), "pending_review")):
-            got = await s.accepted(name, data, "ceo", **WHERE)
+        cases = [(form, data, status) for text, status in ((PHONE, "active"), (RRN, "pending_review")) for form, data in every_format(RULE, text).items()]
+        for form, data, status in cases:
+            got = await s.accepted(f"a.{form}", data, "ceo", **WHERE)
             await s.run()
             v = await s.version(got["doc_id"])
-            assert v["version_status"] == status
-            assert (await s.status(got["job_id"], "ceo"))["warnings"] == v["convert_warnings"]
-        assert v["convert_warnings"] == ["WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1"]
+            assert (v["source_format"], v["version_status"]) == (form, status)
+            left = "PHONE_NUMBER" if status == "active" else "RESIDENT_REGISTRATION_NUMBER"
+            assert (await s.status(got["job_id"], "ceo"))["warnings"] == v["convert_warnings"] == [f"WARN:CONVERT_PII_{left}:1"]
         assert (await s.call("POST", f"/{got['doc_id']}/versions/{v['version_id']}/approve", "ceo", json={})).status_code == 202
         await s.run()
         assert (await s.version(got["doc_id"]))["version_status"] == "active"
     on_site(go)
 
 
-@pytest.mark.parametrize(("name", "data"), [("a.md", MD.format("첫").encode()), ("a.pdf", pdf(lines(RULE)))])
+@pytest.mark.parametrize(("name", "data"), [(f"a.{form}", data) for form, data in every_format(RULE).items()], ids=["md", "docx", "hwpx", "pdf"])
 def test_a_system_administrator_waits_for_someone_else_by_default(on_site, name, data):  # noqa: F811
     async def go(s):
         got = await s.accepted(name, data, "admin", **WHERE)

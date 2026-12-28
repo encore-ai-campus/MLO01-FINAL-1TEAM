@@ -107,8 +107,8 @@ def _feature(**changes) -> dict:
 
 
 def _work(*rules: dict, **changes) -> dict:
-    """올리기 · 검수의 설정. 규칙 한 줄은 `_rule` 의 것이고, 바로 게시와 검수는 한 줄에 적지 못함."""
-    return {"rules": [_rule(**{"actions": ["upload_new", "publish_new"], "formats": ["md", "pdf"]} | rule) for rule in rules],
+    """올리기 · 검수의 설정. 규칙 한 줄은 `_rule` 의 것."""
+    return {"rules": [_rule(**{"actions": ["upload_new", "publish_new", "approve"]} | rule) for rule in rules],
             "deny": [{"who": {"roles": ["EMPLOYEE"], "users": [UUID]}, "actions": ["approve", "reject"], "when": "uploaded_by_me"}],
             "block_overwrite_pending_review": False} | changes
 
@@ -252,7 +252,7 @@ BASES: dict[str, list] = {
                       {"mode": "feedback_only", "pending_hours": 168, "keep_days": 365}],
     "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
                              {"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["unpublish"], "scope": "own_dept"}]}],
-    "upload_review_permissions": [_work({}), {**_work(), "rules": [_rule(actions=["upload_new", "approve"])]}],  # 모든 칸이 한 번씩. 기본값은 바꾸지 않은 채로 `MUST_ACCEPT` 에
+    "upload_review_permissions": [_work({})],  # 모든 칸이 한 번씩. 기본값은 바꾸지 않은 채로 `MUST_ACCEPT` 에
     "document_view_permissions": [DEFAULTS["document_view_permissions"].model_dump(mode="json"), _views({}, hide=["B", "C"]),
                                   {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}],
     "roles": [DEFAULTS["roles"].model_dump(mode="json"), _roles(DIVISION_HEAD={"name": "본부장", "grade_a": ["own_dept", "ENG"], "can": ["change_a_access", "edit_permissions"]},
@@ -348,13 +348,12 @@ RELATED: dict[str, list] = {
         *(_work({"actions": actions}) for actions in (                                      # 바로 게시 · 종류 바꾸기에 올리기가 같은 줄에
             ["publish_new"], ["publish_version"], ["change_doc_type"], ["upload_new", "publish_version"], ["upload_version", "publish_new"],
             ["upload_new", "change_doc_type"], ["approve", "publish_new"], ["publish_new", "upload_new"], ["change_doc_type", "upload_version"])),
-        *({**_work(), "rules": [_rule(actions=actions, **formats)]} for formats in ({}, *({"formats": value} for value in (
-            ["md"], ["pdf", "hwpx", "docx", "md"], [], ["md", "md"], ["hwp"], ["*"], [["md"]], "md", None, {"md": 1})))
-          for actions in (["upload_new"], ["upload_new", "publish_new"], ["upload_version", "publish_version"], ["approve"], ["upload_new", "reject"],
-                          ["upload_new", "publish_new", "approve"])),
-        *({**_work(), "rules": [_rule(), odd]} for odd in (None, "formats", ["formats"], 1, [])),  # 규칙이 객체가 아님
-        *COMPANIES.values(),                                                              # 회사 예. 모두 받음
+        _work({"formats": ["md"]}), *COMPANIES.values(),                                    # 형식은 규칙의 칸이 아님. 회사 예는 모두 받음
         _work({"actions": ["publish_new"]}, {"actions": ["upload_new"]}),                  # 다른 줄의 올리기는 세지 않음
+        *(_work(deny=[{"who": {"roles": roles}, "actions": actions, "when": "uploaded_by_me"}]) for roles in (
+            *([role] for role in ROLE_NAMES), ["CEO", "ADMIN"], ["ADMIN", "CEO"], ["CEO", "CEO"], ["ADMIN", "CEO", "CEO"], ["CEO", "SYSTEM"], ["CEO", 1], ["CEO", ["CEO"]], [], "CEO", {"CEO": 1}, None)
+          for actions in (["publish_new"], ["publish_version", "approve"], ["publish_new", "publish_new"], ["upload_version"])),
+        *(_work({"who": {"roles": [role]}}) for role in ROLE_NAMES),                       # 규칙에는 전사 관리자를 못 적음
         *(_work(deny=[deny]) for deny in (
             {"who": {"roles": ["ADMIN"]}, "actions": ["approve"]}, {"who": {"roles": ["ADMIN"]}, "actions": ["approve"], "when": "always"},
             {"who": {"roles": ["ADMIN"]}, "actions": ["upload_new"], "when": "uploaded_by_me"}, {"who": {"roles": ["ADMIN"]}, "actions": [], "when": "uploaded_by_me"})),
