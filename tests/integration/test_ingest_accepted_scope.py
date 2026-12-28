@@ -13,7 +13,7 @@ from fastapi import Request
 from test_api_documents_admin import ADMIN_UID, DOCS, _as, _ctx
 from test_api_documents_approval_scope import _app as _api_app
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
-from test_document_workflow_e2e import UPLOAD, _make_pipe_app, _md, _prepare_both, tokenizer  # noqa: F401 (tokenizer 고정물)
+from test_document_workflow_e2e import DESIGNATED_UID, UPLOAD, _make_pipe_app, _md, _prepare_both, tokenizer  # noqa: F401 (tokenizer 고정물)
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_management import one, versions
 from test_pipeline_worker import CountingEmbedder
@@ -23,6 +23,7 @@ from rag_pipeline.storage import S3OriginalStore
 from rag_shared.auth_context import get_auth_context
 
 CONTEXTS = {
+    "ceo": _ctx(DESIGNATED_UID, "CEO", "COMMON"),  # 바로 게시하는 사람
     "admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"),
     "fin_admin": _ctx(ADMIN_UID, "ADMIN", "FIN"),  # A급 FIN 문서는 열람 부서에 든 ADMIN 만 다룸
     "fin_mgr": _ctx(FIN, "DEPT_MANAGER", "FIN"),
@@ -60,9 +61,9 @@ async def _env(s3, raw, tok, embedder=None):
                 assert r.status_code == 202, r.text
                 return r.json()["job_id"]
 
-            async def seed(did, allowed, level="B", actor="admin"):
-                """현행 v1.0(옛 문구). ADMIN 바로 게시."""
-                await upload(actor, _head(did, allowed, level, "옛문구"))
+            async def seed(did, allowed, level="B"):
+                """현행 v1.0(옛 문구). 전사 관리자가 바로 게시."""
+                await upload("ceo", _head(did, allowed, level, "옛문구"))
                 await one(env.w, pipe_pool)
                 assert (await versions(db.owner, did))["v1.0"]["version_status"] == "active"
 
@@ -158,8 +159,8 @@ def test_grade_omitted_revision_keeps_the_grade_a_accepted_at_intake(tokenizer):
     async def go(s3, raw):
         async with _env(s3, raw, tokenizer) as e:
             wide, keep = "IT-FIN-945", "IT-FIN-946"
-            await e.seed(wide, "FIN", level="A", actor="fin_admin")
-            await e.seed(keep, "FIN", level="A", actor="fin_admin")
+            await e.seed(wide, "FIN", level="A")
+            await e.seed(keep, "FIN", level="A")
             job = await e.revise("fin_mgr", wide, "FIN", level=None)
             assert await e.owner.fetchval("SELECT accepted_security_level FROM pipeline_job WHERE job_id = $1",
                                           uuid.UUID(job)) == "A"
@@ -173,20 +174,20 @@ def test_grade_omitted_revision_keeps_the_grade_a_accepted_at_intake(tokenizer):
     _run(go)
 
 
-def test_auto_publish_by_admin_gets_the_same_check(tokenizer):
-    """바로 게시(ADMIN): 확대면 failed · 현행 판 그대로, 축소면 게시되고 허용 부서만 새 문구."""
+def test_auto_publish_gets_the_same_check(tokenizer):
+    """바로 게시(전사 관리자): 확대면 failed · 현행 판 그대로, 축소면 게시되고 허용 부서만 새 문구."""
     async def go(s3, raw):
         async with _env(s3, raw, tokenizer) as e:
             wide, narrow = "IT-FIN-947", "IT-FIN-948"
             await e.seed(wide, "FIN")
             await e.seed(narrow, "FIN, HR")
             cur = (await e.doc_acl(wide))[2]
-            job = await e.revise("admin", wide, "FIN")
+            job = await e.revise("ceo", wide, "FIN")
             await e.patch(wide, "B", ["FIN", "HR"])
             assert await e.status(job) == ("failed", ["DATA:ACL_CHANGED"])
             assert (await e.doc_acl(wide))[2] == cur and set(await versions(e.owner, wide)) == {"v1.0"}
             assert await e.reads(wide, "hr_emp") == (200, False, True, False)
-            job = await e.revise("admin", narrow, "FIN, HR")
+            job = await e.revise("ceo", narrow, "FIN, HR")
             await e.patch(narrow, "B", ["FIN"])
             assert await e.status(job) == ("published", [])
             assert await e.reads(narrow, "fin_emp") == (200, True, False, True)
@@ -203,19 +204,19 @@ def test_every_grade_upload_passes_the_strengthened_check(tokenizer):
                 return tuple(await e.owner.fetchrow("SELECT accepted_security_level, accepted_allowed_depts FROM pipeline_job"
                                                     " WHERE job_id = $1", uuid.UUID(job)))
 
-            cases = (("IT-FIN-951", "FIN", "A", "fin_admin", ("A", ["FIN"])),
-                     ("IT-FIN-952", "FIN, HR", "B", "admin", ("B", ["FIN", "HR"])),
-                     ("IT-FIN-953", "ALL_EMP", "C", "admin", ("C", ["ALL_EMP"])),
-                     ("IT-FIN-954", "PUBLIC", "D", "admin", ("D", ["PUBLIC"])),
-                     ("IT-FIN-955", "ALL_EMP", None, "admin", ("C", ["ALL_EMP"])),
-                     ("IT-FIN-956", "PUBLIC", None, "admin", ("D", ["PUBLIC"])))
-            for did, allowed, level, actor, want in cases:
-                job = await e.upload(actor, _head(did, allowed, level, "옛문구"))
+            cases = (("IT-FIN-951", "FIN", "A", ("A", ["FIN"])),
+                     ("IT-FIN-952", "FIN, HR", "B", ("B", ["FIN", "HR"])),
+                     ("IT-FIN-953", "ALL_EMP", "C", ("C", ["ALL_EMP"])),
+                     ("IT-FIN-954", "PUBLIC", "D", ("D", ["PUBLIC"])),
+                     ("IT-FIN-955", "ALL_EMP", None, ("C", ["ALL_EMP"])),
+                     ("IT-FIN-956", "PUBLIC", None, ("D", ["PUBLIC"])))
+            for did, allowed, level, want in cases:
+                job = await e.upload("ceo", _head(did, allowed, level, "옛문구"))
                 assert await scope(job) == want, did
                 await one(e.w, e.pool)
                 assert (await e.doc_acl(did))[:2] == want, did
-            for did, allowed, _, actor, want in cases[:4]:
-                job = await e.revise(actor, did, allowed, level=None)
+            for did, allowed, _, want in cases[:4]:
+                job = await e.revise("ceo", did, allowed, level=None)
                 assert await scope(job) == want, did
                 await one(e.w, e.pool)
                 assert (await versions(e.owner, did))["v1.1"]["version_status"] == "active", did
