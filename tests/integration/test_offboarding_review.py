@@ -212,7 +212,7 @@ def test_a_purged_version_waiting_for_review_can_be_approved(scene):
         assert await k.purge() == (0, 1, 0)
         version = (await k.s.call("GET", f"/{doc}")).json()["versions"][0]
         assert (version["version_status"], version["pii_purged"]) == ("pending_review", True)
-        res = await k.s.call("POST", f"/{doc}/versions/{version['version_id']}/approve", json={})
+        res = await k.s.call("POST", f"/{doc}/versions/{version['version_id']}/approve", "fin", json={})
         assert res.status_code == 202, res.text
         await k.s.run()
         now = await k.current(doc)
