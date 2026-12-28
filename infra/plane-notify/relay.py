@@ -849,7 +849,7 @@ class Queue:
         return hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest()
 
     @staticmethod
-    def comment_targets(config, event):
+    def comment_targets(config, event, *, retrying=False):
         # An edit may remove a recipient, but must never add one. A transient
         # read is distinct from a completed read with an unverifiable author.
         details = private_details(config, event, sending=True)
@@ -858,7 +858,9 @@ class Queue:
         if not actor or actor != event["actor"] or details.get("restricted"):
             return False, False
         if details.get("edited"):
-            return True, False
+            # After a deferred lookup the original mention set cannot be reconstructed.
+            # Keep verified routes, but audit the gap without adding recipients from the edit.
+            return True, retrying
         targets = set(event.get("mentions", [])) | set(details["mentions"])
         unresolved = False
         if details["tokens"]:
@@ -910,7 +912,7 @@ class Queue:
                         and not event["actor"] and not event["assignees"]):
                     lookup_held = True
                 if event["kind"] == "comment" and config.routes and not lookup_held:
-                    verified, unresolved = self.comment_targets(config, event)
+                    verified, unresolved = self.comment_targets(config, event, retrying=attempts is not None)
                     lookup_held = not verified
                     directory_held |= unresolved
             except ReadDeferred as error:

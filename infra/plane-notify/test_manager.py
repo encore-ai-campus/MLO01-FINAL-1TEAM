@@ -91,6 +91,62 @@ class Review(unittest.TestCase):
         self.assertFalse(self.q.route_one(self.cfg,DESTS))
         self.assertEqual([h for h,_ in self.sent],[ARCHIVE,PERSONAL])
 
+    def check_edited_retry(self, archive_state, *, known_mention=False, owner=False):
+        self.item["assignees"] = [USER] if owner else []
+        self.data["comment_html"] = mention(USER) if known_mention else ""
+        error = HTTPError("https://example.invalid", 429, "", {"Retry-After":"5"}, None)
+        self.addCleanup(error.close)
+
+        def limited(cfg, path):
+            if "comments/" in path:
+                raise error
+            return self.read(cfg, path)
+
+        with patch.object(relay.time, "time", return_value=100), patch.object(relay, "project_read", limited):
+            ev = self.enqueue()
+        self.assertNotIn("assignee-lookup", self.states())
+        receipt = "prior" if archive_state == "SENT" else ""
+
+        def post(hook, msg):
+            self.assertEqual(hook, ARCHIVE)
+            return archive_state, receipt, 0
+
+        self.assertTrue(self.q.send_one(self.cfg, DESTS, post))
+        self.data.update(edited_at="2026-01-01T16:00:04Z",
+                         comment_html=self.data["comment_html"] + mention(OTHER))
+        for i in range(2):
+            self.q = relay.Queue(self.q.path)
+            self.assertFalse(self.q.enqueue(ev))
+            with patch.object(relay.time, "time", return_value=105+i):
+                self.assertEqual(self.q.route_one(self.cfg, DESTS), i == 0)
+            self.drain()
+        self.assertEqual([h for h,_ in self.sent], [PERSONAL] if owner or known_mention else [])
+        with self.q.db() as db:
+            self.assertEqual(db.execute("SELECT state,receipt,attempts FROM deliveries WHERE channel=?",
+                                        (DESTS[ARCHIVE],)).fetchall(), [(archive_state,receipt,1)])
+            audit = db.execute("SELECT state,users,attempts FROM deliveries WHERE channel='assignee-lookup'")
+            self.assertEqual(audit.fetchall(), [("HELD", "[]", 0)])
+            self.assertFalse(db.execute("SELECT 1 FROM route_retry").fetchall())
+            payload = json.loads(db.execute("SELECT payload FROM events").fetchone()[0])
+            self.assertNotIn(OTHER, payload["mentions"])
+
+    def test_edited_retry_no_webhook_mention_keeps_sent(self):
+        self.check_edited_retry("SENT")
+
+    def test_edited_retry_keeps_assignee_and_unknown(self):
+        self.check_edited_retry("UNKNOWN", owner=True)
+
+    def test_edited_retry_keeps_verified_webhook_mention(self):
+        self.check_edited_retry("SENT", known_mention=True)
+
+    def test_first_read_already_edited_does_not_create_retry_audit(self):
+        self.data.update(edited_at="2026-01-01T16:00:04Z",comment_html=mention(OTHER))
+        raw = event("issue_comment", **dict(self.data,comment_html=""))
+        self.q.enqueue(relay.normalize(raw,self.cfg))
+        self.q.route_one(self.cfg,DESTS)
+        self.drain()
+        self.assertEqual(self.states(),{DESTS[ARCHIVE]:"SENT",DESTS[PERSONAL]:"SENT"})
+
     def test_personal_ticket_legacy_limit_is_200(self):
         text="가"*199+"🌿"+"나"*900
         for long in (False,True):
