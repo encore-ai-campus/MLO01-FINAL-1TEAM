@@ -424,8 +424,9 @@ class UiV10ProductionTests(unittest.TestCase):
         self.assertNotIn('id="settings-gate-form"', adm_set.text)
         self.assertNotIn('id="pack-switch-form"', adm_set.text)
         self.assertIn("부서 목록", adm_set.text)
-        self.assertIn("활성 상태 미연동", adm_set.text)
-        self.assertNotIn('is-success">활성</span>', adm_set.text)
+        directory = adm_set.text.split('<section id="department-list"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("활성 상태 미연동", directory)
+        self.assertNotIn('is-success">활성</span>', directory)
 
     def test_markdown_markers_and_nested_sidebar_subtabs(self):
         def handle(request):

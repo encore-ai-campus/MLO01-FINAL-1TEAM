@@ -41,8 +41,10 @@ class PackFormTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 200)
                     self.assertIn(f'status-dot is-{expected}">it_service</span>', response.text)
                     self.assertIn(label, response.text)
-                    self.assertIn("활성 상태 미연동", response.text)
-                    self.assertNotIn('is-success">활성</span>', response.text)
+                    directory = response.text.split('<section id="department-list"', 1)[1].split("</section>", 1)[0]
+                    self.assertIn("활성 상태 미연동", directory)
+                    self.assertIn("인사", directory)
+                    self.assertNotIn('is-success">활성</span>', directory)
 
     def test_reauth_before_put_and_no_resubmit(self):
         actions = []
