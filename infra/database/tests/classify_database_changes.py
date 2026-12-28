@@ -5,6 +5,10 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".github/scripts"))
+import ci_diff
 
 
 ZERO_SHA = "0" * 40
@@ -35,6 +39,7 @@ def database_input(path):
         ".gitattributes", ".github/workflows/database-ci.yml", ".github/workflows/database-cd.yml",
         ".github/workflows/release.yml", ".github/workflows/release-approval.yml",
         ".github/workflows/release-contract-ci.yml", ".github/workflows/release-receipts.yml",
+        ".github/scripts/ci_diff.py", ".github/scripts/test_ci_diff.py",
         ".github/scripts/classify_changes.py", ".github/scripts/test_classify_changes.py",
         "requirements.txt", "infra/app/verify_database.py",
     }
@@ -59,12 +64,7 @@ def comparison_base(base, head, *, new_ref=False):
 
 def changed_paths(base, head, *, new_ref=False):
     base = comparison_base(base, head, new_ref=new_ref)
-    if not re.fullmatch(r"[0-9a-f]{40}", head) or head == ZERO_SHA:
-        raise ValueError("Missing or invalid head commit")
-    if not re.fullmatch(r"[0-9a-f]{40}", base) or base == ZERO_SHA:
-        raise ValueError("Missing or invalid base commit for database classification")
-    command = ["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"]
-    return os.fsdecode(subprocess.check_output(command)).split("\0")[:-1]
+    return ci_diff.changed_paths(base, head)
 
 
 def main():
@@ -74,6 +74,7 @@ def main():
     parser.add_argument("--new-ref", action="store_true")
     args = parser.parse_args()
     base = comparison_base(args.base, args.head, new_ref=args.new_ref)
+    base = ci_diff.comparison_base(base, args.head)
     paths = changed_paths(base, args.head)
     event = os.environ.get("GITHUB_EVENT_NAME")
     scoped = event == "pull_request" or (

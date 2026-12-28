@@ -69,11 +69,12 @@ class DatabaseChangeTests(TestCase):
                 output = Path(tmp) / "outputs"
                 env = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_OUTPUT": str(output)}
                 with (patch.dict(os.environ, env), patch("sys.argv", ["scope", "a"*40, "b"*40]),
+                      patch("ci_diff.comparison_base", return_value="c"*40),
                       patch("classify_database_changes.changed_paths",
                             return_value=["infra/database/tests/contracts/20261212_01.sh"])):
                     main()
                 self.assertEqual(output.read_text().splitlines(),
-                                 ["database=true", f"suite={expected}", "base=" + "a"*40])
+                                 ["database=true", f"suite={expected}", "base=" + "c"*40])
 
     def test_missing_base_fails_without_new_ref(self):
         with self.assertRaises(ValueError):
