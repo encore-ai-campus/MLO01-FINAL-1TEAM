@@ -255,13 +255,13 @@ SQL
             grep -El '^ERROR: +Migration role must read public[.]law_reference' "$state"/backup-*/deploy.log
             psql_fixture -d "$db" -c 'GRANT SELECT ON public.law_reference TO rag_db_migrator'
             ;;
-        20261227_02_upload_review_permissions.sql)
+        20261227_06_doc_align.sql)
             # A stored review list stops the deployment and stays as it was. After the row is deleted the deployment goes on.
             psql_fixture -d "$db" -c "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('upload_formats', '{\"allowed\": [\"md\", \"pdf\"], \"review\": [\"pdf\"], \"max_pages\": 300, \"timeout_seconds\": 60}')"
             reject '^ERROR: +system_setting values fail the new checks for: upload_formats[.]'
             test "$(psql_fixture -d "$db" -c "SELECT setting_value ->> 'review' || version FROM public.system_setting WHERE setting_key = 'upload_formats'")" = '["pdf"]1'
             psql_fixture -d "$db" -c "DELETE FROM public.system_setting WHERE setting_key = 'upload_formats'"
-            echo 'PASS: 20261227_02 stops on a stored review list and leaves it alone'
+            echo 'PASS: 20261227_06 stops on a stored review list and leaves it alone'
             ;;
         20261228_01_quarter_kst.sql)
             if apply; then echo 'Missing audit table ownership was accepted'; exit 1; fi

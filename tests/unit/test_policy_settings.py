@@ -52,7 +52,7 @@ def test_defaults_match_current_behavior():
         "evidence_max_chars": 12000, "markdown_max_chars": 20000}  # builder.md 5.3
     assert DEFAULTS["original_reconcile"].model_dump(mode="json") == {"close_removed": True, "confirm_minutes": 30, "max_removed": 5}  # 내리기는 16차 172줄, 수는 원문 없음
     assert DEFAULTS["auto_classify"].model_dump(mode="json") == {  # 0.60 · HR · FIN · 바로 게시는 04 ERD v2.1 64 · 65줄, 나머지는 원문 없음
-        "min_confidence": 0.6, "sensitive_depts": ["HR", "FIN"], "sensitive_share": 0.2, "publish_formats": ["md"], "hold_dept": "COMMON",
+        "min_confidence": 0.6, "sensitive_depts": ["HR", "FIN"], "sensitive_share": 0.2, "publish_clear": True, "hold_dept": "COMMON",
         "hold_words": ["정리해고", "기밀", "대외비", "비공개"], "rule_title_words": ["규정", "규칙", "세칙", "내규", "지침"], "form_title_words": ["양식", "서식", "신청서"]}
     # 규칙의 칸이 늘면 여기서 실패함: 뒤 단계의 칸은 그 단계의 키의 하위 모델에만 더함(옛 앱이 저장된 값을 못 읽음)
     every = {"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"], "security_levels": ["A", "B", "C", "D"]}
@@ -200,18 +200,18 @@ def test_changed_values_are_accepted(key, value):
 
 @pytest.mark.parametrize("key, value", [
     ("account_permissions", {}),
-    ("account_permissions", {"rules": [{"who": {"roles": ["CEO"]}, "roles": ["*"]}]}),
-    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["CEO"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["COMPANY_ADMIN"]}, "roles": ["*"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["COMPANY_ADMIN"]}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": []}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*", "EMPLOYEE"]}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["EMPLOYEE", "EMPLOYEE"]}]}),
     # 부서가 없는 일은 `all` 만, 전사 관리자는 적지 않음
     ("feature_permissions", {"rules": [{"who": {"roles": ["AUDITOR"]}, "scope": "own_dept", "actions": ["view_audit"]}]}),
-    ("feature_permissions", {"rules": [{"who": {"roles": ["CEO"]}, "scope": "all", "actions": ["view_audit"]}]}),
+    ("feature_permissions", {"rules": [{"who": {"roles": ["COMPANY_ADMIN"]}, "scope": "all", "actions": ["view_audit"]}]}),
     ("feature_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ["view_audit", "view_audit"]}]}),
     ("feature_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "scope": ["*"], "actions": ["review_feedback"]}]}),
     ("feature_permissions", {"rules": [], "unknown": {}}),
-    ("ontology_policy", {"change_requests": {"roles": ["CEO"]}}),
+    ("ontology_policy", {"change_requests": {"roles": ["COMPANY_ADMIN"]}}),
     # 1.1 C8 · C9
     ("feedback_policy", {"transitions": {"in_review": ["resolved"]}}),
     ("feedback_policy", {"transitions": {"open": ["resolved"], "resolved": ["open"]}}),

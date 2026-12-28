@@ -108,8 +108,8 @@ def _feature(**changes) -> dict:
 
 
 def _work(*rules: dict, **changes) -> dict:
-    """올리기 · 검수의 설정. 규칙 한 줄은 `_rule` 의 것이고, 바로 게시와 검수는 한 줄에 적지 못함."""
-    return {"rules": [_rule(**{"actions": ["upload_new", "publish_new"], "formats": ["md", "pdf"]} | rule) for rule in rules],
+    """올리기 · 검수의 설정. 규칙 한 줄은 `_rule` 의 것."""
+    return {"rules": [_rule(**{"actions": ["upload_new", "publish_new", "approve"]} | rule) for rule in rules],
             "deny": [{"who": {"roles": ["EMPLOYEE"], "users": [UUID]}, "actions": ["approve", "reject"], "when": "uploaded_by_me"}],
             "block_overwrite_pending_review": False} | changes
 
@@ -258,11 +258,11 @@ BASES: dict[str, list] = {
                              {"enabled": True, "open_limit": 100000, "docs_per_night": 1000, "retry_days": 3650}],
     "dept_grants": [DEFAULTS["dept_grants"].model_dump(mode="json"), {"max_days": 1}, {"max_days": 3660}],
     "builder_limits": [_changed("builder_limits")],
-    "auto_classify": [_changed("auto_classify"), _changed("auto_classify", min_confidence=1, sensitive_share=0, sensitive_depts=[], hold_words=[], rule_title_words=[], form_title_words=[], publish_formats=[])],
+    "auto_classify": [_changed("auto_classify"), _changed("auto_classify", min_confidence=1, sensitive_share=0, sensitive_depts=[], hold_words=[], rule_title_words=[], form_title_words=[], publish_clear=False)],
     "original_reconcile": [_changed("original_reconcile"), _changed("original_reconcile", close_removed=False, confirm_minutes=1440, max_removed=1000)],
     "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
                              {"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["unpublish"], "scope": "own_dept"}]}],
-    "upload_review_permissions": [_work({}), {**_work(), "rules": [_rule(actions=["upload_new", "approve"])]}],  # 모든 칸이 한 번씩. 기본값은 바꾸지 않은 채로 `MUST_ACCEPT` 에
+    "upload_review_permissions": [_work({})],  # 모든 칸이 한 번씩. 기본값은 바꾸지 않은 채로 `MUST_ACCEPT` 에
     "document_view_permissions": [DEFAULTS["document_view_permissions"].model_dump(mode="json"), _views({}, hide=["B", "C"]),
                                   {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}],
     "roles": [DEFAULTS["roles"].model_dump(mode="json"), _roles(DIVISION_HEAD={"name": "본부장", "grade_a": ["own_dept", "ENG"], "can": ["change_a_access", "edit_permissions", "open_extra_a"]},
@@ -288,7 +288,7 @@ BASES: dict[str, list] = {
 }
 
 # 규칙에 적는 역할: 있는 이름, 회사가 만든 이름, 적지 못하는 이름, 꼴이 틀린 이름
-ROLE_NAMES = ("ADMIN", "DIVISION_HEAD", "A2", "R" * 32, "CEO", "SYSTEM", "R" * 33, "R", "2A", "_A", "admin", "Admin", "DIVISION-HEAD", "ADMIN\n", " ADMIN", "본부장", "É2", "*", "")
+ROLE_NAMES = ("ADMIN", "DIVISION_HEAD", "A2", "R" * 32, "COMPANY_ADMIN", "SYSTEM", "R" * 33, "R", "2A", "_A", "admin", "Admin", "DIVISION-HEAD", "ADMIN\n", " ADMIN", "본부장", "É2", "*", "")
 # 서로 걸린 규칙(자동 예에도 들지만 이름을 대고 둠): 기본값 예 하나에서 바꾼 것
 _PII = DEFAULTS["input_pii_policy"]
 RELATED: dict[str, list] = {
@@ -361,7 +361,7 @@ RELATED: dict[str, list] = {
         *({"sensitive_depts": v} for v in (["HR", "HR"], ["*"], ["PUBLIC"], ["ALL_EMP"], ["own_dept"], ["HR "], [""], ["가" * 32], ["가" * 33], [1], "HR", None, [f"D{n}" for n in range(50)], [f"D{n}" for n in range(51)])),
         *({"hold_dept": v} for v in ("HR", "", "*", "PUBLIC", "ALL_EMP", "own_dept", "all", " HR", "가" * 33, ["COMMON"], None, 1)),
         *({name: v} for name in ("hold_words", "rule_title_words", "form_title_words") for v in (["가"], ["가나"], ["가" * 40], ["가" * 41], [" 가나"], ["가나\n"], ["가나", "가나"], ["가 나"], [1], "가나", [f"낱말{n}" for n in range(50)], [f"낱말{n}" for n in range(51)], None)),
-        *({"publish_formats": v} for v in ([], ["md"], ["pdf", "hwpx", "docx", "md"], ["md", "md"], ["hwp"], ["*"], [["md"]], "md", True, None)), {"publish_clear": True})],
+        *({"publish_clear": v} for v in (True, False, "true", 1, None, [])), {"publish_formats": ["md"]})],
     "original_reconcile": [_changed("original_reconcile", **change) for change in (
         *({"confirm_minutes": n} for n in (9, 10, 1440, 1441, 30.0)), *({"max_removed": n} for n in (0, 1, 1000, 1001, 5.0)), {"close_removed": 1}, {"close_removed": None})],
     "document_permissions": [
@@ -378,13 +378,12 @@ RELATED: dict[str, list] = {
         *(_work({"actions": actions}) for actions in (                                      # 바로 게시 · 종류 바꾸기에 올리기가 같은 줄에
             ["publish_new"], ["publish_version"], ["change_doc_type"], ["upload_new", "publish_version"], ["upload_version", "publish_new"],
             ["upload_new", "change_doc_type"], ["approve", "publish_new"], ["publish_new", "upload_new"], ["change_doc_type", "upload_version"])),
-        *({**_work(), "rules": [_rule(actions=actions, **formats)]} for formats in ({}, *({"formats": value} for value in (
-            ["md"], ["pdf", "hwpx", "docx", "md"], [], ["md", "md"], ["hwp"], ["*"], [["md"]], "md", None, {"md": 1})))
-          for actions in (["upload_new"], ["upload_new", "publish_new"], ["upload_version", "publish_version"], ["approve"], ["upload_new", "reject"],
-                          ["upload_new", "publish_new", "approve"])),
-        *({**_work(), "rules": [_rule(), odd]} for odd in (None, "formats", ["formats"], 1, [])),  # 규칙이 객체가 아님
-        *COMPANIES.values(),                                                              # 회사 예. 모두 받음
+        _work({"formats": ["md"]}), *COMPANIES.values(),                                    # 형식은 규칙의 칸이 아님. 회사 예는 모두 받음
         _work({"actions": ["publish_new"]}, {"actions": ["upload_new"]}),                  # 다른 줄의 올리기는 세지 않음
+        *(_work(deny=[{"who": {"roles": roles}, "actions": actions, "when": "uploaded_by_me"}]) for roles in (
+            *([role] for role in ROLE_NAMES), ["COMPANY_ADMIN", "ADMIN"], ["ADMIN", "COMPANY_ADMIN"], ["COMPANY_ADMIN", "COMPANY_ADMIN"], ["ADMIN", "COMPANY_ADMIN", "COMPANY_ADMIN"], ["COMPANY_ADMIN", "SYSTEM"], ["COMPANY_ADMIN", 1], ["COMPANY_ADMIN", ["COMPANY_ADMIN"]], [], "COMPANY_ADMIN", {"COMPANY_ADMIN": 1}, None)
+          for actions in (["publish_new"], ["publish_version", "approve"], ["publish_new", "publish_new"], ["upload_version"])),
+        *(_work({"who": {"roles": [role]}}) for role in ROLE_NAMES),                       # 규칙에는 전사 관리자를 못 적음
         *(_work(deny=[deny]) for deny in (
             {"who": {"roles": ["ADMIN"]}, "actions": ["approve"]}, {"who": {"roles": ["ADMIN"]}, "actions": ["approve"], "when": "always"},
             {"who": {"roles": ["ADMIN"]}, "actions": ["upload_new"], "when": "uploaded_by_me"}, {"who": {"roles": ["ADMIN"]}, "actions": [], "when": "uploaded_by_me"})),
@@ -398,10 +397,10 @@ RELATED: dict[str, list] = {
     ],
     "roles": [
         *(_roles(**{role: {"name": "새 역할"}}) for role in ROLE_NAMES),
-        *(_roles(**{role: {"name": "바꾼 이름", "grade_a": depts}}) for role in ("CEO", "ADMIN", "DEPT_MANAGER", "NEW_HIRE", "DIVISION_HEAD") for depts in (
+        *(_roles(**{role: {"name": "바꾼 이름", "grade_a": depts}}) for role in ("COMPANY_ADMIN", "ADMIN", "DEPT_MANAGER", "NEW_HIRE", "DIVISION_HEAD") for depts in (
             "all", [], ["own_dept"], ["extra_depts"], ["extra_depts", "own_dept"], ["HR"], ["own_dept", "HR"], ["own_dept", "own_dept"], ["own_dept", "all"], ["*"], ["PUBLIC"], ["HR", "ALL_EMP"], "HR",
             ["own_dept", "가" * 32], ["own_dept", "가" * 33], ["own_dept", 1], [["own_dept"]])),
-        *(_roles(**{role: {"name": "바꾼 이름", "can": can}}) for role in ("CEO", "ADMIN", "EMPLOYEE", "DIVISION_HEAD") for can in (
+        *(_roles(**{role: {"name": "바꾼 이름", "can": can}}) for role in ("COMPANY_ADMIN", "ADMIN", "EMPLOYEE", "DIVISION_HEAD") for can in (
             [], ["review_a"], ["change_a_access"], ["edit_permissions", "change_a_access"], ["change_a_access", "change_a_access"], ["open_extra_a"], ["approve"], "review_a")),
         *(_roles(HEAD={"name": name}) for name in ("사원", "사원 ", "가" * 50, "가" * 51, "A", "a\x00b")),
     ],

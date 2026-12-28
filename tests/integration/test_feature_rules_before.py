@@ -11,7 +11,7 @@
 B급 문서를 인용한 신고를 볼 수 있는 다섯 사람에게 답변(`answer`)이 보임(답변을 가리는 것은 볼 권한이 없을 때, 22차 회신 1-2).
 감사를 문서로 찾는 6줄은 충돌 쌍의 상대 문서로도 찾게 SQL 의 글과 인자가 하나씩 늘어 다시 떴다(응답과 감사는 같음).
 후보를 승인하는 6줄은 출처 문서가 이미 열려 있는 부서를 켜져 있는지 묻지 않아 다시 떴다(묻는 부서의 인자만 줄고, 응답과 감사는 같음).
-화면 8줄은 올리기 규칙마다 `formats` 가 생기고, 시스템 관리자의 바로 게시와 자기 승인이 기본값에서 빠져 다시 떴다.
+화면 8줄은 시스템 관리자의 바로 게시와 자기 승인이 기본값에서 빠져 다시 떴다.
 """
 import asyncio
 import json
@@ -34,7 +34,7 @@ from rag_shared.current_version import KST
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "feature_rules_before.json"
 CHIEF, HEAD = UUID(int=2198), UUID(int=2199)
-PEOPLE = MANAGERS | {"ceo": _ctx(CHIEF, "CEO", "EXEC"), "head": _ctx(HEAD, "DIVISION_HEAD", "FIN"), "pending": _ctx(HEAD, "EMPLOYEE", "FIN", status="PENDING"),
+PEOPLE = MANAGERS | {"company_admin": _ctx(CHIEF, "COMPANY_ADMIN", "EXEC"), "head": _ctx(HEAD, "DIVISION_HEAD", "FIN"), "pending": _ctx(HEAD, "EMPLOYEE", "FIN", status="PENDING"),
                      "nobody": AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=datetime.now(KST))}
 DAY = datetime(2026, 12, 20, 9, tzinfo=KST)  # 기준 DB 에 붙은 분기 안의 지난날
 # 이름 → 인용한 (문서, 판). `None` 은 번호 없이 판만 적은 근거
@@ -76,7 +76,7 @@ async def seed_features(o) -> None:
     await o.execute("INSERT INTO department (dept_code, default_name, layer_group, ad_group_name) VALUES ('EXEC', '경영진', 'common', 'grp_exec') ON CONFLICT DO NOTHING")
     await o.execute("INSERT INTO account_role (role_id) VALUES ('division_head') ON CONFLICT DO NOTHING")
     await o.executemany("INSERT INTO user_account (user_id, login_id, name, requested_dept_code, dept_code, role, status, approved_at) VALUES ($1, $2, $2, $3, $3, $4, 'active', NOW())",
-                        [(CHIEF, "rules-ceo", "EXEC", "ceo"), (HEAD, "rules-head", "FIN", "division_head")])
+                        [(CHIEF, "rules-company_admin", "EXEC", "company_admin"), (HEAD, "rules-head", "FIN", "division_head")])
     await o.execute("INSERT INTO document (doc_id, title, doc_type, source_tier, knowledge_pack, dept_owner, security_level, allowed_depts)"
                     " VALUES ('F-UPGRADED', '올라간 문서', 'official_policy', 1, 'it_service', 'HR', 'C', ARRAY['ALL_EMP'])")
     for (doc, tag), version in VERSIONS.items():

@@ -42,16 +42,16 @@ def status(coro):
 def test_the_door_and_the_list_for_the_screen_say_the_same(feature):
     """기본값 · 그 일을 뺀 값 · 사원에게 연 값에서 사람마다: 목록에 있으면 403 이 아니고 없으면 403."""
     for rules in (None, without(feature), feature_rules(("EMPLOYEE", "all", [feature]))):
-        for who in (ctx("CEO", None), ctx("ADMIN", None), ctx("DEPT_MANAGER"), ctx("DEPT_MANAGER", None), ctx("EMPLOYEE"), ctx("GHOST")):
+        for who in (ctx("COMPANY_ADMIN", None), ctx("ADMIN", None), ctx("DEPT_MANAGER"), ctx("DEPT_MANAGER", None), ctx("EMPLOYEE"), ctx("GHOST")):
             req = request(rules)
             assert (status(require_feature(feature)(req, who)) != 403) == request_features(req, who).may(feature), (rules, who.role)
     assert status(require_feature(feature)(request(without(feature)), ctx("ADMIN"))) == 403
-    assert status(require_feature(feature)(request(without(*FEATURES)), ctx("CEO", None))) == 200
+    assert status(require_feature(feature)(request(without(*FEATURES)), ctx("COMPANY_ADMIN", None))) == 200
 
 
 def test_review_manager_default_matches_the_documents():
     req = request()
-    assert [status(require_feature_in_pack("review_feedback")(req, ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "CEO")] == [200] * 3
+    assert [status(require_feature_in_pack("review_feedback")(req, ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "COMPANY_ADMIN")] == [200] * 3
     assert status(require_feature("review_feedback")(req, ctx("DEPT_MANAGER", None))) == 503  # 자기 부서까지인데 주 부서 없음
     assert status(require_feature("review_feedback")(req, ctx("DEPT_MANAGER", " "))) == 503
 
@@ -96,7 +96,7 @@ def test_review_scope_is_each_attached_regular_partition():
     assert asyncio.run(review_scope(empty, "all")).text == "(FALSE)"
 
 
-@pytest.mark.parametrize("rules, role, want", [(None, "ADMIN", None), (None, "DEPT_MANAGER", ["FIN"]), (None, "CEO", None),
+@pytest.mark.parametrize("rules, role, want", [(None, "ADMIN", None), (None, "DEPT_MANAGER", ["FIN"]), (None, "COMPANY_ADMIN", None),
                                                (feature_rules(("EMPLOYEE", "own_dept", ["review_feedback"]), ("EMPLOYEE", ["PUR"], ["review_feedback"])), "EMPLOYEE", ["FIN", "PUR"]),
                                                (feature_rules(("ADMIN", "own_dept", ["review_feedback"])), "ADMIN", ["FIN"]), (without("review_feedback"), "ADMIN", [])])
 def test_the_list_and_the_detail_narrow_to_the_departments_of_the_rules(rules, role, want):

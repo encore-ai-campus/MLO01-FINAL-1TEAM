@@ -136,9 +136,9 @@ def test_a_relation_of_a_grade_a_document_is_not_restored():
         await w.publish("EXIT-1", dept="HR")
         await w.publish("BUY-1", extra=LINKED)
         path = f"{RELATIONS}/{(await _only(w))['assertion_id']}"
-        assert (await w.call("ceo", "POST", path + "/revoke", {"reason": "틀림"}))[0] == 200
+        assert (await w.call("company_admin", "POST", path + "/revoke", {"reason": "틀림"}))[0] == 200
         await w.access("EXIT-1", "A", "HR")
-        assert await w.refused("ceo", "POST", path + "/restore") == (409, "SOURCE_UNAVAILABLE")
+        assert await w.refused("company_admin", "POST", path + "/restore") == (409, "SOURCE_UNAVAILABLE")
     go(steps)
 
 
@@ -150,7 +150,7 @@ def test_two_people_at_once_and_a_failed_audit():
         await w.owner.execute("REVOKE INSERT ON auth_audit_log FROM rag_app")
         assert (await w.call("admin", "POST", path, {"reason": "감사 없음"}))[0] == 503 and await w.rows("BUY-1") == [("precedes", "EXIT-1", "approved", True)]
         await w.owner.execute("GRANT INSERT ON auth_audit_log TO rag_app")
-        got = await asyncio.gather(*(w.call(actor, "POST", path, {"reason": "동시"}) for actor in ("admin", "ceo")))
+        got = await asyncio.gather(*(w.call(actor, "POST", path, {"reason": "동시"}) for actor in ("admin", "company_admin")))
         assert sorted(status for status, _ in got) == [200, 409] and len(await w.audits("review_revoke")) == 1
     go(steps)
 

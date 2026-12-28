@@ -156,8 +156,8 @@ def test_the_count_of_documents_shows_only_what_the_viewer_may_see():
         await w.publish("HR-3", dept="HR", allowed=["HR"])
         await w.access("HR-3", "A", "HR")
         w.set(feature_permissions=feature_rules(("DEPT_MANAGER", "all", ["manage_departments"]), ("ADMIN", "all", ["manage_departments"])))
-        counts = {actor: {d["dept_code"]: d["owned_documents"] for d in (await w.call(actor, "GET", DEPARTMENTS))[1]["departments"]}["HR"] for actor in ("ceo", "admin", "hr", "fin")}
-        assert counts == {"ceo": 3, "admin": 2, "hr": 3, "fin": 1}
+        counts = {actor: {d["dept_code"]: d["owned_documents"] for d in (await w.call(actor, "GET", DEPARTMENTS))[1]["departments"]}["HR"] for actor in ("company_admin", "admin", "hr", "fin")}
+        assert counts == {"company_admin": 3, "admin": 2, "hr": 3, "fin": 1}
     go(steps)
 
 
@@ -201,7 +201,7 @@ def test_who_sees_a_recommendation_and_which_terms():
         assert seen == {"cx": ["SEC-B", "SEC-D", "SEC-E"], "hr": []}
         # A급이 되면 없음
         await w.access("SEC-B", "A", "CX")
-        for actor in ("cx", "admin", "ceo"):
+        for actor in ("cx", "admin", "company_admin"):
             assert await w.refused(actor, "POST", task + "/decision", {"decision": "approve"}) == (404, "NOT_FOUND")
     go(steps)
 
@@ -302,12 +302,12 @@ def test_two_people_at_once_and_a_failed_audit():
         assert (await w.call("admin", "POST", DEPARTMENTS, body))[0] == 503 and await recommended(w) == []
         assert not await w.owner.fetchval("SELECT EXISTS (SELECT FROM department WHERE dept_code = 'TF_AI_SEC')")
         await w.owner.execute("GRANT INSERT ON auth_audit_log TO rag_app")
-        got = await asyncio.gather(*(w.call(actor, "POST", DEPARTMENTS, body) for actor in ("admin", "ceo")))
+        got = await asyncio.gather(*(w.call(actor, "POST", DEPARTMENTS, body) for actor in ("admin", "company_admin")))
         assert sorted(status for status, _ in got) == [201, 409]
-        got = await asyncio.gather(*(w.call(actor, "PATCH", f"{DEPARTMENTS}/TF_AI_SEC", {"mission_profile": f"접근 통제 {actor}"}) for actor in ("admin", "ceo")))
+        got = await asyncio.gather(*(w.call(actor, "PATCH", f"{DEPARTMENTS}/TF_AI_SEC", {"mission_profile": f"접근 통제 {actor}"}) for actor in ("admin", "company_admin")))
         assert [status for status, _ in got] == [200, 200] and len(await recommended(w)) == 1
         task = await w.owner.fetchval("SELECT task_id FROM review_task WHERE status = 'pending'")
-        got = await asyncio.gather(*(w.call(actor, "POST", f"{TASKS}/{task}/decision", {"decision": "approve"}) for actor in ("admin", "ceo")))
+        got = await asyncio.gather(*(w.call(actor, "POST", f"{TASKS}/{task}/decision", {"decision": "approve"}) for actor in ("admin", "company_admin")))
         assert sorted(status for status, _ in got) == [200, 409] and len(await w.audits("doc_acl_update")) == 1
     go(steps)
 

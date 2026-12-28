@@ -12,7 +12,7 @@ from rag_shared.policy.features import BY_DEPT, FEATURES, features
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.feature_permissions import DEFAULT_FEATURE_PERMISSIONS, FeaturePermissions, from_admin_features
 
-ROLES = ("CEO", "ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE", "DIVISION_HEAD")
+ROLES = ("COMPANY_ADMIN", "ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE", "DIVISION_HEAD")
 
 
 def asked(policy: FeaturePermissions, ctx) -> dict:
@@ -24,15 +24,15 @@ def asked(policy: FeaturePermissions, ctx) -> dict:
 def test_the_default_is_what_the_documents_say():
     """감사 19차 83줄, 사전 14차 38줄, 신고 22차 56줄, 내보내기 22차 39줄, 업무 팩 25차 36줄, 부서 질문 26차 82줄, 공개 질문 22차 91줄, 지식의 할 일 시나리오 v2.5 151줄."""
     everything = dict.fromkeys(FEATURES, "all")
-    assert asked(DEFAULT_FEATURE_PERMISSIONS, person("ADMIN", None)) == asked(DEFAULT_FEATURE_PERMISSIONS, person("CEO", None)) == everything
+    assert asked(DEFAULT_FEATURE_PERMISSIONS, person("ADMIN", None)) == asked(DEFAULT_FEATURE_PERMISSIONS, person("COMPANY_ADMIN", None)) == everything
     assert asked(DEFAULT_FEATURE_PERMISSIONS, person("DEPT_MANAGER", "FIN", ["HR"])) == dict.fromkeys(("review_feedback", "edit_dept_questions", "review_knowledge"), ("FIN",))  # 겸직 부서는 아님
     assert asked(DEFAULT_FEATURE_PERMISSIONS, person("DEPT_MANAGER", " ")) == dict.fromkeys(("review_feedback", "edit_dept_questions", "review_knowledge"), "모름")
-    for ctx in (person("EMPLOYEE"), person("NEW_HIRE"), person("DIVISION_HEAD"), person("ADMIN", status="PENDING"), person("CEO", status="REJECTED"), person(kind="anonymous"), person(kind="system")):
+    for ctx in (person("EMPLOYEE"), person("NEW_HIRE"), person("DIVISION_HEAD"), person("ADMIN", status="PENDING"), person("COMPANY_ADMIN", status="REJECTED"), person(kind="anonymous"), person(kind="system")):
         assert asked(DEFAULT_FEATURE_PERMISSIONS, ctx) == {}
 
 
 def test_without_a_rule_only_the_company_administrator_is_left():
-    assert asked(rules(), person("CEO")) == dict.fromkeys(FEATURES, "all") and asked(rules(), person("ADMIN")) == {}
+    assert asked(rules(), person("COMPANY_ADMIN")) == dict.fromkeys(FEATURES, "all") and asked(rules(), person("ADMIN")) == {}
 
 
 def test_every_matching_line_is_added_up():
@@ -58,7 +58,7 @@ def test_a_job_without_a_department_takes_only_the_whole_company(action, scope):
     assert rules(("ADMIN", "all", [action]))
 
 
-@pytest.mark.parametrize("row", [("CEO", "all", ["view_audit"]), ("ADMIN", ["*"], ["review_feedback"]), ("ADMIN", ["own_dept"], ["review_feedback"]), ("ADMIN", [], ["review_feedback"]), ("ADMIN", "all", []),
+@pytest.mark.parametrize("row", [("COMPANY_ADMIN", "all", ["view_audit"]), ("ADMIN", ["*"], ["review_feedback"]), ("ADMIN", ["own_dept"], ["review_feedback"]), ("ADMIN", [], ["review_feedback"]), ("ADMIN", "all", []),
                                  ("ADMIN", "all", ["view_audit", "view_audit"]), ("ADMIN", "all", ["browse"]), ({"roles": []}, "all", ["view_audit"])])
 def test_lines_that_would_do_nothing_or_too_much_are_refused(row):
     with pytest.raises(ValidationError):
@@ -70,12 +70,12 @@ ADDED = ("review_knowledge", "manage_departments")  # 옮긴 뒤에 생긴 일: 
 
 def before(old: AdminFeatures, ctx) -> dict:
     """옮기기 전의 판정(`2f3fc1a9` 의 `deps.py` · `admin_settings.py` · `settings/ojt.py`)을 문장대로 다시 적은 것."""
-    ceo, no_dept = ctx.role == "CEO", not (ctx.dept_code or "").strip()
-    found = {name: "all" for name, setting in (("view_audit", old.audit_logs), ("edit_dictionary", old.ontology), ("export_golden", old.golden_export)) if ceo or ctx.role in setting.roles}
-    scope = "all" if ceo else getattr(old.feedback_review.roles.get(ctx.role), "scope", None)
+    company_admin, no_dept = ctx.role == "COMPANY_ADMIN", not (ctx.dept_code or "").strip()
+    found = {name: "all" for name, setting in (("view_audit", old.audit_logs), ("edit_dictionary", old.ontology), ("export_golden", old.golden_export)) if company_admin or ctx.role in setting.roles}
+    scope = "all" if company_admin else getattr(old.feedback_review.roles.get(ctx.role), "scope", None)
     if scope:
         found["review_feedback"] = "all" if scope == "all" else "모름" if no_dept else (ctx.dept_code,)
-    if ceo or ctx.role == "ADMIN":
+    if company_admin or ctx.role == "ADMIN":
         found |= dict.fromkeys(("manage_packs", "edit_dept_questions", "edit_public_questions", *ADDED), "all")
     elif ctx.role == "DEPT_MANAGER":
         found |= dict.fromkeys(("edit_dept_questions", "review_knowledge"), "모름" if no_dept else (ctx.dept_code,))

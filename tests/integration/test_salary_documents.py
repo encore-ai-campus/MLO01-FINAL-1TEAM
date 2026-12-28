@@ -28,7 +28,7 @@ def on_site(tokenizer):
     return run
 
 
-async def again(s, doc_id, actor="ceo"):
+async def again(s, doc_id, actor="company_admin"):
     """같은 파일의 새 판 → 결과 코드."""
     got = await s.accepted("글.md", PAY.encode(), actor, mode="new_version", doc_id=doc_id)
     await s.run()
@@ -53,7 +53,7 @@ async def current(s, doc_id):
 
 async def from_before_the_rule(s):
     """가리는 규칙이 늘기 전에 들어와 연봉이 남은 문서."""
-    got = await s.accepted("글.md", PAY.encode(), "ceo")
+    got = await s.accepted("글.md", PAY.encode(), "company_admin")
     await s.run()
     await approved(s, got["doc_id"])
     await s.owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, '[급여]', '52,000,000') WHERE doc_id = $1", got["doc_id"])
@@ -116,9 +116,9 @@ def test_nothing_that_looks_like_pay_is_published_without_a_person(on_site):
     async def go(s):
         for text, title, waits in ((PAY, "대장", True), ("## 제1조\n\n| 이름 | 연봉 |\n|---|---|\n| Maria Santos | 5200 |\n", "명단", True), ("## 제1조\n\n과장급 연봉은 오천이백만원이다.\n", "기준", True),
                                    ("## 제1조\n\n본문이다.\n", "홍산 연봉 5200만원 통지", True), ("## 제1조\n\n숙박비는 1박 100,000원이다.\n", "여비 규정", False)):
-            got = await s.accepted("글.md", text.encode(), "ceo", title=title)
+            got = await s.accepted("글.md", text.encode(), "company_admin", title=title)
             await s.run()
-            state = await s.status(got["job_id"], "ceo")
+            state = await s.status(got["job_id"], "company_admin")
             assert (state["status"], bool(state["warnings"])) == (("pending_review", True) if waits else ("published", False)), text
             detail = (await s.call("GET", f"/{got['doc_id']}", "admin")).json()
             assert (detail["current"] is None) is waits and (not waits or detail["pending"]["review_reason"] == "manual_review")

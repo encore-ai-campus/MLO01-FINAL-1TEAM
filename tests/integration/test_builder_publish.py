@@ -36,7 +36,7 @@ def on_site(tokenizer):
     return run
 
 
-async def published(s, text, actor="ceo", **form) -> str:
+async def published(s, text, actor="company_admin", **form) -> str:
     """올려 게시한 문서의 번호."""
     got = await s.accepted("글.md", BODY.format(text).encode(), actor, **form)
     await s.run()
@@ -60,7 +60,7 @@ def test_publishing_leaves_one_line_and_links_the_template(on_site):
         doc_id = await published(s, "자사", **RULE, **PUBLISH | {"source_doc_ids": template, "replaces_doc_id": template}, reason="첫 제정")
         assert len(await audits(s, "doc_upload")) == before
         (_, actor, detail), = await audits(s, "builder_publish")
-        assert actor == s.contexts["ceo"].user_id
+        assert actor == s.contexts["company_admin"].user_id
         assert {k: detail[k] for k in ("via", "source_origin", "doc_id", "source_doc_ids", "replaces_doc_id", "figures_confirmed", "reason")} == {
             "via": "builder", "source_origin": "builder", "doc_id": doc_id, "source_doc_ids": [template], "replaces_doc_id": template, "figures_confirmed": True, "reason": "첫 제정"}
         intake = await s.owner.fetchrow("SELECT via, source_type FROM document_intake WHERE doc_lineage_key = $1", doc_id)
@@ -103,18 +103,18 @@ def test_two_rules_for_one_template(on_site):
     async def go(s):
         template = await published(s, "표준", **TEMPLATE, effective_from="")
         link = PUBLISH | {"replaces_doc_id": template}
-        got = [await s.accepted("글.md", BODY.format(n).encode(), "ceo", **RULE, **link) for n in ("첫", "둘째")]
+        got = [await s.accepted("글.md", BODY.format(n).encode(), "company_admin", **RULE, **link) for n in ("첫", "둘째")]
         await s.run(2)
-        assert [(await s.status(g["job_id"], "ceo"))["status"] for g in got] == ["published", "published"]
+        assert [(await s.status(g["job_id"], "company_admin"))["status"] for g in got] == ["published", "published"]
         assert await replaced_by(s, template) == got[0]["doc_id"]
-        assert [(await s.status(g["job_id"], "ceo"))["warnings"] for g in got] == [[], ["WARN:REPLACES_TAKEN"]]  # 앞의 사규를 볼 수 있는 사람에게만
+        assert [(await s.status(g["job_id"], "company_admin"))["warnings"] for g in got] == [[], ["WARN:REPLACES_TAKEN"]]  # 앞의 사규를 볼 수 있는 사람에게만
         res = await s.upload("글.md", BODY.format("셋째").encode(), "admin", **RULE, **link)
         assert res.status_code == 409, res.text
         # 대신한 사규의 새 판은 됨. 양식만 더해 같은 글을 올려도 새 판(판의 머리말에 남아야 게시할 때 이어짐)
         more = [await published(s, f"표준 {n}", **TEMPLATE, effective_from="") for n in range(2)]
         ends = []
         for name in (more[0], more[0], more[1]):
-            again = await s.accepted("글.md", BODY.format("첫").encode(), "ceo", mode="new_version", doc_id=got[0]["doc_id"], effective_from=RULE["effective_from"],
+            again = await s.accepted("글.md", BODY.format("첫").encode(), "company_admin", mode="new_version", doc_id=got[0]["doc_id"], effective_from=RULE["effective_from"],
                                      **PUBLISH | {"replaces_doc_id": name})
             await s.run()
             ends.append((await s.result(again["job_id"]))["result_code"])
@@ -134,14 +134,14 @@ def test_a_publication_cut_off_before_the_receipt_is_still_a_publication(on_site
         with monkeypatch.context() as m:
             m.setattr(PgIntake, "record_intake", dies)
             with pytest.raises(RuntimeError, match="앱이 죽음"):
-                await s.upload("글.md", BODY.format("자사").encode(), "ceo", **RULE, **PUBLISH | {"source_doc_ids": template, "replaces_doc_id": template},
+                await s.upload("글.md", BODY.format("자사").encode(), "company_admin", **RULE, **PUBLISH | {"source_doc_ids": template, "replaces_doc_id": template},
                                reason="적으면 안 되는 사유")
         kept = await s.owner.fetchval("SELECT restore_payload::text FROM pipeline_job")
-        assert "사유" not in kept and str(s.contexts["ceo"].user_id) not in kept
+        assert "사유" not in kept and str(s.contexts["company_admin"].user_id) not in kept
         await s.owner.execute("UPDATE pipeline_job SET created_at = now() - interval '1 hour', reservation_put_started_at = now() - interval '1 hour'")
         await reconcile_reservations(s.pipe_pool, OriginalStore(S3Storage(s.s3, s.raw)))
         (_, _, expected), (_, actor, detail) = await audits(s, "builder_publish")
-        assert actor == s.contexts["ceo"].user_id and (detail["via"], detail["source_origin"]) == ("reconcile", "builder")
+        assert actor == s.contexts["company_admin"].user_id and (detail["via"], detail["source_origin"]) == ("reconcile", "builder")
         own = {"via", "reason", "doc_id", "intake_id", "object_key", "object_version", "sha256", "trace_id"}  # 발행마다 다른 칸. 사유 글은 작업에 남기지 않음
         assert set(detail) - set(expected) == {"reconcile_trace_id"} and set(expected) <= set(detail)
         assert {k: v for k, v in detail.items() if k not in own | {"reconcile_trace_id"}} == {

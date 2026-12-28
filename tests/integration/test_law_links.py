@@ -112,7 +112,7 @@ def test_the_night_catches_up_with_laws_and_documents():
         assert await codes(w, "HR-1") == await codes(w, "HR-2") == [f"{LAW}#제60조", f"{LAW}#제61조"]
         await w.access("HR-2", "A", "HR")
         assert await codes(w, "HR-2") == [] and (await night(w))["law_links_changed"] == 0
-        assert (await w.call("ceo", "GET", "/api/v1/documents/HR-2"))[1]["law_references"] == []
+        assert (await w.call("company_admin", "GET", "/api/v1/documents/HR-2"))[1]["law_references"] == []
         await w.access("HR-2", "B", "HR")
         assert (await night(w))["law_links_changed"] == 2 and await codes(w, "HR-2") == [f"{LAW}#제60조", f"{LAW}#제61조"]
         assert await w.owner.fetchval("SELECT count(*) FROM knowledge_assertion WHERE relation_type = 'references' AND is_active AND (source_doc_id = 'HR-2') <> (security_level = 'B')") == 0
@@ -184,7 +184,7 @@ def test_only_the_next_change_is_asked_and_it_follows_the_law_and_the_document()
         change = (await w.call("hr", "GET", f"{TASKS}/{task}"))[1]["law_change"]
         assert (change["ended"], change["articles"], change["effective_from"]) == (True, [], (SOON + timedelta(days=1)).isoformat())
         # 소관이 바뀌면 새 부서장에게
-        assert (await w.call("ceo", "PATCH", "/admin/v1/documents/HR-1/acl", {"dept_owner": "FIN"}))[0] == 200
+        assert (await w.call("company_admin", "PATCH", "/admin/v1/documents/HR-1/acl", {"dept_owner": "FIN"}))[0] == 200
         assert (await w.call("fin", "GET", f"{TASKS}/{task}"))[0] == 200 and await w.refused("hr", "GET", f"{TASKS}/{task}") == (404, "NOT_FOUND")
         # 법이 없어진 뒤에 시행되는 새 판을 올리면 물을 것이 없음
         await w.publish("HR-1", start=LATER.isoformat(), dept="FIN")
@@ -232,7 +232,7 @@ def test_nobody_is_asked_about_a_document_that_is_gone_or_hidden():
         assert await w.denied() == [("fin", "HR-1", "dept_forbidden")]
         w.set()
         await w.access("HR-1", "A", "HR")
-        for actor in ("hr", "admin", "ceo"):
+        for actor in ("hr", "admin", "company_admin"):
             assert await w.refused(actor, "POST", task + "/decision", {"decision": "approve"}) == (404, "NOT_FOUND")
         assert (await night(w))["law_tasks_open"] == 0 and len(await asked(w, "revoked")) == 1
         # 저절로 닫힌 것은 답한 것이 아니라, 내려오면 다시 물음

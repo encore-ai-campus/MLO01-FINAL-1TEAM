@@ -1,14 +1,17 @@
--- Undo what 20261227_02 changed for upload_formats, before going back to a release that still reads its review list. Run it by hand, as
+-- Undo what 20261227_06 changed for upload_formats, before going back to a release that still reads its review list. Run it by hand, as
 -- the migration role, with every application stopped: the deployment tool rolls back a run that changes a stored row.
 -- It is one transaction. Do not run its statements one by one: stopping after the first leaves the table without the check.
 -- review gets every accepted format except md, so the older release keeps sending converted documents to review. An empty list
 -- would publish the converted documents of an administrator unread. A row that already has review is left alone.
--- The rules in upload_review_permissions stay: the release before 20261227_02 does not read that key, and its check does no harm.
--- The row 20261227_02 stays in db_release.migration_history, so the deployment tool does not apply the file again, and a newer application
+-- The rest of 20261227_06 stays: the release before it accepts the longer review cycle setting, the audit guard and the revoked update.
+-- A stored upload_review_permissions with a ban that names COMPANY_ADMIN, publish_new or publish_version keeps the older release from starting. Look
+-- for one, write it down, and take those bans out through the settings API before the undo. That turns the review of these people off:
+--   SELECT setting_value -> 'deny' FROM public.system_setting WHERE setting_key = 'upload_review_permissions';
+-- The row 20261227_06 stays in db_release.migration_history, so the deployment tool does not apply the file again, and a newer application
 -- then does not start or cannot store upload_formats. Unless the file is applied again at once, an administrator deletes that row
 -- (and only when it is the last one):
---   DELETE FROM db_release.migration_history WHERE version = '20261227_02';
--- Before deploying the newer release again, write down the stored value and delete the row. The undo filled in review, and 20261227_02 stops
+--   DELETE FROM db_release.migration_history WHERE version = '20261227_06';
+-- Before deploying the newer release again, write down the stored value and delete the row. The undo filled in review, and 20261227_06 stops
 -- on a row that has it. After the release, store the value again without review through the settings API:
 --   SELECT setting_value FROM public.system_setting WHERE setting_key = 'upload_formats';
 --   DELETE FROM public.system_setting WHERE setting_key = 'upload_formats';

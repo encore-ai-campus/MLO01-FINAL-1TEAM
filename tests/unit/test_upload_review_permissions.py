@@ -1,6 +1,5 @@
 """올리기 · 검수 규칙의 모양(`upload_review_permissions`)과, 옛 `document_workflow_policy` 를 바꿔 읽는 것."""
 import pytest
-from company_rules import COMPANIES
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY
 from pydantic import ValidationError
 from test_protection import person
@@ -31,16 +30,14 @@ def test_publishing_and_changing_the_type_need_the_upload_in_the_same_rule(actio
     for actions in ([action], [action, "approve"], [action, *({"upload_new", "upload_version"} - {upload})]):
         with pytest.raises(ValidationError, match=f"{action} needs {upload}"):
             UploadReviewPermissions.model_validate(whole({"who": who, "actions": [upload]}, {"who": who, "actions": actions}))
-    formats = {"formats": ["md"]} if action.startswith("publish") else {}
-    assert UploadReviewPermissions.model_validate(whole({"who": who, "actions": [action, upload], **formats})).rules[0].actions == (action, upload)
+    assert UploadReviewPermissions.model_validate(whole({"who": who, "actions": [action, upload]})).rules[0].actions == (action, upload)
 
 
 def test_a_rule_meant_only_to_publish_does_not_open_uploading():
     """"누가 올리든 OJT 는 바로 게시"를 바로 게시만으로 적음. 채워 받으면 재무팀 직원이 게시 중인 인사팀 문서를 검수 없이 바꾸게 됨."""
     default = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json")
-    rule = {"who": {"roles": ["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]}, "scope": "all", "doc_types": ["ojt_guide"], "formats": ["md"],
-            "actions": ["publish_new", "publish_version"]}
-    with pytest.raises(ValidationError, match="publish_new needs upload_new"):
+    rule = {"who": {"roles": ["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]}, "scope": "all", "doc_types": ["ojt_guide"], "actions": ["publish_new", "publish_version"]}
+    with pytest.raises(ValidationError):
         UploadReviewPermissions.model_validate(default | {"rules": [*default["rules"], rule]})
 
 
@@ -55,24 +52,20 @@ def test_wrong_values_are_refused(raw):
         UploadReviewPermissions.model_validate(raw)
 
 
-@pytest.mark.parametrize(("rule", "why"), [
-    ({"actions": ["upload_new", "publish_new"]}, "formats is required"), ({"actions": ["upload_version", "publish_version"]}, "formats is required"),
-    ({"actions": ["approve"], "formats": ["md"]}, "formats is not allowed"), ({"actions": ["upload_new", "reject"], "formats": ["md"]}, "formats is not allowed"),
-    ({"actions": ["upload_new", "publish_new", "approve"], "formats": ["md"]}, "formats is not allowed"),
-    *(({"actions": ["upload_new"], "formats": wrong}, "formats") for wrong in ([], ["md", "md"], ["hwp"], ["*"], "md", None))])
-def test_the_format_is_written_where_it_counts_and_nowhere_else(rule, why):
-    with pytest.raises(ValidationError, match=why):
-        UploadReviewPermissions.model_validate(whole({"who": {"roles": ["ADMIN"]}, **rule}))
+@pytest.mark.parametrize("actions", [["upload_new"], ["upload_new", "publish_new"], ["approve"]])
+def test_a_rule_does_not_choose_the_format_of_the_file(actions):
+    """검수는 올린 사람을 보고 켜고 끔. 형식마다 나누는 칸은 받지 않음."""
+    with pytest.raises(ValidationError, match="formats"):
+        UploadReviewPermissions.model_validate(whole({"who": {"roles": ["ADMIN"]}, "actions": actions, "formats": ["md"]}))
 
 
-@pytest.mark.parametrize("name", COMPANIES)
-def test_what_was_read_can_be_saved_and_says_only_what_was_written(name):
-    """적지 않은 `formats` 를 조회 때 채워 돌려주면 검수하는 줄이 든 설정을 다시 저장하지 못함."""
-    raw = COMPANIES[name]
-    read = UploadReviewPermissions.model_validate(raw).model_dump(mode="json")
-    assert read == raw and UploadReviewPermissions.model_validate(read).model_dump(mode="json") == raw
-    assert all(("formats" in rule) >= bool({"publish_new", "publish_version"} & {*rule["actions"]}) for rule in read["rules"])
-    assert not any("formats" in rule and {"approve", "reject"} & {*rule["actions"]} for rule in read["rules"])
+def test_the_company_administrator_is_named_in_a_ban_and_never_in_a_rule():
+    ban = {"who": {"roles": ["COMPANY_ADMIN"]}, "actions": ["publish_new", "publish_version"], "when": "uploaded_by_me"}
+    assert UploadReviewPermissions.model_validate(whole() | {"deny": [ban]}).deny[0].who.roles == ("COMPANY_ADMIN",)
+    with pytest.raises(ValidationError, match="'COMPANY_ADMIN' may do everything"):
+        UploadReviewPermissions.model_validate(whole({"who": {"roles": ["COMPANY_ADMIN"]}, "actions": ["upload_new"]}))
+    with pytest.raises(ValidationError):
+        UploadReviewPermissions.model_validate(whole() | {"deny": [ban | {"actions": ["upload_new"]}]})
 
 
 def test_nobody_may_be_allowed_anything():
@@ -81,7 +74,7 @@ def test_nobody_may_be_allowed_anything():
 
 def test_only_reviewing_rules_open_the_review_screen():
     value = UploadReviewPermissions.model_validate(whole(*({"who": {"roles": ["EMPLOYEE"]}, "actions": actions} for actions in (
-        ["upload_new"], ["approve"], ["upload_new", "upload_version"], ["upload_new", "reject"]))))
+        ["upload_new"], ["approve"], ["upload_new", "upload_version", "publish_new"], ["upload_new", "reject"]))))
     assert [rule.actions for rule in value.review_rules] == [("approve",), ("upload_new", "reject")]
 
 
@@ -135,7 +128,7 @@ def test_each_old_item_becomes_the_same_words_in_a_rule():
             "auto_publish_doc_types": ["ojt_guide"], "auto_publish_security_levels": ["C"], "auto_publish_modes": ["new"]}
     row = {"who": {"roles": ["EMPLOYEE"]}, "scope": "own_dept"}
     uploads = {**row, "doc_types": ["ojt_guide", "standard_template"], "security_levels": ["C", "B"], "actions": ["upload_version", "upload_new"]}
-    direct = {**row, "doc_types": ["ojt_guide"], "security_levels": ["C"], "formats": ["md"], "actions": ["upload_new", "publish_new"]}
+    direct = {**row, "doc_types": ["ojt_guide"], "security_levels": ["C"], "actions": ["upload_new", "publish_new"]}
     assert written(old(roles={"EMPLOYEE": role}))["rules"] == [uploads, direct]
     changing = written(old(roles={"EMPLOYEE": role}, upload={"allow_doc_type_change_roles": ["EMPLOYEE"], "non_admin_own_dept_only": False, "block_overwrite_pending_review": False}))
     assert changing["rules"] == [uploads | {"scope": "all", "actions": ["upload_version", "upload_new", "change_doc_type"]}, direct | {"scope": "all"}]

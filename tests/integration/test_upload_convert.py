@@ -77,7 +77,7 @@ def test_a_new_version_is_not_searched_until_it_is_approved(on_site, name):
             rows = await s.owner.fetch(f"SELECT version_id, content FROM {table} WHERE doc_id = $1", doc_id)
             return {r["version_id"] for r in rows}, "\n".join(r["content"] for r in rows)
         current = "SELECT current_version_id FROM document WHERE doc_id = $1"
-        doc_id = (await s.accepted("여비규정.md", MD.format("첫").encode(), "ceo"))["doc_id"]
+        doc_id = (await s.accepted("여비규정.md", MD.format("첫").encode(), "company_admin"))["doc_id"]
         await s.run()
         old = (await s.version(doc_id))["version_id"]
         assert await s.owner.fetchval(current, doc_id) == old
@@ -112,7 +112,7 @@ def test_one_document_converts_while_other_jobs_go_on_in_order(on_site, monkeypa
             return Converted("### 제1조(목적)\n\n규정이다.\n", ())
         monkeypatch.setattr(convert_step, "convert", slow)
         first, second = [await s.accepted("a.pdf", FILES["pdf"], title=f"규정 {n}") for n in range(2)]
-        text = await s.accepted("b.md", MD.format(1).encode(), "ceo", title="글 규정")
+        text = await s.accepted("b.md", MD.format(1).encode(), "company_admin", title="글 규정")
         waiting = "SELECT job_status, attempt_count, next_run_at, locked_at FROM pipeline_job WHERE job_id = $1"
         before = await s.owner.fetchrow(waiting, uuid.UUID(second["job_id"]))
         async with asyncio.timeout(20), asyncio.TaskGroup() as workers:  # 시간이 다 되면 바꾸던 워커도 함께 멈춤
@@ -136,16 +136,16 @@ def test_the_place_in_line_is_the_one_the_workers_keep(on_site):
         async def place(job):
             return (await s.status(job["job_id"], "admin"))["queue_position"]
         kept = await s.accepted("a.md", MD.format(0).encode(), title="승인할 규정")
-        old = await s.accepted("a.md", MD.format(9).encode(), "ceo", title="고칠 규정")
+        old = await s.accepted("a.md", MD.format(9).encode(), "company_admin", title="고칠 규정")
         await s.run(2)
         documents = [await s.accepted("a.pdf", FILES["pdf"], title="새 규정"),
                      await s.accepted("a.pdf", FILES["pdf"], mode="new_version", doc_id=old["doc_id"], title="고칠 규정")]
-        text = await s.accepted("b.md", MD.format(1).encode(), "ceo", title="글")
-        behind = await s.accepted("c.md", MD.format(2).encode(), "ceo", mode="new_version", doc_id=old["doc_id"], title="고칠 규정")
+        text = await s.accepted("b.md", MD.format(1).encode(), "company_admin", title="글")
+        behind = await s.accepted("c.md", MD.format(2).encode(), "company_admin", mode="new_version", doc_id=old["doc_id"], title="고칠 규정")
         assert [await place(j) for j in (*documents, text, behind)] == [0, 1, 0, 2]
         version = (await s.version(kept["doc_id"]))["version_id"]
         assert (await s.call("POST", f"/{kept['doc_id']}/versions/{version}/approve", json={})).status_code == 202
-        after = [await s.accepted("d.md", MD.format(3).encode(), "ceo", title="승인 뒤의 글"), await s.accepted("d.pdf", FILES["pdf"], title="승인 뒤의 문서")]
+        after = [await s.accepted("d.md", MD.format(3).encode(), "company_admin", title="승인 뒤의 글"), await s.accepted("d.pdf", FILES["pdf"], title="승인 뒤의 문서")]
         assert [await place(j) for j in after] == [3, 6]  # 글 둘과 승인. 문서는 그 앞의 여섯 모두
     on_site(go)
 
@@ -157,7 +157,7 @@ def test_a_text_job_does_not_keep_the_turn(on_site):
 
         async def before_publish(conn, job, plan):
             held.append(await s.advisory_locks(convert_step.CONVERT_LOCK))
-        await s.accepted("a.md", MD.format(1).encode(), "ceo")
+        await s.accepted("a.md", MD.format(1).encode(), "company_admin")
         await s.run(w=s.worker(hooks={"before_publish": before_publish}))
         assert held == [0]
     on_site(go)
@@ -165,10 +165,10 @@ def test_a_text_job_does_not_keep_the_turn(on_site):
 
 def test_without_the_turn_a_later_job_of_the_same_document_still_waits(on_site):
     async def go(s):
-        doc = (await s.accepted("a.md", MD.format(1).encode(), "ceo"))["doc_id"]
+        doc = (await s.accepted("a.md", MD.format(1).encode(), "company_admin"))["doc_id"]
         await s.run()
         await s.accepted("a.pdf", FILES["pdf"], "admin", mode="new_version", doc_id=doc)
-        await s.accepted("b.md", MD.format(2).encode(), "ceo", mode="new_version", doc_id=doc)
+        await s.accepted("b.md", MD.format(2).encode(), "company_admin", mode="new_version", doc_id=doc)
         async with s.pipe_pool.acquire() as conn:
             assert await s.worker().claim(conn, may_convert=False) is None
     on_site(go)

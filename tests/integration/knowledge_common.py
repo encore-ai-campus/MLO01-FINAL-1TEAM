@@ -27,7 +27,7 @@ from readers import default_reader
 from integration_common import apply_increment
 
 # 이름 → (역할, 주 부서, 겸직)
-PEOPLE = {"ceo": ("CEO", "COMMON", ()), "admin": ("ADMIN", "COMMON", ()), "hr": ("DEPT_MANAGER", "HR", ()), "fin": ("DEPT_MANAGER", "FIN", ()),
+PEOPLE = {"company_admin": ("COMPANY_ADMIN", "COMMON", ()), "admin": ("ADMIN", "COMMON", ()), "hr": ("DEPT_MANAGER", "HR", ()), "fin": ("DEPT_MANAGER", "FIN", ()),
           "sls": ("DEPT_MANAGER", "SLS", ()), "cx": ("DEPT_MANAGER", "CX", ()), "common": ("DEPT_MANAGER", "COMMON", ()), "emp": ("EMPLOYEE", "SLS", ()),
           "both": ("EMPLOYEE", "SLS", ("CX",))}
 CONFLICTS, RELATIONS, DOCUMENTS = "/admin/v1/conflicts", "/admin/v1/ontology/relations", "/admin/v1/documents"
@@ -100,7 +100,7 @@ class World:
         assert row["outcome"] == "done", dict(row)
         return str(row["version_id"])
 
-    async def access(self, doc_id, level, *depts, actor="ceo") -> None:
+    async def access(self, doc_id, level, *depts, actor="company_admin") -> None:
         status, out = await self.call(actor, "PATCH", f"{DOCUMENTS}/{doc_id}/acl", {"security_level": level, "allowed_depts": list(depts) or WHOLE[level]})
         assert status == 200, out
 

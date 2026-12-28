@@ -40,8 +40,8 @@ def doc(access, owner="HR") -> dict:
 
 
 def test_the_company_administrator_can_do_all_and_nobody_else_by_default():
-    assert (who(person("CEO", None)).can, who(person("ADMIN")).can) == (frozenset(EVERY), frozenset(BY_DEFAULT))  # A급을 누가 읽는지는 대표이사만 정함(12-27 사용자)
-    for ctx in (person("DEPT_MANAGER"), person("EMPLOYEE"), person("GHOST"), person("CEO", status="PENDING"), person("ADMIN", status="REJECTED"), person(kind="system"), person(kind="anonymous")):
+    assert (who(person("COMPANY_ADMIN", None)).can, who(person("ADMIN")).can) == (frozenset(EVERY), frozenset(BY_DEFAULT))  # A급을 누가 읽는지는 대표이사만 정함(12-27 사용자)
+    for ctx in (person("DEPT_MANAGER"), person("EMPLOYEE"), person("GHOST"), person("COMPANY_ADMIN", status="PENDING"), person("ADMIN", status="REJECTED"), person(kind="system"), person(kind="anonymous")):
         assert who(ctx).can == frozenset()
 
 
@@ -121,16 +121,16 @@ def shown(role: str, roles: RolesPolicy) -> list[str]:
 @pytest.mark.parametrize("key", ["document_permissions", "upload_review_permissions", "document_view_permissions", "account_permissions"])
 def test_who_edits_the_permission_settings(key):
     editor = policy(EDITOR={"name": "권한 담당", "can": ["edit_permissions"]})
-    assert [edits(role, editor, key) for role in ("CEO", "ADMIN", "EDITOR", "DEPT_MANAGER", "EMPLOYEE")] == [True, True, True, False, False]
-    assert not edits("ADMIN", without("edit_permissions"), key) and edits("CEO", without("edit_permissions"), key)
+    assert [edits(role, editor, key) for role in ("COMPANY_ADMIN", "ADMIN", "EDITOR", "DEPT_MANAGER", "EMPLOYEE")] == [True, True, True, False, False]
+    assert not edits("ADMIN", without("edit_permissions"), key) and edits("COMPANY_ADMIN", without("edit_permissions"), key)
 
 
 def test_who_edits_and_sees_the_other_settings():
     """역할은 전사 관리자만. 권한 설정에서 물러난 시스템 관리자도 나머지는 고치고 모두 봄."""
     editor = policy(EDITOR={"name": "권한 담당", "can": ["edit_permissions"]})
-    assert [edits(role, editor, "roles") for role in ("CEO", "ADMIN", "EDITOR")] == [True, False, False]
-    assert [edits(role, editor, "feedback_policy") for role in ("CEO", "ADMIN", "EDITOR")] == [True, True, False]
-    assert shown("ADMIN", without("edit_permissions")) == shown("CEO", editor) and set(shown("EDITOR", editor)) < set(shown("CEO", editor))
+    assert [edits(role, editor, "roles") for role in ("COMPANY_ADMIN", "ADMIN", "EDITOR")] == [True, False, False]
+    assert [edits(role, editor, "feedback_policy") for role in ("COMPANY_ADMIN", "ADMIN", "EDITOR")] == [True, True, False]
+    assert shown("ADMIN", without("edit_permissions")) == shown("COMPANY_ADMIN", editor) and set(shown("EDITOR", editor)) < set(shown("COMPANY_ADMIN", editor))
     assert set(shown("EDITOR", editor)) <= {*PERMISSION_KEYS, "roles"} and shown("DEPT_MANAGER", editor) == []
 
 

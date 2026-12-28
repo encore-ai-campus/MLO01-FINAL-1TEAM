@@ -47,12 +47,12 @@ def test_the_next_request_is_stopped_everywhere_and_the_login_ends(monkeypatch):
 @pytest.mark.parametrize("rules", RULES)
 def test_who_closes_whom_follows_the_sentences(monkeypatch, rules):
     """요청자 여섯 × 대상의 역할 × 켜진 · 꺼진 계정. 목록의 `can` 과 문이 같은 답. 인사팀장은 종료일을 씀(23차 75줄)."""
-    actors = [Person("ceo", "CEO"), Person("admin", "ADMIN"), Person("hr-mgr", "DEPT_MANAGER"), Person("lead", "TEAM_LEAD", "FIN"), Person("head", "DIVISION_HEAD"), Person("staff", "EMPLOYEE")]
+    actors = [Person("company_admin", "COMPANY_ADMIN"), Person("admin", "ADMIN"), Person("hr-mgr", "DEPT_MANAGER"), Person("lead", "TEAM_LEAD", "FIN"), Person("head", "DIVISION_HEAD"), Person("staff", "EMPLOYEE")]
 
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
             await only(owner, client, roles=MADE, account_permissions=RULES[rules])
-            for person in (*actors, Person("ceo-2", "CEO"), Person("admin-2", "ADMIN"), Person("target", "EMPLOYEE", "FIN")):
+            for person in (*actors, Person("company_admin-2", "COMPANY_ADMIN"), Person("admin-2", "ADMIN"), Person("target", "EMPLOYEE", "FIN")):
                 await add(owner, person.name, person.role.lower(), person.dept)
             done = {True: 0, False: 0}
             for actor, role, status in itertools.product(actors, MADE["roles"], ("ACTIVE", "INACTIVE")):
@@ -77,11 +77,11 @@ def test_what_is_refused_and_why(monkeypatch):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
             await only(owner, client)
-            await people(owner, ("ceo", "ceo"), ("admin", "admin"), ("staff", "employee"))
+            await people(owner, ("company_admin", "company_admin"), ("admin", "admin"), ("staff", "employee"))
             await add(owner, "waits", "employee", status="pending")
-            assert code(*await close(client, "ceo", "ceo")) == code(*await close(client, "admin", "admin")) == "OWN_ACCOUNT"
-            assert code(*await close(client, "admin", "ceo")) == "ROLE_REQUIRED"
-            status, body = await close(client, "ceo", "admin")
+            assert code(*await close(client, "company_admin", "company_admin")) == code(*await close(client, "admin", "admin")) == "OWN_ACCOUNT"
+            assert code(*await close(client, "admin", "company_admin")) == "ROLE_REQUIRED"
+            status, body = await close(client, "company_admin", "admin")
             assert code(status, body) == "LAST_HOLDER" and "비밀번호를 바꾸" in body["error"]["message"]  # 혼자인 사람의 계정이 샜을 때의 길
             assert [(await close(client, "admin", name))[0] for name in ("waits", "nobody")] == [404, 404]
             for wrong in ("퇴사", "access_end_date_expired", "", None, ["resigned"]):
@@ -92,10 +92,10 @@ def test_what_is_refused_and_why(monkeypatch):
             # 종료일이 있는 사람만 남기는 것도 막음. 이미 끝난 사람을 끄는 것은 줄어드는 것이 없음
             await add(owner, "admin-2", "admin")
             await owner.execute("UPDATE user_account SET access_end_date = $2 WHERE user_id = $1", uid("admin-2"), today_kst() + timedelta(days=9))
-            assert code(*await close(client, "ceo", "admin")) == "LAST_HOLDER" and code(*await close(client, "ceo", "admin-2")) == "ok"
+            assert code(*await close(client, "company_admin", "admin")) == "LAST_HOLDER" and code(*await close(client, "company_admin", "admin-2")) == "ok"
             await add(owner, "admin-3", "admin")
             await owner.execute("UPDATE user_account SET access_end_date = $2 WHERE user_id = $1", uid("admin"), today_kst() - timedelta(days=1))
-            assert code(*await close(client, "ceo", "admin")) == "ok"
+            assert code(*await close(client, "company_admin", "admin")) == "ok"
     asyncio.run(run())
 
 
@@ -103,11 +103,11 @@ def test_the_written_words_never_replace_the_chosen_cause(monkeypatch):
     """검토 P2-1: 까닭과 적은 글이 바뀌면 휴직한 사람의 값이 지워지거나 퇴사한 사람의 값이 남음."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await people(owner, ("ceo", "ceo"), ("a", "employee"), ("b", "employee"))
-            assert (await close(client, "ceo", "a", "on_leave", reason="resigned"))[1]["personal_data_removal_on"] is None
-            assert (await close(client, "ceo", "b", "resigned"))[1]["personal_data_removal_on"] == day(31)
+            await people(owner, ("company_admin", "company_admin"), ("a", "employee"), ("b", "employee"))
+            assert (await close(client, "company_admin", "a", "on_leave", reason="resigned"))[1]["personal_data_removal_on"] is None
+            assert (await close(client, "company_admin", "b", "resigned"))[1]["personal_data_removal_on"] == day(31)
             assert [(line["reason"], line["note"]) for line in await audits(owner, "deactivate")] == [("on_leave", "resigned"), ("resigned", None)]
-            assert (await end(client, "ceo", "ceo", None))[0] == 200  # 다른 일의 적은 글은 그대로 `reason`
+            assert (await end(client, "company_admin", "company_admin", None))[0] == 200  # 다른 일의 적은 글은 그대로 `reason`
     asyncio.run(run())
 
 
@@ -115,20 +115,20 @@ def test_the_day_of_each_cause_is_told_before_closing(monkeypatch):
     """목록이 까닭마다 지워지는 날을 알리고(검토 P2-3) 그대로 됨. 회사가 바꾼 설정도 다시 시작하지 않고. 끌 수 있는 사람이 없으면 비어 있음."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await people(owner, ("ceo", "ceo"), ("hr", "dept_manager"))
+            await people(owner, ("company_admin", "company_admin"), ("hr", "dept_manager"))
 
-            async def told(actor: str = "ceo") -> dict:
+            async def told(actor: str = "company_admin") -> dict:
                 body = (await client.get("/admin/v1/accounts", headers={"x-actor": actor})).json()
                 return {item["cause"]: item["personal_data_removal_on"] for item in body["deactivate_causes"]}
             policy = {"enabled": True, "reasons": ["access_end_date_expired", "resigned"], "wait_days": 30, "min_digits": 8, "max_documents": 20}
             for n, (change, want) in enumerate((({}, EVERY), ({"reasons": ["access_end_date_expired"]}, dict.fromkeys(EVERY)), ({"reasons": ["security"], "wait_days": 0}, {**dict.fromkeys(EVERY), "security": day(1)}),
                                                 ({"enabled": False}, dict.fromkeys(EVERY)))):
                 if n:
-                    assert (await put(client, "ceo", "offboarding_purge", policy | change, n - 1))[0] == 200
+                    assert (await put(client, "company_admin", "offboarding_purge", policy | change, n - 1))[0] == 200
                 assert await told() == want
                 for cause in EVERY:
                     await add(owner, f"{cause}-{n}", "employee")
-                    assert (await close(client, "ceo", f"{cause}-{n}", cause))[1]["personal_data_removal_on"] == want[cause]
+                    assert (await close(client, "company_admin", f"{cause}-{n}", cause))[1]["personal_data_removal_on"] == want[cause]
             assert await told("hr") == {}
     asyncio.run(run())
 
@@ -139,7 +139,7 @@ def test_from_closing_through_a_corrected_cause_to_the_purge(monkeypatch, capsys
         async with two_apps(monkeypatch) as (owner, client, _):
             db = _Of(await owner.fetchval("SELECT 'postgresql://rag_app@127.0.0.1:' || inet_server_port() || '/' || current_database()"))
             names = ("leak", "leave", "quit", "quit-then-leave", "leave-then-quit", "expired-then-leave", "back")
-            await people(owner, ("ceo", "ceo"), ("admin", "admin"), *((name, "employee") for name in names))
+            await people(owner, ("company_admin", "company_admin"), ("admin", "admin"), *((name, "employee") for name in names))
             for name, cause in zip(names, ("security", "on_leave", "resigned", "resigned", "on_leave", None, "resigned"), strict=True):
                 if cause:
                     assert (await close(client, "admin", name, cause))[0] == 200
@@ -169,11 +169,11 @@ def test_two_people_closing_at_the_same_time(monkeypatch):
             await only(owner, client)
             for n in range(5):
                 a, b, s = f"a{n}", f"b{n}", f"s{n}"
-                await people(owner, (a, "ceo"), (b, "ceo"), (s, "employee"))
+                await people(owner, (a, "company_admin"), (b, "company_admin"), (s, "employee"))
                 same = await asyncio.gather(close(client, a, s, "resigned"), close(client, b, s, "resigned"))
                 assert [code(*one) for one in same] == ["ok", "ok"] and len([line for line in await audits(owner, "deactivate") if line["target"] == uid(s)]) == 1
                 assert sorted(code(*one) for one in await asyncio.gather(close(client, a, b), close(client, b, a))) == ["ROLE_REQUIRED", "ok"]
-                assert await owner.fetchval("SELECT count(*) FROM user_account WHERE role = 'ceo' AND status = 'active'") == 1
+                assert await owner.fetchval("SELECT count(*) FROM user_account WHERE role = 'company_admin' AND status = 'active'") == 1
                 await owner.execute("UPDATE user_account SET status = 'inactive'")
     asyncio.run(run())
 
@@ -182,14 +182,14 @@ def test_what_a_person_chose_while_waiting_behind_the_night_is_the_last_word(mon
     """화면의 바꾸기가 잠금을 기다리는 사이에 새벽 작업이 그 계정을 끔: 감사의 때가 앞서면 고른 "휴직"이 지고 퇴사로 지워짐."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await people(owner, ("ceo", "ceo"), ("one", "employee"))
+            await people(owner, ("company_admin", "company_admin"), ("one", "employee"))
             await owner.execute("UPDATE user_account SET access_end_date = $1 WHERE user_id = $2", today_kst() - timedelta(days=1), uid("one"))
             port, name = await owner.fetchrow("SELECT inet_server_port(), current_database()")
             waits = await asyncpg.connect(f"postgresql://rag_app@127.0.0.1:{port}/{name}")
             try:
                 async with waits.transaction():
                     await lock_accounts(waits)
-                    asked = asyncio.create_task(close(client, "ceo", "one", "on_leave"))
+                    asked = asyncio.create_task(close(client, "company_admin", "one", "on_leave"))
                     async with asyncio.timeout(10):
                         while not await owner.fetchval("SELECT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))"):
                             await asyncio.sleep(0.01)
@@ -201,7 +201,7 @@ def test_what_a_person_chose_while_waiting_behind_the_night_is_the_last_word(mon
             assert [line["reason"] for line in await audits(owner, "deactivate")] == ["access_end_date_expired", "on_leave"]
             # 서버 시계가 틀려 앞날의 때로 남은 일이 있으면 끝없이 돌지 않고 멈춤
             await owner.execute("INSERT INTO auth_audit_log (target_user_id, action, detail_json, created_at) VALUES ($1, 'deactivate', '{}', now() + interval '1 hour')", uid("one"))
-            assert (await close(client, "ceo", "one", "resigned"))[0] == 503
+            assert (await close(client, "company_admin", "one", "resigned"))[0] == 503
     asyncio.run(run())
 
 
@@ -210,11 +210,11 @@ def test_closing_first_leaves_nothing_for_the_night(monkeypatch, capsys):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
             db = _Of(await owner.fetchval("SELECT 'postgresql://rag_app@127.0.0.1:' || inet_server_port() || '/' || current_database()"))
-            await people(owner, ("ceo", "ceo"), ("one", "employee"), ("two", "employee"))
+            await people(owner, ("company_admin", "company_admin"), ("one", "employee"), ("two", "employee"))
             await owner.execute("UPDATE user_account SET access_end_date = $1 WHERE user_id = ANY($2::uuid[])", today_kst() - timedelta(days=1), [uid("one"), uid("two")])
-            await close(client, "ceo", "one", "on_leave")
+            await close(client, "company_admin", "one", "on_leave")
             await night(owner, caller(db, monkeypatch, capsys), done=1)
             assert [line["reason"] for line in await audits(owner, "deactivate") if line["target"] == uid("one")] == ["on_leave"]
-            assert (await close(client, "ceo", "two", "on_leave"))[1]["personal_data_removal_on"] is None
+            assert (await close(client, "company_admin", "two", "on_leave"))[1]["personal_data_removal_on"] is None
             assert [line["reason"] for line in await audits(owner, "deactivate") if line["target"] == uid("two")] == ["access_end_date_expired", "on_leave"]
     asyncio.run(run())

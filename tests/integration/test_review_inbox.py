@@ -240,7 +240,7 @@ def test_conflicts_wait_for_the_same_people_as_on_their_screens():
                 return {name: {kind for kind, _ in got} for name, (_, got) in seen.items() if got}
             await w.publish("FIN-9", dept="FIN", body=meal("12,000원"), title="식대 지침")
             await w.publish("HR-27", dept="HR", body=meal("1만 원"), title="복리후생 규정")
-            both = {"ceo", "admin", "hr", "fin"}
+            both = {"company_admin", "admin", "hr", "fin"}
             assert await everyone() == dict.fromkeys(both, {"후보"})
             [task] = (await w.call("hr", "GET", URL))[1]["tasks"]
             assert [task[key] for key in ("kind", "title", "dept_owner", "doc_id", "conflict_id")] == ["knowledge_candidate", "식대 지침 ↔ 복리후생 규정", None, None, None]
@@ -273,9 +273,9 @@ ANSWERED = "dept_recommend,law_impact"
 MANAGERS = ("DEPT_MANAGER", "own_dept", ["review_knowledge"])
 SEE_ALL_EMP = {"rules": [{"who": {"roles": ["DEPT_MANAGER", "ADMIN", "EMPLOYEE"]}, "allowed_depts": ["ALL_EMP"]}], "hide_answers_citing_levels": []}
 SETTINGS = {  # 회사마다 (설정, 두 종류의 할 일이 나오는 사람)
-    "기본값": ({}, {"ceo", "admin", "hr", "cx"}),
-    "사원은 모든 부서, 부서장은 고객지원 부서와 재무팀을 맡음": ({"feature_permissions": feature_rules(("EMPLOYEE", "all", ["review_knowledge"]), ("DEPT_MANAGER", ["CX", "FIN"], ["review_knowledge"]))}, {"ceo", "both", "cx", "emp"}),
-    "전 직원 문서만 봄": ({"feature_permissions": feature_rules(MANAGERS), "document_view_permissions": SEE_ALL_EMP}, {"ceo", "hr"}),
+    "기본값": ({}, {"company_admin", "admin", "hr", "cx"}),
+    "사원은 모든 부서, 부서장은 고객지원 부서와 재무팀을 맡음": ({"feature_permissions": feature_rules(("EMPLOYEE", "all", ["review_knowledge"]), ("DEPT_MANAGER", ["CX", "FIN"], ["review_knowledge"]))}, {"company_admin", "both", "cx", "emp"}),
+    "전 직원 문서만 봄": ({"feature_permissions": feature_rules(MANAGERS), "document_view_permissions": SEE_ALL_EMP}, {"company_admin", "hr"}),
 }
 
 
@@ -310,14 +310,14 @@ def test_what_is_listed_opens_and_what_is_not_does_not_exist():
                 w.set(**{key: DEFAULTS[key].model_validate(value) if isinstance(value, dict) else value for key, value in policies.items()})
                 seen = {who: await opened(w, who) for who in KEEPERS}
                 assert {who for who, tasks in seen.items() if tasks} == people, name
-                assert {task["kind"] for task in seen["ceo"].values()} == {"dept_recommend", "law_impact"}, name
+                assert {task["kind"] for task in seen["company_admin"].values()} == {"dept_recommend", "law_impact"}, name
             w.set()
-            for task in (await opened(w, "ceo")).values():
-                assert (await w.call("ceo", "POST", f"{URL}/{task['task_id']}/decision", {"decision": "reject"}))[0] == 200
-            assert await opened(w, "ceo") == {}  # 답한 것은 목록에서 빠짐
+            for task in (await opened(w, "company_admin")).values():
+                assert (await w.call("company_admin", "POST", f"{URL}/{task['task_id']}/decision", {"decision": "reject"}))[0] == 200
+            assert await opened(w, "company_admin") == {}  # 답한 것은 목록에서 빠짐
             await concept(w, "HR-ONLY", "HR-2", level="B", depts=["HR"])
             await w.publish("HR-2", dept="CX", allowed=["CX"])
-            assert (await w.call("ceo", "PATCH", "/admin/v1/departments/TF_AI_SEC", {"focus_concept_ids": ["HR-ONLY"]}))[0] == 200
+            assert (await w.call("company_admin", "PATCH", "/admin/v1/departments/TF_AI_SEC", {"focus_concept_ids": ["HR-ONLY"]}))[0] == 200
             assert {who: [task["reason"] for task in (await opened(w, who)).values()] for who in ("cx", "admin")} == {"cx": ["mission"], "admin": ["focus"]}  # 못 보는 용어로 맞았다는 말이 목록에도 없음
     asyncio.run(run())
 
