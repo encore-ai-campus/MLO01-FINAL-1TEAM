@@ -124,9 +124,6 @@ async def put_raw(state, doc_id: str, data: bytes, reservation: UploadReservatio
         return await asyncio.to_thread(state.original_store.put_version, doc_id, reservation, data, reservation.sha256)
 
 
-FORMAT_NOT_ALLOWED = "이 형식으로는 올릴 수 없습니다."
-
-
 class _UploadDenied(ApiError):
     """문서 접근 거부의 감사 사유는 HTTP 오류 본문에 노출하지 않습니다."""
 
@@ -164,7 +161,7 @@ def _check_access(
     meta: dict[str, Any],
     existing: DocInfo | None,
     policy: UploadReviewPermissions,
-    source_format: FormatName,
+    always_review: bool,
 ) -> tuple[bool, dict[str, Any]]:
     """409·404·403·422 및 검수 필요 여부(requires_review) · 접수 범위.
     볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 관리자도 열람 부서(소속 · 겸직)에 들지 않은 A급 문서는 404
@@ -176,11 +173,11 @@ def _check_access(
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
     now = existing if mode == "new_version" else None
     level = now.security_level if now is not None and meta.get("security_level") in (None, "") else security_level(meta)
-    answer = evaluate_upload(policy, granted(ctx, policy.rules), source_format, {**meta, "security_level": level}, now and asdict(now))
+    answer = evaluate_upload(policy, granted(ctx, policy.rules), {**meta, "security_level": level}, now and asdict(now), always_review)
     if mode == "new" and existing and answer.refused != "role_required":
         raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
     if answer.refused:
-        raise _UploadDenied(403, "ROLE_REQUIRED", FORMAT_NOT_ALLOWED if answer.format_only else NOT_ALLOWED, answer.refused)
+        raise _UploadDenied(403, "ROLE_REQUIRED", NOT_ALLOWED, answer.refused)
     if now is not None:  # 권한을 먼저 봄: 남의 부서 문서면 422 가 아니라 403
         _check_unchanged(meta, level, now)
     if answer.waiting:
@@ -262,7 +259,7 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
 @router.post("", status_code=202, summary="문서 올리기", openapi_extra=UPLOAD_BODY, responses=error_responses({
     400: (f"VALIDATION_FAILED: 머리말 글 값 · 업로드 사유에 {_PII_BLOCK_TEXT} 모양이 있음", IssuesError),
     401: None,
-    403: "ROLE_REQUIRED: 워크플로우 정책상 허용되지 않은 역할·업로드 방식·문서 유형·보안 등급·소관 부서·파일 형식 · "
+    403: "ROLE_REQUIRED: 워크플로우 정책상 허용되지 않은 역할·업로드 방식·문서 유형·보안 등급·소관 부서 · "
          "ACCOUNT_PENDING · ACCOUNT_REJECTED · ACCOUNT_INACTIVE",
     404: "NOT_FOUND: mode=new_version 인데 그 문서가 없거나 볼 수 없음, 열람 부서에 들지 않은 A급 문서의 새 판",
     409: "CONFLICT: mode=new 인데 그 문서 ID가 이미 등록됐거나, 같은 문서 ID의 업로드가 처리 중이거나, 검수 대기 판이 이미 있음",
@@ -278,7 +275,8 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     """multipart: `file`(설정 `upload_formats.allowed`), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(`source_header.FORM_KEYS`)."""
     form = await request.form()
     file, mode, target = form.get("file"), form.get("mode"), str(form.get("doc_id") or "").strip()
-    source_format = upload_format(file, request_policy(request, "upload_formats").allowed)
+    formats = request_policy(request, "upload_formats")
+    source_format = upload_format(file, formats.allowed)
     if mode not in ("new", "new_version"):
         raise invalid(["DATA:INVALID_VALUE:mode"])
     if mode == "new_version" and not target:
@@ -328,7 +326,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
         requires_review, accepted_scope = _check_access(
-            ctx, mode, meta, existing, upload_review_policy(request), source_format)
+            ctx, mode, meta, existing, upload_review_policy(request), always_review=source_format in formats.review)
     except _UploadDenied as e:
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,

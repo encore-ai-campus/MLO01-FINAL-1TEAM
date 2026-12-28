@@ -121,7 +121,7 @@ def evaluate_upload(
     source_format: str = MARKDOWN,
     review_formats: Collection[str] = (),
 ) -> UploadDecision:
-    """`review_formats`(그때의 설정 `upload_formats.review`)에 든 형식은 역할의 바로 게시 규칙과 관계없이 검수로 보냄."""
+    """`review_formats`(설정 `upload_formats.review`)에 든 형식은 역할의 바로 게시 규칙과 관계없이 검수로 보냄."""
     if not can_start_upload(policy, ctx):
         return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
                               message=NOT_ALLOWED, audit_reason="role_required")
