@@ -1,7 +1,9 @@
 """지표(`rag_shared/metrics.py`): 이름과 라벨, 두 앱의 `/metrics`, 시계열 수, 세다가 난 오류."""
+import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from asgi_client import request
@@ -100,7 +102,8 @@ def test_responses_are_counted_by_status_but_scrapes_are_not(app_and_names):
 def test_server_errors_are_shown_before_the_first_one():
     """다시 뜬 뒤 처음 난 5xx 도 늘어난 것으로 보이게. 앞 시험이 센 것이 없는 새 프로세스에서 봄."""
     show = "from rag_shared import metrics as m; print(m.generate_latest(m.registry(m.PIPE)).decode())"
-    text = subprocess.run([sys.executable, "-W", "ignore", "-c", show], capture_output=True, text=True, check=True).stdout
+    env = {**os.environ, "PYTHONPATH": str(Path(metrics.__file__).parents[1])}  # 새 프로세스는 pytest 의 pythonpath 를 모름
+    text = subprocess.run([sys.executable, "-W", "ignore", "-c", show], env=env, capture_output=True, text=True, check=True).stdout
     assert {s.labels["status"]: s.value for s in samples(text) if s.name == "http_requests_total"}.items() >= {"500": 0, "503": 0}.items()
 
 
