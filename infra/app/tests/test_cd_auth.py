@@ -19,6 +19,21 @@ class AuthenticationTest(unittest.TestCase):
         self.token.write_text("test-token\n")
         self.token.chmod(0o600)
 
+    def test_credential_links_and_wrong_owner_rejected(self):
+        alias = self.app / "alias"
+        alias.hardlink_to(self.token)
+        with self.assertRaises(RuntimeError):
+            cd.deployment_token(self.app)
+        self.token.unlink()
+        self.token.symlink_to(alias)
+        with self.assertRaises(RuntimeError):
+            cd.deployment_token(self.app, optional=True)
+        self.token.unlink()
+        alias.rename(self.token)
+        with patch.object(cd.os, "geteuid", return_value=self.token.stat().st_uid + 1):
+            with self.assertRaises(RuntimeError):
+                cd.deployment_token(self.app)
+
     @patch.object(cd, "command")
     def test_gh_receives_token(self, command):
         self.runtime.run(["gh", "attestation", "verify"])

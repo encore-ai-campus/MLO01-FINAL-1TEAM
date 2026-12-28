@@ -25,6 +25,7 @@ The existing Compose project must be `app` with service and container
 
 ```sh
 sudo install -d -m 0700 /opt/app/cd /opt/app/cd-state
+sudo install -m 0644 infra/app/compose.yml /opt/app/compose.yml
 sudo install -m 0600 infra/app/pull-deploy.py infra/app/smoke_test.py infra/app/verify_database.py /opt/app/cd/
 sudo install -m 0644 infra/app/systemd/app01-rag-deploy.service infra/app/systemd/app01-rag-deploy.timer /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -39,6 +40,29 @@ the latest dev commit. Its contents are only:
 ```json
 {"sha":"<40 lowercase hex characters>","digest":"sha256:<64 lowercase hex characters>"}
 ```
+
+For an upgrade, keep the timer stopped and verify there is no pending switch.
+Back up Compose, the runner, state, active image and protected service files
+together. Check that the deployment token and registry file are root-owned,
+single-link regular files (0600 or stricter). Install Compose and the runner
+together. Before enabling paired profiles, run the reviewed runner with
+`--check` while still using the old configuration, obtain the local image
+IDs with `docker image inspect --format '{{.Id}}' REF`, then prepare all
+profiles offline. If the target cannot pass with the old DB, stop at the DB
+check and review the verified local image ID before proceeding. An existing
+profile directory requires the candidate file even for a successful check.
+Use an atomic directory rename and repeat `--check` with the new profiles.
+Do not resume the timer until an independent release decision. A missing
+profile during automatic deployment can put the digest on the failure list.
+An already active or failed digest is skipped even in check mode.
+
+Require Compose supporting `config --no-env-resolution --format json`.
+The service must use the selected profile as its only required env_file
+without environment overrides. Do not edit a profile during deployment.
+An unpinned historical previous image cannot be restored while profiles
+are enabled. Restore the reviewed pre-upgrade set together if necessary.
+An APP02 current image tagged cd-rollback- after older automatic recovery
+is not an initial deployment and cannot be removed by manual rollback.
 
 The timer may run without an approval file. In that case it leaves the app alone.
 It also skips an already active digest or a digest recorded as failed. Replace

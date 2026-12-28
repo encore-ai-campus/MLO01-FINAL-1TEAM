@@ -1,5 +1,6 @@
 """Paired image and service profile checks. No deployment or registry required."""
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -25,17 +26,86 @@ class ProfileTest(unittest.TestCase):
     def path(self, target):
         return self.folder / (target["image_id"].split(":")[1] + ".env")
 
+    def compose_source(self, path):
+        return json.dumps({"services": {"rag-api": {"env_file": [{"path": str(path)}]}}})
+
+    @patch.object(cd, "command")
+    def test_stale_compose_rejected_before_db_probe(self, command):
+        command.return_value = self.compose_source(self.root / ".env")
+        with patch.object(self.runtime, "image_id", return_value=self.new["image_id"]):
+            with self.assertRaisesRegex(RuntimeError, "Compose"):
+                self.runtime.preflight(self.new)
+        self.assertFalse(any("run" in call.args[0] for call in command.call_args_list))
+
+    @patch.object(cd, "command")
+    def test_multiple_optional_and_overridden_sources_fail_closed(self, command):
+        self.runtime.service_env(self.new, pin=True)
+        path = self.path(self.new)
+        entry = {"path": str(path)}
+        for service in ({"env_file": [entry, entry]},
+                        {"env_file": [{**entry, "required": False}]},
+                        {"env_file": [entry], "environment": {"DATABASE_URL": "override"}},
+                        {}):
+            command.return_value = json.dumps({"services": {"rag-api": service}})
+            with self.assertRaisesRegex(RuntimeError, "Compose"):
+                self.runtime.check_profile_source(self.new, path)
+
+    @patch.object(cd, "command")
+    def test_literal_dollars_compared_exactly_once(self, command):
+        self.runtime.service_env(self.new, pin=True)
+        env = {"DATABASE_URL": "fixture$$literal", "AUTH_HMAC_KEY": "two$$$$end"}
+        cfg = json.dumps({"services": {"rag-api": {"environment": env}}})
+        for suffix in ("$", "$$"):
+            command.side_effect = [cfg, json.dumps(["DATABASE_URL=fixture" + suffix + "literal",
+                                                    "AUTH_HMAC_KEY=two$$end"])]
+            if suffix == "$":
+                self.runtime.check_live_database(self.new)
+            else:
+                with self.assertRaisesRegex(RuntimeError, "binding differs"):
+                    self.runtime.check_live_database(self.new)
+
+    def test_preserve_must_validate_running_settings_before_preflight(self):
+        rt = self.runtime
+        with (patch.object(rt, "live", return_value=(self.old["image_id"], 0)),
+              patch.object(rt, "run"), patch.object(rt, "preflight") as probe,
+              patch.object(rt, "check_live_database", side_effect=RuntimeError("drift"))):
+            with self.assertRaisesRegex(RuntimeError, "drift"):
+                rt.preserve()
+            probe.assert_not_called()
+
+    def test_verify_checks_live_binding_after_http(self):
+        rt = self.runtime
+        with (patch.object(cd, "wait_healthy"),
+              patch.object(rt, "check_live_database", side_effect=RuntimeError("drift")) as guard):
+            with self.assertRaisesRegex(RuntimeError, "drift"):
+                rt.verify(self.new)
+            guard.assert_called_once_with(self.new)
+
+    def test_profile_file_and_directory_owner_and_link_count(self):
+        uid = os.geteuid()
+        with patch.object(cd.os, "geteuid", return_value=uid + 1):
+            with self.assertRaisesRegex(RuntimeError, "directory"):
+                self.runtime.service_env(self.new, pin=True)
+        with patch.object(cd.os, "geteuid", side_effect=[uid, uid + 1]):
+            with self.assertRaisesRegex(RuntimeError, "Unsafe database profile"):
+                self.runtime.service_env(self.new, pin=True)
+        (self.root / "alias").hardlink_to(self.path(self.new))
+        with self.assertRaisesRegex(RuntimeError, "Unsafe database profile"):
+            self.runtime.service_env(self.new, pin=True)
+
     @patch.object(cd, "command")
     def test_preflight_and_activation_use_same_profile_in_both_directions(self, command):
         for target in (self.new, self.old):
             command.reset_mock()
+            command.return_value = self.compose_source(self.path(target))
             with patch.object(self.runtime, "image_id", return_value=target["image_id"]), \
                     patch.object(self.runtime, "rollback_contract", return_value=("v1.12", "")):
                 if target is self.old:
                     self.runtime.service_env(target, pin=True)
                 self.runtime.preflight(target, rollback=target is self.old)
                 self.runtime.activate(target)
-            self.assertEqual(command.call_count, 3)
+            self.assertEqual(command.call_count, 5)
+            self.assertIn("--no-env-resolution", command.call_args_list[0].args[0])
             for call in command.call_args_list:
                 args = call.args[0]
                 path = str(self.path(target))
@@ -122,6 +192,7 @@ class ProfileTest(unittest.TestCase):
             command.assert_not_called()
             self.assertTrue(cd.Deployment(rt, self.root).state["recovery_required"])
             path.write_bytes(original)
+            command.return_value = self.compose_source(path)
             cd.Deployment(rt, self.root).run("rollback", None)
             verify.assert_called_once_with(self.old)
             self.assertEqual(command.call_args.kwargs["env"]["RAG_SERVICE_ENV_FILE"], str(path))

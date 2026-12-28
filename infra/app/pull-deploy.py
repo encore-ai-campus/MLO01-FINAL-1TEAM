@@ -103,18 +103,34 @@ def command(args, *, env=None, stdin=None, timeout=90, capture=False):
     return done.stdout.strip() if capture else None
 
 
+def private_bytes(path, label):
+    # Inspect and read the same inode. Never block on a substituted FIFO.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise RuntimeError(f"Unsafe {label}") from None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise RuntimeError(f"Unsafe {label}")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            return stream.read()
+    finally:
+        os.close(fd)
+
+
 def deployment_token(app, *, optional=False):
     path = app / "cd" / "gh-token"
     try:
-        info = path.lstat()
+        raw = private_bytes(path, "GitHub deployment credential file")
     except FileNotFoundError:
         if optional:
             return None
         raise
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-            or info.st_mode & 0o077 or info.st_nlink != 1):
-        raise RuntimeError("Unsafe GitHub deployment credential file")
-    value = path.read_text().strip()
+    value = raw.decode("ascii", errors="replace").strip()
     if not value or not value.isascii() or not value.isprintable() or " " in value:
         raise RuntimeError("Invalid GitHub deployment credential file")
     return value
@@ -173,12 +189,9 @@ class Runtime:
                 if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
                         or info.st_mode & 0o077):
                     raise RuntimeError("Unsafe registry credential directory")
-                config = (folder / "config.json").lstat()
-                if (not stat.S_ISREG(config.st_mode) or config.st_uid != os.geteuid()
-                        or config.st_mode & 0o077 or config.st_nlink != 1):
-                    raise RuntimeError("Unsafe registry credential file")
+                config = private_bytes(folder / "config.json", "registry credential file")
                 try:
-                    registry = json.loads((folder / "config.json").read_bytes())
+                    registry = json.loads(config)
                     auth = registry["auths"]["ghcr.io"]["auth"]
                     if not isinstance(auth, str) or not auth.strip():
                         raise ValueError
@@ -270,16 +283,26 @@ class Runtime:
                 or info.st_mode & 0o077 or not DIGEST.fullmatch(image)):
             raise RuntimeError("Unsafe database profile directory or image ID")
         path = folder / (image.split(":")[1] + ".env")
-        info = path.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1):
-            raise RuntimeError("Unsafe database profile")
-        value = hashlib.sha256(path.read_bytes()).hexdigest()
+        value = hashlib.sha256(private_bytes(path, "database profile")).hexdigest()
         if pin and "profile_sha256" not in target:
             target["profile_sha256"] = value
         elif expected != value:
             raise RuntimeError("Database profile changed or was not verified")
         return path
+
+    def check_profile_source(self, target, profile):
+        # --env-file alone only supplies interpolation. Inspect the service's
+        # unresolved env_file before using this Compose file for a DB probe.
+        model = self.compose(target, ["config", "--no-env-resolution", "--format", "json"],
+                             capture=True)
+        try:
+            service = json.loads(model)["services"]["rag-api"]
+            source, = service["env_file"]
+            if (not isinstance(source, dict) or source.get("path") != str(profile)
+                    or source.get("required", True) is not True or service.get("environment")):
+                raise ValueError
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise RuntimeError("Compose must use only the selected database profile") from None
 
     def check_live_database(self, target):
         if self.service_env(target) is None:
@@ -292,6 +315,10 @@ class Runtime:
             actual = dict(item.split("=", 1) for item in variables)
             if not isinstance(desired, dict):
                 raise ValueError
+            # Compose serializes each literal dollar twice. Inspect returns
+            # the original bytes, so unescape only the rendered side, once.
+            desired = {k: v.replace("$$", "$") if isinstance(v, str) else v
+                       for k, v in desired.items()}
         except (ValueError, KeyError, TypeError, AttributeError):
             raise RuntimeError("Cannot validate the running database binding") from None
         for name, default in (("DATABASE_URL", None), ("RAG_DB_NAME", "rag_dev"),
@@ -355,7 +382,9 @@ class Runtime:
     def preflight(self, target, *, rollback=False):
         if self.image_id(target["ref"]) != target["image_id"]:
             raise RuntimeError("Local image does not match the recorded image ID")
-        self.service_env(target, pin=not rollback)
+        profile = self.service_env(target, pin=not rollback)
+        if profile:
+            self.check_profile_source(target, profile)
         flags = ["run", "--rm", "-T", "--no-deps", "--pull", "never"]
         if rollback:
             contract, features = self.rollback_contract(target["image_id"])
@@ -367,6 +396,9 @@ class Runtime:
     def activate(self, target):
         if self.image_id(target["ref"]) != target["image_id"]:
             raise RuntimeError("Local image does not match the recorded image ID")
+        profile = self.service_env(target)
+        if profile:
+            self.check_profile_source(target, profile)
         self.compose(target, ["up", "-d", "--no-build", "--no-deps", "--pull", "never", "rag-api"],
                      timeout=120)
 
@@ -425,7 +457,8 @@ class Deployment:
                     raise RuntimeError("Malformed pending recovery image")
             previous, target = pending["previous"], pending["target"]
             if previous is None:
-                if pending.get("bootstrap") is not True or getattr(self.runtime, "project", None) != "app02":
+                if (pending.get("bootstrap") is not True or getattr(self.runtime, "project", None) != "app02"
+                        or target["ref"].startswith("rag-api:cd-rollback-")):
                     raise RuntimeError("Missing recovery image outside APP02 bootstrap")
                 self.runtime.undo_initial(target)
             else:
@@ -490,7 +523,9 @@ class Deployment:
         if mode == "rollback":
             current, previous = self.state.get("current"), self.state.get("previous")
             if (getattr(self.runtime, "project", None) == "app02"
-                    and current and "previous" in self.state and previous is None):
+                    and current and "previous" in self.state and previous is None
+                    and isinstance(current.get("ref"), str)
+                    and not current["ref"].startswith("rag-api:cd-rollback-")):
                 self.state["pending"] = {"bootstrap": True, "target": current, "previous": None}
                 self.save()
                 self.recover(operator_retry=True)
