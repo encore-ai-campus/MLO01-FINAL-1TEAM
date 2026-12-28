@@ -1,0 +1,58 @@
+"""번호의 낱말이 표의 열 이름에만 있을 때와, 번호처럼 보이는 날짜 · 다른 번호. 번호와 이름은 모두 지어낸 것."""
+import time
+
+import pytest
+from convert_files import docx, tbl
+
+from rag_pipeline.convert.errors import Limits
+from rag_pipeline.convert.read import run
+from rag_shared.cleanse import cleanse, find_pii
+
+LICENCE, CARD, ACCOUNT, PASSPORT = ("driver_license_number", "card_number", "account_number", "passport_number")
+
+
+def found(text):
+    return [(one.kind, text[one.start:one.end]) for one in find_pii(text)]
+
+
+def table(*rows):
+    head, *rest = [f"| {row} |" for row in rows]
+    return "\n".join([head, "|" + " --- |" * (head.count("|") - 1), *rest])
+
+
+@pytest.mark.parametrize("name, number, kind", [
+    ("면허번호", "11-22-333333-44", LICENCE), ("여권번호", "M12345678", PASSPORT), ("계좌번호", "110-234-567890", ACCOUNT), ("입금 계좌", "11023456789012", ACCOUNT), ("법인카드", "4111111111111111", CARD)])
+def test_the_name_of_the_column_tells_what_the_number_is(name, number, kind):
+    rows = [f"{who} | {number} | 본인이 신청하고 부서장이 확인함" for who in ("홍길동 과장", "김철수 대리")]
+    assert found(table(f"성명 | {name} | 비고", *rows)) == [(kind, number)] * 2
+    assert found(table("성명 | 자재 코드 | 비고", *rows)) == []
+
+
+def test_a_word_table_is_read_the_same():
+    body = run(docx("제1조(운전자)", tbl(("성명", "면허번호", "차량"), ("홍길동", "11-22-333333-44", "승합"), ("김철수", "12-22-444444-44", "승용"))), "docx", Limits(300, 60)).markdown
+    assert found(cleanse(body)) == [(LICENCE, "11-22-333333-44"), (LICENCE, "12-22-444444-44")]
+
+
+@pytest.mark.parametrize("rows, number", [
+    (("성명 | 결제 계좌 |", "성명 | 은행 | 번호", "홍길동 | 신한 | 110-234-567890"), "110-234-567890"),  # 옆으로 합친 머리: 변환기가 뒤 열의 이름을 비움
+    (("성명 | 결제 계좌 은행 | 번호", "성명 | 은행 | 번호", "홍길동 부장 직무대리 | 신한 | 110-234-567890"), "110-234-567890"),  # 두 줄 머리를 첫 줄에 접음
+    (("성명 | 계좌번호", "홍길동 | 신한 | 110-234-567890 | 본인 확인을 마침"), "110-234-567890")])  # 줄마다 칸 수가 다름
+def test_the_whole_first_row_is_read_when_the_column_has_no_name(rows, number):
+    assert found(table(*rows)) == [(ACCOUNT, number)]
+
+
+def test_a_number_split_over_two_cells_is_named_by_the_column_it_starts_in():
+    assert found(table("성명 | 계좌번호 앞자리 | 뒷자리", "홍길동 과장 | 110-234- | 567890")) == [(ACCOUNT, "110-234- | 567890")]
+
+
+def test_a_cell_with_a_bar_in_it_and_a_table_without_outer_bars():
+    assert found("성명 | 별명 | 여권번호\n--- | --- | ---\n홍길동 | 가\\|나 | M12345678 ") == [(PASSPORT, "M12345678")]
+    assert found("여권번호 | 비고\n--- | ---\n없음 | 없음\n\n표 뒤에 나오는 자재의 코드는 M12345678 이다") == []  # 표 밖
+
+
+def test_a_long_table_is_read_in_time():
+    """열의 이름을 번호마다 찾으면 수 초."""
+    rows = [f"홍길동 과장 | 재무팀에서 확인함 | 110-{i % 900 + 100}-{i % 900000 + 100000}" for i in range(20_000)]
+    text = table("성명 | 비고 | 계좌번호", *rows)
+    started = time.perf_counter()
+    assert len(find_pii(text)) == 20_000 and time.perf_counter() - started < 5

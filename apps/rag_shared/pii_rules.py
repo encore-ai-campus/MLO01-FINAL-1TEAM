@@ -1,13 +1,14 @@
 """개인정보로 볼 글의 꼴(W1-R4-03A 4.3, 경계 계약 5.5). 규칙이 있는 곳은 여기 하나이고, 찾는 순서와 자리는 `cleanse.find_pii`.
 
-하나라도 걸리면 문서가 검수로 가므로, 다른 번호와 헷갈리는 꼴(여권 · 면허 · 계좌 · 붙여 쓴 카드)은 옆에 그 종류의 낱말이 있을 때만 봄.
+하나라도 걸리면 문서가 검수로 가므로, 다른 번호와 헷갈리는 꼴(여권 · 면허 · 계좌 · 붙여 쓴 카드)은 옆이나 그 번호가 든 표의 열 이름에 그 종류의 낱말이 있을 때만 봄.
 유선 · 070 · 대표번호는 거래처의 것이라 찾지 않음.
 """
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import datetime
 from typing import NamedTuple
 
+from rag_shared.column_names import Column, ColumnNames
 from rag_shared.salary import salary_spans
 
 CONTEXT_CHARS = 20  # 낱말을 찾는 앞뒤 글자 수
@@ -21,12 +22,24 @@ _START, _END = rf"(?<![\d{_D}])", rf"(?![\d{_D}])"
 _ALONE, _ENDS = rf"(?<!\d)(?<!\d{_H})", rf"(?!{_H}?\d)"  # 숫자가 바로, 또는 하이픈으로 이어지면 더 긴 문서 번호의 일부
 _REGIONS = "서울|부산|경기|강원|충북|충남|전북|전남|경북|경남|제주|대구|인천|광주|대전|울산"
 
-type _Keep = Callable[[re.Match, str], bool]
+
+class Written:
+    """적힌 글. 빈칸과 칸을 뺀 글에서 찾았으면 `places` 가 그 글자마다 적힌 글의 자리."""
+
+    def __init__(self, text: str, places: Sequence[int] | None = None) -> None:
+        self._places, self._columns = places, ColumnNames(text)
+
+    def column(self, m: re.Match) -> Column:
+        """번호가 시작하는 열."""
+        return self._columns.of(m.start() if self._places is None else self._places[m.start()])
+
+
+type _Keep = Callable[[re.Match, Written], bool]
 
 
 class _Shape(NamedTuple):
     pattern: re.Pattern
-    keep: _Keep = lambda m, text: True
+    keep: _Keep = lambda m, written: True
 
 
 def _digits(text: str) -> str:
@@ -35,7 +48,17 @@ def _digits(text: str) -> str:
 
 def _near(words: str) -> _Keep:
     pattern = re.compile(words, re.I)
-    return lambda m, text: any(pattern.search(text, *span) for span in ((max(0, m.start() - CONTEXT_CHARS), m.start()), (m.end(), m.end() + CONTEXT_CHARS)))
+
+    def keep(m: re.Match, written: Written) -> bool:
+        around = (max(0, m.start() - CONTEXT_CHARS), m.start()), (m.end(), m.end() + CONTEXT_CHARS)
+        return any(pattern.search(m.string, *span) for span in around) or pattern.search(written.column(m).words) is not None
+    return keep
+
+
+def _called(words: str) -> _Keep:
+    """바로 앞의 말이나 열의 이름이 `<words> 번호` 인지."""
+    just_before, name = re.compile(rf"(?:{words})\s*번호\s*[:：(]?\s*(?:\|[ \t]*)?$"), re.compile(rf"(?:{words})\s*번호")
+    return lambda m, written: (just_before.search(m.string[max(0, m.start() - CONTEXT_CHARS):m.start()]) or name.search(written.column(m).name)) is not None
 
 
 def _is_time(digits: str, shape: str) -> bool:
@@ -46,13 +69,13 @@ def _is_time(digits: str, shape: str) -> bool:
     return True
 
 
-def _is_registration(m: re.Match, text: str) -> bool:
+def _is_registration(m: re.Match, written: Written) -> bool:
     """월 · 일이 맞고(윤년의 2월 29일까지), 뒷자리가 모두 가려진 예시가 아님."""
     front, back = m[1], m[2]
     return back[1:] != "******" and _is_time(f"2000{front[2:]}", "%Y%m%d")
 
 
-def _luhn(m: re.Match, text: str) -> bool:
+def _luhn(m: re.Match, written: Written) -> bool:
     total = 0
     for i, ch in enumerate(reversed(_digits(m[0]))):
         d = int(ch) * (2 if i % 2 else 1)
@@ -61,18 +84,18 @@ def _luhn(m: re.Match, text: str) -> bool:
 
 
 _near_card, _near_bank = _near("카드"), _near("계좌|예금주|입금|송금|은행|뱅크|농협|수협|신협|새마을금고|우체국")
-_OTHER_NUMBER = re.compile(r"(?:계약|주문|문서|접수|관리|품의|결재|사업자|송장|운송장)\s*(?:등록)?\s*번호\s*[:：]?\s*$")
+_is_other_number = _called(r"(?:계약|주문|문서|접수|관리|품의|결재|사업자|송장|운송장)\s*(?:등록)?")
 _OFFICE_PHONE = re.compile(rf"0(?:2|[3-6]\d|70|80|50\d){_H}\d{{3,4}}{_H}\d{{4}}")
 _MOBILE = re.compile(rf"01[016-9]{_H}?\d{{3,4}}{_H}?\d{{4}}")
 _MONEY_END = re.compile(r"\s*원")
 
 
-def _is_account(m: re.Match, text: str) -> bool:
+def _is_account(m: re.Match, written: Written) -> bool:
     if not 10 <= len(_digits(m[0])) <= 14 or _is_time(m[0], "%Y%m%d%H%M%S"):
         return False
-    if any(phone.fullmatch(m[0]) for phone in (_OFFICE_PHONE, _MOBILE)) or _MONEY_END.match(text, m.end()):
+    if any(phone.fullmatch(m[0]) for phone in (_OFFICE_PHONE, _MOBILE)) or _MONEY_END.match(m.string, m.end()):
         return False
-    return _near_bank(m, text) and _OTHER_NUMBER.search(text[max(0, m.start() - CONTEXT_CHARS):m.start()]) is None
+    return _near_bank(m, written) and not _is_other_number(m, written)
 
 
 _ACCOUNT = _Shape(re.compile(rf"{_START}\d+(?:{_H}\d+){{1,3}}{_END}"), _is_account)
@@ -87,17 +110,17 @@ _SHAPES: dict[str, tuple[_Shape, ...]] = {
         _Shape(re.compile(rf"(?:{_REGIONS})\s?\d{{2}}{_H}\d{{6}}{_H}\d{{2}}{_END}"))),
     "card_number": (
         _Shape(re.compile(rf"{_START}(?:\d{{4}}{_GAP}\d{{4}}{_GAP}\d{{4}}{_GAP}\d{{4}}|3[47]\d{{2}}{_GAP}\d{{6}}{_GAP}\d{{5}}){_END}"), _luhn),
-        _Shape(re.compile(rf"{_START}(?:\d{{16}}|3[47]\d{{13}}){_END}"), lambda m, text: _luhn(m, text) and _near_card(m, text))),
+        _Shape(re.compile(rf"{_START}(?:\d{{16}}|3[47]\d{{13}}){_END}"), lambda m, written: _luhn(m, written) and _near_card(m, written))),
     "account_number": (_ACCOUNT, _PLAIN_ACCOUNT),
     "passport_number": (_Shape(re.compile(r"(?<![A-Za-z0-9])[A-Za-z](?:\d{8}|\d{3}[A-Za-z]\d{4})(?![A-Za-z0-9])"), _near("여권|passport")),),
     "phone_number": (_Shape(re.compile(rf"{_ALONE}(?:\+82[\s|.{_D}]*+\(?0?|\(?0)1[016-9]\)?[\s|.{_D}]*+\d{{3,4}}[\s|.{_D}]*+\d{{4}}{_ENDS}")),),
 }
 
 
-def _spans(text: str, shapes: Iterable[_Shape]) -> Iterator[tuple[int, int]]:
+def _spans(text: str, shapes: Iterable[_Shape], written: Written) -> Iterator[tuple[int, int]]:
     """꼴마다 찾아 앞에서부터. 겹치면 앞의 것만."""
     at = 0
-    for start, end in sorted(m.span() for shape in shapes for m in shape.pattern.finditer(text) if shape.keep(m, text)):
+    for start, end in sorted(m.span() for shape in shapes for m in shape.pattern.finditer(text) if shape.keep(m, written)):
         if start >= at:
             yield start, end
             at = end
@@ -106,9 +129,9 @@ def _spans(text: str, shapes: Iterable[_Shape]) -> Iterator[tuple[int, int]]:
 def matches(text: str, kind: str, titles: tuple[str, ...]) -> Iterable[tuple[int, int]]:
     if kind == "salary":
         return salary_spans(text, titles)
-    return _spans(text, _SHAPES[kind])
+    return _spans(text, _SHAPES[kind], Written(text))
 
 
-def matches_closed_up(text: str, kind: str) -> Iterable[tuple[int, int]]:
-    """빈칸과 칸의 줄을 뺀 글에서. 급여는 문장의 뜻으로 보아 빈칸을 빼면 판정할 수 없고, 붙여 쓴 계좌번호는 이웃한 수가 이어진 것과 가를 수 없어 뺌."""
-    return () if kind == "salary" else _spans(text, (shape for shape in _SHAPES[kind] if shape is not _PLAIN_ACCOUNT))
+def matches_closed_up(text: str, kind: str, written: Written) -> Iterable[tuple[int, int]]:
+    """빈칸과 칸의 줄을 뺀 글에서(`written` 은 빼기 앞의 글). 급여는 문장의 뜻으로 보아 빈칸을 빼면 판정할 수 없고, 붙여 쓴 계좌번호는 이웃한 수가 이어진 것과 가를 수 없어 뺌."""
+    return () if kind == "salary" else _spans(text, (shape for shape in _SHAPES[kind] if shape is not _PLAIN_ACCOUNT), written)
