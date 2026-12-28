@@ -1,6 +1,23 @@
 /* The existing menu owns open/close and Escape. Keep keyboard focus inside
    the profile dialog, then return to the visible menu trigger. */
 (() => {
+  // Browser zoom or resizing can turn the desktop sidebar into an overlay.
+  // Only restore a panel that was automatically collapsed on this crossing.
+  const sidebar = document.getElementById("app-sidebar");
+  const toggle = document.getElementById("sidebar-toggle");
+  if (sidebar && toggle) {
+    let restoreWide = false;
+    const compact = window.matchMedia("(max-width: 720px)");
+    toggle.addEventListener("click", () => { restoreWide = false; });
+    compact.addEventListener("change", ({matches}) => {
+      if (matches) restoreWide = !sidebar.classList.contains("is-collapsed");
+      if (!restoreWide) return;
+      sidebar.classList.toggle("is-collapsed", matches);
+      toggle.setAttribute("aria-expanded", String(!matches));
+      if (!matches) restoreWide = false;
+    });
+  }
+
   const profile = document.getElementById("profile-modal");
   const trigger = document.getElementById("user-card-btn");
   if (profile && trigger) {

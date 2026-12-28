@@ -226,3 +226,30 @@
     transition: none;
   }
 }
+
+/* Review titles and status badges share a narrow list even on desktop. */
+.app-shell .split-left-narrow :is(.guest-result-row, .row, .diff-box) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.app-shell .split-left-narrow :is(.guest-result-row, .row) > div { min-width: 0; }
+.app-shell .split-left-narrow .guest-result-row > .status-dot { flex-shrink: 0; }
+.app-shell .split-left-narrow form:has(> input[name="reason"]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+}
+.app-shell .split-left-narrow form:has(> input[name="reason"]) > :is(.input, .btn) {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  white-space: normal;
+  height: auto !important; /* Template sets 36px inline, including multi-line disabled labels. */
+}
+@media (max-width: 720px) {
+  .app-shell .split-left-narrow .guest-result-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .app-shell .split-left-narrow .diff-grid { grid-template-columns: minmax(0, 1fr); }
+  .app-shell .split-left-narrow input[name="reason"] { font-size: 16px; }
+}
