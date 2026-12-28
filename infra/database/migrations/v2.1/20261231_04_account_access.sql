@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS public.user_dept_grant (
     revoked_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    CONSTRAINT chk_user_dept_grant_dept CHECK (dept_code NOT IN ('PUBLIC', 'ALL_EMP')),
+    -- ::text: PostgreSQL writes a VARCHAR NOT IN differently after a restore, and the release tool compares the restored schema as text.
+    CONSTRAINT chk_user_dept_grant_dept CHECK (dept_code::text NOT IN ('PUBLIC', 'ALL_EMP')),
     CONSTRAINT chk_user_dept_grant_dates CHECK (valid_until IS NULL OR valid_until >= valid_from)
 );
 CREATE INDEX IF NOT EXISTS idx_user_dept_grant_user_active ON public.user_dept_grant (user_id, valid_from, valid_until) WHERE revoked_at IS NULL;
