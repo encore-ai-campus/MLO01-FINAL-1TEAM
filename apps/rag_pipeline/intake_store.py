@@ -99,14 +99,15 @@ SELECT coalesce(max(substr(k, length($1) + 1)::numeric), 0) + 1 FROM (
     UNION ALL SELECT doc_lineage_key FROM pipeline_job UNION ALL SELECT doc_lineage_key FROM pipeline_job_result) s
 WHERE left(k, length($1)) = $1 AND substr(k, length($1) + 1) ~ '^[0-9]+$'"""
 
-# 앞에 기다리는 수: 바꿀 문서는 한 번에 하나라, 바꿀 것이 없는 작업은 앞의 문서들을 지나감. 같은 문서의 앞 작업은 기다림(워커의 `CLAIM_SQL`)
+# 앞에 기다리는 수: 바꿀 문서는 한 번에 하나라, 바꿀 것이 없는 작업은 앞의 문서들을 지나감. 같은 문서의 앞 작업은 기다림. 차례는 워커의 `CLAIM_SQL` 과 같음
 ACTIVE_JOB_SQL = """
 SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.uploaded_by, i.object_uri, i.object_version_id,
        i.file_hash, i.intake_id, i.source_format, {warnings} AS warnings,
        CASE WHEN j.job_status = 'pending' THEN
            (SELECT count(*) FROM pipeline_job p LEFT JOIN document_intake pi ON pi.intake_id = p.intake_id
             WHERE p.job_status = 'pending'
-              AND (coalesce(pi.via = 'batch_import', FALSE), p.created_at) < (coalesce(i.via = 'batch_import', FALSE), j.created_at)
+              AND (coalesce(pi.via = 'batch_import', FALSE), p.attempt_count > 0, p.created_at)
+                  < (coalesce(i.via = 'batch_import', FALSE), j.attempt_count > 0, j.created_at)
               AND (i.source_format <> $2 OR coalesce(pi.source_format, $2) = $2 OR p.doc_lineage_key = j.doc_lineage_key))
        END AS ahead
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id

@@ -403,13 +403,37 @@ def test_dept_owner_changed_by_the_admin_screen_fails_the_new_version(with_pool,
     assert (r["outcome"], r["result_code"], title) == ("failed", "DATA:DEPT_OWNER_CHANGED", "외주 대금 정산 안내")
 
 
-def test_claim_waits_for_earlier_job_of_the_same_lineage_and_skips_locked_lineage(with_pool, tok):
-    """같은 계보는 한 번에 하나, 먼저 온 작업이 다시 시도를 기다리면 뒤 작업도 기다림(불변식 9, §4.6). 다른 세션이 계보 잠금을 쥐면 넘어감."""
+@pytest.mark.parametrize("first, second, state, claimed", [
+    ("ingest", "ingest", "later", "second"), ("ingest", "ingest", "due", "first"), ("ingest", "ingest", "processing", None),
+    ("restore", "ingest", "later", None), ("ingest", "restore", "later", None), ("delete", "ingest", "later", None), ("ingest", "delete", "later", None)])
+def test_only_an_upload_passes_an_earlier_upload_that_waits_to_be_tried_again(with_pool, tok, first, second, state, claimed):
+    """같은 계보는 한 번에 하나이고 온 차례대로(불변식 9, §4.6). 다시 할 때를 기다리는 올리기를 뒤의 올리기가 지나가는 것만 예외."""
+    async def go(pool):
+        s3 = MemoryOriginalStore()
+        jobs = [await upload(pool, s3, doc("IT-FIN-823", title=title), "IT-FIN-823") for title in ("첫째", "둘째")]
+        ids = {name: uuid.UUID(j.job_id) for name, j in zip(("first", "second"), jobs)}
+        async with pool.acquire() as conn:
+            change = conn.transaction()
+            await change.start()
+            await conn.execute("ALTER TABLE pipeline_job DISABLE TRIGGER USER; ALTER TABLE pipeline_job DROP CONSTRAINT chk_pipeline_job_type_refs")  # 종류만 바꿔 차례를 봄
+            for name, kind in (("first", first), ("second", second)):
+                await conn.execute("UPDATE pipeline_job SET job_type = $2 WHERE job_id = $1", ids[name], kind)
+            await conn.execute("UPDATE pipeline_job SET next_run_at = now() + $2 * interval '1 hour', job_status = $3 WHERE job_id = $1", ids["first"],
+                               1 if state == "later" else 0, "processing" if state == "processing" else "pending")
+            row = await conn.fetchrow(W.CLAIM_SQL, [], True, "md")
+            await change.rollback()
+        await pool.execute("DELETE FROM pipeline_job WHERE doc_lineage_key = 'IT-FIN-823'")
+        return next((name for name, job_id in ids.items() if row and row["job_id"] == job_id), None)
+    assert with_pool(go) == claimed
+
+
+def test_claim_waits_for_a_due_earlier_job_and_skips_a_locked_lineage(with_pool, tok):
+    """먼저 온 작업의 계보 잠금을 다른 세션이 쥐고 있으면 뒤 작업도 가져가지 않고 넘어감."""
     async def go(pool):
         s3 = MemoryOriginalStore()
         first = await upload(pool, s3, doc("IT-FIN-823"), "IT-FIN-823")
         second = await upload(pool, s3, doc("IT-FIN-823", title="둘째"), "IT-FIN-823")
-        await pool.execute("UPDATE pipeline_job SET next_run_at = now() + interval '1 hour' WHERE job_id = $1", uuid.UUID(first.job_id))
+        await pool.execute("UPDATE pipeline_job SET job_status = 'processing' WHERE job_id = $1", uuid.UUID(first.job_id))
         other = await upload(pool, s3, doc("IT-FIN-824"), "IT-FIN-824")
         w = make(pool, s3, tok)
         async with pool.acquire() as holder, pool.acquire() as conn:

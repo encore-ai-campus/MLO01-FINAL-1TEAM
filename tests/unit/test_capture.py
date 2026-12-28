@@ -203,7 +203,7 @@ def test_what_comes_back():
         app.state.settings_snapshot.input_pii_policy = policy
         response = send(app, kind="Image/PNG; x=1")
         body = response.json()
-        assert (response.status_code, body.pop("trace_id")[:4]) == (200, "cap-")
+        assert (response.status_code, body.pop("trace_id")[:4], response.headers["cache-control"]) == (200, "cap-", "private, no-store")
         assert body == {"lines": ["전결 한도 초과", "오류 ERR-403", f"문의 {number}"], "error_codes": [{"code": "ERR-403", "line": 1}]}
     assert reader.images == [png()] * 3 and reader.taken == 0
 

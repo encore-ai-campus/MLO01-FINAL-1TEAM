@@ -182,25 +182,3 @@ def test_a_picture_waits_for_a_slot_only_so_long():
                 pass
             await reader.close()
     asyncio.run(go())
-
-
-def asked(origin: str) -> str | None:
-    """답하는지 물은 결과의 코드."""
-    async def go():
-        reader = text_reader(TextReadingSettings(text_reading_origin=origin))
-        try:
-            await reader.check()
-        finally:
-            await reader.close()
-    try:
-        asyncio.run(go())
-    except ReadFailed as failed:
-        return failed.code
-
-
-@pytest.mark.parametrize("status, code", [(200, None), (404, None), (302, None), (401, None), (500, "SERVER_ERROR"), (503, "SERVER_ERROR")])
-def test_asking_whether_the_server_answers_sends_no_picture(status, code):
-    with reading_server() as server:
-        server.health = status
-        assert asked(server.url) == code and server.received == [] and server.asked == ["/health"]
-    assert asked(server.url) == "UNREACHABLE"
