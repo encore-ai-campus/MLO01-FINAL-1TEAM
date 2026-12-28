@@ -110,6 +110,7 @@ WHERE j.job_status = 'pending' AND j.job_type IN ('ingest', 'restore', 'delete')
                   WHERE p.doc_lineage_key = j.doc_lineage_key AND p.job_id <> j.job_id
                     AND (p.job_status = 'processing' OR (p.job_status = 'pending' AND (p.created_at, p.job_id) < (j.created_at, j.job_id))))
 ORDER BY EXISTS (SELECT FROM document_intake b WHERE b.intake_id = j.intake_id AND b.via = 'batch_import'),  -- 한꺼번에 옮기는 문서는 사람의 업로드 뒤로
+         j.attempt_count > 0,  -- 한 번 실패한 작업은 처음 하는 작업 뒤로: 답 없는 서버에 묻느라 승인과 새 업로드가 밀리지 않게
          j.created_at, j.job_id
 FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 

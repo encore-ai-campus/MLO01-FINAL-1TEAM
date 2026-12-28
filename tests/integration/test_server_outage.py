@@ -1,8 +1,10 @@
 """작업이 쓰는 서버가 재시도 간격을 다 더한 것보다 오래 꺼져도 올린 문서를 잃지 않음. 실제 `rag_pipeline` 권한과 RustFS, 꺼진 서버는 닫힌 포트."""
 import asyncio
+import os
 import socket
 import uuid
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 import boto3
 import openai
@@ -21,6 +23,7 @@ from test_scan_upload import MIXED, reader_of, scan_setting
 from test_upload_convert import MD, on_site, tokenizer  # noqa: F401  (고정물)
 
 from rag_pipeline.storage import ArchiveStore, OriginalStore, S3Storage
+from rag_shared.embedding import OpenAIEmbeddingClient
 
 JOB = "SELECT job_status, attempt_count, next_run_at - now() AS wait FROM pipeline_job WHERE job_id = $1"
 DUE = "UPDATE pipeline_job SET next_run_at = now()"
@@ -34,9 +37,16 @@ def closed_port() -> int:
         return s.getsockname()[1]
 
 
-def dead_s3():
-    return boto3.client("s3", endpoint_url=f"http://127.0.0.1:{closed_port()}", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x",
-                        config=Config(retries={"total_max_attempts": 1}, connect_timeout=1))
+def dead_s3(port: int | None = None):
+    return boto3.client("s3", endpoint_url=f"http://127.0.0.1:{port or closed_port()}", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x",
+                        config=Config(retries={"total_max_attempts": 1}, connect_timeout=1, read_timeout=1))
+
+
+class Silent(CountingEmbedder):
+    """붙기는 되고 답이 없는 임베딩 서버. 접속 거절과 달리 물을 때마다 상한까지 기다림."""
+    def __init__(self, port: int):
+        super().__init__()
+        self.embed_passages = OpenAIEmbeddingClient(f"http://127.0.0.1:{port}/v1", "m", 1.0).embed_passages
 
 
 def codes(caplog) -> list[str]:
@@ -198,3 +208,40 @@ def test_a_removal_waits_for_the_original_store(on_s3, caplog):  # noqa: F811
         await c.work()
         assert await c.state(doc_id) == TAKEN_DOWN
     on_s3(go)
+
+
+@pytest.mark.parametrize("server, waiting", [("embed", 12), ("store", 24)])
+def test_waiting_jobs_on_a_silent_server_do_not_hold_up_the_others(on_site, server, waiting):  # noqa: F811
+    """한 번 실패한 작업이 다시 할 때마다 상한(1초)까지 기다리고, 한 바퀴 도는 사이 처음 것이 또 돌아옴(간격 5초). 시간은 기본값(30초 · 5분)보다 짧게."""
+    async def go(s):
+        dsn = urlsplit(os.environ["RAG_TEST_DATABASE_URL"])
+        dsn = dsn._replace(netloc=f"rag_pipeline@{dsn.hostname}:{dsn.port}", path="/" + await s.owner.fetchval("SELECT current_database()")).geturl()
+        got = await s.accepted("승인할 규정.md", MD.format("영").encode(), "admin", title="승인할 규정")
+        await s.run()
+        version = await s.version(got["doc_id"])
+        for n in range(waiting):
+            await s.accepted("규정.md", MD.format(n).encode(), "company_admin", title=f"기다리는 규정 {n}")
+        await s.owner.execute("UPDATE pipeline_job SET attempt_count = 1")
+        stop, loops = asyncio.Event(), []
+        with socket.create_server(("127.0.0.1", 0), backlog=200) as silent:
+            port = silent.getsockname()[1]
+            for _ in range(2):  # 워커 수의 기본값. 임베딩 몫은 하나
+                w = s.worker(retry_delays_s=(5,), poll_s=0.05, original_io_timeout_s=1)
+                if server == "embed":
+                    w.embedder = Silent(port)
+                else:
+                    w.original_store = OriginalStore(S3Storage(dead_s3(port), s.raw))
+                loops.append(asyncio.create_task(w.loop(dsn, stop)))
+            await asyncio.sleep(1)
+            fresh = await s.accepted("새 규정.md", MD.format("새").encode(), "company_admin", title="새 규정")
+            assert (await s.call("POST", f"/{got['doc_id']}/versions/{version['version_id']}/approve", "fin", json={})).status_code == 202
+            try:
+                async with asyncio.timeout(20):
+                    while (await s.version(got["doc_id"]))["version_status"] != "active" or not (await s.owner.fetchrow(JOB, uuid.UUID(fresh["job_id"])))["attempt_count"]:
+                        await asyncio.sleep(0.05)
+            finally:
+                for task in loops:
+                    task.cancel()
+                await asyncio.gather(*loops, return_exceptions=True)
+        assert await s.owner.fetchval("SELECT count(*) FROM pipeline_job WHERE attempt_count = 1 AND job_status IN ('pending', 'processing')") == waiting + 1
+    on_site(go)

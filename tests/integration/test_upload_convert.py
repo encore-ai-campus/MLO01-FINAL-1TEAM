@@ -147,6 +147,8 @@ def test_the_place_in_line_is_the_one_the_workers_keep(on_site):
         assert (await s.call("POST", f"/{kept['doc_id']}/versions/{version}/approve", json={})).status_code == 202
         after = [await s.accepted("d.md", MD.format(3).encode(), "company_admin", title="승인 뒤의 글"), await s.accepted("d.pdf", FILES["pdf"], title="승인 뒤의 문서")]
         assert [await place(j) for j in after] == [3, 6]  # 글 둘과 승인. 문서는 그 앞의 여섯 모두
+        await s.owner.execute("UPDATE pipeline_job SET attempt_count = 1 WHERE job_id = $1", uuid.UUID(text["job_id"]))
+        assert [await place(j) for j in (after[0], text)] == [2, 3]  # 한 번 실패한 작업은 처음 하는 작업 뒤로
     on_site(go)
 
 
