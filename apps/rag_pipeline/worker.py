@@ -599,11 +599,15 @@ class Worker:
             except (OSError, asyncpg.PostgresError):
                 await asyncio.sleep(poll_s)
                 continue
+            looks = True  # 붙은 바로 뒤에도 한 번: 답 없는 서버를 기다리는 작업이 많으면 할 일이 없는 때가 오지 않음
             try:
                 while not stop.is_set():
                     try:
-                        if not await self.run_once(conn):
+                        if looks:
+                            looks = False  # 이어받지 못해도 다음 바퀴에는 제 일을 함
                             await self.take_over()
+                        if not await self.run_once(conn):
+                            looks = True
                             await asyncio.sleep(POLL_S if self.poll_s is None else self.poll_s)
                     except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError, EmbeddingModelMismatch):
                         raise
