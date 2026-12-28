@@ -1,13 +1,16 @@
 """질문을 가르는 낱말 · 패턴(rules.md). 값은 `rules.yaml`, 판정은 `qa/question.py` 가 합니다.
-문구는 회사 설정 `answer_texts`, 근거가 충분한지의 기준값은 `answer_evidence`."""
+회사가 더한 낱말은 설정 `question_words`(`with_words`), 문구는 `answer_texts`, 근거가 충분한지의 기준값은 `answer_evidence`."""
 import re
-from dataclasses import dataclass, fields
+from collections.abc import Iterable
+from dataclasses import dataclass, fields, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
 import yaml
 
 from rag_shared.policy_settings.answer_texts import GUIDES
+from rag_shared.policy_settings.question_words import DEFAULT_QUESTION_WORDS, QuestionWords
 from rag_shared.tokenize import _normalize
 
 DEFAULT_PATH = Path(__file__).with_name("rules.yaml")
@@ -39,6 +42,14 @@ class Guide(NamedTuple):
     guide: str  # `answer_texts.personal_guides` 의 이름
 
 
+class Ends(NamedTuple):
+    """회사가 더한 낱말 뒤에 올 맺음. `personal_values` 의 `name`."""
+    left: re.Pattern    # 남은 날. 낱말 앞에 `남은` · `잔여` 를 붙임
+    used: re.Pattern    # 쓴 날
+    amount: re.Pattern  # 금액 · 내역
+    spent: re.Pattern   # 쓴 양
+
+
 @dataclass(frozen=True)
 class Rules:
     """패턴은 정규식 목록(하나라도 맞으면 맞음), 안내는 낱말 목록과 안내의 이름(처음 맞는 것)."""
@@ -48,6 +59,7 @@ class Rules:
     case_status: CaseStatus                           # 신청 · 결재 · 문의의 처리 현황 → 위와 같음
     procedure_patterns: tuple[re.Pattern, ...]        # 절차 질문 → graph_hybrid
     groupware_guides: tuple[Guide, ...]               # 개인·실시간 조회의 메뉴별 그룹웨어 안내
+    ends: Ends
 
 
 def _reject_moved_texts(src: str, data: dict) -> None:
@@ -80,7 +92,11 @@ def _words(where: str, value) -> Words:
     for i, word in enumerate(_list(where, value)):
         if not isinstance(word, str) or not word.strip():
             raise ValueError(f"{where}[{i}]: 비어 있지 않은 문자열이 아님")
-    return tuple(re.compile(r"\s?".join(map(re.escape, _normalize(word).split()))) for word in value)
+    return _literal(value)
+
+
+def _literal(words: Iterable[str]) -> Words:
+    return tuple(re.compile(r"\s?".join(map(re.escape, _normalize(word).split()))) for word in words)
 
 
 def _table(where: str, value, keys: set[str], optional: frozenset[str] = frozenset()) -> dict:
@@ -113,16 +129,19 @@ def load(path: str | Path = "") -> Rules:
     data = yaml.safe_load(Path(path or DEFAULT_PATH).read_text(encoding="utf-8"))
     data = data if isinstance(data, dict) else {}
     _reject_moved_texts(src, data)
-    missing = [k for k in (*(f.name for f in fields(Rules)), "sentence_ends") if k not in data]
+    missing = [k for k in (*(f.name for f in fields(Rules) if f.name != "ends"), "sentence_ends") if k not in data]
     if missing:
         raise ValueError(f"{src}: 없는 키 {missing}")
     pats = lambda k: tuple(_compile(f"{src}: {k}[{i}]", v) for i, v in enumerate(_list(f"{src}: {k}", data[k])))
     ends = _table(f"{src}: sentence_ends", data["sentence_ends"], {"verb", "please"})
-    values = []
+    values, named = [], {}
     for i, v in enumerate(_list(f"{src}: personal_values", data["personal_values"])):
         where = f"{src}: personal_values[{i}]"
-        _table(where, v, {"words", "then"})
+        _table(where, v, {"words", "then"}, frozenset({"name"}))
+        if "name" in v and v["name"] not in Ends._fields:
+            raise ValueError(f"{where}.name: {'·'.join(Ends._fields)} 가운데 하나가 아님")
         values.append(WordsThen(_words(f"{where}.words", v["words"]), _ending(f"{where}.then", v["then"], ends)))
+        named[v.get("name")] = values[-1].then
     guides = []
     for i, g in enumerate(_list(f"{src}: groupware_guides", data["groupware_guides"])):
         where = f"{src}: groupware_guides[{i}]"
@@ -135,4 +154,26 @@ def load(path: str | Path = "") -> Rules:
                  personal_values=tuple(values), case_status=_case_status(f"{src}: case_status", data["case_status"], ends),
                  case_status_patterns=pats("case_status_patterns"),
                  procedure_patterns=pats("procedure_patterns"),
-                 groupware_guides=tuple(guides))
+                 groupware_guides=tuple(guides), ends=_named_ends(named))
+
+
+def _named_ends(named: dict[str | None, re.Pattern]) -> Ends:
+    """이름이 생기기 전에 만든 회사의 규칙 파일이면 없는 것만 패키지 안 파일의 맺음."""
+    missing = [name for name in Ends._fields if name not in named]
+    own = load().ends._asdict() if missing else {}
+    return Ends(**{name: named.get(name) or own[name] for name in Ends._fields})
+
+
+@lru_cache(maxsize=4)
+def with_words(rules: Rules, words: QuestionWords) -> Rules:
+    """회사가 더한 낱말(설정 `question_words`)까지 보는 규칙. 설정이 바뀔 때 한 번만 만듦."""
+    if words == DEFAULT_QUESTION_WORDS:
+        return rules
+    leave, money, case = map(_literal, (words.leave, words.money, words.case))
+    left = _literal(f"{head} {word}" for head in ("남은", "잔여") for word in words.leave)
+    asked = (WordsThen(left, rules.ends.left), WordsThen(leave, rules.ends.used), WordsThen(money, rules.ends.amount), WordsThen(leave + money, rules.ends.spent))
+    sure = rules.case_status.sure
+    return replace(rules, personal_values=rules.personal_values + asked,
+                   case_status=rules.case_status._replace(sure=sure._replace(words=sure.words + leave + case)),
+                   procedure_patterns=rules.procedure_patterns + tuple(re.compile(word.pattern, re.I) for word in _literal(words.procedure)),
+                   groupware_guides=(*rules.groupware_guides, Guide(leave, (), "attendance")))

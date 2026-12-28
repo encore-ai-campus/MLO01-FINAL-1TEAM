@@ -129,7 +129,9 @@ DECLARE
          "setting_checks": ["auto_classify", "builder_limits", "original_reconcile"],
          "setting_functions": ["public.fn_check_setting_auto_classify(jsonb)",
             "public.fn_check_setting_builder_limits(jsonb)", "public.fn_check_setting_original_reconcile(jsonb)"]},
-        {"version": "20261231_07"}
+        {"version": "20261231_07"},
+        {"version": "20261231_10", "setting_checks": ["question_words"],
+         "setting_functions": ["public.fn_check_setting_question_words(jsonb)", "public.fn_setting_is_words(jsonb)"]}
     ]$increments$;
 BEGIN
     IF to_regclass('db_release.migration_history') IS NOT NULL THEN

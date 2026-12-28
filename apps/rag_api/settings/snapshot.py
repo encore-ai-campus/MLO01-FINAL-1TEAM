@@ -37,6 +37,7 @@ from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.original_reconcile import OriginalReconcilePolicy
 from rag_shared.policy_settings.pack_gate import PackGate, PackGateMode
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
+from rag_shared.policy_settings.question_words import QuestionWords
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
 from rag_shared.policy_settings.roles import RolesPolicy
@@ -120,6 +121,7 @@ class AppSettingsSnapshot:
     builder_limits: BuilderLimits = DEFAULTS["builder_limits"]  # 사규 빌더. 근거의 개수는 접수 앱도 봄
     original_reconcile: OriginalReconcilePolicy = DEFAULTS["original_reconcile"]  # APP 은 목록 · 저장만, 쓰는 곳은 워커의 대조
     auto_classify: AutoClassifyPolicy = DEFAULTS["auto_classify"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 이관 명령
+    question_words: QuestionWords = DEFAULTS["question_words"]
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

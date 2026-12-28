@@ -41,6 +41,7 @@ from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.original_reconcile import DEFAULT_ORIGINAL_RECONCILE, OriginalReconcilePolicy
 from rag_shared.policy_settings.pack_gate import DEFAULT_PACK_GATE, DEFAULT_PACK_GATE_MODE, PackGate, PackGateMode
 from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryPolicy
+from rag_shared.policy_settings.question_words import DEFAULT_QUESTION_WORDS, QuestionWords
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
 from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
@@ -134,6 +135,7 @@ KEYS: dict[str, type[BaseModel]] = {
     "builder_limits": BuilderLimits,
     "original_reconcile": OriginalReconcilePolicy,
     "auto_classify": AutoClassifyPolicy,
+    "question_words": QuestionWords,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · offboarding_purge · candidate_extraction · original_reconcile · auto_classify 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_conflicts 는 워커가 작업마다, document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
 PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles", "builder_limits")
@@ -171,6 +173,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "builder_limits": DEFAULT_BUILDER_LIMITS,
     "original_reconcile": DEFAULT_ORIGINAL_RECONCILE,
     "auto_classify": DEFAULT_AUTO_CLASSIFY,
+    "question_words": DEFAULT_QUESTION_WORDS,
 }
 
 

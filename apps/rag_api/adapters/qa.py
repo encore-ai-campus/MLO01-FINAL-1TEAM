@@ -6,6 +6,7 @@ from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.qa import service, trail_store
 from rag_api.qa.trail import AnswerTrail
+from rag_api.rules.values import with_words
 from rag_api.settings import models
 from rag_api.settings.snapshot import request_departments, request_qa_departments
 from rag_shared import metrics
@@ -31,7 +32,7 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
                               models.ranker(state, snapshot, "shadow"))
     response = None
     try:
-        response = await service.answer(state.engine, state.llm, state.rules, settings, body, request_reader(request, ctx), trace_id,
+        response = await service.answer(state.engine, state.llm, with_words(state.rules, request_policy(request, "question_words")), settings, body, request_reader(request, ctx), trace_id,
                                         pool=state.pool, ip=asked.ip, trail=trail)
     except IndexUnavailable as exc:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from exc
