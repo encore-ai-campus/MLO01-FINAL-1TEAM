@@ -16,13 +16,12 @@
 --    documents: only review for now, the same as a missing item.
 --    test_system_setting_checks.py compares the judgement with the model.
 -- No stored row changes and no older version is looked at again.
--- Release order: approve or reject every waiting version, stop the applications, this increment, every application, intake and worker,
--- then save the setting. A version that still waits has no row in the new table: it can be approved without a reason, and nothing in it
--- is hidden when it is rejected. They are listed by
---   SELECT doc_id, doc_version FROM document_version WHERE version_status = 'pending_review';
--- An older application
--- works on this database, but does not start on a stored input_pii_policy that names feedback or documents, and publishes a waiting
--- version without asking for the reason.
+-- Release order: stop the intake, let the worker finish its queue, approve or reject every waiting version and wait for those jobs, stop the
+-- other applications, this increment, every application, intake and worker, then save the setting. A version that still waits has no row
+-- in the new table: it can be approved without a reason, and nothing in it is hidden when it is rejected. This finds them:
+--   SELECT doc_id, doc_version FROM public.document_version WHERE version_status = 'pending_review';
+-- An older application works on this database, but does not start on a stored input_pii_policy that names feedback or documents, and
+-- publishes a waiting version without asking for the reason.
 -- Undo: infra/database/proposals/v2.4/pii-review.rollback.sql. Safe to run twice.
 DO $pii_review_contract$
 BEGIN
