@@ -12,6 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from rag_pipeline.candidate_answer import Dropped, Found, explained, surface, surfaces, written
+from rag_shared.cleanse import hide_pii
 from rag_shared.concept_candidates import (
     CONCEPT_TASK,
     TASK_TYPES,
@@ -82,10 +83,7 @@ class Basis:
     version_id: str
     doc: Mapping[str, Any]
     concepts: tuple[Mapping[str, Any], ...]
-
-    @property
-    def body(self) -> str:
-        return body_of(self.doc["raw_markdown"])
+    body: str  # 개인정보를 가린 본문(경계 계약 2.7): 저장된 글은 검수자가 두기로 한 번호와 급여가 그대로임
 
     def known(self) -> list[Mapping[str, Any]]:
         """LLM 에게 알릴 만한 용어. 글에 나오는 것부터."""
@@ -115,13 +113,14 @@ async def waiting(conn, today: date, done: Iterable[str]) -> list[Mapping[str, A
     return await conn.fetch(sql, *args)
 
 
-async def read_basis(conn, today: date, version_id: str) -> Basis | None:
+async def read_basis(conn, today: date, version_id: str, titles: tuple[str, ...]) -> Basis | None:
     """뽑을 수 있는 문서가 아니게 됐으면 None: 새 판 · 내림 · A급, 판의 머리말이 A급이거나 읽을 수 없음."""
     sql, args = render(DOC_SQL, current=current_predicate(today), version=version_id, derivable=derivable_sql("d"))
     doc = await conn.fetchrow(sql, *args)
     if doc is None or not derivable(read_level(header_or_empty(doc["raw_markdown"]), doc["security_level"])):
         return None
-    return Basis(version_id, dict(doc), tuple(dict(c) for c in await conn.fetch(CONCEPTS_SQL) if _covers(c, doc)))
+    concepts = tuple(dict(c) for c in await conn.fetch(CONCEPTS_SQL) if _covers(c, doc))
+    return Basis(version_id, dict(doc), concepts, hide_pii(body_of(doc["raw_markdown"]), titles)[0])
 
 
 async def open_tasks(conn) -> int:

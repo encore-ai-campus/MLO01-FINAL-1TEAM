@@ -132,8 +132,11 @@ class _Run:
             raise _Stop("time")
         return left
 
+    async def _read(self, version_id: str) -> store.Basis | None:
+        return await store.read_basis(self.conn, self.today, version_id, self.rules.titles)
+
     async def _one(self, version_id: str) -> None:
-        basis = await store.read_basis(self.conn, self.today, version_id)
+        basis = await self._read(version_id)
         if basis is None:  # 목록을 읽은 뒤 바뀌었거나, 판의 머리말이 A급이거나 읽을 수 없음
             self.counts["skipped"] += 1
             return
@@ -169,7 +172,7 @@ class _Run:
 
     async def _ask(self, basis: store.Basis, known: list[Mapping[str, Any]]) -> list[Found]:
         async def check_before_sending() -> None:
-            if await store.read_basis(self.conn, self.today, basis.version_id) != basis:
+            if await self._read(basis.version_id) != basis:
                 raise LLMFailed("LLM_UNAVAILABLE", CHANGED)
 
         parts = pieces(basis.body)
@@ -213,7 +216,7 @@ class _Run:
         async with self.conn.transaction():
             await lock_dictionary(self.conn)
             await self.conn.execute(store.LOCK_DOC_SQL, basis.doc["doc_id"])
-            if await store.read_basis(self.conn, self.today, basis.version_id) != basis:
+            if await self._read(basis.version_id) != basis:
                 self.counts["changed"] += 1
                 return
             put, dropped = await self._insert_all(judge, found)
