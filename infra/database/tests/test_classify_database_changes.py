@@ -104,14 +104,15 @@ class DatabaseChangeTests(TestCase):
 
     def test_current_auth_pr_never_skips_migrations_or_mixed_inputs(self):
         paths = ["apps/ui/templates/_sidebar.html", "apps/rag_api/auth/login.py",
-                 "tests/integration/test_api_settings.py"]
+                 "apps/rag_pipeline/auth.py", "tests/integration/test_api_settings.py"]
         for first in (True, False):
             self.assertEqual(classify(paths, allow_scoped=True, current_pr=True, first_admin=first),
                              "versioned")
             self.assertEqual(classify(paths, allow_scoped=False, current_pr=True, first_admin=first), "full")
             self.assertEqual(classify(paths, allow_scoped=True, first_admin=first), "full")
         for dependency in ("db/init.sql", "infra/database/new.py", "infra/database/compose.yml",
-                           "infra/database/releases/rag-v2.4.5.json", "requirements.txt", ".env.example"):
+                           "infra/database/releases/rag-v2.4.5.json", "requirements.txt", ".env.example",
+                           "apps/rag_pipeline/worker.py", "apps/rag_pipeline/auth.py.bak"):
             self.assertEqual(classify(paths + [dependency], allow_scoped=True, current_pr=True), "full")
 
     @patch("classify_database_changes.subprocess.check_output")
@@ -178,12 +179,20 @@ class RequiredJobTests(TestCase):
         job = path.read_text(encoding="utf-8").split("  required:\n", 1)[1]
         cls.script = textwrap.dedent(job.split("        run: |\n", 1)[1])
 
-    def check(self, expected, scope, states, event="pull_request", ref="refs/pull/1/merge", result="success"):
+    def check(self, expected, scope, states, event="pull_request", ref="refs/pull/1/merge",
+              result="success", admin="absent"):
         keys = ["VALIDATION", "REHEARSAL", "MIGRATIONS", "BACKEND"]
-        env = dict(zip(keys, states, strict=True), SCOPE=scope, CLASSIFICATION=result,
+        env = dict(zip(keys, states, strict=True), SCOPE=scope, CLASSIFICATION=result, ADMIN=admin,
                    GITHUB_EVENT_NAME=event, GITHUB_REF=ref, GITHUB_STEP_SUMMARY=os.devnull)
         process = subprocess.run(["bash", "-c", self.script], env=env, capture_output=True)
         self.assertEqual(process.returncode == 0, expected, (env, process.stderr))
+
+    def test_admin_proof_requires_migrations(self):
+        for admin in ("required", "waiting-for-local", "", "unknown"):
+            self.check(False, "none", ["skipped"] * 4, admin=admin)
+            self.check(admin == "required", "versioned",
+                       ["success", "skipped", "success", "skipped"], admin=admin)
+        self.check(True, "none", ["skipped"] * 4, admin="unrelated")
 
     def test_exact_results_only(self):
         for suite, states in [
