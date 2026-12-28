@@ -1,6 +1,7 @@
 """글자 읽기 서버의 환경 변수: 서버의 성능과 자리에 걸린 값이라 회사 설정이 아님. 이름은 필드 이름의 대문자(예: `TEXT_READING_ORIGIN`)."""
 import math
 import os
+import ssl
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Self
@@ -27,6 +28,10 @@ class TextReadingSettings:
         https_origin(self.text_reading_origin, ORIGIN)
         if not self.text_reading_ca_file:
             raise ValueError("TEXT_READING_CA_FILE is required for an HTTPS TEXT_READING_ORIGIN")
+        try:
+            ssl.create_default_context(cafile=self.text_reading_ca_file)
+        except OSError as exc:  # 없는 파일, 인증서가 아닌 파일
+            raise ValueError(f"TEXT_READING_CA_FILE: 인증서 파일을 읽지 못합니다 ({type(exc).__name__})") from None
 
     @property
     def is_local_http(self) -> bool:

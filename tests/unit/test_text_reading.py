@@ -68,8 +68,24 @@ def test_only_a_server_with_the_company_certificate_gets_the_picture(tmp_path):
         server.says("줄")
         assert read(server.url, text_reading_ca_file=company[0]) == ["줄"]
     with reading_server(cert=stranger) as server:
-        assert failure(server.url, text_reading_ca_file=company[0]) == "UNREACHABLE"
+        assert failure(server.url, text_reading_ca_file=company[0]) == "CERTIFICATE"
         assert server.received == []
+
+
+def test_a_trusted_certificate_of_another_name_does_not_get_the_picture(tmp_path):
+    other = certificate(tmp_path, "other", host="other.example.com")
+    with reading_server(cert=other) as server:
+        assert failure(server.url, text_reading_ca_file=other[0]) == "CERTIFICATE"
+        assert server.received == []
+
+
+@pytest.mark.parametrize("content", [None, "not a certificate"])
+def test_a_certificate_file_that_cannot_be_read_stops_the_start(tmp_path, content):
+    path = tmp_path / "ca.pem"
+    if content is not None:
+        path.write_text(content)
+    with pytest.raises(ValueError, match="TEXT_READING_CA_FILE"):
+        TextReadingSettings(text_reading_origin="https://reader.example.com", text_reading_ca_file=str(path))
 
 
 def test_a_redirect_is_not_followed():
@@ -79,13 +95,15 @@ def test_a_redirect_is_not_followed():
         assert len(server.received) == 1 and elsewhere.received == []
 
 
-def test_proxy_variables_are_not_read(monkeypatch):
-    with reading_server() as proxy, reading_server() as server:
-        for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+@pytest.mark.parametrize("secure", [False, True])
+def test_proxy_variables_are_not_read(monkeypatch, tmp_path, secure):
+    cert = certificate(tmp_path, "company") if secure else None
+    with reading_server() as proxy, reading_server(cert) as server:
+        for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
             monkeypatch.setenv(name, proxy.url)
         monkeypatch.delenv("NO_PROXY", raising=False)
         monkeypatch.delenv("no_proxy", raising=False)
-        read(server.url)
+        read(server.url, text_reading_ca_file=cert[0] if cert else "")
         assert len(server.received) == 1 and proxy.received == []
 
 

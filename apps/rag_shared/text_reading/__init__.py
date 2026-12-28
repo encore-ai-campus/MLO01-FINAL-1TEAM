@@ -7,10 +7,11 @@ from typing import Protocol
 
 BUSY = "BUSY"  # 자리가 나지 않음
 TIMEOUT = "TIMEOUT"
-UNREACHABLE = "UNREACHABLE"  # 꺼짐 · 회사 인증서가 아님 · 연결이 끊김
+UNREACHABLE = "UNREACHABLE"  # 꺼짐 · 연결이 끊김
+CERTIFICATE = "CERTIFICATE"  # 회사 인증서가 아니거나 이름이 다름
 REFUSED = "REFUSED"  # 200 이 아닌 답. 다른 곳으로 가라는 답도(따라가지 않음)
 BAD_ANSWER = "BAD_ANSWER"  # 약속한 모양이 아니거나 너무 긴 답
-FAILURES = (BUSY, TIMEOUT, UNREACHABLE, REFUSED, BAD_ANSWER)
+FAILURES = (BUSY, TIMEOUT, UNREACHABLE, CERTIFICATE, REFUSED, BAD_ANSWER)
 
 
 class ReadFailed(Exception):

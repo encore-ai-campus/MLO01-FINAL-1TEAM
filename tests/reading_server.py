@@ -1,5 +1,7 @@
 """흉내 글자 읽기 서버(`rag_shared/text_reading/wire.py` 의 모양)와 지어낸 그림. 실제 프로그램은 없음."""
 import json
+import os
+import shutil
 import ssl
 import struct
 import subprocess
@@ -8,6 +10,8 @@ import time
 import zlib
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
 
 
 def png(width: int = 4, height: int = 4, body: bytes = b"") -> bytes:
@@ -75,9 +79,19 @@ def reading_server(cert=None):
         http.server_close()
 
 
-def certificate(folder, name: str) -> tuple[str, str]:
-    """스스로 서명한 `localhost` 인증서(제 CA 이기도 함)."""
+def needs(command: str) -> None:
+    """그 명령이 없으면 까닭을 대고 건너뜀. CI 에서는 조용히 빠지지 않게 실패."""
+    if shutil.which(command):
+        return
+    if os.environ.get("CI", "").strip().lower() in ("1", "true", "yes"):
+        pytest.fail(f"CI 인데 {command} 명령이 없음")
+    pytest.skip(f"{command} 명령이 없음")
+
+
+def certificate(folder, name: str, host: str = "localhost") -> tuple[str, str]:
+    """스스로 서명한 `host` 의 인증서(제 CA 이기도 함)."""
+    needs("openssl")
     cert, key = str(folder / f"{name}.pem"), str(folder / f"{name}.key")
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
-                    "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert], check=True, capture_output=True)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", f"/CN={host}",
+                    "-addext", f"subjectAltName=DNS:{host}", "-keyout", key, "-out", cert], check=True, capture_output=True)
     return cert, key

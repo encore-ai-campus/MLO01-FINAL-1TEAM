@@ -1,5 +1,6 @@
 """글자 읽기 서버를 HTTP 로 부름. 회사 인증서를 가진 서버(또는 같은 컴퓨터)만, 리다이렉트와 프록시 환경 변수는 따르지 않음."""
 import asyncio
+import ssl
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -7,7 +8,7 @@ import httpx
 
 from rag_shared import metrics
 from rag_shared.internal_http import internal_https_client
-from rag_shared.text_reading import BAD_ANSWER, BUSY, REFUSED, TIMEOUT, UNREACHABLE, ReadFailed, TextReader, wire
+from rag_shared.text_reading import BAD_ANSWER, BUSY, CERTIFICATE, REFUSED, TIMEOUT, UNREACHABLE, ReadFailed, TextReader, wire
 from rag_shared.text_reading.settings import ORIGIN, TextReadingSettings
 
 ANSWER_MAX = 1_048_576  # 화면 한 장의 글은 수십 KB. 입력 그림을 돌려주는 답을 메모리에 다 올리지 않음
@@ -17,6 +18,13 @@ def _http(cfg: TextReadingSettings) -> httpx.AsyncClient:
     if cfg.is_local_http:
         return httpx.AsyncClient(base_url=cfg.text_reading_origin, timeout=cfg.text_reading_timeout_s, follow_redirects=False, trust_env=False)
     return internal_https_client(cfg.text_reading_origin, cfg.text_reading_ca_file, setting=ORIGIN, timeout=cfg.text_reading_timeout_s)
+
+
+def _is_certificate(exc: BaseException | None) -> bool:
+    """`httpx` 는 인증서 문제도 접속 실패로 싸므로 원인을 따라감."""
+    while exc is not None and not isinstance(exc, ssl.SSLCertVerificationError):
+        exc = exc.__cause__ or exc.__context__
+    return exc is not None
 
 
 async def _body(response: httpx.Response) -> bytes:
@@ -58,8 +66,8 @@ class HttpTextReader:
             raise
         except (TimeoutError, httpx.TimeoutException):
             raise ReadFailed(TIMEOUT) from None
-        except httpx.TransportError:
-            raise ReadFailed(UNREACHABLE) from None
+        except httpx.TransportError as exc:
+            raise ReadFailed(CERTIFICATE if _is_certificate(exc) else UNREACHABLE) from None
         except Exception:  # 답을 읽다 난 예외에는 뽑은 글이 들어 있을 수 있음
             raise ReadFailed(BAD_ANSWER) from None
 
