@@ -108,6 +108,7 @@ def shared_dsn():
         await apply_increment(conn, "20261226_01_upload_formats")  # 접수 · 워커 · 문서 관리가 읽고 쓰는 형식 칸
         await apply_increment(conn, "20261226_03_narrow_document_access")  # 되돌리기 · 되살리기가 열람 값을 좁히는 함수
         await apply_increment(conn, "20261226_04_answer_record")  # 답변마다 두 줄을 씀
+        await apply_increment(conn, "20261231_07_answer_llm_version")  # 그 줄에 LLM 의 이름
         await apply_increment(conn, "20261227_03_admin_without_extra_depts")
         await apply_increment(conn, "20261228_03_model_artifact")  # 답변이 쓰는 모델을 두는 표
         await apply_increment(conn, "20261228_04_answer_label")  # 신고 상세가 읽는 표시 칸

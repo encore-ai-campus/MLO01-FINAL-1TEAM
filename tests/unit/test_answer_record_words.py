@@ -1,4 +1,4 @@
-"""코드가 답변 기록에 적는 낱말과 DB 가 받는 낱말(증분 20261226_04)이 같은지. 한쪽만 늘리면 그 답변의 기록이 모두 빠짐."""
+"""코드가 답변 기록에 적는 낱말과 DB 가 받는 낱말(증분 20261226_04 와 그 함수를 고친 20261231_07)이 같은지. 한쪽만 늘리면 그 답변의 기록이 모두 빠짐."""
 import ast
 import re
 from pathlib import Path
@@ -12,7 +12,8 @@ from rag_api.qa import service
 from rag_api.qa.rewrite import RewriteResult
 from rag_api.qa.trail import FAILED, RESULTS, AnswerTrail
 
-SQL = (Path(__file__).parents[2] / "infra/database/migrations/v2.1/20261226_04_answer_record.sql").read_text(encoding="utf-8")
+MIGRATIONS = Path(__file__).parents[2] / "infra/database/migrations/v2.1"
+SQL = "".join((MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8") for name in ("20261226_04_answer_record", "20261231_07_answer_llm_version"))
 FLOW = ast.parse(Path(service.__file__).read_text(encoding="utf-8"))
 
 
@@ -39,7 +40,7 @@ WRITES = {
 
 @pytest.mark.parametrize("item", WRITES)
 def test_the_database_takes_exactly_the_words_the_code_writes(item):
-    (words,) = re.findall(rf"fn_setting_is_choice\([a-z_.]+ -> '{item}', ARRAY\[([^\]]+)\]", SQL)
+    *_, words = re.findall(rf"fn_setting_is_choice\([a-z_.]+ -> '{item}', ARRAY\[([^\]]+)\]", SQL)  # 나중 증분의 것
     assert set(re.findall("'([^']+)'", words)) == WRITES[item]
 
 

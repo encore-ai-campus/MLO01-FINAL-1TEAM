@@ -12,7 +12,7 @@ import pytest
 from fastapi import Request
 from fakes import FakeLLM
 from integration_accounts import LOGIN
-from integration_common import MIGRATIONS, FakeEmbedder
+from integration_common import MIGRATIONS, FakeEmbedder, apply_increment
 from requester import headers, requester
 from test_api_search import _requester  # noqa: F401  (autouse 고정물)
 
@@ -419,6 +419,7 @@ def test_undo_file_then_the_api_still_answers_with_recording_off(app_account, te
             assert await conn.fetchval(TABLES["audit"]) == 1  # 쌓인 감사는 남음
         finally:
             await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {forward} COMMIT")
+            await apply_increment(conn, "20261231_07_answer_llm_version")
         await set_mode(client, conn, "all")
         await ask(client)
         assert await counts(conn) == {"audit": 2, "run": 1, "pending": 0}

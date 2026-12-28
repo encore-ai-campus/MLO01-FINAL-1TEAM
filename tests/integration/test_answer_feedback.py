@@ -269,6 +269,7 @@ def test_reports_are_taken_by_a_database_without_the_increment(app_account, capl
                 assert shown.status_code == 200 and shown.json()["answer_trace_id"] is None
         finally:
             await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {forward} COMMIT")
+            await apply_increment(conn, "20261231_07_answer_llm_version")
     app_account(run)
 
 
