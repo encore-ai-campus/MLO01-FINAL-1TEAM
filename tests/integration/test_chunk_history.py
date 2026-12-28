@@ -28,6 +28,7 @@ from test_pipeline_management import (
 from test_pipeline_worker import CountingEmbedder, doc
 
 from rag_pipeline import chunk_history, chunk_history_migrate, document_archive as archives, worker
+from rag_pipeline.storage import S3ArchiveStore, S3OriginalStore, archive_key, archive_uri
 from rag_shared.current_version import today_kst
 from rag_shared.version_header import render_header, split_header
 
@@ -45,7 +46,7 @@ def test_promote_retags_for_grade_a_promotion_without_s3_or_embedding(tokenizer,
                 INSERT INTO ontology_concept (concept_id, dict_version, canonical_term, description, knowledge_pack, allowed_depts)
                 VALUES ('CH-PROMO-1', 'ch-v1', '정산표식', '합성 개념', 'base', ARRAY['ALL_EMP'])
             """)
-            task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer, archive_bucket=bucket, archive_s3=s3)
+            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, archive_store=S3ArchiveStore(s3, bucket))
             for idx, start in enumerate(("2024-01-01", "2025-01-01")):
                 text = doc(
                     DOC,
@@ -55,7 +56,8 @@ def test_promote_retags_for_grade_a_promotion_without_s3_or_embedding(tokenizer,
                 )
                 j = await upload(pool, s3, raw, text)
                 await one(task, pool)
-                assert (await outcome(owner, UUID(j.job_id)))["outcome"] == "done"
+                row = await outcome(owner, UUID(j.job_id))
+                assert (row["outcome"], row["result_code"]) == ("done", None)
 
             rows = await versions(owner)
             v10, v11 = rows["v1.0"]["version_id"], rows["v1.1"]["version_id"]
@@ -119,7 +121,7 @@ def test_reactivate_immediately_after_unpublish_retags_in_chunk_without_s3(token
                 INSERT INTO ontology_concept (concept_id, dict_version, canonical_term, description, knowledge_pack, allowed_depts)
                 VALUES ('CH-RETAG-1', 'ch-v1', '정산표식', '합성 개념', 'base', ARRAY['ALL_EMP'])
             """)
-            task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer, archive_bucket=bucket, archive_s3=s3)
+            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, archive_store=S3ArchiveStore(s3, bucket))
             j = await upload(pool, s3, raw, doc(DOC, title="출장비 정산", start="2024-01-01",
                                                 body="## 제1조\n정산표식 확인 본문.\n"))
             await one(task, pool)
@@ -272,12 +274,13 @@ def test_restore_races_purge_backfill_and_archive_pin(tokenizer):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, role_pool(db, "rag_app") as app:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer, archive_bucket=bucket, archive_s3=s3)
+            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, archive_store=S3ArchiveStore(s3, bucket))
             for idx in range(7):
                 j = await upload(pool, s3, raw, doc(DOC, title="출장비 정산", start=f"{2020 + idx}-01-01",
                                                     body=f"## 제1조\n보관 경합 시험 {idx}.\n"))
                 await one(task, pool)
-                assert (await outcome(owner, UUID(j.job_id)))["outcome"] == "done"
+                row = await outcome(owner, UUID(j.job_id))
+                assert (row["outcome"], row["result_code"]) == ("done", None)
             rows = await versions(owner)
             low = rows["v1.0"]["version_id"]
             await owner.execute("UPDATE document_version SET created_at = NOW() - INTERVAL '4 years' WHERE version_id = $1", low)
@@ -285,7 +288,7 @@ def test_restore_races_purge_backfill_and_archive_pin(tokenizer):
             assert (await versions(owner))["v1.0"]["chunk_archive_uri"] is None
             jid = await enqueue(owner, app, low, "rollback")
             # 큐 적재 뒤 복원 실행 전에 보관 대조가 고정 셋을 채움.
-            await archives.reconcile_archives(pool, s3, bucket)
+            await archives.reconcile_archives(pool, S3ArchiveStore(s3, bucket))
             assert (await versions(owner))["v1.0"]["chunk_archive_version_id"] is not None
             await one(task, pool)
             assert tuple((await outcome(owner, jid)).values()) == ("done", None, low)
@@ -301,7 +304,7 @@ def test_demote_reconcile_moves_noncurrent_and_skips_rejected(tokenizer):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, role_pool(db, "rag_batch") as batch:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer)
+            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
             j1 = await upload(pool, s3, raw, doc(DOC, title="대조 문서", start="2024-01-01", body="## 제1조\n첫 판 본문.\n"))
             await one(task, pool)
             v1 = (await outcome(owner, UUID(j1.job_id)))["version_id"]
@@ -367,7 +370,7 @@ def test_document_view_keeps_chunk_location_when_version_moves_between_queries(t
             owner = db.owner
             await prepare(owner)
             await owner.execute("GRANT SELECT ON document, document_version, chunk, chunk_history, department TO rag_app")
-            task = worker.Worker(pipe, s3, CountingEmbedder(), tokenizer)
+            task = worker.Worker(pipe, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
             j1 = await upload(pipe, s3, raw, doc(DOC, title="원문 이동 시험", start="2024-01-01",
                                                  body="## 제1조\n이동 중에도 찾을 문장입니다.\n"))
             await one(task, pipe)
@@ -479,12 +482,12 @@ def test_chunk_history_migrate_dry_run_backfill_and_idempotency(tokenizer, monke
             }, ensure_ascii=False).encode()
             arch_sha = hashlib.sha256(arch_payload).hexdigest()
             put = await asyncio.to_thread(
-                s3.put_object, Bucket=bucket, Key=archives.object_key(d2_old), Body=arch_payload,
+                s3.put_object, Bucket=bucket, Key=archive_key(d2_old), Body=arch_payload,
                 ChecksumSHA256=base64.b64encode(bytes.fromhex(arch_sha)).decode(),
             )
             await owner.execute(
                 "UPDATE document_version SET chunk_archive_uri=$2, chunk_archive_version_id=$3, chunk_archive_sha256=$4 WHERE version_id=$1",
-                d2_old, archives.archive_uri(bucket, d2_old), put["VersionId"], arch_sha,
+                d2_old, archive_uri(bucket, d2_old), put["VersionId"], arch_sha,
             )
 
             # Doc 3: 퇴사자 폐기 판 + S3 URI 잔존 -> S3 를 읽지 않고 가려진 raw_markdown 으로 소급
@@ -502,12 +505,12 @@ def test_chunk_history_migrate_dry_run_backfill_and_idempotency(tokenizer, monke
             }, ensure_ascii=False).encode()
             bad_sha = hashlib.sha256(bad_s3).hexdigest()
             put_r = await asyncio.to_thread(
-                s3.put_object, Bucket=bucket, Key=archives.object_key(d3_old), Body=bad_s3,
+                s3.put_object, Bucket=bucket, Key=archive_key(d3_old), Body=bad_s3,
                 ChecksumSHA256=base64.b64encode(bytes.fromhex(bad_sha)).decode(),
             )
             await owner.execute(
                 "UPDATE document_version SET chunk_archive_uri=$2, chunk_archive_version_id=$3, chunk_archive_sha256=$4 WHERE version_id=$1",
-                d3_old, archives.archive_uri(bucket, d3_old), put_r["VersionId"], bad_sha,
+                d3_old, archive_uri(bucket, d3_old), put_r["VersionId"], bad_sha,
             )
 
             # Doc 4 (재확인 P2-2): 현행 문서는 C급이나 옛 판 머리말이 A급 -> 원문 소급 시 concept_ids 빈 배열
@@ -549,10 +552,11 @@ def test_chunk_history_migrate_dry_run_backfill_and_idempotency(tokenizer, monke
             monkeypatch.setattr(s3, "get_object", track_get)
             embedder = CountingEmbedder()
 
+            archive_store = S3ArchiveStore(s3, bucket)
             # 1) --dry-run: 아무것도 바꾸지 않고 임베더·S3 호출 0.
             async with pool.acquire() as conn:
                 dry = await chunk_history_migrate.migrate_chunk_history(
-                    conn, s3=s3, archive_bucket=bucket, embedder=embedder, tok=tokenizer, dry_run=True,
+                    conn, archive_store=archive_store, embedder=embedder, tok=tokenizer, dry_run=True,
                 )
             assert dry.dry_run is True
             assert (dry.demoted, dry.backfilled_archive, dry.backfilled_raw, dry.skipped, dry.failed) == (2, 1, 2, 4, 0)
@@ -563,7 +567,7 @@ def test_chunk_history_migrate_dry_run_backfill_and_idempotency(tokenizer, monke
             # 2) 실제 이관 1회 실행.
             async with pool.acquire() as conn:
                 first = await chunk_history_migrate.migrate_chunk_history(
-                    conn, s3=s3, archive_bucket=bucket, embedder=embedder, tok=tokenizer, dry_run=False,
+                    conn, archive_store=archive_store, embedder=embedder, tok=tokenizer, dry_run=False,
                 )
             assert (first.demoted, first.backfilled_archive, first.backfilled_raw, first.skipped, first.failed) == (2, 1, 2, 4, 0)
             assert {d["reason"] for d in first.skip_details} == {
@@ -586,7 +590,7 @@ def test_chunk_history_migrate_dry_run_backfill_and_idempotency(tokenizer, monke
                 ("보관절", "소급표식 보관본 본문", ["CH-MIG-1"]),
             ]
             # Doc 3: 퇴사자 폐기 판은 S3 를 절대 읽지 않고 가림된 원문으로 소급
-            assert archives.object_key(d3_old) not in s3_keys_read
+            assert archive_key(d3_old) not in s3_keys_read
             d3_rows = await owner.fetch("SELECT content FROM chunk_history WHERE version_id=$1", d3_old)
             assert d3_rows and all("[가림완료]" in r["content"] and "유출금지-원본PII" not in r["content"] for r in d3_rows)
             # Doc 4 (P2-2): 옛 판 머리말 A급 -> concept_ids 빈 배열
@@ -600,7 +604,7 @@ def test_chunk_history_migrate_dry_run_backfill_and_idempotency(tokenizer, monke
             total_hist_before = await owner.fetchval("SELECT count(*) FROM chunk_history")
             async with pool.acquire() as conn:
                 second = await chunk_history_migrate.migrate_chunk_history(
-                    conn, s3=s3, archive_bucket=bucket, embedder=embedder, tok=tokenizer, dry_run=False,
+                    conn, archive_store=archive_store, embedder=embedder, tok=tokenizer, dry_run=False,
                 )
             assert (second.demoted, second.backfilled_archive, second.backfilled_raw, second.skipped, second.failed) == (0, 0, 0, 4, 0)
             assert len(embedder.calls) == embed_after_first
@@ -671,11 +675,12 @@ def test_restore_pg_path_rejects_missing_header_like_s3_path(tokenizer):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, role_pool(db, "rag_app") as app:
             owner = db.owner
             await prepare(owner)
-            task = worker.Worker(pool, s3, CountingEmbedder(), tokenizer, archive_bucket=bucket, archive_s3=s3)
+            task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, archive_store=S3ArchiveStore(s3, bucket))
             for idx, start in enumerate(("2024-01-01", "2025-01-01")):
                 j = await upload(pool, s3, raw, doc(DOC, title="머리말 검증", start=start, body=f"## 제1조\n본문 {idx}\n"))
                 await one(task, pool)
-                assert (await outcome(owner, UUID(j.job_id)))["outcome"] == "done"
+                row = await outcome(owner, UUID(j.job_id))
+                assert (row["outcome"], row["result_code"]) == ("done", None)
             rows = await versions(owner)
             v10 = rows["v1.0"]["version_id"]
             await owner.execute("UPDATE document_version SET raw_markdown='머리말 없는 옛 본문' WHERE version_id=$1", v10)

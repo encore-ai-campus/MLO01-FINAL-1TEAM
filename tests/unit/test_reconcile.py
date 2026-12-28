@@ -53,14 +53,14 @@ def test_reservation_watch_runs_on_five_minute_ticks(monkeypatch):
         if len(observed) == 3:
             raise asyncio.CancelledError
 
-    async def cycle(pool, s3, bucket):
-        observed.append((pool, s3, bucket))
+    async def cycle(pool, store):
+        observed.append((pool, store))
 
     monkeypatch.setattr(reconcile.asyncio, "sleep", tick)
     monkeypatch.setattr(reconcile, "reconcile_reservations", cycle)
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(reconcile.watch_reservations("pool", "s3", "bucket"))
-    assert observed == [300, ("pool", "s3", "bucket"), 300]
+        asyncio.run(reconcile.watch_reservations("pool", "store"))
+    assert observed == [300, ("pool", "store"), 300]
 
 
 def test_slow_demote_watch_does_not_delay_reservation_watch(monkeypatch):
@@ -85,7 +85,7 @@ def test_slow_demote_watch_does_not_delay_reservation_watch(monkeypatch):
             demote_finished.set()
             return 1
 
-        async def fast_reservations(pool, s3, bucket):
+        async def fast_reservations(pool, store):
             nonlocal reservation_runs
             reservation_runs += 1
             if reservation_runs >= 3:
@@ -95,7 +95,7 @@ def test_slow_demote_watch_does_not_delay_reservation_watch(monkeypatch):
         monkeypatch.setattr(reconcile, "reconcile_reservations", fast_reservations)
 
         demote_task = asyncio.create_task(chunk_history.watch_noncurrent_chunks("pool"))
-        reserve_task = asyncio.create_task(reconcile.watch_reservations("pool", "s3", "bucket"))
+        reserve_task = asyncio.create_task(reconcile.watch_reservations("pool", "store"))
         try:
             await asyncio.wait_for(demote_started.wait(), 2.0)
             await asyncio.wait_for(three_reservation_ticks.wait(), 2.0)
@@ -112,12 +112,13 @@ def test_slow_demote_watch_does_not_delay_reservation_watch(monkeypatch):
     asyncio.run(run())
 
 
-def test_reconcile_one_propagates_requires_review(monkeypatch):
+def test_reconcile_one_propagates_requires_review():
     """예약 대조 복구가 reservation_requires_review 값을 Job 및 감사 detail로 그대로 전달한다."""
     import asyncio
     from types import SimpleNamespace
 
     from rag_pipeline import reconcile
+    from rag_pipeline.storage import VersionRef
 
     captured = []
 
@@ -125,8 +126,11 @@ def test_reconcile_one_propagates_requires_review(monkeypatch):
         async def finalize_intake(self, job, source_type, detail, reason, *, via, expected):
             captured.append((job, source_type, detail, via))
 
-    monkeypatch.setattr(reconcile, "_find_raw", lambda s3, bucket, key, row, deadline: "v-rec-1")
+    class FakeOriginalStore:
+        def find_reserved(self, doc_id, reservation, *, deadline=None):
+            return VersionRef(f"s3://raw/{doc_id}.md", "v-rec-1")
 
+    store = FakeOriginalStore()
     for expected_flag in (True, False):
         row = {
             "job_id": "00000000-0000-4000-8000-000000000101",
@@ -141,7 +145,7 @@ def test_reconcile_one_propagates_requires_review(monkeypatch):
             "reservation_bytes": 12,
             "reservation_put_started_at": SimpleNamespace(),
         }
-        asyncio.run(reconcile._reconcile_one(FakeIntake(), object(), "raw", row, "reconcile-cycle-1"))
+        asyncio.run(reconcile._reconcile_one(FakeIntake(), store, row, "reconcile-cycle-1"))
 
     assert [j.requires_review for j, _, _, _ in captured] == [True, False]
     assert [d["requires_review"] for _, _, d, _ in captured] == [True, False]

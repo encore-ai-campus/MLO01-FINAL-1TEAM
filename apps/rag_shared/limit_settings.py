@@ -43,10 +43,16 @@ CONCEPT_REQUEST_FIELDS = {
     "concept_description_max_chars",
     "concept_query_max_chars",
 }
+CANDIDATE_PAGE_FIELDS = {"concept_candidate_limit_default", "concept_candidate_limit_max"}
 PROFILE_FEATURES = {
     "employee": FEATURES, "manager": FEATURES, "pending": PUBLIC_FEATURES,
     "rejected": PUBLIC_FEATURES, "anonymous": PUBLIC_FEATURES, "system": PUBLIC_FEATURES,
 }
+
+
+def _ordered(default: int | None, maximum: int | None) -> bool:
+    """페이지 기본값 · 상한 짝: 둘 다 있고 기본값 <= 상한."""
+    return None not in (default, maximum) and default <= maximum
 
 
 class SettingsModel(BaseModel):
@@ -93,6 +99,8 @@ class RequestLimits(SettingsModel):
     concept_synonyms_max_items: Positive | None = None
     concept_description_max_chars: Positive | None = None
     concept_query_max_chars: Positive | None = None
+    concept_candidate_limit_default: Positive | None = None
+    concept_candidate_limit_max: Positive | None = None
 
     @field_validator("*")
     @classmethod
@@ -143,6 +151,10 @@ class RequestLimits(SettingsModel):
             getattr(self, name) is None for name in CONCEPT_REQUEST_FIELDS
         ):
             raise ValueError("concept request limits must be supplied together")
+        if self.model_fields_set & CANDIDATE_PAGE_FIELDS and not _ordered(
+            self.concept_candidate_limit_default, self.concept_candidate_limit_max
+        ):
+            raise ValueError("concept_candidate_limit_default and concept_candidate_limit_max must be supplied together in order")
         return self
 
 
@@ -230,6 +242,7 @@ class LimitSettings(SettingsModel):
             | QA_HISTORY_REQUEST_FIELDS
             | AUDIT_REQUEST_FIELDS
             | CONCEPT_REQUEST_FIELDS
+            | CANDIDATE_PAGE_FIELDS
             | ((ARCHIVE_REQUEST_FIELDS | FEEDBACK_REQUEST_FIELDS) - self.request.model_fields_set)
         )
         return self.model_dump(mode="json", exclude={"request": omitted})

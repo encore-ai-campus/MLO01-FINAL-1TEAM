@@ -19,6 +19,7 @@ from test_api_rate_limits import FIN, isolated_db, role_pool
 from rag_pipeline.ingestion import Job, PgIntake, Reservation
 from rag_pipeline.reconcile import reconcile_reservations
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
+from rag_pipeline.storage import S3OriginalStore
 from rag_shared.errors import ApiError
 
 SOURCE = "official_policy"
@@ -139,7 +140,7 @@ def test_real_rustfs_legacy_cutover_and_unstarted_only(monkeypatch):
                 await reserve(session, new, start=False)
             await age(owner, new, started=False)
             other_version = await put(s3, bucket, new, intake_id=str(uuid4()))
-            await reconcile_reservations(pool, s3, bucket)
+            await reconcile_reservations(pool, S3OriginalStore(s3, bucket))
             assert await snapshot(owner, legacy) == after
             assert await snapshot(owner, new) is None
             assert await owner.fetchval("SELECT result_code FROM pipeline_job_result WHERE job_id=$1", UUID(new.job_id)) == (
@@ -174,11 +175,11 @@ def test_real_rustfs_recovers_late_put_after_session_loss_with_exact_receipt(cap
                 pid = await session.conn.fetchval("SELECT pg_backend_pid()")
                 assert not await owner.fetchval("SELECT xact_start IS NOT NULL FROM pg_stat_activity WHERE pid=$1", pid)
                 client = Paginated(s3)
-                await reconcile_reservations(pool, client, bucket)
+                await reconcile_reservations(pool, S3OriginalStore(client, bucket))
                 assert client.pages == 0 and await snapshot(owner, j)
                 assert await owner.fetchval("SELECT pg_terminate_backend($1, 5000)", pid)
 
-            await reconcile_reservations(pool, s3, bucket)
+            await reconcile_reservations(pool, S3OriginalStore(s3, bucket))
             assert await snapshot(owner, j) and await receipt(owner, j) is None
             assert any(getattr(r, "event", None) == "ingest.reconcile_put_unknown" for r in caplog.records)
 
@@ -190,10 +191,10 @@ def test_real_rustfs_recovers_late_put_after_session_loss_with_exact_receipt(cap
             async with pool.acquire() as conn, advisory_lock(conn, RECONCILE_LOCK, "reconcile") as locked:
                 assert locked
                 client = Paginated(s3)
-                await reconcile_reservations(pool, client, bucket)
+                await reconcile_reservations(pool, S3OriginalStore(client, bucket))
                 assert client.pages == 0 and await receipt(owner, j) is None
             client = Paginated(s3)
-            await reconcile_reservations(pool, client, bucket)
+            await reconcile_reservations(pool, S3OriginalStore(client, bucket))
             assert client.pages >= 3 and client.heads == [other, newest, older]
             assert client.bodies == [newest, older] and prefixed not in client.heads
             row = await receipt(owner, j)
@@ -205,7 +206,7 @@ def test_real_rustfs_recovers_late_put_after_session_loss_with_exact_receipt(cap
             assert not await intake.confirmed(replace(j, object_version=newest, job_id=str(uuid4())))
             assert not await intake.confirmed(replace(j, object_version=newest, sha256="a" * 64))
 
-            await reconcile_reservations(pool, s3, bucket)
+            await reconcile_reservations(pool, S3OriginalStore(s3, bucket))
             logs = await owner.fetch("""
                 SELECT detail_json, ip_address FROM auth_audit_log WHERE action='doc_upload' AND detail_json->>'trace_id'=$1
             """, j.trace_id)
@@ -234,7 +235,7 @@ def test_real_rustfs_recovery_keeps_incomplete_or_conflicting_reservations(case)
                 await owner.execute("REVOKE INSERT (detail_json) ON auth_audit_log FROM rag_pipeline")
                 assert not await owner.fetchval("SELECT has_column_privilege('rag_pipeline','auth_audit_log','detail_json','INSERT')")
             before = await snapshot(owner, j)
-            await reconcile_reservations(pool, client, bucket)
+            await reconcile_reservations(pool, S3OriginalStore(client, bucket))
             assert (client.pages == 0) == (case == "fresh")
             assert await snapshot(owner, j) == before and await receipt(owner, j) is None
             assert not await owner.fetchval("SELECT EXISTS(SELECT FROM document_intake WHERE intake_id=$1)", UUID(j.intake_id))
@@ -242,7 +243,7 @@ def test_real_rustfs_recovery_keeps_incomplete_or_conflicting_reservations(case)
             assert (await asyncio.to_thread(s3.head_object, Bucket=bucket, Key=f"{j.doc_id}.md", VersionId=newest))["VersionId"] == newest
             if case == "audit_rollback":
                 await owner.execute("GRANT INSERT (detail_json) ON auth_audit_log TO rag_pipeline")
-                await reconcile_reservations(pool, s3, bucket)
+                await reconcile_reservations(pool, S3OriginalStore(s3, bucket))
                 assert (await receipt(owner, j))["object_version_id"] == newest
 
     with rustfs() as (s3, bucket):
@@ -270,7 +271,7 @@ def test_http_retry_only_succeeds_for_the_exact_recovered_version(monkeypatch, c
             app = create_app()
             app.state.cfg = SimpleNamespace(raw_bucket=bucket, kms_key_id=None)
             app.state.active_pack, app.state.departments = "it_service", {"FIN": True}
-            app.state.s3, app.state.intake, app.state.lookup_doc = s3, PgIntake(pool), ingestion.pg_lookup(pool)
+            app.state.original_store, app.state.intake, app.state.lookup_doc = S3OriginalStore(s3, bucket), PgIntake(pool), ingestion.pg_lookup(pool)
             own_job = []
 
             async def auth(request: Request):
@@ -304,7 +305,7 @@ def test_http_retry_only_succeeds_for_the_exact_recovered_version(monkeypatch, c
                 await age(owner, j)
                 if case == "recovered_other_version":
                     assert await put(s3, bucket, j, data=data) != j.object_version
-                await reconcile_reservations(pool, s3, bucket)
+                await reconcile_reservations(pool, S3OriginalStore(s3, bucket))
                 await record_original(session, j, **kwargs)
 
             if case == "put_reply_lost":
@@ -330,7 +331,7 @@ def test_http_retry_only_succeeds_for_the_exact_recovered_version(monkeypatch, c
                         UPDATE pipeline_job SET reservation_put_started_at=clock_timestamp()-interval '11 minutes'
                         WHERE job_id=$1
                     """, UUID(reserved["job_id"]))
-                    await reconcile_reservations(pool, s3, bucket)
+                    await reconcile_reservations(pool, S3OriginalStore(s3, bucket))
                 else:
                     path = f"/admin/v1/ingestion/uploads/{own_job[0].job_id}"
                 view = await http.get(path)
@@ -365,7 +366,7 @@ def test_recovery_uses_the_stored_size_after_the_upload_limit_is_lowered(monkeyp
             startup_settings.cache_clear()
             try:
                 assert request_limit("upload_max_bytes") == len(DATA) - 1
-                await reconcile_reservations(pool, s3, bucket)
+                await reconcile_reservations(pool, S3OriginalStore(s3, bucket))
             finally:
                 startup_settings.cache_clear()
             saved = await receipt(db.owner, candidate)
@@ -386,7 +387,7 @@ def make_upload_app(pool, s3, bucket):
     app = create_app()
     app.state.cfg = SimpleNamespace(raw_bucket=bucket, kms_key_id=None)
     app.state.active_pack, app.state.departments = "it_service", {"FIN": True}
-    app.state.s3, app.state.intake, app.state.lookup_doc = s3, PgIntake(pool), pg_lookup(pool)
+    app.state.original_store, app.state.intake, app.state.lookup_doc = S3OriginalStore(s3, bucket), PgIntake(pool), pg_lookup(pool)
 
     async def auth():
         return user()
@@ -509,3 +510,22 @@ def test_delayed_puts_leave_capacity_for_status_and_sse(monkeypatch):
 
     with rustfs() as (s3, bucket):
         asyncio.run(go(s3, bucket))
+
+
+@pytest.mark.parametrize("warnings", [["WARN:UNKNOWN_KEY:redacted", None], [["WARN:UNKNOWN_KEY:redacted"]]])
+def test_reservation_and_receipt_refuse_null_or_nested_warnings(warnings):
+    """되맞춤(reconcile.py)과 작업 조회(intake_store.get)는 경고를 글자 목록으로 읽음: NULL 원소 · 다차원은 DB 가 받지 않음."""
+    async def go():
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
+            j = job("IT-FIN-975", "unused")
+            with pytest.raises(asyncpg.CheckViolationError) as reserved:
+                await PgIntake(pool).reserve(j.job_id, j.doc_id, uploader=j.uploader, new_doc=True, trace_id=j.trace_id,
+                                             reservation=Reservation(j.intake_id, SOURCE, warnings))
+            with pytest.raises(asyncpg.CheckViolationError) as received:
+                await pool.execute("INSERT INTO document_intake (doc_lineage_key, source_type, object_uri, file_hash, warnings)"
+                                   " VALUES ($1, $2, 'x', 'x', $3)", j.doc_id, SOURCE, warnings)
+            assert (reserved.value.constraint_name, received.value.constraint_name) == (
+                "chk_pipeline_job_reservation_warnings_items", "chk_document_intake_warnings_items")
+            assert not await db.owner.fetchval("SELECT EXISTS (SELECT FROM pipeline_job WHERE doc_lineage_key = $1)", j.doc_id)
+
+    asyncio.run(go())

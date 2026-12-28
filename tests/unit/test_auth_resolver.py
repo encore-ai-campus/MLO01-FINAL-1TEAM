@@ -278,7 +278,7 @@ def test_same_resolver_connects_both_apps_and_preserves_job_ownership():
     body = accepted.json()
     status_url, events_url = body["status_url"], body["events_url"]
     job = pipe.state.intake.jobs[body["job_id"]]
-    assert job.uploader == put_calls[0]["Metadata"]["uploaded_by"] == str(actor.user_id)
+    assert job.uploader == put_calls[0]["reservation"].uploaded_by == str(actor.user_id)
     assert request(pipe, "GET", status_url).json()["status"] == "accepted"
     job.status = "published"
     view = request(pipe, "GET", status_url).json()

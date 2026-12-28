@@ -78,6 +78,7 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          python3 .github/scripts/require_new_image.py "$IMAGE"
           docker push "$IMAGE:sha-$GITHUB_SHA" | tee "$RUNNER_TEMP/image-push.log"
           digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/image-push.log")
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]

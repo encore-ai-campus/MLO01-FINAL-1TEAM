@@ -16,6 +16,17 @@ PRIVILEGES = {("ontology_concept", "SELECT"): INDEX_COLUMNS,
               ("law_chunk", "SELECT"): CHUNK, ("law_chunk", "INSERT"): (*CHUNK, "tsv", "embedding")}
 
 
+def _check_stored_law(stored: dict, fields: dict, stored_chunks: dict, chunks: dict) -> None:
+    if stored != fields or stored_chunks != chunks:
+        raise InstallError("law version or chunks conflict with stored content")
+
+
+def _is_bad_vector(v) -> bool:
+    if len(v) != 1024:
+        return True
+    return not all(map(math.isfinite, v)) or not any(v)
+
+
 async def pending_laws(conn, pack) -> list[dict]:
     many = await conn.fetch(f"""
         SELECT {column_list(LAW)} FROM law_reference
@@ -41,12 +52,11 @@ async def pending_laws(conn, pack) -> list[dict]:
         if by_key.get(identity, vid) != vid:
             raise InstallError("law identity already exists with a different UUID")
         if vid in by_id:
-            if by_id[vid] != fields or old_chunks.get(vid, {}) != chunks:
-                raise InstallError("law version or chunks conflict with stored content")
-        else:
-            if all_ids.intersection(chunks):
-                raise InstallError("law chunk identifier already exists")
-            pending.append(law)
+            _check_stored_law(by_id[vid], fields, old_chunks.get(vid, {}), chunks)
+            continue
+        if all_ids.intersection(chunks):
+            raise InstallError("law chunk identifier already exists")
+        pending.append(law)
     try:
         check_active_periods([*by_id.values(), *pending])
     except ValueError as exc:
@@ -63,8 +73,7 @@ async def embed_law(conn, chunks, embedder, slots):
                 vectors = await asyncio.to_thread(embedder.embed_passages, [r["embed_text"] for r in batch])
         except Exception:
             raise InstallError("law embedding failed") from None
-        if (len(vectors) != len(batch)
-                or any(len(v) != 1024 or not all(map(math.isfinite, v)) or not any(v) for v in vectors)):
+        if len(vectors) != len(batch) or any(_is_bad_vector(v) for v in vectors):
             raise InstallError("law embedding response does not match the 1024-dimensional contract")
         result.extend(vectors)
     return result

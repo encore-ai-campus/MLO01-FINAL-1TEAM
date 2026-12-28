@@ -118,11 +118,19 @@ INCREMENTS = {
         "SELECT count(*) = 9 FROM pg_constraint WHERE conrelid = to_regclass('public.system_setting')"
         " AND conname LIKE 'chk\\_system\\_setting\\_%' AND convalidated"
     ),
+    "20261223_05_stored_value_checks": (
+        "SELECT count(*) = 10 FROM pg_constraint WHERE conname IN ('chk_document_allowed_depts_items', 'chk_ontology_concept_synonyms_items',"
+        " 'chk_ontology_concept_related_doc_ids_items', 'chk_ontology_concept_allowed_depts_items', 'chk_review_task_payload_object',"
+        " 'chk_knowledge_assertion_condition_object', 'chk_pipeline_job_reservation_warnings_items',"
+        " 'chk_pipeline_job_restore_payload_object', 'chk_document_intake_warnings_items', 'chk_pipeline_checkpoint_metadata_object')"
+        " AND convalidated"
+    ),
 }
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
 OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_policy_ojt_actions", "20261223_01_retention_policy",
-                    "20261223_02_system_setting_checks")
+                    "20261223_02_system_setting_checks", "20261223_05_stored_value_checks")
 SETTING_CHECKS = "20261223_02_system_setting_checks"
+VALUE_CHECKS = "20261223_05_stored_value_checks"
 
 
 async def apply_increment(conn, name: str) -> bool:
@@ -137,8 +145,9 @@ async def apply_increment(conn, name: str) -> bool:
             " GRANT USAGE ON SCHEMA api_rate TO rag_app, rag_pipeline, rag_batch;"
         )
     if name in OWNER_INCREMENTS:  # 바꾸는 함수 · 제약을 더하는 표의 소유자로 넣음
-        if name == SETTING_CHECKS:
-            owner_role = await conn.fetchval("SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public.system_setting'::regclass")
+        if name in (SETTING_CHECKS, VALUE_CHECKS):
+            table = "system_setting" if name == SETTING_CHECKS else "ontology_concept"
+            owner_role = await conn.fetchval(f"SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public.{table}'::regclass")
         else:
             owner_role = await conn.fetchval(
                 "SELECT pg_get_userbyid(proowner) FROM pg_catalog.pg_proc WHERE oid = $1::regprocedure",
@@ -152,6 +161,9 @@ async def apply_increment(conn, name: str) -> bool:
                 if name == "20261223_01_retention_policy":
                     # 서버는 20261209_03 을 이 역할이 넣어 system_setting 소유자가 같음. 도우미는 postgres 로 넣었으므로 맞춤
                     await conn.execute(f'ALTER TABLE public.system_setting OWNER TO "{quoted}"')
+                if name == VALUE_CHECKS:
+                    # 서버는 20261209_01 전에 review_task 를 이 역할로 옮김(rag-v2.4.2.prepare.sql). 기준 덤프는 postgres 라 맞춤
+                    await conn.execute(f'ALTER TABLE public.review_task OWNER TO "{quoted}"')
                 await conn.execute(f'SET LOCAL ROLE "{quoted}"')
             await conn.execute(sql)
         return True

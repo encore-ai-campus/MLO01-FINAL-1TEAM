@@ -215,10 +215,19 @@ class LoginService:
             raise error
         return result
 
-    async def session(self, token):
+    async def session(self, token, *, observe=False):
         if not token or len(token) != 43:
             return None
         async with self.pool.acquire() as conn:
+            if observe:
+                return await conn.fetchrow(
+                    """SELECT a.user_id, a.name, a.dept_code, a.extra_depts, a.role,
+                              greatest(1, ceil(extract(epoch FROM s.expires_at - clock_timestamp()) * 1000))::bigint
+                                  AS session_remaining_ms
+                       FROM upmutok_auth.session AS s JOIN public.user_account AS a USING (user_id)
+                       WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp()
+                         AND a.status = 'active' AND a.auth_provider = 'local'""", digest(token),
+                )
             return await conn.fetchrow(
                 """UPDATE upmutok_auth.session AS s
                    SET last_seen = greatest(s.last_seen, statement_timestamp()),
