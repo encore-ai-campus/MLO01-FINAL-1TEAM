@@ -1,8 +1,10 @@
 """법령 팩 더하기(rag_pipeline.pack_law)의 판정 갈래 — 저장된 판과 견주기 · 임베딩 응답 검사. DB 대신 가짜 연결."""
 import asyncio
 import math
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -127,7 +129,8 @@ def test_pack_install_does_not_load_the_law_service():
     """팩 설치는 바깥에 나가지 않는 명령: 법제처 연결과 HTTP 라이브러리를 부르는 우리 모듈을 읽지 않음(openai 가 쓰는 httpx 는 별개)."""
     code = ("import sys; import rag_pipeline.install_pack, rag_pipeline.pack_store; ours = {n: m for n, m in sys.modules.items() if n.startswith('rag_pipeline')};"
             " print([n for n, m in ours.items() if hasattr(m, 'httpx') or n in ('rag_pipeline.law.source', 'rag_pipeline.law.convert')], 'rag_pipeline.law.store' in ours)")
-    out = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, check=True).stdout
+    env = {**os.environ, "PYTHONPATH": str(Path(pack_input.__file__).parents[1])}  # 새 프로세스는 pytest 의 pythonpath 를 모름
+    out = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, check=True).stdout
     assert out.split() == ["[]", "True"]
 
 
