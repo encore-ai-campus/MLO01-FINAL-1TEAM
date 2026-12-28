@@ -31,10 +31,11 @@ def note_pii_left(masked: str, notices: Notices) -> None:
         notices.add(_NAMES[kind], count)
 
 
-def left_codes(masked: str) -> tuple[str, ...]:
-    """남은 번호의 경고만."""
+def left_codes(title: str, masked: str) -> tuple[str, ...]:
+    """제목과 가린 본문에 남은 번호의 경고만."""
     notices = Notices()
-    note_pii_left(masked, notices)
+    for text in (title, masked):
+        note_pii_left(text, notices)
     return notices.codes()
 
 

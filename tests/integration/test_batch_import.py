@@ -464,7 +464,7 @@ def test_word_files_and_the_settings_of_the_company(batch):
 
 @in_folder
 def test_the_company_picks_the_formats_an_import_publishes(batch):
-    """Word 까지 바로 게시하는 회사. 글로 바꾼 뒤에 번호가 남은 것은 확인 표에도 보류로 나오고 게시되지 않음."""
+    """Word 까지 바로 게시하는 회사. 가린 뒤에 번호가 남은 것은 Markdown 이어도 확인 표에 보류로 나오고 게시되지 않음."""
     def word(*texts):
         return docx(*(p(f"<w:r><w:t>{text}</w:t></w:r>") for text in ("제1조(목적) 배포와 코드 리뷰를 정한다.", *texts)))
 
@@ -472,12 +472,14 @@ def test_the_company_picks_the_formats_an_import_publishes(batch):
         b.put("개발/배포 규정.docx", word("제2조(기한) 하루 안에 한다."))
         b.put("개발/배포 담당 규정.docx", word("담당 900101 1234567"))
         b.put("개발/절차.md", CLEAR)
+        b.put("개발/연락망.md", "# 배포 연락망과 코드 리뷰\n\n| 담당 | 900101 | 1234567 |\n")
         await b.setting(publish_formats=["docx"])
-        want = {"개발/배포 규정.docx": "게시", "개발/배포 담당 규정.docx": "보류", "개발/절차.md": "검수 대기"}
+        want = {"개발/배포 규정.docx": "게시", "개발/배포 담당 규정.docx": "보류", "개발/절차.md": "검수 대기", "개발/연락망.md": "보류"}
         _, out, _ = await b.command()
         assert {name: row.split(" | ")[1] for name in want for row in out.splitlines() if row.startswith(name)} == want
         assert {name: row[0] for name, row in (await b.apply()).items()} == want
-        assert {d["title"]: d["version_status"] for d in await b.documents()} == {"배포 규정": "active", "배포 담당 규정": "pending_review", "배포 절차와 코드 리뷰": "pending_review"}
+        assert {d["title"]: d["version_status"] for d in await b.documents()} == {"배포 규정": "active", "배포 담당 규정": "pending_review", "배포 절차와 코드 리뷰": "pending_review",
+                                                                             "배포 연락망과 코드 리뷰": "pending_review"}
     batch(go)
 
 
