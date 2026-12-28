@@ -87,7 +87,9 @@ def _hides_more(prev: Previous, body: str, hide: Callable[[str], str]) -> bool:
 
 def _is_worth_a_version(prev: Previous, body: str, hide: Callable[[str], str] | None) -> bool:
     """내용이 같아도 새 판으로 받을지."""
-    return prev.is_relinked or (hide is not None and _hides_more(prev, body, hide))
+    if hide is None:
+        return prev.is_relinked
+    return prev.is_relinked or _hides_more(prev, body, hide)
 
 
 def decide_branch(source: Source, prev: Previous | None, *, errors: Sequence[str] = (),

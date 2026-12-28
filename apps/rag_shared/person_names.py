@@ -104,10 +104,11 @@ class People:
 
     def is_before_a_word(self, name: str) -> bool:
         """뒤에 모르는 낱말이 하나 오는 말이 틀림없는 이름인지. `우수한 직원` · `기준이 되는` · `기준은 매월` 처럼 꾸미는 말이나 말 + 조사로 읽히면 아님."""
-        stem = _without_particle(name)
-        if name[-1] in "한이가만고" or (stem != name and stem in self._stems):
+        if name[-1] in "한이가만고":
             return False
-        return self.is_clear_name(name, name)
+        stem = _without_particle(name)
+        is_word = stem != name and stem in self._stems
+        return not is_word and self.is_clear_name(name, name)
 
     def is_labelled_with_a_name(self, text: str) -> bool:
         """`성명: 홍길동`."""
