@@ -1,6 +1,6 @@
 [Unit]
 Description=Temporary Cloudflare endpoint for Plane Notify on loopback
-Wants=network-online.target plane-notify.service
+Wants=network-online.target
 After=network-online.target plane-notify.service
 
 [Service]
@@ -15,6 +15,15 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+PrivateDevices=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 CapabilityBoundingSet=
 UMask=0077
 

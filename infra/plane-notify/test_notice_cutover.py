@@ -37,14 +37,14 @@ class Visibility(unittest.TestCase):
         for row in (ROW,replace(ROW,audience="archive",member="")):
             m=make(row,dict(OLD,content="SECRET_SAMPLE @person\n"+LINK))
             self.assertEqual(set(m),{"username","allowed_mentions","embeds","content"})
-            self.assertEqual(m["username"],"Plane Notification")
+            self.assertEqual(m["username"],"Plane Manager")
             self.assertEqual(m["content"],"")
             self.assertEqual(m["allowed_mentions"],OLD["allowed_mentions"])
             self.assertNotIn("SECRET_SAMPLE",json.dumps(m))
             card=m["embeds"][0]
-            self.assertEqual(card["title"],"MLO01FINAL-206")
+            self.assertEqual(card["title"],"MLO01FINAL-206 | 신규·배정")
             self.assertEqual(card["url"],LINK)
-            self.assertEqual(card["footer"]["text"],"업무톡 | Plane Notifications")
+            self.assertEqual(card["footer"]["text"],"TEAM1 Plane Notifications")
             self.assertEqual([f["value"] for f in card["fields"]],
                              ["신규·배정","2026-12-24 13:51:49 KST",f"[Plane에서 업무 확인]({LINK})"])
             self.assertEqual(set(card),{"title","url","color","fields","footer"})
@@ -69,7 +69,7 @@ class Visibility(unittest.TestCase):
             c=m["embeds"][0]
             self.assertEqual(c["fields"][0]["value"],k)
             self.assertEqual(c["fields"][1]["name"],"감지 일시")
-            self.assertEqual(c["color"],0x2ECC71 if k.startswith("신규") else 0xF1C40F)
+            self.assertEqual(c["color"],0x2ECC71 if k.startswith("신규") else 0xE67E22)
         for t in ("","2026-12-24","2026-12-24T12:00:00"):
             self.assertIsNone(make(replace(ROW,occurred=t)))
 
@@ -109,7 +109,7 @@ class AdapterBridge(unittest.TestCase):
         self.cfg=adapter.Profile(w,p,"team2",BASE,"MLO01FINAL",personal_details=True,
                                  mention_recipient=True, names={a:"가",b:"나"})
         self.x=adapter.Current(w,p,i,e,206,CH,"personal",(a,),(a,UID),True,True,True,True,True,
-                               title="점검",body="긴 본문"*100)
+                               title="점검",body="긴 본문"*101)
         self.calls=[]
 
     def build(self, old=OLD, check=current, **changes):

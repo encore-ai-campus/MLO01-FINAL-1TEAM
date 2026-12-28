@@ -1,166 +1,324 @@
-<!doctype html>
-<html lang="ko">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<title>업무톡 · Plane 알림 카드 비교</title>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#f1f4f8;color:#1d2941;font:15px/1.6 "Malgun Gothic",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
-main{max-width:1180px;padding:42px 26px;margin:auto}
-h1{font-size:clamp(26px,4vw,38px);letter-spacing:-1.5px;line-height:1.25;margin:10px 0}
-p{margin:8px 0;color:#485873}small{font-size:12px;letter-spacing:1px;font-weight:700;color:#4052aa}
-nav{display:flex;gap:6px;flex-wrap:wrap;padding:22px 0}
-input{position:absolute;opacity:0;pointer-events:none}
-label{padding:8px 16px;border-radius:7px;background:white;cursor:pointer;border:1px solid #d6dbe6;font-weight:600}
-input:checked+label{background:#243554;border-color:#243554;color:white}
-input:focus-visible+label{outline:3px solid #5286fa}
-section{display:none;gap:18px;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
-main:has(#now:checked) .now,main:has(#safe:checked) .safe,main:has(#old:checked) .old{display:grid}
-article{background:#313338;border-radius:12px;overflow:hidden;color:#edeef4;font-size:14px;min-width:0;box-shadow:0 4px 14px #182b5412}
-header{color:#f3f4f8;background:#27292e;border-bottom:1px solid #1b1d23;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:5px;padding:14px 18px;font-weight:700}
-header span{color:#b8c2d3;font-weight:400;font-size:12px}
-.row{padding:17px;display:grid;grid-template-columns:36px 1fr;gap:12px}
-.icon{width:36px;height:36px;background:#4263eb;border-radius:50%;display:grid;place-items:center;font:bold 19px Arial;color:white}
-strong{color:#f8f9fc}i{font-size:10px;font-style:normal;color:white;background:#5865f2;padding:2px 4px;border-radius:4px;vertical-align:middle}
-.ping{color:#c9ceff;background:#5865f238;width:fit-content;padding:0 4px;border-radius:4px;margin:5px 0}
-.embed{margin-top:6px;border-left:4px solid;border-radius:4px;background:#2b2d31;padding:14px 16px}
-h2,.link{color:#64c4ff}h2{font-size:16px;margin:0;line-height:1.4}
-.meta{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:11px 9px;margin-top:14px}
-.wide{grid-column:1/-1}b{display:block;color:white;margin-bottom:2px;font-size:13px}
-.value,.desc{white-space:pre-line;color:#dadce3}
-.desc{margin-top:9px}footer{font-size:12px;font-weight:600;color:#c4c9d3;margin-top:14px}
-.note{font-size:13px;padding-top:12px}
-main:has(#mobile:checked) section{grid-template-columns:1fr;max-width:380px;margin:auto}
-main:has(#mobile:checked) .meta{grid-template-columns:1fr}
-main:has(#mobile:checked) .row{padding:12px;gap:8px;grid-template-columns:36px minmax(0,1fr)}
-@media(max-width:980px){section{grid-template-columns:1fr}}
-@media(max-width:590px){main{padding:22px 10px}.meta{grid-template-columns:1fr}.row{padding:12px;gap:8px;grid-template-columns:36px minmax(0,1fr)}.embed{padding:12px}label{padding:8px 10px;font-size:13px}}
-</style>
-<main>
-<small>업무톡　/　DISCORD EMBED　·　V1.0</small>
-<h1>Plane 알림 카드 비교</h1>
-<p>같은 댓글이 공용 채널과 개인 채널에 어떻게 보이는지 비교해 보세요.</p>
-<nav aria-label="카드 보기">
-<input type="radio" id="now" name="view" checked><label for="now">승인된 상세</label>
-<input type="radio" id="safe" name="view"><label for="safe">권한 미확인</label>
-<input type="radio" id="old" name="view"><label for="old">변경 전</label>
-<input type="checkbox" id="mobile"><label for="mobile">모바일 폭</label>
-</nav>
-<section class="now">
-<article>
-<header># plane-info <span>공용 상세 선택 · 최대 200자</span></header>
-<div class="row"><div class="icon">P</div><div><strong>Plane Notification</strong> <i>앱</i>
+<title>Plane Manager · Discord 카드 검토</title><style>*{box-sizing:border-box}body{margin:0;background:#191a1e;color:#e8e9ed;font:15px/1.52 'Malgun Gothic',sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+main{max-width:1360px;margin:auto}section{padding:32px 36px 24px;background:#202126;border-bottom:1px solid #383a43}
+.kicker{color:#adb6ff;font:bold 12px Arial;letter-spacing:1.6px}h2{margin:9px 0 4px;font-size:27px;letter-spacing:-.9px}
+p{margin:0 0 23px;color:#b7bbc6;font-size:14px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+article{background:#303136;border:1px solid #41424a;border-radius:12px;overflow:hidden}
+.tag{display:flex;align-items:center;justify-content:space-between;background:#28292e;border-bottom:1px solid #41424a;padding:13px 18px;font-weight:bold}
+.tag span{color:#b6bcc8;font-size:12px;font-weight:400}.row{display:flex;padding:19px 17px 24px;gap:12px}
+.avatar{background:#6173ee;border-radius:50%;height:39px;width:39px;flex:none;text-align:center;font:bold 22px/39px Arial;color:white}
+.message{flex:1;min-width:0}.by{font:bold 16px/1.6 Arial;color:#f2f3f5}.by i{font:11px 'Malgun Gothic';background:#5865f2;padding:1px 5px;border-radius:4px}
+small{font:12px 'Malgun Gothic';color:#adafb8;margin-left:5px}.ping{background:#424873;color:#d9dfff;width:fit-content;border-radius:4px;padding:0 4px;margin-top:3px}
+.embed{border:1px solid #404149;border-left:4px solid var(--stripe);margin-top:6px;border-radius:5px;background:#26272c;padding:15px 17px}
+h3{font-size:16px;margin:0 0 13px;color:#75bcff;line-height:1.5}.fields{display:grid;grid-template-columns:1fr 1.45fr 1fr;gap:13px 10px;font-size:14px}
+.cell,.wide{min-width:0;white-space:pre-wrap}.wide{grid-column:1/-1}b{display:block;color:#fafafa;margin-bottom:2px;font-size:13px}.jump{color:#67b9fc}
+footer{margin-top:15px;font:12px Arial;color:#c0c2ca}.note{margin-top:19px;color:#a5a8b4;font-size:12px}
+#long .grid{grid-template-columns:minmax(0,760px)}
+@media(max-width:1090px){.grid{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:620px){section{padding:19px 12px}.fields{grid-template-columns:1fr;gap:10px}.avatar{width:29px;height:29px;font-size:17px;line-height:29px}.row{padding:14px 10px;gap:8px}.tag{padding:10px 12px}.embed{padding:12px}h2{font-size:23px}.by{font-size:14px}p{margin-bottom:16px}small{font-size:11px}.note{font-size:11px}}</style><main>
+<section id="compare"><div class="kicker">TEAM1 &nbsp; / &nbsp; PLANE MANAGER &nbsp; 01 — 06</div><h2>현재와 변경 후보</h2><p>동일한 최소 공개 범위에서 제목과 발신자만으로 알림을 구분합니다.</p><div class="grid"><article><div class="tag">현재 설치본<span>공용 · 최소</span></div>
+<div class="row"><div class="avatar">P</div>
+<div class="message">
+<div class="by">Plane Notification <i>앱</i> <small>오전 10:59</small></div>
+<div class="embed" style="--stripe:#3498db"><h3>DEMO-206</h3>
+<div class="fields"><div class="cell"><b>이벤트</b><div>신규 댓글</div></div>
+<div class="cell"><b>발생 일시</b><div>2026-12-28 10:59:26 KST</div></div>
+<div class="wide"><b>원문</b><div><span class="jump">Plane에서 댓글 확인 ↗</span></div></div></div><footer>업무톡 | Plane Notifications</footer></div></div></div></article><article><div class="tag">변경 후보<span>공용 · 최소</span></div>
+<div class="row"><div class="avatar">P</div>
+<div class="message">
+<div class="by">Plane Manager <i>앱</i> <small>오전 10:59</small></div>
+<div class="embed" style="--stripe:#3498db"><h3>DEMO-206 | 신규 댓글</h3>
+<div class="fields"><div class="cell"><b>이벤트</b><div>신규 댓글</div></div>
+<div class="cell"><b>발생 일시</b><div>2026-12-28 10:59:26 KST</div></div>
+<div class="wide"><b>원문</b><div><span class="jump">Plane에서 댓글 확인 ↗</span></div></div></div><footer>TEAM1 Plane Notifications</footer></div></div></div></article></div>
+<div class="note">합성 업무 · P는 예시 아이콘입니다. 실제 Discord 화면에서는 열 배치와 줄바꿈이 달라질 수 있습니다.</div></section>
+<section id="public"><div class="kicker">TEAM1 &nbsp; / &nbsp; PLANE MANAGER &nbsp; 02 — 06</div><h2>공용 상세</h2><p>전체 열람권을 확인하고 상세 표시를 승인한 경우에만 사용합니다.</p><div class="grid"><article><div class="tag">신규 업무<span>공용 · 조건부</span></div>
+<div class="row"><div class="avatar">P</div>
+<div class="message">
+<div class="by">Plane Manager <i>앱</i> <small>오전 10:59</small></div>
+<div class="embed" style="--stripe:#2ecc71"><h3>DEMO-206 | 모바일 로그인 화면 검토</h3>
+<div class="fields"><div class="cell"><b>이벤트</b><div>신규 업무</div></div>
+<div class="cell"><b>발생 일시</b><div>2026-12-28 10:59:26 KST</div></div>
+<div class="cell"><b>이벤트 발생자</b><div>윤하늘</div></div>
+<div class="cell"><b>업무 작성자</b><div>서이안</div></div>
+<div class="cell"><b>담당자</b><div>한가람</div></div>
+<div class="cell"><b>프로젝트</b><div>업무톡</div></div>
+<div class="cell"><b>상태</b><div>검토 중</div></div>
+<div class="cell"><b>우선순위</b><div>높음</div></div>
+<div class="cell"><b>마감일</b><div>2026-12-30</div></div>
+<div class="wide"><b>본문</b><div>작은 화면에서 로그인 버튼과 안내 문구가 함께 보이는지 확인해 주세요.</div></div>
+<div class="wide"><b>원문</b><div><span class="jump">Plane에서 티켓 확인 ↗</span></div></div></div><footer>TEAM1 Plane Notifications</footer></div></div></div></article><article><div class="tag">신규 댓글<span>공용 · 조건부</span></div>
+<div class="row"><div class="avatar">P</div>
+<div class="message">
+<div class="by">Plane Manager <i>앱</i> <small>오전 10:59</small></div>
+<div class="embed" style="--stripe:#3498db"><h3>DEMO-206 | 모바일 로그인 화면 검토</h3>
+<div class="fields"><div class="cell"><b>이벤트</b><div>신규 댓글</div></div>
+<div class="cell"><b>발생 일시</b><div>2026-12-28 10:59:26 KST</div></div>
+<div class="cell"><b>이벤트 발생자</b><div>윤하늘</div></div>
+<div class="cell"><b>업무 작성자</b><div>서이안</div></div>
+<div class="cell"><b>담당자</b><div>한가람</div></div>
+<div class="cell"><b>프로젝트</b><div>업무톡</div></div>
+<div class="cell"><b>상태</b><div>검토 중</div></div>
+<div class="cell"><b>우선순위</b><div>높음</div></div>
+<div class="cell"><b>마감일</b><div>2026-12-30</div></div>
+<div class="wide"><b>댓글</b><div>모바일 화면을 검토했습니다.
 
-<div class="embed" style="border-color:#3498db">
-<h2>DEMO-204 | 알림 카드의 모바일 표시 점검</h2>
+1. 안내 문구를 두 줄로 줄였습니다.
+2. 버튼 아래 여백을 조정했습니다.
 
-<div class="meta">
-<div><b>이벤트</b><div class="value">신규 댓글</div></div>
-<div><b>발생 일시</b><div class="value">2026-12-23 17:30:14 KST</div></div>
-<div><b>프로젝트</b><div class="value">업무톡 디자인</div></div>
-<div><b>업무 작성자</b><div class="value">윤하늘</div></div>
-<div><b>이벤트 발생자</b><div class="value">서이안</div></div>
-<div><b>담당자</b><div class="value">한가람</div></div>
-<div><b>상태</b><div class="value">진행 중</div></div>
-<div><b>우선순위</b><div class="value">높음</div></div>
-<div class="wide"><b>댓글</b><div class="value">화면 너비에 따른 표시를 확인했습니다. 🌕
-
-1. 업무 번호와 제목이 함께 보입니다.
-2. 작성자와 담당자를 구분했습니다.
-
-• PC에서는 항목을 한 줄에 세 개씩 배치했습니다.
-• 모바일에서는 한 줄에 하나씩 표시합니다.…</div></div>
-<div class="wide"><b>원문</b><div class="value"><span class="link">Plane에서 댓글 전체 확인 ↗</span></div></div>
-</div>
-<footer>업무톡 | Plane Notifications</footer>
-</div></div></div>
-</article>
-<article>
-<header># 개인 채널 <span>개인 상세와 긴 댓글 선택 · 최대 3,200자</span></header>
-<div class="row"><div class="icon">P</div><div><strong>Plane Notification</strong> <i>앱</i>
+• 작은 화면에서도 확인 부탁드립니다.</div></div>
+<div class="wide"><b>원문</b><div><span class="jump">Plane에서 댓글 확인 ↗</span></div></div></div><footer>TEAM1 Plane Notifications</footer></div></div></div></article></div>
+<div class="note">합성 업무 · P는 예시 아이콘입니다. 실제 Discord 화면에서는 열 배치와 줄바꿈이 달라질 수 있습니다.</div></section>
+<section id="personal"><div class="kicker">TEAM1 &nbsp; / &nbsp; PLANE MANAGER &nbsp; 03 — 06</div><h2>개인 알림</h2><p>검증된 수신자 한 명만 호출합니다. 기존 중앙 발송 정책이 멘션을 금지하면 호출하지 않습니다.</p><div class="grid"><article><div class="tag">신규 배정<span>중앙 연동 후보</span></div>
+<div class="row"><div class="avatar">P</div>
+<div class="message">
+<div class="by">Plane Manager <i>앱</i> <small>오전 10:59</small></div>
 <div class="ping">@한가람</div>
-<div class="embed" style="border-color:#3498db">
-<h2>DEMO-204 | 알림 카드의 모바일 표시 점검</h2>
-
-<div class="meta">
-<div><b>이벤트</b><div class="value">신규 댓글</div></div>
-<div><b>발생 일시</b><div class="value">2026-12-23 17:30:14 KST</div></div>
-<div><b>프로젝트</b><div class="value">업무톡 디자인</div></div>
-<div><b>업무 작성자</b><div class="value">윤하늘</div></div>
-<div><b>이벤트 발생자</b><div class="value">서이안</div></div>
-<div><b>담당자</b><div class="value">한가람</div></div>
-<div><b>상태</b><div class="value">진행 중</div></div>
-<div><b>우선순위</b><div class="value">높음</div></div>
-<div class="wide"><b>댓글</b><div class="value">화면 너비에 따른 표시를 확인했습니다. 🌕
-
-1. 업무 번호와 제목이 함께 보입니다.
-2. 작성자와 담당자를 구분했습니다.
-
-• PC에서는 항목을 한 줄에 세 개씩 배치했습니다.
-• 모바일에서는 한 줄에 하나씩 표시합니다.
-
-추가로 확인할 내용입니다. 제목이 두 줄을 넘거나 긴 댓글에 목록과 이모지가 섞일 때도 링크가 본문 바로 아래에 있는지 확인해 주세요. 전체 내용은 원문 댓글에서 확인할 수 있습니다.</div></div>
-<div class="wide"><b>원문</b><div class="value"><span class="link">Plane에서 댓글 확인 ↗</span></div></div>
-</div>
-<footer>업무톡 | Plane Notifications</footer>
-</div></div></div>
-</article>
-</section>
-<section class="safe">
-<article>
-<header># plane-info <span>최소 정보로 대체</span></header>
-<div class="row"><div class="icon">P</div><div><strong>Plane Notification</strong> <i>앱</i>
-
-<div class="embed" style="border-color:#3498db">
-<h2>DEMO-204</h2>
-
-<div class="meta">
-<div><b>이벤트</b><div class="value">신규 댓글</div></div>
-<div><b>발생 일시</b><div class="value">2026-12-23 17:30:14 KST</div></div>
-<div class="wide"><b>원문</b><div class="value"><span class="link">Plane에서 댓글 확인 ↗</span></div></div>
-</div>
-<footer>업무톡 | Plane Notifications</footer>
-</div></div></div>
-</article>
-<div><h2 style="color:#29395c">개인 상세 발송 보류</h2><p>열람 권한을 확인할 수 없어 개인 상세 건은 HELD로 남습니다. Discord에는 보류 안내나 새 멘션도 전송하지 않습니다.</p></div>
-</section>
-<section class="old">
-<article>
-<header># plane-info <span>0532e963 · 공용</span></header>
-<div class="row"><div class="icon">P</div><div><strong>Plane Notification</strong> <i>앱</i>
-
-<div class="embed" style="border-color:#5865f2">
-<h2>DEMO-204  ·  신규 댓글</h2>
-<div class="desc"><span class="link">Plane에서 티켓 확인 ↗</span></div>
-
-<footer>2026-12-23 17:30:14 KST</footer>
-</div></div></div>
-</article>
-<article>
-<header># 개인 채널 <span>0532e963 · 개인 상세</span></header>
-<div class="row"><div class="icon">P</div><div><strong>Plane Notification</strong> <i>앱</i>
+<div class="embed" style="--stripe:#2ecc71"><h3>DEMO-206 | 모바일 로그인 화면 검토</h3>
+<div class="fields"><div class="cell"><b>이벤트</b><div>신규 배정</div></div>
+<div class="cell"><b>발생 일시</b><div>2026-12-28 10:59:26 KST</div></div>
+<div class="cell"><b>이벤트 발생자</b><div>윤하늘</div></div>
+<div class="cell"><b>업무 작성자</b><div>서이안</div></div>
+<div class="cell"><b>담당자</b><div>한가람</div></div>
+<div class="cell"><b>프로젝트</b><div>업무톡</div></div>
+<div class="cell"><b>상태</b><div>검토 중</div></div>
+<div class="cell"><b>우선순위</b><div>높음</div></div>
+<div class="cell"><b>추가</b><div>한가람</div></div>
+<div class="cell"><b>시작일</b><div>2026-12-28</div></div>
+<div class="cell"><b>마감일</b><div>2026-12-30</div></div>
+<div class="wide"><b>본문</b><div>작은 화면에서 로그인 버튼과 안내 문구가 함께 보이는지 확인해 주세요.</div></div>
+<div class="wide"><b>원문</b><div><span class="jump">Plane에서 티켓 확인 ↗</span></div></div></div><footer>TEAM1 Plane Notifications</footer></div></div></div></article><article><div class="tag">댓글 멘션<span>개인 · 조건부</span></div>
+<div class="row"><div class="avatar">P</div>
+<div class="message">
+<div class="by">Plane Manager <i>앱</i> <small>오전 10:59</small></div>
 <div class="ping">@한가람</div>
-<div class="embed" style="border-color:#5865f2">
-<h2>DEMO-204  ·  신규 댓글</h2>
-<div class="desc"><strong>알림 카드의 모바일 표시 점검</strong>
-작성자 · 서이안
+<div class="embed" style="--stripe:#9b59b6"><h3>DEMO-206 | 모바일 로그인 화면 검토</h3>
+<div class="fields"><div class="cell"><b>이벤트</b><div>댓글 멘션</div></div>
+<div class="cell"><b>발생 일시</b><div>2026-12-28 10:59:26 KST</div></div>
+<div class="cell"><b>이벤트 발생자</b><div>윤하늘</div></div>
+<div class="cell"><b>업무 작성자</b><div>서이안</div></div>
+<div class="cell"><b>담당자</b><div>한가람</div></div>
+<div class="cell"><b>프로젝트</b><div>업무톡</div></div>
+<div class="cell"><b>상태</b><div>검토 중</div></div>
+<div class="cell"><b>우선순위</b><div>높음</div></div>
+<div class="cell"><b>마감일</b><div>2026-12-30</div></div>
+<div class="wide"><b>댓글</b><div>모바일 화면을 검토했습니다.
 
-화면 너비에 따른 표시를 확인했습니다. 🌕
+1. 안내 문구를 두 줄로 줄였습니다.
+2. 버튼 아래 여백을 조정했습니다.
 
-1. 업무 번호와 제목이 함께 보입니다.
-2. 작성자와 담당자를 구분했습니다.
+• 작은 화면에서도 확인 부탁드립니다.</div></div>
+<div class="wide"><b>원문</b><div><span class="jump">Plane에서 댓글 확인 ↗</span></div></div></div><footer>TEAM1 Plane Notifications</footer></div></div></div></article></div>
+<div class="note">합성 업무 · P는 예시 아이콘입니다. 실제 Discord 화면에서는 열 배치와 줄바꿈이 달라질 수 있습니다.</div></section>
+<section id="owners"><div class="kicker">TEAM1 &nbsp; / &nbsp; PLANE MANAGER &nbsp; 04 — 06</div><h2>담당자 변경</h2><p>이전 담당자는 상세 범위에서 제외합니다. 열람권 미확인 시 개인 발송을 보류합니다.</p><div class="grid"><article><div class="tag">담당자 변경<span>현재 담당자</span></div>
+<div class="row"><div class="avatar">P</div>
+<div class="message">
+<div class="by">Plane Manager <i>앱</i> <small>오전 10:59</small></div>
+<div class="ping">@한가람</div>
+<div class="embed" style="--stripe:#e67e22"><h3>DEMO-206 | 모바일 로그인 화면 검토</h3>
+<div class="fields"><div class="cell"><b>이벤트</b><div>담당자 변경</div></div>
+<div class="cell"><b>발생 일시</b><div>2026-12-28 10:59:26 KST</div></div>
+<div class="cell"><b>이벤트 발생자</b><div>윤하늘</div></div>
+<div class="cell"><b>업무 작성자</b><div>서이안</div></div>
+<div class="cell"><b>담당자</b><div>한가람</div></div>
+<div class="cell"><b>프로젝트</b><div>업무톡</div></div>
+<div class="cell"><b>상태</b><div>검토 중</div></div>
+<div class="cell"><b>우선순위</b><div>높음</div></div>
+<div class="cell"><b>이전 담당자</b><div>서이안</div></div>
+<div class="cell"><b>추가</b><div>한가람</div></div>
+<div class="cell"><b>해제</b><div>서이안</div></div>
+<div class="cell"><b>시작일</b><div>2026-12-28</div></div>
+<div class="cell"><b>마감일</b><div>2026-12-30</div></div>
+<div class="wide"><b>본문</b><div>작은 화면에서 로그인 버튼과 안내 문구가 함께 보이는지 확인해 주세요.</div></div>
+<div class="wide"><b>원문</b><div><span class="jump">Plane에서 티켓 확인 ↗</span></div></div></div><footer>TEAM1 Plane Notifications</footer></div></div></div></article><article><div class="tag">최소 공개 대체<span>공용 · 권한 미확인</span></div>
+<div class="row"><div class="avatar">P</div>
+<div class="message">
+<div class="by">Plane Manager <i>앱</i> <small>오전 10:59</small></div>
+<div class="embed" style="--stripe:#2ecc71"><h3>DEMO-206 | 신규 업무</h3>
+<div class="fields"><div class="cell"><b>이벤트</b><div>신규 업무</div></div>
+<div class="cell"><b>발생 일시</b><div>2026-12-28 10:59:26 KST</div></div>
+<div class="wide"><b>원문</b><div><span class="jump">Plane에서 티켓 확인 ↗</span></div></div></div><footer>TEAM1 Plane Notifications</footer></div></div></div></article></div>
+<div class="note">합성 업무 · P는 예시 아이콘입니다. 실제 Discord 화면에서는 열 배치와 줄바꿈이 달라질 수 있습니다.</div></section>
+<section id="palette"><div class="kicker">TEAM1 &nbsp; / &nbsp; PLANE MANAGER &nbsp; 05 — 06</div><h2>검토와 완료</h2><p>디자인 예시입니다. 현재 릴레이는 이 이벤트를 구독하거나 발송하지 않습니다.</p><div class="grid"><article><div class="tag">검토 요청<span>디자인 전용</span></div>
+<div class="row"><div class="avatar">P</div>
+<div class="message">
+<div class="by">Plane Manager <i>앱</i> <small>오전 10:59</small></div>
+<div class="embed" style="--stripe:#f1c40f"><h3>DEMO-206 | 검토 요청</h3>
+<div class="fields"><div class="cell"><b>이벤트</b><div>검토 요청</div></div>
+<div class="cell"><b>발생 일시</b><div>2026-12-28 10:59:26 KST</div></div>
+<div class="wide"><b>원문</b><div><span class="jump">Plane에서 티켓 확인 ↗</span></div></div></div><footer>TEAM1 Plane Notifications</footer></div></div></div></article><article><div class="tag">업무 완료<span>디자인 전용</span></div>
+<div class="row"><div class="avatar">P</div>
+<div class="message">
+<div class="by">Plane Manager <i>앱</i> <small>오전 10:59</small></div>
+<div class="embed" style="--stripe:#2ecc71"><h3>DEMO-206 | 업무 완료</h3>
+<div class="fields"><div class="cell"><b>이벤트</b><div>업무 완료</div></div>
+<div class="cell"><b>발생 일시</b><div>2026-12-28 10:59:26 KST</div></div>
+<div class="wide"><b>원문</b><div><span class="jump">Plane에서 티켓 확인 ↗</span></div></div></div><footer>TEAM1 Plane Notifications</footer></div></div></div></article></div>
+<div class="note">합성 업무 · P는 예시 아이콘입니다. 실제 Discord 화면에서는 열 배치와 줄바꿈이 달라질 수 있습니다.</div></section>
+<section id="long"><div class="kicker">TEAM1 &nbsp; / &nbsp; PLANE MANAGER &nbsp; 06 — 06</div><h2>긴 댓글</h2><p>개인 상세와 긴 댓글을 선택한 경우입니다. 실제 생성값을 3,200 UTF-16 단위에서 자르고 전체 댓글 링크를 붙입니다.</p><div class="grid"><article><div class="tag">댓글 멘션<span>개인 · 긴 댓글</span></div>
+<div class="row"><div class="avatar">P</div>
+<div class="message">
+<div class="by">Plane Manager <i>앱</i> <small>오전 10:59</small></div>
+<div class="ping">@한가람</div>
+<div class="embed" style="--stripe:#9b59b6"><h3>DEMO-206 | 모바일 로그인 화면 검토</h3>
+<div class="fields"><div class="cell"><b>이벤트</b><div>댓글 멘션</div></div>
+<div class="cell"><b>발생 일시</b><div>2026-12-28 10:59:26 KST</div></div>
+<div class="cell"><b>이벤트 발생자</b><div>윤하늘</div></div>
+<div class="cell"><b>업무 작성자</b><div>서이안</div></div>
+<div class="cell"><b>담당자</b><div>한가람</div></div>
+<div class="cell"><b>프로젝트</b><div>업무톡</div></div>
+<div class="cell"><b>상태</b><div>검토 중</div></div>
+<div class="cell"><b>우선순위</b><div>높음</div></div>
+<div class="cell"><b>마감일</b><div>2026-12-30</div></div>
+<div class="wide"><b>댓글</b><div>모바일 화면을 검토했습니다.
 
-• PC에서는 항목을 한 줄에 세 개씩 배치했습니다.
-• 모바일에서는 한 줄에 하나씩 표시합니다.
+1. 안내 문구를 두 줄로 줄였습니다.
+2. 버튼 아래 여백을 조정했습니다.
 
-추가로 확인할 내용입니다. 제목이 두 줄을 넘거나 긴 댓글에 목록과 이모지가 섞일 때도 링크가 본문 바로 아래에 있는지 확인해 주세요. 전체 내용은 원문 댓글에서 확인할 수 있습니다.
+• 작은 화면에서도 확인 부탁드립니다.
 
-<span class="link">Plane에서 댓글 확인 ↗</span></div>
+3. 버튼 위치
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
 
-<footer>2026-12-23 17:30:14 KST</footer>
-</div></div></div>
-</article>
-</section>
-<p class="note">가상 업무와 사용자로 생성한 오프라인 미리보기입니다. P는 예시 아이콘이고 원문 링크는 동작하지 않습니다. 실제 클라이언트에서 열 수와 줄바꿈이 달라질 수 있습니다. 개인 상세 미선택 시 등록된 수신자에게 요약만 표시합니다.</p>
-</main>
-</html>
+4. 화면 배율 변경
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+5. 키보드 이동 순서
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+6. 긴 안내 문구
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+7. 버튼 위치
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+8. 화면 배율 변경
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+9. 키보드 이동 순서
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+10. 긴 안내 문구
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+11. 버튼 위치
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+12. 화면 배율 변경
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+13. 키보드 이동 순서
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+14. 긴 안내 문구
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+15. 버튼 위치
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+16. 화면 배율 변경
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+</div></div>
+<div class="wide"><b>댓글 · 2</b><div>17. 키보드 이동 순서
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+18. 긴 안내 문구
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+19. 버튼 위치
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+20. 화면 배율 변경
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+21. 키보드 이동 순서
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+22. 긴 안내 문구
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+23. 버튼 위치
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+24. 화면 배율 변경
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+25. 키보드 이동 순서
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+26. 긴 안내 문구
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+27. 버튼 위치
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+28. 화면 배율 변경
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+29. 키보드 이동 순서
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+30. 긴 안내 문구
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+31. 버튼 위치
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+32. 화면 배율 변경
+</div></div>
+<div class="wide"><b>댓글 · 3</b><div>작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+33. 키보드 이동 순서
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+34. 긴 안내 문구
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+35. 버튼 위치
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+36. 화면 배율 변경
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+37. 키보드 이동 순서
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+38. 긴 안내 문구
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+39. 버튼 위치
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+40. 화면 배율 변경
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+41. 키보드 이동 순서
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+42. 긴 안내 문구
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+43. 버튼 위치
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+44. 화면 배율 변경
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+45. 키보드 이동 순서
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+46. 긴 안내 문구
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+47. 버튼 위치
+</div></div>
+<div class="wide"><b>댓글 · 4</b><div>작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+48. 화면 배율 변경
+작은 화면과 큰 화면에서 동일한 동작을 확인했습니다. 검토 후 변경 사항을 원문에 남겨 주세요.
+
+49. 키보드 이동 순서…</div></div>
+<div class="wide"><b>원문</b><div><span class="jump">Plane에서 댓글 전체 확인 ↗</span></div></div></div><footer>TEAM1 Plane Notifications</footer></div></div></div></article></div>
+<div class="note">합성 업무 · P는 예시 아이콘입니다. 실제 Discord 화면에서는 열 배치와 줄바꿈이 달라질 수 있습니다.</div></section></main></html>

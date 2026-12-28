@@ -75,8 +75,8 @@ class Contracts(unittest.TestCase):
                       "MLO01FINAL-901","13:51:49 KST","시작일","마감일","Check","기획 다","• 목록"):
             self.assertIn(value,body(r))
         self.assertNotIn("MLO01FINAL-902",body(r))
-        self.assertEqual(m["username"],"Plane Notification")
-        self.assertEqual(m["embeds"][0]["color"],0xF1C40F)
+        self.assertEqual(m["username"],"Plane Manager")
+        self.assertEqual(m["embeds"][0]["color"],0xE67E22)
         self.assertNotIn("avatar_url",m)
 
     def test_created_assigned_and_reassigned_are_distinct(self):
@@ -149,7 +149,7 @@ class Contracts(unittest.TestCase):
         self.assertEqual(m["avatar_url"],icon)
         embed=m["embeds"][0]
         self.assertEqual(embed["author"]["icon_url"],icon)
-        self.assertLessEqual(cd.units(embed["fields"][-2]["value"]),200)
+        self.assertLessEqual(cd.units(embed["fields"][-2]["value"]),400)
         self.assertIn("본문 전체 확인",embed["fields"][-1]["value"])
 
     def test_strict_ping(self):

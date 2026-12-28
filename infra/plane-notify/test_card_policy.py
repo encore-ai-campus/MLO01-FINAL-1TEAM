@@ -46,7 +46,7 @@ class CardPolicy(unittest.TestCase):
 
     def read(self, cfg, path):
         if path == "members/":
-            return [{"id": uid} for uid in self.active]
+            return [{"id": uid, "is_active": True} for uid in self.active]
         if path == f"work-items/{ISSUE}/":
             return self.item
         if path == f"work-items/{ISSUE}/comments/{self.data['id']}/":
@@ -94,7 +94,7 @@ class CardPolicy(unittest.TestCase):
         with patch.object(relay, "discord_channel", side_effect=TimeoutError()):
             self.drain()
         self.assertEqual(self.sent, [])
-        self.assertEqual(self.states(), {DESTS[ARCHIVE]: "HELD"})
+        self.assertEqual(self.states(), {DESTS[ARCHIVE]: "RETRY"})
 
     def test_page_checks_channel_on_retry(self):
         self.cfg = replace(self.cfg, page_webhook=True)
@@ -127,13 +127,13 @@ class CardPolicy(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.states(), {DESTS[ARCHIVE]: "SENT", DESTS[PERSONAL]: "HELD"})
 
-    def test_summary_lookup_error_held(self):
+    def test_summary_timeout_deferred(self):
         self.cfg = replace(self.cfg, personal_details=False)
         self.enqueue()
         with patch.object(relay, "mention_directory", side_effect=TimeoutError()):
             self.drain()
         self.assertEqual([h for h, _ in self.sent], [ARCHIVE])
-        self.assertEqual(self.states()[DESTS[PERSONAL]], "HELD")
+        self.assertEqual(self.states()[DESTS[PERSONAL]], "RETRY")
 
     def ticket_without_author(self, creator, include=False):
         self.cfg = replace(self.cfg, include_self=include, personal_details=False, archive_details=False)
@@ -174,8 +174,8 @@ class CardPolicy(unittest.TestCase):
         self.drain()
         card = self.card(ARCHIVE)
         self.assertEqual(card["title"], "TEST-204 | 검토할 업무")
-        self.assertEqual(list(values(card)), ["이벤트", "발생 일시", "프로젝트", "업무 작성자", "이벤트 발생자",
-                                              "담당자", "상태", "우선순위", "본문", "원문"])
+        self.assertEqual(list(values(card)), ["이벤트", "발생 일시", "이벤트 발생자", "업무 작성자", "담당자",
+                                              "프로젝트", "상태", "우선순위", "본문", "원문"])
         self.assertEqual(preview(card), "제안 본문")
         self.assertNotIn("#comment-", card["url"])
         self.assertEqual(card["color"], 0x2ECC71)

@@ -31,7 +31,7 @@ def members(data):
         uid = relay.uuid(user.get("id"))
         name = clean(user.get("last_name")) + clean(user.get("first_name"))
         name = name or clean(user.get("display_name"))
-        if uid and name and "@" not in name and not user.get("is_bot") and row.get("is_active") is not False:
+        if uid and name and "@" not in name and relay.active_member(row, user):
             result[uid] = name
     if not result:
         raise ValueError("No members")

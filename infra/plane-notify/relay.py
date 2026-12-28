@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
@@ -358,7 +358,19 @@ def project_read(config, resource):
     return exchange(config.base_url + path + resource, headers={"X-API-Key": config.api_key})
 
 
-def private_details(config, event):
+class ReadDeferred(Exception):
+    """Only a read failed. The Discord POST has not begun."""
+
+
+def defer_transient(error):
+    if isinstance(error, HTTPError):
+        if error.code == 429 or error.code == 408 or 500 <= error.code < 600:
+            raise ReadDeferred(error.headers.get("Retry-After") if error.headers else None) from None
+    elif isinstance(error, (URLError, TimeoutError, ConnectionError)):
+        raise ReadDeferred(None) from None
+
+
+def private_details(config, event, *, sending=False):
     """Return ephemeral metadata for a comment within this project and ticket."""
     if event["kind"] != "comment" or not config.api_key:
         return {}
@@ -374,8 +386,10 @@ def private_details(config, event):
         return {"comment": comment_text("".join(parser.parts).strip() or data.get("comment_stripped")),
                 "tokens": parser.tokens,
                 "mentions": sorted(parser.mentions), "actor": event_author(data),
-                "edited": bool(data.get("edited_at")), "restricted": restricted(data)}
-    except Exception:
+                "edited": bool(data.get("edited_at")), "restricted": restricted(data, comment=True)}
+    except Exception as error:
+        if sending:
+            defer_transient(error)
         LOG.warning("Comment preview unavailable")
         return {}
 
@@ -397,7 +411,7 @@ def lookup_item(config, event, *, required=False, display=None):
         if not isinstance(owners, list) or any(not uuid(owner) for owner in owners):
             raise ValueError("Incomplete assignee metadata")
         if display is not None:
-            display.update({key: result.get(key) for key in ("name", "state", "priority")})
+            display.update({key: result.get(key) for key in ("name", "state", "priority", "target_date")})
             display["creator"] = uuid(result.get("created_by_id") or result.get("created_by"))
             display["scope_verified"] = (uuid(result.get("workspace_id") or result.get("workspace")) == config.workspace_id
                                          and uuid(result.get("project_id") or result.get("project")) == config.project_id)
@@ -411,9 +425,17 @@ def lookup_item(config, event, *, required=False, display=None):
             event = {**event, "actor": uuid(result.get("created_by_id") or result.get("created_by"))}
         return {**event, "assignees": assignees(result),
                 "sequence": seq if type(seq) is int and seq > 0 else event["sequence"]}
-    except Exception:
+    except Exception as error:
+        if display is not None:
+            defer_transient(error)
         LOG.warning("Work-item metadata lookup failed")
         return None if required else event
+
+
+def active_member(row, user):
+    return (row.get("is_active") is True and user.get("is_active", True) is True
+            and not user.get("is_bot") and not row.get("is_bot")
+            and not row.get("deleted_at") and not user.get("deleted_at"))
 
 
 def mention_directory(config):
@@ -425,7 +447,7 @@ def mention_directory(config):
         data = data.get("results", data.get("data"))
     if not isinstance(data, list):
         raise ValueError("Invalid member response")
-    active, owners = set(), {}
+    active, owners, seen = set(), {}, set()
 
     def index(value, uid):
         label = unicodedata.normalize("NFC", value.strip())
@@ -433,13 +455,15 @@ def mention_directory(config):
             owners.setdefault(label, set()).add(uid)
 
     for row in data:
-        if not isinstance(row, dict) or row.get("is_active") is False:
-            continue
+        if not isinstance(row, dict):
+            raise ValueError("Invalid member")
         user = row["member"] if isinstance(row.get("member"), dict) else row
         uid = uuid(row.get("member") or row.get("id"))
-        if not uid or user.get("is_active") is False:
-            continue
-        if not user.get("is_bot") and not row.get("is_bot"):
+        if not uid or uid in seen:
+            raise ValueError("Ambiguous member")
+        seen.add(uid)
+        # A nested user's account flag alone cannot prove project membership.
+        if active_member(row, user):
             active.add(uid)
         index((user.get("last_name") or "").strip() + (user.get("first_name") or "").strip(), uid)
         index(user.get("display_name") or "", uid)
@@ -554,9 +578,12 @@ def detail_allowed(config, event, channel, recipients, item, details):
     return audience_allowed(config, event, channel, recipients)
 
 
-def restricted(data):
+def restricted(data, *, comment=False):
+    # INTERNAL is a normal 1.4.3 project comment. It never grants audience access.
+    access = data.get("access")
     return (any(data.get(k) not in (None, False) for k in ("is_private", "private", "archived_at"))
-            or data.get("access") not in (None, 0, "public")
+            or isinstance(access, bool)
+            or (access not in (None, 0, "public") and not (comment and access == "INTERNAL"))
             or data.get("visibility") not in (None, "public"))
 
 
@@ -565,7 +592,8 @@ def archive_message(config, event, channel):
     try:
         if discord_channel(config.archive) != channel:
             return None
-    except Exception:
+    except Exception as error:
+        defer_transient(error)
         return None
     summary = embed(config, event)
     if not config.archive_details or not config.api_key or event["kind"] == "page":
@@ -574,7 +602,7 @@ def archive_message(config, event, channel):
     current = lookup_item(config, event, required=True, display=display)
     if current is None:
         return summary
-    details = private_details(config, current)
+    details = private_details(config, current, sending=True)
     if detail_allowed(config, current, channel, {}, display, details):
         return detail_embed(config, current, (), display, details)
     return summary
@@ -590,11 +618,12 @@ def personal_message(config, event, destinations, hook, channel, users):
     try:
         if discord_channel(hook) != channel:
             return None
-    except Exception:
+    except Exception as error:
+        defer_transient(error)
         return None
     details = {}
     if event["kind"] == "comment" and (config.personal_details or event.get("mentions")):
-        details = private_details(config, event)
+        details = private_details(config, event, sending=True)
         if details.get("actor") and details["actor"] != event["actor"]:
             return None
     display = {}
@@ -604,7 +633,8 @@ def personal_message(config, event, destinations, hook, channel, users):
     # Stale assignee IDs can outlive active membership. Recheck even for summary-only routes.
     try:
         snapshot = mention_directory(config)
-    except Exception:
+    except Exception as error:
+        defer_transient(error)
         return None
     if not set(original).issubset(snapshot[0]):
         return None
@@ -615,13 +645,15 @@ def personal_message(config, event, destinations, hook, channel, users):
     if event["kind"] == "comment":
         # Only still-present mentions count. Never expand a delivery from an edited comment.
         present = set(event.get("mentions", []))
-        if present and set(original).difference(current["assignees"]):
+        if present:
             present.intersection_update(validated_mentions(config, details, directory_snapshot=snapshot))
         else:
             present.clear()
         current["mentions"] = sorted(present)
     if personal_routes(config, current, destinations).get(channel) != original:
         return None
+    if event["kind"] == "comment" and set(original).intersection(current["mentions"]):
+        current["mention_notice"] = True
     if config.personal_details:
         if not detail_allowed(config, current, channel, original, display, details):
             return None
@@ -671,8 +703,8 @@ class Queue:
             """)
 
     @contextmanager
-    def db(self):
-        db = sqlite3.connect(self.path, timeout=10)
+    def db(self, *, fallback=False, timeout=10):
+        db = sqlite3.connect(str(self.path) + (".pending" if fallback else ""), timeout=timeout)
         try:
             with db:
                 yield db
@@ -691,6 +723,32 @@ class Queue:
         return bool(db.execute("INSERT OR IGNORE INTO events(key,payload) VALUES (?,?)",
                                (key, json.dumps(event))).rowcount)
 
+    def accept(self, event):
+        # Commit before acknowledging. Never persist the original request.
+        try:
+            with self.db(timeout=1) as db:
+                self.enqueue(event, db)
+        except sqlite3.Error:
+            LOG.error("Ingress database unavailable; attempting durable fallback")
+            try:
+                with self.db(fallback=True, timeout=1) as db:
+                    db.execute("CREATE TABLE IF NOT EXISTS pending (key TEXT PRIMARY KEY, normalized TEXT NOT NULL)")
+                    db.execute("INSERT OR IGNORE INTO pending VALUES (?,?)",
+                               (event["kind"] + ":" + event["id"], json.dumps(event)))
+            except sqlite3.Error:
+                LOG.critical("Ingress unavailable in both stores; reconcile with Plane")
+                raise
+
+    def recover_one(self):
+        if not Path(str(self.path) + ".pending").is_file():
+            return
+        with self.db(fallback=True, timeout=1) as db:
+            row = db.execute("SELECT key,normalized FROM pending ORDER BY rowid LIMIT 1").fetchone()
+            if row:
+                # A crash after the main commit is safe thanks to the original unique key.
+                self.enqueue(json.loads(row[1]))
+                db.execute("DELETE FROM pending WHERE key=?", (row[0],))
+
     def route_one(self, config, destinations):
         with self.db() as db:
             row = db.execute("SELECT key,payload FROM events WHERE routed=0 ORDER BY rowid LIMIT 1").fetchone()
@@ -700,12 +758,17 @@ class Queue:
         event = json.loads(data)
         groups = {}
         lookup_held = False
+        directory_held = False
         if event["kind"] != "ticket" or config.ticket_mode != "off":
-            needs_owners = event["kind"] == "comment" and bool(config.routes) and not event["assignees"]
+            needs_owners = bool(config.routes) and (event["kind"] == "comment" or
+                                                      (event["kind"] == "ticket" and config.ticket_mode == "full"))
             current = lookup_item(config, event, required=needs_owners)
             lookup_held = current is None
             if current is not None:
                 event = current
+            if (event["kind"] == "ticket" and needs_owners and not config.include_self
+                    and not event["actor"] and not event["assignees"]):
+                lookup_held = True
             if event["kind"] == "comment" and config.routes and not lookup_held:
                 # Even a valid mention node can be only a subset of the original comment.
                 # Do not add recipients from an edit, another author, or a failed lookup.
@@ -715,9 +778,16 @@ class Queue:
                 if actor and actor == event["actor"] and not details.get("edited"):
                     targets = set(event.get("mentions", [])) | set(details["mentions"])
                     if details["tokens"]:
-                        targets.update(validated_mentions(config, details))
+                        try:
+                            snapshot = mention_directory(config)
+                            targets.update(validated_mentions(config, details, directory_snapshot=snapshot))
+                            # A missing active proof must not erase a typed-only route silently.
+                            directory_held = any(t not in snapshot[1] for t in details["tokens"])
+                        except Exception:
+                            lookup_held = True
                     event["mentions"] = sorted(targets)
-                elif not details and config.api_key:
+                elif not actor or actor != event["actor"]:
+                    lookup_held = True
                     LOG.warning("Could not verify comment mentions at routing time")
             groups[destinations[config.archive]] = set()
             event["recipients"] = {} if lookup_held else personal_routes(config, event, destinations)
@@ -727,7 +797,7 @@ class Queue:
             for channel, users in groups.items():
                 db.execute("INSERT OR IGNORE INTO deliveries(event,channel,users) VALUES (?,?,?)",
                            (key, channel, json.dumps(sorted(users))))
-            if lookup_held:
+            if lookup_held or directory_held:
                 # Reserved non-snowflake audit entry. Never address or retry an unknown recipient.
                 db.execute("""INSERT OR IGNORE INTO deliveries(event,channel,users,state)
                               VALUES (?, 'assignee-lookup', '[]', 'HELD')""", (key,))
@@ -761,11 +831,22 @@ class Queue:
                     message = archive_message(config, event, channel)
                 else:
                     message = personal_message(config, event, destinations, hook, channel, users)
+            except ReadDeferred as error:
+                delay = error.args[0]
+                try:
+                    delay = max(1, int(delay))
+                except (ValueError, TypeError, OverflowError):
+                    delay = 5 * (2 ** min(attempts, 4))
+                message = None
+                if delay <= 3600 and attempts < 4:
+                    state, next_try = "RETRY", time.time() + delay
+                else:
+                    state = "HELD"
             except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
                 message = None
-            if message is None:
+            if message is None and state != "RETRY":
                 state = "HELD"
-            else:
+            elif message is not None:
                 state, receipt, next_try = post(hook, message)
         if state == "RETRY" and attempts >= 4:
             state = "FAILED"
@@ -828,6 +909,44 @@ def fetch_pages(config):
             raise ValueError("Incomplete page scan")
 
 
+class Ingress(ThreadingHTTPServer):
+    max_clients = 12
+    deadline = 8
+    daemon_threads = False
+
+    def __init__(self, *args, **kwargs):
+        self.slots = threading.BoundedSemaphore(self.max_clients)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            LOG.warning("Ingress capacity reached")
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        def expire():
+            try:
+                request.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        timer = threading.Timer(self.deadline, expire)
+        try:
+            timer.start()
+            super().process_request_thread(request, client_address)
+        finally:
+            timer.cancel()
+            self.slots.release()
+
+    def handle_error(self, request, client_address):
+        LOG.warning("Ingress request interrupted")
+
+
 def handler(config, queue):
     class Handler(BaseHTTPRequestHandler):
         timeout = 8
@@ -851,11 +970,13 @@ def handler(config, queue):
                 if not 0 < size <= MAX_BODY or self.headers.get("Transfer-Encoding"):
                     return self.reply(413)
                 raw = self.rfile.read(size)
+                if len(raw) != size:
+                    return self.reply(400)
                 if not signed(raw, self.headers.get("X-Plane-Signature"), config.secret):
                     return self.reply(401)
                 event = normalize(json.loads(raw), config)
                 if event:
-                    queue.enqueue(event)
+                    queue.accept(event)
                 return self.reply(202)
             except (ValueError, TypeError, KeyError, AttributeError):
                 return self.reply(400)
@@ -875,6 +996,10 @@ def worker(config, queue, destinations, stop):
                     queue.pages(fetch_pages(config), config, scan_started)
                 except Exception:
                     LOG.warning("Page scan failed; existing checkpoint retained")
+            try:
+                queue.recover_one()
+            except (sqlite3.Error, ValueError, KeyError, TypeError):
+                LOG.error("Pending ingress recovery blocked; inspect both stores")
             queue.route_one(config, destinations)
             if not queue.send_one(config, destinations):
                 stop.wait(1)
@@ -904,7 +1029,7 @@ def main():
     queue = Queue(str(state))
     if config.page_poll:
         queue.start_page_scan(datetime.now(timezone.utc))
-    server = HTTPServer(("127.0.0.1", int(os.environ.get("PLANE_NOTIFY_PORT", "8766"))), handler(config, queue))
+    server = Ingress(("127.0.0.1", int(os.environ.get("PLANE_NOTIFY_PORT", "8766"))), handler(config, queue))
     stop = threading.Event()
     thread = threading.Thread(target=worker, args=(config, queue, destinations, stop), daemon=True)
     thread.start()

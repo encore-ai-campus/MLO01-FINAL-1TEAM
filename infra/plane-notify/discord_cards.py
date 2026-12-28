@@ -7,7 +7,7 @@ from uuid import UUID
 
 KST = timezone(timedelta(hours=9), "KST")
 
-LABELS = {"ticket": "신규 티켓", "comment": "신규 댓글", "page": "신규 페이지"}
+LABELS = {"ticket": "신규 업무", "comment": "신규 댓글", "page": "신규 페이지"}
 COLORS = {"ticket": 0x2ECC71, "comment": 0x3498DB, "page": 0x2ECC71}
 
 def uuid(value):
@@ -43,9 +43,10 @@ def safe_text(value, limit=180):
 
 # Suppress the entire field before clipping, including multiline and split HTML secrets.
 SENSITIVE = re.compile(
-    r"(?i)(?:api[\s_-]*key|(?:access|refresh|auth|bot|session|id)?[\s_-]*token|pass(?:word|wd)|"
-    r"authorization|cookie|secret|private[\s_-]*key|webhook|비밀번호|암호|인증키|토큰|개인키|웹후크|"
-    r"bearer\s+\S|basic\s+[a-z0-9+/=]{8,}|-----BEGIN|(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-)|"
+    r"(?i)(?:api[\s_-]*key|(?:access|refresh|auth|bot|session|id)?[\s_-]*token(?!izer\b)|pass(?:word|wd)|"
+    r"authorization|cookie|secret(?!ary\b)|private[\s_-]*key|webhook|비밀번호|암호(?!화)|인증키|토큰|개인키|웹후크|"
+    r"(?<![a-z])(?:pw|pwd|credentials?|otp)(?![a-z])|"
+    r"bearer\s+\S|basic\s+[a-z0-9+/=]{8,}|-----BEGIN|(?:gh[pousr]_|github_pat_|\bsk-|xox[baprs]-)|"
     r"(?:AKIA|ASIA)[A-Z0-9]{16}|[a-z0-9+.-]{1,21}://[^/\s]*@|discord(?:app)?\.com/api/|"
     r"[\w-]{16,32}\.[\w-]{6,32}\.[\w-]{12,}|\b(?=[a-z0-9+/_=-]{0,64}[0-9])(?=[a-z0-9+/_=-]{0,64}[a-z])[a-z0-9+/_=-]{32,})", re.ASCII)
 
@@ -53,7 +54,7 @@ SENSITIVE = re.compile(
 # Match labels on a comparison-only copy. Preserve the original paragraph layout.
 LOCAL_CREDENTIAL = re.compile(
     r"비밀번호|패스워드|비밀키|인증키|인증헤더|개인키|토큰|웹후크|웹훅|"
-    r"액세스키|접근키|api키|accesskey", re.IGNORECASE)
+    r"비번|시크릿|서비스키|액세스키|접근키|api키|accesskey", re.IGNORECASE)
 
 
 def clean_discord(value):
@@ -125,9 +126,9 @@ def detail_embed(config, event, users, item, details, *, extra=()):
             return "〔민감정보 비공개〕"
         return value
 
-    title = safe_text(protected(item.get("name")), 512)
+    title = safe_text(protected(item.get("name")), 1024)
     if title:
-        heading = f"{card['title']} | {title}"
+        heading = f"{card['title'].split(' | ', 1)[0]} | {title}"
         if units(heading) <= 256:
             card["title"] = heading
         else:
@@ -136,9 +137,9 @@ def detail_embed(config, event, users, item, details, *, extra=()):
     owners = ", ".join(safe_text(protected(names.get(uid)), 60) for uid in event["assignees"] if names.get(uid))
     state = item.get("state")
     state_name = state.get("name") if isinstance(state, dict) else (config.states or {}).get(uuid(state))
-    for label, value in (("프로젝트", config.project_name), ("업무 작성자", names.get(item.get("creator"))),
-                         ("이벤트 발생자", names.get(event["actor"])), ("담당자", owners),
-                         ("상태", state_name), ("우선순위", item.get("priority"))):
+    for label, value in (("이벤트 발생자", names.get(event["actor"])), ("업무 작성자", names.get(item.get("creator"))),
+                         ("담당자", owners), ("프로젝트", config.project_name),
+                         ("상태", state_name), ("우선순위", item.get("priority")), ("마감일", item.get("target_date"))):
         value = safe_text(protected(value), 400 if label == "담당자" else 80)
         if value:
             fields.append({"name": label, "value": value, "inline": True})
@@ -149,7 +150,8 @@ def detail_embed(config, event, users, item, details, *, extra=()):
         if value:
             fields.append({"name": key, "value": value, "inline": True})
     comment = event["kind"] == "comment"
-    limit = (3200 if config.long_comments else 400) if users and comment else 200
+    personal = bool(users) or event.get("verified_personal") is True
+    limit = (3200 if config.long_comments else 400) if personal else 200
     text = details.get("comment") if comment else item.get("body")
     # Leave space for the link, the footer, continuation labels and ellipsis.
     used = units(card["title"] + card.get("description", "") + card["footer"]["text"])
@@ -183,20 +185,21 @@ def embed(config, event, users=()):
     users = sorted(set(users))
     if len(users) > 1 or any(not re.fullmatch(r"[0-9]{17,20}", uid) for uid in users):
         raise ValueError("Single verified recipient required")
-    fields = [{"name": "이벤트", "value": LABELS[kind], "inline": True},
+    label = "댓글 멘션" if kind == "comment" and users and event.get("mention_notice") else LABELS[kind]
+    fields = [{"name": "이벤트", "value": label, "inline": True},
               {"name": caption, "value": when, "inline": True},
               {"name": "원문", "value": f"[Plane에서 {target} 확인]({link})", "inline": False}]
-    return _envelope(heading, link, COLORS[kind], fields, users,
+    return _envelope(f"{heading} | {label}", link, EVENT_COLORS.get(label, COLORS[kind]), fields, users,
                      {"parse": [], "users": users, "roles": []}, config.icon)
 
 
 def _envelope(heading, link, color, fields, users, mentions, icon=""):
-    return {"username": "Plane Notification", **({"avatar_url": icon} if icon else {}),
+    return {"username": "Plane Manager", **({"avatar_url": icon} if icon else {}),
             "content": " ".join(f"<@{uid}>" for uid in users),
             "allowed_mentions": mentions,
             "embeds": [{"title": heading, "url": link, "color": color, "fields": fields,
                         **({"author": {"name": "Plane", "icon_url": icon}} if icon else {}),
-                        "footer": {"text": "업무톡 | Plane Notifications"}}]}
+                        "footer": {"text": "TEAM1 Plane Notifications"}}]}
 
 
 def notice_summary(number, label, at, occurred, link, mentions, pings):
@@ -204,16 +207,17 @@ def notice_summary(number, label, at, occurred, link, mentions, pings):
     fields = [{"name": "이벤트", "value": label, "inline": True},
               {"name": "발생 일시" if occurred else "감지 일시", "value": at, "inline": True},
               {"name": "원문", "value": f"[Plane에서 업무 확인]({link})", "inline": False}]
-    return _envelope(f"MLO01FINAL-{number}",link,EVENT_COLORS[label],fields,pings,mentions)
+    return _envelope(f"MLO01FINAL-{number} | {label}",link,EVENT_COLORS[label],fields,pings,mentions)
 
 
 EVENT_GROUPS = {
-    0x2ECC71: ("신규 업무", "신규·배정", "신규 배정"),
+    0x2ECC71: ("신규 업무", "신규·배정", "신규 배정", "업무 완료", "선행 업무 완료"),
     0x3498DB: ("신규 댓글", "일반 회신"),
-    0xF1C40F: ("담당자 변경", "담당자 해제", "재배정", "검토 요청", "마감 임박"),
-    0xE67E22: ("수정 요청", "상태 변경", "우선순위 변경", "마감일 변경"),
-    0x9B59B6: ("업무 완료", "선행 업무 완료"),
-    0xE74C3C: ("발송 실패", "기한 초과"),
+    0xF1C40F: ("검토 요청", "마감 임박"),
+    0xE67E22: ("담당자 변경", "담당자 해제", "재배정", "상태 변경", "우선순위 변경", "마감일 변경"),
+    0x9B59B6: ("댓글 멘션",),
+    0xE74C3C: ("수정 요청", "기한 초과"),
+    0x992D22: ("발송 실패", "발송 장애"),
     0x95A5A6: ("업무 취소",),
 }
 EVENT_COLORS = {event: color for color, events in EVENT_GROUPS.items() for event in events}
@@ -258,5 +262,7 @@ def assignment_embed(profile, event, users, label, item=None, extra=()):
            detail_embed(profile,event,users,item,{},extra=extra))
     card = msg["embeds"][0]
     card["color"] = EVENT_COLORS[label]
+    if item is None or not item.get("name") or "description" in card:
+        card["title"] = card["title"].split(" | ", 1)[0] + " | " + label
     card["fields"][0]["value"] = label
     return msg

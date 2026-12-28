@@ -69,7 +69,7 @@ def exercise(name, options, html, expected, clipped, rich=False):
         if path == f"work-items/{issue}/comments/{comment}/":
             return dict(id=comment,issue=issue,workspace=ws,project=project,actor=author,comment_html=html)
         if path == "members/":
-            return [{"id":uid, "display_name":c.names[uid]} for uid in users]
+            return [{"id":uid, "is_active":True, "display_name":c.names[uid]} for uid in users]
         raise AssertionError("unexpected resource")
     raw = t.event("issue_comment",id=comment,issue=issue,actor=author,created_by=author,assignees=[],
                   comment_html=t.mention(t.USER) if rich else html)
@@ -95,11 +95,11 @@ def exercise(name, options, html, expected, clipped, rich=False):
         uid = {t.PERSONAL:t.U,t.SECOND:t.SECOND_ID}.get(url)
         assert msg["content"] == (f"<@{uid}>" if uid else "")
         assert msg["allowed_mentions"] == {"parse":[],"users":[uid] if uid else [],"roles":[]}
-        assert msg["username"]=="Plane Notification" and "avatar_url" not in msg
+        assert msg["username"]=="Plane Manager" and "avatar_url" not in msg
         assert len(msg["embeds"]) == 1
         card = msg["embeds"][0]
         assert "KST" in card["fields"][1]["value"]
-        assert card["footer"]["text"]=="업무톡 | Plane Notifications"
+        assert card["footer"]["text"]=="TEAM1 Plane Notifications"
         d=card["fields"][-1]["value"]
         if not uid or not c.personal_details:
             public = json.dumps(msg,ensure_ascii=False)

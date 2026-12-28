@@ -106,15 +106,25 @@ def render(profile, selected, current, authority, readable_ref=None):
                 or type(x.owners) is not tuple or any(not access.valid_uuid(p) for p in x.owners)):
             return HELD
         personal = s.audience=="personal"
+        removal = s.label == "담당자 해제"
         if personal:
             if (x.registration != (s.member,s.discord) or x.recipient_verified is not True
-                    or x.personal_read is not True or s.member not in x.owners):
+                    or x.personal_read is not True):
+                return HELD
+            if removal:
+                if (type(s.previous) is not tuple or s.member not in s.previous or s.member in x.owners
+                        or not all(access.valid_uuid(p) for p in s.previous)):
+                    return HELD
+            elif s.member not in x.owners:
                 return HELD
         elif s.member or s.discord or x.registration != ():
             return HELD
         users = (s.discord,) if personal and profile.mention_recipient is True else ()
         event = dict(kind="ticket",item=s.item,id=s.event,sequence=s.number,time=when,
-                     actor=s.actor,assignees=sorted(set(x.owners)))
+                     actor=s.actor,assignees=sorted(set(x.owners)),verified_personal=personal)
+        # A former assignee can receive the existing minimum only, never new owner details.
+        if personal and removal:
+            return Result("SUMMARY", cards.assignment_embed(profile,event,users,s.label))
         requested = profile.personal_details if personal else profile.archive_details
         if type(requested) is not bool:
             return HELD
@@ -173,6 +183,8 @@ def prepare_notice(row, old_payload, destination, claim_new, *, new_after_cutove
                     delivery.audience, delivery.occurred, delivery.observed)):
             return None
         result = render(profile, selected, current, authority, readable_ref)
+        if result.state == "SUMMARY" and selected.label == "담당자 해제":
+            return minimum
         if result.state != "DETAIL":
             return None
         card = result.payload["embeds"][0]

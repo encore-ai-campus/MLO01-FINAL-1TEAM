@@ -43,7 +43,7 @@ class RecipientTests(unittest.TestCase):
         if path.endswith("/comments/" + COMMENT + "/"):
             return dict(self.comment, actor=WS)
         if path == "members/":
-            return [{"id": USER}, {"id": OTHER}]
+            return [{"id": USER, "is_active": True}, {"id": OTHER, "is_active": True}]
         if path != "work-items/" + ISSUE + "/":
             raise ValueError("path")
         return {"id": ISSUE, "project": PROJECT, "workspace": WS, "assignees": self.owners, "state": WS, "priority": "high",
@@ -82,7 +82,7 @@ class RecipientTests(unittest.TestCase):
             card = message["embeds"][0]
             self.assertEqual(card["title"], "TEST-99 | Project title")
             fields = {f["name"]: f["value"] for f in card["fields"]}
-            self.assertEqual(fields["이벤트"], "신규 티켓")
+            self.assertEqual(fields["이벤트"], "신규 업무")
             self.assertIn("KST", fields["발생 일시"])
             self.assertTrue(all(f["inline"] for f in card["fields"][:-1]))
             self.assertEqual(fields["이벤트 발생자"], "둘")
@@ -105,7 +105,7 @@ class RecipientTests(unittest.TestCase):
             self.assertTrue(card["url"].endswith(f"/issues/{ISSUE}/#comment-{COMMENT}"))
             self.assertIn(card["url"], fields["원문"])
             self.assertEqual(fields["발생 일시"], "2026-01-02 01:00:00 KST")
-            self.assertEqual(card["footer"]["text"], "업무톡 | Plane Notifications")
+            self.assertEqual(card["footer"]["text"], "TEAM1 Plane Notifications")
             self.assertNotIn("@everyone", json.dumps(card))
 
     def check_first_lookup(self, response, held):
@@ -178,7 +178,7 @@ class RecipientTests(unittest.TestCase):
             return {"": {"id": PROJECT, "workspace": WS, "identifier": "TEST"},
                     "issues/?per_page=1&fields=id": {"results": []},
                     "work-items/?per_page=1&fields=id": {"results": []},
-                    "members/": [{"id": USER, "display_name": "O'Neil"}, {"id": OTHER, "display_name": "둘"}],
+                    "members/": [{"id": USER, "is_active": True, "display_name": "O'Neil"}, {"id": OTHER, "is_active": True, "display_name": "둘"}],
                     "states/": {"results": [{"id": WS, "name": "To Do"}]}}[path]
 
         with patch.object(configure, "SETTINGS", Path(self.q.path).parent), \
@@ -243,7 +243,7 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(config.api_key, "current")
             return {"": {"id": PROJECT, "workspace": WS, "identifier": "TEST"},
                     "work-items/?per_page=1&fields=id": [],
-                    "members/": [{"id": member, "display_name": str(n)}
+                    "members/": [{"id": member, "is_active": True, "display_name": str(n)}
                                  for n, member in enumerate((OTHER, ISSUE, USER))],
                     "states/": []}[path]
 
@@ -434,8 +434,8 @@ class MentionTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.q = relay.Queue(str(Path(tmp.name) / "queue"))
         self.owners = [USER]
-        self.members = [{"id": USER, "last_name": "하", "first_name": "나"},
-                        {"id": OTHER, "last_name": "둘", "display_name": "tester42"}]
+        self.members = [{"id": USER, "is_active": True, "last_name": "하", "first_name": "나"},
+                        {"id": OTHER, "is_active": True, "last_name": "둘", "display_name": "tester42"}]
         self.detail = {"id": COMMENT, "workspace": WS, "project": PROJECT, "issue": ISSUE}
         self.outputs = {}
         self.cfg = CFG

@@ -131,8 +131,10 @@ class RelayTests(unittest.TestCase):
         def read(url, **kwargs):
             if url == ARCHIVE:
                 return {"type": 1, "id": "1000", "channel_id": DEST[ARCHIVE]}
+            if "/comments/" in url:
+                return dict(id=COMMENT, issue=ISSUE, project=PROJECT, workspace=WS, actor=OTHER)
             if url.endswith("/members/"):
-                return [{"id": USER}]
+                return [{"id": USER, "is_active": True}]
             if url == PERSONAL:
                 return metadata
             if not current:
@@ -185,7 +187,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(sent, expected)
         with reopened.db() as db:
             self.assertEqual(db.execute("SELECT state FROM deliveries WHERE channel=?", (DEST[PERSONAL],)).fetchone(),
-                             ("SENT" if change == "unchanged" else "HELD",))
+                             ("SENT" if change == "unchanged" else "RETRY" if change == "unavailable" else "HELD",))
 
     def test_comment_429_recheck_without_restart(self):
         cfg = replace(CONFIG, api_key="synthetic", ticket_mode="off")
@@ -198,8 +200,10 @@ class RelayTests(unittest.TestCase):
             if message is None:
                 if url == ARCHIVE:
                     return {"type": 1, "id": "1000", "channel_id": DEST[ARCHIVE]}
+                if "/comments/" in url:
+                    return dict(id=COMMENT, issue=ISSUE, project=PROJECT, workspace=WS, actor=OTHER)
                 if url.endswith("/members/"):
-                    return [{"id": USER}]
+                    return [{"id": USER, "is_active": True}]
                 if url == PERSONAL:
                     return {"type": 1, "id": "2000", "channel_id": DEST[PERSONAL]}
                 return {"id": ISSUE, "project": PROJECT, "assignees": [owner]}
@@ -258,7 +262,8 @@ class RelayTests(unittest.TestCase):
         item = relay.normalize(event(), CONFIG)
         self.assertTrue(self.q.enqueue(item))
         self.assertFalse(self.q.enqueue(item))
-        self.assertTrue(self.q.route_one(CONFIG, DEST))
+        with patch.object(relay, "project_read", return_value=event()["data"]):
+            self.assertTrue(self.q.route_one(replace(CONFIG, api_key="fixture"), DEST))
         self.assertFalse(self.q.route_one(CONFIG, DEST))
         sent = []
         def post(url, payload):
@@ -267,7 +272,7 @@ class RelayTests(unittest.TestCase):
         self.assertTrue(self.q.send_one(CONFIG, DEST, post))
         with patch.object(relay, "exchange", side_effect=[
             {"type": 1, "id": "2000", "channel_id": DEST[PERSONAL]},
-            {"id": ISSUE, "assignees": [USER], "created_by": OTHER}, [{"id": USER}]
+            {"id": ISSUE, "assignees": [USER], "created_by": OTHER}, [{"id": USER, "is_active": True}]
         ]):
             self.assertTrue(self.q.send_one(replace(CONFIG, api_key="synthetic"), DEST, post))
         self.assertFalse(self.q.send_one(CONFIG, DEST, post))
@@ -278,7 +283,8 @@ class RelayTests(unittest.TestCase):
     def test_self_no_ping(self):
         item = relay.normalize(event(created_by=USER), CONFIG)
         self.q.enqueue(item)
-        self.q.route_one(CONFIG, DEST)
+        with patch.object(relay, "project_read", return_value=event(created_by=USER)["data"]):
+            self.q.route_one(replace(CONFIG, api_key="fixture"), DEST)
         with self.q.db() as db:
             self.assertEqual(db.execute("SELECT channel FROM deliveries").fetchall(), [(DEST[ARCHIVE],)])
 
