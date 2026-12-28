@@ -106,9 +106,9 @@ _WON = re.compile(r"\d+[ \t]*원")  # 금액에는 하이픈이 없음
 
 
 def _is_account(m: re.Match, written: Written) -> bool:
-    if not 10 <= len(_digits(m[0])) <= 14 or _is_time(m[0], "%Y%m%d%H%M%S") or written.has_date(m):
+    if not 10 <= len(_digits(m[0])) <= 14:
         return False
-    if any(phone.fullmatch(m[0]) for phone in (_OFFICE_PHONE, _MOBILE)) or _WON.match(m.string, m.start()):
+    if any((_is_time(m[0], "%Y%m%d%H%M%S"), written.has_date(m), _WON.match(m.string, m.start()), _OFFICE_PHONE.fullmatch(m[0]), _MOBILE.fullmatch(m[0]))):
         return False
     return _near_bank(m, written) and not _is_other_number(m, written)
 
