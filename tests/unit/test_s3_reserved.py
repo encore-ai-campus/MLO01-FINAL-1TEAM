@@ -2,6 +2,7 @@
 앞 조건이 거짓이면 본문을 읽지 않는지(단락)와 시간 제한 갈래까지 봄."""
 import hashlib
 import io
+from types import SimpleNamespace
 
 import pytest
 
@@ -121,6 +122,16 @@ def test_an_answer_about_another_version_is_unknown_and_nothing_is_read(method, 
         fake = _Fake([{"Key": KEY, "VersionId": "v1"}], {"v1": _obj("v1", **{method: answer}, body=_Unreadable())})
         with pytest.raises(StorageTransientError):
             ask(OriginalStore(S3Storage(fake, "raw")))
+
+
+@pytest.mark.parametrize("version", [None, "null", "v9"], ids=["missing", "null", "other"])
+def test_remove_deletes_nothing_when_the_version_is_not_confirmed(version):
+    """지우는 것은 물은 판뿐. 저장소가 다른 번호를 답하면 그 번호를 지우지 않음."""
+    deleted = []
+    store = OriginalStore(S3Storage(_Fake([], {"v1": _obj("v1", head={"VersionId": version})}), "raw"))
+    with pytest.raises(StorageTransientError):
+        store.remove("doc", "v1", SimpleNamespace(delete=deleted.extend))
+    assert deleted == []
 
 
 @pytest.mark.parametrize("listing", [[], [{"Key": KEY + ".bak", "VersionId": "x"}]], ids=["after-page", "per-item"])
