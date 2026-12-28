@@ -18,6 +18,7 @@ import asyncpg
 import httpx
 import openapi_check
 import pytest
+import shared_db
 from fakes import FakeLLM, tiny_tokenizer_path, tiny_tokenizer_sha256
 from integration_accounts import ACCOUNTS
 from integration_common import CONCEPTS, DOCS, LAWS, FakeEmbedder, apply_increment, chunk_embed_text, fake_vec
@@ -79,7 +80,7 @@ async def _load_laws(conn) -> None:
 
 
 @pytest.fixture(scope="session")
-def test_dsn():
+def shared_dsn():
     url, init_sql = os.environ.get("RAG_TEST_DATABASE_URL"), os.environ.get("RAG_INIT_SQL")
     if not url or not init_sql:
         pytest.skip("RAG_TEST_DATABASE_URL·RAG_INIT_SQL 이 없음")
@@ -139,6 +140,24 @@ def test_dsn():
     asyncio.run(setup())
     yield dsn
     asyncio.run(teardown())
+
+
+@pytest.fixture(scope="session")
+def test_dsn(shared_dsn):
+    return shared_dsn
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _shared_db_as_found(request):
+    """함께 쓰는 DB 의 권한과 설정은 시험이 실패해도 파일마다 처음대로."""
+    uses = any("test_dsn" in getattr(item, "fixturenames", ()) for item in request.session.items if item.path == request.path)
+    if not uses or not os.environ.get("RAG_TEST_DATABASE_URL") or not os.environ.get("RAG_INIT_SQL"):
+        yield
+        return
+    dsn = request.getfixturevalue("shared_dsn")
+    before = asyncio.run(shared_db.look(dsn))
+    yield
+    asyncio.run(shared_db.put_back(dsn, before))
 
 
 @pytest.fixture
