@@ -265,7 +265,7 @@ def test_a_failed_link_to_a_recorded_answer_is_not_reported_as_a_lost_audit(app_
 
 def test_reports_are_taken_by_a_database_without_the_increment(app_account, caplog):
     """8.1 을 계획의 순서로 넣을 때(APP 이 먼저, 설정 off)와 뺀 뒤: 신고 접수와 상세가 됨."""
-    rollback = (MIGRATIONS.parents[1] / "proposals/v2.4/answer-record.rollback.sql").read_text(encoding="utf-8")
+    rollback = "".join((MIGRATIONS.parents[1] / f"proposals/v2.4/{name}.rollback.sql").read_text(encoding="utf-8") for name in ("answer-llm-version", "answer-record"))
     forward = (MIGRATIONS / "20261226_04_answer_record.sql").read_text(encoding="utf-8")
 
     async def run(client, conn):

@@ -4,6 +4,7 @@ container=$1 database=$2
 psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 -d "$database" "$@"; }
 mig_file="infra/database/migrations/v2.1/20261231_07_answer_llm_version.sql"
 undo_file="infra/database/proposals/v2.4/answer-llm-version.rollback.sql"
+first_undo="infra/database/proposals/v2.4/answer-record.rollback.sql"
 as_migrator() {
     printf 'SET LOCAL ROLE rag_db_migrator;\nSET LOCAL search_path = pg_catalog, pg_temp;\n'
     cat "$1"
@@ -96,7 +97,15 @@ test "$after" = "$old_digest
 4:-:c 5:-:c 6:-:c 7:-:c
 $before"
 
-# 5. Migration history: every versioned file up to this one, read from the folder.
+# 5. The undo of 20261226_04 is refused while this increment is in place, and runs after the undo of this one.
+if output=$({ printf 'BEGIN;\n'; as_migrator "$first_undo"; printf 'ROLLBACK;\n'; } | psql_fixture 2>&1); then
+    echo 'contract 20261231_07: the undo of 20261226_04 ran over this increment'
+    exit 1
+fi
+grep -F 'Undo 20261231_07 first (answer-llm-version.rollback.sql)' <<<"$output"
+{ printf 'BEGIN;\n'; as_migrator "$undo_file"; as_migrator "$first_undo"; printf 'ROLLBACK;\n'; } | psql_fixture
+
+# 6. Migration history: every versioned file up to this one, read from the folder.
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261231_07 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
