@@ -9,7 +9,7 @@
 하나라도 아니면 끈 채로 둡니다.
 
 1. **APP 의 모든 프로세스와 PIPE 에 같은 열쇠 `RAG_RATE_LIMIT_KEY` 가 있고 다시 띄웠습니다.** `openssl rand -hex 32` 로 만들고 비밀 저장소에 둡니다. 열쇠 없이 돌던 앱은 켜지는 순간부터 한도를 세는 요청이 모두 `503` 입니다.
-2. **로그인하지 않은 사람의 주소가 사람마다 다르게 보입니다.** 웹 서버를 거친 요청이 모두 웹 서버의 주소로 보이면 로그인 전의 전 직원이 검색 분당 60번 · 하루 300번을 나눠 씁니다. PC 두 대에서 로그인하지 않고 검색한 뒤 줄이 둘 생기는지 봅니다: `SELECT count(*) FROM api_rate.counter`.
+2. **로그인하지 않은 사람의 주소가 사람마다 다르게 보입니다.** 웹 서버를 거친 요청이 모두 웹 서버의 주소로 보이면 로그인 전의 전 직원이 검색 분당 60번 · 하루 300번을 나눠 씁니다. PC 두 대에서 로그인하지 않고 전체 공개 문서의 원문을 하나씩 연 뒤, 감사 두 줄의 `ip_address` 가 각 PC 의 주소로 서로 다른지 봅니다: `SELECT ip_address, created_at FROM auth_audit_log WHERE action = 'doc_view' AND actor_user_id IS NULL ORDER BY created_at DESC LIMIT 2`. 두 줄이 같은 주소면 앱의 `FORWARDED_ALLOW_IPS` 에 앞의 웹 서버가 빠진 것입니다.
 3. **점검 · 배치 · 자동 채점용 전용 계정을 `exemptions` 에 적었습니다.** 개인 계정은 적지 않습니다.
 
 DB 에 이미 게시된 판도 봅니다: `SELECT version, settings::json ->> 'enabled', key_fingerprint IS NOT NULL FROM api_rate.policy`. 파일의 `version` 이 이보다 높아야 켜집니다.
