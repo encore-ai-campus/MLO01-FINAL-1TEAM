@@ -171,9 +171,33 @@ output=$({
 undone='{"review": ["pdf", "docx"], "allowed": ["md", "pdf", "docx"], "max_pages": 7, "timeout_seconds": 60}'
 test "$output" = "$(psql_fixture -c "SELECT '$review_row'::jsonb::text")"$'\n'"$undone"$'\n'"$undone"
 test "$(state)" = "$before"
+#    A ban the older release cannot read stops the undo, which names the setting and changes no row. An ordinary ban does not stop it.
+both="SELECT string_agg(setting_key || ' ' || version || ' ' || setting_value, E'\n' ORDER BY setting_key) FROM public.system_setting WHERE setting_key IN ('upload_formats', 'upload_review_permissions');"
+undo_with() {  # the bans of the stored rules; prints both rows before and after the undo
+    {
+        printf 'BEGIN;\nSET LOCAL ROLE rag_db_migrator;\n'
+        printf "DELETE FROM public.system_setting WHERE setting_key IN ('upload_formats', 'upload_review_permissions');\n"
+        printf "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('upload_formats', '%s'::jsonb - 'review'), ('upload_review_permissions', '{\"rules\": [], \"block_overwrite_pending_review\": true, \"deny\": [%s]}');\n" "$review_row" "$1"
+        printf '%s\nSAVEPOINT undo;\n\\set ON_ERROR_STOP off\n' "$both"
+        undo
+        printf '\n\\if :ERROR\nROLLBACK TO undo;\n\\endif\n%s\nROLLBACK;\n' "$both"
+    } | psql_fixture 2>&1
+}
+ban() { printf '{"who": {"roles": ["%s"]}, "actions": ["%s"], "when": "uploaded_by_me"}' "$1" "$2"; }
+for bans in "$(ban COMPANY_ADMIN approve)" "$(ban ADMIN publish_new)" "$(ban EMPLOYEE approve), $(ban DEPT_MANAGER publish_version)"; do
+    output=$(undo_with "$bans")
+    grep -F 'The stored upload_review_permissions has a ban that names COMPANY_ADMIN, publish_new or publish_version' <<<"$output"
+    rows=$(grep -E '^upload_(formats|review_permissions) ' <<<"$output")
+    test "$(wc -l <<<"$rows" | tr -d ' ')" = 4
+    test "$(head -2 <<<"$rows")" = "$(tail -2 <<<"$rows")"
+done
+output=$(undo_with "$(ban ADMIN approve)")
+if grep -F ERROR <<<"$output"; then echo 'contract 20261227_06: an ordinary ban stopped the undo'; exit 1; fi
+grep -F 'upload_formats 2 {"review": ["pdf", "docx"]' <<<"$output"
+test "$(state)" = "$before"
 
 # 8. Migration history: every versioned file up to this one, read from the folder.
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261227_06 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261227_06 review cycle types and packs, audit guard, term update revoked, existing rows kept, names, open tasks and flags by the separate file, upload_formats without review, a stored review list stops it, undo, bans that turn the review on and name the company administrator, owner gate, idempotent\n'
+printf 'PASS: 20261227_06 review cycle types and packs, audit guard, term update revoked, existing rows kept, names, open tasks and flags by the separate file, upload_formats without review, a stored review list stops it, undo, a ban the older release cannot read stops the undo, bans that turn the review on and name the company administrator, owner gate, idempotent\n'
