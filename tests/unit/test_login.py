@@ -232,20 +232,40 @@ def test_auth_timing_env_constants_and_validation(app, monkeypatch):
     assert (default_svc.lock_window, default_svc.lock_max_failures, default_svc.session_idle,
             default_svc.ip_window, default_svc.ip_limit) == (WINDOW, LOCK_MAX_FAILURES, IDLE, IP_WINDOW, IP_LIMIT)
 
+    with monkeypatch.context() as env:
+        env.delenv("AUTH_LOCK_MAX_FAILURES", raising=False)
+        env.delenv("AUTH_LOCK_WINDOW_S", raising=False)
+        defaults = create_app().state
+        assert (defaults.login_lock_max_failures, defaults.login_lock_window) == (5, timedelta(seconds=900))
+
+    for attempts, seconds in ((1, 1), (5, 900)):
+        with monkeypatch.context() as env:
+            env.setenv("AUTH_LOCK_MAX_FAILURES", str(attempts))
+            env.setenv("AUTH_LOCK_WINDOW_S", str(seconds))
+            state = create_app().state
+            assert (state.login_lock_max_failures, state.login_lock_window) == (attempts, timedelta(seconds=seconds))
+
     monkeypatch.setenv("AUTH_LOCK_WINDOW_S", "300")
-    monkeypatch.setenv("AUTH_LOCK_MAX_FAILURES", "7")
+    monkeypatch.setenv("AUTH_LOCK_MAX_FAILURES", "3")
     monkeypatch.setenv("AUTH_SESSION_IDLE_S", "1800")
     monkeypatch.setenv("AUTH_IP_WINDOW_S", "30")
     monkeypatch.setenv("AUTH_IP_LIMIT", "25")
     configured = create_app()
     assert configured.state.login_lock_window == timedelta(seconds=300)
-    assert configured.state.login_lock_max_failures == 7
+    assert configured.state.login_lock_max_failures == 3
     assert configured.state.login_session_idle == timedelta(seconds=1800)
     assert configured.state.login_ip_window == timedelta(seconds=30)
     assert configured.state.login_ip_limit == 25
 
-    for env_name in ("AUTH_LOCK_WINDOW_S", "AUTH_LOCK_MAX_FAILURES", "AUTH_SESSION_IDLE_S", "AUTH_IP_WINDOW_S", "AUTH_IP_LIMIT"):
-        monkeypatch.setenv(env_name, "0")
-        with pytest.raises(RuntimeError, match=env_name):
-            create_app()
-        monkeypatch.setenv(env_name, "60")
+    for env_name, invalid in (
+        ("AUTH_LOCK_MAX_FAILURES", (0, 6)),
+        ("AUTH_LOCK_WINDOW_S", (0, 901, 10**19)),
+        ("AUTH_SESSION_IDLE_S", (0,)),
+        ("AUTH_IP_WINDOW_S", (0,)),
+        ("AUTH_IP_LIMIT", (0,)),
+    ):
+        for value in invalid:
+            with monkeypatch.context() as env:
+                env.setenv(env_name, str(value))
+                with pytest.raises(RuntimeError, match=env_name):
+                    create_app()

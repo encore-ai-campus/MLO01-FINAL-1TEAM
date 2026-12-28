@@ -107,3 +107,12 @@ SQL
 2. 서비스 교체 전에 후보 이미지의 커밋·digest·attestation을 검증한다. 격리하거나 게시 포트가 없는 일회용 컨테이너에서 `RAG_DB_CONTRACT=v2.1`, `RAG_DB_NAME=rag_v21_<식별자>`, 후보 DB의 `DATABASE_URL`을 사용해 `infra/app/verify_database.py`를 실행한다. 후보 이미지·연결 설정은 기존 운영값과 분리한다. 실제 `rag_app`·`rag_pipeline` 인증 및 DB 유효 권한, 검색, 적재·감사, Exporter 연결을 확인한 뒤 전환한다.
 3. 기존 APP01의 롤백은 이미지만 복구한다. DB 주소를 바꾸는 전환에 실패하면 작업 입력을 계속 막고, 기존 `.env`와 이미지 승인 파일을 먼저 복원한 다음 [APP01 롤백](../app/README.md#rollback-and-history)으로 이전 이미지를 복구한다. PIPE01과 Exporter의 DB 대상도 승인 전 기록으로 되돌린 다음 각각 확인한다.
 4. 새 DB에서 이미 쓰기가 발생했다면 재개 전에 해당 변경분을 별도로 보존하고 재처리 또는 역이관 범위를 승인받는다. 커밋 결과가 불명확하면 쓰기를 멈춘 채 DB 상태를 읽기 전용으로 확인하고 백업과 단계별 로그를 보존한다.
+
+### DB01 LOCAL — rag-v2.4.5
+
+A `rag-v2.4.3` 12건 이후 호환 서비스 전환을 확인하고 B `rag-v2.4.4` 16건까지 적용한다.
+LOCAL 발행의 직접 선행 조건은 B의 서명된 DEPLOYED 영수증과 일치하는 이력이다.
+`20261223_03`은 비워 둔다. `rag-v2.4.5.json`에는 `20261223_04_local_auth.sql` 한 건만 포함한다.
+`rag-v2.4.5.prepare.sql`은 정식 실행기의 검토된 트랜잭션 안에서만 사용한다.
+격리 시험은 `tests/rehearse-versioned.sh`에서 B 이후 백업을 복원해 LOCAL 적용과
+감사 권한, 세션 회수, 이력 17건을 확인한다. 실제 계정 공급과 인증 활성화는 별도 승인 대상이다.
