@@ -24,6 +24,56 @@
 .account-popover { max-height: 65dvh; overflow-y: auto; }
 #profile-modal .modal-foot { flex-wrap: wrap; gap: 12px; }
 #profile-modal .small { flex: 1 1 180px; word-break: keep-all; }
+#profile-modal .kv-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+}
+#profile-modal .kv-row > :last-child {
+  justify-self: end;
+  min-width: 0;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+/* The thread title and department can both span several lines. Reserve
+   the header's actual height before assigning the rest to the chat. */
+#live-shell.app-shell .topbar {
+  height: auto;
+  min-height: var(--topbar-height);
+  flex: none;
+  flex-wrap: wrap;
+  row-gap: 8px;
+  padding-block: 10px;
+}
+#live-shell.app-shell .topbar :is(.breadcrumbs,.topbar-right) {
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+#live-shell.app-shell .topbar-right > .tag-pill {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+#live-shell.app-shell .app-main:has(.desk-chat-stage.is-chat-active) { height: 100dvh; }
+#live-shell.app-shell .desk-chat-stage.is-chat-active {
+  flex: 1 1 0;
+  height: auto;
+  max-height: none;
+  min-height: 0;
+}
+@media (max-width: 720px) {
+  /* Keep the first answer visible after a long question. Chrome makes
+     overflowing text regions without interactive children keyboard scrollable. */
+  #desk-chat-scroll #ui-result:has(.result-section) > .gw-msg-user-row .gw-msg-user {
+    max-block-size: min(24dvh, 12rem);
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}
 
 /* Keep the assistant in the navigation rail on edit and review screens.
    The fixed panel stays outside the rail's stacking and scrolling contexts. */
