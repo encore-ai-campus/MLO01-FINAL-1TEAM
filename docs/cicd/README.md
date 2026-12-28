@@ -1,5 +1,7 @@
 # 업무톡 7대 서버 CI/CD 아키텍처
 
+> 이 문서는 12월 8일의 구성 기록입니다. 이후 DB01 v2.3 서명 결과와 현재 서비스별 배포 절차는 [12월 12일 팀 배포 가이드](../../doc/README.md)를 참고하세요.
+
 기준일은 2026-12-08 KST다. 개발 통합 기준은 [`dev` `5d48e39`](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/5d48e393ecef08af68c8dbbe2acabe8e47388a04), 안정화 기준은 [`main` `0a5ab26`](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/commit/0a5ab26b4b3efb74409d85de298cf555bb0ac0fd)다. 두 브랜치에 있는 워크플로가 다르다. 아래에서 별도 표기가 없으면 저장소 구현은 `dev` 기준이다.
 
 | 문서 | 운영에서 찾을 내용 |

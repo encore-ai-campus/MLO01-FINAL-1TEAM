@@ -96,14 +96,14 @@ def test_unverified_lookup_only_for_visible_current_docs(with_pool):
     from test_current_version import ends
     from test_retrieve import cfg, user
 
-    from rag_api.knowledge_engine.engine import KnowledgeEngine
+    from rag_api.knowledge_engine.pg_backend import build_pg_search
     hr, today = user("ACTIVE", "HR"), datetime.now(KST).date()
     old = days_ago(214)
     # T-ALL: hr 가 볼 수 있음(양성 대조). T-FIN·T-LGL: 현행이지만 hr 가 못 봄. T-ECO: 다른 팩. T-RETIRED·T-PENDING·T-BADPTR: 현행이 아님
     ids = ["T-ALL", "T-FIN", "T-LGL", "T-ECO", "T-RETIRED", "T-PENDING", "T-BADPTR", "NO-SUCH"]
 
     async def run(pool):
-        e = KnowledgeEngine(pool, FakeEmbedder(), cfg())
+        e = build_pg_search(pool, FakeEmbedder(), cfg()).engine
         lookup = lambda: e.unverified_doc_ids(ids, hr, today=today)  # noqa: E731
         async with pool.acquire() as conn:
             assert await lookup() == set()  # 낡지 않은 상태

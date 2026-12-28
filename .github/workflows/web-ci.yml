@@ -7,6 +7,11 @@ on:
     branches: [dev, main]
   merge_group:
   workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full reviewed commit SHA on protected dev (select dev as the run branch)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -17,6 +22,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       web_ci: ${{ steps.scope.outputs.web_ci }}
+      web_image: ${{ steps.scope.outputs.web_image }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -25,9 +31,17 @@ jobs:
       - name: Classify WEB and HTTP contract changes
         id: scope
         env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          PROTECTED: ${{ github.ref_protected }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$GITHUB_REF" != refs/heads/dev || "$PROTECTED" != true ||
+                  ! "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ || "$EXPECTED_SHA" != "$GITHUB_SHA" ]]; then
+              echo "::error::Select protected dev and its exact reviewed SHA"
+              exit 1
+            fi
+            echo "web_image=true" >> "$GITHUB_OUTPUT"
             echo "web_ci=true" >> "$GITHUB_OUTPUT"
           else
             python3 .github/scripts/classify_changes.py "$BASE" "$GITHUB_SHA"
@@ -54,36 +68,64 @@ jobs:
         run: |
           docker build -f infra/web/Dockerfile -t "$WEB_IMAGE" .
           docker compose -f infra/web/compose.yml config --quiet
-          docker run --rm --network none "$WEB_IMAGE" python -c 'from importlib.util import find_spec; from ui.main import app; assert find_spec("rag_api") is None; assert find_spec("asyncpg") is None; print(app.title)'
+          docker run --rm --network none "$WEB_IMAGE" python -c 'from importlib.util import find_spec; from ui.main import app; assert all(find_spec(mod) is None for mod in ("rag_api", "asyncpg", "rag_pipeline")); print(app.title)'
+
+      - name: Record WEB publication scope
+        if: always()
+        shell: python
+        env:
+          IN_SCOPE: ${{ steps.scope.outputs.web_image }}
+          VALIDATED: ${{ job.status }}
+          PROTECTED: ${{ github.ref_protected }}
+          FORCED: ${{ github.event.forced }}
+          CREATED: ${{ github.event.created }}
+          DELETED: ${{ github.event.deleted }}
+        run: |
+          import os
+
+          env = os.environ
+          event = env["GITHUB_EVENT_NAME"]
+          if env["VALIDATED"] != "success":
+              reason = "validation failed or was cancelled"
+          elif event not in ("push", "workflow_dispatch"):
+              reason = "validation-only event"
+          elif env["GITHUB_REPOSITORY"] != "encore-ai-campus/MLO01-FINAL-1TEAM":
+              reason = "outside the release repository"
+          elif env["GITHUB_REF"] != "refs/heads/dev":
+              reason = "not the dev branch"
+          elif env["PROTECTED"] != "true":
+              reason = "unprotected ref"
+          elif event == "push" and env["FORCED"] == "true":
+              reason = "forced push"
+          elif event == "push" and env["CREATED"] == "true":
+              reason = "branch creation"
+          elif event == "push" and env["DELETED"] == "true":
+              reason = "branch deletion"
+          elif env["IN_SCOPE"] != "true":
+              reason = "no WEB image inputs changed"
+          else:
+              reason = None
+          with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              print(f"WEB publication skipped ({reason})." if reason else
+                    "WEB image eligible. Check the publish job for the signed digest.", file=summary)
 
   publish:
     name: Publish reviewed WEB image
     needs: validate
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    if: >-
+      github.repository == 'encore-ai-campus/MLO01-FINAL-1TEAM' &&
+      (
+        (github.event_name == 'push' && github.ref == 'refs/heads/dev' && github.ref_protected &&
+         needs.validate.outputs.web_image == 'true' &&
+         !github.event.created && !github.event.deleted && !github.event.forced) ||
+        (github.event_name == 'workflow_dispatch' &&
+         github.ref == 'refs/heads/dev' && github.ref_protected && inputs.expected_sha == github.sha)
+      )
+    uses: ./.github/workflows/container-publish.yml
+    with:
+      service: web
     permissions:
       contents: read
       packages: write
-    env:
-      IMAGE: ghcr.io/encore-ai-campus/mlo01-final-1team/upmutok-web
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          persist-credentials: false
-      - name: Publish image and report its digest for pull deployment
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          tag="$IMAGE:sha-$GITHUB_SHA"
-          docker build \
-            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            -f infra/web/Dockerfile -t "$tag" .
-          docker run --rm --network none "$tag" python -c 'from ui.main import app; print(app.title)'
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$tag" | tee "$RUNNER_TEMP/web-push.log"
-          digest=$(sed -nE 's/.*digest: (sha256:[a-f0-9]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/web-push.log")
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          printf 'Commit %s\n\nImage %s@%s\n' "$GITHUB_SHA" "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      attestations: write
+      id-token: write

@@ -3,7 +3,6 @@ import asyncio
 import json
 
 import httpx
-import openai
 import pytest
 from pydantic import BaseModel
 
@@ -30,12 +29,8 @@ def mock_llm(monkeypatch, handler, **cfg) -> tuple[LLMClient, list]:
     async def record(request):
         requests.append(request)
         return await handler(request)
-    real = openai.AsyncOpenAI
-    # openai 3 은 안에서 httpx2 를 쓰지만 httpx 클라이언트도 받아 같은 예외로 바꿈(시험은 requirements 의 httpx 로)
-    monkeypatch.setattr(llm, "AsyncOpenAI", lambda **kw: real(
-        **kw, http_client=httpx.AsyncClient(transport=httpx.MockTransport(record))))  # type: ignore[arg-type]
-    c = Config(database_url="x", llm_base_url="http://unused.invalid/v1", llm_model="m", **cfg)
-    return LLMClient(c), requests
+    c = Config(database_url="x", llm_base_url="http://127.0.0.1:1/v1", llm_model="m", **cfg)
+    return LLMClient(c, transport=httpx.MockTransport(record)), requests
 
 
 @pytest.fixture
@@ -59,7 +54,7 @@ def test_request_body_and_parsed(client):
     assert call(c) == [Out(answerable=True)]
     body = json.loads(requests[0].content)
     assert (body["model"], body["temperature"], body["top_p"], body["max_tokens"], body["reasoning_effort"]) == (
-        "m", 0.0, 0.9, 1024, "none")  # QA 기준서 4절 권장 기본값
+        "m", 0.0, 0.9, 4096, "none")  # 기본 max_tokens=4096
     assert body["response_format"]["type"] == "json_schema"  # 구조화 출력
     c, requests = client(ok, llm_reasoning_effort="")
     call(c)
@@ -123,7 +118,7 @@ async def hang(request):
     (no_choices, "LLM_UNAVAILABLE"), (empty_body, "LLM_UNAVAILABLE"), (not_json, "LLM_UNAVAILABLE"),
     (transport_boom, "LLM_UNAVAILABLE"), (read_timeout, "LLM_TIMEOUT"), (hang, "LLM_TIMEOUT")])
 def test_errors_become_one_code_without_retry(client, handler, code):
-    c, requests = client(handler, llm_timeout_s=0.1)
+    c, requests = client(handler, llm_timeout_s=0.1, qa_rewrite_timeout_s=0.1)
     (e,) = call(c)
     assert isinstance(e, LLMFailed) and e.code == code and not isinstance(e, OSError)  # main 의 503·500 분류에 걸리지 않음
     assert "9876" not in str(e)  # 글에는 원인 예외 이름만(LLM 출력 없음)
@@ -183,3 +178,16 @@ def test_warm_up_asks_the_model_for_one_token(client):
     c, _ = client(down)
     with pytest.raises(Exception):
         asyncio.run(c.warm_up())
+
+
+def test_parse_per_request_max_tokens_disable_thinking_and_timeout(client):
+    c, requests = client(ok, llm_timeout_s=5.0, qa_rewrite_timeout_s=1.0)
+    out = asyncio.run(c.parse([{"role": "user", "content": "q"}], Out, timeout_s=1.0, max_tokens=64, disable_thinking=True))
+    assert out == Out(answerable=True)
+    body = json.loads(requests[0].content)
+    assert body["max_tokens"] == 64 and "reasoning_effort" not in body
+
+    c_slow, _ = client(hang, llm_timeout_s=5.0, qa_rewrite_timeout_s=0.05)
+    with pytest.raises(LLMFailed) as exc:
+        asyncio.run(c_slow.parse([{"role": "user", "content": "q"}], Out, timeout_s=0.05))
+    assert exc.value.code == "LLM_TIMEOUT" and not c_slow._slot.locked()

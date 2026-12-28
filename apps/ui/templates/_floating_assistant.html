@@ -1,0 +1,68 @@
+{% set _is_workspace = (assistant_mode|default('workspace') == 'workspace') %}
+{% set _default_mode = 'ask' if _is_workspace else 'search' %}
+{% set _asst_welcome = assistant_welcome|default('현재 작업 중인 화면을 벗어나지 않고 사내 규정·절차를 바로 AI에게 질문하세요. 근거 원문과 함께 즉시 답변합니다.') %}
+<div class="gw-fab-wrap{{ ' is-workspace' if _is_workspace else '' }}" id="gw-fab-wrap">
+  <span class="gw-tooltip" role="tooltip">업무톡에 규정 물어보기</span>
+  <button type="button" class="gw-fab-btn" id="gw-fab-btn" aria-label="업무톡 규정 위젯 열기">
+    <img src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" alt="">
+  </button>
+</div>
+
+<section class="gw-widget{{ ' is-workspace' if _is_workspace else '' }}" id="gw-widget" data-default-mode="{{ _default_mode }}" aria-label="업무톡 규정 어시스턴트" hidden>
+  <div class="gw-widget-head">
+    <div class="brand-lockup">
+      <span class="brand-logo-box"><img src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" alt=""></span>
+      <span class="brand-text">
+        <span class="row" style="gap:6px"><span class="brand-name" style="font-size:13.5px">업무톡</span><span class="tag-pill" style="padding:1px 6px;font-size:10px">{{ 'AI 어시스턴트' if _is_workspace else '권한 연동' }}</span></span>
+        <span class="brand-role">Tab 전환 · Ctrl/Cmd+. 열기·닫기</span>
+      </span>
+    </div>
+    <div class="row" style="gap:4px">
+      <button type="button" class="btn btn-sm btn-ghost" id="gw-widget-clear" title="대화 초기화">초기화</button>
+      <button type="button" class="modal-close" id="gw-widget-close" aria-label="위젯 닫기">✕</button>
+    </div>
+  </div>
+  <div class="gw-widget-body" id="gw-widget-scroll">
+    <div id="gw-widget-history" class="stack" style="gap:12px"></div>
+    <div id="gw-widget-result" class="stack" style="gap:10px" aria-live="polite">
+      <div class="callout stack" style="gap:8px" data-gw-welcome>
+        <span>{{ _asst_welcome }}</span>
+        {% if _is_workspace %}
+        <div class="row" style="gap:5px">
+          <button type="button" class="rec-chip" data-gw-quick-ask="국내 출장 숙박비 한도는 얼마인가요?">출장 숙박비 한도</button>
+          <button type="button" class="rec-chip" data-gw-quick-ask="법인카드 정산 기한과 필수 증빙 서류는 무엇인가요?">법인카드 정산 기한</button>
+          <button type="button" class="rec-chip" data-gw-quick-ask="연차 휴가는 며칠 전까지 어떻게 신청하나요?">연차 신청 절차</button>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <div class="gw-widget-foot stack" style="gap:8px">
+    <div class="row row-between">
+      <span class="small" id="gw-mode-hint">{{ '기본: AI 근거 답변 (Tab 검색 전환)' if _is_workspace else '기본: 빠른 문서 검색' }}</span>
+      <div class="mode-switch">
+        <button type="button" class="mode-btn{{ ' is-active-search' if not _is_workspace else '' }}" style="height:24px;padding:0 8px;font-size:11px" data-gw-mode="search">검색</button>
+        <button type="button" class="mode-btn{{ ' is-active-ask' if _is_workspace else '' }}" style="height:24px;padding:0 8px;font-size:11px" data-gw-mode="ask">AI 질문</button>
+      </div>
+    </div>
+    <div class="filter-row" id="gw-qa-scope" style="justify-content:flex-start" hidden>
+      <span class="tag-pill is-accent" id="gw-qa-scope-title"></span>
+      <button type="button" class="btn btn-sm" id="gw-qa-scope-clear">해제</button>
+    </div>
+    <form id="gw-search-form" class="row" style="gap:6px;flex-wrap:nowrap" method="post" action="{{ request.url_for('ui-search') }}"
+          hx-post="{{ request.url_for('ui-search') }}" hx-target="#gw-widget-result" hx-sync="#gw-widget-result:drop" hx-disabled-elt="find button[type=submit]"{% if _is_workspace %} hidden{% endif %}>
+      <input class="input" id="gw-search-input" style="height:36px" name="query" placeholder="예: 출장비 정산, 연차 신청..." required>
+      <button type="submit" class="btn btn-primary" style="height:36px;white-space:nowrap" data-idle-label="검색" data-loading-label="검색 중...">검색</button>
+    </form>
+    <form id="gw-ask-form" class="row" style="gap:6px;flex-wrap:nowrap" method="post" action="{{ request.url_for('ui-qa') }}"
+          hx-post="{{ request.url_for('ui-qa') }}" hx-target="#gw-widget-result" hx-sync="#gw-widget-result:drop" hx-disabled-elt="find button[type=submit]"{% if not _is_workspace %} hidden{% endif %}>
+      <input type="hidden" name="doc_ids" id="gw-ask-doc-ids" value="">
+      <input class="input" id="gw-ask-input" style="height:36px" name="question" placeholder="예: 연차 휴가 신청 절차나 법인카드 정산 기한은?" required>
+      <button type="submit" class="btn btn-primary" style="height:36px;white-space:nowrap" data-idle-label="질문" data-loading-label="답변 중...">질문</button>
+    </form>
+    <div class="row row-between">
+      <span class="small" style="font-size:11px">현행 사규 원문과 열람 권한을 근거로 안내합니다</span>
+      <a class="btn btn-sm btn-secondary" id="gw-expand-workspace" style="height:26px;font-size:11.5px;color:var(--accent-text);border-color:var(--accent-border);background:var(--accent-soft)" href="{{ request.url_for('ui-home') }}">워크스페이스 확장 ↗</a>
+    </div>
+  </div>
+</section>

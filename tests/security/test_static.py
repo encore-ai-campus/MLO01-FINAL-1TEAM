@@ -3,6 +3,8 @@ import ast
 import re
 from pathlib import Path
 
+import pytest
+
 APP = Path(__file__).parents[2] / "apps" / "rag_api"
 SHARED = APP.parent / "rag_shared"  # 서버가 쓰는 공용 함수(현행 판 조건 등)도 같은 검사를 받음
 KE = APP / "knowledge_engine"
@@ -30,30 +32,91 @@ EXEMPT = {
     # 원문 보기의 거부 판정: 있는데 볼 수 없는 문서(acl.py 의 denied_predicate)를 `{denied}` 에 넣어 존재 공개 여부·소관 부서만 읽음.
     # 본문·청크는 읽지 않음(감사·403/404 를 가르는 데만, 설계 §2.3)
     "DENIED_SQL": "{denied}",
+    # ADMIN A급 거부 감사 전용 · 응답 비노출, 조건은 ADMIN 열람 조건(acl.py)의 반대. 현행 판 조건 `{current}` 는 씀
+    "ADMIN_DENIED_SQL": "{current}",
+    # 신고 검수: 부서 관리자 목록의 소관 판정(`dept_owner`)과 인용 메타의 조인 조각. 열람 판정은 `CITATIONS_SQL` 의 `{visible}` 열과 `_citation`, 응답에 본문 없음
+    "LINEAGE_SQL": None,
+    # ADMIN 전용 팩 목록: 팩 이름만 읽음
+    "AVAILABLE_PACKS_SQL": None,
 }
+BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL")  # 본문(chunk · raw_markdown)을 읽지 않는 예외
 
 
-def test_sql_reading_chunks_or_documents_has_acl_slot():
-    checked, exempted = 0, set()
-    for name, tree in trees():  # 앱 전체(knowledge_engine 밖에서 문서를 읽는 SQL 도 잡음)
+ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py"})
+
+
+def _scan_sql_acl_slots(entries):
+    checked, admin_checked, lineage, exempted, violations = 0, 0, 0, {}, []  # 위반은 모아서 한 번에 실패(첫 위반에서 멈추면 뒤 위반이 가려짐)
+    for name, tree in entries:  # 앱 전체(knowledge_engine 밖에서 문서를 읽는 SQL 도 잡음)
         assigned = {id(n.value): t.id for n in ast.walk(tree) if isinstance(n, ast.Assign)
                     for t in n.targets if isinstance(t, ast.Name)}
+        fparts = {id(p) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for p in n.values}  # f-string 조각은 f-string 으로 한 번만 셈
         for node in ast.walk(tree):
             if isinstance(node, ast.JoinedStr):  # f-string SQL 은 조각 자리를 감출 수 있어 막음
                 text = "".join(p.value for p in node.values if isinstance(p, ast.Constant) and isinstance(p.value, str))
-                assert not READS_DOCS.search(text), f"{name}:{node.lineno} f-string 으로 chunks·documents 를 읽음"
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and READS_DOCS.search(node.value):
+                if READS_DOCS.search(text):
+                    violations.append(f"{name}:{node.lineno} f-string 으로 chunks·documents 를 읽음")
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in fparts:
+                # 문서 조인이 `{lineage}` 자리로 들어가 READS_DOCS 에 안 잡힘: 그 SQL 의 열람 판정 열 · 현행 판 조건을 여기서 지킴
+                if "{lineage}" in node.value:
+                    lineage += 1
+                    if not ("{visible}" in node.value and "{current}" in node.value):
+                        violations.append(f"{name}:{node.lineno} {{lineage}} 를 쓰는 SQL 에 열람({{visible}}) · 현행 판({{current}}) 자리가 없음")
+                if not READS_DOCS.search(node.value):
+                    continue
+                if name in ADMIN_DOCS_MODULES:
+                    if "{scope}" in node.value:
+                        admin_checked += 1
+                    else:
+                        violations.append(f"{name}:{node.lineno} 관리 소관 조각 자리({{scope}})가 없음")
+                    continue
                 var = assigned.get(id(node))
                 if var in EXEMPT:
-                    assert EXEMPT[var] is None or EXEMPT[var] in node.value, f"{name}:{node.lineno} {var}"
-                    assert var not in ("DISCOVERABLE_SQL", "DENIED_SQL") or not re.search(r"\b(chunk|raw_markdown)\b", node.value), \
-                        "존재 공개·거부 판정은 본문을 읽지 않음(설계 §3 K3)"
-                    exempted.add(var)
+                    if EXEMPT[var] is not None and EXEMPT[var] not in node.value:
+                        violations.append(f"{name}:{node.lineno} {var}")
+                    if var in BODYLESS and re.search(r"\b(chunk|raw_markdown)\b", node.value):
+                        violations.append(f"{name}:{node.lineno} {var} 본문을 읽음 — 본문을 읽지 않는 예외(설계 §3 K3)")
+                    exempted.setdefault(var, []).append(f"{name}:{node.lineno}")
                     continue
-                assert "{where}" in node.value, f"{name}:{node.lineno} 열람 조각 자리({{where}})가 없음"
-                checked += 1
+                if "{where}" in node.value:
+                    checked += 1
+                else:
+                    violations.append(f"{name}:{node.lineno} 열람 조각 자리({{where}})가 없음")
+    return checked, admin_checked, lineage, exempted, violations
+
+
+def test_sql_reading_chunks_or_documents_has_acl_slot():
+    checked, admin_checked, lineage, exempted, violations = _scan_sql_acl_slots(trees())
+    if not lineage:  # 자리 이름이 바뀌면 위 `{lineage}` 검사가 아무것도 보지 않고 통과하므로 적어도 한 곳
+        violations.append("{lineage} 를 쓰는 SQL 이 없음 — LINEAGE_SQL 조각을 쓰는 질의의 열람 · 현행 판 자리를 검사하지 못함")
+    # 예외 이름은 저장소에서 꼭 한 곳: 다른 파일의 같은 이름 SQL 이 함께 빠지지 않게(예외가 적용되는 지점에서 셈)
+    violations += [f"{var} 예외가 {len(at)}곳에 적용됨(한 곳이어야 함): {', '.join(at)}"
+                   for var in EXEMPT if len(at := exempted.get(var, [])) != 1]
+    assert not violations, "\n".join(violations)
     assert checked >= 7  # 키워드·벡터·대표 청크·그래프 출처·그래프 항목·원문 판 목록·원문 본문
-    assert exempted == set(EXEMPT)  # 예외 목록이 실제 SQL 을 가리킴
+    if (DOCUMENTS / "admin" / "common.py").is_file():
+        assert admin_checked >= 1
+    assert set(exempted) == set(EXEMPT)  # 예외 목록이 실제 SQL 을 가리킴
+
+
+def test_admin_sql_scope_rule_is_restricted_to_admin_module():
+    """문서 관리 SQL(`documents/admin/common.py`)은 `{scope}` 자리를 강제하고, 그 밖의 파일은 `{scope}` 로 `{where}` 를 우회하지 못함."""
+    admin_mod = "documents/admin/common.py"
+    _, admin_ok, _, _, v_ok = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
+    assert admin_ok == 1 and v_ok == []
+
+    _, _, _, _, v_missing = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE d.doc_id = $1"'))])
+    assert len(v_missing) == 1 and "{scope}" in v_missing[0]
+
+    _, _, _, _, v_where_in_admin = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {where}"'))])
+    assert len(v_where_in_admin) == 1 and "{scope}" in v_where_in_admin[0]
+
+    _, _, _, _, v_fstring = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = f"SELECT doc_id FROM document d WHERE {scope}"'))])
+    assert len(v_fstring) == 1 and "f-string" in v_fstring[0]
+
+    for other_mod in ("documents/service.py", "documents/admin/queries.py"):
+        _, _, _, _, v_other = _scan_sql_acl_slots([(other_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
+        assert len(v_other) == 1 and "{where}" in v_other[0]
 
 
 def imported(tree) -> list[tuple[int, str]]:
@@ -82,11 +145,36 @@ def test_no_generation_llm_import():
             assert not LLM_MODULES.search(m), f"{name}:{lineno} {m}"
 
 
+def uses_audit_sql(name: str, text: str) -> bool:
+    if not re.search(r"\bauth_audit_log\b", text, re.I):
+        return False
+    # 가드 검증에서 regclass 상수는 트리거 소속 테이블의 OID다.
+    # 이 참조 하나만 제거한 뒤 같은 문장에 남은 감사 테이블 접근도 검사한다.
+    if (name == "rag_shared/db_contract_v24.py"
+            and "JOIN pg_catalog.pg_trigger" in text and "JOIN pg_catalog.pg_proc" in text
+            and not re.search(r"\b(INSERT|UPDATE|DELETE|MERGE|EXECUTE)\b", text, re.I)):
+        text = text.replace("'public.auth_audit_log'::regclass", "", 1)
+    return bool(re.search(r"\bauth_audit_log\b", text, re.I)
+                and re.search(r"\b(SELECT|INSERT|UPDATE|DELETE|MERGE)\b", text, re.I))
+
+
+def test_audit_trigger_oid_does_not_exempt_audit_data_access():
+    guard = "rag_shared/db_contract_v24.py"
+    catalog = ("SELECT 'public.auth_audit_log'::regclass FROM pg_catalog.pg_class c "
+               "JOIN pg_catalog.pg_trigger t ON t.tgrelid=c.oid JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid")
+    assert not uses_audit_sql(guard, catalog)
+    assert uses_audit_sql("rag_shared/other.py", catalog)
+    assert uses_audit_sql(guard, catalog + " JOIN public.auth_audit_log a ON true")
+    for query in ("SELECT * FROM public.auth_audit_log", "INSERT INTO auth_audit_log DEFAULT VALUES",
+                  "UPDATE public.auth_audit_log SET action = 'login'", 'DELETE FROM public."auth_audit_log"'):
+        assert uses_audit_sql(guard, query)
+        assert uses_audit_sql(guard, catalog + "; " + query)
+
+
 def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
     """올라가는 본체에는 `user_account` 를 쓰는 SQL 이 없고(계정은 인증 모듈 몫), 감사 로그 SQL 은 rag_shared/audit.py 에만(인증분리 계획 1.3, 두 앱이 같이 씀).
     문자열 SQL 을 AST 로 훑음."""
     users_write = re.compile(r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+user_account\b", re.I)
-    audit_sql = re.compile(r"\bauth_audit_log\b", re.I)
     hits = {"users": set(), "audit": set()}
     for name, tree in trees():
         for node in ast.walk(tree):
@@ -94,7 +182,7 @@ def test_body_has_no_account_writes_and_audit_sql_lives_in_audit_module():
                     if isinstance(node, ast.JoinedStr) else node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else "")
             if users_write.search(text):
                 hits["users"].add(name)
-            if audit_sql.search(text) and re.search(r"\b(SELECT|INSERT|UPDATE|DELETE)\b", text, re.I):
+            if uses_audit_sql(name, text):
                 hits["audit"].add(name)
     assert hits == {"users": set(), "audit": {"rag_shared/audit.py"}}
 
@@ -113,3 +201,82 @@ def test_tests_do_not_import_conftest():
     found = [f"{f.relative_to(tests)}:{line}" for f in sorted(tests.rglob("*.py"))
              for line, m in imported(ast.parse(f.read_text(encoding="utf-8"))) if m == "conftest" or m.startswith("conftest.")]
     assert found == []
+
+
+# 운영 로그는 기술 진단만 · 사용자 ID 없음(project-facts "로그 원칙", 정책 설정화 계획 1.5). 사람이 한 일은 auth_audit_log 한 줄.
+LOG_LEVELS = {"debug", "info", "warning", "error", "exception", "critical"}
+USER_ID_NAMES = {"user_id", "actor_user_id", "uploaded_by", "decided_by", "resolved_by", "actor", "target_user_id",
+                 "updated_by"}
+USER_ID_TEXT = re.compile(r"(actor|user_id)=")
+# apps/rag_api/auth/ 는 보안 · 인프라 몫의 로컬 임시 인증 코드(git 에 안 올림), apps/ui/ 는 프론트엔드 소관이라 이 검사 밖
+LOG_SKIP = (APP / "auth", APP.parent / "ui")
+
+
+def _str(node) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _names(sub: ast.AST) -> list:
+    """이름 목록과 견줄 글: 변수 · 속성 이름, `row["user_id"]` 의 글 첨자, `extra={"user_id": …}` 의 키 글."""
+    if isinstance(sub, ast.Dict):
+        return [_str(k) for k in sub.keys if k is not None]
+    if isinstance(sub, ast.Subscript):
+        return [_str(sub.slice)]
+    return [getattr(sub, "id", None) if isinstance(sub, ast.Name) else getattr(sub, "attr", None)]
+
+
+def _user_id_in_log_call(node: ast.Call) -> bool:
+    for part in (*node.args, *(k.value for k in node.keywords)):
+        for sub in ast.walk(part):
+            text = _str(sub)
+            if USER_ID_NAMES.intersection(_names(sub)) or (text is not None and USER_ID_TEXT.search(text)):
+                return True
+    return False
+
+
+def _is_log_call(node: ast.AST) -> bool:
+    """`log` · `logger` · `logging` 의 수준 메서드와 `.log(...)`, `getLogger(...).<수준>(...)`."""
+    func = getattr(node, "func", None)
+    if not (isinstance(node, ast.Call) and isinstance(func, ast.Attribute) and func.attr in LOG_LEVELS | {"log"}):
+        return False
+    target = func.value
+    if isinstance(target, ast.Call):
+        return "getLogger" in (getattr(target.func, "id", None), getattr(target.func, "attr", None))
+    return (getattr(target, "id", None) or getattr(target, "attr", None)) in ("log", "logger", "logging")
+
+
+def test_operation_logs_carry_no_user_id():
+    found = []
+    for f in sorted(APP.parent.rglob("*.py")):
+        if any(f.is_relative_to(skip) for skip in LOG_SKIP):
+            continue
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if _is_log_call(node) and _user_id_in_log_call(node):
+                found.append(f"{f.relative_to(APP.parent)}:{node.lineno}")
+    assert not found, found
+
+
+def test_user_id_log_check_catches_names_and_text():
+    calls = ['log.info("x %s", ctx.user_id)', 'logger.warning("x", extra={"who": uploaded_by})',
+             'log.error(f"actor={a}")', 'self.log.debug("user_id=%s", 1)']
+    assert all(_user_id_in_log_call(ast.parse(c).body[0].value) for c in calls)
+    assert not _user_id_in_log_call(ast.parse('log.info("x", extra={"event": "e", "trace_id": t})').body[0].value)
+
+
+def _flagged(src: str) -> bool:
+    call = ast.parse(src).body[0].value
+    return _is_log_call(call) and _user_id_in_log_call(call)
+
+
+@pytest.mark.parametrize("src", [  # 검토(W0 P3-2)가 찾은 빠짐 꼴
+    'log.info("x", extra={"user_id": uid})', 'log.info("x", extra={"user": row["user_id"]})',
+    'log.info("by {}".format(row["uploaded_by"]))', 'log.info("by %s", actor)', 'log.info("x %s", target_user_id)',
+    'log.info("x %s", updated_by)', 'logging.info("x %s", ctx.user_id)',
+    'logging.getLogger(__name__).info("x %s", ctx.user_id)', 'log.log(logging.INFO, "x %s", ctx.user_id)',
+])
+def test_user_id_log_check_catches_the_reviewed_gaps(src):
+    assert _flagged(src)
+
+
+def test_user_id_log_check_leaves_other_calls():
+    assert not _flagged('math.log(user_id)') and not _flagged('log.info("x", extra={"key": key, "version": v})')

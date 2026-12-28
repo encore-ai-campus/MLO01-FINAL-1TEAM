@@ -27,9 +27,11 @@ DB01의 실패 또는 취소를 정리하려면 DB 배치와 체크섬이 일치
 
    승인 실행 SHA가 매니페스트 SHA와 다르면 위 적용 명령에 `--authorization-sha <승인 실행의 전체 40자 SHA>`를 추가한다. 승인 실행 요약의 값을 사용한다. 매니페스트와 승인서의 서명은 각각 해당 커밋을 지정해 검증하고 SQL, 준비 파일, 적용 이력은 항상 매니페스트 SHA를 사용한다.
 
+   설치 전에 기존 실행기 묶음을 백업한다. 매니페스트의 소스 SHA에서 가져온 `infra/database`와 `infra/release`를 별도 경로에 함께 준비한다. `apply-db-release.py`, `migrate_v21.py`, `db_receipt.py`, `register-db-receipt.py`와 두 검증 SQL을 같은 버전으로 교체하고 관찰·등록까지 유지한다. 실행기는 설치된 `migration-verify.sql`과 `v23-cutover-readiness.sql`의 바이트를 해당 SHA와 대조한다. 불일치 시 중단하고 설치본을 다시 확인한다.
+
    실행기는 시작 시점과 백업·격리 복원 후 예약 직전에 변경 범위와 최신 검사 결과를 다시 확인한다. 확인 중 dev가 바뀌거나 필요한 검사가 진행 중·실패·생략 상태이면 보류한다.
 
-5. 위 결과 JSON을 기존 `Sign reviewed DB01 result receipt`에서 독립 검토 및 서명한 뒤, DB01의 `register-db-receipt.py manifest.json <signed-receipt.json>`으로 등록한다. 실제 이력과 서명을 대조한 뒤 저널이 `DEPLOYED`로 종결된다. 커밋 여부가 불분명하거나 복구 표식이 있으면 기존 복구 절차로 증빙부터 대조한다.
+5. 위 결과 JSON을 기존 `Sign reviewed DB01 result receipt`에서 독립 검토 및 서명한 뒤, DB01의 `register-db-receipt.py manifest.json <signed-receipt.json>`으로 등록한다. 실제 이력과 서명을 대조한다. 마지막 증분이 `20261209_02` 이상인 성공 영수증은 등록 직전에도 공통 카탈로그 검사를 실행한다. `rag_app`의 복구 결과 조회 권한이 없거나 쓰기·위임 권한이 있으면 등록을 중단하고 원인을 검토한다. 검증을 통과하면 저널이 `DEPLOYED`로 종결된다. 커밋 여부가 불분명하거나 복구 표식이 있으면 기존 복구 절차로 증빙부터 대조한다.
 
 DB 커밋 뒤 저널이 DEPLOYING에 남으면 적용 명령과 일반 성공 영수증 발행을 보류한다. 복구 표식과 쓰기 제한 상태를 보존하고, 등록 대상의 실제 적용 순서·SQL 체크섬·커밋 SHA를 매니페스트 및 저널과 대조한다. 독립 검토된 RECOVERY_REQUIRED 결과를 기록한 뒤 기존 Journal.reconcile_db에서 서명된 DB 이력과 그 이력 해시에 묶인 독립 복구 승인을 사용한다. 미확인 또는 부분 적용은 복구 상태를 유지한다.
 
@@ -42,3 +44,37 @@ DB 커밋 뒤 저널이 DEPLOYING에 남으면 적용 명령과 일반 성공 �
 - 마지막 DB 입력 변경부터 매니페스트 커밋까지 첫 부모 이력을 시간순으로 살펴보고 최초로 보호 dev에 push된 SHA에서 DB CI와 실제 마이그레이션 리허설 성공을 요구한다. 여러 커밋을 한 번에 push했다면 중간 커밋에는 실행 이력이 없다. DB CI와 CD 조회가 둘 다 완전하고 비어 있을 때만 다음 후보를 확인한다. 실행이 하나라도 확인되면 해당 SHA의 최신 검사를 요구하며, 누락·실패·진행 중·생략을 이후 커밋의 성공으로 대체하지 않는다. 이후의 매니페스트·승인·현재 dev 커밋에서도 해당 SHA의 DB CI 및 CD 변경 분류 성공을 확인한다. Database CD도 같은 첫 부모 이력을 검사한다. 한 번의 push에 허용 범위 밖의 변경이 하나라도 있으면 새 리허설을 실행한다. DB 적용 직전에는 서명 검증에 사용한 승인서 SHA까지 다시 검사하며 검사 실패 또는 진행 중에는 저널을 예약하지 않는다. 기존 v2.2/v2.3 고정 릴리스의 검증 방식은 유지한다.
 - 이 정책 자체는 DB 입력 변경이다. 반영 시 진행 중인 이전 승인서를 그대로 사용하지 않는다. 배포 저널과 실제 적용 상태를 확인하고, 미적용이면 새 dev의 검사 성공 후 매니페스트와 독립 승인을 새로 발행한다. 이전 실행을 재실행하지 않는다. DB01의 설치본도 검토된 버전으로 교체한 후 사용한다.
 - GitHub 검사 조회의 시간 초과만 남은 시간 내 1회 재시도한다. 서명·승인·업로드·DB 실행은 자동 재시도하지 않는다.
+
+## APP·PIPE 이미지의 DB 계약
+
+보호 `dev`의 동일 SHA에서 각 서비스의 소스로 필수 기능을 계산한다. 수동 격리 빌드도 저장소 루트에서 같은 명령을 사용한다.
+
+```bash
+set -euo pipefail
+app=$(python3 -I apps/rag_shared/image_db.py APP)
+pipe=$(python3 -I apps/rag_shared/image_db.py PIPE)
+docker build -f infra/app/Dockerfile --build-arg "DB_FEATURES=$app" -t rag-api:ci .
+docker build -f infra/pipeline/Dockerfile --build-arg "DB_FEATURES=$pipe" -t upmutok-pipe:db-ci .
+APP_REHEARSAL_V24_IMAGE=rag-api:ci PIPE_REHEARSAL_V24_IMAGE=upmutok-pipe:db-ci \
+  bash infra/database/tests/rehearse-versioned.sh --worker upgrade
+```
+
+| 필수 DB 증분 | APP | PIPE |
+| --- | --- | --- |
+| `20261208_00~03` | 기본 v2.4 | 기본 v2.4 |
+| `20261208_04` | — | 거부 감사·접수 복구 코드가 요구하는 `pipe-guards` |
+| `20261209_01` | `review-tasks` | — |
+| `20261209_02` | `restore-results` | — |
+| `20261209_03` | `settings` | `settings` |
+| `20261210_01` | `document-review` | `document-review` |
+| `20261220_01` | — | 접수 열람 범위를 남기는 접수 코드가 요구하는 `ingest_accepted_scope` |
+
+이미지의 `APP_IMAGE_DB_*`와 `PIPE_IMAGE_DB_*`는 배포 환경에서 덮어쓰지 않는다.
+대상은 `RAG_DB_CONTRACT=v2.4`, `RAG_DB_NAME=rag_v21_teamdev`로 설정한다.
+격리 CI는 이미지 메타데이터와 서비스 역할로 조회한 DB 객체·권한을 함께 검사한다.
+PIPE 가드 교체 시 검토한 두 함수 본문과 활성 트리거를 대조한다. 함수가 변경되면 새 본문 검토가 필요하다.
+
+릴리스 시 보호 커밋, 컨테이너 레지스트리 digest, 해당 발행 워크플로의 서명 증명과 실제 이미지의 선언을 대조한다.
+DB 증분마다 서명 성공 영수증을 확인한다. 호출 한도에는 공용 HMAC 키가 필요하다.
+문서 복구 워커와 청크 이관 기능은 이관 dry-run과 실제 이관 결과를 확인한 뒤 Intake·Worker에 같은 PIPE digest로 배포한다.
+롤백도 고정된 이미지 ID와 현재 DB를 같은 기준으로 검사한다. 구형 v2.2 소비자의 v2.3 호환 시험은 유지하되 v2.4 복귀 대상으로 사용하지 않는다.
