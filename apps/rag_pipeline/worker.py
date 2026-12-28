@@ -34,7 +34,7 @@ from rag_pipeline.config import (
     DEFAULT_WORKER_POLL_S,
     DEFAULT_WORKER_RETRY_DELAYS_S,
 )
-from rag_pipeline.convert_step import ConvertTurn, convert_original, with_pii_left
+from rag_pipeline.convert_step import ConvertTurn, convert_original, must_be_read, with_pii_left
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
@@ -376,6 +376,10 @@ class Worker:
                     return "skipped", "SKIP:UNCHANGED", None
             if kind == "retire":
                 return "failed", "OPS:UNSUPPORTED_JOB", None
+            if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
+                return "failed", "DATA:EMPTY_BODY", None
+            job.convert_warnings = with_pii_left(converted, p.body)
+            job.requires_review |= await must_be_read(self, conn, job)
             if kind in ("new_doc", "version_up") and job.requires_review:
                 p = replace(
                     p,
@@ -387,9 +391,6 @@ class Worker:
                     },
                     branch=Branch("stage_pending"),
                 )
-            if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
-                return "failed", "DATA:EMPTY_BODY", None
-            job.convert_warnings = with_pii_left(converted, p.body)
             await self._embed(conn, p.compute, vectors)
             if hook := self.hooks.get("before_publish"):
                 await hook(conn, job, p)
