@@ -22,8 +22,11 @@ import httpx
 from eval_ragas import KST, REFERENCE_NOTE
 from mlflow_rest import Run, Server, connect
 
+from rag_shared.version_name import NAME_MAX
+
 UNKNOWN = "unknown"
-CODE = re.compile(r"[\w.:<>/()+\-=|,]{0,200}", re.ASCII)  # 문항 번호 · 문서 번호 · 해시 · 시각 · 모델 이름. 띄어 쓴 글과 한글은 걸림
+# 문항 번호 · 문서 번호 · 해시 · 시각 · 모델 이름. 띄어 쓴 글과 한글은 걸림. `@` 는 끝의 지문(`version_name.with_fingerprint`) 앞에서만: 메일 주소가 지나가지 않게
+CODE = re.compile(rf"(?=.{{0,{NAME_MAX}}}\Z)[\w.:<>/()+\-=|,]*(@[0-9a-f]{{16,64}})?", re.ASCII)
 TEXT_KEYS = {"query", "question", "answer", "answer_text", "contexts", "reference", "expected_answer_points", "text"}
 # 접속 자리 · 계정 · 키가 드는 칸. 앞쪽은 이름 어디에 있어도, 뒤쪽은 끝에 올 때만(`embed_max_tokens`, 문항의 `key` 는 남김)
 ADDRESS_KEY = re.compile(r"(.*_)?(host|hostname|server|endpoint|uri|dsn|addr|address|user|username|password|secret)(_.*)?"

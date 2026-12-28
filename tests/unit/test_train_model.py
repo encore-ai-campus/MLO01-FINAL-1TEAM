@@ -5,6 +5,7 @@ import json
 import httpx
 import pytest
 from fake_mlflow import FakeMLflow
+from test_ontology import serve_dictionary
 from trial_lab import ROWS, data, train
 from trial_model import trained
 
@@ -30,6 +31,12 @@ def test_a_model_is_trained_measured_once_and_recorded_with_its_hashes(tmp_path,
     assert run["params"].items() >= {"trainer": "trial_trainer:by_weight", "rows_learn": "36", "rows_choose": "12", "rows_measure": "12"}.items()
     assert sorted(name.rpartition("/")[2] for name in server.files) == ["manifest.json", "model.json"]
     assert train(server, path, out) == run_id and len(server.runs) == 1  # 같은 자료와 모델은 한 번
+
+
+def test_the_dictionary_of_the_server_reaches_the_record(tmp_path, server, monkeypatch):
+    version = serve_dictionary(monkeypatch)
+    run_id = train(server, data(tmp_path, versions={"code": "c0de", "dictionary": version}), tmp_path / "model.json")
+    assert "@" in version and server.runs[run_id]["tags"]["version_dictionary"] == version
 
 
 def test_a_row_nobody_judged_is_neither_right_nor_wrong():

@@ -10,6 +10,7 @@ from test_api_rate_limits import isolated_db
 from storage_fakes import prepare_folder
 from test_ingest_reservation_recovery import rustfs
 
+import train_model
 from rag_pipeline.jobs import __main__ as jobs, training
 from rag_pipeline.parquet_file import read_rows
 from rag_pipeline.config import Config
@@ -90,8 +91,10 @@ def test_answers_that_name_the_llm_and_a_dictionary_with_a_fingerprint_are_used_
         named = {"llm": "compatible/m@0123456789abcdef", "dictionary": f"v1@{'0' * 32}"}
         await answer(run_of(chunk("C1"), **named))
         assert await call("build_training_data") == (jobs.OK, 1, 0)
-        versions = made()[0]["versions"]
+        manifest, _, path = made()
+        versions = manifest["versions"]
         assert versions["dictionary"] == named["dictionary"] and "llm" not in versions  # 순위 모델은 LLM 과 관계없음
+        assert train_model.read_data(path).manifest == manifest  # 만든 자료를 학습 명령이 받음
     lab(work)
 
 

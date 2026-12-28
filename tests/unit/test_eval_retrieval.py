@@ -16,7 +16,7 @@ import eval_retrieval
 from rag_api.knowledge_engine import term_stats
 from rag_shared.embed_check import load_reference
 from rag_shared.policy_settings import DEFAULTS, parse_setting
-from rag_shared.tokenize import load_dictionary
+from test_ontology import serve_dictionary
 from test_qa import DEPTS, QA_DEPTS, FakeEngine, chunk, result
 
 
@@ -249,7 +249,7 @@ def test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypa
     async def open_engine(cfg, **kwargs):
         return Pool(), FakeEngine(result([chunk("A")]))
 
-    load_dictionary([], "v1.0")
+    version = serve_dictionary(monkeypatch)
     monkeypatch.setattr(term_stats, "_current", term_stats.TermStats(100, {}))
     monkeypatch.setattr(eval_retrieval, "open_engine", open_engine)
 
@@ -263,7 +263,7 @@ def test_result_says_which_code_data_and_dictionary_it_ran_on(tmp_path, monkeypa
     asyncio.run(eval_retrieval.main(out, today=date(2026, 12, 26)))
     config = json.loads(out.read_text(encoding="utf-8"))["config"]
     assert all(config[k] for k in ("code_sha", "shared_code_sha", "rules_sha", "golden_sha", "data_sha", "started_at", "finished_at"))
-    assert (config["dict_version"], config["hnsw_max_scan_tuples"], config["include_benchmark"]) == ("v1.0", "20000", False)
+    assert (config["dict_version"], config["hnsw_max_scan_tuples"], config["include_benchmark"]) == (version, "20000", False)
     assert not any(word in out.read_text(encoding="utf-8") for word in ("db_user", "db-secret", "db.internal"))
     golden.write_text(golden.read_text() + "\n")
     asyncio.run(eval_retrieval.main(out, today=date(2026, 12, 26)))
