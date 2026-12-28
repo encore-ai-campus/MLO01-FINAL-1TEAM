@@ -54,7 +54,7 @@ SENSITIVE = re.compile(
 # Match labels on a comparison-only copy. Preserve the original paragraph layout.
 LOCAL_CREDENTIAL = re.compile(
     r"비밀번호|패스워드|비밀키|인증키|인증헤더|개인키|토큰|웹후크|웹훅|"
-    r"비번|시크릿|서비스키|액세스키|접근키|api키|accesskey", re.IGNORECASE)
+    r"암호화[^\w]*키|비번|시크릿|서비스키|액세스키|접근키|api키|accesskey", re.IGNORECASE)
 
 
 def clean_discord(value):

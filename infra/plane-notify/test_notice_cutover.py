@@ -125,6 +125,61 @@ class AdapterBridge(unittest.TestCase):
         self.r=replace(ROW,audience="archive",member="")
         self.assertEqual(self.build(profile=replace(self.cfg,archive_details=True)),make(self.r))
 
+    def removal(self):
+        self.r = replace(self.r, label="담당자 해제")
+        self.s = replace(self.s, label=self.r.label, previous=(self.s.member,))
+        self.x = replace(self.x, owners=())
+
+    def test_unassignment_without_evidence_never_claims(self):
+        self.removal()
+        for cfg in (None, replace(self.cfg, personal_details=False), self.cfg):
+            for changes in (dict(current=None), dict(selected=None),
+                            dict(selected=replace(self.s, previous=None)),
+                            dict(selected=replace(self.s, previous=(self.s.actor,))),
+                            dict(selected=replace(self.s, event=self.s.item)),
+                            dict(current=lambda _: replace(self.x, owners=(self.s.member,))),
+                            dict(current=lambda _: replace(self.x, personal_read=False)),
+                            dict(current=lambda _: replace(self.x, recipient_verified=False)),
+                            dict(current=lambda _: replace(self.x, registration=()))):
+                with self.subTest(profile=cfg is not None, field=next(iter(changes))):
+                    self.assertIsNone(self.build(profile=cfg, **changes))
+        self.assertEqual(self.calls, [])
+
+    def test_unassignment_requires_bound_profile_and_guard(self):
+        self.removal()
+        self.assertIsNone(self.build(profile=None))
+        self.assertIsNone(n.prepare(self.r, OLD, current, lambda *args: self.calls.append(args) or True,
+                                    new_after_cutover=True))
+        self.assertEqual(self.calls, [])
+
+    def test_unassignment_only_one_original_minimum(self):
+        self.removal()
+        for details in (False, True):
+            claims, sent = set(), []
+            def reserve(row, version, digest):
+                key = (row.key, row.channel)
+                if key in claims:
+                    return False
+                claims.add(key)
+                self.assertEqual(digest, n.fingerprint(make(self.r)))
+                return True
+            for _ in range(2):
+                message = adapter.prepare_notice(
+                    self.r, OLD, current, reserve, new_after_cutover=True,
+                    profile=replace(self.cfg, personal_details=details), selected=self.s,
+                    current=lambda _: self.x)
+                if message:
+                    sent.append(message)
+            self.assertEqual(sent, [make(self.r)])
+            self.assertEqual(len(claims), 1)
+
+    def test_unassignment_destination_changed_after_read(self):
+        self.removal()
+        checks = iter([current(self.r), replace(current(self.r), permitted=False)])
+        self.assertIsNone(self.build(profile=replace(self.cfg, personal_details=False),
+                                     check=lambda _: next(checks)))
+        self.assertEqual(self.calls, [])
+
     def test_no_scope_expansion_on_detail(self):
         msg=self.build()
         self.assertEqual(msg["allowed_mentions"],OLD["allowed_mentions"])

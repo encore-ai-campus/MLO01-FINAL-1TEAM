@@ -155,6 +155,10 @@ def reconcile(row, record, *, legacy_match=None, response=None, expected=None):
         return "HELD"
 
 
+def personal_removal(row):
+    return row.audience == "personal" and row.label == "담당자 해제"
+
+
 def prepare(row, old_payload, current, claim_new, *, new_after_cutover=False,
             detail=None):
     """Only a fresh event may win the original dispatcher's single atomic reservation.
@@ -165,6 +169,9 @@ def prepare(row, old_payload, current, claim_new, *, new_after_cutover=False,
     if new_after_cutover is not True:
         return None
     try:
+        # A destination approval alone never proves a former owner's eligibility.
+        if personal_removal(row) and detail is None:
+            return None
         msg=summary(row,old_payload,current(row))
         if msg and detail is not None:
             if row.audience != "personal":

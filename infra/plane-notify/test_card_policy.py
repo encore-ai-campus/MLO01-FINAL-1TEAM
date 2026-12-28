@@ -281,6 +281,38 @@ class CardPolicy(unittest.TestCase):
                     self.assertNotIn("SAMP", relay.safe_text(value, len(key + sep) + 5))
                     self.assertNotIn("SAMP", relay.comment_text(value))
 
+    def test_encryption_key_redacts_whole_field_before_clipping(self):
+        for label in ("암호화 키", "암호화키", "암호화_키", "암호화-키", "암호화 · 키",
+                      "암 호 화\n키", "암호화\u200b키", "암호화：키"):
+            for sep in (": ", "＝", " → ", " | ", ":\n", "\t"):
+                text = label + sep + "SAMPLEONLY"
+                for ticket in (True, False):
+                    ev = relay.normalize(event() if ticket else event("issue_comment", **self.data), self.cfg)
+                    for users in ([], [U]):
+                        with self.subTest(label=label, sep=sep, ticket=ticket, personal=bool(users)):
+                            msg = relay.detail_embed(self.cfg, ev, users, {"name": text, "body": text},
+                                                    {"comment": text})
+                            card = msg["embeds"][0]
+                            self.assertTrue(card["title"].endswith("〔민감정보 비공개〕"))
+                            self.assertEqual(preview(card), "〔민감정보 비공개〕")
+                            self.assertNotIn("SAMPLE", str(msg))
+        # A label beyond the title/preview cut still suppresses the complete field.
+        late = "가" * 3300 + " 암호화 키: SAMPLEONLY"
+        self.assertEqual(relay.safe_text(late, 80), "〔민감정보 비공개〕")
+        self.assertEqual(relay.comment_text(late), "〔민감정보 비공개〕")
+
+    def test_encryption_prose_and_split_html(self):
+        prose = "암호화 처리 일정 검토"
+        self.assertEqual(relay.safe_text(prose), prose)
+        self.assertEqual(relay.comment_text(prose), prose)
+        self.item["name"] = prose
+        self.data["comment_html"] = "<p>암호화<strong> 키</strong> : SAMPLEONLY</p>"
+        self.enqueue()
+        self.drain()
+        for dest in (ARCHIVE, PERSONAL):
+            self.assertIn(prose, self.card(dest)["title"])
+            self.assertEqual(preview(self.card(dest)), "〔민감정보 비공개〕")
+
     def test_korean_credential_split_html_all_audiences(self):
         self.item["name"] = "비밀 번호 : SAMPLEONLY"
         self.data["comment_html"] = "<p>인증<strong> 키</strong> = SAMPLEONLY</p>"

@@ -167,11 +167,11 @@ def prepare_notice(row, old_payload, destination, claim_new, *, new_after_cutove
                    profile=None, selected=None, current=None, authority=None, readable_ref=None):
     """One preselected delivery. The central dispatcher owns the queue, retry and transport.
 
-    Omit the profile for the original minimum scope. Enabling personal details
-    requires independent source bindings, new read evidence and a fresh destination.
+    Personal removals require the same bound profile and fresh source checks
+    even when details are disabled. Other minimum messages may omit the profile.
     Neither the adapter nor a caller-supplied profile may add pings or routes.
     """
-    def checked_detail(delivery, minimum):
+    def checked_personal(delivery, minimum):
         if (not isinstance(selected, Selected)
                 or (profile.slug, profile.identifier, profile.base_url)
                 != ("team2", "MLO01FINAL", delivery.origin)
@@ -183,8 +183,8 @@ def prepare_notice(row, old_payload, destination, claim_new, *, new_after_cutove
                     delivery.audience, delivery.occurred, delivery.observed)):
             return None
         result = render(profile, selected, current, authority, readable_ref)
-        if result.state == "SUMMARY" and selected.label == "담당자 해제":
-            return minimum
+        if selected.label == "담당자 해제":
+            return minimum if result.state == "SUMMARY" else None
         if result.state != "DETAIL":
             return None
         card = result.payload["embeds"][0]
@@ -204,7 +204,12 @@ def prepare_notice(row, old_payload, destination, claim_new, *, new_after_cutove
     if profile is not None and (not isinstance(profile, Profile)
                                 or type(profile.personal_details) is not bool):
         return None
-    details = profile is not None and profile.personal_details and row.audience == "personal"
+    if not isinstance(row, cutover.Delivery):
+        return None
+    removal = cutover.personal_removal(row)
+    if removal and profile is None:
+        return None
+    check = removal or (row.audience == "personal" and profile is not None and profile.personal_details)
     return cutover.prepare(row, old_payload, destination, claim_new,
                            new_after_cutover=new_after_cutover,
-                           detail=checked_detail if details else None)
+                           detail=checked_personal if check else None)
