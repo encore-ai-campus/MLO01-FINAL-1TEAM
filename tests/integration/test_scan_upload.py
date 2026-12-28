@@ -32,10 +32,10 @@ async def scan_setting(s, **changes):
 
 
 def test_a_scan_waits_for_review_even_from_a_person_who_publishes_at_once(on_site, tmp_path, monkeypatch):  # noqa: F811
-    needs("lsof")
     monkeypatch.setenv("TMPDIR", str(tmp_path))
 
     async def go(s):
+        needs("lsof")  # DB 와 저장소가 있을 때만 찾음
         with reading_server() as server:
             corners = [[[left, top], [left + 200, top], [left + 200, top + 30], [left, top + 30]] for top in (600, 660, 720) for left in (200, 900)]
             server.finds(["제2조(한도)", "9OO1O1-1234567", "팀장", "300만원 이하", "본부장", "3,000만원 이하"], corners)
