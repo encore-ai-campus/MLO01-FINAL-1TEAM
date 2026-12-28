@@ -1,10 +1,19 @@
 """Read-only shapes for an authorized collector. No transport, secret lookup or implicit grants."""
 import time
 import re
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import asdict
 import access_authority as acl
 
 ADMIN, VIEW = 1 << 3, 1 << 10
+READS = ThreadPoolExecutor(max_workers=12)
+
+
+def remaining(deadline):
+    delay = deadline - time.monotonic()
+    if delay <= 0:
+        raise TimeoutError()
+    return delay
 
 
 def require(condition):
@@ -47,6 +56,7 @@ def discord_channel(get, guild_id, channel_id, expected_members, *, page_size=10
         require(k not in target and (target is uo or k in roles) and not (allow & deny))
         target[k]=1 if allow & VIEW else -1 if deny & VIEW else 0
     seen=set()
+    bots=set()
     members=[]
     cursor=0
     while True:
@@ -54,6 +64,8 @@ def discord_channel(get, guild_id, channel_id, expected_members, *, page_size=10
         require(type(page) is list and len(page)<=page_size)
         for row in page:
             uid=row["user"]["id"]
+            if row["user"].get("bot",False) is not False:
+                bots.add(uid)
             require(acl.snow(uid) and int(uid)>cursor and uid not in seen)
             member_roles=ids(row["roles"],acl.snow)
             require(member_roles<=roles.keys() and guild_id not in member_roles)
@@ -65,7 +77,9 @@ def discord_channel(get, guild_id, channel_id, expected_members, *, page_size=10
             break
         cursor=max(int(r["user"]["id"]) for r in page)
     require(len(seen)==expected_members and guild["owner_id"] in seen)
-    return acl.Channel(tuple(members),base,ro.pop(guild_id,0),ro,uo,True)
+    inventory=acl.Channel(tuple(members),base,ro.pop(guild_id,0),ro,uo,True)
+    require(not bots.intersection(acl.viewers(inventory)))
+    return inventory
 
 
 def active_directory(data):
@@ -80,7 +94,10 @@ def active_directory(data):
     for row in rows:
         user=row["id"]
         require(acl.valid_uuid(user) and user not in directory and type(row["is_active"]) is bool)
-        directory[user]=row["is_active"] and not row.get("deleted_at") and not row.get("is_bot")
+        # The public API may return 200 for a guest whose UI denies the item.
+        role=row.get("role")
+        directory[user]=(row["is_active"] and type(role) is int and role in (15,20)
+                         and not row.get("deleted_at") and not row.get("is_bot"))
     return frozenset(k for k,v in directory.items() if v)
 
 
@@ -107,7 +124,7 @@ def subject_read(get_as, person, slug, scope, actor):
     return person
 
 
-def collect(q, routing, event, discord_get, plane_get_as, current_generation):
+def collect(q, routing, event, discord_get, plane_get_as, current_generation, *, deadline=None):
     """Trusted collector seam. The generation must cover routing, membership, channel and item ACL changes."""
     started=time.monotonic()
     require(acl.valid_scope(q))
@@ -117,6 +134,14 @@ def collect(q, routing, event, discord_get, plane_get_as, current_generation):
     for record in (routing,event):
         require(type(record["observed"]) in (int,float) and 0<=started-record["observed"]<=2)
     started=min(started,routing["observed"],event["observed"])
+    end=min(started+2,deadline) if deadline is not None else started+2
+    def checked(get):
+        def read(*args):
+            remaining(end)
+            result=get(*args)
+            remaining(end)
+            return result
+        return read
     require(routing["complete"] is True and event["complete"] is True and routing["enabled"] is True)
     require(all(routing[k]==q[k] for k in ("workspace","project","channel","audience")))
     require(all(event[k]==q[k] for k in ("workspace","project","kind","item","event")))
@@ -130,22 +155,34 @@ def collect(q, routing, event, discord_get, plane_get_as, current_generation):
         d,p=row["discord"],row["plane"]
         require(acl.snow(d) and acl.valid_uuid(p) and d not in mapping and p not in mapping.values())
         mapping[d]=p
-    ch=discord_channel(discord_get,routing["guild"],routing["channel"],routing["member_count"])
+    ch=discord_channel(checked(discord_get),routing["guild"],routing["channel"],routing["member_count"])
     active=ids(event["active_members"],acl.valid_uuid)
     owners=ids(event["owners"],acl.valid_uuid)
     mentions=ids(event["original_mentions"],acl.valid_uuid) & ids(event["current_mentions"],acl.valid_uuid)
     actor=event["actor"]
     require(not actor or acl.valid_uuid(actor))
+    people=[mapping[d] for d in sorted(acl.viewers(ch))]
+    require(people and set(people)<=active and re.fullmatch("[A-Za-z0-9_-]{1,64}",routing["slug"]))
+    path=f"/api/v1/workspaces/{routing['slug']}/projects/{q['project']}/project-members-lite/"
+    read=checked(plane_get_as)
+    active=active & active_directory(read(people[0],path))
+    require(set(people)<=active)
+    scope=event_scope(event,routing)
     readers=set()
-    for d in sorted(acl.viewers(ch)):
-        pid=mapping.get(d)
-        if not readers:
-            require(pid in active and re.fullmatch("[A-Za-z0-9_-]{1,64}",routing["slug"]))
-            path=f"/api/v1/workspaces/{routing['slug']}/projects/{q['project']}/project-members-lite/"
-            active=active & active_directory(plane_get_as(pid,path))
-        require(pid in active)
-        readers.add(subject_read(plane_get_as,pid,routing["slug"],event_scope(event,routing),actor))
+    # Bound pending work too. Late readers cannot publish or extend the proof lifetime.
+    for offset in range(0,len(people),12):
+        jobs=[READS.submit(subject_read,read,p,routing["slug"],scope,actor)
+              for p in people[offset:offset+12]]
+        try:
+            done,pending=wait(jobs,timeout=remaining(end))
+            if pending:
+                raise TimeoutError()
+            readers.update(job.result() for job in done)
+        finally:
+            for job in jobs:
+                job.cancel()
     end_rev=current_generation()
+    remaining(end)
     require(type(end_rev) is int and end_rev==rev and 0<=time.monotonic()-started<=2)
     return acl.Evidence(event["workspace"],event["project"],event["item"],event["kind"],event["event"],
                         routing["channel"],routing["audience"],ch,mapping,active,frozenset(readers),owners,

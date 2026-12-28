@@ -49,7 +49,7 @@ class Deadline(BaseException):
     pass
 
 
-def one(conn,provider,uid,seconds=0.65):
+def one(conn,provider,uid,seconds=1.9):
     def expired(*_):
         raise Deadline()
     previous=signal.signal(signal.SIGALRM,expired)
@@ -72,11 +72,30 @@ def bound_provider(uid, source=read_only_snapshot):
     return read
 
 
-def dispatch(incoming, source=read_only_snapshot, resolve=pwd.getpwnam):
+def request_proof(q, path=ROOT/"collect.sock", server_uid=0):
+    """Ask the credential-isolated collector on every attempt. Never reuse a file on failure."""
+    require(acl.valid_scope(q))
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
+        client.settimeout(1.8)
+        client.connect(os.fspath(path))
+        require(struct.unpack("3i",client.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]==server_uid)
+        client.sendall(json.dumps(q).encode()+b"\n")
+        with client.makefile("rb") as stream:
+            data=stream.readline(MAX_SIZE+1)
+    if not data:
+        raise TimeoutError()
+    require(data.endswith(b"\n") and len(data)<=MAX_SIZE)
+    reply=json.loads(data,object_pairs_hook=acl.unique)
+    require(reply["scope"]==q)
+    if reply.get("pending") is True:
+        raise TimeoutError()
+    return decode(reply["proof"])
+
+
+def dispatch(incoming, source=request_proof, resolve=pwd.getpwnam):
     require(incoming.family == socket.AF_UNIX and incoming.type == socket.SOCK_STREAM)
     _, peer, _ = struct.unpack("3i", incoming.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-    # The central oneshot currently runs as root. The relay has a dynamic UID,
-    # and its account may be absent while it is stopped.
+    # Authenticate the peer before forwarding a scoped read.
     require(peer == 0 or (peer > 0 and peer == resolve("plane-notify").pw_uid))
     one(incoming, bound_provider(peer, source), peer)
 

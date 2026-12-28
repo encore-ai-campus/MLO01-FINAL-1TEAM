@@ -6,6 +6,11 @@ import os
 import re
 import secrets
 import stat
+import socket
+import struct
+import threading
+import time
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from urllib.parse import urlencode, urlsplit
 
 import access_authority as acl
@@ -30,6 +35,8 @@ def readers(plane_origin, bot_header, personal_headers, connection=http.client.H
         try:
             client.request("GET", path, headers={**headers, "Accept":"application/json"})
             reply = client.getresponse()
+            if reply.status in (408,429) or 500 <= reply.status < 600:
+                raise TimeoutError()
             require(reply.status == 200)
             body = reply.read(4 * 1024 * 1024 + 1)
             require(len(body) <= 4 * 1024 * 1024)
@@ -76,13 +83,77 @@ def _atomic(directory, name, obj, gid):
             pass
 
 
-def publish_batch(batch, discord_get, plane_get_as, generation, *, root=ROOT, owner=0):
+COLLECTORS = ThreadPoolExecutor(max_workers=4)
+
+
+def serve_collection(conn, trusted_uid, inputs, discord_get, plane_get_as, generation):
+    """Handle one authenticated worker request. Only the trusted source supplies route/event facts."""
+    require(conn.family==socket.AF_UNIX and conn.type==socket.SOCK_STREAM)
+    uid=struct.unpack("3i",conn.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]
+    require(type(trusted_uid) is int and trusted_uid==uid)
+    conn.settimeout(0.5)
+    with conn.makefile("rb") as stream:
+        line=stream.readline(acl.CAP+1)
+    require(len(line)<=acl.CAP and line.endswith(b"\n"))
+    q=json.loads(line,object_pairs_hook=acl.unique)
+    require(acl.valid_scope(q))
+    end=time.monotonic()+1.65
+
+    def fresh():
+        route,event=inputs(dict(q,recipients=dict(q["recipients"])))
+        if route is None or event is None:
+            raise TimeoutError()
+        proof=provider.collect(q,route,event,discord_get,plane_get_as,generation,deadline=end)
+        require(acl.decide(q,lambda _:proof))
+        result=provider.snapshot(proof,route["generation"])
+        require(generation()==result["generation"])
+        return result["proof"]
+
+    job=COLLECTORS.submit(fresh)
+    try:
+        reply=dict(scope=q,proof=job.result(timeout=provider.remaining(end)))
+        provider.remaining(end)
+    except (TimeoutError,ConnectionError):
+        reply=dict(scope=q,pending=True)
+    except Exception:
+        reply=dict(scope=q)
+    finally:
+        job.cancel()
+    data=json.dumps(reply,allow_nan=False,separators=(",",":")).encode()+b"\n"
+    require(len(data)<=MAX_SIZE)
+    conn.sendall(data)
+
+
+def shared_discord(get):
+    # One read per unique resource/page in this generation only.
+    lock=threading.Lock()
+    pages={}
+    def request(path,params):
+        key=path,tuple(sorted(params.items()))
+        with lock:
+            first=key not in pages
+            page=pages.setdefault(key,Future())
+        if first:
+            try:
+                page.set_result(get(path,params))
+            except Exception as exc:
+                page.set_exception(exc)
+        return page.result(timeout=1.5)
+    return request
+
+
+def publish_batch(batch, discord_get, plane_get_as, generation, *, root=ROOT, owner=0, report=None):
     """Replace the COMPLETE current set; a failed collection must invalidate the prior grant.
 
     The approved source supplies a changing ACL generation and fresh routing/event evidence.
-    The producer calls this on every change/revocation. An empty batch revokes everything.
-    No timer is created. Production input directory must be root:plane-access-input 0750.
+    True means at least one proof was published, never blanket authorization.
+    Optional report maps input ordinals to outcomes, with no user or event data.
     """
+    end=time.monotonic()+1.75
+    stage="open"
+    jobs={}
+    if report is not None:
+        report.clear()
     try:
         d = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -91,35 +162,83 @@ def publish_batch(batch, discord_get, plane_get_as, generation, *, root=ROOT, ow
             if owner == 0:
                 import grp
                 require(meta.st_gid == grp.getgrnam("plane-access-input").gr_gid)
-            fcntl.flock(d, fcntl.LOCK_EX)
-            _atomic(d, "generation.json", 0, meta.st_gid)
+            stage="lock"
+            fcntl.flock(d, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stage="invalidate"
+            try:
+                os.unlink("generation.json",dir_fd=d)
+            except FileNotFoundError:
+                pass
+            os.fsync(d)
             for name in os.listdir(d):
-                if re.fullmatch(r"[a-f0-9-]+-(assignment|ticket|comment)-[a-f0-9-]+-[0-9]+\.json",name):
+                if (re.fullmatch(r"[a-f0-9-]+-(assignment|ticket|comment)-[a-f0-9-]+-[0-9]+\.json",name)
+                        or re.fullmatch(r"\.pending-[0-9a-f]{24}",name)):
                     os.unlink(name, dir_fd=d)
             if not batch:
+                if report is not None:
+                    report["status"]="revoked"
                 return False
+            stage="collect"
             revision = generation()
             require(type(revision) is int and revision > 0)
             serial = secrets.randbits(127) + 1
-            seen = set()
-            proofs = []
-            for q, route, event in batch:
-                require(acl.valid_scope(q))
-                require(route["generation"] == revision == event["generation"])
-                proof = provider.collect(q, route, event, discord_get, plane_get_as, generation)
-                require(acl.decide(q, lambda _: proof))
-                key = "-".join(q[k] for k in ("workspace","project","item","kind","event","channel"))
-                require(key not in seen)
-                seen.add(key)
-                proofs.append((q,proof))
-                _atomic(d, key + ".json", provider.snapshot(proof, serial), meta.st_gid)
-            require(proofs and generation() == revision)
-            for q, proof in proofs:
-                require(acl.decide(q, lambda _: proof))
-            _atomic(d, "generation.json", serial, meta.st_gid)
-            return True
+            shared=shared_discord(discord_get)
+            entries={}
+            outcomes={}
+            for i,entry in enumerate(batch):
+                outcomes[i]="denied"
+                try:
+                    q,route,event=entry
+                    require(acl.valid_scope(q))
+                    key="-".join(q[k] for k in ("workspace","project","item","kind","event","channel"))
+                    if key in entries:
+                        entries[key]=None  # Ambiguous scope. Reject both copies.
+                    else:
+                        entries[key]=(i,q,route,event)
+                except (TypeError,KeyError,ValueError):
+                    continue
+            for key,entry in entries.items():
+                if entry is None:
+                    continue
+                i,q,route,event=entry
+                jobs[key]=COLLECTORS.submit(provider.collect,q,route,event,shared,plane_get_as,
+                                             generation,deadline=end-0.1)
+            wait(jobs.values(),timeout=max(0,end-0.08-time.monotonic()))
+            stage="write"
+            proofs=[]
+            for key,job in jobs.items():
+                i,q,route,event=entries[key]
+                try:
+                    proof=job.result(timeout=0)
+                    require(route["generation"]==revision==event["generation"])
+                    require(acl.decide(q,lambda _:proof))
+                except (TimeoutError,ConnectionError):
+                    outcomes[i]="pending"
+                    continue
+                except Exception:
+                    continue
+                _atomic(d,key+".json",provider.snapshot(proof,serial),meta.st_gid)
+                proofs.append((key,i,q,proof))
+            stage="commit"
+            for key,i,q,proof in proofs:
+                if acl.decide(q,lambda _:proof):
+                    outcomes[i]="published"
+                else:
+                    os.unlink(key+".json",dir_fd=d)
+            require(generation()==revision)
+            provider.remaining(end)
+            success="published" in outcomes.values()
+            if success:
+                _atomic(d,"generation.json",serial,meta.st_gid)
+            if report is not None:
+                report.update(outcomes,status="published" if success else "no-grants")
+            return success
         finally:
+            for job in jobs.values():
+                job.cancel()
             os.close(d)
     except Exception:
         # Do not log request bodies or authentication failures containing secrets.
+        if report is not None:
+            report["status"]="failed-"+stage
         return False

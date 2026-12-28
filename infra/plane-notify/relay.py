@@ -624,18 +624,28 @@ def audience_allowed(config, event, channel, recipients):
     try:
         # One bounded read per attempt. Trust only a root-owned local peer.
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(1)
+            client.settimeout(2)
             client.connect("/run/plane-notify-access/check.sock")
             peer = client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
             if struct.unpack("3i", peer)[1] != 0:
                 return False
             client.sendall(json.dumps(scope).encode() + b"\n")
             with client.makefile("rb") as stream:
-                response = json.loads(stream.readline(8192))
+                line = stream.readline(8192)
+                if not line:
+                    raise ReadDeferred(None)
+                response = json.loads(line)
+        if response == {"scope":scope,"pending":True}:
+            raise ReadDeferred(None)
+        until = response.get("valid_until") if isinstance(response,dict) else None
+        if type(until) not in (int,float) or not 0 < until-time.monotonic() <= 2:
+            return False
         return (isinstance(response, dict) and response.get("scope") == scope
                 and response.get("all_viewers_can_read") is True
                 and response.get("not_private") is True
                 and response.get("mapping_verified") is True)
+    except (TimeoutError,ConnectionError,FileNotFoundError):
+        raise ReadDeferred(None) from None
     except (OSError, ValueError, AttributeError, RecursionError):
         return False
 
@@ -685,8 +695,12 @@ def archive_message(config, event, channel):
         return None
     if not config.archive_details or not config.archive_channel:
         return summary
-    if detail_allowed(config, current, channel, {}, display, details):
-        return detail_embed(config, current, (), display, details)
+    try:
+        if detail_allowed(config, current, channel, {}, display, details):
+            return detail_embed(config, current, (), display, details)
+    except ReadDeferred:
+        # Public summary is already safe. Never send an extra public copy on retry.
+        return summary
     return summary
 
 

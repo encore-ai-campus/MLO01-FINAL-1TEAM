@@ -32,7 +32,7 @@ class ProofTests(unittest.TestCase):
         self.readable={A,C}
         self.work=dict(id=I,project=P,workspace=W,archived_at=None,deleted_at=None,name="EXCLUDED_MARKER")
         self.comment=dict(id=E,issue=I,project=P,workspace=W,actor=C,deleted_at=None,access="PUBLIC")
-        self.directory=dict(results=[dict(id=u,is_active=True) for u in (A,B,C)],total_results=3)
+        self.directory=dict(results=[dict(id=u,is_active=True,role=15) for u in (A,B,C)],total_results=3)
         self.gen=lambda:7
         self.routing["observed"]=self.event["observed"]=time.monotonic()
 
@@ -139,9 +139,30 @@ class ProofTests(unittest.TestCase):
 
     def test_active_lite_authoritative_for_all_viewers(self):
         for change in (dict(is_active=False),dict(is_active=1),dict(is_bot=True),dict(id=A)):
-            self.directory["results"][2]=dict(dict(id=C,is_active=True),**change)
+            self.directory["results"][2]=dict(dict(id=C,is_active=True,role=15),**change)
             self.assertFalse(self.allow())
         self.directory["results"][2]=dict(id=C)
+        self.assertFalse(self.allow())
+
+    def test_role_required_even_when_subject_get_succeeds(self):
+        self.q.update(kind="comment")
+        self.event.update(kind="comment")
+        self.comment["access"]="INTERNAL"
+        for index in (0,2):  # recipient and guild owner
+            row=self.directory["results"][index]
+            for role in (15,20,5,10,21,15.0,"15",True,None):
+                with self.subTest(index=index, role=role):
+                    row["role"]=role
+                    self.assertEqual(self.allow(),type(role) is int and role in (15,20))
+            del row["role"]
+            self.assertFalse(self.allow())
+            row["role"]=15
+
+    def test_visible_bot_and_orphan_override_deny(self):
+        self.members[0]["user"]["bot"]=True
+        self.assertFalse(self.allow())
+        del self.members[0]["user"]["bot"]
+        self.channel["permission_overwrites"]=[dict(id=T,type=1,allow="1024",deny="0")]
         self.assertFalse(self.allow())
 
     def test_incomplete_lite_page_denies(self):
