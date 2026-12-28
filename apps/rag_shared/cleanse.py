@@ -166,17 +166,16 @@ def hide(text: str, found: Iterable[Finding], offsets: list[int] | None = None) 
     return _replace(text, ((one.start, one.end, LABELS[one.kind]) for one in found), offsets)
 
 
-def mask_pii(body: str, types: Iterable[str] = DEFAULT_PII_TYPES, titles: tuple[str, ...] = ()) -> tuple[str, dict[str, int]]:
+def mask_pii(body: str, titles: tuple[str, ...] = ()) -> tuple[str, dict[str, int]]:
     """(마스킹한 본문, 종류별 건수). `titles` 는 회사가 더한 직함(설정 `input_pii_policy.person_titles`)."""
     body = without_format_characters(body)
-    wanted = tuple(types)
-    found = find_pii(body, titles, wanted)
-    return hide(body, found), {kind: sum(one.kind == kind for one in found) for kind in LABELS if kind in wanted}
+    found = find_pii(body, titles)
+    return hide(body, found), {kind: sum(one.kind == kind for one in found) for kind in LABELS}
 
 
 def reason_pii(text: str, block: Collection[str], titles: tuple[str, ...]) -> tuple[str, list[str], list[str]]:
     """업로드 머리말·사유의 기존 정제 후 마스킹과 차단 분류. `block` 은 막을 종류(설정 `input_pii_policy.block_types`)."""
-    masked, counts = mask_pii(cleanse(text), titles=titles)
+    masked, counts = mask_pii(cleanse(text), titles)
     found = [kind for kind, n in counts.items() if n]
     return masked, [kind for kind in found if kind in block], [kind for kind in found if kind not in block]
 

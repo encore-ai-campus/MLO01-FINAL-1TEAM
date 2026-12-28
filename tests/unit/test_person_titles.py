@@ -1,5 +1,6 @@
 """회사가 더한 직함(설정 `input_pii_policy.person_titles`)을 급여 가리기의 모든 자리가 같이 보는지. 이름은 지어낸 것이고, 이름만으로는 사람인지 알 수 없는 것을 씀."""
 import pytest
+from masking import mask_kinds
 from test_salary_table import table
 
 from rag_api.contracts.qa import ConversationTurn
@@ -10,7 +11,6 @@ from rag_api.shared.reasons import check_reason
 from rag_pipeline.auto_classify import Company, Paper, classify
 from rag_pipeline.candidate_answer import Dropped, surface
 from rag_pipeline.document_pii import look
-from rag_shared.cleanse import mask_pii
 from rag_shared.person_names import people
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.source_header import header_pii
@@ -23,7 +23,7 @@ PAY = "탁봄 매니저의 연봉은 5,200만 원이다."
 
 
 def masked(text, titles=TITLES):
-    return mask_pii(text, ["salary"], titles)[0]
+    return mask_kinds(text, ["salary"], titles)[0]
 
 
 @pytest.mark.parametrize("text", [

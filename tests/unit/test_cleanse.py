@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
+from masking import mask_kinds
 
 from rag_shared.cleanse import DEFAULT_PII_TYPES, LABELS, cleanse, mask_pii
 
@@ -25,13 +26,13 @@ def test_golden_covers_every_type_with_at_least_ten_each():
 
 @pytest.mark.parametrize("kind, text, want", [(k, t, w) for k, v in GOLDEN.items() for t, w in v["masked"]])
 def test_golden_masked(kind, text, want):
-    got, counts = mask_pii(text, [kind])
+    got, counts = mask_kinds(text, [kind])
     assert got == want and counts[kind] == want.count(LABELS[kind])
 
 
 @pytest.mark.parametrize("kind, text", [(k, t) for k, v in GOLDEN.items() for t in v["unchanged"]])
 def test_golden_unchanged(kind, text):
-    assert mask_pii(text, [kind]) == (text, {kind: 0})
+    assert mask_kinds(text, [kind]) == (text, {kind: 0})
 
 
 def test_order_long_numbers_first_and_masked_spots_are_not_seen_again():
@@ -40,16 +41,16 @@ def test_order_long_numbers_first_and_masked_spots_are_not_seen_again():
     assert mask_pii(text) == ("계좌 확인용 면허 [운전면허번호], 연락처 [연락처]",
                               {**dict.fromkeys(DEFAULT_PII_TYPES, 0), "driver_license_number": 1, "phone_number": 1})
     # 계좌 문맥 안에 있어도 휴대전화 번호는 연락처
-    assert mask_pii("입금 010-1234-5678", ["phone_number", "account_number"])[0] == "입금 [연락처]"
+    assert mask_kinds("입금 010-1234-5678", ["phone_number", "account_number"])[0] == "입금 [연락처]"
 
 
 def test_types_and_original_value_not_kept():
     text = "주민번호 900101-1234567"
     masked, counts = mask_pii(text)
     assert "900101" not in masked and counts["resident_registration_number"] == 1
-    assert mask_pii(text, ["phone_number"]) == (text, {"phone_number": 0})  # 켜지 않은 종류는 보지 않음
+    assert mask_kinds(text, ["phone_number"]) == (text, {"phone_number": 0})  # 켜지 않은 종류는 보지 않음
     with pytest.raises(ValueError):
-        mask_pii(text, ["email"])
+        mask_kinds(text, ["email"])
 
 
 @pytest.mark.parametrize("text, kind", [
@@ -61,7 +62,7 @@ def test_types_and_original_value_not_kept():
 ])
 def test_dash_lookalikes_are_separators_too(text, kind):
     """보안 검토(2026-11-30): 하이픈 모양 글자로 이어도 빠져나가지 않음. 본문의 다른 곳은 바꾸지 않음."""
-    masked, counts = mask_pii(text, [kind])
+    masked, counts = mask_kinds(text, [kind])
     assert counts[kind] == 1 and LABELS[kind] in masked and not any(c.isdigit() for c in masked)
 
 
@@ -73,7 +74,7 @@ def test_dash_lookalikes_are_separators_too(text, kind):
 ])
 def test_invisible_format_chars_do_not_split_numbers(text, kind):
     """보안 검토(2026-11-30): 보이지 않는 형식 문자를 끼워도 빠져나가지 않음."""
-    masked, counts = mask_pii(text, [kind])
+    masked, counts = mask_kinds(text, [kind])
     assert counts[kind] == 1 and not any(c.isdigit() for c in masked) and "\u200b" not in masked
 
 
@@ -81,7 +82,7 @@ def test_invisible_format_chars_do_not_split_numbers(text, kind):
 def test_words_of_a_pay_table_before_a_title_are_not_a_name(word):
     """직급별 연봉 기준표와 일반 직급 표현은 가리지 않음(15차 회신 1절 1번)."""
     for text in (f"연봉 {word} 부장 9,000만원", f"| 연봉 | {word} 부장 | 9,000만원 |"):
-        assert mask_pii(text, ["salary"]) == (text, {"salary": 0})
+        assert mask_kinds(text, ["salary"]) == (text, {"salary": 0})
 
 
 @pytest.mark.parametrize("text, want", [
@@ -96,21 +97,21 @@ def test_words_of_a_pay_table_before_a_title_are_not_a_name(word):
     ("연봉 부장 차장 강 대리 4,000만원", "연봉 부장 차장 강 대리 [급여]"),
 ])
 def test_a_name_before_a_title_is_still_a_person(text, want):
-    assert mask_pii(text, ["salary"])[0] == want
+    assert mask_kinds(text, ["salary"])[0] == want
 
 
 @pytest.mark.parametrize("who", ["대표 홍길동", "팀장 홍길동", "부장 차장 홍길동", "재무팀장 김철수", "대표이사 허준", "과장 이상민", "부장  최우경"])
 @pytest.mark.parametrize("after", ["", "의", "은", "에게"])
 def test_a_name_after_a_title_is_a_person(who, after):
     """특정 사람의 연봉은 어느 문서에도 남으면 안 됨(2026-12-27 사용자). 15차 회신의 이름 + 직함에 더함."""
-    assert mask_pii(f"기준 연봉 {who}{after} 9,000만원", ["salary"])[0] == f"기준 연봉 {who}{after} [급여]"
+    assert mask_kinds(f"기준 연봉 {who}{after} 9,000만원", ["salary"])[0] == f"기준 연봉 {who}{after} [급여]"
 
 
 @pytest.mark.parametrize("name", ["나길동", "라길동", "탁길동", "국길동", "어길동", "은길동", "편길동", "용길동", "남궁길동", "황보길동", "제갈길동", "선우길동",
                                   "독고길동", "사공길동", "서문길동", "남궁길"])
 def test_less_common_and_two_letter_surnames_are_names_too(name):
     for after in ("", "의", "은"):
-        assert mask_pii(f"연봉 대표 {name}{after} 9,000만원", ["salary"])[0] == f"연봉 대표 {name}{after} [급여]"
+        assert mask_kinds(f"연봉 대표 {name}{after} 9,000만원", ["salary"])[0] == f"연봉 대표 {name}{after} [급여]"
 
 
 @pytest.mark.parametrize("text", [
@@ -119,4 +120,4 @@ def test_less_common_and_two_letter_surnames_are_names_too(name):
     "임원 제외, 팀장 기준 연봉 7,000만원", "부장 임금은 월급 500만원", "팀장 한도 상여 300만원", "사원 주임 연봉 4,000만원",
     "부장 기준으로 연봉 9,000만원", "과장 이상으로 연봉 5,000만원", "팀장 임금으로 월급 500만원"])
 def test_words_after_a_title_that_only_begin_like_a_surname_are_not_a_name(text):
-    assert mask_pii(text, ["salary"]) == (text, {"salary": 0})
+    assert mask_kinds(text, ["salary"]) == (text, {"salary": 0})

@@ -1,16 +1,17 @@
 """표의 개인 급여: 사람 이름표와 급여 이름표가 한 표에 있을 때만 금액을 가림(15차 회신 1절 1번, 2026-12-27 사용자)."""
 import pytest
+from masking import mask_kinds
 
 from convert_files import docx, grid, lines, pdf, tbl, tc
 from rag_pipeline.convert.errors import Limits
 from rag_pipeline.convert.read import run
-from rag_shared.cleanse import cleanse, mask_pii, protect_pii
+from rag_shared.cleanse import cleanse, protect_pii
 from rag_shared.salary_left import pay_left
 
 
 def masked(text: str) -> str:
-    once, counts = mask_pii(cleanse(text), ["salary"])
-    assert mask_pii(once, ["salary"]) == (once, {"salary": 0}) and once.count("[급여]") == counts["salary"]
+    once, counts = mask_kinds(cleanse(text), ["salary"])
+    assert mask_kinds(once, ["salary"]) == (once, {"salary": 0}) and once.count("[급여]") == counts["salary"]
     return once
 
 
@@ -73,7 +74,7 @@ def test_the_table_after_a_ledger_is_another_table(between, following):
 
 def test_a_row_both_rules_find_is_hidden_once():
     text = table("성명 | 연봉", "홍길동 과장 | 연봉 5,200만 원")
-    assert mask_pii(text, ["salary"]) == (text.replace("5,200만 원", "[급여]"), {"salary": 1})
+    assert mask_kinds(text, ["salary"]) == (text.replace("5,200만 원", "[급여]"), {"salary": 1})
     assert protect_pii(text, frozenset(), ())[0] == text.replace("5,200만 원", "[급여]")  # 신고 글도 같은 규칙
 
 
@@ -178,4 +179,4 @@ def test_a_name_above_the_table_in_word():
     (table("성명 | 연봉", *["홍길동 | 5,200"] * 5000), 5000), (table(" | ".join(["이름"] * 250 + ["연봉"] * 250), *[" | ".join(["홍길동"] * 250 + ["5,200"] * 250)] * 100), 25000),
     (table("성명 | 연봉", "(" * 200_000), 0), (table("성명 | 연봉", "홍길동 | " + "1" * 200_000), 1), (table("성명 | 연봉", "홍길동 | 1" + " " * 200_000 + "x"), 1)])
 def test_large_tables_take_time_in_step_with_their_length(text, found):
-    assert mask_pii(text, ["salary"])[1]["salary"] == found
+    assert mask_kinds(text, ["salary"])[1]["salary"] == found

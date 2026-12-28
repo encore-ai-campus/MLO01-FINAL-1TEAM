@@ -2,14 +2,15 @@
 import time
 
 import pytest
+from masking import mask_kinds
 from test_salary_table import table
 
-from rag_shared.cleanse import cleanse, mask_pii
+from rag_shared.cleanse import cleanse
 from rag_shared.person_names import people
 
 
 def masked(text):
-    return mask_pii(cleanse(text), ["salary"])[0]
+    return mask_kinds(cleanse(text), ["salary"])[0]
 
 
 @pytest.mark.parametrize("text", [

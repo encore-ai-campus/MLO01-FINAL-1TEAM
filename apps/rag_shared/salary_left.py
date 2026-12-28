@@ -6,7 +6,7 @@
 - 틀림없는 사람의 이름과 분명한 금액이 한 문서(제목까지)에 있음. 급여 낱말이 없어도 됨.
 """
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from operator import and_, or_
 from typing import NamedTuple

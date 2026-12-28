@@ -3,6 +3,7 @@ import signal
 import time
 
 import pytest
+from masking import mask_kinds
 from fakes import SIZES
 
 from rag_shared.chunk_split import merge_sections, split_block
@@ -57,7 +58,7 @@ def test_reading_a_header_grows_with_the_length_only(cpu_limit, value):
     ("연봉 홍길동 과장 ,1000원", "연봉 홍길동 과장 ,[급여]"), ("연봉 홍길동 과장 1.25.3만 원", "연봉 홍길동 과장 1.[급여]"),
     ("연봉 홍길동 과장 1,000,만원", "연봉 홍길동 과장 [급여]"), ("연봉 홍길동 과장 12 345 억  원", "연봉 홍길동 과장 12 [급여]")])
 def test_the_amount_is_the_same_as_before(text, want):
-    assert mask_pii(text, ["salary"])[0] == want
+    assert mask_kinds(text, ["salary"])[0] == want
 
 
 def test_comments_and_trailing_blanks_are_the_same_as_before():
