@@ -35,7 +35,8 @@ from rag_shared import rate_limits as rate
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.errors import ApiError
 from rag_shared.limit_settings import (
-    AUDIT_REQUEST_FIELDS, CONCEPT_REQUEST_FIELDS, DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS, SETTINGS_REQUEST_FIELDS,
+    AUDIT_REQUEST_FIELDS, CANDIDATE_PAGE_FIELDS, CONCEPT_REQUEST_FIELDS, DEFAULT_PATH, QA_HISTORY_REQUEST_FIELDS,
+    SETTINGS_REQUEST_FIELDS,
     LimitSettings, request_limit, startup_settings,
 )
 from rag_shared.logs import JsonFormatter
@@ -79,6 +80,7 @@ async def isolated_db(increments=(
     "20261220_02_audit_policy_ojt_actions",
     "20261223_01_retention_policy",
     "20261223_02_system_setting_checks",
+    "20261223_05_stored_value_checks",
 )):
     """기준 DB(RAG_INIT_SQL) + 없는 증분. 이 브랜치의 접수 예약은 20261208_01 을 씀. 증분 전 DB 를 보는 시험은 increments 를 줄여 부름"""
     url, path = os.environ.get("RAG_TEST_DATABASE_URL"), os.environ.get("RAG_INIT_SQL")
@@ -805,7 +807,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     for name in ("archive_limit_default", "archive_limit_max", "feedback_answer_max_chars",
                  "feedback_comment_max_chars", "feedback_cited_chunk_ids_max_items",
                  "feedback_review_limit_default", "feedback_review_limit_max", *SETTINGS_REQUEST_FIELDS,
-                 *QA_HISTORY_REQUEST_FIELDS, *AUDIT_REQUEST_FIELDS, *CONCEPT_REQUEST_FIELDS):
+                 *QA_HISTORY_REQUEST_FIELDS, *AUDIT_REQUEST_FIELDS, *CONCEPT_REQUEST_FIELDS, *CANDIDATE_PAGE_FIELDS):
         del original["request"][name]
     for feature in ("archive", "feedback"):
         del original["rate"]["features"][feature]

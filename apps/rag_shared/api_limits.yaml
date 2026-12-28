@@ -39,6 +39,8 @@ request:
   concept_synonyms_max_items: 50
   concept_description_max_chars: 2000
   concept_query_max_chars: 100
+  concept_candidate_limit_default: 50
+  concept_candidate_limit_max: 200
 rate:
   enabled: false
   features:

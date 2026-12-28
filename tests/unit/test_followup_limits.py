@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from rag_shared.limit_settings import (
     AUDIT_REQUEST_FIELDS,
+    CANDIDATE_PAGE_FIELDS,
     CONCEPT_REQUEST_FIELDS,
     DEFAULT_PATH,
     LimitSettings,
@@ -37,20 +38,21 @@ def test_bundled_values():
     assert (request.audit_range_max_days, request.audit_export_max_rows) == (366, 100000)
     assert (request.concept_term_max_chars, request.concept_synonyms_max_items) == (128, 50)
     assert (request.concept_description_max_chars, request.concept_query_max_chars) == (2000, 100)
+    assert (request.concept_candidate_limit_default, request.concept_candidate_limit_max) == (50, 200)
 
 
 def test_publication_digest_matches_base():
     settings = read_settings(DEFAULT_PATH)
     published = settings.publication_data()["request"]
-    assert not (AUDIT_REQUEST_FIELDS | CONCEPT_REQUEST_FIELDS) & published.keys()
+    assert not (AUDIT_REQUEST_FIELDS | CONCEPT_REQUEST_FIELDS | CANDIDATE_PAGE_FIELDS) & published.keys()
     assert digest(settings) == BASE_DIGEST
     legacy = raw()
-    for key in AUDIT_REQUEST_FIELDS | CONCEPT_REQUEST_FIELDS:
+    for key in AUDIT_REQUEST_FIELDS | CONCEPT_REQUEST_FIELDS | CANDIDATE_PAGE_FIELDS:
         del legacy["request"][key]
     assert digest(LimitSettings.model_validate(legacy)) == BASE_DIGEST
 
 
-@pytest.mark.parametrize("key", sorted(AUDIT_REQUEST_FIELDS | CONCEPT_REQUEST_FIELDS))
+@pytest.mark.parametrize("key", sorted(AUDIT_REQUEST_FIELDS | CONCEPT_REQUEST_FIELDS | CANDIDATE_PAGE_FIELDS))
 def test_partial_group_rejected(key):
     data = raw()
     del data["request"][key]
