@@ -69,9 +69,6 @@ async def put_raw(state, doc_id: str, data: bytes, reservation: UploadReservatio
         return await asyncio.to_thread(state.original_store.put_version, doc_id, reservation, data, reservation.sha256)
 
 
-FORMAT_NOT_ALLOWED = "이 형식으로는 올릴 수 없습니다."
-
-
 class _UploadDenied(ApiError):
     """문서 접근 거부의 감사 사유는 HTTP 오류 본문에 노출하지 않습니다."""
 
@@ -105,7 +102,6 @@ def _check_access(
     meta: dict[str, Any],
     existing: DocInfo | None,
     policy: UploadReviewPermissions,
-    source_format: FormatName,
 ) -> tuple[bool, dict[str, Any]]:
     """409·404·403·422 및 검수 필요 여부(requires_review) · 접수 범위.
     볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2)이고, 막은 까닭은 감사에만 남음(16차 93줄).
@@ -116,13 +112,13 @@ def _check_access(
     if mode == "new_version" and now is None:
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", "not_found")
     level = now.security_level if now is not None and meta.get("security_level") in (None, "") else security_level(meta)
-    answer = evaluate_upload(policy, granted(who, policy.rules), source_format, {**meta, "security_level": level}, now and asdict(now))
+    answer = evaluate_upload(policy, granted(who, policy.rules), {**meta, "security_level": level}, now and asdict(now))
     if answer.hidden:  # 없는 문서와 같은 답. 까닭은 감사에만
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", answer.refused)
     if mode == "new" and existing and answer.refused != "role_required":
         raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
     if answer.refused:
-        raise _UploadDenied(403, "ROLE_REQUIRED", FORMAT_NOT_ALLOWED if answer.format_only else NOT_ALLOWED, answer.refused)
+        raise _UploadDenied(403, "ROLE_REQUIRED", NOT_ALLOWED, answer.refused)
     if now is not None:  # 권한을 먼저 봄: 남의 부서 문서면 422 가 아니라 403
         _check_unchanged(meta, level, now)
     if answer.waiting:
@@ -231,8 +227,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     if mode == "new" and not assign:  # 개정은 위에서 조회함
         existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
-        requires_review, accepted_scope = _check_access(
-            who, mode, meta, existing, upload_review_policy(request), source_format)
+        requires_review, accepted_scope = _check_access(who, mode, meta, existing, upload_review_policy(request))
     except _UploadDenied as e:
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,

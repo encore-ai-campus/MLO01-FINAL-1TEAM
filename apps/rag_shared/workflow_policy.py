@@ -3,7 +3,6 @@
 이 파일의 이름은 이미지의 DB 계약 검사(`rag_shared.image_db`)가 봅니다.
 """
 from collections.abc import Iterable, Mapping
-from dataclasses import replace
 from typing import Any, Literal, NamedTuple
 from uuid import UUID
 
@@ -12,9 +11,9 @@ from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.permission import PUBLISHES, UPLOADS, Action, Granted, Rule, decide, granted, only_dept_missing
 from rag_shared.policy.who import ANY, own_dept
-from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, REVIEWS, UploadReviewPermissions
-from rag_shared.upload_formats import FORMATS, FormatName
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions
 
+REVIEWS = (Action.APPROVE, Action.REJECT)
 _UPLOAD_ACTIONS = (*UPLOADS.values(), Action.CHANGE_DOC_TYPE, *PUBLISHES.values())
 BATCH = "batch_import"  # 이관 명령이 접수한 길(`document_intake.via`)
 REVIEW_REASONS = ("low_confidence", "sensitive_dept", "manual_review")
@@ -26,7 +25,6 @@ class UploadAnswer(NamedTuple):
     requires_review: bool = False
     waiting: bool = False  # 검수로 갈 판인데 검수를 기다리는 판이 이미 있음
     hidden: bool = False  # 볼 수 없는 문서라 없는 문서와 같은 404 로 답할 것
-    format_only: bool = False  # 막은 까닭이 올린 파일의 형식뿐: 다른 형식이면 받음
 
 
 class PendingVersion(NamedTuple):
@@ -47,24 +45,12 @@ def upload_review_policy(request) -> UploadReviewPermissions:
     return snap.upload_review_permissions if snap is not None else DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
 
-def _formats(rule: Rule) -> tuple[str, ...]:
-    """이 규칙이 받는 형식. 판정과 화면이 함께 씀. 칸이 없는 규칙은 모든 형식."""
-    return getattr(rule, "formats", tuple(FORMATS))
-
-
-def evaluate_upload(policy: UploadReviewPermissions, g: Granted, source_format: FormatName, new: Mapping[str, Any],
-                    now: Mapping[str, Any] | None = None) -> UploadAnswer:
+def evaluate_upload(policy: UploadReviewPermissions, g: Granted, new: Mapping[str, Any], now: Mapping[str, Any] | None = None) -> UploadAnswer:
     """올려도 되는지와, 검수 없이 게시되는지. `g` 는 이 사람에게 맞는 `policy.rules`.
 
     `new` 는 올린 것의 소관 · 종류 · 등급 · 허용 부서, `now` 는 새 판이면 지금 문서의 같은 칸과 `has_pending_review`, 새 문서면 없음.
     새 판의 소관은 지금 문서로만 봄: 소관이나 열람 값을 바꾸는 새 판은 누구의 것이든 부르는 쪽이 거부함.
-    `source_format` 은 올린 파일의 형식이고, 그 형식을 받는 규칙만으로 판정함."""
-    fitting = replace(g, rules=tuple(rule for rule in g.rules if source_format in _formats(rule)))
-    answer = _judge(policy, fitting, new, now)
-    return answer._replace(format_only=answer.refused is not None and _judge(policy, g, new, now).refused is None)
-
-
-def _judge(policy: UploadReviewPermissions, g: Granted, new: Mapping[str, Any], now: Mapping[str, Any] | None) -> UploadAnswer:
+    올린 파일의 형식은 보지 않음: 검수는 올린 사람을 보고 켜고 끔."""
     mode, doc = ("new", new) if now is None else ("new_version", now)
     then = {"doc_type": new["doc_type"], "security_level": new["security_level"]}
     asked = [UPLOADS[mode], *([Action.CHANGE_DOC_TYPE] if then["doc_type"] != doc["doc_type"] else [])]
@@ -75,7 +61,7 @@ def _judge(policy: UploadReviewPermissions, g: Granted, new: Mapping[str, Any], 
     refused = [action for action, answer in answers.items() if not answer.allowed]
     if refused:
         return UploadAnswer("dept_forbidden" if all(only_dept_missing(g, action, doc, then) for action in refused) else "role_required")
-    if decide(g, PUBLISHES[mode], doc, then).allowed:
+    if decide(g, PUBLISHES[mode], doc, then).allowed and not policy.denied_on_own(g.ctx, PUBLISHES[mode]):
         return UploadAnswer(None)
     return UploadAnswer(None, requires_review=True, waiting=policy.block_overwrite_pending_review and doc.get("has_pending_review", False))
 
@@ -115,11 +101,11 @@ def capabilities_for(policy: UploadReviewPermissions, who: Reader) -> dict[str, 
     """화면에 알려 줄 값. `upload_rules` 로 내는 답은 접수의 답과 같고, 나머지 올리기 칸은 규칙들을 합친 것이라 규칙이 여럿이면 넉넉함.
 
     `upload_rules` 읽는 법: 올리기와, 종류가 바뀌면 `change_doc_type` 을 문서의 지금 값과 새 값에 각각 견줌(새 문서는 새 값만).
-    저마다 어느 줄에든 맞으면 됨. 검수 없이 게시되는지는 `publish_*` 로 같은 법으로.
-    올린 파일의 형식은 저마다의 줄의 `formats` 에 있어야 함."""
+    저마다 어느 줄에든 맞으면 됨. 검수 없이 게시되는지는 `publish_*` 로 같은 법으로."""
     ctx = who.ctx
     uploads = [rule for rule in granted(who, policy.rules).rules if set(UPLOADS.values()) & set(rule.actions) and _dept_owners(rule, ctx)]
-    direct = [rule for rule in uploads if set(PUBLISHES.values()) & set(rule.actions)]
+    shown = [action for action in _UPLOAD_ACTIONS if not policy.denied_on_own(ctx, action)]
+    direct = [rule for rule in uploads if set(PUBLISHES.values()) & set(rule.actions) & set(shown)]
     reviews = granted(who, policy.review_rules).rules  # 검수 화면의 입구와 같은 판정
     return {
         "can_upload": bool(uploads),
@@ -132,6 +118,6 @@ def capabilities_for(policy: UploadReviewPermissions, who: Reader) -> dict[str, 
         "can_review": bool(reviews),
         "is_designated_reviewer": any(rule.who.users != ANY for rule in reviews),
         "can_self_approve": bool(reviews) and not policy.denied_on_own(ctx, Action.APPROVE),
-        "upload_rules": [{"actions": [action for action in rule.actions if action in _UPLOAD_ACTIONS], "dept_owners": _dept_owners(rule, ctx),
-                          "doc_types": list(rule.doc_types), "security_levels": list(rule.security_levels), "formats": list(_formats(rule))} for rule in uploads],
+        "upload_rules": [{"actions": [action for action in rule.actions if action in shown], "dept_owners": _dept_owners(rule, ctx),
+                          "doc_types": list(rule.doc_types), "security_levels": list(rule.security_levels)} for rule in uploads],
     }

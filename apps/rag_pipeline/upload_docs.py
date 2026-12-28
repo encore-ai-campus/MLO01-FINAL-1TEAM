@@ -89,7 +89,7 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
 UPLOAD_RESPONSES = error_responses({
     400: (f"VALIDATION_FAILED: 머리말 글 값 · 업로드 사유에 {_PII_BLOCK_TEXT} 모양이 있음, 머리말 글 값에 특정 사람의 급여가 있음", IssuesError),
     401: None,
-    403: "ROLE_REQUIRED: 워크플로우 정책상 허용되지 않은 역할·업로드 방식·문서 유형·보안 등급·소관 부서·파일 형식 · "
+    403: "ROLE_REQUIRED: 워크플로우 정책상 허용되지 않은 역할·업로드 방식·문서 유형·보안 등급·소관 부서 · "
          + ACCOUNT_403,
     404: "NOT_FOUND: mode=new_version 인데 그 문서가 없거나 볼 수 없음, 열람 부서에 들지 않은 A급 문서의 새 판, 근거나 대신할 양식이 없거나 볼 수 없거나 게시돼 있지 않음",
     409: "CONFLICT: mode=new 인데 그 문서 ID가 이미 등록됐거나, 같은 문서 ID의 업로드가 처리 중이거나, 검수 대기 판이 이미 있거나, 대신할 양식을 이미 다른 사규가 대신함",

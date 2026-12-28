@@ -12,7 +12,6 @@ from rag_pipeline.convert.guides import GUIDES
 from rag_pipeline.ingestion import DocInfo
 from rag_pipeline.original import unpack
 from rag_shared.policy_settings import DEFAULTS
-from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.version_header import parse_source
 
 TEXT = "제1조(목적) 이 규정은 정산을 정한다."
@@ -73,18 +72,13 @@ def test_a_file_that_cannot_be_taken_is_refused_with_what_to_do(app, filename, d
     assert "규정." not in res.text and app.state.intake.denied == []  # 형식 오류는 감사에 남기지 않음(16차 2절 #1)
 
 
-def test_the_company_decides_which_formats_come_in_and_which_are_published_at_once(app):
-    direct = {"who": {"roles": ["ADMIN"]}, "scope": "all", "formats": ["pdf"], "actions": ["upload_new", "publish_new"]}
-    rules = DEFAULTS["upload_review_permissions"].model_dump(mode="json")
-    app.state.settings_snapshot = settings_snapshot(
-        departments=DEPTS, upload_formats=DEFAULTS["upload_formats"].model_copy(update={"allowed": ("md", "pdf")}),
-        upload_review_permissions=UploadReviewPermissions.model_validate(rules | {"rules": [*rules["rules"], direct]}))
+def test_the_company_decides_which_formats_come_in(app):
+    formats(app, allowed=("md", "pdf"))
     res = upload(app, FILES["docx"], name="a.docx", **FORM)
     assert issues(res) == ["DATA:INVALID_VALUE:file"] and res.json()["error"]["message"] == "Markdown(.md) · PDF(.pdf) 파일 하나를 올립니다."
     old = upload(app, b"x", name="a.doc", **FORM)  # 받지 않는 형식으로 저장하라고 하지 않음
     assert old.json()["error"]["message"] == "Markdown(.md) · PDF(.pdf) 파일 하나를 올립니다."
     assert upload(app, FILES["pdf"], name="a.pdf", stored=[], **FORM).status_code == 202
-    assert next(iter(app.state.intake.jobs.values())).requires_review is False
 
 
 def test_an_admin_is_stopped_at_the_door_when_a_version_waits_for_review(app):

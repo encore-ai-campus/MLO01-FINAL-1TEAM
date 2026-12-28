@@ -1,7 +1,7 @@
-"""`system_setting('upload_formats')` — 어떤 형식을 받고, 변환을 어디까지 할지. 누가 어떤 형식을 검수 없이 올리는지는 `upload_review_permissions` 의 `formats`.
+"""`system_setting('upload_formats')` — 어떤 형식을 받고, 변환을 어디까지 할지. 검수할지는 형식이 아니라 올린 사람을 봄(`upload_review_permissions`).
 
 받는 형식은 접수할 때의 값, 쪽수와 시간은 워커가 작업을 처리할 때의 값을 씁니다.
-모든 칸이 필수(기본을 채우지 않음). DB CHECK(증분 20261227_02)와 판정이 같고 통합 시험이 견준다.
+모든 칸이 필수(기본을 채우지 않음). DB CHECK(증분 20261227_06)와 판정이 같고 통합 시험이 견준다.
 """
 from typing import Annotated
 
