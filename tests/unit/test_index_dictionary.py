@@ -6,12 +6,14 @@ from datetime import UTC, date, datetime
 
 import pytest
 
+from storage_fakes import MemoryArchiveStore
+
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.search import ArchiveSearchRequest
 from rag_api.search import archive as archive_search
 from rag_pipeline import chunk_history_migrate
-from rag_pipeline.document_archive import archive_uri
 from rag_pipeline.index_dictionary import APPLIED_DICT_VERSION_MAX, combined_version, version_index_inputs
+from rag_pipeline.storage import archive_uri
 
 
 def _rows(*versions: str) -> list[dict[str, str]]:
@@ -85,7 +87,7 @@ def test_chunk_history_migrate_prepare_chunks_skips_whitespace_or_invalid_title(
     }
     with pytest.raises(chunk_history_migrate._SkipVersion) as exc:
         asyncio.run(chunk_history_migrate._prepare_chunks(
-            "MIG-001", row, s3=None, archive_bucket=None, tok=None, embed_max_tokens=512, dry_run=True,
+            "MIG-001", row, archive_store=None, tok=None, embed_max_tokens=512, dry_run=True,
         ))
     assert exc.value.reason == "missing_header"
 
@@ -103,7 +105,7 @@ def test_chunk_history_migrate_prepare_chunks_keeps_over_255_legacy_title_on_arc
         "chunk_archive_sha256": "a" * 64,
     }
     source, head, chunks = asyncio.run(chunk_history_migrate._prepare_chunks(
-        "MIG-001", row, s3=object(), archive_bucket="archive-bkt", tok=None, embed_max_tokens=512, dry_run=True,
+        "MIG-001", row, archive_store=MemoryArchiveStore(bucket="archive-bkt"), tok=None, embed_max_tokens=512, dry_run=True,
     ))
     assert (source, head["title"], chunks) == ("archive", long_title, [])
 

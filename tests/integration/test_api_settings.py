@@ -263,8 +263,6 @@ def test_ojt_put_department_and_public_real_rag_app_and_worker_propagation(monke
 
 
 def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeypatch, caplog):
-    object_store = SimpleNamespace(get_bucket_versioning=lambda **_: {"Status": "Enabled"})
-
     async def run():
         async with isolated_db() as db:
             owner = db.owner
@@ -287,7 +285,8 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                 pipe_app = pipe_main.create_app()
                 pipe_poller_app = pipe_main.create_app()
 
-                with patch.object(pipe_main.boto3, "client", return_value=object_store):
+                from storage_fakes import MemoryOriginalStore
+                with patch.object(pipe_main, "build_original_store", side_effect=lambda cfg: MemoryOriginalStore(cfg.raw_bucket)):
                     async with (
                         pipe_app.router.lifespan_context(pipe_app),
                         pipe_poller_app.router.lifespan_context(pipe_poller_app),
@@ -517,7 +516,6 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
 
 def test_pack_switch_direct_put_blocked_until_reauth(monkeypatch):
     """재인증 계약 전: 유효한 ADMIN 세션이 게이트를 통과한 다른 팩으로 APP 을 직접 불러도 403 REAUTH_REQUIRED, 아무것도 안 바뀜."""
-    object_store = SimpleNamespace(get_bucket_versioning=lambda **_: {"Status": "Enabled"})
 
     async def run():
         async with isolated_db() as db:
@@ -540,8 +538,9 @@ def test_pack_switch_direct_put_blocked_until_reauth(monkeypatch):
                 for k, v in _base_pipe_env(db.dsn("rag_pipeline")).items():
                     monkeypatch.setenv(k, v)
                 pipe_app = pipe_main.create_app()
+                from storage_fakes import MemoryOriginalStore
                 with (
-                    patch.object(pipe_main.boto3, "client", return_value=object_store),
+                    patch.object(pipe_main, "build_original_store", side_effect=lambda cfg: MemoryOriginalStore(cfg.raw_bucket)),
                     patch.object(internal_sync, "reload_pipe_snapshot", wraps=internal_sync.reload_pipe_snapshot) as reload,
                 ):
                     async with pipe_app.router.lifespan_context(pipe_app), httpx.AsyncClient(

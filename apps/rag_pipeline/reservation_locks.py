@@ -32,6 +32,13 @@ async def advisory_lock(conn, namespace: int, key: str, *, wait: bool = False):
     try:
         yield held
     finally:
-        if held and not connection_lost(conn):
-            with suppress(asyncpg.PostgresConnectionError, asyncpg.InterfaceError, OSError):
-                await unlock_advisory(conn, namespace, key)
+        if held:
+            await _release(conn, namespace, key)
+
+
+async def _release(conn, namespace: int, key: str) -> None:
+    """끊긴 연결에는 풀기를 보내지 않고, 풀기 실패는 삼킴."""
+    if connection_lost(conn):
+        return
+    with suppress(asyncpg.PostgresConnectionError, asyncpg.InterfaceError, OSError):
+        await unlock_advisory(conn, namespace, key)
