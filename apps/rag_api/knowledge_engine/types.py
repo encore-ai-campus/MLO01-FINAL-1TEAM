@@ -87,6 +87,7 @@ class Trace:
     vector_hits: int
     graph_hits: int = 0
     ms: dict[str, int] = field(default_factory=dict, compare=False)  # 구간마다 걸린 시간. `vector` 는 임베딩을 기다린 시간을 넣은 값
+    embedding: list[str] = field(default_factory=list, compare=False)  # 원격 임베딩에 보낸 것(`embed_egress.SENT`). 임베딩을 부를 때마다 하나
 
 
 @dataclass(frozen=True)

@@ -12,6 +12,7 @@ from rag_api.contracts.qa import Answered, FallbackExcerpts, InsufficientEvidenc
 from rag_api.knowledge_engine.ranking import number, numbers
 from rag_api.knowledge_engine.types import RetrievalResult, RetrievedChunk
 from rag_api.qa.evidence import Judged, Piece
+from rag_api.shared.embed_egress import widest
 from rag_shared.current_version import KST
 from rag_shared.version_name import NAME_MAX
 
@@ -96,6 +97,7 @@ class AnswerTrail:
         return {
             "trace_id": self.trace_id, "answered_at": self.answered_at.isoformat(timespec="milliseconds"),
             "result": RESULTS[ended] if ended else FAILED, "llm": self.llm,
+            "embedding": widest(what for attempt in self.attempts for what in attempt.found.trace.embedding),
             "docs": [{"doc_id": doc.doc_id, "version_id": str(doc.version_id), "security_level": doc.security_level,
                       "shown": doc.doc_id in shown, "sent": self.sent} for doc in docs.values()],
         }

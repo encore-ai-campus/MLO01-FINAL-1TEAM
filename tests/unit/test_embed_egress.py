@@ -12,7 +12,7 @@ from rag_api import main
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.shared.config import Config
-from rag_api.shared.embed_egress import EmbeddingTransferBlocked, PolicyCheckedEmbedder
+from rag_api.shared.embed_egress import EmbeddingTransferBlocked, PolicyCheckedEmbedder, widest
 from rag_shared.llm_options import origin
 from rag_shared.llm_policy import REWRITE_FIELDS, load_transfer_policy
 from rag_shared.embed_check import load_reference
@@ -277,22 +277,49 @@ def test_unapproved_or_approval_error_blocks_without_second_check(tmp_path):
     assert calls == [("B",)] and embedded == []
 
 
-@pytest.mark.parametrize("policy_text", ["{broken", json.dumps({"rules": [embed_rule()]})])
-def test_blocked_both_checks_leaves_no_history_stripped_log(tmp_path, caplog, policy_text):
-    path = tmp_path / "policy.json"
-    path.write_text(policy_text, encoding="utf-8")
-    checked, embedded = remote_embedder(load_transfer_policy(str(path)).approval())
-    # 정책 파일 오류(invalid) · 지금 팩(ecommerce)이 없는 규칙: 두 확인 모두 거절
-    with caplog.at_level(logging.INFO, logger="rag_api.shared.embed_egress"), pytest.raises(EmbeddingTransferBlocked):
-        checked.embed_query(MIXED, pack="ecommerce", question_text=QUESTION)
-    assert embedded == []
-    assert not [r for r in caplog.records if getattr(r, "event", None) == "search.embed_history_stripped"]
+@pytest.mark.parametrize("rules, pack, question, noted", [
+    ([embed_rule(grades=("B", "D"), fields=("question", "history"))], "it_service", QUESTION, "history"),
+    ([embed_rule()], "it_service", QUESTION, "question"),
+    ([embed_rule(grades=("B", "D"), fields=("question", "history"))], "it_service", None, "question"),  # 이력이 섞이지 않은 글
+    ([embed_rule()], "ecommerce", QUESTION, "blocked"),
+    ([embed_rule()], None, None, "blocked"),
+])
+def test_what_leaves_is_noted_before_it_is_sent(tmp_path, rules, pack, question, noted):
+    """답변 기록에 적는 말. 보내기 앞에 알리므로 임베딩 서버가 답하지 않아도 나간 것으로 남음."""
+    spy, _ = embed_policy_spy(tmp_path, *rules)
+    checked, embedded = remote_embedder(spy)
+    seen = []
+
+    def note(what):
+        assert embedded == []
+        seen.append(what)
+    try:
+        checked.embed_query(MIXED, pack=pack, question_text=question, note=note)
+    except EmbeddingTransferBlocked:
+        assert noted == "blocked"
+    assert seen == [noted] and bool(embedded) == (noted != "blocked")
+
+
+def test_an_approval_that_fails_counts_as_blocked():
+    def boom(transfer):
+        raise RuntimeError("policy backend down")
+    seen = []
+    with pytest.raises(EmbeddingTransferBlocked):
+        remote_embedder(boom)[0].embed_query(MIXED, pack="it_service", note=seen.append)
+    assert seen == ["blocked"]
+
+
+def test_the_widest_of_several_searches_is_recorded():
+    order = ["none", "blocked", "question", "history"]
+    for n, what in enumerate(order):
+        assert widest(order[:n + 1]) == widest(reversed(order[:n + 1])) == what
+    assert widest([]) == "none"
 
 
 def test_loopback_embeds_mixed_text_without_approval(tmp_path):
     spy, checks = embed_policy_spy(tmp_path, embed_rule())
     local, embedded = remote_embedder(spy, Config(database_url="x", embed_base_url="http://127.0.0.1:11434/v1"))
-    local.embed_query(MIXED, pack="it_service", question_text=QUESTION)
+    local.embed_query(MIXED, pack="it_service", question_text=QUESTION, note=pytest.fail)  # 밖으로 나간 것이 아님
     assert embedded == [MIXED] and checks == []
 
 
@@ -303,7 +330,7 @@ def test_engine_embeds_this_question_while_keywords_use_mixed_text(tmp_path):
     ports = FakePorts(keyword_rows=[row("A", doc_id="D1", bm25=2.0)], vector_rows=[row("B", doc_id="D2", distance=0.1)])
     res = asyncio.run(ports.engine(embedder=checked, config=REMOTE).retrieve(
         RetrievalQuery(MIXED, question_text=QUESTION, gate=Gate.READ, tuning=TUNING), default_reader(HR), today=D1))
-    assert embedded == [QUESTION]
+    assert embedded == [QUESTION] and res.trace.embedding == ["question"]
     assert ports.calls["keyword"][1][0] == " ".join(tokenize_ko(MIXED))
     assert res.status.is_fallback is False and res.status.reason_codes == ()
     assert {c.chunk_id for c in res.chunks} == {"A", "B"}
@@ -314,15 +341,3 @@ def test_engine_embeds_this_question_while_keywords_use_mixed_text(tmp_path):
     res = asyncio.run(ports.engine(embedder=plain).retrieve(RetrievalQuery(MIXED, question_text=QUESTION, gate=Gate.READ, tuning=TUNING), default_reader(HR), today=D1))
     assert plain.texts == [MIXED]
     assert res.status.is_fallback is False and "vector" in ports.calls
-
-
-def test_history_stripped_log_has_no_text(tmp_path, caplog):
-    spy, _ = embed_policy_spy(tmp_path, embed_rule())
-    checked, _ = remote_embedder(spy)
-    with caplog.at_level(logging.INFO, logger="rag_api.shared.embed_egress"):
-        checked.embed_query(MIXED, pack="it_service", question_text=QUESTION)
-    records = [r for r in caplog.records if getattr(r, "event", None) == "search.embed_history_stripped"]
-    assert len(records) == 1 and records[0].levelno == logging.INFO
-    dumped = repr(vars(records[0])) + records[0].getMessage()
-    assert PREV_MARK not in dumped and QUESTION not in dumped
-    assert not any(hasattr(records[0], k) for k in ("user_id", "actor", "actor_id"))
