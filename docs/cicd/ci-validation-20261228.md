@@ -90,3 +90,22 @@ A는 APP 전체, A′는 현재 APP 빌드·Compose·배포 안전성 단위 시
 - #210의 test_card_policy.py는 이미 자동 수집한다. ci-card-proposal.patch는 공통 카드 코드와 test_shared.py·regression14.py가 들어올 때 적용한다. 독립 14조합은 별도 명령이 필요하다. ci-authority-proposal.patch는 그 다음 권한 코드와 test_access_provider.py 및 access.socket·access@.service가 함께 들어올 때 적용한다. 임시본에 코드와 CI를 이 순서로 적용해 파일 참조와 셸 문법을 확인했다. 현재 필수 등록은 없다. 대규모 혼합 PR은 전용 paths 필터와 실제 실행 여부를 별도로 확인한다.
 - #221의 실제 시험은 #218 A·B와 #200 LOCAL이 적용된 전용 일회성 PostgreSQL 환경이 필요하다. 구문 검사 성공으로 기능 검증을 대체할 수 없다.
 - 충돌 조율 범위는 .github/scripts의 ci_diff·classify_changes·verify_inputs와 시험, infra/database/tests의 DB 분류기와 시험, APP·WEB·PIPE·RAG·DB 및 네 계약 CI 워크플로다. #210의 plane-notify-ci.yml과 알림 카드 구현은 변경하지 않았다. 정리방은 #216 통합 후 #217 최신화, 두 필수 상태와 계약 검사, 독립 승인 및 미해결 대화를 다시 확인한다.
+
+## 5차 실사례 · dev 선행 병합과 얕은 체크아웃
+
+[#217 RAG 판정 실패](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52220046171/job/161483592575)와
+[DB 필수 상태](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52220046260/job/161483816755)를 보존한다.
+PR의 이벤트 기준은 `6787c137`이었고, #218이 선행 병합돼 실제 checkout `b0c3ac9a`의 부모는
+`e75588b8`과 `b180c8a5`였다. #217 단독 실행은 깊이 2에 이벤트 기준 커밋이 없어 명시적으로 실패했다.
+이벤트 기준을 무조건 더 가져오면 37개에 다른 변경이 섞인다. 실제 첫 부모와 비교하면 31개다.
+두 목록에는 같은 경로의 편집도 있어 #218의 7개를 단순히 빼면 안 된다.
+
+재현 시 원래 병합 객체를 보유한 로컬 저장소에서 빈 임시 저장소로 그 객체만 depth 2로 가져온다.
+두 번째 부모가 이벤트의 PR HEAD인지 확인한다. #216의 ci_diff.comparison_base에 기존 이벤트와
+실제 checkout SHA를 넣고 반환한 기준이 첫 부모인지 확인한다. 서비스와 DB 양쪽에서
+git diff --name-only --no-renames -z 결과를 사용한다. 이벤트의 기존 기준을 찾을 수 없어도
+검증된 부모를 사용할 수 있어야 한다. checkout과 이벤트 불일치, 부모 누락은 실패해야 한다.
+
+#216 `784b0031`은 새 dev를 포함하고 변경 파일은 11개다. 별도 사본에서 판정 시험 24건,
+#217과의 결합본에서 서비스 38건과 DB 15건이 통과했다. 최종 dev 최신화와 독립 승인은
+#216이 정식 병합된 뒤 새 SHA 기준으로 다시 확인한다. 두 병합 사이 다른 PR은 병합하지 않는다.
