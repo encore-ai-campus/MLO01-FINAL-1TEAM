@@ -41,7 +41,7 @@ async def ask_embedder(worker, conn, job) -> None:
 
 async def ask_reader(worker, conn, job) -> None:
     """스캔본인지는 바꿔 보아야 알므로 PDF 면 물음. 서버가 없거나 회사가 끈 설치는 묻지 않음."""
-    if not job.attempt_count or job.source_format != "pdf" or worker.text_reader is None:
+    if not job.attempt_count or job.source_format != "pdf":
         return
     if Reading.of(worker.text_reader, await job_policy(conn, "scan", worker.last_policy, job.trace_id)) is None:
         return
