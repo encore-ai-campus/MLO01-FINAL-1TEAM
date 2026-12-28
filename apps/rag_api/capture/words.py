@@ -6,7 +6,7 @@ from itertools import groupby
 
 from rag_api.contracts.capture import ErrorCode
 from rag_api.shared.question_pii import without_pii
-from rag_shared.cleanse import DASHES
+from rag_shared.pii_rules import DASHES
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.text_reading import Block, Text
 
