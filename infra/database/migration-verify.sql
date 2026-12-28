@@ -362,6 +362,15 @@ BEGIN
     ) THEN
         RETURN;
     END IF;
+    -- LOCAL may be reviewed separately from A/B. Check its full predecessor
+    -- even when the generic prefix loop ends at an earlier release.
+    IF NOT ARRAY['20261202_01','20261203_01','20261208_00','20261208_01',
+                 '20261208_02','20261208_03','20261208_04','20261209_01',
+                 '20261209_02','20261209_03','20261210_01','20261220_01',
+                 '20261220_02','20261221_01','20261223_01','20261223_02'] <@
+           ARRAY(SELECT h.version::text FROM db_release.migration_history h) THEN
+        RAISE EXCEPTION 'Migration history is missing a prerequisite for 20261223_04';
+    END IF;
     IF NOT EXISTS (
         SELECT FROM db_release.migration_history h
         WHERE h.version='20261223_04' AND to_jsonb(h)->>'filename'='20261223_04_local_auth.sql'

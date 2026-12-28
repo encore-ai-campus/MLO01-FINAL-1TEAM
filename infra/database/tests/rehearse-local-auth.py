@@ -98,6 +98,8 @@ def main(container, db):
             raise AssertionError("Rejected preparation changed ACLs, history or schema")
 
     for mutation, reason in (
+        ("DELETE FROM db_release.migration_history WHERE version='20261223_02';",
+         "missing a prerequisite for 20261223_04"),
         ("UPDATE db_release.migration_history SET filename='unexpected.sql' WHERE version='20261223_04';",
          "Unexpected LOCAL migration filename"),
         ("GRANT DELETE ON public.auth_audit_log TO rag_auth;", "Unexpected LOCAL audit"),
