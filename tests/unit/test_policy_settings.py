@@ -16,6 +16,25 @@ def test_registry_lists_optional_keys_with_defaults():
         assert parse_setting(key, DEFAULTS[key].model_dump(mode="json")) == DEFAULTS[key]
 
 
+# 메인기획 조각 규격(경계 계약 5.3 의 표)
+SIZES = {"target_min_chars": 280, "target_max_chars": 880, "short_unit_chars": 220, "orphan_tail_chars": 150, "tail_merge_max_chars": 1050, "table_max_chars": 1100,
+         "heading_extra_chars": 250, "tiny_chars": 40, "body_min_tokens": 250, "law_lead_max_chars": 120, "law_lead_min_chars": 12, "lead_repeat_max_chars": 40,
+         "lead_repeat_prefix_chars": 15}
+
+
+@pytest.mark.parametrize("changes, accepted", [
+    ({"target_max_chars": 1050}, True), ({"target_max_chars": 1051}, False), ({"target_min_chars": 879}, True), ({"target_min_chars": 880}, False),
+    ({"tail_merge_max_chars": 1100}, True), ({"tail_merge_max_chars": 1101}, False), ({"tiny_chars": 0}, False), ({"embed_max_tokens": 1024}, False),
+])
+def test_index_profile_keeps_the_sizes_in_order(changes, accepted):
+    try:
+        parse_setting("index_profile", {"chunking": SIZES | changes})
+    except ValueError:
+        assert not accepted
+    else:
+        assert accepted
+
+
 def test_defaults_match_current_behavior():
     assert DEFAULTS["feature_permissions"].model_dump(mode="json", exclude_defaults=True) == {"rules": [
         {"who": {"roles": ["ADMIN"]}, "scope": "all",
@@ -54,6 +73,7 @@ def test_defaults_match_current_behavior():
     assert DEFAULTS["auto_classify"].model_dump(mode="json") == {  # 0.60 · HR · FIN · 바로 게시는 04 ERD v2.1 64 · 65줄, 나머지는 원문 없음
         "min_confidence": 0.6, "sensitive_depts": ["HR", "FIN"], "sensitive_share": 0.2, "publish_clear": True, "hold_dept": "COMMON",
         "hold_words": ["정리해고", "기밀", "대외비", "비공개"], "rule_title_words": ["규정", "규칙", "세칙", "내규", "지침"], "form_title_words": ["양식", "서식", "신청서"]}
+    assert DEFAULTS["index_profile"].model_dump(mode="json") == {"chunking": SIZES}
     # 규칙의 칸이 늘면 여기서 실패함: 뒤 단계의 칸은 그 단계의 키의 하위 모델에만 더함(옛 앱이 저장된 값을 못 읽음)
     every = {"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"], "security_levels": ["A", "B", "C", "D"]}
     states = ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify"]
