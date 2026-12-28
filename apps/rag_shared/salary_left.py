@@ -13,7 +13,8 @@ from typing import NamedTuple
 
 from rag_shared.person_names import People, people
 from rag_shared.salary_table import is_person_label
-from rag_shared.salary_words import UNITS, WIDE_PAY, amount_spans, closed_up, has_amount, has_money, joined, sentences
+from rag_shared.set_apart import closed_up
+from rag_shared.salary_words import UNITS, WIDE_PAY, amount_spans, has_amount, has_money, joined, sentences
 
 _IN_UNITS = re.compile(rf"단위\s*+[:：]?\s*+[{UNITS}]*+\s*+원")  # `단위: 백만원` 이면 두 자리 수도 금액
 _TWO_DIGITS = re.compile(r"(?<!\d)\d{2,}(?!\d)")

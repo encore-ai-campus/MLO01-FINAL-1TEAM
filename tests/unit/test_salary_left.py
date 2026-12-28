@@ -7,7 +7,7 @@ from rag_shared.cleanse import cleanse, mask_pii
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared import salary_left
 from rag_shared.salary_left import pay_left
-from rag_shared.salary_words import closed_up
+from rag_shared.set_apart import closed_up
 from rag_shared.source_header import header_pii
 
 

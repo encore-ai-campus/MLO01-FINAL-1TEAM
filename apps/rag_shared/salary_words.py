@@ -6,6 +6,8 @@
 import re
 from collections.abc import Iterable, Iterator
 
+from rag_shared.set_apart import APART, closed_up
+
 # --- 급여 낱말 ---
 _CORE = "연봉|월급|기본급|상여|임금|성과급|인센티브|퇴직금|봉급"
 _REWARD = "(?<!유지)(?<!하자)(?<!개)보수(?!교육|공사)"
@@ -43,7 +45,7 @@ def has_amount(text: str) -> bool:
 
 def amount_spans(line: str) -> set[tuple[int, int]]:
     """금액으로 볼 수의 자리. 적힌 대로와, 벌어진 글자를 붙인 것 둘 다."""
-    gaps = [i for m in _APART.finditer(line) for i in range(*m.span()) if line[i].isspace()]
+    gaps = [i for m in APART.finditer(line) for i in range(*m.span()) if line[i].isspace()]
     at = sorted(set(range(len(line))).difference(gaps))
     closed = ((at[m.start()], at[m.end() - 1] + 1) for m in _WIDE_FIGURE.finditer(closed_up(line)) if _is_amount(m)) if gaps else ()
     spans = {*(m.span() for m in _WIDE_FIGURE.finditer(line) if _is_amount(m)), *closed}
@@ -85,7 +87,6 @@ def _is_amount(figure: re.Match) -> bool:
 HONORIFIC = re.compile(r"[가-힣A-Za-z]\s?(?:씨|님)(?:(?![가-힣])|(?=[의은는이가을를께도와과]))|사번")  # 뒤에 조사는 됨, "씨앗"은 아님
 NAMED_HONORIFIC = re.compile(r"(?<![가-힣])[가-힣]{2,4}\s?(?:씨|님|귀하)(?:(?![가-힣])|(?=[의은는이가을를께도와과에]))")  # 이름만 한 길이의 말 뒤
 _SENTENCE_GAP = re.compile(r"(?<=[.!?])\s+")
-_APART = re.compile(r"(?<!\S)\S(?:[^\S\n]++\S(?!\S))+")  # 한 글자씩 떨어진 말
 
 
 def sentences(line: str) -> Iterator[tuple[int, str]]:
@@ -95,8 +96,3 @@ def sentences(line: str) -> Iterator[tuple[int, str]]:
         yield start, line[start:gap.start()]
         start = gap.end()
     yield start, line[start:]
-
-
-def closed_up(line: str) -> str:
-    """서식의 벌어진 글자를 붙임: `기 본 급  3 , 4 0 0` → `기본급3,400`. 판정할 때만 씀."""
-    return _APART.sub(lambda m: "".join(m[0].split()), line)
