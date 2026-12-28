@@ -4,6 +4,7 @@ import ssl
 import struct
 import subprocess
 import threading
+import time
 import zlib
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,7 +25,7 @@ class ReadingServer:
     def __init__(self, url: str) -> None:
         self.url = url
         self.received: list[tuple[str, bytes]] = []  # (Content-Type, 본문)
-        self.status, self.headers = 200, {}
+        self.status, self.headers, self.drip_s = 200, {}, 0.0  # `drip_s`: 답을 한 글자씩 보내는 사이
         self.arrived, self.go = threading.Event(), threading.Event()
         self.go.set()
         self.says()
@@ -44,7 +45,9 @@ def _handler(server: ReadingServer):
             for name, value in {**server.headers, "Content-Length": str(len(server.answer))}.items():
                 self.send_header(name, value)
             self.end_headers()
-            self.wfile.write(server.answer)
+            for part in ([server.answer] if not server.drip_s else [server.answer[i:i + 1] for i in range(len(server.answer))]):
+                self.wfile.write(part)
+                time.sleep(server.drip_s)
 
         def log_message(self, *args):
             pass

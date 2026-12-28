@@ -89,6 +89,14 @@ def test_proxy_variables_are_not_read(monkeypatch):
         assert len(server.received) == 1 and proxy.received == []
 
 
+def test_a_server_that_drips_its_answer_is_cut_too():
+    """바이트 사이의 끝(httpx)만으로는 끝나지 않는 답."""
+    with reading_server() as server:
+        server.says("가" * 20)
+        server.drip_s = 0.05
+        assert failure(server.url, text_reading_timeout_s=0.3) == "TIMEOUT"
+
+
 def test_a_dead_or_slow_server():
     with reading_server() as server:
         dead = server.url
@@ -123,7 +131,7 @@ def test_a_picture_waits_for_a_slot_only_so_long():
     async def go():
         with reading_server() as server:
             reader = text_reader(TextReadingSettings(text_reading_origin=server.url, text_reading_timeout_s=0.1, text_reading_max_concurrency=1))
-            async with reader.slot():
+            async with reader.slot(), asyncio.timeout(1):
                 with pytest.raises(ReadFailed, match="BUSY"):
                     async with reader.slot():
                         pass
