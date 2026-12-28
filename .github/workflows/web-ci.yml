@@ -2,6 +2,8 @@ name: WEB CI
 
 on:
   pull_request:
+    # Retargeting a PR sends edited. Recheck the merge even for the same head.
+    types: [opened, synchronize, reopened, edited]
     branches: [dev, main]
   push:
     branches: [dev, main]
@@ -16,6 +18,11 @@ on:
 permissions:
   contents: read
 
+# Only a superseded PR revision may be cancelled. Push and manual runs are unique.
+concurrency:
+  group: ci-web-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -26,7 +33,8 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
-          fetch-depth: 0
+          # PR scope needs only the merge and its parents. Preserve full history elsewhere.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
           persist-credentials: false
       - name: Classify WEB and HTTP contract changes
         id: scope
@@ -58,7 +66,7 @@ jobs:
         if: steps.scope.outputs.web_ci == 'true'
         run: |
           pip install -r requirements.txt -r infra/web/requirements.txt
-          PYTHONPATH=apps python -m unittest discover -s infra/web/tests -v
+          PYTHONPATH=apps python .github/scripts/run_web_tests.py
       - name: Build and verify WEB image and Compose
         if: steps.scope.outputs.web_ci == 'true'
         env:

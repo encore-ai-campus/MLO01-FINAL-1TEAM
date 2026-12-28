@@ -1,11 +1,8 @@
 name: Release Contract CI
 
 on:
-  pull_request:
-    branches: [dev, main]
-    paths:
-      - 'infra/release/**'
-      - '.github/workflows/release-contract-ci.yml'
+  # APP scope selects PR contract jobs from the complete Git diff.
+  workflow_call:
   push:
     branches: [dev]
     paths:

@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -102,22 +103,59 @@ def command(args, *, env=None, stdin=None, timeout=90, capture=False):
     return done.stdout.strip() if capture else None
 
 
-def github_json(path):
+def private_bytes(path, label):
+    # Inspect and read the same inode. Never block on a substituted FIFO.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise
+    except OSError:
+        raise RuntimeError(f"Unsafe {label}") from None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise RuntimeError(f"Unsafe {label}")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            return stream.read()
+    finally:
+        os.close(fd)
+
+
+def deployment_token(app, *, optional=False):
+    path = app / "cd" / "gh-token"
+    try:
+        raw = private_bytes(path, "GitHub deployment credential file")
+    except FileNotFoundError:
+        if optional:
+            return None
+        raise
+    value = raw.decode("ascii", errors="replace").strip()
+    if not value or not value.isascii() or not value.isprintable() or " " in value:
+        raise RuntimeError("Invalid GitHub deployment credential file")
+    return value
+
+
+def github_json(path, *, token=None):
     url = f"https://api.github.com/repos/{REPO}/{path}"
-    with urlopen(Request(url, headers={"Accept": "application/vnd.github+json"}), timeout=15) as response:
+    request = Request(url, headers={"Accept": "application/vnd.github+json"})
+    if token is not None:
+        # Never forward a deployment credential on a redirect.
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    with urlopen(request, timeout=15) as response:
         return json.load(response)
 
 
-def successful_ci(sha):
+def successful_ci(sha, *, token=None):
     query = urlencode({"branch": "dev", "event": "push", "head_sha": sha, "per_page": 30})
-    runs = github_json(f"actions/workflows/rag-ci.yml/runs?{query}")["workflow_runs"]
+    runs = github_json(f"actions/workflows/rag-ci.yml/runs?{query}", token=token)["workflow_runs"]
     for run in runs:
         if (run["head_sha"] == sha and run["head_branch"] == "dev" and run["event"] == "push"
                 and run["head_repository"]["full_name"].lower() == REPO.lower()
                 and run["path"].split("@")[0] == WORKFLOW):
             if run["status"] != "completed" or run["conclusion"] != "success":
                 break
-            jobs = github_json(f"actions/runs/{run['id']}/jobs?filter=latest")["jobs"]
+            jobs = github_json(f"actions/runs/{run['id']}/jobs?filter=latest", token=token)["jobs"]
             if any(job["name"] == "Publish tested RAG image" and job["conclusion"] == "success"
                    for job in jobs):
                 return run["id"]
@@ -140,16 +178,35 @@ class Runtime:
     def run(self, args, **kwargs):
         env = self.env.copy()
 
+        if args[:2] in (["docker", "buildx"], ["docker", "pull"], ["gh", "attestation"]):
+            # Keep registry credentials out of Compose, DB probes and service profiles.
+            folder = self.app / "cd" / "ghcr"
+            try:
+                info = folder.lstat()
+            except FileNotFoundError:
+                pass  # Existing installations use Docker's default credential store.
+            else:
+                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                        or info.st_mode & 0o077):
+                    raise RuntimeError("Unsafe registry credential directory")
+                config = private_bytes(folder / "config.json", "registry credential file")
+                try:
+                    registry = json.loads(config)
+                    auth = registry["auths"]["ghcr.io"]["auth"]
+                    if not isinstance(auth, str) or not auth.strip():
+                        raise ValueError
+                except (TypeError, KeyError, ValueError):
+                    raise RuntimeError("Missing GHCR login in dedicated registry store") from None
+                env["DOCKER_CONFIG"] = str(folder)
+
         if args[0] == "gh":
-            env["GH_TOKEN"] = (
-                self.app / "cd" / "gh-token"
-            ).read_text().strip()
+            env["GH_TOKEN"] = deployment_token(self.app)
 
         return command(args, env=env, **kwargs)
 
     def candidate(self, approved):
         sha, digest = approved["sha"], approved["digest"]
-        ci = successful_ci(sha)
+        ci = successful_ci(sha, token=deployment_token(self.app, optional=True))
         tag = f"{IMAGE}:sha-{sha}"
         manifest = self.run(["docker", "buildx", "imagetools", "inspect",
                              "--format", "{{.Manifest}}", tag], capture=True)
@@ -211,17 +268,90 @@ class Runtime:
         self.run(["docker", "stop", ids])
         self.run(["docker", "rm", ids])
 
+    def service_env(self, target, *, pin=False):
+        """Opt in per host. Never fall back to .env for a recorded profile."""
+        folder = self.app / "db-profiles"
+        expected = target.get("profile_sha256")
+        try:
+            info = folder.lstat()
+        except FileNotFoundError:
+            if "profile_sha256" in target:
+                raise RuntimeError("Recorded database profile directory is missing") from None
+            return None
+        image = target["image_id"]
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or not DIGEST.fullmatch(image)):
+            raise RuntimeError("Unsafe database profile directory or image ID")
+        path = folder / (image.split(":")[1] + ".env")
+        value = hashlib.sha256(private_bytes(path, "database profile")).hexdigest()
+        if pin and "profile_sha256" not in target:
+            target["profile_sha256"] = value
+        elif expected != value:
+            raise RuntimeError("Database profile changed or was not verified")
+        return path
+
+    def check_profile_source(self, target, profile):
+        # --env-file alone only supplies interpolation. Inspect the service's
+        # unresolved env_file before using this Compose file for a DB probe.
+        model = self.compose(target, ["config", "--no-env-resolution", "--format", "json"],
+                             capture=True)
+        try:
+            service = json.loads(model)["services"]["rag-api"]
+            source, = service["env_file"]
+            if (not isinstance(source, dict) or source.get("path") != str(profile)
+                    or source.get("required", True) is not True or service.get("environment")):
+                raise ValueError
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise RuntimeError("Compose must use only the selected database profile") from None
+
+    def check_live_database(self, target):
+        if self.service_env(target) is None:
+            return
+        try:
+            rendered = json.loads(self.compose(target, ["config", "--format", "json"], capture=True))
+            desired = rendered["services"]["rag-api"]["environment"]
+            variables = json.loads(self.run(["docker", "inspect", "--type", "container", "--format",
+                                             "{{json .Config.Env}}", "rag-api"], capture=True))
+            actual = dict(item.split("=", 1) for item in variables)
+            if not isinstance(desired, dict):
+                raise ValueError
+            # Compose serializes each literal dollar twice. Inspect returns
+            # the original bytes, so unescape only the rendered side, once.
+            desired = {k: v.replace("$$", "$") if isinstance(v, str) else v
+                       for k, v in desired.items()}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise RuntimeError("Cannot validate the running database binding") from None
+        for name, default in (("DATABASE_URL", None), ("RAG_DB_NAME", "rag_dev"),
+                              ("RAG_DB_CONTRACT", "v1.12")):
+            if not actual.get(name, default) or actual.get(name, default) != desired.get(name, default):
+                raise RuntimeError("Running database binding differs from the selected profile")
+        # The RAG connection alone does not identify the active login service.
+        # Compare in memory only. Never persist the separate auth DSN or key.
+        for name in ("AUTH_MODE", "AUTH_REQUIRED", "AUTH_DATABASE_URL", "AUTH_PUBLIC_ORIGIN",
+                     "AUTH_ACCOUNT_DATABASE_URL", "AUTH_ACCOUNT_WRITES_ENABLED", "AUTH_HMAC_KEY",
+                     "FORWARDED_ALLOW_IPS"):
+            if actual.get(name) != desired.get(name):
+                raise RuntimeError("Running authentication settings differ from the selected profile")
+
     def preserve(self):
         image, _ = self.live()
         # Preserve the first deployment too, even if it was built locally.
         tag = "rag-api:cd-rollback-" + image.split(":")[1]
         self.run(["docker", "image", "tag", image, tag])
-        return {"ref": tag, "image_id": image}
+        target = {"ref": tag, "image_id": image}
+        if self.service_env(target, pin=True):
+            self.check_live_database(target)
+            self.preflight(target, rollback=True)
+        return target
 
     def compose(self, target, args, **kwargs):
+        profile = self.service_env(target)
+        env = {**self.env, "RAG_IMAGE": target["ref"]}
+        if profile:
+            env["RAG_SERVICE_ENV_FILE"] = str(profile)
         cmd = ["docker", "compose", "--project-name", self.project, "--project-directory", str(self.app),
-               "--env-file", str(self.app / ".env"), "-f", str(self.app / "compose.yml")]
-        return command(cmd + args, env={**self.env, "RAG_IMAGE": target["ref"]}, **kwargs)
+               "--env-file", str(profile or self.app / ".env"), "-f", str(self.app / "compose.yml")]
+        return command(cmd + args, env=env, **kwargs)
 
     def rollback_contract(self, image_id):
         variables = json.loads(self.run(
@@ -252,6 +382,9 @@ class Runtime:
     def preflight(self, target, *, rollback=False):
         if self.image_id(target["ref"]) != target["image_id"]:
             raise RuntimeError("Local image does not match the recorded image ID")
+        profile = self.service_env(target, pin=not rollback)
+        if profile:
+            self.check_profile_source(target, profile)
         flags = ["run", "--rm", "-T", "--no-deps", "--pull", "never"]
         if rollback:
             contract, features = self.rollback_contract(target["image_id"])
@@ -263,6 +396,9 @@ class Runtime:
     def activate(self, target):
         if self.image_id(target["ref"]) != target["image_id"]:
             raise RuntimeError("Local image does not match the recorded image ID")
+        profile = self.service_env(target)
+        if profile:
+            self.check_profile_source(target, profile)
         self.compose(target, ["up", "-d", "--no-build", "--no-deps", "--pull", "never", "rag-api"],
                      timeout=120)
 
@@ -282,6 +418,7 @@ class Runtime:
             smoke()
 
         wait_healthy(check)
+        self.check_live_database(target)
 
 
 class Deployment:
@@ -320,7 +457,8 @@ class Deployment:
                     raise RuntimeError("Malformed pending recovery image")
             previous, target = pending["previous"], pending["target"]
             if previous is None:
-                if pending.get("bootstrap") is not True or getattr(self.runtime, "project", None) != "app02":
+                if (pending.get("bootstrap") is not True or getattr(self.runtime, "project", None) != "app02"
+                        or target["ref"].startswith("rag-api:cd-rollback-")):
                     raise RuntimeError("Missing recovery image outside APP02 bootstrap")
                 self.runtime.undo_initial(target)
             else:
@@ -340,6 +478,10 @@ class Deployment:
             self.state.pop("previous", None)
         else:
             self.state["current"] = previous
+            # Only a fresh APP02 bootstrap can be undone to an empty host.
+            # Keep any real rollback target across a failed upgrade.
+            if getattr(self.runtime, "project", None) == "app02" and self.state.get("previous") is None:
+                self.state.pop("previous", None)
         if target.get("digest"):
             self.state.setdefault("failed", {})[target["digest"]] = target["sha"]
         del self.state["pending"]
@@ -363,6 +505,15 @@ class Deployment:
         self.save()
         self.audit("deployed", target)
 
+    def preserve_current(self, current):
+        preserved = self.runtime.preserve()
+        if current and current["image_id"] != preserved["image_id"]:
+            raise RuntimeError("Running image differs from deploy state; review manual drift")
+        if ("profile_sha256" in current
+                and current["profile_sha256"] != preserved.get("profile_sha256")):
+            raise RuntimeError("Database profile differs from deploy state")
+        return {**current, **preserved}
+
     def run(self, mode, approved):
         if "pending" in self.state:
             if mode == "check":
@@ -372,20 +523,20 @@ class Deployment:
         if mode == "rollback":
             current, previous = self.state.get("current"), self.state.get("previous")
             if (getattr(self.runtime, "project", None) == "app02"
-                    and current and "previous" in self.state and previous is None):
+                    and current and "previous" in self.state and previous is None
+                    and isinstance(current.get("ref"), str)
+                    and not current["ref"].startswith("rag-api:cd-rollback-")):
                 self.state["pending"] = {"bootstrap": True, "target": current, "previous": None}
                 self.save()
                 self.recover(operator_retry=True)
                 return
             if not current or not previous:
                 raise RuntimeError("No recorded previous deployment")
-            preserved = self.runtime.preserve()
-            if current["image_id"] != preserved["image_id"]:
-                raise RuntimeError("Running image differs from deploy state; review manual drift")
+            fallback = self.preserve_current(current)
             self.runtime.preflight(previous, rollback=True)
             if current.get("digest"):
                 self.state.setdefault("failed", {})[current["digest"]] = current["sha"]
-            self.switch(previous, {**current, **preserved})
+            self.switch(previous, fallback)
             return
         if mode == "bootstrap":
             if not approved or self.state.get("current"):
@@ -419,11 +570,7 @@ class Deployment:
             self.runtime.require_empty()
             self.switch(target, None)
             return
-        preserved = self.runtime.preserve()
-        current = self.state.get("current", {})
-        if current and current["image_id"] != preserved["image_id"]:
-            raise RuntimeError("Running image differs from deploy state; review manual drift")
-        fallback = {**current, **preserved}
+        fallback = self.preserve_current(self.state.get("current", {}))
         self.runtime.verify(fallback)
         self.switch(target, fallback)
 
