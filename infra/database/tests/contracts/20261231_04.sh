@@ -21,7 +21,6 @@ test "$(psql_fixture -c "SELECT has_any_column_privilege('rag_pipeline', 'public
 psql_fixture <<'SQL'
 BEGIN;
 INSERT INTO public.user_account (user_id, login_id, name, status) VALUES ('00000000-0000-4000-8000-0000000031a4', 'lent', 'lent', 'active');
-SET LOCAL ROLE rag_app;
 CREATE FUNCTION pg_temp.refused(p_sql text, p_state text) RETURNS void LANGUAGE plpgsql AS $f$
 BEGIN
     BEGIN
@@ -33,6 +32,12 @@ BEGIN
     RAISE EXCEPTION 'contract 20261231_04: accepted %', p_sql;
 END;
 $f$;
+CREATE FUNCTION pg_temp.expect(p_got boolean, p_want boolean, p_what text) RETURNS void LANGUAGE plpgsql AS $f$
+BEGIN
+    IF p_got IS DISTINCT FROM p_want THEN RAISE EXCEPTION 'contract 20261231_04 % : expected %', p_what, p_want; END IF;
+END;
+$f$;
+SET LOCAL ROLE rag_app;
 INSERT INTO public.user_dept_grant (user_id, dept_code, valid_from, valid_until) VALUES ('00000000-0000-4000-8000-0000000031a4', 'HR', '2027-01-01', '2027-01-01');
 SELECT pg_temp.refused($$INSERT INTO public.user_dept_grant (user_id, dept_code, valid_from, valid_until) VALUES ('00000000-0000-4000-8000-0000000031a4', 'HR', '2027-01-02', '2027-01-01')$$, '23514');
 SELECT pg_temp.refused($$INSERT INTO public.user_dept_grant (user_id, dept_code) VALUES ('00000000-0000-4000-8000-0000000031a4', 'ALL_EMP')$$, '23514');
@@ -42,11 +47,6 @@ SELECT pg_temp.refused('DELETE FROM public.user_dept_grant', '42501');
 UPDATE public.user_dept_grant SET revoked_at = now(), revoked_by = user_id;
 SELECT pg_temp.refused('UPDATE public.user_dept_grant SET revoked_at = NULL', '42501');
 SELECT pg_temp.refused('UPDATE public.user_dept_grant SET revoked_by = NULL', '42501');
-CREATE FUNCTION pg_temp.expect(p_got boolean, p_want boolean, p_what text) RETURNS void LANGUAGE plpgsql AS $f$
-BEGIN
-    IF p_got IS DISTINCT FROM p_want THEN RAISE EXCEPTION 'contract 20261231_04 % : expected %', p_what, p_want; END IF;
-END;
-$f$;
 SELECT pg_temp.expect(public.fn_check_setting_dept_grants(v), want, v::text) FROM (VALUES ('{"max_days": 1}'::jsonb, true), ('{"max_days": 3660}', true), ('{"max_days": 0}', false), ('{"max_days": 3661}', false), ('{}', false),
     ('{"max_days": null}', false), ('{"max_days": 366, "note": 1}', false), ('366', false)) AS t(v, want);
 SELECT pg_temp.expect(public.fn_check_setting_account_permissions(jsonb_build_object('rules', jsonb_build_array(jsonb_build_object('who', '{"roles": ["ADMIN"]}'::jsonb, 'roles', '["*"]'::jsonb, 'actions', v)))), want, v::text)
