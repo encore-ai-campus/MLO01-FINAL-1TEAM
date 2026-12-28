@@ -32,7 +32,7 @@ class _Page:
     @property
     def is_scan(self) -> bool:
         """글자가 없거나, 쪽을 덮은 그림 밖에는 머리글 · 바닥글 자리의 글(문서 번호 · 복사 금지)뿐."""
-        return self.look.unread or (self.look.covered and not self.tables and all(line.in_margin for line in self.lines))
+        return self.look.unread or all((self.look.covered, not self.tables, *(line.in_margin for line in self.lines)))
 
     def in_order(self, kept: list[Line]) -> list[Line | PageTable]:
         """`kept` 는 머리글 · 쪽 번호를 뺀 줄."""

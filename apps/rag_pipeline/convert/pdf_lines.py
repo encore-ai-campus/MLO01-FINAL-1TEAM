@@ -154,7 +154,7 @@ def _glue(line: Line, sides: tuple[float, float], following: Line, known: bool) 
         return None
     if not _runs_on(line, sides, following):
         return None
-    return " " if line.space_after or line.read or not known else ""
+    return " " if any((line.space_after, line.read, not known)) else ""
 
 
 def _starts_item(text: str) -> bool:

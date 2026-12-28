@@ -10,6 +10,7 @@ import json
 import os
 import signal
 import sys
+from collections.abc import Awaitable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,25 +64,25 @@ async def convert(data: bytes, kind: str, limits: Limits, reading: Reading | Non
 
 async def _talk(child: asyncio.subprocess.Process, data: bytes, seconds: float, reading: Reading | None) -> bytes:
     """끝난 답. 그 사이에 온 그림은 읽어서 돌려줌."""
-    clock = asyncio.get_running_loop().time
-    left, reading_left = seconds, reading.timeout_seconds if reading else 0
-    kind, message = FILE, data
+    kind, message, reading_seconds = FILE, data, reading.timeout_seconds if reading else 0
     while True:
-        started = clock()
-        try:
-            async with asyncio.timeout(left):
-                kind, message = await _exchange(child, kind, message)
-        except TimeoutError:
-            raise ConvertError("TIMEOUT") from None
+        (kind, message), seconds = await _within(seconds, _exchange(child, kind, message), ConvertError("TIMEOUT"))
         if kind != PICTURE:
             return message
-        paused = clock()
-        try:
-            async with asyncio.timeout(reading_left):
-                kind, message = BLOCKS, await reading.read(message)
-        except TimeoutError:
-            raise ConvertError("SCAN_TOO_LONG") from None
-        left, reading_left = left - (paused - started), reading_left - (clock() - paused)
+        message, reading_seconds = await _within(reading_seconds, reading.read(message), ConvertError("SCAN_TOO_LONG"))
+        kind = BLOCKS
+
+
+async def _within[T](seconds: float, work: Awaitable[T], too_long: ConvertError) -> tuple[T, float]:
+    """(결과, 남은 초)"""
+    clock = asyncio.get_running_loop().time
+    started = clock()
+    try:
+        async with asyncio.timeout(seconds):
+            done = await work
+    except TimeoutError:
+        raise too_long from None
+    return done, seconds - (clock() - started)
 
 
 async def _exchange(child: asyncio.subprocess.Process, kind: bytes, message: bytes) -> tuple[bytes, bytes]:
