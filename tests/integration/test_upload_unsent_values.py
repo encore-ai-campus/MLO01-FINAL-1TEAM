@@ -3,11 +3,12 @@
 import asyncio
 
 import pytest
+from company_rules import ADMIN_PUBLISHES
 from fakes import real_tokenizer_path
 from storage_fakes import MemoryOriginalStore
 from test_api_documents_admin import ADMIN_UID, DOCS, _as, _ctx, _make_app
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
-from test_document_workflow_e2e import DESIGNATED_UID, UPLOAD, _make_pipe_app, _prepare_both
+from test_document_workflow_e2e import UPLOAD, _make_pipe_app, _prepare_both
 from test_pipeline_management import one, versions
 from test_pipeline_worker import CountingEmbedder, doc
 
@@ -46,10 +47,10 @@ def scene(tokenizer, fn, sql=None):
     async def go():
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=3) as pipe_pool, role_pool(db, "rag_app") as app_pool:
             await _prepare_both(db.owner)
-            contexts = {"ceo": _ctx(DESIGNATED_UID, "CEO", "COMMON"), "admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"), "fin_mgr": _ctx(FIN, "DEPT_MANAGER", "FIN"),
+            contexts = {"admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"), "fin_mgr": _ctx(FIN, "DEPT_MANAGER", "FIN"),
                         "hr_mgr": _ctx(HR, "DEPT_MANAGER", "HR")}
             store = MemoryOriginalStore()
-            pipe, api = _make_pipe_app(pipe_pool, None, "raw", contexts), _make_app(app_pool)
+            pipe, api = _make_pipe_app(pipe_pool, None, "raw", contexts, ADMIN_PUBLISHES), _make_app(app_pool)
             if sql is not None:
                 spy = SqlSpy(pipe_pool, sql)
                 pipe.state.lookup_doc, pipe.state.lookup_previous = ingestion.pg_lookup(spy), ingestion.pg_previous(spy)
@@ -73,7 +74,7 @@ async def head_of(owner, doc_id, version) -> dict:
 def test_revision_keeps_chapter_pack_source_and_links(tokenizer):
     async def go(send, publish, api, owner):
         for doc_id, extra in (("IT-FIN-971", ""), ("IT-FIN-972", ""), ("IT-FIN-970", LINKED)):
-            assert (await send("ceo", doc(doc_id, extra=extra), mode="new")).status_code == 202
+            assert (await send("admin", doc(doc_id, extra=extra), mode="new")).status_code == 202
             await publish()
 
         async def links():
@@ -84,7 +85,7 @@ def test_revision_keeps_chapter_pack_source_and_links(tokenizer):
         assert len(before) == 3
 
         # 시행일과 본문만 보냄
-        res = await send("ceo", "## 제1조\n고친 본문.\n", mode="new_version", doc_id="IT-FIN-970", effective_from="2026-12-10")
+        res = await send("admin", "## 제1조\n고친 본문.\n", mode="new_version", doc_id="IT-FIN-970", effective_from="2026-12-10")
         assert res.status_code == 202, res.text
         await publish()
         second = await head_of(owner, "IT-FIN-970", "v1.1")
@@ -92,7 +93,7 @@ def test_revision_keeps_chapter_pack_source_and_links(tokenizer):
         assert await links() == before
 
         # 화면이 지금 보내는 칸을 모두 채움 + 출처를 빈 글자로: 보낸 값대로, 연결은 그대로
-        res = await send("ceo", "## 제1조\n또 고친 본문.\n", mode="new_version", doc_id="IT-FIN-970", title="새 제목",
+        res = await send("admin", "## 제1조\n또 고친 본문.\n", mode="new_version", doc_id="IT-FIN-970", title="새 제목",
                          doc_type="official_policy", source_tier="1", knowledge_pack="it_service", chapter_id="CH-01", chapter_name="새 장",
                          dept_owner="FIN", allowed_depts="FIN", security_level="B", effective_from="2026-12-11", source_org="", source_url="")
         assert res.status_code == 202, res.text
@@ -139,13 +140,13 @@ async def reject(api, owner, doc_id, version):
 def test_revision_after_a_rollback_keeps_the_pack_of_the_document(tokenizer):
     """되돌리기는 업무 팩을 바꾸지 않으므로 되돌린 판의 머리말에는 옛 팩이 남아 있음."""
     async def go(send, publish, api, owner):
-        await revise(send, publish, "ceo", "IT-HR-972", "하나.", mode="new", title="팩 문서", effective_from="2026-01-01", **FORM)
-        await revise(send, publish, "ceo", "IT-HR-972", "둘.", effective_from="2026-02-01", knowledge_pack="ecommerce")
+        await revise(send, publish, "admin", "IT-HR-972", "하나.", mode="new", title="팩 문서", effective_from="2026-01-01", **FORM)
+        await revise(send, publish, "admin", "IT-HR-972", "둘.", effective_from="2026-02-01", knowledge_pack="ecommerce")
         current = str((await versions(owner, "IT-HR-972"))["v1.1"]["version_id"])
         res = await api.post(f"{DOCS}/IT-HR-972/rollback", json={"current_version_id": current}, headers=_as("admin"))
         assert res.status_code == 202, res.text
         await publish()
-        await revise(send, publish, "ceo", "IT-HR-972", "셋.", effective_from="2026-03-01")
+        await revise(send, publish, "admin", "IT-HR-972", "셋.", effective_from="2026-03-01")
         assert (await head_of(owner, "IT-HR-972", "v1.2"))["knowledge_pack"] == "ecommerce"
         assert await owner.fetchval("SELECT knowledge_pack FROM document WHERE doc_id = 'IT-HR-972'") == "ecommerce"
     scene(tokenizer, go)
@@ -169,7 +170,7 @@ def test_twice_rejected_new_document_keeps_the_values_of_its_latest_version(toke
 def test_revision_takes_nothing_from_a_newer_version_that_was_never_published(tokenizer, state):
     """더 새 판이 반려 · 검수 대기여도 현행 판에서, 급히 내려 현행이 없으면 게시했던 판에서 이음."""
     async def go(send, publish, api, owner):
-        await revise(send, publish, "ceo", "IT-HR-974", "하나.", mode="new", title="게시한 제목", effective_from="2026-01-01", **FORM)
+        await revise(send, publish, "admin", "IT-HR-974", "하나.", mode="new", title="게시한 제목", effective_from="2026-01-01", **FORM)
         await revise(send, publish, "hr_mgr", "IT-HR-974", "둘.", title="거절된 제목", source_tier="2", knowledge_pack="base",
                      chapter_id="ch99", chapter_name="거절된 장", effective_from="2026-02-01")
         if state != "pending":
@@ -177,7 +178,7 @@ def test_revision_takes_nothing_from_a_newer_version_that_was_never_published(to
         if state == "unpublished":
             res = await api.post(f"{DOCS}/IT-HR-974/unpublish", json={"reason": "잠깐 내림"}, headers=_as("admin"))
             assert res.status_code == 200, res.text
-        await revise(send, publish, "ceo", "IT-HR-974", "셋.", effective_from="2026-03-01")
+        await revise(send, publish, "admin", "IT-HR-974", "셋.", effective_from="2026-03-01")
         first, third = await head_of(owner, "IT-HR-974", "v1.0"), await head_of(owner, "IT-HR-974", "v1.2")
         assert (await versions(owner, "IT-HR-974"))["v1.2"]["version_status"] == "active"
         assert {k: third[k] for k in KEPT} == {k: first[k] for k in KEPT}
@@ -186,11 +187,11 @@ def test_revision_takes_nothing_from_a_newer_version_that_was_never_published(to
 
 def test_revision_after_an_access_change_takes_the_new_access_values(tokenizer):
     async def go(send, publish, api, owner):
-        await revise(send, publish, "ceo", "IT-HR-976", "하나.", mode="new", title="열람 문서", effective_from="2026-01-01", **FORM)
+        await revise(send, publish, "admin", "IT-HR-976", "하나.", mode="new", title="열람 문서", effective_from="2026-01-01", **FORM)
         res = await api.patch(f"{DOCS}/IT-HR-976/acl", json={"security_level": "B", "allowed_depts": ["HR", "FIN"], "reason": "넓힘"},
                               headers=_as("admin"))
         assert res.status_code == 200, res.text
-        await revise(send, publish, "ceo", "IT-HR-976", "둘.", effective_from="2026-02-01")
+        await revise(send, publish, "admin", "IT-HR-976", "둘.", effective_from="2026-02-01")
         assert sorted((await head_of(owner, "IT-HR-976", "v1.1"))["allowed_depts"]) == ["FIN", "HR"]
     scene(tokenizer, go)
 
@@ -206,8 +207,8 @@ def test_revision_of_a_withdrawn_document_follows_the_version_published_last(tok
     작업 결과가 보관 기간이 지나 지워졌으면(`forgotten`) 번호가 가장 큰 판."""
     async def go(send, publish, api, owner):
         doc_id = "IT-HR-975"
-        await revise(send, publish, "ceo", doc_id, "하나.", mode="new", title="처음 제목", effective_from="2026-01-01", **FORM)
-        await revise(send, publish, "ceo", doc_id, "둘.", title="잘못 올린 제목", chapter_id="ch99", chapter_name="잘못 올린 장",
+        await revise(send, publish, "admin", doc_id, "하나.", mode="new", title="처음 제목", effective_from="2026-01-01", **FORM)
+        await revise(send, publish, "admin", doc_id, "둘.", title="잘못 올린 제목", chapter_id="ch99", chapter_name="잘못 올린 장",
                      source_org="잘못 적은 기관", effective_from="2026-02-01")
         rows = await versions(owner, doc_id)
         if way == "reactivate":
@@ -219,7 +220,7 @@ def test_revision_of_a_withdrawn_document_follows_the_version_published_last(tok
         await post_ok(api, f"{doc_id}/unpublish", 200, reason="내림")
         if way == "forgotten":
             await owner.execute("DELETE FROM pipeline_job_result WHERE doc_lineage_key = $1", doc_id)
-        await revise(send, publish, "ceo", doc_id, "셋.", effective_from="2026-03-01")
+        await revise(send, publish, "admin", doc_id, "셋.", effective_from="2026-03-01")
         before, after = await head_of(owner, doc_id, kept), await head_of(owner, doc_id, "v1.2")
         assert after["title"] == "처음 제목"
         assert [after[k] for k in ("chapter_id", "chapter_name", "source_org")] == [before[k] for k in ("chapter_id", "chapter_name", "source_org")]
@@ -231,9 +232,9 @@ def test_hidden_and_missing_documents_answer_the_same_when_values_are_left_out(t
     sql = []
 
     async def go(send, publish, api, owner):
-        assert (await send("ceo", doc("IT-HR-971", dept="HR"), mode="new")).status_code == 202
+        assert (await send("admin", doc("IT-HR-971", dept="HR"), mode="new")).status_code == 202
         await publish()
-        assert (await send("ceo", doc("IT-LGL-971", dept="LGL", extra="security_level: A\n"), mode="new")).status_code == 202
+        assert (await send("admin", doc("IT-LGL-971", dept="LGL", extra="security_level: A\n"), mode="new")).status_code == 202
         await publish()
         await owner.execute("UPDATE document SET security_level = 'A' WHERE doc_id = 'IT-LGL-971'")
         audit = "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'"
@@ -250,6 +251,6 @@ def test_hidden_and_missing_documents_answer_the_same_when_values_are_left_out(t
         assert await owner.fetchval(audit) == denied
         assert len(queries[0]) == 1 and "raw_markdown" not in queries[0][0] and all(q == queries[0] for q in queries)
         sql.clear()
-        assert (await send("ceo", "본문\n", mode="new_version", doc_id="IT-HR-971", effective_from="2026-12-10")).status_code == 202
+        assert (await send("admin", "본문\n", mode="new_version", doc_id="IT-HR-971", effective_from="2026-12-10")).status_code == 202
         assert len(sql) == 2 and "raw_markdown" in sql[1]
     scene(tokenizer, go, sql)
