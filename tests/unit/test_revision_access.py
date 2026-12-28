@@ -52,7 +52,7 @@ def test_a_blank_cell_is_replaced_not_repeated(app, blank):
 
 
 @pytest.mark.parametrize("written", [
-    "allowed_depts:\n  [HR]\n", "allowed_depts:\n  HR\n", "allowed_depts:\n  HR: true\n", "allowed_depts: [HR]\nallowed_depts:\n",
+    "allowed_depts: [HR]\nallowed_depts:\n",
     "allowed_depts:\nallowed_depts:\n"])
 def test_departments_we_cannot_read_are_not_guessed(app, written):
     """칸이 정말 비었을 때만 문서 값을 잇고, 읽지 못한 꼴은 돌려보냄."""
@@ -73,9 +73,10 @@ def test_departments_listed_one_per_line_are_what_the_file_says(app, written):
     assert (meta["allowed_depts"], meta["effective_to"]) == (["HR"], "2027-12-31")
 
 
-def test_departments_that_are_not_one_text_each_are_refused(app):
+@pytest.mark.parametrize("written", ["  - FIN: 재무", "  [HR]", "  HR", "  HR: true"])
+def test_departments_that_are_not_one_text_each_are_refused(app, written):
     looked_up(app, DocInfo("FIN", ("FIN",), "B"))
-    assert issues(upload(app, UNSAID.replace("dept_owner", "allowed_depts:\n  - FIN: 재무\ndept_owner"), **REVISION)) == ["DATA:ALLOWED_DEPTS"]
+    assert issues(upload(app, UNSAID.replace("dept_owner", f"allowed_depts:\n{written}\ndept_owner"), **REVISION)) == ["DATA:ALLOWED_DEPTS"]
 
 
 def test_a_blank_cell_at_the_end_of_the_header_is_blank(app):

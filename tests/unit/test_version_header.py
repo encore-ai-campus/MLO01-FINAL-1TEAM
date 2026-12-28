@@ -198,6 +198,15 @@ def test_items_that_are_not_one_text_each_are_not_read_as_texts(key, written):
     assert not isinstance(parse_source(f"---\n{key}:\n  {written}\n---\n본문")[0][key], (list, str))
 
 
+@pytest.mark.parametrize("key", LIST_CELLS)
+def test_a_value_indented_on_the_next_line_is_told_and_the_next_cell_is_not_taken_for_it(key):
+    for written in (f"{key}:\n  A-1\n", f"{key}:  # 앞 단계\n\n  # 첫째\n  [A-1]\n", f" {key}:\n   A-1: B\n"):
+        meta = parse_source(f"---\n{written}title: 제목\n---\n본문")[0]
+        assert meta[key] == {} and meta["title"] == "제목"
+    for written in (f"{key}:\n", f"  {key}:\n  chapter_id: ch01\n", f"  {key}:\n\n # 없음\n"):  # 정말 빈 칸
+        assert not parse_source(f"---\n{written}title: 제목\n---\n본문")[0][key]
+
+
 def test_dashes_under_other_keys_and_said_values_change_nothing():
     for line in ("title:", "effective_to:", "step_prev: A-1", 'step_prev: ""', "allowed_depts: [FIN]"):
         meta, plain = (parse_source(f"---\n{line}\n{more}---\n본문")[0] for more in ("  - A-2\n", ""))

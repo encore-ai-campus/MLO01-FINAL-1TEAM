@@ -63,19 +63,23 @@ def _uncommented(val: str) -> str:
     return re.sub(r"(?<!\s)\s+#.*$", "", val)
 
 
-def _items(lines: Iterable[str]) -> list[str] | dict | None:
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _items(key_line: str, lines: Iterable[str]) -> list[str] | dict | None:
     """칸 다음 줄부터 `- 글` 로 한 줄에 하나씩 적은 목록(YAML 1.2.2 8.2.1). 그런 줄이 없으면 None.
-    글 하나가 아닌 항목(`키: 값`, 안의 목록, 여러 줄에 걸친 글)이 있으면 빈 dict: 일부만 읽지 않고 검사(`source_check`)가 틀린 값으로 알림."""
+    글 하나가 아닌 항목(`키: 값`, 안의 목록, 여러 줄에 걸친 글)이나 `-` 없이 들여 쓴 값이 있으면 빈 dict: 일부만 읽지 않고 검사(`source_check`)가 틀린 값으로 알림."""
     items, depth = [], math.inf
     for line in lines:
         s = line.strip()
         if not s or s.startswith("#"):
             continue
-        at, dash = len(line) - len(line.lstrip()), re.match(r"-(\s|$)", s)
-        if not dash and at <= depth:
+        at, dash = _indent(line), re.match(r"-(\s|$)", s)
+        if not dash and at <= (_indent(key_line) if depth == math.inf else depth):
             break
         depth = min(depth, at)
-        if at > depth:  # 앞 항목에 딸린 줄
+        if at > depth or not dash:  # 앞 항목이나 칸에 딸린 줄
             return {}
         raw = s[1:].strip()
         val = "" if raw.startswith("#") else _uncommented(raw)
@@ -103,7 +107,7 @@ def parse_source(text: str) -> tuple[dict[str, Any], str]:
             continue
         key, val = s.split(":", 1)
         key, val = key.strip(), _uncommented(val.strip())
-        items = _items(lines[i:]) if key in LIST_KEYS and val[:1] in ("", "#") else None
+        items = _items(line, lines[i:]) if key in LIST_KEYS and val[:1] in ("", "#") else None
         meta[key] = _scalar_or_list(val) if items is None else items
     meta.setdefault("chapter_id", "ch00")
     meta.setdefault("chapter_name", "공통·미분류")
