@@ -8,6 +8,7 @@ from rag_pipeline.auto_classify import Classified
 
 WHY = {"low_confidence": "부서를 확신하지 못함", "sensitive_dept": "민감한 부서의 문서로 보임", "manual_review": "사람이 보아야 하는 말이나 개인정보가 있음"}
 MOVED = "문서의 부서나 등급이 이관할 때와 다름"
+SCANNED = "그림에서 읽은 글이라 원본과 견줘야 함"
 HELD, WAITS, PUBLISHED, SKIPPED, REFUSED = "보류", "검수 대기", "게시", "건너뜀", "못 넣음"
 
 
