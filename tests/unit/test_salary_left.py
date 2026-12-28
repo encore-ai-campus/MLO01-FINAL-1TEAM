@@ -5,6 +5,7 @@ import pytest
 
 from rag_shared.cleanse import cleanse, mask_pii
 from rag_shared.policy_settings import DEFAULTS
+from rag_shared import salary_left
 from rag_shared.salary_left import pay_left
 from rag_shared.salary_words import closed_up
 from rag_shared.source_header import header_pii
@@ -50,6 +51,14 @@ def test_the_places_are_counted_by_section():
     text = "\n\n".join(f"## 제{n}조 (임금)\n\n시급은 {n}2,000원이다." for n in range(1, 4)) + "\n\n## 제4조\n\n그 밖의 것."
     assert [[text[start:end] for start, end in section] for section in pay_left("", text).sections] == [["12,000원"], ["22,000원"], ["32,000원"]]
     assert pay_left("", "####### 가\n연봉 5200\n####### 나\n연봉 4100").count == 1  # 일곱 개부터는 제목이 아님
+
+
+def test_a_section_without_a_clear_amount_is_pointed_at_by_its_first_line_with_words(monkeypatch):
+    """줄바꿈 없는 빈칸만 든 제목 줄은 자리가 0글자라 표에 넣지 못함."""
+    monkeypatch.setattr(salary_left, "_amounts", lambda lines: [])
+    text = "# \u00a0\n\n연봉 5,200만 원\n"
+    [[(start, end)]] = pay_left("", text).sections
+    assert text[start:end] == "연봉 5,200만 원"
 
 
 @pytest.mark.parametrize("title, text", [

@@ -27,7 +27,7 @@ _HEADING = re.compile(r"(#{1,6})\s(.*)")
 class PayLeft:
     """급여로 보이는 금액이 남은 곳. 자리는 받은 글의 것."""
     title: list[tuple[int, int]]  # 제목의 금액. 금액을 짚지 못했으면 제목 전체
-    sections: list[list[tuple[int, int]]]  # 절마다 금액의 자리. 금액을 짚지 못했으면 절의 첫 줄
+    sections: list[list[tuple[int, int]]]  # 절마다 금액의 자리. 금액을 짚지 못했으면 절에서 글이 있는 첫 줄
 
     @property
     def count(self) -> int:
@@ -54,7 +54,7 @@ def pay_left(title: str, masked: str, titles: tuple[str, ...] = ()) -> PayLeft:
 
 def _places(section: _Section) -> list[tuple[int, int]]:
     lines = [*filter(None, [section.heading]), *section.lines]
-    return _amounts(lines) or [(at, at + len(line)) for at, line in lines[:1]]
+    return _amounts(lines) or [(at, at + len(line)) for at, line in lines if line.strip()][:1]
 
 
 def _amounts(lines: Sequence[tuple[int, str]]) -> list[tuple[int, int]]:
