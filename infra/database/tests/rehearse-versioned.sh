@@ -343,6 +343,12 @@ SQL
             check_acl_rejection 'ALTER FUNCTION public.fn_check_setting_admin_features(jsonb) RENAME TO fn_check_setting_unknown;' '20261223_02 setting checks'
             check_acl_rejection 'GRANT EXECUTE ON FUNCTION public.fn_check_setting_admin_features(jsonb) TO PUBLIC;' '20261223_02 setting checks'
             ;;
+        20261225_02_scheduled_jobs.sql)
+            # The previous guard body, one column too many and a missing increment stop the release here as well.
+            check_acl_rejection "SET ROLE rag_db_migrator; $(cat infra/database/migrations/v2.1/20261220_02_*.sql) RESET ROLE;" '20261225_02 audit guard'
+            check_acl_rejection 'GRANT UPDATE (is_active) ON public.ontology_concept TO rag_app;' '20261221_01 column grants'
+            check_acl_rejection "DELETE FROM db_release.migration_history WHERE version='20261225_01';" 'missing a prerequisite for 20261225_02'
+            ;;
         20261226_01_upload_formats.sql)
             check_acl_rejection 'REVOKE UPDATE (reservation_source_format) ON public.pipeline_job FROM rag_pipeline;' 'pipeline_job ACLs'
             check_acl_rejection 'GRANT SELECT (reservation_source_format) ON public.pipeline_job TO rag_app;' 'pipeline_job ACLs'

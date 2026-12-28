@@ -1,5 +1,7 @@
+import hashlib
 import importlib.util
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -27,6 +29,22 @@ def release_inputs(source):
                            migration_sha=REVIEWED_SHA, baseline_sha=BASELINE_SHA, migrations=rows))
     changes = {version: (Path(path).name, digest, b"") for version, path, digest in TEAM_V23}
     return manifest, evidence, changes
+
+
+class MigrationVerifyTableTests(unittest.TestCase):
+    """The table in migration-verify.sql names every increment and pins the audit guard body it leaves behind."""
+
+    def test_table_follows_the_migration_files(self):
+        table = json.loads(re.search(r"\$increments\$(.*?)\$increments\$", runner.VERIFY, re.S)[1])
+        files = sorted((Path(runner.HERE) / "migrations/v2.1").glob("*.sql"))
+        self.assertEqual([entry["version"] for entry in table], [file.name[:11] for file in files])
+        guards = {}
+        for file in files:
+            body = re.search(r"FUNCTION public\.v21_guard_audit_action\(\)\s+RETURNS trigger.*?AS \$(\w*)\$(.*?)\$\1\$",
+                             file.read_text(encoding="utf-8"), re.S | re.I)
+            if body and file.name >= "20261220_02":  # the first increment whose guard body the release check pins
+                guards[file.name[:11]] = hashlib.sha256(body[2].encode()).hexdigest()
+        self.assertEqual({entry["version"]: entry["audit_guard"] for entry in table if "audit_guard" in entry}, guards)
 
 
 class ReviewedReleaseTests(unittest.TestCase):
