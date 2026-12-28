@@ -43,6 +43,9 @@ COMPANIES = {
     "기본값": DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json"),
 }
 
+# 게시된 문서가 있어야 하는 시험의 설정: 시스템 관리자가 Markdown 을 바로 게시하는 회사(기본값은 검수)
+ADMIN_PUBLISHES = UploadReviewPermissions.model_validate(company(*ADMIN, MANAGER, WORKERS))
+
 KINDS = ("official_policy", "ojt_guide", "standard_template", "benchmark_reference")
 ACTIONS = ("upload_new", "upload_version", "change_doc_type", "publish_new", "publish_version", "approve", "reject")
 
