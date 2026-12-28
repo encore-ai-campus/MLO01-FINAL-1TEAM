@@ -10,12 +10,12 @@ from time import monotonic
 from typing import Any
 
 from rag_pipeline.convert.errors import Converted, ConvertError, Limits, Notices
-from rag_pipeline.convert.pii_left import note_pii_left
+from rag_pipeline.convert.pii_left import kinds_left, note_pii_left
 from rag_pipeline.convert.process import convert
 from rag_pipeline.job_setting import JobError, job_policy
 from rag_pipeline.original import Original
 from rag_pipeline.reservation_locks import connection_lost, try_advisory_lock, unlock_advisory
-from rag_shared.salary import salary_notices
+from rag_shared.salary import salary_notices, tells_of_pay
 from rag_shared.upload_formats import MARKDOWN
 
 log = logging.getLogger(__name__)
@@ -73,3 +73,15 @@ def version_warnings(converted: tuple[str, ...] | None, title: str, masked: str,
     left = Notices()
     note_pii_left(masked, left)
     return (*sorted((*converted, *left.codes())), *salary)
+
+
+async def must_be_read(worker, conn, job) -> bool:
+    """올린 사람이 누구든 사람이 본 뒤에 게시할 판인지: 급여로 보이는 것이 있거나(설정이 아님), 글로 바꾼 뒤에도 막는 종류(설정 `input_pii_policy.block_types`)의
+    번호가 남음."""
+    if tells_of_pay(job.convert_warnings):
+        return True
+    left = kinds_left(job.convert_warnings)
+    if not left:
+        return False
+    policy = await job_policy(conn, "input_pii_policy", worker.last_policy, job.trace_id)
+    return not left.isdisjoint(policy.block_types)

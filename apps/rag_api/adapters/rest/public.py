@@ -78,7 +78,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
             "can_open_review_tasks": any(job.rules for job in inbox_jobs(request, ctx)),  # 할 일 목록 메뉴
             "can_change_roles": active and changes_any(ctx, roles, request_policy(request, "account_permissions"))},  # 역할 바꾸기 메뉴
         "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
-        "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed", "review"}),
+        "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed"}),
     }
 
 

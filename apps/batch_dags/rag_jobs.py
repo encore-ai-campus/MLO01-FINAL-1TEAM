@@ -2,6 +2,13 @@
 
 작업의 내용은 모르고 시각 · 순서 · 다시 하기만 앎. `RAG_JOB_RUNNER_PIPELINE` · `RAG_JOB_RUNNER_BATCH` 는 작업 이름 앞까지의 명령
 (예: `/opt/pipe/bin/python -m rag_pipeline.jobs`). 명령은 Airflow 화면에 보이므로 비밀을 적지 않음.
+
+운영: DAG 는 모두 꺼진 채 등록됨. DB 증분과 앱 배포가 끝난 뒤 켬.
+- 처음 한 번, 모두 켜기: `airflow dags unpause --treat-dag-id-as-regex '^rag_' --yes` (손으로 꺼 둔 것도 켜짐)
+- 켤 때 시각이 지난 지 10분 안이면 그 한 번은 바로 돎
+- 시각이 없는 DAG(묶음에서 도는 작업)도 켜 둠. 그래야 시각을 바꿨을 때 다시 켜지 않아도 돎
+- 판을 올려 작업이 더해지면 그 DAG 만 켬: `airflow dags unpause rag_<작업>`
+- 손으로 끈 것(`airflow dags pause rag_<작업>`)은 파일을 다시 읽거나 스케줄러를 다시 띄워도 꺼진 채임. 묶음에서 도는 작업은 자기 DAG 를 꺼도 묶음에서 돎
 """
 import os
 import shlex
@@ -53,8 +60,9 @@ def report_failure() -> None:
 
 
 for item in plan(times):
-    with DAG(dag_id=item.dag_id, schedule=CronTriggerTimetable(item.cron, timezone=TIMEZONE, run_immediately=JUST_MISSED), catchup=False,
-             max_active_runs=1, is_paused_upon_creation=False, default_args=DEFAULTS, tags=["rag"]) as dag:
+    timetable = CronTriggerTimetable(item.cron, timezone=TIMEZONE, run_immediately=JUST_MISSED) if item.cron else None
+    with DAG(dag_id=item.dag_id, schedule=timetable, catchup=False, max_active_runs=1, is_paused_upon_creation=True,
+             default_args=DEFAULTS, tags=["rag"]) as dag:
         calls = {name: run_job.override(task_id=name, trigger_rule=TriggerRule.ALL_DONE, retries=0 if name in ONCE else DEFAULTS["retries"])(name, JOBS[name][1], options(name, times)) for name in item.jobs}
         if LAST in calls and len(calls) > 1:
             [call for name, call in calls.items() if name != LAST] >> calls[LAST]

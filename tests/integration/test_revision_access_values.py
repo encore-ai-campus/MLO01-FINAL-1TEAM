@@ -20,19 +20,19 @@ def tokenizer():
 def test_a_version_without_access_values_can_be_restored_later(tokenizer, unsaid):
     async def go(send, publish, api, owner):
         full = doc(ID, extra="security_level: B\n")
-        assert (await send("admin", full, mode="new")).status_code == 202
+        assert (await send("ceo", full, mode="new")).status_code == 202
         await publish()
         res = await api.patch(f"{DOCS}/{ID}/acl", json={"security_level": "B", "allowed_depts": ["FIN", "HR"], "reason": "넓힘"}, headers=_as("admin"))
         assert res.status_code == 200, res.text
         text = full.replace("30일", "20일").replace("allowed_depts: [FIN]", "allowed_depts: [FIN, HR]")
         for line in unsaid:
             text = text.replace(line.replace("[FIN]", "[FIN, HR]"), "")
-        res = await send("admin", text, mode="new_version", doc_id=ID)
+        res = await send("ceo", text, mode="new_version", doc_id=ID)
         assert res.status_code == 202, res.text
         await publish()
         assert version_scope(await head_of(owner, ID, "v1.1")) == ("B", ["FIN", "HR"])
 
-        assert (await send("admin", "## 제1조\n셋째 글.\n", mode="new_version", doc_id=ID, effective_from="2027-02-01")).status_code == 202
+        assert (await send("ceo", "## 제1조\n셋째 글.\n", mode="new_version", doc_id=ID, effective_from="2027-02-01")).status_code == 202
         await publish()
         await post_ok(api, f"{ID}/rollback", 202, current_version_id=str((await versions(owner, ID))["v1.2"]["version_id"]))
         await publish()
