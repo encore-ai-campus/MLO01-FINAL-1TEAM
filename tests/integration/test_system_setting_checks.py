@@ -16,6 +16,7 @@ import time
 import typing
 from collections.abc import Callable, Iterator
 
+from company_rules import COMPANIES
 from integration_common import MIGRATIONS
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY
 from pydantic import BaseModel, StrictBool, create_model
@@ -98,8 +99,8 @@ def _rule(**changes) -> dict:
 
 
 def _work(*rules: dict, **changes) -> dict:
-    """올리기 · 검수의 설정. 규칙 한 줄은 `_rule` 의 것."""
-    return {"rules": [_rule(**{"actions": ["upload_new", "publish_new", "approve"]} | rule) for rule in rules],
+    """올리기 · 검수의 설정. 규칙 한 줄은 `_rule` 의 것이고, 바로 게시와 검수는 한 줄에 적지 못함."""
+    return {"rules": [_rule(**{"actions": ["upload_new", "publish_new"], "formats": ["md", "pdf"]} | rule) for rule in rules],
             "deny": [{"who": {"roles": ["EMPLOYEE"], "users": [UUID]}, "actions": ["approve", "reject"], "when": "uploaded_by_me"}],
             "block_overwrite_pending_review": False} | changes
 
@@ -174,12 +175,12 @@ BASES: dict[str, list] = {
     "document_terms": [{"turn_on_after_grade_a": False}, {"turn_on_after_grade_a": True}],
     "law_sync": [DEFAULTS["law_sync"].model_dump(mode="json"),
                  {"enabled": False, "extra_law_ids": ["001872", "ADM-21828"], "excluded_law_ids": ["000001", "ADM-1"]}],
-    "upload_formats": [_formats(), _formats(allowed=["md"], review=[]), _formats(review=["md", "pdf"], max_pages=600, timeout_seconds=300)],
+    "upload_formats": [_formats(), _formats(allowed=["md"]), _formats(allowed=["pdf", "md"], max_pages=600, timeout_seconds=300)],
     "answer_record": [DEFAULTS["answer_record"].model_dump(mode="json"), {"mode": "off", "pending_hours": 1, "keep_days": 7},
                       {"mode": "feedback_only", "pending_hours": 168, "keep_days": 365}],
     "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
                              {"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["unpublish"], "scope": "own_dept"}]}],
-    "upload_review_permissions": [_work({})],  # 모든 칸이 한 번씩. 기본값은 바꾸지 않은 채로 `MUST_ACCEPT` 에
+    "upload_review_permissions": [_work({}), {**_work(), "rules": [_rule(actions=["upload_new", "approve"])]}],  # 모든 칸이 한 번씩. 기본값은 바꾸지 않은 채로 `MUST_ACCEPT` 에
     "document_view_permissions": [DEFAULTS["document_view_permissions"].model_dump(mode="json"), _views({}, hide=["B", "C"]),
                                   {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}],
     "roles": [DEFAULTS["roles"].model_dump(mode="json"), _roles(DIVISION_HEAD={"name": "본부장", "grade_a": ["own_dept", "ENG"], "can": ["change_a_access", "edit_permissions"]},
@@ -249,8 +250,8 @@ RELATED: dict[str, list] = {
     ],
     "upload_formats": [
         *(_formats(**change) for change in (
-            {"allowed": ["docx", "hwpx", "pdf"]}, {"allowed": ["md"]}, {"allowed": ["md", "pdf"], "review": ["docx"]}, {"allowed": ["pdf", "md"], "review": ["pdf"]},
-            {"allowed": ["MD"], "review": []}, {"allowed": [["md"]], "review": []}, {"max_pages": 0}, {"max_pages": 1}, {"max_pages": 600}, {"max_pages": 601},
+            {"allowed": ["docx", "hwpx", "pdf"]}, {"allowed": ["md"]}, {"allowed": ["md", "pdf"]}, {"review": []}, {"review": ["pdf"]},
+            {"allowed": ["MD"]}, {"allowed": [["md"]]}, {"max_pages": 0}, {"max_pages": 1}, {"max_pages": 600}, {"max_pages": 601},
             {"timeout_seconds": 4}, {"timeout_seconds": 5}, {"timeout_seconds": 300}, {"timeout_seconds": 301})),
     ],
     "answer_record": [DEFAULTS["answer_record"].model_dump(mode="json") | change for change in (
@@ -269,6 +270,12 @@ RELATED: dict[str, list] = {
         *(_work({"actions": actions}) for actions in (                                      # 바로 게시 · 종류 바꾸기에 올리기가 같은 줄에
             ["publish_new"], ["publish_version"], ["change_doc_type"], ["upload_new", "publish_version"], ["upload_version", "publish_new"],
             ["upload_new", "change_doc_type"], ["approve", "publish_new"], ["publish_new", "upload_new"], ["change_doc_type", "upload_version"])),
+        *({**_work(), "rules": [_rule(actions=actions, **formats)]} for formats in ({}, *({"formats": value} for value in (
+            ["md"], ["pdf", "hwpx", "docx", "md"], [], ["md", "md"], ["hwp"], ["*"], [["md"]], "md", None, {"md": 1})))
+          for actions in (["upload_new"], ["upload_new", "publish_new"], ["upload_version", "publish_version"], ["approve"], ["upload_new", "reject"],
+                          ["upload_new", "publish_new", "approve"])),
+        *({**_work(), "rules": [_rule(), odd]} for odd in (None, "formats", ["formats"], 1, [])),  # 규칙이 객체가 아님
+        *COMPANIES.values(),                                                              # 회사 예. 모두 받음
         _work({"actions": ["publish_new"]}, {"actions": ["upload_new"]}),                  # 다른 줄의 올리기는 세지 않음
         *(_work(deny=[deny]) for deny in (
             {"who": {"roles": ["ADMIN"]}, "actions": ["approve"]}, {"who": {"roles": ["ADMIN"]}, "actions": ["approve"], "when": "always"},
@@ -375,6 +382,7 @@ for _key in MODELS:
     # 저장 API 는 모델 덤프를 넣으므로 바른 예마다의 덤프도 받아야 함(기본값에 안 나오는 중첩 모델의 새 항목을 잡음)
     MUST_ACCEPT[_key] = [VALUES[_key].model_dump(mode="json"),
                          *(MODELS[_key].model_validate_json(json.dumps(b)).model_dump(mode="json") for b in BASES[_key])]
+MUST_ACCEPT["upload_review_permissions"] += COMPANIES.values()
 
 # 앞뒤 공백 판정: strip() 이 지우는 글자 하나하나와 지우지 않는 닮은 글자를 앞 · 뒤에 붙임
 WHITESPACE: dict[str, list] = {

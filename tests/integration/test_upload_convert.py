@@ -39,7 +39,7 @@ def on_site(tokenizer):
 
 
 async def setting(s, **changes):
-    value = {"allowed": ["md", "docx", "hwpx", "pdf"], "review": ["docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60} | changes
+    value = {"allowed": ["md", "docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60} | changes
     await s.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_formats', $1::jsonb)"
                           " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value", json.dumps(value))
 
@@ -66,6 +66,35 @@ def test_a_document_becomes_a_version_waiting_for_review(on_site, name):
         again = await s.accepted(f"다른이름.{name}", FILES[name], "admin", mode="new_version", doc_id=got["doc_id"])
         await s.run()
         assert (await s.result(again["job_id"]))["result_code"] == "SKIP:UNCHANGED"
+    on_site(go)
+
+
+@pytest.mark.parametrize("name", FILES)
+def test_a_new_version_is_not_searched_until_it_is_approved(on_site, name):
+    """관리자가 게시된 문서의 새 판을 올림(설정은 기본값). 승인 전에는 현행 판과 검색이 읽는 `chunk` 가 앞 판 그대로."""
+    async def go(s):
+        async def stored(table):
+            rows = await s.owner.fetch(f"SELECT version_id, content FROM {table} WHERE doc_id = $1", doc_id)
+            return {r["version_id"] for r in rows}, "\n".join(r["content"] for r in rows)
+        current = "SELECT current_version_id FROM document WHERE doc_id = $1"
+        doc_id = (await s.accepted("여비규정.md", MD.format("첫").encode(), "admin"))["doc_id"]
+        await s.run()
+        old = (await s.version(doc_id))["version_id"]
+        assert await s.owner.fetchval(current, doc_id) == old
+        await s.accepted(f"여비규정.{name}", FILES[name], "admin", mode="new_version", doc_id=doc_id)
+        await s.run()
+        new = await s.version(doc_id)
+        assert new["version_id"] != old and new["version_status"] == "pending_review"
+        assert await s.owner.fetchval(current, doc_id) == old
+        versions, text = await stored("chunk")
+        assert versions == {old} and "첫번째 규정이다." in text and FIRST not in text and SECOND not in text
+        versions, text = await stored("chunk_history")
+        assert versions == {new["version_id"]} and FIRST in text and SECOND in text
+        assert (await s.call("POST", f"/{doc_id}/versions/{new['version_id']}/approve", json={})).status_code == 202
+        await s.run()
+        assert await s.owner.fetchval(current, doc_id) == new["version_id"]
+        versions, text = await stored("chunk")
+        assert versions == {new["version_id"]} and FIRST in text and SECOND in text
     on_site(go)
 
 

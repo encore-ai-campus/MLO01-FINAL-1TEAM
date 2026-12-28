@@ -8,6 +8,7 @@ from batch_dags import schedule
 from rag_pipeline.jobs.registry import JOBS
 
 RUNNERS = {"rag_pipeline": schedule.PIPELINE, "rag_batch": schedule.BATCH}
+NIGHT = [job for job, (at, _) in schedule.JOBS.items() if at == schedule.NIGHTLY]
 
 
 def test_every_registered_job_has_a_time_and_the_runner_of_its_account():
@@ -16,7 +17,8 @@ def test_every_registered_job_has_a_time_and_the_runner_of_its_account():
 
 
 def test_default_plan_is_expiry_then_overdue_after_midnight_and_one_nightly_bundle_ending_with_maintenance():
-    nightly, expiry, overdue, laws = schedule.plan({})
+    nightly, *own = schedule.plan({})
+    expiry, overdue, laws = [p for p in own if p.cron]
     assert (expiry.dag_id, expiry.cron, expiry.jobs) == ("rag_expire_due", "5 0 * * *", ("expire_due",))
     assert (overdue.dag_id, overdue.cron, overdue.jobs) == ("rag_quarterly_overdue", "30 0 * * *", ("quarterly_overdue",))
     assert (laws.dag_id, laws.cron, laws.jobs) == ("rag_law_sync", "0 2 * * *", ("law_sync",))
@@ -27,22 +29,42 @@ def test_default_plan_is_expiry_then_overdue_after_midnight_and_one_nightly_bund
 def test_a_changed_time_moves_only_that_job():
     times, problems = schedule.read_times('{"retag": "01:30", "expire_due": "00:10", "purge_chunks": "03:00"}')
     plans = {p.dag_id: p for p in schedule.plan(times)}
-    assert problems == [] and set(plans) == {"rag_nightly", "rag_expire_due", "rag_quarterly_overdue", "rag_law_sync", "rag_retag"}
+    assert problems == [] and {i for i, p in plans.items() if p.cron} == {"rag_nightly", "rag_expire_due", "rag_quarterly_overdue", "rag_law_sync", "rag_retag"}
     assert (plans["rag_retag"].cron, plans["rag_expire_due"].cron) == ("30 1 * * *", "10 0 * * *")
     assert "retag" not in plans["rag_nightly"].jobs and "purge_chunks" in plans["rag_nightly"].jobs
 
 
 def test_the_nightly_bundle_moves_with_maintenance_so_it_still_runs_last():
-    night = [job for job, (at, _) in schedule.JOBS.items() if at == schedule.NIGHTLY]
-    moved, expiry, *_ = schedule.plan(dict.fromkeys(night, "04:00"))
-    assert (moved.dag_id, moved.cron, list(moved.jobs)) == ("rag_nightly", "0 4 * * *", night)
+    moved, expiry, *_ = schedule.plan(dict.fromkeys(NIGHT, "04:00"))
+    assert (moved.dag_id, moved.cron, list(moved.jobs)) == ("rag_nightly", "0 4 * * *", NIGHT)
     assert expiry.jobs == ("expire_due",)
     # 옮기지 않은 작업은 제 시각에 따로 돎
     plans = {p.dag_id: p for p in schedule.plan({"maintain": "04:00", "retag": "04:00"})}
     assert (plans["rag_nightly"].cron, plans["rag_nightly"].jobs) == ("0 4 * * *", ("retag", "maintain"))
     assert (plans["rag_purge_chunks"].cron, plans["rag_purge_chunks"].jobs) == ("0 3 * * *", ("purge_chunks",))
     # 종료 작업은 시각이 같아져도 묶음에 들어가지 않음
-    assert schedule.plan({"expire_due": "03:00"})[1].dag_id == "rag_expire_due"
+    expiry = schedule.plan({"expire_due": "03:00"})[1]
+    assert (expiry.dag_id, expiry.cron) == ("rag_expire_due", "0 3 * * *")
+
+
+@pytest.mark.parametrize("times", [{}, {"retag": "01:30"}, {"maintain": "04:00"}, {"expire_due": "03:00"}, dict.fromkeys(NIGHT, "04:00"),
+                                   dict.fromkeys(schedule.JOBS, "05:00"), {job: f"06:{i:02}" for i, job in enumerate(schedule.JOBS)}])
+def test_any_times_keep_the_same_dags_and_give_each_job_exactly_one_timed_place(times):
+    plans = schedule.plan(times)
+    # 새 DAG 는 꺼진 채 생기므로, 시각을 바꿀 때 DAG 가 새로 생기면 그 작업이 말없이 멈춤
+    assert [p.dag_id for p in plans] == ["rag_nightly", *(f"rag_{job}" for job in schedule.JOBS if job != schedule.LAST)]
+    assert all(p.jobs == (p.dag_id.removeprefix("rag_"),) for p in plans[1:])
+    placed = {job: p.at for p in plans if p.cron for job in p.jobs}
+    assert sorted(job for p in plans if p.cron for job in p.jobs) == sorted(schedule.JOBS)
+    assert placed == {job: times.get(job, at) for job, (at, _) in schedule.JOBS.items()}
+
+
+def test_every_dag_is_registered_paused():
+    """Airflow 의 전역 기본값(`dags_are_paused_at_creation`)에 기대지 않음: 켜는 것은 DB 증분과 앱 배포가 끝난 뒤 사람이 함."""
+    tree = ast.parse(Path(schedule.__file__).with_name("rag_jobs.py").read_text(encoding="utf-8"))
+    dags = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "DAG"]
+    paused = [{k.arg: ast.unparse(k.value) for k in dag.keywords}.get("is_paused_upon_creation") for dag in dags]
+    assert paused == ["True"]
 
 
 @pytest.mark.parametrize("raw,count", [("", 0), ("{}", 0), ("03:00", 1), ("[1]", 1), ('{"retag": "25:00"}', 1), ('{"retag": "3:00"}', 1),
