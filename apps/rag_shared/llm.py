@@ -13,7 +13,7 @@ from openai import AsyncOpenAI
 
 from rag_shared import metrics
 from rag_shared.llm_config import LLMConfig
-from rag_shared.llm_options import origin
+from rag_shared.env_config import origin
 from rag_shared.llm_policy import ApproveTransfer, BASE_FIELDS, GRADES, REQUIRED_FIELDS, InputScope, Purpose, Transfer
 from rag_shared.llm_transport import MeasuredTransport, Transmission, observe_transmission
 

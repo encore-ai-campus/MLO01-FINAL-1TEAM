@@ -8,7 +8,7 @@ import logging
 from rag_api.knowledge_engine.ports import Embedder
 from rag_api.shared.config import Config
 from rag_shared.embed_check import EmbeddingModelMismatch
-from rag_shared.llm_options import origin
+from rag_shared.env_config import origin
 from rag_shared.llm_policy import REWRITE_FIELDS, ApproveTransfer, InputScope, Transfer
 
 log = logging.getLogger(__name__)
