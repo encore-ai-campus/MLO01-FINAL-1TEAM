@@ -264,14 +264,15 @@ class S3Storage(Storage):
         return (_listed(item) for item in versions if item["Key"] not in markers)
 
     def removed(self, key: str, version_id: str) -> Removal | None:
-        """표시는 지금 그 판을 덮고 있는 것만: 판 자체가 없으면 그 자리에 남은 옛 표시는 이 지움의 흔적이 아님."""
+        """표시는 지금 그 판을 덮고 있는 것만: 판 자체가 없으면 그 자리에 남은 옛 표시는 이 지움의 흔적이 아님.
+        목록은 늦을 수 있어, 거기 없으면 그 판을 직접 물음."""
         versions, markers = self._history(key)
         for item in versions:
             found = _listed(item)
             if (found.key, found.version_id) == (key, version_id):
                 marker = markers.get(item["Key"])
                 return None if marker is None else Removal(None if is_unpinned(marker) else marker)
-        return Removal()
+        return super().removed(key, version_id)
 
     def _objects(self, version: StoredVersion) -> list[dict[str, str]]:
         """지울 객체. 이관한 판은 그 이름의 객체 판을 모두."""
