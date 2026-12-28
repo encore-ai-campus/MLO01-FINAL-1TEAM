@@ -30,7 +30,7 @@ def asked(ctx, **settings) -> tuple:
 
 
 @pytest.mark.parametrize("ctx, expected", [
-    (person("CEO", None), ("대표이사", True)), (person("ADMIN", "FIN"), ("시스템 관리자", True)), (person("DEPT_MANAGER", "HR"), ("부서 관리자", True)),
+    (person("CEO", None), ("전사 관리자", True)), (person("ADMIN", "FIN"), ("시스템 관리자", True)), (person("DEPT_MANAGER", "HR"), ("부서 관리자", True)),
     (person("DEPT_MANAGER", "FIN"), ("부서 관리자", False)), (person("EMPLOYEE", "HR"), ("사원", False)), (ANONYMOUS, (None, False)),
     (person("CEO", status="PENDING"), (None, False)), (person("GHOST"), ("GHOST", False)),
 ])
