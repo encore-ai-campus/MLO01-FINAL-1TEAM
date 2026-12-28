@@ -50,7 +50,7 @@ Plane 1.4.3의 [project-members-lite/](https://github.com/makeplane/plane/blob/v
 
 1. 최초 발송과 429 재시도 때마다 공용 요약·페이지도 실제 채널을 대조한다. 채널 불일치나 확정 거절은 HELD다. 발송 전 일시적인 GET 장애는 아래 한도로 재시도한다. 모든 개인 건은 현재 업무와 프로젝트의 활성 멤버를 조회한다. 명단이 불완전하거나 멤버가 비활성이면 요약도 보류한다. 신규 티켓 본인 제외 모드에서는 원본 작성자를 다시 대조하고 미확인 시 개인 건을 보류한다. 개인 상세는 단일 수신자 바인딩도 확인한다. 비공개 표시, 업무 범위 누락, 삭제, 댓글 작성자 불일치에서는 상세를 차단한다.
 2. 권한 판정자는 `/run/plane-notify-access/check.sock`에서 한 연결당 UTF-8 JSON 한 줄을 받는다. Linux SO_PEERCRED의 UID 0인 로컬 상대만 신뢰한다. 요청 키는 `v=1`, `workspace`, `project`, `item`, `kind`, `event`, `channel`, `audience`(archive 또는 personal), `recipients`(공용은 빈 객체, 개인은 Plane ID → Discord ID)다. 원문과 인증정보는 보내지 않는다.
-3. 판정자는 실제 역할·채널 덮어쓰기·관리자 열람 권한까지 계산하고 현재 멤버와 사용자 매핑, 해당 업무와 댓글의 공개 여부 및 **전체 열람자 각각**의 접근 권한을 확인해야 한다. 응답은 8 KiB 이내 JSON 한 줄이다. 요청 전체가 `scope`와 일치하고 `all_viewers_can_read`, `not_private`, `mapping_verified`가 모두 true일 때만 허용한다. 오류·시간 초과·판정자 부재 시 공용은 최소 요약, 개인 상세는 HELD다. 물리 채널 불일치 시 요약도 보류한다. 상세를 선택하지 않은 개인의 기존 요약 경로는 유지한다.
+3. 판정자는 실제 역할·채널 덮어쓰기·관리자 열람 권한까지 계산하고 현재 멤버와 사용자 매핑, 해당 업무와 댓글의 공개 여부 및 **전체 열람자 각각**의 접근 권한을 확인해야 한다. 응답은 8 KiB 이내 JSON 한 줄이다. 요청 전체가 `scope`와 일치하고 `all_viewers_can_read`, `not_private`, `mapping_verified`가 모두 true이며 단조 시각 기준 `valid_until`이 2초 이내로 남아 있을 때만 허용한다. 개인 상세의 일시 미확정과 통신 지연은 제한 재시도 후 HELD, 명시 거부는 즉시 HELD다. 공용은 존재 공개가 허용되면 최소 요약을 유지한다. [판정 계약](ACCESS_REVIEW.md)을 함께 확인한다. 물리 채널 불일치 시 요약도 보류한다. 상세를 선택하지 않은 개인의 기존 요약 경로는 유지한다.
 
 ### 댓글 알림 업데이트
 

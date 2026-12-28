@@ -24,7 +24,8 @@ class AuthFixture:
         self.token = TOKEN
         return TOKEN
 
-    async def session(self, token):
+    async def session(self, token, *, observe=False):
+        self.observed = observe
         if self.token and self.token == token:
             return {"user_id": UUID(int=1), "name": "직원", "dept_code": "IT",
                     "role": "employee", "extra_depts": []}
@@ -59,6 +60,18 @@ def test_login_session_and_logout(app):
     assert request(app, "GET", path + "me", headers=headers).json()["role"] == "employee"
     assert request(app, "POST", path + "logout", headers=headers).status_code == 204
     assert request(app, "GET", path + "me", headers=headers).status_code == 401
+
+
+def test_only_session_checks_support_observation(app):
+    service = app.state.login_service
+    service.token = TOKEN
+    headers = {"Cookie": f"{COOKIE}={TOKEN}", "X-Upmutok-Session": "observe"}
+    for path in ("/api/v1/auth/me", "/api/v1/ui/context"):
+        service.observed = False
+        assert request(app, "GET", path, headers=headers).status_code == 200
+        assert service.observed is True
+    assert request(app, "GET", "/api/v1/auth/me", headers={"Cookie": f"{COOKIE}={TOKEN}"}).status_code == 200
+    assert service.observed is False
 
 
 def test_protection_and_ip_limit_response(app):
