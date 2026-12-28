@@ -131,7 +131,8 @@ DECLARE
             "public.fn_check_setting_builder_limits(jsonb)", "public.fn_check_setting_original_reconcile(jsonb)"]},
         {"version": "20261231_07"},
         {"version": "20261231_08", "setting_checks": ["capture"],
-         "setting_functions": ["public.fn_check_setting_capture(jsonb)"]}
+         "setting_functions": ["public.fn_check_setting_capture(jsonb)"]},
+        {"version": "20261231_09", "setting_checks": ["scan"], "setting_functions": ["public.fn_check_setting_scan(jsonb)"]}
     ]$increments$;
 BEGIN
     IF to_regclass('db_release.migration_history') IS NOT NULL THEN
