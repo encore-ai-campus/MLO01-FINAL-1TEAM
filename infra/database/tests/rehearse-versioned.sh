@@ -207,6 +207,7 @@ check_acl_rejection() {
     fi
     grep -F "$message" <<<"$output"
 }
+admin_checked=false
 for migration in infra/database/migrations/v2.1/*.sql; do
     [[ -f "$migration" ]] || continue
     name=${migration##*/}
@@ -231,6 +232,9 @@ SQL
         20261208_04_pipeline_intake_audit.sql)
             pipeline_guard_catalog=$(bash infra/database/tests/contracts/20261208_04.sh "$container" "$db" --guard-catalog)
             ;;
+        20261223_04_local_auth.sql)
+            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-local-auth.py "$container" "$db"
+            ;;
         20261209_01_review_task_update_grant.sql)
             if apply; then echo 'Missing review_task ownership was accepted'; exit 1; fi
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]review_task' "$state"/backup-*/deploy.log
@@ -248,6 +252,11 @@ SQL
             ;;
     esac
     apply
+    if [[ ${FIRST_ADMIN_CI:-} == required && $name == 20261223_04_local_auth.sql ]]; then
+        # Clone the exact 17-entry LOCAL prefix before any later migrations.
+        bash infra/database/tests/rehearse-first-admin.sh "$container" "$work"
+        admin_checked=true
+    fi
     if [[ $name == 20261208_03_api_rate_limits.sql ]]; then
         PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db"
         {
@@ -288,7 +297,6 @@ SQL
                 exit 1
             fi
             echo 'PASS: 20261208_04 preserves both PIPE guard identities, owners and ACLs'
-            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-local-auth.py "$container" "$db"
             ;;
         20261209_01_review_task_update_grant.sql)
             check_acl_rejection 'GRANT UPDATE (reason) ON public.review_task TO rag_app;' 'review_task UPDATE grants'
@@ -332,6 +340,10 @@ SQL
             ;;
     esac
 done
+if [[ ${FIRST_ADMIN_CI:-} == required && $admin_checked != true ]]; then
+    echo '::error::The first administrator exercise was selected but did not run'
+    exit 1
+fi
 if [[ -n ${APP_REHEARSAL_V24_IMAGE:-} || -n ${PIPE_REHEARSAL_V24_IMAGE:-} ]]; then
     bash infra/database/tests/verify-v24-app-container.sh "$container" "$db" "$plan"
 fi

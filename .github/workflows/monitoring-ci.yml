@@ -1,13 +1,8 @@
 name: Monitoring CI
 
 on:
-  pull_request:
-    branches:
-      - main
-      - dev
-    paths:
-      - 'infra/monitoring/**'
-      - '.github/workflows/monitoring-ci.yml'
+  # APP scope selects PR contract jobs from the complete Git diff.
+  workflow_call:
   push:
     branches:
       - 'infra/mon01-*'
@@ -49,3 +44,24 @@ jobs:
 
       - name: Verify PKI collector, configuration and alerts
         run: bash infra/monitoring/tests/test-pki.sh
+
+      - name: Verify split DNS failure and recovery with loopback replies
+        run: |
+          set -euo pipefail
+          cd infra/monitoring
+          if ! grep -q dns_internal_a render.py && [[ ! -e tests/test_dns.py && ! -e tests/test_dns_probe.py ]]; then
+            echo "Split DNS not present in this checkout"
+            exit 0
+          fi
+          # test-pki.sh already runs the renderer and promtool rule fixtures.
+          test -s tests/test_dns.py
+          grep -Fq 'tests/test_dns.py' tests/test-pki.sh
+          grep -Fq 'tests/rules.test.yml' tests/test-pki.sh
+          grep -Fq 'dns-answer-failure-and-recovery' tests/rules.test.yml
+          tmp=$(mktemp -d)
+          cid=$(docker create --network none prom/blackbox-exporter:v0.27.0)
+          trap 'docker rm -v "$cid" >/dev/null' EXIT
+          docker cp "$cid:/bin/blackbox_exporter" "$tmp/blackbox_exporter"
+          python3 -B tests/test_dns_probe.py "$tmp/blackbox_exporter" | tee "$tmp/probes"
+          test "$(grep -c '^PASS dns_internal_a ' "$tmp/probes")" -eq 5
+          test "$(grep -c '^PASS dns_external_a ' "$tmp/probes")" -eq 4
