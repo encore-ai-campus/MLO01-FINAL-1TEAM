@@ -8,6 +8,8 @@
 
 ADMIN 은 모든 문서를 보되, A급은 허용 부서에 자기 부서(소속·겸직)가 있을 때만 봅니다(14차 회신 2절 1번).
 """
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date
 
 from rag_api.auth.context import AuthContext
@@ -32,7 +34,7 @@ def active_packs(ctx: AuthContext, include_benchmark: bool) -> list[str]:
     return ["base", ctx.active_pack, *(["benchmark"] if include_benchmark else [])]
 
 
-def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d") -> Sql:
+def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d", *, exclude_grade_a: bool = False) -> Sql:
     """현행 조건을 뺀 열람 조건(활성 팩·열람 집합). 폐기 문서도 "볼 수 있는지"만 볼 때(그래프 항목, 설계 §5).
     21·22차 회신: include_benchmark=false(benchmark 팩 미포함)이면 it_service·ecommerce 팩의 benchmark_reference 도 doc_type 으로 제외."""
     sql = Sql(f"{d}.knowledge_pack = ANY($?::text[])", (packs,))
@@ -41,7 +43,9 @@ def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d") -> Sql:
     depts = visible_set(ctx)
     if depts is not None:
         sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (depts,))
-    else:  # ADMIN: A급은 허용 부서에 자기 부서가 있을 때만(검색·답변 근거·원문 보기·그래프 모두 이 조건)
+    if exclude_grade_a:
+        sql += Sql(f" AND {d}.security_level <> 'A'")
+    elif depts is None:  # ADMIN: A급은 허용 부서에 자기 부서가 있을 때만(검색·답변 근거·원문 보기·그래프 모두 이 조건)
         own = [x for x in (ctx.dept_code, *ctx.extra_depts) if x]
         sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (own,))
     return sql
@@ -54,14 +58,135 @@ def usable_concepts(ctx: AuthContext, concepts, packs: list[str]) -> list:
     return [c for c in concepts if c.knowledge_pack in packs and usable_concept(c, depts)]
 
 
-def acl_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql:
+@dataclass(frozen=True)
+class AuthorizationScope:
+    """요청자 불변 열람 권한 범위(P0-2). 재검색·필터 완화 과정에서 절대 확대하지 않습니다."""
+    visible_depts: tuple[str, ...] | None  # None 은 ADMIN(A급은 admin_own_depts 로 제한)
+    admin_own_depts: tuple[str, ...]
+    packs: tuple[str, ...]
+    today: date
+    exclude_grade_a: bool = False
+
+    @property
+    def exclude_benchmark_reference(self) -> bool:
+        return "benchmark" not in self.packs
+
+
+@dataclass(frozen=True)
+class SearchCriteria:
+    """사용자 검색 조건(축소 전용). AuthorizationScope 와 교집합(AND)으로만 결합합니다."""
+    dept_filter: tuple[str, ...] = ()
+    doc_types: tuple[str, ...] = ()
+    doc_ids: tuple[str, ...] = ()
+
+
+def authorization_scope(ctx: AuthContext, packs: Sequence[str], today: date, *,
+                        exclude_grade_a: bool = False) -> AuthorizationScope:
+    """요청자 컨텍스트·활성 팩·기준일에서 불변 AuthorizationScope 를 생성하는 유일한 진입점."""
+    depts = visible_set(ctx)
+    own = tuple(x for x in (ctx.dept_code, *ctx.extra_depts) if x) if depts is None else ()
+    return AuthorizationScope(
+        visible_depts=None if depts is None else tuple(depts),
+        admin_own_depts=own,
+        packs=tuple(packs),
+        today=today,
+        exclude_grade_a=exclude_grade_a,
+    )
+
+
+@dataclass(frozen=True)
+class AccessFilter:
+    """어댑터로 넘기는 불변 열람·범위 조합(`AuthorizationScope ∩ SearchCriteria`). 판정은 acl.py 에서 한 번 계산하고 어댑터는 번역만 합니다."""
+    scope: AuthorizationScope
+    criteria: SearchCriteria = SearchCriteria()
+
+    @property
+    def visible_depts(self) -> tuple[str, ...] | None:
+        return self.scope.visible_depts
+
+    @property
+    def admin_own_depts(self) -> tuple[str, ...]:
+        return self.scope.admin_own_depts
+
+    @property
+    def packs(self) -> tuple[str, ...]:
+        return self.scope.packs
+
+    @property
+    def today(self) -> date:
+        return self.scope.today
+
+    @property
+    def exclude_grade_a(self) -> bool:
+        return self.scope.exclude_grade_a
+
+    @property
+    def exclude_benchmark_reference(self) -> bool:
+        return self.scope.exclude_benchmark_reference
+
+    @property
+    def dept_filter(self) -> tuple[str, ...]:
+        return self.criteria.dept_filter
+
+    @property
+    def doc_types(self) -> tuple[str, ...]:
+        return self.criteria.doc_types
+
+    @property
+    def doc_ids(self) -> tuple[str, ...]:
+        return self.criteria.doc_ids
+
+
+def access_filter(ctx: AuthContext, packs: Sequence[str], today: date, *,
+                  dept_filter: Sequence[str] = (), doc_types: Sequence[str] = (),
+                  doc_ids: Sequence[str] = (), exclude_grade_a: bool = False) -> AccessFilter:
+    """요청자 컨텍스트·활성 팩·기준일·추가 필터에서 불변 AccessFilter(`scope ∩ criteria`)를 만듭니다."""
+    return AccessFilter(
+        scope=authorization_scope(ctx, packs, today, exclude_grade_a=exclude_grade_a),
+        criteria=SearchCriteria(tuple(dept_filter), tuple(doc_types), tuple(doc_ids)),
+    )
+
+
+def scope_predicate_sql(scope: AuthorizationScope, d: str = "d", v: str = "v") -> Sql:
+    """AuthorizationScope 를 PG SQL 조각으로 번역합니다(현행 판 + 활성 팩 + 열람 집합)."""
+    sql = current_predicate(scope.today, d, v) + Sql(f" AND {d}.knowledge_pack = ANY($?::text[])", (list(scope.packs),))
+    if scope.exclude_benchmark_reference:
+        sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
+    if scope.visible_depts is not None:
+        sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (list(scope.visible_depts),))
+    if scope.exclude_grade_a:
+        sql += Sql(f" AND {d}.security_level <> 'A'")
+    elif scope.visible_depts is None:
+        sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (list(scope.admin_own_depts),))
+    return sql
+
+
+def criteria_predicate_sql(criteria: SearchCriteria, d: str = "d") -> Sql:
+    """SearchCriteria 를 축소 전용(AND) PG SQL 조각으로 번역합니다."""
+    sql = Sql("")
+    if criteria.dept_filter:
+        sql += Sql(f" AND {d}.dept_owner = ANY($?::text[])", (list(criteria.dept_filter),))
+    if criteria.doc_types:
+        sql += Sql(f" AND {d}.doc_type = ANY($?::text[])", (list(criteria.doc_types),))
+    if criteria.doc_ids:
+        sql += Sql(f" AND {d}.doc_id = ANY($?::text[])", (list(criteria.doc_ids),))
+    return sql
+
+
+def predicate(flt: AccessFilter, d: str = "d", v: str = "v") -> Sql:
+    """AccessFilter 를 PG SQL 조각으로 번역합니다(`scope ∩ criteria` 축소 전용)."""
+    return scope_predicate_sql(flt.scope, d, v) + criteria_predicate_sql(flt.criteria, d)
+
+
+def acl_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v", *,
+                  exclude_grade_a: bool = False) -> Sql:
     """문서 `d`·현행 버전 `v`(종료일이 `today` 이전이면 현행 아님, 4.1) 에 거는 조건. 청크는 `c.version_id = v.version_id` 로 붙입니다."""
-    return current_predicate(today, d, v) + Sql(" AND ") + visible_predicate(ctx, packs, d)
+    return predicate(access_filter(ctx, packs, today, exclude_grade_a=exclude_grade_a), d, v)
 
 
 def denied_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
-    """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 None(A급을 못 열어도 감사·403 없이
-    404: ADMIN 의 A급 직접 열기를 감사할지는 메인기획 확인 대기)."""
+    """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 None(A급을 못 열면 403 없이 404,
+    감사는 원문 보기가 ADMIN_DENIED_SQL 로 따로 남김, 16차 회신 Doc 1 #1)."""
     depts = visible_set(ctx)
     if depts is None:
         return None

@@ -7,8 +7,21 @@ import re
 import subprocess
 
 
-SCOPES = ("app_ci", "rag_ci", "app_image", "web_ci")
+SCOPES = ("app_ci", "rag_ci", "app_image", "web_ci", "web_image", "pipe_ci", "pipe_image")
 APP_SCOPES = {"app_ci", "rag_ci", "app_image"}
+DOC_SUFFIXES = (".md", ".rst", ".adoc")
+
+WEB_IMAGE_INPUTS = {
+    "infra/web/Dockerfile", "infra/web/Dockerfile.dockerignore", "infra/web/requirements.txt",
+}
+PIPE_IMAGE_INPUTS = {
+    "requirements.txt", "infra/pipeline/Dockerfile", "infra/pipeline/Dockerfile.dockerignore",
+}
+PIPE_CI_PATHS = re.compile(
+    r"^(apps/(rag_pipeline|rag_shared)/|infra/(pipeline|database)/|db/|tests/integration/|"
+    r"tests/unit/test_(ingestion|reconcile|pipeline_auth)|infra/reverse-proxy/app01-internal-tls\.conf\.example$|"
+    r"\.github/scripts/(classify_changes|test_classify_changes)\.py$)"
+)
 APP_INPUTS = {
     ".dockerignore",
     "requirements.txt",
@@ -23,28 +36,66 @@ DB_FIXTURES = {
     "infra/database/v2.2/login.sql",
 }
 
+# MCP test files and their dependencies. CI runs contract mode only, so app code used only by
+# integration (apps/rag_pipeline) is not listed.
+MCP_INPUTS = {
+    ".github/scripts/classify_changes.py",
+    ".github/scripts/test_classify_changes.py",
+    ".github/workflows/rag-ci.yml",
+    "infra/database/tests/rag_v23_smoke_runtime.py",
+    "pytest.ini",
+    "requirements.txt",
+    "requirements-mcp.txt",
+    "scripts/check_mcp.py",
+    "tests/fakes.py",
+    "tests/fixtures/retrieval_docs.json",
+    "tests/integration/conftest.py",
+    "tests/integration/integration_common.py",
+    "tests/integration/test_api_rate_limits.py",
+    "tests/mcp_fixture.py",
+    "tests/openapi_check.py",
+    "tests/unit/conftest.py",
+}
+
 
 def classify(paths):
     selected = set()
     for path in paths:
-        if path.lower().endswith((".md", ".rst", ".adoc")):
+        if path.lower().endswith(DOC_SUFFIXES):
             continue
-        if path in APP_INPUTS or path.startswith(("apps/rag_api/", "apps/rag_shared/")):
+        # Dockerfile.dockerignore re-includes all of apps/ (`!apps/`), so every app folder is in the build context.
+        if path in APP_INPUTS or path.startswith("apps/"):
             selected.update(APP_SCOPES)
         if path in {"requirements.txt", ".github/workflows/web-ci.yml"} or path.startswith(
             ("apps/ui/", "infra/web/", "infra/reverse-proxy/", "apps/rag_api/adapters/rest/", "apps/rag_api/auth/",
              "apps/rag_api/contracts/", "apps/rag_shared/", ".github/scripts/")
         ) or path == "apps/rag_api/main.py":
             selected.add("web_ci")
+        if path in WEB_IMAGE_INPUTS or path.startswith("apps/ui/"):
+            selected.update(("web_ci", "web_image"))
+        if path in PIPE_IMAGE_INPUTS or path.startswith(("apps/rag_pipeline/", "apps/rag_shared/")):
+            selected.update(("pipe_ci", "pipe_image"))
+        if path == ".github/workflows/container-publish.yml":
+            selected.update(("web_ci", "pipe_ci"))
+        if path == ".github/workflows/pipeline-ci.yml" or PIPE_CI_PATHS.match(path):
+            selected.add("pipe_ci")
         if path in DB_FIXTURES:
             selected.update(("app_ci", "rag_ci"))
         if path.startswith(("infra/app/", "infra/rehearsal/fixtures/", ".github/scripts/")) or path == ".github/workflows/app-ci.yml":
             selected.add("app_ci")
-        if path.startswith(("tests/", "scripts/", "apps/pipeline/", "apps/rag_pipeline/", ".github/scripts/")) or path in {
+        if path.startswith(("tests/", "scripts/", ".github/scripts/")) or path in {
             "pytest.ini", ".github/workflows/rag-ci.yml",
         }:
             selected.add("rag_ci")
     return selected
+
+
+def classify_mcp(paths):
+    return any(
+        path in MCP_INPUTS or path.startswith(("apps/rag_api/", "apps/rag_shared/", "tests/unit/test_mcp_",
+                                              "tests/integration/test_mcp_"))
+        for path in paths if not path.lower().endswith(DOC_SUFFIXES)
+    )
 
 
 def changed_paths(base, head):
@@ -65,6 +116,7 @@ def main():
     paths = changed_paths(args.base, args.head)
     selected = classify(paths)
     results = [f"{scope}={'true' if scope in selected else 'false'}" for scope in SCOPES]
+    results.append(f"mcp_ci={str(classify_mcp(paths)).lower()}")
     print(f"Classified {len(paths)} changed path(s): {', '.join(results)}")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a", encoding="utf-8") as stream:

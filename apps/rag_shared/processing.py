@@ -16,7 +16,7 @@ from rag_shared.cleanse import DEFAULT_PII_TYPES, cleanse, mask_pii
 from rag_shared.source_check import validate_source
 from rag_shared.version_header import content_hash, parse_source, version_id
 
-BranchKind = Literal["skip", "retire", "new_doc", "version_up", "classify", "failed"]
+BranchKind = Literal["skip", "retire", "new_doc", "version_up", "classify", "stage_pending", "failed"]
 _VERSION = re.compile(r"v(\d+)\.(\d+)")
 
 

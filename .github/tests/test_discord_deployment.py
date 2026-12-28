@@ -9,6 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+# main does not ship the DB workflows being observed on dev. Read only their YAML.
+DEV_WORKFLOWS = (ROOT.parent / "dev-contract" / ".github" / "workflows"
+                 if os.getenv("GITHUB_BASE_REF") == "main" else ROOT / "workflows")
 sys.path.insert(0, str(ROOT / "scripts"))
 import discord_deployment as d
 sys.path.pop(0)
@@ -275,7 +278,8 @@ class DeploymentTest(unittest.TestCase):
         observer = (workflows / "discord-deployment.yml").read_text(encoding="utf-8")
         for path, config in d.SOURCES.items():
             with self.subTest(workflow=path):
-                source = (workflows / path).read_text(encoding="utf-8")
+                directory = DEV_WORKFLOWS if config.branch == "dev" else workflows
+                source = (directory / path).read_text(encoding="utf-8")
                 name = next(line[5:].strip() for line in source.splitlines() if line.startswith("name:"))
                 self.assertIn("      - " + name, observer.splitlines())
                 for job in config.jobs:

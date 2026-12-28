@@ -1,0 +1,12 @@
+{
+  "rules": [
+    {
+      "provider": "compatible",
+      "origin": "https://llm.example.invalid",
+      "purposes": ["evaluation"],
+      "packs": ["example-pack"],
+      "grades": ["D"],
+      "fields": ["question", "evidence", "titles", "departments"]
+    }
+  ]
+}

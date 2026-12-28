@@ -27,7 +27,7 @@ cleanup() {
 trap cleanup EXIT
 cp infra/app/compose.yml "$work/compose.yml"
 app_password=$(openssl rand -hex 24)
-image=rag-api:ci
+image=${APP_REHEARSAL_IMAGE:-rag-api:ci}
 if [[ "$contract" == v1.12 ]]; then
     image=rag-api:ci-legacy
     legacy=${APP_REHEARSAL_LEGACY_SOURCE:-"$work/legacy"}

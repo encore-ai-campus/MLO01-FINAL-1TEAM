@@ -1,0 +1,99 @@
+{% extends "layout.html" %}
+{% block title %}시스템 설정 · 업무톡{% endblock %}
+{% block body %}
+{% set active_nav = 'admin_settings' %}
+{% set active_pack = packs.active_pack if packs else '확인 대기' %}
+{% set sync_details = packs.sync_details if packs and packs.sync_details is mapping else {} %}
+<div class="app-shell">
+  {% include "_sidebar.html" %}
+  <div class="app-main">
+    <header class="topbar">
+      <div class="breadcrumbs">
+        <span>업무톡</span>
+        <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        <span>시스템 관리</span>
+        <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        <strong>시스템 설정 (고위험)</strong>
+      </div>
+      <div class="topbar-right">
+        <span class="tag-pill">감사 로그 자동 기록</span>
+      </div>
+    </header>
+
+    <main class="workspace-body">
+      <div id="settings-protected-content" class="stack" style="gap:16px">
+      <div class="callout is-warning" role="status">현재 업무 팩 설정은 조회만 가능합니다. 서버 재인증 연동 후 변경할 수 있습니다.</div>
+      {% if packs_error %}
+      <div class="callout is-warning" role="status">
+        <strong>업무 팩 API 상태:</strong> {{ packs_error.message }} ({{ packs_error.code }}, HTTP {{ packs_error.http_status }})
+      </div>
+      {% endif %}
+
+      <div class="split-2col">
+        <div class="stack">
+          <section class="panel panel-padded stack">
+            <div class="row row-between">
+              <div>
+                <h2 style="margin:0 0 4px;font-size:16px;font-weight:800">현재 활성 지식 패키지</h2>
+                <p class="small" style="margin:0">전사 사규 검색과 부서 체계가 현재 아래 패키지를 기준으로 동작하고 있습니다.</p>
+              </div>
+              <span class="status-dot {{ 'is-success' if packs else 'is-warning' }}">{{ active_pack }}</span>
+            </div>
+            <div class="kv-box">
+              <div class="kv-row"><span>활성 패키지 코드</span><strong>{{ active_pack }}</strong></div>
+              <div class="kv-row"><span>사용 가능 패키지</span><strong>{{ packs.available_packs|join(', ') if packs and packs.available_packs else '-' }}</strong></div>
+              <div class="kv-row"><span>동기화 상태</span><strong>{{ packs.status|default('조회 대기', true) if packs else '조회 대기' }} (APP: {{ sync_details.app|default('-', true) }} / PIPE: {{ sync_details.pipe|default('-', true) }})</strong></div>
+            </div>
+          </section>
+
+        </div>
+
+        <aside class="stack">
+          <!-- 부서 활성 상태 관리 -->
+          <section class="panel" style="overflow:hidden">
+            <div class="panel-header">
+              <div class="row" style="gap:8px">
+                <h2 class="panel-title">부서 활성 상태 관리</h2>
+                <span class="badge-soon">API 미연동</span>
+              </div>
+            </div>
+            {% if departments %}
+              {% for code, name in departments.items() %}
+              <div class="guest-result-row" style="min-height:48px;padding:8px 14px;cursor:default">
+                <div>
+                  <strong style="font-size:13px">{{ name }}</strong>
+                  <span class="small"> · {{ code }}</span>
+                </div>
+                <div class="row" style="gap:6px">
+                  <span class="status-dot is-success">활성</span>
+                  <button type="button" class="btn btn-sm btn-secondary" disabled title="부서 비활성화 API 미연동">변경</button>
+                </div>
+              </div>
+              {% endfor %}
+            {% else %}
+              <div style="padding:20px;text-align:center" class="small">표시할 부서 목록이 없습니다.</div>
+            {% endif %}
+          </section>
+
+          <!-- 보안 · 감사 · 호출 한도 정책 -->
+          <section class="panel panel-padded stack" style="gap:10px">
+            <strong style="font-size:14px">보안 · 감사 · 호출 한도 정책</strong>
+            <div class="kv-box">
+              <div class="kv-row"><span>세션 만료 · 차단 반영</span><strong>8시간 · 즉시 차단</strong></div>
+              <div class="kv-row"><span>사유·신고 개인정보 검사</span><strong>자동 거부 (400)</strong></div>
+              <div class="kv-row"><span>업로드 파일 크기 상한</span><strong>전사 정책 연동</strong></div>
+              <div class="kv-row"><span>관리자 작업 감사 로그</span><strong>전수 자동 기록</strong></div>
+            </div>
+          </section>
+        </aside>
+      </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261214a"></script>
+{% endblock %}

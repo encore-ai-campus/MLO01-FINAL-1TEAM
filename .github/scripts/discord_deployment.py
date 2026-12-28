@@ -493,6 +493,15 @@ def payload(run, config, event, users):
     targets = []
     if kind == "pending":
         targets = reviewers
+    elif os.environ.get("DISCORD_CHANNEL_ROUTING") == "enabled":
+        manager = (os.environ.get("PR_MANAGER") or "gururr-lab").lower()
+        requester = run.get("requester", "").lower()
+        targets = [manager]
+        if requester and requester != manager:
+            if requester in users:
+                targets.insert(0, requester)
+            else:
+                print("::warning::Requester has no Discord mapping")
     elif kind == "approved" and (reviewer or "").lower() == "rlaskaehd":
         targets = ["gururr-lab"]
 
@@ -503,7 +512,9 @@ def payload(run, config, event, users):
             if discord_id not in ids:
                 ids.append(discord_id)
     if targets and len(ids) != len(set(targets)):
-        raise RuntimeError("Missing Discord mapping for required mention")
+        if os.environ.get("DISCORD_CHANNEL_ROUTING") != "enabled":
+            raise RuntimeError("Missing Discord mapping for required mention")
+        print("::warning::Incomplete Discord mapping. Only mapped users can be mentioned.")
 
     def field(name, value, inline=True):
         return {"name": name, "value": value[:1000], "inline": inline}
@@ -616,6 +627,22 @@ def send(run, config, temp):
                 return
             item["reviewers"] = reviewers(current)
         message = payload(run, config, item, users)
+        if os.environ.get("DISCORD_CHANNEL_ROUTING") == "enabled":
+            # Isolated Python (-I) only loads the router from the trusted checkout.
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            try:
+                from discord_channels import dispatch
+            finally:
+                sys.path.pop(0)
+            state = "UNKNOWN"
+            result = dispatch(message, users, context)
+            state, retry_at = result.state, result.retry_at
+            if state != "SENT":
+                raise RuntimeError("Check the public and recipient delivery logs")
+            receipt(temp, key, "SENT")
+            elapsed = round((time.monotonic() - item["noticed"]) * 1000)
+            print(f"ROUTED {context} detection_to_ack_ms={elapsed}")
+            return
         request = discord_request(message)
         state = "UNKNOWN"
         try:
@@ -718,6 +745,8 @@ def main():
             return
         metadata = {k: run[k] for k in ("id", "run_attempt", "run_number", "head_branch",
                                           "name", "event", "path")}
+        actor = run.get("triggering_actor") or run.get("actor") or {}
+        metadata["requester"] = actor.get("login") or (run.get("actor") or {}).get("login") or ""
         for repo in ("repository", "head_repository"):
             metadata[repo] = {"full_name": run[repo]["full_name"]}
         snapshot.write_text(json.dumps(metadata), encoding="utf-8")

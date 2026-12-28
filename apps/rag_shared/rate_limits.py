@@ -13,7 +13,6 @@ from uuid import UUID
 
 import asyncpg
 from fastapi import Request
-from yaml import YAMLError
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
@@ -26,6 +25,8 @@ from rag_shared.limit_settings import (
 log = logging.getLogger(__name__)
 ROUTES: dict[Feature, str] = {
     "search": "/api/v1/search/documents",
+    "archive": "/api/v1/search/archive",
+    "feedback": "/api/v1/feedback",
     "qa": "/api/v1/qa/answers",
     "document": "/api/v1/documents/{doc_id}",
     "upload": "/admin/v1/ingestion/uploads",
@@ -118,7 +119,7 @@ class RateLimiter:
         if settings.policy_sync_timeout_ms != self.policy_sync_timeout_ms:
             raise PolicyRejected("policy_sync_timeout_ms is fixed at startup")
         policy = settings.rate
-        digest = hashlib.sha256(json.dumps(settings.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps(settings.publication_data(), sort_keys=True).encode()).hexdigest()
         payload = policy.model_dump_json()
         async with asyncio.timeout(self.policy_sync_timeout_ms / 1000):
             async with self.pool.acquire() as conn, conn.transaction():
@@ -170,7 +171,11 @@ class RateLimiter:
                 budget.reschedule(started + policy.timeout_ms / 1000)
                 if loop.time() >= budget.when():
                     raise TimeoutError("rate-limit budget elapsed")
-                if not policy.enabled or not policy.features[feature]:
+                if not policy.enabled:
+                    return Decision(), None
+                if feature not in policy.features:
+                    raise PolicyUnavailable("rate-limit policy has no quota for this operation")
+                if not policy.features[feature]:
                     return Decision(), None
                 self._check_key(row, True)
                 subject = identify(ctx, host)
@@ -195,7 +200,6 @@ class RateLimiter:
 
 
 STORE_FAILURES = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, PolicyUnavailable, ValueError)
-RELOAD_FAILURES = (*STORE_FAILURES, YAMLError)
 
 
 async def create_limiter(pool, *, publisher: bool) -> RateLimiter | None:
@@ -222,7 +226,7 @@ async def watch_policy(limiter: RateLimiter) -> None:
         await asyncio.sleep(limiter.reload_seconds)
         try:
             await limiter.verify()
-        except STORE_FAILURES as exc:
+        except Exception as exc:  # 뜻밖의 예외에도 감시는 계속(재시작 전까지 갱신이 끊기지 않게). 취소는 그대로 전달
             log.warning("공용 호출 한도 설정 확인 실패",
                         extra={"event": "rate_limit.sync_failed", "code": type(exc).__name__})
 
@@ -236,7 +240,7 @@ async def watch_settings(limiter: RateLimiter, path: Path, initial: LimitSetting
             if candidate != previous:
                 await limiter.publish(candidate)
                 previous = candidate
-        except RELOAD_FAILURES as exc:
+        except Exception as exc:  # 뜻밖의 예외(깊은 YAML 의 RecursionError 등)에도 감시는 계속. 취소는 그대로 전달
             log.warning("호출 한도 설정 갱신 실패", extra={"event": "rate_limit.reload_failed", "code": type(exc).__name__})
 
 

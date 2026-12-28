@@ -1,0 +1,53 @@
+version: 1
+upload:
+  non_admin_own_dept_only: true
+  allow_doc_type_change_roles: [ADMIN]
+  block_overwrite_pending_review: true
+  roles:
+    ADMIN:
+      enabled: true
+      allowed_doc_types: [official_policy, ojt_guide, standard_template, benchmark_reference]
+      allowed_security_levels: [A, B, C, D]
+      allowed_modes: [new, new_version]
+      auto_publish_doc_types: [official_policy, ojt_guide, standard_template, benchmark_reference]
+      auto_publish_security_levels: [A, B, C, D]
+      auto_publish_modes: [new, new_version]
+    DEPT_MANAGER:
+      enabled: true
+      allowed_doc_types: [official_policy, ojt_guide, standard_template, benchmark_reference]
+      allowed_security_levels: [A, B, C, D]
+      allowed_modes: [new, new_version]
+      auto_publish_doc_types: []
+      auto_publish_security_levels: []
+      auto_publish_modes: []
+    EMPLOYEE:
+      enabled: true
+      allowed_doc_types: [ojt_guide, standard_template, benchmark_reference]
+      allowed_security_levels: [B, C]
+      allowed_modes: [new, new_version]
+      auto_publish_doc_types: []
+      auto_publish_security_levels: []
+      auto_publish_modes: []
+    NEW_HIRE:
+      enabled: true
+      allowed_doc_types: [ojt_guide, standard_template, benchmark_reference]
+      allowed_security_levels: [B, C]
+      allowed_modes: [new, new_version]
+      auto_publish_doc_types: []
+      auto_publish_security_levels: []
+      auto_publish_modes: []
+review:
+  block_self_approval_roles: [DEPT_MANAGER, EMPLOYEE, NEW_HIRE]
+  block_self_reject_roles: []
+  roles:
+    ADMIN:
+      scope: all
+      doc_types: [official_policy, ojt_guide, standard_template, benchmark_reference]
+      can_approve: true
+      can_reject: true
+    DEPT_MANAGER:
+      scope: own_dept
+      doc_types: [official_policy, ojt_guide, standard_template, benchmark_reference]
+      can_approve: true
+      can_reject: true
+  designated_reviewers: []

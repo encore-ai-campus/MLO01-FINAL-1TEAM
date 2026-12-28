@@ -54,6 +54,8 @@ from rag_api.shared.config import Config
 from rag_shared import tokenize
 from rag_shared.embed_tokens import count_embed_tokens, load_verified_tokenizer
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
+from rag_shared.pack_validation import (check_chunk_positions, check_stored_body, checked_embed_text,
+                                        group_chunks, law_header, unique_index)
 from rag_shared.rule_edges import rule_edges
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import ConceptTerm, load_dictionary, tsv_source
@@ -206,18 +208,6 @@ def header_row(doc: dict, version: dict, front: dict) -> dict:
             **{k: version[k] for k in ("effective_from", "source_org", "source_url")}}
 
 
-def law_header(lc: dict, title: str) -> tuple[str, str]:
-    """법령 조각 파일 `embed_text` 의 머리 `[제목 | 장 아이디 장 이름 | 경로]` 에서 장(정제 스크립트가 정한 값)을 꺼냄.
-    제목·경로는 알므로 그 사이만 잘라 읽음(제목·경로에 ` | ` 가 있어도 됨)."""
-    head = f"[{title} | "
-    tail = f" | {lc['section_path']}]\n{lc['content']}"
-    text = lc["embed_text"]
-    if not (text.startswith(head) and text.endswith(tail)):
-        raise ValueError(f"{lc['law_chunk_id']}: embed_text 머리가 [제목 | 장 | 경로] 모양이 아님")
-    chapter_id, _, chapter_name = text[len(head):len(text) - len(tail)].partition(" ")
-    return chapter_id, chapter_name
-
-
 def conflict_rows(conflicts: list[dict]) -> dict[str, list[tuple]]:
     """출처 문서 → [(대상 문서, 조건)]. 파일은 양방향을 다 적음(대칭, 경계 계약 4.9)."""
     out = defaultdict(list)
@@ -244,56 +234,6 @@ def graph_edges(head: dict[str, dict], conflicts: dict[str, list[tuple]]) -> lis
         for (rel, sub, obj), cond in edges:
             rows.append((rel, sub, name(sub), obj, name(obj), json.dumps(cond, ensure_ascii=False), d["doc_id"], *acl))
     return rows
-
-
-def unique_index(rows, key, label: str) -> dict:
-    index = {}
-    for row in rows:
-        value = key(row)
-        if value in index:
-            raise ValueError(f"중복 {label}: {value}")
-        index[value] = row
-    return index
-
-
-def check_chunk_positions(rows: list[dict], label: str) -> None:
-    positions = {int(str(row["chunk_index"])) for row in rows}
-    if positions != set(range(1, len(rows) + 1)):
-        raise ValueError(f"{label}: chunk_index 중복 또는 누락")
-
-
-def group_chunks(rows, versions, *, id_key: str, version_key: str, owner_key: str, version_label: str) -> dict[str, list[dict]]:
-    unique_index(rows, itemgetter(id_key), id_key)
-    groups = defaultdict(list)
-    for chunk in rows:
-        vid = chunk[version_key]
-        v = versions.get(vid)
-        if v is None:
-            raise ValueError(f"{chunk[id_key]}: 없는 판 참조 {vid}")
-        if chunk[owner_key] != v[owner_key] or chunk.get(version_label, v[version_label]) != v[version_label]:
-            raise ValueError(f"{chunk[id_key]}: 판과 문서 식별자가 다름")
-        groups[vid].append(chunk)
-    for vid, group in groups.items():
-        check_chunk_positions(group, vid)
-    return groups
-
-
-def check_stored_body(content, label: str) -> None:
-    if not isinstance(content, str):
-        raise ValueError(f"{label}: 본문 문자열이 필요합니다")
-    if "\x00" in content:
-        raise ValueError(f"{label}: 본문에 NUL 문자가 있습니다")
-
-
-def checked_embed_text(chunk: dict, title: str, chapter_id: str | None, chapter_name: str | None, key: str) -> str:
-    section, content = chunk["section_path"], chunk["content"]
-    check_stored_body(content, f"{chunk[key]} content")
-    if not (isinstance(title, str) and isinstance(section, str) and content.strip()):
-        raise ValueError(f"{chunk[key]}: 청크 제목·절 경로는 문자열이고 본문 문자열은 비어 있으면 안 됩니다")
-    text = embed_text(title, chapter_id, chapter_name, section, content)
-    if text != chunk["embed_text"] or text.endswith("\n"):
-        raise ValueError(f"{chunk[key]}: 만든 입력이 파일 embed_text 와 다름 또는 끝 줄바꿈이 남음")
-    return text
 
 
 class Inputs:
@@ -559,12 +499,18 @@ async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs, dict_version: str)
               blank(v["snapshot_uri"]), inp.raw[v["version_id"]], v["pii_masked_count"], blank(v["chunk_archive_uri"]),
               v["content_hash"], v["version_status"], day(v["effective_from"]), day(v["effective_to"]), blank(v["source_org"]),
               blank(v["source_url"]), stamp(v["created_at"])) for v in inp.versions])
-        await conn.executemany(
-            "INSERT INTO chunk (chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
-            " applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9)",
-            [(c["chunk_id"], c["doc_id"], c["version_id"], int(c["chunk_index"]), c["section_path"], c["content"],
-              tsv_source(c["title"], c["section_path"], c["content"]), str(v), dict_version)
-             for c, v in zip(inp.chunks, chunk_vecs)])
+        current_versions = {d["current_version_id"] for d in inp.doc_rows.values() if d["current_version_id"]}
+        current_chunk_rows, history_chunk_rows = [], []
+        for c, v in zip(inp.chunks, chunk_vecs):
+            row = (c["chunk_id"], c["doc_id"], c["version_id"], int(c["chunk_index"]), c["section_path"], c["content"],
+                   tsv_source(c["title"], c["section_path"], c["content"]), str(v), dict_version)
+            (current_chunk_rows if c["version_id"] in current_versions else history_chunk_rows).append(row)
+        chunk_cols = ("(chunk_id, doc_id, version_id, chunk_index, section_path, content, tsv, embedding,"
+                      " applied_dict_version) VALUES ($1, $2, $3, $4, $5, $6, to_tsvector('simple', $7), $8::halfvec, $9)")
+        if current_chunk_rows:
+            await conn.executemany(f"INSERT INTO chunk {chunk_cols}", current_chunk_rows)
+        if history_chunk_rows:
+            await conn.executemany(f"INSERT INTO chunk_history {chunk_cols}", history_chunk_rows)
         # 개념: 상위 개념 참조(parent_concept_id)가 순서와 관계없이 맞게 두 번에 나눠 넣음
         await conn.executemany(
             "INSERT INTO ontology_concept (concept_id, dict_version, schema_version, canonical_term, synonyms, term_type, dept_owner,"
@@ -595,6 +541,7 @@ async def insert_all(conn, inp: Inputs, chunk_vecs, law_vecs, dict_version: str)
 COUNT_SQL = """
 SELECT (SELECT count(*) FROM document) AS documents, (SELECT count(*) FROM document_version) AS versions,
        (SELECT count(*) FROM chunk) AS chunks,
+       (SELECT count(*) FROM chunk_history) AS history_chunks,
        (SELECT count(*) FROM chunk c JOIN document d ON d.current_version_id = c.version_id) AS current_chunks,
        (SELECT count(*) FROM ontology_concept) AS concepts,
        (SELECT count(*) FROM knowledge_assertion WHERE is_active) AS assertions,
