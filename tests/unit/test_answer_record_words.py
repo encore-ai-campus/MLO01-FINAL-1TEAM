@@ -1,4 +1,4 @@
-"""코드가 답변 기록에 적는 낱말과 DB 가 받는 낱말(증분 20261226_04 와 그 함수를 고친 20261231_07)이 같은지. 한쪽만 늘리면 그 답변의 기록이 모두 빠짐."""
+"""코드가 답변 기록에 적는 낱말과 DB 가 받는 낱말(증분 20261226_04 와 그 함수를 고친 20261231_07 · 11)이 같은지. 한쪽만 늘리면 그 답변의 기록이 모두 빠짐."""
 import ast
 import re
 from pathlib import Path
@@ -11,9 +11,10 @@ from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.qa import service
 from rag_api.qa.rewrite import RewriteResult
 from rag_api.qa.trail import FAILED, RESULTS, AnswerTrail
+from rag_api.shared.embed_egress import SENT
 
 MIGRATIONS = Path(__file__).parents[2] / "infra/database/migrations/v2.1"
-SQL = "".join((MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8") for name in ("20261226_04_answer_record", "20261231_07_answer_llm_version"))
+SQL = "".join((MIGRATIONS / f"{name}.sql").read_text(encoding="utf-8") for name in ("20261226_04_answer_record", "20261231_07_answer_llm_version", "20261231_11_index_profile"))
 FLOW = ast.parse(Path(service.__file__).read_text(encoding="utf-8"))
 
 
@@ -35,6 +36,7 @@ WRITES = {
     "rewrite": {AnswerTrail().rewrite, *get_args(get_type_hints(RewriteResult)["source"])},
     "result": {*RESULTS.values(), FAILED},
     "llm": {AnswerTrail().llm, *assigned("trail.llm")},
+    "embedding": set(SENT),
 }
 
 

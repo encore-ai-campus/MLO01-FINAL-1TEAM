@@ -6,6 +6,7 @@ import uuid
 from datetime import UTC, date, datetime
 
 import pytest
+from fakes import cut_by
 
 from storage_fakes import MemoryArchiveStore
 
@@ -89,7 +90,7 @@ def test_chunk_history_migrate_prepare_chunks_skips_whitespace_or_invalid_title(
     }
     with pytest.raises(chunk_history_migrate._SkipVersion) as exc:
         asyncio.run(chunk_history_migrate._prepare_chunks(
-            "MIG-001", row, archive_store=None, tok=None, embed_max_tokens=512, dry_run=True,
+            "MIG-001", row, archive_store=None, cut=cut_by(None, 512), dry_run=True,
         ))
     assert exc.value.reason == "missing_header"
 
@@ -107,7 +108,7 @@ def test_chunk_history_migrate_prepare_chunks_keeps_over_255_legacy_title_on_arc
         "chunk_archive_sha256": "a" * 64,
     }
     source, head, chunks = asyncio.run(chunk_history_migrate._prepare_chunks(
-        "MIG-001", row, archive_store=MemoryArchiveStore(bucket="archive-bkt"), tok=None, embed_max_tokens=512, dry_run=True,
+        "MIG-001", row, archive_store=MemoryArchiveStore(bucket="archive-bkt"), cut=cut_by(None, 512), dry_run=True,
     ))
     assert (source, head["title"], chunks) == ("archive", long_title, [])
 

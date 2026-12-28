@@ -435,7 +435,7 @@ def test_no_service_account_reads_or_changes_the_records(app_account, test_dsn, 
 
 def test_undo_file_then_the_api_still_answers_with_recording_off(app_account, test_dsn):
     """8.1 의 빼는 순서: 끄고 → 빼는 SQL → 앱은 그대로 답함. 다시 넣으면 다시 남음."""
-    llm_undo = (MIGRATIONS.parents[1] / "proposals/v2.4/answer-llm-version.rollback.sql").read_text(encoding="utf-8")
+    embedding_undo, llm_undo = ((MIGRATIONS.parents[1] / f"proposals/v2.4/{name}.rollback.sql").read_text(encoding="utf-8") for name in ("index-profile", "answer-llm-version"))
     rollback = (MIGRATIONS.parents[1] / "proposals/v2.4/answer-record.rollback.sql").read_text(encoding="utf-8")
     forward = (MIGRATIONS / "20261226_04_answer_record.sql").read_text(encoding="utf-8")
 
@@ -447,7 +447,10 @@ def test_undo_file_then_the_api_still_answers_with_recording_off(app_account, te
             async with conn.transaction():
                 await conn.execute(f"SET LOCAL ROLE rag_db_migrator; {rollback}")
         assert await conn.fetchval(TABLES["run"]) == 1
-        await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {llm_undo} {rollback} COMMIT")
+        with pytest.raises(asyncpg.RaiseError, match="Undo 20261231_11 first"):
+            async with conn.transaction():
+                await conn.execute(f"SET LOCAL ROLE rag_db_migrator; {llm_undo} {rollback}")
+        await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {embedding_undo} {llm_undo} {rollback} COMMIT")
         try:
             assert (await ask(client))["result"] == "answered"
             await drain()
@@ -455,6 +458,7 @@ def test_undo_file_then_the_api_still_answers_with_recording_off(app_account, te
         finally:
             await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {forward} COMMIT")
             await apply_increment(conn, "20261231_07_answer_llm_version")
+            await apply_increment(conn, "20261231_11_index_profile")
         await set_mode(client, conn, "all")
         await ask(client)
         assert await counts(conn) == {"audit": 2, "run": 1, "pending": 0}

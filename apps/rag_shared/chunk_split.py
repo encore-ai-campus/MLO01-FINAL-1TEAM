@@ -1,15 +1,11 @@
-"""규격의 글 나누기 규칙. 문서 메타 · 조각 ID · 임베딩 입력 · 최종 상한은 모름 — `chunking.py`."""
+"""규격의 글 나누기 규칙. 문서 메타 · 조각 ID · 임베딩 입력 · 최종 상한은 모름 — `chunking.py`. 숫자는 모두 회사 설정(`index_profile`)이 정함."""
 import re
 
 from tokenizers import Tokenizer
 
 from rag_shared.embed_tokens import count_body_tokens
+from rag_shared.policy_settings.index_profile import Chunking
 
-TARGET_MIN, TARGET_MAX = 280, 880  # 앞 조각이 MIN 미만이거나 지금 단위가 SHORT_UNIT 미만이면 합침(합쳐서 MAX 이하)
-SHORT_UNIT = 220
-TABLE_MAX = 1100  # 표 문단은 여기까지 한 조각에 담고, 넘으면 행 단위로 나눔(규격의 int(880 * 1.25))
-ORPHAN_TAIL_CHARS = 150  # 이보다 짧은 단위는 합침 상한이 TAIL_MERGE_MAX_CHARS 로 늘고, 나눈 조각이면 이웃에 붙음
-TAIL_MERGE_MAX_CHARS = 1050
 SENTENCE_END = re.compile(r"(?<=[.!?다요])\s+")
 _HEADING_ONLY = re.compile(r"#{1,4}\s+.*")
 
@@ -48,10 +44,10 @@ def is_table_head(first: str, second: str) -> bool:
     return _is_table(first) and "---" in second
 
 
-def _split_table(table: str) -> list[str]:
-    """TABLE_MAX 를 넘는 표를 행 단위로 나누고 조각마다 머리 2줄을 다시 붙임. 머리가 표 모양이 아니면 그대로."""
+def _split_table(table: str, sizes: Chunking) -> list[str]:
+    """`table_max_chars` 를 넘는 표를 행 단위로 나누고 조각마다 머리 2줄을 다시 붙임. 머리가 표 모양이 아니면 그대로."""
     lines = [ln for ln in table.splitlines() if ln.strip()]
-    if len(table) <= TABLE_MAX or len(lines) < 3:
+    if len(table) <= sizes.table_max_chars or len(lines) < 3:
         return [table]
     if not is_table_head(lines[0], lines[1]):
         return [table]
@@ -60,7 +56,7 @@ def _split_table(table: str) -> list[str]:
     rows: list[str] = []
     size = len(head)
     for row in lines[2:]:
-        if rows and size + len(row) + 1 > TABLE_MAX:
+        if rows and size + len(row) + 1 > sizes.table_max_chars:
             parts.append("\n".join([head, *rows]))
             rows, size = [], len(head)
         rows.append(row)
@@ -68,20 +64,20 @@ def _split_table(table: str) -> list[str]:
     return [*parts, "\n".join([head, *rows])] if rows else parts or [table]
 
 
-def _split_paragraph(p: str) -> list[str]:
-    """TARGET_MAX 를 넘는 표 아닌 문단: 줄 → 문장 끝 → 마지막 공백(그 앞이 절반 미만이면 글자) 경계로 자르고, 줄바꿈으로 다시 묶음."""
+def _split_paragraph(p: str, sizes: Chunking) -> list[str]:
+    """`target_max_chars` 를 넘는 표 아닌 문단: 줄 → 문장 끝 → 마지막 공백(그 앞이 절반 미만이면 글자) 경계로 자르고, 줄바꿈으로 다시 묶음."""
     units: list[str] = []
     for ln in (ln for ln in p.splitlines() if ln.strip()):
-        if len(ln) <= TARGET_MAX:
+        if len(ln) <= sizes.target_max_chars:
             units.append(ln)
             continue
         for s in filter(None, (s.strip() for s in SENTENCE_END.split(ln))):
-            units += _cut_long(s)
+            units += _cut_long(s, sizes.target_max_chars)
     out: list[str] = []
     cur: list[str] = []
     size = 0
     for u in units:
-        if cur and size + len(u) + 1 > TARGET_MAX:
+        if cur and size + len(u) + 1 > sizes.target_max_chars:
             out.append("\n".join(cur))
             cur, size = [u], len(u)
         else:
@@ -92,13 +88,13 @@ def _split_paragraph(p: str) -> list[str]:
     return out or [p]
 
 
-def _cut_long(s: str) -> list[str]:
-    """문장 하나를 TARGET_MAX 안으로: 마지막 공백(그 앞이 절반 미만이면 글자) 경계로 자름."""
+def _cut_long(s: str, limit: int) -> list[str]:
+    """문장 하나를 `limit` 자 안으로: 마지막 공백(그 앞이 절반 미만이면 글자) 경계로 자름."""
     units: list[str] = []
-    while len(s) > TARGET_MAX:
-        cut = s[:TARGET_MAX].rsplit(" ", 1)[0]
-        if len(cut) < TARGET_MAX // 2:
-            cut = s[:TARGET_MAX]
+    while len(s) > limit:
+        cut = s[:limit].rsplit(" ", 1)[0]
+        if len(cut) < limit // 2:
+            cut = s[:limit]
         units.append(cut.strip())
         s = s[len(cut):].strip()
     if s:
@@ -106,24 +102,24 @@ def _cut_long(s: str) -> list[str]:
     return units
 
 
-def split_block(text: str) -> list[str]:
-    """TARGET_MAX 를 넘는 단위를 문단 경계에서 나누고, 150자 미만이거나 제목 줄만 있는 조각을 이웃에 붙임."""
-    if len(text) <= TARGET_MAX:
+def split_block(text: str, sizes: Chunking) -> list[str]:
+    """`target_max_chars` 를 넘는 단위를 문단 경계에서 나누고, `orphan_tail_chars` 미만이거나 제목 줄만 있는 조각을 이웃에 붙임."""
+    if len(text) <= sizes.target_max_chars:
         return [text]
     paragraphs: list[str] = []
     for p in filter(None, (q.strip() for q in re.split(r"\n{2,}", text))):
-        paragraphs += _split_paragraph(p) if not _is_table(p) and len(p) > TARGET_MAX else [p]
+        paragraphs += _split_paragraph(p, sizes) if not _is_table(p) and len(p) > sizes.target_max_chars else [p]
     parts: list[str] = []
     cur: list[str] = []
     size = 0  # 새 조각의 첫 문단은 +2 없이 세는 규격의 셈을 그대로 따름(결과를 같게)
     for p in paragraphs:
         table = _is_table(p)
-        if table and len(p) > TABLE_MAX:
+        if table and len(p) > sizes.table_max_chars:
             parts += ["\n\n".join(cur)] if cur else []
             cur, size = [], 0  # cur 가 비어 있으면 size 도 이미 0
-            parts += _split_table(p)
+            parts += _split_table(p, sizes)
             continue
-        if cur and size + len(p) + 2 > (TABLE_MAX if table else TARGET_MAX):
+        if cur and size + len(p) + 2 > (sizes.table_max_chars if table else sizes.target_max_chars):
             parts.append("\n\n".join(cur))
             cur, size = [p], len(p)
         else:
@@ -136,11 +132,11 @@ def split_block(text: str) -> list[str]:
     while i < len(parts):
         p = parts[i]
         heading = bool(_HEADING_ONLY.fullmatch(p))
-        orphan = len(p) < ORPHAN_TAIL_CHARS or heading
-        cap = TABLE_MAX + 250 if (heading or len(p) < 40) else TABLE_MAX
+        orphan = len(p) < sizes.orphan_tail_chars or heading
+        cap = sizes.table_max_chars + (sizes.heading_extra_chars if heading or len(p) < sizes.tiny_chars else 0)
         if orphan and _fits_next(parts, i, p, cap):
             parts[i + 1] = f"{p}\n\n{parts[i + 1]}"  # 다음 조각 앞에 붙임
-        elif orphan and _fits_prev(merged, p, cap):
+        elif orphan and _fits_prev(merged, p, cap, sizes.tiny_chars):
             merged[-1] = f"{merged[-1]}\n\n{p}"  # 안 되면 앞 조각 뒤에
         elif not heading:
             merged.append(p)  # 어디에도 못 붙인 제목 줄 조각은 버림
@@ -152,14 +148,14 @@ def _fits_next(parts: list[str], i: int, p: str, cap: int) -> bool:
     return i + 1 < len(parts) and len(p) + 2 + len(parts[i + 1]) <= cap
 
 
-def _fits_prev(merged: list[str], p: str, cap: int) -> bool:
+def _fits_prev(merged: list[str], p: str, cap: int, tiny: int) -> bool:
     if not merged:
         return False
-    joinable = not _is_table(merged[-1]) or len(p) < 40
+    joinable = not _is_table(merged[-1]) or len(p) < tiny
     return joinable and len(merged[-1]) + 2 + len(p) <= cap
 
 
-def split_tokens(tok: Tokenizer, part: str, budget: int) -> list[str]:
+def split_tokens(tok: Tokenizer, part: str, budget: int, orphan_tail_chars: int) -> list[str]:
     """본문 토큰(특수 토큰 없음)이 budget 을 넘는 조각을 더 나눔. 표는 행(넘치는 행은 낱말), 글은 줄 → 문장 → 낱말 → 글자."""
     n = lambda s: count_body_tokens(tok, s)  # noqa: E731
     if n(part) <= budget:
@@ -185,7 +181,7 @@ def split_tokens(tok: Tokenizer, part: str, budget: int) -> list[str]:
             cur.append(u)
     if cur:
         out.append("\n".join(cur))
-    if (len(out) >= 2 and len(out[-1]) < ORPHAN_TAIL_CHARS and not _is_table(out[-1]) and not _is_table(out[-2])
+    if (len(out) >= 2 and len(out[-1]) < orphan_tail_chars and not _is_table(out[-1]) and not _is_table(out[-2])
             and n(out[-2] + "\n" + out[-1]) <= budget):
         out[-2:] = [f"{out[-2]}\n{out[-1]}"]
     return out or [part]
@@ -256,11 +252,11 @@ def _sentence_units(tok: Tokenizer, s: str, budget: int) -> list[str]:
     return units
 
 
-def merge_sections(body: str) -> list[tuple[str, str]]:
+def merge_sections(body: str, sizes: Chunking) -> list[tuple[str, str]]:
     """제목으로 나눈 절 가운데 짧은 것을 같은 장의 앞 절에 합침. 합친 경로는 `앞 경로 & 조항`."""
     merged: list[tuple[str, str]] = []
     for path, text in _sections(body):
-        if merged and _joins(merged[-1], path, text):
+        if merged and _joins(merged[-1], path, text, sizes):
             prev_path, prev = merged[-1]
             merged[-1] = (f"{prev_path} & {path.split(' > ')[-1]}", f"{prev}\n\n{text}")
             continue
@@ -268,11 +264,11 @@ def merge_sections(body: str) -> list[tuple[str, str]]:
     return merged
 
 
-def _joins(last: tuple[str, str], path: str, text: str) -> bool:
+def _joins(last: tuple[str, str], path: str, text: str, sizes: Chunking) -> bool:
     prev_path, prev = last
     if prev_path.split(" > ")[0] != path.split(" > ")[0]:  # 같은 장 안에서만
         return False
-    cap = TAIL_MERGE_MAX_CHARS if len(text) < ORPHAN_TAIL_CHARS else TARGET_MAX
+    cap = sizes.tail_merge_max_chars if len(text) < sizes.orphan_tail_chars else sizes.target_max_chars
     if len(prev) + len(text) + 4 > cap:
         return False
-    return len(prev) < TARGET_MIN or len(text) < SHORT_UNIT
+    return len(prev) < sizes.target_min_chars or len(text) < sizes.short_unit_chars

@@ -39,11 +39,12 @@ from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_shared import logs, metrics
 from rag_shared.account_state import check_readable
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
-from rag_shared.chunking import version_chunks
+from rag_shared.chunking import Cut, version_chunks
 from rag_shared.embed_check import Reference, load_reference, same_model_at_start
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.env_config import origin
 from rag_shared.errors import install_error_handlers
+from rag_shared.health import remembered
 from rag_shared.llm import ApproveTransfer, LLMClient
 from rag_shared.llm_policy import TransferPolicy
 from rag_shared.rate_settings import settings_path, startup_settings
@@ -199,7 +200,8 @@ async def lifespan(app: FastAPI):
             _warn_embed_egress(cfg, policy, app.state.llm_approval, new_pack)
         app.state.cfg, app.state.pool, app.state.account_timeout_s = cfg, pool, cfg.db_connect_timeout_s
         app.state.reads_dept_grants = True  # 한시로 열린 부서는 이 앱에서만 들음(접수 앱은 읽지 않음)
-        app.state.split_version = partial(version_chunks, tok=tokenizer, max_tokens=cfg.embed_max_tokens)  # 신고 상세: 정리된 근거 조각
+        app.state.split_version = lambda version: version_chunks(  # 신고 상세: 정리된 근거 조각
+            version, Cut(tokenizer, cfg.embed_max_tokens, app.state.settings_snapshot.index_profile.chunking))
         app.state.versions = await asyncio.to_thread(app_versions, cfg)  # 답변 기록에 적음
         app.state.settings_snapshot = snap
         app.state.on_pack_change = on_pack_change
@@ -270,9 +272,23 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
 
         install_mcp(app, mcp_auth_resolver)
 
+    async def ask_db() -> None:
+        """요청이 쓰는 풀에서 빌리지 않음: 풀이 가득 찬 것은 DB 가 죽은 것이 아님."""
+        try:
+            conn = await asyncpg.connect(app.state.cfg.database_url)
+        except asyncpg.TooManyConnectionsError:  # 자리가 없다고 DB 가 답한 것
+            return
+        try:
+            await conn.fetchval("SELECT 1")
+        finally:
+            conn.terminate()  # 멈춘 DB 는 close() 에도 답하지 않음
+    db_answers = remembered(ask_db)
+
     @app.get("/health", include_in_schema=False)
     async def health() -> JSONResponse:
-        return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+        if await db_answers():
+            return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"status": "unavailable", "reason": ["db"]}, 503, headers={"Cache-Control": "no-store"})
 
     return app
 

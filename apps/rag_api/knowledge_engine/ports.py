@@ -3,7 +3,7 @@
 저장소를 바꿀 때 이 인터페이스 뒤의 어댑터만 갈아 끼웁니다.
 열람 판정은 `acl.py` 가 계산해 `AccessFilter` 로 넘기고 어댑터는 번역만 합니다.
 """
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal, Protocol
@@ -99,4 +99,4 @@ class ArchiveSearch(Protocol):
 
 class Embedder(Protocol):
     def embed_query(self, text: str, *, pack: str | None = None, trace_id: str | None = None,
-                    question_text: str | None = None) -> list[float]: ...
+                    question_text: str | None = None, note: Callable[[str], None] = ...) -> list[float]: ...

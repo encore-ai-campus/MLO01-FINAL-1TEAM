@@ -223,7 +223,7 @@ def test_only_the_upload_route_gets_the_upload_size(app):
     pipe.state.settings_snapshot = limited(max_body_bytes=20000)
     for method, path in (("POST", UPLOAD + "/"), ("GET", UPLOAD), ("POST", "/internal/v1/settings/sync")):
         assert request(pipe, method, path, content=b"x" * 20001).status_code == 413, (method, path)
-    assert request(pipe, "GET", "/healthz").status_code == 200
+    assert request(pipe, "GET", "/healthz").status_code == 503  # 크기로 막히지 않고 앱까지 감(DB 없음)
 
 
 def test_answer_gets_every_running_setting(app, monkeypatch):

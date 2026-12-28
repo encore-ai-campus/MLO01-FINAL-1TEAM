@@ -33,6 +33,7 @@ from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMEN
 from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
 from rag_shared.policy_settings.feature_permissions import DEFAULT_FEATURE_PERMISSIONS, FeaturePermissions, from_admin_features
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
+from rag_shared.policy_settings.index_profile import DEFAULT_INDEX_PROFILE, IndexProfile
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.law_sync import DEFAULT_LAW_SYNC, LawSyncPolicy
 from rag_shared.policy_settings.model_gate import DEFAULT_MODEL_GATE, ModelGate
@@ -140,8 +141,9 @@ KEYS: dict[str, type[BaseModel]] = {
     "capture": CapturePolicy,
     "scan": ScanPolicy,
     "question_words": QuestionWords,
+    "index_profile": IndexProfile,
 }
-# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · offboarding_purge · candidate_extraction · original_reconcile · auto_classify 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_conflicts · scan 은 워커가 작업마다, document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
+# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · offboarding_purge · candidate_extraction · original_reconcile · auto_classify · index_profile 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_conflicts · scan 은 워커가 작업마다, document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
 PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles", "builder_limits")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
@@ -180,6 +182,7 @@ DEFAULTS: dict[str, BaseModel] = {
     "capture": DEFAULT_CAPTURE,
     "scan": DEFAULT_SCAN,
     "question_words": DEFAULT_QUESTION_WORDS,
+    "index_profile": DEFAULT_INDEX_PROFILE,
 }
 
 

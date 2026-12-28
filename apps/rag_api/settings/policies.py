@@ -14,7 +14,7 @@ from rag_api.contracts.common import ApiError
 from rag_api.contracts.policies import (PolicyItem, PolicyListResponse, PolicySyncDetails, PolicyUpdateRequest,
                                         PolicyUpdateResponse)
 from rag_api.documents.admin.common import _conflict
-from rag_api.settings import models, policy_names
+from rag_api.settings import index_profile, models, policy_names
 from rag_api.settings.account_lock import current_actor, lock_accounts
 from rag_api.settings.pipe_sync import sync_pipe
 from rag_api.settings.policy_names import PERMISSION_KEYS
@@ -159,6 +159,7 @@ async def _prepare(conn, key: str, after: dict, ctx: AuthContext) -> None:
     await policy_names.check_depts(conn, key, after)
     await policy_names.check_roles(conn, key, after)
     await models.check_saved(conn, key, after)
+    await index_profile.check_saved(conn, key, after)
     if key == "roles":  # 저장이 뒤에서 막히면 함께 되돌아감
         await conn.execute(_ADD_ROLES_SQL, [name.lower() for name in after["roles"]])
 

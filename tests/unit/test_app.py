@@ -48,11 +48,12 @@ def user(status="ACTIVE", role="EMPLOYEE", principal="user") -> AuthContext:
                        dept_code="FIN", role=role if principal == "user" else None, active_pack="it_service", snapshot_at=NOW)
 
 
-def test_health_checks_http_liveness_without_database_or_runtime_details(app):
+def test_health_without_a_database_says_only_what_is_down(app):
+    """주소 · 계정 · 예외 글은 답에 없음. DB 가 있을 때는 `test_health.py`."""
     response = request(app, "GET", "/health")
-    assert response.status_code == 200
+    assert response.status_code == 503
     assert response.headers["content-type"] == "application/json"
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {"status": "unavailable", "reason": ["db"]}
     assert response.headers["cache-control"] == "no-store"
     assert "/health" not in app.openapi()["paths"]
 

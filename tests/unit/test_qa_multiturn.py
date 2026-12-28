@@ -19,6 +19,7 @@ from rag_api.knowledge_engine.types import DiscoverHint
 from rag_api.qa import prompt, rewrite, service
 from rag_api.qa.prompt import LLMAnswer, MULTITURN_SYSTEM_APPENDIX, SYSTEM_PROMPT
 from rag_api.qa.rewrite import RewriteOutput, novel_tokens, rule_rewrite, sanitize_history, should_rewrite
+from rag_api.qa.trail import AnswerTrail
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_shared.llm import LLMClient
@@ -54,13 +55,13 @@ def _stats(monkeypatch):
 HISTORY, PII = DEFAULTS["qa_history"], DEFAULTS["input_pii_policy"].model_copy(update={"questions": "mask"})  # 질문을 가리는 회사
 
 
-def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_policy=PII, history_policy=HISTORY, **req):
+def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_policy=PII, history_policy=HISTORY, trail=None, **req):
     async def go():
         try:
             return await service.answer(
                 engine, llm, RULES, dataclasses.replace(SETTINGS, pii_policy=pii_policy, history=history_policy),
                 QARequest(**req), default_reader(ctx), "qa-mt-test", TODAY,
-                pool=pool or AuditPool(), ip="127.0.0.1",
+                pool=pool or AuditPool(), ip="127.0.0.1", trail=trail,
             )
         finally:
             from rag_api.audit.later import drain
@@ -669,7 +670,10 @@ def test_21_remote_embed_question_only_policy_never_gets_previous_turns(path, tm
     spy, checks = embed_policy_spy(tmp_path, embed_rule())
     checked, embedded = remote_embedder(spy)
     llm, req = _three_paths()[path]
-    _ask(_real_engine(checked, REMOTE, monkeypatch), llm, **req)
+    trail = AnswerTrail()
+    _ask(_real_engine(checked, REMOTE, monkeypatch), llm, trail=trail, **req)
+    trail.finish("qa-mt-test", None)
+    assert trail.event()["embedding"] == "question"
     assert req["question"] in embedded
     assert not [t for t in embedded if PREV_MARK in t]
     mixed_checks = [c[:2] for c in checks if PREV_MARK in c[2]]
@@ -682,7 +686,10 @@ def test_22_remote_embed_history_policy_sends_mixed_text(path, tmp_path, monkeyp
     spy, checks = embed_policy_spy(tmp_path, HISTORY_RULE)
     checked, embedded = remote_embedder(spy)
     llm, req = _three_paths()[path]
-    _ask(_real_engine(checked, REMOTE, monkeypatch), llm, **req)
+    trail = AnswerTrail()
+    _ask(_real_engine(checked, REMOTE, monkeypatch), llm, trail=trail, **req)
+    trail.finish("qa-mt-test", None)
+    assert trail.event()["embedding"] == "history"  # 찾기나 법령이 질문만 보냈어도 가장 넓은 것
     mixed = [t for t in embedded if PREV_MARK in t]
     assert len(mixed) == 1
     assert (*HISTORY_SCOPE, mixed[0]) in checks

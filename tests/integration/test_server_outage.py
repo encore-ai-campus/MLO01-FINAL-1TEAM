@@ -1,0 +1,196 @@
+"""작업이 쓰는 서버가 재시도 간격을 다 더한 것보다 오래 꺼져도 올린 문서를 잃지 않음. 실제 `rag_pipeline` 권한과 RustFS, 꺼진 서버는 닫힌 포트."""
+import asyncio
+import socket
+import uuid
+from datetime import timedelta
+
+import boto3
+import openai
+import pytest
+from botocore.config import Config
+from convert_files import lines, pdf
+from formats_common import FIRST
+from reading_server import reading_server
+from test_api_rate_limits import isolated_db, role_pool
+from test_ingest_reservation_recovery import rustfs
+from test_original_reconcile import DOWN as TAKEN_DOWN
+from test_original_reconcile import UP, on_s3  # noqa: F401  (고정물)
+from test_pipeline_management import DOC, PURGE, archived_fixture, buckets, enqueue, outcome, prepare, shift_to_middle
+from test_pipeline_worker import CountingEmbedder
+from test_scan_upload import SCANNED, reader_of, scan_setting
+from test_upload_convert import MD, on_site, tokenizer  # noqa: F401  (고정물)
+
+from rag_pipeline.storage import ArchiveStore, OriginalStore, S3Storage
+
+JOB = "SELECT job_status, attempt_count, next_run_at - now() AS wait FROM pipeline_job WHERE job_id = $1"
+DUE = "UPDATE pipeline_job SET next_run_at = now()"
+TEXT_PDF = pdf(lines(f"제1조(정산) {FIRST}"))
+OFF = openai.APIConnectionError(request=None)
+
+
+def closed_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def dead_s3():
+    return boto3.client("s3", endpoint_url=f"http://127.0.0.1:{closed_port()}", region_name="us-east-1", aws_access_key_id="x", aws_secret_access_key="x",
+                        config=Config(retries={"total_max_attempts": 1}, connect_timeout=1))
+
+
+def codes(caplog) -> list[str]:
+    return [r.code for r in caplog.records if getattr(r, "event", None) == "worker.retry"]
+
+
+def read_count(store) -> list:
+    """원본을 받은 일."""
+    seen, real = [], store.read_version
+
+    def read(*args):
+        seen.append(args)
+        return real(*args)
+    store.read_version = read
+    return seen
+
+
+async def stays(owner, run, job_id, times=5) -> None:
+    """서버가 꺼진 채 `times` 번 다시 봐도 횟수는 1 그대로이고, 다음은 마지막 간격(5분) 뒤."""
+    for _ in range(times):
+        await owner.execute(DUE)
+        await run()
+        status, count, wait = await owner.fetchrow(JOB, job_id)
+        assert (status, count) == ("pending", 1) and timedelta(seconds=290) < wait <= timedelta(seconds=300)
+
+
+@pytest.mark.parametrize("server, first, later", [
+    ("embed", "TEMP:EMBED_CONNECT", "TEMP:EMBED_DOWN"), ("store", "TEMP:STORE_READ", "TEMP:STORE_DOWN"),
+    ("reader", "TEMP:TEXT_READING_UNREACHABLE", "TEMP:TEXT_READING_DOWN")])
+def test_an_upload_waits_for_its_server_and_is_published(on_site, caplog, server, first, later):  # noqa: F811
+    async def go(s):
+        name, data = ("규정.pdf", SCANNED) if server == "reader" else ("규정.md", MD.format("첫").encode())
+        got = await s.accepted(name, data, "company_admin")
+        with reading_server() as reading:
+            closed = reader_of(reading)
+        w = s.worker(text_reader=closed)
+        live, reads = w.original_store, read_count(w.original_store)
+        if server == "embed":
+            w.embedder.fail_passages = OFF
+        if server == "store":
+            w.original_store = OriginalStore(S3Storage(dead_s3(), s.raw))
+        await s.run(w=w)
+        before = len(reads)
+        await stays(s.owner, lambda: s.run(w=w), uuid.UUID(got["job_id"]))
+        assert len(reads) == before  # 꺼진 동안 원본을 다시 받지 않음
+        assert codes(caplog) == [first] + [later] * 5
+        with reading_server() as reading:
+            reading.says("제1조(목적) 여비를 정한다.", top=600)
+            w.original_store, w.embedder.fail_passages, w.text_reader = live, None, reader_of(reading)
+            await s.owner.execute(DUE)
+            await s.run(w=w)
+            await w.text_reader.close()
+        await closed.close()
+        assert (await s.result(got["job_id"]))["outcome"] == "done"
+        assert (await s.version(got["doc_id"]))["version_status"] == ("pending_review" if server == "reader" else "active")
+    on_site(go)
+
+
+def test_a_document_that_alone_fails_on_a_living_server_still_ends(on_site, caplog):  # noqa: F811
+    class Picky(CountingEmbedder):
+        def embed_passages(self, texts):
+            if any("규정이다" in text for text in texts):
+                raise openai.APITimeoutError(request=None)
+            return super().embed_passages(texts)
+
+    async def go(s):
+        got = await s.accepted("규정.md", MD.format("첫").encode(), "company_admin")
+        w = s.worker()
+        w.embedder = Picky()
+        for _ in range(4):
+            await s.owner.execute(DUE)
+            await s.run(w=w)
+        ended = await s.result(got["job_id"])
+        assert (ended["result_code"], ended["attempt_count"]) == ("TEMP:RETRY_EXHAUSTED:TEMP:EMBED_TIMEOUT", 3)
+        assert codes(caplog) == ["TEMP:EMBED_TIMEOUT"] * 3
+    on_site(go)
+
+
+@pytest.mark.parametrize("name, data, setting, waits", [
+    ("규정.pdf", TEXT_PDF, {}, True), ("규정.pdf", TEXT_PDF, {"enabled": False}, False), ("규정.md", MD.format("첫").encode(), {}, False)])
+def test_the_reading_server_is_asked_only_for_a_pdf_where_it_is_used(on_site, name, data, setting, waits):  # noqa: F811
+    async def go(s):
+        await scan_setting(s, **setting)
+        got = await s.accepted(name, data, "company_admin")
+        with reading_server() as reading:
+            closed = reader_of(reading)
+        w = s.worker(text_reader=closed)
+        w.embedder.fail_passages = OFF
+        await s.run(w=w)
+        w.embedder.fail_passages = None
+        await s.owner.execute(DUE)
+        await s.run(w=w)
+        assert (await s.result(got["job_id"]) is None) == waits
+        await closed.close()
+    on_site(go)
+
+
+def test_an_approval_goes_on_while_the_servers_are_off(on_site):  # noqa: F811
+    async def go(s):
+        got = await s.accepted("규정.pdf", TEXT_PDF, "admin")
+        await s.run()
+        version = await s.version(got["doc_id"])
+        assert version["version_status"] == "pending_review"
+        assert (await s.call("POST", f"/{got['doc_id']}/versions/{version['version_id']}/approve", "fin", json={})).status_code == 202
+        await s.owner.execute("UPDATE pipeline_job SET attempt_count = 1")  # DB 가 끊겨 한 번 실패한 승인
+        w = s.worker(archive_store=ArchiveStore(S3Storage(dead_s3(), "archive")))
+        w.original_store, w.embedder.fail_passages = OriginalStore(S3Storage(dead_s3(), s.raw)), OFF
+        await s.run(w=w)
+        assert (await s.version(got["doc_id"]))["version_status"] == "active"
+    on_site(go)
+
+
+def test_a_rollback_from_the_archive_waits_for_both_servers(tokenizer, caplog):  # noqa: F811
+    async def go(s3, raw):
+        bucket = await buckets(s3, raw)
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool, role_pool(db, "rag_app") as app, role_pool(db, "rag_batch") as batch:
+            await prepare(db.owner)
+            w, rows, originals = await archived_fixture(db.owner, pool, s3, raw, bucket, tokenizer)
+            low = rows["v1.0"]["version_id"]
+            assert await batch.fetchval(PURGE, DOC) == len(originals[low])  # 조각이 보관본에만 있음
+            await shift_to_middle(db.owner, rows)
+            job = await enqueue(db.owner, app, low, "rollback")
+            live = w.archive_store
+
+            async def run():
+                async with pool.acquire() as conn:
+                    assert await w.run_once(conn)
+            w.embedder.fail_passages = OFF
+            await run()
+            await stays(db.owner, run, job, 2)
+            w.archive_store = ArchiveStore(S3Storage(dead_s3(), bucket))
+            await stays(db.owner, run, job, 2)
+            assert codes(caplog) == ["TEMP:EMBED_CONNECT", *["TEMP:EMBED_DOWN"] * 2, *["TEMP:STORE_DOWN"] * 2]
+            w.archive_store, w.embedder.fail_passages = live, None
+            await db.owner.execute(DUE)
+            await run()
+            assert (await outcome(db.owner, job))["outcome"] == "done"
+    with rustfs() as fixture:
+        asyncio.run(go(*fixture))
+
+
+def test_a_removal_waits_for_the_original_store(on_s3, caplog):  # noqa: F811
+    async def go(c):
+        doc_id, *_ = await c.some(3)
+        c.remove(doc_id)
+        await c.setting()
+        await c.cycle()
+        live, c.store = c.store, OriginalStore(S3Storage(dead_s3(), c.s.raw))
+        await c.work()
+        job = await c.owner.fetchval("SELECT job_id FROM pipeline_job")
+        await stays(c.owner, c.work, job)
+        assert codes(caplog) == ["TEMP:STORE_READ"] + ["TEMP:STORE_DOWN"] * 5 and await c.state(doc_id) == UP
+        c.store = live
+        await c.owner.execute(DUE)
+        await c.work()
+        assert await c.state(doc_id) == TAKEN_DOWN
+    on_s3(go)

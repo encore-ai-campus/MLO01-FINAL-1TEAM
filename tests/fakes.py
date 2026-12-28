@@ -13,9 +13,11 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 
 from rag_api.qa.service import QASettings
 from rag_api.settings.departments import QADepartments
+from rag_shared.chunking import Cut
 from rag_shared.llm import LLMFailed, _check_before_sending
 from rag_shared.embed_check import load_reference
 from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings.index_profile import Chunking
 from rag_shared.policy_settings.search_tuning import SearchTuning
 
 
@@ -30,6 +32,12 @@ def limited(**values) -> SimpleNamespace:
 
 
 TUNING = DEFAULTS["search_tuning"]
+SIZES = DEFAULTS["index_profile"].chunking
+
+
+def cut_by(tok, max_tokens: int = 1024, **sizes) -> Cut:
+    """쪼개는 한 벌: 규격의 숫자에서 `sizes` 만 바꿈."""
+    return Cut(tok, max_tokens, Chunking(**SIZES.model_dump() | sizes))
 
 
 def tuned(**values) -> SearchTuning:

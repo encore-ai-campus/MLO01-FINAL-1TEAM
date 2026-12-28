@@ -2,6 +2,7 @@
 import time
 
 import pytest
+from fakes import SIZES
 
 from rag_pipeline.convert.blocks import Block, plain
 from rag_pipeline.convert.errors import Notices
@@ -17,7 +18,7 @@ def written(*blocks):
 
 
 def sections(*blocks):
-    return dict(merge_sections(written(*blocks)[0]))
+    return dict(merge_sections(written(*blocks)[0], SIZES))
 
 
 @pytest.mark.parametrize("line, title, rest", [

@@ -52,13 +52,31 @@ def test_a_blank_cell_is_replaced_not_repeated(app, blank):
 
 
 @pytest.mark.parametrize("written", [
-    "allowed_depts:\n  - HR\n", " allowed_depts :\n\n- HR\n", "allowed_depts:\n  # 인사만\n  - HR\n", "allowed_depts:\n# 인사만\n- HR\n",
-    "allowed_depts:\n  [HR]\n", "allowed_depts:\n  HR\n", "allowed_depts:\n  HR: true\n", "allowed_depts: [HR]\nallowed_depts:\n",
+    "allowed_depts: [HR]\nallowed_depts:\n",
     "allowed_depts:\nallowed_depts:\n"])
 def test_departments_we_cannot_read_are_not_guessed(app, written):
-    """우리 머리말은 한 줄 목록만 읽음. 칸이 정말 비었을 때만 문서 값을 잇고, 읽지 못한 꼴은 돌려보냄."""
+    """칸이 정말 비었을 때만 문서 값을 잇고, 읽지 못한 꼴은 돌려보냄."""
     looked_up(app, DocInfo("FIN", ("FIN",), "B"))
     assert issues(upload(app, UNSAID.replace("dept_owner", written + "dept_owner"), **REVISION)) == ["DATA:MISSING_FIELD:allowed_depts"]
+
+
+@pytest.mark.parametrize("written", [
+    "allowed_depts:\n  - HR\n", " allowed_depts :\n\n- HR\n", "allowed_depts:\n  # 인사만\n  - HR\n", "allowed_depts:\n# 인사만\n- HR\n"])
+def test_departments_listed_one_per_line_are_what_the_file_says(app, written):
+    text = UNSAID.replace("dept_owner", written + "dept_owner")
+    looked_up(app, DocInfo("FIN", ("FIN",), "B"))
+    assert issues(upload(app, text, **REVISION)) == ["DATA:ACL_CHANGED"]
+    looked_up(app, DocInfo("FIN", ("HR",), "B"))
+    stored = []
+    assert upload(app, text, stored=stored, **REVISION, effective_to="2027-12-31").status_code == 202
+    meta, _ = parse_source(stored[0]["data"].decode())
+    assert (meta["allowed_depts"], meta["effective_to"]) == (["HR"], "2027-12-31")
+
+
+@pytest.mark.parametrize("written", ["  - FIN: 재무", "  [HR]", "  HR", "  HR: true"])
+def test_departments_that_are_not_one_text_each_are_refused(app, written):
+    looked_up(app, DocInfo("FIN", ("FIN",), "B"))
+    assert issues(upload(app, UNSAID.replace("dept_owner", f"allowed_depts:\n{written}\ndept_owner"), **REVISION)) == ["DATA:ALLOWED_DEPTS"]
 
 
 def test_a_blank_cell_at_the_end_of_the_header_is_blank(app):

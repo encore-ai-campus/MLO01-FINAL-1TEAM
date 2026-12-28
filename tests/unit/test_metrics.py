@@ -166,7 +166,7 @@ def test_a_broken_metric_never_reaches_the_caller(monkeypatch):
     metrics.job_ended("done", 1.0)
     metrics.embed_slot_waited(1.0)
     metrics.reconcile_found("reservation")
-    assert request(api_main.create_app(), "GET", "/health").status_code == 200
+    assert request(api_main.create_app(), "GET", "/health").status_code == 503  # 앱의 답 그대로(DB 없음)
 
 
 def test_llm_calls_count_only_inside_a_search():

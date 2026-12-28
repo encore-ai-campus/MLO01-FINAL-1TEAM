@@ -9,11 +9,30 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["upload_review_permissions", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "pack_gate_mode", "model_ranking", "model_gate", "training_data", "offboarding_purge", "candidate_extraction", "dept_grants", "document_conflicts", "builder_limits", "original_reconcile", "auto_classify", "capture", "scan", "question_words"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "pack_gate_mode", "model_ranking", "model_gate", "training_data", "offboarding_purge", "candidate_extraction", "dept_grants", "document_conflicts", "builder_limits", "original_reconcile", "auto_classify", "capture", "scan", "question_words", "index_profile"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
         assert parse_setting(key, DEFAULTS[key].model_dump(mode="json")) == DEFAULTS[key]
+
+
+# 메인기획 조각 규격(경계 계약 5.3 의 표)
+SIZES = {"target_min_chars": 280, "target_max_chars": 880, "short_unit_chars": 220, "orphan_tail_chars": 150, "tail_merge_max_chars": 1050, "table_max_chars": 1100,
+         "heading_extra_chars": 250, "tiny_chars": 40, "body_min_tokens": 250, "law_lead_max_chars": 120, "law_lead_min_chars": 12, "lead_repeat_max_chars": 40,
+         "lead_repeat_prefix_chars": 15}
+
+
+@pytest.mark.parametrize("changes, accepted", [
+    ({"target_max_chars": 1050}, True), ({"target_max_chars": 1051}, False), ({"target_min_chars": 879}, True), ({"target_min_chars": 880}, False),
+    ({"tail_merge_max_chars": 1100}, True), ({"tail_merge_max_chars": 1101}, False), ({"tiny_chars": 0}, False), ({"embed_max_tokens": 1024}, False),
+])
+def test_index_profile_keeps_the_sizes_in_order(changes, accepted):
+    try:
+        parse_setting("index_profile", {"chunking": SIZES | changes})
+    except ValueError:
+        assert not accepted
+    else:
+        assert accepted
 
 
 def test_defaults_match_current_behavior():
@@ -57,6 +76,7 @@ def test_defaults_match_current_behavior():
     assert DEFAULTS["capture"].model_dump(mode="json") == {"enabled": True, "max_bytes": 5_242_880, "code_prefixes": ["ERR-"]}  # 앞글자는 05 시나리오 115줄, 크기는 원문 없음
     assert DEFAULTS["scan"].model_dump(mode="json") == {"enabled": True, "max_pages": 100, "timeout_seconds": 600}  # 원문 없음
     assert DEFAULTS["question_words"].model_dump(mode="json") == {"leave": [], "money": [], "case": [], "procedure": []}  # 회사가 더하기만 함
+    assert DEFAULTS["index_profile"].model_dump(mode="json") == {"chunking": SIZES}
     # 규칙의 칸이 늘면 여기서 실패함: 뒤 단계의 칸은 그 단계의 키의 하위 모델에만 더함(옛 앱이 저장된 값을 못 읽음)
     every = {"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"], "security_levels": ["A", "B", "C", "D"]}
     states = ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify"]

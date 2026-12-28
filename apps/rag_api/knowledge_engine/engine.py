@@ -201,12 +201,13 @@ class KnowledgeEngine:
         # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
         # law_text 가 따로 주어지면(멀티턴 rule_rewrite 폴백) 법령 검색만 원 질문 텍스트·임베딩을 씀
         ms: dict[str, int] = {}
-        vec = asyncio.ensure_future(_timed(ms, "embed", self._embed(q.text, pack=who.ctx.active_pack, question_text=q.question_text)))
+        sent: list[str] = []
+        vec = asyncio.ensure_future(_timed(ms, "embed", self._embed(q.text, sent, pack=who.ctx.active_pack, question_text=q.question_text)))
         law_query = orig_query if q.law_text is None else " ".join(tokenize_ko(q.law_text))
         law_vec = (
             vec
             if (q.law_min is None or q.law_text is None)
-            else asyncio.ensure_future(self._embed(q.law_text, pack=who.ctx.active_pack))
+            else asyncio.ensure_future(self._embed(q.law_text, sent, pack=who.ctx.active_pack))
         )
         exp_hits: list[KeywordHit] = []
         related_hits: list[KeywordHit] = []
@@ -279,7 +280,7 @@ class KnowledgeEngine:
             len({r["chunk_id"] for r in (*keyword_rows, *exp_rows, *related_rows)})
             if hierarchical else len(keyword_rows)
         )
-        trace = Trace(dict_version, tuple(kw_tokens), kw_hit_count, len(vector_rows), len(graph_rows), ms)
+        trace = Trace(dict_version, tuple(kw_tokens), kw_hit_count, len(vector_rows), len(graph_rows), ms, sent)
         concepts_out = [MatchedConcept(c.concept_id, c.canonical_term, c.synonyms, c.description) for c in matched]
         top1 = 1 - vector_rows[0]["distance"] if vector_rows else None  # 채우기를 통과한 벡터 1위
         return RetrievalResult(ordered or chunks, concepts_out, trace, status, top1, laws, q.ranker.version if ordered else None)
@@ -309,15 +310,15 @@ class KnowledgeEngine:
         hits = await attempt(call(*args), what, "keyword", event="search.keyword_fallback")
         return None if hits is None else list(hits)
 
-    async def _embed(self, text: str, *, pack: str | None = None, question_text: str | None = None) -> list[float] | None:
-        """질의 임베딩. 못 쓰면(꺼짐·장애·정책 거부·시간 초과) None: 사내·법령 모두 키워드만."""
+    async def _embed(self, text: str, sent: list[str], *, pack: str | None = None, question_text: str | None = None) -> list[float] | None:
+        """질의 임베딩. 못 쓰면(꺼짐·장애·정책 거부·시간 초과) None: 사내·법령 모두 키워드만. 원격에 보낸 것은 `sent` 에 더함."""
         if not self.cfg.vector_channel_enabled:
             return None
         try:
             # ponytail: to_thread 는 기본 실행기를 같이 씀. 시간 초과 뒤에도 스레드는 HTTP 시간 제한까지 남음. 문제가 되면 임베딩 전용 실행기.
             extra = {"question_text": question_text} if question_text else {}
             coro = (
-                asyncio.to_thread(self.embedder.embed_query, text, pack=pack, **extra)
+                asyncio.to_thread(self.embedder.embed_query, text, pack=pack, note=sent.append, **extra)
                 if self._embedder_accepts_pack
                 else asyncio.to_thread(self.embedder.embed_query, text)
             )
@@ -361,7 +362,7 @@ class KnowledgeEngine:
         """조문 찾기(조회 API): `q.on` 에 시행 중인 판의 조각을 순위대로, 바뀌지 않는 번호가 있는 법만. 관련 법령과 같은 채널과 노출 하한(`similarity_min`).
         채널 하나가 죽으면 남은 것으로, 둘 다 죽으면 `IndexUnavailable`(문서 검색과 같음)."""
         async def by_vector() -> list[LawRow] | None:
-            vector = await self._embed(q.text, pack=q.pack)
+            vector = await self._embed(q.text, [], pack=q.pack)
             return None if vector is None else await self.laws.vector(q.on, vector, q.k, numbered=True)
         lost = "법령 채널 하나 실패, 남은 채널만 씀"
         keyword_rows, vector_rows = await gather_or_cancel(

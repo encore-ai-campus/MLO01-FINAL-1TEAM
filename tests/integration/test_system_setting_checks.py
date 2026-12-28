@@ -140,6 +140,10 @@ def _changed(key: str, **changes) -> dict:
     return raw
 
 
+def _sizes(**changes) -> dict:
+    return {"chunking": DEFAULTS["index_profile"].chunking.model_dump() | changes}
+
+
 def _random_anomaly(rnd: random.Random) -> dict:
     """여러 칸을 한꺼번에 바꾼 값. 자동 예는 한 자리씩만 바꿈. 열에 아홉은 바른 칸이라 모두 바른 값도 나옴."""
     def fill(node):
@@ -265,6 +269,8 @@ BASES: dict[str, list] = {
     "capture": [_changed("capture"), {"enabled": False, "max_bytes": 10_485_760, "code_prefixes": []}],
     "scan": [_changed("scan"), {"enabled": False, "max_pages": 1, "timeout_seconds": 3600}],
     "question_words": [_changed("question_words"), {"leave": ["안식월"], "money": ["복지포인트"], "case": ["워크숍 신청서"], "procedure": ["진행 절차"]}],
+    "index_profile": [_changed("index_profile"), _sizes(target_min_chars=1, target_max_chars=2, tail_merge_max_chars=2, table_max_chars=2),
+                      _sizes(table_max_chars=10_000, heading_extra_chars=10_000, tiny_chars=1)],
     "original_reconcile": [_changed("original_reconcile"), _changed("original_reconcile", close_removed=False, confirm_minutes=1440, max_removed=1000)],
     "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
                              {"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["unpublish"], "scope": "own_dept"}]}],
@@ -381,6 +387,9 @@ RELATED: dict[str, list] = {
     "scan": [_changed("scan", **change) for change in (
         *({"max_pages": n} for n in (0, 1, 600, 601, 5.0, "5", True, None)), *({"timeout_seconds": n} for n in (9, 10, 3600, 3601, 60.5)), {"enabled": 1}, {"enabled": None}, {"review": False})],
     "question_words": [_changed("question_words", **{name: v}) for name in ("leave", "money", "case", "procedure") for v in WORD_LISTS],
+    "index_profile": [{}, {"chunking": {}}, {"chunking": None}, {"chunking": [1]}, _changed("index_profile", generation=1), _sizes(more=1), _sizes(tiny_chars=0),
+                      _sizes(tiny_chars=10_001), _sizes(tiny_chars=40.5), _sizes(tiny_chars="40"), _sizes(tiny_chars=True), _sizes(tiny_chars=None),
+                      _sizes(target_min_chars=880), _sizes(target_max_chars=1051), _sizes(tail_merge_max_chars=1101), _sizes(table_max_chars=1049)],
     "original_reconcile": [_changed("original_reconcile", **change) for change in (
         *({"confirm_minutes": n} for n in (9, 10, 1440, 1441, 30.0)), *({"max_removed": n} for n in (0, 1, 1000, 1001, 5.0)), {"close_removed": 1}, {"close_removed": None})],
     "document_permissions": [

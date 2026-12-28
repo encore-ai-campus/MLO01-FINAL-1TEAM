@@ -336,7 +336,7 @@ def test_the_command_lists_what_the_cycle_only_counts(on_folder, monkeypatch, ca
         assert await original_reconcile.main() == 0
         out = capsys.readouterr().out
         assert f"{docs[1]} " in out and "흔적 없이 없음, 정한 시간이 될 때까지 기다림" in out and "접수되지 않은 원본: IT-FIN-900.md" in out
-        assert await c.receipts() == before and await c.waiting() == 0 and await c.owner.fetchval("SELECT count(*) FROM pipeline_checkpoint") == 0
+        assert await c.receipts() == before and await c.waiting() == 0 and await c.owner.fetchval("SELECT count(*) FROM pipeline_checkpoint WHERE pipeline_name = 'original-reconcile'") == 0
         await c.setting(close_removed=False)
         await c.wait_out()
         for closing, told in ((False, "close_removed 가 꺼져 있어"), (True, "max_removed 를 올립니다")):

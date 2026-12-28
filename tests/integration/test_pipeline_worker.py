@@ -313,13 +313,19 @@ def test_document_created_by_someone_else_meanwhile_makes_the_worker_plan_again(
     assert seen == ["new_doc", "version_up"] and r["outcome"] == "done" and n == 1
 
 
+class Picky(CountingEmbedder):
+    """살아 있는 서버: 다시 하기 전의 짧은 물음에는 답하고, 문서의 조각에서만 실패."""
+    def embed_passages(self, texts):
+        return FakeEmbedder.embed_passages(self, texts) if texts == ["확인"] else super().embed_passages(texts)
+
+
 def test_embedding_timeout_retries_later_then_gives_up_and_wrong_dimension_fails_at_once(with_pool, tok):
     """T11: 시간 초과는 pending + 시도 수 + 다음 시각으로 되돌리고, 상한을 넘으면 TEMP:RETRY_EXHAUSTED. 차원 오류는 OPS 로 바로 끝. 현행 그대로."""
     async def go(pool):
         s3 = MemoryOriginalStore()
         timeout = openai.APITimeoutError(request=None)
         j = await upload(pool, s3, doc("IT-FIN-806"), "IT-FIN-806")
-        w = make(pool, s3, tok, CountingEmbedder(fail=timeout))
+        w = make(pool, s3, tok, Picky(fail=timeout))
         await run_all(pool, w)
         after_one = await pool.fetchrow("SELECT job_status, attempt_count, next_run_at - now() AS wait, locked_by FROM pipeline_job"
                                         " WHERE job_id = $1", uuid.UUID(j.job_id))

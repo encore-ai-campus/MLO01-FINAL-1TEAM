@@ -190,6 +190,7 @@ INCREMENTS = {
     "20261231_08_capture": "SELECT to_regprocedure('public.fn_check_setting_capture(jsonb)') IS NOT NULL",
     "20261231_09_scan": "SELECT to_regprocedure('public.fn_check_setting_scan(jsonb)') IS NOT NULL",
     "20261231_10_company_words": "SELECT to_regprocedure('public.fn_check_setting_question_words(jsonb)') IS NOT NULL",
+    "20261231_11_index_profile": "SELECT to_regprocedure('public.fn_check_setting_index_profile(jsonb)') IS NOT NULL",
     "20261231_12_pii_review": "SELECT to_regprocedure('public.fn_hide_rejected_text()') IS NOT NULL",
 }
 FORMATS = "20261226_01_upload_formats"
@@ -205,7 +206,8 @@ OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_poli
                     "20261228_06_training_data", "20261229_01_offboarding_purge", "20261230_01_candidate_extraction", "20261230_02_llm_term_access",
                     "20261231_01_embedding_swap", "20261231_02_account_end_date", "20261231_03_archive_pin_intake_read",
                     "20261231_04_account_access", "20261231_05_knowledge", "20261231_06_document_entry", "20261231_07_answer_llm_version",
-                    "20261231_08_capture", "20261231_09_scan", "20261231_10_company_words", "20261231_12_pii_review")
+                    "20261231_08_capture", "20261231_09_scan", "20261231_10_company_words",
+                    "20261231_11_index_profile", "20261231_12_pii_review")
 SETTING_CHECKS = "20261223_02_system_setting_checks"
 VALUE_CHECKS = "20261223_05_stored_value_checks"
 LIMIT_CHECKS = "20261225_01_request_limits_check"
