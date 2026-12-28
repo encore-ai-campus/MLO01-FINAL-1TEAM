@@ -136,7 +136,7 @@ async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QARespon
 
 @router.post("/feedback", summary="답변 신고 접수", status_code=201,
              responses=error_responses({
-                 400: ("VALIDATION_FAILED: 신고 입력에 저장할 수 없는 개인정보가 있음", FeedbackValidationError),
+                 400: ("VALIDATION_FAILED: 신고 입력에 저장할 수 없는 개인정보가 있음(회사가 신고 입력을 보기로 했을 때만. 기본은 보지 않음)", FeedbackValidationError),
                  401: None, 403: ACCOUNT_403,
                  413: None, 422: None, 429: None, 500: None, 503: None}))
 async def post_feedback(body: FeedbackRequest, request: Request,

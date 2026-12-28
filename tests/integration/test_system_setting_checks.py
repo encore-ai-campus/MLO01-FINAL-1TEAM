@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10 · 20261228_03 · 20261228_05 · 20261228_06 · 20261229_01 · 20261230_01 · 20261231_04 · 20261231_05 · 20261231_06 · 20261231_08 · 20261231_09 · 20261231_10)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10 · 20261228_03 · 20261228_05 · 20261228_06 · 20261229_01 · 20261230_01 · 20261231_04 · 20261231_05 · 20261231_06 · 20261231_08 · 20261231_09 · 20261231_10 · 20261231_12)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -229,6 +229,7 @@ BASES: dict[str, list] = {
         {"block_types": [*DEFAULTS["input_pii_policy"].block_types, "phone_number"], "mask_types": ["salary"]},
         DEFAULTS["input_pii_policy"].model_dump(mode="json") | {"person_titles": ["매니저", "수석 매니저"]},
         {"questions": "off"}, {"questions": "mask", "person_titles": ["매니저"]},
+        {"feedback": "off"}, {"documents": "review"}, {"feedback": "protect", "documents": "review", "questions": "mask"},
     ],
     "ontology_policy": [
         DEFAULTS["ontology_policy"].model_dump(mode="json"), {},
@@ -337,6 +338,8 @@ RELATED: dict[str, list] = {
         {"block_types": list(LABELS), "mask_types": []},
         *({"person_titles": v} for v in WORD_LISTS),
         *({"questions": v} for v in ("on", "", None, True, 1, ["mask"], {"mask": True}, "MASK", " mask")),
+        *({"feedback": v} for v in ("mask", "on", "", None, True, 1, ["protect"], {"protect": True}, "PROTECT")),
+        *({"documents": v} for v in ("mask", "off", "", None, False, ["review"], {})),
     ],
     "request_limits": [
         *_limit_edges(),

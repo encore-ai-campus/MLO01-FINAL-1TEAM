@@ -1,4 +1,4 @@
-"""신고 입력을 보호하고 답변의 근거를 접수 원장에 기록. 답변을 누구에게 가릴지는 읽을 때 검수자의 권한과 그때의 설정으로 정함(`review`, 22차 37줄)."""
+"""신고를 저장하고(개인정보는 회사 설정대로) 답변의 근거를 접수 원장에 기록. 답변을 누구에게 가릴지는 읽을 때 검수자의 권한과 그때의 설정으로 정함(`review`, 22차 37줄)."""
 from collections.abc import Collection
 from dataclasses import dataclass
 from typing import get_args
@@ -64,7 +64,7 @@ async def _citations(conn, who: Reader, ids: list[str], link: Link) -> list[tupl
 
 
 def protect_texts(fields: dict[str, str | None], policy: InputPiiPolicy) -> tuple[dict[str, str | None], list[str]]:
-    """신고 입력 개인정보 두 단계(접수 · 처리 메모 공용): 막을 것은 그 필드로 400, 가린 것이 있으면 경고 하나."""
+    """신고 입력 개인정보 두 단계(처리 메모는 늘, 접수는 회사가 켰을 때만: 설정 `input_pii_policy.feedback`): 막을 것은 그 필드로 400, 가린 것이 있으면 경고 하나."""
     texts = {}
     warnings = []
     for field, text in fields.items():
@@ -85,7 +85,9 @@ class FeedbackSettings:
 
 
 async def submit(pool, body: FeedbackRequest, who: Reader, trace_id: str, *, settings: FeedbackSettings) -> FeedbackAccepted:
-    texts, warnings = protect_texts({field: getattr(body, field) for field in ("question", "answer", "comment")}, settings.pii_policy)
+    texts, warnings = {field: getattr(body, field) for field in ("question", "answer", "comment")}, []
+    if settings.pii_policy.feedback == "protect":
+        texts, warnings = protect_texts(texts, settings.pii_policy)
     ctx = who.ctx
 
     async with pool.acquire() as conn, conn.transaction():

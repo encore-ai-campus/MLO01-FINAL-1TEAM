@@ -73,3 +73,11 @@ def test_pipe_upload_blocks_phone_from_the_pipe_snapshot(app):  # noqa: F811
     assert res.status_code == 400, res.text
     assert res.json()["error"]["message"] == "업로드 사유에 주민·외국인등록·여권·운전면허·카드·계좌번호·연락처가 있습니다."
     assert res.json()["error"]["issues"] == ["DATA:PII_IN_REASON:phone_number"] and app.state.intake.jobs == {}
+
+
+def test_added_items_are_written_only_when_they_are_not_the_default():
+    """이 항목들을 모르는 옛 앱은 적힌 값을 거부하므로."""
+    default = DEFAULTS["input_pii_policy"]
+    assert (default.questions, default.feedback, default.documents) == ("off", "off", "review")
+    assert set(default.model_dump(mode="json")) == {"block_types", "mask_types"}
+    assert parse_setting("input_pii_policy", {"feedback": "protect", "documents": "review"}).model_dump(mode="json").keys() == {"block_types", "mask_types", "feedback"}

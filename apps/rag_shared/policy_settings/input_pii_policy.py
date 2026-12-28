@@ -3,6 +3,8 @@
 보안 회신 전에는 거부 종류를 지금 5종 밖으로 줄이지 못하고(더 막기만), 둘의 합은 알려진 7종(`cleanse.LABELS`)이며 겹치지 않는다(끄기 없음, ①).
 `person_titles` 는 특정 사람의 급여를 찾을 때 코드의 직함(`person_names.TITLES`)에 더하는 회사의 직함이다. 더하기만 하고 빼는 칸은 없다: 빼면 급여가 드러난다. 새로 처리하는 글부터 듣는다.
 `questions` 는 찾기와 답변에 들어온 질문 · 앞 대화와 캡처에서 읽은 글을 가릴지이다: `off` 는 쓰인 그대로, `mask` 는 가림(막을 종류가 든 앞 대화는 뺌). 다음 요청부터 듣는다.
+`feedback` 은 신고에 적은 질문 · 답변 · 의견을 볼지이다: `off` 는 쓰인 그대로 저장, `protect` 는 막을 종류면 거부하고 나머지는 가림. 처리 메모와 관리 사유는 이 값과 상관없이 늘 봄.
+`documents` 는 문서에서 걸렸을 때 하는 일이다. 지금은 `review`(가리지 않고 검수로) 하나이고, 찾는 것은 끄지 못한다. 어느 종류든 걸리면 검수로 가므로 `block_types` 와 상관없다.
 길이와 개수의 한계는 원문 없음: `auto_classify` 의 낱말과 같게 둔다.
 """
 from typing import Literal
@@ -19,12 +21,14 @@ class InputPiiPolicy(PolicyModel):
     mask_types: tuple[str, ...] = tuple(k for k in LABELS if k not in PII_BLOCK)
     person_titles: Words = ()
     questions: Literal["off", "mask"] = "off"
+    feedback: Literal["off", "protect"] = "off"
+    documents: Literal["review"] = "review"
 
     @model_serializer(mode="wrap")
     def _written_only(self, dump):
         """뒤에 더한 항목은 기본값이면 저장할 값에 적지 않음: 그 항목을 모르는 옛 앱은 적힌 값을 거부하고, 되돌리기 SQL 도 멈춤."""
         written = dump(self)
-        for name in ("person_titles", "questions"):
+        for name in ("person_titles", "questions", "feedback", "documents"):
             if getattr(self, name) == type(self).model_fields[name].default:
                 written.pop(name, None)
         return written
