@@ -77,7 +77,7 @@ class SearchTuning(PolicyModel):
 DEFAULT_SEARCH_TUNING = SearchTuning(
     candidates=Candidates(keyword=30, vector=30, results=15),
     fusion=Fusion(rrf_k=60, keyword=1.0, vector=1.0, graph=1.0, expansion=0.4, related_documents=0.25),
-    expansion=Expansion(mode="off", concepts=5, tokens=20),
+    expansion=Expansion(mode="flat", concepts=5, tokens=20),  # 켬: 검색 비교 설계 26줄 "ON (expansion_limit=5)", 검색 · QA 통합설계 37 · 135줄 "상시 ON"
     graph=Graph(seed_documents=3, hops=5),
     display=Display(snippet_chars=200, snippets_per_document=2, references=5, related_laws=3, hidden_notices=3),
     min_ms=500)
