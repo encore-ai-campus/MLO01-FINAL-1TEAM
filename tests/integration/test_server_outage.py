@@ -17,7 +17,7 @@ from test_original_reconcile import DOWN as TAKEN_DOWN
 from test_original_reconcile import UP, on_s3  # noqa: F401  (고정물)
 from test_pipeline_management import DOC, PURGE, archived_fixture, buckets, enqueue, outcome, prepare, shift_to_middle
 from test_pipeline_worker import CountingEmbedder
-from test_scan_upload import SCANNED, reader_of, scan_setting
+from test_scan_upload import MIXED, reader_of, scan_setting
 from test_upload_convert import MD, on_site, tokenizer  # noqa: F401  (고정물)
 
 from rag_pipeline.storage import ArchiveStore, OriginalStore, S3Storage
@@ -68,7 +68,7 @@ async def stays(owner, run, job_id, times=5) -> None:
     ("reader", "TEMP:TEXT_READING_UNREACHABLE", "TEMP:TEXT_READING_DOWN")])
 def test_an_upload_waits_for_its_server_and_is_published(on_site, caplog, server, first, later):  # noqa: F811
     async def go(s):
-        name, data = ("규정.pdf", SCANNED) if server == "reader" else ("규정.md", MD.format("첫").encode())
+        name, data = ("규정.pdf", MIXED) if server == "reader" else ("규정.md", MD.format("첫").encode())
         got = await s.accepted(name, data, "company_admin")
         with reading_server() as reading:
             closed = reader_of(reading)
@@ -81,7 +81,7 @@ def test_an_upload_waits_for_its_server_and_is_published(on_site, caplog, server
         await s.run(w=w)
         before = len(reads)
         await stays(s.owner, lambda: s.run(w=w), uuid.UUID(got["job_id"]))
-        assert len(reads) == before  # 꺼진 동안 원본을 다시 받지 않음
+        assert len(reads) - before == (5 if server == "reader" else 0)  # 꺼진 동안 원본을 다시 받지 않음. 스캔한 쪽이 있는지는 받아 보아야 앎
         assert codes(caplog) == [first] + [later] * 5
         with reading_server() as reading:
             reading.says("제1조(목적) 여비를 정한다.", top=600)
@@ -115,9 +115,11 @@ def test_a_document_that_alone_fails_on_a_living_server_still_ends(on_site, capl
     on_site(go)
 
 
-@pytest.mark.parametrize("name, data, setting, waits", [
-    ("규정.pdf", TEXT_PDF, {}, True), ("규정.pdf", TEXT_PDF, {"enabled": False}, False), ("규정.md", MD.format("첫").encode(), {}, False)])
-def test_the_reading_server_is_asked_only_for_a_pdf_where_it_is_used(on_site, name, data, setting, waits):  # noqa: F811
+@pytest.mark.parametrize("name, data, setting, result", [
+    ("규정.pdf", TEXT_PDF, {}, "done"), ("규정.pdf", MIXED, {}, None), ("규정.pdf", MIXED, {"enabled": False}, "done"),
+    ("규정.md", MD.format("첫").encode(), {}, "done")], ids=["text", "scan", "scan turned off", "markdown"])
+def test_only_a_document_with_a_scanned_page_waits_for_the_reading_server(on_site, name, data, setting, result):  # noqa: F811
+    """임베딩이 끊겨 한 번 실패한 뒤, 임베딩은 살아나고 글자 읽기 서버는 꺼져 있음."""
     async def go(s):
         await scan_setting(s, **setting)
         got = await s.accepted(name, data, "company_admin")
@@ -129,7 +131,9 @@ def test_the_reading_server_is_asked_only_for_a_pdf_where_it_is_used(on_site, na
         w.embedder.fail_passages = None
         await s.owner.execute(DUE)
         await s.run(w=w)
-        assert (await s.result(got["job_id"]) is None) == waits
+        ended = await s.result(got["job_id"])
+        assert (ended and ended["outcome"]) == result
+        assert result or tuple(await s.owner.fetchrow(JOB, uuid.UUID(got["job_id"])))[:2] == ("pending", 1)
         await closed.close()
     on_site(go)
 

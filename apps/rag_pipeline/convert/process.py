@@ -10,7 +10,7 @@ import json
 import os
 import signal
 import sys
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +35,7 @@ class Reading:
     reader: TextReader
     max_pages: int
     timeout_seconds: int  # 문서 하나의 그림을 읽는 시간의 합. 바꾸는 시간(`Limits`)과 따로 셈
+    ask_first: Callable[[], Awaitable[None]] | None = None  # 문서의 첫 그림을 보내기 바로 전에 한 번. 예외는 그대로 나감. 위의 시간에 들지 않음
 
     @classmethod
     def of(cls, reader: TextReader | None, policy: ScanPolicy) -> Self | None:
@@ -65,10 +66,14 @@ async def convert(data: bytes, kind: str, limits: Limits, reading: Reading | Non
 async def _talk(child: asyncio.subprocess.Process, data: bytes, seconds: float, reading: Reading | None) -> bytes:
     """끝난 답. 그 사이에 온 그림은 읽어서 돌려줌."""
     kind, message, reading_seconds = FILE, data, reading.timeout_seconds if reading else 0
+    ask_first = reading and reading.ask_first
     while True:
         (kind, message), seconds = await _within(seconds, _exchange(child, kind, message), ConvertError("TIMEOUT"))
         if kind != PICTURE:
             return message
+        if ask_first:
+            await ask_first()
+            ask_first = None
         message, reading_seconds = await _within(reading_seconds, reading.read(message), ConvertError("SCAN_TIMEOUT"))
         kind = BLOCKS
 
