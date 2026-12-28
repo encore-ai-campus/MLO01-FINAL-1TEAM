@@ -51,7 +51,7 @@ async def restore_state(conn, job, request: RestoreRequest):
                chunk_archive_uri, chunk_archive_version_id, chunk_archive_sha256, raw_markdown, content_hash
         FROM document_version WHERE doc_id=$1 AND version_id=$2 FOR UPDATE
     """, job.doc_id, job.target_version_id)
-    # 승인은 DB 의 가린 글만 쓰므로 폐기한 판도 됨(16차 250줄). 되돌리기 · 되살리기는 안 됨
+    # 승인은 DB 에 저장된 글만 쓰므로 원본을 폐기한 판도 됨(16차 250줄). 되돌리기 · 되살리기는 안 됨
     purged = target and target["pii_purged_at"] is not None
     if purged and request.kind != "approve":
         raise _job_error("SKIP:PII_PURGED")

@@ -39,7 +39,7 @@ NOTICES = frozenset((
     "MARGIN_LINE",  # PDF 에서 되풀이되는 머리글 · 쪽 번호를 뺌
     "MAYBE_TABLE",  # 그림에서 떨어진 조각으로 읽은 줄, 또는 그 자리로 세운 표. 칸이 틀릴 수 있음
     "OCR_LAYER",  # 스캔한 그림 위에 글자를 입힌 쪽. 글자가 틀릴 수 있음
-    "PII_ACCOUNT_NUMBER", "PII_CARD_NUMBER", "PII_DRIVER_LICENSE_NUMBER",  # 개인정보를 가린 뒤에도 남은 번호 모양(pii_left.py)
+    "PII_ACCOUNT_NUMBER", "PII_CARD_NUMBER", "PII_DRIVER_LICENSE_NUMBER",  # 걸린 번호(document_pii.py). 쪽이 있으면 그림에서 잘못 읽어 찾지 못한 것(scans.py)
     "PII_PASSPORT_NUMBER", "PII_PHONE_NUMBER", "PII_RESIDENT_REGISTRATION_NUMBER",
     "ROTATED",  # 옆으로 돌린 글자를 뺌
     "SCANNED_PAGE",  # 그림에서 글자를 읽은 쪽. 글자가 틀릴 수 있음

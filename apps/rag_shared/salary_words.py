@@ -1,4 +1,4 @@
-"""급여를 찾는 쪽이 함께 쓰는 낱말과 꼴: 가리는 `salary` · `salary_table` 과, 가린 뒤에 남은 것을 보는 `salary_left`.
+"""급여를 찾는 쪽이 함께 쓰는 낱말과 꼴: 특정 사람의 급여를 찾는 `salary` · `salary_table` 과, 그 밖에 급여로 보이는 것을 찾는 `salary_left`.
 
 가리는 쪽은 확실한 것만, 남은 것을 보는 쪽은 넓게 잡으므로 같은 것에 두 꼴이 있음(`PAY` · `LABEL_PAY` 와 `WIDE_PAY` 등).
 업로드한 글이 그대로 지나므로 되짚는 꼴(이어진 `\\s*` 등)을 쓰지 않음.
@@ -39,6 +39,15 @@ _CLEAR_MONEY = re.compile(rf",\d{{3}}(?!\d)|[{_DIGITS}]")  # 단위가 없어도
 def has_amount(text: str) -> bool:
     """급여 낱말 곁에서 금액으로 볼 수."""
     return any(map(_is_amount, _WIDE_FIGURE.finditer(text)))
+
+
+def amount_spans(line: str) -> set[tuple[int, int]]:
+    """금액으로 볼 수의 자리. 적힌 대로와, 벌어진 글자를 붙인 것 둘 다."""
+    gaps = [i for m in _APART.finditer(line) for i in range(*m.span()) if line[i].isspace()]
+    at = sorted(set(range(len(line))).difference(gaps))
+    closed = ((at[m.start()], at[m.end() - 1] + 1) for m in _WIDE_FIGURE.finditer(closed_up(line)) if _is_amount(m)) if gaps else ()
+    spans = {*(m.span() for m in _WIDE_FIGURE.finditer(line) if _is_amount(m)), *closed}
+    return {(start, start + len(line[start:end].rstrip())) for start, end in spans}
 
 
 def has_money(text: str) -> bool:

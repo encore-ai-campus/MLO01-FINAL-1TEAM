@@ -2,6 +2,7 @@
 import io
 import math
 import statistics
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 
@@ -13,12 +14,14 @@ from rag_pipeline.convert.errors import Notices
 from rag_pipeline.convert.pdf_lines import Line
 from rag_pipeline.convert.pdf_tables import PageTable
 from rag_pipeline.convert.pdf_text import MARGIN_SHARE
-from rag_pipeline.convert.pii_left import note_misread
+from rag_shared.cleanse import LABELS, find_pii
 from rag_shared.text_reading import Block, Table, Text
 
 # 글자 읽기에 널리 쓰는 해상도이고, 잰 스캔에서도 200 보다 나았음. 큰 종이는 화소의 끝에 맞춰 줄임(A4 는 그대로)
 DPI, PIXELS_MAX = 300, 10_000_000
 JPEG_QUALITY = 90
+_AS_DIGITS = str.maketrans("OolISB", "001158")
+NUMBERS = tuple(kind for kind in LABELS if kind != "salary")
 STAMP_RED, STAMP_SHARE = 60, 0.0005  # 붉은색이 다른 색보다 이만큼 진한 화소가 쪽의 이만큼이면 도장이 있는 쪽
 
 
@@ -71,7 +74,13 @@ class Scans:
         self._notices.add("MAYBE_TABLE", sum(table.guessed for table in tables), number)
         self._notices.add("STAMP", picture.is_stamped, number)
         self._notices.is_unread |= picture.is_stamped  # `대외비` 도장을 못 읽었을 수 있음
-        note_misread("\n".join(_texts(found)), self._notices, number)
+        self._tell_misread("\n".join(_texts(found)), number)
+
+    def _tell_misread(self, text: str, number: int) -> None:
+        """숫자를 글자로 잘못 읽어(`9OO1O1-1234567`) 찾지 못할 번호: 헷갈리는 글자를 숫자로 바꾸면 늘어나는 만큼."""
+        right, all_ = (Counter(one.kind for one in find_pii(read, kinds=NUMBERS)) for read in (text, text.translate(_AS_DIGITS)))
+        for kind, count in (all_ - right).items():
+            self._notices.add(f"PII_{kind.upper()}", count, number)
 
 
 def _draw(page: pypdfium2.PdfPage) -> _Picture:

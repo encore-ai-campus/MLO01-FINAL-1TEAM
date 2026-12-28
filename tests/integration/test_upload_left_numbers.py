@@ -1,6 +1,4 @@
-"""바로 게시가 열린 사람의 문서라도, 가린 뒤에 막는 종류의 번호가 남은 판은 검수로 감(실권한 PG · 저장소 · 워커)."""
-import json
-
+"""바로 게시가 열린 사람의 문서라도, 개인정보가 하나라도 걸린 판은 검수로 감(실권한 PG · 저장소 · 워커)."""
 import pytest
 from company_rules import COMPANIES
 from convert_files import docx, hwpx, lines, pdf
@@ -10,7 +8,7 @@ from test_upload_convert import MD, on_site, tokenizer  # noqa: F401 — 같은 
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 
 RULE = "제1조(정산) 출장비는 실비로 정산한다."
-RRN, PHONE = "담당 900101 1234567", "연락처 01012345678"  # 하이픈이 없어 본문을 가릴 때는 못 보는 꼴
+RRN, PHONE = "담당 900101 1234567", "연락처 01012345678"  # 하이픈이 없는 꼴
 UNREAD = UploadReviewPermissions.model_validate(COMPANIES["라: 부서 관리자의 검수를 끔"])
 WHERE = {"security_level": "B"}
 
@@ -25,17 +23,12 @@ def review_off(s) -> None:
         departments={"FIN": True, "HR": True, "COMMON": True}, upload_review_permissions=UNREAD)
 
 
-@pytest.mark.parametrize(("text", "also_block", "status", "warning"), [
-    ("영수증을 붙인다.", (), "active", None), (PHONE, (), "active", "WARN:CONVERT_PII_PHONE_NUMBER:1"),
-    (RRN, (), "pending_review", "WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1"),
-    (PHONE, ("phone_number",), "pending_review", "WARN:CONVERT_PII_PHONE_NUMBER:1")])  # 회사가 연락처도 막기로 함
-def test_a_number_the_company_blocks_keeps_the_version_for_a_reader(on_site, text, also_block, status, warning):  # noqa: F811
+@pytest.mark.parametrize(("text", "status", "warning"), [
+    ("영수증을 붙인다.", "active", None), (PHONE, "pending_review", "WARN:CONVERT_PII_PHONE_NUMBER:1"),  # 막는 종류(`block_types`)가 아니어도
+    (RRN, "pending_review", "WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1")])
+def test_a_number_keeps_the_version_for_a_reader(on_site, text, status, warning):  # noqa: F811
     async def go(s):
         review_off(s)
-        if also_block:
-            blocked = ["resident_registration_number", "driver_license_number", "card_number", "account_number", "passport_number", *also_block]
-            await s.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('input_pii_policy', $1::jsonb)",
-                                  json.dumps({"block_types": blocked, "mask_types": ["salary"]}))
         got = await s.accepted("a.pdf", pdf(lines(RULE, text)), "fin", **WHERE)
         assert await s.owner.fetchval("SELECT requires_review FROM document_intake") is False  # 접수 때는 아직 모름
         await s.run()
@@ -59,9 +52,9 @@ TABLE = "## 제1조(담당)\n\n| 성명 | 앞 | 뒤 |\n|---|---|---|\n| 홍길�
 
 @pytest.mark.parametrize(("name", "data", "title", "status", "warning"), [
     ("a.md", TABLE.format("900101", "1234567").encode(), "여비 규정", "pending_review", "WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1"),
-    ("a.md", TABLE.format("010", "12345678").encode(), "여비 규정", "active", "WARN:CONVERT_PII_PHONE_NUMBER:1"),
-    ("a.md", MD.format("첫").encode(), f"여비 규정 {RRN}", "pending_review", "WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1"),
-    ("a.pdf", pdf(lines(RULE)), f"여비 규정 {RRN}", "pending_review", "WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1")],
+    ("a.md", TABLE.format("010", "12345678").encode(), "여비 규정", "pending_review", "WARN:CONVERT_PII_PHONE_NUMBER:1"),
+    ("a.md", MD.format("첫").encode(), "홍산 연봉 5200만원", "pending_review", "WARN:SALARY_LEFT:1"),
+    ("a.pdf", pdf(lines(RULE)), "홍산 연봉 5200만원", "pending_review", "WARN:SALARY_LEFT:1")],
     ids=["md_table", "md_phone_only", "md_title", "pdf_title"])
 def test_the_format_and_the_place_of_the_number_do_not_matter(on_site, name, data, title, status, warning):  # noqa: F811
     async def go(s):
@@ -121,17 +114,16 @@ def test_it_does_not_push_out_a_version_that_already_waits(on_site):  # noqa: F8
     on_site(go)
 
 
-def test_even_the_company_administrator_reads_a_version_with_a_blocked_number_first(on_site):  # noqa: F811
-    """회사 설정은 기본값. 전사 관리자의 문서는 형식과 상관없이 바로 게시되고 경고가 진행 상태에 보임. 막는 번호가 남은 것만 멈추고, 본 뒤에 스스로 승인할 수 있음."""
+def test_even_the_company_administrator_reads_a_version_with_a_number_first(on_site):  # noqa: F811
+    """회사 설정은 기본값. 전사 관리자의 문서도 형식과 상관없이 멈추고 경고가 진행 상태에 보임. 본 뒤에 스스로 승인할 수 있음."""
     async def go(s):
-        cases = [(form, data, status) for text, status in ((PHONE, "active"), (RRN, "pending_review")) for form, data in every_format(RULE, text).items()]
-        for form, data, status in cases:
+        cases = [(form, data, kind) for text, kind in ((PHONE, "PHONE_NUMBER"), (RRN, "RESIDENT_REGISTRATION_NUMBER")) for form, data in every_format(RULE, text).items()]
+        for form, data, kind in cases:
             got = await s.accepted(f"a.{form}", data, "company_admin", **WHERE)
             await s.run()
             v = await s.version(got["doc_id"])
-            assert (v["source_format"], v["version_status"]) == (form, status)
-            left = "PHONE_NUMBER" if status == "active" else "RESIDENT_REGISTRATION_NUMBER"
-            assert (await s.status(got["job_id"], "company_admin"))["warnings"] == v["convert_warnings"] == [f"WARN:CONVERT_PII_{left}:1"]
+            assert (v["source_format"], v["version_status"]) == (form, "pending_review")
+            assert (await s.status(got["job_id"], "company_admin"))["warnings"] == v["convert_warnings"] == [f"WARN:CONVERT_PII_{kind}:1"]
         assert (await s.call("POST", f"/{got['doc_id']}/versions/{v['version_id']}/approve", "company_admin", json={})).status_code == 202
         await s.run()
         assert (await s.version(got["doc_id"]))["version_status"] == "active"
@@ -162,5 +154,5 @@ def test_even_the_company_administrator_waits_when_it_looks_like_pay(on_site):  
             got = await s.accepted(name, data, "company_admin", **WHERE)
             await s.run()
             v = await s.version(got["doc_id"])
-            assert v["version_status"] == "pending_review" and "WARN:SALARY_HIDDEN:1" in v["convert_warnings"] and "5,200" not in v["raw_markdown"]
+            assert v["version_status"] == "pending_review" and "WARN:SALARY_HIDDEN:1" in v["convert_warnings"] and "5,200만 원" in v["raw_markdown"]
     on_site(go)

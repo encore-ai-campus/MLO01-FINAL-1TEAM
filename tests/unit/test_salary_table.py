@@ -5,7 +5,7 @@ from convert_files import docx, grid, lines, pdf, tbl, tc
 from rag_pipeline.convert.errors import Limits
 from rag_pipeline.convert.read import run
 from rag_shared.cleanse import cleanse, mask_pii, protect_pii
-from rag_shared.salary import salary_notices
+from rag_shared.salary_left import pay_left
 
 
 def masked(text: str) -> str:
@@ -130,7 +130,7 @@ KEPT = [
 @pytest.mark.parametrize("rows", KEPT)
 def test_figures_of_a_rule_stay_and_are_named_for_a_person_to_look_at(rows):
     text = cleanse(table(*rows))
-    assert masked(text) == text and salary_notices("", text, 0) == ("WARN:SALARY_LEFT:1",)
+    assert masked(text) == text and pay_left("", text).count == 1
 
 
 @pytest.mark.parametrize("text", [

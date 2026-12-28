@@ -15,6 +15,7 @@ from reading_server import reading_server
 from offboarding_common import EMAIL, LEAVER, NUMBER, WORDS, Scene, connect
 from test_api_documents_admin import ADMIN_UID
 from test_ingest_reservation_recovery import rustfs
+from test_pii_review import findings
 
 from rag_pipeline import batch_import
 from rag_pipeline.offboarding.values import MARK
@@ -458,6 +459,26 @@ def test_a_store_that_does_not_answer_stops_the_run(scene, monkeypatch):
             patched.setattr(S3Storage, "find", down)
             assert await k.purge() == (1, 0, 6)  # 다섯 번 답이 없으면 멈춤
         assert await k.purge() == (0, 7, 0) and EMAIL not in await k.everything()
+    scene(go)
+
+
+def test_a_waiting_version_is_looked_at_again_after_its_text_changed(scene):
+    """값의 길이가 달라져 뒤의 자리가 밀림: 걸린 자리를 새 글에서 다시 찾아 넣음. 그래서 반려하면 그 자리가 가려짐."""
+    async def go(k: Scene):
+        await k.publish("IT-FIN-701", f"## 제1조 (문의)\n{EMAIL}에게 묻는다. 연락처는 010-2345-6789 이다.\n\n홍길동 과장의 연봉은 5,200만 원이다.\n", title=f"안내 {EMAIL}")
+        waiting = await k.s.version("IT-FIN-701")
+        found = [("phone_number", "010-2345-6789"), ("salary", "5,200만 원")]
+        places = "SELECT array_agg(start_at ORDER BY start_at) FROM document_pii_finding"
+        assert waiting["version_status"] == "pending_review" and await findings(k.owner, waiting["version_id"]) == found
+        before = await k.owner.fetchval(places)
+        await k.leaves()
+        assert (await k.purge())[0] == 0 and EMAIL not in await k.everything()
+        now = await k.s.version("IT-FIN-701")
+        assert now["version_status"] == "pending_review" and await findings(k.owner, now["version_id"]) == found and await k.owner.fetchval(places) != before
+        res = await k.s.call("POST", f"/IT-FIN-701/versions/{now['version_id']}/reject", "admin", json={"reason": "번호를 지움"})
+        assert res.status_code == 200, res.text
+        gone = (await k.s.version("IT-FIN-701"))["raw_markdown"]
+        assert "●●●-●●●●-●●●●" in gone and "5,200" not in gone
     scene(go)
 
 

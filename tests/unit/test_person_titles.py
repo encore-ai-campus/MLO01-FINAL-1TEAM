@@ -9,11 +9,10 @@ from rag_api.shared.question_pii import without_pii
 from rag_api.shared.reasons import check_reason
 from rag_pipeline.auto_classify import Company, Paper, classify
 from rag_pipeline.candidate_answer import Dropped, surface
-from rag_pipeline.convert_step import must_be_read, version_warnings
+from rag_pipeline.document_pii import look
 from rag_shared.cleanse import mask_pii
 from rag_shared.person_names import people
 from rag_shared.policy_settings import DEFAULTS, parse_setting
-from rag_shared.processing import Branch, Previous, Processed, Source, decide_branch
 from rag_shared.source_header import header_pii
 
 DEFAULT = DEFAULTS["input_pii_policy"]
@@ -63,16 +62,10 @@ def test_what_is_left_and_what_is_moved_see_the_titles_too():
     """급여 낱말이 없는 긴 글: 틀림없는 이름이라도 직함을 알아야 사람으로 봄."""
     text = "김민준 매니저 앞으로 낸 것이 52,000,000원이며 " + "그 밖의 글이 길게 이어져 짧은 문장이 아니게 되는 것을 보려고 적은 말이고 " * 3
     for policy, left in ((NONE, ()), (POLICY, ("WARN:SALARY_LEFT:1",))):
-        warnings = version_warnings((), Processed(Branch("new_doc"), {"title": ""}, body=text), policy.person_titles)
-        assert warnings == left and must_be_read(warnings, policy) == bool(left)
+        found = look("", text, policy.person_titles)
+        assert found.warnings == left and found.needs_review == bool(left)
         moved = classify(Paper("안내", text), Company([], {}, frozenset(), policy.person_titles), DEFAULTS["auto_classify"])
         assert (moved.hold == "manual_review") == bool(left)
-
-
-def test_the_same_file_becomes_a_new_version_once_the_titles_hide_more():
-    source = Source({}, PAY, True)
-    stored = Previous("same", ("v1.0",), current_body=PAY)
-    assert [decide_branch(source, stored, digest="same", hide=lambda text, titles=titles: masked(text, titles)).kind for titles in ((), TITLES)] == ["skip", "version_up"]
 
 
 def test_a_person_with_the_title_is_not_a_term():

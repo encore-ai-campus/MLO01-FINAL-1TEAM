@@ -1,0 +1,222 @@
+"""걸린 개인정보는 가리지 않고 검수로 감. 실제로 올린 파일이 검수 화면 밖에 나오지 않고, 반려하면 DB 에서 사라지고, 승인하면 쓰인 그대로 게시되는지.
+
+실권한 PG · 저장소 · 접수 · 워커 · 앱. 이름과 번호는 지어낸 것."""
+import json
+import logging
+import unicodedata
+
+import pytest
+from convert_files import docx, tbl
+from fakes import FakeLLM, settings_snapshot
+from integration_accounts import ACCOUNTS
+from integration_common import FakeEmbedder
+from requester import headers, install
+from test_api_documents_admin import _as
+from test_api_rate_limits import http
+from test_upload_convert import on_site, tokenizer  # noqa: F401 (고정물)
+
+from rag_shared.cleanse import LABELS
+from rag_shared.policy_settings import parse_setting
+
+MARK = "정산표식"
+FOUND = {"900101-1234567": "resident_registration_number", "010-2345-6789": "phone_number", "110-234-567890": "account_number", "5,200만 원": "salary"}
+LINES = (f"제1조({MARK}) {MARK} 담당 번호는 900101-1234567 이다.", "연락처는 010-2345-6789 이다.", "계좌는 110-234-567890 이다.", "홍길동 과장의 연봉은 5,200만 원이다.")
+WORD = docx(*LINES)
+TRACES = ("1234567", "2345-6789", "567890", "5,200")  # 값의 토막. 색인의 낱말로 갈라져도 하나는 남음
+TOLD = ["WARN:CONVERT_PII_ACCOUNT_NUMBER:1", "WARN:CONVERT_PII_PHONE_NUMBER:1", "WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1", "WARN:SALARY_HIDDEN:1"]
+
+
+async def tables_with(owner, words=TRACES) -> set[str]:
+    """그 말이 어느 칸에든 있는 표. 감사 · 작업 · 결과 · 검수함 · 문서 이력까지 모든 표를 봄."""
+    names = [r[0] for r in await owner.fetch("SELECT oid::regclass::text FROM pg_class WHERE relkind IN ('r', 'p') AND relnamespace = 'public'::regnamespace")]
+    assert {"document_version", "chunk", "chunk_history", "review_task", "doc_lineage_event", "pipeline_job_result", "document_pii_finding"} <= set(names)
+    likes = [f"%{word}%" for word in words]
+    return {name for name in names if await owner.fetchval(f"SELECT EXISTS (SELECT FROM {name} AS t WHERE t::text LIKE ANY($1))", likes)}
+
+
+async def findings(owner, version_id):
+    """걸린 자리: (종류, 그 자리의 글)."""
+    return [(r["kind"], r["words"]) for r in await owner.fetch(
+        "SELECT f.kind, substr(v.raw_markdown, f.start_at + 1, f.end_at - f.start_at) AS words FROM document_pii_finding f"
+        " JOIN document_version v USING (version_id) WHERE version_id = $1 ORDER BY start_at, end_at, kind", version_id)]
+
+
+async def uploaded(s, data=WORD, name="글.docx", actor="company_admin", **form):
+    """바로 게시할 수 있는 사람이 올려도. (작업, 가장 최근 판)."""
+    got = await s.accepted(name, data.encode() if isinstance(data, str) else data, actor, **form)
+    await s.run()
+    return got, await s.version(got["doc_id"])
+
+
+async def decide(s, version, what, actor="admin", **body):
+    return await s.call("POST", f"/{version['doc_id']}/versions/{version['version_id']}/{what}", actor, json=body)
+
+
+def asking(s, monkeypatch):
+    """찾기 · 답변 · 지난 자료 찾기 · 문서 보기를 묻는 앱 전체(`rag_app`)."""
+    from rag_api import main
+    install(monkeypatch)
+    monkeypatch.setenv("DATABASE_URL", s.pipe_pool._connect_args[0].replace("rag_pipeline@", "rag_app@"))
+    monkeypatch.setattr(main, "OpenAIEmbeddingClient", lambda *args: FakeEmbedder())
+    monkeypatch.setattr(main, "_embeds_as_promised", lambda *args: True)
+    monkeypatch.setattr(main, "LLMClient", lambda cfg, *, approve=None: FakeLLM(cfg=cfg))
+    return main
+
+
+def test_only_the_review_screen_and_the_uploader_see_what_was_found(on_site, monkeypatch, caplog):  # noqa: F811
+    caplog.set_level(logging.INFO)  # 운영과 같은 단계
+
+    async def go(s):
+        got, waiting = await uploaded(s)
+        doc_id = got["doc_id"]
+        assert waiting["version_status"] == "pending_review" and all(line.split(") ")[-1] in waiting["raw_markdown"] for line in LINES)
+        assert (waiting["convert_warnings"], waiting["pii_masked_count"]) == (TOLD, 0)
+        assert await findings(s.owner, waiting["version_id"]) == [(kind, words) for words, kind in FOUND.items()]
+        assert await tables_with(s.owner) == {"document_version", "chunk_history"}
+
+        state = await s.status(got["job_id"], "company_admin")
+        shown = [state, (await s.call("GET", "?view=review")).json(), (await s.call("GET", f"/{doc_id}")).json()]
+        assert state["warnings"] == TOLD and not any(word in json.dumps(shown, ensure_ascii=False) for word in TRACES)
+        for actor, path in (("admin", "diff"), ("company_admin", "markdown")):
+            text = (await s.call("GET", f"/{doc_id}/versions/{waiting['version_id']}/{path}", actor)).text
+            assert all(word in text for word in FOUND), path
+
+        main = asking(s, monkeypatch)
+        await s.owner.execute("GRANT SELECT ON department, ontology_concept, chunk, chunk_history, document_version, document, law_reference, law_chunk,"
+                              " knowledge_assertion, user_account TO rag_app")
+        fin = ACCOUNTS["fin"]
+        await s.owner.execute("INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
+                              " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, now())", *fin)
+        app = main.create_app()
+        async with main.lifespan(app), http(app) as client:
+            async def told() -> list[str]:
+                """물은 말(`MARK`)은 답에도 되풀이되므로 본문에만 있는 말로 봄."""
+                who, seen = headers(fin.login_id), []
+                for path, body in (("search/documents", {"query": MARK}), ("search/archive", {"query": MARK}), ("qa/answers", {"question": f"{MARK} 알려줘"})):
+                    res = await client.post(f"/api/v1/{path}", json=body, headers=who)
+                    assert res.status_code == 200, res.text
+                    seen.append(res.text)
+                view = await client.get(f"/api/v1/documents/{doc_id}", headers=who)
+                return [doc_id in seen[0], doc_id in seen[1], doc_id in seen[2], view.status_code, any(word in "".join([*seen, view.text]) for word in TRACES)]
+            assert await told() == [False, False, False, 404, False]
+            assert not any(word in caplog.text for word in TRACES)
+
+            assert (await decide(s, waiting, "approve", reason="공개한 자료라 그대로 둠")).status_code == 202
+            await s.run()
+            assert await told() == [True, True, True, 200, True]  # 두기로 한 글은 쓰인 그대로 쓰임
+        now = await s.version(doc_id)
+        assert (now["version_status"], now["raw_markdown"]) == ("active", waiting["raw_markdown"])
+        assert await tables_with(s.owner) - {"answer_run"} == {"document_version", "chunk"}
+    on_site(go)
+
+
+def test_a_rejected_version_keeps_no_value_and_the_fixed_text_comes_back(on_site):  # noqa: F811
+    async def go(s):
+        got, waiting = await uploaded(s)
+        doc_id, before = got["doc_id"], waiting["raw_markdown"]
+        assert (await decide(s, waiting, "reject", reason="번호를 지움")).status_code == 200
+        gone = await s.version(doc_id)
+        assert await tables_with(s.owner) == set()
+        hidden = before
+        for words in FOUND:
+            hidden = hidden.replace(words, "".join("●" if letter not in "- " else letter for letter in words))
+        assert (gone["version_status"], gone["raw_markdown"], gone["content_hash"]) == ("rejected", hidden, waiting["content_hash"])
+        assert await s.owner.fetchval("SELECT count(*) FROM chunk_history WHERE version_id = $1", waiting["version_id"]) == 0
+        back = (await s.call("GET", f"/{doc_id}/versions/{waiting['version_id']}/markdown", "company_admin")).text
+        assert "담당 번호는 ●●●●●●-●●●●●●● 이다." in back and not any(word in back for word in TRACES)
+
+        same = await s.accepted("글.docx", WORD, "company_admin", mode="new_version", doc_id=doc_id)
+        await s.run()
+        assert (await s.result(same["job_id"]))["result_code"] == "SKIP:UNCHANGED"
+        clean = f"## 제1조({MARK})\n\n담당은 재무팀이다.\n"
+        _, fixed = await uploaded(s, clean, "글.md", mode="new_version", doc_id=doc_id)
+        assert (fixed["version_status"], fixed["convert_warnings"]) == ("active", []) and await findings(s.owner, fixed["version_id"]) == []
+    on_site(go)
+
+
+def test_pay_is_published_only_with_a_reason(on_site):  # noqa: F811
+    async def go(s):
+        phone = "## 제1조\n\n연락처는 010-2345-6789 이다.\n"
+        _, waiting = await uploaded(s, phone, "글.md")
+        assert (await decide(s, waiting, "approve")).status_code == 202  # 급여가 아니면 지금처럼 사유는 선택
+        await s.run()
+        assert (await s.version(waiting["doc_id"]))["version_status"] == "active"
+        for title, text, places in (("대장", "## 제1조\n\n홍길동 과장의 연봉은 5,200만 원이다.\n", ["5,200만 원"]), ("명단", "## 제1조\n\n| 직급 | 연봉 |\n|---|---|\n| 과장 | 5,200 |\n", ["5,200"]),
+                                    ("홍산 연봉 5200만원 통지", "## 제1조\n\n본문이다.\n", ["5200만원"])):
+            _, waiting = await uploaded(s, text, "글.md", title=title)
+            assert await findings(s.owner, waiting["version_id"]) == [("salary", words) for words in places]
+            refused = await decide(s, waiting, "approve")
+            assert (refused.status_code, refused.json()["error"]["field"]) == (422, "reason")
+            assert (await decide(s, waiting, "approve", "fin")).status_code in (403, 404, 422)  # 권한이 먼저
+            assert await s.owner.fetchval("SELECT count(*) FROM pipeline_job WHERE doc_lineage_key = $1", waiting["doc_id"]) == 0
+            assert (await decide(s, waiting, "approve", reason="공시한 금액")).status_code == 202
+            assert await s.owner.fetchval("SELECT detail_json ->> 'reason' FROM auth_audit_log WHERE action = 'doc_approve' AND detail_json ->> 'version_id' = $1",
+                                          str(waiting["version_id"])) == "공시한 금액"
+            await s.run()
+            now = await s.version(waiting["doc_id"])
+            assert (now["version_status"], now["raw_markdown"]) == ("active", waiting["raw_markdown"])
+        again = await s.accepted("글.md", text.encode(), "company_admin", title=title, mode="new_version", doc_id=waiting["doc_id"])
+        await s.run()
+        assert (await s.result(again["job_id"]))["result_code"] == "SKIP:UNCHANGED"  # 승인한 문서를 다시 올려도 새 검수 판이 생기지 않음
+    on_site(go)
+
+
+HARD = ("## 제1조(담당) 🙂🧑‍💻\n\n"
+        + unicodedata.normalize("NFD", "담당자의 연락처는") + " 010-2345-6789, 010-3456-7890 이다 👍🏽 계좌 110-234-567890\n\n"
+        "| 성명 | 앞 | 뒤 |\n|---|---|---|\n| 홍길동 🙂 | 900101 | 1234567 |\n\n전화 010\n4567 8901\n\n끝이다.\n")
+
+
+@pytest.mark.parametrize("form", ["md", "docx"])
+def test_the_review_screen_points_at_each_place(on_site, form):  # noqa: F811
+    """이모지 · 풀어쓴 한글 뒤, 한 줄에 여럿, 표의 칸과 줄로 갈라진 번호."""
+    data = HARD if form == "md" else docx("제1조(담당) 🙂 연락처는 010-2345-6789, 010-3456-7890 이다", tbl(("성명", "앞", "뒤"), ("홍길동 🙂", "900101", "1234567")))
+    want = {"md": ["010-2345-6789", "010-3456-7890", "110-234-567890", "900101 | 1234567", "010\n4567 8901"], "docx": ["010-2345-6789", "010-3456-7890", "900101 | 1234567"]}[form]
+
+    async def go(s):
+        got, waiting = await uploaded(s, data, f"글.{form}")
+        assert [words for _, words in await findings(s.owner, waiting["version_id"])] == want
+        diff = (await s.call("GET", f"/{got['doc_id']}/versions/{waiting['version_id']}/diff")).json()
+        body = waiting["raw_markdown"].split("\n---\n", 1)[1].split("\n")
+        assert [one["text"][one["start"]:one["end"]] for one in diff["findings"]] == want
+        for one in diff["findings"]:
+            lines = one["text"].split("\n")
+            assert body[one["line"] - 1:one["line"] - 1 + len(lines)] == lines
+        assert (await decide(s, waiting, "reject", reason="번호를 지움")).status_code == 200
+        gone = (await s.version(got["doc_id"]))["raw_markdown"]
+        assert len(gone) == len(waiting["raw_markdown"]) and gone.count("\n") == waiting["raw_markdown"].count("\n") and "| ●●●●●● | ●●●●●●● |" in gone
+        assert not any(number in gone for number in ("2345", "3456", "567890", "900101", "4567"))
+    on_site(go)
+
+
+def test_a_place_in_the_title_has_no_line(on_site):  # noqa: F811
+    async def go(s):
+        for title in ("홍산 연봉 5200만원 통지", "홍산: 연봉 5200만원 통지"):
+            got, waiting = await uploaded(s, "## 제1조\n\n본문이다.\n", "글.md", title=title)
+            [one] = (await s.call("GET", f"/{got['doc_id']}/versions/{waiting['version_id']}/diff")).json()["findings"]
+            assert (one["kind"], one["line"], one["text"][one["start"]:one["end"]]) == ("salary", None, "5200만원") and one["text"].startswith("title: ")
+    on_site(go)
+
+
+def test_the_table_takes_every_kind_the_rules_know(on_site):  # noqa: F811
+    async def go(s):
+        _, waiting = await uploaded(s)
+        for at, kind in enumerate(LABELS):
+            await s.owner.execute("INSERT INTO document_pii_finding VALUES ($1, $2, $3, $4, 'rule')", waiting["version_id"], kind, 1000 + at, 1001 + at)
+    on_site(go)
+
+
+def test_a_feedback_is_stored_as_written_unless_the_company_protects_it(on_site):  # noqa: F811
+    async def go(s):
+        async def told(status, **texts):
+            res = await s.admin.post("/api/v1/feedback", json={"feedback_type": "error_report", "question": "출장비 기준은?"} | texts, headers=_as("fin"))
+            assert res.status_code == status, res.text
+            return res.json()
+        stored = "SELECT query_text, answer_snapshot, comment FROM answer_feedback ORDER BY created_at DESC LIMIT 1"
+        words = {"question": "900101-1234567 이 맞나요?", "answer": "계좌 110-234-567890", "comment": "홍길동 과장의 연봉은 5,200만 원"}
+        assert (await told(201, **words))["warnings"] == [] and list(await s.owner.fetchrow(stored)) == list(words.values())
+        s.apps[1].state.settings_snapshot = settings_snapshot(input_pii_policy=parse_setting("input_pii_policy", {"feedback": "protect"}))
+        for field in ("question", "answer"):
+            assert (await told(400, **{field: words[field]}))["error"]["field"] == field
+        assert (await told(201, comment=words["comment"]))["warnings"] == ["WARN:PII_IN_REASON"]
+        assert (await s.owner.fetchrow(stored))["comment"] == "홍길동 과장의 연봉은 [급여]"
+    on_site(go)

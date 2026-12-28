@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from rag_pipeline.convert.errors import FAILURES, NOTICE, NOTICES, Notices
-from rag_pipeline.convert.pii_left import KINDS
+from rag_pipeline.convert.scans import NUMBERS
 
 TREES = [ast.parse(path.read_text()) for path in (Path(__file__).parents[2] / "apps/rag_pipeline/convert").glob("*.py") if path.name != "errors.py"]
 WARNS = {"add", "drop", "leave", "other_parts", "_object", "_left_out", "_attribute"}
@@ -23,7 +23,7 @@ def called(tree, wanted):
 
 def test_every_name_in_the_code_is_in_the_lists():
     left_out = {name for tree in TREES for node in ast.walk(tree) if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "").endswith("LEFT_OUT") for name in names(node)}
-    assert {name for tree in TREES for name in called(tree, WARNS)} | left_out | {f"PII_{kind.upper()}" for kind in KINDS} == NOTICES
+    assert {name for tree in TREES for name in called(tree, WARNS)} | left_out | {f"PII_{kind.upper()}" for kind in NUMBERS} == NOTICES
     failures = {f"DATA:CONVERT_{name}" for tree in TREES for name in called(tree, {"ConvertError"})}
     assert failures == FAILURES
 

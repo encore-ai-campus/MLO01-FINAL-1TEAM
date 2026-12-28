@@ -10,7 +10,9 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
+from rag_pipeline import document_pii
 from rag_pipeline.chunk_history import demote_version_chunks
+from rag_pipeline.document_pii import DocumentPii
 from rag_pipeline.index_dictionary import IndexDictionary, version_index_inputs
 from rag_shared.chunking import Chunk
 from rag_shared.review_tasks import DocTask, close_task, refresh_flags
@@ -45,8 +47,9 @@ class NewVersion:
     uploaded_by: uuid.UUID | None = None
     pii_masked_count: int = 0
     source_format: str = MARKDOWN
-    convert_warnings: tuple[str, ...] = ()  # 바꾸며 달라지거나 빠진 것과 급여로 가리거나 둔 것(코드 · 개수 · 쪽). 판이 있는 동안 남음
+    convert_warnings: tuple[str, ...] = ()  # 바꾸며 달라지거나 빠진 것과 걸린 개인정보(코드 · 개수 · 쪽). 판이 있는 동안 남음
     source_origin: str = PIPELINE
+    pii: DocumentPii = DocumentPii()
 
 
 @dataclass(frozen=True)
@@ -81,15 +84,17 @@ async def insert_document(conn, meta: Mapping[str, Any], sync_quarter: str, revi
 
 async def insert_version(conn, version: NewVersion, *, pending: bool = False) -> None:
     head = version.head
+    raw = render_header(head) + version.body
     await conn.execute(
         "INSERT INTO document_version (version_id, doc_id, doc_version, sync_quarter, source_origin, source_intake_id, uploaded_by,"
         " raw_markdown, pii_masked_count, content_hash, version_status, effective_from, effective_to, source_org, source_url,"
         " source_format, convert_warnings)"
         " VALUES ($1, $2, $3, $4, $17, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
         version.version_id, head["doc_id"], version.doc_version, version.sync_quarter, version.intake_id, version.uploaded_by,
-        render_header(head) + version.body, version.pii_masked_count, version.content_hash, "pending_review" if pending else "active",
+        raw, version.pii_masked_count, version.content_hash, "pending_review" if pending else "active",
         date.fromisoformat(head["effective_from"]), date.fromisoformat(head["effective_to"]) if head.get("effective_to") else None,
         head["source_org"], head["source_url"], version.source_format, list(version.convert_warnings), version.source_origin)
+    await document_pii.save(conn, version.version_id, raw, version.pii)
 
 
 async def insert_chunks(conn, owner: ChunkOwner, chunks: Sequence[Chunk], vectors: Sequence[Sequence[float] | str]) -> None:

@@ -35,12 +35,13 @@ from rag_pipeline.config import (
     DEFAULT_WORKER_POLL_S,
     DEFAULT_WORKER_RETRY_DELAYS_S,
 )
-from rag_pipeline import conflict_check
-from rag_pipeline.convert.errors import IMPORT_NOTICES
-from rag_pipeline.convert_step import ConvertTurn, convert_original, must_be_read, version_warnings
+from rag_pipeline import conflict_check, document_pii
+from rag_pipeline.convert.errors import IMPORT_NOTICES, is_from_picture
+from rag_pipeline.convert_step import ConvertTurn, convert_original
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
-from rag_pipeline.document_state import State, finished_versions, read_state, reusable_embeddings, stored_texts
+from rag_pipeline.document_pii import DocumentPii
+from rag_pipeline.document_state import State, finished_versions, latest_header, read_state, reusable_embeddings
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
 from rag_pipeline.intake_store import BATCH
 from rag_pipeline.job_setting import SETTING_INVALID, JobError, job_policy
@@ -140,7 +141,8 @@ class Claimed:
     import_notices: tuple[str, ...] = ()  # 이관 명령이 접수에 적은, 검수하는 사람이 볼 까닭
     source_format: str = MARKDOWN  # 접수 기록이 없는 작업(되돌리기 등)은 바꿀 것이 없음
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
-    convert_warnings: tuple[str, ...] = ()  # 바꾸고 가린 뒤에 채움. 판에 남김
+    convert_warnings: tuple[str, ...] = ()  # 바꾸고 개인정보를 찾은 뒤에 채움. 판에 남김
+    pii: DocumentPii = DocumentPii()
     accepted_at: datetime | None = None  # 접수 확정(`202`) 시각
     outcome: str | None = None  # 끝냈으면 그 결과(지표). 다시 시도로 돌리면 비움
     published: bool = False
@@ -365,10 +367,9 @@ class Worker:
         for _ in range(plan_retries):
             state, prev, doc = await read_state(conn, job.lineage)
             if prev is not None:
-                head, body = await stored_texts(conn, job.lineage, state.current_version_id)
-                prev = replace(prev, embeddings=await reusable_embeddings(conn, state.current_version_id), current_body=body,
-                               is_relinked=replaces is not None and replaces != head.get(REPLACES_KEY))
-            p = process_document(source, prev, departments=departments, tok=self.tok, titles=pii.person_titles, max_tokens=self.embed_max_tokens)
+                prev = replace(prev, embeddings=await reusable_embeddings(conn, state.current_version_id),
+                               is_relinked=replaces is not None and replaces != (await latest_header(conn, job.lineage)).get(REPLACES_KEY))
+            p = process_document(source, prev, departments=departments, tok=self.tok, max_tokens=self.embed_max_tokens)
             p = replace(p, meta={**p.meta, REPLACES_KEY: replaces})
             kind = p.branch.kind
             if kind == "failed":
@@ -377,8 +378,9 @@ class Worker:
                 return "skipped", "SKIP:UNCHANGED", None
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            job.convert_warnings = version_warnings(converted, p, pii.person_titles) + job.import_notices
-            job.requires_review |= must_be_read(job.convert_warnings, pii)
+            job.pii = document_pii.look(p.meta["title"], p.body, pii.person_titles)
+            job.convert_warnings = (*sorted(converted), *job.pii.warnings, *job.import_notices)
+            job.requires_review |= job.pii.needs_review or is_from_picture(converted)  # 올린 사람이 누구든. 회사가 끌 수 없음
             if kind in ("new_doc", "version_up") and job.requires_review:
                 p = _for_review(p)
             await self._embed(conn, p.compute, vectors)
@@ -486,7 +488,7 @@ class Worker:
         head = version_head(meta, doc, start, review)
         await insert_version(conn, NewVersion(vid, p.doc_version, p.content_hash, head, p.body, this_quarter, job.intake_id, job.uploaded_by,
                                               sum(p.pii_counts.values()), job.source_format, job.convert_warnings,
-                                              BUILDER if job.from_builder else PIPELINE), pending=pending)
+                                              BUILDER if job.from_builder else PIPELINE, job.pii), pending=pending)
         await insert_chunks(conn, ChunkOwner(doc_id, vid, head, head, pending), p.chunks,
                             [p.reuse.get(c.chunk_id) or vectors[c.embed_text] for c in p.chunks])
         if pending:

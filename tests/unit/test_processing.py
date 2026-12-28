@@ -80,8 +80,8 @@ def test_process_new_document(kure):
     r = process_document(HEADER, None, departments=DEPTS, tok=kure)
     assert r.branch == Branch("new_doc") and r.doc_version == "v1.0"
     assert r.version_id == version_id("T-FIN-001", "v1.0", r.content_hash)
-    assert "[연락처]" in r.body and "010-1234-5678" not in r.body and r.pii_counts["phone_number"] == 1
-    assert [c.chunk_id for c in r.chunks] == ["T-FIN-001::v1.0::c001"] and "010-1234" not in r.chunks[0].content
+    assert "010-1234-5678" in r.body and r.pii_counts == {}  # 가리지 않고 검수로 보냄(`document_pii`)
+    assert [c.chunk_id for c in r.chunks] == ["T-FIN-001::v1.0::c001"] and "010-1234-5678" in r.chunks[0].content
     assert r.compute == r.chunks and r.reuse == {}
 
 
@@ -95,33 +95,10 @@ def test_process_skips_same_content_and_reuses_embeddings_on_edit(kure):
     assert r.chunks[0].chunk_id == "T-FIN-001::v1.1::c001"
 
 
-PAY = TEXT + "\n| 성명 | 연봉 |\n|---|---|\n| 홍길동 | 52,000,000 |\n"
-
-
-def _stored(kure, body, **kw):
-    """앞 판의 저장된 본문이 `body` 인 문서에 같은 파일(`PAY`)을 다시 올림."""
-    source = read_source(PAY)
-    first = process_document(source, None, departments=DEPTS, tok=kure)
-    return first, process_document(source, prev(latest_content_hash=first.content_hash, current_body=body(first.body)), departments=DEPTS, tok=kure, **kw)
-
-
-def test_the_same_file_becomes_a_new_version_only_when_the_rules_hide_more(kure):
-    """연봉이 남은 현행 판에 같은 파일을 다시 올리면 건너뛰지 않음. 달라진 까닭이 가림이 아니면 그대로 건너뜀."""
-    first, again = _stored(kure, lambda body: body.replace("[급여]", "52,000,000"))
-    assert again.branch == Branch("version_up") and again.doc_version == "v1.1" and "52,000,000" not in again.body
-    assert "[급여]" in first.body and again.content_hash == first.content_hash and again.version_id != first.version_id
-    for body in (lambda b: b,                                      # 규칙이 그대로
-                 lambda b: b.replace("52,000,000", "") + "\n옛 정제가 남긴 줄",  # 가림 말고 다른 것이 다름
-                 lambda b: b.replace("[급여]", "52,000,000") + "\n옛 정제가 남긴 줄",
-                 lambda b: b.replace("홍길동", "[이름]"),          # 앞 판이 더 가렸음
-                 lambda b: None):
-        assert _stored(kure, body)[1].branch == Branch("skip")
-    assert _stored(kure, lambda body: body.replace("[급여]", "52,000,000"), mask=False)[1].branch == Branch("skip")
-
-
-def test_process_without_masking_for_data_packs(kure):
-    r = process_document(HEADER, None, departments=DEPTS, tok=kure, mask=False)
-    assert "010-1234-5678" in r.body and r.pii_counts == {}
+def test_the_same_file_stays_skipped_when_a_number_is_in_it(kure):
+    """가리는 규칙이 바뀌었다고 새 판이 되지 않음: 승인한 문서를 다시 올릴 때마다 검수 판이 생김."""
+    first = process_document(HEADER, None, departments=DEPTS, tok=kure)
+    assert process_document(HEADER, prev(latest_content_hash=first.content_hash), departments=DEPTS, tok=kure).branch == Branch("skip")
 
 
 def test_process_data_errors(kure):

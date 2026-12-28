@@ -45,7 +45,7 @@ def test_the_running_applications_use_the_saved_titles_for_the_next_text(monkeyp
                 r = await client.post("/api/v1/feedback", headers={"x-actor": "employee_fin"}, json=body)
                 return r.status_code, r.json()["warnings"]
             assert await reason() == PAY and await told() == (201, [])
-            assert (await rule.put(200, NONE | {"person_titles": ["매니저"]}))["sync_details"] == {"app": "synced", "pipe": "synced"}
+            assert (await rule.put(200, NONE | {"person_titles": ["매니저"], "feedback": "protect"}))["sync_details"] == {"app": "synced", "pipe": "synced"}
             assert await reason() == HIDDEN and await told() == (201, ["WARN:PII_IN_REASON"])
             comments = [r[0] for r in await owner.fetch("SELECT comment FROM answer_feedback ORDER BY created_at")]
             assert comments == [PAY, HIDDEN]
@@ -57,7 +57,7 @@ def test_the_running_applications_use_the_saved_titles_for_the_next_text(monkeyp
     asyncio.run(run())
 
 
-def test_the_worker_hides_from_the_next_document_and_leaves_what_is_stored(on_site):  # noqa: F811
+def test_the_worker_uses_the_titles_from_the_next_document(on_site):  # noqa: F811
     async def go(s):
         body = f"## 제1조(담당)\n\n{PAY}\n".encode()
         first = await s.accepted("a.md", body, "fin", security_level="B")
@@ -70,8 +70,8 @@ def test_the_worker_hides_from_the_next_document_and_leaves_what_is_stored(on_si
         second = await s.accepted("b.md", body, "fin", security_level="B")
         await s.run()
         v = await s.version(second["doc_id"])
-        assert v["convert_warnings"] == ["WARN:SALARY_HIDDEN:1"] and HIDDEN in v["raw_markdown"] and "5,200" not in v["raw_markdown"]
-        assert PAY in (await s.version(first["doc_id"]))["raw_markdown"]  # 저장된 글은 다시 가리지 않음
+        assert v["convert_warnings"] == ["WARN:SALARY_HIDDEN:1"] and PAY in v["raw_markdown"]
+        assert (await s.version(first["doc_id"]))["convert_warnings"] == ["WARN:SALARY_LEFT:1"]  # 저장된 판은 다시 보지 않음
     on_site(go)
 
 
