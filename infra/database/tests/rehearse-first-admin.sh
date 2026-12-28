@@ -23,7 +23,7 @@ docker run --rm --user "$user" --cap-drop ALL --security-opt no-new-privileges \
 
 # Both roles belong only to the newly created network-none fixture. No service secrets.
 psql_lab postgres "ALTER ROLE rag_auth PASSWORD 'isolated-fixture'"
-for scenario in full delivery expired rollback existing locked lifecycle demo; do
+for scenario in full delivery expired rollback existing locked lifecycle demo personnel; do
     db="local_init_lab_$(python3 -c 'import uuid;print(uuid.uuid4().hex)')"
     [[ $db =~ ^local_init_lab_[0-9a-f]{32}$ ]]
     docker exec --user postgres "$pg" createdb -U postgres -T rag_v21_teamdev "$db"
@@ -31,7 +31,7 @@ for scenario in full delivery expired rollback existing locked lifecycle demo; d
     psql_lab "$db" 'TRUNCATE public.user_account CASCADE' >/dev/null
     args=(exercise.py "$db" "$scenario")
     case "$scenario" in
-        lifecycle|demo) args=("exercise_${scenario}.py" "$db") ;;
+        lifecycle|demo|personnel) args=("exercise_${scenario}.py" "$db") ;;
     esac
     docker run --rm --network "container:$pg" --read-only --user "$user" \
         --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,noexec \
@@ -44,5 +44,5 @@ for scenario in full delivery expired rollback existing locked lifecycle demo; d
 done
 psql_lab postgres 'ALTER ROLE rag_auth PASSWORD NULL'
 if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
-    echo 'First administrator: 6 bootstrap cases, lifecycle and synthetic demo passed on isolated LOCAL clones.' >>"$GITHUB_STEP_SUMMARY"
+    echo 'First administrator: 6 bootstrap cases, lifecycle, demo and personnel passed on isolated LOCAL clones.' >>"$GITHUB_STEP_SUMMARY"
 fi

@@ -9,7 +9,8 @@ import subprocess
 
 ZERO_SHA = "0" * 40
 ADMIN_DIR = "infra/rehearsal/first_admin/"
-ADMIN_FILES = ("candidate.py", "exercise.py", "lifecycle.py", "exercise_lifecycle.py", "exercise_demo.py")
+ADMIN_FILES = ("candidate.py", "exercise.py", "lifecycle.py", "exercise_lifecycle.py",
+               "exercise_demo.py", "personnel.py", "exercise_personnel.py")
 LOCAL_SQL = "infra/database/migrations/v2.1/20261223_04_local_auth.sql"
 ADMIN_IMPORTS = {"apps/rag_shared/audit.py", "apps/rag_shared/errors.py", "apps/rag_shared/sql.py"}
 
@@ -27,6 +28,8 @@ def first_admin_scope(paths, root=Path(".")):
         file = lab / name
         if lab.is_symlink() or file.is_symlink() or not file.is_file() or not file.stat().st_size:
             raise ValueError(f"Incomplete first administrator exercise: {name}")
+    if any(file.name not in ADMIN_FILES for file in lab.glob("exercise_*.py")):
+        raise ValueError("Register new first administrator scenarios in the isolated runner")
     migration = root / LOCAL_SQL
     if not migration.exists() and LOCAL_SQL not in paths:
         return "waiting-for-local"

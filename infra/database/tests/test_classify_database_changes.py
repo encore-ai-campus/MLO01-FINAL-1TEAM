@@ -11,6 +11,26 @@ from classify_database_changes import (ADMIN_DIR, ADMIN_FILES, LOCAL_SQL, ZERO_S
 
 
 class DatabaseChangeTests(TestCase):
+    def test_personnel_and_new_scenarios_cannot_be_lost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lab = root / ADMIN_DIR
+            lab.mkdir(parents=True)
+            for name in ADMIN_FILES:
+                (lab / name).write_text("pass")
+            sql = root / LOCAL_SQL
+            sql.parent.mkdir(parents=True)
+            sql.write_text("select 1")
+            self.assertEqual(first_admin_scope([ADMIN_DIR + "personnel.py"], root), "required")
+            for name in ("personnel.py", "exercise_personnel.py"):
+                (lab / name).unlink()
+                with self.assertRaises(ValueError):
+                    first_admin_scope([ADMIN_DIR + name], root)
+                (lab / name).write_text("pass")
+            (lab / "exercise_other.py").write_text("pass")
+            with self.assertRaises(ValueError):
+                first_admin_scope([ADMIN_DIR + "exercise_other.py"], root)
+
     def test_admin_requires_both_features_and_rejects_partial_removal(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

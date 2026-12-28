@@ -8,7 +8,7 @@
 | WEB 로그인·템플릿·프록시 | WEB 계약, APP·RAG·PIPE 연관 검사, DB 버전 리허설. 설정 화면·팩 전환은 설정 API도 검증 | WEB은 apps/ui 및 별도 빌드 입력만 발행 |
 | DB 초기 스키마·소유권·릴리스 | DB 이력과 전체 리허설, 해당 서비스·Release 계약 | DB 검증만으로 서비스 이미지를 발행하지 않음 |
 | APP 배포 실행기·프로필 | 전체 APP 리허설 유지. RAG 필수 상태에서도 복구·프로필 유닛 시험을 실행 | 실행기만 바뀌면 없음 |
-| 최초 관리자 | Python 구문, LOCAL과 시험 소스가 모두 있으면 [8개 격리 시험](first-admin-ci.md) | 없음 |
+| 최초 관리자 | Python 구문, LOCAL과 시험 소스가 모두 있으면 [9개 격리 시험](first-admin-ci.md) | 없음 |
 | MON·DNS, Discord, Release | APP 범위 판정에서 각각 기존 재사용 워크플로 호출 | 없음 |
 | PowerShell·AD·WinRM, Terraform·Ansible | 파서로 구문 확인, WinRM 변경 시 오프라인 전송 정책 시험, Terraform fmt, Ansible YAML 파싱 | 없음 |
 | Plane Notify | 해당 기능의 기존 전용 워크플로에서 오프라인 검사 | 없음 |
