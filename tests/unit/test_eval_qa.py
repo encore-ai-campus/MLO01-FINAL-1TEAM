@@ -12,7 +12,10 @@ import eval_retrieval
 from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, numbers_backed, outside_repo, overlap, summarize, supported
 from eval_retrieval import CachedEmbedder, company_settings, dumped, load_meta, ndcg_at_5, reachable, visible
 
+from rag_api.settings import ontology
 from readers import default_reader
+from test_ontology import FakeConn, serve_dictionary
+from test_ontology import row as concept
 from rag_shared.tokenize import current_dict_version, load_dictionary, tokenize_ko
 
 
@@ -412,7 +415,11 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
         async def close(self):
             pass
 
+    serve_dictionary(monkeypatch)  # 시험 뒤 되돌아가게
+    concepts = FakeConn([concept("CON-XX-940", "평가용어", [])])
+
     async def fake_open_engine(cfg, **kw):
+        await ontology.reload_if_changed(concepts)  # 실제처럼 사전은 엔진을 열 때 올라감
         return _Pool(), FakeEngine(qa_result([ev]))
 
     async def nothing_saved(path, database_url):
@@ -459,6 +466,19 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
     config = json.loads(out.read_text(encoding="utf-8"))["config"]
     assert config["answers_sha"] == hashlib.sha256(export.read_bytes()).hexdigest()  # 채점 결과의 answers_sha 와 잇는 값
     assert config["dict_version"] == current_dict_version()
+
+    # 멈춘 사이 용어를 고쳤으면 옛 사전으로 만든 답에 이어 붙이지 않음: 작업 파일 · 답변 파일 · 끔의 답
+    before = {path: path.read_bytes() for path in (work, out, export)}
+    concepts.rows = [concept("CON-XX-940", "평가용어", ["새동의어"])]
+    with pytest.raises(SystemExit, match="작업 파일"):
+        asyncio.run(eval_qa.main(work, out, ref))
+    with pytest.raises(SystemExit, match="다른 모델이나 설정의 답"):
+        asyncio.run(eval_qa.main(tmp_path / "new.jsonl", out, ref, ragas_export=export))
+    with pytest.raises(SystemExit, match="그 답을 쓸 수 없습니다"):
+        asyncio.run(eval_qa.main(tmp_path / "new2.jsonl", out, ref, base=export))
+    assert before == {path: path.read_bytes() for path in before}
+    concepts.rows = [concept("CON-XX-940", "평가용어", [])]
+    assert asyncio.run(eval_qa.main(work, out, ref, ragas_export=export)) == 0  # 되돌리면 이어짐
 
     # 저장소 내부 export 경로는 거부
     with pytest.raises(SystemExit, match="저장소 안"):
