@@ -53,7 +53,7 @@ class ArchiveStore:
                 data = opened.read()
         except StorageDamagedError:
             raise StorageContentError("Archive checksum differs", cause_name="ValueError") from None
-        if not self._is_intact(opened.stored, ref.version_id, data, expected_sha256):
+        if not self._is_intact(opened.stored, data, expected_sha256):
             raise StorageContentError("Archive object identity or checksum differs", cause_name="ValueError")
         return data
 
@@ -66,8 +66,8 @@ class ArchiveStore:
         """그 이름으로 남은 모든 것을 되돌릴 수 없게 지움. 퇴사자 폐기용."""
         self.storage.delete(list(self.storage.versions(archive_key(version_id))))
 
-    def _is_intact(self, stored: StoredVersion, version_id: str, data: bytes, expected_sha256: str) -> bool:
-        if stored.version_id != version_id or stored.size != len(data):
+    def _is_intact(self, stored: StoredVersion, data: bytes, expected_sha256: str) -> bool:
+        if stored.size != len(data):
             return False
         if self.storage.supports("checksum") and stored.sha256 != expected_sha256:
             return False

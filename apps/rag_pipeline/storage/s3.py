@@ -104,11 +104,14 @@ def _listed(item: dict) -> StoredVersion:
     return StoredVersion(item["Key"], item["VersionId"], size, item.get("LastModified"))
 
 
-def _stored(key: str, answer: dict) -> StoredVersion:
-    """HEAD · GET 의 답."""
+def _stored(key: str, answer: dict, asked: str | None) -> StoredVersion:
+    """HEAD · GET 의 답. 판을 적어 물었는데(`asked`) 그 판이라고 답하지 않으면 있는지도 어느 판인지도 모르는 것."""
+    version_id = answer.get("VersionId") or NO_VERSION
+    if asked and version_id != asked:
+        raise StorageTransientError("The store did not confirm the requested version", cause_name="VersionUnconfirmed")
     notes = dict(answer.get("Metadata", {}))
     make = partial(_Kept, place=answer["Place"]) if "Place" in answer else StoredVersion
-    return make(key, answer.get("VersionId") or NO_VERSION, answer.get("ContentLength", 0), answer.get("LastModified"),
+    return make(key, version_id, answer.get("ContentLength", 0), answer.get("LastModified"),
                 tag=notes.pop(TAG, None), notes=notes, sha256=_checksum_hex(answer.get("ChecksumSHA256")),
                 locked_until=answer.get("ObjectLockRetainUntilDate") if answer.get("ObjectLockMode") == LOCK else None,
                 media_type=answer.get("ContentType"))
@@ -222,11 +225,11 @@ class S3Storage(Storage):
     def open(self, key: str, version_id: str | None = None) -> Iterator[OpenedVersion]:
         answer = self._answer("get_object", key, version_id, ChecksumMode="ENABLED")
         with _s3_errors(), answer["Body"] as body:
-            yield OpenedVersion(_stored(key, answer), body.read)
+            yield OpenedVersion(_stored(key, answer, version_id), body.read)
 
     def find(self, key: str, version_id: str | None = None) -> StoredVersion | None:
         try:
-            return _stored(key, self._answer("head_object", key, version_id))
+            return _stored(key, self._answer("head_object", key, version_id), version_id)
         except StorageNotFoundError:
             return None
 
@@ -261,14 +264,15 @@ class S3Storage(Storage):
         return (_listed(item) for item in versions if item["Key"] not in markers)
 
     def removed(self, key: str, version_id: str) -> Removal | None:
-        """표시는 지금 그 판을 덮고 있는 것만: 판 자체가 없으면 그 자리에 남은 옛 표시는 이 지움의 흔적이 아님."""
+        """표시는 지금 그 판을 덮고 있는 것만: 판 자체가 없으면 그 자리에 남은 옛 표시는 이 지움의 흔적이 아님.
+        목록은 늦을 수 있어, 거기 없으면 그 판을 직접 물음."""
         versions, markers = self._history(key)
         for item in versions:
             found = _listed(item)
             if (found.key, found.version_id) == (key, version_id):
                 marker = markers.get(item["Key"])
                 return None if marker is None else Removal(None if is_unpinned(marker) else marker)
-        return Removal()
+        return super().removed(key, version_id)
 
     def _objects(self, version: StoredVersion) -> list[dict[str, str]]:
         """지울 객체. 이관한 판은 그 이름의 객체 판을 모두."""

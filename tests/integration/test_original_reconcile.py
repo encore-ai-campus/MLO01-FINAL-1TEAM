@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 import os
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -409,6 +410,55 @@ def test_the_company_may_only_count_and_a_store_that_fails_is_asked_again(on_s3,
         assert tuple(job) == ("pending", 1) and await c.state(doc_id) == UP
         await c.owner.execute("UPDATE pipeline_job SET next_run_at = now()")
         assert await c.work() == 1 and await c.state(doc_id) == DOWN
+    on_s3(go)
+
+
+class LateList:
+    """문서 하나의 판을 목록에 보이지 않는 S3. 그 판을 직접 물으면 있고, 답에 `head` 를 덮어씀."""
+
+    def __init__(self, s3, doc_id: str, head: dict) -> None:
+        self.s3, self.key, self.head = s3, f"{doc_id}.md", head
+
+    def __getattr__(self, name):
+        return getattr(self.s3, name)
+
+    def get_paginator(self, _name):
+        return self
+
+    def paginate(self, **asked):
+        for page in self.s3.get_paginator("list_object_versions").paginate(**asked):
+            yield page | {"Versions": [version for version in page.get("Versions", ()) if version["Key"] != self.key]}
+
+    def head_object(self, **asked):
+        return self.s3.head_object(**asked) | self.head
+
+
+@pytest.mark.parametrize("head, outcome", [
+    ({}, "SKIP:STATE_CHANGED"), ({"VersionId": None}, "TEMP:STORE_READ"), ({"VersionId": "another-version"}, "TEMP:STORE_READ"),
+], ids=["there", "missing", "other"])
+def test_an_original_only_missing_from_the_list_takes_nothing_down(on_s3, head, outcome):
+    """목록에 없는 판은 직접 물음(pipeline.md 5.1). 있다고 하거나 그 판이라고 확인해 주지 않으면, 대조도 워커도 지워진 것으로 보지 않음."""
+    async def go(c):
+        doc_id, *_ = await c.some(3)
+        await c.setting()
+        await c.cycle()
+        late = OriginalStore(S3Storage(LateList(c.s.s3, doc_id, head), c.s.raw))
+        for _ in range(4):  # 흔적 없는 지움을 내릴 만큼(30분)
+            with suppress(StorageTransientError):
+                assert (await c.cycle(late))["unsure"] == 1
+            await c.minutes_pass(10)
+        assert await c.waiting() == 0 and await c.state(doc_id) == UP
+
+        c.remove(doc_id)
+        await c.cycle()
+        assert await c.waiting() == 1
+        c.bring_back(doc_id)  # 워커가 보기 전에 돌아왔는데 목록에는 아직 없음
+        c.store = late
+        await c.work()
+        assert await c.state(doc_id) == UP
+        waits = await c.owner.fetchrow("SELECT job_status, attempt_count FROM pipeline_job")
+        ended = await c.owner.fetchval("SELECT result_code FROM pipeline_job_result WHERE job_type = 'delete'")
+        assert (waits and tuple(waits), ended) == ((("pending", 1), None) if outcome.startswith("TEMP") else (None, outcome))
     on_s3(go)
 
 
