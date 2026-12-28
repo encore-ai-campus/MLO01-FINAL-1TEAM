@@ -28,7 +28,7 @@ def test_the_default_is_the_planning_document():
 @pytest.mark.parametrize("bad", [
     {"rules": [rule(MINE)]}, {"hide_answers_citing_levels": []}, settings(), settings(rule(MINE)) | {"note": 1}, settings(rule(MINE) | {"scope": "all"}),
     settings({"who": {"roles": STAFF}}), *(settings(rule(depts)) for depts in ([], ["all"], ["*"], ["PUBLIC"], ["own_dept", "PUBLIC"], ["HR", "HR"], "own_dept", None, [""], [" HR"])),
-    settings(rule(MINE, doc_types=[])), settings(rule(MINE, doc_types=["law"])), settings(rule(MINE, [])), settings(rule(MINE, ["CEO"])),
+    settings(rule(MINE, doc_types=[])), settings(rule(MINE, doc_types=["law"])), settings(rule(MINE, [])), settings(rule(MINE, ["COMPANY_ADMIN"])),
     *(settings(rule(MINE), hide=levels) for levels in (["A"], ["D"], ["B", "B"]))])
 def test_values_that_are_refused(bad):
     with pytest.raises(ValidationError):

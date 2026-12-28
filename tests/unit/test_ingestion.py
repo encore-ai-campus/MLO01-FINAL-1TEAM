@@ -973,7 +973,7 @@ def test_dept_manager_pending_review_conflict_returns_409_without_acl_denied(app
     assert upload(app, DOC, mode="new_version", doc_id="IT-FIN-008").status_code == 409
 
     # Immediate publish (requires_review=False) still allowed per boundary contract 4.3
-    act_as(app, who("CEO", "COMMON"))
+    act_as(app, who("COMPANY_ADMIN", "COMMON"))
     res_admin = upload(app, DOC, mode="new_version", doc_id="IT-FIN-008", stored=[])
     assert res_admin.status_code == 202, res_admin.text
     assert app.state.intake.jobs[res_admin.json()["job_id"]].requires_review is False

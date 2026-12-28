@@ -40,7 +40,7 @@ PEOPLE = {
     "admin": person("ADMIN", "HR", user=USERS[0]), "mgr_fin": person("DEPT_MANAGER", "FIN", user=USERS[1]), "mgr_hr": person("DEPT_MANAGER", "HR", user=USERS[2]),
     "new_hr": person("NEW_HIRE", "HR", user=USERS[3]), "emp_fin": person("EMPLOYEE", "FIN", user=USERS[4]), "emp_hr_fin": person("EMPLOYEE", "HR", ["FIN"], user=USERS[5]),
     "emp_lgl": person("EMPLOYEE", "LGL", user=USERS[6]), "mgr_lgl": person("DEPT_MANAGER", "LGL", user=USERS[7]), "one": person("EMPLOYEE", "FIN", user=ONE_PERSON),
-    "ceo": person("CEO", "EXEC", user=USERS[10]), "head": person("DIVISION_HEAD", "FIN", user=USERS[8]), "chief": person("C_LEVEL", "EXEC", user=USERS[9]),  # 회사가 역할을 만들기 전에는 공개 문서만
+    "company_admin": person("COMPANY_ADMIN", "EXEC", user=USERS[10]), "head": person("DIVISION_HEAD", "FIN", user=USERS[8]), "chief": person("C_LEVEL", "EXEC", user=USERS[9]),  # 회사가 역할을 만들기 전에는 공개 문서만
 }
 # 회사 예 → 이 규칙으로 달라지는 사람(답이 바뀌는 문서가 있어야 함). 나머지는 그대로여야 함
 CHANGED = {"신입은 자기 부서만": {"new_hr"}, "재무팀은 법무팀 B급도": {"mgr_fin", "emp_fin", "one"}, "겸직 부서는 사규만": {"emp_hr_fin"},
@@ -165,7 +165,7 @@ class Asker:
                                 files={"file": ("a.md", file_of(doc, owner="OPS").encode())})  # 소관을 바꾸는 판이라 볼 수 있어도 접수되지는 않음
             if up.status_code != 404:
                 self.uploadable.add(doc)
-        if ctx.role in ("ADMIN", "DEPT_MANAGER", "CEO") or self.manages:
+        if ctx.role in ("ADMIN", "DEPT_MANAGER", "COMPANY_ADMIN") or self.manages:
             await self.ask("관리 목록", "GET", "/admin/v1/documents")
             for doc in DOCS:
                 await self.ask(f"관리 상세 {doc}", "GET", f"/admin/v1/documents/{doc}", ok=(200, 404))

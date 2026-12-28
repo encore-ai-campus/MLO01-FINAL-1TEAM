@@ -87,7 +87,7 @@ def test_an_admin_is_stopped_at_the_door_when_a_version_waits_for_review(app):
         return DocInfo("FIN", ("FIN", "HR"), "B", has_pending_review=True)
     app.state.lookup_doc = lookup
     form = FORM | {"doc_id": "IT-FIN-008"}
-    for actor, status in ((who(), 409), (who("CEO", "COMMON"), 202)):
+    for actor, status in ((who(), 409), (who("COMPANY_ADMIN", "COMMON"), 202)):
         act_as(app, actor)
         for data, name in ((FILES["pdf"], "a.pdf"), ("본문\n", "a.md")):
             assert upload(app, data, name=name, mode="new_version", stored=[], **form).status_code == status

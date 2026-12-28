@@ -52,12 +52,12 @@ SELECT pg_temp.expect('rag_app', format('INSERT INTO public.system_setting (sett
     ('{}'::jsonb, ''), ('{"allowed": ["md"]}', ''), ('{"review": []}', '23514'), ('{"review": ["pdf"]}', '23514'), ('{"allowed": ["pdf"]}', '23514'),
     ('{"allowed": ["md", "hwp"]}', '23514'), ('{"max_pages": 601}', '23514'), ('{"timeout_seconds": 4}', '23514')) AS c(change, want);
 SELECT pg_temp.expect('rag_app', format('INSERT INTO public.system_setting (setting_key, setting_value) VALUES (''upload_review_permissions'', %L) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value',
-    jsonb_build_object('rules', rules, 'deny', jsonb_build_array('{"who": {"roles": ["CEO"]}, "actions": ["publish_new", "publish_version"], "when": "uploaded_by_me"}'::jsonb || ban), 'block_overwrite_pending_review', true)), want) FROM (VALUES
-    ('[]'::jsonb, '{}'::jsonb, ''), ('[]', '{"actions": ["publish_new", "approve"]}', ''), ('[]', '{"who": {"roles": ["DEPT_MANAGER", "CEO"], "depts": ["FIN"]}}', ''), ('[]', '{"who": {"roles": ["ADMIN"]}}', ''),
-    ('[]', '{"who": {"roles": ["CEO", "CEO"]}}', '23514'), ('[]', '{"who": {"roles": ["CEO", "SYSTEM"]}}', '23514'), ('[]', '{"who": {"roles": []}}', '23514'), ('[]', '{"who": {"roles": "CEO"}}', '23514'), ('[]', '{"who": {}}', '23514'),
-    ('[]', '{"who": "CEO"}', '23514'), ('[]', '{"who": {"roles": ["CEO"], "depts": []}}', '23514'), ('[]', '{"actions": ["upload_new"]}', '23514'), ('[]', '{"when": "always"}', '23514'),
-    ('[{"who": {"roles": ["CEO"]}, "scope": "all", "actions": ["upload_new"]}]', '{}', '23514')) AS c(rules, ban, want);
-SELECT pg_temp.expect('rag_app', 'INSERT INTO public.system_setting (setting_key, setting_value) VALUES (''document_permissions'', ''{"rules": [{"who": {"roles": ["CEO"]}, "scope": "all", "actions": ["browse"]}]}'')', '23514');
+    jsonb_build_object('rules', rules, 'deny', jsonb_build_array('{"who": {"roles": ["COMPANY_ADMIN"]}, "actions": ["publish_new", "publish_version"], "when": "uploaded_by_me"}'::jsonb || ban), 'block_overwrite_pending_review', true)), want) FROM (VALUES
+    ('[]'::jsonb, '{}'::jsonb, ''), ('[]', '{"actions": ["publish_new", "approve"]}', ''), ('[]', '{"who": {"roles": ["DEPT_MANAGER", "COMPANY_ADMIN"], "depts": ["FIN"]}}', ''), ('[]', '{"who": {"roles": ["ADMIN"]}}', ''),
+    ('[]', '{"who": {"roles": ["COMPANY_ADMIN", "COMPANY_ADMIN"]}}', '23514'), ('[]', '{"who": {"roles": ["COMPANY_ADMIN", "SYSTEM"]}}', '23514'), ('[]', '{"who": {"roles": []}}', '23514'), ('[]', '{"who": {"roles": "COMPANY_ADMIN"}}', '23514'), ('[]', '{"who": {}}', '23514'),
+    ('[]', '{"who": "COMPANY_ADMIN"}', '23514'), ('[]', '{"who": {"roles": ["COMPANY_ADMIN"], "depts": []}}', '23514'), ('[]', '{"actions": ["upload_new"]}', '23514'), ('[]', '{"when": "always"}', '23514'),
+    ('[{"who": {"roles": ["COMPANY_ADMIN"]}, "scope": "all", "actions": ["upload_new"]}]', '{}', '23514')) AS c(rules, ban, want);
+SELECT pg_temp.expect('rag_app', 'INSERT INTO public.system_setting (setting_key, setting_value) VALUES (''document_permissions'', ''{"rules": [{"who": {"roles": ["COMPANY_ADMIN"]}, "scope": "all", "actions": ["browse"]}]}'')', '23514');
 ROLLBACK;
 SQL
 

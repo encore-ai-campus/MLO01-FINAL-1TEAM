@@ -150,18 +150,18 @@ def test_changed_values_are_accepted(key, value):
 
 @pytest.mark.parametrize("key, value", [
     ("account_permissions", {}),
-    ("account_permissions", {"rules": [{"who": {"roles": ["CEO"]}, "roles": ["*"]}]}),
-    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["CEO"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["COMPANY_ADMIN"]}, "roles": ["*"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["COMPANY_ADMIN"]}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": []}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*", "EMPLOYEE"]}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["EMPLOYEE", "EMPLOYEE"]}]}),
     # 행 거르기가 없는 둘은 시스템 관리자만, 전사 관리자는 적지 않음
     ("admin_features", {"audit_logs": {"roles": ["DEPT_MANAGER"]}}),
     ("admin_features", {"ontology": {"roles": ["ADMIN", "DEPT_MANAGER"]}}),
-    ("admin_features", {"audit_logs": {"roles": ["CEO"]}}),
-    ("admin_features", {"feedback_review": {"roles": {"CEO": {"scope": "own_dept"}}}}),
-    ("admin_features", {"golden_export": {"roles": ["CEO"]}}),
-    ("ontology_policy", {"change_requests": {"roles": ["CEO"]}}),
+    ("admin_features", {"audit_logs": {"roles": ["COMPANY_ADMIN"]}}),
+    ("admin_features", {"feedback_review": {"roles": {"COMPANY_ADMIN": {"scope": "own_dept"}}}}),
+    ("admin_features", {"golden_export": {"roles": ["COMPANY_ADMIN"]}}),
+    ("ontology_policy", {"change_requests": {"roles": ["COMPANY_ADMIN"]}}),
     ("admin_features", {"golden_export": {"roles": ["ADMIN", "ADMIN"]}}),
     ("admin_features", {"unknown": {}}),
     # 1.1 C8 · C9

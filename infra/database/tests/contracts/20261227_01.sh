@@ -49,7 +49,7 @@ SELECT pg_temp.expect(v, '') FROM (VALUES
 SELECT pg_temp.expect(pg_temp.rules(pg_temp.rule(), bad.v), '23514') FROM (VALUES  -- the second rule is wrong
     (pg_temp.rule() - 'who'), (pg_temp.rule() - 'actions'), (pg_temp.rule() - 'scope'), (pg_temp.rule('{"note": "x"}')), ('null'::jsonb), ('[]'),
     (pg_temp.rule('{"who": null}')), (pg_temp.rule('{"who": {}}')), (pg_temp.rule('{}', '{"typo": 1}')),
-    (pg_temp.rule('{}', '{"roles": []}')), (pg_temp.rule('{}', '{"roles": ["CEO"]}')), (pg_temp.rule('{}', '{"roles": ["ADMIN", "ADMIN"]}')), (pg_temp.rule('{}', '{"roles": "ADMIN"}')),
+    (pg_temp.rule('{}', '{"roles": []}')), (pg_temp.rule('{}', '{"roles": ["COMPANY_ADMIN"]}')), (pg_temp.rule('{}', '{"roles": ["ADMIN", "ADMIN"]}')), (pg_temp.rule('{}', '{"roles": "ADMIN"}')),
     (pg_temp.rule('{}', '{"depts": []}')), (pg_temp.rule('{}', '{"depts": ["*", "HR"]}')), (pg_temp.rule('{}', '{"depts": ["own_dept"]}')), (pg_temp.rule('{}', '{"depts": null}')),
     (pg_temp.rule('{}', '{"depts": [" HR"]}')), (pg_temp.rule('{}', jsonb_build_object('depts', jsonb_build_array(repeat('x', 33))))),
     (pg_temp.rule('{}', '{"users": []}')), (pg_temp.rule('{}', '{"users": ["00000000-0000-4000-8000-0000000000AA"]}')), (pg_temp.rule('{}', '{"users": ["someone"]}')),

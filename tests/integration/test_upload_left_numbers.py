@@ -126,13 +126,13 @@ def test_even_the_company_administrator_reads_a_version_with_a_blocked_number_fi
     async def go(s):
         cases = [(form, data, status) for text, status in ((PHONE, "active"), (RRN, "pending_review")) for form, data in every_format(RULE, text).items()]
         for form, data, status in cases:
-            got = await s.accepted(f"a.{form}", data, "ceo", **WHERE)
+            got = await s.accepted(f"a.{form}", data, "company_admin", **WHERE)
             await s.run()
             v = await s.version(got["doc_id"])
             assert (v["source_format"], v["version_status"]) == (form, status)
             left = "PHONE_NUMBER" if status == "active" else "RESIDENT_REGISTRATION_NUMBER"
-            assert (await s.status(got["job_id"], "ceo"))["warnings"] == v["convert_warnings"] == [f"WARN:CONVERT_PII_{left}:1"]
-        assert (await s.call("POST", f"/{got['doc_id']}/versions/{v['version_id']}/approve", "ceo", json={})).status_code == 202
+            assert (await s.status(got["job_id"], "company_admin"))["warnings"] == v["convert_warnings"] == [f"WARN:CONVERT_PII_{left}:1"]
+        assert (await s.call("POST", f"/{got['doc_id']}/versions/{v['version_id']}/approve", "company_admin", json={})).status_code == 202
         await s.run()
         assert (await s.version(got["doc_id"]))["version_status"] == "active"
     on_site(go)

@@ -207,7 +207,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
         assert (r.status_code, r.json()["error"]["code"]) == (404, "NOT_FOUND")
     for key, value in (("admin_features", {"audit_logs": {"roles": ["DEPT_MANAGER"]}}),
                        ("admin_features", {"ontology": {"roles": ["DEPT_MANAGER"]}}),
-                       ("admin_features", {"feedback_review": {"roles": {"CEO": {"scope": "all"}}}}),
+                       ("admin_features", {"feedback_review": {"roles": {"COMPANY_ADMIN": {"scope": "all"}}}}),
                        ("admin_features", {"feedback_review": {"roles": {"AUDITOR": {"scope": "all"}}}}),  # 만들지 않은 역할
                        ("input_pii_policy", {"mask_types": ["phone_number", "salary", "card_number"]})):
         r = await client.put(f"{POLICIES_URL}/{key}", headers=admin, json={"version": 0, "value": value, "reason": "변경"})

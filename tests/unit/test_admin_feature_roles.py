@@ -36,10 +36,10 @@ def status(coro):
 
 def test_the_company_administrator_is_in_every_feature_without_being_written():
     off = parse_setting("admin_features", {"audit_logs": {"roles": []}, "ontology": {"roles": []}, "golden_export": {"roles": []}, "feedback_review": {"roles": {}}})
-    ceo = ctx("CEO", None)
-    assert feedback_review_scope(request(off), ceo) == "all" and status(require_review_manager(request(off), ceo)) == 200
-    assert [status(require_feature(name)(request(off), ceo)) for name in ("audit_logs", "ontology", "golden_export")] == [200] * 3
-    assert [status(ask(ceo)) for ask in (require_doc_manager, require_doc_admin)] == [200] * 2
+    company_admin = ctx("COMPANY_ADMIN", None)
+    assert feedback_review_scope(request(off), company_admin) == "all" and status(require_review_manager(request(off), company_admin)) == 200
+    assert [status(require_feature(name)(request(off), company_admin)) for name in ("audit_logs", "ontology", "golden_export")] == [200] * 3
+    assert [status(ask(company_admin)) for ask in (require_doc_manager, require_doc_admin)] == [200] * 2
     assert [status(ask(ctx("DIVISION_HEAD"))) for ask in (require_doc_manager, require_doc_admin)] == [403] * 2
 
 

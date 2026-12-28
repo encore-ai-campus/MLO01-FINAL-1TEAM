@@ -16,7 +16,7 @@ from rag_api.settings.account_lock import current_actor, lock_accounts
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.policy import ADMIN
-from rag_shared.policy.who import CEO
+from rag_shared.policy.who import COMPANY_ADMIN
 from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.account_permissions import NOBODY, SOLE_HOLDERS, AccountPermissions, Reach, reach
 from rag_shared.policy_settings.roles import FIRST_ROLES, RolesPolicy
@@ -105,7 +105,7 @@ async def list_accounts(pool, query: AccountQuery, asker: Asker) -> AccountListR
     """요청자가 바꿀 수 있는 역할의 사람만."""
     roles = asker.roles
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        may = asker.reach(await _holders(conn, CEO))
+        may = asker.reach(await _holders(conn, COMPANY_ADMIN))
         if not may.take:
             raise not_allowed()
         where = _matching(query, may)
@@ -127,7 +127,7 @@ async def _reach_now(conn, ctx: AuthContext, roles: RolesPolicy) -> Reach:
     actor = await current_actor(conn, ctx)
     if actor is None:
         return NOBODY
-    return reach(actor, roles, await read_policy(conn, "account_permissions"), chiefs=await _holders(conn, CEO))
+    return reach(actor, roles, await read_policy(conn, "account_permissions"), chiefs=await _holders(conn, COMPANY_ADMIN))
 
 
 async def _check_role_exists(conn, role: str, roles: RolesPolicy) -> None:
