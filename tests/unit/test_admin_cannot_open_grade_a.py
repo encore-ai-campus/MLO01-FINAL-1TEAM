@@ -44,7 +44,7 @@ def _opened_by_role(roles: dict, ctx, doc: dict) -> bool:
     """역할의 A급 부서가 이 문서의 열람 부서에 있는지. 설정의 JSON 만 읽음."""
     if ctx.principal_type != "user" or ctx.status != "ACTIVE":
         return False
-    if ctx.role == "CEO":
+    if ctx.role == "COMPANY_ADMIN":
         return True
     opened = roles["roles"].get(ctx.role, {}).get("grade_a", [])
     mine = {"own_dept": [ctx.dept_code], "extra_depts": ctx.extra_depts}
@@ -74,11 +74,11 @@ def test_no_change_an_administrator_makes_opens_grade_a(seed):
                 if "change_a_access" not in who.can:  # 열람 값으로도 못 열음
                     assert not any(decide(granted(who, manage.rules), Action.UPDATE_ACL, now, after).allowed for now, after in ((doc, {"security_level": "B", "allowed_depts": ["HR"]}),
                                    (doc, {"security_level": "A", "allowed_depts": [ctx.dept_code or "HR"]}), (OPEN_DOC, {"security_level": "A", "allowed_depts": ["HR"]})))
-            if ctx.principal_type == "user" and ctx.role != "CEO":  # 다른 부서 A급이 열리는 역할은 규칙에 이름으로 적혀 있어도 주지 못함
+            if ctx.principal_type == "user" and ctx.role != "COMPANY_ADMIN":  # 다른 부서 A급이 열리는 역할은 규칙에 이름으로 적혀 있어도 주지 못함
                 may = reach(ctx, roles, accounts, chiefs=rnd.randint(0, 2))
                 assert not [key for key in may.take(*ACTIONS) if roles.opens_other_depts(key)] and not [key for key in may.shared if roles.opens_other_depts(key)]
                 works = {key: set(role.get("can", [])) for key, role in raw["roles"].items()}
-                assert not [key for roles_ in may.by_action.values() for key in roles_ if works[key] - works.get(ctx.role, set())] and may.give <= may.shared | {"CEO"}  # 자기에게 없는 일도 주거나 거두지 못함
+                assert not [key for roles_ in may.by_action.values() for key in roles_ if works[key] - works.get(ctx.role, set())] and may.give <= may.shared | {"COMPANY_ADMIN"}  # 자기에게 없는 일도 주거나 거두지 못함
 
 
 def test_the_samples_reach_every_side():

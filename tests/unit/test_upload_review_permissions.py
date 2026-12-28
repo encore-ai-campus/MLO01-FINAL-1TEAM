@@ -60,10 +60,10 @@ def test_a_rule_does_not_choose_the_format_of_the_file(actions):
 
 
 def test_the_company_administrator_is_named_in_a_ban_and_never_in_a_rule():
-    ban = {"who": {"roles": ["CEO"]}, "actions": ["publish_new", "publish_version"], "when": "uploaded_by_me"}
-    assert UploadReviewPermissions.model_validate(whole() | {"deny": [ban]}).deny[0].who.roles == ("CEO",)
-    with pytest.raises(ValidationError, match="'CEO' may do everything"):
-        UploadReviewPermissions.model_validate(whole({"who": {"roles": ["CEO"]}, "actions": ["upload_new"]}))
+    ban = {"who": {"roles": ["COMPANY_ADMIN"]}, "actions": ["publish_new", "publish_version"], "when": "uploaded_by_me"}
+    assert UploadReviewPermissions.model_validate(whole() | {"deny": [ban]}).deny[0].who.roles == ("COMPANY_ADMIN",)
+    with pytest.raises(ValidationError, match="'COMPANY_ADMIN' may do everything"):
+        UploadReviewPermissions.model_validate(whole({"who": {"roles": ["COMPANY_ADMIN"]}, "actions": ["upload_new"]}))
     with pytest.raises(ValidationError):
         UploadReviewPermissions.model_validate(whole() | {"deny": [ban | {"actions": ["upload_new"]}]})
 

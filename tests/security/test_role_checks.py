@@ -12,21 +12,21 @@ from pathlib import Path
 import pytest
 
 APPS = Path(__file__).parents[2] / "apps"
-ROLES = {"ceo", "admin", "dept_manager", "employee", "new_hire"}
+ROLES = {"company_admin", "admin", "dept_manager", "employee", "new_hire"}
 TALK = {"user", "assistant"}  # 대화의 말한 쪽(`turn.role`). 계정의 역할이 아님
-KNOWN = {"ADMIN", "CEO", "ALL_ROLES"}  # 역할을 담아 내보내는 이름
+KNOWN = {"ADMIN", "COMPANY_ADMIN", "ALL_ROLES"}  # 역할을 담아 내보내는 이름
 OWN_LINE = "이 사람의 역할에 적힌 줄을 설정에서 꺼냄. 이름을 견주지 않고, 없으면 닫힘"
 VALUES, LIMITS = "저장할 값의 검사. 요청자를 보지 않음", "호출 한도 파일의 역할 이름. 권한이 아님"
 # (파일, 식) → 역할을 견주어도 되는 이유. 새 줄을 더하기 전에 회사 규칙이나 `policy.protection` 이 정할 일인지 먼저 봄
 ALLOWED = {
     ("rag_shared/auth_context.py", "ctx.role == 'ADMIN'"): "핵심 보호: 시스템 관리자는 겸직 부서를 갖지 않음. 회사가 바꿀 수 없음",
-    ("rag_shared/policy/who.py", "ctx.role == CEO"): "전사 관리자이거나 이 역할들 가운데 하나인지 묻는 함수. 다른 자리는 모두 이것에 물음",
+    ("rag_shared/policy/who.py", "ctx.role == COMPANY_ADMIN"): "전사 관리자이거나 이 역할들 가운데 하나인지 묻는 함수. 다른 자리는 모두 이것에 물음",
     ("rag_shared/policy/who.py", "ctx.role in roles"): "위와 같은 함수",
-    ("rag_shared/policy/who.py", "role == CEO"): VALUES,
-    ("rag_shared/policy_settings/account_permissions.py", "after == CEO"): "첫 전사 관리자를 정하는 길. 주려는 역할을 봄",
+    ("rag_shared/policy/who.py", "role == COMPANY_ADMIN"): VALUES,
+    ("rag_shared/policy_settings/account_permissions.py", "after == COMPANY_ADMIN"): "첫 전사 관리자를 정하는 길. 주려는 역할을 봄",
     ("rag_api/accounts/changes.py", "locked.role in SOLE_HOLDERS"): "마지막 전사 관리자 · 시스템 관리자를 지킴. 요청자가 아니라 바꿀 사람의 역할",
     ("rag_api/accounts/changes.py", "after == ADMIN"): "겸직이 있는 사람은 시스템 관리자가 되지 못함. 주려는 역할을 봄",
-    ("rag_shared/policy_settings/roles.py", "key == CEO"): VALUES + ". 다른 부서 A급이 열리는 역할인지는 주고 거둘 역할을 봄",
+    ("rag_shared/policy_settings/roles.py", "key == COMPANY_ADMIN"): VALUES + ". 다른 부서 A급이 열리는 역할인지는 주고 거둘 역할을 봄",
     ("rag_shared/policy_settings/roles.py", "key != ADMIN"): VALUES,
     ("rag_shared/policy_settings/roles.py", "key in FIRST_ROLES"): VALUES,
     ("rag_shared/policy_settings/roles.py", "set(role.grade_a) <= set(FIRST_ROLES[key])"): VALUES,

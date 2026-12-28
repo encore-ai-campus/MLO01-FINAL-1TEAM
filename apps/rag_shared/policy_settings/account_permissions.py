@@ -14,7 +14,7 @@ from pydantic import AfterValidator, model_serializer
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy import ADMIN
-from rag_shared.policy.who import ANY, CEO, PolicyModel, RoleName, Who, has_role, listed, who_is
+from rag_shared.policy.who import ANY, COMPANY_ADMIN, PolicyModel, RoleName, Who, has_role, listed, who_is
 from rag_shared.policy_settings.roles import RolesPolicy
 
 
@@ -49,7 +49,7 @@ class AccountPermissions(PolicyModel):
         return frozenset(shared if ANY in lines else shared & {role for line in lines for role in line})
 
 
-SOLE_HOLDERS = (CEO, ADMIN)  # 마지막 한 사람의 역할은 바꾸지 못함: 고칠 사람이 아무도 남지 않음
+SOLE_HOLDERS = (COMPANY_ADMIN, ADMIN)  # 마지막 한 사람의 역할은 바꾸지 못함: 고칠 사람이 아무도 남지 않음
 
 
 @dataclass(frozen=True)
@@ -66,7 +66,7 @@ class Reach:
 
     @property
     def give(self) -> frozenset[str]:
-        return self.shared | {CEO} if self.first else self.shared
+        return self.shared | {COMPANY_ADMIN} if self.first else self.shared
 
     def take(self, *actions: AccountAction) -> frozenset[str]:
         """이 일들 가운데 하나라도 할 수 있는 계정의 역할."""
@@ -84,7 +84,7 @@ class Reach:
 
     def names_first(self, after: str) -> bool:
         """전사 관리자가 한 명도 없을 때 그 한 명을 정하는 것인지."""
-        return after == CEO and bool(self.first)
+        return after == COMPANY_ADMIN and bool(self.first)
 
 
 NOBODY = Reach(dict.fromkeys(ACTIONS, frozenset()))

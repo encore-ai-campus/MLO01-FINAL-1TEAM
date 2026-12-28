@@ -10,7 +10,7 @@ ROW = {"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["rev
 
 @pytest.mark.parametrize("row, field", [
     ({"scope": ["*"]}, "rules.0.scope"), ({"scope": "FIN"}, "rules.0.scope"), ({"scope": {}}, "rules.0.scope"), ({"scope": 1}, "rules.0.scope"), ({"scope": ["FIN", "D" * 33]}, "rules.0.scope"),
-    ({"typo": 1}, "rules.0.typo"), ({"who": {}}, "rules.0.who"), ({"who": {"roles": ["CEO"]}}, "rules.0.who.roles"), ({"actions": ["browse"]}, "rules.0.actions.0")])
+    ({"typo": 1}, "rules.0.typo"), ({"who": {}}, "rules.0.who"), ({"who": {"roles": ["COMPANY_ADMIN"]}}, "rules.0.who.roles"), ({"actions": ["browse"]}, "rules.0.actions.0")])
 def test_the_field_is_a_place_in_the_value_that_was_sent(row, field):
     with pytest.raises(ApiError) as refused:
         _validated("feature_permissions", {"rules": [ROW | row]})

@@ -12,7 +12,7 @@ from rag_shared.account_state import approved, deactivated, usable
 from rag_shared.audit import EVER, last_account_events
 from rag_shared.current_version import today_kst
 from rag_shared import offboarding
-from rag_shared.policy.who import CEO
+from rag_shared.policy.who import COMPANY_ADMIN
 from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, REACTIVATE, SET_END_DATE, AccountAction, AccountPermissions, Reach, reach
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
@@ -47,7 +47,7 @@ def not_allowed() -> ApiError:
 
 async def count_chiefs(conn) -> int:
     """지금 쓸 수 있는 전사 관리자의 수."""
-    return await conn.fetchval(CHIEFS_SQL, CEO.lower())
+    return await conn.fetchval(CHIEFS_SQL, COMPANY_ADMIN.lower())
 
 
 @dataclass(frozen=True)

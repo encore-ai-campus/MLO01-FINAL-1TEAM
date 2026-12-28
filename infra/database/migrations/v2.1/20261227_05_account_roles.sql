@@ -1,18 +1,18 @@
 -- Company roles. The names of roles move from a CHECK with four fixed values to the table account_role, and user_account.role
 -- points to it: an account cannot get a role that is not in the table, and a name in use cannot be deleted. Five rows come
--- first: the four of today and ceo, the company administrator. What a role may do is not here but in the settings.
+-- first: the four of today and company_admin, the company administrator. What a role may do is not here but in the settings.
 -- Two setting keys get their value check, with the same judgement as rag_shared/policy_settings/roles.py and
 -- account_permissions.py; the integration test test_system_setting_checks.py compares both on generated values.
---   roles: the five first roles are present, names on the screen differ, CEO has a name only, ADMIN opens grade A documents of its
+--   roles: the five first roles are present, names on the screen differ, COMPANY_ADMIN has a name only, ADMIN opens grade A documents of its
 --     own department only, the other first roles no department by its code, and review_a is for ADMIN only.
 --   account_permissions: who may change the role of an account, and between which roles. No rule at all is accepted.
 -- The other settings that name roles accept company roles now: fn_setting_is_who (document_permissions,
--- upload_review_permissions, document_view_permissions), admin_features and ontology_policy. They refuse CEO, who may do
+-- upload_review_permissions, document_view_permissions), admin_features and ontology_policy. They refuse COMPANY_ADMIN, who may do
 -- everything without being written, and SYSTEM. In admin_features the scope "all" is no longer for ADMIN only. Every value they
 -- accepted is still accepted, so their constraints need no new validation. The older key document_workflow_policy keeps its four names.
 -- Whether a role or a department in a value exists is asked by the policy API, not here: a CHECK reads no other table.
 -- rag_app may read account_role and add names. Nobody deletes a name: a role taken out of the settings just does nothing.
--- Release order: this increment, then every application, intake and worker instance, then save roles or appoint a ceo. An
+-- Release order: this increment, then every application, intake and worker instance, then save roles or appoint a company_admin. An
 -- application of an older release answers 503 to an account with a new role and does not start when a rule names one.
 -- The migration stops when another CHECK with the four values is left on user_account.role, and when a stored row fails a new
 -- check (it names the key, never the value). Safe to run twice.
@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS public.account_role (
         CONSTRAINT chk_account_role_role_id CHECK (role_id ~ '^[a-z][a-z0-9_]{1,31}$' AND role_id <> 'system')
 );
 COMMENT ON TABLE public.account_role IS 'Names of roles an account may have. What a role may do is in system_setting.';
-INSERT INTO public.account_role (role_id) VALUES ('ceo'), ('admin'), ('dept_manager'), ('employee'), ('new_hire')
+INSERT INTO public.account_role (role_id) VALUES ('company_admin'), ('admin'), ('dept_manager'), ('employee'), ('new_hire')
 ON CONFLICT DO NOTHING;
 REVOKE ALL ON public.account_role FROM PUBLIC;
 GRANT SELECT, INSERT ON public.account_role TO rag_app;
@@ -55,7 +55,7 @@ BEGIN
 END;
 $fixed_role_values$;
 
--- Distinct names of roles, as a rule writes them: the shape of a name, not SYSTEM (the system token) and not CEO.
+-- Distinct names of roles, as a rule writes them: the shape of a name, not SYSTEM (the system token) and not COMPANY_ADMIN.
 CREATE OR REPLACE FUNCTION public.fn_setting_is_roles(p_value JSONB, p_min_items INT DEFAULT 0)
 RETURNS BOOLEAN
 LANGUAGE plpgsql
@@ -68,7 +68,7 @@ BEGIN
     END IF;
     RETURN NOT EXISTS (
         SELECT FROM jsonb_array_elements_text(p_value) AS r(name)
-        WHERE r.name !~ '^[A-Z][A-Z0-9_]{1,31}$' OR r.name IN ('SYSTEM', 'CEO')
+        WHERE r.name !~ '^[A-Z][A-Z0-9_]{1,31}$' OR r.name IN ('SYSTEM', 'COMPANY_ADMIN')
     );
 END;
 $$;
@@ -146,7 +146,7 @@ IMMUTABLE
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-    first_roles CONSTANT TEXT[] := ARRAY['CEO', 'ADMIN', 'DEPT_MANAGER', 'EMPLOYEE', 'NEW_HIRE'];
+    first_roles CONSTANT TEXT[] := ARRAY['COMPANY_ADMIN', 'ADMIN', 'DEPT_MANAGER', 'EMPLOYEE', 'NEW_HIRE'];
     v_role RECORD;
     v_depts JSONB;
 BEGIN
@@ -158,7 +158,7 @@ BEGIN
         IF v_role.name !~ '^[A-Z][A-Z0-9_]{1,31}$' OR v_role.name = 'SYSTEM'
            OR NOT coalesce(public.fn_setting_is_object(v_role.value, ARRAY['name', 'grade_a', 'can'], ARRAY['name'])
                            AND public.fn_setting_is_trimmed(v_role.value -> 'name', 50), false)
-           OR (v_role.name = 'CEO' AND v_role.value ?| ARRAY['grade_a', 'can']) THEN
+           OR (v_role.name = 'COMPANY_ADMIN' AND v_role.value ?| ARRAY['grade_a', 'can']) THEN
             RETURN false;
         END IF;
         IF v_role.value ? 'can' AND NOT (

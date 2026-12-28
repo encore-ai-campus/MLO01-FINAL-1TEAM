@@ -32,9 +32,9 @@ def asked(ctx, **settings) -> tuple:
 
 
 @pytest.mark.parametrize("ctx, expected", [
-    (person("CEO", None), ("전사 관리자", True)), (person("ADMIN", "FIN"), ("시스템 관리자", True)), (person("DEPT_MANAGER", "HR"), ("부서 관리자", True)),
+    (person("COMPANY_ADMIN", None), ("전사 관리자", True)), (person("ADMIN", "FIN"), ("시스템 관리자", True)), (person("DEPT_MANAGER", "HR"), ("부서 관리자", True)),
     (person("DEPT_MANAGER", "FIN"), ("부서 관리자", False)), (person("EMPLOYEE", "HR"), ("사원", False)), (ANONYMOUS, (None, False)),
-    (person("CEO", status="PENDING"), (None, False)), (person("GHOST"), ("GHOST", False)),
+    (person("COMPANY_ADMIN", status="PENDING"), (None, False)), (person("GHOST"), ("GHOST", False)),
 ])
 def test_the_screen_learns_the_name_and_the_menu(ctx, expected):
     assert asked(ctx) == expected

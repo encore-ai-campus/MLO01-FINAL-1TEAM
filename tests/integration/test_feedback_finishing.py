@@ -22,7 +22,7 @@ ALWAYS_HIDDEN = {"모름", "인사 A급과 모름"}  # 누구도 확인할 수 �
 
 def lacks_right(who: str, hide: tuple) -> set[str]:
     """이 사람이 볼 권한이 없어 답변이 가려지는 신고. 규칙의 문장만 보고 적음."""
-    if who == "ceo":
+    if who == "company_admin":
         return set()
     lacked = {"내린 법무 A급", "빠진 내린 법무 A급"}
     if who == "mgr_fin":
@@ -70,7 +70,7 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
 
             for version, hide in enumerate(((), ("B",), ("C",))):
                 await save(client, KEY, rules(hide), version)
-                for who in ("mgr_fin", "admin", "ceo"):
+                for who in ("mgr_fin", "admin", "company_admin"):
                     lacked = lacks_right(who, hide)
                     r = await client.get(FEEDBACK, headers={"x-actor": who}, params={"restricted": "true", "limit": 50})
                     picked = {item["question"] for item in r.json()["feedback"]}
@@ -80,7 +80,7 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                         where = (hide, who, name)
                         status, body = await ask("GET", name, who)
                         assert (status, body["can_finish"]) == (200, name not in lacked), where
-                        hidden = lacked | ALWAYS_HIDDEN | {"내린 법무 A급", "빠진 내린 법무 A급"} | (set() if who == "ceo" else {"머리말을 못 읽는 지난 판"})
+                        hidden = lacked | ALWAYS_HIDDEN | {"내린 법무 A급", "빠진 내린 법무 A급"} | (set() if who == "company_admin" else {"머리말을 못 읽는 지난 판"})
                         assert body["answer"] == (None if name in hidden else "답변 글"), where
                         assert name != "참고 사례" or None not in [cite.get("text") for cite in body["evidence"]], where
                         assert (await ask("PATCH", name, who, review_status="in_review", resolution_note="확인 중"))[0] == 200, where
@@ -91,9 +91,9 @@ def test_who_may_finish_a_report_whose_answer_is_hidden(monkeypatch):
                             else:
                                 assert (status, body["review_status"], body["can_finish"]) == (200, final, True), where
                             await owner.execute("UPDATE answer_feedback SET review_status = 'open', resolved_by = NULL, resolved_at = NULL, resolution_note = NULL")
-            for who in ("mgr_fin", "admin", "ceo"):
+            for who in ("mgr_fin", "admin", "company_admin"):
                 r = await client.get("/api/v1/documents/V-FIN-B", headers={"x-actor": who}, params={"doc_version": "v1.0"})
-                assert r.status_code == (200 if who == "ceo" else 404), who
+                assert r.status_code == (200 if who == "company_admin" else 404), who
             await later.drain()
             rows = await owner.fetch("SELECT detail_json ->> 'actor_role' AS role, detail_json ->> 'doc_id' AS doc FROM auth_audit_log WHERE action = 'acl_denied'")
             assert {r["role"] for r in rows} == {"admin", "dept_manager"}, json.dumps([dict(r) for r in rows])  # 전사 관리자에게는 못 보는 근거가 없음

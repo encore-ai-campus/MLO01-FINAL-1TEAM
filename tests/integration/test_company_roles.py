@@ -53,7 +53,7 @@ async def server_apps(monkeypatch):
 
 async def saved(client, values: dict) -> None:
     for key, value in values.items():
-        await save(client, key, value, actor="ceo")
+        await save(client, key, value, actor="company_admin")
 
 
 def seen_by(name: str, views: dict, roles: dict) -> set[str]:
@@ -100,7 +100,7 @@ def test_a_division_head_works_inside_the_two_departments(monkeypatch):
             assert await acl("V-HR-A", "A", ["HR", "FIN"]) == 403  # 부서 관리자의 줄에는 열람 값 바꾸기가 없음: 일이 있어도 규칙이 없으면 안 됨
             value = HEAD["document_permissions"]
             value = value | {"rules": [*value["rules"], {"who": {"roles": ["DIVISION_HEAD"]}, "scope": ["FIN", "HR"], "actions": ["update_acl"]}]}
-            await save(client, "document_permissions", value, 1, actor="ceo")
+            await save(client, "document_permissions", value, 1, actor="company_admin")
             assert [await acl("V-HR-A", "A", ["HR", "FIN"]), await acl("V-HR-A", "A", ["LGL"]), await acl("V-LGL-A", "A", ["HR"])] == [200, 403, 404]
             version = await _pending(owner, "V-FIN-B")
             await owner.execute("UPDATE document_version SET uploaded_by = $2 WHERE version_id = $1", version, USERS[8])
@@ -130,7 +130,7 @@ def test_an_administrator_without_the_three_does_not_reach_grade_a(monkeypatch):
             await later.drain()
             why = {(row["doc"], row["why"]) for row in await owner.fetch("SELECT detail_json ->> 'doc_id' AS doc, detail_json ->> 'reason' AS why FROM auth_audit_log WHERE action = 'acl_denied'")}
             assert why == {("V-LGL-A", "grade_a_denied"), ("V-HR-B", "grade_a_denied")}
-            assert (await client.get(diff, headers={"x-actor": "ceo"})).status_code == 200
+            assert (await client.get(diff, headers={"x-actor": "company_admin"})).status_code == 200
     asyncio.run(run())
 
 
@@ -162,7 +162,7 @@ def test_no_address_refuses_the_company_administrator(monkeypatch):
                 for method, path in routes:
                     url = re.sub(r"\{(\w+)[^}]*\}", lambda found: str(names[found[1]]), path)
                     body = {} if method == "GET" else {"json": {}}
-                    r = await ask.request(method, url, headers={"x-actor": "ceo"}, params=query.get(path), **body)
+                    r = await ask.request(method, url, headers={"x-actor": "company_admin"}, params=query.get(path), **body)
                     if path == REAUTH and method == "PUT":
                         assert r.json()["error"]["code"] == "REAUTH_REQUIRED"
                     elif r.status_code in (401, 403, 500, 503) or (r.status_code == 404 and path not in NOT_SEEDED):
@@ -177,9 +177,9 @@ def test_the_company_administrator_reads_and_does_everything(monkeypatch):
     """규칙 어디에도 적지 않고, 기본값에서. 다른 부서 A급의 검색 · 원문 · 지난 판 · 관리 · 신고 · 새 판, 자기가 올린 것의 승인까지."""
     async def run():
         async with server_apps(monkeypatch) as (owner, client, intake):
-            me = await Asker(owner, client, intake, "ceo").everything()
+            me = await Asker(owner, client, intake, "company_admin").everything()
             assert me.opened == me.found == me.uploadable == set(DOCS) and all(me.told(doc) for doc in DOCS)
-            head = {"x-actor": "ceo"}
+            head = {"x-actor": "company_admin"}
             r = await intake.post(UPLOAD, headers=head, data={"mode": "new_version", "doc_id": "V-LGL-A"}, files={"file": ("a.md", file_of("V-LGL-A").encode())})
             assert r.status_code == 202, r.text
             version = await _pending(owner, "V-HR-A")

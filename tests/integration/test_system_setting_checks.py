@@ -280,7 +280,7 @@ BASES: dict[str, list] = {
 }
 
 # 규칙에 적는 역할: 있는 이름, 회사가 만든 이름, 적지 못하는 이름, 꼴이 틀린 이름
-ROLE_NAMES = ("ADMIN", "DIVISION_HEAD", "A2", "R" * 32, "CEO", "SYSTEM", "R" * 33, "R", "2A", "_A", "admin", "Admin", "DIVISION-HEAD", "ADMIN\n", " ADMIN", "본부장", "É2", "*", "")
+ROLE_NAMES = ("ADMIN", "DIVISION_HEAD", "A2", "R" * 32, "COMPANY_ADMIN", "SYSTEM", "R" * 33, "R", "2A", "_A", "admin", "Admin", "DIVISION-HEAD", "ADMIN\n", " ADMIN", "본부장", "É2", "*", "")
 # 서로 걸린 규칙(자동 예에도 들지만 이름을 대고 둠): 기본값 예 하나에서 바꾼 것
 _PII = DEFAULTS["input_pii_policy"]
 RELATED: dict[str, list] = {
@@ -361,7 +361,7 @@ RELATED: dict[str, list] = {
         _work({"formats": ["md"]}), *COMPANIES.values(),                                    # 형식은 규칙의 칸이 아님. 회사 예는 모두 받음
         _work({"actions": ["publish_new"]}, {"actions": ["upload_new"]}),                  # 다른 줄의 올리기는 세지 않음
         *(_work(deny=[{"who": {"roles": roles}, "actions": actions, "when": "uploaded_by_me"}]) for roles in (
-            *([role] for role in ROLE_NAMES), ["CEO", "ADMIN"], ["ADMIN", "CEO"], ["CEO", "CEO"], ["ADMIN", "CEO", "CEO"], ["CEO", "SYSTEM"], ["CEO", 1], ["CEO", ["CEO"]], [], "CEO", {"CEO": 1}, None)
+            *([role] for role in ROLE_NAMES), ["COMPANY_ADMIN", "ADMIN"], ["ADMIN", "COMPANY_ADMIN"], ["COMPANY_ADMIN", "COMPANY_ADMIN"], ["ADMIN", "COMPANY_ADMIN", "COMPANY_ADMIN"], ["COMPANY_ADMIN", "SYSTEM"], ["COMPANY_ADMIN", 1], ["COMPANY_ADMIN", ["COMPANY_ADMIN"]], [], "COMPANY_ADMIN", {"COMPANY_ADMIN": 1}, None)
           for actions in (["publish_new"], ["publish_version", "approve"], ["publish_new", "publish_new"], ["upload_version"])),
         *(_work({"who": {"roles": [role]}}) for role in ROLE_NAMES),                       # 규칙에는 전사 관리자를 못 적음
         *(_work(deny=[deny]) for deny in (
@@ -377,10 +377,10 @@ RELATED: dict[str, list] = {
     ],
     "roles": [
         *(_roles(**{role: {"name": "새 역할"}}) for role in ROLE_NAMES),
-        *(_roles(**{role: {"name": "바꾼 이름", "grade_a": depts}}) for role in ("CEO", "ADMIN", "DEPT_MANAGER", "NEW_HIRE", "DIVISION_HEAD") for depts in (
+        *(_roles(**{role: {"name": "바꾼 이름", "grade_a": depts}}) for role in ("COMPANY_ADMIN", "ADMIN", "DEPT_MANAGER", "NEW_HIRE", "DIVISION_HEAD") for depts in (
             "all", [], ["own_dept"], ["extra_depts"], ["extra_depts", "own_dept"], ["HR"], ["own_dept", "HR"], ["own_dept", "own_dept"], ["own_dept", "all"], ["*"], ["PUBLIC"], ["HR", "ALL_EMP"], "HR",
             ["own_dept", "가" * 32], ["own_dept", "가" * 33], ["own_dept", 1], [["own_dept"]])),
-        *(_roles(**{role: {"name": "바꾼 이름", "can": can}}) for role in ("CEO", "ADMIN", "EMPLOYEE", "DIVISION_HEAD") for can in (
+        *(_roles(**{role: {"name": "바꾼 이름", "can": can}}) for role in ("COMPANY_ADMIN", "ADMIN", "EMPLOYEE", "DIVISION_HEAD") for can in (
             [], ["review_a"], ["change_a_access"], ["edit_permissions", "change_a_access"], ["change_a_access", "change_a_access"], ["approve"], "review_a")),
         *(_roles(HEAD={"name": name}) for name in ("사원", "사원 ", "가" * 50, "가" * 51, "A", "a\x00b")),
     ],

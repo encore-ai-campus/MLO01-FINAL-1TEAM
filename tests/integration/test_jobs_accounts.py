@@ -50,7 +50,7 @@ def test_from_the_end_date_to_the_purge_and_back(monkeypatch, capsys, caplog):
         async with two_apps(monkeypatch) as (owner, client, _):
             db = _Of(await owner.fetchval("SELECT 'postgresql://rag_app@127.0.0.1:' || inet_server_port() || '/' || current_database()"))
             call = caller(db, monkeypatch, capsys)
-            for name, role in (("ceo", "ceo"), ("hr", "dept_manager"), ("leaves", "employee"), ("returns", "employee"), ("stays", "employee")):
+            for name, role in (("company_admin", "company_admin"), ("hr", "dept_manager"), ("leaves", "employee"), ("returns", "employee"), ("stays", "employee")):
                 await add(owner, name, role)
             assert (await end(client, "hr", "leaves", day(0)))[0] == (await end(client, "hr", "stays", day(1)))[0] == 200
             await night(owner, call, done=0)  # 마지막 날의 새벽
@@ -63,11 +63,11 @@ def test_from_the_end_date_to_the_purge_and_back(monkeypatch, capsys, caplog):
                 (uid(name), None, "access_end_date_expired", day(-1), "rag_batch_0300") for name in ("leaves", "returns"))
             assert not [name for name in ("leaves", "returns") if str(uid(name)) in capsys.readouterr().out + caplog.text.replace(f"/accounts/{uid(name)}", "")]
             # 화면이 알린 날에 폐기가 고르고 그 전날에는 고르지 않음
-            shown = (await found(client, "ceo", status="INACTIVE"))["leaves"]["personal_data_removal_on"]
+            shown = (await found(client, "company_admin", status="INACTIVE"))["leaves"]["personal_data_removal_on"]
             assert shown == day(31)
             last = datetime.combine(today_kst() + timedelta(days=31), time(1), KST)
             assert await chosen(db, last) == {uid("leaves"), uid("returns")} and await chosen(db, last - timedelta(days=1)) == set()
-            assert (await back(client, "ceo", "returns", None))[0] == 200
+            assert (await back(client, "company_admin", "returns", None))[0] == 200
             assert await chosen(db, last) == {uid("leaves")}
             # 다시 끝나면 그때부터 다시 기다림
             assert (await end(client, "hr", "returns", day(-1)))[0] == 200

@@ -188,18 +188,18 @@ def test_changed_values_are_accepted(key, value):
 
 @pytest.mark.parametrize("key, value", [
     ("account_permissions", {}),
-    ("account_permissions", {"rules": [{"who": {"roles": ["CEO"]}, "roles": ["*"]}]}),
-    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["CEO"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["COMPANY_ADMIN"]}, "roles": ["*"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["COMPANY_ADMIN"]}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": []}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*", "EMPLOYEE"]}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["EMPLOYEE", "EMPLOYEE"]}]}),
     # 부서가 없는 일은 `all` 만, 전사 관리자는 적지 않음
     ("feature_permissions", {"rules": [{"who": {"roles": ["AUDITOR"]}, "scope": "own_dept", "actions": ["view_audit"]}]}),
-    ("feature_permissions", {"rules": [{"who": {"roles": ["CEO"]}, "scope": "all", "actions": ["view_audit"]}]}),
+    ("feature_permissions", {"rules": [{"who": {"roles": ["COMPANY_ADMIN"]}, "scope": "all", "actions": ["view_audit"]}]}),
     ("feature_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ["view_audit", "view_audit"]}]}),
     ("feature_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "scope": ["*"], "actions": ["review_feedback"]}]}),
     ("feature_permissions", {"rules": [], "unknown": {}}),
-    ("ontology_policy", {"change_requests": {"roles": ["CEO"]}}),
+    ("ontology_policy", {"change_requests": {"roles": ["COMPANY_ADMIN"]}}),
     # 1.1 C8 · C9
     ("feedback_policy", {"transitions": {"in_review": ["resolved"]}}),
     ("feedback_policy", {"transitions": {"open": ["resolved"], "resolved": ["open"]}}),

@@ -42,7 +42,7 @@ def test_the_list_for_the_screen_and_the_doors_agree(monkeypatch, name):
             if RULES[name] != DEFAULTS[KEY]:
                 await save(client, KEY, RULES[name].model_dump(mode="json"))
             opened = set()
-            for actor in ("ceo", "admin", "mgr_fin", "emp_fin", "emp_lgl", "new_hr"):
+            for actor in ("company_admin", "admin", "mgr_fin", "emp_fin", "emp_lgl", "new_hr"):
                 head = {"x-actor": actor}
                 listed = (await client.get("/api/v1/ui/context", headers=head)).json()["workflow_capabilities"]["features"]
                 for feature, doors in SCREENS.items():
@@ -53,8 +53,8 @@ def test_the_list_for_the_screen_and_the_doors_agree(monkeypatch, name):
                 questions = await client.get("/admin/v1/ojt/questions", headers=head)
                 assert (questions.status_code == 200) == bool({"edit_dept_questions", "edit_public_questions"} & set(listed)), actor
                 opened |= {(actor, feature) for feature in listed}
-            assert {feature for actor, feature in opened if actor == "ceo"} == set(FEATURES)
-            assert name != "모두 끔" or {actor for actor, _ in opened} == {"ceo"}
+            assert {feature for actor, feature in opened if actor == "company_admin"} == set(FEATURES)
+            assert name != "모두 끔" or {actor for actor, _ in opened} == {"company_admin"}
     asyncio.run(run())
 
 

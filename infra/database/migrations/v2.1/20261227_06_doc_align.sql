@@ -15,7 +15,7 @@
 --    before and after this increment do not read each other's row, so stop them all when a row is stored.
 --    Undo: infra/database/proposals/v2.4/upload-formats-review.rollback.sql
 -- 5. system_setting upload_review_permissions: a ban may also name publish_new and publish_version, which turns the review on for that
---    person, and may name CEO, the company administrator. A rule still refuses CEO, and so does every other setting: fn_setting_is_who
+--    person, and may name COMPANY_ADMIN, the company administrator. A rule still refuses COMPANY_ADMIN, and so does every other setting: fn_setting_is_who
 --    stays as it is. Every value accepted before is still accepted.
 -- Release order: the worker and intake (they accept both guards and open the review tasks), this increment, doc-align.data.sql, then
 -- the API. Save doc_types, include_packs and the new bans only after every instance is new: an older one does not know them. Safe to run twice.
@@ -108,10 +108,10 @@ BEGIN
             AND public.fn_setting_is_choice(v_deny -> 'when', ARRAY['uploaded_by_me']), false) THEN
             RETURN false;
         END IF;
-        -- CEO once is taken out before the shared check, which refuses it. A ban for CEO alone is checked with another role in its place.
+        -- COMPANY_ADMIN once is taken out before the shared check, which refuses it. A ban for COMPANY_ADMIN alone is checked with another role in its place.
         v_who := v_deny -> 'who';
-        IF jsonb_typeof(v_who) = 'object' AND jsonb_typeof(v_who -> 'roles') = 'array' AND v_who -> 'roles' ? 'CEO' THEN
-            v_others := (v_who -> 'roles') - 'CEO';
+        IF jsonb_typeof(v_who) = 'object' AND jsonb_typeof(v_who -> 'roles') = 'array' AND v_who -> 'roles' ? 'COMPANY_ADMIN' THEN
+            v_others := (v_who -> 'roles') - 'COMPANY_ADMIN';
             IF jsonb_array_length(v_others) <> jsonb_array_length(v_who -> 'roles') - 1 THEN
                 RETURN false;
             END IF;

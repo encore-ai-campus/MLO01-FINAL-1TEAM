@@ -48,13 +48,13 @@ async def people(owner, *names: tuple[str, str]) -> None:
 @pytest.mark.parametrize("rules", EACH)
 def test_who_ends_and_revives_whom_follows_the_sentences(monkeypatch, rules):
     """요청자 일곱 × 대상의 역할. 목록의 `can` 과 문이 같은 답이고, 회사가 전에 저장한 줄(actions 없음)과 0줄에서는 전사 관리자만."""
-    actors = [Person("ceo", "CEO"), Person("admin", "ADMIN"), Person("hr-mgr", "DEPT_MANAGER"), Person("fin-mgr", "DEPT_MANAGER", "FIN"), Person("lead", "TEAM_LEAD", "FIN"), Person("head", "DIVISION_HEAD"),
+    actors = [Person("company_admin", "COMPANY_ADMIN"), Person("admin", "ADMIN"), Person("hr-mgr", "DEPT_MANAGER"), Person("fin-mgr", "DEPT_MANAGER", "FIN"), Person("lead", "TEAM_LEAD", "FIN"), Person("head", "DIVISION_HEAD"),
               Person("staff", "EMPLOYEE")]
 
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
             await only(owner, client, roles=MADE, account_permissions=EACH[rules])
-            for person in (*actors, Person("ceo-2", "CEO"), Person("admin-2", "ADMIN"), Person("target", "EMPLOYEE", "FIN")):
+            for person in (*actors, Person("company_admin-2", "COMPANY_ADMIN"), Person("admin-2", "ADMIN"), Person("target", "EMPLOYEE", "FIN")):
                 await add(owner, person.name, person.role.lower(), person.dept)
             done = {True: 0, False: 0}
             for actor, role in itertools.product(actors, MADE["roles"]):
@@ -83,7 +83,7 @@ def test_the_whole_life_of_an_end_date(monkeypatch):
     """정함 → 같은 값 → 어제로 당기면 바로 막힘 → 03:00 전에는 같은 사람이 되돌림. 응답과 감사의 모양."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await people(owner, ("ceo", "ceo"), ("staff", "employee"))
+            await people(owner, ("company_admin", "company_admin"), ("staff", "employee"))
             await add(owner, "hr", "dept_manager")
             status, body = await end(client, "hr", "staff", day(10), reason="계약 만료 010-1234-5678")
             assert (status, body) == (200, {"user_id": str(uid("staff")), "name": "role-staff", "dept_code": "HR", "extra_depts": [], "role": "EMPLOYEE", "role_name": "사원", "status": "ACTIVE",
@@ -104,18 +104,18 @@ def test_the_whole_life_of_an_end_date(monkeypatch):
             for body in ({}, {"reason": "x"}, {"access_end_date": None, "status": "inactive"}):  # 빠뜨린 것을 비우기로 읽지 않음
                 assert (await client.put(f"/admin/v1/accounts/{uid('staff')}/access-end-date", headers={"x-actor": "hr"}, json=body)).status_code == 422
             assert (await end(client, "hr", "staff", day(3), reason="담당 900101-1234567"))[0] == 400
-            assert (await end(client, "ceo", "staff", "9999-12-31"))[1]["personal_data_removal_on"] is None
-            assert code(*await end(client, "ceo", "ceo", day(3))) == "OWN_ACCOUNT" and code(*await end(client, "hr", "hr", day(3))) == "ROLE_REQUIRED"
-            assert (await found(client, "ceo"))["ceo"]["can"] == []
+            assert (await end(client, "company_admin", "staff", "9999-12-31"))[1]["personal_data_removal_on"] is None
+            assert code(*await end(client, "company_admin", "company_admin", day(3))) == "OWN_ACCOUNT" and code(*await end(client, "hr", "hr", day(3))) == "ROLE_REQUIRED"
+            assert (await found(client, "company_admin"))["company_admin"]["can"] == []
             await owner.execute("UPDATE user_account SET status = 'inactive' WHERE user_id = $1", uid("staff"))
-            assert (await end(client, "ceo", "staff", day(3)))[0] == (await end(client, "ceo", "nobody", day(3)))[0] == 404
+            assert (await end(client, "company_admin", "staff", day(3)))[0] == (await end(client, "company_admin", "nobody", day(3)))[0] == 404
     asyncio.run(run())
 
 
 def test_only_a_closed_account_comes_back_and_only_with_a_day_that_is_not_over(monkeypatch):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await people(owner, ("ceo", "ceo"), ("admin", "admin"), ("hr", "dept_manager"), ("staff", "employee"))
+            await people(owner, ("company_admin", "company_admin"), ("admin", "admin"), ("hr", "dept_manager"), ("staff", "employee"))
             await add(owner, "gone", "employee", status="inactive")
             await add(owner, "waits", "employee", status="pending")
             await owner.execute("UPDATE user_account SET access_end_date = $2 WHERE user_id = $1", uid("gone"), today_kst() - YEAR)
@@ -123,7 +123,7 @@ def test_only_a_closed_account_comes_back_and_only_with_a_day_that_is_not_over(m
             assert (await found(client, "admin", status="INACTIVE"))["gone"]["can"] == ["reactivate"] and "gone" not in await found(client, "admin")
             assert code(*await back(client, "hr", "gone")) == "ROLE_REQUIRED"
             assert code(*await back(client, "admin", "gone", day(-1))) == "VALIDATION_FAILED"
-            await add(owner, "chief", "ceo", status="inactive")
+            await add(owner, "chief", "company_admin", status="inactive")
             assert code(*await back(client, "admin", "chief", day(-1))) == "ROLE_REQUIRED"  # 권한을 먼저 봄: 막힌 것이 감사에 남게
             assert [(await back(client, "admin", name))[0] for name in ("staff", "waits", "nobody")] == [404] * 3
             status, body = await back(client, "admin", "gone", day(0), reason="재계약")
@@ -135,7 +135,7 @@ def test_only_a_closed_account_comes_back_and_only_with_a_day_that_is_not_over(m
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("role", ["ceo", "admin"])
+@pytest.mark.parametrize("role", ["company_admin", "admin"])
 def test_someone_without_an_end_date_always_stays(monkeypatch, role):
     """전사 관리자 · 시스템 관리자: 종료일 없는 사람이 없게 되는 것만 막고, 늦추거나 비우는 것은 혼자 남은 사람에게도 됨."""
     async def run():
@@ -143,7 +143,7 @@ def test_someone_without_an_end_date_always_stays(monkeypatch, role):
             await only(owner, client)
             await people(owner, ("a", role), ("b", role))
             if role == "admin":
-                await add(owner, "boss", "ceo")
+                await add(owner, "boss", "company_admin")
             asker = "boss" if role == "admin" else "a"
             assert code(*await end(client, asker, "b", day(30))) == "ok"  # a 가 남음
             assert code(*await end(client, asker, "b", day(5))) == "ok"
@@ -162,7 +162,7 @@ def test_someone_without_an_end_date_always_stays(monkeypatch, role):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("role", ["ceo", "admin"])
+@pytest.mark.parametrize("role", ["company_admin", "admin"])
 def test_two_people_ending_each_other_leave_one(monkeypatch, role):
     """서로의 종료일을 동시에 넣거나, 하나는 종료일을 넣고 하나는 역할을 내림."""
     async def run():
@@ -185,14 +185,14 @@ def test_the_first_chief_has_no_end_date_and_an_expired_chief_does_not_count(mon
             await only(owner, client)
             await people(owner, ("admin", "admin"), ("x", "employee"))
             assert code(*await end(client, "admin", "x", day(30))) == "ok"
-            assert code(*await change(client, "admin", "x", "CEO")) == "HAS_END_DATE"
+            assert code(*await change(client, "admin", "x", "COMPANY_ADMIN")) == "HAS_END_DATE"
             assert code(*await change(client, "admin", "x", "DEPT_MANAGER")) == "ok"  # 다른 역할은 종료일이 있어도 됨
-            assert code(*await end(client, "admin", "x", None)) == code(*await change(client, "admin", "x", "CEO")) == "ok"
+            assert code(*await end(client, "admin", "x", None)) == code(*await change(client, "admin", "x", "COMPANY_ADMIN")) == "ok"
             assert code(*await end(client, "admin", "x", day(3))) == "ROLE_REQUIRED"
             await add(owner, "y", "employee")
-            assert code(*await change(client, "admin", "y", "CEO")) == "ROLE_REQUIRED"  # 이미 한 명 있음
+            assert code(*await change(client, "admin", "y", "COMPANY_ADMIN")) == "ROLE_REQUIRED"  # 이미 한 명 있음
             await owner.execute("UPDATE user_account SET access_end_date = $2 WHERE user_id = $1", uid("x"), today_kst() - timedelta(days=1))
-            assert code(*await change(client, "admin", "y", "CEO")) == "ok"  # 새벽 전이라 아직 켜져 있지만 쓸 수 없는 사람
+            assert code(*await change(client, "admin", "y", "COMPANY_ADMIN")) == "ok"  # 새벽 전이라 아직 켜져 있지만 쓸 수 없는 사람
     asyncio.run(run())
 
 
@@ -200,8 +200,8 @@ def test_the_day_the_name_leaves_the_documents(monkeypatch):
     """예정일, 실제로 꺼진 때로 셈한 날, 없는 경우(폐기를 끔 · 까닭이 다름 · 되살아남)."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await people(owner, ("ceo", "ceo"), ("on", "employee"), ("off", "employee"), ("rest", "employee"), ("old", "employee"))
-            await end(client, "ceo", "on", day(5))
+            await people(owner, ("company_admin", "company_admin"), ("on", "employee"), ("off", "employee"), ("rest", "employee"), ("old", "employee"))
+            await end(client, "company_admin", "on", day(5))
             closed = datetime.now(KST) - timedelta(days=12)
             for name, reason in (("off", "access_end_date_expired"), ("rest", "휴직")):
                 await owner.execute("UPDATE user_account SET status = 'inactive' WHERE user_id = $1", uid(name))
@@ -209,14 +209,14 @@ def test_the_day_the_name_leaves_the_documents(monkeypatch):
             await owner.execute("UPDATE user_account SET status = 'inactive' WHERE user_id = $1", uid("old"))  # 감사가 이미 보관으로 나간 사람
 
             async def days() -> dict[str, str | None]:
-                shown = {**await found(client, "ceo"), **await found(client, "ceo", status="INACTIVE")}
-                return {name: shown[name]["personal_data_removal_on"] for name in ("ceo", "on", "off", "rest", "old")}
-            assert await days() == {"ceo": None, "on": day(5 + 1 + 31), "off": (closed.date() + timedelta(days=31)).isoformat(), "rest": None, "old": None}
+                shown = {**await found(client, "company_admin"), **await found(client, "company_admin", status="INACTIVE")}
+                return {name: shown[name]["personal_data_removal_on"] for name in ("company_admin", "on", "off", "rest", "old")}
+            assert await days() == {"company_admin": None, "on": day(5 + 1 + 31), "off": (closed.date() + timedelta(days=31)).isoformat(), "rest": None, "old": None}
             purge = {"enabled": True, "reasons": ["access_end_date_expired", "휴직"], "wait_days": 0, "min_digits": 8, "max_documents": 20}
-            assert (await put(client, "ceo", "offboarding_purge", purge))[0] == 200
-            assert await days() == {"ceo": None, "on": day(5 + 1 + 1), "off": (closed.date() + timedelta(days=1)).isoformat(), "rest": (closed.date() + timedelta(days=1)).isoformat(), "old": None}
-            assert (await back(client, "ceo", "off"))[1]["personal_data_removal_on"] is None
-            assert (await put(client, "ceo", "offboarding_purge", purge | {"enabled": False}, 1))[0] == 200
+            assert (await put(client, "company_admin", "offboarding_purge", purge))[0] == 200
+            assert await days() == {"company_admin": None, "on": day(5 + 1 + 1), "off": (closed.date() + timedelta(days=1)).isoformat(), "rest": (closed.date() + timedelta(days=1)).isoformat(), "old": None}
+            assert (await back(client, "company_admin", "off"))[1]["personal_data_removal_on"] is None
+            assert (await put(client, "company_admin", "offboarding_purge", purge | {"enabled": False}, 1))[0] == 200
             assert set((await days()).values()) == {None}
     asyncio.run(run())
 
@@ -251,12 +251,12 @@ def test_a_saved_rule_for_roles_stays_readable_for_an_older_app_and_can_be_undon
 
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await add(owner, "ceo", "ceo")
-            assert (await put(client, "ceo", "account_permissions", {"rules": [rule | written, rule | {"actions": ["set_end_date"]}]}))[0] == 200
+            await add(owner, "company_admin", "company_admin")
+            assert (await put(client, "company_admin", "account_permissions", {"rules": [rule | written, rule | {"actions": ["set_end_date"]}]}))[0] == 200
             assert [line.get("actions") for line in json.loads(await stored_rules(owner))["rules"]] == [None, ["set_end_date"]]
             with pytest.raises(asyncpg.RaiseError, match="names actions"):
                 await undone(owner)
-            assert (await put(client, "ceo", "account_permissions", {"rules": [rule | written]}, 1))[0] == 200
+            assert (await put(client, "company_admin", "account_permissions", {"rules": [rule | written]}, 1))[0] == 200
             assert "actions" not in await stored_rules(owner)
             await undone(owner)
     asyncio.run(run())

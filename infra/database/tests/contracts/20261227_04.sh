@@ -51,7 +51,7 @@ SELECT pg_temp.expect(v, '') FROM (VALUES
     (pg_temp.rules(pg_temp.rule()) || '{"hide_answers_citing_levels": ["B", "C"]}')) AS ok(v);
 SELECT pg_temp.expect(pg_temp.rules(pg_temp.rule(), bad.v), '23514') FROM (VALUES  -- the second rule is wrong
     (pg_temp.rule() - 'who'), (pg_temp.rule() - 'allowed_depts'), (pg_temp.rule('{"scope": "all"}')), (pg_temp.rule('{"actions": ["view"]}')), ('null'::jsonb), ('[]'),
-    (pg_temp.rule('{"who": null}')), (pg_temp.rule('{}', '{"typo": 1}')), (pg_temp.rule('{}', '{"roles": []}')), (pg_temp.rule('{}', '{"roles": ["CEO"]}')),
+    (pg_temp.rule('{"who": null}')), (pg_temp.rule('{}', '{"typo": 1}')), (pg_temp.rule('{}', '{"roles": []}')), (pg_temp.rule('{}', '{"roles": ["COMPANY_ADMIN"]}')),
     (pg_temp.rule('{}', '{"depts": ["own_dept"]}')), (pg_temp.rule('{}', '{"users": ["someone"]}')),
     (pg_temp.rule('{"allowed_depts": null}')), (pg_temp.rule('{"allowed_depts": 1}')), (pg_temp.rule('{"allowed_depts": {}}')), (pg_temp.rule('{"allowed_depts": []}')),
     (pg_temp.rule('{"allowed_depts": "own_dept"}')), (pg_temp.rule('{"allowed_depts": "HR"}')), (pg_temp.rule('{"allowed_depts": ["all"]}')), (pg_temp.rule('{"allowed_depts": ["*"]}')),
