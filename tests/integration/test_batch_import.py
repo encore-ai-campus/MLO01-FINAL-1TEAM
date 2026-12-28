@@ -69,7 +69,7 @@ class Batch:
         return [(r["actor_user_id"], json.loads(r["d"])) for r in rows]
 
     async def setting(self, **changes) -> None:
-        value = {"min_confidence": 0.6, "sensitive_depts": ["HR", "FIN"], "sensitive_share": 0.2, "publish_formats": ["md"], "hold_dept": "COMMON", "hold_words": [],
+        value = {"min_confidence": 0.6, "sensitive_depts": ["HR", "FIN"], "sensitive_share": 0.2, "publish_clear": True, "hold_dept": "COMMON", "hold_words": [],
                  "rule_title_words": ["규정"], "form_title_words": ["양식"]} | changes
         await self.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('auto_classify', $1::jsonb)"
                                  " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value", json.dumps(value))
@@ -346,7 +346,7 @@ def test_marks_of_secrecy_in_names_and_headers(batch):
         b.put("개발팀/보통 규정.docx", word(*rule, header1=stamp("사규집")))
         got = {path.removeprefix("개발팀/"): row[0] for path, row in (await b.apply()).items()}
         assert got == {"극비/계획.md": "못 넣음", "극비_인수합병_배포.md": "못 넣음", "머리글 규정.docx": "못 넣음", "대외비/단가.md": "보류", "배포(대외비).md": "보류",
-                       "바닥글 규정.docx": "보류", "로고 규정.docx": "보류", "보통 규정.docx": "검수 대기"}
+                       "바닥글 규정.docx": "보류", "로고 규정.docx": "보류", "보통 규정.docx": "게시"}
         assert {d["title"]: d["allowed_depts"] for d in await b.documents()} == {"배포 절차와 코드 리뷰": ["COMMON"], "바닥글 규정": ["COMMON"], "로고 규정": ["COMMON"], "보통 규정": ["ENG"]}
         assert await b.owner.fetchval("SELECT count(*) FROM document_version v WHERE v::text LIKE '%사규집%'") == 0  # 뺀 글은 저장하지 않음
     batch(go)
@@ -447,7 +447,7 @@ def test_word_files_and_the_settings_of_the_company(batch):
         word = docx(*(p(f"<w:r><w:t>{text}</w:t></w:r>") for text in ("제1조(목적) 배포와 코드 리뷰를 정한다.", "제2조(기한) 하루 안에 한다.")))
         b.put("개발/배포 규정.docx", word)
         b.put("개발/절차.md", CLEAR)
-        await b.setting(publish_formats=[])
+        await b.setting(publish_clear=False)
         got = await b.apply()
         assert {row[0] for row in got.values()} == {"검수 대기"}
         rows = {d["title"]: d for d in await b.documents()}
@@ -463,8 +463,8 @@ def test_word_files_and_the_settings_of_the_company(batch):
 
 
 @in_folder
-def test_the_company_picks_the_formats_an_import_publishes(batch):
-    """Word 까지 바로 게시하는 회사. 가린 뒤에 번호가 남은 것은 Markdown 이어도 확인 표에 보류로 나오고 게시되지 않음."""
+def test_an_import_publishes_clear_documents_of_every_format(batch):
+    """설정은 기본값. Word 도 Markdown 처럼 바로 게시. 가린 뒤에 번호가 남은 것은 Markdown 이어도 확인 표에 보류로 나오고 게시되지 않음."""
     def word(*texts):
         return docx(*(p(f"<w:r><w:t>{text}</w:t></w:r>") for text in ("제1조(목적) 배포와 코드 리뷰를 정한다.", *texts)))
 
@@ -473,12 +473,11 @@ def test_the_company_picks_the_formats_an_import_publishes(batch):
         b.put("개발/배포 담당 규정.docx", word("담당 900101 1234567"))
         b.put("개발/절차.md", CLEAR)
         b.put("개발/연락망.md", "# 배포 연락망과 코드 리뷰\n\n| 담당 | 900101 | 1234567 |\n")
-        await b.setting(publish_formats=["docx"])
-        want = {"개발/배포 규정.docx": "게시", "개발/배포 담당 규정.docx": "보류", "개발/절차.md": "검수 대기", "개발/연락망.md": "보류"}
+        want = {"개발/배포 규정.docx": "게시", "개발/배포 담당 규정.docx": "보류", "개발/절차.md": "게시", "개발/연락망.md": "보류"}
         _, out, _ = await b.command()
         assert {name: row.split(" | ")[1] for name in want for row in out.splitlines() if row.startswith(name)} == want
         assert {name: row[0] for name, row in (await b.apply()).items()} == want
-        assert {d["title"]: d["version_status"] for d in await b.documents()} == {"배포 규정": "active", "배포 담당 규정": "pending_review", "배포 절차와 코드 리뷰": "pending_review",
+        assert {d["title"]: d["version_status"] for d in await b.documents()} == {"배포 규정": "active", "배포 담당 규정": "pending_review", "배포 절차와 코드 리뷰": "active",
                                                                              "배포 연락망과 코드 리뷰": "pending_review"}
     batch(go)
 

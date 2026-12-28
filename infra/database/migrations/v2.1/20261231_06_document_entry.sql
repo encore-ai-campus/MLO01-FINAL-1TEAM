@@ -151,14 +151,14 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     words CONSTANT TEXT[] := ARRAY['hold_words', 'rule_title_words', 'form_title_words'];
-    keys CONSTANT TEXT[] := ARRAY['min_confidence', 'sensitive_depts', 'sensitive_share', 'publish_formats', 'hold_dept'] || words;
+    keys CONSTANT TEXT[] := ARRAY['min_confidence', 'sensitive_depts', 'sensitive_share', 'publish_clear', 'hold_dept'] || words;
     v_depts JSONB := p_value -> 'sensitive_depts';
 BEGIN
     IF NOT coalesce(
         public.fn_setting_is_object(p_value, keys, keys)
         AND CASE WHEN jsonb_typeof(p_value -> 'min_confidence') = 'number' THEN (p_value -> 'min_confidence')::numeric BETWEEN 0.5 AND 1 ELSE false END
         AND CASE WHEN jsonb_typeof(p_value -> 'sensitive_share') = 'number' THEN (p_value -> 'sensitive_share')::numeric BETWEEN 0 AND 1 ELSE false END
-        AND public.fn_setting_is_list(p_value -> 'publish_formats', ARRAY['md', 'docx', 'hwpx', 'pdf'])
+        AND jsonb_typeof(p_value -> 'publish_clear') = 'boolean'
         AND public.fn_setting_is_codes(jsonb_build_array(p_value -> 'hold_dept'), 32)
         AND (p_value ->> 'hold_dept') NOT IN ('*', 'PUBLIC', 'ALL_EMP')
         AND public.fn_setting_is_list(v_depts, NULL)
