@@ -57,7 +57,7 @@ location @entry_unavailable {
     add_header X-Frame-Options DENY always;
     add_header Referrer-Policy same-origin always;
     add_header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; base-uri 'none'" always;
-    return 503 '<!doctype html><html lang="ko"><meta charset="utf-8"><title>로그인 연결 확인</title><main role="alert"><h1>로그인 서비스에 연결할 수 없습니다</h1><p>잠시 후 다시 시도해 주세요.</p><a href="/">다시 시도</a></main></html>';
+    return 503 '<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>로그인 연결 확인</title><main role="alert"><h1>로그인 서비스에 연결할 수 없습니다</h1><p>잠시 후 다시 시도해 주세요.</p><a href="/">다시 시도</a></main></html>';
 }
 
 location ~ ^/account-registration/(team|admin(/[0-9a-f-]+/approve)?)$ {

@@ -36,6 +36,9 @@ class SearchProxyConfigTest(TestCase):
         self.assertIn('add_header Cache-Control "private, no-store" always;', edge)
         self.assertNotIn("$http_cookie", edge)
         self.assertNotIn("return 302", edge)
+        outage = edge.split("location @entry_unavailable {", 1)[1].split("}", 1)[0]
+        self.assertIn('return 503', outage)
+        self.assertIn('<meta name="viewport" content="width=device-width,initial-scale=1">', outage)
 
     def test_auth_chain_replaces_external_forwarding_headers(self):
         edge = (PROXY / "web01-local-auth.conf.example").read_text()
