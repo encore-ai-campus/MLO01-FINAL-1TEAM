@@ -89,6 +89,23 @@ def test_an_account_before_a_word_that_starts_with_won(after):
     assert found("입금액 1500000000원") == found("입금액 1500000000 원") == []
 
 
+@pytest.mark.parametrize("text, kind, number", [
+    ("계 좌 번 호 : 110-234-567890", ACCOUNT, "110-234-567890"), ("여 권 번 호 : M12345678", PASSPORT, "M12345678"), ("면 허 번 호 : 11-22-333333-44", LICENCE, "11-22-333333-44"), ("카 드 번 호 4111111111111111", CARD, "4111111111111111"),
+    ("금 융 기 관 계 좌 번 호 ( 본 인 명 의 ) : 110-234-567890", ACCOUNT, "110-234-567890"), ("110-234-567890 ( 예 금 주  홍 길 동 )", ACCOUNT, "110-234-567890"),  # 앞 20자에서 잘리는 이름표
+    ("계  좌  번  호  :  110-234-567890", ACCOUNT, "110-234-567890"),
+    (table("성 명 | 계 좌 번 호 | 비 고", "홍길동 재무팀 과장 | 110-234-567890 | 본인"), ACCOUNT, "110-234-567890"), (table("성 명 | **면 허 번 호** | 비 고", "홍길동 재무팀 과장 | 11-22-333333-44 | 본인"), LICENCE, "11-22-333333-44"),
+    (table("결 제 계 좌 | 번 호 | 비 고", "신한 홍길동 재무팀 과장 | 110-234-567890 | 본인"), ACCOUNT, "110-234-567890")])
+def test_a_label_with_its_letters_set_apart_is_read_together(text, kind, number):
+    assert found(text) == [(kind, number)]
+
+
+@pytest.mark.parametrize("text", [
+    "법 인 등 록 번 호 : 110111-1234567", table("상 호 | 법 인 등 록 번 호", "가나상사 본점 | 110111-1234567"), "은행 접 수 번 호 : 2026-0115-001", table("은행 | 접 수 번 호", "신한 | 2026-0115-001"),
+    "직원은 행정 업무 2026-0115-001", "2026-0115-001 직원은 행정 업무를 맡음", "각 부서는 여 권역의 코드 M12345678"])
+def test_letters_set_apart_do_not_make_another_word(text):
+    assert found(text) == []
+
+
 NUMBER = "110-234-567890"
 
 

@@ -4,6 +4,8 @@ from bisect import bisect_right
 from functools import cached_property
 from typing import NamedTuple
 
+from rag_shared.set_apart import closed_up
+
 _BAR = re.compile(r"(?<!\\)\|")
 _NAME_CHARS = 80  # 이보다 긴 칸은 이름이 아니라 글이라 앞만 봄
 _NAMES = 200  # 변환기가 만드는 표의 열도 여기까지(`convert/tables.py`)
@@ -27,13 +29,13 @@ class ColumnNames:
 
     @cached_property
     def _lines(self) -> tuple[list[int], list[list[str]]]:
-        """줄마다 (시작 자리, 그 표의 첫 줄의 칸들). 표 밖의 줄과 첫 줄은 칸이 없음."""
+        """줄마다 (시작 자리, 그 표의 첫 줄의 칸들). 표 밖의 줄과 첫 줄은 칸이 없음. 벌어진 글자(`계 좌 번 호`)는 붙임."""
         starts, heads, head, at = [], [], [], 0
         for line in self._text.split("\n"):
             is_row = "|" in line
             starts.append(at)
             heads.append(head if is_row else [])
-            head = (head or [cell[:_NAME_CHARS] for cell in _BAR.split(line)]) if is_row else []
+            head = (head or [closed_up(cell[:_NAME_CHARS].strip(" \t*")) for cell in _BAR.split(line)]) if is_row else []
             at += len(line) + 1
         return starts, heads
 
@@ -46,5 +48,5 @@ class ColumnNames:
             end = starts[line + 1] if line + 1 < len(starts) else len(self._text)
             self._bars[line] = [m.start() for m in _BAR.finditer(self._text, starts[line], end)]
         bars = self._bars[line]
-        name = head[bisect_right(bars, at)].strip(" \t*") if len(bars) + 1 == len(head) else ""  # 합친 칸으로 줄마다 칸 수가 다르면 어느 열인지 모름
+        name = head[bisect_right(bars, at)] if len(bars) + 1 == len(head) else ""  # 합친 칸으로 줄마다 칸 수가 다르면 어느 열인지 모름
         return Column("", " ".join(head[:_NAMES])) if name in _NO_NAME else Column(name, name)

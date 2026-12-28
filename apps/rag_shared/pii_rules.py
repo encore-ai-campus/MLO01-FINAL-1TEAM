@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 from rag_shared.column_names import Column, ColumnNames
 from rag_shared.salary import salary_spans
+from rag_shared.set_apart import APART, closed_up
 
 CONTEXT_CHARS = 20  # 낱말을 찾는 앞뒤 글자 수
 
@@ -55,19 +56,28 @@ def _digits(text: str) -> str:
     return re.sub(r"\D", "", text)
 
 
+def _before(m: re.Match) -> str:
+    """번호 앞의 글. 벌어진 글자(`계 좌 번 호`)는 붙이고, 그 말의 가운데가 잘리면 앞으로 한 번 더 그만큼까지 봄."""
+    text = m.string[max(0, m.start() - 2 * CONTEXT_CHARS):m.start()]
+    cut = max(0, len(text) - CONTEXT_CHARS)
+    return closed_up(text[next((word.start() for word in APART.finditer(text) if word.start() < cut < word.end()), cut):])
+
+
+def _after(m: re.Match) -> str:
+    text = m.string[m.end():m.end() + 2 * CONTEXT_CHARS]
+    cut = CONTEXT_CHARS
+    return closed_up(text[:next((word.end() for word in APART.finditer(text) if word.start() < cut < word.end()), cut)])
+
+
 def _near(words: str) -> _Keep:
     pattern = re.compile(words, re.I)
-
-    def keep(m: re.Match, written: Written) -> bool:
-        around = (max(0, m.start() - CONTEXT_CHARS), m.start()), (m.end(), m.end() + CONTEXT_CHARS)
-        return any(pattern.search(m.string, *span) for span in around) or pattern.search(written.column(m).words) is not None
-    return keep
+    return lambda m, written: any(map(pattern.search, (_before(m), _after(m)))) or pattern.search(written.column(m).words) is not None
 
 
 def _called(words: str) -> _Keep:
     """바로 앞의 말이나 열의 이름이 `<words> 번호` 인지."""
     just_before, name = re.compile(rf"(?:{words})\s*번호\s*[:：(]?\s*(?:\|[ \t]*)?$"), re.compile(rf"(?:{words})\s*번호")
-    return lambda m, written: (just_before.search(m.string[max(0, m.start() - CONTEXT_CHARS):m.start()]) or name.search(written.column(m).name)) is not None
+    return lambda m, written: (just_before.search(_before(m)) or name.search(written.column(m).name)) is not None
 
 
 def _is_time(digits: str, shape: str) -> bool:
@@ -86,7 +96,7 @@ def _is_registration(m: re.Match, written: Written) -> bool:
     front, back = m[1], m[2]
     if back[1:] == "******" or not _is_time(f"2000{front[2:]}", "%Y%m%d"):
         return False
-    named = m.string[max(0, m.start() - CONTEXT_CHARS):m.start()] + written.column(m).name
+    named = _before(m) + written.column(m).name
     return "주민" in named or not _is_companys(m, written)  # `주민(법인)등록번호` 처럼 함께 적은 칸은 사람의 것일 수 있음
 
 
