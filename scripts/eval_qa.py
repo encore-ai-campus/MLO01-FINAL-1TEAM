@@ -43,7 +43,7 @@ from urllib.parse import urlsplit
 
 import eval_model
 import yaml
-from eval_retrieval import EXPANSIONS, CachedEmbedder, Company, actor, asker, dumped, load_meta, measured_settings, open_engine, outside_repo, searched, view_rules_sha, visible, widened
+from eval_retrieval import EXPANSIONS, CachedEmbedder, Company, actor, approved, asker, check_embedding_model, dumped, embedding_client, load_meta, measured_settings, open_engine, outside_repo, packs_of, searched, view_rules_sha, visible, widened
 from eval_versions import code_files, file_sha256, numbered, rough_tokens, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
@@ -56,7 +56,6 @@ from rag_api.shared.config import Config
 from rag_shared.clause_numbers import numbers
 from rag_shared.current_version import KST, today_kst
 from rag_shared.embed_check import load_reference
-from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_shared.policy.protection import withheld
 from rag_shared.policy_settings import DEFAULTS, reject_retired_env
 from rag_shared.llm import ApproveTransfer, LLMClient, LLMFailed
@@ -699,8 +698,10 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     qa_cases = [c for c in cases if c["mode"] == "qa"]
     rules = values.load(cfg.rules_path)
     async with AsyncExitStack() as stack:
-        cached = CachedEmbedder(embed_cache, cfg.embed_model, OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key)) if embed_cache else None
-        pool, engine = await open_engine(cfg, embedder=cached, today=today)
+        cached = CachedEmbedder(embed_cache, cfg.embed_model, embedding_client(cfg)) if embed_cache else None
+        if cached and not cfg.embed_is_local:
+            check_embedding_model(cfg, packs_of(cases))
+        pool, engine = await open_engine(cfg, packs=packs_of(cases), embedder=cached and approved(cfg, cached), today=today)
         stack.push_async_callback(pool.close)
         config["dict_version"] = current_dict_version()  # 엔진을 열 때 올린 사전. 끝날 때까지 바뀌지 않음
         config_sha = comparable(config)
