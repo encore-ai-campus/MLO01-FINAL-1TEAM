@@ -73,7 +73,7 @@ def a_case(rnd) -> tuple:
 def upload_answers(before: DocumentWorkflowPolicy, now: UploadReviewPermissions, case: tuple) -> tuple[tuple, tuple]:
     ctx, mode, meta, existing, form = case
     return (answered(old.can_use_upload_mode(before, ctx, mode), lambda: old.check_access(ctx, mode, meta, existing, before, form, ("pdf",))),
-            answered(permitted(granted(ctx, now.rules), UPLOADS[mode]), lambda: ingestion._check_access(ctx, mode, meta, existing, now, form == "pdf")))
+            answered(permitted(granted(ctx, now.rules), UPLOADS[mode]), lambda: ingestion._check_access(ctx, mode, meta, existing, now, form)))
 
 
 def empty(before: DocumentWorkflowPolicy, role: str) -> bool:
@@ -113,9 +113,9 @@ def test_the_refusal_without_the_visibility_check_before_it():
             ctx, doc, kind = rnd.choice(PEOPLE), rnd.choice(DOCS), rnd.choice(KINDS)
             a = old.evaluate_upload(before, ctx, mode="new_version", doc_type=kind, sec_level=doc.security_level, dept_owner=doc.dept_owner, existing_dept_owner=doc.dept_owner,
                                     existing_doc_type=doc.doc_type, existing_has_pending_review=doc.has_pending_review, existing_sec_level=doc.security_level)
-            b = evaluate_upload(now, granted(ctx, now.rules), asdict(doc) | {"doc_type": kind}, asdict(doc))
+            b = evaluate_upload(now, granted(ctx, now.rules), "md", asdict(doc) | {"doc_type": kind}, asdict(doc))
             hidden = is_outside(ctx, doc.security_level, doc.allowed_depts)
-            assert (b.refused == "grade_a_denied") == hidden
+            assert (b.refused == "grade_a_denied") == hidden and not b.format_only  # 옛 설정에는 형식을 가리는 올리기가 없음
             if a.audit_reason != b.refused:
                 why["숨길 문서" if hidden else "모름"] += 1
     assert set(why) == {"숨길 문서"}, why

@@ -3,6 +3,7 @@ set -euo pipefail
 container=$1 database=$2
 psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 -d "$database" "$@"; }
 mig_file="infra/database/migrations/v2.1/20261227_02_upload_review_permissions.sql"
+rollback_file="infra/database/proposals/v2.4/upload-formats-review.rollback.sql"
 ours="'fn_setting_is_who', 'fn_setting_is_rule', 'fn_check_setting_document_permissions', 'fn_check_setting_upload_review_permissions'"
 catalog() {
     psql_fixture -c "SELECT conname, pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass AND contype = 'c' ORDER BY conname"
@@ -46,16 +47,24 @@ CREATE FUNCTION pg_temp.whole(p_change jsonb DEFAULT '{}') RETURNS jsonb LANGUAG
 $f$;
 SET LOCAL ROLE rag_app;
 SELECT pg_temp.expect('upload_review_permissions', v, '') FROM (VALUES
-    ('{"rules": [{"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ["upload_new", "upload_version", "change_doc_type", "publish_new", "publish_version", "approve", "reject"]},
+    ('{"rules": [{"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ["upload_new", "upload_version", "change_doc_type", "approve", "reject"]},
+                 {"who": {"roles": ["ADMIN"]}, "scope": "all", "formats": ["md"], "actions": ["upload_new", "upload_version", "publish_new", "publish_version"]},
                  {"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["upload_new", "upload_version", "approve", "reject"]},
                  {"who": {"roles": ["EMPLOYEE", "NEW_HIRE"]}, "scope": "own_dept", "doc_types": ["ojt_guide", "standard_template", "benchmark_reference"], "security_levels": ["B", "C"], "actions": ["upload_new", "upload_version"]}],
        "deny": [{"who": {"roles": ["DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]}, "actions": ["approve"], "when": "uploaded_by_me"}],
        "block_overwrite_pending_review": true}'::jsonb),
     (pg_temp.whole()), (pg_temp.whole('{"rules": [], "deny": [], "block_overwrite_pending_review": false}')),
-    (pg_temp.whole(jsonb_build_object('rules', jsonb_build_array(pg_temp.rule('{"actions": ["publish_version", "upload_version"], "scope": ["FIN", "LGL"]}', '{"users": ["00000000-0000-4000-8000-0000000000aa"]}')))))) AS ok(v);
+    (pg_temp.whole(jsonb_build_object('rules', jsonb_build_array(pg_temp.rule('{"actions": ["publish_version", "upload_version"], "scope": ["FIN", "LGL"], "formats": ["pdf", "md", "hwpx", "docx"]}', '{"users": ["00000000-0000-4000-8000-0000000000aa"]}'))))),
+    (pg_temp.whole(jsonb_build_object('rules', jsonb_build_array(pg_temp.rule('{"actions": ["upload_new"], "formats": ["docx"]}')))))) AS ok(v);
 SELECT pg_temp.expect('upload_review_permissions', pg_temp.whole(jsonb_build_object('rules', jsonb_build_array(pg_temp.rule(), bad.v))), '23514') FROM (VALUES  -- the second rule is wrong
-    (pg_temp.rule('{"actions": ["publish_new"]}')), (pg_temp.rule('{"actions": ["publish_new", "upload_version"]}')), (pg_temp.rule('{"actions": ["publish_version", "upload_new"]}')),
-    (pg_temp.rule('{"actions": ["change_doc_type", "upload_new"]}')), (pg_temp.rule('{"actions": ["upload_new", "upload_version", "publish_new", "browse"]}')),
+    -- formats: required where a rule publishes, refused where it approves or rejects, and a non-empty list of distinct known names.
+    (pg_temp.rule('{"actions": ["upload_new", "publish_new"]}')), (pg_temp.rule('{"actions": ["upload_version", "publish_version"]}')),
+    (pg_temp.rule('{"formats": ["md"]}')), (pg_temp.rule('{"actions": ["reject"], "formats": ["md"]}')),
+    (pg_temp.rule('{"actions": ["upload_new", "publish_new", "approve"], "formats": ["md"]}')), (pg_temp.rule('{"actions": ["upload_new"], "formats": []}')),
+    (pg_temp.rule('{"actions": ["upload_new"], "formats": ["md", "md"]}')), (pg_temp.rule('{"actions": ["upload_new"], "formats": ["hwp"]}')),
+    (pg_temp.rule('{"actions": ["upload_new"], "formats": "md"}')), (pg_temp.rule('{"actions": ["upload_new"], "formats": null}')), ('"formats"'), ('["formats"]'), ('7'),
+    (pg_temp.rule('{"actions": ["publish_new"], "formats": ["md"]}')), (pg_temp.rule('{"actions": ["publish_new", "upload_version"], "formats": ["md"]}')), (pg_temp.rule('{"actions": ["publish_version", "upload_new"], "formats": ["md"]}')),
+    (pg_temp.rule('{"actions": ["change_doc_type", "upload_new"]}')), (pg_temp.rule('{"actions": ["upload_new", "upload_version", "publish_new", "browse"], "formats": ["md"]}')),
     (pg_temp.rule('{"actions": []}')), (pg_temp.rule('{"actions": ["approve", "approve"]}')), (pg_temp.rule() - 'who'), (pg_temp.rule() - 'actions'), (pg_temp.rule() - 'scope'),
     (pg_temp.rule('{"note": "x"}')), ('null'::jsonb), (pg_temp.rule('{"who": {}}')), (pg_temp.rule('{}', '{"roles": []}')), (pg_temp.rule('{}', '{"depts": ["*", "HR"]}')),
     (pg_temp.rule('{}', '{"users": ["00000000-0000-4000-8000-0000000000AA"]}')), (pg_temp.rule('{"scope": ["own_dept"]}')), (pg_temp.rule('{"doc_types": []}')),
@@ -68,7 +77,11 @@ SELECT pg_temp.expect('upload_review_permissions', v, '23514') FROM (VALUES
     (pg_temp.whole('{"rules": {}}')), (pg_temp.whole('{"deny": null}')), (pg_temp.whole('{"block_overwrite_pending_review": "true"}'))) AS bad(v);
 SELECT pg_temp.expect('document_permissions', jsonb_build_object('rules', v), want) FROM (VALUES
     (jsonb_build_array(pg_temp.rule('{"actions": ["browse", "extend"]}')), ''), ('[]'::jsonb, '23514'), (jsonb_build_array(pg_temp.rule()), '23514'),
+    (jsonb_build_array(pg_temp.rule('{"actions": ["extend"], "formats": ["md"]}')), '23514'),  -- formats belongs to uploads only
     (jsonb_build_array(pg_temp.rule('{"actions": ["extend"]}'), pg_temp.rule('{"actions": ["extend"], "scope": []}')), '23514')) AS old(v, want);
+SELECT pg_temp.expect('upload_formats', '{"allowed": ["md", "pdf"], "max_pages": 300, "timeout_seconds": 60}'::jsonb || change, want) FROM (VALUES
+    ('{}'::jsonb, ''), ('{"allowed": ["md"]}', ''), ('{"review": []}', '23514'), ('{"review": ["pdf"]}', '23514'), ('{"allowed": ["pdf"]}', '23514'),
+    ('{"allowed": ["md", "hwp"]}', '23514'), ('{"max_pages": 601}', '23514'), ('{"timeout_seconds": 4}', '23514')) AS formats(change, want);
 ROLLBACK;
 SQL
 
@@ -105,8 +118,40 @@ if grep -F marker_value_7c1d <<<"$output"; then
     exit 1
 fi
 
-# 6. Migration history: every versioned file up to this one, read from the folder.
+# 6. upload_formats as the release before stored it, with the review list: the migration stops, names the key and leaves the row and
+#    the old check as they were. After the row is deleted it applies. The undo then gives a row of the new shape the review list the
+#    older release needs, every accepted format but md, under the old check, and leaves a row that already has one alone.
+review_row='{"allowed": ["md", "pdf", "docx"], "review": ["pdf"], "max_pages": 7, "timeout_seconds": 60}'
+as_before() {  # the state of 20261226_01, reached with the undo
+    cat "$rollback_file"
+    printf "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('upload_formats', '%s') ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;\n" "$review_row"
+}
+stored="SELECT setting_value::text FROM public.system_setting WHERE setting_key = 'upload_formats';"
+if output=$({ printf 'BEGIN;\nSET LOCAL ROLE rag_db_migrator;\n'; as_before; cat "$mig_file"; printf '\nROLLBACK;\n'; } | psql_fixture 2>&1); then
+    echo 'contract 20261227_02: a stored review list did not stop the migration'
+    exit 1
+fi
+grep -F 'system_setting values fail the new checks for: upload_formats.' <<<"$output"
+output=$({
+    printf 'BEGIN;\nSET LOCAL ROLE rag_db_migrator;\n'
+    as_before
+    printf 'SAVEPOINT deploy;\n\\set ON_ERROR_STOP off\n'
+    cat "$mig_file"
+    printf '\nROLLBACK TO deploy;\n\\set ON_ERROR_STOP on\n%s\n' "$stored"
+    printf "DELETE FROM public.system_setting WHERE setting_key = 'upload_formats';\n"
+    cat "$mig_file" "$mig_file"
+    printf "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('upload_formats', '%s'::jsonb - 'review');\n" "$review_row"
+    cat "$rollback_file"
+    printf '%s\n' "$stored"
+    cat "$rollback_file"
+    printf '%s\nROLLBACK;\n' "$stored"
+} | psql_fixture 2>/dev/null)
+undone='{"review": ["pdf", "docx"], "allowed": ["md", "pdf", "docx"], "max_pages": 7, "timeout_seconds": 60}'
+test "$output" = "$(psql_fixture -c "SELECT '$review_row'::jsonb::text")"$'\n'"$undone"$'\n'"$undone"
+test "$(catalog)" = "$before"
+
+# 7. Migration history: every versioned file up to this one, read from the folder.
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261227_02 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261227_02 upload_review_permissions check per item, document_permissions unchanged, function grants, owner gate, stop on a stored wrong value, idempotent\n'
+printf 'PASS: 20261227_02 upload_review_permissions check per item with formats, upload_formats without review, a stored review list stops it, undo, document_permissions unchanged, function grants, owner gate, stop on a stored wrong value, idempotent\n'

@@ -45,10 +45,10 @@ def test_defaults_match_current_behavior():
         {"who": {"roles": ["DEPT_MANAGER"], "depts": ["*"], "users": ["*"]}, "scope": "own_dept", **every, "actions": states}]}
 
 
-FORMATS = {"allowed": ["md", "docx", "hwpx", "pdf"], "review": ["docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60}
+FORMATS = {"allowed": ["md", "docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60}
 
 
-@pytest.mark.parametrize("change", [{"allowed": ["md"], "review": []}, {"review": ["md"]}, {"max_pages": 1, "timeout_seconds": 5},
+@pytest.mark.parametrize("change", [{"allowed": ["md"]}, {"allowed": ["pdf", "md"]}, {"max_pages": 1, "timeout_seconds": 5},
                                     {"max_pages": 600, "timeout_seconds": 300}])
 def test_upload_formats_accepts_the_ends_and_markdown_only(change):
     assert parse_setting("upload_formats", FORMATS | change).model_dump(mode="json") == FORMATS | change
@@ -56,8 +56,8 @@ def test_upload_formats_accepts_the_ends_and_markdown_only(change):
 
 @pytest.mark.parametrize("raw", [
     *({k: v for k, v in FORMATS.items() if k != name} for name in FORMATS), FORMATS | {"typo": 1},
-    FORMATS | {"allowed": ["docx", "hwpx", "pdf"]}, FORMATS | {"allowed": ["md"]}, FORMATS | {"allowed": ["md", "md"], "review": []},
-    FORMATS | {"allowed": ["md", "hwp"], "review": []}, FORMATS | {"review": ["pdf", "pdf"]}, FORMATS | {"review": None},
+    FORMATS | {"allowed": ["docx", "hwpx", "pdf"]}, FORMATS | {"allowed": []}, FORMATS | {"allowed": ["md", "md"]},
+    FORMATS | {"allowed": ["md", "hwp"]}, FORMATS | {"review": []}, FORMATS | {"review": ["pdf"]},
     *(FORMATS | {"max_pages": v} for v in (0, 601, "300", 300.0)), *(FORMATS | {"timeout_seconds": v} for v in (4, 301, True))])
 def test_upload_formats_rejects_what_the_db_check_rejects(raw):
     with pytest.raises(ValidationError):

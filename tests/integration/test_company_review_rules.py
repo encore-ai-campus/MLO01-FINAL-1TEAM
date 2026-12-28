@@ -19,7 +19,7 @@ from rag_shared.auth_context import get_auth_context
 from rag_shared.policy_settings import DEFAULTS
 
 WHO = {**PEOPLE, "emp_lgl": _ctx(EMP_UID, "EMPLOYEE", "LGL")}
-LAW, LOW, OJT, NA, DA = COMPANIES.values()
+LAW, LOW, OJT, NA, DA, *_ = COMPANIES.values()
 
 
 class Company:
@@ -90,7 +90,7 @@ def test_each_company_changes_who_uploads_and_reviews_without_a_restart(monkeypa
                 for actor in ("admin", "fin", "emp", "emp_hr"):
                     rows = (await screen(c.client, actor))["upload_rules"]
                     for dept, kind in (("HR", "ojt_guide"), ("FIN", "official_policy")):
-                        want = [read_by_hand(rows, action, dept, kind, "C") for action in ("upload_new", "publish_new")]
+                        want = [read_by_hand(rows, action, dept, kind, "C", "md") for action in ("upload_new", "publish_new")]
                         assert await c.upload(actor, dept, kind) == (("게시" if want[1] else "검수") if want[0] else 403), (actor, dept, kind)
 
     asyncio.run(run())
