@@ -14,7 +14,7 @@ from pydantic import AfterValidator
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy.document_view import Reader, can_view, passes_unseen
 from rag_shared.policy.protection import Gate, denial_reason, withheld
-from rag_shared.policy.who import ANY, CEO, DocType, PolicyModel, Scope, SecurityLevel, Who, has_role, listed, own_dept, who_is
+from rag_shared.policy.who import ANY, COMPANY_ADMIN, DocType, PolicyModel, Scope, SecurityLevel, Who, has_role, listed, own_dept, who_is
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
 
 
@@ -65,8 +65,8 @@ class Rule(PolicyModel):
     security_levels: Annotated[tuple[SecurityLevel, ...], AfterValidator(listed)] = SECURITY_LEVELS
 
 
-# 전사 관리자의 규칙: 모든 행위 · 모든 문서. 회사가 적는 규칙이 아니라 검증을 지나지 않음(`CEO` 는 규칙에 적지 못함)
-EVERYTHING = Rule.model_construct(who=Who.model_construct(roles=(CEO,), depts=ANY, users=ANY), actions=tuple(Action), scope="all",
+# 전사 관리자의 규칙: 모든 행위 · 모든 문서. 회사가 적는 규칙이 아니라 검증을 지나지 않음(`COMPANY_ADMIN` 는 규칙에 적지 못함)
+EVERYTHING = Rule.model_construct(who=Who.model_construct(roles=(COMPANY_ADMIN,), depts=ANY, users=ANY), actions=tuple(Action), scope="all",
                                   doc_types=DOC_TYPES, security_levels=SECURITY_LEVELS)
 
 

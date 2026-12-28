@@ -41,7 +41,7 @@ WHAT = {
 }
 for _rows in WHAT.values():
     _rows["전사 관리자"] = EVERYTHING
-_ROLE = {"전사 관리자": "CEO", "시스템 관리자": "ADMIN", "부서 관리자": "DEPT_MANAGER", "겸직 부서 관리자": "DEPT_MANAGER", "사원": "EMPLOYEE", "신입": "NEW_HIRE", "겸직 사원": "EMPLOYEE", "승인 전": "EMPLOYEE"}
+_ROLE = {"전사 관리자": "COMPANY_ADMIN", "시스템 관리자": "ADMIN", "부서 관리자": "DEPT_MANAGER", "겸직 부서 관리자": "DEPT_MANAGER", "사원": "EMPLOYEE", "신입": "NEW_HIRE", "겸직 사원": "EMPLOYEE", "승인 전": "EMPLOYEE"}
 
 
 def requester(who: str) -> AuthContext:

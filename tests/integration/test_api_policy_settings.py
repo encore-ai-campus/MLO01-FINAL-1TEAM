@@ -206,7 +206,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
         r = await client.put(f"{POLICIES_URL}/{key}", headers=admin, json={"version": 0, "value": {}, "reason": "변경"})
         assert (r.status_code, r.json()["error"]["code"]) == (404, "NOT_FOUND")
     for key, value in (*(("feature_permissions", {"rules": [{"who": {"roles": [role]}, "scope": scope, "actions": ["view_audit"]}]})
-                         for role, scope in (("DEPT_MANAGER", "own_dept"), ("CEO", "all"), ("AUDITOR", "all"))),  # 부서가 없는 일, 적지 않는 역할, 만들지 않은 역할
+                         for role, scope in (("DEPT_MANAGER", "own_dept"), ("COMPANY_ADMIN", "all"), ("AUDITOR", "all"))),  # 부서가 없는 일, 적지 않는 역할, 만들지 않은 역할
                        ("input_pii_policy", {"mask_types": ["phone_number", "salary", "card_number"]}), ("anomaly_rules", {"keep_days": 90})):
         r = await client.put(f"{POLICIES_URL}/{key}", headers=admin, json={"version": 0, "value": value, "reason": "변경"})
         assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED"), r.text

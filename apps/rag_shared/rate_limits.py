@@ -31,7 +31,7 @@ ROUTES: dict[Feature, str] = {
     "document": "/api/v1/documents/{doc_id}",
     "upload": "/admin/v1/ingestion/uploads",
 }
-ROLES = {"EMPLOYEE": "employee", "NEW_HIRE": "employee", "DEPT_MANAGER": "manager", "ADMIN": "manager", "CEO": "manager"}
+ROLES = {"EMPLOYEE": "employee", "NEW_HIRE": "employee", "DEPT_MANAGER": "manager", "ADMIN": "manager", "COMPANY_ADMIN": "manager"}
 COMPANY_ROLE = "employee"  # 회사가 만든 역할
 PUBLIC_STATUS = {"PENDING": "pending", "REVISION_REQ": "pending", "REJECTED": "rejected"}
 READ_POLICY = "SELECT version, digest, settings, key_fingerprint FROM api_rate.policy WHERE singleton"

@@ -10,7 +10,7 @@ from pydantic import AfterValidator, model_validator
 
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.permission import Granted, granted
-from rag_shared.policy.who import ANY, CEO, PolicyModel, Scope, Who, listed, own_dept
+from rag_shared.policy.who import ANY, COMPANY_ADMIN, PolicyModel, Scope, Who, listed, own_dept
 
 Feature = Literal["view_audit", "edit_dictionary", "review_feedback", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions"]
 FEATURES: tuple[Feature, ...] = get_args(Feature)
@@ -30,7 +30,7 @@ class FeatureRule(PolicyModel):
 
 
 # 전사 관리자의 규칙. 검증을 지나지 않는 까닭은 `permission.EVERYTHING` 과 같음
-EVERY_FEATURE = FeatureRule.model_construct(who=Who.model_construct(roles=(CEO,), depts=ANY, users=ANY), scope="all", actions=FEATURES)
+EVERY_FEATURE = FeatureRule.model_construct(who=Who.model_construct(roles=(COMPANY_ADMIN,), depts=ANY, users=ANY), scope="all", actions=FEATURES)
 
 
 @dataclass(frozen=True)

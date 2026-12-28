@@ -298,7 +298,7 @@ def test_details_go_only_to_people_who_pass_or_see_every_document():
     def allowed(role, views=None, roles=None):
         ctx = AuthContext(principal_type="user", user_id=ADMIN, status="ACTIVE", role=role, dept_code="FIN", active_pack="it_service", snapshot_at=NOW)
         return view.reads_details(reader(ctx, parse_setting("document_view_permissions", views) if views else DEFAULTS["document_view_permissions"], parse_setting("roles", roles) if roles else DEFAULTS["roles"]))
-    assert [allowed(role) for role in ("ADMIN", "CEO", "DEPT_MANAGER", "EMPLOYEE")] == [True, True, False, False]
+    assert [allowed(role) for role in ("ADMIN", "COMPANY_ADMIN", "DEPT_MANAGER", "EMPLOYEE")] == [True, True, False, False]
     assert not allowed("EMPLOYEE", every) and not allowed("AUDITOR", None, roles)
     assert allowed("AUDITOR", every | {"rules": [{"who": {"roles": ["AUDITOR"]}, "allowed_depts": "all"}]}, roles)
 

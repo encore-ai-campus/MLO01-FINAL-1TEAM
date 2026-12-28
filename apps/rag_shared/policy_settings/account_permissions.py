@@ -12,7 +12,7 @@ from pydantic import AfterValidator
 
 from rag_shared.auth_context import AuthContext
 from rag_shared.policy import ADMIN
-from rag_shared.policy.who import ANY, CEO, PolicyModel, RoleName, Who, has_role, listed, who_is
+from rag_shared.policy.who import ANY, COMPANY_ADMIN, PolicyModel, RoleName, Who, has_role, listed, who_is
 from rag_shared.policy_settings.roles import RolesPolicy
 
 
@@ -34,7 +34,7 @@ class AccountPermissions(PolicyModel):
         return frozenset(shared if ANY in lines else shared & {role for line in lines for role in line})
 
 
-SOLE_HOLDERS = (CEO, ADMIN)  # 마지막 한 사람의 역할은 바꾸지 못함: 고칠 사람이 아무도 남지 않음
+SOLE_HOLDERS = (COMPANY_ADMIN, ADMIN)  # 마지막 한 사람의 역할은 바꾸지 못함: 고칠 사람이 아무도 남지 않음
 
 
 @dataclass(frozen=True)
@@ -50,13 +50,13 @@ class Reach:
 
     @property
     def give(self) -> frozenset[str]:
-        return self.shared | {CEO} if self.first else self.shared
+        return self.shared | {COMPANY_ADMIN} if self.first else self.shared
 
     def allows(self, before: str, after: str) -> bool:
         """앞뒤가 모두 허락된 것이어야 함: 앞을 안 보면 시스템 관리자가 전사 관리자를 사원으로 내리고 새로 정할 수 있음."""
         if self.everyone or {before, after} <= self.shared:
             return True
-        return after == CEO and before in self.first
+        return after == COMPANY_ADMIN and before in self.first
 
 
 NOBODY = Reach(frozenset())

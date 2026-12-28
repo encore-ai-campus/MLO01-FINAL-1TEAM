@@ -51,11 +51,11 @@ PEOPLE = (person("ADMIN"), person("ADMIN", "FIN"), person("DEPT_MANAGER"), perso
 
 # 역할의 기본값(설계서 2장의 표: 서비스 기획서 46 ~ 48줄, 14차 37줄, 25차 38줄)
 ROLES = {"roles": {
-    "CEO": {"name": "전사 관리자"},
+    "COMPANY_ADMIN": {"name": "전사 관리자"},
     "ADMIN": {"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["change_a_access", "review_a", "edit_permissions"]},
     "DEPT_MANAGER": {"name": "부서 관리자", "grade_a": ["own_dept", "extra_depts"]}, "EMPLOYEE": {"name": "사원"}, "NEW_HIRE": {"name": "신입"}}}
 MADE = ("DIVISION_HEAD", "C_LEVEL")  # 회사가 만든 역할
-COMPANY_PEOPLE = (person("CEO", "EXEC"), person("CEO", None), person("CEO", status="PENDING"), *(person(role, dept, extra) for role in MADE for dept, extra in (("HR", ()), ("FIN", ("LGL",)))),
+COMPANY_PEOPLE = (person("COMPANY_ADMIN", "EXEC"), person("COMPANY_ADMIN", None), person("COMPANY_ADMIN", status="PENDING"), *(person(role, dept, extra) for role in MADE for dept, extra in (("HR", ()), ("FIN", ("LGL",)))),
                   person("GHOST"))  # 설정에 없는 역할
 
 
@@ -105,7 +105,7 @@ def may_view(raw: Mapping[str, Any], ctx: AuthContext, doc: Mapping[str, Any], r
         return doc["security_level"] == "C"
     if ctx.principal_type != "user" or ctx.status != "ACTIVE":
         return False
-    if ctx.role == "CEO":
+    if ctx.role == "COMPANY_ADMIN":
         return True
     if not any(_applies(line["who"], ctx) and _touches(line, ctx, doc) for line in raw["rules"]):
         return False
