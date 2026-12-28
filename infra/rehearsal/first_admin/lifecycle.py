@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Protocol
 from uuid import UUID
 
+from personnel import Directory, bind_profile
 from candidate import (Refused, TestApproval, _deliver, check_lab, department, issue,
                        require_successor)
 
@@ -20,6 +21,7 @@ class Decision:
     previous: UUID | None = None
     mode: str = "local"
     role: str = "admin"
+    profile_ref: UUID | None = None
 
 
 class Authority(Protocol):
@@ -57,9 +59,9 @@ async def record(conn, uid, decision, actor=None):
         INSERT INTO public.auth_audit_log(action,target_user_id,actor_user_id,detail_json)
         VALUES ($1,$2,$3,jsonb_build_object('source','first_admin_lab','event',$4::text,
             'approval',$5::uuid,'reviewer',$6::uuid,'recipient',$7::uuid,'supersedes',$8::uuid,
-            'department',$9::text,'role',$10::text))
+            'department',$9::text,'role',$10::text,'hr_snapshot',$11::uuid))
     """, action, uid, actor, decision.operation, decision.reference, decision.reviewer,
-        decision.recipient, decision.previous, decision.department, decision.role)
+        decision.recipient, decision.previous, decision.department, decision.role, decision.profile_ref)
 
 
 async def lock(conn, decision):
@@ -76,7 +78,8 @@ async def lock(conn, decision):
 
 
 class Supply:
-    def __init__(self, authority: Authority):
+    def __init__(self, authority: Authority, *, directory: Directory | None = None):
+        self._directory = directory
         self._authority = authority
         self._pending = {}
 
@@ -86,6 +89,10 @@ class Supply:
         d = validate(self._authority, ref, operation)
         if d.role != "admin":
             raise Refused("Unexpected scope")
+        # Older, profile-free fixtures may not continue a personnel-bound decision.
+        if (d.profile_ref is None) != (self._directory is None):
+            raise Refused("Missing profile or directory")
+        profile = self._directory.resolve(d) if self._directory is not None else None
         approval = TestApproval(d.department, ref, d.role, d.mode)
 
         def deliver(value):
@@ -98,6 +105,8 @@ class Supply:
             async def register(tx, uid):
                 if validate(self._authority, ref, operation) != d:
                     raise Refused("Decision changed")
+                if profile is not None:
+                    await bind_profile(tx, uid, profile, reserve=True)
                 await record(tx, uid, d)
 
             pending = await issue(conn, approval, d.department, deliver, record=register)
@@ -107,13 +116,16 @@ class Supply:
             async with conn.transaction(isolation="read_committed"):
                 await lock(conn, d)
                 await department(conn, approval, d.department)
+                if profile is not None:
+                    await bind_profile(conn, d.subject, profile)
                 prior = await conn.fetchval("""
                     SELECT detail_json->>'event' FROM public.auth_audit_log
                     WHERE target_user_id=$1 AND detail_json->>'source'='first_admin_lab'
                       AND detail_json->>'approval'=($2::uuid)::text
                       AND detail_json->>'recipient'=($3::uuid)::text
                       AND detail_json->>'department'=$4 AND detail_json->>'role'='admin'
-                """, d.subject, d.previous, d.recipient, d.department)
+                      AND (detail_json->>'hr_snapshot') IS NOT DISTINCT FROM ($5::uuid)::text
+                """, d.subject, d.previous, d.recipient, d.department, d.profile_ref)
                 permitted = {"reissue": ("reserve", "reissue"), "suspend": ("reserve", "reissue", "recover"),
                              "recover": ("suspend", "recover")}
                 if prior not in permitted[operation]:
@@ -150,7 +162,9 @@ class Supply:
             raise Refused("No outstanding enrollment")
         d, pending = self._pending[ref]
 
-        def confirm():
+        async def confirm():
+            if self._directory is not None:
+                await bind_profile(conn, pending.user, self._directory.resolve(d))
             if validate(self._authority, ref, d.operation) != d:
                 raise Refused("Decision changed during activation")
 

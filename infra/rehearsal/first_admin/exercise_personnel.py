@@ -1,0 +1,105 @@
+"""Rehearse a reviewed HR snapshot with random synthetic data on a new empty clone."""
+import asyncio
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+import secrets
+import sys
+from unittest.mock import patch
+from uuid import uuid4
+
+import asyncpg
+
+from candidate import Refused, check_lab
+from exercise import denied, fixture_options
+from exercise_lifecycle import SyntheticAuthority
+from lifecycle import Decision, Supply
+from personnel import Directory, Profile
+from rag_api.auth.login import LoginService
+from rag_shared.errors import ApiError
+
+
+async def exercise(db, service):
+    authority = SyntheticAuthority()
+    async with db.acquire() as conn:
+        await check_lab(conn)
+        dept = await conn.fetchval("""
+            SELECT dept_code FROM public.department WHERE is_active
+            AND dept_code NOT IN ('PUBLIC','ALL_EMP') ORDER BY dept_code LIMIT 1
+        """)
+        profile = Profile(uuid4(), authority.actor, uuid4(), dept, "sample-grade",
+                          uuid4().hex, "lab" + uuid4().hex, "Synthetic " + uuid4().hex)
+        directory = Directory(profile.company, frozenset({(dept, profile.position)}), (profile,))
+        base = Decision(uuid4(), uuid4(), authority.actor, "reserve", dept,
+                        datetime.now(timezone.utc) + timedelta(minutes=5), profile_ref=profile.reference)
+        ref = authority.review(base)
+        supply = Supply(authority, directory=directory)
+        other = replace(profile, reference=uuid4(), recipient=uuid4())
+        for roster in ((replace(profile, company=uuid4()),), (replace(profile, position="unknown"),),
+                       (replace(profile, recipient=uuid4()),), (replace(profile, department="PUBLIC"),),
+                       (replace(profile, employee_no=" "),), (replace(profile, login_id="UPPER"),),
+                       (profile, replace(other, employee_no=uuid4().hex)),
+                       (profile, replace(other, login_id="lab" + uuid4().hex))):
+            invalid = Supply(authority, directory=replace(directory, roster=roster))
+            await denied(invalid.request(conn, ref, "reserve"))
+        await denied(Supply(authority).request(conn, ref, "reserve"))
+        await denied(supply.request(conn, authority.review(base, profile_ref=None), "reserve"))
+        with patch("lifecycle.record", side_effect=RuntimeError("audit unavailable")):
+            await denied(supply.request(conn, ref, "reserve"), RuntimeError)
+        assert not authority.inbox and not await conn.fetchval("SELECT EXISTS (SELECT FROM user_account)")
+        print("PASS scope, grade, department, recipient, duplicate staff numbers and logins, audit rollback")
+
+    async def reserve():
+        async with db.acquire() as conn:
+            try:
+                return await supply.request(conn, ref, "reserve")
+            except Refused:
+                return None
+
+    winners = [u for u in await asyncio.gather(reserve(), reserve()) if u]
+    assert len(winners) == 1
+    uid = winners[0]
+    async with db.acquire() as conn:
+        await denied(supply.request(conn, authority.review(base), "reserve"))
+        old = authority.inbox.pop(authority.actor)
+        reissue = dict(operation="reissue", subject=uid, previous=ref)
+        bypass = authority.review(base, **reissue, profile_ref=None)
+        await denied(Supply(authority).request(conn, bypass, "reissue"))
+        next_ref = authority.review(base, **reissue)
+        assert await supply.request(conn, next_ref, "reissue") == uid
+        initial = authority.inbox.pop(authority.actor)
+        secret = secrets.token_urlsafe(32)
+
+        async def signin(value):
+            return await service.verify(profile.login_id, value, "127.0.0.44", trace_id="profile-lab")
+
+        await denied(signin(initial), ApiError)
+        await denied(supply.complete(conn, next_ref, old, secret))
+        await conn.execute("UPDATE user_account SET employee_no=NULL WHERE user_id=$1", uid)
+        await denied(supply.complete(conn, next_ref, initial, secret))
+        await conn.execute("UPDATE user_account SET employee_no=$1 WHERE user_id=$2", profile.employee_no, uid)
+        await supply.complete(conn, next_ref, initial, secret)
+        await denied(supply.complete(conn, next_ref, initial, secret))
+        token = await signin(secret)
+        account = await service.session(token)
+        assert (account["user_id"], account["role"], account["dept_code"]) == (uid, "admin", dept)
+        await service.logout(token)
+        assert await service.session(token) is None
+        logs = await conn.fetch("SELECT detail_json::text AS detail FROM public.auth_audit_log")
+        assert all(s not in row["detail"] for row in logs for s in
+                   (profile.name, profile.employee_no, profile.login_id, old, initial, secret, token))
+        print("PASS concurrent first issue, reissue binding, identity drift, first change, session disposal")
+
+
+async def run(name):
+    opts = fixture_options(name)
+    async with asyncpg.create_pool(**opts, user="postgres", min_size=1, max_size=2) as db:
+        async with asyncpg.create_pool(**opts, user="rag_auth", min_size=1, max_size=2) as auth:
+            await exercise(db, LoginService(auth, secrets.token_bytes(32)))
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(run(*sys.argv[1:]))
+    except Exception as error:
+        print("FAIL personnel rehearsal", type(error).__name__, file=sys.stderr)
+        raise SystemExit(1) from None

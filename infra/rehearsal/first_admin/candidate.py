@@ -82,7 +82,7 @@ class Enrollment:
             await department(conn, self.approval, self.approval.department)
             await self.check_current(conn)
             if confirm is not None:
-                confirm()
+                await confirm()
             if time.monotonic() >= self.expires or self._remaining < 1:
                 raise Refused("Expired or consumed")
             self._remaining -= 1
