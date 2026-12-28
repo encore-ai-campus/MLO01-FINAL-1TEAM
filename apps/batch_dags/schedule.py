@@ -13,7 +13,7 @@ LAST = "maintain"  # 같은 묶음의 다른 작업이 끝난 뒤(성공 · 실�
 PIPELINE, BATCH = "RAG_JOB_RUNNER_PIPELINE", "RAG_JOB_RUNNER_BATCH"  # 명령 앞부분을 적는 환경 변수. DB 계정마다 하나
 TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 
-# 작업 → (기본 시각, 명령 앞부분). 기본이 03:00 인 작업 가운데 `maintain` 과 시각이 같은 것은 한 DAG 로 묶고, 나머지는 자기 DAG 로 돎
+# 작업 → (기본 시각, 명령 앞부분). 기본이 03:00 인 작업 가운데 `maintain` 과 시각이 같은 것은 묶음(`rag_nightly`)에서, 나머지는 자기 DAG 에서 돎
 JOBS = {
     "expire_due": ("00:05", PIPELINE),
     "quarterly_overdue": ("00:30", PIPELINE),  # 종료 작업이 닫은 문서의 점검도 닫게 그 뒤에
@@ -34,11 +34,13 @@ JOBS = {
 @dataclass(frozen=True)
 class DagPlan:
     dag_id: str
-    at: str
+    at: str | None  # 없으면 저절로 돌지 않음
     jobs: tuple[str, ...]
 
     @property
-    def cron(self) -> str:
+    def cron(self) -> str | None:
+        if self.at is None:
+            return None
         hour, minute = self.at.split(":")
         return f"{int(minute)} {int(hour)} * * *"
 
@@ -65,7 +67,11 @@ def read_times(raw: str) -> tuple[dict[str, str], list[str]]:
 
 
 def plan(times: dict[str, str]) -> list[DagPlan]:
-    """묶음의 시각은 `maintain` 의 시각: 밤 작업을 모두 옮겨도 `maintain` 이 나머지가 끝난 뒤에 돎."""
+    """묶음의 시각은 `maintain` 의 시각: 밤 작업을 모두 옮겨도 `maintain` 이 나머지가 끝난 뒤에 돎.
+
+    DAG 이름의 목록은 시각과 상관없이 같음: 묶음에 든 작업의 DAG 도 시각 없이 있음. 새 DAG 는 꺼진 채 생기므로, 시각을 바꿀 때 생기면 그 작업이 말없이 멈춤.
+    """
     at = {job: times.get(job, default) for job, (default, _) in JOBS.items()}
     nightly = tuple(job for job, (default, _) in JOBS.items() if default == NIGHTLY and at[job] == at[LAST])
-    return [DagPlan("rag_nightly", at[LAST], nightly), *(DagPlan(f"rag_{job}", at[job], (job,)) for job in JOBS if job not in nightly)]
+    return [DagPlan("rag_nightly", at[LAST], nightly),
+            *(DagPlan(f"rag_{job}", None if job in nightly else at[job], (job,)) for job in JOBS if job != LAST)]
