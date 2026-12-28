@@ -182,7 +182,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id:
 
     workflow, laws = None, []
     if is_current:  # 흐름도와 법령은 문서의 현행 관계라 현행 판을 볼 때만
-        laws = await references_of(pool, doc_id, wanted["version_id"], today)
+        laws = await references_of(pool, (doc_id, wanted["version_id"]), today, engine.cfg.graph_timeout_ms)
         graph = await engine.procedure_graph([doc_id], who, today=today, gate=Gate.READ, hops=settings.tuning.graph.hops)
         if graph:
             meta = graph[0].meta
