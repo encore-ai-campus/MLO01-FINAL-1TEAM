@@ -6,6 +6,7 @@
 import re
 import unicodedata
 from collections.abc import Callable, Collection, Iterable
+from typing import NamedTuple
 
 from rag_shared.salary import salary_spans
 
@@ -128,15 +129,21 @@ def _matches(text: str, kind: str, titles: tuple[str, ...]) -> Iterable[tuple[in
     return (m.span() for m in pattern.finditer(text) if keep(m, text))
 
 
-def _mask(body: str, wanted: set[str], titles: tuple[str, ...], offsets: list[int] | None = None,
+class _Asked(NamedTuple):
+    """무엇을 가릴지."""
+    kinds: Collection[str]
+    titles: tuple[str, ...]  # 회사가 더한 직함
+
+
+def _mask(body: str, asked: _Asked, offsets: list[int] | None = None,
           edits: list[tuple[int, int, str]] | None = None) -> tuple[str, dict[str, int]]:
     # 형식 문자(Cf)는 보이지 않아 번호 사이에 끼면 규칙을 빠져나감.
     body = _rewrite(body, ((i, i + 1) for i, ch in enumerate(body) if unicodedata.category(ch) == "Cf"), "", offsets)
     counts: dict[str, int] = {}
     for kind, label in LABELS.items():
-        if kind not in wanted:
+        if kind not in asked.kinds:
             continue
-        spans = list(_matches(body, kind, titles))
+        spans = list(_matches(body, kind, asked.titles))
         if offsets is not None and edits is not None:
             edits.extend((offsets[start], offsets[end - 1] + 1, label) for start, end in spans)
         body = _rewrite(body, spans, label, offsets)
@@ -149,7 +156,7 @@ def mask_pii(body: str, types: Iterable[str] = DEFAULT_PII_TYPES, titles: tuple[
     wanted = set(types)
     if unknown := wanted - set(LABELS):
         raise ValueError(f"모르는 개인정보 종류: {sorted(unknown)}")
-    return _mask(body, wanted, titles)
+    return _mask(body, _Asked(wanted, titles))
 
 
 def reason_pii(text: str, block: Collection[str], titles: tuple[str, ...]) -> tuple[str, list[str], list[str]]:
@@ -186,18 +193,18 @@ def hide_pii(text: str, titles: tuple[str, ...]) -> tuple[str, list[str]]:
 def _protect(text: str, block: Collection[str], titles: tuple[str, ...]) -> tuple[str, list[str], list[str]]:
     """(가린 글, 막을 종류, 가린 종류). 막을 종류가 있으면 거기서 멈춤."""
     hidden: set[str] = set()
+    asked = _Asked(LABELS, titles)
     while True:
         edits: list[tuple[int, int, str]] = []
-        wanted = set(LABELS)
         offsets = list(range(len(text)))
         clean_offsets = offsets.copy()
         cleaned = _cleanse(text, clean_offsets)
-        _, raw = _mask(text, wanted, titles, offsets.copy(), edits)
-        _, clean = _mask(cleaned, wanted, titles, clean_offsets, edits)
+        _, raw = _mask(text, asked, offsets.copy(), edits)
+        _, clean = _mask(cleaned, asked, clean_offsets, edits)
         found = {kind for kind in LABELS if raw[kind] or clean[kind]}
         # 구분자의 '-'가 인접 번호를 끊지 않도록 닫히지 않은 시작 구분자도 공백으로 봄.
         if "<!--" in text:
-            _, inner = _mask(_open_comments(text.translate(_HALFWIDTH)), wanted, titles, offsets, edits)
+            _, inner = _mask(_open_comments(text.translate(_HALFWIDTH)), asked, offsets, edits)
             found.update(kind for kind in LABELS if inner[kind])
         blocked = [kind for kind in LABELS if kind in block and kind in found]
         if blocked or not edits:

@@ -374,7 +374,7 @@ class Worker:
                 return "skipped", "SKIP:UNCHANGED", None
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            job.convert_warnings = version_warnings(converted, p.meta["title"], p.body, p.pii_counts.get("salary", 0), pii.person_titles) + job.import_notices
+            job.convert_warnings = version_warnings(converted, p, pii.person_titles) + job.import_notices
             job.requires_review |= must_be_read(job.convert_warnings, pii)
             if kind in ("new_doc", "version_up") and job.requires_review:
                 p = _for_review(p)

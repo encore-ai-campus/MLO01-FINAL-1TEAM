@@ -16,6 +16,7 @@ from rag_pipeline.job_setting import JobError, job_policy
 from rag_pipeline.original import Original
 from rag_pipeline.reservation_locks import connection_lost, try_advisory_lock, unlock_advisory
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
+from rag_shared.processing import Processed
 from rag_shared.salary import salary_notices, tells_of_pay
 from rag_shared.upload_formats import MARKDOWN
 
@@ -66,10 +67,11 @@ async def _converted(original: Original, limits: Limits, trace_id: str | None) -
         raise JobError("TEMP:CONVERT_START") from None
 
 
-def version_warnings(converted: tuple[str, ...], title: str, masked: str, salaries: int, titles: tuple[str, ...]) -> tuple[str, ...]:
+def version_warnings(converted: tuple[str, ...], done: Processed, titles: tuple[str, ...]) -> tuple[str, ...]:
     """판에 남길 경고: 변환 경고, 제목과 가린 본문에 남은 번호, 급여로 보고 가렸거나 급여로 보이는데 남은 것.
     바꾼 글을 받아 Markdown 으로 다시 올릴 수 있으므로 형식을 가리지 않음."""
-    return (*sorted((*converted, *left_codes(title, masked))), *salary_notices(title, masked, salaries, titles))
+    title, masked = done.meta["title"], done.body
+    return (*sorted((*converted, *left_codes(title, masked))), *salary_notices(title, masked, done.pii_counts.get("salary", 0), titles))
 
 
 def must_be_read(warnings: tuple[str, ...], policy: InputPiiPolicy) -> bool:
