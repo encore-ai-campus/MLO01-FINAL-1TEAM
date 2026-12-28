@@ -159,9 +159,17 @@ def handle(conn, provider, trusted_uid):
         if not line.endswith(b"\n") or len(line)>CAP:
             return
         q = json.loads(line.decode("utf-8"), object_pairs_hook=unique)
-        allowed = decide(q,provider)
-        reply = (dict(scope=q, all_viewers_can_read=True, not_private=True, mapping_verified=True)
-                 if allowed else {})
+        if not valid_scope(q):
+            return
+        try:
+            proof = provider(dict(q,recipients=dict(q["recipients"])))
+            allowed = decide(q,lambda _: proof)
+            reply = (dict(scope=q, all_viewers_can_read=True, not_private=True, mapping_verified=True,
+                          valid_until=proof.revision_time+2) if allowed else {})
+        except (TimeoutError,ConnectionError,FileNotFoundError):
+            reply = dict(scope=q,pending=True)
+        except Exception:
+            reply = {}
         data = json.dumps(reply,separators=(",",":")).encode()+b"\n"
         conn.sendall(data if len(data)<=CAP else b"{}\n")
     except (OSError,ValueError,TypeError,RecursionError):
@@ -182,7 +190,7 @@ def ask(path, scope, *, server_uid=0):
         return False
     try:
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
-            client.settimeout(1)
+            client.settimeout(2)
             client.connect(os.fspath(path))
             if struct.unpack("3i",client.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1] != server_uid:
                 return False
@@ -193,6 +201,7 @@ def ask(path, scope, *, server_uid=0):
                 return False
             r = json.loads(line.decode("utf8"), object_pairs_hook=unique)
             return (type(r) is dict and valid_scope(r.get("scope")) and r["scope"] == scope
+                    and 0 < r["valid_until"]-time.monotonic() <= 2
                     and all(r.get(k) is True for k in ("mapping_verified","not_private","all_viewers_can_read")))
-    except (OSError,ValueError,TypeError,RecursionError):
+    except (OSError,ValueError,TypeError,KeyError,RecursionError):
         return False
