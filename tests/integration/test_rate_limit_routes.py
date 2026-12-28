@@ -133,7 +133,7 @@ def test_every_address_is_known_to_be_counted_or_not(monkeypatch):
                 for method, path in routes_of(ask._transport.app):
                     seen.clear()
                     _, sent = COUNTED.get(f"{method} {path}", (None, {} if method == "GET" else {"json": {}}))
-                    r = await ask.request(method, re.sub(r"\{(\w+)[^}]*\}", lambda name: "V-HUB-D" if name[1] == "doc_id" else str(uuid4()), path), headers={"x-actor": "ceo"}, **sent)
+                    r = await ask.request(method, re.sub(r"\{(\w+)[^}]*\}", lambda name: "V-HUB-D" if name[1] == "doc_id" else str(uuid4()), path), headers={"x-actor": "company_admin"}, **sent)
                     assert (r.status_code == 429) == bool(seen), (method, path, r.status_code)
                     found[f"{method} {path}"] = next(iter(seen), None)
         assert {route: feature for route, feature in found.items() if feature} == {route: feature for route, (feature, _) in COUNTED.items()}
