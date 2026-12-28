@@ -42,8 +42,17 @@ def _scalar_or_list(raw: str) -> Any:
     return int(val) if INT_TEXT.fullmatch(val) else val  # `isdigit` 은 "²"·아랍 숫자도 참이고, 4,300자리를 넘으면 int 가 거절(ValueError → 읽기 오류)
 
 
+def _listed(value: Any) -> Any:
+    """목록 칸의 값. 글 하나는 한 개짜리 목록이고, 목록도 글도 아닌 값은 그대로 두어 검사(`source_check`)가 틀린 값으로 알림.
+    `null` 은 판의 머리말(`render_header`)이 빈 칸에 적는 말이라 빈 값으로 봄."""
+    if value in (None, "", "null"):
+        return []
+    return [value] if isinstance(value, str) else value
+
+
 def parse_source(text: str) -> tuple[dict[str, Any], str]:
-    """원천 파일(텍스트 모드로 읽은 글) → (선택 키 기본값을 채운 머리말, 앞뒤 공백을 자른 본문). 정제 스크립트 `parse_markdown_doc` 의 읽기와 같음.
+    """원천 파일(텍스트 모드로 읽은 글) → (선택 키 기본값을 채운 머리말, 앞뒤 공백을 자른 본문). 정제 스크립트 `parse_markdown_doc` 의 읽기와 같음
+    (목록 칸에 적은 글 하나만 다름: 스크립트는 버림).
     YAML 일반 파서가 아님: 한 줄 `키: 값` 만 읽고, `[a, b]` 는 문자열 목록, 따옴표 없는 ASCII 숫자는 자릿수와 관계없이 정수, 그 밖은 문자열(5.2).
     머리말이 없거나 숫자가 정수 변환 상한(4,300자리)을 넘으면 ValueError."""
     m = FRONTMATTER.match(text)
@@ -67,8 +76,7 @@ def parse_source(text: str) -> tuple[dict[str, Any], str]:
     meta.setdefault("chapter_id", "ch00")
     meta.setdefault("chapter_name", "공통·미분류")
     for k in ("step_prev", "step_next", "glossary_terms"):
-        if not isinstance(meta.get(k), list):
-            meta[k] = []
+        meta[k] = _listed(meta.get(k))
     for k in ("effective_from", "effective_to", "source_org", "source_url"):
         meta.setdefault(k, "")
     # COMPAT(version_tag): 옛 머리말 키를 여기서 한 번만 doc_version 으로 바꿈(메인기획 대기 항목 확정 회신(2026-11-27) ②).

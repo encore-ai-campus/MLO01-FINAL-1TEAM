@@ -157,3 +157,19 @@ def test_parse_source_skips_blank_comment_and_colonless_header_lines(extra):
     plain, plain_body = parse_source(SRC)
     meta, body = parse_source(SRC.replace("version_tag: v1.2", f"version_tag: v1.2\n{extra}"))
     assert (meta, body) == (plain, plain_body)
+
+
+@pytest.mark.parametrize("key", ["step_prev", "step_next", "glossary_terms"])
+@pytest.mark.parametrize("written, read", [
+    ("IT-FIN-001", ["IT-FIN-001"]), ('"IT-FIN-001"', ["IT-FIN-001"]), ("IT-FIN-001  # 앞 단계", ["IT-FIN-001"]), ("[IT-FIN-001]", ["IT-FIN-001"]),
+    ("", []), ('""', []), ("[]", []), ("null", []), ("7", 7),
+])
+def test_a_list_key_takes_one_value_without_brackets(key, written, read):
+    assert parse_source(f"---\ndoc_id: D\n{key}: {written}\n---\n본문")[0][key] == read
+
+
+def test_one_value_hashes_like_a_list_of_one_and_empty_values_as_before():
+    def digest(line):
+        return content_hash(*parse_source(f"---\ndoc_id: D\n{line}---\n본문"))
+    assert digest("step_prev: D-1\n") == digest("step_prev: [D-1]\n") != digest("")
+    assert {digest(line) for line in ("step_prev:\n", "step_prev: null\n", "step_prev: []\n")} == {digest("")}
