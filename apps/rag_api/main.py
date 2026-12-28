@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 from rag_api.adapters.rest.routes import admin_router, router
 from rag_api.audit.later import drain
 from rag_api.auth import setup as local_auth
+from rag_api.capture.routes import PATH as CAPTURE_PATH
 from rag_api.contracts.common import trace_id
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.age_backend import verify_age_ready
@@ -50,6 +51,8 @@ from rag_shared.rate_limits import create_limiter, watch_policy, watch_settings
 from rag_shared.policy_settings import reject_retired_env
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.request_limits import RequestLimitsMiddleware
+from rag_shared.text_reading.client import text_reader
+from rag_shared.text_reading.settings import TextReadingSettings
 
 log = logging.getLogger(__name__)
 AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 쓰기(원문 보기 · 골라 묻기 감사, 답변 기록)를 기다리는 시간 상한. 넘으면 잃은 요청을 알림
@@ -156,6 +159,7 @@ async def lifespan(app: FastAPI):
         log.warning("ACTIVE_PACKS 환경 변수는 더 이상 사용하지 않으며 무시됩니다(DB system_setting('active_packs') 사용)",
                     extra={"event": "startup.deprecated_env", "code": "ACTIVE_PACKS"})
     cfg = Config.from_env()
+    text_reading = TextReadingSettings.from_env()
     policy = cfg.llm_transfer_policy
     # 없거나 판이 다르면(SHA-256) DB 에 붙기 전에 멈춤(계약 3.4: 900자 추정으로 대신하지 않음)
     tokenizer = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
@@ -208,6 +212,8 @@ async def lifespan(app: FastAPI):
         app.state.engine, app.state.archive = search.engine, search.archive
         async with pool.acquire() as conn:
             await models.follow(app.state, conn)
+        app.state.text_reader = text_reader(text_reading)
+        log.info("캡처로 묻기의 글자 읽기 서버: %s", "있음" if app.state.text_reader else "없음(기능이 꺼짐)", extra={"event": "startup.text_reading"})
         app.state.llm = llm = LLMClient(cfg, approve=policy.approval(app.state.llm_approval)) if cfg.llm_url else None
         on_pack_change(snap.active_pack)
         if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
@@ -231,6 +237,8 @@ async def lifespan(app: FastAPI):
         await asyncio.gather(*refreshers, return_exceptions=True)
         if llm:
             await llm.close()
+        if app.state.text_reader is not None:
+            await app.state.text_reader.close()
         if owned_pipe_sync is not None:
             await owned_pipe_sync.close()
         await drain(AUDIT_DRAIN_S)  # 풀을 닫기 전에: 남은 감사 줄이 닫힌 풀에 쓰이지 않게
@@ -242,6 +250,7 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
                pipe_sync_client=None, upload_review_policy: UploadReviewPermissions | None = None) -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan)
     app.state.llm_approval = llm_approval
+    app.state.text_reader = None
     app.state._injected_pipe_sync_client = pipe_sync_client
     app.state.pipe_sync_client = pipe_sync_client
     if upload_review_policy is not None:  # 시험 통로: 설정 스냅샷의 upload_review_permissions 를 덮음(workflow_policy.upload_review_policy)
@@ -251,7 +260,7 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
     install_error_handlers(app, trace_id)
     local_auth.install(app)
     # 본문 크기 상한도 여기서만. FastAPI(max_body_size=…)를 적으면 라우트마다 물려받아 회사 한도를 덮음
-    app.add_middleware(RequestLimitsMiddleware, own_size={})
+    app.add_middleware(RequestLimitsMiddleware, own_size={router.prefix + CAPTURE_PATH: ("capture", "max_bytes")})
     metrics.install(app, metrics.API)  # 뒤에 더한 것이 바깥: 본문 크기로 끊은 413 도 셈
     app.add_middleware(logs.TraceLogs, trace_id=trace_id)
     if auth_resolver is not None:

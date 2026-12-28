@@ -19,6 +19,7 @@ from rag_api.adapters.rest.deps import (
 )
 from rag_api.adapters.search import run_search
 from rag_api.auth.context import AuthContext
+from rag_api.capture.routes import capture_open
 from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.documents import AclDenied, DocumentComparison, DocumentResponse
 from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest, FeedbackValidationError
@@ -56,7 +57,7 @@ UI_LIMITS = frozenset((
 
 @router.get("/ui/context", include_in_schema=False)
 async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str, Any]:
-    """WEB 화면의 부서 선택 메뉴 · 내 역할의 이름 · 워크플로우 권한 요약 · 입력칸 한도 · 올릴 수 있는 형식을 제공한다."""
+    """WEB 화면의 부서 선택 메뉴 · 내 역할의 이름 · 워크플로우 권한 요약 · 입력칸 한도 · 올릴 수 있는 형식 · 캡처로 물을 수 있는지를 제공한다."""
     response.headers["Cache-Control"] = "private, no-store"
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
     who = request_reader(request, ctx)
@@ -75,6 +76,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
             "can_change_roles": active and changes_any(ctx, roles, request_policy(request, "account_permissions"))},  # 역할 바꾸기 메뉴
         "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
         "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed", "review"}),
+        "capture": {"available": active and capture_open(request), "max_bytes": request_policy(request, "capture").max_bytes},
     }
 
 

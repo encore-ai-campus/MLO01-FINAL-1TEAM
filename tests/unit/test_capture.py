@@ -1,0 +1,222 @@
+"""캡처로 묻기: 그림의 확인, 글을 다듬고 가리고 코드를 찾는 규칙, 경로가 본문보다 먼저 보는 것."""
+import asyncio
+from datetime import UTC, datetime
+from uuid import UUID
+
+import httpx
+import pytest
+from asgi_client import request
+from fakes import settings_snapshot
+from reading_server import jpeg, png
+
+from rag_api import main
+from rag_api.capture.image import JPEG, PIXELS_MAX, PNG, NotAnImage, check_image
+from rag_api.capture.words import error_codes, shown_lines
+from rag_shared import metrics
+from rag_shared.auth_context import AuthContext, get_auth_context
+from rag_shared.policy_settings import DEFAULTS
+from rag_shared.text_reading import BUSY, FAILURES, ReadFailed
+
+URL = "/api/v1/capture/text"
+BLOCK = DEFAULTS["input_pii_policy"].block_types
+
+
+# --- 그림 ---
+@pytest.mark.parametrize("data, kind", [
+    (png(), PNG), (png(5000, 5000), PNG), (jpeg(), JPEG), (jpeg(sof=0xC2), JPEG), (jpeg(6000, 4000), JPEG),
+    (jpeg(before=b"\xff\xff\xe1\x00\x04ab\xff\xdb\x00\x03x\xff\xc4\x00\x03x"), JPEG)])  # 채움 · 여러 구간 · DHT(크기가 아님)
+def test_pictures_we_take(data, kind):
+    check_image(data, kind)
+
+
+@pytest.mark.parametrize("data, kind", [
+    (b"", PNG), (b"", JPEG), (b"GIF89a" + b"\0" * 40, PNG), (png(), JPEG), (jpeg(), PNG), (png()[:24], PNG), (png(0, 5), PNG), (png(5, 0), PNG),
+    (b"%PDF-1.7" + b"\0" * 40, JPEG), (jpeg(0, 5), JPEG), (jpeg(5, 0), JPEG), (jpeg()[:12], JPEG), (b"\xff\xd8", JPEG),
+    (jpeg(sof=0xC4), JPEG),  # 크기가 없음
+    (jpeg(before=b"junk"), JPEG), (jpeg(before=b"\xff\xda\x00\x02"), JPEG),  # 크기보다 그림이 먼저
+    (b"\x89PNG\r\n\x1a\n" + b"\0" * 40, PNG)])
+def test_not_a_picture(data, kind):
+    with pytest.raises(NotAnImage, match="그림이 아닙니다"):
+        check_image(data, kind)
+
+
+@pytest.mark.parametrize("make, kind", [(png, PNG), (jpeg, JPEG)])
+def test_a_small_file_that_unfolds_too_large(make, kind):
+    check_image(make(5000, PIXELS_MAX // 5000), kind)
+    with pytest.raises(NotAnImage, match="가로 × 세로"):
+        check_image(make(5000, PIXELS_MAX // 5000 + 1), kind)
+
+
+# --- 글 ---
+def test_numbers_the_company_blocks_are_hidden_even_across_lines():
+    assert shown_lines(["신청자 900101-1234567 님", "계좌번호", "110-123-456789"], BLOCK) == ["신청자 [주민번호] 님", "계좌번호", "[계좌번호]"]
+    assert shown_lines(["９００１０１－１２３４５６７"], BLOCK) == ["[주민번호]"]
+    assert shown_lines(["900101\u200b-1234567"], BLOCK) == ["[주민번호]"]
+
+
+def test_only_the_kinds_the_company_blocks():
+    line = "담당 010-1234-5678"
+    assert shown_lines([line], BLOCK) == [line]
+    assert shown_lines([line], (*BLOCK, "phone_number")) == ["담당 [연락처]"]
+
+
+def test_lines_are_tidied_so_they_can_be_asked_again():
+    assert shown_lines(["  결재   차단\t알림 ", "", "a\x00b\ud800", "위\n아래", " \u200b "], BLOCK) == ["결재 차단 알림", "ab", "위", "아래"]
+    assert shown_lines([], BLOCK) == []
+
+
+@pytest.mark.parametrize("line, codes", [
+    ("오류 코드: ERR-403 입니다", ["ERR-403"]), ("코드ERR-403이 나왔습니다.", ["ERR-403"]), ("[ERR-BUDGET-OVER]", ["ERR-BUDGET-OVER"]),
+    ("ERR-403, ERR-404", ["ERR-403", "ERR-404"]), ("ERR-403-", ["ERR-403"]), ("ERR- 403", []), ("MYERR-403", []), ("ERR.403", []), ("", [])])
+def test_error_codes(line, codes):
+    assert [found.code for found in error_codes([line], ["ERR-"])] == codes
+
+
+def test_a_code_is_told_once_with_its_first_line():
+    found = error_codes(["알림", "ERR-1", "ERR-2 ERR-1"], ["ERR-"])
+    assert [(f.code, f.line) for f in found] == [("ERR-1", 1), ("ERR-2", 2)]
+
+
+def test_prefixes_are_the_company_s():
+    line = "E1024 Employee HR_7 ERR-403"
+    assert [f.code for f in error_codes([line], ["E", "HR_"])] == ["E1024", "HR_7"]
+    assert error_codes([line], []) == []
+    assert [f.code for f in error_codes(["AB-CD-1"], ["AB-", "AB-CD-"])] == ["AB-CD-1"]
+
+
+def test_full_width_codes_are_found_and_hidden_numbers_are_not_codes():
+    assert [f.code for f in error_codes(shown_lines(["ＥＲＲ－４０３"], BLOCK), ["ERR-"])] == ["ERR-403"]
+    assert error_codes(shown_lines(["ERR-900101-1234567"], BLOCK), ["ERR-"]) == []
+
+
+# --- 경로 ---
+class Reader:
+    timeout_s = 0.2
+
+    def __init__(self, error: str | None = None, busy=False, lines=("ERR-403",)):
+        self.error, self.busy, self.lines, self.taken, self.images = error, busy, lines, 0, []
+
+    def slot(self):
+        return self
+
+    async def __aenter__(self):
+        if self.busy:
+            raise ReadFailed(BUSY)
+        self.taken += 1
+
+    async def __aexit__(self, *exc):
+        self.taken -= 1
+
+    async def read(self, image, media_type):
+        assert self.taken == 1
+        self.images.append((image, media_type))
+        if self.error:
+            raise ReadFailed(self.error)
+        return list(self.lines)
+
+
+def app_for(status="ACTIVE", reader=None, **settings):
+    async def who():
+        if status is None:
+            return AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=datetime.now(UTC))
+        return AuthContext(principal_type="user", user_id=UUID(int=1), status=status, dept_code="FIN", extra_depts=[], role="EMPLOYEE",
+                           active_pack="it_service", snapshot_at=datetime.now(UTC))
+    app = main.create_app()
+    app.dependency_overrides[get_auth_context] = who
+    app.state.settings_snapshot = settings_snapshot(capture=DEFAULTS["capture"].model_copy(update=settings))
+    app.state.text_reader = reader
+    return app
+
+
+def send(app, body=png(), kind="image/png"):
+    return request(app, "POST", URL, content=body, headers={"content-type": kind})
+
+
+def ended() -> dict[str, float]:
+    return {s.labels["outcome"]: s.value for family in metrics.CAPTURES.collect() for s in family.samples if s.value}
+
+
+def test_what_comes_back():
+    reader = Reader(lines=["전결 한도 초과", "오류 ERR-403", "문의 900101-1234567"])
+    response = send(app_for(reader=reader), kind="Image/PNG; x=1")
+    body = response.json()
+    assert (response.status_code, body.pop("trace_id")[:4]) == (200, "cap-")
+    assert body == {"lines": ["전결 한도 초과", "오류 ERR-403", "문의 [주민번호]"], "error_codes": [{"code": "ERR-403", "line": 1}]}
+    assert reader.images == [(png(), "image/png")] and reader.taken == 0
+
+
+@pytest.mark.parametrize("app, status, code", [
+    (lambda r: app_for(None, r), 401, "UNAUTHENTICATED"), (lambda r: app_for("PENDING", r), 403, "ACCOUNT_PENDING"),
+    (lambda r: app_for("REJECTED", r), 403, "ACCOUNT_REJECTED"), (lambda r: app_for(reader=None), 404, "NOT_FOUND"),
+    (lambda r: app_for(reader=r, enabled=False), 404, "NOT_FOUND"), (lambda r: app_for(reader=Reader(busy=True)), 503, "SERVICE_UNAVAILABLE")],
+    ids=["비로그인", "승인 전", "거절", "주소 없음", "끔", "자리 없음"])
+def test_the_answer_comes_before_the_body(app, status, code):
+    async def body():
+        raise AssertionError("본문을 읽음")
+        yield b""
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app(Reader())), base_url="http://test") as client:
+            return await client.post(URL, content=body(), headers={"content-type": "image/png"})
+    response = asyncio.run(go())
+    assert (response.status_code, response.json()["error"]["code"]) == (status, code)
+
+
+@pytest.mark.parametrize("body, kind", [(b"not a picture", "image/png"), (jpeg(), "image/png"), (png(9000, 9000), "image/png"), (b"", "image/png"),
+                                        (png(), "image/webp"), (png(), "multipart/form-data"), (png(), "")])
+def test_what_is_not_a_picture_is_refused_and_not_sent_on(body, kind):
+    reader = Reader()
+    response = send(app_for(reader=reader), body, kind)
+    assert (response.status_code, response.json()["error"]["code"]) == (422, "VALIDATION_FAILED")
+    assert reader.images == [] and reader.taken == 0
+
+
+def test_the_size_is_the_company_s():
+    picture = png(body=b"x" * 100_000)  # 다른 경로의 본문 상한 64KB 보다 큼
+    reader = Reader()
+    assert send(app_for(reader=reader, max_bytes=len(picture)), picture).status_code == 200
+    assert send(app_for(reader=reader, max_bytes=len(picture) - 1), picture).status_code == 413
+    assert len(reader.images) == 1
+
+    async def parts():  # 길이를 알리지 않고 보내도 받는 도중에 끊음
+        yield picture[:50_000]
+        yield picture[50_000:]
+    response = send(app_for(reader=reader, max_bytes=60_000), parts())
+    assert (response.status_code, len(reader.images)) == (413, 1)
+    other = request(app_for(reader=reader, max_bytes=len(picture)), "POST", "/api/v1/search/documents", content=picture, headers={"content-type": "application/json"})
+    assert other.status_code == 413
+
+
+@pytest.mark.parametrize("failure", FAILURES)
+def test_a_failed_reading_is_503_with_a_code_in_log_and_metric_only(failure, caplog):
+    before = ended()
+    response = send(app_for(reader=Reader(error=failure)))
+    assert (response.status_code, response.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE") and failure not in response.text
+    [record] = [r for r in caplog.records if getattr(r, "event", None) == "capture.failed"]
+    assert record.code == failure and record.duration_ms >= 0
+    assert ended() == before | {failure: before.get(failure, 0) + 1}
+
+
+def test_a_slow_sender_does_not_hold_the_slot():
+    async def slowly():
+        yield png()[:10]
+        await asyncio.sleep(5)
+        yield png()[10:]
+    reader, before = Reader(), ended()
+    assert send(app_for(reader=reader), slowly()).status_code == 503
+    assert reader.taken == 0 and reader.images == []
+    assert ended()["NOT_RECEIVED"] == before.get("NOT_RECEIVED", 0) + 1
+
+
+def test_reading_and_wrong_pictures_are_counted():
+    before = ended()
+    send(app_for(reader=Reader()))
+    send(app_for(reader=Reader()), b"not a picture")
+    assert {name: count - before.get(name, 0) for name, count in ended().items() if count != before.get(name, 0)} == {"read": 1, "NOT_AN_IMAGE": 1}
+
+
+@pytest.mark.parametrize("app, available", [
+    (lambda: app_for(reader=Reader()), True), (lambda: app_for(reader=None), False), (lambda: app_for(reader=Reader(), enabled=False), False),
+    (lambda: app_for(None, Reader()), False), (lambda: app_for("PENDING", Reader()), False)], ids=["됨", "주소 없음", "끔", "비로그인", "승인 전"])
+def test_the_screen_is_told_whether_it_may_offer_it(app, available):
+    assert request(app(), "GET", "/api/v1/ui/context").json()["capture"] == {"available": available, "max_bytes": 5_242_880}
