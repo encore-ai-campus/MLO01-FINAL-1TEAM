@@ -42,6 +42,9 @@ class Roster(Journal):
                 raise ValueError("legacy fixture: use a fresh lab journal with verified dates")
             db.execute("""CREATE TABLE IF NOT EXISTS lab_hold(
                 person TEXT PRIMARY KEY, digest TEXT NOT NULL, blocked_at REAL NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS lab_security(
+                person TEXT PRIMARY KEY, sequence INTEGER NOT NULL, locked INTEGER NOT NULL,
+                epoch INTEGER NOT NULL, CHECK(locked IN (0,1)))""")
             # Synthetic HR data lives outside the audit log. Never persist credentials.
             db.execute("""CREATE TABLE IF NOT EXISTS lab_payload(
                 job TEXT PRIMARY KEY, body TEXT NOT NULL)""")
@@ -179,9 +182,48 @@ class Roster(Journal):
             row = self.person(db, e.user)
             return bool(row and row["digest"] == fingerprint(e) and not self.hold(db, e.user))
 
-    def session_current(self, user, version):
+    @staticmethod
+    def security(db, user):
+        row = db.execute("SELECT locked,epoch FROM lab_security WHERE person=?",
+                         (str(user),)).fetchone()
+        return (bool(row[0]), row[1]) if row else (False, 0)
+
+    def observe_lock(self, user, guid, *, locked, sequence):
+        """Trusted ordered observations only. Never unlock AD or update HR from AD."""
+        if (type(locked) is not bool or type(sequence) is not int or not 0 < sequence < 2**63
+                or not isinstance(user, UUID) or not isinstance(guid, UUID)):
+            raise ValueError("invalid lock observation")
+        with self.tx() as db:
+            owner = f"{self.company.key}/{user}"
+            if not db.execute("SELECT 1 FROM identity_map WHERE owner=? AND guid=?",
+                              (owner, str(guid))).fetchone():
+                raise ValueError("unverified identity")
+            prior = db.execute("SELECT * FROM lab_security WHERE person=?", (str(user),)).fetchone()
+            if prior and sequence <= prior["sequence"]:
+                if sequence == prior["sequence"] and bool(prior["locked"]) != locked:
+                    raise ValueError("conflicting observation")
+                return "ignored"
+            old, epoch = self.security(db, user)
+            db.execute("""INSERT INTO lab_security VALUES(?,?,?,?)
+                ON CONFLICT(person) DO UPDATE SET sequence=excluded.sequence,
+                locked=excluded.locked,epoch=excluded.epoch""",
+                       (str(user), sequence, int(locked), epoch + int(locked and not old)))
+            if old != locked:
+                try:
+                    self.record(db, self.person(db, user)["job"],
+                                "lock_observed" if locked else "unlock_observed")
+                except AuditUnavailable:
+                    if locked:
+                        return "blocked_audit_unavailable"
+                    raise  # roll back the release of the lock
+            return "recorded"
+
+    def session_current(self, user, version, *, security_epoch=0):
         """An additional deny gate. Never sufficient to issue a cookie or grant a document."""
         with self.tx() as db:
+            locked, epoch = self.security(db, user)
+            if locked or type(security_epoch) is not int or epoch != security_epoch:
+                return False
             row = db.execute("""SELECT 1 FROM lab_hr h JOIN work w ON h.job=w.job AND h.digest=w.digest
               WHERE h.person=? AND h.version=? AND h.state='active' AND w.status='succeeded'
               AND h.hire_date<=? AND NOT EXISTS (SELECT 1 FROM lab_hold WHERE person=h.person)""",

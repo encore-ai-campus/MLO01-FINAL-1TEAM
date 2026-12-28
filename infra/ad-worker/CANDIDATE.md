@@ -2,6 +2,8 @@
 
 2026년 12월 28일. [Compose](compose.candidate.yaml)와 [이미지 명세](Dockerfile.candidate)는 격리 실행과 읽기 전용 사전 검사를 제공한다. 유효한 작업 결정이 있어도 이 이미지로 실계정을 만들거나 AD에 쓰지 않는다. 운영 소비자와 서비스 비밀은 포함하지 않았다.
 
+[격리 Docker 재기동·복구 실측과 승인 조건](../../docs/ad-lifecycle/release-readiness.md)
+
 ## 실행 대상
 
 | 대상 | 동작 | 종료 조건 |

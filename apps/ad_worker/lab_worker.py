@@ -75,8 +75,12 @@ class LabWorker(Worker):
         decision.validate(self.policy)
         if not self.journal.current(decision):
             return "not_current"
-        if STATES[decision.action] == "active" and decision.hire_date > self.journal.today():
-            return "waiting_hire_date"
+        if STATES[decision.action] == "active":
+            if decision.hire_date > self.journal.today():
+                return "waiting_hire_date"
+            with self.journal.tx() as db:
+                if self.journal.security(db, decision.user)[0]:
+                    return "waiting_unlock"
         try:
             return super().process(decision)
         except AuditUnavailable:
@@ -117,6 +121,8 @@ class LabWorker(Worker):
             with store.tx() as db:
                 store._current(db, e.key, token)
                 if store.person(db, e.user)["digest"] != fingerprint(e) or store.hold(db, e.user):
+                    raise Review()
+                if active and store.security(db, e.user)[0]:
                     raise Review()
                 fixture.apply(e, step, before, after)
             if self._read(e, after.guid) != after:

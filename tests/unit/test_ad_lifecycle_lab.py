@@ -467,6 +467,7 @@ class LabTest(unittest.TestCase):
         self.assertEqual(self.audit(self.event).count("start_create_disabled"), 1)
 
     def test_process_restart_after_durable_retry(self):
+        import os
         import subprocess
         import sys
         source = """
@@ -488,6 +489,7 @@ if hr.approve(e)!='accepted' or LabWorker(hr,port).process(e)!='retry_wait':
         e = self.event
         subprocess.run([sys.executable, "-B", "-c", source, str(self.file),
                         *map(str, (self.co.key, self.top, e.user, e.request, e.proposer, e.approver))],
+                       env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2] / "apps")),
                        timeout=30, check=True)
         self.restart()
         self.assertEqual(self.worker.run_job(e.key), "retry_wait")
@@ -521,3 +523,84 @@ if hr.approve(e)!='accepted' or LabWorker(hr,port).process(e)!='retry_wait':
         self.assertEqual(self.worker.run_job(back.key), "succeeded")
         self.assertTrue(self.directory.read(item.guid).enabled)
         self.assertEqual(self.worker.inspect(back), set())
+
+    def test_lock_observation_revokes_past_sessions_even_after_unlock(self):
+        event = self.event
+        item = self.run_event(event)
+        self.directory.entries[item.guid] = replace(item, must_change=False)
+        day = date(2026, 12, 24)
+        state = Access(self.co.key, "ad", item.guid, item.guid, True, True, True, True, True, False, day)
+        first = evaluate(self.worker, event, state, "authenticated", day)
+        self.assertEqual((first.status, first.security_epoch), (200, 0))
+        self.hr.observe_lock(event.user, item.guid, locked=True, sequence=2)
+        self.restart()
+        self.assertEqual(evaluate(self.worker, event, state, "authenticated", day).status, 401)
+        self.assertFalse(self.hr.session_current(event.user, 1))
+        self.assertEqual(self.hr.observe_lock(event.user, item.guid, locked=False, sequence=1), "ignored")
+        self.assertEqual(self.hr.observe_lock(event.user, item.guid, locked=True, sequence=2), "ignored")
+        self.assertEqual(self.audit(event).count("lock_observed"), 1)
+        with self.assertRaises(ValueError):
+            self.hr.observe_lock(event.user, item.guid, locked=False, sequence=2)
+        self.hr.observe_lock(event.user, item.guid, locked=False, sequence=3)
+        self.assertFalse(self.hr.session_current(event.user, 1, security_epoch=first.security_epoch))
+        fresh = evaluate(self.worker, event, state, "authenticated", day)
+        self.assertEqual((fresh.status, fresh.security_epoch), (200, 1))
+        self.assertTrue(self.hr.session_current(event.user, 1, security_epoch=fresh.security_epoch))
+        self.assertEqual(self.directory.read(item.guid).enabled, True)
+        self.assertTrue(self.hr.current(event))
+
+    def test_unverified_lock_cannot_modify_different_account(self):
+        item = self.run_event(self.event)
+        for bad in (uuid4(), next(x.guid for x in self.directory.entries.values() if x.user == self.top)):
+            with self.assertRaises(ValueError):
+                self.hr.observe_lock(item.user, bad, locked=True, sequence=1)
+        self.assertTrue(self.hr.session_current(item.user, 1))
+
+    def test_lock_blocks_promotion_but_not_termination(self):
+        item = self.run_event(self.event)
+        self.hr.observe_lock(item.user, item.guid, locked=True, sequence=1)
+        promotion = self.next_event(self.event, "change", position="P3", role="dept_manager")
+        self.hr.approve(promotion)
+        self.assertEqual(self.worker.run_job(promotion.key), "waiting_unlock")
+        self.assertEqual(self.directory.read(item.guid), item)
+        retired = self.next_event(promotion, "retire")
+        end = self.run_event(retired)
+        self.assertFalse(end.enabled or end.groups)
+        self.assertEqual(end.ou, self.co.retired)
+        self.assertEqual(self.worker.run_job(promotion.key), "not_current")
+        self.hr.observe_lock(item.user, item.guid, locked=False, sequence=2)
+        self.assertFalse(self.hr.session_current(item.user, retired.version, security_epoch=1))
+
+    def test_lock_audit_error_cannot_reopen_access(self):
+        from ad_worker.lab_roster import AuditUnavailable
+        item = self.run_event(self.event)
+        self.fail_audit("lock_observed")
+        self.assertEqual(self.hr.observe_lock(item.user, item.guid, locked=True, sequence=1),
+                         "blocked_audit_unavailable")
+        self.restart()
+        self.assertFalse(self.hr.session_current(item.user, 1))
+        with self.hr.tx() as db:
+            db.execute("UPDATE inject SET event='unlock_observed'")
+        with self.assertRaises(AuditUnavailable):
+            self.hr.observe_lock(item.user, item.guid, locked=False, sequence=2)
+        self.assertFalse(self.hr.session_current(item.user, 1, security_epoch=1))
+
+    def test_grade_alone_does_not_elevate_and_role_only_recovers(self):
+        first = self.run_event(self.event)
+        grade = self.next_event(self.event, "change", position="P3")
+        changed = self.run_event(grade)
+        self.assertEqual(first.groups, changed.groups)
+        self.assertEqual(changed.attributes[2], "P3")
+        role = self.next_event(grade, "change", role="dept_manager")
+        self.hr.approve(role)
+        self.directory.lose_reply = "add_" + role_group(self.co, "dept_manager").hex
+        self.assertEqual(self.worker.run_job(role.key), "manual_review")
+        self.assertFalse(self.directory.read(first.guid).enabled)
+        self.restart()
+        self.worker.confirm_receipt(role)
+        self.assertEqual(self.worker.run_job(role.key), "succeeded")
+        self.assertEqual(self.worker.run_job(role.key), "succeeded")
+        final = self.directory.read(first.guid)
+        self.assertEqual(final.ou, first.ou)
+        self.assertEqual(final.groups, {self.co.route("ENG")[1], role_group(self.co, "dept_manager")})
+        self.assertNotIn("done_admin_move", self.audit(role))

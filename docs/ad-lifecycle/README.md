@@ -2,7 +2,7 @@
 
 2026년 12월 28일 기준. 최종 발표와 현재 릴리스는 LOCAL을 우선한다. 이 후보는 합성 회사와 임시 SQLite 원장을 사용하는 시험 코드다. 운영 큐, LDAP 쓰기 어댑터, 로그인 화면, 공통 인증 모듈에서 이 코드를 호출하지 않는다.
 
-[12월 28일 구현 대조와 시험 근거](integration.md) · [APP01 적용 후보와 복구 순서](../../infra/ad-worker/CANDIDATE.md)
+[12월 28일 2차 검증과 운영 승인 목록](release-readiness.md) · [오전 구현 대조와 시험 근거](integration.md) · [APP01 적용 후보와 복구 순서](../../infra/ad-worker/CANDIDATE.md)
 
 ![업무톡 인증과 인사 처리 구조](figures/architecture.png)
 

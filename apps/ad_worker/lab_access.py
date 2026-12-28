@@ -12,6 +12,7 @@ from .worker import Review
 class Outcome:
     status: int
     gate: str
+    security_epoch: int | None = None
 
 
 def evaluate(worker: LabWorker, event, state: Access, result: str, today: date) -> Outcome:
@@ -27,6 +28,9 @@ def evaluate(worker: LabWorker, event, state: Access, result: str, today: date) 
     roster = worker.journal
     with roster.tx() as db:
         linked = roster.mapping(db, event)
+        locked, epoch = roster.security(db, event.user)
+    if locked:
+        return Outcome(401, "deny")
     if not linked or state.mapped_guid != UUID(linked):
         return Outcome(403, "deny")
     try:
@@ -37,9 +41,11 @@ def evaluate(worker: LabWorker, event, state: Access, result: str, today: date) 
         return Outcome(503, "unavailable")
     except Review:
         return Outcome(403, "deny")
-    if not roster.session_current(event.user, event.version):
+    if not roster.session_current(event.user, event.version, security_epoch=epoch):
         return Outcome(403, "deny")
     if account.must_change:
         state = replace(state, first_change=True)
     gate = access_gate(worker.policy, state, today)
-    return Outcome(200 if gate == "continue_existing_auth_context" else 403, gate)
+    if gate == "continue_existing_auth_context":
+        return Outcome(200, gate, epoch)
+    return Outcome(403, gate)
