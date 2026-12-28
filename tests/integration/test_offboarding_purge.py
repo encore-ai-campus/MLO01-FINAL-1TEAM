@@ -404,6 +404,44 @@ def test_without_the_deleting_key_the_original_stays_and_the_account_is_not_done
     scene(go)
 
 
+class Unsure:
+    """HEAD 가 `sure` 번 뒤부터 물은 판이 아닌 답(`version`)을 하는 S3. 지우라는 것은 적기만 하고 지우지 않음."""
+
+    def __init__(self, s3, version: str | None, sure: int) -> None:
+        self.s3, self.version, self.sure, self.deleted = s3, version, sure, []
+
+    def __getattr__(self, name):
+        return getattr(self.s3, name)
+
+    def head_object(self, **asked):
+        self.sure -= 1
+        return self.s3.head_object(**asked) | ({} if self.sure >= 0 else {"VersionId": self.version})
+
+    def delete_objects(self, *, Delete, **_):
+        self.deleted += [item["VersionId"] for item in Delete["Objects"]]
+        return {}
+
+
+@pytest.mark.parametrize("version", [None, "another-version"], ids=["missing", "other"])
+@pytest.mark.parametrize("sure", [1, 2], ids=["before_removing", "after_removing"])
+def test_an_original_the_store_does_not_confirm_is_neither_removed_nor_called_gone(scene, sure, version):
+    """지우기 앞에 물은 판이라고 확인되지 않으면 아무것도 지우지 않고, 지운 뒤에 확인되지 않으면 끝난 것으로 적지 않음."""
+    async def go(k: Scene):
+        await k.publish("IT-FIN-701", f"## 제1조 (문의)\n{EMAIL}\n")
+        await k.leaves()
+        original = (await k.intakes("IT-FIN-701"))[0]["object_version_id"]
+        real, store = k.originals, Unsure(k.s.s3, version, sure)
+        k.originals = k.remover = S3Storage(store, k.s.raw)
+        for _ in range(2):  # 다음 밤에도 확인되지 않으면 그대로
+            assert await k.purge() == (1, 0, 1)
+            assert store.deleted == [original] * (sure - 1) and real.read("IT-FIN-701.md", original)
+            assert (await k.record())["state"] == "open" and (await k.record())["first_done_at"] is None
+            assert not await k.owner.fetchval("SELECT count(*) FROM doc_lineage_event WHERE stage = 'redacted'")
+        k.originals = k.remover = real
+        assert await k.purge() == (0, 1, 0) and (await k.record())["state"] == "done" and k.original("IT-FIN-701", original) is None
+    scene(go)
+
+
 def test_a_store_that_does_not_answer_stops_the_run(scene, monkeypatch):
     async def go(k: Scene):
         for n in range(7):
