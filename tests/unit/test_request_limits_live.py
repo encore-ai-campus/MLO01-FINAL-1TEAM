@@ -161,9 +161,9 @@ def test_ui_context_tells_the_screen_only_the_input_limits(app):
 
 
 def test_ui_context_tells_the_screen_the_formats_but_not_the_conversion_limits(app):
-    formats = DEFAULTS["upload_formats"].model_copy(update={"allowed": ("md", "pdf")})
+    formats = DEFAULTS["upload_formats"].model_copy(update={"allowed": ("md", "pdf"), "review": ("pdf",)})
     app.state.settings_snapshot = settings_snapshot(departments={"FIN": "재무"}, upload_formats=formats)
-    assert request(app, "GET", "/api/v1/ui/context").json()["upload_formats"] == {"allowed": ["md", "pdf"]}
+    assert request(app, "GET", "/api/v1/ui/context").json()["upload_formats"] == {"allowed": ["md", "pdf"], "review": ["pdf"]}
 
 
 def test_swagger_shows_the_default_in_words_not_a_fixed_number(app):

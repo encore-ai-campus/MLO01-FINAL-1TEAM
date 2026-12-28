@@ -70,7 +70,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
             name for name in get_args(ManageAction) if permitted(manage, Action(name))],  # 한 문서라도 할 수 있는 관리 행위(메뉴)
             "can_change_roles": active and changes_any(ctx, roles, request_policy(request, "account_permissions"))},  # 역할 바꾸기 메뉴
         "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
-        "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed"}),
+        "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed", "review"}),
     }
 
 

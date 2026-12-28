@@ -164,18 +164,18 @@ WAITING = UploadAnswer(None, requires_review=True, waiting=True)
 NO_RULE, OTHER_DEPT = UploadAnswer("role_required"), UploadAnswer("dept_forbidden")
 
 
-def _upload(policy, ctx, new, now=None, form="md") -> UploadAnswer:
-    return evaluate_upload(policy, granted(default_reader(ctx), policy.rules), form, new, now)
+def _upload(policy, ctx, new, now=None, always_review=False) -> UploadAnswer:
+    return evaluate_upload(policy, granted(default_reader(ctx), policy.rules), new, now, always_review)
 
 
-def test_a_converted_document_goes_to_review_unless_a_rule_publishes_that_format():
-    """Markdown 만 바로 게시하는 관리자(옛 기본값): 바꾼 글은 사람이 한 번 봄. 검수 대기 판이 있으면 관리자도 입구에서 막힘."""
+def test_a_review_format_goes_to_review_whoever_uploads_it():
+    """바꾼 글은 권한과 관계없이 사람이 한 번 봄. 검수 대기 판이 있으면 관리자도 입구에서 막힘. Markdown 은 전과 같음."""
     admin, doc, waiting = _ctx("ADMIN", "COMMON"), _doc("FIN"), _doc("FIN", has_pending_review=True)
-    policy = read_old(_raw_default())
-    assert _upload(policy, admin, doc, doc, form="pdf") == REVIEW and _upload(policy, admin, doc, waiting, form="pdf") == WAITING
+    policy = DEFAULT_UPLOAD_REVIEW_PERMISSIONS
+    assert _upload(policy, admin, doc, doc, always_review=True) == REVIEW and _upload(policy, admin, doc, waiting, always_review=True) == WAITING
     assert _upload(policy, admin, doc, doc) == _upload(policy, admin, doc, waiting) == DIRECT  # 바로 게시는 대기 판이 있어도 됨(경계 계약 4.3)
     overwrite = policy.model_copy(update={"block_overwrite_pending_review": False})
-    assert _upload(overwrite, admin, doc, waiting, form="pdf") == REVIEW
+    assert _upload(overwrite, admin, doc, waiting, always_review=True) == REVIEW
 
 
 def test_the_default_rules_answer_uploads():
