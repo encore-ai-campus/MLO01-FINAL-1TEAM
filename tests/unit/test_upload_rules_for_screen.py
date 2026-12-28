@@ -3,7 +3,7 @@ import itertools
 import random
 from dataclasses import asdict, replace
 
-from company_rules import ACTIONS, DIRECT, KINDS, UPLOADS, new_setting, read_by_hand
+from company_rules import ACTIONS, KINDS, new_setting, read_by_hand
 from test_protection import person
 from test_upload_review_same_as_before import ACCESS, DOCS, PEOPLE
 
@@ -61,9 +61,8 @@ def test_own_dept_is_told_as_the_real_department():
     kinds = ["ojt_guide", "standard_template", "benchmark_reference"]
     row = {"actions": ["upload_new", "upload_version"], "dept_owners": ["FIN"], "doc_types": kinds, "security_levels": ["B", "C"], "formats": list(FORMATS)}
     assert capabilities_for(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, default_reader(person("EMPLOYEE", "FIN")))["upload_rules"] == [row]
-    work, direct = capabilities_for(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, default_reader(person("ADMIN", "FIN")))["upload_rules"]
-    assert work["dept_owners"] == direct["dept_owners"] == ["*"] and work["actions"] == list(ACTIONS[:3])  # 검수는 올리기의 줄이 아님
-    assert (direct["actions"], direct["formats"], work["formats"]) == ([*UPLOADS, *DIRECT], ["md"], list(FORMATS))
+    [admin] = capabilities_for(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, default_reader(person("ADMIN", "FIN")))["upload_rules"]
+    assert (admin["dept_owners"], admin["formats"]) == (["*"], list(FORMATS)) and admin["actions"] == list(ACTIONS[:3])  # 검수는 올리기의 줄이 아님
     for blank in (None, " "):
         seen = capabilities_for(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, default_reader(person("DEPT_MANAGER", blank)))
         assert (seen["can_upload"], seen["upload_rules"], seen["always_requires_review"], seen["can_review"]) == (False, [], True, True)

@@ -67,3 +67,35 @@ def test_it_does_not_push_out_a_version_that_already_waits(on_site):  # noqa: F8
         assert await s.owner.fetchval("SELECT version_status FROM document_version WHERE version_id = $1", waiting["version_id"]) == "pending_review"
         assert await s.owner.fetchval("SELECT current_version_id FROM document") == now
     on_site(go)
+
+
+def test_even_the_company_administrator_reads_a_version_with_a_blocked_number_first(on_site):  # noqa: F811
+    """회사 설정은 기본값. 전사 관리자의 바꾼 문서는 바로 게시되고 경고가 진행 상태에 보임. 막는 번호가 남은 것만 멈추고, 본 뒤에 스스로 승인할 수 있음."""
+    async def go(s):
+        for name, data, status in (("a.docx", docx(RULE), "active"), ("a.pdf", pdf(lines(RULE, PHONE)), "active"), ("a.pdf", pdf(lines(RULE, RRN)), "pending_review")):
+            got = await s.accepted(name, data, "ceo", **WHERE)
+            await s.run()
+            v = await s.version(got["doc_id"])
+            assert v["version_status"] == status
+            assert (await s.status(got["job_id"], "ceo"))["warnings"] == v["convert_warnings"]
+        assert v["convert_warnings"] == ["WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1"]
+        assert (await s.call("POST", f"/{got['doc_id']}/versions/{v['version_id']}/approve", "ceo", json={})).status_code == 202
+        await s.run()
+        assert (await s.version(got["doc_id"]))["version_status"] == "active"
+    on_site(go)
+
+
+@pytest.mark.parametrize(("name", "data"), [("a.md", MD.format("첫").encode()), ("a.pdf", pdf(lines(RULE)))])
+def test_a_system_administrator_waits_for_someone_else_by_default(on_site, name, data):  # noqa: F811
+    async def go(s):
+        got = await s.accepted(name, data, "admin", **WHERE)
+        await s.run()
+        v = await s.version(got["doc_id"])
+        assert v["version_status"] == "pending_review"
+        path = f"/{got['doc_id']}/versions/{v['version_id']}/approve"
+        mine = await s.call("POST", path, "admin", json={})
+        assert (mine.status_code, mine.json()["error"]["message"]) == (403, "본인이 올린 문서는 직접 승인할 수 없습니다.")
+        assert (await s.call("POST", path, "fin", json={})).status_code == 202
+        await s.run()
+        assert (await s.version(got["doc_id"]))["version_status"] == "active"
+    on_site(go)

@@ -6,7 +6,7 @@ import pytest
 from convert_files import docx, hwpx
 from company_rules import COMPANIES, new_setting, read_by_hand
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
-from test_upload_rules_before import DEPTS_OF, DOCUMENTS, KINDS, PEOPLE, make_pipe, person, text, upload
+from test_upload_rules_before import DEPTS_OF, DOCUMENTS, KINDS, PEOPLE, context, make_pipe, person, text, upload
 
 from readers import default_reader
 from rag_shared.errors import NOT_ALLOWED
@@ -51,7 +51,7 @@ async def new_version(app, doc_id: str, kind: str | None = None) -> str | tuple:
     "마: 전산은 Markdown 만 바로 게시, 직원은 Word 만 올림": {
         ("admin", "HR", "ojt_guide", "C", "md"): "게시", ("admin", "HR", "ojt_guide", "C", "hwpx"): "검수", ("emp", "FIN", "ojt_guide", "C", "docx"): "검수",
         ("emp", "FIN", "ojt_guide", "C", "pdf"): NO_RULE, ("emp", "FIN", "ojt_guide", "C", "md"): NO_RULE},
-    "기본값": {("admin", "HR", "ojt_guide", "C", "md"): "게시", **{("admin", "HR", "ojt_guide", "C", form): "검수" for form in ("docx", "hwpx", "pdf")},
+    "기본값": {**{("admin", "HR", "ojt_guide", "C", form): "검수" for form in ("md", "docx", "hwpx", "pdf")},
             ("fin", "FIN", "ojt_guide", "C", "pdf"): "검수", ("emp", "FIN", "ojt_guide", "C", "hwpx"): "검수"},
 }.items())
 def test_each_company_uploads_by_its_own_rules(name, want):
@@ -60,6 +60,22 @@ def test_each_company_uploads_by_its_own_rules(name, want):
     async def run():
         return {asked: await new_document(make_pipe(WHO[asked[0]], policy), *asked[1:]) for asked in want}
     assert asyncio.run(run()) == want
+
+
+@pytest.mark.parametrize("name", [*COMPANIES, "규칙 없음"])
+def test_the_company_administrator_publishes_every_format_in_every_company(name):
+    """전사 관리자는 규칙과 상관없음. 화면에도 네 형식이 모두 바로 게시로 보임."""
+    policy = UploadReviewPermissions.model_validate(COMPANIES.get(name) or {"rules": [], "deny": [], "block_overwrite_pending_review": True})
+    ceo = person("CEO", "COMMON")
+
+    async def run():
+        for form in FILES:
+            assert await new_document(make_pipe(ceo, policy), "FIN", "official_policy", "A", form) == "게시"
+        seen = await context(ceo, policy)
+        assert (seen["can_upload"], seen["always_requires_review"]) == (True, False)
+    asyncio.run(run())
+    [row] = capabilities_for(policy, default_reader(ceo))["upload_rules"]
+    assert row["formats"] == list(FILES) and {"publish_new", "publish_version"} <= {*row["actions"]}
 
 
 @pytest.mark.parametrize("name", COMPANIES)

@@ -92,8 +92,7 @@ def test_a_new_document_has_nothing_to_hide_but_a_new_version_does():
     admin = granted(default_reader(person("ADMIN", "FIN")), DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules)
     doc = {"dept_owner": "HR", "doc_type": "official_policy", "security_level": "A", "allowed_depts": ["HR"]}
     then = {"doc_type": "official_policy", "security_level": "A"}
-    for action in (Action.UPLOAD_NEW, Action.PUBLISH_NEW):
-        assert decide(admin, action, doc) == Decision(True)
+    assert decide(admin, Action.UPLOAD_NEW, doc) == Decision(True)
     for action in (Action.UPLOAD_VERSION, Action.PUBLISH_VERSION, Action.CHANGE_DOC_TYPE):
         assert decide(admin, action, doc, then) == Decision(False, "grade_a_denied", hidden=True)
     assert decide(admin, Action.APPROVE, doc, then).allowed  # 검수 내용은 전사 관리자가 지나감

@@ -16,6 +16,7 @@ from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy.permission import Action, granted
 from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
+from rag_shared.upload_formats import FORMATS
 from rag_shared.workflow_policy import REVIEW_REASONS, PendingVersion, UploadAnswer, can_open_review, capabilities_for, evaluate_review, evaluate_upload
 
 # 지운 apps/rag_shared/document_workflow_policy.yaml(0c9b6a06) 그대로. 기본값 상수가 같은 내용인지 대조
@@ -168,9 +169,9 @@ def _upload(policy, ctx, new, now=None, form="md") -> UploadAnswer:
 
 
 def test_a_converted_document_goes_to_review_unless_a_rule_publishes_that_format():
-    """기본값에서 바꾼 글은 사람이 한 번 봄. 검수 대기 판이 있으면 관리자도 입구에서 막힘. Markdown 은 전과 같음."""
+    """Markdown 만 바로 게시하는 관리자(옛 기본값): 바꾼 글은 사람이 한 번 봄. 검수 대기 판이 있으면 관리자도 입구에서 막힘."""
     admin, doc, waiting = _ctx("ADMIN", "COMMON"), _doc("FIN"), _doc("FIN", has_pending_review=True)
-    policy = DEFAULT_UPLOAD_REVIEW_PERMISSIONS
+    policy = read_old(_raw_default())
     assert _upload(policy, admin, doc, doc, form="pdf") == REVIEW and _upload(policy, admin, doc, waiting, form="pdf") == WAITING
     assert _upload(policy, admin, doc, doc) == _upload(policy, admin, doc, waiting) == DIRECT  # 바로 게시는 대기 판이 있어도 됨(경계 계약 4.3)
     overwrite = policy.model_copy(update={"block_overwrite_pending_review": False})
@@ -180,7 +181,7 @@ def test_a_converted_document_goes_to_review_unless_a_rule_publishes_that_format
 def test_the_default_rules_answer_uploads():
     policy = DEFAULT_UPLOAD_REVIEW_PERMISSIONS
     mgr, emp, newhire = _ctx("DEPT_MANAGER", user_id=MGR_ID), _ctx("EMPLOYEE", user_id=EMP_ID), _ctx("NEW_HIRE", user_id=NEWHIRE_ID)
-    assert _upload(policy, _ctx("ADMIN", "COMMON"), _doc("FIN", "official_policy", "A") | {"allowed_depts": ["FIN"]}) == DIRECT  # 자기가 못 읽을 A급도 새로 올림
+    assert _upload(policy, _ctx("ADMIN", "COMMON"), _doc("FIN", "official_policy", "A") | {"allowed_depts": ["FIN"]}) == REVIEW  # 자기가 못 읽을 A급도 새로 올림
     assert _upload(policy, mgr, _doc("ENG", "official_policy", "A")) == REVIEW
     sop = _doc("ENG", "official_policy", "B")
     assert _upload(policy, mgr, sop, {**sop, "has_pending_review": True}) == WAITING
@@ -201,7 +202,21 @@ def test_a_new_version_of_a_hidden_document_is_told_apart_from_a_missing_rule():
     for ctx in (_ctx("ADMIN", "COMMON"), _ctx("DEPT_MANAGER", "FIN"), _ctx("EMPLOYEE", "FIN")):
         for kind in ("official_policy", "ojt_guide"):
             assert _upload(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, ctx, {**hidden, "doc_type": kind}, hidden) == UploadAnswer("grade_a_denied", hidden=True)
-    assert _upload(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, _ctx("ADMIN", "COMMON"), hidden) == DIRECT  # 새 문서에는 숨길 것이 없음
+    assert _upload(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, _ctx("ADMIN", "COMMON"), hidden) == REVIEW  # 새 문서에는 숨길 것이 없음
+
+
+def test_nobody_but_the_company_administrator_publishes_or_approves_their_own_by_default():
+    """기본값: 시스템 관리자의 것도 다른 사람이 봄. 자기 것은 승인하지 못하고 반려는 됨. 전사 관리자는 바로 게시하고 자기 것도 승인함."""
+    policy, doc = DEFAULT_UPLOAD_REVIEW_PERMISSIONS, _doc("ENG", "official_policy")
+
+    def approves(ctx, by, action=Action.APPROVE):
+        return evaluate_review(policy, granted(default_reader(ctx), policy.review_rules), action, doc, PendingVersion("official_policy", "C", by))
+    admin, mgr, ceo = _ctx("ADMIN", "COMMON"), _ctx("DEPT_MANAGER", user_id=MGR_ID), _ctx("CEO", "COMMON", user_id=OTHER_ID)
+    for form in FORMATS:
+        assert _upload(policy, admin, doc, form=form) == _upload(policy, admin, doc, doc, form) == _upload(policy, mgr, doc, form=form) == REVIEW
+        assert _upload(policy, ceo, doc, form=form) == _upload(policy, ceo, doc, doc | {"has_pending_review": True}, form) == DIRECT
+    assert approves(admin, ADMIN_ID) == approves(mgr, MGR_ID) == "본인이 올린 문서는 직접 승인할 수 없습니다."
+    assert approves(admin, ADMIN_ID, Action.REJECT) is approves(mgr, ADMIN_ID) is approves(admin, MGR_ID) is approves(ceo, OTHER_ID) is None
 
 
 def _direct_ojt() -> dict:
