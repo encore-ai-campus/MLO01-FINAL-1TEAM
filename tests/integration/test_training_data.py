@@ -82,6 +82,7 @@ def test_the_labeled_answers_become_numbers_in_groups(lab):
         whole = json.dumps([manifest, rows], ensure_ascii=False)
         assert not [w for w in ("비밀", "정산", "휴가", "::", "qa-", "C1", "D1") if w in whole]
         assert not [w for w in ("비밀", "정산", "::v1.0") if w.encode() in path.with_name("rows.parquet").read_bytes()]
+        await asyncio.sleep(1)  # 폴더 이름의 때가 초까지라 같은 초에 다시 만들면 거절됨
         assert await call("build_training_data") == (jobs.OK, 4, 0)  # 다시 만들면 새 폴더
     lab(work)
 
