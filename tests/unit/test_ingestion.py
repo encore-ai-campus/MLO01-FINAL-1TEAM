@@ -995,8 +995,11 @@ def test_dept_manager_pending_review_conflict_returns_409_without_acl_denied(app
     assert (res.status_code, res.json()["error"]["code"]) == (409, "CONFLICT")
     assert app.state.intake.denied == []
 
-    # ADMIN immediate publish (requires_review=False) still allowed per boundary contract 4.3
-    act_as(app, who("ADMIN", "COMMON"))
+    act_as(app, who("ADMIN", "COMMON"))  # 기본값에서는 시스템 관리자의 것도 검수라 같이 막힘
+    assert upload(app, DOC, mode="new_version", doc_id="IT-FIN-008").status_code == 409
+
+    # Immediate publish (requires_review=False) still allowed per boundary contract 4.3
+    act_as(app, who("CEO", "COMMON"))
     res_admin = upload(app, DOC, mode="new_version", doc_id="IT-FIN-008", stored=[])
     assert res_admin.status_code == 202, res_admin.text
     assert app.state.intake.jobs[res_admin.json()["job_id"]].requires_review is False

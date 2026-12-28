@@ -52,7 +52,7 @@ def test_defaults_match_current_behavior():
         "evidence_max_chars": 12000, "markdown_max_chars": 20000}  # builder.md 5.3
     assert DEFAULTS["original_reconcile"].model_dump(mode="json") == {"close_removed": True, "confirm_minutes": 30, "max_removed": 5}  # 내리기는 16차 172줄, 수는 원문 없음
     assert DEFAULTS["auto_classify"].model_dump(mode="json") == {  # 0.60 · HR · FIN · 바로 게시는 04 ERD v2.1 64 · 65줄, 나머지는 원문 없음
-        "min_confidence": 0.6, "sensitive_depts": ["HR", "FIN"], "sensitive_share": 0.2, "publish_clear": True, "hold_dept": "COMMON",
+        "min_confidence": 0.6, "sensitive_depts": ["HR", "FIN"], "sensitive_share": 0.2, "publish_formats": ["md"], "hold_dept": "COMMON",
         "hold_words": ["정리해고", "기밀", "대외비", "비공개"], "rule_title_words": ["규정", "규칙", "세칙", "내규", "지침"], "form_title_words": ["양식", "서식", "신청서"]}
     # 규칙의 칸이 늘면 여기서 실패함: 뒤 단계의 칸은 그 단계의 키의 하위 모델에만 더함(옛 앱이 저장된 값을 못 읽음)
     every = {"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"], "security_levels": ["A", "B", "C", "D"]}
@@ -95,10 +95,10 @@ def test_answer_evidence_refuses_values_that_turn_a_condition_off(raw):
         parse_setting("answer_evidence", raw)
 
 
-FORMATS = {"allowed": ["md", "docx", "hwpx", "pdf"], "review": ["docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60}
+FORMATS = {"allowed": ["md", "docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60}
 
 
-@pytest.mark.parametrize("change", [{"allowed": ["md"], "review": []}, {"review": ["md"]}, {"max_pages": 1, "timeout_seconds": 5},
+@pytest.mark.parametrize("change", [{"allowed": ["md"]}, {"allowed": ["pdf", "md"]}, {"max_pages": 1, "timeout_seconds": 5},
                                     {"max_pages": 600, "timeout_seconds": 300}])
 def test_upload_formats_accepts_the_ends_and_markdown_only(change):
     assert parse_setting("upload_formats", FORMATS | change).model_dump(mode="json") == FORMATS | change
@@ -106,8 +106,8 @@ def test_upload_formats_accepts_the_ends_and_markdown_only(change):
 
 @pytest.mark.parametrize("raw", [
     *({k: v for k, v in FORMATS.items() if k != name} for name in FORMATS), FORMATS | {"typo": 1},
-    FORMATS | {"allowed": ["docx", "hwpx", "pdf"]}, FORMATS | {"allowed": ["md"]}, FORMATS | {"allowed": ["md", "md"], "review": []},
-    FORMATS | {"allowed": ["md", "hwp"], "review": []}, FORMATS | {"review": ["pdf", "pdf"]}, FORMATS | {"review": None},
+    FORMATS | {"allowed": ["docx", "hwpx", "pdf"]}, FORMATS | {"allowed": []}, FORMATS | {"allowed": ["md", "md"]},
+    FORMATS | {"allowed": ["md", "hwp"]}, FORMATS | {"review": []}, FORMATS | {"review": ["pdf"]},
     *(FORMATS | {"max_pages": v} for v in (0, 601, "300", 300.0)), *(FORMATS | {"timeout_seconds": v} for v in (4, 301, True))])
 def test_upload_formats_rejects_what_the_db_check_rejects(raw):
     with pytest.raises(ValidationError):

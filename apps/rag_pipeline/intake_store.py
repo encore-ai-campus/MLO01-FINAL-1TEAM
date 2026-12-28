@@ -20,6 +20,7 @@ from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Viewer, stored_view
 from rag_shared.upload_formats import MARKDOWN
 from rag_shared.version_header import REPLACES_KEY, own_header
+from rag_shared.workflow_policy import BATCH
 
 # 접수 기록의 일시 오류: 같은 요청 안에서 다시 씀(pipeline.md §3.2). 그 밖의 오류는 바로 올림
 TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.SerializationError,
@@ -27,7 +28,6 @@ TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.Se
 DEFAULT_INTAKE_RETRY_DELAYS_S = (0.2, 0.6, 1.2)
 RETRY_DELAYS_S = DEFAULT_INTAKE_RETRY_DELAYS_S  # 합쳐 2초 안 [제안]
 S3_IO_TIMEOUT_S = DEFAULT_S3_IO_TIMEOUT_S
-BATCH = "batch_import"  # 이관 명령이 접수한 길(`via`)
 
 
 def reservation_conflict() -> ApiError:

@@ -77,6 +77,8 @@ def _ver(vid=V1, tag="v1.0", status="active", *, start=date(2026, 1, 1), end=Non
         "head": head,
         "source_format": "md",
         "convert_warnings": [],
+        "uploaded_by": None,
+        "via": "upload",
         "content_hash": "a" * 64,
     }
 
@@ -395,6 +397,7 @@ def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
         "effective_from": date(2026, 12, 10), "effective_to": None,
         "created_at": datetime(2026, 12, 10, 10, 0, tzinfo=KST), "pii_purged_at": None,
         "uploaded_by": mgr_id,
+        "via": "upload",
         "source_format": "pdf",
         "convert_warnings": ["WARN:CONVERT_IMAGE:2:p3-4"],
         "head": ('---\ndoc_id: IT-HR-001\ntitle: "인사 규정"\ndoc_type: official_policy\ndept_owner: HR\n'
