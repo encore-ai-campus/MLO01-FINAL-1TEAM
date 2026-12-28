@@ -29,11 +29,13 @@ class Web01Session(TestCase):
         self.context_failure = None
         self.client = self.site()
 
-    def site(self, enabled=True, origin="https://app.test"):
+    def site(self, enabled=True, origin="https://app.test", pipe=None):
         with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": str(enabled).lower(),
                                      "WEB_LOGIN_REQUIRED": "false", "APP_API_ORIGIN": "",
                                      "WEB_EXTENDED_API_ENABLED": "true"}):
-            web = create_app(api_origin=origin, public_origin=ORIGIN, transport=httpx.MockTransport(self.api))
+            web = create_app(api_origin=origin, public_origin=ORIGIN, transport=httpx.MockTransport(self.api),
+                             pipe_origin="https://pipe.test" if pipe else None,
+                             pipe_transport=httpx.MockTransport(pipe) if pipe else None)
         return self.enterContext(TestClient(web, base_url=ORIGIN, follow_redirects=False, client=("127.0.0.1", 12001)))
 
     def api(self, req):
@@ -55,6 +57,7 @@ class Web01Session(TestCase):
         if self.context_failure is not None:
             return self.context_failure
         return httpx.Response(200, json={
+            "workflow_capabilities": getattr(self, "capabilities", None),
             "departments": {}, "authenticated": valid, "account_user_id": ACCOUNT["user_id"] if valid else None,
             "account_role": self.account["role"] if valid else None, "account_dept": "HR" if valid else None,
         })
@@ -217,6 +220,25 @@ class Web01Session(TestCase):
         self.assertEqual(self.observed, ["observe", "observe"])
         self.client.get(HOME, headers=SESSION)
         self.assertEqual(self.observed[-2:], [None, None])
+
+    def test_authorized_job_poll_reaches_pipe_without_renewal(self):
+        job_id = str(UUID(int=1))
+        self.account = {**ACCOUNT, "role": "dept_manager"}
+        self.capabilities = {"can_upload": True, "allowed_doc_types": ["official_policy"],
+                             "allowed_security_levels": ["B"], "allowed_modes": ["new"]}
+        requests = []
+
+        def status(req):
+            requests.append((req.method, req.url.path, req.headers.get("cookie") == SESSION["Cookie"]))
+            return httpx.Response(200, json={"job_id": job_id, "status": "processing"})
+
+        client = self.site(pipe=status)
+        response = client.get(f"/ui/documents/jobs/{job_id}", headers=SESSION)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["job_id"], job_id)
+        self.assertEqual(requests, [("GET", f"/admin/v1/ingestion/uploads/{job_id}", True)])
+        self.assertEqual(self.calls, [ME, CONTEXT])
+        self.assertEqual(self.observed, ["observe", "observe"])
 
     def test_acl_and_contact_information(self):
         self.document_failure = httpx.Response(403, json={"error": {
