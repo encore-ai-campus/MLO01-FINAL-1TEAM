@@ -111,7 +111,7 @@ def test_joined_cells_push_the_next_ones_aside():
 
 def test_a_wrong_number_of_joined_cells_is_cut():
     [table] = laid("table", '<table><tr><td rowspan="999999999" colspan="999999999">가</td></tr><tr><td>나</td></tr></table>')
-    assert table.cells == (Cell(0, 0, 2, 200, "가"), Cell(1, 200, 1, 1, "나"))
+    assert table.cells == (Cell(0, 0, 2, 1000, "가"), Cell(1, 1000, 1, 1, "나"))
 
 
 def test_a_chart_is_a_table_and_pictures_say_nothing():

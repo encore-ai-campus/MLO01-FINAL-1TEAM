@@ -4,7 +4,7 @@ from itertools import count
 
 from rag_shared.text_reading import Cell
 
-SPAN_MAX = 200  # 잘못 적힌 합침 수가 메모리를 채우지 않게
+SPAN_MAX = 1000  # HTML 표준의 `colspan` 끝. 잘못 적힌 수가 메모리를 채우지 않게
 
 
 class _Rows(HTMLParser):
