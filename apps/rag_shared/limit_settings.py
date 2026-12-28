@@ -1,7 +1,7 @@
 """Single operator file for startup request limits and published rate policy."""
 import os
 import re
-from datetime import time
+from datetime import date, time
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -9,7 +9,9 @@ from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+from pydantic import (
+    AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator,
+)
 
 from rag_shared.yaml_loader import UniqueKeyLoader
 
@@ -18,6 +20,8 @@ PATH_ENV = "RAG_API_LIMITS_FILE"
 KEY_ENV = "RAG_RATE_LIMIT_KEY"
 Positive = Annotated[StrictInt, Field(gt=0)]
 NonNegative = Annotated[StrictInt, Field(ge=0)]
+# Request limits reach SQL (LIMIT n + 1) and request models; PostgreSQL integer keeps every one representable.
+REQUEST_LIMIT_MAX = 2**31 - 1
 Feature = Literal["search", "qa", "document", "upload", "archive", "feedback"]
 FEATURES = frozenset(("search", "qa", "document", "upload", "archive", "feedback"))
 PUBLIC_FEATURES = frozenset(("search", "document"))
@@ -79,15 +83,23 @@ class RequestLimits(SettingsModel):
     ojt_public_questions_max: NonNegative | None = None
     ojt_question_max_chars: Positive | None = None
     reason_max_chars: Positive | None = None
-    # Audit ceilings are the operator's call (no code cap, plan 1.1 C1-C3); 128 is ontology_concept.canonical_term width.
+    # Audit ceilings are the operator's call (no policy cap, plan 1.1 C1-C3); 128 is ontology_concept.canonical_term width.
     audit_limit_default: Positive | None = None
     audit_limit_max: Positive | None = None
-    audit_range_max_days: Positive | None = None
+    # A period longer than the whole calendar has no meaning and overflows timedelta.
+    audit_range_max_days: Annotated[StrictInt, Field(gt=0, le=(date.max - date.min).days + 1)] | None = None
     audit_export_max_rows: Positive | None = None
     concept_term_max_chars: Annotated[StrictInt, Field(gt=0, le=128)] | None = None
     concept_synonyms_max_items: Positive | None = None
     concept_description_max_chars: Positive | None = None
     concept_query_max_chars: Positive | None = None
+
+    @field_validator("*")
+    @classmethod
+    def check_representable(cls, value):
+        if value is not None and value > REQUEST_LIMIT_MAX:
+            raise ValueError(f"request limits must not exceed {REQUEST_LIMIT_MAX}")
+        return value
 
     @model_validator(mode="after")
     def check_default(self):

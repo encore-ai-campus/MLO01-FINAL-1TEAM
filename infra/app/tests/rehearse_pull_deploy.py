@@ -175,3 +175,28 @@ if contract == "v2.2":
     print("PASS: v2.2 APP accepts the additive v2.3 contract and blocks malformed warnings columns", flush=True)
 assert (app / ".env").read_bytes() == env_before
 print("PASS: incompatible DB schema blocked the switch and .env stayed byte-identical", flush=True)
+
+# Exercise the empty-host transaction on the disposable runner only.
+runtime.compose(good, ["rm", "--stop", "--force", "rag-api"])
+second = cd.Runtime(app, "app02")
+second.env = runtime.env.copy()
+second_state = app / "state-app02"
+second_state.mkdir()
+# Share only the disposable DB network and preserve the original fixture.
+config = app / "compose.yml"
+original = config.read_bytes()
+try:
+    with config.open("a") as stream:
+        stream.write("\nnetworks:\n  default:\n    external: true\n    name: app_default\n")
+    with patch.object(second, "candidate", return_value=good):
+        cd.Deployment(second, second_state).run("bootstrap", {k: good[k] for k in ("sha", "digest")})
+    assert second.live()[0] == good["image_id"]
+    cd.Deployment(second, second_state).run("rollback", None)
+    second.require_empty()
+    assert (app / ".env").read_bytes() == env_before
+    print("PASS: APP02 initial deployment, smoke and rollback to empty host", flush=True)
+finally:
+    try:
+        second.compose(good, ["rm", "--stop", "--force", "rag-api"])
+    finally:
+        config.write_bytes(original)

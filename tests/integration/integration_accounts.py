@@ -42,6 +42,7 @@ ISOLATED_LOGIN = {
     "review_deleted": "review-deleted-fixture",
     "mcp_qa_fin": "mcp-qa-fin",
     "doc_admin": "doc-admin-fixture",
+    "audit_formula": "audit-formula-fixture",
 }
 
 
