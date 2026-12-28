@@ -149,7 +149,7 @@ class Contracts(unittest.TestCase):
         self.assertEqual(m["avatar_url"],icon)
         embed=m["embeds"][0]
         self.assertEqual(embed["author"]["icon_url"],icon)
-        self.assertLessEqual(cd.units(embed["fields"][-2]["value"]),400)
+        self.assertLessEqual(cd.units(embed["fields"][-2]["value"]),200)
         self.assertIn("본문 전체 확인",embed["fields"][-1]["value"])
 
     def test_strict_ping(self):

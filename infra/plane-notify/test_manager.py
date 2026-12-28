@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 import configure
 import discord_cards as cards
 import relay
+from relay import project_read as relay_original_read
 import test_card_policy as policy
 import test_shared as shared
 from test_recipients import CFG, DESTS, mention
@@ -67,19 +68,59 @@ class Review(unittest.TestCase):
         with self.assertRaises(ValueError):
             configure.members(rows)
 
-    def verify_missing(self, failure, *, ticket=False, anonymous=False):
+    def test_initial_429_recovers_once_after_restart(self):
+        self.cfg = replace(self.cfg, personal_details=False)
+        error = HTTPError("https://example.invalid",429,"",{"Retry-After":"12"},None)
+        def read(cfg,path):
+            if "comments/" in path:
+                raise error
+            return self.read(cfg,path)
+        with patch.object(relay.time,"time",return_value=100), patch.object(relay,"project_read",read):
+            ev = self.enqueue()
+        with self.q.db() as db:
+            self.assertEqual(db.execute("SELECT routed FROM events").fetchone(),(0,))
+        self.drain()
+        self.assertEqual(self.states(),{DESTS[ARCHIVE]:"SENT"})
+        self.q = relay.Queue(self.q.path)
+        self.assertFalse(self.q.enqueue(ev))
+        with patch.object(relay.time,"time",return_value=111):
+            self.assertFalse(self.q.route_one(self.cfg,DESTS))
+        with patch.object(relay.time,"time",return_value=112):
+            self.assertTrue(self.q.route_one(self.cfg,DESTS))
+        self.drain()
+        self.assertFalse(self.q.route_one(self.cfg,DESTS))
+        self.assertEqual([h for h,_ in self.sent],[ARCHIVE,PERSONAL])
+
+    def test_personal_ticket_legacy_limit_is_200(self):
+        text="가"*199+"🌿"+"나"*900
+        for long in (False,True):
+            for cap in (0,1000):
+                with self.subTest(long=long,cap=cap):
+                    cfg=replace(self.cfg,long_comments=long,ticket_body_limit=cap)
+                    card=relay.detail_embed(cfg,relay.normalize(event(),cfg),["1"*18],
+                                            {"body":text},{})["embeds"][0]
+                    self.assertEqual(cards.units(policy.preview(card)),cap or 200)
+                    self.assertIn("본문 전체 확인",card["fields"][-1]["value"])
+
+    def verify_missing(self, failure, *, ticket=False, anonymous=False, error=None):
         raw = event() if ticket else event("issue_comment", **self.data)
         if anonymous:
             for key in ("actor","created_by","creator"):
                 raw["data"].pop(key,None)
         def broken(c, path):
             if failure in path:
-                raise TimeoutError
+                raise error or TimeoutError()
             return self.read(c,path)
         ev = relay.normalize(raw,self.cfg)
         self.q.enqueue(ev)
         with patch.object(relay,"project_read",side_effect=broken):
-            self.q.route_one(self.cfg,DESTS)
+            for i,t in enumerate([100,105,115,135,225]):
+                with patch.object(relay.time,"time",return_value=t):
+                    self.assertTrue(self.q.route_one(self.cfg,DESTS))
+                    self.assertFalse(self.q.route_one(self.cfg,DESTS))
+                if i<4:
+                    self.assertNotIn("assignee-lookup",self.states())
+                    self.q = relay.Queue(self.q.path)
         self.q = relay.Queue(self.q.path)
         self.assertFalse(self.q.enqueue(ev))
         self.assertFalse(self.q.route_one(self.cfg,DESTS))
@@ -90,6 +131,28 @@ class Review(unittest.TestCase):
     def test_comment_lookup_timeout(self):
         self.verify_missing("comments/")
 
+    def test_comment_lookup_429_exhaustion(self):
+        self.verify_missing("comments/",error=HTTPError("https://example.invalid",429,"",{},None))
+
+    def test_initial_503_directory_recovers_after_restart(self):
+        self.data["comment_html"]="<p>@둘</p>"
+        self.cfg=replace(self.cfg,aliases={"둘":OTHER})
+        with patch.object(relay.time,"time",return_value=100), patch.object(
+                relay,"mention_directory",side_effect=HTTPError("https://example.invalid",503,"",{},None)):
+            self.enqueue()
+        self.q=relay.Queue(self.q.path)
+        with patch.object(relay.time,"time",return_value=105):
+            self.assertTrue(self.q.route_one(self.cfg,DESTS))
+        self.drain()
+        self.assertEqual(len(self.sent),3)
+        self.assertEqual(len(set(h for h,_ in self.sent)),3)
+
+    def test_rate_limit_bound_and_fractional_delay(self):
+        with patch.object(relay.time,"time",return_value=100):
+            self.assertIsNone(relay.read_retry_at(relay.ReadDeferred("3601"),0))
+            self.assertEqual(relay.read_retry_at(relay.ReadDeferred("2.1"),0),103)
+            self.assertEqual(relay.read_retry_at(relay.ReadDeferred("Thu, 01 Jan 1970 00:02:00 GMT"),0),120)
+
     def test_missing_author_and_comment(self):
         self.verify_missing("comments/",anonymous=True)
 
@@ -99,6 +162,102 @@ class Review(unittest.TestCase):
 
     def test_full_ticket_failure(self):
         self.verify_missing("work-items/",ticket=True)
+
+    def test_unrelated_event_routes_while_first_is_waiting(self):
+        self.cfg = replace(self.cfg, personal_details=False)
+        with patch.object(relay.time,"time",return_value=100), patch.object(
+                relay,"project_read",side_effect=TimeoutError):
+            self.enqueue()
+        with patch.object(relay.time,"time",return_value=101):
+            self.enqueue(ticket=True)
+            self.drain()
+        self.assertCountEqual([k for k,_ in self.sent],[ARCHIVE,ARCHIVE,PERSONAL])
+        with patch.object(relay.time,"time",return_value=105):
+            self.assertTrue(self.q.route_one(self.cfg,DESTS))
+        self.drain()
+        self.assertEqual([k for k,_ in self.sent].count(PERSONAL),2)
+        with self.q.db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM route_retry").fetchone(),(0,))
+
+    def test_retry_never_expands_to_replacement_owner(self):
+        def fail(cfg,path):
+            if "comments/" in path:
+                raise TimeoutError
+            return self.read(cfg,path)
+        with patch.object(relay.time,"time",return_value=100), patch.object(relay,"project_read",fail):
+            self.enqueue()
+        self.item["assignees"]=[OTHER]
+        self.q.route_one(self.cfg,DESTS)
+        self.drain()
+        self.assertEqual(self.states(),{DESTS[ARCHIVE]:"SENT","assignee-lookup":"HELD"})
+
+    def test_initial_item_timeout_retains_webhook_assignee_boundary(self):
+        with patch.object(relay.time,"time",return_value=100),patch.object(
+                relay,"project_read",side_effect=TimeoutError):
+            self.enqueue(ticket=True)
+        self.item["assignees"]=[OTHER]
+        self.q.route_one(self.cfg,DESTS)
+        self.drain()
+        self.assertEqual([h for h,_ in self.sent],[ARCHIVE])
+        self.assertEqual(self.states()["assignee-lookup"],"HELD")
+
+    def test_retry_does_not_replace_unknown_or_redirect(self):
+        with patch.object(relay.time,"time",return_value=100), patch.object(
+                relay,"project_read",side_effect=TimeoutError):
+            self.enqueue()
+        self.q.send_one(self.cfg,DESTS,lambda *_:("UNKNOWN","",0))
+        self.q = relay.Queue(self.q.path)
+        self.q.route_one(replace(self.cfg,routes={}),DESTS)
+        self.drain()
+        self.assertEqual(self.states(),{DESTS[ARCHIVE]:"UNKNOWN","assignee-lookup":"HELD"})
+        self.assertFalse(self.sent)
+
+    def test_expired_credentials_never_post(self):
+        with patch.object(relay,"project_read",relay_original_read), self.assertLogs(relay.LOG) as log:
+            def unauthorized(url,**kwargs):
+                if url==ARCHIVE:
+                    return metadata(url,**kwargs)
+                raise HTTPError(url,401,"",{},None)
+            with patch.object(relay,"exchange",side_effect=unauthorized):
+                self.enqueue()
+                self.drain()
+        self.assertIn("Plane GET 401",str(log.output))
+        self.assertEqual(self.states(),{DESTS[ARCHIVE]:"HELD","assignee-lookup":"HELD"})
+        self.assertFalse(self.sent)
+
+    def test_public_recovers_after_75_seconds(self):
+        self.enqueue()
+        for t in (100,105,115,135):
+            with patch.object(relay.time,"time",return_value=t),patch.object(
+                    relay,"project_read",side_effect=TimeoutError):
+                self.drain()
+        self.assertEqual(set(self.states().values()),{"RETRY"})
+        self.active.remove(USER)
+        with patch.object(relay.time,"time",return_value=225):
+            self.drain()
+        self.assertEqual(self.states(),{DESTS[ARCHIVE]:"SENT",DESTS[PERSONAL]:"HELD"})
+
+    def test_external_without_policy_holds_even_summary(self):
+        self.cfg=replace(self.cfg,archive_details=False,personal_details=False)
+        self.data.update(access="EXTERNAL")
+        self.enqueue()
+        self.drain()
+        self.assertFalse(self.sent)
+        self.assertEqual(set(self.states().values()),{"HELD"})
+
+    def test_empty_fallback_can_recover_later(self):
+        with self.q.db(fallback=True):
+            pass
+        self.q.recover_one()
+        with self.q.db(fallback=True) as db:
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone(),("ok",))
+        self.assertFalse(self.q.route_one(self.cfg,DESTS))
+
+    def test_unknown_word_is_not_a_registered_mention(self):
+        self.data["comment_html"]="<p>@param</p>"
+        self.enqueue()
+        self.drain()
+        self.assertEqual(self.states(),{DESTS[ARCHIVE]:"SENT",DESTS[PERSONAL]:"SENT"})
 
     def test_read_backoff_then_revocation(self):
         self.enqueue()
@@ -176,7 +335,7 @@ class Boundaries(unittest.TestCase):
                 with socket.create_connection(server.server_address,timeout=3) as first:
                     self.assertTrue(entered.wait(2))
                     with socket.create_connection(server.server_address,timeout=3) as extra:
-                        self.assertEqual(extra.recv(1),b"")
+                        self.assertIn(b"503 Service Unavailable",extra.recv(256))
                     self.assertEqual(first.recv(1),b"")
             finally:
                 server.shutdown()
@@ -214,3 +373,11 @@ class Boundaries(unittest.TestCase):
                            ("담당자 변경",0xE67E22),("발송 장애",0x992D22)]:
             self.assertEqual(cards.EVENT_COLORS[name],color)
             self.assertIsNone(relay.normalize(event(name),CFG))
+
+    def test_extended_credential_labels_and_full_sentence(self):
+        for label in ("패스코드","엑세스 키","암 호","passphrase","인증번호","접속키","pass"):
+            self.assertNotIn("SAMPLE",cards.comment_text(label+": SAMPLE"))
+        for line in ("토큰 사용량 집계를 고쳤습니다","webhook 재시도 문서 확인 부탁","토큰 사용량 통계 검토"):
+            self.assertEqual(cards.comment_text(line),line)
+            self.assertNotIn("SAMPLE",cards.comment_text(line+" = SAMPLE"))
+        self.assertNotIn("SAMPLE",cards.comment_text("host="*16000+"SAMPLE"))

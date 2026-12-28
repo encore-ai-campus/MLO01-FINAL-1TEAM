@@ -267,7 +267,7 @@ def build():
                 3200 if settings["PLANE_LONG_COMMENTS"] == "1" else 400)
     archive_limit = policy.get("PLANE_ARCHIVE_COMMENT_LIMIT", cfg.archive_comment_limit)
     ticket_limit = policy.get("PLANE_TICKET_BODY_LIMIT", cfg.ticket_body_limit)
-    print("신규 업무 설명 최대 UTF-16", ticket_limit or "기존 채널별 한도")
+    print("신규 업무 설명 최대 UTF-16", ticket_limit or 200)
     print(f"PLANE_LONG_COMMENTS={settings['PLANE_LONG_COMMENTS']} · 상세 활성 시 댓글 최대 {limit}자(UTF-16)")
     print("상세 활성 시 제목·작성자·댓글 미리 보기, 신규 티켓은 담당자·상태·우선순위 포함")
     print(f"PLANE_ARCHIVE_DETAILS={archive_details} · 공용 개인 멘션 없음",

@@ -4,6 +4,7 @@ import fcntl
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -15,6 +16,7 @@ import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -73,7 +75,7 @@ class Config:
     archive_channel: str = ""
     archive_comment_limit: int = 200
     personal_comment_limit: int = 3200
-    ticket_body_limit: int = 0  # unset keeps the previous per-audience preview
+    ticket_body_limit: int = 0  # unset preserves the 200-unit ticket preview on both routes
 
     @classmethod
     def from_env(cls):
@@ -376,11 +378,38 @@ def event_author(data):
 
 def project_read(config, resource):
     path = f"/api/v1/workspaces/{config.slug}/projects/{config.project_id}/"
-    return exchange(config.base_url + path + resource, headers={"X-API-Key": config.api_key})
+    try:
+        return exchange(config.base_url + path + resource, headers={"X-API-Key": config.api_key})
+    except HTTPError as error:
+        if error.code == 401:
+            LOG.error("Plane GET 401: check API authentication; no automatic replay")
+        raise
 
 
 class ReadDeferred(Exception):
     """Only a read failed. The Discord POST has not begun."""
+
+
+READ_BACKOFF = (5, 10, 20, 90)
+
+
+def read_retry_at(error, attempts):
+    if attempts >= len(READ_BACKOFF):
+        return None
+    now = time.time()
+    raw = error.args[0]
+    try:
+        if isinstance(raw, str) and "," in raw:
+            deadline = parsedate_to_datetime(raw)
+            if deadline.tzinfo is None:
+                raise ValueError
+            delay = deadline.timestamp() - now
+        else:
+            delay = float(raw)
+        delay = max(1, math.ceil(delay))
+    except (ValueError, TypeError, OverflowError, OSError):
+        delay = READ_BACKOFF[attempts]
+    return now + delay if delay <= 3600 else None
 
 
 def defer_transient(error):
@@ -419,7 +448,7 @@ def private_details(config, event, *, sending=False):
         return {}
 
 
-def lookup_item(config, event, *, required=False, display=None):
+def lookup_item(config, event, *, required=False, display=None, routing=False):
     if not config.api_key or event["kind"] == "page":
         return None if required else event
     try:
@@ -454,8 +483,9 @@ def lookup_item(config, event, *, required=False, display=None):
         return {**event, "assignees": assignees(result),
                 "sequence": seq if type(seq) is int and seq > 0 else event["sequence"]}
     except Exception as error:
-        if display is not None:
+        if routing or display is not None:
             defer_transient(error)
+        if display is not None:
             if isinstance(error, HTTPError) and error.code in (401, 403, 404, 410):
                 display["restricted"] = True
         LOG.warning("Work-item metadata lookup failed")
@@ -485,7 +515,7 @@ def project_members(config):
     return data
 
 
-def mention_directory(config):
+def mention_directory(config, *, registered_labels=None):
     """Index the current project, including name conflicts with unmapped users."""
     data = project_members(config)
     active, owners, seen = set(), {}, set()
@@ -510,6 +540,8 @@ def mention_directory(config):
         index(user.get("display_name") or "", uid)
     for name, uid in (config.aliases or {}).items():
         index(name, uid)
+    if registered_labels is not None:
+        registered_labels.update(name for name, ids in owners.items() if ids.intersection(config.routes))
     unique = {name: next(iter(ids)) for name, ids in owners.items() if len(ids) == 1}
     return active, {name: uid for name, uid in unique.items() if uid in active and uid in config.routes}
 
@@ -745,6 +777,9 @@ class Queue:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS events
               (key TEXT PRIMARY KEY, payload TEXT NOT NULL, routed INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS route_retry
+              (event TEXT PRIMARY KEY, attempts INTEGER NOT NULL, next_try REAL NOT NULL,
+               binding TEXT NOT NULL, owners TEXT);
             CREATE TABLE IF NOT EXISTS deliveries
               (event TEXT NOT NULL, channel TEXT NOT NULL, users TEXT NOT NULL,
                state TEXT NOT NULL DEFAULT 'PENDING', attempts INTEGER NOT NULL DEFAULT 0,
@@ -796,62 +831,108 @@ class Queue:
         if not Path(str(self.path) + ".pending").is_file():
             return
         with self.db(fallback=True, timeout=1) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending'").fetchone():
+                return
             row = db.execute("SELECT key,normalized FROM pending ORDER BY rowid LIMIT 1").fetchone()
             if row:
                 # A crash after the main commit is safe thanks to the original unique key.
                 self.enqueue(json.loads(row[1]))
                 db.execute("DELETE FROM pending WHERE key=?", (row[0],))
 
+    @staticmethod
+    def route_binding(config, destinations):
+        # Bind retries to identities and physical destinations, never webhook strings.
+        routes = sorted((member, uid, destinations.get(url))
+                        for member, (url, uid) in config.routes.items())
+        policy = (config.workspace_id, config.project_id, destinations[config.archive], routes,
+                  config.aliases, config.ticket_mode, config.include_self, config.personal_details)
+        return hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest()
+
+    @staticmethod
+    def comment_targets(config, event):
+        # An edit may remove a recipient, but must never add one. A transient
+        # read is distinct from a completed read with an unverifiable author.
+        details = private_details(config, event, sending=True)
+        actor = details.get("actor")
+        event["actor"] = event["actor"] or actor or ""
+        if not actor or actor != event["actor"] or details.get("restricted"):
+            return False, False
+        if details.get("edited"):
+            return True, False
+        targets = set(event.get("mentions", [])) | set(details["mentions"])
+        unresolved = False
+        if details["tokens"]:
+            registered = set()
+            try:
+                snapshot = mention_directory(config, registered_labels=registered)
+            except Exception as error:
+                defer_transient(error)
+                return False, False
+            targets.update(validated_mentions(config, details, directory_snapshot=snapshot))
+            unresolved = any(t in registered and t not in snapshot[1] for t in details["tokens"])
+        event["mentions"] = sorted(targets)
+        return True, unresolved
+
     def route_one(self, config, destinations):
         with self.db() as db:
-            row = db.execute("SELECT key,payload FROM events WHERE routed=0 ORDER BY rowid LIMIT 1").fetchone()
+            row = db.execute("""SELECT e.key,e.payload,r.attempts,r.binding,r.owners FROM events e
+                LEFT JOIN route_retry r ON r.event=e.key
+                WHERE e.routed=0 AND (r.next_try IS NULL OR r.next_try<=?)
+                ORDER BY e.rowid LIMIT 1""", (time.time(),)).fetchone()
         if not row:
             return False
-        key, data = row
+        key, data, attempts, prior_binding, owners = row
         event = json.loads(data)
         groups = {}
-        lookup_held = False
-        directory_held = False
-        if event["kind"] != "ticket" or config.ticket_mode != "off":
+        lookup_held = directory_held = False
+        due = None
+        binding = self.route_binding(config, destinations)
+        if prior_binding is not None and binding != prior_binding:
+            # Do not redirect an old event to new recipients on restart.
+            lookup_held = True
+        elif event["kind"] != "ticket" or config.ticket_mode != "off":
             needs_owners = bool(config.routes) and (event["kind"] == "comment" or
                                                       (event["kind"] == "ticket" and config.ticket_mode == "full"))
-            current = lookup_item(config, event, required=needs_owners)
-            lookup_held = current is None
-            if current is not None:
-                event = current
-            if (event["kind"] == "ticket" and needs_owners and not config.include_self
-                    and not event["actor"] and not event["assignees"]):
-                lookup_held = True
-            if event["kind"] == "comment" and config.routes and not lookup_held:
-                # Even a valid mention node can be only a subset of the original comment.
-                # Do not add recipients from an edit, another author, or a failed lookup.
-                details = private_details(config, event)
-                actor = details.get("actor")
-                event["actor"] = event["actor"] or actor or ""
-                if actor and actor == event["actor"] and not details.get("edited"):
-                    targets = set(event.get("mentions", [])) | set(details["mentions"])
-                    if details["tokens"]:
-                        try:
-                            snapshot = mention_directory(config)
-                            targets.update(validated_mentions(config, details, directory_snapshot=snapshot))
-                            # A missing active proof must not erase a typed-only route silently.
-                            directory_held = any(t not in snapshot[1] for t in details["tokens"])
-                        except Exception:
-                            lookup_held = True
-                    event["mentions"] = sorted(targets)
-                elif not actor or actor != event["actor"]:
-                    lookup_held = True
-                    LOG.warning("Could not verify comment mentions at routing time")
             groups[destinations[config.archive]] = set()
+            try:
+                current = lookup_item(config, event, required=needs_owners, routing=needs_owners)
+                lookup_held = current is None
+                if current is not None:
+                    event = current
+                    if owners is None:
+                        owners = json.dumps(event["assignees"])
+                    else:
+                        # Never expand a partial lookup to a replacement assignee.
+                        original = set(json.loads(owners))
+                        directory_held = original != set(event["assignees"])
+                        event["assignees"] = sorted(original.intersection(event["assignees"]))
+                if (event["kind"] == "ticket" and needs_owners and not config.include_self
+                        and not event["actor"] and not event["assignees"]):
+                    lookup_held = True
+                if event["kind"] == "comment" and config.routes and not lookup_held:
+                    verified, unresolved = self.comment_targets(config, event)
+                    lookup_held = not verified
+                    directory_held |= unresolved
+            except ReadDeferred as error:
+                due = read_retry_at(error, attempts or 0)
+                if owners is None and event["assignees"]:
+                    owners = json.dumps(event["assignees"])
+                lookup_held = True
             event["recipients"] = {} if lookup_held else personal_routes(config, event, destinations)
             for channel, recipients in event["recipients"].items():
                 groups[channel] = set(recipients.values())
         with self.db() as db:
+            # Archive and lookup progress commit together. A sent or uncertain public
+            # receipt cannot be reset by a lookup retry, restart or duplicate webhook.
             for channel, users in groups.items():
                 db.execute("INSERT OR IGNORE INTO deliveries(event,channel,users) VALUES (?,?,?)",
                            (key, channel, json.dumps(sorted(users))))
+            if due is not None:
+                db.execute("""INSERT OR REPLACE INTO route_retry(event,attempts,next_try,binding,owners)
+                              VALUES (?,?,?,?,?)""", (key, (attempts or 0)+1, due, binding, owners))
+                return True  # Keep routed=0 and the original normalized event.
+            db.execute("DELETE FROM route_retry WHERE event=?", (key,))
             if lookup_held or directory_held:
-                # Reserved non-snowflake audit entry. Never address or retry an unknown recipient.
                 db.execute("""INSERT OR IGNORE INTO deliveries(event,channel,users,state)
                               VALUES (?, 'assignee-lookup', '[]', 'HELD')""", (key,))
             db.execute("UPDATE events SET routed=1,payload=? WHERE key=?", (json.dumps(event), key))
@@ -885,14 +966,10 @@ class Queue:
                 else:
                     message = personal_message(config, event, destinations, hook, channel, users)
             except ReadDeferred as error:
-                delay = error.args[0]
-                try:
-                    delay = max(1, int(delay))
-                except (ValueError, TypeError, OverflowError):
-                    delay = 5 * (2 ** min(attempts, 4))
+                due = read_retry_at(error, attempts)
                 message = None
-                if delay <= 3600 and attempts < 4:
-                    state, next_try = "RETRY", time.time() + delay
+                if due is not None:
+                    state, next_try = "RETRY", due
                 else:
                     state = "HELD"
             except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
@@ -974,6 +1051,12 @@ class Ingress(ThreadingHTTPServer):
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
             LOG.warning("Ingress capacity reached")
+            try:
+                request.settimeout(0.1)
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 8\r\n"
+                                b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
             self.shutdown_request(request)
             return
         try:

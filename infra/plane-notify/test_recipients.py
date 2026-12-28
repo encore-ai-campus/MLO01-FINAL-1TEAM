@@ -119,7 +119,9 @@ class RecipientTests(unittest.TestCase):
                 return response
             return self.read(config, path)
         with patch.object(relay, "project_read", read):
-            self.assertTrue(self.q.route_one(CFG, DESTS))
+            for t in ([100,105,115,135,225] if isinstance(response, TimeoutError) else [100]):
+                with patch.object(relay.time, "time", return_value=t):
+                    self.assertTrue(self.q.route_one(CFG, DESTS))
         # API recovery or reassignment after routing must not fan out on restart.
         with patch.object(relay, "project_read", self.read), patch.object(relay, "exchange", side_effect=metadata):
             for _ in range(2):

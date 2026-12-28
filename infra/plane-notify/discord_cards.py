@@ -54,9 +54,10 @@ SENSITIVE = re.compile(
 # Match labels on a comparison-only copy. Preserve the original paragraph layout.
 LOCAL_CREDENTIAL = re.compile(
     r"비밀번호|패스워드|비밀키|인증키|인증헤더|개인키|토큰|웹후크|웹훅|"
+    r"패스코드|엑세스키|암호(?!화)|인증번호|접속키|passphrase|pass[:=]|"
     r"암호화[^\w]*키|비번|시크릿|서비스키|액세스키|접근키|api키|accesskey|인증코드|"
     r"연결문자열|connectionstring|databaseurl|verificationcode|일회용코드|"
-    r"(?:dsn|server|host)[:=][^;]+;(?:port|user|database|initialcatalog|uid)=", re.IGNORECASE)
+    r"(?:dsn|server|host)[:=](?:[^;]{201}|[^;]{1,200};(?:port|user|database|initialcatalog|uid)=)", re.IGNORECASE)
 
 
 def clean_discord(value):
@@ -64,6 +65,10 @@ def clean_discord(value):
                     if c == "\n" or unicodedata.category(c) not in {"Cf", "Cc", "Cs"})
     value = re.sub(r"(?i)(?:[a-z][a-z0-9+.-]{0,20}://|www\.|discord\.gg/)\S+", "〔링크〕", value)
     compact = re.sub(r"[\s_‐‑–—-]+", "", value)
+    # Only the entire benign sentence is exempt. A suffix may contain a credential.
+    if re.fullmatch(r"(?:토큰 사용량|webhook 재시도) (?:집계|문서|통계|정책|절차)(?:를|을)? "
+                    r"(?:확인|검토|수정|고쳤습니다|수정했습니다)(?: 부탁(?:드립니다)?)?[.!]?", value, re.I):
+        return value
     if (SENSITIVE.search(value) or LOCAL_CREDENTIAL.search(compact)
             or re.search(r"(?i)password|apikey|privatekey|authorization", compact)):
         return "〔민감정보 비공개〕"
@@ -159,11 +164,12 @@ def detail_embed(config, event, users, item, details, *, extra=()):
         if value:
             fields.append({"name": key, "value": value, "inline": True})
     personal = bool(users) or event.get("verified_personal") is True
-    limit = (3200 if config.long_comments else 400) if personal else 200
     if comment:
-        limit = (min(limit, config.personal_comment_limit) if personal else config.archive_comment_limit)
-    elif getattr(config, "ticket_body_limit", 0):
-        limit = config.ticket_body_limit
+        limit = (min(3200 if config.long_comments else 400, config.personal_comment_limit)
+                 if personal else config.archive_comment_limit)
+    else:
+        # Long comments never opt an existing recipient into longer work-item descriptions.
+        limit = getattr(config, "ticket_body_limit", 0) or 200
     text = details.get("comment") if comment else item.get("body")
     # Leave space for the link, the footer, continuation labels and ellipsis.
     used = units(card["title"] + card.get("description", "") + card["footer"]["text"])
