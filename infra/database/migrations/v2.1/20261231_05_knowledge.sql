@@ -64,17 +64,18 @@ ALTER TABLE public.knowledge_assertion
 CREATE UNIQUE INDEX IF NOT EXISTS uq_knowledge_assertion_manual ON public.knowledge_assertion (relation_type, subject_key, object_key)
     WHERE source_type = 'manual' AND status = 'approved';
 
+-- ::text in the two NOT IN checks below: PostgreSQL writes a VARCHAR NOT IN differently after a restore, and the release tool compares the restored schema as text.
 ALTER TABLE public.ontology_relation_type
     DROP CONSTRAINT IF EXISTS chk_ontology_relation_type_name,
     ADD CONSTRAINT chk_ontology_relation_type_name CHECK (relation_type ~ '^[a-z][A-Za-z]{1,63}$'),
     DROP CONSTRAINT IF EXISTS chk_ontology_relation_type_built_in,
     ADD CONSTRAINT chk_ontology_relation_type_built_in CHECK (
-        relation_type NOT IN ('belongsTo', 'responsibleFor', 'precedes', 'requiresForm', 'conflictsWith', 'references')
+        relation_type::text NOT IN ('belongsTo', 'responsibleFor', 'precedes', 'requiresForm', 'conflictsWith', 'references')
         OR (is_active AND is_symmetric = (relation_type = 'conflictsWith')));
 
 ALTER TABLE public.department
     DROP CONSTRAINT IF EXISTS chk_department_reserved,
-    ADD CONSTRAINT chk_department_reserved CHECK (dept_code NOT IN ('PUBLIC', 'ALL_EMP') AND (dept_code <> 'COMMON' OR is_active));
+    ADD CONSTRAINT chk_department_reserved CHECK (dept_code::text NOT IN ('PUBLIC', 'ALL_EMP') AND (dept_code <> 'COMMON' OR is_active));
 
 CREATE OR REPLACE FUNCTION public.fn_sync_doc_acl_to_semantics() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $sync$
