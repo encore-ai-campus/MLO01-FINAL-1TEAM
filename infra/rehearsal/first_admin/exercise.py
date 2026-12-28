@@ -24,12 +24,16 @@ async def denied(coro, expected=Refused):
     raise AssertionError("Unexpected success")
 
 
-async def run(name, scenario):
+def fixture_options(name):
     if (not __debug__ or not re.fullmatch(r"local_init_lab_[0-9a-f]{32}", name)
             or {n for _, n in socket.if_nameindex()} != {"lo"}
             or any(key in os.environ for key in ("DATABASE_URL", "AUTH_DATABASE_URL", "PGSERVICE"))):
         raise Refused("Isolated test only")
-    opts = dict(host="127.0.0.1", port=5432, database=name, ssl=False, command_timeout=10)
+    return dict(host="127.0.0.1", port=5432, database=name, ssl=False, command_timeout=10)
+
+
+async def run(name, scenario):
+    opts = fixture_options(name)
     if scenario not in {"full", "rollback", "delivery", "expired", "existing", "locked"}:
         raise Refused("Unknown scenario")
     async with asyncpg.create_pool(**opts, user="postgres", min_size=2, max_size=2) as fixture:

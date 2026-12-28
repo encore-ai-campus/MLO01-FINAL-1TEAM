@@ -71,12 +71,18 @@ class Enrollment:
     _proof: bytes = field(repr=False)
     _remaining: int = field(default=3, repr=False)
 
-    async def change_before_login(self, conn, temporary, replacement):
-        async with conn.transaction():
+    async def change_before_login(self, conn, temporary, replacement, *, confirm=None):
+        if conn.is_in_transaction():
+            raise Refused("Own transaction required")
+        async with conn.transaction(isolation="read_committed"):
             await check_lab(conn)
+            await conn.execute("LOCK TABLE public.user_account IN SHARE ROW EXCLUSIVE MODE")
             await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
                                f"upmutok-login-user:{self.user}")
             await department(conn, self.approval, self.approval.department)
+            await self.check_current(conn)
+            if confirm is not None:
+                confirm()
             if time.monotonic() >= self.expires or self._remaining < 1:
                 raise Refused("Expired or consumed")
             self._remaining -= 1
@@ -85,29 +91,48 @@ class Enrollment:
             if (not replacement.strip() or len(replacement) < 15 or len(replacement.encode()) > 72
                     or "\x00" in replacement or replacement == temporary):
                 raise Refused("Choose a different password")
+            recovery = await conn.fetchval("""
+                SELECT EXISTS (SELECT FROM public.auth_audit_log WHERE target_user_id=$1
+                    AND detail_json->>'source'='first_admin_lab' AND detail_json->>'event'='recover'
+                    AND detail_json->>'approval'=($2::uuid)::text)
+            """, self.user, self.approval.reference)
             # Only this issuance can transition the inactive, passwordless row.
             updated = await conn.fetchval("""
                 UPDATE public.user_account a SET
                     password_hash=public.crypt($2,public.gen_salt('bf',12)),
-                    role='admin', status='active', approved_at=clock_timestamp()
+                    role='admin', status='active', approved_at=CASE WHEN $5 THEN a.approved_at ELSE clock_timestamp() END
                 WHERE a.user_id=$1 AND a.status='inactive' AND a.password_hash IS NULL
-                  AND a.auth_provider='local' AND a.role='employee' AND a.dept_code=$3
+                  AND a.auth_provider='local' AND a.role=CASE WHEN $5 THEN 'admin' ELSE 'employee' END AND a.dept_code=$3
                   AND EXISTS (SELECT FROM public.auth_audit_log l WHERE l.target_user_id=a.user_id
                       AND l.action='signup' AND l.detail_json->>'source'='first_admin_lab'
                       AND l.detail_json->>'approval'=($4::uuid)::text)
                   AND NOT EXISTS (SELECT FROM public.auth_audit_log l WHERE l.target_user_id=a.user_id
-                      AND l.action IN ('approve','deactivate'))
-                  AND NOT EXISTS (SELECT FROM public.user_account WHERE user_id<>$1)
+                      AND l.action IN ('approve','deactivate','reactivate')
+                      AND (l.detail_json->>'approval'=($4::uuid)::text OR
+                           (NOT $5 AND (l.action <> 'deactivate' OR
+                             l.detail_json->>'event' IS DISTINCT FROM 'delivery_failed'))))
+                  AND ($5 OR NOT EXISTS (SELECT FROM public.user_account WHERE user_id<>$1))
                 RETURNING user_id
-            """, self.user, replacement, self.approval.department, self.approval.reference)
+            """, self.user, replacement, self.approval.department, self.approval.reference, recovery)
             if updated is None:
                 raise Refused("Enrollment is no longer eligible")
-            await audit(conn, self.user, self.approval.reference, "approve", "initial_password_changed")
+            await audit(conn, self.user, self.approval.reference,
+                        "reactivate" if recovery else "approve",
+                        "credential_recovered" if recovery else "initial_password_changed")
             self._remaining = 0
             self._proof = b""
 
+    async def check_current(self, conn):
+        # A later reviewed reissue must also invalidate a retained older object.
+        if await conn.fetchval("""
+            SELECT EXISTS (SELECT FROM public.auth_audit_log WHERE target_user_id=$1
+                AND detail_json->>'source'='first_admin_lab'
+                AND detail_json->>'supersedes'=($2::uuid)::text)
+        """, self.user, self.approval.reference):
+            raise Refused("Superseded enrollment")
 
-async def issue(conn, approval, requested, deliver):
+
+async def issue(conn, approval, requested, deliver, *, record=None):
     """Reserve one disabled synthetic identity and deliver only to a private test sink."""
     if conn.is_in_transaction():
         raise Refused("Own transaction required")
@@ -127,7 +152,14 @@ async def issue(conn, approval, requested, deliver):
                 (user_id,login_id,email,name,auth_provider,status,dept_code,role)
             VALUES ($1,$2,$3,'Isolated fixture','local','inactive',$4,'employee')
         """, uid, login, login+"@example.invalid", requested)
-        await audit(conn, uid, approval.reference, "signup", "bootstrap_reserved")
+        if record is None:
+            await audit(conn, uid, approval.reference, "signup", "bootstrap_reserved")
+        else:
+            await record(conn, uid)
+    return await _deliver(conn, uid, approval, deliver)
+
+
+async def _deliver(conn, uid, approval, deliver):
     temporary = secrets.token_urlsafe(32)
     pending = Enrollment(uid, approval, time.monotonic()+600, hashlib.sha256(temporary.encode()).digest())
     try:
