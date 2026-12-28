@@ -10,6 +10,7 @@ from formats_common import FIRST
 from reading_server import needs, reading_server
 from test_upload_convert import on_site, tokenizer  # noqa: F401  (고정물)
 
+from rag_pipeline.server_check import sample
 from rag_shared.text_reading.client import text_reader
 from rag_shared.text_reading.settings import TextReadingSettings
 
@@ -65,15 +66,15 @@ def test_a_scan_waits_for_review_even_from_a_person_who_publishes_at_once(on_sit
 def test_a_reader_that_fails_on_the_picture_is_tried_again_and_nothing_is_published(on_site, caplog):  # noqa: F811
     async def go(s):
         job = await s.accepted("규정.pdf", SCANNED, "company_admin")
-        with reading_server() as server:  # 상태는 답하는데 그림에서만 실패
-            server.status, reader = 500, reader_of(server)
+        with reading_server() as server:  # 물음에는 답하는데 이 문서의 그림에서만 실패
+            server.fails_on, reader = lambda picture: picture != sample(), reader_of(server)
             worker = s.worker(text_reader=reader)
             for attempt in (1, 2, 3):
                 await s.run(w=worker)
                 assert tuple(await s.owner.fetchrow(JOB, uuid.UUID(job["job_id"]))) == ("pending", attempt) and await s.advisory_locks() == 0
                 await s.owner.execute("UPDATE pipeline_job SET next_run_at = now()")
             await s.run(w=worker)
-            assert server.asked == ["/health"] * 3
+            assert [picture == sample() for picture in server.pictures] == [False] + [True, False] * 3
         assert (await s.result(job["job_id"]))["result_code"] == "TEMP:RETRY_EXHAUSTED:TEMP:TEXT_READING_SERVER_ERROR"
         view = await s.status(job["job_id"], "company_admin")
         assert view["status"] == "failed" and await s.owner.fetchval("SELECT count(*) FROM document_version WHERE doc_id = $1", job["doc_id"]) == 0

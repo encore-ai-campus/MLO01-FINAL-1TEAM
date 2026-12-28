@@ -30,10 +30,10 @@ class ReadingServer:
     def __init__(self, url: str) -> None:
         self.url = url
         self.received: list[tuple[str, dict]] = []  # (경로, 본문)
-        self.health, self.asked = 200, []  # 상태 주소의 답과, 받은 물음의 경로
         self.status, self.headers, self.drip_s = 200, {}, 0.0  # `drip_s`: 답을 한 글자씩 보내는 사이
         self.arrived, self.go = threading.Event(), threading.Event()
         self.go.set()
+        self.fails_on = lambda picture: False  # 이 그림에는 500
         self.says()
 
     @property
@@ -52,18 +52,12 @@ class ReadingServer:
 
 def _handler(server: ReadingServer):
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            server.asked.append(self.path)
-            self.send_response(server.health)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             server.received.append((self.path, json.loads(body)))
             server.arrived.set()
             server.go.wait(20)
-            self.send_response(server.status)
+            self.send_response(500 if server.fails_on(server.pictures[-1]) else server.status)
             for name, value in {**server.headers, "Content-Length": str(len(server.answer))}.items():
                 self.send_header(name, value)
             self.end_headers()

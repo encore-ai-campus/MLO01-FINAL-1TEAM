@@ -245,3 +245,22 @@ def test_waiting_jobs_on_a_silent_server_do_not_hold_up_the_others(on_site, serv
                 await asyncio.gather(*loops, return_exceptions=True)
         assert await s.owner.fetchval("SELECT count(*) FROM pipeline_job WHERE attempt_count = 1 AND job_status IN ('pending', 'processing')") == waiting + 1
     on_site(go)
+
+
+def test_a_scan_waits_while_only_the_model_behind_the_reading_server_is_off(on_site, caplog):  # noqa: F811
+    """글자 읽기 서버는 떠 있고(`/health` 는 200) 뒤의 모델 서버가 꺼져 읽기만 500."""
+    async def go(s):
+        got = await s.accepted("규정.pdf", MIXED, "company_admin")
+        with reading_server() as reading:
+            reading.status = 500
+            w = s.worker(text_reader=reader_of(reading))
+            await s.run(w=w)
+            await stays(s.owner, lambda: s.run(w=w), uuid.UUID(got["job_id"]))
+            assert codes(caplog) == ["TEMP:TEXT_READING_SERVER_ERROR"] + ["TEMP:TEXT_READING_DOWN"] * 5
+            reading.status = 200
+            reading.says("제1조(목적) 여비를 정한다.", top=600)
+            await s.owner.execute(DUE)
+            await s.run(w=w)
+            await w.text_reader.close()
+        assert (await s.version(got["doc_id"]))["version_status"] == "pending_review"
+    on_site(go)

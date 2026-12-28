@@ -13,7 +13,6 @@ from rag_shared.text_reading.html_table import cells_of
 from rag_shared.text_reading.pieces import blocks_of
 
 IMAGE = 1  # `fileType`: 그림(0 은 PDF)
-HEALTH = "/health"  # 서버(PaddleX 의 기본 서빙)가 모델을 돌리지 않고 답하는 주소
 
 
 def _ocr(result: dict[str, Any]) -> list[Block]:
