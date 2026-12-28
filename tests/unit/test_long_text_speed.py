@@ -3,6 +3,7 @@ import signal
 import time
 
 import pytest
+from fakes import SIZES
 
 from rag_shared.chunk_split import merge_sections, split_block
 from rag_shared.cleanse import cleanse, mask_pii, protect_pii
@@ -38,8 +39,8 @@ def test_cleansing_and_masking_grow_with_the_length_only(cpu_limit, name):
 
 @pytest.mark.parametrize("name", SHAPES)
 def test_splitting_grows_with_the_length_only(cpu_limit, name):
-    for _, text in merge_sections(SHAPES[name]):
-        split_block(text)
+    for _, text in merge_sections(SHAPES[name], SIZES):
+        split_block(text, SIZES)
 
 
 @pytest.mark.parametrize("name", ["숫자 뒤 공백", "연 주석", "긴 숫자"])

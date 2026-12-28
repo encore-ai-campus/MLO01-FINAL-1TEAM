@@ -3,6 +3,7 @@ import time
 
 import pytest
 from convert_files import docx, hp, hrun, htbl, hwpx, p, tbl, tc
+from fakes import SIZES
 
 from rag_pipeline.convert.blocks import Block, Cell
 from rag_pipeline.convert.errors import Limits
@@ -67,7 +68,7 @@ def test_a_long_table_takes_no_time(lead):
 
 def test_every_chunk_of_a_long_table_knows_whose_column_it_is():
     rows = tuple((f"업무{i}", f"{i}번째 세부 사항을 자세히 적은 글", "", "○", "") for i in range(80))
-    chunks = [chunk for _, body in merge_sections(read(*HEAD, *rows)[0]) for chunk in split_block(body) if "○" in chunk]
+    chunks = [chunk for _, body in merge_sections(read(*HEAD, *rows)[0], SIZES) for chunk in split_block(body, SIZES) if "○" in chunk]
     assert len(chunks) > 2 and all("전결권자 담당 | 팀장 | 본부장" in chunk for chunk in chunks)
 
 
@@ -154,5 +155,5 @@ def test_other_tables_with_article_names_stay_tables(rows):
 def test_a_leave_of_fifteen_days_is_found_under_its_article():
     long = " 그 밖의 사항은 따로 정한다." * 30
     rows = (("규칙", "설명"), (ONE + long, "ㄱ"), (article(2, "연차유급휴가", "15일의 유급휴가를 준다.") + long, "ㄴ" + long), (THREE + long, "ㄷ"))
-    found = dict(merge_sections(read(*rows)[0]))
+    found = dict(merge_sections(read(*rows)[0], SIZES))
     assert "15일의 유급휴가" in found["제2조(연차유급휴가)"] and "[설명] ㄴ" in found["제2조(연차유급휴가)"] and "15일" not in found["제1조(목적)"]

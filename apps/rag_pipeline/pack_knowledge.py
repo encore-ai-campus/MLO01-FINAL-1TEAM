@@ -8,6 +8,7 @@ from typing import Any
 
 from rag_pipeline.chunk_history import row_count
 from rag_pipeline.index_dictionary import INDEX_COLUMNS, lock_dictionary
+from rag_pipeline.index_profile import settle
 from rag_pipeline.pack_database import InstallError
 from rag_pipeline.pack_departments import check_map
 from rag_pipeline.pack_kind import Kind, Run
@@ -41,6 +42,9 @@ DOCUMENT_PRIVILEGES = {
                                         "source_type", "status", "approved_by", "approved_at", "created_at", "object_reference_code"),
     ("law_reference", "SELECT"): ("doc_code", "title", "status"),  # 본문이 가리키는 법령(`law_links`)
     ("pipeline_checkpoint", "SELECT"): ("pipeline_name", "metadata_json"),
+    ("chunk", "SELECT"): ("version_id",),
+    ("chunk_history", "SELECT"): ("version_id",),
+    ("system_setting", "SELECT"): ("setting_key", "setting_value", "version"),
     ("knowledge_assertion", "INSERT"): ("relation_type", "subject_key", "subject_name", "object_key", "object_name", "object_reference_code", "source_doc_id",
                                         "evidence_version_id", "security_level", "allowed_depts", "source_type", "status", "is_active",
                                         "approved_by", "approved_at"),
@@ -158,6 +162,8 @@ async def _write_document(run: Run, doc: PackDocument, vectors) -> int:
         return 0
     if not vectors:
         raise InstallError("document disappeared after preflight; rerun the same pack")
+    if not await settle(conn, run.pack.sizes):
+        raise InstallError("the split sizes (setting index_profile) changed during the install; rerun the same pack")
     access = _access(doc)
     start = date.fromisoformat(doc.meta["effective_from"]) if doc.meta["effective_from"] else today_kst()
     head = version_head(_without(doc.meta, _others(run)), access, start)

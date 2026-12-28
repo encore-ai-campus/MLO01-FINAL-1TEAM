@@ -43,7 +43,7 @@ from rag_pipeline.document_archive import archive_document, watch_archives
 from rag_pipeline.document_state import State, finished_versions, read_state, reusable_embeddings, stored_texts
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
 from rag_pipeline.intake_store import BATCH
-from rag_pipeline.job_setting import SETTING_INVALID, JobError, job_policy
+from rag_pipeline.job_setting import SETTING_INVALID, JobError, job_policy, job_sizes
 from rag_pipeline.original import Original, unpack
 from rag_pipeline.original_reconcile import watch_originals
 from rag_pipeline.publish import (AUTO, MANUAL, PIPELINE, ChunkOwner, NewVersion, Review, insert_chunks, insert_document, insert_version,
@@ -52,6 +52,7 @@ from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, LOCK_SESSION, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_pipeline.embedding_slots import batches, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import lock_dictionary
+from rag_pipeline.index_profile import settle
 from rag_pipeline.storage import (
     ArchiveStore,
     OriginalStore,
@@ -71,7 +72,7 @@ from rag_pipeline.worker_remove import run_remove
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs, metrics
 from rag_shared.age import verify_age_ready
-from rag_shared.chunking import Chunk
+from rag_shared.chunking import Chunk, Cut
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
@@ -364,7 +365,8 @@ class Worker:
                 head, body = await stored_texts(conn, job.lineage, state.current_version_id)
                 prev = replace(prev, embeddings=await reusable_embeddings(conn, state.current_version_id), current_body=body,
                                is_relinked=replaces is not None and replaces != head.get(REPLACES_KEY))
-            p = process_document(source, prev, departments=departments, tok=self.tok, max_tokens=self.embed_max_tokens)
+            sizes = await job_sizes(conn)
+            p = process_document(source, prev, departments=departments, cut=Cut(self.tok, self.embed_max_tokens, sizes))
             p = replace(p, meta={**p.meta, REPLACES_KEY: replaces})
             kind = p.branch.kind
             if kind == "failed":
@@ -386,6 +388,8 @@ class Worker:
                 await hook(conn, job, p)
             try:
                 async with conn.transaction():
+                    if not await settle(conn, sizes):
+                        raise PlanChanged
                     await self._publish(conn, job, p, state, vectors, order)
                     await self._open_tasks(conn, job, p, conflicts)
                 return None

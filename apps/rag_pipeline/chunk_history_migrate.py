@@ -20,11 +20,12 @@ from rag_pipeline.config import Config
 from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks
 from rag_pipeline.embedding_slots import batches, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
+from rag_pipeline.index_profile import in_use, settle
 from rag_pipeline.reservation_locks import LOCK_SESSION, connection_lost
 from rag_pipeline.storage import ArchiveStore, VersionRef, build_archive_store, check_store, storage_error_name
 from rag_pipeline.swap_gate import Model, require_stored_model, writing
 from rag_shared import logs
-from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
+from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, Cut, TooManyChunks, chunk_markdown
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens
 from rag_shared.embedding import embed_text
 from rag_shared.policy.protection import GRADE_A, withheld
@@ -128,7 +129,7 @@ async def _embed_chunks(conn, embedder, embed_slots: int, chunks: Sequence[Chunk
     return vectors
 
 
-async def _prepare_chunks(doc_id: str, row, *, archive_store: ArchiveStore | None, tok, embed_max_tokens: int,
+async def _prepare_chunks(doc_id: str, row, *, archive_store: ArchiveStore | None, cut: Cut,
                           dry_run: bool, archive_io_timeout_s: float | None = None) -> tuple[str, dict, list[Chunk]]:
     raw = row["raw_markdown"]
     if not isinstance(raw, str) or not raw:
@@ -167,7 +168,7 @@ async def _prepare_chunks(doc_id: str, row, *, archive_store: ArchiveStore | Non
             )
             for c in archived
         ]
-        if any(count_embed_tokens(tok, c.embed_text) > embed_max_tokens for c in chunks):
+        if any(count_embed_tokens(cut.tok, c.embed_text) > cut.max_tokens for c in chunks):
             raise _SkipVersion("embed_token_limit")
         return "archive", head, chunks
 
@@ -176,7 +177,7 @@ async def _prepare_chunks(doc_id: str, row, *, archive_store: ArchiveStore | Non
     try:
         chunks = chunk_markdown(
             {**head, "doc_id": doc_id, "doc_version": doc_version},
-            body, tok, max_tokens=embed_max_tokens,
+            body, cut,
         )
     except ChunkTokenLimitExceeded:
         raise _SkipVersion("token_limit_exceeded") from None
@@ -220,9 +221,10 @@ async def migrate_chunk_history(
             vid = row["version_id"]
             doc_version = row["doc_version"]
             try:
+                cut = Cut(tok, embed_max_tokens, await in_use(conn))
                 source_kind, head, chunks = await _prepare_chunks(
                     doc_id, row, archive_store=archive_store,
-                    tok=tok, embed_max_tokens=embed_max_tokens, dry_run=dry_run,
+                    cut=cut, dry_run=dry_run,
                     archive_io_timeout_s=archive_io_timeout_s,
                 )
             except _SkipVersion as skip:
@@ -258,7 +260,7 @@ async def migrate_chunk_history(
                         STILL_BACKFILL_CANDIDATE_SQL,
                         doc_id, vid, row["raw_markdown"], source_kind == "raw", *keep,
                     )
-                    if not still_candidate:
+                    if not still_candidate or not await settle(conn, cut.sizes if source_kind == "raw" else None):
                         report.add_skip(doc_id, vid, doc_version, "state_changed")
                         continue
                     dictionary = await IndexDictionary.load(conn)

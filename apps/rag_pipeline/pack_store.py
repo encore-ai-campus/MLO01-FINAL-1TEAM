@@ -11,11 +11,13 @@ import asyncpg
 from rag_pipeline import pack_knowledge, pack_law
 from rag_pipeline.age_sync import AgeGraphSync
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync
+from rag_pipeline.index_profile import in_use
 from rag_pipeline.law.store import LawEmbeddingError, embed_law
 from rag_pipeline.pack_checkpoint import (CONTROL_READ, CONTROL_WRITE, complete, create_checkpoint, get_checkpoint, initial_state,
                                           required_states, save_checkpoint)
 from rag_pipeline.pack_database import InstallError, check_permissions
 from rag_pipeline.pack_departments import map_departments, parse_map
+from rag_pipeline.pack_input import cut_for_company
 from rag_pipeline.pack_kind import Kind, Run
 from rag_pipeline.pack_vectors import lowest_cosine, vector_text
 from rag_pipeline.reservation_locks import LOCK_SESSION, RECONCILE_LOCK, advisory_lock
@@ -194,6 +196,8 @@ async def apply_from_env(pack, tokenizer):
                                  server_settings=LOCK_SESSION | {"search_path": "pg_catalog,public"})
     try:
         graph_sync = await _graph_sync_from_env(conn)
+        if pack.docs:  # 법령 팩은 공급자가 쪼갠 조각을 그대로 넣음
+            pack = cut_for_company(pack, tokenizer, await in_use(conn))
         needs_server = pack.vectors is None or os.environ.get("RAG_PACK_EMBED_BASE_URL")
         if needs_server:
             await _require_model(conn, load_reference(os.environ.get("RAG_PACK_EMBED_REFERENCE_PATH", "")).digest)

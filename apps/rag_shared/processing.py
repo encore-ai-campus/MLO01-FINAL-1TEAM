@@ -8,10 +8,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from tokenizers import Tokenizer
 
-from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
-from rag_shared.embed_tokens import EMBED_MAX_TOKENS
+from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, Cut, TooManyChunks, chunk_markdown
 from rag_shared.cleanse import DEFAULT_PII_TYPES, cleanse, mask_pii
 from rag_shared.source_check import validate_source
 from rag_shared.version_header import content_hash, parse_source, version_id
@@ -135,9 +133,8 @@ def plan_embeddings(chunks: Iterable[Chunk], prev: Mapping[str, Sequence[float]]
     return reuse, compute
 
 
-def process_document(source: Source, prev: Previous | None, *, departments: Mapping[str, bool], tok: Tokenizer,
-                     mask: bool = True, pii_types: Iterable[str] = DEFAULT_PII_TYPES,
-                     max_tokens: int = EMBED_MAX_TOKENS) -> Processed:
+def process_document(source: Source, prev: Previous | None, *, departments: Mapping[str, bool], cut: Cut,
+                     mask: bool = True, pii_types: Iterable[str] = DEFAULT_PII_TYPES) -> Processed:
     """B.1~B.5 를 잇습니다. 새 문서·버전 올림이면 청크와 임베딩 계획까지, 그 밖의 분기는 분기만 돌려줍니다.
     같은 내용이라도 가리는 규칙이 늘었거나 연결이 달라졌으면 새 판입니다.
     `mask` 는 사내 문서·사규 빌더 경로에서만 참(데이터 팩·법령은 마스킹하지 않음, 경계 계약 5.5)."""
@@ -156,7 +153,7 @@ def process_document(source: Source, prev: Previous | None, *, departments: Mapp
         return Processed(Branch("failed", ("DATA:EMPTY_BODY",)), meta, digest, warnings=tuple(warnings))
     doc_version = next_doc_version(prev.used_versions if prev else ())  # 운영 적재는 머리말의 판 표기를 쓰지 않음(4.5)
     try:
-        chunks = chunk_markdown({**meta, "doc_version": doc_version}, body, tok, max_tokens)
+        chunks = chunk_markdown({**meta, "doc_version": doc_version}, body, cut)
     except ChunkTokenLimitExceeded:
         return Processed(Branch("failed", ("DATA:EMBED_TOKEN_LIMIT",)), meta, digest, warnings=tuple(warnings))
     except TooManyChunks:

@@ -2,7 +2,7 @@
 
 머리말 읽기·내용 해시(5.2)·발행(4.2)은 이 모듈의 일이 아닙니다. 읽어 온 머리말(`meta`)과 머리말 뒤 본문을 받아 쪼개기만 합니다.
 글 나누기 규칙(규격을 옮김)은 `chunk_split.py`, 이 모듈은 머리·`(분할 i/n)`·조각 ID·임베딩 입력 조립과 최종 상한 보장입니다.
-토크나이저는 인자로 받습니다(추정값 대체 없음, 3.4). 조립한 임베딩 입력이 상한을 넘을 때만 규격에 없는 보정으로 더 나눕니다.
+토크나이저 · 상한 · 쪼개는 숫자는 한 벌(`Cut`)로 받습니다(기본값 없음: 빠뜨리면 조용히 다른 값으로 쪼갬). 조립한 임베딩 입력이 상한을 넘을 때만 규격에 없는 보정으로 더 나눕니다.
 """
 import json
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -11,17 +11,16 @@ from typing import Any
 
 from tokenizers import Tokenizer
 
-from rag_shared.chunk_split import SENTENCE_END, TARGET_MIN, is_table_head, merge_sections, split_block, split_tokens
+from rag_shared.chunk_split import SENTENCE_END, is_table_head, merge_sections, split_block, split_tokens
 from rag_shared.embed_tokens import (
-    EMBED_MAX_TOKENS,
     PASSAGE_PREFIX,
     count_embed_tokens,
     encode_passage,
 )
 from rag_shared.embedding import embed_text
+from rag_shared.policy_settings.index_profile import Chunking
 from rag_shared.version_header import body_of, header_or_empty
 
-MIN_BODY_BUDGET = 250  # 머리가 아무리 길어도 본문 예산은 이만큼
 MAX_CHUNKS = 999  # 한 버전의 조각 수 상한(조각 ID 의 `c{NNN}` 세 자리)
 LAW_MAX_CHUNKS = 9999  # 법령은 네 자리까지. 999 까지는 같은 세 자리라 이미 매긴 번호는 그대로
 
@@ -32,6 +31,14 @@ class TooManyChunks(ValueError):
 
 class ChunkTokenLimitExceeded(ValueError):
     """The required embedding context leaves no room to split the content."""
+
+
+@dataclass(frozen=True)
+class Cut:
+    """쪼개는 데 쓰는 한 벌. `max_tokens` 는 `passage: ` 를 포함한 임베딩 입력 상한, `sizes` 는 회사 설정 `index_profile` 의 숫자."""
+    tok: Tokenizer
+    max_tokens: int
+    sizes: Chunking
 
 
 @dataclass(frozen=True)
@@ -71,14 +78,15 @@ def _fixed_header_overflows(tok: Tokenizer, header: str, max_tokens: int) -> boo
                for special, (_, end) in zip(encoded.special_tokens_mask, encoded.offsets)) > max_tokens
 
 
-def _fit_cut(text: str, passage: Callable[[str], str], tok: Tokenizer, max_tokens: int) -> int:
+def _fit_cut(text: str, passage: Callable[[str], str], cut_by: Cut) -> int:
     """Use token offsets from a growing prefix, then verify the standalone cut."""
+    tok, max_tokens = cut_by.tok, cut_by.max_tokens
     first = len(text) - len(text.lstrip()) + 1
     last = len(text.rstrip())
     if first > last:
         return 0
     # Start at a normal short fragment and grow only while that prefix fits.
-    size = min(len(text), max(first, min(TARGET_MIN, max_tokens)))
+    size = min(len(text), max(first, min(cut_by.sizes.target_min_chars, max_tokens)))
     best = 0
     while True:
         sample = text[:size] if size == len(text) else text[:size].rstrip()
@@ -148,32 +156,31 @@ def _largest_fitting(fitting: Callable[[int], int], low: int, high: int) -> int:
 
 
 def _split_overflow(
-    part: str, passage: Callable[[str], str], tok: Tokenizer, max_tokens: int,
+    part: str, passage: Callable[[str], str], cut_by: Cut,
 ) -> tuple[str, str] | None:
     first, sep, rest = part.partition("\n")
     second, row_sep, rows = rest.partition("\n")
     if rows.strip() and is_table_head(first, second):
         head = first + sep + second
-        cut = _fit_cut(rows, lambda text: passage(head + row_sep + text), tok, max_tokens)
+        cut = _fit_cut(rows, lambda text: passage(head + row_sep + text), cut_by)
         if cut == len(rows):
             return part, ""
         if cut:
             tail = rows[cut:]
             return head + row_sep + rows[:cut], head + ("" if tail.startswith("\n") else row_sep) + tail
     # A header that cannot be repeated within the cap is split as part of the original text.
-    if cut := _fit_cut(part, passage, tok, max_tokens):
+    if cut := _fit_cut(part, passage, cut_by):
         return part[:cut], part[cut:]
     return None
 
 
 def _fit_section(
     parts: list[str], render: Callable[[str, int, int], tuple[str, str, str]],
-    tok: Tokenizer, max_tokens: int, owner: _Owner,
+    cut_by: Cut, owner: _Owner,
 ) -> list[tuple[str, str, str]]:
-    """`render(조각, i, 전체 수)` 는 (경로, 본문, 임베딩 입력). 상한을 넘으면 원래 조각부터 다시 나눔.
+    """`render(조각, i, 전체 수)` 는 (경로, 본문, 임베딩 입력). 상한을 넘으면 원래 조각부터 다시 나눔."""
+    tok, max_tokens = cut_by.tok, cut_by.max_tokens
 
-    매개변수 5개는 서로 독립 입력(조각 · 조립 · 토크나이저 · 상한 · 조각의 문서)이라 묶지 않음.
-    """
     def render_all(texts: list[str]) -> list[tuple[str, str, str]]:
         return [render(text, i, len(texts)) for i, text in enumerate(texts, 1)]
 
@@ -188,7 +195,7 @@ def _fit_section(
             def passage(text: str) -> str:
                 return render(text, i, total)[2]
 
-            split = _split_overflow(part, passage, tok, max_tokens)
+            split = _split_overflow(part, passage, cut_by)
             if split is None:
                 raise ChunkTokenLimitExceeded(f"{owner.doc_id}: embedding input exceeds {max_tokens} tokens")
             fitting, part = split
@@ -214,10 +221,11 @@ def _fit_section(
     raise ChunkTokenLimitExceeded(f"{owner.doc_id}: embedding input exceeds {max_tokens} tokens")
 
 
-def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_tokens: int = EMBED_MAX_TOKENS) -> list[Chunk]:
+def chunk_markdown(meta: Mapping[str, Any], body: str, cut: Cut) -> list[Chunk]:
     """`meta` 는 `doc_id`·`title`·`doc_version` 이 필요하고 `chapter_id`·`chapter_name` 은 없으면 기본값(embed_text).
-    `max_tokens` 는 `passage: `를 포함한 입력 상한. 분할 불가 시 ChunkTokenLimitExceeded, 999개(법령 9,999개) 초과 시 TooManyChunks."""
-    merged = merge_sections(body)
+    분할 불가 시 ChunkTokenLimitExceeded, 999개(법령 9,999개) 초과 시 TooManyChunks."""
+    tok, max_tokens, sizes = cut.tok, cut.max_tokens, cut.sizes
+    merged = merge_sections(body, sizes)
 
     law = str(meta["doc_id"]).startswith("LAW-API-")
     owner = _Owner(meta["doc_id"], LAW_MAX_CHUNKS if law else MAX_CHUNKS)
@@ -227,16 +235,16 @@ def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_token
         if law and "부칙" in path:  # 법령 부칙 절은 넣지 않음
             continue
         lines = text.splitlines()
-        lead = lines[0].strip()[:120] if lines else ""
-        prefix = f"[상위 조문] {lead}\n\n" if law and len(lead) >= 12 else ""
+        lead = lines[0].strip()[:sizes.law_lead_max_chars] if lines else ""
+        prefix = f"[상위 조문] {lead}\n\n" if law and len(lead) >= sizes.law_lead_min_chars else ""
         # 머리는 가장 긴 꼴(분할 99/99)로 셈. 머리 문자열 뒤 줄바꿈 + 접두어까지 같이 센 뒤 2를 더 뺌(규격의 셈)
         header_tokens = count_embed_tokens(tok, header(f"{path} (분할 99/99)") + prefix)
         if header_tokens > max_tokens and _fixed_header_overflows(tok, header(path), max_tokens):
             raise ChunkTokenLimitExceeded(f"{meta['doc_id']}: embedding input exceeds {max_tokens} tokens")
-        budget = max(MIN_BODY_BUDGET, max_tokens - header_tokens - 2)
-        parts = [q for p in split_block(text) for q in split_tokens(tok, p, budget)]
+        budget = max(sizes.body_min_tokens, max_tokens - header_tokens - 2)
+        parts = [q for p in split_block(text, sizes) for q in split_tokens(tok, p, budget, sizes.orphan_tail_chars)]
         # Keep the existing duplicate-lead rule before any repairs.
-        skip_lead = bool(prefix) and _repeats_lead(parts, lead)
+        skip_lead = bool(prefix) and _repeats_lead(parts, lead, sizes)
         if skip_lead:
             parts = parts[1:]
 
@@ -248,20 +256,20 @@ def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_token
                 part = prefix + part  # prefix 가 "" 이면 그대로
             return section, part, header(section) + part
 
-        for section, part, full in _fit_section(parts, render, tok, max_tokens, owner):
+        for section, part, full in _fit_section(parts, render, cut, owner):
             chunks.append(Chunk(f"{meta['doc_id']}::{meta['doc_version']}::c{len(chunks) + 1:03d}", section, part, full))
     owner.check(len(chunks))
     return chunks
 
 
-def version_chunks(version: Mapping[str, Any], tok: Tokenizer, max_tokens: int = EMBED_MAX_TOKENS) -> dict[str, Chunk]:
+def version_chunks(version: Mapping[str, Any], cut: Cut) -> dict[str, Chunk]:
     """저장한 판(`raw_markdown` · `doc_id` · `doc_version`)을 지금 규칙으로 다시 쪼갠 것(조각 ID → 조각). 쪼갤 수 없으면 빈 값.
     게시한 뒤 규칙이나 상한이 바뀌었으면 같은 번호의 글이 다름: 쓰는 쪽이 `archive_json` 의 SHA-256 으로 견줌"""
     raw = version["raw_markdown"]
     head = header_or_empty(raw)
     meta = {**head, "title": head.get("title") or "", "doc_id": version["doc_id"], "doc_version": version["doc_version"]}
     try:
-        return {chunk.chunk_id: chunk for chunk in chunk_markdown(meta, body_of(raw), tok, max_tokens)}
+        return {chunk.chunk_id: chunk for chunk in chunk_markdown(meta, body_of(raw), cut)}
     except (TooManyChunks, ChunkTokenLimitExceeded):
         return {}
 
@@ -273,9 +281,9 @@ def archive_json(version_id, doc_id: str, doc_version: str, chunks: Iterable[Map
                       ensure_ascii=False, separators=(",", ":")).encode()
 
 
-def _repeats_lead(parts: list[str], lead: str) -> bool:
+def _repeats_lead(parts: list[str], lead: str, sizes: Chunking) -> bool:
     """여러 조각 가운데 짧은 첫 조각이 이미 `[상위 조문]` 머리(lead)에 들어 있는지."""
     if len(parts) < 2:
         return False
     first = parts[0].strip()
-    return len(first) < 40 and lead.startswith(first[:15])
+    return len(first) < sizes.lead_repeat_max_chars and lead.startswith(first[:sizes.lead_repeat_prefix_chars])

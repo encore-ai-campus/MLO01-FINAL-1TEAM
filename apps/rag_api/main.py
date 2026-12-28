@@ -38,7 +38,7 @@ from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_shared import logs, metrics
 from rag_shared.account_state import check_readable
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
-from rag_shared.chunking import version_chunks
+from rag_shared.chunking import Cut, version_chunks
 from rag_shared.embed_check import Reference, load_reference, same_model_at_start
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
@@ -195,7 +195,8 @@ async def lifespan(app: FastAPI):
             _warn_embed_egress(cfg, policy, app.state.llm_approval, new_pack)
         app.state.cfg, app.state.pool, app.state.account_timeout_s = cfg, pool, cfg.db_connect_timeout_s
         app.state.reads_dept_grants = True  # 한시로 열린 부서는 이 앱에서만 들음(접수 앱은 읽지 않음)
-        app.state.split_version = partial(version_chunks, tok=tokenizer, max_tokens=cfg.embed_max_tokens)  # 신고 상세: 정리된 근거 조각
+        app.state.split_version = lambda version: version_chunks(  # 신고 상세: 정리된 근거 조각
+            version, Cut(tokenizer, cfg.embed_max_tokens, app.state.settings_snapshot.index_profile.chunking))
         app.state.versions = await asyncio.to_thread(app_versions, cfg)  # 답변 기록에 적음
         app.state.settings_snapshot = snap
         app.state.on_pack_change = on_pack_change

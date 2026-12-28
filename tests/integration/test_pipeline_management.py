@@ -14,7 +14,7 @@ from openapi_check import check
 from test_api_rate_limits import FIN, isolated_db, role_pool, user
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_worker import REPLACES_WAITING, CountingEmbedder, doc, imported
-from fakes import real_tokenizer_path
+from fakes import cut_by, real_tokenizer_path
 
 from rag_api.feedback import detail
 from rag_pipeline import document_archive as archives, worker
@@ -226,7 +226,7 @@ def test_real_archive_purge_rollback_and_reactivate(tokenizer):
             )
             assert archives.archive_chunks(original_blob, low, DOC, "v1.0") == originals[low]
             # 지금 규칙으로 다시 쪼갠 것이 워커가 보관한 것과 같은지는 SHA-256 으로(신고 상세의 정리된 근거)
-            cut = version_chunks(low_row, tokenizer)
+            cut = version_chunks(low_row, cut_by(tokenizer))
             assert cut and detail._archive_sha256(low_row, cut) == low_row["chunk_archive_sha256"]
             assert await batch.fetchval(PURGE, DOC) == len(originals[low])
             assert not await chunks(owner, low)

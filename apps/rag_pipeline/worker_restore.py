@@ -6,6 +6,7 @@ from rag_pipeline.chunk_history import (demote_version_chunks, promote_version_c
                                         retag_current_version_chunks)
 from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks
 from rag_pipeline.index_dictionary import lock_dictionary
+from rag_pipeline.index_profile import settle
 from rag_pipeline.publish import ChunkOwner, insert_chunks, link_replaced, point_to_version
 from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.storage import (
@@ -230,6 +231,7 @@ async def run_restore(worker, conn, job) -> None:
         if in_history:
             await promote_version_chunks(conn, job.doc_id, vid, head, doc)
         else:
+            await settle(conn)
             ready_pin = (ready["chunk_archive_uri"], ready["chunk_archive_version_id"], ready["chunk_archive_sha256"])
             if ready_pin != read_pin:
                 raise _job_error("SKIP:STATE_CHANGED")

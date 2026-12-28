@@ -1,5 +1,6 @@
 """문서 처리 단계: 문서 유입 분기(W1-R4-03A 4.5), 버전 번호(경계 계약 4.5), 임베딩 재사용(3.5), 처리 단계 잇기."""
 import pytest
+from fakes import cut_by
 
 from rag_shared.chunking import Chunk
 from rag_shared.processing import (Branch, Previous, Source, decide_branch, next_doc_version, plan_embeddings,
@@ -77,7 +78,7 @@ def test_plan_embeddings_copies_same_input_text():
 
 
 def test_process_new_document(kure):
-    r = process_document(HEADER, None, departments=DEPTS, tok=kure)
+    r = process_document(HEADER, None, departments=DEPTS, cut=cut_by(kure))
     assert r.branch == Branch("new_doc") and r.doc_version == "v1.0"
     assert r.version_id == version_id("T-FIN-001", "v1.0", r.content_hash)
     assert "[연락처]" in r.body and "010-1234-5678" not in r.body and r.pii_counts["phone_number"] == 1
@@ -86,11 +87,11 @@ def test_process_new_document(kure):
 
 
 def test_process_skips_same_content_and_reuses_embeddings_on_edit(kure):
-    first = process_document(HEADER, None, departments=DEPTS, tok=kure)
+    first = process_document(HEADER, None, departments=DEPTS, cut=cut_by(kure))
     p = prev(latest_content_hash=first.content_hash, embeddings={c.embed_text: [0.1] for c in first.chunks})
-    assert process_document(HEADER, p, departments=DEPTS, tok=kure).branch == Branch("skip")
+    assert process_document(HEADER, p, departments=DEPTS, cut=cut_by(kure)).branch == Branch("skip")
     edited = read_source(TEXT.replace("모든 부서에 적용한다.", "모든 부서에 적용한다. 단서를 둔다."))
-    r = process_document(edited, p, departments=DEPTS, tok=kure)
+    r = process_document(edited, p, departments=DEPTS, cut=cut_by(kure))
     assert r.branch == Branch("version_up") and r.doc_version == "v1.1"
     assert r.chunks[0].chunk_id == "T-FIN-001::v1.1::c001"
 
@@ -101,8 +102,8 @@ PAY = TEXT + "\n| 성명 | 연봉 |\n|---|---|\n| 홍길동 | 52,000,000 |\n"
 def _stored(kure, body, **kw):
     """앞 판의 저장된 본문이 `body` 인 문서에 같은 파일(`PAY`)을 다시 올림."""
     source = read_source(PAY)
-    first = process_document(source, None, departments=DEPTS, tok=kure)
-    return first, process_document(source, prev(latest_content_hash=first.content_hash, current_body=body(first.body)), departments=DEPTS, tok=kure, **kw)
+    first = process_document(source, None, departments=DEPTS, cut=cut_by(kure))
+    return first, process_document(source, prev(latest_content_hash=first.content_hash, current_body=body(first.body)), departments=DEPTS, cut=cut_by(kure), **kw)
 
 
 def test_the_same_file_becomes_a_new_version_only_when_the_rules_hide_more(kure):
@@ -120,23 +121,23 @@ def test_the_same_file_becomes_a_new_version_only_when_the_rules_hide_more(kure)
 
 
 def test_process_without_masking_for_data_packs(kure):
-    r = process_document(HEADER, None, departments=DEPTS, tok=kure, mask=False)
+    r = process_document(HEADER, None, departments=DEPTS, cut=cut_by(kure), mask=False)
     assert "010-1234-5678" in r.body and r.pii_counts == {}
 
 
 def test_process_data_errors(kure):
     bad = read_source(TEXT.replace("dept_owner: FIN", "dept_owner: XXX"))
-    r = process_document(bad, None, departments=DEPTS, tok=kure)
+    r = process_document(bad, None, departments=DEPTS, cut=cut_by(kure))
     assert r.branch == Branch("failed", ("DATA:UNKNOWN_DEPT",)) and r.chunks == ()
     empty = read_source(TEXT.split("## 제1장")[0] + "<!-- 메모만 -->\n")
-    assert process_document(empty, None, departments=DEPTS, tok=kure).branch == Branch("failed", ("DATA:EMPTY_BODY",))
+    assert process_document(empty, None, departments=DEPTS, cut=cut_by(kure)).branch == Branch("failed", ("DATA:EMPTY_BODY",))
     many = read_source(TEXT.split("## 제1장")[0] + "".join(f"## 제{i}장\n본문 {i}\n" for i in range(1, 1001)))  # 장끼리는 합치지 않음
-    assert process_document(many, None, departments=DEPTS, tok=kure).branch == Branch("failed", ("DATA:TOO_MANY_CHUNKS",))
+    assert process_document(many, None, departments=DEPTS, cut=cut_by(kure)).branch == Branch("failed", ("DATA:TOO_MANY_CHUNKS",))
 
 
 def test_processing_reports_token_limit_as_a_distinct_data_error(kure):
     source = Source({**HEADER.meta, "unrecognized": "synthetic"}, "## " + "나" * 1100 + "\n본문.", True)
-    result = process_document(source, None, departments=DEPTS, tok=kure)
+    result = process_document(source, None, departments=DEPTS, cut=cut_by(kure))
     assert result.branch == Branch("failed", ("DATA:EMBED_TOKEN_LIMIT",))
     assert result.warnings == ("WARN:UNKNOWN_KEY:unrecognized",)
     assert result.chunks == result.compute == () and result.version_id is None
@@ -144,4 +145,4 @@ def test_processing_reports_token_limit_as_a_distinct_data_error(kure):
 
 def test_process_ignores_header_doc_version_in_operation(kure):
     seeded = read_source(TEXT.replace("dept_owner: FIN", "dept_owner: FIN\ndoc_version: v3.2"))
-    assert process_document(seeded, None, departments=DEPTS, tok=kure).doc_version == "v1.0"  # 운영 적재는 번호를 매김(4.5)
+    assert process_document(seeded, None, departments=DEPTS, cut=cut_by(kure)).doc_version == "v1.0"  # 운영 적재는 번호를 매김(4.5)

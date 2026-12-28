@@ -187,6 +187,7 @@ INCREMENTS = {
     "20261231_05_knowledge": "SELECT to_regprocedure('public.fn_check_setting_document_conflicts(jsonb)') IS NOT NULL",
     "20261231_06_document_entry": "SELECT to_regprocedure('public.fn_check_setting_builder_limits(jsonb)') IS NOT NULL",
     "20261231_07_answer_llm_version": "SELECT prosrc LIKE '%''policy'', ''llm''%' FROM pg_proc WHERE oid = to_regprocedure('public.fn_is_answer_run(jsonb)')",
+    "20261231_11_index_profile": "SELECT to_regprocedure('public.fn_check_setting_index_profile(jsonb)') IS NOT NULL",
 }
 FORMATS = "20261226_01_upload_formats"
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
@@ -200,7 +201,8 @@ OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_poli
                     "20261228_02_batch_checkpoint", "20261228_03_model_artifact", "20261228_04_answer_label", "20261228_05_model_gate",
                     "20261228_06_training_data", "20261229_01_offboarding_purge", "20261230_01_candidate_extraction", "20261230_02_llm_term_access",
                     "20261231_01_embedding_swap", "20261231_02_account_end_date", "20261231_03_archive_pin_intake_read",
-                    "20261231_04_account_access", "20261231_05_knowledge", "20261231_06_document_entry", "20261231_07_answer_llm_version")
+                    "20261231_04_account_access", "20261231_05_knowledge", "20261231_06_document_entry", "20261231_07_answer_llm_version",
+                    "20261231_11_index_profile")
 SETTING_CHECKS = "20261223_02_system_setting_checks"
 VALUE_CHECKS = "20261223_05_stored_value_checks"
 LIMIT_CHECKS = "20261225_01_request_limits_check"

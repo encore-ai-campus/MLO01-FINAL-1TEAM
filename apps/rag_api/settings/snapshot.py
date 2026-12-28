@@ -28,6 +28,7 @@ from rag_shared.policy_settings.document_terms import DocumentTermsPolicy
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
 from rag_shared.policy_settings.feature_permissions import FeaturePermissions
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
+from rag_shared.policy_settings.index_profile import IndexProfile
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.law_sync import LawSyncPolicy
 from rag_shared.policy_settings.model_gate import ModelGate
@@ -120,6 +121,7 @@ class AppSettingsSnapshot:
     builder_limits: BuilderLimits = DEFAULTS["builder_limits"]  # 사규 빌더. 근거의 개수는 접수 앱도 봄
     original_reconcile: OriginalReconcilePolicy = DEFAULTS["original_reconcile"]  # APP 은 목록 · 저장만, 쓰는 곳은 워커의 대조
     auto_classify: AutoClassifyPolicy = DEFAULTS["auto_classify"]  # APP 은 목록 · 저장만, 쓰는 곳은 PIPE 의 이관 명령
+    index_profile: IndexProfile = DEFAULTS["index_profile"]  # 쪼개는 곳은 PIPE, APP 은 정리된 근거 조각을 다시 만들 때
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 
