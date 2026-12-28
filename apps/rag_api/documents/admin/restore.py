@@ -28,6 +28,7 @@ from rag_api.documents.admin.common import (
     _review_version_changed,
     _to_kst,
 )
+from rag_api.documents.admin.findings import HAS_SALARY_SQL
 from rag_api.documents.admin.restore_access import access_change, access_after, restored_document, version_refusal
 from rag_api.documents.service import not_found
 from rag_api.shared.reasons import check_reason
@@ -120,7 +121,7 @@ async def approve_version(
     *,
     pii_policy: InputPiiPolicy,
 ) -> RestoreJobAcceptedResponse:
-    """4.1 검수 대기 판 승인(202). DB 원본 current_version_id · 소관 부서 · 열람 값을 작업에 담아 넘김."""
+    """4.1 검수 대기 판 승인(202). 쓰인 글 그대로 게시하므로, 급여가 걸린 판은 사유가 있어야 함. DB 원본 current_version_id · 소관 부서 · 열람 값을 작업에 담아 넘김."""
     masked_reason, warnings = check_reason(body.reason, pii_policy)
 
     async with pool.acquire() as conn, conn.transaction():
@@ -142,6 +143,9 @@ async def approve_version(
             raise ApiError(403, "ROLE_REQUIRED", refused)
         if not approval_scope_fits(doc, target_meta):
             raise _conflict("APPROVAL_ACL_CONFLICT", "게시 전에 문서와 검수 대기 판의 열람 범위를 확인해 주세요.")
+
+        if masked_reason is None and await conn.fetchval(HAS_SALARY_SQL, version_id):
+            raise ApiError(422, "VALIDATION_FAILED", "급여로 보이는 금액이 있는 판입니다. 그대로 게시해도 되는 까닭을 사유에 적어 주세요.", {"field": "reason"})
 
         db_cur = next((v for v in versions if v["version_id"] == doc["current_version_id"]), None)
         job_id = await _enqueue_restore_job(conn, "approve", doc, db_cur, target, who, masked_reason)

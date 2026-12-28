@@ -554,7 +554,7 @@ def test_approve_version_rejects_scope_wider_than_pending_before_enqueue(monkeyp
 
     monkeypatch.setattr(restore, "_fetch_reviewed", fetch)
     monkeypatch.setattr(restore, "_enqueue_restore_job", enqueue)
-    call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(), _who(_ctx()), pii_policy=DEFAULTS["input_pii_policy"])
+    call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(reason="확인함"), _who(_ctx()), pii_policy=DEFAULTS["input_pii_policy"])
     if accepted:
         assert asyncio.run(call).job_id == UUID(int=9)
         assert enqueued == ["approve"]

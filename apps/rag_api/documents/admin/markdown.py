@@ -20,7 +20,7 @@ VIA = "version_markdown"  # 감사의 경로
 
 
 async def get_version_markdown(pool, doc_id: str, version_id: UUID, who: Access) -> tuple[str, str]:
-    """(파일 이름, 다시 올릴 수 있는 글). 글은 개인정보를 가린 본문."""
+    """(파일 이름, 다시 올릴 수 있는 글). 글은 저장된 본문이라, 반려된 판은 걸린 개인정보의 자리가 `●`."""
     ctx, trace_id, ip = who.ctx, who.trace_id, who.ip
     reviewable = manageable_docs(who, review=True, pending=False)
     scope = Sql("(") + reviewable + Sql(" OR EXISTS (SELECT 1 FROM document_version mine WHERE mine.doc_id = d.doc_id"

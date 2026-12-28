@@ -113,7 +113,7 @@ async def admin_get_version_diff(request: Request, response: Response, doc_id: D
                      400: _REASON_400, 401: None, 403: _DOC_REVIEW_403,
                      404: "NOT_FOUND: 없는 문서·판, 검수 범위 밖 문서 또는 볼 수 없는 문서",
                      409: "REVIEW_VERSION_CHANGED: 대상 판이 이미 검수 대기가 아님 · CONFLICT: 진행 중인 복원 작업 상태 경합(RESTORE_RACE) · 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id) · 문서 열람 범위가 대기 판보다 넓음(APPROVAL_ACL_CONFLICT)",
-                     413: None, 422: None, 500: None, 503: None,
+                     413: None, 422: "VALIDATION_FAILED: 요청 값 오류 · 급여가 걸린 판인데 사유가 없음(error.field=reason)", 500: None, 503: None,
                  }),
              })
 async def admin_approve_version(request: Request, response: Response, doc_id: DocIdPath, version_id: UUID,
