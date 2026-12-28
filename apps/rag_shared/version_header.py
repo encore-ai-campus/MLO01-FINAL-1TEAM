@@ -5,6 +5,7 @@
 """
 import hashlib
 import json
+import math
 import re
 import uuid
 from collections.abc import Iterable, Mapping
@@ -65,22 +66,23 @@ def _uncommented(val: str) -> str:
 def _items(lines: Iterable[str]) -> list[str] | dict | None:
     """칸 다음 줄부터 `- 글` 로 한 줄에 하나씩 적은 목록(YAML 1.2.2 8.2.1). 그런 줄이 없으면 None.
     글 하나가 아닌 항목(`키: 값`, 안의 목록, 여러 줄에 걸친 글)이 있으면 빈 dict: 일부만 읽지 않고 검사(`source_check`)가 틀린 값으로 알림."""
-    items, depth = [], None
+    items, depth = [], math.inf
     for line in lines:
         s = line.strip()
         if not s or s.startswith("#"):
             continue
         at, dash = len(line) - len(line.lstrip()), re.match(r"-(\s|$)", s)
-        if depth is not None and at != depth and (dash or at > depth):  # 앞 항목에 딸린 줄
-            return {}
-        if not dash:
+        if not dash and at <= depth:
             break
-        depth, raw = at, s[1:].strip()
+        depth = min(depth, at)
+        if at > depth:  # 앞 항목에 딸린 줄
+            return {}
+        raw = s[1:].strip()
         val = "" if raw.startswith("#") else _uncommented(raw)
         if NOT_ONE_TEXT.match(raw if raw.startswith('"') else val):
             return {}
         items.append(val.strip('"').strip("'"))
-    return None if depth is None else [item for item in items if item]
+    return None if depth == math.inf else [item for item in items if item]
 
 
 def parse_source(text: str) -> tuple[dict[str, Any], str]:
@@ -101,7 +103,7 @@ def parse_source(text: str) -> tuple[dict[str, Any], str]:
             continue
         key, val = s.split(":", 1)
         key, val = key.strip(), _uncommented(val.strip())
-        items = _items(lines[i:]) if key in LIST_KEYS and (not val or val.startswith("#")) else None
+        items = _items(lines[i:]) if key in LIST_KEYS and val[:1] in ("", "#") else None
         meta[key] = _scalar_or_list(val) if items is None else items
     meta.setdefault("chapter_id", "ch00")
     meta.setdefault("chapter_name", "공통·미분류")

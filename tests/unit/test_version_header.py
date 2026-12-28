@@ -183,6 +183,7 @@ LIST_CELLS = ["step_prev", "step_next", "glossary_terms", "allowed_depts"]
     ("\n  - A-1\n  - A-2", ["A-1", "A-2"]), ("\n- A-1\n- A-2", ["A-1", "A-2"]), ("\n\n  # 첫째\n  - A-1  # 접수\n\n  - A-2", ["A-1", "A-2"]),
     (" # 앞 단계\n  - A-1", ["A-1"]), ("\n  -   \"A-1\"  # 접수\n  - 'A-2'\n  - 7", ["A-1", "A-2", "7"]),
     ("\n  - A, B\n  - \"C: D\"\n  - 10:30", ["A, B", "C: D", "10:30"]), ("\n  -\n  - A-1\n  - \"\"\n  - # 없음", ["A-1"]), ("\n  -", []),
+    ("\n  - A-1\n- A-2", ["A-1", "A-2"]),
 ])
 def test_a_list_key_takes_one_item_per_line(key, written, read):
     meta, body = parse_source(f"---\ndoc_id: D\n{key}:{written}\ntitle: 제목\n---\n- 본문")
@@ -191,7 +192,7 @@ def test_a_list_key_takes_one_item_per_line(key, written, read):
 
 @pytest.mark.parametrize("key", LIST_CELLS)
 @pytest.mark.parametrize("written", [
-    "- A-1: B", "- A-1:", "- [A-1]", "- {A-1: B}", "- - A-1", "- |\n    A-1", '- "A-1": B', "- A-1\n    이어짐", "- A-1\n    - A-2", "- A-1\n- A-2"])
+    "- A-1: B", "- A-1:", "- [A-1]", "- {A-1: B}", "- - A-1", "- |\n    A-1", '- "A-1": B', "- A-1\n    이어짐", "- A-1\n    - A-2"])
 def test_items_that_are_not_one_text_each_are_not_read_as_texts(key, written):
     """일부만 읽거나 글로 잘못 읽지 않고, 검사가 틀린 값으로 알리게 함."""
     assert not isinstance(parse_source(f"---\n{key}:\n  {written}\n---\n본문")[0][key], (list, str))
