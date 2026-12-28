@@ -33,6 +33,7 @@ ORDER BY d.doc_id ASC
 _VERSION_ROW = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
        v.effective_to, v.source_intake_id, v.created_at, v.pii_purged_at, v.uploaded_by, v.source_format, v.convert_warnings,
+       (SELECT i.via FROM document_intake i WHERE i.intake_id = v.source_intake_id) AS via,
        left(v.raw_markdown, {head}) AS head"""  # 판 하나를 문서 모양으로 만들 때 읽는 칸(`build_document`)
 
 VERSIONS_FOR_DOCS_SQL = _VERSION_ROW + """
@@ -97,7 +98,8 @@ WHERE {scope} AND t.status = 'pending' AND t.task_type = 'quarterly_overdue'
 
 DIFF_VERSION_SQL = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.uploaded_by, v.content_hash, v.source_format, v.pii_purged_at, v.raw_markdown, left(v.raw_markdown, {head}) AS head
+       v.effective_to, v.created_at, v.uploaded_by, v.content_hash, v.source_format, v.pii_purged_at, v.raw_markdown, left(v.raw_markdown, {head}) AS head,
+       (SELECT i.via FROM document_intake i WHERE i.intake_id = v.source_intake_id) AS via
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
 WHERE {scope} AND d.doc_id = {doc_id} AND v.version_id = {version_id}
