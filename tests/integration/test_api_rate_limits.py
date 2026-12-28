@@ -255,6 +255,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
 
                 accepted = await upload("IT-FIN-901")
                 assert accepted.status_code == 202, accepted.text
+                assert await db.owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action='doc_upload'") == 1
                 assert (await upload("IT-FIN-901")).status_code == 409  # reserved/pending conflict: charged
                 assert_429(await upload("IT-FIN-901"))
                 assert_429(await upload("IT-FIN-902"))
