@@ -68,4 +68,7 @@ class TextReader(Protocol):
     async def read(self, image: bytes) -> list[Block]:
         """PNG · JPEG 그림 한 장의 글과 표(읽는 차례로). 실패는 `ReadFailed` 만."""
 
+    async def check(self) -> None:
+        """그림 없이, 서버가 답하는지. 답하지 않으면 `ReadFailed`."""
+
     async def close(self) -> None: ...

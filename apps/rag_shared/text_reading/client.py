@@ -62,9 +62,20 @@ class HttpTextReader:
             return await self._read(image)
 
     async def _read(self, image: bytes) -> list[Block]:
+        async with self._failures():
+            return wire.blocks(self._api, await self._ask(image))
+
+    async def check(self) -> None:
+        async with self._failures(), self._http.stream("GET", wire.HEALTH) as response:
+            if response.status_code >= 500:  # 그 밖의 답(404 도)은 서버가 살아 있는 것
+                raise ReadFailed(SERVER_ERROR)
+
+    @asynccontextmanager
+    async def _failures(self) -> AsyncIterator[None]:
+        """시간 상한, 그리고 어떤 예외도 코드로."""
         try:
             async with asyncio.timeout(self.timeout_s):
-                return wire.blocks(self._api, await self._ask(image))
+                yield
         except ReadFailed:
             raise
         except (TimeoutError, httpx.TimeoutException):

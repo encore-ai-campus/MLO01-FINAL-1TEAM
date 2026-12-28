@@ -7,7 +7,8 @@
   `SKIP:SUPERSEDED`(S3 판 순서) → 판 · 조각 · 포인터 · 메타 · 규칙 엣지 → 결과 행 + 작업 행 지움.
 - 실패(§4.6): `DATA:*` · `OPS:*` 는 바로 `failed`, `TEMP:*` 는 작업 행을 `pending` + `attempt_count + 1` + `next_run_at` 으로 되돌리고
   잠금을 놓음(10초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`). 정책 값이 틀리면 마지막으로 통과한 값으로 처리하고,
-  그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨).
+  그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨). 한 번 실패한 작업은 쓸 서버에
+  먼저 묻고(`server_check`), 죽어 있으면 `TEMP:*_DOWN` 으로 역시 횟수를 쓰지 않고 마지막 간격마다 다시 봄.
 
 실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` · `restore` · `delete` 를 맡습니다.
 """
@@ -31,6 +32,7 @@ from rag_pipeline.builder_upload import BUILDER, take_replaces
 from rag_pipeline.chunk_history import demote_version_chunks, watch_noncurrent_chunks
 from rag_pipeline.config import (
     Config,
+    DEFAULT_S3_IO_TIMEOUT_S,
     DEFAULT_WORKER_PLAN_RETRIES,
     DEFAULT_WORKER_POLL_S,
     DEFAULT_WORKER_RETRY_DELAYS_S,
@@ -65,6 +67,7 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
+from rag_pipeline.server_check import DOWN, ask_embedder, ask_reader, ask_store
 from rag_pipeline.store_move import check_recent_archives, check_recent_originals
 from rag_pipeline.swap_gate import ClosedNotice, Model, require_stored_model, writing
 from rag_pipeline.worker_metrics import start_metrics
@@ -230,6 +233,7 @@ class Worker:
     plan_retries: int | None = None
     retry_delays_s: tuple[int | float, ...] | None = None
     archive_io_timeout_s: float | None = None
+    original_io_timeout_s: float = DEFAULT_S3_IO_TIMEOUT_S
     convert_memory_bytes: int | None = None
     text_reader: TextReader | None = None  # 스캔본의 글자를 읽는 서버. main 이 한 프로세스의 워커들에 같은 것을 넘김
     upload_review_policy: UploadReviewPermissions | None = None
@@ -360,6 +364,9 @@ class Worker:
         """끝 상태(결과, 코드, 판 ID)를 돌려주거나, 게시 트랜잭션 안에서 이미 끝냈으면 None."""
         if job.intake_id is None:  # 읽을 원본이 없음(접수 확정 없이 넣은 행). 다시 해도 같음
             raise JobError("OPS:INTAKE_MISSING")
+        await ask_store(job, self.original_store, self.original_io_timeout_s)
+        await ask_embedder(self, conn, job)
+        await ask_reader(self, conn, job)
         original, order = await self._read(conn, job)
         text, converted = await convert_original(self, conn, job, original)
         source, replaces = take_replaces(read_source(text)) if job.from_builder else (read_source(text), None)
@@ -556,11 +563,12 @@ class Worker:
     async def _retry(self, conn, job: Claimed, code: str) -> None:
         job.outcome = None  # 되돌아간 게시 트랜잭션이 적은 것
         retry_delays = RETRY_DELAYS_S if self.retry_delays_s is None else self.retry_delays_s
-        if code != SETTING_INVALID and job.attempt_count >= len(retry_delays):
+        waits = code == SETTING_INVALID or code in DOWN
+        if not waits and job.attempt_count >= len(retry_delays):
             async with conn.transaction():
                 return await self._finish(conn, job, "failed", f"TEMP:RETRY_EXHAUSTED:{code}", None)
-        # 설정 오류는 고쳐질 때까지 횟수를 쓰지 않고 마지막 간격으로 다시 봄: 소진으로 업로드를 잃지 않게
-        step, delay = (0, retry_delays[-1]) if code == SETTING_INVALID else (1, retry_delays[job.attempt_count])
+        # 틀린 설정과 죽은 서버는 나을 때까지 횟수를 쓰지 않고 마지막 간격으로 다시 봄: 소진으로 업로드를 잃지 않게
+        step, delay = (0, retry_delays[-1]) if waits else (1, retry_delays[job.attempt_count])
         log.warning("일시 오류, 다시 시도", extra={"event": "worker.retry", "trace_id": job.trace_id, "code": code})
         await conn.execute("UPDATE pipeline_job SET job_status = 'pending', attempt_count = attempt_count + $3, locked_at = NULL,"
                            " locked_by = NULL, next_run_at = now() + make_interval(secs => $2) WHERE job_id = $1 AND job_status = 'processing'",
@@ -670,7 +678,7 @@ async def main() -> None:
                                               archive_store=archive_store, graph_sync=graph_sync,
                                               poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                               retry_delays_s=cfg.worker_retry_delays_s,
-                                              archive_io_timeout_s=cfg.archive_io_timeout_s,
+                                              archive_io_timeout_s=cfg.archive_io_timeout_s, original_io_timeout_s=cfg.s3_io_timeout_s,
                                               convert_memory_bytes=cfg.convert_memory_mb << 20, text_reader=text_reader, model=Model.of(cfg), closed_gate=closed_gate,
                                               conflict_weights=conflict_weights, last_policy=last_policy).loop(cfg.database_url, stop)
                                        for n in range(cfg.worker_concurrency)))
