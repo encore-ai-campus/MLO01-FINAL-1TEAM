@@ -14,13 +14,14 @@ def remembered(ask: Callable[[], Awaitable[None]]) -> Callable[[], Awaitable[boo
     async def answer() -> bool:
         nonlocal alive, until
         async with asking:
-            if time.monotonic() >= until:
-                try:
-                    async with asyncio.timeout(ASK_LIMIT_S):
-                        await ask()
-                    alive = True
-                except Exception:  # 예외 글에는 주소 · 계정이 있을 수 있어 어디에도 적지 않음
-                    alive = False
-                until = time.monotonic() + KEEP_S
+            if time.monotonic() < until:
+                return alive
+            try:
+                async with asyncio.timeout(ASK_LIMIT_S):
+                    await ask()
+                alive = True
+            except Exception:  # 예외 글에는 주소 · 계정이 있을 수 있어 어디에도 적지 않음
+                alive = False
+            until = time.monotonic() + KEEP_S
             return alive
     return answer
