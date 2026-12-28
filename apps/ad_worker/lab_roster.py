@@ -113,8 +113,15 @@ class Roster(Journal):
     def _approve(self, db, e):
         old = self.person(db, e.user)
         digest = fingerprint(e)
-        if old and old["digest"] == digest:
-            return "duplicate"
+        # The action belongs to the immutable decision, not to its delivery id.
+        # Check under BEGIN IMMEDIATE, including after a newer version is approved.
+        prefix = f"{e.company}/{e.request}/{e.revision}/"
+        prior = db.execute("SELECT job,digest FROM lab_approvals WHERE job LIKE ?",
+                           (prefix + "%",)).fetchall()
+        if prior:
+            if len(prior) == 1 and prior[0]["job"] == e.key and prior[0]["digest"] == digest:
+                return "duplicate"
+            raise ValueError("approval revision reused")
         if e.action not in ALLOWED[old["state"] if old else None]:
             raise ValueError("invalid lifecycle transition")
         if old:

@@ -1,5 +1,9 @@
 # 업무톡 AD 사용자 수명주기 검증
 
+[3차 APP 인증·세션 인계와 발표 흐름](app-handoff.md) · [항목별 승인과 복구](change-runbook.md)
+
+아래 77건 표는 2차 기준이다. 3차에는 [APP 연동 후보 9건](../../tests/unit/test_ad_app_contract.py)을 추가하고 변경된 원장 관련 37건과 함께 검증했다.
+
 2026년 12월 28일 기준. 최종 발표와 현재 릴리스는 LOCAL을 우선한다. 이 후보는 합성 회사와 임시 SQLite 원장을 사용하는 시험 코드다. 운영 큐, LDAP 쓰기 어댑터, 로그인 화면, 공통 인증 모듈에서 이 코드를 호출하지 않는다.
 
 [12월 28일 2차 검증과 운영 승인 목록](release-readiness.md) · [오전 구현 대조와 시험 근거](integration.md) · [APP01 적용 후보와 복구 순서](../../infra/ad-worker/CANDIDATE.md)
