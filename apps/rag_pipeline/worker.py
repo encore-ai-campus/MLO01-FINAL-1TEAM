@@ -81,6 +81,7 @@ from rag_shared.processing import Branch, Processed, process_document, read_sour
 from rag_shared.review_tasks import DocTask, open_task, refresh_flags, reject_pending
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
+from rag_shared.policy_settings.index_profile import Chunking
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.upload_formats import MARKDOWN
 from rag_shared.version_header import REPLACES_KEY
@@ -203,6 +204,12 @@ def _widened_since_intake(doc: Mapping[str, Any] | None, scope: Mapping[str, Any
 def _for_review(p: Processed) -> Processed:
     """게시할 판을 사람의 검수로 돌림. 판에 적을 까닭은 `_review`."""
     return replace(p, branch=Branch("stage_pending"))
+
+
+async def _same_sizes(conn, used: Chunking) -> None:
+    """쪼갠 사이 숫자(`index_profile`)가 바뀌었으면 다시 쪼갬."""
+    if not await settle(conn, used):
+        raise PlanChanged
 
 
 @dataclass
@@ -388,8 +395,7 @@ class Worker:
                 await hook(conn, job, p)
             try:
                 async with conn.transaction():
-                    if not await settle(conn, sizes):
-                        raise PlanChanged
+                    await _same_sizes(conn, sizes)
                     await self._publish(conn, job, p, state, vectors, order)
                     await self._open_tasks(conn, job, p, conflicts)
                 return None
