@@ -148,7 +148,7 @@ def create_app(
     async def ask_db() -> None:
         """요청이 쓰는 풀에서 빌리지 않음: 풀이 가득 찬 것은 DB 가 죽은 것이 아님."""
         try:
-            conn = await asyncpg.connect(app.state.cfg.database_url)
+            conn = await asyncpg.connect(app.state.cfg.database_url, server_settings=LOCK_SESSION)
         except asyncpg.TooManyConnectionsError:  # 자리가 없다고 DB 가 답한 것
             return
         try:
