@@ -14,12 +14,43 @@ from exercise import denied, fixture_options
 from exercise_lifecycle import SyntheticAuthority
 from lifecycle import Decision, Supply
 from personnel import Directory, Profile
+from supply_preflight import ReviewPacket, inspect_reservation
 from rag_api.auth.login import LoginService
 from rag_shared.errors import ApiError
 
 
+class ReviewedAuthority(SyntheticAuthority):
+    packet = None
+
+    def reviewed_packet(self, reference):
+        return self.packet
+
+
+async def check_packet(conn, a, directory, ref, d, p):
+    packet = ReviewPacket(ref, p, uuid4(), uuid4(), uuid4(), uuid4())
+
+    def check(key=ref):
+        return inspect_reservation(conn, a, directory, key)
+
+    await denied(check())
+    for field in ("designation", "identity_policy", "delivery_policy", "recovery_policy"):
+        a.packet = replace(packet, **{field: None})
+        await denied(check())
+    for change in (dict(reference=uuid4()), dict(recipient=uuid4()), dict(company=uuid4()),
+                   dict(position="other"), dict(employee_no=uuid4().hex), dict(login_id="other")):
+        a.packet = replace(packet, snapshot=replace(p, **change))
+        await denied(check())
+    a.packet = packet
+    await denied(check(a.review(d)))
+    await denied(check(a.review(d, expires=datetime.now(timezone.utc) - timedelta(seconds=1))))
+    await denied(check(a.review(d, recipient=uuid4())))
+    await check()
+    assert not a.inbox and not await conn.fetchval("SELECT EXISTS (SELECT FROM public.user_account)")
+    print("PASS read-only review, required policy references, exact HR snapshot, expiry and identity")
+
+
 async def exercise(db, service):
-    authority = SyntheticAuthority()
+    authority = ReviewedAuthority()
     async with db.acquire() as conn:
         await check_lab(conn)
         for change in ("version='20261210_99'", "checksum=repeat('0',64)", "result='failed'"):
@@ -45,6 +76,7 @@ async def exercise(db, service):
         base = Decision(uuid4(), uuid4(), authority.actor, "reserve", dept,
                         datetime.now(timezone.utc) + timedelta(minutes=5), profile_ref=profile.reference)
         ref = authority.review(base)
+        await check_packet(conn, authority, directory, ref, base, profile)
         supply = Supply(authority, directory=directory)
         other = replace(profile, reference=uuid4(), recipient=uuid4())
         for roster in ((replace(profile, company=uuid4()),), (replace(profile, position="unknown"),),
@@ -73,6 +105,8 @@ async def exercise(db, service):
     assert len(winners) == 1
     uid = winners[0]
     async with db.acquire() as conn:
+        await denied(inspect_reservation(conn, authority, directory, ref))
+        print("PASS existing reservation disallows repeat preflight")
         await denied(supply.request(conn, authority.review(base), "reserve"))
         old = authority.inbox.pop(authority.actor)
         reissue = dict(operation="reissue", subject=uid, previous=ref)
