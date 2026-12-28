@@ -92,7 +92,7 @@ class RolesPolicy(PolicyModel):
 
     def opened_by_extra(self, key: str, dept_code: str | None, extra_depts: Iterable[str]) -> frozenset[str]:
         """이 역할이 이 겸직을 가지면 A급이 열리는 주 부서 밖의 부서. 역할 · 겸직 · 계정의 상태를 바꾸는 길은 모두 앞뒤의 이것을 견줌: 새로 열리는 부서가 있으면
-        `open_extra_a` 가 있는 사람만 함("A급을 누가 읽는지는 대표이사만 정함", 12-27 사용자). 하나씩 보면 겸직 주기와 역할 올리기가 따로 지나가 A급이 열림."""
+        `open_extra_a` 가 있는 사람만 함(A급을 누가 읽는지는 전사 관리자만 정함, 12-27 사용자). 하나씩 보면 겸직 주기와 역할 올리기가 따로 지나가 A급이 열림."""
         return frozenset(extra_depts) - {dept_code} if self.extra_opens_a(key) else frozenset()
 
 

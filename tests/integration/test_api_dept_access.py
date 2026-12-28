@@ -44,7 +44,7 @@ def test_the_whole_life_of_a_grant(monkeypatch):
             assert await reads(client, "staff") == 404
             status, body = await lend(client, "hr", "staff", last=day(10), reason="연말 정산 010-1234-5678")
             [grant] = body["dept_grants"]
-            assert (status, body["can"], grant) == (200, ["change_role", "set_end_date", "grant_dept"], {"grant_id": grant["grant_id"], "dept_code": "LGL", "valid_from": day(0), "valid_until": day(10)})
+            assert (status, body["can"], grant) == (200, ["change_role", "set_end_date", "set_extra_depts", "grant_dept"], {"grant_id": grant["grant_id"], "dept_code": "LGL", "valid_from": day(0), "valid_until": day(10)})
             assert (await reads(client, "staff"), await reads(client, "staff", "/api/v1/documents/V-LGL-A")) == (200, 404)
             assert (await found(client, "hr"))["staff"]["dept_grants"] == [grant]
             assert await take_back(client, "hr", "staff", grant["grant_id"], reason="끝남") == (200, body | {"dept_grants": []})

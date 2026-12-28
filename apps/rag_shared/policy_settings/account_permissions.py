@@ -104,11 +104,11 @@ def changes_any(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions,
     return bool(reach(ctx, roles, rules, chiefs=0).take(*(actions or ACTIONS)))
 
 
-# 회사가 안 바꿨을 때: 시스템 관리자는 모두(25차 36줄, 23차 75 · 120줄). 인사팀장의 종료일과 한시 열람은 사원 · 신입만(23차 75 · 120줄, 22차 45줄).
-# 인사팀장이 부서 관리자까지 임명하는 것은 12-27 사용자 결정(22차 153줄은 사원 · 신입까지)
+# 회사가 안 바꿨을 때: 역할과 겸직은 인사 발령이라 인사팀장이 부서 관리자까지 하고(12-27 · 12-28 사용자, 22차 153줄은 사원 · 신입까지), 시스템 관리자는 계정의 나머지 일을 함(23차 75 · 120줄).
+# 인사팀장의 종료일과 한시 열람은 사원 · 신입만(23차 75 · 120줄, 22차 45줄). 겸직으로 A급이 열리는 쪽은 여기서 허락해도 전사 관리자만(`open_extra_a`)
 _HR_MANAGER = {"roles": ["DEPT_MANAGER"], "depts": ["HR"]}
 DEFAULT_ACCOUNT_PERMISSIONS = AccountPermissions.model_validate({"rules": [
-    {"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": ACTIONS},
-    {"who": _HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"], "actions": [CHANGE_ROLE]},
+    {"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": [SET_END_DATE, REACTIVATE, DEACTIVATE, GRANT_DEPT]},
+    {"who": _HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"], "actions": [CHANGE_ROLE, SET_EXTRA_DEPTS]},
     {"who": _HR_MANAGER, "roles": ["EMPLOYEE", "NEW_HIRE"], "actions": [SET_END_DATE, GRANT_DEPT]},
 ]})
