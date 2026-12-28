@@ -65,6 +65,19 @@ def test_dict_version_and_tsv_source():
     assert tsv_source("지결 규정", "제1장 > 제2조", "e-러닝 교육") == "지결 규정 1 장 2 조 e러닝 교육"
 
 
+def test_the_loaded_dictionary_is_one_reference(monkeypatch):
+    """참조 하나만 바뀌므로 언제 되돌리거나 겹쳐 올려도 형태소 분석기 · 판 · 용어가 서로 어긋나지 않음."""
+    old, new = [ConceptTerm("가나다라마")], [ConceptTerm("가나다라마바")]
+    monkeypatch.setattr(tokenize, "_state", tokenize._state)
+    load_dictionary(old, "old")
+    kept = tokenize._state
+    load_dictionary(new, "new")
+    tokenize._state = kept  # 옛 사전이 늦게 자리를 차지함
+    assert current_dict_version() == "old"
+    load_dictionary(new, "new")
+    assert current_dict_version() == "new" and tokenize_ko("가나다라마바") == ["가나다라마바"]
+
+
 def test_the_same_terms_do_not_rebuild_kiwi_but_a_changed_term_does(monkeypatch):
     """Kiwi 를 새로 만드는 데 약 1.2초(개념 수와 무관)라 용어가 그대로면 건너뛰고 판만 바꿈. 순서·중복이 달라도 같은 용어 집합."""
     built = []

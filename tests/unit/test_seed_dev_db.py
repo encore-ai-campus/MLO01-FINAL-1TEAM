@@ -351,12 +351,11 @@ def test_chunk_pointing_at_another_documents_version_names_the_chunk(tmp_path):
 
 def test_load_concept_terms_loads_only_approved_active_concepts(monkeypatch):
     monkeypatch.setattr(tokenize, "_state", tokenize._state)  # 시험 뒤 전역 사전을 되돌림
-    monkeypatch.setattr(tokenize, "_loaded_key", tokenize._loaded_key)
     concepts = [{"canonical_term": "가나다라", "synonyms": ["가나"], "dict_version": "v9", "status": "approved", "is_active": True},
                 {"canonical_term": "마바사아", "synonyms": [], "dict_version": "v8", "status": "candidate", "is_active": True},
                 {"canonical_term": "자차카타", "synonyms": [], "dict_version": "v7", "status": "approved", "is_active": False}]
     assert load_concept_terms(concepts) == "v9"
-    words, _ = tokenize._loaded_key
+    words, _ = tokenize._state.key
     assert words == {"가나다라", "가나"} and tokenize.current_dict_version() == "v9"
 
 
