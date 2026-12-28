@@ -81,4 +81,4 @@ def version_warnings(converted: tuple[str, ...], done: Processed, titles: tuple[
 def must_be_read(warnings: tuple[str, ...], policy: InputPiiPolicy) -> bool:
     """올린 사람이 누구든 사람이 본 뒤에 게시할 판인지: 급여로 보이는 것이 있거나 그림에서 읽은 글자가 들었거나(설정이 아님), 가린 뒤에도 막는 종류(설정 `input_pii_policy.block_types`)의
     번호가 남음. `warnings` 는 판의 경고."""
-    return tells_of_pay(warnings) or is_from_picture(warnings) or not kinds_left(warnings).isdisjoint(policy.block_types)
+    return any((tells_of_pay(warnings), is_from_picture(warnings), not kinds_left(warnings).isdisjoint(policy.block_types)))
