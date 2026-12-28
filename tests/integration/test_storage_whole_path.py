@@ -59,7 +59,7 @@ def test_a_document_lives_the_same_life_in_every_store(cfg, tokenizer):  # noqa:
             app.state.lookup_doc, app.state.lookup_previous = ingestion.pg_lookup(pool), ingestion.pg_previous(pool)
 
             async def auth():
-                return user(role="ADMIN")
+                return user(role="CEO")  # 바로 게시하는 사람
             app.dependency_overrides[get_auth_context] = auth
             task = worker.Worker(pool, original, CountingEmbedder(), tokenizer, archive_store=archive)
 

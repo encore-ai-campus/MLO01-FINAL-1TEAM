@@ -28,7 +28,7 @@ def on_site(tokenizer):
     return run
 
 
-async def again(s, doc_id, actor="admin"):
+async def again(s, doc_id, actor="ceo"):
     """같은 파일의 새 판 → 결과 코드."""
     got = await s.accepted("글.md", PAY.encode(), actor, mode="new_version", doc_id=doc_id)
     await s.run()
@@ -53,7 +53,7 @@ async def current(s, doc_id):
 
 async def from_before_the_rule(s):
     """가리는 규칙이 늘기 전에 들어와 연봉이 남은 문서."""
-    got = await s.accepted("글.md", PAY.encode(), "admin")
+    got = await s.accepted("글.md", PAY.encode(), "ceo")
     await s.run()
     await approved(s, got["doc_id"])
     await s.owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, '[급여]', '52,000,000') WHERE doc_id = $1", got["doc_id"])
@@ -63,7 +63,7 @@ async def from_before_the_rule(s):
 def test_the_same_file_after_the_hidden_version_was_rolled_back(on_site):
     async def go(s):
         doc_id = await from_before_the_rule(s)
-        assert await again(s, doc_id) is None and (await current(s, doc_id))[:2] == ("v1.0", True)  # 관리자가 올려도 승인할 때까지 그대로
+        assert await again(s, doc_id) is None and (await current(s, doc_id))[:2] == ("v1.0", True)  # 전사 관리자가 올려도 승인할 때까지 그대로
         await approved(s, doc_id)
         version, shows, vid = await current(s, doc_id)
         assert (version, shows) == ("v1.1", False)
@@ -112,13 +112,13 @@ def test_the_uploader_and_the_reviewer_are_told_what_to_look_at(on_site):
 
 
 def test_nothing_that_looks_like_pay_is_published_without_a_person(on_site):
-    """바로 게시할 수 있는 관리자가 올려도: 가린 것, 규칙이 놓친 것, 기준표, 제목의 금액은 검수 대기. 급여가 없는 문서는 전처럼 바로 게시."""
+    """바로 게시할 수 있는 전사 관리자가 올려도: 가린 것, 규칙이 놓친 것, 기준표, 제목의 금액은 검수 대기. 급여가 없는 문서는 전처럼 바로 게시."""
     async def go(s):
         for text, title, waits in ((PAY, "대장", True), ("## 제1조\n\n| 이름 | 연봉 |\n|---|---|\n| Maria Santos | 5200 |\n", "명단", True), ("## 제1조\n\n과장급 연봉은 오천이백만원이다.\n", "기준", True),
                                    ("## 제1조\n\n본문이다.\n", "홍산 연봉 5200만원 통지", True), ("## 제1조\n\n숙박비는 1박 100,000원이다.\n", "여비 규정", False)):
-            got = await s.accepted("글.md", text.encode(), "admin", title=title)
+            got = await s.accepted("글.md", text.encode(), "ceo", title=title)
             await s.run()
-            state = await s.status(got["job_id"], "admin")
+            state = await s.status(got["job_id"], "ceo")
             assert (state["status"], bool(state["warnings"])) == (("pending_review", True) if waits else ("published", False)), text
             detail = (await s.call("GET", f"/{got['doc_id']}", "admin")).json()
             assert (detail["current"] is None) is waits and (not waits or detail["pending"]["review_reason"] == "manual_review")
