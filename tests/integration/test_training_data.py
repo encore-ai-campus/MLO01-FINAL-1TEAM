@@ -26,9 +26,9 @@ def chunk(doc, n=1, grade=..., **numbers):
     return {"chunk_id": f"{doc}::v1.0::c{n:03}", "grade": LEVELS.get(doc) if grade is ... else grade, "bm25": 3.5, "keyword_rank": n, "rrf": 0.01} | numbers
 
 
-def run_of(*candidates, embedding=EMBED, policy=None, fallback=False, evidence=(), first="C2"):
+def run_of(*candidates, embedding=EMBED, policy=None, fallback=False, evidence=(), first="C2", **more):
     attempt = {"attempt_no": 0, "query": "question", "strategy": "hybrid", "is_fallback": fallback, "reason_codes": [], "hits": {}, "ms": {}, "judged": {"lacking": False, "chunks": 10, "pieces": []}}
-    versions = {"code": "c0de", "prompt": "p", "dictionary": "v1", "embedding": embedding, "data": "2026-12-27T10:00:00+09:00", "policy": policy or {}}
+    versions = {"code": "c0de", "prompt": "p", "dictionary": "v1", "embedding": embedding, "data": "2026-12-27T10:00:00+09:00", "policy": policy or {}} | more
     return {"attempts": [attempt | {"candidates": [chunk(first)]}, attempt | {"attempt_no": 1, "candidates": list(candidates)}], "evidence": list(evidence), "rewrite": "none", "sentences": None, "llm_error": None,
             "ms": {}, "versions": versions}
 
@@ -82,6 +82,16 @@ def test_the_labeled_answers_become_numbers_in_groups(lab):
         assert not [w for w in ("비밀", "정산", "휴가", "::", "qa-", "C1", "D1") if w in whole]
         assert not [w for w in ("비밀", "정산", "::v1.0") if w.encode() in path.with_name("rows.parquet").read_bytes()]
         assert await call("build_training_data") == (jobs.OK, 4, 0)  # 다시 만들면 새 폴더
+    lab(work)
+
+
+def test_answers_that_name_the_llm_and_a_dictionary_with_a_fingerprint_are_used_too(lab):
+    async def work(owner, call, answer, made):
+        named = {"llm": "compatible/m@0123456789abcdef", "dictionary": f"v1@{'0' * 32}"}
+        await answer(run_of(chunk("C1"), **named))
+        assert await call("build_training_data") == (jobs.OK, 1, 0)
+        versions = made()[0]["versions"]
+        assert versions["dictionary"] == named["dictionary"] and "llm" not in versions  # 순위 모델은 LLM 과 관계없음
     lab(work)
 
 
