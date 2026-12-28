@@ -152,7 +152,7 @@ def test_unread_relations_stop_neither_the_answer_nor_the_document(api, monkeypa
             body = answer.json()
             assert (answer.status_code, body["result"], body["conflict_clauses"]) == (200, "answered", [])
             assert body["status"] == {"complete": True, "is_fallback": True, "reason_codes": []}
-        assert document.status_code == 200 and document.json()["workflow"] is None and document.json()["body"]
+        assert document.status_code == 200 and document.json()["workflow"] is None and document.json()["law_references"] == [] and document.json()["body"]
     api(run)
 
 
