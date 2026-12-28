@@ -102,13 +102,13 @@ _near_card, _near_bank = _near("카드"), _near("계좌|예금주|입금|송금|
 _is_other_number = _called(r"(?:계약|주문|문서|접수|관리|품의|결재|사업자|송장|운송장)\s*(?:등록)?")
 _OFFICE_PHONE = re.compile(rf"0(?:2|[3-6]\d|70|80|50\d){_H}\d{{3,4}}{_H}\d{{4}}")
 _MOBILE = re.compile(rf"01[016-9]{_H}?\d{{3,4}}{_H}?\d{{4}}")
-_MONEY_END = re.compile(r"\s*원")
+_WON = re.compile(r"\d+[ \t]*원")  # 금액에는 하이픈이 없음
 
 
 def _is_account(m: re.Match, written: Written) -> bool:
     if not 10 <= len(_digits(m[0])) <= 14 or _is_time(m[0], "%Y%m%d%H%M%S") or written.has_date(m):
         return False
-    if any(phone.fullmatch(m[0]) for phone in (_OFFICE_PHONE, _MOBILE)) or _MONEY_END.match(m.string, m.end()):
+    if any(phone.fullmatch(m[0]) for phone in (_OFFICE_PHONE, _MOBILE)) or _WON.match(m.string, m.start()):
         return False
     return _near_bank(m, written) and not _is_other_number(m, written)
 

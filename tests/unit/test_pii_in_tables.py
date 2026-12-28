@@ -78,6 +78,12 @@ def test_a_date_joined_to_the_number_beside_it_is_not_an_account(text):
     assert found(text) == [] == reason_pii(text, DEFAULTS["input_pii_policy"].block_types, ())[1]
 
 
+@pytest.mark.parametrize("after", ["\n원천징수 세액을 뺀 금액을 보냅니다.", "\n\n원본 영수증은 재무팀에 냅니다.", " 원화 보통예금"])
+def test_an_account_before_a_word_that_starts_with_won(after):
+    assert found("입금 계좌: 신한은행 110-234-567890" + after) == [(ACCOUNT, "110-234-567890")] and found("입금 계좌: 11023456789012\n원본") == [(ACCOUNT, "11023456789012")]
+    assert found("입금액 1500000000원") == found("입금액 1500000000 원") == []
+
+
 def test_a_long_table_is_read_in_time():
     """열의 이름을 번호마다 찾으면 수 초."""
     rows = [f"홍길동 과장 | 재무팀에서 확인함 | 110-{i % 900 + 100}-{i % 900000 + 100000}" for i in range(20_000)]
