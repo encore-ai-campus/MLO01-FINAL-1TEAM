@@ -4,22 +4,24 @@ import unicodedata
 from collections.abc import Collection, Iterable
 
 from rag_api.contracts.capture import ErrorCode
-from rag_shared.cleanse import mask_pii
+from rag_shared.cleanse import DASHES, mask_pii
 
 CODE_REST = 40  # 앞글자 뒤로 읽는 글자 수
+# 전각 ASCII 와 하이픈 꼴만 바꿔 `ＥＲＲ－４０３` · `ERR–403` 도 찾고 가림. NFKC 는 `ㆍ` · `10²` · `①` 까지 바꿔 쓰지 않음
+_ASCII = {full: full - 0xFEE0 for full in range(0xFF01, 0xFF5F)} | dict.fromkeys(map(ord, DASHES), "-")
 
 
 def _plain(line: str) -> str:
     """이어진 공백은 하나로, 보이지 않는 글자(NUL · 짝 없는 서로게이트 등)는 뺌: 질문으로 다시 보낼 수 있는 글이어야 함."""
-    text = unicodedata.normalize("NFKC", " ".join(line.split()))  # 전각 `ＥＲＲ－４０３` 도 찾고 가리게
+    text = unicodedata.normalize("NFC", " ".join(line.split())).translate(_ASCII)
     return "".join(filter(str.isprintable, text)).strip()
 
 
-def shown_lines(read: Iterable[str], block: Collection[str]) -> list[str]:
-    """`block` 은 회사가 막는 개인정보의 종류. 이번 질문은 개인정보 검사를 지나지 않으므로 여기서 가림.
+def shown_lines(read: Iterable[str]) -> list[str]:
+    """아는 개인정보의 종류를 모두 가림: 회사 설정 `input_pii_policy` 는 종류마다 막을지 가릴지만 정하고(끄기 없음), 뽑은 글은 검사 없이 질문이 됨.
     이름표와 번호가 다른 줄에 있어도 찾게 이어서 봄."""
     text = "\n".join(filter(None, (_plain(line) for part in read for line in part.splitlines())))
-    masked, _ = mask_pii(text, block)
+    masked, _ = mask_pii(text)
     return masked.split("\n") if masked else []
 
 

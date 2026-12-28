@@ -1,7 +1,7 @@
 """캡처로 묻기 REST 라우터(`/api/v1/capture/text`, 1.0 밖)."""
 from fastapi import APIRouter, Request
 
-from rag_api.adapters.rest.deps import Active, pii_block
+from rag_api.adapters.rest.deps import Active
 from rag_api.capture.image import JPEG, MEDIA_TYPES, PNG
 from rag_api.capture.service import Capture, read_capture
 from rag_api.contracts.capture import CaptureText
@@ -39,5 +39,5 @@ async def capture_text(request: Request, ctx: Active) -> CaptureText:
         raise ApiError(422, "VALIDATION_FAILED", f"Content-Type 은 {' · '.join(MEDIA_TYPES)} 만 됩니다.")
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "qa", tid)
-    capture = Capture(request.app.state.text_reader, media_type, pii_block(request), request_policy(request, "capture").code_prefixes)
+    capture = Capture(request.app.state.text_reader, media_type, request_policy(request, "capture").code_prefixes)
     return await read_capture(request, capture, tid)

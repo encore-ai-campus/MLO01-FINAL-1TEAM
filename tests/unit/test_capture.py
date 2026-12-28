@@ -18,7 +18,6 @@ from rag_shared.policy_settings import DEFAULTS
 from rag_shared.text_reading import BUSY, FAILURES, ReadFailed
 
 URL = "/api/v1/capture/text"
-BLOCK = DEFAULTS["input_pii_policy"].block_types
 
 
 # --- 그림 ---
@@ -48,21 +47,25 @@ def test_a_small_file_that_unfolds_too_large(make, kind):
 
 
 # --- 글 ---
-def test_numbers_the_company_blocks_are_hidden_even_across_lines():
-    assert shown_lines(["신청자 900101-1234567 님", "계좌번호", "110-123-456789"], BLOCK) == ["신청자 [주민번호] 님", "계좌번호", "[계좌번호]"]
-    assert shown_lines(["９００１０１－１２３４５６７"], BLOCK) == ["[주민번호]"]
-    assert shown_lines(["900101\u200b-1234567"], BLOCK) == ["[주민번호]"]
+def test_numbers_are_hidden_even_across_lines():
+    assert shown_lines(["신청자 900101-1234567 님", "계좌번호", "110-123-456789"]) == ["신청자 [주민번호] 님", "계좌번호", "[계좌번호]"]
+    assert shown_lines(["９００１０１－１２３４５６７"]) == ["[주민번호]"]
+    assert shown_lines(["900101\u200b-1234567"]) == ["[주민번호]"]
 
 
-def test_only_the_kinds_the_company_blocks():
-    line = "담당 010-1234-5678"
-    assert shown_lines([line], BLOCK) == [line]
-    assert shown_lines([line], (*BLOCK, "phone_number")) == ["담당 [연락처]"]
+def test_every_kind_the_setting_knows_is_hidden():
+    """막을 종류와 가릴 종류 모두: 뽑은 글은 그대로 질문이 됨."""
+    assert shown_lines(["담당 010-1234-5678", "강 대리 연봉 4,000만원"]) == ["담당 [연락처]", "강 대리 연봉 [급여]"]
+
+
+def test_what_was_read_right_stays_as_it_is():
+    lines = ["ㅇ 신청ㆍ승인 10²", "① 취득ㆍ처분 ㎡ ㈜ ½"]
+    assert shown_lines(lines) == lines
 
 
 def test_lines_are_tidied_so_they_can_be_asked_again():
-    assert shown_lines(["  결재   차단\t알림 ", "", "a\x00b\ud800", "위\n아래", " \u200b "], BLOCK) == ["결재 차단 알림", "ab", "위", "아래"]
-    assert shown_lines([], BLOCK) == []
+    assert shown_lines(["  결재   차단\t알림 ", "", "a\x00b\ud800", "위\n아래", " \u200b "]) == ["결재 차단 알림", "ab", "위", "아래"]
+    assert shown_lines([]) == []
 
 
 @pytest.mark.parametrize("line, codes", [
@@ -84,9 +87,14 @@ def test_prefixes_are_the_company_s():
     assert [f.code for f in error_codes(["AB-CD-1"], ["AB-", "AB-CD-"])] == ["AB-CD-1"]
 
 
+@pytest.mark.parametrize("dash", "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d")
+def test_codes_with_another_dash(dash):
+    assert [f.code for f in error_codes(shown_lines([f"ERR{dash}403"]), ["ERR-"])] == ["ERR-403"]
+
+
 def test_full_width_codes_are_found_and_hidden_numbers_are_not_codes():
-    assert [f.code for f in error_codes(shown_lines(["ＥＲＲ－４０３"], BLOCK), ["ERR-"])] == ["ERR-403"]
-    assert error_codes(shown_lines(["ERR-900101-1234567"], BLOCK), ["ERR-"]) == []
+    assert [f.code for f in error_codes(shown_lines(["ＥＲＲ－４０３"]), ["ERR-"])] == ["ERR-403"]
+    assert error_codes(shown_lines(["ERR-900101-1234567"]), ["ERR-"]) == []
 
 
 # --- 경로 ---
@@ -143,6 +151,11 @@ def test_what_comes_back():
     assert (response.status_code, body.pop("trace_id")[:4]) == (200, "cap-")
     assert body == {"lines": ["전결 한도 초과", "오류 ERR-403", "문의 [주민번호]"], "error_codes": [{"code": "ERR-403", "line": 1}]}
     assert reader.images == [(png(), "image/png")] and reader.taken == 0
+
+
+def test_codes_are_looked_for_in_the_lines_that_go_out():
+    body = send(app_for(reader=Reader(lines=["", "ERR-900101-1234567", "ERR-1"]))).json()
+    assert body["lines"] == ["ERR-[주민번호]", "ERR-1"] and body["error_codes"] == [{"code": "ERR-1", "line": 1}]
 
 
 @pytest.mark.parametrize("app, status, code", [
