@@ -6,10 +6,48 @@ import textwrap
 from unittest import TestCase
 from unittest.mock import patch
 
-from classify_database_changes import ZERO_SHA, changed_paths, classify, database_input, main
+from classify_database_changes import (ADMIN_DIR, ADMIN_FILES, LOCAL_SQL, ZERO_SHA,
+                                       changed_paths, classify, database_input, first_admin_scope, main)
 
 
 class DatabaseChangeTests(TestCase):
+    def test_admin_requires_both_features_and_rejects_partial_removal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            changed = [ADMIN_DIR + "candidate.py"]
+            self.assertEqual(first_admin_scope([LOCAL_SQL], root), "absent")
+            (root / ADMIN_DIR).mkdir(parents=True)
+            for name in ADMIN_FILES:
+                (root / ADMIN_DIR / name).write_text("pass")
+            self.assertEqual(first_admin_scope(changed, root), "waiting-for-local")
+            with self.assertRaises(ValueError):
+                first_admin_scope([LOCAL_SQL], root)
+            sql = root / LOCAL_SQL
+            sql.parent.mkdir(parents=True)
+            sql.write_text("SELECT 1;")
+            for path in (LOCAL_SQL, *changed, "apps/rag_api/auth/login.py", "apps/rag_shared/errors.py",
+                         "infra/database/tests/rehearse-first-admin.sh", "requirements.txt"):
+                self.assertEqual(first_admin_scope([path], root), "required")
+            self.assertEqual(first_admin_scope(["README.md", "infra/plane-notify/relay.py"], root), "unrelated")
+            (root / ADMIN_DIR / "exercise.py").unlink()
+            with self.assertRaises(ValueError):
+                first_admin_scope(changed, root)
+
+    def test_admin_only_promotes_db_without_narrowing_mixed_changes(self):
+        for event, paths, expected in [
+            ("pull_request", [ADMIN_DIR + "candidate.py"], "versioned"),
+            ("push", [ADMIN_DIR + "candidate.py"], "full"),
+            ("pull_request", [ADMIN_DIR + "candidate.py", "apps/ui/main.py"], "full"),
+        ]:
+            self.assertEqual(classify(paths, allow_scoped=event == "pull_request", first_admin=True),
+                             expected)
+
+    def test_admin_runner_rejects_non_fixture_before_docker(self):
+        runner = Path(__file__).with_name("rehearse-first-admin.sh")
+        result = subprocess.run(["/bin/bash", runner, "rag-postgres", "/tmp"],
+                                env={"PATH": "/no-tools"}, capture_output=True)
+        self.assertEqual(result.returncode, 1)
+
     def test_database_and_dependent_inputs(self):
         for path in (
             "db/init.sql",
@@ -84,7 +122,8 @@ class DatabaseChangeTests(TestCase):
                                      ("merge_group", "refs/heads/gh-readonly-queue/dev", "full")):
             with self.subTest(event=event, ref=ref), tempfile.TemporaryDirectory() as tmp:
                 output = Path(tmp) / "outputs"
-                env = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_OUTPUT": str(output)}
+                env = {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_OUTPUT": str(output),
+                       "CHECK_FIRST_ADMIN": "0"}
                 with (patch.dict(os.environ, env), patch("sys.argv", ["scope", "a"*40, "b"*40]),
                       patch("classify_database_changes.changed_paths",
                             return_value=["infra/database/tests/contracts/20261212_01.sh"])):

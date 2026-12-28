@@ -27,6 +27,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       suite: ${{ steps.scope.outputs.suite }}
+      first_admin: ${{ steps.scope.outputs.first_admin }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -38,6 +39,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD: ${{ github.sha }}
+          CHECK_FIRST_ADMIN: '1'
         run: |
           python3 -m unittest discover -s infra/database/tests -p test_classify_database_changes.py
           if [[ "$GITHUB_EVENT_NAME" == push && "$BASE" == 0000000000000000000000000000000000000000 ]]; then
@@ -128,7 +130,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Rehearse versioned migrations in disposable PostgreSQL
-        run: bash infra/database/tests/rehearse-versioned.sh
+        env:
+          FIRST_ADMIN_CI: ${{ needs.changes.outputs.first_admin }}
+        run: |
+          case "$FIRST_ADMIN_CI" in
+            required|absent|unrelated|waiting-for-local) ;;
+            *) echo '::error::Missing first administrator scope'; exit 1 ;;
+          esac
+          bash infra/database/tests/rehearse-versioned.sh
 
   backend:
     name: 'v2.1 integration PR #${{ matrix.backend.pr }}'
