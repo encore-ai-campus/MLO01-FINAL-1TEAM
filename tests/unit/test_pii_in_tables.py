@@ -59,7 +59,7 @@ def test_a_persons_number_beside_the_words_of_a_company_is_still_found(text):
 @pytest.mark.parametrize("rows, number", [
     (("성명 | 결제 계좌 |", "성명 | 은행 | 번호", "홍길동 | 신한 | 110-234-567890"), "110-234-567890"),  # 옆으로 합친 머리: 변환기가 뒤 열의 이름을 비움
     (("성명 | 결제 계좌 은행 | 번호", "성명 | 은행 | 번호", "홍길동 부장 직무대리 | 신한 | 110-234-567890"), "110-234-567890"),  # 두 줄 머리를 첫 줄에 접음
-    (("성명 | 계좌번호", "홍길동 | 신한 | 110-234-567890 | 본인 확인을 마침"), "110-234-567890")])  # 줄마다 칸 수가 다름
+    (("성명 | 계좌번호 | 비고", "홍길동 | 신한 | 110-234-567890 | 본인 확인을 마침"), "110-234-567890")])  # 줄마다 칸 수가 다름
 def test_the_whole_first_row_is_read_when_the_column_has_no_name(rows, number):
     assert found(table(*rows)) == [(ACCOUNT, number)]
 
@@ -76,6 +76,11 @@ def test_a_cell_with_a_bar_in_it_and_a_table_without_outer_bars():
 @pytest.mark.parametrize("text", ["은행 점검 시간은 2026-01-15 23:30 부터 2026-01-16 04:30 까지이다.", "은행 송금 확인 2026-01-15 13:20", "계좌 변경 신청 2026-01-15 10:30 접수분 반영", "| 1 | 은행 | 2026-01-01 | 12-34 |"])
 def test_a_date_joined_to_the_number_beside_it_is_not_an_account(text):
     assert found(text) == [] == reason_pii(text, DEFAULTS["input_pii_policy"].block_types, ())[1]
+
+
+def test_digits_that_only_run_through_a_date_are_an_account():
+    for number in ("352012-01-123456", "32012-01-12-345"):  # 뒤나 앞의 숫자가 날짜에 바로 이어짐
+        assert found(f"계좌 {number}") == [(ACCOUNT, number)]
 
 
 @pytest.mark.parametrize("after", ["\n원천징수 세액을 뺀 금액을 보냅니다.", "\n\n원본 영수증은 재무팀에 냅니다.", " 원화 보통예금"])
