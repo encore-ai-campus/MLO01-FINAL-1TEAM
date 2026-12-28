@@ -558,7 +558,9 @@ document.addEventListener("htmx:afterSwap", event => {
 });
 
 function showRequestError(event) {
-  const target = document.querySelector("#ui-result") || document.querySelector("#gw-widget-result");
+  const upload = event.detail.target?.id === "upload-job-area";
+  const target = upload ? event.detail.target :
+    document.querySelector("#ui-result") || document.querySelector("#gw-widget-result");
   if (!target || event.detail.xhr?.getResponseHeader("X-Upmutok-Fragment") === "true") return;
   const notice = document.createElement("p");
   notice.className = "state-note";
@@ -568,6 +570,14 @@ function showRequestError(event) {
     : "요청을 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.";
   const staticViewerEl = document.getElementById("guest-static-viewer");
   if (staticViewerEl) staticViewerEl.hidden = true;
+  if (upload) {
+    // Keep the previous job card and the unsent form intact.
+    target.querySelector("[data-upload-error]")?.remove();
+    notice.dataset.uploadError = "";
+    target.prepend(notice);
+    notice.scrollIntoView({block: "nearest"});
+    return;
+  }
   target.replaceChildren(notice);
 }
 

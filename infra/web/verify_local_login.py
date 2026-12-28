@@ -153,6 +153,9 @@ def run(*, required=True):
                 expect(page.get_by_role('heading', name='사내 계정 로그인')).to_be_visible()
                 assert page.request.get(origin+'/ui/static/login/ui.css').status == 200
                 assert page.request.get(origin+'/ui/static/login/login.js').status == 200
+                page.wait_for_url('**/login', wait_until='load')
+                page.evaluate("() => document.fonts.ready")
+                page.wait_for_function("() => document.documentElement.scrollWidth <= innerWidth + 1")
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
                 shot = f'{width}-login.png'
                 page.screenshot(path=evidence/shot, animations='disabled')
@@ -307,19 +310,43 @@ def run(*, required=True):
                             expect(draft).to_be_visible()
                             assert attachment.evaluate("x=>x.files.length") == 1
                         page.clock.fast_forward(31000)
-                        with page.expect_request(origin+AUTH+'me') as renewed:
+                        with page.expect_response(origin+AUTH+'me') as renewed:
                             draft.press('End')
-                        assert 'x-upmutok-session' not in renewed.value.headers
+                        renewal = renewed.value
+                        assert renewal.status == 200 and renewal.finished() is None
+                        assert 'x-upmutok-session' not in renewal.request.headers
+                        # Let fetch finish consuming JSON and arm the next idle timer.
+                        page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => resolve()))")
                         page.wait_for_function("() => !document.querySelector('dialog[open]')")
                         expect(draft).to_be_visible()
+                        # Both pages share Playwright's clock. Only the active tab
+                        # may discover expiry, so the second must rely on its broadcast.
+                        stale.route(origin+AUTH+'me', lambda route: route.fulfill(status=503))
                         sessions.users.clear()
                         assert page.request.get(origin+AUTH+'me').status == 401
                         if mobile:
                             page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
                         else:
-                            with page.expect_request(origin+AUTH+'me') as observed:
+                            # Hold the response until the expired view is masked.
+                            page.evaluate("""() => {
+                                const original = window.fetch;
+                                window.fetch = async (...args) => {
+                                    const result = await original(...args);
+                                    if (result.url.endsWith('/api/v1/auth/me')) {
+                                        window.fetch = original;
+                                        await new Promise(resolve => { window.resumeCheck = resolve; });
+                                    }
+                                    return result;
+                                };
+                            }""")
+                            with page.expect_response(origin+AUTH+'me') as observed:
                                 page.clock.fast_forward(91000)
-                            assert observed.value.headers.get('x-upmutok-session') == 'observe'
+                            assert observed.value.status == 401
+                            assert observed.value.request.headers.get('x-upmutok-session') == 'observe'
+                            page.wait_for_function("() => !!window.resumeCheck")
+                            expect(draft).not_to_be_visible()
+                            expect(page.locator("dialog[open]")).to_be_visible()
+                            page.evaluate("() => window.resumeCheck()")
                         signed_out(page)
                         assert not page.locator('#file-check,#draft-check').count()
                         signed_out(stale)

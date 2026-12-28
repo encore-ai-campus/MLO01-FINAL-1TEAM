@@ -85,10 +85,11 @@ if (account) {
   const idleMs = Number(document.body.dataset.sessionIdle) * 1000;
   const hasDeadline = Number.isSafeInteger(idleMs) && idleMs > 0;
   let lastRenewal = Date.now();
-  let timer, lock, checking = false;
+  let timer, deadline, lock, checking = false;
   function schedule(ms) {
     clearTimeout(timer);
     if (!Number.isSafeInteger(ms) || ms <= 0) return;
+    deadline = Date.now() + ms;
     timer = setTimeout(() => verify(true), Math.min(ms, 2147483647));
   }
   function lockView(message) {
@@ -125,7 +126,11 @@ if (account) {
     });
   }
   async function verify(observe) {
-    if (checking || leaving || document.hidden) return;
+    if (leaving || document.hidden) return;
+    if (hasDeadline && Date.now() >= deadline && !lock) {
+      lockView("로그인 상태를 확인하고 있습니다.");
+    }
+    if (checking) return;
     checking = true;
     try {
       const active = await currentAccount(observe);
