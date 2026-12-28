@@ -33,6 +33,8 @@ def database_input(path):
     if path in {"apps/ui/main.py", "apps/rag_shared/db_contract_v24.py", "apps/rag_shared/image_db.py"}:
         return True
     if path.startswith(("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
+                        "infra/reverse-proxy/web01-local-auth", "infra/reverse-proxy/web02-local-auth",
+                        "infra/reverse-proxy/app01-web02-local-auth",
                         "apps/ui/static/login/", "apps/ui/templates/",
                         "apps/ui/static/js/ui.js", "apps/ui/api_client.py", "apps/rag_api/adapters/rest/public.py",
                         "apps/rag_api/adapters/rest/deps.py")):
@@ -43,7 +45,7 @@ def database_input(path):
         ".github/workflows/release.yml", ".github/workflows/release-approval.yml",
         ".github/workflows/release-contract-ci.yml", ".github/workflows/release-receipts.yml",
         ".github/scripts/classify_changes.py", ".github/scripts/test_classify_changes.py",
-        "requirements.txt", "infra/app/verify_database.py",
+        "requirements.txt", "infra/app/verify_database.py", ".env.example", "infra/app/.env.example",
     }
 
 

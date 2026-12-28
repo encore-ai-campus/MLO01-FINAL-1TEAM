@@ -7,6 +7,8 @@ import subprocess
 
 def kind(name):
     path = Path(name)
+    if name.startswith("infra/rehearsal/first_admin/") and name.endswith(".py"):
+        return "first_admin"
     if path.suffix.lower() in {".md", ".adoc", ".rst"}:
         return "docs"
     if name.endswith((".tf", ".tfvars")):
@@ -32,7 +34,10 @@ def verify(paths):
         text = data.decode("utf-8-sig")
         if "\0" in text or re.search(r"^(?:<<<<<<< |>>>>>>> |<<<<<<<$|>>>>>>>$)", text, re.M):
             raise ValueError(f"Binary input or unresolved merge in {name!r}")
-        if check == "terraform":
+        if check == "first_admin":
+            # The actual exercise needs a disposable LOCAL database. Never import it here.
+            compile(text, name, "exec")
+        elif check == "terraform":
             # Read stdin only. No provider initialization, state access or plan.
             subprocess.run(["terraform", "fmt", "-check", "-"], input=data, check=True)
         elif check == "ansible":

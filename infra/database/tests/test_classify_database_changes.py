@@ -23,6 +23,11 @@ class DatabaseChangeTests(TestCase):
                 self.assertTrue(database_input(path))
 
     def test_auth_contracts_reach_database(self):
+        for path in (".env.example", "infra/app/.env.example", "infra/database/.env.example",
+                     "infra/reverse-proxy/web01-local-auth.conf.example",
+                     "infra/reverse-proxy/web02-local-auth.conf.example",
+                     "infra/reverse-proxy/app01-web02-local-auth.conf.example"):
+            self.assertEqual(classify([path], allow_scoped=True), "full")
         for path in ("apps/ui/templates/layout.html", "apps/ui/templates/_sidebar.html",
                      "apps/ui/templates/groupware.html", "apps/ui/templates/partials/search.html",
                      "apps/ui/templates/partials/document.html", "apps/ui/templates/new.html",

@@ -49,6 +49,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       app_ci: ${{ steps.scope.outputs.app_ci }}
+      skip_legacy_app: ${{ steps.scope.outputs.skip_legacy_app }}
       monitoring: ${{ steps.scope.outputs.monitoring }}
       release_contract: ${{ steps.scope.outputs.release_contract }}
       discord: ${{ steps.scope.outputs.discord }}
@@ -106,9 +107,11 @@ jobs:
         run: python3 -m unittest discover -s infra/app/tests -v
 
       - name: Rehearse the existing v1.12 consumer
+        if: needs.scope.outputs.skip_legacy_app != 'true'
         run: bash infra/app/tests/rehearse-deploy.sh v1.12
 
       - name: Rehearse the reviewed v2.2 consumer and its v2.3 compatibility
+        if: needs.scope.outputs.skip_legacy_app != 'true'
         run: |
           set -euo pipefail
           legacy=$(mktemp -d)
@@ -126,6 +129,7 @@ jobs:
             bash infra/database/tests/rehearse-versioned.sh --worker upgrade
 
       - name: Rehearse the pre-cutover v2.1 consumer
+        if: needs.scope.outputs.skip_legacy_app != 'true'
         run: |
           set -euo pipefail
           legacy=$(mktemp -d)

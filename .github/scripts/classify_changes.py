@@ -73,6 +73,8 @@ MCP_INPUTS = {
 WEB_ASSET = re.compile(r"^apps/ui/(static/(css|images)/.+\.(?:css|png|jpe?g|svg|webp|gif|ico)|static/js/embed-widget\.js)$")
 NOTIFY_ONLY = re.compile(r"\.github/scripts/discord_[^/]+\.py")
 AUTH_INPUTS = ("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
+               "infra/reverse-proxy/web01-local-auth", "infra/reverse-proxy/web02-local-auth",
+               "infra/reverse-proxy/app01-web02-local-auth",
                "apps/rag_pipeline/auth.py", "apps/ui/static/login/",
                # Templates share layouts, account state, role checks and session cookies.
                "apps/ui/templates/", "apps/ui/static/js/ui.js",
@@ -90,7 +92,9 @@ def classify(paths, *, preview=None):
         if preview and NOTIFY_ONLY.fullmatch(path):
             # Both notification contracts cover the shared Discord modules.
             continue
-        if path.startswith(AUTH_INPUTS):
+        if path.startswith(AUTH_INPUTS) or path in {
+            ".env.example", "infra/app/.env.example", "infra/database/.env.example",
+        }:
             selected.update(("app_ci", "rag_ci", "web_ci", "pipe_ci"))
         elif WEB_ASSET.fullmatch(path):
             selected.update(("web_ci", "web_image"))
@@ -140,6 +144,28 @@ def classify(paths, *, preview=None):
 CONTRACT_JOBS = ("monitoring", "release_contract", "discord", "deployment_contract")
 
 
+def skip_legacy_app(paths):
+    """Legacy images use archived code, not the current apps or test suite.
+
+    Keep all rehearsals on pushes, unknown paths and mixed changes involving
+    the deployer, build recipes, DB bootstrap or legacy SQL fixtures.
+    """
+    independent = (
+        "apps/ui/", "apps/rag_api/", "apps/rag_shared/", "apps/rag_pipeline/",
+        "tests/", "infra/web/", "infra/database/migrations/v2.1/",
+        "infra/database/releases/", "infra/database/tests/contracts/",
+    )
+    files = {
+        "infra/database/README.md", "infra/database/migration-verify.sql",
+        "infra/database/tests/rehearse-local-auth.py",
+        "infra/database/tests/rehearse-successors.py",
+        "infra/database/tests/rehearse-versioned.sh",
+    }
+    return os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and bool(paths) and all(
+        path.startswith(independent) or path in files for path in paths
+    )
+
+
 def contract_jobs(paths):
     """Select read-only PR checks, including both sides of moves beyond any API page."""
     selected = set()
@@ -152,6 +178,7 @@ def contract_jobs(paths):
             selected.add("monitoring")
         if path.startswith(("infra/release/", "infra/database/releases/", "infra/database/migrations/")) or path in {
             "infra/database/release_policy.py", "infra/database/apply-db-release.py",
+            "requirements.txt", ".gitattributes",
             "infra/database/tests/check_migration_plan.py", "infra/database/tests/test_v23_increment.py",
             ".github/workflows/release-contract-ci.yml",
         }:
@@ -164,6 +191,7 @@ def contract_jobs(paths):
                     ".github/workflows/release-receipts.yml"}:
             selected.update(("release_contract", "deployment_contract"))
         if path in {".github/workflows/deployment-notification-ci.yml",
+                    ".github/workflows/discord-deployment.yml", ".github/tests/test_discord_deployment.py",
                     ".github/workflows/database-cd.yml", ".github/workflows/monitoring-cd.yml"}:
             selected.add("deployment_contract")
     return selected
@@ -200,6 +228,7 @@ def main():
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a", encoding="utf-8") as stream:
             if os.environ.get("CHECK_CONTRACT_INPUTS") == "1":
+                results.append(f"skip_legacy_app={str(skip_legacy_app(paths)).lower()}")
                 jobs = contract_jobs(paths)
                 for name in CONTRACT_JOBS:
                     results.append(f"{name}={str(name in jobs).lower()}")

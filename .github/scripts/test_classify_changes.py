@@ -13,6 +13,52 @@ from classify_changes import SCOPES, changed_paths, classify, main
 class ChangeScopeTests(TestCase):
     root = Path(__file__).resolve().parents[2]
 
+    def test_legacy_app_opt_out_is_narrow_and_pr_only(self):
+        from classify_changes import skip_legacy_app
+        ui = ["apps/ui/templates/_sidebar.html", "infra/web/tests/test_controls.py"]
+        migration = ["infra/database/migrations/v2.1/new.sql", "infra/database/releases/new.json",
+                     "infra/database/tests/rehearse-versioned.sh", "infra/database/tests/contracts/new.sh"]
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"):
+            self.assertTrue(skip_legacy_app(ui))
+            self.assertTrue(skip_legacy_app(migration))
+            current = ["apps/rag_api/main.py", "apps/rag_shared/db_contract_v24.py", "tests/unit/test_api.py"]
+            self.assertTrue(skip_legacy_app(current + migration))
+            self.assertLessEqual({"app_ci", "app_image", "pipe_ci", "pipe_image", "web_ci", "rag_ci"},
+                                 classify(current + migration))
+            self.assertFalse(skip_legacy_app([]))
+            for other in ("infra/app/pull-deploy.py", "infra/app/tests/rehearse-deploy.sh",
+                          "infra/database/compose.yml", "infra/database/schema-v2.1-roles.sql",
+                          "infra/rehearsal/fixtures/prepare-local-auth.sql", "db/init.sql",
+                          "db/legacy/init-v1.12.sql", "infra/app/Dockerfile", "requirements.txt",
+                          ".github/workflows/app-ci.yml", "unknown"):
+                self.assertFalse(skip_legacy_app(ui + migration + [other]), other)
+        for event in ("push", "merge_group", "workflow_dispatch"):
+            with patch.dict(os.environ, GITHUB_EVENT_NAME=event):
+                self.assertFalse(skip_legacy_app(ui + migration))
+        workflow = (self.root / ".github/workflows/app-ci.yml").read_text(encoding="utf-8")
+        gated = [step.splitlines()[0] for step in workflow.split("- name: ")[1:]
+                 if "if: needs.scope.outputs.skip_legacy_app != 'true'" in step]
+        self.assertEqual(len(gated), 3)
+        for version, name in zip(("v1.12", "v2.2", "v2.1"), gated):
+            self.assertIn(version, name)
+
+    def test_environment_and_auth_routes_do_not_publish(self):
+        for path in (".env.example", "infra/app/.env.example", "infra/database/.env.example",
+                     "infra/reverse-proxy/web02-local-auth.conf.example",
+                     "infra/reverse-proxy/app01-web02-local-auth.conf.example"):
+            self.assertEqual(classify([path]), {"app_ci", "web_ci", "rag_ci", "pipe_ci"}, path)
+
+    def test_first_admin_is_compiled_without_execution(self):
+        from verify_inputs import verify
+        with tempfile.TemporaryDirectory() as directory, chdir(directory):
+            path = Path("infra/rehearsal/first_admin/candidate.py")
+            path.parent.mkdir(parents=True)
+            path.write_text("raise AssertionError", encoding="utf-8")
+            verify([path.as_posix()])
+            path.write_text("def (", encoding="utf-8")
+            with self.assertRaises(SyntaxError):
+                verify([path.as_posix()])
+
     def test_docs_discord_database_policy_and_monitoring_do_not_publish(self):
         for path in ("README.md", "apps/rag_api/README.md", "infra/app/README.md",
                      ".github/workflows/discord-notify.yml",
@@ -139,6 +185,9 @@ class ChangeScopeTests(TestCase):
             ".github/scripts/discord_deployment.py": {"discord", "deployment_contract"},
             ".github/workflows/discord-notify.yml": {"discord"},
             ".github/workflows/database-cd.yml": {"deployment_contract"},
+            ".github/workflows/discord-deployment.yml": {"discord", "deployment_contract"},
+            ".github/tests/test_discord_deployment.py": {"discord", "deployment_contract"},
+            "requirements.txt": {"release_contract"},
             ".github/tests/test_discord_comment.py": {"discord"},
             ".github/scripts/ci_diff.py": set(CONTRACT_JOBS),
             "infra/plane-notify/relay.py": set(),
