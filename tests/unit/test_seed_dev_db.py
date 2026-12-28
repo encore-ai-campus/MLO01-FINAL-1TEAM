@@ -356,8 +356,8 @@ def test_load_concept_terms_loads_only_approved_active_concepts(monkeypatch):
                 {"canonical_term": "마바사아", "synonyms": [], "dict_version": "v8", "status": "candidate", "is_active": True},
                 {"canonical_term": "자차카타", "synonyms": [], "dict_version": "v7", "status": "approved", "is_active": False}]
     assert load_concept_terms(concepts) == "v9"
-    words, _, version = tokenize._loaded_key
-    assert words == {"가나다라", "가나"} and version == "v9"
+    words, _ = tokenize._loaded_key
+    assert words == {"가나다라", "가나"} and tokenize.current_dict_version() == "v9"
 
 
 
