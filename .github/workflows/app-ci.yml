@@ -2,21 +2,9 @@ name: APP CI
 
 on:
   pull_request:
+    # Retargeting a PR sends edited. Recheck the merge even for the same head.
+    types: [opened, synchronize, reopened, edited]
     branches: [main, dev]
-    paths:
-      # Emit the existing validate check on every PR. The scope job controls
-      # whether the validation steps are needed.
-      - '**'
-      - 'apps/rag_api/**'
-      - 'apps/rag_shared/**'
-      - 'infra/app/**'
-      - 'requirements.txt'
-      - 'db/init.sql'
-      - 'db/legacy/init-v1.12.sql'
-      - 'infra/database/compose.yml'
-      - 'infra/database/schema-v2.1-roles.sql'
-      - 'infra/database/v2.2/login.sql'
-      - '.github/workflows/app-ci.yml'
 
   push:
     branches: [dev, 'infra/app-*']
@@ -38,16 +26,27 @@ on:
 permissions:
   contents: read
 
+# Only a superseded PR revision may be cancelled. Push and manual runs are unique.
+concurrency:
+  group: ci-app-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   scope:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       app_ci: ${{ steps.scope.outputs.app_ci }}
+      skip_legacy_app: ${{ steps.scope.outputs.skip_legacy_app }}
+      monitoring: ${{ steps.scope.outputs.monitoring }}
+      release_contract: ${{ steps.scope.outputs.release_contract }}
+      discord: ${{ steps.scope.outputs.discord }}
+      deployment_contract: ${{ steps.scope.outputs.deployment_contract }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
-          fetch-depth: 0
+          # PR scope needs only the merge and its parents. Preserve full history elsewhere.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
           persist-credentials: false
 
       - name: Classify service changes
@@ -55,6 +54,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD: ${{ github.sha }}
+          CHECK_CONTRACT_INPUTS: '1'
         run: |
           if [[ "$BASE" == 0000000000000000000000000000000000000000 && "$GITHUB_REF" == refs/heads/infra/app-* ]]; then
             BASE=$(git merge-base origin/dev "$HEAD")
@@ -63,7 +63,10 @@ jobs:
 
   validate:
     needs: scope
-    if: always() && (needs.scope.result != 'success' || needs.scope.outputs.app_ci == 'true')
+    # Preserve failed-scope reporting, but let superseded PR jobs stop.
+    if: >-
+      always() && (github.event_name != 'pull_request' || !cancelled()) &&
+      (needs.scope.result != 'success' || needs.scope.outputs.app_ci == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -92,9 +95,11 @@ jobs:
         run: python3 -m unittest discover -s infra/app/tests -v
 
       - name: Rehearse the existing v1.12 consumer
+        if: needs.scope.outputs.skip_legacy_app != 'true'
         run: bash infra/app/tests/rehearse-deploy.sh v1.12
 
       - name: Rehearse the reviewed v2.2 consumer and its v2.3 compatibility
+        if: needs.scope.outputs.skip_legacy_app != 'true'
         run: |
           set -euo pipefail
           legacy=$(mktemp -d)
@@ -112,6 +117,7 @@ jobs:
             bash infra/database/tests/rehearse-versioned.sh --worker upgrade
 
       - name: Rehearse the pre-cutover v2.1 consumer
+        if: needs.scope.outputs.skip_legacy_app != 'true'
         run: |
           set -euo pipefail
           legacy=$(mktemp -d)
@@ -121,3 +127,23 @@ jobs:
           cd "$legacy"
           docker build -f infra/app/Dockerfile -t rag-api:ci .
           bash infra/app/tests/rehearse-deploy.sh v2.1
+
+  monitoring:
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.monitoring == 'true'
+    uses: ./.github/workflows/monitoring-ci.yml
+
+  release_contract:
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.release_contract == 'true'
+    uses: ./.github/workflows/release-contract-ci.yml
+
+  discord:
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.discord == 'true'
+    uses: ./.github/workflows/discord-notification-ci.yml
+
+  deployment_contract:
+    needs: scope
+    if: github.event_name == 'pull_request' && needs.scope.outputs.deployment_contract == 'true'
+    uses: ./.github/workflows/deployment-notification-ci.yml

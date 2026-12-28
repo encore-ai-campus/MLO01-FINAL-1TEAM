@@ -192,7 +192,9 @@ class S3OriginalStore:
             if isinstance(err, StorageNotFoundError):
                 return False
             raise err from None
-        return head.get("VersionId") == version_id
+        if head.get("VersionId") != version_id:
+            raise StorageTransientError("HEAD did not confirm the requested version")
+        return True
 
     def _iter_key_versions(self, key: str, *, deadline: float | None = None):
         pages = self._client.get_paginator("list_object_versions").paginate(Bucket=self.bucket, Prefix=key)

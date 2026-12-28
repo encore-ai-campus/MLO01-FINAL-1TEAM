@@ -1,14 +1,17 @@
 """정책 저장 · 조회의 오류 경로 실권한 통합 시험: 커밋된 저장은 APP 갱신이 실패해도 200(반영은 `sync_details.app`)."""
 import asyncio
 import json
+import os
 from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import patch
 
+import asyncpg
 import pytest
 from integration_common import drop_setting_checks
 from test_api_policy_settings import POLICIES_URL, _policy_audits, _resolver
 from test_api_rate_limits import http, isolated_db
 from test_api_settings import _base_app_env, _seed_base
+from test_ontology_periodic_reload import until
 
 from rag_api import main as api_main
 from rag_api.settings import departments, snapshot
@@ -51,12 +54,17 @@ async def _refresh_down(*_args, **_kwargs):
     raise OSError("refresh down")
 
 
-def _faults(owner):
+def _faults():
     """커밋 직후 APP 갱신 실패 둘: 함수 바꿔치기, 실제 연결 끊기. 둘 다 주기 갱신도 그동안 막아 결과가 갈리지 않게."""
     real_load = snapshot.load_app_snapshot
 
     async def cut(conn, *, current=None):
-        assert await owner.fetchval("SELECT pg_terminate_backend($1, 5000)", conn.get_server_pid())
+        # 저장과 주기 갱신이 함께 부르므로 부를 때마다 제 연결을 씀(시험의 owner 를 같이 쓰면 겹칠 때 실패)
+        killer = await asyncpg.connect(os.environ["RAG_TEST_DATABASE_URL"])
+        try:
+            assert await killer.fetchval("SELECT pg_terminate_backend($1, 5000)", conn.get_server_pid())
+        finally:
+            await killer.close()
         return await real_load(conn, current=current)
 
     return ([patch.object(departments, "load", _refresh_down)],
@@ -68,7 +76,7 @@ def test_a_committed_save_answers_200_and_app_stale_when_the_refresh_fails(monke
         pipe = RecordingPipe()
         async with running_app(monkeypatch, pipe) as (owner, app, client):
             value = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json")
-            for version, patches in enumerate(_faults(owner)):
+            for version, patches in enumerate(_faults()):
                 with ExitStack() as stack:
                     for p in patches:
                         stack.enter_context(p)
@@ -84,8 +92,8 @@ def test_a_committed_save_answers_200_and_app_stale_when_the_refresh_fails(monke
                 again = await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN,
                                          json={"version": version, "value": value, "reason": "같은 판 다시"})
                 assert again.status_code == 409
-                await asyncio.sleep(0.35)  # 다음 주기(0.1s)에 APP 이 따라옴
-                assert app.state.settings_snapshot.policy_versions[WF_KEY] == version + 1
+                # 다음 주기(0.1s)에 APP 이 따라옴
+                assert await until(lambda: app.state.settings_snapshot.policy_versions.get(WF_KEY) == version + 1)
                 assert (await listed(client))[WF_KEY]["applied_version"] == version + 1
 
     asyncio.run(run())
