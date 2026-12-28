@@ -106,13 +106,14 @@ class AnswerTrail:
         return {name: version for name, version in found.items() if version is not None}
 
     def run(self, versions: dict) -> dict:
-        """`versions` 는 앱이 아는 판(코드 · 지시문 · 임베딩 · 자료 · 정책). 사전 판은 찾을 때 쓴 것."""
+        """`versions` 는 앱이 아는 판(코드 · 지시문 · 임베딩 · LLM · 자료 · 정책). 사전 판은 찾을 때 쓴 것이고, LLM 은 답변에 불렀거나 질문을 다시 쓴 때만."""
         dictionary = self.attempts[-1].found.trace.dict_version if self.attempts else None
+        used = self.llm != "none" or self.rewrite == "llm"
         return {
             "attempts": [attempt.row(i, self.shown if attempt is self.attempts[-1] else ()) for i, attempt in enumerate(self.attempts)],
             "evidence": [chunk.chunk_id for chunk in self.evidence],
             "rewrite": self.rewrite, "sentences": self.sentences, "llm_error": self.llm_error, "ms": self.ms,
-            "versions": {"dictionary": name(dictionary), **versions},
+            "versions": {"dictionary": name(dictionary), **versions, "llm": versions["llm"] if used else None},
         }
 
 

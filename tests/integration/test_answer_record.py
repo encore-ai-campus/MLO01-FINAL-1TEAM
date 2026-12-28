@@ -22,6 +22,7 @@ from rag_api.audit.later import drain
 from rag_api.knowledge_engine import engine as engine_module
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.qa.evidence import Judged, Piece
+from rag_api.settings import ontology
 from rag_shared.llm import LLMFailed
 from rag_shared.auth_context import get_auth_context
 from rag_shared.policy_settings import DEFAULTS
@@ -106,7 +107,8 @@ def test_one_answer_leaves_one_audit_line_and_one_run_without_text(app_account, 
             c["chunk_id"] for c in attempt["candidates"]}
         assert all(c["grade"] == levels[c["chunk_id"].split("::")[0]] for c in attempt["candidates"])
         made = computed["versions"]
-        assert set(made) == {"dictionary", "code", "prompt", "embedding", "data", "policy"}
+        assert set(made) == {"dictionary", "code", "prompt", "embedding", "data", "policy", "llm"}
+        assert re.fullmatch("compatible/unused@[0-9a-f]{16}", made["llm"]) and "unused.invalid" not in kept["r"]
         assert re.fullmatch("[0-9a-f]{16}", made["code"]) and made["data"].endswith("+09:00") and made["policy"]["active_packs"] >= 1
         everything = audit["d"] + kept["r"] + caplog.text
         texts = [QUESTION, *(s["text"] for s in body["answer"]), *(e["text"] for e in body["evidence"]), *(e["title"] for e in body["evidence"])]
@@ -114,6 +116,34 @@ def test_one_answer_leaves_one_audit_line_and_one_run_without_text(app_account, 
         assert not [v for v in (str(uid), LOGIN["fin"], "user") if v in kept["r"]] and str(uid) not in caplog.text
     app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(lambda ids: {
         "status": "answered", "answer": [{"text": "합성 답변 문장입니다.", "citations": ids[:1]}]}, cfg=cfg))
+
+
+def test_a_term_changed_on_the_screen_changes_the_dictionary_of_the_next_answer(app_account, monkeypatch):
+    """화면에서 고쳐도 행의 `dict_version` 은 그대로라(ontology_concepts.md 4절) 이름만으로는 어느 사전으로 답했는지 알 수 없음."""
+    monkeypatch.setenv("ONTOLOGY_REFRESH_S", "0.05")
+
+    async def dictionary(client, conn):
+        found = await conn.fetchval(ontology.FINGERPRINT_SQL)
+        async with asyncio.timeout(10):
+            while ontology.current().fingerprint != found:
+                await asyncio.sleep(0.02)
+        return json.loads((await rows(conn, (await ask(client))["trace_id"]))[1]["r"])["versions"]["dictionary"]
+
+    async def run(client, conn):
+        await apply_increment(conn, "20261221_01_rag_app_feedback_ontology_update")  # 용어 수정의 칸별 권한
+        row = "SELECT dict_version FROM ontology_concept WHERE concept_id = 'CON-AV-1'"
+        await conn.execute("INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, description) VALUES ('CON-AV-1', '판시험용어', '{판동의어}', '설명')")
+        try:
+            before, named = await dictionary(client, conn), await conn.fetchval(row)
+            assert await dictionary(client, conn) == before  # 고치지 않으면 같음
+            changed = await client.patch("/admin/v1/ontology/concepts/CON-AV-1", headers=headers(LOGIN["admin"]), json={"synonyms": ["판동의어", "새판동의어"]})
+            assert changed.status_code == 200, changed.text
+            after = await dictionary(client, conn)
+            assert await conn.fetchval(row) == named and before != after and before.rpartition("@")[0] == after.rpartition("@")[0]
+        finally:
+            await conn.execute("DELETE FROM ontology_concept WHERE concept_id = 'CON-AV-1'")
+            await ontology.reload_if_changed(conn)
+    app_account(run)
 
 
 def test_the_path_from_a_strange_answer_can_be_followed_in_the_record(app_account):

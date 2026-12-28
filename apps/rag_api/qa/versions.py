@@ -1,11 +1,13 @@
-"""답변 기록에 적는 앱의 판: 코드 · 지시문 · 임베딩 모델. 앱이 뜰 때 한 번 셈(바뀌려면 다시 떠야 하는 것뿐)."""
+"""답변 기록에 적는 앱의 판: 코드 · 지시문 · 임베딩 모델 · LLM. 앱이 뜰 때 한 번 셈(바뀌려면 다시 떠야 하는 것뿐)."""
 import hashlib
+import json
 from pathlib import Path
 
 from rag_api.qa.prompt import CITATION_RETRY, CONFLICT_SYSTEM_PROMPT, MULTITURN_SYSTEM_APPENDIX, SYSTEM_PROMPT
 from rag_api.qa.trail import name
 from rag_api.rules.values import DEFAULT_PATH
 from rag_api.shared.config import Config
+from rag_shared.version_name import with_fingerprint
 
 APPS = Path(__file__).resolve().parents[2]
 PACKAGES = ("rag_api", "rag_shared")
@@ -25,6 +27,15 @@ def source_digest(rules_path: str = "", apps: Path = APPS) -> str:
     return digest.hexdigest()[:16]
 
 
+def llm_version(cfg: Config) -> str | None:
+    """같은 모델 이름이라도 접속한 서버나 보내는 옵션이 바뀌면 답이 달라지는데, `code` 에는 환경 변수가 없어 드러나지 않음.
+    주소와 옵션의 글은 적지 않고, 열쇠는 해시에도 넣지 않음."""
+    if not cfg.llm_url:
+        return None
+    asked = json.dumps([cfg.llm_url, dict(cfg.llm_request_options)], sort_keys=True)
+    return with_fingerprint(f"{cfg.llm_provider}/{cfg.llm_model}", hashlib.sha256(asked.encode()).hexdigest()[:16])
+
+
 def app_versions(cfg: Config) -> dict[str, str | None]:
     prompt = hashlib.sha256(f"{SYSTEM_PROMPT}\0{CONFLICT_SYSTEM_PROMPT}\0{MULTITURN_SYSTEM_APPENDIX}\0{CITATION_RETRY}".encode()).hexdigest()[:16]
-    return {"code": source_digest(cfg.rules_path), "prompt": prompt, "embedding": name(cfg.embed_model)}
+    return {"code": source_digest(cfg.rules_path), "prompt": prompt, "embedding": name(cfg.embed_model), "llm": llm_version(cfg)}
