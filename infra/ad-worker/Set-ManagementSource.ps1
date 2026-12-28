@@ -2,9 +2,9 @@
 [CmdletBinding(SupportsShouldProcess=$true,ConfirmImpact='High')]
 param(
     [ValidateSet('Plan','Apply','Rollback')][string]$Mode='Plan',
-    [Parameter(Mandatory)][ipaddress]$Server,
-    [Parameter(Mandatory)][ipaddress]$Old,
-    [Parameter(Mandatory)][ipaddress]$New,
+    [Alias('Server')][Parameter(Mandatory)][ValidatePattern('^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}\z')][string]$ServerInput,
+    [Alias('Old')][Parameter(Mandatory)][ValidatePattern('^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}\z')][string]$OldInput,
+    [Alias('New')][Parameter(Mandatory)][ValidatePattern('^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}\z')][string]$NewInput,
     [string]$Approval,
     [string]$Receipt
 )
@@ -19,6 +19,7 @@ function Get-Inverse([ipaddress]$Address) {
 }
 $allow='OfficeManLab-WinRM-HTTPS-Management'
 $block="$allow-BlockOtherIPv4"
+$Server,$Old,$New=[ipaddress]$ServerInput,[ipaddress]$OldInput,[ipaddress]$NewInput
 $before=@(Get-Inverse $Old)
 $after=@(Get-Inverse $New)
 $null=Get-Inverse $Server
@@ -26,6 +27,12 @@ if($Old.Equals($New) -or $Server.Equals($Old) -or $Server.Equals($New)){throw 'D
 if($Mode -eq 'Plan'){
     [pscustomobject]@{Port=5986;ChangedRules=2;PermitSources=1;OldRanges=$before.Count;NewRanges=$after.Count}
     return
+}
+if($null -ne (Get-Variable PSSenderInfo -ValueOnly -ErrorAction SilentlyContinue)){
+    throw 'Do not change firewall scope from a remote session'
+}
+if(@(Get-NetTCPConnection | Where-Object { $_.LocalPort -eq 5986 -and $_.State -eq 'Established' }).Count){
+    throw 'Close existing HTTPS management sessions before switching the source'
 }
 if($env:COMPUTERNAME -ne 'DC01' -or $Approval -cne "APPROVED-5986-$Mode" -or !$Receipt){
     throw 'Separate change approval and protected receipt path required'
@@ -41,9 +48,11 @@ function Assert-Pair($Source,$Denied) {
             $p=$r|Get-NetFirewallPortFilter
             $wanted=if($key -eq $allow){'Allow'}else{'Block'}
             $ranges=if($key -eq $allow){$Source.ToString()}else{$Denied}
-            if(@($r).Count -ne 1 -or $r.Enabled -ne 'True' -or $r.Profile -ne 'Domain' -or
+            if(@($r).Count -ne 1 -or $r.Enabled -ne 'True' -or [string]$r.Profile -ne 'Any' -or
                $r.Direction -ne 'Inbound' -or $r.Action -ne $wanted -or
-               ($p.LocalPort -join ',') -ne '5986' -or $p.Protocol -notin 'TCP','6' -or
+               ($p.LocalPort -join ',') -ne '5986' -or $p.Protocol -notin 'TCP','6' -or ($p.RemotePort -join ',') -ne 'Any' -or
+               ($r|Get-NetFirewallInterfaceFilter).InterfaceAlias -ne 'Any' -or
+               ($r|Get-NetFirewallInterfaceTypeFilter).InterfaceType -ne 'Any' -or
                ($a.LocalAddress -join ',') -ne $Server.ToString() -or
                ($store -eq 'ActiveStore' -and $r.EnforcementStatus -notcontains 'Enforced') -or
                ($r|Get-NetFirewallServiceFilter).Service -ne 'Any' -or
