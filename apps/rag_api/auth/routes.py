@@ -47,6 +47,9 @@ async def credentials(request):
 
 
 async def current_account(request):
+    if (request.method == "GET" and request.url.path in ("/api/v1/auth/me", "/api/v1/ui/context", "/admin/v1/packs")
+            and request.headers.get("X-Upmutok-Session") == "observe"):
+        return await request.app.state.login_service.session(request.cookies.get(COOKIE), observe=True)
     return await request.app.state.login_service.session(request.cookies.get(COOKIE))
 
 

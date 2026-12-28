@@ -207,6 +207,7 @@ check_acl_rejection() {
     fi
     grep -F "$message" <<<"$output"
 }
+admin_checked=false
 for migration in infra/database/migrations/v2.1/*.sql; do
     [[ -f "$migration" ]] || continue
     name=${migration##*/}
@@ -231,6 +232,9 @@ SQL
         20261208_04_pipeline_intake_audit.sql)
             pipeline_guard_catalog=$(bash infra/database/tests/contracts/20261208_04.sh "$container" "$db" --guard-catalog)
             ;;
+        20261223_04_local_auth.sql)
+            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-local-auth.py "$container" "$db"
+            ;;
         20261209_01_review_task_update_grant.sql)
             if apply; then echo 'Missing review_task ownership was accepted'; exit 1; fi
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]review_task' "$state"/backup-*/deploy.log
@@ -238,9 +242,13 @@ SQL
             psql_fixture -d "$db" -c 'ALTER TABLE public.review_task OWNER TO rag_db_migrator'
             ;;
         20261209_03_settings.sql)
+            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-successors.py "$container" "$db" rag-v2.4.3
             if apply; then echo 'Missing settings ownership was accepted'; exit 1; fi
             grep -El '^ERROR: +Migration role rag_db_migrator must own public[.]department' "$state"/backup-*/deploy.log
             psql_fixture -d "$db" -c 'ALTER TABLE public.department OWNER TO rag_db_migrator'
+            ;;
+        20261220_02_audit_policy_ojt_actions.sql)
+            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-successors.py "$container" "$db" rag-v2.4.4
             ;;
         20261225_03_law_sync.sql)
             if apply; then echo 'Missing law_reference read privilege was accepted'; exit 1; fi
@@ -249,6 +257,11 @@ SQL
             ;;
     esac
     apply
+    if [[ ${FIRST_ADMIN_CI:-} == required && $name == 20261223_04_local_auth.sql ]]; then
+        # Clone the exact 17-entry LOCAL prefix before any later migrations.
+        bash infra/database/tests/rehearse-first-admin.sh "$container" "$work"
+        admin_checked=true
+    fi
     if [[ $name == 20261208_03_api_rate_limits.sql ]]; then
         PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db"
         {
@@ -289,7 +302,6 @@ SQL
                 exit 1
             fi
             echo 'PASS: 20261208_04 preserves both PIPE guard identities, owners and ACLs'
-            PYTHONPATH=infra/database python3 infra/database/tests/rehearse-local-auth.py "$container" "$db"
             ;;
         20261209_01_review_task_update_grant.sql)
             check_acl_rejection 'GRANT UPDATE (reason) ON public.review_task TO rag_app;' 'review_task UPDATE grants'
@@ -308,8 +320,34 @@ SQL
             PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" document-review
             ;;
         20261220_01_ingest_accepted_scope.sql)
+            check_acl_rejection 'ALTER TABLE public.pipeline_job DROP CONSTRAINT chk_pipeline_job_accepted_scope;' '20261220_01 intake scope'
+            check_acl_rejection "DELETE FROM db_release.migration_history WHERE version='20261208_04';" 'missing a prerequisite'
             check_acl_rejection 'GRANT UPDATE (accepted_allowed_depts) ON public.pipeline_job TO rag_pipeline;' 'pipeline_job ACLs'
             PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" ingest_accepted_scope
+            ;;
+        20261220_02_audit_policy_ojt_actions.sql)
+            check_acl_rejection 'ALTER TABLE public.auth_audit_log DISABLE TRIGGER trg_v21_guard_audit_action;' '20261220_02 audit guard'
+            check_acl_rejection 'ALTER FUNCTION public.v21_guard_audit_action() RESET search_path;' '20261220_02 audit guard'
+            ;;
+        20261221_01_rag_app_feedback_ontology_update.sql)
+            check_acl_rejection 'GRANT UPDATE (is_active) ON public.ontology_concept TO rag_app;' '20261221_01 column grants'
+            check_acl_rejection 'GRANT UPDATE (status) ON public.ontology_concept TO rag_app WITH GRANT OPTION;' '20261221_01 column grants'
+            check_acl_rejection 'REVOKE UPDATE (review_status) ON public.answer_feedback FROM rag_app;' '20261221_01 column grants'
+            ;;
+        20261223_01_retention_policy.sql)
+            check_acl_rejection 'GRANT EXECUTE ON FUNCTION public.fn_purge_pipeline_job_results() TO rag_app;' '20261223_01 retention function'
+            ;;
+        20261223_02_system_setting_checks.sql)
+            check_acl_rejection 'ALTER TABLE public.system_setting DROP CONSTRAINT chk_system_setting_retention_policy;' '20261223_02 setting checks'
+            check_acl_rejection 'GRANT EXECUTE ON FUNCTION public.fn_check_setting_admin_features(jsonb) TO rag_app WITH GRANT OPTION;' '20261223_02 setting checks'
+            check_acl_rejection 'ALTER FUNCTION public.fn_check_setting_admin_features(jsonb) RENAME TO fn_check_setting_unknown;' '20261223_02 setting checks'
+            check_acl_rejection 'GRANT EXECUTE ON FUNCTION public.fn_check_setting_admin_features(jsonb) TO PUBLIC;' '20261223_02 setting checks'
+            ;;
+        20261225_02_scheduled_jobs.sql)
+            # The previous guard body, one column too many and a missing increment stop the release here as well.
+            check_acl_rejection "SET ROLE rag_db_migrator; $(cat infra/database/migrations/v2.1/20261220_02_*.sql) RESET ROLE;" '20261225_02 audit guard'
+            check_acl_rejection 'GRANT UPDATE (is_active) ON public.ontology_concept TO rag_app;' '20261221_01 column grants'
+            check_acl_rejection "DELETE FROM db_release.migration_history WHERE version='20261225_01';" 'missing a prerequisite for 20261225_02'
             ;;
         20261226_01_upload_formats.sql)
             check_acl_rejection 'REVOKE UPDATE (reservation_source_format) ON public.pipeline_job FROM rag_pipeline;' 'pipeline_job ACLs'
@@ -318,6 +356,10 @@ SQL
             ;;
     esac
 done
+if [[ ${FIRST_ADMIN_CI:-} == required && $admin_checked != true ]]; then
+    echo '::error::The first administrator exercise was selected but did not run'
+    exit 1
+fi
 if [[ -n ${APP_REHEARSAL_V24_IMAGE:-} || -n ${PIPE_REHEARSAL_V24_IMAGE:-} ]]; then
     bash infra/database/tests/verify-v24-app-container.sh "$container" "$db" "$plan"
 fi

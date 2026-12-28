@@ -61,6 +61,10 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
         "departments": dict(request_departments(request) or {}),
         "account_dept": ctx.dept_code if active else None,
         "role_name": roles.name_of(ctx.role) if active else None,
+        "account_user_id": str(ctx.user_id) if active and ctx.user_id else None,
+        "account_role": ctx.role.lower() if active and ctx.role else None,
+        "session_idle_s": int(request.app.state.login_session_idle.total_seconds())
+        if active and hasattr(request.app.state, "login_session_idle") else None,
         "authenticated": active,
         "workflow_capabilities": {**capabilities_for(upload_review_policy(request), who), "document_actions": [
             name for name in get_args(ManageAction) if permitted(manage, Action(name))],  # 한 문서라도 할 수 있는 관리 행위(메뉴)
