@@ -24,8 +24,8 @@ def shown_lines(read: Iterable[str], block: Collection[str]) -> list[str]:
 
 
 def _codes(prefixes: Iterable[str]) -> re.Pattern:
-    """앞글자가 `-` · `_` 로 끝나면 뒤에 글자나 숫자, 아니면 숫자부터(`E` 가 `Employee` 를 잡지 않게). 긴 앞글자를 먼저 봄."""
-    starts = (re.escape(p) + ("[A-Za-z0-9]" if p[-1] in "-_" else "[0-9]") for p in sorted(prefixes, key=len, reverse=True))
+    """앞글자가 `-` · `_` 로 끝나면 뒤에 글자나 숫자, 아니면 숫자부터(`E` 가 `Employee` 를 잡지 않게)."""
+    starts = (re.escape(p) + ("[A-Za-z0-9]" if p[-1] in "-_" else "[0-9]") for p in prefixes)
     return re.compile(rf"(?<![A-Za-z0-9])(?:{'|'.join(starts)})[A-Za-z0-9_-]{{0,{CODE_REST}}}")
 
 

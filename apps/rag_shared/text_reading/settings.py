@@ -31,9 +31,10 @@ class TextReadingSettings:
     @property
     def is_local_http(self) -> bool:
         """같은 컴퓨터의 `http://host[:port]`."""
-        scheme, host, port = origin(self.text_reading_origin, env_name=ORIGIN)
-        bare = self.text_reading_origin.removesuffix("/").count("/") == 2  # 경로가 없음
-        return scheme == "http" and bare and is_loopback((scheme, host, port))
+        server = origin(self.text_reading_origin, env_name=ORIGIN)
+        if server[0] != "http" or self.text_reading_origin.removesuffix("/").count("/") != 2:  # 경로가 붙음
+            return False
+        return is_loopback(server)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> Self:

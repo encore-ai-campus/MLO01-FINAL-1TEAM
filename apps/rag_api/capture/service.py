@@ -20,7 +20,9 @@ NOT_RECEIVED, NOT_AN_IMAGE = "NOT_RECEIVED", "NOT_AN_IMAGE"
 
 
 @dataclass(frozen=True)
-class CaptureSettings:
+class Capture:
+    reader: TextReader
+    media_type: str
     pii_block: Collection[str]
     code_prefixes: Collection[str]
 
@@ -34,17 +36,17 @@ async def _receive(request: Request, limit_s: float) -> bytes:
         raise ReadFailed(NOT_RECEIVED) from None
 
 
-async def _lines(request: Request, reader: TextReader, media_type: str) -> list[str]:
-    async with reader.slot():
-        image = await _receive(request, reader.timeout_s)
-        check_image(image, media_type)
-        return await reader.read(image, media_type)
+async def _lines(request: Request, capture: Capture) -> list[str]:
+    async with capture.reader.slot():
+        image = await _receive(request, capture.reader.timeout_s)
+        check_image(image, capture.media_type)
+        return await capture.reader.read(image, capture.media_type)
 
 
-async def read_capture(request: Request, reader: TextReader, media_type: str, settings: CaptureSettings, trace_id: str) -> CaptureText:
+async def read_capture(request: Request, capture: Capture, trace_id: str) -> CaptureText:
     started = time.monotonic()
     try:
-        read = await _lines(request, reader, media_type)
+        read = await _lines(request, capture)
     except NotAnImage as exc:
         metrics.capture_ended(NOT_AN_IMAGE)
         raise ApiError(422, "VALIDATION_FAILED", str(exc)) from None
@@ -54,5 +56,5 @@ async def read_capture(request: Request, reader: TextReader, media_type: str, se
                     extra={"event": "capture.failed", "code": exc.code, "duration_ms": round((time.monotonic() - started) * 1000)})
         raise ApiError(503, "SERVICE_UNAVAILABLE", "지금은 캡처에서 글자를 읽지 못합니다. 글로 물어봐 주세요.") from None
     metrics.capture_ended("read")
-    lines = shown_lines(read, settings.pii_block)
-    return CaptureText(lines=lines, error_codes=error_codes(lines, settings.code_prefixes), trace_id=trace_id)
+    lines = shown_lines(read, capture.pii_block)
+    return CaptureText(lines=lines, error_codes=error_codes(lines, capture.code_prefixes), trace_id=trace_id)
