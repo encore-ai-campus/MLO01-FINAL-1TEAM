@@ -3,11 +3,10 @@
 죽어 있으면 횟수를 쓰지 않는 `JobError`: 서버가 오래 꺼져도 올린 문서를 잃지 않고, 꺼진 동안 원본을 다시 받아 바꾸지 않음.
 권한 없음처럼 기다려도 낫지 않는 답은 산 것으로 봄. 까닭은 처리하면서 드러남.
 """
-from rag_pipeline.convert.process import Reading
-from rag_pipeline.job_setting import JobError, job_policy
+from rag_pipeline.job_setting import JobError
 from rag_pipeline.storage import StorageError, check_store
 from rag_shared.chunking import Chunk
-from rag_shared.text_reading import PASSING, ReadFailed
+from rag_shared.text_reading import PASSING, ReadFailed, TextReader
 
 STORE_DOWN, EMBED_DOWN, TEXT_READING_DOWN = "TEMP:STORE_DOWN", "TEMP:EMBED_DOWN", "TEMP:TEXT_READING_DOWN"
 DOWN = frozenset((STORE_DOWN, EMBED_DOWN, TEXT_READING_DOWN))
@@ -39,14 +38,10 @@ async def ask_embedder(worker, conn, job) -> None:
             raise JobError(EMBED_DOWN) from None
 
 
-async def ask_reader(worker, conn, job) -> None:
-    """스캔본인지는 바꿔 보아야 알므로 PDF 면 물음. 서버가 없거나 회사가 끈 설치는 묻지 않음."""
-    if not job.attempt_count or job.source_format != "pdf":
-        return
-    if Reading.of(worker.text_reader, await job_policy(conn, "scan", worker.last_policy, job.trace_id)) is None:
-        return
+async def ask_reader(reader: TextReader) -> None:
+    """원본을 읽기 전이 아니라 첫 그림을 보내기 바로 전에(`convert_step`): 스캔한 쪽이 없는 문서는 이 서버를 기다리지 않음."""
     try:
-        await worker.text_reader.check()
+        await reader.check()
     except ReadFailed as e:
         if e.code in PASSING:
             raise JobError(TEXT_READING_DOWN) from None

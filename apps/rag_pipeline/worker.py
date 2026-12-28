@@ -67,7 +67,7 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
-from rag_pipeline.server_check import DOWN, ask_embedder, ask_reader, ask_store
+from rag_pipeline.server_check import DOWN, ask_embedder, ask_store
 from rag_pipeline.store_move import check_recent_archives, check_recent_originals
 from rag_pipeline.swap_gate import ClosedNotice, Model, require_stored_model, writing
 from rag_pipeline.worker_metrics import start_metrics
@@ -366,7 +366,6 @@ class Worker:
             raise JobError("OPS:INTAKE_MISSING")
         await ask_store(job, self.original_store, self.original_io_timeout_s)
         await ask_embedder(self, conn, job)
-        await ask_reader(self, conn, job)
         original, order = await self._read(conn, job)
         text, converted = await convert_original(self, conn, job, original)
         source, replaces = take_replaces(read_source(text)) if job.from_builder else (read_source(text), None)
