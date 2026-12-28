@@ -1,0 +1,13 @@
+[Unit]
+Description=Plane Notify per-delivery authorization socket (candidate)
+
+[Socket]
+ListenStream=/run/plane-notify-access/check.sock
+Accept=yes
+SocketUser=root
+SocketGroup=plane-access-clients
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+MaxConnections=16
+Backlog=16

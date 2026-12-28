@@ -188,15 +188,46 @@ original = config.read_bytes()
 try:
     with config.open("a") as stream:
         stream.write("\nnetworks:\n  default:\n    external: true\n    name: app_default\n")
+    # Keep the default file byte-identical for this transaction. A legacy Compose
+    # file must be rejected before a probe or container change is attempted.
+    folder = app / "db-profiles"
+    folder.mkdir(mode=0o700)
+    profile = folder / (good["image_id"].split(":")[1] + ".env")
+    profile.write_bytes(env_before + b"\nPROFILE_TRIAL=selected\n")
+    profile.chmod(0o600)
+    if contract == "v2.2":
+        lines = profile.read_text().splitlines()
+        profile.write_text("".join(
+            "AUTH_HMAC_KEY='" + s.partition("=")[2] + "$literal$$end'\n"
+            if s.startswith("AUTH_HMAC_KEY=") else s + "\n" for s in lines))
+    reviewed = config.read_text()
+    config.write_text(reviewed.replace("${RAG_SERVICE_ENV_FILE:-.env}", ".env"))
+    try:
+        second.preflight(dict(good))
+    except RuntimeError as error:
+        assert "Compose must use" in str(error)
+    else:
+        raise AssertionError("old Compose ignored the pinned service profile")
+    config.write_text(reviewed)
     with patch.object(second, "candidate", return_value=good):
         cd.Deployment(second, second_state).run("bootstrap", {k: good[k] for k in ("sha", "digest")})
     assert second.live()[0] == good["image_id"]
+    second.run(["docker", "exec", "rag-api", "python", "-c",
+                "import os; assert os.environ.get('PROFILE_TRIAL') == 'selected'"])
+    # Reconnect inside the running container and check current_database()
+    # and current_user with the same verifier used by preflight.
+    second.run(["docker", "exec", "-i", "rag-api", "python", "-"],
+               stdin=(root / "verify_database.py").read_text(), timeout=90)
+    print("PASS: selected profile, live PostgreSQL identity and settings", flush=True)
     cd.Deployment(second, second_state).run("rollback", None)
     second.require_empty()
     assert (app / ".env").read_bytes() == env_before
     print("PASS: APP02 initial deployment, smoke and rollback to empty host", flush=True)
 finally:
     try:
-        second.compose(good, ["rm", "--stop", "--force", "rag-api"])
+        if (app / "db-profiles").exists():
+            (app / "db-profiles").rename(app / "checked-profiles")
+        second.compose({k: v for k, v in good.items() if k != "profile_sha256"},
+                       ["rm", "--stop", "--force", "rag-api"])
     finally:
         config.write_bytes(original)

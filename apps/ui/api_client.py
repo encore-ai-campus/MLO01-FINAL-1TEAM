@@ -83,6 +83,12 @@ async def _call_client(
     headers = _forward_headers(request, client, origin=origin, anonymous=anonymous)
     expected = (success_status,) if isinstance(success_status, int) else tuple(success_status)
 
+    # Limit observation to the GETs needed by probes and progress views.
+    route_name = getattr(request.scope.get("route"), "name", "")
+    if (method == "GET" and route_name in ("ui-doc-job-status", "ui-admin-pack-status", "ready")
+            and path in ("/api/v1/auth/me", "/api/v1/ui/context", "/admin/v1/packs")):
+        headers["X-Upmutok-Session"] = "observe"
+
     status = None
     trace = None
     started = monotonic()
