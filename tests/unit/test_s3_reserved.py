@@ -7,7 +7,7 @@ import pytest
 
 from rag_pipeline.storage import ArchiveStore, OriginalStore, S3Storage
 from rag_pipeline.storage.address import original_key, original_uri
-from rag_pipeline.storage.ports import StorageContentError, UploadReservation, VersionRef
+from rag_pipeline.storage.ports import StorageContentError, StorageTransientError, UploadReservation, VersionRef
 from rag_pipeline.storage.s3 import _checksum_b64
 
 DATA = b"# body\n"
@@ -76,10 +76,9 @@ def test_head_mismatch_is_ambiguous_without_reading_the_object(reservation, head
 
 
 @pytest.mark.parametrize("got", [
-    {"VersionId": "other"},
     {"Metadata": {**META, "extra": "x"}},
     {"ContentLength": len(DATA) + 1},
-], ids=["version", "metadata", "length"])
+], ids=["metadata", "length"])
 def test_object_mismatch_is_ambiguous_without_reading_the_body(got):
     store = _store(_obj("v1", got=got, body=_Unreadable()))
     with pytest.raises(StorageContentError, match=AMBIGUOUS):
@@ -106,12 +105,22 @@ def test_one_ambiguous_version_fails_even_when_another_matches():
 @pytest.mark.parametrize("vid, head, message", [
     ("null", {}, "Unverifiable object version"),
     ("", {}, "Unverifiable object version"),
-    ("v1", {"VersionId": "v9"}, "Storage returned a different version"),
 ])
 def test_unverifiable_listing_raises(vid, head, message):
     store = OriginalStore(S3Storage(_Fake([{"Key": KEY, "VersionId": vid}], {vid: _obj(vid, head=head)}), "raw"))
     with pytest.raises(StorageContentError, match=message):
         store.find_reserved("doc", RES)
+
+
+@pytest.mark.parametrize("answer", [{"VersionId": None}, {"VersionId": "null"}, {"VersionId": "v9"}], ids=["missing", "null", "other"])
+@pytest.mark.parametrize("method", ["head", "got"])
+def test_an_answer_about_another_version_is_unknown_and_nothing_is_read(method, answer):
+    """판을 적어 물은 HEAD · GET 이 그 판이라고 답하지 않으면 '없음'도 '다른 내용'도 아니고 모르는 것."""
+    asks = {"head": lambda store: store.has_version("doc", "v1"), "got": lambda store: store.read_version(VersionRef(original_uri("doc"), "v1"), SHA)}
+    for ask in (asks[method], lambda store: store.find_reserved("doc", RES)):
+        fake = _Fake([{"Key": KEY, "VersionId": "v1"}], {"v1": _obj("v1", **{method: answer}, body=_Unreadable())})
+        with pytest.raises(StorageTransientError):
+            ask(OriginalStore(S3Storage(fake, "raw")))
 
 
 @pytest.mark.parametrize("listing", [[], [{"Key": KEY + ".bak", "VersionId": "x"}]], ids=["after-page", "per-item"])
@@ -142,14 +151,17 @@ def test_read_pinned_returns_matching_data():
     assert ArchiveStore(S3Storage(_Archive(GOOD), "archive")).read_pinned(REF, SHA) == DATA
 
 
+@pytest.mark.parametrize("version", [None, "null", "v2"], ids=["no-version", "null", "other-version"])
+def test_read_pinned_does_not_take_an_unconfirmed_version(version):
+    with pytest.raises(StorageTransientError):
+        ArchiveStore(S3Storage(_Archive({**GOOD, "VersionId": version}), "archive")).read_pinned(REF, SHA)
+
+
 @pytest.mark.parametrize("result, sha", [
-    ({"ChecksumSHA256": _checksum_b64(SHA)}, SHA),  # 판 ID 없음 → 길이를 읽지 않고 거절
-    ({"VersionId": "null"}, SHA),
-    ({"VersionId": "v2"}, SHA),
     (GOOD, "0" * 64),
     ({**GOOD, "ContentLength": 1}, SHA),
     ({**GOOD, "ChecksumSHA256": "x"}, SHA),
-], ids=["no-version", "null", "other-version", "sha", "length", "checksum"])
-def test_read_pinned_rejects_identity_or_checksum_mismatch(result, sha):
+], ids=["sha", "length", "checksum"])
+def test_read_pinned_rejects_length_or_checksum_mismatch(result, sha):
     with pytest.raises(StorageContentError, match="Archive object identity or checksum differs"):
         ArchiveStore(S3Storage(_Archive(result), "archive")).read_pinned(REF, sha)
