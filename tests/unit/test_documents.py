@@ -79,11 +79,18 @@ class Pool:
 
     @asynccontextmanager
     async def acquire(self):
-        if self.audit_fail:
-            raise ConnectionError("감사 DB 없음")
         yield self
 
+    @asynccontextmanager
+    async def transaction(self, **_):
+        yield
+
+    async def execute(self, sql):
+        assert sql.startswith("SET LOCAL statement_timeout")
+
     async def fetchval(self, sql, *args):
+        if self.audit_fail:
+            raise ConnectionError("감사 DB 없음")
         self.audit.append(args)
         return uuid.uuid4()
 

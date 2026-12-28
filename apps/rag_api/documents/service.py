@@ -226,7 +226,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id:
         workflow = Workflow.model_validate({**meta, "conflicts": [card(pair, settings.conflict_policy) for pair in meta.get("conflicts", [])]})
 
     is_current = wanted["is_current"]
-    laws = await references_of(pool, doc_id, wanted["version_id"], visit.today) if is_current else []  # 관계는 현행 판의 것만 있음
+    laws = await references_of(pool, (doc_id, wanted["version_id"]), visit.today, engine.cfg.graph_timeout_ms) if is_current else []  # 관계는 현행 판의 것만 있음
     owner: str = wanted["dept_owner"]
     response = DocumentResponse(
         doc_id=doc_id, title=wanted["title"], doc_type=wanted["doc_type"], source_tier=wanted["source_tier"],
