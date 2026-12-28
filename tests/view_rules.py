@@ -51,7 +51,7 @@ PEOPLE = (person("ADMIN"), person("ADMIN", "FIN"), person("DEPT_MANAGER"), perso
 
 # 역할의 기본값(설계서 2장의 표: 서비스 기획서 46 ~ 48줄, 14차 37줄, 25차 38줄)
 ROLES = {"roles": {
-    "CEO": {"name": "대표이사"},
+    "CEO": {"name": "전사 관리자"},
     "ADMIN": {"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["change_a_access", "review_a", "edit_permissions"]},
     "DEPT_MANAGER": {"name": "부서 관리자", "grade_a": ["own_dept", "extra_depts"]}, "EMPLOYEE": {"name": "사원"}, "NEW_HIRE": {"name": "신입"}}}
 MADE = ("DIVISION_HEAD", "C_LEVEL")  # 회사가 만든 역할
