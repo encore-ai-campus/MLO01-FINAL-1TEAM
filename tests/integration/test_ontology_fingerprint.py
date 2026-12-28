@@ -45,7 +45,9 @@ def test_each_read_column_change_alone_reloads_the_dictionary(with_pool):
                 seen = []
                 for column, set_sql, shown in EDITS:
                     await conn.execute(f"UPDATE ontology_concept SET {set_sql} WHERE concept_id = $1", CID)
+                    before = current_dict_version()
                     seen.append((column, await ontology.reload_if_changed(conn), shown(mine())))
+                    assert current_dict_version() != before  # 답변 기록에 적는 판
                     assert await ontology.reload_if_changed(conn) is False  # 다시 읽어도 같음
                 return seen
             finally:

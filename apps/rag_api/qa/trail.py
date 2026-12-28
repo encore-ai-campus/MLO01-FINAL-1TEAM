@@ -13,11 +13,11 @@ from rag_api.knowledge_engine.ranking import number, numbers
 from rag_api.knowledge_engine.types import RetrievalResult, RetrievedChunk
 from rag_api.qa.evidence import Judged, Piece
 from rag_shared.current_version import KST
+from rag_shared.version_name import NAME_MAX
 
 RESULTS = {"answered": "answered", "insufficient_evidence": "insufficient", "fallback_excerpts": "fallback"}
 FAILED = "failed"  # 근거가 LLM 으로 나간 뒤 예외로 끝나 응답이 없음
 SHOWN_IN = {"answered": "evidence", "fallback_excerpts": "excerpts"}  # 문서의 글이 실리는 응답 칸. 근거 부족에는 없음
-NAME_MAX = 200  # 판 이름의 길이 상한. DB CHECK 와 같음
 
 
 def name(value: str | None) -> str | None:

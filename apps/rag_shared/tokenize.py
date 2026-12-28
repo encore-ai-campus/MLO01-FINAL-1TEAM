@@ -22,7 +22,7 @@ class ConceptTerm:
 
 # (Kiwi, 사전 버전, 띄어쓰기 든 용어 패턴, 넣은 용어). 한 참조로 바꿔 요청이 옛·새 사전 중 하나로만 처리되게 함(2.1)
 _state: tuple[Kiwi, str, re.Pattern | None, MorphemeSet] | None = None
-_loaded_key: tuple[frozenset[str], frozenset[str], str] | None = None  # `_state` 를 만든 용어 집합·사전 버전. 같으면 다시 만들지 않음
+_loaded_key: tuple[frozenset[str], frozenset[str]] | None = None  # `_state` 를 만든 용어 집합. 같으면 다시 만들지 않음
 
 
 def tokenizer_version() -> str:
@@ -64,7 +64,7 @@ def _add_term(term: str, words: set[str], spaced: set[str]) -> None:
 
 def load_dictionary(concepts: list[ConceptTerm], dict_version: str) -> None:
     """사용자 사전(2.4)으로 새 Kiwi 를 다 만든 뒤 프로세스 전역 참조만 바꿉니다.
-    넣을 용어 집합과 `dict_version` 이 지금 올라온 것과 같으면 아무것도 하지 않습니다: Kiwi 를 새로 만드는 데 약 1.2초(개념 수와 거의 무관)
+    넣을 용어 집합이 지금 올라온 것과 같으면 `dict_version` 만 바꿉니다: Kiwi 를 새로 만드는 데 약 1.2초(개념 수와 거의 무관)
     걸려 이벤트 루프가 멈추는데, 열람 값·설명·팩만 바뀐 수정은 용어가 그대로입니다."""
     global _state, _loaded_key
     words: set[str] = set()
@@ -73,8 +73,9 @@ def load_dictionary(concepts: list[ConceptTerm], dict_version: str) -> None:
         for term in (c.canonical_term, *c.synonyms):
             # 사전 용어도 본문과 같이 정규화(경계 계약 2.4, 7차 회신 2절 확정)
             _add_term(_normalize(term), words, spaced)
-    key = (frozenset(words), frozenset(spaced), dict_version)
+    key = (frozenset(words), frozenset(spaced))
     if _state is not None and key == _loaded_key:
+        _state = (_state[0], dict_version, *_state[2:])
         return
     kiwi = Kiwi()
     for w in sorted(words):
