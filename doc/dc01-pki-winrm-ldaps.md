@@ -37,6 +37,20 @@ $argsDc = @{ServerFqdn=$fqdn; ServerAddress=$serverIp; ManagementAddress=$pcIp; 
 
 기존 허용 규칙이 겹칠 때는 먼저 프로그램, 서비스, 원본과 인증된 차단 예외를 점검한다. 새 적용은 관리 PC 이외의 원본 차단 승인과 `-GuardOtherSources`가 필요하다. Domain·Private·Public의 실효 정책과 모든 프로필의 겹치는 허용 규칙을 검사한다. 기존 Domain 전용 규칙은 별도 승인한 전환 전까지 거부한다. TCP 5986과 지정된 DC IPv4에 한정해 관리 PC 이외의 유니캐스트 원본을 명시적으로 차단한다. 리스너 생성 전에 영구 정책과 실제 정책의 두 주소 범위를 대조한다. 인증된 차단 예외가 있으면 중단한다. HTTP.sys가 수신하는 환경에서는 PID 4를 확인한 후 System 프로그램에 단일 원본 허용 규칙을 적용한다. 관리 PC의 성공과 별도 비관리 호스트의 실패를 모두 확인한다. [Windows 방화벽 규칙 우선순위](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules)를 적용한다.
 
+### ActiveStore 적용 상태 및 전환 조건
+
+[Microsoft의 MSFT_NetFirewallRule 정의](https://learn.microsoft.com/en-us/windows/win32/fwp/wmi/wfascimprov/msft-netfirewallrule)에 따르면 원시 값 1은 Full, 5는 InactiveProfile이다. 로컬 NetSecurity에서 단일 상태는 문자열 Enforced, 복수 상태는 ProfileInactive와 Enforced를 함께 표시할 수 있다. 로컬 콘솔에서 아래 조회로 상태 이름과 원시 배열을 함께 확인한다.
+
+```powershell
+Get-NetFirewallRule -PolicyStore ActiveStore -Name 'OfficeManLab-WinRM-HTTPS-Management*' | ForEach-Object { [pscustomobject]@{ Action=$_.Action; Profile=$_.Profile; Display=($_.EnforcementStatus -join ','); Codes=($_.CimInstanceProperties['EnforcementStatus'].Value -join ',') } }
+```
+
+원시 UInt16 배열에 1이 있어야 한다. 5의 동반은 허용하며 다른 값이 섞이거나 실제 값을 읽지 못하면 중단한다. 별도로 모든 프로필의 정책과 영구·실효 규칙의 주소, 프로그램, 방향, 포트를 검사한다. 적용 상태만으로 접속 성공을 판정할 수 없다.
+
+- Windows 11 빌드 22631, Public 하나가 활성인 환경에서 5.1과 7.6.9로 같은 396건을 조회했다. Any 85건에서 5,1을 관측했다. 숫자와 표시 상태 대조 결과는 각각 적용 146건, 그 외 250건으로 일치했다. 기존 규칙을 변경하지 않았다.
+- Server 2019에서 이전에 확인한 값은 두 규칙의 Enforced 표시뿐이다. 실제 코드·프로필 및 해당 OS의 새 스크립트 실행은 승인된 별도 콘솔 검증이 남았다.
+- MLO01FINAL-144의 AD 관리 담당자가 기존 Domain 제한 여부를 확인한다. 전환은 별도 승인 후 콘솔과 비상 경로, 백업 및 기존 원본 범위를 확인하고 전 프로필 차단을 검증한 다음 단일 원본 허용을 검증한다. 차단 공백이 생기거나 접속 검증에 실패하면 진행을 중단한다. 기존 보호를 유지하고 승인된 스냅샷과 대조한다. 이 설치기는 기존 규칙을 전환하지 않는다.
+
 ## 관리 PC에서 검증
 
 공개 루트의 지문과 신뢰 범위를 먼저 확인한다. FQDN으로 TLS 이름, 체인, 온라인 폐기 상태와 지정된 서버 지문을 검증한 후 보안 창에서만 승인된 자격 증명을 입력한다. 계정 암호를 인수, 파일, 로그에 남기지 않는다.

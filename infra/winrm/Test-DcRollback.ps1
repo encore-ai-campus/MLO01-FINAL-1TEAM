@@ -8,7 +8,7 @@ $ast=[Management.Automation.Language.Parser]::ParseFile(
 if ($errors.Count) { throw 'Bootstrap parse failure' }
 foreach($name in 'Invoke-ScopedSetup','Get-OverlappingRule','Assert-LocalChange','Assert-FirewallProfiles',
     'Assert-CertificateProfile','Assert-ListenerIdentity','Undo-NewListener','Undo-NewRule','Assert-ScopedRule',
-    'Assert-OtherSourceBlock','Confirm-OtherSourceBlock','Test-WinRmPort','Get-OtherSourceRanges'){
+    'Assert-OtherSourceBlock','Confirm-OtherSourceBlock','Assert-ActiveEnforcement','Assert-CspPolicy','Test-WinRmPort','Get-OtherSourceRanges'){
     $node=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     . ([scriptblock]::Create($node.Extent.Text))
 }
@@ -72,7 +72,13 @@ function New-NetFirewallRule {
     $sim.Writes++
     $sim.Rules[$Name]=[pscustomobject]@{Name=$Name;Profile=$TestProfile;Direction=$Direction;Enabled=$Enabled;Action=$Action
         Protocol=$Protocol;LocalPort=$LocalPort;LocalAddress=$LocalAddress;RemoteAddress=$RemoteAddress;Program=$Program
-        Service=$Service;RemotePort='Any';InterfaceAlias='Any';InterfaceType='Any';EnforcementStatus='Enforced';OverrideBlockRules='False'}
+        Service=$Service;RemotePort='Any';InterfaceAlias='Any';InterfaceType='Any';OverrideBlockRules='False'
+        EnforcementStatus=@('ProfileInactive','Enforced')
+        CimInstanceProperties=@{EnforcementStatus=@{Value=[uint16[]](5,1)}}}
+    if ($sim.Failure -eq "inactive-$Action") {
+        $sim.Rules[$Name].CimInstanceProperties.EnforcementStatus.Value=[uint16[]]@(5)
+        $sim.Rules[$Name].EnforcementStatus='ProfileInactive'
+    }
 }
 function Remove-NetFirewallRule {param($Name,$PolicyStore,$ErrorAction)
     if($Name -notin $ruleName,$guardName){throw 'unexpected rule'}
@@ -157,6 +163,27 @@ foreach($profileName in 'Public','Private','Domain','Any'){
 if(@(Get-OverlappingRule).Count -ne 4){throw 'Ignored a profile'}
 $sim.Rules.Public.OverrideBlockRules='True'
 Assert-Rejected {Get-OverlappingRule | Out-Null} '*authenticated firewall exception*'
+foreach ($bad in @(@{Exportable=$true;MachineKeyStore=$true},@{Exportable=$false;MachineKeyStore=$false})) {
+    Assert-Rejected { Assert-CspPolicy $bad } '*non-exportable*'
+}
+Assert-CspPolicy @{Exportable=$false;MachineKeyStore=$true}
+$sample=@{CimInstanceProperties=@{EnforcementStatus=@{Value=[uint16[]]@(1)}}}
+Assert-ActiveEnforcement $sample 'Allow'
+foreach ($bad in $null,'Enforced',([uint16[]]@()),([uint16[]]@(5)),([uint16[]](5,19)),
+                 ([uint16[]](1,2)),([uint16[]](1,16)),([uint16[]](1,65535))) {
+    $sample.CimInstanceProperties.EnforcementStatus.Value=$bad
+    Assert-Rejected { Assert-ActiveEnforcement $sample 'Allow' } 'Allow not enforced.'
+}
+foreach ($action in 'Block','Allow') {
+    $sim=New-Fixture
+    $sim.Failure="inactive-$action"
+    $expected=if ($action -eq 'Block') {'Source block'} else {'Allow'}
+    Assert-Rejected { Invoke-ScopedSetup -WarningAction SilentlyContinue } "$expected not enforced."
+    Assert-Old
+    if ($sim.Listener -or $sim.Rules.Count -ne 1 -or $sim.Removed -ne [int]($action -eq 'Allow')) {
+        throw 'Failed to isolate inactive rule or restore listener'
+    }
+}
 foreach($fault in 'key','chain','Block','guard-verify','listener','owner','Allow','allow-verify'){
     $sim=New-Fixture
     $sim.Failure=$fault
@@ -196,4 +223,4 @@ if($sim.Removed){throw 'Wrong listener removed'}
 $sim.Rules[$guardName].Profile='Domain'
 Assert-Rejected {Confirm-OtherSourceBlock} '*scope differs*'
 Assert-Old
-'PASS rollback: 8 fault points, preserved HTTP, all profiles, drift, repeat, remote, WhatIf and 5 certificate rejections.'
+'PASS rollback: 10 fault points, preserved HTTP, all profiles, drift, repeat, remote, WhatIf and 5 certificate rejections.'

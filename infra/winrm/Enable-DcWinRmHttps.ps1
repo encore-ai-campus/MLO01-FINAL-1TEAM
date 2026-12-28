@@ -252,14 +252,22 @@ function Assert-OtherSourceBlock($Rule) {
         throw 'Management source block is missing or its effective scope differs.'
     }
 }
+function Assert-ActiveEnforcement($Rule, [string]$Label) {
+    # ActiveStore only. PowerShell projects 1/5 as Enforced/ProfileInactive.
+    # MSFT_NetFirewallRule names them Full/InactiveProfile. Never infer from text.
+    $codes = $Rule.CimInstanceProperties['EnforcementStatus'].Value
+    if ($codes -isnot [uint16[]] -or $codes -notcontains 1 -or
+        @($codes | Where-Object { $_ -notin 1,5 }).Count) {
+        throw "$Label not enforced."
+    }
+}
+
 function Confirm-OtherSourceBlock {
     foreach ($store in 'ActiveStore','PersistentStore') {
         $guards = @(Get-NetFirewallRule -PolicyStore $store -Name $guardName -ErrorAction Stop)
         if ($guards.Count -ne 1) { throw 'Expected one source block.' }
         Assert-OtherSourceBlock $guards[0]
-        if ($store -eq 'ActiveStore' -and $guards[0].EnforcementStatus -notcontains 'Enforced') {
-            throw 'Source block not enforced.'
-        }
+        if ($store -eq 'ActiveStore') { Assert-ActiveEnforcement $guards[0] 'Source block' }
     }
 }
 $targetListener = "IP:$ServerAddress"
@@ -280,7 +288,10 @@ function Get-ScopedRule([string]$Name,[string]$Store) {
 $existingRule = Get-ScopedRule $ruleName PersistentStore
 if ($existingRule) { Assert-ScopedRule $existingRule }
 $activeRule = Get-ScopedRule $ruleName ActiveStore
-if ($activeRule) { Assert-ScopedRule $activeRule }
+if ($activeRule) {
+    Assert-ScopedRule $activeRule
+    Assert-ActiveEnforcement $activeRule 'Allow'
+}
 if ([bool]$existingRule -ne [bool]$activeRule) { throw 'Persistent and effective rules disagree.' }
 function Get-OverlappingRule {
     foreach ($rule in Get-NetFirewallRule -PolicyStore ActiveStore -Enabled True -Direction Inbound -Action Allow) {
@@ -319,6 +330,10 @@ if (-not $existingListeners.Count -and (Get-NetTCPConnection -LocalPort 5986 -St
 }
 if (-not $Apply) { return }
 
+function Assert-CspPolicy($Info) {
+    if ($Info.Exportable -or -not $Info.MachineKeyStore) { throw 'The CSP key must be a non-exportable machine key.' }
+}
+
 function Assert-ServerKey($installed) {
     if (-not $installed.HasPrivateKey) { throw 'Missing server machine key.' }
     $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($installed)
@@ -326,7 +341,7 @@ function Assert-ServerKey($installed) {
     try {
         if ($key.KeySize -ne 3072) { throw 'Expected the approved RSA 3072 machine key.' }
         if ($key -is [Security.Cryptography.RSACryptoServiceProvider]) {
-            if ($key.CspKeyContainerInfo.Exportable -or -not $key.CspKeyContainerInfo.MachineKeyStore) { throw 'The CSP key must be a non-exportable machine key.' }
+            Assert-CspPolicy $key.CspKeyContainerInfo
         } elseif ($key -is [Security.Cryptography.RSACng]) {
             if (-not $key.Key.IsMachineKey -or [int]$key.Key.ExportPolicy -ne 0) { throw 'The CNG key must be a non-exportable machine key.' }
         } else { throw 'Unrecognized key provider.' }
@@ -376,7 +391,7 @@ function Invoke-ScopedSetup {
         }
         $effective = Get-NetFirewallRule -Name $ruleName -PolicyStore ActiveStore
         Assert-ScopedRule $effective
-        if ($effective.EnforcementStatus -notcontains 'Enforced') { throw 'Allow not enforced.' }
+        Assert-ActiveEnforcement $effective 'Allow'
         Assert-ScopedRule (Get-NetFirewallRule -Name $ruleName -PolicyStore PersistentStore -ErrorAction Stop)
         if ($GuardOtherSources -or $existingGuard) { Confirm-OtherSourceBlock }
         $activeListener = @(Read-HttpsListeners)

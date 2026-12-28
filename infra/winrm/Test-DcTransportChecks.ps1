@@ -60,12 +60,74 @@ Assert-Sequence $enable.Extent.Text @(
 Assert-Sequence $asts['Confirm-DcWinRmHttps'].Extent.Text @(
     'Resolve-DnsName','AuthenticateAsClient', '$peer -ine $ExpectedLeafSha256', 'Get-Credential',
     'Test-WSMan', 'New-PSSession', 'Invoke-Command', '-ToSession', '-FromSession',
+    '& $removeProbe $session $probeId', '$ownsRemoteProbe = $false',
     'Remove-PSSession', 'New-PSSession', '$verified = $true'
 )
 Assert-Sequence $asts['Save-DcTransportState'].Extent.Text @(
     'SetAccessRuleProtection', 'CreateDirectory', 'AreAccessRulesProtected', 'advfirewall export',
     'winrm.cmd', 'Get-ADRootDSE', 'Get-DnsServerZone', 'Export-Csv', 'Import-Csv', 'Snapshot hash mismatch'
 )
+# Pin safety checks at their call sites, not just their helper definitions.
+Assert-Sequence $enable.Extent.Text @(
+    'RevocationMode = ''Online''','RevocationFlag = ''ExcludeRoot''','$chain.Build($Leaf)',
+    'if ($Apply) { Assert-LocalChange }','if (-not $hasRoot) { throw','Assert-ApprovedLeafChain $leaf $root',
+    'if ($overlap.Count -gt 0 -and -not ($GuardOtherSources -or $existingGuard))',
+    'if ($Apply -and -not ($GuardOtherSources -or $existingGuard))',
+    'Assert-CspPolicy $key.CspKeyContainerInfo', '$PSCmdlet.ShouldProcess'
+)
+# Run the pending-request check without loading the entry point or touching a key store.
+& {
+    $init=$asts['Initialize-DcWinRmRequest']
+    $check=$init.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.IfStatementAst] -and
+        $_.Clauses[0].Item1.Extent.Text -like '*Cert:\LocalMachine\REQUEST*'
+    }
+    if (@($check).Count -ne 1 -or $check.Extent.EndOffset -gt $init.Extent.Text.IndexOf('& certreq.exe')) {
+        throw 'Pending request guard missing or too late'
+    }
+    function Get-ChildItem { param($Path,$ErrorAction)
+        if ($Path -ne 'Cert:\LocalMachine\REQUEST') { throw 'Unexpected store' }
+        if ($pendingExists) { 'synthetic request' }
+    }
+    $guard=[scriptblock]::Create($check.Extent.Text)
+    $pendingExists=$false
+    & $guard
+    $pendingExists=$true
+    try { & $guard; throw 'Accepted a second request' }
+    catch { if ($_.Exception.Message -notlike 'Review existing pending*') { throw } }
+}
+# Execute only the transfer cleanup block through an in-process session double.
+& {
+    $confirm=$asts['Confirm-DcWinRmHttps']
+    $assignment=$confirm.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq '$removeProbe'
+    }
+    function Invoke-Command { param($Session,$ErrorAction,$ScriptBlock,$ArgumentList)
+        if ($Session -ne 'fake') { throw 'Unexpected target' }
+        & $ScriptBlock $ArgumentList
+    }
+    . ([scriptblock]::Create($assignment.Extent.Text))
+    $oldData=$env:ProgramData
+    $tmp=Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+    $id=[guid]::NewGuid().ToString('N')
+    $dir=Join-Path $tmp "WinRM-test-$id"
+    $file=Join-Path $dir 'out.txt'
+    try {
+        $env:ProgramData=$tmp
+        $null=[IO.Directory]::CreateDirectory($dir)
+        [IO.File]::WriteAllText($file,$id)
+        try { & $removeProbe 'fake' 'invalid'; throw 'Accepted invalid probe' }
+        catch { if ($_.Exception.Message -ne 'Unexpected cleanup ID.') { throw } }
+        if (-not [IO.File]::Exists($file)) { throw 'Deleted another probe' }
+        & $removeProbe 'fake' $id
+        if ([IO.Directory]::Exists($dir)) { throw 'Probe directory left behind' }
+    } finally {
+        $env:ProgramData=$oldData
+        if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) }
+        if ([IO.Directory]::Exists($dir)) { [IO.Directory]::Delete($dir,$false) }
+        if ([IO.Directory]::Exists($tmp)) { [IO.Directory]::Delete($tmp,$false) }
+    }
+}
 if ($enable.Extent.Text -match 'Import-Certificate|Remove-Item|Profile Domain|Any\|Domain') { throw 'Unsafe bootstrap operation.' }
 foreach ($ast in $asts.Values) {
     if ($ast.Extent.Text -match 'Skip(CA|CN|Revocation)Check|Set-WSManQuickConfig|Enable-PSRemoting|Export-PfxCertificate|Restart-(Computer|Service)|Set-AD[A-Za-z]+|Set-Dns[A-Za-z]+') {
