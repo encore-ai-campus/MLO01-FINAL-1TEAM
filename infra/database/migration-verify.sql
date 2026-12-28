@@ -62,11 +62,14 @@ DECLARE
             "public.fn_check_setting_ontology_policy(jsonb)"]},
         {"version": "20261223_04"},
         {"version": "20261223_05"},
-        {"version": "20261225_01"},
+        {"version": "20261225_01", "setting_checks": ["request_limits", "qa_history"]},
         {"version": "20261225_02",
-         "audit_guard": "1c67be48753ace9cb6fbe14cd955da9df164e829d8792795665e3665272e82b5"},
-        {"version": "20261225_03"},
-        {"version": "20261226_01"},
+         "audit_guard": "1c67be48753ace9cb6fbe14cd955da9df164e829d8792795665e3665272e82b5",
+         "setting_checks": ["document_review_cycle", "document_terms"],
+         "setting_functions": ["public.fn_check_setting_document_review_cycle(jsonb)"]},
+        {"version": "20261225_03", "definers": {"public.fn_purge_law_chunks()": true},
+         "setting_checks": ["law_sync"], "setting_functions": ["public.fn_check_setting_law_sync(jsonb)"]},
+        {"version": "20261226_01", "setting_checks": ["upload_formats"]},
         {"version": "20261226_02"}
     ]$increments$;
 BEGIN

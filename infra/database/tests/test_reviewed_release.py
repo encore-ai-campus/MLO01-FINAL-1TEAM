@@ -32,19 +32,46 @@ def release_inputs(source):
 
 
 class MigrationVerifyTableTests(unittest.TestCase):
-    """The table in migration-verify.sql names every increment and pins the audit guard body it leaves behind."""
+    """The table in migration-verify.sql names every increment and what it adds: the audit guard body, the checks and
+    functions of system_setting, and the functions only rag_batch runs."""
+
+    FUNCTION = re.compile(r"CREATE OR REPLACE FUNCTION\s+(public\.\w+)\s*\((.*?)\)\s*RETURNS\s.*?AS\s+\$(\w*)\$(.*?)\$\3\$", re.S | re.I)
+
+    @staticmethod
+    def signature(name, arguments):
+        """Types only: 'p_value JSONB, p_min INT DEFAULT 0' becomes 'jsonb,int'."""
+        kinds = (re.sub(r"\s+DEFAULT\s.*", "", item.strip(), flags=re.I).split()[-1].lower()
+                 for item in arguments.split(",") if item.strip())
+        return f"{name}({','.join(kinds)})"
+
+    def added(self, sql):
+        functions = {self.signature(name, args): body for name, args, _, body in self.FUNCTION.findall(sql)}
+        found = {"setting_checks": set(re.findall(r"ADD CONSTRAINT chk_system_setting_(\w+)", sql)),
+                 "setting_functions": {f for f in functions if f.startswith(("public.fn_setting_is_", "public.fn_check_setting_"))}}
+        batch = {name for names, roles in re.findall(r"GRANT EXECUTE ON FUNCTION ([^;]*?) TO ([\w, ]+);", sql)
+                 if roles.strip() == "rag_batch" for name in re.findall(r"public\.\w+", names)}
+        found["definers"] = {f for f in functions if f.split("(")[0] in batch}
+        guard = functions.get("public.v21_guard_audit_action()")
+        if guard is not None:
+            found["audit_guard"] = hashlib.sha256(guard.encode()).hexdigest()
+        return found
 
     def test_table_follows_the_migration_files(self):
         table = json.loads(re.search(r"\$increments\$(.*?)\$increments\$", runner.VERIFY, re.S)[1])
         files = sorted((Path(runner.HERE) / "migrations/v2.1").glob("*.sql"))
         self.assertEqual([entry["version"] for entry in table], [file.name[:11] for file in files])
-        guards = {}
-        for file in files:
-            body = re.search(r"FUNCTION public\.v21_guard_audit_action\(\)\s+RETURNS trigger.*?AS \$(\w*)\$(.*?)\$\1\$",
-                             file.read_text(encoding="utf-8"), re.S | re.I)
-            if body and file.name >= "20261220_02":  # the first increment whose guard body the release check pins
-                guards[file.name[:11]] = hashlib.sha256(body[2].encode()).hexdigest()
-        self.assertEqual({entry["version"]: entry["audit_guard"] for entry in table if "audit_guard" in entry}, guards)
+        seen = {"setting_checks": set(), "setting_functions": set(), "definers": set()}
+        for entry, file in zip(table, files):
+            if entry["version"] < "20261220_02":  # the first increment whose result the release check pins
+                continue
+            with self.subTest(entry["version"]):
+                found = self.added(file.read_text(encoding="utf-8"))
+                self.assertEqual(entry.get("audit_guard"), found.pop("audit_guard", None))
+                for key, names in found.items():
+                    # A function replaced later keeps the line of the increment that brought it.
+                    listed = set(entry.get(key, ()))
+                    self.assertLessEqual(names - seen[key], listed, key)
+                    seen[key] |= names | listed
 
 
 class ReviewedReleaseTests(unittest.TestCase):
