@@ -28,8 +28,7 @@ def _read(line: str, title: list[str]) -> tuple[list[str], list[str]]:
     if _RULE.fullmatch(line):
         return [], title
     cells = [closed_up(cell[:_NAME_CHARS].strip(" \t*")) for cell in _BAR.split(line)]
-    inside = cells[not cells[0]:len(cells) - (not cells[-1])]  # 줄의 양 끝에 적은 `|` 의 바깥은 칸이 아님
-    if len(inside) > 1 and sum(map(bool, inside)) <= 1:
+    if sum(map(bool, cells)) <= 1:  # 한 열인 표도 여기로 옴: 첫 줄이 제목이면서 이름
         return [], title if any(title) else cells
     return (title if title and _LONG_NUMBER.search(line) else cells), title
 
