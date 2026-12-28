@@ -8,6 +8,7 @@ from typing import Self
 
 from rag_shared.env_config import check_counts, env_values, is_loopback, origin
 from rag_shared.internal_http import https_origin
+from rag_shared.text_reading.wire import APIS
 
 ORIGIN = "TEXT_READING_ORIGIN"
 
@@ -15,11 +16,14 @@ ORIGIN = "TEXT_READING_ORIGIN"
 @dataclass(frozen=True)
 class TextReadingSettings:
     text_reading_origin: str = ""  # `https://host[:port]`. 비면 기능이 꺼짐. `http` 는 같은 컴퓨터만
+    text_reading_api: str = "ocr"  # 서버에 띄운 모델의 답: `ocr`(PP-OCRv5) · `layout`(PaddleOCR-VL). 앱과 워커가 따로 고름
     text_reading_ca_file: str = ""  # 회사 인증서. 이것으로 확인되는 서버에만 그림을 보냄
     text_reading_timeout_s: float = 10.0  # 자리 기다리기 · 그림 받기 · 읽기 각각의 끝
     text_reading_max_concurrency: int = 2  # 프로세스당 함께 읽는 수. 메모리에 함께 올라가는 그림의 수이기도 함
 
     def __post_init__(self) -> None:
+        if self.text_reading_api not in APIS:
+            raise ValueError(f"TEXT_READING_API: {' · '.join(APIS)} 가운데 하나여야 합니다 ({self.text_reading_api!r})")
         if not 0 < self.text_reading_timeout_s < math.inf:
             raise ValueError(f"TEXT_READING_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.text_reading_timeout_s})")
         check_counts(self, ("text_reading_max_concurrency",))

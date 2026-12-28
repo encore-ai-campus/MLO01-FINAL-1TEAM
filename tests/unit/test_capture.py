@@ -1,4 +1,4 @@
-"""캡처로 묻기: 그림의 확인, 글을 다듬고 가리고 코드를 찾는 규칙, 경로가 본문보다 먼저 보는 것."""
+"""캡처로 묻기: 그림의 확인, 글과 표를 줄로 다듬고 가리고 코드를 찾는 규칙, 경로가 본문보다 먼저 보는 것."""
 import asyncio
 from datetime import UTC, datetime
 from unittest.mock import patch
@@ -12,11 +12,11 @@ from reading_server import jpeg, png
 
 from rag_api import main
 from rag_api.capture.image import JPEG, PIXELS_MAX, PNG, SEGMENTS_MAX, NotAnImage, check_image
-from rag_api.capture.words import error_codes, shown_lines
+from rag_api.capture.words import as_lines, error_codes, shown_lines
 from rag_shared import metrics, rate_limits
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.policy_settings import DEFAULTS
-from rag_shared.text_reading import BUSY, FAILURES, ReadFailed
+from rag_shared.text_reading import BUSY, FAILURES, Cell, ReadFailed, Table, Text
 
 URL = "/api/v1/capture/text"
 
@@ -66,6 +66,12 @@ def test_looking_for_the_size_ends(before):
 
 
 # --- 글 ---
+def test_a_row_of_a_table_is_one_line():
+    table = Table((Cell(0, 0, 2, 1, "연락처"), Cell(0, 1, 1, 1, "010-1234-5678"), Cell(1, 1, 1, 1, "ERR-1"), Cell(1, 2, 1, 1, ""), Cell(2, 0, 1, 2, "")))
+    assert shown_lines(as_lines([Text("알림"), table, Text("끝")])) == ["알림", "연락처 | [연락처]", "ERR-1", "끝"]
+    assert shown_lines(as_lines([Table((Cell(0, 0, 1, 1, "강 대리 연봉"), Cell(0, 1, 1, 1, "4,000만원")))])) == ["강 대리 연봉 | [급여]"]
+
+
 def test_numbers_are_hidden_even_across_lines():
     assert shown_lines(["신청자 900101-1234567 님", "계좌번호", "110-123-456789"]) == ["신청자 [주민번호] 님", "계좌번호", "[계좌번호]"]
     assert shown_lines(["９００１０１－１２３４５６７"]) == ["[주민번호]"]
@@ -120,7 +126,7 @@ def test_full_width_codes_are_found_and_hidden_numbers_are_not_codes():
 class Reader:
     timeout_s = 0.2
 
-    def __init__(self, error: str | None = None, busy=False, lines=("ERR-403",)):
+    def __init__(self, error: str | None = None, busy=False, lines=("ERR-403",)):  # 줄마다 글 하나
         self.error, self.busy, self.lines, self.taken, self.images = error, busy, lines, 0, []
 
     def slot(self):
@@ -134,12 +140,12 @@ class Reader:
     async def __aexit__(self, *exc):
         self.taken -= 1
 
-    async def read(self, image, media_type):
+    async def read(self, image):
         assert self.taken == 1
-        self.images.append((image, media_type))
+        self.images.append(image)
         if self.error:
             raise ReadFailed(self.error)
-        return list(self.lines)
+        return [Text(line) for line in self.lines]
 
 
 def app_for(status="ACTIVE", reader=None, user=1, **settings):
@@ -169,7 +175,7 @@ def test_what_comes_back():
     body = response.json()
     assert (response.status_code, body.pop("trace_id")[:4]) == (200, "cap-")
     assert body == {"lines": ["전결 한도 초과", "오류 ERR-403", "문의 [주민번호]"], "error_codes": [{"code": "ERR-403", "line": 1}]}
-    assert reader.images == [(png(), "image/png")] and reader.taken == 0
+    assert reader.images == [png()] and reader.taken == 0
 
 
 def test_codes_are_looked_for_in_the_lines_that_go_out():
@@ -246,7 +252,7 @@ def test_one_person_reads_one_at_a_time():
         first, second, other = Reader(), Reader(), Reader()
         started, go = asyncio.Event(), asyncio.Event()
 
-        async def wait(image, media_type):
+        async def wait(image):
             started.set()
             await go.wait()
             raise ReadFailed(BUSY)

@@ -3,6 +3,7 @@
 그림과 읽은 글은 메모리에만 있음. 어떤 실패도 코드만 든 `ReadFailed` 로 나감: 처리하지 못한 예외는 uvicorn 이 글째로 찍으므로, 글이 든 예외를 밖으로 내지 않음.
 """
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from typing import Protocol
 
 BUSY = "BUSY"  # 자리가 나지 않음
@@ -20,13 +21,37 @@ class ReadFailed(Exception):
         self.code = code
 
 
+@dataclass(frozen=True)
+class Text:
+    """글 한 줄. 떨어져 있던 조각은 ` | ` 로 이음."""
+    text: str
+
+
+@dataclass(frozen=True)
+class Cell:
+    """표의 칸 하나. `rows` · `columns` 는 합친 칸이 차지한 수."""
+    row: int
+    column: int
+    rows: int
+    columns: int
+    text: str
+
+
+@dataclass(frozen=True)
+class Table:
+    cells: tuple[Cell, ...]  # 줄, 열의 차례
+
+
+type Block = Text | Table
+
+
 class TextReader(Protocol):
     timeout_s: float
 
     def slot(self) -> AbstractAsyncContextManager[None]:
         """읽을 자리 하나. 그림을 메모리에 올리기 전에 잡음. 자리가 안 나면 `ReadFailed(BUSY)`."""
 
-    async def read(self, image: bytes, media_type: str) -> list[str]:
-        """줄의 목록(위에서 아래로). 실패는 `ReadFailed` 만."""
+    async def read(self, image: bytes) -> list[Block]:
+        """PNG · JPEG 그림 한 장의 글과 표(읽는 차례로). 실패는 `ReadFailed` 만."""
 
     async def close(self) -> None: ...

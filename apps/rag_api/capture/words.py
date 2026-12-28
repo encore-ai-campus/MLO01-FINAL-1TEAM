@@ -1,14 +1,25 @@
-"""읽은 줄을 돌려줄 글로 다듬고, 번호를 가리고, 오류 코드를 찾음."""
+"""읽은 글과 표를 돌려줄 줄로 다듬고, 번호를 가리고, 오류 코드를 찾음."""
 import re
 import unicodedata
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
+from itertools import groupby
 
 from rag_api.contracts.capture import ErrorCode
 from rag_shared.cleanse import DASHES, mask_pii
+from rag_shared.text_reading import Block, Text
 
 CODE_REST = 40  # 앞글자 뒤로 읽는 글자 수
 # 전각 ASCII 와 하이픈 꼴만 바꿔 `ＥＲＲ－４０３` · `ERR–403` 도 찾고 가림. NFKC 는 `ㆍ` · `10²` · `①` 까지 바꿔 쓰지 않음
 _ASCII = {full: full - 0xFEE0 for full in range(0xFF01, 0xFF5F)} | dict.fromkeys(map(ord, DASHES), "-")
+
+
+def as_lines(blocks: Iterable[Block]) -> Iterator[str]:
+    """표는 한 행을 한 줄로."""
+    for block in blocks:
+        if isinstance(block, Text):
+            yield block.text
+        else:
+            yield from (" | ".join(cell.text for cell in row if cell.text) for _, row in groupby(block.cells, key=lambda cell: cell.row))
 
 
 def _plain(line: str) -> str:

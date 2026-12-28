@@ -102,12 +102,13 @@ def test_the_picture_and_its_text_stay_out_of_disk_and_logs(tmp_path):
                 response = await asked
                 assert response.status_code == 200, response.text
                 assert response.json()["lines"] == [MARK, "ERR-403 " + MARK] and response.json()["error_codes"] == [{"code": "ERR-403", "line": 1}]
-                assert reader.received == [("image/png", BIG)]
+                assert reader.pictures == [BIG]
 
-                for wrong in (MARK, json.dumps({"lines": [MARK, 1]}, ensure_ascii=False), json.dumps({"lines": MARK}, ensure_ascii=False)):  # 틀린 모양의 답
+                for wrong in (MARK, json.dumps({"errorMsg": MARK}, ensure_ascii=False), json.dumps({"result": {"ocrResults": [MARK]}}, ensure_ascii=False)):  # 틀린 모양의 답
                     reader.answer = wrong.encode()
                     assert send(server).status_code == 503
-                reader.answer = b'{"lines": ["\\ud800 ' + MARK.encode() + b'"]}'
+                reader.says("짝없음 " + MARK)
+                reader.answer = reader.answer.replace("짝없음".encode(), b"\\ud800")
                 assert send(server).json()["lines"] == [MARK]
                 assert send(server, MARK.encode()).status_code == 422
                 assert server.files() == before and server.open_files() == []

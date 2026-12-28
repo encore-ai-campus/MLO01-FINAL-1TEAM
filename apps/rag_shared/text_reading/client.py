@@ -8,7 +8,7 @@ import httpx
 
 from rag_shared import metrics
 from rag_shared.internal_http import internal_https_client
-from rag_shared.text_reading import BAD_ANSWER, BUSY, CERTIFICATE, REFUSED, TIMEOUT, UNREACHABLE, ReadFailed, TextReader, wire
+from rag_shared.text_reading import BAD_ANSWER, BUSY, CERTIFICATE, REFUSED, TIMEOUT, UNREACHABLE, Block, ReadFailed, TextReader, wire
 from rag_shared.text_reading.settings import ORIGIN, TextReadingSettings
 
 ANSWER_MAX = 1_048_576  # 화면 한 장의 글은 수십 KB. 입력 그림을 돌려주는 답을 메모리에 다 올리지 않음
@@ -39,6 +39,7 @@ async def _body(response: httpx.Response) -> bytes:
 class HttpTextReader:
     def __init__(self, cfg: TextReadingSettings) -> None:
         self.timeout_s = cfg.text_reading_timeout_s
+        self._api = wire.APIS[cfg.text_reading_api]
         self._http = _http(cfg)
         self._slots = asyncio.Semaphore(cfg.text_reading_max_concurrency)
 
@@ -54,14 +55,14 @@ class HttpTextReader:
         finally:
             self._slots.release()
 
-    async def read(self, image: bytes, media_type: str) -> list[str]:
+    async def read(self, image: bytes) -> list[Block]:
         with metrics.text_reading():
-            return await self._read(image, media_type)
+            return await self._read(image)
 
-    async def _read(self, image: bytes, media_type: str) -> list[str]:
+    async def _read(self, image: bytes) -> list[Block]:
         try:
             async with asyncio.timeout(self.timeout_s):
-                return wire.lines(await self._ask(image, media_type))
+                return wire.blocks(self._api, await self._ask(image))
         except ReadFailed:
             raise
         except (TimeoutError, httpx.TimeoutException):
@@ -71,8 +72,8 @@ class HttpTextReader:
         except Exception:  # 답을 읽다 난 예외에는 뽑은 글이 들어 있을 수 있음
             raise ReadFailed(BAD_ANSWER) from None
 
-    async def _ask(self, image: bytes, media_type: str) -> bytes:
-        async with self._http.stream("POST", **wire.request(image, media_type)) as response:
+    async def _ask(self, image: bytes) -> bytes:
+        async with self._http.stream("POST", **wire.request(self._api, image)) as response:
             if response.status_code != 200:
                 raise ReadFailed(REFUSED)
             return await _body(response)

@@ -1,4 +1,5 @@
-"""흉내 글자 읽기 서버(`rag_shared/text_reading/wire.py` 의 모양)와 지어낸 그림. 실제 프로그램은 없음."""
+"""흉내 글자 읽기 서버(PaddleX 의 모양, `rag_shared/text_reading/wire.py`)와 지어낸 그림. 실제 프로그램은 없음."""
+import base64
 import json
 import os
 import shutil
@@ -28,21 +29,31 @@ def jpeg(width: int = 4, height: int = 4, sof: int = 0xC0, before: bytes = b"\xf
 class ReadingServer:
     def __init__(self, url: str) -> None:
         self.url = url
-        self.received: list[tuple[str, bytes]] = []  # (Content-Type, 본문)
+        self.received: list[tuple[str, dict]] = []  # (경로, 본문)
         self.status, self.headers, self.drip_s = 200, {}, 0.0  # `drip_s`: 답을 한 글자씩 보내는 사이
         self.arrived, self.go = threading.Event(), threading.Event()
         self.go.set()
         self.says()
 
+    @property
+    def pictures(self) -> list[bytes]:
+        return [base64.b64decode(body["file"]) for _, body in self.received]
+
     def says(self, *lines: str) -> None:
-        self.answer = json.dumps({"lines": lines}, ensure_ascii=False).encode()
+        """한 줄에 조각 하나."""
+        corners = [[[10, top], [200, top], [200, top + 20], [10, top + 20]] for top in range(10, 40 * len(lines) + 10, 40)]
+        self.finds(lines, corners)
+
+    def finds(self, texts, corners) -> None:
+        page = {"rec_texts": texts, "rec_scores": [0.9] * len(texts), "rec_polys": corners}
+        self.answer = json.dumps({"errorCode": 0, "result": {"ocrResults": [{"prunedResult": page}]}}, ensure_ascii=False).encode()
 
 
 def _handler(server: ReadingServer):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            server.received.append((self.headers["Content-Type"], body))
+            server.received.append((self.path, json.loads(body)))
             server.arrived.set()
             server.go.wait(20)
             self.send_response(server.status)

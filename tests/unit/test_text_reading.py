@@ -1,11 +1,13 @@
-"""글자 읽기 서버를 부르는 쪽: 어디에만 보내는지, 실패가 코드로만 나오는지."""
+"""글자 읽기 서버를 부르는 쪽: 어디에만 보내는지, 무엇을 보내는지, 실패가 코드로만 나오는지."""
 import asyncio
+import base64
+import json
 import traceback
 
 import pytest
 from reading_server import certificate, reading_server
 
-from rag_shared.text_reading import FAILURES, ReadFailed
+from rag_shared.text_reading import FAILURES, Cell, ReadFailed, Table, Text
 from rag_shared.text_reading import client as client_module
 from rag_shared.text_reading.client import text_reader
 from rag_shared.text_reading.settings import TextReadingSettings
@@ -14,11 +16,11 @@ MARK = "유출표시-ERR-SECRET"
 
 
 def read(origin: str, **settings):
-    """한 번 읽은 줄, 또는 `ReadFailed`."""
+    """한 번 읽은 글과 표, 또는 `ReadFailed`."""
     async def go():
         reader = text_reader(TextReadingSettings(text_reading_origin=origin, **settings))
         try:
-            return await reader.read(b"picture", "image/png")
+            return await reader.read(b"picture")
         finally:
             await reader.close()
     return asyncio.run(go())
@@ -32,11 +34,23 @@ def failure(origin: str, **settings) -> str:
     return failed.value.code
 
 
-def test_the_picture_goes_as_it_is_and_lines_come_back():
+BODY = {"file": base64.b64encode(b"picture").decode(), "fileType": 1, "visualize": False}
+
+
+def test_the_picture_goes_in_the_body_and_lines_come_back():
     with reading_server() as server:
         server.says("오류 창", "ERR-403")
-        assert read(server.url) == ["오류 창", "ERR-403"]
-        assert server.received == [("image/png", b"picture")]
+        assert read(server.url) == [Text("오류 창"), Text("ERR-403")]
+        assert server.received == [("/ocr", BODY)]
+
+
+def test_the_other_model_is_only_a_setting():
+    with reading_server() as server:
+        blocks = [{"block_label": "text", "block_content": "오류 창"}, {"block_label": "table", "block_content": "<table><tr><td>코드</td><td>ERR-403</td></tr></table>"}]
+        server.answer = json.dumps({"result": {"layoutParsingResults": [{"prunedResult": {"parsing_res_list": blocks}}]}}).encode()
+        assert read(server.url, text_reading_api="layout") == [Text("오류 창"), Table((Cell(0, 0, 1, 1, "코드"), Cell(0, 1, 1, 1, "ERR-403")))]
+        assert server.received == [("/layout-parsing", BODY | {"useChartRecognition": True, "useSealRecognition": True, "returnMarkdownImages": False})]
+        assert failure(server.url) == "BAD_ANSWER"  # 고른 모델과 띄운 모델이 다름
 
 
 def test_no_origin_turns_it_off():
@@ -50,6 +64,7 @@ def test_no_origin_turns_it_off():
     {"TEXT_READING_ORIGIN": "https://reader.example.com/x", "TEXT_READING_CA_FILE": "ca.pem"},
     {"TEXT_READING_ORIGIN": "https://user:made-up@reader.example.com", "TEXT_READING_CA_FILE": "ca.pem"},
     {"TEXT_READING_ORIGIN": "reader.example.com"}, {"TEXT_READING_ORIGIN": " "},
+    {"TEXT_READING_API": "vl"}, {"TEXT_READING_API": ""}, {"TEXT_READING_API": "OCR"},  # 주소가 비어 있어도
     {"TEXT_READING_TIMEOUT_S": "0"}, {"TEXT_READING_TIMEOUT_S": "nan"}, {"TEXT_READING_MAX_CONCURRENCY": "0"},
 ], ids=lambda env: " ".join(env.values()))
 def test_wrong_settings_stop_the_start(env):
@@ -66,7 +81,7 @@ def test_only_a_server_with_the_company_certificate_gets_the_picture(tmp_path):
     company, stranger = certificate(tmp_path, "company"), certificate(tmp_path, "stranger")
     with reading_server(cert=company) as server:
         server.says("줄")
-        assert read(server.url, text_reading_ca_file=company[0]) == ["줄"]
+        assert read(server.url, text_reading_ca_file=company[0]) == [Text("줄")]
     with reading_server(cert=stranger) as server:
         assert failure(server.url, text_reading_ca_file=company[0]) == "CERTIFICATE"
         assert server.received == []
@@ -124,12 +139,20 @@ def test_a_dead_or_slow_server():
 
 
 @pytest.mark.parametrize("answer", [
-    MARK, f'{{"lines": "{MARK}"}}', f'{{"lines": ["{MARK}", 1]}}', f'{{"text": "{MARK}"}}', f'["{MARK}"]', f'"{MARK}"'])
+    MARK, f'{{"text": "{MARK}"}}', f'["{MARK}"]', f'"{MARK}"', f'{{"errorCode": 500, "errorMsg": "{MARK}"}}', f'{{"result": {{"ocrResults": ["{MARK}"]}}}}'])
 def test_an_answer_of_another_shape_leaves_only_a_code(answer):
     with reading_server() as server:
         server.answer = answer.encode()
         assert failure(server.url) == "BAD_ANSWER"
         server.answer = b"\xff\xfe" + answer.encode()
+        assert failure(server.url) == "BAD_ANSWER"
+
+
+@pytest.mark.parametrize("texts, corners", [
+    ([MARK, 1], [[[0, 0], [9, 0], [9, 9], [0, 9]]] * 2), ([MARK], []), ([MARK], [[["가", 0]] * 4]), (MARK, None)])
+def test_pieces_of_another_shape_leave_only_a_code(texts, corners):
+    with reading_server() as server:
+        server.finds(texts, corners)
         assert failure(server.url) == "BAD_ANSWER"
 
 
