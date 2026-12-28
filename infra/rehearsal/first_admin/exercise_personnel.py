@@ -67,6 +67,19 @@ async def exercise(db, service):
             except Refused:
                 continue
             raise AssertionError("Accepted an invalid ledger snapshot")
+        try:
+            async with conn.transaction():
+                await conn.execute("""
+                    UPDATE db_release.migration_history SET result='failed' WHERE version='20261210_01'
+                """)
+                raise AssertionError("Expected the success-only history constraint")
+        except asyncpg.CheckViolationError as exc:
+            if (exc.schema_name, exc.table_name, exc.constraint_name) != (
+                "db_release", "migration_history", "migration_history_result_check"
+            ):
+                raise
+        await check_lab(conn)
+        print("PASS result CHECK rejected the write and rollback preserved all 17 entries")
         for change in ("version='20261210_99'", "checksum=repeat('0',64)"):
             tx = conn.transaction()
             await tx.start()

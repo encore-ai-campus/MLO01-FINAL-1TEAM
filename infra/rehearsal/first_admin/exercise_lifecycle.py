@@ -116,6 +116,8 @@ async def test(conn, service):
     await denied(signin(login, rescue), ApiError)
     fresh = secrets.token_urlsafe(28)
     await supply.complete(conn, revive, rescue, fresh)
+    # A new sign-in would itself invalidate other sessions.
+    assert await service.session(session) is None
     await denied(signin(login, new), ApiError)
     assert (await service.session(await signin(login, fresh)))["user_id"] == uid
     assert await service.session(session) is None
