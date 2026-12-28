@@ -134,7 +134,8 @@ DECLARE
          "setting_functions": ["public.fn_check_setting_capture(jsonb)"]},
         {"version": "20261231_09", "setting_checks": ["scan"], "setting_functions": ["public.fn_check_setting_scan(jsonb)"]},
         {"version": "20261231_10", "setting_checks": ["question_words"],
-         "setting_functions": ["public.fn_check_setting_question_words(jsonb)", "public.fn_setting_is_words(jsonb)"]}
+         "setting_functions": ["public.fn_check_setting_question_words(jsonb)", "public.fn_setting_is_words(jsonb)"]},
+        {"version": "20261231_12", "definers": {"public.fn_hide_rejected_text()": false}}
     ]$increments$;
 BEGIN
     IF to_regclass('db_release.migration_history') IS NOT NULL THEN
