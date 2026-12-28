@@ -9,7 +9,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["upload_review_permissions", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "pack_gate_mode", "model_ranking", "model_gate", "training_data", "offboarding_purge", "candidate_extraction", "dept_grants", "document_conflicts", "builder_limits", "original_reconcile", "auto_classify"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate", "pack_gate_mode", "model_ranking", "model_gate", "training_data", "offboarding_purge", "candidate_extraction", "dept_grants", "document_conflicts", "builder_limits", "original_reconcile", "auto_classify", "capture"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -54,6 +54,7 @@ def test_defaults_match_current_behavior():
     assert DEFAULTS["auto_classify"].model_dump(mode="json") == {  # 0.60 · HR · FIN · 바로 게시는 04 ERD v2.1 64 · 65줄, 나머지는 원문 없음
         "min_confidence": 0.6, "sensitive_depts": ["HR", "FIN"], "sensitive_share": 0.2, "publish_clear": True, "hold_dept": "COMMON",
         "hold_words": ["정리해고", "기밀", "대외비", "비공개"], "rule_title_words": ["규정", "규칙", "세칙", "내규", "지침"], "form_title_words": ["양식", "서식", "신청서"]}
+    assert DEFAULTS["capture"].model_dump(mode="json") == {"enabled": True, "max_bytes": 5_242_880, "code_prefixes": ["ERR-"]}  # 앞글자는 05 시나리오 115줄, 크기는 원문 없음
     # 규칙의 칸이 늘면 여기서 실패함: 뒤 단계의 칸은 그 단계의 키의 하위 모델에만 더함(옛 앱이 저장된 값을 못 읽음)
     every = {"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"], "security_levels": ["A", "B", "C", "D"]}
     states = ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify"]
