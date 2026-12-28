@@ -15,7 +15,7 @@ def hidden(question: str, policy: InputPiiPolicy) -> tuple[str, list[str]]:
 
 
 def without_pii(question: str, policy: InputPiiPolicy, trace_id: str) -> str:
-    """찾고 답하는 데 쓸 글. 문서 검색 · 이전 자료 검색 · AI 답변(REST · MCP)이 모두 지남. `off`(기본)면 쓰인 그대로. 운영 로그에는 종류만 남김."""
+    """찾고 답하는 데 쓸 글. 문서 검색 · 이전 자료 검색 · AI 답변(REST · MCP)과 캡처에서 읽은 글이 모두 지남. `off`(기본)면 쓰인 그대로. 운영 로그에는 종류만 남김."""
     if policy.questions == "off":
         return question
     masked, kinds = hidden(question, policy)

@@ -13,6 +13,7 @@ from rag_api.capture.words import as_lines, error_codes, shown_lines
 from rag_api.contracts.capture import CaptureText
 from rag_shared import metrics
 from rag_shared.errors import ApiError
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.text_reading import Block, ReadFailed, TextReader
 
 log = logging.getLogger(__name__)
@@ -24,6 +25,7 @@ class Capture:
     reader: TextReader
     media_type: str
     code_prefixes: Collection[str]
+    pii: InputPiiPolicy
 
 
 async def _receive(request: Request, limit_s: float) -> bytes:
@@ -55,5 +57,5 @@ async def read_capture(request: Request, capture: Capture, trace_id: str) -> Cap
                     extra={"event": "capture.failed", "code": exc.code, "duration_ms": round((time.monotonic() - started) * 1000)})
         raise ApiError(503, "SERVICE_UNAVAILABLE", "지금은 캡처에서 글자를 읽지 못합니다. 글로 물어봐 주세요.") from None
     metrics.capture_ended("read")
-    lines = shown_lines(as_lines(read))
+    lines = shown_lines(as_lines(read), capture.pii, trace_id)
     return CaptureText(lines=lines, error_codes=error_codes(lines, capture.code_prefixes), trace_id=trace_id)

@@ -15,7 +15,7 @@ from rag_api.capture.image import JPEG, PIXELS_MAX, PNG, SEGMENTS_MAX, NotAnImag
 from rag_api.capture.words import as_lines, error_codes, shown_lines
 from rag_shared import metrics, rate_limits
 from rag_shared.auth_context import AuthContext, get_auth_context
-from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.text_reading import BUSY, FAILURES, Cell, ReadFailed, Table, Text
 
 URL = "/api/v1/capture/text"
@@ -66,31 +66,49 @@ def test_looking_for_the_size_ends(before):
 
 
 # --- 글 ---
+OFF, MASK = DEFAULTS["input_pii_policy"], parse_setting("input_pii_policy", {"questions": "mask"})
+
+
+def shown(read, policy=MASK):
+    return shown_lines(read, policy, "t")
+
+
 def test_a_row_of_a_table_is_one_line():
     table = Table((Cell(0, 0, 2, 1, "연락처"), Cell(0, 1, 1, 1, "010-1234-5678"), Cell(1, 1, 1, 1, "ERR-1"), Cell(1, 2, 1, 1, ""), Cell(2, 0, 1, 2, "")))
-    assert shown_lines(as_lines([Text("알림"), table, Text("끝")])) == ["알림", "연락처 | [연락처]", "ERR-1", "끝"]
-    assert shown_lines(as_lines([Table((Cell(0, 0, 1, 1, "강 대리 연봉"), Cell(0, 1, 1, 1, "4,000만원")))])) == ["강 대리 연봉 | [급여]"]
+    assert shown(as_lines([Text("알림"), table, Text("끝")])) == ["알림", "연락처 | [연락처]", "ERR-1", "끝"]
+    assert shown(as_lines([Table((Cell(0, 0, 1, 1, "강 대리 연봉"), Cell(0, 1, 1, 1, "4,000만원")))])) == ["강 대리 연봉 | [급여]"]
 
 
 def test_numbers_are_hidden_even_across_lines():
-    assert shown_lines(["신청자 900101-1234567 님", "계좌번호", "110-123-456789"]) == ["신청자 [주민번호] 님", "계좌번호", "[계좌번호]"]
-    assert shown_lines(["９００１０１－１２３４５６７"]) == ["[주민번호]"]
-    assert shown_lines(["900101\u200b-1234567"]) == ["[주민번호]"]
+    assert shown(["신청자 900101-1234567 님", "계좌번호", "110-123-456789"]) == ["신청자 [주민번호] 님", "계좌번호", "[계좌번호]"]
+    assert shown(["９００１０１－１２３４５６７"]) == ["[주민번호]"]
+    assert shown(["900101\u200b-1234567"]) == ["[주민번호]"]
 
 
 def test_every_kind_the_setting_knows_is_hidden():
     """막을 종류와 가릴 종류 모두: 뽑은 글은 그대로 질문이 됨."""
-    assert shown_lines(["담당 010-1234-5678", "강 대리 연봉 4,000만원"]) == ["담당 [연락처]", "강 대리 연봉 [급여]"]
+    assert shown(["담당 010-1234-5678", "강 대리 연봉 4,000만원"]) == ["담당 [연락처]", "강 대리 연봉 [급여]"]
+
+
+def test_by_default_the_lines_stay_as_they_were_read():
+    """질문과 같은 값을 따름. 글자를 다듬는 것은 그대로."""
+    assert shown(["신청자 900101-1234567 님", " 담당  ０１０－１２３４－５６７８", "강 대리 연봉 4,000만원"], OFF) == ["신청자 900101-1234567 님", "담당 010-1234-5678", "강 대리 연봉 4,000만원"]
+
+
+def test_the_titles_a_company_added_are_known_here_too():
+    lines = ["탁봄 매니저 연봉 4,000만원"]
+    assert shown(lines) == lines
+    assert shown(lines, parse_setting("input_pii_policy", {"questions": "mask", "person_titles": ["매니저"]})) == ["탁봄 매니저 연봉 [급여]"]
 
 
 def test_what_was_read_right_stays_as_it_is():
     lines = ["ㅇ 신청ㆍ승인 10²", "① 취득ㆍ처분 ㎡ ㈜ ½"]
-    assert shown_lines(lines) == lines
+    assert shown(lines) == shown(lines, OFF) == lines
 
 
 def test_lines_are_tidied_so_they_can_be_asked_again():
-    assert shown_lines(["  결재   차단\t알림 ", "", "a\x00b\ud800", "위\n아래", " \u200b "]) == ["결재 차단 알림", "ab", "위", "아래"]
-    assert shown_lines([]) == []
+    assert shown(["  결재   차단\t알림 ", "", "a\x00b\ud800", "위\n아래", " \u200b "]) == ["결재 차단 알림", "ab", "위", "아래"]
+    assert shown([]) == []
 
 
 @pytest.mark.parametrize("line, codes", [
@@ -123,12 +141,12 @@ def test_letters_that_are_read_as_each_other(prefix, line, codes):
 
 @pytest.mark.parametrize("dash", "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d")
 def test_codes_with_another_dash(dash):
-    assert [f.code for f in error_codes(shown_lines([f"ERR{dash}403"]), ["ERR-"])] == ["ERR-403"]
+    assert [f.code for f in error_codes(shown([f"ERR{dash}403"]), ["ERR-"])] == ["ERR-403"]
 
 
 def test_full_width_codes_are_found_and_hidden_numbers_are_not_codes():
-    assert [f.code for f in error_codes(shown_lines(["ＥＲＲ－４０３"]), ["ERR-"])] == ["ERR-403"]
-    assert error_codes(shown_lines(["ERR-900101-1234567"]), ["ERR-"]) == []
+    assert [f.code for f in error_codes(shown(["ＥＲＲ－４０３"]), ["ERR-"])] == ["ERR-403"]
+    assert error_codes(shown(["ERR-900101-1234567"]), ["ERR-"]) == []
 
 
 # --- 경로 ---
@@ -157,7 +175,7 @@ class Reader:
         return [Text(line) for line in self.lines]
 
 
-def app_for(status="ACTIVE", reader=None, user=1, **settings):
+def app_for(status="ACTIVE", reader=None, user=1, pii=OFF, **settings):
     async def who():
         if status is None:
             return AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=datetime.now(UTC))
@@ -165,7 +183,7 @@ def app_for(status="ACTIVE", reader=None, user=1, **settings):
                            active_pack="it_service", snapshot_at=datetime.now(UTC))
     app = main.create_app()
     app.dependency_overrides[get_auth_context] = who
-    app.state.settings_snapshot = settings_snapshot(capture=DEFAULTS["capture"].model_copy(update=settings))
+    app.state.settings_snapshot = settings_snapshot(capture=DEFAULTS["capture"].model_copy(update=settings), input_pii_policy=pii)
     app.state.text_reader = reader
     return app
 
@@ -180,15 +198,18 @@ def ended() -> dict[str, float]:
 
 def test_what_comes_back():
     reader = Reader(lines=["전결 한도 초과", "오류 ERR-403", "문의 900101-1234567"])
-    response = send(app_for(reader=reader), kind="Image/PNG; x=1")
-    body = response.json()
-    assert (response.status_code, body.pop("trace_id")[:4]) == (200, "cap-")
-    assert body == {"lines": ["전결 한도 초과", "오류 ERR-403", "문의 [주민번호]"], "error_codes": [{"code": "ERR-403", "line": 1}]}
-    assert reader.images == [png()] and reader.taken == 0
+    app = app_for(reader=reader)
+    for policy, number in ((OFF, "900101-1234567"), (MASK, "[주민번호]"), (OFF, "900101-1234567")):  # 떠 있는 앱이 바꾼 설정을 다음 요청부터
+        app.state.settings_snapshot.input_pii_policy = policy
+        response = send(app, kind="Image/PNG; x=1")
+        body = response.json()
+        assert (response.status_code, body.pop("trace_id")[:4]) == (200, "cap-")
+        assert body == {"lines": ["전결 한도 초과", "오류 ERR-403", f"문의 {number}"], "error_codes": [{"code": "ERR-403", "line": 1}]}
+    assert reader.images == [png()] * 3 and reader.taken == 0
 
 
 def test_codes_are_looked_for_in_the_lines_that_go_out():
-    body = send(app_for(reader=Reader(lines=["", "ERR-900101-1234567", "ERR-1"]))).json()
+    body = send(app_for(reader=Reader(lines=["", "ERR-900101-1234567", "ERR-1"]), pii=MASK)).json()
     assert body["lines"] == ["ERR-[주민번호]", "ERR-1"] and body["error_codes"] == [{"code": "ERR-1", "line": 1}]
 
 

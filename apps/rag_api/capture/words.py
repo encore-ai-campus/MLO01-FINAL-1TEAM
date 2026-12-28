@@ -1,11 +1,13 @@
-"""읽은 글과 표를 돌려줄 줄로 다듬고, 번호를 가리고, 오류 코드를 찾음."""
+"""읽은 글과 표를 돌려줄 줄로 다듬고(회사가 켰으면 개인정보도 가림), 오류 코드를 찾음."""
 import re
 import unicodedata
 from collections.abc import Collection, Iterable, Iterator
 from itertools import groupby
 
 from rag_api.contracts.capture import ErrorCode
-from rag_shared.cleanse import DASHES, mask_pii
+from rag_api.shared.question_pii import without_pii
+from rag_shared.cleanse import DASHES
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.text_reading import Block, Text
 
 CODE_REST = 40  # 앞글자 뒤로 읽는 글자 수
@@ -32,12 +34,12 @@ def _plain(line: str) -> str:
     return "".join(filter(str.isprintable, text)).strip()
 
 
-def shown_lines(read: Iterable[str]) -> list[str]:
-    """아는 개인정보의 종류를 모두 가림: 회사 설정 `input_pii_policy` 는 종류마다 막을지 가릴지만 정하고(끄기 없음), 뽑은 글은 검사 없이 질문이 됨.
+def shown_lines(read: Iterable[str], policy: InputPiiPolicy, trace_id: str) -> list[str]:
+    """뽑은 글은 그대로 질문이 되므로 개인정보도 질문과 같은 값(설정 `input_pii_policy.questions`)을 따름: `off`(기본)면 읽은 그대로, `mask` 면 모든 종류를 가림.
     이름표와 번호가 다른 줄에 있어도 찾게 이어서 봄."""
     text = "\n".join(filter(None, (_plain(line) for part in read for line in part.splitlines())))
-    masked, _ = mask_pii(text)
-    return masked.split("\n") if masked else []
+    shown = without_pii(text, policy, trace_id)
+    return shown.split("\n") if shown else []
 
 
 def _codes(prefixes: Iterable[str]) -> re.Pattern:
