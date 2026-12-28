@@ -1063,6 +1063,9 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
                 }]
             return []
 
+        async def fetchrow(self, sql, *args):  # 저장한 쪼개기 설정이 없음
+            return None
+
         async def fetchval(self, sql, *args):
             return 0
 
