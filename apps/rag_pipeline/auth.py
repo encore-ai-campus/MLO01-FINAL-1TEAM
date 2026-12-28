@@ -8,6 +8,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from rag_pipeline.config import DEFAULT_AUTH_TIMEOUT_S
+from rag_pipeline.ingestion import JOB_PATHS
 from rag_shared.auth_context import AuthContext, LOCAL_SESSION_COOKIE, get_auth_context, pinned_active_pack, unauthenticated
 from rag_shared.errors import ApiError
 from rag_shared.internal_http import https_origin, internal_https_client
@@ -40,8 +41,13 @@ async def pipeline_auth_context(request: Request) -> AuthContext:
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         if request.headers.get("Origin") != request.app.state.auth_public_origin:
             raise ApiError(403, "INVALID_ORIGIN", "요청을 확인할 수 없습니다.")
+    headers = {"Cookie": f"{LOCAL_SESSION_COOKIE}={token}"}
+    # Polls and event-stream reconnects are not user activity. Decide from
+    # the matched PIPE route, never from a caller-supplied session header.
+    if request.method == "GET" and getattr(request.scope.get("route"), "path", None) in JOB_PATHS:
+        headers["X-Upmutok-Session"] = "observe"
     try:
-        response = await client.get("/api/v1/auth/me", headers={"Cookie": f"{LOCAL_SESSION_COOKIE}={token}"})
+        response = await client.get("/api/v1/auth/me", headers=headers)
     except httpx.RequestError:
         raise unavailable() from None
     if response.status_code == 401:

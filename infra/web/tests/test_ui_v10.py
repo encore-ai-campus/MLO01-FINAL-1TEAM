@@ -36,6 +36,37 @@ class UiV10ProductionTests(unittest.TestCase):
         self.addCleanup(client.__exit__, None, None, None)
         return client
 
+    def test_groupware_local_sessions_and_role_menus(self):
+        roles = {"emp": "employee", "manager": "dept_manager", "root": "admin"}
+
+        def handle(request):
+            session = next((key for key in roles if request.headers.get("Cookie") == f"{SESSION_COOKIE}={key}"), None)
+            if request.url.path == "/api/v1/ui/context":
+                return httpx.Response(200, json={**CONTEXT, "authenticated": bool(session)})
+            self.assertEqual(request.url.path, "/api/v1/auth/me")
+            return httpx.Response(200, json={"name": "테스트 사용자", "role": roles[session]})
+
+        client = self.make_client(handle)
+        login = client.get("/login")
+        self.assertEqual(login.status_code, 200)
+        self.assertIn('data-success-url="/ui/groupware"', login.text)
+        for asset in ("login/ui.css", "login/login.js", "login/local-auth.js", "login/session.js"):
+            self.assertEqual(client.get("/ui/static/" + asset).status_code, 200)
+
+        for session, menu in ((None, None), ("emp", None), ("manager", "부서 관리"),
+                              ("root", "전사 문서 검수"), ("expired", None)):
+            with self.subTest(session=session):
+                headers = {"Cookie": f"{SESSION_COOKIE}={session}"} if session else {}
+                page = client.get("/ui/groupware", headers=headers)
+                self.assertEqual(page.status_code, 200)
+                self.assertIn("no-store", page.headers["Cache-Control"])
+                signed_in = session in roles
+                self.assertEqual("테스트 사용자" in page.text, signed_in)
+                self.assertEqual('id="ui-logout"' in page.text, signed_in)
+                self.assertEqual("임직원 로그인" in page.text, not signed_in)
+                for label in ("부서 관리", "전사 문서 검수"):
+                    self.assertEqual(f">{label}</a>" in page.text, menu == label)
+
     def test_guest_portal_and_empty_login(self):
         seen_cookies = []
 
@@ -93,7 +124,20 @@ class UiV10ProductionTests(unittest.TestCase):
         self.assertIn('id="password" name="password" type="password" value=""', login.text)
         self.assertIn('data-auth-tab="signup"', login.text)
         self.assertIn('id="signup-receipt-modal"', login.text)
-        self.assertIn('id="application-status-mode"', login.text)
+        self.assertNotIn('id="application-status-mode"', login.text)
+        self.assertNotIn("로그인 상태 유지", login.text)
+        self.assertIn('type="submit" disabled', login.text)
+        self.assertIn("no-store", login.headers["Cache-Control"])
+
+    def test_application_status_requires_login_and_explicit_proxy_opt_in(self):
+        for login, enabled in ((True, "true"), (True, "false"), (False, "true")):
+            with self.subTest(login=login, status=enabled):
+                client = self.make_client(lambda _: self.fail("No APP calls when rendering login"),
+                                          local_login=login, extra_env={"WEB_APPLICATION_STATUS_ENABLED": enabled})
+                response = client.get("/login?next=https://example.invalid")
+                self.assertEqual(response.status_code, 200 if login else 404)
+                self.assertEqual('id="application-status-mode"' in response.text, login and enabled == "true")
+                self.assertNotIn("example.invalid", response.text)
 
     def test_archive_search_and_feedback_submission(self):
         seen = []
@@ -523,6 +567,9 @@ class UiV10ProductionTests(unittest.TestCase):
             UI_DIR / "templates" / "_account_reject_modal.html",
             UI_DIR / "templates" / "live.html",
             UI_DIR / "templates" / "login.html",
+            UI_DIR / "templates" / "_local_login.html",
+            UI_DIR / "static" / "login" / "local-auth.js",
+            UI_DIR / "static" / "login" / "session.js",
             UI_DIR / "templates" / "compose.html",
             UI_DIR / "templates" / "manager.html",
             UI_DIR / "templates" / "account-registration.html",
