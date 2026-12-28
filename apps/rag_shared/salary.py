@@ -7,7 +7,7 @@ from collections.abc import Iterable
 
 from rag_shared.person_names import NAME_AND_WORD, People, people
 from rag_shared.salary_table import salary_table_spans
-from rag_shared.salary_words import HONORIFIC, PAY, PAY_WORDS, WON, sentences
+from rag_shared.salary_words import HONORIFIC, PAY, PAY_WORDS, WON, joined, sentences
 
 SALARY_NOTICES = ("SALARY_HIDDEN", "SALARY_LEFT")  # 판의 경고 이름: 특정 사람의 급여로 찾은 자리, 누구의 것인지 모르는 급여가 있는 절
 # `홍길동의 급여` · `홍길동 연봉` · `홍길동(과장)의 2026년 연봉` · `홍길동 매니저의 연봉`. 조사가 없는 꼴은 조사나 흔한 뒷말로 끝나면(`인정한 급여` · `채용시 임금`) 이름으로 보지 않음.
@@ -26,13 +26,7 @@ def _has_person(unit: str, who: People) -> bool:
 def salary_spans(text: str, titles: tuple[str, ...] = ()) -> list[tuple[int, int]]:
     """특정 사람의 급여 금액의 위치. 두 규칙(문장 · 표)이 함께 잡은 자리는 하나로 합쳐 앞에서부터."""
     who = people(titles)
-    merged: list[tuple[int, int]] = []
-    for start, end in sorted((*_sentence_spans(text, who), *salary_table_spans(text, who))):
-        if merged and start < merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
-        else:
-            merged.append((start, end))
-    return merged
+    return joined((*_sentence_spans(text, who), *salary_table_spans(text, who)))
 
 
 def _sentence_spans(text: str, who: People) -> Iterable[tuple[int, int]]:

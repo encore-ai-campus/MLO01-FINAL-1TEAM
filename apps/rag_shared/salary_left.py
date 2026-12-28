@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 from rag_shared.person_names import People, people
 from rag_shared.salary_table import is_person_label
-from rag_shared.salary_words import UNITS, WIDE_PAY, amount_spans, closed_up, has_amount, has_money, sentences
+from rag_shared.salary_words import UNITS, WIDE_PAY, amount_spans, closed_up, has_amount, has_money, joined, sentences
 
 _IN_UNITS = re.compile(rf"단위\s*+[:：]?\s*+[{UNITS}]*+\s*+원")  # `단위: 백만원` 이면 두 자리 수도 금액
 _TWO_DIGITS = re.compile(r"(?<!\d)\d{2,}(?!\d)")
@@ -65,18 +65,7 @@ def _amounts(lines: Sequence[tuple[int, str]]) -> list[tuple[int, int]]:
         found.update((at + start, at + end) for start, end in amount_spans(line))
         if small:
             found.update((at + m.start(), at + m.end()) for m in _TWO_DIGITS.finditer(line))
-    return _joined(found)
-
-
-def _joined(spans: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
-    """겹친 것은 하나로, 앞에서부터."""
-    joined: list[tuple[int, int]] = []
-    for start, end in sorted(spans):
-        if joined and start < joined[-1][1]:
-            joined[-1] = (joined[-1][0], max(end, joined[-1][1]))
-        else:
-            joined.append((start, end))
-    return joined
+    return joined(found)
 
 
 def _shown(title: str, sections: Sequence[tuple[list[str], list[str]]], names_a_person: bool) -> Iterator[bool]:

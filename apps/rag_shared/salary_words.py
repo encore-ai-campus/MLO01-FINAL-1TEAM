@@ -4,7 +4,7 @@
 업로드한 글이 그대로 지나므로 되짚는 꼴(이어진 `\\s*` 등)을 쓰지 않음.
 """
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
 # --- 급여 낱말 ---
 _CORE = "연봉|월급|기본급|상여|임금|성과급|인센티브|퇴직금|봉급"
@@ -48,6 +48,17 @@ def amount_spans(line: str) -> set[tuple[int, int]]:
     closed = ((at[m.start()], at[m.end() - 1] + 1) for m in _WIDE_FIGURE.finditer(closed_up(line)) if _is_amount(m)) if gaps else ()
     spans = {*(m.span() for m in _WIDE_FIGURE.finditer(line) if _is_amount(m)), *closed}
     return {(start, start + len(line[start:end].rstrip())) for start, end in spans}
+
+
+def joined(spans: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """겹친 자리는 하나로, 앞에서부터."""
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def has_money(text: str) -> bool:
