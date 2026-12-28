@@ -57,6 +57,20 @@ def test_feedback_is_linked_to_the_answer_of_the_same_person(app_account, caplog
     app_account(run)
 
 
+def test_a_waiting_answer_of_an_older_application_is_still_moved(app_account, caplog):
+    """`versions.llm` 이 없던 때의 줄(증분 20261231_07 전, 또는 증분과 앱 사이)도 피드백이 오면 기록과 감사가 남음."""
+    async def run(client, conn):
+        await set_mode(client, conn, "feedback_only")
+        trace_id = (await ask(client))["trace_id"]
+        await drain()
+        assert await conn.fetchval("UPDATE answer_pending SET run = run #- '{versions,llm}' RETURNING run -> 'versions' ? 'llm'") is False
+        assert await linked(conn, await report(client, trace_id)) == trace_id
+        audit, run_row = await rows(conn, trace_id)
+        assert audit and set(json.loads(run_row["r"])["versions"]) == {"dictionary", "code", "prompt", "embedding", "data", "policy"}
+        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0} and failures(caplog) == []
+    app_account(run)
+
+
 @pytest.mark.parametrize("bad", ["qa-1", "QA-" + "0" * 32, "qa-" + "0" * 31, "qa-" + "g" * 32, "x" * 500, 1, "", "' OR 1=1"])
 def test_a_wrong_shape_is_refused(app_account, bad):
     async def run(client, conn):
@@ -269,6 +283,7 @@ def test_reports_are_taken_by_a_database_without_the_increment(app_account, capl
                 assert shown.status_code == 200 and shown.json()["answer_trace_id"] is None
         finally:
             await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {forward} COMMIT")
+            await apply_increment(conn, "20261231_07_answer_llm_version")
     app_account(run)
 
 

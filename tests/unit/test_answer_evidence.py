@@ -45,7 +45,7 @@ def ask(company, engine, llm=None, **req):
         return r
     r = asyncio.run(go())
     trail.finish(r.trace_id, r)
-    return r, trail.event(), trail.run({}), pool.rows
+    return r, trail.event(), trail.run({"llm": None}), pool.rows
 
 
 def counted(run) -> list[tuple]:
