@@ -70,13 +70,13 @@ def a_case(rnd) -> tuple:
     meta = {"dept_owner": rnd.choice(("HR", "FIN")), "doc_type": rnd.choice(KINDS), "allowed_depts": list(depts), "security_level": rnd.choice((level, None))}
     if existing and mode == "new_version" and rnd.random() < 0.7:
         meta |= {"dept_owner": existing.dept_owner, "allowed_depts": list(existing.allowed_depts), "security_level": rnd.choice((existing.security_level, None))}
-    return rnd.choice(PEOPLE), mode, meta, existing, rnd.choice(("md", "md", "pdf"))
+    return rnd.choice(PEOPLE), mode, meta, existing
 
 
 def upload_answers(before: DocumentWorkflowPolicy, now: UploadReviewPermissions, case: tuple) -> tuple[tuple, tuple]:
-    ctx, mode, meta, existing, form = case
-    return (answered(old.can_use_upload_mode(before, ctx, mode), lambda: old.check_access(ctx, mode, meta, existing, before, form, ("pdf",))),
-            answered(permitted(granted(default_reader(ctx), now.rules), UPLOADS[mode]), lambda: ingestion._check_access(default_reader(ctx), mode, meta, existing, now, form == "pdf")))
+    ctx, mode, meta, existing = case
+    return (answered(old.can_use_upload_mode(before, ctx, mode), lambda: old.check_access(ctx, mode, meta, existing, before, "md", ())),
+            answered(permitted(granted(default_reader(ctx), now.rules), UPLOADS[mode]), lambda: ingestion._check_access(default_reader(ctx), mode, meta, existing, now)))
 
 
 def empty(before: DocumentWorkflowPolicy, role: str) -> bool:
@@ -85,7 +85,7 @@ def empty(before: DocumentWorkflowPolicy, role: str) -> bool:
 
 
 def why_upload_differs(before: DocumentWorkflowPolicy, case: tuple, a: tuple, b: tuple) -> str:
-    ctx, _, meta, existing, _ = case
+    ctx, _, meta, existing = case
     if empty(before, ctx.role) and b == (403, "role_required") and a[0] in (403, 404, 409, 422):
         return "올릴 수 있는 것이 없는 역할은 입구에서 403"
     if existing and meta["doc_type"] != existing.doc_type and a[:2] == (202, False) and (b[0] == 409 or b[:2] == (202, True)):

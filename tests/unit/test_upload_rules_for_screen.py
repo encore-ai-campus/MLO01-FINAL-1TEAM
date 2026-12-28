@@ -5,7 +5,8 @@ from dataclasses import asdict, replace
 
 from company_rules import ACTIONS, KINDS, new_setting, read_by_hand
 from test_protection import person
-from test_upload_review_same_as_before import ACCESS, DOCS, PEOPLE
+from test_upload_review_same_as_before import ACCESS, DOCS
+from test_upload_review_same_as_before import PEOPLE as STAFF
 
 from readers import default_reader
 from rag_pipeline import ingestion
@@ -13,6 +14,9 @@ from rag_shared.policy.permission import granted
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions
 from rag_shared.source_check import DOC_TYPES
 from rag_shared.workflow_policy import capabilities_for, evaluate_upload
+
+
+PEOPLE = [*STAFF, *(person("CEO", dept) for dept in ("COMMON", "FIN", None))]  # 금지로 검수가 켜질 수 있는 전사 관리자도
 
 
 def test_new_documents():

@@ -2,25 +2,27 @@
 import json
 
 import pytest
-from company_rules import ADMIN, DIRECT, REVIEWS, UPLOADS, WORKERS, company, rule
-from convert_files import docx, lines, pdf
+from company_rules import COMPANIES
+from convert_files import docx, hwpx, lines, pdf
 from fakes import settings_snapshot
 from test_upload_convert import MD, on_site, tokenizer  # noqa: F401 — 같은 자리에서 돎
 
-from rag_shared.policy_settings.upload_formats import DEFAULT_UPLOAD_FORMATS
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 
 RULE = "제1조(정산) 출장비는 실비로 정산한다."
 RRN, PHONE = "담당 900101 1234567", "연락처 01012345678"  # 하이픈이 없어 본문을 가릴 때는 못 보는 꼴
-UNREAD = UploadReviewPermissions.model_validate(company(ADMIN, rule(["DEPT_MANAGER"], "own_dept", [*UPLOADS, *DIRECT, *REVIEWS]), WORKERS))
+UNREAD = UploadReviewPermissions.model_validate(COMPANIES["라: 부서 관리자의 검수를 끔"])
 WHERE = {"security_level": "B"}
 
 
+def every_format(*texts) -> dict[str, bytes]:
+    return {"md": "\n\n".join(("## 제1조(정산)", *texts, "")).encode(), "docx": docx(*texts), "hwpx": hwpx(*texts), "pdf": pdf(lines(*texts))}
+
+
 def review_off(s) -> None:
-    """부서 관리자의 검수를 끄고, 형식 때문에 가는 검수도 끈 회사."""
+    """부서 관리자의 검수를 끈 회사."""
     s.apps[0].state.settings_snapshot = settings_snapshot(
-        departments={"FIN": True, "HR": True, "COMMON": True}, upload_review_permissions=UNREAD,
-        upload_formats=DEFAULT_UPLOAD_FORMATS.model_copy(update={"review": ()}))
+        departments={"FIN": True, "HR": True, "COMMON": True}, upload_review_permissions=UNREAD)
 
 
 @pytest.mark.parametrize(("text", "also_block", "status", "warning"), [
@@ -120,22 +122,23 @@ def test_it_does_not_push_out_a_version_that_already_waits(on_site):  # noqa: F8
 
 
 def test_even_the_company_administrator_reads_a_version_with_a_blocked_number_first(on_site):  # noqa: F811
-    """회사 설정은 기본값. 전사 관리자의 바꾼 문서는 바로 게시되고 경고가 진행 상태에 보임. 막는 번호가 남은 것만 멈추고, 본 뒤에 스스로 승인할 수 있음."""
+    """회사 설정은 기본값. 전사 관리자의 문서는 형식과 상관없이 바로 게시되고 경고가 진행 상태에 보임. 막는 번호가 남은 것만 멈추고, 본 뒤에 스스로 승인할 수 있음."""
     async def go(s):
-        for name, data, status in (("a.docx", docx(RULE), "active"), ("a.pdf", pdf(lines(RULE, PHONE)), "active"), ("a.pdf", pdf(lines(RULE, RRN)), "pending_review")):
-            got = await s.accepted(name, data, "ceo", **WHERE)
+        cases = [(form, data, status) for text, status in ((PHONE, "active"), (RRN, "pending_review")) for form, data in every_format(RULE, text).items()]
+        for form, data, status in cases:
+            got = await s.accepted(f"a.{form}", data, "ceo", **WHERE)
             await s.run()
             v = await s.version(got["doc_id"])
-            assert v["version_status"] == status
-            assert (await s.status(got["job_id"], "ceo"))["warnings"] == v["convert_warnings"]
-        assert v["convert_warnings"] == ["WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1"]
+            assert (v["source_format"], v["version_status"]) == (form, status)
+            left = "PHONE_NUMBER" if status == "active" else "RESIDENT_REGISTRATION_NUMBER"
+            assert (await s.status(got["job_id"], "ceo"))["warnings"] == v["convert_warnings"] == [f"WARN:CONVERT_PII_{left}:1"]
         assert (await s.call("POST", f"/{got['doc_id']}/versions/{v['version_id']}/approve", "ceo", json={})).status_code == 202
         await s.run()
         assert (await s.version(got["doc_id"]))["version_status"] == "active"
     on_site(go)
 
 
-@pytest.mark.parametrize(("name", "data"), [("a.md", MD.format("첫").encode()), ("a.pdf", pdf(lines(RULE)))])
+@pytest.mark.parametrize(("name", "data"), [(f"a.{form}", data) for form, data in every_format(RULE).items()], ids=["md", "docx", "hwpx", "pdf"])
 def test_a_system_administrator_waits_for_someone_else_by_default(on_site, name, data):  # noqa: F811
     async def go(s):
         got = await s.accepted(name, data, "admin", **WHERE)

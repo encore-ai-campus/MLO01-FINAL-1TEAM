@@ -1,6 +1,7 @@
 """올리기 · 바로 게시 · 검수의 권한 규칙: 누가 · 무엇을 · 어느 소관 부서까지 · 어떤 종류와 등급의 문서에.
 
-- 자기가 올린 것의 승인 · 반려 금지(`deny`)는 허용을 이긴다.
+- 자기가 올린 것의 바로 게시 · 승인 · 반려 금지(`deny`)는 허용을 이긴다. 바로 게시를 금지하면 그 사람의 검수가 켜진다.
+- 전사 관리자는 규칙에 적지 않아도 모두 되므로 금지에만 적는다.
 - 세 칸을 모두 적어야 한다: 빠뜨린 금지가 조용히 풀리지 않게.
 - 이 키를 저장한 적이 없으면 회사가 앞서 저장해 둔 `document_workflow_policy` 를 뜻이 같은 규칙으로 바꿔 읽는다(`from_workflow_policy`).
 """
@@ -9,13 +10,13 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, StrictBool
 
-from rag_shared.auth_context import AuthContext
+from rag_shared.auth_context import AuthContext, RoleKey
 from rag_shared.policy.permission import PUBLISHES, UPLOADS, Rule
 from rag_shared.policy.who import ANY, SCOPE_WORDS, PolicyModel, Who, listed, who_is
 from rag_shared.policy_settings.document_workflow_policy import ALL_ROLES, DesignatedReviewerRule, DocumentWorkflowPolicy, RoleReviewRule
 
 UploadReviewAction = Literal["upload_new", "upload_version", "change_doc_type", "publish_new", "publish_version", "approve", "reject"]
-ReviewAction = Literal["approve", "reject"]
+DeniedAction = Literal["publish_new", "publish_version", "approve", "reject"]
 NEEDS = {"publish_new": "upload_new", "publish_version": "upload_version", "change_doc_type": "upload_version"}
 
 
@@ -31,9 +32,13 @@ class UploadReviewRule(Rule):
     actions: Annotated[tuple[UploadReviewAction, ...], AfterValidator(listed), AfterValidator(_with_upload)]
 
 
+class DeniedWho(Who):
+    roles: Annotated[tuple[RoleKey, ...], AfterValidator(listed)]  # 전사 관리자(`CEO`)도 적음
+
+
 class Deny(PolicyModel):
-    who: Who
-    actions: Annotated[tuple[ReviewAction, ...], AfterValidator(listed)]
+    who: DeniedWho
+    actions: Annotated[tuple[DeniedAction, ...], AfterValidator(listed)]
     when: Literal["uploaded_by_me"]  # 값이 하나뿐이어도 적게 함: 조건 없는 금지로 읽히지 않게
 
 

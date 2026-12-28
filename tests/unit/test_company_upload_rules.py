@@ -3,7 +3,8 @@ import asyncio
 import random
 
 import pytest
-from company_rules import COMPANIES, new_setting, read_by_hand
+from convert_files import docx, hwpx
+from company_rules import ADMIN, COMPANIES, DIRECT, NO_DIRECT, company, new_setting, read_by_hand
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from test_upload_rules_before import DEPTS_OF, DOCUMENTS, KINDS, PEOPLE, context, make_pipe, person, text, upload
 
@@ -11,7 +12,8 @@ from readers import default_reader
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.workflow_policy import capabilities_for
 
-WHO = {**PEOPLE, "emp_hr": person("EMPLOYEE", "HR"), "emp_lgl": person("EMPLOYEE", "LGL")}
+WHO = {**PEOPLE, "ceo": person("CEO", "COMMON"), "emp_hr": person("EMPLOYEE", "HR"), "emp_lgl": person("EMPLOYEE", "LGL")}
+FILES = {"md": "# 본문\n\n글.\n".encode(), "docx": docx("글."), "hwpx": hwpx("글."), "pdf": b"%PDF-1.7\n%%EOF\n"}
 NO_RULE, OTHER_DEPT = (403, "role_required"), (403, "dept_forbidden")
 
 
@@ -21,7 +23,11 @@ def told(line: list) -> str | tuple:
 
 
 async def new_document(app, owner: str, kind: str, level: str = "C") -> str | tuple:
-    return told(await upload(app, "a.md", text("IT-FIN-900", kind, owner, DEPTS_OF[level], level), {"mode": "new"}))
+    """네 형식을 모두 올려 봄. 답은 형식과 상관없이 하나여야 함."""
+    values = {"mode": "new", "title": "규칙 시험", "source_tier": "1", "doc_type": kind, "dept_owner": owner, "allowed_depts": ",".join(DEPTS_OF[level]),
+              "security_level": level, "effective_from": "2026-12-01"}
+    [answer] = {told(await upload(app, f"a.{form}", data, values)) for form, data in FILES.items()}
+    return answer
 
 
 async def new_version(app, doc_id: str, kind: str | None = None) -> str | tuple:
@@ -38,6 +44,9 @@ async def new_version(app, doc_id: str, kind: str | None = None) -> str | tuple:
     "나: 서식 · OJT 는 바로 게시": {("fin", "FIN", "ojt_guide"): "게시", ("fin", "FIN", "official_policy"): "검수", ("emp", "FIN", "standard_template"): "게시",
                               ("emp", "FIN", "benchmark_reference"): "검수", ("emp", "HR", "ojt_guide"): OTHER_DEPT},
     "다: 모두 검수, 지정 검수자만": {("admin", "HR", "ojt_guide"): "검수", ("fin", "FIN", "ojt_guide"): "검수", ("fin", "FIN", "official_policy"): NO_RULE},
+    "라: 부서 관리자의 검수를 끔": {("fin", "FIN", "official_policy", "A"): "게시", ("fin", "FIN", "ojt_guide"): "게시", ("fin", "HR", "ojt_guide"): OTHER_DEPT, ("emp", "FIN", "ojt_guide"): "검수"},
+    "마: 전사 관리자의 검수도 켬": {("ceo", "HR", "official_policy", "A"): "검수", ("ceo", "FIN", "ojt_guide"): "검수", ("admin", "HR", "ojt_guide"): "게시"},
+    "기본값": {("ceo", "HR", "official_policy", "A"): "게시", ("admin", "HR", "official_policy", "A"): "검수", ("admin", "HR", "ojt_guide"): "검수", ("fin", "FIN", "official_policy"): "검수", ("emp", "FIN", "ojt_guide"): "검수"},
 }.items())
 def test_each_company_uploads_by_its_own_rules(name, want):
     policy = UploadReviewPermissions.model_validate(COMPANIES[name])
@@ -47,20 +56,36 @@ def test_each_company_uploads_by_its_own_rules(name, want):
     assert asyncio.run(run()) == want
 
 
-@pytest.mark.parametrize("name", [*COMPANIES, "규칙 없음"])
-def test_the_company_administrator_publishes_every_format_in_every_company(name):
-    """전사 관리자는 규칙과 상관없음. 화면에도 네 형식이 모두 바로 게시로 보임."""
+@pytest.mark.parametrize("name", [*(name for name in COMPANIES if "전사 관리자의 검수" not in name), "규칙 없음"])
+def test_the_company_administrator_publishes_in_every_company_that_does_not_ban_it(name):
+    """전사 관리자는 규칙과 상관없음. 화면에도 바로 게시로 보임."""
     policy = UploadReviewPermissions.model_validate(COMPANIES.get(name) or {"rules": [], "deny": [], "block_overwrite_pending_review": True})
     ceo = person("CEO", "COMMON")
 
     async def run():
-        for form in FILES:
-            assert await new_document(make_pipe(ceo, policy), "FIN", "official_policy", "A", form) == "게시"
+        assert await new_document(make_pipe(ceo, policy), "FIN", "official_policy", "A") == "게시"
         seen = await context(ceo, policy)
         assert (seen["can_upload"], seen["always_requires_review"]) == (True, False)
     asyncio.run(run())
     [row] = capabilities_for(policy, default_reader(ceo))["upload_rules"]
-    assert row["formats"] == list(FILES) and {"publish_new", "publish_version"} <= {*row["actions"]}
+    assert "formats" not in row and {"publish_new", "publish_version"} <= {*row["actions"]}
+
+
+def test_a_ban_turns_the_review_of_anybody_on_and_the_screen_says_so():
+    """금지가 규칙을 이김: 전사 관리자도, 규칙이 바로 게시를 연 시스템 관리자도. 새 문서만 금지하면 새 판은 그대로 바로 게시."""
+    async def run():
+        for who in ("ceo", "admin"):
+            for denied, want in ((DIRECT, ("검수", "검수")), (["publish_new"], ("검수", "게시")), (["publish_version"], ("게시", "검수"))):
+                ban = NO_DIRECT | {"who": {"roles": [WHO[who].role]}, "actions": denied}
+                policy = UploadReviewPermissions.model_validate(company(ADMIN, deny=[ban]))
+                app = make_pipe(WHO[who], policy)
+                assert (await new_document(app, "FIN", "ojt_guide"), await new_version(app, "IT-FIN-001")) == want, (who, denied)
+                seen = await context(WHO[who], policy)
+                [row] = capabilities_for(policy, default_reader(WHO[who]))["upload_rules"]
+                assert {*DIRECT} & {*row["actions"]} == {*DIRECT} - {*denied} and {"upload_new", "upload_version"} <= {*row["actions"]}
+                assert (seen["always_requires_review"], seen["auto_publish_doc_types"] == []) == (denied == DIRECT, denied == DIRECT)
+                assert seen["can_self_approve"] is True
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("name", COMPANIES)
@@ -130,7 +155,7 @@ def test_an_empty_list_for_the_grade_is_refused_instead_of_guessed(form):
 def test_no_rule_opens_a_grade_a_document_of_others_to_a_new_version():
     """무작위 규칙: 소속 밖 A급의 새 판은 전사 관리자도 못 올리고, 답은 없는 문서와 같으며, 감사는 꼭 한 줄."""
     rnd, hidden = random.Random(7), 0
-    active = [actor for actor in WHO.values() if actor.status == "ACTIVE"]
+    active = [actor for actor in WHO.values() if actor.status == "ACTIVE" and actor.role != "CEO"]
 
     async def outside_a(actor, policy, doc_id: str) -> bool:
         """새 판을 올릴 규칙이 있는 사람이었는지."""

@@ -52,6 +52,22 @@ def test_wrong_values_are_refused(raw):
         UploadReviewPermissions.model_validate(raw)
 
 
+@pytest.mark.parametrize("actions", [["upload_new"], ["upload_new", "publish_new"], ["approve"]])
+def test_a_rule_does_not_choose_the_format_of_the_file(actions):
+    """검수는 올린 사람을 보고 켜고 끔. 형식마다 나누는 칸은 받지 않음."""
+    with pytest.raises(ValidationError, match="formats"):
+        UploadReviewPermissions.model_validate(whole({"who": {"roles": ["ADMIN"]}, "actions": actions, "formats": ["md"]}))
+
+
+def test_the_company_administrator_is_named_in_a_ban_and_never_in_a_rule():
+    ban = {"who": {"roles": ["CEO"]}, "actions": ["publish_new", "publish_version"], "when": "uploaded_by_me"}
+    assert UploadReviewPermissions.model_validate(whole() | {"deny": [ban]}).deny[0].who.roles == ("CEO",)
+    with pytest.raises(ValidationError, match="'CEO' may do everything"):
+        UploadReviewPermissions.model_validate(whole({"who": {"roles": ["CEO"]}, "actions": ["upload_new"]}))
+    with pytest.raises(ValidationError):
+        UploadReviewPermissions.model_validate(whole() | {"deny": [ban | {"actions": ["upload_new"]}]})
+
+
 def test_nobody_may_be_allowed_anything():
     assert UploadReviewPermissions.model_validate(whole()).review_rules == ()
 
