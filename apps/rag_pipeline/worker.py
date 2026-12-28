@@ -151,7 +151,6 @@ class Claimed:
     accepted_at: datetime | None = None  # 접수 확정(`202`) 시각
     outcome: str | None = None  # 끝냈으면 그 결과(지표). 다시 시도로 돌리면 비움
     published: bool = False
-    masked: Mapping[str, int] = field(default_factory=dict)  # 끝낸 판의 본문에서 가린 개인정보의 종류 → 수
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위(작업 행, 20261220_01). 배포 전에 예약된 작업은 None
 
     def uploader_view(self) -> Viewer | None:
@@ -332,7 +331,6 @@ class Worker:
         try:
             should_archive = await self.process(conn, job)
             metrics.job_ended(job.outcome, job.reflected_s())  # 커밋한 뒤
-            metrics.items_masked(job.masked if job.outcome == "done" else {})
             return should_archive
         finally:
             if not conn.is_closed():
@@ -471,7 +469,6 @@ class Worker:
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
     async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
         await lock_dictionary(conn)
-        job.masked = p.pii_counts
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
         review = _review(job, p)
@@ -503,7 +500,7 @@ class Worker:
         vid = uuid.UUID(p.version_id)
         head = version_head(meta, doc, start, review)
         await insert_version(conn, NewVersion(vid, p.doc_version, p.content_hash, head, p.body, this_quarter, job.intake_id, job.uploaded_by,
-                                              sum(p.pii_counts.values()), job.source_format, job.convert_warnings,
+                                              job.source_format, job.convert_warnings,
                                               BUILDER if job.from_builder else PIPELINE, job.pii), pending=pending)
         await insert_chunks(conn, ChunkOwner(doc_id, vid, head, head, pending), p.chunks,
                             [p.reuse.get(c.chunk_id) or vectors[c.embed_text] for c in p.chunks])

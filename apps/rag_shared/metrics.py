@@ -16,7 +16,6 @@ from prometheus_client import (CONTENT_TYPE_LATEST, CollectorRegistry, Counter, 
                                generate_latest, start_http_server)
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from rag_shared.cleanse import LABELS
 from rag_shared.metric_reading import Reading
 from rag_shared.models.slots import REASONS, slots_in
 from rag_shared.text_reading import FAILURES
@@ -91,7 +90,6 @@ TEXT_READING_SECONDS = _plain(Histogram, "rag_text_reading_latency_seconds", buc
 CAPTURES = _labelled(Counter, "rag_capture_total", "outcome", ("read", "ALREADY_READING", "NOT_AN_IMAGE", "NOT_RECEIVED", *FAILURES))
 
 REFLECTED_SECONDS = _plain(Histogram, "rag_ingest_duration_seconds", buckets=REFLECTED)
-MASKED = _labelled(Counter, "rag_ingest_masked_items_total", "kind", LABELS)
 SLOT_WAIT_SECONDS = _plain(Histogram, "rag_ingest_embed_slot_wait_seconds", buckets=SLOT_WAIT)
 RECONCILE_FOUND = _labelled(Counter, "rag_reconcile_diff_total", "kind", ("reservation", "noncurrent_chunks", "archive", "original_removed"))
 CONFLICT_CHECK_UNFINISHED = _plain(Counter, "rag_conflict_check_unfinished_total")  # 올린 문서와 부딪치는 조항 찾기를 끝내지 못함
@@ -117,7 +115,7 @@ PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, *_AUDIT)
 API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_OVER_MIN, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,
        QA_INSUFFICIENT, CITATIONS_DROPPED, LLM_SLOT_WAIT_SECONDS, FEEDBACK_RECEIVED, FEEDBACK_LINK_FAILURES, MODEL_INFO, MODEL_SHADOW, MODEL_SKIPPED,
        TEXT_READING_SECONDS, CAPTURES)
-WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, MASKED, SLOT_WAIT_SECONDS, RECONCILE_FOUND, CONFLICT_CHECK_UNFINISHED, db_counts, unverified, *_AUDIT)
+WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, SLOT_WAIT_SECONDS, RECONCILE_FOUND, CONFLICT_CHECK_UNFINISHED, db_counts, unverified, *_AUDIT)
 
 
 def registry(collectors: Iterable) -> CollectorRegistry:
@@ -322,12 +320,6 @@ def job_ended(outcome: str | None, reflected_s: float | None) -> None:
             LAST_SUCCESS.set_to_current_time()
     if reflected_s is not None:
         _observe(REFLECTED_SECONDS, reflected_s)
-
-
-def items_masked(counts: Mapping[str, int]) -> None:
-    """게시하거나 검수로 넘긴 본문에서 가린 개인정보: 종류 → 수."""
-    for kind, count in counts.items():
-        _add(MASKED, kind, count)
 
 
 def conflict_check_unfinished() -> None:

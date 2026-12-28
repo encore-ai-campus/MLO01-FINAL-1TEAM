@@ -81,7 +81,7 @@ def test_process_new_document(kure):
     r = process_document(HEADER, None, departments=DEPTS, cut=cut_by(kure))
     assert r.branch == Branch("new_doc") and r.doc_version == "v1.0"
     assert r.version_id == version_id("T-FIN-001", "v1.0", r.content_hash)
-    assert "010-1234-5678" in r.body and r.pii_counts == {}  # 가리지 않고 검수로 보냄(`document_pii`)
+    assert "010-1234-5678" in r.body  # 가리지 않고 검수로 보냄(`document_pii`)
     assert [c.chunk_id for c in r.chunks] == ["T-FIN-001::v1.0::c001"] and "010-1234-5678" in r.chunks[0].content
     assert r.compute == r.chunks and r.reuse == {}
 

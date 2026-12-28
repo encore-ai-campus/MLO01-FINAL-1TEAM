@@ -50,7 +50,6 @@ class Processed:
     doc_version: str | None = None
     version_id: str | None = None
     body: str | None = None  # 정제하고 형식 문자를 뺀 본문(버전 머리말은 게시 함수가 붙임). 개인정보를 찾아 검수로 보내는 것은 워커(`document_pii`)
-    pii_counts: Mapping[str, int] = field(default_factory=dict)  # 저절로 가린 수. 지금은 가리지 않아 빔
     chunks: tuple[Chunk, ...] = ()
     reuse: Mapping[str, Sequence[float]] = field(default_factory=dict)  # 청크 ID → 복사할 임베딩
     compute: tuple[Chunk, ...] = ()  # 새로 임베딩할 청크
