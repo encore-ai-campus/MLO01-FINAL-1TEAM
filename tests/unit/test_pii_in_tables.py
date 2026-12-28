@@ -84,9 +84,16 @@ def test_an_account_before_a_word_that_starts_with_won(after):
     assert found("입금액 1500000000원") == found("입금액 1500000000 원") == []
 
 
-def test_a_long_table_is_read_in_time():
-    """열의 이름을 번호마다 찾으면 수 초."""
-    rows = [f"홍길동 과장 | 재무팀에서 확인함 | 110-{i % 900 + 100}-{i % 900000 + 100000}" for i in range(20_000)]
-    text = table("성명 | 비고 | 계좌번호", *rows)
+NUMBER = "110-234-567890"
+
+
+@pytest.mark.parametrize("text, count", [
+    (table("성명 | 비고 | 계좌번호", *[f"홍길동 과장 | 재무팀에서 확인함 | {NUMBER}"] * 20_000), 20_000),
+    (table(" | ".join(["계좌번호"] * 20_000), " | ".join([NUMBER] * 20_000)), 20_000),  # 옆으로 긴 표
+    (table(" | ".join(["계좌", *["번호"] * 20_000]), " | ".join(["신한", *[NUMBER] * 20_000])), 20_000),  # 이름이 없는 열이 많은 표
+    (table("비고 | 계좌번호", "없음 | " + f"{NUMBER} 재무팀에서 모두 확인한 번호이고 " * 15_000), 15_000),  # 한 칸에 많은 번호
+    (table("계좌" + "가" * 300_000 + " | 비고", *[f"{NUMBER} | 재무팀에서 확인한 번호임"] * 5_000), 5_000)])  # 긴 첫 줄
+def test_a_large_table_is_read_in_time(text, count):
+    """표나 줄을 번호마다 나누면 수십 초."""
     started = time.perf_counter()
-    assert len(find_pii(text)) == 20_000 and time.perf_counter() - started < 5
+    assert len(find_pii(text, kinds=["account_number"])) == count and time.perf_counter() - started < 5
