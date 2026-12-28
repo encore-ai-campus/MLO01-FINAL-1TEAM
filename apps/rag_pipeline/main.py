@@ -12,6 +12,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 
 import asyncpg
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from rag_pipeline import ingestion, internal_sync
 from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
@@ -24,6 +25,7 @@ from rag_shared.account_state import check_readable
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
+from rag_shared.health import remembered
 from rag_shared.rate_settings import startup_settings
 from rag_shared.rate_limits import create_limiter, watch_policy
 from rag_shared.policy_settings import reject_retired_env
@@ -143,11 +145,24 @@ def create_app(
         return schema
     app.openapi = openapi
 
+    async def ask_db() -> None:
+        """요청이 쓰는 풀에서 빌리지 않음: 풀이 가득 찬 것은 DB 가 죽은 것이 아님."""
+        try:
+            conn = await asyncpg.connect(app.state.cfg.database_url)
+        except asyncpg.TooManyConnectionsError:  # 자리가 없다고 DB 가 답한 것
+            return
+        try:
+            await conn.fetchval("SELECT 1")
+        finally:
+            conn.terminate()  # 멈춘 DB 는 close() 에도 답하지 않음
+    db_answers = remembered(ask_db)
+
     @app.get("/healthz", include_in_schema=False)
-    async def health() -> dict[str, str]:
-        # The server only starts accepting HTTP after the existing startup
-        # checks for DB, tokenizer and the versioned object bucket.
-        return {"status": "ok"}
+    async def health() -> JSONResponse:
+        # 토크나이저와 버전 관리 버킷은 시작할 때 확인하고, 여기서는 DB 만 봄
+        if await db_answers():
+            return JSONResponse({"status": "ok"})
+        return JSONResponse({"status": "unavailable", "reason": ["db"]}, 503)
 
     return app
 

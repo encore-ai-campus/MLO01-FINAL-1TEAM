@@ -42,6 +42,7 @@ from rag_shared.chunking import Cut, version_chunks
 from rag_shared.embed_check import Reference, load_reference, same_model_at_start
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
+from rag_shared.health import remembered
 from rag_shared.llm import ApproveTransfer, LLMClient
 from rag_shared.llm_options import origin
 from rag_shared.llm_policy import TransferPolicy
@@ -262,9 +263,23 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
 
         install_mcp(app, mcp_auth_resolver)
 
+    async def ask_db() -> None:
+        """요청이 쓰는 풀에서 빌리지 않음: 풀이 가득 찬 것은 DB 가 죽은 것이 아님."""
+        try:
+            conn = await asyncpg.connect(app.state.cfg.database_url)
+        except asyncpg.TooManyConnectionsError:  # 자리가 없다고 DB 가 답한 것
+            return
+        try:
+            await conn.fetchval("SELECT 1")
+        finally:
+            conn.terminate()  # 멈춘 DB 는 close() 에도 답하지 않음
+    db_answers = remembered(ask_db)
+
     @app.get("/health", include_in_schema=False)
     async def health() -> JSONResponse:
-        return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+        if await db_answers():
+            return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
+        return JSONResponse({"status": "unavailable", "reason": ["db"]}, 503, headers={"Cache-Control": "no-store"})
 
     return app
 
