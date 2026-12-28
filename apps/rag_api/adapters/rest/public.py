@@ -74,7 +74,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
             "features": [name for name in FEATURES if mine.may(name)],  # 관리 화면의 메뉴. 경로의 문(`require_feature`)과 같은 판정
             "can_change_roles": active and changes_any(ctx, roles, request_policy(request, "account_permissions"))},  # 역할 바꾸기 메뉴
         "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
-        "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed", "review"}),
+        "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed"}),
     }
 
 

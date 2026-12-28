@@ -10,7 +10,7 @@ from time import monotonic
 from typing import Any
 
 from rag_pipeline.convert.errors import Converted, ConvertError, Limits, Notices
-from rag_pipeline.convert.pii_left import note_pii_left
+from rag_pipeline.convert.pii_left import kinds_left, note_pii_left
 from rag_pipeline.convert.process import convert
 from rag_pipeline.job_setting import JobError, job_policy
 from rag_pipeline.original import Original
@@ -71,3 +71,12 @@ def with_pii_left(converted: tuple[str, ...] | None, masked: str) -> tuple[str, 
     left = Notices()
     note_pii_left(masked, left)
     return tuple(sorted((*converted, *left.codes())))
+
+
+async def must_be_read(worker, conn, job) -> bool:
+    """올린 사람이 누구든 사람이 본 뒤에 게시할 판인지: 글로 바꾼 뒤에도 막는 종류(설정 `input_pii_policy.block_types`)의 번호가 남음."""
+    left = kinds_left(job.convert_warnings)
+    if not left:
+        return False
+    policy = await job_policy(conn, "input_pii_policy", worker.last_policy, job.trace_id)
+    return not left.isdisjoint(policy.block_types)

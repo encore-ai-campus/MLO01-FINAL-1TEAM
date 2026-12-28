@@ -9,7 +9,7 @@ from convert_files import docx, hp, htbl, hwpx, lines, p, pdf, tbl, tc
 from openapi_check import check
 from test_api_documents_admin import ADMIN_UID, DOCS, EMP_UID, _as, _ctx, _make_app
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
-from test_document_workflow_e2e import UPLOAD, _make_pipe_app, _prepare_both
+from test_document_workflow_e2e import DESIGNATED_UID, UPLOAD, _make_pipe_app, _prepare_both
 from test_pipeline_worker import CountingEmbedder
 
 from rag_pipeline import worker
@@ -100,7 +100,7 @@ async def site(s3, raw, tokenizer, limit_s=LIMIT_S):
         await db.owner.execute("REVOKE UPDATE ON pipeline_job FROM rag_pipeline")
         await db.owner.execute(f"GRANT UPDATE ({columns}) ON pipeline_job TO rag_pipeline")
         contexts = {"admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"), "fin": _ctx(FIN, "DEPT_MANAGER", "FIN"), "hr": _ctx(HR, "DEPT_MANAGER", "HR"),
-                    "emp": _ctx(EMP_UID, "EMPLOYEE", "FIN")}
+                    "emp": _ctx(EMP_UID, "EMPLOYEE", "FIN"), "ceo": _ctx(DESIGNATED_UID, "CEO", "COMMON")}  # 바로 게시하는 사람
         pipe_app, api_app = _make_pipe_app(pipe_pool, s3, raw, contexts), _make_app(app_pool)
         api_app.dependency_overrides[get_auth_context] = pipe_app.dependency_overrides[get_auth_context]
         async with http(pipe_app) as uploads, http(api_app) as admin:

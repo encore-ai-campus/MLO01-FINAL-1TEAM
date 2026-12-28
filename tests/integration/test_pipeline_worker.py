@@ -12,6 +12,7 @@ import asyncpg
 import httpx
 import openai
 import pytest
+from company_rules import ADMIN_PUBLISHES
 from integration_accounts import LOGIN
 from integration_common import FakeEmbedder
 from fakes import real_tokenizer_path
@@ -127,7 +128,7 @@ def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc
         app = create_app()
         app.dependency_overrides[get_auth_context] = requester
         app.state.pool = pool
-        app.state.active_pack = "it_service"
+        app.state.active_pack, app.state.upload_review_policy = "it_service", ADMIN_PUBLISHES
         app.state.cfg = PipelineConfig("unused", "raw", embed_max_tokens=limit)
         app.state.departments = {"FIN": True}
         app.state.lookup_doc = pg_lookup(pool)
@@ -512,7 +513,7 @@ def test_new_document_without_a_pack_is_found_in_an_ecommerce_company(api, monke
             pipe.dependency_overrides[get_auth_context] = requester
             pipe.state.pool, pipe.state.cfg, pipe.state.original_store = pool, PipelineConfig("unused", "raw"), store
             pipe.state.lookup_doc, pipe.state.intake = pg_lookup(pool), PgIntake(pool)
-            pipe.state.settings_snapshot = await load_pipe_snapshot(conn)
+            pipe.state.settings_snapshot, pipe.state.upload_review_policy = await load_pipe_snapshot(conn), ADMIN_PUBLISHES
             transport = httpx.ASGITransport(app=pipe, client=("127.0.0.1", 12345))
             async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers(LOGIN["admin"])) as uploader:
                 res = await uploader.post("/admin/v1/ingestion/uploads", files={"file": (

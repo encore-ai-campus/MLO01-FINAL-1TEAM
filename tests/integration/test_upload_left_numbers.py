@@ -1,0 +1,101 @@
+"""바로 게시가 열린 사람의 문서라도, 글로 바꾼 뒤에 막는 종류의 번호가 남은 판은 검수로 감(실권한 PG · 저장소 · 워커)."""
+import json
+
+import pytest
+from company_rules import COMPANIES
+from convert_files import docx, lines, pdf
+from fakes import settings_snapshot
+from test_upload_convert import MD, on_site, tokenizer  # noqa: F401 — 같은 자리에서 돎
+
+from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
+
+RULE = "제1조(정산) 출장비는 실비로 정산한다."
+RRN, PHONE = "담당 900101 1234567", "연락처 01012345678"  # 하이픈이 없어 본문을 가릴 때는 못 보는 꼴
+MANAGER_PDF = UploadReviewPermissions.model_validate(COMPANIES["라: 부서 관리자는 PDF 까지 바로 게시"])
+WHERE = {"security_level": "B"}
+
+
+def open_pdf(s) -> None:
+    s.apps[0].state.settings_snapshot = settings_snapshot(
+        departments={"FIN": True, "HR": True, "COMMON": True}, upload_review_permissions=MANAGER_PDF)
+
+
+@pytest.mark.parametrize(("text", "also_block", "status", "warning"), [
+    ("영수증을 붙인다.", (), "active", None), (PHONE, (), "active", "WARN:CONVERT_PII_PHONE_NUMBER:1"),
+    (RRN, (), "pending_review", "WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1"),
+    (PHONE, ("phone_number",), "pending_review", "WARN:CONVERT_PII_PHONE_NUMBER:1")])  # 회사가 연락처도 막기로 함
+def test_a_number_the_company_blocks_keeps_the_version_for_a_reader(on_site, text, also_block, status, warning):  # noqa: F811
+    async def go(s):
+        open_pdf(s)
+        if also_block:
+            blocked = ["resident_registration_number", "driver_license_number", "card_number", "account_number", "passport_number", *also_block]
+            await s.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('input_pii_policy', $1::jsonb)",
+                                  json.dumps({"block_types": blocked, "mask_types": ["salary"]}))
+        got = await s.accepted("a.pdf", pdf(lines(RULE, text)), "fin", **WHERE)
+        assert await s.owner.fetchval("SELECT requires_review FROM document_intake") is False  # 접수 때는 아직 모름
+        await s.run()
+        v = await s.version(got["doc_id"])
+        assert (v["version_status"], v["convert_warnings"]) == (status, [warning] if warning else [])
+        assert await s.owner.fetchval("SELECT current_version_id IS NOT NULL FROM document") == (status == "active")
+        assert (await s.status(got["job_id"]))["status"] == ("published" if status == "active" else status)
+        waiting = (await s.call("GET", "?view=review", "admin")).json()["documents"]
+        assert [d["pending"]["warnings"] for d in waiting] == ([[warning]] if status == "pending_review" else [])
+        if status == "pending_review":  # 올린 사람은 승인 못 하고 다른 사람이 보고 승인
+            path = f"/{got['doc_id']}/versions/{v['version_id']}/approve"
+            assert (await s.call("POST", path, "fin", json={})).status_code == 403
+            assert (await s.call("POST", path, "admin", json={})).status_code == 202
+            await s.run()
+            assert (await s.version(got["doc_id"]))["version_status"] == "active"
+    on_site(go)
+
+
+def test_it_does_not_push_out_a_version_that_already_waits(on_site):  # noqa: F811
+    """접수에서는 바로 게시라 막히지 않으므로, 워커가 접수와 같은 규칙으로 막음. 먼저 온 판과 현행 판은 그대로."""
+    async def go(s):
+        open_pdf(s)
+        got = await s.accepted("a.md", MD.format("첫").encode(), "fin", **WHERE)
+        await s.run()
+        now = (await s.version(got["doc_id"]))["version_id"]
+        await s.accepted("a.docx", docx(RULE), "fin", mode="new_version", doc_id=got["doc_id"], **WHERE)
+        await s.run()
+        waiting = await s.version(got["doc_id"])
+        assert waiting["version_status"] == "pending_review"
+        late = await s.accepted("a.pdf", pdf(lines(RULE, RRN)), "fin", mode="new_version", doc_id=got["doc_id"], **WHERE)
+        await s.run()
+        assert (await s.result(late["job_id"]))["result_code"] == "DATA:PENDING_REVIEW_EXISTS"
+        assert (await s.version(got["doc_id"]))["version_id"] == waiting["version_id"]
+        assert await s.owner.fetchval("SELECT version_status FROM document_version WHERE version_id = $1", waiting["version_id"]) == "pending_review"
+        assert await s.owner.fetchval("SELECT current_version_id FROM document") == now
+    on_site(go)
+
+
+def test_even_the_company_administrator_reads_a_version_with_a_blocked_number_first(on_site):  # noqa: F811
+    """회사 설정은 기본값. 전사 관리자의 바꾼 문서는 바로 게시되고 경고가 진행 상태에 보임. 막는 번호가 남은 것만 멈추고, 본 뒤에 스스로 승인할 수 있음."""
+    async def go(s):
+        for name, data, status in (("a.docx", docx(RULE), "active"), ("a.pdf", pdf(lines(RULE, PHONE)), "active"), ("a.pdf", pdf(lines(RULE, RRN)), "pending_review")):
+            got = await s.accepted(name, data, "ceo", **WHERE)
+            await s.run()
+            v = await s.version(got["doc_id"])
+            assert v["version_status"] == status
+            assert (await s.status(got["job_id"], "ceo"))["warnings"] == v["convert_warnings"]
+        assert v["convert_warnings"] == ["WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1"]
+        assert (await s.call("POST", f"/{got['doc_id']}/versions/{v['version_id']}/approve", "ceo", json={})).status_code == 202
+        await s.run()
+        assert (await s.version(got["doc_id"]))["version_status"] == "active"
+    on_site(go)
+
+
+@pytest.mark.parametrize(("name", "data"), [("a.md", MD.format("첫").encode()), ("a.pdf", pdf(lines(RULE)))])
+def test_a_system_administrator_waits_for_someone_else_by_default(on_site, name, data):  # noqa: F811
+    async def go(s):
+        got = await s.accepted(name, data, "admin", **WHERE)
+        await s.run()
+        v = await s.version(got["doc_id"])
+        assert v["version_status"] == "pending_review"
+        path = f"/{got['doc_id']}/versions/{v['version_id']}/approve"
+        mine = await s.call("POST", path, "admin", json={})
+        assert (mine.status_code, mine.json()["error"]["message"]) == (403, "본인이 올린 문서는 직접 승인할 수 없습니다.")
+        assert (await s.call("POST", path, "fin", json={})).status_code == 202
+        await s.run()
+        assert (await s.version(got["doc_id"]))["version_status"] == "active"
+    on_site(go)
