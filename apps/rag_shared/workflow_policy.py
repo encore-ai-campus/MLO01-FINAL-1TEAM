@@ -70,8 +70,9 @@ def _judge(policy: UploadReviewPermissions, g: Granted, new: Mapping[str, Any], 
     refused = [action for action, answer in answers.items() if not answer.allowed]
     if refused:
         return UploadAnswer("dept_forbidden" if all(only_dept_missing(g, action, doc, then) for action in refused) else "role_required")
-    requires_review = not decide(g, PUBLISHES[mode], doc, then).allowed
-    return UploadAnswer(None, requires_review, waiting=requires_review and policy.block_overwrite_pending_review and doc.get("has_pending_review", False))
+    if decide(g, PUBLISHES[mode], doc, then).allowed:
+        return UploadAnswer(None)
+    return UploadAnswer(None, requires_review=True, waiting=policy.block_overwrite_pending_review and doc.get("has_pending_review", False))
 
 
 def _after(doc: Mapping[str, Any], pending: PendingVersion | None) -> Mapping[str, Any]:
