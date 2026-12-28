@@ -71,7 +71,7 @@ ALLOWED = {
     ("rag_pipeline/ingestion.py", "set(meta['allowed_depts']) != set(existing.allowed_depts)"): SAME,
     ("rag_pipeline/restore_request.py", "(doc['current_version_id'], doc['security_level'], sorted(doc['allowed_depts']), doc['is_discoverable'], current['effective_to'] if current else None)"
      " != (self.current_id, self.security_level, sorted(self.allowed_depts), self.is_discoverable, self.current_end)"): SAME,
-    ("rag_pipeline/batch_import.py", "(document['dept_owner'], document['allowed_depts'], document['security_level']) == (dept, depts, security_level({'allowed_depts': depts}))"): SAME,
+    ("rag_pipeline/batch_import.py", "(document['allowed_depts'], document['security_level']) == (depts, security_level({'allowed_depts': depts}))"): SAME,
     ("rag_shared/term_overlap.py", "allowed_depts <@ $3::"): SAME,
     ("rag_shared/term_overlap.py", "allowed_depts @> $3::"): SAME,
     ("rag_api/settings/ontology_admin.py", "d not in active"): REAL,
