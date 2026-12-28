@@ -106,6 +106,20 @@ def test_letters_set_apart_do_not_make_another_word(text):
     assert found(text) == []
 
 
+@pytest.mark.parametrize("title", ["직원 계좌 현황", "직원 현황"])
+def test_a_title_in_the_first_row_is_not_the_names_of_the_columns(title):
+    """변환기는 옆으로 다 합친 첫 줄을 첫 칸에만 적고 접지 않음. 계좌가 아닌 열은 제목에 `계좌` 가 있어도 걸리지 않음."""
+    text = table(f"{title} |  |  |  | ", "순번 | 거래일자 | 성명 | 전표 | 계좌번호", *[f"{n} | 2026-01-1{n} | 홍길동 재무팀 과장 | 2026-0115-00{n} | 110-234-56789{n}" for n in (1, 2, 3)])
+    assert found(text) == [(ACCOUNT, f"110-234-56789{n}") for n in (1, 2, 3)]
+
+
+def test_a_title_over_numbers_without_names_still_tells_what_they_are():
+    """이름의 줄이 없는 표와, 한 이름이 두 열을 덮은 표. 한 열인 표의 첫 줄은 제목이 아니라 이름."""
+    rows = [f"홍길동 재무팀 과장 직무대리 | 110-234-56789{n}" for n in (1, 2)]
+    assert found(table("직원 계좌 현황 | ", *rows)) == [(ACCOUNT, f"110-234-56789{n}") for n in (1, 2)]
+    assert found(table("여권번호", "없음", "아직 신청하지 않아 확인하지 못함", "M12345678")) == [(PASSPORT, "M12345678")]
+
+
 NUMBER = "110-234-567890"
 
 
