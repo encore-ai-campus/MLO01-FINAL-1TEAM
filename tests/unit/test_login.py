@@ -29,7 +29,8 @@ class AuthFixture:
         self.token = TOKEN
         return TOKEN
 
-    async def session(self, token):
+    async def session(self, token, *, observe=False):
+        self.observed = observe
         if self.token and self.token == token:
             return {"user_id": UUID(int=1), "name": "직원", "dept_code": "IT",
                     "role": "employee", "extra_depts": []}
@@ -64,6 +65,18 @@ def test_login_session_and_logout(app):
     assert request(app, "GET", path + "me", headers=headers).json()["role"] == "employee"
     assert request(app, "POST", path + "logout", headers=headers).status_code == 204
     assert request(app, "GET", path + "me", headers=headers).status_code == 401
+
+
+def test_only_session_checks_support_observation(app):
+    service = app.state.login_service
+    service.token = TOKEN
+    headers = {"Cookie": f"{COOKIE}={TOKEN}", "X-Upmutok-Session": "observe"}
+    for path in ("/api/v1/auth/me", "/api/v1/ui/context"):
+        service.observed = False
+        assert request(app, "GET", path, headers=headers).status_code == 200
+        assert service.observed is True
+    assert request(app, "GET", "/api/v1/auth/me", headers={"Cookie": f"{COOKIE}={TOKEN}"}).status_code == 200
+    assert service.observed is False
 
 
 def test_protection_and_ip_limit_response(app):
@@ -246,20 +259,40 @@ def test_auth_timing_env_constants_and_validation(app, monkeypatch):
     assert (default_svc.lock_window, default_svc.lock_max_failures, default_svc.session_idle,
             default_svc.ip_window, default_svc.ip_limit) == (WINDOW, LOCK_MAX_FAILURES, IDLE, IP_WINDOW, IP_LIMIT)
 
+    with monkeypatch.context() as env:
+        env.delenv("AUTH_LOCK_MAX_FAILURES", raising=False)
+        env.delenv("AUTH_LOCK_WINDOW_S", raising=False)
+        defaults = create_app().state
+        assert (defaults.login_lock_max_failures, defaults.login_lock_window) == (5, timedelta(seconds=900))
+
+    for attempts, seconds in ((1, 1), (5, 900)):
+        with monkeypatch.context() as env:
+            env.setenv("AUTH_LOCK_MAX_FAILURES", str(attempts))
+            env.setenv("AUTH_LOCK_WINDOW_S", str(seconds))
+            state = create_app().state
+            assert (state.login_lock_max_failures, state.login_lock_window) == (attempts, timedelta(seconds=seconds))
+
     monkeypatch.setenv("AUTH_LOCK_WINDOW_S", "300")
-    monkeypatch.setenv("AUTH_LOCK_MAX_FAILURES", "7")
+    monkeypatch.setenv("AUTH_LOCK_MAX_FAILURES", "3")
     monkeypatch.setenv("AUTH_SESSION_IDLE_S", "1800")
     monkeypatch.setenv("AUTH_IP_WINDOW_S", "30")
     monkeypatch.setenv("AUTH_IP_LIMIT", "25")
     configured = create_app()
     assert configured.state.login_lock_window == timedelta(seconds=300)
-    assert configured.state.login_lock_max_failures == 7
+    assert configured.state.login_lock_max_failures == 3
     assert configured.state.login_session_idle == timedelta(seconds=1800)
     assert configured.state.login_ip_window == timedelta(seconds=30)
     assert configured.state.login_ip_limit == 25
 
-    for env_name in ("AUTH_LOCK_WINDOW_S", "AUTH_LOCK_MAX_FAILURES", "AUTH_SESSION_IDLE_S", "AUTH_IP_WINDOW_S", "AUTH_IP_LIMIT"):
-        monkeypatch.setenv(env_name, "0")
-        with pytest.raises(RuntimeError, match=env_name):
-            create_app()
-        monkeypatch.setenv(env_name, "60")
+    for env_name, invalid in (
+        ("AUTH_LOCK_MAX_FAILURES", (0, 6)),
+        ("AUTH_LOCK_WINDOW_S", (0, 901, 10**19)),
+        ("AUTH_SESSION_IDLE_S", (0,)),
+        ("AUTH_IP_WINDOW_S", (0,)),
+        ("AUTH_IP_LIMIT", (0,)),
+    ):
+        for value in invalid:
+            with monkeypatch.context() as env:
+                env.setenv(env_name, str(value))
+                with pytest.raises(RuntimeError, match=env_name):
+                    create_app()
