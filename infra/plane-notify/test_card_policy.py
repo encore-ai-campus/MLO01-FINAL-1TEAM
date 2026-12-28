@@ -27,7 +27,8 @@ class CardPolicy(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.q = relay.Queue(str(Path(tmp.name) / "events.sqlite"))
-        self.cfg = replace(CFG, archive_details=True, project_name="협업 프로젝트", long_comments=True)
+        self.cfg = replace(CFG, archive_details=True, archive_channel=DESTS[ARCHIVE],
+                           project_name="협업 프로젝트", long_comments=True)
         self.item = dict(id=ISSUE, workspace=WS, project=PROJECT, name="검토할 업무", created_by=OTHER,
                          state=WS, assignees=[USER], priority="high", sequence_id=204,
                          description_html="<p>제안 본문</p>")
@@ -45,7 +46,7 @@ class CardPolicy(unittest.TestCase):
         return mock.start()
 
     def read(self, cfg, path):
-        if path == "members/":
+        if path == "project-members-lite/":
             return [{"id": uid, "is_active": True} for uid in self.active]
         if path == f"work-items/{ISSUE}/":
             return self.item
@@ -122,7 +123,7 @@ class CardPolicy(unittest.TestCase):
         self.q.send_one(self.cfg, DESTS, lambda *_: ("SENT", U, 0))
         self.retry_once()
         with patch.object(relay, "project_read", side_effect=lambda c, p: (
-                [{"member": {"id": USER, "is_active": False}}] if p == "members/" else self.read(c, p))):
+                [{"member": {"id": USER, "is_active": False}}] if p == "project-members-lite/" else self.read(c, p))):
             self.drain()
         self.assertEqual(self.sent, [])
         self.assertEqual(self.states(), {DESTS[ARCHIVE]: "SENT", DESTS[PERSONAL]: "HELD"})
@@ -173,7 +174,7 @@ class CardPolicy(unittest.TestCase):
         self.enqueue(ticket=True)
         self.drain()
         card = self.card(ARCHIVE)
-        self.assertEqual(card["title"], "TEST-204 | 검토할 업무")
+        self.assertEqual(card["title"], "TEST-204 | 신규 업무 · 검토할 업무")
         self.assertEqual(list(values(card)), ["이벤트", "발생 일시", "이벤트 발생자", "업무 작성자", "담당자",
                                               "프로젝트", "상태", "우선순위", "본문", "원문"])
         self.assertEqual(preview(card), "제안 본문")
@@ -196,6 +197,100 @@ class CardPolicy(unittest.TestCase):
         with self.q.db() as db:
             self.assertEqual(db.execute("SELECT state FROM deliveries WHERE channel=?",
                                         (DESTS[PERSONAL],)).fetchone(), ("HELD",))
+
+    def test_archive_explicit_channel_binding(self):
+        self.cfg = replace(self.cfg, archive_channel="")
+        self.enqueue()
+        self.drain()
+        self.assertEqual(preview(self.card(ARCHIVE)), "")
+        self.assertTrue(preview(self.card(PERSONAL)))
+
+    def test_archive_wrong_binding_cannot_send_even_summary(self):
+        self.cfg = replace(self.cfg, archive_channel=DESTS[PERSONAL])
+        self.enqueue()
+        self.drain()
+        self.assertEqual(self.states()[DESTS[ARCHIVE]], "HELD")
+        self.assertEqual([hook for hook, _ in self.sent], [PERSONAL])
+
+    def test_hide_existence_even_in_minimum_mode(self):
+        self.cfg = replace(self.cfg, archive_details=False, personal_details=False)
+        self.enqueue()
+        self.item["is_private"] = True
+        self.drain()
+        self.assertEqual(set(self.states().values()), {"HELD"})
+        self.assertFalse(self.sent)
+
+    def test_restricted_comment_after_route(self):
+        self.enqueue()
+        self.data.update(access="PRIVATE")
+        self.drain()
+        self.assertFalse(self.sent)
+
+    def test_project_membership_lite_contract(self):
+        data = dict(results=[dict(id=USER, is_active=True, is_bot=False),
+                             dict(id=OTHER, is_active=False, is_bot=False)],
+                    total_results=2, total_pages=1, next_page_results=False)
+        with patch.object(relay, "project_read", return_value=data) as get:
+            self.assertEqual(relay.mention_directory(self.cfg)[0], {USER})
+            get.assert_called_once_with(self.cfg, "project-members-lite/")
+            for bad in (dict(total_pages=2), dict(total_results=3), dict(next_page_results=True)):
+                with patch.dict(data, bad), self.assertRaises(ValueError):
+                    relay.mention_directory(self.cfg)
+
+    def test_operating_limits_and_fields(self):
+        self.cfg = replace(self.cfg, archive_comment_limit=2000, personal_comment_limit=3200)
+        self.item.update(start_date="2026-12-23", target_date="2026-12-30")
+        self.data.update(access="INTERNAL", comment_html=mention(USER)+"<p>"+"한🌕"*1400+"</p>")
+        self.enqueue()
+        self.drain()
+        self.assertEqual(len(self.sent), 2)
+        for hook, limit in ((ARCHIVE,2000),(PERSONAL,3200)):
+            c = self.card(hook)
+            f = values(c)
+            self.assertEqual((f["시작일"], f["마감일"]), ("2026-12-23","2026-12-30"))
+            self.assertEqual(f["댓글 작성자"], "셋")
+            self.assertIn(f["이벤트"], c["title"])
+            self.assertEqual(f.get("멘션 대상"), "하나" if hook == PERSONAL else None)
+            self.assertLessEqual(relay.units(preview(c)), limit)
+            self.assertTrue(preview(c).endswith("…"))
+            self.assertIn("전체 확인", f["원문"])
+            self.assertTrue(all(relay.units(x["value"])<=1024 for x in c["fields"]))
+            self.assertLessEqual(len(c["fields"]), 25)
+            self.assertLessEqual(relay.units(c["title"] + c["footer"]["text"])+sum(
+                relay.units(x["value"]+x["name"]) for x in c["fields"]), 6000)
+
+    def test_limit_boundaries(self):
+        for limit, kind, users in ((2000,"comment",[]),(3200,"comment",[U]),(1000,"ticket",[])):
+            cfg=replace(self.cfg,archive_comment_limit=2000,personal_comment_limit=3200,ticket_body_limit=1000)
+            ev=relay.normalize(event("issue_comment", **self.data) if kind=="comment" else event(),cfg)
+            for diff in (-1,0,1):
+                text="가"*(limit+diff-2)+"🌕"
+                card=relay.detail_embed(cfg,ev,users,{"body":text},{"comment":text})["embeds"][0]
+                self.assertEqual(preview(card), text if diff<=0 else "가"*(limit-1)+"…")
+
+    def test_caps_require_valid_environment(self):
+        import configure
+        saved = dict(PLANE_ARCHIVE_COMMENT_LIMIT="2000", PLANE_PERSONAL_COMMENT_LIMIT="3100",
+                     PLANE_TICKET_BODY_LIMIT="1000", PLANE_ARCHIVE_CHANNEL_ID=DESTS[ARCHIVE])
+        with patch.dict(os.environ, ENV, clear=True):
+            self.assertTrue(saved.items() <= configure.delivery_policy(saved).items())
+            with self.assertRaises(SystemExit):
+                configure.delivery_policy(dict(saved, PLANE_PERSONAL_COMMENT_LIMIT="3201"))
+        for key, maximum in (("PLANE_ARCHIVE_COMMENT_LIMIT",2000),("PLANE_PERSONAL_COMMENT_LIMIT",3200),
+                             ("PLANE_TICKET_BODY_LIMIT",1000)):
+            for bad in ("-1","0",str(maximum+1),"3.5",""):
+                with patch.dict(os.environ,{**ENV,key:bad},clear=True),self.assertRaises(ValueError):
+                    relay.Config.from_env()
+        with patch.dict(os.environ,{**ENV,"PLANE_ARCHIVE_CHANNEL_ID":"plane-info"},clear=True),self.assertRaises(ValueError):
+            relay.Config.from_env()
+
+    def test_code_links_and_credential_labels(self):
+        for label in ("인증 코드","연결 문자열","verification_code","ConnectionString","일회용 코드"):
+            self.assertNotIn("SAMPLE",relay.comment_text(label+": SAMPLE"))
+        text=relay.parse_comment("<p>설정 <code>test @둘</code></p><ol><li>항목</li></ol>")
+        self.assertFalse(text.tokens)
+        self.assertIn("test ＠둘",relay.comment_text("".join(text.parts)))
+        self.assertIn("1. 항목",relay.comment_text("".join(text.parts)))
 
     def test_archive_opt_in_is_independent(self):
         self.cfg = replace(self.cfg, archive_details=False)

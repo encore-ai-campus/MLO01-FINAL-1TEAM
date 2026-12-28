@@ -42,7 +42,7 @@ class RecipientTests(unittest.TestCase):
     def read(self, config, path):
         if path.endswith("/comments/" + COMMENT + "/"):
             return dict(self.comment, actor=WS)
-        if path == "members/":
+        if path == "project-members-lite/":
             return [{"id": USER, "is_active": True}, {"id": OTHER, "is_active": True}]
         if path != "work-items/" + ISSUE + "/":
             raise ValueError("path")
@@ -80,7 +80,7 @@ class RecipientTests(unittest.TestCase):
             self.assertEqual(message["content"], f"<@{uid}>")
             self.assertEqual(message["allowed_mentions"]["users"], [uid])
             card = message["embeds"][0]
-            self.assertEqual(card["title"], "TEST-99 | Project title")
+            self.assertEqual(card["title"], "TEST-99 | 신규 업무 · Project title")
             fields = {f["name"]: f["value"] for f in card["fields"]}
             self.assertEqual(fields["이벤트"], "신규 업무")
             self.assertIn("KST", fields["발생 일시"])
@@ -96,12 +96,12 @@ class RecipientTests(unittest.TestCase):
         self.deliver(event("issue_comment", issue=ISSUE, id=COMMENT, actor=WS, assignees=[]))
         for hook in (PERSONAL, SECOND):
             card = self.sent[hook]["embeds"][0]
-            self.assertEqual(card["title"], "TEST-99 | Project title")
+            self.assertEqual(card["title"], "TEST-99 | 신규 댓글 · Project title")
             self.assertEqual(card["color"], 0x3498DB)
             fields = {f["name"]: f["value"] for f in card["fields"]}
             self.assertEqual(fields["이벤트"], "신규 댓글")
             self.assertEqual(fields["댓글"], "Hello ＠everyone")
-            self.assertEqual(fields["이벤트 발생자"], "셋")
+            self.assertEqual(fields["댓글 작성자"], "셋")
             self.assertTrue(card["url"].endswith(f"/issues/{ISSUE}/#comment-{COMMENT}"))
             self.assertIn(card["url"], fields["원문"])
             self.assertEqual(fields["발생 일시"], "2026-01-02 01:00:00 KST")
@@ -178,7 +178,7 @@ class RecipientTests(unittest.TestCase):
             return {"": {"id": PROJECT, "workspace": WS, "identifier": "TEST"},
                     "issues/?per_page=1&fields=id": {"results": []},
                     "work-items/?per_page=1&fields=id": {"results": []},
-                    "members/": [{"id": USER, "is_active": True, "display_name": "O'Neil"}, {"id": OTHER, "is_active": True, "display_name": "둘"}],
+                    "project-members-lite/": [{"id": USER, "is_active": True, "display_name": "O'Neil"}, {"id": OTHER, "is_active": True, "display_name": "둘"}],
                     "states/": {"results": [{"id": WS, "name": "To Do"}]}}[path]
 
         with patch.object(configure, "SETTINGS", Path(self.q.path).parent), \
@@ -243,7 +243,7 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(config.api_key, "current")
             return {"": {"id": PROJECT, "workspace": WS, "identifier": "TEST"},
                     "work-items/?per_page=1&fields=id": [],
-                    "members/": [{"id": member, "is_active": True, "display_name": str(n)}
+                    "project-members-lite/": [{"id": member, "is_active": True, "display_name": str(n)}
                                  for n, member in enumerate((OTHER, ISSUE, USER))],
                     "states/": []}[path]
 
@@ -446,7 +446,7 @@ class MentionTests(unittest.TestCase):
             self.addCleanup(obj.stop)
 
     def read(self, config, path):
-        if path == "members/":
+        if path == "project-members-lite/":
             return self.members
         if path == f"work-items/{ISSUE}/comments/{COMMENT}/":
             return self.detail

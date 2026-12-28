@@ -133,7 +133,7 @@ class RelayTests(unittest.TestCase):
                 return {"type": 1, "id": "1000", "channel_id": DEST[ARCHIVE]}
             if "/comments/" in url:
                 return dict(id=COMMENT, issue=ISSUE, project=PROJECT, workspace=WS, actor=OTHER)
-            if url.endswith("/members/"):
+            if url.endswith("/project-members-lite/"):
                 return [{"id": USER, "is_active": True}]
             if url == PERSONAL:
                 return metadata
@@ -202,7 +202,7 @@ class RelayTests(unittest.TestCase):
                     return {"type": 1, "id": "1000", "channel_id": DEST[ARCHIVE]}
                 if "/comments/" in url:
                     return dict(id=COMMENT, issue=ISSUE, project=PROJECT, workspace=WS, actor=OTHER)
-                if url.endswith("/members/"):
+                if url.endswith("/project-members-lite/"):
                     return [{"id": USER, "is_active": True}]
                 if url == PERSONAL:
                     return {"type": 1, "id": "2000", "channel_id": DEST[PERSONAL]}

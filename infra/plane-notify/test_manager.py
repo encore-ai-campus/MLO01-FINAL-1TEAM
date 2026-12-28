@@ -60,7 +60,7 @@ class Review(unittest.TestCase):
         self.cfg = replace(self.cfg, personal_details=False)
         self.enqueue()
         rows = [{"member": {"id": USER, "is_active": True, "display_name":"former"}}]
-        with patch.object(relay, "project_read", side_effect=lambda c,p: rows if p=="members/" else self.read(c,p)):
+        with patch.object(relay, "project_read", side_effect=lambda c,p: rows if p=="project-members-lite/" else self.read(c,p)):
             self.drain()
         self.assertEqual(self.states()[DESTS[PERSONAL]], "HELD")
         self.assertEqual([k for k,_ in self.sent], [ARCHIVE])
@@ -95,7 +95,7 @@ class Review(unittest.TestCase):
 
     def test_directory_failure(self):
         self.data["comment_html"] = "<p>@둘</p>"
-        self.verify_missing("members/")
+        self.verify_missing("project-members-lite/")
 
     def test_full_ticket_failure(self):
         self.verify_missing("work-items/",ticket=True)

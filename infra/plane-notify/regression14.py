@@ -68,7 +68,7 @@ def exercise(name, options, html, expected, clipped, rich=False):
                         name="비공개제목",sequence_id=204)
         if path == f"work-items/{issue}/comments/{comment}/":
             return dict(id=comment,issue=issue,workspace=ws,project=project,actor=author,comment_html=html)
-        if path == "members/":
+        if path == "project-members-lite/":
             return [{"id":uid, "is_active":True, "display_name":c.names[uid]} for uid in users]
         raise AssertionError("unexpected resource")
     raw = t.event("issue_comment",id=comment,issue=issue,actor=author,created_by=author,assignees=[],
@@ -110,7 +110,7 @@ def exercise(name, options, html, expected, clipped, rich=False):
         assert card["url"]==target and count(d)<=4096
         assert d.endswith(("[Plane에서 댓글 전체 확인]" if clipped else "[Plane에서 댓글 확인]")+f"({target})")
         body = "".join(f["value"] for f in card["fields"] if (f["name"] == "댓글" or f["name"].startswith("댓글 · ")))
-        assert "비공개제목" in card["title"] and any(f["name"]=="이벤트 발생자" and f["value"]=="셋" for f in card["fields"])
+        assert "비공개제목" in card["title"] and any(f["name"]=="댓글 작성자" and f["value"]=="셋" for f in card["fields"])
         assert body.endswith("…") == clipped and "�" not in body and "@everyone" not in body
         if expected is not None:
             assert count(body)==expected, (name,count(body))

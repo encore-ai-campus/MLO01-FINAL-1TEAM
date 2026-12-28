@@ -54,7 +54,9 @@ SENSITIVE = re.compile(
 # Match labels on a comparison-only copy. Preserve the original paragraph layout.
 LOCAL_CREDENTIAL = re.compile(
     r"비밀번호|패스워드|비밀키|인증키|인증헤더|개인키|토큰|웹후크|웹훅|"
-    r"암호화[^\w]*키|비번|시크릿|서비스키|액세스키|접근키|api키|accesskey", re.IGNORECASE)
+    r"암호화[^\w]*키|비번|시크릿|서비스키|액세스키|접근키|api키|accesskey|인증코드|"
+    r"연결문자열|connectionstring|databaseurl|verificationcode|일회용코드|"
+    r"(?:dsn|server|host)[:=][^;]+;(?:port|user|database|initialcatalog|uid)=", re.IGNORECASE)
 
 
 def clean_discord(value):
@@ -128,7 +130,7 @@ def detail_embed(config, event, users, item, details, *, extra=()):
 
     title = safe_text(protected(item.get("name")), 1024)
     if title:
-        heading = f"{card['title'].split(' | ', 1)[0]} | {title}"
+        heading = f"{card['title']} · {title}"
         if units(heading) <= 256:
             card["title"] = heading
         else:
@@ -137,9 +139,16 @@ def detail_embed(config, event, users, item, details, *, extra=()):
     owners = ", ".join(safe_text(protected(names.get(uid)), 60) for uid in event["assignees"] if names.get(uid))
     state = item.get("state")
     state_name = state.get("name") if isinstance(state, dict) else (config.states or {}).get(uuid(state))
-    for label, value in (("이벤트 발생자", names.get(event["actor"])), ("업무 작성자", names.get(item.get("creator"))),
-                         ("담당자", owners), ("프로젝트", config.project_name),
-                         ("상태", state_name), ("우선순위", item.get("priority")), ("마감일", item.get("target_date"))):
+    comment = event["kind"] == "comment"
+    actor_label = "댓글 작성자" if comment else "이벤트 발생자"
+    target = None
+    if comment and users and event.get("mention_notice"):
+        target = names.get(event.get("mention_target"))
+    for label, value in ((actor_label, names.get(event["actor"])), ("업무 작성자", names.get(item.get("creator"))),
+                         ("담당자", owners), ("프로젝트", config.project_name or config.identifier),
+                         ("상태", state_name), ("우선순위", item.get("priority")),
+                         ("시작일", item.get("start_date")), ("마감일", item.get("target_date")),
+                         ("멘션 대상", target)):
         value = safe_text(protected(value), 400 if label == "담당자" else 80)
         if value:
             fields.append({"name": label, "value": value, "inline": True})
@@ -149,9 +158,12 @@ def detail_embed(config, event, users, item, details, *, extra=()):
         value = safe_text(protected(raw), 180)
         if value:
             fields.append({"name": key, "value": value, "inline": True})
-    comment = event["kind"] == "comment"
     personal = bool(users) or event.get("verified_personal") is True
     limit = (3200 if config.long_comments else 400) if personal else 200
+    if comment:
+        limit = (min(limit, config.personal_comment_limit) if personal else config.archive_comment_limit)
+    elif getattr(config, "ticket_body_limit", 0):
+        limit = config.ticket_body_limit
     text = details.get("comment") if comment else item.get("body")
     # Leave space for the link, the footer, continuation labels and ellipsis.
     used = units(card["title"] + card.get("description", "") + card["footer"]["text"])
@@ -186,6 +198,8 @@ def embed(config, event, users=()):
     if len(users) > 1 or any(not re.fullmatch(r"[0-9]{17,20}", uid) for uid in users):
         raise ValueError("Single verified recipient required")
     label = "댓글 멘션" if kind == "comment" and users and event.get("mention_notice") else LABELS[kind]
+    if kind == "ticket" and event.get("assignment_label") in ASSIGNMENT_LABELS:
+        label = event["assignment_label"]
     fields = [{"name": "이벤트", "value": label, "inline": True},
               {"name": caption, "value": when, "inline": True},
               {"name": "원문", "value": f"[Plane에서 {target} 확인]({link})", "inline": False}]
@@ -212,7 +226,7 @@ def notice_summary(number, label, at, occurred, link, mentions, pings):
 
 EVENT_GROUPS = {
     0x2ECC71: ("신규 업무", "신규·배정", "신규 배정", "업무 완료", "선행 업무 완료"),
-    0x3498DB: ("신규 댓글", "일반 회신"),
+    0x3498DB: ("신규 댓글", "일반 회신", "진행 복귀"),
     0xF1C40F: ("검토 요청", "마감 임박"),
     0xE67E22: ("담당자 변경", "담당자 해제", "재배정", "상태 변경", "우선순위 변경", "마감일 변경"),
     0x9B59B6: ("댓글 멘션",),
@@ -258,6 +272,7 @@ def valid_identifier(value):
 def assignment_embed(profile, event, users, label, item=None, extra=()):
     if label not in ASSIGNMENT_LABELS:
         raise ValueError("Unknown assignment event")
+    event = dict(event, assignment_label=label)
     msg = (embed(profile,event,users) if item is None else
            detail_embed(profile,event,users,item,{},extra=extra))
     card = msg["embeds"][0]

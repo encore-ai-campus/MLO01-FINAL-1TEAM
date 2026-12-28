@@ -150,6 +150,17 @@ def delivery_policy(active):
             if key in source and source[key] not in allowed:
                 raise SystemExit(f"{key} 설정을 확인하세요. 허용값 {', '.join(allowed)}")
         policy[key] = active.get(key, os.environ.get(key, default))
+    for key, maximum in (("PLANE_ARCHIVE_COMMENT_LIMIT", 2000), ("PLANE_PERSONAL_COMMENT_LIMIT", 3200),
+                         ("PLANE_TICKET_BODY_LIMIT", 1000)):
+        if key in active:
+            if not re.fullmatch("[1-9][0-9]{0,3}", active[key]) or int(active[key]) > maximum:
+                raise SystemExit(f"{key} 설정을 확인하세요.")
+            policy[key] = active[key]
+    if "PLANE_ARCHIVE_CHANNEL_ID" in active:
+        channel = active["PLANE_ARCHIVE_CHANNEL_ID"]
+        if channel and not relay.SNOWFLAKE.fullmatch(channel):
+            raise SystemExit("공용 채널 ID 설정을 확인하세요.")
+        policy["PLANE_ARCHIVE_CHANNEL_ID"] = channel
     return policy
 
 
@@ -168,7 +179,7 @@ def build():
     project = relay.project_read(cfg, "")
     if relay.uuid(project.get("id")) != cfg.project_id or relay.uuid(project.get("workspace")) != cfg.workspace_id:
         raise SystemExit("프로젝트 또는 워크스페이스 불일치")
-    names = members(relay.project_read(cfg, "members/"))
+    names = members(relay.project_members(cfg))
     rows(relay.project_read(cfg, f"{cfg.item_resource}/?per_page=1&fields=id"))
     try:
         states = {relay.uuid(s["id"]): clean(s["name"]) for s in rows(relay.project_read(cfg, "states/"))
@@ -252,11 +263,15 @@ def build():
           "포함" if include_self == "1" else "제외", "(full에서만 적용)")
     print(f"PLANE_PERSONAL_DETAILS={detail_mode} · 위 명단 전체 개인 채널 상세 알림",
           "켜짐" if detail_mode == "1" else "꺼짐")
-    limit = 3200 if settings["PLANE_LONG_COMMENTS"] == "1" else 400
+    limit = min(int(policy.get("PLANE_PERSONAL_COMMENT_LIMIT", cfg.personal_comment_limit)),
+                3200 if settings["PLANE_LONG_COMMENTS"] == "1" else 400)
+    archive_limit = policy.get("PLANE_ARCHIVE_COMMENT_LIMIT", cfg.archive_comment_limit)
+    ticket_limit = policy.get("PLANE_TICKET_BODY_LIMIT", cfg.ticket_body_limit)
+    print("신규 업무 설명 최대 UTF-16", ticket_limit or "기존 채널별 한도")
     print(f"PLANE_LONG_COMMENTS={settings['PLANE_LONG_COMMENTS']} · 상세 활성 시 댓글 최대 {limit}자(UTF-16)")
     print("상세 활성 시 제목·작성자·댓글 미리 보기, 신규 티켓은 담당자·상태·우선순위 포함")
     print(f"PLANE_ARCHIVE_DETAILS={archive_details} · 공용 개인 멘션 없음",
-          "열람 권한 확인 시 제목·작성자 및 최대 200자, 미확인 시 요약" if archive_details == "1" else "최소 요약")
+          f"채널 ID·권한 확인 시 댓글 최대 {archive_limit} UTF-16, 미확인 시 요약" if archive_details == "1" else "최소 요약")
     print("개인 상세 권한 미확인 시 발송 보류")
     print("대상·전송 내용·열람 권한과 기존 티켓 알림 중복 여부를 확인하세요.")
     prompt = "표시된 발송 정책으로 명단 적용 yes" + (", 전체 개인 채널 상세 켜기 details" if detail_mode == "0" else "")

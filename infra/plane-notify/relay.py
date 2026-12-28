@@ -70,6 +70,10 @@ class Config:
     archive_details: bool = False
     icon: str = ""
     project_name: str = ""
+    archive_channel: str = ""
+    archive_comment_limit: int = 200
+    personal_comment_limit: int = 3200
+    ticket_body_limit: int = 0  # unset keeps the previous per-audience preview
 
     @classmethod
     def from_env(cls):
@@ -105,6 +109,17 @@ class Config:
         archive_details = get("PLANE_ARCHIVE_DETAILS", "0")
         if archive_details not in {"0", "1"}:
             raise ValueError("Invalid archive detail policy")
+        archive_channel = get("PLANE_ARCHIVE_CHANNEL_ID", "")
+        if archive_channel and not SNOWFLAKE.fullmatch(archive_channel):
+            raise ValueError("Invalid archive channel binding")
+
+        def cap(key, default, maximum):
+            raw = get(key)
+            if raw is None:
+                return default
+            if not re.fullmatch("[1-9][0-9]{0,3}", raw) or int(raw) > maximum:
+                raise ValueError("Invalid preview limit")
+            return int(raw)
         icon = get("PLANE_ICON_URL", "")
         if icon and not valid_icon(icon):
             raise ValueError("Invalid approved icon")
@@ -139,7 +154,11 @@ class Config:
                    names=names, states=states, expected_channels=expected, aliases=aliases,
                    long_comments=get("PLANE_LONG_COMMENTS") == "1",
                    include_self=get("PLANE_INCLUDE_SELF") == "1",
-                   archive_details=archive_details == "1", icon=icon, project_name=get("PLANE_PROJECT_NAME", ""))
+                   archive_details=archive_details == "1", icon=icon, project_name=get("PLANE_PROJECT_NAME", ""),
+                   archive_channel=archive_channel,
+                   archive_comment_limit=cap("PLANE_ARCHIVE_COMMENT_LIMIT", 200, 2000),
+                   personal_comment_limit=cap("PLANE_PERSONAL_COMMENT_LIMIT", 3200, 3200),
+                   ticket_body_limit=cap("PLANE_TICKET_BODY_LIMIT", 0, 1000))
 
 
 def normalize(payload, config, *, source="webhook"):
@@ -190,6 +209,8 @@ def normalize(payload, config, *, source="webhook"):
             parser = parse_comment(data["comment_html"])
             comment["mentions"] = sorted(parser.mentions)
     seq = data.get("sequence_id")
+    if kind != "page" and restricted(data, comment=kind == "comment"):
+        comment["existence_restricted"] = True
     return {"kind": kind, "id": ident, "item": item if kind == "comment" else ident,
             "actor": actor, "assignees": [] if kind == "page" else assignees(data),
             "sequence": seq if type(seq) is int and seq > 0 else None,
@@ -377,6 +398,8 @@ def private_details(config, event, *, sending=False):
     try:
         path = f"{config.item_resource}/{event['item']}/comments/{event['id']}/"
         data = project_read(config, path)
+        if sending and data.get("deleted_at"):
+            return {"restricted": True}
         if (uuid(data.get("id")) != event["id"] or uuid(data.get("issue") or data.get("issue_id")) != event["item"]
                 or uuid(data.get("project") or data.get("project_id")) != config.project_id
                 or uuid(data.get("workspace") or data.get("workspace_id")) != config.workspace_id
@@ -390,6 +413,8 @@ def private_details(config, event, *, sending=False):
     except Exception as error:
         if sending:
             defer_transient(error)
+            if isinstance(error, HTTPError) and error.code in (401, 403, 404, 410):
+                return {"restricted": True}
         LOG.warning("Comment preview unavailable")
         return {}
 
@@ -399,6 +424,9 @@ def lookup_item(config, event, *, required=False, display=None):
         return None if required else event
     try:
         result = project_read(config, f"{config.item_resource}/{event['item']}/")
+        if display is not None and (restricted(result) or result.get("deleted_at")):
+            display["restricted"] = True
+            return None
         if uuid(result.get("id")) != event["item"]:
             raise ValueError("Item mismatch")
         for name, expected in (("project", config.project_id), ("workspace", config.workspace_id)):
@@ -411,7 +439,7 @@ def lookup_item(config, event, *, required=False, display=None):
         if not isinstance(owners, list) or any(not uuid(owner) for owner in owners):
             raise ValueError("Incomplete assignee metadata")
         if display is not None:
-            display.update({key: result.get(key) for key in ("name", "state", "priority", "target_date")})
+            display.update({key: result.get(key) for key in ("name", "state", "priority", "start_date", "target_date")})
             display["creator"] = uuid(result.get("created_by_id") or result.get("created_by"))
             display["scope_verified"] = (uuid(result.get("workspace_id") or result.get("workspace")) == config.workspace_id
                                          and uuid(result.get("project_id") or result.get("project")) == config.project_id)
@@ -428,6 +456,8 @@ def lookup_item(config, event, *, required=False, display=None):
     except Exception as error:
         if display is not None:
             defer_transient(error)
+            if isinstance(error, HTTPError) and error.code in (401, 403, 404, 410):
+                display["restricted"] = True
         LOG.warning("Work-item metadata lookup failed")
         return None if required else event
 
@@ -438,15 +468,26 @@ def active_member(row, user):
             and not row.get("deleted_at") and not user.get("deleted_at"))
 
 
-def mention_directory(config):
-    """Index the current project, including name conflicts with unmapped users."""
-    data = project_read(config, "members/")
+def project_members(config):
+    # Plane 1.4.3: the lite row's id is the user ID, is_active is the PROJECT
+    # membership flag. The ordinary members endpoint omits this flag.
+    data = project_read(config, "project-members-lite/")
     if isinstance(data, dict):
-        if data.get("next_page_results") or data.get("next"):
+        if (data.get("next_page_results") or data.get("prev_page_results") or data.get("next")
+                or data.get("total_pages", 1) != 1):
             raise ValueError("Incomplete member directory")
-        data = data.get("results", data.get("data"))
+        rows = data.get("results")
+        if not isinstance(rows, list) or data.get("total_results", len(rows)) != len(rows):
+            raise ValueError("Inconsistent member page")
+        data = rows
     if not isinstance(data, list):
         raise ValueError("Invalid member response")
+    return data
+
+
+def mention_directory(config):
+    """Index the current project, including name conflicts with unmapped users."""
+    data = project_members(config)
     active, owners, seen = set(), {}, set()
 
     def index(value, uid):
@@ -589,6 +630,9 @@ def restricted(data, *, comment=False):
 
 def archive_message(config, event, channel):
     # A webhook may be moved after startup, including between 429 attempts.
+    if (event.get("existence_restricted")
+            or (config.archive_channel and config.archive_channel != channel)):
+        return None
     try:
         if discord_channel(config.archive) != channel:
             return None
@@ -596,13 +640,19 @@ def archive_message(config, event, channel):
         defer_transient(error)
         return None
     summary = embed(config, event)
-    if not config.archive_details or not config.api_key or event["kind"] == "page":
+    if not config.api_key or event["kind"] == "page":
         return summary
     display = {}
     current = lookup_item(config, event, required=True, display=display)
+    if display.get("restricted"):
+        return None
     if current is None:
         return summary
     details = private_details(config, current, sending=True)
+    if details.get("restricted"):
+        return None
+    if not config.archive_details or not config.archive_channel:
+        return summary
     if detail_allowed(config, current, channel, {}, display, details):
         return detail_embed(config, current, (), display, details)
     return summary
@@ -610,6 +660,8 @@ def archive_message(config, event, channel):
 
 def personal_message(config, event, destinations, hook, channel, users):
     # No inference from stored Discord IDs alone, including legacy queued records.
+    if event.get("existence_restricted"):
+        return None
     original = event.get("recipients", {}).get(channel)
     if not original or sorted(set(original.values())) != users or not config.api_key:
         return None
@@ -622,13 +674,13 @@ def personal_message(config, event, destinations, hook, channel, users):
         defer_transient(error)
         return None
     details = {}
-    if event["kind"] == "comment" and (config.personal_details or event.get("mentions")):
+    if event["kind"] == "comment":
         details = private_details(config, event, sending=True)
         if details.get("actor") and details["actor"] != event["actor"]:
             return None
     display = {}
     current = lookup_item(config, event, required=True, display=display)
-    if current is None:
+    if current is None or display.get("restricted") or details.get("restricted"):
         return None
     # Stale assignee IDs can outlive active membership. Recheck even for summary-only routes.
     try:
@@ -654,6 +706,7 @@ def personal_message(config, event, destinations, hook, channel, users):
         return None
     if event["kind"] == "comment" and set(original).intersection(current["mentions"]):
         current["mention_notice"] = True
+        current["mention_target"] = next(iter(original))
     if config.personal_details:
         if not detail_allowed(config, current, channel, original, display, details):
             return None

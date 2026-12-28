@@ -22,6 +22,7 @@ class Profile:
     archive_details: bool = False
     long_comments: bool = False
     mention_recipient: bool = False
+    ticket_body_limit: int = 0
     secret: str = field(default="", init=False, repr=False)
     api_key: str = field(default="", init=False, repr=False)
 
