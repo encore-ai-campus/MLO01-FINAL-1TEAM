@@ -231,6 +231,16 @@ def test_waiting_for_the_reader_is_not_converting():
     assert slow.seen == 2 and slow.held == 0 and time.monotonic() - started < 5  # 합으로 셈
 
 
+def test_a_silent_server_is_tried_again_even_where_the_scan_time_is_shorter():
+    """한 장을 읽는 중에는 끊지 않음: 서버의 답 상한이 먼저 말해야 다시 할 일이 됨."""
+    class Silent(Reader):
+        async def read(self, image):
+            await asyncio.sleep(1.2)
+            raise ReadFailed("TIMEOUT")
+    with pytest.raises(ReadFailed, match="TIMEOUT"):
+        converted(pdf(SCAN), Silent(), timeout_seconds=1)
+
+
 def test_a_reader_that_fails_is_not_a_broken_document():
     reader = Reader(error="UNREACHABLE")
     with pytest.raises(ReadFailed, match="UNREACHABLE"):

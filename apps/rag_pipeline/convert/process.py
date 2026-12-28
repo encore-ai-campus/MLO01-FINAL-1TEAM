@@ -34,7 +34,7 @@ class Reading:
     """스캔한 쪽을 읽는 법."""
     reader: TextReader
     max_pages: int
-    timeout_seconds: int  # 문서 하나의 그림을 읽는 시간의 합. 바꾸는 시간(`Limits`)과 따로 셈
+    timeout_seconds: int  # 문서 하나의 그림을 읽는 시간의 합. 바꾸는 시간(`Limits`)과 따로 세고, 한 장을 받은 뒤에 봄
     ask_first: Callable[[], Awaitable[None]] | None = None  # 문서의 첫 그림을 보내기 바로 전에 한 번. 예외는 그대로 나감. 위의 시간에 들지 않음
 
     @classmethod
@@ -67,27 +67,24 @@ async def _talk(child: asyncio.subprocess.Process, data: bytes, seconds: float, 
     """끝난 답. 그 사이에 온 그림은 읽어서 돌려줌."""
     kind, message, reading_seconds = FILE, data, reading.timeout_seconds if reading else 0
     ask_first = reading and reading.ask_first
+    clock = asyncio.get_running_loop().time
     while True:
-        (kind, message), seconds = await _within(seconds, _exchange(child, kind, message), ConvertError("TIMEOUT"))
+        started = clock()
+        try:
+            kind, message = await asyncio.wait_for(_exchange(child, kind, message), seconds)
+        except TimeoutError:
+            raise ConvertError("TIMEOUT") from None
+        seconds -= clock() - started
         if kind != PICTURE:
             return message
         if ask_first:
             await ask_first()
             ask_first = None
-        message, reading_seconds = await _within(reading_seconds, reading.read(message), ConvertError("SCAN_TIMEOUT"))
-        kind = BLOCKS
-
-
-async def _within[T](seconds: float, work: Awaitable[T], too_long: ConvertError) -> tuple[T, float]:
-    """(결과, 남은 초)"""
-    clock = asyncio.get_running_loop().time
-    started = clock()
-    try:
-        async with asyncio.timeout(seconds):
-            done = await work
-    except TimeoutError:
-        raise too_long from None
-    return done, seconds - (clock() - started)
+        started = clock()
+        kind, message = BLOCKS, await reading.read(message)  # 도중에 끊지 않음: 답 없는 서버는 `ReadFailed` 로 다시 할 일
+        reading_seconds -= clock() - started
+        if reading_seconds < 0:
+            raise ConvertError("SCAN_TIMEOUT")
 
 
 async def _exchange(child: asyncio.subprocess.Process, kind: bytes, message: bytes) -> tuple[bytes, bytes]:
