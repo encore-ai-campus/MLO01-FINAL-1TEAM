@@ -253,6 +253,8 @@ def test_ui_context_returns_200_with_workflow_capabilities():
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["authenticated"] is True and body["account_dept"] == "ENG"
+    assert body["account_user_id"] == "00000000-0000-4000-8000-000000000011"
+    assert body["account_role"] == "new_hire"
     caps = body["workflow_capabilities"]
     assert caps["can_upload"] is True and caps["always_requires_review"] is True
     assert caps["allowed_doc_types"] == ["ojt_guide", "standard_template", "benchmark_reference"]
