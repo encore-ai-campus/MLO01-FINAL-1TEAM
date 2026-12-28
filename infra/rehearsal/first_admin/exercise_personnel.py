@@ -22,6 +22,19 @@ async def exercise(db, service):
     authority = SyntheticAuthority()
     async with db.acquire() as conn:
         await check_lab(conn)
+        for change in ("version='20261210_99'", "checksum=repeat('0',64)", "result='failed'"):
+            tx = conn.transaction()
+            await tx.start()
+            try:
+                assert await conn.execute(
+                    f"UPDATE db_release.migration_history SET {change} WHERE version='20261210_01'"
+                ) == "UPDATE 1"
+                assert await conn.fetchval("SELECT count(*) FROM db_release.migration_history") == 17
+                await denied(check_lab(conn))
+            finally:
+                await tx.rollback()
+            await check_lab(conn)
+        print("PASS exact 16+1 ledger, wrong version with same count, checksum, result and rollback")
         dept = await conn.fetchval("""
             SELECT dept_code FROM public.department WHERE is_active
             AND dept_code NOT IN ('PUBLIC','ALL_EMP') ORDER BY dept_code LIMIT 1
@@ -43,6 +56,7 @@ async def exercise(db, service):
             await denied(invalid.request(conn, ref, "reserve"))
         await denied(Supply(authority).request(conn, ref, "reserve"))
         await denied(supply.request(conn, authority.review(base, profile_ref=None), "reserve"))
+        await denied(supply.request(conn, authority.review(base, profile_ref=uuid4()), "reserve"))
         with patch("lifecycle.record", side_effect=RuntimeError("audit unavailable")):
             await denied(supply.request(conn, ref, "reserve"), RuntimeError)
         assert not authority.inbox and not await conn.fetchval("SELECT EXISTS (SELECT FROM user_account)")

@@ -13,6 +13,29 @@ class Refused(Exception):
     """Fail closed. Never include credentials or account data in errors."""
 
 
+# Explicit allowlist for the 16 predecessors and one LOCAL migration only.
+# Review changes against the B and LOCAL release manifests, never the inspected DB.
+LOCAL_LEDGER = (
+    ('20261202_01', '20261202_01_rag_v22.sql', 'e21a89ed3ac5b783b8635fe69b75f8c927a569e934dca573e2adc9a06f4dc570'),
+    ('20261203_01', '20261203_01_rag_v23.sql', '8630ee7e40f2b07674b70d30588953a2f9d7bc828e58ec0373e4145697a1da2f'),
+    ('20261208_00', '20261208_00_rag_v24.sql', '4b14ef36f7e896ef89dd83d4cc773b6a8c20e03e1ca007245a81755bfb0ea886'),
+    ('20261208_01', '20261208_01_ingest_reservation_recovery.sql', '31d20f24be89d18b398e301759b255ebebc3eee3754d58c8c6aa30c30b7758d5'),
+    ('20261208_02', '20261208_02_document_archive_pin.sql', '1fab23f92b2853fb7ae144ebf6fcedf7b6dadeb95a9d82edfd85fa4012fdc757'),
+    ('20261208_03', '20261208_03_api_rate_limits.sql', '844a8d107f226339319d3e66345bc0c3eee40073e683846bc44167938ae041ef'),
+    ('20261208_04', '20261208_04_pipeline_intake_audit.sql', 'a08042736326e328cafa6741e52ab9334eac8c433e91063e3d9a4a4feadf521f'),
+    ('20261209_01', '20261209_01_review_task_update_grant.sql', '348b03a4ece302c8226155cb3a40d4561d505aedec8fde61a18530fa4ff7ada9'),
+    ('20261209_02', '20261209_02_pipeline_job_result_select_grant.sql', 'afef9495af8f8feb63260a27c43df697c32c3c318fc78abb612dbb64a3318349'),
+    ('20261209_03', '20261209_03_settings.sql', 'f48e3c198b77e166dc22943831d0123d1176c38de22894e8c6770ddcc6dda266'),
+    ('20261210_01', '20261210_01_document_workflow_review.sql', '91a560fdaf7b3a308c000db89ca9b6bb653f6cfa62a619ed39b2e0419c70c816'),
+    ('20261220_01', '20261220_01_ingest_accepted_scope.sql', 'aceb5b21280d3d541af6b10b45deb1d0fb54962d9c4dced99400a72b59a65fd1'),
+    ('20261220_02', '20261220_02_audit_policy_ojt_actions.sql', 'c013a3e7b0b1378e9dc2f6d994a3c544c2d19c9e0e12b3eb227349fbffb35f0e'),
+    ('20261221_01', '20261221_01_rag_app_feedback_ontology_update.sql', '0902f14e83977f42f1a7186146f5f5f9fe0b5bea4d82255bfad4ef6b51eed5b9'),
+    ('20261223_01', '20261223_01_retention_policy.sql', 'b72905c3761176fff333d45e11c55435a1c6fcdfdfb7bb2620a928133b37a6bc'),
+    ('20261223_02', '20261223_02_system_setting_checks.sql', '5c61b0ceafac75dc19e84e234d6f11fdc9d006a366ed5e4b78925854d434d08f'),
+    ('20261223_04', '20261223_04_local_auth.sql', '4ad6058570d80addb2f5f1a3781f6342545223869f6ce6041ede20b66a0c7853'),
+)
+
+
 async def check_lab(conn):
     # No production DB name, remote connection, role override or enable flag.
     if not __debug__ or {name for _, name in socket.if_nameindex()} != {"lo"}:
@@ -27,11 +50,10 @@ async def check_lab(conn):
            AND to_regclass('upmutok_auth.session') IS NOT NULL
     """):
         raise Refused("Dedicated disposable cluster required")
-    if not await conn.fetchval("""
-        SELECT count(*)=17 AND max(version)='20261223_04'
-           AND bool_and(result='success') AND bool_and(version <> '20261223_03')
-        FROM db_release.migration_history
-    """):
+    rows = await conn.fetch("""
+        SELECT version, filename, checksum, result FROM db_release.migration_history ORDER BY version
+    """)
+    if tuple(tuple(row) for row in rows) != tuple((*record, "success") for record in LOCAL_LEDGER):
         raise Refused("Expected the LOCAL rehearsal ledger")
 
 
