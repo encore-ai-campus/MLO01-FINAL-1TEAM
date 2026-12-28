@@ -102,7 +102,6 @@ def _check_access(
     meta: dict[str, Any],
     existing: DocInfo | None,
     policy: UploadReviewPermissions,
-    always_review: bool,
 ) -> tuple[bool, dict[str, Any]]:
     """409·404·403·422 및 검수 필요 여부(requires_review) · 접수 범위.
     볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2)이고, 막은 까닭은 감사에만 남음(16차 93줄).
@@ -113,7 +112,7 @@ def _check_access(
     if mode == "new_version" and now is None:
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", "not_found")
     level = now.security_level if now is not None and meta.get("security_level") in (None, "") else security_level(meta)
-    answer = evaluate_upload(policy, granted(who, policy.rules), {**meta, "security_level": level}, now and asdict(now), always_review)
+    answer = evaluate_upload(policy, granted(who, policy.rules), {**meta, "security_level": level}, now and asdict(now))
     if answer.hidden:  # 없는 문서와 같은 답. 까닭은 감사에만
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", answer.refused)
     if mode == "new" and existing and answer.refused != "role_required":
@@ -176,8 +175,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     """multipart: `file`(설정 `upload_formats.allowed`), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(`source_header.FORM_KEYS`)."""
     form = await request.form()
     file, mode, target = form.get("file"), form.get("mode"), str(form.get("doc_id") or "").strip()
-    formats = request_policy(request, "upload_formats")
-    source_format = upload_format(file, formats.allowed)
+    source_format = upload_format(file, request_policy(request, "upload_formats").allowed)
     if mode not in ("new", "new_version"):
         raise invalid(["DATA:INVALID_VALUE:mode"])
     if mode == "new_version" and not target:
@@ -229,8 +227,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     if mode == "new" and not assign:  # 개정은 위에서 조회함
         existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
-        requires_review, accepted_scope = _check_access(
-            who, mode, meta, existing, upload_review_policy(request), always_review=source_format in formats.review)
+        requires_review, accepted_scope = _check_access(who, mode, meta, existing, upload_review_policy(request))
     except _UploadDenied as e:
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,

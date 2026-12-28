@@ -98,7 +98,7 @@ class Scene:
     # --- 문서 ----------------------------------------------------------------------------------------------
     async def publish(self, doc_id: str, body: str, *, title="출장 안내", mode="new", extra="", run=True) -> dict:
         text = _md(doc_id, title=title, doc_type="official_policy", body=body).replace("effective_from:", f"{extra}effective_from:", 1)
-        res = await self.s.upload("doc.md", text.encode(), "admin", mode=mode, **({"doc_id": doc_id} if mode == "new_version" else {}))
+        res = await self.s.upload("doc.md", text.encode(), "company_admin", mode=mode, **({"doc_id": doc_id} if mode == "new_version" else {}))
         assert res.status_code == 202, res.text
         if run:
             await self.s.run()

@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS public.user_dept_grant (
     revoked_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    CONSTRAINT chk_user_dept_grant_dept CHECK (dept_code NOT IN ('PUBLIC', 'ALL_EMP')),
+    -- ::text: PostgreSQL writes a VARCHAR NOT IN differently after a restore, and the release tool compares the restored schema as text.
+    CONSTRAINT chk_user_dept_grant_dept CHECK (dept_code::text NOT IN ('PUBLIC', 'ALL_EMP')),
     CONSTRAINT chk_user_dept_grant_dates CHECK (valid_until IS NULL OR valid_until >= valid_from)
 );
 CREATE INDEX IF NOT EXISTS idx_user_dept_grant_user_active ON public.user_dept_grant (user_id, valid_from, valid_until) WHERE revoked_at IS NULL;
@@ -113,7 +114,7 @@ IMMUTABLE
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-    first_roles CONSTANT TEXT[] := ARRAY['CEO', 'ADMIN', 'DEPT_MANAGER', 'EMPLOYEE', 'NEW_HIRE'];
+    first_roles CONSTANT TEXT[] := ARRAY['COMPANY_ADMIN', 'ADMIN', 'DEPT_MANAGER', 'EMPLOYEE', 'NEW_HIRE'];
     v_role RECORD;
     v_depts JSONB;
 BEGIN
@@ -125,7 +126,7 @@ BEGIN
         IF v_role.name !~ '^[A-Z][A-Z0-9_]{1,31}$' OR v_role.name = 'SYSTEM'
            OR NOT coalesce(public.fn_setting_is_object(v_role.value, ARRAY['name', 'grade_a', 'can'], ARRAY['name'])
                            AND public.fn_setting_is_trimmed(v_role.value -> 'name', 50), false)
-           OR (v_role.name = 'CEO' AND v_role.value ?| ARRAY['grade_a', 'can']) THEN
+           OR (v_role.name = 'COMPANY_ADMIN' AND v_role.value ?| ARRAY['grade_a', 'can']) THEN
             RETURN false;
         END IF;
         IF v_role.value ? 'can' AND NOT (

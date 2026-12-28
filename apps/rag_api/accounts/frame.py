@@ -150,7 +150,8 @@ def _check_extra_a(locked: Locked, after: Mapping[str, Any]) -> None:
     if not wider or locked.may.opens_extra_a:
         return
     who = " · ".join(locked.roles.names_with("open_extra_a"))
-    first = "" if locked.action == SET_EXTRA_DEPTS else "겸직 부서를 먼저 빼거나, "
+    can_remove = locked.action != SET_EXTRA_DEPTS and locked.may.may(SET_EXTRA_DEPTS, locked.role)  # 못 빼는 사람에게 빼라고 하지 않음
+    first = "겸직 부서를 먼저 빼거나, " if can_remove else ""
     raise Refused(locked.role, wider, f"이 바꾸기로 겸직 부서({', '.join(wider)})의 A급 문서가 열리거나 더 오래 열립니다. {first}{who}에게 요청해 주세요.")
 
 

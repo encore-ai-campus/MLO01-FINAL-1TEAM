@@ -52,6 +52,22 @@ def test_wrong_values_are_refused(raw):
         UploadReviewPermissions.model_validate(raw)
 
 
+@pytest.mark.parametrize("actions", [["upload_new"], ["upload_new", "publish_new"], ["approve"]])
+def test_a_rule_does_not_choose_the_format_of_the_file(actions):
+    """검수는 올린 사람을 보고 켜고 끔. 형식마다 나누는 칸은 받지 않음."""
+    with pytest.raises(ValidationError, match="formats"):
+        UploadReviewPermissions.model_validate(whole({"who": {"roles": ["ADMIN"]}, "actions": actions, "formats": ["md"]}))
+
+
+def test_the_company_administrator_is_named_in_a_ban_and_never_in_a_rule():
+    ban = {"who": {"roles": ["COMPANY_ADMIN"]}, "actions": ["publish_new", "publish_version"], "when": "uploaded_by_me"}
+    assert UploadReviewPermissions.model_validate(whole() | {"deny": [ban]}).deny[0].who.roles == ("COMPANY_ADMIN",)
+    with pytest.raises(ValidationError, match="'COMPANY_ADMIN' may do everything"):
+        UploadReviewPermissions.model_validate(whole({"who": {"roles": ["COMPANY_ADMIN"]}, "actions": ["upload_new"]}))
+    with pytest.raises(ValidationError):
+        UploadReviewPermissions.model_validate(whole() | {"deny": [ban | {"actions": ["upload_new"]}]})
+
+
 def test_nobody_may_be_allowed_anything():
     assert UploadReviewPermissions.model_validate(whole()).review_rules == ()
 
@@ -69,8 +85,7 @@ def test_a_new_document_has_nothing_to_hide_but_a_new_version_does():
     admin = granted(default_reader(person("ADMIN", "FIN")), DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules)
     doc = {"dept_owner": "HR", "doc_type": "official_policy", "security_level": "A", "allowed_depts": ["HR"]}
     then = {"doc_type": "official_policy", "security_level": "A"}
-    for action in (Action.UPLOAD_NEW, Action.PUBLISH_NEW):
-        assert decide(admin, action, doc) == Decision(True)
+    assert decide(admin, Action.UPLOAD_NEW, doc) == Decision(True)
     for action in (Action.UPLOAD_VERSION, Action.PUBLISH_VERSION, Action.CHANGE_DOC_TYPE):
         assert decide(admin, action, doc, then) == Decision(False, "grade_a_denied", hidden=True)
     assert decide(admin, Action.APPROVE, doc, then).allowed  # 검수 내용은 전사 관리자가 지나감

@@ -23,7 +23,7 @@ def test_which_related_documents_are_marked():
             async def marks(actor) -> tuple:
                 [concept] = [c for c in (await w.call(actor, "GET", CONCEPTS))[1]["concepts"] if c["concept_id"] == "K"]
                 return concept["related_doc_ids"], concept["restricted_doc_ids"]
-            assert await marks("admin") == (["D-HR", "NONE", "D-OPEN"], []) and await marks("ceo") == (["D-HR", "D-A", "NONE", "D-OPEN"], [])  # 기본: 시스템 관리자는 B급을 모두 엶
+            assert await marks("admin") == (["D-HR", "NONE", "D-OPEN"], []) and await marks("company_admin") == (["D-HR", "D-A", "NONE", "D-OPEN"], [])  # 기본: 시스템 관리자는 B급을 모두 엶
             narrow = parse_setting("document_view_permissions", settings(rule(MINE, ["ADMIN", "DEPT_MANAGER"])))
             w.set(document_view_permissions=narrow)  # 회사가 시스템 관리자의 보기를 자기 부서로 좁힘
             assert await marks("admin") == (["D-HR", "NONE", "D-OPEN"], ["D-HR"])

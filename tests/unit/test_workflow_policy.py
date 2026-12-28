@@ -163,24 +163,25 @@ WAITING = UploadAnswer(None, requires_review=True, waiting=True)
 NO_RULE, OTHER_DEPT = UploadAnswer("role_required"), UploadAnswer("dept_forbidden")
 
 
-def _upload(policy, ctx, new, now=None, always_review=False) -> UploadAnswer:
-    return evaluate_upload(policy, granted(default_reader(ctx), policy.rules), new, now, always_review)
+def _upload(policy, ctx, new, now=None) -> UploadAnswer:
+    return evaluate_upload(policy, granted(default_reader(ctx), policy.rules), new, now)
 
 
-def test_a_review_format_goes_to_review_whoever_uploads_it():
-    """바꾼 글은 권한과 관계없이 사람이 한 번 봄. 검수 대기 판이 있으면 관리자도 입구에서 막힘. Markdown 은 전과 같음."""
+def test_a_waiting_version_stops_only_those_whose_uploads_are_reviewed():
+    """검수가 켜진 사람은 검수 대기 판이 있으면 입구에서 막히고, 꺼진 사람은 지나감."""
     admin, doc, waiting = _ctx("ADMIN", "COMMON"), _doc("FIN"), _doc("FIN", has_pending_review=True)
     policy = DEFAULT_UPLOAD_REVIEW_PERMISSIONS
-    assert _upload(policy, admin, doc, doc, always_review=True) == REVIEW and _upload(policy, admin, doc, waiting, always_review=True) == WAITING
-    assert _upload(policy, admin, doc, doc) == _upload(policy, admin, doc, waiting) == DIRECT  # 바로 게시는 대기 판이 있어도 됨(경계 계약 4.3)
+    assert _upload(policy, admin, doc, doc) == REVIEW and _upload(policy, admin, doc, waiting) == WAITING
+    off = read_old(_raw_default())  # 시스템 관리자의 검수가 꺼진 옛 기본값
+    assert _upload(off, admin, doc, doc) == _upload(off, admin, doc, waiting) == DIRECT  # 바로 게시는 대기 판이 있어도 됨(경계 계약 4.3)
     overwrite = policy.model_copy(update={"block_overwrite_pending_review": False})
-    assert _upload(overwrite, admin, doc, waiting, always_review=True) == REVIEW
+    assert _upload(overwrite, admin, doc, waiting) == REVIEW
 
 
 def test_the_default_rules_answer_uploads():
     policy = DEFAULT_UPLOAD_REVIEW_PERMISSIONS
     mgr, emp, newhire = _ctx("DEPT_MANAGER", user_id=MGR_ID), _ctx("EMPLOYEE", user_id=EMP_ID), _ctx("NEW_HIRE", user_id=NEWHIRE_ID)
-    assert _upload(policy, _ctx("ADMIN", "COMMON"), _doc("FIN", "official_policy", "A") | {"allowed_depts": ["FIN"]}) == DIRECT  # 자기가 못 읽을 A급도 새로 올림
+    assert _upload(policy, _ctx("ADMIN", "COMMON"), _doc("FIN", "official_policy", "A") | {"allowed_depts": ["FIN"]}) == REVIEW  # 자기가 못 읽을 A급도 새로 올림
     assert _upload(policy, mgr, _doc("ENG", "official_policy", "A")) == REVIEW
     sop = _doc("ENG", "official_policy", "B")
     assert _upload(policy, mgr, sop, {**sop, "has_pending_review": True}) == WAITING
@@ -201,7 +202,34 @@ def test_a_new_version_of_a_hidden_document_is_told_apart_from_a_missing_rule():
     for ctx in (_ctx("ADMIN", "COMMON"), _ctx("DEPT_MANAGER", "FIN"), _ctx("EMPLOYEE", "FIN")):
         for kind in ("official_policy", "ojt_guide"):
             assert _upload(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, ctx, {**hidden, "doc_type": kind}, hidden) == UploadAnswer("grade_a_denied", hidden=True)
-    assert _upload(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, _ctx("ADMIN", "COMMON"), hidden) == DIRECT  # 새 문서에는 숨길 것이 없음
+    assert _upload(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, _ctx("ADMIN", "COMMON"), hidden) == REVIEW  # 새 문서에는 숨길 것이 없음
+
+
+def test_nobody_but_the_company_administrator_publishes_or_approves_their_own_by_default():
+    """기본값: 시스템 관리자의 것도 다른 사람이 봄. 자기 것은 승인하지 못하고 반려는 됨. 전사 관리자는 바로 게시하고 자기 것도 승인함."""
+    policy, doc = DEFAULT_UPLOAD_REVIEW_PERMISSIONS, _doc("ENG", "official_policy")
+
+    def approves(ctx, by, action=Action.APPROVE):
+        return evaluate_review(policy, granted(default_reader(ctx), policy.review_rules), action, doc, PendingVersion("official_policy", "C", by))
+    admin, mgr, company_admin = _ctx("ADMIN", "COMMON"), _ctx("DEPT_MANAGER", user_id=MGR_ID), _ctx("COMPANY_ADMIN", "COMMON", user_id=OTHER_ID)
+    assert _upload(policy, admin, doc) == _upload(policy, admin, doc, doc) == _upload(policy, mgr, doc) == REVIEW
+    assert _upload(policy, company_admin, doc) == _upload(policy, company_admin, doc, doc | {"has_pending_review": True}) == DIRECT
+    assert approves(admin, ADMIN_ID) == approves(mgr, MGR_ID) == "본인이 올린 문서는 직접 승인할 수 없습니다."
+    assert approves(admin, ADMIN_ID, Action.REJECT) is approves(mgr, ADMIN_ID) is approves(admin, MGR_ID) is approves(company_admin, OTHER_ID) is None
+
+
+def test_the_review_of_the_company_administrator_can_be_turned_on():
+    """켜도 자기 것을 스스로 승인할 수 있고, 그것까지 막으려면 같은 자리에 `approve` 를 적음."""
+    company_admin, doc = _ctx("COMPANY_ADMIN", "COMMON", user_id=OTHER_ID), _doc("ENG", "official_policy")
+    for actions, said in ((["publish_new", "publish_version"], None), (["publish_new", "publish_version", "approve"], "본인이 올린 문서는 직접 승인할 수 없습니다.")):
+        raw = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json")
+        raw["deny"].append({"who": {"roles": ["COMPANY_ADMIN"]}, "actions": actions, "when": "uploaded_by_me"})
+        policy = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_validate(raw)
+        assert _upload(policy, company_admin, doc) == _upload(policy, company_admin, doc, doc) == REVIEW and _upload(policy, company_admin, doc, doc | {"has_pending_review": True}) == WAITING
+        reviews = granted(default_reader(company_admin), policy.review_rules)
+        assert evaluate_review(policy, reviews, Action.APPROVE, doc, PendingVersion("official_policy", "C", OTHER_ID)) == said
+        assert evaluate_review(policy, reviews, Action.APPROVE, doc, PendingVersion("official_policy", "C", MGR_ID)) is None
+        assert capabilities_for(policy, default_reader(company_admin))["can_self_approve"] is (said is None)
 
 
 def _direct_ojt() -> dict:

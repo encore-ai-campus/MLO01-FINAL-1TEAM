@@ -2,7 +2,7 @@
 import pytest
 
 from rag_pipeline.convert.errors import NOTICE, Notices
-from rag_pipeline.convert.pii_left import note_pii_left
+from rag_pipeline.convert.pii_left import KINDS, kinds_left, note_pii_left
 from rag_shared.cleanse import mask_pii
 
 
@@ -38,3 +38,13 @@ def test_split_numbers_are_named_by_kind(text, codes):
     "| 2026-01-01 | 1234567 |", "문서번호 제2026-010-1234-5678호"])
 def test_amounts_rates_and_years_are_not_named(text):
     assert left(text) == ()
+
+
+def test_each_kind_is_read_back_from_its_own_warning():
+    """남은 번호의 종류를 회사 설정의 이름(`cleanse.LABELS`)으로 돌려줌. 번호와 상관없는 경고와 접수 경고는 세지 않음."""
+    for kind in KINDS:
+        notices = Notices()
+        notices.add(f"PII_{kind.upper()}", 2)
+        notices.add("IMAGE", 1, page=3)
+        assert kinds_left((*notices.codes(), "WARN:PII_IN_REASON:phone_number")) == {kind}
+    assert kinds_left(()) == set()

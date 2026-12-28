@@ -9,6 +9,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
+from rag_pipeline.convert.pii_left import left_codes
 from rag_shared.cleanse import DEFAULT_PII_TYPES, cleanse, mask_pii
 from rag_shared.policy_settings.auto_classify import AutoClassifyPolicy
 from rag_shared.salary_left import pay_left
@@ -108,9 +109,11 @@ def _doc_type(paper: Paper, policy: AutoClassifyPolicy) -> str:
 
 
 def _has_personal(paper: Paper) -> bool:
-    """가릴 개인정보가 있거나, 가린 뒤에도 급여로 보이는 금액이 남는지. 급여는 워커가 게시하지 않으므로(`tells_of_pay`) 확인 표에도 그렇게 나와야 함."""
+    """가릴 개인정보가 있거나, 가린 뒤에도 급여로 보이는 금액이나 흩어진 번호가 남는지.
+    남은 것은 워커가 바로 게시하지 않으므로(`must_be_read`) 확인 표에도 그렇게 나와야 함."""
     masked, found = mask_pii(cleanse(paper.body), DEFAULT_PII_TYPES)
-    return any((*found.values(), *mask_pii(paper.title, DEFAULT_PII_TYPES)[1].values(), pay_left(paper.title, masked)))
+    return any((*found.values(), *mask_pii(paper.title, DEFAULT_PII_TYPES)[1].values(), pay_left(paper.title, masked),
+                left_codes(paper.title, masked)))
 
 
 def _hold_reason(paper: Paper, scores: Mapping[str, int], best: Classified, rules: tuple[Company, AutoClassifyPolicy]) -> str | None:

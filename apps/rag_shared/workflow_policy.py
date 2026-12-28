@@ -15,6 +15,7 @@ from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_
 
 REVIEWS = (Action.APPROVE, Action.REJECT)
 _UPLOAD_ACTIONS = (*UPLOADS.values(), Action.CHANGE_DOC_TYPE, *PUBLISHES.values())
+BATCH = "batch_import"  # 이관 명령이 접수한 길(`document_intake.via`)
 REVIEW_REASONS = ("low_confidence", "sensitive_dept", "manual_review")
 _OWN_UPLOAD = {Action.APPROVE: "본인이 올린 문서는 직접 승인할 수 없습니다.", Action.REJECT: "본인이 올린 문서는 직접 반려할 수 없습니다."}
 
@@ -44,13 +45,12 @@ def upload_review_policy(request) -> UploadReviewPermissions:
     return snap.upload_review_permissions if snap is not None else DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
 
-def evaluate_upload(policy: UploadReviewPermissions, g: Granted, new: Mapping[str, Any], now: Mapping[str, Any] | None = None,
-                    always_review: bool = False) -> UploadAnswer:
+def evaluate_upload(policy: UploadReviewPermissions, g: Granted, new: Mapping[str, Any], now: Mapping[str, Any] | None = None) -> UploadAnswer:
     """올려도 되는지와, 검수 없이 게시되는지. `g` 는 이 사람에게 맞는 `policy.rules`.
 
     `new` 는 올린 것의 소관 · 종류 · 등급 · 허용 부서, `now` 는 새 판이면 지금 문서의 같은 칸과 `has_pending_review`, 새 문서면 없음.
     새 판의 소관은 지금 문서로만 봄: 소관이나 열람 값을 바꾸는 새 판은 누구의 것이든 부르는 쪽이 거부함.
-    `always_review` 는 권한과 상관없이 검수로 보내는 형식(설정 `upload_formats.review`)."""
+    올린 파일의 형식은 보지 않음: 검수는 올린 사람을 보고 켜고 끔."""
     mode, doc = ("new", new) if now is None else ("new_version", now)
     then = {"doc_type": new["doc_type"], "security_level": new["security_level"]}
     asked = [UPLOADS[mode], *([Action.CHANGE_DOC_TYPE] if then["doc_type"] != doc["doc_type"] else [])]
@@ -61,8 +61,9 @@ def evaluate_upload(policy: UploadReviewPermissions, g: Granted, new: Mapping[st
     refused = [action for action, answer in answers.items() if not answer.allowed]
     if refused:
         return UploadAnswer("dept_forbidden" if all(only_dept_missing(g, action, doc, then) for action in refused) else "role_required")
-    requires_review = always_review or not decide(g, PUBLISHES[mode], doc, then).allowed
-    return UploadAnswer(None, requires_review, waiting=requires_review and policy.block_overwrite_pending_review and doc.get("has_pending_review", False))
+    if decide(g, PUBLISHES[mode], doc, then).allowed and not policy.denied_on_own(g.ctx, PUBLISHES[mode]):
+        return UploadAnswer(None)
+    return UploadAnswer(None, requires_review=True, waiting=policy.block_overwrite_pending_review and doc.get("has_pending_review", False))
 
 
 def _after(doc: Mapping[str, Any], pending: PendingVersion | None) -> Mapping[str, Any]:
@@ -103,7 +104,8 @@ def capabilities_for(policy: UploadReviewPermissions, who: Reader) -> dict[str, 
     저마다 어느 줄에든 맞으면 됨. 검수 없이 게시되는지는 `publish_*` 로 같은 법으로."""
     ctx = who.ctx
     uploads = [rule for rule in granted(who, policy.rules).rules if set(UPLOADS.values()) & set(rule.actions) and _dept_owners(rule, ctx)]
-    direct = [rule for rule in uploads if set(PUBLISHES.values()) & set(rule.actions)]
+    shown = [action for action in _UPLOAD_ACTIONS if not policy.denied_on_own(ctx, action)]
+    direct = [rule for rule in uploads if set(PUBLISHES.values()) & set(rule.actions) & set(shown)]
     reviews = granted(who, policy.review_rules).rules  # 검수 화면의 입구와 같은 판정
     return {
         "can_upload": bool(uploads),
@@ -116,6 +118,6 @@ def capabilities_for(policy: UploadReviewPermissions, who: Reader) -> dict[str, 
         "can_review": bool(reviews),
         "is_designated_reviewer": any(rule.who.users != ANY for rule in reviews),
         "can_self_approve": bool(reviews) and not policy.denied_on_own(ctx, Action.APPROVE),
-        "upload_rules": [{"actions": [action for action in rule.actions if action in _UPLOAD_ACTIONS], "dept_owners": _dept_owners(rule, ctx),
+        "upload_rules": [{"actions": [action for action in rule.actions if action in shown], "dept_owners": _dept_owners(rule, ctx),
                           "doc_types": list(rule.doc_types), "security_levels": list(rule.security_levels)} for rule in uploads],
     }

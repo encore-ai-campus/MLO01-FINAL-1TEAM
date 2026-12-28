@@ -488,7 +488,7 @@ def test_whoever_sees_every_document_opens_a_past_version_with_an_unreadable_hea
     """머리말은 볼 수 있는지 확인하려고 읽음: 모든 문서를 보는 범위면 확인할 것이 없음. 역할의 이름이 아니라 범위로 정함."""
     cur, old = version("v2.0", True), version("v1.0", eff_to=date(2026, 5, 31), head=head)
     pool = Pool([cur, old], body_for(cur, old))
-    seen = view(pool, c=ctx(role="CEO"), doc_version="v1.0")
+    seen = view(pool, c=ctx(role="COMPANY_ADMIN"), doc_version="v1.0")
     assert (seen.version_badge, [v.doc_version for v in seen.versions]) == ("previous", ["v2.0", "v1.0"])
     assert not [row for row in pool.audit if row[0] == "acl_denied"]
     every = Viewer((EVERY_DEPT,), None)
@@ -579,7 +579,7 @@ def test_doc_view_of_an_older_version_uses_that_versions_header_level(doc_level,
     """이전 판의 doc_view 는 그 판 머리말의 등급으로 판정(documents.md §6, 계약 5.1·4.14). 현행 판은 문서의 지금 등급."""
     cur, old = version("v2.0", current=True, level=doc_level), version("v1.0", head=head, level=doc_level)
     pool = Pool([cur, old], body_for(cur, old))
-    view(pool, c=ctx(role="CEO" if head in ("-", BROKEN) else "ADMIN", dept="ALL_EMP"), doc_version="v1.0")  # A급 판은 ADMIN 도 자기 부서가 머리말에 있어야 열려, 머리말 허용 부서와 맞춤
+    view(pool, c=ctx(role="COMPANY_ADMIN" if head in ("-", BROKEN) else "ADMIN", dept="ALL_EMP"), doc_version="v1.0")  # A급 판은 ADMIN 도 자기 부서가 머리말에 있어야 열려, 머리말 허용 부서와 맞춤
     assert [json.loads(a[3])["security_level"] for a in pool.audit] == [expected]
 
 

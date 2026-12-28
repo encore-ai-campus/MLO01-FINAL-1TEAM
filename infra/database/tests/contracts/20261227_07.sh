@@ -49,7 +49,7 @@ SELECT pg_temp.expect(pg_temp.rules(pg_temp.rule(), pg_temp.rule(jsonb_build_obj
 FROM unnest(ARRAY['view_audit', 'edit_dictionary', 'export_golden', 'manage_packs', 'edit_public_questions']) AS a(action), (VALUES ('"own_dept"'::jsonb), ('["FIN"]')) AS s(scope);
 SELECT pg_temp.expect(pg_temp.rules(pg_temp.rule(), bad.v), '23514') FROM (VALUES  -- the second rule is wrong
     (pg_temp.rule() - 'who'), (pg_temp.rule() - 'actions'), (pg_temp.rule() - 'scope'), (pg_temp.rule('{"doc_types": ["ojt_guide"]}')), ('null'::jsonb), ('[]'),
-    (pg_temp.rule('{"who": null}')), (pg_temp.rule('{"who": {}}')), (pg_temp.rule('{}', '{"typo": 1}')), (pg_temp.rule('{}', '{"roles": []}')), (pg_temp.rule('{}', '{"roles": ["CEO"]}')),
+    (pg_temp.rule('{"who": null}')), (pg_temp.rule('{"who": {}}')), (pg_temp.rule('{}', '{"typo": 1}')), (pg_temp.rule('{}', '{"roles": []}')), (pg_temp.rule('{}', '{"roles": ["COMPANY_ADMIN"]}')),
     (pg_temp.rule('{}', '{"roles": ["SYSTEM"]}')), (pg_temp.rule('{}', '{"depts": []}')), (pg_temp.rule('{}', '{"users": ["someone"]}')),
     (pg_temp.rule('{"actions": []}')), (pg_temp.rule('{"actions": ["browse"]}')), (pg_temp.rule('{"actions": ["review_feedback", "review_feedback"]}')), (pg_temp.rule('{"actions": [1]}')), (pg_temp.rule('{"actions": null}')),
     (pg_temp.rule('{"scope": 1}')), (pg_temp.rule('{"scope": null}')), (pg_temp.rule('{"scope": "FIN"}')), (pg_temp.rule('{"scope": []}')), (pg_temp.rule('{"scope": ["*"]}')),

@@ -40,7 +40,7 @@ def test_other_dept_of_a_view_is_another_business_dept_and_unknown_without_a_dep
     """열람 기록의 `other_dept`: 소관이 내 부서도 전사 공통도 아님. 볼 수 있는지와는 상관없음."""
     mine = person("DEPT_MANAGER", "FIN", extra=["HR"])
     assert [other_dept(mine, dept) for dept in ("FIN", "HR", "COMMON", "LGL")] == [False, False, False, True]
-    assert [other_dept(person("CEO", "HR"), dept) for dept in ("HR", "COMMON", "FIN")] == [False, False, True]
+    assert [other_dept(person("COMPANY_ADMIN", "HR"), dept) for dept in ("HR", "COMMON", "FIN")] == [False, False, True]
     nobody = AuthContext(principal_type="anonymous", active_pack="base", snapshot_at=mine.snapshot_at)
     for ctx in (nobody, *(person("EMPLOYEE", dept) for dept in (None, "", " "))):
         assert [other_dept(ctx, dept) for dept in ("FIN", "COMMON")] == [None, None]
@@ -52,12 +52,12 @@ def test_every_action_has_a_gate():
 
 
 def test_the_company_administrator_is_not_written_in_any_rule_and_does_everything():
-    ceo = granted(default_reader(person("CEO", None)), ())
-    assert permitted(ceo, *Action) and not ceo.needs_dept and any_of(visible_clauses(ceo)) == Sql("TRUE")
+    company_admin = granted(default_reader(person("COMPANY_ADMIN", None)), ())
+    assert permitted(company_admin, *Action) and not company_admin.needs_dept and any_of(visible_clauses(company_admin)) == Sql("TRUE")
     for doc in (OPEN, A_FIN, A_HR):
-        assert allowed_actions(ceo, doc, MANAGE) == MANAGE
-        assert all(decide(ceo, action, doc, to(A_HR)) == Decision(True) for action in Action)
-    assert not permitted(granted(default_reader(person("CEO", "FIN", status="PENDING")), ()), *Action)
+        assert allowed_actions(company_admin, doc, MANAGE) == MANAGE
+        assert all(decide(company_admin, action, doc, to(A_HR)) == Decision(True) for action in Action)
+    assert not permitted(granted(default_reader(person("COMPANY_ADMIN", "FIN", status="PENDING")), ()), *Action)
 
 
 def test_core_protection_is_asked_before_the_rules():
@@ -160,7 +160,7 @@ GOOD = {"who": {"roles": ["EMPLOYEE"]}, "actions": ["extend"], "scope": "all"}
 
 
 @pytest.mark.parametrize("change", [
-    {"who": {"roles": []}}, {"who": {"roles": ["CEO"]}}, {"who": {}}, {"who": {"roles": ["ADMIN", "ADMIN"]}},
+    {"who": {"roles": []}}, {"who": {"roles": ["COMPANY_ADMIN"]}}, {"who": {}}, {"who": {"roles": ["ADMIN", "ADMIN"]}},
     {"who": {"roles": ["ADMIN"], "depts": []}}, {"who": {"roles": ["ADMIN"], "depts": ["*", "HR"]}}, {"who": {"roles": ["ADMIN"], "depts": ["own_dept"]}},
     {"who": {"roles": ["ADMIN"], "users": []}}, {"who": {"roles": ["ADMIN"], "users": ["A" * 8 + "-0000-0000-0000-000000000000"]}},
     {"actions": []}, {"actions": ["approve"]}, {"actions": ["extend", "extend"]},

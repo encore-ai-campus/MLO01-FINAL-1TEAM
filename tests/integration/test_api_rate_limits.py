@@ -848,6 +848,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     assert RateSettings.model_validate(original).publication_data() == original
 
     tokenize.load_dictionary([], "archive-quota")  # 아래에서 서버의 사전 읽기를 가짜로 바꾸므로 검색이 쓸 사전을 여기서 올림
+    monkeypatch.setattr(api_main.ontology, "_current", api_main.ontology.OntologyDictionary(None, ()))
     path = tmp_path / "limits.yaml"
     monkeypatch.setenv("RAG_API_LIMITS_FILE", str(path))
     monkeypatch.setenv("RAG_RATE_LIMIT_KEY", KEY.hex())

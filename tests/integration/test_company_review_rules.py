@@ -20,7 +20,7 @@ from rag_shared.auth_context import get_auth_context
 from rag_shared.policy_settings import DEFAULTS
 
 WHO = {**PEOPLE, "emp_lgl": _ctx(HR, "EMPLOYEE", "LGL")}
-LAW, LOW, OJT, NA, DA = COMPANIES.values()
+LAW, LOW, OJT, NA, DA, *_ = COMPANIES.values()
 
 
 class Company:

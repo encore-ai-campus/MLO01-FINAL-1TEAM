@@ -96,10 +96,10 @@ def test_answer_evidence_refuses_values_that_turn_a_condition_off(raw):
         parse_setting("answer_evidence", raw)
 
 
-FORMATS = {"allowed": ["md", "docx", "hwpx", "pdf"], "review": ["docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60}
+FORMATS = {"allowed": ["md", "docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60}
 
 
-@pytest.mark.parametrize("change", [{"allowed": ["md"], "review": []}, {"review": ["md"]}, {"max_pages": 1, "timeout_seconds": 5},
+@pytest.mark.parametrize("change", [{"allowed": ["md"]}, {"allowed": ["pdf", "md"]}, {"max_pages": 1, "timeout_seconds": 5},
                                     {"max_pages": 600, "timeout_seconds": 300}])
 def test_upload_formats_accepts_the_ends_and_markdown_only(change):
     assert parse_setting("upload_formats", FORMATS | change).model_dump(mode="json") == FORMATS | change
@@ -107,8 +107,8 @@ def test_upload_formats_accepts_the_ends_and_markdown_only(change):
 
 @pytest.mark.parametrize("raw", [
     *({k: v for k, v in FORMATS.items() if k != name} for name in FORMATS), FORMATS | {"typo": 1},
-    FORMATS | {"allowed": ["docx", "hwpx", "pdf"]}, FORMATS | {"allowed": ["md"]}, FORMATS | {"allowed": ["md", "md"], "review": []},
-    FORMATS | {"allowed": ["md", "hwp"], "review": []}, FORMATS | {"review": ["pdf", "pdf"]}, FORMATS | {"review": None},
+    FORMATS | {"allowed": ["docx", "hwpx", "pdf"]}, FORMATS | {"allowed": []}, FORMATS | {"allowed": ["md", "md"]},
+    FORMATS | {"allowed": ["md", "hwp"]}, FORMATS | {"review": []}, FORMATS | {"review": ["pdf"]},
     *(FORMATS | {"max_pages": v} for v in (0, 601, "300", 300.0)), *(FORMATS | {"timeout_seconds": v} for v in (4, 301, True))])
 def test_upload_formats_rejects_what_the_db_check_rejects(raw):
     with pytest.raises(ValidationError):
@@ -201,18 +201,18 @@ def test_changed_values_are_accepted(key, value):
 
 @pytest.mark.parametrize("key, value", [
     ("account_permissions", {}),
-    ("account_permissions", {"rules": [{"who": {"roles": ["CEO"]}, "roles": ["*"]}]}),
-    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["CEO"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["COMPANY_ADMIN"]}, "roles": ["*"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["COMPANY_ADMIN"]}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": []}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*", "EMPLOYEE"]}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["EMPLOYEE", "EMPLOYEE"]}]}),
     # 부서가 없는 일은 `all` 만, 전사 관리자는 적지 않음
     ("feature_permissions", {"rules": [{"who": {"roles": ["AUDITOR"]}, "scope": "own_dept", "actions": ["view_audit"]}]}),
-    ("feature_permissions", {"rules": [{"who": {"roles": ["CEO"]}, "scope": "all", "actions": ["view_audit"]}]}),
+    ("feature_permissions", {"rules": [{"who": {"roles": ["COMPANY_ADMIN"]}, "scope": "all", "actions": ["view_audit"]}]}),
     ("feature_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ["view_audit", "view_audit"]}]}),
     ("feature_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "scope": ["*"], "actions": ["review_feedback"]}]}),
     ("feature_permissions", {"rules": [], "unknown": {}}),
-    ("ontology_policy", {"change_requests": {"roles": ["CEO"]}}),
+    ("ontology_policy", {"change_requests": {"roles": ["COMPANY_ADMIN"]}}),
     # 1.1 C8 · C9
     ("feedback_policy", {"transitions": {"in_review": ["resolved"]}}),
     ("feedback_policy", {"transitions": {"open": ["resolved"], "resolved": ["open"]}}),

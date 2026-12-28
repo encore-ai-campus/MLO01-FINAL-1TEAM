@@ -70,6 +70,12 @@ def test_a_header_that_cannot_be_read_waits_for_a_person():
     assert classify(Paper("배포와 코드 리뷰", "", is_unread=True), COMPANY, DEFAULTS["auto_classify"]).hold == "manual_review"
 
 
+@pytest.mark.parametrize("title, body, hold", [("배포와 코드 리뷰", "", None), ("배포와 코드 리뷰", "| 담당 | 900101 | 1234567 |", "manual_review"),
+                                               ("배포와 코드 리뷰 900101 1234567", "", "manual_review")])
+def test_a_number_left_after_masking_waits_for_a_person_in_any_format(title, body, hold):
+    assert judge(title, body).hold == hold
+
+
 def test_only_a_plain_department_is_published():
     pick = random.Random(7)
     words = [word for term in TERMS for word in term.words] + ["대외비", "전 직원", "공개", "제1조", "\n", "ALL_EMP", "PUBLIC"]

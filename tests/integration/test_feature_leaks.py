@@ -98,14 +98,14 @@ def test_random_rules_never_show_a_document_the_person_may_not_see(monkeypatch):
         async with server_apps(monkeypatch) as (owner, client, _):
             await seed_traces(owner)
             asked = {}
-            await save(client, "roles", with_roles(**{name: {"name": name} for name in MADE}), actor="ceo")
+            await save(client, "roles", with_roles(**{name: {"name": name} for name in MADE}), actor="company_admin")
             for name in ("head", "chief"):
                 await seat(owner, name)
             for seed in range(12):
                 rnd = random.Random(seed)
                 views, roles, rules = random_settings(rnd), random_roles(rnd), random_features(rnd)
                 for key, value, version in (("roles", roles, seed + 1), (VIEWS, views, seed), ("feature_permissions", rules, seed)):
-                    await save(client, key, value, version, actor="ceo")
+                    await save(client, key, value, version, actor="company_admin")
                 for name in ("mgr_fin", "new_hr", "emp_fin", "head", "chief"):
                     texts = await every_screen(client, name)
                     for doc in closed_to(name, views, roles):
@@ -124,7 +124,7 @@ def test_the_editor_of_permissions_who_takes_every_job_still_does_not_reach_grad
     async def run():
         async with server_apps(monkeypatch) as (owner, client, _):
             await seed_traces(owner)
-            await save(client, "roles", roles, actor="ceo")
+            await save(client, "roles", roles, actor="company_admin")
             await seat(owner, "head")
             await save(client, "feature_permissions", own, actor="head")
             before = await every_screen(client, "head")
@@ -147,16 +147,16 @@ def test_an_auditor_reads_the_details_only_with_every_document_open(monkeypatch,
     async def run():
         async with server_apps(monkeypatch) as (owner, client, _):
             await seed_traces(owner)
-            await save(client, "roles", roles, actor="ceo")
+            await save(client, "roles", roles, actor="company_admin")
             await seat(owner, "head")
-            await save(client, VIEWS, default | {"rules": [*default["rules"], rule(views or ["ALL_EMP", "own_dept"], ["DIVISION_HEAD"])]}, actor="ceo")
-            await save(client, "feature_permissions", {"rules": [{"who": {"roles": ["DIVISION_HEAD"]}, "scope": "all", "actions": ["view_audit"]}]}, actor="ceo")
+            await save(client, VIEWS, default | {"rules": [*default["rules"], rule(views or ["ALL_EMP", "own_dept"], ["DIVISION_HEAD"])]}, actor="company_admin")
+            await save(client, "feature_permissions", {"rules": [{"who": {"roles": ["DIVISION_HEAD"]}, "scope": "all", "actions": ["view_audit"]}]}, actor="company_admin")
             head = {"x-actor": "head"}
 
             async def seen(actor):
                 r = await client.get("/admin/v1/audit-logs", headers={"x-actor": actor}, params=AUDIT | {"trace_id": TRACE})
                 return {row["log_id"]: row for row in r.json()["logs"]}
-            mine, whole = await seen("head"), await seen("ceo")
+            mine, whole = await seen("head"), await seen("company_admin")
             assert mine.keys() == whole.keys() and len(mine) == 2 * len(DOCS)
             if everything:
                 assert mine == whole

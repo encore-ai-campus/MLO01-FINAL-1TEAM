@@ -1,7 +1,7 @@
 """접수 때 확정한 열람 범위 보존(#161 리뷰): 실제 개정 업로드 → 작업 대기 중 ADMIN 열람 값 변경 → 워커 처리.
 
 실권한 PG 17 + RustFS(꼴 test_document_workflow_e2e.py). 수동 검수는 FIN 부서 관리자 업로드 → ADMIN 승인,
-바로 게시는 ADMIN 업로드. 넓어지면 failed DATA:ACL_CHANGED · 대기 판 없음 · 문서 ACL 그대로, 같음 · 순서만 다름 · 좁아짐은 진행.
+바로 게시는 ADMIN 업로드(그렇게 정한 회사, `ADMIN_PUBLISHES`). 넓어지면 failed DATA:ACL_CHANGED · 대기 판 없음 · 문서 ACL 그대로, 같음 · 순서만 다름 · 좁아짐은 진행.
 """
 import asyncio
 import contextlib
@@ -9,6 +9,7 @@ import uuid
 from types import SimpleNamespace
 
 import openai
+from company_rules import ADMIN_PUBLISHES
 from fastapi import Request
 from test_api_documents_admin import ADMIN_UID, DOCS, _as, _ctx
 from test_api_documents_approval_scope import _app as _api_app
@@ -46,7 +47,7 @@ async def _env(s3, raw, tok, embedder=None):
         async def auth(request: Request):
             return CONTEXTS[request.headers.get("x-actor", "admin")]
 
-        pipe_app = _make_pipe_app(pipe_pool, s3, raw, CONTEXTS)
+        pipe_app = _make_pipe_app(pipe_pool, s3, raw, CONTEXTS, ADMIN_PUBLISHES)
         api_app = _api_app(app_pool)
         api_app.dependency_overrides[get_auth_context] = auth
         async with http(pipe_app) as pclient, http(api_app) as aclient:

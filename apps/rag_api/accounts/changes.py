@@ -15,7 +15,7 @@ ROLE_SQL = "UPDATE user_account SET role = $2 WHERE user_id = $1"
 END_DATE_SQL = "UPDATE user_account SET access_end_date = $2 WHERE user_id = $1"
 HAS_GRANTS_SQL = f"SELECT {has_grants('u')} FROM user_account u WHERE u.user_id = $1"
 DEACTIVATE_SQL = "UPDATE user_account SET status = 'inactive' WHERE user_id = $1"
-# 대표이사가 한 명인 회사(기본)에서 그 계정이 샜을 때: 끄면 시스템 관리자가 다음 대표이사를 정하게 되므로 끄지 못함. 비밀번호가 바뀌면 로그인 모듈의 트리거가 세션을 끊음
+# 전사 관리자가 한 명인 회사(기본)에서 그 계정이 샜을 때: 끄면 시스템 관리자가 다음 전사 관리자를 정하게 되므로 끄지 못함. 비밀번호가 바뀌면 로그인 모듈의 트리거가 세션을 끊음
 ONLY_ONE = "이 역할의 다음 사람을 먼저 정해 주세요. 계정이 샜다면 비밀번호를 바꾸세요. 바꾸면 들어와 있는 로그인이 모두 끊깁니다."
 REACTIVATE_SQL = "UPDATE user_account SET status = 'active', access_end_date = $2 WHERE user_id = $1"
 

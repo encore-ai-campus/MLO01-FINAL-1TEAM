@@ -17,6 +17,7 @@ import time
 import typing
 from collections.abc import Callable, Iterator
 
+from company_rules import COMPANIES
 from integration_common import MIGRATIONS
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY
 from pydantic import BaseModel, StrictBool, create_model
@@ -250,7 +251,7 @@ BASES: dict[str, list] = {
     "document_terms": [{"turn_on_after_grade_a": False}, {"turn_on_after_grade_a": True}],
     "law_sync": [DEFAULTS["law_sync"].model_dump(mode="json"),
                  {"enabled": False, "extra_law_ids": ["001872", "ADM-21828"], "excluded_law_ids": ["000001", "ADM-1"]}],
-    "upload_formats": [_formats(), _formats(allowed=["md"], review=[]), _formats(review=["md", "pdf"], max_pages=600, timeout_seconds=300)],
+    "upload_formats": [_formats(), _formats(allowed=["md"]), _formats(allowed=["pdf", "md"], max_pages=600, timeout_seconds=300)],
     "answer_record": [DEFAULTS["answer_record"].model_dump(mode="json"), {"mode": "off", "pending_hours": 1, "keep_days": 7},
                       {"mode": "feedback_only", "pending_hours": 168, "keep_days": 365}],
     "candidate_extraction": [DEFAULTS["candidate_extraction"].model_dump(mode="json"), {"enabled": False, "open_limit": 1, "docs_per_night": 1, "retry_days": 0},
@@ -288,7 +289,7 @@ BASES: dict[str, list] = {
 }
 
 # 규칙에 적는 역할: 있는 이름, 회사가 만든 이름, 적지 못하는 이름, 꼴이 틀린 이름
-ROLE_NAMES = ("ADMIN", "DIVISION_HEAD", "A2", "R" * 32, "CEO", "SYSTEM", "R" * 33, "R", "2A", "_A", "admin", "Admin", "DIVISION-HEAD", "ADMIN\n", " ADMIN", "본부장", "É2", "*", "")
+ROLE_NAMES = ("ADMIN", "DIVISION_HEAD", "A2", "R" * 32, "COMPANY_ADMIN", "SYSTEM", "R" * 33, "R", "2A", "_A", "admin", "Admin", "DIVISION-HEAD", "ADMIN\n", " ADMIN", "본부장", "É2", "*", "")
 # 서로 걸린 규칙(자동 예에도 들지만 이름을 대고 둠): 기본값 예 하나에서 바꾼 것
 _PII = DEFAULTS["input_pii_policy"]
 RELATED: dict[str, list] = {
@@ -345,8 +346,8 @@ RELATED: dict[str, list] = {
     ],
     "upload_formats": [
         *(_formats(**change) for change in (
-            {"allowed": ["docx", "hwpx", "pdf"]}, {"allowed": ["md"]}, {"allowed": ["md", "pdf"], "review": ["docx"]}, {"allowed": ["pdf", "md"], "review": ["pdf"]},
-            {"allowed": ["MD"], "review": []}, {"allowed": [["md"]], "review": []}, {"max_pages": 0}, {"max_pages": 1}, {"max_pages": 600}, {"max_pages": 601},
+            {"allowed": ["docx", "hwpx", "pdf"]}, {"allowed": ["md"]}, {"allowed": ["md", "pdf"]}, {"review": []}, {"review": ["pdf"]},
+            {"allowed": ["MD"]}, {"allowed": [["md"]]}, {"max_pages": 0}, {"max_pages": 1}, {"max_pages": 600}, {"max_pages": 601},
             {"timeout_seconds": 4}, {"timeout_seconds": 5}, {"timeout_seconds": 300}, {"timeout_seconds": 301})),
     ],
     "answer_record": [DEFAULTS["answer_record"].model_dump(mode="json") | change for change in (
@@ -361,7 +362,7 @@ RELATED: dict[str, list] = {
         *({"sensitive_depts": v} for v in (["HR", "HR"], ["*"], ["PUBLIC"], ["ALL_EMP"], ["own_dept"], ["HR "], [""], ["가" * 32], ["가" * 33], [1], "HR", None, [f"D{n}" for n in range(50)], [f"D{n}" for n in range(51)])),
         *({"hold_dept": v} for v in ("HR", "", "*", "PUBLIC", "ALL_EMP", "own_dept", "all", " HR", "가" * 33, ["COMMON"], None, 1)),
         *({name: v} for name in ("hold_words", "rule_title_words", "form_title_words") for v in (["가"], ["가나"], ["가" * 40], ["가" * 41], [" 가나"], ["가나\n"], ["가나", "가나"], ["가 나"], [1], "가나", [f"낱말{n}" for n in range(50)], [f"낱말{n}" for n in range(51)], None)),
-        {"publish_clear": 1})],
+        *({"publish_clear": v} for v in (True, False, "true", 1, None, [])), {"publish_formats": ["md"]})],
     "capture": [_changed("capture", **change) for change in (
         *({"max_bytes": n} for n in (0, 1, 10_485_760, 10_485_761, 5.0, "5", True)), {"enabled": 1}, {"enabled": None},
         *({"code_prefixes": v} for v in (["ERR-", "ERR-"], ["E"], ["E" * 20], ["E" * 21], ["ERR_", "HR-"], ["9ERR"], ["-"], ["ERR.*"], ["(E+)+"], ["ERR -"], [" ERR"], ["ERR-\n"], ["오류-"], ["ÉRR"], [""], [1], [["ERR-"]], "ERR-", None,
@@ -382,7 +383,12 @@ RELATED: dict[str, list] = {
         *(_work({"actions": actions}) for actions in (                                      # 바로 게시 · 종류 바꾸기에 올리기가 같은 줄에
             ["publish_new"], ["publish_version"], ["change_doc_type"], ["upload_new", "publish_version"], ["upload_version", "publish_new"],
             ["upload_new", "change_doc_type"], ["approve", "publish_new"], ["publish_new", "upload_new"], ["change_doc_type", "upload_version"])),
+        _work({"formats": ["md"]}), *COMPANIES.values(),                                    # 형식은 규칙의 칸이 아님. 회사 예는 모두 받음
         _work({"actions": ["publish_new"]}, {"actions": ["upload_new"]}),                  # 다른 줄의 올리기는 세지 않음
+        *(_work(deny=[{"who": {"roles": roles}, "actions": actions, "when": "uploaded_by_me"}]) for roles in (
+            *([role] for role in ROLE_NAMES), ["COMPANY_ADMIN", "ADMIN"], ["ADMIN", "COMPANY_ADMIN"], ["COMPANY_ADMIN", "COMPANY_ADMIN"], ["ADMIN", "COMPANY_ADMIN", "COMPANY_ADMIN"], ["COMPANY_ADMIN", "SYSTEM"], ["COMPANY_ADMIN", 1], ["COMPANY_ADMIN", ["COMPANY_ADMIN"]], [], "COMPANY_ADMIN", {"COMPANY_ADMIN": 1}, None)
+          for actions in (["publish_new"], ["publish_version", "approve"], ["publish_new", "publish_new"], ["upload_version"])),
+        *(_work({"who": {"roles": [role]}}) for role in ROLE_NAMES),                       # 규칙에는 전사 관리자를 못 적음
         *(_work(deny=[deny]) for deny in (
             {"who": {"roles": ["ADMIN"]}, "actions": ["approve"]}, {"who": {"roles": ["ADMIN"]}, "actions": ["approve"], "when": "always"},
             {"who": {"roles": ["ADMIN"]}, "actions": ["upload_new"], "when": "uploaded_by_me"}, {"who": {"roles": ["ADMIN"]}, "actions": [], "when": "uploaded_by_me"})),
@@ -396,10 +402,10 @@ RELATED: dict[str, list] = {
     ],
     "roles": [
         *(_roles(**{role: {"name": "새 역할"}}) for role in ROLE_NAMES),
-        *(_roles(**{role: {"name": "바꾼 이름", "grade_a": depts}}) for role in ("CEO", "ADMIN", "DEPT_MANAGER", "NEW_HIRE", "DIVISION_HEAD") for depts in (
+        *(_roles(**{role: {"name": "바꾼 이름", "grade_a": depts}}) for role in ("COMPANY_ADMIN", "ADMIN", "DEPT_MANAGER", "NEW_HIRE", "DIVISION_HEAD") for depts in (
             "all", [], ["own_dept"], ["extra_depts"], ["extra_depts", "own_dept"], ["HR"], ["own_dept", "HR"], ["own_dept", "own_dept"], ["own_dept", "all"], ["*"], ["PUBLIC"], ["HR", "ALL_EMP"], "HR",
             ["own_dept", "가" * 32], ["own_dept", "가" * 33], ["own_dept", 1], [["own_dept"]])),
-        *(_roles(**{role: {"name": "바꾼 이름", "can": can}}) for role in ("CEO", "ADMIN", "EMPLOYEE", "DIVISION_HEAD") for can in (
+        *(_roles(**{role: {"name": "바꾼 이름", "can": can}}) for role in ("COMPANY_ADMIN", "ADMIN", "EMPLOYEE", "DIVISION_HEAD") for can in (
             [], ["review_a"], ["change_a_access"], ["edit_permissions", "change_a_access"], ["change_a_access", "change_a_access"], ["open_extra_a"], ["approve"], "review_a")),
         *(_roles(HEAD={"name": name}) for name in ("사원", "사원 ", "가" * 50, "가" * 51, "A", "a\x00b")),
     ],
@@ -539,6 +545,7 @@ for _key in MODELS:
     # 저장 API 는 모델 덤프를 넣으므로 바른 예마다의 덤프도 받아야 함(기본값에 안 나오는 중첩 모델의 새 항목을 잡음)
     MUST_ACCEPT[_key] = [VALUES[_key].model_dump(mode="json"),
                          *(MODELS[_key].model_validate_json(json.dumps(b)).model_dump(mode="json") for b in BASES[_key])]
+MUST_ACCEPT["upload_review_permissions"] += COMPANIES.values()
 
 # 앞뒤 공백 판정: strip() 이 지우는 글자 하나하나와 지우지 않는 닮은 글자를 앞 · 뒤에 붙임
 WHITESPACE: dict[str, list] = {

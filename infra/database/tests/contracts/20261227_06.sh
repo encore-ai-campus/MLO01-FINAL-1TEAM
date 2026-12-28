@@ -4,8 +4,10 @@ container=$1 database=$2
 psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U postgres -v ON_ERROR_STOP=1 -d "$database" "$@"; }
 mig_file="infra/database/migrations/v2.1/20261227_06_doc_align.sql"
 data_file="infra/database/proposals/v2.4/doc-align.data.sql"
+rollback_file="infra/database/proposals/v2.4/upload-formats-review.rollback.sql"
 state() {
-    psql_fixture -c "SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_check_setting_document_review_cycle(jsonb)'::regprocedure) ORDER BY 1"
+    psql_fixture -c "SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_check_setting_document_review_cycle(jsonb)'::regprocedure, 'public.fn_check_setting_upload_review_permissions(jsonb)'::regprocedure) ORDER BY 1"
+    psql_fixture -c "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conname = 'chk_system_setting_upload_formats'"
     psql_fixture -c "SELECT relname, relowner::regrole, relacl FROM pg_class WHERE oid IN ('public.ontology_concept'::regclass, 'public.knowledge_assertion'::regclass, 'public.review_task'::regclass) ORDER BY 1"
     psql_fixture -c "SELECT task_id, task_type, target_id, target_dept_owner, reason, status FROM public.review_task ORDER BY task_id"
     psql_fixture -c "SELECT doc_id, is_admin_review_needed, review_reason, updated_at FROM public.document ORDER BY 1"
@@ -45,6 +47,17 @@ SELECT pg_temp.expect('rag_app', format('INSERT INTO public.system_setting (sett
     '{"default_months": 6, "expiry_notice_days": 30, "rules": [{"doc_types": ["official_policy"], "chapters": ["ch01"], "months": 12}]}'::jsonb || change), want) FROM (VALUES
     ('{}'::jsonb, ''), ('{"doc_types": ["official_policy", "ojt_guide"]}', ''), ('{"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]}', ''),
     ('{"doc_types": []}', '23514'), ('{"doc_types": null}', '23514'), ('{"doc_types": "ojt_guide"}', '23514'), ('{"doc_types": ["law"]}', '23514'), ('{"doc_types": ["ojt_guide", "ojt_guide"]}', '23514'), ('{"include_packs": true}', ''), ('{"include_packs": false}', ''), ('{"include_packs": null}', '23514'), ('{"include_packs": "true"}', '23514'), ('{"include_packs": 1}', '23514'), ('{"typo": 1}', '23514'), ('{"rules": null}', '23514')) AS c(change, want);
+SELECT pg_temp.expect('rag_app', format('INSERT INTO public.system_setting (setting_key, setting_value) VALUES (''upload_formats'', %L) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value',
+    '{"allowed": ["md", "pdf"], "max_pages": 300, "timeout_seconds": 60}'::jsonb || change), want) FROM (VALUES
+    ('{}'::jsonb, ''), ('{"allowed": ["md"]}', ''), ('{"review": []}', '23514'), ('{"review": ["pdf"]}', '23514'), ('{"allowed": ["pdf"]}', '23514'),
+    ('{"allowed": ["md", "hwp"]}', '23514'), ('{"max_pages": 601}', '23514'), ('{"timeout_seconds": 4}', '23514')) AS c(change, want);
+SELECT pg_temp.expect('rag_app', format('INSERT INTO public.system_setting (setting_key, setting_value) VALUES (''upload_review_permissions'', %L) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value',
+    jsonb_build_object('rules', rules, 'deny', jsonb_build_array('{"who": {"roles": ["COMPANY_ADMIN"]}, "actions": ["publish_new", "publish_version"], "when": "uploaded_by_me"}'::jsonb || ban), 'block_overwrite_pending_review', true)), want) FROM (VALUES
+    ('[]'::jsonb, '{}'::jsonb, ''), ('[]', '{"actions": ["publish_new", "approve"]}', ''), ('[]', '{"who": {"roles": ["DEPT_MANAGER", "COMPANY_ADMIN"], "depts": ["FIN"]}}', ''), ('[]', '{"who": {"roles": ["ADMIN"]}}', ''),
+    ('[]', '{"who": {"roles": ["COMPANY_ADMIN", "COMPANY_ADMIN"]}}', '23514'), ('[]', '{"who": {"roles": ["COMPANY_ADMIN", "SYSTEM"]}}', '23514'), ('[]', '{"who": {"roles": []}}', '23514'), ('[]', '{"who": {"roles": "COMPANY_ADMIN"}}', '23514'), ('[]', '{"who": {}}', '23514'),
+    ('[]', '{"who": "COMPANY_ADMIN"}', '23514'), ('[]', '{"who": {"roles": ["COMPANY_ADMIN"], "depts": []}}', '23514'), ('[]', '{"actions": ["upload_new"]}', '23514'), ('[]', '{"when": "always"}', '23514'),
+    ('[{"who": {"roles": ["COMPANY_ADMIN"]}, "scope": "all", "actions": ["upload_new"]}]', '{}', '23514')) AS c(rules, ban, want);
+SELECT pg_temp.expect('rag_app', 'INSERT INTO public.system_setting (setting_key, setting_value) VALUES (''document_permissions'', ''{"rules": [{"who": {"roles": ["COMPANY_ADMIN"]}, "scope": "all", "actions": ["browse"]}]}'')', '23514');
 ROLLBACK;
 SQL
 
@@ -125,8 +138,42 @@ before=$(state)
 } | psql_fixture
 test "$(state)" = "$before"
 
-# 7. Migration history: every versioned file up to this one, read from the folder.
+# 7. upload_formats as the release before stored it, with the review list: the migration stops, names the key and leaves the row and
+#    the old check as they were. After the row is deleted it applies. The undo then gives a row of the new shape the review list the
+#    older release needs, every accepted format but md, under the old check, and leaves a row that already has one alone.
+review_row='{"allowed": ["md", "pdf", "docx"], "review": ["pdf"], "max_pages": 7, "timeout_seconds": 60}'
+undo() { sed -e '/^BEGIN;$/d' -e '/^COMMIT;$/d' "$rollback_file"; }  # its statements inside the transaction of this test
+test "$(grep -cxE 'BEGIN;|COMMIT;' "$rollback_file")" = 2
+as_before() {  # the state of 20261227_05, reached with the undo
+    undo
+    printf "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('upload_formats', '%s') ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value;\n" "$review_row"
+}
+stored="SELECT setting_value::text FROM public.system_setting WHERE setting_key = 'upload_formats';"
+if output=$({ printf 'BEGIN;\nSET LOCAL ROLE rag_db_migrator;\n'; as_before; cat "$mig_file"; printf '\nROLLBACK;\n'; } | psql_fixture 2>&1); then
+    echo 'contract 20261227_06: a stored review list did not stop the migration'
+    exit 1
+fi
+grep -F 'system_setting values fail the new checks for: upload_formats.' <<<"$output"
+output=$({
+    printf 'BEGIN;\nSET LOCAL ROLE rag_db_migrator;\n'
+    as_before
+    printf 'SAVEPOINT deploy;\n\\set ON_ERROR_STOP off\n'
+    cat "$mig_file"
+    printf '\nROLLBACK TO deploy;\n\\set ON_ERROR_STOP on\n%s\n' "$stored"
+    printf "DELETE FROM public.system_setting WHERE setting_key = 'upload_formats';\n"
+    cat "$mig_file" "$mig_file"
+    printf "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('upload_formats', '%s'::jsonb - 'review');\n" "$review_row"
+    undo
+    printf '%s\n' "$stored"
+    undo
+    printf '%s\nROLLBACK;\n' "$stored"
+} | psql_fixture 2>/dev/null)
+undone='{"review": ["pdf", "docx"], "allowed": ["md", "pdf", "docx"], "max_pages": 7, "timeout_seconds": 60}'
+test "$output" = "$(psql_fixture -c "SELECT '$review_row'::jsonb::text")"$'\n'"$undone"$'\n'"$undone"
+test "$(state)" = "$before"
+
+# 8. Migration history: every versioned file up to this one, read from the folder.
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261227_06 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261227_06 review cycle types and packs, audit guard, term update revoked, existing rows kept, names, open tasks and flags by the separate file, owner gate, idempotent\n'
+printf 'PASS: 20261227_06 review cycle types and packs, audit guard, term update revoked, existing rows kept, names, open tasks and flags by the separate file, upload_formats without review, a stored review list stops it, undo, bans that turn the review on and name the company administrator, owner gate, idempotent\n'

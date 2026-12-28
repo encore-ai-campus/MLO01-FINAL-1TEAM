@@ -37,7 +37,7 @@ def test_terms_of_the_documents_one_may_see_that_the_dictionary_lacks():
                 assert status == 200, out
                 return [(t["term"], t["documents"], t["doc_ids"]) for t in out["terms"]]
             assert await found("admin") == [("안심번호", 3, ["D-1", "D-2", "D-3"]), ("SKU", 2, ["D-1", "D-2"]), ("징계위", 1, ["D-3"])]
-            assert await found("ceo") == await found("admin") and await found("admin", limit=1) == [("안심번호", 3, ["D-1", "D-2", "D-3"])]
+            assert await found("company_admin") == await found("admin") and await found("admin", limit=1) == [("안심번호", 3, ["D-1", "D-2", "D-3"])]
             for actor in ("fin", "emp"):
                 assert await w.refused(actor, "GET", TERMS) == (403, "ROLE_REQUIRED")
             w.set(feature_permissions=feature_rules(("DEPT_MANAGER", "all", ["edit_dictionary"])))

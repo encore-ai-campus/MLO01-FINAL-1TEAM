@@ -56,7 +56,7 @@ SELECT pg_temp.expect(k, v, '23514') FROM (VALUES
     ('auto_classify', '{"sensitive_share": 1.1}'), ('auto_classify', '{"sensitive_depts": ["HR", "HR"]}'), ('auto_classify', '{"sensitive_depts": ["*"]}'), ('auto_classify', '{"sensitive_depts": "HR"}'),
     ('auto_classify', '{"hold_dept": "PUBLIC"}'), ('auto_classify', '{"hold_dept": "ALL_EMP"}'), ('auto_classify', '{"hold_dept": "*"}'), ('auto_classify', '{"hold_dept": ["COMMON"]}'), ('auto_classify', '{"hold_dept": ""}'),
     ('auto_classify', '{"hold_words": ["x"]}'), ('auto_classify', '{"hold_words": [" 극비"]}'), ('auto_classify', '{"hold_words": [1]}'), ('auto_classify', '{"rule_title_words": ["규정", "규정"]}'), ('auto_classify', '{"form_title_words": ["x"]}'), ('auto_classify', '{"form_title_words": null}'),
-    ('auto_classify', '{"publish_clear": null}'), ('auto_classify', '{"typo": 1}'),
+    ('auto_classify', '{"publish_clear": null}'), ('auto_classify', '{"publish_clear": "true"}'), ('auto_classify', '{"publish_formats": ["md"]}'), ('auto_classify', '{"typo": 1}'),
     ('builder_limits', '{"heading_max_chars": 99}'), ('builder_limits', '{"heading_max_chars": 200001}'), ('builder_limits', '{"sources_max_items": 0}'), ('builder_limits', '{"sections_max_items": 201}'),
     ('builder_limits', '{"evidence_max_chars": null}'), ('builder_limits', '{"typo": 1}')) AS bad(k, v);
 RESET ROLE;

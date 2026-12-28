@@ -3,6 +3,7 @@
 import asyncio
 
 import pytest
+from company_rules import ADMIN_PUBLISHES
 from fakes import real_tokenizer_path
 from storage_fakes import MemoryOriginalStore
 from test_api_documents_admin import ADMIN_UID, DOCS, _as, _ctx, _make_app
@@ -49,7 +50,7 @@ def scene(tokenizer, fn, sql=None):
             contexts = {"admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"), "fin_mgr": _ctx(FIN, "DEPT_MANAGER", "FIN"),
                         "hr_mgr": _ctx(HR, "DEPT_MANAGER", "HR")}
             store = MemoryOriginalStore()
-            pipe, api = _make_pipe_app(pipe_pool, None, "raw", contexts), _make_app(app_pool)
+            pipe, api = _make_pipe_app(pipe_pool, None, "raw", contexts, ADMIN_PUBLISHES), _make_app(app_pool)
             if sql is not None:
                 spy = SqlSpy(pipe_pool, sql)
                 pipe.state.lookup_doc, pipe.state.lookup_previous = ingestion.pg_lookup(spy), ingestion.pg_previous(spy)

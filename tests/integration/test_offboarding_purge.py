@@ -490,7 +490,7 @@ def test_a_file_that_cannot_be_read_is_counted_and_not_removed(scene):
         await k.owner.execute("UPDATE document_version SET raw_markdown = replace(raw_markdown, 'Kim@Example.com', '-')")
         await k.owner.execute("UPDATE chunk_history SET content = replace(content, 'Kim@Example.com', '-')")
         await k.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_formats', $1::jsonb)",
-                              json.dumps({"allowed": ["md", "docx"], "review": ["docx"], "max_pages": 300, "timeout_seconds": 60}))
+                              json.dumps({"allowed": ["md", "docx"], "max_pages": 300, "timeout_seconds": 60}))
         await k.leaves()
         from rag_pipeline.convert.errors import ConvertError
         from rag_pipeline.offboarding import places

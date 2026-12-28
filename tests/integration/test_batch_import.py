@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from convert_files import docx, p
 from fakes import real_tokenizer_path
-from formats_common import check_number
+from formats_common import FORM, check_number
 from job_logs import job_logs
 from test_api_documents_admin import ADMIN_UID, _ctx
 from test_api_rate_limits import FIN
@@ -163,6 +163,10 @@ def test_a_held_document_opens_after_it_is_approved_and_then_moved(batch):
         assert (await s.call("POST", f"{at}/versions/{version}/approve", "admin")).status_code == 409
         back = {"dept_owner": "COMMON", "allowed_depts": ["COMMON"], "security_level": "B", "reason": "다시"}
         assert (await s.call("PATCH", f"{at}/acl", "admin", json=back)).status_code == 200
+        # 명령을 돌린 사람이 쓴 글이 아니라, 자기가 올린 것의 승인 금지를 묻지 않음. 목록 · 상세의 버튼도 같음
+        [shown] = [d for d in (await s.call("GET", "?view=review", "admin")).json()["documents"] if d["doc_id"] == doc["doc_id"]]
+        detail = (await s.call("GET", at, "admin")).json()
+        assert shown["pending"]["can_approve"] is detail["pending"]["can_approve"] is True
         res = await s.call("POST", f"{at}/versions/{version}/approve", "admin")
         assert res.status_code == 202, res.text
         await b.c.work()
@@ -342,7 +346,7 @@ def test_marks_of_secrecy_in_names_and_headers(batch):
         b.put("개발팀/보통 규정.docx", word(*rule, header1=stamp("사규집")))
         got = {path.removeprefix("개발팀/"): row[0] for path, row in (await b.apply()).items()}
         assert got == {"극비/계획.md": "못 넣음", "극비_인수합병_배포.md": "못 넣음", "머리글 규정.docx": "못 넣음", "대외비/단가.md": "보류", "배포(대외비).md": "보류",
-                       "바닥글 규정.docx": "보류", "로고 규정.docx": "보류", "보통 규정.docx": "검수 대기"}
+                       "바닥글 규정.docx": "보류", "로고 규정.docx": "보류", "보통 규정.docx": "게시"}
         assert {d["title"]: d["allowed_depts"] for d in await b.documents()} == {"배포 절차와 코드 리뷰": ["COMMON"], "바닥글 규정": ["COMMON"], "로고 규정": ["COMMON"], "보통 규정": ["ENG"]}
         assert await b.owner.fetchval("SELECT count(*) FROM document_version v WHERE v::text LIKE '%사규집%'") == 0  # 뺀 글은 저장하지 않음
     batch(go)
@@ -455,6 +459,45 @@ def test_word_files_and_the_settings_of_the_company(batch):
         await b.setting(hold_dept="NONE")
         code, _, err = await b.command("--apply")
         assert code == 1 and "hold_dept" in err
+    batch(go)
+
+
+@in_folder
+def test_an_import_publishes_clear_documents_of_every_format(batch):
+    """설정은 기본값. Word 도 Markdown 처럼 바로 게시. 가린 뒤에 번호가 남은 것은 Markdown 이어도 확인 표에 보류로 나오고 게시되지 않음."""
+    def word(*texts):
+        return docx(*(p(f"<w:r><w:t>{text}</w:t></w:r>") for text in ("제1조(목적) 배포와 코드 리뷰를 정한다.", *texts)))
+
+    async def go(b):
+        b.put("개발/배포 규정.docx", word("제2조(기한) 하루 안에 한다."))
+        b.put("개발/배포 담당 규정.docx", word("담당 900101 1234567"))
+        b.put("개발/절차.md", CLEAR)
+        b.put("개발/연락망.md", "# 배포 연락망과 코드 리뷰\n\n| 담당 | 900101 | 1234567 |\n")
+        want = {"개발/배포 규정.docx": "게시", "개발/배포 담당 규정.docx": "보류", "개발/절차.md": "게시", "개발/연락망.md": "보류"}
+        _, out, _ = await b.command()
+        assert {name: row.split(" | ")[1] for name in want for row in out.splitlines() if row.startswith(name)} == want
+        assert {name: row[0] for name, row in (await b.apply()).items()} == want
+        assert {d["title"]: d["version_status"] for d in await b.documents()} == {"배포 규정": "active", "배포 담당 규정": "pending_review", "배포 절차와 코드 리뷰": "active",
+                                                                             "배포 연락망과 코드 리뷰": "pending_review"}
+    batch(go)
+
+
+@in_folder
+def test_what_the_same_person_uploads_by_hand_is_still_theirs(batch):
+    """이관 명령을 돌린 사람이 화면에서 올린 것과, 이관한 문서에 손으로 올린 새 판은 스스로 승인하지 못함."""
+    async def go(b):
+        b.put("개발/배포.md", CLEAR)
+        await b.apply()
+        s = b.c.s
+        new = await s.upload("글.md", "## 제1조\n글이다.\n".encode(), "admin", **FORM)
+        again = await s.upload("글.md", "## 제1조\n고친 글이다.\n".encode(), "admin", mode="new_version", doc_id="IT-ENG-001", effective_from="2026-12-01")
+        assert (new.status_code, again.status_code) == (202, 202), again.text
+        await b.c.work()
+        for doc_id in (new.json()["doc_id"], "IT-ENG-001"):
+            version = await b.owner.fetchval("SELECT version_id FROM document_version WHERE doc_id = $1 AND version_status = 'pending_review'", doc_id)
+            assert (await s.call("GET", f"/{doc_id}", "admin")).json()["pending"]["can_approve"] is False
+            res = await s.call("POST", f"/{doc_id}/versions/{version}/approve", "admin")
+            assert (res.status_code, res.json()["error"]["message"]) == (403, "본인이 올린 문서는 직접 승인할 수 없습니다.")
     batch(go)
 
 

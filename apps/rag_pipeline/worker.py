@@ -37,7 +37,7 @@ from rag_pipeline.config import (
 )
 from rag_pipeline import conflict_check
 from rag_pipeline.convert.errors import IMPORT_NOTICES
-from rag_pipeline.convert_step import ConvertTurn, convert_original, version_warnings
+from rag_pipeline.convert_step import ConvertTurn, convert_original, must_be_read, version_warnings
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
 from rag_pipeline.document_state import State, finished_versions, read_state, reusable_embeddings, stored_texts
@@ -78,7 +78,6 @@ from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.policy.document_view import Viewer, restored_view
 from rag_shared.processing import Branch, Processed, process_document, read_source
 from rag_shared.review_tasks import DocTask, open_task, refresh_flags, reject_pending
-from rag_shared.salary import tells_of_pay
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
@@ -372,13 +371,12 @@ class Worker:
                 return "failed", " ".join(p.branch.errors), None
             if kind == "skip":
                 return "skipped", "SKIP:UNCHANGED", None
-            if p.body is not None:
-                job.convert_warnings = version_warnings(converted, p.meta["title"], p.body, p.pii_counts.get("salary", 0)) + job.import_notices
-                job.requires_review |= tells_of_pay(job.convert_warnings)  # 올린 사람이 누구든 사람이 본 뒤에 게시
-            if kind in ("new_doc", "version_up") and job.requires_review:
-                p = _for_review(p)
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
+            job.convert_warnings = version_warnings(converted, p.meta["title"], p.body, p.pii_counts.get("salary", 0)) + job.import_notices
+            job.requires_review |= await must_be_read(self, conn, job)
+            if kind in ("new_doc", "version_up") and job.requires_review:
+                p = _for_review(p)
             await self._embed(conn, p.compute, vectors)
             policy = await job_policy(conn, "document_conflicts", self.last_policy, job.trace_id)
             conflicts = await conflict_check.check(conn, conflict_check.upload_of(p, doc, vectors, job.uploader_view()), policy, self.conflict_weights.now)

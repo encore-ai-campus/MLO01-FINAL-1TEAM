@@ -11,7 +11,7 @@ catalog() {
 }
 
 # 1. Five names; the foreign key instead of the fixed values; two validated CHECKs; only rag_app reads and adds names.
-test "$(psql_fixture -c "SELECT string_agg(role_id, ',' ORDER BY role_id) FROM public.account_role")" = admin,ceo,dept_manager,employee,new_hire
+test "$(psql_fixture -c "SELECT string_agg(role_id, ',' ORDER BY role_id) FROM public.account_role")" = admin,company_admin,dept_manager,employee,new_hire
 test "$(psql_fixture -c "SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint WHERE conrelid = 'public.user_account'::regclass AND conname IN ('user_account_role_check', 'fk_user_account_role', 'chk_user_account_admin_without_extra_depts') AND convalidated")" = chk_user_account_admin_without_extra_depts,fk_user_account_role
 test "$(psql_fixture -c "SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass AND conname IN ('chk_system_setting_roles', 'chk_system_setting_account_permissions') AND convalidated")" = 2
 test "$(psql_fixture -c "SELECT string_agg(r || ':' || p, ',' ORDER BY r, p) FROM unnest(ARRAY['rag_app', 'rag_pipeline', 'rag_batch']) r, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p WHERE has_table_privilege(r, 'public.account_role', p)")" = rag_app:INSERT,rag_app:SELECT
@@ -40,16 +40,16 @@ CREATE FUNCTION pg_temp.setting(p_key text, p_value jsonb) RETURNS text LANGUAGE
 $f$;
 -- The value of roles with one more role, or with one of the first roles changed.
 CREATE FUNCTION pg_temp.roles(p_name text DEFAULT 'DIVISION_HEAD', p_role jsonb DEFAULT '{"name": "head", "grade_a": ["ENG", "own_dept"], "can": ["change_a_access"]}') RETURNS jsonb LANGUAGE sql AS $f$
-    SELECT jsonb_build_object('roles', '{"CEO": {"name": "c"}, "ADMIN": {"name": "a", "grade_a": ["own_dept"], "can": ["change_a_access", "review_a", "edit_permissions"]},
+    SELECT jsonb_build_object('roles', '{"COMPANY_ADMIN": {"name": "c"}, "ADMIN": {"name": "a", "grade_a": ["own_dept"], "can": ["change_a_access", "review_a", "edit_permissions"]},
         "DEPT_MANAGER": {"name": "m", "grade_a": ["own_dept", "extra_depts"]}, "EMPLOYEE": {"name": "e"}, "NEW_HIRE": {"name": "n"}}'::jsonb || jsonb_build_object(p_name, p_role))
 $f$;
 INSERT INTO public.user_account (user_id, login_id, name) VALUES ('00000000-0000-4000-8000-0000000005c5', 'contract-roles', 'contract');
 SET LOCAL ROLE rag_app;
 SELECT pg_temp.expect(format('INSERT INTO public.account_role (role_id) VALUES (%L)', name), want) FROM (VALUES
-    ('division_head', ''), ('a2', ''), (repeat('r', 32), ''), ('ceo', '23505'), ('system', '23514'), ('r', '23514'), ('Head', '23514'), ('2a', '23514'), ('a-b', '23514'), (repeat('r', 33), '22001')) AS c(name, want);
+    ('division_head', ''), ('a2', ''), (repeat('r', 32), ''), ('company_admin', '23505'), ('system', '23514'), ('r', '23514'), ('Head', '23514'), ('2a', '23514'), ('a-b', '23514'), (repeat('r', 33), '22001')) AS c(name, want);
 SELECT pg_temp.expect(sql, '42501') FROM (VALUES ('DELETE FROM public.account_role'), ('UPDATE public.account_role SET role_id = role_id'), ('TRUNCATE public.account_role')) AS c(sql);
 SELECT pg_temp.expect(format('UPDATE public.user_account SET role = %L WHERE user_id = ''00000000-0000-4000-8000-0000000005c5''', role), want) FROM (VALUES
-    ('ceo', ''), ('admin', ''), ('division_head', '23503'), ('CEO', '23503'), ('owner', '23503')) AS c(role, want);
+    ('company_admin', ''), ('admin', ''), ('division_head', '23503'), ('COMPANY_ADMIN', '23503'), ('owner', '23503')) AS c(role, want);
 SELECT pg_temp.expect($$WITH added AS (INSERT INTO public.account_role (role_id) VALUES ('division_head') RETURNING role_id) SELECT role_id FROM added$$, '');
 SELECT pg_temp.expect(pg_temp.setting('roles', v), '') FROM (VALUES
     (pg_temp.roles()), (pg_temp.roles('C_LEVEL', '{"name": "all", "grade_a": "all"}')), (pg_temp.roles('PLAIN', '{"name": "plain"}')),
@@ -58,7 +58,7 @@ SELECT pg_temp.expect(pg_temp.setting('roles', v), '23514') FROM (VALUES
     ('{}'::jsonb), ('null'), ('[]'), ('{"roles": []}'), ('{"roles": {}}'), (pg_temp.roles() || '{"typo": 1}'), (pg_temp.roles() #- '{roles,NEW_HIRE}'),
     (pg_temp.roles('SYSTEM', '{"name": "s"}')), (pg_temp.roles('head', '{"name": "s"}')), (pg_temp.roles('H', '{"name": "s"}')), (pg_temp.roles('HEAD', '{}')), (pg_temp.roles('HEAD', 'null')),
     (pg_temp.roles('HEAD', '{"name": "a"}')), (pg_temp.roles('HEAD', '{"name": " h"}')), (pg_temp.roles('HEAD', '{"name": ""}')), (pg_temp.roles('HEAD', jsonb_build_object('name', repeat('x', 51)))),
-    (pg_temp.roles('HEAD', '{"name": "h", "read": []}')), (pg_temp.roles('CEO', '{"name": "c", "can": ["edit_permissions"]}')), (pg_temp.roles('CEO', '{"name": "c", "grade_a": "all"}')),
+    (pg_temp.roles('HEAD', '{"name": "h", "read": []}')), (pg_temp.roles('COMPANY_ADMIN', '{"name": "c", "can": ["edit_permissions"]}')), (pg_temp.roles('COMPANY_ADMIN', '{"name": "c", "grade_a": "all"}')),
     (pg_temp.roles('ADMIN', '{"name": "a", "grade_a": ["own_dept", "extra_depts"]}')), (pg_temp.roles('ADMIN', '{"name": "a", "grade_a": "all"}')), (pg_temp.roles('ADMIN', '{"name": "a", "grade_a": ["HR"]}')),
     (pg_temp.roles('EMPLOYEE', '{"name": "e", "grade_a": ["HR"]}')), (pg_temp.roles('DEPT_MANAGER', '{"name": "m", "grade_a": "all"}')), (pg_temp.roles('HEAD', '{"name": "h", "can": ["review_a"]}')),
     (pg_temp.roles('HEAD', '{"name": "h", "can": []}')), (pg_temp.roles('HEAD', '{"name": "h", "can": ["other"]}')), (pg_temp.roles('HEAD', '{"name": "h", "can": null}')), (pg_temp.roles('HEAD', '{"name": "h", "grade_a": []}')),
@@ -68,11 +68,11 @@ SELECT pg_temp.expect(pg_temp.setting('account_permissions', v), want) FROM (VAL
     ('{"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}, {"who": {"roles": ["DEPT_MANAGER"], "depts": ["HR"]}, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"]}]}'::jsonb, ''),
     ('{"rules": []}', ''), ('{"rules": [{"who": {"roles": ["HEAD"]}, "roles": ["HEAD"]}]}', ''), ('{}', '23514'), ('null', '23514'), ('{"rules": {}}', '23514'), ('{"rules": [1]}', '23514'), ('{"rules": [], "typo": 1}', '23514'),
     ('{"rules": [{"who": {"roles": ["ADMIN"]}}]}', '23514'), ('{"rules": [{"roles": ["*"]}]}', '23514'), ('{"rules": [{"who": {"roles": ["ADMIN"]}, "roles": []}]}', '23514'),
-    ('{"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*", "EMPLOYEE"]}]}', '23514'), ('{"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["CEO"]}]}', '23514'), ('{"rules": [{"who": {"roles": ["CEO"]}, "roles": ["*"]}]}', '23514'),
+    ('{"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*", "EMPLOYEE"]}]}', '23514'), ('{"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["COMPANY_ADMIN"]}]}', '23514'), ('{"rules": [{"who": {"roles": ["COMPANY_ADMIN"]}, "roles": ["*"]}]}', '23514'),
     ('{"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["EMPLOYEE", "EMPLOYEE"]}]}', '23514'), ('{"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["employee"]}]}', '23514')) AS c(v, want);
--- The settings that name roles: a company role is accepted, CEO and SYSTEM are not; the older key keeps its four names.
-SELECT pg_temp.expect(pg_temp.setting(key, replace(v, '%', role)::jsonb), CASE WHEN role IN ('CEO', 'SYSTEM', 'head') THEN '23514' ELSE '' END)
-FROM unnest(ARRAY['HEAD', 'EMPLOYEE', 'CEO', 'SYSTEM', 'head']) AS r(role), (VALUES
+-- The settings that name roles: a company role is accepted, COMPANY_ADMIN and SYSTEM are not; the older key keeps its four names.
+SELECT pg_temp.expect(pg_temp.setting(key, replace(v, '%', role)::jsonb), CASE WHEN role IN ('COMPANY_ADMIN', 'SYSTEM', 'head') THEN '23514' ELSE '' END)
+FROM unnest(ARRAY['HEAD', 'EMPLOYEE', 'COMPANY_ADMIN', 'SYSTEM', 'head']) AS r(role), (VALUES
     ('document_permissions', '{"rules": [{"who": {"roles": ["%"]}, "actions": ["browse"], "scope": "all"}]}'),
     ('upload_review_permissions', '{"rules": [], "deny": [{"who": {"roles": ["%"]}, "actions": ["approve"], "when": "uploaded_by_me"}], "block_overwrite_pending_review": true}'),
     ('document_view_permissions', '{"rules": [{"who": {"roles": ["%"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}'),
@@ -131,10 +131,10 @@ grep -F 'Another CHECK on public.user_account.role still lists fixed values' <<<
 
 # 7. A roles row stored before this increment brings its names into the table.
 test "$({
-    printf '%s\n' 'BEGIN;' "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('roles', '{\"roles\": {\"CEO\": {\"name\": \"c\"}, \"ADMIN\": {\"name\": \"a\"}, \"DEPT_MANAGER\": {\"name\": \"m\"}, \"EMPLOYEE\": {\"name\": \"e\"}, \"NEW_HIRE\": {\"name\": \"n\"}, \"DIVISION_HEAD\": {\"name\": \"h\"}}}');" 'SET LOCAL ROLE rag_db_migrator;'
+    printf '%s\n' 'BEGIN;' "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('roles', '{\"roles\": {\"COMPANY_ADMIN\": {\"name\": \"c\"}, \"ADMIN\": {\"name\": \"a\"}, \"DEPT_MANAGER\": {\"name\": \"m\"}, \"EMPLOYEE\": {\"name\": \"e\"}, \"NEW_HIRE\": {\"name\": \"n\"}, \"DIVISION_HEAD\": {\"name\": \"h\"}}}');" 'SET LOCAL ROLE rag_db_migrator;'
     cat "$mig_file"
     printf '%s\n' "SELECT 'names: ' || string_agg(role_id, ',' ORDER BY role_id) FROM public.account_role;" 'ROLLBACK;'
-} | psql_fixture 2>&1 | grep '^names: ')" = 'names: admin,ceo,dept_manager,division_head,employee,new_hire'
+} | psql_fixture 2>&1 | grep '^names: ')" = 'names: admin,company_admin,dept_manager,division_head,employee,new_hire'
 
 # 8. Migration history: every versioned file up to this one, read from the folder.
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261227_05 ]] || printf '%s,' "${f:0:11}"; done)

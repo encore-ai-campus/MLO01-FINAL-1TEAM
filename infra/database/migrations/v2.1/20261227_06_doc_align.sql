@@ -1,4 +1,4 @@
--- Three places where the database differed from the agreed documents. Rows that exist stay as they are: the release tool refuses a
+-- Five places where the database differed from the agreed documents. Rows that exist stay as they are: the release tool refuses a
 -- migration that changes one (infra/database/db-cicd.md). The corrections of rows are in proposals/v2.4/doc-align.data.sql.
 -- 1. system_setting document_review_cycle takes two more items: doc_types, the kinds of document that are reviewed again every
 --    period, and include_packs, whether documents installed from a pack and never uploaded by the company are reviewed too. A value
@@ -7,21 +7,33 @@
 -- 2. The audit guard no longer takes builder_publish from rag_app: the intake writes it when it accepts the document. Everything
 --    else in the guard stays.
 -- 3. rag_pipeline may not UPDATE ontology_concept: packs only add terms, and the trigger that follows a document runs as its owner.
+-- 4. system_setting upload_formats loses the item review. Whether an upload is reviewed depends on the person who uploads and never on
+--    the format of the file. Same judgement as rag_shared/policy_settings/upload_formats.py, compared by the same test. A stored row with
+--    review stops the migration, which names the key and never the value and leaves the row alone. Look for one before the release:
+--      SELECT setting_value, version FROM public.system_setting WHERE setting_key = 'upload_formats' AND setting_value ? 'review';
+--    Write the value down, delete the row, and store it again without review through the settings API after the release. The applications
+--    before and after this increment do not read each other's row, so stop them all when a row is stored.
+--    Undo: infra/database/proposals/v2.4/upload-formats-review.rollback.sql
+-- 5. system_setting upload_review_permissions: a ban may also name publish_new and publish_version, which turns the review on for that
+--    person, and may name COMPANY_ADMIN, the company administrator. A rule still refuses COMPANY_ADMIN, and so does every other setting: fn_setting_is_who
+--    stays as it is. Every value accepted before is still accepted.
 -- Release order: the worker and intake (they accept both guards and open the review tasks), this increment, doc-align.data.sql, then
--- the API. Save doc_types and include_packs only after every instance is new: an older one does not know the items. Safe to run twice.
+-- the API. Save doc_types, include_packs and the new bans only after every instance is new: an older one does not know them. Safe to run twice.
 
 DO $doc_align_contract$
 BEGIN
     IF EXISTS (
         SELECT FROM pg_catalog.pg_proc
-        WHERE oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_check_setting_document_review_cycle(jsonb)'::regprocedure)
+        WHERE oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_check_setting_document_review_cycle(jsonb)'::regprocedure,
+                      'public.fn_check_setting_upload_review_permissions(jsonb)'::regprocedure)
           AND (proowner <> current_user::regrole OR prosecdef)
     ) OR EXISTS (
         SELECT FROM pg_catalog.pg_class
-        WHERE oid IN ('public.ontology_concept'::regclass, 'public.knowledge_assertion'::regclass, 'public.review_task'::regclass, 'public.document'::regclass)
+        WHERE oid IN ('public.ontology_concept'::regclass, 'public.knowledge_assertion'::regclass, 'public.review_task'::regclass, 'public.document'::regclass,
+                      'public.system_setting'::regclass)
           AND relowner <> current_user::regrole
     ) THEN
-        RAISE EXCEPTION 'The migration role must own the audit guard, the review cycle check, ontology_concept, knowledge_assertion, review_task and document';
+        RAISE EXCEPTION 'The migration role must own the audit guard, the review cycle check, the upload and review check, system_setting, ontology_concept, knowledge_assertion, review_task and document';
     END IF;
 END;
 $doc_align_contract$;
@@ -53,6 +65,59 @@ BEGIN
             RETURN false;
         END IF;
         IF EXISTS (SELECT FROM jsonb_array_elements(v_rule -> 'chapters') AS e(item) WHERE NOT public.fn_setting_is_trimmed(e.item)) THEN
+            RETURN false;
+        END IF;
+    END LOOP;
+    RETURN true;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.fn_check_setting_upload_review_permissions(p_value JSONB)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    items CONSTANT TEXT[] := ARRAY['rules', 'deny', 'block_overwrite_pending_review'];
+    v_rule JSONB;
+    v_deny JSONB;
+    v_who JSONB;
+    v_others JSONB;
+BEGIN
+    IF NOT (public.fn_setting_is_object(p_value, items, items)
+            AND jsonb_typeof(p_value -> 'rules') = 'array'
+            AND jsonb_typeof(p_value -> 'deny') = 'array'
+            AND jsonb_typeof(p_value -> 'block_overwrite_pending_review') = 'boolean') THEN
+        RETURN false;
+    END IF;
+    FOR v_rule IN SELECT value FROM jsonb_array_elements(p_value -> 'rules') LOOP
+        IF NOT public.fn_setting_is_rule(v_rule, ARRAY['upload_new', 'upload_version', 'change_doc_type', 'publish_new',
+                                                       'publish_version', 'approve', 'reject']) THEN
+            RETURN false;
+        END IF;
+        IF (v_rule -> 'actions' ? 'publish_new' AND NOT v_rule -> 'actions' ? 'upload_new')
+           OR (v_rule -> 'actions' ?| ARRAY['publish_version', 'change_doc_type'] AND NOT v_rule -> 'actions' ? 'upload_version') THEN
+            RETURN false;
+        END IF;
+    END LOOP;
+    FOR v_deny IN SELECT value FROM jsonb_array_elements(p_value -> 'deny') LOOP
+        IF NOT coalesce(
+            public.fn_setting_is_object(v_deny, ARRAY['who', 'actions', 'when'], ARRAY['who', 'actions', 'when'])
+            AND public.fn_setting_is_list(v_deny -> 'actions', ARRAY['publish_new', 'publish_version', 'approve', 'reject'], 1)
+            AND public.fn_setting_is_choice(v_deny -> 'when', ARRAY['uploaded_by_me']), false) THEN
+            RETURN false;
+        END IF;
+        -- COMPANY_ADMIN once is taken out before the shared check, which refuses it. A ban for COMPANY_ADMIN alone is checked with another role in its place.
+        v_who := v_deny -> 'who';
+        IF jsonb_typeof(v_who) = 'object' AND jsonb_typeof(v_who -> 'roles') = 'array' AND v_who -> 'roles' ? 'COMPANY_ADMIN' THEN
+            v_others := (v_who -> 'roles') - 'COMPANY_ADMIN';
+            IF jsonb_array_length(v_others) <> jsonb_array_length(v_who -> 'roles') - 1 THEN
+                RETURN false;
+            END IF;
+            v_who := jsonb_set(v_who, '{roles}', CASE WHEN v_others = '[]' THEN '["ADMIN"]' ELSE v_others END);
+        END IF;
+        IF NOT coalesce(public.fn_setting_is_who(v_who), false) THEN
             RETURN false;
         END IF;
     END LOOP;
@@ -100,3 +165,21 @@ BEGIN
     END IF;
 END;
 $ontology_update$;
+
+ALTER TABLE public.system_setting
+    DROP CONSTRAINT IF EXISTS chk_system_setting_upload_formats,
+    ADD CONSTRAINT chk_system_setting_upload_formats CHECK (
+        setting_key <> 'upload_formats' OR coalesce(
+            public.fn_setting_is_object(setting_value, ARRAY['allowed', 'max_pages', 'timeout_seconds'],
+                                        ARRAY['allowed', 'max_pages', 'timeout_seconds'])
+            AND public.fn_setting_is_list(setting_value -> 'allowed', ARRAY['md', 'docx', 'hwpx', 'pdf'])
+            AND setting_value -> 'allowed' ? 'md'
+            AND public.fn_setting_is_int(setting_value -> 'max_pages', 1, 600)
+            AND public.fn_setting_is_int(setting_value -> 'timeout_seconds', 5, 300), false)) NOT VALID;
+DO $upload_formats_validate$
+BEGIN
+    ALTER TABLE public.system_setting VALIDATE CONSTRAINT chk_system_setting_upload_formats;
+EXCEPTION WHEN check_violation THEN
+    RAISE EXCEPTION 'system_setting values fail the new checks for: upload_formats. Write the value down, delete the row, then re-run; the value is saved again without review through the policy API';
+END;
+$upload_formats_validate$;

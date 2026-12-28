@@ -122,7 +122,7 @@ def test_every_hidden_source_leaves_a_line(app):
     ({"allowed_depts": "FIN"}, "IT-FIN-106", ["IT-FIN-106"]), ({"allowed_depts": "FIN", "security_level": "A"}, "IT-FIN-106,IT-FIN-101", []),
 ])
 def test_a_rule_is_not_open_to_people_who_may_not_see_its_sources(app, scope, sources, wider):
-    act_as(app, who("CEO"))
+    act_as(app, who("COMPANY_ADMIN"))
     res, stored = publish(app, source_doc_ids=sources, **scope)
     assert (res.status_code, [] if res.status_code == 202 else issues(res)) == (422 if wider else 202, [f"SCOPE_WIDER_THAN_SOURCE:{name}" for name in wider])
     assert bool(stored) is not bool(wider)
