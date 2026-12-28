@@ -38,7 +38,7 @@ def _content_matches(opened: OpenedVersion, reservation: UploadReservation, dead
 
 
 def _identity(version: StoredVersion) -> tuple:
-    return version.version_id, version.size, version.tag, version.notes
+    return version.size, version.tag, version.notes
 
 
 class OriginalStore:
@@ -67,11 +67,8 @@ class OriginalStore:
         return data
 
     def has_version(self, doc_id: str, version_id: str) -> bool:
-        """지정한 원본 판이 저장소에 실존하는지 목록이 아니라 판 ID 로 직접 확인한다."""
-        if is_unpinned(version_id):
-            return False
-        found = self.storage.find(original_key(doc_id), version_id)
-        return found is not None and found.version_id == version_id
+        """지정한 원본 판이 저장소에 실존하는지 목록이 아니라 판 ID 로 직접 확인한다. 없다고 확인된 때만 False."""
+        return not is_unpinned(version_id) and self.storage.find(original_key(doc_id), version_id) is not None
 
     def _listed(self, doc_id: str, deadline: float | None = None) -> Iterator[StoredVersion]:
         for version in self.storage.versions(original_key(doc_id)):
@@ -104,8 +101,6 @@ class OriginalStore:
         found = self.storage.find(listed.key, listed.version_id)
         if found is None:
             raise StorageNotFoundError(f"Listed version {listed.version_id} is gone")
-        if found.version_id != listed.version_id:
-            raise StorageContentError("Storage returned a different version", cause_name="ValueError")
         if found.tag != reservation.intake_id:
             return None
         if found.notes is not None and found.notes.get("uploaded_by") != reservation.uploaded_by:
