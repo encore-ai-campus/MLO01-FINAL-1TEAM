@@ -308,7 +308,7 @@ def test_a_scan_that_waited_is_read_when_the_newer_upload_failed(on_site):  # no
         await s.run(w=w)
         scan = await s.accepted("규정.pdf", MIXED, "company_admin", mode="new_version", doc_id=doc_id)
         await s.run(w=w)
-        empty = await s.accepted("규정.md", b"# \n", "company_admin", mode="new_version", doc_id=doc_id)
+        empty = await s.accepted("규정.md", b"\n", "company_admin", mode="new_version", doc_id=doc_id)
         await s.run(w=w)
         assert (await s.result(empty["job_id"]))["outcome"] == "failed"
         with reading_server() as reading:

@@ -415,11 +415,9 @@ def test_only_an_upload_passes_an_earlier_upload_that_waits_to_be_tried_again(wi
         async with pool.acquire() as conn:
             change = conn.transaction()
             await change.start()
-            await conn.execute("ALTER TABLE pipeline_job DISABLE TRIGGER USER")  # 종류만 바꿔 차례를 봄
+            await conn.execute("ALTER TABLE pipeline_job DISABLE TRIGGER USER; ALTER TABLE pipeline_job DROP CONSTRAINT chk_pipeline_job_type_refs")  # 종류만 바꿔 차례를 봄
             for name, kind in (("first", first), ("second", second)):
-                target = await conn.fetchval("SELECT version_id FROM document_version LIMIT 1") if kind != "ingest" else None
-                await conn.execute("UPDATE pipeline_job SET job_type = $2, doc_id = CASE WHEN $2 = 'ingest' THEN doc_id ELSE doc_lineage_key END, target_version_id = $3 WHERE job_id = $1",
-                                   ids[name], kind, target)
+                await conn.execute("UPDATE pipeline_job SET job_type = $2 WHERE job_id = $1", ids[name], kind)
             await conn.execute("UPDATE pipeline_job SET next_run_at = now() + $2 * interval '1 hour', job_status = $3 WHERE job_id = $1", ids["first"],
                                1 if state == "later" else 0, "processing" if state == "processing" else "pending")
             row = await conn.fetchrow(W.CLAIM_SQL, [], True, "md")
