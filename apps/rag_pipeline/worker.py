@@ -358,7 +358,7 @@ class Worker:
                 return "failed", "OPS:UNSUPPORTED_JOB", None
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            job.convert_warnings = with_pii_left(converted, p.body)
+            job.convert_warnings = with_pii_left(converted, p.meta["title"], p.body)
             job.requires_review |= await must_be_read(self, conn, job)
             if kind in ("new_doc", "version_up") and job.requires_review:
                 p = replace(
