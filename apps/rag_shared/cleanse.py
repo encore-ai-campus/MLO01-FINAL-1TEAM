@@ -5,10 +5,10 @@
 """
 import re
 import unicodedata
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
 from typing import NamedTuple
 
-from rag_shared.pii_rules import matches
+from rag_shared.pii_rules import matches, matches_closed_up
 
 # --- 정제 ---
 
@@ -115,7 +115,21 @@ def _look(text: str, wanted: _Wanted, offsets: list[int]) -> list[Finding]:
         spans = list(matches(text, kind, wanted.titles))
         found += [Finding(kind, offsets[start], offsets[end - 1] + 1) for start, end in spans]
         text = _rewrite(text, spans, LABELS[kind], offsets)
-    return found
+    return [*found, *_split_numbers(text, wanted, offsets)]
+
+
+_GAPS = re.compile(r"[\s|]+")
+
+
+def _split_numbers(text: str, wanted: _Wanted, offsets: list[int]) -> Iterator[Finding]:
+    """빈칸 · 줄 · 표의 칸으로 갈라진 번호를 첫 숫자부터 끝 숫자까지 한 건으로. `text` 는 이어진 번호를 이름표로 바꾼 글."""
+    closed = _rewrite(text, (m.span() for m in _GAPS.finditer(text)), "", offsets)
+    if closed == text:
+        return
+    for kind in filter(wanted.kinds.__contains__, LABELS):
+        spans = [(start, end) for start, end in matches_closed_up(closed, kind) if offsets[end - 1] - offsets[start] >= end - start]  # 갈라지지 않은 것은 위에서 이미 봄
+        yield from (Finding(kind, offsets[start], offsets[end - 1] + 1) for start, end in spans)
+        closed = _rewrite(closed, spans, LABELS[kind], offsets)
 
 
 def _merged(found: Iterable[Finding]) -> list[Finding]:

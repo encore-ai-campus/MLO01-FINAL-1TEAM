@@ -583,14 +583,14 @@ def test_a_persons_pay_in_the_header_is_refused_whatever_the_setting_says(app, l
 
 
 def test_header_phone_only_warns(app):
-    text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace('title: "지출결의서 작성 매뉴얼"', 'title: "재무팀 02-1234-5678 안내"')
+    text = DOC.replace("IT-FIN-008", "IT-FIN-010").replace('title: "지출결의서 작성 매뉴얼"', 'title: "재무팀 010-1234-5678 안내"')
     res = upload(app, text, stored=[])
     assert res.status_code == 202, res.text
     assert "WARN:PII_IN_HEADER:title:phone_number" in res.json()["warnings"]
 
 
 def test_source_url_phone_only_warns(app):
-    res = upload(app, "본문\n", stored=[], **FORM, source_url="https://example.test/tel/02-1234-5678")
+    res = upload(app, "본문\n", stored=[], **FORM, source_url="https://example.test/tel/010-1234-5678")
     assert res.status_code == 202 and "WARN:PII_IN_HEADER:source_url:phone_number" in res.json()["warnings"], res.text
 
 

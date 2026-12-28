@@ -121,7 +121,7 @@ def test_create_list_conflicts_revoke_and_reload_as_real_rag_app():
                     _err(await client.get(CONCEPTS, headers=_as(actor)), 403, "ROLE_REQUIRED")
 
                 body = {"concept_id": "CON-T-001", "canonical_term": " 시험결재문서 ", "synonyms": ["시결", "시결", "시험결재문서", "SG"],
-                        "description": "재무팀 02-1234-5678 로 문의", "term_type": "form", "dept_owner": "FIN",
+                        "description": "재무팀 010-1234-5678 로 문의", "term_type": "form", "dept_owner": "FIN",
                         "related_doc_ids": ["ONT-C-001", "ONT-B-IT"]}
                 created = await client.post(CONCEPTS, json=body)
                 assert created.status_code == 201, created.text
@@ -135,10 +135,10 @@ def test_create_list_conflicts_revoke_and_reload_as_real_rag_app():
                 assert (c["status"], c["is_active"], c["source_type"], c["source_doc_id"], c["dict_version"]) == (
                     "approved", True, "manual", None, mode)
                 assert c["related_doc_ids"] == ["ONT-C-001", "ONT-B-IT"]  # 다른 팩의 B급도 보임
-                assert "02-1234-5678" not in c["description"] and c["warnings"] == ["WARN:PII_IN_REASON"]
+                assert "010-1234-5678" not in c["description"] and c["warnings"] == ["WARN:PII_IN_REASON"]
                 [audit] = await _audits(owner, "CON-T-001")
                 assert (audit["op"], audit["before"], audit["trace_id"]) == ("create", None, c["trace_id"])
-                assert audit["after"]["synonyms"] == ["시결", "SG"] and "02-1234-5678" not in json.dumps(audit, ensure_ascii=False)
+                assert audit["after"]["synonyms"] == ["시결", "SG"] and "010-1234-5678" not in json.dumps(audit, ensure_ascii=False)
 
                 # 5초 지문 재적재가 새 개념을 올림(주기 함수는 test_ontology_periodic_reload)
                 assert await ontology.reload_if_changed(owner) is True

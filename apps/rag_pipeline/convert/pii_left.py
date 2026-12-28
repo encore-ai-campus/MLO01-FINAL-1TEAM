@@ -7,7 +7,7 @@ from collections.abc import Iterable
 
 from rag_pipeline.convert.errors import Notices
 from rag_shared.cleanse import LABELS, mask_pii
-from rag_shared.pii_rules import _DASHES
+from rag_shared.pii_rules import _D as _DASHES
 
 KINDS = tuple(kind for kind in LABELS if kind != "salary")  # 급여는 문장의 뜻으로 가려서, 빈칸을 빼면 판정할 수 없음
 _NAMES = {kind: f"PII_{kind.upper()}" for kind in KINDS}  # 종류 → 경고 이름
