@@ -15,7 +15,6 @@ import pytest
 pytest.importorskip("mcp")
 
 from fakes import SENT_CHUNK
-from integration_common import apply_increment
 from mcp_fixture import FIN, QA_TOOL, TOOL, authenticate
 from test_mcp_search import app_settings, auth_headers, grant_reads, sdk, serve, set_identity, success  # noqa: F401 (고정물)
 
@@ -67,8 +66,6 @@ def test_every_way_in_follows_the_setting_without_a_restart(test_dsn, app_settin
         monkeypatch.setenv("DATABASE_URL", parsed._replace(netloc=f"rag_app@127.0.0.1:{parsed.port}").geturl())
         async with asyncpg.create_pool(test_dsn) as owner:
             await grant_reads(owner)
-            async with owner.acquire() as conn:
-                await apply_increment(conn, "20261231_10_company_words")
             await owner.execute("INSERT INTO user_account (user_id, login_id, name, dept_code, status) VALUES ($1, 'mcp-fin', 'mcp', 'FIN', 'active') ON CONFLICT DO NOTHING", FIN)
             app = main.create_app(auth_resolver=authenticate, mcp_auth_resolver=authenticate)
             app.state.llm_approval = lambda transfer: True
