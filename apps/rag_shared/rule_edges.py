@@ -1,7 +1,7 @@
 """실시간 규칙 엣지(경계 계약 4.9): 판 머리말의 `step_prev`·`step_next`·`required_form_id` → `knowledge_assertion` 명제.
 
 게시 함수(파이프라인)와 개발 DB 적재가 같은 함수를 씁니다. 충돌 쌍(`conflictsWith`)은 머리말이 아니라 충돌 쌍 파일에서 옵니다.
-서버의 그래프 채널은 이 명제를 양방향으로 훑어 협업 그래프를 만듭니다(knowledge_engine/channels.py `build_graph_meta`).
+서버의 그래프 채널은 이 명제를 양방향으로 훑어 협업 그래프를 만듭니다(knowledge_engine/engine.py `build_graph_meta`).
 """
 from collections.abc import Mapping
 from typing import Any, NamedTuple

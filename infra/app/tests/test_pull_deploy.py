@@ -74,6 +74,80 @@ class DeploymentTest(unittest.TestCase):
         cd.Deployment(self.runtime, self.path).run(mode, approved)
         return cd.read_state(self.path / "state.json")
 
+    def test_app02_first_release_and_rollback(self):
+        self.runtime.project = "app02"
+        with (patch.object(self.runtime, "require_empty", create=True) as check,
+              patch.object(self.runtime, "undo_initial", create=True) as remove,
+              patch.object(self.runtime, "preserve", side_effect=AssertionError)):
+            state = self.deploy("bootstrap")
+            self.assertEqual(state["current"], NEW)
+            self.assertEqual(check.call_count, 2)
+            with self.assertRaises(RuntimeError):
+                self.deploy("bootstrap")
+            state = self.deploy("rollback", None)
+            remove.assert_called_once_with(NEW)
+            self.assertNotIn("current", state)
+            self.assertEqual(state["failed"][DIGEST], SHA)
+
+    def test_bootstrap_requires_explicit_approval_and_empty_host(self):
+        self.runtime.project = "app02"
+        with self.assertRaises(RuntimeError):
+            self.deploy("bootstrap", None)
+        with patch.object(self.runtime, "require_empty", side_effect=RuntimeError, create=True):
+            with self.assertRaises(RuntimeError):
+                self.deploy("bootstrap")
+        self.assertFalse(self.runtime.switches)
+
+    def test_failed_bootstrap_checks_db_before_up_and_recovers_smoke_failure(self):
+        self.runtime.project = "app02"
+        with (patch.object(self.runtime, "require_empty", create=True),
+              patch.object(self.runtime, "undo_initial", create=True) as undo):
+            self.runtime.schema_error = True
+            with self.assertRaisesRegex(RuntimeError, "database contract"):
+                self.deploy("bootstrap")
+            self.assertFalse(self.runtime.switches)
+            undo.assert_not_called()
+            self.runtime.schema_error = False
+            other = self.path / "independent"
+            other.mkdir()
+            self.runtime.api_error = True
+            with self.assertRaisesRegex(RuntimeError, "API failed"):
+                cd.Deployment(self.runtime, other).run("bootstrap", APPROVED)
+            undo.assert_called_once_with(NEW)
+            self.assertNotIn("current", cd.read_state(other / "state.json"))
+
+    def test_interrupted_bootstrap_holds_on_uncertain_cleanup(self):
+        self.runtime.project = "app02"
+        self.runtime.interrupted = True
+        with patch.object(self.runtime, "require_empty", create=True), self.assertRaises(KeyboardInterrupt):
+            self.deploy("bootstrap")
+        with patch.object(self.runtime, "undo_initial", create=True) as undo:
+            undo.side_effect = RuntimeError("identity")
+            with self.assertRaisesRegex(RuntimeError, "identity"):
+                self.deploy(approved=None)
+            with self.assertRaisesRegex(RuntimeError, "operator"):
+                self.deploy()
+            undo.side_effect = None
+            self.assertNotIn("pending", self.deploy("rollback", None))
+
+    def test_only_known_hosts_and_owned_container_can_bootstrap(self):
+        with self.assertRaises(KeyError):
+            cd.Runtime(self.path, "other")
+        with self.assertRaises(RuntimeError):
+            cd.Runtime(self.path).require_empty()
+        runtime = cd.Runtime(self.path, "app02")
+        cid = "1" * 64
+        with patch.object(runtime, "run", return_value=cid), self.assertRaises(RuntimeError):
+            runtime.require_empty()
+        with patch.object(runtime, "run", side_effect=[cid, "app rag-api wrong image"]) as run:
+            with self.assertRaisesRegex(RuntimeError, "unrelated"):
+                runtime.undo_initial(NEW)
+            self.assertEqual(run.call_count, 2)
+        owned = f"app02 rag-api {self.path} {NEW['image_id']}"
+        with patch.object(runtime, "run", side_effect=[cid, owned, None, None]) as run:
+            runtime.undo_initial(NEW)
+            self.assertEqual(run.call_args_list[-1].args[0], ["docker", "rm", cid])
+
     def test_success_idempotency_and_manual_rollback(self):
         state = self.deploy()
         self.assertEqual(state["current"], NEW)

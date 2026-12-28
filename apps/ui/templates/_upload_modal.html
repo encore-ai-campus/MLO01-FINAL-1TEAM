@@ -1,0 +1,50 @@
+<!-- Modal 03 · 사내 문서 파일 업로드 등록 -->
+<div class="modal-backdrop" id="upload-modal" hidden>
+  <div class="modal-dialog" style="max-width:524px" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <span class="modal-icon is-accent"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></span>
+        <div>
+          <h2 class="modal-title" id="upload-modal-title">사내 문서 파일 업로드</h2>
+          <p class="modal-sub">PDF · Word (.docx) · 한글 (.hwp) · PowerPoint · 텍스트 (최대 50MB)</p>
+        </div>
+      </div>
+      <button type="button" class="modal-close" data-close-modal="upload-modal" aria-label="닫기">✕</button>
+    </div>
+    <div class="modal-body">
+      <label class="dropzone" style="flex-direction:column;align-items:center;text-align:center;cursor:pointer;padding:24px 18px" for="upload-modal-file">
+        <strong>여기에 문서 파일을 끌어다 놓거나 클릭해 선택하세요</strong>
+        <span class="small">업로드 시 사내 검색 및 원문 뷰어 형식으로 자동 정리됩니다</span>
+        <input type="file" id="upload-modal-file" accept=".pdf,.docx,.hwp,.pptx,.txt" style="margin-top:8px;max-width:260px">
+      </label>
+      <div class="kv-box" id="upload-modal-preview" hidden>
+        <div class="kv-row"><strong id="upload-modal-fname">-</strong><span class="small" id="upload-modal-fsize">-</span></div>
+      </div>
+      <div class="field-grid-2">
+        <div class="field">
+          <label for="upload-modal-type">문서 유형</label>
+          <select class="select" id="upload-modal-type" disabled>
+            <option>업무 가이드 · OJT 매뉴얼</option>
+            <option>부서 매뉴얼</option>
+            <option>사내 공식 사규</option>
+            <option>표준 양식 · 서식</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="upload-modal-scope">열람 범위</label>
+          <select class="select" id="upload-modal-scope" disabled>
+            <option>우리 부서 전용</option>
+            <option>전사 임직원 공개</option>
+          </select>
+        </div>
+      </div>
+      <div class="callout is-warning" style="font-size:12px">
+        PDF · Word · 한글 파일 자동 변환 파이프라인이 백엔드 미구현 상태입니다. 현재는 <strong>직접 작성</strong> 탭에서 문서를 등록해 주세요.
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-secondary" data-close-modal="upload-modal">취소</button>
+      <button type="button" class="btn btn-primary" disabled title="PDF·Word·한글 파일 자동 변환은 백엔드 미구현입니다">업로드 · 등록 요청 <span class="badge-soon" style="margin-left:4px">미지원</span></button>
+    </div>
+  </div>
+</div>

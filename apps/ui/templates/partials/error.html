@@ -1,9 +1,14 @@
-<section class="card" role="alert">
-  <h2>{{ '열람 안내' if error.code == 'ACL_DENIED' else '요청 안내' }}</h2>
-  <p>{{ error.message }}</p>
+<section class="result-section" role="alert">
+  <div class="row row-between">
+    <h2 style="margin:0;font-size:16px;font-weight:800">{{ '열람 안내' if error.code == 'ACL_DENIED' else '요청 안내' }}</h2>
+    <span class="status-dot is-danger">{{ error.code }}</span>
+  </div>
+  <p style="margin:0">{{ error.message }}</p>
   {% if error.code == "ACL_DENIED" and error.extra %}
-    {% if error.extra.dept_name %}<p>소관 부서 · {{ error.extra.dept_name }}</p>{% endif %}
-    {% if error.extra.text %}<p>{{ error.extra.text }}</p>{% endif %}
+    <div class="callout">
+      {% if error.extra.dept_name %}<div><strong>소관 부서 · {{ error.extra.dept_name }}</strong></div>{% endif %}
+      {% if error.extra.text %}<div>{{ error.extra.text }}</div>{% endif %}
+    </div>
   {% endif %}
-  {% if error.http_status >= 500 %}<p class="small">문의 번호 · {{ trace_id }}</p>{% endif %}
+  {% if error.http_status >= 500 %}<p class="small" style="margin:0">문의 번호 · {{ trace_id }}</p>{% endif %}
 </section>

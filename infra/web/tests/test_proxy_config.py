@@ -44,6 +44,9 @@ class SearchProxyConfigTest(TestCase):
         self.assertIn("allow 192.168.0.151;", pipe)
         self.assertIn("deny all;", pipe)
         self.assertIn("proxy_pass http://127.0.0.1:8021;", pipe)
+        self.assertIn("location = /healthz", pipe)
+        self.assertIn("proxy_pass_request_headers off;", pipe)
+        self.assertNotIn("/healthz", edge)
         for config in (edge, pipe):
             self.assertIn("/admin/v1/ingestion/uploads", config)
             self.assertIn("proxy_buffering off;", config)

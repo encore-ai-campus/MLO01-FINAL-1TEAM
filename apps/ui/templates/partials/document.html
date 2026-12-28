@@ -1,24 +1,83 @@
 {% import "partials/cards.html" as cards with context %}
+{% set is_guest_ctx = guest_mode or (local_login_enabled and not authenticated and not request.cookies.get('__Host-upmutok_session')) %}
 {% set kind = {"official_policy":"official", "ojt_guide":"official", "standard_template":"template", "benchmark_reference":"benchmark"}.get(document.doc_type) %}
 {% set doc_version = document.doc_version|default(document.version_tag) %}
-<article class="card" aria-label="원문 상세">
-  <div class="row row-between"><h2>{{ document.title }}</h2>{{ cards.source_badge(kind) }}</div>
-  <p class="small">{{ document.dept_name }} · 시행 {{ document.effective_from }} · {{ doc_version }}</p>
+<article class="result-section" aria-label="원문 상세" data-doc-viewer-title="{{ document.title }}" data-doc-viewer-id="{{ document.doc_id }}">
+  <div class="row row-between">
+    <div class="stack" style="gap:4px">
+      <div class="row" style="gap:8px">
+        {{ cards.source_badge(kind) }}
+        <span class="status-dot is-success">{{ doc_version }}</span>
+        <span class="tag-pill">{{ document.doc_id }}</span>
+      </div>
+      <h2 style="margin:0;font-size:20px;font-weight:800;letter-spacing:-0.02em">{{ document.title }}</h2>
+      <p class="small" style="margin:0">소관: {{ document.dept_name }} · 시행 {{ document.effective_from }} · {{ doc_version }}</p>
+    </div>
+    <div class="row" style="gap:6px">
+      {% if highlight %}<a class="btn btn-sm btn-secondary" href="#ui-citation">인용 위치로 이동</a>{% endif %}
+      {% if not is_guest_ctx %}
+      <button type="button" class="btn btn-sm btn-secondary" data-ask-doc="{{ document.doc_id }}" data-doc-title="{{ document.title }}">이 문서로 AI 질문</button>
+      <button type="button" class="btn btn-sm btn-secondary" data-desk-reset>← 초기 화면</button>
+      {% else %}
+      <button type="button" class="btn btn-sm btn-secondary" data-static-home>← 전체 공개 문서</button>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if highlight %}
+  <div class="callout" style="padding:9px 13px;background:#fef9c3;border-color:#facc15;color:#854d0e;font-size:12.5px">
+    <strong>AI 답변 인용 위치로 이동됨</strong> · 아래 하이라이트 영역에서 근거 원문을 확인할 수 있습니다.
+  </div>
+  {% endif %}
   {% if document.version_badge == 'previous' %}<p class="state-note">이전 버전 — 현행 아님</p>{% endif %}
   {% if document.version_badge == 'scheduled' %}<p class="state-note">시행 예정</p>{% endif %}
   {% if kind == "benchmark" %}<p class="source-fixed-label">타사/타기관 참고 사례입니다</p>{% endif %}
+
   {% if document.versions|length > 1 %}
     <nav class="row" aria-label="문서 버전">
       {% for version in document.versions %}
         {% set version_label = version.doc_version|default(version.version_tag) %}
         {% set href = request.url_for('ui-document', doc_id=document.doc_id).include_query_params(doc_version=version_label) %}
-        <a class="nav-link" href="{{ href }}" hx-get="{{ href }}" hx-target="#ui-result" hx-sync="#ui-result:replace"
-           {% if version_label == doc_version %}aria-current="page"{% endif %}>{{ '현행' if version.is_current else '이전' }} · {{ version.effective_from }}</a>
+        <a class="tag-pill {{ 'is-accent' if version_label == doc_version else 'is-white' }}" href="{{ href }}" hx-get="{{ href }}" hx-target="#ui-result" hx-sync="#ui-result:replace"
+           {% if version_label == doc_version %}aria-current="page"{% endif %}>{{ '현행' if version.is_current else '이전' }} {{ version_label }} · {{ version.effective_from }}</a>
       {% endfor %}
     </nav>
   {% endif %}
-  {% if highlight %}<a class="source-link" href="#ui-citation">인용 위치</a>{% endif %}
-  {% if document.location and not document.location.found %}<p class="state-note">해당 인용 위치를 찾을 수 없어요.</p>{% endif %}
-  <div class="ui-document-body">{% if highlight %}{{ highlight[0] }}<mark id="ui-citation" tabindex="-1">{{ highlight[1] }}</mark>{{ highlight[2] }}{% else %}{{ document.body }}{% endif %}</div>
-  {% if document.workflow %}{{ cards.conflicts(document.workflow.conflicts) }}{% endif %}
+  {% if document.location and not document.location.found %}<p class="state-note">해당 인용 위치를 찾을 수 없습니다.</p>{% endif %}
+
+  <div class="doc-viewer-grid">
+    <div class="stack" style="gap:12px">
+      <div class="ui-document-body md-body" data-markdown>{% if highlight %}{{ highlight[0] }}<mark id="ui-citation" tabindex="-1">{{ highlight[1] }}</mark>{{ highlight[2] }}{% else %}{{ document.body }}{% endif %}</div>
+      {% if document.workflow %}{{ cards.conflicts(document.workflow.conflicts) }}{% endif %}
+    </div>
+
+    <aside class="stack doc-viewer-aside" style="gap:12px">
+      <div class="panel panel-padded stack" style="gap:6px">
+        <strong style="font-size:13px">조항 목차 · 인용 위치</strong>
+        <nav class="stack" style="gap:3px" id="doc-toc-list" aria-label="문서 목차">
+          <span class="small">목차를 불러오는 중...</span>
+        </nav>
+      </div>
+
+      <div class="panel panel-padded stack" style="gap:8px">
+        <div class="row row-between">
+          <strong style="font-size:13px">함께 볼 문서</strong>
+          <span class="badge-soon">미연동</span>
+        </div>
+        <p class="small" style="margin:0">연관 규정·표준 양식 그래프 조회 API 연동 시 자동 표시됩니다.</p>
+        <button type="button" class="btn btn-sm btn-secondary btn-wide" disabled title="온톨로지 연관 문서 조회 API 미연동">연관 문서 보기</button>
+      </div>
+
+      {% if not is_guest_ctx %}
+      <div class="panel panel-padded stack" style="gap:8px;background:var(--surface-bg)">
+        <strong style="font-size:13px">규정 내용에 오류가 있나요?</strong>
+        <p class="small" style="margin:0">개정이 필요하거나 인용 위치가 잘못된 경우 관리자에게 바로 신고할 수 있습니다.</p>
+        <button type="button" class="btn btn-sm btn-danger btn-wide" data-open-feedback
+                data-fb-target="{{ document.title }} ({{ document.doc_id }})"
+                data-fb-question="문서 오류·개정 신고: {{ document.title }} ({{ document.doc_id }})"
+                data-fb-cites="">오류 · 개정 신고하기</button>
+      </div>
+      {% endif %}
+    </aside>
+  </div>
 </article>
