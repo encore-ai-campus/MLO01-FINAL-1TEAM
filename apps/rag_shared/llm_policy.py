@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Literal, get_args
 from urllib.parse import urlsplit
 
-from rag_shared.llm_options import OFFICIAL_URLS, origin
+from rag_shared.env_config import origin
+from rag_shared.llm_options import OFFICIAL_URLS
 
 GRADES = frozenset({"A", "B", "C", "D"})
 BASE_FIELDS = frozenset({"question", "evidence", "titles", "departments"})

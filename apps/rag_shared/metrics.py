@@ -19,6 +19,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from rag_shared.cleanse import LABELS
 from rag_shared.metric_reading import Reading
 from rag_shared.models.slots import REASONS, slots_in
+from rag_shared.text_reading import FAILURES
 
 PATH = "/metrics"
 OTHER = "other"
@@ -86,6 +87,8 @@ AUDIT_FAILURES = Counter("rag_audit_write_failures_total", "rag_audit_write_fail
 MODEL_INFO = _per_slot(Gauge, "rag_model_info")  # 지금 쓰는 모델의 판. 0 이면 규칙
 MODEL_SHADOW = _per_slot(Counter, "rag_model_shadow_total", "agree", ("true", "false"))  # 그림자가 LLM 에 넘길 조각을 똑같이 골랐는지
 MODEL_SKIPPED = _per_slot(Counter, "rag_model_skipped_total", "reason", [f"{role}{reason}" for role in ("", "shadow_") for reason in REASONS])
+TEXT_READING_SECONDS = _plain(Histogram, "rag_text_reading_latency_seconds", buckets=LATENCY)  # 글자 읽기 서버를 부른 시간
+CAPTURES = _labelled(Counter, "rag_capture_total", "outcome", ("read", "ALREADY_READING", "NOT_AN_IMAGE", "NOT_RECEIVED", *FAILURES))
 
 REFLECTED_SECONDS = _plain(Histogram, "rag_ingest_duration_seconds", buckets=REFLECTED)
 MASKED = _labelled(Counter, "rag_ingest_masked_items_total", "kind", LABELS)
@@ -112,7 +115,8 @@ unverified = Reading({"unverified": ("rag_documents_unverified_items", None)})  
 _AUDIT = (AUDIT_EVENTS, AUDIT_FAILURES)
 PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, *_AUDIT)
 API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_OVER_MIN, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,
-       QA_INSUFFICIENT, CITATIONS_DROPPED, LLM_SLOT_WAIT_SECONDS, FEEDBACK_RECEIVED, FEEDBACK_LINK_FAILURES, MODEL_INFO, MODEL_SHADOW, MODEL_SKIPPED)
+       QA_INSUFFICIENT, CITATIONS_DROPPED, LLM_SLOT_WAIT_SECONDS, FEEDBACK_RECEIVED, FEEDBACK_LINK_FAILURES, MODEL_INFO, MODEL_SHADOW, MODEL_SKIPPED,
+       TEXT_READING_SECONDS, CAPTURES)
 WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, MASKED, SLOT_WAIT_SECONDS, RECONCILE_FOUND, CONFLICT_CHECK_UNFINISHED, db_counts, unverified, *_AUDIT)
 
 
@@ -250,6 +254,16 @@ def answer_finished(seconds: float, result: str | None, llm_error: str | None) -
 def citations_dropped(count: int) -> None:
     """LLM 이 답했다고 한 문장 가운데 인용 확인에서 빠진 수."""
     _add(CITATIONS_DROPPED, count=count)
+
+
+def text_reading():
+    """그림 한 장에서 글자 읽기."""
+    return _timed(TEXT_READING_SECONDS)
+
+
+def capture_ended(outcome: str) -> None:
+    """캡처 한 번: `read` 또는 읽지 못한 까닭."""
+    _add(CAPTURES, outcome)
 
 
 def feedback_types(types: Iterable[str]) -> None:

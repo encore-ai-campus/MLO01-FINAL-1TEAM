@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10 · 20261228_03 · 20261228_05 · 20261228_06 · 20261229_01 · 20261230_01 · 20261231_04 · 20261231_05 · 20261231_06 · 20261231_10)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10 · 20261228_03 · 20261228_05 · 20261228_06 · 20261229_01 · 20261230_01 · 20261231_04 · 20261231_05 · 20261231_06 · 20261231_08 · 20261231_09 · 20261231_10)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -261,6 +261,8 @@ BASES: dict[str, list] = {
     "dept_grants": [DEFAULTS["dept_grants"].model_dump(mode="json"), {"max_days": 1}, {"max_days": 3660}],
     "builder_limits": [_changed("builder_limits")],
     "auto_classify": [_changed("auto_classify"), _changed("auto_classify", min_confidence=1, sensitive_share=0, sensitive_depts=[], hold_words=[], rule_title_words=[], form_title_words=[], publish_clear=False)],
+    "capture": [_changed("capture"), {"enabled": False, "max_bytes": 10_485_760, "code_prefixes": []}],
+    "scan": [_changed("scan"), {"enabled": False, "max_pages": 1, "timeout_seconds": 3600}],
     "question_words": [_changed("question_words"), {"leave": ["안식월"], "money": ["복지포인트"], "case": ["워크숍 신청서"], "procedure": ["진행 절차"]}],
     "original_reconcile": [_changed("original_reconcile"), _changed("original_reconcile", close_removed=False, confirm_minutes=1440, max_removed=1000)],
     "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
@@ -369,6 +371,12 @@ RELATED: dict[str, list] = {
         *({"hold_dept": v} for v in ("HR", "", "*", "PUBLIC", "ALL_EMP", "own_dept", "all", " HR", "가" * 33, ["COMMON"], None, 1)),
         *({name: v} for name in ("hold_words", "rule_title_words", "form_title_words") for v in WORD_LISTS),
         *({"publish_clear": v} for v in (True, False, "true", 1, None, [])), {"publish_formats": ["md"]})],
+    "capture": [_changed("capture", **change) for change in (
+        *({"max_bytes": n} for n in (0, 1, 10_485_760, 10_485_761, 5.0, "5", True)), {"enabled": 1}, {"enabled": None},
+        *({"code_prefixes": v} for v in (["ERR-", "ERR-"], ["E"], ["E" * 20], ["E" * 21], ["ERR_", "HR-"], ["9ERR"], ["-"], ["ERR.*"], ["(E+)+"], ["ERR -"], [" ERR"], ["ERR-\n"], ["오류-"], ["ÉRR"], [""], [1], [["ERR-"]], "ERR-", None,
+                                         [f"E{n}-" for n in range(20)], [f"E{n}-" for n in range(21)])))],
+    "scan": [_changed("scan", **change) for change in (
+        *({"max_pages": n} for n in (0, 1, 600, 601, 5.0, "5", True, None)), *({"timeout_seconds": n} for n in (9, 10, 3600, 3601, 60.5)), {"enabled": 1}, {"enabled": None}, {"review": False})],
     "question_words": [_changed("question_words", **{name: v}) for name in ("leave", "money", "case", "procedure") for v in WORD_LISTS],
     "original_reconcile": [_changed("original_reconcile", **change) for change in (
         *({"confirm_minutes": n} for n in (9, 10, 1440, 1441, 30.0)), *({"max_removed": n} for n in (0, 1, 1000, 1001, 5.0)), {"close_removed": 1}, {"close_removed": None})],

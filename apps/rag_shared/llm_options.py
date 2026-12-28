@@ -1,32 +1,6 @@
 """Generation endpoints and provider-specific request options."""
-import ipaddress
-from urllib.parse import urlsplit
 
 OFFICIAL_URLS = {"openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com"}
-
-
-def origin(url: str, *, env_name: str = "LLM_BASE_URL") -> tuple[str, str, int]:
-    try:
-        parsed = urlsplit(url)
-        if (parsed.scheme in ("http", "https") and parsed.hostname and parsed.username is None
-                and parsed.password is None and not parsed.query and not parsed.fragment
-                and not any(c.isspace() or ord(c) < 32 or c == "\\" for c in url)):
-            port = parsed.port
-            if port != 0:
-                return parsed.scheme, parsed.hostname, port or (443 if parsed.scheme == "https" else 80)
-    except ValueError:
-        pass
-    raise ValueError(f"{env_name} must be an HTTP(S) URL without credentials, query or fragment")
-
-
-def is_loopback(destination: tuple[str, str, int]) -> bool:
-    host = destination[1]
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def request_options(cfg) -> dict:

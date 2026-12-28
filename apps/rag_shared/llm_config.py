@@ -2,13 +2,14 @@
 import math
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Self, get_type_hints
+from typing import Self
 from urllib.parse import urlsplit
 
-from rag_shared.llm_options import OFFICIAL_URLS, is_loopback, origin, request_options
+from rag_shared.env_config import check_counts, env_values, is_loopback, origin
+from rag_shared.llm_options import OFFICIAL_URLS, request_options
 from rag_shared.llm_policy import TransferPolicy, load_transfer_policy
 
 DEFAULT_LLM_MAX_TOKENS = 4096
@@ -87,24 +88,3 @@ class LLMConfig:
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> Self:
         return cls(**env_values(cls, env))
-
-
-def check_counts(config, names: tuple[str, ...]) -> None:
-    for name in names:
-        val = getattr(config, name)
-        if isinstance(val, bool) or val < 1:
-            raise ValueError(f"{name.upper()}: 1 이상이어야 합니다 ({val})")
-
-
-def env_values(cls, env: Mapping[str, str]) -> dict[str, Any]:
-    """설정 클래스의 필드 가운데 환경 변수가 있는 것."""
-    types = get_type_hints(cls)  # f.type 는 문자열일 수도 있어 실제 형으로 받음
-    return {f.name: _parse(f.name.upper(), raw, types[f.name]) for f in fields(cls) if (raw := env.get(f.name.upper())) is not None}
-
-
-def _parse(name: str, raw: str, typ: type):
-    if typ is bool:
-        if raw.lower() not in ("true", "false"):
-            raise ValueError(f"{name}: true 또는 false 여야 합니다 ({raw!r})")
-        return raw.lower() == "true"
-    return typ(raw)

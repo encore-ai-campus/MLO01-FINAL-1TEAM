@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend
 from rag_shared.embed_tokens import KURE_V3_TOKENIZER_SHA256
 from rag_shared.internal_http import https_origin, normalize_internal_token
-from rag_shared.llm_config import LLMConfig, check_counts, env_values
-from rag_shared.llm_options import is_loopback, origin
+from rag_shared.env_config import check_counts, env_values, is_loopback, origin
+from rag_shared.llm_config import LLMConfig
 
 
 DEFAULT_LAW_EF_SEARCH = 200

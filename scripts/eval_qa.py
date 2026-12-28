@@ -60,7 +60,7 @@ from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_shared.policy.protection import withheld
 from rag_shared.policy_settings import DEFAULTS, reject_retired_env
 from rag_shared.llm import ApproveTransfer, LLMClient, LLMFailed
-from rag_shared.llm_options import origin
+from rag_shared.env_config import origin
 from rag_shared.llm_transport import Transmission
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 

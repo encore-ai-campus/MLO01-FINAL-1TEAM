@@ -8,6 +8,7 @@ from fastapi import APIRouter
 from rag_api.accounts import router as accounts_router
 from rag_api.adapters.rest import (admin_audit, admin_documents, admin_ontology, admin_ontology_candidates, admin_policies,
                                    admin_review_tasks, admin_settings, laws, public, version_markdown)
+from rag_api.capture.routes import router as capture_router
 from rag_api.documents import service as documents  # noqa: F401
 from rag_api.feedback import review, service as feedback  # noqa: F401
 from rag_api.knowledge.department_routes import router as departments_router
@@ -18,6 +19,7 @@ from rag_api.ontology_requests import router as ontology_requests_router
 router = APIRouter(prefix="/api/v1")
 router.include_router(public.router)
 router.include_router(laws.router)  # 1.0 밖 법령 조회 2경로
+router.include_router(capture_router)  # 1.0 밖 캡처로 묻기 1경로
 
 admin_router = APIRouter(prefix="/admin/v1")
 admin_router.include_router(admin_settings.router)

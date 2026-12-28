@@ -2,6 +2,7 @@
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from rag_pipeline.convert.attached import find_attached, names_only
 from rag_pipeline.convert.blocks import Block
@@ -38,6 +39,7 @@ class Line:
     main_size: float = 0.0  # 그 줄에서 가장 많은 글자의 크기. 괄호나 영문 몇 자만 다른 줄이 있음
     in_turn: bool = False  # 앞 제목의 다음 번호로 시작하는 줄: 마침표 없는 항목 뒤에 와도 제목
     goes_on: bool = False  # 앞줄에서 이어진 줄: 제목처럼 보여도 문장의 가운데
+    read: Literal["", "line", "row", "paragraph"] = ""  # 그림에서 읽은 글의 꼴(`rag_shared.text_reading.Text`). `line` 만 이웃과 이음
 
 
 def without_margins(pages: list[list[Line]]) -> tuple[list[list[Line]], list[Line]]:
@@ -83,6 +85,7 @@ def _shapes(line: Line, number: int) -> set[str]:
 
 def join_lines(pages: list[list[Line | Block]]) -> Iterator[Block]:
     lines = [item for page in pages for item in page if isinstance(item, Line)]
+    lines = [line for line in lines if not line.read]  # 그림에서 읽은 줄의 끝에는 빈칸이 남지 않음
     known = sum(line.space_after for line in lines) >= len(lines) * KNOWN_BREAK_SHARE
     text, last, titles = "", None, _Titles()
     for item, sides in _with_sides(pages):
@@ -140,6 +143,8 @@ def _with_sides(pages: list[list[Line | Block]]) -> Iterator[tuple[Line | Block,
 
 def _glue(line: Line, sides: tuple[float, float], following: Line, known: bool) -> str | None:
     """두 줄 사이에 넣을 글자. 이어진 문장이 아니면 None."""
+    if not {line.read, following.read} <= {"", "line"}:
+        return None
     border = f"{line.text[-2:]}\n{following.text[:2]}"
     if _OVER_HYPHEN.search(border):
         return ""
@@ -149,7 +154,7 @@ def _glue(line: Line, sides: tuple[float, float], following: Line, known: bool) 
         return None
     if not _runs_on(line, sides, following):
         return None
-    return " " if line.space_after or not known else ""
+    return " " if any((line.space_after, line.read, not known)) else ""
 
 
 def _starts_item(text: str) -> bool:
