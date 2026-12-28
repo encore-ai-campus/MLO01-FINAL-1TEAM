@@ -112,6 +112,15 @@ def test_prefixes_are_the_company_s():
     assert [f.code for f in error_codes(["AB-CD-1"], ["AB-", "AB-CD-"])] == ["AB-CD-1"]
 
 
+@pytest.mark.parametrize("prefix, line, codes", [
+    ("SYS-", "5YS-403 SYS-404 sYS-1", ["5YS-403", "SYS-404"]), ("BIZ_", "8lZ_7", ["8lZ_7"]), ("HR0", "HRO12", ["HRO12"]), ("ERR-", "ERR-0S0B-B8", ["ERR-0S0B-B8"]),
+    ("E", "EI024 EO1 E1O", ["EI024", "EO1", "E1O"]), ("E", "EBS EIS-2025 ESG Employee1", []),
+    ("S", "51,000원 5-1 S51", ["S51"]), ("SB-", "58-1234 S8-1", ["S8-1"])])
+def test_letters_that_are_read_as_each_other(prefix, line, codes):
+    """읽은 글은 그대로 두고, 앞글자와 첫 숫자를 찾을 때만 같게 봄. 숫자만 남은 것은 금액 · 날짜일 수 있어 코드가 아님."""
+    assert [f.code for f in error_codes([line], [prefix])] == codes
+
+
 @pytest.mark.parametrize("dash", "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d")
 def test_codes_with_another_dash(dash):
     assert [f.code for f in error_codes(shown_lines([f"ERR{dash}403"]), ["ERR-"])] == ["ERR-403"]

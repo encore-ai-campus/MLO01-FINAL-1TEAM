@@ -12,6 +12,10 @@ CODE_REST = 40  # 앞글자 뒤로 읽는 글자 수
 # 전각 ASCII 와 하이픈 꼴만 바꿔 `ＥＲＲ－４０３` · `ERR–403` 도 찾고 가림. NFKC 는 `ㆍ` · `10²` · `①` 까지 바꿔 쓰지 않음
 _ASCII = {full: full - 0xFEE0 for full in range(0xFF01, 0xFF5F)} | dict.fromkeys(map(ord, DASHES), "-")
 
+# 읽는 프로그램이 서로 헷갈리는 글자. 읽은 글은 바꾸지 않고 찾을 때만 같게 봄
+_ALIKE = {letter: f"[{same}]" for same in ("0O", "1Il", "5S", "8B") for letter in same}
+_NUMBER = "[OIlSB]*[0-9]"  # 숫자 앞의 몇 자가 글자로 읽혔어도
+
 
 def as_lines(blocks: Iterable[Block]) -> Iterator[str]:
     """표는 한 행을 한 줄로."""
@@ -37,8 +41,10 @@ def shown_lines(read: Iterable[str]) -> list[str]:
 
 
 def _codes(prefixes: Iterable[str]) -> re.Pattern:
-    """앞글자가 `-` · `_` 로 끝나면 뒤에 글자나 숫자, 아니면 숫자부터(`E` 가 `Employee` 를 잡지 않게)."""
-    starts = (re.escape(p) + ("[A-Za-z0-9]" if p[-1] in "-_" else "[0-9]") for p in prefixes)
+    """앞글자가 `-` · `_` 로 끝나면 뒤에 글자나 숫자, 아니면 숫자부터(`E` 가 `Employee` 를 잡지 않게).
+    글자가 하나도 없이 읽힌 앞글자(`S` → `5`)는 금액 · 날짜와 가를 수 없어 찾지 않음."""
+    starts = (rf"(?=[0-9_-]{{0,{len(p) - 1}}}[A-Za-z])" + "".join(_ALIKE.get(letter, letter) for letter in p) + ("[A-Za-z0-9]" if p[-1] in "-_" else _NUMBER)
+              for p in prefixes)
     return re.compile(rf"(?<![A-Za-z0-9])(?:{'|'.join(starts)})[A-Za-z0-9_-]{{0,{CODE_REST}}}")
 
 
