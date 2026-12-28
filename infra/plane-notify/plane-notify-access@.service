@@ -1,0 +1,34 @@
+[Unit]
+Description=Plane Notify local authorization worker (candidate)
+
+[Service]
+Type=exec
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+ExecStart=/usr/bin/python3 -ESB /opt/plane-notify-access/access_worker.py
+DynamicUser=yes
+User=plane-access
+SupplementaryGroups=plane-access-input
+Restart=no
+RuntimeMaxSec=2s
+TimeoutStopSec=1s
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+MemoryMax=96M
+TasksMax=4
