@@ -214,13 +214,25 @@ def test_an_amount_in_the_title_of_a_new_document_is_gone_after_the_rejection(on
     on_site(go)
 
 
+def test_two_amounts_in_a_title_are_both_gone_after_the_rejection(on_site):  # noqa: F811
+    """하나가 다른 것의 꼬리: 짧은 것을 먼저 가리면 긴 것의 앞자리가 남음."""
+    async def go(s):
+        _, waiting = await uploaded(s, "## 제1조\n\n본문이다.\n", "글.md", title="연봉 5,200만원, 상여 200만원 안내")
+        assert [words for _, words in await findings(s.owner, waiting["version_id"])] == ["5,200만원", "200만원"]
+        assert (await decide(s, waiting, "reject", reason="금액을 지움")).status_code == 200
+        assert (await s.call("GET", f"/{waiting['doc_id']}")).json()["title"] == "연봉 ●●●●●●●, 상여 ●●●●● 안내"
+    on_site(go)
+
+
 def test_lists_of_accounts_and_licences_wait_for_a_reader(on_site):  # noqa: F811
     """낱말이 표의 열 이름에만 있음. 대장의 거래일자 · 금액 · 순번은 걸리지 않음."""
     accounts = docx("제1조(계좌)", tbl(("순번", "거래일자", "은행명", "계좌번호", "입금자명", "입금금액"), ("1", "2026-01-15", "신한", "110-234-567890", "홍길동", "150,000"), ("2", "2026-01-16", "국민은행", "123456-04-123456", "김철수", "98,000")))
     drivers = docx("제1조(운전자)", tbl(("성명", "면허번호", "차량"), ("홍길동", "11-22-333333-44", "승합")))
 
+    spaced = docx("제1조(운전자)", tbl(("성 명", "면 허 번 호", "차 량"), ("홍길동", "11-22-333333-44", "승합")))
+
     async def go(s):
-        for title, data, want in (("계좌 대장", accounts, ["110-234-567890", "123456-04-123456"]), ("운전자 명단", drivers, ["11-22-333333-44"])):
+        for title, data, want in (("계좌 대장", accounts, ["110-234-567890", "123456-04-123456"]), ("운전자 명단", drivers, ["11-22-333333-44"]), ("벌려 쓴 명단", spaced, ["11-22-333333-44"])):
             _, waiting = await uploaded(s, data, title=title)
             assert waiting["version_status"] == "pending_review" and [words for kind, words in await findings(s.owner, waiting["version_id"]) if kind != "salary"] == want
     on_site(go)

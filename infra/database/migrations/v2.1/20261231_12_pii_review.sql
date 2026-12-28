@@ -67,8 +67,9 @@ BEGIN
     SELECT range_agg(int4range(start_at + 1, end_at + 1)) INTO v_places
     FROM public.document_pii_finding WHERE version_id = NEW.version_id;
     FOR v_words IN
-        SELECT DISTINCT substr(NEW.raw_markdown, start_at + 1, end_at - start_at) FROM public.document_pii_finding
+        SELECT substr(NEW.raw_markdown, start_at + 1, end_at - start_at) FROM public.document_pii_finding
         WHERE version_id = NEW.version_id AND end_at <= strpos(NEW.raw_markdown, E'\n---\n')  -- in the header: the title
+        ORDER BY end_at - start_at DESC  -- one may be the end of another: the longer one first
     LOOP
         UPDATE public.document d SET title = replace(d.title, v_words, regexp_replace(v_words, '[^\s|-]', '●', 'g'))
         WHERE d.doc_id = NEW.doc_id AND strpos(d.title, v_words) > 0

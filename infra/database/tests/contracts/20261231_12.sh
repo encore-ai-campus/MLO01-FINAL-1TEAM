@@ -96,13 +96,13 @@ rejected|계좌 없음|3"
 
 # 3-1. What was found in the title goes from the title of a document that was never published, and only there. No other column changes.
 titled="INSERT INTO public.document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts)
-    SELECT 'C12-T' || n, '홍산 연봉 5200만원 통지', 'official_policy', 'HR', 'B', ARRAY['HR'] FROM generate_series(1, 3) AS n;
+    SELECT 'C12-T' || n, '홍산 연봉 5200만원 통지 200만원', 'official_policy', 'HR', 'B', ARRAY['HR'] FROM generate_series(1, 3) AS n;
 INSERT INTO public.document_version (version_id, doc_id, doc_version, raw_markdown, content_hash, version_status)
-    SELECT ('00000000-0000-4000-8000-0000000c12' || n || '0')::uuid, 'C12-T' || n, 'v1.1', E'---\ntitle: 홍산 연봉 5200만원 통지\n---\n본문 5200만원', repeat(n::text, 64), 'pending_review' FROM generate_series(1, 3) AS n;
+    SELECT ('00000000-0000-4000-8000-0000000c12' || n || '0')::uuid, 'C12-T' || n, 'v1.1', E'---\ntitle: 홍산 연봉 5200만원 통지 200만원\n---\n본문 5200만원', repeat(n::text, 64), 'pending_review' FROM generate_series(1, 3) AS n;
 INSERT INTO public.document_version (version_id, doc_id, doc_version, raw_markdown, content_hash, version_status) VALUES
     ('00000000-0000-4000-8000-0000000c1211', 'C12-T2', 'v1.0', '본문', repeat('4', 64), 'archived');
-INSERT INTO public.document_pii_finding SELECT version_id, 'salary', 17, 23, 'rule' FROM public.document_version WHERE doc_id IN ('C12-T1', 'C12-T2');
-INSERT INTO public.document_pii_finding SELECT version_id, 'salary', 34, 40, 'rule' FROM public.document_version WHERE doc_id = 'C12-T3' AND version_status = 'pending_review';"
+INSERT INTO public.document_pii_finding SELECT version_id, 'salary', at, at + size, 'rule' FROM public.document_version, (VALUES (27, 5), (17, 6)) AS f(at, size) WHERE doc_id IN ('C12-T1', 'C12-T2');
+INSERT INTO public.document_pii_finding SELECT version_id, 'salary', 40, 46, 'rule' FROM public.document_version WHERE doc_id = 'C12-T3' AND version_status = 'pending_review';"
 result=$(psql_fixture <<SQL
 BEGIN;
 $titled
@@ -116,9 +116,9 @@ SELECT count(*) FROM (SELECT to_jsonb(d) - 'title' - 'updated_at' FROM public.do
 ROLLBACK;
 SQL
 )
-test "$result" = "홍산 연봉 ●●●●●● 통지|title: 홍산 연봉 ●●●●●● 통지|본문 5200만원
-홍산 연봉 5200만원 통지|title: 홍산 연봉 ●●●●●● 통지|본문 5200만원
-홍산 연봉 5200만원 통지|title: 홍산 연봉 5200만원 통지|본문 ●●●●●●
+test "$result" = "홍산 연봉 ●●●●●● 통지 ●●●●●|title: 홍산 연봉 ●●●●●● 통지 ●●●●●|본문 5200만원
+홍산 연봉 5200만원 통지 200만원|title: 홍산 연봉 ●●●●●● 통지 ●●●●●|본문 5200만원
+홍산 연봉 5200만원 통지 200만원|title: 홍산 연봉 5200만원 통지 200만원|본문 ●●●●●●
 0"
 
 # 4. A changed text loses its places, and a version that goes away takes its places with it.
