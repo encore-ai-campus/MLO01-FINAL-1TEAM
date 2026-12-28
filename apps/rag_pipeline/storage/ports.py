@@ -179,10 +179,11 @@ class Storage(ABC):
 
     @abstractmethod
     def open(self, key: str, version_id: str | None = None) -> AbstractContextManager[OpenedVersion]:
-        """나눠 읽을 때. 판을 적지 않으면 가장 새것."""
+        """나눠 읽을 때. 판을 적지 않으면 가장 새것. 적었으면 그 판이라고 확인된 것만 줌(`find` 와 같음)."""
 
     @abstractmethod
-    def find(self, key: str, version_id: str | None = None) -> StoredVersion | None: ...
+    def find(self, key: str, version_id: str | None = None) -> StoredVersion | None:
+        """없다고 확인된 때만 None. 판을 적어 물었는데 그 판인지 알 수 없으면 `StorageError`."""
 
     @abstractmethod
     def versions(self, key: str) -> Iterator[StoredVersion]:
