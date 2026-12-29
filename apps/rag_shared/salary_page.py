@@ -135,8 +135,9 @@ class Page:
 
     def _is_someone(self, unit: str) -> bool:
         """명부가 없는 곳(저절로 가리는 사유 · 질문 · 내보내기)에서는 직함 앞의 말이 이름의 꼴이 아니어도 사람."""
-        is_unlisted = self._staff is None and "|" not in unit
-        return self.who.is_someone(unit) or (is_unlisted and self.who.names_a_person(unit))
+        if self._staff is None and "|" not in unit:
+            return self.who.is_someone(unit) or self.who.names_a_person(unit)
+        return self.who.is_someone(unit)
 
     @cached_property
     def person_beside(self) -> Marks:
@@ -175,8 +176,8 @@ class Page:
         marks = [False] * len(self.units)
         for one in self._staff_places:
             unit = self.unit_at(one.start)
-            is_owner = is_beside or one.is_paid or not self._unasked[unit][one.start - self.starts[unit]].isspace()
-            marks[unit] |= one.needs <= needs and is_owner
+            is_asked = self._unasked[unit][one.start - self.starts[unit]].isspace() and not one.is_paid
+            marks[unit] |= one.needs <= needs and (is_beside or not is_asked)
         return Marks(marks)
 
     @cached_property

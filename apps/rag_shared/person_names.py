@@ -155,7 +155,7 @@ class People:
     def _is_titled(self, unit: str) -> bool:
         """이름 + 직함. 표의 줄에는 `정규직 사원` 같은 종류가 많아 성만 적은 것(`강 대리`)이나 틀림없는 이름만."""
         if "|" not in unit:
-            return self._has_titled_word(unit, lambda name: name in SURNAMES or (self.is_name(name, name) and not self._is_a_word(name)))
+            return self._has_titled_word(unit, lambda name: self.is_name(name, name) and not self._is_a_word(name) if len(name) > 1 else name in SURNAMES)
         names = [m[1] for pattern in (self._named_title, self._titled_name) for m in pattern.finditer(unit)]
         clear = [name for name in names if self.is_clear_name(name, name)]
         return any(name in SURNAMES for name in names) or any(_without_particle(name) not in self._after_title for name in clear)
