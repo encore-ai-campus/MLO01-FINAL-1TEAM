@@ -11,6 +11,7 @@ import test_eval_qa
 import test_eval_ragas
 import test_eval_retrieval
 from eval_ragas import REFERENCE_NOTE
+from rag_api.shared.llm import LLMFailed
 
 RETRIEVAL = {
     "config": {"rrf_k": 60, "expansion": False, "ontology_expansion_limit": 5, "vector_channel_enabled": True, "embed_model": "m",
@@ -163,9 +164,14 @@ def test_what_the_three_scripts_write_today_is_accepted(tmp_path, monkeypatch):
     for path in tmp.values():
         path.mkdir()
     test_eval_retrieval.test_result_says_which_code_data_and_dictionary_it_ran_on(tmp["retrieval"], monkeypatch)
-    test_eval_qa.test_ragas_export_record_and_resume_fills_missing(tmp["qa"], monkeypatch)
+    evaluation = test_eval_qa.fake_evaluation(tmp["qa"], monkeypatch, {"Q1": "정산 기한", "Q2": "법인카드 정산", "N1": "구내식당 메뉴"})
+    evaluation.reply = lambda nth: "정산 기한은 5일입니다." if nth == 1 else LLMFailed("LLM_TIMEOUT", "timeout")
+    evaluation.run()
     test_eval_ragas.test_evaluate_file_excludes_grade_a_caches_and_writes_text_free_summary(tmp["ragas"])
     files = [tmp["retrieval"] / "out.json", tmp["qa"] / "out.json", tmp["ragas"] / "ragas_summary.json"]
+    qa = json.loads(files[1].read_text(encoding="utf-8"))  # 줄의 모양이 다른 것을 모두: 답변 · 대체 응답 · 근거 부족 · 이어 묻기
+    assert [q["result"] for q in qa["questions"]] == ["answered", "fallback_excerpts", "insufficient_evidence"]
+    assert qa["summary"]["follow_up"]["pairs"] == 2
     results = [cmd.read_result(file) for file in files]
     assert [r.kind for r in results] == ["retrieval", "qa", "ragas"]
     assert all(r.tags["code_sha"] != "unknown" and r.metrics for r in results)
