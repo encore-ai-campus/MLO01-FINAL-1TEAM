@@ -31,5 +31,7 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
         raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from exc
     finally:  # 예외로 끝나도: 근거가 이미 LLM 으로 나갔을 수 있음
         trail.finish(trace_id, response)
-        trail_store.save_later(state, trail, asked)
+        saved = await trail_store.save(state, trail, asked)
+    if not saved:  # `finally` 뒤라 위의 예외를 가리지 않음
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
     return response

@@ -1,12 +1,13 @@
-"""응답 경로 밖에서 DB 에 쓰기: 열람 · 거부 감사와 답변 기록이 같이 씀. 자리 · 연결 · 시간 상한 · 실패 알림을 여기서 맡고, 쓰는 쪽은 SQL 만 앎."""
+"""요청의 트랜잭션 밖에서 감사를 DB 에 쓰기: 열람 · 거부 감사는 응답 뒤에(`write_later`), 답변 기록은 응답 전에(`write_now`).
+연결 · 시간 상한 · 실패 알림을 여기서 맡고, 쓰는 쪽은 SQL 만 앎."""
 import asyncio
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 
 from rag_shared.audit import write_failed, writes_lost
 
 AUDIT_CONCURRENCY = 4  # 동시에 쓰는 줄 상한(DB 연결을 다 쓰지 않게)
-WRITE_LIMIT_S = 5.0  # 연결을 얻은 뒤 한 번 쓰는 시간 상한. 잠긴 표 하나가 네 자리를 쥐고 다른 감사까지 멈추지 않게
+WRITE_LIMIT_S = 5.0  # 한 번 쓰는 시간 상한(응답 뒤의 쓰기는 연결을 얻은 뒤부터). 잠긴 표 하나가 네 자리를 쥐고 다른 감사까지 멈추지 않게
 _pending: set[asyncio.Task] = set()  # 쓰기 작업의 참조(끝나면 빠짐). 작업이 도중에 치워지지 않게
 _slots: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # 이벤트 루프마다 세마포어(시험은 루프를 여러 번 만듦)
 
@@ -26,9 +27,30 @@ def write_later(pool, action: str, trace_id: str, write: Callable[..., Awaitable
                 await write(conn)
         except Exception as e:  # CancelledError 는 BaseException 이라 그대로 올라감
             write_failed(action, trace_id, e)
-    task = loop.create_task(run())
+    _start(run())
+
+
+async def write_now(pool, action: str, trace_id: str, write: Callable[..., Awaitable]) -> bool:
+    """`write(conn)` 을 부르고 끝날 때까지 기다려 썼는지를 돌려줌. 쓰지 못하면 `audit.write_failed` 로 알리고 예외는 내지 않음.
+    응답이 기다리므로 연결을 얻는 시간까지 `WRITE_LIMIT_S` 안. 따로 띄운 작업이라 요청이 끊겨도(MCP 는 연결이 끊기면 처리도 멈춤) 끝까지 씀."""
+    async def run() -> bool:
+        try:
+            async with asyncio.timeout(WRITE_LIMIT_S), pool.acquire() as conn:
+                await write(conn)
+            return True
+        except Exception as e:
+            write_failed(action, trace_id, e)
+            return False
+    task = _start(run())
+    await asyncio.wait({task})  # 기다리는 쪽이 취소돼도 작업은 취소하지 않음
+    return not task.cancelled() and task.result()  # 앱이 끝나며 `drain` 이 멈춘 쓰기도 못 쓴 것
+
+
+def _start(writing: Coroutine) -> asyncio.Task:
+    task = asyncio.get_running_loop().create_task(writing)
     _pending.add(task)
     task.add_done_callback(_pending.discard)
+    return task
 
 
 async def drain(limit_s: float | None = None) -> None:

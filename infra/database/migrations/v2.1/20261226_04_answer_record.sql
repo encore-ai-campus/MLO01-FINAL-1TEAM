@@ -18,7 +18,7 @@
 --    test_system_setting_checks.py compares both. Without a stored row the defaults apply here too (24 hours, 90 days).
 -- Service accounts: rag_app may only INSERT into both tables, rag_batch may only call the two purge functions. Nobody reads them.
 -- Release order: the worker and intake (they accept both guards), this increment, then the API. When the API has to go first,
--- store answer_record with mode off until this increment is in: answers go out either way, only their records are missing.
+-- store answer_record with mode off until this increment is in: an answer whose record cannot be written is refused (503).
 -- Undo: infra/database/proposals/v2.4/answer-record.rollback.sql
 DO $answer_record_contract$
 BEGIN

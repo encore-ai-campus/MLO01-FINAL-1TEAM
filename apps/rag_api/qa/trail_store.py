@@ -1,7 +1,8 @@
-"""답변 기록을 DB 에(계획 4절): 응답을 돌려준 뒤 이벤트 로그 한 줄(`qa_answer`)과 `answer_run` 한 줄을 한 트랜잭션으로.
+"""답변 기록을 DB 에(계획 4절): 응답을 돌려주기 전에 이벤트 로그 한 줄(`qa_answer`)과 `answer_run` 한 줄을 한 트랜잭션으로.
+응답에 실린 답변 번호로 바로 신고해도 기록이 이미 있음.
 
-회사 설정 `answer_record.mode` 가 `feedback_only` 면 `answer_pending` 에 잠시 두고, `off` 면 쓰지 않음. 쓰지 못해도 답변은 그대로이고
-운영 로그 `audit.write_failed` 로 알림(`audit/later.py`). 앱이 갑자기 죽으면 그 줄은 잃음(`doc_view` 와 같음).
+회사 설정 `answer_record.mode` 가 `feedback_only` 면 `answer_pending` 에 잠시 두고, `off` 면 쓰지 않음. 쓰지 못하면
+운영 로그 `audit.write_failed` 로 알리고(`audit/later.py`) 답변도 내보내지 않음(503, `adapters/qa.py`): 기록 없이 나간 답변이 없게.
 """
 import asyncio
 import json
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from rag_api.audit.later import write_later
+from rag_api.audit.later import write_later, write_now
 from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.snapshot import AppSettingsSnapshot
 from rag_shared.audit import got_answer, record
@@ -49,12 +50,13 @@ class Kept:
     run: str
 
 
-def save_later(state, trail: AnswerTrail, asked: Asked) -> None:
+async def save(state, trail: AnswerTrail, asked: Asked) -> bool:
     """`state` 는 앱의 것(`pool` · `versions`). 응답 없이 끝난 요청은 근거가 LLM 으로 나갔을 때만 남기고, 신고할 답변이 없으므로
-    임시 줄에는 두지 않음."""
+    임시 줄에는 두지 않음. 남길 것을 남기지 못했을 때만 False."""
     worth = {"all": trail.response or trail.sent, "feedback_only": trail.response}  # `off` 는 없음
-    if worth.get(asked.mode):
-        write_later(state.pool, ACTION, trail.trace_id, lambda conn: _save(conn, state.versions, trail, asked))
+    if not worth.get(asked.mode):
+        return True
+    return await write_now(state.pool, ACTION, trail.trace_id, lambda conn: _save(conn, state.versions, trail, asked))
 
 
 async def _save(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> None:
