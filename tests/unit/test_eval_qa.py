@@ -628,6 +628,36 @@ def test_answers_of_another_run_are_never_joined_to_these_scores(evaluation):
     assert evaluation.calls == 0
 
 
+def test_replacing_the_answer_file_touches_only_its_own_temporary_file(evaluation, monkeypatch):
+    """같은 폴더의 `<답변 파일>.tmp` 는 남의 것: 성공해도, 쓰다 실패해도 그대로이고 새로 남는 파일이 없음."""
+    from pathlib import Path
+
+    evaluation.run()
+    export, others = evaluation.tmp / "ragas.jsonl", evaluation.tmp / "ragas.jsonl.tmp"
+    whole = export.read_bytes()
+    before = whole.split(b"\n")[0] + b"\n"
+    export.write_bytes(before)
+    others.write_text("남의 파일", encoding="utf-8")
+    names = sorted(evaluation.tmp.iterdir())
+    write_text = Path.write_text
+
+    def disk_full(self, data, **kwargs):
+        write_text(self, data[:5], **kwargs)
+        raise OSError("디스크가 가득 참")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", disk_full)
+        with pytest.raises(OSError, match="가득"):
+            evaluation.run()
+    assert (export.read_bytes(), others.read_text(encoding="utf-8")) == (before, "남의 파일")
+    assert sorted(evaluation.tmp.iterdir()) == names
+
+    assert evaluation.run() == (0, 0)
+    assert (export.read_bytes(), others.read_text(encoding="utf-8")) == (whole, "남의 파일")
+    assert sorted(evaluation.tmp.iterdir()) == names
+    assert export.stat().st_mode == (evaluation.tmp / "out.json").stat().st_mode  # 권한은 다른 결과 파일과 같음
+
+
 def test_stopping_anywhere_asks_only_that_question_again(evaluation):
     """판정 줄 앞 · 줄 가운데(한글 한 글자의 가운데까지)에서 멈춘 문항만 처음부터 다시 묻고, LLM 이 다르게 답해도 점수와 답변의 짝이 맞음."""
     evaluation.run()

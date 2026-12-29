@@ -30,6 +30,7 @@ import os
 import re
 import statistics
 import sys
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -731,9 +732,11 @@ async def main(work: Path, out: Path, ref_path: Path, *,
 
     if ragas_export is not None:
         ragas_export.parent.mkdir(parents=True, exist_ok=True)
-        partial = ragas_export.with_name(ragas_export.name + ".tmp")
-        partial.write_text("".join(line + "\n" for line in answers), encoding="utf-8")
-        partial.replace(ragas_export)
+        # 이번 실행만 쓰는 폴더에 써서 옆의 파일을 건드리지 않음. mkstemp 와 달리 파일 권한이 기본값 그대로임
+        with tempfile.TemporaryDirectory(dir=ragas_export.parent, prefix=f".{ragas_export.name}.") as own:
+            partial = Path(own) / ragas_export.name
+            partial.write_text("".join(line + "\n" for line in answers), encoding="utf-8")
+            os.replace(partial, ragas_export)
     summary = summarize(rows, ref, graph_ref=graph_ref)
     summary["rag_ok"] = summary["ok"]
     summary["ok"] = summary["rag_ok"] and summary["provider_validation"]["ok"]
