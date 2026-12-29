@@ -56,6 +56,7 @@ _BEFORE_PARTICLE = frozenset("""
  안건 권한 위원 표준 연결 변경 지원 신고 표현 기한 기일 오해 조건 전환 이용 정지 조정 한정 안정 지정 추정 선정 제정 공정 원정 방지 금지 인지 표지 인하 지하 추가 인가 허가 원가 정가 시가 국가 하나 이주 전주
  공주 원주 임시 한시 제시 지시 공시 최소 주소 장소 연소 구성 조성 인성 최고 공고 원고 정보 홍보 공보 전세 조세 기재 소재 주재 인재 형태 문서 이유 이자 유예 전보 이수 지수 연수 인수 특수 진수 우수 주기 정기 분기
 """.split())
+_KNOWN_WORDS = _BEFORE_PARTICLE | AFTER_TITLE | _OTHER_WORDS
 # 이름에 흔한 글자. 이름표가 없는 자리에서는 두 글자가 모두 여기 들 때만 이름으로 봄
 _GIVEN = "지민재준서다수하정태예성우동현진은규연영채찬혜윤결빈훈시주종승희소나유상경아리루한병보건세원창신용고효광강균슬범순미형두철석인옥길웅덕만율안근숙일선호익학홍환화향춘○"
 _CLEAR = re.compile(rf"{_SURNAME}(?:[{_GIVEN}도해기나이][{_GIVEN}가겸교온완욱이탁택란람림린섭식엽중혁흠기]|[영순미정경숙춘옥명말화]자|[지시]후)")
@@ -102,7 +103,7 @@ class People:
         titles = "|".join((TITLES, *map(_added, added)))
         self.titles = frozenset((*TITLES.split("|"), *("".join(title.split()).lower() for title in added)))  # 표의 이름표와 견주는 꼴
         self._not_names, self._after_title, self._other_words = (words | self.titles for words in (NOT_NAMES, AFTER_TITLE, _OTHER_WORDS))
-        self._stems = _BEFORE_PARTICLE | self._after_title | self._other_words
+        self._stems = _KNOWN_WORDS | self.titles
         self._named_title = re.compile(rf"([가-힣]{{1,4}})\s+(?:{titles})(?!회|[가-힣]*급)")  # 이름 + 공백 + 직함. "과장급" · "이사회"는 아님
         self._titled_name = re.compile(rf"(?:{titles})(?=\s+({_SURNAME}[가-힣]{{1,2}}){_PARTICLE}?(?![가-힣]))")
         self._name_title = re.compile(rf"(?:({_SURNAME}[가-힣○]{{1,2}})[\s/·,]+|({_SURNAME}[가-힣○]{{2}}))(?:{titles})")
@@ -199,8 +200,8 @@ class People:
 
     def _before_a_title(self, unit: str) -> Iterator[str]:
         """직함 앞의 말. 다른 말이거나 다른 말에 조사가 붙은 것은 뺌."""
-        names = (m[1] for m in self._named_title.finditer(unit))
-        return (name for name in names if self._not_names.isdisjoint((name, _without_particle(name))) and _PHRASE.fullmatch(name) is None and not self._is_a_word(name))
+        names = (m[1] for m in self._named_title.finditer(unit) if _PHRASE.fullmatch(m[1]) is None)
+        return (name for name in names if name not in self._not_names and not self._is_a_word(name))
 
     def _is_a_word(self, name: str) -> bool:
         """`한도는` · `기준은`: 다른 말 + 조사."""
@@ -283,7 +284,8 @@ class Staff:
 
 
 def _as_name(text: str, start: int, end: int, letters: int) -> Listed | None:
-    """세 글자부터는 뒤에 무엇이 오든 사람일 수 있음. 두 글자는 다른 말의 앞부분(`소정의` · `유지하고`)과 같을 수 있어 낱말의 끝이나 조사가 와야 함."""
+    """세 글자부터는 뒤에 무엇이 오든 사람일 수 있음. 두 글자는 다른 말의 앞부분과 같을 수 있어 낱말의 끝이나 조사가 와야 하고,
+    아는 말(`이상` · `유지`)과 같으면 직함이나 급여 낱말이 바로 뒤에 오거나 칸이 이름만일 때만(2026-12-29 사용자: 비는 자리는 탐지 모델의 몫)."""
     after = text[end:end + 20]
     if _LATIN.match(text[end - 1]) and _LATIN.match(after):  # `Han` 과 `Handle`
         return None
@@ -291,12 +293,12 @@ def _as_name(text: str, start: int, end: int, letters: int) -> Listed | None:
         is_told = _CELL_BEFORE.search(text[max(0, start - 5):start]) is not None
     else:
         is_told = _TITLE_AFTER.match(after) is not None
-    is_whole = _AFTER_NAME.match(after) is not None
-    if is_told or (is_whole and letters > 2):
+    if is_told:
         return Listed(start, end, False, Needs.NOTHING)
+    is_whole = _AFTER_NAME.match(after) is not None
     if letters > 2:
-        return Listed(start, end, False, Needs.PAY_NEAR)
-    return Listed(start, end, False, Needs.PAY_BESIDE) if is_whole else None
+        return Listed(start, end, False, Needs.NOTHING if is_whole else Needs.PAY_NEAR)
+    return Listed(start, end, False, Needs.PAY_BESIDE) if is_whole and text[start:end] not in _KNOWN_WORDS else None
 
 
 @lru_cache(maxsize=8)

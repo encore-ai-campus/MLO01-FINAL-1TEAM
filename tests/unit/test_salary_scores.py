@@ -107,8 +107,9 @@ def test_the_place_of_the_amount_does_not_move_when_one_name_is_inside_another()
 def test_a_name_of_two_letters_counts_in_the_same_sentence_as_pay():
     texts = mixed(["{who} {pay} {money}", "{pay} {money} {who}", "{pay}은 {who} {money}", "{who} 월 412만 원을 받는다."], ["강솔", "이한"], ["", "의", "은", "에 대한", "부터", "까지", "으로", "에게만", "입니다"])
     assert [text for who, text in texts if told(text, on_the_list(who)) == NOT] == []
-    who = Staff([("유지", None), ("강솔", None)])
-    assert [told(text, who) for text in ("연봉을 유지하고 상여 300만 원을 준다.", "연봉 유지비 300만 원", "강솔은 회의실을 맡는다. 상여는 300만 원이다.")] == [NOT] * 3
+    who = Staff([("유지", None), ("이상", None), ("강솔", None)])
+    assert [told(text, who) for text in ("연봉을 유지하고 상여 300만 원을 준다.", "연봉 유지비 300만 원", "3년 이상 근무하면 연봉 300만 원을 올린다.", "이상은 연봉이 5,200만 원이다.", "강솔은 회의실을 맡는다. 상여는 300만 원이다.")] == [NOT] * 5  # 아는 말과 같은 이름은 약속 가의 예외
+    assert [told(text, who) for text in ("이상의 연봉은 5,200만 원", "이상 과장 상여 300만 원", table("이상 | 연봉 | 5,200만 원"))] == [PERSONS] * 3
 
 
 @pytest.mark.parametrize("name", NAMES)
