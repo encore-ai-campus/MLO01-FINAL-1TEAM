@@ -183,6 +183,7 @@ def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configure
     monkeypatch.setenv("ACTIVE_PACKS", "base")
     monkeypatch.setenv("RAW_BUCKET", "test")
     monkeypatch.setenv("WORKER_CONCURRENCY", "2")
+    monkeypatch.setenv("TEXT_READING_ORIGIN", "http://127.0.0.1:1")
     if configured is None:
         monkeypatch.delenv("EMBED_MAX_TOKENS", raising=False)
     else:
@@ -190,6 +191,7 @@ def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configure
 
     pool, tok = AsyncMock(), object()
     pool.fetch.return_value = []  # 모르는 권한 설정이 없음
+    pool.acquire = Mock(side_effect=ConnectionError)  # 뒤에서 도는 일은 다음 주기로
     monkeypatch.setattr(worker.logs, "setup", Mock())
     monkeypatch.setattr(embed_tokens, "load_verified_tokenizer", Mock(return_value=tok))
     monkeypatch.setattr(worker.asyncpg, "create_pool", AsyncMock(return_value=pool))
@@ -199,16 +201,21 @@ def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configure
     client = Mock()
     monkeypatch.setattr(embedding_slots, "OpenAIEmbeddingClient", client)
 
-    received = []
+    received, servers = [], []
 
     async def loop(self, dsn, stop):
         assert self.pool is pool and self.tok is tok and self.embedder.client is client.return_value
         received.append(self.embed_max_tokens)
+        servers.append(self.servers)
+        assert self.text_reader.server is self.servers.states["text_reading"]
+        async with asyncio.timeout(5):  # 상태를 묻는 일이 돌고 있음
+            while not self.servers.states["original_store"].probes[0].looked:
+                await asyncio.sleep(0.01)
 
     monkeypatch.setattr(worker.Worker, "loop", loop)
     asyncio.run(worker.main())
     assert client.call_args.kwargs == {"tokenizer": tok, "max_tokens": expected}
-    assert received == [expected, expected]
+    assert received == [expected, expected] and servers[0] is servers[1]  # 깨우기는 한 프로세스의 워커가 함께 봄
     pool.close.assert_awaited_once()
 
 

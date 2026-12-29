@@ -15,6 +15,7 @@ from asgi_client import post, request
 from fakes import tiny_tokenizer_path, tiny_tokenizer_sha256
 from fastapi import Request
 from integration.integration_accounts import LOGIN
+from reading_server import certificate
 from test_rules import rules_file
 
 from rag_api import main
@@ -424,9 +425,16 @@ def test_app_starts_when_llm_warm_up_fails(startup, caplog):
         ("LLM 미리 부르기 실패, 그대로 시작: ConnectionError", "startup.warmup", "ConnectionError")]  # 예외 글은 없음
 
 
-def test_lifespan_runs_and_stops_the_refresh_tasks(startup):
-    app = startup()
-    assert sorted(app.state.running_tasks) == ["_refresh_ontology", "_refresh_settings", "_refresh_term_stats", "watch", "watch"]  # 뒤의 둘은 DB 와 LLM 의 상태
+def test_lifespan_runs_and_stops_the_refresh_tasks(startup, monkeypatch, tmp_path):
+    monkeypatch.setattr(main, "_embeds_as_promised", lambda *args: True)
+    ca, _ = certificate(tmp_path, "company")
+    app = startup(VECTOR_CHANNEL_ENABLED="true", LLM_BASE_URL="http://127.0.0.1:2/v1", TEXT_READING_ORIGIN="http://127.0.0.1:1", APP_PIPE_SYNC_ORIGIN="https://127.0.0.1:1",
+                  APP_PIPE_SYNC_CA_FILE=ca, APP_PIPE_SYNC_TOKEN="synthetic")
+    assert sorted(app.state.running_tasks) == ["_refresh_ontology", "_refresh_settings", "_refresh_term_stats", *["watch"] * 5]  # 뒤의 다섯은 서버의 상태
+    states = app.state.servers
+    assert set(states) == {"db", "embedding", "llm", "text_reading", "pipe"}
+    for caller, name in ((app.state.engine, "embedding"), (app.state.llm, "llm"), (app.state.text_reader, "text_reading"), (app.state.pipe_sync_client, "pipe")):
+        assert caller.server is states[name], name  # 서버를 부르는 자리가 그 상태를 읽음
     assert app.state.leftover_tasks == []  # 앱이 끝날 때 취소하고 끝날 때까지 기다림
     assert app.state.stop_s < 2  # 작업을 취소해 두면 바로 끝남(취소를 빼면 아래 시간 상한이 대신 취소할 때까지 걸림)
 

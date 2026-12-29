@@ -253,8 +253,9 @@ def _setup_pipeline_lifespan(env, pool: _StubPool) -> None:
 def test_pipeline_app_lifespan_checks_original_store_with_timeout(env):
     async def run_lifespan():
         app = pipeline_main.create_app()
-        async with app.router.lifespan_context(app):
-            pass
+        async with app.router.lifespan_context(app), asyncio.timeout(5):
+            while not app.state.servers["original_store"].probes[0].looked:  # 상태를 묻는 일이 돌고 있음
+                await asyncio.sleep(0.01)
 
     pool = _StubPool()
     _setup_pipeline_lifespan(env, pool)
