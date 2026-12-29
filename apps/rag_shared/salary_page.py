@@ -177,7 +177,8 @@ class Page:
         for one in self._staff_places:
             unit = self.unit_at(one.start)
             is_asked = self._unasked[unit][one.start - self.starts[unit]].isspace() and not one.is_paid
-            marks[unit] |= one.needs <= needs and (is_beside or not is_asked)
+            is_owner = is_beside or not is_asked
+            marks[unit] |= is_owner and one.needs <= needs
         return Marks(marks)
 
     @cached_property
