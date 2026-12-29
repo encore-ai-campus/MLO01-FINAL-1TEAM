@@ -248,7 +248,8 @@ def _person(page: _Page, one: _Amount, window: _Window, says_pay: bool) -> float
         return 0.1
     if page.listed.at[one.unit]:
         return 0.5
-    owns_pay = says_pay and (page.one_role.at[one.unit] or page.signed)
+    is_told = page.one_role.at[one.unit] or page.signed
+    owns_pay = says_pay and is_told
     return 0.4 if in_row or owns_pay else _person_nearby(page, one, window, says_pay)
 
 
