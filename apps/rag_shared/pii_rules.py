@@ -137,7 +137,7 @@ _SHAPES: dict[str, tuple[_Shape, ...]] = {
         _Shape(re.compile(rf"{_START}(?:\d{{4}}{_GAP}\d{{4}}{_GAP}\d{{4}}{_GAP}\d{{4}}|3[47]\d{{2}}{_GAP}\d{{6}}{_GAP}\d{{5}}){_END}"), _luhn),
         _Shape(re.compile(rf"{_START}(?:\d{{16}}|3[47]\d{{13}}){_END}"), lambda m, written: _luhn(m, written) and _near_card(m, written))),
     "account_number": (_ACCOUNT, _PLAIN_ACCOUNT),
-    "passport_number": (_Shape(re.compile(r"(?<![A-Za-z0-9])[A-Za-z](?:\d{8}|\d{3}[A-Za-z]\d{4})(?![A-Za-z0-9])"), _near("여권|passport")),),
+    "passport_number": (_Shape(re.compile(r"(?<![A-Za-z0-9])[MSROD](?:\d{8}|\d{3}[A-Z]\d{4})(?![A-Za-z0-9])", re.I), _near("여권|passport")),),  # 첫 글자는 우리나라 여권의 다섯뿐
     "phone_number": (_Shape(re.compile(rf"{_ALONE}(?:\+82[\s|.{_D}]*+\(?0?|\(?0)1[016-9]\)?[\s|.{_D}]*+\d{{3,4}}[\s|.{_D}]*+\d{{4}}{_ENDS}")),),
 }
 
