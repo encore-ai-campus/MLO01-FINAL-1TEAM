@@ -17,8 +17,9 @@ def write_later(pool, action: str, trace_id: str, write: Callable[..., Awaitable
     """`write(conn)` 을 응답 뒤에 부름. 쓰지 못하면(만드는 중의 오류 · 시간 상한도) `audit.write_failed` 로 알리고 응답은 그대로.
     연결을 기다리는 시간은 재지 않음: 바쁠 때 멀쩡한 줄을 잃지 않게.
     예외로 나가는 403·404 에도 걸려야 해서 BackgroundTasks 가 아니라 asyncio 작업.
-    ponytail: 쌓이는 작업 수에 상한이 없고(동시 쓰기만 AUDIT_CONCURRENCY), 앞 요청이 쓰기를 띄웠는지가 다음 요청 시간에 조금
-    (+0.04ms) 남음. 호출 한도(429)를 만들 때 같이 볼 것."""
+    ponytail: 쌓이는 작업 수에 상한이 없음(동시 쓰기만 AUDIT_CONCURRENCY). 호출 한도(429)를 만들 때 같이 볼 것.
+    ponytail: 앞 요청이 띄운 감사의 커밋이 디스크에 쓰이는 동안 다음 요청이 1 ~ 3ms 늦을 수 있음. 거부 감사 뒤라면 볼 수 없는
+    문서가 있는지 드러나는 길이 됨. `dev` 부터 있던 것이고 따로 고침(감사 설계 문서 3절)."""
     loop = asyncio.get_running_loop()
     slots = _slots.setdefault(loop, asyncio.Semaphore(AUDIT_CONCURRENCY))
 
