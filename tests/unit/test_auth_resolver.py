@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 from asgi_client import post, request
+from fakes import records_saved
 from fastapi import HTTPException
 
 from rag_api.auth import context
@@ -258,7 +259,8 @@ def test_non_user_document_access_rejects_mixed_identity(principal, user_fields,
         assert allowed in pool.args[0]
 
 
-def test_same_resolver_connects_both_apps_and_preserves_job_ownership():
+def test_same_resolver_connects_both_apps_and_preserves_job_ownership(monkeypatch):
+    records_saved(monkeypatch)
     actor = who("DEPT_MANAGER")
     actor.snapshot_at = actor.snapshot_at.astimezone(timezone(timedelta(hours=9)))
     seen = []

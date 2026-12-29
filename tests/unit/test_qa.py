@@ -29,7 +29,7 @@ from rag_api.shared.config import Config
 from rag_shared.policy.protection import Gate
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 from asgi_client import post
-from fakes import QA_SETTINGS, FakeLLM
+from fakes import QA_SETTINGS, FakeLLM, records_saved
 from test_llm import SECRET, completion, empty_body, mock_llm
 
 TODAY = date(2026, 11, 22)
@@ -808,7 +808,8 @@ def test_answered_is_fallback_keeps_embedding_code(enough):
 # --- HTTP: 입구·응답 모양 -------------------------------------------------------------------------------------
 
 @pytest.fixture
-def app():
+def app(monkeypatch):
+    records_saved(monkeypatch)
     app = create_app()  # lifespan 대신 상태를 직접 둠
     app.state.cfg = Config(database_url="x")
     app.state.engine, app.state.llm = FakeEngine(result([chunk("A")]), visible={"A"}), None
