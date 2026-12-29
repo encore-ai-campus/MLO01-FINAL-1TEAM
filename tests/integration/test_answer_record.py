@@ -237,14 +237,16 @@ def test_an_answer_whose_record_is_refused_or_takes_too_long_does_not_go_out(app
     async def run(client, conn):
         await set_mode(client, conn, mode)
         holder = await asyncpg.connect(test_dsn)
-        with monkeypatch.context() as broken:
-            if why == "wrong shape":
-                broken.setattr("rag_api.qa.trail.AnswerTrail.run", lambda self, versions: {"question": QUESTION})
-            else:
-                broken.setattr(later, "WRITE_LIMIT_S", 0.3)
-                await holder.execute("BEGIN; LOCK TABLE answer_run, answer_pending IN ACCESS EXCLUSIVE MODE")
-            await asyncio.wait_for(refused(client), 5)
-        await holder.close()
+        try:
+            with monkeypatch.context() as broken:
+                if why == "wrong shape":
+                    broken.setattr("rag_api.qa.trail.AnswerTrail.run", lambda self, versions: {"question": QUESTION})
+                else:
+                    broken.setattr(later, "WRITE_LIMIT_S", 0.3)
+                    await holder.execute("BEGIN; LOCK TABLE answer_run, answer_pending IN ACCESS EXCLUSIVE MODE")
+                await asyncio.wait_for(refused(client), 5)
+        finally:
+            await holder.close()  # 실패해도 잠금을 풀어 다음 시험이 멈추지 않게
         assert await counts(conn) == {"audit": 0, "run": 0, "pending": 0} and failures(caplog) == [code]
         await ask(client)  # 다음 답변은 나감
         assert sum((await counts(conn)).values()) == (2 if mode == "all" else 1)
