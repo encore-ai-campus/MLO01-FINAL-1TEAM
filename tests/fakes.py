@@ -8,6 +8,7 @@ import shutil
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from tokenizers import Tokenizer, models, pre_tokenizers
 
@@ -21,6 +22,20 @@ from rag_shared.policy_settings import DEFAULTS
 def settings_snapshot(**values) -> SimpleNamespace:
     """손으로 만든 설정 스냅샷: 정책 키는 모두 기본값이고 `values` 만 바꿈(정책 키를 더해도 시험을 고치지 않게)."""
     return SimpleNamespace(**{"active_pack": "it_service", **DEFAULTS, **values})
+
+
+def judged(lacking: bool):
+    """근거 판정(`term_stats.insufficient`)의 답을 정한 가짜. 실제처럼 답변 기록에 적을 것도 채움."""
+    def insufficient(*args, note=None, **kwargs) -> bool:
+        if note is not None:
+            note.update(chunks=0, pieces=[])
+        return lacking
+    return insufficient
+
+
+def records_saved(monkeypatch) -> None:
+    """DB 없이 답변 경로만 보는 시험: 답변 기록은 저장된 것으로(저장은 통합 `test_answer_record.py` 가 봄)."""
+    monkeypatch.setattr("rag_api.qa.trail_store.save", AsyncMock(return_value=True))
 
 
 def limited(**values) -> SimpleNamespace:

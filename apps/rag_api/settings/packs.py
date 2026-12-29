@@ -160,6 +160,7 @@ async def switch_active_pack(
     *,
     ip: str | None,
     pii_block: Collection[str],
+    reauthenticated: bool = False,
 ) -> PackSwitchResponse:
     """업무 팩 전환(명세 v0.5 3.2): 유효성 → FOR UPDATE 무변경 → 게이트/사유 → DB+감사 원자 커밋 → APP 교체 + PIPE reload."""
     target = body.active_pack
@@ -226,6 +227,7 @@ async def switch_active_pack(
                     ctx.user_id,
                     None,
                     {
+                        **({"reauthenticated": True} if reauthenticated else {}),
                         "before": current_pack,
                         "after": target,
                         "forced": forced,

@@ -1,4 +1,4 @@
-"""피드백이 답변을 가리킬 때(계획 4.2): 본인 것만 이어지고, 기다리던 줄은 두 줄로 옮겨지고, 어떻게 실패해도 신고는 남음. 앱은 실제 `rag_app` 권한."""
+"""피드백이 답변을 가리킬 때(계획 4.2): 본인 것만 이어지고, 받자마자 신고해도 이어지고, 기다리던 줄은 두 줄로 옮겨지고, 어떻게 실패해도 신고는 남음. 앱은 실제 `rag_app` 권한."""
 import asyncio
 import json
 import time
@@ -40,7 +40,6 @@ def test_feedback_is_linked_to_the_answer_of_the_same_person(app_account, caplog
     async def run(client, conn):
         await set_mode(client, conn, mode)
         first, other = (await ask(client))["trace_id"], (await ask(client))["trace_id"]
-        await drain()
         assert await linked(conn, await report(client, first, who="hr")) is None  # 남의 번호: 신고는 받고 잇지 않음
         assert await linked(conn, await report(client, f"qa-{uuid.uuid4().hex}")) is None  # 없는 번호
         waiting = await conn.fetchrow("SELECT * FROM answer_pending WHERE trace_id = $1", first)
@@ -57,6 +56,36 @@ def test_feedback_is_linked_to_the_answer_of_the_same_person(app_account, caplog
     app_account(run)
 
 
+def hold_the_save(monkeypatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """답변을 저장하기 바로 앞에서 멈춤. 돌려주는 것은 그 자리에 왔다는 것과 풀기."""
+    at, go_on, save = asyncio.Event(), asyncio.Event(), trail_store._save
+
+    async def held(*args):
+        at.set()
+        await go_on.wait()
+        await save(*args)
+    monkeypatch.setattr(trail_store, "_save", held)
+    return at, go_on
+
+
+@pytest.mark.parametrize("mode", ["all", "feedback_only"])
+@pytest.mark.parametrize("reports", [1, 4])
+def test_the_answer_goes_out_after_its_record_so_a_report_right_away_is_linked(app_account, caplog, monkeypatch, mode, reports):
+    async def run(client, conn):
+        await set_mode(client, conn, mode)
+        at, go_on = hold_the_save(monkeypatch)
+        asking = asyncio.create_task(ask(client))
+        await asyncio.wait_for(at.wait(), 5)
+        answered, _ = await asyncio.wait({asking}, timeout=0.5)
+        go_on.set()
+        assert not answered  # 저장이 끝나기 전에는 응답이 나오지 않음
+        trace_id = (await asking)["trace_id"]
+        ids = await asyncio.gather(*(report(client, trace_id) for _ in range(reports)))
+        assert [await linked(conn, i) for i in ids] == [trace_id] * reports
+        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0} and failures(caplog) == []
+    app_account(run)
+
+
 @pytest.mark.parametrize("bad", ["qa-1", "QA-" + "0" * 32, "qa-" + "0" * 31, "qa-" + "g" * 32, "x" * 500, 1, "", "' OR 1=1"])
 def test_a_wrong_shape_is_refused(app_account, bad):
     async def run(client, conn):
@@ -70,7 +99,6 @@ def test_feedback_without_the_number_or_with_recording_off_is_not_linked(app_acc
     async def run(client, conn):
         await set_mode(client, conn, "feedback_only")
         trace_id = (await ask(client))["trace_id"]
-        await drain()
         assert await linked(conn, await report(client, None)) is None
         await set_mode(client, conn, "off")
         assert await linked(conn, await report(client, trace_id)) is None
@@ -82,7 +110,6 @@ def test_rows_that_waited_are_moved_after_the_company_switched_to_all(app_accoun
     async def run(client, conn):
         await set_mode(client, conn, "feedback_only")
         trace_id = (await ask(client))["trace_id"]
-        await drain()
         await set_mode(client, conn, "all")
         assert await linked(conn, await report(client, trace_id)) == trace_id
         assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0}
@@ -93,7 +120,6 @@ def test_an_answer_older_than_the_waiting_time_is_not_taken_even_before_the_nigh
     async def run(client, conn):
         await set_mode(client, conn, "feedback_only", pending_hours=2)
         old, fresh = (await ask(client))["trace_id"], (await ask(client))["trace_id"]
-        await drain()
         await conn.execute("UPDATE answer_pending SET answered_at = now() - CASE trace_id WHEN $1 THEN interval '121 minutes' ELSE interval '119 minutes' END", old)
         assert await linked(conn, await report(client, old)) is None
         assert await linked(conn, await report(client, fresh)) == fresh
@@ -106,7 +132,6 @@ def test_two_reports_at_once_move_the_row_once(app_account, caplog):
         await set_mode(client, conn, "feedback_only")
         for _ in range(5):
             trace_id = (await ask(client))["trace_id"]
-            await drain()
             ids = await asyncio.gather(*(report(client, trace_id) for _ in range(4)))
             assert [await linked(conn, i) for i in ids] == [trace_id] * 4
         assert await counts(conn) == {"audit": 5, "run": 5, "pending": 0} and failures(caplog) == []
@@ -129,7 +154,6 @@ def test_the_report_stays_when_moving_fails(app_account, caplog, why):
     async def run(client, conn):
         await set_mode(client, conn, "feedback_only")
         trace_id = (await ask(client))["trace_id"]
-        await drain()
         await conn.execute(broken)
         try:
             feedback_id = await report(client, trace_id, comment="금액이 틀려요")
@@ -152,7 +176,6 @@ def test_the_report_does_not_wait_long_for_a_locked_record(app_account, caplog, 
     async def run(client, conn):
         await set_mode(client, conn, "feedback_only")
         trace_id = (await ask(client))["trace_id"]
-        await drain()
         holder = await asyncpg.connect(test_dsn)
         try:
             async with holder.transaction():
@@ -180,7 +203,6 @@ def test_a_record_that_cannot_be_moved_even_after_the_response_is_reported(app_a
     async def run(client, conn):
         await set_mode(client, conn, "feedback_only")
         trace_id = (await ask(client))["trace_id"]
-        await drain()
         holder = await asyncpg.connect(test_dsn)
         async with holder.transaction():
             await holder.execute("LOCK TABLE answer_run IN ACCESS EXCLUSIVE MODE")
@@ -198,7 +220,6 @@ def test_moving_again_and_a_second_report_move_the_row_once(app_account, caplog,
     async def run(client, conn):
         await set_mode(client, conn, "feedback_only")
         trace_id = (await ask(client))["trace_id"]
-        await drain()
         holder = await asyncpg.connect(test_dsn)
         async with holder.transaction():
             await holder.execute("SELECT FROM answer_pending FOR UPDATE")
@@ -223,7 +244,6 @@ def test_a_report_that_was_rolled_back_does_not_move_the_row(app_account, caplog
     async def run(client, conn):
         await set_mode(client, conn, "feedback_only")
         trace_id = (await ask(client))["trace_id"]
-        await drain()
         with monkeypatch.context() as broken:
             broken.setattr(trail_store, "got_answer", fails)
             broken.setattr(trail_store, "_move", fails)
@@ -239,7 +259,6 @@ def test_a_failed_link_to_a_recorded_answer_is_not_reported_as_a_lost_audit(app_
 
     async def run(client, conn):
         trace_id = (await ask(client))["trace_id"]
-        await drain()
         holder = await asyncpg.connect(test_dsn)
         async with holder.transaction():
             await holder.execute("LOCK TABLE answer_pending IN ACCESS EXCLUSIVE MODE")
@@ -276,7 +295,6 @@ def test_the_reviewer_sees_the_number_and_a_report_that_was_not_linked_has_none(
     async def run(client, conn):
         await apply_increment(conn, "20261221_01_rag_app_feedback_ontology_update")  # 처리(PATCH)의 칸별 권한
         trace_id = (await ask(client))["trace_id"]
-        await drain()
         ids = [await report(client, trace_id), await report(client, trace_id, who="hr")]
         for feedback_id, want in zip(ids, (trace_id, None), strict=True):
             path = f"/admin/v1/feedback/{feedback_id}"

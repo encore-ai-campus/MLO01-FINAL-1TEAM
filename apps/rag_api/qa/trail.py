@@ -1,6 +1,6 @@
 """답변 하나가 어떻게 만들어졌는지 모으는 그릇(요청마다 하나). 흐름 코드는 값을 넣기만 하고 읽지 않음: 여기 있는 값으로 답이 달라지지 않음.
 
-응답을 돌려준 뒤 `event()` · `run()` 이 두 줄을 만듦: 앞은 사람이 본 일(`auth_audit_log` 의 `qa_answer`), 뒤는 계산한 과정(`answer_run`).
+응답을 돌려주기 전에 `event()` · `run()` 이 두 줄을 만듦: 앞은 사람이 본 일(`auth_audit_log` 의 `qa_answer`), 뒤는 계산한 과정(`answer_run`).
 질문 · 답변 · 다시 쓴 질문의 글과 제목은 어느 쪽에도 넣지 않고, 뒤에는 사용자도 없음. 모양은 DB 가 다시 봄(증분 20261226_04).
 """
 import math
@@ -27,7 +27,8 @@ def number(value: float | None, digits: int = 4) -> float | None:
 
 
 def name(value: str | None) -> str | None:
-    return value and value[:NAME_MAX]
+    """회사가 정하는 이름을 DB 가 받는 모양(공백 없는 1 ~ 200자)으로. 빈 글자(승인된 용어가 없는 회사의 사전 판)는 비움."""
+    return "_".join((value or "").split())[:NAME_MAX] or None
 
 
 @dataclass
@@ -63,6 +64,7 @@ def candidate(chunk: RetrievedChunk) -> dict:
 class AnswerTrail:
     attempts: list[Attempt] = field(default_factory=list)
     evidence: list[RetrievedChunk] = field(default_factory=list)
+    denied: list[dict] = field(default_factory=list)  # 고른 문서 가운데 볼 수 없는 것의 거부 감사. 두 줄과 따로 `run_qa` 가 씀
     rewrite: str = "none"
     llm: str = "none"  # 답변 LLM 을 불렀으면 local(앱 서버 안) · remote(앱 서버 밖, 전송 정책이 허용한 주소). 회사 안인지는 모름
     sent: bool = False  # 근거가 LLM 으로 나갔는지(정책이 막음 · 자리 없음 · 접속 실패면 아님)

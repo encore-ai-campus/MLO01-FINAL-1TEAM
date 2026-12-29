@@ -1,7 +1,8 @@
-"""답변 기록을 DB 에(계획 4절): 응답을 돌려준 뒤 이벤트 로그 한 줄(`qa_answer`)과 `answer_run` 한 줄을 한 트랜잭션으로.
+"""답변 기록을 DB 에(계획 4절): 응답을 돌려주기 전에 이벤트 로그 한 줄(`qa_answer`)과 `answer_run` 한 줄을 한 트랜잭션으로.
+응답에 실린 답변 번호로 바로 신고해도 기록이 이미 있음.
 
-회사 설정 `answer_record.mode` 가 `feedback_only` 면 `answer_pending` 에 잠시 두고, `off` 면 쓰지 않음. 쓰지 못해도 답변은 그대로이고
-운영 로그 `audit.write_failed` 로 알림(`audit/later.py`). 앱이 갑자기 죽으면 그 줄은 잃음(`doc_view` 와 같음).
+회사 설정 `answer_record.mode` 가 `feedback_only` 면 `answer_pending` 에 잠시 두고, `off` 면 쓰지 않음. 쓰지 못하면
+운영 로그 `audit.write_failed` 로 알리고(`audit/later.py`) 답변도 내보내지 않음(503, `adapters/qa.py`): 기록 없이 나간 답변이 없게.
 """
 import asyncio
 import json
@@ -11,7 +12,7 @@ from datetime import datetime
 from typing import NamedTuple
 from uuid import UUID
 
-from rag_api.audit.later import write_later
+from rag_api.audit.later import write_later, write_now
 from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.snapshot import AppSettingsSnapshot
 from rag_shared.audit import ShownDoc, got_answer, record, shown_docs
@@ -56,12 +57,13 @@ class Link(NamedTuple):
     shown: tuple[ShownDoc, ...] = ()
 
 
-def save_later(state, trail: AnswerTrail, asked: Asked) -> None:
+async def save(state, trail: AnswerTrail, asked: Asked) -> bool:
     """`state` 는 앱의 것(`pool` · `versions`). 응답 없이 끝난 요청은 근거가 LLM 으로 나갔을 때만 남기고, 신고할 답변이 없으므로
-    임시 줄에는 두지 않음."""
+    임시 줄에는 두지 않음. 남길 것을 남기지 못했을 때만 False."""
     worth = {"all": trail.response or trail.sent, "feedback_only": trail.response}  # `off` 는 없음
-    if worth.get(asked.mode):
-        write_later(state.pool, ACTION, trail.trace_id, lambda conn: _save(conn, state.versions, trail, asked))
+    if not worth.get(asked.mode):
+        return True
+    return await write_now(state.pool, ACTION, trail.trace_id, lambda conn: _save(conn, state.versions, trail, asked))
 
 
 async def _save(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> None:
@@ -87,11 +89,12 @@ async def _hold(conn, kept: Kept) -> None:
 
 async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str) -> Link:
     """피드백이 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변인지. 실패해서 모르면(`found` 가 None) 부르는 쪽이
-    트랜잭션을 마친 뒤 `move_later` 를 부름. 한 SAVEPOINT 라 무엇이 실패하거나 오래 걸려도 이 안의 일만 되돌아가고 신고는 들어감."""
+    트랜잭션을 마친 뒤 `move_later` 를 부름. 한 SAVEPOINT 라 무엇이 실패하거나 오래 걸려도 이 안의 일만 되돌아가고 신고는 들어감.
+    SAVEPOINT 를 만들고 푸는 문장은 시간 상한 밖: 그 문장이 끊기면 바깥 트랜잭션까지 못 쓰게 됨."""
     if answer_trace_id is None or mode == "off":
         return Link(False)
     try:
-        async with asyncio.timeout(LINK_LIMIT_S), conn.transaction():
+        async with conn.transaction(), asyncio.timeout(LINK_LIMIT_S):
             found = await _move(conn, user_id, answer_trace_id) or await got_answer(conn, user_id, answer_trace_id)
             return Link(found, await shown_docs(conn, user_id, answer_trace_id) if found else ())
     except Exception as e:  # 신고에 답변의 번호를 적지 못함. 기록을 잃은 것은 아님: 임시 줄은 `move_later` 가 옮기고, 그것도 실패하면 `audit.write_failed`

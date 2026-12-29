@@ -116,7 +116,8 @@ async def get_ojt_questions(request: Request, response: Response, ctx: Ctx) -> O
              responses=error_responses({401: None, 403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
                                                      "ACCOUNT_INACTIVE: 막힌 계정",
                                         413: None, 422: "VALIDATION_FAILED: 질문 입력 형식 또는 요청 스키마의 제한을 위반함",
-                                        429: None, 500: None, 503: None}))
+                                        429: None, 500: None,
+                                        503: "SERVICE_UNAVAILABLE: DB 장애 등으로 답할 수 없거나 답변 기록을 남기지 못함(답변 본문은 오지 않음)"}))
 async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QAResponse:
     """승인된 계정(ACTIVE)만(약속서 03B 1절)."""
     return await run_qa(request, ctx, body, trace_id(request))

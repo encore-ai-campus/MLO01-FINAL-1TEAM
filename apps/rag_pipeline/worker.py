@@ -8,6 +8,7 @@
 - 실패(§4.6): `DATA:*` · `OPS:*` 는 바로 `failed`, `TEMP:*` 는 작업 행을 `pending` + `attempt_count + 1` + `next_run_at` 으로 되돌리고
   잠금을 놓음(10초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`). 정책 값이 틀리면 마지막으로 통과한 값으로 처리하고,
   그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨).
+- 검수: 접수할 때나 게시 트랜잭션에서 한 번이라도 검수 대상이면 검수 대기(`review_again`). 올린 사람을 보고 정하고 형식은 가리지 않음.
 
 실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` 와 `restore` 를 맡습니다.
 """
@@ -19,7 +20,7 @@ import re
 import socket
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -46,6 +47,7 @@ from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, LOCK_SESSION, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import lock_dictionary
+from rag_pipeline.review_again import review_is_on
 from rag_pipeline.storage import (
     ArchiveStore,
     OriginalStore,
@@ -119,7 +121,7 @@ class Claimed:
     doc_id: str | None = None
     target_version_id: uuid.UUID | None = None
     restore_payload: str | None = None
-    requires_review: bool = False
+    requires_review: bool = False  # 접수할 때의 판정. 게시 직전에 검수가 켜져 있으면 참으로 바꿈
     source_format: str = MARKDOWN  # 접수 기록이 없는 작업(되돌리기 등)은 바꿀 것이 없음
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
     convert_warnings: tuple[str, ...] = ()  # 바꾼 뒤에 채움. 판에 남김
@@ -202,6 +204,12 @@ def _widened_since_intake(doc: Mapping[str, Any] | None, scope: Mapping[str, Any
     if doc is None or scope is None:
         return False
     return not approval_scope_fits(doc, scope)
+
+
+def _for_review(p: Processed) -> Processed:
+    """게시할 계획을 검수 대기로 바꿈. 글 · 조각 · 임베딩은 그대로."""
+    return replace(p, meta={**p.meta, "review_reason": "manual_review", "classification_method": "manual_frontmatter", "confidence_score": 1.0},
+                   branch=Branch("stage_pending"))
 
 
 @dataclass
@@ -363,16 +371,7 @@ class Worker:
             job.convert_warnings = with_pii_left(converted, p.meta["title"], p.body)
             job.requires_review |= await must_be_read(self, conn, job)
             if kind in ("new_doc", "version_up") and job.requires_review:
-                p = replace(
-                    p,
-                    meta={
-                        **p.meta,
-                        "review_reason": "manual_review",
-                        "classification_method": "manual_frontmatter",
-                        "confidence_score": 1.0,
-                    },
-                    branch=Branch("stage_pending"),
-                )
+                p = _for_review(p)
             await self._embed(conn, p.compute, vectors)
             if hook := self.hooks.get("before_publish"):
                 await hook(conn, job, p)
@@ -456,6 +455,8 @@ class Worker:
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
     async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
         await lock_dictionary(conn)
+        if p.branch.kind in ("new_doc", "version_up") and await review_is_on(conn, job, p.meta, planned and asdict(planned), self.upload_review_policy):
+            job.requires_review, p = True, _for_review(p)
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
         is_auto_classify = pending and meta.get("classification_method") != "manual_frontmatter"
@@ -470,7 +471,6 @@ class Worker:
             raise PlanChanged
         if not is_auto_classify and planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
             return await self._finish(conn, job, "failed", "DATA:DEPT_OWNER_CHANGED", None)
-        # shortcut: 검수 없이 게시할 판도 문서의 종류 · 등급이 접수 뒤에 바뀌었는지는 다시 보지 않음, 문서 보기 규칙을 옮길 때(2c) 접수 때의 종류를 작업에 적어 견줌
         if _widened_since_intake(doc, job.accepted_scope):  # 접수 뒤 열람 범위가 넓어짐: 기존 판 그대로, 문서 ACL 도 되돌리지 않음
             return await self._finish(conn, job, "failed", "DATA:ACL_CHANGED", None)
         if await self._superseded(conn, job, order):

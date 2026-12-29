@@ -52,6 +52,7 @@ ALLOWED = {
     ("rag_shared/policy/who.py", "allowed == ANY"): "권한 규칙의 누가: 사람의 주 부서와 규칙을 견줌",
     ("rag_shared/policy/who.py", "value in allowed"): "권한 규칙의 누가: 사람의 주 부서와 규칙을 견줌",
     ("rag_api/documents/admin/acl.py", "set(new_depts) != set(old_depts)"): SAME,
+    ("rag_pipeline/review_again.py", "import reader"): "요청이 없는 워커가, 올린 사람의 검수를 접수 때와 같은 판정으로 다시 보려고 만듦. 문서를 열지 않음",
     ("rag_pipeline/ingestion.py", "set(meta['allowed_depts']) != set(existing.allowed_depts)"): SAME,
     ("rag_pipeline/restore_request.py", "(doc['current_version_id'], doc['security_level'], sorted(doc['allowed_depts']), doc['is_discoverable'], current['effective_to'] if current else None)"
      " != (self.current_id, self.security_level, sorted(self.allowed_depts), self.is_discoverable, self.current_end)"): SAME,

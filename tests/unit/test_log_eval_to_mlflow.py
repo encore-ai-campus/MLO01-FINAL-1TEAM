@@ -11,6 +11,7 @@ import test_eval_qa
 import test_eval_ragas
 import test_eval_retrieval
 from eval_ragas import REFERENCE_NOTE
+from rag_api.shared.llm import LLMFailed
 
 RETRIEVAL = {
     "config": {"rrf_k": 60, "expansion": False, "ontology_expansion_limit": 5, "vector_channel_enabled": True, "embed_model": "m",
@@ -86,10 +87,6 @@ class FakeMLflow(httpx.MockTransport):
         run["metrics"] |= {(m["key"], m["timestamp"], m["value"]) for m in body.get("metrics", [])}
         return httpx.Response(200, json={})
 
-    def runs_delete(self, body):
-        assert self.runs.pop(body["run_id"])["info"]["status"] != "FINISHED"
-        return httpx.Response(200, json={})
-
     def runs_update(self, body):
         self.runs[body["run_id"]]["info"] |= {"status": body["status"], "end_time": body["end_time"]}
         return httpx.Response(200, json={})
@@ -107,8 +104,8 @@ def write(path, payload):
 
 
 def only_run(server):
-    [run] = server.runs.values()
-    assert run["info"]["status"] == "FINISHED"
+    """끝난 기록은 하나뿐이어야 함. 끊긴 기록은 옆에 남아 있을 수 있음."""
+    [run] = [r for r in server.runs.values() if r["info"]["status"] == "FINISHED"]
     metrics = {key: value for key, _, value in run["metrics"]}
     assert len(metrics) == len(run["metrics"])  # 이름마다 한 줄
     return run, metrics
@@ -152,19 +149,37 @@ def test_answers_and_their_judging_are_joined_by_the_answer_file(tmp_path, serve
     assert "llm.internal" not in str(server.runs) + str(server.files) and "ca.pem" not in str(server.runs) + str(server.files)
 
 
+def places(value, at=""):
+    """글자 값이 든 칸의 자리."""
+    if isinstance(value, dict):
+        return {p for k, v in value.items() for p in places(v, f"{at}.{k}" if at else k)}
+    if isinstance(value, list):
+        return {p for v in value for p in places(v, f"{at}[]")}
+    return {at} if isinstance(value, str) else set()
+
+
 def test_what_the_three_scripts_write_today_is_accepted(tmp_path, monkeypatch):
-    """평가 스크립트의 시험이 남긴 결과를 그대로 읽음: 스크립트가 글을 더 적기 시작하면 여기서 걸림."""
+    """평가 스크립트의 시험이 남긴 결과를 그대로 읽음: 글자 칸을 새로 더하고 `TEXT_FIELDS` 에 적지 않으면 여기서 걸림."""
     tmp = {kind: tmp_path / kind for kind in ("retrieval", "qa", "ragas")}
     for path in tmp.values():
         path.mkdir()
     test_eval_retrieval.test_result_says_which_code_data_and_dictionary_it_ran_on(tmp["retrieval"], monkeypatch)
-    test_eval_qa.test_ragas_export_record_and_resume_fills_missing(tmp["qa"], monkeypatch)
+    evaluation = test_eval_qa.fake_evaluation(tmp["qa"], monkeypatch, {"Q1": "정산 기한", "Q2": "법인카드 정산", "N1": "구내식당 메뉴"})
+    evaluation.reply = lambda nth: "정산 기한은 5일입니다." if nth == 1 else LLMFailed("LLM_TIMEOUT", "timeout")
+    evaluation.run()
     test_eval_ragas.test_evaluate_file_excludes_grade_a_caches_and_writes_text_free_summary(tmp["ragas"])
-    results = [cmd.read_result(tmp[kind] / name) for kind, name in
-               (("retrieval", "out.json"), ("qa", "out.json"), ("ragas", "ragas_summary.json"))]
+    files = [tmp["retrieval"] / "out.json", tmp["qa"] / "out.json", tmp["ragas"] / "ragas_summary.json"]
+    qa = json.loads(files[1].read_text(encoding="utf-8"))  # 줄의 모양이 다른 것을 모두: 답변 · 대체 응답 · 근거 부족 · 이어 묻기
+    assert [q["result"] for q in qa["questions"]] == ["answered", "fallback_excerpts", "insufficient_evidence"]
+    assert qa["summary"]["follow_up"]["pairs"] == 2
+    results = [cmd.read_result(file) for file in files]
     assert [r.kind for r in results] == ["retrieval", "qa", "ragas"]
     assert all(r.tags["code_sha"] != "unknown" and r.metrics for r in results)
     assert {k for r in results for k, v in r.tags.items() if v == "unknown"} == {"embed_model_rev", "golden_sha", "transfer_policy_sha256"}
+    left_out = [places(json.loads(file.read_text(encoding="utf-8"))) - places(r.document) for file, r in zip(files, results)]
+    assert left_out == [set(), {"config.generation_origin[]", "config.database_target[]", "config.embedding_target[]",
+                                "config.app_pipe_sync_origin", "config.app_pipe_sync_ca_file"}, set()]
+    assert all(r.left_out == [] for r in results)
 
 
 def test_file_goes_where_the_server_says(tmp_path, server):
@@ -196,8 +211,8 @@ def test_same_result_twice_is_one_run(tmp_path, server):
 
 
 @pytest.mark.parametrize("name", ["a.json", "renamed.json"])
-def test_broken_upload_is_finished_by_running_again(name, tmp_path, server):
-    """설정까지 올라간 뒤 이름이 바뀌어도(exp_id 가 달라짐) 끝남."""
+def test_broken_upload_is_finished_by_running_again(name, tmp_path, server, capsys):
+    """설정까지 올라간 뒤 이름이 바뀌어도(exp_id 가 달라짐) 끝남. 끊긴 기록은 그대로 남고 번호를 알림."""
     path, again_path = (write(tmp_path / n, RETRIEVAL) for n in ("a.json", name))
     cmd.main([again_path], transport=server)
     whole, steps = only_run(server)[0], server.calls
@@ -206,10 +221,33 @@ def test_broken_upload_is_finished_by_running_again(name, tmp_path, server):
         again.break_at = step
         with pytest.raises(SystemExit, match="다시 부르면 됩니다"):
             cmd.main([path], transport=again)
-        assert all(r["info"]["status"] == "RUNNING" for r in again.runs.values())
+        left = copy.deepcopy(again.runs)
+        assert all(r["info"]["status"] == "RUNNING" for r in left.values())
+        capsys.readouterr()
         cmd.main([again_path], transport=again)
-        run = only_run(again)[0]
+        run, said = only_run(again)[0], capsys.readouterr().out
+        assert len(again.runs) == len(left) + 1 and left.items() <= again.runs.items()
+        assert ("끝나지 않은 기록" in said) == bool(left) and all(run_id in said for run_id in left)
         assert {k: run[k] for k in ("params", "tags", "metrics")} == {k: whole[k] for k in ("params", "tags", "metrics")}
+
+
+def test_run_someone_else_is_uploading_is_left_alone(tmp_path, server, capsys):
+    """올리는 중인 기록과 끊긴 기록은 서버에서 똑같이 RUNNING 이라 가를 수 없음."""
+    path = write(tmp_path / "a.json", RETRIEVAL)
+    server.break_at = 6  # 설정까지 올리고 멈춘 때
+    with pytest.raises(SystemExit):
+        cmd.main([path], transport=server)
+    [(theirs, before)] = copy.deepcopy(server.runs).items()
+    assert before["params"]
+    cmd.main([path], transport=server)
+    assert server.runs[theirs] == before and only_run(server)[0]["info"]["run_id"] != theirs
+    said = capsys.readouterr().out
+    assert theirs in said and "mlflow.test" not in said
+    # 끝난 기록과 함께 있으면 새로 올리지 않음
+    both = copy.deepcopy(server.runs)
+    cmd.main([path], transport=server)
+    said = capsys.readouterr().out
+    assert server.runs == both and "이미 있음" in said and theirs in said
 
 
 @pytest.mark.parametrize("text", ["{", '{"summary": {"must": {"leaks": NaN}}, "questions": []}', "[]", '{"a": 1}',
@@ -217,7 +255,7 @@ def test_broken_upload_is_finished_by_running_again(name, tmp_path, server):
 def test_wrong_file_stops_everything_before_sending(text, tmp_path, server):
     bad = tmp_path / "bad.json"
     bad.write_text(text, encoding="utf-8")
-    with pytest.raises(SystemExit, match="bad.json"):
+    with pytest.raises(SystemExit, match="^2번째 파일"):
         cmd.main([write(tmp_path / "good.json", RETRIEVAL), str(bad)], transport=server)
     assert server.calls == 0
 
@@ -229,7 +267,7 @@ def test_wrong_file_stops_everything_before_sending(text, tmp_path, server):
 def test_what_the_server_would_refuse_or_lose_stops_before_sending(head, extra, tmp_path, server):
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps(RETRIEVAL).replace(f'"{head}": {{', f'"{head}": {{{extra}, ', 1).replace('"expansion": false, ', "", 1))
-    with pytest.raises(SystemExit, match="bad.json"):
+    with pytest.raises(SystemExit, match="^2번째 파일"):
         cmd.main([write(tmp_path / "good.json", RETRIEVAL), str(bad)], transport=server)
     assert server.calls == 0
 
@@ -238,20 +276,68 @@ def test_what_the_server_would_refuse_or_lose_stops_before_sending(head, extra, 
     {"question": "Q"}, {"answer_text": "yes"}, {"contexts": []}, {"note": "법인카드"}, {"note": "due in 5 days"},
     {"note": "a\nb"}, {"note": "https://llm.internal/v1"}, {"note": "x" * 201}, {"정산 기한은 5일": 1}, {"Question": "Overtime"},
     {"note": "10.0.3.7"}, {"note": "10.0.3.7:5432"}, {"note": "llm.internal:8000/v1"}, {"note": "sk-ant-api03-AAAA"},
-    {"p50": {"llm.internal:8000": 1.0}}])
+    {"p50": {"llm.internal:8000": 1.0}}, {"answerText": "Yes"}, {"context": "Yes"}, {"note": "Yes"}, {"a": {"b": [{"c": "Yes"}]}},
+    {"scores": ["Yes"]}, {"id": ["Yes"]}, {"id": {"note": "Yes"}}, {"id": "법인카드"}])
 def test_file_with_text_or_address_is_refused_without_repeating_it(extra, tmp_path, server):
-    for payload, rows in ((RETRIEVAL, "questions"), (QA, "questions"), (RAGAS, "items")):
-        path = write(tmp_path / "leak.json", {**payload, rows: [*payload[rows], {"id": "Q8", **extra}]})
+    """적어 둔 칸이 아니면 글자 값은 짧은 영문이라도 거절. 적어 둔 칸도 값은 검사."""
+    good = write(tmp_path / "good.json", RETRIEVAL)
+    for payload, rows in ((RETRIEVAL, "questions"), (QA, "questions"), (RAGAS, "items"), (QA, "summary")):
+        more = {**payload[rows], **extra} if rows == "summary" else [*payload[rows], {"id": "Q8", **extra}]
         with pytest.raises(SystemExit) as stopped:
-            cmd.main([path], transport=server)
-        assert not any(text in str(stopped.value) for text in ("법인카드", "due in", "llm.internal", "10.0.3", "sk-", "xxx", "정산"))
+            cmd.main([good, write(tmp_path / "leak.json", {**payload, rows: more})], transport=server)
+        said = str(stopped.value)
+        assert said.startswith("2번째 파일") and rows in said
+        assert not any(text in said for text in ("법인카드", "due in", "llm.internal", "10.0.3", "sk-", "xxx", "정산", "Yes", "leak", str(tmp_path)))
     assert server.calls == 0
 
 
-def test_file_name_is_checked_too(tmp_path, server):
-    with pytest.raises(SystemExit, match="파일 이름"):
+def test_refusal_names_the_place(tmp_path, server):
+    for extra, place in (({"llm": {"note": "Yes"}}, "questions[].llm.note"), ({"llm": {"메모": 1}}, "questions[].llm")):
+        with pytest.raises(SystemExit) as stopped:
+            cmd.main([write(tmp_path / "a.json", {**QA, "questions": [extra]})], transport=server)
+        assert f"({place})" in str(stopped.value) and "메모" not in str(stopped.value)
+
+
+def test_unlisted_text_in_settings_is_left_out_and_named(tmp_path, server, capsys):
+    mark = "SAMPLEVALUE"
+    config = {"apiKey": mark, "account": mark, "baseUrl": mark, "dbUserName": mark, "API-Key": mark, "context": mark, "memo": f"글 {mark}",
+              "hosts2": [1, [mark]], "nested": {"accessToken": mark, "label": mark, "size": 3}, "rows": [{"n": 1, "label": mark}],
+              "apiToken": 987654321, "account_no": 987654321, "llm_model": "m2", "window": [1, 2]}
+    for payload, section in ((RETRIEVAL, "config"), (QA, "config"), (RAGAS, "meta")):
+        path = write(tmp_path / f"{section}-{len(server.runs)}.json", {**payload, section: payload[section] | config})
+        cmd.main([path], transport=server)
+        said = capsys.readouterr()
+        assert mark not in said.out + said.err and "글" not in said.out.replace("글자", "")
+        named = {"context", "memo", "hosts2", "nested.label", "rows"} | ({"llm_model"} if payload is not QA else set())
+        assert all(f"{section}.{name}" in said.out for name in named)
+    assert mark not in str(server.runs) + str(server.files) and "987654321" not in str(server.runs) + str(server.files)
+    for run in server.runs.values():
+        assert (run["params"]["nested.size"], run["params"]["window"]) == ("3", "1,2")
+
+
+def test_new_score_needs_no_list(tmp_path, server):
+    more = {"new_score": 0.5, "nested": {"new_flag": True, "by": [1, 2]}}
+    cmd.main([write(tmp_path / "a.json", {**QA, "summary": QA["summary"] | more, "questions": [{"id": "Q1", **more}]})], transport=server)
+    _, metrics = only_run(server)
+    [saved] = server.files.values()
+    assert metrics["new_score"] == 0.5 and metrics["nested.new_flag"] == 1 and saved["questions"] == [{"id": "Q1", **more}]
+
+
+def test_file_name_is_checked_too_and_not_repeated(tmp_path, server):
+    with pytest.raises(SystemExit, match="^1번째 파일: 파일 이름") as stopped:
         cmd.main([write(tmp_path / "출장비 한도는 얼마인가요.json", RETRIEVAL)], transport=server)
-    assert server.calls == 0
+    assert "출장비" not in str(stopped.value) and server.calls == 0
+
+
+@pytest.mark.parametrize("config", [{"started_at": "SAMPLEVALUE"}, {"finished_at": "SAMPLEVALUE", "started_at": "2026-12-11T02:58:03+09:00"}])
+def test_errors_of_the_library_are_said_by_kind_only(config, tmp_path, server):
+    """`fromisoformat` 의 오류에는 값이, `OSError` 의 글에는 경로가 들어 있음."""
+    with pytest.raises(SystemExit, match="ValueError") as stopped:
+        cmd.main([write(tmp_path / "a.json", {**RETRIEVAL, "config": config})], transport=server)
+    assert "SAMPLEVALUE" not in str(stopped.value)
+    with pytest.raises(SystemExit, match="^1번째 파일.*FileNotFoundError") as stopped:
+        cmd.main([str(tmp_path / "SAMPLEVALUE.json")], transport=server)
+    assert "SAMPLEVALUE" not in str(stopped.value) and str(tmp_path) not in str(stopped.value) and server.calls == 0
 
 
 def test_address_and_account_columns_are_left_out_and_the_rest_stays(tmp_path, server):

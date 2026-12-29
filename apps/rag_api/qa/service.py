@@ -16,7 +16,7 @@ from typing import Literal
 from rag_api.contracts.common import Status, discoverable_notices, version_badge
 from rag_api.contracts.qa import (Answered, ConflictClause, ConversationTurn, Evidence, Excerpt, FallbackExcerpts, GuideNotice,
                                   InsufficientEvidence, QARequest, ScheduledNotice, Sentence)
-from rag_api.documents.service import audit_later, denial_detail
+from rag_api.documents.service import denial_detail
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
@@ -88,12 +88,12 @@ class QASettings:
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
                  who: Reader, trace_id: str, today: date | None = None, *,
-                 pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa", trail: AnswerTrail | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
+                 trail: AnswerTrail, purpose: Literal["qa", "evaluation"] = "qa") -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
-    않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
-    부르는 쪽이 빠뜨려 감사가 조용히 빠지지 않게(재검토 N1). `pool=None` 이면 감사를 남기지 않음(평가 스크립트: 개발 DB 에
-    감사 로그를 쓰지 않게, 검토 K2)를 부르는 쪽이 명시적으로 고름. `trail`(답변 기록)에는 지나온 값을 넣기만 하고 읽지 않음."""
-    ctx, trail = who.ctx, trail or AnswerTrail()
+    않고 대체 응답(LLM_UNAVAILABLE). `trail`(답변 기록)에는 지나온 값을 넣기만 하고 읽지 않음. 볼 수 없는 문서를 고른
+    거부 감사도 `trail.denied` 에 모으기만 하고 쓰는 것은 부르는 쪽(`run_qa`)이라, 빠뜨리지 않게 기본값이 없음(재검토 N1).
+    평가 스크립트는 쓰지 않음(개발 DB 에 감사 로그를 남기지 않게, 검토 K2)."""
+    ctx = who.ctx
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     cfg = engine.cfg
     orig_analysis = analyze(req.question, rules, settings.qa_departments.name_parts)
@@ -134,11 +134,11 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         denied = [d for d in dict.fromkeys(req.doc_ids) if d not in visible]
         # 뺀 문서 중 현행·활성 팩인데 볼 수 없는 문서만 감사 로그 ACL_DENIED 한 줄씩(없는 ID·옛 문서는 거짓 기록이라 안 남김).
         # from_ojt 로 빠진 A급은 권한 거부가 아니므로 hidden_doc_ids(실제 거부만)에 들지 않아 acl_denied 를 남기지 않음.
-        # 원문 보기 거부와 같은 모양(via qa_doc_ids). 응답에는 알리지 않음. 원문 보기와 같이 응답 경로 밖에서 씀(audit_later):
-        # 근거 부족으로 LLM 없이 끝나는 응답이 감사 INSERT 를 기다리면 그 시간으로 볼 수 없는 문서가 있는지 드러남. 쓰지 못해도 답변은 그대로
-        hidden = await engine.hidden_doc_ids(denied, who, today=today) if denied and pool is not None else {}
+        # 원문 보기 거부와 같은 모양(via qa_doc_ids). 응답에는 알리지 않음. 여기서는 모으기만 하고, 쓰는 것은
+        # 답변 기록을 저장한 뒤 응답 밖에서(`run_qa`): 응답이 감사 INSERT 를 기다리거나 저장이 그것과 겹치면 그 시간으로 볼 수 없는 문서가 있는지 드러남
+        hidden = await engine.hidden_doc_ids(denied, who, today=today) if denied else {}
         for doc_id, level in hidden.items():
-            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "qa_doc_ids", denial_reason(level), trace_id), ip)
+            trail.denied.append(denial_detail(ctx, doc_id, "qa_doc_ids", denial_reason(level), trace_id))
         if not visible:  # 찾지 않고 근거 부족(03B 3.4 "볼 수 있는 문서가 없어서 근거가 없을 때도 같은 문구")
             return await insufficient(Status())
         doc_ids = tuple(visible)

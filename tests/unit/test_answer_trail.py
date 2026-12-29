@@ -41,7 +41,7 @@ def record(engine, llm, **body):
     trail = AnswerTrail()
     llm = llm and llm(engine.cfg)
     response = asyncio.run(service.answer(engine, llm, t.RULES, t.SETTINGS, QARequest(**{"question": QUESTION, **body}), default_reader(t.FIN), "qa-" + "0" * 32,
-                                          t.TODAY, pool=t.AuditPool(), ip="10.0.0.1", trail=trail))
+                                          t.TODAY, trail=trail))
     trail.finish(response.trace_id, response)
     event, run = trail.event(), trail.run(VERSIONS)
     text = json.dumps([event, run], ensure_ascii=False, allow_nan=False)
