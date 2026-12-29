@@ -8,6 +8,7 @@
 - 실패(§4.6): `DATA:*` · `OPS:*` 는 바로 `failed`, `TEMP:*` 는 작업 행을 `pending` + `attempt_count + 1` + `next_run_at` 으로 되돌리고
   잠금을 놓음(10초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`). 정책 값이 틀리면 마지막으로 통과한 값으로 처리하고,
   그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨).
+- 검수: 접수할 때나 게시 트랜잭션에서 한 번이라도 검수 대상이면 검수 대기(`_review_is_on`).
 
 실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` 와 `restore` 를 맡습니다.
 """
@@ -69,7 +70,7 @@ from rag_shared.embedding import embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
 from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.version_header import split_header
-from rag_shared.policy_settings import reject_retired_env
+from rag_shared.policy_settings import read_policy, reject_retired_env
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.upload_formats import MARKDOWN
 from rag_shared.workflow_policy import REVIEW_REASONS
@@ -119,7 +120,7 @@ class Claimed:
     doc_id: str | None = None
     target_version_id: uuid.UUID | None = None
     restore_payload: str | None = None
-    requires_review: bool = False
+    requires_review: bool = False  # 접수할 때의 판정. 게시 직전에 검수가 켜져 있으면 참으로 바꿈
     source_format: str = MARKDOWN  # 접수 기록이 없는 작업(되돌리기 등)은 바꿀 것이 없음
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
     convert_warnings: tuple[str, ...] = ()  # 바꾼 뒤에 채움. 판에 남김
@@ -202,6 +203,25 @@ def _widened_since_intake(doc: Mapping[str, Any] | None, scope: Mapping[str, Any
     if doc is None or scope is None:
         return False
     return not approval_scope_fits(doc, scope)
+
+
+def _for_review(p: Processed) -> Processed:
+    """게시할 계획을 검수 대기로 바꿈. 글 · 조각 · 임베딩은 그대로."""
+    return replace(p, meta={**p.meta, "review_reason": "manual_review", "classification_method": "manual_frontmatter", "confidence_score": 1.0},
+                   branch=Branch("stage_pending"))
+
+
+async def _review_is_on(conn, job: Claimed) -> bool:
+    """변환한 문서의 형식을 회사가 지금 검수하는지. 받지 않기로 한 형식은 검수 목록에 적을 수 없어 검수로 봄.
+    틀린 값도 검수로 봄: 워커가 쥔 앞의 값(`job_policy`)을 쓰면 다시 켠 검수를 놓칠 수 있음."""
+    if job.source_format == MARKDOWN:
+        return False
+    try:
+        formats = await read_policy(conn, "upload_formats")
+    except ValueError:
+        log.warning("작업 설정 검증 실패, 검수 대기로 보냄", extra={"event": "worker.setting_invalid", "key": "upload_formats", "trace_id": job.trace_id})
+        return True
+    return job.source_format in formats.review or job.source_format not in formats.allowed
 
 
 @dataclass
@@ -361,16 +381,7 @@ class Worker:
             job.convert_warnings = with_pii_left(converted, p.meta["title"], p.body)
             job.requires_review |= await must_be_read(self, conn, job)
             if kind in ("new_doc", "version_up") and job.requires_review:
-                p = replace(
-                    p,
-                    meta={
-                        **p.meta,
-                        "review_reason": "manual_review",
-                        "classification_method": "manual_frontmatter",
-                        "confidence_score": 1.0,
-                    },
-                    branch=Branch("stage_pending"),
-                )
+                p = _for_review(p)
             await self._embed(conn, p.compute, vectors)
             if hook := self.hooks.get("before_publish"):
                 await hook(conn, job, p)
@@ -452,6 +463,10 @@ class Worker:
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
     async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
         await lock_dictionary(conn)
+        if not job.requires_review and await _review_is_on(conn, job):
+            job.requires_review = True
+            if p.branch.kind in ("new_doc", "version_up"):
+                p = _for_review(p)
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
         is_auto_classify = pending and meta.get("classification_method") != "manual_frontmatter"

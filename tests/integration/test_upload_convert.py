@@ -7,15 +7,21 @@ import pytest
 from convert_files import docx, lines, pdf
 from fakes import real_tokenizer_path
 from formats_common import FILES, FIRST, FORM, SECOND, site
+from test_api_documents_admin import _as
 from test_ingest_reservation_recovery import rustfs
+from test_pipeline_worker import CountingEmbedder
 
+from rag_api.knowledge_engine.pg_backend import build_search
+from rag_api.rules import values
 from rag_pipeline import convert_step
 from rag_pipeline.convert.errors import NOTICE, Converted, Limits
 from rag_pipeline.intake_store import PgIntake, ReservationChanged
+from rag_pipeline.job_setting import JobError
 from rag_pipeline.original import unpack
 from rag_pipeline.reconcile import reconcile_reservations
 from rag_pipeline.storage import S3OriginalStore
 from rag_shared.embed_tokens import load_tokenizer
+from rag_shared.policy_settings import read_policy
 
 MD = "## 제1조 (목적)\n{}번째 규정이다.\n"
 
@@ -95,6 +101,141 @@ def test_a_new_version_is_not_searched_until_it_is_approved(on_site, name):
         assert await s.owner.fetchval(current, doc_id) == new["version_id"]
         versions, text = await stored("chunk")
         assert versions == {new["version_id"]} and FIRST in text and SECOND in text
+    on_site(go)
+
+
+async def company(s, **changes):
+    """회사가 설정을 바꾸고 접수 앱도 새 값을 봄. 바꾸지 않은 칸은 기본값이라 `company(s)` 는 검수를 다시 켬."""
+    await setting(s, **changes)
+    async with s.pipe_pool.acquire() as conn:
+        s.apps[0].state.settings_snapshot.upload_formats = await read_policy(conn, "upload_formats")
+
+
+async def employee_sees(s, doc_id) -> str:
+    """직원이 원문 보기 · 문서 찾기 · 이전 자료 검색에서 받는 글."""
+    state = s.apps[1].state
+    search = build_search(state.pool, CountingEmbedder(), state.cfg)
+    state.engine, state.archive, state.rules, state.departments = search.engine, search.archive, values.load(), {"FIN": "재무팀"}
+    opened = await s.admin.get(f"/api/v1/documents/{doc_id}", headers=_as("emp"))
+    assert opened.status_code in (200, 404)
+    found = [await s.admin.post(f"/api/v1/search/{where}", json={"query": "출장비 정산 영수증 규정"}, headers=_as("emp"))
+             for where in ("documents", "archive")]
+    assert [r.status_code for r in found] == [200, 200]
+    return (opened.text if opened.status_code == 200 else "") + "".join(r.text for r in found)
+
+
+async def exempt(s, name, title="새 규정", **form) -> dict:
+    """관리자가 검수 예외로 올림. 접수 기록에는 검수하지 않는다고 남음."""
+    got = await s.accepted(f"규정.{name}", FILES[name], "admin", title=title, **form)
+    assert await s.owner.fetchval("SELECT requires_review FROM document_intake i JOIN pipeline_job j USING (intake_id) WHERE j.job_id = $1",
+                                  uuid.UUID(got["job_id"])) is False
+    return got
+
+
+@pytest.mark.parametrize("when", ["waiting", "converting", "embedded", "retried"])
+@pytest.mark.parametrize("name", FILES)
+def test_review_turned_back_on_holds_what_was_taken_without_it(on_site, monkeypatch, name, when):
+    """예외로 접수한 새 문서와 새 판. 게시하기 전에 검수를 다시 켜면 둘 다 검수 대기이고, 직원에게는 앞 판만 보임."""
+    async def go(s):
+        kept = (await s.accepted("여비규정.md", MD.format("첫").encode(), "admin"))["doc_id"]
+        await s.run()
+        old = (await s.version(kept))["version_id"]
+        await company(s, review=[])
+        jobs = [await exempt(s, name), await exempt(s, name, "여비 규정", mode="new_version", doc_id=kept)]
+        hooks = {}
+        if when == "waiting":
+            await company(s)
+        elif when == "converting":
+            real = convert_step.convert
+
+            async def convert(*args):
+                await company(s)
+                return await real(*args)
+            monkeypatch.setattr(convert_step, "convert", convert)
+        else:
+            async def before_publish(conn, job, plan):
+                if when == "embedded":
+                    await company(s)
+                elif job.attempt_count == 0:
+                    raise JobError("TEMP:EMBED_TIMEOUT")
+            hooks["before_publish"] = before_publish
+        w = s.worker(hooks=hooks)
+        await s.run(2, w)
+        if when == "retried":
+            await company(s)
+            await s.owner.execute("UPDATE pipeline_job SET next_run_at = now()")
+            await s.run(2, w)
+        for job in jobs:
+            v = await s.version(job["doc_id"])
+            assert (v["version_status"], v["source_format"]) == ("pending_review", name)
+            assert (await s.status(job["job_id"], "admin"))["status"] == "pending_review"
+            flags = await s.owner.fetchrow("SELECT is_admin_review_needed, review_reason FROM document WHERE doc_id = $1", job["doc_id"])
+            assert tuple(flags) == (True, "manual_review")
+            shown = await employee_sees(s, job["doc_id"])
+            assert "첫번째 규정이다." in shown and FIRST not in shown and SECOND not in shown and "새 규정" not in shown
+        assert await s.owner.fetchval("SELECT current_version_id FROM document WHERE doc_id = $1", kept) == old
+        assert {r["version_id"] for r in await s.owner.fetch("SELECT version_id FROM chunk")} == {old}
+        version = (await s.version(kept))["version_id"]
+        assert (await s.call("POST", f"/{kept}/versions/{version}/approve", json={})).status_code == 202
+        await s.run()
+        assert FIRST in await employee_sees(s, kept)
+    on_site(go)
+
+
+@pytest.mark.parametrize("name", FILES)
+def test_what_was_taken_for_review_is_reviewed_even_when_it_is_turned_off(on_site, name):
+    async def go(s):
+        got = await s.accepted(f"규정.{name}", FILES[name], "admin")
+        await company(s, review=[])
+        await s.run()
+        assert (await s.version(got["doc_id"]))["version_status"] == "pending_review"
+    on_site(go)
+
+
+@pytest.mark.parametrize("name", FILES)
+def test_while_review_stays_off_the_rules_of_the_role_decide(on_site, name):
+    """관리자는 바로 게시, 부서 관리자는 검수. Markdown 은 변환 문서의 검수를 켜고 꺼도 그대로."""
+    async def go(s):
+        text = await s.accepted("a.md", MD.format(1).encode(), "admin", title="글 규정")
+        await company(s, review=[])
+        admin, manager = await exempt(s, name), await s.accepted(f"규정.{name}", FILES[name], "fin", title="부서 규정")
+        await s.run(3)
+        assert [(await s.version(j["doc_id"]))["version_status"] for j in (text, admin, manager)] == ["active", "active", "pending_review"]
+        assert FIRST in await employee_sees(s, admin["doc_id"])
+    on_site(go)
+
+
+def test_a_version_waiting_for_review_is_not_replaced_when_review_is_back_on(on_site):
+    async def go(s):
+        first = await s.accepted("규정.docx", FILES["docx"])
+        await s.run()
+        waiting = (await s.version(first["doc_id"]))["version_id"]
+        await company(s, review=[])
+        second = await exempt(s, "pdf", mode="new_version", doc_id=first["doc_id"])
+        await company(s)
+        await s.run()
+        assert (await s.result(second["job_id"]))["result_code"] == "DATA:PENDING_REVIEW_EXISTS"
+        v = await s.version(first["doc_id"])
+        assert (v["version_id"], v["version_status"]) == (waiting, "pending_review")
+    on_site(go)
+
+
+@pytest.mark.parametrize("change", ["wrong", "not taken any more"])
+def test_what_cannot_be_checked_or_is_not_taken_any_more_is_reviewed(on_site, change):
+    """틀린 값이면 워커가 쥔 앞의 값(검수 끔)으로 게시하지 않음. 받지 않기로 한 형식은 검수 목록에 적을 수 없음."""
+    async def go(s):
+        await s.owner.execute("ALTER TABLE system_setting DROP CONSTRAINT chk_system_setting_upload_formats")
+        await company(s, review=[])
+        before = await exempt(s, "docx", "앞 규정")
+        await s.run()
+        assert (await s.version(before["doc_id"]))["version_status"] == "active"
+        got = await exempt(s, "docx")
+        if change == "wrong":
+            await s.owner.execute("UPDATE system_setting SET setting_value = '[1]' WHERE setting_key = 'upload_formats'")
+        else:
+            await company(s, allowed=["md", "pdf"], review=["pdf"])
+        await s.run()
+        assert (await s.version(got["doc_id"]))["version_status"] == "pending_review"
     on_site(go)
 
 
