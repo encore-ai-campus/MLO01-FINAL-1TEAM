@@ -18,6 +18,7 @@ from rag_api.knowledge_engine.ports import IndexUnavailable, KeywordHit, VectorH
 from rag_api.knowledge_engine.term_stats import TermStats, evidence_union_coverage, top_coverage_chunks
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.qa import service as qa_service
+from rag_api.qa.trail import AnswerTrail
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
@@ -121,8 +122,8 @@ def test_qa_service_passes_multi_hop_flag_matching_strategy(monkeypatch):
         lambda res, tokens, stats, cfg, *, multi_hop=False, **_: seen.append(multi_hop) or True,
     )
     eng = FakeEngine(result([chunk("A")]))
-    asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question="정산 기한"), FIN, "t1", D1, pool=None, ip=None))
-    asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question=STEPS[0]), FIN, "t2", D1, pool=None, ip=None))
+    asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question="정산 기한"), FIN, "t1", D1, trail=AnswerTrail()))
+    asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question=STEPS[0]), FIN, "t2", D1, trail=AnswerTrail()))
     assert seen == [False, True]
 
 

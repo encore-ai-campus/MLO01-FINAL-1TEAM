@@ -295,8 +295,8 @@ def test_visible_and_load_meta(tmp_path):
     assert seen({"actor_dept": "FIN", "pack": "ecommerce"}) == ["P", "E", "C"]  # 벤치마크 팩은 늘 밖
 
 
-def test_eval_calls_qa_answer_with_its_real_signature_and_no_audit_pool(monkeypatch):
-    """평가가 qa.answer 를 부르는 모양(인수 수·이름)이 맞는지, 그리고 pool 을 넘기지 않는지(개발 DB 에 감사 로그를 쓰지 않음, 검토 K2).
+def test_eval_calls_qa_answer_with_its_real_signature(monkeypatch):
+    """평가가 qa.answer 를 부르는 모양(인수 수·이름)이 맞는지.
     answer 에 필수 인수가 더해지면 평가가 모든 문항에서 TypeError 로 멈추는데 main 은 시험이 부르지 않아 잡히지 않았음."""
     from rag_api.qa import service
     real = pyinspect.signature(service.answer)
@@ -313,7 +313,6 @@ def test_eval_calls_qa_answer_with_its_real_signature_and_no_audit_pool(monkeypa
     args = seen[0]
     assert args["trail"] is trail
     assert (args["req"].question, args["req"].previous_query, args["trace_id"]) == ("정산 기한", "법인카드", "qa-eval-Q1")
-    assert args["pool"] is None and args["ip"] is None
 
 
 def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):

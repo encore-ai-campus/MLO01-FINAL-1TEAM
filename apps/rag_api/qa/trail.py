@@ -64,6 +64,7 @@ def candidate(chunk: RetrievedChunk) -> dict:
 class AnswerTrail:
     attempts: list[Attempt] = field(default_factory=list)
     evidence: list[RetrievedChunk] = field(default_factory=list)
+    denied: list[dict] = field(default_factory=list)  # 고른 문서 가운데 볼 수 없는 것의 거부 감사. 두 줄과 따로 `run_qa` 가 씀
     rewrite: str = "none"
     llm: str = "none"  # 답변 LLM 을 불렀으면 local(앱 서버 안) · remote(앱 서버 밖, 전송 정책이 허용한 주소). 회사 안인지는 모름
     sent: bool = False  # 근거가 LLM 으로 나갔는지(정책이 막음 · 자리 없음 · 접속 실패면 아님)
