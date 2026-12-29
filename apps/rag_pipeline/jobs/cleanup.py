@@ -28,7 +28,7 @@ WHERE (c.oid = ANY($1::text[]::regclass[])
   AND c.relowner <> (SELECT proowner FROM pg_catalog.pg_proc
                      WHERE oid = 'public.fn_ensure_next_quarter_partitions()'::regprocedure)
 """
-# api_rate.counter · answer_run · answer_pending · answer_pending_feedback 은 rag_batch 에 정비 권한이 없어 PostgreSQL 자동 정비에 맡김
+# api_rate.counter · answer_run · answer_pending 은 rag_batch 에 정비 권한이 없어 PostgreSQL 자동 정비에 맡김
 VACUUM_TABLES = ("public.chunk", "public.chunk_history", "public.law_chunk", "public.pipeline_job_result")
 REINDEX_TABLES = ("public.chunk", "public.chunk_history", "public.law_chunk")
 INVALID_INDEXES_SQL = "SELECT count(*) FROM pg_catalog.pg_index WHERE indrelid = ANY($1::text[]::regclass[]) AND NOT indisvalid"
@@ -71,7 +71,7 @@ async def purge_answer_runs(conn, tally) -> None:
 
 
 async def purge_answer_pending(conn, tally) -> None:
-    """피드백이 오지 않은 임시 줄과 답변을 찾지 못한 신고의 줄. 기한이 지난 임시 줄은 이 작업 전에도 꺼내지지 않음."""
+    """피드백이 오지 않은 임시 줄. 기한이 지난 줄은 이 작업 전에도 꺼내지지 않음."""
     await job_setting(conn, "answer_record")
     tally.done = await conn.fetchval("SELECT fn_purge_answer_pending()")
 

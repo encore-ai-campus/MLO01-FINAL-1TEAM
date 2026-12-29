@@ -6,7 +6,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest
 from rag_api.documents.service import HEAD_CHARS, header_allows, parse_chunk_id
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, render, visible_set
-from rag_api.qa.trail_store import Reported, link, link_deadline, link_later, wait_for_answer
+from rag_api.qa.trail_store import link, move_later
 from rag_shared.cleanse import protect_pii
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
@@ -36,7 +36,7 @@ INSERT INTO answer_feedback
     (user_id, dept_code, knowledge_pack, query_text, answer_snapshot, comment, feedback_type,
      cited_chunk_ids, cited_version_ids)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-RETURNING feedback_id, created_at
+RETURNING feedback_id
 """
 # 이어진 신고만 이 칸을 씀: 칸이 없는 DB(증분 20261226_04 전)에서도 신고는 들어감
 LINKED_INSERT_SQL = INSERT_SQL.replace("cited_version_ids)", "cited_version_ids, trace_id)").replace("$9)", "$9, $10)")
@@ -82,18 +82,13 @@ class FeedbackSettings:
 async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str, *, settings: FeedbackSettings) -> FeedbackAccepted:
     texts, warnings = protect_texts({field: getattr(body, field) for field in ("question", "answer", "comment")}, settings.pii_block)
 
-    answer, linked = None, False
     async with pool.acquire() as conn, conn.transaction():
         allowed = await _read_citations(conn, ctx, body.cited_chunk_ids) if body.cited_chunk_ids else {}
         cited = [chunk_id for chunk_id in body.cited_chunk_ids if chunk_id in allowed]
-        if body.answer_trace_id and settings.record_mode != "off":
-            answer = Reported(ctx.user_id, body.answer_trace_id, settings.record_mode, link_deadline())
-            linked = await link(conn, answer)
-        report = await conn.fetchrow(LINKED_INSERT_SQL if linked else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
-                                     texts["question"], texts["answer"], texts["comment"], body.feedback_type,
-                                     cited, [allowed[chunk_id] for chunk_id in cited], *((answer.trace_id,) if linked else ()))
-        if answer and linked is False:
-            linked = await wait_for_answer(conn, answer, report)
+        linked = await link(conn, ctx.user_id, body.answer_trace_id, settings.record_mode)
+        feedback_id = await conn.fetchval(LINKED_INSERT_SQL if linked else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
+                                          texts["question"], texts["answer"], texts["comment"], body.feedback_type,
+                                          cited, [allowed[chunk_id] for chunk_id in cited], *((body.answer_trace_id,) if linked else ()))
     if linked is None:  # 신고가 커밋된 뒤에만: 되돌아갔으면 여기 오지 않음
-        link_later(pool, answer, report)
-    return FeedbackAccepted(feedback_id=report["feedback_id"], warnings=warnings, trace_id=trace_id)
+        move_later(pool, ctx.user_id, body.answer_trace_id)
+    return FeedbackAccepted(feedback_id=feedback_id, warnings=warnings, trace_id=trace_id)

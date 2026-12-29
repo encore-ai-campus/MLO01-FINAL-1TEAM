@@ -14,12 +14,9 @@
 --    application takes the row with fn_take_answer_pending(), which returns it only to the person who got the answer and only
 --    within pending_hours. The deployment check does not allow rag_app a DELETE on any table, and it needs none.
 -- 4. answer_feedback.trace_id: the answer a report is about. NULL when the application could not confirm it.
---    answer_pending_feedback: reports that came before their answer was saved. The save, or a second try after the report, takes
---    them with fn_link_pending_feedback(), which fills trace_id only when the person who reported is the person who got the
---    answer. No foreign key to answer_feedback: it would stop a quarter from being detached.
 -- 5. A CHECK for system_setting answer_record with the same rules as rag_shared/policy_settings/answer_record.py;
 --    test_system_setting_checks.py compares both. Without a stored row the defaults apply here too (24 hours, 90 days).
--- Service accounts: rag_app may only INSERT into the three tables, rag_batch may only call the two purge functions. Nobody reads them.
+-- Service accounts: rag_app may only INSERT into both tables, rag_batch may only call the two purge functions. Nobody reads them.
 -- Release order: the worker and intake (they accept both guards), this increment, then the API. When the API has to go first,
 -- store answer_record with mode off until this increment is in: answers go out either way, only their records are missing.
 -- Undo: infra/database/proposals/v2.4/answer-record.rollback.sql
@@ -159,14 +156,6 @@ ALTER TABLE public.answer_feedback
     DROP CONSTRAINT IF EXISTS chk_answer_feedback_trace_id,
     ADD CONSTRAINT chk_answer_feedback_trace_id CHECK (trace_id ~ '^[a-z]{1,8}-[0-9a-f]{32}$');
 
-CREATE TABLE IF NOT EXISTS public.answer_pending_feedback (
-    trace_id TEXT NOT NULL CONSTRAINT chk_answer_pending_feedback_trace_id CHECK (trace_id ~ '^[a-z]{1,8}-[0-9a-f]{32}$'),
-    feedback_id UUID NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL,  -- of the report: the partition key of answer_feedback
-    user_id UUID NOT NULL REFERENCES public.user_account (user_id) ON DELETE CASCADE,
-    PRIMARY KEY (trace_id, feedback_id)
-);
-
 CREATE OR REPLACE FUNCTION public.fn_take_answer_pending(p_trace_id TEXT, p_user_id UUID)
 RETURNS TABLE (event JSONB, run JSONB, ip_address TEXT, answered_at TIMESTAMPTZ)
 LANGUAGE sql
@@ -178,33 +167,6 @@ AS $$
       AND p.answered_at > now() - make_interval(hours => coalesce(
           (SELECT (s.setting_value ->> 'pending_hours')::int FROM public.system_setting s WHERE s.setting_key = 'answer_record'), 24))
     RETURNING p.event, p.run, p.ip_address::text, p.answered_at
-$$;
-
--- Returns how many reports it linked. VOLATILE on purpose: the caller takes the lock of this answer in the statement before, and only a
--- volatile function then sees what the other side committed.
-CREATE OR REPLACE FUNCTION public.fn_link_pending_feedback(p_trace_id TEXT, p_user_id UUID)
-RETURNS INT
-LANGUAGE plpgsql
-VOLATILE
-SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
-AS $$
-DECLARE
-    v_report RECORD;
-    v_linked INT := 0;
-BEGIN
-    -- answer_feedback is touched only when a report waits: saving any other answer must not lock its partitions.
-    FOR v_report IN
-        DELETE FROM public.answer_pending_feedback p WHERE p.trace_id = p_trace_id AND p.user_id = p_user_id RETURNING p.feedback_id, p.created_at
-    LOOP
-        UPDATE public.answer_feedback f SET trace_id = p_trace_id
-        WHERE f.feedback_id = v_report.feedback_id AND f.created_at = v_report.created_at AND f.user_id = p_user_id AND f.trace_id IS NULL;
-        IF FOUND THEN
-            v_linked := v_linked + 1;
-        END IF;
-    END LOOP;
-    RETURN v_linked;
-END;
 $$;
 
 CREATE OR REPLACE FUNCTION public.fn_purge_answer_runs()
@@ -223,7 +185,7 @@ BEGIN
 END;
 $$;
 
--- Everything goes when the company turned recording off: those rows are never moved. Returns the rows deleted from both tables.
+-- Everything goes when the company turned recording off: those rows are never moved.
 CREATE OR REPLACE FUNCTION public.fn_purge_answer_pending()
 RETURNS INT
 LANGUAGE plpgsql
@@ -233,27 +195,21 @@ AS $$
 DECLARE
     v_setting JSONB := (SELECT setting_value FROM public.system_setting WHERE setting_key = 'answer_record');
     v_deleted INT;
-    v_reports INT;
 BEGIN
     DELETE FROM public.answer_pending
     WHERE v_setting ->> 'mode' = 'off'
        OR answered_at <= now() - make_interval(hours => coalesce((v_setting ->> 'pending_hours')::int, 24));
     GET DIAGNOSTICS v_deleted = ROW_COUNT;
-    DELETE FROM public.answer_pending_feedback
-    WHERE v_setting ->> 'mode' = 'off'
-       OR created_at <= now() - make_interval(hours => coalesce((v_setting ->> 'pending_hours')::int, 24));
-    GET DIAGNOSTICS v_reports = ROW_COUNT;
-    RETURN v_deleted + v_reports;
+    RETURN v_deleted;
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.fn_is_qa_answer(JSONB), public.fn_is_number_map(JSONB), public.fn_is_answer_run(JSONB),
-    public.fn_take_answer_pending(TEXT, UUID), public.fn_link_pending_feedback(TEXT, UUID), public.fn_purge_answer_runs(),
-    public.fn_purge_answer_pending() FROM PUBLIC;
+    public.fn_take_answer_pending(TEXT, UUID), public.fn_purge_answer_runs(), public.fn_purge_answer_pending() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.fn_is_qa_answer(JSONB), public.fn_is_number_map(JSONB), public.fn_is_answer_run(JSONB),
-    public.fn_take_answer_pending(TEXT, UUID), public.fn_link_pending_feedback(TEXT, UUID) TO rag_app;
+    public.fn_take_answer_pending(TEXT, UUID) TO rag_app;
 GRANT EXECUTE ON FUNCTION public.fn_purge_answer_runs(), public.fn_purge_answer_pending() TO rag_batch;
-GRANT INSERT ON public.answer_run, public.answer_pending, public.answer_pending_feedback TO rag_app;
+GRANT INSERT ON public.answer_run, public.answer_pending TO rag_app;
 
 CREATE OR REPLACE FUNCTION public.v21_guard_audit_action() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $guard$

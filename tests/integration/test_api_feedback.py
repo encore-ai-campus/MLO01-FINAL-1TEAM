@@ -25,7 +25,7 @@ HEADER = "---\nsecurity_level: B\nallowed_depts: [FIN]\n---\nfixture archived bo
 # Parent grants are the ones needed by an INSERT routed to a partition.
 FEEDBACK_GRANTS = """
 GRANT INSERT ON answer_feedback TO rag_app;
-GRANT SELECT (feedback_id, created_at) ON answer_feedback TO rag_app;
+GRANT SELECT (feedback_id) ON answer_feedback TO rag_app;
 """
 PRIVILEGES = """
 SELECT has_table_privilege('rag_app','answer_feedback','INSERT') AS insert_parent,
@@ -224,7 +224,7 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
 
                 # A deferred constraint failure makes INSERT succeed inside the transaction and fail at commit.
                 await owner.execute("""
-                    GRANT SELECT (feedback_id, created_at) ON answer_feedback TO rag_app;
+                    GRANT SELECT (feedback_id) ON answer_feedback TO rag_app;
                     CREATE FUNCTION fixture_feedback_commit() RETURNS trigger LANGUAGE plpgsql AS $$
                     BEGIN RAISE EXCEPTION USING ERRCODE='23514', MESSAGE='fixture commit failure'; END $$;
                     CREATE CONSTRAINT TRIGGER feedback_commit AFTER INSERT ON answer_feedback
@@ -296,7 +296,7 @@ def test_feedback_quota_does_not_charge_invalid_requests_or_other_features(monke
                 assert (await client.post(FEEDBACK, json=body | {"question": "합성 카드 4111-1111-1111-1111"})).status_code == 400
                 await db.owner.execute("REVOKE SELECT ON answer_feedback FROM rag_app")
                 assert (await client.post(FEEDBACK, json=body)).status_code == 500
-                await db.owner.execute("GRANT SELECT (feedback_id, created_at) ON answer_feedback TO rag_app")
+                await db.owner.execute("GRANT SELECT (feedback_id) ON answer_feedback TO rag_app")
                 for _ in range(8):
                     assert (await client.post(FEEDBACK, json=body)).status_code == 201
                 minute = await client.post(FEEDBACK, json=body)

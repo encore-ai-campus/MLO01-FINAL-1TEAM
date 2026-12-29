@@ -1,7 +1,7 @@
 -- Undo 20261226_04. First store system_setting answer_record with mode off and keep that row: without it the API goes back to
 -- recording every answer. Then run this, then remove the calls from the API. Do not remove the action from AUDIT_ACTIONS or the
 -- digest from db_contract_v24.py: qa_answer audits already written stay in the audit log for its whole retention.
--- The records in answer_run, answer_pending and answer_pending_feedback are deleted. answer_feedback.trace_id stays and is simply not filled any more.
+-- The records in answer_run and answer_pending are deleted. answer_feedback.trace_id stays and is simply not filled any more.
 CREATE OR REPLACE FUNCTION public.v21_guard_audit_action() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $guard$
 BEGIN
@@ -27,8 +27,7 @@ BEGIN
     RETURN NEW;
 END;
 $guard$;
-DROP TABLE IF EXISTS public.answer_pending_feedback, public.answer_pending, public.answer_run;
+DROP TABLE IF EXISTS public.answer_pending, public.answer_run;
 ALTER TABLE public.system_setting DROP CONSTRAINT IF EXISTS chk_system_setting_answer_record;
-DROP FUNCTION IF EXISTS public.fn_take_answer_pending(TEXT, UUID), public.fn_link_pending_feedback(TEXT, UUID),
-    public.fn_purge_answer_runs(), public.fn_purge_answer_pending(),
+DROP FUNCTION IF EXISTS public.fn_take_answer_pending(TEXT, UUID), public.fn_purge_answer_runs(), public.fn_purge_answer_pending(),
     public.fn_is_answer_run(JSONB), public.fn_is_qa_answer(JSONB), public.fn_is_number_map(JSONB);

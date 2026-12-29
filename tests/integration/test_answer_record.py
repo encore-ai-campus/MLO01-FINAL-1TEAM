@@ -38,7 +38,7 @@ def app_account(api, test_dsn, monkeypatch):
     async def clear():
         conn = await asyncpg.connect(test_dsn)
         await conn.execute("GRANT SELECT (login_id) ON user_account TO rag_app")  # 시험의 요청자 찾기(requester.py)만 씀
-        await conn.execute("DELETE FROM auth_audit_log WHERE action = 'qa_answer'; TRUNCATE answer_run, answer_pending, answer_pending_feedback, answer_feedback;"
+        await conn.execute("DELETE FROM auth_audit_log WHERE action = 'qa_answer'; TRUNCATE answer_run, answer_pending, answer_feedback;"
                            " DELETE FROM system_setting WHERE setting_key = 'answer_record'")
         await conn.close()
     asyncio.run(clear())
@@ -421,8 +421,8 @@ def test_no_service_account_reads_or_changes_the_records(app_account, test_dsn, 
         parsed = urlsplit(test_dsn)
         account = await asyncpg.connect(parsed._replace(netloc=f"{role}@{parsed.hostname}:{parsed.port}").geturl())
         try:
-            for table in ("answer_run", "answer_pending", "answer_pending_feedback"):
-                for sql in (f"SELECT trace_id FROM {table}", f"UPDATE {table} SET trace_id = trace_id", f"DELETE FROM {table}", f"TRUNCATE {table}"):
+            for table in ("answer_run", "answer_pending"):
+                for sql in (f"SELECT trace_id FROM {table}", f"UPDATE {table} SET answered_at = now()", f"DELETE FROM {table}", f"TRUNCATE {table}"):
                     with pytest.raises(asyncpg.InsufficientPrivilegeError):
                         await account.execute(sql)
         finally:

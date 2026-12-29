@@ -49,12 +49,6 @@ async def record(conn, action: str, actor: UUID | None, target: UUID | None, det
         action, actor, target, json.dumps(detail, ensure_ascii=False), ip)
 
 
-async def hold_log(conn) -> None:
-    """트랜잭션이 끝날 때까지 감사 표에 새 분기 칸이 붙지 않게 함. 신고 표도 잠그는 쪽이 먼저 부름: 칸을 만드는 DB 함수가 감사 표 → 신고 표
-    차례로 잠가, 거꾸로 잠그면 교착. 줄을 읽지 않고, `rag_app` 은 INSERT 권한이 칸별이라 SELECT 로 되는 잠금만 걸 수 있음."""
-    await conn.execute("LOCK TABLE ONLY auth_audit_log IN ACCESS SHARE MODE")
-
-
 async def got_answer(conn, actor: UUID, trace_id: str) -> bool:
     """이 사람이 받은 답변인지(`qa_answer`). 사람으로 먼저 좁혀 색인 `idx_auth_audit_log_actor` 를 씀."""
     return await conn.fetchval(

@@ -12,7 +12,7 @@ from rag_shared.policy.permission import PolicyModel
 
 class AnswerRecordPolicy(PolicyModel):
     mode: Literal["all", "feedback_only", "off"]  # 모두 · 피드백이 온 것만 · 남기지 않음
-    pending_hours: Annotated[StrictInt, Field(ge=1, le=168)]  # 답변의 임시 줄(`feedback_only`)과 저장보다 먼저 온 신고의 줄을 두는 시간
+    pending_hours: Annotated[StrictInt, Field(ge=1, le=168)]  # `feedback_only` 에서 피드백을 기다리는 시간
     keep_days: Annotated[StrictInt, Field(ge=7, le=365)]  # `answer_run` 을 DB 에 두는 날
 
 

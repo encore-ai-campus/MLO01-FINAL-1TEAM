@@ -9,7 +9,7 @@ new_digest=530646f00a9f9f57ed7176996b25412e075d735fa03439948b764c179fee0e65
 old_digest=1c67be48753ace9cb6fbe14cd955da9df164e829d8792795665e3665272e82b5
 guard_digest() { psql_fixture -c "SELECT encode(sha256(convert_to(prosrc, 'UTF8')), 'hex') FROM pg_proc WHERE oid = 'public.v21_guard_audit_action()'::regprocedure AND proowner = 'rag_db_migrator'::regrole AND NOT prosecdef"; }
 
-ours="'fn_is_qa_answer', 'fn_is_number_map', 'fn_is_answer_run', 'fn_take_answer_pending', 'fn_link_pending_feedback', 'fn_purge_answer_runs', 'fn_purge_answer_pending'"
+ours="'fn_is_qa_answer', 'fn_is_number_map', 'fn_is_answer_run', 'fn_take_answer_pending', 'fn_purge_answer_runs', 'fn_purge_answer_pending'"
 catalog() {
     psql_fixture -c "SELECT p.proname, p.proowner, p.proacl, p.prosecdef, p.proconfig, encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ($ours) ORDER BY p.proname"
     psql_fixture -c "SELECT relname, relkind, relowner, relacl FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname ~ '^(idx_)?answer_(run|pending)' ORDER BY relname"
@@ -32,11 +32,11 @@ SELECT md5(string_agg(line, E'\n' ORDER BY line)) FROM (
 SQL
 }
 
-# 1. Guard, owners and grants. rag_app may only insert, rag_batch may only purge, and no service account reads the tables.
+# 1. Guard, owners and grants. rag_app may only insert, rag_batch may only purge, and no service account reads either table.
 test "$(guard_digest)" = "$new_digest"
-test "$(psql_fixture -c "SELECT string_agg(r || ' ' || t || ' ' || p, ',' ORDER BY r, t, p) FROM unnest(ARRAY['rag_app', 'rag_pipeline', 'rag_batch']) r, unnest(ARRAY['answer_run', 'answer_pending', 'answer_pending_feedback']) t, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) p WHERE has_table_privilege(r, 'public.' || t, p)")" = 'rag_app answer_pending INSERT,rag_app answer_pending_feedback INSERT,rag_app answer_run INSERT'
-test "$(psql_fixture -c "SELECT string_agg(r || ' ' || p.proname, ',' ORDER BY r, p.proname) FROM pg_proc p, unnest(ARRAY['rag_app', 'rag_pipeline', 'rag_batch']) r WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ($ours) AND has_function_privilege(r, p.oid, 'EXECUTE')")" = 'rag_app fn_is_answer_run,rag_app fn_is_number_map,rag_app fn_is_qa_answer,rag_app fn_link_pending_feedback,rag_app fn_take_answer_pending,rag_batch fn_purge_answer_pending,rag_batch fn_purge_answer_runs'
-test "$(psql_fixture -c "SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ($ours) AND proowner = 'rag_db_migrator'::regrole AND proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND prosecdef = (p.proname ~ '^fn_(take|link|purge)') AND NOT EXISTS (SELECT FROM aclexplode(proacl) a WHERE a.grantee = 0)")" = 7
+test "$(psql_fixture -c "SELECT string_agg(r || ' ' || t || ' ' || p, ',' ORDER BY r, t, p) FROM unnest(ARRAY['rag_app', 'rag_pipeline', 'rag_batch']) r, unnest(ARRAY['answer_run', 'answer_pending']) t, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) p WHERE has_table_privilege(r, 'public.' || t, p)")" = 'rag_app answer_pending INSERT,rag_app answer_run INSERT'
+test "$(psql_fixture -c "SELECT string_agg(r || ' ' || p.proname, ',' ORDER BY r, p.proname) FROM pg_proc p, unnest(ARRAY['rag_app', 'rag_pipeline', 'rag_batch']) r WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ($ours) AND has_function_privilege(r, p.oid, 'EXECUTE')")" = 'rag_app fn_is_answer_run,rag_app fn_is_number_map,rag_app fn_is_qa_answer,rag_app fn_take_answer_pending,rag_batch fn_purge_answer_pending,rag_batch fn_purge_answer_runs'
+test "$(psql_fixture -c "SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ($ours) AND proowner = 'rag_db_migrator'::regrole AND proconfig = ARRAY['search_path=pg_catalog, pg_temp'] AND prosecdef = (p.proname ~ '^fn_(take|purge)') AND NOT EXISTS (SELECT FROM aclexplode(proacl) a WHERE a.grantee = 0)")" = 6
 
 # 2. What each account can write. Shared by the steps below: two valid records and a probe that reports the error code.
 helpers=$(cat <<'SQL'
@@ -97,8 +97,6 @@ SET LOCAL ROLE rag_app;
 SELECT pg_temp.expect('INSERT INTO public.auth_audit_log (action, detail_json) VALUES (''policy_update'', ''{}'')', '');
 SELECT pg_temp.expect('INSERT INTO public.auth_audit_log (action, detail_json) VALUES (''doc_upload'', ''{}'')', '42501');
 SELECT pg_temp.expect('SELECT FROM public.answer_run', '42501'), pg_temp.expect('SELECT FROM public.answer_pending', '42501'),
-       pg_temp.expect('SELECT FROM public.answer_pending_feedback', '42501'), pg_temp.expect('DELETE FROM public.answer_pending_feedback', '42501'),
-       pg_temp.expect('INSERT INTO public.answer_pending_feedback (trace_id, feedback_id, created_at, user_id) VALUES (''question'', gen_random_uuid(), now(), ''00000000-0000-4000-8000-000000000021'')', '23514'),
        pg_temp.expect('DELETE FROM public.answer_pending', '42501'), pg_temp.expect('UPDATE public.answer_run SET run = run', '42501');
 SELECT pg_temp.audit(v, '') FROM (VALUES
     (pg_temp.event(1)), (pg_temp.event(1, '{"docs": [], "llm": "none", "result": "insufficient"}')), (pg_temp.event(1, '{"llm": "remote", "result": "fallback"}')), (pg_temp.event(1, '{"result": "failed"}')),
@@ -145,7 +143,7 @@ SELECT pg_temp.expect(format('INSERT INTO public.system_setting (setting_key, se
 ROLLBACK;
 SQL
 
-# 3. Taking, linking and purging pending rows: only the same person, only within pending_hours; the setting is read each time.
+# 3. Taking and purging pending rows: only the same person, only within pending_hours; the setting is read each time.
 psql_fixture <<SQL
 BEGIN;
 $helpers
@@ -156,13 +154,7 @@ BEGIN
     END IF;
 END;
 \$f\$;
-INSERT INTO public.user_account (user_id, login_id, email, name) VALUES ('00000000-0000-4000-8000-0000000e0401', 'reader', 'reader@example.invalid', 'reader'),
-    ('00000000-0000-4000-8000-0000000e0402', 'other', 'other@example.invalid', 'other');
--- Two reports of the reader came before answer 21 was saved, one of somebody else for it and one of the reader for answer 22.
-CREATE TEMP TABLE reports AS SELECT n, gen_random_uuid() AS feedback_id, now() - make_interval(secs => n) AS created_at, who::uuid AS user_id, answer FROM (VALUES
-    (1, '00000000-0000-4000-8000-0000000e0401', 21), (2, '00000000-0000-4000-8000-0000000e0401', 21),
-    (3, '00000000-0000-4000-8000-0000000e0402', 21), (4, '00000000-0000-4000-8000-0000000e0401', 22)) AS r(n, who, answer);
-GRANT SELECT ON reports TO rag_app;
+INSERT INTO public.user_account (user_id, login_id, email, name) VALUES ('00000000-0000-4000-8000-0000000e0401', 'reader', 'reader@example.invalid', 'reader');
 SET LOCAL ROLE rag_app;
 INSERT INTO public.answer_pending (trace_id, user_id, ip_address, answered_at, event, run)
 SELECT pg_temp.tid(n), '00000000-0000-4000-8000-0000000e0401', '192.0.2.1', now() - age, pg_temp.event(n), pg_temp.run()
@@ -172,20 +164,10 @@ SELECT pg_temp.want('another person', (SELECT count(*)::text FROM public.fn_take
 SELECT pg_temp.want('too old', (SELECT count(*)::text FROM public.fn_take_answer_pending(pg_temp.tid(2), '00000000-0000-4000-8000-0000000e0401')), '0');
 SELECT pg_temp.want('the reader', (SELECT string_agg(ip_address || (event ->> 'trace_id' = pg_temp.tid(1)) || (run = pg_temp.run()), ',') FROM public.fn_take_answer_pending(pg_temp.tid(1), '00000000-0000-4000-8000-0000000e0401')), '192.0.2.1truetrue');
 SELECT pg_temp.want('only once', (SELECT count(*)::text FROM public.fn_take_answer_pending(pg_temp.tid(1), '00000000-0000-4000-8000-0000000e0401')), '0');
-INSERT INTO public.answer_feedback (feedback_id, created_at, user_id, dept_code, knowledge_pack, query_text, feedback_type)
-SELECT feedback_id, created_at, user_id, (SELECT min(dept_code) FROM public.department), 'it_service', 'x', 'like' FROM reports;
-INSERT INTO public.answer_pending_feedback (trace_id, feedback_id, created_at, user_id) SELECT pg_temp.tid(answer), feedback_id, created_at, user_id FROM reports;
-SELECT pg_temp.want('waiting reports', public.fn_link_pending_feedback(pg_temp.tid(21), '00000000-0000-4000-8000-0000000e0401')::text, '2');
-SELECT pg_temp.want('linked once', public.fn_link_pending_feedback(pg_temp.tid(21), '00000000-0000-4000-8000-0000000e0401')::text, '0');
-SELECT pg_temp.want('only the same person and answer', (SELECT string_agg(r.n::text, ',' ORDER BY r.n) FROM reports r JOIN public.answer_feedback f USING (feedback_id) WHERE f.trace_id = pg_temp.tid(21)), '1,2');
-RESET ROLE;
-SELECT pg_temp.want('the others still wait', (SELECT count(*)::text FROM public.answer_pending_feedback), '2');
-UPDATE public.answer_pending_feedback SET created_at = now() - interval '25 hours' WHERE trace_id = pg_temp.tid(21);
-SET LOCAL ROLE rag_app;
 INSERT INTO public.answer_run (trace_id, answered_at, run)
 SELECT pg_temp.tid(n), now() - make_interval(days => days), pg_temp.run() FROM (VALUES (11, 6), (12, 8), (13, 89), (14, 91)) AS r(n, days);
 SET LOCAL ROLE rag_batch;
-SELECT pg_temp.want('defaults', public.fn_purge_answer_pending() || ',' || public.fn_purge_answer_runs(), '2,1');
+SELECT pg_temp.want('defaults', public.fn_purge_answer_pending() || ',' || public.fn_purge_answer_runs(), '1,1');
 SET LOCAL ROLE rag_app;
 INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('answer_record', '{"mode": "feedback_only", "pending_hours": 1, "keep_days": 7}');
 SELECT pg_temp.want('shorter setting', (SELECT count(*)::text FROM public.fn_take_answer_pending(pg_temp.tid(4), '00000000-0000-4000-8000-0000000e0401')), '0');
@@ -194,7 +176,7 @@ SELECT pg_temp.want('company values', public.fn_purge_answer_pending() || ',' ||
 SET LOCAL ROLE rag_app;
 UPDATE public.system_setting SET setting_value = '{"mode": "off", "pending_hours": 1, "keep_days": 7}' WHERE setting_key = 'answer_record';
 SET LOCAL ROLE rag_batch;
-SELECT pg_temp.want('off', public.fn_purge_answer_pending() || ',' || public.fn_purge_answer_runs(), '2,0');
+SELECT pg_temp.want('off', public.fn_purge_answer_pending() || ',' || public.fn_purge_answer_runs(), '1,0');
 ROLLBACK;
 SQL
 
@@ -234,4 +216,4 @@ fi
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261226_04 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261226_04 qa_answer only from rag_app with the agreed items, answer records without text or user, pending rows only for their reader, waiting reports linked only to their person, purge, the undo file, idempotent\n'
+printf 'PASS: 20261226_04 qa_answer only from rag_app with the agreed items, answer records without text or user, pending rows only for their reader, purge, the undo file, idempotent\n'
