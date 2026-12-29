@@ -186,7 +186,7 @@ def test_the_converter_gets_the_memory_limit_of_the_server(on_site, monkeypatch)
         monkeypatch.setattr(convert_step, "convert", spied)
         await s.accepted("a.docx", FILES["docx"])
         await s.run(w=s.worker(convert_memory_bytes=123 << 20))
-        assert seen == [Limits(300, 60, memory_bytes=123 << 20)]
+        assert seen == [Limits(300, 60, memory_bytes=123 << 20, copy_ban=("복사 금지", "복제 금지"))]
     on_site(go)
 
 
