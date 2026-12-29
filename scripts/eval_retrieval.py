@@ -229,7 +229,7 @@ def load_law_meta(data: Path) -> dict[str, list[dict]] | None:
     if not path.is_file():
         return None
     by_code: dict[str, list[dict]] = defaultdict(list)
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         raw = json.loads(line)

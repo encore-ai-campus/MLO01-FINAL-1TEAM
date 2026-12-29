@@ -12,6 +12,7 @@ import eval_retrieval
 from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, outside_repo, overlap, summarize
 from eval_retrieval import CachedEmbedder, load_meta, ndcg_at_5, visible
 
+from rag_api.qa.trail import AnswerTrail
 from rag_shared.tokenize import current_dict_version, load_dictionary, tokenize_ko
 
 
@@ -305,12 +306,12 @@ def test_eval_calls_qa_answer_with_its_real_signature_and_no_audit_pool(monkeypa
         bound = real.bind(*args, **kw)  # 안 맞으면 TypeError
         bound.apply_defaults()
         seen.append(bound.arguments)
-        bound.arguments["trail"].evidence = [NS(chunk_id="D::v1::c001"), NS(chunk_id="D::v1::c002")]
         return "ok"
     monkeypatch.setattr(service, "answer", spy)
     case, prev = {"id": "Q1", "query": "정산 기한"}, {"id": "Q0", "query": "법인카드"}
-    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx")) == ("ok", ["D::v1::c001", "D::v1::c002"])  # 고른 근거의 번호
+    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx", trail := AnswerTrail())) == "ok"
     args = seen[0]
+    assert args["trail"] is trail
     assert (args["req"].question, args["req"].previous_query, args["trace_id"]) == ("정산 기한", "법인카드", "qa-eval-Q1")
     assert args["pool"] is None and args["ip"] is None
 
@@ -327,7 +328,8 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
     case = {"id": "Q1", "query": "정산"}
 
     def evaluate(res, llm):
-        return asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, FIN))
+        trail = AnswerTrail()
+        return asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, FIN, trail)), [c.chunk_id for c in trail.evidence]
 
     llm = FakeLLM(reply=lambda ids: {"status": "answered", "answer": [
         {"text": "유효한 인용", "citations": [ids[0]]},
@@ -400,53 +402,52 @@ def test_duplicate_titles_and_graph_ref_alignment():
     assert s["ok"] and s["must"]["r3_diff_from_stage1"] == []
 
 
-def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
-    """P2-2: --ragas-export 필드 구성(reference·security_levels) 및 중단 재개 유실 0건."""
-    import eval_qa
+@pytest.fixture
+def evaluation(tmp_path, monkeypatch):
+    return fake_evaluation(tmp_path, monkeypatch, {"Q1": "정산 기한", "Q2": "법인카드 정산", "N1": "구내식당 메뉴"})
+
+
+def fake_evaluation(tmp_path, monkeypatch, questions):
+    """`eval_qa.main` 을 DB · LLM 없이 돌림. 번호가 N 인 문항은 근거 부족이고, 답이 있는 문항마다 이어 묻기 줄이 하나씩 생김.
+    `reply` 는 LLM 이 낼 문장(예외면 실패, 함수면 몇 번째로 불렀는지를 받아 그 둘 중 하나를 냄), `calls` 는 LLM 을 부른 수."""
+    import dataclasses
     from contextlib import asynccontextmanager
+
+    import eval_qa
     from test_qa import DEPTS, QA_DEPTS, FakeEngine, chunk as qa_chunk, result as qa_result
     from rag_api.knowledge_engine import term_stats
 
     monkeypatch.setattr(term_stats, "_current", term_stats.TermStats(100, {}))
-    data_dir = tmp_path / "data"
-    data_dir.mkdir()
-    docs_v2 = [
-        {"doc_id": "A", "title": "사규 A", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service",
-         "security_level": "C", "current_version_id": "v-a", "is_discoverable": False},
-        {"doc_id": "DUP1", "title": "중복 제목", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service",
-         "security_level": "C", "current_version_id": "v-d1", "is_discoverable": False},
-        {"doc_id": "DUP2", "title": "중복 제목", "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service",
-         "security_level": "C", "current_version_id": "v-d2", "is_discoverable": False},
-    ]
-    vers_v2 = [
-        {"version_id": "v-a", "doc_id": "A", "doc_version": "v1.0", "version_status": "active"},
-        {"version_id": "v-d1", "doc_id": "DUP1", "doc_version": "v1.0", "version_status": "active"},
-        {"version_id": "v-d2", "doc_id": "DUP2", "doc_version": "v1.0", "version_status": "active"},
-    ]
-    (data_dir / "documents_v2.yaml").write_text(yaml.safe_dump(docs_v2, allow_unicode=True), encoding="utf-8")
-    (data_dir / "document_versions_v2.yaml").write_text(yaml.safe_dump(vers_v2, allow_unicode=True), encoding="utf-8")
-
-    golden = tmp_path / "golden.yaml"
+    data, golden, ref = tmp_path / "data", tmp_path / "golden.yaml", tmp_path / "ref.json"
+    data.mkdir()
+    docs = {"A": "사규 A", "DUP1": "중복 제목", "DUP2": "중복 제목"}
+    (data / "documents_v2.yaml").write_text(yaml.safe_dump([
+        {"doc_id": d, "title": title, "allowed_depts": ["ALL_EMP"], "knowledge_pack": "it_service", "security_level": "C",
+         "current_version_id": f"v-{d}", "is_discoverable": False} for d, title in docs.items()], allow_unicode=True), encoding="utf-8")
+    (data / "document_versions_v2.yaml").write_text(yaml.safe_dump([
+        {"version_id": f"v-{d}", "doc_id": d, "doc_version": "v1.0", "version_status": "active"} for d in docs]), encoding="utf-8")
     golden.write_text(yaml.safe_dump({"cases": [{
-        "id": "Q1", "query": "정산 기한", "mode": "qa", "category": "department_qa",
-        "actor_dept": "FIN", "expected_doc_ids": ["A"], "expected_behavior": "answer_with_citation",
-        "expected_answer_points": ["포인트1", "포인트2"],
-    }]}, allow_unicode=True), encoding="utf-8")
-    ref = tmp_path / "ref.json"
-    ref.write_text(json.dumps({"questions": [{"id": "Q1", "insufficient": False, "graph_insufficient": False}]}), encoding="utf-8")
+        "id": q, "query": text, "mode": "qa", "actor_dept": "FIN", "expected_doc_ids": [] if q[0] == "N" else ["A"],
+        "category": "insufficient_evidence" if q[0] == "N" else "department_qa",
+        "expected_behavior": "insufficient_evidence" if q[0] == "N" else "answer_with_citation",
+        "expected_answer_points": ["포인트1", "포인트2"]} for q, text in questions.items()]}, allow_unicode=True), encoding="utf-8")
+    ref.write_text(json.dumps({"questions": [{"id": q, "insufficient": q[0] == "N", "graph_insufficient": q[0] == "N"}
+                                             for q in questions]}), encoding="utf-8")
+    for key, value in {"RAG_DATA_DIR": str(data), "RAG_GOLDEN_QA": str(golden), "DATABASE_URL": "postgresql://fake@127.0.0.1:1/unit",
+                       "LLM_PROVIDER": "compatible", "LLM_BASE_URL": "http://127.0.0.1:18000/v1", "LLM_MODEL": "local-mock"}.items():
+        monkeypatch.setenv(key, value)
 
-    monkeypatch.setenv("RAG_DATA_DIR", str(data_dir))
-    monkeypatch.setenv("RAG_GOLDEN_QA", str(golden))
-    monkeypatch.setenv("DATABASE_URL", "postgresql://fake@127.0.0.1:1/unit")
-    monkeypatch.setenv("LLM_PROVIDER", "compatible")
-    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:18000/v1")
-    monkeypatch.setenv("LLM_MODEL", "local-mock")
+    found = [qa_chunk("A", n, lexemes=tokenize_ko("법인카드 정산 기한")) for n in range(1, 8)]  # LLM 에는 앞의 5개만 감
+    for c in found:
+        c.doc = dataclasses.replace(c.doc, security_level="C")
+    found[0].keyword_rank, found[0].vector_rank = 2, 1
+    state = NS(reply="정산 기한은 5일입니다.", calls=0, tmp=tmp_path, found=found)
 
-    ev = qa_chunk("A", lexemes=("정산", "기한"))
-    import dataclasses
-    ev.doc = dataclasses.replace(ev.doc, security_level="C")
+    class Engine(FakeEngine):
+        async def retrieve(self, q, ctx, *, today):
+            return qa_result(found, cosine=0.1 if "구내식당" in q.text else 0.9)
 
-    class _Pool:
+    class Pool:
         @asynccontextmanager
         async def acquire(self):
             yield None
@@ -454,53 +455,320 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
         async def close(self):
             pass
 
-    async def fake_open_engine(cfg):
-        return _Pool(), FakeEngine(qa_result([ev]))
-
-    async def fake_load(_conn, _pack):
-        return DEPTS, QA_DEPTS
-
-    class _MockLLM:
+    class LLM:
         def __init__(self, cfg, **kw):
             pass
 
         async def parse(self, messages, schema, *, scope=None, transmission=None):
-            if transmission is not None:
-                transmission.latency_s = 0.05
-            return schema.model_validate({"status": "answered", "answer": [{"text": "정산 기한은 5일입니다.", "citations": [ev.chunk_id]}]})
+            state.calls += 1
+            reply = state.reply(state.calls) if callable(state.reply) else state.reply
+            if isinstance(reply, Exception):
+                raise reply
+            transmission.latency_s = 0.05
+            return schema.model_validate({"status": "answered", "answer": [
+                {"text": reply, "citations": [found[0].chunk_id]}, {"text": "인용이 틀린 문장", "citations": ["E9"]}]})
 
         async def close(self):
             pass
 
-    monkeypatch.setattr(eval_qa, "open_engine", fake_open_engine)
-    monkeypatch.setattr(eval_qa.departments, "load", fake_load)
-    monkeypatch.setattr(eval_qa, "LLMClient", _MockLLM)
+    async def open_engine(cfg):
+        return Pool(), Engine()
 
-    work, out, export = tmp_path / "work.jsonl", tmp_path / "out.json", tmp_path / "ragas.jsonl"
-    # 1차 실행: ragas_export 없이 work.jsonl 만 작성
-    assert asyncio.run(eval_qa.main(work, out, ref)) == 0
-    work_lines_before = work.read_text(encoding="utf-8").splitlines()
-    assert len(work_lines_before) == 2  # header + main:Q1
+    async def load(_conn, _pack):
+        return DEPTS, QA_DEPTS
 
-    # 2차 재개: work.jsonl 에 이미 main:Q1 이 있어도 ragas.jsonl 에 없으면 유실 없이 기록하고 work.jsonl 은 중복 없음
-    assert asyncio.run(eval_qa.main(work, out, ref, ragas_export=export)) == 0
-    assert len(work.read_text(encoding="utf-8").splitlines()) == 2
-    exported = [json.loads(line) for line in export.read_text(encoding="utf-8").splitlines() if line.strip()]
-    assert len(exported) == 1
-    rec = exported[0]
-    assert (rec["key"], rec["id"], rec["result"]) == ("main:Q1", "Q1", "answered")
-    assert rec["reference"] == "포인트1\n포인트2"
-    assert rec["expected_answer_points"] == ["포인트1", "포인트2"]
-    assert rec["security_levels"] == ["C"] and rec["expected_security_levels"] == ["C"]
-    assert rec["answer_text"] == "정산 기한은 5일입니다." and len(rec["contexts"]) == 1
-    assert "정산 기한은 5일입니다." not in work.read_text(encoding="utf-8") + out.read_text(encoding="utf-8")
+    monkeypatch.setattr(eval_qa, "open_engine", open_engine)
+    monkeypatch.setattr(eval_qa.departments, "load", load)
+    monkeypatch.setattr(eval_qa, "LLMClient", LLM)
+
+    def run(work="work", export="ragas.jsonl"):
+        """(끝 코드, LLM 을 부른 수)"""
+        state.calls = 0
+        code = asyncio.run(eval_qa.main(tmp_path / work, tmp_path / "out.json", ref,
+                                        ragas_export=(tmp_path / export).resolve() if export else None))
+        return code, state.calls
+
+    state.run = run
+    return state
+
+
+def jsonl(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line]
+
+
+def contents(folder):
+    return {f.name: f.read_bytes() for f in folder.iterdir()}
+
+
+def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
+    """답변 파일 없이 돌린 뒤 붙여도 LLM 을 다시 부르지 않고 작업 폴더에서 뽑음."""
+    ev = fake_evaluation(tmp_path, monkeypatch, {"Q1": "정산 기한"})
+    work, out, export = tmp_path / "work", tmp_path / "out.json", tmp_path / "ragas.jsonl"
+    assert ev.run(export=None) == (0, 1)
+    before = contents(work)
+    assert before.keys() == {"run.json", "Q1.jsonl"}
+    assert ev.run() == (0, 0)
+    assert contents(work) == before
+    [rec] = jsonl(export)
+    assert rec == {
+        "key": "main:Q1", "id": "Q1", "behavior": "answer_with_citation", "question": "정산 기한",
+        "answer_text": "정산 기한은 5일입니다.", "contexts": ["A 본문 1"], "reference": "포인트1\n포인트2",
+        "expected_answer_points": ["포인트1", "포인트2"], "expected_docs": ["A"], "result": "answered",
+        "security_levels": ["C"], "expected_security_levels": ["C"]}
     config = json.loads(out.read_text(encoding="utf-8"))["config"]
     assert config["answers_sha"] == hashlib.sha256(export.read_bytes()).hexdigest()  # 채점 결과의 answers_sha 와 잇는 값
     assert config["dict_version"] == current_dict_version()
 
     # 저장소 내부 export 경로는 거부
+    import eval_qa
     with pytest.raises(SystemExit, match="저장소 안"):
-        asyncio.run(eval_qa.main(work, out, ref, ragas_export=REPO / "bad.jsonl"))
+        asyncio.run(eval_qa.main(work, out, tmp_path / "ref.json", ragas_export=REPO / "bad.jsonl"))
+
+
+def test_question_file_tells_what_happened_in_order(evaluation):
+    """질문 · 찾은 것(넘기지 않은 청크의 본문까지) · LLM 이 낸 그대로 · 최종 답 · 판정. 결과 JSON 에는 글이 없음."""
+    from datetime import datetime
+
+    evaluation.run()
+    work = evaluation.tmp / "work"
+    assert contents(work).keys() == {"run.json", "Q1.jsonl", "Q2.jsonl", "N1.jsonl", "N1.after.Q1.jsonl", "N1.after.Q2.jsonl"}
+    events = jsonl(work / "Q1.jsonl")
+    assert [e["type"] for e in events] == ["question", "search", "llm", "answer", "judgment"]
+    times = [datetime.fromisoformat(e["at"]) for e in events]
+    assert times == sorted(times) and all(e["at"].endswith("+09:00") for e in events)
+    question, search, call, answer, judged = events
+    assert (question["key"], question["question"], question["previous_question"]) == ("main:Q1", "정산 기한", None)
+    assert question["expected_answer_points"] == ["포인트1", "포인트2"]
+    assert [c["content"] for c in search["chunks"]] == [f"A 본문 {n}" for n in range(1, 8)]
+    assert search["chunks"][0] == {"chunk_id": "A::v1.0::c001", "rank": 1, "keyword_rank": 2, "vector_rank": 1, "graph_rank": None,
+                                   "security_level": "C", "section_path": "제1조", "content": "A 본문 1"}
+    assert call["sent"] == judged["sent"] == [f"A::v1.0::c00{n}" for n in range(1, 6)]
+    assert [s["text"] for s in call["output"]["answer"]] == ["정산 기한은 5일입니다.", "인용이 틀린 문장"]  # 검증에서 빠진 문장까지
+    assert (answer["result"], answer["sentences"]) == ("answered", [{"text": "정산 기한은 5일입니다.", "citations": ["A::v1.0::c001"]}])
+    assert (judged["key"], judged["kind"], judged["correct"], judged["dropped"]) == ("main:Q1", "main", True, 1)
+
+    blocked = jsonl(work / "N1.jsonl")  # 근거 부족이라 LLM 을 부르지 않음
+    assert [e["type"] for e in blocked] == ["question", "search", "answer", "judgment"]
+    assert blocked[1]["chunks"][6]["content"] == "A 본문 7" and blocked[-1]["r3_insufficient"] and blocked[-1]["sent"] == []
+    follow_up = jsonl(work / "N1.after.Q1.jsonl")
+    assert (follow_up[0]["key"], follow_up[0]["previous_question"]) == ("retry:N1<Q1", "정산 기한")
+    assert [e.get("query") for e in follow_up] == [None, "구내식당 메뉴", "정산 기한 구내식당 메뉴", None, None]  # 완화 재검색까지 차례대로
+
+    result = (evaluation.tmp / "out.json").read_text(encoding="utf-8")
+    assert not any(text in result for text in ("정산", "구내식당", "본문", "인용이 틀린", "포인트"))
+    assert not {"type", "at", "sentences"} & json.loads(result)["questions"][0].keys()
+
+
+def test_question_file_alone_says_why_it_was_blocked_or_wrong(evaluation):
+    """막힌 까닭은 검색 줄의 값과 `run.json` 의 기준값으로, 틀린 까닭은 질문 줄의 정답 문서 · 부서로."""
+    evaluation.run()
+    work = evaluation.tmp / "work"
+    config = json.loads((work / "run.json").read_text(encoding="utf-8"))["config"]
+    assert (config["insufficient_coverage_min"], config["insufficient_cosine_min"], config["r3_mode"]) == (0.40, 0.21, "legacy")
+    question, search, *_ = jsonl(work / "Q1.jsonl")
+    assert (question["expected_doc_ids"], question["actor_dept"]) == (["A"], "FIN")
+    assert {k: search[k] for k in ("cosine", "coverage", "evidence_single_max", "evidence_union")} == {
+        "cosine": 0.9, "coverage": 1.0, "evidence_single_max": 1.0, "evidence_union": 1.0}
+    assert search["status"] == {"is_fallback": False, "reason_codes": []}
+    for name in ("N1", "N1.after.Q1"):
+        searches = [e for e in jsonl(work / f"{name}.jsonl") if e["type"] == "search"]
+        # 완화 재검색도 앞 질문을 뺀 이번 질문의 낱말로 잼(`qa.answer` 의 판정과 같음)
+        assert all((s["cosine"], s["coverage"]) == (0.1, 0.0) for s in searches)
+    assert jsonl(work / "N1.jsonl")[0]["expected_doc_ids"] == []
+
+
+def test_answer_file_is_made_from_the_rows_that_were_scored(evaluation, monkeypatch):
+    """도는 동안 다른 실행이 같은 폴더의 문항 파일을 비워도 점수에 있는 문항이 답변 파일에서 빠지지 않음."""
+    first = evaluation.tmp / "work" / "Q1.jsonl"
+
+    def reply(nth):
+        if nth == 2:
+            first.write_text("")
+        return "정산 기한은 5일입니다."
+
+    evaluation.reply = reply
+    assert evaluation.run() == (0, 2)
+    scored = json.loads((evaluation.tmp / "out.json").read_text(encoding="utf-8"))["questions"]
+    assert [r["key"] for r in jsonl(evaluation.tmp / "ragas.jsonl")] == [q["key"] for q in scored] == ["main:Q1", "main:Q2", "main:N1"]
+
+
+def test_failed_llm_call_is_kept_with_what_was_found(evaluation):
+    from rag_api.shared.llm import LLMFailed
+
+    evaluation.reply = LLMFailed("LLM_TIMEOUT", "timeout")
+    evaluation.run()
+    _, search, call, answer, judged = jsonl(evaluation.tmp / "work" / "Q1.jsonl")
+    assert (call["output"], call["error"], call["reason"]) == (None, "LLM_TIMEOUT", "timeout") and len(call["sent"]) == 5
+    assert len(search["chunks"]) == 7 and (answer["result"], answer["sentences"]) == ("fallback_excerpts", [])
+    assert judged["llm"]["error"] == "LLM_TIMEOUT" and jsonl(evaluation.tmp / "ragas.jsonl")[0]["answer_text"] == ""
+    assert evaluation.run()[1] == 0  # 실패한 문항도 끝난 문항이라 다시 부르지 않음
+
+
+def test_answers_of_another_run_are_never_joined_to_these_scores(evaluation):
+    """같은 문항에 다르게 답한 두 실행: 남의 답변 파일이면 LLM 을 부르기 전에 멈추고 그 파일을 건드리지 않음."""
+    evaluation.run("a")
+    export = evaluation.tmp / "ragas.jsonl"
+    others = export.read_bytes()
+    evaluation.reply, evaluation.calls = "정산 기한은 9일입니다.", 0
+    with pytest.raises(SystemExit, match="새 경로"):
+        evaluation.run("b")
+    assert evaluation.calls == 0 and export.read_bytes() == others and not (evaluation.tmp / "b").exists()
+
+    evaluation.run("b", export=None)
+    with pytest.raises(SystemExit, match="새 경로"):  # 이어 돌릴 때도 같음
+        evaluation.run("b")
+    assert evaluation.calls == 0 and export.read_bytes() == others
+    assert evaluation.run("b", "b_ragas.jsonl") == (0, 0)
+    assert "9일" in jsonl(evaluation.tmp / "b_ragas.jsonl")[0]["answer_text"]
+
+    (evaluation.tmp / "empty.jsonl").touch()
+    with pytest.raises(SystemExit, match="새 경로"):  # 새 작업 폴더면 빈 답변 파일도
+        evaluation.run("c", "empty.jsonl")
+    for inside in ("b/Q1.jsonl", "out.json"):  # 작업 폴더의 기록이나 결과를 답변 파일로 덮지 않음
+        with pytest.raises(SystemExit, match="작업 폴더 밖"):
+            evaluation.run("b", inside)
+    assert evaluation.calls == 0
+
+
+def test_replacing_the_answer_file_touches_only_its_own_temporary_file(evaluation, monkeypatch):
+    """같은 폴더의 `<답변 파일>.tmp` 는 남의 것: 성공해도, 쓰다 실패해도 그대로이고 새로 남는 파일이 없음."""
+    from pathlib import Path
+
+    evaluation.run()
+    export, others = evaluation.tmp / "ragas.jsonl", evaluation.tmp / "ragas.jsonl.tmp"
+    whole = export.read_bytes()
+    before = whole.split(b"\n")[0] + b"\n"
+    export.write_bytes(before)
+    others.write_text("남의 파일", encoding="utf-8")
+    names = sorted(evaluation.tmp.iterdir())
+    write_text = Path.write_text
+
+    def disk_full(self, data, **kwargs):
+        write_text(self, data[:5], **kwargs)
+        raise OSError("디스크가 가득 참")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", disk_full)
+        with pytest.raises(OSError, match="가득"):
+            evaluation.run()
+    assert (export.read_bytes(), others.read_text(encoding="utf-8")) == (before, "남의 파일")
+    assert sorted(evaluation.tmp.iterdir()) == names
+
+    assert evaluation.run() == (0, 0)
+    assert (export.read_bytes(), others.read_text(encoding="utf-8")) == (whole, "남의 파일")
+    assert sorted(evaluation.tmp.iterdir()) == names
+    assert export.stat().st_mode == (evaluation.tmp / "out.json").stat().st_mode  # 권한은 다른 결과 파일과 같음
+
+
+def test_stopping_anywhere_asks_only_that_question_again(evaluation):
+    """판정 줄 앞 · 줄 가운데(한글 한 글자의 가운데까지)에서 멈춘 문항만 처음부터 다시 묻고, LLM 이 다르게 답해도 점수와 답변의 짝이 맞음."""
+    evaluation.run()
+    work, export, out = (evaluation.tmp / name for name in ("work", "ragas.jsonl", "out.json"))
+    whole, answers = contents(work), export.read_bytes()
+    scores = {k: v for k, v in json.loads(out.read_text(encoding="utf-8")).items() if k != "config"}
+    for _ in range(2):  # 끝난 폴더는 몇 번을 다시 돌려도 같음
+        assert evaluation.run() == (0, 0) and (contents(work), export.read_bytes()) == (whole, answers)
+        again = json.loads(out.read_text(encoding="utf-8"))
+        assert {k: v for k, v in again.items() if k != "config"} == scores
+        assert again["config"]["answers_sha"] == hashlib.sha256(answers).hexdigest()
+
+    evaluation.reply = "다시 물어 다르게 낸 답입니다."
+    lines = whole["Q2.jsonl"].splitlines(keepends=True)
+    ends = [sum(map(len, lines[:n])) for n in range(len(lines))]
+    for cut in [*ends, *(end + 40 for end in ends), whole["Q2.jsonl"].index("입니다".encode()) + 1, len(whole["Q2.jsonl"]) - 2]:
+        (work / "Q2.jsonl").write_bytes(whole["Q2.jsonl"][:cut])
+        export.unlink()
+        assert evaluation.run() == (0, 1), cut
+        now = contents(work)
+        assert {k: v for k, v in now.items() if k != "Q2.jsonl"} == {k: v for k, v in whole.items() if k != "Q2.jsonl"}
+        assert [json.loads(line)["type"] for line in now["Q2.jsonl"].splitlines()] == ["question", "search", "llm", "answer", "judgment"]
+        first, second, blocked = jsonl(export)
+        assert (first["answer_text"], second["answer_text"], blocked["answer_text"]) == ("정산 기한은 5일입니다.", evaluation.reply, "")
+        config = json.loads(out.read_text(encoding="utf-8"))["config"]
+        assert config["answers_sha"] == hashlib.sha256(export.read_bytes()).hexdigest()
+    (work / "N1.after.Q1.jsonl").unlink()  # 이어 묻기를 시작하기 전에 멈춘 때
+    assert evaluation.run() == (0, 0) and (work / "N1.after.Q1.jsonl").exists()
+
+
+def test_folder_that_is_not_this_run_stops_and_is_left_alone(evaluation, monkeypatch):
+    evaluation.run(export=None)
+    work = evaluation.tmp / "work"
+    monkeypatch.setenv("LLM_MODEL", "other-model")
+    before, evaluation.calls = contents(work), 0
+    with pytest.raises(SystemExit, match="설정"):
+        evaluation.run()
+    assert contents(work) == before
+
+    others, old_file, broken = (evaluation.tmp / name for name in ("others", "old_work.jsonl", "broken"))
+    others.mkdir()
+    (others / "Q1.jsonl").write_text("남의 파일")
+    broken.mkdir()
+    (broken / "run.json").write_text('{"config": {')
+    old_file.write_text('{"config": {}, "started_at": "2026-12-11T00:00:00+09:00"}\n')
+    for path in (others, broken, old_file):
+        with pytest.raises(SystemExit, match="새 폴더"):
+            evaluation.run(path.name)
+    assert evaluation.calls == 0 and (others / "Q1.jsonl").read_text() == "남의 파일" and old_file.stat().st_size > 50
+    (evaluation.tmp / "made").mkdir()
+    assert evaluation.run("made", "made.jsonl") == (0, 2)  # 빈 폴더는 씀
+
+
+def test_question_ids_must_be_safe_file_names(tmp_path):
+    from eval_qa import item_path
+
+    assert item_path(tmp_path, "GQA-ACL-001", "GQA-STD-008") == tmp_path / "GQA-ACL-001.after.GQA-STD-008.jsonl"
+    for case_id in ("../Q1", "Q:1", "Q.after.N", "문항", ""):
+        with pytest.raises(SystemExit, match="파일 이름"):
+            item_path(tmp_path, case_id)
+
+
+def test_recompute_reads_the_folder_and_line_separators_do_not_split_a_row(evaluation):
+    """원문에 든 U+2028 · U+0085 는 JSON 이 그대로 두는 글자라 줄로 가르면 안 됨."""
+    import eval_qa
+
+    evaluation.reply = "첫 줄\u2028둘째 줄\x85셋째 줄"
+    evaluation.run()
+    assert evaluation.run() == (0, 0)
+    summary = json.loads((evaluation.tmp / "out.json").read_text(encoding="utf-8"))["summary"]
+    again = eval_qa.recompute_file(evaluation.tmp / "work")
+    assert again["abstention"]["tn"] == 2 and again["acl_violation"]["follow_up_pairs"] == 2
+    assert again == {name: summary[name] for name in again}
+    with pytest.raises(SystemExit, match="작업 폴더가 아닙니다"):
+        eval_qa.recompute_file(evaluation.tmp / "data")
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_line_separators_in_the_text_reach_the_scorer_and_its_cache(evaluation, newline):
+    """답변 · 근거에 든 U+2028 · U+0085 가 내보내기에서 채점까지 원문 그대로 가고, 캐시의 값에 들어 있어도 다시 씀."""
+    import eval_ragas
+    from test_eval_ragas import _cfg
+
+    answer, evidence = "첫 줄\u2028둘째 줄\x85셋째 줄", "근거 앞\u2028근거 가운데\x85근거 끝"
+    evaluation.reply = answer
+    evaluation.found[0].content = evidence
+    evaluation.run()
+    export, cache = evaluation.tmp / "ragas.jsonl", evaluation.tmp / "cache.jsonl"
+    export.write_bytes(export.read_bytes().replace(b"\n", newline.encode()))
+    scored = []
+
+    async def scorer(rec):
+        scored.append((rec["id"], rec["answer_text"], rec["contexts"]))
+        return {"faithfulness": 0.9}
+
+    def score():
+        return asyncio.run(eval_ragas.evaluate_file(export, evaluation.tmp / "scores.json", cache_path=cache,
+                                                    metrics=["faithfulness"], cfg=_cfg(), scorer=scorer))
+
+    first = score()
+    assert sorted(scored) == [("Q1", answer, [evidence]), ("Q2", answer, [evidence])]
+    assert (first["counts"]["total_records"], first["counts"]["evaluated"], first["counts"]["cached_hits"]) == (3, 2, 0)
+    assert first["meta"]["answers_sha"] == hashlib.sha256(export.read_bytes()).hexdigest()
+
+    entries = [json.dumps({**entry, "behavior": answer}, ensure_ascii=False) for entry in jsonl(cache)]
+    cache.write_bytes("".join(entry + newline for entry in entries).encode())
+    scored.clear()
+    again = score()
+    assert scored == [] and again["counts"]["cached_hits"] == 2 and again["overall"] == first["overall"]
 
 
 def test_recording_parse_forwards_kwargs_and_preserves_answer_last_on_rewrite():
@@ -530,6 +798,11 @@ def test_recording_parse_forwards_kwargs_and_preserves_answer_last_on_rewrite():
     assert seen[0][2] == {"timeout_s": 1.0, "max_tokens": 128, "disable_thinking": True}
     out_qa = asyncio.run(rec.parse([], LLMAnswer))
     assert out_qa.status == "answered" and rec.last["answerable"] is True
+    written = []
+    rec.begin(lambda type_, **fields: written.append((type_, fields["purpose"], fields["output"])))
+    assert rec.last is None and rec.sent == []
+    asyncio.run(rec.parse([], RewriteOutput, scope=rw_scope))  # 질문 다시 쓰기도 한 줄
+    assert written == [("llm", "qa_rewrite", {"standalone_query": "법인카드 정산 한도", "is_followup": True})]
 
 
 def test_qa_deterministic_metrics_abstention_fallback_and_recompute(tmp_path):
