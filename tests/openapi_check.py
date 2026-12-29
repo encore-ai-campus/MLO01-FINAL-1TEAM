@@ -92,6 +92,7 @@ SPEC = {  # docs/api.md 1절 "목록"의 메서드 · 경로. docs/ 는 git 에 
         ("POST", "/admin/v1/ingestion/uploads"),
         ("GET", "/admin/v1/ingestion/uploads/{job_id}"),
         ("GET", "/admin/v1/ingestion/uploads/{job_id}/events"),
+        ("GET", "/admin/v1/ingestion/uploads/{doc_id}/versions/{version_id}/original"),
     },
 }
 SPEC_ROUTES = set().union(*SPEC.values())

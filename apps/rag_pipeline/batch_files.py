@@ -98,7 +98,7 @@ async def _text(data: bytes, kind: str, formats: UploadFormatsPolicy, reading: R
         return _markdown(data)
     try:
         await asyncio.to_thread(check_format, data, kind)
-        done = await convert(data, kind, Limits(formats.max_pages, formats.timeout_seconds), reading)
+        done = await convert(data, kind, Limits(formats.max_pages, formats.timeout_seconds, copy_ban=formats.copy_ban_words), reading)
     except ConvertError as exc:
         raise CannotImport(GUIDES.get(exc.code, exc.code)) from None
     except ReadFailed as exc:

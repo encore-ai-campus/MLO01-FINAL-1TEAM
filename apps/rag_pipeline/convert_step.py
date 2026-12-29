@@ -50,7 +50,7 @@ async def convert_original(worker, conn, job, original: Original) -> tuple[str, 
     reading = Reading.of(worker.text_reader, await job_policy(conn, "scan", worker.last_policy, job.trace_id))
     if reading and job.attempt_count:
         reading = replace(reading, ask_first=partial(ask_reader, reading.reader))
-    done = await _converted(original, Limits(policy.max_pages, policy.timeout_seconds, memory_bytes=worker.convert_memory_bytes), reading, job.trace_id)
+    done = await _converted(original, Limits(policy.max_pages, policy.timeout_seconds, memory_bytes=worker.convert_memory_bytes, copy_ban=policy.copy_ban_words), reading, job.trace_id)
     if job.convert_turn is not None:
         await job.convert_turn.give()
     return original.text + done.markdown, done.warnings

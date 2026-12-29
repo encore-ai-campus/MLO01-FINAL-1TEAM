@@ -50,7 +50,7 @@ class Reading:
 async def convert(data: bytes, kind: str, limits: Limits, reading: Reading | None = None) -> Converted:
     if kind not in FORMATS:
         raise ConvertError("FORMAT_MISMATCH")
-    arguments = json.dumps([os.getpid(), kind, reading.max_pages if reading else 0, limits.max_pages, limits.timeout_seconds, limits.max_xml_bytes, limits.memory_bytes])
+    arguments = json.dumps([os.getpid(), kind, reading.max_pages if reading else 0, limits.max_pages, limits.timeout_seconds, limits.max_xml_bytes, limits.memory_bytes, limits.copy_ban])
     child = await asyncio.create_subprocess_exec(
         sys.executable, "-I", "-c", _START, arguments, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL, env=_ENV, cwd="/")  # 표준 오류에는 문서의 글이 섞일 수 있음

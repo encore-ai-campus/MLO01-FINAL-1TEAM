@@ -4,7 +4,7 @@ import json
 import uuid
 
 import pytest
-from convert_files import docx, lines, pdf
+from convert_files import NO_COPY, docx, lines, p, pdf
 from fakes import real_tokenizer_path
 from formats_common import FILES, FIRST, FORM, SECOND, site
 from test_ingest_reservation_recovery import rustfs
@@ -231,10 +231,11 @@ def test_a_file_that_cannot_be_converted_fails_once_and_the_next_job_runs(on_sit
     async def go(s):
         secret = "비밀문장입니다"
         bad = [("a.pdf", pdf(("", (595, 842), [])), "SCANNED"), ("a.docx", docx(f"<w:p><w:ins><w:r><w:t>{secret}</w:t></w:r></w:ins></w:p>"), "TRACKED_CHANGES"),
-               ("a.docx", docx(secret, newThing=f"<w:t>{secret}</w:t>"), "TEXT_LOST")]
+               ("a.docx", docx(secret, newThing=f"<w:t>{secret}</w:t>"), "TEXT_LOST"),
+               ("a.docx", docx(secret, header1=p("복사 금지")), "COPY_FORBIDDEN"), ("a.pdf", pdf(lines(secret), permissions=NO_COPY), "COPY_FORBIDDEN")]
         jobs = [(await s.accepted(f"{secret}.{n.split('.')[1]}", data, title="규정"), code) for n, data, code in bad]
         good = await s.accepted("b.docx", FILES["docx"])
-        await s.run(4)
+        await s.run(6)
         for job, code in jobs:
             r = await s.result(job["job_id"])
             assert (r["outcome"], r["result_code"], r["error_message"], r["attempt_count"]) == ("failed", f"DATA:CONVERT_{code}", f"DATA:CONVERT_{code}", 0)
@@ -247,6 +248,19 @@ def test_a_file_that_cannot_be_converted_fails_once_and_the_next_job_runs(on_sit
         left = [json.dumps(dict(r), default=str, ensure_ascii=False) for table in ("pipeline_job_result", "auth_audit_log", "document_intake")
                 for r in await s.owner.fetch(f"SELECT * FROM {table}")]
         assert secret not in "".join(left) + "".join(str(vars(r)) for r in caplog.records)
+    on_site(go)
+
+
+def test_the_words_of_the_company_decide_what_a_header_may_say(on_site):
+    """앞서 저장한 값에 칸이 없으면 기본 말로 봄. 회사가 바꾸면 다음 작업부터."""
+    async def go(s):
+        async def outcome(words, title):
+            await setting(s, **words)
+            job = await s.accepted("a.docx", docx("제1조(목적) 규정이다.", header1=p("반출금지 · 복사금지")), title=title)
+            await s.run()
+            return (await s.result(job["job_id"]))["result_code"]
+        assert [await outcome({}, "규정 1"), await outcome({"copy_ban_words": []}, "규정 2"), await outcome({"copy_ban_words": ["반출 금지"]}, "규정 3")] == [
+            "DATA:CONVERT_COPY_FORBIDDEN", None, "DATA:CONVERT_COPY_FORBIDDEN"]
     on_site(go)
 
 

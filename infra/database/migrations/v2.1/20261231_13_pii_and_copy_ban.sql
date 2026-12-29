@@ -5,6 +5,10 @@
 -- 2. public.v21_guard_audit_action: rag_pipeline may also write doc_view, only with an actor, without a target person, for a named document
 --    and with via = version_original (the uploader or a reviewer downloads the original of a rejected version from the intake). The other
 --    rows are those of 20261231_06.
+-- 3. system_setting upload_formats may hold copy_ban_words: a document with one of them printed in a header or footer is not read. It may be
+--    missing, so every value that was accepted still is; missing means the default of the application. Same judgement as
+--    rag_shared/policy_settings/upload_formats.py; test_system_setting_checks.py compares both. An older application does not start on a
+--    stored value that names it, and an application never writes the default.
 -- No stored row changes.
 -- Release order: this increment, then the applications. The older ones that are running keep working, but an older intake or worker does not
 -- start again on this database: its image does not know the new body of the audit guard.
@@ -19,6 +23,9 @@ BEGIN
         WHERE oid IN ('public.fn_hide_rejected_text()'::regprocedure, 'public.v21_guard_audit_action()'::regprocedure) AND proowner = current_user::regrole
     ) <> 2 THEN
         RAISE EXCEPTION 'The migration role must own fn_hide_rejected_text and the audit guard';
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid = 'public.system_setting'::regclass AND relowner = current_user::regrole) THEN
+        RAISE EXCEPTION 'The migration role must own public.system_setting';
     END IF;
 END;
 $pii_and_copy_ban_contract$;
@@ -105,3 +112,16 @@ BEGIN
     RETURN NEW;
 END;
 $guard$;
+
+ALTER TABLE public.system_setting
+    DROP CONSTRAINT IF EXISTS chk_system_setting_upload_formats,
+    ADD CONSTRAINT chk_system_setting_upload_formats CHECK (
+        setting_key <> 'upload_formats' OR coalesce(
+            public.fn_setting_is_object(setting_value, ARRAY['allowed', 'max_pages', 'timeout_seconds', 'copy_ban_words'],
+                                        ARRAY['allowed', 'max_pages', 'timeout_seconds'])
+            AND public.fn_setting_is_list(setting_value -> 'allowed', ARRAY['md', 'docx', 'hwpx', 'pdf'])
+            AND setting_value -> 'allowed' ? 'md'
+            AND public.fn_setting_is_int(setting_value -> 'max_pages', 1, 600)
+            AND public.fn_setting_is_int(setting_value -> 'timeout_seconds', 5, 300)
+            AND public.fn_setting_is_words(coalesce(setting_value -> 'copy_ban_words', '[]')), false)) NOT VALID;
+ALTER TABLE public.system_setting VALIDATE CONSTRAINT chk_system_setting_upload_formats;

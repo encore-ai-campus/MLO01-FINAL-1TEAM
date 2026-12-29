@@ -72,8 +72,8 @@ def _answer(kind: str, limits: Limits, scan_pages: int) -> bytes:
 
 
 def main() -> None:
-    parent, kind, scan_pages, *numbers = json.loads(sys.argv[1])
-    limits = Limits(*numbers)
+    parent, kind, scan_pages, *rest = json.loads(sys.argv[1])
+    limits = Limits(*rest)
     _limit(limits)
     threading.Thread(target=_end_with_parent, args=(parent,), daemon=True).start()
     _send(ANSWER, _answer(kind, limits, scan_pages))

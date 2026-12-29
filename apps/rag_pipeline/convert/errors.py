@@ -19,6 +19,7 @@ FAILURES = frozenset(f"DATA:CONVERT_{name}" for name in (
     "TOO_MANY_PAGES",
     "TIMEOUT",
     "TEXT_LOST",  # 설명 안 된 빠짐
+    "COPY_FORBIDDEN",  # PDF 의 복사 제한 설정이나 머리글 · 바닥글의 `복사 금지`
     "TRACKED_CHANGES",  # 정리되지 않은 변경 내용
     "SCANNED",  # 글자가 없는 PDF
     "SCAN_TOO_MANY_PAGES",  # 스캔한 쪽의 수가 회사 설정 `scan.max_pages` 를 넘음
@@ -76,6 +77,7 @@ class Limits:
     timeout_seconds: int
     max_xml_bytes: int = MAX_XML_BYTES
     memory_bytes: int | None = None  # Linux 에서만 들음
+    copy_ban: Sequence[str] | None = None  # 복사를 막아 둔 문서면 멈춤. 머리글 · 바닥글에서 찾는 말이고, 비면 PDF 의 설정만 봄. None 은 이미 받은 원본을 다시 읽을 때
 
 
 @dataclass(frozen=True)
@@ -92,13 +94,16 @@ class Notices:
     counts: dict[str, int] = field(default_factory=dict)
     pages: dict[str, set[int]] = field(default_factory=dict)
     left_out: list[str] = field(default_factory=list)
+    margins: list[str] = field(default_factory=list)  # 그 가운데 머리글 · 바닥글
     is_unread: bool = False
 
     def leave_out(self, name: str, texts: Sequence[str]) -> None:
         """뺀 글 한 덩어리. 글이 빈 조각은 그림."""
         self.add(name)
         self.left_out.append("".join(texts))
-        self.is_unread |= name == "HEADER_FOOTER" and not all(texts)
+        if name == "HEADER_FOOTER":
+            self.margins.append("".join(texts))
+            self.is_unread |= not all(texts)
 
     def add(self, name: str, count: int = 1, page: int | None = None) -> None:
         if count:
