@@ -13,8 +13,8 @@ from candidate import Refused, check_lab, require_ledger
 from exercise import denied, fixture_options
 from exercise_lifecycle import SyntheticAuthority
 from lifecycle import Decision, Supply
-from personnel import Directory, Profile
-from supply_preflight import ReviewPacket, inspect_reservation
+from personnel import Directory, Profile, ReviewPacket
+from supply_preflight import inspect_reservation
 from rag_api.auth.login import LoginService
 from rag_shared.errors import ApiError
 
@@ -105,6 +105,15 @@ async def exercise(db, service):
         ref = authority.review(base)
         await check_packet(conn, authority, directory, ref, base, profile)
         supply = Supply(authority, directory=directory)
+        reviewed = authority.packet
+        authority.packet = None
+        await denied(supply.request(conn, ref, "reserve"))
+        authority.packet = reviewed
+        drift = replace(reviewed, identity_policy=uuid4())
+        with patch.object(authority, "reviewed_packet", side_effect=[reviewed, drift]):
+            await denied(supply.request(conn, ref, "reserve"))
+        assert not authority.inbox and not await conn.fetchval("SELECT EXISTS (SELECT FROM user_account)")
+        print("PASS missing review and policy drift under lock rolled back")
         other = replace(profile, reference=uuid4(), recipient=uuid4())
         for roster in ((replace(profile, company=uuid4()),), (replace(profile, position="unknown"),),
                        (replace(profile, recipient=uuid4()),), (replace(profile, department="PUBLIC"),),
@@ -140,6 +149,21 @@ async def exercise(db, service):
         bypass = authority.review(base, **reissue, profile_ref=None)
         await denied(Supply(authority).request(conn, bypass, "reissue"))
         next_ref = authority.review(base, **reissue)
+        await denied(supply.request(conn, next_ref, "reissue"))  # stale packet for previous decision
+        reissued = replace(reviewed, approval=next_ref)
+        changed = replace(reissued, delivery_policy=uuid4())
+        with patch.object(authority, "reviewed_packet", side_effect=[reissued, reissued, changed]):
+            await denied(supply.request(conn, next_ref, "reissue"))
+        assert not authority.inbox and await conn.fetchval("""
+            SELECT EXISTS (SELECT FROM user_account WHERE user_id=$1 AND status='inactive'
+                           AND password_hash IS NULL)
+        """, uid)
+        assert await conn.fetchval("""
+            SELECT count(*) FROM auth_audit_log WHERE target_user_id=$1
+            AND detail_json->>'event'='delivery_failed'
+        """, uid) == 1
+        next_ref = authority.review(base, operation="reissue", subject=uid, previous=next_ref)
+        authority.packet = replace(reviewed, approval=next_ref)
         assert await supply.request(conn, next_ref, "reissue") == uid
         initial = authority.inbox.pop(authority.actor)
         secret = secrets.token_urlsafe(32)
@@ -148,6 +172,15 @@ async def exercise(db, service):
             return await service.verify(profile.login_id, value, "127.0.0.44", trace_id="profile-lab")
 
         await denied(signin(initial), ApiError)
+        approved = authority.packet
+        for field in ("designation", "identity_policy", "delivery_policy", "recovery_policy"):
+            authority.packet = replace(approved, **{field: uuid4()})
+            await denied(supply.complete(conn, next_ref, initial, secret))
+        authority.packet = replace(approved, snapshot=replace(profile, reference=uuid4()))
+        await denied(supply.complete(conn, next_ref, initial, secret))
+        await denied(signin(secret), ApiError)
+        authority.packet = approved
+        print("PASS delivery blocked after commit, fresh reissue, policy and HR drift at activation")
         await denied(supply.complete(conn, next_ref, old, secret))
         await conn.execute("UPDATE user_account SET employee_no=NULL WHERE user_id=$1", uid)
         await denied(supply.complete(conn, next_ref, initial, secret))
