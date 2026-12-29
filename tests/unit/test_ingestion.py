@@ -630,7 +630,7 @@ def test_reason_phone_and_salary_are_masked_in_the_audit_and_warned(app):
     res = upload(app, DOC.replace("IT-FIN-008", "IT-FIN-010"), stored=[], reason="담당 010-1234-5678 연락. 홍길동 과장 급여 3,500,000원 조정")
     assert res.status_code == 202, res.text
     assert {"WARN:PII_IN_REASON:phone_number", "WARN:PII_IN_REASON:salary"} <= set(res.json()["warnings"])
-    assert "010-1234-5678" not in seen[0]["reason"] and "[연락처]" in seen[0]["reason"] and "[급여]" in seen[0]["reason"]
+    assert "010-1234-5678" not in seen[0]["reason"] and seen[0]["reason"] == "담당 ●●●-●●●●-●●●● 연락. 홍길동 과장 급여 ●●●●●●●●●● 조정"
 
 
 def test_body_pii_is_not_checked_at_the_gate(app):

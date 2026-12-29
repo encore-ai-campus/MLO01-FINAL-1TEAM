@@ -18,12 +18,12 @@ OFF, MASK = DEFAULTS["input_pii_policy"], parse_setting("input_pii_policy", {"qu
 
 
 @pytest.mark.parametrize("question, hidden", [
-    ("900101-1234567 의 연차 규정은?", "[주민번호] 의 연차 규정은?"),
-    ("９００１０１－１２３４５６７ 의 연차 규정은?", "[주민번호] 의 연차 규정은?"),  # 전각
-    ("900101<!-- -->-1234567 의 연차 규정은?", "[주민번호] 의 연차 규정은?"),
-    ("010-1234-5678 로 걸면 되나요?", "[연락처] 로 걸면 되나요?"),
-    ("카드 4111-1111-1111-1111 과 010-1234-5678", "카드 [카드번호] 과 [연락처]"),  # 막을 종류와 가릴 종류가 함께
-    (unicodedata.normalize("NFD", "홍길동 과장 연봉 5,200만 원이 맞나요?"), "홍길동 과장 연봉 [급여]이 맞나요?")])
+    ("900101-1234567 의 연차 규정은?", "●●●●●●-●●●●●●● 의 연차 규정은?"),
+    ("９００１０１－１２３４５６７ 의 연차 규정은?", "●●●●●●●●●●●●●● 의 연차 규정은?"),  # 전각
+    ("900101<!-- -->-1234567 의 연차 규정은?", "●●●●●●●●-- --●-●●●●●●● 의 연차 규정은?"),
+    ("010-1234-5678 로 걸면 되나요?", "●●●-●●●●-●●●● 로 걸면 되나요?"),
+    ("카드 4111-1111-1111-1111 과 010-1234-5678", "카드 ●●●●-●●●●-●●●●-●●●● 과 ●●●-●●●●-●●●●"),  # 막을 종류와 가릴 종류가 함께
+    (unicodedata.normalize("NFD", "홍길동 과장 연봉 5,200만 원이 맞나요?"), "홍길동 과장 연봉 ●●●●●● ●이 맞나요?")])
 def test_every_kind_is_hidden_and_nothing_is_refused(question, hidden):
     assert without_pii(question, MASK, "t") == hidden
 
@@ -52,7 +52,7 @@ def test_a_suggested_question_with_a_number_still_leaves_grade_a_out():
     """추천 질문인지는 가리기 전의 글로 견줌: 가린 글로 견주면 다른 질문이 되어 A급이 답에 쓰임(22차 4-1)."""
     shown = "정산이 안 되면 010-1234-5678 로 물으면 되나요?"
     engine = FakeEngine(result([chunk("D-1")]))
-    for policy, seen, question, gate in ((p, s, q, g) for p, s in ((OFF, "010-1234-5678"), (MASK, "[연락처]")) for q, g in ((shown, Gate.DERIVE), (shown + " 네", Gate.READ))):
+    for policy, seen, question, gate in ((p, s, q, g) for p, s in ((OFF, "010-1234-5678"), (MASK, "●●●-●●●●-●●●●")) for q, g in ((shown, Gate.DERIVE), (shown + " 네", Gate.READ))):
         settings = replace(SETTINGS, pii_policy=policy, qa_departments=QADepartments({}, {"FIN": [shown]}))
         asyncio.run(service.answer(engine, None, RULES, settings, QARequest(question=question), default_reader(FIN), "t", TODAY, pool=None, ip=None))
         assert engine.queries[-1].gate is gate and engine.queries[-1].text == question.replace("010-1234-5678", seen)

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from rag_pipeline.convert.errors import Notices
-from rag_shared.cleanse import Finding, find_pii, hide
+from rag_shared.cleanse import Finding, find_pii, labelled
 from rag_shared.salary import SALARY_NOTICES
 from rag_shared.salary_left import pay_left
 from rag_shared.version_header import body_of, header_or_empty
@@ -51,7 +51,7 @@ def look(title: str, body: str, titles: tuple[str, ...]) -> DocumentPii:
     제목의 번호와 특정 사람의 급여는 접수가 막거나 알리므로(`source_header.header_pii`) 제목에서는 급여로 보이는 금액만 봄."""
     sure = find_pii(body, titles)
     offsets = list(range(len(body)))
-    left = pay_left(title, hide(body, sure, offsets), titles)
+    left = pay_left(title, labelled(body, sure, offsets), titles)
     unsure = [Finding("salary", offsets[start], offsets[end - 1] + 1) for section in left.sections for start, end in section]
     in_title = tuple(Finding("salary", *span) for span in left.title)
     return DocumentPii(in_title, tuple(sorted((*sure, *unsure), key=lambda one: one[1:])), _warnings(sure, left.count))

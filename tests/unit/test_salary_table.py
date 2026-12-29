@@ -75,7 +75,7 @@ def test_the_table_after_a_ledger_is_another_table(between, following):
 def test_a_row_both_rules_find_is_hidden_once():
     text = table("성명 | 연봉", "홍길동 과장 | 연봉 5,200만 원")
     assert mask_kinds(text, ["salary"]) == (text.replace("5,200만 원", "[급여]"), {"salary": 1})
-    assert protect_pii(text, frozenset(), ())[0] == text.replace("5,200만 원", "[급여]")  # 신고 글도 같은 규칙
+    assert protect_pii(text, frozenset(), ())[0] == text.replace("5,200만 원", "●●●●●● ●")  # 신고 글도 같은 규칙
 
 
 SPAN = lambda text, n: tc(text, f'<w:gridSpan w:val="{n}"/>')  # noqa: E731

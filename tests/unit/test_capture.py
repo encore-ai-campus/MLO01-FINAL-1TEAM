@@ -75,19 +75,19 @@ def shown(read, policy=MASK):
 
 def test_a_row_of_a_table_is_one_line():
     table = Table((Cell(0, 0, 2, 1, "연락처"), Cell(0, 1, 1, 1, "010-1234-5678"), Cell(1, 1, 1, 1, "ERR-1"), Cell(1, 2, 1, 1, ""), Cell(2, 0, 1, 2, "")))
-    assert shown(as_lines([Text("알림"), table, Text("끝")])) == ["알림", "연락처 | [연락처]", "ERR-1", "끝"]
-    assert shown(as_lines([Table((Cell(0, 0, 1, 1, "강 대리 연봉"), Cell(0, 1, 1, 1, "4,000만원")))])) == ["강 대리 연봉 | [급여]"]
+    assert shown(as_lines([Text("알림"), table, Text("끝")])) == ["알림", "연락처 | ●●●-●●●●-●●●●", "ERR-1", "끝"]
+    assert shown(as_lines([Table((Cell(0, 0, 1, 1, "강 대리 연봉"), Cell(0, 1, 1, 1, "4,000만원")))])) == ["강 대리 연봉 | ●●●●●●●"]
 
 
 def test_numbers_are_hidden_even_across_lines():
-    assert shown(["신청자 900101-1234567 님", "계좌번호", "110-123-456789"]) == ["신청자 [주민번호] 님", "계좌번호", "[계좌번호]"]
-    assert shown(["９００１０１－１２３４５６７"]) == ["[주민번호]"]
-    assert shown(["900101\u200b-1234567"]) == ["[주민번호]"]
+    assert shown(["신청자 900101-1234567 님", "계좌번호", "110-123-456789"]) == ["신청자 ●●●●●●-●●●●●●● 님", "계좌번호", "●●●-●●●-●●●●●●"]
+    assert shown(["９００１０１－１２３４５６７"]) == ["●●●●●●-●●●●●●●"]
+    assert shown(["900101\u200b-1234567"]) == ["●●●●●●-●●●●●●●"]
 
 
 def test_every_kind_the_setting_knows_is_hidden():
     """막을 종류와 가릴 종류 모두: 뽑은 글은 그대로 질문이 됨."""
-    assert shown(["담당 010-1234-5678", "강 대리 연봉 4,000만원"]) == ["담당 [연락처]", "강 대리 연봉 [급여]"]
+    assert shown(["담당 010-1234-5678", "강 대리 연봉 4,000만원"]) == ["담당 ●●●-●●●●-●●●●", "강 대리 연봉 ●●●●●●●"]
 
 
 def test_by_default_the_lines_stay_as_they_were_read():
@@ -98,7 +98,7 @@ def test_by_default_the_lines_stay_as_they_were_read():
 def test_the_titles_a_company_added_are_known_here_too():
     lines = ["탁봄 매니저 연봉 4,000만원"]
     assert shown(lines) == lines
-    assert shown(lines, parse_setting("input_pii_policy", {"questions": "mask", "person_titles": ["매니저"]})) == ["탁봄 매니저 연봉 [급여]"]
+    assert shown(lines, parse_setting("input_pii_policy", {"questions": "mask", "person_titles": ["매니저"]})) == ["탁봄 매니저 연봉 ●●●●●●●"]
 
 
 def test_what_was_read_right_stays_as_it_is():
@@ -199,7 +199,7 @@ def ended() -> dict[str, float]:
 def test_what_comes_back():
     reader = Reader(lines=["전결 한도 초과", "오류 ERR-403", "문의 900101-1234567"])
     app = app_for(reader=reader)
-    for policy, number in ((OFF, "900101-1234567"), (MASK, "[주민번호]"), (OFF, "900101-1234567")):  # 떠 있는 앱이 바꾼 설정을 다음 요청부터
+    for policy, number in ((OFF, "900101-1234567"), (MASK, "●●●●●●-●●●●●●●"), (OFF, "900101-1234567")):  # 떠 있는 앱이 바꾼 설정을 다음 요청부터
         app.state.settings_snapshot.input_pii_policy = policy
         response = send(app, kind="Image/PNG; x=1")
         body = response.json()
@@ -210,7 +210,7 @@ def test_what_comes_back():
 
 def test_codes_are_looked_for_in_the_lines_that_go_out():
     body = send(app_for(reader=Reader(lines=["", "ERR-900101-1234567", "ERR-1"]), pii=MASK)).json()
-    assert body["lines"] == ["ERR-[주민번호]", "ERR-1"] and body["error_codes"] == [{"code": "ERR-1", "line": 1}]
+    assert body["lines"] == ["ERR-●●●●●●-●●●●●●●", "ERR-1"] and body["error_codes"] == [{"code": "ERR-1", "line": 1}]
 
 
 @pytest.mark.parametrize("app, status, code", [

@@ -4,7 +4,7 @@ import unicodedata
 import pytest
 from test_long_text_speed import cpu_limit  # noqa: F401 (고정물)
 
-from rag_shared.cleanse import LABELS, find_pii, hide, without_format_characters
+from rag_shared.cleanse import LABELS, find_pii, hide, labelled, without_format_characters
 
 RRN, ACCOUNT, PHONE, CARD = "resident_registration_number", "account_number", "phone_number", "card_number"
 
@@ -48,14 +48,22 @@ def test_every_kind_in_one_text_in_the_order_of_the_text():
     places = found(text, titles=("매니저",))
     assert [kind for kind, _ in places] == ["salary", PHONE, "passport_number", "driver_license_number", CARD, ACCOUNT, ACCOUNT, RRN, RRN]
     assert {kind for kind, _ in places} == set(LABELS) and places[0][1] == "5,200만 원"
-    assert hide(text, find_pii(text, ("매니저",))).count("[") == 9
+    assert labelled(text, find_pii(text, ("매니저",))).count("[") == 9
 
 
-def test_offsets_follow_the_text_that_is_hidden():
+@pytest.mark.parametrize("text, hidden", [
+    ("계좌 110-234-567890 끝", "계좌 ●●●-●●●-●●●●●● 끝"), ("| 홍 | 900101 | 1234567 |", "| 홍 | ●●●●●● | ●●●●●●● |"), ("전화 010\n1234\t5678", "전화 ●●●\n●●●●\t●●●●"),
+    ("홍길동 과장 연봉 1억 2,000만 원", "홍길동 과장 연봉 ●● ●●●●●● ●"), ("전화 010\u20131234\u00a05678 🙂", "전화 ●●●●●●●●●●●●● 🙂"), ("계좌번호 안내", "계좌번호 안내")])
+def test_every_letter_is_hidden_and_the_lines_and_cells_stay(text, hidden):
+    """경계 계약 5.5: 글자마다 `●`, 빈칸 · 줄바꿈 · `|` · `-` 는 둠. 하이픈 꼴의 다른 글자와 줄바꿈 없는 빈칸은 글자로 봄."""
+    assert hide(text, find_pii(text)) == hidden and len(hidden) == len(text)
+
+
+def test_offsets_follow_the_text_that_is_labelled():
     """가린 글에서 찾은 것을 원래 자리로 되돌릴 수 있음."""
     text = "계좌 110-123-456789 뒤의 글"
     offsets = list(range(len(text)))
-    hidden = hide(text, find_pii(text), offsets)
+    hidden = labelled(text, find_pii(text), offsets)
     at = hidden.index("뒤의")
     assert hidden == "계좌 [계좌번호] 뒤의 글" and text[offsets[at]:offsets[at + 3] + 1] == "뒤의 글"
 

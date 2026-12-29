@@ -48,7 +48,7 @@ def test_the_uploader_sees_why_each_version_was_rejected(on_site):
         await reject(s, (await s.status(second["job_id"]))["version_id"], "둘째도 틀림")
 
         shown = await s.status(first["job_id"])
-        assert (shown["status"], shown["reject_reason"]) == ("rejected", "기한이 틀림. 담당 [연락처]")  # 판마다 제 사유
+        assert (shown["status"], shown["reject_reason"]) == ("rejected", "기한이 틀림. 담당 ●●●-●●●●-●●●●")  # 판마다 제 사유
         assert (await s.status(second["job_id"]))["reject_reason"] == "둘째도 틀림"
         text = json.dumps(shown, ensure_ascii=False)
         assert shown.keys() == waiting.keys() and "rejected_by" not in text and "rejected_at" not in text

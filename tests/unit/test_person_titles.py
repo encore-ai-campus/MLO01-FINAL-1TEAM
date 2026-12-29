@@ -49,10 +49,10 @@ def test_a_table_with_two_titles_is_a_pay_scale_even_under_a_name():
 def test_every_way_in_gives_the_same_answer():
     """한 곳만 빠지면 가린 판과 검수 판정이 갈림."""
     for policy, hides in ((NONE, False), (POLICY, True)):
-        want = PAY.replace("5,200만 원", "[급여]") if hides else PAY
+        want = PAY.replace("5,200만 원", "●●●●●● ●") if hides else PAY
         assert check_reason(PAY, policy) == (want, ["WARN:PII_IN_REASON"] if hides else [])
         assert protect_texts({"comment": PAY}, policy) == ({"comment": want}, ["WARN:PII_IN_REASON"] if hides else [])
-        assert without_pii(PAY, policy, "t") == want and masked(PAY, policy.person_titles) == want
+        assert without_pii(PAY, policy, "t") == want and (masked(PAY, policy.person_titles) != PAY) == hides
         [turn] = sanitize_history([ConversationTurn(role="user", content=PAY)], DEFAULTS["qa_history"], pii_policy=policy)
         assert turn.content == want
         assert header_pii({"title": PAY}, policy) == (["DATA:PII_IN_HEADER:title:salary"] if hides else [], [])

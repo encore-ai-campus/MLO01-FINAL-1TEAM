@@ -38,7 +38,7 @@ def test_golden_unchanged(kind, text):
 def test_order_long_numbers_first_and_masked_spots_are_not_seen_again():
     # 운전면허번호(2-2-6-2)를 먼저 가려, 계좌번호 규칙(문맥 "계좌")이 그 일부를 잡지 않음
     text = "계좌 확인용 면허 11-22-333333-44, 연락처 010-1234-5678"
-    assert mask_pii(text) == ("계좌 확인용 면허 [운전면허번호], 연락처 [연락처]",
+    assert mask_pii(text) == ("계좌 확인용 면허 ●●-●●-●●●●●●-●●, 연락처 ●●●-●●●●-●●●●",
                               {**dict.fromkeys(DEFAULT_PII_TYPES, 0), "driver_license_number": 1, "phone_number": 1})
     # 계좌 문맥 안에 있어도 휴대전화 번호는 연락처
     assert mask_kinds("입금 010-1234-5678", ["phone_number", "account_number"])[0] == "입금 [연락처]"

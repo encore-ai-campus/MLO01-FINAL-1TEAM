@@ -410,11 +410,11 @@ def test_golden_candidate_export(clock):
                 told = "900101-1234567 · 010-1234-5678, 탁봄 매니저 연봉 5,200만 원이 맞나요?"
                 await owner.execute("UPDATE answer_feedback SET query_text = $2 WHERE feedback_id = $1", UUID(first), told)
                 api.ctx = user(role="ADMIN")
-                for changes, pay in (({}, "5,200만 원"), ({"questions": "mask"}, "5,200만 원"), ({"person_titles": ["매니저"]}, "[급여]")):
+                for changes, pay in (({}, "5,200만 원"), ({"questions": "mask"}, "5,200만 원"), ({"person_titles": ["매니저"]}, "●●●●●● ●")):
                     api.app.state.settings_snapshot = settings_snapshot(input_pii_policy=parse_setting("input_pii_policy", changes))
                     text = (await client.get(EXPORT, params={"format": "csv"})).content.decode("utf-8-sig")
                     for out in (await cases(), list(csv.DictReader(io.StringIO(text)))):
-                        assert {c["source_feedback_id"]: c["query"] for c in out}[first] == f"[주민번호] · [연락처], 탁봄 매니저 연봉 {pay}이 맞나요?"
+                        assert {c["source_feedback_id"]: c["query"] for c in out}[first] == f"●●●●●●-●●●●●●● · ●●●-●●●●-●●●●, 탁봄 매니저 연봉 {pay}이 맞나요?"
                 assert await owner.fetchval("SELECT query_text FROM answer_feedback WHERE feedback_id = $1", UUID(first)) == told
 
     asyncio.run(run())

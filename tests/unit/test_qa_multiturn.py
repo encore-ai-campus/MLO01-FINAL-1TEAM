@@ -342,7 +342,7 @@ def test_10_pii_block_turn_dropped_without_raw_log(caplog):
     with caplog.at_level(logging.WARNING):
         cleaned = sanitize_history(hist, HISTORY, pii_policy=PII, trace_id="qa-pii-1")
     assert len(cleaned) == 1
-    assert "[연락처]" in cleaned[0].content and "010-1234-5678" not in cleaned[0].content
+    assert "●●●-●●●●-●●●●" in cleaned[0].content and "010-1234-5678" not in cleaned[0].content
     assert "법인카드 정산 기한은?" in cleaned[0].content
     dropped_logs = [r for r in caplog.records if getattr(r, "event", None) == "qa.history_pii_dropped"]
     assert len(dropped_logs) == 3
@@ -778,7 +778,7 @@ def test_26_previous_query_with_blocked_pii_skips_relaxed_search(with_history, t
 def test_27_previous_query_masks_maskable_pii(tmp_path, monkeypatch):
     """가릴 종류(연락처)는 가린 글로 완화 재검색."""
     embedded = _prev_query_sent(tmp_path, monkeypatch, f"{PREV_MARK} 문의 {PHONE} 기한")
-    assert embedded == ["예외 기준은?", f"{PREV_MARK} 문의 [연락처] 기한 예외 기준은?"]
+    assert embedded == ["예외 기준은?", f"{PREV_MARK} 문의 ●●●-●●●●-●●●● 기한 예외 기준은?"]
 
 
 def test_28_previous_query_follows_configured_block_types(tmp_path, monkeypatch):

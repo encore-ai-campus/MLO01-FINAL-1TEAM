@@ -250,10 +250,10 @@ def test_check_reason_blocks_fatal_pii_and_masks_contact_salary():
     assert check_reason("정상 사유", DEFAULTS["input_pii_policy"]) == ("정상 사유", [])
 
     masked, warnings = check_reason("담당자 010-1234-5678 확인", DEFAULTS["input_pii_policy"])
-    assert masked == "담당자 [연락처] 확인" and warnings == ["WARN:PII_IN_REASON"]
+    assert masked == "담당자 ●●●-●●●●-●●●● 확인" and warnings == ["WARN:PII_IN_REASON"]
 
     masked_sal, warn_sal = check_reason("홍길동 과장 연봉 8,000만원 조정 반영", DEFAULTS["input_pii_policy"])
-    assert "[급여]" in masked_sal and warn_sal == ["WARN:PII_IN_REASON"]
+    assert masked_sal == "홍길동 과장 연봉 ●●●●●●● 조정 반영" and warn_sal == ["WARN:PII_IN_REASON"]
 
     with pytest.raises(ApiError) as exc:
         check_reason("주민번호 900101-1234567 포함", DEFAULTS["input_pii_policy"])

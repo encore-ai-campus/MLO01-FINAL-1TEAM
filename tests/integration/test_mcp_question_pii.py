@@ -28,7 +28,7 @@ from rag_shared.llm import LLMClient
 SEARCH, ARCHIVE, QA = "/api/v1/search/documents", "/api/v1/search/archive", "/api/v1/qa/answers"
 RRN, PHONE = "900101-1234567", "010-1234-5678"
 QUESTION = f"출장비 정산 기준을 알려 주세요 {RRN} {PHONE}"
-HIDDEN = "출장비 정산 기준을 알려 주세요 [주민번호] [연락처]"
+HIDDEN = "출장비 정산 기준을 알려 주세요 ●●●●●●-●●●●●●● ●●●-●●●●-●●●●"
 OLD_RRN, OLD_PHONE = "850505-2345678", "010-8765-4321"  # 앞 대화에만 있는 번호
 HISTORY = [{"role": "user", "content": f"출장비 규정이 있나요? {OLD_RRN}"}, {"role": "user", "content": f"영수증도 내나요? {OLD_PHONE}"}]
 NUMBERS = (RRN, PHONE, OLD_RRN, OLD_PHONE)
@@ -108,7 +108,7 @@ def test_every_way_in_follows_the_setting_without_a_restart(test_dsn, app_settin
                 kept = {number: await tables_holding(owner, number) for number in NUMBERS}
                 await save({"questions": "mask"})
                 hidden = await ask_everywhere(HIDDEN)
-                assert sum("영수증도 내나요? [연락처]" in p for p in prompts) == 2 and not any("출장비 규정이 있나요?" in p for p in prompts)  # 막을 종류가 든 앞 대화는 뺌
+                assert sum("영수증도 내나요? ●●●-●●●●-●●●●" in p for p in prompts) == 2 and not any("출장비 규정이 있나요?" in p for p in prompts)  # 막을 종류가 든 앞 대화는 뺌
                 for number in NUMBERS:
                     assert not any(number in text for text in (*embedded, *prompts, json.dumps(hidden, ensure_ascii=False)))
                     assert kept[number] == await tables_holding(owner, number) == []  # 어느 값이든 질문은 DB 에 남지 않음

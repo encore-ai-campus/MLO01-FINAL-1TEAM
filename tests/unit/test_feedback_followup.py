@@ -227,8 +227,8 @@ def test_export_selection_keys_and_csv():
         "expected_answer_points": [], "source_feedback_id": str(FEEDBACK)}
     assert export.golden_case({**row, "feedback_type": "error_report"}, [cite()], PII).expected_behavior is None
     told = {**row, "query_text": "900101-1234567 탁봄 매니저 연봉 5,200만 원이 맞나요?"}  # 질문을 가리지 않는 회사여도 파일에는 가려서 냄
-    for changes, pay in (({}, "5,200만 원"), ({"questions": "mask"}, "5,200만 원"), ({"person_titles": ["매니저"]}, "[급여]")):
-        assert export.golden_case(told, [cite()], parse_setting("input_pii_policy", changes)).query == f"[주민번호] 탁봄 매니저 연봉 {pay}이 맞나요?"
+    for changes, pay in (({}, "5,200만 원"), ({"questions": "mask"}, "5,200만 원"), ({"person_titles": ["매니저"]}, "●●●●●● ●")):
+        assert export.golden_case(told, [cite()], parse_setting("input_pii_policy", changes)).query == f"●●●●●●-●●●●●●● 탁봄 매니저 연봉 {pay}이 맞나요?"
     file = asyncio.run(export.write_cases([case]))
     raw = file.read()
     file.close()

@@ -21,7 +21,7 @@ from rag_shared.policy.who import PolicyModel
 from rag_shared.policy_settings import DEFAULTS, KEYS
 
 PAY = "탁봄 매니저의 연봉은 5,200만 원이다."
-HIDDEN = PAY.replace("5,200만 원", "[급여]")
+HIDDEN = PAY.replace("5,200만 원", "●●●●●● ●")
 UNDO = MIGRATIONS.parents[1] / "proposals" / "v2.4" / "company-words.rollback.sql"
 NONE = DEFAULTS["input_pii_policy"].model_dump(mode="json")
 STORE_SQL = ("INSERT INTO system_setting (setting_key, setting_value) VALUES ('input_pii_policy', $1::jsonb)"

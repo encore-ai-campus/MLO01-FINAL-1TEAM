@@ -80,5 +80,5 @@ def test_a_title_with_a_persons_pay_is_not_stored(on_site):
         assert await s.owner.fetchval("SELECT (SELECT count(*) FROM document WHERE title LIKE '%연봉%') + (SELECT count(*) FROM pipeline_job)") == 0
         got = await s.accepted("글.md", "## 제1조\n조정이다.\n".encode(), "admin", reason="홍길동 과장 연봉 5,200만 원 조정")
         detail = await s.owner.fetchval("SELECT detail_json ->> 'reason' FROM auth_audit_log WHERE action = 'doc_upload' ORDER BY created_at DESC LIMIT 1")
-        assert detail == "홍길동 과장 연봉 [급여] 조정" and got["warnings"] == ["WARN:PII_IN_REASON:salary"]
+        assert detail == "홍길동 과장 연봉 ●●●●●● ● 조정" and got["warnings"] == ["WARN:PII_IN_REASON:salary"]
     on_site(go)

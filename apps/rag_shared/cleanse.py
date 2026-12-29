@@ -71,7 +71,8 @@ def cleanse(body: str) -> str:
 
 # --- 개인정보 찾기와 가리기 ---
 
-LABELS = {  # 순서가 적용 순서: 묶음이 긴 번호부터(4.3)
+_LETTER = re.compile(r"[^\s|-]", re.A)  # 빈칸은 ASCII 의 것만: DB 의 규칙과 같게(증분 20261231_13)
+LABELS = {  # 종류와, 찾는 동안 그 자리에 넣어 두는 이름표(전에 저장된 글에도 남아 있음). 순서가 적용 순서: 묶음이 긴 번호부터(4.3)
     "resident_registration_number": "[주민번호]",  # 외국인등록번호 포함
     "driver_license_number": "[운전면허번호]",
     "card_number": "[카드번호]",
@@ -161,9 +162,14 @@ def find_pii(text: str, titles: tuple[str, ...] = (), kinds: Iterable[str] = DEF
     return _merged(found)
 
 
-def hide(text: str, found: Iterable[Finding], offsets: list[int] | None = None) -> str:
-    """걸린 자리를 이름표로 바꾼 글."""
+def labelled(text: str, found: Iterable[Finding], offsets: list[int] | None = None) -> str:
+    """걸린 자리를 이름표로 바꾼 글. 남은 급여를 찾는 쪽(`salary_left`)이 읽음: 이름표의 말도 급여를 말하는 글로 봄. 밖으로 내지 않음."""
     return _replace(text, ((one.start, one.end, LABELS[one.kind]) for one in found), offsets)
+
+
+def hide(text: str, found: Iterable[Finding]) -> str:
+    """걸린 자리의 글자마다 `●`. 빈칸 · 줄바꿈 · `|` · `-` 는 두어 길이와 줄이 그대로(경계 계약 5.5). 반려한 판은 DB 트리거 `fn_hide_rejected_text` 가 같은 모양으로 가림."""
+    return _replace(text, ((one.start, one.end, _LETTER.sub("●", text[one.start:one.end])) for one in found), None)
 
 
 def mask_pii(body: str, titles: tuple[str, ...] = ()) -> tuple[str, dict[str, int]]:
@@ -201,6 +207,6 @@ def _protect(text: str, block: Collection[str], titles: tuple[str, ...]) -> tupl
         blocked = [kind for kind in LABELS if kind in block and kind in kinds]
         if blocked or not found:
             return text, blocked, [kind for kind in LABELS if kind in hidden]
-        # 치환으로 문맥 거리가 줄어든 경우까지 확인. 매 회차 탐지된 숫자는 제거됨.
+        # 앞의 것을 가려야 드러나는 번호까지 확인. 매 회차 탐지된 숫자는 제거됨.
         text = hide(text, found)
         hidden |= kinds

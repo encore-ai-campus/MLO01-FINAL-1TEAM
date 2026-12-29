@@ -177,8 +177,8 @@ def test_feedback_intake_stores_onlyreadable_citations_and_redacts(caplog):
                 assert [stored[k] for k in ("user_id", "dept_code", "knowledge_pack", "feedback_type", "review_status")] == [
                     ctx.user_id, "FIN", "it_service", "error_report", "open"]
                 assert (stored["query_text"], stored["answer_snapshot"], stored["comment"]) == (
-                    "가　질문 <!--무해-->\u200b", "앞  \t\n\n\n\n<!-- 메모 -->\n연락 [연락처]\n뒤",
-                    "<!--연락 [연락처]-->\n| 김합성 과장 급여 | [급여] |\n연락 <!--[연락처]")
+                    "가　질문 <!--무해-->\u200b", "앞  \t\n\n\n\n<!-- 메모 -->\n연락 ●●●●●--●●--●-●●●●-●●●●\n뒤",
+                    "<!--연락 ●●●-●●●●-●●●●-->\n| 김합성 과장 급여 | ●●●●●●●--●●--●●●●●● |\n연락 <!--●●●-●●●●-●●●●")
                 for value in (stored["query_text"], stored["answer_snapshot"], stored["comment"]):
                     assert not any(mask_pii(value)[1].values()) and not any(mask_pii(cleanse(value))[1].values())
                 assert stored["cited_chunk_ids"] == [prior[0], *kept, current[0], base[0], prior[0]]

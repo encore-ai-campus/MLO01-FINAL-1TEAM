@@ -470,5 +470,5 @@ def test_what_a_reviewer_let_stand_is_hidden_before_it_is_sent(world):
         assert got.done == 1 and await w.targets() == ["지출결의서"]
         asked = json.dumps(w.sent, ensure_ascii=False)
         kept = await w.owner.fetchval("SELECT string_agg(payload_json::text, '') FROM review_task")
-        assert "[연락처]" in asked and "[급여]" in asked and not any(value in asked + kept for value in ("2345-6789", "5,200"))
+        assert "담당은 ●●●-●●●●-●●●● 이다" in asked and "연봉은 ●●●●●● ●이다" in asked and not any(value in asked + kept for value in ("2345-6789", "5,200"))
     world(go)

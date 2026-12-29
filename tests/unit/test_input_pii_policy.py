@@ -41,7 +41,7 @@ def test_phrase_covers_every_known_type_and_default_texts_are_byte_same():
 
 
 def test_reason_check_blocks_phone_when_the_company_moves_it_to_block_types():
-    assert check_reason(PHONE, DEFAULTS["input_pii_policy"]) == ("담당자 [연락처] 확인", ["WARN:PII_IN_REASON"])
+    assert check_reason(PHONE, DEFAULTS["input_pii_policy"]) == ("담당자 ●●●-●●●●-●●●● 확인", ["WARN:PII_IN_REASON"])
     with pytest.raises(ApiError) as e:
         check_reason(PHONE, PHONE_BLOCKED)
     assert e.value.http_status == 400 and "연락처" in e.value.message
@@ -56,7 +56,7 @@ def test_feedback_and_qa_history_follow_the_setting():
     turns = [ConversationTurn(role="user", content=PHONE)]
     cfg = Config(database_url="x")
     assert sanitize_history(turns, cfg, pii_policy=PHONE_BLOCKED) == ()
-    for policy, kept in ((DEFAULTS["input_pii_policy"], PHONE), (parse_setting("input_pii_policy", {"questions": "mask"}), "담당자 [연락처] 확인"),
+    for policy, kept in ((DEFAULTS["input_pii_policy"], PHONE), (parse_setting("input_pii_policy", {"questions": "mask"}), "담당자 ●●●-●●●●-●●●● 확인"),
                          (PHONE_BLOCKED.model_copy(update={"questions": "off"}), PHONE)):
         assert [turn.content for turn in sanitize_history(turns, cfg, pii_policy=policy)] == [kept]
 
