@@ -515,7 +515,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
 
 
 def test_pack_switch_direct_put_blocked_until_reauth(monkeypatch):
-    """재인증 계약 전: 유효한 ADMIN 세션이 게이트를 통과한 다른 팩으로 APP 을 직접 불러도 403 REAUTH_REQUIRED, 아무것도 안 바뀜."""
+    """재인증 증명 없이: 유효한 ADMIN 세션이 게이트를 통과한 다른 팩으로 APP 을 직접 불러도 403 REAUTH_REQUIRED, 아무것도 안 바뀜."""
 
     async def run():
         async with isolated_db() as db:
@@ -565,7 +565,7 @@ def test_pack_switch_direct_put_blocked_until_reauth(monkeypatch):
                             r = await client.put(PACK_ACTIVE_URL, json=body)
                             assert r.status_code == 403, r.text
                             assert r.json()["error"]["code"] == "REAUTH_REQUIRED"
-                            assert r.json()["error"]["message"] == "서버 재인증 연동 후 업무 팩을 변경할 수 있습니다."
+                            assert r.json()["error"]["message"] == "관리자 비밀번호를 다시 확인해 주세요."
                         assert await state() == before
 
                         # 비관리자는 관리자 확인에서 먼저 ROLE_REQUIRED(기존 그대로)
@@ -672,5 +672,126 @@ def test_startup_lifecycle_pinning_deprecated_env_missing_key_and_llm_egress(mon
             with pytest.raises(RuntimeError, match="active_packs"):
                 async with app_missing.router.lifespan_context(app_missing):
                     pass
+
+    asyncio.run(run())
+
+
+def test_local_pack_reauthentication_and_audit(monkeypatch, caplog):
+    """Use the real LOCAL resolver and roles, with no dependency overrides."""
+    from pathlib import Path
+    import secrets
+
+    from rag_api.auth.login import COOKIE
+    from rag_shared.errors import ApiError
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed_base(owner)
+            infra = Path(__file__).resolve().parents[2] / "infra"
+            async with owner.transaction():
+                await owner.execute("""
+                    DO $$ BEGIN
+                        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='rag_auth') THEN
+                            CREATE ROLE rag_auth LOGIN;
+                        END IF;
+                        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='rag_db_migrator') THEN
+                            CREATE ROLE rag_db_migrator NOLOGIN NOINHERIT;
+                        END IF;
+                    END $$;
+                """)
+                await owner.execute((infra / "rehearsal/fixtures/prepare-local-auth.sql").read_text())
+                await owner.execute("""
+                    GRANT USAGE ON SCHEMA upmutok_auth TO rag_auth,rag_batch;
+                    GRANT SELECT (user_id,login_id,password_hash,status,auth_provider,name,dept_code,extra_depts,role)
+                        ON public.user_account TO rag_auth;
+                    SET LOCAL ROLE rag_db_migrator;
+                    SET LOCAL search_path = pg_catalog, pg_temp;
+                """)
+                await owner.execute((infra / "database/proposals/local-auth/local-auth.sql").read_text())
+            secret = secrets.token_urlsafe(24)
+            await owner.execute("""
+                UPDATE user_account SET auth_provider='local',password_hash=public.crypt($1,public.gen_salt('bf',6))
+                WHERE user_id=$2
+            """, secret, ADMIN_ID)
+            origin = "https://web.test"
+            env = _base_app_env(db.dsn("rag_app"), {
+                "AUTH_MODE": "local", "AUTH_REQUIRED": "true", "AUTH_PUBLIC_ORIGIN": origin,
+                "AUTH_DATABASE_URL": db.dsn("rag_auth"), "AUTH_HMAC_KEY": secrets.token_urlsafe(36),
+                "AUTH_LOCK_MAX_FAILURES": "5",
+            })
+            for k, v in env.items():
+                monkeypatch.setenv(k, v)
+            caplog.set_level(logging.INFO, logger="rag_api.auth.pack_reauth")
+            app = api_main.create_app()
+            async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=origin, headers={"Origin": origin}
+            ) as client:
+                login = "/api/v1/auth/login"
+                route = PACKS_URL + "/reauth"
+                change = {"active_pack": "ecommerce", "reason": "검증용 전환"}
+                service = app.state.login_service
+
+                async def signin(password):
+                    return await client.post(login, json={"identifier": "admin_set", "password": password})
+
+                async def recheck(password):
+                    return await client.post(route, json={"password": password, "change": change})
+
+                async def reject(session):
+                    with pytest.raises(ApiError) as exc:
+                        await service.reauthenticate(ADMIN_ID, session, secret, "127.0.0.1")
+                    assert exc.value.http_status == 403 and exc.value.code == "REAUTH_REQUIRED"
+
+                assert (await signin(secret)).status_code == 200
+                session = client.cookies[COOKIE]
+                verified = await recheck(secret)
+                assert verified.status_code == 200
+                ticket = verified.json()["grant"]
+                results = await asyncio.gather(*(
+                    client.put(PACK_ACTIVE_URL, json=change, headers={"X-Pack-Reauth": ticket}) for _ in range(4)
+                ))
+                assert sorted(r.status_code for r in results) == [200, 403, 403, 403]
+                assert next(r for r in results if r.status_code == 200).json()["active_pack"] == "ecommerce"
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action='login'") == 1
+                records = await owner.fetch("""
+                    SELECT actor_user_id, detail_json::text AS detail FROM auth_audit_log WHERE action='pack_switch'
+                """)
+                assert len(records) == 1 and records[0]["actor_user_id"] == ADMIN_ID
+                assert json.loads(records[0]["detail"])["reauthenticated"] is True
+                assert client.cookies[COOKIE] == session
+                assert (await client.post("/api/v1/auth/logout")).status_code == 204
+                await reject(session)
+                assert (await signin(secret)).status_code == 200
+                current = client.cookies[COOKIE]
+                await owner.execute("""
+                    UPDATE upmutok_auth.session SET created_at=now()-interval '2 hours',
+                        last_seen=now()-interval '1 hour',expires_at=now()-interval '1 second'
+                    WHERE user_id=$1 AND revoked_at IS NULL
+                """, ADMIN_ID)
+                await reject(current)
+                assert (await signin(secret)).status_code == 200
+                current = client.cookies[COOKIE]
+                await owner.execute("UPDATE user_account SET role='employee' WHERE user_id=$1", ADMIN_ID)
+                await reject(current)
+                assert (await recheck(secret)).status_code == 403
+                await owner.execute("UPDATE user_account SET role='admin',status='inactive' WHERE user_id=$1", ADMIN_ID)
+                await reject(current)
+                assert (await recheck(secret)).status_code == 401
+                await owner.execute("UPDATE user_account SET status='active' WHERE user_id=$1", ADMIN_ID)
+                await reject(current)
+                assert (await signin(secret)).status_code == 200
+                bad = secrets.token_urlsafe(24)
+                for request in (signin, recheck, signin, recheck):
+                    assert (await request(bad)).status_code == 401
+                assert (await recheck(bad)).status_code == 429
+                assert (await signin(secret)).status_code == 429
+                assert (await recheck(secret)).status_code == 429
+                assert await owner.fetchval("SELECT count(*) FROM upmutok_auth.login_failure") == 5
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action='pack_switch'") == 1
+                codes = [r.code for r in caplog.records if getattr(r, "event", "") == "pack.reauth"]
+                assert codes == ["VERIFIED", "INVALID_CREDENTIALS", "INVALID_CREDENTIALS",
+                                 "AUTH_THROTTLED", "AUTH_THROTTLED"]
+                assert not any(s in caplog.text + records[0]["detail"] for s in (bad, secret, ticket, session))
 
     asyncio.run(run())

@@ -105,7 +105,17 @@ class LoginService:
         if blocked_until:
             raise throttled((blocked_until - now).total_seconds())
 
-    async def verify(self, identifier, password, address, *, application=False, trace_id=None):
+    async def reauthenticate(self, user_id, session, password, address):
+        # Resolve the identifier from the active account, never from the form.
+        identifier = await self.pool.fetchval(
+            "SELECT login_id FROM public.user_account WHERE user_id=$1 AND role='admin' "
+            "AND status='active' AND auth_provider='local'", user_id,
+        )
+        if not identifier:
+            raise ApiError(403, "REAUTH_REQUIRED", "관리자 재인증이 필요합니다.")
+        await self.verify(identifier, password, address, reauth=(user_id, digest(session)))
+
+    async def verify(self, identifier, password, address, *, application=False, trace_id=None, reauth=None):
         await self.count_ip(address)
         login_id = identifier.strip().lower()
         key = hmac.digest(self.secret, login_id.encode(), "sha256")
@@ -159,6 +169,17 @@ class LoginService:
                 status = account["status"]
                 if status == "inactive" or (not application and status != "active"):
                     error = ApiError(403, "ACCOUNT_UNAVAILABLE", "이 계정은 현재 이용할 수 없습니다.")
+                elif reauth is not None:
+                    # Reuse login throttling and bcrypt without issuing or revoking a login session.
+                    if account["user_id"] != reauth[0] or not await conn.fetchval(
+                        """SELECT EXISTS (
+                            SELECT FROM upmutok_auth.session s JOIN public.user_account a USING (user_id)
+                            WHERE s.user_id=$1 AND s.token_hash=$2 AND s.revoked_at IS NULL
+                              AND s.expires_at > clock_timestamp() AND a.role='admin'
+                              AND a.status='active' AND a.auth_provider='local' AND a.password_hash=$3
+                        )""", *reauth, stored,
+                    ):
+                        raise ApiError(403, "REAUTH_REQUIRED", "관리자 재인증이 필요합니다.")
                 elif application:
                     result = {"status": status, "can_edit": status == "revision_requested"}
                 else:
