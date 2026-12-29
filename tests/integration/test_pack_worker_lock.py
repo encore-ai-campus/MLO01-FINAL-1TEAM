@@ -3,6 +3,7 @@ import asyncio
 from uuid import UUID
 
 import pytest
+from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from test_api_rate_limits import isolated_db, role_pool
 from test_pipeline_management import (DOC, PURGE, archived_fixture, buckets, doc, enqueue, outcome, prepare, rustfs,
                                       shift_to_middle, tokenizer, upload)
