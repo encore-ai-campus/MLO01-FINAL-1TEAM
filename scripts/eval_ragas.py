@@ -710,7 +710,7 @@ async def evaluate_file(
     answers_sha = file_sha256(resolved_input)  # 채점한 답변 실행 파일
     raw_records = [
         json.loads(line)
-        for line in resolved_input.read_text(encoding="utf-8").splitlines()
+        for line in resolved_input.read_text(encoding="utf-8").split("\n")  # splitlines 는 원문의 U+2028 에서도 가름
         if line.strip()
     ]
 
@@ -734,7 +734,7 @@ async def evaluate_file(
     cache_map: dict[tuple[str, str], dict[str, Any]] = {}
     legacy_cache_map: dict[tuple[str, str], dict[str, Any]] = {}
     if resolved_cache is not None and resolved_cache.exists():
-        for line in resolved_cache.read_text(encoding="utf-8").splitlines():
+        for line in resolved_cache.read_text(encoding="utf-8").split("\n"):
             if not line.strip():
                 continue
             entry = json.loads(line)

@@ -439,7 +439,7 @@ def fake_evaluation(tmp_path, monkeypatch, questions):
     for c in found:
         c.doc = dataclasses.replace(c.doc, security_level="C")
     found[0].keyword_rank, found[0].vector_rank = 2, 1
-    state = NS(reply="정산 기한은 5일입니다.", calls=0, tmp=tmp_path)
+    state = NS(reply="정산 기한은 5일입니다.", calls=0, tmp=tmp_path, found=found)
 
     class Engine(FakeEngine):
         async def retrieve(self, q, ctx, *, today):
@@ -703,6 +703,40 @@ def test_recompute_reads_the_folder_and_line_separators_do_not_split_a_row(evalu
     assert again == {name: summary[name] for name in again}
     with pytest.raises(SystemExit, match="작업 폴더가 아닙니다"):
         eval_qa.recompute_file(evaluation.tmp / "data")
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_line_separators_in_the_text_reach_the_scorer_and_its_cache(evaluation, newline):
+    """답변 · 근거에 든 U+2028 · U+0085 가 내보내기에서 채점까지 원문 그대로 가고, 캐시의 값에 들어 있어도 다시 씀."""
+    import eval_ragas
+    from test_eval_ragas import _cfg
+
+    answer, evidence = "첫 줄\u2028둘째 줄\x85셋째 줄", "근거 앞\u2028근거 가운데\x85근거 끝"
+    evaluation.reply = answer
+    evaluation.found[0].content = evidence
+    evaluation.run()
+    export, cache = evaluation.tmp / "ragas.jsonl", evaluation.tmp / "cache.jsonl"
+    export.write_bytes(export.read_bytes().replace(b"\n", newline.encode()))
+    scored = []
+
+    async def scorer(rec):
+        scored.append((rec["id"], rec["answer_text"], rec["contexts"]))
+        return {"faithfulness": 0.9}
+
+    def score():
+        return asyncio.run(eval_ragas.evaluate_file(export, evaluation.tmp / "scores.json", cache_path=cache,
+                                                    metrics=["faithfulness"], cfg=_cfg(), scorer=scorer))
+
+    first = score()
+    assert sorted(scored) == [("Q1", answer, [evidence]), ("Q2", answer, [evidence])]
+    assert (first["counts"]["total_records"], first["counts"]["evaluated"], first["counts"]["cached_hits"]) == (3, 2, 0)
+    assert first["meta"]["answers_sha"] == hashlib.sha256(export.read_bytes()).hexdigest()
+
+    entries = [json.dumps({**entry, "behavior": answer}, ensure_ascii=False) for entry in jsonl(cache)]
+    cache.write_bytes("".join(entry + newline for entry in entries).encode())
+    scored.clear()
+    again = score()
+    assert scored == [] and again["counts"]["cached_hits"] == 2 and again["overall"] == first["overall"]
 
 
 def test_recording_parse_forwards_kwargs_and_preserves_answer_last_on_rewrite():
