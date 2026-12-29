@@ -101,6 +101,52 @@ def test_a_staff_number_is_not_an_amount():
     assert [text[one.start:one.end] for one in pay_scores("", text, people(), STAFF)[1]] == ["4,100,000원", "3300000", "30418원", "1,030,418원"]
 
 
+CONTACT = ["담당: 인사팀 서지안(내선 2231)", "문의는 서지안 대리에게 한다.", "작성: 서지안 / 검토: 홍산 / 승인: 대표이사", "기안자: 서지안", "| 담당 | 서지안 |"]
+
+
+@pytest.mark.parametrize("contact", CONTACT)
+@pytest.mark.parametrize("text", [
+    table("직급 | 연봉", "과장 | 5,200만 원"), "신입사원 초임은 연봉 4,000만 원으로 한다.", "상여금은 설과 추석에 30만 원씩 지급한다.", "식대는 월 20만 원이다.", "기본급은 월 2,300,000원으로 한다.", "하계 휴가비 300,000원을 준다."])
+def test_a_person_to_ask_does_not_own_the_amounts_of_a_rule(text, contact):
+    for whole in (f"{text}\n\n{contact}\n", f"{contact}\n\n{text}\n"):
+        assert told(whole) == told(whole, None) == NOT
+
+
+def test_a_person_to_ask_does_not_hide_the_owner():
+    assert told("담당: 인사팀 서지안\n\n홍길동 과장 연봉 5,200만 원") == PERSONS and told("담당자 서지안 대리의 연봉은 5,200만 원이다.") == PERSONS
+    assert told("요청자: 서지안\n11월 실수령액 2,640,000원") == PERSONS  # 요청 · 신청한 사람은 그 급여의 주인일 수 있음
+
+
+@pytest.mark.parametrize("text, want", [
+    *((table("직책 | 월 수당", f"{role} | 100만 원", "팀장 | 30만 원"), NOT) for role in ("공장장", "지점장", "대표이사", "법인장", "인사팀장")),
+    ("| 구분 | 수당 |\n| 지점장 | 60만 원 |", NOT), ("공장장 연봉은 1억 원이다.", PERSONS), ("감사의 연봉은 5,000만 원이다.", PERSONS), ("상근감사 보수는 월 900만 원이다.", PERSONS), ("감사 자료 수집 수당 5만 원", NOT),
+    ("자격수당은 노무사 자격을 가진 직원에게 월 30만 원을 지급한다.", NOT), ("상여금은 대표이사의 결정에 따라 1인당 100만 원을 지급할 수 있다.", NOT), ("특별상여는 대표이사가 정하며 100만 원으로 한다.", NOT)])
+def test_a_post_is_a_person_in_a_sentence_and_not_in_a_scale(text, want):
+    assert told(text, None) == want
+
+
+@pytest.mark.parametrize("text", [
+    "2027년도 이사 보수는 총액 15억 원으로 한다.", "연 30만 원까지 지원하며 팀장이 승인하는 수당", "수당 50만 원을 지급하고 팀장이 확인한다.", "수당 20만 원을 지급하되 팀장이 확인한다.", "수당이 50만 원을 초과하면 본부장이 본다.",
+    "성과급 재원은 18억 원이며 4월 이사회에서 정한다."])
+def test_words_of_a_rule_before_a_title_are_not_a_name(text):
+    assert told(text, None) == NOT
+
+
+@pytest.mark.parametrize("words", ["출장 숙박", "자산 취득가", "세미나 참가비", "차량 리스료", "품목 대금"])
+def test_an_amount_of_business_beside_an_employee_is_not_pay(words):
+    assert told(f"서지안 {words} 300,000원") == NOT and told("서지안 300,000원") == UNSURE
+
+
+@pytest.mark.parametrize("text, want", [
+    ("이수민 과장은 5,200만 원에 받기로 했다.", UNSURE), ("이수민 과장 재계약 5,200만 원", UNSURE), ("이수민 과장 회의실 5,200만 원", NOT),  # 급여일 수도 있는 말
+    ("연봉 통지\n\n5,200만 원", UNSURE), ("근로계약서\n\n임금 월 310만 원", UNSURE), ("안내문\n\n임금 월 310만 원", NOT),  # 한 사람에게 주는 문서
+    (table("이름 | 홍산", "직급 | 과장", "연봉 | 5,200만 원"), PERSONS), (table("항목 | 홍산", "직급 | 과장", "연봉 | 5,200만 원"), NOT), (table("이름 | 연봉", "Maria Santos | 5200"), PERSONS), (table("이름 | 연봉", "L1 | 5200"), NOT),
+    ("성명: 바트바야르\n월급 310만 원", UNSURE), ("name=Priya\nsalary 5,200만 원", UNSURE), ("Priya\nsalary 5,200만 원", NOT), ("빙하늘 귀하\n\n연봉은 5,200만 원입니다.", UNSURE),
+    (table("1 | 홍길동 과장 9,000만원, 연봉"), PERSONS), ("저는 연봉이 5200인데 동결입니다. 홍길동 과장 드림", UNSURE), ("홍길동 과장 연봉이 5,700인 점을 본다.", PERSONS), ("홍길동 과장 임금 설명회에 300인이 왔다.", NOT)])
+def test_each_hint_counts(text, want):
+    assert told(text, None) == want
+
+
 def test_the_title_counts_too():
     assert pay_scores("홍산 연봉 5200만원 통지", "본문", people(), STAFF)[0][0][:2] == (6, 12)
     assert told(table("성명 | 3월", "홍산 | 350"), title="2026년 3월 급여대장") == PERSONS and told("4월 10일 입금 1,036,000원", title="서지안 정산 내역") == UNSURE

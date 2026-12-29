@@ -22,11 +22,10 @@ _SURNAME = rf"(?:{LONG_SURNAMES}|[{SURNAMES}])"
 _PARTICLE = "(?:[의은는이가을를께도와과]|에게|께서)"
 # 성씨 글자로 시작하지만 직함 뒤에 흔한 말. `NOT_NAMES` 에 더하지 않음: 이름 + 직함 판정까지 느슨해짐
 # shortcut: 이 밖의 말("과장 기본 연봉")은 이름으로 보아 기준표 문장도 가림(연봉이 남는 쪽보다 더 가리는 쪽), 탐지 모델로 바꿀 때 함께 풂
-_PHRASE = re.compile(rf"[^{SURNAMES}].*[의해한는된할]")  # 직함 앞의 꾸미는 말: `회사의 사원` · `부여해 팀장`
+_PHRASE = re.compile(rf"[^{SURNAMES}].*[의해한는된할은을를에]|.*(?:[하되]며|하고|하면|하되|하여|되고|되면|년도|에서|으로|까지|부터|에게|마다)")  # 직함 앞의 꾸미는 말과 잇는 말: `회사의 사원` · `지원하며 팀장이`
 AFTER_TITLE = NOT_NAMES | frozenset("이상 이하 이내 이외 이후 제외 전원 임금 성과급 지급 인상 한도 구간 기간 연간 기준표 승인 전결 지시 주관 신청 안내 기안 명의 서명 위임".split())
 _NAME_AFTER_ROLE = re.compile(rf"(?:성명|성함|이름|근로자|직원|사원|피고용인)[\s*_]*+[:：]?[\s*_]*+({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `근로자 홍길동(이하 “을”)`
 _BARE_NAME = re.compile(r"(?<![가-힣\d])([가-힣]{3})(?<![은이가인한시상성서용형기을를만다고하나지])(?:은|는|이|가|의|을|를|에게|께)?(?![가-힣])")
-_LABELLED_NAME = re.compile(rf"(?:성명|성함|이름)[\s*_]*+[:：][\s*_]*+({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `성명: 홍길동`
 # 이름 뒤에 낱말 하나가 더 옴: 목록에 없는 직함(`김민준 매니저`)이나 `본인`. 문장(`salary`)과 표의 칸이 같이 쓰고, 앞의 것이 이름인지는 `is_before_a_word`
 NAME_AND_WORD = r"([가-힣]{3,4}?)\s++[가-힣A-Za-z]{1,10}"
 _NAME_AND_WORD = re.compile(NAME_AND_WORD)
@@ -69,10 +68,11 @@ PERSON_LABEL = re.compile(  # 표의 이름표
 # 앞을 보기만 함: 앞말과 이름이 이어지면(`지원자 홍길동 연봉`) 말마다 견줘야 함
 _NAMED_PAY = re.compile(rf"(?<![가-힣])(?=(?:([가-힣]{{3,4}}?)(?:\([^)]{{1,10}}\))?(?:의\s*|(?<![은이가인한시상성서용형기])\s+)|{NAME_AND_WORD}\s+)"
                         rf"(?:(?:19|20)\d\d년도?\s*|[상하]반기\s*|계약\s*|월\s*|기준\s*)*(?:{PAY_WORDS}))")
-_SOMEONES = re.compile(r"(?:대상자?|성명|이름|name|employee)\s?[:：=]", re.I)
-_LABELLED = re.compile(r"(?:성명|성함|이름|대상자?|수신|근로자|합격자)[\s*]{0,3}[:：|]\s{0,3}([가-힣]{2,4})(?![가-힣])")
+_SOMEONES = re.compile(r"(?:대상자?|성명|이름|name|employee)\s?[:：=]", re.I)  # 값이 이름의 꼴이 아니어도: `name=Priya` · `성명: 바트바야르`
+_LABELLED = re.compile(r"(?:성명|성함|이름|대상자?|수신|근로자|합격자)[\s*_]*+[:：|][\s*_]*+([가-힣]{2,4})(?![가-힣])")  # `성명: 홍길동`
 _SIGNED = re.compile(r"(?:(?:지원자|합격자|신청인|근로자|본인)\s?[:：(]?\s?)?[가-힣]{2,4}\s?\)?\s?\((?:인|서명)\)")
-_HANDLER = re.compile(r"담당|작성|결재|(?:문의|기안자?|승인자?|조사|접수|창구)[^|\n,.]{0,12}$")  # 급여의 주인이 아니라 그 일을 맡은 사람
+# 급여의 주인이 아니라 그 일을 맡은 사람: `담당: 인사팀 홍길동(내선 2231)` · `문의는 홍길동 대리에게`
+_HANDLER = re.compile(r"(?:담당|문의|작성|기안|검토|승인|결재|접수|조사)(?:자|처)?\s?(?:[:：|]|은\s|는\s)|책임자?\s?[:：|]|(?:담당|문의|작성|접수|결재)(?:한다|합니다|하|해|함)")
 _CELL_END = re.compile(r"[|\t]|</t[dhr]>")
 _BARE_NAME_IN = 100  # 이보다 짧은 문장에서만 직함 없는 이름을 찾음: 긴 글에는 이름처럼 읽히는 말(`마진율`)이 많음
 
@@ -95,7 +95,7 @@ class People:
         self.titles = frozenset((*TITLES.split("|"), *("".join(title.split()).lower() for title in added)))  # 표의 이름표와 견주는 꼴
         self._not_names, self._after_title, self._other_words = (words | self.titles for words in (NOT_NAMES, AFTER_TITLE, _OTHER_WORDS))
         self._stems = _BEFORE_PARTICLE | self._after_title | self._other_words
-        self._named_title = re.compile(rf"([가-힣]{{1,4}})\s+(?:{titles})(?![가-힣]*급)")  # 이름 + 공백 + 직함. "과장급"은 아님
+        self._named_title = re.compile(rf"([가-힣]{{1,4}})\s+(?:{titles})(?!회|[가-힣]*급)")  # 이름 + 공백 + 직함. "과장급" · "이사회"는 아님
         self._titled_name = re.compile(rf"(?:{titles})(?=\s+({_SURNAME}[가-힣]{{1,2}}){_PARTICLE}?(?![가-힣]))")
         self._name_title = re.compile(rf"(?:({_SURNAME}[가-힣○]{{1,2}})[\s/·,]+|({_SURNAME}[가-힣○]{{2}}))(?:{titles})")
         self._title_name = re.compile(rf"(?:{titles})[\s/·,]+({_SURNAME}[가-힣○]{{2}})")
@@ -132,18 +132,11 @@ class People:
 
     def is_labelled_with_a_name(self, text: str) -> bool:
         """`성명: 홍길동`."""
-        return any(self.is_name(m[1], m[1]) for m in _LABELLED_NAME.finditer(text))
+        return any(self.is_name(m[1], m[1]) for m in _LABELLED.finditer(text))
 
     def introduces_a_person(self, line: str) -> bool:
         """표 앞의 글이 그 표의 사람을 밝히는지: `성명: 홍길동` · `근로자 홍길동(이하 “을”)`."""
         return any(self.is_clear_name(m[1], m[1]) and _without_particle(m[1]) not in self._after_title for m in _NAME_AFTER_ROLE.finditer(line))
-
-    def is_about_a_person(self, sentence: str) -> bool:
-        """틀림없는 이름 + 직함, `이름 씨 · 님 · 귀하`, `근로자 이름`. 결재선의 `기획 실장` 은 아님."""
-        named = (*(m[1] for m in self._named_title.finditer(sentence)), *(m[1] for m in self._titled_name.finditer(sentence)))
-        if self.introduces_a_person(sentence) or NAMED_HONORIFIC.search(sentence) is not None:
-            return True
-        return any(self.is_clear_name(name, name) and _without_particle(name) not in self._after_title for name in named)
 
     def has_a_bare_name(self, sentence: str) -> bool:
         """직함 없이 이름만: `홍길동은 월 300만 원에`. 흔한 뒷말로 끝나는 것(`인정한` · `기준은`)은 이름으로 보지 않음."""
@@ -151,7 +144,7 @@ class People:
 
     def is_someone(self, unit: str) -> bool:
         """사람을 가리키는 말이 있는지: 씨 · 님 · 사번, 이름 + 직함, 이름 + 급여, 이름표(`성명`), 이름만 든 칸, 짧은 문장의 이름. 직함만 있으면 아님."""
-        if any(pattern.search(unit) for pattern in (HONORIFIC, _SOMEONES)) or any(tells(unit) for tells in (self._is_titled, self.is_about_a_person, self._has_named_pay)):
+        if any(pattern.search(unit) for pattern in (HONORIFIC, NAMED_HONORIFIC, _SOMEONES)) or any(tells(unit) for tells in (self._is_titled, self.introduces_a_person, self._has_named_pay)):
             return True
         cells = [cell.strip(" *") for cell in _CELL_END.split(unit)]
         if any(PERSON_LABEL.fullmatch(cell) or self.is_clear_name(cell, cell) for cell in cells):
@@ -159,10 +152,11 @@ class People:
         return "|" not in unit and any(self.has_a_bare_name(sentence) for _, sentence in sentences(unit) if len(sentence) <= _BARE_NAME_IN)
 
     def _is_titled(self, unit: str) -> bool:
-        """이름 + 직함. 표의 줄에는 `정규직 사원` 같은 종류가 많아 성만 적은 것(`강 대리`)까지만."""
+        """이름 + 직함. 표의 줄에는 `정규직 사원` 같은 종류가 많아 성만 적은 것(`강 대리`)이나 틀림없는 이름만."""
         if "|" not in unit:
             return self.names_a_person(unit)
-        return any(m[1] in SURNAMES for m in self._named_title.finditer(unit))
+        names = [m[1] for pattern in (self._named_title, self._titled_name) for m in pattern.finditer(unit)]
+        return any(name in SURNAMES or (self.is_clear_name(name, name) and _without_particle(name) not in self._after_title) for name in names)
 
     def introduces_someone(self, unit: str) -> bool:
         """누구에 관한 글인지 밝히는 줄: `성명: 홍길동` · `홍길동 님` · 이름(과 직함)만 든 줄."""

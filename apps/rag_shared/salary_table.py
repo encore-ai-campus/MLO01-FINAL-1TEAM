@@ -6,7 +6,6 @@ import re
 from bisect import bisect_right
 from collections.abc import Iterator, Sequence
 from functools import cached_property
-from itertools import pairwise
 from typing import NamedTuple
 
 from rag_shared.person_names import PERSON_LABEL, People
@@ -89,7 +88,7 @@ class _Table:
     def names_people(self) -> bool:
         if any(PERSON_LABEL.fullmatch(cell.label) for row in self.rows for cell in row) or any(_heads_are_people(row, self._who) for row in self.rows):
             return True
-        return any(_holds_people(column, self._who) for column in _columns(self.rows)) or any(_names_beside(row, self._who) for row in self.rows)
+        return any(_holds_people(column, self._who) for column in _columns(self.rows))
 
     def is_about_people(self, place: int) -> bool:
         return self.names_people and not self.is_a_number(place)
@@ -178,13 +177,6 @@ def _holds_people(column: Sequence[_Cell], who: People) -> bool:
     if _KIND.fullmatch(head.label) or sum(_is_clear_name(cell, who) for cell in below) * 2 <= len(below):
         return False
     return _is_label(head, _MAYBE_PERSON) or all(_is_name(cell, who) or _is_clear_name(cell, who) for cell in below)
-
-
-def _names_beside(row: Sequence[_Cell], who: People) -> bool:
-    """이름표의 바로 오른쪽에 이름: `이름 | 홍길동`."""
-    pairs = [*pairwise(row)]
-    by_name = any(_is_name(value, who) for label, value in pairs if _is_label(label, _NAME_LABELS))
-    return by_name or any(_is_clear_name(value, who) for label, value in pairs if _is_label(label, _MAYBE_PERSON))
 
 
 def _is_total(row: Sequence[_Cell]) -> bool:

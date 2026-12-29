@@ -14,7 +14,7 @@ from typing import NamedTuple
 from rag_shared.column_names import ColumnNames
 from rag_shared.person_names import Listed, People, Staff
 from rag_shared.salary_table import Tables
-from rag_shared.salary_words import ONLY_ONE, PAID, PAY, PERSONAL, RULE, WEAK_PAY, YEARLY, amount_spans, is_clear_amount, sentences
+from rag_shared.salary_words import ONLY_ONE, PAID, PAY, PERSONAL, RULE, SOME_ROLES, WEAK_PAY, YEARLY, amount_spans, is_clear_amount, sentences
 from rag_shared.set_apart import closed_up
 
 SALARY_NOTICES = ("SALARY_HIDDEN", "SALARY_LEFT")  # 판의 경고 이름: 특정 사람의 급여, 확인이 필요한 것
@@ -127,7 +127,7 @@ class _Page:
 
     @cached_property
     def one_role(self) -> _Marks:
-        return self._marks(ONLY_ONE.search)
+        return self._marks(lambda unit: ONLY_ONE.search(unit) or ("|" not in unit and SOME_ROLES.search(unit)))
 
     @cached_property
     def handled(self) -> _Marks:
@@ -139,13 +139,17 @@ class _Page:
             self._columns_of_people[column] = self.who.is_someone(column)
         return self._columns_of_people[column]
 
+    def _owners(self, marks: _Marks) -> _Marks:
+        """담당 · 문의 · 작성 줄의 사람은 어디에 있든 급여의 주인이 아님. 그 줄이 급여를 말하면 셈."""
+        return _Marks([on and (self.pay.at[i] or not self.handled.at[i]) for i, on in enumerate(marks.at)])
+
     @cached_property
     def person(self) -> _Marks:
-        return self._marks(self.who.is_someone)
+        return self._owners(self._marks(self.who.is_someone))
 
     @cached_property
     def named(self) -> _Marks:
-        return self._marks(self.who.introduces_someone)
+        return self._owners(self._marks(self.who.introduces_someone))
 
     @cached_property
     def in_units(self) -> _Marks:
@@ -165,7 +169,7 @@ class _Page:
         marks = [False] * len(self.units)
         for one in self._staff_places:
             marks[self.unit_at(one.start)] |= not one.needs_pay or self._is_told(self.window(one.start, one.start))
-        return _Marks(marks)
+        return self._owners(_Marks(marks))
 
     @cached_property
     def _staff_places(self) -> list[Listed]:
@@ -260,15 +264,12 @@ def _score(page: _Page, one: _Amount) -> float:
 
 def _person(page: _Page, one: _Amount, window: _Window, says_pay: bool) -> float:
     """사람이 얼마나 가까운지. 직급별 기준표의 앞뒤에 있는 사람은 그 금액의 주인이 아님."""
-    in_row = _is_in_row(page, one)
-    only_name = in_row and not says_pay
-    if only_name and page.handled.at[one.unit]:
-        return 0.1
     if page.listed.at[one.unit]:
         return 0.5
-    is_told = page.one_role.at[one.unit] or page.signed
+    has_role = page.one_role.at[one.unit] and not page.tables.is_scale(one.start)
+    is_told = has_role or page.signed
     owns_pay = says_pay and is_told
-    return 0.4 if in_row or owns_pay else _person_nearby(page, one, window, says_pay)
+    return 0.4 if owns_pay or _is_in_row(page, one) else _person_nearby(page, one, window, says_pay)
 
 
 def _is_in_row(page: _Page, one: _Amount) -> bool:
