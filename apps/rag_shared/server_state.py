@@ -13,7 +13,7 @@ from rag_shared import metrics
 
 log = logging.getLogger(__name__)
 EVERY_S = 2.0
-LIMIT_S = 2.0  # 한 번 묻는 상한. 죽은 것은 길어도 간격 + 상한 둘(6초) 안에, 살아난 것은 간격 안에 앎
+LIMIT_S = 2.0  # 한 번 묻는 상한. 길어도 죽은 것은 간격 + 상한 둘(6초), 살아난 것은 간격 + 상한(4초) 안에 앎
 
 
 class Unanswered(Exception):
