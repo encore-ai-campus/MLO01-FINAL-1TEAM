@@ -25,7 +25,10 @@ from rag_api.main import create_app
 from rag_api.settings import departments
 from rag_api.settings.snapshot import AppSettingsSnapshot
 from rag_api.shared.config import Config
+from rag_shared.database_gate import DatabaseCheck
+from rag_shared.engine_health import Engines
 from rag_shared.logs import JsonFormatter
+from rag_shared.server_state import Probe
 
 NOW = datetime.now(UTC)
 
@@ -256,6 +259,8 @@ def startup_runner(monkeypatch, create_app, *, on_started=None, llm_client=None)
         return None
     monkeypatch.setattr(main, "follow_stored_model", never_changed)
     monkeypatch.setattr(main.term_stats, "refresh", no_op)
+    monkeypatch.setattr(DatabaseCheck, "__call__", no_op)  # DB 와 엔진은 늘 살아 있음(test_server_state.py)
+    monkeypatch.setattr(Engines, "_probe", lambda self, url: Probe(no_op))
     monkeypatch.setattr(main, "LLMClient", llm_client or FakeLLM)
     for f in dataclasses.fields(Config):
         monkeypatch.delenv(f.name.upper(), raising=False)
