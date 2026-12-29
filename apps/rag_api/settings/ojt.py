@@ -2,20 +2,26 @@
 import json
 import unicodedata
 from collections.abc import Sequence
-from typing import Literal
+from dataclasses import dataclass
+from typing import Any, Literal
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
-from rag_api.contracts.ojt import OjtQuestionsResponse, OjtQuestionsUpdateRequest
+from rag_api.contracts.ojt import (DepartmentOjtQuestions, ManagedOjtQuestionsResponse, OjtQuestionsResponse,
+                                   OjtQuestionsUpdateRequest)
 from rag_api.settings.departments import sanitize_questions
 from rag_api.settings.snapshot import AppSettingsSnapshot, refresh_app_snapshot
 from rag_shared import audit
 from rag_shared.errors import CheckFailed
-from rag_shared.limit_settings import request_limit
+from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.rate_limits import user_profile
 
 
+_MANAGED_DEPTS_SQL = """
+SELECT dept_code, ojt_questions_json::text AS val FROM department WHERE is_active AND ($1 OR dept_code = $2) ORDER BY dept_code
+"""
+_PUBLIC_SQL = "SELECT setting_value::text FROM system_setting WHERE setting_key = 'public_ojt_questions'"
 _DEPT_LOCK_SQL = "SELECT ojt_questions_json::text AS val FROM department WHERE dept_code = $1 AND is_active FOR UPDATE"
 _DEPT_UPDATE_SQL = "UPDATE department SET ojt_questions_json = $2::jsonb WHERE dept_code = $1"
 _PUBLIC_LOCK_SQL = "SELECT setting_value::text AS val, version FROM system_setting WHERE setting_key = 'public_ojt_questions' FOR UPDATE"
@@ -35,15 +41,6 @@ RETURNING version
 
 def _actor_unavailable() -> ApiError:
     return ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 계정 정보를 확인하지 못했습니다.")
-
-
-def _require_limit(name: str) -> int:
-    value = request_limit(name, required=False)
-    if value is None:
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "OJT 추천 질문의 요청 한도 설정을 확인하지 못했습니다.") from CheckFailed(
-            f"api_limits.request.{name} 설정이 없음"
-        )
-    return value
 
 
 def validate_ojt_questions(
@@ -156,54 +153,56 @@ def questions_for(ctx: AuthContext, snapshot: AppSettingsSnapshot | None, trace_
     )
 
 
-async def update_department_questions(
-    pool,
-    dept_code: str,
-    body: OjtQuestionsUpdateRequest,
-    ctx: AuthContext,
-    trace_id: str,
-    *,
-    app=None,
-    ip: str | None = None,
-) -> OjtQuestionsResponse:
+async def managed_questions(pool, ctx: AuthContext, trace_id: str) -> ManagedOjtQuestionsResponse:
+    """요청자가 고칠 수 있는 추천 질문. 스냅샷은 저장 직후 옛 값일 수 있어 DB 에서 바로 읽음(옛 값을 보고 통째로 덮어쓰지 않게)."""
+    admin = ctx.role == "ADMIN"
+    async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+        rows = await conn.fetch(_MANAGED_DEPTS_SQL, admin, ctx.dept_code)
+        public = list(sanitize_questions(await conn.fetchval(_PUBLIC_SQL))) if admin else None
+    departments = [DepartmentOjtQuestions(dept_code=r["dept_code"], questions=list(sanitize_questions(r["val"]))) for r in rows]
+    return ManagedOjtQuestionsResponse(public=public, departments=departments, trace_id=trace_id)
+
+
+@dataclass(frozen=True)
+class OjtEdit:
+    """추천 질문 쓰기 요청 묶음. `limits` 는 요청에 고정한 스냅샷의 `request_limits`."""
+    app: Any  # DB 연결, 저장 뒤 다시 읽을 설정 스냅샷
+    ctx: AuthContext
+    trace_id: str
+    ip: str | None
+    limits: RequestLimitsPolicy
+
+
+async def update_department_questions(edit: OjtEdit, dept_code: str, body: OjtQuestionsUpdateRequest) -> OjtQuestionsResponse:
     """부서 OJT 추천 질문 통째 덮어쓰기(명세 v0.5 2.2). 같은 트랜잭션에 이벤트 로그 `ojt_update` 한 줄(정책 설정화 계획 1.5)."""
-    max_items = _require_limit("ojt_dept_questions_max")
-    max_chars = _require_limit("ojt_question_max_chars")
+    ctx, limits = edit.ctx, edit.limits
     if ctx.role != "ADMIN" and dept_code != ctx.dept_code:
         raise ApiError(404, "NOT_FOUND", "해당 부서를 찾을 수 없습니다.")
-    cleaned = validate_ojt_questions(body.questions, min_items=0, max_items=max_items, max_chars=max_chars)
+    cleaned = validate_ojt_questions(body.questions, min_items=0, max_items=limits.ojt_dept_questions_max,
+                                     max_chars=limits.ojt_question_max_chars)
     payload = json.dumps(cleaned, ensure_ascii=False)
-    async with pool.acquire() as conn:
+    async with edit.app.state.pool.acquire() as conn:
         async with conn.transaction():
             before = await _write_dept(conn, dept_code, payload)
             await audit.record_new_action(conn, "ojt_update", ctx.user_id, {
-                "scope": "dept", "dept_code": dept_code, "before": before, "after": cleaned, "trace_id": trace_id,
-            }, ip)
-        await refresh_app_snapshot(app, conn)
-    return OjtQuestionsResponse(audience="department", dept_code=dept_code, questions=cleaned, trace_id=trace_id)
+                "scope": "dept", "dept_code": dept_code, "before": before, "after": cleaned, "trace_id": edit.trace_id,
+            }, edit.ip)
+        await refresh_app_snapshot(edit.app, conn)
+    return OjtQuestionsResponse(audience="department", dept_code=dept_code, questions=cleaned, trace_id=edit.trace_id)
 
 
-async def update_public_questions(
-    pool,
-    body: OjtQuestionsUpdateRequest,
-    ctx: AuthContext,
-    trace_id: str,
-    *,
-    app=None,
-    ip: str | None = None,
-) -> OjtQuestionsResponse:
+async def update_public_questions(edit: OjtEdit, body: OjtQuestionsUpdateRequest) -> OjtQuestionsResponse:
     """공개 OJT 추천 질문(`system_setting('public_ojt_questions')`) 덮어쓰기(명세 v0.5 2.3). 같은 트랜잭션에 `ojt_update` 한 줄."""
-    min_items = _require_limit("ojt_public_questions_min")
-    max_items = _require_limit("ojt_public_questions_max")
-    max_chars = _require_limit("ojt_question_max_chars")
-    cleaned = validate_ojt_questions(body.questions, min_items=min_items, max_items=max_items, max_chars=max_chars)
+    limits = edit.limits
+    cleaned = validate_ojt_questions(body.questions, min_items=limits.ojt_public_questions_min,
+                                     max_items=limits.ojt_public_questions_max, max_chars=limits.ojt_question_max_chars)
     payload = json.dumps(cleaned, ensure_ascii=False)
-    async with pool.acquire() as conn:
+    async with edit.app.state.pool.acquire() as conn:
         async with conn.transaction():
-            before_version, after_version, before = await _write_public(conn, payload, ctx)
-            await audit.record_new_action(conn, "ojt_update", ctx.user_id, {
+            before_version, after_version, before = await _write_public(conn, payload, edit.ctx)
+            await audit.record_new_action(conn, "ojt_update", edit.ctx.user_id, {
                 "scope": "public", "before_version": before_version, "after_version": after_version,
-                "before": before, "after": cleaned, "trace_id": trace_id,
-            }, ip)
-        await refresh_app_snapshot(app, conn)
-    return OjtQuestionsResponse(audience="public", dept_code=None, questions=cleaned, trace_id=trace_id)
+                "before": before, "after": cleaned, "trace_id": edit.trace_id,
+            }, edit.ip)
+        await refresh_app_snapshot(edit.app, conn)
+    return OjtQuestionsResponse(audience="public", dept_code=None, questions=cleaned, trace_id=edit.trace_id)

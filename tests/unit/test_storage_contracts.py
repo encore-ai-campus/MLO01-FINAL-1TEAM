@@ -9,11 +9,11 @@ import boto3
 import pytest
 from botocore.exceptions import ChecksumError, ClientError, EndpointConnectionError, FlexibleChecksumError
 from botocore.stub import ANY, Stubber
-from storage_fakes import MemoryArchiveStore, MemoryOriginalStore
+from storage_fakes import MemoryArchiveStore, MemoryLawRawStore, MemoryOriginalStore
 
-from rag_pipeline.chunk_history import RETENTION_SQL
 from rag_pipeline.storage import (
     S3ArchiveStore,
+    S3LawRawStore,
     S3OriginalStore,
     StorageAccessError,
     StorageAddressError,
@@ -25,12 +25,14 @@ from rag_pipeline.storage import (
     VersionRef,
     archive_key,
     archive_uri,
+    law_raw_key,
     original_key,
     original_uri,
     parse_s3_uri,
     same_archive_uri,
     store_error_code,
 )
+from rag_shared.policy_settings import POLICY_SQL
 
 BASE_TIME = datetime(2026, 12, 2, 10, 0, 0, tzinfo=timezone.utc)
 
@@ -412,7 +414,7 @@ def test_worker_listing_lag_retry_and_superseded_reason_contract(backend, caplog
     # (라) 목록 정상: 새 판 v3(목록 0번)는 통과하고 건너뛰지 않음, 옛 판 v2(목록 1번)는 v3(목록 0번)에 의해 SKIP:SUPERSEDED + 근거 로그.
     conn_norm = FakeConn([v2.version_id])
     text, order = asyncio.run(worker._read(conn_norm, job_for(v3, body3, "trace-normal-new")))
-    assert text == body3.decode() and order == [v3.version_id, v2.version_id, v1.version_id]
+    assert text.text == body3.decode() and order == [v3.version_id, v2.version_id, v1.version_id]
     assert conn_norm.fetches == 1 and has_calls == []
     caplog.clear()
     with caplog.at_level("INFO"):
@@ -421,7 +423,7 @@ def test_worker_listing_lag_retry_and_superseded_reason_contract(backend, caplog
 
     conn_old = FakeConn([v3.version_id])
     text_old, order_old = asyncio.run(worker._read(conn_old, job_for(v2, body2, "trace-normal-old")))
-    assert text_old == body2.decode() and has_calls == []
+    assert text_old.text == body2.decode() and has_calls == []
     caplog.clear()
     with caplog.at_level("INFO"):
         assert asyncio.run(worker._superseded(conn_old, job_for(v2, body2, "trace-normal-old"), order_old)) is True
@@ -455,7 +457,7 @@ def test_worker_listing_lag_retry_and_superseded_reason_contract(backend, caplog
     _remove_original(backend, store, doc_id, v3.version_id)
     conn_gone = FakeConn([v3.version_id])
     text_gone, order_gone = asyncio.run(worker._read(conn_gone, job_for(v2, body2, "trace-done-gone")))
-    assert text_gone == body2.decode() and order_gone == [v2.version_id, v1.version_id]
+    assert text_gone.text == body2.decode() and order_gone == [v2.version_id, v1.version_id]
     assert conn_gone.fetches == 1
     assert has_calls == [(doc_id, v3.version_id)]
     caplog.clear()
@@ -579,7 +581,7 @@ def test_build_original_store_wires_config_kms_key_id_into_put_object(monkeypatc
     from rag_pipeline.storage import s3 as s3_adapter
 
     client = _stub_client()
-    monkeypatch.setattr(s3_adapter, "_make_s3_client", lambda _cfg, *, max_attempts=None: client)
+    monkeypatch.setattr(s3_adapter, "make_s3_client", lambda _cfg, *, max_attempts=None: client)
     cfg = Config(database_url="postgresql://unused/x", raw_bucket="raw", kms_key_id="arn:aws:kms:key/cfg-1")
     store = build_original_store(cfg)
     assert store.kms_key_id == "arn:aws:kms:key/cfg-1"
@@ -607,7 +609,7 @@ def test_build_original_store_wires_config_kms_key_id_into_put_object(monkeypatc
 
     # kms_key_id 미설정 시 SSE-KMS 인자를 보내지 않는다.
     plain_client = _stub_client()
-    monkeypatch.setattr(s3_adapter, "_make_s3_client", lambda _cfg, *, max_attempts=None: plain_client)
+    monkeypatch.setattr(s3_adapter, "make_s3_client", lambda _cfg, *, max_attempts=None: plain_client)
     plain_store = build_original_store(Config(database_url="postgresql://unused/x", raw_bucket="raw", kms_key_id=None))
     assert plain_store.kms_key_id is None
     with Stubber(plain_client) as stub:
@@ -812,7 +814,7 @@ def test_archive_version_412_resolves_and_reads_once_outside_transaction(caplog)
                 self.in_tx = False
 
         async def fetchval(self, sql, *args):
-            if sql == RETENTION_SQL:
+            if sql == POLICY_SQL:
                 return None  # 보존 설정 행 없음 → 기본값
             return 1
 
@@ -951,6 +953,7 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
                 "reservation_put_started_at": None,
                 "reservation_warnings": [],
                 "reservation_requires_review": False,
+                "reservation_source_format": "md",
                 "reservation_source_type": "official_policy",
             }
 
@@ -980,7 +983,7 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
             yield
 
         async def fetchval(self, sql, *args):
-            if sql == RETENTION_SQL:
+            if sql == POLICY_SQL:
                 return None  # 보존 설정 행 없음 → 기본값
             return 1
 
@@ -1030,7 +1033,7 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
             return []
 
         async def fetchval(self, sql, *args):
-            if sql == RETENTION_SQL:
+            if sql == POLICY_SQL:
                 return None  # 보존 설정 행 없음 → 기본값
             return 0
 
@@ -1066,3 +1069,35 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
         getattr(r, "event", None) == "chunk_history.migrate_prepare_failed" and getattr(r, "code", None) == "ClientError"
         for r in caplog.records
     )
+
+
+# --- LawRawStore(법령 원본) -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("backend", ["memory", "s3"])
+def test_law_raw_is_written_once(backend):
+    store = MemoryLawRawStore() if backend == "memory" else S3LawRawStore(_InMemoryS3Client(), "law")
+    key = law_raw_key("LAW-API-001872", "20261208-285279", "json")
+    assert key == "law/LAW-API-001872/20261208-285279.json"
+    assert store.put_once(key, b"one") == f"s3://law/{key}"
+    assert store.put_once(key, b"one") == f"s3://law/{key}"  # 끊긴 뒤 다시 해도 같은 글이면 그 주소
+    assert store.put_once(key, b"two") is None
+    assert store.put_once(key, b"one") == f"s3://law/{key}"  # 앞의 글이 그대로 있음
+
+
+def test_law_raw_keeps_type_and_encryption():
+    client = _stub_client()
+    with Stubber(client) as stub:
+        stub.add_response("put_object", {"VersionId": "v1"}, {
+            "Bucket": "law", "Key": "law/a/1.xml", "Body": b"x", "ContentType": "application/xml; charset=utf-8",
+            "ChecksumSHA256": _b64(_sha(b"x")), "IfNoneMatch": "*", "ServerSideEncryption": "aws:kms", "SSEKMSKeyId": "key-1"})
+        assert S3LawRawStore(client, "law", kms_key_id="key-1").put_once("law/a/1.xml", b"x") == "s3://law/law/a/1.xml"
+
+
+@pytest.mark.parametrize("operation", ["put", "get"])
+def test_law_raw_translates_errors(operation):
+    client = _InMemoryS3Client()
+    store = S3LawRawStore(client, "law")
+    store.put_once("law/a/1.json", b"one")
+    client.fail[operation] = EndpointConnectionError(endpoint_url="http://x")
+    with pytest.raises(StorageTransientError):
+        store.put_once("law/a/1.json", b"two")

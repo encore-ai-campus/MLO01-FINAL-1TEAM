@@ -13,7 +13,6 @@ import boto3
 import pytest
 from botocore.config import Config
 from botocore.exceptions import EndpointConnectionError
-from integration_common import apply_increment
 from test_api_rate_limits import FIN, isolated_db, role_pool
 
 from rag_pipeline.ingestion import Job, PgIntake, Reservation
@@ -109,15 +108,11 @@ async def receipt(conn, j):
     """, UUID(j.intake_id), UUID(j.job_id))
 
 
-def test_real_rustfs_legacy_cutover_and_unstarted_only(monkeypatch):
-    raw = os.environ.get("RAG_RECOVERY_RECEIVED_SQL")
-    if raw is None:
-        pytest.skip("Supply the received v2.3 SQL for the cutover fixture")
-    monkeypatch.setenv("RAG_INIT_SQL", raw)
-
+def test_real_rustfs_legacy_and_unstarted_only():
+    """예약 증분(20261208_01) 앞에 만든 예약은 되찾을 정보가 없음: 대조가 건드리지 않고, 사람이 닫을 때까지 같은 문서를 받지 않음.
+    그 증분을 넣는 길은 보지 않음: 병합된 SQL 은 고치지 않음."""
     async def go(s3, bucket):
-        async with isolated_db(increments=("20261208_03_api_rate_limits",)) as db, \
-                role_pool(db, "rag_pipeline", max_size=3) as pool:
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=3) as pool:
             owner, intake = db.owner, PgIntake(pool)
             legacy = job("IT-FIN-961", bucket)
             await owner.execute("""
@@ -125,14 +120,6 @@ def test_real_rustfs_legacy_cutover_and_unstarted_only(monkeypatch):
                 VALUES($1,'ingest','reserved',$2,$3,clock_timestamp()-interval '11 minutes')
             """, UUID(legacy.job_id), legacy.doc_id, legacy.trace_id)
             before = await snapshot(owner, legacy)
-            migration_notices = []
-            owner.add_log_listener(lambda _, event: migration_notices.append(event.message))
-            assert await apply_increment(owner, "20261208_01_ingest_reservation_recovery")  # 증분 전 DB 에 넣는 경로를 봄
-            assert await apply_increment(owner, "20261210_01_document_workflow_review")
-            assert await apply_increment(owner, "20261220_01_ingest_accepted_scope")
-            after = await snapshot(owner, legacy)
-            assert after == before | dict.fromkeys(after.keys() - before.keys())
-            assert any("1 legacy ingest reservations" in line for line in migration_notices)
 
             assert await pool.fetchval("SELECT session_user = 'rag_pipeline' AND current_user = 'rag_pipeline'")
             new = job("IT-FIN-962", bucket)
@@ -141,7 +128,7 @@ def test_real_rustfs_legacy_cutover_and_unstarted_only(monkeypatch):
             await age(owner, new, started=False)
             other_version = await put(s3, bucket, new, intake_id=str(uuid4()))
             await reconcile_reservations(pool, S3OriginalStore(s3, bucket))
-            assert await snapshot(owner, legacy) == after
+            assert await snapshot(owner, legacy) == before
             assert await snapshot(owner, new) is None
             assert await owner.fetchval("SELECT result_code FROM pipeline_job_result WHERE job_id=$1", UUID(new.job_id)) == (
                 "OPS:RAW_PUT_NOT_STARTED")
@@ -283,11 +270,11 @@ def test_http_retry_only_succeeds_for_the_exact_recovered_version(monkeypatch, c
             data = doc(doc_id, start="2020-01-01", extra="synthetic_unknown_marker: value\n").encode()
             text = "synthetic reason 010-1234-5678"
 
-            async def put_without_reply(s3_state, key, body, **kwargs):
+            async def put_without_reply(s3_state, key, body, reservation):
                 row = await owner.fetchrow("""
                     SELECT reservation_sha256, reservation_bytes, reservation_put_started_at FROM pipeline_job
                     WHERE reservation_intake_id=$1
-                """, UUID(kwargs["intake_id"]))
+                """, UUID(reservation.intake_id))
                 assert row["reservation_put_started_at"] and row["reservation_sha256"] == hashlib.sha256(body).hexdigest()
                 assert row["reservation_bytes"] == len(body)
                 assert await owner.fetchval("""
@@ -295,7 +282,7 @@ def test_http_retry_only_succeeds_for_the_exact_recovered_version(monkeypatch, c
                     WHERE l.locktype='advisory' AND l.classid=2 AND l.granted
                       AND a.datname=current_database() AND a.usename='rag_pipeline' AND a.xact_start IS NULL
                 """) == 1
-                await put_original(s3_state, key, body, **kwargs)
+                await put_original(s3_state, key, body, reservation)
                 raise ReadTimeoutError(endpoint_url=os.environ["RAG_RECOVERY_S3"])
 
             async def recover_before_original(session, j, **kwargs):
@@ -346,10 +333,8 @@ def test_http_retry_only_succeeds_for_the_exact_recovered_version(monkeypatch, c
         asyncio.run(go(s3, bucket))
 
 
-def test_recovery_uses_the_stored_size_after_the_upload_limit_is_lowered(monkeypatch, tmp_path):
-    import yaml
-
-    from rag_shared.limit_settings import DEFAULT_PATH, request_limit, startup_settings
+def test_recovery_uses_the_stored_size_after_the_upload_limit_is_lowered():
+    from rag_shared.policy_settings import DEFAULTS
 
     async def go(s3, bucket):
         async with isolated_db() as db, role_pool(db, "rag_pipeline") as pool:
@@ -358,17 +343,10 @@ def test_recovery_uses_the_stored_size_after_the_upload_limit_is_lowered(monkeyp
                 await reserve(session, candidate)
             await age(db.owner, candidate)
             version = await put(s3, bucket, candidate)
-            settings = yaml.safe_load(DEFAULT_PATH.read_bytes())
-            settings["request"]["upload_max_bytes"] = len(DATA) - 1
-            path = tmp_path / "limits.yaml"
-            path.write_text(yaml.safe_dump(settings))
-            monkeypatch.setenv("RAG_API_LIMITS_FILE", str(path))
-            startup_settings.cache_clear()
-            try:
-                assert request_limit("upload_max_bytes") == len(DATA) - 1
-                await reconcile_reservations(pool, S3OriginalStore(s3, bucket))
-            finally:
-                startup_settings.cache_clear()
+            lowered = DEFAULTS["request_limits"].model_dump(mode="json") | {"upload_max_bytes": len(DATA) - 1}
+            await db.owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('request_limits', $1::jsonb)",
+                                   json.dumps(lowered))
+            await reconcile_reservations(pool, S3OriginalStore(s3, bucket))
             saved = await receipt(db.owner, candidate)
             assert saved["object_version_id"] == version and saved["file_hash"] == candidate.sha256
 

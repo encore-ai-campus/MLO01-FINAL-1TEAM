@@ -16,15 +16,17 @@ from fastapi import FastAPI
 from rag_pipeline import ingestion, internal_sync
 from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
+from rag_pipeline.reservation_locks import LOCK_SESSION
 from rag_pipeline.settings_snapshot import load_pipe_snapshot, reload_pipe_snapshot
 from rag_pipeline.storage import build_original_store, check_store
 from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
-from rag_shared.limit_settings import request_limit
+from rag_shared.rate_settings import startup_settings
 from rag_shared.rate_limits import create_limiter, watch_policy
 from rag_shared.policy_settings import reject_retired_env
+from rag_shared.request_limits import RequestLimitsMiddleware
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
@@ -49,6 +51,7 @@ async def lifespan(app: FastAPI):
 
     logs.setup("rag_pipeline")
     reject_retired_env()
+    startup_settings()  # 호출 한도 파일이 없거나 틀리면 DB 에 붙기 전에 멈춤
     if os.environ.get("ACTIVE_PACKS"):
         log.warning("ACTIVE_PACKS 환경 변수는 더 이상 사용하지 않으며 무시됩니다(DB system_setting('active_packs') 사용)",
                     extra={"event": "startup.deprecated_env", "code": "ACTIVE_PACKS"})
@@ -60,7 +63,7 @@ async def lifespan(app: FastAPI):
         cfg.database_url,
         min_size=cfg.db_pool_min_size,
         max_size=cfg.db_pool_max_size,
-        server_settings={"timezone": "Asia/Seoul"},
+        server_settings=LOCK_SESSION,
     )
     refreshers: list[asyncio.Task] = []
     original_store = None
@@ -72,6 +75,7 @@ async def lifespan(app: FastAPI):
         app.state.cfg, app.state.pool = cfg, pool
         app.state.settings_snapshot = snap
         app.state.lookup_doc = ingestion.pg_lookup(pool)
+        app.state.lookup_previous = ingestion.pg_previous(pool)
         original_store = build_original_store(cfg)
         app.state.original_store = original_store
         # 판 순서 · 판 지정 읽기가 버전 관리에 기댐(pipeline.md §2 시작할 때 확인). 꺼져 있으면 시작하지 않음
@@ -101,7 +105,9 @@ def create_app(
     auth_resolver: AuthResolver | None = None,
     workflow_policy: DocumentWorkflowPolicy | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="rag_pipeline", lifespan=lifespan, max_body_size=request_limit("max_body_bytes"))  # 업로드 라우트만 더 큼
+    app = FastAPI(title="rag_pipeline", lifespan=lifespan)
+    # 본문 크기 상한은 여기서만(업로드만 더 큼). FastAPI · 라우트의 max_body_size 를 적으면 회사 한도를 덮음
+    app.add_middleware(RequestLimitsMiddleware, upload_path=ingestion.router.prefix)
     if workflow_policy is not None:  # 시험 통로: 설정 스냅샷의 document_workflow_policy 를 덮음(ingestion._workflow_policy)
         app.state.workflow_policy = workflow_policy
     app.include_router(ingestion.router)

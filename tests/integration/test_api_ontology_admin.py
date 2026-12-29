@@ -8,8 +8,8 @@ import json
 import logging
 import uuid
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
+from fakes import settings_snapshot
 from fastapi import Request
 from integration_common import apply_increment
 from test_api_rate_limits import http, isolated_db, role_pool
@@ -19,7 +19,7 @@ from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.dictionary_lock import lock_dictionary
-from rag_shared.policy_settings import DEFAULTS, parse_setting
+from rag_shared.policy_settings import parse_setting
 
 ADMIN_UID = uuid.UUID(int=3099)
 CONCEPTS = "/admin/v1/ontology/concepts"
@@ -180,10 +180,8 @@ def test_create_list_conflicts_revoke_and_reload_as_real_rag_app():
                 assert await owner.fetchval("SELECT count(*) FROM ontology_concept WHERE canonical_term = '동시표기'") == 1
 
                 # 추가 기본값은 요청 때 설정 ontology_policy.create_defaults(C11): 빠진 용어 종류 · 등급을 설정 값으로, 보낸 값은 그대로
-                app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", admin_features=DEFAULTS["admin_features"],
-                                                              input_pii_policy=DEFAULTS["input_pii_policy"],
-                                                              ontology_policy=parse_setting("ontology_policy", {
-                                                                  "create_defaults": {"term_type": "form", "security_level": "D"}}))
+                app.state.settings_snapshot = settings_snapshot(ontology_policy=parse_setting(
+                    "ontology_policy", {"create_defaults": {"term_type": "form", "security_level": "D"}}))
                 made = await client.post(CONCEPTS, json={"concept_id": "CON-T-DEF", "canonical_term": "기본값용어", "description": "d"})
                 assert made.status_code == 201, made.text
                 assert (made.json()["term_type"], made.json()["security_level"], made.json()["allowed_depts"]) == ("form", "D", ["PUBLIC"])

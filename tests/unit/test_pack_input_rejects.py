@@ -1,4 +1,5 @@
 """팩 파일 읽기 · 검사(rag_pipeline.pack_input)의 거절 갈래와 오류 글 — 설치 CLI 가 그대로 보여 주는 글이라 문구까지 고정."""
+import contextlib
 import hashlib
 import json
 import os
@@ -7,12 +8,13 @@ import pytest
 import yaml
 
 from fakes_pack import concept, law, law_chunk, write_pack
-from rag_pipeline import pack_input
+from rag_pipeline import install_pack, pack_input
+from rag_pipeline.pack_model import PackRejected
 
 ONTOLOGY = "ontology_concepts_v2.yaml"
 
 
-def _manifest(root, files, kind="ontology"):
+def _manifest(root, files, kind="knowledge"):
     digests = {path: hashlib.sha256((root / path).read_bytes()).hexdigest() for path in files}
     (root / "manifest.json").write_text(json.dumps({"pack_id": "fixture", "version": "1", "kind": kind,
                                                     "target_schema": "v2.3", "files": digests}))
@@ -46,7 +48,7 @@ def test_symlinked_subfolder_is_not_followed(tmp_path):
 
 def test_fifo_is_not_a_regular_file(tmp_path):
     os.mkfifo(tmp_path / ONTOLOGY)
-    (tmp_path / "manifest.json").write_text(json.dumps({"pack_id": "fixture", "version": "1", "kind": "ontology",
+    (tmp_path / "manifest.json").write_text(json.dumps({"pack_id": "fixture", "version": "1", "kind": "knowledge",
                                                         "target_schema": "v2.3", "files": {ONTOLOGY: "0" * 64}}))
     with pytest.raises(ValueError, match="^expected a regular file$"):
         pack_input.load_pack(tmp_path)
@@ -104,13 +106,13 @@ def test_same_file_name_in_two_folders_is_rejected(tmp_path):
 def test_checksum_mismatch(tmp_path):
     root = _ontology(tmp_path, [concept()])
     (root / ONTOLOGY).write_text(yaml.safe_dump([concept(term="바뀐표식")], allow_unicode=True))
-    with pytest.raises(ValueError, match="^pack file checksum mismatch$"):
+    with pytest.raises(PackRejected, match=f"^checksum mismatch: {ONTOLOGY}$"):
         pack_input.load_pack(root)
 
 
 def test_law_pack_requires_tokenizer(tmp_path):
     root = write_pack(tmp_path, "law", laws=[law()])
-    with pytest.raises(ValueError, match="^law packs require the verified KURE tokenizer$"):
+    with pytest.raises(ValueError, match="^packs with chunks require the verified KURE tokenizer$"):
         pack_input.load_pack(root)
 
 
@@ -152,3 +154,27 @@ def test_law_version_without_chunks(tmp_path, monkeypatch):
     root = write_pack(tmp_path, "law", laws=[row, other], chunks=[law_chunk(row)])
     with pytest.raises(ValueError, match="^law version missing chunks$"):
         pack_input.load_pack(root, tokenizer=object())
+
+
+def test_the_retired_ontology_kind_is_refused(tmp_path):
+    root = _ontology(tmp_path, [concept()])
+    _manifest(root, [ONTOLOGY], kind="ontology")
+    with pytest.raises(ValueError):
+        pack_input.load_pack(root)
+
+
+def test_the_command_names_the_missing_file(tmp_path, capsys):
+    root = _ontology(tmp_path, [concept()])
+    (root / ONTOLOGY).unlink()
+    assert install_pack.main(["--check", "--pack-dir", str(root)]) == 1
+    assert f"missing file: {ONTOLOGY}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("code,version,fits", [
+    ("LAW-API-001872", "v1.0", False), ("LAW-API-001872", "20261340-100", False), ("LAW-API-ADM-777", "v1.0", False),
+    ("LAW-API-001872", "20261210-100", True), ("LAW-API-ADM-777", "20261101-1.2", True), ("LAW-API-291447-P01", "v1.0", True)])
+def test_numbered_laws_need_a_version_name_the_sync_can_read(tmp_path, monkeypatch, code, version, fits):
+    monkeypatch.setattr(pack_input, "count_embed_tokens", lambda tok, text: 8)
+    root = write_pack(tmp_path, "law", laws=[law(code, version=version)])
+    with contextlib.nullcontext() if fits else pytest.raises(PackRejected, match=f"^{code}: version name"):
+        assert pack_input.load_pack(root, tokenizer=object()).laws

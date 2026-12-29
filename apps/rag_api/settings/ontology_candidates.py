@@ -216,7 +216,7 @@ async def _check_before(conn, edit: Edit, concept_id: str, payload: CandidatePay
 
 
 async def _create(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tuple[dict, list[str]]:
-    sent = ontology_admin.create_fields(edit.policy, _parsed(ConceptCreateRequest, payload.values))
+    sent = ontology_admin.create_fields(edit, _parsed(ConceptCreateRequest, payload.values))
     sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)
     if payload.source_doc_id is not None:
         sent |= await _source_acl(conn, payload.source_doc_id) | {"source_doc_id": payload.source_doc_id}
@@ -225,7 +225,7 @@ async def _create(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tu
 
 
 async def _update(conn, edit: Edit, task: dict, payload: CandidatePayload) -> tuple[dict, list[str]]:
-    sent = cleaned(_parsed(CandidateUpdate, payload.values).model_dump(exclude_unset=True))
+    sent = cleaned(_parsed(CandidateUpdate, payload.values).model_dump(exclude_unset=True), edit.limits)
     warnings = []
     if "description" in sent:
         sent["description"], warnings = _pii("description", sent["description"], edit.pii_block)

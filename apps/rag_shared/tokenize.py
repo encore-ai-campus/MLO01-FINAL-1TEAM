@@ -5,9 +5,11 @@
 import re
 import unicodedata
 from dataclasses import dataclass
+from importlib.metadata import version
 
 from kiwipiepy import Kiwi
 
+RULES_VERSION = 1  # 이 파일의 정규화 · 거르기 규칙을 고쳐 결과가 달라지면 올림: 그날 밤 `retag` 가 모든 청크를 다시 봄
 KEEP_TAGS = {"NNG", "NNP", "SL", "SN", "SH", "XR"}  # 2.3. W_SERIAL 은 따로 펼침
 _FULLWIDTH = {c: c - 0xFEE0 for c in range(0xFF01, 0xFF5F)}  # U+FF01~FF5E → 반각
 
@@ -21,6 +23,11 @@ class ConceptTerm:
 # (Kiwi, 사전 버전, 띄어쓰기 든 용어 패턴). 한 참조로 바꿔 요청이 옛·새 사전 중 하나로만 처리되게 함(2.1)
 _state: tuple[Kiwi, str, re.Pattern | None] | None = None
 _loaded_key: tuple[frozenset[str], frozenset[str], str] | None = None  # `_state` 를 만든 용어 집합·사전 버전. 같으면 다시 만들지 않음
+
+
+def tokenizer_version() -> str:
+    """사전 말고 토큰화 결과를 바꾸는 것의 판: 형태소 분석기 · 그 모델 · 이 파일의 규칙."""
+    return f"{version('kiwipiepy')}/{version('kiwipiepy_model')}/{RULES_VERSION}"
 
 
 def _normalize(text: str) -> str:

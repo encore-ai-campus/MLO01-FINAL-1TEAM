@@ -1,6 +1,7 @@
 """Unit tests for index_dictionary, chunk_history_migrate, and archive title fallback."""
 import asyncio
 import hashlib
+import random
 import uuid
 from datetime import UTC, date, datetime
 
@@ -12,7 +13,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.search import ArchiveSearchRequest
 from rag_api.search import archive as archive_search
 from rag_pipeline import chunk_history_migrate
-from rag_pipeline.index_dictionary import APPLIED_DICT_VERSION_MAX, combined_version, version_index_inputs
+from rag_pipeline.index_dictionary import APPLIED_DICT_VERSION_MAX, IndexDictionary, combined_version, version_index_inputs
 from rag_pipeline.storage import archive_uri
 
 
@@ -156,3 +157,15 @@ def test_archive_chunk_hits_matches_version_index_inputs_title_fallback(monkeypa
     ))
     assert hits == []
     assert seen_titles == [["휴가 기준"]]
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_concepts_finds_every_term_wherever_its_words_stand_together(seed):
+    pick = random.Random(seed)
+    words = [pick.choice("가나다라마") for _ in range(pick.randrange(12))]
+    terms = [[[pick.choice("가나다라마바") for _ in range(pick.randint(1, 3))] for _ in range(pick.randint(1, 3))] for _ in range(30)]
+    row = {"knowledge_pack": "base", "allowed_depts": ["ALL_EMP"]}
+    dictionary = IndexDictionary("v", tuple((row | {"concept_id": str(n)}, tuple(term)) for n, term in enumerate(terms)))
+    text = f" {' '.join(words)} "
+    expected = [str(n) for n, term in enumerate(terms) if any(f" {' '.join(p)} " in text for p in term)]
+    assert dictionary.concepts(" ".join(words), "base", ["ALL_EMP"], "C") == expected

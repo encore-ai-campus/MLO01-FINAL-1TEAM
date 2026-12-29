@@ -17,14 +17,14 @@ from pydantic import ValidationError
 from rag_pipeline.chunk_history import demote_noncurrent_document_chunks, read_retention, retained_archived_predicate, retention_args
 from rag_pipeline.config import Config
 from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks
-from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
+from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
-from rag_pipeline.reservation_locks import connection_lost
+from rag_pipeline.reservation_locks import LOCK_SESSION, connection_lost
 from rag_pipeline.storage import ArchiveStore, VersionRef, build_archive_store, check_store, storage_error_name
 from rag_shared import logs
 from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
-from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens, load_verified_tokenizer
-from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
+from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens
+from rag_shared.embedding import embed_text
 from rag_shared.source_check import is_nonempty_title
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import split_header
@@ -298,21 +298,17 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
     args = parse_args(argv)
     logs.setup("rag_pipeline_chunk_history_migrate")
     cfg = Config.from_env()
-    tok = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
-    embedder = None if args.dry_run else OpenAIEmbeddingClient(
-        cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
-        tokenizer=tok, max_tokens=cfg.embed_max_tokens,
-    )
+    tok, embedder = load_embedder(cfg)
     archive_store = build_archive_store(cfg)
     conn = None
     try:
         if archive_store is not None:
             await check_store(archive_store, timeout_s=cfg.archive_io_timeout_s)
-        conn = await asyncpg.connect(cfg.database_url, server_settings={"timezone": "Asia/Seoul"})
+        conn = await asyncpg.connect(cfg.database_url, server_settings=LOCK_SESSION)
         report = await migrate_chunk_history(
             conn,
             archive_store=archive_store,
-            embedder=embedder,
+            embedder=None if args.dry_run else embedder,
             tok=tok,
             embed_slots=cfg.embed_slots,
             embed_max_tokens=cfg.embed_max_tokens,

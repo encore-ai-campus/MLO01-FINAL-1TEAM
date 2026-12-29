@@ -45,6 +45,12 @@ class ImageRequirements(unittest.TestCase):
         self.write("rag_shared/workflow_policy.py")
         self.assert_features("review-tasks,restore-results,settings,document-review",
                              "pipe-guards,settings,document-review")
+        self.write("rag_api/documents/admin/common.py", "v.source_format")
+        self.assert_features("review-tasks,restore-results,settings,document-review,upload-formats",
+                             "pipe-guards,settings,document-review")
+        self.write("rag_pipeline/intake_store.py", "reservation_source_format")
+        self.assert_features("review-tasks,restore-results,settings,document-review,upload-formats",
+                             "pipe-guards,settings,document-review,upload-formats")
 
     def test_reject_missing_service(self):
         with self.assertRaises(ValueError):

@@ -4,14 +4,13 @@ import asyncio
 import csv
 import io
 from datetime import UTC, date, datetime
-from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
 from asgi_client import request
+from fakes import settings_snapshot
 
 from rag_api.auth.context import AuthContext
-from rag_api.contracts.feedback import COMMENT_MAX
 from rag_api.contracts.feedback_review import FeedbackUpdateRequest, GoldenExportQuery
 from rag_api.feedback import detail, export, process, review
 from rag_api.feedback.review import UNVERIFIED, Judgment
@@ -106,14 +105,14 @@ def test_resolution_note_blocks_the_setting_pii_types():
 
     app.dependency_overrides[get_auth_context] = auth
     phone = parse_setting("input_pii_policy", {"block_types": [*sorted(PII_BLOCK), "phone_number"], "mask_types": ["salary"]})
-    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", admin_features=DEFAULTS["admin_features"],
-                                                  feedback_policy=POLICY, input_pii_policy=phone, departments={})
+    app.state.settings_snapshot = settings_snapshot(input_pii_policy=phone, departments={})
     res = request(app, "PATCH", f"/admin/v1/feedback/{FEEDBACK}", json={"resolution_note": "담당자 010-1234-5678 확인"})
     assert res.status_code == 400 and res.json()["error"]["field"] == "resolution_note"
     assert res.json()["error"]["issues"] == ["DATA:PII_IN_REASON:phone_number"]
 
 
 def test_requested_fields():
+    COMMENT_MAX = DEFAULTS["request_limits"].feedback_comment_max_chars
     with pytest.raises(ValueError):
         FeedbackUpdateRequest.model_validate({})
     with pytest.raises(ValueError):
@@ -145,7 +144,7 @@ def test_golden_candidate_guard():
 def loaded(*cited, answer="저장 답변"):
     row = {**feedback(), "dept_code": "HR", "query_text": "q", "comment": None, "reporter_id": None, "reporter_name": None,
            "answer_snapshot": answer, "cited_chunk_ids": [c[0] for c in cited]}
-    bodies = {c[0]: {"raw_markdown": "---\nsecurity_level: C\n---\n본문 앞\n\n조각 글\n", "section_path": "제1조",
+    bodies = {c[0]: {"raw_markdown": "---\nsecurity_level: C\neffective_from: 2026-13-45\n---\n본문 앞\n\n조각 글\n", "section_path": "제1조",
                      "content": "조각 글"} for c in cited if c[2].state == "visible"}
     return detail.Loaded(row, list(cited), bodies)
 
@@ -310,8 +309,7 @@ def test_routes_match_openapi(monkeypatch):
     # 설정 admin_features.golden_export.roles: 비우면 ADMIN 도 403, 다른 역할을 더하면 그 역할도 받음
     ctx = ctx.model_copy(update={"active_pack": "it_service"})
     for roles, role, status in (([], "ADMIN", 403), (["ADMIN", "DEPT_MANAGER"], "DEPT_MANAGER", 200)):
-        app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", admin_features=parse_setting(
-            "admin_features", {"golden_export": {"roles": roles}}), feedback_policy=POLICY,
-            input_pii_policy=DEFAULTS["input_pii_policy"])
+        app.state.settings_snapshot = settings_snapshot(
+            admin_features=parse_setting("admin_features", {"golden_export": {"roles": roles}}))
         ctx = ctx.model_copy(update={"role": role})
         assert request(app, "GET", "/admin/v1/feedback/golden-candidates/export").status_code == status, roles

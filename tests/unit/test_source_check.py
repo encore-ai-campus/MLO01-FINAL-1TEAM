@@ -303,3 +303,9 @@ def _scope(level, *depts):
 )
 def test_approval_scope_fits_only_when_document_is_within_pending_scope(doc, head, fits):
     assert approval_scope_fits(doc, head) is fits
+
+
+@pytest.mark.parametrize("value", ["pdf", "md", "", ["docx"], 1])
+def test_the_format_written_by_the_server_is_refused_in_an_uploaded_header(value):
+    """원본의 형식 칸은 서버만 적음(원본 보관의 모양). 올린 파일이 적으면 다른 형식으로 읽힐 수 있어 거부."""
+    assert check(source_format=value)[0] == ["DATA:INVALID_VALUE:source_format"]

@@ -10,7 +10,19 @@ import zlib
 from datetime import date
 from pathlib import Path
 
+import pytest
+
+from rag_api.settings import ontology
+from rag_shared import tokenize
 from rag_shared.embedding import EMBED_DIM, embed_text
+
+
+@pytest.fixture(autouse=True)
+def keep_process_dictionary(monkeypatch):
+    """프로세스에 하나뿐인 사전을 시험 뒤 되돌림(같은 프로세스의 색인 · 용어 통계 시험이 씀). 가져간 시험 파일에서만 저절로 돎."""
+    for module, name in ((tokenize, "_state"), (tokenize, "_loaded_key"), (ontology, "_current")):
+        monkeypatch.setattr(module, name, getattr(module, name))
+
 
 FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures" / "retrieval_docs.json").read_text(encoding="utf-8"))
 DOCS, CONCEPTS = FIXTURE["documents"], FIXTURE["concepts"]
@@ -115,7 +127,7 @@ INCREMENTS = {
     ),
     "20261223_01_retention_policy": "SELECT to_regprocedure('public.fn_purge_pipeline_job_results()') IS NOT NULL",
     "20261223_02_system_setting_checks": (
-        "SELECT count(*) = 9 FROM pg_constraint WHERE conrelid = to_regclass('public.system_setting')"
+        "SELECT count(*) >= 9 FROM pg_constraint WHERE conrelid = to_regclass('public.system_setting')"
         " AND conname LIKE 'chk\\_system\\_setting\\_%' AND convalidated"
     ),
     "20261223_05_stored_value_checks": (
@@ -125,12 +137,28 @@ INCREMENTS = {
         " 'chk_pipeline_job_restore_payload_object', 'chk_document_intake_warnings_items', 'chk_pipeline_checkpoint_metadata_object')"
         " AND convalidated"
     ),
+    "20261225_01_request_limits_check": (
+        "SELECT count(*) = 2 FROM pg_constraint WHERE conrelid = to_regclass('public.system_setting') AND convalidated"
+        " AND conname IN ('chk_system_setting_request_limits', 'chk_system_setting_qa_history')"
+    ),
+    "20261225_02_scheduled_jobs": (
+        "SELECT EXISTS (SELECT FROM pg_constraint WHERE conrelid = to_regclass('public.system_setting') AND convalidated"
+        " AND conname = 'chk_system_setting_document_review_cycle')"
+    ),
+    "20261225_03_law_sync": "SELECT to_regprocedure('public.fn_purge_law_chunks()') IS NOT NULL",
+    "20261226_01_upload_formats": (
+        "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('public.document_version')"
+        " AND attname = 'convert_warnings' AND NOT attisdropped)"
+    ),
 }
+FORMATS = "20261226_01_upload_formats"
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
 OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_policy_ojt_actions", "20261223_01_retention_policy",
-                    "20261223_02_system_setting_checks", "20261223_05_stored_value_checks")
+                    "20261223_02_system_setting_checks", "20261223_05_stored_value_checks",
+                    "20261225_01_request_limits_check", "20261225_02_scheduled_jobs", "20261225_03_law_sync", FORMATS)
 SETTING_CHECKS = "20261223_02_system_setting_checks"
 VALUE_CHECKS = "20261223_05_stored_value_checks"
+LIMIT_CHECKS = "20261225_01_request_limits_check"
 
 
 async def apply_increment(conn, name: str) -> bool:
@@ -145,8 +173,8 @@ async def apply_increment(conn, name: str) -> bool:
             " GRANT USAGE ON SCHEMA api_rate TO rag_app, rag_pipeline, rag_batch;"
         )
     if name in OWNER_INCREMENTS:  # 바꾸는 함수 · 제약을 더하는 표의 소유자로 넣음
-        if name in (SETTING_CHECKS, VALUE_CHECKS):
-            table = "system_setting" if name == SETTING_CHECKS else "ontology_concept"
+        if name in (SETTING_CHECKS, VALUE_CHECKS, LIMIT_CHECKS):
+            table = "ontology_concept" if name == VALUE_CHECKS else "system_setting"
             owner_role = await conn.fetchval(f"SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public.{table}'::regclass")
         else:
             owner_role = await conn.fetchval(

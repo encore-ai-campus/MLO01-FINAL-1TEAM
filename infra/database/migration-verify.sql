@@ -8,34 +8,92 @@ DECLARE
     rate_limit boolean;
     review_update boolean;
     document_review boolean;
+    upload_formats boolean;
     version text;
+    broken text;
+    audit_guard text;
+    reached jsonb;
     expected text[] := ARRAY[]::text[];
     pipeline_update_columns text[] := ARRAY[
         'job_status','locked_at','locked_by','attempt_count','next_run_at','intake_id'];
     reservation_columns constant text[] := ARRAY[
         'reservation_intake_id','reservation_uploaded_by','reservation_source_type','reservation_warnings',
         'reservation_sha256','reservation_bytes','reservation_put_started_at'];
+    -- What an increment pins, one entry per increment in release order. Only entries in the committed history count.
+    --   audit_guard: sha256 of the v21_guard_audit_action() body; the latest entry replaces the earlier ones.
+    --   The others add up. app_update: columns of a table rag_app may update. definers: SECURITY DEFINER functions, and
+    --   whether rag_batch may run them. setting_checks and setting_functions: CHECKs of system_setting and what they call.
+    increments constant jsonb := $increments$[
+        {"version": "20261202_01"},
+        {"version": "20261203_01"},
+        {"version": "20261208_00"},
+        {"version": "20261208_01"},
+        {"version": "20261208_02"},
+        {"version": "20261208_03"},
+        {"version": "20261208_04"},
+        {"version": "20261209_01"},
+        {"version": "20261209_02"},
+        {"version": "20261209_03"},
+        {"version": "20261210_01"},
+        {"version": "20261220_01"},
+        {"version": "20261220_02",
+         "audit_guard": "34ebc8ed9dce0f7b8ecdde398b1a6b8f2b8ef63c0dda2237a3b4268869f98c41"},
+        {"version": "20261221_01", "app_update": {
+            "answer_feedback": ["is_golden_candidate", "golden_candidate_at", "review_status", "resolved_by",
+                                "resolved_at", "resolution_note"],
+            "ontology_concept": ["status", "allowed_depts", "canonical_term", "synonyms", "description", "term_type",
+                                 "dept_owner", "related_doc_ids", "knowledge_pack", "security_level"]}},
+        {"version": "20261223_01", "definers": {
+            "public.fn_get_retention_setting(text,integer,integer,integer)": false,
+            "public.fn_purge_doc_chunks(varchar)": true,
+            "public.fn_detach_archived_partition(text,text)": true,
+            "public.fn_purge_pipeline_job_results()": true}},
+        {"version": "20261223_02",
+         "setting_checks": ["active_packs", "public_ojt_questions", "pack_gate_mode", "document_workflow_policy",
+                            "admin_features", "feedback_policy", "input_pii_policy", "ontology_policy",
+                            "retention_policy"],
+         "setting_functions": [
+            "public.fn_setting_is_object(jsonb,text[],text[])", "public.fn_setting_is_choice(jsonb,text[])",
+            "public.fn_setting_is_trimmed(jsonb,int)", "public.fn_setting_is_int(jsonb,int,int)",
+            "public.fn_setting_is_list(jsonb,text[],int)", "public.fn_check_setting_active_packs(jsonb)",
+            "public.fn_check_setting_public_ojt_questions(jsonb)",
+            "public.fn_check_setting_document_workflow_policy(jsonb)", "public.fn_check_setting_admin_features(jsonb)",
+            "public.fn_check_setting_feedback_policy(jsonb)", "public.fn_check_setting_input_pii_policy(jsonb)",
+            "public.fn_check_setting_ontology_policy(jsonb)"]},
+        {"version": "20261223_04"},
+        {"version": "20261223_05"},
+        {"version": "20261225_01", "setting_checks": ["request_limits", "qa_history"]},
+        {"version": "20261225_02",
+         "audit_guard": "1c67be48753ace9cb6fbe14cd955da9df164e829d8792795665e3665272e82b5",
+         "setting_checks": ["document_review_cycle", "document_terms"],
+         "setting_functions": ["public.fn_check_setting_document_review_cycle(jsonb)"]},
+        {"version": "20261225_03", "definers": {"public.fn_purge_law_chunks()": true},
+         "setting_checks": ["law_sync"], "setting_functions": ["public.fn_check_setting_law_sync(jsonb)"]},
+        {"version": "20261226_01", "setting_checks": ["upload_formats"]},
+        {"version": "20261226_02"}
+    ]$increments$;
 BEGIN
     IF to_regclass('db_release.migration_history') IS NOT NULL THEN
         SELECT coalesce(array_agg(h.version), ARRAY[]::text[]) INTO applied
         FROM db_release.migration_history h;
         -- Legacy ledgers have no result column. Rows are committed only on success.
     END IF;
-    FOREACH version IN ARRAY ARRAY['20261202_01','20261203_01','20261208_00','20261208_01',
-                                  '20261208_02','20261208_03','20261208_04','20261209_01','20261209_02',
-                                  '20261209_03','20261210_01','20261220_01','20261220_02',
-                                  '20261221_01','20261223_01','20261223_02'] LOOP
+    FOR version IN SELECT line->>'version' FROM jsonb_array_elements(increments) WITH ORDINALITY AS i(line, place)
+                   ORDER BY place LOOP
         IF version = ANY(applied) AND NOT expected <@ applied THEN
             RAISE EXCEPTION 'Migration history is missing a prerequisite for %', version;
         END IF;
         expected := array_append(expected, version);
     END LOOP;
+    SELECT coalesce(jsonb_agg(line ORDER BY place), '[]') INTO reached
+    FROM jsonb_array_elements(increments) WITH ORDINALITY AS i(line, place) WHERE line->>'version' = ANY(applied);
     v24 := '20261208_00' = ANY(applied);
     reservations := '20261208_01' = ANY(applied);
     archive_pin := '20261208_02' = ANY(applied);
     rate_limit := '20261208_03' = ANY(applied);
     review_update := '20261209_01' = ANY(applied);
     document_review := '20261210_01' = ANY(applied);
+    upload_formats := '20261226_01' = ANY(applied);
     IF current_database() <> 'rag_v21_teamdev'
        OR current_setting('server_version_num')::int / 10000 <> 17
        OR EXISTS (
@@ -61,7 +119,10 @@ BEGIN
     -- Check effective rights (including inherited and column grants) only once
     -- the restore-results migration is part of the applied history.
     -- Only enforce a new contract once its migration is in the committed batch.
-    IF '20261220_02' = ANY(applied) AND NOT EXISTS (
+    SELECT line->>'audit_guard', line->>'version' INTO audit_guard, broken
+    FROM jsonb_array_elements(reached) WITH ORDINALITY AS i(line, place)
+    WHERE line ? 'audit_guard' ORDER BY place DESC LIMIT 1;
+    IF FOUND AND NOT EXISTS (
         SELECT FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
         WHERE t.tgrelid='public.auth_audit_log'::regclass AND t.tgenabled IN ('O','A')
           AND t.tgname='trg_v21_guard_audit_action'
@@ -69,20 +130,17 @@ BEGIN
           AND p.proconfig @> ARRAY['search_path=pg_catalog']
           AND p.oid=to_regprocedure('public.v21_guard_audit_action()')
           AND NOT p.prosecdef AND p.proowner='rag_db_migrator'::regrole
-          AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') =
-              '34ebc8ed9dce0f7b8ecdde398b1a6b8f2b8ef63c0dda2237a3b4268869f98c41'
+          AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex') = audit_guard
     ) THEN
-        RAISE EXCEPTION '20261220_02 audit guard contract mismatch';
+        RAISE EXCEPTION '% audit guard contract mismatch', broken;
     END IF;
-    IF '20261221_01' = ANY(applied) AND EXISTS (
-        SELECT FROM (VALUES
-            ('public.answer_feedback'::regclass, ARRAY['is_golden_candidate','golden_candidate_at',
-                'review_status','resolved_by','resolved_at','resolution_note']),
-            ('public.ontology_concept'::regclass, ARRAY['status','allowed_depts','canonical_term',
-                'synonyms','description','term_type','dept_owner','related_doc_ids','knowledge_pack','security_level'])
-        ) AS rules(rel, cols)
-        JOIN pg_class r ON r.oid=rules.rel
-        WHERE r.relowner <> 'rag_db_migrator'::regrole
+    SELECT max(rules.since) INTO broken
+    FROM (SELECT t.name, array_agg(c.col) AS cols, max(line->>'version') AS since
+          FROM jsonb_array_elements(reached) AS i(line)
+          CROSS JOIN jsonb_each(line->'app_update') AS t(name, cols)
+          CROSS JOIN jsonb_array_elements_text(t.cols) AS c(col) GROUP BY t.name) AS rules
+    LEFT JOIN pg_class r ON r.oid=to_regclass('public.' || rules.name)
+    WHERE r.oid IS NULL OR r.relowner <> 'rag_db_migrator'::regrole
            OR has_table_privilege('rag_app',r.oid,'UPDATE,DELETE,TRUNCATE')
            OR NOT has_table_privilege('rag_app',r.oid,'SELECT')
            OR NOT has_table_privilege('rag_app',r.oid,'INSERT')
@@ -90,58 +148,46 @@ BEGIN
            OR ARRAY(SELECT a.attname::text FROM pg_attribute a
                     WHERE a.attrelid=r.oid AND a.attnum>0 AND NOT a.attisdropped
                       AND has_column_privilege('rag_app',r.oid,a.attnum,'UPDATE') ORDER BY 1)
-                <> ARRAY(SELECT unnest(rules.cols) ORDER BY 1)
-    ) THEN
-        RAISE EXCEPTION '20261221_01 column grants contract mismatch';
+                <> ARRAY(SELECT unnest(rules.cols) ORDER BY 1);
+    IF broken IS NOT NULL THEN
+        RAISE EXCEPTION '% column grants contract mismatch', broken;
     END IF;
-    IF '20261223_01' = ANY(applied) AND EXISTS (
-        SELECT FROM (VALUES
-            ('public.fn_get_retention_setting(text,integer,integer,integer)',false),
-            ('public.fn_purge_doc_chunks(varchar)',true),
-            ('public.fn_detach_archived_partition(text,text)',true),
-            ('public.fn_purge_pipeline_job_results()',true)
-        ) AS rules(signature,batch_allowed)
-        LEFT JOIN pg_proc p ON p.oid=to_regprocedure(rules.signature)
-        WHERE p.oid IS NULL OR NOT p.prosecdef OR p.proowner <> 'rag_db_migrator'::regrole
+    SELECT min(line->>'version') INTO broken
+    FROM jsonb_array_elements(reached) AS i(line)
+    CROSS JOIN jsonb_each(line->'definers') AS rules(signature, batch_allowed)
+    LEFT JOIN pg_proc p ON p.oid=to_regprocedure(rules.signature)
+    WHERE p.oid IS NULL OR NOT p.prosecdef OR p.proowner <> 'rag_db_migrator'::regrole
            OR NOT coalesce(p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false)
-           OR has_function_privilege('rag_batch',p.oid,'EXECUTE') <> rules.batch_allowed
+           OR has_function_privilege('rag_batch',p.oid,'EXECUTE') <> rules.batch_allowed::boolean
            OR EXISTS (SELECT FROM unnest(ARRAY['rag_app','rag_pipeline','rag_auth','rag_monitor','rag_admin']) r
                       WHERE has_function_privilege(r,p.oid,'EXECUTE'))
            OR EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
-                      WHERE a.grantee=0 OR (a.grantee<>p.proowner AND a.is_grantable))
-    ) THEN
-        RAISE EXCEPTION '20261223_01 retention function contract mismatch';
+                      WHERE a.grantee=0 OR (a.grantee<>p.proowner AND a.is_grantable));
+    IF broken IS NOT NULL THEN
+        RAISE EXCEPTION '% retention function contract mismatch', broken;
     END IF;
-    IF '20261223_02' = ANY(applied) AND (
-        (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.system_setting')
-          AND contype='c' AND convalidated AND conname IN (
-              SELECT 'chk_system_setting_' || k FROM unnest(ARRAY['active_packs','public_ojt_questions',
-                'pack_gate_mode','document_workflow_policy','admin_features','feedback_policy',
-                'input_pii_policy','ontology_policy','retention_policy']) k)) <> 9
-        OR (SELECT count(*) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace
-              AND p.oid IN (SELECT to_regprocedure(signature) FROM unnest(ARRAY[
-                   'public.fn_setting_is_object(jsonb,text[],text[])',
-                   'public.fn_setting_is_choice(jsonb,text[])',
-                   'public.fn_setting_is_trimmed(jsonb,int)',
-                   'public.fn_setting_is_int(jsonb,int,int)',
-                   'public.fn_setting_is_list(jsonb,text[],int)',
-                   'public.fn_check_setting_active_packs(jsonb)',
-                   'public.fn_check_setting_public_ojt_questions(jsonb)',
-                   'public.fn_check_setting_document_workflow_policy(jsonb)',
-                   'public.fn_check_setting_admin_features(jsonb)',
-                   'public.fn_check_setting_feedback_policy(jsonb)',
-                   'public.fn_check_setting_input_pii_policy(jsonb)',
-                   'public.fn_check_setting_ontology_policy(jsonb)'
-              ]) AS signatures(signature))
+    SELECT min(missing.since) INTO broken FROM (
+        SELECT line->>'version' AS since
+        FROM jsonb_array_elements(reached) AS i(line)
+        CROSS JOIN jsonb_array_elements_text(line->'setting_checks') AS k(name)
+        WHERE NOT EXISTS (SELECT FROM pg_constraint c WHERE c.conrelid=to_regclass('public.system_setting')
+                            AND c.contype='c' AND c.convalidated AND c.conname='chk_system_setting_' || k.name)
+        UNION ALL
+        SELECT line->>'version'
+        FROM jsonb_array_elements(reached) AS i(line)
+        CROSS JOIN jsonb_array_elements_text(line->'setting_functions') AS f(signature)
+        WHERE NOT EXISTS (
+            SELECT FROM pg_proc p WHERE p.oid=to_regprocedure(f.signature)
               AND p.prorettype='boolean'::regtype
               AND NOT has_function_privilege('rag_app',p.oid,'EXECUTE WITH GRANT OPTION')
               AND p.provolatile='i' AND NOT p.prosecdef AND p.proowner='rag_db_migrator'::regrole
               AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
               AND has_function_privilege('rag_app',p.oid,'EXECUTE')
               AND NOT EXISTS (SELECT FROM unnest(ARRAY['rag_pipeline','rag_batch','rag_auth','rag_monitor','rag_admin']) r
-                              WHERE has_function_privilege(r,p.oid,'EXECUTE'))) <> 12
-    ) THEN
-        RAISE EXCEPTION '20261223_02 setting checks contract mismatch';
+                              WHERE has_function_privilege(r,p.oid,'EXECUTE')))
+    ) AS missing;
+    IF broken IS NOT NULL THEN
+        RAISE EXCEPTION '% setting checks contract mismatch', broken;
     END IF;
     IF '20261209_02' = ANY(applied) THEN
         IF NOT EXISTS (
@@ -327,6 +373,9 @@ BEGIN
         IF document_review THEN
             pipeline_update_columns := array_append(pipeline_update_columns, 'reservation_requires_review');
         END IF;
+        IF upload_formats THEN
+            pipeline_update_columns := array_append(pipeline_update_columns, 'reservation_source_format');
+        END IF;
         IF NOT (
             has_table_privilege('rag_pipeline','public.pipeline_job','SELECT')
             AND has_table_privilege('rag_pipeline','public.pipeline_job','INSERT')
@@ -346,7 +395,9 @@ BEGIN
                     OR (a.attname = ANY(reservation_columns) AND
                         (NOT reservations OR has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT,INSERT,UPDATE')))
                     OR (a.attname = 'reservation_requires_review' AND
-                        (NOT document_review OR has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT,INSERT,UPDATE'))))
+                        (NOT document_review OR has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT,INSERT,UPDATE')))
+                    OR (a.attname = 'reservation_source_format' AND
+                        (NOT upload_formats OR has_column_privilege('rag_app',a.attrelid,a.attnum,'SELECT,INSERT,UPDATE'))))
           ) THEN
             RAISE EXCEPTION 'v2.4 pipeline_job ACLs differ from the expected staged privileges';
         END IF;

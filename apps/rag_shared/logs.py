@@ -13,7 +13,7 @@ from datetime import datetime
 from rag_shared.current_version import KST
 
 FIELDS = ("event", "trace_id", "raw_id", "duration_ms", "code", "api_path", "subject_kind", "reset_at",
-          "key", "version", "action")  # 설정 키 · 판, 감사 액션 이름(기술 진단, 사람 값 아님)
+          "key", "version", "action", "format")  # 설정 키 · 판, 감사 액션 이름, 올린 파일의 형식(기술 진단, 사람 값 아님)
 
 
 class JsonFormatter(logging.Formatter):
@@ -34,8 +34,17 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(out, ensure_ascii=False, default=str)
 
 
+def _without_query(record: logging.LogRecord) -> bool:
+    """uvicorn 접근 로그의 주소에서 `?` 뒤를 뺌: GET 경로의 검색어가 남지 않게. 인자는 (주소, 메서드, 경로, HTTP 판, 상태)."""
+    if isinstance(record.args, tuple) and len(record.args) == 5:
+        client, method, path, *rest = record.args
+        record.args = (client, method, str(path).partition("?")[0], *rest)
+    return True
+
+
 def setup(app: str, level: int = logging.INFO) -> None:
-    """앱이 시작할 때(lifespan). 루트 로거에 JSON 한 줄 출력을 하나 붙임(다시 불러도 하나). uvicorn 자체 로거는 건드리지 않음."""
+    """앱이 시작할 때(lifespan). 루트 로거에 JSON 한 줄 출력을 하나 붙임(다시 불러도 하나). uvicorn 자체 로거는 검색어를 빼는 것 말고는 건드리지 않음."""
+    logging.getLogger("uvicorn.access").addFilter(_without_query)
     root = logging.getLogger()
     if any(isinstance(h.formatter, JsonFormatter) for h in root.handlers):
         return

@@ -1,4 +1,4 @@
-"""설정 · 신고 검수 관리 REST 서브 라우터(`/admin/v1/{feedback*,departments/*/ojt-questions,ojt/*,packs*}`, 8라우트)."""
+"""설정 · 신고 검수 관리 REST 서브 라우터(`/admin/v1/{feedback*,departments/*/ojt-questions,ojt/*,packs*}`, 9라우트)."""
 from typing import Annotated
 from uuid import UUID
 
@@ -21,7 +21,6 @@ from rag_api.adapters.rest.deps import (
 from rag_api.auth import pack_reauth
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, trace_id
-from rag_api.contracts.feedback import COMMENT_MAX
 from rag_api.contracts.feedback_review import (
     FeedbackDetailResponse,
     FeedbackUpdateRequest,
@@ -31,7 +30,7 @@ from rag_api.contracts.feedback_review import (
     ReviewListQuery,
     ReviewListResponse,
 )
-from rag_api.contracts.ojt import OjtQuestionsResponse, OjtQuestionsUpdateRequest
+from rag_api.contracts.ojt import ManagedOjtQuestionsResponse, OjtQuestionsResponse, OjtQuestionsUpdateRequest
 from rag_api.contracts.packs import PackListResponse, PackSwitchRequest, PackSwitchResponse
 from rag_api.feedback import detail, export, process, review
 from rag_api.settings import ojt, packs
@@ -46,6 +45,8 @@ router = APIRouter()
 _REVIEW_403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ROLE_REQUIRED: 검수 권한 필요"
 _FEEDBACK_REVIEW_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · "
                         "ROLE_REQUIRED: 검수 권한 필요")
+_DOC_MANAGER_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
+                    "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 부서 관리자 이상 권한 필요")
 _FEEDBACK_404 = "NOT_FOUND: 없는 신고, PG 보관 분기 밖 신고 또는 검수 범위(주 부서 소관) 밖 신고"
 
 
@@ -127,9 +128,22 @@ async def get_feedback_detail(request: Request, feedback_id: UUID, caller: Revie
               })
 async def patch_feedback(request: Request, feedback_id: UUID, body: FeedbackUpdateRequest,
                          caller: ReviewCaller) -> FeedbackUpdateResponse:
-    if COMMENT_MAX is None:
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "신고 처리 메모의 요청 한도 설정을 확인하지 못했습니다.")
     return await process.update_feedback(request.app.state.pool, feedback_id, body, caller)
+
+
+@router.get("/ojt/questions", summary="고칠 수 있는 OJT 추천 질문 조회",
+            responses={
+                200: {"headers": _PRIVATE_NO_STORE_HEADERS},
+                **error_responses({401: None, 403: _DOC_MANAGER_403, 500: None, 503: None}),
+            })
+async def get_managed_ojt_questions(request: Request, response: Response, ctx: DocManager) -> ManagedOjtQuestionsResponse:
+    result = await ojt.managed_questions(request.app.state.pool, ctx, trace_id(request))
+    response.headers["Cache-Control"] = _PRIVATE_NO_STORE
+    return result
+
+
+def _ojt_edit(request: Request, ctx: AuthContext) -> ojt.OjtEdit:
+    return ojt.OjtEdit(request.app, ctx, trace_id(request), client_ip(request), request_policy(request, "request_limits"))
 
 
 @router.put("/departments/{dept_code}/ojt-questions", summary="부서 OJT 추천 질문 수정",
@@ -137,8 +151,7 @@ async def patch_feedback(request: Request, feedback_id: UUID, body: FeedbackUpda
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: None,
-                    403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
-                         "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 부서 관리자 이상 권한 필요",
+                    403: _DOC_MANAGER_403,
                     404: "NOT_FOUND: 없는 부서, 폐지 부서 또는 부서 관리자의 타 부서",
                     413: None, 422: None, 500: None, 503: None,
                 }),
@@ -150,9 +163,7 @@ async def put_department_ojt_questions(
     body: OjtQuestionsUpdateRequest,
     ctx: DocManager,
 ) -> OjtQuestionsResponse:
-    result = await ojt.update_department_questions(
-        request.app.state.pool, dept_code, body, ctx, trace_id(request), app=request.app, ip=client_ip(request),
-    )
+    result = await ojt.update_department_questions(_ojt_edit(request, ctx), dept_code, body)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -172,9 +183,7 @@ async def put_public_ojt_questions(
     body: OjtQuestionsUpdateRequest,
     ctx: DocAdmin,
 ) -> OjtQuestionsResponse:
-    result = await ojt.update_public_questions(
-        request.app.state.pool, body, ctx, trace_id(request), app=request.app, ip=client_ip(request),
-    )
+    result = await ojt.update_public_questions(_ojt_edit(request, ctx), body)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 

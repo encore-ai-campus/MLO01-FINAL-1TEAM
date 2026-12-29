@@ -250,6 +250,11 @@ SQL
         20261220_02_audit_policy_ojt_actions.sql)
             PYTHONPATH=infra/database python3 infra/database/tests/rehearse-successors.py "$container" "$db" rag-v2.4.4
             ;;
+        20261225_03_law_sync.sql)
+            if apply; then echo 'Missing law_reference read privilege was accepted'; exit 1; fi
+            grep -El '^ERROR: +Migration role must read public[.]law_reference' "$state"/backup-*/deploy.log
+            psql_fixture -d "$db" -c 'GRANT SELECT ON public.law_reference TO rag_db_migrator'
+            ;;
     esac
     apply
     if [[ ${FIRST_ADMIN_CI:-} == required && $name == 20261223_04_local_auth.sql ]]; then
@@ -337,6 +342,17 @@ SQL
             check_acl_rejection 'GRANT EXECUTE ON FUNCTION public.fn_check_setting_admin_features(jsonb) TO rag_app WITH GRANT OPTION;' '20261223_02 setting checks'
             check_acl_rejection 'ALTER FUNCTION public.fn_check_setting_admin_features(jsonb) RENAME TO fn_check_setting_unknown;' '20261223_02 setting checks'
             check_acl_rejection 'GRANT EXECUTE ON FUNCTION public.fn_check_setting_admin_features(jsonb) TO PUBLIC;' '20261223_02 setting checks'
+            ;;
+        20261225_02_scheduled_jobs.sql)
+            # The previous guard body, one column too many and a missing increment stop the release here as well.
+            check_acl_rejection "SET ROLE rag_db_migrator; $(cat infra/database/migrations/v2.1/20261220_02_*.sql) RESET ROLE;" '20261225_02 audit guard'
+            check_acl_rejection 'GRANT UPDATE (is_active) ON public.ontology_concept TO rag_app;' '20261221_01 column grants'
+            check_acl_rejection "DELETE FROM db_release.migration_history WHERE version='20261225_01';" 'missing a prerequisite for 20261225_02'
+            ;;
+        20261226_01_upload_formats.sql)
+            check_acl_rejection 'REVOKE UPDATE (reservation_source_format) ON public.pipeline_job FROM rag_pipeline;' 'pipeline_job ACLs'
+            check_acl_rejection 'GRANT SELECT (reservation_source_format) ON public.pipeline_job TO rag_app;' 'pipeline_job ACLs'
+            PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" upload-formats
             ;;
     esac
 done

@@ -18,8 +18,8 @@ from rag_shared.auth_context import AuthContext
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
 from rag_shared.rate_accounting import Decision, account, retention_deadline
-from rag_shared.limit_settings import (
-    DEFAULT_PATH, Feature, LimitSettings, RatePolicy, rate_key, read_settings, settings_path, startup_settings,
+from rag_shared.rate_settings import (
+    DEFAULT_PATH, Feature, RateSettings, RatePolicy, rate_key, read_settings, settings_path, startup_settings,
 )
 
 log = logging.getLogger(__name__)
@@ -118,7 +118,7 @@ def unavailable() -> ApiError:
 
 
 class RateLimiter:
-    def __init__(self, pool, key: bytes | None, initial: LimitSettings):
+    def __init__(self, pool, key: bytes | None, initial: RateSettings):
         self.pool = pool
         self.key = key
         self.fingerprint = hashlib.sha256(key).hexdigest() if key else None
@@ -148,7 +148,7 @@ class RateLimiter:
             raise PolicyUnavailable("rate-limit key fingerprint mismatch")
         return self.fingerprint
 
-    async def publish(self, settings: LimitSettings) -> None:
+    async def publish(self, settings: RateSettings) -> None:
         """Compare and publish atomically; a disabled policy retains the registered key."""
         if settings.policy_sync_timeout_ms != self.policy_sync_timeout_ms:
             raise PolicyRejected("policy_sync_timeout_ms is fixed at startup")
@@ -257,7 +257,7 @@ async def watch_policy(limiter: RateLimiter) -> None:
                         extra={"event": "rate_limit.sync_failed", "code": type(exc).__name__})
 
 
-async def _publish_if_changed(limiter: RateLimiter, path: Path, previous: LimitSettings) -> LimitSettings:
+async def _publish_if_changed(limiter: RateLimiter, path: Path, previous: RateSettings) -> RateSettings:
     """바뀐 설정 파일을 게시하고 새 기준을 돌려줌. 게시가 실패하면 예외(기준은 그대로)."""
     candidate = await asyncio.to_thread(read_settings, path)
     if candidate != previous:
@@ -266,7 +266,7 @@ async def _publish_if_changed(limiter: RateLimiter, path: Path, previous: LimitS
     return previous
 
 
-async def watch_settings(limiter: RateLimiter, path: Path, initial: LimitSettings) -> None:
+async def watch_settings(limiter: RateLimiter, path: Path, initial: RateSettings) -> None:
     previous = initial
     while True:
         await asyncio.sleep(previous.rate.reload_seconds)

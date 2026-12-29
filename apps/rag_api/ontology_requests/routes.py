@@ -11,8 +11,7 @@ from rag_api.adapters.rest.admin_ontology import _edit, _no_store
 from rag_api.adapters.rest.deps import _PRIVATE_NO_STORE_HEADERS, _REASON_400, require_trusted_active
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import trace_id
-from rag_api.contracts.ontology import LIMITS_READY
-from rag_api.contracts.ontology_candidates import CANDIDATE_LIMIT_DEFAULT, CandidateResponse
+from rag_api.contracts.ontology_candidates import CandidateResponse
 from rag_api.ontology_requests import service
 from rag_api.ontology_requests.contracts import ChangeRequest, MineQuery, MineResponse, RequestableConceptList
 from rag_shared.errors import ApiError, error_responses
@@ -30,8 +29,6 @@ async def require_requester(request: Request, ctx: Annotated[AuthContext, Depend
         raise ApiError(403, "ROLE_REQUIRED", "사전 변경 요청 권한이 필요합니다.")
     if not isinstance(ctx.dept_code, str) or not ctx.dept_code.strip():
         raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 주 부서를 확인하지 못했습니다.")
-    if not LIMITS_READY or CANDIDATE_LIMIT_DEFAULT is None:  # 옛 배포 YAML(사전 · 후보 페이지 상한 키 없음)
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "용어 사전의 요청 한도 설정을 확인하지 못했습니다.")
     return ctx
 
 

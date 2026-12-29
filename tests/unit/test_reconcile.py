@@ -131,7 +131,7 @@ def test_reconcile_one_propagates_requires_review():
             return VersionRef(f"s3://raw/{doc_id}.md", "v-rec-1")
 
     store = FakeOriginalStore()
-    for expected_flag in (True, False):
+    for expected_flag, source_format in ((True, "pdf"), (False, "md")):
         row = {
             "job_id": "00000000-0000-4000-8000-000000000101",
             "doc_lineage_key": "IT-ENG-777",
@@ -141,6 +141,7 @@ def test_reconcile_one_propagates_requires_review():
             "reservation_source_type": "ojt_guide",
             "reservation_warnings": [],
             "reservation_requires_review": expected_flag,
+            "reservation_source_format": source_format,
             "reservation_sha256": "a" * 64,
             "reservation_bytes": 12,
             "reservation_put_started_at": SimpleNamespace(),
@@ -149,4 +150,5 @@ def test_reconcile_one_propagates_requires_review():
 
     assert [j.requires_review for j, _, _, _ in captured] == [True, False]
     assert [d["requires_review"] for _, _, d, _ in captured] == [True, False]
+    assert [(j.source_format, d["source_format"]) for j, _, d, _ in captured] == [("pdf", "pdf"), ("md", "md")]
     assert all(via == "reconcile" for _, _, _, via in captured)

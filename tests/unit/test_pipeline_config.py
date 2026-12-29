@@ -141,9 +141,10 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
     env.setattr(worker, "build_archive_store", lambda *args, **kwargs: None)
     env.setattr(worker.Worker, "loop", loop)
     env.setattr(worker, "verify_age_ready", age_ready)
+    env.setattr(worker, "watch_dictionary", lambda watched: followed.append(watched) or asyncio.sleep(0))
     env.setenv("GRAPH_BACKEND", backend)
     for run in (start, worker.main):
-        events, synced = [], []
+        events, synced, followed = [], [], []
         with pytest.raises(Stop):
             asyncio.run(run())
         # 풀 다음이 확인이고, 확인은 한 번뿐이며, 그 뒤에 DB 사용이 실제로 있었음
@@ -152,6 +153,7 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
             assert events[2:4] == ["acquire", "age_ready"], events
         if run is worker.main:  # 워커가 받은 그래프 동기화: 인자를 잃으면 기본값 PgGraphSync 로 조용히 돎
             assert set(synced) == {worker.AgeGraphSync if backend == "age" else worker.PgGraphSync}, synced
+            assert followed == [pool]  # 사전 따라가기를 켬
 
 
 class _StubPool:
@@ -394,6 +396,6 @@ def test_pipe_image_declares_ingest_accepted_scope_only_when_the_intake_writes_i
     (tmp_path / "rag_pipeline/intake_store.py").write_text("accepted_allowed_depts", encoding="utf-8")
     assert image_db.features("PIPE", tmp_path).split(",")[-1] == "ingest_accepted_scope"
     assert "ingest_accepted_scope" not in image_db.features("APP", tmp_path)
-    assert image_db.features("PIPE").split(",")[-1] == "ingest_accepted_scope"  # 이 저장소의 PIPE 코드
+    assert image_db.features("PIPE").split(",")[-2:] == ["ingest_accepted_scope", "upload-formats"]  # 이 저장소의 PIPE 코드
     with pytest.raises(RuntimeError, match="Invalid"):
         asyncio.run(db_contract_v24.verify_v24(Mock(), "rag_app", "ingest_accepted_scope"))

@@ -13,7 +13,6 @@ from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import KST
 from rag_shared.errors import CheckFailed
-from rag_shared.limit_settings import request_limit
 from rag_shared.packs import active_packs_setting_value, parse_active_packs_setting
 
 AVAILABLE_PACKS_SQL = """
@@ -163,10 +162,6 @@ async def switch_active_pack(
     reauthenticated: bool = False,
 ) -> PackSwitchResponse:
     """업무 팩 전환(명세 v0.5 3.2): 유효성 → FOR UPDATE 무변경 → 게이트/사유 → DB+감사 원자 커밋 → APP 교체 + PIPE reload."""
-    if request_limit("reason_max_chars", required=False) is None:
-        raise ApiError(503, "SERVICE_UNAVAILABLE", "사유 입력 한도 설정을 확인하지 못했습니다.") from CheckFailed(
-            "api_limits.request.reason_max_chars 설정이 없음"
-        )
     target = body.active_pack
     if not target or target != target.strip() or target in ("base", "benchmark"):
         raise ApiError(422, "VALIDATION_FAILED", "전환할 수 없는 업무 팩입니다.")

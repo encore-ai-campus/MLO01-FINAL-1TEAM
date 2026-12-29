@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 from uuid import UUID
 
+from rag_shared.upload_formats import FORMATS, MARKDOWN
+
 StorageErrorKind = Literal["missing", "access", "request", "transient"]
 
 
@@ -23,6 +25,7 @@ class UploadReservation:
     uploaded_by: str
     size: int | None = None
     sha256: str | None = None
+    media_type: str = FORMATS[MARKDOWN].media_type  # 저장할 객체의 파일 종류. 대조에는 쓰지 않음
 
 
 class StorageError(Exception):
@@ -142,6 +145,16 @@ class ArchiveStore(Protocol):
     def read_pinned(self, ref: VersionRef, expected_sha256: str) -> bytes: ...
 
     def check(self) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class LawRawStore(Protocol):
+    """법령 원본(주는 곳의 답 그대로) 저장소 포트."""
+
+    def put_once(self, key: str, data: bytes) -> str | None:
+        """한 번 쓰면 바꾸지 않음. 저장한 주소, 같은 이름에 다른 글이 이미 있으면 None. 같은 글이 있으면 그 주소."""
+        ...
 
     def close(self) -> None: ...
 

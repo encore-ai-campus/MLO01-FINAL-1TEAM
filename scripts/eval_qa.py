@@ -473,10 +473,12 @@ def code_files() -> list[Path]:
 async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx):
     """한 문항을 qa.answer 로. `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
     sent: list[str] = []
-    response = await service.answer(engine, llm, rules, names, qa_depts,  # type: ignore[arg-type]  parse 가 같은 감싸개
+    settings = service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
+                                  max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
+                                  review_cycle=DEFAULTS["document_review_cycle"])
+    response = await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                     QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
                                     ctx, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
-                                    pii_block=DEFAULTS["input_pii_policy"].block_types,  # 이력을 보내지 않아 쓰이지 않음
                                     on_evidence_selected=sent.extend)
     return response, sent
 
@@ -555,7 +557,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def main(work: Path, out: Path, ref_path: Path, *,
                ragas_export: Path | None = None,
                llm_approval: ApproveTransfer | None = None, approval_revision: str | None = None) -> int:
-    cfg = Config.from_env()
+    cfg = Config.from_env({**os.environ, "SEARCH_MIN_MS": "0"})  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
     if not cfg.llm_url:
         raise SystemExit("LLM 공급자 주소가 없습니다")
     if ragas_export is not None:

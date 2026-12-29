@@ -1,0 +1,73 @@
+"""문서 처리 워커의 첫 단계: 올린 Word · 한글 · PDF 를 글로 바꿈(pipeline.md §4.4).
+
+한 번에 하나만 바꿉니다. 워커는 업로드와 승인 · 되돌리기를 같은 줄에서 가져가므로, 오래 걸리는 PDF 가 워커를 모두 차지하면 승인이
+멈춥니다. 차례는 세션 잠금 하나이고 작업을 가져오기 **전에** 잡습니다. 못 잡은 워커는 바꿀 것이 없는 작업만 고르므로 작업 행 ·
+횟수 · 대기 순번이 그대로입니다. 워커가 죽거나 연결이 끊기면 PG 가 잠금을 풉니다.
+"""
+import logging
+from dataclasses import dataclass
+from time import monotonic
+from typing import Any
+
+from rag_pipeline.convert.errors import Converted, ConvertError, Limits, Notices
+from rag_pipeline.convert.pii_left import note_pii_left
+from rag_pipeline.convert.process import convert
+from rag_pipeline.job_setting import JobError, job_policy
+from rag_pipeline.original import Original
+from rag_pipeline.reservation_locks import connection_lost, try_advisory_lock, unlock_advisory
+from rag_shared.upload_formats import MARKDOWN
+
+log = logging.getLogger(__name__)
+CONVERT_LOCK = 7  # 잠금 종류 번호(pipeline.md §2)
+_KEY = "convert"
+
+
+@dataclass
+class ConvertTurn:
+    """이 연결이 잡은 변환 차례. 변환이 끝나면 임베딩 전에 놓음(두 번 놓아도 됨)."""
+    conn: Any
+    held: bool = False
+
+    async def take(self) -> bool:
+        self.held = await try_advisory_lock(self.conn, CONVERT_LOCK, _KEY)
+        return self.held
+
+    async def give(self) -> None:
+        if self.held and not connection_lost(self.conn):
+            await unlock_advisory(self.conn, CONVERT_LOCK, _KEY)
+        self.held = False
+
+
+async def convert_original(worker, conn, job, original: Original) -> tuple[str, tuple[str, ...] | None]:
+    """(글, 변환 경고). 올린 Markdown 은 그대로이고 경고는 `None`. 상한은 이 작업을 처리할 때의 설정이고, 바꾸는 동안 트랜잭션을 열지 않음."""
+    if original.source_format != job.source_format:  # 접수 기록과 다른 모양의 원본
+        raise JobError("DATA:INVALID_VALUE:file")
+    if original.source_format == MARKDOWN:
+        return original.text, None
+    policy = await job_policy(conn, "upload_formats", worker.last_policy, job.trace_id)
+    done = await _converted(original, Limits(policy.max_pages, policy.timeout_seconds, memory_bytes=worker.convert_memory_bytes), job.trace_id)
+    if job.convert_turn is not None:
+        await job.convert_turn.give()
+    return original.text + done.markdown, done.warnings
+
+
+async def _converted(original: Original, limits: Limits, trace_id: str | None) -> Converted:
+    """변환 실패의 이름은 작업 결과에 그대로 남고 다시 하지 않음."""
+    started = monotonic()
+    try:
+        return await convert(original.file, original.source_format, limits)
+    except ConvertError as e:
+        log.warning("문서를 글로 바꾸지 못함", extra={"event": "worker.convert_failed", "trace_id": trace_id, "code": e.code,
+                                           "format": original.source_format, "duration_ms": round((monotonic() - started) * 1000)})
+        raise JobError(e.code) from None
+    except OSError:  # 프로세스 수나 메모리가 모자라 띄우지 못함. DB 오류와 갈라 다시 함
+        raise JobError("TEMP:CONVERT_START") from None
+
+
+def with_pii_left(converted: tuple[str, ...] | None, masked: str) -> tuple[str, ...]:
+    """판에 남길 경고: 변환 경고와, 가린 본문에 남은 번호의 경고. 바꾸지 않은 글이면 없음."""
+    if converted is None:
+        return ()
+    left = Notices()
+    note_pii_left(masked, left)
+    return tuple(sorted((*converted, *left.codes())))

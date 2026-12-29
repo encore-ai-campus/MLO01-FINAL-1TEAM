@@ -16,9 +16,10 @@ import seed_dev_db
 from seed_dev_db import (EmbedCache, Inputs, blank, conflict_rows, create_db, graph_edges, header_row, law_header,
                          load_concept_terms, load_yaml, main, pair_versions, render_raw, reset_refusal)
 
-from rag_api.documents.service import header_allows, locate, split_header
+from rag_api.documents.service import header_allows, locate
 from rag_shared import tokenize
 from rag_shared.version_header import parse_source
+from rag_shared.version_header import split_header
 
 ROW = {"doc_id": "T-DOC-008", "title": "시험 규정: 작성 및 정산", "doc_type": "official_policy", "source_tier": 1,
        "knowledge_pack": "it_service", "chapter_id": "ch99", "chapter_name": "시험 장 이름", "dept_owner": "FIN",

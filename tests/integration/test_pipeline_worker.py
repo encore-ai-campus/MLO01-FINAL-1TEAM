@@ -23,6 +23,7 @@ from rag_pipeline import worker as W
 from rag_pipeline.config import Config as PipelineConfig
 from rag_pipeline.ingestion import Job, PgIntake, Reservation, pg_lookup
 from rag_pipeline.main import create_app
+from rag_pipeline.settings_snapshot import load_pipe_snapshot
 from rag_pipeline.storage import (
     S3OriginalStore,
     StorageAccessError,
@@ -489,6 +490,44 @@ def test_upload_to_worker_to_published_to_search(api, monkeypatch, tok, test_dsn
     before, status, after = api(run)
     assert "IT-FIN-830" not in [d["doc_id"] for d in before["documents"]]
     assert status == "published" and "IT-FIN-830" in [d["doc_id"] for d in after["documents"]]
+
+
+def test_new_document_without_a_pack_is_found_in_an_ecommerce_company(api, monkeypatch, tok, test_dsn):
+    """이커머스를 켠 회사가 업무 팩을 보내지 않고 새 문서를 올림 → 게시 → 검색에 나옴."""
+    install(monkeypatch)
+
+    async def switch(pack):
+        conn = await asyncpg.connect(test_dsn)
+        try:
+            await conn.execute("UPDATE system_setting SET setting_value = $1::jsonb, version = version + 1 WHERE setting_key = 'active_packs'",
+                               json.dumps({"active_pack": pack, "active_packs": ["base", pack]}))
+        finally:
+            await conn.close()
+
+    async def run(client, conn):
+        async with asyncpg.create_pool(test_dsn) as pool:
+            store, pipe = MemoryOriginalStore(), create_app()
+            pipe.dependency_overrides[get_auth_context] = requester
+            pipe.state.pool, pipe.state.cfg, pipe.state.original_store = pool, PipelineConfig("unused", "raw"), store
+            pipe.state.lookup_doc, pipe.state.intake = pg_lookup(pool), PgIntake(pool)
+            pipe.state.settings_snapshot = await load_pipe_snapshot(conn)
+            transport = httpx.ASGITransport(app=pipe, client=("127.0.0.1", 12345))
+            async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers(LOGIN["admin"])) as uploader:
+                res = await uploader.post("/admin/v1/ingestion/uploads", files={"file": (
+                    "a.md", "## 제1조 (포장)\n상품권 포장 상자는 월말에 센다.\n".encode(), "text/markdown")}, data={
+                    "mode": "new", "doc_id": "IT-FIN-880", "title": "상품권 포장 안내", "doc_type": "official_policy", "source_tier": "1",
+                    "dept_owner": "FIN", "allowed_depts": "ALL_EMP", "effective_from": "2026-12-01"})
+            assert res.status_code == 202, res.text
+            await run_all(pool, make(pool, store, tok))
+            found = (await client.post("/api/v1/search/documents", json={"query": "상품권 포장", "limit": 30},
+                                       headers=headers(LOGIN["fin"]))).json()
+            return found, await conn.fetchval("SELECT knowledge_pack FROM document WHERE doc_id = 'IT-FIN-880'")
+    asyncio.run(switch("ecommerce"))
+    try:
+        found, pack = api(run)
+    finally:
+        asyncio.run(switch("it_service"))
+    assert pack == "ecommerce" and "IT-FIN-880" in [d["doc_id"] for d in found["documents"]]
 
 
 def test_state_changed_after_planning_makes_the_worker_plan_again(with_pool, tok):

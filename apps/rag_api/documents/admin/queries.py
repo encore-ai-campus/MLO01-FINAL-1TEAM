@@ -37,17 +37,17 @@ from rag_api.documents.admin.common import (
     _to_kst,
     build_document,
     can_view_rejection,
+    check_can_view_version,
     diff_markdown,
     scope_predicate,
-    valid_pending_doc_type,
 )
 from rag_api.documents.service import HEAD_CHARS, audit_later, denial_detail, not_found
-from rag_api.shared.config import Config
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.sql import Sql, render
-from rag_shared.version_header import split_header
+from rag_shared.version_header import body_of, split_header
 from rag_shared.workflow_policy import DocumentWorkflowPolicy, evaluate_review
 
 
@@ -55,7 +55,7 @@ async def list_documents(
     pool,
     query: DocumentListQuery,
     ctx: AuthContext,
-    cfg: Config,
+    cycle: DocumentReviewCycle,
     trace_id: str,
     *,
     today: date | None = None,
@@ -91,7 +91,7 @@ async def list_documents(
         for v in await conn.fetch(v_sql, *v_args):
             by_doc[v["doc_id"]].append(v)
 
-        built = [(r, build_document(r, by_doc[r["doc_id"]], day, cfg, ctx=ctx, policy=policy)) for r in doc_rows]
+        built = [(r, build_document(r, by_doc[r["doc_id"]], day, cycle, ctx=ctx, policy=policy)) for r in doc_rows]
 
         if query.view == "draft":
             drafts = [(r, d) for r, d in built if d.state == "draft"]
@@ -132,7 +132,7 @@ async def get_document(
     pool,
     doc_id: str,
     ctx: AuthContext,
-    cfg: Config,
+    cycle: DocumentReviewCycle,
     trace_id: str,
     *,
     ip: str | None = None,
@@ -176,7 +176,7 @@ async def get_document(
             else None
         )
 
-    summary = build_document(doc, ver_rows, day, cfg, ctx=ctx, policy=policy)
+    summary = build_document(doc, ver_rows, day, cycle, ctx=ctx, policy=policy)
     if job_row is not None and ctx.role != "ADMIN" and not is_own_dept_manager:
         can_approve_doc = evaluate_review(
             policy, ctx, doc_dept_owner=doc["dept_owner"], doc_type=doc["doc_type"], uploaded_by=None, action="approve"
@@ -206,6 +206,7 @@ async def get_document(
                 created_at=_to_kst(v["created_at"]),
                 has_chunks=bool(v["has_chunks"]),
                 pii_purged=v["pii_purged_at"] is not None,
+                source_format=v["source_format"],
                 rejection=rej_obj,
             )
         )
@@ -261,18 +262,7 @@ async def get_version_diff(
             raise _review_version_changed(target["version_status"])
 
         target_meta, target_body = split_header(target["raw_markdown"])
-        pending_doc_type = valid_pending_doc_type(target_meta)
-        view_decision = evaluate_review(
-            policy,
-            ctx,
-            doc_dept_owner=doc["dept_owner"],
-            doc_type=doc["doc_type"],
-            pending_doc_type=pending_doc_type,
-            uploaded_by=target["uploaded_by"],
-            action="view",
-        )
-        if not view_decision.allowed:
-            raise ApiError(403, view_decision.error_code, view_decision.message)
+        check_can_view_version(policy, ctx, doc, target)
 
         base = None
         if doc["current_version_id"] is not None:
@@ -282,7 +272,7 @@ async def get_version_diff(
             if cand is not None and _is_current_version(doc, cand, day):
                 base = cand
 
-    base_body = split_header(base["raw_markdown"])[1] if base is not None else None
+    base_body = body_of(base["raw_markdown"]) if base is not None else None
     hunks = diff_markdown(base_body, target_body)
 
     fm_owner = target_meta.get("dept_owner")

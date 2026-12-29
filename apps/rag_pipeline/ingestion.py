@@ -11,34 +11,36 @@ import contextlib
 import hashlib
 import re
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
-from pathlib import PurePosixPath
+from collections.abc import AsyncIterator, Collection, Mapping
 from typing import Annotated, Any, Literal
 
 import asyncpg
 from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
-from starlette.datastructures import UploadFile
+from starlette.datastructures import FormData
 
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
+from rag_pipeline.convert.guides import ERRORS_TEXT
+from rag_pipeline.document_lookup import DocInfo, pg_lookup, pg_previous  # noqa: F401
 from rag_pipeline.intake_store import (HEADER_TEXT_KEYS, Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT,
-                                       normalize_warning_codes, reservation_conflict)
+                                       normalize_warning_codes)
 from rag_pipeline.settings_snapshot import request_pipe_departments
 from rag_pipeline.storage import StorageError, UploadReservation, VersionRef, original_key
+from rag_pipeline.upload_file import read_upload, upload_format
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import ApiError, ErrorDetail, error_responses
-from rag_shared.limit_settings import request_limit
+from rag_shared.policy import GRADE_A
 from rag_shared.policy_settings import DEFAULTS, request_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
-from rag_shared.source_check import security_level, validate_source
-from rag_shared.version_header import FRONTMATTER, INT_TEXT, parse_source
+from rag_shared.source_check import DOC_ID, ID_PREFIX, SOURCE_ORG_MAX, WHOLE, security_level, validate_source
+from rag_shared.source_header import invalid, with_header
+from rag_shared.upload_formats import FORMATS, FormatName, shown
 from rag_shared.workflow_policy import (
     DocumentWorkflowPolicy,
     can_start_upload,
@@ -47,13 +49,6 @@ from rag_shared.workflow_policy import (
     request_workflow_policy as _workflow_policy,  # 요청에 고정한 스냅샷의 값
 )
 
-# 본문 크기 상한은 프로세스 시작 때 공용 YAML에서 읽습니다.
-MAX_UPLOAD_BYTES = request_limit("upload_max_bytes")
-# 머리말이 없을 때 머리말 대신 받는 화면 입력(경계 계약 5.4). 이 순서로 머리말을 씀
-FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "chapter_id", "chapter_name", "dept_owner",
-             "allowed_depts", "security_level", "effective_from", "effective_to")
-# 머리말 없는 새 문서의 문서 ID 접두사 ← 문서 종류(명세 v0.5 2절, 18차 1절 2). `{접두사}-{소관 부서}-{순번}`
-ID_PREFIX = {"official_policy": "IT", "ojt_guide": "IT", "standard_template": "STD", "benchmark_reference": "BM"}
 FORM_DOC_ID = re.compile(r"(IT|STD|BM)-[A-Z0-9_]+-[0-9]{3,}")  # 화면이 머리말 없는 새 문서에 직접 넣은 ID 의 형식
 SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type ← 문서 종류. 나머지는 같은 이름(15차 2절 5번)
 # 머리말 글 값 · 업로드 사유의 개인정보(15차 1절 2번, 16차 2절 #7): 치명적인 것은 입구에서 400, 연락처·급여 모양은 경고만.
@@ -70,16 +65,6 @@ def trace_id(request: Request) -> str:
     if not hasattr(request.state, "trace_id"):
         request.state.trace_id = f"adm-{uuid.uuid4().hex}"
     return request.state.trace_id
-
-
-@dataclass(frozen=True)
-class DocInfo:
-    """이미 있는 문서의 권한 · 워크플로우 판정에 쓰는 값."""
-    dept_owner: str
-    allowed_depts: tuple[str, ...]
-    security_level: str
-    doc_type: str = "official_policy"
-    has_pending_review: bool = False
 
 
 # 응답 모델(Swagger · 응답 검사). 필드 순서는 지금 내는 JSON 순서 그대로(약속서 03E 3 · 4.1 · 5절)
@@ -100,12 +85,15 @@ class JobView(BaseModel):
     status: Literal["accepted", "processing", "published", "pending_review", "rejected", "skipped", "failed"]
     doc_version: str | None
     version_id: str | None
-    queue_position: int | None
-    errors: list[str]
-    warnings: list[str] = Field(description="접수 원장에 저장된 경고 코드. 저장된 경고가 없으면 빈 배열입니다.")
+    queue_position: int | None = Field(description="앞에 기다리는 작업의 수. 바꿀 문서(Word · 한글 · PDF)는 하나씩 처리해, 그 밖의 작업은 앞의 문서들을 세지 않음")
+    errors: list[str] = Field(description=ERRORS_TEXT)
+    warnings: list[str] = Field(description="접수 때의 경고와, 문서를 글로 바꾼 판이면 변환 경고"
+                                "(`WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`). 없으면 빈 배열입니다.")
     accepted_at: str
     finished_at: str | None
     trace_id: str | None
+    source_format: FormatName | None = Field(description="올린 파일의 형식. `md` 가 아니면 서버가 글로 바꾼 판이라 검수 대기 · 반려일 때 "
+                                                         "바뀐 글을 받을 수 있음. 접수를 마치지 못한 작업은 null")
 
 
 class IssuesDetail(ErrorDetail):
@@ -115,117 +103,6 @@ class IssuesDetail(ErrorDetail):
 
 class IssuesError(BaseModel):
     error: IssuesDetail
-
-
-class MemoryIntake:
-    """시험용 접수 기록(메모리). 운영은 `PgIntake`. `doc_ids` 는 자동 채번이 피할 이미 있는 문서 ID."""
-
-    def __init__(self, doc_ids=()) -> None:
-        self.jobs: dict[str, Job] = {}  # 접수 확정된 작업
-        self.reserved: dict[str, str] = {}  # job_id → 문서 ID
-        self.reservations: dict[str, Reservation] = {}  # job_id → 예약 메타
-        self.abandoned: dict[str, tuple[str, str]] = {}  # job_id → (문서 ID, 결과 코드)
-        self.doc_ids = set(doc_ids)
-        self.denied: list[dict[str, Any]] = []  # acl_denied 감사 detail
-
-    @contextlib.asynccontextmanager
-    async def upload_session(self, job_id: str):
-        yield self
-
-    async def prepare_put(self, job_id: str, sha256: str, size: int) -> None:
-        pass
-
-    async def confirmed(self, job: Job) -> bool:
-        return self.jobs.get(job.job_id) == job
-
-    async def reserve(self, job_id: str, doc_id: str, *, uploader: str, new_doc: bool, trace_id: str,
-                      assign: str | None = None, reservation: Reservation | None = None) -> str:
-        if assign:
-            used = [*self.doc_ids, *self.reserved.values(), *(j.doc_id for j in self.jobs.values()),
-                    *(d for d, _ in self.abandoned.values())]
-            doc_id = f"{assign}{max((int(k[len(assign):]) for k in used if k.startswith(assign) and k[len(assign):].isascii() and k[len(assign):].isdigit()), default=0) + 1:03d}"
-        if new_doc and (doc_id in self.reserved.values() or any(j.doc_id == doc_id and j.status not in FINAL for j in self.jobs.values())):
-            raise reservation_conflict()
-        self.reserved[job_id] = doc_id
-        if reservation is not None:
-            self.reservations[job_id] = reservation
-        return doc_id
-
-    async def abandon(self, job_id: str, doc_id: str, code: str, trace_id: str) -> None:
-        self.abandoned[job_id] = (self.reserved.pop(job_id), code)
-
-    async def record_intake(self, job: Job, *, source_type: str, detail: dict[str, Any], ip: str | None) -> None:
-        del self.reserved[job.job_id]
-        self.jobs[job.job_id] = job
-
-    async def get(self, job_id: str) -> Job | None:
-        return self.jobs.get(job_id)
-
-    async def acl_denied(self, actor, detail: dict[str, Any], ip: str | None, trace_id: str) -> None:
-        self.denied.append(detail)
-
-
-def _invalid(issues: list[str], message: str = "입력·머리말 검사에 걸렸습니다.") -> ApiError:
-    return ApiError(422, "VALIDATION_FAILED", message, {"issues": issues})
-
-
-def _line(key: str, value: Any) -> str:
-    """`parse_source` 가 읽는 한 줄. 목록은 `[a, b]`, 정수는 그대로, 그 밖은 큰따옴표."""
-    if isinstance(value, list):
-        return f"{key}: [{', '.join(value)}]"
-    return f"{key}: {value}" if isinstance(value, int) else f'{key}: "{value}"'
-
-
-def _form_meta(form, doc_id: str | None = None) -> dict[str, Any]:
-    """화면 입력 → 머리말 값. 빈 값은 뺌. 허용 부서는 여러 번 보내거나 쉼표로 이음. `doc_id` 는 서버가 매긴 문서 ID."""
-    meta: dict[str, Any] = {"doc_id": doc_id} if doc_id else {}
-    for key in FORM_KEYS:
-        if key in meta:
-            continue
-        if key == "allowed_depts":
-            value: Any = [d.strip() for v in form.getlist(key) for d in str(v).split(",") if d.strip()]
-        else:
-            value = str(form.get(key) or "").strip()
-            if key == "source_tier" and INT_TEXT.fullmatch(value):  # 머리말 읽기와 같은 판정(`isdigit` 은 "²" 도 참)
-                with contextlib.suppress(ValueError):  # 정수 변환 상한(4,300자리)을 넘는 숫자는 문자열로 남겨 검사가 값 오류로 돌려줌
-                    value = int(value)
-        if value not in ("", []):
-            meta[key] = value
-    return meta
-
-
-def _parse(text: str) -> dict[str, Any]:
-    """`parse_source` 의 ValueError 를 `read_source` 와 같이 422 `DATA:FRONTMATTER_PARSE` 로."""
-    try:
-        return parse_source(text)[0]
-    except ValueError:
-        raise _invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.") from None
-
-
-def _with_header(text: str, form, doc_id: str | None = None) -> tuple[str, dict[str, Any]]:
-    """(저장할 글, 머리말에 써 넣은 값). 머리말이 있으면 화면 입력은 `effective_to`(와 새 버전의 대상 `doc_id`)만, 없으면 화면 입력으로 머리말을 씀.
-    쓴 머리말을 다시 읽어 값이 같지 않으면(큰따옴표·쉼표·줄바꿈이 든 값) 받지 않음. `doc_id` 는 머리말 없는 새 문서에 서버가 매긴 ID."""
-    given = _form_meta(form, doc_id)
-    m = FRONTMATTER.match(text)
-    if not m and text.startswith("---"):  # 머리말을 열고 닫지 않음: 머리말을 덧씌우지 않고 돌려보냄(read_source 와 같은 판정)
-        raise _invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.")
-    if m:
-        extra = sorted(set(given) - {"effective_to", "doc_id"})  # doc_id 는 새 버전의 대상(머리말과 같은지 따로 봄)
-        if extra:
-            raise _invalid([f"DATA:INVALID_VALUE:{k}" for k in extra], "머리말이 있는 파일에는 화면 입력을 보내지 않습니다.")
-        given = {k: v for k, v in given.items() if k == "effective_to"}
-        if not given:
-            return text, {}
-        current = _parse(text).get("effective_to")
-        if current not in ("", None, given["effective_to"]):
-            raise _invalid(["DATA:INVALID_VALUE:effective_to"], "머리말의 효력 종료일과 화면 입력이 다릅니다.")
-        text = text[:m.end(1)] + "\n" + _line("effective_to", given["effective_to"]) + text[m.end(1):]
-    else:
-        text = "---\n" + "\n".join(_line(k, v) for k, v in given.items()) + "\n---\n" + text
-    parsed = _parse(text)
-    if bad := [k for k, v in given.items() if parsed.get(k) != v]:
-        raise _invalid([f"DATA:INVALID_VALUE:{k}" for k in bad])
-    return text, given
 
 
 def header_pii(meta: dict[str, Any], kinds) -> tuple[list[str], list[str]]:
@@ -242,13 +119,12 @@ def header_pii(meta: dict[str, Any], kinds) -> tuple[list[str], list[str]]:
     return block, warn
 
 
-async def put_raw(state, doc_id: str, data: bytes, *, uploaded_by: str, intake_id: str, sha256: str) -> VersionRef:
+async def put_raw(state, doc_id: str, data: bytes, reservation: UploadReservation) -> VersionRef:
     """원천 저장소에 사전 확정한 SHA-256 과 원본을 저장해 주소·판 ID 를 받습니다.
     메타데이터는 대조가 빠진 접수를 되살릴 때 쓰는 `intake_id`·`uploaded_by` 만(16차 2절 #7, 사유는 감사에만, pipeline.md §9)."""
     timeout_s = S3_IO_TIMEOUT_S if S3_IO_TIMEOUT_S != DEFAULT_S3_IO_TIMEOUT_S else getattr(state.cfg, "s3_io_timeout_s", S3_IO_TIMEOUT_S)
-    reservation = UploadReservation(intake_id=intake_id, uploaded_by=uploaded_by, size=len(data), sha256=sha256)
     async with asyncio.timeout(timeout_s):
-        return await asyncio.to_thread(state.original_store.put_version, doc_id, reservation, data, sha256)
+        return await asyncio.to_thread(state.original_store.put_version, doc_id, reservation, data, reservation.sha256)
 
 
 class _UploadDenied(ApiError):
@@ -260,12 +136,24 @@ class _UploadDenied(ApiError):
         self.reason = reason
 
 
+def _can_see(ctx: AuthContext, existing: DocInfo | None) -> bool:
+    """이 요청자에게 있는 문서인지. 관리자는 열람 부서(소속 · 겸직)에 들지 않은 A급만 볼 수 없음(16차 4절 #2)."""
+    if existing is None:
+        return False
+    if ctx.role == "ADMIN" and existing.security_level != GRADE_A:
+        return True
+    whole = set() if ctx.role == "ADMIN" else set(WHOLE)
+    return bool({ctx.dept_code, *ctx.extra_depts, *whole} & set(existing.allowed_depts))
+
+
 def _check_access(
     ctx: AuthContext,
     mode: str,
     meta: dict[str, Any],
     existing: DocInfo | None,
     policy: DocumentWorkflowPolicy,
+    source_format: str,
+    review_formats: Collection[str],  # 늘 검수로 보낼 형식
 ) -> tuple[bool, dict[str, Any]]:
     """409·404·403·422 및 검수 필요 여부(requires_review) · 접수 범위.
     볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 관리자도 열람 부서(소속 · 겸직)에 들지 않은 A급 문서는 404
@@ -280,15 +168,9 @@ def _check_access(
             raise _UploadDenied(403, "ROLE_REQUIRED", "이 역할은 해당 보안 등급을 지정할 수 없습니다.", "role_required")
         if existing:
             raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
-    if mode == "new_version":
-        if ctx.role != "ADMIN":
-            sees = {ctx.dept_code, *ctx.extra_depts, "ALL_EMP", "PUBLIC"}
-            if not existing or not sees & set(existing.allowed_depts):
-                reason = "grade_a_denied" if existing and existing.security_level == "A" else "not_found"
-                raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
-        elif not existing or (existing.security_level == "A" and not {ctx.dept_code, *ctx.extra_depts} & set(existing.allowed_depts)):
-            reason = "grade_a_denied" if existing else "not_found"
-            raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
+    if mode == "new_version" and not _can_see(ctx, existing):
+        reason = "grade_a_denied" if existing and existing.security_level == GRADE_A else "not_found"
+        raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
     if mode == "new_version" and existing is not None and meta.get("security_level") in (None, ""):
         eff_sec_level = existing.security_level
     else:
@@ -306,6 +188,8 @@ def _check_access(
         existing_doc_type=existing.doc_type if existing else None,
         existing_sec_level=existing.security_level if existing else None,
         existing_has_pending_review=existing.has_pending_review if existing else False,
+        source_format=source_format,
+        review_formats=review_formats,
     )
     if not decision.allowed and decision.http_status == 403:
         raise _UploadDenied(403, decision.error_code, decision.message, decision.audit_reason or "role_required")
@@ -320,7 +204,7 @@ def _check_access(
             changed.append("DATA:ACL_CHANGED")
         if changed:  # 소관 부서만이면 전과 같은 문구
             what = "·".join({"DATA:DEPT_OWNER_CHANGED": "소관 부서", "DATA:ACL_CHANGED": "열람 값"}[c] for c in changed)
-            raise _invalid(changed, f"{what}{'를' if what.endswith('부서') else '을'} 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
+            raise invalid(changed, f"{what}{'를' if what.endswith('부서') else '을'} 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
     if not decision.allowed:
         raise ApiError(decision.http_status, decision.error_code, decision.message)
     return decision.requires_review, {"security_level": eff_sec_level, "allowed_depts": list(meta["allowed_depts"])}
@@ -351,27 +235,49 @@ async def _upload_role(request: Request, ctx: Annotated[AuthContext, Depends(req
         raise
 
 
+def form_values(form: FormData) -> dict[str, Any]:
+    """화면 폼 → 보낸 칸만 든 값. 허용 부서는 여러 번 보내거나 쉼표로 이음."""
+    values = dict(form)
+    if "allowed_depts" in form:
+        values["allowed_depts"] = [dept for sent in form.getlist("allowed_depts") for dept in str(sent).split(",")]
+    return values
+
+
+async def _revision_target(request: Request, ctx: AuthContext, doc_id: str) -> DocInfo | None:
+    """머리말 없는 개정의 대상 문서. 업로드 방식이 막힌 역할과 문서 ID 가 아닌 글은 조회하지 않음(뒤의 검사가 지금 응답으로 거부)."""
+    if not can_use_upload_mode(_workflow_policy(request), ctx, "new_version") or not DOC_ID.fullmatch(doc_id):
+        return None
+    return await request.app.state.lookup_doc(doc_id)
+
+
 _TEXT = {"type": "string"}
 # Swagger 글은 경로 등록 때 굳으므로 기본값 기준(계획 1.1 D2). 실제 400 문구는 요청 때 값
 _PII_BLOCK_TEXT = pii_phrase(DEFAULTS["input_pii_policy"].block_types)
 _PII_MASK_TEXT = pii_phrase(DEFAULTS["input_pii_policy"].mask_types)
 # 올리기 요청 본문(약속서 03E 2절). 본문을 직접 읽어(request.form) FastAPI 가 모르므로 Swagger 에 손으로 적음
 UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
-    "type": "object", "required": ["file", "mode"], "properties": {
-        "file": {"type": "string", "format": "binary", "description": "원본 파일(.md, UTF-8)"},
+    "type": "object", "required": ["file", "mode"],
+    "description": "머리말 없는 파일의 개정에서 칸을 보내지 않으면 앞 판의 값을 잇고, 빈 글자로 보내면 비웁니다. "
+                   "`effective_from` · `effective_to` 는 잇지 않고, `security_level` 은 문서의 등급을 따릅니다.",
+    "properties": {
+        "file": {"type": "string", "format": "binary", "description": f"원본 파일. 기본은 {shown(FORMATS)}, 회사 설정에 따라 다름. "
+                                                                      "Markdown 은 UTF-8, 나머지는 머리말 값을 아래 칸으로 보냄"},
         "mode": {"type": "string", "enum": ["new", "new_version"]},
         "doc_id": {"type": "string", "description": "mode=new_version 이면 필수(고른 문서). 머리말 없는 새 문서에서 비우면 서버가 매김"},
         "reason": {"type": "string", "description": f"올리는 까닭. 앞 200자만 업로드 기록에. {_PII_BLOCK_TEXT} "
                                                    f"모양이면 400, {_PII_MASK_TEXT} 모양은 가리고 경고"},
         "effective_to": {"type": "string", "format": "date", "description": "효력 종료일. 머리말이 있는 파일에도 넣을 수 있음"},
         # 아래는 파일에 머리말이 없을 때만(있는데 보내면 422). 뜻 · 허용 값은 경계 계약 5.4
-        "title": _TEXT, "doc_type": {"type": "string", "enum": list(ID_PREFIX)}, "knowledge_pack": _TEXT, "dept_owner": _TEXT,
+        "title": _TEXT, "doc_type": {"type": "string", "enum": list(ID_PREFIX)},
+        "knowledge_pack": {"type": "string", "description": "새 문서에서 보내지 않으면 회사가 켠 업무 팩"}, "dept_owner": _TEXT,
         "allowed_depts": {"type": "array", "items": _TEXT, "description": "같은 이름으로 여러 번 또는 쉼표로 이음(FIN,HR)"},
         "source_tier": {"type": "integer", "enum": [1, 2]}, "security_level": {"type": "string", "enum": ["A", "B", "C", "D"]},
-        "effective_from": {"type": "string", "format": "date"}, "chapter_id": _TEXT, "chapter_name": _TEXT}}}}}}
+        "effective_from": {"type": "string", "format": "date"}, "chapter_id": _TEXT, "chapter_name": _TEXT,
+        "source_org": {"type": "string", "description": f"참고한 원문의 기관 이름. {SOURCE_ORG_MAX}자까지"},
+        "source_url": {"type": "string", "format": "uri", "description": "참고한 원문의 주소(http · https)"}}}}}}}
 
 
-@router.post("", status_code=202, max_body_size=MAX_UPLOAD_BYTES, summary="문서 올리기", openapi_extra=UPLOAD_BODY, responses=error_responses({
+@router.post("", status_code=202, summary="문서 올리기", openapi_extra=UPLOAD_BODY, responses=error_responses({
     400: (f"VALIDATION_FAILED: 머리말 글 값 · 업로드 사유에 {_PII_BLOCK_TEXT} 모양이 있음", IssuesError),
     401: None,
     403: "ROLE_REQUIRED: 워크플로우 정책상 허용되지 않은 역할·업로드 방식·문서 유형·보안 등급·소관 부서 · "
@@ -387,32 +293,37 @@ UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-dat
          "호출 한도를 확인하지 못한 경우에도 반환합니다.",
 }))
 async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_role)]) -> Accepted:
-    """multipart: `file`(.md, UTF-8), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(FORM_KEYS)."""
+    """multipart: `file`(설정 `upload_formats.allowed`), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(`source_header.FORM_KEYS`)."""
     form = await request.form()
     file, mode, target = form.get("file"), form.get("mode"), str(form.get("doc_id") or "").strip()
-    if not isinstance(file, UploadFile) or PurePosixPath(file.filename or "").suffix.lower() != ".md":
-        raise _invalid(["DATA:INVALID_VALUE:file"], "Markdown(.md) 파일 하나를 올립니다.")
+    formats = request_policy(request, "upload_formats")
+    source_format = upload_format(file, formats.allowed)
     if mode not in ("new", "new_version"):
-        raise _invalid(["DATA:INVALID_VALUE:mode"])
+        raise invalid(["DATA:INVALID_VALUE:mode"])
     if mode == "new_version" and not target:
-        raise _invalid(["DATA:MISSING_FIELD:doc_id"])
-    try:
-        raw = (await file.read()).decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-    except UnicodeDecodeError:
-        raise _invalid(["DATA:INVALID_VALUE:file"], "UTF-8 이 아닌 파일입니다.") from None
+        raise invalid(["DATA:MISSING_FIELD:doc_id"])
+    uploaded = await read_upload(file, source_format)
+    formed = not uploaded.text.startswith("---")  # 머리말 없는 파일
+    revising = formed and mode == "new_version"  # 머리말 없는 개정
     assign = None  # 머리말 없는 새 문서에 문서 ID 가 없으면 서버가 매김(명세 v0.5 2절). 검사는 순번 000 으로 하고 예약 때 번호를 정함
-    if mode == "new" and not raw.startswith("---"):
+    if mode == "new" and formed:
         if target and not FORM_DOC_ID.fullmatch(target):
-            raise _invalid(["DATA:INVALID_VALUE:doc_id"], "문서 ID 형식이 아닙니다(예: IT-FIN-031).")
+            raise invalid(["DATA:INVALID_VALUE:doc_id"], "문서 ID 형식이 아닙니다(예: IT-FIN-031).")
         if not target:
             assign = f"{ID_PREFIX.get(str(form.get('doc_type') or ''), 'IT')}-{str(form.get('dept_owner') or '').strip()}-"
-    text, given = _with_header(raw, form, assign and assign + "000")
+    existing = await _revision_target(request, ctx, target) if revising else None
+    fallback: Mapping[str, Any] = {"knowledge_pack": ctx.active_pack} if mode == "new" else {}
+    # 볼 수 없는 문서는 없는 문서와 하는 일이 같아야 함: 이으면 응답으로, 앞 판을 읽기만 해도 응답 시간으로 있는지가 드러남
+    if revising and _can_see(ctx, existing):
+        fallback = await request.app.state.lookup_previous(target)
+    values = form_values(form)
+    text, given = with_header(uploaded.text, values, assign and assign + "000", fallback=fallback)
     source = read_source(text)
     if source.parse_error:
-        raise _invalid([source.parse_error])
+        raise invalid([source.parse_error])
     errors, warnings = validate_source(source.meta, departments=request_pipe_departments(request))
     if errors:
-        raise _invalid(errors)
+        raise invalid(errors)
     meta = source.meta
     block = request_policy(request, "input_pii_policy").block_types  # 요청에 고정한 PIPE 스냅샷의 값
     pii_block, pii_warn = header_pii(meta, block)
@@ -424,7 +335,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     # 예약(되살리기용 reservation_warnings)과 Job 이 같은 값을 갖도록 예약 전에 정규화
     warnings = normalize_warning_codes([*warnings, *pii_warn, *(f"WARN:PII_IN_REASON:{k}" for k in reason_warn)])
     if mode == "new_version" and meta["doc_id"] != target:
-        raise _invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
+        raise invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
     intake, tid, uploader = request.app.state.intake, trace_id(request), str(ctx.user_id)
     policy = _workflow_policy(request)
     if not can_use_upload_mode(policy, ctx, mode):
@@ -433,9 +344,10 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             "http_status": 403, "reason": "role_required", "actor_role": ctx.role.lower(),
         })
         raise ApiError(403, "ROLE_REQUIRED", "이 역할은 해당 업로드 방식을 사용할 수 없습니다.")
-    existing = None if assign else await request.app.state.lookup_doc(meta["doc_id"])
+    if not assign and not revising:  # 머리말 없는 개정은 위에서 조회함
+        existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
-        requires_review, accepted_scope = _check_access(ctx, mode, meta, existing, policy)
+        requires_review, accepted_scope = _check_access(ctx, mode, meta, existing, policy, source_format, formats.review)
     except _UploadDenied as e:
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,
@@ -445,20 +357,22 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     await enforce(request, ctx, "upload", tid)
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     source_type = SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
-    reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope)
+    reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope,
+                              source_format=source_format)
     job = None
     try:
         async with intake.upload_session(job_id) as session:
             doc_id = await session.reserve(job_id, meta["doc_id"], uploader=uploader, new_doc=mode == "new", trace_id=tid,
                                            assign=assign, reservation=reservation)
             if assign:
-                text, given = _with_header(raw, form, doc_id)
-            data = text.encode("utf-8") if given else await _original(file)
+                text, given = with_header(uploaded.text, values, doc_id, fallback=fallback)
+            data = uploaded.stored(text, rewritten=bool(given))
             key = original_key(doc_id)
             sha = hashlib.sha256(data).hexdigest()
             await session.prepare_put(job_id, sha, len(data))
             try:
-                ref = await put_raw(request.app.state, doc_id, data, uploaded_by=uploader, intake_id=intake_id, sha256=sha)
+                ref = await put_raw(request.app.state, doc_id, data, UploadReservation(
+                    intake_id, uploader, len(data), sha, media_type=FORMATS[source_format].media_type))
             except Exception as exc:
                 if isinstance(exc, StorageError) and exc.definitive_put_failure:
                     await session.abandon(job_id, doc_id, "OPS:RAW_PUT_FAILED", tid)
@@ -466,10 +380,10 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
                     raise
                 raise ApiError(503, "SERVICE_UNAVAILABLE", "원본을 저장하지 못했습니다. 잠시 뒤 다시 올려 주세요.") from None
             job = Job(job_id, uploader, doc_id, ref.uri, ref.version_id, sha, intake_id,
-                      warnings=warnings, trace_id=tid, requires_review=requires_review)
+                      warnings=warnings, trace_id=tid, requires_review=requires_review, source_format=source_format)
             detail = {"intake_id": intake_id, "doc_id": doc_id, "mode": mode, "object_key": key, "object_version": ref.version_id,
                       "sha256": sha, "reason": reason[:REASON_MAX], "warnings": len(warnings),
-                      "requires_review": requires_review, "trace_id": tid}
+                      "requires_review": requires_review, "source_format": source_format, "trace_id": tid}
             await session.record_intake(job, source_type=source_type, detail=detail, ip=audit.client_ip(request))
     except (ApiError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError, RuntimeError):
         # A final COMMIT response can be lost. Verify the exact receipt once the session returns.
@@ -482,12 +396,6 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     base = f"/admin/v1/ingestion/uploads/{job.job_id}"
     return {"job_id": job.job_id, "status": job.status, "doc_id": doc_id, "status_url": base, "events_url": f"{base}/events",
             "warnings": job.warnings, "trace_id": tid}
-
-
-async def _original(file: UploadFile) -> bytes:
-    """머리말을 고치지 않은 파일은 올린 바이트 그대로 저장(재설계 v0.6 결정 27: 원본을 그대로 둠)."""
-    await file.seek(0)
-    return await file.read()
 
 
 async def _own_job(job_id: str, request: Request, ctx: Uploader) -> Job:
@@ -544,35 +452,3 @@ async def job_events(job: OwnJob, request: Request) -> AsyncIterator[ServerSentE
         poll_s = POLL_S if POLL_S != DEFAULT_SSE_POLL_S else getattr(cfg, "sse_poll_s", POLL_S)
         await asyncio.sleep(poll_s)
         job = await request.app.state.intake.get(job.job_id) or job
-
-
-LookupDoc = Callable[[str], Awaitable[DocInfo | None]]
-
-
-def pg_lookup(pool) -> LookupDoc:
-    """이미 있는 문서의 소관 부서·허용 부서·보안 등급·문서 유형·검수 대기 여부(PostgreSQL)."""
-    async def lookup(doc_id: str) -> DocInfo | None:
-        row = await pool.fetchrow(
-            """
-            SELECT d.dept_owner, d.allowed_depts, d.security_level, d.doc_type,
-                   EXISTS (
-                       SELECT 1 FROM document_version v
-                       WHERE v.doc_id = d.doc_id AND v.version_status = 'pending_review'
-                   ) AS has_pending_review
-            FROM document d
-            WHERE d.doc_id = $1
-            """,
-            doc_id,
-        )
-        return (
-            DocInfo(
-                row["dept_owner"],
-                tuple(row["allowed_depts"]),
-                row["security_level"],
-                row["doc_type"],
-                bool(row["has_pending_review"]),
-            )
-            if row
-            else None
-        )
-    return lookup

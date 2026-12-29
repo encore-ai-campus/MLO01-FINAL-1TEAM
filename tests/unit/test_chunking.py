@@ -509,6 +509,20 @@ def test_failures_keep_type_and_whole_message(body, max_tokens, error, message):
     assert type(caught.value) is error and str(caught.value) == message
 
 
+def test_law_chunks_are_numbered_past_999():
+    """법령은 9,999 까지. 절이 여럿이어도, 한 절이 여러 조각이어도 같은 상한이고 999 까지의 번호는 세 자리 그대로."""
+    law = META | {"doc_id": "LAW-API-000001"}
+
+    def numbers(count):
+        body = "".join(f"## 제{n}장\n{'가' * 20}\n" for n in range(count))
+        return [c.chunk_id.rpartition("::")[2] for c in chunk_markdown(law, body, TOK)]
+    assert numbers(1000)[-2:] == ["c999", "c1000"] and numbers(1000)[:2] == ["c001", "c002"]
+    assert len(chunk_markdown(law, "## 장\n" + "\n\n".join(["가" * 870] * 1000), TOK)) == 1000
+    assert numbers(9999)[-1] == "c9999"
+    with pytest.raises(TooManyChunks, match="^LAW-API-000001: 조각 10000개 > 9999$"):
+        numbers(10000)
+
+
 def test_hook_repair_that_never_fits_ends_with_the_limit_error(monkeypatch):
     """시험 훅: `_split_overflow` 를 '늘 다 맞음'으로 바꿔야만 보정 고리 끝의 예외에 닿음(정상 흐름으로는 안 닿음)."""
     monkeypatch.setattr("rag_shared.chunking._split_overflow", lambda part, *_: (part, ""))
