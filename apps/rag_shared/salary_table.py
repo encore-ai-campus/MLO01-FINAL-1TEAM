@@ -44,33 +44,29 @@ class Tables:
         self._tables = [_Table(rows, who) for rows in _blocks(text)]
         self._starts = [table.rows[0][0].start for table in self._tables]
 
-    def _at(self, place: int) -> "_Table | None":
+    def _at(self, place: int) -> "list[_Table]":
+        """그 자리가 든 표. 표 밖이면 빔."""
         i = bisect_right(self._starts, place) - 1
-        return self._tables[i] if i >= 0 and place <= self._tables[i].end else None
+        return self._tables[i:i + 1] if i >= 0 and place <= self._tables[i].end else []
 
     def is_about_people(self, place: int) -> bool:
         """줄이나 열마다 한 사람인 표의 값. 번호 · 날짜의 칸은 아님."""
-        table = self._at(place)
-        return table is not None and table.names_people and not table.is_a_number(place)
+        return any(table.is_about_people(place) for table in self._at(place))
 
     def is_ledger(self, place: int) -> bool:
         """사람마다 급여를 적은 표의 값. 급여 이름표가 없는 칸(합계 · 식대)도."""
-        table = self._at(place)
-        return table is not None and table.has_pay and self.is_about_people(place)
+        return any(table.has_pay and table.is_about_people(place) for table in self._at(place))
 
     def is_of_pay(self, place: int) -> bool:
         """급여 이름표가 있는 표. 직급별 기준표는 아님."""
-        table = self._at(place)
-        return table is not None and table.has_pay and not table.is_scale
+        return any(table.has_pay and not table.has_kinds for table in self._at(place))
 
     def is_a_number(self, place: int) -> bool:
-        table = self._at(place)
-        return table is not None and table.is_a_number(place)
+        return any(table.is_a_number(place) for table in self._at(place))
 
     def is_scale(self, place: int) -> bool:
         """직급 · 직종 · 지역마다 정한 표."""
-        table = self._at(place)
-        return table is not None and table.is_scale and not table.names_people
+        return any(table.has_kinds and not table.names_people for table in self._at(place))
 
 
 class _Table:
@@ -83,15 +79,20 @@ class _Table:
         return any(_is_pay(cell.label) for row in self.rows for cell in row)
 
     @cached_property
-    def is_scale(self) -> bool:
+    def has_kinds(self) -> bool:
+        """첫 칸이 `직급` 이거나, 한 줄 · 첫 열에 직함이 둘 넘게 있음."""
         first = [row[0] for row in self.rows]
-        return any(len(self._who.titles.intersection(cell.label for cell in line)) > 1 for line in (first, *self.rows)) or any(map(_KIND.fullmatch, re.split("[/·,]", self.rows[0][0].label)))
+        has_titles = any(len(self._who.titles.intersection(cell.label for cell in line)) > 1 for line in (first, *self.rows))
+        return has_titles or any(map(_KIND.fullmatch, re.split("[/·,]", first[0].label)))
 
     @cached_property
     def names_people(self) -> bool:
         if any(PERSON_LABEL.fullmatch(cell.label) for row in self.rows for cell in row) or any(_heads_are_people(row, self._who) for row in self.rows):
             return True
         return any(_holds_people(column, self._who) for column in _columns(self.rows)) or any(_names_beside(row, self._who) for row in self.rows)
+
+    def is_about_people(self, place: int) -> bool:
+        return self.names_people and not self.is_a_number(place)
 
     @cached_property
     def _numbers(self) -> tuple[list[int], list[bool]]:
@@ -102,9 +103,8 @@ class _Table:
             heads = {c for c, cell in enumerate(row) if _is_pay(cell.label)}
             named = {c for c, cell in enumerate(row) if _NOT_PAY_COLUMN.search(cell.label)} - heads
             under = (under | named) - heads
-            for c, cell in enumerate(row):
-                starts.append(cell.start)
-                flags.append(c in under or c - 1 in named)
+            starts += [cell.start for cell in row]
+            flags += [c in under or c - 1 in named for c in range(len(row))]
         return starts, flags
 
     def is_a_number(self, place: int) -> bool:

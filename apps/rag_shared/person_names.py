@@ -150,7 +150,7 @@ class People:
 
     def is_someone(self, unit: str) -> bool:
         """사람을 가리키는 말이 있는지: 씨 · 님 · 사번, 이름 + 직함, 이름 + 급여, 이름표(`성명`), 이름만 든 칸, 짧은 문장의 이름. 직함만 있으면 아님."""
-        if HONORIFIC.search(unit) or _SOMEONES.search(unit) or self._is_titled(unit) or self.is_about_a_person(unit) or self._has_named_pay(unit):
+        if any(pattern.search(unit) for pattern in (HONORIFIC, _SOMEONES)) or any(tells(unit) for tells in (self._is_titled, self.is_about_a_person, self._has_named_pay)):
             return True
         cells = [cell.strip(" *") for cell in _CELL_END.split(unit)]
         if any(PERSON_LABEL.fullmatch(cell) or self.is_clear_name(cell, cell) for cell in cells):
@@ -196,7 +196,8 @@ _WORD = re.compile(r"[가-힣]+|[A-Za-z]+")
 _NUMBER = re.compile(r"(?<![\w-])[A-Za-z]{0,3}\d[\d-]{3,}(?![\w-])")
 _WEAK_END = "한이가만고지기성시"  # 이 글자로 끝나는 이름은 다른 말의 앞부분(`지원한` · `최우수`)과 같을 수 있음
 _AFTER_NAME = re.compile(rf"{_PARTICLE}?(?![가-힣])")
-_NAME_ENDS = re.compile(rf"\s?(?:님|씨|귀하|{TITLES}|매니저|연구원)(?![가-힣]*급)|에게|께|\s{{0,3}}(?:[|\t(,:/<\n]|$)|(?:의)?\s?(?:20\d\d년\s?)?(?:{PAY_WORDS})")
+_TITLE_AFTER = re.compile(rf"\s?(?:님|씨|귀하|{TITLES}|매니저|연구원)(?![가-힣]*급)|에게|께|(?:의)?\s?(?:20\d\d년\s?)?(?:{PAY_WORDS})")
+_CELL_AFTER = re.compile(r"\s{0,3}(?:[|\t(,:/<\n]|$)")
 _CELL_BEFORE = re.compile(r"(?:^|[|\t\n:：,/>])[ *]{0,3}$")
 
 
@@ -228,22 +229,28 @@ class Staff:
                 yield Listed(m.start(), False)
 
     def _is_name_at(self, text: str, m: re.Match) -> bool:
-        """낱말의 처음이 이름인지. 뒤에는 조사나 직함만."""
+        """낱말의 처음이 이름인지."""
         word = m[0].casefold()
-        for length in range(2, min(len(word), self._longest) + 1):
-            for rest in (words[1:] for words in self._names.get(word[:length], ())):
-                if not rest and self._ends(text, m.start(), m.start() + length):
-                    return True
-                if rest and length == len(word) and re.match(r"\s+".join(("", *map(re.escape, rest))) + rf"(?:{_PARTICLE}|님|씨)?(?![가-힣A-Za-z])", text[m.end():m.end() + 80], re.I):
-                    return True
-        return False
+        lengths = range(2, min(len(word), self._longest) + 1)
+        return any(self._goes_on(text, m, length, words[1:]) for length in lengths for words in self._names.get(word[:length], ()))
 
-    def _ends(self, text: str, start: int, end: int) -> bool:
-        """두 글자 이름과 흔한 끝 글자의 이름은 뒤에 직함 · 급여 낱말이 오거나 칸이 이름만일 때만."""
-        name, after = text[start:end], text[end:end + 20]
-        if _NAME_ENDS.match(after) and (_CELL_BEFORE.search(text[max(0, start - 5):start]) or not re.match(r"\s{0,3}(?:[|\t(,:/<\n]|$)", after)):
-            return True
-        return len(name) > 2 and name[-1] not in _WEAK_END and _AFTER_NAME.match(after) is not None
+    def _goes_on(self, text: str, m: re.Match, length: int, rest: tuple[str, ...]) -> bool:
+        """이름의 첫 낱말 뒤가 이름의 나머지이거나, 이름이 끝나는 자리인지."""
+        if not rest:
+            return _is_whole_name(text, m.start(), m.start() + length)
+        pattern = r"\s+".join(("", *map(re.escape, rest))) + rf"(?:{_PARTICLE}|님|씨)?(?![가-힣A-Za-z])"
+        return length == len(m[0]) and re.match(pattern, text[m.end():m.end() + 80], re.I) is not None
+
+
+def _is_whole_name(text: str, start: int, end: int) -> bool:
+    """이름 뒤에는 조사나 직함만. 두 글자 이름과 흔한 끝 글자의 이름은 뒤에 직함 · 급여 낱말이 오거나 칸이 이름만일 때만."""
+    name, after = text[start:end], text[end:end + 20]
+    if _CELL_AFTER.match(after):
+        is_told = _CELL_BEFORE.search(text[max(0, start - 5):start]) is not None
+    else:
+        is_told = _TITLE_AFTER.match(after) is not None
+    is_common = len(name) < 3 or name[-1] in _WEAK_END
+    return is_told or (not is_common and _AFTER_NAME.match(after) is not None)
 
 
 @lru_cache(maxsize=8)

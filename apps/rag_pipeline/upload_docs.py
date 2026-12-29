@@ -113,7 +113,7 @@ JOB_ERRORS = error_responses({  # 경로 인자(job_id 문자열)뿐이라 422 �
 _HEADER = {"type": "string"}
 ORIGINAL_RESPONSES = {
     200: {"description": "올린 파일 그대로. Markdown 은 저장한 글이라, 화면 입력으로 올렸으면 서버가 쓴 머리말이 앞에 있음",
-          "content": {media_type: {"schema": {"type": "string", "format": "binary"}} for media_type in dict.fromkeys(f.media_type for f in FORMATS.values())},
+          "content": {media_type: {"schema": {"type": "string", "format": "binary"}} for media_type in dict.fromkeys(f.media_type.partition(";")[0] for f in FORMATS.values())},
           "headers": {"Content-Disposition": {"description": 'attachment; filename="<doc_id>_<doc_version>.<형식>"', "schema": _HEADER},
                       "Cache-Control": {"schema": _HEADER | {"const": "private, no-store"}},
                       "X-Content-Type-Options": {"schema": _HEADER | {"const": "nosniff"}}}},

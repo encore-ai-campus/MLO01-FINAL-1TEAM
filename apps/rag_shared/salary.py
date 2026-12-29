@@ -93,6 +93,20 @@ class _Page:
         right = min(end + NEAR, self._heads[head + 1])
         return _Window(range(first, max(first + 1, bisect_left(self.starts, right))), self._above[head])
 
+    def amount(self, line: str, at: int, start: int, end: int) -> _Amount:
+        """`at` 에서 시작하는 줄의 `start` ~ `end`."""
+        near = line[max(0, start - _RULE_BEFORE):end + _RULE_AFTER]
+        is_paid = YEARLY.search(line[max(0, start - 10):start]) is not None
+        return _Amount(at + start, at + end, self.unit_at(at + start), near, self.columns.of(at + start).name, is_paid)
+
+    def small_amounts(self, line: str) -> set[tuple[int, int]]:
+        """`단위: 백만원` 이 적힌 글의 표에서 두 자리 수."""
+        return {m.span() for m in _TWO_DIGITS.finditer(line)} if self._has_units and "|" in line else set()
+
+    @cached_property
+    def _has_units(self) -> bool:
+        return _IN_UNITS.search(self.text) is not None
+
     def _marks(self, has: Callable[[str], object]) -> _Marks:
         """적힌 대로 읽은 것과 벌어진 글자를 붙여 읽은 것 가운데 하나라도: 붙이면 `허준 님 월` 의 이름이 `님월` 에 묻힘."""
         return _Marks([bool(has(unit) or has(closed_up(unit))) for unit in self.units])
@@ -120,6 +134,10 @@ class _Page:
     @cached_property
     def in_units(self) -> _Marks:
         return self._marks(_IN_UNITS.search)
+
+    @cached_property
+    def has_someone(self) -> bool:
+        return self.listed.is_anywhere or self.named.is_anywhere
 
     @cached_property
     def signed(self) -> bool:
@@ -153,13 +171,9 @@ def pay_scores(title: str, body: str, who: People, staff: Staff | None = None) -
 
 def _amounts(page: _Page) -> Iterator[_Amount]:
     at = 0
-    has_units = _IN_UNITS.search(page.text) is not None
     for line in page.text.split("\n"):
-        small = {m.span() for m in _TWO_DIGITS.finditer(line)} if has_units and "|" in line else ()
-        for start, end in sorted(amount_spans(line).union(small)):
-            unit = page.unit_at(at + start)
-            column = page.columns.of(at + start).name
-            one = _Amount(at + start, at + end, unit, line[max(0, start - _RULE_BEFORE):end + _RULE_AFTER], column, YEARLY.search(line[max(0, start - 10):start]) is not None)
+        for start, end in sorted(amount_spans(line).union(page.small_amounts(line))):
+            one = page.amount(line, at, start, end)
             if _is_money(page, one, line[start:end]):
                 yield one
         at += len(line) + 1
@@ -176,13 +190,21 @@ def _is_money(page: _Page, one: _Amount, words: str) -> bool:
         return False
     if one.is_paid or _says_pay(page, one):
         return True
-    is_listed = page.tables.is_about_people(one.start) or (_COMMAS.search(page.units[one.unit]) and (page.listed.at[one.unit] or page.person.at[one.unit]))
-    return bool(is_listed or len(words) > 6) and page.pay.near(window)
+    is_long = len(words) > 6
+    return page.pay.near(window) and (is_long or _is_a_persons_cell(page, one))
+
+
+def _is_a_persons_cell(page: _Page, one: _Amount) -> bool:
+    if page.tables.is_about_people(one.start):
+        return True
+    names_someone = page.listed.at[one.unit] or page.person.at[one.unit]
+    return names_someone and _COMMAS.search(page.units[one.unit]) is not None
 
 
 def _says_pay(page: _Page, one: _Amount) -> bool:
     """급여를 말하는 글이 금액과 같은 문장이나 칸에 있음. 사람마다 급여를 적은 표는 모든 칸(합계 · 식대)."""
-    return page.pay.at[one.unit] or PAY.search(one.column) is not None or page.tables.is_ledger(one.start)
+    in_words = page.pay.at[one.unit] or PAY.search(one.column) is not None
+    return in_words or page.tables.is_ledger(one.start)
 
 
 def _score(page: _Page, one: _Amount) -> float:
@@ -193,7 +215,7 @@ def _score(page: _Page, one: _Amount) -> float:
         return 0
     is_ledger = page.tables.is_ledger(one.start) or (person >= 0.3 and page.tables.is_of_pay(one.start))
     says_pay |= is_ledger
-    is_rule = not is_ledger and (RULE.search(one.near) or RULE.search(one.column)) is not None
+    is_rule = not is_ledger and RULE.search(f"{one.column}\n{one.near}") is not None
     if says_pay:
         pay = 0.4
     elif page.pay.near(window):
@@ -208,14 +230,25 @@ def _score(page: _Page, one: _Amount) -> float:
 def _person(page: _Page, one: _Amount, window: _Window, says_pay: bool) -> float:
     """사람이 얼마나 가까운지. 직급별 기준표의 앞뒤에 있는 사람은 그 금액의 주인이 아님."""
     unit = page.units[one.unit]
-    in_row = page.tables.is_about_people(one.start) or (not page.tables.is_scale(one.start) and (page.person.at[one.unit] or page.who.is_someone(one.column)))
-    if in_row and not says_pay and page.who.is_handler(unit):
+    in_row = _is_in_row(page, one)
+    only_name = in_row and not says_pay
+    if only_name and page.who.is_handler(unit):
         return 0.1
     if page.listed.at[one.unit]:
         return 0.5
-    if in_row or (says_pay and (ONLY_ONE.search(unit) or page.signed)):
-        return 0.4
-    return _person_nearby(page, one, window, says_pay)
+    owns_pay = says_pay and _is_known_without_a_name(page, unit)
+    return 0.4 if in_row or owns_pay else _person_nearby(page, one, window, says_pay)
+
+
+def _is_in_row(page: _Page, one: _Amount) -> bool:
+    """사람이 금액과 같은 문장이나 표의 줄 · 열에 있음."""
+    if page.tables.is_about_people(one.start):
+        return True
+    return not page.tables.is_scale(one.start) and (page.person.at[one.unit] or page.who.is_someone(one.column))
+
+
+def _is_known_without_a_name(page: _Page, unit: str) -> bool:
+    return ONLY_ONE.search(unit) is not None or page.signed
 
 
 def _person_nearby(page: _Page, one: _Amount, window: _Window, says_pay: bool) -> float:
@@ -228,5 +261,5 @@ def _person_nearby(page: _Page, one: _Amount, window: _Window, says_pay: bool) -
         return 0.3
     if page.person.near(window):
         return 0.2
-    is_told = page.personal.near(window) or (says_pay and (page.listed.is_anywhere or page.named.is_anywhere))
-    return 0.1 if is_told else 0
+    is_told = says_pay and page.has_someone
+    return 0.1 if is_told or page.personal.near(window) else 0

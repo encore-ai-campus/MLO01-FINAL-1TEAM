@@ -43,12 +43,17 @@ class _Page:
         return [item for item in self.read if isinstance(item, PageTable) or id(item) in stay]
 
 
+def _check_copying(pdf: pdfplumber.PDF, limits: Limits) -> None:
+    """글 추출을 막아 둔 파일."""
+    if limits.copy_ban is not None and not pdf.doc.is_extractable:
+        raise ConvertError("COPY_FORBIDDEN")
+
+
 def read_pdf(data: bytes, limits: Limits, notices: Notices, pictures: Pictures | None = None) -> list[Block]:
     words = limits.copy_ban or ()
     try:
         with pdfplumber.open(io.BytesIO(data), pages=range(1, limits.max_pages + 2)) as pdf:
-            if limits.copy_ban is not None and not pdf.doc.is_extractable:
-                raise ConvertError("COPY_FORBIDDEN")
+            _check_copying(pdf, limits)
             pages = list(_pages(pdf, limits.max_pages, notices))
     except (ConvertError, RecursionError):
         raise

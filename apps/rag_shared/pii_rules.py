@@ -102,7 +102,9 @@ def _registration(m: re.Match, written: Written) -> float:
     front, back = m[1], m[2]
     if back[1:] == "******" or not _is_time(f"2000{front[2:]}", "%Y%m%d"):
         return 0
-    if "주민" not in _before(m) + written.column(m).name and _is_companys(m, written):  # `주민(법인)등록번호` 처럼 함께 적은 칸은 사람의 것일 수 있음
+    if "주민" in _before(m) + written.column(m).name:  # `주민(법인)등록번호` 처럼 함께 적은 칸은 사람의 것일 수 있음
+        return 0.85
+    if _is_companys(m, written):
         return 0
     return 0.85 if _near_registration(m, written) else 0.5
 
