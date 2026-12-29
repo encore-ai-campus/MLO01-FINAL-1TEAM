@@ -26,10 +26,13 @@ def test_the_limit_does_not_cut_the_savepoint_statements(caplog, monkeypatch, sl
     class Conn:
         transaction = Savepoint
 
+        async def fetch(self, *args):  # 화면에 보인 근거
+            return []
+
     async def move(*args):
         done.append("moved")
         return True
     monkeypatch.setattr(trail_store, "_move", move)
     monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 0.05)
-    assert asyncio.run(trail_store.link(Conn(), UUID(int=1), "qa-" + "0" * 32, "all")) is True
+    assert asyncio.run(trail_store.link(Conn(), UUID(int=1), "qa-" + "0" * 32, "all")) == trail_store.Link(True)
     assert done == ["made", "moved", "released"] and not caplog.records
