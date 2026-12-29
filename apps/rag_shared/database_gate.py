@@ -71,8 +71,10 @@ class RefuseWithoutDatabase:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or self._may_enter(scope):
             return await self.app(scope, receive, send)
-        trace = self.trace_id(Request(scope))
-        log.error("DB 가 죽어 있어 받지 않음", extra={"event": "request.error", "trace_id": trace, "code": "SERVICE_UNAVAILABLE"})
+        request = Request(scope)
+        trace = self.trace_id(request)
+        if metrics.CHECK not in request.headers:  # 상대 앱이 몇 초마다 묻는 것에 사람의 요청이 막힌 줄이 묻히지 않게
+            log.error("DB 가 죽어 있어 받지 않음", extra={"event": "request.error", "trace_id": trace, "code": "SERVICE_UNAVAILABLE"})
         await error_response(503, {"code": "SERVICE_UNAVAILABLE", "message": UNAVAILABLE_MESSAGE, "trace_id": trace})(scope, receive, send)
 
     def _may_enter(self, scope: Scope) -> bool:

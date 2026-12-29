@@ -514,6 +514,8 @@ def test_without_the_database_every_other_request_ends_at_the_door(app_and_path,
     error = response.json()["error"]
     assert error["code"] == "SERVICE_UNAVAILABLE" and error["trace_id"] and response.headers["cache-control"] == "no-store"
     assert [(r.event, r.trace_id) for r in caplog.records if getattr(r, "event", "") == "request.error"] == [("request.error", error["trace_id"])]
+    caplog.clear()
+    assert request(app, "GET", "/slow", headers={metrics.CHECK: "1"}).status_code == 503 and not caplog.records  # 상대 앱의 확인은 막기만 함
     assert request(app, "GET", metrics.PATH).status_code == 200  # 감시는 DB 가 죽은 동안에도 읽음
     app.state.servers["db"].alive = True
     assert request(app, "GET", "/no-such-path").status_code == 404
