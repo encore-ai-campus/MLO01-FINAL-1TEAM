@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable
+from contextlib import suppress
 from typing import Any
 
 from rag_shared import metrics
@@ -58,16 +59,17 @@ class Probe:
         """다음 간격을 기다리지 않고 바로 묻게 함."""
         self._hurry.set()
 
+    async def _rest(self) -> None:
+        with suppress(TimeoutError):
+            async with asyncio.timeout(EVERY_S):
+                await self._hurry.wait()
+
     async def watch(self) -> None:
         try:
             while True:
                 self._hurry.clear()
                 await self.look(time.monotonic())
-                try:
-                    async with asyncio.timeout(EVERY_S):
-                        await self._hurry.wait()
-                except TimeoutError:
-                    pass
+                await self._rest()
         finally:
             if self._close is not None:
                 await self._close()

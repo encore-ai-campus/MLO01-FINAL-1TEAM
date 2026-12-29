@@ -96,12 +96,12 @@ class CheckFailed(Exception):
     다른 원인 예외의 글은 값이 들 수 있어 로그에 넣지 않음(logs.py)."""
 
 
-def error_response(http_status: int, code: str, message: str, trace_id: str, *, headers=None, extra: dict | None = None) -> JSONResponse:
+def error_response(http_status: int, error: dict, headers=None) -> JSONResponse:
+    """`error` 는 `code` · `message` · `trace_id` 와 더할 필드."""
     headers = {**(headers or {}), "Cache-Control": "no-store"}  # 모든 오류 응답: 요청자마다 다른 판정(원문 403·404 등)이 공유 캐시에 남지 않게
     if http_status == 401:  # 모든 401 에(RFC 9110 15.5.2, 약속서 00 4.2). 본문은 그대로
         headers["WWW-Authenticate"] = "Bearer"
-    return JSONResponse({"error": {"code": code, "message": message, "trace_id": trace_id, **(extra or {})}},
-                        status_code=http_status, headers=headers)
+    return JSONResponse({"error": error}, status_code=http_status, headers=headers)
 
 
 def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str], *,
@@ -112,7 +112,7 @@ def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str], *,
     def _error(request: Request, http_status: int, code: str, message: str, headers=None, extra: dict | None = None) -> JSONResponse:
         if on_error is not None:
             on_error(request, http_status, (extra or {}).get("issues") or [code])
-        return error_response(http_status, code, message, trace_id(request), headers=headers, extra=extra)
+        return error_response(http_status, {"code": code, "message": message, "trace_id": trace_id(request), **(extra or {})}, headers)
 
     @app.exception_handler(ApiError)
     async def api_error(request: Request, exc: ApiError):

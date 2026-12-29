@@ -79,7 +79,7 @@ from rag_shared.chunking import Chunk, Cut
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
-from rag_shared.engine_health import EMBEDDING, TEXT_READING
+from rag_shared.engine_health import EMBEDDING
 from rag_shared.policy.document_view import Viewer, restored_view
 from rag_shared.processing import Branch, Processed, process_document, read_source
 from rag_shared.review_tasks import DocTask, open_task, refresh_flags, reject_pending
@@ -327,7 +327,8 @@ class Worker:
             should_archive = await self._run(conn, job)
         finally:
             await turn.give()
-        if should_archive and self.archive_store is not None and self.servers.states.alive(ARCHIVE):  # 죽었으면 5분 대조가 이어서 함
+        can_archive = self.archive_store is not None and self.servers.states.alive(ARCHIVE)  # 죽었으면 5분 대조가 이어서 함
+        if should_archive and can_archive:
             kwargs = {"timeout_s": self.archive_io_timeout_s} if self.archive_io_timeout_s is not None else {}
             await archive_document(conn, self.archive_store, job.lineage, **kwargs)
         return True
@@ -687,8 +688,7 @@ async def main() -> None:
             background += servers.states.start()
             closed_gate = ClosedNotice()
             async with scan_reader() as text_reader:
-                if text_reader is not None:
-                    text_reader.server = servers.states[TEXT_READING]
+                servers.tell(text_reader)
                 await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
                                               name=f"{socket.gethostname()}:{os.getpid()}:{n}",
                                               embed_max_tokens=cfg.embed_max_tokens,

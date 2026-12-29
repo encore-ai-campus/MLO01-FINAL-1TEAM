@@ -16,7 +16,7 @@ from rag_pipeline.storage import ArchiveStore, OriginalStore, StorageError
 from rag_shared.database_gate import DB
 from rag_shared.engine_health import EMBEDDING, TEXT_READING, Engines
 from rag_shared.server_state import InThread, OverOneConnection, Probe, ServerStates
-from rag_shared.text_reading import BUSY
+from rag_shared.text_reading import BUSY, TextReader
 from rag_shared.text_reading.settings import TextReadingSettings
 
 ORIGINAL, ARCHIVE, APP = "original_store", "archive_store", "app"
@@ -80,6 +80,10 @@ class JobServers:
     states: ServerStates = field(default_factory=ServerStates)
     waiting: dict[str, set[uuid.UUID]] = field(default_factory=lambda: defaultdict(set))  # 죽은 서버 → 그것을 기다리는 작업
 
+    def tell(self, reader: TextReader | None) -> None:
+        if reader is not None:
+            reader.server = self.states[TEXT_READING]
+
     def require(self, name: str) -> None:
         if not self.states.alive(name):
             raise JobError(DOWN[name])
@@ -87,7 +91,9 @@ class JobServers:
     async def blame(self, job, code: str) -> str:
         """일시 오류가 죽은 서버 때문이면 그 서버의 코드. 살아 있는데 실패한 작업만 횟수를 씀."""
         name = _behind(job, code)
-        if code in DOWN.values() or name not in self.states or await self.states[name].confirm():
+        if code in DOWN.values() or name not in self.states:
+            return code
+        if await self.states[name].confirm():
             return code
         return DOWN[name]
 

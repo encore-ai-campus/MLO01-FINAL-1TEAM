@@ -33,8 +33,10 @@ class RefuseWithoutDatabase:
             return await self.app(scope, receive, send)
         trace = self.trace_id(Request(scope))
         log.error("DB 가 죽어 있어 받지 않음", extra={"event": "request.error", "trace_id": trace, "code": "SERVICE_UNAVAILABLE"})
-        await error_response(503, "SERVICE_UNAVAILABLE", UNAVAILABLE_MESSAGE, trace)(scope, receive, send)
+        await error_response(503, {"code": "SERVICE_UNAVAILABLE", "message": UNAVAILABLE_MESSAGE, "trace_id": trace})(scope, receive, send)
 
     def _may_enter(self, scope: Scope) -> bool:
         states: ServerStates | None = getattr(scope["app"].state, "servers", None)
-        return states is None or states.alive(DB) or scope["path"].removeprefix(scope.get("root_path", "")) in self.open
+        if states is None or states.alive(DB):
+            return True
+        return scope["path"].removeprefix(scope.get("root_path", "")) in self.open
