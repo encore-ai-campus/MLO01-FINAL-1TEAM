@@ -45,7 +45,7 @@ async def write_now(pool, action: str, trace_id: str, write: Callable[..., Await
             return False
     task = _start(run())
     done, _ = await asyncio.wait({task}, timeout=WRITE_LIMIT_S + GIVE_UP_AFTER_S)  # 기다리는 쪽이 취소돼도 작업은 취소하지 않음
-    return task in done and not task.cancelled() and task.result()  # 앱이 끝나며 `drain` 이 멈춘 쓰기도 못 쓴 것
+    return any(not t.cancelled() and t.result() for t in done)  # 앱이 끝나며 `drain` 이 멈춘 쓰기도 못 쓴 것
 
 
 def _start(writing: Coroutine) -> asyncio.Task:

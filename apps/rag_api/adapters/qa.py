@@ -33,9 +33,14 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
         try:
             trail.finish(trace_id, response)
             saved = await trail_store.save(state, trail, asked)
-        finally:  # 저장과 겹치면 저장이 늦어져 볼 수 없는 문서가 있다는 것이 응답 시간으로 드러남. 저장이 실패하거나 끊겨도 남김
-            for detail in trail.denied:
-                audit_later(state.pool, trace_id, asked.user_id, detail, asked.ip)
+        finally:  # 저장이 실패하거나 끊겨도
+            _audit_denials(state.pool, trail, asked, trace_id)
     if not saved:  # `finally` 뒤라 위의 예외를 가리지 않음
         raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
     return response
+
+
+def _audit_denials(pool, trail: AnswerTrail, asked: trail_store.Asked, trace_id: str) -> None:
+    """저장이 끝난 뒤에 부름: 저장과 겹치면 저장이 늦어져 볼 수 없는 문서가 있다는 것이 응답 시간으로 드러남."""
+    for detail in trail.denied:
+        audit_later(pool, trace_id, asked.user_id, detail, asked.ip)
