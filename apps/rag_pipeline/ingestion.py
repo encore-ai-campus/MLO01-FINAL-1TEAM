@@ -75,6 +75,13 @@ async def put_raw(state, doc_id: str, data: bytes, reservation: UploadReservatio
         return await asyncio.to_thread(state.original_store.put_version, doc_id, reservation, data, reservation.sha256)
 
 
+def _require_store(request: Request) -> None:
+    """원본 저장소가 죽은 것을 알면 바로 끝냄: 읽고 쓰는 상한까지 기다리지 않게."""
+    states = getattr(request.app.state, "servers", None)
+    if states is not None and not states.alive(ORIGINAL):
+        raise ApiError(503, "SERVICE_UNAVAILABLE", UNAVAILABLE_MESSAGE)
+
+
 class _UploadDenied(ApiError):
     """문서 접근 거부의 감사 사유는 HTTP 오류 본문에 노출하지 않습니다."""
 
@@ -179,8 +186,7 @@ async def _revision_target(request: Request, who: Reader, doc_id: str) -> DocInf
 @router.post("", status_code=202, summary="문서 올리기", openapi_extra=UPLOAD_BODY, responses=UPLOAD_RESPONSES)
 async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_role)]) -> Accepted:
     """multipart: `file`(설정 `upload_formats.allowed`), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(`source_header.FORM_KEYS`)."""
-    if (states := getattr(request.app.state, "servers", None)) is not None and not states.alive(ORIGINAL):  # 파일을 다 받은 뒤에 실패하지 않게
-        raise ApiError(503, "SERVICE_UNAVAILABLE", UNAVAILABLE_MESSAGE)
+    _require_store(request)  # 파일을 다 받은 뒤에 실패하지 않게
     form = await request.form()
     file, mode, target = form.get("file"), form.get("mode"), str(form.get("doc_id") or "").strip()
     source_format = upload_format(file, request_policy(request, "upload_formats").allowed)
@@ -323,6 +329,7 @@ async def rejected_original(request: Request, doc_id: str, version_id: UUID, ctx
     except Unseen as e:
         await state.intake.acl_denied(ctx.user_id, denial_detail(ctx, doc_id, version_original.VIA, e.reason, tid), ip, tid)
         raise not_found() from None
+    _require_store(request)
     source_format, file = await version_original.read(state.original_store, receipt, state.cfg.s3_io_timeout_s)
     await audit.try_record(state.pool, tid, "doc_view", ctx.user_id, None, opened.detail(ctx, tid), ip)
     return Response(file, media_type=FORMATS[source_format].media_type, headers={

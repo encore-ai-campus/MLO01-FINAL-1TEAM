@@ -3,6 +3,7 @@ import json
 import uuid
 
 import pytest
+from engine_server import ask_now
 from formats_common import FILES
 from openapi_check import check
 from test_api_documents_admin import _as, _ctx
@@ -11,8 +12,10 @@ from test_upload_markdown import approve, audited, converted, markdown, reject
 
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from rag_pipeline import ingestion, version_original
+from rag_pipeline.server_check import ORIGINAL
 from rag_pipeline.storage import StorageTransientError
 from rag_shared.errors import ApiError
+from rag_shared.server_state import Probe, ServerStates
 
 TEXT = "## 제1조 (연락)\n담당은 010-2345-6789 이다.\n"
 
@@ -127,6 +130,30 @@ def test_other_versions_and_lost_originals_are_not_given(on_site, monkeypatch): 
         await approve(s, published, first)
         assert (await original(s, published, first)).status_code == 409  # 게시된 판
         assert await audited(s, "doc_view") == [] == await audited(s, "acl_denied")
+    on_site(go)
+
+
+def test_a_store_known_to_be_dead_is_not_waited_for(on_site, monkeypatch):  # noqa: F811
+    """볼 수 없는 사람의 404 와 감사, 반려가 아닌 판의 409 는 저장소와 상관없이 전과 같음."""
+    async def go(s):
+        waiting = await converted(s, "docx")
+        doc_id, version = await turned_down(s)
+        dead, reads = True, []
+
+        async def answers():
+            if dead:
+                raise ConnectionRefusedError
+        s.apps[0].state.servers = states = ServerStates()
+        states.add(ORIGINAL, Probe(answers))
+        await ask_now(states[ORIGINAL])
+        read = s.apps[0].state.original_store.read_version
+        monkeypatch.setattr(s.apps[0].state.original_store, "read_version", lambda *args: reads.append(args) or read(*args))
+        assert [(await original(s, *asked)).status_code for asked in ((doc_id, version), (doc_id, version, "hr"), waiting)] == [503, 404, 409]
+        assert (await s.upload("새 문서.md", TEXT.encode())).status_code == 503
+        assert reads == [] == await audited(s, "doc_view") and [d["reason"] for d in await audited(s, "acl_denied")] == ["dept_forbidden"]
+        dead = False
+        await ask_now(states[ORIGINAL])
+        assert (await original(s, doc_id, version)).status_code == 200 and len(reads) == 1
     on_site(go)
 
 
