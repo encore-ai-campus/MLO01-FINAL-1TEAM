@@ -6,6 +6,7 @@
 import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
@@ -13,7 +14,7 @@ from uuid import UUID
 from rag_api.audit.later import write_later
 from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.snapshot import AppSettingsSnapshot
-from rag_shared.audit import got_answer, record
+from rag_shared.audit import got_answer, record, write_failed
 from rag_shared.current_version import KST
 
 log = logging.getLogger(__name__)
@@ -27,6 +28,11 @@ PENDING_SQL = ("INSERT INTO answer_pending (trace_id, user_id, ip_address, answe
 DATA_VERSION_SQL = "SELECT max(updated_at) FROM document"
 # 본인 것이고 기한 안이면 지우면서 돌려주는 DB 함수(`rag_app` 은 이 표를 읽거나 지우지 못함)
 TAKE_SQL = "SELECT event::text, run::text, ip_address, answered_at FROM fn_take_answer_pending($1, $2)"
+# 저장과 신고가 어느 차례로 와도 나중에 온 쪽이 이음: 둘 다 답변 번호의 잠금을 먼저 잡고, 저장이 아직이면 신고가 줄을 남김.
+# 잠금과 읽기는 다른 문장이어야 함: 한 문장이면 기다리는 동안 상대가 커밋한 줄이 보이지 않음
+LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
+WAIT_SQL = "INSERT INTO answer_pending_feedback (feedback_id, created_at, trace_id, user_id) VALUES ($1, $2, $3, $4)"
+LINK_SQL = "SELECT fn_link_pending_feedback($1, $2)"  # 그 사람이 남긴 줄을 지우며 신고에 번호를 적고, 이은 수를 돌려줌
 LINK_LIMIT_S = 1.0  # 잇느라 신고가 기다리는 시간 상한(다른 트랜잭션의 잠금 등)
 
 
@@ -58,9 +64,17 @@ def save_later(state, trail: AnswerTrail, asked: Asked) -> None:
 
 
 async def _save(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> None:
-    write = _write_both if asked.mode == "all" else _hold
     async with conn.transaction():
-        await write(conn, await _build(conn, versions, trail, asked))
+        kept = await _build(conn, versions, trail, asked)
+        await conn.execute(LOCK_SQL, trail.trace_id)
+
+        async def link_waiting() -> int:
+            return await conn.fetchval(LINK_SQL, trail.trace_id, asked.user_id)
+        if asked.mode == "all":
+            await _write_both(conn, kept)
+            await _try(conn, trail.trace_id, link_deadline(), link_waiting)  # 잇지 못해도 감사 줄은 남음
+        else:
+            await (_write_both if await link_waiting() else _hold)(conn, kept)
 
 
 async def _build(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> Kept:
@@ -78,27 +92,66 @@ async def _hold(conn, kept: Kept) -> None:
     await conn.execute(PENDING_SQL, kept.event["trace_id"], kept.user_id, kept.ip, kept.answered_at, _json(kept.event), kept.run)
 
 
-async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str) -> bool | None:
-    """피드백이 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변인지. 실패해서 모르면 None 이고, 부르는 쪽이
-    트랜잭션을 마친 뒤 `move_later` 를 부름. 한 SAVEPOINT 라 무엇이 실패하거나 오래 걸려도 이 안의 일만 되돌아가고 신고는 들어감."""
-    if answer_trace_id is None or mode == "off":
+def link_deadline() -> float:
+    return asyncio.get_running_loop().time() + LINK_LIMIT_S
+
+
+async def link(conn, user_id: UUID, trace_id: str, deadline: float) -> bool | None:
+    """피드백이 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변인지. 저장이 아직이거나 받은 답변이 아니면 False 이고, 부르는
+    쪽이 신고를 넣은 뒤 `wait_for_answer` 를 부름. 실패해서 모르면 None 이고, 트랜잭션을 마친 뒤 `link_later` 를 부름."""
+    async def find() -> bool:
+        await conn.execute(LOCK_SQL, trace_id)
+        return await _move(conn, user_id, trace_id) or await got_answer(conn, user_id, trace_id)
+    return await _try(conn, trace_id, deadline, find)
+
+
+async def wait_for_answer(conn, user_id: UUID, trace_id: str, report, deadline: float) -> bool | None:
+    """아직 저장되지 않은 답변의 신고(`feedback_id`, `created_at`)를 남겨 저장이 잇게 함. 남기지 못하면 None(`link` 와 같음)."""
+    async def leave() -> bool:
+        await conn.execute(WAIT_SQL, *report, trace_id, user_id)
         return False
+    return await _try(conn, trace_id, deadline, leave)
+
+
+async def _try(conn, trace_id: str, deadline: float, step: Callable[[], Awaitable]):
+    """한 SAVEPOINT 라 무엇이 실패하거나 오래 걸려도 이 안의 일만 되돌아가고 신고(감사 줄)는 들어감. SAVEPOINT 를 만들고 푸는 문장은 시간
+    상한 밖: 그 문장이 끊기면 바깥 트랜잭션까지 못 쓰게 됨."""
     try:
-        async with asyncio.timeout(LINK_LIMIT_S), conn.transaction():
-            return await _move(conn, user_id, answer_trace_id) or await got_answer(conn, user_id, answer_trace_id)
-    except Exception as e:  # 신고에 답변의 번호를 적지 못함. 기록을 잃은 것은 아님: 임시 줄은 `move_later` 가 옮기고, 그것도 실패하면 `audit.write_failed`
-        log.warning("답변과 피드백을 잇지 못함 %s", type(e).__name__,
-                    extra={"event": "feedback.link_failed", "trace_id": answer_trace_id, "code": type(e).__name__})
+        async with conn.transaction(), asyncio.timeout_at(deadline):
+            return await step()
+    except Exception as e:
+        _link_failed(trace_id, e)
         return None
 
 
-def move_later(pool, user_id: UUID, trace_id: str) -> None:
-    """잇지 못한 답변의 옮기기만 응답 뒤에 한 번 더: 신고는 이미 받아 다시 오지 않고, 임시 줄은 기한 뒤 지워짐. 옮길 줄이 없으면
-    아무 일도 없음. 그사이 다시 온 신고와는 같은 줄의 잠금으로 차례가 정해져 한쪽만 옮김."""
+def _link_failed(trace_id: str, error: Exception) -> None:
+    """신고에 답변의 번호를 적지 못함. 기록을 잃은 것은 아님(그것은 `audit.write_failed`)."""
+    log.warning("답변과 피드백을 잇지 못함 %s", type(error).__name__,
+                extra={"event": "feedback.link_failed", "trace_id": trace_id, "code": type(error).__name__})
+
+
+def link_later(pool, user_id: UUID, trace_id: str, report, mode: str) -> None:
+    """잇지 못한 신고를 응답 뒤에 한 번 더: 신고는 이미 받아 다시 오지 않고, 임시 줄은 기한 뒤 지워짐. 답변이 아직 저장되지 않았으면
+    남긴 줄을 저장이 이음. 또 실패하면, 감사 줄이 따로 있는 답변은 잇기만 놓친 것이고 아니면 기록을 잃은 것."""
+    # shortcut: `feedback_only` 에서 `all` 로 바꾼 직후라 임시 줄이 있던 답변도 여기서는 감사 줄이 있다고 봄, 그 알림을 놓치는 일이 실제로 생기면 가름
+    recorded = mode == "all"
+
     async def again(conn) -> None:
+        nonlocal recorded
         async with conn.transaction():
-            await _move(conn, user_id, trace_id)
-    write_later(pool, ACTION, trace_id, again)
+            await conn.execute(LOCK_SQL, trace_id)
+            found = await got_answer(conn, user_id, trace_id)
+            recorded = recorded or found
+            await conn.execute(WAIT_SQL, *report, trace_id, user_id)
+            if found or await _move(conn, user_id, trace_id):
+                await conn.execute(LINK_SQL, trace_id, user_id)
+
+    def failed(action: str, trace_id: str, error: Exception) -> None:
+        if recorded:
+            _link_failed(trace_id, error)
+        else:
+            write_failed(action, trace_id, error)
+    write_later(pool, ACTION, trace_id, again, failed)
 
 
 async def _move(conn, user_id: UUID, trace_id: str) -> bool:
