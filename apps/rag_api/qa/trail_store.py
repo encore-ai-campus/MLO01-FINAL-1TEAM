@@ -82,11 +82,12 @@ async def _hold(conn, kept: Kept) -> None:
 
 async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str) -> bool | None:
     """피드백이 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변인지. 실패해서 모르면 None 이고, 부르는 쪽이
-    트랜잭션을 마친 뒤 `move_later` 를 부름. 한 SAVEPOINT 라 무엇이 실패하거나 오래 걸려도 이 안의 일만 되돌아가고 신고는 들어감."""
+    트랜잭션을 마친 뒤 `move_later` 를 부름. 한 SAVEPOINT 라 무엇이 실패하거나 오래 걸려도 이 안의 일만 되돌아가고 신고는 들어감.
+    SAVEPOINT 를 만들고 푸는 문장은 시간 상한 밖: 그 문장이 끊기면 바깥 트랜잭션까지 못 쓰게 됨."""
     if answer_trace_id is None or mode == "off":
         return False
     try:
-        async with asyncio.timeout(LINK_LIMIT_S), conn.transaction():
+        async with conn.transaction(), asyncio.timeout(LINK_LIMIT_S):
             return await _move(conn, user_id, answer_trace_id) or await got_answer(conn, user_id, answer_trace_id)
     except Exception as e:  # 신고에 답변의 번호를 적지 못함. 기록을 잃은 것은 아님: 임시 줄은 `move_later` 가 옮기고, 그것도 실패하면 `audit.write_failed`
         log.warning("답변과 피드백을 잇지 못함 %s", type(e).__name__,
