@@ -46,19 +46,22 @@ def _amounts(page: Page) -> Iterator[Amount]:
 
 def _is_money(page: Page, one: Amount) -> bool:
     """단위도 쉼표도 없는 수는 급여를 말하는 글이 같은 문장이나 칸에 있거나, 급여를 말하는 곳에 있는 사람 표의 값일 때만."""
-    window, words = page.window(one.start, one.end), page.text[one.start:one.end]
+    words = page.text[one.start:one.end]
     if TWO_DIGITS.fullmatch(words):
-        return page.in_units.near(window) and page.tables.is_about_people(one.start)
+        return page.in_units.near(page.window(one.start, one.end)) and page.tables.is_about_people(one.start)
     if is_clear_amount(words):
         return True
+    if not (one.is_paid or _says_pay(page, one) or _is_told_nearby(page, one, words)):  # 급여를 말하지 않는 긴 숫자 줄에서 나머지를 보지 않음
+        return False
     before = page.text[max(0, one.start - 12):one.start]
     is_a_number = page.is_a_number(one.start) and _AFTER_PAY.search(before) is None
-    if is_a_number or _NOT_MONEY.search(before + words):
+    return not is_a_number and _NOT_MONEY.search(before + words) is None
+
+
+def _is_told_nearby(page: Page, one: Amount, words: str) -> bool:
+    if not page.pay.is_anywhere:
         return False
-    if one.is_paid or _says_pay(page, one):
-        return True
-    is_told = len(words) > 6 or _is_a_persons_cell(page, one)
-    return is_told and page.pay.near(window)
+    return page.pay.near(page.window(one.start, one.end)) and (len(words) > 6 or _is_a_persons_cell(page, one))
 
 
 def _is_a_persons_cell(page: Page, one: Amount) -> bool:
