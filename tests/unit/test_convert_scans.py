@@ -1,6 +1,5 @@
 """스캔한 쪽: 어느 쪽을 그림으로 읽는지, 읽은 글이 문서가 되는 규칙, 검수자에게 알리는 것, 프로세스 사이의 주고받기."""
 import asyncio
-import dataclasses
 import io
 import json
 import time
@@ -192,17 +191,6 @@ class Reader:
 def converted(data, reader, kind="pdf", limits=LIMITS, **policy):
     reading = process.Reading.of(reader, DEFAULT_SCAN.model_copy(update=policy))
     return asyncio.run(process.convert(data, kind, limits, reading))
-
-
-@pytest.mark.parametrize("pages, asked", [((SCAN, SCAN), 1), ((lines("제1조(목적) 여비를 정한다."),), 0)])
-def test_what_to_ask_first_is_asked_once_before_the_first_picture(pages, asked):
-    reader, seen = Reader(), []
-
-    async def ask():
-        seen.append(reader.seen)
-    reading = dataclasses.replace(process.Reading.of(reader, DEFAULT_SCAN), ask_first=ask)
-    asyncio.run(process.convert(pdf(*pages), "pdf", LIMITS, reading))
-    assert seen == [0] * asked
 
 
 def test_the_worker_reads_the_pictures_of_the_child():

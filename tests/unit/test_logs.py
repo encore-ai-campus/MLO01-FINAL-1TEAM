@@ -63,8 +63,10 @@ def test_access_log_has_no_search_words_and_no_person(caplog, monkeypatch, asked
     access = logging.getLogger("uvicorn.access")
     monkeypatch.setattr(access, "filters", [])
     monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    monkeypatch.setattr(logging.getLogger("httpx"), "level", logging.NOTSET)
     logs.setup("test")
     logs.setup("test")
+    assert logging.getLogger("httpx").level == logging.WARNING  # 서버 상태를 묻는 줄이 쌓이지 않게
     access.addHandler(caplog.handler)
     try:
         access.warning('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", asked, "1.1", 200)

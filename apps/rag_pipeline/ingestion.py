@@ -25,6 +25,7 @@ from rag_pipeline.intake_store import Job, PgIntake, Reservation, S3_IO_TIMEOUT_
 from rag_pipeline.settings_snapshot import request_pipe_departments
 from rag_pipeline.storage import UploadReservation, VersionRef
 from rag_pipeline.take_in import Arrival, take_in
+from rag_pipeline.server_check import ORIGINAL
 from rag_pipeline.upload_docs import EVENTS_RESPONSES, JOB_ERRORS, ORIGINAL_RESPONSES, UPLOAD_BODY, UPLOAD_RESPONSES, Accepted, JobView
 from rag_pipeline.upload_file import read_upload, upload_format
 from rag_pipeline.warning_codes import normalize_warning_codes
@@ -32,7 +33,7 @@ from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
-from rag_shared.errors import NOT_ALLOWED, ApiError
+from rag_shared.errors import NOT_ALLOWED, UNAVAILABLE_MESSAGE, ApiError
 from rag_shared.policy import ADMIN
 from rag_shared.policy.document_view import Reader, can_view
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
@@ -178,6 +179,8 @@ async def _revision_target(request: Request, who: Reader, doc_id: str) -> DocInf
 @router.post("", status_code=202, summary="문서 올리기", openapi_extra=UPLOAD_BODY, responses=UPLOAD_RESPONSES)
 async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_role)]) -> Accepted:
     """multipart: `file`(설정 `upload_formats.allowed`), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(`source_header.FORM_KEYS`)."""
+    if (states := getattr(request.app.state, "servers", None)) is not None and not states.alive(ORIGINAL):  # 파일을 다 받은 뒤에 실패하지 않게
+        raise ApiError(503, "SERVICE_UNAVAILABLE", UNAVAILABLE_MESSAGE)
     form = await request.form()
     file, mode, target = form.get("file"), form.get("mode"), str(form.get("doc_id") or "").strip()
     source_format = upload_format(file, request_policy(request, "upload_formats").allowed)

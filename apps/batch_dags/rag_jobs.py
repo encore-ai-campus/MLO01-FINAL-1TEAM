@@ -6,9 +6,12 @@
 운영: DAG 는 모두 꺼진 채 등록됨. DB 증분과 앱 배포가 끝난 뒤 켬.
 - 처음 한 번, 모두 켜기: `airflow dags unpause --treat-dag-id-as-regex '^rag_' --yes` (손으로 꺼 둔 것도 켜짐)
 - 켤 때 시각이 지난 지 10분 안이면 그 한 번은 바로 돎
-- 시각이 없는 DAG(묶음에서 도는 작업)도 켜 둠. 그래야 시각을 바꿨을 때 다시 켜지 않아도 돎
+- 시각이 없는 DAG(묶음이나 앞 작업의 DAG 에서 도는 작업)도 켜 둠. 그래야 시각을 바꿨을 때 다시 켜지 않아도 돎
 - 판을 올려 작업이 더해지면 그 DAG 만 켬: `airflow dags unpause rag_<작업>`
 - 손으로 끈 것(`airflow dags pause rag_<작업>`)은 파일을 다시 읽거나 스케줄러를 다시 띄워도 꺼진 채임. 묶음에서 도는 작업은 자기 DAG 를 꺼도 묶음에서 돎
+- 앞 작업 뒤에 도는 것(`rag_expire_due` 의 `quarterly_overdue`, `rag_law_sync` 의 `knowledge_upkeep`)도 같음. 앞 작업의 DAG 를 끄면 뒤 작업도 멈춤
+- `rag_job_schedule` 에 뒤 작업의 시각을 따로 적으면 자기 DAG 에서 그 시각에 돌고, 앞 작업이 끝나기를 기다리지 않음
+- 묶음을 옮기려면 새벽 작업 모두에 같은 시각을 적음(`purge_offboarded` 는 적지 않아도 `maintain` 을 따라감). 적지 않은 작업은 03:00 에 저마다 돌아 순서에서 빠짐
 """
 import os
 import shlex
@@ -17,7 +20,7 @@ from datetime import timedelta
 
 from airflow.sdk import DAG, CronTriggerTimetable, TriggerRule, Variable, get_current_context, task
 from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
-from schedule import JOBS, LAST, ONCE, TIMEZONE, VARIABLE, options, plan, read_times
+from schedule import JOBS, ONCE, TIMEZONE, VARIABLE, plan, read_times
 
 MISCONFIGURED, BUSY = 2, 3  # rag_pipeline.jobs 의 종료 코드
 DEFAULTS = {
@@ -39,11 +42,11 @@ def check_schedule(found: list[str]) -> None:
 
 
 @task
-def run_job(name: str, runner: str, options: list[str]) -> None:
+def run_job(name: str, runner: str) -> None:
     prefix = shlex.split(os.environ.get(runner, ""))
     if not prefix:
         raise AirflowFailException(f"{runner} 이 비어 있습니다")
-    done = subprocess.run([*prefix, name, *options], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    done = subprocess.run([*prefix, name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     print(done.stdout)
     if done.returncode == MISCONFIGURED:
         raise AirflowFailException(f"{name}: 설정이 잘못됨. 다시 해도 같음")
@@ -55,7 +58,7 @@ def run_job(name: str, runner: str, options: list[str]) -> None:
 
 @task(trigger_rule=TriggerRule.ONE_FAILED, retries=0)
 def report_failure() -> None:
-    """뒤 작업(maintain)이 성공해도 앞 작업의 실패가 DAG 실행의 실패로 보이게."""
+    """뒤 작업이 성공해도 앞 작업의 실패가 DAG 실행의 실패로 보이게."""
     raise AirflowFailException("실패한 작업이 있습니다")
 
 
@@ -63,9 +66,10 @@ for item in plan(times):
     timetable = CronTriggerTimetable(item.cron, timezone=TIMEZONE, run_immediately=JUST_MISSED) if item.cron else None
     with DAG(dag_id=item.dag_id, schedule=timetable, catchup=False, max_active_runs=1, is_paused_upon_creation=True,
              default_args=DEFAULTS, tags=["rag"]) as dag:
-        calls = {name: run_job.override(task_id=name, trigger_rule=TriggerRule.ALL_DONE, retries=0 if name in ONCE else DEFAULTS["retries"])(name, JOBS[name][1], options(name, times)) for name in item.jobs}
-        if LAST in calls and len(calls) > 1:
-            [call for name, call in calls.items() if name != LAST] >> calls[LAST]
+        calls = {name: run_job.override(task_id=name, trigger_rule=TriggerRule.ALL_DONE, retries=0 if name in ONCE else DEFAULTS["retries"])(name, JOBS[name][1]) for name in item.jobs}
+        for name in item.jobs:
+            for earlier in item.waits_for(name):
+                calls[earlier] >> calls[name]
         if item.dag_id == "rag_nightly":
             calls["check_schedule"] = check_schedule(problems)
         list(calls.values()) >> report_failure()

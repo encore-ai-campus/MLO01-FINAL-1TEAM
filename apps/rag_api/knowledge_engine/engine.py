@@ -23,11 +23,13 @@ from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
 from rag_api.shared.config import Config
 from rag_shared import metrics
+from rag_shared.embedding import is_unanswered
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.review_cycle import review_overdue
+from rag_shared.server_state import ServerState
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
@@ -162,6 +164,7 @@ class KnowledgeEngine:
         self.embedder = embedder
         self.cfg = cfg
         self.waits = waits
+        self.server: ServerState | None = None  # 임베딩을 돌리는 엔진의 상태. 앱이 넣음
         self._embedder_accepts_pack = _accepts_pack_kwarg(embedder)
 
     async def retrieve(self, q: RetrievalQuery, who: Reader, *, today: date) -> RetrievalResult:
@@ -314,6 +317,9 @@ class KnowledgeEngine:
         """질의 임베딩. 못 쓰면(꺼짐·장애·정책 거부·시간 초과) None: 사내·법령 모두 키워드만. 원격에 보낸 것은 `sent` 에 더함."""
         if not self.cfg.vector_channel_enabled:
             return None
+        if self.server is not None and not self.server.alive:
+            metrics.search_fallback("embedding")
+            return None
         try:
             # ponytail: to_thread 는 기본 실행기를 같이 씀. 시간 초과 뒤에도 스레드는 HTTP 시간 제한까지 남음. 문제가 되면 임베딩 전용 실행기.
             extra = {"question_text": question_text} if question_text else {}
@@ -329,6 +335,8 @@ class KnowledgeEngine:
             log.warning("임베딩 실패, 키워드 채널만 씀: %s", type(e).__name__,
                         extra={"event": "search.fallback", "code": type(e).__name__})
             metrics.search_fallback("embedding")
+            if self.server is not None and is_unanswered(e):
+                self.server.suspect()
             return None
 
     async def _vector(self, vec: asyncio.Future, flt: AccessFilter, k: int) -> list[VectorHit] | None:

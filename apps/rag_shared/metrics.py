@@ -14,6 +14,7 @@ from http import HTTPStatus
 from fastapi import FastAPI, Response
 from prometheus_client import (CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, disable_created_metrics,
                                generate_latest, start_http_server)
+from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from rag_shared.metric_reading import Reading
@@ -21,6 +22,7 @@ from rag_shared.models.slots import REASONS, slots_in
 from rag_shared.text_reading import FAILURES
 
 PATH = "/metrics"
+CHECK = "X-Server-Check"  # 다른 앱이 상태를 물을 때 다는 머리: 2초마다 오는 것이 사람의 요청을 묽게 하지 않게 세지 않음
 OTHER = "other"
 # 목표가 검색 1초 · 답변 5초(요구사항 T4-02)라 1 과 5 가 경계에 있어야 함
 LATENCY = (.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 20, 30, 60)
@@ -89,6 +91,9 @@ MODEL_SKIPPED = _per_slot(Counter, "rag_model_skipped_total", "reason", [f"{role
 TEXT_READING_SECONDS = _plain(Histogram, "rag_text_reading_latency_seconds", buckets=LATENCY)  # 글자 읽기 서버를 부른 시간
 CAPTURES = _labelled(Counter, "rag_capture_total", "outcome", ("read", "ALREADY_READING", "NOT_AN_IMAGE", "NOT_RECEIVED", *FAILURES))
 
+# 기대는 서버(`server_state.py`)가 살아 있으면 1. 이 프로세스가 보는 서버만 나옴
+DEPENDENCY_UP = Gauge("rag_dependency_up", "rag_dependency_up", ["dependency"], registry=None)
+
 REFLECTED_SECONDS = _plain(Histogram, "rag_ingest_duration_seconds", buckets=REFLECTED)
 SLOT_WAIT_SECONDS = _plain(Histogram, "rag_ingest_embed_slot_wait_seconds", buckets=SLOT_WAIT)
 RECONCILE_FOUND = _labelled(Counter, "rag_reconcile_diff_total", "kind", ("reservation", "noncurrent_chunks", "archive", "original_removed"))
@@ -111,11 +116,11 @@ _DB_COUNTS = {
 db_counts = Reading(_DB_COUNTS)
 unverified = Reading({"unverified": ("rag_documents_unverified_items", None)})  # 읽는 주기가 달라 따로
 _AUDIT = (AUDIT_EVENTS, AUDIT_FAILURES)
-PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, *_AUDIT)
+PIPE = (HTTP_REQUESTS, HTTP_SECONDS, ACL_DENIED, DEPENDENCY_UP, *_AUDIT)
 API = (*PIPE, SEARCH_SECONDS, QA_SECONDS, EMBED_SECONDS, STAGE_SECONDS, SEARCH_OVER_MIN, SEARCH_FALLBACKS, QA_FALLBACKS, SEARCH_LLM_CALLS,
        QA_INSUFFICIENT, CITATIONS_DROPPED, LLM_SLOT_WAIT_SECONDS, FEEDBACK_RECEIVED, FEEDBACK_LINK_FAILURES, MODEL_INFO, MODEL_SHADOW, MODEL_SKIPPED,
        TEXT_READING_SECONDS, CAPTURES)
-WORKER = (JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, SLOT_WAIT_SECONDS, RECONCILE_FOUND, CONFLICT_CHECK_UNFINISHED, db_counts, unverified, *_AUDIT)
+WORKER = (DEPENDENCY_UP, JOBS_ENDED, LAST_SUCCESS, REFLECTED_SECONDS, SLOT_WAIT_SECONDS, RECONCILE_FOUND, CONFLICT_CHECK_UNFINISHED, db_counts, unverified, *_AUDIT)
 
 
 def registry(collectors: Iterable) -> CollectorRegistry:
@@ -127,13 +132,17 @@ def registry(collectors: Iterable) -> CollectorRegistry:
 
 # --- 내보내기 ----------------------------------------------------------------------------------------------------
 class RequestMetrics:
-    """응답의 수와 시간. 시간은 응답이 시작될 때까지: 진행 상태(SSE)와 내려받기는 몇 분씩 이어져 응답 시간이 아님. 수집 요청 자신은 뺌."""
+    """응답의 수와 시간. 시간은 응답이 시작될 때까지: 진행 상태(SSE)와 내려받기는 몇 분씩 이어져 응답 시간이 아님. 수집 요청 자신과 다른 앱의 상태 확인은 뺌."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
+    @staticmethod
+    def _is_check(scope: Scope) -> bool:
+        return scope["path"] == PATH or CHECK in Headers(scope=scope)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"] == PATH:
+        if scope["type"] != "http" or self._is_check(scope):
             return await self.app(scope, receive, send)
         started, answered = time.monotonic(), False
 
@@ -252,6 +261,11 @@ def answer_finished(seconds: float, result: str | None, llm_error: str | None) -
 def citations_dropped(count: int) -> None:
     """LLM 이 답했다고 한 문장 가운데 인용 확인에서 빠진 수."""
     _add(CITATIONS_DROPPED, count=count)
+
+
+def dependency_up(name: str, alive: bool) -> None:
+    with suppress(Exception):
+        DEPENDENCY_UP.labels(name).set(alive)
 
 
 def text_reading():

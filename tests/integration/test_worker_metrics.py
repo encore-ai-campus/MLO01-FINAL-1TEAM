@@ -303,7 +303,7 @@ def free_port() -> int:
 def worker_env(monkeypatch, test_dsn):
     port = free_port()
     for name, value in {"DATABASE_URL": as_pipeline(test_dsn), "RAW_BUCKET": "raw", "EMBED_TOKENIZER_PATH": real_tokenizer_path(),
-                        "WORKER_METRICS_PORT": str(port), "RECONCILE_PERIOD_S": "0.2", "WORKER_POLL_S": "0.05"}.items():
+                        "WORKER_METRICS_PORT": str(port), "RECONCILE_PERIOD_S": "0.2", "WORKER_POLL_S": "0.05", "EMBED_BASE_URL": f"http://127.0.0.1:{port}/metrics"}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(worker, "build_archive_store", lambda cfg: None)
     monkeypatch.setattr(worker, "load_embedder", lambda cfg: (worker_tokenizer(), CountingEmbedder()))

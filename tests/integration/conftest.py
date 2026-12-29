@@ -182,7 +182,18 @@ def with_pool(test_dsn):
 
 
 @pytest.fixture
-def api(test_dsn, monkeypatch):
+def engines_up(monkeypatch):
+    """가짜 임베딩 · LLM 은 늘 살아 있음: 없는 주소에 물으면 죽었다고 보아 대체 답이 나옴. 상태를 묻는 것은 test_server_state.py."""
+    from rag_shared.engine_health import Engines
+    from rag_shared.server_state import Probe
+
+    async def answers():
+        pass
+    monkeypatch.setattr(Engines, "_probe", lambda self, url: Probe(answers))
+
+
+@pytest.fixture
+def api(test_dsn, monkeypatch, engines_up):
     """`api(async fn(client, conn), embedder=None, llm=None)` 를 앱 lifespan 안에서 httpx ASGI 전송으로 돌림(검색 API 계획 4.2).
     임베딩 클라이언트는 FakeEmbedder(또는 `embedder`), 답변 LLM 클라이언트는
     FakeLLM(또는 `llm(cfg, approve=...)`)으로 바꿔 실제 임베딩·LLM 서버에 닿지 않음. 설정 환경 변수는 모두 지운 뒤 필요한 것만

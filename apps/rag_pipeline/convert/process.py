@@ -10,7 +10,6 @@ import json
 import os
 import signal
 import sys
-from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,7 +34,6 @@ class Reading:
     reader: TextReader
     max_pages: int
     timeout_seconds: int  # 문서 하나의 그림을 읽는 시간의 합. 바꾸는 시간(`Limits`)과 따로 세고, 한 장을 받은 뒤에 봄
-    ask_first: Callable[[], Awaitable[None]] | None = None  # 문서의 첫 그림을 보내기 바로 전에 한 번. 예외는 그대로 나감. 위의 시간에 들지 않음
 
     @classmethod
     def of(cls, reader: TextReader | None, policy: ScanPolicy) -> Self | None:
@@ -66,7 +64,6 @@ async def convert(data: bytes, kind: str, limits: Limits, reading: Reading | Non
 async def _talk(child: asyncio.subprocess.Process, data: bytes, seconds: float, reading: Reading | None) -> bytes:
     """끝난 답. 그 사이에 온 그림은 읽어서 돌려줌."""
     kind, message, reading_seconds = FILE, data, reading.timeout_seconds if reading else 0
-    ask_first = reading and reading.ask_first
     clock = asyncio.get_running_loop().time
     while True:
         started = clock()
@@ -77,9 +74,6 @@ async def _talk(child: asyncio.subprocess.Process, data: bytes, seconds: float, 
         seconds -= clock() - started
         if kind != PICTURE:
             return message
-        if ask_first:
-            await ask_first()
-            ask_first = None
         started = clock()
         kind, message = BLOCKS, await reading.read(message)  # 도중에 끊지 않음: 답 없는 서버는 `ReadFailed` 로 다시 할 일
         reading_seconds -= clock() - started

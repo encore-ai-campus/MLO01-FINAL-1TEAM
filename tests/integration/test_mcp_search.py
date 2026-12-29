@@ -36,7 +36,7 @@ QUERY = {"query": "회사 규정 출장비 정산 기준"}
 
 
 @pytest.fixture
-def app_settings(monkeypatch):
+def app_settings(monkeypatch, engines_up):
     for key, value in {
         "ACTIVE_PACKS": "base,it_service", "VECTOR_CHANNEL_ENABLED": "true",
         "EMBED_BASE_URL": "http://127.0.0.1:1/v1", "LLM_BASE_URL": "", "LLM_PROVIDER": "compatible",

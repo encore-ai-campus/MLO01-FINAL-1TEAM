@@ -41,6 +41,16 @@ def origin(url: str, *, env_name: str = "LLM_BASE_URL") -> tuple[str, str, int]:
     raise ValueError(f"{env_name} must be an HTTP(S) URL without credentials, query or fragment")
 
 
+def health_urls(listed: str, default: str, *, env_name: str) -> tuple[str, ...]:
+    """쉼표로 이은 상태 주소. 비우면 모델 주소에서 만든 `default`(검사는 그 주소의 변수가 함)."""
+    if not listed.strip():
+        return (default,)
+    urls = tuple(url.strip() for url in listed.split(","))
+    for url in urls:
+        origin(url, env_name=env_name)
+    return urls
+
+
 def is_loopback(destination: tuple[str, str, int]) -> bool:
     host = destination[1]
     if host == "localhost":
