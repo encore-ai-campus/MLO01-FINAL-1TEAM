@@ -250,7 +250,7 @@ def _is_whole_name(text: str, start: int, end: int) -> bool:
     else:
         is_told = _TITLE_AFTER.match(after) is not None
     is_common = len(name) < 3 or name[-1] in _WEAK_END
-    return is_told or (not is_common and _AFTER_NAME.match(after) is not None)
+    return is_told if is_common else is_told or _AFTER_NAME.match(after) is not None
 
 
 @lru_cache(maxsize=8)
