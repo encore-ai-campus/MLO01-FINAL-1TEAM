@@ -90,7 +90,7 @@ BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "LINEAGE_SQL", "RESTRICTED_SQL", "
             "DOCUMENT_LOCK_SQL", "PAIR_INSERT_SQL", "CONFLICT_PAIRS_SQL", "RELATIONS_SQL", "RELATION_TYPES_SQL", "DEPARTMENTS_SQL", "OWNERS_SQL", "TASK_TITLES_SQL", "UNSEEN_DOCS_SQL", "TASK_DOCS_SQL", "TASK_KEPT_SQL", "PRIORITY_PAIRS_SQL", "REGISTERED_PAIRS_SQL")
 
 
-ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py"})
+ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py", "rag_shared/version_lookup.py"})
 
 
 def _scan_sql_acl_slots(entries):
@@ -142,7 +142,7 @@ def test_sql_reading_chunks_or_documents_has_acl_slot():
 
 
 def test_admin_sql_scope_rule_is_restricted_to_admin_module():
-    """문서 관리 SQL(`documents/admin/common.py`)은 `{scope}` 자리를 강제하고, 그 밖의 파일은 `{scope}` 로 `{where}` 를 우회하지 못함."""
+    """문서 관리 SQL(`documents/admin/common.py` · `rag_shared/version_lookup.py`)은 `{scope}` 자리를 강제하고, 그 밖의 파일은 `{scope}` 로 `{where}` 를 우회하지 못함."""
     admin_mod = "documents/admin/common.py"
     _, admin_ok, _, v_ok = _scan_sql_acl_slots([(admin_mod, ast.parse('Q = "SELECT doc_id FROM document d WHERE {scope}"'))])
     assert admin_ok == 1 and v_ok == []
