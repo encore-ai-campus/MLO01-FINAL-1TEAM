@@ -14,7 +14,7 @@ from uuid import UUID
 from rag_api.audit.later import write_later
 from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.snapshot import AppSettingsSnapshot
-from rag_shared.audit import got_answer, record, write_failed
+from rag_shared.audit import got_answer, hold_log, record, write_failed
 from rag_shared.current_version import KST
 
 log = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ PENDING_SQL = ("INSERT INTO answer_pending (trace_id, user_id, ip_address, answe
 DATA_VERSION_SQL = "SELECT max(updated_at) FROM document"
 # 본인 것이고 기한 안이면 지우면서 돌려주는 DB 함수(`rag_app` 은 이 표를 읽거나 지우지 못함)
 TAKE_SQL = "SELECT event::text, run::text, ip_address, answered_at FROM fn_take_answer_pending($1, $2)"
-# 저장과 신고가 어느 차례로 와도 나중에 온 쪽이 이음: 둘 다 답변 번호의 잠금을 먼저 잡고, 저장이 아직이면 신고가 줄을 남김.
+# 저장과 신고가 어느 차례로 와도 나중에 온 쪽이 이음: 둘 다 답변 번호의 잠금을 잡고, 저장이 아직이면 신고가 줄을 남김.
 # 잠금과 읽기는 다른 문장이어야 함: 한 문장이면 기다리는 동안 상대가 커밋한 줄이 보이지 않음
 LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
 WAIT_SQL = "INSERT INTO answer_pending_feedback (feedback_id, created_at, trace_id, user_id) VALUES ($1, $2, $3, $4)"
@@ -75,13 +75,13 @@ def save_later(state, trail: AnswerTrail, asked: Asked) -> None:
 async def _save(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> None:
     async with conn.transaction():
         kept = await _build(conn, versions, trail, asked)
-        await conn.execute(LOCK_SQL, trail.trace_id)
 
         async def link_waiting() -> int:
+            await _lock(conn, trail.trace_id)
             return await conn.fetchval(LINK_SQL, trail.trace_id, asked.user_id)
         if asked.mode == "all":
             await _write_both(conn, kept)
-            await _try(conn, trail.trace_id, link_deadline(), link_waiting)  # 잇지 못해도 감사 줄은 남음
+            await _try(conn, trail.trace_id, link_deadline(), link_waiting)  # 잇지 못하거나 신고를 오래 기다려도 감사 줄은 남음
         else:
             await (_write_both if await link_waiting() else _hold)(conn, kept)
 
@@ -101,6 +101,12 @@ async def _hold(conn, kept: Kept) -> None:
     await conn.execute(PENDING_SQL, kept.event["trace_id"], kept.user_id, kept.ip, kept.answered_at, _json(kept.event), kept.run)
 
 
+async def _lock(conn, trace_id: str) -> None:
+    """잠그는 차례는 어디서나 감사 표 → 답변 번호 → 신고 표."""
+    await hold_log(conn)
+    await conn.execute(LOCK_SQL, trace_id)
+
+
 def link_deadline() -> float:
     return asyncio.get_running_loop().time() + LINK_LIMIT_S
 
@@ -109,7 +115,7 @@ async def link(conn, answer: Reported) -> bool | None:
     """피드백이 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변인지. 저장이 아직이거나 받은 답변이 아니면 False 이고, 부르는
     쪽이 신고를 넣은 뒤 `wait_for_answer` 를 부름. 실패해서 모르면 None 이고, 트랜잭션을 마친 뒤 `link_later` 를 부름."""
     async def find() -> bool:
-        await conn.execute(LOCK_SQL, answer.trace_id)
+        await _lock(conn, answer.trace_id)
         return await _move(conn, answer.user_id, answer.trace_id) or await got_answer(conn, answer.user_id, answer.trace_id)
     return await _try(conn, answer.trace_id, answer.deadline, find)
 
@@ -149,7 +155,7 @@ def link_later(pool, answer: Reported, report) -> None:
     async def again(conn) -> None:
         nonlocal recorded
         async with conn.transaction():
-            await conn.execute(LOCK_SQL, trace_id)
+            await _lock(conn, trace_id)
             found = await got_answer(conn, user_id, trace_id)
             recorded = recorded or found
             await conn.execute(WAIT_SQL, *report, trace_id, user_id)

@@ -146,6 +146,94 @@ def test_a_report_during_a_slow_save_is_linked_after_it(app_account, caplog, tes
     app_account(run)
 
 
+async def blocked(conn) -> int:
+    """잠금을 기다리는 연결."""
+    return await conn.fetchval("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()")
+
+
+async def until(ready) -> None:
+    async with asyncio.timeout(5):
+        while not await ready():
+            await asyncio.sleep(0.02)
+
+
+def test_a_save_keeps_its_audit_while_a_report_holds_the_number(app_account, caplog, test_dsn, monkeypatch):
+    """신고가 번호의 잠금을 쥔 채 신고 표를 저장의 상한보다 오래 기다림: `all` 의 두 줄은 먼저 들어가고, 신고는 다시 하기가 이음."""
+    monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 0.2)
+    monkeypatch.setattr(later, "WRITE_LIMIT_S", 1.0)
+
+    async def run(client, conn):
+        go_on = hold_the_save(monkeypatch)
+        trace_id = (await ask(client))["trace_id"]
+        holder = await asyncpg.connect(test_dsn)
+        async with holder.transaction():
+            await holder.execute("LOCK TABLE answer_feedback IN ACCESS EXCLUSIVE MODE")
+            sent = asyncio.create_task(report(client, trace_id))
+            await until(lambda: blocked(conn))
+            go_on.set()
+            assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0}  # 표가 아직 잠긴 때
+        await holder.close()
+        feedback_id = await sent
+        await drain()
+        assert failures(caplog) == ["TimeoutError"] * 2  # 저장의 잇기와 신고의 줄 남기기
+        assert await linked(conn, feedback_id) == trace_id and await waiting(conn) == 0
+    app_account(run)
+
+
+@pytest.mark.parametrize("mode", ["all", "feedback_only"])
+def test_a_new_quarter_does_not_deadlock_with_a_save_and_a_report(app_account, caplog, test_dsn, monkeypatch, mode):
+    """`fn_ensure_next_quarter_partitions` 는 감사 표 → 신고 표 차례로 잠금. 저장이 잠금을 쥔 도중에 그 작업과 둘째 신고가 와도 모두 됨."""
+    monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 0.5)  # DB 가 물린 대기를 1초 뒤에 풀어 주기 전에 드러나게
+    at, finish, write = asyncio.Event(), asyncio.Event(), trail_store._write_both
+
+    async def slow_write(conn, kept):
+        if mode == "all":  # 두 줄을 쓰고 잇기 전
+            await write(conn, kept)
+        at.set()
+        await finish.wait()
+        if mode == "feedback_only":  # 잇고 두 줄을 쓰기 전
+            await write(conn, kept)
+
+    async def run(client, conn):
+        await set_mode(client, conn, mode)
+        go_on = hold_the_save(monkeypatch)
+        monkeypatch.setattr(trail_store, "_write_both", slow_write)
+        trace_id = (await ask(client))["trace_id"]
+        first = await report(client, trace_id)
+        go_on.set()
+        await asyncio.wait_for(at.wait(), 5)
+        job, made = await asyncpg.connect(test_dsn), asyncio.Event()
+
+        async def new_quarter():
+            work = job.transaction()
+            await work.start()
+            try:
+                for table in ("auth_audit_log", "answer_feedback"):
+                    await job.execute(f"CREATE TABLE {table}_far PARTITION OF {table} FOR VALUES FROM ('2099-01-01+00') TO ('2099-04-01+00')")
+                    made.set()
+            finally:
+                await work.rollback()
+        making = asyncio.create_task(new_quarter())
+
+        async def job_is_in():
+            return made.is_set() or await blocked(conn)
+        await until(job_is_in)
+        before = await blocked(conn)
+        second = asyncio.create_task(report(client, trace_id))
+
+        async def report_is_in():
+            return await blocked(conn) > before
+        await until(report_is_in)
+        finish.set()
+        done = await asyncio.gather(making, second, return_exceptions=True)
+        await job.close()
+        await drain()
+        assert done[0] is None and failures(caplog) == []
+        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0} and await waiting(conn) == 0
+        assert [await linked(conn, i) for i in (first, done[1])] == [trace_id] * 2
+    app_account(run)
+
+
 @pytest.mark.parametrize("how, code", [("locked", "TimeoutError"), ("refused", "InsufficientPrivilegeError")])
 def test_the_report_stays_when_the_waiting_row_cannot_be_written(app_account, caplog, test_dsn, monkeypatch, how, code):
     monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 0.3)
