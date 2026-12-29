@@ -3,6 +3,9 @@
 -- It is one transaction. Do not run its statements one by one: stopping after the first leaves the table without the check.
 -- review gets every accepted format except md, so the older release keeps sending converted documents to review. An empty list
 -- would publish the converted documents of an administrator unread. A row that already has review is left alone.
+-- It also takes back what 20261227_05 gave rag_pipeline to read of user_account (role, dept_code, extra_depts): the older worker does not
+-- ask who uploaded. 20261227_05 is not applied again, so before the newer worker starts, give it back as the migration role:
+--   GRANT SELECT (role, dept_code, extra_depts) ON public.user_account TO rag_pipeline;
 -- The rest of 20261227_06 stays: the release before it accepts the longer review cycle setting, the audit guard and the revoked update.
 -- It stops and changes nothing when the stored upload_review_permissions has a ban that names COMPANY_ADMIN, publish_new or publish_version,
 -- because the older release does not start on it. Write the bans down and take them out through the settings API before the applications
@@ -41,4 +44,5 @@ ALTER TABLE public.system_setting
             AND setting_value -> 'allowed' @> (setting_value -> 'review')
             AND public.fn_setting_is_int(setting_value -> 'max_pages', 1, 600)
             AND public.fn_setting_is_int(setting_value -> 'timeout_seconds', 5, 300), false));
+REVOKE SELECT (role, dept_code, extra_depts) ON public.user_account FROM rag_pipeline;
 COMMIT;
