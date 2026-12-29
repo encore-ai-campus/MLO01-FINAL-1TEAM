@@ -11,6 +11,8 @@ import pytest
 REAL_SERVERS = {11434: "Ollama", 5432: "운영 PostgreSQL"}
 ROOT = str(Path(__file__).parents[1])
 _refused: list[str] = []
+# 열쇠가 환경에 없으면 boto3 가 EC2 의 열쇠 주소(169.254.169.254)에 물음: 셸에 AWS 열쇠가 있느냐에 따라 시험의 결과가 달라지지 않게
+os.environ["AWS_EC2_METADATA_DISABLED"] = "true"
 
 
 def _is_outside(host) -> bool:
