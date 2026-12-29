@@ -43,7 +43,7 @@ def test_the_uploader_and_the_reviewer_are_told_what_to_look_at(on_site):
         ledger = docx("제1조(급여) 급여 대장이다.", tbl(("성명", "직급", "기본급", "합계"), ("홍길동", "과장", "3,500,000", "3,700,000")))
         rule = docx("제1조(경조금) 다음과 같이 지급한다.", tbl(("구분", "대상자", "지급액"), ("결혼", "본인", "500,000원"), ("출산", "배우자", "300,000원")))
         plain = "## 제1조\n목적이다.\n".encode()
-        for name, data, warnings, kept in (("a.docx", ledger, ["WARN:SALARY_HIDDEN:2"], ("3,500,000", "3,700,000")), ("b.docx", rule, ["WARN:SALARY_LEFT:1"], ("500,000원", "300,000원")),
+        for name, data, warnings, kept in (("a.docx", ledger, ["WARN:SALARY_HIDDEN:2"], ("3,500,000", "3,700,000")), ("b.docx", rule, [], ("500,000원", "300,000원")),
                                            ("c.md", PAY.encode(), ["WARN:SALARY_HIDDEN:1"], ("52,000,000",)), ("d.md", plain, [], ())):
             got = await s.accepted(name, data, "fin")
             await s.run()
@@ -57,10 +57,10 @@ def test_the_uploader_and_the_reviewer_are_told_what_to_look_at(on_site):
 
 
 def test_nothing_that_looks_like_pay_is_published_without_a_person(on_site):
-    """바로 게시할 수 있는 전사 관리자가 올려도: 특정 사람의 것, 규칙이 놓친 것, 기준표, 제목의 금액은 검수 대기. 급여가 없는 문서는 전처럼 바로 게시."""
+    """바로 게시할 수 있는 전사 관리자가 올려도: 특정 사람의 것, 사람이 확인할 것, 제목의 금액은 검수 대기. 사람이 없는 기준표와 급여가 없는 문서는 바로 게시."""
     async def go(s):
-        for text, title, waits in ((PAY, "대장", True), ("## 제1조\n\n| 이름 | 연봉 |\n|---|---|\n| Maria Santos | 5200 |\n", "명단", True), ("## 제1조\n\n과장급 연봉은 오천이백만원이다.\n", "기준", True),
-                                   ("## 제1조\n\n본문이다.\n", "홍산 연봉 5200만원 통지", True), ("## 제1조\n\n숙박비는 1박 100,000원이다.\n", "여비 규정", False)):
+        for text, title, waits in ((PAY, "대장", True), ("## 제1조\n\n| 이름 | 연봉 |\n|---|---|\n| Maria Santos | 5200 |\n", "명단", True), ("## 제1조\n\n이수민 씨 매월 삼백오십만 원\n", "안내", True), ("## 제1조\n\n과장급 연봉은 오천이백만원이다.\n", "기준", False),
+                                   ("## 제1조\n\n본문이다.\n", "홍길동 연봉 5200만원 통지", True), ("## 제1조\n\n숙박비는 1박 100,000원이다.\n", "여비 규정", False)):
             got = await s.accepted("글.md", text.encode(), "company_admin", title=title)
             await s.run()
             state = await s.status(got["job_id"], "company_admin")

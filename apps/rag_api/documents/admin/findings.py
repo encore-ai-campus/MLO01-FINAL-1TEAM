@@ -7,8 +7,9 @@ from rag_api.contracts.documents_admin import PiiFinding
 from rag_shared.version_header import body_of
 
 AROUND = 200  # 아주 긴 줄은 걸린 자리의 앞뒤를 이만큼만: 한 줄에 수천 건이면 줄 전체를 건마다 실을 수 없음
-FINDINGS_SQL = "SELECT kind, start_at, end_at FROM document_pii_finding WHERE version_id = $1 ORDER BY start_at, end_at, kind"
-HAS_SALARY_SQL = "SELECT EXISTS (SELECT FROM document_pii_finding WHERE version_id = $1 AND kind = 'salary')"
+FINDINGS_SQL = "SELECT kind, start_at, end_at, score::float8 AS score FROM document_pii_finding WHERE version_id = $1 ORDER BY start_at, end_at, kind"
+# 점수를 두기 전에 찾은 것(null)은 사유를 묻는 쪽으로
+HAS_SALARY_SQL = "SELECT EXISTS (SELECT FROM document_pii_finding WHERE version_id = $1 AND kind = 'salary' AND coalesce(score, 1) >= $2::float8::numeric)"
 
 
 def in_lines(raw: str, rows: Sequence[Mapping[str, Any]]) -> list[PiiFinding]:
@@ -18,10 +19,10 @@ def in_lines(raw: str, rows: Sequence[Mapping[str, Any]]) -> list[PiiFinding]:
     starts = [0, *(at + 1 for at, letter in enumerate(raw) if letter == "\n")]
     above = bisect_right(starts, len(raw) - len(body_of(raw))) - 1  # 본문 앞의 줄 수
     found = []
-    for kind, start, end in rows:
+    for kind, start, end, score in rows:
         line = bisect_right(starts, start)
         left = max(starts[line - 1], start - AROUND)
         line_end = raw.find("\n", end)
         right = min(line_end if line_end >= 0 else len(raw), end + AROUND)
-        found.append(PiiFinding(kind=kind, line=line - above if line > above else None, text=raw[left:right], start=start - left, end=end - left))
+        found.append(PiiFinding(kind=kind, line=line - above if line > above else None, text=raw[left:right], start=start - left, end=end - left, score=score))
     return found

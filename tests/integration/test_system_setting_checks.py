@@ -234,6 +234,7 @@ BASES: dict[str, list] = {
         DEFAULTS["input_pii_policy"].model_dump(mode="json") | {"person_titles": ["매니저", "수석 매니저"]},
         {"questions": "off"}, {"questions": "mask", "person_titles": ["매니저"]},
         {"feedback": "off"}, {"documents": "review"}, {"feedback": "protect", "documents": "review", "questions": "mask"},
+        {"document_score": 0.01, "hide_score": 0.05, "salary_check_score": 0.01, "salary_person_score": 0.3}, {"document_score": 0.4, "hide_score": 0.4, "salary_check_score": 0.3, "salary_person_score": 0.7},
     ],
     "ontology_policy": [
         DEFAULTS["ontology_policy"].model_dump(mode="json"), {},
@@ -346,6 +347,8 @@ RELATED: dict[str, list] = {
         *({"person_titles": v} for v in WORD_LISTS),
         *({"questions": v} for v in ("on", "", None, True, 1, ["mask"], {"mask": True}, "MASK", " mask")),
         *({"feedback": v} for v in ("mask", "on", "", None, True, 1, ["protect"], {"protect": True}, "PROTECT")),
+        *({name: v} for name in ("document_score", "hide_score", "salary_check_score", "salary_person_score")
+          for v in (0, 0.001, 0.02, 0.04, 0.05, 0.2, 0.3, 0.31, 0.35, 0.4, 0.41, 0.5, 0.7, 0.71, 1, -0.1, "0.3", "", None, True, [0.3], {})),
         *({"documents": v} for v in ("mask", "off", "", None, False, ["review"], {})),
     ],
     "request_limits": [

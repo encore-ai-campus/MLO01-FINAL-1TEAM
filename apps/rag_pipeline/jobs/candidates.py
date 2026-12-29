@@ -133,7 +133,7 @@ class _Run:
         return left
 
     async def _read(self, version_id: str) -> store.Basis | None:
-        return await store.read_basis(self.conn, self.today, version_id, self.rules.titles)
+        return await store.read_basis(self.conn, self.today, version_id, self.rules.bars)
 
     async def _one(self, version_id: str) -> None:
         basis = await self._read(version_id)
@@ -262,7 +262,7 @@ async def _extract(conn, tally: Tally, counts: Counter, dropped: Counter) -> Non
     try:
         today = today_kst()
         rules = store.Rules(await job_setting(conn, "request_limits"), await job_setting(conn, "document_view_permissions"),
-                            (await job_setting(conn, "input_pii_policy")).person_titles)
+                            (await job_setting(conn, "input_pii_policy")).hides)
         await _Run(conn, llm, policy, rules, today, await Seen.load(conn, today), tally, counts, dropped).go()
     finally:
         await llm.close()

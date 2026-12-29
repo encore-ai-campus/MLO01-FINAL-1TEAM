@@ -5,8 +5,9 @@ from masking import mask_kinds
 from convert_files import docx, grid, lines, pdf, tbl, tc
 from rag_pipeline.convert.errors import Limits
 from rag_pipeline.convert.read import run
-from rag_shared.cleanse import cleanse, protect_pii
-from rag_shared.salary_left import pay_left
+from rag_pipeline.document_pii import look
+from rag_shared.cleanse import Bars, cleanse, protect_pii
+from rag_shared.policy_settings import DEFAULTS
 
 
 def masked(text: str) -> str:
@@ -30,6 +31,7 @@ def table(*rows: str) -> str:
     (("담당자 | 보수", "홍길동 과장 | 5,200"), ("담당자 | 보수", "홍길동 과장 | [급여]")),
     (("이름 | 퇴직금 | 근속", "남궁민수 | 12,000,000.50 | 12년"), ("이름 | 퇴직금 | 근속", "남궁민수 | [급여] | 12년")),
     (("성명 | 급여", r"홍길동\|개발 | 350만/월"), ("성명 | 급여", r"홍길동\|개발 | [급여]/월")),
+    (("담당자 | 수당", "인사팀장 | 300,000원"), ("담당자 | 수당", "인사팀장 | [급여]")),  # 한 사람이 맡는 직책
     # 머리가 첫 줄이 아님
     (("2026년 급여 대장 | | ", "성명 | 직급 | 연봉", "홍길동 | 과장 | 52,000,000"), ("2026년 급여 대장 | |", "성명 | 직급 | 연봉", "홍길동 | 과장 | [급여]")),
     (("인적사항 | | 급여 | ", "성명 | 직급 | 1월 | 2월", "홍길동 | 과장 | 3,500,000 | 3,600,000"), ("인적사항 | | 급여 |", "성명 | 직급 | 1월 | 2월", "홍길동 | 과장 | [급여] | [급여]")),
@@ -48,7 +50,7 @@ def test_pay_next_to_a_person_is_hidden(rows, want):
 @pytest.mark.parametrize("rows", [
     ("직급 | 연봉", "L1 | 3,600만 원", "과장 | 5,200만 원"), ("직급명 | 기본급 | 상여", "대리 | 300만 원 | 100만 원"),
     ("구분 | 연봉", "정규직 | 3,600만 원"), ("구분 | 신입 | 경력", "연봉 | 3,600만 원 | 5,000만 원"), ("구분 | 지급률 | 한도액", "성과급 | 100 | 300만 원"),
-    ("이름 | 기본급", "L1 | 3,600만 원"), ("이름 | 직급 연봉", "주니어 | 3,600만 원"), ("담당자 | 수당", "인사팀장 | 300,000원"),
+    ("이름 | 기본급", "L1 | 3,600만 원"), ("이름 | 직급 연봉", "주니어 | 3,600만 원"),
     ("성명 | 연차일수 | 입사일", "홍길동 | 15 | 2026-03-02"), ("시스템명 | 유지보수 비용", "그룹웨어 | 3,000,000원"), ("제품명 | 금액", "노트북 | 1,500,000원"),
     ("성명 | 보수교육 이수 시간", "홍길동 | 1200"), ("성명 | 급여일 | 급여 호봉", "홍길동 | 25일 | 12호봉"), ("성명 | 성과급 지급률", "홍길동 | 120%"),
     ("성명 | 급여 등급 | 적용", "홍길동 | L2 | 2026년 3월"), ("성명 | 연봉", " | "),
@@ -75,7 +77,7 @@ def test_the_table_after_a_ledger_is_another_table(between, following):
 def test_a_row_both_rules_find_is_hidden_once():
     text = table("성명 | 연봉", "홍길동 과장 | 연봉 5,200만 원")
     assert mask_kinds(text, ["salary"]) == (text.replace("5,200만 원", "[급여]"), {"salary": 1})
-    assert protect_pii(text, frozenset(), ())[0] == text.replace("5,200만 원", "●●●●●● ●")  # 신고 글도 같은 규칙
+    assert protect_pii(text, frozenset(), Bars())[0] == text.replace("5,200만 원", "●●●●●● ●")  # 신고 글도 같은 규칙
 
 
 SPAN = lambda text, n: tc(text, f'<w:gridSpan w:val="{n}"/>')  # noqa: E731
@@ -129,9 +131,9 @@ KEPT = [
 
 
 @pytest.mark.parametrize("rows", KEPT)
-def test_figures_of_a_rule_stay_and_are_named_for_a_person_to_look_at(rows):
+def test_figures_of_a_rule_stay_and_need_no_review(rows):
     text = cleanse(table(*rows))
-    assert masked(text) == text and pay_left("", text).count == 1
+    assert masked(text) == text and not look({}, text, DEFAULTS["input_pii_policy"]).needs_review
 
 
 @pytest.mark.parametrize("text", [
@@ -177,6 +179,6 @@ def test_a_name_above_the_table_in_word():
 @pytest.mark.parametrize("text, found", [
     (table("구분 | 연봉", *["홍길동 | 5,200"] * 5000), 5000), ("\n".join(["| 1 | 2 |\n"] * 20_000), 0),
     (table("성명 | 연봉", *["홍길동 | 5,200"] * 5000), 5000), (table(" | ".join(["이름"] * 250 + ["연봉"] * 250), *[" | ".join(["홍길동"] * 250 + ["5,200"] * 250)] * 100), 25000),
-    (table("성명 | 연봉", "(" * 200_000), 0), (table("성명 | 연봉", "홍길동 | " + "1" * 200_000), 1), (table("성명 | 연봉", "홍길동 | 1" + " " * 200_000 + "x"), 1)])
+    (table("성명 | 연봉", "(" * 200_000), 0), (table("성명 | 연봉", "홍길동 | " + "1" * 200_000), 1), (table("성명 | 연봉", "홍길동 | 100" + " " * 200_000 + "x"), 1)])
 def test_large_tables_take_time_in_step_with_their_length(text, found):
     assert mask_kinds(text, ["salary"])[1]["salary"] == found

@@ -57,19 +57,18 @@ def test_every_way_in_gives_the_same_answer():
 
 
 def test_what_is_left_and_what_is_moved_see_the_titles_too():
-    """급여 낱말이 없는 긴 글: 틀림없는 이름이라도 직함을 알아야 사람으로 봄."""
-    text = "김민준 매니저 앞으로 낸 것이 52,000,000원이며 " + "그 밖의 글이 길게 이어져 짧은 문장이 아니게 되는 것을 보려고 적은 말이고 " * 3
+    text = "탁봄 매니저 앞으로 매월 3,500,000원이 나간다."
     for policy, left in ((NONE, ()), (POLICY, ("WARN:SALARY_LEFT:1",))):
-        found = look({}, text, policy.person_titles)
+        found = look({}, text, policy)
         assert found.warnings == left and found.needs_review == bool(left)
-        moved = classify(Paper("안내", text), Company([], {}, frozenset(), policy.person_titles), DEFAULTS["auto_classify"])
+        moved = classify(Paper("안내", text), Company([], {}, frozenset(), policy), DEFAULTS["auto_classify"])
         assert (moved.hold == "manual_review") == bool(left)
 
 
 def test_a_person_with_the_title_is_not_a_term():
     assert surface("탁봄 매니저", "담당은 탁봄 매니저 이다") == "탁봄 매니저"
     with pytest.raises(Dropped, match="personal"):
-        surface("탁봄 매니저", "담당은 탁봄 매니저 이다", TITLES)
+        surface("탁봄 매니저", "담당은 탁봄 매니저 이다", POLICY.hides)
 
 
 def test_the_patterns_are_built_once_and_empty_titles_are_not_written():

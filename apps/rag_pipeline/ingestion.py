@@ -212,7 +212,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         raise invalid(errors)
     meta = source.meta
     policy = request_policy(request, "input_pii_policy")  # 요청에 고정한 PIPE 스냅샷의 값
-    reason, reason_block, reason_warn = pii(str(form.get("reason") or ""), policy.block_types, policy.person_titles)  # 감사에 넣기 전에 거름(16차 2절 #7)
+    reason, reason_block, reason_warn = pii(str(form.get("reason") or ""), policy.block_types, policy.hides)  # 감사에 넣기 전에 거름(16차 2절 #7)
     if reason_block:
         raise ApiError(400, "VALIDATION_FAILED", f"업로드 사유에 {pii_phrase(policy.block_types)}가 있습니다.", {"issues": [f"DATA:PII_IN_REASON:{k}" for k in reason_block]})
     # 예약(되살리기용 reservation_warnings)과 Job 이 같은 값을 갖도록 예약 전에 정규화

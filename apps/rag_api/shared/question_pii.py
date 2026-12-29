@@ -10,7 +10,7 @@ log = logging.getLogger(__name__)
 
 def hidden(question: str, policy: InputPiiPolicy) -> tuple[str, list[str]]:
     """(가린 글, 가린 종류). 막을 종류도 거부하지 않고 가림. 가릴 것이 없으면 받은 글 그대로."""
-    masked, kinds = hide_pii(unicodedata.normalize("NFC", question), policy.person_titles)
+    masked, kinds = hide_pii(unicodedata.normalize("NFC", question), policy.hides)
     return (masked, kinds) if kinds else (question, [])
 
 

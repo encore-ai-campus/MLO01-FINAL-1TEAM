@@ -418,17 +418,17 @@ def test_a_new_version_is_published_only_while_the_document_is_as_it_was_importe
 
 @in_folder
 def test_pay_that_is_left_is_told_before_and_after(batch):
-    """직급별 기준표는 가리지 않지만 워커가 게시하지 않음: 확인 표에도 보류로."""
+    """가리지 않지만 워커가 게시하지 않음: 확인 표에도 보류로."""
     async def go(b):
-        b.put("개발/배포.md", CLEAR + "\n| 직급 | 연봉 |\n|---|---|\n| 과장 | 52,000,000원 |\n")
+        b.put("개발/배포.md", CLEAR + "\n| 성명 | 연봉 |\n|---|---|\n| 홍길동 | 52,000,000원 |\n")
         b.put("개발/둘.md", CLEAR + "둘\n")
         assert "개발/배포.md | 보류" in (await b.command())[1]
         assert (await b.apply())["개발/배포.md"][0] == "보류"
-        b.put("개발/둘.md", CLEAR + "\n| 직급 | 연봉 |\n|---|---|\n| 과장 | 53,000,000원 |\n")
+        b.put("개발/둘.md", CLEAR + "\n| 성명 | 연봉 |\n|---|---|\n| 홍길동 | 53,000,000원 |\n")
         assert (await b.apply())["개발/둘.md"][0] == "검수 대기"
         rows = await b.owner.fetch("SELECT allowed_depts, version_status, convert_warnings FROM document_version JOIN document USING (doc_id) ORDER BY document_version.created_at, doc_id")
         assert sorted((r["allowed_depts"][0], r["version_status"], len(r["convert_warnings"] or ())) for r in rows) == [("COMMON", "pending_review", 1), ("ENG", "active", 0), ("ENG", "pending_review", 1)]
-        assert all(w.startswith("WARN:SALARY_LEFT:") for r in rows for w in r["convert_warnings"] or ())
+        assert all(w.startswith("WARN:SALARY_HIDDEN:") for r in rows for w in r["convert_warnings"] or ())
     batch(go)
 
 

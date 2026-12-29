@@ -141,8 +141,14 @@ def test_pay_is_published_only_with_a_reason(on_site):  # noqa: F811
         assert (await decide(s, waiting, "approve")).status_code == 202  # 급여가 아니면 지금처럼 사유는 선택
         await s.run()
         assert (await s.version(waiting["doc_id"]))["version_status"] == "active"
-        for title, text, places in (("대장", "## 제1조\n\n홍길동 과장의 연봉은 5,200만 원이다.\n", ["5,200만 원"]), ("명단", "## 제1조\n\n| 직급 | 연봉 |\n|---|---|\n| 과장 | 5,200 |\n", ["5,200"]),
-                                    ("홍산 연봉 5200만원 통지", "## 제1조\n\n본문이다.\n", ["5200만원"])):
+        _, waiting = await uploaded(s, "## 제1조\n\n이수민 씨 매월 350만 원\n", "글.md", title="첫째")  # 급여인지 사람이 확인할 것도
+        assert waiting["convert_warnings"] == ["WARN:SALARY_LEFT:1"] and (await decide(s, waiting, "approve")).status_code == 202
+        await s.run()
+        _, waiting = await uploaded(s, "## 제2조\n\n이수민 씨 매월 350만 원\n", "글.md", title="둘째")
+        await s.owner.execute("UPDATE document_pii_finding SET score = NULL")  # 점수를 두기 전에 찾은 것은 사유를 물음
+        assert (await decide(s, waiting, "approve")).status_code == 422
+        for title, text, places in (("대장", "## 제1조\n\n홍길동 과장의 연봉은 5,200만 원이다.\n", ["5,200만 원"]), ("명단", "## 제1조\n\n| 이름 | 연봉 |\n|---|---|\n| 홍산 | 5,200 |\n", ["5,200"]),
+                                    ("홍길동 연봉 5200만원 통지", "## 제1조\n\n본문이다.\n", ["5200만원"])):
             _, waiting = await uploaded(s, text, "글.md", title=title)
             assert await findings(s.owner, waiting["version_id"]) == [("salary", words) for words in places]
             refused = await decide(s, waiting, "approve")
@@ -190,7 +196,7 @@ def test_the_review_screen_points_at_each_place(on_site, form):  # noqa: F811
 
 def test_a_place_in_the_title_has_no_line(on_site):  # noqa: F811
     async def go(s):
-        for title in ("홍산 연봉 5200만원 통지", "홍산: 연봉 5200만원 통지"):
+        for title in ("홍길동 연봉 5200만원 통지", "홍길동: 연봉 5200만원 통지"):
             got, waiting = await uploaded(s, "## 제1조\n\n본문이다.\n", "글.md", title=title)
             [one] = (await s.call("GET", f"/{got['doc_id']}/versions/{waiting['version_id']}/diff")).json()["findings"]
             assert (one["kind"], one["line"], one["text"][one["start"]:one["end"]]) == ("salary", None, "5200만원") and one["text"].startswith("title: ")
@@ -199,12 +205,12 @@ def test_a_place_in_the_title_has_no_line(on_site):  # noqa: F811
 
 def test_an_amount_in_the_title_of_a_new_document_is_gone_after_the_rejection(on_site):  # noqa: F811
     async def go(s):
-        title, body, words = "홍산: 연봉 5200만원 통지", "## 제1조\n\n본문이다.\n", ("5200만원",)
+        title, body, words = "홍길동: 연봉 5200만원 통지", "## 제1조\n\n본문이다.\n", ("5200만원",)
         _, waiting = await uploaded(s, body, "글.md", title=title)
         assert await tables_with(s.owner, words) == {"document", "document_version"}  # 제목의 사본은 여기뿐. 색인의 낱말은 조각과 함께 지워짐
         assert (await decide(s, waiting, "reject", reason="금액을 지움")).status_code == 200
         assert await tables_with(s.owner, words) == set() and not await s.owner.fetchval("SELECT count(*) FROM chunk_history")
-        assert (await s.call("GET", f"/{waiting['doc_id']}")).json()["title"] == "홍산: 연봉 ●●●●●● 통지"
+        assert (await s.call("GET", f"/{waiting['doc_id']}")).json()["title"] == "홍길동: 연봉 ●●●●●● 통지"
 
         _, fixed = await uploaded(s, body.replace("본문", "고친 본문"), "글.md", title="홍산 통지", mode="new_version", doc_id=waiting["doc_id"])
         assert fixed["version_status"] == "active" and (await s.call("GET", f"/{waiting['doc_id']}")).json()["title"] == "홍산 통지"
@@ -234,10 +240,27 @@ def test_the_header_is_reviewed_and_hidden_like_the_body(on_site):  # noqa: F811
 def test_two_amounts_in_a_title_are_both_gone_after_the_rejection(on_site):  # noqa: F811
     """하나가 다른 것의 꼬리: 짧은 것을 먼저 가리면 긴 것의 앞자리가 남음."""
     async def go(s):
-        _, waiting = await uploaded(s, "## 제1조\n\n본문이다.\n", "글.md", title="연봉 5,200만원, 상여 200만원 안내")
+        _, waiting = await uploaded(s, "## 제1조\n\n본문이다.\n", "글.md", title="홍길동 연봉 5,200만원, 상여 200만원 안내")
         assert [words for _, words in await findings(s.owner, waiting["version_id"])] == ["5,200만원", "200만원"]
         assert (await decide(s, waiting, "reject", reason="금액을 지움")).status_code == 200
-        assert (await s.call("GET", f"/{waiting['doc_id']}")).json()["title"] == "연봉 ●●●●●●●, 상여 ●●●●● 안내"
+        assert (await s.call("GET", f"/{waiting['doc_id']}")).json()["title"] == "홍길동 연봉 ●●●●●●●, 상여 ●●●●● 안내"
+    on_site(go)
+
+
+def test_the_list_of_staff_tells_whose_amount_it_is(on_site, caplog):  # noqa: F811
+    """워커는 직원의 이름과 사번으로 문서를 봄(막힌 계정도). 이름과 사번은 글과 계정 말고 어디에도 남지 않음."""
+    caplog.set_level(logging.DEBUG)
+
+    async def go(s):
+        await s.owner.execute("INSERT INTO user_account (login_id, name, employee_no, requested_dept_code, role, status) VALUES ('sol', '빛나라', 'K70418', 'HR', 'employee', 'inactive')")
+        text = "## 제1조\n\n빛나라에게 1,036,000원을 준다.\n\n## 제2조\n\n대상(사번): K70418 성과급 4,100,000원\n"
+        got, waiting = await uploaded(s, text, "글.md")
+        assert waiting["convert_warnings"] == ["WARN:SALARY_HIDDEN:1", "WARN:SALARY_LEFT:1"]
+        shown = (await s.call("GET", f"/{got['doc_id']}/versions/{waiting['version_id']}/diff")).json()["findings"]
+        assert [(one["text"][one["start"]:one["end"]], one["score"]) for one in shown] == [("1,036,000원", 0.3), ("4,100,000원", 0.9)]
+        assert await tables_with(s.owner, ("빛나라", "K70418")) == {"user_account", "document_version", "chunk_history"} and not any(word in caplog.text for word in ("빛나라", "K70418"))
+        _, plain = await uploaded(s, "## 제1조\n\n과장급 연봉은 5,200만 원이다. 빛나는 1,036,000원\n", "글.md", title="기준")
+        assert (plain["version_status"], plain["convert_warnings"]) == ("active", [])
     on_site(go)
 
 
@@ -299,5 +322,5 @@ def test_the_database_hides_a_rejected_text_exactly_as_the_application_does(with
             got = await conn.fetchval("UPDATE text_of SET version_status = 'rejected' RETURNING raw_markdown")
             await kept.rollback()
             return got
-    got, want = with_pool(go), hide(letters, [Finding("salary", 0, len(letters))])
+    got, want = with_pool(go), hide(letters, [Finding("salary", 0, len(letters), 1.0)])
     assert [(hex(ord(a)), b, c) for a, b, c in zip(letters, got, want) if b != c] == [] and len(got) == len(want)

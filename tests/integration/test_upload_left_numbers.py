@@ -53,8 +53,8 @@ TABLE = "## 제1조(담당)\n\n| 성명 | 앞 | 뒤 |\n|---|---|---|\n| 홍길�
 @pytest.mark.parametrize(("name", "data", "title", "status", "warning"), [
     ("a.md", TABLE.format("900101", "1234567").encode(), "여비 규정", "pending_review", "WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:1"),
     ("a.md", TABLE.format("010", "12345678").encode(), "여비 규정", "pending_review", "WARN:CONVERT_PII_PHONE_NUMBER:1"),
-    ("a.md", MD.format("첫").encode(), "홍산 연봉 5200만원", "pending_review", "WARN:SALARY_LEFT:1"),
-    ("a.pdf", pdf(lines(RULE)), "홍산 연봉 5200만원", "pending_review", "WARN:SALARY_LEFT:1")],
+    ("a.md", MD.format("첫").encode(), "홍길동 연봉 5200만원", "pending_review", "WARN:SALARY_HIDDEN:1"),
+    ("a.pdf", pdf(lines(RULE)), "홍길동 연봉 5200만원", "pending_review", "WARN:SALARY_HIDDEN:1")],
     ids=["md_table", "md_phone_only", "md_title", "pdf_title"])
 def test_the_format_and_the_place_of_the_number_do_not_matter(on_site, name, data, title, status, warning):  # noqa: F811
     async def go(s):

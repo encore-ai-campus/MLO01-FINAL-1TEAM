@@ -12,7 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from rag_pipeline.candidate_answer import Dropped, Found, explained, surface, surfaces, written
-from rag_shared.cleanse import hide_pii
+from rag_shared.cleanse import Bars, hide_pii
 from rag_shared.concept_candidates import (
     CONCEPT_TASK,
     TASK_TYPES,
@@ -113,14 +113,14 @@ async def waiting(conn, today: date, done: Iterable[str]) -> list[Mapping[str, A
     return await conn.fetch(sql, *args)
 
 
-async def read_basis(conn, today: date, version_id: str, titles: tuple[str, ...]) -> Basis | None:
+async def read_basis(conn, today: date, version_id: str, bars: Bars) -> Basis | None:
     """뽑을 수 있는 문서가 아니게 됐으면 None: 새 판 · 내림 · A급, 판의 머리말이 A급이거나 읽을 수 없음."""
     sql, args = render(DOC_SQL, current=current_predicate(today), version=version_id, derivable=derivable_sql("d"))
     doc = await conn.fetchrow(sql, *args)
     if doc is None or not derivable(read_level(header_or_empty(doc["raw_markdown"]), doc["security_level"])):
         return None
     concepts = tuple(dict(c) for c in await conn.fetch(CONCEPTS_SQL) if _covers(c, doc))
-    title, body = (hide_pii(text, titles)[0] for text in (doc["title"], body_of(doc["raw_markdown"])))  # 둘 다 LLM 에 보냄
+    title, body = (hide_pii(text, bars)[0] for text in (doc["title"], body_of(doc["raw_markdown"])))  # 둘 다 LLM 에 보냄
     return Basis(version_id, dict(doc) | {"title": title}, concepts, body)
 
 
@@ -133,7 +133,7 @@ class Rules:
     """회사 설정 가운데 후보를 가리는 데 쓰는 것."""
     limits: RequestLimitsPolicy
     view: DocumentViewPermissions
-    titles: tuple[str, ...]  # 회사가 더한 직함: `input_pii_policy.person_titles`
+    bars: Bars  # 가릴 개인정보의 기준(`InputPiiPolicy.hides`)
 
 
 class Judge:
@@ -162,14 +162,14 @@ class Judge:
         return concept
 
     def _create(self, found: Found) -> Candidate:
-        term = surface(found.term, self.text, self.rules.titles)
+        term = surface(found.term, self.text, self.rules.bars)
         if term_key(term) in self.taken:
             raise Dropped("known_term")
         if term_key(term) == term_key(self.doc["title"]):
             raise Dropped("title")
-        synonyms = surfaces(found.synonyms, self.text, {*self.taken, term_key(term)}, self.rules.titles)
+        synonyms = surfaces(found.synonyms, self.text, {*self.taken, term_key(term)}, self.rules.bars)
         doc, level, depts = self.doc, self.doc["security_level"], sorted(self.doc["allowed_depts"])
-        values = cleaned({"concept_id": f"CON-LLM-{uuid4().hex[:12].upper()}", "canonical_term": term, "description": explained(found.description, (term, *synonyms), self.rules.titles),
+        values = cleaned({"concept_id": f"CON-LLM-{uuid4().hex[:12].upper()}", "canonical_term": term, "description": explained(found.description, (term, *synonyms), self.rules.bars),
                           "synonyms": synonyms, "dept_owner": doc["dept_owner"],
                           "knowledge_pack": doc["knowledge_pack"], "security_level": level, "allowed_depts": depts}, self.rules.limits)
         ConceptCreateRequest.model_validate(values)
@@ -180,10 +180,10 @@ class Judge:
 
     def _update(self, found: Found, concept: Mapping[str, Any]) -> Candidate:
         """동의어가 있으면 동의어만, 없으면 설명만: 검수하는 사람이 하나씩 정하게."""
-        if added := surfaces((found.term, *found.synonyms), self.text, self.taken, self.rules.titles):
+        if added := surfaces((found.term, *found.synonyms), self.text, self.taken, self.rules.bars):
             values = {"synonyms": [*concept["synonyms"], *added]}
         elif self._says_otherwise(found, concept):
-            values = {"description": explained(found.description, titles=self.rules.titles)}
+            values = {"description": explained(found.description, bars=self.rules.bars)}
         else:
             raise Dropped("known_term")
         values = cleaned(values, self.rules.limits)

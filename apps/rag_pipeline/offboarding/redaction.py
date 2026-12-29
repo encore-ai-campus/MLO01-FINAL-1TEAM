@@ -142,8 +142,8 @@ async def _write(conn, item: Item, text: VersionText, plan: _Plan) -> None:
     new_hash = redacted_hash(plan.raw) if plan.raw != text.row["raw_markdown"] else None
     await conn.execute(VERSION_FUNCTION, item.version_id, plan.raw, new_hash, plan.reason)
     if new_hash is not None and text.row["version_status"] == "pending_review":  # 걸린 자리는 글이 바뀔 때 DB 트리거가 지움(증분 20261231_12)
-        titles = (await read_policy(conn, "input_pii_policy")).person_titles
-        await document_pii.save(conn, item.version_id, plan.raw, document_pii.look_again(plan.raw, titles))
+        policy, staff = await read_policy(conn, "input_pii_policy"), await document_pii.staff_of(conn)
+        await document_pii.save(conn, item.version_id, plan.raw, document_pii.look_again(plan.raw, policy, staff))
     if plan.chunks:
         await _write_chunks(conn, text, plan)
     if plan.title != text.row["title"]:

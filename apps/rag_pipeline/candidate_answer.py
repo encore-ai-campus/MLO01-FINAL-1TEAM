@@ -9,7 +9,7 @@ from collections.abc import Collection, Iterable, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
-from rag_shared.cleanse import LABELS, reason_pii
+from rag_shared.cleanse import LABELS, Bars, reason_pii
 from rag_shared.person_names import people
 from rag_shared.term_overlap import term_key
 
@@ -99,8 +99,8 @@ def written(body: str) -> str:
     return "\n".join(map(_spaced, _MASKS.sub("\n", body).splitlines()))
 
 
-def _personal(text: str, titles: tuple[str, ...]) -> bool:
-    _, blocked, masked = reason_pii(text, LABELS, titles)
+def _personal(text: str, bars: Bars) -> bool:
+    _, blocked, masked = reason_pii(text, LABELS, bars)
     return any((blocked, masked, *(pattern.search(text) for pattern in (_EMAIL, _LONG_NUMBER, _MASKS))))
 
 
@@ -122,24 +122,24 @@ def _is_written(term: str, text: str) -> bool:
 _SENTENCE = re.compile(r"[.!?] | .*다\.?$")  # `람다` 처럼 빈칸 없이 "다"로 끝나는 말은 용어
 
 
-def surface(term: str, text: str, titles: tuple[str, ...] = ()) -> str:
-    """문서의 글(`written`)에 그대로 있는 표기. 아니면 `Dropped`. `titles` 는 회사가 더한 직함(설정 `input_pii_policy.person_titles`)."""
+def surface(term: str, text: str, bars: Bars = Bars()) -> str:
+    """문서의 글(`written`)에 그대로 있는 표기. 아니면 `Dropped`. `bars` 는 회사가 정한 기준(`InputPiiPolicy.hides`)."""
     term = _spaced(term).strip("[]<>「」『』\"'`*#· ")
     if not _is_written(term, text):
         raise Dropped("not_in_text")
-    if _personal(term, titles) or _staff_no(term, text) or people(titles).names_a_person(term):
+    if _personal(term, bars) or _staff_no(term, text) or people(bars.titles).names_a_person(term):
         raise Dropped("personal")
     if len(term) > TERM_CHARS or _SENTENCE.search(term):
         raise Dropped("not_a_term")
     return term
 
 
-def surfaces(terms: Iterable[str], text: str, taken: Collection[str], titles: tuple[str, ...] = ()) -> list[str]:
+def surfaces(terms: Iterable[str], text: str, taken: Collection[str], bars: Bars = Bars()) -> list[str]:
     """받을 수 있는 동의어만. 이미 쓰는 표기(`taken`)와 겹치거나 글에 없는 것은 뺌."""
     out: dict[str, str] = {}
     for term in terms:
         try:
-            term = surface(term, text, titles)
+            term = surface(term, text, bars)
         except Dropped:
             continue
         if term_key(term) not in taken:
@@ -150,11 +150,11 @@ def surfaces(terms: Iterable[str], text: str, taken: Collection[str], titles: tu
 _MARKUP = re.compile(r"https?:|www\.|<", re.I)  # 문서가 시킨 주소나 HTML 이 검수 화면과 용어 카드에 나가지 않게
 
 
-def explained(description: str, names: Iterable[str] = (), titles: tuple[str, ...] = ()) -> str:
+def explained(description: str, names: Iterable[str] = (), bars: Bars = Bars()) -> str:
     """`names`(용어 자신의 표기)를 되풀이할 뿐인 설명은 받지 않음."""
     text = _spaced(description)
     if term_key(text.rstrip(".")) in {"", *map(term_key, names)} or _MARKUP.search(text):
         raise Dropped("bad_value")
-    if _personal(text, titles):
+    if _personal(text, bars):
         raise Dropped("personal")
     return text

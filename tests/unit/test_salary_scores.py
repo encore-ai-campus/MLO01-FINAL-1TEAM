@@ -1,0 +1,117 @@
+"""급여로 보이는 금액의 점수(계획 8.6): 사람이 얼마나 가까운지로 특정 사람의 급여 · 확인 필요 · 아님을 가름. 이름과 사번은 모두 지어낸 것."""
+import time
+
+import pytest
+from test_salary_table import table
+
+from rag_pipeline.document_pii import look
+from rag_shared.cleanse import cleanse
+from rag_shared.person_names import Staff, people
+from rag_shared.policy_settings import DEFAULTS
+from rag_shared.salary import pay_scores
+from rag_shared.set_apart import closed_up
+
+STAFF = Staff([("홍산", "10234"), ("윤서준", None), ("Nguyen Van An", "A1032"), ("지원한", None), ("서지안", "30418"), ("이용", None), ("목화", None), (None, None), ("가", "1")])
+POLICY = DEFAULTS["input_pii_policy"]
+FAR = "회사 안내입니다. " * 60
+PERSONS, UNSURE, NOT = "특정 사람", "확인 필요", "아님"
+
+
+def told(text, staff=STAFF, title=""):
+    score = max((one.score for part in pay_scores(title, text, people(), staff) for one in part), default=0)
+    return PERSONS if score >= POLICY.salary_person_score else UNSURE if score >= POLICY.salary_check_score else NOT
+
+
+@pytest.mark.parametrize("text", [
+    "홍길동 과장의 연봉은 5,200만 원이다.", "인사팀장 연봉은 9,200만 원이다.", "본사 사내변호사(1명)는 연봉이 1억 1,500만 원이다.", "대표이사의 보수는 연 2억 원이다.",  # 한 사람이 맡는 직책
+    "성명: 노은재\n연봉: 5,200만 원", "성 명 : 노   은   재\n\n급 여 3 , 4 0 0 , 0 0 0 원", "본인 노은재 (인)\n" + FAR + "\n# 연봉\n연봉 61,000,000원", "# 2026년 연봉\n\n## 재무팀\n\n홍길동 52,000,000원",
+    table("이름 | 연봉", "홍산 | 370"), table("성명 | 3월 급여", "홍산 | 350"), "연봉 현황(단위: 백만원)\n\n" + table("이름 | 금액", "홍산 | 52"), "이름,직급,연봉\n홍길동,과장,5200"])
+def test_a_persons_pay_is_known_without_the_list_of_staff(text):
+    assert told(text, None) == PERSONS
+
+
+@pytest.mark.parametrize("text", [
+    "홍산의 연봉은 오천이백만원이다.", "홍산에게 52,000,000원을 준다. 이는 연봉이다.", "성과급 지급 대상(사번)\n#30418 — 4,100,000원\n#10234 — 3,650,000원", "<tr><td>목화</td><td>연봉</td><td>46,500,000원</td></tr>", "NGUYEN  van an 연봉 52,000,000원",
+    "이름,직급,연봉\n홍산,과장,5200"])
+def test_the_list_of_staff_tells_a_name_that_does_not_look_like_one(text):
+    assert told(text) == PERSONS and told(text, None) != PERSONS
+
+
+@pytest.mark.parametrize("text", [
+    # 급여 낱말은 없고 직원의 이름과 금액
+    "서지안은 회사에서 1,036,000원을 받았다.", "NGUYEN  van an 52,000,000원 지급", table("홍산 | 300만 원"), "사번 30418\n4,100,000원",
+    # 명부에 없어도: 이름 · 직함 + 연 · 월 + 금액
+    "임 주임은 지금 월 350 받고 있는데 이직하면 더 받을 수 있다고 하더라고요.", "박서준 대리 월 420으로 맞춰 주기로 했습니다.", "김 과장은 연 5,800이면 온답니다.", "이수민 씨 매월 삼백오십만 원 나갑니다.",
+    # 급여 낱말이 금액과 같은 문장이고, 사람은 문서의 먼 곳에(8.9-2)
+    "# 1. 발령 내용\n대상: 서예린\n\n# 2. 보수\n연봉 61,000,000원", "윤서준 님, 입사를 축하합니다.\n" + FAR + "\n연봉은 52,000,000원입니다."])
+def test_what_a_person_has_to_look_at(text):
+    assert told(text) == UNSURE
+
+
+@pytest.mark.parametrize("text", [
+    "", "급여는 매월 25일에 지급한다.", "제100조에 따라 임금을 지급한다.", "임금의 100%를 지급하고 180일 안에 정산한다.", "급여 규정(IT-HR-007/008)을 본다.", table("성명 | [급여]", "홍길동 | [급여]"),
+    # 사람이 없음: 기준표 · 규정 · 구매
+    "과장급 연봉은 오천이백만원이다.", "월급은 삼백 오십만 원이다.", table("직급 | 연봉", "과장 | 5,200만 원"), "팀장 연봉 상한은 9,500만원이며, 초과하려면 승인이 필요하다.", "정보보안팀 신입 1명의 연봉을 4,300만 원으로 한다.",
+    "직책수당: 파트장 월 20만원, 팀장 월 40만원, 실장 월 70만원", "과장은 월 350만 원을 받는다.", "법률 자문료로 외부 변호사에게 300만 원 이하를 지급한다.", "숙박비는 1박 100,000원이다.",
+    # 이름은 있지만 급여가 아님
+    "김 과장은 3월 350건을 처리했다.", "박 대리는 월 12회 당직을 선다.", "이 부장이 맡은 매장은 연 5% 성장했다.", "담당: 홍길동 과장\n\n노트북 구매 3,000,000원", "주문 번호 30418 의 대금은 4,100,000원이다.",
+    # 직원의 이름과 같은 다른 말
+    "지원한 금액은 52,000,000원이다.", "이용 금액 300만 원", "최지원한 금액 300만 원"])
+def test_what_is_not_a_persons_pay(text):
+    assert told(text) == NOT
+
+
+def test_the_same_name_counts_in_a_cell_or_before_a_title():
+    """두 글자이거나 흔한 글자로 끝나는 직원 이름."""
+    for name in ("이용", "지원한"):
+        assert [told(text) for text in (f"{name} 과장 300만 원", table(f"{name} | 300만 원"), f"{name}님께 300만 원")] == [UNSURE] * 3
+
+
+def test_the_title_counts_too():
+    assert pay_scores("홍산 연봉 5200만원 통지", "본문", people(), STAFF)[0][0][:2] == (6, 12)
+    assert told(table("성명 | 3월", "홍산 | 350"), title="2026년 3월 급여대장") == PERSONS and told("4월 10일 입금 1,036,000원", title="서지안 정산 내역") == UNSURE
+    assert told("매월 25일에 준다.", title="급여 규정") == NOT
+
+
+def test_a_heading_ends_what_is_near():
+    text = "홍길동 과장이 맡는다.\n\n{}연봉은 5,200만 원이다."
+    assert told(text.format(""), None) == UNSURE and told(text.format("## 제2조\n\n"), None) == NOT
+
+
+def test_the_words_of_a_rule_beside_the_amount_lower_it():
+    assert told("홍길동 과장의 상여 한도는 300만 원이다.", None) == UNSURE and told("홍길동 과장의 상여는 300만 원이다.", None) == PERSONS
+
+
+@pytest.mark.parametrize("text", ["허준 님 월 급여 3,290,000원", "월 급여는 허준 님 몫으로 3 , 2 9 0 , 0 0 0 원"])
+def test_a_line_is_read_as_written_and_closed_up(text):
+    """붙인 글만 보면 이름이 `님월` 에 묻히고, 적힌 글만 보면 벌어진 금액이 안 보임."""
+    assert told(text, None) == PERSONS
+
+
+def test_only_single_letters_are_closed_up():
+    assert closed_up("기 본 급  3 , 4 0 0") == "기본급3,400" and closed_up("| 성 명 | 홍길동 |") == "|성명| 홍길동 |"
+    assert closed_up("월 급여는 25일에 준다") == "월 급여는 25일에 준다"
+
+
+@pytest.mark.parametrize("text", [
+    "연봉\n단위" + " " * 4_000 + "x", "근로자" + " " * 40_000 + "x 300만 원", "성명" + "_" * 40_000 + "x 300만 원", "이름" + "*" * 40_000 + "x 300만 원",  # 되짚던 두 꼴
+    "\n".join("#" * i + " 가" for i in range(1, 600)) + "\n연봉 300만", "#" * 100_000 + " 연봉 300만", "연봉 1만 " + "1 " * 60_000, "연봉 " + "1만 " * 60_000, "1," * 30_000 + "연봉 1만 원",
+    "급여 " * 60_000, "| 연봉 | 5200 |\n" * 20_000, "일십" * 60_000, "1," * 60_000, "1." * 60_000, "가" * 100_000, "가 " * 60_000, "기" + " " * 60_000 + "본"])
+def test_repeated_letters_do_not_hold_the_worker(text):
+    """한 줄로 워커를 세우지 못함."""
+    started = time.process_time()
+    look({"title": text}, cleanse(text), POLICY, STAFF)
+    assert time.process_time() - started < 6
+
+
+def test_the_time_does_not_grow_with_the_number_of_staff():
+    """직원 5,000명. 금액마다 명부를 훑으면 5,000 × 1,000."""
+    given = [a + b + c for a in "지민재준서다수하정태" for b in "예성우동현진은규연영" for c in "채찬혜윤결빈훈"]
+    names = [surname + name for surname in "김이박최정강조윤" for name in given][:5_000]
+    text = table("성명 | 연봉", *(f"{name} | 52,000,000원" for name in names[::5]))
+    took = []
+    for staff in (Staff([]), Staff([(name, str(20_000 + i)) for i, name in enumerate(names)])):
+        started = time.process_time()
+        assert len(look({}, text, POLICY, staff).body) == 1_000
+        took.append(time.process_time() - started)
+    assert took[1] < took[0] + 0.5

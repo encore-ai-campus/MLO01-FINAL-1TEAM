@@ -11,7 +11,9 @@ from dataclasses import dataclass, replace
 
 from rag_pipeline.document_pii import look
 from rag_shared.cleanse import cleanse, without_format_characters
+from rag_shared.person_names import Staff
 from rag_shared.policy_settings.auto_classify import AutoClassifyPolicy
+from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.source_check import COMMON_DEPT
 from rag_shared.tokenize import dictionary_match_key
 
@@ -37,7 +39,8 @@ class Company:
     terms: Sequence[Term]
     departments: Mapping[str, str]  # 부서 코드 → 이름
     active: frozenset[str]
-    titles: tuple[str, ...] = ()  # 회사가 더한 직함(설정 `input_pii_policy.person_titles`)
+    pii: InputPiiPolicy = InputPiiPolicy()
+    staff: Staff | None = None  # 직원 명부(`document_pii`)
 
 
 @dataclass(frozen=True)
@@ -108,9 +111,9 @@ def _doc_type(paper: Paper, policy: AutoClassifyPolicy) -> str:
     return "official_policy" if is_rule or _ARTICLE_1.search(paper.body) else "ojt_guide"
 
 
-def _has_personal(paper: Paper, titles: tuple[str, ...]) -> bool:
+def _has_personal(paper: Paper, company: Company) -> bool:
     """걸린 개인정보가 있는지. 워커가 바로 게시하지 않으므로(`document_pii`) 확인 표에도 그렇게 나와야 함."""
-    return look({"title": paper.title}, without_format_characters(cleanse(paper.body)), titles).needs_review
+    return look({"title": paper.title}, without_format_characters(cleanse(paper.body)), company.pii, company.staff).needs_review
 
 
 def _hold_reason(paper: Paper, scores: Mapping[str, int], best: Classified, rules: tuple[Company, AutoClassifyPolicy]) -> str | None:
@@ -118,7 +121,7 @@ def _hold_reason(paper: Paper, scores: Mapping[str, int], best: Classified, rule
     company, policy = rules
     whole = _Text(paper.everything)
     is_marked = paper.is_unread or any(whole.has(word) for word in policy.hold_words)
-    if is_marked or _has_personal(paper, company.titles):
+    if is_marked or _has_personal(paper, company):
         return "manual_review"
     share = sum(score for code, score in scores.items() if code in policy.sensitive_depts) / max(sum(scores.values()), 1)
     if best.dept in policy.sensitive_depts or share >= policy.sensitive_share:

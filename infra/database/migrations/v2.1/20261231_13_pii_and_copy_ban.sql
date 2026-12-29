@@ -10,6 +10,13 @@
 --    missing, so every value that was accepted still is; missing means the default of the application. Same judgement as
 --    rag_shared/policy_settings/upload_formats.py; test_system_setting_checks.py compares both. An older application does not start on a
 --    stored value that names it, and an application never writes the default.
+-- 4. Personal data is found with a score. document_pii_finding.score holds it: from 0.01 to 1, a value the rules give and not a measured
+--    probability. It may be empty: an older worker does not write it, and the older rows have none.
+-- 5. system_setting input_pii_policy may hold document_score, hide_score, salary_check_score and salary_person_score: from which score a
+--    place counts. A company can only lower them, so the search is never switched off. They may be missing, so every value that was
+--    accepted still is. Same judgement as rag_shared/policy_settings/input_pii_policy.py; test_system_setting_checks.py compares both.
+-- 6. rag_pipeline may read user_account.name. The worker compares documents with the names and employee numbers of the staff to tell
+--    whose pay an amount is. It writes neither of them anywhere. password_hash stays unreadable.
 -- No stored row changes.
 -- Release order: this increment, then the applications. The older ones that are running keep working, but an older intake or worker does not
 -- start again on this database: its image does not know the new body of the audit guard.
@@ -25,8 +32,11 @@ BEGIN
     ) <> 2 THEN
         RAISE EXCEPTION 'The migration role must own fn_hide_rejected_text and the audit guard';
     END IF;
-    IF NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid = 'public.system_setting'::regclass AND relowner = current_user::regrole) THEN
-        RAISE EXCEPTION 'The migration role must own public.system_setting';
+    IF EXISTS (
+        SELECT FROM pg_catalog.pg_class
+        WHERE oid IN ('public.system_setting'::regclass, 'public.document_pii_finding'::regclass, 'public.user_account'::regclass) AND relowner <> current_user::regrole
+    ) THEN
+        RAISE EXCEPTION 'The migration role must own system_setting, document_pii_finding and user_account';
     END IF;
 END;
 $pii_and_copy_ban_contract$;
@@ -116,6 +126,41 @@ BEGIN
 END;
 $guard$;
 
+CREATE OR REPLACE FUNCTION public.fn_check_setting_input_pii_policy(p_value JSONB)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    labels CONSTANT TEXT[] := ARRAY['resident_registration_number', 'driver_license_number', 'card_number', 'account_number',
+                                    'passport_number', 'phone_number', 'salary'];
+    v_block JSONB := coalesce(p_value -> 'block_types', '["resident_registration_number", "driver_license_number",
+                                                          "card_number", "account_number", "passport_number"]');
+    v_mask JSONB := coalesce(p_value -> 'mask_types', '["phone_number", "salary"]');
+BEGIN
+    IF NOT (public.fn_setting_is_object(p_value, ARRAY['block_types', 'mask_types', 'person_titles', 'questions', 'feedback', 'documents',
+                                                         'document_score', 'hide_score', 'salary_check_score', 'salary_person_score'])
+            AND public.fn_setting_is_list(v_block, labels)
+            AND public.fn_setting_is_list(v_mask, labels)
+            AND public.fn_setting_is_words(coalesce(p_value -> 'person_titles', '[]'))
+            AND coalesce(p_value -> 'questions', '"off"') IN ('"off"'::jsonb, '"mask"'::jsonb)
+            AND coalesce(p_value -> 'feedback', '"off"') IN ('"off"'::jsonb, '"protect"'::jsonb)
+            AND coalesce(p_value -> 'documents', '"review"') = '"review"'::jsonb
+            AND NOT EXISTS (
+                SELECT FROM (VALUES ('document_score', 0.01, 0.4), ('hide_score', 0.05, 0.4), ('salary_check_score', 0.01, 0.3),
+                                    ('salary_person_score', 0.3, 0.7)) AS bar(item, low, high)
+                WHERE p_value ? item AND NOT CASE jsonb_typeof(p_value -> item)
+                    WHEN 'number' THEN (p_value ->> item)::numeric BETWEEN low AND high ELSE false END)) THEN
+        RETURN false;
+    END IF;
+    RETURN v_block @> '["resident_registration_number", "driver_license_number", "card_number", "account_number",
+                        "passport_number"]'
+       AND NOT v_block ?| ARRAY(SELECT jsonb_array_elements_text(v_mask))
+       AND jsonb_array_length(v_block) + jsonb_array_length(v_mask) = cardinality(labels);
+END;
+$$;
+
 ALTER TABLE public.system_setting
     DROP CONSTRAINT IF EXISTS chk_system_setting_upload_formats,
     ADD CONSTRAINT chk_system_setting_upload_formats CHECK (
@@ -128,3 +173,17 @@ ALTER TABLE public.system_setting
             AND public.fn_setting_is_int(setting_value -> 'timeout_seconds', 5, 300)
             AND public.fn_setting_is_words(coalesce(setting_value -> 'copy_ban_words', '[]')), false)) NOT VALID;
 ALTER TABLE public.system_setting VALIDATE CONSTRAINT chk_system_setting_upload_formats;
+
+ALTER TABLE public.document_pii_finding
+    ADD COLUMN IF NOT EXISTS score NUMERIC(3,2) CONSTRAINT chk_document_pii_finding_score CHECK (score BETWEEN 0.01 AND 1);
+COMMENT ON COLUMN public.document_pii_finding.score IS 'How likely the place is what kind says, as the rules put it. Not a measured probability. NULL: found before scores.';
+
+GRANT SELECT (name) ON public.user_account TO rag_pipeline;
+DO $staff_names$
+BEGIN
+    IF NOT has_column_privilege('rag_pipeline', 'public.user_account', 'name', 'SELECT')
+       OR has_column_privilege('rag_pipeline', 'public.user_account', 'password_hash', 'SELECT') THEN
+        RAISE EXCEPTION 'rag_pipeline must read user_account.name and must not read password_hash';
+    END IF;
+END;
+$staff_names$;

@@ -34,7 +34,7 @@ class JobView(BaseModel):
     warnings: list[str] = Field(description="접수 때의 경고와, 문서를 글로 바꾼 판이면 변환 경고"
                                 "(`WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`). "
                                 "걸린 개인정보는 종류와 개수만: `WARN:CONVERT_PII_{종류}:{개수}`(쪽이 있으면 그림에서 숫자를 잘못 읽어 자리를 짚지 못한 것), `WARN:SALARY_HIDDEN:{개수}` 는 특정 사람의 급여로 찾은 자리의 수, "
-                                "`WARN:SALARY_LEFT:{개수}` 는 누구의 것인지 모르는 급여가 있는 절의 수. 하나라도 있으면 올린 사람이 누구든 검수 대기가 됨. "
+                                "`WARN:SALARY_LEFT:{개수}` 는 급여인지, 누구의 것인지 사람이 확인할 금액의 수. 하나라도 있으면 올린 사람이 누구든 검수 대기가 됨. "
                                 "`WARN:CONVERT_SCANNED_PAGE`(그림에서 읽은 쪽)나 `WARN:CONVERT_OCR_LAYER`(스캔한 그림에 입힌 글자)가 있어도 늘 검수 대기이고, `STAMP`(도장에 가린 글) · `MAYBE_TABLE`(자리로 세운 표) · `CHART_READ`(그래프에서 읽은 값)의 쪽을 원본과 견줌. "
                                 "`WARN:DEPT_OWNER_DIFF` · `WARN:CHANGED_SINCE_IMPORT` 는 이관한 문서의 새 판이 검수로 간 까닭(다시 분류한 부서가 다름 · 이관한 뒤 사람이 바꿈). "
                                 "`WARN:REPLACES_TAKEN` 은 양식을 다른 사규가 먼저 대신해 이어지지 않았음. 없으면 빈 배열입니다.")

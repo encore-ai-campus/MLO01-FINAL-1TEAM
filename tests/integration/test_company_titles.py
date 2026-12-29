@@ -22,7 +22,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS
 
 PAY = "탁봄 매니저의 연봉은 5,200만 원이다."
 HIDDEN = PAY.replace("5,200만 원", "●●●●●● ●")
-UNDO = MIGRATIONS.parents[1] / "proposals" / "v2.4" / "company-words.rollback.sql"
+UNDO, LATER = (MIGRATIONS.parents[1] / "proposals" / "v2.4" / f"{name}.rollback.sql" for name in ("company-words", "pii-and-copy-ban"))
 NONE = DEFAULTS["input_pii_policy"].model_dump(mode="json")
 STORE_SQL = ("INSERT INTO system_setting (setting_key, setting_value) VALUES ('input_pii_policy', $1::jsonb)"
              " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, version = system_setting.version + 1")
@@ -63,7 +63,7 @@ def test_the_worker_uses_the_titles_from_the_next_document(on_site):  # noqa: F8
         first = await s.accepted("a.md", body, "fin", security_level="B")
         await s.run()
         v = await s.version(first["doc_id"])
-        assert v["convert_warnings"] == ["WARN:SALARY_LEFT:1"] and PAY in v["raw_markdown"] and v["version_status"] == "pending_review"
+        assert v["convert_warnings"] == [] and PAY in v["raw_markdown"]
         await s.owner.execute(STORE_SQL, json.dumps({"person_titles": ["매니저"]}))
         found = [row async for row in salary_check.versions_with_pay(s.owner)]
         assert [(doc, what) for doc, _, _, what in found] == [(first["doc_id"], "급여가 남음")]
@@ -71,7 +71,7 @@ def test_the_worker_uses_the_titles_from_the_next_document(on_site):  # noqa: F8
         await s.run()
         v = await s.version(second["doc_id"])
         assert v["convert_warnings"] == ["WARN:SALARY_HIDDEN:1"] and PAY in v["raw_markdown"]
-        assert (await s.version(first["doc_id"]))["convert_warnings"] == ["WARN:SALARY_LEFT:1"]  # 저장된 판은 다시 보지 않음
+        assert (await s.version(first["doc_id"]))["convert_warnings"] == []  # 저장된 판은 다시 보지 않음
     on_site(go)
 
 
@@ -101,6 +101,7 @@ def test_an_application_that_does_not_know_the_added_items(monkeypatch, caplog):
             assert await db.owner.fetchval("SELECT to_regprocedure('fn_setting_is_words(jsonb)') IS NOT NULL")
             await db.owner.execute(STORE_SQL, json.dumps(new(person_titles=()).model_dump(mode="json")))
             async with db.owner.transaction():
+                await db.owner.execute(LATER.read_text(encoding="utf-8"))  # 뒤의 증분이 낱말의 검사를 씀
                 await db.owner.execute(UNDO.read_text(encoding="utf-8"))
             assert (await load_app_snapshot(db.owner)).input_pii_policy.block_types == new().block_types
     asyncio.run(run())
@@ -119,8 +120,8 @@ def test_a_person_with_the_title_is_not_offered_as_a_term(world):  # noqa: F811
 
 @pytest.mark.parametrize("batch", ["folder"], indirect=True)
 def test_a_moved_document_is_held_and_hidden_with_the_titles(batch):  # noqa: F811
-    """급여 낱말이 없는 글이라 직함을 모르면 분명한 문서로 게시됨."""
-    text = CLEAR + "\n김민준 매니저 앞으로 낸 것이 52,000,000원이며 " + "그 밖의 글이 길게 이어져 짧은 문장이 아니게 되는 것을 보려고 적은 말이고 " * 3 + "\n"
+    """직함을 모르면 사람이 보이지 않아 분명한 문서로 게시됨."""
+    text = CLEAR + f"\n{PAY}\n"
 
     async def go(b):
         b.put("개발팀/앞.md", text)

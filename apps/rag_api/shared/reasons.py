@@ -18,7 +18,7 @@ def check_reason(reason: str | None, policy: InputPiiPolicy) -> tuple[str | None
     `policy` 는 요청에 고정한 스냅샷의 `input_pii_policy`."""
     if reason is None:
         return None, []
-    masked, blocked, warn = reason_pii(reason, policy.block_types, policy.person_titles)
+    masked, blocked, warn = reason_pii(reason, policy.block_types, policy.hides)
     if blocked:
         raise ApiError(
             400,

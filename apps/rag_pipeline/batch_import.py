@@ -29,6 +29,7 @@ from rag_pipeline.config import Config
 from rag_pipeline.convert.errors import CHANGED_SINCE_IMPORT, DEPT_OWNER_DIFF
 from rag_pipeline.convert.process import Reading
 from rag_pipeline.document_lookup import pg_previous
+from rag_pipeline.document_pii import staff_of
 from rag_pipeline.intake_store import BATCH, PgIntake, Reservation
 from rag_pipeline.offboarding.accounts import account_number
 from rag_pipeline.publish import AUTO
@@ -109,8 +110,8 @@ async def load_rules(conn) -> Rules:
     pack = parse_active_packs_setting(await conn.fetchval("SELECT setting_value::text FROM system_setting WHERE setting_key = 'active_packs'"))
     terms = [Term(row["dept_owner"], tuple(row["words"])) for row in await conn.fetch(TERMS_SQL, pack)]
     active = {row["dept_code"]: row["is_active"] for row in departments}
-    titles = (await read_policy(conn, "input_pii_policy")).person_titles
-    company = Company(terms, {row["dept_code"]: row["default_name"] for row in departments}, frozenset(code for code, on in active.items() if on), titles)
+    pii = await read_policy(conn, "input_pii_policy")
+    company = Company(terms, {row["dept_code"]: row["default_name"] for row in departments}, frozenset(code for code, on in active.items() if on), pii, await staff_of(conn))
     policy = await read_policy(conn, "auto_classify")
     if policy.hold_dept not in company.active:
         raise RuntimeError("보류한 문서를 둘 부서(설정 auto_classify.hold_dept)가 없거나 폐지됐습니다")

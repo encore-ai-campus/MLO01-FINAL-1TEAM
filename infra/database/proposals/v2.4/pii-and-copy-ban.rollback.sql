@@ -2,6 +2,7 @@
 -- this release writes doc_view audits that the older guard refuses.
 -- It changes nothing and stops when the stored upload_formats names copy_ban_words: an older application does not start on it. An
 -- administrator saves the setting with the default words through the policy API first; the application then leaves the item out.
+-- The same for the stored input_pii_policy when it names one of the four scores. The scores of the places that were found are lost.
 -- Audits that were written stay. Versions that were rejected stay as they were hidden.
 -- The row 20261231_13 stays in db_release.migration_history. Unless the file is applied again at once, an administrator deletes that row
 -- too, so that the release tool knows it has to apply the file again:
@@ -12,8 +13,15 @@ BEGIN
     IF EXISTS (SELECT FROM public.system_setting WHERE setting_key = 'upload_formats' AND setting_value ? 'copy_ban_words') THEN
         RAISE EXCEPTION 'The stored upload_formats names copy_ban_words. Save it with the default words through the policy API first, then run this again';
     END IF;
+    IF EXISTS (SELECT FROM public.system_setting WHERE setting_key = 'input_pii_policy'
+               AND setting_value ?| ARRAY['document_score', 'hide_score', 'salary_check_score', 'salary_person_score']) THEN
+        RAISE EXCEPTION 'The stored input_pii_policy names a score. Save it with the default scores through the policy API first, then run this again';
+    END IF;
 END;
 $stored_words$;
+
+ALTER TABLE public.document_pii_finding DROP COLUMN IF EXISTS score;
+REVOKE SELECT (name) ON public.user_account FROM rag_pipeline;
 
 CREATE OR REPLACE FUNCTION public.fn_hide_rejected_text()
 RETURNS TRIGGER
@@ -93,6 +101,36 @@ BEGIN
     RETURN NEW;
 END;
 $guard$;
+
+
+CREATE OR REPLACE FUNCTION public.fn_check_setting_input_pii_policy(p_value JSONB)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    labels CONSTANT TEXT[] := ARRAY['resident_registration_number', 'driver_license_number', 'card_number', 'account_number',
+                                    'passport_number', 'phone_number', 'salary'];
+    v_block JSONB := coalesce(p_value -> 'block_types', '["resident_registration_number", "driver_license_number",
+                                                          "card_number", "account_number", "passport_number"]');
+    v_mask JSONB := coalesce(p_value -> 'mask_types', '["phone_number", "salary"]');
+BEGIN
+    IF NOT (public.fn_setting_is_object(p_value, ARRAY['block_types', 'mask_types', 'person_titles', 'questions', 'feedback', 'documents'])
+            AND public.fn_setting_is_list(v_block, labels)
+            AND public.fn_setting_is_list(v_mask, labels)
+            AND public.fn_setting_is_words(coalesce(p_value -> 'person_titles', '[]'))
+            AND coalesce(p_value -> 'questions', '"off"') IN ('"off"'::jsonb, '"mask"'::jsonb)
+            AND coalesce(p_value -> 'feedback', '"off"') IN ('"off"'::jsonb, '"protect"'::jsonb)
+            AND coalesce(p_value -> 'documents', '"review"') = '"review"'::jsonb) THEN
+        RETURN false;
+    END IF;
+    RETURN v_block @> '["resident_registration_number", "driver_license_number", "card_number", "account_number",
+                        "passport_number"]'
+       AND NOT v_block ?| ARRAY(SELECT jsonb_array_elements_text(v_mask))
+       AND jsonb_array_length(v_block) + jsonb_array_length(v_mask) = cardinality(labels);
+END;
+$$;
 
 ALTER TABLE public.system_setting
     DROP CONSTRAINT IF EXISTS chk_system_setting_upload_formats,

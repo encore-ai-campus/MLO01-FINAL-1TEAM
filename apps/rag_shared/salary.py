@@ -1,49 +1,232 @@
-"""특정 사람의 급여 금액을 글에서 찾음(15차 회신 1절 1번, 2026-12-27 사용자: 특정 사람의 연봉은 어느 문서에도 남으면 안 됨).
+"""급여로 보이는 금액마다의 점수(계획 8.6, 2026-12-29 사용자: 사람이 없는 기준표 · 규정은 걸리지 않고, 특정 사람의 것만).
 
-부르는 곳은 `pii_rules`. 무엇이 급여인지는 지키는 규칙이라 설정이 아님.
+주된 단서는 금액이고, 급여를 말하는 글과 사람이 얼마나 가까운지로 올림. 가까운 것: 같은 문장이나 표의 줄, 그다음 앞뒤 300자(제목 줄을 넘지 않음)와 문서 제목.
+사람이 없으면 0. 한도 · 예산 같은 규정의 말이 금액 곁에 있으면 내림. 점수는 잰 확률이 아니라 정한 값이고, 몇부터 걸린 것으로 볼지는 부르는 쪽이 정함.
 """
 import re
-from collections.abc import Iterable
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Iterator
+from functools import cached_property
+from itertools import accumulate
+from typing import NamedTuple
 
-from rag_shared.person_names import NAME_AND_WORD, People, people
-from rag_shared.salary_table import salary_table_spans
-from rag_shared.salary_words import HONORIFIC, PAY, PAY_WORDS, WON, joined, sentences
+from rag_shared.column_names import ColumnNames
+from rag_shared.person_names import People, Staff
+from rag_shared.salary_table import Tables
+from rag_shared.salary_words import ONLY_ONE, PAY, PERSONAL, RULE, WEAK_PAY, YEARLY, amount_spans, is_clear_amount, sentences
+from rag_shared.set_apart import closed_up
 
-SALARY_NOTICES = ("SALARY_HIDDEN", "SALARY_LEFT")  # 판의 경고 이름: 특정 사람의 급여로 찾은 자리, 누구의 것인지 모르는 급여가 있는 절
-# `홍길동의 급여` · `홍길동 연봉` · `홍길동(과장)의 2026년 연봉` · `홍길동 매니저의 연봉`. 조사가 없는 꼴은 조사나 흔한 뒷말로 끝나면(`인정한 급여` · `채용시 임금`) 이름으로 보지 않음.
-# 앞을 보기만 함: 앞말과 이름이 이어지면(`지원자 홍길동 연봉`) 말마다 견줘야 함
-_NAMED_PAY = re.compile(rf"(?<![가-힣])(?=(?:([가-힣]{{3,4}}?)(?:\([^)]{{1,10}}\))?(?:의\s*|(?<![은이가인한시상성서용형기])\s+)|{NAME_AND_WORD}\s+)"
-                        rf"(?:(?:19|20)\d\d년도?\s*|[상하]반기\s*|계약\s*|월\s*|기준\s*)*(?:{PAY_WORDS}))")
+SALARY_NOTICES = ("SALARY_HIDDEN", "SALARY_LEFT")  # 판의 경고 이름: 특정 사람의 급여, 확인이 필요한 것
+NEAR = 300  # 단서를 찾는 거리(Microsoft Purview 의 기본값)
+_RULE_BEFORE, _RULE_AFTER = 14, 10  # 규정의 말은 금액 바로 곁에서만
+_STAFF_NUMBER = re.compile(r"사번|(?:직원|사원)\s?번호")
+_NOT_MONEY = re.compile(r"(?:사번|번호|코드)[\s:：|)]*\d+$|(?<![A-Za-z])[A-Za-z]{1,2}\d+$|(?<!\d)(?:19|20)\d\d(?:0\d|1[0-2])[0-3]\d$")  # 번호와 날짜
+_COMMAS = re.compile(r"^[^,\t]{1,30}(?:[,\t][^,\t]{0,30}){1,40}$")  # 쉼표나 탭으로 칸을 나눈 줄
+_SHORT = 50  # 이보다 짧은 줄은 글이 아니라 서식의 값
+_HEADING = re.compile(r"^(#{1,6})\s", re.M)
+_IN_UNITS = re.compile(r"단위\s*+[:：]?\s*+[십백천만억]*+\s*+원")  # `단위: 백만원` 이면 두 자리 수도 금액
+_TWO_DIGITS = re.compile(r"(?<![\d,.])\d\d(?![\d,.%])")
+_TITLE_END = "\n\n"
 
 
-def _has_person(unit: str, who: People) -> bool:
-    """사람을 가리키는 말: 씨·님·사번, `성명: 이름`, 이름 + 직함, 직함 + 이름, 이름 + 급여, 이름 + 낱말 하나 + 급여. 직함만 있는 급여 기준표(직급별 금액)는 사람이 아님."""
-    if HONORIFIC.search(unit) is not None or who.names_a_person(unit):
+class Pay(NamedTuple):
+    start: int
+    end: int
+    score: float
+
+
+class _Amount(NamedTuple):
+    start: int
+    end: int
+    unit: int  # 몇 번째 토막
+    near: str  # 바로 곁의 글
+    column: str  # 열의 이름
+    is_paid: bool  # `월 350` 처럼 연 · 월이 바로 앞에 있음
+
+
+class _Window(NamedTuple):
+    units: range  # 앞뒤 `NEAR` 자에 걸치는 토막들
+    above: tuple[int, ...]  # 문서 제목과, 이 절을 덮는 위의 제목들
+
+
+class _Marks:
+    """토막마다 어떤 단서가 있는지. 거리 안에 있는지는 앞에서부터 센 수로 바로 답함: 금액마다 글을 다시 읽지 않음."""
+
+    def __init__(self, marks: list[bool]) -> None:
+        self.at = marks
+        self._until = [0, *accumulate(marks)]
+        self.is_anywhere = self._until[-1] > 0
+
+    def near(self, window: _Window) -> bool:
+        return self._until[window.units.stop] > self._until[window.units.start] or any(self.at[i] for i in window.above)
+
+
+class _Page:
+    """제목과 본문을 문장과 표의 줄로 나눈 것."""
+
+    def __init__(self, title: str, body: str, who: People, staff: Staff | None) -> None:
+        self.text = f"{title}{_TITLE_END}{body}"
+        self.who, self._staff = who, staff
+        self.starts, self.units = [], []
+        at = 0
+        for line in self.text.split("\n"):
+            for start, unit in [(0, line)] if "|" in line else sentences(line):
+                self.starts.append(at + start)
+                self.units.append(unit)
+            at += len(line) + 1
+        self.columns, self.tables = ColumnNames(self.text), Tables(self.text, who)
+        self._heads, self._above = [0], [(0,)]
+        above: list[tuple[int, int]] = []  # (깊이, 토막)
+        for m in _HEADING.finditer(self.text):
+            above = [one for one in above if one[0] < len(m[1])]
+            self._heads.append(m.start())
+            self._above.append((0, *(unit for _, unit in above)))
+            above.append((len(m[1]), self.unit_at(m.start())))
+        self._heads.append(len(self.text))
+
+    def unit_at(self, place: int) -> int:
+        return bisect_right(self.starts, place) - 1
+
+    def window(self, start: int, end: int) -> _Window:
+        head = bisect_right(self._heads, start, hi=len(self._heads) - 1) - 1
+        first = self.unit_at(max(start - NEAR, self._heads[head]))
+        right = min(end + NEAR, self._heads[head + 1])
+        return _Window(range(first, max(first + 1, bisect_left(self.starts, right))), self._above[head])
+
+    def _marks(self, has: Callable[[str], object]) -> _Marks:
+        """적힌 대로 읽은 것과 벌어진 글자를 붙여 읽은 것 가운데 하나라도: 붙이면 `허준 님 월` 의 이름이 `님월` 에 묻힘."""
+        return _Marks([bool(has(unit) or has(closed_up(unit))) for unit in self.units])
+
+    @cached_property
+    def pay(self) -> _Marks:
+        return self._marks(PAY.search)
+
+    @cached_property
+    def weak(self) -> _Marks:
+        return self._marks(WEAK_PAY.search)
+
+    @cached_property
+    def personal(self) -> _Marks:
+        return self._marks(PERSONAL.search)
+
+    @cached_property
+    def person(self) -> _Marks:
+        return self._marks(self.who.is_someone)
+
+    @cached_property
+    def named(self) -> _Marks:
+        return self._marks(self.who.introduces_someone)
+
+    @cached_property
+    def in_units(self) -> _Marks:
+        return self._marks(_IN_UNITS.search)
+
+    @cached_property
+    def signed(self) -> bool:
+        return self.who.has_signed(self.text)
+
+    @cached_property
+    def listed(self) -> _Marks:
+        """직원 명부에 있는 사람. 사번은 `사번` 이라는 말이나 급여를 말하는 글이 가까울 때만: 숫자뿐이면 다른 번호와 같을 수 있음."""
+        marks = [False] * len(self.units)
+        for one in self._staff.places(self.text) if self._staff else ():
+            unit = self.unit_at(one.start)
+            marks[unit] |= not one.is_number or self._is_staff_number(self.window(one.start, one.start))
+        return _Marks(marks)
+
+    def _is_staff_number(self, window: _Window) -> bool:
+        return self.pay.near(window) or self._numbered.near(window)
+
+    @cached_property
+    def _numbered(self) -> _Marks:
+        return self._marks(_STAFF_NUMBER.search)
+
+
+def pay_scores(title: str, body: str, who: People, staff: Staff | None = None) -> tuple[list[Pay], list[Pay]]:
+    """(제목의 금액, 본문의 금액). 자리는 각각 제목과 본문의 것이고, 점수가 0 인 것은 뺌.
+    `staff` 는 직원 명부. 문서에서만 주고, 저절로 가리는 곳은 이름의 꼴로만 봄."""
+    page = _Page(title, body, who, staff)
+    offset = len(title) + len(_TITLE_END)
+    found = [Pay(one.start, one.end, score) for one in _amounts(page) if (score := _score(page, one)) > 0]
+    return [one for one in found if one.start < offset], [Pay(one.start - offset, one.end - offset, one.score) for one in found if one.start >= offset]
+
+
+def _amounts(page: _Page) -> Iterator[_Amount]:
+    at = 0
+    has_units = _IN_UNITS.search(page.text) is not None
+    for line in page.text.split("\n"):
+        small = {m.span() for m in _TWO_DIGITS.finditer(line)} if has_units and "|" in line else ()
+        for start, end in sorted(amount_spans(line).union(small)):
+            unit = page.unit_at(at + start)
+            column = page.columns.of(at + start).name
+            one = _Amount(at + start, at + end, unit, line[max(0, start - _RULE_BEFORE):end + _RULE_AFTER], column, YEARLY.search(line[max(0, start - 10):start]) is not None)
+            if _is_money(page, one, line[start:end]):
+                yield one
+        at += len(line) + 1
+
+
+def _is_money(page: _Page, one: _Amount, words: str) -> bool:
+    """단위도 쉼표도 없는 수는 급여를 말하는 글이 같은 문장이나 칸에 있거나, 급여를 말하는 곳에 있는 사람 표의 값일 때만."""
+    window = page.window(one.start, one.end)
+    if len(words) == 2 and words.isdigit():
+        return page.in_units.near(window) and page.tables.is_about_people(one.start)
+    if is_clear_amount(words):
         return True
-    return any(who.is_before_a_word(m[2]) if m[2] else who.is_clear_name(m[1], m[1]) for m in _NAMED_PAY.finditer(unit))
+    if _NOT_MONEY.search(page.text[max(0, one.start - 12):one.end]) or page.tables.is_a_number(one.start):
+        return False
+    if one.is_paid or _says_pay(page, one):
+        return True
+    is_listed = page.tables.is_about_people(one.start) or (_COMMAS.search(page.units[one.unit]) and (page.listed.at[one.unit] or page.person.at[one.unit]))
+    return bool(is_listed or len(words) > 6) and page.pay.near(window)
 
 
-def salary_spans(text: str, titles: tuple[str, ...] = ()) -> list[tuple[int, int]]:
-    """특정 사람의 급여 금액의 위치. 두 규칙(문장 · 표)이 함께 잡은 자리는 하나로 합쳐 앞에서부터."""
-    who = people(titles)
-    return joined((*_sentence_spans(text, who), *salary_table_spans(text, who)))
+def _says_pay(page: _Page, one: _Amount) -> bool:
+    """급여를 말하는 글이 금액과 같은 문장이나 칸에 있음. 사람마다 급여를 적은 표는 모든 칸(합계 · 식대)."""
+    return page.pay.at[one.unit] or PAY.search(one.column) is not None or page.tables.is_ledger(one.start)
 
 
-def _sentence_spans(text: str, who: People) -> Iterable[tuple[int, int]]:
-    """한 문장(표는 한 행)에 급여 단어·사람을 가리키는 말이 함께 있으면 금액의 위치를 찾음."""
-    offset = 0
-    for line in text.split("\n"):
-        units = [(0, line)] if line.lstrip().startswith("|") else sentences(line)
-        for start, unit in units:
-            yield from _unit_salary_spans(unit, offset + start, who)
-        offset += len(line) + 1
+def _score(page: _Page, one: _Amount) -> float:
+    window = page.window(one.start, one.end)
+    says_pay = _says_pay(page, one)
+    person = _person(page, one, window, says_pay)
+    if not person:
+        return 0
+    is_ledger = page.tables.is_ledger(one.start) or (person >= 0.3 and page.tables.is_of_pay(one.start))
+    says_pay |= is_ledger
+    is_rule = not is_ledger and (RULE.search(one.near) or RULE.search(one.column)) is not None
+    if says_pay:
+        pay = 0.4
+    elif page.pay.near(window):
+        pay = 0.3
+    else:
+        pay = 0.2 if one.is_paid or page.weak.at[one.unit] else 0
+    if not pay:  # 급여를 말하지 않아도 직원의 이름과 금액이 가까우면 사람이 봄
+        return 0.3 if page.listed.near(window) and not is_rule else 0
+    return round(max(pay + person - 0.3 * is_rule, 0), 2)
 
 
-def _unit_salary_spans(unit: str, offset: int, who: People) -> Iterable[tuple[int, int]]:
-    if not _is_salary_sentence(unit, who):
-        return ()
-    return ((offset + m.start(), offset + m.end()) for m in WON.finditer(unit) if m[1])
+def _person(page: _Page, one: _Amount, window: _Window, says_pay: bool) -> float:
+    """사람이 얼마나 가까운지. 직급별 기준표의 앞뒤에 있는 사람은 그 금액의 주인이 아님."""
+    unit = page.units[one.unit]
+    in_row = page.tables.is_about_people(one.start) or (not page.tables.is_scale(one.start) and (page.person.at[one.unit] or page.who.is_someone(one.column)))
+    if in_row and not says_pay and page.who.is_handler(unit):
+        return 0.1
+    if page.listed.at[one.unit]:
+        return 0.5
+    if in_row or (says_pay and (ONLY_ONE.search(unit) or page.signed)):
+        return 0.4
+    return _person_nearby(page, one, window, says_pay)
 
 
-def _is_salary_sentence(unit: str, who: People) -> bool:
-    return PAY.search(unit) is not None and _has_person(unit, who)
+def _person_nearby(page: _Page, one: _Amount, window: _Window, says_pay: bool) -> float:
+    if page.tables.is_scale(one.start):
+        return 0.1 if page.listed.near(window) or page.named.near(window) else 0
+    if page.listed.near(window):
+        return 0.4
+    is_form = one.column or len(page.units[one.unit]) <= _SHORT
+    if is_form and page.named.near(window):
+        return 0.3
+    if page.person.near(window):
+        return 0.2
+    is_told = page.personal.near(window) or (says_pay and (page.listed.is_anywhere or page.named.is_anywhere))
+    return 0.1 if is_told else 0

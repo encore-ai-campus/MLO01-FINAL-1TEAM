@@ -74,7 +74,7 @@ def sanitize_history(
             continue
         text, blocked_kinds = unicodedata.normalize("NFC", turn.content), []
         if pii_policy.questions == "mask":
-            text, blocked_kinds, _ = protect_pii(text, pii_policy.block_types, pii_policy.person_titles)
+            text, blocked_kinds, _ = protect_pii(text, pii_policy.block_types, pii_policy.hides)
         if blocked_kinds:
             log.warning(
                 "대화 이력 턴에서 치명 PII가 탐지되어 제외됨: kinds=%s",

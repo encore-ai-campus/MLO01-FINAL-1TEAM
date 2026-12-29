@@ -1,9 +1,12 @@
 """글과 표의 칸에서 사람을 이름으로 가리키는 자리를 찾음. 이름인지의 판정은 이 파일 한 곳이고 급여 가리기와 용어 후보가 같이 씀."""
 import re
 import unicodedata
+from collections import defaultdict
+from collections.abc import Iterable, Iterator
 from functools import lru_cache
+from typing import NamedTuple
 
-from rag_shared.salary_words import NAMED_HONORIFIC
+from rag_shared.salary_words import HONORIFIC, NAMED_HONORIFIC, PAY_WORDS, sentences
 
 TITLES = "사원|주임|대리|과장|차장|부장|팀장|실장|본부장|이사|상무|전무|사장|대표|선임|책임|수석"
 # ponytail: 직함 앞이 이름인지는 말 목록으로만 거름. 기준표가 이 목록 밖의 말을 쓰면 잘못 가림 → 사례가 나오면 목록에 더함
@@ -19,7 +22,7 @@ _PARTICLE = "(?:[의은는이가을를께도와과]|에게|께서)"
 # 성씨 글자로 시작하지만 직함 뒤에 흔한 말. `NOT_NAMES` 에 더하지 않음: 이름 + 직함 판정까지 느슨해짐
 # shortcut: 이 밖의 말("과장 기본 연봉")은 이름으로 보아 기준표 문장도 가림(연봉이 남는 쪽보다 더 가리는 쪽), 탐지 모델로 바꿀 때 함께 풂
 _PHRASE = re.compile(rf"[^{SURNAMES}].*[의해한는된할]")  # 직함 앞의 꾸미는 말: `회사의 사원` · `부여해 팀장`
-AFTER_TITLE = NOT_NAMES | frozenset("이상 이하 이내 이외 이후 제외 전원 임금 성과급 지급 인상 한도 구간 기간 연간 기준표".split())
+AFTER_TITLE = NOT_NAMES | frozenset("이상 이하 이내 이외 이후 제외 전원 임금 성과급 지급 인상 한도 구간 기간 연간 기준표 승인 전결 지시 주관 신청 안내 기안 명의 서명 위임".split())
 _NAME_AFTER_ROLE = re.compile(rf"(?:성명|성함|이름|근로자|직원|사원|피고용인)[\s*_]*+[:：]?[\s*_]*+({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `근로자 홍길동(이하 “을”)`
 _BARE_NAME = re.compile(r"(?<![가-힣\d])([가-힣]{3})(?<![은이가인한시상성서용형기을를만다고하나지])(?:은|는|이|가|의|을|를|에게|께)?(?![가-힣])")
 _LABELLED_NAME = re.compile(rf"(?:성명|성함|이름)[\s*_]*+[:：][\s*_]*+({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `성명: 홍길동`
@@ -55,6 +58,22 @@ _BEFORE_PARTICLE = frozenset("""
 # 이름에 흔한 글자. 이름표가 없는 자리에서는 두 글자가 모두 여기 들 때만 이름으로 봄
 _GIVEN = "지민재준서다수하정태예성우동현진은규연영채찬혜윤결빈훈시주종승희소나유상경아리루한병보건세원창신용고효광강균슬범순미형두철석인옥길웅덕만율안근숙일선호익학홍환화향춘○"
 _CLEAR = re.compile(rf"{_SURNAME}(?:[{_GIVEN}도해기나이][{_GIVEN}가겸교온완욱이탁택란람림린섭식엽중혁흠기]|[영순미정경숙춘옥명말화]자|[지시]후)")
+
+
+# --- 급여의 주인을 가리키는 말 ---
+PERSON_LABEL = re.compile(  # 표의 이름표
+    r".*성명|성명(?:[/·,]|및).*|사원명(?:(?:[/·,]|및).*)?|성함|(?:임?직원|근로자|종업원|대상자|수급자|수령인|담당자|강사)명"
+    r"|(?:임?직원|사원|근로자|종업원|대상자|수급자|수령인|담당자|강사)이름|사번|사원번호|직원번호")
+# `홍길동의 급여` · `홍길동 연봉` · `홍길동(과장)의 2026년 연봉` · `홍길동 매니저의 연봉`. 조사가 없는 꼴은 조사나 흔한 뒷말로 끝나면(`인정한 급여` · `채용시 임금`) 이름으로 보지 않음.
+# 앞을 보기만 함: 앞말과 이름이 이어지면(`지원자 홍길동 연봉`) 말마다 견줘야 함
+_NAMED_PAY = re.compile(rf"(?<![가-힣])(?=(?:([가-힣]{{3,4}}?)(?:\([^)]{{1,10}}\))?(?:의\s*|(?<![은이가인한시상성서용형기])\s+)|{NAME_AND_WORD}\s+)"
+                        rf"(?:(?:19|20)\d\d년도?\s*|[상하]반기\s*|계약\s*|월\s*|기준\s*)*(?:{PAY_WORDS}))")
+_SOMEONES = re.compile(r"(?:대상자?|성명|이름|name|employee)\s?[:：=]", re.I)
+_LABELLED = re.compile(r"(?:성명|성함|이름|대상자?|수신|근로자|합격자)[\s*]{0,3}[:：|]\s{0,3}([가-힣]{2,4})(?![가-힣])")
+_SIGNED = re.compile(r"(?:(?:지원자|합격자|신청인|근로자|본인)\s?[:：(]?\s?)?[가-힣]{2,4}\s?\)?\s?\((?:인|서명)\)")
+_HANDLER = re.compile(r"담당|작성|결재|(?:문의|기안자?|승인자?|조사|접수|창구)[^|\n,.]{0,12}$")  # 급여의 주인이 아니라 그 일을 맡은 사람
+_CELL_END = re.compile(r"[|\t]|</t[dhr]>")
+_BARE_NAME_IN = 100  # 이보다 짧은 문장에서만 직함 없는 이름을 찾음: 긴 글에는 이름처럼 읽히는 말(`마진율`)이 많음
 
 
 def _without_particle(word: str) -> str:
@@ -129,6 +148,38 @@ class People:
         """직함 없이 이름만: `홍길동은 월 300만 원에`. 흔한 뒷말로 끝나는 것(`인정한` · `기준은`)은 이름으로 보지 않음."""
         return any(self.is_clear_name(m[1], m[1]) for m in _BARE_NAME.finditer(sentence))
 
+    def is_someone(self, unit: str) -> bool:
+        """사람을 가리키는 말이 있는지: 씨 · 님 · 사번, 이름 + 직함, 이름 + 급여, 이름표(`성명`), 이름만 든 칸, 짧은 문장의 이름. 직함만 있으면 아님."""
+        if HONORIFIC.search(unit) or _SOMEONES.search(unit) or self._is_titled(unit) or self.is_about_a_person(unit) or self._has_named_pay(unit):
+            return True
+        cells = [cell.strip(" *") for cell in _CELL_END.split(unit)]
+        if any(PERSON_LABEL.fullmatch(cell) or self.is_clear_name(cell, cell) for cell in cells):
+            return True
+        return "|" not in unit and any(self.has_a_bare_name(sentence) for _, sentence in sentences(unit) if len(sentence) <= _BARE_NAME_IN)
+
+    def _is_titled(self, unit: str) -> bool:
+        """이름 + 직함. 표의 줄에는 `정규직 사원` 같은 종류가 많아 성만 적은 것(`강 대리`)까지만."""
+        if "|" not in unit:
+            return self.names_a_person(unit)
+        return any(m[1] in SURNAMES for m in self._named_title.finditer(unit))
+
+    def introduces_someone(self, unit: str) -> bool:
+        """누구에 관한 글인지 밝히는 줄: `성명: 홍길동` · `홍길동 님` · 이름(과 직함)만 든 줄."""
+        alone = unit.strip(" #*>-")
+        if self.is_clear_name(alone.replace(" ", ""), alone) or self.introduces_a_person(unit):
+            return True
+        return any(self.is_name(m[1], m[1]) for pattern in (_LABELLED, NAMED_HONORIFIC) for m in pattern.finditer(unit))
+
+    def has_signed(self, text: str) -> bool:
+        """서명 자리: `본인 홍길동 (인)`."""
+        return _SIGNED.search(text) is not None
+
+    def is_handler(self, unit: str) -> bool:
+        return _HANDLER.search(unit) is not None
+
+    def _has_named_pay(self, unit: str) -> bool:
+        return any(self.is_before_a_word(m[2]) if m[2] else self.is_clear_name(m[1], m[1]) for m in _NAMED_PAY.finditer(unit))
+
     def _has_titled_name(self, unit: str) -> bool:
         """직함 + 이름. `이상은` 처럼 말 + 조사로도 읽히면 이름으로 보지 않음."""
         return any(self._after_title.isdisjoint((m[1], _without_particle(m[1]))) for m in self._titled_name.finditer(unit))
@@ -138,6 +189,61 @@ class People:
         if self.is_labelled_with_a_name(unit) or self._has_titled_name(unit):
             return True
         return any(m[1] not in self._not_names and _PHRASE.fullmatch(m[1]) is None for m in self._named_title.finditer(unit))
+
+
+# --- 직원 명부 ---
+_WORD = re.compile(r"[가-힣]+|[A-Za-z]+")
+_NUMBER = re.compile(r"(?<![\w-])[A-Za-z]{0,3}\d[\d-]{3,}(?![\w-])")
+_WEAK_END = "한이가만고지기성시"  # 이 글자로 끝나는 이름은 다른 말의 앞부분(`지원한` · `최우수`)과 같을 수 있음
+_AFTER_NAME = re.compile(rf"{_PARTICLE}?(?![가-힣])")
+_NAME_ENDS = re.compile(rf"\s?(?:님|씨|귀하|{TITLES}|매니저|연구원)(?![가-힣]*급)|에게|께|\s{{0,3}}(?:[|\t(,:/<\n]|$)|(?:의)?\s?(?:20\d\d년\s?)?(?:{PAY_WORDS})")
+_CELL_BEFORE = re.compile(r"(?:^|[|\t\n:：,/>])[ *]{0,3}$")
+
+
+class Listed(NamedTuple):
+    start: int
+    is_number: bool
+
+
+class Staff:
+    """직원 명부의 이름과 사번. 문서 하나에 나온 것을 한 번에 찾음: 직원 수가 늘어도 낱말마다 집합에서 찾는 값만 듦. 이름과 사번은 밖으로 내지 않음."""
+
+    def __init__(self, rows: Iterable[tuple[str | None, str | None]]) -> None:
+        self._names: defaultdict[str, list[tuple[str, ...]]] = defaultdict(list)  # 첫 낱말 → 이름의 낱말들
+        self._numbers = set()
+        for name, number in rows:
+            words = _WORD.findall(unicodedata.normalize("NFC", name or "").casefold())
+            if len("".join(words)) > 1:
+                self._names[words[0]].append(tuple(words))
+            if number and _NUMBER.fullmatch(number):
+                self._numbers.add(number.upper())
+        self._longest = max(map(len, self._names), default=0)
+
+    def places(self, text: str) -> Iterator[Listed]:
+        for m in _NUMBER.finditer(text):
+            if m[0].upper() in self._numbers:
+                yield Listed(m.start(), True)
+        for m in _WORD.finditer(text):
+            if self._is_name_at(text, m):
+                yield Listed(m.start(), False)
+
+    def _is_name_at(self, text: str, m: re.Match) -> bool:
+        """낱말의 처음이 이름인지. 뒤에는 조사나 직함만."""
+        word = m[0].casefold()
+        for length in range(2, min(len(word), self._longest) + 1):
+            for rest in (words[1:] for words in self._names.get(word[:length], ())):
+                if not rest and self._ends(text, m.start(), m.start() + length):
+                    return True
+                if rest and length == len(word) and re.match(r"\s+".join(("", *map(re.escape, rest))) + rf"(?:{_PARTICLE}|님|씨)?(?![가-힣A-Za-z])", text[m.end():m.end() + 80], re.I):
+                    return True
+        return False
+
+    def _ends(self, text: str, start: int, end: int) -> bool:
+        """두 글자 이름과 흔한 끝 글자의 이름은 뒤에 직함 · 급여 낱말이 오거나 칸이 이름만일 때만."""
+        name, after = text[start:end], text[end:end + 20]
+        if _NAME_ENDS.match(after) and (_CELL_BEFORE.search(text[max(0, start - 5):start]) or not re.match(r"\s{0,3}(?:[|\t(,:/<\n]|$)", after)):
+            return True
+        return len(name) > 2 and name[-1] not in _WEAK_END and _AFTER_NAME.match(after) is not None
 
 
 @lru_cache(maxsize=8)

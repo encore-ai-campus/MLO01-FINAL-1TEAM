@@ -379,6 +379,7 @@ class Worker:
             raise JobError("DATA:DOC_ID_CHANGED")
         departments = {r["dept_code"]: r["is_active"] for r in await conn.fetch("SELECT dept_code, is_active FROM department")}
         pii = await job_policy(conn, "input_pii_policy", self.last_policy, job.trace_id)  # 문서 하나는 한 값으로 끝까지
+        staff = await document_pii.staff_of(conn)
         vectors: dict[str, list[float]] = {}
         plan_retries = PLAN_RETRIES if self.plan_retries is None else self.plan_retries
         for _ in range(plan_retries):
@@ -396,7 +397,7 @@ class Worker:
                 return "skipped", "SKIP:UNCHANGED", None
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            job.pii = document_pii.look(p.meta, p.body, pii.person_titles)
+            job.pii = document_pii.look(p.meta, p.body, pii, staff)
             job.convert_warnings = (*sorted(converted), *job.pii.warnings, *job.import_notices)
             job.requires_review |= job.pii.needs_review or is_from_picture(converted)  # 올린 사람이 누구든. 회사가 끌 수 없음
             if kind in ("new_doc", "version_up") and job.requires_review:

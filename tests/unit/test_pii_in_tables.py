@@ -6,7 +6,7 @@ from convert_files import docx, tbl
 
 from rag_pipeline.convert.errors import Limits
 from rag_pipeline.convert.read import run
-from rag_shared.cleanse import cleanse, find_pii, reason_pii
+from rag_shared.cleanse import Bars, cleanse, find_pii, reason_pii
 from rag_shared.policy_settings import DEFAULTS
 
 RRN, LICENCE, CARD, ACCOUNT, PASSPORT = ("resident_registration_number", "driver_license_number", "card_number", "account_number", "passport_number")
@@ -75,7 +75,7 @@ def test_a_cell_with_a_bar_in_it_and_a_table_without_outer_bars():
 
 @pytest.mark.parametrize("text", ["은행 점검 시간은 2026-01-15 23:30 부터 2026-01-16 04:30 까지이다.", "은행 송금 확인 2026-01-15 13:20", "계좌 변경 신청 2026-01-15 10:30 접수분 반영", "| 1 | 은행 | 2026-01-01 | 12-34 |"])
 def test_a_date_joined_to_the_number_beside_it_is_not_an_account(text):
-    assert found(text) == [] == reason_pii(text, DEFAULTS["input_pii_policy"].block_types, ())[1]
+    assert found(text) == [] == reason_pii(text, DEFAULTS["input_pii_policy"].block_types, Bars())[1]
 
 
 def test_digits_that_only_run_through_a_date_are_an_account():

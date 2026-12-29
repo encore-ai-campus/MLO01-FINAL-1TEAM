@@ -68,7 +68,7 @@ def protect_texts(fields: dict[str, str | None], policy: InputPiiPolicy) -> tupl
     texts = {}
     warnings = []
     for field, text in fields.items():
-        texts[field], blocked, masked = protect_pii(text, policy.block_types, policy.person_titles) if text is not None else (None, (), False)
+        texts[field], blocked, masked = protect_pii(text, policy.block_types, policy.hides) if text is not None else (None, (), False)
         if blocked:
             raise ApiError(400, "VALIDATION_FAILED", "신고 입력에 저장할 수 없는 개인정보가 있습니다.",
                            {"field": field, "issues": [f"DATA:PII_IN_REASON:{kind}" for kind in blocked]})

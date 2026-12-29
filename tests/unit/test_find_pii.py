@@ -4,13 +4,13 @@ import unicodedata
 import pytest
 from test_long_text_speed import cpu_limit  # noqa: F401 (고정물)
 
-from rag_shared.cleanse import LABELS, find_pii, hide, labelled, without_format_characters
+from rag_shared.cleanse import LABELS, Bars, find_pii, hide, labelled, without_format_characters
 
 RRN, ACCOUNT, PHONE, CARD = "resident_registration_number", "account_number", "phone_number", "card_number"
 
 
 def found(text, *, titles=()):
-    return [(one.kind, text[one.start:one.end]) for one in find_pii(text, titles)]
+    return [(one.kind, text[one.start:one.end]) for one in find_pii(text, Bars(titles))]
 
 
 @pytest.mark.parametrize("text, want", [
@@ -48,7 +48,7 @@ def test_every_kind_in_one_text_in_the_order_of_the_text():
     places = found(text, titles=("매니저",))
     assert [kind for kind, _ in places] == ["salary", PHONE, "passport_number", "driver_license_number", CARD, ACCOUNT, ACCOUNT, RRN, RRN]
     assert {kind for kind, _ in places} == set(LABELS) and places[0][1] == "5,200만 원"
-    assert labelled(text, find_pii(text, ("매니저",))).count("[") == 9
+    assert labelled(text, find_pii(text, Bars(("매니저",)))).count("[") == 9
 
 
 @pytest.mark.parametrize("text, hidden", [
