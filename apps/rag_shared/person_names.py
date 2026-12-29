@@ -3,6 +3,7 @@ import re
 import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
+from enum import IntEnum
 from functools import lru_cache
 from itertools import pairwise
 from typing import NamedTuple
@@ -12,7 +13,7 @@ from rag_shared.salary_words import HONORIFIC, NAMED_HONORIFIC, PAY_WORDS, sente
 TITLES = "사원|주임|대리|과장|차장|부장|팀장|실장|본부장|이사|상무|전무|사장|대표|선임|책임|수석"
 # ponytail: 직함 앞이 이름인지는 말 목록으로만 거름. 기준표가 이 목록 밖의 말을 쓰면 잘못 가림 → 사례가 나오면 목록에 더함
 NOT_NAMES = frozenset([
-    *"모든 각 해당 전체 일반 신입 정규 소속 담당 기존 경력 직급 동일 상위 하위".split(),
+    *"및 등 본 첫 새 타 모든 각 해당 전체 일반 신입 정규 소속 담당 기존 경력 직급 동일 상위 하위".split(),
     *TITLES.split("|"), *"급여 연봉 월급 기본급 상여 상한 하한 기준 평균 최저 최고 초임 직책별 직급별 직위별".split()])  # 급여 기준표의 말(15차 1절 1번)
 # 직함 + 공백 + 이름(2026-12-27 사용자: 특정 사람의 연봉은 어느 문서에도 남으면 안 됨). 이름은 성씨로 시작하는 2 ~ 3자, 뒤에 조사는 됨
 SURNAMES = ("김이박최정강조윤장임한오서신권황안송류전홍고문양손배백허유남심노하곽성차주우구민진지엄채원천방공현함변염여추도소석선설마길"
@@ -22,7 +23,7 @@ _SURNAME = rf"(?:{LONG_SURNAMES}|[{SURNAMES}])"
 _PARTICLE = "(?:[의은는이가을를께도와과]|에게|께서)"
 # 성씨 글자로 시작하지만 직함 뒤에 흔한 말. `NOT_NAMES` 에 더하지 않음: 이름 + 직함 판정까지 느슨해짐
 # shortcut: 이 밖의 말("과장 기본 연봉")은 이름으로 보아 기준표 문장도 가림(연봉이 남는 쪽보다 더 가리는 쪽), 탐지 모델로 바꿀 때 함께 풂
-_PHRASE = re.compile(rf"[^{SURNAMES}].*[의해한는된할은을를에]|.*(?:[하되]며|하고|하면|하되|하여|되고|되면|년도|에서|으로|까지|부터|에게|마다)")  # 직함 앞의 꾸미는 말과 잇는 말: `회사의 사원` · `지원하며 팀장이`
+_PHRASE = re.compile(rf"[^{SURNAMES}].*[의해한는된할은을를에]|.*(?:[하되]며|하고|면|하되|하여|되고|년도|에서|으로|까지|부터|에게|마다)")  # 직함 앞의 꾸미는 말과 잇는 말: `회사의 사원` · `지원하며 팀장이`
 AFTER_TITLE = NOT_NAMES | frozenset("이상 이하 이내 이외 이후 제외 전원 임금 성과급 지급 인상 한도 구간 기간 연간 기준표 승인 전결 지시 주관 신청 안내 기안 명의 서명 위임".split())
 _NAME_AFTER_ROLE = re.compile(rf"(?:성명|성함|이름|근로자|직원|사원|피고용인)[\s*_]*+[:：]?[\s*_]*+({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `근로자 홍길동(이하 “을”)`
 _BARE_NAME = re.compile(r"(?<![가-힣\d])([가-힣]{3})(?<![은이가인한시상성서용형기을를만다고하나지])(?:은|는|이|가|의|을|를|에게|께)?(?![가-힣])")
@@ -72,7 +73,14 @@ _SOMEONES = re.compile(r"(?:대상자?|성명|이름|name|employee)\s?[:：=]", 
 _LABELLED = re.compile(r"(?:성명|성함|이름|대상자?|수신|근로자|합격자)[\s*_]*+[:：|][\s*_]*+([가-힣]{2,4})(?![가-힣])")  # `성명: 홍길동`
 _SIGNED = re.compile(r"(?:(?:지원자|합격자|신청인|근로자|본인)\s?[:：(]?\s?)?[가-힣]{2,4}\s?\)?\s?\((?:인|서명)\)")
 # 급여의 주인이 아니라 그 일을 맡은 사람: `담당: 인사팀 홍길동(내선 2231)` · `문의는 홍길동 대리에게`
-_HANDLER = re.compile(r"(?:담당|문의|작성|기안|검토|승인|결재|접수|조사)(?:자|처)?\s?(?:[:：|]|은\s|는\s)|책임자?\s?[:：|]|(?:담당|문의|작성|접수|결재)(?:한다|합니다|하|해|함)")
+# 이름표와 그 값만: 하는 일을 적은 글(`홍길동은 결제를 담당한다`)과 이름표 앞의 사람은 아님
+def _asked(labels: str) -> re.Pattern:
+    label = rf"(?:{labels}|책임)(?:자|처)?\s?[:：|]"
+    return re.compile(rf"{label}[\s*|]*+(?:(?!{label})[^:：|]){{0,40}}|문의(?:처|사항)?는\s[^:：|]{{0,40}}|^[\s#*>-]*+(?:{labels})(?:자|처)?\s[가-힣A-Za-z ]{{2,20}}(?:\([^)]*\))?[\s*]*$")
+
+
+_ASKED = _asked("담당|문의|작성|기안|검토|승인|결재|접수|조사")
+_ASKED_IN_FORM = _asked("담당|문의|검토|승인|결재|접수|조사")  # 신청서를 쓴 사람은 그 급여의 주인
 _CELL_END = re.compile(r"[|\t]|</t[dhr]>")
 _BARE_NAME_IN = 100  # 이보다 짧은 문장에서만 직함 없는 이름을 찾음: 긴 글에는 이름처럼 읽히는 말(`마진율`)이 많음
 
@@ -126,9 +134,7 @@ class People:
         """뒤에 모르는 낱말이 하나 오는 말이 틀림없는 이름인지. `우수한 직원` · `기준이 되는` · `기준은 매월` 처럼 꾸미는 말이나 말 + 조사로 읽히면 아님."""
         if name[-1] in "한이가만고":
             return False
-        stem = _without_particle(name)
-        is_word = stem != name and stem in self._stems
-        return not is_word and self.is_clear_name(name, name)
+        return not self._is_a_word(name) and self.is_clear_name(name, name)
 
     def is_labelled_with_a_name(self, text: str) -> bool:
         """`성명: 홍길동`."""
@@ -170,8 +176,9 @@ class People:
         """서명 자리: `본인 홍길동 (인)`."""
         return _SIGNED.search(text) is not None
 
-    def is_handler(self, unit: str) -> bool:
-        return _HANDLER.search(unit) is not None
+    def without_asked(self, unit: str, in_form: bool) -> str:
+        """담당 · 문의 · 작성 이름표와 그 값을 빈칸으로. 글의 길이는 그대로."""
+        return (_ASKED_IN_FORM if in_form else _ASKED).sub(lambda m: " " * len(m[0]), unit)
 
     def _has_named_pay(self, unit: str) -> bool:
         return any(self.is_before_a_word(m[2]) if m[2] else self.is_clear_name(m[1], m[1]) for m in _NAMED_PAY.finditer(unit))
@@ -184,14 +191,29 @@ class People:
         """`성명: 이름`, 이름 + 직함이나 직함 + 이름."""
         if self.is_labelled_with_a_name(unit) or self._has_titled_name(unit):
             return True
-        return any(m[1] not in self._not_names and _PHRASE.fullmatch(m[1]) is None for m in self._named_title.finditer(unit))
+        return any(name in SURNAMES or self.is_name(name, name) for name in self._before_a_title(unit))
+
+    def may_name_a_person(self, unit: str) -> bool:
+        """직함 앞의 말이 드문 성씨의 이름일 수도 있음: `경태현 전무`. 두 글자는 흔한 말(`경우 팀장이`)이 더 많아 보지 않음."""
+        return any(len(name) != 2 for name in self._before_a_title(unit))
+
+    def _before_a_title(self, unit: str) -> Iterator[str]:
+        """직함 앞의 말. 다른 말이거나 다른 말에 조사가 붙은 것은 뺌."""
+        names = (m[1] for m in self._named_title.finditer(unit))
+        return (name for name in names if self._not_names.isdisjoint((name, _without_particle(name))) and _PHRASE.fullmatch(name) is None and not self._is_a_word(name))
+
+    def _is_a_word(self, name: str) -> bool:
+        """`한도는` · `기준은`: 다른 말 + 조사."""
+        stem = _without_particle(name)
+        return stem != name and stem in self._stems
 
 
 # --- 직원 명부 ---
 _WORD = re.compile(r"[가-힣]+|[A-Za-z]+")
-_NUMBER = re.compile(r"(?<![A-Za-z0-9_,.-])[A-Za-z]{0,3}\d[\d-]{2,}\d(?![A-Za-z0-9_-]|[,.]\d|\s?[원십백천만억명건개])")  # 뒤에 한글이 와도 됨: `H190111의`
-_WEAK_END = "한이가만고지기성시"  # 이 글자로 끝나는 이름은 다른 말의 앞부분(`지원한` · `최우수`)과 같을 수 있음
-_STAFF_PARTICLE = "의|은|는|이|가|을|를|도|와|과|께서|께|에게|에서|에|으로|로|만|부터|까지|이며|이고|이나|이다|인|입니다|보다|처럼|한테|하고|이랑|랑"  # 명부에 있는 이름 뒤라 넓게 봄. 둘까지 겹침(`으로부터`)
+_LATIN = re.compile("[A-Za-z]")
+_STAFF_PARTICLE = "의|은|는|이|가|을|를|도|와|과|께서|께|에게|에서|에|으로|로|만|부터|까지|이며|이고|이나|이다|인|입니다|보다|처럼|한테|이랑|랑"  # 급여 낱말 없이 볼 때와 두 글자 이름 뒤. 둘까지 겹침(`으로부터`)
+_UNIT = rf"(?:[십백천만억]+원?|[원명건개])(?:{_STAFF_PARTICLE}){{0,2}}(?![가-힣])"  # `30418개를`. `30418개발팀` 은 아님
+_NUMBER = re.compile(rf"(?<![A-Za-z0-9_,.-])(?:[A-Za-z]{{1,3}}\d[\d-]{{2,}}\d|\d[\d-]{{2,}}\d(?!{_UNIT}))(?![A-Za-z0-9_-]|[,.]\d)")
 _AFTER_NAME = re.compile(rf"(?:{_STAFF_PARTICLE}){{0,2}}(?![가-힣A-Za-z])")
 _WHEN = r"(?:(?:20\d\d년도?|내년도?|올해|금년도?|작년|[상하]반기|계약|월)\s?)*"
 _TITLE_AFTER = re.compile(rf"\s?(?:님|씨|귀하|{TITLES}|매니저|연구원)(?![가-힣]*급)|에게|께|의?\s?{_WHEN}(?:{PAY_WORDS})")
@@ -199,11 +221,18 @@ _CELL_AFTER = re.compile(r"\s{0,3}(?:[|\t(,:/<\n]|$)")
 _CELL_BEFORE = re.compile(r"(?:^|[|\t\n:：,/>])[ *]{0,3}$")
 
 
+class Needs(IntEnum):
+    """그 자리를 사람으로 보려면 있어야 하는 것: 다른 번호나 다른 말과 같을 수 있어서."""
+    NOTHING = 0
+    PAY_NEAR = 1  # 급여를 말하는 글이 가까움
+    PAY_BESIDE = 2  # 급여를 말하는 글과 금액이 같은 문장에
+
+
 class Listed(NamedTuple):
     start: int
     end: int
     is_number: bool
-    needs_pay: bool  # 다른 번호나 다른 말의 앞부분과 같을 수 있어, 급여를 말하는 글이 가까울 때만 사람
+    needs: Needs
 
 
 class Staff:
@@ -225,17 +254,17 @@ class Staff:
     def places(self, text: str) -> Iterator[Listed]:
         for m in _NUMBER.finditer(text):
             if m[0].upper() in self._numbers:
-                yield Listed(*m.span(), True, True)
+                yield Listed(*m.span(), True, Needs.PAY_NEAR)
         words = [*_WORD.finditer(text)]
         for i, m in enumerate(words):
             if found := self._one_word(text, m) or self._many_words(text, words, i):
                 yield found
 
     def _one_word(self, text: str, m: re.Match) -> Listed | None:
-        """낱말의 앞부분이 이름이고 뒤는 조사나 직함. 긴 이름부터."""
+        """낱말의 앞부분이 이름. 긴 이름부터."""
         word = m[0].casefold()
         lengths = range(min(len(word), self._longest), 1, -1)
-        found = (_as_name(text, m.start(), m.start() + length) for length in lengths if (word[:length],) in self._names)
+        found = (_as_name(text, m.start(), m.start() + length, length) for length in lengths if (word[:length],) in self._names)
         return next(filter(None, found), None)
 
     def _many_words(self, text: str, words: list[re.Match], i: int) -> Listed | None:
@@ -243,28 +272,31 @@ class Staff:
         for count in self._counts.get(words[i][0].casefold(), ()):
             *front, last = words[i:i + count]
             is_apart = all(text[a.end():b.start()].isspace() for a, b in pairwise((*front, last)))
-            ends = self._ends_of([m[0].casefold() for m in front], last, text) if front and is_apart else ()
-            if ends:
-                return Listed(words[i].start(), last.start() + ends[0], False, False)
+            if not front or not is_apart:
+                continue
+            before, word = [m[0].casefold() for m in front], last[0].casefold()
+            letters = sum(map(len, before))
+            found = (_as_name(text, words[i].start(), last.start() + length, letters + length) for length in range(len(word), 0, -1) if (*before, word[:length]) in self._names)
+            if one := next(filter(None, found), None):
+                return one
         return None
 
-    def _ends_of(self, front: list[str], last: re.Match, text: str) -> list[int]:
-        """마지막 낱말에서 이름이 끝나는 자리."""
-        word = last[0].casefold()
-        return [length for length in range(len(word), 0, -1) if (*front, word[:length]) in self._names and _AFTER_NAME.match(text, last.start() + length)]
 
-
-def _as_name(text: str, start: int, end: int) -> Listed | None:
-    """두 글자 이름은 뒤에 직함 · 급여 낱말이 오거나 칸이 이름만일 때만. 흔한 끝 글자의 이름에 조사가 붙었으면 급여를 말하는 글이 가까워야 함."""
-    name, after = text[start:end], text[end:end + 20]
+def _as_name(text: str, start: int, end: int, letters: int) -> Listed | None:
+    """세 글자부터는 뒤에 무엇이 오든 사람일 수 있음. 두 글자는 다른 말의 앞부분(`소정의` · `유지하고`)과 같을 수 있어 낱말의 끝이나 조사가 와야 함."""
+    after = text[end:end + 20]
+    if _LATIN.match(text[end - 1]) and _LATIN.match(after):  # `Han` 과 `Handle`
+        return None
     if _CELL_AFTER.match(after):
         is_told = _CELL_BEFORE.search(text[max(0, start - 5):start]) is not None
     else:
         is_told = _TITLE_AFTER.match(after) is not None
-    if is_told:
-        return Listed(start, end, False, False)
-    is_whole = len(name) > 2 and _AFTER_NAME.match(after) is not None
-    return Listed(start, end, False, name[-1] in _WEAK_END) if is_whole else None
+    is_whole = _AFTER_NAME.match(after) is not None
+    if is_told or (is_whole and letters > 2):
+        return Listed(start, end, False, Needs.NOTHING)
+    if letters > 2:
+        return Listed(start, end, False, Needs.PAY_NEAR)
+    return Listed(start, end, False, Needs.PAY_BESIDE) if is_whole else None
 
 
 @lru_cache(maxsize=8)
