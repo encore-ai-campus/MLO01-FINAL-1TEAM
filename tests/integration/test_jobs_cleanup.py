@@ -94,7 +94,7 @@ def test_job_results_and_rate_counters_older_than_the_limit_are_removed_once(sce
 
 
 RUN = ('{"attempts": [], "evidence": [], "rewrite": "none", "sentences": null, "llm_error": null, "ms": {},'
-       ' "versions": {"code": null, "prompt": null, "dictionary": null, "embedding": null, "data": null, "policy": {}}}')
+       ' "versions": {"code": "0123456789abcdef", "prompt": "0123456789abcdef", "dictionary": null, "embedding": null, "data": null, "policy": {}}}')
 EVENT = """jsonb_build_object('trace_id', t, 'answered_at', '2026-12-26T09:00:00.000+09:00', 'result', 'insufficient', 'llm', 'none', 'docs', '[]'::jsonb)"""
 
 

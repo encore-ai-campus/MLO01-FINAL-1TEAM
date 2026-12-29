@@ -1,5 +1,6 @@
 """답변 기록(계획 4절)을 실제 `rag_app` 권한의 앱으로: 답변 하나에 두 줄, 설정마다 남는 줄, 못 썼을 때 답변은 그대로."""
 import asyncio
+import dataclasses
 import json
 import logging
 import re
@@ -278,12 +279,11 @@ def test_a_mistake_while_building_the_record_is_reported_too(app_account, caplog
 
 
 ODD = {"NaN 점수": {"bm25": float("nan"), "cosine": float("inf"), "rrf": float("-inf")}, "큰 점수": {"bm25": 1e300, "cosine": -1e300, "rrf": 5e-324},
-       "모르는 등급": {"level": None}, "예전 조각 번호": {"chunk_id": "예전 모양 " + "가" * 122}, "후보 없음": None}
+       "모르는 등급": {"level": None}, "긴 조각 번호": {"chunk_id": f"{'가' * 64}::{'v' * 32}::c0001"}, "후보 없음": None}
 
 
 @pytest.mark.parametrize("what", ODD)
 def test_whatever_the_search_returns_is_recorded(app_account, caplog, monkeypatch, what):
-    import dataclasses
     real = engine_module.KnowledgeEngine.retrieve
 
     async def retrieve(self, q, ctx, *, today):
@@ -304,7 +304,22 @@ def test_whatever_the_search_returns_is_recorded(app_account, caplog, monkeypatc
         body = await ask(client)
         audit, kept = await rows(conn, body["trace_id"])
         assert audit is not None and kept is not None, [r.getMessage() for r in caplog.records]
-        assert len(json.loads(kept["r"])["versions"]["embedding"]) == 200
+        assert json.loads(kept["r"])["versions"]["embedding"] == ("회사가_고친_모델_" + "x" * 500)[:200]
+    app_account(run)
+
+
+def test_a_company_without_any_approved_term_keeps_its_records(app_account, caplog, monkeypatch):
+    """승인된 용어가 없으면 사전 판이 빈 글자(`settings/ontology.py`)."""
+    real = engine_module.KnowledgeEngine.retrieve
+
+    async def retrieve(self, q, ctx, *, today):
+        found = await real(self, q, ctx, today=today)
+        return dataclasses.replace(found, trace=dataclasses.replace(found.trace, dict_version=""))
+    monkeypatch.setattr(engine_module.KnowledgeEngine, "retrieve", retrieve)
+
+    async def run(client, conn):
+        audit, kept = await rows(conn, (await ask(client))["trace_id"])
+        assert audit is not None and json.loads(kept["r"])["versions"]["dictionary"] is None and failures(caplog) == []
     app_account(run)
 
 
@@ -357,14 +372,24 @@ def test_the_database_refuses_text_and_people_in_the_records(app_account, test_d
     async def run(client, conn):
         audit, kept = await rows(conn, (await ask(client))["trace_id"])
         event, computed = json.loads(audit["d"]), json.loads(kept["r"])
-        bad_events = [event | {"question": QUESTION}, event | {"docs": [event["docs"][0] | {"title": "x"}]}, event | {"result": QUESTION}]
+        short = ["출장비 신청은 어떻게 하나요?", "네, 신청할 수 있습니다."]  # 있는 칸의 값만 바꿔 넣는 질문 · 답변
+        bad_events = [event | {"question": QUESTION}, event | {"docs": [event["docs"][0] | {"title": "x"}]}, event | {"result": QUESTION},
+                      *(event | {"docs": [event["docs"][0] | {"doc_id": text}]} for text in (*short, "가능합니다"))]
         first = computed["attempts"][0]
         made, uid = computed["versions"], str(audit["actor_user_id"])
         bad_versions = [made | {"question": "이름이 든 " + QUESTION}, made | {"user_id": uid}, made | {QUESTION * 100: None}, {},
-                        made | {"policy": {"qa_history": QUESTION}}, made | {"policy": None}, {k: v for k, v in made.items() if k != "data"}]
+                        made | {"policy": {"qa_history": QUESTION}}, made | {"policy": None}, {k: v for k, v in made.items() if k != "data"},
+                        *(made | {key: text} for key in ("code", "prompt", "dictionary", "embedding", "data") for text in short),
+                        *(made | {key: value} for key in ("code", "prompt") for value in (None, "가능합니다", made[key].upper() + "A", made[key] + "\n")),
+                        made | {"data": "2026-12-30T00:00:00Z"}, made | {"dictionary": ""}]
         bad_runs = [*(computed | {"versions": v} for v in bad_versions), computed | {"user_id": uid}, computed | {"rewrite": QUESTION},
                     computed | {"attempts": [first | {"question": QUESTION}]},
-                    computed | {"attempts": [first | {"candidates": [first["candidates"][0] | {"text": "x"}]}]}]
+                    computed | {"attempts": [first | {"candidates": [first["candidates"][0] | {"text": "x"}]}]},
+                    *(computed | {"evidence": [text]} for text in (*short, "가능합니다")),
+                    *(computed | {"attempts": [first | {"candidates": [first["candidates"][0] | {"chunk_id": text}]}]} for text in (*short, "가능합니다"))]
+        good_versions = [made, made | {"data": "2026-12-30T09:00:00+09:00"}, made | {"data": None, "dictionary": None, "embedding": None}]
+        pending = ("INSERT INTO answer_pending (trace_id, user_id, answered_at, event, run)"
+                   " SELECT $1::text, $2::uuid, now(), $3::jsonb || jsonb_build_object('trace_id', $1::text), $4::jsonb")
         parsed = urlsplit(test_dsn)
         app = await asyncpg.connect(parsed._replace(netloc=f"rag_app@{parsed.hostname}:{parsed.port}").geturl())
         try:
@@ -375,9 +400,16 @@ def test_the_database_refuses_text_and_people_in_the_records(app_account, test_d
             for bad in bad_runs:
                 with pytest.raises(asyncpg.CheckViolationError):
                     await app.execute("INSERT INTO answer_run (trace_id, answered_at, run) VALUES ($1, now(), $2::jsonb)", f"qa-{uuid.uuid4().hex}", json.dumps(bad))
+            for bad_event, bad_run in [*((bad, computed) for bad in bad_events), *((event, bad) for bad in bad_runs)]:
+                with pytest.raises(asyncpg.CheckViolationError):
+                    await app.execute(pending, f"qa-{uuid.uuid4().hex}", audit["actor_user_id"], json.dumps(bad_event), json.dumps(bad_run))
+            for versions in good_versions:
+                good = json.dumps(computed | {"versions": versions})
+                await app.execute("INSERT INTO answer_run (trace_id, answered_at, run) VALUES ($1, now(), $2::jsonb)", f"qa-{uuid.uuid4().hex}", good)
+                await app.execute(pending, f"qa-{uuid.uuid4().hex}", audit["actor_user_id"], json.dumps(event), good)
         finally:
             await app.close()
-        assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0}
+        assert await counts(conn) == {"audit": 1, "run": 1 + len(good_versions), "pending": len(good_versions)}
     app_account(run)
 
 

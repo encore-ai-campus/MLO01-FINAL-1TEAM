@@ -27,7 +27,8 @@ def number(value: float | None, digits: int = 4) -> float | None:
 
 
 def name(value: str | None) -> str | None:
-    return value and value[:NAME_MAX]
+    """회사가 정하는 이름을 DB 가 받는 모양(공백 없는 1 ~ 200자)으로. 빈 글자(승인된 용어가 없는 회사의 사전 판)는 비움."""
+    return "_".join((value or "").split())[:NAME_MAX] or None
 
 
 @dataclass

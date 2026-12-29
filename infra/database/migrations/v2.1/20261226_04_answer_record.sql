@@ -5,9 +5,11 @@
 --    evidence had left for the LLM and the request then ended in an error, so nothing was shown. The
 --    audit guard refuses any other item, so the question or the answer cannot be written there. Everything else in the guard stays.
 -- 2. answer_run: the candidates with their ranks and scores, the judgment, the time of each step and the versions. No user, no
---    text. fn_is_answer_run() refuses unknown items, and times and scores must be numbers, judged values numbers or true/false. In
---    two places it checks the shape only: chunk numbers (any 1 to 128 characters, because old numbers differ) and the names of
---    numbers and judged pieces, so a new step or a new piece needs no increment. A piece may be judged more than once.
+--    text. fn_is_answer_run() refuses unknown items, and times and scores must be numbers, judged values numbers or true/false.
+--    Chunk numbers, document numbers and the versions code, prompt and data must have the shape the application makes. The versions
+--    dictionary and embedding are names a company chooses, with no agreed shape: 1 to 200 characters without a space, so a sentence
+--    is refused but one short word is not. The names of numbers and judged pieces are checked for their shape only, so a new step or
+--    a new piece needs no increment. A piece may be judged more than once.
 -- 3. answer_pending: the same two records, kept while the company records only answers with feedback. When feedback comes the
 --    application takes the row with fn_take_answer_pending(), which returns it only to the person who got the answer and only
 --    within pending_hours. The deployment check does not allow rag_app a DELETE on any table, and it needs none.
@@ -59,7 +61,8 @@ AS $$
             SELECT FROM jsonb_array_elements(p_event -> 'docs') AS d(doc) WHERE NOT coalesce(
                 public.fn_setting_is_object(d.doc, ARRAY['doc_id', 'version_id', 'security_level', 'shown', 'sent'],
                                             ARRAY['doc_id', 'version_id', 'security_level', 'shown', 'sent'])
-                AND jsonb_typeof(d.doc -> 'doc_id') = 'string' AND length(d.doc ->> 'doc_id') BETWEEN 1 AND 64
+                AND jsonb_typeof(d.doc -> 'doc_id') = 'string' AND length(d.doc ->> 'doc_id') <= 64
+                AND d.doc ->> 'doc_id' ~ '^[A-Z0-9]+(?:-[A-Z0-9]+)*$'
                 AND jsonb_typeof(d.doc -> 'version_id') = 'string'
                 AND d.doc ->> 'version_id' ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
                 AND (d.doc -> 'security_level' = 'null'
@@ -80,6 +83,7 @@ AS $$
 $$;
 
 -- How an answer was computed. Strings are limited to chunk numbers, fixed words, codes and version names.
+-- tests/unit/test_answer_record_words.py compares the shapes with the code that makes the values.
 CREATE OR REPLACE FUNCTION public.fn_is_answer_run(p_run JSONB)
 RETURNS BOOLEAN
 LANGUAGE sql
@@ -97,11 +101,15 @@ AS $$
                                         ARRAY['code', 'prompt', 'dictionary', 'embedding', 'data', 'policy'])
         AND public.fn_is_number_map(p_run #> '{versions,policy}')
         AND NOT EXISTS (
-            SELECT FROM unnest(ARRAY['code', 'prompt', 'dictionary', 'embedding', 'data']) AS v(name)
-            WHERE jsonb_typeof(p_run -> 'versions' -> v.name) NOT IN ('string', 'null') OR length(p_run -> 'versions' ->> v.name) > 200)
+            SELECT FROM (VALUES
+                ('code', false, '^[0-9a-f]{16}$'), ('prompt', false, '^[0-9a-f]{16}$'),
+                ('dictionary', true, '^\S{1,200}$'), ('embedding', true, '^\S{1,200}$'),
+                ('data', true, '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{6})?[+]09:00$')) AS v(name, may_be_null, shape)
+            WHERE NOT coalesce(CASE jsonb_typeof(p_run -> 'versions' -> v.name)
+                WHEN 'string' THEN p_run -> 'versions' ->> v.name ~ v.shape WHEN 'null' THEN v.may_be_null END, false))
         AND CASE WHEN jsonb_typeof(p_run -> 'evidence') = 'array' THEN NOT EXISTS (
             SELECT FROM jsonb_array_elements(p_run -> 'evidence') AS e(chunk_id)
-            WHERE jsonb_typeof(e.chunk_id) <> 'string' OR length(e.chunk_id #>> '{}') NOT BETWEEN 1 AND 128) END
+            WHERE jsonb_typeof(e.chunk_id) <> 'string' OR e.chunk_id #>> '{}' !~ '^[^:]{1,64}::[^:]{1,32}::c[0-9]{3,}$') END
         AND CASE WHEN jsonb_typeof(p_run -> 'attempts') = 'array' THEN NOT EXISTS (
             SELECT FROM jsonb_array_elements(p_run -> 'attempts') AS a(attempt) WHERE NOT coalesce(
                 public.fn_setting_is_object(a.attempt,
@@ -124,7 +132,7 @@ AS $$
                         AND jsonb_typeof(j.piece -> 'min') IN ('number', 'null'), false)) END
                 AND CASE WHEN jsonb_typeof(a.attempt -> 'candidates') = 'array' THEN NOT EXISTS (
                     SELECT FROM jsonb_array_elements(a.attempt -> 'candidates') AS c(chunk) WHERE NOT coalesce(
-                        jsonb_typeof(c.chunk -> 'chunk_id') = 'string' AND length(c.chunk ->> 'chunk_id') BETWEEN 1 AND 128
+                        jsonb_typeof(c.chunk -> 'chunk_id') = 'string' AND c.chunk ->> 'chunk_id' ~ '^[^:]{1,64}::[^:]{1,32}::c[0-9]{3,}$'
                         AND (c.chunk -> 'grade' = 'null' OR public.fn_setting_is_choice(c.chunk -> 'grade', ARRAY['A', 'B', 'C', 'D']))
                         AND public.fn_is_number_map(c.chunk - ARRAY['chunk_id', 'grade']), false)) END, false)) END, false)
 $$;

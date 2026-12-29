@@ -50,7 +50,7 @@ CREATE FUNCTION pg_temp.run(p_change jsonb DEFAULT '{}') RETURNS jsonb LANGUAGE 
               "hits": {"keyword": 1, "vector": 0}, "ms": {"total": 12}, "judged": {"lacking": false, "chunks": 10, "pieces": [{"piece": "coverage", "value": 0.5, "min": 0.4}, {"piece": "cosine", "value": null, "min": 0.21}]},
               "candidates": [{"chunk_id": "IT-FIN-008::v1.2::c004", "grade": "A", "bm25": 1.5, "keyword_rank": 1, "rrf": 0.016}]}],
              "evidence": ["IT-FIN-008::v1.2::c004"], "rewrite": "none", "sentences": {"written": 1, "kept": 1}, "llm_error": null, "ms": {"total": 900},
-             "versions": {"code": "c", "prompt": "p", "dictionary": "v2.3", "embedding": "m", "data": null, "policy": {"qa_history": 2}}}'::jsonb || p_change
+             "versions": {"code": "0123456789abcdef", "prompt": "fedcba9876543210", "dictionary": "v2.3", "embedding": "m", "data": null, "policy": {"qa_history": 2}}}'::jsonb || p_change
 $f$;
 CREATE FUNCTION pg_temp.versions(p_change jsonb) RETURNS jsonb LANGUAGE sql AS $f$
     SELECT pg_temp.run(jsonb_build_object('versions', pg_temp.run() -> 'versions' || p_change))
@@ -109,23 +109,30 @@ SELECT pg_temp.audit(v, '23514') FROM (VALUES
     (pg_temp.event(1, '{"answered_at": "2026-12-26T00:00:00.000Z"}')), (pg_temp.event(1, '{"result": "ok"}')), (pg_temp.event(1, '{"llm": true}')), (pg_temp.event(1, '{"llm": "external"}')),
     (pg_temp.event(1, '{"docs": {}}')), (pg_temp.event(1, '{"docs": [1]}')), (jsonb_set(pg_temp.event(1), '{docs,0,title}', '"x"')),
     (jsonb_set(pg_temp.event(1), '{docs,0,shown}', '1')), (jsonb_set(pg_temp.event(1), '{docs,0,security_level}', '"E"')),
-    (pg_temp.event(1) #- '{docs,0,sent}'), (jsonb_set(pg_temp.event(1), '{docs,0,version_id}', '"v1.2"'))) AS bad(v);
+    (pg_temp.event(1) #- '{docs,0,sent}'), (jsonb_set(pg_temp.event(1), '{docs,0,version_id}', '"v1.2"')),
+    (jsonb_set(pg_temp.event(1), '{docs,0,doc_id}', '"what was asked"')), (jsonb_set(pg_temp.event(1), '{docs,0,doc_id}', '"it-fin-008"')),
+    (jsonb_set(pg_temp.event(1), '{docs,0,doc_id}', to_jsonb(repeat('X', 65))))) AS bad(v);
 SELECT pg_temp.record(v, '') FROM (VALUES
     (pg_temp.run()), (pg_temp.run('{"attempts": [], "evidence": [], "sentences": null, "llm_error": "LLM_TIMEOUT"}')), (pg_temp.attempt('{"candidates": [], "reason_codes": []}')),
     (pg_temp.attempt('{"judged": {"lacking": true, "chunks": 5, "pieces": []}, "ms": {"a_new_step": 1}}')),
-    (pg_temp.pieces('[{"piece": "coverage_min", "value": 0.3, "min": 0.55}, {"piece": "multi_hop", "value": true, "min": null}, {"piece": "coverage_min", "value": 0.3, "min": 0.25}]'))) AS ok(v);
+    (pg_temp.pieces('[{"piece": "coverage_min", "value": 0.3, "min": 0.55}, {"piece": "multi_hop", "value": true, "min": null}, {"piece": "coverage_min", "value": 0.3, "min": 0.25}]')),
+    (pg_temp.versions('{"data": "2026-12-26T09:00:00+09:00"}')), (pg_temp.versions('{"data": "2026-12-26T09:00:00.000001+09:00"}')),
+    (pg_temp.versions('{"dictionary": null, "embedding": null}')), (pg_temp.versions(jsonb_build_object('embedding', repeat('x', 200))))) AS ok(v);
 SELECT pg_temp.record(v, '23514') FROM (VALUES
     ('null'::jsonb), ('{}'), (pg_temp.run() - 'versions'), (pg_temp.run('{"user_id": "x"}')), (pg_temp.run('{"attempts": {}}')), (pg_temp.run('{"evidence": "x"}')),
     (pg_temp.run('{"rewrite": "the rewritten question"}')), (pg_temp.run('{"llm_error": "why it failed"}')), (pg_temp.run('{"ms": {"total": "x"}}')),
     (pg_temp.run('{"versions": {}}')), (pg_temp.run('{"versions": null}')), (pg_temp.run() #- '{versions,data}'), (pg_temp.versions('{"question": "x"}')), (pg_temp.versions('{"user_id": null}')),
     (pg_temp.versions('{"policy": {"x": "y"}}')), (pg_temp.versions('{"policy": null}')), (pg_temp.versions('{"policy": "x"}')), (pg_temp.versions('{"code": 1}')), (pg_temp.versions('{"code": {"x": 1}}')),
     (pg_temp.versions(jsonb_build_object('embedding', repeat('x', 201)))),
-    (pg_temp.run(jsonb_build_object('evidence', jsonb_build_array(repeat('x', 129))))),
+    (pg_temp.versions('{"code": "what was asked"}')), (pg_temp.versions('{"prompt": "what was asked"}')), (pg_temp.versions('{"dictionary": "what was asked"}')),
+    (pg_temp.versions('{"embedding": "what was asked"}')), (pg_temp.versions('{"data": "what was asked"}')), (pg_temp.versions('{"code": null}')), (pg_temp.versions('{"prompt": null}')),
+    (pg_temp.versions('{"code": "0123456789ABCDEF"}')), (pg_temp.versions('{"data": "2026-12-26T00:00:00Z"}')), (pg_temp.versions('{"dictionary": ""}')),
+    (pg_temp.run('{"evidence": ["what was asked"]}')), (pg_temp.run('{"evidence": ["IT-FIN-008::v1.2"]}')), (pg_temp.attempt('{"candidates": [{"chunk_id": "what was asked", "grade": "A"}]}')),
     (pg_temp.attempt('{"text": "x"}')), (pg_temp.attempt('{"query": "what was asked"}')), (pg_temp.attempt('{"reason_codes": ["what was asked"]}')),
     (pg_temp.attempt('{"judged": {"lacking": false, "pieces": []}}')), (pg_temp.attempt('{"judged": {"lacking": false, "chunks": "10", "pieces": []}}')),
     (pg_temp.pieces('{}')), (pg_temp.pieces('["x"]')), (pg_temp.pieces('[{"piece": "a", "value": 1}]')), (pg_temp.pieces('[{"piece": "a", "value": "x", "min": 1}]')),
     (pg_temp.pieces('[{"piece": "a", "value": 1, "min": true}]')), (pg_temp.pieces('[{"piece": "what was asked", "value": 1, "min": 1}]')),
-    (pg_temp.pieces('[{"piece": "a", "value": 1, "min": 1, "text": "x"}]')), (pg_temp.attempt('{"candidates": [{"chunk_id": "a", "grade": "A", "text": "x"}]}')),
+    (pg_temp.pieces('[{"piece": "a", "value": 1, "min": 1, "text": "x"}]')), (pg_temp.attempt('{"candidates": [{"chunk_id": "IT-FIN-008::v1.2::c004", "grade": "A", "text": "x"}]}')),
     (pg_temp.attempt('{"candidates": [{"grade": "A"}]}'))) AS bad(v);
 SELECT pg_temp.expect(format('INSERT INTO public.answer_run (trace_id, answered_at, run) VALUES (''question'', now(), %L)', pg_temp.run()), '23514');
 SELECT pg_temp.expect(format('INSERT INTO public.system_setting (setting_key, setting_value) VALUES (''answer_record'', %L)', v), w) FROM (VALUES
