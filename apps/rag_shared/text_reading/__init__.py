@@ -8,13 +8,14 @@ from typing import Literal, Protocol
 
 BUSY = "BUSY"  # 자리가 나지 않음
 TIMEOUT = "TIMEOUT"
+DOWN = "DOWN"  # 죽은 것을 알아 보내지 않음
 UNREACHABLE = "UNREACHABLE"  # 꺼짐 · 연결이 끊김
 CERTIFICATE = "CERTIFICATE"  # 회사 인증서가 아니거나 이름이 다름
 SERVER_ERROR = "SERVER_ERROR"  # 5xx
 REFUSED = "REFUSED"  # 그 밖에 200 이 아닌 답. 다른 곳으로 가라는 답도(따라가지 않음)
 BAD_ANSWER = "BAD_ANSWER"  # 약속한 모양이 아니거나 너무 긴 답
-FAILURES = (BUSY, TIMEOUT, UNREACHABLE, SERVER_ERROR, CERTIFICATE, REFUSED, BAD_ANSWER)
-PASSING = frozenset((BUSY, TIMEOUT, UNREACHABLE, SERVER_ERROR))  # 잠시 뒤에 다시 할 만한 것. 나머지는 고쳐야 함
+FAILURES = (BUSY, DOWN, TIMEOUT, UNREACHABLE, SERVER_ERROR, CERTIFICATE, REFUSED, BAD_ANSWER)
+PASSING = frozenset((BUSY, DOWN, TIMEOUT, UNREACHABLE, SERVER_ERROR))  # 잠시 뒤에 다시 할 만한 것. 나머지는 고쳐야 함
 
 
 class ReadFailed(Exception):

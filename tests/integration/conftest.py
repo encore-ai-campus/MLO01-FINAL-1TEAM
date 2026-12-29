@@ -187,6 +187,8 @@ def api(test_dsn, monkeypatch):
     FakeLLM(또는 `llm(cfg, approve=...)`)으로 바꿔 실제 임베딩·LLM 서버에 닿지 않음. 설정 환경 변수는 모두 지운 뒤 필요한 것만
     정함(셸 값에 흔들리지 않게)."""
     from rag_api.knowledge_engine.pg_backend import build_search
+    from rag_shared.engine_health import Engines
+    from rag_shared.server_state import Probe
     from rag_api import main  # 쓸 때만 불러옴: 앱이 필요 없는 DB 시험(검색 엔진)은 앱 모듈 없이도 돎
     for f in dataclasses.fields(Config):
         monkeypatch.delenv(f.name.upper(), raising=False)
@@ -196,6 +198,10 @@ def api(test_dsn, monkeypatch):
                  "LLM_BASE_URL": "http://unused.invalid/v1", "LLM_MODEL": "unused"}.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(main, "build_search", functools.partial(build_search, waits=False))  # 찾기의 최소 시간은 test_engine.py
+
+    async def answers():
+        pass
+    monkeypatch.setattr(Engines, "_probe", lambda self, url: Probe(answers))  # 가짜 임베딩 · LLM 은 늘 살아 있음(test_server_state.py)
     monkeypatch.setattr(main, "_embeds_as_promised", lambda *args: True)  # 가짜 임베딩이라 모델은 확인하지 않음(test_embed_check.py)
 
     def run(fn, embedder=None, llm=None):

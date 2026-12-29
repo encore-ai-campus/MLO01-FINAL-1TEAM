@@ -22,7 +22,7 @@ COUNTS = {"WORKER_CONCURRENCY": "worker_concurrency", "EMBED_SLOTS": "embed_slot
 def env(monkeypatch):
     for name in (*COUNTS, "PIPELINE_EMBED_TIMEOUT_S"):
         monkeypatch.delenv(name, raising=False)
-    for name, value in {"DATABASE_URL": "postgresql://unused/x", "RAW_BUCKET": "raw",
+    for name, value in {"DATABASE_URL": "postgresql://unused.invalid/x", "RAW_BUCKET": "raw",
                         "EMBED_BASE_URL": "http://127.0.0.1:1/v1",  # 시작할 때 모델을 확인하러 부름: 닿지 않으면 그대로 시작함
                         "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256()}.items():
         monkeypatch.setenv(name, value)

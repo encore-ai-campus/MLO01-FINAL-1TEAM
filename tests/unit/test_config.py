@@ -179,7 +179,7 @@ def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configure
     from rag_pipeline import embedding_slots, worker
     from rag_shared import embed_tokens
 
-    monkeypatch.setenv("DATABASE_URL", "postgresql://unused")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://unused.invalid")
     monkeypatch.setenv("ACTIVE_PACKS", "base")
     monkeypatch.setenv("RAW_BUCKET", "test")
     monkeypatch.setenv("WORKER_CONCURRENCY", "2")

@@ -2,6 +2,7 @@
 import asyncio
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import asyncpg
@@ -10,7 +11,7 @@ import openai
 import pydantic
 import pytest
 from asgi_client import request
-from engine_server import engines, until, watched
+from engine_server import ask_now, engines, until, watched
 from reading_server import reading_server
 
 from rag_api import main as api_main
@@ -19,10 +20,12 @@ from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_api.shared.config import Config
 from rag_pipeline import main as pipe_main
 from rag_pipeline.auth import ask_app
+from rag_pipeline.config import Config as PipeConfig
 from rag_shared import metrics, server_state
+from rag_shared.database_gate import DatabaseCheck
 from rag_shared.engine_health import EMBEDDING, LLM, TEXT_READING, Engines
 from rag_shared.llm import LLMClient, LLMFailed
-from rag_shared.server_state import InThread, OverOneConnection, Probe, ServerState, ServerStates
+from rag_shared.server_state import InThread, Probe, ServerState, ServerStates
 from rag_shared.text_reading import ReadFailed
 from rag_shared.text_reading.client import text_reader
 from rag_shared.text_reading.settings import TextReadingSettings
@@ -65,12 +68,12 @@ def test_one_miss_is_not_a_death_and_a_change_is_told_once(caplog):
         states = ServerStates()
         states.add("db", Probe(ask))
         probe = states["db"].probes[0]
-        await probe.look(time.monotonic())
+        await probe.look()
         assert states.alive("db") and ask.asked == 2  # 한 번 놓치고 바로 다시 물어 답을 받음
         for _ in range(2):
-            await probe.look(time.monotonic())
+            await probe.look()
             assert not states.alive("db")
-        await probe.look(time.monotonic())
+        await probe.look()
         assert states.alive("db") and ask.asked == 7
     asyncio.run(go())
     assert events(caplog) == [("startup.dependency", "db"), ("dependency.down", "db"), ("dependency.up", "db")]
@@ -89,16 +92,6 @@ def test_asking_goes_on_after_any_error_and_stops_when_cancelled():
         asked = ask.asked
         await asyncio.sleep(0.1)
         assert ask.asked == asked
-    asyncio.run(go())
-
-
-def test_a_hundred_who_want_to_know_now_ask_once():
-    async def go():
-        ask = Answers()
-        states = ServerStates()
-        states.add("db", Probe(ask))
-        assert await asyncio.gather(*(states["db"].confirm() for _ in range(100))) == [True] * 100
-        assert ask.asked <= 2  # 처음 것과, 그 물음이 시작된 뒤에 온 것들의 하나
     asyncio.run(go())
 
 
@@ -140,6 +133,28 @@ def test_a_thread_that_does_not_come_back_is_the_only_one():
     asyncio.run(go())
 
 
+def test_a_store_is_not_dead_because_the_other_threads_are_busy():
+    """큰 업로드들이 공용 스레드를 다 써도."""
+    async def go():
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(1))
+        busy = asyncio.create_task(asyncio.to_thread(time.sleep, 0.6))
+        assert await ask_now(ServerState("store", [Probe(InThread(lambda: None))]))
+        await busy
+    asyncio.run(go())
+
+
+def test_the_starting_line_waits_for_every_address(caplog):
+    caplog.set_level("INFO")
+
+    async def go():
+        state = ServerState("text_reading", [Probe(Answers()), Probe(Answers(*[OSError()] * 2))])
+        await state.probes[0].look()
+        assert events(caplog) == []
+        await state.probes[1].look()
+    asyncio.run(go())
+    assert [r.getMessage() for r in caplog.records if getattr(r, "event", "") == "startup.dependency"] == ["서버 상태 확인을 시작함: text_reading 살아 있음=False"]
+
+
 def test_the_loop_stays_free_while_a_thread_waits():
     async def go():
         states = ServerStates()
@@ -170,23 +185,24 @@ class Connection:
         self.listener(self)  # asyncpg 는 우리가 닫을 때도 부름
 
 
-def test_a_broken_connection_is_replaced_and_is_not_a_death(caplog):
+def test_a_broken_connection_is_replaced_and_is_not_a_death(caplog, monkeypatch):
     made = []
 
-    async def connect():
+    async def connect(*args, **kw):
         made.append(Connection())
         return made[-1]
+    monkeypatch.setattr(asyncpg, "connect", connect)
 
     async def go():
-        ask = OverOneConnection(connect, full=asyncpg.TooManyConnectionsError)
+        ask = DatabaseCheck("x", {})
         states = ServerStates()
         states.add("db", ask.probe)
         probe = states["db"].probes[0]
         for _ in range(3):
-            await probe.look(time.monotonic())
+            await probe.look()
         assert len(made) == 1  # 붙어 있는 것을 이어 씀
         made[0].broken = True
-        await probe.look(time.monotonic())
+        await probe.look()
         assert states.alive("db") and len(made) == 2 and made[0].ended
         await ask.close()
         assert made[1].ended
@@ -198,14 +214,15 @@ def test_a_connection_ended_by_the_other_side_is_asked_about_at_once_and_our_own
     monkeypatch.setattr(server_state, "EVERY_S", 60)
     made = []
 
-    async def connect():
+    async def connect(*args, **kw):
         if made and made[0].broken:
             raise ConnectionRefusedError
         made.append(Connection())
         return made[-1]
+    monkeypatch.setattr(asyncpg, "connect", connect)
 
     async def go():
-        ask = OverOneConnection(connect, full=asyncpg.TooManyConnectionsError)
+        ask = DatabaseCheck("x", {})
         states = ServerStates()
         states.add("db", ask.probe)
         async with watched(states):
@@ -213,9 +230,9 @@ def test_a_connection_ended_by_the_other_side_is_asked_about_at_once_and_our_own
             made[0].broken = True
             made[0].listener(made[0])
             await until(lambda: not states.alive("db"), 1)
-        await ask.probe.look(time.monotonic())
+        await ask.probe.look()
         made[0].broken = False
-        await ask.probe.look(time.monotonic())
+        await ask.probe.look()
         ask.probe._hurry.clear()
         await ask.close()
         assert made[-1].ended and not ask.probe._hurry.is_set()
@@ -224,13 +241,14 @@ def test_a_connection_ended_by_the_other_side_is_asked_about_at_once_and_our_own
 
 @pytest.mark.parametrize("error, alive", [(asyncpg.TooManyConnectionsError("sorry"), True), (asyncpg.CannotConnectNowError("starting"), False),
                                           (ConnectionRefusedError(), False)])
-def test_a_full_database_has_answered_and_a_starting_one_has_not(error, alive):
-    async def connect():
+def test_a_full_database_has_answered_and_a_starting_one_has_not(error, alive, monkeypatch):
+    async def connect(*args, **kw):
         raise error
+    monkeypatch.setattr(asyncpg, "connect", connect)
 
     async def go():
-        state = ServerState("db", [OverOneConnection(connect, full=asyncpg.TooManyConnectionsError).probe])
-        assert await state.confirm() is alive
+        state = ServerState("db", [DatabaseCheck("x", {}).probe])
+        assert await ask_now(state) is alive
     asyncio.run(go())
 
 
@@ -297,7 +315,7 @@ def test_only_a_5xx_answer_is_a_death(status, alive):
         async with engines() as (engine,):
             engine.status = status
             state = ServerState(LLM, Engines().probes([engine.url("/health")]))
-            assert await state.confirm() is alive and (alive or state.probes[0].code == f"HTTP_{status}")
+            assert await ask_now(state) is alive and (alive or state.probes[0].code == f"HTTP_{status}")
     asyncio.run(go())
 
 
@@ -321,6 +339,9 @@ def test_the_addresses_come_from_the_model_addresses_unless_given():
     for wrong in ("m:8000/health", "http://u:p@m/health", "http://m/health,"):
         with pytest.raises(ValueError, match="EMBED_HEALTH_URLS"):
             Config(database_url="x", embed_health_urls=wrong)
+    with pytest.raises(ValueError, match="TEXT_READING_ORIGIN"):  # 틀린 것은 모델 주소
+        TextReadingSettings(text_reading_origin="ocr.internal:8443")
+    assert PipeConfig("x", "raw", embed_base_url="").embed_health == ("/models",)  # 접수 앱은 쓰지 않는 값이라 막지 않음
 
 
 # --- 상태를 읽는 자리 --------------------------------------------------------------------------------------------
@@ -376,7 +397,7 @@ def test_a_dead_reading_server_is_not_sent_the_picture():
     async def go(server):
         reader = text_reader(TextReadingSettings(text_reading_origin=server.url, text_reading_timeout_s=1))
         reader.server = state_of(False)
-        with pytest.raises(ReadFailed, match="UNREACHABLE"):
+        with pytest.raises(ReadFailed, match="DOWN"):
             async with reader.slot():
                 raise AssertionError("자리를 내주지 않음")
         reader.server = state_of(True)
@@ -405,7 +426,7 @@ def test_a_dead_intake_app_is_not_called_when_a_setting_is_saved():
             assert await client.sync("reload", 1) == "unreachable" and not calls
             client.server = state_of(True)
             assert await client.sync("reload", 1) == "unreachable" and len(calls) == 1 and client.server.probes[0]._hurry.is_set()
-            assert await ServerState("pipe", [Probe(client.ask)]).confirm() is False
+            assert await ask_now(ServerState("pipe", [Probe(client.ask)])) is False
     asyncio.run(go())
 
 
@@ -418,7 +439,7 @@ def test_the_app_is_asked_without_a_cookie(status, alive):
             seen.append(req)
             return httpx.Response(status)
         async with httpx.AsyncClient(transport=httpx.MockTransport(reply), base_url="https://app") as http:
-            assert await ServerState("app", [Probe(lambda: ask_app(http))]).confirm() is alive
+            assert await ask_now(ServerState("app", [Probe(lambda: ask_app(http))])) is alive
     asyncio.run(go())
     assert {(req.method, req.url.path, "cookie" in req.headers) for req in seen} == {("GET", "/api/v1/auth/me", False)}
 
@@ -496,3 +517,13 @@ def test_without_the_database_every_other_request_ends_at_the_door(app_and_path,
     assert request(app, "GET", metrics.PATH).status_code == 200  # 감시는 DB 가 죽은 동안에도 읽음
     app.state.servers["db"].alive = True
     assert request(app, "GET", "/no-such-path").status_code == 404
+
+
+def test_the_other_apps_checks_are_not_counted_as_requests(app_and_path):
+    app, _ = app_and_path
+    count = lambda: sum(child._value.get() for child in metrics.HTTP_REQUESTS._metrics.values())  # noqa: E731
+    before = count()
+    request(app, "GET", "/no-such-path", headers={metrics.CHECK: "1"})
+    assert count() == before
+    request(app, "GET", "/no-such-path")
+    assert count() == before + 1

@@ -1,22 +1,20 @@
 """접수 앱과 워커가 기대는 서버의 상태(pipeline.md §4.6). 상태는 뒤에서 계속 물어 메모리에 두고(`rag_shared/server_state.py`), 처리하는 자리는 읽기만 함.
 
-죽은 서버를 쓰는 작업은 횟수를 쓰지 않고 기다림: 서버가 오래 꺼져도 올린 문서를 잃지 않음. 살아나면 기다리던 작업을 바로 다시 하게 함.
+죽은 서버를 쓰는 작업은 보내기 전에 멈추고 기다림: 횟수가 늘지 않아 서버가 오래 꺼져도 올린 문서를 잃지 않음. 살아나면 바로 다시 하게 함.
+보냈다가 실패한 것은 서버가 죽은 때라도 횟수를 씀: 읽으면 엔진이 죽는 문서가 끝없이 되풀이되지 않게.
 """
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
-from functools import partial
-
-import asyncpg
 
 from rag_pipeline.config import Config
 from rag_pipeline.job_setting import JobError
 from rag_pipeline.reservation_locks import LOCK_SESSION
 from rag_pipeline.storage import ArchiveStore, OriginalStore, StorageError
-from rag_shared.database_gate import DB
+from rag_shared.database_gate import DB, DatabaseCheck
 from rag_shared.engine_health import EMBEDDING, TEXT_READING, Engines
-from rag_shared.server_state import InThread, OverOneConnection, Probe, ServerStates
-from rag_shared.text_reading import BUSY, TextReader
+from rag_shared.server_state import InThread, Probe, ServerStates
+from rag_shared.text_reading import BUSY
 from rag_shared.text_reading.settings import TextReadingSettings
 
 ORIGINAL, ARCHIVE, APP = "original_store", "archive_store", "app"
@@ -25,11 +23,6 @@ STORE_EVERY_S, STORE_ANSWER_S = 5.0, 3.0  # 물을 때마다 저장소의 요청
 STORE_LIMIT_S = 2  # 접속 · 답 각각. 확인에만 쓰는 연결이라 문서를 읽고 쓰는 상한과 따로
 _ABSENT = "server-check"  # 없는 이름
 _WAKE_SQL = "UPDATE pipeline_job SET next_run_at = now() WHERE job_id = ANY($1::uuid[]) AND job_status = 'pending'"
-
-
-def db_probe(cfg: Config) -> Probe:
-    """요청이 쓰는 풀에서 빌리지 않음: 풀이 가득 찬 것은 DB 가 죽은 것이 아님."""
-    return OverOneConnection(partial(asyncpg.connect, cfg.database_url, server_settings=LOCK_SESSION), full=asyncpg.TooManyConnectionsError).probe
 
 
 def briefly(cfg: Config) -> Config:
@@ -46,14 +39,17 @@ def store_probe(store: OriginalStore | ArchiveStore) -> Probe:
             if e.kind == "transient":
                 raise
 
+    ask = InThread(find)
+
     async def close() -> None:
+        ask.close()
         store.close()
-    return Probe(InThread(find), close, every_s=STORE_EVERY_S, limit_s=STORE_ANSWER_S)
+    return Probe(ask, close, every_s=STORE_EVERY_S, limit_s=STORE_ANSWER_S)
 
 
 def worker_states(cfg: Config, reading: TextReadingSettings, original: OriginalStore, archive: ArchiveStore | None) -> ServerStates:
     states, engines = ServerStates(), Engines(reading.text_reading_ca_file)
-    states.add(DB, db_probe(cfg))
+    states.add(DB, DatabaseCheck(cfg.database_url, LOCK_SESSION).probe)
     states.add(ORIGINAL, store_probe(original))
     if archive is not None:
         states.add(ARCHIVE, store_probe(archive))
@@ -80,22 +76,13 @@ class JobServers:
     states: ServerStates = field(default_factory=ServerStates)
     waiting: dict[str, set[uuid.UUID]] = field(default_factory=lambda: defaultdict(set))  # 죽은 서버 → 그것을 기다리는 작업
 
-    def tell(self, reader: TextReader | None) -> None:
-        if reader is not None:
-            reader.server = self.states[TEXT_READING]
-
     def require(self, name: str) -> None:
         if not self.states.alive(name):
             raise JobError(DOWN[name])
 
-    async def blame(self, job, code: str) -> str:
-        """일시 오류가 죽은 서버 때문이면 그 서버의 코드. 살아 있는데 실패한 작업만 횟수를 씀."""
-        name = _behind(job, code)
-        if code in DOWN.values() or name not in self.states:
-            return code
-        if await self.states[name].confirm():
-            return code
-        return DOWN[name]
+    def failed(self, job, code: str) -> None:
+        """보냈다가 실패함: 그 서버를 바로 묻게 함."""
+        self.states.suspect(_behind(job, code))
 
     def wait(self, job, code: str) -> None:
         self.waiting[_behind(job, code)].add(job.job_id)

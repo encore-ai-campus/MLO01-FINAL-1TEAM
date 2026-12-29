@@ -10,6 +10,7 @@ from typing import Literal
 import httpx
 
 from rag_api.shared.config import Config
+from rag_shared import metrics
 from rag_shared.engine_health import refuse_5xx
 from rag_shared.internal_http import (
     SETTINGS_SYNC_PATH,
@@ -59,18 +60,18 @@ class PipeSyncClient:
         )
         return cls(client, token=cfg.app_pipe_sync_token, timeout_s=cfg.pipe_sync_timeout_s, owns_client=True)
 
-    async def _post(self, op: SyncOp) -> httpx.Response:
+    async def _post(self, op: SyncOp, **headers: str) -> httpx.Response:
         async with asyncio.timeout(self._timeout_s):
             return await self._client.post(
                 SETTINGS_SYNC_PATH,
                 json={"op": op},
-                headers={SETTINGS_SYNC_TOKEN_HEADER: self._token},
+                headers={SETTINGS_SYNC_TOKEN_HEADER: self._token, **headers},
                 timeout=self._timeout_s,
             )
 
     async def ask(self) -> None:
         """접수 앱이 답하는지만."""
-        refuse_5xx(await self._post("probe"))
+        refuse_5xx(await self._post("probe", **{metrics.CHECK: "1"}))
 
     async def sync(self, op: SyncOp, target_version: int, policy_key: str | None = None) -> PipeSyncState:
         """`policy_key` 가 없으면 활성 팩 판, 있으면 PIPE 가 그 정책 키에 실제로 쓰는 판(`policy_versions`)을 견줌."""

@@ -14,6 +14,7 @@ from http import HTTPStatus
 from fastapi import FastAPI, Response
 from prometheus_client import (CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, Histogram, disable_created_metrics,
                                generate_latest, start_http_server)
+from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from rag_shared.metric_reading import Reading
@@ -21,6 +22,7 @@ from rag_shared.models.slots import REASONS, slots_in
 from rag_shared.text_reading import FAILURES
 
 PATH = "/metrics"
+CHECK = "X-Server-Check"  # 다른 앱이 상태를 물을 때 다는 머리: 2초마다 오는 것이 사람의 요청을 묽게 하지 않게 세지 않음
 OTHER = "other"
 # 목표가 검색 1초 · 답변 5초(요구사항 T4-02)라 1 과 5 가 경계에 있어야 함
 LATENCY = (.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 20, 30, 60)
@@ -130,13 +132,13 @@ def registry(collectors: Iterable) -> CollectorRegistry:
 
 # --- 내보내기 ----------------------------------------------------------------------------------------------------
 class RequestMetrics:
-    """응답의 수와 시간. 시간은 응답이 시작될 때까지: 진행 상태(SSE)와 내려받기는 몇 분씩 이어져 응답 시간이 아님. 수집 요청 자신은 뺌."""
+    """응답의 수와 시간. 시간은 응답이 시작될 때까지: 진행 상태(SSE)와 내려받기는 몇 분씩 이어져 응답 시간이 아님. 수집 요청 자신과 다른 앱의 상태 확인은 뺌."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"] == PATH:
+        if scope["type"] != "http" or scope["path"] == PATH or CHECK in Headers(scope=scope):
             return await self.app(scope, receive, send)
         started, answered = time.monotonic(), False
 

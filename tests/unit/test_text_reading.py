@@ -161,7 +161,7 @@ def test_a_refusal_leaves_only_a_code():
         for status, code, job in ((500, "SERVER_ERROR", "TEMP"), (503, "SERVER_ERROR", "TEMP"), (422, "REFUSED", "OPS"), (404, "REFUSED", "OPS")):
             server.status, server.answer = status, MARK.encode()
             assert failure(server.url) == code and ReadFailed(code).job_code == f"{job}:TEXT_READING_{code}"
-    assert {code for code in FAILURES if ReadFailed(code).job_code.startswith("TEMP:")} == {"BUSY", "TIMEOUT", "UNREACHABLE", "SERVER_ERROR"}
+    assert {code for code in FAILURES if ReadFailed(code).job_code.startswith("TEMP:")} == {"BUSY", "DOWN", "TIMEOUT", "UNREACHABLE", "SERVER_ERROR"}
 
 
 def test_an_endless_answer_is_cut():

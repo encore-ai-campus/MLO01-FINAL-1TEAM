@@ -10,7 +10,7 @@ import httpx
 from rag_shared import metrics
 from rag_shared.internal_http import internal_https_client
 from rag_shared.server_state import ServerState
-from rag_shared.text_reading import BAD_ANSWER, BUSY, CERTIFICATE, REFUSED, SERVER_ERROR, TIMEOUT, UNREACHABLE, Block, ReadFailed, TextReader, wire
+from rag_shared.text_reading import BAD_ANSWER, BUSY, CERTIFICATE, DOWN, REFUSED, SERVER_ERROR, TIMEOUT, UNREACHABLE, Block, ReadFailed, TextReader, wire
 from rag_shared.text_reading.settings import ORIGIN, TextReadingSettings
 
 log = logging.getLogger(__name__)
@@ -50,7 +50,7 @@ class HttpTextReader:
     @asynccontextmanager
     async def slot(self) -> AsyncIterator[None]:
         if self.server is not None and not self.server.alive:  # 그림을 받기 전에
-            raise ReadFailed(UNREACHABLE)
+            raise ReadFailed(DOWN)
         try:
             async with asyncio.timeout(self.timeout_s):
                 await self._slots.acquire()
@@ -94,10 +94,12 @@ class HttpTextReader:
 
 
 @asynccontextmanager
-async def scan_reader() -> AsyncIterator[TextReader | None]:
+async def scan_reader(server: ServerState | None = None) -> AsyncIterator[TextReader | None]:
     """PIPE 의 프로세스 하나(워커 · 이관 · 퇴사자 폐기)가 스캔본에 쓸 것. 환경 변수로 만들고 끝나면 닫음."""
     reader = text_reader(TextReadingSettings.from_env())
     log.info("스캔본의 글자 읽기 서버: %s", "있음" if reader else "없음(스캔본은 읽지 않음)", extra={"event": "startup.text_reading"})
+    if reader is not None:
+        reader.server = server
     try:
         yield reader
     finally:

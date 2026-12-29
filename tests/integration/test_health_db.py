@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import asyncpg
 import httpx
 import pytest
-from engine_server import engines
+from engine_server import ask_now, engines
 from test_api_policy_recovery import ADMIN, RecordingPipe
 from test_api_policy_settings import _resolver
 from test_api_rate_limits import http, isolated_db
@@ -18,10 +18,10 @@ from test_api_settings_stuck_read import HoldingProxy
 from rag_api.main import create_app
 from rag_api.server_check import app_states
 from rag_api.shared.config import Config
-from rag_pipeline.config import Config as PipeConfig
 from rag_pipeline.main import create_app as create_pipeline
-from rag_pipeline.server_check import db_probe
+from rag_pipeline.reservation_locks import LOCK_SESSION
 from rag_shared import server_state
+from rag_shared.database_gate import DatabaseCheck
 from rag_shared.server_state import ServerStates
 from rag_shared.text_reading.settings import TextReadingSettings
 
@@ -41,7 +41,7 @@ def probe(test_dsn, monkeypatch):
         api, pipe = create_app(), create_pipeline()
         api.state.servers = app_states(Config(database_url=dsn, vector_channel_enabled=False), TextReadingSettings(), None)
         pipe.state.servers = ServerStates()
-        pipe.state.servers.add("db", db_probe(PipeConfig(dsn, "raw")))
+        pipe.state.servers.add("db", DatabaseCheck(dsn, LOCK_SESSION).probe)
 
         async def ask(app, path):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -52,7 +52,7 @@ def probe(test_dsn, monkeypatch):
             found = []
             for app, path in ((api, "/health"), (pipe, "/healthz")):
                 if not known:
-                    await app.state.servers["db"].confirm()
+                    await ask_now(app.state.servers["db"])
                 found.append(await ask(app, path))
             assert found[0] == found[1]
             return found[0]

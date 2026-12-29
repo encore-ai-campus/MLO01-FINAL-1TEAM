@@ -18,13 +18,13 @@ from rag_pipeline import ingestion, internal_sync
 from rag_pipeline.auth import app_session_client, ask_app, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
 from rag_pipeline.reservation_locks import LOCK_SESSION
-from rag_pipeline.server_check import APP, ORIGINAL, briefly, db_probe, store_probe
+from rag_pipeline.server_check import APP, ORIGINAL, briefly, store_probe
 from rag_pipeline.settings_snapshot import load_pipe_snapshot, reload_pipe_snapshot
 from rag_pipeline.storage import build_original_store, check_store
 from rag_shared import logs, metrics
 from rag_shared.account_state import check_readable
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
-from rag_shared.database_gate import DB, RefuseWithoutDatabase, install_health
+from rag_shared.database_gate import DB, DatabaseCheck, RefuseWithoutDatabase, install_health
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.rate_settings import startup_settings
@@ -113,7 +113,7 @@ async def lifespan(app: FastAPI):
 
 def _states(cfg: Config, app_session_client) -> ServerStates:
     states = ServerStates()
-    states.add(DB, db_probe(cfg))
+    states.add(DB, DatabaseCheck(cfg.database_url, LOCK_SESSION).probe)
     states.add(ORIGINAL, store_probe(build_original_store(briefly(cfg), max_attempts=1)))
     if app_session_client is not None:
         states.add(APP, Probe(partial(ask_app, app_session_client)))

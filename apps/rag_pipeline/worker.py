@@ -7,8 +7,8 @@
   `SKIP:SUPERSEDED`(S3 판 순서) → 판 · 조각 · 포인터 · 메타 · 규칙 엣지 → 결과 행 + 작업 행 지움.
 - 실패(§4.6): `DATA:*` · `OPS:*` 는 바로 `failed`, `TEMP:*` 는 작업 행을 `pending` + `attempt_count + 1` + `next_run_at` 으로 되돌리고
   잠금을 놓음(10초 · 30초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`). 정책 값이 틀리면 마지막으로 통과한 값으로 처리하고,
-  그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨). 쓸 서버가 죽어 있거나
-  죽어서 실패한 작업(`server_check`)은 `TEMP:*_DOWN` 으로 역시 횟수를 쓰지 않고, 서버가 살아나면 바로(늦어도 마지막 간격 뒤) 다시 함.
+  그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨). 쓸 서버가 죽은 것을
+  알면(`server_check`) 보내지 않고 `TEMP:*_DOWN` 으로 기다림. 횟수는 처음 한 번만 오르고, 서버가 살아나면 바로(늦어도 마지막 간격 뒤) 다시 함.
 
 실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` · `restore` · `delete` 를 맡습니다.
 """
@@ -79,7 +79,7 @@ from rag_shared.chunking import Chunk, Cut
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
-from rag_shared.engine_health import EMBEDDING
+from rag_shared.engine_health import EMBEDDING, TEXT_READING
 from rag_shared.policy.document_view import Viewer, restored_view
 from rag_shared.processing import Branch, Processed, process_document, read_source
 from rag_shared.review_tasks import DocTask, open_task, refresh_flags, reject_pending
@@ -347,7 +347,7 @@ class Worker:
             outcome = await {"restore": self._restore, "delete": self._remove}.get(job.job_type, self._process)(conn, job)
         except JobError as e:
             if e.code.startswith("TEMP:"):
-                await self._retry(conn, job, await self.servers.blame(job, e.code))
+                await self._retry(conn, job, e.code)
                 return False
             outcome = ("skipped" if e.code.startswith("SKIP:") else "failed", e.code, None)
         except EmbeddingModelMismatch:
@@ -373,7 +373,7 @@ class Worker:
         self.servers.require(ORIGINAL)
         self.servers.require(EMBEDDING)
         original, order = await self._read(conn, job)
-        if await self._superseded(conn, job, order):  # 기다리는 사이 새 판이 끝남: 쓰지 않을 글을 바꾸려고 서버를 더 기다리지 않음
+        if job.attempt_count and await self._superseded(conn, job, order):  # 기다리는 사이 새 판이 끝남: 쓰지 않을 글을 바꾸려고 서버를 더 기다리지 않음
             return "skipped", "SKIP:SUPERSEDED", None
         text, converted = await convert_original(self, conn, job, original)
         source, replaces = take_replaces(read_source(text)) if job.from_builder else (read_source(text), None)
@@ -574,14 +574,18 @@ class Worker:
         if not waits and job.attempt_count >= len(retry_delays):
             async with conn.transaction():
                 return await self._finish(conn, job, "failed", f"TEMP:RETRY_EXHAUSTED:{code}", None)
-        # 틀린 설정과 죽은 서버는 나을 때까지 횟수를 쓰지 않고 마지막 간격으로 다시 봄: 소진으로 업로드를 잃지 않게
-        step, delay = (0, retry_delays[-1]) if waits else (1, retry_delays[job.attempt_count])
+        # 틀린 설정과 죽은 서버는 나을 때까지 횟수를 늘리지 않고 마지막 간격으로 다시 봄: 소진으로 업로드를 잃지 않게.
+        # 죽은 서버를 처음 만난 작업만 1 로: 기다리는 작업은 처음 하는 작업 뒤에 섬(`CLAIM_SQL`)
+        delay = retry_delays[-1] if waits else retry_delays[job.attempt_count]
+        step = 0 if code == SETTING_INVALID or (is_down and job.attempt_count) else 1
         log.warning("일시 오류, 다시 시도", extra={"event": "worker.retry", "trace_id": job.trace_id, "code": code})
         await conn.execute("UPDATE pipeline_job SET job_status = 'pending', attempt_count = attempt_count + $3, locked_at = NULL,"
                            " locked_by = NULL, next_run_at = now() + make_interval(secs => $2) WHERE job_id = $1 AND job_status = 'processing'",
                            job.job_id, delay, step)
         if is_down:
             self.servers.wait(job, code)
+        else:
+            self.servers.failed(job, code)
 
     # --- 상주 --------------------------------------------------------------------------------------------------
     async def take_over(self) -> int:
@@ -687,8 +691,7 @@ async def main() -> None:
                                                build_original_store(briefly(cfg), max_attempts=1), build_archive_store(briefly(cfg))))
             background += servers.states.start()
             closed_gate = ClosedNotice()
-            async with scan_reader() as text_reader:
-                servers.tell(text_reader)
+            async with scan_reader(servers.states.get(TEXT_READING)) as text_reader:
                 await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
                                               name=f"{socket.gethostname()}:{os.getpid()}:{n}",
                                               embed_max_tokens=cfg.embed_max_tokens,

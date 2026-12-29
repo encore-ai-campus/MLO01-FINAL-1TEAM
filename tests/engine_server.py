@@ -82,3 +82,10 @@ async def watched(states):
             task.cancel()
         async with asyncio.timeout(2):
             await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def ask_now(state) -> bool:
+    """뒤에서 도는 확인 없이 지금 한 번 물음."""
+    for probe in state.probes:
+        await probe.look()
+    return state.alive

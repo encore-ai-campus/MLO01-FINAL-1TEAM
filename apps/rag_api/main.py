@@ -188,7 +188,9 @@ async def lifespan(app: FastAPI):
         if cfg.vector_channel_enabled and not await asyncio.to_thread(_embeds_as_promised, cfg, embed_reference, embed_approval, snap.active_pack):
             embedder, look_at_model = ClosedEmbedder(), _nothing
         else:
-            raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_warmup_timeout_s, cfg.embed_api_key)  # 질문은 EMBED_TIMEOUT_S 만 기다리고(엔진), 요청은 더 둠: 다시 켜진 서버가 모델을 올리는 1초를 끊으면 영영 못 올림
+            # 질문은 EMBED_TIMEOUT_S 만 기다리고(엔진), 요청은 더 둠: 다시 켜진 서버가 모델을 올리는 1초를 끊으면 영영 못 올림.
+            # shortcut: 서버가 살아 있는데 느리면 요청마다 공용 스레드를 이만큼 쥠(스레드 6개에 초당 질문 4개면 다른 일이 1.5초까지 기다림), 질문이 그만큼 몰리면 임베딩 전용 스레드를 둠
+            raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_warmup_timeout_s, cfg.embed_api_key)
             embedder = PolicyCheckedEmbedder(raw_embedder, cfg, approve=embed_approval)
             look_at_model = partial(follow_stored_model, embedder=embedder, reference_sha256=embed_reference.digest) if cfg.vector_channel_enabled else _nothing
         async with pool.acquire() as conn:

@@ -2,6 +2,7 @@
 import asyncio
 import os
 import socket
+import time
 import uuid
 from datetime import timedelta
 from functools import partial
@@ -12,8 +13,8 @@ import openai
 import pytest
 from botocore.config import Config
 from convert_files import lines, pdf
-from engine_server import engines, until, watched
-from formats_common import FIRST
+from engine_server import ask_now, engines, until, watched
+from formats_common import FILES, FIRST
 from reading_server import reading_server
 from test_api_rate_limits import isolated_db, role_pool
 from test_ingest_reservation_recovery import rustfs
@@ -21,7 +22,7 @@ from test_original_reconcile import DOWN as TAKEN_DOWN
 from test_original_reconcile import UP, on_s3  # noqa: F401  (고정물)
 from test_pipeline_management import DOC, PURGE, archived_fixture, buckets, enqueue, outcome, prepare, shift_to_middle
 from test_pipeline_worker import CountingEmbedder
-from test_scan_upload import MIXED, reader_of, scan_setting
+from test_scan_upload import MIXED, SCANNED, reader_of, scan_setting
 from test_upload_convert import MD, on_site, tokenizer  # noqa: F401  (고정물)
 
 from rag_pipeline import server_check
@@ -55,7 +56,7 @@ class Switches(JobServers):
         """이것들만 꺼져 있고, 뒤에서 물어 이미 앎."""
         self.off = set(off)
         for state in self.states.values():
-            await state.confirm()
+            await ask_now(state)
 
 
 def closed_port() -> int:
@@ -92,17 +93,19 @@ def read_count(store) -> list:
 
 
 async def stays(owner, run, job_id, times=5) -> None:
-    """서버가 꺼진 채 `times` 번 다시 봐도 횟수는 0 그대로이고, 다음은 마지막 간격(5분) 뒤."""
+    """서버가 꺼진 채 `times` 번 다시 봐도 횟수는 1 그대로이고, 다음은 마지막 간격(5분) 뒤."""
     for _ in range(times):
         await owner.execute(DUE)
         await run()
         status, count, wait = await owner.fetchrow(JOB, job_id)
-        assert (status, count) == ("pending", 0) and timedelta(seconds=290) < wait <= timedelta(seconds=300)
+        assert (status, count) == ("pending", 1) and timedelta(seconds=290) < wait <= timedelta(seconds=300)
 
 
-@pytest.mark.parametrize("server, code", [(EMBEDDING, "TEMP:EMBED_DOWN"), (ORIGINAL, "TEMP:STORE_DOWN"), (TEXT_READING, "TEMP:TEXT_READING_DOWN")])
+@pytest.mark.parametrize("server, code", [
+    (EMBEDDING, ("TEMP:EMBED_CONNECT", "TEMP:EMBED_DOWN")), (ORIGINAL, ("TEMP:STORE_READ", "TEMP:STORE_DOWN")),
+    (TEXT_READING, ("TEMP:TEXT_READING_UNREACHABLE", "TEMP:TEXT_READING_DOWN"))])
 def test_an_upload_waits_for_its_server_and_is_published(on_site, caplog, server, code):  # noqa: F811
-    """처음에는 서버가 꺼진 것을 모른 채 실패하고, 바로 물어 앎. 살아나면 누가 때를 당기지 않아도 이어서 함."""
+    """처음에는 서버가 꺼진 것을 모른 채 보냈다가 실패함. 살아나면 누가 때를 당기지 않아도 이어서 함."""
     async def go(s):
         name, data = ("규정.pdf", MIXED) if server == TEXT_READING else ("규정.md", MD.format("첫").encode())
         got = await s.accepted(name, data, "company_admin")
@@ -118,10 +121,11 @@ def test_an_upload_waits_for_its_server_and_is_published(on_site, caplog, server
         if server == ORIGINAL:
             w.original_store = OriginalStore(S3Storage(dead_s3(), s.raw))
         await s.run(w=w)
+        await servers.known(server)
         before = len(reads)
         await stays(s.owner, lambda: s.run(w=w), uuid.UUID(got["job_id"]))
         assert len(reads) - before == (5 if server == TEXT_READING else 0)  # 꺼진 동안 원본을 다시 받지 않음. 스캔한 쪽이 있는지는 받아 보아야 앎
-        assert codes(caplog) == [code] * 6
+        assert codes(caplog) == [code[0]] + [code[1]] * 5
         with reading_server() as reading:
             reading.says("제1조(목적) 여비를 정한다.", top=600)
             w.original_store, w.embedder.fail_passages, w.text_reader = live, None, reader_of(reading)
@@ -191,7 +195,7 @@ def test_only_a_document_with_a_scanned_page_waits_for_the_reading_server(on_sit
         await s.run(w=w)
         ended = await s.result(got["job_id"])
         assert (ended and ended["outcome"]) == result
-        assert result or tuple(await s.owner.fetchrow(JOB, uuid.UUID(got["job_id"])))[:2] == ("pending", 0)
+        assert result or tuple(await s.owner.fetchrow(JOB, uuid.UUID(got["job_id"])))[:2] == ("pending", 1)
         await closed.close()
     on_site(go)
 
@@ -230,11 +234,12 @@ def test_a_rollback_from_the_archive_waits_for_both_servers(tokenizer, caplog): 
             w.servers = servers = Switches()
             w.embedder.fail_passages, servers.off = OFF, {EMBEDDING}
             await run()
+            await servers.known(EMBEDDING)
             await stays(db.owner, run, job, 2)
             w.archive_store = ArchiveStore(S3Storage(dead_s3(), bucket))
             await servers.known(ARCHIVE)
             await stays(db.owner, run, job, 2)
-            assert codes(caplog) == [*["TEMP:EMBED_DOWN"] * 3, *["TEMP:STORE_DOWN"] * 2]
+            assert codes(caplog) == ["TEMP:EMBED_CONNECT", *["TEMP:EMBED_DOWN"] * 2, *["TEMP:STORE_DOWN"] * 2]
             w.archive_store, w.embedder.fail_passages = live, None
             await servers.known()
             await run()
@@ -253,9 +258,10 @@ def test_a_removal_waits_for_the_original_store(on_s3, caplog):  # noqa: F811
         c.servers.off = {ORIGINAL}
         live, c.store = c.store, OriginalStore(S3Storage(dead_s3(), c.s.raw))
         await c.work()
+        await c.servers.known(ORIGINAL)
         job = await c.owner.fetchval("SELECT job_id FROM pipeline_job")
         await stays(c.owner, c.work, job)
-        assert codes(caplog) == ["TEMP:STORE_DOWN"] * 6 and await c.state(doc_id) == UP
+        assert codes(caplog) == ["TEMP:STORE_READ"] + ["TEMP:STORE_DOWN"] * 5 and await c.state(doc_id) == UP
         c.store = live
         await c.servers.known()
         await c.work()
@@ -309,7 +315,7 @@ def test_waiting_jobs_on_a_silent_server_do_not_hold_up_the_others_and_go_on_whe
                     async with asyncio.timeout(5):
                         while (await s.version(got["doc_id"]))["version_status"] != "active":
                             await asyncio.sleep(0.05)
-                    assert await s.owner.fetchval("SELECT count(*) FROM pipeline_job WHERE attempt_count = 0 AND job_status = 'pending'") == count
+                    assert await s.owner.fetchval("SELECT count(*) FROM pipeline_job WHERE attempt_count = 1 AND job_status = 'pending'") == count
                     engine.silent = False
                     for w in workers:
                         w.embedder, w.original_store = CountingEmbedder(), live
@@ -386,11 +392,12 @@ def test_a_scan_waits_while_only_the_model_behind_the_reading_server_is_off(on_s
                 w = s.worker(text_reader=reader_of(reading), servers=servers)
                 w.text_reader.server = servers.states[TEXT_READING]
                 await s.run(w=w)
+                await ask_now(servers.states[TEXT_READING])
                 await stays(s.owner, lambda: s.run(w=w), uuid.UUID(got["job_id"]))
-                assert codes(caplog) == ["TEMP:TEXT_READING_DOWN"] * 6 and len(reading.pictures) == 1
+                assert codes(caplog) == ["TEMP:TEXT_READING_SERVER_ERROR"] + ["TEMP:TEXT_READING_DOWN"] * 5 and len(reading.pictures) == 1
                 reading.status = behind.status = 200
                 reading.says("제1조(목적) 여비를 정한다.", top=600)
-                await servers.states[TEXT_READING].confirm()
+                await ask_now(servers.states[TEXT_READING])
                 await s.run(w=w)
                 await w.text_reader.close()
         assert (await s.version(got["doc_id"]))["version_status"] == "pending_review"
@@ -410,6 +417,7 @@ def test_a_newer_upload_does_not_wait_for_a_scan_that_waits(on_site, actor, ends
         servers.off = {TEXT_READING}
         scan = await s.accepted("규정.pdf", MIXED, "company_admin", mode="new_version", doc_id=doc_id)
         await s.run(w=w)
+        await servers.known(TEXT_READING)
         text = await s.accepted("규정.md", MD.format("둘").encode(), actor, mode="new_version", doc_id=doc_id)
         await s.run(w=w)
         assert (await s.result(text["job_id"]))["outcome"] == "done" and (await s.version(doc_id))["version_status"] == ends
@@ -452,4 +460,89 @@ def test_a_scan_that_waited_is_read_when_the_newer_upload_failed(on_site):  # no
             await w.text_reader.close()
         assert (await s.result(scan["job_id"]))["outcome"] == "done" and (await s.version(doc_id))["version_status"] == "pending_review"
         await closed.close()
+    on_site(go)
+
+
+def test_a_document_that_kills_the_engine_ends_and_the_others_go_on(on_site, monkeypatch):  # noqa: F811
+    """읽으면 뒤의 엔진이 죽는 그림. 엔진은 저절로 다시 뜸. 앞단은 늘 떠 있고 엔진이 없으면 500."""
+    monkeypatch.setattr(server_state, "EVERY_S", 0.1)
+    monkeypatch.setattr(server_state, "LIMIT_S", 0.5)
+
+    async def go(s):
+        loop, killers, crashes, restarts = asyncio.get_running_loop(), [], [], []
+        async with engines() as (behind,):
+            async def restart():
+                await asyncio.sleep(0.3)
+                await behind.on()
+
+            def fails(picture):
+                killers.append(picture)
+                if not behind._server.is_serving():
+                    return True
+                if picture != killers[0]:
+                    return False
+                crashes.append(1)
+                asyncio.run_coroutine_threadsafe(behind.off(), loop).result()
+                restarts.append(asyncio.run_coroutine_threadsafe(restart(), loop))
+                return True
+            with reading_server() as reading:
+                reading.fails_on = fails
+                reading.says("제1조(목적) 여비를 정한다.", top=600)
+                killer = await s.accepted("가.pdf", MIXED, "company_admin", title="가")
+                others = [await s.accepted("나.pdf", SCANNED, "company_admin", title="나"), await s.accepted("다.md", MD.format(1).encode(), "company_admin", title="다")]
+                servers, reader, dsn = JobServers(), reader_of(reading), await worker_dsn(s)
+                servers.states.add(TEXT_READING, *Engines().probes([f"{reading.url}/health", behind.url("/health")]))
+                reader.server = servers.states[TEXT_READING]
+                async with watched(servers.states):
+                    loops = [asyncio.create_task(s.worker(poll_s=0.05, text_reader=reader, servers=servers, retry_delays_s=(0.3,) * 4).loop(dsn, asyncio.Event())) for _ in range(2)]
+                    try:
+                        async with asyncio.timeout(20):
+                            while await s.owner.fetchval("SELECT count(*) FROM pipeline_job"):
+                                await asyncio.sleep(0.05)
+                    finally:
+                        for task in loops:
+                            task.cancel()
+                        await asyncio.gather(*loops, return_exceptions=True)
+                await reader.close()
+            ended = await s.result(killer["job_id"])
+            assert (ended["outcome"], ended["attempt_count"]) == ("failed", 4) and ended["result_code"].startswith("TEMP:RETRY_EXHAUSTED") and len(crashes) <= 5
+            assert [(await s.result(job["job_id"]))["outcome"] for job in others] == ["done", "done"]
+            await until(behind._server.is_serving)
+    on_site(go)
+
+
+def test_a_new_upload_goes_before_the_scans_that_wait(on_site):  # noqa: F811
+    async def go(s):
+        servers = Switches()
+        await servers.known(TEXT_READING)
+        with reading_server() as reading:
+            closed = reader_of(reading)
+        closed.server = servers.states[TEXT_READING]
+        w = s.worker(text_reader=closed, servers=servers)
+        for n in range(4):
+            await s.accepted("가.pdf", MIXED, "company_admin", title=f"스캔 {n}")
+        await s.run(4, w)
+        await s.owner.execute(DUE)
+        word = await s.accepted("다.docx", FILES["docx"], "company_admin", title="워드")
+        assert (await s.status(word["job_id"], "company_admin"))["queue_position"] == 0  # 앞에 있는 수
+        await s.run(w=w)
+        assert (await s.result(word["job_id"]))["outcome"] == "done"
+        await closed.close()
+    on_site(go)
+
+
+def test_a_scan_does_not_hold_the_worker_when_the_reading_server_is_known_to_be_silent(on_site):  # noqa: F811
+    async def go(s):
+        async with engines() as (engine,):
+            servers = JobServers()
+            servers.states.add(TEXT_READING, *Engines().probes([engine.url("/health")]))
+            with reading_server() as reading:
+                closed = reader_of(reading)
+            closed.server, engine.silent = servers.states[TEXT_READING], True
+            assert not await ask_now(servers.states[TEXT_READING])
+            await s.accepted("가.pdf", MIXED, "company_admin", title="가")
+            asked, started = len(engine.asked), time.monotonic()
+            await s.run(w=s.worker(text_reader=closed, servers=servers))
+            assert time.monotonic() - started < 1.5 and len(engine.asked) == asked
+            await closed.close()
     on_site(go)

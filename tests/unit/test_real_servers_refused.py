@@ -9,7 +9,6 @@ import pytest
 from rag_pipeline.config import Config
 from rag_pipeline.server_check import briefly, store_probe
 from rag_pipeline.storage import build_original_store
-from rag_shared.server_state import ServerState
 
 
 def _httpx():
@@ -43,7 +42,7 @@ def _store_check():
         for name, value in env.items():
             patched.setenv(name, value)
         store = build_original_store(briefly(Config("x", "raw")), max_attempts=1)
-        asyncio.run(ServerState("original_store", [store_probe(store)]).confirm())
+        asyncio.run(store_probe(store).look())
 
 
 def _outside():
