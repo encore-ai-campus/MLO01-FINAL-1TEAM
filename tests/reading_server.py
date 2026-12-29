@@ -52,6 +52,12 @@ class ReadingServer:
 
 def _handler(server: ReadingServer):
     class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            """상태 주소(`/health`). 모델에 간 요청이 아니라 `received` 에 적지 않음."""
+            self.send_response(200 if server.go.is_set() else 503)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             server.received.append((self.path, json.loads(body)))

@@ -17,14 +17,15 @@ from rag_shared import audit, metrics
 HTTP = {"http_requests_total": {"status"}, "http_request_duration_seconds": set()}
 AUDIT = {"rag_audit_events_total": {"action"}, "rag_audit_write_failures_total": {"action"}}
 DENIED = {"rag_acl_denied_requests_total": {"reason"}}
-API = HTTP | AUDIT | DENIED | {
+SERVERS = {"rag_dependency_up": {"dependency"}}
+API = HTTP | AUDIT | DENIED | SERVERS | {
     "rag_search_latency_seconds": set(), "rag_qa_latency_seconds": set(), "rag_embed_latency_seconds": set(),
     "rag_ke_stage_duration_seconds": {"stage"}, "rag_search_fallback_total": {"reason"}, "rag_qa_fallback_total": {"reason"},
     "rag_search_llm_calls_total": set(), "rag_search_over_min_total": set(), "rag_qa_insufficient_total": set(), "rag_qa_citations_dropped_total": set(),
     "rag_feedback_link_failures_total": set(), "rag_feedback_received_total": {"type"}, "rag_qa_llm_slot_wait_seconds": set(),
     "rag_model_info": {"slot"}, "rag_model_shadow_total": {"slot", "agree"}, "rag_model_skipped_total": {"slot", "reason"},
     "rag_text_reading_latency_seconds": set(), "rag_capture_total": {"outcome"}}
-WORKER = AUDIT | {
+WORKER = AUDIT | SERVERS | {
     "pipeline_documents_total": {"outcome"}, "pipeline_last_success_timestamp_seconds": set(), "rag_ingest_duration_seconds": set(),
     "rag_ingest_embed_slot_wait_seconds": set(), "rag_reconcile_diff_total": {"kind"}, "rag_ingest_queue_items": {"status"},
     "rag_ingest_queue_oldest_pending_seconds": set(), "rag_ingest_processing_stuck_items": set(),
@@ -48,7 +49,7 @@ def value(text: str, name: str, **labels) -> float:
     return sum(s.value for s in samples(text) if s.name == name and s.labels == labels)
 
 
-@pytest.fixture(params=[(api_main, API), (pipe_main, HTTP | AUDIT | DENIED)], ids=["api", "pipe"])
+@pytest.fixture(params=[(api_main, API), (pipe_main, HTTP | AUDIT | DENIED | SERVERS)], ids=["api", "pipe"])
 def app_and_names(request):
     module, names = request.param
     return module.create_app(), names
@@ -57,6 +58,7 @@ def app_and_names(request):
 def test_each_app_shows_only_its_own_metrics_without_login(app_and_names):
     app, names = app_and_names
     request(app, "GET", "/no-such-path")  # 상태는 처음 난 뒤부터 나옴
+    metrics.dependency_up("db", True)
     response = request(app, "GET", metrics.PATH)
     assert response.status_code == 200 and response.headers["content-type"].startswith("text/plain; version=")
     assert shape(response.text) == names
@@ -75,6 +77,7 @@ def test_worker_metrics_and_monitoring_names():
     metrics.db_counts.put(COUNTS, 60)
     metrics.unverified.put({"unverified": 0}, 60)
     metrics.job_ended("done", 12.0)
+    metrics.dependency_up("db", True)
     text = metrics.generate_latest(metrics.registry(metrics.WORKER)).decode()
     metrics.db_counts.forget()
     metrics.unverified.forget()

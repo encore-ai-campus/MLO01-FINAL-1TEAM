@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Self
 
-from rag_shared.env_config import check_counts, env_values, is_loopback, origin
+from rag_shared.env_config import check_counts, env_values, health_urls, is_loopback, origin
 from rag_shared.internal_http import https_origin
 from rag_shared.text_reading.wire import APIS
 
@@ -16,6 +16,9 @@ ORIGIN = "TEXT_READING_ORIGIN"
 @dataclass(frozen=True)
 class TextReadingSettings:
     text_reading_origin: str = ""  # `https://host[:port]`. 비면 기능이 꺼짐. `http` 는 같은 컴퓨터만
+    # 글자를 읽는 엔진의 상태 주소(쉼표로 여럿). 비우면 `<text_reading_origin>/health`. PaddleX 의 `/health` 는 뒤에 따로 띄운 모델 서버를 보지 않으므로,
+    # PaddleOCR-VL 처럼 뒤에 vLLM 이 있으면 그 `/health` 도 함께 적음
+    text_reading_health_urls: str = ""
     text_reading_api: str = "ocr"  # 서버에 띄운 모델의 답: `ocr`(PP-OCRv5) · `layout`(PaddleOCR-VL). 앱과 워커가 따로 고름
     text_reading_ca_file: str = ""  # 회사 인증서. 이것으로 확인되는 서버에만 그림을 보냄
     text_reading_timeout_s: float = 10.0  # 자리 기다리기 · 그림 받기 · 읽기 각각의 끝
@@ -27,6 +30,8 @@ class TextReadingSettings:
         if not 0 < self.text_reading_timeout_s < math.inf:
             raise ValueError(f"TEXT_READING_TIMEOUT_S: 0 보다 큰 유한한 값이어야 합니다 ({self.text_reading_timeout_s})")
         check_counts(self, ("text_reading_max_concurrency",))
+        if self.text_reading_origin:
+            _ = self.health
         if not self.text_reading_origin or self.is_local_http:
             return
         https_origin(self.text_reading_origin, ORIGIN)
@@ -36,6 +41,10 @@ class TextReadingSettings:
             ssl.create_default_context(cafile=self.text_reading_ca_file)
         except OSError as exc:  # 없는 파일, 인증서가 아닌 파일
             raise ValueError(f"TEXT_READING_CA_FILE: 인증서 파일을 읽지 못합니다 ({type(exc).__name__})") from None
+
+    @property
+    def health(self) -> tuple[str, ...]:
+        return health_urls(self.text_reading_health_urls, f"{self.text_reading_origin.rstrip('/')}/health", env_name="TEXT_READING_HEALTH_URLS")
 
     @property
     def is_local_http(self) -> bool:

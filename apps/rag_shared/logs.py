@@ -91,6 +91,7 @@ def _without_person(record: logging.LogRecord) -> bool:
 def setup(app: str, level: int = logging.INFO) -> None:
     """앱이 시작할 때(lifespan). 루트 로거에 JSON 한 줄 출력을 하나 붙임(다시 불러도 하나). uvicorn 자체 로거는 검색어와 사용자 번호를 빼는 것 말고는 건드리지 않음."""
     logging.getLogger("uvicorn.access").addFilter(_without_person)
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # 요청마다 주소를 한 줄씩 남김: 서버 상태를 5초마다 묻는 것까지 쌓임
     root = logging.getLogger()
     if any(isinstance(h.formatter, JsonFormatter) for h in root.handlers):
         return
