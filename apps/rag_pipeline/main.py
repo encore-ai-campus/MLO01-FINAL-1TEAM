@@ -9,30 +9,33 @@ import asyncio
 import logging
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
+from functools import partial
 
 import asyncpg
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
 
 from rag_pipeline import ingestion, internal_sync
-from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
+from rag_pipeline.auth import app_session_client, ask_app, https_origin, pipeline_auth_context
 from rag_pipeline.config import Config
 from rag_pipeline.reservation_locks import LOCK_SESSION
+from rag_pipeline.server_check import APP, ORIGINAL, briefly, db_probe, store_probe
 from rag_pipeline.settings_snapshot import load_pipe_snapshot, reload_pipe_snapshot
 from rag_pipeline.storage import build_original_store, check_store
 from rag_shared import logs, metrics
 from rag_shared.account_state import check_readable
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
+from rag_shared.database_gate import DB, RefuseWithoutDatabase, install_health
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
-from rag_shared.health import remembered
 from rag_shared.rate_settings import startup_settings
 from rag_shared.rate_limits import create_limiter, watch_policy
 from rag_shared.policy_settings import reject_retired_env
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.request_limits import RequestLimitsMiddleware
+from rag_shared.server_state import Probe, ServerStates
 
 log = logging.getLogger(__name__)
+HEALTH_PATH = "/healthz"
 FORMAT_ERRORS = frozenset({400, 413, 415, 422})
 
 
@@ -96,6 +99,8 @@ async def lifespan(app: FastAPI):
                 app.state.auth_public_origin = https_origin(cfg.auth_public_origin, "PIPE_AUTH_PUBLIC_ORIGIN")
                 app.state.app_session_client = await resources.enter_async_context(
                     app_session_client(cfg.auth_app_origin, cfg.auth_ca_file, timeout=cfg.auth_timeout_s))
+            app.state.servers = _states(cfg, app.state.app_session_client)
+            refreshers.extend(app.state.servers.start())
             yield
     finally:
         for task in refreshers:
@@ -104,6 +109,15 @@ async def lifespan(app: FastAPI):
         if original_store is not None:
             original_store.close()
         await pool.close()
+
+
+def _states(cfg: Config, app_session_client) -> ServerStates:
+    states = ServerStates()
+    states.add(DB, db_probe(cfg))
+    states.add(ORIGINAL, store_probe(build_original_store(briefly(cfg), max_attempts=1)))
+    if app_session_client is not None:
+        states.add(APP, Probe(partial(ask_app, app_session_client)))
+    return states
 
 
 def _log_rejected_upload(request: Request, http_status: int, codes: list[str]) -> None:
@@ -122,6 +136,7 @@ def create_app(
     app = FastAPI(title="rag_pipeline", lifespan=lifespan)
     # 본문 크기 상한은 여기서만(업로드만 더 큼). FastAPI · 라우트의 max_body_size 를 적으면 회사 한도를 덮음
     app.add_middleware(RequestLimitsMiddleware, own_size={ingestion.router.prefix: ("request_limits", "upload_max_bytes")})
+    app.add_middleware(RefuseWithoutDatabase, health_path=HEALTH_PATH, trace_id=ingestion.trace_id)
     metrics.install(app, metrics.PIPE)  # 뒤에 더한 것이 바깥: 본문 크기로 끊은 413 도 셈
     if upload_review_policy is not None:  # 시험 통로: 설정 스냅샷의 upload_review_permissions 를 덮음(workflow_policy.upload_review_policy)
         app.state.upload_review_policy = upload_review_policy
@@ -145,25 +160,7 @@ def create_app(
         return schema
     app.openapi = openapi
 
-    async def ask_db() -> None:
-        """요청이 쓰는 풀에서 빌리지 않음: 풀이 가득 찬 것은 DB 가 죽은 것이 아님."""
-        try:
-            conn = await asyncpg.connect(app.state.cfg.database_url, server_settings=LOCK_SESSION)
-        except asyncpg.TooManyConnectionsError:  # 자리가 없다고 DB 가 답한 것
-            return
-        try:
-            await conn.fetchval("SELECT 1")
-        finally:
-            conn.terminate()  # 멈춘 DB 는 close() 에도 답하지 않음
-    db_answers = remembered(ask_db)
-
-    @app.get("/healthz", include_in_schema=False)
-    async def health() -> JSONResponse:
-        # 토크나이저와 버전 관리 버킷은 시작할 때 확인하고, 여기서는 DB 만 봄
-        if await db_answers():
-            return JSONResponse({"status": "ok"})
-        return JSONResponse({"status": "unavailable", "reason": ["db"]}, 503)
-
+    install_health(app, HEALTH_PATH, (DB, ORIGINAL))
     return app
 
 

@@ -49,7 +49,7 @@ def user(status="ACTIVE", role="EMPLOYEE", principal="user") -> AuthContext:
 
 
 def test_health_without_a_database_says_only_what_is_down(app):
-    """주소 · 계정 · 예외 글은 답에 없음. DB 가 있을 때는 `test_health.py`."""
+    """주소 · 계정 · 예외 글은 답에 없음. 앱이 뜨기 전에는 산 것이 없음. 뜬 뒤는 `test_server_state.py`."""
     response = request(app, "GET", "/health")
     assert response.status_code == 503
     assert response.headers["content-type"] == "application/json"
@@ -421,7 +421,7 @@ def test_app_starts_when_llm_warm_up_fails(startup, caplog):
 
 def test_lifespan_runs_and_stops_the_refresh_tasks(startup):
     app = startup()
-    assert sorted(app.state.running_tasks) == ["_refresh_ontology", "_refresh_settings", "_refresh_term_stats"]
+    assert sorted(app.state.running_tasks) == ["_refresh_ontology", "_refresh_settings", "_refresh_term_stats", "watch", "watch"]  # 뒤의 둘은 DB 와 LLM 의 상태
     assert app.state.leftover_tasks == []  # 앱이 끝날 때 취소하고 끝날 때까지 기다림
     assert app.state.stop_s < 2  # 작업을 취소해 두면 바로 끝남(취소를 빼면 아래 시간 상한이 대신 취소할 때까지 걸림)
 
@@ -483,9 +483,9 @@ def test_app_starts_when_embedding_warm_up_fails(startup, monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         app = startup(VECTOR_CHANNEL_ENABLED="true")  # 미리 부르기가 실패해도 시작함
     assert app.state.engine is not None
-    assert timeouts == [app.state.cfg.embed_warmup_timeout_s, 0.5] == [3.0, 0.5]  # 미리 부르기는 별도 상한, 질의용은 EMBED_TIMEOUT_S
+    assert timeouts == [app.state.cfg.embed_warmup_timeout_s] * 2 == [3.0, 3.0]  # 질문은 EMBED_TIMEOUT_S 만 기다리고 요청은 더 둠(모델을 올리는 1초)
     assert [(r.getMessage(), r.event, r.code) for r in caplog.records] == [
         ("임베딩 서버의 모델을 확인하지 못함: ConnectionError", "startup.embed_unchecked", "ConnectionError")]  # 예외 글("임베딩 서버 없음")은 없음
     timeouts.clear()
     startup(VECTOR_CHANNEL_ENABLED="true", EMBED_WARMUP_TIMEOUT_S="1.5")
-    assert timeouts == [1.5, 0.5]
+    assert timeouts == [1.5, 1.5]

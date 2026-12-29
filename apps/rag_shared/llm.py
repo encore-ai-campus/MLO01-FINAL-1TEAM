@@ -16,6 +16,7 @@ from rag_shared.llm_config import LLMConfig
 from rag_shared.env_config import origin
 from rag_shared.llm_policy import ApproveTransfer, BASE_FIELDS, GRADES, REQUIRED_FIELDS, InputScope, Purpose, Transfer
 from rag_shared.llm_transport import MeasuredTransport, Transmission, observe_transmission
+from rag_shared.server_state import ServerState
 
 T = TypeVar("T", bound=pydantic.BaseModel)
 log = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ async def _check_before_sending(scope: InputScope | None) -> None:
 class LLMClient:
     def __init__(self, cfg: LLMConfig, *, approve: ApproveTransfer | None = None, transport=None):
         self.cfg, self._approve = cfg, approve
+        self.server: ServerState | None = None  # 이 LLM 을 돌리는 엔진의 상태. 앱이 넣음. 없으면(밖의 유료 서버 · 명령) 늘 부름
         self._origin = origin(cfg.llm_url)
         self._options = cfg.llm_request_options
         self._slot = asyncio.Semaphore(cfg.llm_max_concurrency)
@@ -154,6 +156,8 @@ class LLMClient:
                     max_tokens: int | None = None, disable_thinking: bool = False) -> T:
         metrics.llm_called()
         messages = self._authorize(messages, scope)
+        if self.server is not None and not self.server.alive:
+            raise LLMFailed("LLM_UNAVAILABLE", "server_down")
         waiting = time.monotonic()
         try:
             async with asyncio.timeout(self.cfg.llm_slot_wait_s):
@@ -174,13 +178,19 @@ class LLMClient:
                         timeout_s=timeout_s, max_tokens=max_tokens, disable_thinking=disable_thinking,
                     )
         except (TimeoutError, openai.APITimeoutError, anthropic.APITimeoutError) as exc:
+            if timeout_s is None:  # 부른 쪽이 짧게 정한 상한(질문 바꾸기)을 넘긴 것은 서버가 죽은 것이 아님
+                self._suspect()
             raise LLMFailed("LLM_TIMEOUT", type(exc).__name__, sent=attempt.left) from None
         except (openai.APIStatusError, anthropic.APIStatusError) as exc:
+            if exc.status_code >= 500:
+                self._suspect()
             raise LLMFailed("LLM_UNAVAILABLE", f"provider_http_{exc.status_code}", sent=True) from None
         except LLMFailed as exc:  # 답을 받은 뒤의 실패
             exc.sent = attempt.left
             raise
         except Exception as exc:
+            if isinstance(exc, (openai.APIConnectionError, anthropic.APIConnectionError)):
+                self._suspect()
             detail = exc.__cause__.detail if isinstance(exc.__cause__, LLMFailed) else type(exc).__name__
             raise LLMFailed("LLM_UNAVAILABLE", detail, sent=attempt.left) from None
         finally:
@@ -193,6 +203,10 @@ class LLMClient:
         if parsed is None:
             raise LLMFailed("LLM_UNAVAILABLE", "structured_output_missing", sent=True)
         return parsed
+
+    def _suspect(self) -> None:
+        if self.server is not None:
+            self.server.suspect()
 
     async def warm_up(self) -> None:
         if self.cfg.llm_is_local:

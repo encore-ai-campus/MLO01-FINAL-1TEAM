@@ -28,7 +28,7 @@ from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_
 UI_URL = "/api/v1/ui/context"
 
 
-def _memory_store(cfg):
+def _memory_store(cfg, **_):
     return MemoryOriginalStore(cfg.raw_bucket)
 
 

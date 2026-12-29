@@ -267,7 +267,7 @@ def test_pipeline_app_lifespan_checks_original_store_with_timeout(env):
         await real_check(target, timeout_s=timeout_s)
 
     env.setenv("PIPE_S3_IO_TIMEOUT_S", "7.5")
-    env.setattr(pipeline_main, "build_original_store", lambda _cfg: store)
+    env.setattr(pipeline_main, "build_original_store", lambda _cfg, **_: store)
     env.setattr(pipeline_main, "check_store", spy_check)
     asyncio.run(run_lifespan())
     assert seen_timeouts == [7.5] and store.closed and pool.closed
@@ -275,7 +275,7 @@ def test_pipeline_app_lifespan_checks_original_store_with_timeout(env):
     pool = _StubPool()
     _setup_pipeline_lifespan(env, pool)
     bad_store = MemoryOriginalStore("raw", versioning_enabled=False)
-    env.setattr(pipeline_main, "build_original_store", lambda _cfg: bad_store)
+    env.setattr(pipeline_main, "build_original_store", lambda _cfg, **_: bad_store)
     env.setattr(pipeline_main, "check_store", real_check)
     with pytest.raises(RuntimeError, match="버전 관리"):
         asyncio.run(run_lifespan())
@@ -286,7 +286,7 @@ def test_pipeline_app_lifespan_checks_original_store_with_timeout(env):
     release = threading.Event()
     slow_store = _BlockingStore(release)
     env.setenv("PIPE_S3_IO_TIMEOUT_S", "0.05")
-    env.setattr(pipeline_main, "build_original_store", lambda _cfg: slow_store)
+    env.setattr(pipeline_main, "build_original_store", lambda _cfg, **_: slow_store)
     try:
         with pytest.raises(TimeoutError):
             asyncio.run(run_lifespan())
@@ -314,7 +314,7 @@ def test_worker_startup_checks_original_and_archive_stores_with_timeouts(env):
     orig = MemoryOriginalStore("raw")
     recovery = MemoryOriginalStore("raw")
     arch = MemoryArchiveStore("archive")
-    built = iter([orig, recovery])
+    built = iter([orig, recovery, MemoryOriginalStore("raw")])  # 셋째는 상태를 묻는 연결
     checked: list[tuple[object, float]] = []
     real_check = worker.check_store
 

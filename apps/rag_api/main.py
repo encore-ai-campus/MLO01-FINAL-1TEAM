@@ -16,7 +16,6 @@ from typing import Any
 
 import asyncpg
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
 
 from rag_api.adapters.rest.routes import admin_router, router
 from rag_api.audit.later import drain
@@ -29,6 +28,7 @@ from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.ports import KeywordIndex
 from rag_api.qa.versions import app_versions
 from rag_api.rules import values as rules
+from rag_api.server_check import app_states, hand_over
 from rag_api.settings import models, ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_api.settings.snapshot import load_app_snapshot, reload_app_snapshot
@@ -40,11 +40,11 @@ from rag_shared import logs, metrics
 from rag_shared.account_state import check_readable
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
 from rag_shared.chunking import Cut, version_chunks
+from rag_shared.database_gate import DB, RefuseWithoutDatabase, install_health
 from rag_shared.embed_check import Reference, load_reference, same_model_at_start
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.env_config import origin
 from rag_shared.errors import install_error_handlers
-from rag_shared.health import remembered
 from rag_shared.llm import ApproveTransfer, LLMClient
 from rag_shared.llm_policy import TransferPolicy
 from rag_shared.rate_settings import settings_path, startup_settings
@@ -56,6 +56,7 @@ from rag_shared.text_reading.client import text_reader
 from rag_shared.text_reading.settings import TextReadingSettings
 
 log = logging.getLogger(__name__)
+HEALTH_PATH = "/health"
 AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 쓰기(원문 보기 · 골라 묻기 감사, 답변 기록)를 기다리는 시간 상한. 넘으면 잃은 요청을 알림
 
 
@@ -187,7 +188,7 @@ async def lifespan(app: FastAPI):
         if cfg.vector_channel_enabled and not await asyncio.to_thread(_embeds_as_promised, cfg, embed_reference, embed_approval, snap.active_pack):
             embedder, look_at_model = ClosedEmbedder(), _nothing
         else:
-            raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
+            raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_warmup_timeout_s, cfg.embed_api_key)  # 질문은 EMBED_TIMEOUT_S 만 기다리고(엔진), 요청은 더 둠: 다시 켜진 서버가 모델을 올리는 1초를 끊으면 영영 못 올림
             embedder = PolicyCheckedEmbedder(raw_embedder, cfg, approve=embed_approval)
             look_at_model = partial(follow_stored_model, embedder=embedder, reference_sha256=embed_reference.digest) if cfg.vector_channel_enabled else _nothing
         async with pool.acquire() as conn:
@@ -217,9 +218,12 @@ async def lifespan(app: FastAPI):
         app.state.text_reader = text_reader(text_reading)
         log.info("캡처로 묻기의 글자 읽기 서버: %s", "있음" if app.state.text_reader else "없음(기능이 꺼짐)", extra={"event": "startup.text_reading"})
         app.state.llm = llm = LLMClient(cfg, approve=policy.approval(app.state.llm_approval)) if cfg.llm_url else None
+        app.state.servers = app_states(cfg, text_reading, owned_pipe_sync)
+        hand_over(app.state)
         on_pack_change(snap.active_pack)
         if llm and cfg.llm_is_local:  # 첫 답변이 모델 올리기로 20초를 넘겨 대체 응답이 되지 않게 미리 부름(4단계 검토 P2-2). 실패해도 시작
             await _warm_up_llm(llm)
+        refreshers.extend(app.state.servers.start())
         # 한 번의 시도 상한 = max(그 주기, DB 연결 시간 제한): 새 설정 없이 멈춘 연결에서 풀려 다음 주기에 다시
         refreshers.extend((
             asyncio.create_task(_refresh_term_stats(search.keyword, cfg.term_stats_refresh_s,
@@ -263,6 +267,7 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
     local_auth.install(app)
     # 본문 크기 상한도 여기서만. FastAPI(max_body_size=…)를 적으면 라우트마다 물려받아 회사 한도를 덮음
     app.add_middleware(RequestLimitsMiddleware, own_size={router.prefix + CAPTURE_PATH: ("capture", "max_bytes")})
+    app.add_middleware(RefuseWithoutDatabase, health_path=HEALTH_PATH, trace_id=trace_id)
     metrics.install(app, metrics.API)  # 뒤에 더한 것이 바깥: 본문 크기로 끊은 413 도 셈
     app.add_middleware(logs.TraceLogs, trace_id=trace_id)
     if auth_resolver is not None:
@@ -272,24 +277,7 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
 
         install_mcp(app, mcp_auth_resolver)
 
-    async def ask_db() -> None:
-        """요청이 쓰는 풀에서 빌리지 않음: 풀이 가득 찬 것은 DB 가 죽은 것이 아님."""
-        try:
-            conn = await asyncpg.connect(app.state.cfg.database_url)
-        except asyncpg.TooManyConnectionsError:  # 자리가 없다고 DB 가 답한 것
-            return
-        try:
-            await conn.fetchval("SELECT 1")
-        finally:
-            conn.terminate()  # 멈춘 DB 는 close() 에도 답하지 않음
-    db_answers = remembered(ask_db)
-
-    @app.get("/health", include_in_schema=False)
-    async def health() -> JSONResponse:
-        if await db_answers():
-            return JSONResponse({"status": "ok"}, headers={"Cache-Control": "no-store"})
-        return JSONResponse({"status": "unavailable", "reason": ["db"]}, 503, headers={"Cache-Control": "no-store"})
-
+    install_health(app, HEALTH_PATH, (DB,))
     return app
 
 

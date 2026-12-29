@@ -9,10 +9,13 @@ from pydantic import BaseModel, ValidationError
 
 from rag_pipeline.config import DEFAULT_AUTH_TIMEOUT_S
 from rag_pipeline.ingestion import JOB_PATHS
+from rag_pipeline.server_check import APP
 from rag_shared.account_state import CLOSED, closed
 from rag_shared.auth_context import AuthContext, LOCAL_SESSION_COOKIE, get_auth_context, pinned_active_pack, unauthenticated
+from rag_shared.engine_health import refuse_5xx
 from rag_shared.errors import ApiError
 from rag_shared.internal_http import https_origin, internal_https_client
+from rag_shared.server_state import ServerStates
 
 AUTH_TIMEOUT_S = DEFAULT_AUTH_TIMEOUT_S
 
@@ -26,6 +29,11 @@ class AppAccount(BaseModel):
 
 def app_session_client(app_origin: str, ca_file: str, *, timeout: float = AUTH_TIMEOUT_S) -> httpx.AsyncClient:
     return internal_https_client(app_origin, ca_file, setting="PIPE_AUTH_APP_ORIGIN", timeout=timeout)
+
+
+async def ask_app(client: httpx.AsyncClient) -> None:
+    """APP 이 답하는지. 쿠키가 없어 401 이 옴: APP 앞단이 이 앱에 연 주소는 이것뿐."""
+    refuse_5xx(await client.get("/api/v1/auth/me"))
 
 
 def unavailable() -> ApiError:
@@ -51,6 +59,9 @@ async def pipeline_auth_context(request: Request) -> AuthContext:
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         if request.headers.get("Origin") != request.app.state.auth_public_origin:
             raise ApiError(403, "INVALID_ORIGIN", "요청을 확인할 수 없습니다.")
+    states = getattr(request.app.state, "servers", None) or ServerStates()
+    if not states.alive(APP):
+        raise unavailable()
     headers = {"Cookie": f"{LOCAL_SESSION_COOKIE}={token}"}
     # Polls and event-stream reconnects are not user activity. Decide from
     # the matched PIPE route, never from a caller-supplied session header.
@@ -59,12 +70,15 @@ async def pipeline_auth_context(request: Request) -> AuthContext:
     try:
         response = await client.get("/api/v1/auth/me", headers=headers)
     except httpx.RequestError:
+        states.suspect(APP)
         raise unavailable() from None
     if response.status_code == 401:
         raise unauthenticated()
     if response.status_code == 403 and (code := _closed_code(response)):
         raise closed(code)
     if response.status_code != 200:
+        if response.status_code >= 500:
+            states.suspect(APP)
         raise unavailable()
     try:
         account = AppAccount.model_validate_json(response.content)

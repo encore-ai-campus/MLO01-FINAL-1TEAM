@@ -4,6 +4,7 @@ import hashlib
 import json
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import asyncpg
@@ -1072,3 +1073,17 @@ def test_worker_stops_only_when_document_scope_is_wider_than_intake(doc, scope, 
     from rag_pipeline.worker import _widened_since_intake
 
     assert _widened_since_intake(doc, scope) is widened
+
+
+@pytest.mark.parametrize("account, status", [("ACTIVE", 503), ("PENDING", 403)])
+def test_an_upload_is_refused_before_the_file_is_read_while_the_original_store_is_down(app, account, status):
+    """권한은 먼저 봄: 올릴 수 없는 사람에게는 저장소의 상태를 알리지 않음."""
+    act_as(app, who(status=account))
+    app.state.servers = SimpleNamespace(alive=lambda name: name != "original_store")
+    read = []
+
+    async def body():
+        read.append(1)
+        yield b"x"
+    response = request(app, "POST", URL, content=body(), headers={"content-type": "multipart/form-data; boundary=x"})
+    assert response.status_code == status and not read

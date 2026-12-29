@@ -1,0 +1,466 @@
+"""기대는 서버의 상태: 뒤에서 묻는 법과, 그 상태를 읽는 자리. 실제 DB · 저장소로는 통합 시험 `test_health_db.py` · `test_server_outage.py`."""
+import asyncio
+import threading
+import time
+from types import SimpleNamespace
+
+import asyncpg
+import httpx
+import openai
+import pydantic
+import pytest
+from asgi_client import request
+from engine_server import engines, until, watched
+from reading_server import reading_server
+
+from rag_api import main as api_main
+from rag_api.knowledge_engine.engine import KnowledgeEngine
+from rag_api.settings.pipe_sync import PipeSyncClient
+from rag_api.shared.config import Config
+from rag_pipeline import main as pipe_main
+from rag_pipeline.auth import ask_app
+from rag_shared import metrics, server_state
+from rag_shared.engine_health import EMBEDDING, LLM, TEXT_READING, Engines
+from rag_shared.llm import LLMClient, LLMFailed
+from rag_shared.server_state import InThread, OverOneConnection, Probe, ServerState, ServerStates
+from rag_shared.text_reading import ReadFailed
+from rag_shared.text_reading.client import text_reader
+from rag_shared.text_reading.settings import TextReadingSettings
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    monkeypatch.setattr(server_state, "EVERY_S", 0.03)
+    monkeypatch.setattr(server_state, "LIMIT_S", 0.15)
+
+
+def events(caplog) -> list[tuple[str, str]]:
+    return [(r.event, r.code) for r in caplog.records if getattr(r, "event", "").startswith(("dependency.", "startup.dependency"))]
+
+
+def state_of(*alive: bool) -> ServerState:
+    state = ServerState("x", [Probe(None) for _ in alive])
+    state.alive = all(alive)
+    return state
+
+
+class Answers:
+    """정한 차례대로 답하거나 실패함."""
+    def __init__(self, *results):
+        self.results, self.asked = list(results), 0
+
+    async def __call__(self):
+        self.asked += 1
+        if self.results and (error := self.results.pop(0)):
+            raise error
+
+
+# --- 묻기 --------------------------------------------------------------------------------------------------------
+def test_one_miss_is_not_a_death_and_a_change_is_told_once(caplog):
+    caplog.set_level("INFO")
+    down = ConnectionRefusedError("10.0.0.7:5432 rag_app")
+
+    async def go():
+        ask = Answers(down, None, down, down, down, down)
+        states = ServerStates()
+        states.add("db", Probe(ask))
+        probe = states["db"].probes[0]
+        await probe.look(time.monotonic())
+        assert states.alive("db") and ask.asked == 2  # 한 번 놓치고 바로 다시 물어 답을 받음
+        for _ in range(2):
+            await probe.look(time.monotonic())
+            assert not states.alive("db")
+        await probe.look(time.monotonic())
+        assert states.alive("db") and ask.asked == 7
+    asyncio.run(go())
+    assert events(caplog) == [("startup.dependency", "db"), ("dependency.down", "db"), ("dependency.up", "db")]
+    assert "10.0.0.7" not in caplog.text and "ConnectionRefusedError" in caplog.text
+    assert metrics.DEPENDENCY_UP.labels("db")._value.get() == 1
+
+
+def test_asking_goes_on_after_any_error_and_stops_when_cancelled():
+    async def go():
+        ask = Answers(*[ValueError("뜻밖")] * 6)
+        states = ServerStates()
+        states.add("db", Probe(ask))
+        async with watched(states):
+            await until(lambda: not states.alive("db"))
+            await until(lambda: states.alive("db"))
+        asked = ask.asked
+        await asyncio.sleep(0.1)
+        assert ask.asked == asked
+    asyncio.run(go())
+
+
+def test_a_hundred_who_want_to_know_now_ask_once():
+    async def go():
+        ask = Answers()
+        states = ServerStates()
+        states.add("db", Probe(ask))
+        assert await asyncio.gather(*(states["db"].confirm() for _ in range(100))) == [True] * 100
+        assert ask.asked <= 2  # 처음 것과, 그 물음이 시작된 뒤에 온 것들의 하나
+    asyncio.run(go())
+
+
+def test_a_failed_request_makes_it_ask_at_once(monkeypatch):
+    monkeypatch.setattr(server_state, "EVERY_S", 60)
+
+    async def go():
+        ask = Answers(None, OSError(), OSError())
+        states = ServerStates()
+        states.add("llm", Probe(ask))
+        async with watched(states):
+            await until(lambda: ask.asked == 1)
+            states.suspect("llm")
+            states.suspect("모르는 서버")
+            await until(lambda: not states.alive("llm"), 1)
+    asyncio.run(go())
+
+
+def test_a_thread_that_does_not_come_back_is_the_only_one():
+    """기다리기를 그만두어도 스레드는 남음. 답 없는 저장소에 5초마다 새 스레드를 쓰면 바닥남."""
+    go_on, running, most = threading.Event(), [], []
+
+    def call():
+        running.append(1)
+        most.append(len(running))
+        go_on.wait(10)
+        running.pop()
+
+    async def go():
+        states = ServerStates()
+        states.add("store", Probe(InThread(call)))
+        async with watched(states):
+            await until(lambda: not states.alive("store"))
+            await asyncio.sleep(0.5)
+            assert most == [1]
+            go_on.set()
+            await until(lambda: states.alive("store"))
+        assert max(most) == 1 and len(most) > 1
+    asyncio.run(go())
+
+
+def test_the_loop_stays_free_while_a_thread_waits():
+    async def go():
+        states = ServerStates()
+        states.add("store", Probe(InThread(lambda: time.sleep(0.4))))
+        async with watched(states):
+            slowest = 0.0
+            for _ in range(40):
+                started = time.monotonic()
+                await asyncio.sleep(0.01)
+                slowest = max(slowest, time.monotonic() - started)
+        assert slowest < 0.15
+    asyncio.run(go())
+
+
+class Connection:
+    def __init__(self):
+        self.broken, self.ended = False, False
+
+    async def fetchval(self, sql):
+        if self.broken:
+            raise asyncpg.InterfaceError("connection is closed")
+
+    def terminate(self):
+        self.ended = True
+
+
+def test_a_broken_connection_is_replaced_and_is_not_a_death(caplog):
+    made = []
+
+    async def connect():
+        made.append(Connection())
+        return made[-1]
+
+    async def go():
+        ask = OverOneConnection(connect, full=asyncpg.TooManyConnectionsError)
+        states = ServerStates()
+        states.add("db", Probe(ask, ask.close))
+        probe = states["db"].probes[0]
+        for _ in range(3):
+            await probe.look(time.monotonic())
+        assert len(made) == 1  # 붙어 있는 것을 이어 씀
+        made[0].broken = True
+        await probe.look(time.monotonic())
+        assert states.alive("db") and len(made) == 2 and made[0].ended
+        await ask.close()
+        assert made[1].ended
+    asyncio.run(go())
+    assert "dependency.down" not in {name for name, _ in events(caplog)}
+
+
+@pytest.mark.parametrize("error, alive", [(asyncpg.TooManyConnectionsError("sorry"), True), (asyncpg.CannotConnectNowError("starting"), False),
+                                          (ConnectionRefusedError(), False)])
+def test_a_full_database_has_answered_and_a_starting_one_has_not(error, alive):
+    async def connect():
+        raise error
+
+    async def go():
+        state = ServerState("db", [Probe(OverOneConnection(connect, full=asyncpg.TooManyConnectionsError))])
+        assert await state.confirm() is alive
+    asyncio.run(go())
+
+
+# --- 모델 서버의 엔진 --------------------------------------------------------------------------------------------
+def watching(cfg: Config, reading: TextReadingSettings) -> ServerStates:
+    states, asks = ServerStates(), Engines()
+    states.add(EMBEDDING, *asks.probes(cfg.embed_health))
+    states.add(LLM, *asks.probes(cfg.llm_health))
+    states.add(TEXT_READING, *asks.probes(reading.health))
+    return states
+
+
+def dead(states) -> set[str]:
+    return {name for name in states if not states.alive(name)}
+
+
+def test_one_machine_dies_together_and_one_engine_dies_alone():
+    async def go():
+        async with engines(3) as (ollama, front, behind):
+            cfg = Config(database_url="x", embed_base_url=ollama.url("/v1"), llm_base_url=ollama.url("/v1"), llm_model="m", llm_api_key="secret-key")
+            reading = TextReadingSettings(text_reading_origin=front.url(), text_reading_health_urls=f"{front.url('/health')}, {behind.url('/health')}")
+            states = watching(cfg, reading)
+            async with watched(states):
+                await until(lambda: all(engine.asked for engine in (ollama, front, behind)))
+                assert dead(states) == set()
+                before = len(ollama.asked)
+                await ollama.off()
+                await until(lambda: dead(states) == {EMBEDDING, LLM})
+                await ollama.on()
+                await until(lambda: not dead(states))
+                behind.status = 503  # 앞단은 살고 뒤의 엔진만 죽음
+                await until(lambda: dead(states) == {TEXT_READING})
+                behind.status = 200
+                await until(lambda: not dead(states))
+                for engine in (ollama, front, behind):
+                    await engine.off()
+                await until(lambda: dead(states) == {EMBEDDING, LLM, TEXT_READING})
+                for engine in (ollama, front, behind):
+                    await engine.on()
+                await until(lambda: not dead(states))
+            assert before and ollama.paths() == {"/v1/models"} and front.paths() == behind.paths() == {"/health"}  # 모델에 간 요청 0
+            assert {method for engine in (ollama, front, behind) for method, *_ in engine.asked} == {"GET"}
+            assert not [headers for _, _, headers in ollama.asked if "authorization" in headers or "secret-key" in str(headers)]
+    asyncio.run(go())
+
+
+def test_the_llm_on_another_machine_dies_alone():
+    async def go():
+        async with engines(2) as (here, there):
+            cfg = Config(database_url="x", embed_base_url=here.url("/v1"), llm_base_url=there.url("/v1"), llm_model="m", llm_health_urls=there.url("/health"))
+            states = watching(cfg, TextReadingSettings(text_reading_origin=here.url()))
+            async with watched(states):
+                await until(lambda: there.asked and here.asked)
+                there.silent = True  # 붙기는 되고 답이 없음
+                await until(lambda: dead(states) == {LLM})
+                there.silent = False
+                await until(lambda: not dead(states))
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("status, alive", [(200, True), (401, True), (403, True), (404, True), (302, True), (500, False), (503, False)])
+def test_only_a_5xx_answer_is_a_death(status, alive):
+    async def go():
+        async with engines() as (engine,):
+            engine.status = status
+            state = ServerState(LLM, Engines().probes([engine.url("/health")]))
+            assert await state.confirm() is alive and (alive or state.probes[0].code == f"HTTP_{status}")
+    asyncio.run(go())
+
+
+def test_two_uses_of_one_address_ask_it_once():
+    asks = Engines()
+    assert asks.probes(["http://m/v1/models"]) == asks.probes(["http://m/v1/models"])
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_a_paid_server_outside_is_never_asked(provider):
+    cfg = Config(database_url="x", llm_provider=provider, llm_model="m", llm_api_key="key", llm_health_urls="https://api.example.com/health",
+                 llm_reasoning_effort="none" if provider == "openai" else "", vector_channel_enabled=False)
+    states = api_main.app_states(cfg, TextReadingSettings(), None)
+    assert cfg.llm_health == () and set(states) == {"db"}
+
+
+def test_the_addresses_come_from_the_model_addresses_unless_given():
+    cfg = Config(database_url="x", embed_base_url="http://m:8000/v1/", llm_base_url="http://m:8001/v1", llm_model="m", llm_health_urls=" http://m:8001/health , http://n/health")
+    assert cfg.embed_health == ("http://m:8000/v1/models",) and cfg.llm_health == ("http://m:8001/health", "http://n/health")
+    assert TextReadingSettings(text_reading_origin="http://localhost:8080").health == ("http://localhost:8080/health",)
+    for wrong in ("m:8000/health", "http://u:p@m/health", "http://m/health,"):
+        with pytest.raises(ValueError, match="EMBED_HEALTH_URLS"):
+            Config(database_url="x", embed_health_urls=wrong)
+
+
+# --- 상태를 읽는 자리 --------------------------------------------------------------------------------------------
+class Out(pydantic.BaseModel):
+    text: str
+
+
+def ask_llm(handler, alive=True, **options):
+    """(실패의 이름, LLM 에 간 요청 수, 바로 묻게 했는지)."""
+    sent = []
+
+    async def record(req):
+        sent.append(req)
+        return await handler(req)
+
+    async def go():
+        llm = LLMClient(Config(database_url="x", llm_base_url="http://127.0.0.1:1/v1", llm_model="m", llm_timeout_s=0.1, qa_rewrite_timeout_s=0.1), transport=httpx.MockTransport(record))
+        llm.server = state = state_of(alive)
+        with pytest.raises(LLMFailed) as failed:
+            await llm.parse([{"role": "user", "content": "q"}], Out, **options)
+        await llm.close()
+        return str(failed.value), len(sent), state.probes[0]._hurry.is_set()
+    return asyncio.run(go())
+
+
+async def hangs(req):
+    await asyncio.sleep(5)
+
+
+async def refuses(req):
+    raise httpx.ConnectError("refused")
+
+
+def answers(status):
+    async def answer(req):
+        return httpx.Response(status, json={"error": {"message": "x"}})
+    return answer
+
+
+def test_a_dead_llm_is_not_called():
+    assert ask_llm(hangs, alive=False) == ("LLM_UNAVAILABLE: server_down", 0, False)
+
+
+@pytest.mark.parametrize("handler, options, suspects", [
+    (hangs, {}, True), (refuses, {}, True), (answers(500), {}, True), (answers(400), {}, False), (answers(429), {}, False),
+    (hangs, {"timeout_s": 0.05}, False)], ids=["timeout", "refused", "500", "400", "429", "rewrite timeout"])
+def test_what_makes_the_llm_suspect(handler, options, suspects):
+    _, sent, hurried = ask_llm(handler, **options)
+    assert sent == 1 and hurried is suspects
+
+
+def test_a_dead_reading_server_is_not_sent_the_picture():
+    async def go(server):
+        reader = text_reader(TextReadingSettings(text_reading_origin=server.url, text_reading_timeout_s=1))
+        reader.server = state_of(False)
+        with pytest.raises(ReadFailed, match="UNREACHABLE"):
+            async with reader.slot():
+                raise AssertionError("자리를 내주지 않음")
+        reader.server = state_of(True)
+        server.status = 500
+        async with reader.slot():
+            with pytest.raises(ReadFailed, match="SERVER_ERROR"):
+                await reader.read(b"x")
+        assert reader.server.probes[0]._hurry.is_set()
+        await reader.close()
+    with reading_server() as server:
+        asyncio.run(go(server))
+        assert len(server.pictures) == 1
+
+
+def test_a_dead_intake_app_is_not_called_when_a_setting_is_saved():
+    calls = []
+
+    def reply(req):
+        calls.append(req)
+        return httpx.Response(502)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply), base_url="https://pipe") as http:
+            client = PipeSyncClient(http, token="t")
+            client.server = state_of(False)
+            assert await client.sync("reload", 1) == "unreachable" and not calls
+            client.server = state_of(True)
+            assert await client.sync("reload", 1) == "unreachable" and len(calls) == 1 and client.server.probes[0]._hurry.is_set()
+            assert await ServerState("pipe", [Probe(client.ask)]).confirm() is False
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("status, alive", [(401, True), (503, False)])
+def test_the_app_is_asked_without_a_cookie(status, alive):
+    seen = []
+
+    async def go():
+        def reply(req):
+            seen.append(req)
+            return httpx.Response(status)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply), base_url="https://app") as http:
+            assert await ServerState("app", [Probe(lambda: ask_app(http))]).confirm() is alive
+    asyncio.run(go())
+    assert {(req.method, req.url.path, "cookie" in req.headers) for req in seen} == {("GET", "/api/v1/auth/me", False)}
+
+
+class Embedder:
+    def __init__(self, error=None):
+        self.error, self.asked = error, 0
+
+    def embed_query(self, text):
+        self.asked += 1
+        if self.error:
+            raise self.error
+        time.sleep(0.3)
+        return [1.0]
+
+
+@pytest.mark.parametrize("alive, error, calls, suspects", [
+    (False, None, 0, False), (True, None, 1, True), (True, openai.APIConnectionError(request=None), 1, True), (True, ValueError("차원"), 1, False)],
+    ids=["dead", "slow", "refused", "wrong answer"])
+def test_a_dead_embedding_server_is_not_waited_for(alive, error, calls, suspects):
+    embedder = Embedder(error)
+    engine = KnowledgeEngine(None, None, None, None, None, embedder, Config(database_url="x", embed_timeout_s=0.1))
+    engine.server = state_of(alive)
+    started = time.monotonic()
+
+    async def go():
+        assert await engine._embed("출장비", []) is None
+        return time.monotonic() - started
+    waited = asyncio.run(go())
+    assert embedder.asked == calls and engine.server.probes[0]._hurry.is_set() is suspects and (alive or waited < 0.05)
+
+
+# --- 두 앱의 입구 ------------------------------------------------------------------------------------------------
+@pytest.fixture(params=[(api_main, "/health"), (pipe_main, "/healthz")], ids=["api", "pipe"])
+def app_and_path(request):
+    module, path = request.param
+    app = module.create_app()
+    app.state.servers = ServerStates()
+    app.state.servers.add("db", Probe(Answers()))
+    return app, path
+
+
+def test_the_health_address_reads_what_is_known(app_and_path):
+    app, path = app_and_path
+    probe = app.state.servers["db"].probes[0]
+    for _ in range(100):
+        assert (request(app, "GET", path).status_code, request(app, "GET", path).json()) == (200, {"status": "ok"})
+    app.state.servers["db"].alive = False
+    response = request(app, "GET", path)
+    assert (response.status_code, response.json(), response.headers["cache-control"]) == (503, {"status": "unavailable", "reason": ["db"]}, "no-store")
+    assert probe._ask.asked == 0
+
+
+def test_only_the_intake_app_says_that_the_original_store_is_down():
+    for module, path, expected in ((api_main, "/health", 200), (pipe_main, "/healthz", 503)):
+        app = module.create_app()
+        app.state.servers = SimpleNamespace(alive=lambda name: name != "original_store")
+        response = request(app, "GET", path)
+        assert response.status_code == expected and (expected == 200 or response.json()["reason"] == ["original_store"])
+
+
+def test_without_the_database_every_other_request_ends_at_the_door(app_and_path, caplog):
+    app, path = app_and_path
+
+    @app.get("/slow")
+    async def slow():
+        await asyncio.sleep(30)
+    app.state.servers["db"].alive = False
+    started = time.monotonic()
+    response = request(app, "GET", "/slow")
+    assert response.status_code == 503 and time.monotonic() - started < 1
+    error = response.json()["error"]
+    assert error["code"] == "SERVICE_UNAVAILABLE" and error["trace_id"] and response.headers["cache-control"] == "no-store"
+    assert [(r.event, r.trace_id) for r in caplog.records if getattr(r, "event", "") == "request.error"] == [("request.error", error["trace_id"])]
+    assert request(app, "GET", metrics.PATH).status_code == 200  # 감시는 DB 가 죽은 동안에도 읽음
+    app.state.servers["db"].alive = True
+    assert request(app, "GET", "/no-such-path").status_code == 404
