@@ -1,6 +1,6 @@
 # 퇴사자 폐기를 돌릴 때
 
-`python -m rag_pipeline.jobs purge_offboarded` 는 퇴사한 사람의 이메일 · 사번을 문서의 글, 옛 조각 JSON, 원본에서 지웁니다. 날마다 01:00 에 돌고, 설정은 `offboarding_purge` 입니다. **지운 것은 되돌릴 수 없습니다.** 확실하지 않은 것은 지우지 않고 알립니다.
+`python -m rag_pipeline.jobs purge_offboarded` 는 퇴사한 사람의 이메일 · 사번을 문서의 글, 옛 조각 JSON, 원본에서 지웁니다. 날마다 새벽 묶음(03:00)의 맨 앞에서 1시간 50분까지 돌고, 못 끝낸 것은 다음 밤에 잇습니다. 설정은 `offboarding_purge` 입니다. **지운 것은 되돌릴 수 없습니다.** 확실하지 않은 것은 지우지 않고 알립니다.
 
 ## 1. 사람이 짚기
 

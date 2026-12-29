@@ -9,7 +9,7 @@ import time
 from argparse import ArgumentParser, ArgumentTypeError
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from datetime import time as clock_time
 from uuid import UUID
 
@@ -35,10 +35,7 @@ from rag_shared.text_reading.client import scan_reader
 
 log = logging.getLogger(__name__)
 
-LONGEST_S = 6600.0
-NIGHTLY_AT = clock_time(3)  # 새벽 묶음의 시각(batch_dags/schedule.py 의 NIGHTLY). 시각표가 부를 때는 회사가 정한 시각을 `--nightly-at` 으로 줌
-# 묶음과 겹치지 않게 그 앞에 멈추고, 그 뒤 한동안은 시작하지 않음: 실패한 밤의 다시 하기가 묶음과 함께 돌지 않게
-STOP_BEFORE, START_AFTER = timedelta(minutes=10), timedelta(minutes=30)
+LONGEST_S = 6600.0  # 새벽 묶음의 나머지가 이만큼까지 기다림(batch_dags/schedule.py 의 FIRST)
 NIGHTLY, BY_HAND = "offboarding", "offboarding: account picked by hand"  # 감사의 사유 글
 READY_SQL = """
 SELECT to_regclass('public.offboarding_purge') IS NOT NULL
@@ -54,13 +51,6 @@ def _day(text: str) -> datetime:
         raise ArgumentTypeError("YYYY-MM-DD 여야 합니다") from None
 
 
-def _clock(text: str) -> clock_time:
-    try:
-        return datetime.strptime(text, "%H:%M").time()
-    except ValueError:
-        raise ArgumentTypeError("HH:MM 이어야 합니다") from None
-
-
 def arguments(parser: ArgumentParser) -> None:
     who = parser.add_mutually_exclusive_group()
     who.add_argument("--since", type=_day, metavar="<YYYY-MM-DD>",
@@ -68,7 +58,6 @@ def arguments(parser: ArgumentParser) -> None:
     who.add_argument("--account", type=account_number, action="append", metavar="<계정 번호>",
                      help="사람이 퇴사를 확인한 계정만 지움(여러 번 적을 수 있음). 막힌 계정이면 까닭 · 기다리는 날 · 문서 수를 보지 않음. 먼저 --dry-run 으로 볼 것")
     parser.add_argument("--by", type=account_number, metavar="<계정 번호>", help="--account 를 짚은 사람. 감사에 남음")
-    parser.add_argument("--nightly-at", type=_clock, default=NIGHTLY_AT, metavar="<HH:MM>", help="새벽 묶음의 시각. 그 10분 앞에 멈추고 30분 뒤까지 시작하지 않음")
     parser.add_argument("--dry-run", action="store_true", help="아무것도 바꾸지 않고 지울 문서의 번호와 수만 알림")
 
 
@@ -80,21 +69,11 @@ class _Order:
     since: datetime | None
     picked: Collection[UUID]
     by: UUID | None  # 짚은 사람
-    nightly_at: clock_time
     dry_run: bool
     reading: Reading | None = None  # 스캔본을 읽는 법
 
     def targets(self, leaves: Mapping[UUID, Leave]) -> Targets:
         return Targets(leaves, self.policy.reasons, self.policy.min_digits)
-
-
-def time_left(now: datetime, nightly_at: clock_time) -> float:
-    """이번 실행이 쓸 수 있는 초."""
-    local = now.astimezone(KST)
-    bundles = [datetime.combine(local + timedelta(days=day), nightly_at, KST) for day in (0, 1)]
-    if any(at - STOP_BEFORE <= local < at + START_AFTER for at in bundles):
-        raise JobConfigError(f"새벽 묶음({nightly_at:%H:%M})의 10분 앞부터 30분 뒤까지는 시작하지 않습니다")
-    return min(LONGEST_S, *((at - STOP_BEFORE - local).total_seconds() for at in bundles if at > local))
 
 
 async def _enabled_since(conn, order: _Order) -> datetime:
@@ -200,7 +179,7 @@ async def purge_offboarded(conn, tally, **asked) -> None:
     if not await conn.fetchval(READY_SQL):
         raise JobConfigError("증분 20261227_11 · 20261229_01 과 user_account 의 칸 읽기 권한(rag-v2.4.31.prepare.sql)이 있어야 합니다")
     policy, now = await job_setting(conn, "offboarding_purge"), await conn.fetchval("SELECT now()")
-    order = _Order(policy, now, asked["since"], asked["account"] or (), asked["by"], asked["nightly_at"], asked["dry_run"])
+    order = _Order(policy, now, asked["since"], asked["account"] or (), asked["by"], asked["dry_run"])
     chosen = await _choose(conn, order, await _enabled_since(conn, order))
     if not order.dry_run:  # 꺼 둔 동안에도: 되살아난 것을 놓치면 감사가 떼어진 뒤에 다시 고르게 됨
         await conn.execute(accounts.STATE_SQL, chosen.back, accounts.REACTIVATED)
@@ -219,7 +198,7 @@ async def purge_offboarded(conn, tally, **asked) -> None:
 
 
 async def _purge(conn, tally, order: _Order, chosen: Chosen) -> None:
-    deadline = time.monotonic() + time_left(order.now, order.nightly_at)  # 세는 시간도 이 안
+    deadline = time.monotonic() + LONGEST_S  # 세는 시간도 이 안
     try:
         documents = await count_documents(conn, await read_values(conn, order.targets(chosen.ready)), deadline)
     except TimeoutError:

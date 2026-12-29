@@ -224,7 +224,7 @@ def test_a_run_out_of_time_goes_on_the_next_night(scene, monkeypatch):
         await k.leaves()
         from rag_pipeline.jobs import offboarding
         with monkeypatch.context() as patched:
-            patched.setattr(offboarding, "time_left", lambda *args: -1.0)
+            patched.setattr(offboarding, "LONGEST_S", -1.0)
             assert await k.purge() == (1, 0, 1) and await k.record() is None  # 세기도 못 함
         assert await k.purge() == (0, 1, 0) and (await k.record())["state"] == "done"
     scene(go)
