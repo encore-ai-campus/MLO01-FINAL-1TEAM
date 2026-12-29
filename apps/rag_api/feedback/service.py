@@ -6,7 +6,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest
 from rag_api.documents.service import HEAD_CHARS, header_allows, parse_chunk_id
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, render, visible_set
-from rag_api.qa.trail_store import link, link_deadline, link_later, wait_for_answer
+from rag_api.qa.trail_store import Reported, link, link_deadline, link_later, wait_for_answer
 from rag_shared.cleanse import protect_pii
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
@@ -82,19 +82,18 @@ class FeedbackSettings:
 async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str, *, settings: FeedbackSettings) -> FeedbackAccepted:
     texts, warnings = protect_texts({field: getattr(body, field) for field in ("question", "answer", "comment")}, settings.pii_block)
 
-    answer = body.answer_trace_id if settings.record_mode != "off" else None  # 이을 답변의 번호
-    linked = False
+    answer, linked = None, False
     async with pool.acquire() as conn, conn.transaction():
         allowed = await _read_citations(conn, ctx, body.cited_chunk_ids) if body.cited_chunk_ids else {}
         cited = [chunk_id for chunk_id in body.cited_chunk_ids if chunk_id in allowed]
-        deadline = link_deadline()
-        if answer:
-            linked = await link(conn, ctx.user_id, answer, deadline)
+        if body.answer_trace_id and settings.record_mode != "off":
+            answer = Reported(ctx.user_id, body.answer_trace_id, settings.record_mode, link_deadline())
+            linked = await link(conn, answer)
         report = await conn.fetchrow(LINKED_INSERT_SQL if linked else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
                                      texts["question"], texts["answer"], texts["comment"], body.feedback_type,
-                                     cited, [allowed[chunk_id] for chunk_id in cited], *((answer,) if linked else ()))
+                                     cited, [allowed[chunk_id] for chunk_id in cited], *((answer.trace_id,) if linked else ()))
         if answer and linked is False:
-            linked = await wait_for_answer(conn, ctx.user_id, answer, report, deadline)
+            linked = await wait_for_answer(conn, answer, report)
     if linked is None:  # 신고가 커밋된 뒤에만: 되돌아갔으면 여기 오지 않음
-        link_later(pool, ctx.user_id, answer, report, settings.record_mode)
+        link_later(pool, answer, report)
     return FeedbackAccepted(feedback_id=report["feedback_id"], warnings=warnings, trace_id=trace_id)

@@ -55,6 +55,15 @@ class Kept:
     run: str
 
 
+@dataclass(frozen=True)
+class Reported:
+    """신고 하나가 가리킨 답변. `mode` 는 신고를 받을 때의 `answer_record.mode`(`off` 면 만들지 않음)."""
+    user_id: UUID
+    trace_id: str
+    mode: str
+    deadline: float  # 잇기와 줄 남기기가 함께 쓰는 시간 상한
+
+
 def save_later(state, trail: AnswerTrail, asked: Asked) -> None:
     """`state` 는 앱의 것(`pool` · `versions`). 응답 없이 끝난 요청은 근거가 LLM 으로 나갔을 때만 남기고, 신고할 답변이 없으므로
     임시 줄에는 두지 않음."""
@@ -96,21 +105,21 @@ def link_deadline() -> float:
     return asyncio.get_running_loop().time() + LINK_LIMIT_S
 
 
-async def link(conn, user_id: UUID, trace_id: str, deadline: float) -> bool | None:
+async def link(conn, answer: Reported) -> bool | None:
     """피드백이 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변인지. 저장이 아직이거나 받은 답변이 아니면 False 이고, 부르는
     쪽이 신고를 넣은 뒤 `wait_for_answer` 를 부름. 실패해서 모르면 None 이고, 트랜잭션을 마친 뒤 `link_later` 를 부름."""
     async def find() -> bool:
-        await conn.execute(LOCK_SQL, trace_id)
-        return await _move(conn, user_id, trace_id) or await got_answer(conn, user_id, trace_id)
-    return await _try(conn, trace_id, deadline, find)
+        await conn.execute(LOCK_SQL, answer.trace_id)
+        return await _move(conn, answer.user_id, answer.trace_id) or await got_answer(conn, answer.user_id, answer.trace_id)
+    return await _try(conn, answer.trace_id, answer.deadline, find)
 
 
-async def wait_for_answer(conn, user_id: UUID, trace_id: str, report, deadline: float) -> bool | None:
+async def wait_for_answer(conn, answer: Reported, report) -> bool | None:
     """아직 저장되지 않은 답변의 신고(`feedback_id`, `created_at`)를 남겨 저장이 잇게 함. 남기지 못하면 None(`link` 와 같음)."""
     async def leave() -> bool:
-        await conn.execute(WAIT_SQL, *report, trace_id, user_id)
+        await conn.execute(WAIT_SQL, *report, answer.trace_id, answer.user_id)
         return False
-    return await _try(conn, trace_id, deadline, leave)
+    return await _try(conn, answer.trace_id, answer.deadline, leave)
 
 
 async def _try(conn, trace_id: str, deadline: float, step: Callable[[], Awaitable]):
@@ -130,11 +139,12 @@ def _link_failed(trace_id: str, error: Exception) -> None:
                 extra={"event": "feedback.link_failed", "trace_id": trace_id, "code": type(error).__name__})
 
 
-def link_later(pool, user_id: UUID, trace_id: str, report, mode: str) -> None:
+def link_later(pool, answer: Reported, report) -> None:
     """잇지 못한 신고를 응답 뒤에 한 번 더: 신고는 이미 받아 다시 오지 않고, 임시 줄은 기한 뒤 지워짐. 답변이 아직 저장되지 않았으면
     남긴 줄을 저장이 이음. 또 실패하면, 감사 줄이 따로 있는 답변은 잇기만 놓친 것이고 아니면 기록을 잃은 것."""
+    user_id, trace_id = answer.user_id, answer.trace_id
     # shortcut: `feedback_only` 에서 `all` 로 바꾼 직후라 임시 줄이 있던 답변도 여기서는 감사 줄이 있다고 봄, 그 알림을 놓치는 일이 실제로 생기면 가름
-    recorded = mode == "all"
+    recorded = answer.mode == "all"
 
     async def again(conn) -> None:
         nonlocal recorded
