@@ -1,4 +1,4 @@
-"""답변 기록(계획 4절)을 실제 `rag_app` 권한의 앱으로: 답변 하나에 두 줄, 설정마다 남는 줄, 못 썼을 때 답변은 그대로."""
+"""답변 기록(계획 4절)을 실제 `rag_app` 권한의 앱으로: 답변 하나에 두 줄, 설정마다 남는 줄, 못 쓰면 답변도 나가지 않음."""
 import asyncio
 import dataclasses
 import json
@@ -50,6 +50,15 @@ async def ask(client, who="fin", **body):
     response = await client.post("/api/v1/qa/answers", json={"question": QUESTION, **body}, headers=headers(LOGIN[who]))
     assert response.status_code == 200, response.text
     return response.json()
+
+
+async def refused(client):
+    """기록을 못 쓴 답변: 503 이고 답변의 글이 하나도 없음."""
+    response = await client.post("/api/v1/qa/answers", json={"question": QUESTION}, headers=headers(LOGIN["fin"]))
+    error = response.json()["error"]
+    assert response.status_code == 503 and response.json() == {
+        "error": {"code": "SERVICE_UNAVAILABLE", "message": "잠시 뒤 다시 시도해 주세요.", "trace_id": error["trace_id"]}}
+    return error["trace_id"]
 
 
 async def set_mode(client, conn, mode, **values):
@@ -172,21 +181,17 @@ BREAK = {  # 못 쓰는 까닭 → 망가뜨리는 SQL, 되돌리는 SQL
 
 
 @pytest.mark.parametrize("why", BREAK)
-def test_a_failed_write_changes_nothing_in_the_answer_and_is_reported(app_account, caplog, why):
+def test_an_answer_whose_record_cannot_be_written_is_refused_and_reported(app_account, caplog, why):
     async def run(client, conn):
-        before = await ask(client)
-        await drain()
+        await ask(client)
         await conn.execute(BREAK[why][0])
         try:
-            caplog.clear()
-            after = await ask(client)
-            await drain()
+            trace_id = await refused(client)
         finally:
             await conn.execute(BREAK[why][1])
-        assert {**after, "trace_id": ""} == {**before, "trace_id": ""}
         assert await counts(conn) == {"audit": 1, "run": 1, "pending": 0}  # 앞의 답변 것뿐. 한 줄만 남는 일도 없음
         (failed,) = [r for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"]
-        assert failed.trace_id == after["trace_id"] and failed.levelno == logging.ERROR and "qa_answer" in failed.getMessage()
+        assert failed.trace_id == trace_id and failed.levelno == logging.ERROR and "qa_answer" in failed.getMessage()
     app_account(run)
 
 
@@ -226,6 +231,58 @@ def test_a_request_that_ended_before_anything_left_is_not_recorded(app_account, 
     app_account(run, llm=lambda cfg, *, approve=None: Refused(cfg=cfg))
 
 
+@pytest.mark.parametrize("mode", ["all", "feedback_only"])
+@pytest.mark.parametrize("why, code", [("wrong shape", "CheckViolationError"), ("locked", "TimeoutError")])
+def test_an_answer_whose_record_is_refused_or_takes_too_long_does_not_go_out(app_account, caplog, test_dsn, monkeypatch, mode, why, code):
+    async def run(client, conn):
+        await set_mode(client, conn, mode)
+        holder = await asyncpg.connect(test_dsn)
+        with monkeypatch.context() as broken:
+            if why == "wrong shape":
+                broken.setattr("rag_api.qa.trail.AnswerTrail.run", lambda self, versions: {"question": QUESTION})
+            else:
+                broken.setattr(later, "WRITE_LIMIT_S", 0.3)
+                await holder.execute("BEGIN; LOCK TABLE answer_run, answer_pending IN ACCESS EXCLUSIVE MODE")
+            await asyncio.wait_for(refused(client), 5)
+        await holder.close()
+        assert await counts(conn) == {"audit": 0, "run": 0, "pending": 0} and failures(caplog) == [code]
+        await ask(client)  # 다음 답변은 나감
+        assert sum((await counts(conn)).values()) == (2 if mode == "all" else 1)
+    app_account(run)
+
+
+def test_an_error_stays_the_same_when_its_record_cannot_be_written(app_account, caplog, monkeypatch):
+    async def hints(self, *args, **kwargs):
+        raise RuntimeError
+    monkeypatch.setattr(engine_module.KnowledgeEngine, "discoverable_hints", hints)
+    monkeypatch.setattr("rag_api.qa.trail.AnswerTrail.run", lambda self, versions: {})
+
+    async def run(client, conn):
+        response = await client.post("/api/v1/qa/answers", json={"question": QUESTION}, headers=headers(LOGIN["fin"]))
+        assert response.status_code == 500 and response.json()["error"]["code"] == "INTERNAL_ERROR"
+        assert failures(caplog) == ["CheckViolationError"] and await counts(conn) == {"audit": 0, "run": 0, "pending": 0}
+    app_account(run)
+
+
+def test_a_request_cut_off_after_the_evidence_left_is_still_recorded(app_account, caplog, monkeypatch):
+    """MCP 는 연결이 끊기면 처리도 멈춤: 응답은 없어도 근거가 LLM 으로 나간 일은 남음."""
+    async def run(client, conn):
+        at = asyncio.Event()
+
+        async def hints(self, *args, **kwargs):
+            at.set()
+            await asyncio.Event().wait()
+        monkeypatch.setattr(engine_module.KnowledgeEngine, "discoverable_hints", hints)
+        asking = asyncio.create_task(ask(client))
+        await asyncio.wait_for(at.wait(), 5)
+        while not asking.done():  # 멈출 때까지 되풀이해 취소하는 것까지 같게
+            asking.cancel()
+            await asyncio.sleep(0)
+        assert asking.cancelled() and await counts(conn) == {"audit": 1, "run": 1, "pending": 0} and failures(caplog) == []
+        assert await conn.fetchval("SELECT detail_json->>'result' FROM auth_audit_log WHERE action = 'qa_answer'") == "failed"
+    app_account(run)
+
+
 def test_a_locked_record_table_does_not_stop_the_other_audits(app_account, caplog, test_dsn, monkeypatch):
     monkeypatch.setattr(later, "WRITE_LIMIT_S", 0.3)
 
@@ -234,7 +291,7 @@ def test_a_locked_record_table_does_not_stop_the_other_audits(app_account, caplo
         async with holder.transaction():
             await holder.execute("LOCK TABLE answer_run IN ACCESS EXCLUSIVE MODE")
             for _ in range(later.AUDIT_CONCURRENCY):
-                await ask(client)
+                await refused(client)
             seen = await client.get("/api/v1/documents/T-FIN", headers=headers(LOGIN["fin"]))
             await asyncio.wait_for(drain(), 5)
             assert await conn.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'doc_view' AND detail_json->>'trace_id' = $1",
@@ -253,9 +310,9 @@ def test_records_lost_at_shutdown_are_counted(app_account, caplog, test_dsn, mon
 
     async def run(client, conn):
         holders.append(await asyncpg.connect(test_dsn))
-        await holders[0].execute("BEGIN; LOCK TABLE answer_run IN ACCESS EXCLUSIVE MODE")
-        for _ in range(6):
-            await ask(client)
+        await holders[0].execute("BEGIN; LOCK TABLE auth_audit_log IN ACCESS EXCLUSIVE MODE")
+        for _ in range(6):  # 열람 감사는 응답 뒤에 씀
+            assert (await client.get("/api/v1/documents/T-FIN", headers=headers(LOGIN["fin"]))).status_code == 200
 
     async def unlock():
         conn = await asyncpg.connect(test_dsn)
@@ -272,7 +329,7 @@ def test_a_mistake_while_building_the_record_is_reported_too(app_account, caplog
     monkeypatch.setattr("rag_api.qa.trail.AnswerTrail.run", lambda self, versions: {"score": float("nan")})
 
     async def run(client, conn):
-        await ask(client)
+        await refused(client)
         assert await counts(conn) == {"audit": 0, "run": 0, "pending": 0}
         assert failures(caplog) == ["ValueError"]
     app_account(run)

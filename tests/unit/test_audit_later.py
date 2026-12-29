@@ -1,4 +1,4 @@
-"""응답 뒤에 쓰는 틀(`audit/later.py`): 멈춘 쓰기가 다른 감사를 막지 않고, 잃은 것은 늘 알림."""
+"""요청의 트랜잭션 밖에서 쓰는 틀(`audit/later.py`): 멈춘 쓰기가 다른 감사를 막지 않고, 잃은 것은 늘 알림."""
 import asyncio
 from contextlib import asynccontextmanager
 
@@ -60,6 +60,22 @@ def test_waiting_for_a_connection_does_not_count_as_writing(caplog, monkeypatch)
         assert pool.written == ["doc_view"]
     run(go)
     assert alarms(caplog) == []
+
+
+def test_a_write_the_response_waits_for_counts_the_wait_for_a_connection(caplog, monkeypatch):
+    monkeypatch.setattr(later, "WRITE_LIMIT_S", 0.05)
+
+    async def go():
+        pool, wrote = Pool(size=1), []
+
+        async def save(conn):
+            wrote.append(conn)
+        async with pool.acquire():  # 다른 요청이 연결을 다 쥠
+            assert await later.write_now(pool, "qa_answer", "qa-1", save) is False
+        assert wrote == [] and len(alarms(caplog)) == 1
+        assert await later.write_now(pool, "qa_answer", "qa-2", save) is True and wrote == [pool]  # 돌아왔을 때 이미 씀
+    run(go)
+    assert alarms(caplog) == [("감사 로그를 쓰지 못함 action=qa_answer TimeoutError", "TimeoutError")]
 
 
 @pytest.mark.parametrize("takes, lost", [(0.01, 0), (60, 6)])
