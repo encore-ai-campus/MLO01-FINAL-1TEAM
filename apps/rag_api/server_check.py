@@ -16,8 +16,8 @@ PIPE = "pipe"
 def app_states(cfg: Config, reading: TextReadingSettings, pipe_sync: PipeSyncClient | None) -> ServerStates:
     states, engines = ServerStates(), Engines(reading.text_reading_ca_file)
     # 요청이 쓰는 풀에서 빌리지 않음: 풀이 가득 찬 것은 DB 가 죽은 것이 아님
-    ask_db = OverOneConnection(partial(asyncpg.connect, cfg.database_url, server_settings={"timezone": "Asia/Seoul"}), full=asyncpg.TooManyConnectionsError)
-    states.add(DB, Probe(ask_db, ask_db.close))
+    connect = partial(asyncpg.connect, cfg.database_url, server_settings={"timezone": "Asia/Seoul"})
+    states.add(DB, OverOneConnection(connect, full=asyncpg.TooManyConnectionsError).probe)
     if cfg.vector_channel_enabled:
         states.add(EMBEDDING, *engines.probes(cfg.embed_health))
     if cfg.llm_health:

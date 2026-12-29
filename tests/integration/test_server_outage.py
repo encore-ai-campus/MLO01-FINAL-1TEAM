@@ -24,6 +24,7 @@ from test_pipeline_worker import CountingEmbedder
 from test_scan_upload import MIXED, reader_of, scan_setting
 from test_upload_convert import MD, on_site, tokenizer  # noqa: F401  (고정물)
 
+from rag_pipeline import server_check
 from rag_pipeline.config import Config as PipeConfig
 from rag_pipeline.server_check import ARCHIVE, ORIGINAL, JobServers, briefly, store_probe
 from rag_pipeline.storage import ArchiveStore, OriginalStore, S3Storage, build_original_store
@@ -272,7 +273,8 @@ def test_waiting_jobs_on_a_silent_server_do_not_hold_up_the_others_and_go_on_whe
     """붙기는 되고 답이 없는 서버. 실제로 묻는 길(상태 주소 · 저장소)과 워커 둘의 상주 루프. 묻는 간격만 5초에서 0.2초로 줄임."""
     monkeypatch.setattr(server_state, "EVERY_S", 0.2)
     monkeypatch.setattr(server_state, "LIMIT_S", 1.0)
-    monkeypatch.setattr("rag_pipeline.server_check.STORE_LIMIT_S", 0.5)
+    for name, value in (("STORE_EVERY_S", 0.2), ("STORE_ANSWER_S", 1.0), ("STORE_LIMIT_S", 0.5)):
+        monkeypatch.setattr(server_check, name, value)
     count = 12
 
     async def go(s):

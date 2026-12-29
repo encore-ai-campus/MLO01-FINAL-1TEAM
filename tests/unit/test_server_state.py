@@ -156,7 +156,10 @@ def test_the_loop_stays_free_while_a_thread_waits():
 
 class Connection:
     def __init__(self):
-        self.broken, self.ended = False, False
+        self.broken, self.ended, self.listener = False, False, None
+
+    def add_termination_listener(self, listener):
+        self.listener = listener
 
     async def fetchval(self, sql):
         if self.broken:
@@ -164,6 +167,7 @@ class Connection:
 
     def terminate(self):
         self.ended = True
+        self.listener(self)  # asyncpg 는 우리가 닫을 때도 부름
 
 
 def test_a_broken_connection_is_replaced_and_is_not_a_death(caplog):
@@ -176,7 +180,7 @@ def test_a_broken_connection_is_replaced_and_is_not_a_death(caplog):
     async def go():
         ask = OverOneConnection(connect, full=asyncpg.TooManyConnectionsError)
         states = ServerStates()
-        states.add("db", Probe(ask, ask.close))
+        states.add("db", ask.probe)
         probe = states["db"].probes[0]
         for _ in range(3):
             await probe.look(time.monotonic())
@@ -190,6 +194,34 @@ def test_a_broken_connection_is_replaced_and_is_not_a_death(caplog):
     assert "dependency.down" not in {name for name, _ in events(caplog)}
 
 
+def test_a_connection_ended_by_the_other_side_is_asked_about_at_once_and_our_own_closing_is_not(monkeypatch):
+    monkeypatch.setattr(server_state, "EVERY_S", 60)
+    made = []
+
+    async def connect():
+        if made and made[0].broken:
+            raise ConnectionRefusedError
+        made.append(Connection())
+        return made[-1]
+
+    async def go():
+        ask = OverOneConnection(connect, full=asyncpg.TooManyConnectionsError)
+        states = ServerStates()
+        states.add("db", ask.probe)
+        async with watched(states):
+            await until(lambda: ask._conn)
+            made[0].broken = True
+            made[0].listener(made[0])
+            await until(lambda: not states.alive("db"), 1)
+        await ask.probe.look(time.monotonic())
+        made[0].broken = False
+        await ask.probe.look(time.monotonic())
+        ask.probe._hurry.clear()
+        await ask.close()
+        assert made[-1].ended and not ask.probe._hurry.is_set()
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize("error, alive", [(asyncpg.TooManyConnectionsError("sorry"), True), (asyncpg.CannotConnectNowError("starting"), False),
                                           (ConnectionRefusedError(), False)])
 def test_a_full_database_has_answered_and_a_starting_one_has_not(error, alive):
@@ -197,7 +229,7 @@ def test_a_full_database_has_answered_and_a_starting_one_has_not(error, alive):
         raise error
 
     async def go():
-        state = ServerState("db", [Probe(OverOneConnection(connect, full=asyncpg.TooManyConnectionsError))])
+        state = ServerState("db", [OverOneConnection(connect, full=asyncpg.TooManyConnectionsError).probe])
         assert await state.confirm() is alive
     asyncio.run(go())
 

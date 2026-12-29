@@ -12,8 +12,8 @@ from typing import Any
 from rag_shared import metrics
 
 log = logging.getLogger(__name__)
-EVERY_S = 5.0
-LIMIT_S = 3.0  # 한 번 묻는 상한. 간격보다 짧게
+EVERY_S = 2.0
+LIMIT_S = 2.0  # 한 번 묻는 상한. 죽은 것은 길어도 간격 + 상한 둘(6초) 안에, 살아난 것은 간격 안에 앎
 
 
 class Unanswered(Exception):
@@ -27,17 +27,19 @@ class Unanswered(Exception):
 class Probe:
     """한 곳에 묻기. `ask` 가 상한 안에 예외 없이 끝나면 답한 것. 묻는 것은 한 번에 하나이고, 두 번 이어서 답이 없어야 죽음."""
 
-    def __init__(self, ask: Callable[[], Awaitable[None]], close: Callable[[], Awaitable[None]] | None = None) -> None:
+    def __init__(self, ask: Callable[[], Awaitable[None]], close: Callable[[], Awaitable[None]] | None = None, *,
+                 every_s: float | None = None, limit_s: float | None = None) -> None:
         self.alive = True
         self.code: str | None = None  # 마지막으로 답하지 않은 까닭
         self.tell: list[Callable[[], None]] = []
         self._ask, self._close = ask, close
+        self._every_s, self._limit_s = every_s or EVERY_S, limit_s or LIMIT_S
         self._one_at_a_time, self._hurry = asyncio.Lock(), asyncio.Event()
         self._looked_at = float("-inf")
 
     async def _answers(self) -> bool:
         try:
-            async with asyncio.timeout(LIMIT_S):
+            async with asyncio.timeout(self._limit_s):
                 await self._ask()
         except Exception as e:  # 예외 글에는 주소 · 계정이 있을 수 있어 종류만
             self.code = getattr(e, "code", None) if isinstance(e, Unanswered) else type(e).__name__
@@ -61,7 +63,7 @@ class Probe:
 
     async def _rest(self) -> None:
         with suppress(TimeoutError):
-            async with asyncio.timeout(EVERY_S):
+            async with asyncio.timeout(self._every_s):
                 await self._hurry.wait()
 
     async def watch(self) -> None:
@@ -149,17 +151,18 @@ class InThread:
 
 
 class OverOneConnection:
-    """붙어 있는 연결 하나로 묻는 것. 답하지 않은 연결은 버려, 바로 뒤의 두 번째는 새 연결로 물음."""
+    """붙어 있는 연결 하나로 묻는 것. 답하지 않은 연결은 버려, 바로 뒤의 두 번째는 새 연결로 물음. 쉬는 동안 상대가 끊으면 바로 물음."""
 
     def __init__(self, connect: Callable[[], Awaitable[Any]], *, full: type[Exception]) -> None:
         """`full` 은 자리가 없다는 답: 서버가 답한 것."""
         self._connect, self._full = connect, full
         self._conn: Any = None
+        self.probe = Probe(self, self.close)
 
     async def __call__(self) -> None:
         conn, self._conn = self._conn, None
         try:
-            conn = conn or await self._connect()
+            conn = conn or await self._open()
             await conn.fetchval("SELECT 1")
         except self._full:
             return
@@ -169,7 +172,18 @@ class OverOneConnection:
             raise
         self._conn = conn
 
-    async def close(self) -> None:
-        if self._conn is not None:
-            self._conn.terminate()
+    async def _open(self) -> Any:
+        conn = await self._connect()
+        conn.add_termination_listener(self._ended)
+        return conn
+
+    def _ended(self, conn: Any) -> None:
+        """연결이 끝날 때마다 불림(우리가 닫은 때도). 우리가 닫는 것은 먼저 손에서 놓은 뒤라 여기 있는 것은 상대가 끊은 것."""
+        if conn is self._conn:
             self._conn = None
+            self.probe.hurry()
+
+    async def close(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            conn.terminate()

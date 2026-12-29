@@ -21,6 +21,7 @@ from rag_shared.text_reading.settings import TextReadingSettings
 
 ORIGINAL, ARCHIVE, APP = "original_store", "archive_store", "app"
 DOWN = {ORIGINAL: "TEMP:STORE_DOWN", ARCHIVE: "TEMP:STORE_DOWN", EMBEDDING: "TEMP:EMBED_DOWN", TEXT_READING: "TEMP:TEXT_READING_DOWN"}
+STORE_EVERY_S, STORE_ANSWER_S = 5.0, 3.0  # 물을 때마다 저장소의 요청 값이 듦. 상한은 아래의 접속 · 답을 넘게
 STORE_LIMIT_S = 2  # 접속 · 답 각각. 확인에만 쓰는 연결이라 문서를 읽고 쓰는 상한과 따로
 _ABSENT = "server-check"  # 없는 이름
 _WAKE_SQL = "UPDATE pipeline_job SET next_run_at = now() WHERE job_id = ANY($1::uuid[]) AND job_status = 'pending'"
@@ -28,8 +29,7 @@ _WAKE_SQL = "UPDATE pipeline_job SET next_run_at = now() WHERE job_id = ANY($1::
 
 def db_probe(cfg: Config) -> Probe:
     """요청이 쓰는 풀에서 빌리지 않음: 풀이 가득 찬 것은 DB 가 죽은 것이 아님."""
-    ask = OverOneConnection(partial(asyncpg.connect, cfg.database_url, server_settings=LOCK_SESSION), full=asyncpg.TooManyConnectionsError)
-    return Probe(ask, ask.close)
+    return OverOneConnection(partial(asyncpg.connect, cfg.database_url, server_settings=LOCK_SESSION), full=asyncpg.TooManyConnectionsError).probe
 
 
 def briefly(cfg: Config) -> Config:
@@ -48,7 +48,7 @@ def store_probe(store: OriginalStore | ArchiveStore) -> Probe:
 
     async def close() -> None:
         store.close()
-    return Probe(InThread(find), close)
+    return Probe(InThread(find), close, every_s=STORE_EVERY_S, limit_s=STORE_ANSWER_S)
 
 
 def worker_states(cfg: Config, reading: TextReadingSettings, original: OriginalStore, archive: ArchiveStore | None) -> ServerStates:

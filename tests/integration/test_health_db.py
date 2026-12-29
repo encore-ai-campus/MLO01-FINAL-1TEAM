@@ -35,7 +35,7 @@ def probe(test_dsn, monkeypatch):
     monkeypatch.setattr(server_state, "LIMIT_S", 1.0)
     server = urlsplit(os.environ["RAG_TEST_DATABASE_URL"])
 
-    async def run(check):
+    async def run(check, watched):
         name = f"health_{uuid.uuid4().hex[:12]}"
         dsn = server._replace(netloc=f"{name}@{server.hostname}:{server.port}", path=f"/{name}").geturl()
         api, pipe = create_app(), create_pipeline()
@@ -60,14 +60,18 @@ def probe(test_dsn, monkeypatch):
         try:
             await owner.execute(f"CREATE ROLE {name} LOGIN")
             await owner.execute(f"CREATE DATABASE {name}")
+            tasks = [task for app in (api, pipe) for task in app.state.servers.start()] if watched else []
             await check(owner, name, get)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             for app in (api, pipe):
                 await app.state.servers["db"].probes[0]._close()
             await owner.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
             await owner.execute(f"DROP ROLE IF EXISTS {name}")
             await owner.close()
-    return lambda check: asyncio.run(run(check))
+    return lambda check, watched=False: asyncio.run(run(check, watched))
 
 
 def test_down_then_up(probe):
@@ -104,6 +108,19 @@ def test_a_hundred_calls_ask_the_database_nothing(probe):
         assert await asyncio.gather(*(get(known=True) for _ in range(100))) == [UP] * 100
         assert await owner.fetchval(seen, name) == before and len(before) == 2  # 프로세스마다 붙어 있는 연결 하나
     probe(check)
+
+
+def test_a_cut_session_is_asked_about_at_once(probe, monkeypatch):
+    """DB 가 연결을 끊으면 다음 간격을 기다리지 않음. DB 가 내려갔으면 바로 죽음."""
+    monkeypatch.setattr(server_state, "EVERY_S", 60)
+
+    async def check(owner, name, get):
+        assert await get() == UP
+        await owner.execute(f"DROP DATABASE {name} WITH (FORCE)")
+        async with asyncio.timeout(1):
+            while await get(known=True) != DOWN:
+                await asyncio.sleep(0.01)
+    probe(check, watched=True)
 
 
 class AllHeld(set):
