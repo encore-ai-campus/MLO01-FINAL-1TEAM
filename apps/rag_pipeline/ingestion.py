@@ -11,11 +11,13 @@ import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import asdict
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from starlette.datastructures import FormData
 
+from rag_pipeline import version_original
 from rag_pipeline.builder_upload import BUILDER, Rule, check_publishing, read_publishing, replaces_notices
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.document_lookup import DocInfo, pg_lookup, pg_previous  # noqa: F401
@@ -23,7 +25,7 @@ from rag_pipeline.intake_store import Job, PgIntake, Reservation, S3_IO_TIMEOUT_
 from rag_pipeline.settings_snapshot import request_pipe_departments
 from rag_pipeline.storage import UploadReservation, VersionRef
 from rag_pipeline.take_in import Arrival, take_in
-from rag_pipeline.upload_docs import EVENTS_RESPONSES, JOB_ERRORS, UPLOAD_BODY, UPLOAD_RESPONSES, Accepted, JobView
+from rag_pipeline.upload_docs import EVENTS_RESPONSES, JOB_ERRORS, ORIGINAL_RESPONSES, UPLOAD_BODY, UPLOAD_RESPONSES, Accepted, JobView
 from rag_pipeline.upload_file import read_upload, upload_format
 from rag_pipeline.warning_codes import normalize_warning_codes
 from rag_shared import audit
@@ -34,6 +36,7 @@ from rag_shared.errors import NOT_ALLOWED, ApiError
 from rag_shared.policy import ADMIN
 from rag_shared.policy.document_view import Reader, can_view
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
+from rag_shared.policy.version_access import DocAccess
 from rag_shared.policy.who import has_role
 from rag_shared.policy_settings import request_policy, request_reader
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
@@ -42,6 +45,9 @@ from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
 from rag_shared.source_check import DOC_ID, FORM_DOC_ID, security_level, validate_source
 from rag_shared.source_header import HEADER_BLOCKS, header_pii, invalid, number_prefix, trial_number, with_header, write_replaces
+from rag_shared.upload_formats import FORMATS
+from rag_shared.version_lookup import Unseen, not_found
+from rag_shared.view_audit import denial_detail
 from rag_shared.workflow_policy import evaluate_upload, upload_review_policy  # 요청에 고정한 스냅샷의 값
 
 SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type ← 문서 종류. 나머지는 같은 이름(15차 2절 5번)
@@ -302,3 +308,24 @@ async def job_events(job: OwnJob, request: Request, ctx: Uploader) -> AsyncItera
         poll_s = POLL_S if POLL_S != DEFAULT_SSE_POLL_S else getattr(cfg, "sse_poll_s", POLL_S)
         await asyncio.sleep(poll_s)
         job = await request.app.state.intake.get(job.job_id) or job
+
+
+@router.get("/{doc_id}/versions/{version_id}/original", summary="반려된 판의 원본 받기", response_class=Response, responses=ORIGINAL_RESPONSES)
+async def rejected_original(request: Request, doc_id: str, version_id: UUID, ctx: Annotated[AuthContext, Depends(require_active)]) -> Response:
+    """그 판을 올린 사람과 검수할 수 있는 사람. 바뀐 글 받기와 같은 판정이고, 원문 보기와 같은 호출 한도."""
+    tid, state, ip = trace_id(request), request.app.state, audit.client_ip(request)
+    await enforce(request, ctx, "document", tid)
+    if not DOC_ID.fullmatch(doc_id):
+        raise not_found()
+    reader = request_reader(request, ctx)
+    who = DocAccess(reader, granted(reader, request_policy(request, "document_permissions").rules), granted(reader, upload_review_policy(request).review_rules))
+    try:
+        opened, receipt = await version_original.find(state.pool, who, doc_id, version_id)
+    except Unseen as e:
+        await state.intake.acl_denied(ctx.user_id, denial_detail(ctx, doc_id, version_original.VIA, e.reason, tid), ip, tid)
+        raise not_found() from None
+    source_format, file = await version_original.read(state.original_store, receipt, state.cfg.s3_io_timeout_s)
+    await audit.try_record(state.pool, tid, "doc_view", ctx.user_id, None, opened.detail(ctx, tid), ip)
+    return Response(file, media_type=FORMATS[source_format].media_type, headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": f'attachment; filename="{doc_id}_{opened.doc_version}.{source_format}"'})

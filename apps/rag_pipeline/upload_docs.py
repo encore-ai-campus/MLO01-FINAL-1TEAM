@@ -110,6 +110,20 @@ JOB_ERRORS = error_responses({  # 경로 인자(job_id 문자열)뿐이라 422 �
     404: "NOT_FOUND: 없는 job_id, 남의 job_id, 작업 결과 보관 기간(기본 90일, 회사 설정)이 지난 job_id",
     500: None, 503: None})
 
+_HEADER = {"type": "string"}
+ORIGINAL_RESPONSES = {
+    200: {"description": "올린 파일 그대로. Markdown 은 저장한 글이라, 화면 입력으로 올렸으면 서버가 쓴 머리말이 앞에 있음",
+          "content": {media_type: {"schema": {"type": "string", "format": "binary"}} for media_type in dict.fromkeys(f.media_type for f in FORMATS.values())},
+          "headers": {"Content-Disposition": {"description": 'attachment; filename="<doc_id>_<doc_version>.<형식>"', "schema": _HEADER},
+                      "Cache-Control": {"schema": _HEADER | {"const": "private, no-store"}},
+                      "X-Content-Type-Options": {"schema": _HEADER | {"const": "nosniff"}}}},
+    **error_responses({
+        401: None,
+        403: "ROLE_REQUIRED: 문서는 보이지만 올린 사람이 아니고 이 판을 검수할 규칙이 없음 · " + ACCOUNT_403,
+        404: "NOT_FOUND: 없는 문서·판, 올린 사람도 검수자도 아님, 볼 수 없는 문서 · 판(관리자도), 퇴사자 폐기로 지웠거나 저장소에 없는 원본",
+        409: "REVIEW_VERSION_CHANGED: 반려된 판이 아님",
+        422: None, 429: None, 500: None, 503: "SERVICE_UNAVAILABLE: 원본 저장소나 DB 에서 읽지 못함"})}
+
 # OpenAPI 3.1 확장에 표시할 SSE 한 건의 모양. data 는 조회(4.1)와 같은 본문의 JSON
 SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
     "event": {"const": "status"},

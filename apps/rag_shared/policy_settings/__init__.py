@@ -144,7 +144,7 @@ KEYS: dict[str, type[BaseModel]] = {
     "index_profile": IndexProfile,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync · offboarding_purge · candidate_extraction · original_reconcile · auto_classify · index_profile 은 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_conflicts · scan 은 워커가 작업마다, document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
-PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles", "builder_limits")
+PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "document_permissions", "roles", "builder_limits")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
     "feedback_policy": FeedbackPolicy(),

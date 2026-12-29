@@ -41,9 +41,9 @@ def on_site(tokenizer):
     return run
 
 
-async def converted(s, name="pdf", actor="fin", **form):
+async def converted(s, name="pdf", actor="fin", data=None, **form):
     """검수 대기로 들어간 (문서 ID, 판)."""
-    job = await s.accepted(f"규정.{name}", FILES[name], actor, **form)
+    job = await s.accepted(f"규정.{name}", FILES[name] if data is None else data, actor, **form)
     await s.run()
     return job["doc_id"], await s.version(job["doc_id"])
 
