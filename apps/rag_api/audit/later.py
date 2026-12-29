@@ -8,6 +8,7 @@ from rag_shared.audit import write_failed, writes_lost
 
 AUDIT_CONCURRENCY = 4  # 동시에 쓰는 줄 상한(DB 연결을 다 쓰지 않게)
 WRITE_LIMIT_S = 5.0  # 한 번 쓰는 시간 상한(응답 뒤의 쓰기는 연결을 얻은 뒤부터). 잠긴 표 하나가 네 자리를 쥐고 다른 감사까지 멈추지 않게
+GIVE_UP_AFTER_S = 0.5  # 응답이 기다리는 쓰기에서, 상한이 지난 뒤 되돌리기와 연결 반납을 더 기다리는 시간. 0 이면 알림이 응답보다 늦음
 _pending: set[asyncio.Task] = set()  # 쓰기 작업의 참조(끝나면 빠짐). 작업이 도중에 치워지지 않게
 _slots: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # 이벤트 루프마다 세마포어(시험은 루프를 여러 번 만듦)
 
@@ -32,7 +33,8 @@ def write_later(pool, action: str, trace_id: str, write: Callable[..., Awaitable
 
 async def write_now(pool, action: str, trace_id: str, write: Callable[..., Awaitable]) -> bool:
     """`write(conn)` 을 부르고 끝날 때까지 기다려 썼는지를 돌려줌. 쓰지 못하면 `audit.write_failed` 로 알리고 예외는 내지 않음.
-    응답이 기다리므로 연결을 얻는 시간까지 `WRITE_LIMIT_S` 안. 따로 띄운 작업이라 요청이 끊겨도(MCP 는 연결이 끊기면 처리도 멈춤) 끝까지 씀."""
+    응답이 기다리므로 연결을 얻는 시간까지 `WRITE_LIMIT_S` 안이고, DB 가 답을 멈춰 끊는 것도 끝나지 않으면
+    `GIVE_UP_AFTER_S` 뒤에 False(쓰기는 계속 돌아 알림은 그것이 끝날 때). 따로 띄운 작업이라 요청이 끊겨도(MCP 는 연결이 끊기면 처리도 멈춤) 끝까지 씀."""
     async def run() -> bool:
         try:
             async with asyncio.timeout(WRITE_LIMIT_S), pool.acquire() as conn:
@@ -42,8 +44,8 @@ async def write_now(pool, action: str, trace_id: str, write: Callable[..., Await
             write_failed(action, trace_id, e)
             return False
     task = _start(run())
-    await asyncio.wait({task})  # 기다리는 쪽이 취소돼도 작업은 취소하지 않음
-    return not task.cancelled() and task.result()  # 앱이 끝나며 `drain` 이 멈춘 쓰기도 못 쓴 것
+    done, _ = await asyncio.wait({task}, timeout=WRITE_LIMIT_S + GIVE_UP_AFTER_S)  # 기다리는 쪽이 취소돼도 작업은 취소하지 않음
+    return task in done and not task.cancelled() and task.result()  # 앱이 끝나며 `drain` 이 멈춘 쓰기도 못 쓴 것
 
 
 def _start(writing: Coroutine) -> asyncio.Task:

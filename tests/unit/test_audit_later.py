@@ -78,6 +78,27 @@ def test_a_write_the_response_waits_for_counts_the_wait_for_a_connection(caplog,
     assert alarms(caplog) == [("감사 로그를 쓰지 못함 action=qa_answer TimeoutError", "TimeoutError")]
 
 
+def test_the_response_stops_waiting_when_the_database_does_not_answer(caplog, monkeypatch):
+    """상한이 문장을 끊어도 되돌리기와 연결 반납은 DB 의 답을 기다림. 응답은 먼저 나가고, 알림은 그 쓰기가 끝날 때 한 번."""
+    monkeypatch.setattr(later, "WRITE_LIMIT_S", 0.05)
+    monkeypatch.setattr(later, "GIVE_UP_AFTER_S", 0.05, raising=False)
+
+    async def go():
+        answers = asyncio.Event()
+
+        async def save(conn):
+            try:
+                await asyncio.sleep(60)
+            finally:
+                await answers.wait()
+        assert await asyncio.wait_for(later.write_now(Pool(), "qa_answer", "qa-1", save), 1) is False
+        assert alarms(caplog) == []
+        answers.set()
+        await later.drain()
+    run(go)
+    assert alarms(caplog) == [("감사 로그를 쓰지 못함 action=qa_answer TimeoutError", "TimeoutError")]
+
+
 @pytest.mark.parametrize("takes, lost", [(0.01, 0), (60, 6)])
 def test_shutdown_reports_how_many_writes_were_lost(caplog, takes, lost):
     async def go():
