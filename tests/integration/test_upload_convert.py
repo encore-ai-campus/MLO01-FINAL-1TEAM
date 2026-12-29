@@ -206,6 +206,23 @@ def test_the_document_of_someone_who_lost_the_right_waits_for_review(on_site, na
     on_site(go)
 
 
+def test_a_version_of_a_document_whose_kind_changed_waits_for_review(on_site):
+    """OJT 만 바로 게시하는 부서 관리자의 새 판이 기다리는 사이 관리 화면에서 문서가 사규가 됨. 문서는 사규로 남고, 새 판은 검수 대기."""
+    async def go(s):
+        kept = (await s.accepted("a.md", MD.format("첫").encode(), "company_admin", doc_type="ojt_guide"))["doc_id"]
+        await s.run()
+        old = (await s.version(kept))["version_id"]
+        only_ojt = [r | {"doc_types": ["ojt_guide"]} if r["who"]["roles"] == ["DEPT_MANAGER"] else r for r in REVIEW_OFF["rules"]]
+        await company(s, REVIEW_OFF | {"rules": only_ojt})
+        await exempt(s, "docx", mode="new_version", doc_id=kept, doc_type="ojt_guide")
+        await s.owner.execute("UPDATE document SET doc_type = 'official_policy' WHERE doc_id = $1", kept)
+        await s.run()
+        new = await s.version(kept)
+        assert new["version_id"] != old and new["version_status"] == "pending_review"
+        assert tuple(await s.owner.fetchrow("SELECT doc_type, current_version_id FROM document WHERE doc_id = $1", kept)) == ("official_policy", old)
+    on_site(go)
+
+
 @pytest.mark.parametrize("name", EVERY_FORMAT)
 def test_what_was_taken_for_review_is_reviewed_even_when_it_is_turned_off(on_site, name):
     async def go(s):
