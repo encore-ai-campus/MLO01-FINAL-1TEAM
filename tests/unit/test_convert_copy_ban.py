@@ -49,24 +49,22 @@ def test_the_words_in_the_body_or_in_a_note_are_taken():
         assert "무단 복사 금지" in answer(data, kind)
 
 
-@pytest.mark.parametrize("page", [text(60, 805, MARK) + lines(*BODY), lines(*BODY) + text(250, 30, "본 문서는 무단 복제 금지"),
-                                  text(60, 812, "문서번호 2026-17") + text(60, 800, MARK) + lines(*BODY)])
-def test_one_page_of_pdf_with_the_mark_apart_from_the_body(page):
-    assert answer(pdf(page)) == REFUSED
+def test_a_line_of_pdf_is_a_mark_when_other_pages_have_it_or_when_it_says_nothing_else():
+    head, foot = text(60, 805, MARK), text(250, 30, "본 문서는 무단 복제 금지")
+    assert [answer(pdf(mark + lines(*BODY), mark + lines("제3조(시행) 공포한 날부터 시행한다."))) for mark in (head, foot)] == [REFUSED, REFUSED]
+    numbered = [text(60, 805, f"복사 금지 - {n} -") + lines(*BODY) for n in (1, 2)]  # 쪽 번호가 함께 찍힘
+    assert answer(pdf(*numbered)) == REFUSED
+    assert answer(pdf(text(280, 805, "복 사 금 지") + lines(*BODY))) == REFUSED  # 한 쪽이어도 그 줄이 그 말뿐
+    # 본문에 바짝 붙어 있어도 되풀이되면
+    assert answer(pdf(*(lines(MARK, f"제{n}조(순서) {n}번째로 정한 일을 한다.", "그 일은 기한 안에 마친다.", top=776) for n in (1, 2)))) == REFUSED
 
 
-@pytest.mark.parametrize("page", [
-    lines("제3조(예외) 복사 금지 자료를 옮길 때는", "부서장의 승인을 받는다.", "승인은 문서로 남긴다.", top=790),  # 본문이 머리글의 높이에서 시작함
-    lines("앞의 글이다.", "뒤의 글이다.", "그 밖의 복사 금지 자료는 따로 정한다.", top=104),  # 바닥글의 높이에서 끝남
-    text(60, 780, "제4조(복사 금지)") + lines("보안 문서는 옮기지 않는다.", top=700), text(60, 780, "문서 복사 금지 지침", size=16) + lines(*BODY, top=700)])
-def test_the_body_may_begin_or_end_where_a_header_would_be(page):
-    assert "복사 금지" in answer(pdf(page))
-
-
-def test_a_header_close_to_the_body_is_found_when_it_is_repeated():
-    pages = [lines(MARK, f"제{n}조(순서) {n}번째로 정한 일을 한다.", "그 일은 기한 안에 마친다.", f"끝나면 {n}번 서식을 쓴다.", top=776) for n in range(1, 5)]
-    assert answer(pdf(*pages)) == REFUSED
-    assert "대외비" in answer(pdf(*pages[:2])).replace("·", "")  # 두 쪽뿐이면 본문과 가를 수 없음
+@pytest.mark.parametrize("pages", [
+    [lines("제12조(복사 금지 자료) 보안 문서는 따로 둔다.", "부서장의 승인을 받는다.", top=776), lines("③ 무단 복제 금지 표시가 있는 자료는 옮기지 않는다.", "그 밖의 자료는 따로 정한다.", top=776)],
+    [lines("앞의 글이다.", "뒤의 글이다.", "그 밖의 복사 금지 자료는 따로 정한다.", top=104)], [text(60, 780, "문서 복사 금지 지침", size=16) + lines(*BODY, top=700)],
+    [lines("복사 금지", top=600) + lines(*BODY, top=500)]])  # 여백이 아닌 곳의 그 말뿐인 줄
+def test_the_body_may_begin_or_end_where_a_header_would_be(pages):
+    assert "금지" in answer(pdf(*pages)) and answer(pdf(*pages)) != REFUSED
 
 
 def test_a_scan_is_judged_by_the_letters_on_it_and_by_what_was_read():
@@ -75,8 +73,8 @@ def test_a_scan_is_judged_by_the_letters_on_it_and_by_what_was_read():
     def reading(*blocks):
         return Pictures(20, lambda picture: asked.append(1) or list(blocks))
     body = at(300, "제1조(목적) 복사 금지 자료를 지킨다.")
-    assert answer(pdf((text(200, 20, MARK), WHOLE, [])), pictures=reading(body)) == REFUSED and asked == []  # 글자로 찍힌 표시: 그림을 읽기 전에
-    assert answer(pdf(SCAN), pictures=reading(at(30, MARK), body)) == REFUSED  # 그림에서 읽은 표시
+    assert answer(pdf((text(200, 20, "복사금지"), WHOLE, [])), pictures=reading(body)) == REFUSED and asked == []  # 글자로 찍힌 표시: 그림을 읽기 전에
+    assert answer(pdf(SCAN), pictures=reading(at(30, "복제 금지"), body)) == REFUSED  # 그림에서 읽은 표시
     assert "복사 금지 자료" in answer(pdf(SCAN), pictures=reading(at(30, "문서번호 2026-17"), body, at(815, "- 1 -")))
     assert "복사 금지 자료" in answer(pdf((text(200, 20, "문서번호 2026-17"), WHOLE, [])), pictures=reading(body))
 

@@ -1,6 +1,6 @@
 """PDF 의 줄 → 문단: 쪽마다 되풀이되는 머리글 · 쪽 번호를 빼고, 줄바꿈으로 잘린 문장을 이음."""
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -42,9 +42,19 @@ class Line:
     read: Literal["", "line", "row", "paragraph"] = ""  # 그림에서 읽은 글의 꼴(`rag_shared.text_reading.Text`). `line` 만 이웃과 이음
 
 
+def repeated_in_margins(pages: list[list[Line]], lines: Iterable[tuple[int, Line]]) -> bool:
+    """(쪽, 머리글 높이의 줄) 가운데 하나라도 다른 쪽의 같은 높이에도 있는지."""
+    margins = _margins(pages)
+    return any(_pages_with(shape, line.top, margins) > 1 for number, line in lines for shape in _shapes(line, number))
+
+
+def _margins(pages: list[list[Line]]) -> list[list[tuple[set[str], float]]]:
+    return [[(_shapes(line, number), line.top) for line in lines if line.in_margin] for number, lines in enumerate(pages)]
+
+
 def without_margins(pages: list[list[Line]]) -> tuple[list[list[Line]], list[Line]]:
     """(머리글 · 바닥글 · 쪽 번호를 뺀 쪽들, 뺀 줄). 규정집은 규정마다 머리글이 달라 가까운 쪽끼리 견줌."""
-    margins = [[(_shapes(line, number), line.top) for line in lines if line.in_margin] for number, lines in enumerate(pages)]
+    margins = _margins(pages)
     kept, removed = [], []
     for number, lines in enumerate(pages):
         before = margins[max(0, number - NEAR_PAGES):number]

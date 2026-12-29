@@ -13,7 +13,7 @@ from pdfplumber.page import Page
 from pypdfium2 import PdfiumError
 
 from rag_pipeline.convert.blocks import Block
-from rag_pipeline.convert.copy_ban import check_marks, margin_marks
+from rag_pipeline.convert.copy_ban import check_pages
 from rag_pipeline.convert.errors import ConvertError, Limits, Notices
 from rag_pipeline.convert.pdf_checks import Look, check_page, check_text
 from rag_pipeline.convert.pdf_lines import Line, join_lines, without_margins
@@ -57,26 +57,21 @@ def read_pdf(data: bytes, limits: Limits, notices: Notices, pictures: Pictures |
         if any(isinstance(cause, MemoryError) for cause in causes):  # 도구가 감싸 내므로 풀어서 봄
             raise MemoryError from None
         raise ConvertError("ENCRYPTED" if any(isinstance(cause, (PDFPasswordIncorrect, PDFEncryptionError)) for cause in causes) else "BROKEN") from None
-    check_marks(_marks(pages), words)  # 그림을 읽기 전에. 스캔본에 찍힌 글자는 읽은 글로 바뀌며 빠짐
+    check_pages([page.lines for page in pages], words)  # 그림을 읽기 전에. 스캔본에 찍힌 글자는 읽은 글로 바뀌며 빠짐
     if pictures:
         pages = _with_scans(data, pages, pictures, notices)
-        check_marks(_marks(pages), words)
+        check_pages([page.lines for page in pages], words)
     _note_pictures(pages, notices)
     kept, removed = without_margins([page.lines for page in pages])
     for number, lines in enumerate(kept, 1):
         notices.add("MAYBE_TABLE", sum(line.read == "row" for line in lines), number)
     notices.add("MARGIN_LINE", len(removed))
     notices.left_out += [line.text for line in removed]
-    check_marks([line.text for line in removed], words)
     notices.is_unread |= any(page.look.unread for page in pages)
     if not any(lines or page.tables for lines, page in zip(kept, pages) if not page.look.unread):  # 도장이나 문서 번호뿐인 스캔본도
         raise ConvertError("SCANNED" if any(page.look.unread or page.look.pictured for page in pages) else "EMPTY")
     joined = join_tables([page.in_order(lines) for lines, page in zip(kept, pages)])
     return list(join_lines([[block for item in page for block in _finished(item)] for page in joined]))
-
-
-def _marks(pages: list[_Page]) -> Iterator[str]:
-    return (mark for page in pages for mark in margin_marks(page.lines))
 
 
 def _with_scans(data: bytes, pages: list[_Page], pictures: Pictures, notices: Notices) -> list[_Page]:
