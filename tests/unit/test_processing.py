@@ -130,5 +130,5 @@ def test_process_ignores_header_doc_version_in_operation(kure):
 def test_the_text_values_of_the_header_are_read_like_the_body():
     """풀어 쓴 한글은 완성형으로, 탭과 제어 문자는 빈칸으로: 판의 머리말과 문서의 칸이 같은 글이라야 걸린 자리를 모두 가림."""
     title = unicodedata.normalize("NFD", "홍길동 과장 연봉")
-    meta = read_source(f"---\ndoc_id: IT-HR-001\ntitle: {title}\t5,200만원\x07\nsource_org: 가\x01나\nglossary_terms: [{title}, 나]\neffective_from: 2026-01-01\n---\n본문").meta
-    assert (meta["title"], meta["source_org"], meta["glossary_terms"]) == ("홍길동 과장 연봉 5,200만원", "가 나", ["홍길동 과장 연봉", "나"]) and meta["doc_id"] == "IT-HR-001"
+    meta = read_source(f"---\ndoc_id: IT-HR-001\ntitle: {title}\t5,200\x07만원\nsource_org: 가\x01나\nglossary_terms: [{title}, 나]\neffective_from: 2026-01-01\n---\n본문").meta
+    assert (meta["title"], meta["source_org"], meta["glossary_terms"]) == ("홍길동 과장 연봉 5,200 만원", "가 나", ["홍길동 과장 연봉", "나"]) and meta["doc_id"] == "IT-HR-001"

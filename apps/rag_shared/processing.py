@@ -63,7 +63,7 @@ def _plain(value: Any) -> Any:
     """본문의 `cleanse` 처럼 완성형 한글로, 탭 · 제어 문자는 빈칸으로. 판의 머리말과 문서 · 판의 칸이 같은 글이라야 걸린 자리를 모두 가릴 수 있음."""
     if isinstance(value, list):
         return [_plain(item) for item in value]
-    return _CONTROL.sub(" ", unicodedata.normalize("NFC", value)).strip() if isinstance(value, str) else value
+    return _CONTROL.sub(" ", unicodedata.normalize("NFC", value)) if isinstance(value, str) else value
 
 
 def read_source(text: str) -> Source:
