@@ -15,7 +15,7 @@ from test_api_documents_admin import _as
 from test_api_rate_limits import http
 from test_upload_convert import on_site, tokenizer  # noqa: F401 (고정물)
 
-from rag_shared.cleanse import LABELS
+from rag_shared.cleanse import LABELS, Finding, hide
 from rag_shared.policy_settings import parse_setting
 
 MARK = "정산표식"
@@ -259,5 +259,28 @@ def test_a_feedback_is_stored_as_written_unless_the_company_protects_it(on_site)
         for field in ("question", "answer"):
             assert (await told(400, **{field: words[field]}))["error"]["field"] == field
         assert (await told(201, comment=words["comment"]))["warnings"] == ["WARN:PII_IN_REASON"]
-        assert (await s.owner.fetchrow(stored))["comment"] == "홍길동 과장의 연봉은 [급여]"
+        assert (await s.owner.fetchrow(stored))["comment"] == "홍길동 과장의 연봉은 ●●●●●● ●"
     on_site(go)
+
+
+@pytest.mark.parametrize("locale", ["C", "und-x-icu"])
+def test_the_database_hides_a_rejected_text_exactly_as_the_application_does(with_pool, locale):
+    """반려한 판은 DB 트리거가, 나머지는 앱의 `hide` 가 가림. DB 의 `\\s` 는 로캘을 따르므로 두 로캘에서 견줌."""
+    letters = "".join(map(chr, (*range(1, 0x180), 0x1680, *range(0x2000, 0x2070), 0x3000, 0xFEFF, 0xFF0D, 0x1F642))) + "가나 각 5,200만 원\r\n| 홍 | 900101 |"
+
+    async def go(pool):
+        async with pool.acquire() as conn:
+            kept = conn.transaction()
+            await kept.start()
+            await conn.execute("INSERT INTO document (doc_id, title, doc_type, dept_owner, security_level, allowed_depts) VALUES ('T-HIDE', 't', 'official_policy', 'HR', 'C', '{ALL_EMP}')")
+            version = await conn.fetchval("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)"
+                                          " VALUES ('T-HIDE', 'v1.0', '-', repeat('0', 64), 'pending_review') RETURNING version_id")
+            await conn.execute("INSERT INTO document_pii_finding VALUES ($1, 'salary', 0, $2, 'rule')", version, len(letters))
+            await conn.execute(f'CREATE TEMP TABLE text_of (version_id uuid, doc_id text, version_status text, raw_markdown text COLLATE "{locale}")')
+            await conn.execute("CREATE TRIGGER t BEFORE UPDATE ON text_of FOR EACH ROW EXECUTE FUNCTION public.fn_hide_rejected_text()")
+            await conn.execute("INSERT INTO text_of VALUES ($1, 'T-HIDE', 'pending_review', $2)", version, letters)
+            got = await conn.fetchval("UPDATE text_of SET version_status = 'rejected' RETURNING raw_markdown")
+            await kept.rollback()
+            return got
+    got, want = with_pool(go), hide(letters, [Finding("salary", 0, len(letters))])
+    assert [(hex(ord(a)), b, c) for a, b, c in zip(letters, got, want) if b != c] == [] and len(got) == len(want)

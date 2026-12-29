@@ -192,6 +192,7 @@ INCREMENTS = {
     "20261231_10_company_words": "SELECT to_regprocedure('public.fn_check_setting_question_words(jsonb)') IS NOT NULL",
     "20261231_11_index_profile": "SELECT to_regprocedure('public.fn_check_setting_index_profile(jsonb)') IS NOT NULL",
     "20261231_12_pii_review": "SELECT to_regprocedure('public.fn_hide_rejected_text()') IS NOT NULL",
+    "20261231_13_pii_and_copy_ban": r"SELECT prosrc LIKE '%\\v\\f\\r%' FROM pg_proc WHERE oid = to_regprocedure('public.fn_hide_rejected_text()')",
 }
 FORMATS = "20261226_01_upload_formats"
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
@@ -207,7 +208,7 @@ OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_poli
                     "20261231_01_embedding_swap", "20261231_02_account_end_date", "20261231_03_archive_pin_intake_read",
                     "20261231_04_account_access", "20261231_05_knowledge", "20261231_06_document_entry", "20261231_07_answer_llm_version",
                     "20261231_08_capture", "20261231_09_scan", "20261231_10_company_words",
-                    "20261231_11_index_profile", "20261231_12_pii_review")
+                    "20261231_11_index_profile", "20261231_12_pii_review", "20261231_13_pii_and_copy_ban")
 SETTING_CHECKS = "20261223_02_system_setting_checks"
 VALUE_CHECKS = "20261223_05_stored_value_checks"
 LIMIT_CHECKS = "20261225_01_request_limits_check"
