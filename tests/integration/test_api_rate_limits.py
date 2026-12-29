@@ -669,7 +669,7 @@ def test_app_lifespans_publish_and_load_policy_and_use_asgi_peer(monkeypatch, tm
             monkeypatch.setattr(api_departments, "load", AsyncMock(return_value=({}, {})))
             monkeypatch.setattr(api_main.term_stats, "refresh", AsyncMock())
             monkeypatch.setattr(api_main, "OpenAIEmbeddingClient", Mock())
-            monkeypatch.setattr(pipeline_main, "build_original_store", lambda cfg: MemoryOriginalStore(cfg.raw_bucket))
+            monkeypatch.setattr(pipeline_main, "build_original_store", lambda cfg, **kw: MemoryOriginalStore(cfg.raw_bucket))
             # Admissions are charged even when the downstream service fails.
             monkeypatch.setattr(search_service, "search_documents", AsyncMock(
                 side_effect=ApiError(503, "SERVICE_UNAVAILABLE", "downstream fixture")))
@@ -866,7 +866,7 @@ def test_archive_legacy_publication_and_independent_http_quota(monkeypatch, tmp_
     monkeypatch.setattr(api_departments, "load", AsyncMock(return_value=({}, {})))
     monkeypatch.setattr(api_main.term_stats, "refresh", AsyncMock())
     monkeypatch.setattr(api_main, "OpenAIEmbeddingClient", Mock())
-    monkeypatch.setattr(pipeline_main, "build_original_store", lambda cfg: MemoryOriginalStore(cfg.raw_bucket))
+    monkeypatch.setattr(pipeline_main, "build_original_store", lambda cfg, **kw: MemoryOriginalStore(cfg.raw_bucket))
     search = AsyncMock(wraps=archive_search.search)
     monkeypatch.setattr(archive_search, "search", search)
     fetchval = asyncpg.pool.PoolConnectionProxy.fetchval
