@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+from rag_api.audit import later
 from rag_api.audit.later import write_later
 from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.snapshot import AppSettingsSnapshot
@@ -73,6 +74,7 @@ def save_later(state, trail: AnswerTrail, asked: Asked) -> None:
 
 
 async def _save(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> None:
+    deadline = asyncio.get_running_loop().time() + later.WRITE_LIMIT_S - LINK_LIMIT_S  # 잇지 못한 뒤에 쓸 시간을 남김
     async with conn.transaction():
         kept = await _build(conn, versions, trail, asked)
 
@@ -81,9 +83,9 @@ async def _save(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> None:
             return await conn.fetchval(LINK_SQL, trail.trace_id, asked.user_id)
         if asked.mode == "all":
             await _write_both(conn, kept)
-            await _try(conn, trail.trace_id, link_deadline(), link_waiting)  # 잇지 못하거나 신고를 오래 기다려도 감사 줄은 남음
-        else:
-            await (_write_both if await link_waiting() else _hold)(conn, kept)
+        linked = await _try(conn, trail.trace_id, deadline, link_waiting)  # 잇지 못해도 기록은 남음
+        if asked.mode != "all":
+            await (_write_both if linked else _hold)(conn, kept)
 
 
 async def _build(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> Kept:

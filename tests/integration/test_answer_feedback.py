@@ -180,6 +180,60 @@ def test_a_save_keeps_its_audit_while_a_report_holds_the_number(app_account, cap
     app_account(run)
 
 
+def test_a_waiting_row_is_kept_while_the_audit_table_is_locked(app_account, caplog, test_dsn, monkeypatch):
+    """`feedback_only` 의 임시 줄은 감사 표에 쓰지 않으므로, 감사 표가 저장의 상한보다 오래 막혀도 남음."""
+    monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 0.5)
+    monkeypatch.setattr(later, "WRITE_LIMIT_S", 1.0)
+
+    async def run(client, conn):
+        await set_mode(client, conn, "feedback_only")
+        holder = await asyncpg.connect(test_dsn)
+        async with holder.transaction():
+            await holder.execute("LOCK TABLE auth_audit_log IN ACCESS EXCLUSIVE MODE")
+            await ask(client)
+            await until(lambda: blocked(conn))
+            await drain()  # 표가 아직 잠긴 때
+        await holder.close()
+        assert failures(caplog) == ["TimeoutError"]
+        assert await counts(conn) == {"audit": 0, "run": 0, "pending": 1}
+    app_account(run)
+
+
+@pytest.mark.parametrize("long", [False, True])
+@pytest.mark.parametrize("in_flight", [True, False])
+def test_feedback_only_keeps_the_answer_while_the_reports_are_locked(app_account, caplog, test_dsn, monkeypatch, in_flight, long):
+    """신고가 번호를 쥔 채 신고 표를 기다리는 중(`in_flight`)이거나 줄을 남기고 끝난 뒤에 신고 표가 잠김. `long` 은 저장이 잇기를 그만둘
+    때까지, 아니면 신고의 상한보다만 오래: 저장은 신고보다 오래 기다려 이음."""
+    monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 0.5)
+    monkeypatch.setattr(later, "WRITE_LIMIT_S", 2.0)
+
+    async def run(client, conn):
+        await set_mode(client, conn, "feedback_only")
+        go_on = hold_the_save(monkeypatch)
+        trace_id = (await ask(client))["trace_id"]
+        feedback_id = None if in_flight else await report(client, trace_id)
+        holder = await asyncpg.connect(test_dsn)
+        async with holder.transaction():
+            await holder.execute("LOCK TABLE answer_feedback IN ACCESS EXCLUSIVE MODE")
+            if in_flight:
+                sent = asyncio.create_task(report(client, trace_id))
+                await until(lambda: blocked(conn))
+            go_on.set()
+
+            async def save_is_in():
+                return await blocked(conn) > in_flight
+            await until(save_is_in)
+            await (drain() if long else asyncio.sleep(trail_store.LINK_LIMIT_S))
+        await holder.close()
+        feedback_id = feedback_id or await sent
+        await drain()
+        assert failures(caplog) == ["TimeoutError"] * (in_flight + long)  # 신고의 줄 남기기와 저장의 잇기
+        kept = long and not in_flight  # 다시 하기가 없는 신고: 임시 줄로 남아 다음 신고가 옮김
+        assert await counts(conn) == ({"audit": 0, "run": 0, "pending": 1} if kept else {"audit": 1, "run": 1, "pending": 0})
+        assert await linked(conn, feedback_id) == (None if kept else trace_id) and await waiting(conn) == kept
+    app_account(run)
+
+
 @pytest.mark.parametrize("mode", ["all", "feedback_only"])
 def test_a_new_quarter_does_not_deadlock_with_a_save_and_a_report(app_account, caplog, test_dsn, monkeypatch, mode):
     """`fn_ensure_next_quarter_partitions` 는 감사 표 → 신고 표 차례로 잠금. 저장이 잠금을 쥔 도중에 그 작업과 둘째 신고가 와도 모두 됨."""
