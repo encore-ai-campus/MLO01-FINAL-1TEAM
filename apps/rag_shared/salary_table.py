@@ -98,12 +98,14 @@ class _Table:
         """칸마다 (시작 자리, 번호 · 날짜의 칸인지): 그 이름표의 아래와 바로 오른쪽."""
         starts, flags = [], []
         under: set[int] = set()
+        paid: set[int] = set()  # 급여 이름표의 아래: 왼쪽 칸이 `2019년 입사` 여도 번호가 아님
         for row in self.rows:
             heads = {c for c, cell in enumerate(row) if _is_pay(cell.label)}
             named = {c for c, cell in enumerate(row) if _NOT_PAY_COLUMN.search(cell.label)} - heads
-            under = (under | named) - heads
+            under, paid = (under | named) - heads, (paid - named) | heads
             starts += [cell.start for cell in row]
-            flags += [c in under or c - 1 in named for c in range(len(row))]
+            beside = {c + 1 for c in named} - paid
+            flags += [c in under | beside for c in range(len(row))]
         return starts, flags
 
     def is_a_number(self, place: int) -> bool:

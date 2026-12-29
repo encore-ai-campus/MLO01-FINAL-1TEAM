@@ -2,13 +2,12 @@
 import re
 import unicodedata
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from enum import IntEnum
 from functools import lru_cache
-from itertools import pairwise
 from typing import NamedTuple
 
-from rag_shared.salary_words import HONORIFIC, NAMED_HONORIFIC, OF_A_GRADE, PAY_WORDS, sentences
+from rag_shared.salary_words import HONORIFIC, NAMED_HONORIFIC, OF_A_GRADE, PARTICLES, PAY, PAY_WORDS, sentences
 
 TITLES = "사원|주임|대리|과장|차장|부장|팀장|실장|본부장|이사|상무|전무|사장|대표|선임|책임|수석"
 # ponytail: 직함 앞이 이름인지는 말 목록으로만 거름. 기준표가 이 목록 밖의 말을 쓰면 잘못 가림 → 사례가 나오면 목록에 더함
@@ -156,7 +155,7 @@ class People:
     def _is_titled(self, unit: str) -> bool:
         """이름 + 직함. 표의 줄에는 `정규직 사원` 같은 종류가 많아 성만 적은 것(`강 대리`)이나 틀림없는 이름만."""
         if "|" not in unit:
-            return self.names_a_person(unit)
+            return self._has_titled_word(unit, lambda name: name in SURNAMES or (self.is_name(name, name) and not self._is_a_word(name)))
         names = [m[1] for pattern in (self._named_title, self._titled_name) for m in pattern.finditer(unit)]
         clear = [name for name in names if self.is_clear_name(name, name)]
         return any(name in SURNAMES for name in names) or any(_without_particle(name) not in self._after_title for name in clear)
@@ -184,19 +183,18 @@ class People:
         return any(self._after_title.isdisjoint((m[1], _without_particle(m[1]))) for m in self._titled_name.finditer(unit))
 
     def names_a_person(self, unit: str) -> bool:
-        """`성명: 이름`, 이름 + 직함이나 직함 + 이름."""
-        if self.is_labelled_with_a_name(unit) or self._has_titled_name(unit):
-            return True
-        return any(name in SURNAMES or self.is_name(name, name) for name in self._before_a_title(unit))
+        """`성명: 이름`, 이름 + 직함이나 직함 + 이름. 직함 앞의 말이 이름의 꼴이 아니어도: 견줄 명부가 없는 곳에서 봄."""
+        return self._has_titled_word(unit, lambda name: True)
 
     def may_name_a_person(self, unit: str) -> bool:
         """직함 앞의 말이 이름의 꼴은 아니지만 드문 성씨의 이름일 수도 있음: `경태현 전무`."""
-        return any(self._before_a_title(unit))
+        return self._has_titled_word(unit, lambda name: not self._is_a_word(name))
 
-    def _before_a_title(self, unit: str) -> Iterator[str]:
-        """직함 앞의 말. 다른 말이거나 다른 말에 조사가 붙은 것은 뺌."""
-        names = (m[1] for m in self._named_title.finditer(unit) if _PHRASE.fullmatch(m[1]) is None)
-        return (name for name in names if name not in self._not_names and not self._is_a_word(name))
+    def _has_titled_word(self, unit: str, is_name: Callable[[str], bool]) -> bool:
+        if self.is_labelled_with_a_name(unit) or self._has_titled_name(unit):
+            return True
+        words = (m[1] for m in self._named_title.finditer(unit) if m[1] not in self._not_names)
+        return any(is_name(word) for word in words if _PHRASE.fullmatch(word) is None)
 
     def _is_a_word(self, name: str) -> bool:
         """`한도는` · `기준은`: 다른 말 + 조사."""
@@ -205,13 +203,15 @@ class People:
 
 
 # --- 직원 명부 ---
-_WORD = re.compile(r"[가-힣]+|[A-Za-z]+")
-_LATIN = re.compile("[A-Za-z]")
-_STAFF_PARTICLE = "의|은|는|이|가|을|를|도|와|과|께서|께|에게|에서|에|으로|로|만|부터|까지|이며|이고|이나|이다|인|입니다|보다|처럼|한테|이랑|랑"  # 급여 낱말 없이 볼 때와 두 글자 이름 뒤. 둘까지 겹침(`으로부터`)
-_NUMBER = re.compile(r"(?<![A-Za-z0-9_,.-])[A-Za-z]{0,3}\d[\d-]{2,}\d(?![A-Za-z0-9_-]|[,.]\d|[원십백천만억명건개])")  # 뒤에 한글이 와도 되고 붙여 쓴 단위만 아님: `H190111의`
-_AFTER_NAME = re.compile(rf"(?:{_STAFF_PARTICLE}){{0,2}}(?![가-힣A-Za-z])")
+_WORD = re.compile(r"[가-힣]+|[^\W\d_가-힣]+")
+_NUMBER_WORD = re.compile(rf"{_WORD.pattern}|\d+")
+_GAP = re.compile(r"\s+")
+_BEFORE_NUMBER = re.compile(r"(?<![A-Za-z0-9_,.-])")
+_AFTER_NUMBER = re.compile(r"(?![A-Za-z0-9_-]|[,.]\d|[원십백천만억명건개])")  # 뒤에 한글이 와도 되고 붙여 쓴 단위만 아님: `H190111의`
+_AFTER_NAME = re.compile(rf"(?:{PARTICLES}){{0,2}}(?![가-힣A-Za-z])")  # 조사는 둘까지 겹침(`으로부터`)
 _WHEN = r"(?:(?:20\d\d년도?|내년도?|올해|금년도?|작년|[상하]반기|계약|월)\s?)*"
 _TITLE_AFTER = re.compile(rf"\s?(?:님|씨|귀하|{TITLES}|매니저|연구원)(?!{OF_A_GRADE})|에게|께|의?\s?{_WHEN}(?:{PAY_WORDS})")
+_PAY_AFTER = re.compile(rf"의?\s?{_WHEN}(?:{PAY.pattern})", re.I)
 _CELL_AFTER = re.compile(r"\s{0,3}(?:[|\t(,:/<\n]|$)")
 _CELL_BEFORE = re.compile(r"(?:^|[|\t\n:：,/>])[ *]{0,3}$")
 
@@ -228,71 +228,94 @@ class Listed(NamedTuple):
     end: int
     is_number: bool
     needs: Needs
+    is_paid: bool  # 같은 줄의 바로 뒤가 급여 낱말: 담당 이름표의 값이어도 급여의 주인
+
+
+class _Values:
+    """명부의 값들. 글과 같은 방법으로 토막 내, 토막과 그 사이를 적힌 그대로 견줌. 값이 늘어도 토막마다 집합에서 찾는 값만 듦."""
+
+    def __init__(self, word: re.Pattern) -> None:
+        self._word = word
+        self._keys: set[tuple[str, ...]] = set()
+        self._counts: defaultdict[str, set[int]] = defaultdict(set)  # 첫 토막 → 그 값들의 토막 수
+        self._longest = 0  # 가장 긴 첫 토막
+
+    def add(self, value: str) -> None:
+        words = [*self._word.finditer(value)]
+        key = _key(value, words)
+        self._keys.add(key)
+        self._counts[key[0]].add(len(words))
+        self._longest = max(self._longest, len(key[0]))
+
+    def found(self, text: str) -> Iterator[list[tuple[int, int]]]:
+        """자리마다 거기서 시작하는 값들의 (시작, 끝). 긴 것부터."""
+        words = [*self._word.finditer(text)]
+        for i, m in enumerate(words):
+            counts = {1, *self._counts.get(m[0].casefold(), ())}
+            ends = [end for count in sorted(counts, reverse=True) if i + count <= len(words) for end in self._ends(text, words[i:i + count])]
+            if ends:
+                yield [(m.start(), end) for end in ends]
+
+    def _ends(self, text: str, words: list[re.Match]) -> Iterator[int]:
+        """마지막 토막에서 값이 끝나는 자리. 한글은 뒤에 다른 말이 붙으므로 앞부분만 같아도."""
+        *before, last = _key(text, words)
+        if not "가" <= last[0] <= "힣":
+            return iter([words[-1].end()] if (*before, last) in self._keys else [])
+        lengths = range(len(last) if before else min(len(last), self._longest), 0, -1)
+        return (words[-1].start() + length for length in lengths if (*before, last[:length]) in self._keys)
+
+
+def _key(text: str, words: list[re.Match]) -> tuple[str, ...]:
+    """토막과 그 사이의 글을 번갈아. 빈칸은 몇 칸이든 하나."""
+    key = [words[0][0].casefold()]
+    for a, b in zip(words, words[1:]):
+        key += [_GAP.sub(" ", text[a.end():b.start()]), b[0].casefold()]
+    return tuple(key)
 
 
 class Staff:
-    """직원 명부의 이름과 사번. 문서 하나에 나온 것을 한 번에 찾음: 직원 수가 늘어도 낱말마다 집합에서 찾는 값만 듦. 이름과 사번은 밖으로 내지 않음."""
+    """직원 명부의 이름과 사번. 문서 하나에 나온 것을 한 번에 찾음. 이름과 사번은 밖으로 내지 않음."""
 
     def __init__(self, rows: Iterable[tuple[str | None, str | None]]) -> None:
-        self._names: set[tuple[str, ...]] = set()  # 이름의 낱말들
-        self._counts: defaultdict[str, set[int]] = defaultdict(set)  # 첫 낱말 → 그 이름들의 낱말 수
-        self._numbers = set()
+        self._names, self._numbers = _Values(_WORD), _Values(_NUMBER_WORD)
         for name, number in rows:
-            words = tuple(_WORD.findall(unicodedata.normalize("NFC", name or "").casefold()))
-            if len("".join(words)) > 1:
-                self._names.add(words)
-                self._counts[words[0]].add(len(words))
-            if number and _NUMBER.fullmatch(number):
-                self._numbers.add(number.upper())
-        self._longest = max((len(words[0]) for words in self._names), default=0)
+            name, number = (unicodedata.normalize("NFC", value or "") for value in (name, number))
+            if _letters(name) > 1:
+                self._names.add(name)
+            if len(number.strip()) > 3 and _NUMBER_WORD.search(number):  # 더 짧은 것은 어느 수와도 같음
+                self._numbers.add(number)
 
     def places(self, text: str) -> Iterator[Listed]:
-        for m in _NUMBER.finditer(text):
-            if m[0].upper() in self._numbers:
-                yield Listed(*m.span(), True, Needs.PAY_NEAR)
-        words = [*_WORD.finditer(text)]
-        for i, m in enumerate(words):
-            if found := self._one_word(text, m) or self._many_words(text, words, i):
-                yield found
-
-    def _one_word(self, text: str, m: re.Match) -> Listed | None:
-        """낱말의 앞부분이 이름. 긴 이름부터."""
-        word = m[0].casefold()
-        lengths = range(min(len(word), self._longest), 1, -1)
-        found = (_as_name(text, m.start(), m.start() + length, length) for length in lengths if (word[:length],) in self._names)
-        return next(filter(None, found), None)
-
-    def _many_words(self, text: str, words: list[re.Match], i: int) -> Listed | None:
-        """`응우옌 티 란` · `Olivia Han`. 낱말 사이는 빈칸."""
-        for count in self._counts.get(words[i][0].casefold(), ()):
-            *front, last = words[i:i + count]
-            is_apart = all(text[a.end():b.start()].isspace() for a, b in pairwise((*front, last)))
-            if not front or not is_apart:
-                continue
-            before, word = [m[0].casefold() for m in front], last[0].casefold()
-            letters = sum(map(len, before))
-            found = (_as_name(text, words[i].start(), last.start() + length, letters + length) for length in range(len(word), 0, -1) if (*before, word[:length]) in self._names)
-            if one := next(filter(None, found), None):
-                return one
-        return None
+        for spans in self._numbers.found(text):
+            yield from (_listed(text, span, True, Needs.PAY_NEAR) for span in spans if _BEFORE_NUMBER.match(text, span[0]) and _AFTER_NUMBER.match(text, span[1]))
+        for spans in self._names.found(text):
+            known = ((span, _needs(text, *span)) for span in spans)
+            yield from (_listed(text, span, False, needs) for span, needs in known if needs is not None)
 
 
-def _as_name(text: str, start: int, end: int, letters: int) -> Listed | None:
+def _letters(name: str) -> int:
+    return sum(map(len, _WORD.findall(name)))
+
+
+def _listed(text: str, span: tuple[int, int], is_number: bool, needs: Needs) -> Listed:
+    after = text[span[1]:span[1] + 40].split("\n")[0]
+    return Listed(*span, is_number, needs, _PAY_AFTER.match(after) is not None)
+
+
+def _needs(text: str, start: int, end: int) -> Needs | None:
     """세 글자부터는 뒤에 무엇이 오든 사람일 수 있음. 두 글자는 다른 말의 앞부분과 같을 수 있어 낱말의 끝이나 조사가 와야 하고,
     아는 말(`이상` · `유지`)과 같으면 직함이나 급여 낱말이 바로 뒤에 오거나 칸이 이름만일 때만(2026-12-29 사용자: 비는 자리는 탐지 모델의 몫)."""
     after = text[end:end + 20]
-    if _LATIN.match(text[end - 1]) and _LATIN.match(after):  # `Han` 과 `Handle`
-        return None
     if _CELL_AFTER.match(after):
         is_told = _CELL_BEFORE.search(text[max(0, start - 5):start]) is not None
     else:
         is_told = _TITLE_AFTER.match(after) is not None
     if is_told:
-        return Listed(start, end, False, Needs.NOTHING)
+        return Needs.NOTHING
     is_whole = _AFTER_NAME.match(after) is not None
-    if letters > 2:
-        return Listed(start, end, False, Needs.NOTHING if is_whole else Needs.PAY_NEAR)
-    return Listed(start, end, False, Needs.PAY_BESIDE) if is_whole and text[start:end] not in _KNOWN_WORDS else None
+    if _letters(text[start:end]) > 2:
+        return Needs.NOTHING if is_whole else Needs.PAY_NEAR
+    return Needs.PAY_BESIDE if is_whole and text[start:end] not in _KNOWN_WORDS else None
 
 
 @lru_cache(maxsize=8)

@@ -11,7 +11,7 @@ from rag_shared.column_names import ColumnNames
 from rag_shared.person_names import Listed, Needs, People, Staff
 from rag_shared.salary_table import Tables
 from rag_shared.salary_words import ONLY_ONE, PAID, PAY, PERSONAL, SOME_ROLES, WEAK_PAY, YEARLY, sentences
-from rag_shared.set_apart import closed_up
+from rag_shared.set_apart import closed_up, places_closed_up
 
 NEAR = 300  # 단서를 찾는 거리(Microsoft Purview 의 기본값)
 _RULE_BEFORE, _RULE_AFTER = 14, 10  # 규정의 말은 금액 바로 곁에서만
@@ -21,7 +21,6 @@ _HEADING = re.compile(r"^(#{1,6})\s", re.M)
 _IN_UNITS = re.compile(r"단위\s*+[:：]?\s*+[십백천만억]*+\s*+원")  # `단위: 백만원` 이면 두 자리 수도 금액
 TWO_DIGITS = re.compile(r"(?<![\d,.])\d\d(?![\d,.%])")
 TITLE_END = "\n\n"
-_INK = re.compile(r"\S")
 
 
 class Amount(NamedTuple):
@@ -134,14 +133,19 @@ class Page:
             return left == unit or any(map(has, (left, closed_up(left))))
         return Marks([on and is_left(unit, left) for on, unit, left in zip(marks.at, self.units, self._unasked)])
 
+    def _is_someone(self, unit: str) -> bool:
+        """명부가 없는 곳(저절로 가리는 사유 · 질문 · 내보내기)에서는 직함 앞의 말이 이름의 꼴이 아니어도 사람."""
+        is_unlisted = self._staff is None and "|" not in unit
+        return self.who.is_someone(unit) or (is_unlisted and self.who.names_a_person(unit))
+
     @cached_property
     def person_beside(self) -> Marks:
         """금액과 같은 문장에서 볼 때. 이름표의 사람도."""
-        return self._marks(self.who.is_someone)
+        return self._marks(self._is_someone)
 
     @cached_property
     def person(self) -> Marks:
-        return self._apart(self.person_beside, self.who.is_someone)
+        return self._apart(self.person_beside, self._is_someone)
 
     @cached_property
     def maybe(self) -> Marks:
@@ -171,8 +175,8 @@ class Page:
         marks = [False] * len(self.units)
         for one in self._staff_places:
             unit = self.unit_at(one.start)
-            is_asked = not is_beside and self._unasked[unit][one.start - self.starts[unit]].isspace()
-            marks[unit] |= one.needs <= needs and not is_asked
+            is_owner = is_beside or one.is_paid or not self._unasked[unit][one.start - self.starts[unit]].isspace()
+            marks[unit] |= one.needs <= needs and is_owner
         return Marks(marks)
 
     @cached_property
@@ -196,17 +200,12 @@ class Page:
 
     @cached_property
     def _staff_places(self) -> list[Listed]:
-        return [*self._staff.places(self.text)] if self._staff else []
-
-    @cached_property
-    def nameless(self) -> str:
-        """명부의 이름을 `_` 로 바꾼 글: `연봉 5400 조현기` 의 `조` 는 단위가 아님."""
-        parts, end = [], 0
-        for one in self._staff_places:
-            if not one.is_number and one.start >= end:  # `Olivia Han` 안의 `Han` 은 이미 바꿈
-                parts += [self.text[end:one.start], _INK.sub("_", self.text[one.start:one.end])]
-                end = one.end
-        return "".join([*parts, self.text[end:]])
+        """적힌 대로 읽은 것과 벌어진 글자를 붙여 읽은 것."""
+        if self._staff is None:
+            return []
+        apart = ((start, places, closed_up(unit)) for start, unit in zip(self.starts, self.units) if (places := places_closed_up(unit)))
+        closed = (one._replace(start=start + places[one.start], end=start + places[one.end - 1] + 1) for start, places, unit in apart for one in self._staff.places(unit))
+        return [*self._staff.places(self.text), *closed]
 
     def is_a_number(self, place: int) -> bool:
         """번호 · 날짜의 칸이거나 직원의 사번: 금액이 아님."""

@@ -103,6 +103,37 @@ def test_the_place_of_the_amount_does_not_move_when_one_name_is_inside_another()
     assert [text[one.start:one.end] for one in pay_scores("", text, people(), Staff([("Olivia Han", None), ("Han", None)]))[1]] == ["300만 원"]
 
 
+@pytest.mark.parametrize("after", ["인상", "조정", "회신 요망", "분할 지급", "개인별 통보", "명시", "자동이체", "점검", "일괄 지급", "건강보험 별도", "차등 지급"])
+def test_the_word_after_an_amount_is_not_read_as_a_unit(after):
+    who = Staff([("옥정수", None), ("오천", None)])
+    assert [told(f"옥정수 연봉 {money} {after}", who) for money in ("5,200", "5200", "5,200만", "2억 1천")] == [PERSONS] * 4
+    assert told("오천의 연봉은 오천만 원이다", who) == told("연봉 5400 조현기", Staff([("조현기", None)])) == PERSONS
+
+
+@pytest.mark.parametrize("count", ["5,200 명", "5,200명", "5,200 명이", "5만 명", "5만명", "5 만 건을", "300 시간", "120 개를"])
+def test_a_unit_that_ends_there_is_still_a_unit(count):
+    assert told(f"서지안 급여 대상 {count}") == NOT
+
+
+def test_a_word_that_only_begins_like_a_team_or_a_day_leaves_the_pay():
+    assert [told(f"서지안 {pay} 5,200만 원을 돌려받는다") for pay in ("급여 일부", "급여 부족분", "급여 건강보험료")] == [PERSONS] * 3
+    assert [told(f"급여{word} 식사 300만 원", Staff([])) for word in ("팀", " 팀에서", " 건")] == [NOT] * 3
+
+
+@pytest.mark.parametrize("who", ["EMP-1023", "K-330127", "HRXX20231", "2019-1187", "영업-0012", "A.1023", "Trần Văn Nam", "Kil-dong Hong", "O'Neil Kim", "김민지B", "김민지(영업)"])
+def test_a_value_on_the_list_is_known_as_it_is_written(who):
+    number = who[-1].isdigit()
+    staff = Staff([(None, who) if number else (who, None)])
+    texts = [f"{who} 연봉 5,200만 원으로 확정", f"{who}의 면담을 했다. 연봉은 5,200만 원이다.", f"| {who} | 연봉 | 5200 |"]
+    assert [told(text, staff) for text in texts] == [PERSONS] * 3
+    assert told(f"X{who}Z 연봉 5,200만 원", staff) == NOT or not number
+
+
+def test_a_name_with_spread_letters_is_on_the_list_too():
+    text = "옥 정 수  연 봉 5,200만 원"
+    assert told(text, Staff([("옥정수", None)])) == PERSONS and told(text, Staff([])) == NOT
+
+
 def test_a_name_of_two_letters_counts_in_the_same_sentence_as_pay():
     texts = mixed(["{who} {pay} {money}", "{pay} {money} {who}", "{pay}은 {who} {money}", "{who} 월 412만 원을 받는다."], ["강솔", "이한"], ["", "의", "은", "에 대한", "부터", "까지", "으로", "에게만", "입니다"])
     assert [text for who, text in texts if told(text, on_the_list(who)) == NOT] == []
@@ -148,6 +179,12 @@ def test_a_person_to_ask_does_not_own_the_amounts_of_a_rule(text, contact):
         assert told(whole) == told(whole, None) == NOT
 
 
+def test_a_name_with_pay_right_after_it_is_the_owner_even_behind_a_label():
+    amount = "\n급여 5,200만 원"
+    assert [told(text + amount) for text in ("문의는 총무팀으로 하고 서지안 처우는 아래와 같다.", "검토: 서지안 연봉 인상안", "검토: 30418의 연봉 인상안")] == [PERSONS] * 3
+    assert told("검토: 인사팀 급여 담당 서지안" + amount) == NOT
+
+
 def test_a_person_to_ask_does_not_hide_the_owner():
     assert told("담당: 인사팀 서지안\n\n홍길동 과장 연봉 5,200만 원") == PERSONS and told("담당자 서지안 대리의 연봉은 5,200만 원이다.") == PERSONS
     assert told("감우석 대리의 자리는 3층이다. 문의는 감우석 대리에게 한다.\n수당 5만 원", None) == UNSURE
@@ -164,14 +201,15 @@ def test_a_post_is_a_person_in_a_sentence_and_not_in_a_scale(text, want):
 
 @pytest.mark.parametrize("text", [
     "2027년도 이사 보수는 총액 15억 원으로 한다.", "연 30만 원까지 지원하며 팀장이 승인하는 수당", "수당 50만 원을 지급하고 팀장이 확인한다.", "수당 20만 원을 지급하되 팀장이 확인한다.", "수당이 50만 원을 초과하면 본부장이 본다.",
-    "성과급 재원은 18억 원이며 4월 이사회에서 정한다.", "수당 한도는 사원 월 50만 원입니다."])
+    "성과급 재원은 18억 원이며 4월 이사회에서 정한다."])
 def test_words_of_a_rule_before_a_title_are_not_a_name(text):
     assert told(text, None) == NOT
 
 
 def test_a_word_before_a_title_that_is_not_like_a_name_may_be_one():
     """드문 성씨. `특정 사람` 은 아니고 사람이 봄."""
-    assert told("경태현 전무 퇴직위로금 2억 원", None) == told("옹 실장은 작년에 상여만 2천만 원", None) == told("필요한 경우 팀장이 야간수당 5만 원을 신청한다.", None) == UNSURE
+    assert [told(text) for text in ("경태현 전무 퇴직위로금 2억 원", "옹 실장은 작년에 상여만 2천만 원", "필요한 경우 팀장이 야간수당 5만 원을 신청한다.", "수당 한도는 사원 월 50만 원입니다.")] == [UNSURE] * 3 + [NOT]
+    assert told("경태현 전무 연봉 2억 원", None) == told("온유하 사원의 급여는 월 225만 원", None) == PERSONS  # 견줄 명부가 없는 곳: 저절로 가림
     assert told("남궁 과장 연봉 5,200만 원", None) == PERSONS
 
 
@@ -184,7 +222,7 @@ def test_a_grade_is_not_a_person_and_the_pay_after_a_title_is_not_a_grade(pay):
     assert [told(text, None) for text in grades] == [NOT] * 7 and told(f"이상 과장급 {pay} 월 800만 원", Staff([("이상", None)])) == NOT
 
 
-@pytest.mark.parametrize("words", ["출장 숙박", "노트북 구매", "품목 대금"])
+@pytest.mark.parametrize("words", ["노트북 구매", "예산", "최대"])
 def test_an_amount_of_business_beside_an_employee_is_not_pay(words):
     assert told(f"서지안 {words} 300,000원") == NOT and told("서지안 300,000원") == UNSURE
 

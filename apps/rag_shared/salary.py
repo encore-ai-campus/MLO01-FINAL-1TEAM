@@ -38,8 +38,8 @@ def pay_scores(title: str, body: str, who: People, staff: Staff | None = None) -
 
 def _amounts(page: Page) -> Iterator[Amount]:
     at = 0
-    for line, nameless in zip(page.text.split("\n"), page.nameless.split("\n")):
-        found = (page.amount(line, at, start, end) for start, end in sorted(amount_spans(nameless).union(page.small_amounts(line))))
+    for line in page.text.split("\n"):
+        found = (page.amount(line, at, start, end) for start, end in sorted(amount_spans(line).union(page.small_amounts(line))))
         yield from (one for one in found if _is_money(page, one))
         at += len(line) + 1
 
