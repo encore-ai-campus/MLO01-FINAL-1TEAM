@@ -93,6 +93,16 @@ def test_the_same_people_get_it_as_the_converted_text(on_site):  # noqa: F811
     on_site(go)
 
 
+
+def test_a_department_opened_for_a_time_opens_neither(on_site):  # noqa: F811
+    """한시로 열린 부서는 읽기(검색 · 원문 · 답변)에만 들음(23차 121줄). 고쳐 다시 올리라고 주는 두 파일은 올리기와 같이 그 부서를 보지 않음."""
+    async def go(s):
+        doc_id, version = await turned_down(s, actor="emp", doc_type="ojt_guide")
+        s.contexts["emp"] = s.contexts["emp"].model_copy(update={"dept_code": "HR", "granted_depts": ["FIN"]})  # 두 앱 모두 한시 열람을 안다고 치고
+        assert [(await original(s, doc_id, version, "emp")).status_code, (await markdown(s, doc_id, version, "emp")).status_code] == [404, 404]
+    on_site(go)
+
+
 def test_other_versions_and_lost_originals_are_not_given(on_site, monkeypatch):  # noqa: F811
     async def go(s):
         doc_id, version = await turned_down(s)
