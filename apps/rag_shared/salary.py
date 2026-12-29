@@ -51,17 +51,23 @@ def _is_money(page: Page, one: Amount) -> bool:
         return page.in_units.near(page.window(one.start, one.end)) and page.tables.is_about_people(one.start)
     if is_clear_amount(words):
         return True
-    if not (one.is_paid or _says_pay(page, one) or _is_told_nearby(page, one, words)):  # 급여를 말하지 않는 긴 숫자 줄에서 나머지를 보지 않음
+    return _is_about_pay(page, one, words) and not _is_a_number(page, one, words)  # 이 순서라야 급여를 말하지 않는 긴 숫자 줄이 빨리 끝남
+
+
+def _is_about_pay(page: Page, one: Amount, words: str) -> bool:
+    if one.is_paid or _says_pay(page, one):
+        return True
+    if not page.pay.is_anywhere or not page.pay.near(page.window(one.start, one.end)):
         return False
+    return len(words) > 6 or _is_a_persons_cell(page, one)
+
+
+def _is_a_number(page: Page, one: Amount, words: str) -> bool:
+    """번호나 날짜. `연봉 5200` 처럼 급여 낱말 바로 뒤의 것은 번호의 칸이어도 아님."""
     before = page.text[max(0, one.start - 12):one.start]
-    is_a_number = page.is_a_number(one.start) and _AFTER_PAY.search(before) is None
-    return not is_a_number and _NOT_MONEY.search(before + words) is None
-
-
-def _is_told_nearby(page: Page, one: Amount, words: str) -> bool:
-    if not page.pay.is_anywhere:
-        return False
-    return page.pay.near(page.window(one.start, one.end)) and (len(words) > 6 or _is_a_persons_cell(page, one))
+    if page.is_a_number(one.start) and _AFTER_PAY.search(before) is None:
+        return True
+    return _NOT_MONEY.search(before + words) is not None
 
 
 def _is_a_persons_cell(page: Page, one: Amount) -> bool:
