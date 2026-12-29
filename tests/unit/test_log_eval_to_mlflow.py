@@ -86,10 +86,6 @@ class FakeMLflow(httpx.MockTransport):
         run["metrics"] |= {(m["key"], m["timestamp"], m["value"]) for m in body.get("metrics", [])}
         return httpx.Response(200, json={})
 
-    def runs_delete(self, body):
-        assert self.runs.pop(body["run_id"])["info"]["status"] != "FINISHED"
-        return httpx.Response(200, json={})
-
     def runs_update(self, body):
         self.runs[body["run_id"]]["info"] |= {"status": body["status"], "end_time": body["end_time"]}
         return httpx.Response(200, json={})
@@ -107,8 +103,8 @@ def write(path, payload):
 
 
 def only_run(server):
-    [run] = server.runs.values()
-    assert run["info"]["status"] == "FINISHED"
+    """끝난 기록은 하나뿐이어야 함. 끊긴 기록은 옆에 남아 있을 수 있음."""
+    [run] = [r for r in server.runs.values() if r["info"]["status"] == "FINISHED"]
     metrics = {key: value for key, _, value in run["metrics"]}
     assert len(metrics) == len(run["metrics"])  # 이름마다 한 줄
     return run, metrics
@@ -196,8 +192,8 @@ def test_same_result_twice_is_one_run(tmp_path, server):
 
 
 @pytest.mark.parametrize("name", ["a.json", "renamed.json"])
-def test_broken_upload_is_finished_by_running_again(name, tmp_path, server):
-    """설정까지 올라간 뒤 이름이 바뀌어도(exp_id 가 달라짐) 끝남."""
+def test_broken_upload_is_finished_by_running_again(name, tmp_path, server, capsys):
+    """설정까지 올라간 뒤 이름이 바뀌어도(exp_id 가 달라짐) 끝남. 끊긴 기록은 그대로 남고 번호를 알림."""
     path, again_path = (write(tmp_path / n, RETRIEVAL) for n in ("a.json", name))
     cmd.main([again_path], transport=server)
     whole, steps = only_run(server)[0], server.calls
@@ -206,10 +202,33 @@ def test_broken_upload_is_finished_by_running_again(name, tmp_path, server):
         again.break_at = step
         with pytest.raises(SystemExit, match="다시 부르면 됩니다"):
             cmd.main([path], transport=again)
-        assert all(r["info"]["status"] == "RUNNING" for r in again.runs.values())
+        left = copy.deepcopy(again.runs)
+        assert all(r["info"]["status"] == "RUNNING" for r in left.values())
+        capsys.readouterr()
         cmd.main([again_path], transport=again)
-        run = only_run(again)[0]
+        run, said = only_run(again)[0], capsys.readouterr().out
+        assert len(again.runs) == len(left) + 1 and left.items() <= again.runs.items()
+        assert ("끝나지 않은 기록" in said) == bool(left) and all(run_id in said for run_id in left)
         assert {k: run[k] for k in ("params", "tags", "metrics")} == {k: whole[k] for k in ("params", "tags", "metrics")}
+
+
+def test_run_someone_else_is_uploading_is_left_alone(tmp_path, server, capsys):
+    """올리는 중인 기록과 끊긴 기록은 서버에서 똑같이 RUNNING 이라 가를 수 없음."""
+    path = write(tmp_path / "a.json", RETRIEVAL)
+    server.break_at = 6  # 설정까지 올리고 멈춘 때
+    with pytest.raises(SystemExit):
+        cmd.main([path], transport=server)
+    [(theirs, before)] = copy.deepcopy(server.runs).items()
+    assert before["params"]
+    cmd.main([path], transport=server)
+    assert server.runs[theirs] == before and only_run(server)[0]["info"]["run_id"] != theirs
+    said = capsys.readouterr().out
+    assert theirs in said and "mlflow.test" not in said
+    # 끝난 기록과 함께 있으면 새로 올리지 않음
+    both = copy.deepcopy(server.runs)
+    cmd.main([path], transport=server)
+    said = capsys.readouterr().out
+    assert server.runs == both and "이미 있음" in said and theirs in said
 
 
 @pytest.mark.parametrize("text", ["{", '{"summary": {"must": {"leaks": NaN}}, "questions": []}', "[]", '{"a": 1}',

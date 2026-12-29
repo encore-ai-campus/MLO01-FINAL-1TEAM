@@ -1,12 +1,14 @@
 """평가 결과 JSON(eval_retrieval · eval_qa · eval_ragas)을 MLflow 에 올립니다. 지난 결과도 같은 명령입니다.
 
 - 설정은 parameter, 점수는 metric, 판과 해시는 tag. 이름은 W3-R1-02B 3.1 을 따르고, 결과에 없는 것은 `unknown`.
-- 결과 파일의 해시로 찾으므로 두 번 올려도 한 번이고, 올리다 끊긴 것은 다시 부르면 지우고 새로 올립니다.
+- 결과 파일의 해시로 찾으므로 끝까지 올라간 것은 두 번 올려도 한 번입니다.
+- 올리다 끊긴 것은 다시 부르면 새 기록으로 올립니다. 끊긴 기록은 다른 사람이 올리는 중인 것과 가를 수 없어 지우지 않고 번호를 알립니다.
 - 질문 · 답변 · 근거의 글이 든 파일은 거절하고, 접속 주소는 빼고 올립니다. 작업 파일(JSONL)은 받지 않습니다.
 - MLflow 패키지 없이 공식 REST API 를 부릅니다. 파일을 두는 자리는 서버가 정합니다(`--artifacts-destination`).
 
 환경 변수: MLFLOW_TRACKING_URI(예: http://127.0.0.1:5000)
 사용: python scripts/log_eval_to_mlflow.py <결과 JSON> [<결과 JSON> ...]
+      같은 결과는 한 번에 한 사람만 올립니다. 동시에 올리면 기록이 둘 생길 수 있습니다.
 """
 import argparse
 import hashlib
@@ -214,14 +216,15 @@ class Server:
     def upload(self, result: Result) -> tuple[str, str]:
         """run 의 번호와 한 일. 이미 끝까지 올라간 것은 건드리지 않음."""
         experiment = self.experiment(f"rag_eval_{result.kind}")
-        # shortcut: 같은 파일을 동시에 두 곳에서 올리면 서로 지우거나 두 번 남을 수 있음, 여러 사람이 자동으로 올리게 되면 서버 쪽 잠금으로
+        # shortcut: 같은 파일을 동시에 두 곳에서 올리면 끝난 기록이 둘 남을 수 있음, 여러 사람이 자동으로 올리게 되면 서버 쪽 잠금으로
         found = [run["info"] for run in self.call("POST", "mlflow/runs/search", json={
             "experiment_ids": [experiment], "filter": f"tags.result_sha256 = '{result.sha}'"}).get("runs", [])]
+        unfinished = [info["run_id"] for info in found if info["status"] != "FINISHED"]
+        if unfinished:  # 올린 설정은 바꿀 수 없어 이어 쓰지 않음
+            print(f"{result.name}: 끝나지 않은 기록이 있습니다({', '.join(unfinished)}). 올리는 중인 것이 아니면 MLflow 에서 지우세요", flush=True)
         for info in found:
             if info["status"] == "FINISHED":
                 return info["run_id"], "이미 있음"
-        for info in found:  # 끊긴 기록: 올린 설정은 바꿀 수 없어 이어 쓰지 않음
-            self.call("POST", "mlflow/runs/delete", json={"run_id": info["run_id"]})
         info = self.call("POST", "mlflow/runs/create", json={
             "experiment_id": experiment, "run_name": result.name, "start_time": result.start_ms,
             "tags": [{"key": "result_sha256", "value": result.sha}]})["run"]["info"]
