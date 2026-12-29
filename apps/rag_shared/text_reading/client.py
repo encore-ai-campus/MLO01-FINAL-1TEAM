@@ -86,6 +86,7 @@ class HttpTextReader:
     async def _ask(self, image: bytes) -> bytes:
         async with self._http.stream("POST", **wire.request(self._api, image)) as response:
             if response.status_code != 200:
+                log.warning("글자 읽기 서버가 거절함: HTTP %d", response.status_code, extra={"event": "text_reading.refused", "code": f"HTTP_{response.status_code}"})
                 raise ReadFailed(SERVER_ERROR if response.status_code >= 500 else REFUSED)
             return await _body(response)
 

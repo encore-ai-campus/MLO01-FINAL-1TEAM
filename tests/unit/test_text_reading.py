@@ -156,11 +156,14 @@ def test_pieces_of_another_shape_leave_only_a_code(texts, corners):
         assert failure(server.url) == "BAD_ANSWER"
 
 
-def test_a_refusal_leaves_only_a_code():
+def test_a_refusal_leaves_only_a_code(caplog):
     with reading_server() as server:
-        for status, code, job in ((500, "SERVER_ERROR", "TEMP"), (503, "SERVER_ERROR", "TEMP"), (422, "REFUSED", "OPS"), (404, "REFUSED", "OPS")):
+        for status, code, job in ((500, "SERVER_ERROR", "TEMP"), (503, "SERVER_ERROR", "TEMP"), (422, "REFUSED", "OPS"), (404, "REFUSED", "OPS"), (401, "REFUSED", "OPS")):
             server.status, server.answer = status, MARK.encode()
+            caplog.clear()
             assert failure(server.url) == code and ReadFailed(code).job_code == f"{job}:TEXT_READING_{code}"
+            told = [r for r in caplog.records if r.name == client_module.__name__]
+            assert [(r.event, r.code, r.getMessage()) for r in told] == [("text_reading.refused", f"HTTP_{status}", f"글자 읽기 서버가 거절함: HTTP {status}")]
     assert {code for code in FAILURES if ReadFailed(code).job_code.startswith("TEMP:")} == {"BUSY", "DOWN", "TIMEOUT", "UNREACHABLE", "SERVER_ERROR"}
 
 
