@@ -156,7 +156,8 @@ class People:
         if "|" not in unit:
             return self.names_a_person(unit)
         names = [m[1] for pattern in (self._named_title, self._titled_name) for m in pattern.finditer(unit)]
-        return any(name in SURNAMES or (self.is_clear_name(name, name) and _without_particle(name) not in self._after_title) for name in names)
+        clear = [name for name in names if self.is_clear_name(name, name)]
+        return any(name in SURNAMES for name in names) or any(_without_particle(name) not in self._after_title for name in clear)
 
     def introduces_someone(self, unit: str) -> bool:
         """누구에 관한 글인지 밝히는 줄: `성명: 홍길동` · `홍길동 님` · 이름(과 직함)만 든 줄."""

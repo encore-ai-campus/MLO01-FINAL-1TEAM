@@ -23,6 +23,7 @@ _RULE_BEFORE, _RULE_AFTER = 14, 10  # 규정의 말은 금액 바로 곁에서�
 _STAFF_NUMBER = re.compile(r"사번|(?:직원|사원)\s?번호")
 _NOT_MONEY = re.compile(r"(?:사번|번호|코드)[\s:：|)]*\d+$|(?<![A-Za-z])[A-Za-z]{1,2}\d+$|(?<!\d)(?:19|20)\d\d(?:0\d|1[0-2])[0-3]\d$")  # 번호와 날짜
 _COMMAS = re.compile(r"^[^,\t]{1,30}(?:[,\t][^,\t]{0,30}){1,40}$")  # 쉼표나 탭으로 칸을 나눈 줄
+_ROLES = re.compile(f"{ONLY_ONE.pattern}|{SOME_ROLES.pattern}")  # 문장에서 보는 직책
 _SHORT = 50  # 이보다 짧은 줄은 글이 아니라 서식의 값
 _HEADING = re.compile(r"^(#{1,6})\s", re.M)
 _IN_UNITS = re.compile(r"단위\s*+[:：]?\s*+[십백천만억]*+\s*+원")  # `단위: 백만원` 이면 두 자리 수도 금액
@@ -127,7 +128,7 @@ class _Page:
 
     @cached_property
     def one_role(self) -> _Marks:
-        return self._marks(lambda unit: ONLY_ONE.search(unit) or ("|" not in unit and SOME_ROLES.search(unit)))
+        return self._marks(lambda unit: (ONLY_ONE if "|" in unit else _ROLES).search(unit))
 
     @cached_property
     def handled(self) -> _Marks:
@@ -141,7 +142,8 @@ class _Page:
 
     def _owners(self, marks: _Marks) -> _Marks:
         """담당 · 문의 · 작성 줄의 사람은 어디에 있든 급여의 주인이 아님. 그 줄이 급여를 말하면 셈."""
-        return _Marks([on and (self.pay.at[i] or not self.handled.at[i]) for i, on in enumerate(marks.at)])
+        is_asked = [handled and not pay for handled, pay in zip(self.handled.at, self.pay.at)]
+        return _Marks([on and not asked for on, asked in zip(marks.at, is_asked)])
 
     @cached_property
     def person(self) -> _Marks:
@@ -175,9 +177,9 @@ class _Page:
     def _staff_places(self) -> list[Listed]:
         return [*self._staff.places(self.text)] if self._staff else []
 
-    def is_staff_number(self, place: int) -> bool:
-        """그 수가 직원의 사번인지: 금액이 아님."""
-        return any(one.start <= place < one.end for one in self._staff_numbers.get(self.unit_at(place), ()))
+    def is_a_number(self, place: int) -> bool:
+        """번호 · 날짜의 칸이거나 직원의 사번: 금액이 아님."""
+        return self.tables.is_a_number(place) or any(one.start <= place < one.end for one in self._staff_numbers.get(self.unit_at(place), ()))
 
     @cached_property
     def _staff_numbers(self) -> dict[int, list[Listed]]:
@@ -221,7 +223,7 @@ def _is_money(page: _Page, one: _Amount) -> bool:
         return page.in_units.near(window) and page.tables.is_about_people(one.start)
     if is_clear_amount(words):
         return True
-    if _NOT_MONEY.search(page.text[max(0, one.start - 12):one.end]) or page.tables.is_a_number(one.start) or page.is_staff_number(one.start):
+    if _NOT_MONEY.search(page.text[max(0, one.start - 12):one.end]) or page.is_a_number(one.start):
         return False
     if one.is_paid or _says_pay(page, one):
         return True
