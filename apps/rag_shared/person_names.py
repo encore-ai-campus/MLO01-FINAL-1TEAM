@@ -13,7 +13,7 @@ from rag_shared.salary_words import HONORIFIC, NAMED_HONORIFIC, PAY_WORDS, sente
 TITLES = "사원|주임|대리|과장|차장|부장|팀장|실장|본부장|이사|상무|전무|사장|대표|선임|책임|수석"
 # ponytail: 직함 앞이 이름인지는 말 목록으로만 거름. 기준표가 이 목록 밖의 말을 쓰면 잘못 가림 → 사례가 나오면 목록에 더함
 NOT_NAMES = frozenset([
-    *"및 등 본 첫 새 타 모든 각 해당 전체 일반 신입 정규 소속 담당 기존 경력 직급 동일 상위 하위".split(),
+    *"모든 각 해당 전체 일반 신입 정규 소속 담당 기존 경력 직급 동일 상위 하위".split(),
     *TITLES.split("|"), *"급여 연봉 월급 기본급 상여 상한 하한 기준 평균 최저 최고 초임 직책별 직급별 직위별".split()])  # 급여 기준표의 말(15차 1절 1번)
 # 직함 + 공백 + 이름(2026-12-27 사용자: 특정 사람의 연봉은 어느 문서에도 남으면 안 됨). 이름은 성씨로 시작하는 2 ~ 3자, 뒤에 조사는 됨
 SURNAMES = ("김이박최정강조윤장임한오서신권황안송류전홍고문양손배백허유남심노하곽성차주우구민진지엄채원천방공현함변염여추도소석선설마길"
@@ -23,7 +23,7 @@ _SURNAME = rf"(?:{LONG_SURNAMES}|[{SURNAMES}])"
 _PARTICLE = "(?:[의은는이가을를께도와과]|에게|께서)"
 # 성씨 글자로 시작하지만 직함 뒤에 흔한 말. `NOT_NAMES` 에 더하지 않음: 이름 + 직함 판정까지 느슨해짐
 # shortcut: 이 밖의 말("과장 기본 연봉")은 이름으로 보아 기준표 문장도 가림(연봉이 남는 쪽보다 더 가리는 쪽), 탐지 모델로 바꿀 때 함께 풂
-_PHRASE = re.compile(rf"[^{SURNAMES}].*[의해한는된할은을를에]|.*(?:[하되]며|하고|면|하되|하여|되고|년도|에서|으로|까지|부터|에게|마다)")  # 직함 앞의 꾸미는 말과 잇는 말: `회사의 사원` · `지원하며 팀장이`
+_PHRASE = re.compile(rf"[^{SURNAMES}].*[의해한는된할은을를에]|.*(?:[하되]며|하고|하면|하되|하여|되고|되면|년도|에서|으로|까지|부터|에게|마다)")  # 직함 앞의 꾸미는 말과 잇는 말: `회사의 사원` · `지원하며 팀장이`
 AFTER_TITLE = NOT_NAMES | frozenset("이상 이하 이내 이외 이후 제외 전원 임금 성과급 지급 인상 한도 구간 기간 연간 기준표 승인 전결 지시 주관 신청 안내 기안 명의 서명 위임".split())
 _NAME_AFTER_ROLE = re.compile(rf"(?:성명|성함|이름|근로자|직원|사원|피고용인)[\s*_]*+[:：]?[\s*_]*+({_SURNAME}[가-힣]{{1,2}})(?![가-힣])")  # `근로자 홍길동(이하 “을”)`
 _BARE_NAME = re.compile(r"(?<![가-힣\d])([가-힣]{3})(?<![은이가인한시상성서용형기을를만다고하나지])(?:은|는|이|가|의|을|를|에게|께)?(?![가-힣])")
@@ -75,13 +75,8 @@ _LABELLED = re.compile(r"(?:성명|성함|이름|대상자?|수신|근로자|합
 _SIGNED = re.compile(r"(?:(?:지원자|합격자|신청인|근로자|본인)\s?[:：(]?\s?)?[가-힣]{2,4}\s?\)?\s?\((?:인|서명)\)")
 # 급여의 주인이 아니라 그 일을 맡은 사람: `담당: 인사팀 홍길동(내선 2231)` · `문의는 홍길동 대리에게`
 # 이름표와 그 값만: 하는 일을 적은 글(`홍길동은 결제를 담당한다`)과 이름표 앞의 사람은 아님
-def _asked(labels: str) -> re.Pattern:
-    label = rf"(?:{labels}|책임)(?:자|처)?\s?[:：|]"
-    return re.compile(rf"{label}[\s*|]*+(?:(?!{label})[^:：|]){{0,40}}|문의(?:처|사항)?는\s[^:：|]{{0,40}}|^[\s#*>-]*+(?:{labels})(?:자|처)?\s[가-힣A-Za-z ]{{2,20}}(?:\([^)]*\))?[\s*]*$")
-
-
-_ASKED = _asked("담당|문의|작성|기안|검토|승인|결재|접수|조사")
-_ASKED_IN_FORM = _asked("담당|문의|검토|승인|결재|접수|조사")  # 신청서를 쓴 사람은 그 급여의 주인
+_ASKED_LABEL = r"(?:(?:담당|문의|작성|기안|검토|승인|결재|접수|조사)(?:자|처)?|책임자?)\s?[:：|]"
+_ASKED = re.compile(rf"(?:{_ASKED_LABEL}|문의(?:자|처)?는\s)[\s*|]*+(?:(?!{_ASKED_LABEL})[^:：|]){{0,40}}")
 _CELL_END = re.compile(r"[|\t]|</t[dhr]>")
 _BARE_NAME_IN = 100  # 이보다 짧은 문장에서만 직함 없는 이름을 찾음: 긴 글에는 이름처럼 읽히는 말(`마진율`)이 많음
 
@@ -177,9 +172,9 @@ class People:
         """서명 자리: `본인 홍길동 (인)`."""
         return _SIGNED.search(text) is not None
 
-    def without_asked(self, unit: str, in_form: bool) -> str:
+    def without_asked(self, unit: str) -> str:
         """담당 · 문의 · 작성 이름표와 그 값을 빈칸으로. 글의 길이는 그대로."""
-        return (_ASKED_IN_FORM if in_form else _ASKED).sub(lambda m: " " * len(m[0]), unit)
+        return _ASKED.sub(lambda m: " " * len(m[0]), unit)
 
     def _has_named_pay(self, unit: str) -> bool:
         return any(self.is_before_a_word(m[2]) if m[2] else self.is_clear_name(m[1], m[1]) for m in _NAMED_PAY.finditer(unit))
@@ -195,8 +190,8 @@ class People:
         return any(name in SURNAMES or self.is_name(name, name) for name in self._before_a_title(unit))
 
     def may_name_a_person(self, unit: str) -> bool:
-        """직함 앞의 말이 드문 성씨의 이름일 수도 있음: `경태현 전무`. 두 글자는 흔한 말(`경우 팀장이`)이 더 많아 보지 않음."""
-        return any(len(name) != 2 for name in self._before_a_title(unit))
+        """직함 앞의 말이 이름의 꼴은 아니지만 드문 성씨의 이름일 수도 있음: `경태현 전무`."""
+        return any(self._before_a_title(unit))
 
     def _before_a_title(self, unit: str) -> Iterator[str]:
         """직함 앞의 말. 다른 말이거나 다른 말에 조사가 붙은 것은 뺌."""
@@ -213,8 +208,7 @@ class People:
 _WORD = re.compile(r"[가-힣]+|[A-Za-z]+")
 _LATIN = re.compile("[A-Za-z]")
 _STAFF_PARTICLE = "의|은|는|이|가|을|를|도|와|과|께서|께|에게|에서|에|으로|로|만|부터|까지|이며|이고|이나|이다|인|입니다|보다|처럼|한테|이랑|랑"  # 급여 낱말 없이 볼 때와 두 글자 이름 뒤. 둘까지 겹침(`으로부터`)
-_UNIT = rf"(?:[십백천만억]+원?|[원명건개])(?:{_STAFF_PARTICLE}){{0,2}}(?![가-힣])"  # `30418개를`. `30418개발팀` 은 아님
-_NUMBER = re.compile(rf"(?<![A-Za-z0-9_,.-])(?:[A-Za-z]{{1,3}}\d[\d-]{{2,}}\d|\d[\d-]{{2,}}\d(?!{_UNIT}))(?![A-Za-z0-9_-]|[,.]\d)")
+_NUMBER = re.compile(r"(?<![A-Za-z0-9_,.-])[A-Za-z]{0,3}\d[\d-]{2,}\d(?![A-Za-z0-9_-]|[,.]\d|[원십백천만억명건개])")  # 뒤에 한글이 와도 되고 붙여 쓴 단위만 아님: `H190111의`
 _AFTER_NAME = re.compile(rf"(?:{_STAFF_PARTICLE}){{0,2}}(?![가-힣A-Za-z])")
 _WHEN = r"(?:(?:20\d\d년도?|내년도?|올해|금년도?|작년|[상하]반기|계약|월)\s?)*"
 _TITLE_AFTER = re.compile(rf"\s?(?:님|씨|귀하|{TITLES}|매니저|연구원)(?![가-힣]*급)|에게|께|의?\s?{_WHEN}(?:{PAY_WORDS})")

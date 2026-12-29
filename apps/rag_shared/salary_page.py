@@ -10,7 +10,7 @@ from typing import NamedTuple
 from rag_shared.column_names import ColumnNames
 from rag_shared.person_names import Listed, Needs, People, Staff
 from rag_shared.salary_table import Tables
-from rag_shared.salary_words import FORM, NOTICE, ONLY_ONE, PAID, PAY, PERSONAL, SOME_ROLES, WEAK_PAY, YEARLY, sentences
+from rag_shared.salary_words import ONLY_ONE, PAID, PAY, PERSONAL, SOME_ROLES, WEAK_PAY, YEARLY, sentences
 from rag_shared.set_apart import closed_up
 
 NEAR = 300  # 단서를 찾는 거리(Microsoft Purview 의 기본값)
@@ -21,7 +21,6 @@ _HEADING = re.compile(r"^(#{1,6})\s", re.M)
 _IN_UNITS = re.compile(r"단위\s*+[:：]?\s*+[십백천만억]*+\s*+원")  # `단위: 백만원` 이면 두 자리 수도 금액
 TWO_DIGITS = re.compile(r"(?<![\d,.])\d\d(?![\d,.%])")
 TITLE_END = "\n\n"
-_LINE = re.compile(r"\S[^\n]*")
 _INK = re.compile(r"\S")
 
 
@@ -74,8 +73,6 @@ class Page:
             self._above.append((0, *(unit for _, unit in above)))
             above.append((len(m[1]), self.unit_at(m.start())))
         self._heads.append(len(self.text))
-        first_line = _LINE.search(self.text, len(title) + len(TITLE_END))
-        self._opening = bisect_left(self.starts, first_line.end() if first_line else len(self.text))  # 제목과 첫 줄의 토막 수
 
     def unit_at(self, place: int) -> int:
         return bisect_right(self.starts, place) - 1
@@ -114,10 +111,7 @@ class Page:
 
     @cached_property
     def personal(self) -> Marks:
-        """한 사람에게 주는 문서의 이름."""
-        marks = self._marks(PERSONAL.search).at
-        opening = (NOTICE.search(closed_up(unit)) is not None for unit in self.units[:self._opening])
-        return Marks([*(a or b for a, b in zip(marks, opening)), *marks[self._opening:]])
+        return self._marks(PERSONAL.search)
 
     @cached_property
     def one_role(self) -> Marks:
@@ -132,13 +126,12 @@ class Page:
     @cached_property
     def _unasked(self) -> list[str]:
         """담당 · 문의 · 작성 이름표의 사람을 지운 토막. 그 사람은 다른 문장에 있는 급여의 주인이 아님."""
-        in_form = self._marks(FORM.search).is_anywhere
-        return [self.who.without_asked(unit, in_form) for unit in self.units]
+        return [self.who.without_asked(unit) for unit in self.units]
 
     def _apart(self, marks: Marks, has: Callable[[str], object]) -> Marks:
         """이름표의 사람을 빼고 다시 봄."""
         def is_left(unit: str, left: str) -> bool:
-            return left == unit or bool(has(left)) or bool(has(closed_up(left)))
+            return left == unit or any(map(has, (left, closed_up(left))))
         return Marks([on and is_left(unit, left) for on, unit, left in zip(marks.at, self.units, self._unasked)])
 
     @cached_property
