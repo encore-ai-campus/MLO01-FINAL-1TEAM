@@ -9,6 +9,7 @@ import httpx
 
 from rag_shared import metrics
 from rag_shared.internal_http import internal_https_client
+from rag_shared.server_state import ServerState
 from rag_shared.text_reading import BAD_ANSWER, BUSY, CERTIFICATE, REFUSED, SERVER_ERROR, TIMEOUT, UNREACHABLE, Block, ReadFailed, TextReader, wire
 from rag_shared.text_reading.settings import ORIGIN, TextReadingSettings
 
@@ -41,12 +42,15 @@ async def _body(response: httpx.Response) -> bytes:
 class HttpTextReader:
     def __init__(self, cfg: TextReadingSettings) -> None:
         self.timeout_s = cfg.text_reading_timeout_s
+        self.server: ServerState | None = None  # 글자를 읽는 엔진의 상태. 앱과 워커가 넣음. 없으면(명령) 늘 부름
         self._api = wire.APIS[cfg.text_reading_api]
         self._http = _http(cfg)
         self._slots = asyncio.Semaphore(cfg.text_reading_max_concurrency)
 
     @asynccontextmanager
     async def slot(self) -> AsyncIterator[None]:
+        if self.server is not None and not self.server.alive:  # 그림을 받기 전에
+            raise ReadFailed(UNREACHABLE)
         try:
             async with asyncio.timeout(self.timeout_s):
                 await self._slots.acquire()
@@ -58,8 +62,13 @@ class HttpTextReader:
             self._slots.release()
 
     async def read(self, image: bytes) -> list[Block]:
-        with metrics.text_reading():
-            return await self._read(image)
+        try:
+            with metrics.text_reading():
+                return await self._read(image)
+        except ReadFailed as e:
+            if self.server is not None and e.code in (TIMEOUT, UNREACHABLE, SERVER_ERROR):
+                self.server.suspect()
+            raise
 
     async def _read(self, image: bytes) -> list[Block]:
         try:

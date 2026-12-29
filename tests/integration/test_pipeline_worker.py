@@ -330,7 +330,7 @@ def test_embedding_timeout_retries_later_then_gives_up_and_wrong_dimension_fails
         after_one = await pool.fetchrow("SELECT job_status, attempt_count, next_run_at - now() AS wait, locked_by FROM pipeline_job"
                                         " WHERE job_id = $1", uuid.UUID(j.job_id))
         ready = "UPDATE pipeline_job SET next_run_at = now() WHERE job_id = $1"
-        for _ in range(3):
+        for _ in range(4):
             await pool.execute(ready, uuid.UUID(j.job_id))
             await run_all(pool, w)
         k = await upload(pool, s3, doc("IT-FIN-807"), "IT-FIN-807")
@@ -340,7 +340,7 @@ def test_embedding_timeout_retries_later_then_gives_up_and_wrong_dimension_fails
     after_one, r, k, docs = with_pool(go)
     assert (after_one["job_status"], after_one["attempt_count"], after_one["locked_by"]) == ("pending", 1, None)
     assert timedelta(seconds=5) < after_one["wait"] <= timedelta(seconds=10)
-    assert (r["outcome"], r["result_code"], r["attempt_count"]) == ("failed", "TEMP:RETRY_EXHAUSTED:TEMP:EMBED_TIMEOUT", 3)
+    assert (r["outcome"], r["result_code"], r["attempt_count"]) == ("failed", "TEMP:RETRY_EXHAUSTED:TEMP:EMBED_TIMEOUT", 4)
     assert (k["outcome"], k["result_code"]) == ("failed", "OPS:EMBED_RESPONSE") and docs == 0
 
 

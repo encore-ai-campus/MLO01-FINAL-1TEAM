@@ -6,9 +6,9 @@
 - 게시 트랜잭션(§4.4 ⑤): 문서 행 잠금 → 전제 다시 확인(다르면 되돌리고 다시 계획, 3번 뒤 `TEMP:PLAN_CONFLICT`) → 더 새 판이 있으면
   `SKIP:SUPERSEDED`(S3 판 순서) → 판 · 조각 · 포인터 · 메타 · 규칙 엣지 → 결과 행 + 작업 행 지움.
 - 실패(§4.6): `DATA:*` · `OPS:*` 는 바로 `failed`, `TEMP:*` 는 작업 행을 `pending` + `attempt_count + 1` + `next_run_at` 으로 되돌리고
-  잠금을 놓음(10초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`). 정책 값이 틀리면 마지막으로 통과한 값으로 처리하고,
-  그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨). 한 번 실패한 작업은 쓸 서버에
-  먼저 묻고(`server_check`), 죽어 있으면 `TEMP:*_DOWN` 으로 역시 횟수를 쓰지 않고 마지막 간격마다 다시 봄.
+  잠금을 놓음(10초 · 30초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`). 정책 값이 틀리면 마지막으로 통과한 값으로 처리하고,
+  그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨). 쓸 서버가 죽어 있거나
+  죽어서 실패한 작업(`server_check`)은 `TEMP:*_DOWN` 으로 역시 횟수를 쓰지 않고, 서버가 살아나면 바로(늦어도 마지막 간격 뒤) 다시 함.
 
 실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` · `restore` · `delete` 를 맡습니다.
 """
@@ -32,7 +32,6 @@ from rag_pipeline.builder_upload import BUILDER, take_replaces
 from rag_pipeline.chunk_history import demote_version_chunks, watch_noncurrent_chunks
 from rag_pipeline.config import (
     Config,
-    DEFAULT_S3_IO_TIMEOUT_S,
     DEFAULT_WORKER_PLAN_RETRIES,
     DEFAULT_WORKER_POLL_S,
     DEFAULT_WORKER_RETRY_DELAYS_S,
@@ -68,7 +67,7 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
-from rag_pipeline.server_check import DOWN, ask_embedder, ask_store
+from rag_pipeline.server_check import ARCHIVE, DOWN, ORIGINAL, JobServers, briefly, worker_states
 from rag_pipeline.store_move import check_recent_archives, check_recent_originals
 from rag_pipeline.swap_gate import ClosedNotice, Model, require_stored_model, writing
 from rag_pipeline.worker_metrics import start_metrics
@@ -80,6 +79,7 @@ from rag_shared.chunking import Chunk, Cut
 from rag_shared.current_version import KST, quarter, today_kst
 from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
+from rag_shared.engine_health import EMBEDDING, TEXT_READING
 from rag_shared.policy.document_view import Viewer, restored_view
 from rag_shared.processing import Branch, Processed, process_document, read_source
 from rag_shared.review_tasks import DocTask, open_task, refresh_flags, reject_pending
@@ -89,6 +89,7 @@ from rag_shared.policy_settings.index_profile import Chunking
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.text_reading import TextReader
 from rag_shared.text_reading.client import scan_reader
+from rag_shared.text_reading.settings import TextReadingSettings
 from rag_shared.upload_formats import MARKDOWN
 from rag_shared.version_header import REPLACES_KEY
 
@@ -237,8 +238,8 @@ class Worker:
     plan_retries: int | None = None
     retry_delays_s: tuple[int | float, ...] | None = None
     archive_io_timeout_s: float | None = None
-    original_io_timeout_s: float = DEFAULT_S3_IO_TIMEOUT_S
     convert_memory_bytes: int | None = None
+    servers: JobServers = field(default_factory=JobServers)  # 기대는 서버의 상태. main 이 한 프로세스의 워커들에 같은 것을 넘김
     text_reader: TextReader | None = None  # 스캔본의 글자를 읽는 서버. main 이 한 프로세스의 워커들에 같은 것을 넘김
     upload_review_policy: UploadReviewPermissions | None = None
     model: Model | None = None  # 이 프로세스의 임베딩 모델. 저장된 벡터의 모델과 견줌
@@ -313,6 +314,7 @@ class Worker:
     async def _run_next(self, conn) -> bool:
         """로그의 번호는 다음 작업을 찾을 때까지 이 작업의 것: 끝내지 못했거나 연결이 끊긴 줄도 `loop` 에서 같은 번호로 남음."""
         logs.current_trace.set(None)
+        await self.servers.wake(conn)
         turn = ConvertTurn(conn)
         try:
             job = await self.claim(conn, may_convert=await turn.take())
@@ -325,7 +327,7 @@ class Worker:
             should_archive = await self._run(conn, job)
         finally:
             await turn.give()
-        if should_archive and self.archive_store is not None:
+        if should_archive and self.archive_store is not None and self.servers.states.alive(ARCHIVE):  # 죽었으면 5분 대조가 이어서 함
             kwargs = {"timeout_s": self.archive_io_timeout_s} if self.archive_io_timeout_s is not None else {}
             await archive_document(conn, self.archive_store, job.lineage, **kwargs)
         return True
@@ -344,7 +346,7 @@ class Worker:
             outcome = await {"restore": self._restore, "delete": self._remove}.get(job.job_type, self._process)(conn, job)
         except JobError as e:
             if e.code.startswith("TEMP:"):
-                await self._retry(conn, job, e.code)
+                await self._retry(conn, job, await self.servers.blame(job, e.code))
                 return False
             outcome = ("skipped" if e.code.startswith("SKIP:") else "failed", e.code, None)
         except EmbeddingModelMismatch:
@@ -367,10 +369,10 @@ class Worker:
         """끝 상태(결과, 코드, 판 ID)를 돌려주거나, 게시 트랜잭션 안에서 이미 끝냈으면 None."""
         if job.intake_id is None:  # 읽을 원본이 없음(접수 확정 없이 넣은 행). 다시 해도 같음
             raise JobError("OPS:INTAKE_MISSING")
-        await ask_store(job, self.original_store, self.original_io_timeout_s)
-        await ask_embedder(self, conn, job)
+        self.servers.require(ORIGINAL)
+        self.servers.require(EMBEDDING)
         original, order = await self._read(conn, job)
-        if job.attempt_count and await self._superseded(conn, job, order):  # 기다리는 사이 새 판이 끝남: 쓰지 않을 글을 바꾸려고 서버를 더 기다리지 않음
+        if await self._superseded(conn, job, order):  # 기다리는 사이 새 판이 끝남: 쓰지 않을 글을 바꾸려고 서버를 더 기다리지 않음
             return "skipped", "SKIP:SUPERSEDED", None
         text, converted = await convert_original(self, conn, job, original)
         source, replaces = take_replaces(read_source(text)) if job.from_builder else (read_source(text), None)
@@ -566,7 +568,8 @@ class Worker:
     async def _retry(self, conn, job: Claimed, code: str) -> None:
         job.outcome = None  # 되돌아간 게시 트랜잭션이 적은 것
         retry_delays = RETRY_DELAYS_S if self.retry_delays_s is None else self.retry_delays_s
-        waits = code == SETTING_INVALID or code in DOWN
+        is_down = code in DOWN.values()
+        waits = is_down or code == SETTING_INVALID
         if not waits and job.attempt_count >= len(retry_delays):
             async with conn.transaction():
                 return await self._finish(conn, job, "failed", f"TEMP:RETRY_EXHAUSTED:{code}", None)
@@ -576,6 +579,8 @@ class Worker:
         await conn.execute("UPDATE pipeline_job SET job_status = 'pending', attempt_count = attempt_count + $3, locked_at = NULL,"
                            " locked_by = NULL, next_run_at = now() + make_interval(secs => $2) WHERE job_id = $1 AND job_status = 'processing'",
                            job.job_id, delay, step)
+        if is_down:
+            self.servers.wait(job, code)
 
     # --- 상주 --------------------------------------------------------------------------------------------------
     async def take_over(self) -> int:
@@ -677,16 +682,21 @@ async def main() -> None:
             conflict_weights = conflict_check.ConflictWeights()
             background.append(asyncio.create_task(conflict_weights.watch(pool)))
             last_policy: dict = {}
+            servers = JobServers(worker_states(cfg, TextReadingSettings.from_env(),
+                                               build_original_store(briefly(cfg), max_attempts=1), build_archive_store(briefly(cfg))))
+            background += servers.states.start()
             closed_gate = ClosedNotice()
             async with scan_reader() as text_reader:
+                if text_reader is not None:
+                    text_reader.server = servers.states[TEXT_READING]
                 await asyncio.gather(*(Worker(pool, original_store, embedder, tok, cfg.embed_slots,
                                               name=f"{socket.gethostname()}:{os.getpid()}:{n}",
                                               embed_max_tokens=cfg.embed_max_tokens,
                                               archive_store=archive_store, graph_sync=graph_sync,
                                               poll_s=cfg.worker_poll_s, plan_retries=cfg.worker_plan_retries,
                                               retry_delays_s=cfg.worker_retry_delays_s,
-                                              archive_io_timeout_s=cfg.archive_io_timeout_s, original_io_timeout_s=cfg.s3_io_timeout_s,
-                                              convert_memory_bytes=cfg.convert_memory_mb << 20, text_reader=text_reader, model=Model.of(cfg), closed_gate=closed_gate,
+                                              archive_io_timeout_s=cfg.archive_io_timeout_s,
+                                              convert_memory_bytes=cfg.convert_memory_mb << 20, text_reader=text_reader, servers=servers, model=Model.of(cfg), closed_gate=closed_gate,
                                               conflict_weights=conflict_weights, last_policy=last_policy).loop(cfg.database_url, stop)
                                        for n in range(cfg.worker_concurrency)))
         finally:

@@ -294,7 +294,7 @@ def test_a_converter_that_cannot_start_is_tried_again_under_its_own_name(on_site
             m.setattr(asyncio, "create_subprocess_exec", full)
             await s.run()
             assert tuple(await s.owner.fetchrow(row, uuid.UUID(job["job_id"]))) == ("pending", 1) and await s.advisory_locks() == 0
-            await s.owner.execute("UPDATE pipeline_job SET next_run_at = now(), attempt_count = 3")
+            await s.owner.execute("UPDATE pipeline_job SET next_run_at = now(), attempt_count = 4")
             await s.run()
         assert (await s.result(job["job_id"]))["result_code"] == "TEMP:RETRY_EXHAUSTED:TEMP:CONVERT_START"
     on_site(go)

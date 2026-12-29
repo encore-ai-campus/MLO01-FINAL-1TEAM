@@ -4,7 +4,7 @@ import json
 import logging
 import os
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -21,6 +21,7 @@ from test_pipeline_worker import CountingEmbedder
 from rag_pipeline import original_reconcile, worker
 from rag_pipeline.offboarding import accounts
 from rag_pipeline.original_reconcile import reconcile_originals
+from rag_pipeline.server_check import JobServers
 from rag_pipeline.storage import OriginalStore, S3Storage, StorageError, StorageTransientError
 from rag_pipeline.storage.folder import FolderStorage
 from rag_pipeline.store_gone import recent_missing
@@ -39,6 +40,7 @@ class Company:
     s: Site
     store: OriginalStore
     root: Path | None  # 폴더 저장소의 자리. S3 면 None
+    servers: JobServers = field(default_factory=JobServers)
 
     @property
     def owner(self):
@@ -58,7 +60,7 @@ class Company:
         return [(await self.publish(f"규정 {n} 이다.", **form))[0] for n in range(count)]
 
     async def work(self) -> int:
-        w = worker.Worker(self.s.pipe_pool, self.store, CountingEmbedder(), self.s.tokenizer)
+        w = worker.Worker(self.s.pipe_pool, self.store, CountingEmbedder(), self.s.tokenizer, servers=self.servers)
         done = 0
         async with self.s.pipe_pool.acquire() as conn:
             while await w.run_once(conn):

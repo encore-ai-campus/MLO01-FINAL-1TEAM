@@ -8,6 +8,7 @@ from rag_pipeline.store_places import PLACES, store_urls
 from rag_shared import embed_check
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, KURE_V3_TOKENIZER_SHA256
+from rag_shared.env_config import health_urls
 from rag_shared.internal_http import normalize_internal_token
 
 
@@ -21,7 +22,7 @@ DEFAULT_ARCHIVE_IO_TIMEOUT_S = 10.0
 DEFAULT_AUTH_TIMEOUT_S = 3.0
 DEFAULT_WORKER_POLL_S = 1.0
 DEFAULT_WORKER_PLAN_RETRIES = 3
-DEFAULT_WORKER_RETRY_DELAYS_S: tuple[int, ...] = (10, 60, 300)
+DEFAULT_WORKER_RETRY_DELAYS_S: tuple[int, ...] = (10, 30, 60, 300)
 DEFAULT_EMBED_BATCH_SIZE = embed_check.BATCH
 DEFAULT_RECONCILE_PERIOD_S = 300.0
 DEFAULT_RECONCILE_STALE_MINUTES = 10
@@ -62,6 +63,7 @@ class Config:
     embed_model: str = "nlpai-lab/KURE-v3"
     embed_api_key: str = "unused"
     embed_timeout_s: float = 30.0    # 파이프라인 묶음 시간 제한(경계 계약 3.4)
+    embed_health_urls: str = ""  # 임베딩을 돌리는 엔진의 상태 주소(쉼표로 여럿, vLLM 은 `/health`). 비우면 `<embed_base_url>/models`
     convert_memory_mb: int = DEFAULT_CONVERT_MEMORY_MB  # 문서 하나를 바꾸는 프로세스의 메모리 상한(Linux). 서버마다 다름
     worker_concurrency: int = 2      # 워커 수 W(pipeline.md §4.8 [제안: 백엔드 시작값])
     embed_slots: int = 1             # 파이프라인 전체 동시 임베딩 묶음 상한 C(§4.8)
@@ -153,6 +155,7 @@ class Config:
                 or any(isinstance(d, bool) or not isinstance(d, (int, float)) or not 0 < d < math.inf
                        for d in self.worker_retry_delays_s)):
             raise ValueError(f"WORKER_RETRY_DELAYS_S: 0 보다 큰 값의 비어 있지 않은 목록이어야 합니다 ({self.worker_retry_delays_s!r})")
+        _ = self.embed_health
         normalize_internal_token(self.pipe_settings_sync_token, "PIPE_SETTINGS_SYNC_TOKEN")
         validate_graph_backend(self.graph_backend)
         validate_age_graph_name(self.age_graph_name)
@@ -162,6 +165,10 @@ class Config:
         """공간 → 저장소의 자리."""
         names = [name for place in PLACES.values() for name in place[:2] if name]
         return store_urls({name: getattr(self, name.lower()) for name in names})
+
+    @property
+    def embed_health(self) -> tuple[str, ...]:
+        return health_urls(self.embed_health_urls, f"{self.embed_base_url.rstrip('/')}/models", env_name="EMBED_HEALTH_URLS")
 
     @property
     def original_purge_key(self) -> tuple[str, str] | None:
@@ -197,6 +204,7 @@ class Config:
                    e("EMBED_TOKENIZER_PATH", ""), e("EMBED_TOKENIZER_SHA256", KURE_V3_TOKENIZER_SHA256),
                    e("EMBED_BASE_URL", cls.embed_base_url), e("EMBED_MODEL", cls.embed_model), e("EMBED_API_KEY", cls.embed_api_key),
                    number("PIPELINE_EMBED_TIMEOUT_S", float, cls.embed_timeout_s),
+                   embed_health_urls=e("EMBED_HEALTH_URLS", ""),
                    worker_concurrency=number("WORKER_CONCURRENCY", int, cls.worker_concurrency),
                    embed_slots=number("EMBED_SLOTS", int, cls.embed_slots),
                    convert_memory_mb=number("CONVERT_MEMORY_MB", int, cls.convert_memory_mb),

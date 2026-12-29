@@ -5,8 +5,7 @@
 횟수 · 대기 순번이 그대로입니다. 워커가 죽거나 연결이 끊기면 PG 가 잠금을 풉니다.
 """
 import logging
-from dataclasses import dataclass, replace
-from functools import partial
+from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
@@ -15,7 +14,6 @@ from rag_pipeline.convert.process import Reading, convert
 from rag_pipeline.job_setting import JobError, job_policy
 from rag_pipeline.original import Original
 from rag_pipeline.reservation_locks import connection_lost, try_advisory_lock, unlock_advisory
-from rag_pipeline.server_check import ask_reader
 from rag_shared.text_reading import ReadFailed
 from rag_shared.upload_formats import MARKDOWN
 
@@ -48,8 +46,6 @@ async def convert_original(worker, conn, job, original: Original) -> tuple[str, 
         return original.text, ()
     policy = await job_policy(conn, "upload_formats", worker.last_policy, job.trace_id)
     reading = Reading.of(worker.text_reader, await job_policy(conn, "scan", worker.last_policy, job.trace_id))
-    if reading and job.attempt_count:
-        reading = replace(reading, ask_first=partial(ask_reader, reading.reader))
     done = await _converted(original, Limits(policy.max_pages, policy.timeout_seconds, memory_bytes=worker.convert_memory_bytes), reading, job.trace_id)
     if job.convert_turn is not None:
         await job.convert_turn.give()
