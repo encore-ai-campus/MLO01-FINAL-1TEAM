@@ -72,12 +72,8 @@ def test_nothing_that_looks_like_pay_is_published_without_a_person(on_site):
     on_site(go)
 
 
-def test_a_title_with_a_persons_pay_is_not_stored(on_site):
+def test_the_reason_of_an_upload_keeps_no_pay(on_site):
     async def go(s):
-        res = await s.upload("글.md", "## 제1조\n조정이다.\n".encode(), "admin", title="홍길동 과장 연봉 5,200만 원 조정 통보", doc_type="official_policy", source_tier="1",
-                             dept_owner="FIN", allowed_depts="FIN", effective_from="2026-12-01")
-        assert (res.status_code, res.json()["error"]["issues"]) == (400, ["DATA:PII_IN_HEADER:title:salary"])
-        assert await s.owner.fetchval("SELECT (SELECT count(*) FROM document WHERE title LIKE '%연봉%') + (SELECT count(*) FROM pipeline_job)") == 0
         got = await s.accepted("글.md", "## 제1조\n조정이다.\n".encode(), "admin", reason="홍길동 과장 연봉 5,200만 원 조정")
         detail = await s.owner.fetchval("SELECT detail_json ->> 'reason' FROM auth_audit_log WHERE action = 'doc_upload' ORDER BY created_at DESC LIMIT 1")
         assert detail == "홍길동 과장 연봉 ●●●●●● ● 조정" and got["warnings"] == ["WARN:PII_IN_REASON:salary"]

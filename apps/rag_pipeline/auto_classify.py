@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from rag_pipeline.document_pii import look
-from rag_shared.cleanse import cleanse, find_pii, without_format_characters
+from rag_shared.cleanse import cleanse, without_format_characters
 from rag_shared.policy_settings.auto_classify import AutoClassifyPolicy
 from rag_shared.source_check import COMMON_DEPT
 from rag_shared.tokenize import dictionary_match_key
@@ -110,7 +110,7 @@ def _doc_type(paper: Paper, policy: AutoClassifyPolicy) -> str:
 
 def _has_personal(paper: Paper, titles: tuple[str, ...]) -> bool:
     """걸린 개인정보가 있는지. 워커가 바로 게시하지 않으므로(`document_pii`) 확인 표에도 그렇게 나와야 함."""
-    return look(paper.title, without_format_characters(cleanse(paper.body)), titles).needs_review or bool(find_pii(paper.title, titles))
+    return look({"title": paper.title}, without_format_characters(cleanse(paper.body)), titles).needs_review
 
 
 def _hold_reason(paper: Paper, scores: Mapping[str, int], best: Classified, rules: tuple[Company, AutoClassifyPolicy]) -> str | None:

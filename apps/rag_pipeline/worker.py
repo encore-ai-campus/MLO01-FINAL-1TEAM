@@ -396,7 +396,7 @@ class Worker:
                 return "skipped", "SKIP:UNCHANGED", None
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            job.pii = document_pii.look(p.meta["title"], p.body, pii.person_titles)
+            job.pii = document_pii.look(p.meta, p.body, pii.person_titles)
             job.convert_warnings = (*sorted(converted), *job.pii.warnings, *job.import_notices)
             job.requires_review |= job.pii.needs_review or is_from_picture(converted)  # 올린 사람이 누구든. 회사가 끌 수 없음
             if kind in ("new_doc", "version_up") and job.requires_review:

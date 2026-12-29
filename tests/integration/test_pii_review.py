@@ -214,6 +214,23 @@ def test_an_amount_in_the_title_of_a_new_document_is_gone_after_the_rejection(on
     on_site(go)
 
 
+def test_the_header_is_reviewed_and_hidden_like_the_body(on_site):  # noqa: F811
+    """제목 · 장 이름 · 출처. 접수는 막지도 알리지도 않고, 반려하면 판의 출처 두 칸과 문서의 제목까지 남지 않음."""
+    values = {"title": "담당 900101-1234567 안내", "chapter_name": "계좌 110-234-567890", "source_org": "재무팀 010-2345-6789", "source_url": "https://a.test/?tel=010-3456-7890"}
+    words = ("1234567", "567890", "2345-6789", "3456-7890")
+
+    async def go(s):
+        _, waiting = await uploaded(s, "## 제1조\n\n본문이다.\n", "글.md", **values)
+        assert waiting["version_status"] == "pending_review" and await tables_with(s.owner, words) == {"document", "document_version", "chunk_history"}  # 조각에는 색인의 낱말로
+        assert [found for _, found in await findings(s.owner, waiting["version_id"])] == ["900101-1234567", "110-234-567890", "010-2345-6789", "010-3456-7890"]
+        assert (await decide(s, waiting, "reject", reason="번호를 지움")).status_code == 200
+        gone = await s.version(waiting["doc_id"])
+        assert await tables_with(s.owner, words) == set()
+        assert (gone["source_org"], gone["source_url"]) == ("재무팀 ●●●-●●●●-●●●●", "https://a.test/?tel=●●●-●●●●-●●●●")
+        assert (await s.call("GET", f"/{waiting['doc_id']}")).json()["title"] == "담당 ●●●●●●-●●●●●●● 안내"
+    on_site(go)
+
+
 def test_two_amounts_in_a_title_are_both_gone_after_the_rejection(on_site):  # noqa: F811
     """하나가 다른 것의 꼬리: 짧은 것을 먼저 가리면 긴 것의 앞자리가 남음."""
     async def go(s):
@@ -276,9 +293,9 @@ def test_the_database_hides_a_rejected_text_exactly_as_the_application_does(with
             version = await conn.fetchval("INSERT INTO document_version (doc_id, doc_version, raw_markdown, content_hash, version_status)"
                                           " VALUES ('T-HIDE', 'v1.0', '-', repeat('0', 64), 'pending_review') RETURNING version_id")
             await conn.execute("INSERT INTO document_pii_finding VALUES ($1, 'salary', 0, $2, 'rule')", version, len(letters))
-            await conn.execute(f'CREATE TEMP TABLE text_of (version_id uuid, doc_id text, version_status text, raw_markdown text COLLATE "{locale}")')
+            await conn.execute(f'CREATE TEMP TABLE text_of (version_id uuid, doc_id text, version_status text, source_org text, source_url text, raw_markdown text COLLATE "{locale}")')
             await conn.execute("CREATE TRIGGER t BEFORE UPDATE ON text_of FOR EACH ROW EXECUTE FUNCTION public.fn_hide_rejected_text()")
-            await conn.execute("INSERT INTO text_of VALUES ($1, 'T-HIDE', 'pending_review', $2)", version, letters)
+            await conn.execute("INSERT INTO text_of (version_id, doc_id, version_status, raw_markdown) VALUES ($1, 'T-HIDE', 'pending_review', $2)", version, letters)
             got = await conn.fetchval("UPDATE text_of SET version_status = 'rejected' RETURNING raw_markdown")
             await kept.rollback()
             return got

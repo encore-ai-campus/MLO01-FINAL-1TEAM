@@ -120,7 +120,8 @@ async def read_basis(conn, today: date, version_id: str, titles: tuple[str, ...]
     if doc is None or not derivable(read_level(header_or_empty(doc["raw_markdown"]), doc["security_level"])):
         return None
     concepts = tuple(dict(c) for c in await conn.fetch(CONCEPTS_SQL) if _covers(c, doc))
-    return Basis(version_id, dict(doc), concepts, hide_pii(body_of(doc["raw_markdown"]), titles)[0])
+    title, body = (hide_pii(text, titles)[0] for text in (doc["title"], body_of(doc["raw_markdown"])))  # 둘 다 LLM 에 보냄
+    return Basis(version_id, dict(doc) | {"title": title}, concepts, body)
 
 
 async def open_tasks(conn) -> int:

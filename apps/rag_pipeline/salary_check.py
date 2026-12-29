@@ -34,7 +34,7 @@ async def versions_with_pay(conn) -> AsyncIterator[tuple[str, str, str, str]]:
 
 
 def _found(row, titles: tuple[str, ...]) -> str | None:
-    told = {warning.split(":")[1] for warning in look(row["title"], body_of(row["raw_markdown"] or ""), titles).warnings}
+    told = {warning.split(":")[1] for warning in look({"title": row["title"]}, body_of(row["raw_markdown"] or ""), titles).warnings}
     return next((what for name, what in zip(SALARY_NOTICES, ("급여가 남음", "확인 필요")) if name in told), None)
 
 

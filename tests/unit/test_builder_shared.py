@@ -5,8 +5,7 @@ import pytest
 
 from rag_api.shared.inert import inert
 from rag_shared.llm_policy import DRAFT_FIELDS, InputScope, Transfer, load_transfer_policy
-from rag_shared.policy_settings import DEFAULTS
-from rag_shared.source_header import header_pii, number_prefix, trial_number
+from rag_shared.source_header import number_prefix, trial_number
 
 
 def test_a_prompt_names_its_own_delimiters():
@@ -20,13 +19,6 @@ def test_a_prompt_names_its_own_delimiters():
 def test_the_number_of_a_new_document_before_it_gets_one():
     assert trial_number(number_prefix({"doc_type": "standard_template", "dept_owner": " HR "})) == "STD-HR-000"
     assert number_prefix({"doc_type": "official_policy", "dept_owner": "FIN"}) == number_prefix({"doc_type": "모름", "dept_owner": "FIN"}) == "IT-FIN-"
-
-
-def test_personal_data_in_the_header_is_told_apart_by_the_companys_setting():
-    meta = {"title": "담당 010-1234-5678", "glossary_terms": ["정산", "900101-1234567"], "doc_id": "010-1234-5678"}
-    assert header_pii(meta, DEFAULTS["input_pii_policy"]) == (
-        ["DATA:PII_IN_HEADER:glossary_terms:resident_registration_number"], ["WARN:PII_IN_HEADER:title:phone_number"])
-    assert header_pii({"title": "홍길동 과장 연봉 5,200만 원"}, DEFAULTS["input_pii_policy"]) == (["DATA:PII_IN_HEADER:title:salary"], [])  # 설정과 상관없이. 일괄 이관도 이 함수를 부름
 
 
 @pytest.mark.parametrize("change, grades, allowed", [

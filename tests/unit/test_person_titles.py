@@ -13,7 +13,6 @@ from rag_pipeline.candidate_answer import Dropped, surface
 from rag_pipeline.document_pii import look
 from rag_shared.person_names import people
 from rag_shared.policy_settings import DEFAULTS, parse_setting
-from rag_shared.source_header import header_pii
 
 DEFAULT = DEFAULTS["input_pii_policy"]
 NONE = parse_setting("input_pii_policy", {"questions": "mask"})  # 질문도 가리는 회사
@@ -55,14 +54,13 @@ def test_every_way_in_gives_the_same_answer():
         assert without_pii(PAY, policy, "t") == want and (masked(PAY, policy.person_titles) != PAY) == hides
         [turn] = sanitize_history([ConversationTurn(role="user", content=PAY)], DEFAULTS["qa_history"], pii_policy=policy)
         assert turn.content == want
-        assert header_pii({"title": PAY}, policy) == (["DATA:PII_IN_HEADER:title:salary"] if hides else [], [])
 
 
 def test_what_is_left_and_what_is_moved_see_the_titles_too():
     """급여 낱말이 없는 긴 글: 틀림없는 이름이라도 직함을 알아야 사람으로 봄."""
     text = "김민준 매니저 앞으로 낸 것이 52,000,000원이며 " + "그 밖의 글이 길게 이어져 짧은 문장이 아니게 되는 것을 보려고 적은 말이고 " * 3
     for policy, left in ((NONE, ()), (POLICY, ("WARN:SALARY_LEFT:1",))):
-        found = look("", text, policy.person_titles)
+        found = look({}, text, policy.person_titles)
         assert found.warnings == left and found.needs_review == bool(left)
         moved = classify(Paper("안내", text), Company([], {}, frozenset(), policy.person_titles), DEFAULTS["auto_classify"])
         assert (moved.hold == "manual_review") == bool(left)

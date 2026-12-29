@@ -43,11 +43,10 @@ from rag_shared.errors import ApiError
 from rag_shared.packs import parse_active_packs_setting
 from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.auto_classify import DEFAULT_AUTO_CLASSIFY, AutoClassifyPolicy
-from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.processing import read_source
 from rag_shared.source_check import security_level, validate_source
-from rag_shared.source_header import header_pii, number_prefix, trial_number, with_header
+from rag_shared.source_header import number_prefix, trial_number, with_header
 from rag_shared.text_reading.client import scan_reader
 
 log = logging.getLogger(__name__)
@@ -84,7 +83,6 @@ class Rules:
     policy: AutoClassifyPolicy
     formats: UploadFormatsPolicy
     max_bytes: int
-    pii: InputPiiPolicy
     pack: str
     company: Company
     departments: Mapping[str, bool]
@@ -111,13 +109,13 @@ async def load_rules(conn) -> Rules:
     pack = parse_active_packs_setting(await conn.fetchval("SELECT setting_value::text FROM system_setting WHERE setting_key = 'active_packs'"))
     terms = [Term(row["dept_owner"], tuple(row["words"])) for row in await conn.fetch(TERMS_SQL, pack)]
     active = {row["dept_code"]: row["is_active"] for row in departments}
-    pii = await read_policy(conn, "input_pii_policy")
-    company = Company(terms, {row["dept_code"]: row["default_name"] for row in departments}, frozenset(code for code, on in active.items() if on), pii.person_titles)
+    titles = (await read_policy(conn, "input_pii_policy")).person_titles
+    company = Company(terms, {row["dept_code"]: row["default_name"] for row in departments}, frozenset(code for code, on in active.items() if on), titles)
     policy = await read_policy(conn, "auto_classify")
     if policy.hold_dept not in company.active:
         raise RuntimeError("보류한 문서를 둘 부서(설정 auto_classify.hold_dept)가 없거나 폐지됐습니다")
     return Rules(policy, await read_policy(conn, "upload_formats"), (await read_policy(conn, "request_limits")).upload_max_bytes,
-                 pii, pack, company, active)
+                 pack, company, active)
 
 
 def receipt_number(share: str, path: str, nth: int) -> uuid.UUID:
@@ -242,10 +240,9 @@ class Importer:
         """업로드와 같은 머리말 검사."""
         meta = read_source(text).meta
         errors, found = validate_source(meta, departments=self.rules.departments, had=header.fallback.get("allowed_depts", ()))
-        blocked, warned = header_pii(meta, self.rules.pii)
-        if errors or blocked:
-            raise CannotImport(" ".join((*errors, *blocked)))
-        return meta, normalize_warning_codes([*found, *warned, *header.warnings])
+        if errors:
+            raise CannotImport(" ".join(errors))
+        return meta, normalize_warning_codes([*found, *header.warnings])
 
     async def _put(self, doc_id: str, data: bytes, reservation) -> VersionRef:
         async with asyncio.timeout(self.timeout_s):

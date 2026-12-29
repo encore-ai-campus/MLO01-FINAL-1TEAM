@@ -5,9 +5,7 @@ from collections.abc import Mapping
 from datetime import date
 from typing import Any
 
-from rag_shared.cleanse import reason_pii
 from rag_shared.errors import ApiError
-from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.source_check import ID_PREFIX
 from rag_shared.version_header import FRONTMATTER, INT_TEXT, REPLACES_KEY, body_of, own_header, parse_source
 
@@ -16,9 +14,7 @@ FORM_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "ch
              "allowed_depts", "security_level", "effective_from", "effective_to", "source_org", "source_url")
 LINK_KEYS = ("step_prev", "step_next", "required_form_id")
 REFUSED_KEYS = (*LINK_KEYS, "glossary_terms")  # 화면 입력으로 받지 않는 칸. 값을 보내면 거부하고, 연결 칸의 빈 값은 "연결을 비움"
-HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "source_url", "glossary_terms")  # 개인정보를 검사하는 머리말 글 값(15차 1절 2번)
-# 회사가 정한 종류 말고도 머리말에서 늘 막는 것: 특정 사람의 급여(2026-12-27 사용자: 어느 문서에도 남으면 안 됨). 머리말은 해시에 들어가 가릴 수 없음
-HEADER_BLOCKS = frozenset({"salary"})
+HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "source_url", "glossary_terms")  # 본문처럼 개인정보를 찾는 머리말의 글 칸(`document_pii`)
 # 개정에서 화면이 보내지 않으면 잇는 값(`kept_values`). 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음
 _ACCESS_KEYS = ("dept_owner", "allowed_depts")  # 늘 문서의 지금 값
 _DOCUMENT_KEYS = ("title", "doc_type", "source_tier", "knowledge_pack")  # 게시된 적이 있으면 문서의 지금 값
@@ -85,20 +81,6 @@ def number_prefix(form: Mapping[str, Any]) -> str:
 def trial_number(prefix: str) -> str:
     """순번을 매기기 전에 머리말을 검사할 때 쓰는 번호. 매기는 순번은 1 부터라 겹치지 않음."""
     return prefix + "000"
-
-
-def header_pii(meta: dict[str, Any], policy: InputPiiPolicy) -> tuple[list[str], list[str]]:
-    """(막을 것, 경고) — `DATA:PII_IN_HEADER:{키}:{종류}`·`WARN:PII_IN_HEADER:{키}:{종류}`. 막을 종류는 설정 `policy` 의 것이고 `HEADER_BLOCKS` 는 늘 막음."""
-    block, warn = [], []
-    for key in HEADER_TEXT_KEYS:
-        value = meta.get(key)
-        text = " ".join(value) if isinstance(value, list) else value
-        if not text:
-            continue
-        _, b, w = reason_pii(str(text), HEADER_BLOCKS.union(policy.block_types), policy.person_titles)
-        block += [f"DATA:PII_IN_HEADER:{key}:{k}" for k in b]
-        warn += [f"WARN:PII_IN_HEADER:{key}:{k}" for k in w]
-    return block, warn
 
 
 def write_replaces(text: str, doc_id: str) -> str:

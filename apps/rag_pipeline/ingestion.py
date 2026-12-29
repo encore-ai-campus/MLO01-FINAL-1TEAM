@@ -44,15 +44,14 @@ from rag_shared.policy_settings.upload_review_permissions import UploadReviewPer
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
 from rag_shared.source_check import DOC_ID, FORM_DOC_ID, security_level, validate_source
-from rag_shared.source_header import HEADER_BLOCKS, header_pii, invalid, number_prefix, trial_number, with_header, write_replaces
+from rag_shared.source_header import invalid, number_prefix, trial_number, with_header, write_replaces
 from rag_shared.upload_formats import FORMATS
 from rag_shared.version_lookup import Unseen, not_found
 from rag_shared.view_audit import denial_detail
 from rag_shared.workflow_policy import evaluate_upload, upload_review_policy  # 요청에 고정한 스냅샷의 값
 
 SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type ← 문서 종류. 나머지는 같은 이름(15차 2절 5번)
-# 머리말 글 값 · 업로드 사유의 개인정보(15차 1절 2번, 16차 2절 #7): 치명적인 것은 입구에서 400, 연락처는 경고만.
-# 머리말의 특정 사람의 급여도 400(HEADER_BLOCKS). 머리말은 내용 해시에 들어가 가리지 않고, 사유는 가린 값만 감사(doc_upload)에 남김. 머리말의 검사는 source_header.header_pii
+# 업로드 사유의 개인정보(16차 2절 #7): 막을 종류는 입구에서 400, 나머지는 가린 값만 감사(doc_upload)에 남김. 머리말의 것은 본문처럼 워커가 검수로 보냄(`document_pii`)
 FINAL = frozenset({"published", "pending_review", "rejected", "skipped", "failed"})
 REASON_MAX = 200  # 업로드 사유는 이벤트 로그에만, 이 길이까지(pipeline.md §9)
 POLL_S = DEFAULT_SSE_POLL_S  # 진행 상태 이벤트가 작업을 다시 보는 간격(화면 폴링과 같은 1초, 12차 회신 안건 3)
@@ -213,14 +212,11 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
         raise invalid(errors)
     meta = source.meta
     policy = request_policy(request, "input_pii_policy")  # 요청에 고정한 PIPE 스냅샷의 값
-    pii_block, pii_warn = header_pii(meta, policy)
     reason, reason_block, reason_warn = pii(str(form.get("reason") or ""), policy.block_types, policy.person_titles)  # 감사에 넣기 전에 거름(16차 2절 #7)
-    if pii_block or reason_block:
-        where, kinds = ("머리말 글 값", HEADER_BLOCKS.union(policy.block_types)) if pii_block else ("업로드 사유", policy.block_types)
-        raise ApiError(400, "VALIDATION_FAILED", f"{where}에 {pii_phrase(kinds)}가 있습니다.",
-                       {"issues": [*pii_block, *(f"DATA:PII_IN_REASON:{k}" for k in reason_block)]})
+    if reason_block:
+        raise ApiError(400, "VALIDATION_FAILED", f"업로드 사유에 {pii_phrase(policy.block_types)}가 있습니다.", {"issues": [f"DATA:PII_IN_REASON:{k}" for k in reason_block]})
     # 예약(되살리기용 reservation_warnings)과 Job 이 같은 값을 갖도록 예약 전에 정규화
-    warnings = normalize_warning_codes([*warnings, *pii_warn, *(f"WARN:PII_IN_REASON:{k}" for k in reason_warn)])
+    warnings = normalize_warning_codes([*warnings, *(f"WARN:PII_IN_REASON:{k}" for k in reason_warn)])
     if mode == "new_version" and meta["doc_id"] != target:
         raise invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
     intake, tid, uploader = request.app.state.intake, trace_id(request), str(ctx.user_id)

@@ -465,10 +465,12 @@ def test_what_a_reviewer_let_stand_is_hidden_before_it_is_sent(world):
     """승인한 문서의 번호와 급여는 저장된 글에 그대로 있음: LLM 에게도, 검수함에 넣는 근거 글에도 가지 않음."""
     async def go(w):
         await w.doc("CAND-1", BODY + "\n지출결의서 담당은 010-2345-6789 이다.\n\n홍길동 과장의 연봉은 5,200만 원이다.\n")
+        await w.owner.execute("UPDATE document SET title = '담당 900101-1234567 안내'")
         w.reply = lambda asked: [item("지출결의서")]
         got = await w.run()
         assert got.done == 1 and await w.targets() == ["지출결의서"]
         asked = json.dumps(w.sent, ensure_ascii=False)
         kept = await w.owner.fetchval("SELECT string_agg(payload_json::text, '') FROM review_task")
-        assert "담당은 ●●●-●●●●-●●●● 이다" in asked and "연봉은 ●●●●●● ●이다" in asked and not any(value in asked + kept for value in ("2345-6789", "5,200"))
+        assert "담당은 ●●●-●●●●-●●●● 이다" in asked and "연봉은 ●●●●●● ●이다" in asked and not any(value in asked + kept for value in ("2345-6789", "5,200", "1234567"))
+        assert {s["title"] for s in w.sent} == {"담당 ●●●●●●-●●●●●●● 안내"}
     world(go)

@@ -1,7 +1,6 @@
 """접수에 남기는 경고 코드 가운데 받는 것."""
 from rag_pipeline.convert.errors import NOTICE
 from rag_shared.cleanse import LABELS
-from rag_shared.source_header import HEADER_TEXT_KEYS
 
 
 def normalize_warning_codes(warnings: list[str]) -> list[str]:
@@ -14,8 +13,6 @@ def normalize_warning_codes(warnings: list[str]) -> list[str]:
             result.append("WARN:UNKNOWN_KEY:redacted")
         else:
             match warning.split(":"):
-                case ["WARN", "PII_IN_HEADER", key, kind] if key in HEADER_TEXT_KEYS and kind in LABELS:
-                    result.append(warning)
                 case ["WARN", "PII_IN_REASON", kind] if kind in LABELS:  # 업로드 사유 경고(16차 2절 #7)
                     result.append(warning)
                 case _ if NOTICE.fullmatch(warning):  # 판에 남는 경고(변환 · 이관)

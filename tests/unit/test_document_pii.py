@@ -13,7 +13,7 @@ from rag_shared.version_header import render_header
 def places(title, body, titles=()):
     """(판의 글, 걸린 자리, 화면에 보일 줄)."""
     raw = render_header({"doc_id": "X-1", "title": title, "allowed_depts": ["FIN"]}) + body
-    found = look(title, body, titles)
+    found = look({"title": title}, body, titles)
     rows = found.in_raw(raw)
     assert look_again(raw, titles) == found and all(0 <= row.start < row.end <= len(raw) for row in rows)
     return raw, [(row.kind, raw[row.start:row.end]) for row in rows], in_lines(raw, rows)
@@ -24,7 +24,7 @@ def test_the_kinds_of_the_answer_are_the_kinds_of_the_rules():
 
 
 def test_a_clean_document_has_no_place():
-    assert places("여비 규정", "숙박비는 1박 100,000원이다.\n") [1:] == ([], []) and not look("여비 규정", "본문", ()).needs_review
+    assert places("여비 규정", "숙박비는 1박 100,000원이다.\n") [1:] == ([], []) and not look({"title": "여비 규정"}, "본문", ()).needs_review
 
 
 @pytest.mark.parametrize("title, shown", [("홍산 연봉 5200만원", "5200만원"), ("홍산: 연봉 5200만원 # 통지", "5200만원"), ("'홍산' 연봉 \"5200만원\"", "5200만원")])
@@ -37,20 +37,36 @@ def test_an_amount_in_the_title_is_found_in_the_header(title, shown):
 def test_a_title_the_header_writes_in_another_way_is_pointed_at_as_a_whole():
     title = "'홍산' 연봉: 오천이백"  # 머리말에는 따옴표가 두 개씩
     raw = render_header({"doc_id": "X-1", "title": title, "allowed_depts": ["FIN"]}) + "본문이다.\n"
-    [one] = DocumentPii(title=(Finding("salary", 0, len(title)),)).in_raw(raw)
+    [one] = DocumentPii(header=(("title", Finding("salary", 0, len(title))),)).in_raw(raw)
     assert raw[one.start:one.end] == "'''홍산'' 연봉: 오천이백'"
+
+
+def test_the_text_values_of_the_header_are_looked_at_like_the_body():
+    head = {"doc_id": "010-9999-8888", "title": "담당 900101-1234567 안내", "chapter_name": "성명: 홍길동 연봉: 52,000,000원", "source_org": "재무팀 010-2345-6789", "source_url": "https://a.test/900101-2345678",
+            "glossary_terms": ["정산", "4111-1111-1111-1111", "900101", "1234567"], "allowed_depts": ["FIN"]}
+    found = look(head, "본문이다.\n", ())
+    raw = render_header(head) + "본문이다.\n"
+    assert [raw[one.start:one.end] for one in found.in_raw(raw)] == ["900101-1234567", "52,000,000원", "010-2345-6789", "900101-2345678", "[정산, 4111-1111-1111-1111, '900101', '1234567']", "4111-1111-1111-1111"]
+    assert found.needs_review and found.warnings == ("WARN:CONVERT_PII_CARD_NUMBER:1", "WARN:CONVERT_PII_PHONE_NUMBER:1", "WARN:CONVERT_PII_RESIDENT_REGISTRATION_NUMBER:3", "WARN:SALARY_HIDDEN:1")
+    assert look_again(raw, ()) == found and not look({"title": "과장급 숙박비", "source_url": "https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=265959&efYd=20250223#0000"}, "본문이다.\n", ()).needs_review
+
+
+def test_a_long_list_of_terms_that_the_version_does_not_keep_has_no_place():
+    head = {"doc_id": "X-1", "title": "규정", "glossary_terms": ["010-2345-6789", *(f"용어{n:04}" for n in range(900))]}
+    found, raw = look(head, "본문이다.\n", ()), render_header(head) + "본문이다.\n"
+    assert "010-2345-6789" not in raw and found.needs_review and found.in_raw(raw) == []
 
 
 def test_the_warnings_tell_the_number_of_places_and_no_value():
     body = "## 제1조\n연락처 010-2345-6789, 010-3456-7890\n홍길동 과장의 연봉은 5,200만 원이다.\n\n## 제2조\n과장급 연봉은 4,100만 원이다.\n"
-    found = look("규정", body, ())
+    found = look({"title": "규정"}, body, ())
     assert found.warnings == ("WARN:CONVERT_PII_PHONE_NUMBER:2", "WARN:SALARY_HIDDEN:1", "WARN:SALARY_LEFT:1") and len(found.body) == 4
 
 
 def test_every_version_told_to_have_pay_has_a_place():
     """금액을 짚지 못한 절은 첫 줄."""
     for body in ("급여\n\n홍산 오천이백\n", "연봉 현황(단위: 백만원)\n\n| 이름 | 금액 |\n| 홍산 | 52 |\n", "월급은 삼백 오십만 원이다.\n"):
-        found = look("규정", body, ())
+        found = look({"title": "규정"}, body, ())
         assert bool(found.warnings) == bool(found.body) == found.needs_review, body
 
 

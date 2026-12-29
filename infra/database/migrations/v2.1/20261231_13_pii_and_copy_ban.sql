@@ -1,7 +1,8 @@
 -- Follow-up of 20261231_12.
 -- 1. public.fn_hide_rejected_text() names the blanks it leaves. \s follows the locale of the database: with some locales it also takes the
 --    wide blank and the no-break space, and the application (rag_shared/cleanse.py, hide) leaves only the six of ASCII. Both now write the
---    same text everywhere. Nothing else in the function changes. test_pii_review.py compares both.
+--    same text everywhere. test_pii_review.py compares both. A place found in the header is also hidden in the two columns of the version
+--    that copy it (source_org, source_url).
 -- 2. public.v21_guard_audit_action: rag_pipeline may also write doc_view, only with an actor, without a target person, for a named document
 --    and with via = version_original (the uploader or a reviewer downloads the original of a rejected version from the intake). The other
 --    rows are those of 20261231_06.
@@ -50,9 +51,11 @@ BEGIN
     FROM public.document_pii_finding WHERE version_id = NEW.version_id;
     FOR v_words IN
         SELECT substr(NEW.raw_markdown, start_at + 1, end_at - start_at) FROM public.document_pii_finding
-        WHERE version_id = NEW.version_id AND end_at <= strpos(NEW.raw_markdown, E'\n---\n')  -- in the header: the title
+        WHERE version_id = NEW.version_id AND end_at <= strpos(NEW.raw_markdown, E'\n---\n')  -- in the header
         ORDER BY end_at - start_at DESC  -- one may be the end of another: the longer one first
     LOOP
+        NEW.source_org := replace(NEW.source_org, v_words, regexp_replace(v_words, '[^ \t\n\v\f\r|-]', '●', 'g'));
+        NEW.source_url := replace(NEW.source_url, v_words, regexp_replace(v_words, '[^ \t\n\v\f\r|-]', '●', 'g'));
         UPDATE public.document d SET title = replace(d.title, v_words, regexp_replace(v_words, '[^ \t\n\v\f\r|-]', '●', 'g'))
         WHERE d.doc_id = NEW.doc_id AND strpos(d.title, v_words) > 0
           AND NOT EXISTS (SELECT FROM public.document_version v WHERE v.doc_id = d.doc_id AND v.version_status IN ('active', 'archived'));
