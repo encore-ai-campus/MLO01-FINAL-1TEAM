@@ -137,8 +137,12 @@ class RequestMetrics:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
+    @staticmethod
+    def _is_check(scope: Scope) -> bool:
+        return scope["path"] == PATH or CHECK in Headers(scope=scope)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"] == PATH or CHECK in Headers(scope=scope):
+        if scope["type"] != "http" or self._is_check(scope):
             return await self.app(scope, receive, send)
         started, answered = time.monotonic(), False
 

@@ -577,11 +577,11 @@ class Worker:
         # 틀린 설정과 죽은 서버는 나을 때까지 횟수를 늘리지 않고 마지막 간격으로 다시 봄: 소진으로 업로드를 잃지 않게.
         # 죽은 서버를 처음 만난 작업만 1 로: 기다리는 작업은 처음 하는 작업 뒤에 섬(`CLAIM_SQL`)
         delay = retry_delays[-1] if waits else retry_delays[job.attempt_count]
-        step = 0 if code == SETTING_INVALID or (is_down and job.attempt_count) else 1
+        stays = job.attempt_count > 0 if is_down else code == SETTING_INVALID
         log.warning("일시 오류, 다시 시도", extra={"event": "worker.retry", "trace_id": job.trace_id, "code": code})
         await conn.execute("UPDATE pipeline_job SET job_status = 'pending', attempt_count = attempt_count + $3, locked_at = NULL,"
                            " locked_by = NULL, next_run_at = now() + make_interval(secs => $2) WHERE job_id = $1 AND job_status = 'processing'",
-                           job.job_id, delay, step)
+                           job.job_id, delay, 0 if stays else 1)
         if is_down:
             self.servers.wait(job, code)
         else:
