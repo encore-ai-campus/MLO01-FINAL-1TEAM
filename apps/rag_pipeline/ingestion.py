@@ -170,7 +170,7 @@ def _check_access(
     now = existing if mode == "new_version" else None
     if mode == "new_version" and now is None:
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", "not_found")
-    level = now.security_level if now is not None and meta.get("security_level") in (None, "") else security_level(meta)
+    level = security_level(meta, now and now.security_level)
     answer = evaluate_upload(policy, granted(who, policy.rules), {**meta, "security_level": level}, now and asdict(now))
     if answer.hidden:  # 없는 문서와 같은 답. 까닭은 감사에만
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", answer.refused)

@@ -34,7 +34,7 @@ async def review_is_on(conn, job, new: Mapping[str, Any], now: Mapping[str, Any]
         return True
     ctx = AuthContext(principal_type="user", user_id=job.uploaded_by, status="ACTIVE", role=account["role"].upper(), dept_code=account["dept_code"],
                       extra_depts=account["extra_depts"], active_pack="", snapshot_at=datetime.now(KST))  # 팩은 이 판정에 쓰이지 않음
-    level = now["security_level"] if now is not None and not new.get("security_level") else security_level(new)
+    level = security_level(new, now and now["security_level"])
     return evaluate_upload(policy, granted(reader(ctx, view, roles), policy.rules), {**new, "security_level": level}, now) != PUBLISHED_AT_ONCE
 
 
