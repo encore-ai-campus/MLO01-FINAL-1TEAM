@@ -5,15 +5,16 @@
 """
 import re
 from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from functools import cached_property
 from itertools import accumulate
 from typing import NamedTuple
 
 from rag_shared.column_names import ColumnNames
-from rag_shared.person_names import People, Staff
+from rag_shared.person_names import Listed, People, Staff
 from rag_shared.salary_table import Tables
-from rag_shared.salary_words import ONLY_ONE, PAY, PERSONAL, RULE, WEAK_PAY, YEARLY, amount_spans, is_clear_amount, sentences
+from rag_shared.salary_words import ONLY_ONE, PAID, PAY, PERSONAL, RULE, WEAK_PAY, YEARLY, amount_spans, is_clear_amount, sentences
 from rag_shared.set_apart import closed_up
 
 SALARY_NOTICES = ("SALARY_HIDDEN", "SALARY_LEFT")  # 판의 경고 이름: 특정 사람의 급여, 확인이 필요한 것
@@ -160,19 +161,36 @@ class _Page:
 
     @cached_property
     def listed(self) -> _Marks:
-        """직원 명부에 있는 사람. 사번은 `사번` 이라는 말이나 급여를 말하는 글이 가까울 때만: 숫자뿐이면 다른 번호와 같을 수 있음."""
+        """직원 명부에 있는 사람."""
         marks = [False] * len(self.units)
-        for one in self._staff.places(self.text) if self._staff else ():
-            unit = self.unit_at(one.start)
-            marks[unit] |= not one.is_number or self._is_staff_number(self.window(one.start, one.start))
+        for one in self._staff_places:
+            marks[self.unit_at(one.start)] |= not one.needs_pay or self._is_told(self.window(one.start, one.start))
         return _Marks(marks)
 
-    def _is_staff_number(self, window: _Window) -> bool:
-        return self.pay.near(window) or self._numbered.near(window)
+    @cached_property
+    def _staff_places(self) -> list[Listed]:
+        return [*self._staff.places(self.text)] if self._staff else []
+
+    def is_staff_number(self, place: int) -> bool:
+        """그 수가 직원의 사번인지: 금액이 아님."""
+        return any(one.start <= place < one.end for one in self._staff_numbers.get(self.unit_at(place), ()))
 
     @cached_property
-    def _numbered(self) -> _Marks:
-        return self._marks(_STAFF_NUMBER.search)
+    def _staff_numbers(self) -> dict[int, list[Listed]]:
+        """토막 → 그 안의 사번."""
+        found = defaultdict(list)
+        for one in self._staff_places:
+            if one.is_number:
+                found[self.unit_at(one.start)].append(one)
+        return found
+
+    def _is_told(self, window: _Window) -> bool:
+        """급여를 말하는 글이나 `월 412만 원` 같은 금액, `사번` 이라는 말이 가까움."""
+        return self.pay.near(window) or self._hinted.near(window)
+
+    @cached_property
+    def _hinted(self) -> _Marks:
+        return self._marks(lambda unit: _STAFF_NUMBER.search(unit) or PAID.search(unit))
 
 
 def pay_scores(title: str, body: str, who: People, staff: Staff | None = None) -> tuple[list[Pay], list[Pay]]:
@@ -199,7 +217,7 @@ def _is_money(page: _Page, one: _Amount) -> bool:
         return page.in_units.near(window) and page.tables.is_about_people(one.start)
     if is_clear_amount(words):
         return True
-    if _NOT_MONEY.search(page.text[max(0, one.start - 12):one.end]) or page.tables.is_a_number(one.start):
+    if _NOT_MONEY.search(page.text[max(0, one.start - 12):one.end]) or page.tables.is_a_number(one.start) or page.is_staff_number(one.start):
         return False
     if one.is_paid or _says_pay(page, one):
         return True

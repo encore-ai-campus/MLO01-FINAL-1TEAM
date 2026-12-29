@@ -67,6 +67,40 @@ def test_the_same_name_counts_in_a_cell_or_before_a_title():
         assert [told(text) for text in (f"{name} 과장 300만 원", table(f"{name} | 300만 원"), f"{name}님께 300만 원")] == [UNSURE] * 3
 
 
+NAMES = ["옥정수", "박도윤", "김민지", "박지성", "이수한", "최은기", "유다이", "정다은", "Olivia Han"]  # 가운데 다섯은 흔한 끝 글자
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("shape", [
+    "{}의 내년도 연봉은 5,200만 원으로 한다.", "{}에 대한 연봉은 5,200만 원으로 한다.", "{}은 월 412만 원을 받는다.", "{}만 연봉 5,200만 원으로 조정한다.", "{}의 월 평균임금은 4,120,000원이다.",
+    "지난달 입사한 {}이 받는 기본급은 월 310만 원이다.", "내년도 연봉은 {}이 5,200만 원, 나머지는 동결이다.", "연봉 5,200만 원을 받는 사람은 {}이다.", "연봉 5,200만 원으로 계약한 사람은 {}입니다.", "{}, 연봉 5,200만 원", "{} 연봉 5,200만 원",
+    "성과급 700만 원은 {}에게 지급한다.", "성과급 700만 원은 {}으로 확정한다.", "마케팅팀 {}부터 연봉 5,200만 원을 적용한다.", "{}의 경우 연봉이 5,200만 원이다.", "인사팀은 {}까지 연봉 5,200만 원으로 맞춘다."])
+def test_a_name_on_the_list_is_known_whatever_follows_it(name, shape):
+    """명부에 있는 직원의 급여가 조사 하나 때문에 검수 없이 게시되지 않음."""
+    assert told(shape.format(name), Staff([(name, None)])) != NOT
+
+
+def test_a_name_of_two_letters_needs_a_title_or_a_word_of_pay():
+    """조사만 붙은 두 글자(`이용은` · `정원은`)는 다른 말과 가를 수 없음."""
+    who = Staff([("강솔", None), ("정원", None)])
+    assert [told(text, who) for text in ("강솔의 내년도 연봉은 5,200만 원", "강솔 과장은 연봉 5,200만 원", "성과급 700만 원은 강솔에게 지급한다", "정원은 12명, 인건비와 상여 7억 원이다")] == [PERSONS] * 3 + [NOT]
+
+
+def test_a_part_of_another_word_is_not_a_name():
+    who = Staff([("이지원", None), ("Han", None), ("박지성", None)])
+    assert [told(text, who) for text in ("이지원금 300만 원을 상여로 준다.", "Handle 연봉 5,200만 원", "Olivia Han 연봉 5,200만 원", "박지성향 조사 상여 300만 원")] == [NOT, NOT, PERSONS, NOT]
+
+
+@pytest.mark.parametrize("text", ["H190111의 연봉은 5,200만 원이다.", "사원H190111 연봉 5,200만 원", "h190111은 월 5,200만 원", "| H190111 | 연봉 | 5,200만 원 |"])
+def test_a_staff_number_may_be_followed_by_a_particle(text):
+    assert told(text, Staff([(None, "H190111")])) in (PERSONS, UNSURE)
+
+
+def test_a_staff_number_is_not_an_amount():
+    text = "성과급 지급 대상(사번)\n#30418 — 4,100,000원\nA1032 3300000 연봉\n상여는 30418원, 1,030,418원"
+    assert [text[one.start:one.end] for one in pay_scores("", text, people(), STAFF)[1]] == ["4,100,000원", "3300000", "30418원", "1,030,418원"]
+
+
 def test_the_title_counts_too():
     assert pay_scores("홍산 연봉 5200만원 통지", "본문", people(), STAFF)[0][0][:2] == (6, 12)
     assert told(table("성명 | 3월", "홍산 | 350"), title="2026년 3월 급여대장") == PERSONS and told("4월 10일 입금 1,036,000원", title="서지안 정산 내역") == UNSURE
@@ -115,3 +149,11 @@ def test_the_time_does_not_grow_with_the_number_of_staff():
         assert len(look({}, text, POLICY, staff).body) == 1_000
         took.append(time.process_time() - started)
     assert took[1] < took[0] + 0.5
+
+
+def test_many_people_with_the_same_first_word_take_no_longer():
+    names = [f"응우옌 {a} {b}" for a in "반티득꽝민탄안훙남롱빈란링타오바" for b in "가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허고노"][:450]
+    text = table("성명 | 월급여", *(f"{name} | 2,300,000" for name in names))
+    started = time.process_time()
+    assert len(look({}, text, POLICY, Staff([(name, None) for name in names])).body) == 450
+    assert time.process_time() - started < 2

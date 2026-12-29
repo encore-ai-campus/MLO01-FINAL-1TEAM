@@ -4,6 +4,7 @@ import unicodedata
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from functools import lru_cache
+from itertools import pairwise
 from typing import NamedTuple
 
 from rag_shared.salary_words import HONORIFIC, NAMED_HONORIFIC, PAY_WORDS, sentences
@@ -193,64 +194,82 @@ class People:
 
 # --- 직원 명부 ---
 _WORD = re.compile(r"[가-힣]+|[A-Za-z]+")
-_NUMBER = re.compile(r"(?<![\w-])[A-Za-z]{0,3}\d[\d-]{3,}(?![\w-])")
+_NUMBER = re.compile(r"(?<![A-Za-z0-9_,.-])[A-Za-z]{0,3}\d[\d-]{2,}\d(?![A-Za-z0-9_-]|[,.]\d|\s?[원십백천만억명건개])")  # 뒤에 한글이 와도 됨: `H190111의`
 _WEAK_END = "한이가만고지기성시"  # 이 글자로 끝나는 이름은 다른 말의 앞부분(`지원한` · `최우수`)과 같을 수 있음
-_AFTER_NAME = re.compile(rf"{_PARTICLE}?(?![가-힣])")
-_TITLE_AFTER = re.compile(rf"\s?(?:님|씨|귀하|{TITLES}|매니저|연구원)(?![가-힣]*급)|에게|께|(?:의)?\s?(?:20\d\d년\s?)?(?:{PAY_WORDS})")
+_STAFF_PARTICLE = "의|은|는|이|가|을|를|도|와|과|께서|께|에게|에서|에|으로|로|만|부터|까지|이며|이고|이나|이다|인|입니다|보다|처럼|한테|하고|이랑|랑"  # 명부에 있는 이름 뒤라 넓게 봄. 둘까지 겹침(`으로부터`)
+_AFTER_NAME = re.compile(rf"(?:{_STAFF_PARTICLE}){{0,2}}(?![가-힣A-Za-z])")
+_WHEN = r"(?:(?:20\d\d년도?|내년도?|올해|금년도?|작년|[상하]반기|계약|월)\s?)*"
+_TITLE_AFTER = re.compile(rf"\s?(?:님|씨|귀하|{TITLES}|매니저|연구원)(?![가-힣]*급)|에게|께|의?\s?{_WHEN}(?:{PAY_WORDS})")
 _CELL_AFTER = re.compile(r"\s{0,3}(?:[|\t(,:/<\n]|$)")
 _CELL_BEFORE = re.compile(r"(?:^|[|\t\n:：,/>])[ *]{0,3}$")
 
 
 class Listed(NamedTuple):
     start: int
+    end: int
     is_number: bool
+    needs_pay: bool  # 다른 번호나 다른 말의 앞부분과 같을 수 있어, 급여를 말하는 글이 가까울 때만 사람
 
 
 class Staff:
     """직원 명부의 이름과 사번. 문서 하나에 나온 것을 한 번에 찾음: 직원 수가 늘어도 낱말마다 집합에서 찾는 값만 듦. 이름과 사번은 밖으로 내지 않음."""
 
     def __init__(self, rows: Iterable[tuple[str | None, str | None]]) -> None:
-        self._names: defaultdict[str, list[tuple[str, ...]]] = defaultdict(list)  # 첫 낱말 → 이름의 낱말들
+        self._names: set[tuple[str, ...]] = set()  # 이름의 낱말들
+        self._counts: defaultdict[str, set[int]] = defaultdict(set)  # 첫 낱말 → 그 이름들의 낱말 수
         self._numbers = set()
         for name, number in rows:
-            words = _WORD.findall(unicodedata.normalize("NFC", name or "").casefold())
+            words = tuple(_WORD.findall(unicodedata.normalize("NFC", name or "").casefold()))
             if len("".join(words)) > 1:
-                self._names[words[0]].append(tuple(words))
+                self._names.add(words)
+                self._counts[words[0]].add(len(words))
             if number and _NUMBER.fullmatch(number):
                 self._numbers.add(number.upper())
-        self._longest = max(map(len, self._names), default=0)
+        self._longest = max((len(words[0]) for words in self._names), default=0)
 
     def places(self, text: str) -> Iterator[Listed]:
         for m in _NUMBER.finditer(text):
             if m[0].upper() in self._numbers:
-                yield Listed(m.start(), True)
-        for m in _WORD.finditer(text):
-            if self._is_name_at(text, m):
-                yield Listed(m.start(), False)
+                yield Listed(*m.span(), True, True)
+        words = [*_WORD.finditer(text)]
+        for i, m in enumerate(words):
+            if found := self._one_word(text, m) or self._many_words(text, words, i):
+                yield found
 
-    def _is_name_at(self, text: str, m: re.Match) -> bool:
-        """낱말의 처음이 이름인지."""
+    def _one_word(self, text: str, m: re.Match) -> Listed | None:
+        """낱말의 앞부분이 이름이고 뒤는 조사나 직함. 긴 이름부터."""
         word = m[0].casefold()
-        lengths = range(2, min(len(word), self._longest) + 1)
-        return any(self._goes_on(text, m, length, words[1:]) for length in lengths for words in self._names.get(word[:length], ()))
+        lengths = range(min(len(word), self._longest), 1, -1)
+        found = (_as_name(text, m.start(), m.start() + length) for length in lengths if (word[:length],) in self._names)
+        return next(filter(None, found), None)
 
-    def _goes_on(self, text: str, m: re.Match, length: int, rest: tuple[str, ...]) -> bool:
-        """이름의 첫 낱말 뒤가 이름의 나머지이거나, 이름이 끝나는 자리인지."""
-        if not rest:
-            return _is_whole_name(text, m.start(), m.start() + length)
-        pattern = r"\s+".join(("", *map(re.escape, rest))) + rf"(?:{_PARTICLE}|님|씨)?(?![가-힣A-Za-z])"
-        return length == len(m[0]) and re.match(pattern, text[m.end():m.end() + 80], re.I) is not None
+    def _many_words(self, text: str, words: list[re.Match], i: int) -> Listed | None:
+        """`응우옌 티 란` · `Olivia Han`. 낱말 사이는 빈칸."""
+        for count in self._counts.get(words[i][0].casefold(), ()):
+            *front, last = words[i:i + count]
+            is_apart = all(text[a.end():b.start()].isspace() for a, b in pairwise((*front, last)))
+            ends = self._ends_of([m[0].casefold() for m in front], last, text) if front and is_apart else ()
+            if ends:
+                return Listed(words[i].start(), last.start() + ends[0], False, False)
+        return None
+
+    def _ends_of(self, front: list[str], last: re.Match, text: str) -> list[int]:
+        """마지막 낱말에서 이름이 끝나는 자리."""
+        word = last[0].casefold()
+        return [length for length in range(len(word), 0, -1) if (*front, word[:length]) in self._names and _AFTER_NAME.match(text, last.start() + length)]
 
 
-def _is_whole_name(text: str, start: int, end: int) -> bool:
-    """이름 뒤에는 조사나 직함만. 두 글자 이름과 흔한 끝 글자의 이름은 뒤에 직함 · 급여 낱말이 오거나 칸이 이름만일 때만."""
+def _as_name(text: str, start: int, end: int) -> Listed | None:
+    """두 글자 이름은 뒤에 직함 · 급여 낱말이 오거나 칸이 이름만일 때만. 흔한 끝 글자의 이름에 조사가 붙었으면 급여를 말하는 글이 가까워야 함."""
     name, after = text[start:end], text[end:end + 20]
     if _CELL_AFTER.match(after):
         is_told = _CELL_BEFORE.search(text[max(0, start - 5):start]) is not None
     else:
         is_told = _TITLE_AFTER.match(after) is not None
-    is_common = len(name) < 3 or name[-1] in _WEAK_END
-    return is_told if is_common else is_told or _AFTER_NAME.match(after) is not None
+    if is_told:
+        return Listed(start, end, False, False)
+    is_whole = len(name) > 2 and _AFTER_NAME.match(after) is not None
+    return Listed(start, end, False, name[-1] in _WEAK_END) if is_whole else None
 
 
 @lru_cache(maxsize=8)
