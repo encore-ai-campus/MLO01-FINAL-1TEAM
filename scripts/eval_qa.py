@@ -12,7 +12,9 @@
 - 작업 폴더 하나가 실행 하나. `run.json` 에 설정과 시작 시각, 문항마다 `<문항>.jsonl`(이어 묻기는 `<문항>.after.<앞 문항>.jsonl`)에
   일어난 차례대로 한 줄씩: 질문 → 검색마다 → LLM 을 부를 때마다 → 최종 답 → 판정.
   판정 줄까지 있으면 끝난 문항. 다시 돌리면 끝난 문항은 건너뛰고, 멈춘 문항은 파일을 새로 써서 처음부터 다시 물음.
-  설정(코드·규칙·데이터 해시 포함)이 다르면 멈춤. 점수와 답변 파일(--ragas-export)은 끝날 때 이 폴더에서 뽑음.
+  검색 줄의 유사도 · 덮음을 `run.json` 의 기준값(`insufficient_*` · `r3_*`)과 견주면 근거 부족으로 막힌 까닭이 나옴.
+  설정(코드·규칙·데이터 해시 포함)이 다르면 멈춤. 점수와 답변 파일(--ragas-export)은 같은 줄에서 만듦.
+  한 폴더는 한 번에 하나만 돌릴 것(잠그지 않음).
 - 작업 폴더에는 질문 · 답변 · 청크의 원문이 들어가고 A급이 섞일 수 있음: 저장소 밖에서, 원문을 볼 수 있는 사람만 여는 폴더에 둘 것.
   결과 JSON 에는 문항 ID 단위 진단만 담음.
 
@@ -42,6 +44,7 @@ from eval_retrieval import actor, load_meta, open_engine, outside_repo, visible
 from eval_versions import code_files, file_sha256, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
+from rag_api.knowledge_engine import term_stats
 from rag_api.qa import service
 from rag_api.rules import values
 from rag_api.settings import departments
@@ -476,17 +479,16 @@ class Recording:
         return out
 
 
-async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx, sent: list[str] | None = None):
-    """한 문항을 qa.answer 로. `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
-    sent = [] if sent is None else sent
+async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx, sent: list[str]):
+    """한 문항을 qa.answer 로. LLM 에 넘기려고 고른 청크는 `sent` 에 넣음.
+    `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
     settings = service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
                                   max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
                                   review_cycle=DEFAULTS["document_review_cycle"])
-    response = await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
-                                    QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
-                                    ctx, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
-                                    on_evidence_selected=sent.extend)
-    return response, sent
+    return await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
+                                QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
+                                ctx, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
+                                on_evidence_selected=sent.extend)
 
 
 def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path) -> dict:
@@ -544,10 +546,20 @@ def found_chunks(res) -> list[dict]:
             for i, c in enumerate(res.chunks, 1)]
 
 
-def build_ragas_record(events: list[dict], case: dict, meta: dict[str, dict]) -> dict:
+def evidence_scores(res, question: str, cfg: Config) -> dict:
+    """근거 부족 판정(`term_stats.insufficient`)이 보는 값. 덮음은 앞 질문을 뺀 이번 질문의 낱말로 잼."""
+    tokens, stats = tokenize_ko(question), term_stats.current()
+    evidence = res.chunks[:cfg.qa_evidence_chunks]
+    return {"cosine": res.vector_top1_cosine, "coverage": term_stats.top_coverage(res, tokens, stats, cfg.insufficient_coverage_chunks),
+            # 아래 둘은 r3_mode 가 evidence_set 일 때 봄
+            "evidence_single_max": term_stats.top_coverage_chunks(evidence, tokens, stats),
+            "evidence_union": term_stats.evidence_union_coverage(evidence, tokens, stats)}
+
+
+def build_ragas_record(events: list[dict], meta: dict[str, dict]) -> dict:
     """끝난 문항의 줄에서 --ragas-export JSONL 1행. 저장소 밖 파일에만 기록하며 eval_ragas.py 가 A급 fail-closed 가드에 씀."""
     question, answer, judged = events[0], events[-2], events[-1]
-    expected_docs = list(case.get("expected_doc_ids") or [])
+    expected_docs = question["expected_doc_ids"]
     points = question["expected_answer_points"]
     level = lambda doc_id: meta[doc_id].get("security_level") if doc_id in meta else None
     cited = []
@@ -556,8 +568,8 @@ def build_ragas_record(events: list[dict], case: dict, meta: dict[str, dict]) ->
         cited = [found[cid] for cid in judged["evidence_chunks"]]
     return {
         "key": question["key"],
-        "id": case["id"],
-        "behavior": case["expected_behavior"],
+        "id": judged["id"],
+        "behavior": judged["behavior"],
         "question": question["question"],
         "answer_text": " ".join(s["text"] for s in answer["sentences"]),
         "contexts": [c["content"] for c in cited],
@@ -624,12 +636,12 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     if run and run["config"] != config:
         raise SystemExit(f"작업 폴더 {work} 의 설정(코드·데이터 해시 포함)이 지금과 다릅니다. 새 폴더를 주세요")
 
-    def ragas_lines() -> list[str]:
-        return [json.dumps(build_ragas_record(events, c, meta), ensure_ascii=False) for c in qa_cases
-                if (events := read_item(item_path(work, c["id"])))]
+    def ragas_line(events: list[dict]) -> str:
+        return json.dumps(build_ragas_record(events, meta), ensure_ascii=False)
 
     if ragas_export is not None and ragas_export.exists() and (
-            run is None or not set(filter(None, ragas_export.read_text(encoding="utf-8").split("\n"))) <= set(ragas_lines())):
+            run is None or not set(filter(None, ragas_export.read_text(encoding="utf-8").split("\n"))) <= {
+                ragas_line(events) for c in qa_cases if (events := read_item(item_path(work, c["id"])))}):
         raise SystemExit(f"{ragas_export} 에 이 작업 폴더의 것이 아닌 답변이 있습니다. 새 경로를 주세요")
     if run is None:
         run = {"config": config, "started_at": datetime.now(KST).isoformat(timespec="seconds")}
@@ -661,13 +673,14 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         async def spy(q, ctx, *, today):  # 계획이 실제로 쓴 마지막 검색 결과(근거 후보·lexemes)를 평가가 따로 잡음
             res = await real_retrieve(q, ctx, today=today)
             retrieved.append(res)
-            llm.write("search", query=q.text, strategy=q.strategy, chunks=found_chunks(res))
+            llm.write("search", query=q.text, strategy=q.strategy, **evidence_scores(res, q.question_text or q.text, cfg),
+                      status={"is_fallback": res.status.is_fallback, "reason_codes": res.status.reason_codes}, chunks=found_chunks(res))
             return res
         engine.retrieve = spy
         llm = Recording(LLMClient(cfg, approve=cfg.llm_transfer_policy.approval(llm_approval)))
         stack.push_async_callback(llm.llm.close)
 
-        rows = []
+        rows, answers = [], []
         for kind, case, prev in items:
             path = item_path(work, case["id"], prev["id"] if prev else None)
             if (events := read_item(path)) is None:
@@ -676,18 +689,21 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 analysis = service.analyze(case["query"], rules, qa_depts.name_parts)
                 case_status = analysis.case_status
                 key = f"{kind}:{case['id']}" + (f"<{prev['id']}" if prev else "")
+                lines = []
                 retrieved.clear()
                 with path.open("w", encoding="utf-8") as f:  # 앞서 멈춘 줄과 섞지 않게 새로 씀
                     def write(type_: str, **fields) -> None:
                         at = datetime.now(KST).isoformat(timespec="milliseconds")
-                        f.write(json.dumps({"type": type_, "at": at, **fields}, ensure_ascii=False) + "\n")
+                        lines.append(json.dumps({"type": type_, "at": at, **fields}, ensure_ascii=False))
+                        f.write(lines[-1] + "\n")
                         f.flush()
 
                     write("question", key=key, question=case["query"], previous_question=prev["query"] if prev else None,
+                          actor_dept=case["actor_dept"], expected_doc_ids=case.get("expected_doc_ids") or [],
                           expected_answer_points=[str(p) for p in case.get("expected_answer_points") or []])
                     llm.begin(write)
                     t = time.perf_counter()
-                    r, sent = await ask(engine, llm, rules, names, qa_depts, case, prev, ctx, llm.sent)
+                    r = await ask(engine, llm, rules, names, qa_depts, case, prev, ctx, llm.sent)
                     latency = round(time.perf_counter() - t, 2)
                     write("answer", result=r.result, sentences=[{"text": s.text, "citations": s.citations} for s in r.answer]
                           if r.result == "answered" else [])
@@ -702,19 +718,21 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                            "case_status": case_status,
                            "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
                            **inspect(r, retrieved[-1] if retrieved else None, llm.last,
-                                     cfg.qa_evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=sent)}
+                                     cfg.qa_evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=llm.sent)}
                     row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
                     row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,
                                                                                       case["expected_doc_ids"])
                     write("judgment", **row)
                 print(f"{key} {r.result} {latency}s", flush=True)
-                events = read_item(path)
+                events = [json.loads(line) for line in lines]
+            if kind == "main" and ragas_export is not None:
+                answers.append(ragas_line(events))
             rows.append({k: v for k, v in events[-1].items() if k not in ("type", "at")})
 
     if ragas_export is not None:
         ragas_export.parent.mkdir(parents=True, exist_ok=True)
         partial = ragas_export.with_name(ragas_export.name + ".tmp")
-        partial.write_text("".join(line + "\n" for line in ragas_lines()), encoding="utf-8")
+        partial.write_text("".join(line + "\n" for line in answers), encoding="utf-8")
         partial.replace(ragas_export)
     summary = summarize(rows, ref, graph_ref=graph_ref)
     summary["rag_ok"] = summary["ok"]

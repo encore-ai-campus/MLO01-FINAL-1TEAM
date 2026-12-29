@@ -308,7 +308,7 @@ def test_eval_calls_qa_answer_with_its_real_signature_and_no_audit_pool(monkeypa
         return "ok"
     monkeypatch.setattr(service, "answer", spy)
     case, prev = {"id": "Q1", "query": "정산 기한"}, {"id": "Q0", "query": "법인카드"}
-    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx")) == ("ok", [])
+    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx", [])) == "ok"
     args = seen[0]
     assert (args["req"].question, args["req"].previous_query, args["trace_id"]) == ("정산 기한", "법인카드", "qa-eval-Q1")
     assert args["pool"] is None and args["ip"] is None
@@ -326,7 +326,8 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
     case = {"id": "Q1", "query": "정산"}
 
     def evaluate(res, llm):
-        return asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, FIN))
+        sent = []
+        return asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, FIN, sent)), sent
 
     llm = FakeLLM(reply=lambda ids: {"status": "answered", "answer": [
         {"text": "유효한 인용", "citations": [ids[0]]},
@@ -406,7 +407,7 @@ def evaluation(tmp_path, monkeypatch):
 
 def fake_evaluation(tmp_path, monkeypatch, questions):
     """`eval_qa.main` 을 DB · LLM 없이 돌림. 번호가 N 인 문항은 근거 부족이고, 답이 있는 문항마다 이어 묻기 줄이 하나씩 생김.
-    `reply` 는 LLM 이 낼 문장(예외면 실패), `calls` 는 LLM 을 부른 수."""
+    `reply` 는 LLM 이 낼 문장(예외면 실패, 함수면 몇 번째로 불렀는지를 받아 그 둘 중 하나를 냄), `calls` 는 LLM 을 부른 수."""
     import dataclasses
     from contextlib import asynccontextmanager
 
@@ -458,11 +459,12 @@ def fake_evaluation(tmp_path, monkeypatch, questions):
 
         async def parse(self, messages, schema, *, scope=None, transmission=None):
             state.calls += 1
-            if isinstance(state.reply, Exception):
-                raise state.reply
+            reply = state.reply(state.calls) if callable(state.reply) else state.reply
+            if isinstance(reply, Exception):
+                raise reply
             transmission.latency_s = 0.05
             return schema.model_validate({"status": "answered", "answer": [
-                {"text": state.reply, "citations": [found[0].chunk_id]}, {"text": "인용이 틀린 문장", "citations": ["E9"]}]})
+                {"text": reply, "citations": [found[0].chunk_id]}, {"text": "인용이 틀린 문장", "citations": ["E9"]}]})
 
         async def close(self):
             pass
@@ -553,6 +555,39 @@ def test_question_file_tells_what_happened_in_order(evaluation):
     result = (evaluation.tmp / "out.json").read_text(encoding="utf-8")
     assert not any(text in result for text in ("정산", "구내식당", "본문", "인용이 틀린", "포인트"))
     assert not {"type", "at", "sentences"} & json.loads(result)["questions"][0].keys()
+
+
+def test_question_file_alone_says_why_it_was_blocked_or_wrong(evaluation):
+    """막힌 까닭은 검색 줄의 값과 `run.json` 의 기준값으로, 틀린 까닭은 질문 줄의 정답 문서 · 부서로."""
+    evaluation.run()
+    work = evaluation.tmp / "work"
+    config = json.loads((work / "run.json").read_text(encoding="utf-8"))["config"]
+    assert (config["insufficient_coverage_min"], config["insufficient_cosine_min"], config["r3_mode"]) == (0.40, 0.21, "legacy")
+    question, search, *_ = jsonl(work / "Q1.jsonl")
+    assert (question["expected_doc_ids"], question["actor_dept"]) == (["A"], "FIN")
+    assert {k: search[k] for k in ("cosine", "coverage", "evidence_single_max", "evidence_union")} == {
+        "cosine": 0.9, "coverage": 1.0, "evidence_single_max": 1.0, "evidence_union": 1.0}
+    assert search["status"] == {"is_fallback": False, "reason_codes": []}
+    for name in ("N1", "N1.after.Q1"):
+        searches = [e for e in jsonl(work / f"{name}.jsonl") if e["type"] == "search"]
+        # 완화 재검색도 앞 질문을 뺀 이번 질문의 낱말로 잼(`qa.answer` 의 판정과 같음)
+        assert all((s["cosine"], s["coverage"]) == (0.1, 0.0) for s in searches)
+    assert jsonl(work / "N1.jsonl")[0]["expected_doc_ids"] == []
+
+
+def test_answer_file_is_made_from_the_rows_that_were_scored(evaluation, monkeypatch):
+    """도는 동안 다른 실행이 같은 폴더의 문항 파일을 비워도 점수에 있는 문항이 답변 파일에서 빠지지 않음."""
+    first = evaluation.tmp / "work" / "Q1.jsonl"
+
+    def reply(nth):
+        if nth == 2:
+            first.write_text("")
+        return "정산 기한은 5일입니다."
+
+    evaluation.reply = reply
+    assert evaluation.run() == (0, 2)
+    scored = json.loads((evaluation.tmp / "out.json").read_text(encoding="utf-8"))["questions"]
+    assert [r["key"] for r in jsonl(evaluation.tmp / "ragas.jsonl")] == [q["key"] for q in scored] == ["main:Q1", "main:Q2", "main:N1"]
 
 
 def test_failed_llm_call_is_kept_with_what_was_found(evaluation):
