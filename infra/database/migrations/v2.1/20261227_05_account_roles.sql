@@ -14,7 +14,6 @@
 -- rag_pipeline may read three more columns of user_account: role, dept_code and extra_depts. Right before it publishes, the worker asks
 -- again whether the uploads of this person are reviewed. The grant is here and not in 20261227_06 because this increment is released
 -- before the worker, and 20261227_06 after it: a new worker without the grant could publish nothing.
--- Undo of the grant: infra/database/proposals/v2.4/upload-formats-review.rollback.sql
 -- rag_app may read account_role and add names. Nobody deletes a name: a role taken out of the settings just does nothing.
 -- Release order: this increment, then every application, intake and worker instance, then save roles or appoint a company_admin. An
 -- application of an older release answers 503 to an account with a new role and does not start when a rule names one.

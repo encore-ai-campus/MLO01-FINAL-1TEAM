@@ -5,7 +5,6 @@ psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U post
 mig_file="infra/database/migrations/v2.1/20261227_06_doc_align.sql"
 data_file="infra/database/proposals/v2.4/doc-align.data.sql"
 rollback_file="infra/database/proposals/v2.4/upload-formats-review.rollback.sql"
-reads="SELECT 'reads ' || string_agg(attname, ',' ORDER BY attname) FROM pg_attribute WHERE attrelid = 'public.user_account'::regclass AND attnum > 0 AND NOT attisdropped AND has_column_privilege('rag_pipeline', attrelid, attnum, 'SELECT')"
 state() {
     psql_fixture -c "SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_check_setting_document_review_cycle(jsonb)'::regprocedure, 'public.fn_check_setting_upload_review_permissions(jsonb)'::regprocedure) ORDER BY 1"
     psql_fixture -c "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conname = 'chk_system_setting_upload_formats'"
@@ -13,7 +12,6 @@ state() {
     psql_fixture -c "SELECT task_id, task_type, target_id, target_dept_owner, reason, status FROM public.review_task ORDER BY task_id"
     psql_fixture -c "SELECT doc_id, is_admin_review_needed, review_reason, updated_at FROM public.document ORDER BY 1"
     psql_fixture -c "SELECT assertion_id, subject_name, object_name FROM public.knowledge_assertion ORDER BY 1"
-    psql_fixture -c "$reads"
 }
 
 # 1. Owners and grants: both functions stay with the migration role; rag_pipeline reads and adds terms but changes none.
@@ -173,8 +171,6 @@ output=$({
 undone='{"review": ["pdf", "docx"], "allowed": ["md", "pdf", "docx"], "max_pages": 7, "timeout_seconds": 60}'
 test "$output" = "$(psql_fixture -c "SELECT '$review_row'::jsonb::text")"$'\n'"$undone"$'\n'"$undone"
 test "$(state)" = "$before"
-#    The undo takes back the account columns the older worker does not read, and only those.
-test "$({ printf 'BEGIN;\nSET LOCAL ROLE rag_db_migrator;\n'; undo; printf 'RESET ROLE;\n%s;\nROLLBACK;\n' "$reads"; } | psql_fixture)" = 'reads status,user_id'
 #    A ban the older release cannot read stops the undo, which names the setting and changes no row. An ordinary ban does not stop it.
 both="SELECT string_agg(setting_key || ' ' || version || ' ' || setting_value, E'\n' ORDER BY setting_key) FROM public.system_setting WHERE setting_key IN ('upload_formats', 'upload_review_permissions');"
 undo_with() {  # the bans of the stored rules; prints both rows before and after the undo

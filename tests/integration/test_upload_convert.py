@@ -9,6 +9,7 @@ from company_rules import COMPANIES
 from convert_files import docx, lines, pdf
 from fakes import real_tokenizer_path
 from formats_common import FILES, FIRST, FORM, SECOND, site
+from integration_common import MIGRATIONS
 from test_api_documents_admin import _as
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_worker import CountingEmbedder
@@ -25,6 +26,7 @@ from rag_pipeline.storage import S3OriginalStore
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.policy_settings import read_policy
 
+UNDO = MIGRATIONS.parents[1] / "proposals" / "v2.4" / "upload-formats-review.rollback.sql"
 MD = "## 제1조 (목적)\n{}번째 규정이다.\n"
 
 
@@ -267,6 +269,24 @@ def test_the_worker_reads_only_who_uploaded(on_site):
             for column in ("password_hash", "email", "login_id", "employee_no", "external_ad_id", "name", "*"):
                 with pytest.raises(asyncpg.InsufficientPrivilegeError):
                     await conn.fetch(f"SELECT {column} FROM user_account")
+    on_site(go)
+
+
+def test_the_worker_publishes_after_the_undo_and_the_increment_again(on_site):
+    """앞 앱으로 되돌리는 SQL 을 돌리고 증분 20261227_06 만 다시 넣음(05 는 다시 적용되지 않음). 권한을 손대지 않아도 새 워커가 바로 게시."""
+    async def go(s):
+        shape = "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'chk_system_setting_upload_formats'"
+        newest = await s.owner.fetchval(shape)
+        await s.owner.execute(UNDO.read_text(encoding="utf-8"))
+        assert await s.owner.fetchval(shape) != newest
+        await s.owner.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {(MIGRATIONS / '20261227_06_doc_align.sql').read_text(encoding='utf-8')} COMMIT")
+        assert await s.owner.fetchval(shape) == newest
+        await company(s, REVIEW_OFF)
+        got = await exempt(s, "md")
+        await s.run()
+        result = await s.result(got["job_id"])
+        assert (result["outcome"], result["result_code"]) == ("done", None)
+        assert (await s.version(got["doc_id"]))["version_status"] == "active"
     on_site(go)
 
 
