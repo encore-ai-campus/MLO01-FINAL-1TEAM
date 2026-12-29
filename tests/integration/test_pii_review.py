@@ -237,6 +237,28 @@ def test_the_header_is_reviewed_and_hidden_like_the_body(on_site):  # noqa: F811
     on_site(go)
 
 
+def test_a_title_in_another_form_of_letters_is_found_and_hidden(on_site):  # noqa: F811
+    """풀어 쓴 한글(맥의 파일 이름), 탭으로 갈라진 번호. 찾은 글과 저장한 글이 같아야 반려한 뒤 문서의 제목과 출처에도 남지 않음."""
+    async def go(s):
+        apart = unicodedata.normalize("NFD", "홍길동 과장 연봉 5,200만원 안내")
+        for n, (values, words, shown) in enumerate((({"title": apart}, "5,200", "홍길동 과장 연봉 ●●●●●●● 안내"), ({"title": "담당 900101\t1234567 안내", "source_org": "재무팀 900101\t1234567"}, "1234567", "담당 ●●●●●● ●●●●●●● 안내"))):
+            _, waiting = await uploaded(s, f"## 제{n}조\n\n본문이다.\n", "글.md", **values)
+            assert waiting["version_status"] == "pending_review" and "document" in await tables_with(s.owner, (words,))
+            assert (await decide(s, waiting, "reject", reason="지움")).status_code == 200
+            assert await tables_with(s.owner, (words,)) == set() and (await s.call("GET", f"/{waiting['doc_id']}")).json()["title"] == shown
+    on_site(go)
+
+
+def test_the_pay_of_an_employee_waits_for_a_reader_whatever_follows_the_name(on_site):  # noqa: F811
+    async def go(s):
+        await s.owner.execute("INSERT INTO user_account (login_id, name, employee_no, requested_dept_code, role, status)"
+                              " SELECT 'p' || n, name, 'H19011' || n, 'HR', 'employee', 'inactive' FROM unnest(ARRAY['김민지', '옥정수', '박지성']) WITH ORDINALITY AS t(name, n)")
+        for n, text in enumerate(("김민지의 내년도 연봉은 5,200만 원으로 한다.", "옥정수에 대한 월 급여는 3,050,000원이다.", "박지성은 월 412만 원을 받는다.", "성과급 700만 원은 옥정수로 확정한다.", "H190111의 연봉은 5,200만 원이다.")):
+            _, waiting = await uploaded(s, f"## 제{n}조\n\n{text}\n", "글.md", title=f"인사위원회 회의록 {n}")
+            assert waiting["version_status"] == "pending_review", text
+    on_site(go)
+
+
 def test_two_amounts_in_a_title_are_both_gone_after_the_rejection(on_site):  # noqa: F811
     """하나가 다른 것의 꼬리: 짧은 것을 먼저 가리면 긴 것의 앞자리가 남음."""
     async def go(s):

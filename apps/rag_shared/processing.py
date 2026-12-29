@@ -4,6 +4,7 @@
 규칙: W1-R4-03A v0.6 4.1(오류 코드)·4.5(분기 표), 경계 계약 v2.0.1 3.5(임베딩 재사용)·4.5(버전 번호)·5.2(해시)·5.4(검사).
 """
 import re
+import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -11,10 +12,12 @@ from typing import Any, Literal
 from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, Cut, TooManyChunks, chunk_markdown
 from rag_shared.cleanse import cleanse, without_format_characters
 from rag_shared.source_check import validate_source
+from rag_shared.source_header import HEADER_TEXT_KEYS
 from rag_shared.version_header import content_hash, parse_source, version_id
 
 BranchKind = Literal["skip", "new_doc", "version_up", "stage_pending", "failed"]
 _VERSION = re.compile(r"v(\d+)\.(\d+)")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 @dataclass(frozen=True)
@@ -56,15 +59,23 @@ class Processed:
     warnings: tuple[str, ...] = ()
 
 
+def _plain(value: Any) -> Any:
+    """본문의 `cleanse` 처럼 완성형 한글로, 탭 · 제어 문자는 빈칸으로. 판의 머리말과 문서 · 판의 칸이 같은 글이라야 걸린 자리를 모두 가릴 수 있음."""
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    return _CONTROL.sub(" ", unicodedata.normalize("NFC", value)).strip() if isinstance(value, str) else value
+
+
 def read_source(text: str) -> Source:
-    """원본(텍스트 모드로 읽어 BOM·줄바꿈을 맞춘 글) → 머리말·본문. 다른 형식은 워커가 먼저 글로 바꿔 넘김(`convert_step`)."""
+    """원본(텍스트 모드로 읽어 BOM·줄바꿈을 맞춘 글) → 머리말·본문. 다른 형식은 워커가 먼저 글로 바꿔 넘김(`convert_step`).
+    머리말의 글 칸은 접수 · 이관 · 워커가 모두 여기서 같은 꼴로 읽음."""
     if not text.startswith("---"):
         return Source({}, text.strip(), False)
     try:
         meta, body = parse_source(text)
     except ValueError:
         return Source({}, text.strip(), False, "DATA:FRONTMATTER_PARSE")
-    return Source(meta, body, True)
+    return Source(meta | {key: _plain(meta[key]) for key in HEADER_TEXT_KEYS if key in meta}, body, True)
 
 
 def _is_same_content(prev: Previous, digest: str | None) -> bool:

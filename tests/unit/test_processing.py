@@ -1,4 +1,6 @@
 """문서 처리 단계: 문서 유입 분기(W1-R4-03A 4.5), 버전 번호(경계 계약 4.5), 임베딩 재사용(3.5), 처리 단계 잇기."""
+import unicodedata
+
 import pytest
 from fakes import cut_by
 
@@ -123,3 +125,10 @@ def test_processing_reports_token_limit_as_a_distinct_data_error(kure):
 def test_process_ignores_header_doc_version_in_operation(kure):
     seeded = read_source(TEXT.replace("dept_owner: FIN", "dept_owner: FIN\ndoc_version: v3.2"))
     assert process_document(seeded, None, departments=DEPTS, cut=cut_by(kure)).doc_version == "v1.0"  # 운영 적재는 번호를 매김(4.5)
+
+
+def test_the_text_values_of_the_header_are_read_like_the_body():
+    """풀어 쓴 한글은 완성형으로, 탭과 제어 문자는 빈칸으로: 판의 머리말과 문서의 칸이 같은 글이라야 걸린 자리를 모두 가림."""
+    title = unicodedata.normalize("NFD", "홍길동 과장 연봉")
+    meta = read_source(f"---\ndoc_id: IT-HR-001\ntitle: {title}\t5,200만원\x07\nsource_org: 가\x01나\nglossary_terms: [{title}, 나]\neffective_from: 2026-01-01\n---\n본문").meta
+    assert (meta["title"], meta["source_org"], meta["glossary_terms"]) == ("홍길동 과장 연봉 5,200만원", "가 나", ["홍길동 과장 연봉", "나"]) and meta["doc_id"] == "IT-HR-001"
