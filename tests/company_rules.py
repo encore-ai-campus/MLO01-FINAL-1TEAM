@@ -43,6 +43,8 @@ COMPANIES = {
 
 # 게시된 문서가 있어야 하는 시험의 설정: 시스템 관리자의 검수를 끈 회사(기본값은 켜짐)
 ADMIN_PUBLISHES = UploadReviewPermissions.model_validate(company(ADMIN, MANAGER, WORKERS))
+# 접수를 거치지 않고 부서 관리자의 이름으로 바로 게시하는(종류도 바꾸는) 시험의 설정. 워커가 게시 직전에 그 사람의 검수를 다시 봄
+MANAGER_PUBLISHES = UploadReviewPermissions.model_validate(company(ADMIN, rule(["DEPT_MANAGER"], "own_dept", ADMIN["actions"]), WORKERS))
 
 KINDS = ("official_policy", "ojt_guide", "standard_template", "benchmark_reference")
 ACTIONS = ("upload_new", "upload_version", "change_doc_type", "publish_new", "publish_version", "approve", "reject")

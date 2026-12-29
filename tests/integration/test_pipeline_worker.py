@@ -12,7 +12,7 @@ import asyncpg
 import httpx
 import openai
 import pytest
-from company_rules import ADMIN_PUBLISHES
+from company_rules import ADMIN_PUBLISHES, MANAGER_PUBLISHES
 from integration_accounts import LOGIN
 from integration_common import FakeEmbedder
 from fakes import real_tokenizer_path
@@ -112,7 +112,7 @@ async def result(pool, job: Job):
 
 
 def make(pool, store, tok, embedder=None, **kw) -> W.Worker:
-    return W.Worker(pool, store, embedder or CountingEmbedder(), tok, **kw)
+    return W.Worker(pool, store, embedder or CountingEmbedder(), tok, **{"upload_review_policy": MANAGER_PUBLISHES} | kw)
 
 
 @pytest.mark.parametrize(("doc_id", "body", "limit", "reason", "expected_chunks"), [

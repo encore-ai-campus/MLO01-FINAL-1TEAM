@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import asyncpg
 import pytest
+from company_rules import MANAGER_PUBLISHES
 from fakes_pack import add_vectors, concept, document, law, write_pack
 from integration_common import fake_vec, keep_process_dictionary
 from jobs_common import caller
@@ -164,7 +165,7 @@ def test_a_pack_document_equals_the_uploaded_one(tmp_path):
     async def uploaded():
         async with database() as bench, role_pool(bench.db, "rag_pipeline", max_size=3) as pool:
             await upload(pool, store := MemoryOriginalStore(), text, A)
-            assert await run_all(pool, Worker(pool, store, CountingEmbedder(), TOKENIZER)) == 1
+            assert await run_all(pool, Worker(pool, store, CountingEmbedder(), TOKENIZER, upload_review_policy=MANAGER_PUBLISHES)) == 1
             return await rows(bench)
 
     async def packed():
