@@ -8,7 +8,7 @@ from functools import lru_cache
 from itertools import pairwise
 from typing import NamedTuple
 
-from rag_shared.salary_words import HONORIFIC, NAMED_HONORIFIC, PAY_WORDS, sentences
+from rag_shared.salary_words import HONORIFIC, NAMED_HONORIFIC, OF_A_GRADE, PAY_WORDS, sentences
 
 TITLES = "사원|주임|대리|과장|차장|부장|팀장|실장|본부장|이사|상무|전무|사장|대표|선임|책임|수석"
 # ponytail: 직함 앞이 이름인지는 말 목록으로만 거름. 기준표가 이 목록 밖의 말을 쓰면 잘못 가림 → 사례가 나오면 목록에 더함
@@ -99,7 +99,7 @@ class People:
         self.titles = frozenset((*TITLES.split("|"), *("".join(title.split()).lower() for title in added)))  # 표의 이름표와 견주는 꼴
         self._not_names, self._after_title, self._other_words = (words | self.titles for words in (NOT_NAMES, AFTER_TITLE, _OTHER_WORDS))
         self._stems = _KNOWN_WORDS | self.titles
-        self._named_title = re.compile(rf"([가-힣]{{1,4}})\s+(?:{titles})(?!회|[가-힣]*급)")  # 이름 + 공백 + 직함. "과장급" · "이사회"는 아님
+        self._named_title = re.compile(rf"([가-힣]{{1,4}})\s+(?:{titles})(?!회|{OF_A_GRADE})")  # 이름 + 공백 + 직함. "과장급" · "이사회"는 아님
         self._titled_name = re.compile(rf"(?:{titles})(?=\s+({_SURNAME}[가-힣]{{1,2}}){_PARTICLE}?(?![가-힣]))")
         self._name_title = re.compile(rf"(?:({_SURNAME}[가-힣○]{{1,2}})[\s/·,]+|({_SURNAME}[가-힣○]{{2}}))(?:{titles})")
         self._title_name = re.compile(rf"(?:{titles})[\s/·,]+({_SURNAME}[가-힣○]{{2}})")
@@ -211,7 +211,7 @@ _STAFF_PARTICLE = "의|은|는|이|가|을|를|도|와|과|께서|께|에게|에
 _NUMBER = re.compile(r"(?<![A-Za-z0-9_,.-])[A-Za-z]{0,3}\d[\d-]{2,}\d(?![A-Za-z0-9_-]|[,.]\d|[원십백천만억명건개])")  # 뒤에 한글이 와도 되고 붙여 쓴 단위만 아님: `H190111의`
 _AFTER_NAME = re.compile(rf"(?:{_STAFF_PARTICLE}){{0,2}}(?![가-힣A-Za-z])")
 _WHEN = r"(?:(?:20\d\d년도?|내년도?|올해|금년도?|작년|[상하]반기|계약|월)\s?)*"
-_TITLE_AFTER = re.compile(rf"\s?(?:님|씨|귀하|{TITLES}|매니저|연구원)(?![가-힣]*급)|에게|께|의?\s?{_WHEN}(?:{PAY_WORDS})")
+_TITLE_AFTER = re.compile(rf"\s?(?:님|씨|귀하|{TITLES}|매니저|연구원)(?!{OF_A_GRADE})|에게|께|의?\s?{_WHEN}(?:{PAY_WORDS})")
 _CELL_AFTER = re.compile(r"\s{0,3}(?:[|\t(,:/<\n]|$)")
 _CELL_BEFORE = re.compile(r"(?:^|[|\t\n:：,/>])[ *]{0,3}$")
 

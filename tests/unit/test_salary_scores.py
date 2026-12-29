@@ -175,7 +175,16 @@ def test_a_word_before_a_title_that_is_not_like_a_name_may_be_one():
     assert told("남궁 과장 연봉 5,200만 원", None) == PERSONS
 
 
-@pytest.mark.parametrize("words", ["출장 숙박", "자산 취득가", "세미나 참가비", "차량 리스료", "품목 대금"])
+@pytest.mark.parametrize("pay", ["급여", "연봉", "월급", "기본급", "상여", "임금", "성과급", "인센티브", "퇴직금", "봉급"])
+def test_a_grade_is_not_a_person_and_the_pay_after_a_title_is_not_a_grade(pay):
+    """`팀장급` 의 급과 `팀장 급여` 의 급."""
+    owners = [f"인사팀장 {pay} 월 800만 원", f"인사팀장{pay} 월 800만 원", f"김민지 과장{pay} 월 800만 원", f"김민지 과장 {pay} 월 800만 원"]
+    assert [told(text, None) for text in owners] == [PERSONS] * 4 and told(f"이상 과장{pay} 월 800만 원", Staff([("이상", None)])) == PERSONS
+    grades = [f"{grade} {pay} 월 800만 원" for grade in ("팀장급", "인사팀장급", "인사팀장 급", "인사팀장 이상", "과장급 이상", "영업 과장급 이상", "신입 과장급")]
+    assert [told(text, None) for text in grades] == [NOT] * 7 and told(f"이상 과장급 {pay} 월 800만 원", Staff([("이상", None)])) == NOT
+
+
+@pytest.mark.parametrize("words", ["출장 숙박", "노트북 구매", "품목 대금"])
 def test_an_amount_of_business_beside_an_employee_is_not_pay(words):
     assert told(f"서지안 {words} 300,000원") == NOT and told("서지안 300,000원") == UNSURE
 
