@@ -155,7 +155,7 @@ class People:
     def _is_titled(self, unit: str) -> bool:
         """이름 + 직함. 표의 줄에는 `정규직 사원` 같은 종류가 많아 성만 적은 것(`강 대리`)이나 틀림없는 이름만."""
         if "|" not in unit:
-            return self._has_titled_word(unit, lambda name: self.is_name(name, name) and not self._is_a_word(name) if len(name) > 1 else name in SURNAMES)
+            return self.names_someone_like_a_name(unit)
         names = [m[1] for pattern in (self._named_title, self._titled_name) for m in pattern.finditer(unit)]
         clear = [name for name in names if self.is_clear_name(name, name)]
         return any(name in SURNAMES for name in names) or any(_without_particle(name) not in self._after_title for name in clear)
@@ -181,6 +181,10 @@ class People:
     def _has_titled_name(self, unit: str) -> bool:
         """직함 + 이름. `이상은` 처럼 말 + 조사로도 읽히면 이름으로 보지 않음."""
         return any(self._after_title.isdisjoint((m[1], _without_particle(m[1]))) for m in self._titled_name.finditer(unit))
+
+    def names_someone_like_a_name(self, unit: str) -> bool:
+        """직함 앞의 말이 이름의 꼴이나 성 한 글자."""
+        return self._has_titled_word(unit, lambda name: self.is_name(name, name) and not self._is_a_word(name) if len(name) > 1 else name in SURNAMES)
 
     def names_a_person(self, unit: str) -> bool:
         """`성명: 이름`, 이름 + 직함이나 직함 + 이름. 직함 앞의 말이 이름의 꼴이 아니어도: 견줄 명부가 없는 곳에서 봄."""

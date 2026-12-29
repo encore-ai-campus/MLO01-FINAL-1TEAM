@@ -135,8 +135,9 @@ class Page:
 
     def _is_someone(self, unit: str) -> bool:
         """명부가 없는 곳(저절로 가리는 사유 · 질문 · 내보내기)에서는 직함 앞의 말이 이름의 꼴이 아니어도 사람."""
-        if self._staff is None and "|" not in unit:
-            return self.who.is_someone(unit) or self.who.names_a_person(unit)
+        if self._staff is None:  # 표의 줄에는 `정규직 사원` 같은 종류가 많아 이름의 꼴까지만
+            names = self.who.names_someone_like_a_name if "|" in unit else self.who.names_a_person
+            return self.who.is_someone(unit) or names(unit)
         return self.who.is_someone(unit)
 
     @cached_property

@@ -31,6 +31,13 @@ def test_a_rule_without_a_person_stays(text):
     assert masked(text) == cleanse(text)
 
 
+@pytest.mark.parametrize("rows", [("김합성 과장 급여 | 5,200만 원",), ("구분 | 연봉", "김합성 과장 | 5,200만 원"), ("이름 없는 표 | 급여", "강 대리 | 5,200만 원"), ("비고 | 상여", "팀장 표가온 | 5,200만 원")])
+def test_a_name_with_a_title_in_a_cell_is_hidden(rows):
+    """저절로 가리는 곳에는 명부가 없어, 표에서도 이름의 꼴이면 사람."""
+    text = table(*rows)
+    assert masked(text) == text.replace("5,200만 원", "[급여]")
+
+
 def test_a_rare_name_needs_a_title():
     assert masked("탁봄 매니저의 연봉은 5,200만 원") == "탁봄 매니저의 연봉은 5,200만 원"
     assert not people().is_clear_name("탁봄매니저", "탁봄 매니저") and people().is_clear_name("김민준매니저", "김민준 매니저")
