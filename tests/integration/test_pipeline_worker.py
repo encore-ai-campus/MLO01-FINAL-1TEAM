@@ -12,9 +12,9 @@ import asyncpg
 import httpx
 import openai
 import pytest
-from company_rules import ADMIN_PUBLISHES
+from company_rules import ADMIN_PUBLISHES, MANAGER_PUBLISHES
 from integration_accounts import LOGIN
-from integration_common import FakeEmbedder
+from integration_common import FakeEmbedder, intake_basis
 from fakes import real_tokenizer_path
 from openapi_check import check, sse_items
 from requester import headers, install, requester
@@ -89,9 +89,10 @@ async def upload(pool, store: MemoryOriginalStore, text: str, doc_id: str) -> Jo
     data = text.encode()
     job = Job(str(uuid.uuid4()), uploader, doc_id, f"s3://{store.bucket}/{doc_id}.md", None, hashlib.sha256(data).hexdigest(), str(uuid.uuid4()),
               trace_id="adm-w")
+    basis = await intake_basis(pool, uploader, doc_id)
     async with intake.upload_session(job.job_id) as session:
         await session.reserve(job.job_id, doc_id, uploader=uploader, new_doc=False, trace_id="adm-w",
-                              reservation=Reservation(job.intake_id, "official_policy", job.warnings))
+                              reservation=Reservation(job.intake_id, "official_policy", job.warnings, **basis))
         await session.prepare_put(job.job_id, job.sha256, len(data))
         ref = store.put(doc_id, data, intake_id=job.intake_id, uploaded_by=uploader)
         job.object_uri, job.object_version = ref.uri, ref.version_id
@@ -112,7 +113,7 @@ async def result(pool, job: Job):
 
 
 def make(pool, store, tok, embedder=None, **kw) -> W.Worker:
-    return W.Worker(pool, store, embedder or CountingEmbedder(), tok, **kw)
+    return W.Worker(pool, store, embedder or CountingEmbedder(), tok, **{"upload_review_policy": MANAGER_PUBLISHES} | kw)
 
 
 @pytest.mark.parametrize(("doc_id", "body", "limit", "reason", "expected_chunks"), [

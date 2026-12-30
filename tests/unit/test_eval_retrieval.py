@@ -125,7 +125,8 @@ def test_deterministic_metrics_zero_division_returns_none():
 
 def test_temporal_validity_laws_against_refined_law_meta(tmp_path):
     laws_jsonl = [
-        {"doc_code": "LAW-1", "law_version": "v2.0", "status": "active", "effective_from": "2025-01-01", "effective_to": ""},
+        {"doc_code": "LAW-1", "law_version": "v2.0", "status": "active", "effective_from": "2025-01-01", "effective_to": "",
+         "content_markdown": "앞\u2028가운데\x85끝"},
         {"doc_code": "LAW-1", "law_version": "v1.0", "status": "archived", "effective_from": "2020-01-01", "effective_to": "2024-12-31"},
         {"doc_code": "LAW-2", "law_version": "v1.0", "status": "active", "effective_from": "2027-01-01", "effective_to": ""},
         {"doc_code": "LAW-3", "law_version": "v1.0", "status": "active", "effective_from": "2020-01-01", "effective_to": "2026-01-01"},

@@ -158,6 +158,22 @@ def test_answers_made_another_way_are_not_reused(folder, monkeypatch):
         answer(folder, "flat")
 
 
+def test_line_separators_in_an_answer_do_not_split_the_files_read_again(folder, monkeypatch):
+    """끔의 답 · 세기의 입력 · 견줌이 다시 읽는 파일에서 글의 U+2028 · U+0085 를 줄로 가르지 않음."""
+    text = "첫 줄\u2028둘째 줄\x85셋째 줄"
+    said = LLM.parse
+
+    async def parse(self, *args, **kwargs):
+        out = await said(self, *args, **kwargs)
+        return out.model_copy(update={"answer": [out.answer[0].model_copy(update={"text": text})]})
+    monkeypatch.setattr(LLM, "parse", parse)
+    off, flat = answer(folder, "off"), answer(folder, "flat")
+    assert flat["Q1"]["reused"] and flat["Q1"]["answer_text"] == off["Q1"]["answer_text"] == text
+    cache = folder / "cache.jsonl"
+    cache.write_text(json.dumps({"key": "k", "fingerprint": "f", "reasons": {"m": [text]}}, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert eval_ragas.read_cache(cache)["k", "f"]["reasons"] == {"m": [text]}
+
+
 def test_only_the_named_questions_are_asked(folder):
     assert answer(folder, "off", ids={"Q2"}).keys() == {"Q2"} and LLM.asked == 1
     with pytest.raises(SystemExit, match="Q9"):

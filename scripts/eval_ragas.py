@@ -703,7 +703,9 @@ def _scorer_accepts_metrics(fn: Callable[..., Any]) -> bool:
 def read_cache(path: Path | None) -> dict[tuple[str, str], dict[str, Any]]:
     """(문항, 지문) → 저장된 채점. 같은 문항의 줄이 여럿이면 지표를 합침."""
     found: dict[tuple[str, str], dict[str, Any]] = {}
-    for line in path.read_text(encoding="utf-8").splitlines() if path and path.exists() else ():
+    for line in path.read_text(encoding="utf-8").split("\n") if path and path.exists() else ():
+        if not line.strip():
+            continue
         entry = json.loads(line)
         prev = found.get(at := (str(entry["key"]), str(entry["fingerprint"])), {})
         found[at] = prev | entry | {name: (prev.get(name) or {}) | (entry.get(name) or {}) for name in ("scores", "reasons")}
@@ -745,7 +747,7 @@ def plan(records: Sequence[Mapping[str, Any]], metrics: Sequence[str]) -> dict[s
 
 def plan_file(input_path: Path, metrics: Sequence[str] | str | None) -> dict[str, Any]:
     """부를 채점의 수. 끔의 답을 그대로 쓰는 문항은 점수도 끔의 것이라 세지 않음."""
-    rows = [json.loads(line) for line in outside_repo(input_path).read_text(encoding="utf-8").splitlines()]
+    rows = [json.loads(line) for line in outside_repo(input_path).read_text(encoding="utf-8").split("\n") if line.strip()]
     todo = [row for row in rows if not row["reused"] and check_egress_eligibility(row | {"result": "answered"} if row["result"] == "dry_run" else row)[0]]
     metrics_plan = plan(todo, parse_metrics(metrics))
     return {"questions": len(todo), "metrics": metrics_plan, **{k: sum(m[k] for m in metrics_plan.values()) for k in ("calls", "input_tokens")}}
@@ -779,7 +781,7 @@ async def evaluate_file(
     answers_sha = file_sha256(resolved_input)  # 채점한 답변 실행 파일
     raw_records = [
         json.loads(line)
-        for line in resolved_input.read_text(encoding="utf-8").splitlines()
+        for line in resolved_input.read_text(encoding="utf-8").split("\n")  # splitlines 는 원문의 U+2028 에서도 가름
         if line.strip()
     ]
 

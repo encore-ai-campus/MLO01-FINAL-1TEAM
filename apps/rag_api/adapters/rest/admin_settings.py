@@ -15,8 +15,9 @@ from rag_api.adapters.rest.deps import (
     require_feature,
     require_feature_in_pack,
 )
+from rag_api.auth import pack_reauth
 from rag_api.auth.context import AuthContext
-from rag_api.contracts.common import ApiError, trace_id
+from rag_api.contracts.common import trace_id
 from rag_api.contracts.feedback_review import (
     FeedbackDetailResponse,
     FeedbackUpdateRequest,
@@ -47,9 +48,14 @@ _FEEDBACK_404 = "NOT_FOUND: 없는 신고, PG 보관 분기 밖 신고 또는 �
 PackManager = Annotated[AuthContext, Depends(require_feature("manage_packs"))]
 
 
-async def require_pack_switch_reauth(ctx: PackManager) -> AuthContext:
-    """서버 재인증 연동 전에는 권한이 있어도 업무 팩 전환을 막음(WEB 과 같은 403). 권한 확인 뒤 · 본문 검증 전."""
-    raise ApiError(403, "REAUTH_REQUIRED", "서버 재인증 연동 후 업무 팩을 변경할 수 있습니다.")
+@router.post("/packs/reauth", include_in_schema=False)
+async def reauthenticate_pack(request: Request, response: Response, ctx: PackManager):
+    return await pack_reauth.authorize(request, response, ctx.user_id)
+
+
+async def require_pack_switch_reauth(request: Request, ctx: PackManager) -> AuthContext:
+    await pack_reauth.consume(request, ctx.user_id)
+    return ctx
 
 
 async def _review_caller(request: Request, response: Response,
@@ -203,7 +209,7 @@ async def get_packs(request: Request, response: Response, ctx: PackManager) -> P
                 **error_responses({
                     400: _REASON_400,
                     401: None,
-                    403: _FEATURE_403 + " · REAUTH_REQUIRED: 서버 재인증 연동 전 업무 팩 변경 차단",
+                    403: _FEATURE_403 + " · REAUTH_REQUIRED: 관리자 재인증 필요",
                     409: "CONFLICT: 검증 게이트 미충족(강제 사유 필요 또는 강제 모드 차단) 또는 보안 위반(ACL 누수·법령 혼입)",
                     413: None, 422: None, 500: None, 503: None,
                 }),
@@ -216,7 +222,8 @@ async def put_active_pack(
 ) -> PackSwitchResponse:
     s = request.app.state
     result = await packs.switch_active_pack(
-        request.app, s.pool, body, ctx, trace_id(request), ip=client_ip(request),
+        request.app, s.pool, body, ctx, trace_id(request),
+        reauthenticated=getattr(request.state, "pack_reauthenticated", False), ip=client_ip(request),
         pii_block=pii_block(request),
     )
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE

@@ -445,6 +445,21 @@ def test_pipe_image_declares_ingest_accepted_scope_only_when_the_intake_writes_i
     (tmp_path / "rag_pipeline/intake_store.py").write_text("accepted_allowed_depts", encoding="utf-8")
     assert image_db.features("PIPE", tmp_path).split(",")[-1] == "ingest_accepted_scope"
     assert "ingest_accepted_scope" not in image_db.features("APP", tmp_path)
-    assert image_db.features("PIPE").split(",")[-2:] == ["ingest_accepted_scope", "upload-formats"]  # 이 저장소의 PIPE 코드
+    assert image_db.features("PIPE").split(",")[-3:] == ["ingest_accepted_scope", "upload-formats", "ingest_accepted_basis"]  # 이 저장소의 PIPE 코드
     with pytest.raises(RuntimeError, match="Invalid"):
         asyncio.run(db_contract_v24.verify_v24(Mock(), "rag_app", "ingest_accepted_scope"))
+
+
+def test_pipe_image_declares_ingest_accepted_basis_only_when_the_intake_writes_it(tmp_path):
+    """접수가 역할과 문서 종류를 남기는 PIPE 만 기동 확인 `ingest_accepted_basis`(20261227_06)를 고름. rag_app 선언은 거부."""
+    from rag_shared import db_contract_v24, image_db
+
+    for name in ("rag_api/main.py", "rag_pipeline/main.py", "rag_pipeline/intake_store.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("accepted_allowed_depts", encoding="utf-8")
+    assert "ingest_accepted_basis" not in image_db.features("PIPE", tmp_path)
+    (tmp_path / "rag_pipeline/intake_store.py").write_text("accepted_role", encoding="utf-8")
+    assert image_db.features("PIPE", tmp_path).split(",")[-1] == "ingest_accepted_basis"
+    assert "ingest_accepted_basis" not in image_db.features("APP", tmp_path)
+    with pytest.raises(RuntimeError, match="Invalid"):
+        asyncio.run(db_contract_v24.verify_v24(Mock(), "rag_app", "ingest_accepted_basis"))

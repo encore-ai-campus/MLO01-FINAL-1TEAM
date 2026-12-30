@@ -213,6 +213,23 @@ def test_an_answer_is_recorded_before_it_is_counted(app_account, monkeypatch):
     app_account(run)
 
 
+@pytest.mark.parametrize("llm, more", [
+    ({"reply": lambda ids: {"status": "insufficient", "answer": []}}, {}),
+    ({"error": "LLM_TIMEOUT"}, {("rag_qa_fallback_total", "LLM_TIMEOUT"): 1})], ids=["insufficient", "fallback"])
+def test_an_answer_that_could_not_be_recorded_is_not_counted_as_given(app_account, monkeypatch, llm, more):
+    """기록을 못 써 503 이면 답하지 않은 것. LLM 의 실패는 그대로 셈."""
+    async def run(client, conn):
+        async def fail(*args):
+            raise OSError
+        monkeypatch.setattr(trail_store, "_save", fail)
+
+        async def act():
+            assert (await client.post("/api/v1/qa/answers", json={"question": QUESTION}, headers=headers(LOGIN["fin"]))).status_code == 503
+        assert without_stages(await grown(client, act)) == {
+            ("rag_qa_latency_seconds_count",): 1, ("rag_embed_latency_seconds_count",): 1, ("rag_audit_write_failures_total", "qa_answer"): 1} | more
+    app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(cfg=cfg, **llm))
+
+
 def test_feedback_is_counted_by_type(app_account):
     async def run(client, conn):
         async def act():
@@ -260,7 +277,7 @@ async def report(client, answer_trace_id) -> None:
     assert (await client.post("/api/v1/feedback", json=body, headers=headers(LOGIN["fin"]))).status_code == 201
 
 
-def test_a_report_that_cannot_be_linked_is_counted(app_account, monkeypatch):
+def test_a_report_turned_away_because_it_cannot_be_linked_is_counted(app_account, monkeypatch):
     async def run(client, conn):
         answered = (await ask(client))["trace_id"]
         await drain()
@@ -270,8 +287,10 @@ def test_a_report_that_cannot_be_linked_is_counted(app_account, monkeypatch):
         monkeypatch.setattr(trail_store, "got_answer", fail)
 
         async def act():
-            await report(client, answered)
-        assert await grown(client, act) == {("rag_feedback_link_failures_total",): 1, ("rag_feedback_received_total", "error_report"): 1}
+            body = {"feedback_type": "error_report", "question": QUESTION, "answer_trace_id": answered}
+            assert (await client.post("/api/v1/feedback", json=body, headers=headers(LOGIN["fin"]))).status_code == 503
+        assert await grown(client, act) == {("rag_feedback_link_failures_total",): 1}  # 받지 않은 신고는 받은 수에 없음
+        assert await conn.fetchval("SELECT count(*) FROM answer_feedback") == 0
     app_account(run)
 
 

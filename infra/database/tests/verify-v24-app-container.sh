@@ -24,6 +24,7 @@ if [[ -f "$plan/20261209_03_settings.sql" ]]; then app+=(settings); pipe+=(setti
 if [[ -f "$plan/20261210_01_document_workflow_review.sql" ]]; then app+=(document-review); pipe+=(document-review); fi
 if [[ -f "$plan/20261220_01_ingest_accepted_scope.sql" ]]; then pipe+=(ingest_accepted_scope); fi
 if [[ -f "$plan/20261226_01_upload_formats.sql" ]]; then app+=(upload-formats); pipe+=(upload-formats); fi
+if [[ -f "$plan/20261227_06_doc_align.sql" ]]; then pipe+=(ingest_accepted_basis); fi
 metadata() {
     local image=$1 service=$2 expected=$3
     docker image inspect --format '{{json .Config.Env}}' "$image" |

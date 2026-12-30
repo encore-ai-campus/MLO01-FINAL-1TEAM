@@ -107,7 +107,10 @@ def test_dsn():
         await apply_increment(conn, "20261226_01_upload_formats")  # 접수 · 워커 · 문서 관리가 읽고 쓰는 형식 칸
         await apply_increment(conn, "20261226_03_narrow_document_access")  # 되돌리기 · 되살리기가 열람 값을 좁히는 함수
         await apply_increment(conn, "20261226_04_answer_record")  # 답변마다 두 줄을 씀
-        await apply_increment(conn, "20261227_03_admin_without_extra_depts")
+        for increment in ("20261225_02_scheduled_jobs", "20261227_01_document_permissions", "20261227_02_upload_review_permissions",
+                          "20261227_03_admin_without_extra_depts", "20261227_04_document_view_permissions", "20261227_05_account_roles",
+                          "20261227_06_doc_align"):  # 06: 접수가 작업 행에 남기고 워커가 게시 직전에 견주는 두 칸
+            await apply_increment(conn, increment)
         await conn.executemany(
             "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
             " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, CASE WHEN $4::varchar IS NULL THEN NULL ELSE NOW() END)"

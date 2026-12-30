@@ -65,11 +65,11 @@ def test_a_company_role_opens_what_was_written_and_nothing_else(monkeypatch, nam
     async def run():
         async with both_apps(monkeypatch) as apps:
             client = apps[1]
+            await seat(apps[0], name)  # 역할은 아직 설정에 없음
             before = await Asker(*apps, name).everything()
             assert before.opened == {"V-HUB-D"} and not [doc for doc in DOCS if doc != "V-HUB-D" and before.told(doc)]
             others = {other: (await Asker(*apps, other).everything()).opened for other in ("emp_fin", "mgr_hr")}
             await saved(client, values)
-            await seat(apps[0], name)
             me, want = await Asker(*apps, name, manages=manages).everything(), seen_by(name, values[KEY], values["roles"])
             assert me.opened == me.found == want and {"V-HR-A", "V-HR-B"} < want
             if manages:

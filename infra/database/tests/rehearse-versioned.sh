@@ -362,6 +362,11 @@ SQL
             check_acl_rejection 'GRANT SELECT (reservation_source_format) ON public.pipeline_job TO rag_app;' 'pipeline_job ACLs'
             PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" upload-formats
             ;;
+        20261227_06_doc_align.sql)
+            check_acl_rejection 'ALTER TABLE public.pipeline_job DROP CONSTRAINT chk_pipeline_job_accepted_basis;' '20261227_06 intake basis'
+            check_acl_rejection 'GRANT UPDATE (accepted_role) ON public.pipeline_job TO rag_pipeline;' 'pipeline_job ACLs'
+            PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" ingest_accepted_basis
+            ;;
     esac
 done
 if [[ ${FIRST_ADMIN_CI:-} == required && $admin_checked != true ]]; then

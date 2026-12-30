@@ -31,7 +31,7 @@ FLIPS, DRAWS = 10_000, 5_000
 
 
 def lines(path: Path) -> list[dict]:
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line.strip()]  # splitlines 는 원문의 U+2028 에서도 가름
 
 
 def repeats(folder: Path, condition: str, kind: str) -> dict[int, dict[str, dict]]:

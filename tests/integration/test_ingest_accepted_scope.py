@@ -59,6 +59,8 @@ async def _env(s3, raw, tok, embedder=None):
                 r = await pclient.post(UPLOAD, data=data, files={"file": ("d.md", text.encode(), "text/markdown")},
                                        headers=_as(actor))
                 assert r.status_code == 202, r.text
+                who = CONTEXTS[actor]  # 워커가 올린 사람을 계정 표에서 다시 읽음
+                await db.owner.execute("UPDATE user_account SET role = lower($2), dept_code = $3 WHERE user_id = $1", who.user_id, who.role, who.dept_code)
                 return r.json()["job_id"]
 
             async def seed(did, allowed, level="B", actor="admin"):

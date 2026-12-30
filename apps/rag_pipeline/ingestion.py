@@ -170,7 +170,7 @@ def _check_access(
     now = existing if mode == "new_version" else None
     if mode == "new_version" and now is None:
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", "not_found")
-    level = now.security_level if now is not None and meta.get("security_level") in (None, "") else security_level(meta)
+    level = security_level(meta, now and now.security_level)
     answer = evaluate_upload(policy, granted(who, policy.rules), {**meta, "security_level": level}, now and asdict(now))
     if answer.hidden:  # 없는 문서와 같은 답. 까닭은 감사에만
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", answer.refused)
@@ -337,7 +337,8 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     source_type = SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
     reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope,
-                              source_format=source_format)
+                              source_format=source_format, accepted_role=ctx.role.lower(),
+                              accepted_doc_type=existing.doc_type if mode == "new_version" else None)
     job = None
     try:
         async with intake.upload_session(job_id) as session:
