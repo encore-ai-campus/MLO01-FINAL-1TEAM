@@ -842,6 +842,7 @@ def test_local_pack_reauthentication_and_audit(monkeypatch, caplog):
                 await reject(session)
                 assert (await signin(secret)).status_code == 200
                 current = client.cookies[COOKIE]
+                await reject(session)  # 살아 있는 세션이 있어도 옛 토큰으로는 안 됨
                 await owner.execute("""
                     UPDATE upmutok_auth.session SET created_at=now()-interval '2 hours',
                         last_seen=now()-interval '1 hour',expires_at=now()-interval '1 second'
