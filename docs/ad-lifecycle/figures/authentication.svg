@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" font-family="Malgun Gothic, sans-serif"><title>회사 설정에 따른 로그인 흐름</title>
+<defs><marker id="m102f45" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refX="14" refY="8" orient="auto"><path fill="#102f45" d="M0,0 L16,8 L0,16Z"/></marker></defs>
+<defs><marker id="m175ab0" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refX="14" refY="8" orient="auto"><path fill="#175ab0" d="M0,0 L16,8 L0,16Z"/></marker></defs>
+<defs><marker id="m007665" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refX="14" refY="8" orient="auto"><path fill="#007665" d="M0,0 L16,8 L0,16Z"/></marker></defs>
+<defs><marker id="ma64318" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refX="14" refY="8" orient="auto"><path fill="#a64318" d="M0,0 L16,8 L0,16Z"/></marker></defs>
+<rect x="0" y="0" width="1600" height="900" rx="0" stroke="none" stroke-width="2" fill="#f4f8fa"/>
+<text data-limit="0" x="64" y="60" fill="#007665" font-size="23" text-anchor="start" font-weight="700">업무톡     /     사용자 인증</text>
+<text data-limit="0" x="1536" y="60" fill="#425f72" font-size="22" text-anchor="end" font-weight="500">2026. 12. 28.</text>
+<text data-limit="0" x="62" y="132" fill="#102f45" font-size="48" text-anchor="start" font-weight="700">회사 설정에 따른 로그인 흐름</text>
+<text data-limit="0" x="64" y="181" fill="#425f72" font-size="26" text-anchor="start" font-weight="500">사용자는 인증 방식을 선택할 수 없습니다. AD 장애가 발생해도 LOCAL로 자동 전환하지 않습니다.</text>
+<rect x="64" y="376" width="257" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="64" y="376" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#102f45"/>
+<text data-limit="235" x="192.5" y="420" fill="#102f45" font-size="27" text-anchor="middle" font-weight="700">로그인 요청</text>
+<text data-limit="235" x="192.5" y="458" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">ID와 비밀번호</text>
+<rect x="393" y="376" width="266" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="393" y="376" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#102f45"/>
+<text data-limit="244" x="526" y="420" fill="#102f45" font-size="27" text-anchor="middle" font-weight="700">설치 회사 설정</text>
+<text data-limit="244" x="526" y="458" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">인증 방식 한 가지</text>
+<path d="M321 432 H390" fill="none" stroke-width="4" stroke="#102f45" marker-end="url(#m102f45)"/>
+<rect x="795" y="235" width="315" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="795" y="235" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#175ab0"/>
+<text data-limit="293" x="952.5" y="279" fill="#175ab0" font-size="27" text-anchor="middle" font-weight="700">LOCAL 인증</text>
+<text data-limit="293" x="952.5" y="317" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">기존 로그인 모듈 사용</text>
+<rect x="795" y="516" width="315" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="795" y="516" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#007665"/>
+<text data-limit="293" x="952.5" y="560" fill="#007665" font-size="27" text-anchor="middle" font-weight="700">AD 인증</text>
+<text data-limit="293" x="952.5" y="598" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">TLS 검증 후 사용자 인증</text>
+<path d="M659 432 H730 V291 H791" fill="none" stroke-width="4" stroke="#175ab0" marker-end="url(#m175ab0)"/>
+<path d="M730 432 V572 H791" fill="none" stroke-width="4" stroke="#007665" marker-end="url(#m007665)"/>
+<rect x="1237" y="376" width="299" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="1237" y="376" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#102f45"/>
+<text data-limit="277" x="1386.5" y="420" fill="#102f45" font-size="27" text-anchor="middle" font-weight="700">사용 권한 확인</text>
+<text data-limit="277" x="1386.5" y="458" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">내부 ID와 승인 상태 대조</text>
+<path d="M1110 291 H1175 V432 H1234" fill="none" stroke-width="4" stroke="#175ab0" marker-end="url(#m175ab0)"/>
+<path d="M1110 572 H1175 V432 H1234" fill="none" stroke-width="4" stroke="#007665" marker-end="url(#m007665)"/>
+<rect x="1237" y="622" width="299" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="1237" y="622" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#102f45"/>
+<text data-limit="277" x="1386.5" y="666" fill="#102f45" font-size="27" text-anchor="middle" font-weight="700">세션 발급</text>
+<text data-limit="277" x="1386.5" y="704" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">기존 문서 권한 적용</text>
+<path d="M1386 488 V618" fill="none" stroke-width="4" stroke="#102f45" marker-end="url(#m102f45)"/>
+<text data-limit="0" x="1404" y="565" fill="#102f45" font-size="22" text-anchor="start" font-weight="600">승인 통과</text>
+<rect x="64" y="609" width="595" height="124" rx="12" stroke="none" stroke-width="2" fill="#ffede4"/>
+<text data-limit="0" x="89" y="655" fill="#a64318" font-size="25" text-anchor="start" font-weight="700">신규 로그인 중단</text>
+<text data-limit="0" x="89" y="695" fill="#a64318" font-size="22" text-anchor="start" font-weight="500">인증 오류, 신뢰 실패, 계정 차단 또는 미승인</text>
+<path d="M952 628 V670 H663" fill="none" stroke-width="4" stroke="#a64318" marker-end="url(#ma64318)"/>
+<rect x="0" y="796" width="1600" height="104" rx="0" stroke="none" stroke-width="2" fill="#102f45"/>
+<text data-limit="1480" x="800" y="860" fill="white" font-size="26" text-anchor="middle" font-weight="600">사내 계정으로 본인을 확인한 뒤에도 업무톡은 인사 승인과 재직 여부를 확인합니다.</text>
+</svg>
