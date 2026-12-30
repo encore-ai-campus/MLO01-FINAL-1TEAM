@@ -67,6 +67,9 @@ WEB01에서 확인한 로그인과 QA 전달 결과를 WEB02의 검증 근거로
 
 - 공식 `WEB_PUBLIC_ORIGIN=https://officemanlab.com`은 항상 로그인을 요구한다.
   격리 사본에서 다른 주소로 시험할 때만 `WEB_LOGIN_REQUIRED=true`로 같은 정책을 선택할 수 있다.
+  Compose는 이 변수를 UI 컨테이너에 전달하며 미설정 또는 빈 값이면 `false`를 사용한다.
+  이 값으로 공식 주소의 보호를 해제할 수 없다. 실제 LOCAL 로그인은 별도 변수
+  `WEB_LOCAL_LOGIN_ENABLED`를 사용하고 기본값은 `false`다.
   사용자가 보낸 Host나 임의 쿠키로 정책을 선택하지 않는다. 비활성 또는 장애 시 503을 유지한다.
 - 공식 HTTPS 서버에서 기존 루트 rewrite 또는 후보의 `302 /ui`를 제거한 후
   `web01-local-auth.conf.example`의 원본 URI 전달을 사용한다. 기존 인증서·망 제한·
