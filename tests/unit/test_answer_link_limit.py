@@ -16,7 +16,7 @@ def link(monkeypatch, takes_s: float) -> bool:
         return True
     monkeypatch.setattr(trail_store, "_move", move)
     monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 0.05)
-    return asyncio.run(trail_store.link(None, USER, ANSWER, "all", REQUEST))
+    return asyncio.run(trail_store.link(None, USER, ANSWER, REQUEST))
 
 
 def test_a_link_within_the_limit(caplog, monkeypatch):

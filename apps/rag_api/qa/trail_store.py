@@ -82,12 +82,10 @@ async def _hold(conn, kept: Kept) -> None:
     await conn.execute(PENDING_SQL, kept.event["trace_id"], kept.user_id, kept.ip, kept.answered_at, _json(kept.event), kept.run)
 
 
-async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str, trace_id: str) -> bool:
+async def link(conn, user_id: UUID, answer_trace_id: str, trace_id: str) -> bool:
     """신고가 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변인지. 확인하지 못하면 503 을 내고, 부르는 쪽
     트랜잭션이 되돌아가 신고도 옮기던 기록도 남지 않음: 번호가 빈 신고를 받아 두면 나중에 채울 길이 없음.
     `trace_id` 는 신고 요청의 것: 503 을 받은 사람이 알려 주는 번호로 로그를 찾음."""
-    if answer_trace_id is None or mode == "off":
-        return False
     try:
         async with asyncio.timeout(LINK_LIMIT_S):
             return await _move(conn, user_id, answer_trace_id) or await got_answer(conn, user_id, answer_trace_id)

@@ -85,8 +85,9 @@ async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str, *
     async with pool.acquire() as conn, conn.transaction():
         allowed = await _read_citations(conn, ctx, body.cited_chunk_ids) if body.cited_chunk_ids else {}
         cited = [chunk_id for chunk_id in body.cited_chunk_ids if chunk_id in allowed]
-        linked = await link(conn, ctx.user_id, body.answer_trace_id, settings.record_mode, trace_id)
+        answer_id = body.answer_trace_id if settings.record_mode != "off" else None  # 기록을 끄면 이을 답변이 없음
+        linked = answer_id is not None and await link(conn, ctx.user_id, answer_id, trace_id)
         feedback_id = await conn.fetchval(LINKED_INSERT_SQL if linked else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
                                           texts["question"], texts["answer"], texts["comment"], body.feedback_type,
-                                          cited, [allowed[chunk_id] for chunk_id in cited], *((body.answer_trace_id,) if linked else ()))
+                                          cited, [allowed[chunk_id] for chunk_id in cited], *((answer_id,) if linked else ()))
     return FeedbackAccepted(feedback_id=feedback_id, warnings=warnings, trace_id=trace_id)
