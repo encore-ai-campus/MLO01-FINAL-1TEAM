@@ -3,7 +3,8 @@
 글자가 아니라 코드 구조를 읽는다: 역할 이름(소문자 포함)이나 그것을 담은 이름(`ADMIN` · `ALL_ROLES`, 다른 이름으로 가져온 것과 이 파일에서 만든 것도)을 견주거나, 그것으로 고르는 식을 찾는다.
 역할 이름이 없어도 `ctx.role` 을 무엇과든 견주면 찾는다: 설정의 역할 목록에 드는지만 보면 전사 관리자가 막힌다. 그런 물음은 모두 `who.has_role` 에 한다.
 그 함수에 역할 이름을 바로 적은 자리도 찾는다: 설정의 목록이 아니라 코드가 역할을 정하는 것이라 회사가 바꾸지 못한다. `표.get(ctx.role)` · `표[ctx.role]` 과 `ctx.role` 을 이름에 담아 견주는 것도 같다.
-못 잡는 모양: 다른 모듈에서 가져온 역할 목록(`ALL_ROLES` 밖), 새로 만든 `StrEnum`, `ctx.role.startswith(…)`, `isdisjoint` 같은 집합 연산, SQL 글 안의 역할, 이 목록에 이미 있는 식을 같은 파일에 한 번 더 쓰는 것, 이름을 바꿔 가져온 `has_role`.
+못 잡는 모양: 다른 모듈에서 가져온 역할 목록(`ALL_ROLES` 밖), 새로 만든 `StrEnum`, `ctx.role.startswith(…)`, `isdisjoint` 같은 집합 연산, SQL 글 안의 역할, 이 목록에 이미 있는 식을 같은 파일에 한 번 더 쓰는 것, 이름을 바꿔 가져온 `has_role`,
+`actor["role"]` 처럼 칸으로 꺼낸 역할, `rag_api/auth` 에서 `ACCOUNT_POLICY` 의 목록과 견주는 식(보안 담당의 파일뿐 아니라 우리 파일 `pack_reauth.py` 등에서도).
 """
 import ast
 import re
@@ -43,7 +44,7 @@ ALLOWED = {
     ("rag_pipeline/ingestion.py", "has_role(ctx, (ADMIN,))"): "남이 올린 작업의 진행 상태. " + LATER,
     ("rag_api/settings/policies.py", "has_role(ctx, (ADMIN,))"): "권한이 아닌 설정을 고치고 모두 조회하는 것은 시스템 관리자의 일. 권한 설정은 `edit_permissions`, 역할은 전사 관리자",
     ("rag_shared/policy/document_view.py", "has_role(who.ctx, (ADMIN,))"): "관리 목록과 열람 값의 예외: 시스템 관리자는 볼 수 없는 문서도 관리함(14차 37줄)",
-    ("rag_shared/policy_settings/account_permissions.py", "has_role(ctx, (ADMIN,))"): "전사 관리자가 0명일 때 시스템 관리자가 한 명을 정하는 길. 회사가 바꿀 수 없음",
+    ("rag_shared/policy_settings/account_permissions.py", "has_role(ctx, (ADMIN,))"): "전사 관리자 계정이 하나도 없을 때 시스템 관리자가 한 명을 정하는 길. 회사가 바꿀 수 없음",
     ("rag_shared/policy/document_view.py", "roles.roles.get(ctx.role)"): OWN_LINE,
     ("rag_shared/policy_settings/roles.py", "self.roles.get(ctx.role)"): OWN_LINE,
     ("rag_api/adapters/rest/deps.py", "request_policy(request, 'admin_features').feedback_review.roles.get(ctx.role)"): OWN_LINE,
