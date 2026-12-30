@@ -25,7 +25,8 @@ from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.convert.guides import ERRORS_TEXT
 from rag_pipeline.document_lookup import DocInfo, pg_lookup, pg_previous  # noqa: F401
 from rag_pipeline.intake_store import (HEADER_TEXT_KEYS, Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT,
-                                       normalize_warning_codes, without_document)
+                                       normalize_warning_codes)
+from rag_pipeline.job_without_document import without_document
 from rag_pipeline.settings_snapshot import request_pipe_departments
 from rag_pipeline.storage import StorageError, UploadReservation, VersionRef, original_key
 from rag_pipeline.upload_file import read_upload, upload_format
