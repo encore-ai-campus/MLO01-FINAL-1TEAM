@@ -6,11 +6,13 @@ import socket
 import uuid
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from functools import partial
 from urllib.parse import urlsplit
 
 import asyncpg
 import httpx
 import pytest
+from company_rules import MANAGER_PUBLISHES
 from fakes import real_tokenizer_path
 from prometheus_client.parser import text_string_to_metric_families
 from storage_fakes import MemoryArchiveStore, MemoryOriginalStore
@@ -152,9 +154,9 @@ def test_what_the_reconciles_find_is_counted(with_pool, tok, monkeypatch):
         assert (await grown(lambda: reconcile.reconcile_reservations(pool, store))) == {("rag_reconcile_diff_total", "reservation"): 1}
         assert (await grown(lambda: reconcile.reconcile_reservations(pool, store))) == {}
 
-        for n in range(8):
+        for n in range(8):  # 하나씩 게시함: 앞 판이 게시되기 전에 접수한 판은 문서의 종류가 달라진 것으로 보아 검수로 감
             await upload(pool, store, doc("IT-FIN-895", body=f"## 제1조\n{n}번째 본문.\n", start=f"20{18 + n}-01-01"), "IT-FIN-895")
-        await run_all(pool, make(pool, store, tok))
+            await run_all(pool, make(pool, store, tok))
         await pool.execute(OLD, "IT-FIN-895")
         growth = await grown(lambda: document_archive.reconcile_archives(pool, archive))
         assert growth == {("rag_reconcile_diff_total", "archive"): 1}
@@ -450,6 +452,7 @@ def test_jobs_go_on_while_every_background_loop_holds_a_connection(with_pool, to
 
 def test_a_taken_port_does_not_stop_the_worker(worker_env, with_pool, monkeypatch, caplog):
     store = MemoryOriginalStore()
+    monkeypatch.setattr(worker, "Worker", partial(worker.Worker, upload_review_policy=MANAGER_PUBLISHES))  # 올린 부서 관리자는 기본값에서 검수를 거침
     monkeypatch.setattr(worker, "build_original_store", lambda *args, **kwargs: store)
 
     async def go(pool):
