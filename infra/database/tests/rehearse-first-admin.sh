@@ -30,7 +30,7 @@ user="$(id -u):$(id -g)"
 docker run --rm --user "$user" --cap-drop ALL --security-opt no-new-privileges \
     -v "$deps:/deps" -v "$PWD/requirements.txt:/constraints.txt:ro" "$image" \
     python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: \
-    --target /deps -c /constraints.txt asyncpg fastapi bcrypt
+    --target /deps -c /constraints.txt asyncpg fastapi bcrypt prometheus-client
 
 # Both roles belong only to the newly created network-none fixture. No service secrets.
 psql_lab postgres "ALTER ROLE rag_auth PASSWORD 'isolated-fixture'"
