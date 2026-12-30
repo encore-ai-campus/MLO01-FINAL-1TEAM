@@ -3,7 +3,7 @@
 인증 모듈은 `install_auth_resolver` 로 판정을 연결합니다."""
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from inspect import isawaitable
+from inspect import isawaitable, signature
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -79,6 +79,13 @@ async def get_auth_context(request: Request) -> AuthContext:
     """FastAPI 의존성. 요청한 사람의 정보. 기본은 늘 비로그인(공개 문서만 보임). 정보가 없을 때 더 많이 보이는 일은 없음.
     ponytail: 인증 모듈이 dependency_overrides 로 바꿔 끼움(인증 경계 2절)."""
     return AuthContext(principal_type="anonymous", active_pack=pinned_active_pack(request), snapshot_at=datetime.now(UTC))
+
+
+async def current_auth_context(request: Request) -> AuthContext:
+    """요청에 연결된 `get_auth_context` 의존성(운영 `install_auth_resolver` 또는 시험 대역)을 다시 불러 지금 계정을 확인합니다."""
+    dep = request.app.dependency_overrides.get(get_auth_context, get_auth_context)
+    result = dep(request) if signature(dep).parameters else dep()
+    return await result if isawaitable(result) else result
 
 
 async def resolve_auth_context(request: Request, resolver: AuthResolver) -> AuthContext:

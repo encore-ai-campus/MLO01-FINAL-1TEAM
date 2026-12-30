@@ -212,3 +212,47 @@ def test_exact_operational_codes_hide_suffixed_variants():
     act_as(app, who("ADMIN", "HR"))
     blind = request(app, "GET", f"{URL}/{job.job_id}").json()
     assert blind["errors"] == [*exact, *prefixes, "DATA:HIDDEN"]
+
+
+def test_the_stream_closes_when_role_loses_view_uploads_midstream(monkeypatch):
+    """열린 SSE 도중 계정의 역할이 `view_uploads` 없는 역할로 바뀌면 다음 판정에서 스트림이 닫힘."""
+    monkeypatch.setattr(ingestion, "POLL_S", 0)
+    app, _ = app_with()
+    act_as(app, who("ADMIN", "HR"))
+    job = job_of(app, "재무 B", uploader=9, status="accepted")
+    real, calls = app.state.intake.get, []
+
+    async def get(job_id):
+        calls.append(job_id)
+        if len(calls) == 2:
+            act_as(app, who("EMPLOYEE", "HR"))
+            job.status = "published"
+        return await real(job_id)
+    app.state.intake.get = get
+    r = request(app, "GET", f"{URL}/{job.job_id}/events")
+    assert [json.loads(line[5:])["status"] for line in r.text.splitlines() if line.startswith("data:")] == ["accepted"]
+
+
+@pytest.mark.parametrize("next_ctx", [who("ADMIN", "HR", status="REJECTED"), None], ids=["계정거절", "비로그인전환"])
+def test_the_stream_closes_when_account_is_disabled_midstream(monkeypatch, next_ctx):
+    """열린 SSE 도중 계정이 꺼지거나 인증이 풀리면 다음 판정에서 스트림이 닫힘."""
+    from rag_shared.auth_context import get_auth_context
+
+    monkeypatch.setattr(ingestion, "POLL_S", 0)
+    app, _ = app_with()
+    act_as(app, who("ADMIN", "HR"))
+    job = job_of(app, "재무 B", uploader=9, status="accepted")
+    real, calls = app.state.intake.get, []
+
+    async def get(job_id):
+        calls.append(job_id)
+        if len(calls) == 2:
+            if next_ctx is None:
+                app.dependency_overrides.pop(get_auth_context, None)
+            else:
+                act_as(app, next_ctx)
+            job.status = "published"
+        return await real(job_id)
+    app.state.intake.get = get
+    r = request(app, "GET", f"{URL}/{job.job_id}/events")
+    assert [json.loads(line[5:])["status"] for line in r.text.splitlines() if line.startswith("data:")] == ["accepted"]

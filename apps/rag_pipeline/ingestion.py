@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 from starlette.datastructures import FormData
+from starlette.exceptions import HTTPException
 
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.convert.guides import ERRORS_TEXT
@@ -31,7 +32,7 @@ from rag_pipeline.settings_snapshot import request_pipe_departments
 from rag_pipeline.storage import StorageError, UploadReservation, VersionRef, original_key
 from rag_pipeline.upload_file import read_upload, upload_format
 from rag_shared import audit
-from rag_shared.auth_context import AuthContext, repin_settings_snapshot, require_active
+from rag_shared.auth_context import AuthContext, current_auth_context, repin_settings_snapshot, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
@@ -441,6 +442,16 @@ SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
     "data": {"type": "string", "contentMediaType": "application/json", "contentSchema": {"$ref": "#/components/schemas/JobView"}}}}
 
 
+async def _current_viewer(request: Request) -> AuthContext | None:
+    """열린 SSE 의 다음 이벤트 전: 설정 스냅샷을 다시 고정하고 폴링과 같은 계정 · 권한 관문을 지남. 막히면 None."""
+    repin_settings_snapshot(request)
+    try:
+        ctx = await require_active(await current_auth_context(request))
+        return await _job_viewer(request, ctx)
+    except (ApiError, HTTPException):
+        return None
+
+
 @router.get("/{job_id}/events", response_class=EventSourceResponse, summary="진행 상태 이벤트(SSE)", responses={
     200: {"description": "상태가 바뀔 때마다 `event: status` 와 접수 경고를 포함한 진행 상태 본문(`data:`). 끝 상태를 보낸 뒤 닫음",
           "content": {"text/event-stream": {"schema": _TEXT, "x-sse-event-schema": SSE_ITEM}},
@@ -449,7 +460,7 @@ SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
     # 오류는 스트림을 열기 전에 JSON 으로 나감(의존성 _opened_job). 모델을 주면 이 라우트의 text/event-stream 으로 적혀 직접 씀
     **{k: {**{f: v[f] for f in ("description", "headers") if f in v},
            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorBody"}}}} for k, v in JOB_ERRORS.items()}})
-async def job_events(opened: OpenedJob, request: Request, ctx: JobViewer) -> AsyncIterator[ServerSentEvent]:
+async def job_events(opened: OpenedJob, request: Request) -> AsyncIterator[ServerSentEvent]:
     """상태가 바뀔 때마다 `event: status`(본문은 조회와 같음), 끝 상태를 보내거나 그 사이 작업을 볼 수 없게 되면 닫음.
     ponytail: 작업을 1초마다 다시 봄. 처리 작업이 다른 프로세스가 되어도(회신 뒤) 같은 조회로 됨."""
     (job, view), last = opened, None
@@ -463,5 +474,5 @@ async def job_events(opened: OpenedJob, request: Request, ctx: JobViewer) -> Asy
         poll_s = POLL_S if POLL_S != DEFAULT_SSE_POLL_S else getattr(cfg, "sse_poll_s", POLL_S)
         await asyncio.sleep(poll_s)
         job = await request.app.state.intake.get(job.job_id) or job
-        repin_settings_snapshot(request)
-        view = await _job_view(request, ctx, job)
+        ctx = await _current_viewer(request)
+        view = await _job_view(request, ctx, job) if ctx else None
