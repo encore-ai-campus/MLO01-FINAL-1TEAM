@@ -27,6 +27,7 @@ from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.policy_settings import read_policy
 
 UNDO = MIGRATIONS.parents[1] / "proposals" / "v2.4" / "upload-formats-review.rollback.sql"
+OLD_GUARD = "530646f00a9f9f57ed7176996b25412e075d735fa03439948b764c179fee0e65"  # 증분 20261226_04 의 감사 가드
 MD = "## 제1조 (목적)\n{}번째 규정이다.\n"
 
 
@@ -264,20 +265,31 @@ def test_a_changed_role_waits_for_review_even_when_both_roles_publish_at_once(on
 
 @pytest.mark.parametrize("name", ["md", "pdf"])
 def test_a_changed_kind_waits_for_review_even_when_both_kinds_are_published_at_once(on_site, name):
-    """OJT 새 판이 기다리는 사이 문서가 사규가 됨. 올린 사람은 두 종류 모두 바로 게시. 문서의 종류는 바꾼 그대로."""
+    """OJT 새 판이 기다리는 사이 문서가 사규가 됨. 올린 전사 관리자는 종류도 바꾸고 두 종류 모두 바로 게시해, 다시 판정하면 걸리지 않음. 문서의 종류는 바꾼 그대로."""
     async def go(s):
         kept = (await s.accepted("a.md", MD.format("첫").encode(), "company_admin", doc_type="ojt_guide"))["doc_id"]
         await s.run()
         old = (await s.version(kept))["version_id"]
-        await company(s, REVIEW_OFF)
-        job = await exempt(s, name, "여비 규정", mode="new_version", doc_id=kept, doc_type="ojt_guide")
+        job = await s.accepted(f"규정.{name}", EVERY_FORMAT[name], "company_admin", mode="new_version", doc_id=kept, doc_type="ojt_guide")
         await s.owner.execute("UPDATE document SET doc_type = 'official_policy' WHERE doc_id = $1", kept)
         await s.run()
         await held(s, job, old)
         assert await s.owner.fetchval("SELECT doc_type FROM document WHERE doc_id = $1", kept) == "official_policy"
-        other = await exempt(s, name)
+        other, _ = await published(s)
+        assert (await s.version(other))["version_status"] == "active"  # 사규도 바로 게시하는 사람
+    on_site(go)
+
+
+def test_a_kind_the_uploader_changes_is_published_at_once(on_site):
+    """OJT 문서에 사규 새 판을 올림. 작업 행에는 올린 판이 아니라 그때 문서의 종류가 남아, 기다리는 사이 바뀐 것이 없으면 검수로 가지 않음."""
+    async def go(s):
+        kept = (await s.accepted("a.md", MD.format("첫").encode(), "company_admin", doc_type="ojt_guide"))["doc_id"]
         await s.run()
-        assert (await s.version(other["doc_id"]))["version_status"] == "active"  # 사규도 바로 게시하는 사람
+        job = await s.accepted("규정.md", EVERY_FORMAT["md"], "company_admin", mode="new_version", doc_id=kept, doc_type="official_policy")
+        assert await basis(s, job) == ("company_admin", "ojt_guide", "B")
+        await s.run()
+        assert (await s.version(kept))["version_status"] == "active"
+        assert await s.owner.fetchval("SELECT doc_type FROM document WHERE doc_id = $1", kept) == "official_policy"
     on_site(go)
 
 
@@ -395,11 +407,13 @@ def test_the_worker_publishes_after_the_undo_and_the_increment_again(on_site):
     """앞 앱으로 되돌리는 SQL 을 돌리고 증분 20261227_06 만 다시 넣음(05 는 다시 적용되지 않음). 권한을 손대지 않아도 새 워커가 바로 게시."""
     async def go(s):
         shape = "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'chk_system_setting_upload_formats'"
-        newest = await s.owner.fetchval(shape)
+        guard = "SELECT encode(sha256(convert_to(prosrc, 'UTF8')), 'hex') FROM pg_proc WHERE oid = 'v21_guard_audit_action()'::regprocedure"
+        newest, new_guard = await s.owner.fetchval(shape), await s.owner.fetchval(guard)
         await s.owner.execute(UNDO.read_text(encoding="utf-8"))
         assert await s.owner.fetchval(shape) != newest
+        assert await s.owner.fetchval(guard) == OLD_GUARD != new_guard  # 앞 PIPE 는 기동할 때 이 가드만 받음
         await s.owner.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {(MIGRATIONS / '20261227_06_doc_align.sql').read_text(encoding='utf-8')} COMMIT")
-        assert await s.owner.fetchval(shape) == newest
+        assert (await s.owner.fetchval(shape), await s.owner.fetchval(guard)) == (newest, new_guard)
         await company(s, REVIEW_OFF)
         got = await exempt(s, "md")
         await s.run()
