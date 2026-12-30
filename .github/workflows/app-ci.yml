@@ -82,9 +82,27 @@ jobs:
         run: python3 -m unittest discover -s infra/app/tests -v
 
       - name: Verify the built APP and PIPE contracts in the isolated upgrade fixture
+        if: needs.scope.outputs.skip_legacy_app == 'true'
         run: |
           APP_REHEARSAL_V24_IMAGE=rag-api:ci PIPE_REHEARSAL_V24_IMAGE=upmutok-pipe:db-ci \
             bash infra/database/tests/rehearse-versioned.sh --worker upgrade
+
+      - name: Rehearse the existing v1.12 consumer alongside the isolated upgrade
+        if: needs.scope.outputs.skip_legacy_app != 'true'
+        run: |
+          set -euo pipefail
+          # v1.12 must also reject this exact current APP image. Its Compose
+          # network, DB and tags are independent of the offline upgrade DB.
+          bash infra/app/tests/rehearse-deploy.sh v1.12 &
+          consumer=$!
+          APP_REHEARSAL_V24_IMAGE=rag-api:ci PIPE_REHEARSAL_V24_IMAGE=upmutok-pipe:db-ci \
+            bash infra/database/tests/rehearse-versioned.sh --worker upgrade &
+          upgrade=$!
+          old_rc=0 new_rc=0
+          wait "$consumer" || old_rc=$?
+          wait "$upgrade" || new_rc=$?
+          echo "v1.12 exit=$old_rc; upgrade exit=$new_rc"
+          [[ $old_rc == 0 && $new_rc == 0 ]]
 
   legacy:
     # Each consumer owns a fresh host, including Compose names, ports and DB.
@@ -95,16 +113,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        contract: [v1.12, v2.2, v2.1]
+        contract: [v2.2, v2.1]
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Rehearse the existing v1.12 consumer
-        if: needs.scope.outputs.skip_legacy_app != 'true' && matrix.contract == 'v1.12'
-        run: bash infra/app/tests/rehearse-deploy.sh v1.12
 
       - name: Rehearse the reviewed v2.2 consumer and its v2.3 compatibility
         if: needs.scope.outputs.skip_legacy_app != 'true' && matrix.contract == 'v2.2'
