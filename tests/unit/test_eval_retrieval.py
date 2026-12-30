@@ -188,7 +188,8 @@ def test_recompute_file_and_cli_backwards_compatible(tmp_path):
     }), encoding="utf-8")
 
     trace = tmp_path / "trace.jsonl"
-    trace.write_text(json.dumps({"today": "2026-12-11", "id": "Q1", "related_laws": [{"doc_code": "LAW-1", "law_version": "v1.0", "effective_from": "2025-05-01"}]}) + "\n", encoding="utf-8")
+    trace.write_text(json.dumps({"today": "2026-12-11", "id": "Q1", "related_laws": [{"doc_code": "LAW-1", "law_version": "v1.0", "effective_from": "2025-05-01",
+                                                                                        "text": "앞\u2028뒤\x85끝"}]}, ensure_ascii=False) + "\n", encoding="utf-8")  # 글의 U+2028 · U+0085 는 줄이 아님
 
     # 찾은 과정 없이: law_valid_rate=None
     no_snap = eval_retrieval.recompute_file(eval_json, data_dir=data_dir)

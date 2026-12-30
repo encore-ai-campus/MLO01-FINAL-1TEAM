@@ -172,16 +172,16 @@ def test_line_separators_in_an_answer_do_not_split_the_files_read_again(folder, 
     cache = folder / "cache.jsonl"
     cache.write_text(json.dumps({"key": "k", "fingerprint": "f", "reasons": {"m": [text]}}, ensure_ascii=False) + "\n", encoding="utf-8")
     assert eval_ragas.read_cache(cache)["k", "f"]["reasons"] == {"m": [text]}
+    asked = []
+    monkeypatch.setattr(eval_ragas, "plan", lambda records, metrics: asked.extend(records) or {})  # ragas 가 없는 환경
+    assert eval_ragas.plan_file(folder / "off.answers.jsonl", "faithfulness")["questions"] == 2
+    assert [row["answer_text"] for row in asked] == [text, text]
 
 
 def test_only_the_named_questions_are_asked(folder):
     assert answer(folder, "off", ids={"Q2"}).keys() == {"Q2"} and LLM.asked == 1
     with pytest.raises(SystemExit, match="Q9"):
         answer(folder, "off", 2, ids={"Q9"})
-
-
-def test_two_comparisons_are_corrected_together():
-    assert eval_compare.holm([0.03, 0.02]) == [0.04, 0.04] and eval_compare.holm([0.01, 0.5]) == [0.02, 0.5] and eval_compare.holm([0.9]) == [0.9]
 
 
 def test_named_questions_are_added_to_what_the_folder_already_answered(folder):
@@ -192,6 +192,10 @@ def test_named_questions_are_added_to_what_the_folder_already_answered(folder):
     assert both.keys() == {"Q1", "Q2"} and both["Q1"] == first["Q1"] and LLM.asked == 2
     assert [q["id"] for q in json.loads((folder / "off.qa.json").read_text(encoding="utf-8"))["questions"]] == ["Q1", "Q2"]
     assert answer(folder, "off").keys() == set(QUESTIONS) and LLM.asked == 2  # 나머지(근거 부족)만 더함
+
+
+def test_two_comparisons_are_corrected_together():
+    assert eval_compare.holm([0.03, 0.02]) == [0.04, 0.04] and eval_compare.holm([0.01, 0.5]) == [0.02, 0.5] and eval_compare.holm([0.9]) == [0.9]
 
 
 def test_the_paired_test_knows_a_real_gap_from_none():
