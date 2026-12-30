@@ -24,7 +24,7 @@ from integration_accounts import LOGIN
 from integration_common import fake_vec
 from requester import headers, install
 
-from rag_api.documents.service import drain
+from rag_api.audit.later import drain
 from rag_api.rules import values
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import tsv_source

@@ -261,6 +261,8 @@ def test_documents_admin_routes_declare_private_no_store_and_warnings():
     assert pending_props["can_reject"]["type"] == "boolean"
     pending_reason_enum = next(s["enum"] for s in pending_props["review_reason"]["anyOf"] if "enum" in s)
     doc_reason_enum = next(s["enum"] for s in schemas["AdminDocument"]["properties"]["review_reason"]["anyOf"] if "enum" in s)
+    assert schemas["AdminDocument"]["properties"]["allowed_actions"]["items"]["enum"] == [
+        "browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify", "set_discoverable", "rollback", "reactivate", "update_acl", "change_owner"]
     assert "manual_review" in pending_reason_enum and "manual_review" in doc_reason_enum
 
 
@@ -298,6 +300,7 @@ def test_ui_context_returns_200_with_workflow_capabilities():
     assert caps["allowed_doc_types"] == ["ojt_guide", "standard_template", "benchmark_reference"]
     assert caps["allowed_security_levels"] == ["B", "C"]
     assert caps["can_review"] is False and caps["can_self_approve"] is False
+    assert caps["document_actions"] == []
 
 
 # --- 검사기가 어긋남을 잡는지 ---------------------------------------------------------------------------------------
@@ -469,6 +472,10 @@ def test_acl_denied_403_needs_the_department_fields():
 def test_job_view_fields_are_in_the_order_job_view_sends():
     """응답 모델이 JSON 순서를 바꾸지 않게: 모델 필드 순서 = Job.view() 키 순서."""
     assert list(JobView.model_fields) == list(Job("j", "u", "D", None, None, None).view())
+
+
+def test_the_answer_503_says_the_record_could_not_be_kept():
+    assert "답변 기록을 남기지 못함" in API["paths"]["/api/v1/qa/answers"]["post"]["responses"]["503"]["description"]
 
 
 def test_unit_requests_fail_when_a_response_is_not_in_openapi():

@@ -9,6 +9,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool
 from rag_api.contracts.common import DocTypeOut, PgText
 from rag_api.shared.reasons import normalize_reason
 from rag_shared.errors import ErrorDetail
+from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.request_limits import MaxChars
 from rag_shared.source_check import DEPT_CODE_MAX
 from rag_shared.upload_formats import MARKDOWN, FormatName
@@ -150,6 +151,7 @@ class AdminDocument(BaseModel):
     last_verified_at: datetime | None
     verify_due_on: date | None
     flags: DocumentFlags
+    allowed_actions: list[ManageAction]  # 이 사람이 이 문서에 할 수 있는 일. 승인 · 반려는 `pending` 의 두 칸
     abandoned_at: datetime | None
     updated_at: datetime
 
@@ -239,9 +241,24 @@ class AdminDocumentAclResponse(AdminDocumentResponse):
     audit_log_id: UUID | None = None
 
 
+class RestoreAccess(BaseModel):
+    security_level: SecurityLevel
+    allowed_depts: list[str]
+    is_discoverable: bool
+
+
+class RestoreAccessChange(BaseModel):
+    before: RestoreAccess
+    after: RestoreAccess
+
+
+_ACCESS_CHANGE = "되돌리기 · 되살리기로 문서의 열람 값이 좁아지면 앞뒤 값, 그대로이거나 승인이면 null. 작업이 `done` 이어야 바뀜"
+
+
 class RestoreJobAcceptedResponse(BaseModel):
     job_id: UUID
     status_url: str
+    access_change: RestoreAccessChange | None = Field(default=None, description=_ACCESS_CHANGE)
     warnings: list[str] = Field(default_factory=list)
     trace_id: str
 
@@ -255,6 +272,7 @@ class RestoreJobStatusResponse(BaseModel):
     result_code: str | None
     requested_at: datetime | None
     finished_at: datetime | None
+    access_change: RestoreAccessChange | None = Field(default=None, description=_ACCESS_CHANGE)
     trace_id: str
 
 

@@ -1,0 +1,2510 @@
+{
+"people": [
+{
+"who": [
+"user",
+"ACTIVE",
+"ADMIN",
+"HR",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND (d.security_level <> 'A' OR d.allowed_depts && $?::text[])",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"HR"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND (x.security_level <> 'A' OR x.allowed_depts && $?::text[])",
+[
+[
+"base",
+"it_service"
+],
+[
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"HR"
+]
+]
+]
+],
+"header": "100011010010001101001000111110100011111010001111101000111110",
+"review": ".ggh..g.ghgggggggggg.ggh.....h.ggh.....h.ggh.....h.ggh.....h",
+"can_see": "101111"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"ADMIN",
+"FIN",
+[
+"HR"
+]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND (d.security_level <> 'A' OR d.allowed_depts && $?::text[])",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"FIN",
+"HR"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND (x.security_level <> 'A' OR x.allowed_depts && $?::text[])",
+[
+[
+"base",
+"it_service"
+],
+[
+"FIN",
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"FIN",
+"HR"
+]
+]
+]
+],
+"header": "100011010010001101001000111110100011111010001111101000111110",
+"review": ".ggh..g.ghgggggggggg.ggh.....h.ggh.....h.ggh.....h.ggh.....h",
+"can_see": "101111"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"ADMIN",
+"LGL",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND (d.security_level <> 'A' OR d.allowed_depts && $?::text[])",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"LGL"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND (x.security_level <> 'A' OR x.allowed_depts && $?::text[])",
+[
+[
+"base",
+"it_service"
+],
+[
+"LGL"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"LGL"
+]
+]
+]
+],
+"header": "010011100001001110000100111110010011111001001111100100111110",
+"review": "ggggggggggg.gh...gghg.gh.....hg.gh.....hg.gh.....hg.gh.....h",
+"can_see": "011111"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"ADMIN",
+null,
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND (d.security_level <> 'A' OR d.allowed_depts && $?::text[])",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND (x.security_level <> 'A' OR x.allowed_depts && $?::text[])",
+[
+[
+"base",
+"it_service"
+],
+[]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+]
+]
+],
+[
+"d.security_level <> 'A'",
+[]
+]
+],
+"header": "000011000000001100000000111110000011111000001111100000111110",
+"review": "gggggggggggggggggggggggh.....hgggh.....hgggh.....hgggh.....h",
+"can_see": "001111"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"DEPT_MANAGER",
+"HR",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"HR"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"HR"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"HR"
+]
+]
+]
+],
+"header": "101011011010101101101010110110101011011010101101101010110110",
+"review": ".GGH..G.GHGGGGGGGGGG.GGH.....H.GGH.....H.GGH.....H.GGH.....H",
+"can_see": "101011"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"DEPT_MANAGER",
+"FIN",
+[
+"HR"
+]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"FIN",
+"HR"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"FIN",
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"FIN",
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"FIN",
+"HR"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"FIN",
+"HR"
+]
+]
+]
+],
+"header": "101011011010101101101010110110101011011010101101101010110110",
+"review": ".GGH..G.GHGGGGGGGGGG.GGH.....H.GGH.....H.GGH.....H.GGH.....H",
+"can_see": "101011"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"DEPT_MANAGER",
+"LGL",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"LGL"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"LGL"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"LGL"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"LGL"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"LGL"
+]
+]
+]
+],
+"header": "011001101001100110100110011010011001101001100110100110011010",
+"review": "GGGGGGGGGGG.GH...GGHG.GH.....HG.GH.....HG.GH.....HG.GH.....H",
+"can_see": "010111"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"DEPT_MANAGER",
+null,
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"d.security_level <> 'A'",
+[]
+]
+],
+"header": "001001001000100100100010010010001001001000100100100010010010",
+"review": "GGGGGGGGGGGGGGGGGGGGGGGH.....HGGGH.....HGGGH.....HGGGH.....H",
+"can_see": "000011"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"EMPLOYEE",
+"HR",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"HR"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"HR"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"HR"
+]
+]
+]
+],
+"header": "101011011010101101101010110110101011011010101101101010110110",
+"review": ".GGH..G.GHGGGGGGGGGG.GGH.....H.GGH.....H.GGH.....H.GGH.....H",
+"can_see": "101011"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"EMPLOYEE",
+"FIN",
+[
+"HR"
+]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"FIN",
+"HR"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"FIN",
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"FIN",
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"FIN",
+"HR"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"FIN",
+"HR"
+]
+]
+]
+],
+"header": "101011011010101101101010110110101011011010101101101010110110",
+"review": ".GGH..G.GHGGGGGGGGGG.GGH.....H.GGH.....H.GGH.....H.GGH.....H",
+"can_see": "101011"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"EMPLOYEE",
+"LGL",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"LGL"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"LGL"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"LGL"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"LGL"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"LGL"
+]
+]
+]
+],
+"header": "011001101001100110100110011010011001101001100110100110011010",
+"review": "GGGGGGGGGGG.GH...GGHG.GH.....HG.GH.....HG.GH.....HG.GH.....H",
+"can_see": "010111"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"EMPLOYEE",
+null,
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"d.security_level <> 'A'",
+[]
+]
+],
+"header": "001001001000100100100010010010001001001000100100100010010010",
+"review": "GGGGGGGGGGGGGGGGGGGGGGGH.....HGGGH.....HGGGH.....HGGGH.....H",
+"can_see": "000011"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"NEW_HIRE",
+"HR",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"HR"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"HR"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"HR"
+]
+]
+]
+],
+"header": "101011011010101101101010110110101011011010101101101010110110",
+"review": ".GGH..G.GHGGGGGGGGGG.GGH.....H.GGH.....H.GGH.....H.GGH.....H",
+"can_see": "101011"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"NEW_HIRE",
+"FIN",
+[
+"HR"
+]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"FIN",
+"HR"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"FIN",
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"FIN",
+"HR"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"FIN",
+"HR"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"FIN",
+"HR"
+]
+]
+]
+],
+"header": "101011011010101101101010110110101011011010101101101010110110",
+"review": ".GGH..G.GHGGGGGGGGGG.GGH.....H.GGH.....H.GGH.....H.GGH.....H",
+"can_see": "101011"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"NEW_HIRE",
+"LGL",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"LGL"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"LGL"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"LGL"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP",
+"LGL"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"LGL"
+]
+]
+]
+],
+"header": "011001101001100110100110011010011001101001100110100110011010",
+"review": "GGGGGGGGGGG.GH...GGHG.GH.....HG.GH.....HG.GH.....HG.GH.....H",
+"can_see": "010111"
+},
+{
+"who": [
+"user",
+"ACTIVE",
+"NEW_HIRE",
+null,
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"d.security_level <> 'A'",
+[]
+]
+],
+"header": "001001001000100100100010010010001001001000100100100010010010",
+"review": "GGGGGGGGGGGGGGGGGGGGGGGH.....HGGGH.....HGGGH.....HGGGH.....H",
+"can_see": "000011"
+},
+{
+"who": [
+"user",
+"PENDING",
+"ADMIN",
+"HR",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"HR"
+]
+]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": ".ggh..g.ghgggggggggg.ggh.....h.ggh.....h.ggh.....h.ggh.....h",
+"can_see": "101111"
+},
+{
+"who": [
+"user",
+"PENDING",
+"ADMIN",
+"FIN",
+[
+"HR"
+]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"FIN",
+"HR"
+]
+]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": ".ggh..g.ghgggggggggg.ggh.....h.ggh.....h.ggh.....h.ggh.....h",
+"can_see": "101111"
+},
+{
+"who": [
+"user",
+"PENDING",
+"ADMIN",
+"LGL",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"LGL"
+]
+]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": "ggggggggggg.gh...gghg.gh.....hg.gh.....hg.gh.....hg.gh.....h",
+"can_see": "011111"
+},
+{
+"who": [
+"user",
+"PENDING",
+"ADMIN",
+null,
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.security_level <> 'A'",
+[]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": "gggggggggggggggggggggggh.....hgggh.....hgggh.....hgggh.....h",
+"can_see": "001111"
+},
+{
+"who": [
+"user",
+"PENDING",
+"DEPT_MANAGER",
+"HR",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"HR"
+]
+]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": ".GGH..G.GHGGGGGGGGGG.GGH.....H.GGH.....H.GGH.....H.GGH.....H",
+"can_see": "101011"
+},
+{
+"who": [
+"user",
+"PENDING",
+"DEPT_MANAGER",
+"FIN",
+[
+"HR"
+]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"FIN",
+"HR"
+]
+]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": ".GGH..G.GHGGGGGGGGGG.GGH.....H.GGH.....H.GGH.....H.GGH.....H",
+"can_see": "101011"
+},
+{
+"who": [
+"user",
+"PENDING",
+"DEPT_MANAGER",
+"LGL",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"LGL"
+]
+]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": "GGGGGGGGGGG.GH...GGHG.GH.....HG.GH.....HG.GH.....HG.GH.....H",
+"can_see": "010111"
+},
+{
+"who": [
+"user",
+"PENDING",
+"DEPT_MANAGER",
+null,
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.security_level <> 'A'",
+[]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": "GGGGGGGGGGGGGGGGGGGGGGGH.....HGGGH.....HGGGH.....HGGGH.....H",
+"can_see": "000011"
+},
+{
+"who": [
+"user",
+"PENDING",
+"EMPLOYEE",
+"HR",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"HR"
+]
+]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": ".GGH..G.GHGGGGGGGGGG.GGH.....H.GGH.....H.GGH.....H.GGH.....H",
+"can_see": "101011"
+},
+{
+"who": [
+"user",
+"PENDING",
+"EMPLOYEE",
+"FIN",
+[
+"HR"
+]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"FIN",
+"HR"
+]
+]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": ".GGH..G.GHGGGGGGGGGG.GGH.....H.GGH.....H.GGH.....H.GGH.....H",
+"can_see": "101011"
+},
+{
+"who": [
+"user",
+"PENDING",
+"EMPLOYEE",
+"LGL",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"LGL"
+]
+]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": "GGGGGGGGGGG.GH...GGHG.GH.....HG.GH.....HG.GH.....HG.GH.....H",
+"can_see": "010111"
+},
+{
+"who": [
+"user",
+"PENDING",
+"EMPLOYEE",
+null,
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.security_level <> 'A'",
+[]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": "GGGGGGGGGGGGGGGGGGGGGGGH.....HGGGH.....HGGGH.....HGGGH.....H",
+"can_see": "000011"
+},
+{
+"who": [
+"user",
+"PENDING",
+"NEW_HIRE",
+"HR",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"HR"
+]
+]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": ".GGH..G.GHGGGGGGGGGG.GGH.....H.GGH.....H.GGH.....H.GGH.....H",
+"can_see": "101011"
+},
+{
+"who": [
+"user",
+"PENDING",
+"NEW_HIRE",
+"FIN",
+[
+"HR"
+]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"FIN",
+"HR"
+]
+]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": ".GGH..G.GHGGGGGGGGGG.GGH.....H.GGH.....H.GGH.....H.GGH.....H",
+"can_see": "101011"
+},
+{
+"who": [
+"user",
+"PENDING",
+"NEW_HIRE",
+"LGL",
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"NOT (d.security_level = 'A' AND NOT (d.allowed_depts && $?::text[]))",
+[
+[
+"LGL"
+]
+]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": "GGGGGGGGGGG.GH...GGHG.GH.....HG.GH.....HG.GH.....HG.GH.....H",
+"can_see": "010111"
+},
+{
+"who": [
+"user",
+"PENDING",
+"NEW_HIRE",
+null,
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.security_level <> 'A'",
+[]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": "GGGGGGGGGGGGGGGGGGGGGGGH.....HGGGH.....HGGGH.....HGGGH.....H",
+"can_see": "000011"
+},
+{
+"who": [
+"system",
+null,
+null,
+null,
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC",
+"ALL_EMP"
+]
+]
+],
+[
+"d.security_level <> 'A'",
+[]
+]
+],
+"header": "001001001000100100100010010010001001001000100100100010010010",
+"review": "GGGGGGGGGGGGGGGGGGGGGGGH.....HGGGH.....HGGGH.....HGGGH.....H",
+"can_see": "000011"
+},
+{
+"who": [
+"anonymous",
+null,
+null,
+null,
+[]
+],
+"sql": [
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.current_version_id = v.version_id AND v.version_status = 'active' AND (v.effective_to IS NULL OR v.effective_to >= $?) AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'",
+[
+"2026-12-26",
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[]",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"x.knowledge_pack = ANY($?::text[]) AND x.doc_type <> 'benchmark_reference' AND x.allowed_depts && $?::text[] AND x.security_level <> 'A'",
+[
+[
+"base",
+"it_service"
+],
+[
+"PUBLIC"
+]
+]
+],
+[
+"d.security_level <> 'A'",
+[]
+]
+],
+"header": "000000000000000000000000000000000000000000000000000000000000",
+"review": "GGGGGGGGGGGGGGGGGGGGGGGH.....HGGGH.....HGGGH.....HGGGH.....H",
+"can_see": "000011"
+}
+]
+}

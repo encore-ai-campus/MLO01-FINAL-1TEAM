@@ -16,6 +16,7 @@ from rag_api.rules.values import Rules
 from rag_api.settings import ontology
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import today_kst
+from rag_shared.policy.protection import Gate
 from rag_shared.source_check import COMMON_DEPT
 from rag_shared.tokenize import _normalize
 
@@ -71,7 +72,7 @@ async def search_documents(engine: KnowledgeEngine, settings: DisplaySettings, r
     doc_types = tuple(dict.fromkeys([*req.doc_types, TEMPLATE, CASE])) if req.doc_types else ()
     # ponytail: 쪽마다 다시 찾음. 결과 상위 N(RESULT_TOP_N) 이 그대로라 순서가 같음. 상위 N 밖으로는 쪽을 넘기지 못함
     res = await engine.retrieve(RetrievalQuery(req.query, "hybrid", tuple(req.dept_filter), doc_types,
-                                               req.include_benchmark, with_laws=first), ctx, today=today)
+                                               req.include_benchmark, with_laws=first, gate=Gate.READ), ctx, today=today)
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in res.chunks], ctx, today=today, cycle=settings.review_cycle)
     hits = group(res.chunks, departments, cfg.snippets_per_doc, cfg.snippet_chars, today, stale)
     documents = [h for h in hits if h.doc_type not in (TEMPLATE, CASE)]

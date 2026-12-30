@@ -25,7 +25,8 @@ from test_pipeline_management import DOC, PURGE, archived_fixture, buckets, curr
 from storage_fakes import MemoryOriginalStore
 from test_pipeline_worker import CountingEmbedder
 
-from rag_api.documents import admin as doc_admin, service as doc_service
+from rag_api.audit import later
+from rag_api.documents import admin as doc_admin
 from rag_pipeline.chunk_history import reconcile_noncurrent_chunks
 from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.worker import Worker
@@ -371,7 +372,7 @@ def test_approve_e2e_new_revision_grade_a_quarterly_and_errors_as_real_roles(tok
                     # 1C: A급 문서 승인(부서 관리자 거부 404 + acl_denied, ADMIN 소속 밖 승인 + 6.3 조회 + 엣지 0건 + concept_ids [])
                     r_gra_deny = await client.post(f"{DOCS}/APR-GRA-001/versions/{v_gra}/approve", headers=_as("hr"))
                     assert r_gra_deny.status_code == 404
-                    await doc_service.drain()
+                    await later.drain()
                     deny_row = await owner.fetchrow(
                         "SELECT detail_json::text AS d FROM auth_audit_log WHERE action = 'acl_denied'"
                         " AND detail_json->>'doc_id' = 'APR-GRA-001' ORDER BY created_at DESC LIMIT 1"
@@ -541,7 +542,7 @@ def test_rollback_reactivate_duplicate_202_unpublish_cross_and_bucketless_worker
                         headers=_as("admin"),
                     )
                     assert r_ga_re.status_code == 404
-                    await doc_service.drain()
+                    await later.drain()
                     vias = {
                         json.loads(r["d"])["via"]
                         for r in await owner.fetch(
@@ -888,7 +889,7 @@ def test_approve_review_access_and_restore_request_equality_as_real_rag_app():
                                         ("APV-UNR-001", "header_unreadable")):
                         assert (await approve(did, "fin")).status_code == 404, did
                         assert (await jobs(did), await audits("doc_approve", did)) == (0, 0), did
-                        await doc_service.drain()
+                        await later.drain()
                         assert await count(
                             "SELECT detail_json->>'reason' FROM auth_audit_log"
                             " WHERE action = 'acl_denied' AND detail_json->>'doc_id' = $1", did) == reason, did

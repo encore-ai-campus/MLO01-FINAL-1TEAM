@@ -35,7 +35,7 @@ from rag_pipeline.config import (
     DEFAULT_WORKER_POLL_S,
     DEFAULT_WORKER_RETRY_DELAYS_S,
 )
-from rag_pipeline.convert_step import ConvertTurn, convert_original, with_pii_left
+from rag_pipeline.convert_step import ConvertTurn, convert_original, must_be_read, with_pii_left
 from rag_pipeline.dictionary_watch import watch_dictionary
 from rag_pipeline.document_archive import archive_document, watch_archives
 from rag_pipeline.graph_sync import GraphSync, PgGraphSync, SyncedEdge
@@ -71,8 +71,9 @@ from rag_shared.processing import Branch, Previous, Processed, Source, process_d
 from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.version_header import split_header
 from rag_shared.policy_settings import read_policy, reject_retired_env
+from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.upload_formats import MARKDOWN
-from rag_shared.workflow_policy import DocumentWorkflowPolicy, REVIEW_REASONS
+from rag_shared.workflow_policy import REVIEW_REASONS
 
 log = logging.getLogger(__name__)
 
@@ -241,17 +242,17 @@ class Worker:
     embed_batch_size: int | None = None
     archive_io_timeout_s: float | None = None
     convert_memory_bytes: int | None = None
-    workflow_policy: DocumentWorkflowPolicy | None = None
+    upload_review_policy: UploadReviewPermissions | None = None
     last_policy: dict = field(default_factory=dict)  # 마지막으로 검증을 통과한 정책 값. main 이 한 프로세스의 워커들에 같은 dict 를 넘김
 
     _restore_header = staticmethod(restore_header)
     _approve_header = staticmethod(approve_header)
 
-    async def _workflow_policy(self, conn, job: Claimed) -> DocumentWorkflowPolicy:
-        """`workflow_policy` 는 시험 통로(설정 행 대신)."""
-        if self.workflow_policy is not None:
-            return self.workflow_policy
-        return await job_policy(conn, "document_workflow_policy", self.last_policy, job.trace_id)
+    async def _upload_review_policy(self, conn, job: Claimed) -> UploadReviewPermissions:
+        """`upload_review_policy` 는 시험 통로(설정 행 대신)."""
+        if self.upload_review_policy is not None:
+            return self.upload_review_policy
+        return await job_policy(conn, "upload_review_permissions", self.last_policy, job.trace_id)
 
     # --- ① 가져오기 ------------------------------------------------------------------------------------------
     async def claim(self, conn, *, may_convert: bool = True) -> Claimed | None:
@@ -375,11 +376,12 @@ class Worker:
                     return "skipped", "SKIP:UNCHANGED", None
             if kind == "retire":
                 return "failed", "OPS:UNSUPPORTED_JOB", None
-            if kind in ("new_doc", "version_up") and job.requires_review:
-                p = _for_review(p)
             if not p.chunks:  # 제목만 있는 문서(T14): 청크 0 이면 게시하지 않음
                 return "failed", "DATA:EMPTY_BODY", None
-            job.convert_warnings = with_pii_left(converted, p.body)
+            job.convert_warnings = with_pii_left(converted, p.meta["title"], p.body)
+            job.requires_review |= await must_be_read(self, conn, job)
+            if kind in ("new_doc", "version_up") and job.requires_review:
+                p = _for_review(p)
             await self._embed(conn, p.compute, vectors)
             if hook := self.hooks.get("before_publish"):
                 await hook(conn, job, p)
@@ -479,6 +481,7 @@ class Worker:
             raise PlanChanged
         if not is_auto_classify and planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
             return await self._finish(conn, job, "failed", "DATA:DEPT_OWNER_CHANGED", None)
+        # shortcut: 검수 없이 게시할 판도 문서의 종류 · 등급이 접수 뒤에 바뀌었는지는 다시 보지 않음, 문서 보기 규칙을 옮길 때(2c) 접수 때의 종류를 작업에 적어 견줌
         if _widened_since_intake(doc, job.accepted_scope):  # 접수 뒤 열람 범위가 넓어짐: 기존 판 그대로, 문서 ACL 도 되돌리지 않음
             return await self._finish(conn, job, "failed", "DATA:ACL_CHANGED", None)
         if await self._superseded(conn, job, order):
@@ -490,8 +493,8 @@ class Worker:
                                state.current_version_id, start - timedelta(days=1))
             await demote_version_chunks(conn, doc_id, state.current_version_id)
         if state.pending_review_id is not None:  # 수동 검수 대기 경합은 보존 차단; 즉시 게시는 경계 계약 4.3대로 기존 대기 판 rejected 전환
-            policy = await self._workflow_policy(conn, job) if pending and job.requires_review else None
-            if policy is not None and policy.upload.block_overwrite_pending_review:
+            policy = await self._upload_review_policy(conn, job) if pending and job.requires_review else None
+            if policy is not None and policy.block_overwrite_pending_review:
                 return await self._finish(conn, job, "failed", "DATA:PENDING_REVIEW_EXISTS", None)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
         vid = uuid.UUID(p.version_id)

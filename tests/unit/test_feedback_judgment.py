@@ -2,6 +2,7 @@
 import pytest
 
 from rag_api.feedback.review import UNVERIFIED, Judgment, cited_of, citation, judge
+from rag_shared.policy.protection import Shield
 
 ROW = {"chunk_id": "D-1::v1.0::c001", "doc_id": "D-1", "title": "제목", "dept_owner": "FIN"}
 
@@ -33,7 +34,7 @@ def row(level="B", allowed=True, current=True, head=None):
     (row("C", current=False, head=header("C", "[]")), None, ["HR"], Judgment("denied", reason="header_unreadable")),
 ])
 def test_judge_states(cited, depts, own, expected):
-    assert judge(cited, depts, own) == expected
+    assert judge(cited, depts, Shield("A", tuple(own))) == expected
 
 
 @pytest.mark.parametrize("judgment, hides, dept", [
