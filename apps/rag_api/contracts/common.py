@@ -1,5 +1,5 @@
 """공통 응답·오류 모양(약속서 00 3·4절)과 검색·답변이 같이 쓰는 카드·배지."""
-import calendar
+import re
 import uuid
 from datetime import UTC, date, datetime
 from typing import Annotated, Literal
@@ -30,7 +30,7 @@ class Status(BaseModel):
 
 _PREFIXES = (("/api/v1/auth", "auth"), ("/api/v1/departments", "auth"), ("/admin/v1", "adm"),
              ("/api/v1/search/archive", "arch"), ("/api/v1/search", "srch"), ("/api/v1/qa", "qa"),
-             ("/api/v1/ojt", "ojt"), ("/api/v1/documents", "doc"))
+             ("/api/v1/ojt", "ojt"), ("/api/v1/documents", "doc"), ("/api/v1/laws", "law"))
 
 
 def trace_id(request: Request) -> str:
@@ -41,6 +41,9 @@ def trace_id(request: Request) -> str:
     return request.state.trace_id
 
 
+TraceId = Annotated[str, Field(pattern=r"^[a-z]{1,8}-[0-9a-f]{32}$")]  # 위 `trace_id` 의 모양. DB CHECK(증분 20261226_04)와 같음
+
+
 def csv_choices(allowed: tuple[str, ...]) -> AfterValidator:
     """쉼표로 구분한 쿼리 목록. 모두 `allowed` 안이어야 하고, 앞뒤 공백을 떼고 중복은 접음."""
     def check(value: str) -> str:
@@ -49,6 +52,15 @@ def csv_choices(allowed: tuple[str, ...]) -> AfterValidator:
             raise ValueError("허용된 값을 쉼표로 구분해 입력하세요.")
         return ",".join(dict.fromkeys(parts))
     return AfterValidator(check)
+
+
+def calendar_date(value, name: str) -> date | None:
+    """기준일 한 칸의 검증 앞 단계: `YYYY-MM-DD` 글만(pydantic 은 초 단위 숫자나 시각이 붙은 글도 받음)."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError(f"{name} must be YYYY-MM-DD")
+    return date.fromisoformat(value)
 
 
 def cursor_stamp(at: datetime) -> str:
@@ -67,16 +79,23 @@ def cursor_time(stamp: str) -> datetime:
     return at
 
 
-def add_months(d: date, months: int) -> date:
-    """달력 개월 더하기. 달 끝은 그달 마지막 날로 맞춤(2026-08-31 + 6 = 2027-02-28)."""
-    year, month = divmod(d.month - 1 + months, 12)
-    year, month = d.year + year, month + 1
-    return date(year, month, min(d.day, calendar.monthrange(year, month)[1]))
+def page_cursor(page: str, at: datetime, key: uuid.UUID) -> str:
+    """열쇠 커서 `<page>|<cursor_stamp>|<UUID>`. `page` 는 목록 · 정렬 · 거름이라 다른 쪽의 커서는 `page_key` 가 받지 않음."""
+    return f"{page}|{cursor_stamp(at)}|{key}"
 
 
-def is_unverified(basis: date, long_interval: bool, today: date, cfg) -> bool:
-    """기준 날짜 + 점검 주기(긴 주기 12개월, 아니면 6개월. 경계 계약 4.11)가 오늘보다 앞이면 낡음. 같은 날까지는 아님."""
-    return add_months(basis, cfg.verify_long_interval_months if long_interval else cfg.verify_interval_months) < today
+def page_key(cursor: str | None, page: str) -> tuple[datetime, uuid.UUID] | None:
+    """`page_cursor` 를 되읽음. 다시 만들어 같지 않으면(모양 · `page` · 날짜 범위) DB 전에 422."""
+    if cursor is None:
+        return None
+    try:
+        _, stamp, identifier = cursor.split("|")
+        at, key = cursor_time(stamp), uuid.UUID(identifier)
+        if page_cursor(page, at, key) == cursor:
+            return at, key
+    except (ValueError, OverflowError):
+        pass
+    raise ApiError(422, "VALIDATION_FAILED", "cursor가 올바르지 않습니다.")
 
 
 def version_badge(effective_from: date, today: date, *, stale: bool = False) -> Literal["scheduled", "unverified"] | None:

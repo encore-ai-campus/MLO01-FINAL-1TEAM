@@ -1,6 +1,7 @@
 """문서 관리 API 단위 시험: 상태 판정 · 기한/배지 · 변경점 · 사유 개인정보 · 권한 가드 · 계약 검증."""
 import asyncio
 import unicodedata
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 
@@ -23,20 +24,20 @@ from rag_api.contracts.documents_admin import (
     RollbackVersionRequest,
     UnpublishRequest,
 )
-from rag_api.documents.admin import build_document, can_view_rejection, check_reason, diff_markdown
+from rag_api.documents.admin import Access, build_document, can_view_rejection, check_reason, diff_markdown
 from rag_api.main import create_app
-from rag_api.shared.config import Config
 from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.worker import Claimed, JobError, Worker
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
+from rag_shared.policy.permission import granted
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 TODAY = date(2026, 12, 9)
 NOW_KST = datetime(2026, 12, 9, 10, 0, tzinfo=KST)
 V1 = UUID("00000000-0000-4000-8000-000000000001")
 V2 = UUID("00000000-0000-4000-8000-000000000002")
-CFG = Config(database_url="postgresql://unused")
+CYCLE = DEFAULTS["document_review_cycle"]
 
 
 def _doc(**overrides):
@@ -70,6 +71,8 @@ def _ver(vid=V1, tag="v1.0", status="active", *, start=date(2026, 1, 1), end=Non
         "created_at": created or datetime(2026, 7, 1, 9, 0, tzinfo=KST),
         "pii_purged_at": None,
         "head": head,
+        "source_format": "md",
+        "convert_warnings": [],
         "content_hash": "a" * 64,
     }
 
@@ -87,12 +90,16 @@ def _ctx(*, principal="user", status="ACTIVE", role="ADMIN", dept="COMMON", extr
     )
 
 
+def _who(ctx, policy=DEFAULTS["upload_review_permissions"]):
+    return Access(ctx, granted(ctx, DEFAULTS["document_permissions"].rules), granted(ctx, policy.review_rules), policy, "t-unit")
+
+
 # --- 상태 판정 · verify_due_on · flags ------------------------------------------------------------------------
 
 
 def test_build_document_states_including_expired_active_before_daily_job():
     # published
-    d = build_document(_doc(current_version_id=V1), [_ver(V1, "v1.0", "active", end=TODAY)], TODAY, CFG)
+    d = build_document(_doc(current_version_id=V1), [_ver(V1, "v1.0", "active", end=TODAY)], TODAY, CYCLE)
     assert d.state == "published" and d.current is not None and d.flags.expiring is True
 
     # 기간 만료 직후(00:05 종료 처리 전 단일 active 판): current=None, state=unpublished
@@ -100,7 +107,7 @@ def test_build_document_states_including_expired_active_before_daily_job():
         _doc(current_version_id=V1),
         [_ver(V1, "v1.0", "active", end=TODAY - timedelta(days=1))],
         TODAY,
-        CFG,
+        CYCLE,
     )
     assert expired.state == "unpublished" and expired.current is None
     assert expired.verify_due_on is None and expired.flags.expiring is False and expired.flags.unverified is False
@@ -111,13 +118,13 @@ def test_build_document_states_including_expired_active_before_daily_job():
         _doc(current_version_id=None, review_reason="low_confidence", is_admin_review_needed=True),
         [_ver(V1, "v1.0", "pending_review", head=head)],
         TODAY,
-        CFG,
+        CYCLE,
     )
     assert review_new.state == "review_new" and review_new.pending is not None
     assert review_new.pending.recommended_dept_owner == "HR" and review_new.pending.review_reason == "low_confidence"
 
     # draft (모든 판이 rejected, 버리지 않음)
-    draft = build_document(_doc(current_version_id=None), [_ver(V1, "v1.0", "rejected")], TODAY, CFG)
+    draft = build_document(_doc(current_version_id=None), [_ver(V1, "v1.0", "rejected")], TODAY, CYCLE)
     assert draft.state == "draft" and draft.current is None and draft.pending is None
 
     # abandoned
@@ -125,7 +132,7 @@ def test_build_document_states_including_expired_active_before_daily_job():
         _doc(current_version_id=None, is_abandoned=True, abandoned_at=NOW_KST),
         [_ver(V1, "v1.0", "rejected")],
         TODAY,
-        CFG,
+        CYCLE,
     )
     assert abandoned.state == "abandoned" and abandoned.abandoned_at == NOW_KST
 
@@ -134,7 +141,7 @@ def test_build_document_states_including_expired_active_before_daily_job():
         _doc(current_version_id=None),
         [_ver(V2, "v1.1", "pending_review", head=head), _ver(V1, "v1.0", "archived", end=TODAY)],
         TODAY,
-        CFG,
+        CYCLE,
     )
     assert unpub_pending.state == "unpublished" and unpub_pending.current is None and unpub_pending.pending is not None
 
@@ -142,30 +149,30 @@ def test_build_document_states_including_expired_active_before_daily_job():
 def test_verify_due_on_and_expiry_notice_days_boundaries():
     # 짧은 주기(6개월): created 2026-06-08 → due 2026-12-08 < 2026-12-09 → unverified=True
     stale_ver = _ver(V1, "v1.0", "active", created=datetime(2026, 6, 8, 9, 0, tzinfo=KST))
-    d_stale = build_document(_doc(), [stale_ver], TODAY, CFG)
+    d_stale = build_document(_doc(), [stale_ver], TODAY, CYCLE)
     assert d_stale.verify_due_on == date(2026, 12, 8) and d_stale.flags.unverified is True
 
     # 같은 날(2026-12-09)은 unverified 아님
     due_today = _ver(V1, "v1.0", "active", created=datetime(2026, 6, 9, 9, 0, tzinfo=KST))
-    d_ok = build_document(_doc(), [due_today], TODAY, CFG)
+    d_ok = build_document(_doc(), [due_today], TODAY, CYCLE)
     assert d_ok.verify_due_on == TODAY and d_ok.flags.unverified is False
 
     # 긴 주기(12개월): official_policy + ch01
     ch01_ver = _ver(V1, "v1.0", "active", created=datetime(2026, 6, 1, 9, 0, tzinfo=KST), head="---\nchapter_id: ch01\n---\n")
-    d_long = build_document(_doc(doc_type="official_policy"), [ch01_ver], TODAY, CFG)
+    d_long = build_document(_doc(doc_type="official_policy"), [ch01_ver], TODAY, CYCLE)
     assert d_long.verify_due_on == date(2027, 6, 1) and d_long.flags.unverified is False
     # non-official_policy 는 ch01 이어도 짧은 주기
-    d_tpl = build_document(_doc(doc_type="standard_template"), [ch01_ver], TODAY, CFG)
+    d_tpl = build_document(_doc(doc_type="standard_template"), [ch01_ver], TODAY, CYCLE)
     assert d_tpl.verify_due_on == date(2026, 12, 1) and d_tpl.flags.unverified is True
 
     # expiry_notice_days 경계(기본 30일 vs 사용자 지정 7일)
     end_30 = _ver(V1, "v1.0", "active", end=TODAY + timedelta(days=30))
     end_31 = _ver(V1, "v1.0", "active", end=TODAY + timedelta(days=31))
-    assert build_document(_doc(), [end_30], TODAY, CFG).flags.expiring is True
-    assert build_document(_doc(), [end_31], TODAY, CFG).flags.expiring is False
-    short_cfg = Config(database_url="postgresql://unused", expiry_notice_days=7)
-    assert build_document(_doc(), [end_30], TODAY, short_cfg).flags.expiring is False
-    assert build_document(_doc(), [_ver(V1, "v1.0", "active", end=TODAY + timedelta(days=7))], TODAY, short_cfg).flags.expiring is True
+    assert build_document(_doc(), [end_30], TODAY, CYCLE).flags.expiring is True
+    assert build_document(_doc(), [end_31], TODAY, CYCLE).flags.expiring is False
+    week = CYCLE.model_copy(update={"expiry_notice_days": 7})
+    assert build_document(_doc(), [end_30], TODAY, week).flags.expiring is False
+    assert build_document(_doc(), [_ver(V1, "v1.0", "active", end=TODAY + timedelta(days=7))], TODAY, week).flags.expiring is True
 
 
 # --- 변경점(diff_markdown) ------------------------------------------------------------------------------------
@@ -254,25 +261,77 @@ def test_request_contracts_enforce_nfc_length_strict_types_and_forbid_extra():
 # --- 22차 3-1 반려 이력 공개 범위 -----------------------------------------------------------------------------
 
 
+def test_allowed_actions_are_what_the_judge_says_for_this_document():
+    states = ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify", "set_discoverable"]
+    waiting = [_ver(V1, "v1.0", "pending_review", head="---\ndept_owner: FIN\n---\n")]
+
+    def actions(role, dept, *, versions=(), rules=None, **doc):
+        ctx = _ctx(role=role, dept=dept)
+        who = _who(ctx) if rules is None else replace(_who(ctx), manage=granted(ctx, parse_setting("document_permissions", {"rules": rules}).rules))
+        return build_document(_doc(**doc), versions, TODAY, CYCLE, who=who).allowed_actions
+
+    assert actions("ADMIN", "COMMON") == [*states, "rollback", "reactivate", "update_acl", "change_owner"]
+    assert actions("DEPT_MANAGER", "FIN") == states and actions("DEPT_MANAGER", "HR") == []
+    grade_a = {"security_level": "A", "allowed_depts": ["FIN"]}
+    every = [{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": [*states, "rollback", "reactivate", "update_acl", "change_owner"]}]
+    assert actions("DEPT_MANAGER", "FIN", rules=every, **grade_a) == [*states, "rollback", "reactivate"]  # 열람 값 · 소관은 전사 관리자만
+    assert actions("ADMIN", "COMMON", **grade_a) == [*states, "update_acl", "change_owner"]  # 소속 밖 A급의 내용은 못 되돌림
+    only_hr = [{"who": {"roles": ["EMPLOYEE"]}, "scope": "all", "actions": ["extend"]}]
+    assert actions("DEPT_MANAGER", "FIN", rules=only_hr, versions=waiting) == ["browse"]  # 검수하느라 보임
+    assert actions("DEPT_MANAGER", "FIN", rules=only_hr) == [] and actions("DEPT_MANAGER", "HR", rules=only_hr, versions=waiting) == []
+
+
+@pytest.mark.parametrize("view", ["all", "review"])
+def test_the_list_reads_each_header_once(monkeypatch, view):
+    """목록 시간의 대부분이 머리말 읽기임. 대기 판은 문서마다 한 번, 현행 판은 점검 기한에 한 번."""
+    from contextlib import asynccontextmanager
+
+    from rag_api.documents.admin import list_documents
+    from rag_shared import version_header
+
+    head = "---\ndoc_type: official_policy\ndept_owner: FIN\nsecurity_level: C\nallowed_depts: [ALL_EMP]\n---\n"
+    docs = [_doc(doc_id=f"D-{n}", current_version_id=UUID(int=n)) for n in range(1, 6)]
+    versions = [_ver(UUID(int=n), "v1.0", head=f"{head}현행 {n}") | {"doc_id": f"D-{n}"} for n in range(1, 6)]
+    versions += [_ver(UUID(int=100 + n), "v1.1", "pending_review", head=f"{head}대기 {n}") | {"doc_id": f"D-{n}", "uploaded_by": None} for n in range(1, 4)]
+
+    class Conn:
+        @asynccontextmanager
+        async def acquire(self):
+            yield self
+
+        @asynccontextmanager
+        async def transaction(self, **_):
+            yield
+
+        async def fetch(self, sql, *_):
+            return versions if "document_version v" in sql else docs
+
+    read, load = [], version_header.yaml.safe_load
+    monkeypatch.setattr(version_header.yaml, "safe_load", lambda text: read.append(text) or load(text))
+    found = asyncio.run(list_documents(Conn(), DocumentListQuery(view=view), _who(_ctx()), CYCLE, today=TODAY))
+    assert len(found.documents) == (5 if view == "all" else 3)
+    assert len(read) == 5 + 3
+
+
 def test_can_view_rejection_follows_visible_set():
-    admin = _ctx(role="ADMIN", dept="COMMON")
-    mgr = _ctx(role="DEPT_MANAGER", dept="HR", extra=("OPS",))
+    admin = _who(_ctx(role="ADMIN", dept="COMMON"))
+    mgr = _who(_ctx(role="DEPT_MANAGER", dept="HR", extra=("OPS",)))
     for allowed in (["PUBLIC"], ["ALL_EMP"], ["HR"], ["FIN"]):
-        assert can_view_rejection(admin, allowed) is True
-    assert can_view_rejection(mgr, ["PUBLIC"]) is True
-    assert can_view_rejection(mgr, ["ALL_EMP"]) is True
-    assert can_view_rejection(mgr, ["HR"]) is True
-    assert can_view_rejection(mgr, ["OPS"]) is True
-    assert can_view_rejection(mgr, ["FIN"]) is False
-    emp = _ctx(role="EMPLOYEE", dept="HR")
-    assert can_view_rejection(emp, ["PUBLIC"]) is False
-    assert can_view_rejection(emp, ["ALL_EMP"]) is False
-    assert can_view_rejection(emp, ["HR"]) is False
+        assert can_view_rejection(admin, _doc(dept_owner='HR', security_level='B', allowed_depts=allowed)) is True
+    assert can_view_rejection(mgr, _doc(dept_owner='HR', security_level='B', allowed_depts=["PUBLIC"])) is True
+    assert can_view_rejection(mgr, _doc(dept_owner='HR', security_level='B', allowed_depts=["ALL_EMP"])) is True
+    assert can_view_rejection(mgr, _doc(dept_owner='HR', security_level='B', allowed_depts=["HR"])) is True
+    assert can_view_rejection(mgr, _doc(dept_owner='HR', security_level='B', allowed_depts=["OPS"])) is True
+    assert can_view_rejection(mgr, _doc(dept_owner='HR', security_level='B', allowed_depts=["FIN"])) is False
+    emp = _who(_ctx(role="EMPLOYEE", dept="HR"))
+    assert can_view_rejection(emp, _doc(dept_owner='HR', security_level='B', allowed_depts=["PUBLIC"])) is False
+    assert can_view_rejection(emp, _doc(dept_owner='HR', security_level='B', allowed_depts=["ALL_EMP"])) is False
+    assert can_view_rejection(emp, _doc(dept_owner='HR', security_level='B', allowed_depts=["HR"])) is False
 
 
 def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
 
-    policy = DEFAULT_WORKFLOW_POLICY
+    policy = DEFAULTS["upload_review_permissions"]
     mgr_id = UUID("00000000-0000-4000-8000-000000000021")
     other_id = UUID("00000000-0000-4000-8000-000000000022")
     doc_row = {
@@ -287,16 +346,19 @@ def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
         "effective_from": date(2026, 12, 10), "effective_to": None,
         "created_at": datetime(2026, 12, 10, 10, 0, tzinfo=KST), "pii_purged_at": None,
         "uploaded_by": mgr_id,
+        "source_format": "pdf",
+        "convert_warnings": ["WARN:CONVERT_IMAGE:2:p3-4"],
         "head": ('---\ndoc_id: IT-HR-001\ntitle: "인사 규정"\ndoc_type: official_policy\ndept_owner: HR\n'
                  'allowed_depts: [HR]\nsecurity_level: B\nreview_reason: manual_review\n---\n'),
     }
     mgr_ctx = _ctx(role="DEPT_MANAGER", dept="HR").model_copy(update={"user_id": mgr_id})
     admin_ctx = _ctx(role="ADMIN", dept="COMMON").model_copy(update={"user_id": other_id})
-    mgr_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CFG, ctx=mgr_ctx, policy=policy)
+    mgr_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CYCLE, who=_who(mgr_ctx, policy))
     assert mgr_view.pending is not None
     assert mgr_view.pending.review_reason == "manual_review"
+    assert (mgr_view.pending.source_format, mgr_view.pending.warnings) == ("pdf", ["WARN:CONVERT_IMAGE:2:p3-4"])
     assert mgr_view.pending.can_approve is False and mgr_view.pending.can_reject is True
-    admin_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CFG, ctx=admin_ctx, policy=policy)
+    admin_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CYCLE, who=_who(admin_ctx, policy))
     assert admin_view.pending is not None
     assert admin_view.pending.can_approve is True and admin_view.pending.can_reject is True
 
@@ -432,18 +494,16 @@ def test_approve_version_rejects_scope_wider_than_pending_before_enqueue(monkeyp
 
     enqueued = []
 
-    async def fetch(conn, ctx, doc_id, *, lock=False, **_):  # #161 은 정책 · 지정 검수자 인자를 더 넘김
-        assert lock
+    async def fetch(conn, who, doc_id):
         return _doc(), [_ver(), _ver(V2, "v1.1", "pending_review", head=head) | {"uploaded_by": None}]
 
     async def enqueue(*args, **kwargs):
         enqueued.append(args[1])  # 작업 적재와 요청 감사는 이 함수 안에서만 일어남
         return UUID(int=9)
 
-    monkeypatch.setattr(restore, "_fetch_doc_and_versions", fetch)
+    monkeypatch.setattr(restore, "_fetch_reviewed", fetch)
     monkeypatch.setattr(restore, "_enqueue_restore_job", enqueue)
-    call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(), _ctx(), "t-unit", ip=None,
-                                  policy=DEFAULT_WORKFLOW_POLICY, pii_block=PII_BLOCK)
+    call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(), _who(_ctx()), pii_block=PII_BLOCK)
     if accepted:
         assert asyncio.run(call).job_id == UUID(int=9)
         assert enqueued == ["approve"]
@@ -546,6 +606,16 @@ def test_restore_request_approve_parsing_and_allows_conditions():
     }
     parsed_rb = RestoreRequest.parse(_restore_job(legacy_rb, target=V1))
     assert parsed_rb.dept_owner is None and parsed_rb.requested_by is None
+    now = {"security_level": "C", "allowed_depts": ["ALL_EMP"], "is_discoverable": False}
+    assert parsed_rb.after == now and req.after == now  # 옛 APP 의 작업과 승인은 요청 때 값 그대로
+
+    # 새 작업: 열람 값 칸은 바뀔 값, before 는 요청 때 값
+    narrowed = {"security_level": "B", "allowed_depts": ["FIN"], "is_discoverable": False}
+    new_rb = RestoreRequest.parse(_restore_job(legacy_rb | narrowed | {"before": now}, target=V1))
+    assert (new_rb.security_level, new_rb.allowed_depts, new_rb.is_discoverable) == ("C", ["ALL_EMP"], False) and new_rb.after == narrowed
+    for bad in ({}, None, [], now | {"security_level": "Z"}, now | {"allowed_depts": "HR"}, now | {"is_discoverable": 0}):
+        with pytest.raises(ValueError):
+            RestoreRequest.parse(_restore_job(legacy_rb | {"before": bad}, target=V1))
 
 
 def test_worker_approve_header_validates_required_metadata():

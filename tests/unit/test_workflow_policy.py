@@ -1,24 +1,20 @@
-"""문서 작성 · 검수 워크플로우 정책(rag_shared.workflow_policy) 단위 시험."""
+"""올리기 · 검수의 답(rag_shared.workflow_policy)과, 회사가 저장해 둔 옛 설정의 모양."""
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
 import pytest
 import yaml
+from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from pydantic import ValidationError
 
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy_settings import reject_retired_env
-from rag_shared.workflow_policy import (
-    DEFAULT_WORKFLOW_POLICY,
-    DocumentWorkflowPolicy,
-    REVIEW_REASONS,
-    can_start_upload,
-    can_use_upload_mode,
-    capabilities_for,
-    evaluate_review,
-    evaluate_upload,
-)
+from rag_shared.policy_settings import RETIRED_ENV, reject_retired_env
+from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
+from rag_shared.policy.permission import Action, granted
+from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
+from rag_shared.workflow_policy import REVIEW_REASONS, PendingVersion, UploadAnswer, can_open_review, capabilities_for, evaluate_review, evaluate_upload
 
 # 지운 apps/rag_shared/document_workflow_policy.yaml(0c9b6a06) 그대로. 기본값 상수가 같은 내용인지 대조
 RETIRED_YAML = Path(__file__).parents[1] / "fixtures" / "retired_document_workflow_policy.yaml"
@@ -45,6 +41,10 @@ def _ctx(role="ADMIN", dept="ENG", *, user_id=ADMIN_ID, status="ACTIVE", princip
     )
 
 
+def _doc(dept_owner="ENG", doc_type="ojt_guide", security_level="C", **more) -> dict:
+    return {"dept_owner": dept_owner, "doc_type": doc_type, "security_level": security_level, "allowed_depts": ["ALL_EMP"], **more}
+
+
 def _raw_default() -> dict:
     return DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
 
@@ -57,12 +57,22 @@ def test_default_constant_matches_retired_yaml_without_inner_version():
         DocumentWorkflowPolicy.model_validate({**_raw_default(), "version": 1})
 
 
-def test_retired_policy_file_env_stops_startup(monkeypatch):
-    monkeypatch.delenv("RAG_DOCUMENT_WORKFLOW_POLICY_FILE", raising=False)
+def test_old_request_limit_and_history_names_are_all_retired():
+    """옛 `request` 묶음 39개 + 답변 설정 셋. document_query_max_chars 는 설정에서 처음 생긴 이름."""
+    names = {name.upper() for name in RequestLimitsPolicy.model_fields}
+    assert names - RETIRED_ENV.keys() == {"DOCUMENT_QUERY_MAX_CHARS"}
+    assert len(RETIRED_ENV) == 1 + 3 + 33 + 6 + 4  # 끝의 넷은 점검 주기
+
+
+@pytest.mark.parametrize(("name", "moved_to"), RETIRED_ENV.items())
+def test_retired_env_stops_startup_and_names_the_new_place(monkeypatch, name, moved_to):
+    for retired in RETIRED_ENV:
+        monkeypatch.delenv(retired, raising=False)
     reject_retired_env()
-    monkeypatch.setenv("RAG_DOCUMENT_WORKFLOW_POLICY_FILE", "")
-    with pytest.raises(RuntimeError, match=r"system_setting\('document_workflow_policy'\)"):
+    monkeypatch.setenv(name, "")
+    with pytest.raises(RuntimeError) as stopped:
         reject_retired_env()
+    assert name in str(stopped.value) and moved_to in str(stopped.value)
 
 
 def test_default_policy_values():
@@ -136,159 +146,102 @@ def test_schema_validation_enforces_all_invariants():
         DocumentWorkflowPolicy.model_validate(data)
 
 
-def test_evaluate_upload_default_roles_and_p1_2_guards():
-    policy = DEFAULT_WORKFLOW_POLICY
-    admin = _ctx("ADMIN", "COMMON", user_id=ADMIN_ID)
-    mgr = _ctx("DEPT_MANAGER", "ENG", user_id=MGR_ID)
-    emp = _ctx("EMPLOYEE", "ENG", user_id=EMP_ID)
-    newhire = _ctx("NEW_HIRE", "ENG", user_id=NEWHIRE_ID)
+REVIEW = UploadAnswer(None, requires_review=True)
+DIRECT = UploadAnswer(None)
+WAITING = UploadAnswer(None, requires_review=True, waiting=True)
+NO_RULE, OTHER_DEPT = UploadAnswer("role_required"), UploadAnswer("dept_forbidden")
 
-    # ADMIN immediate publish (even if pending_review exists, boundary contract 4.3)
-    d = evaluate_upload(
-        policy, admin, mode="new_version", doc_type="ojt_guide", sec_level="A", dept_owner="FIN",
-        existing_dept_owner="FIN", existing_doc_type="official_policy", existing_has_pending_review=True,
-    )
-    assert d.allowed and not d.requires_review
 
-    # DEPT_MANAGER requires review; pending_review overwrite returns 409 without acl_denied
-    d = evaluate_upload(
-        policy, mgr, mode="new", doc_type="official_policy", sec_level="A", dept_owner="ENG",
-        existing_dept_owner=None, existing_doc_type=None, existing_has_pending_review=False,
-    )
-    assert d.allowed and d.requires_review
-    d_conflict = evaluate_upload(
-        policy, mgr, mode="new_version", doc_type="official_policy", sec_level="B", dept_owner="ENG",
-        existing_dept_owner="ENG", existing_doc_type="official_policy", existing_has_pending_review=True,
-    )
-    assert not d_conflict.allowed and (d_conflict.http_status, d_conflict.error_code, d_conflict.audit_reason) == (
-        409, "CONFLICT", None
-    )
+def _upload(policy, ctx, new, now=None, always_review=False) -> UploadAnswer:
+    return evaluate_upload(policy, granted(ctx, policy.rules), new, now, always_review)
 
-    # EMPLOYEE / NEW_HIRE allowed own-dept ojt_guide B/C, blocked official_policy / A / D / other dept
+
+def test_a_review_format_goes_to_review_whoever_uploads_it():
+    """바꾼 글은 권한과 관계없이 사람이 한 번 봄. 검수 대기 판이 있으면 관리자도 입구에서 막힘. Markdown 은 전과 같음."""
+    admin, doc, waiting = _ctx("ADMIN", "COMMON"), _doc("FIN"), _doc("FIN", has_pending_review=True)
+    policy = DEFAULT_UPLOAD_REVIEW_PERMISSIONS
+    assert _upload(policy, admin, doc, doc, always_review=True) == REVIEW and _upload(policy, admin, doc, waiting, always_review=True) == WAITING
+    assert _upload(policy, admin, doc, doc) == _upload(policy, admin, doc, waiting) == DIRECT  # 바로 게시는 대기 판이 있어도 됨(경계 계약 4.3)
+    overwrite = policy.model_copy(update={"block_overwrite_pending_review": False})
+    assert _upload(overwrite, admin, doc, waiting, always_review=True) == REVIEW
+
+
+def test_the_default_rules_answer_uploads():
+    policy = DEFAULT_UPLOAD_REVIEW_PERMISSIONS
+    mgr, emp, newhire = _ctx("DEPT_MANAGER", user_id=MGR_ID), _ctx("EMPLOYEE", user_id=EMP_ID), _ctx("NEW_HIRE", user_id=NEWHIRE_ID)
+    assert _upload(policy, _ctx("ADMIN", "COMMON"), _doc("FIN", "official_policy", "A") | {"allowed_depts": ["FIN"]}) == DIRECT  # 자기가 못 읽을 A급도 새로 올림
+    assert _upload(policy, mgr, _doc("ENG", "official_policy", "A")) == REVIEW
+    sop = _doc("ENG", "official_policy", "B")
+    assert _upload(policy, mgr, sop, {**sop, "has_pending_review": True}) == WAITING
     for actor in (emp, newhire):
-        assert can_start_upload(policy, actor) and can_use_upload_mode(policy, actor, "new_version")
-        ok = evaluate_upload(
-            policy, actor, mode="new", doc_type="ojt_guide", sec_level="C", dept_owner="ENG",
-            existing_dept_owner=None, existing_doc_type=None, existing_has_pending_review=False,
-        )
-        assert ok.allowed and ok.requires_review
-        for bad_kw in (
-            {"doc_type": "official_policy"},
-            {"sec_level": "A"},
-            {"sec_level": "D"},
-            {"dept_owner": "HR"},
-        ):
-            kw = dict(mode="new", doc_type="ojt_guide", sec_level="C", dept_owner="ENG",
-                      existing_dept_owner=None, existing_doc_type=None, existing_has_pending_review=False) | bad_kw
-            denied = evaluate_upload(policy, actor, **kw)
-            assert not denied.allowed and denied.http_status == 403 and denied.error_code == "ROLE_REQUIRED"
-
-    # P1-2: EMPLOYEE downgrading existing official_policy -> ojt_guide blocked
-    downgrade = evaluate_upload(
-        policy, emp, mode="new_version", doc_type="ojt_guide", sec_level="C", dept_owner="ENG",
-        existing_dept_owner="ENG", existing_doc_type="official_policy", existing_has_pending_review=False,
-    )
-    assert not downgrade.allowed and downgrade.http_status == 403
-
-    # P1-2: non-ADMIN changing ojt_guide -> standard_template blocked by allow_doc_type_change_roles=[ADMIN]
-    type_change = evaluate_upload(
-        policy, emp, mode="new_version", doc_type="standard_template", sec_level="C", dept_owner="ENG",
-        existing_dept_owner="ENG", existing_doc_type="ojt_guide", existing_has_pending_review=False,
-    )
-    assert not type_change.allowed and type_change.http_status == 403
+        assert _upload(policy, actor, _doc()) == _upload(policy, actor, _doc(), _doc()) == REVIEW
+        for bad in ({"doc_type": "official_policy"}, {"security_level": "A"}, {"security_level": "D"}):
+            assert _upload(policy, actor, _doc(**bad)) == _upload(policy, actor, _doc(**{"dept_owner": "HR"} | bad)) == NO_RULE
+        assert _upload(policy, actor, _doc("HR")) == _upload(policy, actor, _doc("HR"), _doc("HR")) == OTHER_DEPT
+    # 지금 문서와 새 판을 둘 다 봄: 사규를 OJT 로 바꾸거나, A급을 B급으로 적어 올리지 못함
+    for now in (_doc(doc_type="official_policy"), _doc(doc_type="standard_template"), _doc(security_level="A", allowed_depts=["ENG"])):
+        assert _upload(policy, emp, _doc(security_level="B"), now) == NO_RULE
 
 
-def test_evaluate_review_self_block_precedence_and_double_doc_type():
+def test_a_new_version_of_a_hidden_document_is_told_apart_from_a_missing_rule():
+    """이 함수만 부르는 쪽(사규 빌더)이 403 으로 답해 숨길 문서가 있음을 알리지 않게. 규칙이 있든 없든 전사 관리자든 같음."""
+    hidden = {**_doc("FIN", "official_policy", "A"), "allowed_depts": ["HR"]}
+    for ctx in (_ctx("ADMIN", "COMMON"), _ctx("DEPT_MANAGER", "FIN"), _ctx("EMPLOYEE", "FIN")):
+        for kind in ("official_policy", "ojt_guide"):
+            assert _upload(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, ctx, {**hidden, "doc_type": kind}, hidden) == UploadAnswer("grade_a_denied")
+    assert _upload(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, _ctx("ADMIN", "COMMON"), hidden) == DIRECT  # 새 문서에는 숨길 것이 없음
+
+
+def _direct_ojt() -> dict:
+    """OJT 만 바로 게시하고, 종류도 바꿀 수 있는 부서 관리자."""
+    raw = _raw_default()
+    raw["upload"]["allow_doc_type_change_roles"] = ["ADMIN", "DEPT_MANAGER"]
+    raw["upload"]["roles"]["DEPT_MANAGER"] |= {"auto_publish_doc_types": ["ojt_guide"], "auto_publish_security_levels": ["C"], "auto_publish_modes": ["new", "new_version"]}
+    return raw
+
+
+def test_changing_the_type_of_a_published_document_no_longer_skips_the_review():
+    """게시 중인 사규를 OJT 로 바꾸며 올리면 옛 설정은 검수 없이 게시했음. 이제 검수로 가고, 검수를 기다리는 판이 이미 있으면 막힘."""
+    policy, mgr = read_old(_direct_ojt()), _ctx("DEPT_MANAGER", user_id=MGR_ID)
+    sop, ojt = _doc(doc_type="official_policy"), _doc()
+    assert _upload(policy, mgr, ojt) == _upload(policy, mgr, ojt, ojt) == DIRECT
+    assert _upload(policy, mgr, ojt, sop) == REVIEW
+    assert _upload(policy, mgr, ojt, sop | {"has_pending_review": True}) == WAITING
+
+
+def test_reviews_ask_both_versions_and_bans_win():
     raw = _raw_default()
     raw["review"]["designated_reviewers"] = [
-        {
-            "user_id": str(MGR_ID),
-            "dept_codes": ["*"],
-            "doc_types": ["official_policy", "ojt_guide"],
-            "can_approve": True,
-            "can_reject": True,
-        },
-        {
-            "user_id": str(EMP_ID),
-            "dept_codes": ["ENG"],
-            "doc_types": ["ojt_guide"],
-            "can_approve": True,
-            "can_reject": True,
-        },
-    ]
-    policy = DocumentWorkflowPolicy.model_validate(raw)
-    mgr = _ctx("DEPT_MANAGER", "HR", user_id=MGR_ID)
-    emp = _ctx("EMPLOYEE", "ENG", user_id=EMP_ID)
-    admin = _ctx("ADMIN", "COMMON", user_id=ADMIN_ID)
+        {"user_id": str(MGR_ID), "dept_codes": ["*"], "doc_types": ["official_policy", "ojt_guide"], "can_approve": True, "can_reject": True},
+        {"user_id": str(EMP_ID), "dept_codes": ["ENG"], "doc_types": ["ojt_guide"], "can_approve": True, "can_reject": True}]
+    policy = read_old(raw)
 
-    # P3-2: DEPT_MANAGER also listed as designated reviewer still cannot self-approve!
-    self_approve = evaluate_review(
-        policy, mgr, doc_dept_owner="HR", doc_type="official_policy", uploaded_by=MGR_ID, action="approve"
-    )
-    assert not self_approve.allowed and self_approve.audit_reason == "self_approval_blocked"
-    # Default block_self_reject_roles=[] permits self-reject (withdrawal)
-    assert evaluate_review(
-        policy, mgr, doc_dept_owner="HR", doc_type="official_policy", uploaded_by=MGR_ID, action="reject"
-    ).allowed
-    # Other uploader or uploaded_by=None allowed
-    assert evaluate_review(
-        policy, mgr, doc_dept_owner="HR", doc_type="official_policy", uploaded_by=None, action="approve"
-    ).allowed
-    assert evaluate_review(
-        policy, admin, doc_dept_owner="HR", doc_type="official_policy", uploaded_by=ADMIN_ID, action="approve"
-    ).allowed
-
-    # P1-2 & P2-1: double doc_type check blocks pending_doc_type escalation/downgrade on view/approve/reject
-    assert evaluate_review(
-        policy, emp, doc_dept_owner="ENG", doc_type="ojt_guide", pending_doc_type="ojt_guide",
-        uploaded_by=OTHER_ID, action="view",
-    ).allowed
-    assert evaluate_review(
-        policy, emp, doc_dept_owner="ENG", doc_type="ojt_guide", pending_doc_type="ojt_guide",
-        uploaded_by=OTHER_ID, action="approve",
-    ).allowed
-    for action in ("view", "approve", "reject"):
-        dec = evaluate_review(
-            policy, emp, doc_dept_owner="ENG", doc_type="ojt_guide", pending_doc_type="official_policy",
-            uploaded_by=OTHER_ID, action=action,
-        )
-        assert not dec.allowed and dec.error_code == "ROLE_REQUIRED", action
-
-    # P3-2: EMPLOYEE revising an existing grade-A doc with allowed sec_level=B -> 403 ROLE_REQUIRED
-    d_sec = evaluate_upload(
-        policy,
-        emp,
-        mode="new_version",
-        doc_type="ojt_guide",
-        sec_level="B",
-        dept_owner="ENG",
-        existing_dept_owner="ENG",
-        existing_doc_type="ojt_guide",
-        existing_sec_level="A",
-        existing_has_pending_review=False,
-    )
-    assert not d_sec.allowed and d_sec.http_status == 403 and d_sec.error_code == "ROLE_REQUIRED" and d_sec.audit_reason == "role_required"
+    def ask(ctx, action, doc, kind=None, level="C", by=OTHER_ID):
+        return evaluate_review(policy, granted(ctx, policy.review_rules), action, doc, PendingVersion(kind or doc["doc_type"], level, by))
+    mgr, emp, admin = _ctx("DEPT_MANAGER", "HR", user_id=MGR_ID), _ctx("EMPLOYEE", user_id=EMP_ID), _ctx("ADMIN", "COMMON")
+    sop = _doc("HR", "official_policy")
+    assert ask(mgr, Action.APPROVE, sop, by=MGR_ID) == "본인이 올린 문서는 직접 승인할 수 없습니다."  # 이름으로 지정돼 있어도
+    assert ask(mgr, Action.REJECT, sop, by=MGR_ID) is None and ask(mgr, Action.APPROVE, sop, by=None) is None
+    assert ask(admin, Action.APPROVE, sop, by=ADMIN_ID) is None
+    reviewer = granted(emp, policy.review_rules)
+    assert can_open_review(reviewer, _doc(), PendingVersion("ojt_guide", "C", EMP_ID))  # 자기가 올린 것도 봄
+    assert not can_open_review(reviewer, _doc(), PendingVersion("official_policy", "C", OTHER_ID))
+    for action in (Action.APPROVE, Action.REJECT):
+        assert ask(emp, action, _doc()) is None and ask(emp, action, _doc(), "official_policy") == "이 일을 할 권한이 없습니다."
 
 
-def test_capabilities_for_always_requires_review_intersection():
+def test_a_reviewer_of_low_grades_does_not_open_a_pending_version_of_a_higher_one():
+    policy = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_validate({"rules": [
+        {"who": {"roles": ["EMPLOYEE"]}, "scope": "all", "security_levels": ["C", "D"], "actions": ["approve", "reject"]}], "deny": [], "block_overwrite_pending_review": True})
+    reviewer = granted(_ctx("EMPLOYEE"), policy.review_rules)
+    assert can_open_review(reviewer, _doc(), PendingVersion("ojt_guide", "C", None)) and not can_open_review(reviewer, _doc(), PendingVersion("ojt_guide", "B", None))
+    assert evaluate_review(policy, reviewer, Action.APPROVE, _doc(), PendingVersion("ojt_guide", "B", None)) is not None
+
+
+def test_the_screen_is_told_what_the_rules_open():
     raw = _raw_default()
-    # Non-empty auto_publish_doc_types, but auto_publish_modes is empty -> always_requires_review MUST be True!
-    raw["upload"]["roles"]["DEPT_MANAGER"]["auto_publish_doc_types"] = ["ojt_guide"]
-    raw["upload"]["roles"]["DEPT_MANAGER"]["auto_publish_security_levels"] = ["C"]
-    raw["upload"]["roles"]["DEPT_MANAGER"]["auto_publish_modes"] = []
-    policy = DocumentWorkflowPolicy.model_validate(raw)
-
-    mgr_caps = capabilities_for(policy, _ctx("DEPT_MANAGER", "HR", user_id=MGR_ID))
-    assert mgr_caps["can_upload"] is True
-    assert mgr_caps["always_requires_review"] is True
-    assert mgr_caps["can_review"] is True
-    assert mgr_caps["can_self_approve"] is False
-    assert mgr_caps["own_dept_only"] is True
-
-    admin_caps = capabilities_for(policy, _ctx("ADMIN", "COMMON", user_id=ADMIN_ID))
-    assert admin_caps["always_requires_review"] is False
-    assert admin_caps["own_dept_only"] is False
-    assert admin_caps["can_self_approve"] is True
-
-    anon_caps = capabilities_for(policy, _ctx(principal="anonymous"))
-    assert anon_caps["can_upload"] is False and anon_caps["can_review"] is False and anon_caps["always_requires_review"] is True
+    raw["upload"]["roles"]["DEPT_MANAGER"] |= {"auto_publish_doc_types": ["ojt_guide"], "auto_publish_security_levels": ["C"]}  # 방식을 안 적어 듣지 않음
+    policy = read_old(raw)
+    keys = ("can_upload", "always_requires_review", "can_review", "can_self_approve", "own_dept_only")
+    seen = [[capabilities_for(policy, ctx)[key] for key in keys] for ctx in (_ctx("DEPT_MANAGER", "HR"), _ctx("ADMIN", "COMMON"), _ctx(principal="anonymous"))]
+    assert seen == [[True, True, True, False, True], [True, False, True, True, False], [False, True, False, False, True]]

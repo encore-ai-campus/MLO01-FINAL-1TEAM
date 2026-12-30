@@ -22,7 +22,10 @@
 
     <main class="workspace-body">
       <div id="settings-protected-content" class="stack" style="gap:16px">
-      <div class="callout is-warning" role="status">현재 업무 팩 설정은 조회만 가능합니다. 서버 재인증 연동 후 변경할 수 있습니다.</div>
+      {% set pack_ready = packs and packs.status == 'synced' and sync_details.app == 'synced' and sync_details.pipe == 'synced' %}
+      {% if not pack_nonce or not packs or not packs.available_packs %}
+      <div class="callout is-warning" role="status">현재 업무 팩 설정은 조회만 가능합니다.</div>
+      {% endif %}
       {% if packs_error %}
       <div class="callout is-warning" role="status">
         <strong>업무 팩 API 상태:</strong> {{ packs_error.message }} ({{ packs_error.code }}, HTTP {{ packs_error.http_status }})
@@ -31,30 +34,58 @@
 
       <div class="split-2col">
         <div class="stack">
-          <section class="panel panel-padded stack">
+          <section class="panel panel-padded stack" id="pack-snapshot">
             <div class="row row-between">
               <div>
-                <h2 style="margin:0 0 4px;font-size:16px;font-weight:800">현재 활성 지식 패키지</h2>
-                <p class="small" style="margin:0">전사 사규 검색과 부서 체계가 현재 아래 패키지를 기준으로 동작하고 있습니다.</p>
+                <h2 style="margin:0 0 4px;font-size:16px;font-weight:800">업무 팩 상태</h2>
+                <p class="small" style="margin:0">설정된 업무 팩과 서비스별 반영 상태를 확인하세요.</p>
               </div>
-              <span class="status-dot {{ 'is-success' if packs else 'is-warning' }}">{{ active_pack }}</span>
+              <span class="status-dot {{ 'is-success' if pack_ready else 'is-warning' }}">{{ active_pack }}</span>
             </div>
             <div class="kv-box">
-              <div class="kv-row"><span>활성 패키지 코드</span><strong>{{ active_pack }}</strong></div>
-              <div class="kv-row"><span>사용 가능 패키지</span><strong>{{ packs.available_packs|join(', ') if packs and packs.available_packs else '-' }}</strong></div>
-              <div class="kv-row"><span>동기화 상태</span><strong>{{ packs.status|default('조회 대기', true) if packs else '조회 대기' }} (APP: {{ sync_details.app|default('-', true) }} / PIPE: {{ sync_details.pipe|default('-', true) }})</strong></div>
+              <div class="kv-row"><span>설정된 팩 코드</span><strong>{{ active_pack }}</strong></div>
+              <div class="kv-row"><span>전환 후보</span><strong>{{ packs.available_packs|join(', ') if packs and packs.available_packs else '목록 없음' }}</strong></div>
+              <div class="kv-row"><span>동기화 상태</span>
+                <strong>{{ '반영 완료' if pack_ready else ('일부 반영' if packs and packs.status == 'partial_sync' else '확인 필요') }}</strong>
+              </div>
+              {% set labels = {'synced': '반영 완료', 'unreachable': '연결 불가', 'stale': '최신 상태 아님'} %}
+              {% for key in ('app', 'pipe') %}
+              <div class="kv-row"><span>{{ key|upper }}</span><strong>{{ labels.get(sync_details.get(key)|string, '확인 필요') }}</strong></div>
+              {% endfor %}
+              {% if packs and not pack_ready %}
+              <p class="callout is-warning" role="status">서비스별 반영 상태가 일치하는지 확인되지 않았습니다. 변경을 다시 요청하지 말고 담당자에게 문의해 주세요.</p>
+              {% endif %}
             </div>
           </section>
-
+          {% if pack_nonce and packs.available_packs %}
+          <form id="pack-switch-form" class="panel panel-padded stack" method="post" action="/ui/admin/settings/pack">
+            <fieldset class="stack">
+              <legend>업무 팩 변경</legend>
+              <input type="hidden" name="nonce" value="{{ pack_nonce }}">
+              <label>변경할 팩
+                <select name="active_pack" required>
+                  <option value="">선택하세요</option>
+                  {% for name in packs.available_packs if name != active_pack %}
+                  <option value="{{ name }}">{{ name }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <label>변경 사유 <input name="reason" type="text"></label>
+              <label>관리자 비밀번호 <input type="password" name="password" autocomplete="current-password" required></label>
+              <button class="btn btn-primary" type="submit">재인증 후 변경</button>
+            </fieldset>
+            <p id="pack-result" role="status" aria-live="polite"></p>
+          </form>
+          {% endif %}
         </div>
 
         <aside class="stack">
-          <!-- 부서 활성 상태 관리 -->
-          <section class="panel" style="overflow:hidden">
+          <!-- 부서 목록 -->
+          <section id="department-list" class="panel" style="overflow:hidden">
             <div class="panel-header">
               <div class="row" style="gap:8px">
-                <h2 class="panel-title">부서 활성 상태 관리</h2>
-                <span class="badge-soon">API 미연동</span>
+                <h2 class="panel-title">부서 목록</h2>
+                <span class="badge-soon">활성 상태 미연동</span>
               </div>
             </div>
             {% if departments %}
@@ -63,10 +94,6 @@
                 <div>
                   <strong style="font-size:13px">{{ name }}</strong>
                   <span class="small"> · {{ code }}</span>
-                </div>
-                <div class="row" style="gap:6px">
-                  <span class="status-dot is-success">활성</span>
-                  <button type="button" class="btn btn-sm btn-secondary" disabled title="부서 비활성화 API 미연동">변경</button>
                 </div>
               </div>
               {% endfor %}
@@ -94,6 +121,7 @@
 
 {% endblock %}
 {% block scripts %}
+{% if pack_nonce %}<script defer src="{{ request.url_for('ui-static', path='js/pack-switch.js') }}?v=20261228b"></script>{% endif %}
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
-<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261214a"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261221a"></script>
 {% endblock %}

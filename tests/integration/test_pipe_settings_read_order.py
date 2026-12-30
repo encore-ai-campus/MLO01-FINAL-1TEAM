@@ -7,7 +7,7 @@ from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import patch
 
 import httpx
-from test_api_policy_settings import OBJECT_STORE, _employee_upload_off, _put_setting, _resolver
+from test_api_policy_settings import _employee_upload_off, _memory_store, _put_setting, _resolver
 from test_api_rate_limits import isolated_db, role_pool
 from test_api_settings import SYNC_TOKEN, _base_pipe_env, _seed_base
 
@@ -16,9 +16,9 @@ from rag_shared.cleanse import LABELS
 from rag_shared.internal_http import SETTINGS_SYNC_PATH, SETTINGS_SYNC_TOKEN_HEADER
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.rate_limits import create_limiter
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
-WF, PII = "document_workflow_policy", "input_pii_policy"
+WF, PII = "upload_review_permissions", "input_pii_policy"
 V1, V2 = (1, 1), (2, 2)  # (WF 판, PII 판)
 UPLOAD = "/admin/v1/ingestion/uploads"
 REFRESH_S = 3  # 멈춘 주기 읽기는 그 시도의 시간 제한(한 주기) 안에 풀고, 확인은 다음 주기 전에 끝남(주기 읽기 횟수로 확인)
@@ -70,12 +70,12 @@ async def _pipe(monkeypatch, refresh_s: float):
         await _seed_base(owner)
         async with role_pool(db, "rag_app") as api:  # 호출 한도 정책은 APP 이 게시(PIPE 는 읽기만)
             await create_limiter(api, publisher=True)
-        await _put_setting(owner, WF, DEFAULT_WORKFLOW_POLICY.model_dump_json())  # 1판
+        await _put_setting(owner, WF, DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump_json())  # 1판
         await _put_setting(owner, PII, DEFAULTS[PII].model_dump_json())
         for k, v in _base_pipe_env(db.dsn("rag_pipeline"), {"SETTINGS_REFRESH_S": str(refresh_s)}).items():
             monkeypatch.setenv(k, v)
         pipe = pipe_main.create_app(auth_resolver=_resolver())
-        with patch.object(pipe_main.boto3, "client", return_value=OBJECT_STORE):
+        with patch.object(pipe_main, "build_original_store", side_effect=_memory_store):
             async with pipe.router.lifespan_context(pipe), httpx.AsyncClient(
                 base_url="https://pipe.internal", transport=httpx.ASGITransport(app=pipe),
             ) as client:
@@ -117,7 +117,7 @@ def test_a_late_periodic_read_does_not_undo_a_reload(monkeypatch):
                 assert _versions(await _sync(client, "probe")) == V2
                 denied = await _upload(client, "employee_fin")
                 assert (denied.status_code, denied.json()["error"]["code"]) == (403, "ROLE_REQUIRED"), denied.text
-                assert denied.json()["error"]["message"] == "문서 업로드 권한이 없습니다."
+                assert denied.json()["error"]["message"] == "이 일을 할 권한이 없습니다."
                 blocked = await _upload(client, "admin", "연락처 010-1234-5678")
                 assert blocked.status_code == 400, blocked.text
                 assert blocked.json()["error"]["issues"] == ["DATA:PII_IN_REASON:phone_number"]

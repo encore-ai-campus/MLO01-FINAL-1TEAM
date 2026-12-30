@@ -15,6 +15,11 @@ class Transmission:
     latency_s: float | None = None
     status_code: int | None = None
 
+    @property
+    def left(self) -> bool:
+        """요청이 밖으로 나갔는지(머리를 다 보냈거나 답이 왔음)."""
+        return self.headers_sent or self.status_code is not None
+
     async def trace(self, event, _info):
         if event in ("http11.send_request_headers.started", "http2.send_request_headers.started"):
             self.started = monotonic()

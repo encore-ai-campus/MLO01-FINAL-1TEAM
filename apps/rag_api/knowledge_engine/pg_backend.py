@@ -23,18 +23,28 @@ from rag_api.knowledge_engine.types import GraphBudget
 from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
+from rag_shared.laws import NUMBERED_SQL
+from rag_shared.policy.protection import Gate
+from rag_shared.policy.protection_sql import derivable_sql
+from rag_shared.version_header import HEAD_CHARS
 
 # 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
 # 실데이터 표본에서 정확 검색과 같은 법령, 약 15~25ms). 사내 채널은 기본 그대로. PG 어댑터 내부 값(포트 인자 아님).
 LAW_EF_SEARCH = DEFAULT_LAW_EF_SEARCH
+# 같은 문장을 여섯 번째부터 값을 모르는 채 짠 계획으로 돌리면 키워드 문장과 법령 벡터 문장은 BM25 · HNSW 색인을 순서대로 읽지 않아 수백 ms ~
+# 수 초가 됨: 부를 때마다 값으로 계획을 짬. 사내 벡터 · 대표 청크는 두 계획의 시간이 같아(문서 3,971건 실측) 걸지 않음
+PLAN_PER_CALL = "plan_cache_mode = 'force_custom_plan'"
 _LAW_DB_ERRORS = (asyncpg.PostgresError, asyncpg.InterfaceError, OSError)
 
 # 지난 실측과 같은 모양(계획 3.4 4번). `<@>` 는 BM25 의 음수라 오름차순이 잘 맞는 순서. 후보(chunk_id·doc_id·bm25)만 반환(결정 1)
+# 문서는 현행 판 포인터로만 붙임: `d.doc_id = v.doc_id` 까지 걸면 PostgreSQL 이 같은 뜻의 두 조건을 따로 곱해 볼 수 있는 문서를 1건으로
+# 어림하고, BM25 색인을 순서대로 읽는 대신 맞는 청크를 모두 꺼내 점수를 매김(수 초). 포인터가 다른 문서의 판을 가리키는 틀어진 줄은 본문을
+# 채울 때(`HYDRATE_CHUNKS_SQL`) 걸러짐
 KEYWORD_SQL = """
 SELECT c.chunk_id, d.doc_id,
        -(tsv_to_text(c.tsv) <@> to_bm25query({q}, 'idx_chunk_bm25')) AS bm25
 FROM chunk c JOIN document_version v ON v.version_id = c.version_id
-              JOIN document d ON d.doc_id = v.doc_id
+              JOIN document d ON d.current_version_id = v.version_id
 WHERE {where}
   AND c.tsv @@ replace(plainto_tsquery('simple', {q})::text, ' & ', ' | ')::tsquery
 ORDER BY tsv_to_text(c.tsv) <@> to_bm25query({q}, 'idx_chunk_bm25')
@@ -96,7 +106,7 @@ WHERE {where}
   AND ka.assertion_id = ANY({assertion_ids}::uuid[])
   AND ka.status = 'approved'
   AND ka.is_active
-  AND d.security_level <> 'A'
+  AND {derivable}
   AND (ka.evidence_version_id IS NULL OR ka.evidence_version_id = d.current_version_id)
 """
 
@@ -133,6 +143,19 @@ def law_current(today: date) -> Sql:
     return Sql("lr.status = 'active' AND lr.effective_from <= $? AND (lr.effective_to IS NULL OR lr.effective_to >= $?)",
                (today, today))
 
+
+def _law_where(today: date, numbered: bool) -> Sql:
+    """`numbered` 면 바뀌지 않는 번호가 있는 줄만(처음 배포한 팩의 옛 줄은 번호를 알 수 없음)."""
+    where = law_current(today)
+    return Sql(f"{where.text} AND lr.doc_code ~ $?", (*where.args, NUMBERED_SQL)) if numbered else where
+
+
+# 응답에 낼 현행 문서의 점검 기준(`unverified` 배지, 경계 계약 4.11): 확인 시각·현행 판 게시 시각·현행 판 머리말(장). `{where}` 는 acl_predicate
+VERIFY_SQL = """
+SELECT d.doc_id, d.doc_type, d.last_verified_at, v.created_at, left(v.raw_markdown, {head}) AS head
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
+"""
 
 # 존재 공개 안내: 볼 수 없는 공개 표시 문서의 ID·제목·소관 부서명만. 본문·청크는 읽지 않음
 DISCOVERABLE_SQL = """
@@ -174,7 +197,7 @@ FROM knowledge_assertion ka
 JOIN document d ON d.doc_id = ka.source_doc_id
 JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND ka.status = 'approved' AND ka.is_active
-  AND d.security_level <> 'A'
+  AND {derivable}
   AND ka.relation_type = {relation_type}
   AND ka.subject_key = ANY({frontier}::text[])
   AND (ka.evidence_version_id IS NULL OR ka.evidence_version_id = d.current_version_id)
@@ -189,7 +212,7 @@ FROM knowledge_assertion ka
 JOIN document d ON d.doc_id = ka.source_doc_id
 JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND ka.status = 'approved' AND ka.is_active
-  AND d.security_level <> 'A'
+  AND {derivable}
   AND ka.relation_type = {relation_type}
   AND ka.object_key = ANY({frontier}::text[])
   AND (ka.evidence_version_id IS NULL OR ka.evidence_version_id = d.current_version_id)
@@ -217,14 +240,16 @@ async def _fetch(pool, template: str, **params) -> list:
     return await pool.fetch(sql, *args)
 
 
-async def _vector_fetch(pool, template: str, where: Sql, vec: list[float], k: int, *, ef_search: int | None = None) -> list:
-    """`ef_search` 를 주면 이 트랜잭션에만 HNSW 후보 폭을 넓힘(SET LOCAL). 없으면 서버 기본(40)."""
-    sql, args = render(template, where=where, vec=str(vec), k=k)
+async def _fetch_with(pool, settings: Sequence[str], template: str, **params) -> list:
+    """DB 설정(`이름 = 값`)을 이 트랜잭션에만 걸고 읽음. SET 은 값 자리를 못 받으므로 글에는 코드의 값과 정수만 넣음."""
+    sql, args = render(template, **params)
     async with pool.acquire() as conn, conn.transaction(readonly=True):
-        await conn.execute("SET LOCAL hnsw.iterative_scan = 'relaxed_order'")
-        if ef_search is not None:
-            await conn.execute(f"SET LOCAL hnsw.ef_search = {int(ef_search)}")  # SET 은 값 자리를 못 받아 정수로만 넣음
+        await conn.execute("; ".join(f"SET LOCAL {setting}" for setting in settings))
         return await conn.fetch(sql, *args)
+
+
+async def _vector_fetch(pool, template: str, where: Sql, vec: list[float], k: int, *, settings: Sequence[str] = ()) -> list:
+    return await _fetch_with(pool, ("hnsw.iterative_scan = 'relaxed_order'", *settings), template, where=where, vec=str(vec), k=k)
 
 
 class PgKeywordIndex:
@@ -238,7 +263,7 @@ class PgKeywordIndex:
             return []
         # 같은 BM25 는 물리 순서로 나와 다시 적재하면 바뀜 → chunk_id 로 고정(SQL 에 둘째 키를 두면 BM25 인덱스 정렬을 못 탈 수 있음)
         # ponytail: LIMIT k 경계에 걸친 동점 중 무엇이 들어오는지는 여전히 물리 순서. 경계까지 고정하려면 k+여유로 받아 앱에서 자름
-        rows = await _fetch(self.pool, KEYWORD_SQL, where=predicate(flt), q=query, k=k)
+        rows = await _fetch_with(self.pool, (PLAN_PER_CALL,), KEYWORD_SQL, where=predicate(flt), q=query, k=k)
         rows = sorted(rows, key=lambda r: (-r["bm25"], r["chunk_id"]))
         return [KeywordHit(r["chunk_id"], r["doc_id"], r["bm25"]) for r in rows]
 
@@ -273,17 +298,17 @@ class PgVectorIndex:
 
 
 class PgLawIndex:
-    """관련 법령(공개 자료)의 PG 키워드·벡터 색인 어댑터. DB·연결 오류만 `IndexUnavailable` 로 감싸 올립니다."""
+    """관련 법령(공개 자료)의 PG 키워드·벡터 색인 어댑터. DB·연결 오류만 `IndexUnavailable` 로 감싸 올립니다. `today` 는 기준일."""
 
     def __init__(self, pool, *, ef_search: int = LAW_EF_SEARCH):
         self.pool = pool
         self.ef_search = ef_search
 
-    async def keyword(self, today: date, query: str, k: int) -> list[LawRow]:
+    async def keyword(self, today: date, query: str, k: int, *, numbered: bool = False) -> list[LawRow]:
         if not query.strip() or k <= 0:
             return []
         try:
-            rows = await _fetch(self.pool, LAW_KEYWORD_SQL, where=law_current(today), q=query, k=k)
+            rows = await _fetch_with(self.pool, (PLAN_PER_CALL,), LAW_KEYWORD_SQL, where=_law_where(today, numbered), q=query, k=k)
         except _LAW_DB_ERRORS as exc:
             raise IndexUnavailable("법령 키워드 색인 조회 실패") from exc
         rows = sorted(rows, key=lambda r: (-r["bm25"], r["chunk_id"]))
@@ -293,12 +318,12 @@ class PgLawIndex:
             for r in rows
         ]
 
-    async def vector(self, today: date, vector: list[float], k: int) -> list[LawRow]:
+    async def vector(self, today: date, vector: list[float], k: int, *, numbered: bool = False) -> list[LawRow]:
         if k <= 0:
             return []
         try:
-            rows = await _vector_fetch(self.pool, LAW_VECTOR_SQL, law_current(today), vector, k,
-                                       ef_search=self.ef_search)
+            rows = await _vector_fetch(self.pool, LAW_VECTOR_SQL, _law_where(today, numbered), vector, k,
+                                       settings=(PLAN_PER_CALL, f"hnsw.ef_search = {int(self.ef_search)}"))
         except _LAW_DB_ERRORS as exc:
             raise IndexUnavailable("법령 벡터 색인 조회 실패") from exc
         rows = sorted(rows, key=lambda r: (r["distance"], r["chunk_id"]))
@@ -337,7 +362,8 @@ class PgGraphStore:
         if not nodes or limit <= 0:
             return []
         template = GRAPH_STEP_OUT_SQL if direction == "out" else GRAPH_STEP_IN_SQL
-        sql, args = render(template, where=predicate(flt), relation_type=relation_type, frontier=nodes, limit=int(limit))
+        sql, args = render(template, where=predicate(flt), derivable=derivable_sql(), relation_type=relation_type, frontier=nodes,
+                           limit=int(limit))
         async with self.pool.acquire() as conn, isolated_tx(conn, readonly=True):
             await conn.execute(f"SET LOCAL statement_timeout = {int(self.timeout_ms)}")
             rows = await conn.fetch(sql, *args)
@@ -380,7 +406,7 @@ class DocumentStore:
         ids = list(dict.fromkeys(a for a in assertion_ids if a is not None))
         if not ids:
             return {}
-        rows = await _fetch(self.pool, VERIFY_ASSERTIONS_SQL, where=predicate(flt), assertion_ids=ids)
+        rows = await _fetch(self.pool, VERIFY_ASSERTIONS_SQL, where=predicate(flt), derivable=derivable_sql(), assertion_ids=ids)
         return {
             r["assertion_id"]: GraphEdge(
                 r["relation_type"], r["subject_key"], r["object_key"], r["cond"],
@@ -405,14 +431,14 @@ class DocumentStore:
         return {r["doc_id"]: r["title"] for r in rows}
 
     async def graph_targets(self, ctx: AuthContext, packs: list[str], target_ids: Sequence[str], today: date, *,
-                            exclude_grade_a: bool = False
+                            gate: Gate
                             ) -> tuple[dict[str, bool], dict[str, str], dict[str, str]]:
         """볼 수 있는 문서만: (문서 ID → 현행 포인터가 active 버전을 가리키는지, 문서 ID → 소관 부서, 문서 ID → 제목)."""
         ids = list(dict.fromkeys(target_ids))
         if not ids:
             return {}, {}, {}
         rows = await _fetch(self.pool, GRAPH_TARGETS_SQL, current=current_predicate(today),
-                            where=visible_predicate(ctx, packs, exclude_grade_a=exclude_grade_a), target_ids=ids)
+                            where=visible_predicate(ctx, packs, gate=gate), target_ids=ids)
         return ({r["doc_id"]: r["is_active"] for r in rows}, {r["doc_id"]: r["dept_owner"] for r in rows},
                 {r["doc_id"]: r["title"] for r in rows})
 
@@ -436,14 +462,12 @@ class DocumentStore:
             return []
         return [dict(r) for r in await _fetch(self.pool, DISCOVERABLE_SQL, hidden=hidden)]
 
-    async def stale_docs(self, ctx: AuthContext, packs: list[str], doc_ids: Sequence[str], today: date, cfg: Config) -> set[str]:
-        """응답에 낼 문서 중 낡은 현행 문서(`unverified` 배지, 경계 계약 4.11)."""
+    async def review_rows(self, ctx: AuthContext, packs: list[str], doc_ids: Sequence[str], today: date) -> list:
+        """고른 문서 중 볼 수 있는 현행 문서의 점검 기준(`review_due_on` 이 받는 행)."""
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
-            return set()
-        # ponytail: split_header(머리말 읽기)가 documents.service 에 있어 순환 import 를 피하려고 안에서 import
-        from rag_api.documents.service import stale_docs as _stale_docs
-        return await _stale_docs(self.pool, predicate(access_filter(ctx, packs, today)), ids, today, cfg)
+            return []
+        return await _fetch(self.pool, VERIFY_SQL, where=predicate(access_filter(ctx, packs, today, gate=Gate.READ)), doc_ids=ids, head=HEAD_CHARS)
 
 
 @dataclass(frozen=True)

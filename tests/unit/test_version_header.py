@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from rag_shared.version_header import HASH_META_KEYS, content_hash, parse_source, render_header, split_header, version_id
+from rag_shared.version_header import HASH_META_KEYS, content_hash, own_header, parse_source, render_header, split_header, version_id
 
 SRC = """---
 doc_id: IT-FIN-008
@@ -118,6 +118,14 @@ def test_header_carries_level_and_rule_edge_keys_without_changing_the_content_ha
     assert (empty["security_level"], empty["step_prev"], empty["required_form_id"]) == (None, None, None)  # 없으면 null
 
 
+def test_own_header_is_empty_when_unreadable_or_of_another_document():
+    raw = render_header({"doc_id": "D-1", "title": "제목"}) + "본문"
+    assert own_header(raw, "D-1")["title"] == "제목"
+    for bad in (None, "", "본문", "---\ndoc_id: D-1", "---\na: [b\n---\n본문", "---\ndoc_id: D-1\neffective_from: 2026-13-45\n---\n본문",
+                raw.replace("D-1", "D-2")):
+        assert own_header(bad, "D-1") == {}, bad
+
+
 def test_parse_source_turns_old_version_key_into_doc_version_once():
     """COMPAT(version_tag): 입구에서 옛 키를 doc_version 으로 바꿈(메인기획 대기 항목 확정 회신 ②). 호환을 지울 때 이 시험도 지움."""
     old, _ = parse_source(SRC)  # 옛 키만
@@ -125,3 +133,12 @@ def test_parse_source_turns_old_version_key_into_doc_version_once():
     assert old == new and old["doc_version"] == "v1.2" and "version_tag" not in old
     both, _ = parse_source(SRC.replace("version_tag: v1.2", "doc_version: v2.0\nversion_tag: v1.2"))
     assert both["doc_version"] == "v2.0"  # 둘 다 있으면 새 키
+
+
+@pytest.mark.parametrize("extra", ["", "   ", "# doc_id: X", "  # title: 주석", "콜론 없는 줄"],
+                         ids=["blank", "spaces", "comment", "indented-comment", "no-colon"])
+def test_parse_source_skips_blank_comment_and_colonless_header_lines(extra):
+    """머리말 안의 빈 줄 · 주석 줄 · 콜론 없는 줄은 키를 만들지 않음."""
+    plain, plain_body = parse_source(SRC)
+    meta, body = parse_source(SRC.replace("version_tag: v1.2", f"version_tag: v1.2\n{extra}"))
+    assert (meta, body) == (plain, plain_body)

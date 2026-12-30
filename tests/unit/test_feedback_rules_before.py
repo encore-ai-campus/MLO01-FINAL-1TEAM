@@ -25,7 +25,7 @@ def test_judge_reason_and_dept_display_match_before(monkeypatch):
         document_level, target, allowed = case["input"]
         monkeypatch.setattr(review, "_archived_grade", lambda *_, t=target: None if t == "broken" else tuple(t))
         row = {"security_level": document_level, "is_current": target is None, "head": "", "document_allowed": allowed}
-        j = review.judge(row, set(), [])
+        j = review.judge(row, set(), None)
         got = {"state": j.state, "levels": list(j.levels), "reason": j.reason, "hides_answer": j.hides_answer,
                "shows_dept": j.shows_dept}
         assert got == case["output"], case["input"]

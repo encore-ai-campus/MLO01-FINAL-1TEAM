@@ -12,20 +12,20 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 
 import asyncpg
-import boto3
-from botocore.config import Config as S3Config
 from pydantic import ValidationError
 
 from rag_pipeline.chunk_history import demote_noncurrent_document_chunks, read_retention, retained_archived_predicate, retention_args
 from rag_pipeline.config import Config
-from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks, archive_uri, read_archive
-from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot
+from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, archive_chunks
+from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
-from rag_pipeline.reservation_locks import connection_lost
+from rag_pipeline.reservation_locks import LOCK_SESSION, connection_lost
+from rag_pipeline.storage import ArchiveStore, VersionRef, build_archive_store, check_store, storage_error_name
 from rag_shared import logs
 from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
-from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens, load_verified_tokenizer
-from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
+from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens
+from rag_shared.embedding import embed_text
+from rag_shared.policy.protection import GRADE_A, withheld
 from rag_shared.source_check import is_nonempty_title
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import split_header
@@ -109,8 +109,8 @@ class _SkipVersion(Exception):
 def _backfill_index_inputs(head: Mapping, document: Mapping):
     """소급 청크의 제목과 열람 값. 지금 문서나 판 머리말 중 하나라도 A급이면 개념을 붙이지 않는다."""
     title, acl = version_index_inputs(head, document, pending=False)
-    if head.get("security_level") == "A" or acl[2] == "A":
-        return title, (acl[0], acl[1], "A")
+    if withheld(head.get("security_level")) or withheld(acl[2]):
+        return title, (acl[0], acl[1], GRADE_A)
     return title, acl
 
 
@@ -130,7 +130,7 @@ async def _embed_chunks(
     return vectors
 
 
-async def _prepare_chunks(doc_id: str, row, *, s3, archive_bucket: str | None, tok, embed_max_tokens: int,
+async def _prepare_chunks(doc_id: str, row, *, archive_store: ArchiveStore | None, tok, embed_max_tokens: int,
                           dry_run: bool, archive_io_timeout_s: float | None = None) -> tuple[str, dict, list[Chunk]]:
     raw = row["raw_markdown"]
     if not isinstance(raw, str) or not raw:
@@ -149,19 +149,19 @@ async def _prepare_chunks(doc_id: str, row, *, s3, archive_bucket: str | None, t
     if row["pii_purged_at"] is None and row["chunk_archive_uri"]:
         if not (row["chunk_archive_version_id"] and row["chunk_archive_sha256"]):
             raise _SkipVersion("unpinned_archive")
-        if not archive_bucket or s3 is None:
+        if archive_store is None:
             raise _SkipVersion("archive_bucket_unconfigured")
-        if row["chunk_archive_uri"] != archive_uri(archive_bucket, vid):
+        if not archive_store.matches_uri(vid, row["chunk_archive_uri"]):
             raise _SkipVersion("invalid_archive_uri")
         if dry_run:
             return "archive", head, []
         io_timeout = ARCHIVE_IO_TIMEOUT_S if archive_io_timeout_s is None else archive_io_timeout_s
+        ref = VersionRef(row["chunk_archive_uri"], row["chunk_archive_version_id"])
         async with asyncio.timeout(io_timeout):
-            stored = await asyncio.to_thread(
-                read_archive, s3, archive_bucket, vid,
-                row["chunk_archive_version_id"], row["chunk_archive_sha256"],
+            raw_archive = await asyncio.to_thread(
+                archive_store.read_pinned, ref, row["chunk_archive_sha256"],
             )
-        archived = archive_chunks(stored.data, vid, doc_id, doc_version)
+        archived = archive_chunks(raw_archive, vid, doc_id, doc_version)
         chunks = [
             Chunk(
                 c["chunk_id"], c["section_path"], c["content"],
@@ -192,8 +192,7 @@ async def _prepare_chunks(doc_id: str, row, *, s3, archive_bucket: str | None, t
 async def migrate_chunk_history(
     conn,
     *,
-    s3=None,
-    archive_bucket: str | None = None,
+    archive_store: ArchiveStore | None = None,
     embedder=None,
     tok=None,
     embed_slots: int = 1,
@@ -225,7 +224,7 @@ async def migrate_chunk_history(
             doc_version = row["doc_version"]
             try:
                 source_kind, head, chunks = await _prepare_chunks(
-                    doc_id, row, s3=s3, archive_bucket=archive_bucket,
+                    doc_id, row, archive_store=archive_store,
                     tok=tok, embed_max_tokens=embed_max_tokens, dry_run=dry_run,
                     archive_io_timeout_s=archive_io_timeout_s,
                 )
@@ -233,9 +232,10 @@ async def migrate_chunk_history(
                 report.add_skip(doc_id, vid, doc_version, skip.reason)
                 continue
             except Exception as exc:
+                code = storage_error_name(exc)
                 log.warning("이관 소급 준비 실패",
-                            extra={"event": "chunk_history.migrate_prepare_failed", "raw_id": str(vid), "code": type(exc).__name__})
-                report.add_failure(doc_id, vid, doc_version, type(exc).__name__)
+                            extra={"event": "chunk_history.migrate_prepare_failed", "raw_id": str(vid), "code": code})
+                report.add_failure(doc_id, vid, doc_version, code)
                 continue
 
             if dry_run:
@@ -299,30 +299,17 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
     args = parse_args(argv)
     logs.setup("rag_pipeline_chunk_history_migrate")
     cfg = Config.from_env()
-    tok = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
-    embedder = None if args.dry_run else OpenAIEmbeddingClient(
-        cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
-        tokenizer=tok, max_tokens=cfg.embed_max_tokens,
-    )
-    s3 = (
-        boto3.client(
-            "s3",
-            endpoint_url=cfg.s3_endpoint_url,
-            config=S3Config(
-                connect_timeout=cfg.s3_connect_timeout_s,
-                read_timeout=cfg.s3_read_timeout_s,
-                retries={"total_max_attempts": 1},
-            ),
-        )
-        if cfg.chunk_archive_bucket else None
-    )
-    conn = await asyncpg.connect(cfg.database_url, server_settings={"timezone": "Asia/Seoul"})
+    tok, embedder = load_embedder(cfg)
+    archive_store = build_archive_store(cfg)
+    conn = None
     try:
+        if archive_store is not None:
+            await check_store(archive_store, timeout_s=cfg.archive_io_timeout_s)
+        conn = await asyncpg.connect(cfg.database_url, server_settings=LOCK_SESSION)
         report = await migrate_chunk_history(
             conn,
-            s3=s3,
-            archive_bucket=cfg.chunk_archive_bucket,
-            embedder=embedder,
+            archive_store=archive_store,
+            embedder=None if args.dry_run else embedder,
             tok=tok,
             embed_slots=cfg.embed_slots,
             embed_max_tokens=cfg.embed_max_tokens,
@@ -334,9 +321,10 @@ async def run_cli(argv: Sequence[str] | None = None) -> MigrationReport:
         raise SystemExit("system_setting('retention_policy') 값이 검증을 통과하지 못해 이관을 시작하지 않았습니다"
                          "(바뀐 것 없음). 정책 설정 화면에서 고친 뒤 다시 실행해 주세요.") from None
     finally:
-        await conn.close()
-        if s3 is not None:
-            s3.close()
+        if conn is not None:
+            await conn.close()
+        if archive_store is not None:
+            archive_store.close()
     print(json.dumps(asdict(report), ensure_ascii=False))
     return report
 

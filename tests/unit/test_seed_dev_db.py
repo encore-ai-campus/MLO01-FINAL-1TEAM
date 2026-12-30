@@ -16,9 +16,10 @@ import seed_dev_db
 from seed_dev_db import (EmbedCache, Inputs, blank, conflict_rows, create_db, graph_edges, header_row, law_header,
                          load_concept_terms, load_yaml, main, pair_versions, render_raw, reset_refusal)
 
-from rag_api.documents.service import header_allows, locate, split_header
+from rag_api.documents.service import header_allows, locate
 from rag_shared import tokenize
 from rag_shared.version_header import parse_source
+from rag_shared.version_header import split_header
 
 ROW = {"doc_id": "T-DOC-008", "title": "시험 규정: 작성 및 정산", "doc_type": "official_policy", "source_tier": 1,
        "knowledge_pack": "it_service", "chapter_id": "ch99", "chapter_name": "시험 장 이름", "dept_owner": "FIN",
@@ -40,7 +41,7 @@ def test_render_raw_has_contract_5_1_header_that_the_viewer_reads_back():
     assert meta["source_org"] is None and meta["source_url"] is None and meta["review_reason"] is None
     assert len(raw) - len(rest) > 250  # 판 목록이 본문 앞부분만 읽어도 머리말이 닫히는 길이대
     # 이전 판 열람 판정이 이 머리말로 되는지
-    assert header_allows(raw[:4096], ["PUBLIC", "ALL_EMP", "FIN"]) and not header_allows(raw[:4096], ["PUBLIC", "ALL_EMP", "LGL"])
+    assert header_allows(raw[:4096], ["PUBLIC", "ALL_EMP", "FIN"], None) and not header_allows(raw[:4096], ["PUBLIC", "ALL_EMP", "LGL"], None)
 
 
 def test_render_raw_writes_level_and_rule_edge_keys_from_the_row():

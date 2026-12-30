@@ -20,6 +20,8 @@ import asyncpg
 from rag_shared.age import (DEFAULT_AGE_GRAPH_NAME, agtype_to_str, lock_doc_vertices, merge_edge_cypher_sql, validate_age_graph_name,
                             verify_age_ready)
 from rag_shared.current_version import today_kst
+from rag_shared.policy.protection_sql import derivable_sql
+from rag_shared.sql import render
 
 ACTIVE_ASSERTIONS_SQL = """
 SELECT ka.assertion_id, ka.relation_type, ka.subject_key, ka.object_key,
@@ -29,13 +31,18 @@ JOIN document d ON d.doc_id = ka.source_doc_id
 JOIN document_version v ON v.version_id = d.current_version_id
 WHERE ka.status = 'approved'
   AND ka.is_active
-  AND d.security_level <> 'A'
+  AND {derivable}
   AND v.version_status = 'active'
-  AND (v.effective_to IS NULL OR v.effective_to >= $1)
+  AND (v.effective_to IS NULL OR v.effective_to >= {as_of})
   AND (ka.evidence_version_id IS NULL OR ka.evidence_version_id = d.current_version_id)
   AND ka.relation_type IN ('precedes', 'requiresForm', 'conflictsWith')
 ORDER BY ka.assertion_id
 """
+
+
+async def _active_assertions(conn, as_of: date) -> list:
+    sql, args = render(ACTIVE_ASSERTIONS_SQL, as_of=as_of, derivable=derivable_sql())
+    return await conn.fetch(sql, *args)
 
 
 def _list_age_assertion_ids_sql(graph_name: str) -> str:
@@ -76,7 +83,7 @@ async def prune_age_graph(
         # 동시 게시 레이스 방지(P2-1): AGE 목록을 먼저 읽고 PG 활성 명제를 뒤에 읽어
         # 사이 시점에 커밋된 신규 간선이 stale_ids 로 오인 삭제되지 않도록 보장합니다.
         age_ids = await _age_assertion_ids(conn, name)
-        active_rows = await conn.fetch(ACTIVE_ASSERTIONS_SQL, as_of)
+        active_rows = await _active_assertions(conn, as_of)
         active_ids = {str(r["assertion_id"]) for r in active_rows}
         stale_ids = sorted(age_ids - active_ids)
         if not dry_run and stale_ids:
@@ -103,7 +110,7 @@ async def rebuild_age_graph(
         await conn.execute('SET LOCAL search_path = ag_catalog, "$user", public')
         # 동시 게시 레이스 방지(P2-1): 단일 트랜잭션 내 AGE 선조회 → PG 후조회 순서 고정
         age_ids = await _age_assertion_ids(conn, name)
-        active_rows = await conn.fetch(ACTIVE_ASSERTIONS_SQL, as_of)
+        active_rows = await _active_assertions(conn, as_of)
         active_ids = {str(r["assertion_id"]) for r in active_rows}
         stale_ids = sorted(age_ids - active_ids)
         if not dry_run:

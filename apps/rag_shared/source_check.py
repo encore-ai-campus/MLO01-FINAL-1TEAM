@@ -9,11 +9,18 @@ from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
+from rag_shared.upload_formats import HEADER_KEY
+
 DOC_ID = re.compile(r"[A-Z0-9]+(?:-[A-Z0-9]+)*")  # 영문 대문자·숫자를 `-` 로 이음
-DOC_ID_MAX = 64
+DOC_ID_MAX = 64  # document.doc_id VARCHAR(64)(DB 열 폭)
+DOC_VERSION_MAX = 32  # document_version.doc_version VARCHAR(32)(DB 열 폭)
+CHUNK_ID_MAX = 128  # chunk.chunk_id VARCHAR(128)(DB 열 폭)
 TITLE_MAX = 255
+SOURCE_ORG_MAX = 128  # document_version.source_org VARCHAR(128)(DB 열 폭)
 DEPT_CODE_MAX = 32  # department.dept_code VARCHAR(32)(DB 열 폭)
 DOC_TYPES = ("official_policy", "standard_template", "ojt_guide", "benchmark_reference")
+# 머리말 없는 새 문서의 번호 접두사 ← 문서 종류(명세 v0.5 2절, 18차 1절 2). `{접두사}-{소관 부서}-{순번}`
+ID_PREFIX = {"official_policy": "IT", "ojt_guide": "IT", "standard_template": "STD", "benchmark_reference": "BM"}
 KNOWLEDGE_PACKS = ("base", "it_service", "ecommerce", "benchmark")
 CLASSIFICATION_METHODS = ("manual_frontmatter", "auto_dict_rule")
 SECURITY_LEVELS = ("A", "B", "C", "D")
@@ -23,6 +30,8 @@ COMMON_DEPT = "COMMON"  # 전사 공통 표시 코드(받은 사전 데이터의
 NEEDS_EFFECTIVE_FROM = frozenset({"official_policy", "ojt_guide"})  # 사규·OJT 필수
 HEADER_REQUIRED = ("doc_id", "title", "doc_type", "knowledge_pack", "source_tier")
 REQUIRED = ("doc_id", "title", "doc_type", "knowledge_pack", "dept_owner", "allowed_depts", "source_tier")
+OPTIONAL_VALUES = ("security_level", "effective_from", "effective_to", "source_org", "source_url", "required_form_id",
+                   "chapter_id", "chapter_name")  # 안 적어도 되는 칸 가운데 목록이 아닌 것
 KNOWN_KEYS = frozenset(REQUIRED) | {
     "security_level", "effective_from", "effective_to", "source_org", "source_url", "step_prev", "step_next",
     "required_form_id", "glossary_terms", "chapter_id", "chapter_name",
@@ -143,7 +152,8 @@ def _check_header_optional(meta: Mapping[str, Any], *, require_effective_from: b
     for key in ("effective_from", "effective_to"):
         if present(key) and not _is_date(meta[key]):
             bad(key)
-    if present("source_org") and not isinstance(meta["source_org"], str):
+    org = meta.get("source_org")
+    if present("source_org") and not (isinstance(org, str) and len(org) <= SOURCE_ORG_MAX):
         bad("source_org")
     if present("source_url") and not _is_url(meta["source_url"]):
         bad("source_url")
@@ -206,6 +216,10 @@ def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool])
             bad("security_level")
 
     errors.extend(_check_header_optional(meta, require_effective_from=True))
+    # 안 적은 것은 없음과 빈 글자뿐. 빈 목록을 안 적은 것으로 보면 틀린 값을 짐작으로 채우게 됨
+    errors.extend(f"DATA:INVALID_VALUE:{k}" for k in OPTIONAL_VALUES if meta.get(k) == [] and f"DATA:MISSING_FIELD:{k}" not in errors)
+    if HEADER_KEY in meta:  # 서버만 적는 칸
+        bad(HEADER_KEY)
 
     warnings = [f"WARN:UNKNOWN_KEY:{k}" for k in meta if k not in KNOWN_KEYS]
     return errors, warnings

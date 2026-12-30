@@ -20,9 +20,9 @@ log = logging.getLogger(__name__)
 
 
 class LLMFailed(Exception):
-    def __init__(self, code: str, detail: str):
+    def __init__(self, code: str, detail: str, *, sent: bool = False):
         super().__init__(f"{code}: {detail}")
-        self.code, self.detail = code, detail
+        self.code, self.detail, self.sent = code, detail, sent  # sent: 보낸 글이 밖으로 나간 뒤의 실패
 
 
 def anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
@@ -162,14 +162,15 @@ class LLMClient:
                         timeout_s=timeout_s, max_tokens=max_tokens, disable_thinking=disable_thinking,
                     )
         except (TimeoutError, openai.APITimeoutError, anthropic.APITimeoutError) as exc:
-            raise LLMFailed("LLM_TIMEOUT", type(exc).__name__) from None
+            raise LLMFailed("LLM_TIMEOUT", type(exc).__name__, sent=attempt.left) from None
         except (openai.APIStatusError, anthropic.APIStatusError) as exc:
-            raise LLMFailed("LLM_UNAVAILABLE", f"provider_http_{exc.status_code}") from None
-        except LLMFailed:
+            raise LLMFailed("LLM_UNAVAILABLE", f"provider_http_{exc.status_code}", sent=True) from None
+        except LLMFailed as exc:  # 답을 받은 뒤의 실패
+            exc.sent = attempt.left
             raise
         except Exception as exc:
             detail = exc.__cause__.detail if isinstance(exc.__cause__, LLMFailed) else type(exc).__name__
-            raise LLMFailed("LLM_UNAVAILABLE", detail) from None
+            raise LLMFailed("LLM_UNAVAILABLE", detail, sent=attempt.left) from None
         finally:
             self._slot.release()
             if attempt.latency_s is not None:
@@ -178,7 +179,7 @@ class LLMClient:
                          attempt.latency_s * 1000, meta["in_tokens"], meta["out_tokens"], meta["block_types"],
                          extra={"event": "qa.llm_transport", "trace_id": scope.trace_id if scope else None})
         if parsed is None:
-            raise LLMFailed("LLM_UNAVAILABLE", "structured_output_missing")
+            raise LLMFailed("LLM_UNAVAILABLE", "structured_output_missing", sent=True)
         return parsed
 
     async def warm_up(self) -> None:

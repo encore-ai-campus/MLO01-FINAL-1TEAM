@@ -11,7 +11,7 @@ from test_api_rate_limits import KEY, http, isolated_db, sample
 from rag_api import main
 from rag_api.auth.context import AuthContext
 from rag_shared.errors import ApiError
-from rag_shared.limit_settings import startup_settings
+from rag_shared.rate_settings import startup_settings
 
 URL = "/api/v1/ojt/questions"
 QA_URL = "/api/v1/qa/answers"
@@ -133,6 +133,7 @@ def test_ojt_questions_real_rag_app_matches_qa_suggested_and_keeps_audit_and_rat
                 assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == audit_before
                 assert await owner.fetchval("SELECT count(*) FROM api_rate.counter") == 0
 
+                await owner.execute("INSERT INTO user_account (user_id, login_id, email, name) VALUES ($1, 'ojt', 'ojt@example.invalid', 'ojt')", UID)  # 답변의 감사가 가리킴
                 # 같은 FIN 사용자의 QA 근거 부족 응답 suggested_questions 와 문구·순서 일치 대조
                 qa_res = await client.post(QA_URL, json={"question": "회사 근처 점심 맛집 추천해 줘"},
                                            headers={"x-ojt-actor": "EMPLOYEE"})

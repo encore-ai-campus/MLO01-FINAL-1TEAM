@@ -78,10 +78,22 @@ async def _call_client(
     success_status: int | tuple[int, ...] = 200,
     origin=None,
     anonymous: bool = False,
+    pack_grant: str | None = None,
     **kwargs,
 ) -> dict:
     headers = _forward_headers(request, client, origin=origin, anonymous=anonymous)
+    if pack_grant is not None:
+        if (method != "PUT" or path != "/admin/v1/packs/active" or client.base_url.scheme != "https"
+                or not re.fullmatch(r"[A-Za-z0-9_-]{43}", pack_grant)):
+            raise invalid_response()
+        headers["X-Pack-Reauth"] = pack_grant
     expected = (success_status,) if isinstance(success_status, int) else tuple(success_status)
+
+    # Limit observation to the GETs needed by probes and progress views.
+    route_name = getattr(request.scope.get("route"), "name", "")
+    if (method == "GET" and route_name in ("ui-doc-job-status", "ui-admin-pack-status", "ready")
+            and path in ("/api/v1/auth/me", "/api/v1/ui/context", "/admin/v1/packs")):
+        headers["X-Upmutok-Session"] = "observe"
 
     status = None
     trace = None

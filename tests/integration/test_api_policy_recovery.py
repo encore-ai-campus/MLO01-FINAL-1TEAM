@@ -1,20 +1,23 @@
 """정책 저장 · 조회의 오류 경로 실권한 통합 시험: 커밋된 저장은 APP 갱신이 실패해도 200(반영은 `sync_details.app`)."""
 import asyncio
 import json
+import os
 from contextlib import ExitStack, asynccontextmanager
 from unittest.mock import patch
 
+import asyncpg
 from integration_common import drop_setting_checks
 from test_api_policy_settings import POLICIES_URL, _policy_audits, _resolver
 from test_api_rate_limits import http, isolated_db
 from test_api_settings import _base_app_env, _seed_base
+from test_ontology_periodic_reload import until
 
 from rag_api import main as api_main
 from rag_api.settings import departments, snapshot
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
 ADMIN = {"x-actor": "admin"}
-WF_KEY = "document_workflow_policy"
+WF_KEY = "upload_review_permissions"
 
 
 class RecordingPipe:
@@ -49,12 +52,17 @@ async def _refresh_down(*_args, **_kwargs):
     raise OSError("refresh down")
 
 
-def _faults(owner):
+def _faults():
     """커밋 직후 APP 갱신 실패 둘: 함수 바꿔치기, 실제 연결 끊기. 둘 다 주기 갱신도 그동안 막아 결과가 갈리지 않게."""
     real_load = snapshot.load_app_snapshot
 
     async def cut(conn, *, current=None):
-        assert await owner.fetchval("SELECT pg_terminate_backend($1, 5000)", conn.get_server_pid())
+        # 저장과 주기 갱신이 함께 부르므로 부를 때마다 제 연결을 씀(시험의 owner 를 같이 쓰면 겹칠 때 실패)
+        killer = await asyncpg.connect(os.environ["RAG_TEST_DATABASE_URL"])
+        try:
+            assert await killer.fetchval("SELECT pg_terminate_backend($1, 5000)", conn.get_server_pid())
+        finally:
+            await killer.close()
         return await real_load(conn, current=current)
 
     return ([patch.object(departments, "load", _refresh_down)],
@@ -65,8 +73,8 @@ def test_a_committed_save_answers_200_and_app_stale_when_the_refresh_fails(monke
     async def run():
         pipe = RecordingPipe()
         async with running_app(monkeypatch, pipe) as (owner, app, client):
-            value = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
-            for version, patches in enumerate(_faults(owner)):
+            value = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json")
+            for version, patches in enumerate(_faults()):
                 with ExitStack() as stack:
                     for p in patches:
                         stack.enter_context(p)
@@ -82,17 +90,16 @@ def test_a_committed_save_answers_200_and_app_stale_when_the_refresh_fails(monke
                 again = await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN,
                                          json={"version": version, "value": value, "reason": "같은 판 다시"})
                 assert again.status_code == 409
-                await asyncio.sleep(0.35)  # 다음 주기(0.1s)에 APP 이 따라옴
-                assert app.state.settings_snapshot.policy_versions[WF_KEY] == version + 1
+                # 다음 주기(0.1s)에 APP 이 따라옴
+                assert await until(lambda: app.state.settings_snapshot.policy_versions.get(WF_KEY) == version + 1)
                 assert (await listed(client))[WF_KEY]["applied_version"] == version + 1
 
     asyncio.run(run())
 
 
 def _with_reviewer_depts(dept_codes: list[str]) -> dict:
-    raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
-    raw["review"]["designated_reviewers"] = [{"user_id": "00000000-0000-4000-8000-000000000077", "dept_codes": dept_codes,
-                                              "doc_types": ["ojt_guide"], "can_approve": True, "can_reject": False}]
+    raw = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json")
+    raw["rules"].append({"who": {"roles": ["EMPLOYEE"], "depts": dept_codes}, "scope": "all", "doc_types": ["ojt_guide"], "actions": ["approve"]})
     return raw
 
 
@@ -109,7 +116,7 @@ def test_designated_reviewer_dept_codes_fit_the_department_column(monkeypatch):
             for depts in (["D" * 33], ["FI\x00N"]):
                 r = await put(2, depts)
                 assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED"), r.text
-                assert r.json()["error"]["field"].startswith("value.review.designated_reviewers")
+                assert r.json()["error"]["field"].startswith("value.rules")
             assert await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = $1", WF_KEY) == 2
             assert len(await _policy_audits(owner)) == 2
 
@@ -139,7 +146,7 @@ def test_a_late_periodic_refresh_cannot_undo_a_save(monkeypatch):
             with patch.object(snapshot, "load_app_snapshot", late):
                 await asyncio.wait_for(loaded.wait(), 3)
                 put = asyncio.create_task(client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN, json={
-                    "version": 0, "value": DEFAULT_WORKFLOW_POLICY.model_dump(mode="json"), "reason": "경합 확인"}))
+                    "version": 0, "value": DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json"), "reason": "경합 확인"}))
                 await asyncio.sleep(0.2)
                 gate.set()
                 r = await put
@@ -157,7 +164,7 @@ def test_a_rewound_version_with_a_failed_refresh_is_stale(monkeypatch):
         async with running_app(monkeypatch, RecordingPipe()) as (owner, app, client):
             async def put(version: int):
                 return await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN, json={
-                    "version": version, "value": DEFAULT_WORKFLOW_POLICY.model_dump(mode="json"), "reason": "판 되감기"})
+                    "version": version, "value": DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json"), "reason": "판 되감기"})
             for version in (0, 1):
                 assert (await put(version)).json()["sync_details"]["app"] == "synced"
             assert app.state.settings_snapshot.policy_versions[WF_KEY] == 2

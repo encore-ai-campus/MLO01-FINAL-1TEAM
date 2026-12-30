@@ -17,7 +17,7 @@ from rag_api.shared.csv_export import write_csv
 from rag_shared import audit
 from rag_shared.current_version import kst_date_range, kst_range_unconvertible
 from rag_shared.errors import ApiError
-from rag_shared.policy import GRADE_A
+from rag_shared.policy.protection import withheld
 from rag_shared.sql import Sql, render
 
 EXPORT_SQL = """
@@ -30,7 +30,7 @@ CSV_HEADER = tuple(GoldenCase.model_fields)
 
 
 def exportable(cited: list, levels: Collection[str]) -> bool:
-    shared = set(levels) - {GRADE_A}  # A 는 규칙 ① 로 늘 뺌(설정 검증과 이중)
+    shared = {level for level in levels if not withheld(level)}  # A 는 규칙 ① 로 늘 뺌(설정 검증과 이중)
     return bool(cited) and all(judgment.state == "visible" and set(judgment.levels) <= shared for *_, judgment in cited)
 
 

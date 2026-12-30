@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -16,6 +16,7 @@ import typing
 from collections.abc import Callable, Iterator
 
 from integration_common import MIGRATIONS
+from old_workflow_policy import DEFAULT_WORKFLOW_POLICY
 from pydantic import BaseModel, StrictBool, create_model
 from test_api_rate_limits import isolated_db
 
@@ -24,8 +25,9 @@ from rag_api.settings.departments import sanitize_questions
 from rag_api.settings.ojt import validate_ojt_questions
 from rag_shared.cleanse import LABELS
 from rag_shared.packs import active_packs_setting_value, parse_active_packs_setting
-from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
+from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.request_limits import ORDERED, RequestLimitsPolicy
 
 # 파이썬 str.strip() 이 지우는 모든 글자(전각 · 줄바꿈 없는 공백 · 탭 · 줄바꿈 …)와 지우지 않는 닮은 글자
 STRIPPED = tuple(c for c in map(chr, range(sys.maxunicode + 1)) if c.isspace())
@@ -34,6 +36,9 @@ KEPT = ("\u200b", "\ufeff", "\u180e", "\u2060")
 # 정책 키 밖 셋(코드 자리: packs.py parse_active_packs_setting · snapshot.py parse_gate_enforce · ojt.py 읽기 · 저장 검증)
 OTHER_KEYS = ("active_packs", "pack_gate_mode", "public_ojt_questions")
 UUID = "00000000-0000-4000-8000-0000000000aa"
+# 옮긴 키의 옛 행도 읽는 원본이고, 섞여 도는 동안 앞 판의 앱이 고칠 수 있어 계속 견줌
+MODELS = {**KEYS, **{moved.old_key: moved.model for moved in MOVED.values()}}
+VALUES = {**DEFAULTS, "document_workflow_policy": DEFAULT_WORKFLOW_POLICY}
 # 모든 자리에 넣어 보는 값: null · 글자 · 빈 글자 · 정수 · 소수 · 음수 · 참/거짓 · 배열 · 객체
 SCALARS = (None, "x", "", 0, 1.5, -1, True, False, [], {})
 # 글자 자리 · 목록에 넣어 보는 이상한 글자: 앞뒤 공백(파이썬 strip 이 지우는 유니코드 공백 포함) · 33자 · NUL · NFC 아님 · '*'
@@ -57,7 +62,7 @@ def _literals(tp, out: set[str]) -> None:
 
 def _vocab() -> tuple[str, ...]:
     words: set[str] = set(LABELS) | {"open", "unknown_value"}
-    for model in KEYS.values():
+    for model in MODELS.values():
         _literals(model, words)
     return tuple(sorted(words))
 
@@ -66,7 +71,7 @@ VOCAB = _vocab()
 
 
 def _wf(**changes) -> dict:
-    raw = DEFAULTS["document_workflow_policy"].model_dump(mode="json")
+    raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     for path, value in changes.items():
         node = raw
         *head, last = path.split("__")
@@ -74,6 +79,36 @@ def _wf(**changes) -> dict:
             node = node[part]
         node[last] = value
     return raw
+
+
+def _limits(**changes) -> dict:
+    return DEFAULTS["request_limits"].model_dump(mode="json") | changes
+
+
+def _formats(**changes) -> dict:
+    return DEFAULTS["upload_formats"].model_dump(mode="json") | changes
+
+
+def _rule(**changes) -> dict:
+    """칸을 다 적은 권한 규칙 하나."""
+    return {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"], "users": [UUID]}, "actions": ["browse", "extend"], "scope": ["FIN", "LGL"],
+            "doc_types": ["ojt_guide"], "security_levels": ["C", "D"]} | changes
+
+
+def _work(*rules: dict, **changes) -> dict:
+    """올리기 · 검수의 설정. 규칙 한 줄은 `_rule` 의 것."""
+    return {"rules": [_rule(**{"actions": ["upload_new", "publish_new", "approve"]} | rule) for rule in rules],
+            "deny": [{"who": {"roles": ["EMPLOYEE"], "users": [UUID]}, "actions": ["approve", "reject"], "when": "uploaded_by_me"}],
+            "block_overwrite_pending_review": False} | changes
+
+
+def _limit_edges() -> Iterator[dict]:
+    """항목마다 하한 · 하한 - 1 · 상한 · 상한 + 1(범위는 모델에서). 자동 예는 지금 값 언저리만 봄."""
+    for name, field in RequestLimitsPolicy.model_fields.items():
+        low = next(m.ge for m in field.metadata if getattr(m, "ge", None) is not None)
+        high = next(m.le for m in field.metadata if getattr(m, "le", None) is not None)
+        for edge in (low, low - 1, high, high + 1):
+            yield _limits(**{name: edge})
 
 
 # 키마다 바른 예: 기본값 · 빠져도 되는 칸을 뺀 꼴 · 가지를 다 타는 회사 값
@@ -112,6 +147,26 @@ BASES: dict[str, list] = {
         {"chunk_keep_versions": 1, "chunk_keep_years": 1, "audit_db_keep_quarters": 2, "job_result_keep_days": 7},
         {"chunk_keep_versions": 50, "chunk_keep_years": 10, "audit_db_keep_quarters": 20, "job_result_keep_days": 365},
     ],
+    "request_limits": [_limits(), _limits(max_body_bytes=16384, upload_max_bytes=1, ojt_public_questions_min=0),
+                       _limits(max_body_bytes=1048576, upload_max_bytes=20971520, audit_range_max_days=3652059)],
+    "qa_history": [DEFAULTS["qa_history"].model_dump(mode="json"),
+                   {"prompt_turns": 0, "include_assistant": False, "rewrite_mode": "off"}],
+    "document_review_cycle": [
+        DEFAULTS["document_review_cycle"].model_dump(mode="json"),
+        {"default_months": 1, "rules": [], "expiry_notice_days": 1},
+        {"default_months": 120, "expiry_notice_days": 365, "rules": [
+            {"doc_types": ["official_policy", "ojt_guide"], "chapters": ["ch01", "정관"], "months": 120},
+            {"doc_types": ["official_policy"], "chapters": [], "months": 1}]},
+    ],
+    "document_terms": [{"turn_on_after_grade_a": False}, {"turn_on_after_grade_a": True}],
+    "law_sync": [DEFAULTS["law_sync"].model_dump(mode="json"),
+                 {"enabled": False, "extra_law_ids": ["001872", "ADM-21828"], "excluded_law_ids": ["000001", "ADM-1"]}],
+    "upload_formats": [_formats(), _formats(allowed=["md"], review=[]), _formats(review=["md", "pdf"], max_pages=600, timeout_seconds=300)],
+    "answer_record": [DEFAULTS["answer_record"].model_dump(mode="json"), {"mode": "off", "pending_hours": 1, "keep_days": 7},
+                      {"mode": "feedback_only", "pending_hours": 168, "keep_days": 365}],
+    "document_permissions": [DEFAULTS["document_permissions"].model_dump(mode="json"), {"rules": [_rule()]},
+                             {"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["unpublish"], "scope": "own_dept"}]}],
+    "upload_review_permissions": [_work({})],  # 모든 칸이 한 번씩. 기본값은 바꾸지 않은 채로 `MUST_ACCEPT` 에
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
@@ -154,6 +209,47 @@ RELATED: dict[str, list] = {
         {"mask_types": ["phone_number"]},                                                 # 일곱 종류를 다 나누지 않음
         {"block_types": list(_PII.block_types) + ["salary"], "mask_types": ["phone_number"]},
         {"block_types": list(LABELS), "mask_types": []},
+    ],
+    "request_limits": [
+        *_limit_edges(),
+        *(_limits(**{low: _limits()[high] + step}) for low, high in ORDERED for step in (0, 1)),  # 짝 규칙 9개의 되는 쪽 · 안 되는 쪽
+        _limits(qa_question_max_chars=1000, qa_previous_query_max_chars=1000, qa_history_item_max_chars=1000),
+        _limits(qa_question_max_chars=1000, qa_previous_query_max_chars=1000),
+    ],
+    "law_sync": [
+        *({"enabled": True, "extra_law_ids": [], "excluded_law_ids": ids} for ids in (
+            ["1872"], ["0018720"], ["ADM-"], ["ADM-021828"], ["ADM-0"], ["adm-21828"], ["21828"], ["LAW-API-001872"], ["001872\n"], [" 001872"],
+            ["٠٠١٨٧٢"], ["ADM-" + "9" * 20], ["ADM-" + "9" * 21], ["001872", "001872"], ["001872", "001873"])),
+        {"enabled": True, "extra_law_ids": ["001872"], "excluded_law_ids": ["001872"]},                    # 두 목록에 함께
+        {"enabled": True, "extra_law_ids": ["001872"], "excluded_law_ids": ["ADM-21828", "001872"]},
+        {"enabled": True, "extra_law_ids": ["001872"], "excluded_law_ids": ["ADM-1872"]},
+    ],
+    "upload_formats": [
+        *(_formats(**change) for change in (
+            {"allowed": ["docx", "hwpx", "pdf"]}, {"allowed": ["md"]}, {"allowed": ["md", "pdf"], "review": ["docx"]}, {"allowed": ["pdf", "md"], "review": ["pdf"]},
+            {"allowed": ["MD"], "review": []}, {"allowed": [["md"]], "review": []}, {"max_pages": 0}, {"max_pages": 1}, {"max_pages": 600}, {"max_pages": 601},
+            {"timeout_seconds": 4}, {"timeout_seconds": 5}, {"timeout_seconds": 300}, {"timeout_seconds": 301})),
+    ],
+    "answer_record": [DEFAULTS["answer_record"].model_dump(mode="json") | change for change in (
+        {"pending_hours": 0}, {"pending_hours": 169}, {"keep_days": 6}, {"keep_days": 366}, {"mode": "ALL"}, {"mode": ["all"]})],
+    "document_permissions": [
+        {"rules": []}, {"rules": [_rule(), _rule()]},                                       # 똑같은 줄은 받음
+        *({"rules": [_rule(), _rule(**change)]} for change in (
+            {"scope": ["all"]}, {"scope": ["own_dept", "FIN"]}, {"scope": ["*"]}, {"scope": "FIN"}, {"scope": ["가" * 32]}, {"scope": ["가" * 33]},
+            {"actions": ["approve"]}, {"actions": ["extend"]})),
+        *({"rules": [_rule(who={"roles": ["ADMIN"]} | who)]} for who in (
+            {"depts": ["*"]}, {"depts": ["*", "HR"]}, {"depts": ["own_dept"]}, {"users": ["*"]}, {"users": ["*", UUID]},
+            {"users": [UUID.upper()]}, {"users": [UUID.replace("-", "")]}, {"users": [UUID + "\n"]})),
+    ],
+    "upload_review_permissions": [
+        _work(), _work(deny=[]), _work({"scope": "own_dept"}, {"scope": "all"}),
+        *(_work({"actions": actions}) for actions in (                                      # 바로 게시 · 종류 바꾸기에 올리기가 같은 줄에
+            ["publish_new"], ["publish_version"], ["change_doc_type"], ["upload_new", "publish_version"], ["upload_version", "publish_new"],
+            ["upload_new", "change_doc_type"], ["approve", "publish_new"], ["publish_new", "upload_new"], ["change_doc_type", "upload_version"])),
+        _work({"actions": ["publish_new"]}, {"actions": ["upload_new"]}),                  # 다른 줄의 올리기는 세지 않음
+        *(_work(deny=[deny]) for deny in (
+            {"who": {"roles": ["ADMIN"]}, "actions": ["approve"]}, {"who": {"roles": ["ADMIN"]}, "actions": ["approve"], "when": "always"},
+            {"who": {"roles": ["ADMIN"]}, "actions": ["upload_new"], "when": "uploaded_by_me"}, {"who": {"roles": ["ADMIN"]}, "actions": [], "when": "uploaded_by_me"})),
     ],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},
@@ -231,14 +327,19 @@ MUST_ACCEPT["public_ojt_questions"] += [
     validate_ojt_questions(raw, min_items=0, max_items=5, max_chars=500)
     for raw in (["  첫 주 준비는?\u3000", "e\u0301 질문", "\t계정은?\n", "첫 주 준비는?"], [])]
 MUST_ACCEPT["pack_gate_mode"] += [{"enforce": True}, {"enforce": False}]
-for _key in KEYS:
+for _key in MODELS:
     # 저장 API 는 모델 덤프를 넣으므로 바른 예마다의 덤프도 받아야 함(기본값에 안 나오는 중첩 모델의 새 항목을 잡음)
-    MUST_ACCEPT[_key] = [DEFAULTS[_key].model_dump(mode="json"),
-                         *(parse_setting(_key, b).model_dump(mode="json") for b in BASES[_key])]
+    MUST_ACCEPT[_key] = [VALUES[_key].model_dump(mode="json"),
+                         *(MODELS[_key].model_validate_json(json.dumps(b)).model_dump(mode="json") for b in BASES[_key])]
 
 # 앞뒤 공백 판정: strip() 이 지우는 글자 하나하나와 지우지 않는 닮은 글자를 앞 · 뒤에 붙임
 WHITESPACE: dict[str, list] = {
     "public_ojt_questions": [[q] for c in (*STRIPPED, *KEPT) for q in (c + "질문", "질문" + c, "질" + c + "문")],
+    "document_review_cycle": [
+        {"default_months": 6, "expiry_notice_days": 30, "rules": [{"doc_types": ["ojt_guide"], "chapters": [chapter], "months": 6}]}
+        for c in (*STRIPPED, *KEPT) for chapter in (c + "ch01", "ch01" + c, "ch" + c + "01")],
+    "document_permissions": [{"rules": [_rule(scope=[code])]} for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
+    "upload_review_permissions": [_work({"scope": [code]}) for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
     "active_packs": [{"active_pack": p, "active_packs": ["base", p]} for c in (*STRIPPED, *KEPT) for p in (c + "hr", "hr" + c)],
 }
 
@@ -285,7 +386,7 @@ def _gate(text: str) -> None:
 
 
 def _ojt(text: str) -> None:
-    # 읽기(sanitize_questions)가 빈 목록으로 대체하지 않고, 저장 검증(개수 · 길이 상한은 api_limits.yaml 값이라 빼고)을
+    # 읽기(sanitize_questions)가 빈 목록으로 대체하지 않고, 저장 검증(개수 · 길이 상한은 request_limits 설정 값이라 빼고)을
     # 거친 저장 꼴과 같아야 받음
     value = json.loads(text)
     if not isinstance(value, list) or list(sanitize_questions(text)) != value:
@@ -295,7 +396,7 @@ def _ojt(text: str) -> None:
 
 
 CODE: dict[str, Callable[[str], object]] = {
-    **{key: (lambda text, key=key: parse_setting(key, text)) for key in KEYS},
+    **{key: model.model_validate_json for key, model in MODELS.items()},
     "active_packs": parse_active_packs_setting,
     "pack_gate_mode": _gate,
     "public_ojt_questions": _ojt,
@@ -371,7 +472,7 @@ def test_every_setting_key_has_its_own_check_and_the_db_judges_like_the_code(cap
         async with isolated_db() as db:
             names = {r["conname"] for r in await db.owner.fetch(
                 "SELECT conname FROM pg_constraint WHERE conrelid = 'public.system_setting'::regclass AND contype = 'c'")}
-            keys = (*KEYS, *OTHER_KEYS)
+            keys = (*MODELS, *OTHER_KEYS)
             assert {f"chk_system_setting_{key}" for key in keys} <= names, "등록부 키마다 CHECK 하나"
             started = asyncio.get_running_loop().time()
             counts, wrong = await compare(db.owner, CODE, keys)

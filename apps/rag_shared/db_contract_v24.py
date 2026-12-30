@@ -53,15 +53,19 @@ PIPE_ACCESS = """
 FEATURES = {
     # The two invoker bodies reviewed together for 20261208_04. A function
     # name alone also matches the incompatible v2.2 guards. The audit guard
-    # accepts both the 20261208_04 body and the 20261220_02 body (rag_app
-    # policy_update/ojt_update/golden_export), so this image starts before and after that
-    # increment; drop the old digest once every database has it.
+    # accepts the 20261208_04 body, the 20261220_02 body (rag_app
+    # policy_update/ojt_update/golden_export), the 20261225_02 body (rag_pipeline
+    # doc_expire/builder_publish; also what the undo of 20261226_04 restores) and the
+    # 20261226_04 body (rag_app qa_answer), so this image starts before and after each
+    # increment; drop the old digests once every database has the newest.
     "pipe-guards": {"rag_pipeline": """
         WITH expected(relation, trigger_name, proc, digests) AS (VALUES
             ('public.auth_audit_log'::regclass, 'trg_v21_guard_audit_action',
              'public.v21_guard_audit_action()'::regprocedure,
              ARRAY['597c57c5bad464e80ca9f02ff41a038841437ff45ec879ca814c57668f485a36',
-                   '34ebc8ed9dce0f7b8ecdde398b1a6b8f2b8ef63c0dda2237a3b4268869f98c41']),
+                   '34ebc8ed9dce0f7b8ecdde398b1a6b8f2b8ef63c0dda2237a3b4268869f98c41',
+                   '1c67be48753ace9cb6fbe14cd955da9df164e829d8792795665e3665272e82b5',
+                   '530646f00a9f9f57ed7176996b25412e075d735fa03439948b764c179fee0e65']),
             ('public.pipeline_job'::regclass, 'trg_pipeline_guard_intake_link',
              'public.fn_guard_pipeline_intake_link()'::regprocedure,
              ARRAY['2effe99cbd9c116ee638f31bf0c277b8298a6f47a132625318285ea1771ebfaf'])
@@ -109,6 +113,25 @@ FEATURES = {
                          AND pg_get_constraintdef(c.oid) LIKE '%ARRAY[''ALL_EMP''::text]%'
                          AND pg_get_constraintdef(c.oid) LIKE '%ARRAY[''PUBLIC''::text]%')
     """},
+    # 20261226_01: the format of an upload, and the conversion warnings shown to reviewers.
+    "upload-formats": {
+        "rag_app": """
+        SELECT count(*) = 2 FROM pg_catalog.pg_attribute a
+        WHERE a.attrelid = 'public.document_version'::regclass AND NOT a.attisdropped
+          AND a.attname IN ('source_format', 'convert_warnings') AND has_column_privilege(a.attrelid, a.attnum, 'SELECT')
+    """,
+        "rag_pipeline": """
+        SELECT (SELECT count(*) = 4 FROM pg_catalog.pg_attribute a
+                WHERE NOT a.attisdropped AND has_column_privilege(a.attrelid, a.attnum, 'SELECT')
+                  AND has_column_privilege(a.attrelid, a.attnum, 'INSERT')
+                  AND (a.attrelid = 'public.document_version'::regclass AND a.attname IN ('source_format', 'convert_warnings')
+                       OR a.attrelid = 'public.document_intake'::regclass AND a.attname = 'source_format'
+                       OR a.attrelid = 'public.pipeline_job'::regclass AND a.attname = 'reservation_source_format'
+                          AND has_column_privilege(a.attrelid, a.attnum, 'UPDATE')))
+           AND EXISTS (SELECT FROM pg_catalog.pg_constraint WHERE conrelid = 'public.document_version'::regclass
+                         AND conname = 'chk_document_version_convert_warnings' AND convalidated)
+    """,
+    },
 }
 
 
@@ -152,7 +175,8 @@ async def verify_pipeline_release(pool):
     expected = os.getenv("RAG_DB_CONTRACT")
     declared = os.getenv("PIPE_IMAGE_DB_CONTRACT")
     features = os.getenv("PIPE_IMAGE_DB_FEATURES", "")
-    if expected != "v2.4" and declared != "v2.4" and not features:
+    neither_v24 = expected != "v2.4" and declared != "v2.4"
+    if neither_v24 and not features:
         return
     if expected != "v2.4" or declared != "v2.4":
         raise RuntimeError("PIPE image and configured database contract differ")

@@ -9,21 +9,25 @@ from unittest.mock import AsyncMock
 import asyncpg
 import pytest
 from fastapi import Request
+from fakes import settings_snapshot
 from integration_accounts import ISOLATED_LOGIN
 from integration_common import apply_increment, fake_vec
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
 
+from rag_api.audit import later
 from rag_api import main as api_main
-from rag_api.documents import admin as doc_admin, service as doc_service
+from rag_api.documents import admin as doc_admin
 from rag_api.knowledge_engine.acl import access_filter
 from rag_api.knowledge_engine.pg_backend import PgKeywordIndex
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_pipeline.chunk_history import reconcile_noncurrent_chunks
-from rag_pipeline.worker import Worker
+from rag_pipeline.review_flags import set_review_flags
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST, today_kst
+from rag_shared.policy.protection import Gate
+from rag_shared.policy_settings import parse_setting
 from rag_shared.tokenize import tsv_source
 
 ADMIN_UID = uuid.UUID(int=2099)
@@ -141,6 +145,48 @@ def _as(actor: str) -> dict[str, str]:
 
 def _assert_private_no_store(res):
     assert res.headers.get("cache-control") == "private, no-store", res.headers
+
+
+def test_list_and_detail_use_the_saved_review_cycle():
+    """요청에 고정한 스냅샷의 주기로 기한 · 배지 · 종료 예정이 정해짐(기본값이 아니라)."""
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            await _seed_users(db.owner)
+            today = today_kst()
+            await _insert_doc(db.owner, "CYC-001", "주기 시험")
+            await _insert_ver(db.owner, "CYC-001", "v1.0", "active", head=_header("CYC-001"), current=True, end=today + timedelta(days=60),
+                              created_at=datetime.now(KST) - timedelta(days=62))
+            app = _make_app(pool)
+            async with http(app) as client:
+                async def seen(view):
+                    listed = (await client.get(DOCS, params={"view": view}, headers=_as("fin"))).json()["documents"]
+                    return "CYC-001" in [d["doc_id"] for d in listed]
+                assert not await seen("unverified") and not await seen("expiring")
+                app.state.settings_snapshot = settings_snapshot(departments={}, document_review_cycle=parse_setting(
+                    "document_review_cycle", {"default_months": 2, "rules": [], "expiry_notice_days": 60}))
+                assert await seen("unverified") and await seen("expiring")
+                detail = (await client.get(f"{DOCS}/CYC-001", headers=_as("fin"))).json()
+                assert detail["flags"] == {"expiring": True, "unverified": True} and detail["verify_due_on"] < today.isoformat()
+    asyncio.run(run())
+
+
+def test_diff_reads_the_current_body_even_when_its_header_date_is_broken():
+    """현행 판의 본문은 머리말을 해석하지 않고 뗌. 대기 판의 머리말은 열람을 판정하므로 못 읽으면 지금처럼 열리지 않음."""
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            await _seed_users(db.owner)
+            broken = _header("BRK-001").replace("2026-01-01", "2026-13-45")
+            await _insert_doc(db.owner, "BRK-001", "깨진 머리말")
+            await _insert_ver(db.owner, "BRK-001", "v1.0", "active", head=broken, body="# 본문\n옛 문장\n", current=True)
+            good = await _insert_ver(db.owner, "BRK-001", "v1.1", "pending_review", head=_header("BRK-001", review_reason="low_confidence"),
+                                     body="# 본문\n새 문장\n")
+            async with http(_make_app(pool)) as client:
+                diff = await client.get(f"{DOCS}/BRK-001/versions/{good}/diff", headers=_as("admin"))
+                assert diff.status_code == 200 and "옛 문장" in diff.text and "2026-13-45" not in diff.text
+                await db.owner.execute("UPDATE document_version SET raw_markdown = $2 WHERE version_id = $1", good, broken + "# 본문\n비밀 문장\n")
+                with pytest.raises(ValueError):  # 서버에서는 500
+                    await client.get(f"{DOCS}/BRK-001/versions/{good}/diff", headers=_as("admin"))
+    asyncio.run(run())
 
 
 # --- 1. 조회 3개 (3.1 목록 · 3.2 상세 · 3.3 변경점) + 실제 rag_app 권한 + 22차 3-1 + A급 ---------------------
@@ -333,7 +379,7 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                     assert res_gra_admin.status_code == 200
                     assert res_gra_admin.json()["base"] is None
                     assert res_gra_admin.json()["hunks"] == [{"op": "insert", "text": "# 기밀 새 문서\n기밀 본문\n"}]
-                    await doc_service.drain()
+                    await later.drain()
                     dv_row = await owner.fetchrow(
                         "SELECT actor_user_id, detail_json::text AS d FROM auth_audit_log"
                         " WHERE action = 'doc_view' AND detail_json->>'doc_id' = 'ADM-GRA-001'"
@@ -345,7 +391,7 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                     # 3.3 A급: DEPT_MANAGER 소관이지만 allowed_depts 밖 → 404 + acl_denied(via=review, grade_a_denied)
                     res_gra_hr = await client.get(f"{DOCS}/ADM-GRA-001/versions/{v_gra_pend}/diff", headers=_as("hr"))
                     assert res_gra_hr.status_code == 404
-                    await doc_service.drain()
+                    await later.drain()
                     ad_row = await owner.fetchrow(
                         "SELECT detail_json::text AS d FROM auth_audit_log"
                         " WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ADM-GRA-001'"
@@ -475,7 +521,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     # 4.2 A급: DEPT_MANAGER 비열람 → 404 + acl_denied, ADMIN → 200
                     assert (await client.post(f"{DOCS}/ACT-GRA-001/versions/{v_gra}/reject",
                                               json={"reason": "권한 없음"}, headers=_as("hr"))).status_code == 404
-                    await doc_service.drain()
+                    await later.drain()
                     assert await owner.fetchval(
                         "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ACT-GRA-001'"
                     ) == 1
@@ -490,7 +536,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
 
                     # 5.1 급히 내리기 → 내리기 전에는 검색됨, 내린 직후 즉시 검색 0건 + pending 유지 + 내리기 대조가 chunk_history 로 이동
                     kw = PgKeywordIndex(app_pool)
-                    flt = access_filter(_ctx(FIN, "DEPT_MANAGER", "FIN"), ["base", "it_service"], today)
+                    flt = access_filter(_ctx(FIN, "DEPT_MANAGER", "FIN"), ["base", "it_service"], today, gate=Gate.READ)
                     tok_q = tsv_source("", "", "고유표지단어알파")
                     before_hits = await kw.search(flt, tok_q, 10)
                     assert [h.doc_id for h in before_hits] == ["ACT-UNP-001"]
@@ -543,7 +589,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     )
                     assert r_life_rej.status_code == 200 and r_life_rej.json()["review_reason"] == "quarterly_overdue"
 
-                    # 5.4 담당자 확인 → review_task 닫힘 → 다음 게시(_set_review_flags)에도 분기 점검 표시가 다시 켜지지 않음
+                    # 5.4 담당자 확인 → review_task 닫힘 → 다음 게시(set_review_flags)에도 분기 점검 표시가 다시 켜지지 않음
                     r_ver = await client.post(f"{DOCS}/ACT-LIFE-001/verify", headers=_as("fin"))
                     assert r_ver.status_code == 200
                     vj = r_ver.json()
@@ -551,10 +597,10 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     assert await owner.fetchval(
                         "SELECT status FROM review_task WHERE task_type = 'quarterly_overdue' AND target_id = 'ACT-LIFE-001'"
                     ) == "approved"
-                    # 워커의 _set_review_flags 재실행 시뮬레이션
+                    # 워커의 set_review_flags 재실행 시뮬레이션
                     async with pipe_pool.acquire() as pconn, pconn.transaction():
                         doc_row = await pconn.fetchrow("SELECT * FROM document WHERE doc_id = 'ACT-LIFE-001' FOR UPDATE")
-                        await Worker._set_review_flags(None, pconn, doc_row, None)
+                        await set_review_flags(pconn, doc_row, None)
                     after_pub = await owner.fetchrow(
                         "SELECT is_admin_review_needed, review_reason FROM document WHERE doc_id = 'ACT-LIFE-001'"
                     )
@@ -822,11 +868,11 @@ def test_audit_failure_rollback_and_concurrency_for_update(monkeypatch, caplog):
                         assert r500.status_code == 500 and r500.json()["error"]["code"] == "INTERNAL_ERROR"
                         assert await owner.fetchval("SELECT is_discoverable FROM document WHERE doc_id = 'ERR-DOC-001'") is False
 
-                        # 22차 1-1 ③: 변경점(3.3) A급 ADMIN doc_view 쓰기 실패해도 200 유지 + 운영 로그 기록
+                        # 22차 1-1 ③: 변경점(3.3) doc_view 쓰기 실패해도 200 유지 + 운영 로그 기록
                         with caplog.at_level(logging.ERROR, logger="rag_shared.audit"):
                             r200 = await client.get(f"{DOCS}/ERR-GRA-001/versions/{v_gra}/diff", headers=_as("admin"))
                             assert r200.status_code == 200
-                            await doc_service.drain()
+                            await later.drain()
                         assert any(rec.event == "audit.write_failed" and rec.trace_id == r200.json()["trace_id"]
                                    for rec in caplog.records if hasattr(rec, "event"))
                     finally:
@@ -918,7 +964,7 @@ def test_review_access_uses_pending_header_as_real_rag_app():
                     )
 
                 async def audits(action, did):
-                    await doc_service.drain()
+                    await later.drain()
                     rows = await owner.fetch(
                         "SELECT detail_json::text AS d FROM auth_audit_log WHERE action = $1 AND detail_json->>'doc_id' = $2",
                         action, did,
@@ -972,7 +1018,7 @@ def test_review_access_uses_pending_header_as_real_rag_app():
 def test_review_list_and_buttons_follow_pending_header_access_as_real_rag_app():
     """대기 판이 검수 화면 권한에 막히면 검수 목록(view=review)에서 빠지고, 다른 view · 상세에서는 승인 · 반려 버튼이 false."""
 
-    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+    from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 
     designated_uid = uuid.UUID(int=2097)
 
@@ -986,7 +1032,7 @@ def test_review_list_and_buttons_follow_pending_header_access_as_real_rag_app():
                 "user_id": str(designated_uid), "dept_codes": ["FIN"], "doc_types": ["official_policy"],
                 "can_approve": True, "can_reject": True,
             }]
-            policy = DocumentWorkflowPolicy.model_validate(raw_policy)
+            policy = read_old(raw_policy)
 
             async with role_pool(db, "rag_app") as app_pool:
                 pend = {}
@@ -997,7 +1043,7 @@ def test_review_list_and_buttons_follow_pending_header_access_as_real_rag_app():
                     pend[did] = await _insert_ver(owner, did, "v1.0", "pending_review", head=head)
 
                 app = _make_app(app_pool)
-                app.state.workflow_policy = policy
+                app.state.upload_review_policy = policy
                 contexts = {
                     "admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"),
                     "fin": _ctx(FIN, "DEPT_MANAGER", "FIN"),

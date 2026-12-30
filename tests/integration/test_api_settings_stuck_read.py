@@ -15,7 +15,7 @@ from test_api_settings import _base_app_env, _seed_base
 
 from rag_api import main as api_main
 from rag_api.settings import departments, snapshot
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
 LIMIT_S = 3  # 갱신 한 번의 상한 = max(SETTINGS_REFRESH_S 0.1, DB_CONNECT_TIMEOUT_S)
 
@@ -71,7 +71,7 @@ def _freeze_first_read_from(proxy: HoldingProxy, caller: str, frozen: asyncio.Ev
 
 def _put(client, version: int, reason: str):
     return client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN, json={
-        "version": version, "value": DEFAULT_WORKFLOW_POLICY.model_dump(mode="json"), "reason": reason})
+        "version": version, "value": DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json"), "reason": reason})
 
 
 def _term(app) -> str:

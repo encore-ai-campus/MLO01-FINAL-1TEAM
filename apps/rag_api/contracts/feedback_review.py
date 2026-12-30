@@ -5,13 +5,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from rag_api.contracts.common import ApiError, PgText, csv_choices, cursor_stamp, cursor_time
+from rag_api.contracts.common import PgText, csv_choices, page_cursor, page_key
 from rag_api.contracts.documents_admin import StrictDate
-from rag_api.contracts.feedback import COMMENT_MAX, Normalized
-from rag_shared.limit_settings import request_limit
+from rag_api.contracts.feedback import Normalized
+from rag_shared.request_limits import MaxChars, page_size
 
-REVIEW_LIMIT_DEFAULT = request_limit("feedback_review_limit_default", required=False)
-REVIEW_LIMIT_MAX = request_limit("feedback_review_limit_max", required=False)
 ReviewStatus = Literal["open", "in_review", "resolved", "dismissed"]
 FeedbackType = Literal["like", "error_report", "revision_request"]
 ReviewSort = Literal["newest", "oldest"]
@@ -21,7 +19,7 @@ ExportFormat = Literal["json", "csv"]
 
 
 def review_cursor(sort: ReviewSort, created_at: datetime, feedback_id: UUID) -> str:
-    return f"{sort}|{cursor_stamp(created_at)}|{feedback_id}"
+    return page_cursor(sort, created_at, feedback_id)
 
 
 class ReviewListQuery(BaseModel):
@@ -30,7 +28,7 @@ class ReviewListQuery(BaseModel):
     type: Annotated[PgText, csv_choices(get_args(FeedbackType))] | None = Field(
         default=None, description="like, error_report, revision_request 중 쉼표로 구분한 목록")
     sort: ReviewSort = "newest"
-    limit: int = Field(default=REVIEW_LIMIT_DEFAULT, ge=1, le=REVIEW_LIMIT_MAX)
+    limit: page_size("feedback_review_limit")
     cursor: PgText | None = None
     golden: bool = False
 
@@ -42,16 +40,7 @@ class ReviewListQuery(BaseModel):
         return value
 
     def cursor_key(self) -> tuple[datetime, UUID] | None:
-        if self.cursor is None:
-            return None
-        try:
-            direction, stamp, identifier = self.cursor.split("|")
-            created_at, feedback_id = cursor_time(stamp), UUID(identifier)
-            if direction == self.sort and review_cursor(self.sort, created_at, feedback_id) == self.cursor:
-                return created_at, feedback_id
-        except (ValueError, OverflowError):
-            pass
-        raise ApiError(422, "VALIDATION_FAILED", "cursor가 올바르지 않습니다.")
+        return page_key(self.cursor, self.sort)
 
 
 class ReviewReporter(BaseModel):
@@ -122,6 +111,7 @@ Evidence = VisibleEvidence | DeptHiddenEvidence | HiddenEvidence
 class FeedbackDetail(ReviewListItem):
     answer: str | None = Field(description="못 보는 A급 · 머리말 손상 · 계보 미확인 인용이 하나라도 있으면 null")
     evidence: list[Evidence]
+    answer_trace_id: str | None = Field(description="신고한 답변의 trace_id(감사 조회의 `trace_id` 로 찾음). 이어지지 않은 신고는 null")
 
 
 class FeedbackDetailResponse(FeedbackDetail):
@@ -137,7 +127,7 @@ class FeedbackUpdateRequest(BaseModel):
     """보낸 필드만 바꿈. `resolution_note` 를 null 이나 빈 글로 보내면 메모를 지움."""
     model_config = ConfigDict(extra="forbid")
     review_status: ReviewStatus | None = None
-    resolution_note: Annotated[PgText, Field(max_length=COMMENT_MAX), Normalized] | None = None
+    resolution_note: Annotated[PgText, MaxChars("feedback_comment_max_chars"), Normalized] | None = None
     is_golden_candidate: bool | None = None
 
     @model_validator(mode="after")

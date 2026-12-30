@@ -13,6 +13,7 @@ import uuid
 
 from rag_pipeline.graph_sync import PgGraphSync, SyncedEdge
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, lock_doc_vertices, merge_edge_cypher_sql, validate_age_graph_name
+from rag_shared.policy.protection import withheld
 
 
 def _delete_all_for_source_sql(graph_name: str) -> str:
@@ -49,7 +50,7 @@ class AgeGraphSync:
         synced = await self.pg_sync.sync_rule_edges(conn, head, vid, doc)
         await conn.execute('SET LOCAL search_path = ag_catalog, "$user", public')
         doc_id = head["doc_id"]
-        if doc["security_level"] == "A":
+        if withheld(doc["security_level"]):
             params = json.dumps({"doc_id": doc_id}, ensure_ascii=False)
             await conn.execute(_delete_all_for_source_sql(self.graph_name), params)
             return []

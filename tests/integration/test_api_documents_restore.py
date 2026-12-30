@@ -22,9 +22,11 @@ from test_api_documents_admin import (
 from test_api_rate_limits import FIN, http, isolated_db, role_pool
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_management import DOC, PURGE, archived_fixture, buckets, current_chunks, history_chunks, one, shift_to_middle
-from test_pipeline_worker import CountingEmbedder, FakeS3
+from storage_fakes import MemoryOriginalStore
+from test_pipeline_worker import CountingEmbedder
 
-from rag_api.documents import admin as doc_admin, service as doc_service
+from rag_api.audit import later
+from rag_api.documents import admin as doc_admin
 from rag_pipeline.chunk_history import reconcile_noncurrent_chunks
 from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.worker import Worker
@@ -236,8 +238,8 @@ def test_approve_e2e_new_revision_grade_a_quarterly_and_errors_as_real_roles(tok
                     body="# 본문\n머리말 오류\n", start=today, chunk_table="chunk_history",
                 )
 
-                # 보관 버킷 없는 워커(archive_bucket=None)로 승인 전량 처리 검증
-                worker = Worker(pipe_pool, None, CountingEmbedder(), tokenizer, archive_bucket=None, archive_s3=None)
+                # 보관 저장소 없는 워커(archive_store=None)로 승인 전량 처리 검증
+                worker = Worker(pipe_pool, None, CountingEmbedder(), tokenizer, archive_store=None)
                 app = _make_app(app_pool)
 
                 async with http(app) as client:
@@ -297,7 +299,7 @@ def test_approve_e2e_new_revision_grade_a_quarterly_and_errors_as_real_roles(tok
                     assert (st_p["state"], st_p["kind"], st_p["finished_at"]) == ("processing", "approve", None)
                     await owner.execute("UPDATE pipeline_job SET job_status = 'pending' WHERE job_id = $1", uuid.UUID(j_new["job_id"]))
 
-                    # 워커 실행 (archive_bucket=None) → done
+                    # 워커 실행 (archive_store=None) → done
                     await one(worker, pipe_pool)
                     st_done = await client.get(j_new["status_url"], headers=_as("fin"))
                     assert st_done.status_code == 200
@@ -370,7 +372,7 @@ def test_approve_e2e_new_revision_grade_a_quarterly_and_errors_as_real_roles(tok
                     # 1C: A급 문서 승인(부서 관리자 거부 404 + acl_denied, ADMIN 소속 밖 승인 + 6.3 조회 + 엣지 0건 + concept_ids [])
                     r_gra_deny = await client.post(f"{DOCS}/APR-GRA-001/versions/{v_gra}/approve", headers=_as("hr"))
                     assert r_gra_deny.status_code == 404
-                    await doc_service.drain()
+                    await later.drain()
                     deny_row = await owner.fetchrow(
                         "SELECT detail_json::text AS d FROM auth_audit_log WHERE action = 'acl_denied'"
                         " AND detail_json->>'doc_id' = 'APR-GRA-001' ORDER BY created_at DESC LIMIT 1"
@@ -522,7 +524,7 @@ def test_rollback_reactivate_duplicate_202_unpublish_cross_and_bucketless_worker
                     ingest_jid,
                 )
 
-                worker = Worker(pipe_pool, None, CountingEmbedder(), tokenizer, archive_bucket=None, archive_s3=None)
+                worker = Worker(pipe_pool, None, CountingEmbedder(), tokenizer, archive_store=None)
                 app = _make_app(app_pool)
 
                 async with http(app) as client:
@@ -540,7 +542,7 @@ def test_rollback_reactivate_duplicate_202_unpublish_cross_and_bucketless_worker
                         headers=_as("admin"),
                     )
                     assert r_ga_re.status_code == 404
-                    await doc_service.drain()
+                    await later.drain()
                     vias = {
                         json.loads(r["d"])["via"]
                         for r in await owner.fetch(
@@ -744,7 +746,7 @@ def test_abandoned_document_pending_reupload_clears_abandoned_and_returns_to_dra
                 start=today, created_at=now - timedelta(days=2),
             )
 
-            s3 = FakeS3()
+            store = MemoryOriginalStore()
 
             async def classify(job, source):
                 assert job.lineage == doc_id and not source.has_header
@@ -762,7 +764,7 @@ def test_abandoned_document_pending_reupload_clears_abandoned_and_returns_to_dra
                     "effective_from": today.isoformat(),
                 }
 
-            worker = Worker(pipe_pool, s3, CountingEmbedder(), tokenizer, hooks={"classify": classify})
+            worker = Worker(pipe_pool, store, CountingEmbedder(), tokenizer, hooks={"classify": classify})
             app = _make_app(app_pool)
             async with http(app) as client:
                 before = (await client.get(f"{DOCS}/{doc_id}", headers=_as("fin"))).json()
@@ -780,7 +782,8 @@ def test_abandoned_document_pending_reupload_clears_abandoned_and_returns_to_dra
                         reservation=Reservation(job.intake_id, "official_policy", job.warnings),
                     )
                     await session.prepare_put(job.job_id, job.sha256, len(data))
-                    job.object_version = s3.put(f"{doc_id}.md", data)
+                    ref = store.put(doc_id, data, intake_id=job.intake_id, uploaded_by=str(FIN))
+                    job.object_uri, job.object_version = ref.uri, ref.version_id
                     await session.record_intake(job, source_type="official_policy", detail={"intake_id": job.intake_id}, ip=None)
 
                 await one(worker, pipe_pool)
@@ -886,7 +889,7 @@ def test_approve_review_access_and_restore_request_equality_as_real_rag_app():
                                         ("APV-UNR-001", "header_unreadable")):
                         assert (await approve(did, "fin")).status_code == 404, did
                         assert (await jobs(did), await audits("doc_approve", did)) == (0, 0), did
-                        await doc_service.drain()
+                        await later.drain()
                         assert await count(
                             "SELECT detail_json->>'reason' FROM auth_audit_log"
                             " WHERE action = 'acl_denied' AND detail_json->>'doc_id' = $1", did) == reason, did

@@ -77,11 +77,21 @@ def install(app: FastAPI) -> None:
             or not dsn.hostname or not dsn.path.strip("/")):
         raise RuntimeError("Invalid AUTH_PUBLIC_ORIGIN, AUTH_HMAC_KEY or AUTH_DATABASE_URL")
 
+    from rag_api.auth.pack_reauth import PackGrants
+
+    app.state.pack_grants = PackGrants()
     app.state.login_origin = origin_value
     app.state.login_hmac_key = secret
     app.state.login_database_url = database_url
-    app.state.login_lock_window = timedelta(seconds=_positive_int("AUTH_LOCK_WINDOW_S", DEFAULT_LOCK_WINDOW_S))
-    app.state.login_lock_max_failures = _positive_int("AUTH_LOCK_MAX_FAILURES", DEFAULT_LOCK_MAX_FAILURES)
+    # LOCAL DB failure counters and purge_expired_records() retention.
+    attempts = _positive_int("AUTH_LOCK_MAX_FAILURES", DEFAULT_LOCK_MAX_FAILURES)
+    window = _positive_int("AUTH_LOCK_WINDOW_S", DEFAULT_LOCK_WINDOW_S)
+    if attempts > 5:
+        raise RuntimeError("AUTH_LOCK_MAX_FAILURES must be at most 5")
+    if window > 900:
+        raise RuntimeError("AUTH_LOCK_WINDOW_S must be at most 900")
+    app.state.login_lock_window = timedelta(seconds=window)
+    app.state.login_lock_max_failures = attempts
     app.state.login_session_idle = timedelta(seconds=_positive_int("AUTH_SESSION_IDLE_S", DEFAULT_SESSION_IDLE_S))
     app.state.login_ip_window = timedelta(seconds=_positive_int("AUTH_IP_WINDOW_S", DEFAULT_IP_WINDOW_S))
     app.state.login_ip_limit = _positive_int("AUTH_IP_LIMIT", DEFAULT_IP_LIMIT)

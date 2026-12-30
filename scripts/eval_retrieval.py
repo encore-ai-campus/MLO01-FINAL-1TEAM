@@ -30,18 +30,22 @@ from pathlib import Path
 
 import asyncpg
 import yaml
+from eval_versions import source_versions
 
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.age_backend import verify_age_ready
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.pg_backend import build_search
+from rag_api.knowledge_engine.pg_backend import build_search, law_current
 from rag_api.knowledge_engine.types import RetrievalQuery
+from rag_api.rules import values
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
-from rag_shared.current_version import today_kst
+from rag_shared.current_version import KST, today_kst
 from rag_shared.embedding import OpenAIEmbeddingClient
-from rag_shared.tokenize import tokenize_ko
+from rag_shared.policy.protection import Gate
+from rag_shared.sql import render
+from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 REPO = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 11, 21)
@@ -225,7 +229,7 @@ def load_law_meta(data: Path) -> dict[str, list[dict]] | None:
     if not path.is_file():
         return None
     by_code: dict[str, list[dict]] = defaultdict(list)
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         raw = json.loads(line)
@@ -240,8 +244,16 @@ def load_law_meta(data: Path) -> dict[str, list[dict]] | None:
     return dict(by_code)
 
 
+async def laws_in_force(pool, today: date) -> set[tuple[str, str]]:
+    """검색한 DB 에서 기준일에 시행 중인 (법령 코드, 판). 조건은 앱의 것(`law_current`): 동기화로 들어온 판은 정제본 파일에 없음."""
+    sql, args = render("SELECT doc_code, law_version FROM law_reference lr WHERE {where}", where=law_current(today))
+    return {(r["doc_code"], r["law_version"]) for r in await pool.fetch(sql, *args)}
+
+
 def is_law_valid(law: dict, today: date, law_meta: dict[str, list[dict]] | None = None) -> bool:
-    """반환된 RelatedLaw 한 건의 시점 유효성(effective_from <= today 및 정제본 현행 law_version 대조)."""
+    """반환된 RelatedLaw 한 건의 시점 유효성. 스냅샷이 적어 둔 `in_force` 를 그대로 쓰고, 그 칸이 없는 옛 스냅샷만 정제본의 현행 판과 견줌."""
+    if "in_force" in law:
+        return law["in_force"]
     eff_raw = law.get("effective_from")
     if isinstance(eff_raw, date):
         eff_from = eff_raw
@@ -484,11 +496,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | None = None,
                bench: int = 0, bench_concurrency: int = 1, bench_with_laws: bool = False,
                today: date | None = None) -> None:
-    cfg = Config.from_env()
-    data_dir = Path(os.environ["RAG_DATA_DIR"])
+    cfg = Config.from_env({**os.environ, "SEARCH_MIN_MS": "0"})  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
+    data_dir, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
+    started = datetime.now(KST).isoformat(timespec="seconds")
+    versions = source_versions(Path(cfg.rules_path or values.DEFAULT_PATH), data_dir, golden)
     meta = load_meta(data_dir)
-    law_meta = load_law_meta(data_dir)
-    cases = yaml.safe_load(Path(os.environ["RAG_GOLDEN_QA"]).read_text(encoding="utf-8"))["cases"]
+    cases = yaml.safe_load(golden.read_text(encoding="utf-8"))["cases"]
     today = today or today_kst()  # 평가가 자정을 넘겨도 한 실행 안에서는 같은 날짜
     if snapshot is not None:
         snapshot = outside_repo(snapshot).resolve()
@@ -511,6 +524,10 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
 
     pool, engine = await open_engine(cfg, embedder=embedder, warmup=warmup, today=today)
     stats = term_stats.current()
+    in_force = await laws_in_force(pool, today) if snapshot is not None else set()
+    # 확장을 먼저 불러야(vector 형 변환) 서버 기본값도 읽힘
+    hnsw_max_scan_tuples = await pool.fetchval(
+        "SELECT current_setting('hnsw.max_scan_tuples', true) FROM (SELECT '[1]'::vector) loaded")
 
     rows = []
     snap_questions = []
@@ -525,7 +542,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
             snap_row = {"id": case["id"], "actor": case["actor_dept"], "pack": ctx.active_pack}
             for strategy in ("hybrid", "graph_hybrid"):
                 t = time.perf_counter()
-                res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy), ctx, today=today)
+                res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy, gate=Gate.READ), ctx, today=today)
                 if cached is not None:
                     cached.check_error()
                 ms = (time.perf_counter() - t) * 1000
@@ -557,7 +574,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                     insufficient=term_stats.insufficient(res, tokens, stats, cfg, multi_hop=False))  # qa 와 같은 판정 함수
             if snapshot is not None:
                 law_res = await engine.retrieve(
-                    RetrievalQuery(case["query"], strategy="hybrid", with_laws=True), ctx, today=today)
+                    RetrievalQuery(case["query"], strategy="hybrid", with_laws=True, gate=Gate.READ), ctx, today=today)
                 if cached is not None:
                     cached.check_error()
                 snap_row["related_laws"] = [
@@ -568,6 +585,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                         "section_path": law.section_path,
                         "text": law.text,
                         "effective_from": law.effective_from.isoformat(),
+                        "in_force": (law.doc_code, law.law_version) in in_force,
                     }
                     for law in law_res.related_laws
                 ]
@@ -598,7 +616,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                             cached.set_case(case["id"], case["query"])
                             t = time.perf_counter()
                             await engine.retrieve(
-                                RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws),
+                                RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws, gate=Gate.READ),
                                 actor(case), today=today,
                             )
                             cached.check_error()
@@ -611,7 +629,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                             cached.set_case(case["id"], case["query"])
                             t = time.perf_counter()
                             await engine.retrieve(
-                                RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws),
+                                RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws, gate=Gate.READ),
                                 actor(case), today=today,
                             )
                             cached.check_error()
@@ -680,7 +698,6 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                 if snapshot is not None
                 else None
             ),
-            law_meta=law_meta,
             today=today,
         ),
     }
@@ -696,7 +713,16 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                                           "r3_mode": cfg.r3_mode,
                                           "r3_evidence_union_min": cfg.r3_evidence_union_min,
                                           "r3_evidence_single_min": cfg.r3_evidence_single_min,
-                                          "insufficient_coverage_chunks": cfg.insufficient_coverage_chunks},
+                                          "insufficient_coverage_chunks": cfg.insufficient_coverage_chunks,
+                                          "vector_channel_enabled": cfg.vector_channel_enabled,
+                                          "ontology_expansion_limit": cfg.ontology_expansion_limit,
+                                          "include_benchmark": RetrievalQuery.include_benchmark,
+                                          "hnsw_max_scan_tuples": hnsw_max_scan_tuples,
+                                          "graph_backend": cfg.graph_backend,
+                                          "embed_tokenizer_sha256": cfg.embed_tokenizer_sha256,
+                                          **versions, "dict_version": current_dict_version(),
+                                          "started_at": started,
+                                          "finished_at": datetime.now(KST).isoformat(timespec="seconds")},
                                "summary": summary, "questions": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, indent=1))
 

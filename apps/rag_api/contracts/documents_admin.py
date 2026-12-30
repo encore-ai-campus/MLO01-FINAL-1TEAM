@@ -9,10 +9,12 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool
 from rag_api.contracts.common import DocTypeOut, PgText
 from rag_api.shared.reasons import normalize_reason
 from rag_shared.errors import ErrorDetail
-from rag_shared.limit_settings import request_limit
+from rag_shared.policy_settings.document_permissions import ManageAction
+from rag_shared.request_limits import MaxChars
+from rag_shared.source_check import DEPT_CODE_MAX
+from rag_shared.upload_formats import MARKDOWN, FormatName
 
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-REASON_MAX_CHARS = request_limit("reason_max_chars", required=False)
 
 
 def _parse_strict_date(value):
@@ -24,10 +26,10 @@ def _parse_strict_date(value):
 
 
 NormalizedReason = BeforeValidator(normalize_reason)
-RequiredReason = Annotated[PgText, Field(min_length=1, max_length=REASON_MAX_CHARS), NormalizedReason]
-OptionalReason = Annotated[PgText, Field(min_length=1, max_length=REASON_MAX_CHARS), NormalizedReason] | None
+RequiredReason = Annotated[PgText, Field(min_length=1), MaxChars("reason_max_chars"), NormalizedReason]
+OptionalReason = Annotated[PgText, Field(min_length=1), MaxChars("reason_max_chars"), NormalizedReason] | None
 StrictDate = Annotated[date, BeforeValidator(_parse_strict_date)]
-DeptCode = Annotated[PgText, Field(min_length=1, max_length=32)]
+DeptCode = Annotated[PgText, Field(min_length=1, max_length=DEPT_CODE_MAX)]
 
 DocumentListView = Literal["review", "draft", "expiring", "unverified", "all"]
 DocumentState = Literal["published", "review_new", "draft", "abandoned", "unpublished"]
@@ -50,7 +52,7 @@ class DocumentListQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     view: DocumentListView = "all"
     dept_owner: DeptCode | None = None
-    q: Annotated[PgText, Field(max_length=100)] | None = None
+    q: Annotated[PgText, MaxChars("document_query_max_chars")] | None = None
 
 
 class RejectVersionRequest(BaseModel):
@@ -125,6 +127,8 @@ class PendingVersionSummary(BaseModel):
     uploaded_at: datetime
     can_approve: bool = True
     can_reject: bool = True
+    source_format: FormatName = Field(MARKDOWN, description="올린 파일의 형식. `md` 가 아니면 서버가 글로 바꾼 판")
+    warnings: list[str] = Field([], description="글로 바꾸며 달라지거나 빠진 것. `WARN:CONVERT_{이름}:{개수}`, 쪽을 알면 뒤에 `:p3,p5-7`")
 
 
 class DocumentFlags(BaseModel):
@@ -147,6 +151,7 @@ class AdminDocument(BaseModel):
     last_verified_at: datetime | None
     verify_due_on: date | None
     flags: DocumentFlags
+    allowed_actions: list[ManageAction]  # 이 사람이 이 문서에 할 수 있는 일. 승인 · 반려는 `pending` 의 두 칸
     abandoned_at: datetime | None
     updated_at: datetime
 
@@ -185,6 +190,7 @@ class AdminVersionItem(BaseModel):
     created_at: datetime
     has_chunks: bool
     pii_purged: bool
+    source_format: FormatName = Field(description="올린 파일의 형식. `md` 가 아니면 서버가 글로 바꾼 판")
     rejection: VersionRejection | SupersededRejection | None = None
 
 
@@ -235,9 +241,24 @@ class AdminDocumentAclResponse(AdminDocumentResponse):
     audit_log_id: UUID | None = None
 
 
+class RestoreAccess(BaseModel):
+    security_level: SecurityLevel
+    allowed_depts: list[str]
+    is_discoverable: bool
+
+
+class RestoreAccessChange(BaseModel):
+    before: RestoreAccess
+    after: RestoreAccess
+
+
+_ACCESS_CHANGE = "되돌리기 · 되살리기로 문서의 열람 값이 좁아지면 앞뒤 값, 그대로이거나 승인이면 null. 작업이 `done` 이어야 바뀜"
+
+
 class RestoreJobAcceptedResponse(BaseModel):
     job_id: UUID
     status_url: str
+    access_change: RestoreAccessChange | None = Field(default=None, description=_ACCESS_CHANGE)
     warnings: list[str] = Field(default_factory=list)
     trace_id: str
 
@@ -251,6 +272,7 @@ class RestoreJobStatusResponse(BaseModel):
     result_code: str | None
     requested_at: datetime | None
     finished_at: datetime | None
+    access_change: RestoreAccessChange | None = Field(default=None, description=_ACCESS_CHANGE)
     trace_id: str
 
 

@@ -15,21 +15,19 @@ from collections.abc import Mapping
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
-from rag_shared.policy_settings import DEFAULTS, parse_setting
+from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
 from rag_shared.tokenize import tsv_source
 
 log = logging.getLogger(__name__)
 DEMOTE_RECONCILE_KEY = "chunk-history-demote"
 
-RETENTION_SQL = "SELECT setting_value::text FROM system_setting WHERE setting_key = 'retention_policy'"
 
 
 async def read_retention(conn) -> RetentionPolicy:
     """보존 판 수 · 연수(`system_setting('retention_policy')`, DB 정리 함수와 같은 값). 한 바퀴 · 작업마다 불러 재시작 없이 반영.
     행이 없으면 기본값, 틀린 값은 `ValueError`(pydantic) — DB 정리 함수도 그날 멈추는 값이라 부르는 쪽이 그 바퀴를 건너뜀."""
-    raw = await conn.fetchval(RETENTION_SQL)
-    return DEFAULTS["retention_policy"] if raw is None else parse_setting("retention_policy", raw)
+    return await read_policy(conn, "retention_policy")
 
 
 def retention_args(policy: RetentionPolicy) -> tuple[int, int]:
@@ -111,11 +109,11 @@ WHERE c.chunk_id = a.id AND c.doc_id = $3 AND c.version_id = $4
 """
 
 
-def _row_count(status: str) -> int:
+def row_count(status: str) -> int:
     return int(status.rsplit(" ", 1)[-1])
 
 
-def _retag_payload(rows, dictionary: IndexDictionary, head: Mapping, document: Mapping) -> str:
+def retag_payload(rows, dictionary: IndexDictionary, head: Mapping, document: Mapping) -> str:
     title, acl = version_index_inputs(head, document, pending=False)
     items = []
     for row in rows:
@@ -127,7 +125,7 @@ def _retag_payload(rows, dictionary: IndexDictionary, head: Mapping, document: M
 async def demote_version_chunks(conn, doc_id: str, version_id) -> int:
     """판 하나의 청크를 `chunk` → `chunk_history` 로 내린다. 색인 세 열은 그대로 둔다."""
     await conn.execute(DEMOTE_INSERT_SQL, doc_id, version_id)
-    return _row_count(await conn.execute(DEMOTE_DELETE_SQL, doc_id, version_id))
+    return row_count(await conn.execute(DEMOTE_DELETE_SQL, doc_id, version_id))
 
 
 async def promote_version_chunks(conn, doc_id: str, version_id, head: Mapping, document: Mapping) -> int:
@@ -144,9 +142,9 @@ async def promote_version_chunks(conn, doc_id: str, version_id, head: Mapping, d
     if not rows:
         return 0
     dictionary = await IndexDictionary.load(conn)
-    payload = _retag_payload(rows, dictionary, head, document)
+    payload = retag_payload(rows, dictionary, head, document)
     await conn.execute(PROMOTE_INSERT_SQL, payload, dictionary.version, doc_id, version_id)
-    return _row_count(await conn.execute(PROMOTE_DELETE_SQL, doc_id, version_id))
+    return row_count(await conn.execute(PROMOTE_DELETE_SQL, doc_id, version_id))
 
 
 async def retag_current_version_chunks(conn, doc_id: str, version_id, head: Mapping, document: Mapping) -> int:
@@ -159,8 +157,8 @@ async def retag_current_version_chunks(conn, doc_id: str, version_id, head: Mapp
     if not rows:
         return 0
     dictionary = await IndexDictionary.load(conn)
-    payload = _retag_payload(rows, dictionary, head, document)
-    return _row_count(await conn.execute(RETAG_CURRENT_SQL, payload, dictionary.version, doc_id, version_id))
+    payload = retag_payload(rows, dictionary, head, document)
+    return row_count(await conn.execute(RETAG_CURRENT_SQL, payload, dictionary.version, doc_id, version_id))
 
 
 NONCURRENT_DOCS_SQL = """

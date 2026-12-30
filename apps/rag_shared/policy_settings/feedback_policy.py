@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import model_validator
 
-from rag_shared.workflow_policy import PolicyModel, _check_unique
+from rag_shared.policy.permission import PolicyModel, check_unique
 
 FeedbackState = Literal["open", "in_review", "resolved", "dismissed"]  # answer_feedback.review_status CHECK(계약 값)
 START_STATE = "open"  # 신고는 늘 open 으로 들어옴(DB 기본값)
@@ -19,8 +19,8 @@ class FeedbackPolicy(PolicyModel):
 
     @model_validator(mode="after")
     def check_table(self):
-        _check_unique(self.final_states, "final_states")
-        _check_unique(self.golden_export_levels, "golden_export_levels")
+        check_unique(self.final_states, "final_states")
+        check_unique(self.golden_export_levels, "golden_export_levels")
         if not self.golden_export_levels:
             raise ValueError("golden_export_levels must not be empty")
         if START_STATE not in self.transitions:
@@ -29,7 +29,7 @@ class FeedbackPolicy(PolicyModel):
             raise ValueError("final_states must not have outgoing transitions")
         known = set(self.transitions) | set(self.final_states)
         for state, targets in self.transitions.items():
-            _check_unique(targets, f"transitions.{state}")
+            check_unique(targets, f"transitions.{state}")
             if not set(targets) <= known:
                 raise ValueError(f"transitions.{state} targets a state outside the table")
         return self

@@ -10,7 +10,6 @@ from uuid import UUID
 
 import pytest
 
-from rag_shared.cleanse import PII_BLOCK
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.qa import QARequest
 from rag_api.knowledge_engine import engine, term_stats
@@ -19,12 +18,14 @@ from rag_api.knowledge_engine.ports import IndexUnavailable, KeywordHit, VectorH
 from rag_api.knowledge_engine.term_stats import TermStats, evidence_union_coverage, top_coverage_chunks
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_api.qa import service as qa_service
+from rag_api.qa.trail import AnswerTrail
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
+from rag_shared.policy.protection import Gate
 from rag_shared.tokenize import ConceptTerm, load_dictionary
 from test_engine import CONCEPTS, D1, HR, Embedder, FakePorts, cfg, row
-from test_qa import DEPTS, FIN, QA_DEPTS, RULES, STEPS, FakeEngine, chunk, result
+from test_qa import FIN, RULES, SETTINGS, STEPS, FakeEngine, chunk, result
 
 
 @pytest.fixture(autouse=True)
@@ -118,11 +119,11 @@ def test_qa_service_passes_multi_hop_flag_matching_strategy(monkeypatch):
     monkeypatch.setattr(
         qa_service.term_stats,
         "insufficient",
-        lambda res, tokens, stats, cfg, *, multi_hop=False: seen.append(multi_hop) or True,
+        lambda res, tokens, stats, cfg, *, multi_hop=False, **_: seen.append(multi_hop) or True,
     )
     eng = FakeEngine(result([chunk("A")]))
-    asyncio.run(qa_service.answer(eng, None, RULES, DEPTS, QA_DEPTS, QARequest(question="정산 기한"), FIN, "t1", D1, pool=None, ip=None, pii_block=PII_BLOCK))
-    asyncio.run(qa_service.answer(eng, None, RULES, DEPTS, QA_DEPTS, QARequest(question=STEPS[0]), FIN, "t2", D1, pool=None, ip=None, pii_block=PII_BLOCK))
+    asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question="정산 기한"), FIN, "t1", D1, trail=AnswerTrail()))
+    asyncio.run(qa_service.answer(eng, None, RULES, SETTINGS, QARequest(question=STEPS[0]), FIN, "t2", D1, trail=AnswerTrail()))
     assert seen == [False, True]
 
 
@@ -188,7 +189,7 @@ def test_hierarchical_expansion_separates_lanes_avoids_double_counting_and_prese
         rrf_weight_expansion=0.4,
         rrf_weight_related_docs=0.25,
     )
-    res = asyncio.run(ports.engine(config=hcfg).retrieve(RetrievalQuery("지결 기한"), HR, today=D1))
+    res = asyncio.run(ports.engine(config=hcfg).retrieve(RetrievalQuery("지결 기한", gate=Gate.READ), HR, today=D1))
 
     # Lane 1 = 원본 토큰만, Lane 2 = 확장 전용 토큰만(원본 "지결", "기한" 미포함!)
     assert ports.keyword_queries == [("지결 기한", 20), ("지출결의서 비용정산", 20)]
@@ -228,7 +229,7 @@ def test_hierarchical_keyword_lane_failure_follows_flat_rules(caplog, fail, kept
     )
     hcfg = cfg(ontology_expansion_enabled=True, ontology_expansion_mode="hierarchical")
     with caplog.at_level("WARNING", logger="rag_api.knowledge_engine.engine"):
-        res = asyncio.run(ports.engine(config=hcfg).retrieve(RetrievalQuery("지결 기한"), HR, today=D1))
+        res = asyncio.run(ports.engine(config=hcfg).retrieve(RetrievalQuery("지결 기한", gate=Gate.READ), HR, today=D1))
     assert {c.chunk_id for c in res.chunks} == kept
     assert res.status.is_fallback is fallback and res.status.reason_codes == ()
     assert [getattr(r, "event", None) for r in caplog.records] == ["search.keyword_fallback"]
@@ -240,7 +241,7 @@ def test_hierarchical_disabled_expansion_or_zero_related_weight_skips_extra_lane
     ports = _MultiLanePorts({"지결 기한": [orig_row]}, [], [row("REL-1", doc_id="XX-FIN-901", bm25=None)])
     res_off = asyncio.run(
         ports.engine(config=cfg(ontology_expansion_enabled=False, ontology_expansion_mode="hierarchical")).retrieve(
-            RetrievalQuery("지결 기한"), HR, today=D1
+            RetrievalQuery("지결 기한", gate=Gate.READ), HR, today=D1
         )
     )
     assert ports.keyword_queries == [("지결 기한", 20)] and ports.rep_calls == []
@@ -254,7 +255,7 @@ def test_hierarchical_disabled_expansion_or_zero_related_weight_skips_extra_lane
     res_no_rel = asyncio.run(
         ports2.engine(
             config=cfg(ontology_expansion_enabled=True, ontology_expansion_mode="hierarchical", rrf_weight_related_docs=0.0)
-        ).retrieve(RetrievalQuery("지결 기한"), HR, today=D1)
+        ).retrieve(RetrievalQuery("지결 기한", gate=Gate.READ), HR, today=D1)
     )
     assert ports2.keyword_queries == [("지결 기한", 20), ("지출결의서 비용정산", 20)]
     assert ports2.rep_calls == []
@@ -283,7 +284,7 @@ def test_hierarchical_graph_hybrid_seeds_and_hydrate_drop_filter():
         rrf_weight_related_docs=0.0,
         graph_seed_docs=2,
     )
-    res = asyncio.run(ports.engine(config=hcfg).retrieve(RetrievalQuery("지결 기한", strategy="graph_hybrid"), HR, today=D1))
+    res = asyncio.run(ports.engine(config=hcfg).retrieve(RetrievalQuery("지결 기한", strategy="graph_hybrid", gate=Gate.READ), HR, today=D1))
     assert "DROP-L1" not in [c.chunk_id for c in res.chunks]
     # 1차 RRF 씨앗에 Lane 2(D-SEED)가 포함되고 _graph() 대표 청크 조회는 orig_query("지결 기한") 사용
     assert ports.rep_calls == [(["D-SEED", "D-NEXT"], "지결 기한")]

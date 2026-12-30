@@ -6,19 +6,27 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 import asyncpg
+from fakes import settings_snapshot
 import pytest
 from integration_accounts import ISOLATED_LOGIN
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool, user
 
 from rag_api import main
 from rag_api.audit import view
-from rag_api.contracts.audit_logs import AUDIT_EXPORT_MAX_ROWS
 from rag_shared.auth_context import get_auth_context
+from rag_shared.policy_settings import DEFAULTS
 
 LIST, EXPORT = "/admin/v1/audit-logs", "/admin/v1/audit-logs/export"
 NOW = datetime(2026, 12, 20, 3, tzinfo=UTC)
 FORMULA = UUID(int=2003)
 TIE = datetime(2026, 12, 2, 7, 20, 11, 123456, tzinfo=UTC)
+ANSWER = "qa-" + "1" * 32
+
+
+def log_id(n):
+    return str(UUID(int=n))
+
+
 ROWS = [  # (번호, 액션, UTC 시각, 행위자, 대상, detail)
     (1, "doc_view", TIE, FIN, None, {"doc_id": "IT-FIN-008", "trace_id": "api-old"}),
     (2, "acl_denied", TIE, HR, None, {"doc_id": "IT-FIN-008", "reason": "role_required", "trace_id": "api-x"}),
@@ -31,6 +39,9 @@ ROWS = [  # (번호, 액션, UTC 시각, 행위자, 대상, detail)
     (9, "doc_view", datetime(2026, 12, 2, 15, tzinfo=UTC), FIN, None, {}),  # KST 12-03 00:00
     (10, "doc_view", datetime(2027, 1, 5, tzinfo=UTC), FIN, None, {}),  # 2027_q1 파티션
     (11, "doc_reject", datetime(2026, 12, 5, tzinfo=UTC), None, None, {"doc_id": "IT-HR-001", "reason": "role_required"}),  # 같은 reason 글, 다른 액션
+    (12, "qa_answer", datetime(2026, 12, 3, 1, tzinfo=UTC), FIN, None, {"trace_id": ANSWER, "answered_at": "2026-12-03T10:00:00.000+09:00", "result": "answered", "llm": "local", "docs": [
+        {"doc_id": doc, "version_id": log_id(1), "security_level": "A", "shown": shown, "sent": True}
+        for doc, shown in (("IT-HR-001", True), ("IT-FIN-00", False), ("IT-FIN-008-X", True))]}),
 ]
 ACCOUNT_ACL = """
 SELECT has_column_privilege('rag_app', 'user_account', 'name', 'SELECT') AND has_column_privilege('rag_app', 'user_account', 'dept_code', 'SELECT')
@@ -38,10 +49,6 @@ SELECT has_column_privilege('rag_app', 'user_account', 'name', 'SELECT') AND has
    AND has_any_column_privilege('rag_app', 'auth_audit_log', 'INSERT')
    AND NOT has_table_privilege('rag_app', 'auth_audit_log', 'UPDATE') AND NOT has_table_privilege('rag_app', 'auth_audit_log', 'DELETE')
 """
-
-
-def log_id(n):
-    return str(UUID(int=n))
 
 
 class FailCommit:
@@ -186,12 +193,14 @@ def test_audit_logs_scope_period_filters_pages_and_csv(clock, monkeypatch):
 
                 # 필터
                 for params, want in (({"actor_user_id": str(HR)}, [3, 2]), ({"target_user_id": str(HR)}, [6]),
-                                     ({"doc_id": "IT-FIN-008"}, [2, 1, 4]), ({"reason": "role_required,header_unreadable"}, [2]),
+                                     ({"doc_id": "IT-FIN-008"}, [2, 1, 4]), ({"doc_id": "IT-HR-001"}, [11, 12, 3]), ({"doc_id": "IT-FIN-00"}, [12]),
+                                     ({"doc_id": "IT-HR-001", "actor_user_id": str(FIN)}, [12]), ({"trace_id": ANSWER}, [12]), ({"trace_id": "qa-" + "2" * 32}, []), ({"reason": "role_required,header_unreadable"}, [2]),
                                      ({"action": "doc_expire,approve"}, [6, 4]), ({"action": "login"}, [])):
                     response, detail = await ok(**params)
                     assert [item["log_id"] for item in response.json()["logs"]] == [log_id(n) for n in want], params
                     assert response.json()["next_cursor"] is None
-                    assert detail == {"from": "2026-10-02", "to": "2026-12-10", **params, "trace_id": detail["trace_id"]}
+                    asked = {"searched_trace_id" if name == "trace_id" else name: value for name, value in params.items()}
+                    assert detail == {"from": "2026-10-02", "to": "2026-12-10", **asked, "trace_id": detail["trace_id"]}
 
                 # 이번 감사 행만 빠지고 이전 audit_log_view(추적 ID 없는 행 포함)는 나옴. 오늘 쓴 감사는 DB 시각이라 오늘 날짜로 봄
                 today = await owner.fetchval("SELECT (now() AT TIME ZONE 'Asia/Seoul')::date")
@@ -225,12 +234,13 @@ def test_audit_logs_scope_period_filters_pages_and_csv(clock, monkeypatch):
                                     '"{""doc_id"": ""=1+2"", ""reason"": ""근거 빠짐""}"') and len(lines) == 4
 
                 # 상한: 기본 100,000, 작은 상한에서 상한 행은 받고 상한 + 1 은 감사까지 되돌림
-                assert AUDIT_EXPORT_MAX_ROWS == 100000
-                monkeypatch.setattr(view, "AUDIT_EXPORT_MAX_ROWS", 3)
+                limits = DEFAULTS["request_limits"]
+                assert limits.audit_export_max_rows == 100000
+                app.state.settings_snapshot = settings_snapshot(request_limits=limits.model_copy(update={"audit_export_max_rows": 3}))
                 response, _ = await ok(EXPORT, to="2026-12-02", action="doc_reject,doc_view")
                 assert len(response.content.decode("utf-8-sig").splitlines()) == 4
                 await refused(422, "to", path=EXPORT, to="2026-12-02")
-                monkeypatch.setattr(view, "AUDIT_EXPORT_MAX_ROWS", AUDIT_EXPORT_MAX_ROWS)
+                del app.state.settings_snapshot
 
                 # 커밋 실패: 성공 머리글 · CSV 없이 503, 파일은 닫힘, 감사 없음
                 files, real = [], view.write_csv

@@ -14,6 +14,8 @@ log = logging.getLogger(__name__)
 # TimeoutError 는 새 연결을 맺을 때(DB_CONNECT_TIMEOUT_S)만 나며 OSError 하위라 여기서 잡힘.
 # 그래서 다른 시간 초과(LLM 등)를 그 자리에서 잡지 않고 올리면 503 이 됨 — 그런 곳은 직접 잡을 것
 DB_UNAVAILABLE = (OSError, asyncpg.PostgresConnectionError, asyncpg.CannotConnectNowError, asyncpg.TooManyConnectionsError)
+# 회사 규칙이 막은 403 의 글. 무엇이 모자란지는 규칙이 여럿이라 하나로 말할 수 없음
+NOT_ALLOWED = "이 일을 할 권한이 없습니다."
 
 
 class ErrorDetail(BaseModel):

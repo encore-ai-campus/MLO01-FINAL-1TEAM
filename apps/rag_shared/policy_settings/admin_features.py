@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import model_validator
 
 from rag_shared.policy import ADMIN
-from rag_shared.workflow_policy import PolicyModel, ReviewScope, RoleName, _check_unique
+from rag_shared.policy.permission import PolicyModel, ScopeWord, RoleName, check_unique
 
 
 class AdminOnlyRoles(PolicyModel):
@@ -15,7 +15,7 @@ class AdminOnlyRoles(PolicyModel):
 
     @model_validator(mode="after")
     def check_roles(self):
-        _check_unique(self.roles, "roles")
+        check_unique(self.roles, "roles")
         return self
 
 
@@ -24,12 +24,12 @@ class AnyRoles(PolicyModel):
 
     @model_validator(mode="after")
     def check_roles(self):
-        _check_unique(self.roles, "roles")
+        check_unique(self.roles, "roles")
         return self
 
 
 class ScopeRule(PolicyModel):
-    scope: ReviewScope
+    scope: ScopeWord
 
 
 class FeedbackReview(PolicyModel):

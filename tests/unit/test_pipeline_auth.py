@@ -4,7 +4,6 @@ from uuid import UUID
 import httpx
 import pytest
 from asgi_client import request
-from botocore.stub import ANY, Stubber
 from test_ingestion import DOC, URL, make_app
 
 from rag_pipeline.auth import https_origin
@@ -43,19 +42,31 @@ def test_manager_uses_app_session_for_upload_and_status(connect_app):
         return httpx.Response(200, json=account)
 
     app = connect_app(verify)
-    with Stubber(app.state.s3) as bucket:
-        bucket.add_response("put_object", {"VersionId": "test-version"}, {
-            key: ANY for key in ("Bucket", "Key", "Body", "ContentType", "ChecksumSHA256", "Metadata")
-        })
-        accepted = request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN, "X-Role": "ADMIN"},
-                           files={"file": ("doc.md", DOC.replace("IT-FIN-008", "IT-FIN-010"))}, data={"mode": "new"})
-        assert accepted.status_code == 202, accepted.text
-        bucket.assert_no_pending_responses()
+    accepted = request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN, "X-Role": "ADMIN",
+                                                     "X-Upmutok-Session": "observe"},
+                       files={"file": ("doc.md", DOC.replace("IT-FIN-008", "IT-FIN-010"))}, data={"mode": "new"})
+    assert accepted.status_code == 202, accepted.text
+    assert len(app.state.original_store.stored) == 1
     path = accepted.json()["status_url"]
     assert request(app, "GET", path, headers={"Cookie": COOKIE}).status_code == 200
     account["user_id"] = str(UUID(int=2))
     assert request(app, "GET", path, headers={"Cookie": COOKIE}).status_code == 404
-    assert len(calls) == 3
+    assert [r.headers.get("X-Upmutok-Session") for r in calls] == [None, "observe", "observe"]
+
+
+@pytest.mark.parametrize("suffix", ["", "/events"])
+def test_status_checks_observe_session_and_reject_expiry(connect_app, suffix):
+    calls = []
+
+    def expired(upstream):
+        calls.append(upstream.headers.get("X-Upmutok-Session"))
+        return httpx.Response(401)
+
+    app = connect_app(expired)
+    response = request(app, "GET", f"{URL}/{UUID(int=1)}{suffix}",
+                       headers={"Cookie": COOKIE, "X-Upmutok-Session": "renew"})
+    assert response.status_code == 401
+    assert calls == ["observe"]
 
 
 def test_credentials_and_csrf_are_checked_before_calling_app(connect_app):
@@ -91,12 +102,12 @@ def test_expired_denied_or_invalid_app_session(connect_app, reply, status):
 
 
 def test_disabled_employee_upload_policy_is_denied_before_form_parsing(connect_app):
-    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY, DocumentWorkflowPolicy
+    from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 
     raw = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
     raw["upload"]["roles"]["EMPLOYEE"]["enabled"] = False
     app = connect_app(lambda upstream: httpx.Response(200, json={**ACCOUNT, "role": "employee"}))
-    app.state.workflow_policy = DocumentWorkflowPolicy.model_validate(raw)
+    app.state.upload_review_policy = read_old(raw)
     assert request(app, "POST", URL, headers={"Cookie": COOKIE, "Origin": ORIGIN}).status_code == 403
     assert app.state.intake.jobs == {}
 

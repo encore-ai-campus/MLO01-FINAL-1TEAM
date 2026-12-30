@@ -1,0 +1,107 @@
+"""문서 형식 업로드 시험의 자리: 실권한 PG 17 + RustFS 위의 접수 앱 · 문서 관리 앱 · 워커."""
+import asyncio
+import contextlib
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from convert_files import docx, hp, htbl, hwpx, lines, p, pdf, tbl, tc
+from openapi_check import check
+from test_api_documents_admin import ADMIN_UID, DOCS, EMP_UID, _as, _ctx, _make_app
+from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
+from test_document_workflow_e2e import UPLOAD, _make_pipe_app, _prepare_both
+from test_pipeline_worker import CountingEmbedder
+
+from rag_pipeline import worker
+from rag_pipeline.storage import S3OriginalStore
+from rag_shared.auth_context import get_auth_context
+
+FIRST = "출장비는 실비로 정산하고 영수증을 붙인다."
+SECOND = "정산은 귀임한 날부터 14일 안에 한다."
+RULES = (f"제1조(정산) {FIRST}", f"제2조(기한) {SECOND}")
+CONTACTS = (("성명", "앞", "가운데", "끝"), ("홍길동", "010", "1234", "5678"))
+FILES = {  # 같은 사규 세 벌. 번호가 표의 칸으로 나뉜 연락망이 하나씩 듦(PDF 는 하이픈 없는 번호)
+    "docx": docx(*(p(f"<w:r><w:t>{t}</w:t></w:r>") for t in RULES), tbl(*([tc(p(f"<w:r><w:t>{c}</w:t></w:r>")) for c in row] for row in CONTACTS))),
+    "hwpx": hwpx(*(hp(f"<hp:run><hp:t>{t}</hp:t></hp:run>") for t in RULES),
+                 htbl(*((r, c, 1, 1, value) for r, row in enumerate(CONTACTS) for c, value in enumerate(row)))),
+    "pdf": pdf(lines(*RULES, "연락처 01012345678")),
+}
+FORM = {"title": "여비 규정", "doc_type": "official_policy", "source_tier": "1", "dept_owner": "FIN", "allowed_depts": "FIN",
+        "effective_from": "2026-12-01"}
+
+
+@dataclass
+class Site:
+    owner: Any
+    pipe_pool: Any
+    s3: Any
+    raw: str
+    uploads: Any
+    admin: Any
+    contexts: dict
+    apps: tuple
+    tokenizer: Any
+    shared: dict = field(default_factory=dict)  # 한 프로세스의 워커들이 같이 쥐는 설정
+
+    def worker(self, **kw) -> worker.Worker:
+        return worker.Worker(self.pipe_pool, S3OriginalStore(self.s3, self.raw), CountingEmbedder(), self.tokenizer, last_policy=self.shared, **kw)
+
+    async def upload(self, name, data, actor="fin", *, mode="new", **form):
+        res = await self.uploads.post(UPLOAD, data={"mode": mode, **form}, files={"file": (name, data)}, headers=_as(actor))
+        check(self.apps[0], res)
+        return res
+
+    async def accepted(self, name, data, actor="fin", **form) -> dict:
+        res = await self.upload(name, data, actor, **(FORM | form))
+        assert res.status_code == 202, res.text
+        return res.json()
+
+    async def status(self, job_id, actor="fin") -> dict:
+        res = await self.uploads.get(f"{UPLOAD}/{job_id}", headers=_as(actor))
+        check(self.apps[0], res)
+        return res.json()
+
+    async def call(self, method, path, actor="admin", **kw):
+        res = await self.admin.request(method, DOCS + path, headers=_as(actor), **kw)
+        check(self.apps[1], res)
+        return res
+
+    async def run(self, times=1, w=None) -> None:
+        w = w or self.worker()
+        async with self.pipe_pool.acquire() as conn:
+            for _ in range(times):
+                assert await w.run_once(conn)
+
+    async def result(self, job_id):
+        return await self.owner.fetchrow("SELECT * FROM pipeline_job_result WHERE job_id = $1", uuid.UUID(job_id))
+
+    async def version(self, doc_id):
+        """가장 최근 판."""
+        return await self.owner.fetchrow("SELECT * FROM document_version WHERE doc_id = $1 ORDER BY fn_parse_doc_version_key(doc_version) DESC LIMIT 1", doc_id)
+
+    async def advisory_locks(self, kind: int | None = None) -> int:
+        return await self.owner.fetchval("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = coalesce($1, classid::int)"
+                                         " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())", kind)
+
+
+LIMIT_S = 60  # 규칙이 깨지면 워커가 서로 기다리는 시험이 있어, 매달리지 않고 실패하게 함
+# 증분이 열마다 준 권한. 표 단위로 걷으면 함께 사라짐
+COLUMN_UPDATES = """SELECT string_agg(quote_ident(a.attname), ', ') FROM pg_attribute a, aclexplode(a.attacl) x
+WHERE a.attrelid = 'pipeline_job'::regclass AND x.grantee = 'rag_pipeline'::regrole AND x.privilege_type = 'UPDATE'"""
+
+
+@contextlib.asynccontextmanager
+async def site(s3, raw, tokenizer, limit_s=LIMIT_S):
+    async with asyncio.timeout(limit_s), isolated_db() as db, role_pool(db, "rag_pipeline", max_size=6) as pipe_pool, role_pool(db, "rag_app") as app_pool:
+        await _prepare_both(db.owner)
+        await db.owner.execute("UPDATE user_account SET dept_code = 'FIN' WHERE user_id = $1", FIN)
+        # 시험 도우미가 준 표 단위 UPDATE 를 걷고 증분이 준 열 권한만 남겨 서버와 같게
+        columns = await db.owner.fetchval(COLUMN_UPDATES)
+        await db.owner.execute("REVOKE UPDATE ON pipeline_job FROM rag_pipeline")
+        await db.owner.execute(f"GRANT UPDATE ({columns}) ON pipeline_job TO rag_pipeline")
+        contexts = {"admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"), "fin": _ctx(FIN, "DEPT_MANAGER", "FIN"), "hr": _ctx(HR, "DEPT_MANAGER", "HR"),
+                    "emp": _ctx(EMP_UID, "EMPLOYEE", "FIN")}
+        pipe_app, api_app = _make_pipe_app(pipe_pool, s3, raw, contexts), _make_app(app_pool)
+        api_app.dependency_overrides[get_auth_context] = pipe_app.dependency_overrides[get_auth_context]
+        async with http(pipe_app) as uploads, http(api_app) as admin:
+            yield Site(db.owner, pipe_pool, s3, raw, uploads, admin, contexts, (pipe_app, api_app), tokenizer)
