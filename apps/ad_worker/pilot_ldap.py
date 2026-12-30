@@ -18,11 +18,16 @@ def require(test):
         raise Review()
 
 
-def bind(host, bundle, digest, leaf, principal, password):
-    """Only used with a role-specific secret, never attached to a decision or journal."""
+class BindDenied(Review):
+    """Directory rejected credentials. Never propagate diagnostic details."""
+
+
+def verified_server(host, bundle, digest, leaf):
+    """Same TLS path for credential-free preflight and the actual pilot bind."""
     import ldap3 as l
-    require(re.fullmatch(r"[A-Za-z0-9.-]+", host) and password and principal)
+    require(re.fullmatch(r"[A-Za-z0-9.-]+", host))
     tls = context(Path(bundle), digest)
+    tls.verify_flags |= ssl.VERIFY_X509_STRICT
 
     class Verified(l.Tls):
         def wrap_socket(self, connection, do_handshake=False):
@@ -33,13 +38,23 @@ def bind(host, bundle, digest, leaf, principal, password):
                 raise ssl.SSLCertVerificationError("unexpected directory certificate")
             connection.socket = wrapped
 
-    server = l.Server(host, port=636, use_ssl=True, tls=Verified(validate=ssl.CERT_REQUIRED),
-                      connect_timeout=8, get_info=l.NONE)
+    return l.Server(host, port=636, use_ssl=True, tls=Verified(validate=ssl.CERT_REQUIRED),
+                    connect_timeout=8, get_info=l.NONE)
+
+
+def bind(host, bundle, digest, leaf, principal, password):
+    """Only used with a role-specific secret, never attached to a decision or journal."""
+    import ldap3 as l
+    require(password and principal)
+    server = verified_server(host, bundle, digest, leaf)
     c = l.Connection(server, user=principal, password=password, authentication=l.SIMPLE,
                      auto_referrals=False, check_names=False, receive_timeout=10,
                      auto_range=False, raise_exceptions=False)
     try:
-        require(c.bind() and c.bound and isinstance(c.socket, ssl.SSLSocket))
+        ok = c.bind()
+        if not ok and (c.result or {}).get("result") == 49:
+            raise BindDenied()
+        require(ok and c.bound and isinstance(c.socket, ssl.SSLSocket))
         return c
     except Exception:
         c.unbind()

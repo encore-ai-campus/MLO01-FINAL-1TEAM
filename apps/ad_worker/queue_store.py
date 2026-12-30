@@ -104,7 +104,7 @@ class Queue:
                           (decision.key, fingerprint(decision), token, self.journal.clock(),
                            str(self.company.key))).fetchone())
 
-    def claim(self, key):
+    def claim(self, key, *, expected=None):
         now, token = self.journal.clock(), str(uuid4())
         with self.transaction() as q:
             if not q("""UPDATE pilot_decision SET state='running',lease=?,due=?
@@ -119,13 +119,15 @@ class Queue:
                          UUID(row[8]), UUID(row[9]), True, row[10])
             if d.key != key or fingerprint(d) != row[11]:
                 raise ValueError("source mismatch")
+            if expected is not None and (type(expected) is not Decision or d != expected):
+                raise ValueError("single-target decision changed")
             d.validate(self.company)
             self._event(q, key, "running")
             return d, token
 
-    def run(self, key, directory):
+    def run(self, key, directory, *, expected=None):
         from .worker import Worker
-        claimed = self.claim(key)
+        claimed = self.claim(key, expected=expected)
         if not claimed:
             return "not_claimed"
         decision, token = claimed
