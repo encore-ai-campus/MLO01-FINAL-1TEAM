@@ -51,6 +51,23 @@ def test_conflict_or_missing_citation():
     assert ground("신청 방법은?", [(RAW, [0])], [sample()], conflicts=False) == [(RAW, [0])]
 
 
+@pytest.mark.parametrize(("query", "valid", "other_unit"), [
+    ("며칠", "3일", "오전 8시"),
+    ("몇 시간", "6시간", "6시"),
+    ("몇 시에 시작하나요", "오전 9시에 시작", "9시간 후 시작"),
+    ("기한은 몇 영업일", "4영업일", "4일"),
+    ("몇 개월", "2개월", "2월"),
+    ("언제", "오후 6시", "6만원"),
+])
+def test_requested_unit(query, valid, other_unit):
+    def check(value):
+        return ground("가을 연수는 " + query + "?", [(RAW, [0])],
+                      [sample("가을 연수는 " + value + "로 정한다.")], conflicts=False)
+
+    assert check(valid)
+    assert not check(other_unit)
+
+
 def test_opt_in_and_citation_boundaries(enough, monkeypatch):
     cfg = Config(database_url="x", llm_provider="compatible", llm_base_url="http://localhost:8000/v1", llm_model="local")
 
