@@ -1,5 +1,5 @@
 """사용자 공개·임직원 REST 서브 라우터(`/api/v1/*`, 7라우트 / OpenAPI 6경로)."""
-from typing import Annotated, Any
+from typing import Annotated, Any, get_args
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
@@ -13,7 +13,7 @@ from rag_api.adapters.rest.deps import (
     pii_block,
     require_feedback_user,
     require_trusted_active,
-    workflow_policy,
+    upload_review_policy,
 )
 from rag_api.adapters.search import run_search
 from rag_api.auth.context import AuthContext
@@ -32,7 +32,9 @@ from rag_shared import rate_limits
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.errors import error_responses
+from rag_shared.policy.permission import Action, granted, permitted
 from rag_shared.policy_settings import request_policy
+from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.source_check import CHUNK_ID_MAX, DOC_VERSION_MAX
 from rag_shared.workflow_policy import capabilities_for
 
@@ -51,6 +53,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
     """WEB 화면의 부서 선택 메뉴 · 워크플로우 권한 요약 · 입력칸 한도 · 올릴 수 있는 형식을 제공한다."""
     response.headers["Cache-Control"] = "private, no-store"
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
+    manage = granted(ctx, request_policy(request, "document_permissions").rules)
     return {
         "departments": dict(request_departments(request) or {}),
         "account_dept": ctx.dept_code if active else None,
@@ -59,7 +62,8 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
         "session_idle_s": int(request.app.state.login_session_idle.total_seconds())
         if active and hasattr(request.app.state, "login_session_idle") else None,
         "authenticated": active,
-        "workflow_capabilities": capabilities_for(workflow_policy(request), ctx),
+        "workflow_capabilities": {**capabilities_for(upload_review_policy(request), ctx), "document_actions": [
+            name for name in get_args(ManageAction) if permitted(manage, Action(name))]},  # 한 문서라도 할 수 있는 관리 행위(메뉴)
         "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
         "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed", "review"}),
     }
@@ -107,7 +111,8 @@ async def get_ojt_questions(request: Request, response: Response, ctx: Ctx) -> O
              responses=error_responses({401: None, 403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
                                                      "ACCOUNT_INACTIVE: 막힌 계정",
                                         413: None, 422: "VALIDATION_FAILED: 질문 입력 형식 또는 요청 스키마의 제한을 위반함",
-                                        429: None, 500: None, 503: None}))
+                                        429: None, 500: None,
+                                        503: "SERVICE_UNAVAILABLE: DB 장애 등으로 답할 수 없거나 답변 기록을 남기지 못함(답변 본문은 오지 않음)"}))
 async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QAResponse:
     """승인된 계정(ACTIVE)만(약속서 03B 1절)."""
     return await run_qa(request, ctx, body, trace_id(request))
@@ -117,12 +122,14 @@ async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QARespon
              responses=error_responses({
                  400: ("VALIDATION_FAILED: 신고 입력에 저장할 수 없는 개인정보가 있음", FeedbackValidationError),
                  401: None, 403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정",
-                 413: None, 422: None, 429: None, 500: None, 503: None}))
+                 413: None, 422: None, 429: None, 500: None,
+                 503: "SERVICE_UNAVAILABLE: DB 장애 또는 답변 기록과 잇지 못함(신고는 남지 않음, 다시 보내면 됨)"}))
 async def post_feedback(body: FeedbackRequest, request: Request,
                         ctx: Annotated[AuthContext, Depends(require_feedback_user)]) -> FeedbackAccepted:
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "feedback", tid)
-    return await feedback.submit(request.app.state.pool, body, ctx, tid, pii_block=pii_block(request))
+    settings = feedback.FeedbackSettings(pii_block(request), request_policy(request, "answer_record").mode)
+    return await feedback.submit(request.app.state.pool, body, ctx, tid, settings=settings)
 
 
 @router.get("/documents/{doc_id}", summary="원문 보기",

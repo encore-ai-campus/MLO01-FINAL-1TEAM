@@ -7,6 +7,7 @@ from rag_api.knowledge_engine.acl import (AccessFilter, AuthorizationScope, Sear
                                           acl_predicate, active_packs, authorization_scope, criteria_predicate_sql,
                                           denied_predicate, hidden_predicate, predicate, render, scope_predicate_sql,
                                           visible_predicate, visible_set)
+from rag_shared.policy.protection import Gate, Shield
 
 NOW = datetime(2026, 11, 21)
 TODAY = date(2026, 11, 25)
@@ -43,14 +44,14 @@ def test_active_packs():
 
 
 def test_acl_predicate_shape():
-    p = acl_predicate(ctx(status="ACTIVE", dept="HR"), ["base", "it_service"], TODAY)
+    p = acl_predicate(ctx(status="ACTIVE", dept="HR"), ["base", "it_service"], TODAY, gate=Gate.READ)
     assert p.text == (CUR + " AND d.knowledge_pack = ANY($?::text[])"
                       " AND d.doc_type <> 'benchmark_reference' AND d.allowed_depts && $?::text[]")
     assert p.args == (TODAY, ["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR"])
-    with_bm = acl_predicate(ctx(status="ACTIVE", dept="HR"), ["base", "it_service", "benchmark"], TODAY)
+    with_bm = acl_predicate(ctx(status="ACTIVE", dept="HR"), ["base", "it_service", "benchmark"], TODAY, gate=Gate.READ)
     assert with_bm.text == CUR + " AND d.knowledge_pack = ANY($?::text[]) AND d.allowed_depts && $?::text[]"
     assert with_bm.args == (TODAY, ["base", "it_service", "benchmark"], ["PUBLIC", "ALL_EMP", "HR"])
-    admin = acl_predicate(ctx(status="ACTIVE", role="ADMIN"), ["base"], TODAY, d="x", v="y")
+    admin = acl_predicate(ctx(status="ACTIVE", role="ADMIN"), ["base"], TODAY, d="x", v="y", gate=Gate.READ)
     # ADMIN: A급은 허용 부서에 자기 부서(소속·겸직)가 있을 때만(14차 회신 2절 1번)
     assert admin.text == (CUR.replace("d.", "x.").replace("v.", "y.") + " AND x.knowledge_pack = ANY($?::text[])"
                           " AND x.doc_type <> 'benchmark_reference'"
@@ -76,13 +77,13 @@ def test_render_keeps_other_braces():
 
 
 def test_visible_predicate_has_no_current_condition():
-    p = visible_predicate(ctx(status="ACTIVE", dept="HR"), ["base", "it_service"])
+    p = visible_predicate(ctx(status="ACTIVE", dept="HR"), ["base", "it_service"], gate=Gate.READ)
     assert p.text == ("d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
                       " AND d.allowed_depts && $?::text[]")
     assert p.args == (["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR"])
-    with_bm = visible_predicate(ctx(status="ACTIVE", dept="HR"), ["base", "it_service", "benchmark"])
+    with_bm = visible_predicate(ctx(status="ACTIVE", dept="HR"), ["base", "it_service", "benchmark"], gate=Gate.READ)
     assert with_bm.text == "d.knowledge_pack = ANY($?::text[]) AND d.allowed_depts && $?::text[]"
-    admin = visible_predicate(ctx(status="ACTIVE", role="ADMIN", dept="COMMON", extra=["HR"]), ["base"])
+    admin = visible_predicate(ctx(status="ACTIVE", role="ADMIN", dept="COMMON", extra=["HR"]), ["base"], gate=Gate.READ)
     assert admin.text == ("d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
                           " AND (d.security_level <> 'A' OR d.allowed_depts && $?::text[])")
     assert admin.args == (["base"], ["COMMON", "HR"])
@@ -124,8 +125,8 @@ def test_denied_predicate_is_none_for_admin_and_honors_aliases():
 
 def test_access_filter_derives_benchmark_exclusion_and_translates_to_sql():
     flt = access_filter(ctx(status="ACTIVE", dept="HR", extra=["FIN"]), ["base", "it_service"], TODAY,
-                        dept_filter=("FIN",), doc_types=("official_policy",), doc_ids=("D1", "D2"))
-    want_scope = AuthorizationScope(("PUBLIC", "ALL_EMP", "HR", "FIN"), (), ("base", "it_service"), TODAY)
+                        dept_filter=("FIN",), doc_types=("official_policy",), doc_ids=("D1", "D2"), gate=Gate.READ)
+    want_scope = AuthorizationScope(("PUBLIC", "ALL_EMP", "HR", "FIN"), None, ("base", "it_service"), TODAY)
     want_criteria = SearchCriteria(("FIN",), ("official_policy",), ("D1", "D2"))
     assert flt == AccessFilter(want_scope, want_criteria)
     assert flt.scope == want_scope and flt.criteria == want_criteria
@@ -140,17 +141,17 @@ def test_access_filter_derives_benchmark_exclusion_and_translates_to_sql():
     assert p.args == (TODAY, ["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR", "FIN"],
                       ["FIN"], ["official_policy"], ["D1", "D2"])
     with_bm = access_filter(ctx(status="ACTIVE", dept="COMMON", extra=["HR"], role="ADMIN"),
-                            ["base", "it_service", "benchmark"], TODAY)
-    assert with_bm.visible_depts is None and with_bm.admin_own_depts == ("COMMON", "HR")
+                            ["base", "it_service", "benchmark"], TODAY, gate=Gate.READ)
+    assert with_bm.visible_depts is None and with_bm.shield == Shield("A", ("COMMON", "HR"))
     assert with_bm.exclude_benchmark_reference is False
     assert predicate(with_bm) == acl_predicate(ctx(status="ACTIVE", dept="COMMON", extra=["HR"], role="ADMIN"),
-                                               ["base", "it_service", "benchmark"], TODAY)
-    assert access_filter(ctx("system"), ["base"], TODAY).visible_depts == ("PUBLIC", "ALL_EMP")
-    assert access_filter(ctx(status="PENDING", dept="HR"), ["base"], TODAY).visible_depts == ("PUBLIC",)
+                                               ["base", "it_service", "benchmark"], TODAY, gate=Gate.READ)
+    assert access_filter(ctx("system"), ["base"], TODAY, gate=Gate.READ).visible_depts == ("PUBLIC", "ALL_EMP")
+    assert access_filter(ctx(status="PENDING", dept="HR"), ["base"], TODAY, gate=Gate.READ).visible_depts == ("PUBLIC",)
 
 
 def test_authorization_scope_is_immutable_and_criteria_only_narrows():
-    scope = authorization_scope(ctx(status="ACTIVE", dept="FIN"), ["base", "it_service"], TODAY, exclude_grade_a=True)
+    scope = authorization_scope(ctx(status="ACTIVE", dept="FIN"), ["base", "it_service"], TODAY, gate=Gate.DERIVE)
     with pytest.raises(AttributeError):
         scope.visible_depts = None  # type: ignore[misc]
     narrowed = AccessFilter(scope, SearchCriteria(dept_filter=("HR",), doc_ids=("HR-1",)))
@@ -161,36 +162,36 @@ def test_authorization_scope_is_immutable_and_criteria_only_narrows():
     assert " OR " not in criteria_predicate_sql(narrowed.criteria).text
 
 
-def test_exclude_grade_a_applies_to_predicate_visible_predicate_and_archive_where():
+def test_derive_gate_applies_to_predicate_visible_predicate_and_archive_where():
     from rag_api.contracts.search import ArchiveSearchRequest
     from rag_api.search.archive import archive_where
 
     hr = ctx(status="ACTIVE", dept="HR")
     admin = ctx(status="ACTIVE", dept="COMMON", extra=["HR"], role="ADMIN")
 
-    hr_flt = access_filter(hr, ["base", "it_service"], TODAY, exclude_grade_a=True)
-    assert hr_flt.exclude_grade_a is True
+    hr_flt = access_filter(hr, ["base", "it_service"], TODAY, gate=Gate.DERIVE)
+    assert hr_flt.shield == Shield("A", None)
     hr_pred = predicate(hr_flt)
     assert hr_pred.text == (CUR + " AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
                             " AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'")
     assert hr_pred.args == (TODAY, ["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR"])
-    assert hr_pred == acl_predicate(hr, ["base", "it_service"], TODAY, exclude_grade_a=True)
+    assert hr_pred == acl_predicate(hr, ["base", "it_service"], TODAY, gate=Gate.DERIVE)
     assert archive_where(ArchiveSearchRequest(query="정산"), hr, TODAY) == hr_pred
 
-    admin_flt = access_filter(admin, ["base", "it_service"], TODAY, exclude_grade_a=True)
+    admin_flt = access_filter(admin, ["base", "it_service"], TODAY, gate=Gate.DERIVE)
     admin_pred = predicate(admin_flt)
     assert admin_pred.text == (CUR + " AND d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
                                " AND d.security_level <> 'A'")
     assert admin_pred.args == (TODAY, ["base", "it_service"])
-    assert admin_pred == acl_predicate(admin, ["base", "it_service"], TODAY, exclude_grade_a=True)
+    assert admin_pred == acl_predicate(admin, ["base", "it_service"], TODAY, gate=Gate.DERIVE)
     assert archive_where(ArchiveSearchRequest(query="정산"), admin, TODAY) == admin_pred
 
-    hr_vis = visible_predicate(hr, ["base", "it_service"], exclude_grade_a=True)
+    hr_vis = visible_predicate(hr, ["base", "it_service"], gate=Gate.DERIVE)
     assert hr_vis.text == ("d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
                            " AND d.allowed_depts && $?::text[] AND d.security_level <> 'A'")
     assert hr_vis.args == (["base", "it_service"], ["PUBLIC", "ALL_EMP", "HR"])
 
-    admin_vis = visible_predicate(admin, ["base", "it_service"], exclude_grade_a=True)
+    admin_vis = visible_predicate(admin, ["base", "it_service"], gate=Gate.DERIVE)
     assert admin_vis.text == ("d.knowledge_pack = ANY($?::text[]) AND d.doc_type <> 'benchmark_reference'"
                               " AND d.security_level <> 'A'")
     assert admin_vis.args == (["base", "it_service"],)

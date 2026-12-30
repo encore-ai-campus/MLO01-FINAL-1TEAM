@@ -15,8 +15,8 @@ from test_api_feedback_review import add_feedback
 from test_api_policy_settings import _restore_guard_without_increment
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool, user
 
+from rag_api.audit import later
 from rag_api import main
-from rag_api.documents import service as documents
 from rag_api.feedback import review
 from rag_shared.auth_context import get_auth_context
 from rag_shared.current_version import KST
@@ -129,7 +129,7 @@ def test_detail_scope_evidence_and_denial_audit(clock):
                     "section_path": None, "text": "?"} and evidence[gone[0]]["text"] is None
                 for hidden in (a_hr[0], off[0], unreadable[0], "FB-C::v1.0::bad"):
                     assert evidence[hidden] == {"chunk_id": hidden, "visible": False}
-                await documents.drain()
+                await later.drain()
                 # 못 보는 문서마다 한 줄(A급 · 머리말 손상), 활성 팩 밖 · 모양 불일치는 감사 없음
                 assert [tuple(r) for r in await owner.fetch(DENIALS)] == [
                     ("FB-A", "grade_a_denied", None), ("FB-C", "header_unreadable", "v0.9")]
@@ -139,7 +139,7 @@ def test_detail_scope_evidence_and_denial_audit(clock):
                 assert manager["answer"] == "synthetic answer"  # 못 보는 B급만이면 답변 공개
                 assert manager["evidence"][1] == {"chunk_id": b_hr[0], "visible": False, "dept_owner": "HR",
                                                   "dept_name": "인사·노무"}
-                await documents.drain()
+                await later.drain()
                 assert ("FB-B", "dept_forbidden", None) in [tuple(r) for r in await owner.fetch(DENIALS)]
                 before = await owner.fetchval("SELECT count(*) FROM auth_audit_log")
                 for missing in (hr_only, feedback_of(999)):  # 소관 밖 · 없음
@@ -148,7 +148,7 @@ def test_detail_scope_evidence_and_denial_audit(clock):
                 api.ctx = user(role="ADMIN")
                 assert (await get(hr_only))["cited"][0]["doc_id"] == "FB-B"
                 assert (await get(old, 404))["error"]["code"] == "NOT_FOUND"  # UTC 4분기 밖
-                await documents.drain()
+                await later.drain()
                 assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == before
                 assert (await client.get(BASE + "not-a-uuid")).status_code == 422
                 api.ctx = user(role="EMPLOYEE")
@@ -220,14 +220,14 @@ def test_patch_privileges_transitions_and_candidate_guard(clock, caplog):
                 # 못 보는 A급을 인용한 신고도 503 · 409 로 끝난 PATCH 에는 거부 감사가 없음(9경로 계획 0.2)
                 await patch(grade_a, 503, review_status="in_review")
                 assert await reason(closed_a, review_status="open") == "FEEDBACK_CLOSED"
-                await documents.drain()
+                await later.drain()
                 assert await owner.fetch(DENIALS) == []
                 assert (await patch(like, is_golden_candidate=True))["is_golden_candidate"]  # 좋아요도 후보 표시
                 assert (await patch(closed, is_golden_candidate=True))["is_golden_candidate"]  # 처리 상태와 관계없음
                 # 못 보는 A급 인용: 후보 표시는 받고(수동 평가셋), 응답은 상세와 같은 필터 · 같은 거부 감사
                 hidden = await patch(grade_a, is_golden_candidate=True)
                 assert hidden["answer"] is None and hidden["evidence"][0] == {"chunk_id": a_hr[0], "visible": False}
-                await documents.drain()
+                await later.drain()
                 assert [tuple(r) for r in await owner.fetch(DENIALS)] == [("FB-A", "grade_a_denied", None)]
                 assert (await patch(empty, 422))["error"]["code"] == "VALIDATION_FAILED"
                 assert (await patch(empty, 422, note="x"))["error"]["code"] == "VALIDATION_FAILED"

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 import uuid
 
+from rag_shared.policy.protection import withheld
 from rag_shared.rule_edges import rule_edges
 
 
@@ -35,7 +36,7 @@ class PgGraphSync:
     async def sync_rule_edges(
         self, conn, head: Mapping[str, Any], vid: uuid.UUID, doc: Mapping[str, Any]
     ) -> list[SyncedEdge]:
-        if doc["security_level"] == "A":
+        if withheld(doc["security_level"]):
             return []
         edges = rule_edges(head)
         if not edges:

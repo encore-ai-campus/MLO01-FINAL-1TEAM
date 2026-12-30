@@ -11,14 +11,14 @@ from fastapi import Request
 
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
-from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS, read_policies, used_versions
+from rag_shared.policy_settings import DEFAULTS, PIPE_KEYS, read_policies, stored_keys, used_versions
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
+from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.settings_order import reload_in_order
-from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
-PIPE_SETTING_KEYS = ("active_packs", *PIPE_KEYS)
+PIPE_SETTING_KEYS = ("active_packs", *stored_keys(PIPE_KEYS))
 
 PIPE_FINGERPRINT_SQL = """
 SELECT md5(
@@ -49,7 +49,7 @@ class PipeSettingsSnapshot:
     # 정책 키마다 지금 쓰는 판(행 없음 0, 실행 중 검증 실패로 이전 값을 두면 이전 판). APP 이 반영 여부를 견줌
     policy_versions: Mapping[str, int]
     # PIPE 가 읽는 정책 키(선택, 계획 0.1). 기본값 = 키가 없을 때의 값
-    document_workflow_policy: DocumentWorkflowPolicy = DEFAULTS["document_workflow_policy"]
+    upload_review_permissions: UploadReviewPermissions = DEFAULTS["upload_review_permissions"]
     input_pii_policy: InputPiiPolicy = DEFAULTS["input_pii_policy"]
     request_limits: RequestLimitsPolicy = DEFAULTS["request_limits"]
     upload_formats: UploadFormatsPolicy = DEFAULTS["upload_formats"]

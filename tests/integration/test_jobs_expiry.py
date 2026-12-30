@@ -34,7 +34,7 @@ OPEN, CLOSED = ("active", True, 1, 0), ("archived", False, 0, 1)
 async def _seed(owner, doc_id, end):
     await _seed_users(owner)  # 시험 토큰화가 쓰는 사전도 올림
     await _insert_doc(owner, doc_id, doc_id)
-    return await _insert_ver(owner, doc_id, "v1.0", "active", head=f"---\ndoc_id: {doc_id}\ntitle: {doc_id}\n---\n",
+    return await _insert_ver(owner, doc_id, "v1.0", "active", head=f"---\ndoc_id: {doc_id}\ntitle: {doc_id}\nsecurity_level: C\nallowed_depts: [ALL_EMP]\n---\n",
                              end=end, current=True, chunk_table="chunk")
 
 

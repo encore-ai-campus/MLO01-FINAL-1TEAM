@@ -41,6 +41,9 @@ def trace_id(request: Request) -> str:
     return request.state.trace_id
 
 
+TraceId = Annotated[str, Field(pattern=r"^[a-z]{1,8}-[0-9a-f]{32}$")]  # 위 `trace_id` 의 모양. DB CHECK(증분 20261226_04)와 같음
+
+
 def csv_choices(allowed: tuple[str, ...]) -> AfterValidator:
     """쉼표로 구분한 쿼리 목록. 모두 `allowed` 안이어야 하고, 앞뒤 공백을 떼고 중복은 접음."""
     def check(value: str) -> str:

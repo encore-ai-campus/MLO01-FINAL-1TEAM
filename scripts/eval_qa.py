@@ -47,6 +47,7 @@ from eval_versions import code_files, file_sha256, sha256, source_versions
 from rag_api.contracts.qa import QARequest
 from rag_api.knowledge_engine import term_stats
 from rag_api.qa import service
+from rag_api.qa.trail import AnswerTrail
 from rag_api.rules import values
 from rag_api.settings import departments
 from rag_api.shared.config import Config
@@ -452,8 +453,13 @@ class Recording:
         self.begin(lambda type_, **fields: None)
 
     def begin(self, write: Callable[..., None]) -> None:
-        """새 문항. `sent` 는 이 문항에서 LLM 에 넘기려고 고른 청크(질문 다시 쓰기 때는 아직 빔)."""
-        self.write, self.last, self.sent = write, None, []
+        """새 문항. `trail` 은 이 문항의 `ask` 에 넘기는 답변 기록."""
+        self.write, self.last, self.trail = write, None, AnswerTrail()
+
+    @property
+    def sent(self) -> list[str]:
+        """이 문항에서 LLM 에 넘기려고 고른 청크(질문 다시 쓰기 때는 아직 빔)."""
+        return [chunk.chunk_id for chunk in self.trail.evidence]
 
     @property
     def cfg(self):
@@ -480,16 +486,15 @@ class Recording:
         return out
 
 
-async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx, sent: list[str]):
-    """한 문항을 qa.answer 로. LLM 에 넘기려고 고른 청크는 `sent` 에 넣음.
-    `pool` 을 넘기지 않음: 평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2)."""
+async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx, trail: AnswerTrail):
+    """한 문항을 qa.answer 로. LLM 에 넘기려고 고른 청크는 `trail.evidence` 에 들어감.
+    평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2): `trail.denied` 는 보지 않음."""
     settings = service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
                                   max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
                                   review_cycle=DEFAULTS["document_review_cycle"])
     return await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                 QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
-                                ctx, f"qa-eval-{case['id']}", pool=None, ip=None, purpose="evaluation",
-                                on_evidence_selected=sent.extend)
+                                ctx, f"qa-eval-{case['id']}", purpose="evaluation", trail=trail)
 
 
 def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path) -> dict:
@@ -704,7 +709,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                           expected_answer_points=[str(p) for p in case.get("expected_answer_points") or []])
                     llm.begin(write)
                     t = time.perf_counter()
-                    r = await ask(engine, llm, rules, names, qa_depts, case, prev, ctx, llm.sent)
+                    r = await ask(engine, llm, rules, names, qa_depts, case, prev, ctx, llm.trail)
                     latency = round(time.perf_counter() - t, 2)
                     write("answer", result=r.result, sentences=[{"text": s.text, "citations": s.citations} for s in r.answer]
                           if r.result == "answered" else [])
