@@ -20,7 +20,7 @@ class Candidate(IsolatedAsyncioTestCase):
         source = Source()
         b = source.binding
         review = Review(b, b, b.recipient, "DEPLOYED", uuid4(), None, source.now, None, "HR")
-        for field in ("requester", "predecessor", "department_owner", "identified_recipient"):
+        for field in ("requester", "predecessor", "department_owner", "identified_recipient", "application_id"):
             with self.subTest(field=field):
                 self.assertNotEqual(review_digest(review), review_digest(replace(review, **{field: uuid4()})))
         changed = replace(b, identity_policy=uuid4())

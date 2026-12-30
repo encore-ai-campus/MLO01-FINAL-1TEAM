@@ -15,6 +15,19 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from ui.api_client import ApiFailure
 
 
+def create_reviewed_web(**options):
+    """Opt-in WEB factory. The default WEB app does not expose these routes."""
+    from ui.main import create_app
+    return reviewed_site(create_app(**options))
+
+
+def reviewed_site(web):
+    from ui import account_gateway, password_setup
+    entry = with_setup(web, password_setup)
+    account_gateway.install(web)
+    return entry
+
+
 def with_setup(web, screen=None):
     if screen is None:
         return web
@@ -73,4 +86,5 @@ def with_setup(web, screen=None):
         target = setup if scope["type"] == "http" and scope["path"] in methods else web
         await target(scope, receive, send)
 
+    dispatch.web = web
     return dispatch

@@ -54,6 +54,7 @@ class Review:
     deadline: datetime
     department_owner: UUID | None
     hr_department: str
+    application_id: UUID | None = None
 
 
 def review_digest(review: Review) -> bytes:
@@ -68,6 +69,15 @@ def review_digest(review: Review) -> bytes:
 
 
 class Controls(Protocol):
+    company: UUID
+    hr_department: str
+    minimum_length: int
+    isolated: bool
+
+    async def authorized(self, conn) -> bool:
+        """Check DB identity, signed release, current approval and adapter readiness."""
+        ...
+
     async def attest(self, conn, approval: UUID, operation: str) -> Review:
         """Independently verify signed DEPLOYED DB state, approval and recipient identity.
 
@@ -82,13 +92,29 @@ class Controls(Protocol):
 
 
 async def _audit(conn, uid, approval, event, actor=None):
+    action = {
+        "approved": "approve", "activated": "approve", "head_authorized": "approve",
+        "rejected": "signup_reject", "lock": "deactivate", "deactivate": "deactivate",
+        "unlock": "reactivate",
+    }.get(event, "signup")
     await conn.execute("""
         INSERT INTO public.auth_audit_log(action,actor_user_id,target_user_id,detail_json)
         VALUES ($1,$2,$3,jsonb_build_object('event',$4::text,'approval',$5::uuid))
-    """, "approve" if event == "activated" else "signup", actor, uid, event, approval)
+    """, action, actor, uid, event, approval)
 
 
 async def _read(conn, approval, controls, operation):
+    require(controls is not None and type(controls.isolated) is bool)
+    if controls.isolated:
+        require(await conn.fetchval("""
+            SELECT current_setting('cluster_name')='local-init-disposable'
+               AND current_database() ~ '^local_init_lab_[0-9a-f]{32}$'
+               AND inet_server_addr() = '127.0.0.1'::inet
+        """))
+    else:
+        require(await conn.fetchval("""
+            SELECT current_user='rag_account_ops' AND current_setting('is_superuser')='off'
+        """))
     row = await conn.fetchrow("""
         SELECT a.*, h.company,h.recipient,h.version,h.login,h.name,h.employee,h.department,
                h.position,h.manager,h.hire_date,h.role
@@ -99,7 +125,7 @@ async def _read(conn, approval, controls, operation):
           AND h.active AND h.hire_date<=current_date AND h.department NOT IN ('PUBLIC','ALL_EMP')
         FOR SHARE OF a,h,d
     """, approval)
-    require(row and controls)
+    require(row and controls and row["company"] == controls.company and await controls.authorized(conn) is True)
     profile = Profile(**{field: row[field] for field in Profile.__annotations__})
     require(profile.role in ("admin", "dept_manager", "employee", "new_hire"))
     require(re.fullmatch("[a-z0-9._-]{1,64}", profile.login))
@@ -109,6 +135,7 @@ async def _read(conn, approval, controls, operation):
     require(row["reviewer"] not in (profile.recipient, row["requester"]))
     require(row["requester"] != profile.recipient)
     require(row["hr_department"] and row["hr_department"] not in ("PUBLIC", "ALL_EMP"))
+    require(row["hr_department"] == controls.hr_department)
     review = await controls.attest(conn, approval, operation)
     require(isinstance(review, Review) and review.journal_state == "DEPLOYED"
             and review.identified_recipient == profile.recipient and review.approved == review.observed
@@ -121,13 +148,16 @@ async def _read(conn, approval, controls, operation):
                                hr_version=profile.version, hr_snapshot_sha256=profile.fingerprint(),
                                role=profile.role, expires=row["expires"]))
     require(binding.hr_snapshot_sha256 == row["snapshot"] and binding.expires > datetime.now(timezone.utc))
-    require(type(binding.minimum_length) is int and 1 <= binding.minimum_length <= 72)
+    require(type(binding.minimum_length) is int and 1 <= binding.minimum_length <= 72
+            and binding.minimum_length == controls.minimum_length)
     require(all(isinstance(v, UUID) and v.int for v in (
         binding.company, binding.approval, binding.recipient, binding.reviewer, binding.hr_version,
         binding.designation, binding.identity_policy, binding.delivery_policy, binding.recovery_policy,
         binding.database, row["requester"])))
     require(binding.release_contract and all(re.fullmatch("[0-9a-f]{64}", v) and int(v, 16)
                                             for v in (binding.receipt_sha256, binding.manifest_sha256)))
+    if profile.role in ("admin", "dept_manager"):
+        require(review.application_id is None)
     if profile.role != "admin":
         require(profile.manager and profile.manager != profile.recipient)
         actor = await conn.fetchrow("""
@@ -170,6 +200,14 @@ async def _validate(conn, profile, review, operation, token=None):
               AND dept_code=$4 AND employee_no=$5 AND role=$6 AND auth_provider='local'
               AND status='pending' AND password_hash IS NULL AND approved_at IS NOT NULL)
         """, uid, profile.login, profile.name, profile.department, profile.employee, profile.role))
+    if profile.role in ("employee", "new_hire"):
+        require(await conn.fetchval("""
+            SELECT true FROM upmutok_accounts.application a
+            JOIN public.user_account u ON u.user_id=a.decided_by
+            WHERE a.id=$1 AND a.recipient=$2 AND a.snapshot=$3 AND a.requester=$4
+              AND a.status='approved' AND u.role='admin' AND u.auth_provider='local'
+              AND u.status='active' FOR SHARE OF a,u
+        """, review.application_id, uid, profile.fingerprint(), review.requester))
     if profile.role == "admin":
         count = await conn.fetchval("SELECT count(*) FROM public.user_account")
         ev = Evidence(review.approved, review.observed, review.identified_recipient,
@@ -193,13 +231,33 @@ async def revoke(conn, approval):
         return bool(row)
 
 
-async def issue(conn, controls: Controls, approval: UUID):
+async def bootstrap(conn, controls: Controls, approval: UUID):
+    """Private first installation only. No local issuer or credential in the response."""
+    await issue(conn, controls, approval, bootstrap_only=True)
+
+
+async def issue(conn, controls: Controls, approval: UUID, *, authorize=None, bootstrap_only=False):
     """Private operator operation. Only the approved reference is supplied by the caller."""
-    require(not conn.is_in_transaction())
+    require(not conn.is_in_transaction() and controls is not None)
     secret = secrets.token_urlsafe(32)
     async with conn.transaction():
         await conn.execute("LOCK TABLE public.user_account IN SHARE ROW EXCLUSIVE MODE")
         p, review, row = await _read(conn, approval, controls, "issue")
+        if not row["predecessor"]:
+            require((p.role == "admin" and bootstrap_only) or (p.role != "admin" and authorize is not None))
+        if bootstrap_only:
+            require(p.role == "admin" and not row["predecessor"])
+        if p.role in ("employee", "new_hire"):
+            require(review.application_id)
+            if row["predecessor"]:
+                require(await conn.fetchval("""
+                    SELECT true FROM upmutok_accounts.application a
+                    JOIN upmutok_accounts.password_setup_token t ON t.user_id=a.recipient
+                    WHERE a.id=$1 AND a.recipient=$2 AND a.status='approved'
+                      AND a.snapshot=$3 AND t.token_id=$4 FOR SHARE OF a
+                """, review.application_id, p.recipient, p.fingerprint(), row["predecessor"]))
+        if authorize is not None:
+            await authorize(conn, p, row, review)
         uid, prior = p.recipient, row["predecessor"]
         b = review.approved
         actor = None if p.role == "admin" else row["requester"]
@@ -208,12 +266,19 @@ async def issue(conn, controls: Controls, approval: UUID):
             require(not await conn.fetchval("""
                 SELECT EXISTS(SELECT FROM public.user_account WHERE employee_no=$1 OR lower(login_id)=$2)
             """, p.employee, p.login))
+            final_actor = None
+            if review.application_id:
+                final_actor = await conn.fetchval("""
+                    SELECT decided_by FROM upmutok_accounts.application
+                    WHERE id=$1 AND approval=$2 AND status='approved'
+                """, review.application_id, approval)
+                require(final_actor and final_actor != row["reviewer"])
             await conn.execute("""
                 INSERT INTO public.user_account(user_id,employee_no,login_id,name,dept_code,role,
                     status,auth_provider,approved_at,approved_by)
                 VALUES($1,$2,$3,$4,$5,$6,'pending','local',clock_timestamp(),$7)
             """, uid, p.employee, p.login, p.name, p.department, p.role,
-                row["reviewer"] if p.role in ("new_hire", "employee") else None)
+                final_actor)
         else:
             if p.role == "admin":
                 require(await conn.fetchval("SELECT count(*) FROM public.user_account") == 1)
@@ -241,6 +306,8 @@ async def issue(conn, controls: Controls, approval: UUID):
         async with conn.transaction():
             await _live(conn, controls, digest(secret), "verify")
         await controls.deliver(uid, approval, secret)
+        async with conn.transaction():
+            await _audit(conn, uid, approval, "delivery_acknowledged", actor)
     except Exception:
         await revoke(conn, approval)
         raise EnrollmentBlocked() from None

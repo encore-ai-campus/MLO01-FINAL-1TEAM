@@ -1,6 +1,6 @@
 """PC-only offline acceptance fixture. No listener, issuance, account or session.
 
-Run with the reviewed password-setup assets from 08efa8c4 and tests/unit
+Run with apps and tests/unit
 on the import path. Do not mount this harness in WEB or APP.
 """
 import logging
@@ -19,7 +19,7 @@ from fastapi.templating import Jinja2Templates
 from fastapi.testclient import TestClient
 from playwright.sync_api import expect, sync_playwright
 
-import password_setup as setup
+from ui import password_setup as setup
 from rag_api.auth.first_admin_gate import EnrollmentBlocked, check_locked
 from test_first_admin_gate import Source
 
