@@ -33,10 +33,20 @@ The [merged dev run](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actio
 
 Start the ordered upgrade immediately after the pinned PostgreSQL pull. The APP and PIPE builds overlap it. The upgrade may use the images only after both builds, Compose/image validation and APP tests succeed. The private status file gates the probe even on slow builds. v1.12 still uses the same current APP as a negative control. All child statuses must pass. The fixture reports only aggregate times for backup, restore, SQL and post-commit work, including expected negative probes. Never reuse a restored database or skip checksum, rollback or privilege assertions.
 
-The RAG classifier hands one set of decisions to both MCP and the required test job. Missing or invalid outputs fail the required job. Use three pytest workers on hosts with four or more available CPUs, otherwise two. Keep module ownership, the original settings fixture, no worker replacement and the guarded protected-dev cache writer. Compare outcome digests, skips and service checks before accepting. Revert the scheduling commit through review to restore the measured control.
+The RAG classifier hands one set of decisions to both MCP and the required test job. Missing or invalid outputs fail the required job. Use four pytest workers on hosts with four or more available CPUs, otherwise two. Keep module ownership, the original settings fixture, no worker replacement and the guarded protected-dev cache writer. Compare outcome digests, skips and service checks before accepting. Revert the scheduling commit through review to restore the measured control.
 
 ### Cache and publication boundary
 
 APP and PIPE use the same requirements but their Dockerfile environment and copied code differ. Keep separate images, the same local BuildKit daemon and the exact production recipes. Do not import PR-written cache layers into protected publication or share unverified Python environments. A future dependency-only layer would require matching Python ABI, platform, base image digest, build flags and dependency inputs plus a protected writer. Do not reuse test results across different PR merge parents.
 
 The existing publish-app job depends on RAG, not the separate APP workflow. APP failure alone cannot prevent publication. This PR does not change that trust boundary. A separate decision is needed to require APP for merge and to gate publication on a successful APP execution for the identical protected dev SHA. Requiring a PR status alone cannot guard a later push. A publication guard should require the trusted workflow identity, repository, push event, protected ref, SHA, latest attempt and selected upgrade/legacy results, and fail closed on cancellation, missing or ambiguous evidence. Preserve signing and independent deployment approvals.
+
+### Second-pass remote sample
+
+| Workload | Control 7b4df060 | First candidate 84814ce1 | Runner seconds |
+|---|---:|---:|---:|
+| APP | [367 s](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52697544852) | [253 s](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52698612759) | 715 → 598 |
+| RAG | [356 s](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52697544704) | [278 s](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52698612755) | 341 → 287 |
+| Database | [387 s](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52697544813) | [294 s](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52698612774) | 375 → 265 |
+
+These are workflow creation-to-update times on cab65eb2. The first candidate used three pytest workers. Both profiles retained the #238 outcome hash and 34 backup and restore checks per upgrade. The independent DB rehearsal includes variable startup time, so the observed difference is not attributable solely to scheduling. WEB was scope-only in the control and took [56 seconds including a real build](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52698612754) in the candidate. Compare the next worker-count trial against the first candidate for matching WEB and DB selection.

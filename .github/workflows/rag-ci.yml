@@ -168,7 +168,7 @@ jobs:
           SETTINGS: ${{ needs.classify.outputs.settings_ci }}
         run: |
           workers=2
-          if (( $(nproc) >= 4 )); then workers=3; fi
+          if (( $(nproc) >= 4 )); then workers=4; fi
           echo "RAG workers: $workers"
           args=()
           if [[ $SETTINGS == true ]]; then args+=(--ignore=tests/integration/test_api_settings.py); fi
