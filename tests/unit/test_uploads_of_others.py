@@ -199,3 +199,16 @@ def test_reject_reason_and_doc_lookup_only_run_when_needed(ctx, rules, uploader,
     if expected_status == 200:
         assert r.json()["reject_reason"] == expected_reason
     assert (counts["doc"], counts["reason"]) == (doc_reads, reason_reads)
+
+
+def test_exact_operational_codes_hide_suffixed_variants():
+    """정확 일치 대상 네 코드 뒤에 다른 글자가 붙으면 `DATA:HIDDEN` 으로 가림."""
+    app, _ = app_with()
+    job = job_of(app, "법무 A", status="failed")
+    exact = ["DATA:SOURCE_MISSING", "DATA:CHECKSUM_MISMATCH", "DATA:EMBED_TOKEN_LIMIT", "DATA:TOO_MANY_CHUNKS"]
+    prefixes = ["OPS:TIMEOUT", "TEMP:DOWN", "DATA:CONVERT_EMPTY", "DATA:CLASSIFY_UNKNOWN"]
+    suffixed = [f"{code}_X" for code in exact]
+    job.errors = [*exact, *prefixes, *suffixed]
+    act_as(app, who("ADMIN", "HR"))
+    blind = request(app, "GET", f"{URL}/{job.job_id}").json()
+    assert blind["errors"] == [*exact, *prefixes, "DATA:HIDDEN"]
