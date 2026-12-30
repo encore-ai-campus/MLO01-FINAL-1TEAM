@@ -1,0 +1,57 @@
+# Local rehearsal is the default. The optional APP01 profile only verifies prerequisites.
+name: upmutok-ad-candidate
+x-locked: &locked
+  image: ${AD_CANDIDATE_IMAGE:?approved local image digest required}
+  pull_policy: never
+  entrypoint: ["/usr/local/bin/python", "-B", "-m", "ad_worker.candidate"]
+  working_dir: /opt/worker
+  user: "65532:65532"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 32
+  mem_limit: 128m
+  cpus: 0.25
+  restart: "no"
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
+services:
+  worker-rehearsal:
+    <<: *locked
+    network_mode: none
+    environment:
+      AD_CANDIDATE: rehearsal
+  worker-preflight:
+    <<: *locked
+    profiles: [preflight]
+    networks: [directory]
+    environment:
+      AD_CANDIDATE: preflight
+      COMPANY_AUTH_MODE: ${COMPANY_AUTH_MODE:-unset}
+      PROBE_ROLE: worker
+      AD_SERVER_NAME: ${AD_SERVER_NAME:-}
+      AD_TLS_TRUST_FILE: /run/ad-trust/bundle.pem
+      AD_BUNDLE_SHA256: ${AD_BUNDLE_SHA256:-}
+      AD_LEAF_SHA256: ${AD_LEAF_SHA256:-}
+      AD_INVENTORY_SHA256: ${AD_INVENTORY_SHA256:-}
+    volumes:
+      - type: bind
+        source: ${AD_TRUST_DIR:-./unconfigured/trust}
+        target: /run/ad-trust
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AD_INVENTORY_DIR:-./unconfigured/inventory}
+        target: /run/ad-inventory
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets: [ad_prov]
+networks:
+  directory:
+    external: true
+    name: ${AD_EGRESS_NETWORK:-unconfigured-ad-egress}
+secrets:
+  ad_prov:
+    file: ${PROV_TEST_MARKER:-./unconfigured/worker-marker}
