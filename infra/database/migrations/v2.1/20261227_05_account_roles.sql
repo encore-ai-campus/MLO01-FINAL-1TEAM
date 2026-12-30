@@ -12,8 +12,8 @@
 -- accepted is still accepted, so their constraints need no new validation. The older key document_workflow_policy keeps its four names.
 -- Whether a role or a department in a value exists is asked by the policy API, not here: a CHECK reads no other table.
 -- rag_pipeline may read three more columns of user_account: role, dept_code and extra_depts. Right before it publishes, the worker asks
--- again whether the uploads of this person are reviewed. The grant is here and not in 20261227_06 because this increment is released
--- before the worker, and 20261227_06 after it: a new worker without the grant could publish nothing.
+-- again whether the uploads of this person are reviewed. A new worker without the grant could publish nothing, so this
+-- increment goes before the worker, as 20261227_06 does: both increments, then the worker and intake right after them, then the API.
 -- rag_app may read account_role and add names. Nobody deletes a name: a role taken out of the settings just does nothing.
 -- Release order: this increment, then every application, intake and worker instance, then save roles or appoint a company_admin. An
 -- application of an older release answers 503 to an account with a new role and does not start when a rule names one.
