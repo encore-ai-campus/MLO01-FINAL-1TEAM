@@ -27,3 +27,19 @@ class LoginEvidenceTests(TestCase):
         for broken in (rows, rows[:1] * 36):
             with self.assertRaises(ValueError):
                 verify_tls("\n".join(broken))
+
+    def test_tls_requires_direct_registration_denial_at_both_listeners(self):
+        rows = [f"127.0.0.1 GET /{i} {status}"
+                for status, count in ((200, 15), (403, 17), (404, 4)) for i in range(count)]
+        for start, verb in ((0, "POST"), (15, "GET")):
+            other = "GET" if verb == "POST" else "POST"
+            code = 200 if start == 0 else 403
+            for i, path in enumerate(("login", "logout", "me")):
+                rows[start + i] = f"127.0.0.1 {verb if i < 2 else other} /api/v1/auth/{path} {code}"
+        rows[13:15] = rows[11:13]
+        for i in (1, 2):
+            rows[-i] = f"127.0.0.{i} POST /api/v1/auth/applications 404"
+        verify_tls("\n".join(rows))
+        rows[-1] = "127.0.0.1 POST /unrelated 404"
+        with self.assertRaisesRegex(ValueError, "registration"):
+            verify_tls("\n".join(rows))

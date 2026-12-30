@@ -69,7 +69,7 @@ jobs:
           PYTHONPATH=apps python .github/scripts/run_web_tests.py
       - name: Check LOCAL and account management contracts with synthetic inputs
         if: steps.scope.outputs.web_ci == 'true'
-        run: PYTHONPATH=apps python .github/scripts/check_login.py
+        run: PYTHONPATH=apps python .github/scripts/check_login.py --require-forwarding
       - name: Verify TLS and both Chrome login modes on loopback only
         if: steps.scope.outputs.web_ci == 'true'
         timeout-minutes: 10

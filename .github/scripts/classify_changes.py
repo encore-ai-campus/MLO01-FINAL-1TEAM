@@ -75,6 +75,8 @@ MCP_INPUTS = {
 WEB_ASSET = re.compile(r"^apps/ui/(static/(css|images)/.+\.(?:css|png|jpe?g|svg|webp|gif|ico)|static/js/embed-widget\.js)$")
 NOTIFY_ONLY = re.compile(r"\.github/scripts/discord_[^/]+\.py")
 AUTH_INPUTS = ("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
+               "apps/ui/account_gateway.py", "apps/ui/enrollment_entry.py", "apps/ui/password_setup.py",
+               "apps/ui/static/js/people-request.js", "apps/ui/static/js/password-setup.js",
                "infra/reverse-proxy/web01-local-auth", "infra/reverse-proxy/web02-local-auth",
                "infra/reverse-proxy/app01-web02-local-auth",
                "apps/rag_pipeline/auth.py", "apps/ui/static/login/",

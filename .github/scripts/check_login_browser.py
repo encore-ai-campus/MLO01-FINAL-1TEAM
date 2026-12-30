@@ -25,6 +25,11 @@ def verify_tls(output):
     if (len(set(map(tuple, cases))) != 34 or any(len(row) != 4 for row in cases)
             or Counter(row[-1] for row in cases) != {"200": 15, "403": 17, "404": 4}):
         raise ValueError("Incomplete TLS proxy coverage")
+    # Management writes belong behind WEB, never the public authentication proxy.
+    direct = [peer for peer, verb, path, status in cases
+              if (verb, path, status) == ("POST", "/api/v1/auth/applications", "404")]
+    if len(set(direct)) != 2:
+        raise ValueError("Expected both proxy listeners to deny direct registration")
     for method, resource in (("POST", "login"), ("POST", "logout"), ("GET", "me")):
         wrong = "GET" if method == "POST" else "POST"
         path = "/api/v1/auth/" + resource
