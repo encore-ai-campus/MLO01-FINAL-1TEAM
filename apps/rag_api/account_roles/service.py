@@ -23,7 +23,8 @@ from rag_shared.policy_settings.roles import FIRST_ROLES, RolesPolicy
 from rag_shared.sql import Sql, render
 
 VIA = "account_role"
-HOLDERS_SQL = "SELECT count(*) FROM user_account WHERE role = $1 AND status = 'active'"
+HOLDERS_SQL = "SELECT count(*) FROM user_account WHERE role = $1 AND status = 'active'"  # 그 역할로 일할 수 있는 사람. 마지막 한 사람을 남기는 데 씀
+CHIEFS_SQL = "SELECT count(*) FROM user_account WHERE role = $1"  # 잠기거나 꺼졌거나 승인 전인 계정도 셈: 전사 관리자를 잠근 뒤 새로 앉히지 못하게
 LIST_SQL = """
 SELECT u.user_id, u.name, u.dept_code, u.extra_depts, u.role FROM user_account u WHERE {where}
 ORDER BY u.name, u.user_id LIMIT {fetch_size}
@@ -73,6 +74,10 @@ async def _holders(conn, role: str) -> int:
     return await conn.fetchval(HOLDERS_SQL, role.lower())
 
 
+async def _chiefs(conn) -> int:
+    return await conn.fetchval(CHIEFS_SQL, COMPANY_ADMIN.lower())
+
+
 def _item(row, roles: RolesPolicy) -> AccountItem:
     role = row["role"].upper()
     return AccountItem(user_id=row["user_id"], name=row["name"], dept_code=row["dept_code"], extra_depts=list(row["extra_depts"]), role=role,
@@ -105,7 +110,7 @@ async def list_accounts(pool, query: AccountQuery, asker: Asker) -> AccountListR
     """요청자가 바꿀 수 있는 역할의 사람만."""
     roles = asker.roles
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        may = asker.reach(await _holders(conn, COMPANY_ADMIN))
+        may = asker.reach(await _chiefs(conn))
         if not may.take:
             raise not_allowed()
         where = _matching(query, may)
@@ -127,7 +132,7 @@ async def _reach_now(conn, ctx: AuthContext, roles: RolesPolicy) -> Reach:
     actor = await current_actor(conn, ctx)
     if actor is None:
         return NOBODY
-    return reach(actor, roles, await read_policy(conn, "account_permissions"), chiefs=await _holders(conn, COMPANY_ADMIN))
+    return reach(actor, roles, await read_policy(conn, "account_permissions"), chiefs=await _chiefs(conn))
 
 
 async def _check_role_exists(conn, role: str, roles: RolesPolicy) -> None:
