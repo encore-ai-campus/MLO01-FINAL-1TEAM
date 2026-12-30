@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from rag_api.qa.cited_values import ground
+from rag_api.qa.cited_values import focus, ground
 from rag_api.shared.config import Config
 from test_qa import FakeEngine, FakeLLM, ask, chunk, dictionary, enough, result, sentences, stats
 
@@ -68,6 +68,17 @@ def test_requested_unit(query, valid, other_unit):
     assert not check(other_unit)
 
 
+def test_focus_only_before_citation():
+    a = sample()
+    b = replace(sample("이 규정은 게시일부터 시행한다."), chunk_id="next", section_path="제2조 시행")
+    assert focus(QUESTION, [b, a]) == [a]
+    assert focus(QUESTION, [a, b]) == [a]
+    assert not ground(QUESTION, [(BODY, [1])], [a, b], conflicts=False)
+    for other in (chunk("B"), sample(BODY), sample("다만 부칙을 따른다."), sample("참가비는 별도로 정한다."),
+                  sample("추가로 10%를 공제한다."), sample("공고일부터 2개월간 시행한다."), sample("내규", tier=2)):
+        assert focus(QUESTION, [a, other]) == [a, other]
+
+
 def test_opt_in_and_citation_boundaries(enough, monkeypatch):
     cfg = Config(database_url="x", llm_provider="compatible", llm_base_url="http://localhost:8000/v1", llm_model="local")
 
@@ -83,3 +94,8 @@ def test_opt_in_and_citation_boundaries(enough, monkeypatch):
     reply = run()
     assert reply.answer[0].text == "원문 발췌 — " + BODY
     assert reply.answer[0].citations == [reply.evidence[0].chunk_id]
+    boilerplate = replace(sample("공고와 함께 시행한다."), chunk_id="next")
+    llm = FakeLLM(sentences((RAW, [1])), cfg=cfg)
+    reply = ask(FakeEngine(result([boilerplate, sample()])), llm=llm, question=QUESTION)
+    assert reply.answer[0].citations == [sample().chunk_id]
+    assert "공고와 함께" not in llm.calls[0][1]["content"]

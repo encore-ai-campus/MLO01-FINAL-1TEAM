@@ -30,28 +30,18 @@ def _topics(question: str) -> set[str]:
     return terms
 
 
-def ground(question: str, kept: list[tuple[str, list[int]]], evidence: list[RetrievedChunk],
-           *, conflicts: bool) -> list[tuple[str, list[int]]]:
-    """Never promote an insufficient answer, invent a citation or mix retrieved documents.
-
-    Keep the model sentence only when it quotes the entire matching statement. Otherwise
-    label a verbatim extract. Ambiguous or unsupported numeric answers are withheld.
-    """
+def _patterns(question: str) -> list[re.Pattern]:
     patterns = [value for intent, value in _INTENT if intent.search(question)]
     if not patterns and re.search(r"날짜|기한|언제|마감일", question):
         patterns = [_WHEN]
-    if not kept or not patterns:
-        return kept
-    cited = {i for _, indices in kept for i in indices}
-    if len(cited) != 1 or conflicts or len(patterns) > 1:
-        return []
-    index = next(iter(cited))
-    chunk = evidence[index]
+    return patterns
+
+
+def _match(question: str, evidence: list[RetrievedChunk]) -> tuple[int, str] | None:
+    patterns = _patterns(question)
     topics = _topics(question)
-    if chunk.doc.source_tier != 1 or len(topics) < 2:
-        return []
-    # Require a unique matching sentence in the selected official evidence, in the
-    # cited chunk itself. Never expose an uncited excerpt or splice sentences.
+    if len(patterns) != 1 or len(topics) < 2:
+        return None
     matches = []
     for i, item in enumerate(evidence):
         if item.doc.source_tier != 1:
@@ -60,11 +50,44 @@ def ground(question: str, kept: list[tuple[str, list[int]]], evidence: list[Retr
             line = line.strip()
             if patterns[0].search(line) and all(topic in line for topic in topics):
                 matches.append((i, line))
-    if len(matches) != 1 or matches[0][0] != index:
-        return []
-    line = matches[0][1]
-    if (len(line) > 170 or _UNSAFE.search(line) or re.search(r"(?:다만|예외|제외|단,)", chunk.content)
+    if len(matches) != 1:
+        return None
+    index, line = matches[0]
+    if (len(line) > 170 or _UNSAFE.search(line) or re.search(r"(?:다만|예외|제외|단,)", evidence[index].content)
             or not line.endswith(("다.", "함.", "됨."))):
+        return None
+    return index, line
+
+
+def focus(question: str, evidence: list[RetrievedChunk]) -> list[RetrievedChunk]:
+    """Omit unrelated short boilerplate before assigning citation handles, never after."""
+    if len(evidence) < 2 or any(c.doc != evidence[0].doc or c.doc.source_tier != 1 for c in evidence):
+        return evidence
+    match = _match(question, evidence)
+    if not match:
+        return evidence
+    index, _ = match
+    topics = _topics(question)
+    for i, chunk in enumerate(evidence):
+        if i == index:
+            continue
+        text = re.sub(r"제\s*\d+\s*조", "", chunk.section_path + " " + chunk.content)
+        if (len(text) > 120 or any(word in text for word in topics)
+                or re.search(r"[\d%]|다만|예외|제외|단서|단,|조건|특례|금지|우선|불가|변경|폐지|아니|않는|한정|대신", text)):
+            return evidence
+    return [evidence[index]]
+
+
+def ground(question: str, kept: list[tuple[str, list[int]]], evidence: list[RetrievedChunk],
+           *, conflicts: bool) -> list[tuple[str, list[int]]]:
+    """Only quote the model's validated citation. Never rescue a missing or wrong citation."""
+    if not kept or not _patterns(question):
+        return kept
+    match = _match(question, evidence)
+    if not match or conflicts:
+        return []
+    index, line = match
+    if {i for _, indices in kept for i in indices} != {index}:
         return []
     if kept == [(line, [index])]:
         return kept
