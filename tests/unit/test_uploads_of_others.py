@@ -1,4 +1,5 @@
-"""남이 올린 작업을 누가 보는지(업로드 명세 4.1): `view_uploads` 가 문서의 소관 부서에 닿고 그 문서를 볼 수 있어야 함. 못 보는 작업은 없는 작업과 같은 답. 조회와 SSE 가 같은 규칙."""
+"""남이 올린 작업을 누가 보는지(업로드 명세 4.1): `view_uploads` 가 닿는 작업은 처리 여부와 장애를 보고, 문서까지는 그 문서를 볼 수 있을 때만. 닿지 않는 작업은 없는 작업과 같은 답. 조회와 SSE 가 같은 규칙."""
+import json
 import uuid
 
 import pytest
@@ -34,11 +35,15 @@ def job_of(app, doc_id, uploader=9, status="published"):
 
 
 def answers(app, job_id) -> list:
-    """(상태, 오류 본문에서 요청 번호를 뺀 것) — 조회와 SSE."""
+    """(상태, 문서까지 보이는지나 오류 본문에서 요청 번호를 뺀 것) — 조회와 SSE."""
     out = []
     for path in (f"{URL}/{job_id}", f"{URL}/{job_id}/events"):
         r = request(app, "GET", path)
-        out.append((r.status_code, None if r.status_code == 200 else {k: v for k, v in r.json()["error"].items() if k != "trace_id"}))
+        if r.status_code == 200:
+            view = json.loads(next(line[5:] for line in r.text.splitlines() if line.startswith("data:"))) if path.endswith("events") else r.json()
+            out.append((200, view["doc_id"] is not None))
+        else:
+            out.append((r.status_code, {k: v for k, v in r.json()["error"].items() if k != "trace_id"}))
     return out
 
 
@@ -46,30 +51,30 @@ def given(role, scope):
     return feature_rules((role, scope, ["view_uploads"]))
 
 
-@pytest.mark.parametrize("ctx, rules, seen", [
-    (who("ADMIN", "HR"), None, ["공개", "재무 B", "인사 B", "인사 A"]),
-    (who("ADMIN", "HR"), feature_rules(), []),
-    (who("COMPANY_ADMIN", "HR"), feature_rules(), JOBS),
-    (who("DEPT_MANAGER", "HR"), None, []),
-    (who("DEPT_MANAGER", "HR"), given("DEPT_MANAGER", "own_dept"), ["공개", "인사 B", "인사 A"]),
-    (who("DEPT_MANAGER", "FIN"), given("DEPT_MANAGER", "own_dept"), ["재무 B"]),  # 공개 문서는 보이지만 소관이 인사팀
-    (who("DEPT_MANAGER", None), given("DEPT_MANAGER", "own_dept"), []),
-    (who("EMPLOYEE", "HR"), given("EMPLOYEE", "own_dept"), ["공개", "인사 B"]),
-    (who("EMPLOYEE", "FIN"), given("EMPLOYEE", ["HR", "LGL"]), ["공개"]),
+@pytest.mark.parametrize("ctx, rules, seen, blind", [  # 문서까지, 처리 여부와 장애만
+    (who("ADMIN", "HR"), None, ["공개", "재무 B", "인사 B", "인사 A"], ["법무 A", "문서 행 없음"]),
+    (who("ADMIN", "HR"), feature_rules(), [], []),
+    (who("COMPANY_ADMIN", "HR"), feature_rules(), JOBS, []),
+    (who("DEPT_MANAGER", "HR"), None, [], []),
+    (who("DEPT_MANAGER", "HR"), given("DEPT_MANAGER", "own_dept"), ["공개", "인사 B", "인사 A"], []),
+    (who("DEPT_MANAGER", "FIN"), given("DEPT_MANAGER", "own_dept"), ["재무 B"], []),  # 공개 문서는 보이지만 소관이 인사팀
+    (who("DEPT_MANAGER", None), given("DEPT_MANAGER", "own_dept"), [], []),
+    (who("EMPLOYEE", "HR"), given("EMPLOYEE", "own_dept"), ["공개", "인사 B"], ["인사 A"]),
+    (who("EMPLOYEE", "FIN"), given("EMPLOYEE", ["HR", "LGL"]), ["공개"], ["인사 B", "인사 A", "법무 A"]),
 ], ids=["시스템 관리자", "일을 뺀 시스템 관리자", "전사 관리자", "부서 관리자 기본", "인사팀장 own_dept", "재무팀장 own_dept", "부서 모름", "인사팀 사원 own_dept", "재무팀 사원 부서 목록"])
-def test_only_the_jobs_of_documents_in_reach_and_in_sight(ctx, rules, seen):
+def test_jobs_in_reach_show_the_document_only_when_it_is_in_sight(ctx, rules, seen, blind):
     app, _ = app_with(rules)
     act_as(app, ctx)
     missing = answers(app, uuid.uuid4())
     assert [status for status, _ in missing] == [404, 404]
     got = {doc: answers(app, job_of(app, doc).job_id) for doc in JOBS}
-    assert got == {doc: [(200, None)] * 2 if doc in seen else missing for doc in JOBS}
+    assert got == {doc: [(200, doc in seen)] * 2 if doc in (*seen, *blind) else missing for doc in JOBS}
 
 
 def test_the_job_opens_the_door_without_an_upload_rule():
     app, _ = app_with(given("EMPLOYEE", "all"), NO_UPLOADS)
     act_as(app, who("EMPLOYEE", "FIN"))
-    assert [answers(app, job_of(app, doc).job_id)[0][0] for doc in JOBS] == [200, 200, 404, 404, 404, 404]
+    assert [answers(app, job_of(app, doc).job_id)[0] for doc in JOBS] == [(200, True)] * 2 + [(200, False)] * 4
     act_as(app, who("DEPT_MANAGER", "FIN"))  # 둘 다 없음: 작업이 있든 없든 같은 403
     refused = answers(app, uuid.uuid4())
     assert [(status, error["code"]) for status, error in refused] == [(403, "ROLE_REQUIRED")] * 2
@@ -80,23 +85,38 @@ def test_the_job_opens_the_door_without_an_upload_rule():
 def test_the_uploader_always_sees_the_own_job(doc):
     app, _ = app_with(feature_rules())
     act_as(app, who("EMPLOYEE", "FIN"))
-    assert answers(app, job_of(app, doc, uploader=1).job_id) == [(200, None)] * 2
+    assert answers(app, job_of(app, doc, uploader=1).job_id) == [(200, True)] * 2
 
 
-@pytest.mark.parametrize("uploader, sent", [(9, 1), (1, 2)])
-def test_the_stream_stops_when_the_document_goes_out_of_sight(monkeypatch, uploader, sent):
-    """SSE 를 보는 사이 다른 부서 A급이 된 문서. 올린 본인에게는 끝까지."""
-    monkeypatch.setattr(ingestion, "POLL_S", 0)
-    app, docs = app_with()
+def test_a_job_without_its_document_tells_the_trouble_and_nothing_about_the_document():
+    """시스템 관리자가 보는 다른 부서 A급의 실패한 작업: 어느 문서인지와 내용의 단서만 빠짐."""
+    app, _ = app_with()
+    job = job_of(app, "법무 A", status="failed")
+    job.doc_version, job.version_id, job.warnings, job.reject_reason, job.trace_id = "v1.2", str(uuid.uuid4()), ["WARN:PII_IN_REASON:phone_number"], "사유", "adm-1"
+    job.errors = ["OPS:STORE_ACCESS", "TEMP:RETRY_EXHAUSTED:TEMP:EMBED_TIMEOUT", "DATA:CONVERT_FAILED", "DATA:ACL_CHANGED", "DATA:PII_IN_HEADER:title:phone_number"]
+    act_as(app, who("COMPANY_ADMIN", "HR"))
+    whole = request(app, "GET", f"{URL}/{job.job_id}").json()
     act_as(app, who("ADMIN", "HR"))
+    blind = request(app, "GET", f"{URL}/{job.job_id}").json()
+    assert blind == whole | {"doc_id": None, "doc_version": None, "version_id": None, "warnings": [], "errors": [*job.errors[:3], "DATA:HIDDEN"]}
+    assert (blind["status"], blind["trace_id"], blind["accepted_at"]) == ("failed", "adm-1", job.accepted_at)
+
+
+@pytest.mark.parametrize("ctx, rules, uploader, shown", [
+    (who("ADMIN", "HR"), None, 9, ["재무 B", None]), (who("ADMIN", "HR"), None, 1, ["재무 B"] * 2), (who("DEPT_MANAGER", "FIN"), given("DEPT_MANAGER", "own_dept"), 9, ["재무 B"])])
+def test_the_stream_follows_the_document_as_it_changes(monkeypatch, ctx, rules, uploader, shown):
+    """SSE 를 보는 사이 법무팀 A급이 된 문서: 시스템 관리자에게는 문서가 빠지고, 올린 본인에게는 끝까지, 재무팀장에게는 닿지 않게 되어 닫힘."""
+    monkeypatch.setattr(ingestion, "POLL_S", 0)
+    app, docs = app_with(rules)
+    act_as(app, ctx)
     job = job_of(app, "재무 B", uploader, status="accepted")
     real, calls = app.state.intake.get, []
 
     async def get(job_id):
         calls.append(job_id)
         if len(calls) == 2:
-            docs["재무 B"], job.status = DocInfo("FIN", ("FIN",), "A"), "pending_review"
+            docs["재무 B"], job.status = DocInfo("LGL", ("LGL",), "A"), "pending_review"
         return await real(job_id)
     app.state.intake.get = get
     r = request(app, "GET", f"{URL}/{job.job_id}/events")
-    assert (r.status_code, r.text.count("event: status")) == (200, sent)
+    assert [json.loads(line[5:])["doc_id"] for line in r.text.splitlines() if line.startswith("data:")] == shown
