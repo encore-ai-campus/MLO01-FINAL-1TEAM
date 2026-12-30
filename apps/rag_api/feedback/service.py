@@ -6,7 +6,7 @@ from uuid import UUID
 from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest
 from rag_api.documents.service import HEAD_CHARS, parse_chunk_id
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, render
-from rag_api.qa.trail_store import Link, link, move_later
+from rag_api.qa.trail_store import Link, link
 from rag_shared.cleanse import protect_pii
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
@@ -30,7 +30,7 @@ INSERT INTO answer_feedback
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING feedback_id
 """
-# 이어진 신고만 이 칸을 씀: 칸이 없는 DB(증분 20261226_04 전)에서도 신고는 들어감
+# 이어진 신고만 이 칸을 씀: 칸이 없는 DB(증분 20261226_04 전)에서도 기록을 끄면(`off`) 신고가 들어감
 LINKED_INSERT_SQL = INSERT_SQL.replace("cited_version_ids)", "cited_version_ids, trace_id)").replace("$9)", "$9, $10)")
 
 
@@ -45,9 +45,7 @@ async def _readable(conn, who: Reader, ids: list[str]) -> dict[str, UUID]:
 
 
 def _left_out(link: Link, cited: Collection[UUID | None]) -> list[tuple[None, UUID | None]]:
-    """답변에 보였는데 신고에 적히지 않은 근거: 조각 번호 없이 판만. 답변을 잇다 실패했으면 있었는지 모르므로 판도 없는 칸 하나."""
-    if link.found is None:
-        return [(None, None)]
+    """답변에 보였는데 신고에 적히지 않은 근거: 조각 번호 없이 판만."""
     return [(None, version_id) for version_id in dict.fromkeys(doc.version_id for doc in link.shown) if version_id not in cited]
 
 
@@ -85,12 +83,11 @@ async def submit(pool, body: FeedbackRequest, who: Reader, trace_id: str, *, set
     ctx = who.ctx
 
     async with pool.acquire() as conn, conn.transaction():
-        answer = await link(conn, ctx.user_id, body.answer_trace_id, settings.record_mode)
+        answer_id = body.answer_trace_id if settings.record_mode != "off" else None  # 기록을 끄면 이을 답변이 없음
+        answer = await link(conn, ctx.user_id, answer_id, trace_id) if answer_id is not None else Link(False)
         cited = await _citations(conn, who, body.cited_chunk_ids, answer)
         cited += _left_out(answer, [version_id for _, version_id in cited])
         feedback_id = await conn.fetchval(LINKED_INSERT_SQL if answer.found else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
                                           texts["question"], texts["answer"], texts["comment"], body.feedback_type,
-                                          [chunk_id for chunk_id, _ in cited], [version_id for _, version_id in cited], *((body.answer_trace_id,) if answer.found else ()))
-    if answer.found is None:  # 신고가 커밋된 뒤에만: 되돌아갔으면 여기 오지 않음
-        move_later(pool, ctx.user_id, body.answer_trace_id)
+                                          [chunk_id for chunk_id, _ in cited], [version_id for _, version_id in cited], *((answer_id,) if answer.found else ()))
     return FeedbackAccepted(feedback_id=feedback_id, warnings=warnings, trace_id=trace_id)

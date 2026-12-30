@@ -127,7 +127,8 @@ async def qa_answers(body: QARequest, request: Request, ctx: Active) -> QARespon
              responses=error_responses({
                  400: ("VALIDATION_FAILED: 신고 입력에 저장할 수 없는 개인정보가 있음", FeedbackValidationError),
                  401: None, 403: "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정",
-                 413: None, 422: None, 429: None, 500: None, 503: None}))
+                 413: None, 422: None, 429: None, 500: None,
+                 503: "SERVICE_UNAVAILABLE: DB 장애 또는 답변 기록과 잇지 못함(신고는 남지 않음, 다시 보내면 됨)"}))
 async def post_feedback(body: FeedbackRequest, request: Request,
                         ctx: Annotated[AuthContext, Depends(require_feedback_user)]) -> FeedbackAccepted:
     tid = trace_id(request)

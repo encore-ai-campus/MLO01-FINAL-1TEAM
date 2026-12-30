@@ -3,6 +3,7 @@
 
 회사 설정 `answer_record.mode` 가 `feedback_only` 면 `answer_pending` 에 잠시 두고, `off` 면 쓰지 않음. 쓰지 못하면
 운영 로그 `audit.write_failed` 로 알리고(`audit/later.py`) 답변도 내보내지 않음(503, `adapters/qa.py`): 기록 없이 나간 답변이 없게.
+신고를 답변에 잇는 것(`link`)도 같음: 잇지 못하면 신고를 받지 않음(503).
 """
 import asyncio
 import json
@@ -12,11 +13,12 @@ from datetime import datetime
 from typing import NamedTuple
 from uuid import UUID
 
-from rag_api.audit.later import write_later, write_now
+from rag_api.audit.later import write_now
 from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.snapshot import AppSettingsSnapshot
 from rag_shared.audit import ShownDoc, got_answer, record, shown_docs
 from rag_shared.current_version import KST
+from rag_shared.errors import ApiError
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +55,7 @@ class Kept:
 
 class Link(NamedTuple):
     """피드백이 가리킨 답변. `shown` 은 그 답변이 화면에 보인 근거 문서."""
-    found: bool | None  # 실패해서 모르면 None
+    found: bool
     shown: tuple[ShownDoc, ...] = ()
 
 
@@ -87,29 +89,18 @@ async def _hold(conn, kept: Kept) -> None:
     await conn.execute(PENDING_SQL, kept.event["trace_id"], kept.user_id, kept.ip, kept.answered_at, _json(kept.event), kept.run)
 
 
-async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str) -> Link:
-    """피드백이 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변인지. 실패해서 모르면(`found` 가 None) 부르는 쪽이
-    트랜잭션을 마친 뒤 `move_later` 를 부름. 한 SAVEPOINT 라 무엇이 실패하거나 오래 걸려도 이 안의 일만 되돌아가고 신고는 들어감.
-    SAVEPOINT 를 만들고 푸는 문장은 시간 상한 밖: 그 문장이 끊기면 바깥 트랜잭션까지 못 쓰게 됨."""
-    if answer_trace_id is None or mode == "off":
-        return Link(False)
+async def link(conn, user_id: UUID, answer_trace_id: str, trace_id: str) -> Link:
+    """신고가 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변인지. 확인하지 못하면 503 을 내고, 부르는 쪽
+    트랜잭션이 되돌아가 신고도 옮기던 기록도 남지 않음: 번호가 빈 신고를 받아 두면 나중에 채울 길이 없음.
+    `trace_id` 는 신고 요청의 것: 503 을 받은 사람이 알려 주는 번호로 로그를 찾음."""
     try:
-        async with conn.transaction(), asyncio.timeout(LINK_LIMIT_S):
+        async with asyncio.timeout(LINK_LIMIT_S):
             found = await _move(conn, user_id, answer_trace_id) or await got_answer(conn, user_id, answer_trace_id)
             return Link(found, await shown_docs(conn, user_id, answer_trace_id) if found else ())
-    except Exception as e:  # 신고에 답변의 번호를 적지 못함. 기록을 잃은 것은 아님: 임시 줄은 `move_later` 가 옮기고, 그것도 실패하면 `audit.write_failed`
-        log.warning("답변과 피드백을 잇지 못함 %s", type(e).__name__,
-                    extra={"event": "feedback.link_failed", "trace_id": answer_trace_id, "code": type(e).__name__})
-        return Link(None)
-
-
-def move_later(pool, user_id: UUID, trace_id: str) -> None:
-    """잇지 못한 답변의 옮기기만 응답 뒤에 한 번 더: 신고는 이미 받아 다시 오지 않고, 임시 줄은 기한 뒤 지워짐. 옮길 줄이 없으면
-    아무 일도 없음. 그사이 다시 온 신고와는 같은 줄의 잠금으로 차례가 정해져 한쪽만 옮김."""
-    async def again(conn) -> None:
-        async with conn.transaction():
-            await _move(conn, user_id, trace_id)
-    write_later(pool, ACTION, trace_id, again)
+    except Exception as e:  # 원인은 이 한 줄로 알림: `from e` 면 오류 처리기가 같은 실패를 한 번 더 적음
+        log.warning("신고를 답변 %s 에 잇지 못함 %s", answer_trace_id, type(e).__name__,
+                    extra={"event": "feedback.link_failed", "trace_id": trace_id, "code": type(e).__name__})
+        raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from None
 
 
 async def _move(conn, user_id: UUID, trace_id: str) -> bool:
