@@ -98,7 +98,8 @@ FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 JOB_SQL = """
 SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by,
        coalesce(i.requires_review, FALSE) AS requires_review, i.source_format,
-       j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
+       j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts,
+       j.accepted_role, j.accepted_doc_type
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
 class PlanChanged(Exception):
@@ -126,6 +127,8 @@ class Claimed:
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
     convert_warnings: tuple[str, ...] = ()  # 바꾼 뒤에 채움. 판에 남김
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위(작업 행, 20261220_01). 배포 전에 예약된 작업은 None
+    accepted_role: str | None = None  # 접수 때 올린 사람의 역할과, 새 판이면 그때 문서의 종류(작업 행, 20261227_06)
+    accepted_doc_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -268,7 +271,8 @@ class Worker:
                                        requires_review=bool(r["requires_review"]), source_format=r["source_format"] or MARKDOWN,
                                        accepted_scope=None if r["accepted_security_level"] is None else {
                                            "security_level": r["accepted_security_level"],
-                                           "allowed_depts": list(r["accepted_allowed_depts"])})
+                                           "allowed_depts": list(r["accepted_allowed_depts"])},
+                                       accepted_role=r["accepted_role"], accepted_doc_type=r["accepted_doc_type"])
             except BaseException:
                 await self._unlock(conn, held)
                 raise

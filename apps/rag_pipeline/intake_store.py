@@ -64,6 +64,8 @@ class Reservation:
     requires_review: bool = False
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위 `{security_level, allowed_depts}`. 작업 행에 남아 재시도 · 복구에도 그대로
     source_format: str = MARKDOWN
+    accepted_role: str | None = None  # 접수 때 올린 사람의 역할(`user_account.role` 의 값). 게시 직전에 견줌(20261227_06)
+    accepted_doc_type: str | None = None  # 새 판이면 접수 때 문서의 종류. 새 문서는 None
 
 
 @dataclass
@@ -198,12 +200,14 @@ class PgIntake:
                    reservation.warnings, bool(reservation.requires_review), reservation.source_format) if reservation else (None,) * 6
             scope = reservation.accepted_scope if reservation else None
             accepted = (scope["security_level"], list(scope["allowed_depts"])) if scope else (None, None)
+            basis = (reservation.accepted_role, reservation.accepted_doc_type) if reservation else (None, None)
             await conn.execute("""
                 INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id,
                     reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
-                    reservation_requires_review, reservation_source_format, accepted_security_level, accepted_allowed_depts)
-                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-            """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted)
+                    reservation_requires_review, reservation_source_format, accepted_security_level, accepted_allowed_depts,
+                    accepted_role, accepted_doc_type)
+                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted, *basis)
         return doc_id
 
     async def prepare_put(self, job_id: str, sha256: str, size: int) -> None:
