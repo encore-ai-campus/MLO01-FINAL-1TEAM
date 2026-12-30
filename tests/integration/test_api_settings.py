@@ -905,7 +905,7 @@ async def _signed_in(monkeypatch, role: str):
                 return (await owner.fetchval("SELECT version FROM system_setting WHERE setting_key='active_packs'"),
                         await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action='pack_switch'"))
 
-            yield SimpleNamespace(owner=owner, client=client, reauth=reauth, switch=switch, state=state)
+            yield SimpleNamespace(owner=owner, app=app, secret=secret, client=client, reauth=reauth, switch=switch, state=state)
 
 
 def _refusal(response) -> tuple[int, str]:
@@ -952,4 +952,34 @@ def test_pack_reauth_refuses_an_employee_at_the_route(monkeypatch):
             for r in (await me.reauth(TO_ECOMMERCE), await me.switch(TO_ECOMMERCE, "x" * 43), await me.client.get(PACKS_URL)):
                 assert _refusal(r) == (403, "ROLE_REQUIRED")
             assert await me.state() == before
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("role", ["admin", "dept_manager"])
+def test_account_management_reauth_refuses_a_role_changed_meanwhile(monkeypatch, role):
+    """계정 관리의 두 경로 모두: 권한을 정할 때 읽은 역할이 재인증 때 달라졌으면 비밀번호가 맞아도 막힘."""
+    from rag_api.auth.login import COOKIE
+    from rag_api.auth.managed_accounts import reconfirm
+    from rag_shared.errors import ApiError
+
+    async def run():
+        async with _signed_in(monkeypatch, role) as me:
+            request = SimpleNamespace(app=me.app, cookies={COOKIE: me.client.cookies[COOKIE]}, client=SimpleNamespace(host="127.0.0.1"))
+            actor = {"user_id": EMP_ID, "role": role}
+            await reconfirm(request, actor, me.secret, me.owner)
+            await me.owner.execute("UPDATE user_account SET role='company_admin' WHERE user_id=$1", EMP_ID)
+            with pytest.raises(ApiError) as refused:
+                await reconfirm(request, actor, me.secret, me.owner)
+            assert (refused.value.http_status, refused.value.code) == (403, "REAUTH_REQUIRED")
+    asyncio.run(run())
+
+
+def test_reauth_looks_at_the_role_only_when_the_caller_names_one(monkeypatch):
+    """업무 팩은 역할을 넘기지 않으므로 전사 관리자도 본인 확인이 됨. `verify` 를 바로 불러도 같음."""
+    from rag_api.auth.login import COOKIE, digest
+
+    async def run():
+        async with _signed_in(monkeypatch, "company_admin") as me:
+            assert (await me.reauth(TO_ECOMMERCE)).status_code == 200
+            await me.app.state.login_service.verify("emp_set", me.secret, "127.0.0.1", reauth=(EMP_ID, digest(me.client.cookies[COOKIE])))
     asyncio.run(run())
