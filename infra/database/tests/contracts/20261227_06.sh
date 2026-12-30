@@ -5,6 +5,10 @@ psql_fixture() { docker exec -i --user postgres "$container" psql -XwqAt -U post
 mig_file="infra/database/migrations/v2.1/20261227_06_doc_align.sql"
 data_file="infra/database/proposals/v2.4/doc-align.data.sql"
 rollback_file="infra/database/proposals/v2.4/upload-formats-review.rollback.sql"
+# SHA-256 of the v21_guard_audit_action() body in $mig_file, and of the one before it (20261226_04), which the undo brings back.
+new_digest=3fe0db8f045b1d739740c7727cddf05bb70403af5598cde03cd31155482a27d6
+old_digest=530646f00a9f9f57ed7176996b25412e075d735fa03439948b764c179fee0e65
+digest="SELECT encode(sha256(convert_to(prosrc, 'UTF8')), 'hex') FROM pg_proc WHERE oid = 'public.v21_guard_audit_action()'::regprocedure AND proowner = 'rag_db_migrator'::regrole AND NOT prosecdef;"
 state() {
     psql_fixture -c "SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_check_setting_document_review_cycle(jsonb)'::regprocedure, 'public.fn_check_setting_upload_review_permissions(jsonb)'::regprocedure) ORDER BY 1"
     psql_fixture -c "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conname IN ('chk_system_setting_upload_formats', 'chk_pipeline_job_accepted_basis') ORDER BY conname"
@@ -150,7 +154,7 @@ test "$(state)" = "$before"
 
 # 7. upload_formats as the release before stored it, with the review list: the migration stops, names the key and leaves the row and
 #    the old check as they were. After the row is deleted it applies. The undo then gives a row of the new shape the review list the
-#    older release needs, every accepted format but md, under the old check, and leaves a row that already has one alone.
+#    older release needs, every accepted format but md, under the old check, and leaves a row that already has one alone. It brings back the audit guard that release starts on.
 review_row='{"allowed": ["md", "pdf", "docx"], "review": ["pdf"], "max_pages": 7, "timeout_seconds": 60}'
 undo() { sed -e '/^BEGIN;$/d' -e '/^COMMIT;$/d' "$rollback_file"; }  # its statements inside the transaction of this test
 test "$(grep -cxE 'BEGIN;|COMMIT;' "$rollback_file")" = 2
@@ -173,13 +177,14 @@ output=$({
     printf "DELETE FROM public.system_setting WHERE setting_key = 'upload_formats';\n"
     cat "$mig_file" "$mig_file"
     printf "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('upload_formats', '%s'::jsonb - 'review');\n" "$review_row"
+    printf '%s\n' "$digest"
     undo
     printf '%s\n' "$stored"
     undo
-    printf '%s\nROLLBACK;\n' "$stored"
+    printf '%s\n%s\nROLLBACK;\n' "$stored" "$digest"
 } | psql_fixture 2>/dev/null)
 undone='{"review": ["pdf", "docx"], "allowed": ["md", "pdf", "docx"], "max_pages": 7, "timeout_seconds": 60}'
-test "$output" = "$(psql_fixture -c "SELECT '$review_row'::jsonb::text")"$'\n'"$undone"$'\n'"$undone"
+test "$output" = "$(psql_fixture -c "SELECT '$review_row'::jsonb::text")"$'\n'"$new_digest"$'\n'"$undone"$'\n'"$undone"$'\n'"$old_digest"
 test "$(state)" = "$before"
 #    A ban the older release cannot read stops the undo, which names the setting and changes no row. An ordinary ban does not stop it.
 both="SELECT string_agg(setting_key || ' ' || version || ' ' || setting_value, E'\n' ORDER BY setting_key) FROM public.system_setting WHERE setting_key IN ('upload_formats', 'upload_review_permissions');"
