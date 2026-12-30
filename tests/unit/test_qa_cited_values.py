@@ -20,6 +20,27 @@ def sample(text=BODY, tier=1):
     return replace(chunk("P", tier=tier), content=text)
 
 
+@pytest.mark.parametrize(("source", "answer"), [
+    ("**10**일", "10일"), ("오전 11:00", "11:00"), ("100,000원", "10만 원"),
+    ("18:00", "오후 6시"), ("18:00", "18시"), ("09:30", "9시 30분"),
+    ("2027-02-28", "2027년 2월 28일"), ("３일", "3일"), ("9만 5천원", "95,000원"),
+    ("오전 12시", "00:00"), ("오후 12시", "12:00"), ("1.5만 원", "15,000원"),
+])
+def test_equivalent_notation(source, answer):
+    for a, b in [(source, answer), (answer, source)]:
+        kept = [(b, [0])]
+        assert ground(QUESTION, kept, [sample(a)], conflicts=False) == kept
+
+
+@pytest.mark.parametrize(("source", "answer"), [
+    ("9만 5천원", "3만 5천원"), ("오전 9시", "오후 9시"), ("18:05", "18시"),
+    ("7영업일", "7일"), ("2주", "14일"), ("1시간", "60분"), ("18시", "18시와 19시"),
+    ("2027-02-28", "2027년 2월 27일"), ("1만원", "1만원 또는 2만원"),
+])
+def test_distinct_or_partially_supported(source, answer):
+    assert not ground(QUESTION, [(answer, [0])], [sample(source)], conflicts=False)
+
+
 @pytest.mark.parametrize(("question", "body"), [
     (QUESTION, BODY),
     ("도서 대출은 며칠 이내에 반납하나요?", "도서 대출은 9일 이내에 반납한다."),
