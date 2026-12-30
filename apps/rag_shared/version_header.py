@@ -21,15 +21,20 @@ HEADER_KEYS = ("doc_id", "title", "doc_type", "source_tier", "knowledge_pack", "
                "allowed_depts", "security_level", "effective_from", "source_org", "source_url", "classification_method",
                "confidence_score", "review_reason", "step_prev", "step_next", "required_form_id")  # 5.1 의 순서
 
+HEAD_CHARS = 4096  # 머리말을 읽으려고 본문 앞에서 가져오는 글자 수. 이보다 긴 머리말은 읽을 수 없는 것으로 봄
 
 INT_TEXT = re.compile(r"[0-9]+")  # 정수로 읽는 글: ASCII 숫자만(자릿수 무관, 정제 스크립트와 같음). `²`·아랍 숫자는 문자열로 남아 검사가 값 오류로 돌려줌
+
+
+def _is_quoted(val: str, quote: str) -> bool:
+    return val.startswith(quote) and val.endswith(quote)
 
 
 def _scalar_or_list(raw: str) -> Any:
     val = raw.strip()
     if val.startswith("[") and val.endswith("]"):
         return [item for part in val[1:-1].split(",") if (item := part.strip().strip('"').strip("'"))]
-    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):  # 스크립트 그대로(`"` 한 글자면 빈 값)
+    if _is_quoted(val, '"') or _is_quoted(val, "'"):  # 스크립트 그대로(`"` 한 글자면 빈 값)
         return val[1:-1]
     return int(val) if INT_TEXT.fullmatch(val) else val  # `isdigit` 은 "²"·아랍 숫자도 참이고, 4,300자리를 넘으면 int 가 거절(ValueError → 읽기 오류)
 
@@ -44,7 +49,9 @@ def parse_source(text: str) -> tuple[dict[str, Any], str]:
     meta: dict[str, Any] = {}
     for line in m[1].splitlines():
         s = line.strip()
-        if not s or s.startswith("#") or ":" not in s:
+        if not s or s.startswith("#"):
+            continue
+        if ":" not in s:
             continue
         key, val = s.split(":", 1)
         val = val.strip()
@@ -80,6 +87,12 @@ def version_id(doc_id: str, doc_version: str, content_hash: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"rag-policy://document-version/{doc_id}::{doc_version}::{content_hash}"))
 
 
+def own_header(raw: str | None, doc_id: str) -> dict:
+    """`doc_id` 문서의 판 원문에서 읽은 머리말. 읽을 수 없거나 다른 문서의 머리말이면 빈 값."""
+    head = header_or_empty(raw or "")
+    return head if head.get("doc_id") == doc_id else {}
+
+
 def render_header(meta: Mapping[str, Any]) -> str:
     """5.1 버전 머리말(`---` 두 줄 포함). 키와 순서는 HEADER_KEYS 로 고정하고 없는 키는 null."""
     head = yaml.safe_dump({k: meta.get(k) for k in HEADER_KEYS}, allow_unicode=True, sort_keys=False,
@@ -96,4 +109,20 @@ def split_header(raw: str) -> tuple[dict, str]:
         meta = yaml.safe_load(m[1])
     except yaml.YAMLError:
         meta = None
-    return (meta if isinstance(meta, dict) else {}), raw[m.end():]
+    return (meta if isinstance(meta, dict) else {}), body_of(raw)
+
+
+def body_of(raw: str) -> str:
+    """머리말을 뗀 본문. 머리말을 해석하지 않아 내용이 깨진 판도 본문은 뗌."""
+    m = HEADER.match(raw)
+    return raw[m.end():] if m else raw
+
+
+def header_or_empty(raw: str) -> dict:
+    """머리말. 깨진 날짜 · 너무 깊은 글처럼 `split_header` 가 예외를 내는 것도 `{}`.
+    열람을 판정하는 자리에는 `{}` 가 누구에게나 닫힘일 때만 씀(지난 판). 검수 화면(`_review_access`)은 ADMIN 을 통과시키므로 쓰지 않음:
+    지금은 오류로 끝나는 못 읽은 대기 판의 본문이 열리게 됨."""
+    try:
+        return split_header(raw)[0]
+    except (ValueError, RecursionError):
+        return {}

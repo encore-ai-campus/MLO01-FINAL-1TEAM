@@ -2,8 +2,7 @@
 import asyncio
 import inspect
 import logging
-import re
-from collections.abc import Sequence
+import time
 from datetime import date
 from functools import lru_cache
 
@@ -12,6 +11,7 @@ from rag_api.knowledge_engine.acl import (AccessFilter, SearchCriteria, access_f
                                           authorization_scope, hidden_predicate, usable_concepts)
 from rag_api.knowledge_engine.graph import (MAX_GRAPH_HOPS, _referenced_ids, _step_doc_ids, build_graph_meta,
                                             collect_graph_edges, filter_graph)
+from rag_api.knowledge_engine.laws import LAW_TOP_K, fuse_laws, rank_laws
 from rag_api.knowledge_engine.ports import (Embedder, GraphStore, IndexUnavailable, KeywordHit, KeywordIndex,
                                             LawIndex, LawRow, VectorHit, VectorIndex)
 from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept, RelatedLaw,
@@ -19,12 +19,11 @@ from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, Ke
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
 from rag_api.shared.config import Config
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+from rag_shared.review_cycle import review_due_on
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
-LAW_TOP_K, RELATED_LAWS_MAX = 15, 3  # 법령 채널마다 상위 15(04 v2.1 4.3 4번), 응답은 법령 3건(search_documents.md 3절)
-# 법령 하나를 여러 파일로 나눠 doc_code 끝에 -Pnn, 제목 끝에 " (n/m)" 이 붙음(v2.1 데이터: 735행 = 188 법령, 뗀 코드가 raw_uri·제목과 1:1)
-LAW_PART, TITLE_PART = re.compile(r"-P\d+$"), re.compile(r" \(\d+/\d+\)$")
 
 
 @lru_cache(maxsize=4096)
@@ -116,31 +115,11 @@ async def gather_or_cancel(*aws):
         raise
 
 
-def fuse_laws(keyword_rows: Sequence[LawRow], vector_rows: Sequence[LawRow] | None, k: int, chars: int,
-              min_cosine: float) -> list[RelatedLaw]:
-    """법령 조각을 RRF(가중치 없이 1/(k+순위) 합)로 합쳐 법령마다 가장 높은 조각 하나, 앞 RELATED_LAWS_MAX 건.
-    법령은 doc_code 끝 -Pnn 을 뗀 값으로 묶음(나눈 파일이 여러 칸을 차지하지 않게, 백엔드 결정). 응답 doc_code 는 맞은 부분 값 그대로,
-    제목은 끝 " (n/m)" 만 뗌(머리표 [법령 원문]·[행정규칙·고시] 는 둠).
-    노출 하한(18차 회신 2절 2): 벡터 채널에서 코사인(1 - 거리)이 `min_cosine` 이상인 조각이 하나라도 있는 법령만. 임베딩이 없어
-    벡터 채널을 못 돌면(`vector_rows` None) 키워드 일치 점수(bm25) > 0 인 법령만. 넘는 법령이 없으면 빈 목록. 순서는 RRF 그대로."""
-    if vector_rows is None:
-        shown = {LAW_PART.sub("", r.doc_code) for r in keyword_rows if (r.bm25 or 0) > 0}
-        vector_rows = []
-    else:  # 근거 부족 판정의 코사인과 같은 계산(1 - 거리, 기준보다 작으면 뺌)
-        shown = {LAW_PART.sub("", r.doc_code) for r in vector_rows
-                 if r.distance is not None and not 1 - r.distance < min_cosine}
-    score: dict[str, float] = {}
-    rows: dict[str, LawRow] = {}
-    for ranked in (keyword_rows, vector_rows):
-        for rank, r in enumerate(ranked, 1):
-            score[r.chunk_id] = score.get(r.chunk_id, 0.0) + 1 / (k + rank)
-            rows[r.chunk_id] = r
-    best: dict[str, LawRow] = {}
-    for cid in sorted(score, key=lambda c: (-round(score[c], 12), c)):  # 동점은 조각 ID(fuse 와 같은 1 ulp 처리)
-        if (law := LAW_PART.sub("", rows[cid].doc_code)) in shown:
-            best.setdefault(law, rows[cid])
-    return [RelatedLaw(r.doc_code, TITLE_PART.sub("", r.title), r.law_version, r.section_path, r.content[:chars], r.effective_from)
-            for r in list(best.values())[:RELATED_LAWS_MAX]]
+async def wait_out(started: float, least_ms: int) -> None:
+    """`started`(단조 시계)부터 적어도 `least_ms` 가 지난 때까지 기다림. 색인을 점수 순서로 읽는 찾기는 볼 수 없는 문서에 많은 낱말일수록
+    오래 걸려, 그 시간으로 못 보는 문서의 낱말을 짐작하지 못하게 함. 이보다 오래 걸린 찾기는 가리지 못함."""
+    if (left := started + least_ms / 1000 - time.monotonic()) > 0:
+        await asyncio.sleep(left)
 
 
 def _accepts_pack_kwarg(embedder: Embedder) -> bool:
@@ -168,7 +147,14 @@ class KnowledgeEngine:
         self._embedder_accepts_pack = _accepts_pack_kwarg(embedder)
 
     async def retrieve(self, q: RetrievalQuery, ctx: AuthContext, *, today: date) -> RetrievalResult:
-        """`today`(한국 날짜)는 현행 판 조건의 "오늘". 부르는 쪽이 요청마다 한 번 계산해 배지와 같은 값을 넘김(기본값 없음: 빠뜨리면 TypeError)."""
+        """`today`(한국 날짜)는 현행 판 조건의 "오늘". 부르는 쪽이 요청마다 한 번 계산해 배지와 같은 값을 넘김(기본값 없음: 빠뜨리면 TypeError).
+        빨리 끝나도 `search_min_ms` 는 걸림(`wait_out`). 기다리는 동안 DB 연결을 쥐지 않고, 실패는 기다리지 않음."""
+        started = time.monotonic()
+        result = await self._retrieve(q, ctx, today)
+        await wait_out(started, self.cfg.search_min_ms)
+        return result
+
+    async def _retrieve(self, q: RetrievalQuery, ctx: AuthContext, today: date) -> RetrievalResult:
         cfg = self.cfg
         packs = active_packs(ctx, q.include_benchmark)
         flt = access_filter(ctx, packs, today, dept_filter=q.dept_filter, doc_types=q.doc_types,
@@ -351,6 +337,27 @@ class KnowledgeEngine:
             return []
         return fuse_laws(keyword_rows, vector_rows, self.cfg.rrf_k, self.cfg.snippet_chars, self.cfg.insufficient_cosine_min)
 
+    async def find_laws(self, text: str, *, pack: str, on: date, k: int) -> tuple[list[LawRow], Status]:
+        """조문 찾기(조회 API): `on` 에 시행 중인 판의 조각을 순위대로, 바뀌지 않는 번호가 있는 법만. 관련 법령과 같은 채널과 노출 하한.
+        채널 하나가 죽으면 남은 것으로, 둘 다 죽으면 `IndexUnavailable`(문서 검색과 같음)."""
+        async def by_vector() -> list[LawRow] | None:
+            vector = await self._embed(text, pack=pack)
+            return None if vector is None else await self.laws.vector(on, vector, k, numbered=True)
+        keyword_rows, vector_rows = await gather_or_cancel(
+            self._law_lane(self.laws.keyword(on, " ".join(tokenize_ko(text)), k, numbered=True)), self._law_lane(by_vector()))
+        if keyword_rows is None and vector_rows is None:
+            raise IndexUnavailable("모든 법령 검색 채널을 사용할 수 없습니다")
+        status = Status(keyword_rows is None or vector_rows is None, ("EMBEDDING_UNAVAILABLE",) if vector_rows is None else ())
+        return rank_laws(keyword_rows or [], vector_rows, self.cfg.rrf_k, self.cfg.insufficient_cosine_min), status
+
+    async def _law_lane(self, call) -> list[LawRow] | None:
+        try:
+            return await call
+        except IndexUnavailable as e:
+            code = type(e.__cause__ or e).__name__
+            log.warning("법령 채널 하나 실패, 남은 채널만 씀: %s", code, extra={"event": "search.fallback", "code": code})
+            return None
+
     async def _graph_meta(self, flt: AccessFilter, doc_ids: list[str]) -> dict[str, dict]:
         """문서 ID → 협업 그래프 메타(볼 수 있는 현행 문서만, 그래프가 있는 것만).
         외부 그래프 어댑터가 준 명제도 `assertion_id` 로 PG 원본(`verify_assertions`)에서 직접 검증합니다(P0-3)."""
@@ -411,9 +418,11 @@ class KnowledgeEngine:
         found = await self.store.hidden_docs(ctx, active_packs(ctx, False), today, ids)
         return {d: found[d] for d in ids if d in found}
 
-    async def unverified_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date) -> set[str]:
+    async def unverified_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
+                                 cycle: DocumentReviewCycle) -> set[str]:
         """응답에 낼 문서 중 낡은 현행 문서(`unverified` 배지, 경계 계약 4.11). 열람·현행 조건을 한 번 더 걸어 읽음."""
-        return await self.store.stale_docs(ctx, active_packs(ctx, True), list(dict.fromkeys(doc_ids)), today, self.cfg)
+        rows = await self.store.review_rows(ctx, active_packs(ctx, True), doc_ids, today)
+        return {r["doc_id"] for r in rows if review_due_on(r, cycle) < today}
 
     async def discoverable_hints(self, q: str, ctx: AuthContext, *, today: date) -> list[DiscoverHint]:
         """볼 수 없는 공개 표시 문서 중 제목이 질의와 겹치는 것(설계 §3). user·ACTIVE·비ADMIN 이 아니면 빈 목록."""

@@ -338,7 +338,7 @@ effective_from: "2026-12-01"
         intake.reserve = AsyncMock(wraps=intake.reserve)
         intake.record_intake = AsyncMock(wraps=intake.record_intake)
         app.state.intake = intake
-        app.state.s3 = Mock()
+        app.state.original_store = Mock()
         app.state.departments = {"FIN": True, "HR": True}
         app.state.lookup_doc = pg_lookup(pool)
 
@@ -369,7 +369,7 @@ effective_from: "2026-12-01"
             }
             intake.reserve.assert_not_called()
             intake.record_intake.assert_not_called()
-            app.state.s3.put_object.assert_not_called()
+            app.state.original_store.put_version.assert_not_called()
             assert not await pool.fetchval("SELECT count(*) FROM pipeline_job WHERE doc_lineage_key = $1", doc_id)
             assert not await pool.fetchval("SELECT count(*) FROM document_intake WHERE doc_lineage_key = $1", doc_id)
             return failed_tid

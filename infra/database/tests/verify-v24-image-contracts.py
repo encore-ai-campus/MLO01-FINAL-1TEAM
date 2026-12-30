@@ -62,12 +62,12 @@ async def verify_pipeline_acl_regressions(container, database):
 async def main():
     container, database = sys.argv[1:3]
     stage = sys.argv[3] if len(sys.argv) == 4 else None
-    stages = (None, "settings", "document-review", "ingest_accepted_scope")
+    stages = (None, "settings", "document-review", "ingest_accepted_scope", "upload-formats")
     if stage not in stages:
         raise ValueError(f"Unknown v2.4 rehearsal stage: {stage}")
     for role, followups in (
-        ("rag_app", ("review-tasks", "restore-results", "settings", "document-review")),
-        ("rag_pipeline", ("settings", "document-review", "ingest_accepted_scope")),
+        ("rag_app", ("review-tasks", "restore-results", "settings", "document-review", "upload-formats")),
+        ("rag_pipeline", ("settings", "document-review", "ingest_accepted_scope", "upload-formats")),
     ):
         conn = FixtureConnection(container, database, role)
         await verify_v24(conn, role)

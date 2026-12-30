@@ -8,7 +8,8 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["document_workflow_policy", "admin_features", "feedback_policy", "input_pii_policy",
-                          "ontology_policy", "retention_policy"]
+                          "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
+                          "law_sync", "upload_formats"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -30,6 +31,55 @@ def test_defaults_match_current_behavior():
     assert onto.change_requests.enabled is True and onto.change_requests.roles == ("DEPT_MANAGER",)
     assert DEFAULTS["retention_policy"].model_dump() == {"chunk_keep_versions": 5, "chunk_keep_years": 3,
                                                          "audit_db_keep_quarters": 4, "job_result_keep_days": 90}
+    assert DEFAULTS["document_review_cycle"].model_dump(mode="json") == CYCLE
+    assert DEFAULTS["document_terms"].turn_on_after_grade_a is False
+    assert DEFAULTS["law_sync"].model_dump(mode="json") == {"enabled": True, "extra_law_ids": [], "excluded_law_ids": []}
+    assert DEFAULTS["upload_formats"].model_dump(mode="json") == FORMATS
+
+
+FORMATS = {"allowed": ["md", "docx", "hwpx", "pdf"], "review": ["docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60}
+
+
+@pytest.mark.parametrize("change", [{"allowed": ["md"], "review": []}, {"review": ["md"]}, {"max_pages": 1, "timeout_seconds": 5},
+                                    {"max_pages": 600, "timeout_seconds": 300}])
+def test_upload_formats_accepts_the_ends_and_markdown_only(change):
+    assert parse_setting("upload_formats", FORMATS | change).model_dump(mode="json") == FORMATS | change
+
+
+@pytest.mark.parametrize("raw", [
+    *({k: v for k, v in FORMATS.items() if k != name} for name in FORMATS), FORMATS | {"typo": 1},
+    FORMATS | {"allowed": ["docx", "hwpx", "pdf"]}, FORMATS | {"allowed": ["md"]}, FORMATS | {"allowed": ["md", "md"], "review": []},
+    FORMATS | {"allowed": ["md", "hwp"], "review": []}, FORMATS | {"review": ["pdf", "pdf"]}, FORMATS | {"review": None},
+    *(FORMATS | {"max_pages": v} for v in (0, 601, "300", 300.0)), *(FORMATS | {"timeout_seconds": v} for v in (4, 301, True))])
+def test_upload_formats_rejects_what_the_db_check_rejects(raw):
+    with pytest.raises(ValidationError):
+        parse_setting("upload_formats", raw)
+
+
+RULE = {"doc_types": ["official_policy"], "chapters": ["ch01"], "months": 12}
+CYCLE = {"default_months": 6, "rules": [RULE], "expiry_notice_days": 30}
+
+
+@pytest.mark.parametrize("change", [
+    {"default_months": 1, "expiry_notice_days": 1, "rules": []}, {"default_months": 120, "expiry_notice_days": 365},
+    {"rules": [RULE | {"chapters": []}, RULE | {"doc_types": ["ojt_guide", "benchmark_reference"], "months": 1}]}])
+def test_review_cycle_accepts_the_ends_and_a_rule_for_a_whole_document_type(change):
+    assert parse_setting("document_review_cycle", CYCLE | change).model_dump(mode="json") == CYCLE | change
+
+
+@pytest.mark.parametrize("raw", [
+    *({k: v for k, v in CYCLE.items() if k != name} for name in CYCLE),  # 빠진 칸을 기본으로 채우지 않음
+    *(CYCLE | {"rules": [{k: v for k, v in RULE.items() if k != name}]} for name in RULE),
+    CYCLE | {"typo": 1}, CYCLE | {"rules": [RULE | {"typo": 1}]}, CYCLE | {"rules": RULE}, CYCLE | {"rules": None},
+    *(CYCLE | {"default_months": v} for v in (0, 121, 6.0, "6", True, None)),
+    *(CYCLE | {"expiry_notice_days": v} for v in (0, 366)),
+    *(CYCLE | {"rules": [RULE | {"months": v}]} for v in (0, 121)),
+    *(CYCLE | {"rules": [RULE | {"doc_types": v}]} for v in ([], ["law"], ["ojt_guide", "ojt_guide"])),
+    *(CYCLE | {"rules": [RULE | {"chapters": v}]} for v in ([""], [" ch01"], ["ch01\u3000"], ["ch01", "ch01"], [1])),
+])
+def test_review_cycle_rejects_what_the_db_check_rejects(raw):
+    with pytest.raises(ValidationError):
+        parse_setting("document_review_cycle", raw)
 
 
 RETENTION = {"chunk_keep_versions": 5, "chunk_keep_years": 3, "audit_db_keep_quarters": 4, "job_result_keep_days": 90}
@@ -118,3 +168,18 @@ def test_parse_accepts_db_json_text_and_rejects_unknown_key():
     with pytest.raises(KeyError):
         parse_setting("active_packs", {})
     assert set(LABELS) == set(DEFAULTS["input_pii_policy"].block_types) | set(DEFAULTS["input_pii_policy"].mask_types)
+
+
+LAWS = {"enabled": False, "extra_law_ids": ["001872", "ADM-21828"], "excluded_law_ids": ["000001"]}
+
+
+def test_law_sync_accepts_law_and_rule_numbers():
+    assert parse_setting("law_sync", LAWS).model_dump(mode="json") == LAWS
+
+
+@pytest.mark.parametrize("raw", [
+    *({k: v for k, v in LAWS.items() if k != name} for name in LAWS), LAWS | {"typo": 1}, LAWS | {"enabled": "true"},
+    *(LAWS | {"extra_law_ids": v} for v in (["1872"], ["ADM-021828"], ["001872\n"], [1872], "001872", None, ["001873", "001873"], ["000001"]))])
+def test_law_sync_rejects_what_the_db_check_rejects(raw):
+    with pytest.raises(ValidationError):
+        parse_setting("law_sync", raw)

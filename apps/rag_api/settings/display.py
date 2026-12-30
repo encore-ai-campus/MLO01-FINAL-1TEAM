@@ -1,0 +1,20 @@
+"""문서를 보여 주는 서비스(검색 · 원문 보기)가 쓰는 회사 설정 묶음."""
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from fastapi import Request
+
+from rag_api.settings.snapshot import request_departments
+from rag_shared.policy_settings import request_policy
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+
+
+@dataclass(frozen=True)
+class DisplaySettings:
+    """요청 하나가 쓰는 값: 요청에 고정한 스냅샷에서 읽음."""
+    departments: Mapping[str, str]  # 부서 코드 → 표시 이름
+    review_cycle: DocumentReviewCycle  # `unverified` 배지
+
+
+def request_display(request: Request) -> DisplaySettings:
+    return DisplaySettings(request_departments(request), request_policy(request, "document_review_cycle"))

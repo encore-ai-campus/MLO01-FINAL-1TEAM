@@ -9,11 +9,18 @@ from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
+from rag_shared.upload_formats import HEADER_KEY
+
 DOC_ID = re.compile(r"[A-Z0-9]+(?:-[A-Z0-9]+)*")  # 영문 대문자·숫자를 `-` 로 이음
-DOC_ID_MAX = 64
+DOC_ID_MAX = 64  # document.doc_id VARCHAR(64)(DB 열 폭)
+DOC_VERSION_MAX = 32  # document_version.doc_version VARCHAR(32)(DB 열 폭)
+CHUNK_ID_MAX = 128  # chunk.chunk_id VARCHAR(128)(DB 열 폭)
 TITLE_MAX = 255
+SOURCE_ORG_MAX = 128  # document_version.source_org VARCHAR(128)(DB 열 폭)
 DEPT_CODE_MAX = 32  # department.dept_code VARCHAR(32)(DB 열 폭)
 DOC_TYPES = ("official_policy", "standard_template", "ojt_guide", "benchmark_reference")
+# 머리말 없는 새 문서의 번호 접두사 ← 문서 종류(명세 v0.5 2절, 18차 1절 2). `{접두사}-{소관 부서}-{순번}`
+ID_PREFIX = {"official_policy": "IT", "ojt_guide": "IT", "standard_template": "STD", "benchmark_reference": "BM"}
 KNOWLEDGE_PACKS = ("base", "it_service", "ecommerce", "benchmark")
 CLASSIFICATION_METHODS = ("manual_frontmatter", "auto_dict_rule")
 SECURITY_LEVELS = ("A", "B", "C", "D")
@@ -143,7 +150,8 @@ def _check_header_optional(meta: Mapping[str, Any], *, require_effective_from: b
     for key in ("effective_from", "effective_to"):
         if present(key) and not _is_date(meta[key]):
             bad(key)
-    if present("source_org") and not isinstance(meta["source_org"], str):
+    org = meta.get("source_org")
+    if present("source_org") and not (isinstance(org, str) and len(org) <= SOURCE_ORG_MAX):
         bad("source_org")
     if present("source_url") and not _is_url(meta["source_url"]):
         bad("source_url")
@@ -206,6 +214,8 @@ def validate_source(meta: Mapping[str, Any], *, departments: Mapping[str, bool])
             bad("security_level")
 
     errors.extend(_check_header_optional(meta, require_effective_from=True))
+    if HEADER_KEY in meta:  # 서버만 적는 칸
+        bad(HEADER_KEY)
 
     warnings = [f"WARN:UNKNOWN_KEY:{k}" for k in meta if k not in KNOWN_KEYS]
     return errors, warnings

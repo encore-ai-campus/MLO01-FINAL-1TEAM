@@ -28,10 +28,10 @@ from rag_api.documents.admin.common import (
     valid_pending_doc_type,
 )
 from rag_api.documents.service import audit_later, denial_detail, not_found
-from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import DocumentWorkflowPolicy, evaluate_review
 
@@ -42,7 +42,7 @@ async def reject_version(
     version_id: UUID,
     body: RejectVersionRequest,
     ctx: AuthContext,
-    cfg: Config,
+    cycle: DocumentReviewCycle,
     trace_id: str,
     *,
     ip: str | None,
@@ -138,7 +138,7 @@ async def reject_version(
             conn, ctx, doc_id, policy=policy, include_designated=True, require_pending_for_designated=False
         )
 
-    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
+    summary = build_document(updated_doc, updated_versions, day, cycle, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
 
@@ -147,7 +147,7 @@ async def abandon_document(
     doc_id: str,
     body: OptionalReasonRequest,
     ctx: AuthContext,
-    cfg: Config,
+    cycle: DocumentReviewCycle,
     trace_id: str,
     *,
     ip: str | None,
@@ -161,7 +161,7 @@ async def abandon_document(
 
     async with pool.acquire() as conn, conn.transaction():
         doc, versions = await _fetch_doc_and_versions(conn, ctx, doc_id, lock=True, policy=policy)
-        current_view = build_document(doc, versions, day, cfg, ctx=ctx, policy=policy)
+        current_view = build_document(doc, versions, day, cycle, ctx=ctx, policy=policy)
         if current_view.state != "draft":
             raise _conflict("NOT_DRAFT", "다듬는 중(draft) 상태의 문서만 버릴 수 있습니다.")
 
@@ -177,7 +177,7 @@ async def abandon_document(
         await audit.record(conn, "doc_abandon", ctx.user_id, None, detail, ip)
         updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
 
-    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
+    summary = build_document(updated_doc, updated_versions, day, cycle, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
 
@@ -186,7 +186,7 @@ async def unpublish_document(
     doc_id: str,
     body: UnpublishRequest,
     ctx: AuthContext,
-    cfg: Config,
+    cycle: DocumentReviewCycle,
     trace_id: str,
     *,
     ip: str | None,
@@ -237,7 +237,7 @@ async def unpublish_document(
         )
         updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
 
-    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
+    summary = build_document(updated_doc, updated_versions, day, cycle, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
 
@@ -246,7 +246,7 @@ async def extend_document(
     doc_id: str,
     body: ExtendRequest,
     ctx: AuthContext,
-    cfg: Config,
+    cycle: DocumentReviewCycle,
     trace_id: str,
     *,
     ip: str | None,
@@ -267,7 +267,7 @@ async def extend_document(
             raise _conflict("NO_CURRENT", "연장할 현행 판이 없습니다.")
 
         if cur["effective_to"] == body.effective_to:
-            summary = build_document(doc, versions, day, cfg, ctx=ctx, policy=policy)
+            summary = build_document(doc, versions, day, cycle, ctx=ctx, policy=policy)
             return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
         await conn.execute(
@@ -289,7 +289,7 @@ async def extend_document(
         await audit.record(conn, "doc_extend", ctx.user_id, None, detail, ip)
         updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
 
-    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
+    summary = build_document(updated_doc, updated_versions, day, cycle, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
 
@@ -298,7 +298,7 @@ async def expire_document(
     doc_id: str,
     body: OptionalReasonRequest,
     ctx: AuthContext,
-    cfg: Config,
+    cycle: DocumentReviewCycle,
     trace_id: str,
     *,
     ip: str | None,
@@ -317,7 +317,7 @@ async def expire_document(
             raise _conflict("NO_CURRENT", "종료할 현행 판이 없습니다.")
 
         if cur["effective_to"] == day:
-            summary = build_document(doc, versions, day, cfg, ctx=ctx, policy=policy)
+            summary = build_document(doc, versions, day, cycle, ctx=ctx, policy=policy)
             return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
         await conn.execute(
@@ -339,7 +339,7 @@ async def expire_document(
         await audit.record(conn, "doc_expire", ctx.user_id, None, detail, ip)
         updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
 
-    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
+    summary = build_document(updated_doc, updated_versions, day, cycle, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=warnings, trace_id=trace_id)
 
 
@@ -347,7 +347,7 @@ async def verify_document(
     pool,
     doc_id: str,
     ctx: AuthContext,
-    cfg: Config,
+    cycle: DocumentReviewCycle,
     trace_id: str,
     *,
     ip: str | None,
@@ -397,5 +397,5 @@ async def verify_document(
         )
         updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
 
-    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
+    summary = build_document(updated_doc, updated_versions, day, cycle, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=[], trace_id=trace_id)

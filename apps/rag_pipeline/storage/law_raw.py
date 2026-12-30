@@ -1,0 +1,33 @@
+"""법령 원본(법제처의 답 그대로) 보관의 S3 구현(경계 계약 1.2: `law/<doc_code>/<law_version>.<형식>`)."""
+import hashlib
+from typing import Any
+
+from rag_pipeline.config import Config
+from rag_pipeline.storage.s3 import make_s3_client, put_new, read_object
+
+CONTENT_TYPES = {"json": "application/json; charset=utf-8", "xml": "application/xml; charset=utf-8"}
+
+
+def law_raw_key(doc_code: str, law_version: str, suffix: str) -> str:
+    return f"law/{doc_code}/{law_version}.{suffix}"
+
+
+class S3LawRawStore:
+    def __init__(self, client: Any, bucket: str, *, kms_key_id: str | None = None) -> None:
+        self._client, self.bucket = client, bucket
+        self._encryption = {"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": kms_key_id} if kms_key_id else {}
+
+    def close(self) -> None:
+        self._client.close()
+
+    def put_once(self, key: str, data: bytes) -> str | None:
+        kind = CONTENT_TYPES[key.rpartition(".")[2]]
+        written = put_new(self._client, data, hashlib.sha256(data).hexdigest(), Bucket=self.bucket, Key=key, ContentType=kind,
+                          **self._encryption)
+        if written is None and read_object(self._client, Bucket=self.bucket, Key=key) != data:
+            return None
+        return f"s3://{self.bucket}/{key}"
+
+
+def build_law_raw_store(cfg: Config, bucket: str) -> S3LawRawStore:
+    return S3LawRawStore(make_s3_client(cfg), bucket, kms_key_id=cfg.kms_key_id)

@@ -2,6 +2,7 @@
 import json
 import logging
 
+from rag_shared import logs
 from rag_shared.logs import JsonFormatter
 
 
@@ -36,3 +37,17 @@ def test_setting_and_audit_action_diagnostics_reach_the_json_line():
     out = line(event="settings.refresh_failed", key="admin_features", version=3, actor="nope")
     assert (out["key"], out["version"]) == ("admin_features", 3) and "actor" not in out
     assert line(event="db.privilege_missing", action="policy_update", code="42501")["action"] == "policy_update"
+
+
+def test_access_log_has_no_search_words(caplog, monkeypatch):
+    access = logging.getLogger("uvicorn.access")
+    monkeypatch.setattr(access, "filters", [])
+    monkeypatch.setattr(logging.getLogger(), "handlers", [])
+    logs.setup("test")
+    logs.setup("test")
+    access.addHandler(caplog.handler)
+    try:
+        access.warning('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", "/api/v1/laws?q=%EC%97%B0%EC%B0%A8", "1.1", 200)
+    finally:
+        access.removeHandler(caplog.handler)
+    assert caplog.messages[0] == '127.0.0.1:1 - "GET /api/v1/laws HTTP/1.1" 200' and len(access.filters) == 1

@@ -491,12 +491,15 @@ class AccessContract(unittest.TestCase):
                     self.assertEqual(scope["item"], ISSUE)
                     self.assertEqual(scope["recipients"], {USER: U})
                     self.assertNotIn(CFG.api_key, str(scope))
-                    reply = dict(scope=scope, all_viewers_can_read=True, not_private=True, mapping_verified=True)
+                    reply = dict(scope=scope, all_viewers_can_read=True, not_private=True, mapping_verified=True,
+                                 valid_until=relay.time.monotonic()+1)
                     reply.update(changes)
                     return io.BytesIO(json.dumps(reply).encode())
                 peer.makefile.side_effect = answer
                 return relay.audience_allowed(CFG, ev, DESTS[PERSONAL], {USER: U})
             self.assertTrue(check())
+            for expiry in (None,0,relay.time.monotonic()+60):
+                self.assertFalse(check(valid_until=expiry))
             for key in ("all_viewers_can_read", "not_private", "mapping_verified", "scope"):
                 self.assertFalse(check(**{key: False}))
             peer.getsockopt.return_value = struct.pack("3i", 10, 1000, 0)

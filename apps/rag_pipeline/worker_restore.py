@@ -2,19 +2,26 @@
 import asyncio
 from datetime import timedelta
 
-from botocore.exceptions import BotoCoreError, ClientError
-
 from rag_pipeline.chunk_history import (demote_version_chunks, promote_version_chunks,
                                         retag_current_version_chunks)
-from rag_pipeline.document_archive import (ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks,
-                                           archive_uri, read_archive)
+from rag_pipeline.document_archive import ARCHIVE_IO_TIMEOUT_S, VERSIONS_SQL, archive_chunks
 from rag_pipeline.index_dictionary import lock_dictionary
+from rag_pipeline.publish import ChunkOwner, insert_chunks, point_to_version
 from rag_pipeline.restore_request import RestoreRequest
+from rag_pipeline.review_flags import set_review_flags
+from rag_pipeline.storage import (
+    StorageAddressError,
+    StorageContentError,
+    StorageError,
+    StorageNotFoundError,
+    VersionRef,
+    store_error_code,
+)
 from rag_shared.chunking import Chunk
 from rag_shared.embed_tokens import count_embed_tokens
 from rag_shared.embedding import embed_text
 from rag_shared.source_check import CLASSIFICATION_METHODS, DOC_TYPES, approval_scope_fits, is_valid_title, validate_header_fields
-from rag_shared.version_header import split_header
+from rag_shared.version_header import own_header
 
 
 def _job_error(code: str) -> Exception:
@@ -54,25 +61,15 @@ def restore_target_key(row) -> tuple:
 
 
 def restore_header(raw_markdown: str | None, doc_id: str) -> dict:
-    try:
-        head, _ = split_header(raw_markdown or "")
-    except (ValueError, RecursionError):
-        raise _job_error("DATA:ARCHIVE_INVALID") from None
-    if head.get("doc_id") != doc_id or not is_valid_title(head.get("title")):
+    head = own_header(raw_markdown, doc_id)
+    if not is_valid_title(head.get("title")):
         raise _job_error("DATA:ARCHIVE_INVALID")
     return head
 
 
 def approve_header(raw_markdown: str | None, doc_id: str) -> dict:
-    try:
-        head, _ = split_header(raw_markdown or "")
-    except (ValueError, RecursionError):
-        raise _job_error("DATA:HEADER_INVALID") from None
-    if (
-        head.get("doc_id") != doc_id
-        or head.get("classification_method") not in CLASSIFICATION_METHODS
-        or validate_header_fields(head)
-    ):
+    head = own_header(raw_markdown, doc_id)
+    if head.get("classification_method") not in CLASSIFICATION_METHODS or validate_header_fields(head):
         raise _job_error("DATA:HEADER_INVALID")
     return head
 
@@ -88,11 +85,7 @@ async def finish_approve(worker, conn, job, request: RestoreRequest, doc, target
         await demote_version_chunks(conn, job.doc_id, request.current_id)
     await conn.execute("UPDATE document_version SET version_status = 'active' WHERE version_id = $1", vid)
     updated_doc = {**doc, "title": head["title"], "knowledge_pack": head["knowledge_pack"]}
-    await worker._apply_published_metadata(
-        conn, job.doc_id, vid, head,
-        classification_method=head["classification_method"],
-        sync_quarter=target["sync_quarter"],
-    )
+    await point_to_version(conn, vid, head, target["sync_quarter"])
     await promote_version_chunks(conn, job.doc_id, vid, head, updated_doc)
     await worker._edges(conn, head, vid, updated_doc)
     await conn.execute(
@@ -102,7 +95,7 @@ async def finish_approve(worker, conn, job, request: RestoreRequest, doc, target
         "        OR (target_type = 'document' AND target_id = $3))",
         str(vid), request.requested_by, job.doc_id,
     )
-    await worker._set_review_flags(conn, updated_doc, None)
+    await set_review_flags(conn, updated_doc, None)
     await worker._finish(conn, job, "done", None, vid)
 
 
@@ -172,35 +165,35 @@ async def run_restore(worker, conn, job) -> None:
             await finish_restore(worker, conn, job, request, doc, target, head, vid)
             return
 
-    if not worker.archive_bucket or worker.archive_s3 is None:
+    if worker.archive_store is None:
         raise _job_error("OPS:ARCHIVE_UNCONFIGURED")
 
     if not target["chunk_archive_uri"]:
         raise _job_error("DATA:ARCHIVE_MISSING")
     if not (target["chunk_archive_version_id"] and target["chunk_archive_sha256"]):
         raise _job_error("SKIP:ARCHIVE_UNPINNED")
-    if target["chunk_archive_uri"] != archive_uri(worker.archive_bucket, vid):
+    if not worker.archive_store.matches_uri(vid, target["chunk_archive_uri"]):
         raise _job_error("DATA:ARCHIVE_INVALID")
     read_pin = (target["chunk_archive_uri"], target["chunk_archive_version_id"], target["chunk_archive_sha256"])
+    ref = VersionRef(target["chunk_archive_uri"], target["chunk_archive_version_id"])
     io_timeout = ARCHIVE_IO_TIMEOUT_S if getattr(worker, "archive_io_timeout_s", None) is None else worker.archive_io_timeout_s
     try:
         async with asyncio.timeout(io_timeout):
-            stored = await asyncio.to_thread(read_archive, worker.archive_s3, worker.archive_bucket, vid,
-                                             target["chunk_archive_version_id"], target["chunk_archive_sha256"])
+            raw_archive = await asyncio.to_thread(
+                worker.archive_store.read_pinned, ref, target["chunk_archive_sha256"],
+            )
         head = restore_header(target["raw_markdown"], job.doc_id)
-        archived = archive_chunks(stored.data, vid, job.doc_id, target["doc_version"])
+        archived = archive_chunks(raw_archive, vid, job.doc_id, target["doc_version"])
         chunks = tuple(
             Chunk(c["chunk_id"], c["section_path"], c["content"],
                   embed_text(head["title"], head.get("chapter_id"), head.get("chapter_name"), c["section_path"], c["content"]))
             for c in archived
         )
-    except ClientError as exc:
-        from rag_pipeline.worker import _s3_code
-        code = _s3_code(exc)
-        raise _job_error("DATA:ARCHIVE_MISSING" if code == "DATA:SOURCE_MISSING" else code) from None
-    except (BotoCoreError, TimeoutError):
-        raise _job_error("TEMP:S3_READ") from None
-    except (ValueError, KeyError, TypeError, RecursionError):
+    except StorageNotFoundError:
+        raise _job_error("DATA:ARCHIVE_MISSING") from None
+    except (StorageError, TimeoutError) as exc:
+        raise _job_error(store_error_code(exc)) from None
+    except (StorageContentError, StorageAddressError, ValueError, KeyError, TypeError, RecursionError):
         raise _job_error("DATA:ARCHIVE_INVALID") from None
     if any(count_embed_tokens(worker.tok, chunk.embed_text) > worker.embed_max_tokens for chunk in chunks):
         raise _job_error("DATA:EMBED_TOKEN_LIMIT")
@@ -227,5 +220,5 @@ async def run_restore(worker, conn, job) -> None:
             ready_pin = (ready["chunk_archive_uri"], ready["chunk_archive_version_id"], ready["chunk_archive_sha256"])
             if ready_pin != read_pin:
                 raise _job_error("SKIP:STATE_CHANGED")
-            await worker._insert_chunks(conn, job.doc_id, vid, head, chunks, vectors, document=doc)
+            await insert_chunks(conn, ChunkOwner(job.doc_id, vid, head, doc), chunks, [vectors[c.embed_text] for c in chunks])
         await finish_restore(worker, conn, job, request, doc, ready, head, vid)

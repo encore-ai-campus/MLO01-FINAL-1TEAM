@@ -5,10 +5,10 @@ import io
 import json
 import logging
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+from fakes import settings_snapshot
 from integration_common import apply_increment
 from test_api_feedback import add_version
 from test_api_feedback_review import add_feedback
@@ -20,7 +20,7 @@ from rag_api.documents import service as documents
 from rag_api.feedback import review
 from rag_shared.auth_context import get_auth_context
 from rag_shared.current_version import KST
-from rag_shared.policy_settings import DEFAULTS, parse_setting
+from rag_shared.policy_settings import parse_setting
 
 BASE = "/admin/v1/feedback/"
 EXPORT = BASE + "golden-candidates/export"
@@ -335,9 +335,8 @@ def test_golden_candidate_export(clock):
                 baseline = await cases()
                 for review_roles, role, dept in (({}, "ADMIN", "HR"), ({"ADMIN": {"scope": "own_dept"}}, "ADMIN", "HR"),
                                                  ({}, "ADMIN", None), ({}, "EMPLOYEE", "HR"), ({}, "EMPLOYEE", None)):
-                    api.app.state.settings_snapshot = SimpleNamespace(
-                        active_pack="it_service", feedback_policy=DEFAULTS["feedback_policy"],
-                        input_pii_policy=DEFAULTS["input_pii_policy"], admin_features=parse_setting("admin_features", {
+                    api.app.state.settings_snapshot = settings_snapshot(
+                        admin_features=parse_setting("admin_features", {
                             "feedback_review": {"roles": review_roles}, "golden_export": {"roles": ["ADMIN", "EMPLOYEE"]}}))
                     api.ctx = user(role=role, dept=dept)
                     assert await cases() == baseline, (review_roles, role, dept)

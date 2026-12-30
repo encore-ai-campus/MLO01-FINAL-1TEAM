@@ -9,7 +9,7 @@ from difflib import SequenceMatcher
 from typing import Any, NamedTuple
 
 from rag_api.auth.context import AuthContext
-from rag_api.contracts.common import ApiError, add_months
+from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import (
     AdminDocument,
     CurrentVersionSummary,
@@ -19,10 +19,11 @@ from rag_api.contracts.documents_admin import (
 )
 from rag_api.documents.service import HEAD_CHARS, not_found, version_level
 from rag_api.knowledge_engine.acl import visible_set
-from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason  # noqa: F401
 from rag_shared.current_version import KST
 from rag_shared.policy import GRADE_A
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+from rag_shared.review_cycle import review_due_on
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS, _grade_fits_depts, approval_scope_fits
 from rag_shared.sql import Sql, render
 from rag_shared.version_header import split_header
@@ -45,9 +46,12 @@ WHERE {scope}{extra}
 ORDER BY d.doc_id ASC
 """
 
-VERSIONS_FOR_DOCS_SQL = """
+_VERSION_ROW = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.pii_purged_at, v.uploaded_by, left(v.raw_markdown, {head}) AS head
+       v.effective_to, v.created_at, v.pii_purged_at, v.uploaded_by, v.source_format, v.convert_warnings,
+       left(v.raw_markdown, {head}) AS head"""  # 판 하나를 문서 모양으로 만들 때 읽는 칸(`build_document`)
+
+VERSIONS_FOR_DOCS_SQL = _VERSION_ROW + """
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
 WHERE {scope} AND d.doc_id = ANY({doc_ids}::text[])
@@ -62,18 +66,9 @@ FROM document d
 WHERE {scope} AND d.doc_id = {doc_id}
 """
 
-LOCK_DOC_SQL = """
-SELECT d.doc_id, d.title, d.doc_type, d.dept_owner, d.security_level, d.allowed_depts,
-       d.is_discoverable, d.review_reason, d.is_admin_review_needed, d.last_verified_at,
-       d.current_version_id, d.is_abandoned, d.abandoned_at, d.updated_at
-FROM document d
-WHERE {scope} AND d.doc_id = {doc_id}
-FOR UPDATE
-"""
+LOCK_DOC_SQL = GET_DOC_SQL + "FOR UPDATE\n"
 
-DETAIL_VERSIONS_SQL = """
-SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.pii_purged_at, v.uploaded_by, left(v.raw_markdown, {head}) AS head,
+DETAIL_VERSIONS_SQL = _VERSION_ROW + """,
        (EXISTS (SELECT 1 FROM chunk c WHERE c.version_id = v.version_id AND c.doc_id = d.doc_id)
         OR EXISTS (SELECT 1 FROM chunk_history ch WHERE ch.version_id = v.version_id AND ch.doc_id = d.doc_id)
        ) AS has_chunks
@@ -83,9 +78,7 @@ WHERE {scope} AND d.doc_id = {doc_id}
 ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 """
 
-DOC_VERSIONS_SQL = """
-SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.pii_purged_at, v.uploaded_by, left(v.raw_markdown, {head}) AS head,
+DOC_VERSIONS_SQL = _VERSION_ROW + """,
        v.content_hash, public.fn_parse_doc_version_key(v.doc_version) AS version_key
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
@@ -95,7 +88,7 @@ ORDER BY public.fn_parse_doc_version_key(v.doc_version) DESC, v.created_at DESC
 
 DIFF_VERSION_SQL = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.uploaded_by, v.content_hash, v.raw_markdown, left(v.raw_markdown, {head}) AS head
+       v.effective_to, v.created_at, v.uploaded_by, v.content_hash, v.source_format, v.pii_purged_at, v.raw_markdown, left(v.raw_markdown, {head}) AS head
 FROM document_version v
 JOIN document d ON d.doc_id = v.doc_id
 WHERE {scope} AND d.doc_id = {doc_id} AND v.version_id = {version_id}
@@ -332,6 +325,15 @@ def valid_pending_doc_type(meta: Mapping[str, Any]) -> str | None:
     return raw if isinstance(raw, str) and raw in DOC_TYPES else None
 
 
+def check_can_view_version(policy: DocumentWorkflowPolicy, ctx: AuthContext, doc: Mapping[str, Any], target: Mapping[str, Any]) -> None:
+    """검수하려고 판을 볼 수 있는지(변경점 · 바뀐 글 받기). 아니면 403. 문서 종류는 그 판의 머리말에서."""
+    meta, _ = split_header(target["raw_markdown"] or "")
+    decision = evaluate_review(policy, ctx, doc_dept_owner=doc["dept_owner"], doc_type=doc["doc_type"],
+                               pending_doc_type=valid_pending_doc_type(meta), uploaded_by=target["uploaded_by"], action="view")
+    if not decision.allowed:
+        raise ApiError(403, decision.error_code, decision.message)
+
+
 def _pending_reason_from_header(ver: Mapping[str, Any], fallback_reason: str | None) -> str | None:
     return _classify_reason(split_header(ver["head"])[0], fallback_reason)
 
@@ -340,7 +342,7 @@ def build_document(
     doc_row: Mapping[str, Any],
     versions: Sequence[Mapping[str, Any]],
     today: date,
-    cfg: Config,
+    cycle: DocumentReviewCycle,
     *,
     ctx: AuthContext | None = None,
     policy: DocumentWorkflowPolicy | None = None,
@@ -401,6 +403,8 @@ def build_document(
             uploaded_at=_to_kst(pending_row["created_at"]),
             can_approve=can_approve,
             can_reject=can_reject,
+            source_format=pending_row["source_format"],
+            warnings=pending_row["convert_warnings"],
         )
 
     has_archived_or_expired = any(
@@ -425,17 +429,11 @@ def build_document(
     expiring = False
     unverified = False
     if current_row is not None:
-        basis_dt = max(
-            t for t in (_to_kst(doc_row["last_verified_at"]), _to_kst(current_row["created_at"])) if t is not None
-        )
-        chapter = split_header(current_row["head"])[0].get("chapter_id")
-        long_interval = doc_row["doc_type"] == "official_policy" and chapter in cfg.long_interval_chapters
-        months = cfg.verify_long_interval_months if long_interval else cfg.verify_interval_months
-        verify_due_on = add_months(basis_dt.date(), months)
+        verify_due_on = review_due_on({**doc_row, "created_at": current_row["created_at"], "head": current_row["head"]}, cycle)
         unverified = verify_due_on < today
         expiring = (
             current_row["effective_to"] is not None
-            and current_row["effective_to"] <= today + timedelta(days=cfg.expiry_notice_days)
+            and current_row["effective_to"] <= today + timedelta(days=cycle.expiry_notice_days)
         )
 
     return AdminDocument(

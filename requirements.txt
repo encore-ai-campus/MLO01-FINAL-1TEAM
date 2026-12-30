@@ -16,6 +16,7 @@ uvicorn==0.54.0
 httpx==0.28.1
 tokenizers==0.23.3  # KURE-v3 임베딩 입력 토큰 수 세기(경계 계약 3.4)
 python-multipart==0.0.34  # 통합 적재 API 의 파일 업로드(multipart) 받기
+pdfplumber==0.11.11  # 업로드한 PDF 의 글자와 표 읽기(rag_pipeline/convert)
 boto3==1.43.120  # 원본 저장소(S3·RustFS)에 원본 저장
 
 # 위 라이브러리가 함께 설치하는 것
@@ -24,7 +25,10 @@ annotated-types==0.8.0
 anyio==4.16.0
 botocore==1.43.123
 certifi==2026.10.23
+cffi==2.1.1
+charset-normalizer==3.5.3
 click==8.5.0
+cryptography==51.0.1
 distro==1.9.0
 docstring-parser==0.17.0
 
@@ -43,9 +47,13 @@ jmespath==1.1.0
 numpy==2.5.4
 opentelemetry-api==1.45.2
 packaging==26.3
+pdfminer.six==20260107
+pillow==13.0.0
 pluggy==1.7.0
+pycparser==3.12
 pydantic_core==2.46.5
 Pygments==2.21.0
+pypdfium2==5.16.0
 python-dateutil==2.9.0.post0
 s3transfer==0.19.3
 six==1.17.0

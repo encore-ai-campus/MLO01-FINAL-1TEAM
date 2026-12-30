@@ -1,5 +1,9 @@
 {% extends "layout.html" %}
+{% set standalone_error = request.app.state.login_required and fragment == 'partials/error.html' %}
 {% block head %}
+{% if standalone_error %}
+<link rel="stylesheet" href="{{ request.url_for('ui-static', path='login/entry.css') }}?v=20261223a">
+{% endif %}
 <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyEnabled":false,"selfRequestsOnly":true}'>
 {% endblock %}
 {% block body %}
@@ -8,7 +12,25 @@
 {% set dept_label = departments.get(account_dept, '전사 공개 · 열람 가능 전체') if account_dept else '전사 공개 · 열람 가능 전체' %}
 {% set active_nav = 'search' %}
 
-{% if is_guest_portal %}
+{% if standalone_error %}
+<main class="entry" id="content">
+  <div class="auth-right">
+    <section class="auth-box" aria-labelledby="request-title">
+      <div class="wordmark">
+        <img src="{{ request.url_for('ui-static', path='images/question-desk-mascot-logo.png') }}" alt="" width="56" height="56">
+        업무톡
+      </div>
+      <h1 id="request-title">{{ '열람 권한을 확인해 주세요' if error.http_status == 403 else '요청 안내' }}</h1>
+      {% include "partials/error.html" %}
+      {% if error.code == 'REVIEW_VERSION_CHANGED' %}
+      <a class="primary" href="{{ request.url_for('ui-admin-documents') }}">검수 목록 다시 확인</a>
+      {% else %}
+      <a class="primary" href="{{ request.url_for('ui-home') }}">문서 검색으로 돌아가기</a>
+      {% endif %}
+    </section>
+  </div>
+</main>
+{% elif is_guest_portal %}
 {% set guest_search_url = request.url_for('ui-guest-search') if guest_mode else request.url_for('ui-search') %}
 <div class="guest-shell" id="live-shell">
   <header class="guest-header">
@@ -275,6 +297,8 @@
 {% endif %}
 {% endblock %}
 {% block scripts %}
+{% if not standalone_error %}
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
-<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261214a"></script>
+<script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261221a"></script>
+{% endif %}
 {% endblock %}

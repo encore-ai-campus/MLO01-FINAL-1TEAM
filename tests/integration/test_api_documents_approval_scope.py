@@ -88,7 +88,7 @@ def test_approval_scope_post_worker_and_what_each_department_reads():
 
             async with role_pool(db, "rag_app") as app_pool, role_pool(db, "rag_pipeline", max_size=2) as pipe_pool:
                 worker = Worker(pipe_pool, None, CountingEmbedder(), load_tokenizer(real_tokenizer_path()),
-                                archive_bucket=None, archive_s3=None)
+                                archive_store=None)
                 async with http(_app(app_pool)) as client:
                     def approve(did):
                         return client.post(f"{DOCS}/{did}/versions/{ver[did][1]}/approve", headers={"X-Actor": "admin"})

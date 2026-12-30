@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -172,6 +173,8 @@ def test_evaluate_file_excludes_grade_a_caches_and_writes_text_free_summary(tmp_
     assert summary["by_behavior"]["answer_with_step_graph"]["faithfulness"] == 0.5
     assert summary["low_scoring"]["faithfulness"][0]["id"] == "Q-OK-2"
     assert summary["meta"]["reference_basis"] == "expected_answer_points"
+    assert summary["meta"]["answers_sha"] == hashlib.sha256(inp.read_bytes()).hexdigest()
+    assert summary["meta"]["code_sha"] and summary["meta"]["golden_sha"] is None
 
     # 출력 JSON 에 원문·비밀키 0건
     raw_out = out.read_text(encoding="utf-8")

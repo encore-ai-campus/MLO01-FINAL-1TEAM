@@ -8,6 +8,7 @@
   5초(시험 0.1s) 폴링 수렴, 요청 중 팩 전환 503 없음, 재시작 유지, `ACTIVE_PACKS` 무시 경고 1회, `system_setting('active_packs')` 누락 기동 실패, 원격 LLM 정책 재점검 경고
 """
 import asyncio
+import contextlib
 import json
 import logging
 from datetime import datetime
@@ -34,6 +35,7 @@ SYNC_TOKEN = "integration-pipe-sync-token-secret-42"
 
 DEPT_OJT_URL = "/admin/v1/departments/{dept}/ojt-questions"
 PUBLIC_OJT_URL = "/admin/v1/ojt/public-questions"
+MANAGED_OJT_URL = "/admin/v1/ojt/questions"
 OJT_VIEW_URL = "/api/v1/ojt/questions"
 QA_URL = "/api/v1/qa/answers"
 PACKS_URL = "/admin/v1/packs"
@@ -51,6 +53,12 @@ def _actor_ctx(actor: str, active_pack: str) -> AuthContext:
         return AuthContext(
             principal_type="user", user_id=MGR_ID, status="ACTIVE", role="DEPT_MANAGER", dept_code="FIN", **base,
         )
+    if actor == "dept_manager_none":
+        return AuthContext(principal_type="user", user_id=MGR_ID, status="ACTIVE", role="DEPT_MANAGER", dept_code=None, **base)
+    if actor == "dept_manager_old":
+        return AuthContext(principal_type="user", user_id=MGR_ID, status="ACTIVE", role="DEPT_MANAGER", dept_code="OLD_DEPT", **base)
+    if actor == "new_hire_fin":
+        return AuthContext(principal_type="user", user_id=EMP_ID, status="ACTIVE", role="NEW_HIRE", dept_code="FIN", **base)
     if actor == "employee_fin":
         return AuthContext(
             principal_type="user", user_id=EMP_ID, status="ACTIVE", role="EMPLOYEE", dept_code="FIN", **base,
@@ -262,9 +270,61 @@ def test_ojt_put_department_and_public_real_rag_app_and_worker_propagation(monke
     asyncio.run(run())
 
 
-def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeypatch, caplog):
-    object_store = SimpleNamespace(get_bucket_versioning=lambda **_: {"Status": "Enabled"})
+def test_managed_ojt_questions_are_read_from_the_database(monkeypatch):
+    """고칠 수 있는 추천 질문 조회: 역할 · 폐지 부서 · 주 부서 없음 · 저장 직후 · 공개 질문 행 없음. 감사는 남기지 않음."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed_base(owner)
+            for k, v in _base_app_env(db.dsn("rag_app"), {"SETTINGS_REFRESH_S": "3600"}).items():
+                monkeypatch.setenv(k, v)
 
+            async def resolver(request):
+                return _actor_ctx(request.headers.get("x-actor", "anonymous"), request.app.state.settings_snapshot.active_pack)
+            app = api_main.create_app(auth_resolver=resolver)
+            async with app.router.lifespan_context(app), http(app) as client:
+                async def read(actor):
+                    return await client.get(MANAGED_OJT_URL, headers={"x-actor": actor})
+
+                assert (await read("anonymous")).status_code == 401
+                for actor, code in (("employee_fin", "ROLE_REQUIRED"), ("new_hire_fin", "ROLE_REQUIRED"), ("pending", "ACCOUNT_PENDING")):
+                    refused = await read(actor)
+                    put = await client.put(DEPT_OJT_URL.format(dept="FIN"), headers={"x-actor": actor}, json={"questions": []})
+                    assert refused.status_code == put.status_code == 403
+                    assert refused.json()["error"]["code"] == put.json()["error"]["code"] == code
+
+                res = await read("admin")
+                assert res.status_code == 200 and res.headers["Cache-Control"] == "private, no-store"
+                body = res.json()
+                active = await owner.fetch("SELECT dept_code, ojt_questions_json::text AS q FROM department WHERE is_active")
+                expected = sorted((r["dept_code"], json.loads(r["q"])) for r in active)
+                assert [(d["dept_code"], d["questions"]) for d in body["departments"]] == expected and len(expected) > 1
+                assert "OLD_DEPT" not in [d["dept_code"] for d in body["departments"]]
+                assert body["public"] == json.loads(await owner.fetchval(
+                    "SELECT setting_value::text FROM system_setting WHERE setting_key = 'public_ojt_questions'"))
+                assert body["trace_id"].startswith("adm-")
+
+                mine = (await read("dept_manager_fin")).json()
+                assert mine["public"] is None and mine["departments"] == [d for d in body["departments"] if d["dept_code"] == "FIN"]
+                empty = (await read("dept_manager_old")).json()  # 주 부서가 폐지됨
+                assert empty["public"] is None and empty["departments"] == []
+                refused = await read("dept_manager_none")  # 주 부서가 없는 담당자는 수정과 같은 응답
+                put = await client.put(DEPT_OJT_URL.format(dept="FIN"), headers={"x-actor": "dept_manager_none"}, json={"questions": []})
+                assert refused.status_code == put.status_code == 503
+                assert refused.json()["error"]["message"] == put.json()["error"]["message"]
+
+                # 다른 서버가 방금 저장한 값: 이 앱의 스냅샷은 옛 값(갱신 간격 1시간)이지만 바로 보임
+                await owner.execute("UPDATE department SET ojt_questions_json = '[\"방금 저장\"]'::jsonb WHERE dept_code = 'FIN'")
+                await owner.execute("DELETE FROM system_setting WHERE setting_key = 'public_ojt_questions'")
+                assert (await read("dept_manager_fin")).json()["departments"] == [{"dept_code": "FIN", "questions": ["방금 저장"]}]
+                assert (await read("admin")).json()["public"] == []
+                assert (await client.get(OJT_VIEW_URL, headers={"x-actor": "employee_fin"})).json()["questions"] != ["방금 저장"]
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == 0
+
+    asyncio.run(run())
+
+
+def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeypatch, caplog):
     async def run():
         async with isolated_db() as db:
             owner = db.owner
@@ -287,11 +347,13 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                 pipe_app = pipe_main.create_app()
                 pipe_poller_app = pipe_main.create_app()
 
-                with patch.object(pipe_main.boto3, "client", return_value=object_store):
-                    async with (
-                        pipe_app.router.lifespan_context(pipe_app),
-                        pipe_poller_app.router.lifespan_context(pipe_poller_app),
-                    ):
+                from storage_fakes import MemoryOriginalStore
+                with patch.object(pipe_main, "build_original_store", side_effect=lambda cfg: MemoryOriginalStore(cfg.raw_bucket)):
+                    async with contextlib.AsyncExitStack() as running:
+                        # 부르는 PIPE 는 주기로 읽지 않음: 아래 stale 확인이 0.1초 주기와 겹치면 synced 가 됨
+                        for pipe, every in ((pipe_app, "60"), (pipe_poller_app, "0.1")):
+                            monkeypatch.setenv("SETTINGS_REFRESH_S", every)
+                            await running.enter_async_context(pipe.router.lifespan_context(pipe))
                         # rag_pipeline 실제 권한 확인: default_name 조회는 거부(42501), 스냅샷은 정상 적재
                         assert await pipe_app.state.pool.fetchval("SELECT current_user") == "rag_pipeline"
                         with pytest.raises(Exception):
@@ -516,8 +578,7 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
 
 
 def test_pack_switch_direct_put_blocked_until_reauth(monkeypatch):
-    """재인증 계약 전: 유효한 ADMIN 세션이 게이트를 통과한 다른 팩으로 APP 을 직접 불러도 403 REAUTH_REQUIRED, 아무것도 안 바뀜."""
-    object_store = SimpleNamespace(get_bucket_versioning=lambda **_: {"Status": "Enabled"})
+    """재인증 증명 없이: 유효한 ADMIN 세션이 게이트를 통과한 다른 팩으로 APP 을 직접 불러도 403 REAUTH_REQUIRED, 아무것도 안 바뀜."""
 
     async def run():
         async with isolated_db() as db:
@@ -540,8 +601,9 @@ def test_pack_switch_direct_put_blocked_until_reauth(monkeypatch):
                 for k, v in _base_pipe_env(db.dsn("rag_pipeline")).items():
                     monkeypatch.setenv(k, v)
                 pipe_app = pipe_main.create_app()
+                from storage_fakes import MemoryOriginalStore
                 with (
-                    patch.object(pipe_main.boto3, "client", return_value=object_store),
+                    patch.object(pipe_main, "build_original_store", side_effect=lambda cfg: MemoryOriginalStore(cfg.raw_bucket)),
                     patch.object(internal_sync, "reload_pipe_snapshot", wraps=internal_sync.reload_pipe_snapshot) as reload,
                 ):
                     async with pipe_app.router.lifespan_context(pipe_app), httpx.AsyncClient(
@@ -566,7 +628,7 @@ def test_pack_switch_direct_put_blocked_until_reauth(monkeypatch):
                             r = await client.put(PACK_ACTIVE_URL, json=body)
                             assert r.status_code == 403, r.text
                             assert r.json()["error"]["code"] == "REAUTH_REQUIRED"
-                            assert r.json()["error"]["message"] == "서버 재인증 연동 후 업무 팩을 변경할 수 있습니다."
+                            assert r.json()["error"]["message"] == "관리자 비밀번호를 다시 확인해 주세요."
                         assert await state() == before
 
                         # 비관리자는 관리자 확인에서 먼저 ROLE_REQUIRED(기존 그대로)
@@ -673,5 +735,126 @@ def test_startup_lifecycle_pinning_deprecated_env_missing_key_and_llm_egress(mon
             with pytest.raises(RuntimeError, match="active_packs"):
                 async with app_missing.router.lifespan_context(app_missing):
                     pass
+
+    asyncio.run(run())
+
+
+def test_local_pack_reauthentication_and_audit(monkeypatch, caplog):
+    """Use the real LOCAL resolver and roles, with no dependency overrides."""
+    from pathlib import Path
+    import secrets
+
+    from rag_api.auth.login import COOKIE
+    from rag_shared.errors import ApiError
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed_base(owner)
+            infra = Path(__file__).resolve().parents[2] / "infra"
+            async with owner.transaction():
+                await owner.execute("""
+                    DO $$ BEGIN
+                        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='rag_auth') THEN
+                            CREATE ROLE rag_auth LOGIN;
+                        END IF;
+                        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname='rag_db_migrator') THEN
+                            CREATE ROLE rag_db_migrator NOLOGIN NOINHERIT;
+                        END IF;
+                    END $$;
+                """)
+                await owner.execute((infra / "rehearsal/fixtures/prepare-local-auth.sql").read_text())
+                await owner.execute("""
+                    GRANT USAGE ON SCHEMA upmutok_auth TO rag_auth,rag_batch;
+                    GRANT SELECT (user_id,login_id,password_hash,status,auth_provider,name,dept_code,extra_depts,role)
+                        ON public.user_account TO rag_auth;
+                    SET LOCAL ROLE rag_db_migrator;
+                    SET LOCAL search_path = pg_catalog, pg_temp;
+                """)
+                await owner.execute((infra / "database/proposals/local-auth/local-auth.sql").read_text())
+            secret = secrets.token_urlsafe(24)
+            await owner.execute("""
+                UPDATE user_account SET auth_provider='local',password_hash=public.crypt($1,public.gen_salt('bf',6))
+                WHERE user_id=$2
+            """, secret, ADMIN_ID)
+            origin = "https://web.test"
+            env = _base_app_env(db.dsn("rag_app"), {
+                "AUTH_MODE": "local", "AUTH_REQUIRED": "true", "AUTH_PUBLIC_ORIGIN": origin,
+                "AUTH_DATABASE_URL": db.dsn("rag_auth"), "AUTH_HMAC_KEY": secrets.token_urlsafe(36),
+                "AUTH_LOCK_MAX_FAILURES": "5",
+            })
+            for k, v in env.items():
+                monkeypatch.setenv(k, v)
+            caplog.set_level(logging.INFO, logger="rag_api.auth.pack_reauth")
+            app = api_main.create_app()
+            async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=origin, headers={"Origin": origin}
+            ) as client:
+                login = "/api/v1/auth/login"
+                route = PACKS_URL + "/reauth"
+                change = {"active_pack": "ecommerce", "reason": "검증용 전환"}
+                service = app.state.login_service
+
+                async def signin(password):
+                    return await client.post(login, json={"identifier": "admin_set", "password": password})
+
+                async def recheck(password):
+                    return await client.post(route, json={"password": password, "change": change})
+
+                async def reject(session):
+                    with pytest.raises(ApiError) as exc:
+                        await service.reauthenticate(ADMIN_ID, session, secret, "127.0.0.1")
+                    assert exc.value.http_status == 403 and exc.value.code == "REAUTH_REQUIRED"
+
+                assert (await signin(secret)).status_code == 200
+                session = client.cookies[COOKIE]
+                verified = await recheck(secret)
+                assert verified.status_code == 200
+                ticket = verified.json()["grant"]
+                results = await asyncio.gather(*(
+                    client.put(PACK_ACTIVE_URL, json=change, headers={"X-Pack-Reauth": ticket}) for _ in range(4)
+                ))
+                assert sorted(r.status_code for r in results) == [200, 403, 403, 403]
+                assert next(r for r in results if r.status_code == 200).json()["active_pack"] == "ecommerce"
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action='login'") == 1
+                records = await owner.fetch("""
+                    SELECT actor_user_id, detail_json::text AS detail FROM auth_audit_log WHERE action='pack_switch'
+                """)
+                assert len(records) == 1 and records[0]["actor_user_id"] == ADMIN_ID
+                assert json.loads(records[0]["detail"])["reauthenticated"] is True
+                assert client.cookies[COOKIE] == session
+                assert (await client.post("/api/v1/auth/logout")).status_code == 204
+                await reject(session)
+                assert (await signin(secret)).status_code == 200
+                current = client.cookies[COOKIE]
+                await owner.execute("""
+                    UPDATE upmutok_auth.session SET created_at=now()-interval '2 hours',
+                        last_seen=now()-interval '1 hour',expires_at=now()-interval '1 second'
+                    WHERE user_id=$1 AND revoked_at IS NULL
+                """, ADMIN_ID)
+                await reject(current)
+                assert (await signin(secret)).status_code == 200
+                current = client.cookies[COOKIE]
+                await owner.execute("UPDATE user_account SET role='employee' WHERE user_id=$1", ADMIN_ID)
+                await reject(current)
+                assert (await recheck(secret)).status_code == 403
+                await owner.execute("UPDATE user_account SET role='admin',status='inactive' WHERE user_id=$1", ADMIN_ID)
+                await reject(current)
+                assert (await recheck(secret)).status_code == 401
+                await owner.execute("UPDATE user_account SET status='active' WHERE user_id=$1", ADMIN_ID)
+                await reject(current)
+                assert (await signin(secret)).status_code == 200
+                bad = secrets.token_urlsafe(24)
+                for request in (signin, recheck, signin, recheck):
+                    assert (await request(bad)).status_code == 401
+                assert (await recheck(bad)).status_code == 429
+                assert (await signin(secret)).status_code == 429
+                assert (await recheck(secret)).status_code == 429
+                assert await owner.fetchval("SELECT count(*) FROM upmutok_auth.login_failure") == 5
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action='pack_switch'") == 1
+                codes = [r.code for r in caplog.records if getattr(r, "event", "") == "pack.reauth"]
+                assert codes == ["VERIFIED", "INVALID_CREDENTIALS", "INVALID_CREDENTIALS",
+                                 "AUTH_THROTTLED", "AUTH_THROTTLED"]
+                assert not any(s in caplog.text + records[0]["detail"] for s in (bad, secret, ticket, session))
 
     asyncio.run(run())

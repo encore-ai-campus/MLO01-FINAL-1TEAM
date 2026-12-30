@@ -3,7 +3,7 @@
 `knowledge_engine.retrieve` 결과를 문서 단위로 묶어 03A 응답으로 정리합니다. 생성 LLM 클라이언트를 import 하지 않습니다.
 """
 import dataclasses
-from collections.abc import Set
+from collections.abc import Mapping, Set
 from datetime import date
 
 from rag_api.auth.context import AuthContext
@@ -14,6 +14,7 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import DocMeta, RetrievalQuery, RetrievedChunk
 from rag_api.rules.values import Rules
 from rag_api.settings import ontology
+from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import today_kst
 from rag_shared.source_check import COMMON_DEPT
 from rag_shared.tokenize import _normalize
@@ -31,7 +32,7 @@ def _decode_cursor(cursor: str | None) -> int:
     return offset
 
 
-def group(chunks: list[RetrievedChunk], departments: dict[str, str], snippets_per_doc: int, snippet_chars: int,
+def group(chunks: list[RetrievedChunk], departments: Mapping[str, str], snippets_per_doc: int, snippet_chars: int,
           today: date, stale: Set[str] = frozenset()) -> list[DocumentHit]:
     """청크 순위대로 문서 단위로 묶음. 문서 순서는 그 문서의 첫 청크 순위, 발췌는 문서마다 앞에서부터."""
     grouped: dict[str, tuple[DocMeta, list[Snippet]]] = {}
@@ -59,9 +60,9 @@ def term_cards(query: str, ctx: AuthContext, packs: list[str]) -> list[TermCard]
     return sorted(cards, key=lambda t: (t.dept_owner not in mine, t.dept_owner != COMMON_DEPT, t.concept_id))
 
 
-async def search_documents(engine: KnowledgeEngine, departments: dict[str, str], rules: Rules, req: SearchRequest,
+async def search_documents(engine: KnowledgeEngine, settings: DisplaySettings, rules: Rules, req: SearchRequest,
                            ctx: AuthContext, trace_id: str, today: date | None = None) -> SearchResponse:
-    cfg = engine.cfg
+    cfg, departments = engine.cfg, settings.departments
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     offset = _decode_cursor(req.cursor)
     first = offset == 0
@@ -71,7 +72,7 @@ async def search_documents(engine: KnowledgeEngine, departments: dict[str, str],
     # ponytail: 쪽마다 다시 찾음. 결과 상위 N(RESULT_TOP_N) 이 그대로라 순서가 같음. 상위 N 밖으로는 쪽을 넘기지 못함
     res = await engine.retrieve(RetrievalQuery(req.query, "hybrid", tuple(req.dept_filter), doc_types,
                                                req.include_benchmark, with_laws=first), ctx, today=today)
-    stale = await engine.unverified_doc_ids([c.doc.doc_id for c in res.chunks], ctx, today=today)
+    stale = await engine.unverified_doc_ids([c.doc.doc_id for c in res.chunks], ctx, today=today, cycle=settings.review_cycle)
     hits = group(res.chunks, departments, cfg.snippets_per_doc, cfg.snippet_chars, today, stale)
     documents = [h for h in hits if h.doc_type not in (TEMPLATE, CASE)]
     # 존재 공개 안내는 결과 건수와 관계없이 첫 쪽에(7차 회신 2.3절). 대상 판정(ACTIVE 비ADMIN)·볼 수 없는 문서만은 엔진이 함

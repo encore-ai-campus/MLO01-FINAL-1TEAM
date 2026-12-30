@@ -62,7 +62,7 @@ class Processed:
 
 
 def read_source(text: str) -> Source:
-    """원본(텍스트 모드로 읽어 BOM·줄바꿈을 맞춘 글) → 머리말·본문. 형식 변환 자리: 지금은 Markdown 만 받음(결정 27)."""
+    """원본(텍스트 모드로 읽어 BOM·줄바꿈을 맞춘 글) → 머리말·본문. 다른 형식은 워커가 먼저 글로 바꿔 넘김(`convert_step`)."""
     if not text.startswith("---"):
         return Source({}, text.strip(), False)
     try:
@@ -70,6 +70,18 @@ def read_source(text: str) -> Source:
     except ValueError:
         return Source({}, text.strip(), False, "DATA:FRONTMATTER_PARSE")
     return Source(meta, body, True)
+
+
+def _is_doc_id_changed(doc_id, path_doc_id_before: str | None) -> bool:
+    return bool(path_doc_id_before) and doc_id != path_doc_id_before
+
+
+def _has_manual_classification(prev: Previous | None) -> bool:
+    return prev is not None and prev.classification_method != "auto_dict_rule"
+
+
+def _is_same_content(prev: Previous, digest: str | None) -> bool:
+    return digest is not None and digest == prev.latest_content_hash
 
 
 def decide_branch(source: Source, prev: Previous | None, *, errors: Sequence[str] = (), is_deleted: bool = False,
@@ -80,15 +92,15 @@ def decide_branch(source: Source, prev: Previous | None, *, errors: Sequence[str
         return Branch("retire") if prev is not None and prev.other_live_paths == 0 else Branch("skip")
     doc_id = source.meta.get("doc_id")
     errs = [source.parse_error] if source.parse_error else list(errors)  # 2: 검사 + 이전 상태가 있어야 아는 검사
-    if source.has_header and path_doc_id_before and doc_id != path_doc_id_before:
+    if source.has_header and _is_doc_id_changed(doc_id, path_doc_id_before):
         errs.append("DATA:DOC_ID_CHANGED")
     if prev is not None and prev.other_live_paths > 0:
         errs.append("DATA:DUPLICATE_DOC_ID")
-    if not source.has_header and prev is not None and prev.classification_method != "auto_dict_rule":
+    if not source.has_header and _has_manual_classification(prev):
         errs.append("DATA:FRONTMATTER_REMOVED")  # 자동 분류로 열람 대상이 몰래 바뀌는 것을 막음
     if errs:
         return Branch("failed", tuple(errs))
-    if prev is not None and digest is not None and digest == prev.latest_content_hash:  # 3
+    if prev is not None and _is_same_content(prev, digest):  # 3
         return Branch("skip")
     if prev is None:  # 4·5
         return Branch("new_doc" if source.has_header else "classify")

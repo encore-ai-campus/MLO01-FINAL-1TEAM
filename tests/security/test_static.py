@@ -7,6 +7,7 @@ import pytest
 
 APP = Path(__file__).parents[2] / "apps" / "rag_api"
 SHARED = APP.parent / "rag_shared"  # 서버가 쓰는 공용 함수(현행 판 조건 등)도 같은 검사를 받음
+PIPELINE = APP.parent / "rag_pipeline"
 KE = APP / "knowledge_engine"
 SEARCH = APP / "search"  # 검색도 생성 LLM 0건(search.md, 검색 API 계획 3.4)
 DOCUMENTS = APP / "documents"  # 원문 보기도 생성 LLM 0건(원문보기 구현계획 6절)
@@ -38,8 +39,18 @@ EXEMPT = {
     "LINEAGE_SQL": None,
     # ADMIN 전용 팩 목록: 팩 이름만 읽음
     "AVAILABLE_PACKS_SQL": None,
+    # 용어 사전 관리(ADMIN 전용): 문서는 ID · 등급 · 허용 부서만 읽어 소속 밖 A급(`{visible}` 의 반대)을 숨기거나 관련 문서 입력을 거름(22차 회신)
+    "ADMIN_CONCEPTS_SQL": "{visible}",
+    "RELATED_DOCS_SQL": "{visible}",
+    # 용어 사전 쓰기 · 후보 승인의 잠금 순서(출처 문서 행 → 개념 행, 문서 등급 변경과 같은 순서): 출처 문서 행을 잠그기만 하고 값은 읽지 않음
+    "SOURCE_LOCK_SQL": None,
+    # 사전 후보 검수(용어 사전과 같은 권한): 출처 문서는 ID · 등급 · 허용 부서만 읽어 소속 밖 A급 출처 후보를 숨기거나(계획 2.1),
+    # 승인 때 출처의 지금 등급 · 부서를 읽되 A급({grade_a}) · 현행 판 없음은 행이 없게 함
+    "CANDIDATES_SQL": "{visible}",
+    "SOURCE_DOC_SQL": "{grade_a}",
 }
-BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL")  # 본문(chunk · raw_markdown)을 읽지 않는 예외
+BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "ADMIN_DENIED_SQL", "LINEAGE_SQL", "AVAILABLE_PACKS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
+            "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_DOC_SQL")
 
 
 ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py"})
@@ -201,6 +212,124 @@ def test_tests_do_not_import_conftest():
     found = [f"{f.relative_to(tests)}:{line}" for f in sorted(tests.rglob("*.py"))
              for line, m in imported(ast.parse(f.read_text(encoding="utf-8"))) if m == "conftest" or m.startswith("conftest.")]
     assert found == []
+
+
+def _is_s3_sdk_module(name: str) -> bool:
+    return name in ("boto3", "botocore") or name.startswith(("boto3.", "botocore."))
+
+
+def _is_pipeline_storage_module(name: str) -> bool:
+    return name == "rag_pipeline.storage" or name.startswith("rag_pipeline.storage.")
+
+
+def _is_pipeline_storage_s3_module(name: str) -> bool:
+    return name == "rag_pipeline.storage.s3" or name.startswith("rag_pipeline.storage.s3.")
+
+
+def _dynamic_imports(tree) -> list[tuple[int, str]]:
+    """문자열 기반 동적 import(`importlib.import_module` · `__import__`)의 첫 문자열 인자를 추출한다."""
+    out: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        callee = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+        if callee not in ("__import__", "import_module"):
+            continue
+        name_arg = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg == "name"), None)
+        if not (isinstance(name_arg, ast.Constant) and isinstance(name_arg.value, str)):
+            continue
+        target = name_arg.value
+        if callee == "import_module" and target.startswith("."):
+            pkg_arg = (
+                node.args[1]
+                if len(node.args) > 1
+                else next((kw.value for kw in node.keywords if kw.arg == "package"), None)
+            )
+            if isinstance(pkg_arg, ast.Constant) and isinstance(pkg_arg.value, str):
+                suffix = target.lstrip(".")
+                target = f"{pkg_arg.value}.{suffix}" if suffix else pkg_arg.value
+        out.append((node.lineno, target))
+    return out
+
+
+def _storage_imports(tree) -> list[tuple[int, str]]:
+    return imported(tree) + _dynamic_imports(tree)
+
+
+def test_storage_imports_stay_behind_pipeline_s3_adapter():
+    """헥사고날 저장소 경계(§2.8): rag_api·rag_shared 는 boto3·botocore·rag_pipeline.storage 를 import 하지 않고,
+    rag_pipeline 안에서 boto3·botocore import 는 storage/s3.py 하나뿐이다(정적 import + 동적 문자열 import 포함)."""
+    for src in (
+        "import boto3",
+        "from boto3 import client",
+        "import botocore.exceptions",
+        "from botocore.config import Config",
+        'importlib.import_module("boto3")',
+        'import_module("botocore.exceptions")',
+        'importlib.import_module(name="boto3.session")',
+        '__import__("boto3")',
+        'builtins.__import__("botocore.config")',
+    ):
+        assert any(_is_s3_sdk_module(m) for _, m in _storage_imports(ast.parse(src))), src
+    for src in (
+        "import rag_pipeline.storage",
+        "from rag_pipeline import storage",
+        "from rag_pipeline.storage import ports",
+        "from rag_pipeline.storage.s3 import S3OriginalStore",
+        'importlib.import_module("rag_pipeline.storage.s3")',
+        'importlib.import_module(".s3", package="rag_pipeline.storage")',
+        '__import__("rag_pipeline.storage")',
+    ):
+        assert any(_is_pipeline_storage_module(m) for _, m in _storage_imports(ast.parse(src))), src
+    for src in (
+        "import rag_pipeline.storage.s3",
+        "from rag_pipeline.storage import s3",
+        "from rag_pipeline.storage.s3 import ClientError",
+        'importlib.import_module("rag_pipeline.storage.s3")',
+        'importlib.import_module(".s3", package="rag_pipeline.storage")',
+        '__import__("rag_pipeline.storage.s3")',
+    ):
+        assert any(_is_pipeline_storage_s3_module(m) for _, m in _storage_imports(ast.parse(src))), src
+    assert not any(
+        _is_pipeline_storage_s3_module(m)
+        for _, m in _storage_imports(ast.parse("from rag_pipeline.storage import build_original_store"))
+    )
+    for src in (
+        "from rag_pipeline.config import Config",
+        "from rag_shared.errors import ApiError",
+        'importlib.import_module("json")',
+        '__import__("hashlib")',
+    ):
+        assert not any(_is_s3_sdk_module(m) or _is_pipeline_storage_module(m) for _, m in _storage_imports(ast.parse(src))), src
+
+    for name, tree in trees(APP, SHARED):
+        for lineno, m in _storage_imports(tree):
+            assert not _is_s3_sdk_module(m), f"{name}:{lineno} {m}"
+            assert not _is_pipeline_storage_module(m), f"{name}:{lineno} {m}"
+
+    pipeline_files = list(trees(PIPELINE))
+    pipeline_names = {name for name, _ in pipeline_files}
+    assert {
+        "rag_pipeline/storage/ports.py",
+        "rag_pipeline/storage/address.py",
+        "rag_pipeline/storage/s3.py",
+    } <= pipeline_names
+    s3_importers = {
+        name
+        for name, tree in pipeline_files
+        for _, m in _storage_imports(tree)
+        if _is_s3_sdk_module(m)
+    }
+    assert s3_importers == {"rag_pipeline/storage/s3.py"}
+    direct_s3_adapter = [
+        f"{name}:{lineno} {m}"
+        for name, tree in pipeline_files
+        if not name.startswith("rag_pipeline/storage/")
+        for lineno, m in _storage_imports(tree)
+        if _is_pipeline_storage_s3_module(m)
+    ]
+    assert direct_s3_adapter == []
 
 
 # 운영 로그는 기술 진단만 · 사용자 ID 없음(project-facts "로그 원칙", 정책 설정화 계획 1.5). 사람이 한 일은 auth_audit_log 한 줄.

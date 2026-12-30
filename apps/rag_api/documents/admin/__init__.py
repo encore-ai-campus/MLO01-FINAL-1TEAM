@@ -10,6 +10,7 @@ from rag_api.documents.admin.common import (
     diff_markdown,
     scope_predicate,
 )
+from rag_api.documents.admin.markdown import Reader, get_version_markdown
 from rag_api.documents.admin.mutations import (
     abandon_document,
     expire_document,
@@ -23,6 +24,7 @@ from rag_api.documents.admin.restore import approve_version, get_restore_job, re
 from rag_shared import audit
 
 __all__ = [
+    "Reader",
     "abandon_document",
     "approve_version",
     "audit",
@@ -35,6 +37,7 @@ __all__ = [
     "get_document",
     "get_restore_job",
     "get_version_diff",
+    "get_version_markdown",
     "list_documents",
     "reactivate_version",
     "reject_version",

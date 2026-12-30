@@ -13,7 +13,7 @@ from uuid import UUID
 import asyncpg
 
 from rag_api.contracts.audit_logs import (
-    AUDIT_EXPORT_MAX_ROWS, EXPORT_COLUMNS, AuditActor, AuditExportQuery, AuditLogItem, AuditLogListResponse, AuditLogQuery,
+    EXPORT_COLUMNS, AuditActor, AuditExportQuery, AuditLogItem, AuditLogListResponse, AuditLogQuery,
     audit_cursor, export_filename,
 )
 from rag_api.contracts.common import ApiError
@@ -27,6 +27,7 @@ class Viewer:
     user_id: UUID
     trace_id: str
     ip: str | None
+    max_days: int  # 조회 기간 상한(요청에 고정한 설정 `audit_range_max_days`)
 
 
 def outside_field(kept: tuple[datetime, datetime] | None, ranges: list[tuple[datetime, datetime]],
@@ -59,7 +60,7 @@ async def _check_period(conn, start: datetime, end: datetime) -> None:
 @asynccontextmanager
 async def _audited(pool, query: AuditExportQuery, viewer: Viewer, export: bool) -> AsyncIterator[tuple]:
     """기간 확인 → `audit_log_view` → 본문(호출자)을 한 트랜잭션에서. 연결과 조회 조건(이번 감사 행 제외, `size` 는 호출자)을 넘김."""
-    start, end = query.window()
+    start, end = query.window(viewer.max_days)
     detail = {**query.conditions(), "trace_id": viewer.trace_id, **({"export": True} if export else {})}
     try:
         async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read"):
@@ -79,7 +80,7 @@ def _item(row) -> AuditLogItem:
 
 
 async def list_logs(pool, query: AuditLogQuery, viewer: Viewer) -> AuditLogListResponse:
-    after = query.cursor_key(*query.window())
+    after = query.cursor_key(*query.window(viewer.max_days))
     async with _audited(pool, query, viewer, export=False) as (conn, scope):
         rows = await fetch_logs(conn, replace(scope, size=query.limit + 1, after=after))
     page = rows[:query.limit]
@@ -93,15 +94,15 @@ async def _csv_rows(cursor):
                row["actor_dept"], row["target_user_id"], row["ip_address"], row["detail_json"])
 
 
-async def export_logs(pool, query: AuditExportQuery, viewer: Viewer) -> CsvResponse:
+async def export_logs(pool, query: AuditExportQuery, viewer: Viewer, max_rows: int) -> CsvResponse:
     """상한 + 1 행이면 감사까지 되돌리고 422. 파일은 커밋이 확인된 뒤에만 응답으로 넘기고, 실패하면 닫음."""
     file = None
     try:
         async with _audited(pool, query, viewer, export=True) as (conn, scope):
-            cursor = iter_logs(conn, replace(scope, size=AUDIT_EXPORT_MAX_ROWS + 1))
-            file = await write_csv(EXPORT_COLUMNS, _csv_rows(cursor), AUDIT_EXPORT_MAX_ROWS)
+            cursor = iter_logs(conn, replace(scope, size=max_rows + 1))
+            file = await write_csv(EXPORT_COLUMNS, _csv_rows(cursor), max_rows)
     except RowLimitExceeded:
-        raise ApiError(422, "VALIDATION_FAILED", f"to: 한 번에 {AUDIT_EXPORT_MAX_ROWS}행까지 내려받습니다. 기간 · 조건을 좁혀 주세요.",
+        raise ApiError(422, "VALIDATION_FAILED", f"to: 한 번에 {max_rows}행까지 내려받습니다. 기간 · 조건을 좁혀 주세요.",
                        {"field": "to"}) from None
     except BaseException:
         if file is not None:

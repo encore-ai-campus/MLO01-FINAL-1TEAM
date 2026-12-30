@@ -1,7 +1,10 @@
 """Production Jinja2 + HTMX WEB01 application (업무톡 Enterprise v10.0)."""
 from contextlib import asynccontextmanager
 from datetime import date
+from hashlib import sha256
 from ipaddress import ip_address
+import secrets
+from time import monotonic
 import os
 from pathlib import Path
 import re
@@ -9,7 +12,7 @@ from typing import Annotated
 from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, Path as RoutePath, Query, Request
+from fastapi import Depends, FastAPI, Path as RoutePath, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -17,7 +20,7 @@ from jinja2 import TemplateError
 from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from ui.api_client import ApiFailure, call, call_pipe, invalid_response, make_client
+from ui.api_client import SESSION_COOKIE, ApiFailure, call, call_pipe, invalid_response, make_client
 
 UI_ROOT = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=UI_ROOT / "templates")
@@ -103,12 +106,77 @@ def _effective_workflow_caps(ctx: dict, *, local_login: bool, extended: bool) ->
     }
 
 
+def session_unavailable(trace_id=""):
+    return ApiFailure(503, "SESSION_UNAVAILABLE", "로그인 상태를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", trace_id)
+
+
+async def verified_session(request: Request):
+    """Only the APP session endpoint can establish identity, including on first visit."""
+    if not request.app.state.local_login_enabled or request.app.state.api is None:
+        raise session_unavailable()
+    try:
+        account = await call(request, "GET", "/api/v1/auth/me", deadline=5)
+    except ApiFailure as exc:
+        if exc.http_status == 401 and exc.code == "UNAUTHENTICATED":
+            return None
+        if exc.http_status == 429:
+            raise
+        raise session_unavailable(exc.trace_id) from None
+
+    user_id = account.get("user_id")
+    name = account.get("name")
+    if (not request.cookies.get(SESSION_COOKIE)
+            or not isinstance(user_id, str)
+            or not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", user_id)
+            or not UUID(user_id).int
+            or not isinstance(name, str) or not name.strip()
+            or "dept_code" not in account
+            or (account["dept_code"] is not None and
+                (not isinstance(account["dept_code"], str) or not DEPT_CODE_RE.fullmatch(account["dept_code"])))
+            or not isinstance(account.get("role"), str) or not account["role"].strip()):
+        raise session_unavailable()
+    if account["role"] not in ("employee", "new_hire", "dept_manager", "admin"):
+        raise ApiFailure(403, "ROLE_UNSUPPORTED", "이 계정의 업무 권한을 확인해 주세요.")
+    return account
+
+
+async def protect_workspace(request: Request):
+    # Route names are resolved by FastAPI, never taken from user-supplied headers.
+    if not request.app.state.login_required or request.scope["route"].name in ("health", "ready"):
+        return
+    request.state.account = await verified_session(request)
+    if request.state.account is not None:
+        # Validate the same principal before rendering or forwarding any protected action.
+        request.state.workspace_context = await page_context(request)
+    elif request.scope["route"].name not in ("root", "ui-login"):
+        raise ApiFailure(401, "UNAUTHENTICATED", "로그인이 필요합니다.")
+
+
 async def page_context(request: Request) -> dict:
-    data = await call(request, "GET", "/api/v1/ui/context", deadline=5)
+    if hasattr(request.state, "workspace_context"):
+        return dict(request.state.workspace_context)
+    try:
+        data = await call(request, "GET", "/api/v1/ui/context", deadline=5)
+    except ApiFailure as exc:
+        # A missing or inconsistent context after /me must not bounce through /login.
+        if request.app.state.login_required and exc.http_status in (401, 404, 502, 504):
+            raise session_unavailable(exc.trace_id) from None
+        raise
     if not isinstance(data.get("departments"), dict):
+        if request.app.state.login_required:
+            raise session_unavailable()
         raise invalid_response()
     data["account"] = None
-    if request.app.state.local_login_enabled and data.get("authenticated") is True:
+    if request.app.state.login_required:
+        account = request.state.account
+        if (not {"account_user_id", "account_role", "account_dept"} <= data.keys()
+                or data.get("authenticated") is not (account is not None)
+                or data.get("account_user_id") != (account and account["user_id"])
+                or data.get("account_role") != (account and account["role"])
+                or data.get("account_dept") != (account and account.get("dept_code"))):
+            raise session_unavailable()
+        data["account"] = account
+    elif request.app.state.local_login_enabled and data.get("authenticated") is True:
         data["account"] = await call(request, "GET", "/api/v1/auth/me", deadline=5)
     questions = data.get("ojt_questions")
     data["ojt_questions"] = ([question for question in questions if isinstance(question, str) and question.strip()][:3]
@@ -132,7 +200,8 @@ async def render_result(request, name, data):
         try:
             data = {**await page_context(request), **data}
         except ApiFailure:
-            pass
+            if request.app.state.login_required:
+                raise
     try:
         return render(request, name, data)
     except (TemplateError, TypeError, ValueError):
@@ -192,7 +261,12 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
 
     @asynccontextmanager
     async def lifespan(app):
-        upstream = configured_origin(api_origin or os.environ["APP_API_ORIGIN"])
+        raw_api = api_origin or os.environ.get("APP_API_ORIGIN")
+        if not raw_api and app.state.login_required:
+            app.state.api = app.state.pipe_api = None
+            yield
+            return
+        upstream = configured_origin(raw_api or os.environ["APP_API_ORIGIN"])
         raw_pipe = pipe_origin or os.environ.get("PIPE_API_ORIGIN")
         pipe_upstream = configured_origin(raw_pipe) if raw_pipe else None
         ca_file = os.environ.get("APP_API_CA_FILE")
@@ -211,10 +285,16 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                 app.state.pipe_api = None
                 yield
 
-    app = FastAPI(title="Upmutok UI", lifespan=lifespan, docs_url=None, redoc_url=None,
+    app = FastAPI(title="Upmutok UI", lifespan=lifespan, dependencies=[Depends(protect_workspace)],
+                  docs_url=None, redoc_url=None,
                   openapi_url=None, max_body_size=2 * 1024 * 1024)
     app.state.public_origin = configured_origin(public_origin or os.environ.get("WEB_PUBLIC_ORIGIN", "http://127.0.0.1:8010"))
+    # The official site always requires a session. Isolated previews may opt in
+    # without changing the separate public portal's existing HTTP contract.
+    app.state.login_required = (urlsplit(app.state.public_origin).hostname == "officemanlab.com"
+                                or os.getenv("WEB_LOGIN_REQUIRED") == "true")
     app.state.local_login_enabled = os.getenv("WEB_LOCAL_LOGIN_ENABLED") == "true"
+    app.state.application_status_enabled = os.getenv("WEB_APPLICATION_STATUS_ENABLED") == "true"
     app.state.document_revision_enabled = os.getenv("WEB_DOCUMENT_REVISION_ENABLED") == "true"
     app.state.extended_api_enabled = os.getenv("WEB_EXTENDED_API_ENABLED") == "true"
     if app.state.local_login_enabled and urlsplit(app.state.public_origin).scheme != "https":
@@ -235,7 +315,30 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
 
     @app.exception_handler(ApiFailure)
     async def api_error(request, error):
+        if app.state.login_required:
+            hx = request.headers.get("HX-Request") == "true"
+            accept = request.headers.get("Accept", "")
+            form = request.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            api_request = (hx or "application/json" in accept
+                           or request.url.path.startswith("/ui/documents/jobs/")
+                           or (request.method not in ("GET", "HEAD") and "text/html" not in accept
+                               and form not in ("application/x-www-form-urlencoded", "multipart/form-data")))
+            trace = error.trace_id or request.state.request_id
+            if error.http_status == 401 and not api_request:
+                return RedirectResponse("/login", status_code=303)
+            headers = {"Retry-After": "5"} if error.http_status >= 500 else {}
+            if api_request and (not hx or error.http_status == 401 or error.code == "SESSION_UNAVAILABLE"):
+                if error.http_status == 401:
+                    headers["HX-Redirect"] = "/login"
+                return JSONResponse({"error": {"code": error.code, "message": error.message, "trace_id": trace}},
+                                    status_code=error.http_status, headers=headers)
+            if error.http_status >= 500 and not hx:
+                return templates.TemplateResponse(request, "session_unavailable.html",
+                                                  {"error": error, "trace_id": trace},
+                                                  status_code=error.http_status, headers=headers)
         if error.http_status == 401 and app.state.local_login_enabled:
+            if request.url.path == "/ui/admin/settings/pack":
+                return JSONResponse({"error": {"code": "UNAUTHENTICATED"}}, status_code=401)
             headers = {"Cache-Control": "private, no-store", "Vary": "HX-Request"}
             if request.headers.get("HX-Request") == "true":
                 return Response(status_code=204, headers={**headers, "HX-Redirect": "/login"})
@@ -288,12 +391,23 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
 
     @app.get("/readyz")
     async def ready(request: Request):
-        await page_context(request)
+        try:
+            if app.state.login_required:
+                request.state.account = await verified_session(request)
+            await page_context(request)
+        except ApiFailure as error:
+            # A probe must never follow the interactive login redirect to a 200.
+            return JSONResponse({"status": "not_ready"}, status_code=503 if app.state.login_required else error.http_status)
         return {"status": "ok"}
 
     @app.get("/")
+    async def root(request: Request):
+        if app.state.login_required:
+            return await login(request)
+        return RedirectResponse("/ui")
+
     @app.get("/ui/")
-    async def root():
+    async def ui_index():
         return RedirectResponse("/ui")
 
     async def load_public_portal_data(request: Request) -> dict:
@@ -321,6 +435,8 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     @app.get("/ui/guest", name="ui-guest")
     @app.get("/erp", name="ui-erp")
     async def public_portal(request: Request):
+        if app.state.login_required:
+            return RedirectResponse("/ui", status_code=303)
         ctx = await page_context(request)
         pub = await load_public_portal_data(request)
         return render(request, "live.html", {
@@ -336,14 +452,19 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
     # -----------------------------------------------------------------------
     @app.get("/login", name="ui-login")
     async def login(request: Request):
+        if app.state.login_required and request.state.account is not None:
+            return RedirectResponse("/ui/groupware", status_code=303)
         if not app.state.local_login_enabled:
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
-        return render(request, "login.html")
+        if app.state.login_required:
+            return render(request, "login_entry.html", {"session_expired": bool(request.cookies.get(SESSION_COOKIE))})
+        return render(request, "login.html", {"application_status_enabled": app.state.application_status_enabled})
 
     async def account_for(request: Request, role: str, *, write: bool = False):
         if not app.state.local_login_enabled:
             raise ApiFailure(404, "NOT_FOUND", "페이지를 찾을 수 없습니다.")
-        account = await call(request, "GET", "/api/v1/auth/me", deadline=5)
+        account = (request.state.account if app.state.login_required
+                   else await call(request, "GET", "/api/v1/auth/me", deadline=5))
         if account.get("role") != role:
             raise ApiFailure(403, "FORBIDDEN", "이 작업을 수행할 권한이 없습니다.")
         if account.get("account_management_available") is not True:
@@ -902,27 +1023,95 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                    origin=app.state.public_origin, json={"questions": lines[:3]})
         return RedirectResponse("/ui/admin/ojt?saved=dept", status_code=303)
 
+    # One use per rendered form, including double submissions before the first APP reply.
+    pack_forms = {}
+
     @app.get("/ui/admin/settings", name="ui-admin-settings")
     async def admin_settings_page(request: Request):
         ctx, _ = await require_staff(request, ("admin",))
         packs_res, packs_err = await optional_api(call(request, "GET", "/admin/v1/packs", deadline=10))
+        nonce = None
+        session = request.cookies.get(SESSION_COOKIE)
+        sync = packs_res.get("sync_details") if packs_res else None
+        if (isinstance(sync, dict) and packs_res.get("status") == "synced"
+                and sync.get("app") == sync.get("pipe") == "synced"
+                and session and app.state.public_origin.startswith("https://")):
+            now = monotonic()
+            for key in list(pack_forms):
+                if pack_forms[key][0] <= now:
+                    del pack_forms[key]
+            if len(pack_forms) < 1024:
+                nonce = secrets.token_urlsafe(32)
+                pack_forms[nonce] = (now + 300, sha256(session.encode()).digest())
         return render(request, "admin_settings.html", {
             **ctx,
+            "pack_nonce": nonce,
             "packs": packs_res,
             "packs_error": packs_err,
         })
+
+    @app.get("/ui/admin/settings/pack", name="ui-admin-pack-status")
+    async def admin_pack_status(request: Request):
+        # APP rechecks the current session and ADMIN role on every read.
+        if not app.state.local_login_enabled or not request.cookies.get(SESSION_COOKIE):
+            raise ApiFailure(403, "ROLE_REQUIRED", "관리자 로그인이 필요합니다.")
+        result = await call(request, "GET", "/admin/v1/packs", deadline=3)
+        return JSONResponse({key: result.get(key) for key in ("active_pack", "status", "sync_details")})
 
     @app.post("/ui/admin/settings/pack", name="ui-admin-pack-switch")
     async def admin_pack_switch(request: Request):
         check_origin(request)
         await require_staff(request, ("admin",))
-        raise ApiFailure(403, "REAUTH_REQUIRED", "서버 재인증 연동 후 업무 팩을 변경할 수 있습니다.")
+        denied = ApiFailure(403, "REAUTH_REQUIRED", "설정을 새로고침하고 관리자 비밀번호를 확인해 주세요.")
+        async with request.form(max_fields=4) as fields:
+            if len(fields.multi_items()) != len(fields) or set(fields) - {"nonce", "password", "active_pack", "reason"}:
+                raise denied
+            entry = pack_forms.pop(fields.get("nonce"), None)
+            session = request.cookies.get(SESSION_COOKIE)
+            password = fields.get("password")
+            if (not entry or entry[0] <= monotonic() or not session or not password
+                    or entry[1] != sha256(session.encode()).digest() or len(password.encode()) > 72):
+                raise denied
+            change = {"active_pack": fields.get("active_pack"), "reason": fields.get("reason") or None}
+        try:
+            verified = await call(request, "POST", "/admin/v1/packs/reauth", origin=app.state.public_origin,
+                                  json={"change": change, "password": password}, deadline=10)
+        except ApiFailure as exc:
+            if exc.http_status == 401 and exc.code == "UNAUTHENTICATED":
+                raise
+            if exc.http_status in (400, 401, 403, 422):
+                raise denied from None
+            raise
+        ticket = verified.get("grant")
+        if not isinstance(ticket, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket):
+            raise denied
+        try:
+            result = await call(request, "PUT", "/admin/v1/packs/active", origin=app.state.public_origin,
+                                pack_grant=ticket, json=change)
+        except ApiFailure as exc:
+            if exc.http_status != 409:
+                raise
+            # Only the three fixed gate messages may cross this boundary.
+            safe = {
+                "최근 검증 기준을 충족한 평가 결과가 없어 강제 전환 사유가 필요합니다.",
+                "검증 게이트 강제 모드에서는 평가 기준을 충족하지 못한 팩으로 전환할 수 없습니다.",
+                "보안 검증(ACL 누수 또는 법령 혼입)에 위반된 팩으로는 전환할 수 없습니다.",
+            }
+            message = exc.message if exc.message in safe else "전환 조건이 충족되지 않아 변경하지 않았습니다."
+            return JSONResponse({"message": message}, status_code=409)
+        payload = {key: result.get(key) for key in ("active_pack", "status", "sync_details")}
+        if isinstance(result.get("warnings"), list) and "WARN:PII_IN_REASON" in result["warnings"]:
+            payload["warnings"] = ["WARN:PII_IN_REASON"]
+        return JSONResponse(payload)
 
     # -----------------------------------------------------------------------
     # External Groupware Embed (Live rag_api-connected floating widget!)
     # -----------------------------------------------------------------------
     @app.get("/ui/groupware", name="ui-groupware")
     async def groupware(request: Request):
+        if app.state.login_required:
+            ctx, _ = await require_account(request)
+            return render(request, "groupware.html", ctx)
         ctx, _ = await optional_api(page_context(request))
         return render(request, "groupware.html", ctx or {})
 

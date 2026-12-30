@@ -1,4 +1,4 @@
-"""APP 불변 설정 스냅샷(`system_setting` 3키 + 정책 6키 + `department` 4열) 및 요청 고정(settings.md §1)."""
+"""APP 불변 설정 스냅샷(`system_setting` 3키 + 등록부의 정책 키 + `department` 4열) 및 요청 고정(settings.md §1)."""
 import asyncio
 import json
 import logging
@@ -14,23 +14,28 @@ from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
 from rag_shared.policy_settings import DEFAULTS, KEYS, read_policies, used_versions
 from rag_shared.policy_settings.admin_features import AdminFeatures
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+from rag_shared.policy_settings.document_terms import DocumentTermsPolicy
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
+from rag_shared.policy_settings.law_sync import LawSyncPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.qa_history import QaHistoryPolicy
+from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
+from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.settings_order import reload_in_order
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
 APP_POLICY_KEYS = tuple(KEYS)  # APP 은 등록부 키 모두
+APP_SETTING_KEYS = ("active_packs", "public_ojt_questions", "pack_gate_mode", *APP_POLICY_KEYS)
 
 APP_FINGERPRINT_SQL = """
 SELECT md5(
     coalesce((SELECT string_agg(jsonb_build_array(setting_key, version, setting_value)::text, ';' ORDER BY setting_key)
               FROM system_setting
-              WHERE setting_key IN ('active_packs', 'public_ojt_questions', 'pack_gate_mode', 'document_workflow_policy',
-                                    'admin_features', 'feedback_policy', 'input_pii_policy', 'ontology_policy',
-                                    'retention_policy')), '')
+              WHERE setting_key = ANY($1::text[])), '')
     || '|' ||
     coalesce((SELECT string_agg(jsonb_build_array(dept_code, default_name, pack_labels_json, ojt_questions_json, is_active)::text,
                                 ';' ORDER BY dept_code)
@@ -41,8 +46,7 @@ SELECT md5(
 APP_SETTINGS_SQL = """
 SELECT setting_key, setting_value::text AS val, version
 FROM system_setting
-WHERE setting_key IN ('active_packs', 'public_ojt_questions', 'pack_gate_mode', 'document_workflow_policy',
-                      'admin_features', 'feedback_policy', 'input_pii_policy', 'ontology_policy', 'retention_policy')
+WHERE setting_key = ANY($1::text[])
 """
 
 
@@ -64,6 +68,12 @@ class AppSettingsSnapshot:
     input_pii_policy: InputPiiPolicy = DEFAULTS["input_pii_policy"]
     ontology_policy: OntologyPolicy = DEFAULTS["ontology_policy"]
     retention_policy: RetentionPolicy = DEFAULTS["retention_policy"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 정리 함수 · PIPE
+    request_limits: RequestLimitsPolicy = DEFAULTS["request_limits"]
+    qa_history: QaHistoryPolicy = DEFAULTS["qa_history"]
+    document_review_cycle: DocumentReviewCycle = DEFAULTS["document_review_cycle"]
+    document_terms: DocumentTermsPolicy = DEFAULTS["document_terms"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 트리거
+    law_sync: LawSyncPolicy = DEFAULTS["law_sync"]  # 받는 곳은 PIPE 의 작업, APP 은 조회 API 의 `future_known`
+    upload_formats: UploadFormatsPolicy = DEFAULTS["upload_formats"]  # 쓰는 곳은 접수 앱 · 워커, APP 은 화면에 알려 줌
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 
@@ -85,11 +95,11 @@ async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None)
     `system_setting('active_packs')` 키가 없거나 잘못됐으면 예외를 올려 기동·갱신을 실패시킵니다(조용한 폴백 금지).
     정책 키는 키마다 검증: 기동(`current` 없음) 때 틀리면 멈추고, 갱신 때 틀리면 그 키만 `current` 값 유지(`read_policies`).
     """
-    if current is not None and await conn.fetchval(APP_FINGERPRINT_SQL) == current.fingerprint:
+    if current is not None and await conn.fetchval(APP_FINGERPRINT_SQL, APP_SETTING_KEYS) == current.fingerprint:
         return current
     async with conn.transaction(isolation="repeatable_read", readonly=True):
-        fp = await conn.fetchval(APP_FINGERPRINT_SQL) or ""
-        rows = await conn.fetch(APP_SETTINGS_SQL)
+        fp = await conn.fetchval(APP_FINGERPRINT_SQL, APP_SETTING_KEYS) or ""
+        rows = await conn.fetch(APP_SETTINGS_SQL, APP_SETTING_KEYS)
         by_key = {r["setting_key"]: (r["val"], int(r["version"])) for r in rows}
         if "active_packs" not in by_key:
             raise RuntimeError("system_setting('active_packs') 키가 없습니다")

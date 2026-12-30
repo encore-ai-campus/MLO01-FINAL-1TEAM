@@ -56,7 +56,7 @@ def visible_chunks(doc_ids):
 
 
 def cfg(**kw):
-    return Config(database_url="unused", **kw)
+    return Config(database_url="unused", **{"search_min_ms": 0, **kw})
 
 
 @pytest.fixture(scope="module", autouse=True)

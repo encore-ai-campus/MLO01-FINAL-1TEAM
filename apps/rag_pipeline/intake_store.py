@@ -9,13 +9,15 @@ from typing import Any
 import asyncpg
 
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S
+from rag_pipeline.convert.errors import NOTICE
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, connection_lost
 from rag_shared import audit
 from rag_shared.cleanse import LABELS
 from rag_shared.current_version import KST, quarter
 from rag_shared.errors import ApiError
+from rag_shared.upload_formats import MARKDOWN
 
-HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "glossary_terms")  # 개인정보를 검사하는 머리말 글 값(15차 1절 2번)
+HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "source_url", "glossary_terms")  # 개인정보를 검사하는 머리말 글 값(15차 1절 2번)
 
 # 접수 기록의 일시 오류: 같은 요청 안에서 다시 씀(pipeline.md §3.2). 그 밖의 오류는 바로 올림
 TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.SerializationError,
@@ -49,6 +51,8 @@ def normalize_warning_codes(warnings: list[str]) -> list[str]:
             elif (prefix == "WARN" and len(parts) == 2 and parts[0] == "PII_IN_REASON"  # 업로드 사유 경고(16차 2절 #7)
                     and parts[1] in LABELS):
                 result.append(warning)
+            elif NOTICE.fullmatch(warning):  # 변환 경고(코드 · 개수 · 쪽). 판에서 읽음
+                result.append(warning)
     return result
 
 
@@ -59,6 +63,7 @@ class Reservation:
     warnings: list[str]
     requires_review: bool = False
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위 `{security_level, allowed_depts}`. 작업 행에 남아 재시도 · 복구에도 그대로
+    source_format: str = MARKDOWN
 
 
 @dataclass
@@ -80,6 +85,7 @@ class Job:
     finished_at: str | None = None
     trace_id: str | None = None
     requires_review: bool = False
+    source_format: str | None = MARKDOWN  # 접수 기록이 없는 작업 결과(abandoned)는 모름
 
     def __post_init__(self) -> None:
         self.warnings = normalize_warning_codes(self.warnings)
@@ -99,19 +105,22 @@ SELECT coalesce(max(substr(k, length($1) + 1)::numeric), 0) + 1 FROM (
     UNION ALL SELECT doc_lineage_key FROM pipeline_job UNION ALL SELECT doc_lineage_key FROM pipeline_job_result) s
 WHERE left(k, length($1)) = $1 AND substr(k, length($1) + 1) ~ '^[0-9]+$'"""
 
+# 앞에 기다리는 수: 바꿀 문서는 한 번에 하나라, 바꿀 것이 없는 작업은 앞의 문서들을 지나감. 같은 문서의 앞 작업은 기다림(워커의 `CLAIM_SQL`)
 ACTIVE_JOB_SQL = """
 SELECT j.job_id, j.job_status, j.doc_lineage_key, j.trace_id, j.created_at, i.uploaded_by, i.object_uri, i.object_version_id,
-       i.file_hash, i.intake_id, {warnings} AS warnings,
+       i.file_hash, i.intake_id, i.source_format, {warnings} AS warnings,
        CASE WHEN j.job_status = 'pending' THEN
-           (SELECT count(*) FROM pipeline_job p WHERE p.job_status = 'pending' AND p.created_at < j.created_at)
+           (SELECT count(*) FROM pipeline_job p LEFT JOIN document_intake pi ON pi.intake_id = p.intake_id
+            WHERE p.job_status = 'pending' AND p.created_at < j.created_at
+              AND (i.source_format <> $2 OR coalesce(pi.source_format, $2) = $2 OR p.doc_lineage_key = j.doc_lineage_key))
        END AS ahead
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id
 WHERE j.job_id = $1 AND j.job_type = 'ingest'"""
 
 RESULT_SQL = """
 SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
-       i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.created_at,
-       v.doc_version, v.version_status, {warnings} AS warnings
+       i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.source_format, i.created_at,
+       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings
 FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
 LEFT JOIN document_version v ON v.version_id = r.version_id
 WHERE r.job_id = $1 AND r.job_type = 'ingest'"""
@@ -124,9 +133,10 @@ SELECT EXISTS (
 )"""
 
 
-RESERVED_SQL = """
+RESERVED_SQL = f"""
 SELECT job_id, doc_lineage_key, trace_id, reservation_intake_id, reservation_uploaded_by,
        reservation_source_type, reservation_warnings, reservation_requires_review,
+       coalesce(reservation_source_format, '{MARKDOWN}') AS reservation_source_format,
        reservation_sha256, reservation_bytes, reservation_put_started_at
 FROM pipeline_job WHERE job_id = $1 AND job_type = 'ingest' AND job_status = 'reserved'
 """
@@ -181,14 +191,14 @@ class PgIntake:
             if new_doc and await conn.fetchval("SELECT EXISTS (SELECT 1 FROM pipeline_job WHERE doc_lineage_key = $1)", doc_id):
                 raise reservation_conflict()
             ids = (uuid.UUID(reservation.intake_id), uuid.UUID(uploader), reservation.source_type,
-                   reservation.warnings, bool(reservation.requires_review)) if reservation else (None, None, None, None, None)
+                   reservation.warnings, bool(reservation.requires_review), reservation.source_format) if reservation else (None,) * 6
             scope = reservation.accepted_scope if reservation else None
             accepted = (scope["security_level"], list(scope["allowed_depts"])) if scope else (None, None)
             await conn.execute("""
                 INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id,
                     reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
-                    reservation_requires_review, accepted_security_level, accepted_allowed_depts)
-                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                    reservation_requires_review, reservation_source_format, accepted_security_level, accepted_allowed_depts)
+                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted)
         return doc_id
 
@@ -273,20 +283,21 @@ class PgIntake:
                 "doc_lineage_key": job.doc_id, "trace_id": job.trace_id, "reservation_intake_id": iid,
                 "reservation_uploaded_by": actor, "reservation_source_type": source_type,
                 "reservation_warnings": job.warnings, "reservation_requires_review": bool(job.requires_review),
-                "reservation_sha256": job.sha256,
+                "reservation_source_format": job.source_format, "reservation_sha256": job.sha256,
             }
             if any(row[key] != value for key, value in identity.items()):
                 raise ReservationChanged("확정할 작업 예약이 일치하지 않습니다")
             await conn.execute("""
                 INSERT INTO document_intake (intake_id, kind, via, doc_lineage_key, sync_quarter, source_type, object_uri,
-                    object_version_id, file_hash, uploaded_by, trace_id, warnings, requires_review)
-                VALUES ($1, 'ingest', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                    object_version_id, file_hash, uploaded_by, trace_id, warnings, requires_review, source_format)
+                VALUES ($1, 'ingest', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             """, iid, via, job.doc_id, quarter(datetime.now(KST)), source_type, job.object_uri, job.object_version,
-                job.sha256, actor, job.trace_id, job.warnings, bool(job.requires_review))
+                job.sha256, actor, job.trace_id, job.warnings, bool(job.requires_review),
+                job.source_format)
             await conn.execute("""
                 UPDATE pipeline_job SET job_status = 'pending', intake_id = $2,
                     reservation_intake_id = NULL, reservation_uploaded_by = NULL, reservation_source_type = NULL,
-                    reservation_warnings = NULL, reservation_requires_review = NULL,
+                    reservation_warnings = NULL, reservation_requires_review = NULL, reservation_source_format = NULL,
                     reservation_sha256 = NULL, reservation_bytes = NULL, reservation_put_started_at = NULL
                 WHERE job_id = $1
             """, jid, iid)
@@ -305,13 +316,13 @@ class PgIntake:
         # v2.2 cannot retain receipt warnings. The v2.3 default also gives
         # existing receipts an empty array when the column is first added.
         warnings = "i.warnings" if await self.pool.fetchval(HAS_WARNINGS_SQL) else "NULL::text[]"
-        if row := await self.pool.fetchrow(ACTIVE_JOB_SQL.format(warnings=warnings), jid):
+        if row := await self.pool.fetchrow(ACTIVE_JOB_SQL.format(warnings=warnings), jid, MARKDOWN):
             if row["job_status"] == "reserved":
                 return None
             return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                        row["file_hash"], _str(row["intake_id"]), status="accepted" if row["job_status"] == "pending" else "processing",
                        queue_position=row["ahead"], accepted_at=_kst(row["created_at"]),
-                       warnings=row["warnings"] or [], trace_id=row["trace_id"])
+                       warnings=row["warnings"] or [], trace_id=row["trace_id"], source_format=row["source_format"])
         row = await self.pool.fetchrow(RESULT_SQL.format(warnings=warnings), jid)
         if not row:
             return None  # 없거나 작업 결과 보관 기간이 지남(retention_policy.job_result_keep_days, 기본 90일)
@@ -324,4 +335,5 @@ class PgIntake:
         return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
                    version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
-                   finished_at=_kst(row["finished_at"]), warnings=row["warnings"] or [], trace_id=row["trace_id"])
+                   finished_at=_kst(row["finished_at"]), warnings=[*(row["warnings"] or []), *(row["convert_warnings"] or [])], trace_id=row["trace_id"],
+                   source_format=row["source_format"])

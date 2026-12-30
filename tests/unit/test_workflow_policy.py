@@ -8,7 +8,8 @@ import yaml
 from pydantic import ValidationError
 
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy_settings import reject_retired_env
+from rag_shared.policy_settings import RETIRED_ENV, reject_retired_env
+from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.workflow_policy import (
     DEFAULT_WORKFLOW_POLICY,
     DocumentWorkflowPolicy,
@@ -57,12 +58,22 @@ def test_default_constant_matches_retired_yaml_without_inner_version():
         DocumentWorkflowPolicy.model_validate({**_raw_default(), "version": 1})
 
 
-def test_retired_policy_file_env_stops_startup(monkeypatch):
-    monkeypatch.delenv("RAG_DOCUMENT_WORKFLOW_POLICY_FILE", raising=False)
+def test_old_request_limit_and_history_names_are_all_retired():
+    """옛 `request` 묶음 39개 + 답변 설정 셋. document_query_max_chars 는 설정에서 처음 생긴 이름."""
+    names = {name.upper() for name in RequestLimitsPolicy.model_fields}
+    assert names - RETIRED_ENV.keys() == {"DOCUMENT_QUERY_MAX_CHARS"}
+    assert len(RETIRED_ENV) == 1 + 3 + 33 + 6 + 4  # 끝의 넷은 점검 주기
+
+
+@pytest.mark.parametrize(("name", "moved_to"), RETIRED_ENV.items())
+def test_retired_env_stops_startup_and_names_the_new_place(monkeypatch, name, moved_to):
+    for retired in RETIRED_ENV:
+        monkeypatch.delenv(retired, raising=False)
     reject_retired_env()
-    monkeypatch.setenv("RAG_DOCUMENT_WORKFLOW_POLICY_FILE", "")
-    with pytest.raises(RuntimeError, match=r"system_setting\('document_workflow_policy'\)"):
+    monkeypatch.setenv(name, "")
+    with pytest.raises(RuntimeError) as stopped:
         reject_retired_env()
+    assert name in str(stopped.value) and moved_to in str(stopped.value)
 
 
 def test_default_policy_values():
@@ -134,6 +145,22 @@ def test_schema_validation_enforces_all_invariants():
     ]
     with pytest.raises(ValidationError):
         DocumentWorkflowPolicy.model_validate(data)
+
+
+def test_a_review_format_goes_to_review_whoever_uploads_it():
+    """바꾼 글은 역할과 관계없이 사람이 한 번 봄. 검수 대기 판이 있으면 관리자도 입구에서 409. Markdown 은 전과 같음."""
+    admin = _ctx("ADMIN", "COMMON", user_id=ADMIN_ID)
+    kw = dict(mode="new_version", doc_type="official_policy", sec_level="C", dept_owner="FIN", existing_dept_owner="FIN",
+              existing_doc_type="official_policy", review_formats=("pdf",))
+
+    def decide(source_format, pending=False, policy=DEFAULT_WORKFLOW_POLICY):
+        d = evaluate_upload(policy, admin, **kw, source_format=source_format, existing_has_pending_review=pending)
+        return d.allowed, d.requires_review, d.http_status
+    assert decide("pdf") == (True, True, 200) and decide("pdf", pending=True) == (False, True, 409)
+    assert decide("md") == decide("docx") == decide("md", pending=True) == (True, False, 200)
+    overwrite = DEFAULT_WORKFLOW_POLICY.model_copy(update={
+        "upload": DEFAULT_WORKFLOW_POLICY.upload.model_copy(update={"block_overwrite_pending_review": False})})
+    assert decide("pdf", pending=True, policy=overwrite) == (True, True, 200)
 
 
 def test_evaluate_upload_default_roles_and_p1_2_guards():

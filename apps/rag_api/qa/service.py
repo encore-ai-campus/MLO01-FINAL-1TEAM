@@ -22,12 +22,13 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievedChunk
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
                                LLMAnswer, LLMSentence, _inert, _line, messages, validate)
-from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanitize_history
+from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanitize_history, should_rewrite
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
-from rag_shared.limit_settings import request_limit
 from rag_shared.policy import denial_reason
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.source_check import COMMON_DEPT
 from rag_api.shared.llm import LLMClient, LLMFailed
 from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
@@ -87,9 +88,20 @@ def conflict_cards(graph: dict[str, list[dict]], owners: dict[str, str], base: s
     return cards
 
 
-async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, departments: dict[str, str],
-                 qa_depts: QADepartments, req: QARequest, ctx: AuthContext, trace_id: str, today: date | None = None, *,
-                 pool, ip: str | None, pii_block: Collection[str], purpose: Literal["qa", "evaluation"] = "qa",
+@dataclass(frozen=True)
+class QASettings:
+    """답변 하나가 쓰는 회사 설정: 요청에 고정한 스냅샷의 값."""
+    departments: dict[str, str]  # 부서 코드 → 표시 이름
+    qa_departments: QADepartments
+    pii_block: Collection[str]  # `input_pii_policy.block_types`
+    max_question_chars: int  # `request_limits.qa_question_max_chars`. 다시 쓴 질문도 이 길이까지
+    history: QaHistoryPolicy
+    review_cycle: DocumentReviewCycle  # `unverified` 배지
+
+
+async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
+                 ctx: AuthContext, trace_id: str, today: date | None = None, *,
+                 pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa",
                  on_evidence_selected: Callable[[list[str]], None] | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
     않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
@@ -97,7 +109,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     감사 로그를 쓰지 않게, 검토 K2)를 부르는 쪽이 명시적으로 고름."""
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     cfg = engine.cfg
-    orig_analysis = analyze(req.question, rules, qa_depts.name_parts)
+    orig_analysis = analyze(req.question, rules, settings.qa_departments.name_parts)
     analysis = orig_analysis
     search_query = req.question
     # 관련 법령(참고, 경계 계약 4.15): 첫 찾기 때 함께 찾아 세 result 모두에 붙임. 찾기 전에 끝나는 응답은 빈 배열
@@ -123,7 +135,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
                     seen_ids.add(h.doc_id)
                     hints.append(h)
             hints = hints[: cfg.discover_hint_limit]
-        return discoverable_notices(hints, departments, rules.cooperation_request)
+        return discoverable_notices(hints, settings.departments, rules.cooperation_request)
 
     async def insufficient(status: Status) -> InsufficientEvidence:
         """근거 부족 응답(03B 3.4): R3 문구 + 존재 공개 안내 + (개인·실시간 조회면) 그룹웨어 안내 + 주 부서 OJT 질문."""
@@ -131,7 +143,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         if analysis.personal_lookup or analysis.case_status:
             notices.append(GuideNotice(kind="personal_data_guide", text=current_guide()))
         return InsufficientEvidence(message=rules.insufficient_message, notices=notices,
-                                    suggested_questions=qa_depts.ojt_questions.get(ctx.dept_code or "", []),
+                                    suggested_questions=settings.qa_departments.ojt_questions.get(ctx.dept_code or "", []),
                                     related_laws=laws, status=status, trace_id=trace_id)
 
     doc_ids: tuple[str, ...] = ()
@@ -159,7 +171,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     # 멀티턴 이력 정제(P1-2, P2-4): 치명 PII 턴 drop + _inert, 유효 user 턴 0건이면 previous_query 경로로 안전 폴백
     llm_cfg = getattr(llm, "cfg", None) or cfg
     llm_is_local = bool(llm_cfg is not None and llm_cfg.llm_is_local)
-    clean_history = sanitize_history(req.history, cfg, pii_block=pii_block, for_external_rewrite=False, trace_id=trace_id) if req.history else ()
+    clean_history = sanitize_history(req.history, settings.history, pii_block=settings.pii_block, trace_id=trace_id) if req.history else ()
     if clean_history and not any(t.role == "user" for t in clean_history):
         clean_history = ()
     # 재작성문은 원격 임베딩으로도 감: LLM 이나 임베딩 중 하나라도 원격이면 사용자 턴만.
@@ -169,17 +181,16 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         tuple(t for t in clean_history if t.role == "user")
         if (not llm_is_local or embed_is_remote) else clean_history
     )
-    if rewrite_history:
-        max_q_chars = request_limit("qa_question_max_chars") or 500
+    if should_rewrite(req.question, rewrite_history, settings.history):
         rewrite_res = await rewrite_query(
             req.question, rewrite_history, llm, cfg,
-            pack=ctx.active_pack, trace_id=trace_id, max_chars=max_q_chars,
+            pack=ctx.active_pack, trace_id=trace_id, max_chars=settings.max_question_chars,
         )
     else:
         rewrite_res = RewriteResult(req.question, "none", False)
     search_query = rewrite_res.query
     if search_query != req.question:
-        rewritten_analysis = analyze(search_query, rules, qa_depts.name_parts)
+        rewritten_analysis = analyze(search_query, rules, settings.qa_departments.name_parts)
         analysis = Analysis(
             procedure=orig_analysis.procedure or rewritten_analysis.procedure,
             personal_lookup=orig_analysis.personal_lookup or rewritten_analysis.personal_lookup,
@@ -229,8 +240,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
         lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)
         # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
-        prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], cfg,
-                                 pii_block=pii_block, trace_id=trace_id)
+        prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], settings.history,
+                                 pii_block=settings.pii_block, trace_id=trace_id)
                 if lacking and not clean_history and req.previous_query else ())
         if prev:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
             res = await engine.retrieve(
@@ -246,7 +257,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     evidence = select_evidence(res.chunks, cfg.qa_evidence_chunks)
     if on_evidence_selected is not None:
         on_evidence_selected([c.chunk_id for c in evidence])
-    stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], ctx, today=today)  # 낡은 문서 배지(4.11)
+    stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], ctx, today=today,
+                                            cycle=settings.review_cycle)  # 낡은 문서 배지(4.11)
 
     async def fallback(code: str) -> FallbackExcerpts:
         """대체 응답(03B 3.5): 근거 상위 청크 원문 + 존재 공개 안내(답변과 같은 자리, 백엔드 결정) + LLM 코드."""
@@ -276,7 +288,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
             conflicts.append({"common_doc_id": a, "common_title": titles[a], "dept_doc_id": b, "dept_title": titles[b],
                               "clause_pair": c["clause_pair"], "priority_rule": c["priority_rule"]})
     # 질문자 소속 부서(기준서 2.1 [USER_CONTEXT]): 승인된 계정의 소속 · 겸직. 비로그인 · 승인 전은 없음
-    depts = ([(d, departments.get(d, d)) for d in dict.fromkeys((ctx.dept_code, *ctx.extra_depts)) if d]
+    depts = ([(d, settings.departments.get(d, d)) for d in dict.fromkeys((ctx.dept_code, *ctx.extra_depts)) if d]
              if ctx.principal_type == "user" and ctx.status == "ACTIVE" else [])
 
     # P1-1: 외부(비-루프백) LLM 본 답변에도 assistant 턴 제외(rewrite_history = user 턴 한정)
@@ -284,8 +296,8 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
     topic_shifted = rewrite_res.source == "llm" and not rewrite_res.is_followup
     history_for_prompt = () if topic_shifted else (clean_history if llm_is_local else rewrite_history)
     prompt_history = (
-        history_for_prompt[-cfg.qa_history_prompt_turns :]
-        if (history_for_prompt and cfg.qa_history_prompt_turns > 0) else ()
+        history_for_prompt[-settings.history.prompt_turns :]
+        if (history_for_prompt and settings.history.prompt_turns > 0) else ()
     )
     fields = BASE_FIELDS | {"conflicts"} if conflicts else BASE_FIELDS
     grades = tuple(c.doc.security_level for c in evidence)
@@ -330,7 +342,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, d
             title=cited[0].doc.title),
         answer=[Sentence(text=t, citations=[evidence[i].chunk_id for i in idx]) for t, idx in kept],
         evidence=[Evidence(**dataclasses.asdict(c.doc), chunk_id=c.chunk_id, section_path=c.section_path, text=c.content,
-                           dept_name=departments.get(c.doc.dept_owner, c.doc.dept_owner),
+                           dept_name=settings.departments.get(c.doc.dept_owner, c.doc.dept_owner),
                            clause_label=clause_label(c.doc.title, c.section_path),
                            source_badge="official" if c.doc.source_tier == 1 else None,
                            version_badge=version_badge(c.doc.effective_from, today, stale=c.doc.doc_id in stale)) for c in cited],

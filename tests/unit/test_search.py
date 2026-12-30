@@ -18,11 +18,14 @@ from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_shared import current_version
 from rag_api.shared.config import Config
+from rag_api.settings.display import DisplaySettings
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.tokenize import ConceptTerm, load_dictionary
 from asgi_client import post
 
 TODAY = date(2026, 11, 22)
 DEPTS = {"FIN": "재무·회계·세무", "HR": "인사·노무", "COMMON": "전사 공통"}
+DISPLAY = DisplaySettings(DEPTS, DEFAULTS["document_review_cycle"])
 NOW = datetime(2026, 11, 22, tzinfo=UTC)
 ANON = AuthContext(principal_type="anonymous", active_pack="it_service", snapshot_at=NOW)
 HR_USER = AuthContext(principal_type="user", user_id=uuid.UUID(int=1), status="ACTIVE", dept_code="HR",
@@ -49,7 +52,7 @@ class FakeEngine:
         status = Status(True, ("EMBEDDING_UNAVAILABLE",)) if self.is_fallback else Status()
         return RetrievalResult(self.chunks, self.matched, Trace("v1.0", (), 0, 0), status, 0.9, self.laws if q.with_laws else [])
 
-    async def unverified_doc_ids(self, doc_ids, ctx, *, today):
+    async def unverified_doc_ids(self, doc_ids, ctx, *, today, cycle):
         self.todays.append(today)
         return self.stale & set(doc_ids)
 
@@ -72,7 +75,7 @@ def dictionary():
 
 
 def search(engine, ctx=ANON, today: date | None = TODAY, rules=values.load(), **req):
-    return asyncio.run(service.search_documents(engine, DEPTS, rules, SearchRequest(**{"query": "정산 기준", **req}),
+    return asyncio.run(service.search_documents(engine, DISPLAY, rules, SearchRequest(**{"query": "정산 기준", **req}),
                                                 ctx, "srch-test", today))
 
 

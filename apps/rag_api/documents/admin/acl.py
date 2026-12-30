@@ -20,10 +20,10 @@ from rag_api.documents.admin.common import (
     build_document,
 )
 from rag_api.settings import departments as dept_store
-from rag_api.shared.config import Config
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import DEPT_LEVELS
 from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
@@ -31,7 +31,7 @@ from rag_shared.workflow_policy import DocumentWorkflowPolicy
 async def _commit_acl_change(
     conn, doc: Mapping[str, Any], versions: Sequence[Mapping[str, Any]],
     new_level: str, new_depts: list[str], new_owner: str, new_disc: bool,
-    *, action: str, ctx: AuthContext, cfg: Config, day: date,
+    *, action: str, ctx: AuthContext, cycle: DocumentReviewCycle, day: date,
     warnings: list[str], masked_reason: str | None, trace_id: str, ip: str | None,
     extra_detail: Mapping[str, Any] | None = None,
     policy: DocumentWorkflowPolicy,
@@ -50,7 +50,7 @@ async def _commit_acl_change(
         before["is_discoverable"], after["is_discoverable"] = doc["is_discoverable"], new_disc
 
     if not before:
-        summary = build_document(doc, versions, day, cfg, ctx=ctx, policy=policy)
+        summary = build_document(doc, versions, day, cycle, ctx=ctx, policy=policy)
         return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=None, trace_id=trace_id)
 
     await conn.execute(
@@ -63,7 +63,7 @@ async def _commit_acl_change(
         detail["reason"] = masked_reason
     log_id = await audit.record(conn, action, ctx.user_id, None, detail, ip)
     updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
-    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
+    summary = build_document(updated_doc, updated_versions, day, cycle, ctx=ctx, policy=policy)
     return AdminDocumentAclResponse(**summary.model_dump(), warnings=warnings, audit_log_id=log_id, trace_id=trace_id)
 
 
@@ -72,7 +72,7 @@ async def update_acl(
     doc_id: str,
     body: AclUpdateRequest,
     ctx: AuthContext,
-    cfg: Config,
+    cycle: DocumentReviewCycle,
     trace_id: str,
     *,
     ip: str | None,
@@ -118,7 +118,7 @@ async def update_acl(
 
         return await _commit_acl_change(
             conn, doc, versions, new_level, new_depts, new_owner, new_disc,
-            action="doc_acl_update", ctx=ctx, cfg=cfg, day=day,
+            action="doc_acl_update", ctx=ctx, cycle=cycle, day=day,
             warnings=warnings, masked_reason=masked_reason, trace_id=trace_id, ip=ip,
             policy=policy,
         )
@@ -129,7 +129,7 @@ async def rollback_acl(
     doc_id: str,
     body: AclRollbackRequest,
     ctx: AuthContext,
-    cfg: Config,
+    cycle: DocumentReviewCycle,
     trace_id: str,
     *,
     ip: str | None,
@@ -186,7 +186,7 @@ async def rollback_acl(
 
         return await _commit_acl_change(
             conn, doc, versions, target_level, target_depts, target_owner, target_disc,
-            action="doc_acl_rollback", ctx=ctx, cfg=cfg, day=day,
+            action="doc_acl_rollback", ctx=ctx, cycle=cycle, day=day,
             warnings=warnings, masked_reason=masked_reason, trace_id=trace_id, ip=ip,
             extra_detail={"log_id": str(body.log_id)},
             policy=policy,
@@ -198,7 +198,7 @@ async def set_discoverable(
     doc_id: str,
     body: DiscoverableRequest,
     ctx: AuthContext,
-    cfg: Config,
+    cycle: DocumentReviewCycle,
     trace_id: str,
     *,
     ip: str | None,
@@ -214,7 +214,7 @@ async def set_discoverable(
             raise _conflict("NOT_GRADE_B", "B급 문서만 존재 공개 표시를 바꿀 수 있습니다.")
 
         if doc["is_discoverable"] == body.is_discoverable:
-            summary = build_document(doc, versions, day, cfg, ctx=ctx, policy=policy)
+            summary = build_document(doc, versions, day, cycle, ctx=ctx, policy=policy)
             return AdminDocumentResponse(**summary.model_dump(), warnings=[], trace_id=trace_id)
 
         await conn.execute("UPDATE document SET is_discoverable = $2 WHERE doc_id = $1", doc_id, body.is_discoverable)
@@ -233,5 +233,5 @@ async def set_discoverable(
         )
         updated_doc, updated_versions = await _fetch_doc_and_versions(conn, ctx, doc_id, policy=policy)
 
-    summary = build_document(updated_doc, updated_versions, day, cfg, ctx=ctx, policy=policy)
+    summary = build_document(updated_doc, updated_versions, day, cycle, ctx=ctx, policy=policy)
     return AdminDocumentResponse(**summary.model_dump(), warnings=[], trace_id=trace_id)

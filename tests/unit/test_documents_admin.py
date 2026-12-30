@@ -25,18 +25,18 @@ from rag_api.contracts.documents_admin import (
 )
 from rag_api.documents.admin import build_document, can_view_rejection, check_reason, diff_markdown
 from rag_api.main import create_app
-from rag_api.shared.config import Config
 from rag_pipeline.restore_request import RestoreRequest
 from rag_pipeline.worker import Claimed, JobError, Worker
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
 
 TODAY = date(2026, 12, 9)
 NOW_KST = datetime(2026, 12, 9, 10, 0, tzinfo=KST)
 V1 = UUID("00000000-0000-4000-8000-000000000001")
 V2 = UUID("00000000-0000-4000-8000-000000000002")
-CFG = Config(database_url="postgresql://unused")
+CYCLE = DEFAULTS["document_review_cycle"]
 
 
 def _doc(**overrides):
@@ -70,6 +70,8 @@ def _ver(vid=V1, tag="v1.0", status="active", *, start=date(2026, 1, 1), end=Non
         "created_at": created or datetime(2026, 7, 1, 9, 0, tzinfo=KST),
         "pii_purged_at": None,
         "head": head,
+        "source_format": "md",
+        "convert_warnings": [],
         "content_hash": "a" * 64,
     }
 
@@ -92,7 +94,7 @@ def _ctx(*, principal="user", status="ACTIVE", role="ADMIN", dept="COMMON", extr
 
 def test_build_document_states_including_expired_active_before_daily_job():
     # published
-    d = build_document(_doc(current_version_id=V1), [_ver(V1, "v1.0", "active", end=TODAY)], TODAY, CFG)
+    d = build_document(_doc(current_version_id=V1), [_ver(V1, "v1.0", "active", end=TODAY)], TODAY, CYCLE)
     assert d.state == "published" and d.current is not None and d.flags.expiring is True
 
     # 기간 만료 직후(00:05 종료 처리 전 단일 active 판): current=None, state=unpublished
@@ -100,7 +102,7 @@ def test_build_document_states_including_expired_active_before_daily_job():
         _doc(current_version_id=V1),
         [_ver(V1, "v1.0", "active", end=TODAY - timedelta(days=1))],
         TODAY,
-        CFG,
+        CYCLE,
     )
     assert expired.state == "unpublished" and expired.current is None
     assert expired.verify_due_on is None and expired.flags.expiring is False and expired.flags.unverified is False
@@ -111,13 +113,13 @@ def test_build_document_states_including_expired_active_before_daily_job():
         _doc(current_version_id=None, review_reason="low_confidence", is_admin_review_needed=True),
         [_ver(V1, "v1.0", "pending_review", head=head)],
         TODAY,
-        CFG,
+        CYCLE,
     )
     assert review_new.state == "review_new" and review_new.pending is not None
     assert review_new.pending.recommended_dept_owner == "HR" and review_new.pending.review_reason == "low_confidence"
 
     # draft (모든 판이 rejected, 버리지 않음)
-    draft = build_document(_doc(current_version_id=None), [_ver(V1, "v1.0", "rejected")], TODAY, CFG)
+    draft = build_document(_doc(current_version_id=None), [_ver(V1, "v1.0", "rejected")], TODAY, CYCLE)
     assert draft.state == "draft" and draft.current is None and draft.pending is None
 
     # abandoned
@@ -125,7 +127,7 @@ def test_build_document_states_including_expired_active_before_daily_job():
         _doc(current_version_id=None, is_abandoned=True, abandoned_at=NOW_KST),
         [_ver(V1, "v1.0", "rejected")],
         TODAY,
-        CFG,
+        CYCLE,
     )
     assert abandoned.state == "abandoned" and abandoned.abandoned_at == NOW_KST
 
@@ -134,7 +136,7 @@ def test_build_document_states_including_expired_active_before_daily_job():
         _doc(current_version_id=None),
         [_ver(V2, "v1.1", "pending_review", head=head), _ver(V1, "v1.0", "archived", end=TODAY)],
         TODAY,
-        CFG,
+        CYCLE,
     )
     assert unpub_pending.state == "unpublished" and unpub_pending.current is None and unpub_pending.pending is not None
 
@@ -142,30 +144,30 @@ def test_build_document_states_including_expired_active_before_daily_job():
 def test_verify_due_on_and_expiry_notice_days_boundaries():
     # 짧은 주기(6개월): created 2026-06-08 → due 2026-12-08 < 2026-12-09 → unverified=True
     stale_ver = _ver(V1, "v1.0", "active", created=datetime(2026, 6, 8, 9, 0, tzinfo=KST))
-    d_stale = build_document(_doc(), [stale_ver], TODAY, CFG)
+    d_stale = build_document(_doc(), [stale_ver], TODAY, CYCLE)
     assert d_stale.verify_due_on == date(2026, 12, 8) and d_stale.flags.unverified is True
 
     # 같은 날(2026-12-09)은 unverified 아님
     due_today = _ver(V1, "v1.0", "active", created=datetime(2026, 6, 9, 9, 0, tzinfo=KST))
-    d_ok = build_document(_doc(), [due_today], TODAY, CFG)
+    d_ok = build_document(_doc(), [due_today], TODAY, CYCLE)
     assert d_ok.verify_due_on == TODAY and d_ok.flags.unverified is False
 
     # 긴 주기(12개월): official_policy + ch01
     ch01_ver = _ver(V1, "v1.0", "active", created=datetime(2026, 6, 1, 9, 0, tzinfo=KST), head="---\nchapter_id: ch01\n---\n")
-    d_long = build_document(_doc(doc_type="official_policy"), [ch01_ver], TODAY, CFG)
+    d_long = build_document(_doc(doc_type="official_policy"), [ch01_ver], TODAY, CYCLE)
     assert d_long.verify_due_on == date(2027, 6, 1) and d_long.flags.unverified is False
     # non-official_policy 는 ch01 이어도 짧은 주기
-    d_tpl = build_document(_doc(doc_type="standard_template"), [ch01_ver], TODAY, CFG)
+    d_tpl = build_document(_doc(doc_type="standard_template"), [ch01_ver], TODAY, CYCLE)
     assert d_tpl.verify_due_on == date(2026, 12, 1) and d_tpl.flags.unverified is True
 
     # expiry_notice_days 경계(기본 30일 vs 사용자 지정 7일)
     end_30 = _ver(V1, "v1.0", "active", end=TODAY + timedelta(days=30))
     end_31 = _ver(V1, "v1.0", "active", end=TODAY + timedelta(days=31))
-    assert build_document(_doc(), [end_30], TODAY, CFG).flags.expiring is True
-    assert build_document(_doc(), [end_31], TODAY, CFG).flags.expiring is False
-    short_cfg = Config(database_url="postgresql://unused", expiry_notice_days=7)
-    assert build_document(_doc(), [end_30], TODAY, short_cfg).flags.expiring is False
-    assert build_document(_doc(), [_ver(V1, "v1.0", "active", end=TODAY + timedelta(days=7))], TODAY, short_cfg).flags.expiring is True
+    assert build_document(_doc(), [end_30], TODAY, CYCLE).flags.expiring is True
+    assert build_document(_doc(), [end_31], TODAY, CYCLE).flags.expiring is False
+    week = CYCLE.model_copy(update={"expiry_notice_days": 7})
+    assert build_document(_doc(), [end_30], TODAY, week).flags.expiring is False
+    assert build_document(_doc(), [_ver(V1, "v1.0", "active", end=TODAY + timedelta(days=7))], TODAY, week).flags.expiring is True
 
 
 # --- 변경점(diff_markdown) ------------------------------------------------------------------------------------
@@ -287,16 +289,19 @@ def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
         "effective_from": date(2026, 12, 10), "effective_to": None,
         "created_at": datetime(2026, 12, 10, 10, 0, tzinfo=KST), "pii_purged_at": None,
         "uploaded_by": mgr_id,
+        "source_format": "pdf",
+        "convert_warnings": ["WARN:CONVERT_IMAGE:2:p3-4"],
         "head": ('---\ndoc_id: IT-HR-001\ntitle: "인사 규정"\ndoc_type: official_policy\ndept_owner: HR\n'
                  'allowed_depts: [HR]\nsecurity_level: B\nreview_reason: manual_review\n---\n'),
     }
     mgr_ctx = _ctx(role="DEPT_MANAGER", dept="HR").model_copy(update={"user_id": mgr_id})
     admin_ctx = _ctx(role="ADMIN", dept="COMMON").model_copy(update={"user_id": other_id})
-    mgr_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CFG, ctx=mgr_ctx, policy=policy)
+    mgr_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CYCLE, ctx=mgr_ctx, policy=policy)
     assert mgr_view.pending is not None
     assert mgr_view.pending.review_reason == "manual_review"
+    assert (mgr_view.pending.source_format, mgr_view.pending.warnings) == ("pdf", ["WARN:CONVERT_IMAGE:2:p3-4"])
     assert mgr_view.pending.can_approve is False and mgr_view.pending.can_reject is True
-    admin_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CFG, ctx=admin_ctx, policy=policy)
+    admin_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CYCLE, ctx=admin_ctx, policy=policy)
     assert admin_view.pending is not None
     assert admin_view.pending.can_approve is True and admin_view.pending.can_reject is True
 

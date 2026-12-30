@@ -54,8 +54,8 @@ from rag_api.shared.config import Config
 from rag_shared import tokenize
 from rag_shared.embed_tokens import count_embed_tokens, load_verified_tokenizer
 from rag_shared.embedding import OpenAIEmbeddingClient, embed_text
-from rag_shared.pack_validation import (check_chunk_positions, check_stored_body, checked_embed_text,
-                                        group_chunks, law_header, unique_index)
+from rag_shared.pack_validation import (DOC_CHUNK_KEYS, LAW_CHUNK_KEYS, check_chunk_positions, check_stored_body,
+                                        checked_embed_text, group_chunks, law_header, unique_index)
 from rag_shared.rule_edges import rule_edges
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import ConceptTerm, load_dictionary, tsv_source
@@ -257,8 +257,7 @@ class Inputs:
         unique_index(self.versions, itemgetter("doc_id", "doc_version"), "문서 판")
         unique_index(self.docs, itemgetter("relative_path"), "원문 경로")
         pairs = pair_versions(self.docs, self.versions)
-        chunks_by_version = group_chunks(self.chunks, versions, id_key="chunk_id", version_key="version_id",
-                                        owner_key="doc_id", version_label="doc_version")
+        chunks_by_version = group_chunks(self.chunks, versions, DOC_CHUNK_KEYS)
         self.raw, self.head = {}, {}
         fronts = {}
         source_root = refined_root.resolve()
@@ -299,20 +298,19 @@ class Inputs:
             row = fronts[chunk["version_id"]]
             if chunk["title"] != row["title"]:
                 raise ValueError(f"{chunk['chunk_id']}: 청크의 제목이 문서와 다름")
-            self.chunk_texts.append(checked_embed_text(chunk, chunk["title"], chunk.get("chapter_id"),
-                                                       chunk.get("chapter_name"), "chunk_id"))
+            self.chunk_texts.append(checked_embed_text(chunk, chunk["title"],
+                                                       (chunk.get("chapter_id"), chunk.get("chapter_name")), "chunk_id"))
 
         laws = unique_index(self.laws, itemgetter("law_version_id"), "law_version_id")
         unique_index(self.laws, itemgetter("doc_code", "law_version"), "법령 판")
         for vid, law in laws.items():
             check_stored_body(law.get("content_markdown"), f"{vid} content_markdown")
-        group_chunks(self.law_chunks, laws, id_key="law_chunk_id", version_key="law_version_id",
-                     owner_key="doc_code", version_label="law_version")
+        group_chunks(self.law_chunks, laws, LAW_CHUNK_KEYS)
         self.law_titles = {vid: law["title"] for vid, law in laws.items()}
         self.law_texts = []
         for chunk in self.law_chunks:
             title = self.law_titles[chunk["law_version_id"]]
-            self.law_texts.append(checked_embed_text(chunk, title, *law_header(chunk, title), "law_chunk_id"))
+            self.law_texts.append(checked_embed_text(chunk, title, law_header(chunk, title), "law_chunk_id"))
 
         archive_path = data / "chunk_archives_v2_1.jsonl"
         self.extra_archive_texts = []
@@ -353,7 +351,7 @@ class Inputs:
             else:
                 row = fronts[vid]
                 for chunk in entries:
-                    text = checked_embed_text(chunk, row["title"], row["chapter_id"], row["chapter_name"], "chunk_id")
+                    text = checked_embed_text(chunk, row["title"], (row["chapter_id"], row["chapter_name"]), "chunk_id")
                     self.extra_archive_texts.append((chunk["chunk_id"], text))
         if missing := versions.keys() - seen:
             raise ValueError(f"아카이브가 없는 판: {sorted(missing)[:5]}")

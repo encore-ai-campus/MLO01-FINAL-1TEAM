@@ -5,6 +5,7 @@ import uuid
 
 import pytest
 from asgi_client import post
+from fakes import settings_snapshot
 from openapi_check import SPEC, errors, problems, sse_items
 
 from rag_api.contracts.search import DocumentHit
@@ -14,6 +15,9 @@ from rag_pipeline.main import create_app as create_pipeline_app
 
 UPLOADS = "/admin/v1/ingestion/uploads"
 ADMIN_DOCS = "/admin/v1/documents"
+CONCEPTS = "/admin/v1/ontology/concepts"
+CANDIDATES = "/admin/v1/ontology/candidates"
+REQUESTS = "/admin/v1/ontology/requests"
 # 명세(docs/api/*.md)의 상태 코드 → 그 코드의 오류 코드(설명에 있어야 함). 공통 오류는 api/common.md 4.2 · 4.3
 COMMON = {401: ["UNAUTHENTICATED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]}
 ADMIN_COMMON = {
@@ -41,6 +45,9 @@ CODES = {
     ("GET", "/admin/v1/feedback/{feedback_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("PATCH", "/admin/v1/feedback/{feedback_id}"): {
         200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/ojt/questions"): {200: [], 401: ["UNAUTHENTICATED"],
+                                         403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE", "ROLE_REQUIRED"],
+                                         500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
     ("PUT", "/admin/v1/departments/{dept_code}/ojt-questions"): {
         200: [], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON},
     ("PUT", "/admin/v1/ojt/public-questions"): {
@@ -61,6 +68,8 @@ CODES = {
     ("GET", ADMIN_DOCS + "/{doc_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("GET", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/diff"): {
         200: [], 404: ["NOT_FOUND"], 409: ["REVIEW_VERSION_CHANGED"], **ADMIN_COMMON},
+    ("GET", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/markdown"): {
+        200: [], 404: ["NOT_FOUND"], 409: ["REVIEW_VERSION_CHANGED"], 429: ["RATE_LIMITED"], **ADMIN_COMMON},
     ("POST", ADMIN_DOCS + "/{doc_id}/versions/{version_id}/approve"): {
         202: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"],
         409: ["REVIEW_VERSION_CHANGED", "CONFLICT"], 413: [], **ADMIN_COMMON},
@@ -88,6 +97,27 @@ CODES = {
         200: [], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [], **ADMIN_COMMON},
     ("GET", "/admin/v1/audit-logs"): {200: [], **ADMIN_COMMON},
     ("GET", "/admin/v1/audit-logs/export"): {200: [], **ADMIN_COMMON},
+    ("GET", CONCEPTS): {200: [], **ADMIN_COMMON},
+    ("POST", CONCEPTS): {201: [], 400: ["VALIDATION_FAILED"], 409: ["CONFLICT", "CONCEPT_EXISTS", "TERM_CONFLICT"], 413: [],
+                         **ADMIN_COMMON},
+    ("PATCH", CONCEPTS + "/{concept_id}"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"],
+                                            409: ["CONFLICT", "TERM_CONFLICT", "CONCEPT_REVOKED"], 413: [], **ADMIN_COMMON},
+    ("POST", CONCEPTS + "/{concept_id}/revoke"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"],
+                                                  409: ["CONFLICT", "CONCEPT_REVOKED"], 413: [], **ADMIN_COMMON},
+    ("GET", CANDIDATES): {200: [], **ADMIN_COMMON},
+    ("GET", CANDIDATES + "/{task_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
+    ("POST", CANDIDATES + "/{task_id}/approve"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 413: [], **ADMIN_COMMON,
+        409: ["CONFLICT", "CANDIDATE_DECIDED", "CONCEPT_CHANGED", "SOURCE_UNAVAILABLE", "CANDIDATE_INVALID"]},
+    ("POST", CANDIDATES + "/{task_id}/reject"): {
+        200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT", "CANDIDATE_DECIDED"], 413: [], **ADMIN_COMMON},
+    ("POST", REQUESTS): {201: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"], 409: ["CONFLICT", "REQUEST_PENDING"], 413: [],
+                         **ADMIN_COMMON},
+    ("GET", REQUESTS + "/mine"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
+    ("GET", REQUESTS + "/concepts"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
+    ("GET", "/api/v1/laws"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE"], 422: ["VALIDATION_FAILED"], **COMMON},
+    ("GET", "/api/v1/laws/{law_id}"): {200: [], 403: ["ACCOUNT_PENDING", "ACCOUNT_REJECTED", "ACCOUNT_INACTIVE"], 404: ["NOT_FOUND"],
+                                       422: ["VALIDATION_FAILED"], **COMMON},
     ("POST", UPLOADS): {202: [], 400: ["VALIDATION_FAILED"], 401: ["UNAUTHENTICATED"],
                         403: ["ROLE_REQUIRED", "ACCOUNT_PENDING", "ACCOUNT_REJECTED"], 404: ["NOT_FOUND"], 409: ["CONFLICT"], 413: [],
                         422: ["VALIDATION_FAILED"], 429: ["RATE_LIMITED"], 500: ["INTERNAL_ERROR"], 503: ["SERVICE_UNAVAILABLE"]},
@@ -200,9 +230,21 @@ def test_ojt_questions_schema_matches_contract():
         assert put_res["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
 
 
+def test_managed_ojt_questions_schema_matches_contract():
+    assert set(API["paths"]["/admin/v1/ojt/questions"]) == {"get"}
+    responses = API["paths"]["/admin/v1/ojt/questions"]["get"]["responses"]
+    assert set(responses) == {"200", "401", "403", "500", "503"}
+    assert responses["200"]["headers"]["Cache-Control"]["schema"] == {"type": "string", "const": "private, no-store"}
+    schema = responses["200"]["content"]["application/json"]["schema"]
+    departments = [{"dept_code": "HR", "questions": ["질문"]}]
+    assert not errors(schema, {"public": ["질문"], "departments": departments, "trace_id": "adm-1"}, API)
+    assert not errors(schema, {"public": None, "departments": [], "trace_id": "adm-1"}, API)
+    assert errors(schema, {"departments": departments, "trace_id": "adm-1"}, API)
+
+
 def test_documents_admin_routes_declare_private_no_store_and_warnings():
     admin_routes = [route for route in CODES if route[1].startswith(ADMIN_DOCS)]
-    assert len(admin_routes) == 16
+    assert len(admin_routes) == 17
     for method, path in admin_routes:
         responses = API["paths"][path][method.lower()]["responses"]
         ok_status = "202" if "202" in responses else "200"
@@ -224,9 +266,6 @@ def test_documents_admin_routes_declare_private_no_store_and_warnings():
 
 def test_ui_context_returns_200_with_workflow_capabilities():
     from datetime import UTC, datetime
-    from types import SimpleNamespace
-
-    from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
     from uuid import UUID
 
     from fastapi.testclient import TestClient
@@ -246,13 +285,14 @@ def test_ui_context_returns_200_with_workflow_capabilities():
         )
 
     app = create_app(auth_resolver=active_newhire)
-    app.state.settings_snapshot = SimpleNamespace(active_pack="it_service", departments={"ENG": "개발", "HR": "인사"},
-                                                  document_workflow_policy=DEFAULT_WORKFLOW_POLICY)
+    app.state.settings_snapshot = settings_snapshot(departments={"ENG": "개발", "HR": "인사"})
     client = TestClient(app)
     res = client.get("/api/v1/ui/context")
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["authenticated"] is True and body["account_dept"] == "ENG"
+    assert body["account_user_id"] == "00000000-0000-4000-8000-000000000011"
+    assert body["account_role"] == "new_hire"
     caps = body["workflow_capabilities"]
     assert caps["can_upload"] is True and caps["always_requires_review"] is True
     assert caps["allowed_doc_types"] == ["ojt_guide", "standard_template", "benchmark_reference"]
@@ -263,7 +303,7 @@ def test_ui_context_returns_200_with_workflow_capabilities():
 # --- 검사기가 어긋남을 잡는지 ---------------------------------------------------------------------------------------
 
 VIEW = {"job_id": "j", "doc_id": "IT-FIN-008", "status": "published", "doc_version": "v1.2", "version_id": "v", "queue_position": None,
-        "errors": [], "warnings": [], "accepted_at": "2026-12-03T10:00:00+09:00", "finished_at": None, "trace_id": "adm-1"}
+        "errors": [], "warnings": [], "accepted_at": "2026-12-03T10:00:00+09:00", "finished_at": None, "trace_id": "adm-1", "source_format": "md"}
 
 
 @pytest.mark.parametrize("change, found", [
@@ -295,11 +335,11 @@ def test_qa_request_multiturn_history_schema_matches_contract():
     assert "history" in qa_req and "previous_query" in qa_req
     assert qa_req["history"]["type"] == "array"
     assert qa_req["history"]["default"] == []
-    assert qa_req["history"]["maxItems"] == 6
+    assert qa_req["history"]["description"] == "기본 6개, 회사 설정에 따라 다름"
     assert qa_req["history"]["items"] == {"$ref": "#/components/schemas/ConversationTurn"}
     turn = schemas["ConversationTurn"]["properties"]
     assert turn["role"]["enum"] == ["user", "assistant"]
-    assert turn["content"]["minLength"] == 1 and turn["content"]["maxLength"] == 500
+    assert turn["content"]["minLength"] == 1 and turn["content"]["description"] == "기본 500자, 회사 설정에 따라 다름"
 
 
 def test_problems_flags_undocumented_status_media_type_and_sse_data():
