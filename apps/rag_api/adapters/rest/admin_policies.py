@@ -32,7 +32,7 @@ async def get_policies(request: Request, response: Response, ctx: DocAdmin) -> P
                 **error_responses({
                     400: _REASON_400, 401: None, 403: _DOC_ADMIN_ONLY_403,
                     404: "NOT_FOUND: 고칠 수 있는 정책 설정 키가 아님(active_packs · pack_gate_mode · public_ojt_questions 포함)",
-                    409: "CONFLICT: 판이 다름(detail.reason = VERSION_MISMATCH)",
+                    409: "CONFLICT: detail.reason = VERSION_MISMATCH(판이 다름) · SETTING_MOVED(이름이 바뀐 설정, 새 이름은 detail.moved_to)",
                     413: None,
                     422: "VALIDATION_FAILED: 입력 형식이 틀리거나 이 키에 넣을 수 없는 값(error.field)",
                     500: None,

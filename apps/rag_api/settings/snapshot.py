@@ -12,8 +12,10 @@ from rag_api.settings import departments
 from rag_api.settings.departments import QADepartments, sanitize_questions
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
-from rag_shared.policy_settings import DEFAULTS, KEYS, read_policies, used_versions
+from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, read_policies, stored_keys, used_versions
 from rag_shared.policy_settings.admin_features import AdminFeatures
+from rag_shared.policy_settings.answer_record import AnswerRecordPolicy
+from rag_shared.policy_settings.document_permissions import DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DocumentTermsPolicy
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
@@ -24,12 +26,12 @@ from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
+from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.settings_order import reload_in_order
-from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
 APP_POLICY_KEYS = tuple(KEYS)  # APP 은 등록부 키 모두
-APP_SETTING_KEYS = ("active_packs", "public_ojt_questions", "pack_gate_mode", *APP_POLICY_KEYS)
+APP_SETTING_KEYS = ("active_packs", "public_ojt_questions", "pack_gate_mode", *stored_keys(APP_POLICY_KEYS))
 
 APP_FINGERPRINT_SQL = """
 SELECT md5(
@@ -49,6 +51,14 @@ FROM system_setting
 WHERE setting_key = ANY($1::text[])
 """
 
+MOVED_LATER_SQL = """
+SELECT old.setting_key AS old_key, old.version AS old_version, new.setting_key AS key, new.version
+FROM unnest($1::text[], $2::text[]) AS moved(old_key, key)
+JOIN system_setting old ON old.setting_key = moved.old_key
+JOIN system_setting new ON new.setting_key = moved.key
+WHERE old.updated_at > new.updated_at
+"""
+
 
 @dataclass(frozen=True)
 class AppSettingsSnapshot:
@@ -62,7 +72,7 @@ class AppSettingsSnapshot:
     qa_departments: QADepartments
     fingerprint: str
     # 정책 키(선택, 계획 0.1). 기본값 = 키가 없을 때의 값이라 손으로 만든 스냅샷도 지금 동작 그대로
-    document_workflow_policy: DocumentWorkflowPolicy = DEFAULTS["document_workflow_policy"]
+    upload_review_permissions: UploadReviewPermissions = DEFAULTS["upload_review_permissions"]
     admin_features: AdminFeatures = DEFAULTS["admin_features"]
     feedback_policy: FeedbackPolicy = DEFAULTS["feedback_policy"]
     input_pii_policy: InputPiiPolicy = DEFAULTS["input_pii_policy"]
@@ -74,6 +84,8 @@ class AppSettingsSnapshot:
     document_terms: DocumentTermsPolicy = DEFAULTS["document_terms"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 트리거
     law_sync: LawSyncPolicy = DEFAULTS["law_sync"]  # 받는 곳은 PIPE 의 작업, APP 은 조회 API 의 `future_known`
     upload_formats: UploadFormatsPolicy = DEFAULTS["upload_formats"]  # 쓰는 곳은 접수 앱 · 워커, APP 은 화면에 알려 줌
+    answer_record: AnswerRecordPolicy = DEFAULTS["answer_record"]  # 기간(`pending_hours` · `keep_days`)은 DB 함수가 읽음
+    document_permissions: DocumentPermissions = DEFAULTS["document_permissions"]
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 
@@ -87,6 +99,14 @@ def parse_gate_enforce(raw: object) -> bool:
     if isinstance(raw, Mapping) and isinstance(raw.get("enforce"), bool):
         return raw["enforce"]
     return False
+
+
+async def _warn_moved_keys_changed_later(conn) -> None:
+    """앞 판으로 되돌린 동안 옛 이름의 설정을 고친 채 다시 올렸으면 알림: 새 이름의 행이 먼저라 그 고침은 듣지 않음."""
+    for row in await conn.fetch(MOVED_LATER_SQL, [moved.old_key for moved in MOVED.values()], list(MOVED)):
+        log.warning("%s(판 %d)가 %s(판 %d)보다 늦게 바뀌었지만 쓰이지 않음: 필요한 고침은 %s 에 옮겨 저장",
+                    row["old_key"], row["old_version"], row["key"], row["version"], row["key"],
+                    extra={"event": "settings.moved_key_changed_later", "key": row["key"], "version": row["version"]})
 
 
 async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None) -> AppSettingsSnapshot:
@@ -108,6 +128,8 @@ async def load_app_snapshot(conn, *, current: AppSettingsSnapshot | None = None)
         pub_raw, pub_ver = by_key.get("public_ojt_questions", ("[]", 0))
         gate_raw, gate_ver = by_key.get("pack_gate_mode", ('{"enforce": false}', 0))
         policies = read_policies(by_key, APP_POLICY_KEYS, current)
+        if current is None:  # 기동 때 한 번
+            await _warn_moved_keys_changed_later(conn)
         dept_names, qa_depts = await departments.load(conn, pack)
     return AppSettingsSnapshot(
         active_pack=pack,

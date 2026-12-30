@@ -354,6 +354,7 @@ def test_demote_reconcile_moves_noncurrent_and_skips_rejected(tokenizer):
 
 def test_document_view_keeps_chunk_location_when_version_moves_between_queries(tokenizer):
     """E: 원문 보기의 판 목록 조회와 BODY_SQL 사이에 판이 chunk -> chunk_history 로 옮겨져도 조각 위치를 잃지 않는다."""
+    from rag_api.audit import later
     from rag_api.documents import service as doc_service
     from rag_api.settings.display import DisplaySettings
     from rag_api.shared.config import Config
@@ -404,7 +405,7 @@ def test_document_view_keeps_chunk_location_when_version_moves_between_queries(t
                 FakeEngine(), MovingPool(app_pool), DisplaySettings({"FIN": "재무팀"}, DEFAULTS["document_review_cycle"]), None,
                 DOC, None, chunk_id, ctx, "tr-move-1", ip=None, today=today_kst(),
             )
-            await doc_service.drain()
+            await later.drain()
             assert res.location is not None and res.location.found is True
             assert res.location.chunk_id == chunk_id
             assert "이동 중에도 찾을 문장입니다." in res.location.text

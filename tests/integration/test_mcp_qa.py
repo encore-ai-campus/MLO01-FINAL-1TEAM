@@ -25,7 +25,7 @@ from test_mcp_search import REST, app_settings, auth_headers, error, grant_reads
 
 from rag_api import main
 from rag_api.contracts.qa import QARequest
-from rag_api.documents.service import drain
+from rag_api.audit.later import drain
 from rag_api.qa import service
 from rag_api.shared.llm import LLMClient
 from rag_api.shared.llm_policy import BASE_FIELDS
@@ -35,7 +35,7 @@ QA = "/api/v1/qa/answers"
 QUESTION = {"question": "출장비 정산 기준을 알려 주세요"}
 
 
-def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_settings, monkeypatch):
+def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_settings, monkeypatch, caplog):
     monkeypatch.setenv("LLM_BASE_URL", "http://provider.invalid/v1")
     monkeypatch.setenv("LLM_MODEL", "synthetic-qa")
     monkeypatch.setenv("LLM_TRANSFER_POLICY_FILE", "")
@@ -126,10 +126,24 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
                 assert len(views) == 2 and all((r["actor_user_id"], r["ip_address"], r["denied_doc"]) == (FIN, "127.0.0.1", "T-HR")
                                                 for r in views)
 
+                async def recorded(pair):
+                    """MCP 와 REST 의 답변 기록: (LLM 자리, 문서마다 보였는지 · 나갔는지). 두 줄씩 있어야 함."""
+                    await drain()
+                    kept = await owner.fetch("""
+                        SELECT a.actor_user_id, a.detail_json::text AS d FROM auth_audit_log a JOIN answer_run r ON r.trace_id = a.detail_json->>'trace_id'
+                        WHERE a.action = 'qa_answer' AND r.trace_id = ANY($1::text[])
+                    """, [r["trace_id"] for r in pair])
+                    assert len(kept) == 2 and {r["actor_user_id"] for r in kept} == {FIN}
+                    seen = [json.loads(r["d"]) for r in kept]
+                    assert seen[0]["docs"] == seen[1]["docs"]
+                    return seen[0]["llm"], {d["doc_id"]: (d["shown"], d["sent"]) for d in seen[0]["docs"]}
+                assert await recorded(pair) == ("remote", {"T-FIN": (True, True)})
+
                 await parity(QUESTION | {"doc_ids": ["T-HR", "T-ECO"]}, "insufficient_evidence")
                 assert len(generated) == len(approvals) == 2
                 allowed = False
-                fallback, _ = await parity(args, "fallback_excerpts")
+                fallback, local = await parity(args, "fallback_excerpts")
+                assert await recorded((fallback, local)) == ("remote", {"T-FIN": (True, False)})  # 전송 승인이 없어 나가지 않음
                 assert fallback["status"]["reason_codes"] == ["LLM_UNAVAILABLE"] and fallback["related_laws"]
                 assert [e["chunk_id"] for e in fallback["excerpts"]] == [e["chunk_id"] for e in body["evidence"]]
                 assert len(fallback["excerpts"]) == len(generated[0][1]) and all(
@@ -137,8 +151,16 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
                 assert len(generated) == 2 and len(approvals) == 4
 
                 allowed, upstream_rate_limited = True, True
-                failed, _ = await parity(args, "fallback_excerpts")
+                failed, local = await parity(args, "fallback_excerpts")
+                assert await recorded((failed, local)) == ("remote", {"T-FIN": (True, True)})  # 나간 뒤 거절됨
                 assert failed["status"]["reason_codes"] == ["LLM_UNAVAILABLE"] and len(generated) == 4
+
+                with monkeypatch.context() as patch:  # 기록을 못 쓰면 두 접점 모두 답변 대신 같은 오류
+                    patch.setattr("rag_api.qa.trail.AnswerTrail.run", lambda self, versions: {})
+                    error(await client.call_tool(QA_TOOL, args), "SERVICE_UNAVAILABLE")
+                    lost = await rest.post(QA, json=args, headers=auth_headers("fin"))
+                    assert lost.status_code == 503 and set(lost.json()) == {"error"}
+                    assert [r.code for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"] == ["CheckViolationError"] * 2
 
                 with monkeypatch.context() as patch:
                     patch.setattr(service, "answer", AsyncMock(side_effect=asyncpg.PostgresConnectionError("synthetic diagnostic")))

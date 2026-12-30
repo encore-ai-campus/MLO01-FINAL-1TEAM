@@ -7,7 +7,6 @@ qa 부서 정보, 검색 통계(뒤에서 주기 갱신), 임베딩 클라이언
 백엔드가 내는 4xx·5xx 는 모두 `{"error": {"code", "message", "trace_id"}}` 입니다(약속서 00 4절).
 """
 import asyncio
-import contextlib
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -17,13 +16,14 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from rag_api.adapters.rest.routes import admin_router, router
+from rag_api.audit.later import drain
 from rag_api.auth import setup as local_auth
 from rag_api.contracts.common import trace_id
-from rag_api.documents import service as documents
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.age_backend import verify_age_ready
 from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.knowledge_engine.ports import KeywordIndex
+from rag_api.qa.versions import app_versions
 from rag_api.rules import values as rules
 from rag_api.settings import ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
@@ -41,11 +41,11 @@ from rag_shared.errors import install_error_handlers
 from rag_shared.rate_settings import settings_path, startup_settings
 from rag_shared.rate_limits import create_limiter, watch_policy, watch_settings
 from rag_shared.policy_settings import reject_retired_env
+from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.request_limits import RequestLimitsMiddleware
-from rag_shared.workflow_policy import DocumentWorkflowPolicy
 
 log = logging.getLogger(__name__)
-AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 감사 쓰기(원문 보기 · 골라 묻기)를 기다리는 시간 상한. 넘으면 그 줄은 잃음
+AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 쓰기(원문 보기 · 골라 묻기 감사, 답변 기록)를 기다리는 시간 상한. 넘으면 잃은 건수를 알림
 
 
 def _warm_up(cfg: Config) -> None:
@@ -179,6 +179,7 @@ async def lifespan(app: FastAPI):
             _warn_llm_egress(cfg, policy, app.state.llm_approval, new_pack)
             _warn_embed_egress(cfg, policy, app.state.llm_approval, new_pack)
         app.state.cfg, app.state.pool = cfg, pool
+        app.state.versions = await asyncio.to_thread(app_versions, cfg)  # 답변 기록에 적음
         app.state.settings_snapshot = snap
         app.state.on_pack_change = on_pack_change
         injected_pipe_sync = getattr(app.state, "_injected_pipe_sync_client", None)
@@ -213,20 +214,19 @@ async def lifespan(app: FastAPI):
             await llm.close()
         if owned_pipe_sync is not None:
             await owned_pipe_sync.close()
-        with contextlib.suppress(TimeoutError):  # 풀을 닫기 전에: 남은 감사 줄이 닫힌 풀에 쓰이지 않게
-            await asyncio.wait_for(documents.drain(), AUDIT_DRAIN_S)
+        await drain(AUDIT_DRAIN_S)  # 풀을 닫기 전에: 남은 감사 줄이 닫힌 풀에 쓰이지 않게
         await pool.close()
 
 
 def create_app(*, auth_resolver: AuthResolver | None = None,
                llm_approval: ApproveTransfer | None = None, mcp_auth_resolver: AuthResolver | None = None,
-               pipe_sync_client=None, workflow_policy: DocumentWorkflowPolicy | None = None) -> FastAPI:
+               pipe_sync_client=None, upload_review_policy: UploadReviewPermissions | None = None) -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan)
     app.state.llm_approval = llm_approval
     app.state._injected_pipe_sync_client = pipe_sync_client
     app.state.pipe_sync_client = pipe_sync_client
-    if workflow_policy is not None:  # 시험 통로: 설정 스냅샷의 document_workflow_policy 를 덮음(deps.workflow_policy)
-        app.state.workflow_policy = workflow_policy
+    if upload_review_policy is not None:  # 시험 통로: 설정 스냅샷의 upload_review_permissions 를 덮음(workflow_policy.upload_review_policy)
+        app.state.upload_review_policy = upload_review_policy
     app.include_router(router)
     app.include_router(admin_router)
     install_error_handlers(app, trace_id)

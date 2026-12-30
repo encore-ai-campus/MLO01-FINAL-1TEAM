@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from fakes import real_tokenizer_path
 from integration_common import drop_setting_checks
+from old_workflow_policy import DEFAULT_WORKFLOW_POLICY
 from test_api_rate_limits import FIN, isolated_db, role_pool
 from test_document_workflow_e2e import _md, _prepare_both
 from test_ingest_reservation_recovery import rustfs
@@ -21,10 +22,10 @@ from rag_pipeline import worker
 from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.storage import S3OriginalStore
 from rag_shared.embed_tokens import load_tokenizer
-from rag_shared.workflow_policy import DEFAULT_WORKFLOW_POLICY
+from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
 DOC = "IT-FIN-941"
-SET_POLICY = ("INSERT INTO system_setting (setting_key, setting_value) VALUES ('document_workflow_policy', $1::jsonb)"
+SET_POLICY = ("INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_review_permissions', $1::jsonb)"
               " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, version = system_setting.version + 1")
 
 
@@ -58,7 +59,7 @@ def test_a_wrong_policy_never_exhausts_the_job_and_a_warm_worker_keeps_the_last_
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=3) as pool:
             owner = db.owner
             await _prepare_both(owner)
-            await drop_setting_checks(owner, "document_workflow_policy")  # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
+            await drop_setting_checks(owner, "upload_review_permissions")  # 틀린 값을 DB 에 직접 넣음
             w = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer, retry_delays_s=(7, 11))
             await _run_due(owner, w, pool, await _review_upload(pool, s3, raw, 1))  # 검수 대기 판 하나(정책은 아직 안 읽음)
             await owner.execute(SET_POLICY, "[1, 2]")
@@ -70,8 +71,7 @@ def test_a_wrong_policy_never_exhausts_the_job_and_a_warm_worker_keeps_the_last_
                 assert row is not None, dict(await outcome(owner, second))
                 assert (row["job_status"], row["attempt_count"]) == ("pending", 0)  # 횟수를 쓰지 않음
                 assert 9 < row["wait"].total_seconds() <= 11  # 마지막 간격으로 다시 봄
-            allow = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
-            allow["upload"]["block_overwrite_pending_review"] = False
+            allow = DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json") | {"block_overwrite_pending_review": False}
             await owner.execute(SET_POLICY, json.dumps(allow))  # 고침
             await _run_due(owner, w, pool, second)
             assert (await outcome(owner, second))["outcome"] == "done"  # 고친 값(덮어쓰기 허용)으로 처리
@@ -84,6 +84,33 @@ def test_a_wrong_policy_never_exhausts_the_job_and_a_warm_worker_keeps_the_last_
             assert done["outcome"] == "done"
             assert await owner.fetchval("SELECT version_status FROM document_version WHERE version_id = $1",
                                         done["version_id"]) == "pending_review"
+
+    with rustfs() as fixture:
+        asyncio.run(go(*fixture))
+
+
+def test_the_old_row_decides_overwriting_until_the_new_setting_is_saved(tokenizer):
+    """옛 이름으로 저장해 둔 회사(대기 판을 덮어씀)의 워커: 새 행이 생기기 전에는 옛 값대로, 생긴 다음 작업부터 새 값대로."""
+    async def go(s3, raw):
+        async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=3) as pool:
+            owner = db.owner
+            await _prepare_both(owner)
+            old = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
+            old["upload"]["block_overwrite_pending_review"] = False
+            await owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('document_workflow_policy', $1::jsonb)", json.dumps(old))
+            w = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tokenizer)
+
+            async def ends(n: int) -> tuple:
+                job = await _review_upload(pool, s3, raw, n)
+                await _run_due(owner, w, pool, job)
+                done = await outcome(owner, job)
+                return done["outcome"], done["result_code"]
+            assert (await ends(1), await ends(2)) == (("done", None), ("done", None))
+            statuses = "SELECT array_agg(version_status ORDER BY doc_version) FROM document_version WHERE doc_id = $1"
+            assert await owner.fetchval(statuses, DOC) == ["rejected", "pending_review"]
+            await owner.execute(SET_POLICY, DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump_json())
+            assert await ends(3) == ("failed", "DATA:PENDING_REVIEW_EXISTS")
+            assert await owner.fetchval(statuses, DOC) == ["rejected", "pending_review"]
 
     with rustfs() as fixture:
         asyncio.run(go(*fixture))

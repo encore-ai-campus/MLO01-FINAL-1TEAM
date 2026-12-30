@@ -15,7 +15,7 @@ from fastapi import Request
 
 from rag_api import main
 from rag_api.contracts.search import ArchiveSearchRequest
-from rag_api.documents.service import drain
+from rag_api.audit.later import drain
 from rag_api.search import archive
 from rag_shared import rate_limits
 from rag_shared.auth_context import AuthContext, get_auth_context

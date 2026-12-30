@@ -1,13 +1,16 @@
 """신고 입력을 보호하고 볼 수 있는 근거만 접수 원장에 기록."""
 from collections.abc import Collection
+from dataclasses import dataclass
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest
 from rag_api.documents.service import HEAD_CHARS, header_allows, parse_chunk_id
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, render, visible_set
+from rag_api.qa.trail_store import link
 from rag_shared.cleanse import protect_pii
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
+from rag_shared.policy.protection import Gate, read_shield
 
 CITATIONS_SQL = """
 SELECT c.chunk_id, d.doc_id, lv.version_id, lv.doc_version, d.security_level,
@@ -35,19 +38,21 @@ INSERT INTO answer_feedback
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING feedback_id
 """
+# 이어진 신고만 이 칸을 씀: 칸이 없는 DB(증분 20261226_04 전)에서도 기록을 끄면(`off`) 신고가 들어감
+LINKED_INSERT_SQL = INSERT_SQL.replace("cited_version_ids)", "cited_version_ids, trace_id)").replace("$9)", "$9, $10)")
 
 
 async def _read_citations(conn, ctx: AuthContext, ids: list[str]):
-    where = acl_predicate(ctx, active_packs(ctx, False), today_kst())
+    where = acl_predicate(ctx, active_packs(ctx, False), today_kst(), gate=Gate.READ)
     sql, args = render(CITATIONS_SQL, where=where, head=HEAD_CHARS, chunk_ids=ids)
     depts = visible_set(ctx)
-    own = [d for d in (ctx.dept_code, *ctx.extra_depts) if d]
+    shield = read_shield(ctx)
     allowed = {}
     for row in await conn.fetch(sql, *args):
         chunk_id = row["chunk_id"]
         if parse_chunk_id(chunk_id) != (row["doc_id"], row["doc_version"]):
             continue
-        if not row["is_current"] and not header_allows(row["head"], depts, own, row["security_level"]):
+        if not row["is_current"] and not header_allows(row["head"], depts, shield, row["security_level"]):
             continue
         allowed[chunk_id] = row["version_id"]
     return allowed
@@ -67,13 +72,22 @@ def protect_texts(fields: dict[str, str | None], block: Collection[str]) -> tupl
     return texts, warnings
 
 
-async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str, *, pii_block: Collection[str]) -> FeedbackAccepted:
-    texts, warnings = protect_texts({field: getattr(body, field) for field in ("question", "answer", "comment")}, pii_block)
+@dataclass(frozen=True)
+class FeedbackSettings:
+    """접수 하나가 쓰는 회사 설정: 요청에 고정한 스냅샷의 값."""
+    pii_block: Collection[str]  # `input_pii_policy.block_types`
+    record_mode: str  # `answer_record.mode`
+
+
+async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str, *, settings: FeedbackSettings) -> FeedbackAccepted:
+    texts, warnings = protect_texts({field: getattr(body, field) for field in ("question", "answer", "comment")}, settings.pii_block)
 
     async with pool.acquire() as conn, conn.transaction():
         allowed = await _read_citations(conn, ctx, body.cited_chunk_ids) if body.cited_chunk_ids else {}
         cited = [chunk_id for chunk_id in body.cited_chunk_ids if chunk_id in allowed]
-        feedback_id = await conn.fetchval(INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
+        answer_id = body.answer_trace_id if settings.record_mode != "off" else None  # 기록을 끄면 이을 답변이 없음
+        linked = answer_id is not None and await link(conn, ctx.user_id, answer_id, trace_id)
+        feedback_id = await conn.fetchval(LINKED_INSERT_SQL if linked else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
                                           texts["question"], texts["answer"], texts["comment"], body.feedback_type,
-                                          cited, [allowed[chunk_id] for chunk_id in cited])
+                                          cited, [allowed[chunk_id] for chunk_id in cited], *((answer_id,) if linked else ()))
     return FeedbackAccepted(feedback_id=feedback_id, warnings=warnings, trace_id=trace_id)

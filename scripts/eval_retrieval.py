@@ -43,6 +43,7 @@ from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_shared.current_version import KST, today_kst
 from rag_shared.embedding import OpenAIEmbeddingClient
+from rag_shared.policy.protection import Gate
 from rag_shared.sql import render
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
@@ -541,7 +542,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
             snap_row = {"id": case["id"], "actor": case["actor_dept"], "pack": ctx.active_pack}
             for strategy in ("hybrid", "graph_hybrid"):
                 t = time.perf_counter()
-                res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy), ctx, today=today)
+                res = await engine.retrieve(RetrievalQuery(case["query"], strategy=strategy, gate=Gate.READ), ctx, today=today)
                 if cached is not None:
                     cached.check_error()
                 ms = (time.perf_counter() - t) * 1000
@@ -573,7 +574,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                     insufficient=term_stats.insufficient(res, tokens, stats, cfg, multi_hop=False))  # qa 와 같은 판정 함수
             if snapshot is not None:
                 law_res = await engine.retrieve(
-                    RetrievalQuery(case["query"], strategy="hybrid", with_laws=True), ctx, today=today)
+                    RetrievalQuery(case["query"], strategy="hybrid", with_laws=True, gate=Gate.READ), ctx, today=today)
                 if cached is not None:
                     cached.check_error()
                 snap_row["related_laws"] = [
@@ -615,7 +616,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                             cached.set_case(case["id"], case["query"])
                             t = time.perf_counter()
                             await engine.retrieve(
-                                RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws),
+                                RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws, gate=Gate.READ),
                                 actor(case), today=today,
                             )
                             cached.check_error()
@@ -628,7 +629,7 @@ async def main(out: Path, *, snapshot: Path | None = None, embed_cache: Path | N
                             cached.set_case(case["id"], case["query"])
                             t = time.perf_counter()
                             await engine.retrieve(
-                                RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws),
+                                RetrievalQuery(case["query"], strategy=strategy, with_laws=bench_with_laws, gate=Gate.READ),
                                 actor(case), today=today,
                             )
                             cached.check_error()

@@ -12,6 +12,7 @@ import pytest
 
 import eval_qa
 import eval_retrieval
+from fakes import records_saved
 from rag_api.shared import llm
 from rag_api.shared.llm import LLMClient
 from test_external_llm import config, response
@@ -176,6 +177,7 @@ def test_module_app_lifespan_uses_same_configured_policy(provider, scenario, tmp
     monkeypatch.setattr(main.term_stats, "_current", main.term_stats.TermStats(100, {}))
     monkeypatch.setattr(main.app, "state", State({"llm_approval": None}))
     monkeypatch.setitem(main.app.dependency_overrides, get_auth_context, user)
+    records_saved(monkeypatch)
     hosts = {"openai": "https://api.openai.com", "anthropic": "https://api.anthropic.com",
              "compatible": "https://vllm.example.test"}
     policy = tmp_path / "policy.json"

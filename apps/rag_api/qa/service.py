@@ -7,7 +7,7 @@ LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그
 import dataclasses
 import logging
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal
@@ -16,17 +16,18 @@ from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import Status, discoverable_notices, version_badge
 from rag_api.contracts.qa import (Answered, ConflictClause, ConversationTurn, Evidence, Excerpt, FallbackExcerpts, GuideNotice,
                                   InsufficientEvidence, QARequest, ScheduledNotice, Sentence)
-from rag_api.documents.service import audit_later, denial_detail
+from rag_api.documents.service import denial_detail
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.types import RetrievalQuery, RetrievedChunk
+from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
                                LLMAnswer, LLMSentence, _inert, _line, messages, validate)
 from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanitize_history, should_rewrite
+from rag_api.qa.trail import AnswerTrail, Attempt
 from rag_api.rules.values import Rules
 from rag_api.settings.departments import QADepartments
 from rag_shared.current_version import today_kst
-from rag_shared.policy import denial_reason
+from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.source_check import COMMON_DEPT
@@ -101,12 +102,11 @@ class QASettings:
 
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
                  ctx: AuthContext, trace_id: str, today: date | None = None, *,
-                 pool, ip: str | None, purpose: Literal["qa", "evaluation"] = "qa",
-                 on_evidence_selected: Callable[[list[str]], None] | None = None) -> Answered | InsufficientEvidence | FallbackExcerpts:
+                 trail: AnswerTrail, purpose: Literal["qa", "evaluation"] = "qa") -> Answered | InsufficientEvidence | FallbackExcerpts:
     """ACTIVE 확인은 라우트의 의존성이 함(auth.require_active). `llm` 이 None 이면(LLM_BASE_URL 빈 값) LLM 을 부르지
-    않고 대체 응답(LLM_UNAVAILABLE). `pool`·`ip` 는 감사 로그 ACL_DENIED 를 쓰는 데만이고 기본값이 없는 키워드 인수:
-    부르는 쪽이 빠뜨려 감사가 조용히 빠지지 않게(재검토 N1). `pool=None` 이면 감사를 남기지 않음(평가 스크립트: 개발 DB 에
-    감사 로그를 쓰지 않게, 검토 K2)를 부르는 쪽이 명시적으로 고름."""
+    않고 대체 응답(LLM_UNAVAILABLE). `trail`(답변 기록)에는 지나온 값을 넣기만 하고 읽지 않음. 볼 수 없는 문서를 고른
+    거부 감사도 `trail.denied` 에 모으기만 하고 쓰는 것은 부르는 쪽(`run_qa`)이라, 빠뜨리지 않게 기본값이 없음(재검토 N1).
+    평가 스크립트는 쓰지 않음(개발 DB 에 감사 로그를 남기지 않게, 검토 K2)."""
     today = today or today_kst()  # 현행 판 조건·배지가 같은 "오늘"을 씀(요청마다 한 번)
     cfg = engine.cfg
     orig_analysis = analyze(req.question, rules, settings.qa_departments.name_parts)
@@ -146,17 +146,18 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                                     suggested_questions=settings.qa_departments.ojt_questions.get(ctx.dept_code or "", []),
                                     related_laws=laws, status=status, trace_id=trace_id)
 
+    gate = Gate.DERIVE if req.from_ojt else Gate.READ
     doc_ids: tuple[str, ...] = ()
     if req.doc_ids:  # 고른 문서 안에서만(5-13). 볼 수 없거나 현행이 아닌 문서는 알리지 않고 뺌
-        visible = await engine.visible_doc_ids(req.doc_ids, ctx, today=today, exclude_grade_a=req.from_ojt)
+        visible = await engine.visible_doc_ids(req.doc_ids, ctx, today=today, gate=gate)
         denied = [d for d in dict.fromkeys(req.doc_ids) if d not in visible]
         # 뺀 문서 중 현행·활성 팩인데 볼 수 없는 문서만 감사 로그 ACL_DENIED 한 줄씩(없는 ID·옛 문서는 거짓 기록이라 안 남김).
         # from_ojt 로 빠진 A급은 권한 거부가 아니므로 hidden_doc_ids(실제 거부만)에 들지 않아 acl_denied 를 남기지 않음.
-        # 원문 보기 거부와 같은 모양(via qa_doc_ids). 응답에는 알리지 않음. 원문 보기와 같이 응답 경로 밖에서 씀(audit_later):
-        # 근거 부족으로 LLM 없이 끝나는 응답이 감사 INSERT 를 기다리면 그 시간으로 볼 수 없는 문서가 있는지 드러남. 쓰지 못해도 답변은 그대로
-        hidden = await engine.hidden_doc_ids(denied, ctx, today=today) if denied and pool is not None else {}
+        # 원문 보기 거부와 같은 모양(via qa_doc_ids). 응답에는 알리지 않음. 여기서는 모으기만 하고, 쓰는 것은
+        # 답변 기록을 저장한 뒤 응답 밖에서(`run_qa`): 응답이 감사 INSERT 를 기다리거나 저장이 그것과 겹치면 그 시간으로 볼 수 없는 문서가 있는지 드러남
+        hidden = await engine.hidden_doc_ids(denied, ctx, today=today) if denied else {}
         for doc_id, level in hidden.items():
-            audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, "qa_doc_ids", denial_reason(level), trace_id), ip)
+            trail.denied.append(denial_detail(ctx, doc_id, "qa_doc_ids", denial_reason(level), trace_id))
         if not visible:  # 찾지 않고 근거 부족(03B 3.4 "볼 수 있는 문서가 없어서 근거가 없을 때도 같은 문구")
             return await insufficient(Status())
         doc_ids = tuple(visible)
@@ -182,13 +183,12 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         if (not llm_is_local or embed_is_remote) else clean_history
     )
     if should_rewrite(req.question, rewrite_history, settings.history):
-        rewrite_res = await rewrite_query(
-            req.question, rewrite_history, llm, cfg,
-            pack=ctx.active_pack, trace_id=trace_id, max_chars=settings.max_question_chars,
-        )
+        with trail.timed("rewrite"):
+            rewrite_res = await rewrite_query(req.question, rewrite_history, llm, cfg, pack=ctx.active_pack, trace_id=trace_id,
+                                              max_chars=settings.max_question_chars)
     else:
         rewrite_res = RewriteResult(req.question, "none", False)
-    search_query = rewrite_res.query
+    search_query, trail.rewrite = rewrite_res.query, rewrite_res.source
     if search_query != req.question:
         rewritten_analysis = analyze(search_query, rules, settings.qa_departments.name_parts)
         analysis = Analysis(
@@ -209,14 +209,19 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     orig_tokens = tokenize_ko(req.question)
     is_multi_hop = strategy == "graph_hybrid"
     question_text = req.question if search_query != req.question else None  # 검색 글에 앞 대화가 섞였을 때만
+
+    async def look(kind: str, text: str, tokens: list[str], **options) -> tuple[RetrievalResult, bool]:
+        """한 번 찾고 근거가 부족한지 판정."""
+        with trail.timed("retrieve"):
+            found = await engine.retrieve(RetrievalQuery(text, strategy, doc_ids=doc_ids, gate=gate, **options), ctx, today=today)
+        judged: dict = {}
+        short = term_stats.insufficient(found, tokens, stats, cfg, multi_hop=is_multi_hop, note=judged)
+        trail.attempts.append(Attempt(kind, strategy, found, judged, short))
+        return found, short
+
     if rewrite_res.source == "llm" and rewrite_res.is_followup:
-        res = await engine.retrieve(
-            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True, exclude_grade_a=req.from_ojt,
-                           question_text=question_text),
-            ctx, today=today,
-        )
+        res, lacking = await look("rewritten", search_query, tokenize_ko(search_query), with_laws=True, question_text=question_text)
         laws = res.related_laws
-        lacking = term_stats.insufficient(res, tokenize_ko(search_query), stats, cfg, multi_hop=is_multi_hop)
         if not lacking:
             novel = novel_tokens(req.question, rewrite_history)
             if novel:
@@ -224,44 +229,30 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                 novel_cov = term_stats.evidence_union_coverage(selected, novel, stats)
                 if novel_cov is None or novel_cov <= 0.0 or novel_cov < cfg.r3_evidence_single_min:
                     lacking = True
+                trail.judge_again("novel", novel_cov, cfg.r3_evidence_single_min, lacking)
     elif rewrite_res.source == "rule":
-        res = await engine.retrieve(
-            RetrievalQuery(search_query, strategy, doc_ids=doc_ids, with_laws=True,
-                           exclude_grade_a=req.from_ojt, law_text=question_text, question_text=question_text),
-            ctx, today=today,
-        )
+        res, lacking = await look("rewritten", search_query, orig_tokens, with_laws=True, law_text=question_text, question_text=question_text)
         laws = res.related_laws
-        lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)
     else:
-        res = await engine.retrieve(
-            RetrievalQuery(req.question, strategy, doc_ids=doc_ids, with_laws=True, exclude_grade_a=req.from_ojt),
-            ctx, today=today,
-        )
+        res, lacking = await look("question", req.question, orig_tokens, with_laws=True)
         laws = res.related_laws  # 완화 재검색은 법령을 다시 찾지 않음(법령은 앞 질문을 섞지 않은 이번 질문으로)
-        lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)
         # 앞 질문도 이력 턴과 같은 개인정보 규칙: 막을 종류가 있으면 빠져 다시 찾지 않고, 나머지 종류는 가린 글로
         prev = (sanitize_history([ConversationTurn.model_construct(role="user", content=req.previous_query)], settings.history,
                                  pii_block=settings.pii_block, trace_id=trace_id)
                 if lacking and not clean_history and req.previous_query else ())
         if prev:  # 완화 재검색 1회: 앞 질문으로 검색어를 보충(없으면 같은 입력이라 다시 찾지 않음)
-            res = await engine.retrieve(
-                RetrievalQuery(f"{prev[0].content} {req.question}", strategy, doc_ids=doc_ids,
-                               exclude_grade_a=req.from_ojt, question_text=req.question),
-                ctx, today=today,
-            )
-            lacking = term_stats.insufficient(res, orig_tokens, stats, cfg, multi_hop=is_multi_hop)  # 코사인은 재검색 결과의 벡터 1위
+            res, lacking = await look("with_previous", f"{prev[0].content} {req.question}", orig_tokens, question_text=req.question)  # 코사인도 새 결과의 것
     status = Status(is_fallback=res.status.is_fallback, reason_codes=list(res.status.reason_codes))
     if lacking:
         return await insufficient(status)
 
-    evidence = select_evidence(res.chunks, cfg.qa_evidence_chunks)
-    if on_evidence_selected is not None:
-        on_evidence_selected([c.chunk_id for c in evidence])
+    evidence = trail.evidence = select_evidence(res.chunks, cfg.qa_evidence_chunks)
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], ctx, today=today,
                                             cycle=settings.review_cycle)  # 낡은 문서 배지(4.11)
 
     async def fallback(code: str) -> FallbackExcerpts:
         """대체 응답(03B 3.5): 근거 상위 청크 원문 + 존재 공개 안내(답변과 같은 자리, 백엔드 결정) + LLM 코드."""
+        trail.llm_error = code
         return FallbackExcerpts(
             excerpts=[Excerpt(**dataclasses.asdict(c.doc), chunk_id=c.chunk_id, section_path=c.section_path, text=c.content,
                               version_badge=version_badge(c.doc.effective_from, today, stale=c.doc.doc_id in stale)) for c in evidence],
@@ -276,7 +267,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     owners = {c.doc.doc_id: c.doc.dept_owner for c in evidence}
     titles = {c.doc.doc_id: c.doc.title for c in evidence}
     graph = {g.source_doc_id: g.meta.get("conflicts", [])
-             for g in await engine.procedure_graph(list(owners), ctx, today=today, exclude_grade_a=req.from_ojt)}
+             for g in await engine.procedure_graph(list(owners), ctx, today=today, gate=gate)}
     base = {d for d in (ctx.dept_code, *ctx.extra_depts, *analysis.depts) if d}  # 기준 부서(qa.md §3 R2)
     # 주 · 보조 근거 우선(R1)은 시스템 프롬프트 2번 규칙. 충돌 병기(R2)는 쌍의 두 문서가 모두 근거에 있을 때만 <CONFLICT_RULES> 에
     # (기준서 1.1 "상위 5개 결과로 임의 충돌 추측 금지"). 상대를 더 불러오지 않음
@@ -315,14 +306,19 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         else:
             fields = fields | {"history"}
     scope = InputScope(purpose, trace_id, ctx.active_pack, grades, fields)
+    trail.llm = "local" if llm_is_local else "remote"
     try:
-        out = await llm.parse(messages(evidence, req.question, today, depts, conflicts, history=prompt_history), LLMAnswer, scope=scope)
+        with trail.timed("generate"):
+            out = await llm.parse(messages(evidence, req.question, today, depts, conflicts, history=prompt_history), LLMAnswer, scope=scope)
+        trail.sent = True
     except LLMFailed as e:
+        trail.sent = e.sent
         # 예외 글(`str(e)`)은 남기지 않음(logs.py). 코드와 원인 예외 종류만
         log.warning("LLM 실패 %s: %s", e.code, e.detail,
                     extra={"event": "qa.fallback", "trace_id": trace_id, "code": e.code})
         return await fallback(e.code)
     kept = validate(out.answer, [c.chunk_id for c in evidence]) if out.status == "answered" else []
+    trail.sentences = {"written": len(out.answer), "kept": len(kept)}
     if not kept:  # 근거로 답할 수 없다고 했거나 인용 검증에서 문장이 다 빠짐
         return await insufficient(status)
 

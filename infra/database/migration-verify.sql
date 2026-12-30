@@ -70,7 +70,17 @@ DECLARE
         {"version": "20261225_03", "definers": {"public.fn_purge_law_chunks()": true},
          "setting_checks": ["law_sync"], "setting_functions": ["public.fn_check_setting_law_sync(jsonb)"]},
         {"version": "20261226_01", "setting_checks": ["upload_formats"]},
-        {"version": "20261226_02"}
+        {"version": "20261226_02"},
+        {"version": "20261226_03"},
+        {"version": "20261226_04", "audit_guard": "530646f00a9f9f57ed7176996b25412e075d735fa03439948b764c179fee0e65",
+         "definers": {"public.fn_purge_answer_pending()": true, "public.fn_purge_answer_runs()": true},
+         "setting_checks": ["answer_record"]},
+        {"version": "20261227_01", "setting_checks": ["document_permissions"],
+         "setting_functions": ["public.fn_check_setting_document_permissions(jsonb)",
+            "public.fn_setting_is_codes(jsonb,int)"]},
+        {"version": "20261227_02", "setting_checks": ["upload_review_permissions"],
+         "setting_functions": ["public.fn_check_setting_upload_review_permissions(jsonb)",
+            "public.fn_setting_is_rule(jsonb,text[])", "public.fn_setting_is_who(jsonb)"]}
     ]$increments$;
 BEGIN
     IF to_regclass('db_release.migration_history') IS NOT NULL THEN

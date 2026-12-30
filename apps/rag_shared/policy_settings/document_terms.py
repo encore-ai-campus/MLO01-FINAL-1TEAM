@@ -1,7 +1,7 @@
 """`system_setting('document_terms')` — 문서에서 나온 용어를 언제 다시 켤지. DB 트리거 `fn_sync_doc_acl_to_semantics` 가 읽음(증분 20261225_02)."""
 from pydantic import StrictBool
 
-from rag_shared.workflow_policy import PolicyModel
+from rag_shared.policy.permission import PolicyModel
 
 
 class DocumentTermsPolicy(PolicyModel):

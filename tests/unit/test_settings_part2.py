@@ -273,7 +273,7 @@ def test_pipe_sync_client_states_and_never_logs_token(caplog):
     ({"policy_versions": {"input_pii_policy": 3}}, "synced"),
     ({"policy_versions": {"input_pii_policy": 4}}, "synced"),
     ({"policy_versions": {"input_pii_policy": 2}}, "stale"),  # PIPE 가 이전 값을 씀
-    ({"policy_versions": {"document_workflow_policy": 9}}, "stale"),
+    ({"policy_versions": {"upload_review_permissions": 9}}, "stale"),
     ({"policy_versions": {"input_pii_policy": True}}, "stale"),
     ({}, "stale"),  # 필드 없는 옛 PIPE: 활성 팩 판이 높아도 반영 확인 불가
 ])
@@ -303,7 +303,7 @@ def test_pipe_internal_sync_route_fail_closed_auth_and_probe(caplog):
     )
     app.state.settings_snapshot = PipeSettingsSnapshot(
         active_pack="it_service", active_packs_version=3, departments={"FIN": True}, fingerprint="fp",
-        policy_versions={"document_workflow_policy": 2, "input_pii_policy": 0},
+        policy_versions={"upload_review_permissions": 2, "input_pii_policy": 0},
     )
     with caplog.at_level(logging.WARNING):
         r_missing = post(app, "/internal/v1/settings/sync", {"op": "probe"})
@@ -320,7 +320,7 @@ def test_pipe_internal_sync_route_fail_closed_auth_and_probe(caplog):
     )
     assert r_probe.status_code == 200 and r_probe.headers["Cache-Control"] == "no-store"
     assert r_probe.json() == {"active_pack": "it_service", "version": 3,
-                              "policy_versions": {"document_workflow_policy": 2, "input_pii_policy": 0}}
+                              "policy_versions": {"upload_review_permissions": 2, "input_pii_policy": 0}}
 
     # 4. 허용되지 않은 op / extra 필드 → 422
     r_bad_op = post(
