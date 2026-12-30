@@ -3,15 +3,20 @@ import itertools
 from types import SimpleNamespace
 
 import pytest
+from feature_rules import feature_rules
+from feature_rules import without as without_jobs
 from view_rules import person, with_roles
 
 from rag_api.documents.admin.access import _review_access
 from rag_api.documents.admin.acl import acl_refusal
-from rag_api.settings.policies import PERMISSION_KEYS, may_edit, shown_keys
+from rag_api.settings.policies import PERMISSION_KEYS, jobs, may_edit, shown_keys
 from rag_shared.policy.document_view import reader
+from rag_shared.policy.features import features
 from rag_shared.policy.permission import Action, Decision, decide, granted, hidden
+from rag_shared.policy_settings import KEYS
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DocumentViewPermissions
+from rag_shared.policy_settings.feature_permissions import DEFAULT_FEATURE_PERMISSIONS
 from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
@@ -107,14 +112,16 @@ def test_changing_the_owner_of_grade_a_needs_the_access_rule_too():
         assert acl_refusal(granted(who(person("DIVISION_HEAD"), roles, views), rules), doc(ACCESS[0]), {"dept_owner": "FIN"}) == want
 
 
-def edits(role: str, roles: RolesPolicy, key: str) -> bool:
-    ctx = person(role)
-    return may_edit(ctx, roles.abilities(ctx), key)
+def held(role: str, roles: RolesPolicy, screens=DEFAULT_FEATURE_PERMISSIONS) -> frozenset[str]:
+    return jobs(features(who(person(role), roles), screens.rules))
 
 
-def shown(role: str, roles: RolesPolicy) -> list[str]:
-    ctx = person(role)
-    return shown_keys(ctx, roles.abilities(ctx))
+def edits(role: str, roles: RolesPolicy, key: str, screens=DEFAULT_FEATURE_PERMISSIONS) -> bool:
+    return may_edit(person(role), held(role, roles, screens), key)
+
+
+def shown(role: str, roles: RolesPolicy, screens=DEFAULT_FEATURE_PERMISSIONS) -> list[str]:
+    return shown_keys(held(role, roles, screens))
 
 
 @pytest.mark.parametrize("key", ["document_permissions", "upload_review_permissions", "document_view_permissions", "account_permissions"])
@@ -125,12 +132,24 @@ def test_who_edits_the_permission_settings(key):
 
 
 def test_who_edits_and_sees_the_other_settings():
-    """역할은 전사 관리자만. 권한 설정에서 물러난 시스템 관리자도 나머지는 고치고 모두 봄."""
+    """역할은 전사 관리자만. 기본값에서 시스템 관리자는 역할 말고 모두 고치고 모두 봄."""
     editor = policy(EDITOR={"name": "권한 담당", "can": ["edit_permissions"]})
     assert [edits(role, editor, "roles") for role in ("COMPANY_ADMIN", "ADMIN", "EDITOR")] == [True, False, False]
     assert [edits(role, editor, "feedback_policy") for role in ("COMPANY_ADMIN", "ADMIN", "EDITOR")] == [True, True, False]
-    assert shown("ADMIN", without("edit_permissions")) == shown("COMPANY_ADMIN", editor) and set(shown("EDITOR", editor)) < set(shown("COMPANY_ADMIN", editor))
+    assert shown("ADMIN", DEFAULT_ROLES) == shown("COMPANY_ADMIN", editor) == list(KEYS) and [key for key in KEYS if not edits("ADMIN", DEFAULT_ROLES, key)] == ["roles"]
+    assert set(shown("EDITOR", editor)) < set(shown("COMPANY_ADMIN", editor))
     assert set(shown("EDITOR", editor)) <= {*PERMISSION_KEYS, "roles"} and shown("DEPT_MANAGER", editor) == []
+
+
+def test_the_settings_shown_are_the_sum_of_the_jobs():
+    """`edit_settings` 를 받은 사람은 권한 설정과 역할 말고 모두, `edit_permissions` 만 남은 시스템 관리자는 그 다섯과 역할만."""
+    permissions = [key for key in KEYS if key in (*PERMISSION_KEYS, "roles")]
+    rest = [key for key in KEYS if key not in permissions]
+    given = feature_rules(("EMPLOYEE", "all", ["edit_settings"]))
+    assert shown("EMPLOYEE", DEFAULT_ROLES, given) == rest == [key for key in KEYS if edits("EMPLOYEE", DEFAULT_ROLES, key, given)]
+    assert shown("ADMIN", DEFAULT_ROLES, without_jobs("edit_settings")) == permissions and shown("ADMIN", without("edit_permissions")) == rest
+    assert not edits("ADMIN", DEFAULT_ROLES, "feedback_policy", without_jobs("edit_settings")) and edits("ADMIN", DEFAULT_ROLES, "roles_permissions_typo")
+    assert shown("COMPANY_ADMIN", DEFAULT_ROLES, feature_rules()) == list(KEYS) and shown("ADMIN", without("edit_permissions"), without_jobs("edit_settings")) == []
 
 
 def test_the_permission_settings_are_the_five_by_name():

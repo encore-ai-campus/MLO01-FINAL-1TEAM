@@ -33,8 +33,6 @@ ALLOWED = {
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) <= set(ALL_ROLES)"): VALUES,
     ("rag_shared/policy_settings/upload_review_permissions.py", "role != 'ADMIN'"): VALUES,
     ("rag_api/account_roles/service.py", "before != after"): "이미 그 역할이면 바꾸지 않음. 요청자가 아니라 바꿀 사람의 앞뒤 역할",
-    ("rag_pipeline/ingestion.py", "has_role(ctx, (ADMIN,))"): "남이 올린 작업의 진행 상태: 작업 기록에 등급이 없어 가릴 수 없으므로 올린 사람과 시스템 관리자만",
-    ("rag_api/settings/policies.py", "has_role(ctx, (ADMIN,))"): "권한이 아닌 설정을 고치고 모두 조회하는 것은 시스템 관리자의 일. 권한 설정은 `edit_permissions`, 역할은 전사 관리자",
     ("rag_shared/policy/document_view.py", "has_role(who.ctx, (ADMIN,))"): "관리 목록과 열람 값의 예외: 시스템 관리자는 볼 수 없는 문서도 관리함(14차 37줄)",
     ("rag_shared/policy_settings/account_permissions.py", "has_role(ctx, (ADMIN,))"): "전사 관리자가 0명일 때 시스템 관리자가 한 명을 정하는 길. 회사가 바꿀 수 없음",
     ("rag_shared/policy/document_view.py", "roles.roles.get(ctx.role)"): OWN_LINE,
@@ -43,8 +41,8 @@ ALLOWED = {
     ("rag_shared/rate_settings.py", "'employee' in actual"): LIMITS,
     ("rag_shared/rate_settings.py", "'upload' not in actual['employee']"): LIMITS,
 }
-FEATURE_FLOW = [*(APPS / "rag_api/adapters/rest" / name for name in ("deps.py", "admin_settings.py", "admin_audit.py", "admin_ontology.py", "admin_ontology_candidates.py", "public.py")),
-                *sorted((APPS / "rag_api/feedback").glob("*.py")), *(APPS / "rag_api/settings" / name for name in ("ontology_admin.py", "ontology_candidates.py", "packs.py")),
+FEATURE_FLOW = [*(APPS / "rag_api/adapters/rest" / name for name in ("deps.py", "admin_settings.py", "admin_audit.py", "admin_ontology.py", "admin_ontology_candidates.py", "admin_policies.py", "public.py")),
+                *sorted((APPS / "rag_api/feedback").glob("*.py")), *(APPS / "rag_api/settings" / name for name in ("ontology_admin.py", "ontology_candidates.py", "packs.py", "policies.py")),
                 APPS / "rag_api/audit/view.py", APPS / "rag_shared/policy/features.py"]
 SHAPE_OR_NAME = {"deps.py": {"ctx.role"}, "public.py": {"ctx.role"}}  # 인증 결과의 모양 확인(`require_trusted_active`), 화면에 보일 역할의 이름(`name_of`)
 DOCUMENT_FLOW = [*sorted((APPS / "rag_api/documents/admin").glob("*.py")),
@@ -137,7 +135,7 @@ def _looks_at_the_role(tree: ast.AST) -> list[str]:
 
 @pytest.mark.parametrize("path", DOCUMENT_FLOW + FEATURE_FLOW, ids=lambda p: p.name)
 def test_management_never_looks_at_the_role(path):
-    """역할을 변수에 담아 넘기는 것까지: 문서 관리와 관리 화면(신고 · 사전 · 감사 · 업무 팩 · 추천 질문)의 흐름 코드는 요청자의 역할을 읽지 않음."""
+    """역할을 변수에 담아 넘기는 것까지: 문서 관리와 관리 화면(신고 · 사전 · 감사 · 업무 팩 · 추천 질문 · 정책 설정)의 흐름 코드는 요청자의 역할을 읽지 않음."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     assert set(_looks_at_the_role(tree)) <= SHAPE_OR_NAME.get(path.name, set())
     assert not [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.lower() in ROLES]
