@@ -162,6 +162,9 @@ async def decide(c, actor, key, action, *, profile=None, grant=None):
     allowed(uid != row["recipient"] and ((action == "cancel" and row["requester"] == uid)
             or (action != "cancel" and actor["role"] in ACCOUNT_POLICY.administration and row["requester"] != uid)))
     if action == "approve":
+        # HR publishers lock the same pending application. Recheck under that
+        # lock, after the preliminary lookup and before approving or issuing.
+        require(await single_review(c, row["recipient"]) == grant["approval"])
         require(profile.role in ACCOUNT_POLICY.staff_targets and profile.recipient == row["recipient"]
                 and row["snapshot"] == profile.fingerprint() and grant["requester"] == row["requester"]
                 and grant["reviewer"] != uid)
@@ -172,6 +175,15 @@ async def decide(c, actor, key, action, *, profile=None, grant=None):
     return {"status": status}
 
 
+async def single_review(c, recipient):
+    grants = await c.fetch("""
+        SELECT approval FROM upmutok_accounts.approved_enrollment
+        WHERE target=$1 AND revoked_at IS NULL AND deadline>clock_timestamp() AND predecessor IS NULL
+    """, recipient)
+    require(len(grants) == 1)
+    return grants[0]["approval"]
+
+
 async def provision(c, ctl, request, actor, key=None, recipient=None):
     uid = actor["user_id"]
     if key:
@@ -179,11 +191,7 @@ async def provision(c, ctl, request, actor, key=None, recipient=None):
             SELECT recipient FROM upmutok_accounts.application WHERE id=$1 AND status='pending'
         """, key)
     require(recipient)
-    grants = await c.fetch("""
-        SELECT approval FROM upmutok_accounts.approved_enrollment
-        WHERE target=$1 AND revoked_at IS NULL AND deadline>clock_timestamp() AND predecessor IS NULL
-    """, recipient)
-    require(len(grants) == 1)
+    approval = await single_review(c, recipient)
 
     async def authorize(conn, profile, grant, review):
         require(review.application_id == key)
@@ -195,7 +203,7 @@ async def provision(c, ctl, request, actor, key=None, recipient=None):
             require(profile.role in ACCOUNT_POLICY.submission and grant["requester"] == uid and profile.manager == uid)
             await _audit(conn, None, grant["approval"], "head_authorized", uid)
 
-    await issue(c, ctl, grants[0]["approval"], authorize=authorize)
+    await issue(c, ctl, approval, authorize=authorize)
     return {"status": "approved"}
 
 
