@@ -134,6 +134,7 @@ jobs:
         env:
           SETTINGS: ${{ steps.scope.outputs.settings_ci }}
         run: |
+          nproc
           args=()
           if [[ $SETTINGS == true ]]; then args+=(--ignore=tests/integration/test_api_settings.py); fi
           # Keep all tests from each module together. Never silently replace a lost worker.

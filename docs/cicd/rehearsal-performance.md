@@ -12,3 +12,17 @@ The serial control on PR #238 at b61fe1b2 used [APP CI](https://github.com/encor
 * The upgrade keeps its ordered SQL, restore, role, history and rollback assertions. Database CI runs separate rejection, migration, snapshot and shadow checks with its existing mandatory report. An APP-only change can still require image checks with no Database CI rehearsal. Do not infer image compatibility from the database status.
 * RAG uses two pytest workers, one owner per file, no automatic replacement on crashes. Collect the full suite on each worker. Keep the original separate settings fixture and MCP contract. Preserve the signed image publication dependency on the RAG job. The worker packages are CI-only and installed from pinned wheel hashes.
 * Revert the parallelization commit through review to restore the serial control. Revert the instrumentation commit separately to remove profiling. No release policy, environment, production DB or image change is required.
+
+
+## Reviewed #238 results
+
+[Review 6555747839](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/pull/238#pullrequestreview-6555747839) measured first job to last completion. Workflow creation to final update can include an extra 1–2 seconds.
+
+| Workload | Serial b61fe1b2 | Parallel d7da877d | Runner seconds |
+|---|---:|---:|---:|
+| APP | [742 s](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52680239947) | [328 s](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52682752514) | 765 → 727 |
+| RAG | [625 s](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52680239932) | [308 s](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52682752462) | 596 → 294 |
+
+Both revisions passed 5,238 tests and 18 subtests with 821 skips (669 DB, 144 storage, 4 MCP, 4 other). The sorted outcome hash was `29ae36c0c9ca434855b8caa0663a384a789bd03c0f0e1bee30f8d3e3de0ce4ac`. The [failed v1.12 experiment](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52681911453) also failed validate.
+
+The [merged dev run](https://github.com/encore-ai-campus/MLO01-FINAL-1TEAM/actions/runs/52686398421) took 366 seconds from creation to update. The 337-second upgrade job spent 73 seconds preparing images, 11 checking the current APP and 248 in the combined rehearsal. The 230- and 145-second legacy jobs ran concurrently.

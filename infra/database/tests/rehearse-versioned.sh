@@ -78,6 +78,15 @@ cleanup() {
     if [[ $status != 0 ]]; then
         find "$state" -name deploy.log -exec grep -HE '^(ERROR|FATAL|DETAIL|HINT):' {} + 2>/dev/null || true
     fi
+    # Aggregate only the fixture's existing counters, never SQL or log content.
+    if [[ $status == 0 && $suite == upgrade ]]; then
+        awk '
+          /^DB_TIMING stage=(backup|restore_ready|restore_verify|rehearse_sql|apply_sql|post_commit) elapsed_ms=[0-9]+ result=(ok|failed)$/ {
+              n[$2]++; total[$2] += substr($3, 12)
+          }
+          END { for (k in n) printf "Fixture %s calls=%d total_ms=%d\n", k, n[k], total[k] }
+        ' "$state"/backup-*/deploy.log || echo "::warning::No fixture timings available"
+    fi
     docker rm -fv "$container" >/dev/null || status=1
     rm -rf -- "$work"
     report "$suite" "$status"
