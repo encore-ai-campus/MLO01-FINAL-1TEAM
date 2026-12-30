@@ -26,10 +26,18 @@ def installation(key: UUID) -> Company:
     return Company(key, "ad", "fixture.invalid", routes, uuid5(key, "Retired"))
 
 
+def role_routes(company: Company) -> dict[str, UUID]:
+    """Fixture inventory only. Resolve HR assignments, never authorize a caller."""
+    if company != installation(company.key):
+        raise ValueError("unknown fixture company")
+    return {name: uuid5(company.key, "RoleGroups/" + name) for name in ROLES}
+
+
 def role_group(company: Company, role: str) -> UUID:
-    if role not in ROLES:
-        raise ValueError("unapproved application role")
-    return uuid5(company.key, "RoleGroups/" + role)
+    try:
+        return role_routes(company)[role]
+    except (KeyError, TypeError):
+        raise ValueError("unapproved application role") from None
 
 
 @dataclass(frozen=True)
@@ -54,8 +62,9 @@ class Event(Decision):
         if any(not isinstance(v, str) or not re.fullmatch(r"[A-Za-z]+(?:[- '][A-Za-z]+)*", v)
                or len(v) > 64 for v in (self.first_name, self.last_name)):
             raise ValueError("missing or invalid English name")
-        if self.position not in POSITIONS or self.role not in ROLES:
-            raise ValueError("unmanaged position or role")
+        if self.position not in POSITIONS:
+            raise ValueError("unmanaged position")
+        role_group(company, self.role)
         if (type(self.extras) is not tuple or len(self.extras) != len(set(self.extras))
                 or self.department in self.extras or not set(self.extras) <= set(DEPARTMENTS)):
             raise ValueError("invalid additional department")
@@ -82,4 +91,4 @@ class Event(Decision):
 
 
 def managed(company):
-    return {g for _, _, g in company.routes} | {role_group(company, r) for r in ROLES}
+    return {g for _, _, g in company.routes} | set(role_routes(company).values())

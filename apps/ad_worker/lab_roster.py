@@ -65,7 +65,8 @@ class Roster(Journal):
 
     @staticmethod
     def person(db, user):
-        return db.execute("SELECT * FROM lab_hr WHERE person=?", (str(user),)).fetchone()
+        return db.execute("SELECT *, employee AS employee_no FROM lab_hr WHERE person=?",
+                          (str(user),)).fetchone()
 
     def check_manager(self, db, e):
         if (e.manager is None) != (e.user == self.top):
@@ -131,7 +132,7 @@ class Roster(Journal):
             elif old["hire_date"] != e.hire_date.isoformat():
                 raise ValueError("hire date changes require a verified rehire")
             if (e.version <= old["version"] or old["login"] != e.login
-                    or old["employee"] != e.employee or old["job"] == e.key):
+                    or old["employee_no"] != e.employee or old["job"] == e.key):
                 raise ValueError("identity or version mismatch")
             if e.action not in ("leave", "disable", "retire"):
                 success = db.execute("SELECT status FROM work WHERE job=?", (old["job"],)).fetchone()
