@@ -571,12 +571,12 @@ def test_answers_of_another_run_are_never_joined_to_these_scores(evaluation):
     export = evaluation.tmp / "ragas.jsonl"
     others = export.read_bytes()
     evaluation.reply, evaluation.calls = "정산 기한은 9일입니다.", 0
-    with pytest.raises(SystemExit, match="새 경로"):
+    with pytest.raises(SystemExit, match="작업 폴더는 새것.*새 경로"):
         evaluation.run("b")
     assert evaluation.calls == 0 and export.read_bytes() == others and not (evaluation.tmp / "b").exists()
 
     evaluation.run("b", export=None)
-    with pytest.raises(SystemExit, match="새 경로"):  # 이어 돌릴 때도 같음
+    with pytest.raises(SystemExit, match="끝난 문항과 다른 답변.*새 경로"):  # 이어 돌릴 때도 같음
         evaluation.run("b")
     assert evaluation.calls == 0 and export.read_bytes() == others
     assert evaluation.run("b", "b_ragas.jsonl") == (0, 0)

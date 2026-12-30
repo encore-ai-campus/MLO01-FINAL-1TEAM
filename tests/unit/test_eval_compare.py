@@ -184,6 +184,16 @@ def test_two_comparisons_are_corrected_together():
     assert eval_compare.holm([0.03, 0.02]) == [0.04, 0.04] and eval_compare.holm([0.01, 0.5]) == [0.02, 0.5] and eval_compare.holm([0.9]) == [0.9]
 
 
+def test_named_questions_are_added_to_what_the_folder_already_answered(folder):
+    """한 문항씩 나눠 물어도 앞의 답을 잃지 않고, 결과와 답변 파일의 문항이 같음."""
+    first = answer(folder, "off", ids={"Q1"})
+    assert first.keys() == {"Q1"}
+    both = answer(folder, "off", ids={"Q2"})
+    assert both.keys() == {"Q1", "Q2"} and both["Q1"] == first["Q1"] and LLM.asked == 2
+    assert [q["id"] for q in json.loads((folder / "off.qa.json").read_text(encoding="utf-8"))["questions"]] == ["Q1", "Q2"]
+    assert answer(folder, "off").keys() == set(QUESTIONS) and LLM.asked == 2  # 나머지(근거 부족)만 더함
+
+
 def test_the_paired_test_knows_a_real_gap_from_none():
     assert eval_compare.paired([0.0] * 10) == {"n": 10, "diff": 0.0, "low": 0.0, "high": 0.0, "better": 0, "worse": 0, "p": 1.0}
     gap = eval_compare.paired([0.1] * 12)

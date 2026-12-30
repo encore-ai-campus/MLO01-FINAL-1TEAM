@@ -651,7 +651,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--expansion", choices=EXPANSIONS, default=None, help="설정에서 넓히기 방식만 바꿈")
     parser.add_argument("--base", type=Path, default=None, help="끔의 답변 파일(--ragas-export). 넘기는 글이 같은 문항은 그 답을 씀")
     parser.add_argument("--repeats", type=int, default=None, help="되풀이 수. 파일 이름에 .r1 … 을 붙여 따로 둠")
-    parser.add_argument("--ids", type=lambda raw: set(raw.split(",")), default=None, help="이 문항만(쉼표로 이음)")
+    parser.add_argument("--ids", type=lambda raw: set(raw.split(",")), default=None, help="이 문항만 물음(쉼표로 이음). 같은 작업 폴더에서 이미 끝난 문항은 묻지 않고 결과와 답변 파일에 함께 넣음")
     parser.add_argument("--skip-follow-up", action="store_true", help="이어 묻기 쌍을 돌리지 않음")
     parser.add_argument("--today", type=date.fromisoformat, default=None, help="기준일 YYYY-MM-DD(기본 한국 오늘 날짜). LLM 에 넘기는 글에 들어, 견줄 실행은 같아야 함")
     parser.add_argument("--embed-cache", type=Path, default=None, help="eval_retrieval.py 와 같은 임베딩 저장본(저장소 밖)")
@@ -709,7 +709,6 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         raise SystemExit(f"{ragas_export} 이 이미 있습니다. 세기만 한 줄은 답변과 섞지 않으니 새 경로를 주세요")
     if len({item_path(work, c["id"]).name.lower() for c in cases}) < len(cases):  # 대소문자를 가리지 않는 디스크에서 한 파일이 됨
         raise SystemExit("대소문자만 다르거나 겹치는 문항 번호가 있습니다")
-    cases = [c for c in cases if ids is None or c["id"] in ids]
     if ids and (unknown := sorted(ids - {c["id"] for c in cases})):
         raise SystemExit(f"없는 문항: {unknown}")
     qa_cases = [c for c in cases if c["mode"] == "qa"]
@@ -722,10 +721,12 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     def ragas_line(events: list[dict]) -> str:
         return json.dumps(build_ragas_record(events, meta, condition=company.tuning.expansion.mode, config_sha=config_sha, dry=dry), ensure_ascii=False)
 
-    if ragas_export is not None and ragas_export.exists() and (
-            run is None or not set(filter(None, ragas_export.read_text(encoding="utf-8").split("\n"))) <= {
-                ragas_line(events) for c in qa_cases if (events := read_item(item_path(work, c["id"])))}):
-        raise SystemExit(f"{ragas_export} 에 이 작업 폴더의 것이 아닌 답변이 있습니다. 새 경로를 주세요")
+    if ragas_export is not None and ragas_export.exists():
+        if run is None:
+            raise SystemExit(f"{ragas_export} 이 이미 있는데 작업 폴더는 새것입니다. 새 경로를 주세요")
+        if not set(filter(None, ragas_export.read_text(encoding="utf-8").split("\n"))) <= {
+                ragas_line(events) for c in qa_cases if (events := read_item(item_path(work, c["id"])))}:
+            raise SystemExit(f"{ragas_export} 에 이 작업 폴더의 끝난 문항과 다른 답변이 있습니다. 새 경로를 주세요")
     if run is None and not dry:
         run = {"config": config, "started_at": datetime.now(KST).isoformat(timespec="seconds")}
         work.mkdir(parents=True, exist_ok=True)
@@ -768,6 +769,8 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         for kind, case, prev in items:
             path = item_path(work, case["id"], prev["id"] if prev else None)
             if (events := None if dry else read_item(path)) is None:
+                if ids is not None and not ids >= {case["id"], *([prev["id"]] if prev else [])}:
+                    continue
                 ctx = actor(case)
                 names, qa_depts = loaded[ctx.active_pack]
                 analysis = service.analyze(case["query"], rules, qa_depts.name_parts)
