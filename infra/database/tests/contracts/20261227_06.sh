@@ -7,8 +7,9 @@ data_file="infra/database/proposals/v2.4/doc-align.data.sql"
 rollback_file="infra/database/proposals/v2.4/upload-formats-review.rollback.sql"
 state() {
     psql_fixture -c "SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE oid IN ('public.v21_guard_audit_action()'::regprocedure, 'public.fn_check_setting_document_review_cycle(jsonb)'::regprocedure, 'public.fn_check_setting_upload_review_permissions(jsonb)'::regprocedure) ORDER BY 1"
-    psql_fixture -c "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conname = 'chk_system_setting_upload_formats'"
-    psql_fixture -c "SELECT relname, relowner::regrole, relacl FROM pg_class WHERE oid IN ('public.ontology_concept'::regclass, 'public.knowledge_assertion'::regclass, 'public.review_task'::regclass) ORDER BY 1"
+    psql_fixture -c "SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conname IN ('chk_system_setting_upload_formats', 'chk_pipeline_job_accepted_basis') ORDER BY conname"
+    psql_fixture -c "SELECT attname, attnum, format_type(atttypid, atttypmod), attnotnull, attacl FROM pg_attribute WHERE attrelid = 'public.pipeline_job'::regclass AND attnum > 0 ORDER BY attnum"
+    psql_fixture -c "SELECT relname, relowner::regrole, relacl FROM pg_class WHERE oid IN ('public.ontology_concept'::regclass, 'public.knowledge_assertion'::regclass, 'public.review_task'::regclass, 'public.pipeline_job'::regclass) ORDER BY 1"
     psql_fixture -c "SELECT task_id, task_type, target_id, target_dept_owner, reason, status FROM public.review_task ORDER BY task_id"
     psql_fixture -c "SELECT doc_id, is_admin_review_needed, review_reason, updated_at FROM public.document ORDER BY 1"
     psql_fixture -c "SELECT assertion_id, subject_name, object_name FROM public.knowledge_assertion ORDER BY 1"
@@ -19,6 +20,10 @@ test "$(psql_fixture -c "SELECT count(*) FROM pg_proc WHERE oid IN ('public.v21_
 test "$(psql_fixture -c "SELECT has_function_privilege('rag_app', 'public.fn_check_setting_document_review_cycle(jsonb)', 'EXECUTE') AND NOT has_function_privilege('rag_pipeline', 'public.fn_check_setting_document_review_cycle(jsonb)', 'EXECUTE')")" = t
 test "$(psql_fixture -c "SELECT has_table_privilege('rag_pipeline', 'public.ontology_concept', 'SELECT') AND has_table_privilege('rag_pipeline', 'public.ontology_concept', 'INSERT') AND NOT has_any_column_privilege('rag_pipeline', 'public.ontology_concept', 'UPDATE')")" = t
 test "$(psql_fixture -c "SELECT has_column_privilege('rag_app', 'public.ontology_concept', 'canonical_term', 'UPDATE') AND has_column_privilege('rag_pipeline', 'public.law_chunk', 'tsv', 'UPDATE')")" = t
+#    The two columns of what the intake saw: rag_pipeline writes and reads them through its table grant and never changes them.
+test "$(psql_fixture -c "SELECT string_agg(attname || ':' || format_type(atttypid, atttypmod) || ':' || attnotnull, ',' ORDER BY attname) FROM pg_attribute WHERE attrelid = 'public.pipeline_job'::regclass AND attname IN ('accepted_role', 'accepted_doc_type') AND attacl IS NULL")" = 'accepted_doc_type:character varying(32):false,accepted_role:character varying(32):false'
+test "$(psql_fixture -c "SELECT convalidated FROM pg_constraint WHERE conrelid = 'public.pipeline_job'::regclass AND conname = 'chk_pipeline_job_accepted_basis'")" = t
+test "$(psql_fixture -c "SELECT bool_and(has_column_privilege('rag_pipeline', 'public.pipeline_job', c, 'SELECT') AND has_column_privilege('rag_pipeline', 'public.pipeline_job', c, 'INSERT') AND NOT has_column_privilege('rag_pipeline', 'public.pipeline_job', c, 'UPDATE') AND NOT has_column_privilege('rag_app', 'public.pipeline_job', c, 'SELECT, UPDATE')) FROM unnest(ARRAY['accepted_role', 'accepted_doc_type']) AS t(c)")" = t
 
 # 2. Behavior inside a rolled-back transaction: the audit guard and the values of the review cycle.
 psql_fixture <<'SQL'
@@ -43,6 +48,11 @@ SELECT pg_temp.expect(role, format('INSERT INTO public.auth_audit_log (action, d
     ('rag_app', 'builder_publish', '42501'), ('rag_app', 'doc_upload', '42501'), ('rag_app', 'doc_view', ''), ('rag_app', 'pack_switch', ''), ('rag_app', 'golden_export', ''),
     ('rag_pipeline', 'builder_publish', ''), ('rag_pipeline', 'doc_upload', ''), ('rag_pipeline', 'acl_denied', ''), ('rag_pipeline', 'doc_expire', ''), ('rag_pipeline', 'doc_view', '42501')) AS c(role, action, want);
 SELECT pg_temp.expect('rag_pipeline', 'UPDATE public.ontology_concept SET is_active = is_active', '42501');
+SELECT pg_temp.expect('rag_pipeline', format('INSERT INTO public.pipeline_job (job_type, job_status, doc_lineage_key, accepted_role, accepted_doc_type) VALUES (%L, ''pending'', ''AL-JOB'', %L, %L)', job, role, kind), want) FROM (VALUES
+    ('ingest', NULL, NULL, ''), ('ingest', 'dept_manager', NULL, ''), ('ingest', 'company_admin', 'official_policy', ''), ('ingest', 'site_lead2', 'standard_template', ''), ('ingest', 'admin', 'ojt_guide', ''), ('ingest', 'admin', 'benchmark_reference', ''),
+    ('ingest', NULL, 'ojt_guide', '23514'), ('ingest', 'ADMIN', NULL, '23514'), ('ingest', 'system', NULL, '23514'), ('ingest', '', NULL, '23514'), ('ingest', 'a', NULL, '23514'), ('ingest', 'has space', NULL, '23514'), ('ingest', 'admin', 'law', '23514'), ('ingest', 'admin', '', '23514'),
+    ('delete', 'admin', NULL, '23514'), ('delete', NULL, NULL, '')) AS c(job, role, kind, want);
+SELECT pg_temp.expect('rag_pipeline', 'UPDATE public.pipeline_job SET ' || c || ' = NULL', '42501') FROM unnest(ARRAY['accepted_role', 'accepted_doc_type']) AS t(c);
 SELECT pg_temp.expect('rag_app', format('INSERT INTO public.system_setting (setting_key, setting_value) VALUES (''document_review_cycle'', %L) ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value',
     '{"default_months": 6, "expiry_notice_days": 30, "rules": [{"doc_types": ["official_policy"], "chapters": ["ch01"], "months": 12}]}'::jsonb || change), want) FROM (VALUES
     ('{}'::jsonb, ''), ('{"doc_types": ["official_policy", "ojt_guide"]}', ''), ('{"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"]}', ''),
@@ -200,4 +210,4 @@ test "$(state)" = "$before"
 expected=$(for f in infra/database/migrations/v2.1/*.sql; do f=${f##*/}; [[ ${f:0:11} > 20261227_06 ]] || printf '%s,' "${f:0:11}"; done)
 test "$(psql_fixture -c "SELECT string_agg(version, ',' ORDER BY version) FROM db_release.migration_history WHERE result='success'")" = "${expected%,}"
 
-printf 'PASS: 20261227_06 review cycle types and packs, audit guard, term update revoked, existing rows kept, names, open tasks and flags by the separate file, upload_formats without review, a stored review list stops it, undo, a ban the older release cannot read stops the undo, bans that turn the review on and name the company administrator, owner gate, idempotent\n'
+printf 'PASS: 20261227_06 review cycle types and packs, audit guard, term update revoked, existing rows kept, names, open tasks and flags by the separate file, upload_formats without review, a stored review list stops it, undo, a ban the older release cannot read stops the undo, bans that turn the review on and name the company administrator, role and kind an upload was accepted with, owner gate, idempotent\n'
