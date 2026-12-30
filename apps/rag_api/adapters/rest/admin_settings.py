@@ -16,11 +16,10 @@ from rag_api.adapters.rest.deps import (
     pii_block,
     require_feedback_admin,
     require_review_manager,
-    require_trusted_active,
 )
 from rag_api.auth import pack_reauth
 from rag_api.auth.context import AuthContext
-from rag_api.contracts.common import ApiError, trace_id
+from rag_api.contracts.common import trace_id
 from rag_api.contracts.feedback_review import (
     FeedbackDetailResponse,
     FeedbackUpdateRequest,
@@ -38,8 +37,6 @@ from rag_api.settings.snapshot import request_departments
 from rag_api.shared.csv_export import CsvResponse
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
-from rag_shared.policy import ADMIN
-from rag_shared.policy.who import has_role
 from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader, view_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 
@@ -198,10 +195,7 @@ async def put_public_ojt_questions(
                     500: None, 503: None,
                 }),
             })
-async def get_packs(request: Request, response: Response,
-                    ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> PackListResponse:
-    if not has_role(ctx, (ADMIN,)):
-        raise ApiError(403, "ROLE_REQUIRED", "이 기능의 권한이 필요합니다.")
+async def get_packs(request: Request, response: Response, ctx: DocAdmin) -> PackListResponse:
     result = await packs.get_packs(request.app, request.app.state.pool, trace_id(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
