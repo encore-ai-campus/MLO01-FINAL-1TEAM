@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from rag_api.auth.enrollment_entry import check_source, create_reviewed_app
-from rag_api.auth.managed_accounts import READ, WRITE
+from rag_api.auth.managed_accounts import READ, WRITE, listing
+from rag_shared.errors import ApiError
 from ui import account_gateway
 
 
@@ -40,6 +41,24 @@ class Composition(IsolatedAsyncioTestCase):
         conn.fetchrow.return_value = {**data, "elevated": "on"}
         with self.assertRaises(RuntimeError):
             await check_source(conn, controls, url)
+
+    async def test_only_admin_can_read_directory_even_for_same_department(self):
+        c = AsyncMock()
+        uid = uuid4()
+        manager = {"user_id": uuid4(), "role": "dept_manager", "dept_code": "FIN"}
+        controls = SimpleNamespace(company=uuid4())
+        c.fetch.return_value = [{"user_id": uid, "dept_code": "FIN"}]
+        for path, query in (("accounts", ""), ("accounts", "example"), (f"accounts/{uid}", "")):
+            with self.assertRaises(ApiError) as denied:
+                await listing(c, controls, manager, path, query)
+            self.assertEqual(denied.exception.http_status, 403)
+        c.fetch.assert_not_called()
+        admin = {**manager, "role": "admin"}
+        self.assertEqual((await listing(c, controls, admin, "accounts", "example"))["accounts"][0]["user_id"], uid)
+        self.assertEqual((await listing(c, controls, admin, f"accounts/{uid}", ""))["user_id"], uid)
+        c.fetch.return_value = []
+        for path in ("accounts/candidates", "applications"):
+            self.assertTrue(await listing(c, controls, manager, path, ""))
 
     def test_paths_are_explicit_and_private(self):
         self.assertEqual(READ.pattern, account_gateway.READ.pattern)

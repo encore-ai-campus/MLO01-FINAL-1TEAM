@@ -12,7 +12,8 @@ ORIGIN = "https://review.invalid"
 
 class ReviewedWeb(TestCase):
     def test_reviewed_web_includes_consumer_but_not_an_issuer(self):
-        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true", "WEB_LOGIN_REQUIRED": "true"}):
+        with patch.dict(os.environ, {"WEB_LOCAL_LOGIN_ENABLED": "true", "WEB_LOGIN_REQUIRED": "true",
+                                     "WEB_PUBLIC_ORIGIN": ORIGIN}):
             web = create_reviewed_web(api_origin="https://app.invalid", public_origin=ORIGIN)
             with TestClient(web, base_url=ORIGIN) as client:
                 for path in ("/password-setup", "/ui/static/js/password-setup.js",

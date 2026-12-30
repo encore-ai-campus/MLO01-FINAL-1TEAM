@@ -115,15 +115,16 @@ async def listing(c, ctl, actor, path, query):
               AND ($5::uuid IS NULL OR a.id=$5) ORDER BY a.created_at DESC LIMIT 100
         """, admin, uid, ctl.company, actor["dept_code"], target)
     else:
+        allowed(admin)
         rows = await c.fetch("""
             SELECT u.user_id,u.login_id,u.name,u.dept_code,u.role,
                    CASE WHEN l.user_id IS NOT NULL THEN 'locked' ELSE u.status END AS status
             FROM public.user_account u LEFT JOIN upmutok_accounts.account_lock l USING(user_id)
-            WHERE u.auth_provider='local' AND ($1 OR u.dept_code=$2)
-              AND ($3::uuid IS NULL OR u.user_id=$3)
-              AND (strpos(lower(u.name),lower($4))>0 OR strpos(lower(u.login_id),lower($4))>0)
+            WHERE u.auth_provider='local'
+              AND ($1::uuid IS NULL OR u.user_id=$1)
+              AND (strpos(lower(u.name),lower($2))>0 OR strpos(lower(u.login_id),lower($2))>0)
             ORDER BY u.name,u.user_id LIMIT 100
-        """, admin, actor["dept_code"], target, query)
+        """, target, query)
     if target:
         if not rows:
             raise ApiError(404, "NOT_FOUND", "대상을 찾을 수 없습니다.")
