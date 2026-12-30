@@ -19,7 +19,7 @@ from rag_api.contracts.qa import (Answered, ConflictClause, ConversationTurn, Ev
 from rag_api.documents.service import denial_detail
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
+from rag_api.knowledge_engine.types import GraphQuery, RetrievalQuery, RetrievalResult, RetrievedChunk
 from rag_api.qa.evidence import Judged, Question, check_documents, judge
 from rag_api.qa.generate import generate
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
@@ -266,7 +266,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     owners = {c.doc.doc_id: c.doc.dept_owner for c in evidence}
     titles = {c.doc.doc_id: c.doc.title for c in evidence}
     graph = {g.source_doc_id: g.meta.get("conflicts", [])
-             for g in await engine.procedure_graph(list(owners), who, today=today, gate=gate, hops=settings.tuning.graph.hops)}
+             for g in await engine.procedure_graph(GraphQuery(list(owners), gate=gate, hops=settings.tuning.graph.hops), who, today=today)}
     base = {d for d in (ctx.dept_code, *ctx.extra_depts, *analysis.depts) if d}  # 기준 부서(qa.md §3 R2)
     # 주 · 보조 근거 우선(R1)은 시스템 프롬프트 2번 규칙. 충돌 병기(R2)는 쌍의 두 문서가 모두 근거에 있을 때만 <CONFLICT_RULES> 에
     # (기준서 1.1 "상위 5개 결과로 임의 충돌 추측 금지"). 상대를 더 불러오지 않음

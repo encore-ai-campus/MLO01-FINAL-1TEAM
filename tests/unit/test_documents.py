@@ -89,7 +89,8 @@ class Engine:
     def __init__(self, graph=None):
         self.graph, self.calls, self.todays, self.cfg = graph, [], [], Config(database_url="x")
 
-    async def procedure_graph(self, doc_ids, ctx, *, today, gate, hops):
+    async def procedure_graph(self, query, ctx, *, today):
+        doc_ids = list(query.doc_ids)
         self.calls.append(doc_ids)
         self.todays.append(today)
         return [GraphItem(doc_ids[0], self.graph)] if self.graph else []

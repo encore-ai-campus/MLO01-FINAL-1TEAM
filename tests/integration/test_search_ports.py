@@ -34,7 +34,7 @@ from rag_api.knowledge_engine.age_backend import AgeGraphStore, FallbackGraphSto
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.pg_backend import KEYWORD_SQL, DocumentStore, PgKeywordIndex, build_pg_search, build_search
 from rag_api.knowledge_engine.ports import GraphEdge, IndexUnavailable, KeywordHit, VectorHit
-from rag_api.knowledge_engine.types import RetrievalQuery, Status
+from rag_api.knowledge_engine.types import GraphQuery, RetrievalQuery, Status
 from rag_api.rules import values as rules_mod
 from rag_api.settings import ontology
 from rag_api.settings.departments import QADepartments
@@ -674,7 +674,7 @@ def test_contract_11_hydration_and_edge_source_reverification(run_ports, ports_e
         assert (res.trace.keyword_hits, res.trace.vector_hits, res.trace.graph_hits) == (1, 1, 1)
 
         # procedure_graph 에서도 철회·비활성·출처 권한 밖·근거 판 불일치·출처 종료·assertion_id=None 모두 차단됨
-        items = await eng.procedure_graph(["SP-PUB"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=5)
+        items = await eng.procedure_graph(GraphQuery(["SP-PUB"], gate=Gate.READ, hops=5), default_reader(ACTORS["anon"]), today=TODAY)
         assert len(items) == 1
         next_steps = items[0].meta["next_steps"]
         assert [(s["doc_id"], s.get("required_form_id")) for s in next_steps] == [("SP-HISTORY", "SP-PUB")]

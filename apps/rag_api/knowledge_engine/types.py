@@ -1,4 +1,5 @@
 """knowledge_engine 안쪽 형. 밖에 내보내는 계약(Pydantic)은 `contracts/` 가 따로 둡니다."""
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal
@@ -117,6 +118,22 @@ class DiscoverHint:
     title: str
     dept_name: str  # departments.default_name. 응답의 표시 이름은 부르는 쪽이 활성 팩 라벨로(약속서 00 5절)
     dept_owner: str
+
+
+@dataclass(frozen=True)
+class GraphQuery:
+    """협업 그래프 조회 한 번(`procedure_graph`)."""
+    doc_ids: Sequence[str]
+    gate: Gate = field(kw_only=True)
+    hops: int = field(kw_only=True)
+
+
+@dataclass(frozen=True)
+class GraphSeed:
+    """그래프 채널(`_graph`)의 씨앗 · 질의 · 홉 수."""
+    doc_ids: Sequence[str]
+    query: str
+    hops: int
 
 
 @dataclass(frozen=True)

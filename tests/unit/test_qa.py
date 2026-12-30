@@ -103,9 +103,10 @@ class FakeEngine:
         self.todays.append(today)
         return self.hints
 
-    async def procedure_graph(self, doc_ids, ctx, *, today, gate, hops):
+    async def procedure_graph(self, query, ctx, *, today):
+        doc_ids = list(query.doc_ids)
         self.graph_calls.append(doc_ids)
-        self.graph_gates.append(gate)
+        self.graph_gates.append(query.gate)
         self.todays.append(today)
         return [GraphItem(d, {"conflicts": self.graph[d]}) for d in doc_ids if d in self.graph]
 

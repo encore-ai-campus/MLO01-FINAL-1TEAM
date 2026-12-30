@@ -21,7 +21,7 @@ from rag_api.knowledge_engine.engine import KnowledgeEngine, build_graph_meta, e
 from rag_api.knowledge_engine.pg_backend import PgKeywordIndex, PgLawIndex, PgVectorIndex
 from rag_api.knowledge_engine.ports import GraphEdge, IndexUnavailable, KeywordHit, LawRow, VectorHit
 from rag_api.knowledge_engine.term_stats import TermStats
-from rag_api.knowledge_engine.types import DiscoverHint, GraphItem, KeywordToken, RetrievalQuery
+from rag_api.knowledge_engine.types import DiscoverHint, GraphItem, GraphQuery, KeywordToken, RetrievalQuery
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept, OntologyDictionary
 from rag_api.shared.config import Config
@@ -569,7 +569,7 @@ def test_a_graph_with_nothing_left_is_no_graph():
     out = filter_graph("SRC", _graph_of([(1, "P")], 2, [], ["C"]), {"C": True}, {"C": "HR"}, {"C": "c"})
     assert (out["workflow_name"], out["current_step"], out["prev_steps"], len(out["conflicts"])) == ("", 1, [], 1)
     p = FakePorts(edges=[edge("precedes", "SRC", "HIDDEN", source_doc_id="SRC", evidence_version_id=VER_1)], graph_docs={"SRC": "W"}, edge_sources={"SRC": VER_1}, graph_targets=({}, {}, {}))
-    assert asyncio.run(p.engine().procedure_graph(["SRC"], default_reader(HR), today=D1, gate=Gate.READ, hops=5)) == []
+    assert asyncio.run(p.engine().procedure_graph(GraphQuery(["SRC"], gate=Gate.READ, hops=5), default_reader(HR), today=D1)) == []
 
 
 def test_build_graph_meta_follows_the_refine_script_rules():
@@ -608,7 +608,7 @@ def test_procedure_graph_reads_targets_once_and_verifies_edge_sources():
     ]
     p = FakePorts(edges=edges, graph_docs={"SRC": "W"}, edge_sources={"SRC": VER_1},
                   graph_targets=(VISIBLE, OWNERS, GRAPH_TITLES))
-    items = asyncio.run(p.engine().procedure_graph(["SRC", "NOPE"], default_reader(HR), today=D1, gate=Gate.READ, hops=5))
+    items = asyncio.run(p.engine().procedure_graph(GraphQuery(["SRC", "NOPE"], gate=Gate.READ, hops=5), default_reader(HR), today=D1))
     expected_meta = {**GRAPH_META, "workflow_name": "W 연계 절차"}
     assert items == [GraphItem("SRC", filter_graph("SRC", expected_meta, VISIBLE, OWNERS, GRAPH_TITLES))]
     doc_flt, doc_ids = p.calls["graph_docs"]
@@ -621,7 +621,7 @@ def test_procedure_graph_reads_targets_once_and_verifies_edge_sources():
 
 def test_graph_meta_skips_verify_assertions_when_no_edges_returned():
     p = FakePorts(edges=[], graph_docs={"SRC": "W"})
-    assert asyncio.run(p.engine().procedure_graph(["SRC"], default_reader(HR), today=D1, gate=Gate.READ, hops=5)) == []
+    assert asyncio.run(p.engine().procedure_graph(GraphQuery(["SRC"], gate=Gate.READ, hops=5), default_reader(HR), today=D1)) == []
     assert "step_edges" in p.calls and "verify_assertions" not in p.calls
 
 
@@ -737,7 +737,7 @@ def test_every_engine_entry_passes_today_to_the_current_condition():
     asyncio.run(eng.hidden_doc_ids(["A"], default_reader(HR), today=D2))
     asyncio.run(eng.unverified_doc_ids(["A"], default_reader(HR), today=D2, cycle=DEFAULTS["document_review_cycle"]))
     asyncio.run(eng.discoverable_hints("지결 협조전", default_reader(HR), today=D2, tuning=TUNING))
-    asyncio.run(eng.procedure_graph(["A"], default_reader(HR), today=D2, gate=Gate.READ, hops=5))
+    asyncio.run(eng.procedure_graph(GraphQuery(["A"], gate=Gate.READ, hops=5), default_reader(HR), today=D2))
     assert p.calls["visible_docs"][0].today == D2
     assert p.calls["hidden_docs"][2] == D2
     assert p.calls["review_rows"][3] == D2
@@ -756,7 +756,7 @@ def test_the_engine_decides_which_documents_are_stale():
     lambda e: e.visible_doc_ids(["A"], default_reader(HR), gate=Gate.READ),
     lambda e: e.hidden_doc_ids(["A"], default_reader(HR)),
     lambda e: e.discoverable_hints("지결", default_reader(HR), tuning=TUNING),
-    lambda e: e.procedure_graph(["A"], default_reader(HR), gate=Gate.READ, hops=5),
+    lambda e: e.procedure_graph(GraphQuery(["A"], gate=Gate.READ, hops=5), default_reader(HR)),
     lambda e: e.unverified_doc_ids(["A"], default_reader(HR), cycle=DEFAULTS["document_review_cycle"]),
     lambda e: e.retrieve(RetrievalQuery("지결", gate=Gate.READ, tuning=TUNING), default_reader(HR), D1),  # 키워드로만 받음(자리 인자로는 못 넘김)
 ])
@@ -1071,13 +1071,13 @@ def test_derive_gate_propagates_across_retrieve_visible_docs_and_procedure_graph
     asyncio.run(eng.visible_doc_ids(["SRC"], default_reader(HR), today=D1, gate=Gate.DERIVE))
     assert p.calls["visible_docs"][0].scope.derive
 
-    asyncio.run(eng.procedure_graph(["SRC"], default_reader(HR), today=D1, gate=Gate.DERIVE, hops=5))
+    asyncio.run(eng.procedure_graph(GraphQuery(["SRC"], gate=Gate.DERIVE, hops=5), default_reader(HR), today=D1))
     assert p.calls["graph_docs"][0].scope.derive
     assert p.calls["step_edges"][0].scope.derive
     assert p.calls["verify_assertions"][0].scope.derive
     assert p.calls["graph_targets_gate"] is Gate.DERIVE
 
-    asyncio.run(eng.procedure_graph(["SRC"], default_reader(HR), today=D1, gate=Gate.READ, hops=5))
+    asyncio.run(eng.procedure_graph(GraphQuery(["SRC"], gate=Gate.READ, hops=5), default_reader(HR), today=D1))
     assert p.calls["graph_docs"][0].scope.derive is False
     assert p.calls["graph_targets_gate"] is Gate.READ
 

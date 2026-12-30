@@ -13,7 +13,7 @@ from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.acl import access_filter, active_packs
 from rag_api.knowledge_engine.pg_backend import PgKeywordIndex, PgLawIndex, PgVectorIndex, build_pg_search
-from rag_api.knowledge_engine.types import DiscoverHint, RetrievalQuery
+from rag_api.knowledge_engine.types import DiscoverHint, GraphQuery, RetrievalQuery
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_shared.policy.protection import Gate
@@ -221,7 +221,7 @@ def steps(item, key):
 @pytest.mark.parametrize("who", REQUESTERS)
 def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
     items = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine.procedure_graph(
-        ["T-PUB", "T-ALL", "T-HR"], default_reader(REQUESTERS[who]), today=TODAY, gate=Gate.READ, hops=5))
+        GraphQuery(["T-PUB", "T-ALL", "T-HR"], gate=Gate.READ, hops=5), default_reader(REQUESTERS[who]), today=TODAY))
     by_src = {i.source_doc_id: i for i in items}
     if who in PUBLIC_WHO:  # 남는 단계도 충돌도 없으면 그래프가 없음
         assert items == []
