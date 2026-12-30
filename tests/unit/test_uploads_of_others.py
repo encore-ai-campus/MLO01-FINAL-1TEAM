@@ -122,42 +122,44 @@ def test_the_stream_follows_the_document_as_it_changes(monkeypatch, ctx, rules, 
     assert [json.loads(line[5:])["doc_id"] for line in r.text.splitlines() if line.startswith("data:")] == shown
 
 
+def _on_next_poll(monkeypatch, change):
+    """첫 이벤트 뒤 다음 판정 직전(`asyncio.sleep`)에 `change()` 를 한 번 실행."""
+    done = False
+
+    async def sleep(_delay):
+        nonlocal done
+        if not done:
+            done = True
+            change()
+    monkeypatch.setattr(ingestion.asyncio, "sleep", sleep)
+
+
 def test_the_stream_closes_when_view_uploads_is_revoked_midstream(monkeypatch):
     """열린 SSE 도중 `view_uploads` 를 거두면 다음 판정에서 스트림이 닫힘."""
-    monkeypatch.setattr(ingestion, "POLL_S", 0)
     app, _ = app_with()
     act_as(app, who("ADMIN", "HR"))
     job = job_of(app, "재무 B", uploader=9, status="accepted")
-    real, calls = app.state.intake.get, []
 
-    async def get(job_id):
-        calls.append(job_id)
-        if len(calls) == 2:
-            app.state.settings_snapshot = settings_snapshot(feature_permissions=feature_rules())
-            job.status = "published"
-        return await real(job_id)
-    app.state.intake.get = get
+    def revoke():
+        app.state.settings_snapshot = settings_snapshot(feature_permissions=feature_rules())
+        job.status = "published"
+    _on_next_poll(monkeypatch, revoke)
     r = request(app, "GET", f"{URL}/{job.job_id}/events")
     assert [json.loads(line[5:])["status"] for line in r.text.splitlines() if line.startswith("data:")] == ["accepted"]
 
 
 def test_the_stream_masks_the_document_when_view_policy_narrows_midstream(monkeypatch):
     """열린 SSE 도중 문서 보기 규칙을 좁히면 다음 이벤트부터 가린 본문이 나감."""
-    monkeypatch.setattr(ingestion, "POLL_S", 0)
     app, _ = app_with()
     act_as(app, who("ADMIN", "HR"))
     job = job_of(app, "재무 B", uploader=9, status="accepted")
     job.warnings = ["WARN:PII_IN_REASON:phone_number"]
     narrowed = DEFAULTS["document_view_permissions"].model_copy(update={"rules": ()})
-    real, calls = app.state.intake.get, []
 
-    async def get(job_id):
-        calls.append(job_id)
-        if len(calls) == 2:
-            app.state.settings_snapshot = settings_snapshot(document_view_permissions=narrowed)
-            job.status = "published"
-        return await real(job_id)
-    app.state.intake.get = get
+    def narrow():
+        app.state.settings_snapshot = settings_snapshot(document_view_permissions=narrowed)
+        job.status = "published"
+    _on_next_poll(monkeypatch, narrow)
     r = request(app, "GET", f"{URL}/{job.job_id}/events")
     events = [json.loads(line[5:]) for line in r.text.splitlines() if line.startswith("data:")]
     assert [(e["status"], e["doc_id"], e["warnings"]) for e in events] == [
@@ -216,43 +218,51 @@ def test_exact_operational_codes_hide_suffixed_variants():
 
 def test_the_stream_closes_when_role_loses_view_uploads_midstream(monkeypatch):
     """열린 SSE 도중 계정의 역할이 `view_uploads` 없는 역할로 바뀌면 다음 판정에서 스트림이 닫힘."""
-    monkeypatch.setattr(ingestion, "POLL_S", 0)
     app, _ = app_with()
     act_as(app, who("ADMIN", "HR"))
     job = job_of(app, "재무 B", uploader=9, status="accepted")
-    real, calls = app.state.intake.get, []
 
-    async def get(job_id):
-        calls.append(job_id)
-        if len(calls) == 2:
-            act_as(app, who("EMPLOYEE", "HR"))
-            job.status = "published"
-        return await real(job_id)
-    app.state.intake.get = get
+    def demote():
+        act_as(app, who("EMPLOYEE", "HR"))
+        job.status = "published"
+    _on_next_poll(monkeypatch, demote)
     r = request(app, "GET", f"{URL}/{job.job_id}/events")
     assert [json.loads(line[5:])["status"] for line in r.text.splitlines() if line.startswith("data:")] == ["accepted"]
 
 
 @pytest.mark.parametrize("next_ctx", [who("ADMIN", "HR", status="REJECTED"), None], ids=["계정거절", "비로그인전환"])
 def test_the_stream_closes_when_account_is_disabled_midstream(monkeypatch, next_ctx):
-    """열린 SSE 도중 계정이 꺼지거나 인증이 풀리면 다음 판정에서 스트림이 닫힘."""
+    """열린 SSE 도중 계정이 꺼지거나 인증이 풀리면 작업 조회 전에 스트림이 닫힘."""
     from rag_shared.auth_context import get_auth_context
 
-    monkeypatch.setattr(ingestion, "POLL_S", 0)
     app, _ = app_with()
     act_as(app, who("ADMIN", "HR"))
     job = job_of(app, "재무 B", uploader=9, status="accepted")
-    real, calls = app.state.intake.get, []
+    real, gets = app.state.intake.get, 0
 
     async def get(job_id):
-        calls.append(job_id)
-        if len(calls) == 2:
-            if next_ctx is None:
-                app.dependency_overrides.pop(get_auth_context, None)
-            else:
-                act_as(app, next_ctx)
-            job.status = "published"
+        nonlocal gets
+        gets += 1
         return await real(job_id)
     app.state.intake.get = get
+
+    def disable():
+        if next_ctx is None:
+            app.dependency_overrides.pop(get_auth_context, None)
+        else:
+            act_as(app, next_ctx)
+        job.status = "published"
+    _on_next_poll(monkeypatch, disable)
+    r = request(app, "GET", f"{URL}/{job.job_id}/events")
+    assert [json.loads(line[5:])["status"] for line in r.text.splitlines() if line.startswith("data:")] == ["accepted"]
+    assert gets == 1  # 인증이 먼저 막혀 두 번째 작업 조회를 하지 않음
+
+
+def test_the_stream_closes_when_job_disappears_midstream(monkeypatch):
+    """열린 SSE 도중 작업이 사라지면(보관 기간 만료 등) 옛 작업을 이어 쓰지 않고 닫힘."""
+    app, _ = app_with()
+    act_as(app, who("ADMIN", "HR"))
+    job = job_of(app, "재무 B", uploader=9, status="accepted")
+    _on_next_poll(monkeypatch, lambda: app.state.intake.jobs.pop(job.job_id, None))
     r = request(app, "GET", f"{URL}/{job.job_id}/events")
     assert [json.loads(line[5:])["status"] for line in r.text.splitlines() if line.startswith("data:")] == ["accepted"]

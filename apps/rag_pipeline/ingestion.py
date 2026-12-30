@@ -442,12 +442,12 @@ SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
     "data": {"type": "string", "contentMediaType": "application/json", "contentSchema": {"$ref": "#/components/schemas/JobView"}}}}
 
 
-async def _current_viewer(request: Request) -> AuthContext | None:
-    """열린 SSE 의 다음 이벤트 전: 설정 스냅샷을 다시 고정하고 폴링과 같은 계정 · 권한 관문을 지남. 막히면 None."""
+async def _next_event(job_id: str, request: Request) -> tuple[Job, dict[str, Any]] | None:
+    """열린 SSE 의 다음 이벤트: 설정 스냅샷 재고정 → 폴링과 같은 계정 · 권한 관문 → `_opened_job`. 막히거나 사라지면 None."""
     repin_settings_snapshot(request)
     try:
-        ctx = await require_active(await current_auth_context(request))
-        return await _job_viewer(request, ctx)
+        ctx = await _job_viewer(request, await require_active(await current_auth_context(request)))
+        return await _opened_job(job_id, request, ctx)
     except (ApiError, HTTPException):
         return None
 
@@ -473,6 +473,7 @@ async def job_events(opened: OpenedJob, request: Request) -> AsyncIterator[Serve
         cfg = getattr(request.app.state, "cfg", None)
         poll_s = POLL_S if POLL_S != DEFAULT_SSE_POLL_S else getattr(cfg, "sse_poll_s", POLL_S)
         await asyncio.sleep(poll_s)
-        job = await request.app.state.intake.get(job.job_id) or job
-        ctx = await _current_viewer(request)
-        view = await _job_view(request, ctx, job) if ctx else None
+        nxt = await _next_event(job.job_id, request)
+        if nxt is None:
+            return
+        job, view = nxt
