@@ -93,6 +93,7 @@ jobs:
             fixture=$!
           fi
           python -m pip install -r requirements.txt
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r .github/scripts/ci-pytest-requirements.txt
           if [[ $SETTINGS == true ]]; then wait "$fixture"; fi
 
       - name: Exercise current settings API with disposable PostgreSQL
@@ -135,7 +136,9 @@ jobs:
         run: |
           args=()
           if [[ $SETTINGS == true ]]; then args+=(--ignore=tests/integration/test_api_settings.py); fi
-          PYTHONPATH="$PWD/.github/scripts${PYTHONPATH:+:$PYTHONPATH}" pytest -p ci_profile -q "${args[@]}"
+          # Keep all tests from each module together. Never silently replace a lost worker.
+          export PYTHONPATH="$PWD/.github/scripts${PYTHONPATH:+:$PYTHONPATH}"
+          pytest -p ci_profile -q -n 2 --dist=loadfile --max-worker-restart=0 "${args[@]}"
 
       - name: Save shared downloads from the verified protected dev job only
         if: >-
