@@ -25,8 +25,8 @@ async def report(client, trace_id, who="fin", **body):
     return response.json()["feedback_id"]
 
 
-async def turned_away(client, conn, trace_id, **body):
-    """잇지 못한 신고: 503 이고 신고 줄이 늘지 않음."""
+async def turned_away(client, conn, caplog, trace_id, **body):
+    """잇지 못한 신고: 503 이고 신고 줄이 늘지 않음. 로그는 응답의 trace_id 로 찾고, 글에 답변 번호가 있음."""
     count = "SELECT count(*) FROM answer_feedback"
     before = await conn.fetchval(count)
     response = await asyncio.wait_for(client.post("/api/v1/feedback", headers=headers(LOGIN["fin"]), json={
@@ -35,6 +35,8 @@ async def turned_away(client, conn, trace_id, **body):
     error = response.json()["error"]
     assert (error["code"], error["message"]) == ("SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.")
     assert await conn.fetchval(count) == before
+    line = [r for r in caplog.records if getattr(r, "event", None) == "feedback.link_failed"][-1]
+    assert line.trace_id == error["trace_id"] != trace_id and trace_id in line.getMessage()
 
 
 def failures(caplog):
@@ -168,7 +170,7 @@ def test_the_report_is_refused_when_moving_fails(app_account, caplog, why):
         trace_id = (await ask(client))["trace_id"]
         await conn.execute(broken)
         try:
-            await turned_away(client, conn, trace_id, comment="금액이 틀려요")
+            await turned_away(client, conn, caplog, trace_id, comment="금액이 틀려요")
         finally:
             await conn.execute(repaired)
         assert failures(caplog) == [code]
@@ -215,7 +217,7 @@ def test_the_report_is_refused_soon_when_the_record_is_locked(app_account, caplo
             async with holder.transaction():
                 await holder.execute(blocker)
                 started = time.monotonic()
-                await turned_away(client, conn, trace_id)
+                await turned_away(client, conn, caplog, trace_id)
                 assert time.monotonic() - started < 1.5
         finally:
             await holder.close()
@@ -293,7 +295,7 @@ def test_a_database_without_the_increment_takes_reports_only_while_recording_is_
             shown = await client.get(f"/admin/v1/feedback/{feedback_id}", headers=headers(LOGIN["admin"]))
             assert shown.status_code == 200 and shown.json()["answer_trace_id"] is None
             await set_mode(client, conn, "all")
-            await turned_away(client, conn, f"qa-{uuid.uuid4().hex}")
+            await turned_away(client, conn, caplog, f"qa-{uuid.uuid4().hex}")
             assert failures(caplog) == ["UndefinedFunctionError"]
         finally:
             await conn.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {forward} COMMIT")

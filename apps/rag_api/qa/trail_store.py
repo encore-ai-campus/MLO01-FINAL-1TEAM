@@ -82,17 +82,18 @@ async def _hold(conn, kept: Kept) -> None:
     await conn.execute(PENDING_SQL, kept.event["trace_id"], kept.user_id, kept.ip, kept.answered_at, _json(kept.event), kept.run)
 
 
-async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str) -> bool:
+async def link(conn, user_id: UUID, answer_trace_id: str | None, mode: str, trace_id: str) -> bool:
     """신고가 가리킨 답변을 이음(부르는 쪽 트랜잭션 안): 그 사람이 받은 답변인지. 확인하지 못하면 503 을 내고, 부르는 쪽
-    트랜잭션이 되돌아가 신고도 옮기던 기록도 남지 않음: 번호가 빈 신고를 받아 두면 나중에 채울 길이 없음."""
+    트랜잭션이 되돌아가 신고도 옮기던 기록도 남지 않음: 번호가 빈 신고를 받아 두면 나중에 채울 길이 없음.
+    `trace_id` 는 신고 요청의 것: 503 을 받은 사람이 알려 주는 번호로 로그를 찾음."""
     if answer_trace_id is None or mode == "off":
         return False
     try:
         async with asyncio.timeout(LINK_LIMIT_S):
             return await _move(conn, user_id, answer_trace_id) or await got_answer(conn, user_id, answer_trace_id)
     except Exception as e:  # 원인은 이 한 줄로 알림: `from e` 면 오류 처리기가 같은 실패를 한 번 더 적음
-        log.warning("답변과 신고를 잇지 못함 %s", type(e).__name__,
-                    extra={"event": "feedback.link_failed", "trace_id": answer_trace_id, "code": type(e).__name__})
+        log.warning("신고를 답변 %s 에 잇지 못함 %s", answer_trace_id, type(e).__name__,
+                    extra={"event": "feedback.link_failed", "trace_id": trace_id, "code": type(e).__name__})
         raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from None
 
 

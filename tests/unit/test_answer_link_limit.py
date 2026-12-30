@@ -7,7 +7,7 @@ import pytest
 from rag_api.qa import trail_store
 from rag_shared.errors import ApiError
 
-USER, ANSWER = UUID(int=1), "qa-" + "0" * 32
+USER, ANSWER, REQUEST = UUID(int=1), "qa-" + "0" * 32, "req-" + "1" * 32
 
 
 def link(monkeypatch, takes_s: float) -> bool:
@@ -16,7 +16,7 @@ def link(monkeypatch, takes_s: float) -> bool:
         return True
     monkeypatch.setattr(trail_store, "_move", move)
     monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 0.05)
-    return asyncio.run(trail_store.link(None, USER, ANSWER, "all"))
+    return asyncio.run(trail_store.link(None, USER, ANSWER, "all", REQUEST))
 
 
 def test_a_link_within_the_limit(caplog, monkeypatch):
@@ -29,5 +29,5 @@ def test_a_link_over_the_limit_is_a_503_with_one_line(caplog, monkeypatch):
     assert (refused.value.http_status, refused.value.code) == (503, "SERVICE_UNAVAILABLE")
     assert refused.value.__cause__ is None  # 있으면 오류 처리기가 같은 실패를 한 줄 더 적음
     (line,) = caplog.records
-    assert (line.event, line.trace_id, line.code) == ("feedback.link_failed", ANSWER, "TimeoutError")
+    assert (line.event, line.trace_id, line.code) == ("feedback.link_failed", REQUEST, "TimeoutError") and ANSWER in line.getMessage()
     assert str(USER) not in str(vars(line))
