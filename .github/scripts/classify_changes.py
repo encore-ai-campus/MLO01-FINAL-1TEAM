@@ -136,7 +136,8 @@ def classify(paths, *, preview=None):
             selected.update(("app_ci", "rag_ci"))
         elif path in APP_INPUTS or path.startswith("apps/"):
             selected.update(APP_SCOPES)
-        if path in {"requirements.txt", ".github/workflows/web-ci.yml"} or path.startswith(
+        if path in {"requirements.txt", ".github/workflows/web-ci.yml", "infra/app/compose.yml",
+                    "infra/database/migrations/v2.1/20261223_04_local_auth.sql"} or path.startswith(
             ("apps/ui/", "infra/web/", "infra/reverse-proxy/", "apps/rag_api/",
              "apps/rag_shared/", ".github/scripts/")
         ) or path in {"apps/rag_pipeline/main.py", "apps/rag_pipeline/ingestion.py",

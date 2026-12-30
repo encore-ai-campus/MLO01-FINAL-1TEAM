@@ -67,6 +67,27 @@ jobs:
         run: |
           pip install -r requirements.txt -r infra/web/requirements.txt
           PYTHONPATH=apps python .github/scripts/run_web_tests.py
+      - name: Check LOCAL and account management contracts with synthetic inputs
+        if: steps.scope.outputs.web_ci == 'true'
+        run: PYTHONPATH=apps python .github/scripts/check_login.py
+      - name: Verify TLS and both Chrome login modes on loopback only
+        if: steps.scope.outputs.web_ci == 'true'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          python -m pip install playwright==1.65.3
+          command -v google-chrome
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          # Extract nginx without installing or starting a system service.
+          tools=$(mktemp -d)
+          (cd "$tools" && apt-get download nginx && dpkg-deb -x nginx_*.deb .)
+          test -x "$tools/usr/sbin/nginx"
+          sudo /usr/bin/unshare --net /bin/bash -ec '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
+              /usr/bin/env -i PATH="$3" NGINX_BIN="$4" "$5" -B .github/scripts/check_login_browser.py
+          ' _ "$(id -u)" "$(id -g)" "$PATH" "$tools/usr/sbin/nginx" "$(command -v python)"
       - name: Build and verify WEB image and Compose
         if: steps.scope.outputs.web_ci == 'true'
         env:
