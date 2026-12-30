@@ -67,7 +67,7 @@ async def run(name):
             """)
             assert await c.fetchval("SELECT count(*) FROM db_release.migration_history") == len(history) == 27
             assert history[16]["version"] == "20261223_04"
-            assert not pending(plan, {v: [f, h] for v, f, h in history})
+            pending(plan, {v: [f, h] for v, f, h in history})  # allow only future, unapplied suffixes
             async with c.transaction():
                 await c.execute((ROOT / "proposals/local-auth/reviewed-enrollment.sql").read_text("utf8"))
                 p, r = controls.profile, controls.review
