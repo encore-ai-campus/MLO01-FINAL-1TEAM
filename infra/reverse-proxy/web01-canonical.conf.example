@@ -15,9 +15,10 @@ location ~ ^/password/setup(?:/(verify|complete))?$ {
     access_log off;
 }
 location = /password-setup {
+    access_log off;
     if ($request_method != GET) { return 405; }
     if ($args != "") { return 404; }
-    return 308 /password/setup;
+    return 302 /password/setup;
 }
 location ~ ^/password-setup/(verify|complete)$ {
     if ($request_method != POST) { return 405; }

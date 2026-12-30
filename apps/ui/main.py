@@ -242,9 +242,12 @@ def require_doc_id(value):
         raise ApiFailure(422, "VALIDATION_FAILED", "문서 식별자를 확인해 주세요.")
 
 
-def document_return_url(value: str, default: str) -> str:
-    parsed = urlsplit(value) if value.startswith(("/ui/", "/admin/", "/manager/")) else None
-    if parsed and parsed.path in ("/ui/admin/documents", "/ui/manager/docs", "/admin/documents", "/manager/documents"):
+def document_return_url(value: str, default: str, *, standard: bool = False) -> str:
+    allowed = ("/ui/admin/documents", "/ui/manager/docs")
+    if standard:
+        allowed += ("/admin/documents", "/manager/documents")
+    parsed = urlsplit(value) if value.startswith(allowed) else None
+    if parsed and parsed.path in allowed:
         return parsed.path + (f"?{parsed.query}" if parsed.query else "")
     return default
 
@@ -336,7 +339,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             form = request.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
             api_request = (hx or "application/json" in accept
                            or request.url.path.startswith((path("/ui/documents/jobs/"), "/ui/account-api/"))
-                           or (standard and request.url.path == "/admin/settings/pack")
+                           or (standard and request.method == "GET" and request.url.path == "/admin/settings/pack")
                            or (request.method not in ("GET", "HEAD") and "text/html" not in accept
                                and form not in ("application/x-www-form-urlencoded", "multipart/form-data")))
             trace = error.trace_id or request.state.request_id
@@ -353,7 +356,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
                                                   {"error": error, "trace_id": trace},
                                                   status_code=error.http_status, headers=headers)
         if error.http_status == 401 and app.state.local_login_enabled:
-            if request.url.path == path("/ui/admin/settings/pack"):
+            if (not standard or request.method == "GET") and request.url.path == path("/ui/admin/settings/pack"):
                 return JSONResponse({"error": {"code": "UNAUTHENTICATED"}}, status_code=401)
             headers = {"Cache-Control": "private, no-store", "Vary": "HX-Request"}
             if request.headers.get("HX-Request") == "true":
@@ -539,11 +542,15 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             "departments": departments,
         })
 
+    def has_directory():
+        return ((UI_ROOT / "templates" / "_people_center.html").is_file()
+                and any(getattr(r, "name", "") == "ui-account-api" for r in app.routes))
+
     async def account_workspace(request, role):
-        ctx, _ = await require_staff(request, (role,))
-        if not any(getattr(r, "name", "") == "ui-account-api" for r in app.routes):
+        await require_staff(request, (role,))
+        if not has_directory():
             raise ApiFailure(404, "NOT_FOUND", "계정 관리 연동이 필요합니다.")
-        return render(request, "groupware.html", {**ctx, "workspace": "accounts", "people_mode": True})
+        return RedirectResponse("/home?workspace=accounts", status_code=303)
 
     if standard:
         @app.get("/admin/users", name="ui-admin-users")
@@ -557,13 +564,13 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
 
     @app.get(path("/account-registration/team"), name="ui-team-registration")
     async def team_registration(request: Request):
-        if standard and any(getattr(r, "name", "") == "ui-account-api" for r in app.routes):
+        if standard and has_directory():
             return await account_workspace(request, "dept_manager")
         return await account_page(request, "dept_manager")
 
     @app.get(path("/account-registration/admin"), name="ui-admin-approval")
     async def admin_approval(request: Request):
-        if standard and any(getattr(r, "name", "") == "ui-account-api" for r in app.routes):
+        if standard and has_directory():
             return await account_workspace(request, "admin")
         return await account_page(request, "admin")
 
@@ -1012,7 +1019,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             raise ApiFailure(422, "VALIDATION_FAILED", "변경할 문서 권한을 입력해 주세요.")
         await call(request, "PATCH", f"/admin/v1/documents/{quote(doc_id, safe='')}/acl",
                    origin=app.state.public_origin, json=payload)
-        return RedirectResponse(document_return_url(next_url, "/ui/admin/documents"), status_code=303)
+        return RedirectResponse(document_return_url(next_url, "/ui/admin/documents", standard=standard), status_code=303)
 
     @app.post(path("/ui/admin/documents/{doc_id}/unpublish"), name="ui-admin-doc-unpublish")
     async def admin_doc_unpublish(request: Request, doc_id: str):
@@ -1026,7 +1033,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             raise ApiFailure(422, "VALIDATION_FAILED", "문서 내리기 사유를 입력해 주세요.")
         await call(request, "POST", f"/admin/v1/documents/{quote(doc_id, safe='')}/unpublish",
                    origin=app.state.public_origin, json={"reason": reason})
-        return RedirectResponse(document_return_url(next_url, "/ui/admin/documents"), status_code=303)
+        return RedirectResponse(document_return_url(next_url, "/ui/admin/documents", standard=standard), status_code=303)
 
     @app.post(path("/ui/admin/documents/{doc_id}/verify"), name="ui-admin-doc-verify")
     async def admin_doc_verify(request: Request, doc_id: str):
@@ -1038,7 +1045,7 @@ def create_app(*, api_origin=None, pipe_origin=None, public_origin=None, transpo
             next_url = str(fields.get("next") or "/ui/manager/docs")
         await call(request, "POST", f"/admin/v1/documents/{quote(doc_id, safe='')}/verify",
                    origin=app.state.public_origin, json={"reason": reason} if reason else {})
-        return RedirectResponse(document_return_url(next_url, "/ui/manager/docs"), status_code=303)
+        return RedirectResponse(document_return_url(next_url, "/ui/manager/docs", standard=standard), status_code=303)
 
     @app.get(path("/ui/admin/feedback"), name="ui-admin-feedback")
     async def admin_feedback_page(request: Request, status: str = "open,in_review", golden: bool = False):
