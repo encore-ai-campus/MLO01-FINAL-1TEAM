@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Request, Response
 
-from rag_api.adapters.rest.deps import _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_block, request_features, require_trusted_active
+from rag_api.adapters.rest.deps import _PRIVATE_NO_STORE, _PRIVATE_NO_STORE_HEADERS, _REASON_400, pii_block, require_trusted_active
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError, PgText, trace_id
 from rag_api.contracts.policies import PolicyListResponse, PolicyUpdateRequest, PolicyUpdateResponse
@@ -11,6 +11,7 @@ from rag_api.settings import policies
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.errors import error_responses
+from rag_shared.policy_settings import request_features
 
 router = APIRouter()
 PolicyKeyPath = Annotated[PgText, Path(min_length=1, max_length=64)]

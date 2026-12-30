@@ -116,7 +116,7 @@ KEYS: dict[str, type[BaseModel]] = {
     "pack_gate": PackGate,
 }
 # PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
-PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles")
+PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles", "feature_permissions")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
     "feedback_policy": FeedbackPolicy(),
@@ -205,6 +205,11 @@ def request_reader(request, ctx: AuthContext) -> Reader:
     return reader(ctx, view_policy(request), role_policy(request))
 
 
+def request_features(request, ctx: AuthContext) -> Features:
+    """요청에 고정한 `feature_permissions` 에서 이 사람이 하는 관리 화면의 일(APP · PIPE 공용). 경로의 문과 화면의 목록(`ui/context`)이 같이 씀."""
+    return features(request_reader(request, ctx), request_policy(request, "feature_permissions").rules)
+
+
 async def read_policy(conn, key: str) -> BaseModel:
     """스냅샷 없이 도는 작업이 DB 에서 바로 읽음. 행이 없으면 기본값, 틀린 값은 `ValueError`(pydantic).
     옮긴 키의 두 행은 한 문장으로 읽음: 사이에 첫 저장이 끼어도 섞이지 않게."""
@@ -214,7 +219,7 @@ async def read_policy(conn, key: str) -> BaseModel:
 
 
 async def read_features(conn, ctx: AuthContext) -> Features:
-    """이 사람이 하는 관리 화면의 일. 요청에 고정한 값이 아니라 DB 의 지금 값으로."""
+    """`request_features` 와 같은 판정을 요청에 고정한 값이 아니라 DB 의 지금 값으로."""
     who = reader(ctx, await read_policy(conn, "document_view_permissions"), await read_policy(conn, "roles"))
     return features(who, (await read_policy(conn, "feature_permissions")).rules)
 

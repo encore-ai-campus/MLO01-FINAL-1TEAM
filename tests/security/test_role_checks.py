@@ -33,7 +33,6 @@ ALLOWED = {
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) <= set(ALL_ROLES)"): VALUES,
     ("rag_shared/policy_settings/upload_review_permissions.py", "role != 'ADMIN'"): VALUES,
     ("rag_api/account_roles/service.py", "before != after"): "이미 그 역할이면 바꾸지 않음. 요청자가 아니라 바꿀 사람의 앞뒤 역할",
-    ("rag_pipeline/ingestion.py", "has_role(ctx, (ADMIN,))"): "남이 올린 작업의 진행 상태: 작업 기록에 등급이 없어 가릴 수 없으므로 올린 사람과 시스템 관리자만",
     ("rag_shared/policy/document_view.py", "has_role(who.ctx, (ADMIN,))"): "관리 목록과 열람 값의 예외: 시스템 관리자는 볼 수 없는 문서도 관리함(14차 37줄)",
     ("rag_shared/policy_settings/account_permissions.py", "has_role(ctx, (ADMIN,))"): "전사 관리자가 0명일 때 시스템 관리자가 한 명을 정하는 길. 회사가 바꿀 수 없음",
     ("rag_shared/policy/document_view.py", "roles.roles.get(ctx.role)"): OWN_LINE,

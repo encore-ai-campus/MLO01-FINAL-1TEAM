@@ -34,11 +34,10 @@ from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
-from rag_shared.policy import ADMIN
 from rag_shared.policy.document_view import Reader, can_view
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
 from rag_shared.policy.who import has_role
-from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
+from rag_shared.policy_settings import DEFAULTS, request_features, request_policy, request_reader
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.processing import read_source
@@ -378,15 +377,35 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             "warnings": job.warnings, "trace_id": tid}
 
 
-async def _own_job(job_id: str, request: Request, ctx: Uploader) -> Job:
-    """의존성이라 SSE 가 시작되기 전에 404 를 냄."""
+async def _job_viewer(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
+    """작업을 읽기 전의 문: 올릴 수 있거나 `view_uploads` 를 받은 사람. 작업이 있는지와 상관없이 같은 403."""
+    return ctx if request_features(request, ctx).may("view_uploads") else await _uploader(request, ctx)
+
+
+JobViewer = Annotated[AuthContext, Depends(_job_viewer)]
+
+
+async def _may_see_job(request: Request, ctx: AuthContext, job: Job) -> bool:
+    """올린 사람과 전사 관리자, 그리고 `view_uploads` 가 문서의 소관 부서에 닿고 그 문서를 지금 볼 수 있는 사람(명세 4.1)."""
+    if job.uploader == str(ctx.user_id) or has_role(ctx):
+        return True
+    depts = request_features(request, ctx).depts("view_uploads")
+    if not depts:
+        return False
+    # shortcut: 문서 행이 없는 새 문서(처리 중 · 실패)는 작업 행에 소관 부서가 없어 닫음, 접수 때의 소관 부서를 작업에 남기게 되면 그 값으로 봄
+    doc = await request.app.state.lookup_doc(job.doc_id)
+    return _can_see(request_reader(request, ctx), doc) and (depts == "all" or doc.dept_owner in depts)
+
+
+async def _visible_job(job_id: str, request: Request, ctx: JobViewer) -> Job:
+    """의존성이라 SSE 가 시작되기 전에 404 를 냄. 볼 수 없는 작업은 없는 작업과 같은 답."""
     job = await request.app.state.intake.get(job_id)
-    if not job or (not has_role(ctx, (ADMIN,)) and job.uploader != str(ctx.user_id)):  # 남의 작업은 없는 것과 같음
+    if not job or not await _may_see_job(request, ctx, job):
         raise ApiError(404, "NOT_FOUND", "없는 작업입니다.")
     return job
 
 
-OwnJob = Annotated[Job, Depends(_own_job)]
+VisibleJob = Annotated[Job, Depends(_visible_job)]
 
 
 async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, Any]:
@@ -401,14 +420,14 @@ async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, A
 JOB_ERRORS = error_responses({  # 경로 인자(job_id 문자열)뿐이라 422 는 나올 수 없음(FastAPI 가 넣는 기본 422 는 main.create_app 에서 뺌)
     401: None,
     403: "ROLE_REQUIRED · ACCOUNT_PENDING · ACCOUNT_REJECTED · ACCOUNT_INACTIVE",
-    404: "NOT_FOUND: 없는 job_id, 남의 job_id, 작업 결과 보관 기간(기본 90일, 회사 설정)이 지난 job_id",
+    404: "NOT_FOUND: 없는 job_id, 볼 수 없는 남의 job_id, 작업 결과 보관 기간(기본 90일, 회사 설정)이 지난 job_id",
     500: None, 503: None})
 JOB_EVENTS_PATH = "/admin/v1/ingestion/uploads/{job_id}/events"
 JOB_PATHS = ("/admin/v1/ingestion/uploads/{job_id}", JOB_EVENTS_PATH)
 
 
 @router.get("/{job_id}", summary="진행 상태 조회(폴링)", responses=JOB_ERRORS)
-async def job_status(job: OwnJob, request: Request, ctx: Uploader) -> JobView:
+async def job_status(job: VisibleJob, request: Request, ctx: JobViewer) -> JobView:
     return await _job_view(request, ctx, job)
 
 
@@ -423,11 +442,11 @@ SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
           "content": {"text/event-stream": {"schema": _TEXT, "x-sse-event-schema": SSE_ITEM}},
           "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-cache"}},
                       "X-Accel-Buffering": {"schema": {"type": "string", "const": "no"}}}},
-    # 오류는 스트림을 열기 전에 JSON 으로 나감(의존성 _own_job). 모델을 주면 이 라우트의 text/event-stream 으로 적혀 직접 씀
+    # 오류는 스트림을 열기 전에 JSON 으로 나감(의존성 _visible_job). 모델을 주면 이 라우트의 text/event-stream 으로 적혀 직접 씀
     **{k: {**{f: v[f] for f in ("description", "headers") if f in v},
            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorBody"}}}} for k, v in JOB_ERRORS.items()}})
-async def job_events(job: OwnJob, request: Request, ctx: Uploader) -> AsyncIterator[ServerSentEvent]:
-    """상태가 바뀔 때마다 `event: status`(본문은 조회와 같음), 끝 상태를 보내면 닫음.
+async def job_events(job: VisibleJob, request: Request, ctx: JobViewer) -> AsyncIterator[ServerSentEvent]:
+    """상태가 바뀔 때마다 `event: status`(본문은 조회와 같음), 끝 상태를 보내거나 그 사이 문서를 볼 수 없게 되면 닫음.
     ponytail: 작업을 1초마다 다시 봄. 처리 작업이 다른 프로세스가 되어도(회신 뒤) 같은 조회로 됨."""
     last = None
     while True:
@@ -441,3 +460,5 @@ async def job_events(job: OwnJob, request: Request, ctx: Uploader) -> AsyncItera
         poll_s = POLL_S if POLL_S != DEFAULT_SSE_POLL_S else getattr(cfg, "sse_poll_s", POLL_S)
         await asyncio.sleep(poll_s)
         job = await request.app.state.intake.get(job.job_id) or job
+        if not await _may_see_job(request, ctx, job):
+            return
