@@ -19,7 +19,7 @@ from rag_api.knowledge_engine import engine, pg_backend
 from rag_api.knowledge_engine.acl import access_filter, predicate
 from rag_api.knowledge_engine.engine import KnowledgeEngine, build_graph_meta, expand, filter_graph, fuse
 from rag_api.knowledge_engine.pg_backend import PgKeywordIndex, PgLawIndex, PgVectorIndex
-from rag_api.knowledge_engine.ports import GraphEdge, IndexUnavailable, KeywordHit, LawRow, VectorHit
+from rag_api.knowledge_engine.ports import ArchiveQuery, GraphEdge, IndexUnavailable, KeywordHit, LawRow, VectorHit
 from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.knowledge_engine.types import DiscoverHint, GraphItem, GraphQuery, KeywordToken, RetrievalQuery
 from rag_api.settings import ontology
@@ -1154,7 +1154,7 @@ def test_the_archive_search_waits_the_same_way(monkeypatch, takes_ms, waited, ov
         return "찾은 것"
     monkeypatch.setattr("rag_api.search.archive.search", search)
     for waits in (True, False):
-        found = asyncio.run(pg_backend.PgArchiveSearch(None, waits=waits).search(None, default_reader(HR), "t", tuning=TUNING, today=D1))
+        found = asyncio.run(pg_backend.PgArchiveSearch(None, waits=waits).search(ArchiveQuery(None, "t", tuning=TUNING, today=D1), default_reader(HR)))
         assert found == "찾은 것" and (clock.waited, len(counted)) == (waited, over)
 
 

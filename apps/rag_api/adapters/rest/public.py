@@ -26,6 +26,7 @@ from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import service as documents
 from rag_api.feedback import service as feedback
+from rag_api.knowledge_engine.ports import ArchiveQuery
 from rag_api.settings import ojt
 from rag_api.settings.display import request_display
 from rag_api.settings.snapshot import request_departments
@@ -96,8 +97,10 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
                          ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> ArchiveSearchResponse:
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "archive", tid)
-    return await request.app.state.archive.search(body, request_reader(request, ctx), tid,
-                                                   tuning=request_policy(request, "search_tuning"))
+    return await request.app.state.archive.search(
+        ArchiveQuery(body, tid, tuning=request_policy(request, "search_tuning")),
+        request_reader(request, ctx),
+    )
 
 
 @router.get("/ojt/questions", summary="OJT 추천 질문 보기",

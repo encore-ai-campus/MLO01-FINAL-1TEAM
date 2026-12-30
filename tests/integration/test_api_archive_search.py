@@ -13,10 +13,12 @@ import asyncpg
 import pytest
 from fastapi import Request
 
+from fakes import TUNING
 from readers import default_reader
 from rag_api import main
 from rag_api.contracts.search import ArchiveSearchRequest
 from rag_api.audit.later import drain
+from rag_api.knowledge_engine.ports import ArchiveQuery
 from rag_api.search import archive
 from rag_shared import rate_limits
 from rag_shared.auth_context import AuthContext, get_auth_context
@@ -356,7 +358,7 @@ def test_archive_search_plans_with_values_on_repeated_runs(test_dsn, archive_doc
         pool = await asyncpg.create_pool(test_dsn, min_size=1, max_size=1)  # 모든 검색이 같은 연결 · 같은 준비 문장
         try:
             for _ in range(7):  # 청크 경로(지난 판 청크 하나)가 limit 을 못 채워 원문 경로도 돎
-                found = (await archive.search(pool, ArchiveSearchRequest(query="녹차단서", limit=5), default_reader(ctx), "t", 120)).results
+                found = (await archive.search(pool, ArchiveQuery(ArchiveSearchRequest(query="녹차단서", limit=5), "t", tuning=TUNING), default_reader(ctx))).results
                 assert [(hit.doc_id, hit.doc_version) for hit in found] == [("AX-CN-OPEN", "v1.0")]
             async with pool.acquire() as conn:
                 return await conn.fetch("SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE"
