@@ -24,6 +24,9 @@ import pytest
 APPS = Path(__file__).parents[2] / "apps"
 ONLY = "rag_shared/policy/document_view.py"
 AD_GROUPS = {".groups", "groups="}  # `ad_worker` 에서만 뺌: 다른 담당의 AD 계정 동기화가 AD 그룹을 부르는 이름. 문서를 보지 않음. 다른 검사는 그대로
+# `rag_api/auth` 에서만 뺌: 보안 담당의 계정 신청이 신청자와 인사 기록의 부서가 같은지 봄. 문서를 보지 않음. 다른 검사는 그대로
+_ACTOR, _RECORD = r"actor\['dept_code'\]", r"\w+(\.department|\['department'\])"
+SAME_DEPARTMENT = re.compile(f"{_ACTOR} == {_RECORD}|{_RECORD} == {_ACTOR}")
 SHAPE = "요청자나 입력의 모양을 확인함. 문서를 보지 않음"
 ORDER = "볼 수 있는 것으로 거른 뒤 보여 주는 차례와 기준 부서를 고름"
 SAME = "두 열람 값이 같은지. 요청자를 보지 않음"
@@ -192,7 +195,8 @@ def view_checks(source: str) -> set[str]:
 
 def test_only_one_file_decides_who_may_view_a_document():
     found = {(str(path.relative_to(APPS)), check) for path in sorted(APPS.rglob("*.py")) if path.relative_to(APPS).parts[0] != "ui"
-             for check in view_checks(path.read_text(encoding="utf-8")) if str(path.relative_to(APPS)) != ONLY and not (path.relative_to(APPS).parts[0] == "ad_worker" and check in AD_GROUPS)}
+             for check in view_checks(path.read_text(encoding="utf-8")) if str(path.relative_to(APPS)) != ONLY and not (path.relative_to(APPS).parts[0] == "ad_worker" and check in AD_GROUPS)
+             and not (path.is_relative_to(APPS / "rag_api/auth") and SAME_DEPARTMENT.fullmatch(check))}
     assert not found - set(ALLOWED), "부서를 견주는 식이 늘었음: document_view 에 물을 일인지 먼저 봄"
     assert not set(ALLOWED) - found, "없어진 식은 허용 목록에서도 지움"
 
