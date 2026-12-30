@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" font-family="Malgun Gothic, sans-serif"><title>업무톡의 로그인과 인사 변경 처리</title>
+<defs><marker id="m102f45" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refX="14" refY="8" orient="auto"><path fill="#102f45" d="M0,0 L16,8 L0,16Z"/></marker></defs>
+<defs><marker id="m175ab0" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refX="14" refY="8" orient="auto"><path fill="#175ab0" d="M0,0 L16,8 L0,16Z"/></marker></defs>
+<defs><marker id="m007665" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refX="14" refY="8" orient="auto"><path fill="#007665" d="M0,0 L16,8 L0,16Z"/></marker></defs>
+<defs><marker id="ma64318" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refX="14" refY="8" orient="auto"><path fill="#a64318" d="M0,0 L16,8 L0,16Z"/></marker></defs>
+<rect x="0" y="0" width="1600" height="900" rx="0" stroke="none" stroke-width="2" fill="#f4f8fa"/>
+<text data-limit="0" x="64" y="60" fill="#007665" font-size="23" text-anchor="start" font-weight="700">업무톡     /     인증 연동 구조</text>
+<text data-limit="0" x="1536" y="60" fill="#425f72" font-size="22" text-anchor="end" font-weight="500">2026. 12. 28.</text>
+<text data-limit="0" x="62" y="132" fill="#102f45" font-size="48" text-anchor="start" font-weight="700">업무톡의 로그인과 인사 변경 처리</text>
+<text data-limit="0" x="64" y="181" fill="#425f72" font-size="26" text-anchor="start" font-weight="500">회사마다 인증 방식을 하나만 설정합니다. 인사 DB가 계정 상태와 문서 접근 권한의 기준입니다.</text>
+<rect x="62" y="234" width="1476" height="225" rx="12" stroke="none" stroke-width="2" fill="#e5effb"/>
+<rect x="62" y="500" width="1476" height="241" rx="12" stroke="none" stroke-width="2" fill="#def2ee"/>
+<text data-limit="0" x="88" y="277" fill="#175ab0" font-size="25" text-anchor="start" font-weight="700">로그인 요청</text>
+<text data-limit="0" x="1504" y="277" fill="#175ab0" font-size="22" text-anchor="end" font-weight="600">발표 기본 방식은 LOCAL</text>
+<rect x="90" y="308" width="253" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="90" y="308" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#175ab0"/>
+<text data-limit="231" x="216.5" y="352" fill="#175ab0" font-size="27" text-anchor="middle" font-weight="700">사용자</text>
+<text data-limit="231" x="216.5" y="390" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">공통 로그인 화면</text>
+<rect x="411" y="308" width="310" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="411" y="308" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#175ab0"/>
+<text data-limit="288" x="566" y="352" fill="#175ab0" font-size="27" text-anchor="middle" font-weight="700">APP01 인증 API</text>
+<text data-limit="288" x="566" y="390" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">회사 설정으로 분기</text>
+<rect x="789" y="308" width="340" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="789" y="308" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#175ab0"/>
+<text data-limit="318" x="959" y="352" fill="#175ab0" font-size="27" text-anchor="middle" font-weight="700">LOCAL 또는 AD</text>
+<text data-limit="318" x="959" y="390" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">기존 인증 또는 사내 인증</text>
+<rect x="1197" y="308" width="312" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="1197" y="308" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#175ab0"/>
+<text data-limit="290" x="1353" y="352" fill="#175ab0" font-size="27" text-anchor="middle" font-weight="700">업무톡 접근 심사</text>
+<text data-limit="290" x="1353" y="390" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">승인 상태와 권한 확인</text>
+<path d="M343 364 h65" fill="none" stroke-width="4" stroke="#175ab0" marker-end="url(#m175ab0)"/>
+<path d="M721 364 h65" fill="none" stroke-width="4" stroke="#175ab0" marker-end="url(#m175ab0)"/>
+<path d="M1129 364 h65" fill="none" stroke-width="4" stroke="#175ab0" marker-end="url(#m175ab0)"/>
+<text data-limit="0" x="88" y="544" fill="#007665" font-size="25" text-anchor="start" font-weight="700">AD 사용 회사의 인사 변경</text>
+<text data-limit="0" x="1504" y="544" fill="#007665" font-size="22" text-anchor="end" font-weight="600">격리 검증을 마친 운영 후보</text>
+<rect x="90" y="580" width="253" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="90" y="580" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#007665"/>
+<text data-limit="231" x="216.5" y="624" fill="#007665" font-size="27" text-anchor="middle" font-weight="700">인사팀</text>
+<text data-limit="231" x="216.5" y="662" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">인사 변경 승인</text>
+<rect x="411" y="580" width="310" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="411" y="580" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#007665"/>
+<text data-limit="288" x="566" y="624" fill="#007665" font-size="27" text-anchor="middle" font-weight="700">DB01 인사 원장</text>
+<text data-limit="288" x="566" y="662" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">승인 버전과 처리 이력</text>
+<rect x="789" y="580" width="340" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="789" y="580" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#007665"/>
+<text data-limit="318" x="959" y="624" fill="#007665" font-size="27" text-anchor="middle" font-weight="700">APP01 AD Worker</text>
+<text data-limit="318" x="959" y="662" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">부서와 역할 변경 처리</text>
+<rect x="1197" y="580" width="312" height="112" rx="12" stroke="#c6d6df" stroke-width="2" fill="white"/>
+<rect x="1197" y="580" width="7" height="112" rx="3" stroke="none" stroke-width="2" fill="#007665"/>
+<text data-limit="290" x="1353" y="624" fill="#007665" font-size="27" text-anchor="middle" font-weight="700">DC01 사내 AD</text>
+<text data-limit="290" x="1353" y="662" fill="#425f72" font-size="21" text-anchor="middle" font-weight="500">사용자와 관리 그룹</text>
+<path d="M960 420 V563 H1353 V578" fill="none" stroke-width="4" stroke="#175ab0" marker-end="url(#m175ab0)"/>
+<text data-limit="0" x="993" y="492" fill="#175ab0" font-size="21" text-anchor="start" font-weight="700">AD 모드만 LDAPS로 본인 확인</text>
+<path d="M343 636 h65" fill="none" stroke-width="4" stroke="#007665" marker-end="url(#m007665)"/>
+<path d="M721 636 h65" fill="none" stroke-width="4" stroke="#007665" marker-end="url(#m007665)"/>
+<path d="M1129 636 h65" fill="none" stroke-width="4" stroke="#007665" marker-end="url(#m007665)"/>
+<path d="M566 580 V423" fill="none" stroke-width="4" stroke="#102f45" marker-end="url(#m102f45)"/>
+<rect x="582" y="466" width="296" height="33" rx="0" stroke="none" stroke-width="2" fill="#f4f8fa"/>
+<text data-limit="0" x="590" y="491" fill="#102f45" font-size="21" text-anchor="start" font-weight="700">최신 인사 상태 조회</text>
+<rect x="0" y="796" width="1600" height="104" rx="0" stroke="none" stroke-width="2" fill="#102f45"/>
+<text data-limit="1480" x="800" y="860" fill="white" font-size="26" text-anchor="middle" font-weight="600">퇴직 승인이 나면 업무톡 접근을 먼저 차단합니다. AD 연결이 복구되면 남은 권한을 회수합니다.</text>
+</svg>
