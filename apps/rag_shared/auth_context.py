@@ -57,6 +57,14 @@ def pin_settings_snapshot(request: Request):
     return snap
 
 
+def repin_settings_snapshot(request: Request):
+    """열린 스트림(SSE)의 다음 이벤트 전에 앱의 지금 설정 스냅샷으로 다시 고정합니다."""
+    for name in ("settings_snapshot", "active_pack"):
+        if hasattr(request.state, name):
+            delattr(request.state, name)
+    return pin_settings_snapshot(request)
+
+
 def pinned_active_pack(request: Request) -> str | None:
     """요청 진입 시점의 활성 팩을 `request.state` 에 한 번 고정해 전환 순간 503 레이스를 막습니다."""
     if hasattr(request.state, "active_pack"):

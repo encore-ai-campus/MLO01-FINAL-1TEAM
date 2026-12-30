@@ -120,3 +120,47 @@ def test_the_stream_follows_the_document_as_it_changes(monkeypatch, ctx, rules, 
     app.state.intake.get = get
     r = request(app, "GET", f"{URL}/{job.job_id}/events")
     assert [json.loads(line[5:])["doc_id"] for line in r.text.splitlines() if line.startswith("data:")] == shown
+
+
+def test_the_stream_closes_when_view_uploads_is_revoked_midstream(monkeypatch):
+    """열린 SSE 도중 `view_uploads` 를 거두면 다음 판정에서 스트림이 닫힘."""
+    monkeypatch.setattr(ingestion, "POLL_S", 0)
+    app, _ = app_with()
+    act_as(app, who("ADMIN", "HR"))
+    job = job_of(app, "재무 B", uploader=9, status="accepted")
+    real, calls = app.state.intake.get, []
+
+    async def get(job_id):
+        calls.append(job_id)
+        if len(calls) == 2:
+            app.state.settings_snapshot = settings_snapshot(feature_permissions=feature_rules())
+            job.status = "published"
+        return await real(job_id)
+    app.state.intake.get = get
+    r = request(app, "GET", f"{URL}/{job.job_id}/events")
+    assert [json.loads(line[5:])["status"] for line in r.text.splitlines() if line.startswith("data:")] == ["accepted"]
+
+
+def test_the_stream_masks_the_document_when_view_policy_narrows_midstream(monkeypatch):
+    """열린 SSE 도중 문서 보기 규칙을 좁히면 다음 이벤트부터 가린 본문이 나감."""
+    monkeypatch.setattr(ingestion, "POLL_S", 0)
+    app, _ = app_with()
+    act_as(app, who("ADMIN", "HR"))
+    job = job_of(app, "재무 B", uploader=9, status="accepted")
+    job.warnings = ["WARN:PII_IN_REASON:phone_number"]
+    narrowed = DEFAULTS["document_view_permissions"].model_copy(update={"rules": ()})
+    real, calls = app.state.intake.get, []
+
+    async def get(job_id):
+        calls.append(job_id)
+        if len(calls) == 2:
+            app.state.settings_snapshot = settings_snapshot(document_view_permissions=narrowed)
+            job.status = "published"
+        return await real(job_id)
+    app.state.intake.get = get
+    r = request(app, "GET", f"{URL}/{job.job_id}/events")
+    events = [json.loads(line[5:]) for line in r.text.splitlines() if line.startswith("data:")]
+    assert [(e["status"], e["doc_id"], e["warnings"]) for e in events] == [
+        ("accepted", "재무 B", ["WARN:PII_IN_REASON:phone_number"]),
+        ("published", None, []),
+    ]

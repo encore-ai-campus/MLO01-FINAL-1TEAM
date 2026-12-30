@@ -31,7 +31,7 @@ from rag_pipeline.settings_snapshot import request_pipe_departments
 from rag_pipeline.storage import StorageError, UploadReservation, VersionRef, original_key
 from rag_pipeline.upload_file import read_upload, upload_format
 from rag_shared import audit
-from rag_shared.auth_context import AuthContext, require_active
+from rag_shared.auth_context import AuthContext, repin_settings_snapshot, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
@@ -469,4 +469,5 @@ async def job_events(opened: OpenedJob, request: Request, ctx: JobViewer) -> Asy
         poll_s = POLL_S if POLL_S != DEFAULT_SSE_POLL_S else getattr(cfg, "sse_poll_s", POLL_S)
         await asyncio.sleep(poll_s)
         job = await request.app.state.intake.get(job.job_id) or job
+        repin_settings_snapshot(request)
         view = await _job_view(request, ctx, job)
