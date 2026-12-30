@@ -6,6 +6,7 @@
 못 잡는 모양: 다른 모듈에서 가져온 역할 목록(`ALL_ROLES` 밖), 새로 만든 `StrEnum`, `ctx.role.startswith(…)`, `isdisjoint` 같은 집합 연산, SQL 글 안의 역할, 이 목록에 이미 있는 식을 같은 파일에 한 번 더 쓰는 것, 이름을 바꿔 가져온 `has_role`.
 """
 import ast
+import re
 from collections.abc import Collection
 from pathlib import Path
 
@@ -15,6 +16,8 @@ APPS = Path(__file__).parents[2] / "apps"
 ROLES = {"company_admin", "admin", "dept_manager", "employee", "new_hire"}
 TALK = {"user", "assistant"}  # 대화의 말한 쪽(`turn.role`). 계정의 역할이 아님
 KNOWN = {"ADMIN", "COMPANY_ADMIN", "ALL_ROLES"}  # 역할을 담아 내보내는 이름
+# `rag_api/auth` 에서만 뺌: 보안 담당이 LOCAL 계정 관리에 쓰는 정책 객체의 목록과 견주는 식. 역할 이름을 바로 적은 식과 다른 검사는 그대로
+ACCOUNT_POLICY_LIST = re.compile(r"[\w.]+ (not )?in ACCOUNT_POLICY\.\w+")
 LATER = "3단계(OJT · 업무 팩 · 올린 작업의 범위)가 설정으로 옮김"
 OWN_LINE = "이 사람의 역할에 적힌 줄을 설정에서 꺼냄. 이름을 견주지 않고, 없으면 닫힘"
 VALUES, LIMITS = "저장할 값의 검사. 요청자를 보지 않음", "호출 한도 파일의 역할 이름. 권한이 아님"
@@ -127,7 +130,8 @@ def role_checks(source: str) -> set[str]:
 
 def test_role_names_are_compared_only_where_a_reason_is_written():
     found = {(str(path.relative_to(APPS)), check) for path in sorted(APPS.rglob("*.py")) if path.relative_to(APPS).parts[0] != "ui"
-             for check in role_checks(path.read_text(encoding="utf-8"))}
+             for check in role_checks(path.read_text(encoding="utf-8"))
+             if not (path.is_relative_to(APPS / "rag_api/auth") and ACCOUNT_POLICY_LIST.fullmatch(check))}
     assert not found - set(ALLOWED), "역할 이름을 견주는 식이 늘었음"
     assert not set(ALLOWED) - found, "없어진 식은 허용 목록에서도 지움"
 
