@@ -108,7 +108,7 @@ class LoginService:
     async def reauthenticate(self, user_id, session, password, address):
         # Resolve the identifier from the active account, never from the form.
         identifier = await self.pool.fetchval(
-            "SELECT login_id FROM public.user_account WHERE user_id=$1 AND role='admin' "
+            "SELECT login_id FROM public.user_account WHERE user_id=$1 "
             "AND status='active' AND auth_provider='local'", user_id,
         )
         if not identifier:
@@ -175,7 +175,7 @@ class LoginService:
                         """SELECT EXISTS (
                             SELECT FROM upmutok_auth.session s JOIN public.user_account a USING (user_id)
                             WHERE s.user_id=$1 AND s.token_hash=$2 AND s.revoked_at IS NULL
-                              AND s.expires_at > clock_timestamp() AND a.role='admin'
+                              AND s.expires_at > clock_timestamp()
                               AND a.status='active' AND a.auth_provider='local' AND a.password_hash=$3
                         )""", *reauth, stored,
                     ):
