@@ -108,11 +108,14 @@ jobs:
           docker build -f "$legacy/infra/app/Dockerfile" -t rag-api:v22-ci "$legacy"
           APP_REHEARSAL_IMAGE=rag-api:v22-ci bash infra/app/tests/rehearse-deploy.sh v2.2
 
-      - name: Verify the built APP and PIPE contracts in the isolated upgrade fixture
+      - name: Build PIPE image for the isolated upgrade fixture
         run: |
           set -euo pipefail
           features=$(python3 -I apps/rag_shared/image_db.py PIPE)
           docker build --build-arg "DB_FEATURES=$features" -f infra/pipeline/Dockerfile -t upmutok-pipe:db-ci .
+
+      - name: Verify the built APP and PIPE contracts in the isolated upgrade fixture
+        run: |
           APP_REHEARSAL_V24_IMAGE=rag-api:ci PIPE_REHEARSAL_V24_IMAGE=upmutok-pipe:db-ci \
             bash infra/database/tests/rehearse-versioned.sh --worker upgrade
 

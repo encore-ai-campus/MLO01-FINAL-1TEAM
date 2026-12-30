@@ -135,7 +135,7 @@ jobs:
         run: |
           args=()
           if [[ $SETTINGS == true ]]; then args+=(--ignore=tests/integration/test_api_settings.py); fi
-          pytest -q "${args[@]}"
+          PYTHONPATH="$PWD/.github/scripts${PYTHONPATH:+:$PYTHONPATH}" pytest -p ci_profile -q "${args[@]}"
 
       - name: Save shared downloads from the verified protected dev job only
         if: >-
