@@ -34,9 +34,11 @@ from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
+from rag_shared.policy import ADMIN
 from rag_shared.policy.document_view import Reader, can_view
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
-from rag_shared.policy_settings import DEFAULTS, request_features, request_policy, request_reader
+from rag_shared.policy.who import has_role
+from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.processing import read_source
@@ -379,7 +381,7 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
 async def _own_job(job_id: str, request: Request, ctx: Uploader) -> Job:
     """의존성이라 SSE 가 시작되기 전에 404 를 냄."""
     job = await request.app.state.intake.get(job_id)
-    if not job or (job.uploader != str(ctx.user_id) and not request_features(request, ctx).may("view_uploads")):  # 남의 작업은 없는 것과 같음
+    if not job or (not has_role(ctx, (ADMIN,)) and job.uploader != str(ctx.user_id)):  # 남의 작업은 없는 것과 같음
         raise ApiError(404, "NOT_FOUND", "없는 작업입니다.")
     return job
 

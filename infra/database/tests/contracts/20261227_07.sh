@@ -41,12 +41,12 @@ $f$;
 CREATE FUNCTION pg_temp.rules(VARIADIC p_rules jsonb[]) RETURNS jsonb LANGUAGE sql AS $f$ SELECT jsonb_build_object('rules', to_jsonb(p_rules)) $f$;
 SET LOCAL ROLE rag_app;
 SELECT pg_temp.expect(v, '') FROM (VALUES
-    ('{"rules": [{"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ["view_audit", "edit_dictionary", "review_feedback", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions", "edit_settings", "view_uploads"]},
+    ('{"rules": [{"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ["view_audit", "edit_dictionary", "review_feedback", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions", "edit_settings"]},
                  {"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["review_feedback", "edit_dept_questions"]}]}'::jsonb),
     ('{"rules": []}'), (pg_temp.rules(pg_temp.rule(), pg_temp.rule())), (pg_temp.rules(pg_temp.rule('{"scope": ["FIN", "LGL"], "actions": ["edit_dept_questions"]}'))),
     (pg_temp.rules(pg_temp.rule('{"scope": "all", "actions": ["view_audit"]}', '{"roles": ["AUDITOR"], "users": ["00000000-0000-4000-8000-0000000000aa"]}')))) AS ok(v);
 SELECT pg_temp.expect(pg_temp.rules(pg_temp.rule(), pg_temp.rule(jsonb_build_object('scope', scope, 'actions', jsonb_build_array('review_feedback', action)))), '23514')
-FROM unnest(ARRAY['view_audit', 'edit_dictionary', 'export_golden', 'manage_packs', 'edit_public_questions', 'edit_settings', 'view_uploads']) AS a(action), (VALUES ('"own_dept"'::jsonb), ('["FIN"]')) AS s(scope);
+FROM unnest(ARRAY['view_audit', 'edit_dictionary', 'export_golden', 'manage_packs', 'edit_public_questions', 'edit_settings']) AS a(action), (VALUES ('"own_dept"'::jsonb), ('["FIN"]')) AS s(scope);
 SELECT pg_temp.expect(pg_temp.rules(pg_temp.rule(), bad.v), '23514') FROM (VALUES  -- the second rule is wrong
     (pg_temp.rule() - 'who'), (pg_temp.rule() - 'actions'), (pg_temp.rule() - 'scope'), (pg_temp.rule('{"doc_types": ["ojt_guide"]}')), ('null'::jsonb), ('[]'),
     (pg_temp.rule('{"who": null}')), (pg_temp.rule('{"who": {}}')), (pg_temp.rule('{}', '{"typo": 1}')), (pg_temp.rule('{}', '{"roles": []}')), (pg_temp.rule('{}', '{"roles": ["COMPANY_ADMIN"]}')),

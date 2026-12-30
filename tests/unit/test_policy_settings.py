@@ -19,7 +19,7 @@ def test_registry_lists_optional_keys_with_defaults():
 def test_defaults_match_current_behavior():
     assert DEFAULTS["feature_permissions"].model_dump(mode="json", exclude_defaults=True) == {"rules": [
         {"who": {"roles": ["ADMIN"]}, "scope": "all",
-         "actions": ["view_audit", "edit_dictionary", "review_feedback", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions", "edit_settings", "view_uploads"]},
+         "actions": ["view_audit", "edit_dictionary", "review_feedback", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions", "edit_settings"]},
         {"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["review_feedback", "edit_dept_questions"]}]}
     feedback = DEFAULTS["feedback_policy"]
     assert feedback.transitions == {"open": ("in_review", "resolved", "dismissed"), "in_review": ("resolved", "dismissed")}

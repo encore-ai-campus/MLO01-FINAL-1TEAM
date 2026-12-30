@@ -273,7 +273,7 @@ def test_one_wrong_key_is_flagged_and_the_list_and_a_fix_still_work(monkeypatch)
                 r = await client.put(f"{POLICIES_URL}/feature_permissions", headers=ADMIN,
                                      json={"version": db_version, "value": in_use, "reason": "틀린 값 바로잡음"})
                 assert r.status_code == 200, r.text
-                assert r.json()["sync_details"] == {"app": "synced", "pipe": "unreachable"}  # 접수 앱도 읽는 키인데 이 시험에는 접수 앱이 없음
+                assert r.json()["sync_details"] == {"app": "synced", "pipe": None}
                 audit = (await _policy_audits(owner))[-1]
                 assert (audit["before"], audit["before_version"]) == (json.loads(raw), db_version)  # DB 에 있던 원래 JSON
                 fixed = (await listed(client))["feature_permissions"]
