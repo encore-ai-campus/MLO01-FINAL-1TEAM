@@ -78,9 +78,9 @@ async def _env(s3, raw, tok, embedder=None):
                                         json={"security_level": level, "allowed_depts": depts})
                 assert r.status_code == 200, r.text
 
-            async def status(job_id):
+            async def status(job_id, actor="admin"):
                 await one(env.w, pipe_pool)
-                st = (await pclient.get(f"{UPLOAD}/{job_id}", headers=_as("admin"))).json()
+                st = (await pclient.get(f"{UPLOAD}/{job_id}", headers=_as(actor))).json()
                 return st["status"], st["errors"]
 
             async def approve(did, actor="admin"):
@@ -170,7 +170,7 @@ def test_grade_omitted_revision_keeps_the_grade_a_accepted_at_intake(tokenizer):
             assert await e.status(job) == ("failed", ["DATA:ACL_CHANGED"])
             assert set(await versions(e.owner, wide)) == {"v1.0"}
             assert (await e.doc_acl(wide))[:2] == ("B", ["FIN"])
-            assert await e.status(await e.revise("fin_mgr", keep, "FIN", level=None)) == ("pending_review", [])
+            assert await e.status(await e.revise("fin_mgr", keep, "FIN", level=None), "fin_admin") == ("pending_review", [])
             assert await e.approve(keep, actor="fin_admin") == ("done", None)
             assert (await e.doc_acl(keep))[:2] == ("A", ["FIN"])
     _run(go)

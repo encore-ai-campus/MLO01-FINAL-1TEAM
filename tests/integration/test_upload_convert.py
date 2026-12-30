@@ -459,7 +459,7 @@ def test_the_place_in_line_is_the_one_the_workers_keep(on_site):
     """바꿀 문서는 앞의 모두를 세고, 글은 바꿀 문서를 지나가되 같은 문서의 앞 작업은 기다림. 접수 기록이 없는 승인 작업도 셈."""
     async def go(s):
         async def place(job):
-            return (await s.status(job["job_id"], "admin"))["queue_position"]
+            return (await s.status(job["job_id"], "company_admin"))["queue_position"]  # 문서 행이 없는 새 문서의 남의 작업까지 보는 사람
         kept = await s.accepted("a.md", MD.format(0).encode(), title="승인할 규정")
         old = await s.accepted("a.md", MD.format(9).encode(), "company_admin", title="고칠 규정")
         await s.run(2)
