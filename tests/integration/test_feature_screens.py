@@ -7,7 +7,7 @@ from feature_rules import feature_rules, without
 from integration_common import keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from test_api_policy_settings import _policy_audits, _put_setting
 from test_company_roles import server_apps
-from test_company_view_rules import POLICIES, UPLOAD, USERS, file_of, mark, save
+from test_company_view_rules import DOCS, POLICIES, UPLOAD, USERS, file_of, mark, save
 
 from rag_shared.current_version import today_kst
 from rag_shared.policy.features import FEATURES
@@ -137,8 +137,8 @@ def test_the_settings_and_the_uploads_of_others_follow_the_company_rules(monkeyp
     asyncio.run(run())
 
 
-def test_the_uploads_of_others_stay_inside_the_departments_and_the_documents_in_sight(monkeypatch):
-    """남의 작업은 `view_uploads` 의 부서가 소관이고 볼 수 있는 문서의 것만. 문서 행이 아직 없는 새 문서와 접수 기록이 없는 작업도."""
+def test_the_uploads_of_others_show_the_document_only_in_sight(monkeypatch):
+    """`view_uploads` 가 닿는 작업은 처리 여부를 보고, 어느 문서인지는 그 문서를 볼 수 있을 때만. 문서 행이 아직 없는 새 문서와 접수 기록이 없는 작업도."""
     async def run():
         async with server_apps(monkeypatch) as (owner, client, intake):
             jobs = {doc: await uploaded(intake, actor, doc) for actor, doc in (("mgr_hr", "V-ALL-C"), ("mgr_hr", "V-HR-A"), ("mgr_lgl", "V-LGL-A"), ("mgr_lgl", "V-LGL-B"))}
@@ -148,31 +148,31 @@ def test_the_uploads_of_others_stay_inside_the_departments_and_the_documents_in_
 
             async def seen(actor):
                 head = {"x-actor": actor}
-                out, missing = set(), await intake.get(f"{UPLOAD}/{USERS[0]}", headers=head)
+                """문서까지 보이는 작업과, 처리 여부만 보이는 작업."""
+                out, blind, missing = set(), set(), await intake.get(f"{UPLOAD}/{USERS[0]}", headers=head)
                 for name, url in jobs.items():
                     r = await intake.get(url, headers=head)
                     if r.status_code == 200:
-                        out.add(name)
+                        (out if r.json()["doc_id"] else blind).add(name)
+                        assert r.json()["doc_id"] or not [doc for doc in (*DOCS, "IT-FIN-901") if doc in r.text], (actor, name)
                         continue
                     for reply in (r, await intake.get(f"{url}/events", headers=head)):  # 열리는 SSE 는 끝나지 않는 작업이라 단위 시험이 봄
                         told = [{k: v for k, v in x.json()["error"].items() if k != "trace_id"} for x in (reply, missing)]
                         assert (reply.status_code, told[0]) == (404, told[1]), (actor, name)
-                return out
-            everyone_else = {"company_admin": set(jobs), "mgr_hr": {"V-ALL-C", "V-HR-A"}, "mgr_lgl": {"V-LGL-A", "V-LGL-B"}, "emp_fin": set()}
-            before = everyone_else | {"admin": {"V-ALL-C", "V-HR-A", "V-LGL-B", "접수 기록 없음"}, "mgr_fin": {"새 문서"}}  # 시스템 관리자는 인사팀
+                return out, blind
+            everyone_else = {"company_admin": (set(jobs), set()), "mgr_hr": ({"V-ALL-C", "V-HR-A"}, set()), "mgr_lgl": ({"V-LGL-A", "V-LGL-B"}, set()), "emp_fin": (set(), set())}
+            before = everyone_else | {"admin": ({"V-ALL-C", "V-HR-A", "V-LGL-B", "접수 기록 없음"}, {"V-LGL-A", "새 문서"}), "mgr_fin": ({"새 문서"}, set())}  # 시스템 관리자는 인사팀
             assert {actor: await seen(actor) for actor in before} == before
-            columns = await owner.fetchrow("SELECT * FROM pipeline_job WHERE doc_lineage_key = 'IT-FIN-901'")
-            assert columns["accepted_security_level"] == "B" and not [name for name in columns.keys() if "owner" in name]  # 소관 부서가 남게 되면 그 값으로 볼 수 있음
 
             await save(client, KEY, feature_rules(("DEPT_MANAGER", "own_dept", ["view_uploads"]), ({"roles": ["EMPLOYEE"], "depts": ["FIN"]}, ["LGL", "HR"], ["view_uploads"])).model_dump(mode="json"))
-            after = everyone_else | {"admin": set(), "mgr_fin": {"새 문서", "접수 기록 없음"}, "emp_fin": {"V-ALL-C"}}
+            after = everyone_else | {"admin": (set(), set()), "mgr_fin": ({"새 문서", "접수 기록 없음"}, set()), "emp_fin": ({"V-ALL-C"}, {"V-HR-A", "V-LGL-A", "V-LGL-B"})}
             assert {actor: await seen(actor) for actor in after} == after
             await owner.execute("UPDATE document SET dept_owner = 'FIN', allowed_depts = '{FIN}', security_level = 'B' WHERE doc_id = 'V-LGL-B'")  # 문서의 지금 값으로
-            assert "V-LGL-B" in await seen("mgr_fin")
+            assert "V-LGL-B" in (await seen("mgr_fin"))[0]
 
             # 올리기 규칙이 하나도 없는 회사: 일을 받은 사람은 그대로 보고, 받지 않은 사람은 작업이 있든 없든 같은 403
             await save(client, "upload_review_permissions", DEFAULTS["upload_review_permissions"].model_dump(mode="json") | {"rules": []}, actor="company_admin")
-            assert await seen("emp_fin") == {"V-ALL-C"}
+            assert await seen("emp_fin") == ({"V-ALL-C"}, {"V-HR-A", "V-LGL-A"})
             for url in (*jobs.values(), f"{UPLOAD}/{USERS[0]}"):
                 r = await intake.get(url, headers={"x-actor": "admin"})
                 assert (r.status_code, r.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
