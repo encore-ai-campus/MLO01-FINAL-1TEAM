@@ -26,13 +26,14 @@ function clearPackPassword() {
 function leave(destination) {
   if (leaving) return;
   leaving = true;
+  clearHandoff();
   clearPackPassword();
   document.dispatchEvent(new Event("upmutok:session-change"));
   document.body.hidden = true;
   location.replace(destination);
 }
 
-export function signedIn(destination) {
+function clearHandoff() {
   try {
     for (const key of Object.keys(sessionStorage)) {
       if (key.startsWith("upmutok.gw.handoff.")) sessionStorage.removeItem(key);
@@ -40,6 +41,9 @@ export function signedIn(destination) {
     sessionStorage.removeItem("upmutok.login_id");
     sessionStorage.removeItem("upmutok.settings.reauth");
   } catch {}
+}
+
+export function signedIn(destination) {
   notifyTabs("signed-in");
   leave(destination === home ? destination : home);
 }
@@ -134,8 +138,8 @@ if (account) {
       delete element.dataset.sessionLocked;
     });
   }
-  async function verify(observe) {
-    if (leaving || document.hidden) return;
+  async function verify(observe, initial = false) {
+    if (leaving || (document.hidden && !initial)) return;
     if (hasDeadline && Date.now() >= deadline && !lock) {
       lockView("로그인 상태를 확인하고 있습니다.");
     }
@@ -173,6 +177,9 @@ if (account) {
       document.addEventListener(name, activity, {passive: true, capture: true});
     }
   }
+  // A sign-in can finish between the HTML response and channel subscription.
+  // Reconcile once after subscribing, without refreshing an idle session.
+  verify(true, true);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) verify(true);
   });
