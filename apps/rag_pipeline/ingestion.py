@@ -394,7 +394,9 @@ async def _may_see_job(request: Request, ctx: AuthContext, job: Job) -> bool:
         return False
     # shortcut: 문서 행이 없는 새 문서(처리 중 · 실패)는 작업 행에 소관 부서가 없어 닫음, 접수 때의 소관 부서를 작업에 남기게 되면 그 값으로 봄
     doc = await request.app.state.lookup_doc(job.doc_id)
-    return _can_see(request_reader(request, ctx), doc) and (depts == "all" or doc.dept_owner in depts)
+    if not _can_see(request_reader(request, ctx), doc):
+        return False
+    return depts == "all" or doc.dept_owner in depts
 
 
 async def _visible_job(job_id: str, request: Request, ctx: JobViewer) -> Job:
