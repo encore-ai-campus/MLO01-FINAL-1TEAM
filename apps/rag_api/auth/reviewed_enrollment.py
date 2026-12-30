@@ -15,6 +15,9 @@ from datetime import date, datetime, timezone
 from typing import Protocol
 from uuid import UUID
 
+from rag_shared.audit import record
+
+from .account_policy import ACCOUNT_POLICY
 from .first_admin_gate import Binding, EnrollmentBlocked, Evidence, check_locked
 from .login import digest
 
@@ -97,10 +100,8 @@ async def _audit(conn, uid, approval, event, actor=None):
         "rejected": "signup_reject", "lock": "deactivate", "deactivate": "deactivate",
         "unlock": "reactivate",
     }.get(event, "signup")
-    await conn.execute("""
-        INSERT INTO public.auth_audit_log(action,actor_user_id,target_user_id,detail_json)
-        VALUES ($1,$2,$3,jsonb_build_object('event',$4::text,'approval',$5::uuid))
-    """, action, actor, uid, event, approval)
+    await record(conn, action, actor, uid,
+                 {"event": event, "approval": str(approval) if approval else None}, None)
 
 
 async def _read(conn, approval, controls, operation):
@@ -127,7 +128,7 @@ async def _read(conn, approval, controls, operation):
     """, approval)
     require(row and controls and row["company"] == controls.company and await controls.authorized(conn) is True)
     profile = Profile(**{field: row[field] for field in Profile.__annotations__})
-    require(profile.role in ("admin", "dept_manager", "employee", "new_hire"))
+    require(profile.role in ACCOUNT_POLICY.supported)
     require(re.fullmatch("[a-z0-9._-]{1,64}", profile.login))
     require(all(v and v.strip() == v and v.isprintable()
                 for v in (profile.name, profile.employee, profile.position)))
@@ -156,23 +157,23 @@ async def _read(conn, approval, controls, operation):
         binding.database, row["requester"])))
     require(binding.release_contract and all(re.fullmatch("[0-9a-f]{64}", v) and int(v, 16)
                                             for v in (binding.receipt_sha256, binding.manifest_sha256)))
-    if profile.role in ("admin", "dept_manager"):
+    if profile.role in ACCOUNT_POLICY.managers:
         require(review.application_id is None)
-    if profile.role != "admin":
+    if profile.role not in ACCOUNT_POLICY.administration:
         require(profile.manager and profile.manager != profile.recipient)
         actor = await conn.fetchrow("""
             SELECT role,dept_code FROM public.user_account WHERE user_id=$1
             AND status='active' AND auth_provider='local' FOR SHARE
         """, row["requester"])
         require(actor)
-        if profile.role == "dept_manager":
-            require(actor["role"] == "admin" and row["department_owner"] == profile.recipient)
+        if profile.role in ACCOUNT_POLICY.submission:
+            require(actor["role"] in ACCOUNT_POLICY.administration and row["department_owner"] == profile.recipient)
             require(not await conn.fetchval("""
                 SELECT EXISTS(SELECT FROM public.user_account WHERE dept_code=$1
                 AND role='dept_manager' AND status IN ('active','pending') AND user_id<>$2)
             """, profile.department, profile.recipient))
         else:
-            require(actor["role"] == "dept_manager" and actor["dept_code"] == profile.department)
+            require(actor["role"] in ACCOUNT_POLICY.submission and actor["dept_code"] == profile.department)
             require(row["department_owner"] == row["requester"] == profile.manager)
             require(await conn.fetchval("""
                 SELECT EXISTS(SELECT FROM public.user_account u JOIN public.department d USING(dept_code)
@@ -200,7 +201,7 @@ async def _validate(conn, profile, review, operation, token=None):
               AND dept_code=$4 AND employee_no=$5 AND role=$6 AND auth_provider='local'
               AND status='pending' AND password_hash IS NULL AND approved_at IS NOT NULL)
         """, uid, profile.login, profile.name, profile.department, profile.employee, profile.role))
-    if profile.role in ("employee", "new_hire"):
+    if profile.role in ACCOUNT_POLICY.staff_targets:
         require(await conn.fetchval("""
             SELECT true FROM upmutok_accounts.application a
             JOIN public.user_account u ON u.user_id=a.decided_by
@@ -208,7 +209,7 @@ async def _validate(conn, profile, review, operation, token=None):
               AND a.status='approved' AND u.role='admin' AND u.auth_provider='local'
               AND u.status='active' FOR SHARE OF a,u
         """, review.application_id, uid, profile.fingerprint(), review.requester))
-    if profile.role == "admin":
+    if profile.role in ACCOUNT_POLICY.administration:
         count = await conn.fetchval("SELECT count(*) FROM public.user_account")
         ev = Evidence(review.approved, review.observed, review.identified_recipient,
                       review.journal_state, count, None, False)
@@ -244,10 +245,10 @@ async def issue(conn, controls: Controls, approval: UUID, *, authorize=None, boo
         await conn.execute("LOCK TABLE public.user_account IN SHARE ROW EXCLUSIVE MODE")
         p, review, row = await _read(conn, approval, controls, "issue")
         if not row["predecessor"]:
-            require((p.role == "admin" and bootstrap_only) or (p.role != "admin" and authorize is not None))
+            require((p.role in ACCOUNT_POLICY.administration and bootstrap_only) or (p.role not in ACCOUNT_POLICY.administration and authorize is not None))
         if bootstrap_only:
-            require(p.role == "admin" and not row["predecessor"])
-        if p.role in ("employee", "new_hire"):
+            require(p.role in ACCOUNT_POLICY.administration and not row["predecessor"])
+        if p.role in ACCOUNT_POLICY.staff_targets:
             require(review.application_id)
             if row["predecessor"]:
                 require(await conn.fetchval("""
@@ -260,7 +261,7 @@ async def issue(conn, controls: Controls, approval: UUID, *, authorize=None, boo
             await authorize(conn, p, row, review)
         uid, prior = p.recipient, row["predecessor"]
         b = review.approved
-        actor = None if p.role == "admin" else row["requester"]
+        actor = None if p.role in ACCOUNT_POLICY.administration else row["requester"]
         if prior is None:
             await _validate(conn, p, review, "reserve")
             require(not await conn.fetchval("""
@@ -280,7 +281,7 @@ async def issue(conn, controls: Controls, approval: UUID, *, authorize=None, boo
             """, uid, p.employee, p.login, p.name, p.department, p.role,
                 final_actor)
         else:
-            if p.role == "admin":
+            if p.role in ACCOUNT_POLICY.administration:
                 require(await conn.fetchval("SELECT count(*) FROM public.user_account") == 1)
             require(await conn.fetchval("""
                 SELECT EXISTS(SELECT FROM upmutok_accounts.password_setup_token t

@@ -10,6 +10,8 @@ from secrets import compare_digest
 from typing import Protocol
 from uuid import UUID
 
+from .account_policy import ACCOUNT_POLICY
+
 
 class EnrollmentBlocked(Exception):
     """No evidence or insufficient evidence. Do not expose the failing field."""
@@ -93,7 +95,7 @@ async def check_locked(authority: Authority | None, operation: str, proof: bytes
                 or evidence.journal_state != "DEPLOYED"
                 or type(binding.release_contract) is not str or not binding.release_contract.strip()
                 or not _valid_digest(binding.hr_snapshot_sha256)
-                or binding.provider != "local" or binding.role != "admin"
+                or binding.provider != "local" or binding.role not in ACCOUNT_POLICY.administration
                 or not all(_valid_id(x) for x in (
                     binding.company, binding.recipient, binding.hr_version, binding.designation,
                     binding.identity_policy, binding.delivery_policy, binding.recovery_policy,

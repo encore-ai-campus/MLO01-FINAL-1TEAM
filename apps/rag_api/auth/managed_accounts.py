@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from rag_shared.auth_context import unauthenticated
 from rag_shared.errors import ApiError
 
+from .account_policy import ACCOUNT_POLICY
 from .enrollment_routes import PRIVATE, _fields, consumer
 from .login import COOKIE, digest
 from .reviewed_enrollment import EnrollmentBlocked, Profile, _audit, issue, require
@@ -65,7 +66,7 @@ async def reconfirm(request, actor, password, conn):
     login = request.app.state.login_service
     session = request.cookies[COOKIE]
     uid = actor["user_id"]
-    if actor["role"] == "admin":
+    if actor["role"] in ACCOUNT_POLICY.administration:
         await login.reauthenticate(uid, session, password, request.client.host)
     else:
         identifier = await conn.fetchval("SELECT login_id FROM public.user_account WHERE user_id=$1", uid)
@@ -88,7 +89,7 @@ async def pin(conn, request, actor):
 
 
 async def listing(c, ctl, actor, path, query):
-    uid, admin = actor["user_id"], actor["role"] == "admin"
+    uid, admin = actor["user_id"], actor["role"] in ACCOUNT_POLICY.administration
     if path == "accounts/candidates":
         rows = await c.fetch("""
             SELECT h.recipient,h.name,h.department AS dept_code,h.role
@@ -141,7 +142,7 @@ async def submit(c, ctl, actor, recipient):
                           WHERE u.user_id=recipient OR u.employee_no=h.employee OR lower(u.login_id)=h.login)
         FOR SHARE OF h,d
     """, recipient, ctl.company)
-    allowed(record and record["role"] in ("employee", "new_hire")
+    allowed(record and record["role"] in ACCOUNT_POLICY.staff_targets
             and record["department"] == actor["dept_code"] and record["manager"] == uid and uid != recipient)
     profile = Profile(**{k: record[k] for k in Profile.__annotations__})
     key = await c.fetchval("""
@@ -159,9 +160,9 @@ async def decide(c, actor, key, action, *, profile=None, grant=None):
     uid = actor["user_id"]
     require(row)
     allowed(uid != row["recipient"] and ((action == "cancel" and row["requester"] == uid)
-            or (action != "cancel" and actor["role"] == "admin" and row["requester"] != uid)))
+            or (action != "cancel" and actor["role"] in ACCOUNT_POLICY.administration and row["requester"] != uid)))
     if action == "approve":
-        require(profile.role in ("employee", "new_hire") and profile.recipient == row["recipient"]
+        require(profile.role in ACCOUNT_POLICY.staff_targets and profile.recipient == row["recipient"]
                 and row["snapshot"] == profile.fingerprint() and grant["requester"] == row["requester"]
                 and grant["reviewer"] != uid)
     status = {"approve": "approved", "reject": "rejected", "cancel": "cancelled"}[action]
@@ -191,7 +192,7 @@ async def provision(c, ctl, request, actor, key=None, recipient=None):
         if key:
             await decide(conn, actor, key, "approve", profile=profile, grant=grant)
         else:
-            require(profile.role == "dept_manager" and grant["requester"] == uid and profile.manager == uid)
+            require(profile.role in ACCOUNT_POLICY.submission and grant["requester"] == uid and profile.manager == uid)
             await _audit(conn, None, grant["approval"], "head_authorized", uid)
 
     await issue(c, ctl, grants[0]["approval"], authorize=authorize)
@@ -228,9 +229,9 @@ async def transition(c, ctl, actor, target, action):
 
 
 async def operate(c, ctl, actor, request, path):
-    admin = actor["role"] == "admin"
+    admin = actor["role"] in ACCOUNT_POLICY.administration
     change = path == "accounts/me/password"
-    allowed(change or actor["role"] in ("admin", "dept_manager"))
+    allowed(change or actor["role"] in ACCOUNT_POLICY.managers)
     if request.method == "GET":
         query = request.query_params.get("query", "").strip()
         if len(query) > 64 or "\x00" in query:
@@ -256,7 +257,7 @@ async def operate(c, ctl, actor, request, path):
             await _audit(c, actor["user_id"], None, "password_changed", actor["user_id"])
             return {"status": "changed"}
         if path == "applications":
-            allowed(actor["role"] == "dept_manager")
+            allowed(actor["role"] in ACCOUNT_POLICY.submission)
             return await submit(c, ctl, actor, data["recipient"])
         kind, key, action = path.split("/")
         if kind == "applications":

@@ -5,6 +5,9 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
+from pydantic import ValidationError
+
+from rag_api.auth.account_policy import ACCOUNT_POLICY, AccountPolicy
 from rag_api.auth.enrollment_entry import check_source, create_reviewed_app
 from rag_api.auth.managed_accounts import READ, WRITE, listing
 from rag_shared.errors import ApiError
@@ -12,6 +15,15 @@ from ui import account_gateway
 
 
 class Composition(IsolatedAsyncioTestCase):
+    def test_account_policy_ceiling(self):
+        self.assertEqual(ACCOUNT_POLICY.administration, ("admin",))
+        self.assertEqual(ACCOUNT_POLICY.submission, ("dept_manager",))
+        self.assertEqual(set(ACCOUNT_POLICY.staff_targets), {"employee", "new_hire"})
+        for field, role in (("administration", "dept_manager"), ("submission", "employee"),
+                            ("staff_targets", "admin"), ("administration", "new_hire")):
+            with self.assertRaises(ValidationError):
+                AccountPolicy(**{field: [role]})
+
     async def test_boot_requires_all_adapters(self):
         with patch.dict(os.environ, {"AUTH_MODE": "local", "AUTH_REQUIRED": "true"}, clear=True):
             with self.assertRaises(RuntimeError):
