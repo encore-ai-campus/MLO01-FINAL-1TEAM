@@ -1,10 +1,10 @@
 -- CHECK constraint for the setting key feature_permissions: rules saying who may use the management screens (audit log, term
--- dictionary, feedback review, Golden QA export, packs, suggested questions, policy settings), and for which departments. It takes the place of
+-- dictionary, feedback review, Golden QA export, packs, suggested questions, policy settings, other people's uploads), and for which departments. It takes the place of
 -- admin_features. Same judgement as rag_shared/policy_settings/feature_permissions.py; the integration test
 -- test_system_setting_checks.py compares both on generated values.
 -- Refused, besides what fn_setting_is_who (20261227_05) refuses in "who": a missing or unknown item, an empty or repeated list,
 -- "*" or a word of scope inside a department list, and any scope but "all" together with an action that has no department (only
--- review_feedback and edit_dept_questions have one). No rule at all is accepted: then only the company administrator does it all.
+-- review_feedback, edit_dept_questions and view_uploads have one). No rule at all is accepted: then only the company administrator does it all.
 -- A rule opens the screen, not the documents: what the person may not see is hidden by the application.
 -- Whether a role or a department exists is asked by the policy API, not here: a CHECK reads no other table.
 -- Rows that exist stay as they are: the release tool refuses a migration that changes one (infra/database/db-cicd.md). The keys of
@@ -34,7 +34,7 @@ IMMUTABLE
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-    by_dept CONSTANT TEXT[] := ARRAY['review_feedback', 'edit_dept_questions'];
+    by_dept CONSTANT TEXT[] := ARRAY['review_feedback', 'edit_dept_questions', 'view_uploads'];
     v_rule JSONB;
 BEGIN
     IF NOT (public.fn_setting_is_object(p_value, ARRAY['rules'], ARRAY['rules'])
