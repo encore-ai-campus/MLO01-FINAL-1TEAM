@@ -21,6 +21,7 @@ class AccountWorkbenchTests(TestCase):
         with patch.dict(os.environ, WEB_LOCAL_LOGIN_ENABLED="true", WEB_LOGIN_REQUIRED="true"):
             app = create_app(api_origin="https://app.test", public_origin="https://testserver",
                              transport=httpx.MockTransport(self.upstream))
+        self.app = app
         self.client = self.enterContext(TestClient(app, base_url="https://testserver",
                                                   client=("198.51.100.41", 50000)))
         self.client.headers["cookie"] = SESSION_COOKIE + "=sample"
@@ -36,43 +37,49 @@ class AccountWorkbenchTests(TestCase):
             "/api/v1/ojt/questions": {"questions": []},
         }[request.url.path])
 
-    def test_home_follows_role_and_availability(self):
-        for role, target in (("admin", "admin"), ("dept_manager", "team"),
-                             ("employee", None), ("new_hire", None)):
+    def mount_gateway(self):
+        @self.app.get("/ui/account-api/{path:path}", name="ui-account-api")
+        async def gateway(path: str):
+            self.fail("The template must never prefetch account data")
+
+    def test_no_gateway_no_controls_even_for_legacy_admin(self):
+        page = self.client.get("/ui/groupware?workspace=accounts")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn('id="people-entry"', page.text)
+        self.assertNotIn('id="people-center"', page.text)
+        self.assertNotIn('id="open-password-change"', page.text)
+
+    def test_navigation_and_workspace_follow_session(self):
+        self.mount_gateway()
+        for role in ("admin", "dept_manager", "employee", "new_hire"):
             self.user["role"] = role
-            for available in (True, False):
-                with self.subTest(role=role, available=available):
-                    self.user["account_management_available"] = available
-                    page = self.client.get("/ui/groupware?role=admin")
-                    self.assertEqual(page.status_code, 200)
-                    self.assertNotIn("임베드 스니펫", page.text)
-                    self.assertNotIn('class="nav-count"', page.text)
-                    for route in ("admin", "team"):
-                        self.assertEqual("/account-registration/" + route in page.text,
-                                         available and target == route)
+            self.user["account_management_available"] = False
+            with self.subTest(role=role):
+                manager = role in ("admin", "dept_manager")
+                home = self.client.get("/ui/groupware?role=admin")
+                self.assertEqual(home.status_code, 200)
+                self.assertIn('id="open-password-change"', home.text)
+                self.assertNotIn("임베드 스니펫", home.text)
+                self.assertNotIn('class="nav-count"', home.text)
+                self.assertEqual('id="people-entry"' in home.text, manager)
+                page = self.client.get("/ui/groupware?workspace=accounts&role=admin&result=approved")
+                self.assertEqual(page.status_code, 200)
+                self.assertEqual('id="people-center"' in page.text, manager)
+                self.assertEqual('id="account-directory"' in page.text, role == "admin")
+                self.assertEqual('id="operation-password"' in page.text, manager)
+                self.assertNotIn("승인이 완료", page.text)
+                self.assertNotIn('name="password"', page.text)
+                self.assertNotIn('/api/v1/auth/applications', page.text)
 
-    def test_missing_department_and_empty_list(self):
-        self.departments.clear()
-        html = self.client.get("/account-registration/admin").text
-        self.assertIn("배정 가능한 부서가 없습니다", html)
-        self.assertIn('type="submit" disabled', html)
-        self.waiting.clear()
-        html = self.client.get("/account-registration/admin").text
-        self.assertIn("현재 승인 대기 중인 계정 신청이 없습니다", html)
-        self.assertNotIn('data-account-action="승인"', html)
-
-    def test_approval_has_no_default_role_or_unrelated_department(self):
-        html = self.client.get("/account-registration/admin").text
-        self.assertIn('<option value="">역할 선택</option>', html)
-        self.assertIn('<option value="">부서 선택</option>', html)
-        self.assertNotIn('value="FIN" selected', html)
-        self.assertNotIn('value="admin"', html)
-        self.assertNotIn('value="dept_manager"', html)
-
-    def test_no_first_setup_or_success_from_query(self):
-        self.user["role"] = "dept_manager"
-        self.user["account_writes_enabled"] = False
-        html = self.client.get("/account-registration/team?result=approved").text
-        self.assertIn('type="submit" disabled', html)
-        self.assertNotIn("/account-registration/password-setup", html)
-        self.assertNotIn("승인이 완료", html)
+    def test_legacy_pages_cannot_submit_or_render_provisioning_data(self):
+        self.mount_gateway()
+        for role, path in (("dept_manager", "team"), ("admin", "admin")):
+            self.user["role"] = role
+            for enabled in (False, True):
+                self.user["account_writes_enabled"] = enabled
+                html = self.client.get("/account-registration/" + path + "?result=approved").text
+                self.assertEqual("workspace=accounts" in html, enabled)
+                self.assertNotIn('action="/account-registration/', html)
+                self.assertNotIn("/account-registration/password-setup", html)
+                self.assertNotIn("Applicant", html)
+                self.assertNotIn("승인이 완료", html)

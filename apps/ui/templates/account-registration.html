@@ -43,7 +43,7 @@
           {% else %}
           <span class="subtab-btn is-disabled" aria-disabled="true" title="피드백 검수 API 연동 후 활성화됩니다">피드백 검수 <span class="badge-soon">미연동</span></span>
           {% endif %}
-          <a class="subtab-btn is-active" href="{{ request.url_for('ui-admin-approval') }}">계정 관리 <span class="subtab-count">{{ applications|length }}</span></a>
+          <a class="subtab-btn is-active" href="{{ request.url_for('ui-admin-approval') }}">계정 관리</a>
           {% if extended_api_enabled %}
           <a class="subtab-btn" href="{{ request.url_for('ui-admin-ojt') }}">OJT 추천 질문</a>
           {% else %}
@@ -61,7 +61,6 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script defer src="{{ request.url_for('ui-static', path='js/account-workbench.js') }}"></script>
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
 <script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261221a"></script>
 {% endblock %}

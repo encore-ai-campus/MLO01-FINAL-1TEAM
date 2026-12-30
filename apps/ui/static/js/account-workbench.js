@@ -1,67 +1,63 @@
-(() => {
-  const search = document.querySelector("#pending-search");
-  if (search) {
-    const rows = Array.from(document.querySelectorAll(".people-row"));
-    const status = document.querySelector("#pending-count");
-    search.hidden = false;
-    search.addEventListener("input", () => {
-      const text = search.value.trim().toLowerCase();
-      let count = 0;
-      for (const row of rows) {
-        row.hidden = !row.querySelector(".people-person").textContent.toLowerCase().includes(text);
-        if (!row.hidden) count++;
-      }
-      status.hidden = !text;
-      status.textContent = count ? `검색 결과 ${count}건` : "검색 결과가 없습니다. 이름, 아이디 또는 요청 부서를 확인하세요.";
-    });
-  }
+import {accounts, AccountError, request, failure} from "./people-request.js";
 
-  const dialog = document.querySelector("#account-confirm");
-  const action = document.querySelector("#confirm-action");
-  const note = document.querySelector("#confirm-description");
-  const back = document.querySelector("#confirm-back");
-  let current = null;
-  let sending = false;
-  let confirmed = false;
-  const forms = document.querySelectorAll("form[data-account-action]");
-  for (const form of forms) {
-    const name = form.elements.namedItem("name");
-    name?.addEventListener("input", () => name.setCustomValidity(""));
-    form.addEventListener("reset", () => name?.setCustomValidity(""));
-    form.addEventListener("submit", event => {
-      if (sending || !confirmed || current !== form) event.preventDefault();
-      if (sending) return;
-      if (confirmed && current === form) {
-        sending = true;
-        form.setAttribute("aria-busy", "true");
-        form.querySelector('button[type="submit"]').disabled = true;
-        dialog.close();
-        return;
-      }
-      if (name && !name.value.trim()) {
-        name.setCustomValidity("팀원의 이름을 입력하세요.");
-        name.reportValidity();
-        return;
-      }
-      const field = key => form.elements.namedItem(key);
-      const selected = key => field(key).selectedOptions[0].textContent.trim();
-      note.textContent = name
-        ? `${name.value.trim()} · ${field("identifier").value}\n이 정보로 계정을 신청할까요?`
-        : `${form.querySelector(".people-person b").textContent} · ${form.querySelector(".people-person span").textContent}\n${selected("dept_code")} · ${selected("role")} 권한으로 승인할까요?`;
-      current = form;
-      dialog.showModal();
-    });
-  }
-  back.addEventListener("click", () => dialog.close());
-  dialog.addEventListener("close", () => {
-    if (!dialog.open) { current = null; note.textContent = ""; }
+const password = document.getElementById("password-change");
+const center = document.getElementById("people-center");
+
+if (password) {
+  const form = password.querySelector("form");
+  const outcome = form.querySelector("#password-outcome");
+  const submit = form.querySelector("[type=submit]");
+  const cancel = form.querySelector("[data-close-password]");
+  const current = form.querySelector("#current-secret");
+  const next = form.querySelector("#next-secret");
+  const repeat = form.querySelector("#repeat-secret");
+  document.getElementById("open-password-change").onclick = () => {
+    password.showModal();
+    current.focus();
+  };
+  cancel.onclick = () => password.close();
+  password.oncancel = event => { if (submit.disabled) event.preventDefault(); };
+  password.onclose = () => {
+    form.reset();
+    outcome.replaceChildren();
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    if (next.value !== repeat.value || next.value === current.value) {
+      outcome.textContent = next.value !== repeat.value
+        ? "새 비밀번호가 일치하지 않습니다." : "현재와 다른 비밀번호를 입력하세요.";
+      repeat.value = "";
+      repeat.focus();
+      return;
+    }
+    submit.disabled = cancel.disabled = true;
+    outcome.textContent = "변경하고 있습니다.";
+    try {
+      const pending = request(accounts + "/me/password", {
+        password: current.value, new_password: next.value, confirmation: repeat.value
+      });
+      form.reset();
+      const result = await pending;
+      if (result.status !== "changed") throw new AccountError(502);
+      document.dispatchEvent(new Event("upmutok:session-change"));
+      location.replace("/login");
+    } catch (error) {
+      failure(outcome, error);
+      submit.disabled = cancel.disabled = false;
+      current.focus();
+    }
+  };
+  const clear = () => {
+    form.reset();
+    password.close();
+  };
+  window.addEventListener("pagehide", clear);
+  document.addEventListener("upmutok:session-change", clear);
+}
+
+if (center) {
+  import("./people-center.js").then(module => module.start(center)).catch(() => {
+    center.querySelector("#application-state").textContent = "계정 관리 화면을 열지 못했습니다. 페이지를 다시 불러오세요.";
   });
-  action.addEventListener("click", () => {
-    if (!current || !dialog.open || sending) return;
-    confirmed = true;
-    try { current.requestSubmit(); } finally { confirmed = false; }
-  });
-  window.addEventListener("pageshow", event => {
-    if (event.persisted && sending) location.reload();
-  });
-})();
+}

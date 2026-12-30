@@ -1,0 +1,50 @@
+{% if account.role == 'admin' %}
+<section class="panel people-directory" id="account-directory" aria-labelledby="directory-title">
+  <div class="people-tools">
+    <h2 id="directory-title">전사 임직원 계정 현황</h2>
+    <button type="button" class="btn btn-secondary btn-sm" id="directory-refresh">새로고침</button>
+  </div>
+  <div class="directory-filters">
+    <label>이름 또는 아이디
+      <input type="search" class="input" id="directory-query" autocomplete="off" placeholder="사용자 검색" maxlength="64">
+    </label>
+    <label>소속 부서
+      <select class="select" id="directory-dept">
+        <option value="">전체 부서</option>
+        {% for code, label in (departments or {}).items() %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>역할
+      <select class="select" id="directory-role">
+        <option value="">전체 역할</option><option value="dept_manager">부서장</option>
+        <option value="employee">일반 직원</option><option value="new_hire">신입 사원</option>
+        <option value="admin">전사 관리자</option>
+      </select>
+    </label>
+  </div>
+  <p role="status" id="directory-state">계정 목록을 확인하고 있습니다.</p>
+  <table class="data-table" hidden>
+    <caption>사용자별 소속 부서 및 계정 상태</caption>
+    <thead><tr><th scope="col">이름 · 아이디</th><th scope="col">소속 부서</th><th scope="col">역할</th><th scope="col">상태</th><th scope="col">관리</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <noscript>사용자 관리에는 JavaScript가 필요합니다.</noscript>
+</section>
+{% endif %}
+<dialog class="people-confirm" id="account-detail" aria-labelledby="detail-title">
+  <h2 id="detail-title">계정 상세</h2>
+  <dl class="people-facts"></dl>
+  <form id="detail-operation" method="dialog">
+    <fieldset hidden>
+      <legend></legend>
+      <label for="operation-password">본인 비밀번호</label>
+      <input class="input" id="operation-password" type="password" autocomplete="current-password" required>
+    </fieldset>
+    <p role="alert" id="detail-status"></p>
+    <div class="people-actions">
+      <button class="btn btn-secondary" type="button" data-close-detail autofocus>닫기</button>
+      <div class="people-choices"></div>
+      <button class="btn btn-primary" type="submit" id="operation-submit" hidden>확인</button>
+    </div>
+  </form>
+</dialog>

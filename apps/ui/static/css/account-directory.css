@@ -1,0 +1,37 @@
+.people-directory { margin-top: 24px; overflow: hidden; }
+.directory-filters { display: grid; grid-template-columns: 2fr 1fr 1fr; align-items: end; gap: 16px; padding: 0 22px 16px; }
+.directory-filters label, .people-confirm label { display: grid; gap: 6px; font-weight: 650; font-size: 13px; color: #2a405e; }
+.people-directory table { table-layout: fixed; }
+.people-directory :is(th,td) { overflow-wrap: anywhere; white-space: normal; }
+.people-directory th:first-child { width: 28%; }
+.people-directory td small { display: block; }
+.people-directory caption { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.people-directory :is(#directory-state,#application-state) { padding: 10px 22px; background: #f2f6fd; color: #344a6b; }
+.people-directory [data-state] { display: inline-block; border-radius: 6px; background: #eef2f8; padding: 4px 10px; }
+.people-directory [data-state="active"] { color: #0e604d; background: #e0f5ed; }
+.people-directory [data-state="locked"] { color: #8b4416; background: #fff0df; }
+.people-facts { display: grid; grid-template-columns: 100px 1fr; gap: 14px; font-size: 14px; margin-block: 20px; }
+.people-facts dt { color: #51647c; }
+.people-facts dd { margin: 0; overflow-wrap: anywhere; }
+.people-confirm fieldset { margin: 14px 0; padding: 0; border: 0; }
+.people-confirm legend { padding: 0; font-size: 14px; font-weight: 700; margin-bottom: 12px; }
+.people-confirm :is(.input,.select) { width: 100%; }
+.people-confirm :is(.people-actions,.people-choices) { display: flex; gap: 8px; flex-wrap: wrap; }
+.people-confirm .people-choices:empty, .people-confirm [hidden] { display: none !important; }
+.people-confirm [role=alert] { color: #a33621; }
+.people-confirm [role=alert]:empty { display: none; }
+.people-password { text-align: left; white-space: normal; }
+.people-password h2 { margin: 0; color: #182a47; font-size: 20px; }
+.people-password label { margin: 16px 0 6px; }
+.people-password .input { height: 42px; }
+.people-password p { font-size: 14px; line-height: 1.6; }
+.people-confirm button:focus-visible { outline: 3px solid #2254c9; outline-offset: 3px; }
+#people-center { flex: 1; overflow-y: auto; }
+#people-center .people-tools .select { width: auto; max-width: 65%; }
+#people-center #candidate-recipient { width: 55%; }
+#people-center #people-result:not(:empty) { padding: 12px 18px; margin-bottom: 16px; background: #e6f6ee; color: #135644; }
+#people-center .people-directory table[hidden] { display: none; }
+#people-center .people-directory table { width: 100%; }
+#people-center .people-directory label { font-size: 13px; }
+#people-center :is(button, input, select):focus-visible { outline: 3px solid #2254c9; outline-offset: 2px; }
+#people-center .people-confirm [role=alert] { color: #a33621; }

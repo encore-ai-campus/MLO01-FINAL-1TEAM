@@ -2,10 +2,13 @@
 {% block title %}사내 그룹웨어 · 업무톡 위젯 연동{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/account-workbench.css') }}">
+<link rel="stylesheet" href="{{ request.url_for('ui-static', path='css/account-directory.css') }}">
 <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"historyEnabled":false,"selfRequestsOnly":true}'>
 {% endblock %}
 {% block body %}
 {% set workspace = authenticated is sameas true and account %}
+{% set managed = workspace and local_login_enabled and request.app.routes|selectattr('name','equalto','ui-account-api')|list %}
+{% set people_mode = managed and account.role in ('admin','dept_manager') and request.query_params.get('workspace') == 'accounts' %}
 <div class="gw-shell">
   <header class="guest-header">
     <div class="guest-nav-left">
@@ -16,7 +19,9 @@
         <span class="brand-name">업무톡 그룹웨어</span>
       </div>
       <span class="guest-nav-sep"></span>
-      <span class="guest-nav-link is-active">홈</span>
+      {% if people_mode %}
+      <a class="guest-nav-link" href="{{ request.url_for('ui-groupware') }}">그룹웨어 홈</a>
+      {% else %}<span class="guest-nav-link is-active">홈</span>{% endif %}
 {% if not workspace %}
       <span class="guest-nav-link">전자결재 <span class="nav-count" style="margin-left:3px">4</span></span>
       <span class="guest-nav-link">메일</span>
@@ -37,6 +42,7 @@
           {% elif account.role == 'admin' %}
             <a class="guest-nav-link" href="{{ request.url_for('ui-admin-documents') }}">전사 문서 검수</a>
           {% endif %}
+          {% if managed %}{% include "_password_change.html" %}{% endif %}
           <form method="post" action="/api/v1/auth/logout" id="ui-logout" data-return-url="{{ request.url_for('ui-groupware').path }}">
             <button type="submit" class="btn btn-secondary">로그아웃</button>
           </form>
@@ -47,6 +53,11 @@
     </div>
   </header>
 
+  {% if people_mode %}
+  <main class="people-view" id="people-center" data-role="{{ account.role }}">
+    {% include "_people_center.html" %}
+  </main>
+  {% else %}
   <main class="guest-main">
     {% if workspace %}<h1 class="people-welcome">어떤 업무를 찾으시나요?</h1>{% endif %}
     <!-- Screen 22 · 그룹웨어 상단 통합 검색바 -->
@@ -80,6 +91,7 @@
     </div>
     {% endif %}
   </main>
+  {% endif %}
 
   <footer class="guest-footer">
     <strong>사내 그룹웨어 포털</strong>
@@ -97,6 +109,9 @@
 </div>
 {% endblock %}
 {% block scripts %}
+{% if authenticated is sameas true and account and local_login_enabled %}
+<script type="module" src="{{ request.url_for('ui-static', path='js/account-workbench.js') }}"></script>
+{% endif %}
 <script defer src="{{ request.url_for('ui-static', path='js/htmx.min.js') }}?v=20261211g"></script>
 <script defer src="{{ request.url_for('ui-static', path='js/ui.js') }}?v=20261221a"></script>
 {% endblock %}
