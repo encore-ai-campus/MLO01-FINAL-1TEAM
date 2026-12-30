@@ -224,6 +224,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      actions: read
       packages: write
       attestations: write
       id-token: write
@@ -249,6 +250,7 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          GH_TOKEN="$GHCR_TOKEN" python3 -I .github/scripts/check_app_ci.py
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           tag="$IMAGE:sha-$GITHUB_SHA"
           python3 .github/scripts/require_new_image.py "$IMAGE"
