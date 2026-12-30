@@ -2,10 +2,18 @@
 
 from unittest import TestCase
 
-from check_login_browser import verify_matrix, verify_tls
+from check_login_browser import verify_matrix, verify_pack_lock, verify_tls
 
 
 class LoginEvidenceTests(TestCase):
+    def test_require_every_pack_lock_scenario_exactly_once(self):
+        complete = "retry PASS\nidle PASS\nexpired PASS\n"
+        verify_pack_lock(complete)
+        for broken in ("", complete * 2, complete.replace("idle PASS\n", ""),
+                       complete.replace("retry", "idle"), complete.replace("expired PASS", "expired FAIL")):
+            with self.assertRaises(ValueError):
+                verify_pack_lock(broken)
+
     def test_matrix_requires_success_for_each_role_and_viewport(self):
         rows = [dict(role=r, width=w, passed=True)
                 for r in ("new_hire", "employee", "dept_manager", "admin") for w in (390, 1440)]

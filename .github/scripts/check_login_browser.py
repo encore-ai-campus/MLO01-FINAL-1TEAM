@@ -19,6 +19,12 @@ def verify_matrix(data):
         raise ValueError("Incomplete Chrome role or viewport coverage")
 
 
+def verify_pack_lock(output):
+    expected = Counter(f"{case} PASS" for case in ("retry", "idle", "expired"))
+    if Counter(output.splitlines()) != expected:
+        raise ValueError("Incomplete administrator session lock coverage")
+
+
 def verify_tls(output):
     cases = [row.split() for row in output.splitlines() if row.startswith("127.")]
     # Two requests repeat against different listeners. The output omits ports.
@@ -61,6 +67,8 @@ def main():
 
         verify_tls(run("verify_web01_tls.py"))
         print("TLS: 36 proxy checks passed")
+        verify_pack_lock(run("verify_pack_lock.py"))
+        print("Chrome: retry, idle and expired administrator session checks passed")
         for mode, flags in (("required", []), ("portal", ["--portal"])):
             folder = Path(temp) / mode
             folder.mkdir()
