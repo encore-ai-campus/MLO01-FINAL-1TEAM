@@ -780,10 +780,10 @@ def test_contract_14_verify_assertions_blocks_revoked_inactive_grade_a_forged_an
         # 2. 엔진 경로: 위조된 object_key · cond 를 PG 권위 필드로 대체하고 무효 간선은 모두 제거
         eng = KnowledgeEngine(bundle.keyword, bundle.vector, bundle.laws, ForgingGraph(),
                               bundle.store, FakeEmbedder(), _cfg(), waits=False)
-        pub_items = await eng.procedure_graph(["SP-PUB"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=5)
+        pub_items = await eng.procedure_graph(GraphQuery(["SP-PUB"], gate=Gate.READ, hops=5), default_reader(ACTORS["anon"]), today=TODAY)
         assert [s["doc_id"] for s in pub_items[0].meta["next_steps"]] == ["SP-HISTORY"]
 
-        conf_items = await eng.procedure_graph(["C15-A"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=5)
+        conf_items = await eng.procedure_graph(GraphQuery(["C15-A"], gate=Gate.READ, hops=5), default_reader(ACTORS["anon"]), today=TODAY)
         assert [(c["target_doc_id"], c["priority_rule"]) for c in conf_items[0].meta["conflicts"]] == [
             ("C15-CONF1", "세칙 우선")
         ]
@@ -794,7 +794,7 @@ def test_contract_14_verify_assertions_blocks_revoked_inactive_grade_a_forged_an
 # 15. 계약 3: 관계별 탐색 분리(PRECEDES 다중 홉 · REQUIRES_FORM 1-hop out 전용 · CONFLICTS_WITH 1-hop 직접 조회)
 def test_contract_15_relation_separation_precedes_forms_conflicts(run_ports):
     async def go(bundle, _pool):
-        items = await bundle.engine.procedure_graph(["C15-A"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=5)
+        items = await bundle.engine.procedure_graph(GraphQuery(["C15-A"], gate=Gate.READ, hops=5), default_reader(ACTORS["anon"]), today=TODAY)
         assert len(items) == 1
         meta = items[0].meta
         # PRECEDES 만 다중 홉(C15-B → C15-C), 서식(C15-F1)과 서식 뒤 단계(C15-AFTER-FORM)는 절차에 섞이지 않음
@@ -812,23 +812,23 @@ def test_contract_15_relation_separation_precedes_forms_conflicts(run_ports):
 def test_contract_16_graph_budget_cycles_and_batch_fairness(run_ports):
     async def go(bundle, pool):
         # 1. 순환 안전: C16-CYC1 <-> C16-CYC2 무한 루프 없이 1단계씩 종료
-        cyc = await bundle.engine.procedure_graph(["C16-CYC1"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=5)
+        cyc = await bundle.engine.procedure_graph(GraphQuery(["C16-CYC1"], gate=Gate.READ, hops=5), default_reader(ACTORS["anon"]), today=TODAY)
         assert [s["doc_id"] for s in cyc[0].meta["next_steps"]] == ["C16-CYC2"]
         assert [s["doc_id"] for s in cyc[0].meta["prev_steps"]] == ["C16-CYC2"]
 
         # 2. max_hops=1: C16-H0 → C16-H1 까지만(C16-H2 차단)
-        hop1 = await bundle.engine.procedure_graph(["C16-H0"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=1)
+        hop1 = await bundle.engine.procedure_graph(GraphQuery(["C16-H0"], gate=Gate.READ, hops=1), default_reader(ACTORS["anon"]), today=TODAY)
         assert [s["doc_id"] for s in hop1[0].meta["next_steps"]] == ["C16-H1"]
 
         # 3. max_visited_vertices=2: 단일 씨앗 C16-S1 은 이웃 1건만 허용(seen={C16-S1, C16-S1-N1})
         vis_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_visited=2), waits=False).engine
-        vis = await vis_eng.procedure_graph(["C16-S1"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=5)
+        vis = await vis_eng.procedure_graph(GraphQuery(["C16-S1"], gate=Gate.READ, hops=5), default_reader(ACTORS["anon"]), today=TODAY)
         assert len(vis[0].meta["next_steps"]) == 1
 
         # 4. 다중 씨앗 배치 공정 예산 + P3-1 conflictsWith 우선 확보:
         #    S1 이 precedes 팬아웃 6개여도 max_edges=4 에서 S1 충돌 경고(C16-S1-CONF)가 유실되지 않고 뒤 씨앗 S2 1-hop 도 유지
         fair_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_edges=4, graph_frontier_limit=2), waits=False).engine
-        fair = await fair_eng.procedure_graph(["C16-S1", "C16-S2"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=5)
+        fair = await fair_eng.procedure_graph(GraphQuery(["C16-S1", "C16-S2"], gate=Gate.READ, hops=5), default_reader(ACTORS["anon"]), today=TODAY)
         by_src = {item.source_doc_id: [s["doc_id"] for s in item.meta["next_steps"]] for item in fair}
         by_conf = {item.source_doc_id: [c["target_doc_id"] for c in item.meta["conflicts"]] for item in fair}
         assert by_conf.get("C16-S1") == ["C16-S1-CONF"]
@@ -837,7 +837,7 @@ def test_contract_16_graph_budget_cycles_and_batch_fairness(run_ports):
 
         # 5. P2-2 다중 씨앗 1-hop visited_cap 엄수: 2씨앗 × max_visited_vertices=2 → 방문 상한 4(씨앗 2 + 이웃 2)
         multi_vis_eng = build_pg_search(pool, FakeEmbedder(), _cfg(graph_max_visited=2, graph_max_edges=50), waits=False).engine
-        multi_vis = await multi_vis_eng.procedure_graph(["C16-S1", "C16-S2"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=5)
+        multi_vis = await multi_vis_eng.procedure_graph(GraphQuery(["C16-S1", "C16-S2"], gate=Gate.READ, hops=5), default_reader(ACTORS["anon"]), today=TODAY)
         mv_by_src = {item.source_doc_id: [s["doc_id"] for s in item.meta["next_steps"]] for item in multi_vis}
         assert len(mv_by_src.get("C16-S1", [])) == 1
         assert mv_by_src.get("C16-S2", []) == ["C16-S2-N1"]
@@ -852,14 +852,14 @@ def test_contract_17_path_acl_blocks_hidden_hops_and_retired_expansion(run_ports
     async def go(bundle, pool):
         # anon 은 비권한 C17-HR 경유 차단(C17-TARGET 미도달) + 폐기 리프 C17-RETIRED 는 표시하되 C17-AFTER-RET 비확장
         on_eng = build_pg_search(pool, FakeEmbedder(), _cfg(), waits=False).engine
-        on_items = await on_eng.procedure_graph(["C17-PUB"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=5)
+        on_items = await on_eng.procedure_graph(GraphQuery(["C17-PUB"], gate=Gate.READ, hops=5), default_reader(ACTORS["anon"]), today=TODAY)
         on_next = [(s["doc_id"], s["is_active"]) for s in on_items[0].meta["next_steps"]]
         assert on_next == [("C17-RETIRED", False)]
 
         # P1-1 다중 씨앗 회귀: [C17-PUB, C17-TARGET, C17-AFTER-RET] 동시 조회 시 out/in 1-hop 간선이
         # build_graph_meta 에서 비권한(C17-HR) · 폐기(C17-RETIRED) 중간 정점을 가로질러 재연결되지 않음
         multi_items = await on_eng.procedure_graph(
-            ["C17-PUB", "C17-TARGET", "C17-AFTER-RET"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=5
+            GraphQuery(["C17-PUB", "C17-TARGET", "C17-AFTER-RET"], gate=Gate.READ, hops=5), default_reader(ACTORS["anon"]), today=TODAY
         )
         multi_by_src = {item.source_doc_id: item.meta for item in multi_items}
         assert [(s["doc_id"], s["is_active"]) for s in multi_by_src["C17-PUB"]["next_steps"]] == [
@@ -872,13 +872,13 @@ def test_contract_17_path_acl_blocks_hidden_hops_and_retired_expansion(run_ports
 
         # P1-1 단일 씨앗 양방향 회귀: A -> X(비권한), B(가시) -> A, X -> B 구조에서
         # in 2-hop 으로 수집된 X -> B 간선이 A.next_steps(A -> X -> B) 로 재연결되지 않음
-        bi_items = await on_eng.procedure_graph(["C17-BI-A"], default_reader(ACTORS["anon"]), today=TODAY, gate=Gate.READ, hops=5)
+        bi_items = await on_eng.procedure_graph(GraphQuery(["C17-BI-A"], gate=Gate.READ, hops=5), default_reader(ACTORS["anon"]), today=TODAY)
         assert len(bi_items) == 1
         assert bi_items[0].meta["next_steps"] == []
         assert [(s["doc_id"], s["is_active"]) for s in bi_items[0].meta["prev_steps"]] == [("C17-BI-B", True)]
 
         # 권한 있는 HR 직원은 C17-BI-HR 을 합법 경유해 C17-BI-B 까지 양방향 도달
-        bi_hr_items = await on_eng.procedure_graph(["C17-BI-A"], default_reader(ACTORS["hr"]), today=TODAY, gate=Gate.READ, hops=5)
+        bi_hr_items = await on_eng.procedure_graph(GraphQuery(["C17-BI-A"], gate=Gate.READ, hops=5), default_reader(ACTORS["hr"]), today=TODAY)
         assert [(s["doc_id"], s["is_active"]) for s in bi_hr_items[0].meta["next_steps"]] == [
             ("C17-BI-HR", True), ("C17-BI-B", True)
         ]
@@ -902,7 +902,7 @@ def test_contract_17_path_acl_blocks_hidden_hops_and_retired_expansion(run_ports
                     await conn.execute("DELETE FROM chunk WHERE chunk_id = ANY($1::text[])", temp_ids)
 
         # 권한 있는 HR 직원은 C17-HR 을 합법 경유해 C17-TARGET 도달(폐기 C17-RETIRED 이후 C17-AFTER-RET 는 여전히 차단)
-        hr_items = await on_eng.procedure_graph(["C17-PUB"], default_reader(ACTORS["hr"]), today=TODAY, gate=Gate.READ, hops=5)
+        hr_items = await on_eng.procedure_graph(GraphQuery(["C17-PUB"], gate=Gate.READ, hops=5), default_reader(ACTORS["hr"]), today=TODAY)
         hr_next = [(s["doc_id"], s["is_active"]) for s in hr_items[0].meta["next_steps"]]
         assert ("C17-HR", True) in hr_next and ("C17-TARGET", True) in hr_next
         assert ("C17-RETIRED", False) in hr_next and all(d != "C17-AFTER-RET" for d, _ in hr_next)
