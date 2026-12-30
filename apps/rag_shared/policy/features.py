@@ -1,4 +1,4 @@
-"""관리 화면의 일(감사 · 사전 · 신고 · 내보내기 · 업무 팩 · 추천 질문)을 누가 어느 부서까지 하는지. 그 화면에 들어가는 문만 정함: 안에서 볼 수 없는 문서의 것은 화면마다 `Reader` 로 가림.
+"""관리 화면의 일(감사 · 사전 · 신고 · 내보내기 · 업무 팩 · 추천 질문 · 정책 설정 · 남의 업로드 작업)을 누가 어느 부서까지 하는지. 그 화면에 들어가는 문만 정함: 안에서 볼 수 없는 문서의 것은 화면마다 `Reader` 로 가림.
 
 문서를 고르지 않는 규칙이라 `permission.Rule` 의 종류 · 등급 칸이 없다. 회사가 적는 규칙은 `policy_settings.feature_permissions`, 역할 이름은 여기서 모른다.
 """
@@ -12,7 +12,8 @@ from rag_shared.policy.document_view import Reader
 from rag_shared.policy.permission import Granted, granted
 from rag_shared.policy.who import ANY, COMPANY_ADMIN, PolicyModel, Scope, Who, listed, own_dept
 
-Feature = Literal["view_audit", "edit_dictionary", "review_feedback", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions"]
+Feature = Literal["view_audit", "edit_dictionary", "review_feedback", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions",
+                  "edit_settings", "view_uploads"]
 FEATURES: tuple[Feature, ...] = get_args(Feature)
 BY_DEPT = frozenset({"review_feedback", "edit_dept_questions"})  # 부서로 나눌 수 있는 일. 나머지는 부서가 없음
 

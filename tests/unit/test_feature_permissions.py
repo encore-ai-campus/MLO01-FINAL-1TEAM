@@ -66,14 +66,14 @@ def test_lines_that_would_do_nothing_or_too_much_are_refused(row):
 
 
 def before(old: AdminFeatures, ctx) -> dict:
-    """옮기기 전의 판정(`2f3fc1a9` 의 `deps.py` · `admin_settings.py` · `settings/ojt.py`)을 문장대로 다시 적은 것."""
+    """옮기기 전의 판정(`2f3fc1a9` 의 `deps.py` · `admin_settings.py` · `settings/ojt.py` · `settings/policies.py`, 접수 앱의 `ingestion.py`)을 문장대로 다시 적은 것."""
     company_admin, no_dept = ctx.role == "COMPANY_ADMIN", not (ctx.dept_code or "").strip()
     found = {name: "all" for name, setting in (("view_audit", old.audit_logs), ("edit_dictionary", old.ontology), ("export_golden", old.golden_export)) if company_admin or ctx.role in setting.roles}
     scope = "all" if company_admin else getattr(old.feedback_review.roles.get(ctx.role), "scope", None)
     if scope:
         found["review_feedback"] = "all" if scope == "all" else "모름" if no_dept else (ctx.dept_code,)
     if company_admin or ctx.role == "ADMIN":
-        found |= dict.fromkeys(("manage_packs", "edit_dept_questions", "edit_public_questions"), "all")
+        found |= dict.fromkeys(("manage_packs", "edit_dept_questions", "edit_public_questions", "edit_settings", "view_uploads"), "all")
     elif ctx.role == "DEPT_MANAGER":
         found["edit_dept_questions"] = "모름" if no_dept else (ctx.dept_code,)
     return found

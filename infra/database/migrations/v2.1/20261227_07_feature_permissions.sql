@@ -1,5 +1,5 @@
 -- CHECK constraint for the setting key feature_permissions: rules saying who may use the management screens (audit log, term
--- dictionary, feedback review, Golden QA export, packs, suggested questions), and for which departments. It takes the place of
+-- dictionary, feedback review, Golden QA export, packs, suggested questions, policy settings, other people's uploads), and for which departments. It takes the place of
 -- admin_features. Same judgement as rag_shared/policy_settings/feature_permissions.py; the integration test
 -- test_system_setting_checks.py compares both on generated values.
 -- Refused, besides what fn_setting_is_who (20261227_05) refuses in "who": a missing or unknown item, an empty or repeated list,
@@ -46,7 +46,7 @@ BEGIN
             public.fn_setting_is_object(v_rule, ARRAY['who', 'scope', 'actions'], ARRAY['who', 'scope', 'actions'])
             AND public.fn_setting_is_who(v_rule -> 'who')
             AND public.fn_setting_is_list(v_rule -> 'actions', by_dept || ARRAY['view_audit', 'edit_dictionary', 'export_golden',
-                                          'manage_packs', 'edit_public_questions'], 1)
+                                          'manage_packs', 'edit_public_questions', 'edit_settings', 'view_uploads'], 1)
             AND (v_rule -> 'scope' = '"all"'::jsonb
                  OR ((v_rule -> 'scope' = '"own_dept"'::jsonb
                       OR (public.fn_setting_is_codes(v_rule -> 'scope', 32) AND NOT v_rule -> 'scope' ? '*'))
