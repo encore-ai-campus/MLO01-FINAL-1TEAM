@@ -164,3 +164,38 @@ def test_the_stream_masks_the_document_when_view_policy_narrows_midstream(monkey
         ("accepted", "재무 B", ["WARN:PII_IN_REASON:phone_number"]),
         ("published", None, []),
     ]
+
+
+@pytest.mark.parametrize("ctx, rules, uploader, expected_status, expected_reason, doc_reads, reason_reads", [
+    (who("DEPT_MANAGER", "HR"), None, 9, 404, None, 0, 0),
+    (who("DEPT_MANAGER", "HR"), given("DEPT_MANAGER", "own_dept"), 9, 404, None, 1, 0),
+    (who("ADMIN", "HR"), None, 9, 200, None, 1, 0),
+    (who("COMPANY_ADMIN", "HR"), None, 9, 200, None, 0, 0),
+    (who("DEPT_MANAGER", "HR"), None, 1, 200, None, 1, 0),
+    (who("DEPT_MANAGER", "FIN"), None, 1, 200, "사유", 1, 1),
+], ids=["권한없는남", "타부서위임남", "관리자남", "전사관리자남", "열람불가본인", "열람가능본인"])
+def test_reject_reason_and_doc_lookup_only_run_when_needed(ctx, rules, uploader, expected_status, expected_reason, doc_reads, reason_reads):
+    """반려 사유는 열람 가능한 올린 본인에게만 읽고, 문서 행은 본문당 많아야 한 번만 읽음."""
+    app, docs = app_with(rules)
+    counts = {"doc": 0, "reason": 0}
+
+    async def lookup(doc_id):
+        counts["doc"] += 1
+        return docs.get(doc_id)
+
+    real_reason = app.state.intake.reject_reason
+
+    async def reject_reason(job):
+        counts["reason"] += 1
+        return await real_reason(job)
+
+    app.state.lookup_doc = lookup
+    app.state.intake.reject_reason = reject_reason
+    job = job_of(app, "재무 B", uploader=uploader, status="rejected")
+    job.reject_reason = "사유"
+    act_as(app, ctx)
+    r = request(app, "GET", f"{URL}/{job.job_id}")
+    assert r.status_code == expected_status
+    if expected_status == 200:
+        assert r.json()["reject_reason"] == expected_reason
+    assert (counts["doc"], counts["reason"]) == (doc_reads, reason_reads)

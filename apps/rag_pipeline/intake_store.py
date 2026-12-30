@@ -340,9 +340,14 @@ class PgIntake:
         else:
             status = "skipped" if outcome == "skipped" else "failed"  # abandoned 도 failed(+ 결과 코드)
         errors = (row["error_message"] or row["result_code"] or "").split() if status == "failed" else []
-        reason = await audit.reject_reason(self.pool, row["version_id"]) if status == "rejected" else None  # 더 새 판에 밀려난 판은 없음
         return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
                    version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
                    finished_at=_kst(row["finished_at"]), warnings=[*(row["warnings"] or []), *(row["convert_warnings"] or [])], trace_id=row["trace_id"],
-                   source_format=row["source_format"], reject_reason=reason)
+                   source_format=row["source_format"])
+
+    async def reject_reason(self, job: Job) -> str | None:
+        """반려 사유는 올린 본인이 그 문서를 지금 볼 수 있을 때만 읽음(업로드 명세 4.1)."""
+        if job.status != "rejected" or not job.version_id:
+            return None
+        return await audit.reject_reason(self.pool, uuid.UUID(job.version_id))

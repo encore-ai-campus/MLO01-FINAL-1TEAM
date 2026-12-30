@@ -387,32 +387,26 @@ async def _job_viewer(request: Request, ctx: Annotated[AuthContext, Depends(requ
 JobViewer = Annotated[AuthContext, Depends(_job_viewer)]
 
 
-async def _sees_document(request: Request, ctx: AuthContext, job: Job) -> bool | None:
-    """이 작업의 문서까지 보는지(명세 4.1). False 는 처리 여부와 장애만, None 은 작업도 못 봄.
-    올린 사람과 전사 관리자는 모두. `view_uploads` 를 부서로 받은 사람은 그 부서 소관의 작업만이고, 문서 행이 아직 없으면 소관을 몰라 못 봄."""
-    if job.uploader == str(ctx.user_id) or has_role(ctx):
-        return True
+async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, Any] | None:
+    """진행 상태 본문. 볼 수 없는 작업이면 None. 문서 행은 한 본문에 많아야 한 번만 읽고,
+    반려 사유는 올린 본인이 그 문서를 지금 볼 수 있을 때만 읽음(업로드 명세 4.1)."""
+    uid = str(ctx.user_id)
+    is_uploader = job.uploader == uid
+    if is_uploader or has_role(ctx):
+        view = job.view(uid)
+        if is_uploader and job.status == "rejected":
+            doc = await request.app.state.lookup_doc(job.doc_id)
+            view["reject_reason"] = await request.app.state.intake.reject_reason(job) if _can_see(request_reader(request, ctx), doc) else None
+        return view
     depts = request_features(request, ctx).depts("view_uploads")
     if not depts:
         return None
     doc = await request.app.state.lookup_doc(job.doc_id)
-    if depts != "all" and (doc and doc.dept_owner) not in depts:
+    owner = doc.dept_owner if doc else None
+    if depts != "all" and owner not in depts:
         return None
-    return _can_see(request_reader(request, ctx), doc)
-
-
-async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, Any] | None:
-    """진행 상태 본문. 볼 수 없는 작업이면 None. 반려 사유는 문서를 지금도 볼 수 있을 때만(22차 3-1): 부서를 옮겼거나 문서의 열람 값이 바뀌었으면 뺌.
-    반려된 판이 있으면 문서 행도 있음(외래 키). 그래도 문서를 못 찾으면 볼 수 없는 것으로 봄."""
-    sees = await _sees_document(request, ctx, job)
-    if sees is None:
-        return None
-    view = job.view(str(ctx.user_id))
-    if not sees:
-        return without_document(view)
-    if view["reject_reason"] is not None and not _can_see(request_reader(request, ctx), await request.app.state.lookup_doc(job.doc_id)):
-        view["reject_reason"] = None
-    return view
+    view = job.view(uid)
+    return view if _can_see(request_reader(request, ctx), doc) else without_document(view)
 
 
 async def _opened_job(job_id: str, request: Request, ctx: JobViewer) -> tuple[Job, dict[str, Any]]:
