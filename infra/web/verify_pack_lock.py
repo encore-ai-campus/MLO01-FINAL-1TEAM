@@ -9,6 +9,7 @@ from playwright.sync_api import expect, sync_playwright
 UI = Path(__file__).resolve().parents[2] / "apps/ui"
 ORIGIN = "https://web.invalid"
 PAGE = "/ui/admin/settings"
+ME = ORIGIN + "/api/v1/auth/me"
 ACCOUNT = dict(user_id="00000000-0000-0000-0000-000000000001", role="admin",
                name="Fixture", dept_code="HR", session_remaining_ms=60000)
 
@@ -29,6 +30,16 @@ def check(browser, case):
     posts, waiting = [], []
     status = {"retry": 503, "idle": 200, "expired": 401}[case]
 
+    def open_settings(tab):
+        # The initial reconciliation belongs to each tab, not to the lock scenario.
+        tab.route(ME, lambda route: route.fulfill(status=200, json=ACCOUNT), times=1)
+        with tab.expect_response(ME) as initial:
+            tab.goto(ORIGIN + PAGE)
+        response = initial.value
+        assert response.status == 200 and response.request.method == "GET"
+        assert response.request.headers.get("x-upmutok-session") == "observe"
+        assert response.json() == ACCOUNT
+
     def respond(route):
         req = route.request
         path = urlsplit(req.url).path
@@ -38,9 +49,10 @@ def check(browser, case):
             return route.fulfill(content_type="text/html; charset=utf-8", body=settings())
         if path in ("/login/session.js", "/login/local-auth.js", "/js/pack-switch.js"):
             return route.fulfill(content_type="application/javascript; charset=utf-8", path=UI / "static" / path[1:])
-        if path == "/api/v1/auth/me":
-            if case == "idle":
-                waiting.append(route)  # Inspect the lock before the first reply.
+        if req.url == ME:
+            # Do not hold the normal renewal triggered by typing after unlock.
+            if case == "idle" and req.headers.get("x-upmutok-session") == "observe":
+                waiting.append(route)  # Inspect the lock before the idle check completes.
                 return
             return route.fulfill(status=status, json=ACCOUNT if status == 200 else {})
         if path == PAGE + "/pack" and req.method == "POST":
@@ -57,7 +69,7 @@ def check(browser, case):
     try:
         page = context.new_page()
         page.clock.install()
-        page.goto(ORIGIN + PAGE)
+        open_settings(page)
         password = page.locator('input[name="password"]')
         reason = page.locator('input[name="reason"]')
         pack = page.locator("select")
@@ -66,17 +78,19 @@ def check(browser, case):
         password.fill(token_urlsafe(16))
         if case == "expired":
             peer = context.new_page()
-            peer.goto(ORIGIN + PAGE)
+            open_settings(peer)
             peer.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
             for tab in (peer, page):
                 expect(tab).to_have_url(ORIGIN + "/login")
+                expect(tab.locator("main")).to_have_text("Login")
                 expect(tab.locator("#pack-switch-form")).to_have_count(0)
             assert not posts
             return True
 
         if case == "idle":
-            with page.expect_request("**/api/v1/auth/me"):
+            with page.expect_request(ME) as idle:
                 page.clock.fast_forward(61000)
+            assert idle.value.headers.get("x-upmutok-session") == "observe"
         else:
             page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         expect(page.locator("dialog[open]")).to_be_visible()
@@ -85,6 +99,7 @@ def check(browser, case):
             # Simulate a password manager filling the hidden form before the response.
             password.evaluate("el => { el.value = crypto.randomUUID(); }")
         if case == "idle":
+            assert len(waiting) == 1
             waiting.pop().fulfill(json=ACCOUNT)
         else:
             status = 200
