@@ -95,6 +95,8 @@ async def _call_client(
             and path in ("/api/v1/auth/me", "/api/v1/ui/context", "/admin/v1/packs")):
         headers["X-Upmutok-Session"] = "observe"
 
+    if route_name == "ui-account-api" and method == "POST":
+        headers["Content-Type"] = "application/json"
     status = None
     trace = None
     started = monotonic()
