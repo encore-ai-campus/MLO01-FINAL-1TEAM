@@ -19,6 +19,7 @@ from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, Ke
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
 from rag_api.shared.config import Config
+from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_cycle import review_due_on
 from rag_shared.tokenize import current_dict_version, tokenize_ko
@@ -122,6 +123,15 @@ async def wait_out(started: float, least_ms: int) -> None:
         await asyncio.sleep(left)
 
 
+async def _timed(ms: dict[str, int], step: str, call):
+    """`call` 을 기다리고 걸린 시간을 `ms[step]` 에 적음."""
+    started = time.monotonic()
+    try:
+        return await call
+    finally:
+        ms[step] = round((time.monotonic() - started) * 1000)
+
+
 def _accepts_pack_kwarg(embedder: Embedder) -> bool:
     """`Embedder.embed_query` 가 `pack` 키워드를 받는지 초기화 시 1회만 판별합니다."""
     embed_fn = getattr(embedder, "embed_query", None)
@@ -151,6 +161,7 @@ class KnowledgeEngine:
         빨리 끝나도 `search_min_ms` 는 걸림(`wait_out`). 기다리는 동안 DB 연결을 쥐지 않고, 실패는 기다리지 않음."""
         started = time.monotonic()
         result = await self._retrieve(q, ctx, today)
+        result.trace.ms["total"] = round((time.monotonic() - started) * 1000)  # 기다린 시간은 뺌
         await wait_out(started, self.cfg.search_min_ms)
         return result
 
@@ -158,7 +169,7 @@ class KnowledgeEngine:
         cfg = self.cfg
         packs = active_packs(ctx, q.include_benchmark)
         flt = access_filter(ctx, packs, today, dept_filter=q.dept_filter, doc_types=q.doc_types,
-                            doc_ids=q.doc_ids, exclude_grade_a=q.exclude_grade_a)
+                            doc_ids=q.doc_ids, gate=q.gate)
 
         # 첫 await 전까지 토큰화·확장을 끝내 사전이 중간에 바뀌어도 한 판으로 처리
         dict_version = current_dict_version()
@@ -177,7 +188,8 @@ class KnowledgeEngine:
 
         # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
         # law_text 가 따로 주어지면(멀티턴 rule_rewrite 폴백) 법령 검색만 원 질문 텍스트·임베딩을 씀
-        vec = asyncio.ensure_future(self._embed(q.text, pack=ctx.active_pack, question_text=q.question_text))
+        ms: dict[str, int] = {}
+        vec = asyncio.ensure_future(_timed(ms, "embed", self._embed(q.text, pack=ctx.active_pack, question_text=q.question_text)))
         law_query = orig_query if q.law_text is None else " ".join(tokenize_ko(q.law_text))
         law_vec = (
             vec
@@ -189,7 +201,7 @@ class KnowledgeEngine:
         try:
             if hierarchical:
                 keyword_hits, exp_hits, related_hits, vector_hits, laws = await gather_or_cancel(
-                    self._keyword(flt, orig_query, []),
+                    _timed(ms, "keyword", self._keyword(flt, orig_query, [])),
                     (self._keyword_lane("확장 질의 키워드 검색 실패, 원본 결과만 씀",
                                         self.keyword.search, flt, exp_only_query, cfg.keyword_top_k)
                      if exp_only_query else asyncio.sleep(0, [])),
@@ -197,7 +209,7 @@ class KnowledgeEngine:
                                         self.keyword.representative, flt, related, orig_query)
                      if (cfg.ontology_expansion_enabled and related and cfg.rrf_weight_related_docs > 0)
                      else asyncio.sleep(0, [])),
-                    self._vector(vec, flt, cfg.vector_top_k),
+                    _timed(ms, "vector", self._vector(vec, flt, cfg.vector_top_k)),
                     self._laws(law_query, law_vec, today) if q.with_laws else asyncio.sleep(0, []),
                 )
                 # 확장 · 대표 사규는 원본을 돕는 몫: 그 목록만 비움. 원본이 죽으면 평면 모드처럼 채널 실패(벡터만)
@@ -206,7 +218,7 @@ class KnowledgeEngine:
                 exp_hits, related_hits = exp_hits or [], related_hits or []
             else:
                 keyword_hits, vector_hits, laws = await gather_or_cancel(
-                    self._keyword(flt, query, related), self._vector(vec, flt, cfg.vector_top_k),
+                    _timed(ms, "keyword", self._keyword(flt, query, related)), _timed(ms, "vector", self._vector(vec, flt, cfg.vector_top_k)),
                     self._laws(law_query, law_vec, today) if q.with_laws else asyncio.sleep(0, []))
         finally:
             vec.cancel()  # 다 끝났으면 아무 일 없음. 실패·취소면 임베딩 기다림을 멈춤
@@ -228,7 +240,7 @@ class KnowledgeEngine:
             *(h.chunk_id for h in related_hits),
             *(h.chunk_id for h in vector_hits),
         ]))
-        hydrated = await self.store.hydrate_chunks(flt, candidate_ids) if candidate_ids else {}
+        hydrated = await _timed(ms, "hydrate", self.store.hydrate_chunks(flt, candidate_ids)) if candidate_ids else {}
         keyword_rows = [{**hydrated[h.chunk_id], "bm25": h.bm25} for h in keyword_hits if h.chunk_id in hydrated]
         exp_rows = [{**hydrated[h.chunk_id], "bm25": h.bm25} for h in exp_hits if h.chunk_id in hydrated]
         related_rows = sorted(
@@ -247,7 +259,7 @@ class KnowledgeEngine:
             )
             seeds = list(dict.fromkeys(c.doc.doc_id for c in first_stage))
             graph_query = (orig_query or exp_only_query) if hierarchical else query
-            graph_rows = await self._graph(flt, seeds[: cfg.graph_seed_docs], graph_query, hydrated)
+            graph_rows = await _timed(ms, "graph", self._graph(flt, seeds[: cfg.graph_seed_docs], graph_query, hydrated))
         chunks = (
             fuse(keyword_rows, vector_rows, kw_set, cfg, graph_rows, expansion_rows=exp_rows, related_rows=related_rows)
             if hierarchical else fuse(keyword_rows, vector_rows, kw_set, cfg, graph_rows)
@@ -256,7 +268,7 @@ class KnowledgeEngine:
             len({r["chunk_id"] for r in (*keyword_rows, *exp_rows, *related_rows)})
             if hierarchical else len(keyword_rows)
         )
-        trace = Trace(dict_version, tuple(kw_tokens), kw_hit_count, len(vector_rows), len(graph_rows))
+        trace = Trace(dict_version, tuple(kw_tokens), kw_hit_count, len(vector_rows), len(graph_rows), ms)
         concepts_out = [MatchedConcept(c.concept_id, c.canonical_term, c.synonyms, c.description) for c in matched]
         top1 = 1 - vector_rows[0]["distance"] if vector_rows else None  # 채우기를 통과한 벡터 1위
         return RetrievalResult(chunks, concepts_out, trace, status, top1, laws)
@@ -400,12 +412,12 @@ class KnowledgeEngine:
         return sorted(rows, key=lambda r: order[r["doc_id"]])
 
     async def visible_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
-                              exclude_grade_a: bool = False) -> list[str]:
+                              gate: Gate) -> list[str]:
         """고른 문서 중 요청자가 볼 수 있는 현행 문서(활성 팩, 벤치마크 제외). 순서는 받은 대로."""
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
             return []
-        flt = access_filter(ctx, active_packs(ctx, False), today, doc_ids=ids, exclude_grade_a=exclude_grade_a)
+        flt = access_filter(ctx, active_packs(ctx, False), today, doc_ids=ids, gate=gate)
         visible = await self.store.visible_docs(flt)
         return [d for d in ids if d in visible]
 
@@ -446,13 +458,13 @@ class KnowledgeEngine:
         return [h[2] for h in sorted(hits)][: self.cfg.discover_hint_limit]
 
     async def procedure_graph(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
-                              exclude_grade_a: bool = False) -> list[GraphItem]:
+                              gate: Gate) -> list[GraphItem]:
         """요청 문서(볼 수 있는 현행 문서만)의 협업 그래프(설계 §5). 가리키는 문서는 한 번에 조회."""
         packs = active_packs(ctx, False)
-        scope = authorization_scope(ctx, packs, today, exclude_grade_a=exclude_grade_a)
+        scope = authorization_scope(ctx, packs, today, gate=gate)
         metas = await self._graph_meta(AccessFilter(scope, SearchCriteria()), doc_ids)
         targets = set().union(*map(_referenced_ids, metas.values()))
         visible, owners, titles = (
-            await self.store.graph_targets(ctx, packs, sorted(targets), today, exclude_grade_a=exclude_grade_a)
+            await self.store.graph_targets(ctx, packs, sorted(targets), today, gate=gate)
             if targets else ({}, {}, {}))
         return [GraphItem(d, filter_graph(d, metas[d], visible, owners, titles)) for d in doc_ids if metas.get(d)]

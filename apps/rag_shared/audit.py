@@ -2,7 +2,7 @@
 `auth_audit_log` SQL 은 정적 검사(`test_static.py`)에 따라 이 파일에만 두며, 문서 관리용 읽기 도우미(`latest_doc_rejections`·`version_rejections`·`get_audit_log`·`get_restore_request_audit`)와 감사 조회 화면의 읽기(`fetch_logs`·`iter_logs`)와 감사 조회 · 신고 검수가 같이 쓰는 보관 범위(`partition_ranges`)도 여기에 둡니다. 내 가입 신청의 마지막 메시지는 해당 기능 구현 때 정리합니다.
 
 `record` 는 부르는 쪽의 트랜잭션 연결로 씁니다: 감사와 같이 바뀌는 쓰기는 같은 트랜잭션이라 감사를 못 쓰면 변경도 되돌아갑니다.
-`try_record` 는 상태를 바꾸지 않는 기록(`login`·`acl_denied`·`doc_view`)용입니다: 쓰지 못해도 요청을 진행하고 서버 로그에 코드·trace_id 만 남깁니다.
+`try_record` 는 상태를 바꾸지 않는 기록(업로드 입구의 `acl_denied`)용입니다(API 의 `acl_denied`·`doc_view` 는 응답 뒤에, `qa_answer` 는 응답 전에 `rag_api/audit/later.py`. `login` 은 로그인의 트랜잭션 안에서): 쓰지 못해도 요청을 진행하고 서버 로그에 코드·trace_id 만 남깁니다.
 """
 import json
 import logging
@@ -18,14 +18,14 @@ from rag_shared.sql import Sql, render
 
 log = logging.getLogger(__name__)
 
-# 감사 액션 31종(경계 계약 1.3: init_v2.4.sql 주석의 28종 + 12-20 policy_update · ojt_update + 12-21 golden_export).
+# 감사 액션 32종(경계 계약 1.3: init_v2.4.sql 주석의 28종 + 12-20 policy_update · ojt_update + 12-21 golden_export + 12-26 qa_answer).
 # DB 에 CHECK 가 없어 앱이 거름
 AUDIT_ACTIONS = (
     "signup", "approve", "deactivate", "reactivate", "role_dept_change", "login", "acl_denied",
     "signup_revision_requested", "signup_reject", "doc_approve", "doc_reject", "doc_abandon", "doc_unpublish",
     "doc_verify", "doc_extend", "doc_expire", "doc_reactivate", "doc_acl_update", "doc_acl_rollback", "doc_rollback",
     "review_revoke", "builder_publish", "pack_switch", "dict_update", "relation_type_update", "doc_view", "doc_upload",
-    "audit_log_view", "golden_export", "policy_update", "ojt_update",
+    "audit_log_view", "golden_export", "policy_update", "ojt_update", "qa_answer",
 )
 
 
@@ -47,6 +47,13 @@ async def record(conn, action: str, actor: UUID | None, target: UUID | None, det
         "INSERT INTO auth_audit_log (action, actor_user_id, target_user_id, detail_json, ip_address)"
         " VALUES ($1, $2, $3, $4::jsonb, $5) RETURNING log_id",
         action, actor, target, json.dumps(detail, ensure_ascii=False), ip)
+
+
+async def got_answer(conn, actor: UUID, trace_id: str) -> bool:
+    """이 사람이 받은 답변인지(`qa_answer`). 사람으로 먼저 좁혀 색인 `idx_auth_audit_log_actor` 를 씀."""
+    return await conn.fetchval(
+        "SELECT EXISTS (SELECT FROM auth_audit_log WHERE actor_user_id = $1 AND action = 'qa_answer'"
+        " AND detail_json->>'trace_id' = $2)", actor, trace_id)
 
 
 async def latest_doc_rejections(conn, doc_ids: list[str]) -> dict[str, dict]:
@@ -130,11 +137,11 @@ _RESTORE_ACTION_KIND = {
 
 
 async def get_restore_request_audit(conn, job_id: UUID) -> dict | None:
-    """복원 작업(`job_id`)을 넣을 때 같은 트랜잭션에서 남긴 요청 감사(6.3 복원 결과 · 같은 요청인지 견줄 때 요청 때 스냅샷 `before` · 되살리기 종료일)."""
+    """복원 작업(`job_id`)을 넣을 때 같은 트랜잭션에서 남긴 요청 감사(6.3 복원 결과 · 같은 요청인지 견줄 때 요청 때 스냅샷 `before` · 바뀔 열람 값 `after` · 되살리기 종료일)."""
     row = await conn.fetchrow(
         "SELECT action, detail_json->>'doc_id' AS doc_id,"
         " detail_json->>'version_id' AS target_version_id, created_at,"
-        " detail_json->>'before' AS before, detail_json->>'effective_to' AS effective_to"
+        " detail_json->>'before' AS before, detail_json->>'after' AS after, detail_json->>'effective_to' AS effective_to"
         " FROM auth_audit_log"
         " WHERE action IN ('doc_approve', 'doc_rollback', 'doc_reactivate')"
         "   AND detail_json->>'job_id' = $1"
@@ -156,6 +163,7 @@ async def get_restore_request_audit(conn, job_id: UUID) -> dict | None:
         "target_version_id": target_vid,
         "requested_at": row["created_at"],
         "before": json.loads(row["before"]) if row["before"] is not None else None,
+        "after": json.loads(row["after"]) if row["after"] is not None else None,
         "effective_to": row["effective_to"],
     }
 
@@ -173,7 +181,11 @@ _LOG_FILTERS = {
     "reason": "a.action = 'acl_denied' AND a.detail_json->>'reason' = ANY($?::text[])",
     "actor_user_id": "a.actor_user_id = $?",
     "target_user_id": "a.target_user_id = $?",
-    "doc_id": "a.detail_json->>'doc_id' = $?",
+    # 답변은 근거 문서가 목록: 화면에 보이지 않고 LLM 에만 보낸 것도 나오고, 상세의 `shown` · `sent` 로 가림
+    # shortcut: 문서 목록에 색인이 없어 기간 안의 줄을 모두 읽음(50만 줄 90일 0.15초), 감사가 훨씬 많아지면 qa_answer 만의 GIN 색인
+    "doc_id": "(a.detail_json->>'doc_id' = $? OR (a.action = 'qa_answer'"
+              " AND a.detail_json->'docs' @> jsonb_build_array(jsonb_build_object('doc_id', $?::text))))",
+    "trace_id": "a.detail_json->>'trace_id' = $?",
 }
 
 
@@ -191,7 +203,8 @@ class LogQuery:
 def _logs_sql(query: LogQuery) -> tuple[str, list]:
     where = Sql("a.created_at >= $? AND a.created_at < $? AND a.log_id <> $?", (query.start, query.end, query.exclude))
     for name, value in query.filters.items():
-        where += Sql(" AND " + _LOG_FILTERS[name], (value,))
+        condition = _LOG_FILTERS[name]
+        where += Sql(" AND " + condition, (value,) * condition.count("$?"))
     if query.after is not None:
         where += Sql(" AND (a.created_at, a.log_id) < ($?, $?)", query.after)
     return render(LOGS_SQL, where=where, size=query.size)
@@ -210,14 +223,24 @@ def iter_logs(conn, query: LogQuery):
 
 async def try_record(pool, trace_id: str, action: str, actor: UUID | None, target: UUID | None, detail: dict,
                      ip: str | None) -> None:
-    """상태를 바꾸지 않는 기록. 실패해도 예외를 올리지 않음(로그인·답변을 감사 때문에 막지 않음). 원인 글은 남기지 않음:
+    """상태를 바꾸지 않는 기록. 실패해도 예외를 올리지 않음(거절하는 응답을 감사 때문에 막지 않음). 기록 없이는 내보내지 않는 로그인 · 답변에는 쓰지 않음. 원인 글은 남기지 않음:
     asyncpg 오류 글에는 실패한 행의 값이 들 수 있음."""
     try:
         async with pool.acquire() as conn:
             await record(conn, action, actor, target, detail, ip)
     except Exception as e:  # CancelledError 는 BaseException 이라 그대로 올라감
-        log.error("감사 로그를 쓰지 못함 action=%s %s", action, type(e).__name__,
-                  extra={"event": "audit.write_failed", "trace_id": trace_id, "code": type(e).__name__})
+        write_failed(action, trace_id, e)
+
+
+def write_failed(action: str, trace_id: str, error: Exception) -> None:
+    """이벤트 로그에 쓰지 못한 것을 운영 로그로 알림(한 건만 나도 알림 대상). 사용자와 원인 글은 넣지 않음."""
+    log.error("감사 로그를 쓰지 못함 action=%s %s", action, type(error).__name__,
+              extra={"event": "audit.write_failed", "trace_id": trace_id, "code": type(error).__name__})
+
+
+def writes_lost(count: int) -> None:
+    """앱을 끌 때 시간 안에 쓰지 못한 것이 몇 건인지. 어느 요청인지는 모으지 않음."""
+    log.error("앱이 끝날 때까지 감사 로그를 쓰지 못함 %d건", count, extra={"event": "audit.write_failed", "code": "SHUTDOWN"})
 
 
 def client_ip(request: Request) -> str | None:

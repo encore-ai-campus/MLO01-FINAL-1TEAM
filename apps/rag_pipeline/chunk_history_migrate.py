@@ -25,6 +25,7 @@ from rag_shared import logs
 from rag_shared.chunking import Chunk, ChunkTokenLimitExceeded, TooManyChunks, chunk_markdown
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS, count_embed_tokens
 from rag_shared.embedding import embed_text
+from rag_shared.policy.protection import GRADE_A, withheld
 from rag_shared.source_check import is_nonempty_title
 from rag_shared.tokenize import tsv_source
 from rag_shared.version_header import split_header
@@ -108,8 +109,8 @@ class _SkipVersion(Exception):
 def _backfill_index_inputs(head: Mapping, document: Mapping):
     """소급 청크의 제목과 열람 값. 지금 문서나 판 머리말 중 하나라도 A급이면 개념을 붙이지 않는다."""
     title, acl = version_index_inputs(head, document, pending=False)
-    if head.get("security_level") == "A" or acl[2] == "A":
-        return title, (acl[0], acl[1], "A")
+    if withheld(head.get("security_level")) or withheld(acl[2]):
+        return title, (acl[0], acl[1], GRADE_A)
     return title, acl
 
 

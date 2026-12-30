@@ -309,3 +309,16 @@ def test_approval_scope_fits_only_when_document_is_within_pending_scope(doc, hea
 def test_the_format_written_by_the_server_is_refused_in_an_uploaded_header(value):
     """원본의 형식 칸은 서버만 적음(원본 보관의 모양). 올린 파일이 적으면 다른 형식으로 읽힐 수 있어 거부."""
     assert check(source_format=value)[0] == ["DATA:INVALID_VALUE:source_format"]
+
+
+@pytest.mark.parametrize("key", ["security_level", "effective_from", "effective_to", "source_org", "source_url", "required_form_id", "chapter_id", "chapter_name"])
+def test_an_empty_list_is_a_wrong_value_not_a_missing_one(key):
+    """`security_level: []` 를 안 적은 것으로 보면 허용 부서로 등급을 짐작하게 됨. 안 적은 것은 없음과 빈 글자뿐."""
+    form = {"doc_type": "standard_template", "source_tier": 2}  # 시행일이 필수가 아닌 종류
+    assert check(**form, **{key: []}) == ([f"DATA:INVALID_VALUE:{key}"], [])
+    assert check(**form, **{key: ""}) == check(**form, **{key: None}) == ([], [])
+
+
+def test_an_empty_list_where_a_value_is_required_is_one_error():
+    assert check(effective_from=[])[0] == ["DATA:MISSING_FIELD:effective_from"] and check(title=[])[0] == ["DATA:MISSING_FIELD:title"]
+    assert check(step_prev=[], step_next=[], glossary_terms=[]) == ([], [])  # 목록 칸은 빈 목록이 맞음

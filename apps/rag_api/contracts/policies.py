@@ -29,7 +29,7 @@ class PolicyUpdateRequest(BaseModel):
 
 class PolicySyncDetails(BaseModel):
     """저장은 커밋됨. 반영은 앱마다: `app` 은 응답한 APP 이 저장한 판(이상)을 쓰면 synced, 아니면 stale(다음 주기 갱신에서 따라옴).
-    `pipe` 는 PIPE 도 읽는 키(document_workflow_policy · input_pii_policy · request_limits · upload_formats)만, 나머지 키는 null."""
+    `pipe` 는 PIPE 도 읽는 키(upload_review_permissions · input_pii_policy · request_limits · upload_formats)만, 나머지 키는 null."""
     app: Literal["synced", "stale"]
     pipe: SyncState | None
 

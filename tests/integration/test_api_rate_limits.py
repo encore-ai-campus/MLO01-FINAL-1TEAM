@@ -16,6 +16,7 @@ import asyncpg
 import httpx
 import pytest
 import yaml
+from fakes import records_saved
 from fastapi import Request
 from integration_accounts import ISOLATED_LOGIN
 from integration_common import apply_increment, keep_process_dictionary
@@ -86,6 +87,10 @@ async def isolated_db(increments=(
     "20261225_02_scheduled_jobs",
     "20261225_03_law_sync",
     "20261226_01_upload_formats",
+    "20261226_03_narrow_document_access",
+    "20261226_04_answer_record",
+    "20261227_01_document_permissions",
+    "20261227_02_upload_review_permissions",
 )):
     """기준 DB(RAG_INIT_SQL) + 없는 증분. 이 브랜치의 접수 예약은 20261208_01 을 씀. 증분 전 DB 를 보는 시험은 increments 를 줄여 부름"""
     url, path = os.environ.get("RAG_TEST_DATABASE_URL"), os.environ.get("RAG_INIT_SQL")
@@ -207,6 +212,7 @@ def test_http_routes_share_admission_and_keep_upload_order(monkeypatch, caplog):
             document = AsyncMock(side_effect=ApiError(404, "NOT_FOUND", "없는 문서입니다."))
             monkeypatch.setattr(search_service, "search_documents", search)
             monkeypatch.setattr(qa_service, "answer", qa)
+            records_saved(monkeypatch)
             monkeypatch.setattr(routes.documents, "view", document)
 
             def api(limiter):

@@ -5,7 +5,7 @@
 from pydantic import model_validator
 
 from rag_shared.cleanse import LABELS, PII_BLOCK
-from rag_shared.workflow_policy import PolicyModel, _check_unique
+from rag_shared.policy.permission import PolicyModel, check_unique
 
 
 class InputPiiPolicy(PolicyModel):
@@ -14,8 +14,8 @@ class InputPiiPolicy(PolicyModel):
 
     @model_validator(mode="after")
     def check_types(self):
-        _check_unique(self.block_types, "block_types")
-        _check_unique(self.mask_types, "mask_types")
+        check_unique(self.block_types, "block_types")
+        check_unique(self.mask_types, "mask_types")
         block, mask = set(self.block_types), set(self.mask_types)
         if not (block | mask) <= set(LABELS):
             raise ValueError("unknown pii type")

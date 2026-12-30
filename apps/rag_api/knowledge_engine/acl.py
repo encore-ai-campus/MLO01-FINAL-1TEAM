@@ -15,11 +15,13 @@ from datetime import date
 from rag_api.auth.context import AuthContext
 from rag_shared.concept_access import usable_concept
 from rag_shared.current_version import current_predicate
+from rag_shared.policy.protection import Gate, Shield, derive_shield, read_shield
+from rag_shared.policy.protection_sql import shield_sql
 from rag_shared.sql import Sql, render  # noqa: F401 (바깥에서 acl 로 import 하는 이름을 그대로 둠)
 
 
 def visible_set(ctx: AuthContext) -> list[str] | None:
-    """열람 집합(계획 3.3). None 은 전체(ADMIN, A급 조건은 visible_predicate 가 따로 붙임)."""
+    """열람 집합(계획 3.3). None 은 전체(ADMIN, 핵심 보호 조건 `read_shield` 를 따로 붙임)."""
     if ctx.principal_type == "system":
         return ["PUBLIC", "ALL_EMP"]
     if ctx.principal_type == "user" and ctx.status == "ACTIVE":
@@ -34,7 +36,16 @@ def active_packs(ctx: AuthContext, include_benchmark: bool) -> list[str]:
     return ["base", ctx.active_pack, *(["benchmark"] if include_benchmark else [])]
 
 
-def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d", *, exclude_grade_a: bool = False) -> Sql:
+def _shield(ctx: AuthContext, depts: Sequence[str] | None, gate: Gate) -> Shield | None:
+    """열람 집합(`depts`)과 함께 걸 핵심 보호 조건. 열람 집합이 있는 사람의 읽기는 그 집합이 이미 막아 None."""
+    if gate is Gate.DERIVE:
+        return derive_shield()
+    if gate is not Gate.READ:  # 여기는 검색 · 답변 · 원문의 조건. 다른 갈래가 조용히 읽기로 풀리지 않게
+        raise ValueError(f"{gate} has no search condition")
+    return read_shield(ctx) if depts is None else None
+
+
+def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d", *, gate: Gate) -> Sql:
     """현행 조건을 뺀 열람 조건(활성 팩·열람 집합). 폐기 문서도 "볼 수 있는지"만 볼 때(그래프 항목, 설계 §5).
     21·22차 회신: include_benchmark=false(benchmark 팩 미포함)이면 it_service·ecommerce 팩의 benchmark_reference 도 doc_type 으로 제외."""
     sql = Sql(f"{d}.knowledge_pack = ANY($?::text[])", (packs,))
@@ -43,11 +54,8 @@ def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d", *, exclu
     depts = visible_set(ctx)
     if depts is not None:
         sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (depts,))
-    if exclude_grade_a:
-        sql += Sql(f" AND {d}.security_level <> 'A'")
-    elif depts is None:  # ADMIN: A급은 허용 부서에 자기 부서가 있을 때만(검색·답변 근거·원문 보기·그래프 모두 이 조건)
-        own = [x for x in (ctx.dept_code, *ctx.extra_depts) if x]
-        sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (own,))
+    if (shield := _shield(ctx, depts, gate)) is not None:  # 검색·답변 근거·원문 보기·그래프 모두 이 조건
+        sql += Sql(" AND ") + shield_sql(shield, d)
     return sql
 
 
@@ -61,11 +69,10 @@ def usable_concepts(ctx: AuthContext, concepts, packs: list[str]) -> list:
 @dataclass(frozen=True)
 class AuthorizationScope:
     """요청자 불변 열람 권한 범위(P0-2). 재검색·필터 완화 과정에서 절대 확대하지 않습니다."""
-    visible_depts: tuple[str, ...] | None  # None 은 ADMIN(A급은 admin_own_depts 로 제한)
-    admin_own_depts: tuple[str, ...]
+    visible_depts: tuple[str, ...] | None  # None 은 전체(ADMIN)
+    shield: Shield | None  # 핵심 보호 조건(`_shield`)
     packs: tuple[str, ...]
     today: date
-    exclude_grade_a: bool = False
 
     @property
     def exclude_benchmark_reference(self) -> bool:
@@ -81,16 +88,14 @@ class SearchCriteria:
 
 
 def authorization_scope(ctx: AuthContext, packs: Sequence[str], today: date, *,
-                        exclude_grade_a: bool = False) -> AuthorizationScope:
+                        gate: Gate) -> AuthorizationScope:
     """요청자 컨텍스트·활성 팩·기준일에서 불변 AuthorizationScope 를 생성하는 유일한 진입점."""
     depts = visible_set(ctx)
-    own = tuple(x for x in (ctx.dept_code, *ctx.extra_depts) if x) if depts is None else ()
     return AuthorizationScope(
         visible_depts=None if depts is None else tuple(depts),
-        admin_own_depts=own,
+        shield=_shield(ctx, depts, gate),
         packs=tuple(packs),
         today=today,
-        exclude_grade_a=exclude_grade_a,
     )
 
 
@@ -105,8 +110,8 @@ class AccessFilter:
         return self.scope.visible_depts
 
     @property
-    def admin_own_depts(self) -> tuple[str, ...]:
-        return self.scope.admin_own_depts
+    def shield(self) -> Shield | None:
+        return self.scope.shield
 
     @property
     def packs(self) -> tuple[str, ...]:
@@ -115,10 +120,6 @@ class AccessFilter:
     @property
     def today(self) -> date:
         return self.scope.today
-
-    @property
-    def exclude_grade_a(self) -> bool:
-        return self.scope.exclude_grade_a
 
     @property
     def exclude_benchmark_reference(self) -> bool:
@@ -139,10 +140,10 @@ class AccessFilter:
 
 def access_filter(ctx: AuthContext, packs: Sequence[str], today: date, *,
                   dept_filter: Sequence[str] = (), doc_types: Sequence[str] = (),
-                  doc_ids: Sequence[str] = (), exclude_grade_a: bool = False) -> AccessFilter:
+                  doc_ids: Sequence[str] = (), gate: Gate) -> AccessFilter:
     """요청자 컨텍스트·활성 팩·기준일·추가 필터에서 불변 AccessFilter(`scope ∩ criteria`)를 만듭니다."""
     return AccessFilter(
-        scope=authorization_scope(ctx, packs, today, exclude_grade_a=exclude_grade_a),
+        scope=authorization_scope(ctx, packs, today, gate=gate),
         criteria=SearchCriteria(tuple(dept_filter), tuple(doc_types), tuple(doc_ids)),
     )
 
@@ -154,10 +155,8 @@ def scope_predicate_sql(scope: AuthorizationScope, d: str = "d", v: str = "v") -
         sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
     if scope.visible_depts is not None:
         sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (list(scope.visible_depts),))
-    if scope.exclude_grade_a:
-        sql += Sql(f" AND {d}.security_level <> 'A'")
-    elif scope.visible_depts is None:
-        sql += Sql(f" AND ({d}.security_level <> 'A' OR {d}.allowed_depts && $?::text[])", (list(scope.admin_own_depts),))
+    if scope.shield is not None:
+        sql += Sql(" AND ") + shield_sql(scope.shield, d)
     return sql
 
 
@@ -179,9 +178,9 @@ def predicate(flt: AccessFilter, d: str = "d", v: str = "v") -> Sql:
 
 
 def acl_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v", *,
-                  exclude_grade_a: bool = False) -> Sql:
+                  gate: Gate) -> Sql:
     """문서 `d`·현행 버전 `v`(종료일이 `today` 이전이면 현행 아님, 4.1) 에 거는 조건. 청크는 `c.version_id = v.version_id` 로 붙입니다."""
-    return predicate(access_filter(ctx, packs, today, exclude_grade_a=exclude_grade_a), d, v)
+    return predicate(access_filter(ctx, packs, today, gate=gate), d, v)
 
 
 def denied_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
