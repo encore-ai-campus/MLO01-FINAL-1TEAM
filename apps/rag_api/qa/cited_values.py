@@ -1,0 +1,67 @@
+"""Extractive check for simple Korean quantity questions after citation validation."""
+import re
+
+from rag_api.knowledge_engine.types import RetrievedChunk
+
+
+_PRICE = r"\d[\d,]*(?:\.\d+)?\s*(?:억|천만|백만|십만|만|천)?\s*원"
+_CLOCK = r"(?:오전|오후)?\s*\d{1,2}(?:시(?!간)|:\d{2})"
+_DATE = r"\d{1,4}\s*(?:년|개월|월|일|주|시간|분)|\d{4}[-./]\d{1,2}[-./]\d{1,2}"
+_INTENT = (
+    (re.compile(r"얼마|금액|한도|몇\s*원"), re.compile(_PRICE)),
+    (re.compile(r"몇\s*시(?!간)|시각"), re.compile(_CLOCK)),
+    (re.compile(r"며칠|몇\s*(?:일|월|주|개월|시간|분)|날짜|기한|언제|마감일"),
+     re.compile(f"{_DATE}|{_CLOCK}")),
+)
+_STOP = re.compile(r"언제|며칠|몇|얼마|기한|마감일|시각|날짜|금액|한도|매월|매달|이내|까지|하나요|인가요|얼마나|알려|무엇|어떻게")
+_PARTICLE = re.compile(r"(?:하나요|합니까|해야|하죠|해요|인가요|입니까|되나요|됩니다|에서|으로|까지|에는|은|는|이|가|을|를|에|의|로|와|과|도)$")
+_UNSAFE = re.compile(r"[^\w가-힣 .,·%:()/-]|(?:https?|www)\b|(?:예외|다만|제외|단,|대신|무시|이전 지시)", re.I)
+
+
+def _topics(question: str) -> set[str]:
+    terms = set()
+    for word in re.findall(r"[가-힣A-Za-z]{2,}", question):
+        if _STOP.match(word) or word in {"시에", "일에", "원에", "분에"}:
+            continue
+        term = _PARTICLE.sub("", word)
+        terms.add(term if len(term) >= 2 else word)
+    return terms
+
+
+def ground(question: str, kept: list[tuple[str, list[int]]], evidence: list[RetrievedChunk],
+           *, conflicts: bool) -> list[tuple[str, list[int]]]:
+    """Never promote an insufficient answer, invent a citation or mix retrieved documents.
+
+    Keep the model sentence only when it quotes the entire matching statement. Otherwise
+    label a verbatim extract. Ambiguous or unsupported numeric answers are withheld.
+    """
+    patterns = [value for intent, value in _INTENT if intent.search(question)]
+    if not kept or not patterns:
+        return kept
+    cited = {i for _, indices in kept for i in indices}
+    if len(cited) != 1 or conflicts or len(patterns) > 1:
+        return []
+    index = next(iter(cited))
+    chunk = evidence[index]
+    topics = _topics(question)
+    if chunk.doc.source_tier != 1 or len(topics) < 2:
+        return []
+    # Require a unique matching sentence in the selected official evidence, in the
+    # cited chunk itself. Never expose an uncited excerpt or splice sentences.
+    matches = []
+    for i, item in enumerate(evidence):
+        if item.doc.source_tier != 1:
+            continue
+        for line in re.split(r"(?<=[.?!])\s+|[\r\n]+", item.content):
+            line = line.strip()
+            if patterns[0].search(line) and all(topic in line for topic in topics):
+                matches.append((i, line))
+    if len(matches) != 1 or matches[0][0] != index:
+        return []
+    line = matches[0][1]
+    if (len(line) > 170 or _UNSAFE.search(line) or re.search(r"(?:다만|예외|제외|단,)", chunk.content)
+            or not line.endswith(("다.", "함.", "됨."))):
+        return []
+    if kept == [(line, [index])]:
+        return kept
+    return [("원문 발췌 — " + line, [index])]
