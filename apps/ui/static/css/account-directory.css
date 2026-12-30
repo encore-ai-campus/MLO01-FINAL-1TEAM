@@ -30,6 +30,8 @@
 #people-center .people-tools .select { width: auto; max-width: 65%; }
 #people-center #candidate-recipient { width: 55%; }
 #people-center #people-result:not(:empty) { padding: 12px 18px; margin-bottom: 16px; background: #e6f6ee; color: #135644; }
+#people-center #people-result[data-pending] { background: #fff4dd; color: #784215; overflow-wrap: anywhere; }
+#people-result button { margin-inline: 8px; }
 #people-center .people-directory table[hidden] { display: none; }
 #people-center .people-directory table { width: 100%; }
 #people-center .people-directory label { font-size: 13px; }

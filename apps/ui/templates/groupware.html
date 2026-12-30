@@ -35,7 +35,7 @@
 {% endif %}
       {% if local_login_enabled %}
         {% if authenticated and account %}
-          {% set role_labels = {'employee': '일반 직원', 'new_hire': '신입 사원', 'dept_manager': '부서장', 'admin': '전사 관리자'} %}
+          {% set role_labels = {'employee': '일반 직원', 'new_hire': '신입 사원', 'dept_manager': '부서장', 'admin': '시스템 관리자', 'company_admin': '전사 관리자'} %}
           <span class="guest-nav-link people-badge">{{ account.name }} · {{ role_labels.get(account.role, '임직원') }}</span>
           {% if account.role == 'dept_manager' %}
             <a class="guest-nav-link" href="{{ request.url_for('ui-manager-dashboard') }}">부서 관리</a>

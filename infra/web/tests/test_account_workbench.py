@@ -58,6 +58,8 @@ class AccountWorkbenchTests(TestCase):
                 manager = role in ("admin", "dept_manager")
                 home = self.client.get("/ui/groupware?role=admin")
                 self.assertEqual(home.status_code, 200)
+                if role == "admin":
+                    self.assertIn("Fixture · 시스템 관리자", home.text)
                 self.assertIn('id="open-password-change"', home.text)
                 self.assertNotIn("임베드 스니펫", home.text)
                 self.assertNotIn('class="nav-count"', home.text)
@@ -70,6 +72,14 @@ class AccountWorkbenchTests(TestCase):
                 self.assertNotIn("승인이 완료", page.text)
                 self.assertNotIn('name="password"', page.text)
                 self.assertNotIn('/api/v1/auth/applications', page.text)
+
+    def test_directory_labels_do_not_grant_management_access(self):
+        self.mount_gateway()
+        for role in ("company_admin", "staff_extra"):
+            self.user["role"] = role
+            page = self.client.get("/ui/groupware?workspace=accounts&role=admin")
+            self.assertEqual(page.status_code, 403)
+            self.assertNotIn('id="people-center"', page.text)
 
     def test_legacy_pages_cannot_submit_or_render_provisioning_data(self):
         self.mount_gateway()
