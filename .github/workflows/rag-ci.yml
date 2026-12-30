@@ -22,13 +22,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  unit-test:
-    name: RAG 시험
+  classify:
+    name: Classify RAG and MCP inputs
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       app_image: ${{ steps.scope.outputs.app_image }}
       mcp_ci: ${{ steps.scope.outputs.mcp_ci }}
+      rag_ci: ${{ steps.scope.outputs.rag_ci }}
+      settings_ci: ${{ steps.scope.outputs.settings_ci }}
 
     steps:
       - name: 저장소 가져오기
@@ -67,15 +69,46 @@ jobs:
           fi
           python3 -m unittest "${suites[@]}"
 
+  unit-test:
+    name: RAG 시험
+    needs: classify
+    # Required even when classification fails or the diff is unrelated.
+    if: always() && (github.event_name != 'pull_request' || !cancelled())
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      app_image: ${{ needs.classify.outputs.app_image }}
+    steps:
+      - name: Reject failed or incomplete scope
+        env:
+          SCOPE: ${{ needs.classify.result }}
+          RAG: ${{ needs.classify.outputs.rag_ci }}
+          MCP: ${{ needs.classify.outputs.mcp_ci }}
+          SETTINGS: ${{ needs.classify.outputs.settings_ci }}
+          IMAGE: ${{ needs.classify.outputs.app_image }}
+        run: |
+          set -euo pipefail
+          [[ $SCOPE == success ]]
+          for flag in "$RAG" "$MCP" "$SETTINGS" "$IMAGE"; do
+            [[ $flag == true || $flag == false ]]
+          done
+          [[ $RAG == true || ( $SETTINGS == false && $IMAGE == false ) ]]
+
+      - uses: actions/checkout@v5
+        if: needs.classify.outputs.rag_ci == 'true'
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+          persist-credentials: false
+
       - name: Python 3.14 설치
-        if: steps.scope.outputs.rag_ci == 'true'
+        if: needs.classify.outputs.rag_ci == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.14"
         id: python
 
       - name: Restore shared Python downloads
-        if: steps.scope.outputs.rag_ci == 'true'
+        if: needs.classify.outputs.rag_ci == 'true'
         id: downloads
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -83,21 +116,21 @@ jobs:
           key: services-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements.txt') }}
 
       - name: 의존성 설치
-        if: steps.scope.outputs.rag_ci == 'true'
+        if: needs.classify.outputs.rag_ci == 'true'
         env:
-          SETTINGS: ${{ steps.scope.outputs.settings_ci }}
+          SETTINGS: ${{ needs.classify.outputs.settings_ci }}
         run: |
           set -euo pipefail
           if [[ $SETTINGS == true ]]; then
             bash infra/database/tests/start-fixture.sh "settings-ci-$GITHUB_RUN_ID" &
             fixture=$!
           fi
-          python -m pip install -r requirements.txt
+          python -m pip install --no-compile -r requirements.txt
           python -m pip install --no-deps --require-hashes --only-binary=:all: -r .github/scripts/ci-pytest-requirements.txt
           if [[ $SETTINGS == true ]]; then wait "$fixture"; fi
 
       - name: Exercise current settings API with disposable PostgreSQL
-        if: steps.scope.outputs.settings_ci == 'true'
+        if: needs.classify.outputs.settings_ci == 'true'
         env:
           RAG_TEST_DATABASE_URL: postgresql://postgres:isolated-fixture@127.0.0.1:54329/postgres
           PGPASSWORD: isolated-fixture
@@ -109,19 +142,19 @@ jobs:
           python .github/scripts/check_settings_result.py "$RUNNER_TEMP/settings.xml"
 
       - name: Remove only the settings fixture
-        if: always() && steps.scope.outputs.settings_ci == 'true'
+        if: always() && needs.classify.outputs.settings_ci == 'true'
         run: docker rm -fv "settings-ci-$GITHUB_RUN_ID"
 
       # 쪼개기 시험이 쓰는 KURE-v3 토크나이저. 모델 파일이라 저장소에 두지 않고 고정 판을 받음(경계 계약 3.4)
       - name: 토크나이저 캐시
-        if: steps.scope.outputs.rag_ci == 'true'
+        if: needs.classify.outputs.rag_ci == 'true'
         uses: actions/cache@v4
         with:
           path: ~/kure-v3
           key: kure-v3-tokenizer-5b0494e8-bed0c218
 
       - name: 토크나이저 받기
-        if: steps.scope.outputs.rag_ci == 'true'
+        if: needs.classify.outputs.rag_ci == 'true'
         run: |
           mkdir -p ~/kure-v3
           [ -f ~/kure-v3/tokenizer.json ] || curl -fsSL -o ~/kure-v3/tokenizer.json \
@@ -130,22 +163,24 @@ jobs:
           echo "EMBED_TOKENIZER_PATH=$HOME/kure-v3/tokenizer.json" >> "$GITHUB_ENV"
 
       - name: 시험 (DB 없이, unit·security)
-        if: steps.scope.outputs.rag_ci == 'true'
+        if: needs.classify.outputs.rag_ci == 'true'
         env:
-          SETTINGS: ${{ steps.scope.outputs.settings_ci }}
+          SETTINGS: ${{ needs.classify.outputs.settings_ci }}
         run: |
-          nproc
+          workers=2
+          if (( $(nproc) >= 4 )); then workers=3; fi
+          echo "RAG workers: $workers"
           args=()
           if [[ $SETTINGS == true ]]; then args+=(--ignore=tests/integration/test_api_settings.py); fi
           # Keep all tests from each module together. Never silently replace a lost worker.
           export PYTHONPATH="$PWD/.github/scripts${PYTHONPATH:+:$PYTHONPATH}"
-          pytest -p ci_profile -q -n 2 --dist=loadfile --max-worker-restart=0 "${args[@]}"
+          pytest -p ci_profile -q -n "$workers" --dist=loadfile --max-worker-restart=0 "${args[@]}"
 
       - name: Save shared downloads from the verified protected dev job only
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/dev' && github.ref_protected &&
           !github.event.created && !github.event.deleted && !github.event.forced &&
-          steps.scope.outputs.rag_ci == 'true' && steps.downloads.outputs.cache-hit != 'true'
+          needs.classify.outputs.rag_ci == 'true' && steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/pip
@@ -153,8 +188,8 @@ jobs:
 
   mcp-contract:
     name: MCP 계약 시험
-    needs: unit-test
-    if: needs.unit-test.outputs.mcp_ci == 'true'
+    needs: classify
+    if: needs.classify.outputs.mcp_ci == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

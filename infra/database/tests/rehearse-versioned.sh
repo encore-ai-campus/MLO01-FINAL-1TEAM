@@ -370,6 +370,16 @@ if [[ ${FIRST_ADMIN_CI:-} == required && $admin_checked != true ]]; then
     exit 1
 fi
 if [[ -n ${APP_REHEARSAL_V24_IMAGE:-} || -n ${PIPE_REHEARSAL_V24_IMAGE:-} ]]; then
+    # Only APP CI overlaps image preparation with this disposable migration.
+    # Do not inspect stale/missing tags if the independent checks failed.
+    if [[ -n ${APP_CI_IMAGE_GATE:-} ]]; then
+        deadline=$((SECONDS + 600))
+        until [[ -s $APP_CI_IMAGE_GATE ]]; do
+            (( SECONDS < deadline )) || { echo '::error::Image preparation timed out'; exit 1; }
+            sleep 1
+        done
+        [[ $(<"$APP_CI_IMAGE_GATE") == 0 ]] || { echo '::error::Image verification failed'; exit 1; }
+    fi
     bash infra/database/tests/verify-v24-app-container.sh "$container" "$db" "$plan"
 fi
 applied_before=$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NOT NULL")

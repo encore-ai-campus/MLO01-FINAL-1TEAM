@@ -11,6 +11,10 @@ ROOT = Path(__file__).resolve().parents[2]
 APP = (ROOT / ".github/workflows/app-ci.yml").read_text(encoding="utf8")
 
 
+RAG = (ROOT / ".github/workflows/rag-ci.yml").read_text(encoding="utf8")
+BUILD = ROOT / ".github/scripts/build_rehearsal_images.sh"
+
+
 class Rehearsals(TestCase):
     def test_archived_matrix_and_shared_image_contract(self):
         section = APP.split("\n  legacy:\n")[1].split("\n  validate:\n")[0]
@@ -24,26 +28,41 @@ class Rehearsals(TestCase):
             self.assertIn("bash infra/app/tests/rehearse-deploy.sh " + version, step)
         self.assertIn("needs: [scope, upgrade, legacy]", APP)
         upgrade = APP.split("\n  upgrade:\n")[1].split("\n  legacy:")[0]
-        self.assertIn("build_rehearsal_images.sh", upgrade)
-        self.assertIn("rehearse-deploy.sh v1.12", upgrade)
-        self.assertEqual(upgrade.count("rehearse-versioned.sh --worker upgrade"), 2)
+        for mode in ("with-legacy", "current-only"):
+            self.assertEqual(upgrade.count(f"run: bash .github/scripts/build_rehearsal_images.sh {mode}\n"), 1)
+        for section in (APP, RAG):
+            self.assertNotRegex(section, r"(?m)^\s*(?:- )?continue-on-error\s*:")
+            self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", section)
 
-    def test_either_consumer_failure_blocks_the_upgrade(self):
-        step = APP.split("      - name: Rehearse the existing v1.12")[1].split("\n  legacy:")[0]
-        script = dedent(step.split("run: |\n")[1])
-        # Stub only the two fixture processes, preserving the actual waits.
-        stub = """bash() {
-            case "$1" in
-                infra/app/tests/rehearse-deploy.sh) return "$OLD" ;;
-                infra/database/tests/rehearse-versioned.sh) return "$NEW" ;;
-                *) return 99 ;;
-            esac
-        }
-        """
-        for old, new in (("0", "0"), ("0", "1"), ("2", "0"), ("2", "1")):
-            ret = subprocess.run(["bash", "-c", stub + script], capture_output=True,
-                                 env={**os.environ, "OLD": old, "NEW": new})
-            self.assertEqual(ret.returncode == 0, old == new == "0")
+    def test_validation_wiring(self):
+        job = APP.split("\n  validate:\n")[1].split("\n  monitoring:")[0]
+        self.assertIn("      always() && (github.event_name != 'pull_request' || !cancelled()) &&\n", job)
+        for var, source in (("SCOPE", "scope.result"), ("SELECTED", "scope.outputs.app_ci"),
+                            ("UPGRADE", "upgrade.result"), ("LEGACY", "legacy.result"),
+                            ("SKIP_LEGACY", "scope.outputs.skip_legacy_app")):
+            self.assertIn("          " + var + ": ${{ needs." + source + " }}\n", job)
+        build = BUILD.read_text(encoding="utf8").splitlines()
+        self.assertIn("    bash infra/app/verify-image.sh rag-api:ci || images=$?", build)
+        self.assertIn("    python3 -m unittest discover -s infra/app/tests -v || images=$?", build)
+        self.assertIn("    bash infra/app/tests/rehearse-deploy.sh v1.12 || legacy=$?", build)
+        self.assertIn("        bash infra/database/tests/rehearse-versioned.sh --worker upgrade", build)
+
+    def test_rag_required_job_and_parallel_invocation(self):
+        unit = RAG.split("\n  unit-test:\n")[1].split("\n  mcp-contract:")[0]
+        self.assertIn("    name: RAG 시험\n    needs: classify\n", unit)
+        self.assertIn("    if: always() && (github.event_name != 'pull_request' || !cancelled())\n", unit)
+        self.assertIn("          SCOPE: ${{ needs.classify.result }}\n", unit)
+        self.assertIn('          pytest -p ci_profile -q -n "$workers" --dist=loadfile --max-worker-restart=0 "${args[@]}"\n', unit)
+        self.assertIn("          [[ $SCOPE == success ]]\n", unit)
+        guard = dedent(unit.split("run: |\n", 1)[1].split("\n      - uses:", 1)[0])
+        flags = dict(SCOPE="success", RAG="true", MCP="true", SETTINGS="true", IMAGE="true")
+        for case, ok in [({}, True), (dict(SCOPE="failure"), False), (dict(RAG=""), False),
+                         (dict(RAG="false"), False), (dict(MCP=""), False),
+                         (dict(RAG="false", IMAGE="false", SETTINGS="false"), True)]:
+            check = subprocess.run(["bash", "-c", guard], env={**os.environ, **flags, **case})
+            self.assertEqual(check.returncode == 0, ok, case)
+        self.assertIn("    needs: classify\n    if: needs.classify.outputs.mcp_ci == 'true'", RAG)
+        self.assertIn("needs.unit-test.outputs.app_image == 'true'", RAG)
 
     def test_join_rejects_missing_failed_or_cancelled_checks(self):
         job = APP.split("\n  validate:\n")[1].split("\n  monitoring:")[0]
@@ -59,10 +78,15 @@ class Rehearsals(TestCase):
                                              env={**os.environ, **values, key: result})
                         self.assertEqual(ret.returncode == 0, result == values[key])
 
-    def test_every_image_error_reaches_the_job(self):
-        # Stub Docker even on hosts with a live daemon.
+    def test_upgrade_and_images_propagate_all_failures(self):
+        # No daemon or service. Run the real coordinator with synthetic dependencies.
         with TemporaryDirectory() as tmp:
-            docker = Path(tmp, "docker")
+            root = Path(tmp)
+            for folder in ("infra/database/tests", "infra/app/tests", "apps/rag_shared"):
+                (root / folder).mkdir(parents=True, exist_ok=True)
+            (root / "infra/database/compose.yml").write_text("image: pg@sha256:" + "1" * 64 + "\n")
+            (root / "apps/rag_shared/image_db.py").write_text('print("test")')
+            docker = root / "docker"
             docker.write_text("""#!/usr/bin/env bash
 case "$*" in
   pull*) target=postgres ;;
@@ -73,10 +97,27 @@ esac
 [[ $FAIL != "$target" ]] || exit 17
 """, encoding="utf8")
             docker.chmod(0o700)
-            for fail in ("", "postgres", "APP", "PIPE"):
-                run = subprocess.run(["bash", ".github/scripts/build_rehearsal_images.sh"],
-                                     cwd=ROOT, capture_output=True, text=True,
-                                     env={**os.environ, "FAIL": fail, "PATH": tmp + os.pathsep + os.environ["PATH"]})
-                self.assertEqual(run.returncode, 17 if fail else 0, run.stderr)
-                self.assertCountEqual(re.findall("Rehearsal image (\\w+):", run.stdout),
-                                      ["postgres", "APP", "PIPE"])
+            (root / "infra/app/tests/test_probe.py").write_text(
+                'import os, unittest\nclass Probe(unittest.TestCase):\n'
+                '    def test_probe(self): self.assertNotEqual(os.environ["FAIL"], "tests")\n')
+            (root / "infra/app/tests/rehearse-deploy.sh").write_text('echo consumer; [[ $FAIL != legacy ]]')
+            (root / "infra/app/verify-image.sh").write_text('[[ $FAIL != verify ]]')
+            replay = (ROOT / "infra/database/tests/rehearse-versioned.sh").read_text(encoding="utf8")
+            gate = replay[replay.index('    if [[ -n ${APP_CI_IMAGE_GATE:-}'):replay.index(
+                '    bash infra/database/tests/verify-v24-app-container.sh')]
+            (root / "infra/database/tests/rehearse-versioned.sh").write_text(
+                'set -eu\nsleep() { command sleep 0.02; }\n: "${APP_CI_IMAGE_GATE:?}"\n' + gate + 'echo role-probes; [[ $FAIL != upgrade ]]\n')
+            for fail in ("", "postgres", "APP", "PIPE", "verify", "tests", "legacy", "upgrade"):
+                for mode in ("with-legacy", "current-only"):
+                    with self.subTest(fail=fail, mode=mode):
+                        run = subprocess.run(["bash", str(BUILD), mode], cwd=root,
+                                             capture_output=True, text=True, timeout=15,
+                                             env={**os.environ, "FAIL": fail,
+                                                  "PATH": tmp + os.pathsep + os.environ["PATH"]})
+                        self.assertEqual(run.returncode == 0, not fail or
+                                         (mode == "current-only" and fail == "legacy"), run.stderr)
+                        self.assertCountEqual(re.findall(r"Rehearsal image (\w+):", run.stdout),
+                                              ["postgres", "APP", "PIPE"])
+                        self.assertEqual("role-probes" in run.stdout, fail in ("", "upgrade", "legacy"))
+                        if not fail:
+                            self.assertEqual("consumer" in run.stdout, mode == "with-legacy")
