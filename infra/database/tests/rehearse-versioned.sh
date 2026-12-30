@@ -78,6 +78,15 @@ cleanup() {
     if [[ $status != 0 ]]; then
         find "$state" -name deploy.log -exec grep -HE '^(ERROR|FATAL|DETAIL|HINT):' {} + 2>/dev/null || true
     fi
+    # Aggregate only the fixture's existing counters, never SQL or log content.
+    if [[ $status == 0 && $suite == upgrade ]]; then
+        awk '
+          /^DB_TIMING stage=(backup|restore_ready|restore_verify|rehearse_sql|apply_sql|post_commit) elapsed_ms=[0-9]+ result=(ok|failed)$/ {
+              n[$2]++; total[$2] += substr($3, 12)
+          }
+          END { for (k in n) printf "Fixture %s calls=%d total_ms=%d\n", k, n[k], total[k] }
+        ' "$state"/backup-*/deploy.log || echo "::warning::No fixture timings available"
+    fi
     docker rm -fv "$container" >/dev/null || status=1
     rm -rf -- "$work"
     report "$suite" "$status"
@@ -208,6 +217,7 @@ check_acl_rejection() {
     grep -F "$message" <<<"$output"
 }
 admin_checked=false
+reviewed_checked=false
 for migration in infra/database/migrations/v2.1/*.sql; do
     [[ -f "$migration" ]] || continue
     name=${migration##*/}
@@ -269,6 +279,10 @@ SQL
         # Clone the exact 17-entry LOCAL prefix before any later migrations.
         bash infra/database/tests/rehearse-first-admin.sh "$container" "$work"
         admin_checked=true
+    elif [[ ${FIRST_ADMIN_CI:-} == required && $name == 20261227_02_upload_review_permissions.sql ]]; then
+        # The opt-in proposal must only run on a copy of the full 27-entry prefix.
+        bash infra/database/tests/rehearse-first-admin.sh "$container" "$work" reviewed
+        reviewed_checked=true
     fi
     if [[ $name == 20261208_03_api_rate_limits.sql ]]; then
         PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db"
@@ -369,11 +383,21 @@ SQL
             ;;
     esac
 done
-if [[ ${FIRST_ADMIN_CI:-} == required && $admin_checked != true ]]; then
+if [[ ${FIRST_ADMIN_CI:-} == required && ( $admin_checked != true || $reviewed_checked != true ) ]]; then
     echo '::error::The first administrator exercise was selected but did not run'
     exit 1
 fi
 if [[ -n ${APP_REHEARSAL_V24_IMAGE:-} || -n ${PIPE_REHEARSAL_V24_IMAGE:-} ]]; then
+    # Only APP CI overlaps image preparation with this disposable migration.
+    # Do not inspect stale/missing tags if the independent checks failed.
+    if [[ -n ${APP_CI_IMAGE_GATE:-} ]]; then
+        deadline=$((SECONDS + 600))
+        until [[ -s $APP_CI_IMAGE_GATE ]]; do
+            (( SECONDS < deadline )) || { echo '::error::Image preparation timed out'; exit 1; }
+            sleep 1
+        done
+        [[ $(<"$APP_CI_IMAGE_GATE") == 0 ]] || { echo '::error::Image verification failed'; exit 1; }
+    fi
     bash infra/database/tests/verify-v24-app-container.sh "$container" "$db" "$plan"
 fi
 applied_before=$(psql_fixture -d "$db" -c "SELECT to_regclass('db_release.migration_history') IS NOT NULL")

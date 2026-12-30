@@ -247,7 +247,8 @@ class UiTests(unittest.TestCase):
                         if code == 200:
                             self.assertIn("<form", result.text)
                     if role == "admin":
-                        self.assertIn("Pending &lt;user&gt;", result.text)
+                        self.assertNotIn("Pending", result.text)
+                        self.assertNotIn("fixture", result.text)
 
     def test_account_forms_use_verified_session_and_confine_initial_password(self):
         team = "/account-registration/team"
@@ -339,7 +340,8 @@ class UiTests(unittest.TestCase):
                     accounts = client.get(page, headers=headers)
                     self.assertEqual(accounts.status_code, 200 if available else 404)
                     if available:
-                        self.assertIn('type="submit" disabled', accounts.text)
+                        self.assertNotIn('data-account-action=', accounts.text)
+                        self.assertNotIn('workspace=accounts', accounts.text)
                         self.assertIn("활성화 정책 승인 후", accounts.text)
                     post = client.post(path, data=form, headers=headers)
                     self.assertEqual(post.status_code, 409 if available else 404)
