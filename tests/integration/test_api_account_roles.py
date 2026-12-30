@@ -20,11 +20,11 @@ MOVED = roles_with(ADMIN={"name": "시스템 관리자", "grade_a": ["own_dept"]
 
 
 async def only(owner, client, **settings) -> None:
-    """설정을 저장하고, 시험이 뒤에 만드는 사람 말고는 승인된 계정이 없게 함."""
+    """설정을 저장하고, 시험이 뒤에 만드는 사람 말고는 승인된 계정도 전사 관리자 계정도 없게 함."""
     await add(owner, "setter", "company_admin")
     for key, value in settings.items():
         assert (await put(client, "setter", key, value))[0] == 200
-    await owner.execute("UPDATE user_account SET status = 'inactive'")
+    await owner.execute("UPDATE user_account SET status = 'inactive', role = CASE role WHEN 'company_admin' THEN 'employee' ELSE role END")
 
 
 async def change(client, actor: str, target, role: str, **more) -> tuple[int, dict]:
@@ -58,7 +58,8 @@ def test_who_changes_whom_follows_the_sentences(monkeypatch, rules):
             for chiefs, extra, actor in itertools.product((0, 1, 2), ((), ("LGL",)), actors):
                 if actor.role == "COMPANY_ADMIN" and chiefs == 0:
                     continue
-                await owner.execute("UPDATE user_account SET status = CASE WHEN user_id = $1 AND $3 > 0 OR user_id = $2 AND $3 > 1 THEN 'active' ELSE 'inactive' END WHERE user_id IN ($1, $2)",
+                await owner.execute("UPDATE user_account SET status = CASE WHEN user_id = $1 AND $3 > 0 OR user_id = $2 AND $3 > 1 THEN 'active' ELSE 'inactive' END,"
+                                    " role = CASE WHEN $3 = 0 THEN 'employee' ELSE 'company_admin' END WHERE user_id IN ($1, $2)",
                                     uid("company_admin-a"), uid("company_admin-b"), chiefs)
                 people = [p for p in actors if p.role != "COMPANY_ADMIN"] + [Person("company_admin-a", "COMPANY_ADMIN"), Person("company_admin-b", "COMPANY_ADMIN")][:chiefs]
                 for before, after in itertools.product(roles["roles"], (*roles["roles"], "NOBODY")):
@@ -273,6 +274,30 @@ def test_only_one_first_chief_is_named(monkeypatch):
             answers = await asyncio.gather(change(client, "admin1", "x", "COMPANY_ADMIN"), change(client, "admin2", "y", "COMPANY_ADMIN"))
             assert sorted(code(*got) for got in answers) == ["ROLE_REQUIRED", "ok"], answers
             assert await owner.fetchval("SELECT count(*) FROM user_account WHERE role = 'company_admin' AND status = 'active'") == 1
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status", ["inactive", "pending", "active"])
+def test_an_account_in_any_status_closes_the_first_chief_way(monkeypatch, status):
+    """전사 관리자를 잠그거나 끈 뒤 새 사람을 앉히지 못함. 계정이 아예 없을 때만 열림."""
+    async def run():
+        async with two_apps(monkeypatch) as (owner, client, _):
+            await only(owner, client)
+            for name, role in (("admin", "admin"), ("x", "employee")):
+                await add(owner, name, role)
+            await add(owner, "chief", "company_admin", status=status)
+
+            async def assignable() -> set[str]:
+                r = await client.get("/admin/v1/accounts", headers={"x-actor": "admin"})
+                return {item["role"] for item in r.json()["assignable_roles"]}
+            assert code(*await change(client, "admin", "x", "COMPANY_ADMIN")) == "ROLE_REQUIRED"
+            assert "COMPANY_ADMIN" not in await assignable()
+            assert await owner.fetchval("SELECT role FROM user_account WHERE user_id = $1", uid("x")) == "employee"
+            await later.drain()
+            assert [(line["target"], line["to_role"]) for line in await audits(owner, "acl_denied")] == [(uid("x"), "company_admin")]
+            await owner.execute("UPDATE user_account SET role = 'employee' WHERE user_id = $1", uid("chief"))
+            assert "COMPANY_ADMIN" in await assignable()
+            assert code(*await change(client, "admin", "x", "COMPANY_ADMIN")) == "ok"
     asyncio.run(run())
 
 
