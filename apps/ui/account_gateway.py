@@ -9,7 +9,7 @@ from ui.api_client import SESSION_COOKIE, ApiFailure, call, invalid_response
 ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 READ = re.compile(rf"(?:accounts(?:/candidates)?|applications|(?:accounts|applications)/{ID})")
 WRITE = re.compile(rf"(?:applications|accounts/department-head|accounts/me/password|"
-                   rf"applications/{ID}/(?:approve|reject|cancel)|accounts/{ID}/(?:lock|unlock|deactivate))")
+                   rf"applications/{ID}/(?:approve|reject|cancel)|accounts/{ID}/(?:lock|unlock|deactivate|activate|sync-role|revoke-sessions))")
 
 
 def install(web):

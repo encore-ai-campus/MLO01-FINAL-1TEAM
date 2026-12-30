@@ -22,7 +22,7 @@ BASE = "/api/v1/auth"
 ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 READ = re.compile(rf"(?:accounts(?:/candidates)?|applications|(?:accounts|applications)/{ID})")
 WRITE = re.compile(rf"(?:applications|accounts/department-head|accounts/me/password|"
-                   rf"applications/{ID}/(?:approve|reject|cancel)|accounts/{ID}/(?:lock|unlock|deactivate))")
+                   rf"applications/{ID}/(?:approve|reject|cancel)|accounts/{ID}/(?:lock|unlock|deactivate|activate|sync-role|revoke-sessions))")
 
 
 def allowed(condition):
@@ -118,14 +118,16 @@ async def listing(c, ctl, actor, path, query):
     else:
         allowed(admin)
         rows = await c.fetch("""
-            SELECT u.user_id,u.login_id,u.name,u.dept_code,u.role,
+            SELECT u.user_id,u.login_id,u.name,u.dept_code,u.role,h.position,
                    CASE WHEN l.user_id IS NOT NULL THEN 'locked' ELSE u.status END AS status
             FROM public.user_account u LEFT JOIN upmutok_accounts.account_lock l USING(user_id)
+            LEFT JOIN upmutok_accounts.current_personnel h ON h.recipient=u.user_id AND h.company=$3
+              AND h.login=u.login_id AND h.employee=u.employee_no AND h.department=u.dept_code
             WHERE u.auth_provider='local'
               AND ($1::uuid IS NULL OR u.user_id=$1)
               AND (strpos(lower(u.name),lower($2))>0 OR strpos(lower(u.login_id),lower($2))>0)
             ORDER BY u.name,u.user_id LIMIT 100
-        """, target, query)
+        """, target, query, ctl.company)
     if target:
         if not rows:
             raise ApiError(404, "NOT_FOUND", "대상을 찾을 수 없습니다.")
@@ -207,6 +209,46 @@ async def provision(c, ctl, request, actor, key=None, recipient=None):
     return {"status": "approved"}
 
 
+async def approved_action(c, ctl, actor, target, action, locked):
+    """No requested role or identity comes from the browser. Fail closed without HR."""
+    outcome = "revoked"
+    reference = None
+    if action != "revoke-sessions":
+        row = await c.fetchrow("""
+            SELECT h.*,u.status AS account_status,u.role AS account_role
+            FROM public.user_account u JOIN upmutok_accounts.current_personnel h ON h.recipient=u.user_id
+            JOIN public.department d ON d.dept_code=h.department
+            WHERE u.user_id=$1 AND h.company=$2 AND u.auth_provider='local'
+              AND h.active AND h.hire_date<=current_date AND d.is_active AND u.password_hash IS NOT NULL
+              AND h.department=u.dept_code AND h.employee=u.employee_no AND h.login=u.login_id AND h.name=u.name
+              AND h.manager<>h.recipient AND EXISTS (
+                SELECT FROM public.user_account m WHERE m.user_id=h.manager AND m.status='active'
+                  AND m.role='dept_manager' AND m.dept_code=h.department AND m.auth_provider='local' FOR SHARE)
+            FOR SHARE OF h,d
+        """, target, ctl.company)
+        require(row and not locked and row["role"] in ACCOUNT_POLICY.staff_targets)
+        if action == "activate":
+            require(row["account_status"] == "inactive" and row["account_role"] == row["role"])
+            outcome = "active"
+        else:
+            require(action == "sync-role" and row["account_status"] == "active"
+                    and row["account_role"] == "new_hire" and row["role"] == "employee")
+            outcome = "updated"
+        consume = getattr(ctl, "consume_change", None)
+        require(callable(consume))
+        profile = Profile(**{k: row[k] for k in Profile.__annotations__})
+        reference = await consume(c, profile, action, actor["user_id"])
+        require(isinstance(reference, UUID) and reference.int)
+        await c.execute("UPDATE public.user_account SET role=$2,status='active' WHERE user_id=$1",
+                        target, row["role"])
+    await c.execute("""
+        UPDATE upmutok_auth.session SET revoked_at=clock_timestamp(),token_hash=NULL
+        WHERE user_id=$1 AND revoked_at IS NULL AND token_hash IS NOT NULL
+    """, target)
+    await _audit(c, target, reference, action, actor["user_id"])
+    return {"status": outcome}
+
+
 async def transition(c, ctl, actor, target, action):
     allowed(actor["user_id"] != target)
     await c.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", f"upmutok-login-user:{target}")
@@ -215,6 +257,8 @@ async def transition(c, ctl, actor, target, action):
     """, target)
     require(row)
     locked = await c.fetchval("SELECT true FROM upmutok_accounts.account_lock WHERE user_id=$1", target)
+    if action in ("activate", "revoke-sessions", "sync-role"):
+        return await approved_action(c, ctl, actor, target, action, locked)
     if action == "lock":
         require(row["status"] == "active" and not locked)
         await c.execute("INSERT INTO upmutok_accounts.account_lock(user_id,actor) VALUES($1,$2)",

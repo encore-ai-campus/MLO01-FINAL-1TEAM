@@ -14,7 +14,7 @@ import asyncpg
 import bcrypt
 
 from rag_api.auth.login import COOKIE, LoginService, digest
-from rag_api.auth.managed_accounts import decide, provision, submit
+from rag_api.auth.managed_accounts import decide, provision, submit, transition
 
 from exercise import fixture_options
 from migrate_v21 import pending, read_plan
@@ -159,7 +159,55 @@ async def exercise_resubmission(c, pool, admin):
             JOIN upmutok_accounts.password_setup_token t ON t.token_id=a.approval
             WHERE a.id=$1 AND a.approval=$2 AND a.status='approved' AND t.user_id=$3
         """, current, fresh, person.recipient) == 1
+        if action == "cancel":
+            fresh_password = secrets.token_urlsafe(24)
+            await consume(c, ctl, ctl.proof, password=fresh_password, confirmation=fresh_password)
+            await exercise_changes(c, ctl, actor, person)
     print("PASS rejected/cancelled, stale only, overlap and late import, withdrawal rollback, audited replacement, one issuance")
+
+
+async def exercise_changes(c, ctl, actor, person):
+    target = person.recipient
+
+    async def change(action):
+        async with c.transaction():
+            return await transition(c, ctl, actor, target, action)
+
+    async def deny(action):
+        try:
+            await change(action)
+        except EnrollmentBlocked:
+            return
+        raise AssertionError("Action without matching HR approval")
+
+    await c.execute("""
+        INSERT INTO upmutok_auth.session(user_id,token_hash,created_at,last_seen,expires_at)
+        VALUES ($1,$2,now(),now(),now()+interval '10 minutes')
+    """, target, secrets.token_bytes(32))
+    assert (await change("revoke-sessions"))["status"] == "revoked"
+    assert not await c.fetchval("SELECT true FROM upmutok_auth.session WHERE user_id=$1 AND revoked_at IS NULL", target)
+    await change("lock")
+    await deny("activate")
+    await change("unlock")
+    await change("deactivate")
+    await deny("activate")
+
+    async def reviewed(conn, profile, action, administrator):
+        assert profile == person and administrator == actor["user_id"]
+        return uuid4()
+
+    ctl.consume_change = reviewed
+    assert (await change("activate"))["status"] == "active"
+    await deny("activate")
+    await deny("sync-role")
+    await c.execute("UPDATE public.user_account SET role='new_hire' WHERE user_id=$1", target)
+    assert (await change("sync-role"))["status"] == "updated"
+    await deny("sync-role")
+    assert await c.fetchval("""
+        SELECT count(*) FROM public.auth_audit_log WHERE target_user_id=$1
+        AND detail_json->>'event' IN ('sync-role','activate','revoke-sessions')
+    """, target) == 3
+    print("PASS session revocation, lock, HR-required activation and role reconciliation, audit")
 
 
 async def run(name):
