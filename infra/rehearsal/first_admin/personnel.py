@@ -55,6 +55,32 @@ class Directory:
         return selected
 
 
+@dataclass(frozen=True, repr=False)
+class ReviewPacket:
+    # Supplied by an independent trusted approval adapter, never by form fields.
+    approval: UUID
+    snapshot: Profile
+    designation: UUID
+    identity_policy: UUID
+    delivery_policy: UUID
+    recovery_policy: UUID
+
+
+def require_review(authority, reference, profile):
+    """Resolve current policy from the trusted adapter, never from a client."""
+    try:
+        packet = authority.reviewed_packet(reference)
+        if (not isinstance(packet, ReviewPacket) or packet.approval != reference
+                or packet.snapshot != profile
+                or not all(isinstance(k, UUID) and k.int for k in (
+                    packet.designation, packet.identity_policy, packet.delivery_policy,
+                    packet.recovery_policy))):
+            raise Refused()
+    except Exception:
+        raise Refused("Incomplete or stale policy and personnel review") from None
+    return packet
+
+
 async def bind_profile(conn, uid, profile, *, reserve=False):
     """Called under the existing account table lock. One company per isolated DB."""
     if not conn.is_in_transaction():

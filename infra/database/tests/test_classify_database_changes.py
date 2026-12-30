@@ -22,7 +22,7 @@ class DatabaseChangeTests(TestCase):
             sql.parent.mkdir(parents=True)
             sql.write_text("select 1")
             self.assertEqual(first_admin_scope([ADMIN_DIR + "personnel.py"], root), "required")
-            for name in ("personnel.py", "exercise_personnel.py"):
+            for name in ("personnel.py", "exercise_personnel.py", "exercise_reviewed.py"):
                 (lab / name).unlink()
                 with self.assertRaises(ValueError):
                     first_admin_scope([ADMIN_DIR + name], root)
