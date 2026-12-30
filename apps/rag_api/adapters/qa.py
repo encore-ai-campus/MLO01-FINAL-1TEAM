@@ -1,4 +1,6 @@
 """REST와 MCP에서 같은 승인 사용자 QA 실행 경로를 사용합니다."""
+import time
+
 from fastapi import Request
 
 from rag_api.adapters.rest.deps import pii_block
@@ -47,9 +49,10 @@ async def run_qa(request: Request, ctx: AuthContext, body: QARequest, trace_id: 
 
 
 def _count(trail: AnswerTrail, answered: QAResponse | None) -> None:
-    """`answered` 는 내보내는 답변. 기록을 못 써 503 이 되면 답하지 않은 것이라 None. LLM 의 실패는 그때도 셈(LLM 을 살피는 수라서)."""
+    """`answered` 는 내보내는 답변. 기록을 못 써 503 이 되면 답하지 않은 것이라 None. LLM 의 실패는 그때도 셈(LLM 을 살피는 수라서).
+    시간은 사용자가 기다린 만큼이라 기록을 저장한 시간까지 듦. 답변 기록의 `ms.total` 은 답을 만든 시간."""
     llm_error = trail.llm_error if trail.llm != "none" else None  # LLM 을 두지 않은 회사의 대체 응답은 장애가 아님(qa.md 6절)
-    metrics.answer_finished(trail.ms["total"] / 1000, answered and answered.result, llm_error)
+    metrics.answer_finished(time.monotonic() - trail.started, answered and answered.result, llm_error)
 
 
 def _audit_denials(pool, trail: AnswerTrail, asked: trail_store.Asked, trace_id: str) -> None:

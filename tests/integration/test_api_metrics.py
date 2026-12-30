@@ -1,4 +1,5 @@
 """서버의 지표: 실제 앱에서 그 일이 일어나면 늘고, 아무 일도 없으면 그대로이고, 고장 나도 답이 같음. 번호 · 사람 · 글은 없음."""
+import asyncio
 import json
 import re
 import socket
@@ -200,6 +201,30 @@ def test_waiting_for_an_llm_place_is_timed(app_account, monkeypatch):
             assert without_stages(await grown(client, act)) == ANSWERED | {
                 ("rag_qa_llm_slot_wait_seconds_count",): 1, ("rag_qa_fallback_total", "LLM_TIMEOUT"): 1}
         app_account(run, llm=LLMClient)
+
+
+@pytest.mark.parametrize("saved", [True, False])
+def test_the_time_of_an_answer_includes_saving_its_record(app_account, monkeypatch, saved):
+    """저장이 응답 앞이라 사용자는 그만큼 더 기다림. 답변 기록의 `ms.total` 은 답을 만든 시간 그대로."""
+    save, made = trail_store._save, []
+
+    async def slow(conn, versions, trail, asked):
+        made.append(trail.ms["total"] / 1000)
+        await asyncio.sleep(0.5)
+        if not saved:
+            raise OSError
+        await save(conn, versions, trail, asked)
+    monkeypatch.setattr(trail_store, "_save", slow)
+    spent = lambda: metrics.QA_SECONDS._sum.get()
+
+    async def run(client, conn):
+        before = spent()
+        response = await client.post("/api/v1/qa/answers", json={"question": QUESTION}, headers=headers(LOGIN["fin"]))
+        assert response.status_code == (200 if saved else 503)
+        assert spent() - before >= made[0] + 0.49
+        if saved:
+            assert await conn.fetchval("SELECT (run->'ms'->>'total')::int FROM answer_run") == round(made[0] * 1000)
+    app_account(run)
 
 
 def test_an_answer_is_recorded_before_it_is_counted(app_account, monkeypatch):
