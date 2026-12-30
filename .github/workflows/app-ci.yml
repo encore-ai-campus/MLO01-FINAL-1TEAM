@@ -61,32 +61,19 @@ jobs:
           fi
           python3 .github/scripts/classify_changes.py "$BASE" "$HEAD"
 
-  validate:
+  upgrade:
     needs: scope
-    # Preserve failed-scope reporting, but let superseded PR jobs stop.
-    if: >-
-      always() && (github.event_name != 'pull_request' || !cancelled()) &&
-      (needs.scope.result != 'success' || needs.scope.outputs.app_ci == 'true')
+    if: needs.scope.outputs.app_ci == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-
     steps:
-      - name: Require a successful change classification
-        env:
-          SCOPE_RESULT: ${{ needs.scope.result }}
-        run: test "$SCOPE_RESULT" = success
-
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Build API image
-        run: |
-          features=$(python3 -I apps/rag_shared/image_db.py APP)
-          docker build --build-arg "DB_FEATURES=$features" \
-            -f infra/app/Dockerfile \
-            -t rag-api:ci .
+      - name: Prepare APP, PIPE and the pinned PostgreSQL image
+        run: bash .github/scripts/build_rehearsal_images.sh
 
       - name: Validate Compose and image
         run: bash infra/app/verify-image.sh rag-api:ci
@@ -94,12 +81,47 @@ jobs:
       - name: Verify pull deployment safety
         run: python3 -m unittest discover -s infra/app/tests -v
 
-      - name: Rehearse the existing v1.12 consumer
+      - name: Verify the built APP and PIPE contracts in the isolated upgrade fixture
+        if: needs.scope.outputs.skip_legacy_app == 'true'
+        run: |
+          APP_REHEARSAL_V24_IMAGE=rag-api:ci PIPE_REHEARSAL_V24_IMAGE=upmutok-pipe:db-ci \
+            bash infra/database/tests/rehearse-versioned.sh --worker upgrade
+
+      - name: Rehearse the existing v1.12 consumer alongside the isolated upgrade
         if: needs.scope.outputs.skip_legacy_app != 'true'
-        run: bash infra/app/tests/rehearse-deploy.sh v1.12
+        run: |
+          set -euo pipefail
+          # v1.12 must also reject this exact current APP image. Its Compose
+          # network, DB and tags are independent of the offline upgrade DB.
+          bash infra/app/tests/rehearse-deploy.sh v1.12 &
+          consumer=$!
+          APP_REHEARSAL_V24_IMAGE=rag-api:ci PIPE_REHEARSAL_V24_IMAGE=upmutok-pipe:db-ci \
+            bash infra/database/tests/rehearse-versioned.sh --worker upgrade &
+          upgrade=$!
+          old_rc=0 new_rc=0
+          wait "$consumer" || old_rc=$?
+          wait "$upgrade" || new_rc=$?
+          echo "v1.12 exit=$old_rc; upgrade exit=$new_rc"
+          [[ $old_rc == 0 && $new_rc == 0 ]]
+
+  legacy:
+    # Each consumer owns a fresh host, including Compose names, ports and DB.
+    needs: scope
+    if: needs.scope.outputs.app_ci == 'true' && needs.scope.outputs.skip_legacy_app != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        contract: [v2.2, v2.1]
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Rehearse the reviewed v2.2 consumer and its v2.3 compatibility
-        if: needs.scope.outputs.skip_legacy_app != 'true'
+        if: needs.scope.outputs.skip_legacy_app != 'true' && matrix.contract == 'v2.2'
         run: |
           set -euo pipefail
           legacy=$(mktemp -d)
@@ -108,16 +130,8 @@ jobs:
           docker build -f "$legacy/infra/app/Dockerfile" -t rag-api:v22-ci "$legacy"
           APP_REHEARSAL_IMAGE=rag-api:v22-ci bash infra/app/tests/rehearse-deploy.sh v2.2
 
-      - name: Verify the built APP and PIPE contracts in the isolated upgrade fixture
-        run: |
-          set -euo pipefail
-          features=$(python3 -I apps/rag_shared/image_db.py PIPE)
-          docker build --build-arg "DB_FEATURES=$features" -f infra/pipeline/Dockerfile -t upmutok-pipe:db-ci .
-          APP_REHEARSAL_V24_IMAGE=rag-api:ci PIPE_REHEARSAL_V24_IMAGE=upmutok-pipe:db-ci \
-            bash infra/database/tests/rehearse-versioned.sh --worker upgrade
-
       - name: Rehearse the pre-cutover v2.1 consumer
-        if: needs.scope.outputs.skip_legacy_app != 'true'
+        if: needs.scope.outputs.skip_legacy_app != 'true' && matrix.contract == 'v2.1'
         run: |
           set -euo pipefail
           legacy=$(mktemp -d)
@@ -127,6 +141,29 @@ jobs:
           cd "$legacy"
           docker build -f infra/app/Dockerfile -t rag-api:ci .
           bash infra/app/tests/rehearse-deploy.sh v2.1
+
+  validate:
+    needs: [scope, upgrade, legacy]
+    if: >-
+      always() && (github.event_name != 'pull_request' || !cancelled()) &&
+      (needs.scope.result != 'success' || needs.scope.outputs.app_ci != 'false')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every selected rehearsal
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          SELECTED: ${{ needs.scope.outputs.app_ci }}
+          UPGRADE: ${{ needs.upgrade.result }}
+          SKIP_LEGACY: ${{ needs.scope.outputs.skip_legacy_app }}
+          LEGACY: ${{ needs.legacy.result }}
+        run: |
+          set -euo pipefail
+          [[ $SCOPE == success && $SELECTED == true && $UPGRADE == success ]]
+          case "$SKIP_LEGACY:$LEGACY" in
+            false:success|true:skipped) ;;
+            *) echo "::error::Unexpected legacy rehearsal result"; exit 1 ;;
+          esac
 
   monitoring:
     needs: scope
