@@ -2,12 +2,14 @@
 import asyncio
 import json
 import re
+from typing import Literal
 from uuid import UUID
 
 import asyncpg
 from fastapi import APIRouter, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from rag_shared.auth_context import unauthenticated
 from rag_shared.errors import ApiError
@@ -209,6 +211,14 @@ async def provision(c, ctl, request, actor, key=None, recipient=None):
     return {"status": "approved"}
 
 
+class StaffProgression(BaseModel):
+    """The only supported HR progression, independent of the acting administrator."""
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    current: Literal["new_hire"]
+    approved: Literal["employee"]
+
+
 async def approved_action(c, ctl, actor, target, action, locked):
     """No requested role or identity comes from the browser. Fail closed without HR."""
     outcome = "revoked"
@@ -229,10 +239,15 @@ async def approved_action(c, ctl, actor, target, action, locked):
         require(row and not locked and row["role"] in ACCOUNT_POLICY.staff_targets)
         if action == "activate":
             require(row["account_status"] == "inactive" and row["account_role"] == row["role"])
+            role = row["account_role"]
             outcome = "active"
         else:
-            require(action == "sync-role" and row["account_status"] == "active"
-                    and row["account_role"] == "new_hire" and row["role"] == "employee")
+            require(action == "sync-role" and row["account_status"] == "active")
+            try:
+                progression = StaffProgression(current=row["account_role"], approved=row["role"])
+            except ValidationError:
+                raise EnrollmentBlocked() from None
+            role = progression.approved
             outcome = "updated"
         consume = getattr(ctl, "consume_change", None)
         require(callable(consume))
@@ -240,7 +255,7 @@ async def approved_action(c, ctl, actor, target, action, locked):
         reference = await consume(c, profile, action, actor["user_id"])
         require(isinstance(reference, UUID) and reference.int)
         await c.execute("UPDATE public.user_account SET role=$2,status='active' WHERE user_id=$1",
-                        target, row["role"])
+                        target, role)
     await c.execute("""
         UPDATE upmutok_auth.session SET revoked_at=clock_timestamp(),token_hash=NULL
         WHERE user_id=$1 AND revoked_at IS NULL AND token_hash IS NOT NULL

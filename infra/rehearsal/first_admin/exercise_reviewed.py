@@ -200,6 +200,15 @@ async def exercise_changes(c, ctl, actor, person):
     assert (await change("activate"))["status"] == "active"
     await deny("activate")
     await deny("sync-role")
+    # A reverse HR transition must be rejected before any approval is consumed.
+    async with c.transaction():
+        assert await c.execute(
+            "UPDATE upmutok_accounts.current_personnel SET role='new_hire' WHERE recipient=$1", target
+        ) == "UPDATE 1"
+        await deny("sync-role")
+        assert await c.fetchval("SELECT role FROM public.user_account WHERE user_id=$1", target) == person.role
+        await c.execute("UPDATE upmutok_accounts.current_personnel SET role=$2 WHERE recipient=$1",
+                        target, person.role)
     await c.execute("UPDATE public.user_account SET role='new_hire' WHERE user_id=$1", target)
     assert (await change("sync-role"))["status"] == "updated"
     await deny("sync-role")
