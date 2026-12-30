@@ -21,7 +21,7 @@ SCREENS = {
                         ("GET", "/admin/v1/ontology/candidates"), ("GET", f"/admin/v1/ontology/candidates/{USERS[0]}"), ("POST", f"/admin/v1/ontology/candidates/{USERS[0]}/approve"), ("POST", f"/admin/v1/ontology/candidates/{USERS[0]}/reject")],
     "review_feedback": [("GET", "/admin/v1/feedback"), ("GET", f"/admin/v1/feedback/{USERS[0]}"), ("PATCH", f"/admin/v1/feedback/{USERS[0]}")],
     "export_golden": [("GET", "/admin/v1/feedback/golden-candidates/export")],
-    "manage_packs": [("GET", "/admin/v1/packs"), ("PUT", "/admin/v1/packs/active")],
+    "manage_packs": [("GET", "/admin/v1/packs"), ("PUT", "/admin/v1/packs/active"), ("POST", "/admin/v1/packs/reauth")],
     "edit_dept_questions": [("PUT", "/admin/v1/departments/NONE/ojt-questions")],
     "edit_public_questions": [("PUT", "/admin/v1/ojt/public-questions")],
 }
