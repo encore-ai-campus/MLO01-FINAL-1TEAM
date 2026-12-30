@@ -11,6 +11,7 @@ from rag_api.contracts.search import ArchiveHit, ArchiveSearchRequest, ArchiveSe
 from rag_api.documents.service import HEAD_CHARS, header_allows, version_level
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, visible_set
 from rag_shared.current_version import today_kst
+from rag_shared.policy.protection import Gate, Shield, read_shield, withheld
 from rag_shared.source_check import is_nonempty_title
 from rag_shared.sql import Sql, render
 from rag_shared.tokenize import tokenize_ko
@@ -197,7 +198,7 @@ ORDER BY inputs.n
 
 
 def archive_where(req: ArchiveSearchRequest, ctx: AuthContext, today: date) -> Sql:
-    where = acl_predicate(ctx, active_packs(ctx, False), today, exclude_grade_a=True)
+    where = acl_predicate(ctx, active_packs(ctx, False), today, gate=Gate.DERIVE)
     if req.doc_id is not None:
         where += Sql(" AND d.doc_id = $?", (req.doc_id,))
     if req.as_of_date is not None:
@@ -211,7 +212,7 @@ def candidate_query(req: ArchiveSearchRequest, ctx: AuthContext, today: date, ch
                   where=archive_where(req, ctx, today), head_chars=HEAD_CHARS, query=req.query)
 
 
-def body_start(row, depts: list[str] | None, own: list[str]) -> tuple[int, dict] | None:
+def body_start(row, depts: list[str] | None, shield: Shield | None) -> tuple[int, dict] | None:
     """Where the body starts and the header read once for every check; None when the version stays closed."""
     head = row["head"]
     try:
@@ -220,9 +221,9 @@ def body_start(row, depts: list[str] | None, own: list[str]) -> tuple[int, dict]
         return None
     if head.startswith(("---\n", "---\r")) and not meta:
         return None  # The opener exists, but there is no readable header within HEAD_CHARS.
-    if version_level(meta, row["security_level"]) == "A":
+    if withheld(version_level(meta, row["security_level"])):
         return None
-    if not row["is_current"] and not header_allows(head, depts, own, row["security_level"], meta):
+    if not row["is_current"] and not header_allows(head, depts, shield, row["security_level"], meta):
         return None
     return len(head) - len(tail) + 1, meta  # PostgreSQL substr is 1-based.
 
@@ -280,7 +281,7 @@ def chunk_snippet(content: str, tokens: list[str], snippet_chars: int) -> str:
             + ("…" if right < len(content) else ""))
 
 
-async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, own, snippet_chars) -> list[ArchiveHit]:
+async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, shield, snippet_chars) -> list[ArchiveHit]:
     """Versions with chunks, best first; header and title checks run in that order only until `limit` versions pass."""
     where = archive_where(req, ctx, today)
     sql, args = render(CHUNK_SQL, where=where, lexemes=lexemes)
@@ -292,7 +293,7 @@ async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, own, snippet
         allowed = []
         for row in rows:
             row = {**row, "head": heads[row["version_id"]]}
-            if (header := body_start(row, depts, own)) is None:
+            if (header := body_start(row, depts, shield)) is None:
                 continue
             meta = header[1]
             # shortcut: 제목에만 있는 흔한 말은 후보 판마다 머리말을 읽어 판 수에 비례함, 2단계에서 제목 몫 끝 위치를 저장하면 SQL 로 거름
@@ -311,12 +312,12 @@ async def chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, own, snippet
     return hits
 
 
-async def text_hits(conn, req, ctx, today, depts, own, snippet_chars, limit, chunkless) -> list[ArchiveHit]:
+async def text_hits(conn, req, ctx, today, depts, shield, snippet_chars, limit, chunkless) -> list[ArchiveHit]:
     """Versions searched in their text: those without chunks, or every version when the query has no tokens."""
     sql, args = candidate_query(req, ctx, today, chunkless)
     allowed = {}
     for row in await conn.fetch(sql, *args):
-        if (header := body_start(row, depts, own)) is not None:
+        if (header := body_start(row, depts, shield)) is not None:
             allowed[row["version_id"]] = (row, header[0])
     if not allowed:
         return []
@@ -331,7 +332,7 @@ async def search(pool, req: ArchiveSearchRequest, ctx: AuthContext, trace_id: st
                  *, today: date | None = None) -> ArchiveSearchResponse:
     today = today or today_kst()
     depts = visible_set(ctx)
-    own = [code for code in (ctx.dept_code, *ctx.extra_depts) if code]
+    shield = read_shield(ctx)
     tokens = tokenize_ko(req.query)  # The chunk tsv unit, as in the basic search; no dictionary expansion.
     results = []
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
@@ -340,7 +341,7 @@ async def search(pool, req: ArchiveSearchRequest, ctx: AuthContext, trace_id: st
         await conn.execute("SET LOCAL plan_cache_mode = force_custom_plan")
         lexemes = await conn.fetchval(LEXEMES_SQL, " ".join(tokens)) if tokens else []
         if lexemes:
-            results = await chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, own, snippet_chars)
+            results = await chunk_hits(conn, req, ctx, today, tokens, lexemes, depts, shield, snippet_chars)
         if len(results) < req.limit:  # Versions with chunks come first, so skipping this when they fill `limit` keeps the result.
-            results += await text_hits(conn, req, ctx, today, depts, own, snippet_chars, req.limit - len(results), bool(lexemes))
+            results += await text_hits(conn, req, ctx, today, depts, shield, snippet_chars, req.limit - len(results), bool(lexemes))
     return ArchiveSearchResponse(results=results, status=Status(), trace_id=trace_id)

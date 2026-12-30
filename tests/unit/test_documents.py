@@ -12,6 +12,7 @@ import pytest
 from asgi_client import request
 from fastapi import Request
 
+from rag_api.audit import later
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.documents import service
@@ -22,6 +23,7 @@ from rag_api.main import create_app
 from rag_api.rules import values
 from rag_api.shared.config import Config
 from rag_api.settings.display import DisplaySettings
+from rag_shared.policy.protection import Shield
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.version_header import split_header
 
@@ -89,7 +91,7 @@ class Engine:
     def __init__(self, graph=None):
         self.graph, self.calls, self.todays, self.cfg = graph, [], [], Config(database_url="x")
 
-    async def procedure_graph(self, doc_ids, ctx, *, today):
+    async def procedure_graph(self, doc_ids, ctx, *, today, gate):
         self.calls.append(doc_ids)
         self.todays.append(today)
         return [GraphItem(doc_ids[0], self.graph)] if self.graph else []
@@ -105,7 +107,7 @@ def view(pool, c=FIN, doc_id="D", doc_version=None, chunk_id=None, engine=None, 
             return await service.view(engine or Engine(), pool, DISPLAY, RULES, doc_id, doc_version, chunk_id, c, "doc-test",
                                       ip="10.0.0.1", today=TODAY, **kw)
         finally:
-            await service.drain()  # 감사는 응답 뒤에 써짐: 끝까지 기다린 뒤 줄을 봄
+            await later.drain()  # 감사는 응답 뒤에 써짐: 끝까지 기다린 뒤 줄을 봄
     return asyncio.run(go())
 
 
@@ -186,7 +188,7 @@ def test_split_header():
     ("---\nallowed_depts: [\n---\n", ["ALL_EMP"], False),             # YAML 오류
 ])
 def test_header_allows(head, depts, allowed):
-    assert header_allows(head, depts) is allowed
+    assert header_allows(head, depts, Shield("A", ())) is allowed
 
 
 A_HEAD = "---\ndoc_id: D\nallowed_depts: [{}]\nsecurity_level: A\n---\n# 제목\n"
@@ -208,7 +210,7 @@ A_HEAD = "---\ndoc_id: D\nallowed_depts: [{}]\nsecurity_level: A\n---\n# 제목\
 ])
 def test_header_allows_admin_for_a_grade_version(head, own, doc_level, allowed):
     """판 머리말의 등급이 A 면 ADMIN 도 자기 부서가 그 판 머리말의 allowed_depts 에 있어야 열림(14차 회신 2절 1번, 계약 4.14)."""
-    assert header_allows(head, None, own, doc_level) is allowed
+    assert header_allows(head, None, Shield("A", tuple(own)), doc_level) is allowed
 
 
 LONG_A_HEAD = "---\ndoc_id: D\nallowed_depts: [HR]\nsecurity_level: A\nreview_reason: " + "x" * 4300 + "\n---\n# 제목\n"
@@ -225,8 +227,8 @@ LONG_A_HEAD = "---\ndoc_id: D\nallowed_depts: [HR]\nsecurity_level: A\nreview_re
 def test_unreadable_header_closes_even_for_admin_whatever_the_current_level(head, doc_level):
     """머리말이 있는데 못 읽으면 그 판의 등급을 몰라 닫힘: 지금 문서가 C급으로 내려와도 A급이던 판이 ADMIN 에게 열리지 않음."""
     assert len(LONG_A_HEAD) > service.HEAD_CHARS
-    assert header_allows(head, None, ["FIN", "HR"], doc_level) is False
-    assert header_allows(head, ["PUBLIC", "ALL_EMP", "HR"], ["HR"], doc_level) is False
+    assert header_allows(head, None, Shield("A", ("FIN", "HR")), doc_level) is False
+    assert header_allows(head, ["PUBLIC", "ALL_EMP", "HR"], Shield("A", ("HR",)), doc_level) is False
 
 
 def test_long_a_grade_header_is_closed_to_admin_in_view_and_versions_list():
@@ -242,12 +244,12 @@ def test_long_a_grade_header_is_closed_to_admin_in_view_and_versions_list():
 def test_readable_header_without_level_uses_the_documents_level():
     """읽었는데 security_level 이 없거나 A~D 밖이면 지금 문서의 등급(계약 1.2·4.14): 옛 판이 문서 등급 A 면 막히고 아니면 열림."""
     for head in (HEAD.format("HR"), "---\ndoc_id: D\nsecurity_level: Z\nallowed_depts: [HR]\n---\n", "---\ndoc_id: D\nsecurity_level:\nallowed_depts: [HR]\n---\n"):
-        assert header_allows(head, None, ["FIN"], "A") is False and header_allows(head, None, ["FIN"], "C") is True
+        assert header_allows(head, None, Shield("A", ("FIN",)), "A") is False and header_allows(head, None, Shield("A", ("FIN",)), "C") is True
 
 
 def test_header_allows_non_admin_ignores_own_depts_and_level():
-    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "HR"], ["HR"], "A") is True  # 일반은 열람 집합과 겹치면
-    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "FIN"], ["FIN"], "A") is False
+    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "HR"], Shield("A", ("HR",)), "A") is True  # 일반은 열람 집합과 겹치면
+    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "FIN"], Shield("A", ("FIN",)), "A") is False
 
 
 # --- 열기: 현행·이전 버전·조항 위치·배지·흐름도 ------------------------------------------------------------------
@@ -474,7 +476,7 @@ def test_department_label_of_active_pack_wins_in_403():
 async def _deny_with(departments):
     with pytest.raises(ApiError) as e:
         await service._deny(Pool(denied=denied()), FIN, departments, RULES, "HR-1", None, "doc-test", None, TODAY)
-    await service.drain()
+    await later.drain()
     return e.value
 
 
@@ -606,7 +608,7 @@ def test_responses_do_not_wait_for_the_audit_write_but_the_row_is_written_eventu
         await asyncio.sleep(0)
         assert pool.started == 1  # 쓰기는 이미 시작됨
         pool.release.set()
-        await service.drain()
+        await later.drain()
         return e.value, pool.audit
     for kind, status in (("doc", 403), ("version", 404)):
         err, rows = asyncio.run(go(FIN, kind))
@@ -630,7 +632,7 @@ def test_success_and_admin_a_denial_return_before_audit_insert(denied):
         await asyncio.sleep(0)
         assert pool.started == 1 and pool.audit == []
         pool.release.set()
-        await service.drain()
+        await later.drain()
         assert [row[0] for row in pool.audit] == ["acl_denied" if denied else "doc_view"]
     asyncio.run(go())
 
@@ -639,26 +641,26 @@ def test_audit_writes_run_at_most_AUDIT_CONCURRENCY_at_a_time():
     async def go():
         pool = SlowAuditPool(denied=denied(True))
         pool.release = asyncio.Event()
-        for i in range(service.AUDIT_CONCURRENCY + 5):
+        for i in range(later.AUDIT_CONCURRENCY + 5):
             with pytest.raises(ApiError):  # 감사를 기다리게 되돌린 변형에서 멈추지 않고 실패하게 시간 상한
                 await asyncio.wait_for(service.view(Engine(), pool, DISPLAY, RULES, f"HR-{i}", None, None, FIN, f"doc-{i}", ip=None,
                                                     today=TODAY), 1)
         for _ in range(5):
             await asyncio.sleep(0)
-        assert pool.started == service.AUDIT_CONCURRENCY  # 나머지는 기다림
+        assert pool.started == later.AUDIT_CONCURRENCY  # 나머지는 기다림
         pool.release.set()
-        await service.drain()
+        await later.drain()
         return len(pool.audit)
-    assert asyncio.run(go()) == service.AUDIT_CONCURRENCY + 5  # 그래도 모두 써짐
+    assert asyncio.run(go()) == later.AUDIT_CONCURRENCY + 5  # 그래도 모두 써짐
 
 
 def test_audit_task_references_are_released_when_done():
     async def go():
         with pytest.raises(ApiError):
             await service.view(Engine(), Pool(denied=denied(True)), DISPLAY, RULES, "HR-1", None, None, FIN, "doc-t", ip=None, today=TODAY)
-        await service.drain()
+        await later.drain()
         await asyncio.sleep(0)
-        return len(service._pending)
+        return len(later._pending)
     assert asyncio.run(go()) == 0
 
 
@@ -688,16 +690,16 @@ def lifespan_events(monkeypatch, drain):
     async def create_pool(dsn, **kw):
         return ClosingPool(kw)
 
-    async def recording_drain():
+    async def recording_drain(limit_s):
         events.append("drain")
-        await drain()
+        await drain(limit_s)
     monkeypatch.setattr(main.asyncpg, "create_pool", create_pool)
-    monkeypatch.setattr(service, "drain", recording_drain)
+    monkeypatch.setattr(main, "drain", recording_drain)
     return run, events
 
 
 def test_lifespan_drains_audit_writes_before_closing_the_pool(monkeypatch):
-    async def done():
+    async def done(limit_s):
         pass
     run, events = lifespan_events(monkeypatch, done)
     run()
@@ -705,9 +707,10 @@ def test_lifespan_drains_audit_writes_before_closing_the_pool(monkeypatch):
 
 
 def test_lifespan_does_not_wait_forever_for_audit_writes(monkeypatch):
-    async def never():
-        await asyncio.sleep(3600)
-    run, events = lifespan_events(monkeypatch, never)
+    async def with_a_stuck_write(limit_s):
+        later.write_later(Pool(), "doc_view", "doc-test", lambda conn: asyncio.sleep(3600))
+        await later.drain(limit_s)
+    run, events = lifespan_events(monkeypatch, with_a_stuck_write)
     monkeypatch.setattr(main, "AUDIT_DRAIN_S", 0.05)
 
     def stuck(*_):

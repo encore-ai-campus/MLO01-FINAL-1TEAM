@@ -32,7 +32,7 @@ from rag_pipeline.storage import (
     same_archive_uri,
     store_error_code,
 )
-from rag_shared.policy_settings import POLICY_SQL
+from rag_shared.policy_settings import STORED_SQL
 
 BASE_TIME = datetime(2026, 12, 2, 10, 0, 0, tzinfo=timezone.utc)
 
@@ -814,15 +814,13 @@ def test_archive_version_412_resolves_and_reads_once_outside_transaction(caplog)
                 self.in_tx = False
 
         async def fetchval(self, sql, *args):
-            if sql == POLICY_SQL:
-                return None  # 보존 설정 행 없음 → 기본값
             return 1
 
         async def fetchrow(self, sql, *args):
             return {"version_id": vid, "doc_version": doc_version}
 
         async def fetch(self, sql, *args):
-            return list(chunks)
+            return [] if sql == STORED_SQL else list(chunks)  # 보존 설정 행 없음 → 기본값
 
         async def execute(self, sql, *args):
             self.updates.append(args)
@@ -983,14 +981,14 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
             yield
 
         async def fetchval(self, sql, *args):
-            if sql == POLICY_SQL:
-                return None  # 보존 설정 행 없음 → 기본값
             return 1
 
         async def fetchrow(self, sql, *args):
             return {"version_id": vid, "doc_version": "v1.0"}
 
         async def fetch(self, sql, *args):
+            if sql == STORED_SQL:
+                return []  # 보존 설정 행 없음 → 기본값
             if "ARCHIVE_CANDIDATES" in sql or "document_version v" in sql:
                 return [{"version_id": vid, "doc_version": "v1.0"}]
             return [{"chunk_id": "IT-FIN-001::v1.0::c001", "chunk_index": 1, "section_path": "제1조", "content": "본문"}]
@@ -1033,8 +1031,6 @@ def test_storage_errors_preserve_original_cause_name_for_operational_logs(caplog
             return []
 
         async def fetchval(self, sql, *args):
-            if sql == POLICY_SQL:
-                return None  # 보존 설정 행 없음 → 기본값
             return 0
 
         async def execute(self, sql, *args):

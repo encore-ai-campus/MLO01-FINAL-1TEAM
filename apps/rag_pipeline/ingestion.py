@@ -11,7 +11,8 @@ import contextlib
 import hashlib
 import re
 import uuid
-from collections.abc import AsyncIterator, Collection, Mapping
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import asdict
 from typing import Annotated, Any, Literal
 
 import asyncpg
@@ -32,22 +33,18 @@ from rag_shared import audit
 from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
-from rag_shared.errors import ApiError, ErrorDetail, error_responses
-from rag_shared.policy import GRADE_A
+from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
+from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
+from rag_shared.policy.protection import is_outside
 from rag_shared.policy_settings import DEFAULTS, request_policy
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
+from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
 from rag_shared.source_check import DOC_ID, ID_PREFIX, SOURCE_ORG_MAX, WHOLE, security_level, validate_source
 from rag_shared.source_header import invalid, with_header
 from rag_shared.upload_formats import FORMATS, FormatName, shown
-from rag_shared.workflow_policy import (
-    DocumentWorkflowPolicy,
-    can_start_upload,
-    can_use_upload_mode,
-    evaluate_upload,
-    request_workflow_policy as _workflow_policy,  # 요청에 고정한 스냅샷의 값
-)
+from rag_shared.workflow_policy import evaluate_upload, upload_review_policy  # 요청에 고정한 스냅샷의 값
 
 FORM_DOC_ID = re.compile(r"(IT|STD|BM)-[A-Z0-9_]+-[0-9]{3,}")  # 화면이 머리말 없는 새 문서에 직접 넣은 ID 의 형식
 SOURCE_TYPE = {"benchmark_reference": "benchmark"}  # 접수 기록 source_type ← 문서 종류. 나머지는 같은 이름(15차 2절 5번)
@@ -140,10 +137,22 @@ def _can_see(ctx: AuthContext, existing: DocInfo | None) -> bool:
     """이 요청자에게 있는 문서인지. 관리자는 열람 부서(소속 · 겸직)에 들지 않은 A급만 볼 수 없음(16차 4절 #2)."""
     if existing is None:
         return False
-    if ctx.role == "ADMIN" and existing.security_level != GRADE_A:
-        return True
-    whole = set() if ctx.role == "ADMIN" else set(WHOLE)
-    return bool({ctx.dept_code, *ctx.extra_depts, *whole} & set(existing.allowed_depts))
+    if ctx.role == "ADMIN":
+        return not is_outside(ctx, existing.security_level, existing.allowed_depts)
+    return bool({ctx.dept_code, *ctx.extra_depts, *WHOLE} & set(existing.allowed_depts))
+
+
+def _check_unchanged(meta: dict[str, Any], level: str, existing: DocInfo) -> None:
+    """새 판은 소관 부서와 열람 값을 바꾸지 못함(관리자도). 소관 부서(15차 2절 3번) · 열람 값(16차 4절 #8)은 관리 화면에서 먼저 바꿈.
+    `level` 은 적지 않은 등급을 문서 값으로 채운 것(워커가 문서 값으로 씀)."""
+    changed = []
+    if meta["dept_owner"] != existing.dept_owner:
+        changed.append("DATA:DEPT_OWNER_CHANGED")
+    if set(meta["allowed_depts"]) != set(existing.allowed_depts) or level != existing.security_level:
+        changed.append("DATA:ACL_CHANGED")
+    if changed:  # 소관 부서만이면 전과 같은 문구
+        what = "·".join({"DATA:DEPT_OWNER_CHANGED": "소관 부서", "DATA:ACL_CHANGED": "열람 값"}[c] for c in changed)
+        raise invalid(changed, f"{what}{'를' if what.endswith('부서') else '을'} 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
 
 
 def _check_access(
@@ -151,68 +160,38 @@ def _check_access(
     mode: str,
     meta: dict[str, Any],
     existing: DocInfo | None,
-    policy: DocumentWorkflowPolicy,
-    source_format: str,
-    review_formats: Collection[str],  # 늘 검수로 보낼 형식
+    policy: UploadReviewPermissions,
+    always_review: bool,
 ) -> tuple[bool, dict[str, Any]]:
     """409·404·403·422 및 검수 필요 여부(requires_review) · 접수 범위.
     볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 관리자도 열람 부서(소속 · 겸직)에 들지 않은 A급 문서는 404
-    (16차 4절 #2). 문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄(단, 허용되지 않은 문서 유형·등급은 403 선차단).
+    (16차 4절 #2). 문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄(단, 소관 부서 말고도 규칙에 없으면 403 이 먼저).
     정책 판정과 새 판의 소관 부서 · 열람 값 불변 검사를 거쳐 `requires_review` 와 접수 때 확정한 열람 범위
     (`security_level` · `allowed_depts`, 등급을 적지 않은 새 판은 그때 문서 등급)를 돌려줍니다. 워커는 이 범위보다 넓게 게시하지 않음."""
-    rule = policy.upload.roles[ctx.role]
-    if mode == "new":
-        if meta["doc_type"] not in rule.allowed_doc_types:
-            raise _UploadDenied(403, "ROLE_REQUIRED", "이 역할은 해당 문서 유형을 업로드할 수 없습니다.", "role_required")
-        if security_level(meta) not in rule.allowed_security_levels:
-            raise _UploadDenied(403, "ROLE_REQUIRED", "이 역할은 해당 보안 등급을 지정할 수 없습니다.", "role_required")
-        if existing:
-            raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
     if mode == "new_version" and not _can_see(ctx, existing):
-        reason = "grade_a_denied" if existing and existing.security_level == GRADE_A else "not_found"
+        reason = "grade_a_denied" if existing and is_outside(ctx, existing.security_level, existing.allowed_depts) else "not_found"
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
-    if mode == "new_version" and existing is not None and meta.get("security_level") in (None, ""):
-        eff_sec_level = existing.security_level
-    else:
-        eff_sec_level = security_level(meta)
-    # new_version 에서는 기존 문서의 소관·유형·등급 권한을 먼저 확인한 뒤(타 부서/허용 밖 유형 → 403),
-    # 본인 소관 문서의 소관 부서·ACL 변경 시도만 422(DATA:DEPT_OWNER_CHANGED / DATA:ACL_CHANGED)로 돌려줌.
-    decision = evaluate_upload(
-        policy,
-        ctx,
-        mode=mode,
-        doc_type=meta["doc_type"],
-        sec_level=eff_sec_level,
-        dept_owner=existing.dept_owner if mode == "new_version" and existing is not None else meta["dept_owner"],
-        existing_dept_owner=existing.dept_owner if existing else None,
-        existing_doc_type=existing.doc_type if existing else None,
-        existing_sec_level=existing.security_level if existing else None,
-        existing_has_pending_review=existing.has_pending_review if existing else False,
-        source_format=source_format,
-        review_formats=review_formats,
-    )
-    if not decision.allowed and decision.http_status == 403:
-        raise _UploadDenied(403, decision.error_code, decision.message, decision.audit_reason or "role_required")
-    if mode == "new_version" and existing is not None:
-        changed = []  # 관리자도. 소관 부서(15차 2절 3번) · 열람 값(16차 4절 #8)은 관리 화면에서 먼저 바꿈
-        if meta["dept_owner"] != existing.dept_owner:
-            changed.append("DATA:DEPT_OWNER_CHANGED")
-        level = meta.get("security_level")  # 적지 않은 등급은 문서 값을 이어받음(워커가 문서 값으로 씀)
-        if set(meta["allowed_depts"]) != set(existing.allowed_depts) or (
-            level not in (None, "") and str(level) != existing.security_level
-        ):
-            changed.append("DATA:ACL_CHANGED")
-        if changed:  # 소관 부서만이면 전과 같은 문구
-            what = "·".join({"DATA:DEPT_OWNER_CHANGED": "소관 부서", "DATA:ACL_CHANGED": "열람 값"}[c] for c in changed)
-            raise invalid(changed, f"{what}{'를' if what.endswith('부서') else '을'} 바꾸려면 관리 화면에서 먼저 바꾼 뒤 올립니다.")
-    if not decision.allowed:
-        raise ApiError(decision.http_status, decision.error_code, decision.message)
-    return decision.requires_review, {"security_level": eff_sec_level, "allowed_depts": list(meta["allowed_depts"])}
+    now = existing if mode == "new_version" else None
+    level = now.security_level if now is not None and meta.get("security_level") in (None, "") else security_level(meta)
+    answer = evaluate_upload(policy, granted(ctx, policy.rules), {**meta, "security_level": level}, now and asdict(now), always_review)
+    if mode == "new" and existing and answer.refused != "role_required":
+        raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
+    if answer.refused:
+        raise _UploadDenied(403, "ROLE_REQUIRED", NOT_ALLOWED, answer.refused)
+    if now is not None:  # 권한을 먼저 봄: 남의 부서 문서면 422 가 아니라 403
+        _check_unchanged(meta, level, now)
+    if answer.waiting:
+        raise ApiError(409, "CONFLICT", "이미 검수 대기 중인 판이 있습니다. 기존 검수 처리 후 다시 올려 주세요.")
+    return answer.requires_review, {"security_level": level, "allowed_depts": list(meta["allowed_depts"])}
+
+
+def _granted(request: Request, ctx: AuthContext) -> Granted:
+    return granted(ctx, upload_review_policy(request).rules)
 
 
 async def _uploader(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
-    if not can_start_upload(_workflow_policy(request), ctx):
-        raise ApiError(403, "ROLE_REQUIRED", "문서 업로드 권한이 없습니다.")
+    if not permitted(_granted(request, ctx), *UPLOADS.values()):
+        raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
     return ctx
 
 
@@ -244,8 +223,8 @@ def form_values(form: FormData) -> dict[str, Any]:
 
 
 async def _revision_target(request: Request, ctx: AuthContext, doc_id: str) -> DocInfo | None:
-    """머리말 없는 개정의 대상 문서. 업로드 방식이 막힌 역할과 문서 ID 가 아닌 글은 조회하지 않음(뒤의 검사가 지금 응답으로 거부)."""
-    if not can_use_upload_mode(_workflow_policy(request), ctx, "new_version") or not DOC_ID.fullmatch(doc_id):
+    """머리말 없는 개정의 대상 문서. 새 판을 올릴 수 없는 사람과 문서 ID 가 아닌 글은 조회하지 않음(뒤의 검사가 지금 응답으로 거부)."""
+    if not permitted(_granted(request, ctx), Action.UPLOAD_VERSION) or not DOC_ID.fullmatch(doc_id):
         return None
     return await request.app.state.lookup_doc(doc_id)
 
@@ -337,17 +316,17 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     if mode == "new_version" and meta["doc_id"] != target:
         raise invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
     intake, tid, uploader = request.app.state.intake, trace_id(request), str(ctx.user_id)
-    policy = _workflow_policy(request)
-    if not can_use_upload_mode(policy, ctx, mode):
+    if not permitted(_granted(request, ctx), UPLOADS[mode]):
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,
             "http_status": 403, "reason": "role_required", "actor_role": ctx.role.lower(),
         })
-        raise ApiError(403, "ROLE_REQUIRED", "이 역할은 해당 업로드 방식을 사용할 수 없습니다.")
+        raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
     if not assign and not revising:  # 머리말 없는 개정은 위에서 조회함
         existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
-        requires_review, accepted_scope = _check_access(ctx, mode, meta, existing, policy, source_format, formats.review)
+        requires_review, accepted_scope = _check_access(
+            ctx, mode, meta, existing, upload_review_policy(request), always_review=source_format in formats.review)
     except _UploadDenied as e:
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,

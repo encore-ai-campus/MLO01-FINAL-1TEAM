@@ -18,10 +18,12 @@ from rag_api.knowledge_engine.types import DiscoverHint
 from rag_api.qa import prompt, rewrite, service
 from rag_api.qa.prompt import LLMAnswer, MULTITURN_SYSTEM_APPENDIX, SYSTEM_PROMPT
 from rag_api.qa.rewrite import RewriteOutput, novel_tokens, rule_rewrite, sanitize_history, should_rewrite
+from rag_api.qa.trail import AnswerTrail
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_api.shared.llm import LLMClient
 from rag_shared.cleanse import PII_BLOCK
+from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 from test_embed_egress import (EMBED_URL, HISTORY_SCOPE, PREV_MARK, QUESTION_SCOPE, REMOTE, embed_policy_spy, embed_rule,
@@ -29,7 +31,7 @@ from test_embed_egress import (EMBED_URL, HISTORY_SCOPE, PREV_MARK, QUESTION_SCO
 from test_engine import FakePorts, row
 from test_external_llm import config as ext_config, response as ext_response, with_transport
 from test_qa import (
-    FIN, REAL_TAGS, RULES, SETTINGS, TODAY, AuditPool, FakeEngine, assert_inert, chunk, conflict, result, user,
+    FIN, REAL_TAGS, RULES, SETTINGS, TODAY, FakeEngine, assert_inert, chunk, conflict, result, user,
 )
 
 REAL_TAGS_MULTITURN = [
@@ -53,18 +55,10 @@ def _stats(monkeypatch):
 HISTORY = DEFAULTS["qa_history"]
 
 
-def _ask(engine, llm=None, ctx=FIN, *, pool=None, pii_block=PII_BLOCK, history_policy=HISTORY, **req):
-    async def go():
-        try:
-            return await service.answer(
-                engine, llm, RULES, dataclasses.replace(SETTINGS, pii_block=pii_block, history=history_policy),
-                QARequest(**req), ctx, "qa-mt-test", TODAY,
-                pool=pool or AuditPool(), ip="127.0.0.1",
-            )
-        finally:
-            from rag_api.documents.service import drain
-            await drain()
-    return asyncio.run(go())
+def _ask(engine, llm=None, ctx=FIN, *, trail=None, pii_block=PII_BLOCK, history_policy=HISTORY, **req):
+    return asyncio.run(service.answer(
+        engine, llm, RULES, dataclasses.replace(SETTINGS, pii_block=pii_block, history=history_policy),
+        QARequest(**req), ctx, "qa-mt-test", TODAY, trail=trail or AnswerTrail()))
 
 
 def _turn(role: str, content: str) -> ConversationTurn:
@@ -264,16 +258,16 @@ def test_08_turn2_unauthorized_and_grade_a_zero_leak():
     """시나리오 8: Turn 2 비권한/A급 doc_ids 요청 시 즉시 차단 + Rewrite 0회 호출 + 감사 기록."""
     engine = FakeEngine(result([chunk("A")]), visible=set(), hidden={"HR-SECRET": "A"})
     llm = FakeLLM(rewrite_reply={"standalone_query": "should-not-run", "is_followup": True})
-    pool = AuditPool()
+    trail = AnswerTrail()
     r = _ask(
-        engine, llm, pool=pool,
+        engine, llm, trail=trail,
         question="그럼 급여 기준은?",
         doc_ids=["HR-SECRET"],
         history=[_turn("user", "연차 규정은?")],
     )
     assert r.result == "insufficient_evidence"
     assert len(llm.rewrite_calls) == 0 and len(llm.calls) == 0 and len(engine.queries) == 0
-    assert len(pool.rows) == 1 and "grade_a_denied" in str(pool.rows[0])
+    assert [d["reason"] for d in trail.denied] == ["grade_a_denied"]
 
 
 def test_09_external_rewrite_strips_assistant_turns():
@@ -391,7 +385,7 @@ def test_12_conversation_history_tag_escape_and_500char_inert():
 
 
 def test_13_from_ojt_multiturn_excludes_grade_a():
-    """시나리오 13: from_ojt=True 멀티턴에서 retrieve·visible_doc_ids·procedure_graph 모두 exclude_grade_a=True."""
+    """시나리오 13: from_ojt=True 멀티턴에서 retrieve·visible_doc_ids·procedure_graph 모두 Gate.DERIVE."""
     c = chunk("FIN-1", lexemes=tokenize_ko("법인카드 정산 한도"))
     engine = FakeEngine(result([c]), visible={"FIN-1"})
     llm = FakeLLM(rewrite_reply={"standalone_query": "법인카드 정산 한도", "is_followup": True})
@@ -403,9 +397,9 @@ def test_13_from_ojt_multiturn_excludes_grade_a():
         from_ojt=True,
     )
     assert r.result == "answered"
-    assert engine.queries[0].exclude_grade_a is True
-    assert engine.visible_exclude_a == [True]
-    assert engine.graph_exclude_a == [True]
+    assert engine.queries[0].gate is Gate.DERIVE
+    assert engine.visible_gates == [Gate.DERIVE]
+    assert engine.graph_gates == [Gate.DERIVE]
 
 
 # --- 14~17. 폴백 · TransferPolicy · rule_rewrite · 하위 호환 ------------------------------------------------
@@ -590,7 +584,7 @@ def test_18_query_analysis_union_case_status_procedure_depts_hints_laws(monkeypa
     monkeypatch.setattr(ontology, "_current", ontology.OntologyDictionary("fp", ()))
     ports = FakePorts()
     asyncio.run(ports.engine().retrieve(
-        RetrievalQuery("법인카드 정산 기한은? 그럼 금액 한도는?", with_laws=True, law_text="그럼 금액 한도는?"),
+        RetrievalQuery("법인카드 정산 기한은? 그럼 금액 한도는?", with_laws=True, law_text="그럼 금액 한도는?", gate=Gate.READ),
         HR, today=D1,
     ))
     assert ports.calls["law_keyword"] == (D1, "금액 한도", 15)

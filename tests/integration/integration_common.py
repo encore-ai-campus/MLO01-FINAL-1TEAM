@@ -150,12 +150,20 @@ INCREMENTS = {
         "SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('public.document_version')"
         " AND attname = 'convert_warnings' AND NOT attisdropped)"
     ),
+    "20261226_03_narrow_document_access": (
+        "SELECT to_regprocedure('public.fn_narrow_document_access(character varying,text,text[])') IS NOT NULL"
+    ),
+    "20261226_04_answer_record": "SELECT to_regclass('public.answer_run') IS NOT NULL",
+    "20261227_01_document_permissions": "SELECT to_regprocedure('public.fn_check_setting_document_permissions(jsonb)') IS NOT NULL",
+    "20261227_02_upload_review_permissions": "SELECT to_regprocedure('public.fn_check_setting_upload_review_permissions(jsonb)') IS NOT NULL",
 }
 FORMATS = "20261226_01_upload_formats"
 # 소유자 역할로 넣는 증분(소유자 확인 문이 지금 함수 · 표의 소유자 = 실행 역할을 봄)
 OWNER_INCREMENTS = ("20261208_04_pipeline_intake_audit", "20261220_02_audit_policy_ojt_actions", "20261223_01_retention_policy",
                     "20261223_02_system_setting_checks", "20261223_05_stored_value_checks",
-                    "20261225_01_request_limits_check", "20261225_02_scheduled_jobs", "20261225_03_law_sync", FORMATS)
+                    "20261225_01_request_limits_check", "20261225_02_scheduled_jobs", "20261225_03_law_sync", FORMATS,
+                    "20261226_03_narrow_document_access", "20261226_04_answer_record", "20261227_01_document_permissions",
+                    "20261227_02_upload_review_permissions")
 SETTING_CHECKS = "20261223_02_system_setting_checks"
 VALUE_CHECKS = "20261223_05_stored_value_checks"
 LIMIT_CHECKS = "20261225_01_request_limits_check"

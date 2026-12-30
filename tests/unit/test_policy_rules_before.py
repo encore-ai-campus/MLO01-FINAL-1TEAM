@@ -11,11 +11,12 @@ import pytest
 from pydantic import ValidationError
 
 from rag_api.auth.context import AuthContext
-from rag_api.documents.admin.common import _non_outside_grade_a_sql, _validate_grade_depts
+from rag_api.documents.admin.common import _validate_grade_depts
 from rag_api.shared.reasons import check_reason
 from rag_shared.cleanse import protect_pii, reason_pii
 from rag_shared.errors import ApiError
 from rag_shared.policy import approval_scope_fits, denial_reason
+from rag_shared.policy.protection_sql import not_outside_sql
 from rag_shared.policy_settings import DEFAULTS
 from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared import source_check
@@ -37,11 +38,11 @@ def test_approval_scope_fits_moved_without_change_and_old_name_still_exported():
         source_check.no_such_name  # noqa: B018
 
 
-def test_non_outside_grade_a_sql_renders_the_same_text_and_args():
+def test_not_outside_sql_renders_the_same_text_and_args():
     for dept, extra, text, args in BEFORE["non_outside_grade_a_sql"]:
         ctx = AuthContext(principal_type="user", status="ACTIVE", role="DEPT_MANAGER", dept_code=dept, extra_depts=extra,
                           active_pack="base", snapshot_at=datetime(2026, 12, 21, tzinfo=UTC))
-        sql = _non_outside_grade_a_sql(ctx, "d")
+        sql = not_outside_sql(ctx, "d")
         assert (sql.text, [list(a) for a in sql.args]) == (text, args)
 
 

@@ -111,6 +111,7 @@ Evidence = VisibleEvidence | DeptHiddenEvidence | HiddenEvidence
 class FeedbackDetail(ReviewListItem):
     answer: str | None = Field(description="못 보는 A급 · 머리말 손상 · 계보 미확인 인용이 하나라도 있으면 null")
     evidence: list[Evidence]
+    answer_trace_id: str | None = Field(description="신고한 답변의 trace_id(감사 조회의 `trace_id` 로 찾음). 이어지지 않은 신고는 null")
 
 
 class FeedbackDetailResponse(FeedbackDetail):

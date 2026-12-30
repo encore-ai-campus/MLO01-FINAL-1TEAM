@@ -7,9 +7,9 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 
 
 def test_registry_lists_optional_keys_with_defaults():
-    assert list(KEYS) == ["document_workflow_policy", "admin_features", "feedback_policy", "input_pii_policy",
+    assert list(KEYS) == ["upload_review_permissions", "admin_features", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -35,6 +35,14 @@ def test_defaults_match_current_behavior():
     assert DEFAULTS["document_terms"].turn_on_after_grade_a is False
     assert DEFAULTS["law_sync"].model_dump(mode="json") == {"enabled": True, "extra_law_ids": [], "excluded_law_ids": []}
     assert DEFAULTS["upload_formats"].model_dump(mode="json") == FORMATS
+    assert DEFAULTS["answer_record"].model_dump(mode="json") == {"mode": "all", "pending_hours": 24, "keep_days": 90}
+    # 규칙의 칸이 늘면 여기서 실패함: 뒤 단계의 칸은 그 단계의 키의 하위 모델에만 더함(옛 앱이 저장된 값을 못 읽음)
+    every = {"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"], "security_levels": ["A", "B", "C", "D"]}
+    states = ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify", "set_discoverable"]
+    assert DEFAULTS["document_permissions"].model_dump(mode="json") == {"rules": [
+        {"who": {"roles": ["ADMIN"], "depts": ["*"], "users": ["*"]}, "scope": "all", **every,
+         "actions": [*states, "rollback", "reactivate", "update_acl", "change_owner"]},
+        {"who": {"roles": ["DEPT_MANAGER"], "depts": ["*"], "users": ["*"]}, "scope": "own_dept", **every, "actions": states}]}
 
 
 FORMATS = {"allowed": ["md", "docx", "hwpx", "pdf"], "review": ["docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60}
@@ -183,3 +191,19 @@ def test_law_sync_accepts_law_and_rule_numbers():
 def test_law_sync_rejects_what_the_db_check_rejects(raw):
     with pytest.raises(ValidationError):
         parse_setting("law_sync", raw)
+
+
+RECORD = {"mode": "feedback_only", "pending_hours": 24, "keep_days": 90}
+
+
+@pytest.mark.parametrize("change", [{"mode": "off"}, {"pending_hours": 1, "keep_days": 7}, {"pending_hours": 168, "keep_days": 365}])
+def test_answer_record_accepts_the_ends(change):
+    assert parse_setting("answer_record", RECORD | change).model_dump(mode="json") == RECORD | change
+
+
+@pytest.mark.parametrize("raw", [
+    *({k: v for k, v in RECORD.items() if k != name} for name in RECORD), RECORD | {"typo": 1}, RECORD | {"mode": "some"}, RECORD | {"mode": None},
+    *(RECORD | {"pending_hours": v} for v in (0, 169, "24", 24.0, True)), *(RECORD | {"keep_days": v} for v in (6, 366, None))])
+def test_answer_record_rejects_what_the_db_check_rejects(raw):
+    with pytest.raises(ValidationError):
+        parse_setting("answer_record", raw)
