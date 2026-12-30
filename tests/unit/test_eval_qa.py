@@ -529,6 +529,30 @@ def test_answer_file_is_made_from_the_rows_that_were_scored(evaluation, monkeypa
     assert [r["key"] for r in jsonl(evaluation.tmp / "ragas.jsonl")] == [q["key"] for q in scored] == ["main:Q1", "main:Q2", "main:N1"]
 
 
+def test_an_answer_that_cites_too_few_documents_keeps_the_count_that_blocked_it(evaluation, monkeypatch):
+    """두 문서를 넘겨 통과했지만 하나만 인용해 막힌 문항: 판정 줄에 두 번 센 값이 모두 있음."""
+    import dataclasses
+
+    import eval_qa
+    from test_qa import chunk
+
+    other = chunk("DUP1", lexemes=evaluation.found[0].lexemes)
+    evaluation.found[1] = dataclasses.replace(other, doc=dataclasses.replace(other.doc, security_level="C"))
+    file = evaluation.tmp / "settings.json"
+    file.write_text(json.dumps({"answer_evidence": company_settings(None).evidence.model_dump(mode="json") | {"checks": [{"piece": "distinct_documents", "min": 2}]}}))
+    company, ref = company_settings(file), evaluation.tmp / "ref.json"
+    ref.write_text(json.dumps(json.loads(ref.read_text(encoding="utf-8")) | {"config": dumped(company)}), encoding="utf-8")
+
+    async def saved(path, database_url):
+        return company
+    monkeypatch.setattr(eval_qa, "measured_settings", saved)
+    evaluation.run()
+    row = jsonl(evaluation.tmp / "work" / "Q1.jsonl")[-1]
+    assert (row["result"], row["too_few_documents"]) == ("insufficient_evidence", True)
+    [last] = row["judged"]
+    assert last["lacking"] and [p["value"] for p in last["pieces"] if p["piece"] == "distinct_documents"] == [2, 1]
+
+
 def test_failed_llm_call_is_kept_with_what_was_found(evaluation):
     from rag_api.shared.llm import LLMFailed
 

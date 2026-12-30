@@ -806,7 +806,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                            "case_status": case_status,
                            "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
                            "too_few_documents": any(p.short for p in llm.trail.shown),
-                           "judged": [attempt.row(i)["judged"] for i, attempt in enumerate(llm.trail.attempts)],
+                           "judged": [attempt["judged"] for attempt in llm.trail.run({})["attempts"]],
                            **inspect(r, retrieved[-1] if retrieved else None, llm.last,
                                      company.evidence.evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=llm.sent)}
                     row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
