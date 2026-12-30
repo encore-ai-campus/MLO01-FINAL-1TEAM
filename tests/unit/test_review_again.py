@@ -28,8 +28,12 @@ class Conn:
         return [{"setting_key": name, "val": json.dumps(self.stored[name]), "version": 1} for name in names if name in self.stored]
 
 
-def on(account, new=NEW, now=None, override=None, **stored) -> bool:
-    return asyncio.run(review_is_on(Conn(account, **stored), SimpleNamespace(uploaded_by=uuid.UUID(int=1), trace_id="t-5"), new, now, override))
+def on(account, new=NEW, now=None, override=None, seen=None, **stored) -> bool:
+    """`seen` 은 접수 때 작업 행에 남긴 것 가운데 지금과 다른 것. 적지 않으면 그사이 바뀐 것이 없음."""
+    kept = {"accepted_role": account and account["role"], "accepted_doc_type": now and now["doc_type"],
+            "accepted_scope": {"security_level": (now or new).get("security_level"), "allowed_depts": ["FIN"]}} | (seen or {})
+    job = SimpleNamespace(uploaded_by=uuid.UUID(int=1), trace_id="t-5", **kept)
+    return asyncio.run(review_is_on(Conn(account, **stored), job, new, now, override))
 
 
 @pytest.mark.parametrize("now", [None, NEW], ids=["new", "version"])
@@ -45,6 +49,21 @@ def test_it_answers_as_the_intake_does(now):
                          ids=["unknown or inactive", "demoted", "moved", "a role the settings do not know"])
 def test_who_may_not_upload_it_any_more_is_reviewed(account):
     assert on(account, upload_review_permissions=OFF) is True
+
+
+@pytest.mark.parametrize("now, seen", [
+    (None, {"accepted_role": "admin"}), (NEW, {"accepted_role": "admin"}), (NEW, {"accepted_doc_type": "ojt_guide"}),
+    (NEW, {"accepted_scope": {"security_level": "A", "allowed_depts": ["FIN"]}}), (NEW, {"accepted_scope": {"security_level": "C", "allowed_depts": ["ALL_EMP"]}}),
+    (None, {"accepted_role": None}), (NEW, {"accepted_role": None}), (NEW, {"accepted_doc_type": None}), (NEW, {"accepted_scope": None}),
+    (None, {"accepted_doc_type": "official_policy"}),  # 새 판으로 접수했는데 문서가 없음
+], ids=["role, new", "role", "kind", "grade was A", "grade was C", "no role, new", "no role", "no kind", "no grade", "document gone"])
+def test_what_changed_since_the_intake_is_reviewed_even_if_it_may_be_published_at_once(now, seen):
+    assert on(CHIEF, now=now) is False
+    assert on(CHIEF, now=now, seen=seen) is True
+
+
+def test_a_kind_the_uploader_changes_is_not_a_change_of_the_document():
+    assert on(CHIEF, NEW | {"doc_type": "ojt_guide"}, NEW) is False
 
 
 def test_a_document_he_cannot_see_any_more_is_reviewed():

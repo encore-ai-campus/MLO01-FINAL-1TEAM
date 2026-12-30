@@ -59,6 +59,14 @@ def fake_vec(text: str) -> list[float]:
     return [x / n for x in v]
 
 
+async def intake_basis(conn, uploader, doc_id: str) -> dict:
+    """접수 API 가 작업 행에 남기는 것(`Reservation` 의 칸): 올린 사람의 역할, 새 판이면 그때 문서의 종류와 열람 값."""
+    role = await conn.fetchval("SELECT role FROM user_account WHERE user_id = $1::text::uuid", str(uploader))
+    doc = await conn.fetchrow("SELECT doc_type, security_level, allowed_depts FROM document WHERE doc_id = $1", doc_id)
+    scope = doc and {"security_level": doc["security_level"], "allowed_depts": list(doc["allowed_depts"])}
+    return {"accepted_role": role, "accepted_doc_type": doc and doc["doc_type"], "accepted_scope": scope}
+
+
 class FakeEmbedder:
     def __init__(self, fail: Exception | None = None):
         self.fail = fail

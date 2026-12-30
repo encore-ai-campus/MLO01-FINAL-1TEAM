@@ -10,7 +10,7 @@ import asyncpg
 import httpx
 import pytest
 from company_rules import MANAGER_PUBLISHES
-from integration_common import apply_increment
+from integration_common import apply_increment, intake_basis
 from openapi_check import check
 from test_api_rate_limits import FIN, HR, isolated_db, role_pool, user
 from test_ingest_reservation_recovery import rustfs
@@ -83,9 +83,10 @@ async def upload(pool, s3, raw, text, doc_id=DOC, uploader=FIN):
     data = text.encode()
     j = Job(str(uuid4()), str(uploader), doc_id, f"s3://{raw}/{doc_id}.md", None,
             hashlib.sha256(data).hexdigest(), str(uuid4()), trace_id="adm-fixture")
+    basis = await intake_basis(pool, uploader, doc_id)
     async with intake.upload_session(j.job_id) as session:
         await session.reserve(j.job_id, doc_id, uploader=j.uploader, new_doc=False, trace_id=j.trace_id,
-                              reservation=Reservation(j.intake_id, "official_policy", []))
+                              reservation=Reservation(j.intake_id, "official_policy", [], **basis))
         await session.prepare_put(j.job_id, j.sha256, len(data))
         result = await asyncio.to_thread(s3.put_object, Bucket=raw, Key=f"{doc_id}.md", Body=data)
         j.object_version = result["VersionId"]

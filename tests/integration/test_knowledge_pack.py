@@ -11,7 +11,7 @@ import asyncpg
 import pytest
 from company_rules import MANAGER_PUBLISHES
 from fakes_pack import add_vectors, concept, document, law, write_pack
-from integration_common import fake_vec, keep_process_dictionary
+from integration_common import fake_vec, intake_basis, keep_process_dictionary
 from jobs_common import caller
 from law_common import CountingEmbedder
 from storage_fakes import MemoryOriginalStore
@@ -180,9 +180,10 @@ def test_a_pack_document_equals_the_uploaded_one(tmp_path):
 async def upload(pool, store, text, doc_id):
     data, intake = text.encode(), PgIntake(pool)
     job = Job(str(uuid.uuid4()), str(FIN), doc_id, None, None, hashlib.sha256(data).hexdigest(), str(uuid.uuid4()), trace_id="kp")
+    basis = await intake_basis(pool, job.uploader, doc_id)
     async with intake.upload_session(job.job_id) as session:
         await session.reserve(job.job_id, doc_id, uploader=job.uploader, new_doc=True, trace_id="kp",
-                              reservation=Reservation(job.intake_id, "standard_template", []))
+                              reservation=Reservation(job.intake_id, "standard_template", [], **basis))
         await session.prepare_put(job.job_id, job.sha256, len(data))
         ref = store.put(doc_id, data, intake_id=job.intake_id, uploaded_by=job.uploader)
         job.object_uri, job.object_version = ref.uri, ref.version_id

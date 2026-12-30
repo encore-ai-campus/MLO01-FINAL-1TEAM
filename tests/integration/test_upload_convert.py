@@ -223,6 +223,108 @@ def test_a_version_of_a_document_whose_kind_changed_waits_for_review(on_site):
     on_site(go)
 
 
+async def basis(s, job) -> tuple:
+    """작업 행에 남은 접수 때의 역할 · 문서 종류 · 등급."""
+    return tuple(await s.owner.fetchrow("SELECT accepted_role, accepted_doc_type, accepted_security_level FROM pipeline_job WHERE job_id = $1",
+                                        uuid.UUID(job["job_id"])))
+
+
+async def held(s, job, old) -> None:
+    """새 판은 검수 대기. 현행 판과 검색 조각은 앞의 것 그대로이고, 직원은 새 판을 원문 · 검색 · 미리보기 어디서도 못 봄."""
+    doc_id = job["doc_id"]
+    new = await s.version(doc_id)
+    assert new["version_id"] != old and new["version_status"] == "pending_review"
+    assert (await s.status(job["job_id"], "admin"))["status"] == "pending_review"
+    assert await s.owner.fetchval("SELECT current_version_id FROM document WHERE doc_id = $1", doc_id) == old
+    assert {r["version_id"] for r in await s.owner.fetch("SELECT version_id FROM chunk WHERE doc_id = $1", doc_id)} == {old}
+    seen = await employee_sees(s, doc_id)
+    assert "첫번째 규정이다." in seen and FIRST not in seen and SECOND not in seen
+    for preview in ("markdown", "diff"):
+        res = await s.call("GET", f"/{doc_id}/versions/{new['version_id']}/{preview}", "emp")
+        assert res.status_code in (403, 404) and FIRST not in res.text
+
+
+@pytest.mark.parametrize("name", ["md", "pdf"])
+def test_a_changed_role_waits_for_review_even_when_both_roles_publish_at_once(on_site, name):
+    """부서 관리자로 접수한 새 문서와 새 판이 기다리는 사이 시스템 관리자가 됨. 두 역할 모두 바로 게시하는 회사라 다시 판정하면 걸리지 않음."""
+    async def go(s):
+        kept, old = await published(s)
+        await company(s, REVIEW_OFF)
+        new, version = await exempt(s, name), await exempt(s, name, "여비 규정", mode="new_version", doc_id=kept)
+        s.contexts["fin"] = s.contexts["fin"].model_copy(update={"role": "ADMIN"})
+        await s.owner.execute("UPDATE user_account SET role = 'admin' WHERE user_id = $1", s.contexts["fin"].user_id)
+        await s.run(2)
+        await held(s, version, old)
+        assert (await s.version(new["doc_id"]))["version_status"] == "pending_review"
+        again = await exempt(s, name)
+        await s.run()
+        assert (await s.version(again["doc_id"]))["version_status"] == "active"  # 바뀐 역할로 접수한 것은 바로 게시
+    on_site(go)
+
+
+@pytest.mark.parametrize("name", ["md", "pdf"])
+def test_a_changed_kind_waits_for_review_even_when_both_kinds_are_published_at_once(on_site, name):
+    """OJT 새 판이 기다리는 사이 문서가 사규가 됨. 올린 사람은 두 종류 모두 바로 게시. 문서의 종류는 바꾼 그대로."""
+    async def go(s):
+        kept = (await s.accepted("a.md", MD.format("첫").encode(), "company_admin", doc_type="ojt_guide"))["doc_id"]
+        await s.run()
+        old = (await s.version(kept))["version_id"]
+        await company(s, REVIEW_OFF)
+        job = await exempt(s, name, "여비 규정", mode="new_version", doc_id=kept, doc_type="ojt_guide")
+        await s.owner.execute("UPDATE document SET doc_type = 'official_policy' WHERE doc_id = $1", kept)
+        await s.run()
+        await held(s, job, old)
+        assert await s.owner.fetchval("SELECT doc_type FROM document WHERE doc_id = $1", kept) == "official_policy"
+        other = await exempt(s, name)
+        await s.run()
+        assert (await s.version(other["doc_id"]))["version_status"] == "active"  # 사규도 바로 게시하는 사람
+    on_site(go)
+
+
+@pytest.mark.parametrize("lost", ["accepted_role = NULL, accepted_doc_type = NULL", "accepted_doc_type = NULL",
+                                  "accepted_security_level = NULL, accepted_allowed_depts = NULL"], ids=["before the release", "kind", "grade"])
+def test_a_job_without_what_the_intake_saw_waits_for_review(on_site, lost):
+    async def go(s):
+        kept, old = await published(s)
+        await company(s, REVIEW_OFF)
+        job = await exempt(s, "md", "여비 규정", mode="new_version", doc_id=kept)
+        await s.owner.execute(f"UPDATE pipeline_job SET {lost}")
+        await s.run()
+        await held(s, job, old)
+    on_site(go)
+
+
+def test_the_intake_keeps_what_it_saw_until_the_job_is_published(on_site, monkeypatch):
+    """새 문서는 종류를 남기지 않고, 새 판은 그때 문서의 종류를 남김(올린 판의 종류가 아님). 접수가 끊겨 대조가 이은 작업과 다시 하는 작업에도 그대로라 바로 게시."""
+    async def go(s):
+        kept, _ = await published(s)
+        await company(s, REVIEW_OFF)
+        jobs = [await exempt(s, "md"), await exempt(s, "md", "여비 규정", mode="new_version", doc_id=kept)]
+        assert [await basis(s, j) for j in jobs] == [("dept_manager", None, "B"), ("dept_manager", "official_policy", "B")]
+        await s.run(2)
+
+        async def lost(self, job, **kw):
+            raise OSError("cut")
+        with monkeypatch.context() as m:
+            m.setattr(PgIntake, "record_intake", lost)
+            assert (await s.upload("b.md", MD.format("둘").encode(), **FORM | {"mode": "new_version", "doc_id": kept})).status_code == 503
+        await s.owner.execute("UPDATE pipeline_job SET reservation_put_started_at = now() - interval '11 minutes'")
+        await reconcile_reservations(s.pipe_pool, S3OriginalStore(s.s3, s.raw))
+
+        async def before_publish(conn, job, plan):
+            if job.attempt_count == 0:
+                raise JobError("TEMP:EMBED_TIMEOUT")
+        w = s.worker(hooks={"before_publish": before_publish})
+        await s.run(1, w)
+        row = await s.owner.fetchrow("SELECT job_id, attempt_count FROM pipeline_job")
+        assert row["attempt_count"] == 1 and await basis(s, {"job_id": str(row["job_id"])}) == ("dept_manager", "official_policy", "B")
+        await s.owner.execute("UPDATE pipeline_job SET next_run_at = now()")
+        await s.run(1, w)
+        last = await s.version(kept)
+        assert last["version_status"] == "active" and "둘번째 규정이다." in last["raw_markdown"]
+    on_site(go)
+
+
 @pytest.mark.parametrize("name", EVERY_FORMAT)
 def test_what_was_taken_for_review_is_reviewed_even_when_it_is_turned_off(on_site, name):
     async def go(s):
