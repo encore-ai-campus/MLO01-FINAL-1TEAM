@@ -1,0 +1,26 @@
+{% macro icon(key) -%}
+{% set paths = {
+'brand':'M4 3h12a2 2 0 0 1 2 2v9H9l-5 4V3Zm4 4h6m-6 3h4m10-3v13l-4-3h-7',
+'file':'M14 2H5v20h14V7l-5-5Zm0 0v6h5M9 12h6m-6 4h4',
+'approve':'M13 3H5v18h6m2-18 6 6h-6V3Zm-2 13 4 4 7-8',
+'trip':'m2 9 3-1 7 1 6-6q4-2 3 2l-6 7 1 8-2 2-4-7-4 3-1 3-3-4 3-1 3-4Z',
+'calendar':'M3 5h18v16H3ZM7 3v4m10-4v4M3 10h18M9 15l2 2 4-4',
+'mail':'M2 5h20v14H2Zm0 1 10 7L22 6',
+'book':'M12 6Q8 2 2 5v15q6-3 10 0 4-3 10 0V5Q16 2 12 6Zm0 0v14m4-11h3m-3 4h3',
+'people':'M15 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM3 21v-2a8 6 0 0 1 16 0v2M18 4q5 3 0 6m2 4q3 2 2 6',
+'shield':'M12 2 3 6v5q0 6 9 11 9-5 9-11V6ZM8 12l3 3 5-6',
+'card':'M9 5H3v16h18V5h-6M9 2h6v5H9Zm2 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm-5 5q3-4 6 0m3-5h3m-3 4h3',
+'door':'M13 2 4 5v14l9 3ZM13 5h7v14h-7m-3-7v1',
+'home':'m2 11 10-9 10 9m-18-1v11h6v-7h4v7h6V10',
+'ai':'M10 3q1 8 9 9-8 1-9 9-1-8-8-9 7-1 8-9ZM19 2v6m-3-3h6',
+'search':'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-2 6 6 6',
+'expand':'M14 4h6v6m0-6-7 7M4 14v6h6m-6 0 7-7',
+'minus':'M4 12h16','send':'M12 21V3M4 11l8-8 8 8',
+'copy':'M9 9h12v12H9ZM5 15H3V3h12v2',
+'time':'M3 10a9 9 0 1 1 1 7M3 5v6h6m3-4v6l4 2',
+'arrow':'M6 18 18 6M7 6h11v11','menu':'M3 5h18M3 12h18M3 19h18',
+'folder':'M2 6V4h8l2 3h10v13H2Zm0 4h20',
+'upload':'M4 13v8h16v-8M12 16V2M6 8l6-6 6 6'
+} %}
+<svg aria-hidden="true" class="pc-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{{ paths[key] }}"/></svg>
+{%- endmacro %}

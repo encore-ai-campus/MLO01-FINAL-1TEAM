@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 260">
+<defs>
+<linearGradient id="glass"><stop stop-color="#d2e8ff"/><stop offset=".36" stop-color="#608db9"/><stop offset=".72" stop-color="#214b78"/><stop offset="1" stop-color="#8caed4"/></linearGradient>
+<linearGradient id="metal"><stop stop-color="#315172"/><stop offset=".28" stop-color="#b8cde3"/><stop offset=".82" stop-color="#f7fcff"/><stop offset="1" stop-color="#879cb4"/></linearGradient>
+<clipPath id="mask"><path d="M10 260Q176 0 411-30H550V260Z"/></clipPath>
+</defs>
+<g clip-path="url(#mask)">
+<path fill="url(#glass)" d="M0 0h540v260H0z"/>
+<path fill="#f1fbff" opacity=".26" d="M0 44 481 210l59-56v106H0ZM243 0h297v127L403 32Z"/>
+<g fill="none" stroke="#183451" stroke-width="6"><path d="M0 336Q260 95 550 85M0 416Q235 210 550 182"/></g>
+<g fill="none" stroke="#d7e9fb" stroke-width="3"><path d="M0 332Q260 91 550 81M0 412Q235 206 550 178"/></g>
+<g transform="translate(6 0) skewX(27)"><path fill="#15365a" d="M-3 0h6v260h-6z"/><path fill="url(#metal)" d="M0 0h2v260h-2z"/></g>
+<g transform="translate(17 0) skewX(26)"><path fill="#15365a" d="M-3 0h6.46v260h-6.46z"/><path fill="url(#metal)" d="M0 0h2.46v260h-2.46z"/></g>
+<g transform="translate(29 0) skewX(24)"><path fill="#15365a" d="M-3 0h6.92v260h-6.92z"/><path fill="url(#metal)" d="M0 0h2.92v260h-2.92z"/></g>
+<g transform="translate(44 0) skewX(23)"><path fill="#15365a" d="M-3 0h7.38v260h-7.38z"/><path fill="url(#metal)" d="M0 0h3.38v260h-3.38z"/></g>
+<g transform="translate(59 0) skewX(21)"><path fill="#15365a" d="M-3 0h7.84v260h-7.84z"/><path fill="url(#metal)" d="M0 0h3.84v260h-3.84z"/></g>
+<g transform="translate(77 0) skewX(20)"><path fill="#15365a" d="M-3 0h8.3v260h-8.3z"/><path fill="url(#metal)" d="M0 0h4.300000000000001v260h-4.300000000000001z"/></g>
+<g transform="translate(96 0) skewX(18)"><path fill="#15365a" d="M-3 0h8.76v260h-8.76z"/><path fill="url(#metal)" d="M0 0h4.76v260h-4.76z"/></g>
+<g transform="translate(117 0) skewX(17)"><path fill="#15365a" d="M-3 0h9.22v260h-9.22z"/><path fill="url(#metal)" d="M0 0h5.220000000000001v260h-5.220000000000001z"/></g>
+<g transform="translate(140 0) skewX(15)"><path fill="#15365a" d="M-3 0h9.68v260h-9.68z"/><path fill="url(#metal)" d="M0 0h5.68v260h-5.68z"/></g>
+<g transform="translate(164 0) skewX(14)"><path fill="#15365a" d="M-3 0h10.14v260h-10.14z"/><path fill="url(#metal)" d="M0 0h6.140000000000001v260h-6.140000000000001z"/></g>
+<g transform="translate(190 0) skewX(12)"><path fill="#15365a" d="M-3 0h10.600000000000001v260h-10.600000000000001z"/><path fill="url(#metal)" d="M0 0h6.6000000000000005v260h-6.6000000000000005z"/></g>
+<g transform="translate(218 0) skewX(11)"><path fill="#15365a" d="M-3 0h11.06v260h-11.06z"/><path fill="url(#metal)" d="M0 0h7.0600000000000005v260h-7.0600000000000005z"/></g>
+<g transform="translate(247 0) skewX(9)"><path fill="#15365a" d="M-3 0h11.52v260h-11.52z"/><path fill="url(#metal)" d="M0 0h7.5200000000000005v260h-7.5200000000000005z"/></g>
+<g transform="translate(278 0) skewX(8)"><path fill="#15365a" d="M-3 0h11.98v260h-11.98z"/><path fill="url(#metal)" d="M0 0h7.98v260h-7.98z"/></g>
+<g transform="translate(311 0) skewX(6)"><path fill="#15365a" d="M-3 0h12.440000000000001v260h-12.440000000000001z"/><path fill="url(#metal)" d="M0 0h8.440000000000001v260h-8.440000000000001z"/></g>
+<g transform="translate(345 0) skewX(5)"><path fill="#15365a" d="M-3 0h12.9v260h-12.9z"/><path fill="url(#metal)" d="M0 0h8.9v260h-8.9z"/></g>
+<g transform="translate(381 0) skewX(3)"><path fill="#15365a" d="M-3 0h13.36v260h-13.36z"/><path fill="url(#metal)" d="M0 0h9.36v260h-9.36z"/></g>
+<g transform="translate(419 0) skewX(2)"><path fill="#15365a" d="M-3 0h13.82v260h-13.82z"/><path fill="url(#metal)" d="M0 0h9.82v260h-9.82z"/></g>
+<g transform="translate(458 0) skewX(0)"><path fill="#15365a" d="M-3 0h14.280000000000001v260h-14.280000000000001z"/><path fill="url(#metal)" d="M0 0h10.280000000000001v260h-10.280000000000001z"/></g>
+<g transform="translate(499 0) skewX(-1)"><path fill="#15365a" d="M-3 0h14.74v260h-14.74z"/><path fill="url(#metal)" d="M0 0h10.74v260h-10.74z"/></g>
+<g transform="translate(542 0) skewX(-3)"><path fill="#15365a" d="M-3 0h15.200000000000001v260h-15.200000000000001z"/><path fill="url(#metal)" d="M0 0h11.200000000000001v260h-11.200000000000001z"/></g>
+<g transform="translate(586 0) skewX(-4)"><path fill="#15365a" d="M-3 0h15.66v260h-15.66z"/><path fill="url(#metal)" d="M0 0h11.66v260h-11.66z"/></g>
+</g></svg>
