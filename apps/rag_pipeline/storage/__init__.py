@@ -7,6 +7,7 @@ from rag_pipeline.storage.address import (
     parse_s3_uri,
     same_archive_uri,
 )
+from rag_pipeline.storage.archive import S3ArchiveStore, build_archive_store
 from rag_pipeline.storage.law_raw import S3LawRawStore, build_law_raw_store, law_raw_key
 from rag_pipeline.storage.lineage_lake import S3LineageLake, build_lineage_lake
 from rag_pipeline.storage.ports import (
@@ -29,12 +30,7 @@ from rag_pipeline.storage.ports import (
     storage_error_name,
     store_error_code,
 )
-from rag_pipeline.storage.s3 import (
-    S3ArchiveStore,
-    S3OriginalStore,
-    build_archive_store,
-    build_original_store,
-)
+from rag_pipeline.storage.s3 import S3OriginalStore, build_original_store
 
 __all__ = [
     "ArchiveStore",
