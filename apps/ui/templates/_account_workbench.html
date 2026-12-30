@@ -1,0 +1,9 @@
+<section class="panel people-box">
+  <h1>{{ '팀원 계정 신청' if is_manager else '계정 관리' }}</h1>
+  {% if writable and request.app.routes|selectattr('name','equalto','ui-account-api')|list %}
+  <p>인사 정보에 등록된 대상과 신청 상태는 그룹웨어 계정 관리에서 확인하세요.</p>
+  <a class="btn btn-primary" href="{{ request.url_for('ui-groupware').include_query_params(workspace='accounts') }}">계정 관리로 이동</a>
+  {% else %}
+  <p class="callout is-warning" role="status">계정 등록·승인은 활성화 정책 승인 후 사용할 수 있습니다.</p>
+  {% endif %}
+</section>
