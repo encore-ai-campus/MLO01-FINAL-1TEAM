@@ -120,7 +120,7 @@ def body_of(raw: str) -> str:
 
 def header_or_empty(raw: str) -> dict:
     """머리말. 깨진 날짜 · 너무 깊은 글처럼 `split_header` 가 예외를 내는 것도 `{}`.
-    열람을 판정하는 자리에는 `{}` 가 모든 문서를 보는 사람 말고는 닫힘일 때만 씀(지난 판). 검수 화면(`_review_access`)은 ADMIN 을 통과시키므로 쓰지 않음:
+    열람을 판정하는 자리에는 `{}` 가 모든 문서를 보는 사람 말고는 닫힘일 때만 씀(지난 판). 검수 화면(`_review_access`)은 `review_a` 설정이 있는 역할을 통과시키므로 쓰지 않음:
     지금은 오류로 끝나는 못 읽은 대기 판의 본문이 열리게 됨."""
     try:
         return split_header(raw)[0]

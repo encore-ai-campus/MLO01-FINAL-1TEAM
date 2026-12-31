@@ -96,13 +96,14 @@ def test_good_payloads_pass(task_type, payload):
 def test_request_scope_sorts_depts_and_is_the_same_for_submit_and_approval():
     """제출 · 승인이 같은 함수로 개념 행(출처 문서 값 포함)에서 만듦. 부서 순서만 다르면 같고, 하나라도 다르면 다름."""
     row = {"status": "approved", "security_level": "B", "allowed_depts": ["HR", "FIN"], "source_doc_id": "D-SRC",
-           "source_security_level": "B", "source_allowed_depts": ["HR", "FIN"], "description": "설명"}
-    assert request_scope(row).model_dump() == SCOPE
-    assert request_scope(row) == CandidateScope.model_validate(SCOPE) == request_scope(row | {"allowed_depts": ["FIN", "HR"]})
-    no_source = row | {"source_doc_id": None, "source_security_level": None, "source_allowed_depts": None}
+           "source_security_level": "B", "source_allowed_depts": ["HR", "FIN"], "source_doc_type": "official_policy", "description": "설명"}
+    expected = SCOPE | {"source_doc_type": "official_policy"}
+    assert request_scope(row).model_dump() == expected
+    assert request_scope(row) == CandidateScope.model_validate(expected) == request_scope(row | {"allowed_depts": ["FIN", "HR"]})
+    no_source = row | {"source_doc_id": None, "source_security_level": None, "source_allowed_depts": None, "source_doc_type": None}
     assert request_scope(no_source).source_allowed_depts is None
     for name, value in (("status", "revoked"), ("security_level", "C"), ("allowed_depts", ["FIN"]), ("source_doc_id", "D-2"),
-                        ("source_security_level", "A"), ("source_allowed_depts", ["FIN", "HR", "SLS"])):
+                        ("source_security_level", "A"), ("source_allowed_depts", ["FIN", "HR", "SLS"]), ("source_doc_type", "ojt_guide")):
         assert request_scope(row | {name: value}) != request_scope(row), name
 
 
@@ -244,3 +245,41 @@ def test_annotated_text_and_text_list_are_read_through():
 def test_every_origin_has_a_source_type():
     assert set(SOURCE_TYPES) == set(CandidatePayload.model_fields["origin"].annotation.__args__)
     assert set(SOURCE_TYPES.values()) == {"llm_approved", "manual"}  # ontology_concept.source_type CHECK
+
+
+def test_shown_hides_reason_and_decision_note_for_unknown_source_type():
+    """검토 7 P2: 종류를 모르는 옛 후보에서 before 와 같은 조건으로 reason · decision_note 도 가리고, 전사 관리자는 유지."""
+    from view_rules import person
+    from rag_shared.policy.document_view import reader
+    from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
+    from rag_shared.policy_settings.roles import DEFAULT_ROLES
+
+    ojt_only = DocumentViewPermissions.model_validate({"rules": [
+        {"who": {"roles": ["ADMIN"]}, "allowed_depts": ["own_dept"], "doc_types": ["ojt_guide"]},
+    ], "hide_answers_citing_levels": []})
+    hr_ojt = reader(person("ADMIN", "HR"), ojt_only, DEFAULT_ROLES)
+    chief = reader(person("COMPANY_ADMIN", "EXEC"), ojt_only, DEFAULT_ROLES)
+    task = {
+        "status": "rejected", "reason": "사규 옛 사유", "decision_note": "사규 결정 메모",
+        "decided_at": "2026-12-31T00:00:00+09:00", "hidden_doc_ids": [],
+        "payload": {"op": "update", "origin": "llm", "values": {"description": "새 설명"},
+                    "before": {"description": "옛 설명"}, "scope": SCOPE},
+    }
+    hidden_view = ontology_candidates._shown(dict(task), hr_ojt)
+    assert "before" not in hidden_view["payload"]
+    assert (hidden_view["reason"], hidden_view["decision_note"]) == (None, None)
+    assert (hidden_view["status"], hidden_view["decided_at"]) == ("rejected", "2026-12-31T00:00:00+09:00")
+    chief_view = ontology_candidates._shown(dict(task), chief)
+    assert chief_view["payload"]["before"] == {"description": "옛 설명"}
+    assert (chief_view["reason"], chief_view["decision_note"]) == ("사규 옛 사유", "사규 결정 메모")
+
+
+def test_same_scope_accepts_legacy_rows_without_source_doc_type_when_rest_matches():
+    """검토 7 P2: 종류(source_doc_type)가 없는 옛 행은 나머지 범위가 같으면 일치, 범위가 다르면 불일치, 새 행은 종류도 대조."""
+    current = CandidateScope.model_validate(SCOPE | {"source_doc_type": "official_policy"})
+    legacy_same = CandidateScope.model_validate(SCOPE)
+    legacy_changed = CandidateScope.model_validate(SCOPE | {"source_security_level": "A"})
+    new_changed_type = CandidateScope.model_validate(SCOPE | {"source_doc_type": "ojt_guide"})
+    assert ontology_candidates._same_scope(current, legacy_same) is True
+    assert ontology_candidates._same_scope(current, legacy_changed) is False
+    assert ontology_candidates._same_scope(current, new_changed_type) is False

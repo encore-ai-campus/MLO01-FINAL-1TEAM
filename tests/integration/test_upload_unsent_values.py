@@ -47,8 +47,9 @@ def scene(tokenizer, fn, sql=None):
     async def go():
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=3) as pipe_pool, role_pool(db, "rag_app") as app_pool:
             await _prepare_both(db.owner)
-            contexts = {"admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"), "fin_mgr": _ctx(FIN, "DEPT_MANAGER", "FIN"),
-                        "hr_mgr": _ctx(HR, "DEPT_MANAGER", "HR")}
+            await db.owner.execute("UPDATE user_account SET role = 'company_admin' WHERE user_id = $1", ADMIN_UID)
+            contexts = {"admin": _ctx(ADMIN_UID, "COMPANY_ADMIN", "COMMON"), "admin_only": _ctx(ADMIN_UID, "ADMIN", "COMMON"),
+                        "fin_mgr": _ctx(FIN, "DEPT_MANAGER", "FIN"), "hr_mgr": _ctx(HR, "DEPT_MANAGER", "HR")}
             store = MemoryOriginalStore()
             pipe, api = _make_pipe_app(pipe_pool, None, "raw", contexts, ADMIN_PUBLISHES), _make_app(app_pool)
             if sql is not None:
@@ -240,7 +241,7 @@ def test_hidden_and_missing_documents_answer_the_same_when_values_are_left_out(t
         audit = "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied'"
         denied, answers, queries = await owner.fetchval(audit), [], []
         for actor, doc_id in (("fin_mgr", "IT-HR-971"), ("fin_mgr", "IT-LGL-971"), ("fin_mgr", "IT-HR-999"),
-                              ("admin", "IT-LGL-971"), ("admin", "IT-LGL-999")):
+                              ("admin_only", "IT-LGL-971"), ("admin_only", "IT-LGL-999")):
             sql.clear()
             res = await send(actor, "본문\n", mode="new_version", doc_id=doc_id, effective_from="2026-12-10")
             error = res.json()["error"]

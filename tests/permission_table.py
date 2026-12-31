@@ -1,4 +1,4 @@
-"""권한의 기본값 표. 코드가 아니라 기획 원문을 옮겨 적음: 서비스 기획서 v2.0 42 ~ 49줄, 14차 37줄, 19차 36 · 39줄, 22차 77줄(12-27 사용자 확인).
+"""권한의 기본값 표. 기획 원문(서비스 기획서 v2.0 42 ~ 49줄, 14차 37줄, 19차 36 · 39줄, 22차 77줄)과 12-31 사용자 결정(#237 검토 4: 시스템 관리자는 처리 확인만, 문서 내용은 소속 부서 직원 수준).
 전사 관리자의 줄은 모두 `O`: "모든 문서와 모든 일"(12-26 · 12-27 사용자, 설계서 7장).
 
 요청자는 인사팀(HR). 줄마다 (문서의 자리, 등급) 칸의 답이고 `O` 는 됨, `.` 은 안 됨.
@@ -19,7 +19,7 @@ DOCUMENTS = {
 #                      A: 자기 소관 연 다른  B: 자기 소관 연 다른  C: 자기 다른  D: 자기 다른
 VIEW = {
     "전사 관리자":       "OOOO OOOO OO OO",
-    "시스템 관리자":      "O.O. OOOO OO OO",
+    "시스템 관리자":      ".... O.O. OO OO",
     "부서 관리자":        "O.O. O.O. OO OO",
     "겸직 부서 관리자":    "O.OO O.OO OO OO",
     "사원":             ".... O.O. OO OO",
@@ -33,10 +33,10 @@ VIEW = {
 EVERYTHING, OWN_AND_OPEN, NOTHING = "OOOO OOOO OO OO", "O... O... O. O.", ".... .... .. .."
 WHAT = {
     ("browse", "extend", "expire", "verify", "abandon", "unpublish"): {"시스템 관리자": EVERYTHING, "부서 관리자": OWN_AND_OPEN},
-    ("view_rejections",): {"시스템 관리자": EVERYTHING, "부서 관리자": OWN_AND_OPEN},
+    ("view_rejections",): {"시스템 관리자": VIEW["시스템 관리자"], "부서 관리자": OWN_AND_OPEN},
     ("update_acl", "change_owner", "set_discoverable"): {"시스템 관리자": EVERYTHING},
     ("rollback", "reactivate"): {"시스템 관리자": VIEW["시스템 관리자"]},
-    ("approve", "reject"): {"시스템 관리자": EVERYTHING, "부서 관리자": OWN_AND_OPEN},
+    ("approve", "reject"): {"시스템 관리자": VIEW["시스템 관리자"], "부서 관리자": OWN_AND_OPEN},
     ("upload_version",): {"시스템 관리자": VIEW["시스템 관리자"], "부서 관리자": OWN_AND_OPEN, "사원": ".... O... O. ..", "신입": ".... O... O. .."},
 }
 for _rows in WHAT.values():

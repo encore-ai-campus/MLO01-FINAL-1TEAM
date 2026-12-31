@@ -9,7 +9,6 @@ import pytest
 from company_rules import COMPANIES
 
 from rag_pipeline.review_again import review_is_on
-from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 
 NEW = {"doc_type": "official_policy", "dept_owner": "FIN", "allowed_depts": ["FIN"], "security_level": "B"}
 MANAGER, CHIEF = {"role": "dept_manager", "dept_code": "FIN", "extra_depts": []}, {"role": "company_admin", "dept_code": "COMMON", "extra_depts": []}
@@ -28,12 +27,12 @@ class Conn:
         return [{"setting_key": name, "val": json.dumps(self.stored[name]), "version": 1} for name in names if name in self.stored]
 
 
-def on(account, new=NEW, now=None, override=None, seen=None, **stored) -> bool:
+def on(account, new=NEW, now=None, seen=None, **stored) -> bool:
     """`seen` 은 접수 때 작업 행에 남긴 것 가운데 지금과 다른 것. 적지 않으면 그사이 바뀐 것이 없음."""
     kept = {"accepted_role": account and account["role"], "accepted_doc_type": now and now["doc_type"],
             "accepted_scope": {"security_level": (now or new).get("security_level"), "allowed_depts": ["FIN"]}} | (seen or {})
     job = SimpleNamespace(uploaded_by=uuid.UUID(int=1), trace_id="t-5", **kept)
-    return asyncio.run(review_is_on(Conn(account, **stored), job, new, now, override))
+    return asyncio.run(review_is_on(Conn(account, **stored), job, new, now))
 
 
 @pytest.mark.parametrize("now", [None, NEW], ids=["new", "version"])
@@ -42,7 +41,6 @@ def test_it_answers_as_the_intake_does(now):
     assert on(CHIEF, now=now) is False  # 전사 관리자는 기본으로 꺼짐
     assert on(MANAGER, now=now) is True  # 기본값은 켜짐
     assert on(CHIEF, now=now, upload_review_permissions=COMPANIES["마: 전사 관리자의 검수도 켬"]) is True
-    assert on(MANAGER, now=now, override=UploadReviewPermissions.model_validate(OFF)) is False
 
 
 @pytest.mark.parametrize("account", [None, MANAGER | {"role": "employee"}, MANAGER | {"dept_code": "HR"}, MANAGER | {"role": "gone_role"}],

@@ -77,8 +77,20 @@ def _own_rows(test_dsn):
         finally:
             await conn.close()
     asyncio.run(sql("DELETE FROM pipeline_job"))
+    async def set_policy():
+        conn = await asyncpg.connect(test_dsn)
+        try:
+            await conn.execute(
+                "INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_review_permissions', $1::jsonb)"
+                " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
+                MANAGER_PUBLISHES.model_dump_json(),
+            )
+        finally:
+            await conn.close()
+    asyncio.run(set_policy())
     yield
-    asyncio.run(sql("DELETE FROM pipeline_job", "DELETE FROM knowledge_assertion WHERE source_doc_id LIKE $1",
+    asyncio.run(sql("DELETE FROM system_setting WHERE setting_key = 'upload_review_permissions'",
+                    "DELETE FROM pipeline_job", "DELETE FROM knowledge_assertion WHERE source_doc_id LIKE $1",
                     "DELETE FROM pipeline_job_result WHERE doc_lineage_key LIKE $1", "DELETE FROM document WHERE doc_id LIKE $1",
                     "DELETE FROM document_intake WHERE doc_lineage_key LIKE $1"))
 
@@ -113,7 +125,7 @@ async def result(pool, job: Job):
 
 
 def make(pool, store, tok, embedder=None, **kw) -> W.Worker:
-    return W.Worker(pool, store, embedder or CountingEmbedder(), tok, **{"upload_review_policy": MANAGER_PUBLISHES} | kw)
+    return W.Worker(pool, store, embedder or CountingEmbedder(), tok, **kw)
 
 
 @pytest.mark.parametrize(("doc_id", "body", "limit", "reason", "expected_chunks"), [

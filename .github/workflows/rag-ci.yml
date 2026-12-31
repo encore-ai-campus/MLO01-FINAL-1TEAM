@@ -138,7 +138,11 @@ jobs:
           set -euo pipefail
           export RAG_INIT_SQL="$RUNNER_TEMP/settings.sql"
           bash .github/scripts/prepare-settings.sh "settings-ci-$GITHUB_RUN_ID" > "$RAG_INIT_SQL"
-          python -m pytest -q tests/integration/test_api_settings.py --junitxml="$RUNNER_TEMP/settings.xml"
+          suites=(tests/integration/test_api_settings.py)
+          if [[ -e apps/rag_api/auth/hires.py || -e tests/integration/test_hire_locks.py ]]; then
+            suites+=(tests/integration/test_hire_locks.py)
+          fi
+          python -m pytest -q "${suites[@]}" --junitxml="$RUNNER_TEMP/settings.xml"
           python .github/scripts/check_settings_result.py "$RUNNER_TEMP/settings.xml"
 
       - name: Remove only the settings fixture
@@ -171,7 +175,9 @@ jobs:
           if (( $(nproc) >= 4 )); then workers=4; fi
           echo "RAG workers: $workers"
           args=()
-          if [[ $SETTINGS == true ]]; then args+=(--ignore=tests/integration/test_api_settings.py); fi
+          if [[ $SETTINGS == true ]]; then
+            args+=(--ignore=tests/integration/test_api_settings.py --ignore=tests/integration/test_hire_locks.py)
+          fi
           # Keep all tests from each module together. Never silently replace a lost worker.
           export PYTHONPATH="$PWD/.github/scripts${PYTHONPATH:+:$PYTHONPATH}"
           pytest -p ci_profile -q -n "$workers" --dist=loadfile --max-worker-restart=0 "${args[@]}"

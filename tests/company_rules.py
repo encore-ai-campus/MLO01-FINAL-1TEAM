@@ -73,7 +73,9 @@ def read_by_hand(rows: list[dict], action: str, owner: str, kind: str, level: st
 
 def sees(ctx, level: str, depts) -> bool:
     """이 사람이 볼 수 있는 문서인지 손으로 다시 셈(앱의 함수를 쓰지 않음, 표는 `permission_table`)."""
+    if ctx.role == "COMPANY_ADMIN":
+        return True
     own = {ctx.dept_code, *ctx.extra_depts} & set(depts)
     if level == "A":
-        return bool(own) and ctx.role in ("ADMIN", "DEPT_MANAGER")
-    return bool(own) or ctx.role == "ADMIN" or bool({"PUBLIC", "ALL_EMP"} & set(depts))
+        return bool(own) and ctx.role == "DEPT_MANAGER"
+    return bool(own) or bool({"PUBLIC", "ALL_EMP"} & set(depts))

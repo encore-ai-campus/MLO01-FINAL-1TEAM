@@ -47,10 +47,10 @@ def test_sql_picks_the_documents_the_python_decision_lets_through():
             await _seed(db.owner)
             for role, (dept, extra) in itertools.product(("ADMIN", "DEPT_MANAGER", "EMPLOYEE"), (("HR", []), ("FIN", ["OPS"]), ("FIN", []), (None, []))):
                 ctx = _person(role, dept, extra)
-                for v in (default_reader(ctx).view, default_reader(ctx).view.any_dept()):
-                    inside = {doc_id for doc_id, (level, depts) in ACCESS.items() if can_view(v, {"security_level": level, "allowed_depts": depts, "doc_type": "official_policy"})}
-                    assert await _picked(db.owner, view_sql(v)) == inside
-                    assert await _picked(db.owner, not_view_sql(v)) == ACCESS.keys() - inside
+                v = default_reader(ctx).view
+                inside = {doc_id for doc_id, (level, depts) in ACCESS.items() if can_view(v, {"security_level": level, "allowed_depts": depts, "doc_type": "official_policy"})}
+                assert await _picked(db.owner, view_sql(v)) == inside
+                assert await _picked(db.owner, not_view_sql(v)) == ACCESS.keys() - inside
             assert await _picked(db.owner, derivable_sql()) == {doc_id for doc_id, (level, _) in ACCESS.items() if not withheld(level)}
     asyncio.run(run())
 
@@ -124,7 +124,7 @@ def test_a_designated_reviewer_sees_no_record_of_a_document_closed_to_the_depart
                                    " VALUES ($1, 'dsg-reviewer', '지정검수', 'FIN', 'FIN', 'employee', 'active', now())", reviewer)
             app = _make_app(pool)
             app.state.upload_review_policy = read_old(raw)
-            people = {"admin": _ctx(ADMIN_UID, "ADMIN", "HR"), "reviewer": _ctx(reviewer, "EMPLOYEE", "FIN")}
+            people = {"admin": _ctx(ADMIN_UID, "COMPANY_ADMIN", "HR"), "reviewer": _ctx(reviewer, "EMPLOYEE", "FIN")}
             app.dependency_overrides[get_auth_context] = lambda: people[who]
             async with http(app) as client:
                 for level, allowed, status in (("C", ["ALL_EMP"], 200), ("B", ["HR"], 404), ("A", ["HR"], 404)):

@@ -65,6 +65,7 @@ class Job:
     requires_review: bool = False
     source_format: str | None = MARKDOWN  # 접수 기록이 없는 작업 결과(abandoned)는 모름
     reject_reason: str | None = None
+    version_head: str | None = None  # 판 머리말(반려 사유 열람 판정용, view 응답에는 내지 않음)
 
     def __post_init__(self) -> None:
         self.warnings = normalize_warning_codes(self.warnings)
@@ -73,7 +74,7 @@ class Job:
         """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID·내부 검수 플래그는 내보내지 않음.
         반려 사유는 올린 본인에게만: 남의 작업을 보는 시스템 관리자에게 소속 밖 A급의 사유가 새지 않게."""
         out = asdict(self)
-        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id", "requires_review"):
+        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id", "requires_review", "version_head"):
             del out[k]
         if viewer is None or viewer != self.uploader:
             out["reject_reason"] = None

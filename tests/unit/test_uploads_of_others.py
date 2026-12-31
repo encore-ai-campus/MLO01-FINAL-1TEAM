@@ -52,7 +52,7 @@ def given(role, scope):
 
 
 @pytest.mark.parametrize("ctx, rules, seen, blind", [  # 문서까지, 처리 여부와 장애만
-    (who("ADMIN", "HR"), None, ["공개", "재무 B", "인사 B", "인사 A"], ["법무 A", "문서 행 없음"]),
+    (who("ADMIN", "HR"), None, ["공개", "인사 B"], ["재무 B", "인사 A", "법무 A", "문서 행 없음"]),
     (who("ADMIN", "HR"), feature_rules(), [], []),
     (who("COMPANY_ADMIN", "HR"), feature_rules(), JOBS, []),
     (who("DEPT_MANAGER", "HR"), None, [], []),
@@ -103,7 +103,7 @@ def test_a_job_without_its_document_tells_the_trouble_and_nothing_about_the_docu
 
 
 @pytest.mark.parametrize("ctx, rules, uploader, shown", [
-    (who("ADMIN", "HR"), None, 9, ["재무 B", None]), (who("ADMIN", "HR"), None, 1, ["재무 B"] * 2), (who("DEPT_MANAGER", "FIN"), given("DEPT_MANAGER", "own_dept"), 9, ["재무 B"])])
+    (who("ADMIN", "FIN"), None, 9, ["재무 B", None]), (who("ADMIN", "FIN"), None, 1, ["재무 B"] * 2), (who("DEPT_MANAGER", "FIN"), given("DEPT_MANAGER", "own_dept"), 9, ["재무 B"])])
 def test_the_stream_follows_the_document_as_it_changes(monkeypatch, ctx, rules, uploader, shown):
     """SSE 를 보는 사이 법무팀 A급이 된 문서: 시스템 관리자에게는 문서가 빠지고, 올린 본인에게는 끝까지, 재무팀장에게는 닿지 않게 되어 닫힘."""
     monkeypatch.setattr(ingestion, "POLL_S", 0)
@@ -151,7 +151,7 @@ def test_the_stream_closes_when_view_uploads_is_revoked_midstream(monkeypatch):
 def test_the_stream_masks_the_document_when_view_policy_narrows_midstream(monkeypatch):
     """열린 SSE 도중 문서 보기 규칙을 좁히면 다음 이벤트부터 가린 본문이 나감."""
     app, _ = app_with()
-    act_as(app, who("ADMIN", "HR"))
+    act_as(app, who("ADMIN", "FIN"))
     job = job_of(app, "재무 B", uploader=9, status="accepted")
     job.warnings = ["WARN:PII_IN_REASON:phone_number"]
     narrowed = DEFAULTS["document_view_permissions"].model_copy(update={"rules": ()})
@@ -195,6 +195,7 @@ def test_reject_reason_and_doc_lookup_only_run_when_needed(ctx, rules, uploader,
     app.state.intake.reject_reason = reject_reason
     job = job_of(app, "재무 B", uploader=uploader, status="rejected")
     job.reject_reason = "사유"
+    job.version_head = "---\nsecurity_level: B\nallowed_depts: [FIN]\ndoc_type: official_policy\n---\n"
     act_as(app, ctx)
     r = request(app, "GET", f"{URL}/{job.job_id}")
     assert r.status_code == expected_status

@@ -15,7 +15,6 @@ from rag_shared.current_version import KST
 from rag_shared.policy.document_view import reader
 from rag_shared.policy.permission import granted
 from rag_shared.policy_settings import read_policy
-from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.source_check import security_level
 from rag_shared.workflow_policy import UploadAnswer, evaluate_upload
 
@@ -25,13 +24,12 @@ PUBLISHED_AT_ONCE = UploadAnswer(None)
 UPLOADER_SQL = "SELECT role, dept_code, extra_depts FROM user_account WHERE user_id = $1 AND status = 'active'"
 
 
-async def review_is_on(conn, job, new: Mapping[str, Any], now: Mapping[str, Any] | None, override: UploadReviewPermissions | None = None) -> bool:
-    """`new` 는 올린 판의 머리말, `now` 는 새 판이면 지금 문서의 소관 · 종류 · 등급 · 허용 부서. `override` 는 시험 통로(설정 행 대신)."""
+async def review_is_on(conn, job, new: Mapping[str, Any], now: Mapping[str, Any] | None) -> bool:
+    """`new` 는 올린 판의 머리말, `now` 는 새 판이면 지금 문서의 소관 · 종류 · 등급 · 허용 부서."""
     account = await conn.fetchrow(UPLOADER_SQL, job.uploaded_by)
     if account is None or _changed_since_intake(job, account["role"], now):
         return True
-    policy = override or await _setting(conn, "upload_review_permissions", job.trace_id)
-    view, roles = [await _setting(conn, key, job.trace_id) for key in ("document_view_permissions", "roles")]
+    policy, view, roles = [await _setting(conn, key, job.trace_id) for key in ("upload_review_permissions", "document_view_permissions", "roles")]
     if None in (policy, view, roles):
         return True
     ctx = AuthContext(principal_type="user", user_id=job.uploaded_by, status="ACTIVE", role=account["role"].upper(), dept_code=account["dept_code"],

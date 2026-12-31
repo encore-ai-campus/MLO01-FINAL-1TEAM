@@ -21,8 +21,8 @@ def loaded(raw) -> DocumentViewPermissions:
 
 
 def test_the_default_is_the_planning_document():
-    """서비스 기획서 v2.0 46 ~ 49줄, 14차 37줄, 25차 36 ~ 40줄, 22차 37줄."""
-    assert DEFAULT == settings(rule("all", ["ADMIN"], doc_types=DOC_TYPES, depts=["*"], users=["*"]), rule(MINE, STAFF, doc_types=DOC_TYPES, depts=["*"], users=["*"]))
+    """12-31 사용자(#237 검토 4), 서비스 기획서 v2.0 46 ~ 49줄, 22차 37줄."""
+    assert DEFAULT == settings(rule(MINE, ["ADMIN", *STAFF], doc_types=DOC_TYPES, depts=["*"], users=["*"]))
 
 
 @pytest.mark.parametrize("bad", [

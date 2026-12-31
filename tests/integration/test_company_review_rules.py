@@ -66,7 +66,7 @@ async def company(monkeypatch):
 def test_each_company_changes_who_uploads_and_reviews_without_a_restart(monkeypatch):
     async def run():
         async with company(monkeypatch) as c:
-            assert (await c.waiting("emp_lgl"), await c.waiting("admin")) == (403, ["R-A-IN", "R-A-OUT", "R-BROKEN", "R-C", "R-SELF"])
+            assert (await c.waiting("emp_lgl"), await c.waiting("admin")) == (403, ["R-C"])
 
             await c.save(LAW)  # 검수는 법무팀 직원이
             assert (await c.waiting("emp_lgl"), await c.waiting("emp")) == (["R-C"], 403)  # 볼 수 없는 재무팀 문서와 못 읽는 머리말은 빠짐
@@ -74,8 +74,8 @@ def test_each_company_changes_who_uploads_and_reviews_without_a_restart(monkeypa
             assert (await c.upload("emp_lgl", "LGL"), await c.upload("emp_lgl", "FIN"), await c.upload("fin", "FIN", "official_policy")) == ("검수", 403, "검수")
 
             await c.save(LOW)  # 전사 관리자는 C · D급만 검수
-            assert (await c.waiting("admin"), await c.waiting("emp_lgl")) == (["R-BROKEN", "R-C"], 403)
-            assert (await c.approve("admin", "R-A-IN", "v1.2"), await c.upload("admin", "HR", "official_policy")) == (403, "게시")
+            assert (await c.waiting("admin"), await c.waiting("emp_lgl")) == (["R-C"], 403)
+            assert (await c.approve("admin", "R-A-IN", "v1.2"), await c.upload("admin", "HR", "official_policy")) == (404, "게시")
 
             await c.save(OJT)  # OJT 는 모든 직원이, 사규는 인사팀만
             assert (await c.upload("emp", "HR"), await c.upload("emp", "HR", "official_policy"), await c.upload("emp_hr", "HR", "official_policy")) == ("검수", 403, "검수")
@@ -149,7 +149,7 @@ def test_no_review_rule_opens_a_document_the_person_may_not_see():
                 call = Tries(conn)
                 call.app.dependency_overrides[get_auth_context] = sign_in(WHO)
                 for _ in range(60):
-                    policy, actor = new_setting(rnd), rnd.choice(sorted(set(WHO) - {"no_dept", "admin_blank", "picked_blank"}))
+                    policy, actor = new_setting(rnd), rnd.choice(sorted(set(WHO) - {"no_dept", "admin_blank", "picked_blank", "company_admin"}))
                     ctx, rows = WHO[actor], hand_reads(policy, WHO[actor])
                     call.rules([{**ADMIN_ALL, "who": {"roles": ["ADMIN"], "users": [str(EMP_UID)]}}])  # 관리로 보이는 문서를 빼고 견줌
                     call.app.state.settings_snapshot.upload_review_permissions = policy
@@ -164,7 +164,7 @@ def test_no_review_rule_opens_a_document_the_person_may_not_see():
                         where = (actor, doc, opened["status"], policy)
                         assert (opened["status"] == 200) == (doc in listed), where
                         can = any(reaches(rule, ctx, owner, kind, level) for rule in rows)
-                        assert (opened["status"] == 200) == (can and (ctx.role == "ADMIN" or not outside and doc != "R-BROKEN")), where
+                        assert (opened["status"] == 200) == (can and not outside and doc != "R-BROKEN"), where
                         seen["열림"] += opened["status"] == 200
                         audits = [(action, detail["via"]) for action, _, detail in opened["audit"]]
                         if opened["status"] == 200:

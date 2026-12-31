@@ -367,7 +367,7 @@ WHO = {
     "fin_hr": HR.model_copy(update={"dept_code": "FIN", "extra_depts": ["HR"]}),
     "admin": HR.model_copy(update={"dept_code": "COMMON", "role": "ADMIN"}),
 }
-USES = {"anonymous": "D", "pending": "D", "fin": "CD", "hr": "BCD", "fin_hr": "BCD", "admin": "BCD"}
+USES = {"anonymous": "D", "pending": "D", "fin": "CD", "hr": "BCD", "fin_hr": "BCD", "admin": "CD"}
 
 
 @pytest.mark.parametrize("who", WHO)

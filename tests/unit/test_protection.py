@@ -21,12 +21,12 @@ def person(role: str, dept: str | None, extra=(), status="ACTIVE") -> AuthContex
                        active_pack="it_service", snapshot_at="2026-12-26T00:00:00+09:00")
 
 
-@pytest.mark.parametrize("role, blocked", [("ADMIN", {Gate.HANDLE}), ("DEPT_MANAGER", {Gate.HANDLE, Gate.REVIEW, Gate.RECORD}), ("EMPLOYEE", {Gate.HANDLE, Gate.REVIEW, Gate.RECORD})])
+@pytest.mark.parametrize("role, blocked", [("ADMIN", {Gate.HANDLE, Gate.REVIEW}), ("DEPT_MANAGER", {Gate.HANDLE, Gate.REVIEW, Gate.RECORD}), ("EMPLOYEE", {Gate.HANDLE, Gate.REVIEW, Gate.RECORD})])
 def test_who_passes_each_gate_without_seeing_the_document(role, blocked):
     """소관 부서 관리자도 열람 부서에 없으면 막힘(19차 39줄). 새 문서에는 숨길 것이 없음."""
     hidden = A_HR | {"allowed_depts": ["LGL"]}  # 모두 인사팀, 문서도 인사팀 소관
     assert {gate for gate in GATES if blocks(gate, default_reader(person(role, "HR")), hidden)} == blocked
-    assert {gate for gate in GATES if blocks(gate, default_reader(person(role, "HR")), hidden | {"security_level": "B"})} == (blocked if role != "ADMIN" else set())
+    assert {gate for gate in GATES if blocks(gate, default_reader(person(role, "HR")), hidden | {"security_level": "B"})} == blocked
     assert not any(blocks(gate, default_reader(person(role, "HR")), {"security_level": "C", "allowed_depts": ["ALL_EMP"]}) for gate in GATES)
 
 

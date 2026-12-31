@@ -45,7 +45,7 @@ VISIBLE = {
     "anonymous": PUBLIC, "pending": PUBLIC, "revision": PUBLIC, "rejected": PUBLIC, "system": ALL_EMP,
     "hr": ALL_EMP | {"T-HR", "T-HR-SAL"},
     "fin_hr": ALL_EMP | {"T-HR", "T-HR-SAL", "T-FIN"},
-    "admin": ALL_EMP | {"T-HR", "T-HR-SAL", "T-FIN", "T-LGL"},
+    "admin": ALL_EMP,
 }
 CURRENT_CHUNKS = {  # 문서 → {현행 버전 청크 ID: (title, section_path, content)}
     d["doc_id"]: {f"{d['doc_id']}::{v['tag']}::c{i:03d}": (d["title"], f"제{i}조", text)
@@ -200,7 +200,7 @@ ACTIVE_DOCS = {d["doc_id"] for d in DOCS for v in d["versions"] if v.get("curren
 TITLE = {d["doc_id"]: d["title"] for d in DOCS}
 OWNER = {d["doc_id"]: d["dept_owner"] for d in DOCS}  # 준비 데이터의 소관 부서(구현과 따로 적은 표)
 PUBLIC_WHO = ("anonymous", "pending", "revision", "rejected")
-SEES_FIN = ("fin_hr", "admin")  # T-FIN 이 출처인 명제(→ T-BADPTR·T-PENDING)까지 따라감
+SEES_FIN = ("fin_hr",)  # T-FIN 이 출처인 명제(→ T-BADPTR·T-PENDING)까지 따라감
 # (문서, is_active) — 손으로 따라간 값. 폐기(T-RETIRED)·포인터 어긋남(T-BADPTR)은 볼 수 있으면 남고 false.
 # T-ECO(다른 팩)·NO-SUCH-DOC(없음)·볼 수 없는 문서·한 번도 게시되지 않은 T-PENDING 은 빠짐
 PUB_NEXT = {"public": [],  # T-ALL 을 못 보므로 그 너머(T-REV · T-RETIRED)로 이어 가지 않음(25차 63줄)
@@ -253,8 +253,7 @@ def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
         assert forms(by_src["T-PUB"], "next_steps")[0] == ("T-ALL", "T-HR")
         assert [c["target_doc_id"] for c in by_src["T-PUB"].meta["conflicts"]] == ["T-HR"]
     if who == "admin":
-        assert "required_form_id" not in by_src["T-ALL"].meta["next_steps"][0]  # T-FIN 의 서식 XX-FIN-902 는 없는 문서
-        assert [c["target_doc_id"] for c in by_src["T-ALL"].meta["conflicts"]] == ["T-LGL", "T-REV"]  # 폐기·검수 대기 빠짐
+        assert [c["target_doc_id"] for c in by_src["T-ALL"].meta["conflicts"]] == ["T-REV"]  # 기본값에서 COMMON ADMIN 은 T-LGL 못 봄(12-31 사용자)
 
 
 @pytest.mark.parametrize("who", REQUESTERS)
@@ -276,7 +275,7 @@ def test_discoverable_hints_per_requester(with_pool, who):
     팩·현행 조건으로 빠짐. T-ECO·T-RETIRED·T-PUB 은 ALL_EMP·PUBLIC 이라 hr 가 볼 수 있는 열람 대상이어서 애초에 대상 아님."""
     hints = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg(), waits=False).engine.discoverable_hints(
         "인사 규정 문의", default_reader(REQUESTERS[who]), today=TODAY, tuning=TUNING))
-    assert [h.doc_id for h in hints] == (["T-FIN"] if who == "hr" else [])
+    assert [h.doc_id for h in hints] == (["T-HR", "T-FIN"] if who == "admin" else ["T-FIN"] if who == "hr" else [])
 
 
 def test_discoverable_hints_order_limit_and_fields(with_pool):

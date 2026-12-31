@@ -14,6 +14,7 @@ from rag_shared import audit
 from rag_shared.current_version import KST, quarter
 from rag_shared.errors import ApiError
 from rag_shared.upload_formats import MARKDOWN
+from rag_shared.version_header import HEAD_CHARS
 
 # 접수 기록의 일시 오류: 같은 요청 안에서 다시 씀(pipeline.md §3.2). 그 밖의 오류는 바로 올림
 TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.SerializationError,
@@ -53,10 +54,9 @@ WHERE j.job_id = $1 AND j.job_type = 'ingest'"""
 RESULT_SQL = """
 SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
        i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.source_format, i.created_at,
-       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings
+       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings, left(v.raw_markdown, {head}) AS version_head
 FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
-LEFT JOIN document_version v ON v.version_id = r.version_id
-WHERE r.job_id = $1 AND r.job_type = 'ingest'"""
+LEFT JOIN document_version v ON v.version_id = r.version_id WHERE r.job_id = $1 AND r.job_type = 'ingest'"""
 
 HAS_WARNINGS_SQL = """
 SELECT EXISTS (
@@ -258,7 +258,7 @@ class PgIntake:
                        row["file_hash"], _str(row["intake_id"]), status="accepted" if row["job_status"] == "pending" else "processing",
                        queue_position=row["ahead"], accepted_at=_kst(row["created_at"]),
                        warnings=row["warnings"] or [], trace_id=row["trace_id"], source_format=row["source_format"])
-        row = await self.pool.fetchrow(RESULT_SQL.format(warnings=warnings), jid)
+        row = await self.pool.fetchrow(RESULT_SQL.format(warnings=warnings, head=HEAD_CHARS), jid)
         if not row:
             return None  # 없거나 작업 결과 보관 기간이 지남(retention_policy.job_result_keep_days, 기본 90일)
         outcome, vs = row["outcome"], row["version_status"]
@@ -271,10 +271,10 @@ class PgIntake:
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
                    version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
                    finished_at=_kst(row["finished_at"]), warnings=[*(row["warnings"] or []), *(row["convert_warnings"] or [])], trace_id=row["trace_id"],
-                   source_format=row["source_format"])
+                   source_format=row["source_format"], version_head=row.get("version_head"))
 
     async def reject_reason(self, job: Job) -> str | None:
-        """반려 사유는 올린 본인이 그 문서를 지금 볼 수 있을 때만 읽음(업로드 명세 4.1)."""
+        """반려 사유는 올린 본인이 그 문서와 반려 판 머리말을 지금 볼 수 있을 때만 읽음(업로드 명세 4.1)."""
         if job.status != "rejected" or not job.version_id:
             return None
         return await audit.reject_reason(self.pool, uuid.UUID(job.version_id))

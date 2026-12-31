@@ -202,7 +202,7 @@ def test_feedback_intake_stores_only_readable_citations_and_redacts(caplog):
                     row = await owner.fetchrow("SELECT user_id,cited_chunk_ids FROM answer_feedback WHERE feedback_id=$1",
                                                UUID(reply["feedback_id"]))
                     assert row["user_id"] == uid
-                    assert row["cited_chunk_ids"] == ([None, outside[3][0], None] if role == "ADMIN" else [])
+                    assert row["cited_chunk_ids"] == ([None, None, None] if role == "ADMIN" else [])
                 ctx = original_ctx
                 # 볼 수 없는 문서와 없는 문서를 인용한 신고의 답은 같음: 있는지 알리지 않음
                 first = await send(201, comment="x" * 1000, cited_chunk_ids=[denied[0]] * 20)

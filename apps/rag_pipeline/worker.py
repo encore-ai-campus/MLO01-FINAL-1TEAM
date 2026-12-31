@@ -477,7 +477,7 @@ class Worker:
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
     async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
         await lock_dictionary(conn)
-        if p.branch.kind in ("new_doc", "version_up") and await review_is_on(conn, job, p.meta, planned and asdict(planned), self.upload_review_policy):
+        if p.branch.kind in ("new_doc", "version_up") and await review_is_on(conn, job, p.meta, planned and asdict(planned)):
             job.requires_review, p = True, _for_review(p)
         job.masked = p.pii_counts
         meta, doc_id = p.meta, p.meta["doc_id"]

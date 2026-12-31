@@ -69,7 +69,7 @@ def test_the_list_for_the_screen_and_the_doors_agree(monkeypatch, name):
                 questions = await client.get("/admin/v1/ojt/questions", headers=head)
                 assert (questions.status_code == 200) == bool({"edit_dept_questions", "edit_public_questions"} & set(listed)), actor
                 policies = await client.get(POLICIES, headers=head)
-                assert (policies.status_code == 200) == (actor in ("company_admin", "admin") or "edit_settings" in listed), actor  # 권한 설정은 `roles` 의 `edit_permissions`
+                assert (policies.status_code == 200) == (actor == "company_admin" or "edit_settings" in listed), actor  # 권한 설정은 `roles` 의 `edit_permissions`
                 upload = await intake.get(job, headers=head)
                 assert upload.status_code == (200 if "view_uploads" in listed else 404), actor
                 opened |= {(actor, feature) for feature in listed}
@@ -121,10 +121,11 @@ def test_the_settings_and_the_uploads_of_others_follow_the_company_rules(monkeyp
                 rows = {i["key"]: i for i in (await client.get(POLICIES, headers=head)).json().get("items", ())}
                 puts = [await client.put(f"{POLICIES}/{key}", headers=head, json={"version": 99, "value": {}, "reason": "권한만 봄"}) for key in ("feedback_policy", "ontology_policy")]
                 return [r.status_code for r in puts], (await intake.get(job, headers=head)).status_code, list(rows)
-            before = {"admin": ([409, 409], 200, list(KEYS)), "company_admin": ([409, 409], 200, list(KEYS)), "emp_fin": ([403, 403], 404, []), "mgr_hr": ([403, 403], 200, [])}
+            rest = [key for key in KEYS if key not in (*editors, "roles")]
+            before = {"admin": ([409, 409], 200, rest), "company_admin": ([409, 409], 200, list(KEYS)), "emp_fin": ([403, 403], 404, []), "mgr_hr": ([403, 403], 200, [])}
             assert {actor: await answers(actor) for actor in before} == before
             await save(client, KEY, given)
-            after = before | {"admin": ([403, 403], 404, [key for key in KEYS if key in (*editors, "roles")]), "emp_fin": ([409, 409], 200, [key for key in KEYS if key not in (*editors, "roles")])}
+            after = before | {"admin": ([403, 403], 404, []), "emp_fin": ([409, 409], 200, rest)}
             assert {actor: await answers(actor) for actor in after} == after
             assert (await intake.get(f"{job}/events", headers={"x-actor": "admin"})).status_code == 404
             for key in ("roles", KEY):
@@ -161,7 +162,7 @@ def test_the_uploads_of_others_show_the_document_only_in_sight(monkeypatch):
                         assert (reply.status_code, told[0]) == (404, told[1]), (actor, name)
                 return out, blind
             everyone_else = {"company_admin": (set(jobs), set()), "mgr_hr": ({"V-ALL-C", "V-HR-A"}, set()), "mgr_lgl": ({"V-LGL-A", "V-LGL-B"}, set()), "emp_fin": (set(), set())}
-            before = everyone_else | {"admin": ({"V-ALL-C", "V-HR-A", "V-LGL-B", "접수 기록 없음"}, {"V-LGL-A", "새 문서"}), "mgr_fin": ({"새 문서"}, set())}  # 시스템 관리자는 인사팀
+            before = everyone_else | {"admin": ({"V-ALL-C"}, {"V-HR-A", "V-LGL-A", "V-LGL-B", "새 문서", "접수 기록 없음"}), "mgr_fin": ({"새 문서"}, set())}  # 기본 HR 시스템 관리자는 공개 + 자기 부서 B만 봄
             assert {actor: await seen(actor) for actor in before} == before
 
             await save(client, KEY, feature_rules(("DEPT_MANAGER", "own_dept", ["view_uploads"]), ({"roles": ["EMPLOYEE"], "depts": ["FIN"]}, ["LGL", "HR"], ["view_uploads"])).model_dump(mode="json"))
@@ -194,9 +195,10 @@ def test_a_company_with_only_the_old_row_keeps_its_rules_until_it_saves(monkeypa
                 return (await client.get("/api/v1/ui/context", headers={"x-actor": actor})).json()["workflow_capabilities"]["features"]
             assert await listed("admin") == ["edit_dictionary", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions", "edit_settings", "view_uploads"]
             assert (await listed("mgr_fin"), await listed("emp_fin")) == (["edit_dept_questions"], ["review_feedback"])
-            item = next(i for i in (await client.get(POLICIES, headers=head)).json()["items"] if i["key"] == KEY)
+            chief = {"x-actor": "company_admin"}
+            item = next(i for i in (await client.get(POLICIES, headers=chief)).json()["items"] if i["key"] == KEY)
             assert (item["version"], item["is_default"], item["is_valid"]) == (0, False, True)
-            r = await client.put(f"{POLICIES}/admin_features", headers=head, json={"version": 1, "value": {}, "reason": "옛 이름"})
+            r = await client.put(f"{POLICIES}/admin_features", headers=chief, json={"version": 1, "value": {}, "reason": "옛 이름"})
             assert (r.status_code, r.json()["error"]["detail"]) == (409, {"reason": "SETTING_MOVED", "moved_to": KEY})
             await save(client, KEY, DEFAULTS[KEY].model_dump(mode="json"))
             assert await listed("admin") == list(FEATURES) and await listed("emp_fin") == []

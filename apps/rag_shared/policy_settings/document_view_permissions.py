@@ -36,11 +36,10 @@ class DocumentViewPermissions(PolicyModel):
     hide_answers_citing_levels: Annotated[tuple[Literal["B", "C"], ...], AfterValidator(_levels)]  # 신고를 보는 사람이 못 보는 인용이 이 등급이면 답변도 가림. A급은 늘 가림
 
 
-# 회사가 안 바꿨을 때(서비스 기획서 v2.0 46 ~ 49줄, 14차 37줄, 25차 36 ~ 40줄): 시스템 관리자는 모든 부서, 나머지는 전 직원 문서와 자기 부서. 답변은 A급만 가림(22차 37줄)
+# 회사가 안 바꿨을 때(12-31 사용자, #237 검토 4; 서비스 기획서 v2.0 46 ~ 49줄): 시스템 관리자도 사원과 같이 전 직원 문서와 자기 부서. 답변은 A급만 가림(22차 37줄)
 DEFAULT_DOCUMENT_VIEW_PERMISSIONS = DocumentViewPermissions.model_validate({
     "rules": [
-        {"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"},
-        {"who": {"roles": ["DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]}, "allowed_depts": list(VIEW_WORDS)},
+        {"who": {"roles": ["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]}, "allowed_depts": list(VIEW_WORDS)},
     ],
     "hide_answers_citing_levels": [],
 })

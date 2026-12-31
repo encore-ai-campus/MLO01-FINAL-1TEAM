@@ -19,6 +19,7 @@ from rag_shared.policy_settings import DEFAULTS
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 
 ADMIN = {"x-actor": "admin"}
+CHIEF = {"x-actor": "company_admin"}
 WF_KEY = "upload_review_permissions"
 
 
@@ -45,7 +46,7 @@ async def running_app(monkeypatch, pipe_sync=None):
 
 
 async def listed(client) -> dict:
-    r = await client.get(POLICIES_URL, headers=ADMIN)
+    r = await client.get(POLICIES_URL, headers=CHIEF)
     assert r.status_code == 200, r.text
     return {i["key"]: i for i in r.json()["items"]}
 
@@ -80,7 +81,7 @@ def test_a_committed_save_answers_200_and_app_stale_when_the_refresh_fails(monke
                 with ExitStack() as stack:
                     for p in patches:
                         stack.enter_context(p)
-                    r = await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN,
+                    r = await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=CHIEF,
                                          json={"version": version, "value": value, "reason": "검수 정책 저장"})
                 assert r.status_code == 200, r.text
                 body = r.json()
@@ -89,7 +90,7 @@ def test_a_committed_save_answers_200_and_app_stale_when_the_refresh_fails(monke
                 assert pipe.calls[-1] == ("reload", version + 1, WF_KEY)  # APP 갱신이 실패해도 PIPE 는 부름
                 assert await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = $1", WF_KEY) == version + 1
                 assert len(await _policy_audits(owner)) == version + 1  # 저장 한 번 = 감사 한 줄
-                again = await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN,
+                again = await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=CHIEF,
                                          json={"version": version, "value": value, "reason": "같은 판 다시"})
                 assert again.status_code == 409
                 # 다음 주기(0.1s)에 APP 이 따라옴
@@ -112,7 +113,7 @@ def test_designated_reviewer_dept_codes_fit_the_department_column(monkeypatch):
             await owner.execute("INSERT INTO department (dept_code, default_name, layer_group) VALUES (repeat('D', 32), '긴 코드', 'business')")
 
             async def put(version: int, depts: list[str]):
-                return await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN,
+                return await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=CHIEF,
                                         json={"version": version, "value": _with_reviewer_depts(depts), "reason": "검수자 지정"})
             for version, depts in enumerate((["D" * 32], ["*"])):
                 r = await put(version, depts)
@@ -146,7 +147,7 @@ def test_a_department_that_does_not_exist_is_refused_when_saved(monkeypatch, key
             await owner.execute("UPDATE department SET is_active = false WHERE dept_code = 'HR'")
 
             async def put(version: int, codes: list[str]):
-                return await client.put(f"{POLICIES_URL}/{key}", headers=ADMIN,
+                return await client.put(f"{POLICIES_URL}/{key}", headers=CHIEF,
                                         json={"version": version, "value": _changed(key, part, field, codes), "reason": "부서 지정"})
             for codes in (["own_depts"], ["FIN", "fin"]):
                 r = await put(0, codes)
@@ -192,7 +193,7 @@ def test_a_late_periodic_refresh_cannot_undo_a_save(monkeypatch):
             late, loaded, gate = _late_first_read()
             with patch.object(snapshot, "load_app_snapshot", late):
                 await asyncio.wait_for(loaded.wait(), 3)
-                put = asyncio.create_task(client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN, json={
+                put = asyncio.create_task(client.put(f"{POLICIES_URL}/{WF_KEY}", headers=CHIEF, json={
                     "version": 0, "value": DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json"), "reason": "경합 확인"}))
                 await asyncio.sleep(0.2)
                 gate.set()
@@ -210,7 +211,7 @@ def test_a_rewound_version_with_a_failed_refresh_is_stale(monkeypatch):
     async def run():
         async with running_app(monkeypatch, RecordingPipe()) as (owner, app, client):
             async def put(version: int):
-                return await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN, json={
+                return await client.put(f"{POLICIES_URL}/{WF_KEY}", headers=CHIEF, json={
                     "version": version, "value": DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json"), "reason": "판 되감기"})
             for version in (0, 1):
                 assert (await put(version)).json()["sync_details"]["app"] == "synced"
@@ -270,7 +271,7 @@ def test_one_wrong_key_is_flagged_and_the_list_and_a_fix_still_work(monkeypatch)
                 assert (bad["is_valid"], bad["version"], bad["value"], bad["is_default"]) == (False, db_version, in_use, False)
                 assert bad["applied_version"] == (0 if n == 1 else db_version - 1)  # 이전 값 · 이전 판을 계속 씀
                 assert all(i["is_valid"] and i["is_default"] and i["version"] == 0 for i in items.values())
-                r = await client.put(f"{POLICIES_URL}/feature_permissions", headers=ADMIN,
+                r = await client.put(f"{POLICIES_URL}/feature_permissions", headers=CHIEF,
                                      json={"version": db_version, "value": in_use, "reason": "틀린 값 바로잡음"})
                 assert r.status_code == 200, r.text
                 assert r.json()["sync_details"] == {"app": "synced", "pipe": "unreachable"}  # 접수 앱도 읽는 키인데 이 시험에는 접수 앱이 없음

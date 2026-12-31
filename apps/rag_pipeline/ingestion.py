@@ -36,7 +36,7 @@ from rag_shared.auth_context import AuthContext, current_auth_context, repin_set
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
-from rag_shared.policy.document_view import Reader, can_view
+from rag_shared.policy.document_view import Reader, can_view, can_view_doc_and_version
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
 from rag_shared.policy.who import has_role
 from rag_shared.policy_settings import DEFAULTS, request_features, request_policy, request_reader
@@ -390,14 +390,15 @@ JobViewer = Annotated[AuthContext, Depends(_job_viewer)]
 
 async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, Any] | None:
     """진행 상태 본문. 볼 수 없는 작업이면 None. 문서 행은 한 본문에 많아야 한 번만 읽고,
-    반려 사유는 올린 본인이 그 문서를 지금 볼 수 있을 때만 읽음(업로드 명세 4.1)."""
+    반려 사유는 올린 본인이 그 문서와 반려 판 머리말을 지금도 둘 다 볼 수 있을 때만 읽음(업로드 명세 4.1)."""
     uid = str(ctx.user_id)
     is_uploader = job.uploader == uid
     if is_uploader or has_role(ctx):
         view = job.view(uid)
         if is_uploader and job.status == "rejected":
             doc = await request.app.state.lookup_doc(job.doc_id)
-            view["reject_reason"] = await request.app.state.intake.reject_reason(job) if _can_see(request_reader(request, ctx), doc) else None
+            visible = doc is not None and can_view_doc_and_version(request_reader(request, ctx).view, asdict(doc), job.version_head)
+            view["reject_reason"] = await request.app.state.intake.reject_reason(job) if visible else None
         return view
     depts = request_features(request, ctx).depts("view_uploads")
     if not depts:

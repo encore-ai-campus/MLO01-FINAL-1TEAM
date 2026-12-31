@@ -282,7 +282,7 @@ def test_allowed_actions_are_what_the_judge_says_for_this_document():
     grade_a = {"security_level": "A", "allowed_depts": ["FIN"]}
     every = [{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": [*states, shows, "rollback", "reactivate", "update_acl", "change_owner"]}]
     assert actions("DEPT_MANAGER", "FIN", rules=every, **grade_a) == [*states, shows, "rollback", "reactivate"]  # 열람 값 · 소관은 시스템 관리자만
-    assert actions("ADMIN", "COMMON", **grade_a) == [*states, shows, "update_acl", "change_owner"]  # 소속 밖 A급의 내용은 못 되돌림
+    assert actions("ADMIN", "COMMON", **grade_a) == [a for a in states if a != "view_rejections"] + [shows, "update_acl", "change_owner"]  # 소속 밖 A급: view_rejections · 복원 제외(12-31 사용자)
     only_hr = [{"who": {"roles": ["EMPLOYEE"]}, "scope": "all", "actions": ["extend"]}]
     assert actions("DEPT_MANAGER", "FIN", rules=only_hr, versions=waiting) == ["browse"]  # 검수하느라 보임
     assert actions("DEPT_MANAGER", "FIN", rules=only_hr) == [] and actions("DEPT_MANAGER", "HR", rules=only_hr, versions=waiting) == []
@@ -323,8 +323,8 @@ def test_the_list_reads_each_header_once(monkeypatch, view):
 def test_can_view_rejection_follows_visible_set():
     admin = _who(_ctx(role="ADMIN", dept="COMMON"))
     mgr = _who(_ctx(role="DEPT_MANAGER", dept="HR", extra=("OPS",)))
-    for allowed in (["PUBLIC"], ["ALL_EMP"], ["HR"], ["FIN"]):
-        assert can_view_rejection(admin, _doc(dept_owner='HR', security_level='B', allowed_depts=allowed)) is True
+    for allowed, want in ((["PUBLIC"], True), (["ALL_EMP"], True), (["HR"], False), (["FIN"], False)):
+        assert can_view_rejection(admin, _doc(dept_owner='HR', security_level='B', allowed_depts=allowed)) is want
     assert can_view_rejection(mgr, _doc(dept_owner='HR', security_level='B', allowed_depts=["PUBLIC"])) is True
     assert can_view_rejection(mgr, _doc(dept_owner='HR', security_level='B', allowed_depts=["ALL_EMP"])) is True
     assert can_view_rejection(mgr, _doc(dept_owner='HR', security_level='B', allowed_depts=["HR"])) is True
@@ -367,7 +367,17 @@ def test_build_document_sets_can_approve_and_can_reject_from_workflow_policy():
     assert mgr_view.pending.can_approve is False and mgr_view.pending.can_reject is True
     admin_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CYCLE, who=_who(admin_ctx, policy))
     assert admin_view.pending is not None
-    assert admin_view.pending.can_approve is True and admin_view.pending.can_reject is True
+    assert admin_view.title is None  # 볼 수 없는 문서의 원제목은 가리고 처리 상태만 반환
+    assert admin_view.pending.can_approve is False and admin_view.pending.can_reject is False
+    admin_hr_view = build_document(doc_row, [ver_row], date(2026, 12, 10), CYCLE, who=_who(_ctx(role="ADMIN", dept="HR").model_copy(update={"user_id": other_id}), policy))
+    assert admin_hr_view.title == "인사 규정"
+    assert admin_hr_view.pending.can_approve is True and admin_hr_view.pending.can_reject is True
+    # HR 소속 기본 ADMIN 도 자기 부서 A급 문서의 원제목은 가리고 처리 상태만 반환, 전사 관리자는 원제목 표시
+    grade_a_doc = {**doc_row, "security_level": "A", "allowed_depts": ["HR"]}
+    admin_hr_a = build_document(grade_a_doc, [ver_row], date(2026, 12, 10), CYCLE, who=_who(_ctx(role="ADMIN", dept="HR").model_copy(update={"user_id": other_id}), policy))
+    chief_a = build_document(grade_a_doc, [ver_row], date(2026, 12, 10), CYCLE, who=_who(_ctx(role="COMPANY_ADMIN", dept="EXEC").model_copy(update={"user_id": other_id}), policy))
+    assert admin_hr_a.title is None and admin_hr_a.state == "review_new"
+    assert chief_a.title == "인사 규정" and chief_a.state == "review_new"
 
 
 # --- 12개 경로 인증 · 역할 · 입력 HTTP 계약(DB 없음) ----------------------------------------------------------
@@ -510,7 +520,7 @@ def test_approve_version_rejects_scope_wider_than_pending_before_enqueue(monkeyp
 
     monkeypatch.setattr(restore, "_fetch_reviewed", fetch)
     monkeypatch.setattr(restore, "_enqueue_restore_job", enqueue)
-    call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(), _who(_ctx()), pii_block=PII_BLOCK)
+    call = restore.approve_version(_Pool(), "IT-FIN-001", V2, OptionalReasonRequest(), _who(_ctx(role="COMPANY_ADMIN")), pii_block=PII_BLOCK)
     if accepted:
         assert asyncio.run(call).job_id == UUID(int=9)
         assert enqueued == ["approve"]

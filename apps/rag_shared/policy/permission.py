@@ -97,6 +97,7 @@ class Decision(NamedTuple):
     allowed: bool
     reason: Literal["grade_a_denied", "dept_forbidden", "role_required"] | None = None  # 감사의 까닭
     hidden: bool = False  # 있다는 것도 알리지 않음
+    audited: bool = False  # 보이는 문서여도 핵심 보호(자기 열림 막음)가 막아 acl_denied 로 남길 거부
 
 
 def hidden(level: Any) -> Decision:
@@ -171,11 +172,19 @@ def _may_change_a_access(g: Granted, now: _Seen, after: _Seen) -> bool:
     return Action.UPDATE_ACL in now.opened and not any((now.unseen, after.unseen))
 
 
+def opens_to_self(who: Reader, now: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+    """못 보던 문서가 바뀐 뒤 자기에게 열리게 되는지(결정 17, 12-31 사용자)."""
+    return not can_view(who.view, now) and can_view(who.view, after)
+
+
 def _judge(g: Granted, action: Action, now: _Seen, after: _Seen) -> Decision:
     if now.unseen and not passes_unseen(GATES[action], g.who):
         return hidden(now.level)
     if _changes_a_access(action, now, after) and not _may_change_a_access(g, now, after):
         return Decision(False, "grade_a_denied")
+    if action in CHANGES:  # 못 보던 문서를 자기에게 열리게 바꾸기 막음(12-31 사용자, #237 검토 4)
+        if now.unseen and not after.unseen:
+            return Decision(False, "role_required", audited=True)
     return Decision(True) if action in now.opened & after.opened else Decision(False, "role_required")
 
 

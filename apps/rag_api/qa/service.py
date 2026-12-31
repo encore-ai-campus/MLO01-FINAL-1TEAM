@@ -7,6 +7,7 @@ LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그
 """
 import dataclasses
 import logging
+import os
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from rag_api.documents.service import denial_detail
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import GraphQuery, RetrievalQuery, RetrievalResult, RetrievedChunk
+from rag_api.qa.cited_values import ground
 from rag_api.qa.evidence import Judged, Question, check_documents, judge
 from rag_api.qa.generate import generate
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
@@ -285,7 +287,11 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     # P2-1: LLM Rewrite가 주제 전환(is_followup=False)을 확정한 경우 구 주제 이력을 프롬프트에서 제거
     topic_shifted = rewrite_res.source == "llm" and not rewrite_res.is_followup
     history_for_prompt = () if topic_shifted else (clean_history if llm_is_local else rewrite_history)
-    prompt_history = history_for_prompt[-settings.history.prompt_turns :] if settings.history.prompt_turns > 0 else ()
+    prompt_history = (
+        history_for_prompt[-settings.history.prompt_turns :]
+        if (history_for_prompt and settings.history.prompt_turns > 0) else ()
+    )
+    cited_values = llm_is_local and os.getenv("QA_CITED_VALUES") == "1"
     fields = BASE_FIELDS | {"conflicts"} if conflicts else BASE_FIELDS
     grades = tuple(c.doc.security_level for c in evidence)
     if prompt_history:
@@ -317,6 +323,9 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         return await fallback(e.code)
     answered = out.status == "answered"
     kept = validate(out.answer, sent) if answered else []
+    if cited_values:
+        checked_question = search_query if rewrite_res.is_followup else req.question
+        kept = ground(checked_question, kept, evidence, conflicts=bool(conflicts))
     metrics.citations_dropped(len(out.answer) - len(kept) if answered else 0)
     trail.sentences = {"written": len(out.answer), "kept": len(kept)}
     if not kept:  # 근거로 답할 수 없다고 했거나 인용이 있는 문장이 없음

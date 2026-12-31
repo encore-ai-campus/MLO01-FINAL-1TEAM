@@ -98,7 +98,7 @@ async def site(s3, raw, tokenizer, limit_s=LIMIT_S):
         columns = await db.owner.fetchval(COLUMN_UPDATES)
         await db.owner.execute("REVOKE UPDATE ON pipeline_job FROM rag_pipeline")
         await db.owner.execute(f"GRANT UPDATE ({columns}) ON pipeline_job TO rag_pipeline")
-        contexts = {"admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"), "fin": _ctx(FIN, "DEPT_MANAGER", "FIN"), "hr": _ctx(HR, "DEPT_MANAGER", "HR"),
+        contexts = {"admin": _ctx(ADMIN_UID, "ADMIN", "FIN"), "fin": _ctx(FIN, "DEPT_MANAGER", "FIN"), "hr": _ctx(HR, "DEPT_MANAGER", "HR"),
                     "emp": _ctx(EMP_UID, "EMPLOYEE", "FIN"), "company_admin": _ctx(DESIGNATED_UID, "COMPANY_ADMIN", "COMMON")}  # 바로 게시하는 사람
         for ctx in contexts.values():  # 워커가 올린 사람을 계정 표에서 다시 읽음
             await db.owner.execute("UPDATE user_account SET role = lower($2), dept_code = $3 WHERE user_id = $1", ctx.user_id, ctx.role, ctx.dept_code)
