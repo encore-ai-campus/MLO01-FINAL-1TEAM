@@ -76,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install playwright==1.65.3
-          command -v google-chrome
+          google-chrome --version
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk
           # Extract nginx without installing or starting a system service.

@@ -25,11 +25,14 @@ class Rehearsals(TestCase):
             condition = f"matrix.contract == '{version}'"
             self.assertEqual(section.count(condition), 1)
             step = section.split(condition)[1].split("- name:")[0]
-            self.assertIn("bash infra/app/tests/rehearse-deploy.sh " + version, step)
+            self.assertIn("bash infra/app/tests/rehearse-deploy.sh " + version + "\n", step)
+            self.assertIn("if: needs.scope.outputs.skip_legacy_app != 'true' && " + condition + "\n", section)
         self.assertIn("needs: [scope, upgrade, legacy]", APP)
         upgrade = APP.split("\n  upgrade:\n")[1].split("\n  legacy:")[0]
-        for mode in ("with-legacy", "current-only"):
-            self.assertEqual(upgrade.count(f"run: bash .github/scripts/build_rehearsal_images.sh {mode}\n"), 1)
+        for mode, op in (("with-legacy", "!="), ("current-only", "==")):
+            command = f"run: bash .github/scripts/build_rehearsal_images.sh {mode}\n"
+            self.assertEqual(upgrade.count(command), 1)
+            self.assertIn(f"if: needs.scope.outputs.skip_legacy_app {op} 'true'\n        " + command, upgrade)
         for section in (APP, RAG):
             self.assertNotRegex(section, r"(?m)^\s*(?:- )?continue-on-error\s*:")
             self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", section)
@@ -37,6 +40,7 @@ class Rehearsals(TestCase):
     def test_validation_wiring(self):
         job = APP.split("\n  validate:\n")[1].split("\n  monitoring:")[0]
         self.assertIn("      always() && (github.event_name != 'pull_request' || !cancelled()) &&\n", job)
+        self.assertIn("      (needs.scope.result != 'success' || needs.scope.outputs.app_ci != 'false')\n", job)
         for var, source in (("SCOPE", "scope.result"), ("SELECTED", "scope.outputs.app_ci"),
                             ("UPGRADE", "upgrade.result"), ("LEGACY", "legacy.result"),
                             ("SKIP_LEGACY", "scope.outputs.skip_legacy_app")):
@@ -53,6 +57,12 @@ class Rehearsals(TestCase):
         self.assertIn("    if: always() && (github.event_name != 'pull_request' || !cancelled())\n", unit)
         self.assertIn("          SCOPE: ${{ needs.classify.result }}\n", unit)
         self.assertIn('          pytest -p ci_profile -q -n "$workers" --dist=loadfile --max-worker-restart=0 "${args[@]}"\n', unit)
+        for command, flag in (("pytest -p ci_profile", "rag_ci"), ("check_settings_result.py", "settings_ci")):
+            steps = [step for step in unit.split("\n      - ") if command in step]
+            self.assertEqual(len(steps), 1)
+            self.assertEqual(re.findall(r"^        if: (.*)$", steps[0], re.M),
+                             [f"needs.classify.outputs.{flag} == 'true'"])
+        self.assertIn('          python .github/scripts/check_settings_result.py "$RUNNER_TEMP/settings.xml"\n', unit)
         self.assertIn("          [[ $SCOPE == success ]]\n", unit)
         guard = dedent(unit.split("run: |\n", 1)[1].split("\n      - uses:", 1)[0])
         flags = dict(SCOPE="success", RAG="true", MCP="true", SETTINGS="true", IMAGE="true")
@@ -106,7 +116,8 @@ esac
             gate = replay[replay.index('    if [[ -n ${APP_CI_IMAGE_GATE:-}'):replay.index(
                 '    bash infra/database/tests/verify-v24-app-container.sh')]
             (root / "infra/database/tests/rehearse-versioned.sh").write_text(
-                'set -eu\nsleep() { command sleep 0.02; }\n: "${APP_CI_IMAGE_GATE:?}"\n' + gate + 'echo role-probes; [[ $FAIL != upgrade ]]\n')
+                'set -eu\nsleep() { command sleep 0.02; }\n: "${APP_CI_IMAGE_GATE:?}"\n'
+                ': "${APP_REHEARSAL_V24_IMAGE:?}" "${PIPE_REHEARSAL_V24_IMAGE:?}"\n' + gate + 'echo role-probes; [[ $FAIL != upgrade ]]\n')
             for fail in ("", "postgres", "APP", "PIPE", "verify", "tests", "legacy", "upgrade"):
                 for mode in ("with-legacy", "current-only"):
                     with self.subTest(fail=fail, mode=mode):
