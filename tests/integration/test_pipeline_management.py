@@ -157,8 +157,13 @@ async def hidden_restore(pool, job_id):
 
 async def archived_fixture(owner, pool, s3, raw, bucket, tok):
     """7개 판(v1.0~v1.6)을 게시하고 v1.0만 3년 경과·최근 5판 밖으로 만들어 S3 보관 고정한다."""
+    await owner.execute(
+        "INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_review_permissions', $1::jsonb)"
+        " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
+        MANAGER_PUBLISHES.model_dump_json(),
+    )
     archive_store = S3ArchiveStore(s3, bucket)
-    task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tok, archive_store=archive_store, upload_review_policy=MANAGER_PUBLISHES)
+    task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tok, archive_store=archive_store)
     originals = {}
     for index in range(7):
         effective = f"{2020 + index}-01-01"
