@@ -20,6 +20,7 @@ import httpx
 import pytest
 import yaml
 from asgi_client import post, request
+from pydantic import ValidationError
 
 from rag_api.auth.context import AuthContext
 from rag_api.main import create_app as create_api_app
@@ -35,6 +36,7 @@ from rag_pipeline.settings_snapshot import PipeSettingsSnapshot
 from rag_shared.errors import ApiError
 from rag_shared.internal_http import SETTINGS_SYNC_PATH, SETTINGS_SYNC_TOKEN_HEADER, normalize_internal_token
 from rag_shared.packs import active_packs_setting_value, parse_active_packs_setting
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 NOW = datetime(2026, 12, 9, tzinfo=UTC)
 SECRET_SYNC_TOKEN = "unit-only-internal-sync-secret-98765"
@@ -53,11 +55,6 @@ SECRET_SYNC_TOKEN = "unit-only-internal-sync-secret-98765"
     {"settings_refresh_s": math.nan},
     {"pipe_sync_timeout_s": -1.0},
     {"pipe_sync_timeout_s": math.inf},
-    {"pack_gate_recall5_min": -0.01},
-    {"pack_gate_recall5_min": 1.01},
-    {"pack_gate_citation_precision_min": math.nan},
-    {"pack_gate_eval_max_age_days": 0},
-    {"pack_gate_eval_max_age_days": True},
 ])
 def test_api_config_rejects_invalid_settings_values(overrides):
     with pytest.raises(ValueError):
@@ -163,21 +160,23 @@ def _eval_row(**kw):
     return {**base, **kw}
 
 
+CRITERIA = DEFAULTS["pack_gate"]
+
+
 def test_evaluate_pack_gate_all_cases():
     # 결과 없음
-    none_res = evaluate_pack_gate([], enforce=False, recall5_min=0.85, citation_precision_min=0.90)
+    none_res = evaluate_pack_gate([], enforce=False, criteria=CRITERIA)
     assert (none_res.security_ok, none_res.quality_ok, none_res.failure_code) == (True, False, "NO_RECENT_EVAL")
 
     # full 정상 통과 (passed=False 여도 지표로 직접 계산)
-    ok_res = evaluate_pack_gate([_eval_row(passed=False)], enforce=True, recall5_min=0.85, citation_precision_min=0.90)
+    ok_res = evaluate_pack_gate([_eval_row(passed=False)], enforce=True, criteria=CRITERIA)
     assert (ok_res.security_ok, ok_res.quality_ok, ok_res.failure_code) == (True, True, None)
 
     # retrieval 단독은 recall_at_5 만 충족하면 통과 (citation_precision NULL 허용)
     ret_ok = evaluate_pack_gate(
         [_eval_row(eval_scope="retrieval", recall_at_5=0.85, citation_precision=None)],
         enforce=True,
-        recall5_min=0.85,
-        citation_precision_min=0.90,
+        criteria=CRITERIA,
     )
     assert (ret_ok.security_ok, ret_ok.quality_ok, ret_ok.failure_code) == (True, True, None)
 
@@ -185,8 +184,7 @@ def test_evaluate_pack_gate_all_cases():
     qa_fail = evaluate_pack_gate(
         [_eval_row(eval_scope="qa", recall_at_5=None, citation_precision=0.98)],
         enforce=False,
-        recall5_min=0.85,
-        citation_precision_min=0.90,
+        criteria=CRITERIA,
     )
     assert (qa_fail.security_ok, qa_fail.quality_ok, qa_fail.failure_code) == (True, False, "INCOMPLETE_METRICS")
 
@@ -194,22 +192,20 @@ def test_evaluate_pack_gate_all_cases():
     low_recall = evaluate_pack_gate(
         [_eval_row(recall_at_5=0.8499, citation_precision=0.99, passed=True)],
         enforce=False,
-        recall5_min=0.85,
-        citation_precision_min=0.90,
+        criteria=CRITERIA,
     )
     assert (low_recall.security_ok, low_recall.quality_ok, low_recall.failure_code) == (True, False, "QUALITY_BELOW_THRESHOLD")
 
     low_cit = evaluate_pack_gate(
         [_eval_row(recall_at_5=0.95, citation_precision=0.8999, passed=True)],
         enforce=False,
-        recall5_min=0.85,
-        citation_precision_min=0.90,
+        criteria=CRITERIA,
     )
     assert (low_cit.security_ok, low_cit.quality_ok, low_cit.failure_code) == (True, False, "QUALITY_BELOW_THRESHOLD")
 
     # 보안 위반(ACL 누수 · 법령 혼입) → 절대 차단
     for bad in ({"acl_leak_count": 1}, {"law_mix_count": 1}):
-        sec_fail = evaluate_pack_gate([_eval_row(**bad)], enforce=False, recall5_min=0.85, citation_precision_min=0.90)
+        sec_fail = evaluate_pack_gate([_eval_row(**bad)], enforce=False, criteria=CRITERIA)
         assert (sec_fail.security_ok, sec_fail.quality_ok, sec_fail.failure_code) == (False, False, "SECURITY_VIOLATION")
 
 
@@ -237,10 +233,57 @@ RETRIEVAL, QA = {"eval_scope": "retrieval", "citation_precision": None}, {"eval_
 def test_the_gate_looks_at_the_newest_result_of_each_kind(rows, failure, because):
     """`rows` 는 평가 종류마다 가장 새 것 하나씩, 새 것부터. 응답에는 막은 까닭이 된 줄, 없으면 가장 새 줄."""
     rows = [_eval_row(**row) for row in rows]
-    gate = evaluate_pack_gate(rows, enforce=True, recall5_min=0.85, citation_precision_min=0.90)
+    gate = evaluate_pack_gate(rows, enforce=True, criteria=CRITERIA)
     assert (gate.failure_code, gate.security_ok, gate.quality_ok) == (failure, failure != "SECURITY_VIOLATION", failure is None)
     assert gate.summary["eval_id"] == str(rows[because]["eval_id"]) and gate.summary["eval_scope"] == rows[because]["eval_scope"]
-    assert set(gate.summary) == set(evaluate_pack_gate([_eval_row()], enforce=True, recall5_min=0.85, citation_precision_min=0.90).summary)
+    assert set(gate.summary) == set(evaluate_pack_gate([_eval_row()], enforce=True, criteria=CRITERIA).summary)
+
+
+def test_a_company_changes_the_criteria_but_not_the_security_rule():
+    """기준은 회사가 바꾸고 감사에 그때의 값이 남음. 보안 위반은 가장 낮은 기준에서도 막힘(26차 3-2 "절대 차단")."""
+    loose, strict = (parse_setting("pack_gate", {"recall_at_5": n, "citation_precision": n, "evaluation_days": 90}) for n in (0.01, 1))
+    middling = _eval_row(recall_at_5=0.5, citation_precision=0.5)
+    assert [evaluate_pack_gate([middling], enforce=True, criteria=c).quality_ok for c in (loose, CRITERIA, strict)] == [True, False, False]
+    assert evaluate_pack_gate([middling], enforce=True, criteria=loose).summary["criteria"] == {"recall_at_5": 0.01, "citation_precision": 0.01, "evaluation_days": 90}
+    for bad in ({"acl_leak_count": 1}, {"law_mix_count": 1}):
+        assert evaluate_pack_gate([_eval_row(**bad)], enforce=False, criteria=loose).failure_code == "SECURITY_VIOLATION"
+
+
+@pytest.mark.parametrize("bad", [{"acl_leak_count": 1}, {"law_mix_count": 1}])
+def test_security_violation_outside_evaluation_days_still_blocks(bad):
+    """품질 유효 기간(`is_recent=False`) 밖의 보안 위반도 최근 깨끗한 다른 평가 종류가 덮어쓰지 못함."""
+    recent_clean_retrieval = _eval_row(**RETRIEVAL, recall_at_5=0.99, is_recent=True)
+    older_unsafe_full = _eval_row(eval_scope="full", is_recent=False, **bad)
+
+    blocked = evaluate_pack_gate([recent_clean_retrieval, older_unsafe_full], enforce=False, criteria=CRITERIA)
+    assert (blocked.security_ok, blocked.quality_ok, blocked.failure_code) == (False, False, "SECURITY_VIOLATION")
+    assert blocked.summary["eval_id"] == str(older_unsafe_full["eval_id"])
+    assert blocked.summary["eval_scope"] == "full"
+
+    # 최근 평가가 전혀 없어도 기간 밖 보안 위반이 NO_RECENT_EVAL 로 약화되지 않음
+    only_old_unsafe = evaluate_pack_gate([older_unsafe_full], enforce=False, criteria=CRITERIA)
+    assert (only_old_unsafe.security_ok, only_old_unsafe.quality_ok, only_old_unsafe.failure_code) == (
+        False, False, "SECURITY_VIOLATION",
+    )
+
+    # 같은 eval_scope(full)를 다시 돌려 깨끗해지면 해제
+    reclean_full = _eval_row(eval_scope="full", is_recent=True)
+    passed = evaluate_pack_gate([reclean_full, recent_clean_retrieval], enforce=True, criteria=CRITERIA)
+    assert (passed.security_ok, passed.quality_ok, passed.failure_code) == (True, True, None)
+
+
+def test_clean_expired_eval_without_recent_rows_returns_no_recent_eval():
+    """보안 위반이 없는 기간 밖 평가만 있으면 NO_RECENT_EVAL 반환."""
+    old_clean = _eval_row(eval_scope="full", is_recent=False)
+    res = evaluate_pack_gate([old_clean], enforce=False, criteria=CRITERIA)
+    assert (res.security_ok, res.quality_ok, res.failure_code) == (True, False, "NO_RECENT_EVAL")
+
+
+@pytest.mark.parametrize("change", [*({name: v} for name in ("recall_at_5", "citation_precision") for v in (0, -0.1, 1.01, "0.9", True, None)),
+                                    *({"evaluation_days": v} for v in (0, 91, 14.0, "14", True, None)), {"law_mix_count": 1}])
+def test_pack_gate_refuses_values_outside(change):
+    with pytest.raises(ValidationError):
+        parse_setting("pack_gate", CRITERIA.model_dump(mode="json") | change)
 
 
 # --- 4. PipeSyncClient & PIPE /internal/v1/settings/sync -------------------------------------------------------

@@ -1,28 +1,29 @@
 """신고 상세(`api/feedback.md` 4절, 9경로 계획 B.2): 목록 한 건 + 저장 답변 + 지금 검수자 열람으로 다시 읽은 근거.
 
-없는 신고 · PG 에 붙은 정규 분기 밖(DEFAULT 파티션 행 포함) · 검수 범위(`scope` 가 `all` 이 아니면 주 부서 소관) 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`(`via=feedback`)를
-응답 경로 밖에서 씀(처리 PATCH 는 커밋 뒤). 계보를 확인하지 못한 인용은 감사하지 않음(거짓 기록 금지, audit.md 2절).
+없는 신고 · PG 에 붙은 정규 분기 밖(DEFAULT 파티션 행 포함) · 검수 범위(맡은 부서의 소관) 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`, 글을 보여 준 인용은
+판마다 `doc_view`(둘 다 `via=feedback`)를 응답 경로 밖에서 씀(처리 PATCH 는 커밋 뒤). 계보를 확인하지 못한 인용은 감사하지 않음(거짓 기록 금지, audit.md 2절).
 """
 import asyncio
 import hashlib
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback_review import DeptHiddenEvidence, FeedbackDetailResponse, HiddenEvidence, VisibleEvidence
-from rag_api.documents.service import audit_later, denial_detail, locate
+from rag_api.documents.service import Opened, audit_later, denial_detail, locate
 from rag_api.feedback import review
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
 from rag_shared.chunking import Chunk, archive_json
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import Reader
+from rag_shared.policy.document_view import Reader, read_level
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.sql import Sql, render
-from rag_shared.version_header import body_of
+from rag_shared.version_header import body_of, header_or_empty
 
 # 같은 UUID 가 다른 분기에 또 있으면 최근 것(전역 유일은 발급 쪽이 보장, 22차 2-2)
 # answer_trace_id: 칸이 없는 DB(증분 20261226_04 전)에서도 NULL 로 읽힘
@@ -53,12 +54,12 @@ WHERE {where}
 
 @dataclass(frozen=True)
 class Caller:
-    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 요청에 고정한 설정의 검수 범위(`admin_features.feedback_review` 의 그 역할 값) · 신고 처리 정책 · 막을 입력 개인정보 종류 · 못 보는 인용이 이 등급이면 답변도 가림(`document_view_permissions`)."""
+    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 신고를 맡는 부서(`policy.features`) · 신고 처리 정책 · 막을 입력 개인정보 종류 · 못 보는 인용이 이 등급이면 답변도 가림(`document_view_permissions`)."""
     who: Reader
     departments: Mapping[str, str]
     trace_id: str
     ip: str | None
-    scope: str | None
+    depts: Literal["all"] | tuple[str, ...]
     policy: FeedbackPolicy
     pii_block: tuple[str, ...]
     hide_levels: tuple[str, ...]
@@ -76,6 +77,11 @@ class Loaded:
     bodies: dict  # chunk_id → BODIES_SQL 행(볼 수 있는 인용만)
     at: datetime | None = None  # 읽은 시각(현행 판 판정 · 처리 시각이 같은 값을 씀)
 
+    def text_of(self, chunk_id: str | None):
+        """보여 줄 글이 있는 조각의 행. 볼 수 없거나, 정리돼 글을 못 찾은 조각은 None."""
+        body = self.bodies.get(chunk_id)
+        return body if body is not None and body["content"] is not None else None
+
     def can_finish(self, hide_levels: Collection[str]) -> bool:
         """볼 권한이 없어 답변이 가려진 인용이 없는지. 누구도 확인할 수 없어서만 가려진 신고는 끝낼 수 있음: 안 그러면 영영 남음."""
         return not any(judgment.lacks_right(hide_levels) for *_, judgment in self.cited)
@@ -84,7 +90,7 @@ class Loaded:
 async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -> Loaded:
     ctx = caller.ctx
     at = review.now()
-    sql, args = render(DETAIL_SQL, where=await review.review_scope(conn, ctx, caller.scope), feedback_id=feedback_id,
+    sql, args = render(DETAIL_SQL, where=await review.review_scope(conn, caller.depts), feedback_id=feedback_id,
                        lock=Sql(" FOR UPDATE OF f" if lock else ""))
     row = await conn.fetchrow(sql, *args)
     if row is None:
@@ -122,10 +128,9 @@ def _cut_again(gone: list[dict], split: Callable[[Mapping], dict[str, Chunk]]) -
 def _evidence(cite: tuple, body, departments: Mapping[str, str]):
     chunk_id, row, judgment = cite
     if judgment.state == "visible":
-        found = body is not None and body["content"] is not None
         return VisibleEvidence(chunk_id=chunk_id, doc_id=row["doc_id"], doc_version=row["doc_version"],
-                               is_current=row["is_current"], section_path=body["section_path"] if found else None,
-                               text=locate(body_of(body["raw_markdown"]), body["content"]) if found else None)
+                               is_current=row["is_current"], section_path=body["section_path"] if body else None,
+                               text=locate(body_of(body["raw_markdown"]), body["content"]) if body else None)
     if judgment.shows_dept:
         owner = row["dept_owner"]
         return DeptHiddenEvidence(chunk_id=chunk_id, dept_owner=owner, dept_name=departments.get(owner, owner))
@@ -137,11 +142,26 @@ def detail_fields(loaded: Loaded, departments: Mapping[str, str], hide_levels: C
     fields["answer"] = None if any(judgment.hides_answer(hide_levels) for *_, judgment in loaded.cited) else loaded.row["answer_snapshot"]
     fields["can_finish"] = loaded.can_finish(hide_levels)
     fields["answer_trace_id"] = loaded.row["answer_trace_id"]
-    fields["evidence"] = [_evidence(cite, loaded.bodies.get(cite[0]), departments) for cite in loaded.cited if cite[0] is not None]
+    fields["evidence"] = [_evidence(cite, loaded.text_of(cite[0]), departments) for cite in loaded.cited if cite[0] is not None]
     return fields
 
 
-def audit_denials(pool, loaded: Loaded, caller: Caller) -> None:
+def audit_reading(pool, loaded: Loaded, caller: Caller) -> None:
+    """상세와 처리의 응답을 받은 것의 기록. 둘 다 같은 근거의 글을 줌."""
+    _audit_denials(pool, loaded, caller)
+    _audit_views(pool, loaded, caller)
+
+
+def _audit_views(pool, loaded: Loaded, caller: Caller) -> None:
+    """글을 보여 준 판마다 `doc_view` 한 줄. 한 문서의 두 판은 두 줄, 한 판의 여러 조각은 한 줄."""
+    shown = {row["cited_version_id"]: row for chunk_id, row, _ in loaded.cited if loaded.text_of(chunk_id)}
+    for version_id, row in shown.items():
+        level = row["security_level"] if row["is_current"] else read_level(header_or_empty(row["head"]), row["security_level"])
+        opened = Opened(row["doc_id"], row["dept_owner"], version_id, row["doc_version"], level, "feedback")
+        audit_later(pool, caller.trace_id, caller.ctx.user_id, opened.detail(caller.ctx, caller.trace_id, feedback_id=str(loaded.row["feedback_id"])), caller.ip, action="doc_view")
+
+
+def _audit_denials(pool, loaded: Loaded, caller: Caller) -> None:
     """못 보는 인용의 문서마다 `acl_denied` 한 줄(그 문서의 첫 인용 기준, 지난 판이면 그 판)."""
     first = {}
     for _, row, judgment in loaded.cited:
@@ -155,5 +175,5 @@ def audit_denials(pool, loaded: Loaded, caller: Caller) -> None:
 async def get_feedback(pool, feedback_id: UUID, caller: Caller) -> FeedbackDetailResponse:
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         loaded = await load(conn, feedback_id, caller)
-    audit_denials(pool, loaded, caller)
+    audit_reading(pool, loaded, caller)
     return FeedbackDetailResponse(**detail_fields(loaded, caller.departments, caller.hide_levels), trace_id=caller.trace_id)

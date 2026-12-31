@@ -1,10 +1,12 @@
 """knowledge_engine 안쪽 형. 밖에 내보내는 계약(Pydantic)은 `contracts/` 가 따로 둡니다."""
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal
 from uuid import UUID
 
 from rag_shared.policy.protection import Gate
+from rag_shared.policy_settings.search_tuning import SearchTuning
 
 
 @dataclass(frozen=True)
@@ -15,8 +17,9 @@ class RetrievalQuery:
     doc_types: tuple[str, ...] = ()
     include_benchmark: bool = False
     doc_ids: tuple[str, ...] = ()  # 사용자가 고른 문서 안에서만(qa 5-13). 열람 조건 위에 더함
-    with_laws: bool = False  # 관련 법령(참고)도 같은 질의로 따로 찾음(경계 계약 4.15). 검색 첫 쪽·답변 첫 찾기만
+    law_min: float | None = None  # 관련 법령(참고)도 같은 질의로 따로 찾을 때의 유사도 하한(경계 계약 4.15, 회사 설정 `answer_evidence.similarity_min`). None 이면 찾지 않음. 검색 첫 쪽·답변 첫 찾기만
     gate: Gate = field(kw_only=True)  # 기본값 없음: 빠뜨리면 오류. OJT 추천 질문에서 온 질문은 DERIVE(설정 계획 v0.2 4절 D)
+    tuning: SearchTuning = field(kw_only=True)  # 기본값 없음: 회사 설정 `search_tuning` 한 벌 그대로
     law_text: str | None = None  # None 이면 text 와 동일. 멀티턴 rule_rewrite 폴백 시 법령만 원 질문 유지
     question_text: str | None = None  # text 에 앞 대화가 섞였을 때의 이번 질문. None 이면 섞이지 않음
 
@@ -92,7 +95,7 @@ class RelatedLaw:
     title: str
     law_version: str
     section_path: str
-    text: str  # 조각 앞 snippet_chars 자
+    text: str  # 조각 앞 `display.snippet_chars` 자
     effective_from: date
 
 
@@ -105,7 +108,7 @@ class RetrievalResult:
     # 벡터 채널 1위 청크의 코사인(근거 부족 판정, qa.md §2). 합친 결과 밖으로 밀려도 남도록 따로 둠.
     # 벡터 채널을 안 돌았거나(is_fallback) 후보가 없으면 None. 점수 원값이라 응답에 내지 않습니다(설계 §2.2)
     vector_top1_cosine: float | None = None
-    related_laws: list[RelatedLaw] = field(default_factory=list)  # with_laws 일 때만 채움
+    related_laws: list[RelatedLaw] = field(default_factory=list)  # `law_min` 을 줄 때만 채움
 
 
 @dataclass(frozen=True)
@@ -118,9 +121,25 @@ class DiscoverHint:
 
 
 @dataclass(frozen=True)
+class GraphQuery:
+    """협업 그래프 조회 한 번(`procedure_graph`)."""
+    doc_ids: Sequence[str]
+    gate: Gate = field(kw_only=True)
+    hops: int = field(kw_only=True)
+
+
+@dataclass(frozen=True)
+class GraphSeed:
+    """그래프 채널(`_graph`)의 씨앗 · 질의 · 홉 수."""
+    doc_ids: Sequence[str]
+    query: str
+    hops: int
+
+
+@dataclass(frozen=True)
 class GraphBudget:
     """그래프 탐색량 예산(P0-1 · 계약 3). 홉 수뿐 아니라 방문 정점·간선·프런티어·시간을 함께 제한합니다."""
-    max_hops: int = 5  # 앞뒤 각각(메인기획 정제 스크립트 build_pgvector_chunks.py 의 MAX_GRAPH_HOPS 와 같음)
+    max_hops: int  # 앞뒤 각각. 회사 설정 `search_tuning.graph.hops`
     max_visited_vertices: int = 64
     max_edges: int = 256
     frontier_limit: int = 32

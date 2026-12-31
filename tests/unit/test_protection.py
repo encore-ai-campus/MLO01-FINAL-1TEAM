@@ -10,6 +10,7 @@ from rag_api.knowledge_engine.acl import acl_predicate, authorization_scope, vis
 from rag_api.knowledge_engine.types import RetrievalQuery
 from rag_shared.policy.document_view import blocks, passes_unseen
 from rag_shared.policy.protection import Gate, denial_reason, derivable, withheld
+from rag_shared.policy_settings import DEFAULTS
 
 A_HR = {"security_level": "A", "allowed_depts": ["HR"], "dept_owner": "HR"}
 GATES = (Gate.HANDLE, Gate.CREATE, Gate.REVIEW, Gate.RECORD)
@@ -56,7 +57,7 @@ def test_a_search_condition_exists_only_for_reading_and_deriving(role, gate):
 
 def test_leaving_the_gate_out_is_an_error_not_reading():
     who, day = person("ADMIN", "HR"), date(2026, 12, 26)
-    for call in (lambda: RetrievalQuery("질문"), lambda: visible_predicate(default_reader(who), ["base"]), lambda: acl_predicate(default_reader(who), ["base"], day)):
+    for call in (lambda: RetrievalQuery("질문", tuning=DEFAULTS["search_tuning"]), lambda: visible_predicate(default_reader(who), ["base"]), lambda: acl_predicate(default_reader(who), ["base"], day)):
         with pytest.raises(TypeError, match="gate"):
             call()
 

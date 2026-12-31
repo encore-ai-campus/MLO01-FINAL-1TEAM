@@ -12,6 +12,7 @@ from rag_api.adapters.rest.deps import (
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     pii_block,
+    request_features,
     require_feedback_user,
     require_trusted_active,
     upload_review_policy,
@@ -26,6 +27,7 @@ from rag_api.contracts.qa import QARequest, QAResponse
 from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse, SearchRequest, SearchResponse
 from rag_api.documents import service as documents
 from rag_api.feedback import service as feedback
+from rag_api.knowledge_engine.ports import ArchiveQuery
 from rag_api.settings import ojt
 from rag_api.settings.display import request_display
 from rag_api.settings.snapshot import request_departments
@@ -33,6 +35,7 @@ from rag_shared import rate_limits
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.errors import error_responses
+from rag_shared.policy.features import FEATURES
 from rag_shared.policy.permission import Action, granted, permitted
 from rag_shared.policy_settings import request_policy, request_reader, role_policy
 from rag_shared.policy_settings.document_permissions import ManageAction
@@ -56,6 +59,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
     active = ctx.principal_type == "user" and ctx.status == "ACTIVE"
     who = request_reader(request, ctx)
     manage = granted(who, request_policy(request, "document_permissions").rules)
+    mine = request_features(request, ctx)
     roles = role_policy(request)
     can_change = active and await can_change_roles(
         getattr(request.app.state, "pool", None), ctx, roles, request_policy(request, "account_permissions")
@@ -71,6 +75,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
         "authenticated": active,
         "workflow_capabilities": {**capabilities_for(upload_review_policy(request), who), "document_actions": [
             name for name in get_args(ManageAction) if permitted(manage, Action(name))],  # 한 문서라도 할 수 있는 관리 행위(메뉴)
+            "features": [name for name in FEATURES if mine.may(name)],  # 관리 화면의 메뉴. 경로의 문(`require_feature`)과 같은 판정
             "can_change_roles": can_change},  # 역할 바꾸기 메뉴
         "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
         "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed"}),
@@ -95,7 +100,10 @@ async def search_archive(body: ArchiveSearchRequest, request: Request,
                          ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> ArchiveSearchResponse:
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "archive", tid)
-    return await request.app.state.archive.search(body, request_reader(request, ctx), tid)
+    return await request.app.state.archive.search(
+        ArchiveQuery(body, tid, tuning=request_policy(request, "search_tuning")),
+        request_reader(request, ctx),
+    )
 
 
 @router.get("/ojt/questions", summary="OJT 추천 질문 보기",
@@ -162,5 +170,5 @@ async def get_document(request: Request, response: Response, ctx: Ctx, doc_id: D
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     tid = trace_id(request)
     await rate_limits.enforce(request, ctx, "document", tid)
-    return await documents.view(s.engine, s.pool, request_display(request), s.rules, doc_id, doc_version, chunk_id,
+    return await documents.view(s.engine, s.pool, request_display(request), doc_id, doc_version, chunk_id,
                                 request_reader(request, ctx), tid, ip=client_ip(request))

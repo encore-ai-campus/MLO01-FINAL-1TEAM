@@ -14,20 +14,25 @@ from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.packs import parse_active_packs_setting
 from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED, read_policies, reject_unknown_permissions, stored_keys, used_versions
 from rag_shared.policy_settings.account_permissions import AccountPermissions
-from rag_shared.policy_settings.admin_features import AdminFeatures
+from rag_shared.policy_settings.anomaly_rules import AnomalyRules
+from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_shared.policy_settings.answer_record import AnswerRecordPolicy
+from rag_shared.policy_settings.answer_texts import AnswerTexts
 from rag_shared.policy_settings.document_permissions import DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DocumentTermsPolicy
 from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
+from rag_shared.policy_settings.feature_permissions import FeaturePermissions
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.law_sync import LawSyncPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.pack_gate import PackGate
 from rag_shared.policy_settings.qa_history import QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
 from rag_shared.policy_settings.roles import RolesPolicy
+from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.policy_settings.upload_formats import UploadFormatsPolicy
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.settings_order import reload_in_order
@@ -76,7 +81,6 @@ class AppSettingsSnapshot:
     fingerprint: str
     # 정책 키(선택, 계획 0.1). 기본값 = 키가 없을 때의 값이라 손으로 만든 스냅샷도 지금 동작 그대로
     upload_review_permissions: UploadReviewPermissions = DEFAULTS["upload_review_permissions"]
-    admin_features: AdminFeatures = DEFAULTS["admin_features"]
     feedback_policy: FeedbackPolicy = DEFAULTS["feedback_policy"]
     input_pii_policy: InputPiiPolicy = DEFAULTS["input_pii_policy"]
     ontology_policy: OntologyPolicy = DEFAULTS["ontology_policy"]
@@ -92,6 +96,12 @@ class AppSettingsSnapshot:
     document_view_permissions: DocumentViewPermissions = DEFAULTS["document_view_permissions"]
     roles: RolesPolicy = DEFAULTS["roles"]
     account_permissions: AccountPermissions = DEFAULTS["account_permissions"]
+    feature_permissions: FeaturePermissions = DEFAULTS["feature_permissions"]
+    answer_evidence: AnswerEvidence = DEFAULTS["answer_evidence"]
+    answer_texts: AnswerTexts = DEFAULTS["answer_texts"]
+    search_tuning: SearchTuning = DEFAULTS["search_tuning"]
+    pack_gate: PackGate = DEFAULTS["pack_gate"]  # 목록 · 저장만. 전환은 그 트랜잭션에서 DB 를 바로 읽음(packs.py)
+    anomaly_rules: AnomalyRules = DEFAULTS["anomaly_rules"]  # APP 은 목록 · 저장만, 쓰는 곳은 DB 정리 함수와 스트리밍
     # 정책 키마다 지금 쓰는 판(PIPE 와 같은 규칙, used_versions). 저장 응답 · 목록이 반영 여부를 견줌
     policy_versions: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
 

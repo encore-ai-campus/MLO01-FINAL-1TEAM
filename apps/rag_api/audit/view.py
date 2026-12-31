@@ -2,6 +2,7 @@
 
 결과를 읽기 전에 같은 트랜잭션에서 `audit_log_view` 를 먼저 쓰고(audit.md §3), 커밋이 확인된 뒤에만 응답을 만듭니다.
 감사 INSERT 거부(42501) · DB · 커밋 오류는 모두 503 이라 감사 없이 결과가 나가지 않습니다.
+상세에는 문서 번호 · 사람이 쓴 사유 · 앞뒤 값이 있어 모든 문서를 다루거나 보는 사람만 받습니다(`reads_details`). 줄마다 문서를 찾아 가리지 않습니다.
 """
 import json
 from collections.abc import AsyncIterator
@@ -21,7 +22,8 @@ from rag_api.contracts.common import ApiError
 from rag_api.shared.csv_export import CsvResponse, RowLimitExceeded, write_csv
 from rag_shared.audit import LogQuery, fetch_logs, iter_logs, partition_ranges, record
 from rag_shared.current_version import KST, kst_date_range
-from rag_shared.policy.document_view import Reader
+from rag_shared.policy.document_view import Reader, passes_unseen
+from rag_shared.policy.protection import Gate
 
 
 @dataclass(frozen=True)
@@ -30,10 +32,33 @@ class Viewer:
     trace_id: str
     ip: str | None
     max_days: int  # 조회 기간 상한(요청에 고정한 설정 `audit_range_max_days`)
+    details: bool = False  # 상세까지 받는 사람인지(`reads_details`)
 
     @property
     def user_id(self) -> UUID:
         return self.who.ctx.user_id
+
+
+SHOWN_TO_ALL = ("via", "trace_id")  # 상세를 못 받는 사람에게도 남기는 칸: 어느 길 · 어느 요청
+DOCUMENT_FILTERS = ("doc_id", "reason")  # 찾아지는지로 문서가 있는지 알게 되는 조건
+
+
+def reads_details(who: Reader) -> bool:
+    """감사의 상세를 그대로 받는 사람: 관리 목록에서 모든 문서를 지나가거나(시스템 관리자 · 전사 관리자, 19차 83줄) A급까지 모든 문서를 봄."""
+    return passes_unseen(Gate.RECORD, who) or who.view.everything
+
+
+async def _shown_detail(row, viewer: Viewer, redactor: AuditRedactor) -> dict:
+    """목록과 CSV 가 같이 쓰는 상세. 상세 권한이 없으면 최소 키만, 있으면 열람 불가 주인의 내용 글만 가림."""
+    detail = json.loads(row["detail_json"])
+    if not viewer.details:
+        return {name: detail[name] for name in SHOWN_TO_ALL if isinstance(detail.get(name), str)} | {"detail_hidden": True}
+    return await redactor.redact(row["action"], detail)
+
+
+def _check_filters(query: AuditExportQuery, viewer: Viewer) -> None:
+    if asked := [] if viewer.details else [name for name in DOCUMENT_FILTERS if getattr(query, name) is not None]:
+        raise ApiError(403, "ROLE_REQUIRED", "문서 번호나 거부 까닭으로 찾는 것은 모든 문서를 볼 수 있는 사람만 할 수 있습니다.", {"field": asked[0]})
 
 
 def outside_field(kept: tuple[datetime, datetime] | None, ranges: list[tuple[datetime, datetime]],
@@ -66,6 +91,7 @@ async def _check_period(conn, start: datetime, end: datetime) -> None:
 @asynccontextmanager
 async def _audited(pool, query: AuditExportQuery, viewer: Viewer, export: bool) -> AsyncIterator[tuple]:
     """기간 확인 → `audit_log_view` → 본문(호출자)을 한 트랜잭션에서. 연결과 조회 조건(이번 감사 행 제외, `size` 는 호출자)을 넘김."""
+    _check_filters(query, viewer)
     start, end = query.window(viewer.max_days)
     detail = {**query.conditions(), "trace_id": viewer.trace_id, **({"export": True} if export else {})}
     try:
@@ -91,14 +117,14 @@ async def list_logs(pool, query: AuditLogQuery, viewer: Viewer) -> AuditLogListR
         rows = await fetch_logs(conn, replace(scope, size=query.limit + 1, after=after))
         page = rows[:query.limit]
         redactor = AuditRedactor(conn, viewer.who)
-        items = [_item(row, await redactor.redact(row["action"], json.loads(row["detail_json"]))) for row in page]
+        items = [_item(row, await _shown_detail(row, viewer, redactor)) for row in page]
     next_cursor = audit_cursor(page[-1]["created_at"], page[-1]["log_id"]) if len(rows) > len(page) else None
     return AuditLogListResponse(logs=items, next_cursor=next_cursor, trace_id=viewer.trace_id)
 
 
-async def _csv_rows(cursor, redactor: AuditRedactor):
+async def _csv_rows(cursor, viewer: Viewer, redactor: AuditRedactor):
     async for row in cursor:
-        detail = await redactor.redact(row["action"], json.loads(row["detail_json"]))
+        detail = await _shown_detail(row, viewer, redactor)
         yield (row["created_at"].astimezone(KST).isoformat(), row["action"], row["actor_user_id"], row["actor_name"],
                row["actor_dept"], row["target_user_id"], row["ip_address"], json.dumps(detail, ensure_ascii=False))
 
@@ -109,7 +135,7 @@ async def export_logs(pool, query: AuditExportQuery, viewer: Viewer, max_rows: i
     try:
         async with _audited(pool, query, viewer, export=True) as (conn, scope):
             cursor = iter_logs(conn, replace(scope, size=max_rows + 1))
-            file = await write_csv(EXPORT_COLUMNS, _csv_rows(cursor, AuditRedactor(conn, viewer.who)), max_rows)
+            file = await write_csv(EXPORT_COLUMNS, _csv_rows(cursor, viewer, AuditRedactor(conn, viewer.who)), max_rows)
     except RowLimitExceeded:
         raise ApiError(422, "VALIDATION_FAILED", f"to: 한 번에 {max_rows}행까지 내려받습니다. 기간 · 조건을 좁혀 주세요.",
                        {"field": "to"}) from None

@@ -95,6 +95,10 @@ async def isolated_db(increments=(
     "20261227_04_document_view_permissions",
     "20261227_05_account_roles",
     "20261227_06_doc_align",
+    "20261227_07_feature_permissions",
+    "20261227_08_answer_rules",
+    "20261227_09_lineage_tables",
+    "20261227_10_search_tuning",
 )):
     """기준 DB(RAG_INIT_SQL) + 없는 증분. 이 브랜치의 접수 예약은 20261208_01 을 씀. 증분 전 DB 를 보는 시험은 increments 를 줄여 부름"""
     url, path = os.environ.get("RAG_TEST_DATABASE_URL"), os.environ.get("RAG_INIT_SQL")

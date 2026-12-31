@@ -18,11 +18,12 @@ def _normalize(value):
 
 Normalized = BeforeValidator(_normalize)
 ChunkId = Annotated[PgText, Field(max_length=CHUNK_ID_MAX)]
+FeedbackType = Literal["like", "error_report", "revision_request"]
 FeedbackField = Literal["question", "answer", "comment"]
 
 
 class FeedbackRequest(BaseModel):
-    feedback_type: Literal["like", "error_report", "revision_request"]
+    feedback_type: FeedbackType
     question: Annotated[PgText, Field(min_length=1), MaxChars("qa_question_max_chars"), Normalized]
     answer: Annotated[PgText, MaxChars("feedback_answer_max_chars"), Normalized] | None = None
     comment: Annotated[PgText, MaxChars("feedback_comment_max_chars"), Normalized] | None = None

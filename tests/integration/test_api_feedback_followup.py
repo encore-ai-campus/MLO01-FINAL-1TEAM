@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 from fakes import real_tokenizer_path, settings_snapshot
+from feature_rules import feature_rules
 from integration_common import apply_increment
 from test_api_feedback import HEADER, add_version
 from test_api_feedback_review import add_feedback
@@ -26,7 +27,6 @@ from rag_shared.auth_context import get_auth_context
 from rag_shared.chunking import archive_json, chunk_markdown, version_chunks
 from rag_shared.current_version import KST
 from rag_shared.embed_tokens import load_tokenizer
-from rag_shared.policy_settings import parse_setting
 
 BASE = "/admin/v1/feedback/"
 EXPORT = BASE + "golden-candidates/export"
@@ -139,6 +139,9 @@ def test_a_cleaned_up_chunk_is_found_again_in_the_text_of_its_version(clock):
             assert (missing["visible"], missing["section_path"], missing["text"]) == (True, None, None)
             assert denied == {"chunk_id": closed, "visible": False}  # 열람 판정은 그대로 앞에서
             await later.drain()
+            # 세 번 열었지만 글을 보인 것은 조각이 게시 때와 같던 한 번: 그 판의 열람 한 줄만
+            views = await owner.fetch("SELECT detail_json->>'doc_version' AS version, detail_json->>'version_id' AS id FROM auth_audit_log WHERE action = 'doc_view'")
+            assert [tuple(view) for view in views] == [("v0.8", str(version))]
     asyncio.run(run())
 
 
@@ -202,6 +205,8 @@ def test_detail_scope_evidence_and_denial_audit(clock):
                 assert (await get(old, 404))["error"]["code"] == "NOT_FOUND"  # UTC 4분기 밖
                 await later.drain()
                 assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == before + 1  # FIN ADMIN 이 HR 전용 FB-B 를 열며 dept_forbidden 1건
+                views = await owner.fetch("SELECT detail_json->>'doc_id', detail_json->>'doc_version', detail_json->>'feedback_id' FROM auth_audit_log WHERE action = 'doc_view' AND detail_json->>'via' = 'feedback'")
+                assert sorted(tuple(r) for r in views) == sorted([("FB-C", "v1.0", mixed), ("FB-C", "v1.0", b_only)])  # 글이 null 인 v0.8 · 거부된 FB-B 는 없음
                 assert (await client.get(BASE + "not-a-uuid")).status_code == 422
                 api.ctx = user(role="EMPLOYEE")
                 assert (await client.get(BASE + mixed)).json()["error"]["code"] == "ROLE_REQUIRED"
@@ -228,7 +233,7 @@ def test_patch_privileges_transitions_and_candidate_guard(clock, caplog):
             empty = await add_feedback(owner, 406)
             grade_a = await add_feedback(owner, 407, [a_hr[0], c_cur[0]], [a_hr[1], c_cur[1]])
             closed_a = await add_feedback(owner, 408, [a_hr[0]], [a_hr[1]], status="resolved", resolved=True)
-            others = "SELECT count(*) FROM auth_audit_log WHERE action <> 'acl_denied'"
+            others = "SELECT count(*) FROM auth_audit_log WHERE action NOT IN ('acl_denied', 'doc_view')"
             other_audits = await owner.fetchval(others)
             api = Api(pool)
             async with http(api.app) as client:
@@ -335,7 +340,7 @@ def test_golden_candidate_export(clock):
                 await candidate(key, cited, datetime(2026, 12, 1, 3, tzinfo=UTC))
             await candidate(509, [d_pub], None)  # 후보 아님
             await candidate(510, [d_pub], datetime(2026, 12, 1, 3, tzinfo=UTC), created=datetime(2025, 12, 1, tzinfo=UTC))
-            others = "SELECT count(*) FROM auth_audit_log WHERE action <> 'golden_export'"
+            others = "SELECT count(*) FROM auth_audit_log WHERE action NOT IN ('golden_export', 'doc_view')"
             audits = await owner.fetchval(others)
             api = Api(pool)
             async with http(api.app) as client:
@@ -383,15 +388,14 @@ def test_golden_candidate_export(clock):
                 assert all(r["t"] for r in rows) and len({r["t"] for r in rows}) == len(rows)
 
                 # 범위는 신고 검수 설정 · 역할 · 부서와 상관없이 전사(계획 1.2): 검수를 끄거나 ADMIN 을 own_dept 로 둬도,
-                # golden_export 를 받은 EMPLOYEE(주 부서 없음 포함)도 기본값 ADMIN 과 같은 결과(소관은 모두 FIN, 요청자는 HR · 없음)
+                # export_golden 을 받은 EMPLOYEE(주 부서 없음 포함)도 기본값 ADMIN 과 같은 결과(소관은 모두 FIN, 요청자는 HR · 없음)
                 baseline = await cases()
-                for review_roles, role, dept in (({}, "ADMIN", "HR"), ({"ADMIN": {"scope": "own_dept"}}, "ADMIN", "HR"),
-                                                 ({}, "ADMIN", None), ({}, "EMPLOYEE", "HR"), ({}, "EMPLOYEE", None)):
+                for rows, role, dept in (([], "ADMIN", "HR"), ([("ADMIN", "own_dept", ["review_feedback"])], "ADMIN", "HR"),
+                                           ([], "ADMIN", None), ([], "EMPLOYEE", "HR"), ([], "EMPLOYEE", None)):
                     api.app.state.settings_snapshot = settings_snapshot(
-                        admin_features=parse_setting("admin_features", {
-                            "feedback_review": {"roles": review_roles}, "golden_export": {"roles": ["ADMIN", "EMPLOYEE"]}}))
+                        feature_permissions=feature_rules(*rows, ({"roles": ["ADMIN", "EMPLOYEE"]}, "all", ["export_golden"])))
                     api.ctx = user(role=role, dept=dept)
-                    assert await cases() == baseline, (review_roles, role, dept)
+                    assert await cases() == baseline, (rows, role, dept)
                 del api.app.state.settings_snapshot
                 api.ctx = user(role="ADMIN")
 

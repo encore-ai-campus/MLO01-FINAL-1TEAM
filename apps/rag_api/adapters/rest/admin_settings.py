@@ -6,16 +6,14 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 
 from rag_api.adapters.rest.deps import (
     DeptCodePath,
-    DocAdmin,
-    DocManager,
-    _DOC_ADMIN_ONLY_403,
+    _FEATURE_403,
     _PRIVATE_NO_STORE,
     _PRIVATE_NO_STORE_HEADERS,
     _REASON_400,
-    feedback_review_scope,
     pii_block,
-    require_feedback_admin,
-    require_review_manager,
+    request_features,
+    require_feature,
+    require_feature_in_pack,
 )
 from rag_api.auth import pack_reauth
 from rag_api.auth.context import AuthContext
@@ -44,27 +42,28 @@ router = APIRouter()
 _REVIEW_403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ROLE_REQUIRED: 검수 권한 필요"
 _FEEDBACK_REVIEW_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · "
                         "ROLE_REQUIRED: 검수 권한 필요")
-_DOC_MANAGER_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
-                    "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 부서 관리자 이상 권한 필요")
 _FEEDBACK_404 = "NOT_FOUND: 없는 신고, PG 보관 분기 밖 신고 또는 검수 범위(주 부서 소관) 밖 신고"
 
 
+PackManager = Annotated[AuthContext, Depends(require_feature("manage_packs"))]
+
+
 @router.post("/packs/reauth", include_in_schema=False)
-async def reauthenticate_pack(request: Request, response: Response, ctx: DocAdmin):
+async def reauthenticate_pack(request: Request, response: Response, ctx: PackManager):
     return await pack_reauth.authorize(request, response, ctx.user_id)
 
 
-async def require_pack_switch_reauth(request: Request, ctx: DocAdmin) -> AuthContext:
+async def require_pack_switch_reauth(request: Request, ctx: PackManager) -> AuthContext:
     await pack_reauth.consume(request, ctx.user_id)
     return ctx
 
 
 async def _review_caller(request: Request, response: Response,
-                         ctx: Annotated[AuthContext, Depends(require_review_manager)]) -> detail.Caller:
+                         ctx: Annotated[AuthContext, Depends(require_feature_in_pack("review_feedback"))]) -> detail.Caller:
     """목록 · 상세 · 처리 공용: 검수 권한 확인, 성공 응답의 캐시 금지, 요청 묶음."""
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return detail.Caller(request_reader(request, ctx), dict(request_departments(request) or {}), trace_id(request), client_ip(request),
-                         feedback_review_scope(request, ctx), request_policy(request, "feedback_policy"),
+                         request_features(request, ctx).depts("review_feedback"), request_policy(request, "feedback_policy"),
                          pii_block(request), view_policy(request).hide_answers_citing_levels,  # 의존성과 같은 요청 고정 스냅샷
                          request.app.state.split_version)
 
@@ -85,10 +84,10 @@ async def get_feedback_list(request: Request, filters: Annotated[ReviewListQuery
 @router.get("/feedback/golden-candidates/export", summary="Golden QA 후보 내보내기", response_model=GoldenExportResponse,
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS, "content": {"text/csv": {"schema": {"type": "string"}}}},
-                **error_responses({401: None, 403: _DOC_ADMIN_ONLY_403, 422: None, 500: None, 503: None}),
+                **error_responses({401: None, 403: _FEATURE_403, 422: None, 500: None, 503: None}),
             })
 async def export_golden_candidates(request: Request, response: Response, query: Annotated[GoldenExportQuery, Query()],
-                                   ctx: Annotated[AuthContext, Depends(require_feedback_admin)]) -> Response:
+                                   ctx: Annotated[AuthContext, Depends(require_feature_in_pack("export_golden"))]) -> Response:
     # 범위는 전사(신고 검수 설정과 따로, 계획 1.2), 등급 · 개인정보 종류는 요청 고정 스냅샷
     caller = detail.Caller(request_reader(request, ctx), {}, trace_id(request), client_ip(request), "all",
                            request_policy(request, "feedback_policy"), pii_block(request), view_policy(request).hide_answers_citing_levels,
@@ -131,16 +130,19 @@ async def patch_feedback(request: Request, feedback_id: UUID, body: FeedbackUpda
 @router.get("/ojt/questions", summary="고칠 수 있는 OJT 추천 질문 조회",
             responses={
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
-                **error_responses({401: None, 403: _DOC_MANAGER_403, 500: None, 503: None}),
+                **error_responses({401: None, 403: _FEATURE_403, 500: None, 503: None}),
             })
-async def get_managed_ojt_questions(request: Request, response: Response, ctx: DocManager) -> ManagedOjtQuestionsResponse:
-    result = await ojt.managed_questions(request.app.state.pool, ctx, trace_id(request))
+async def get_managed_ojt_questions(request: Request, response: Response,
+                                    ctx: Annotated[AuthContext, Depends(require_feature("edit_dept_questions", "edit_public_questions"))]) -> ManagedOjtQuestionsResponse:
+    mine = request_features(request, ctx)
+    result = await ojt.managed_questions(request.app.state.pool, mine.depts("edit_dept_questions"), mine.may("edit_public_questions"), trace_id(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
 
 def _ojt_edit(request: Request, ctx: AuthContext) -> ojt.OjtEdit:
-    return ojt.OjtEdit(request.app, ctx, trace_id(request), client_ip(request), request_policy(request, "request_limits"))
+    return ojt.OjtEdit(request.app, ctx, trace_id(request), client_ip(request), request_policy(request, "request_limits"),
+                       request_features(request, ctx).depts("edit_dept_questions"))
 
 
 @router.put("/departments/{dept_code}/ojt-questions", summary="부서 OJT 추천 질문 수정",
@@ -148,8 +150,8 @@ def _ojt_edit(request: Request, ctx: AuthContext) -> ojt.OjtEdit:
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: None,
-                    403: _DOC_MANAGER_403,
-                    404: "NOT_FOUND: 없는 부서, 폐지 부서 또는 부서 관리자의 타 부서",
+                    403: _FEATURE_403,
+                    404: "NOT_FOUND: 없는 부서, 폐지 부서 또는 고칠 수 없는 부서",
                     413: None, 422: None, 500: None, 503: None,
                 }),
             })
@@ -158,7 +160,7 @@ async def put_department_ojt_questions(
     response: Response,
     dept_code: DeptCodePath,
     body: OjtQuestionsUpdateRequest,
-    ctx: DocManager,
+    ctx: Annotated[AuthContext, Depends(require_feature("edit_dept_questions"))],
 ) -> OjtQuestionsResponse:
     result = await ojt.update_department_questions(_ojt_edit(request, ctx), dept_code, body)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
@@ -170,7 +172,7 @@ async def put_department_ojt_questions(
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: None,
-                    403: _DOC_ADMIN_ONLY_403,
+                    403: _FEATURE_403,
                     413: None, 422: None, 500: None, 503: None,
                 }),
             })
@@ -178,7 +180,7 @@ async def put_public_ojt_questions(
     request: Request,
     response: Response,
     body: OjtQuestionsUpdateRequest,
-    ctx: DocAdmin,
+    ctx: Annotated[AuthContext, Depends(require_feature("edit_public_questions"))],
 ) -> OjtQuestionsResponse:
     result = await ojt.update_public_questions(_ojt_edit(request, ctx), body)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
@@ -195,7 +197,7 @@ async def put_public_ojt_questions(
                     500: None, 503: None,
                 }),
             })
-async def get_packs(request: Request, response: Response, ctx: DocAdmin) -> PackListResponse:
+async def get_packs(request: Request, response: Response, ctx: PackManager) -> PackListResponse:
     result = await packs.get_packs(request.app, request.app.state.pool, trace_id(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
@@ -207,7 +209,7 @@ async def get_packs(request: Request, response: Response, ctx: DocAdmin) -> Pack
                 **error_responses({
                     400: _REASON_400,
                     401: None,
-                    403: _DOC_ADMIN_ONLY_403 + " · REAUTH_REQUIRED: 관리자 재인증 필요",
+                    403: _FEATURE_403 + " · REAUTH_REQUIRED: 관리자 재인증 필요",
                     409: "CONFLICT: 검증 게이트 미충족(강제 사유 필요 또는 강제 모드 차단) 또는 보안 위반(ACL 누수·법령 혼입)",
                     413: None, 422: None, 500: None, 503: None,
                 }),
@@ -220,7 +222,7 @@ async def put_active_pack(
 ) -> PackSwitchResponse:
     s = request.app.state
     result = await packs.switch_active_pack(
-        request.app, s.pool, body, ctx, s.cfg, trace_id(request),
+        request.app, s.pool, body, ctx, trace_id(request),
         reauthenticated=getattr(request.state, "pack_reauthenticated", False), ip=client_ip(request),
         pii_block=pii_block(request),
     )

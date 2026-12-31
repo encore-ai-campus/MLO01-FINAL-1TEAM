@@ -23,15 +23,20 @@ def concept_in_view(v: Viewer, level: str, allowed_depts: Collection[str], sourc
     return can_view(v if source_doc_type else v.any_type(), {"security_level": level, "allowed_depts": allowed_depts, "doc_type": source_doc_type})
 
 
-def concept_view_sql(v: Viewer, level: str, allowed_depts: str, doc_type: str | None = None) -> Sql:
-    """`concept_in_view` 와 같은 SQL 조건(12-31 사용자, #237 검토 4). `doc_type` 이 없으면 부서 · 등급만(`v.any_type()`)."""
+def _expr(value: str | Sql) -> Sql:
+    return value if isinstance(value, Sql) else Sql(value)
+
+
+def concept_view_sql(v: Viewer, level: str | Sql, allowed_depts: str | Sql, doc_type: str | Sql | None = None) -> Sql:
+    """`concept_in_view` 와 같은 SQL 조건. `doc_type` 이 없으면 부서 · 등급만(`v.any_type()`)."""
     if v.everything:
         return Sql("TRUE")
     no_type = view_sql(v.any_type(), "_cv")
-    head = f"EXISTS (SELECT 1 FROM (SELECT ({level})::text AS security_level, ({allowed_depts})::text[] AS allowed_depts"
+    head = (Sql("EXISTS (SELECT 1 FROM (SELECT (") + _expr(level) + Sql(")::text AS security_level, (")
+            + _expr(allowed_depts) + Sql(")::text[] AS allowed_depts"))
     if doc_type is None:
-        return Sql(f"{head}) AS _cv WHERE ") + no_type + Sql(")")
-    return (Sql(f"{head}, ({doc_type})::text AS doc_type) AS _cv WHERE CASE WHEN _cv.doc_type IS NOT NULL THEN ")
+        return head + Sql(") AS _cv WHERE ") + no_type + Sql(")")
+    return (head + Sql(", (") + _expr(doc_type) + Sql(")::text AS doc_type) AS _cv WHERE CASE WHEN _cv.doc_type IS NOT NULL THEN ")
             + view_sql(v, "_cv") + Sql(" ELSE ") + no_type + Sql(" END)"))
 
 

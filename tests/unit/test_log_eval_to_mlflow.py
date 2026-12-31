@@ -180,6 +180,10 @@ def test_what_the_three_scripts_write_today_is_accepted(tmp_path, monkeypatch):
     assert left_out == [set(), {"config.generation_origin[]", "config.database_target[]", "config.embedding_target[]",
                                 "config.app_pipe_sync_origin", "config.app_pipe_sync_ca_file"}, set()]
     assert all(r.left_out == [] for r in results)
+    # 위의 시험 자료에는 비어 있는 칸: 회사가 더한 조건의 이름과, 막지 못한 · 잘못 막은 문항의 번호
+    piece = {"config": {"answer_evidence": {"checks": [{"piece": "official_documents", "min": 1}]}}}
+    blocked = {"summary": {"r3": {"acl_block": {"missed": ["GQA-ACL-001"]}, "wrongly_blocked": ["GQA-STD-008"]}}}
+    assert cmd.Screen("qa").keep(piece) == piece and cmd.Screen("retrieval").keep(piece | blocked) == piece | blocked
 
 
 def test_file_goes_where_the_server_says(tmp_path, server):

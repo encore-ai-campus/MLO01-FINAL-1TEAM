@@ -62,5 +62,5 @@ def test_admin_features_validation_is_unchanged_but_any_role_may_review_every_re
         except ValidationError:
             got = "rejected"
         if value in every_report:  # 전에는 시스템 관리자만. 넓혀도 못 보는 인용과 답변은 여전히 가려짐
-            expected = DEFAULTS["admin_features"].model_dump(mode="json") | value
+            expected = AdminFeatures().model_dump(mode="json") | value
         assert got == expected, value

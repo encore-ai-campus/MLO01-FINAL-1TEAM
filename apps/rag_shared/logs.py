@@ -2,6 +2,7 @@
 
 기술 진단만 남깁니다(예외 · 지연 · 대체 이유 · 이벤트 로그 쓰기 실패). 누가 무엇을 했나는 이벤트 로그(`auth_audit_log`) 하나에만 쓰고,
 여기서는 `trace_id` 로 가리킵니다. 사용자 ID · 질의 원문 · 본문 · 토큰은 넣지 않습니다.
+요청 · 작업의 `trace_id` 는 `current_trace` 로 저절로 붙고, 부르는 쪽이 준 값이 있으면 그것을 씁니다.
 부르는 곳은 `log.warning("…", extra={"event": "qa.fallback", "trace_id": …, "code": …})` 처럼 공통 필드를 `extra` 로 줍니다.
 """
 import json
@@ -9,12 +10,36 @@ import logging
 import re
 import sys
 import traceback
+from collections.abc import Callable
+from contextvars import ContextVar
 from datetime import datetime
+
+from starlette.requests import Request
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from rag_shared.current_version import KST
 
 FIELDS = ("event", "trace_id", "raw_id", "duration_ms", "code", "api_path", "subject_kind", "reset_at",
           "key", "version", "action", "format")  # 설정 키 · 판, 감사 액션 이름, 올린 파일의 형식(기술 진단, 사람 값 아님)
+
+# 지금 처리하는 요청이나 작업의 번호. asyncio 작업과 `to_thread` 는 만들 때의 값을 가져가므로 응답 뒤에 도는 일도 그 요청의 번호
+current_trace: ContextVar[str | None] = ContextVar("current_trace", default=None)
+
+
+class TraceLogs:
+    """요청이 도는 동안의 로그에 그 요청의 번호를 붙임. `trace_id` 는 앱마다 접두사가 다른 함수로, 응답 · 감사와 같은 값을 줌."""
+
+    def __init__(self, app: ASGIApp, trace_id: Callable[[Request], str]) -> None:
+        self.app, self.trace_id = app, trace_id
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        token = current_trace.set(self.trace_id(Request(scope)))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            current_trace.reset(token)
 
 
 # 바로 뒤에 사용자 번호가 오는 주소. 접근 로그에서 그 번호를 가림(14차 44줄). 문서 · 신고 · 작업의 번호는 사람이 아니라 그대로 둠.
@@ -33,6 +58,8 @@ class JsonFormatter(logging.Formatter):
         out = {"ts": datetime.fromtimestamp(record.created, KST).isoformat(), "level": record.levelname.lower(),
                "app": self.app, "logger": record.name, "msg": record.getMessage()}
         out |= {k: getattr(record, k) for k in FIELDS if hasattr(record, k)}
+        if out.get("trace_id") is None and (trace := current_trace.get()) is not None:
+            out["trace_id"] = trace
         if record.exc_info and record.exc_info[1] is not None:
             # 예외 종류와 위치만. 예외 글에는 값(DB 행 · 본문 조각)이 들 수 있어 넣지 않음(pipeline.md §4.9)
             exc = record.exc_info[1]

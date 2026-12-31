@@ -43,7 +43,7 @@ EXEMPT = {
     "AVAILABLE_PACKS_SQL": None,
     # 답변 기록의 자료 판: 문서가 마지막으로 바뀐 시각 하나만 읽음. 응답에 내지 않음
     "DATA_VERSION_SQL": None,
-    # 용어 사전 관리(ADMIN 전용): 문서는 ID · 등급 · 허용 부서만 읽어 소속 밖 A급(`{visible}` 의 반대)을 숨기거나 관련 문서 입력을 거름(22차 회신)
+    # 용어 사전 관리: 문서는 ID · 등급 · 허용 부서 · 종류만 읽어 볼 수 없는 문서(`{visible}` 의 반대)를 숨기거나 관련 문서 입력을 거름(22차 회신)
     "ADMIN_CONCEPTS_SQL": "{visible}",
     "RELATED_DOCS_SQL": "{visible}",
     # 용어 사전 쓰기 · 후보 승인의 잠금 순서(출처 문서 행 → 개념 행, 문서 등급 변경과 같은 순서): 출처 문서 행을 잠그기만 하고 값은 읽지 않음
@@ -51,13 +51,14 @@ EXEMPT = {
     # 메모리에 올리는 용어 사전: 출처 문서의 종류만 읽음. 누가 그 용어를 보는지는 요청마다 `concept_access` 가 거름
     "FINGERPRINT_SQL": None,
     "CONCEPTS_SQL": None,
-    # 사전 후보 검수(용어 사전과 같은 권한): 출처 문서는 ID · 등급 · 허용 부서만 읽어 소속 밖 A급 출처 후보를 숨기거나(계획 2.1),
+    # 사전 후보 검수(용어 사전과 같은 권한). `SOURCE_SEEN_SQL` 은 출처 문서가 있는지만 묻고 `CANDIDATES_SQL` 의 `{visible}` 과 늘 함께 걸림: 출처 문서는 ID · 등급 · 허용 부서 · 종류만 읽어 볼 수 없는 출처의 후보를 숨기거나(계획 2.1),
     # 승인 때 출처의 지금 등급 · 부서를 읽되 A급({derivable} 이 뺌) · 현행 판 없음은 행이 없게 함
     "CANDIDATES_SQL": "{visible}",
+    "SOURCE_SEEN_SQL": None,
     "SOURCE_DOC_SQL": "{derivable}",
 }
 BODYLESS = ("DISCOVERABLE_SQL", "DENIED_SQL", "LINEAGE_SQL", "RESTRICTED_SQL", "AVAILABLE_PACKS_SQL", "DATA_VERSION_SQL", "FINGERPRINT_SQL", "CONCEPTS_SQL",  # 본문(chunk · raw_markdown)을 읽지 않는 예외
-            "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_DOC_SQL")
+            "ADMIN_CONCEPTS_SQL", "RELATED_DOCS_SQL", "SOURCE_LOCK_SQL", "CANDIDATES_SQL", "SOURCE_SEEN_SQL", "SOURCE_DOC_SQL")
 
 
 ADMIN_DOCS_MODULES = frozenset({"documents/admin/common.py"})
@@ -335,6 +336,16 @@ def test_storage_imports_stay_behind_pipeline_s3_adapter():
 
 
 # 운영 로그는 기술 진단만 · 사용자 ID 없음(project-facts "로그 원칙", 정책 설정화 계획 1.5). 사람이 한 일은 auth_audit_log 한 줄.
+# 운영 조회 표는 늦거나 비어 있을 수 있어 검색 · 답변 · 문서 처리가 기대지 않음(ERD v2.5 411줄). 이상 기록을 지우는 것도 DB 함수로만
+OPS_TABLES = re.compile(r"\b(doc_lineage_index|ops_debug_incident)\b")
+
+
+def test_apps_do_not_touch_the_operators_tables():
+    found = [f"{path.relative_to(APP.parent)}:{n}" for path in sorted(APP.parent.rglob("*")) if path.suffix in {".py", ".sql"} and path.relative_to(APP.parent).parts[0] != "rag_stream"  # 두 표를 쓰는 쪽
+             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1) if OPS_TABLES.search(line)]
+    assert found == []
+
+
 LOG_LEVELS = {"debug", "info", "warning", "error", "exception", "critical"}
 USER_ID_NAMES = {"user_id", "actor_user_id", "uploaded_by", "decided_by", "resolved_by", "actor", "target_user_id",
                  "updated_by"}

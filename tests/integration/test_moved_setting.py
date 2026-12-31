@@ -66,8 +66,8 @@ async def screen(client, actor: str) -> dict:
 
 
 async def item(client) -> dict:
-    listed = (await client.get(POLICIES_URL, headers=ADMIN)).json()["items"]
-    assert OLD_KEY not in [i["key"] for i in listed] and len(listed) == 17
+    listed = (await client.get(POLICIES_URL, headers=CHIEF)).json()["items"]
+    assert OLD_KEY not in [i["key"] for i in listed] and len(listed) == len(DEFAULTS)
     return next(i for i in listed if i["key"] == KEY)
 
 
@@ -96,7 +96,7 @@ def test_a_company_with_only_the_old_row_keeps_its_rules_until_it_saves_the_new_
                 assert await item(client) == {"key": KEY, "value": converted.model_dump(mode="json"), "version": 0, "is_default": False, "is_valid": True, "applied_version": 0}
 
                 # 옛 키는 얼림: 새 이름을 알려 주고 아무것도 안 바꿈
-                r = await client.put(f"{POLICIES_URL}/{OLD_KEY}", headers=ADMIN, json={"version": 1, "value": company(), "reason": "옛 이름으로"})
+                r = await client.put(f"{POLICIES_URL}/{OLD_KEY}", headers=CHIEF, json={"version": 1, "value": company(), "reason": "옛 이름으로"})
                 assert (r.status_code, r.json()["error"]["code"], r.json()["error"]["detail"]) == (409, "CONFLICT", {"reason": "SETTING_MOVED", "moved_to": KEY})
                 assert await _policy_audits(db.owner) == []
 

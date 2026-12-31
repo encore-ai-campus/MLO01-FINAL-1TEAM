@@ -25,11 +25,11 @@ from integration_common import fake_vec
 from requester import headers, install
 
 from rag_api.audit.later import drain
-from rag_api.rules import values
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import tsv_source
 
-COOPERATION = values.load().cooperation_request
+COOPERATION = DEFAULTS["answer_texts"].cooperation_request
 WHO = {"anonymous": None, "pending": LOGIN["pending"], "revision": LOGIN["revision"], "rejected": LOGIN["rejected"],
        "hr": LOGIN["hr"], "fin": LOGIN["fin"], "pln_sls": LOGIN["pln"], "admin": LOGIN["admin"]}
 NOT_ACTIVE = {"anonymous", "pending", "revision", "rejected"}
@@ -523,11 +523,11 @@ async def doc_views(conn, trace_id):
 
 def test_doc_view_fields_and_anonymous_address(api):
     async def run(client, conn):
-        for who, doc_id, level, params, via in (
-            ("hr", "V-HR2", "B", {}, "current"),
-            ("hr", "V-ALL", "C", {}, "current"),
-            ("anonymous", "V-PUB", "D", {}, "current"),
-            ("anonymous", "V-PUB", "D", {"doc_version": "v1.0"}, "archive"),
+        for who, doc_id, level, params, via, other_dept in (
+            ("hr", "V-HR2", "B", {}, "current", False),
+            ("hr", "V-ALL", "C", {}, "current", False),
+            ("anonymous", "V-PUB", "D", {}, "current", None),
+            ("anonymous", "V-PUB", "D", {"doc_version": "v1.0"}, "archive", None),
         ):
             r = await open_doc(client, who, doc_id, **params)
             assert r.status_code == 200
@@ -537,7 +537,7 @@ def test_doc_view_fields_and_anonymous_address(api):
             row, = await doc_views(conn, trace)
             assert (row["actor_user_id"], row["target_user_id"], row["ip_address"]) == (actor, None, "127.0.0.1")
             assert json.loads(row["detail"]) == {"doc_id": doc_id, "version_id": body["version_id"], "doc_version": body["doc_version"],
-                                                 "security_level": level, "via": via, "trace_id": trace}
+                                                 "security_level": level, "via": via, "other_dept": other_dept, "trace_id": trace}
         blocked = await open_doc(client, "fin", "V-HR2")
         assert blocked.status_code == 404 and not await doc_views(conn, blocked.json()["error"]["trace_id"])
     api(run)

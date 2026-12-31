@@ -7,7 +7,7 @@ from datetime import date
 
 import openai
 import pytest
-from fakes import embed_reference, tiny_tokenizer_path, tiny_tokenizer_sha256
+from fakes import embed_reference, tiny_tokenizer_path, tiny_tokenizer_sha256, TUNING
 from readers import default_reader
 from test_app import startup  # noqa: F401  (고정물)
 from test_engine import HR, FakePorts, use_dictionary
@@ -168,5 +168,5 @@ def test_the_closed_channel_answers_by_keywords():
     use_dictionary([], "f")
     engine = FakePorts().engine()
     engine.embedder, engine._embedder_accepts_pack = ClosedEmbedder(), False
-    found = asyncio.run(engine.retrieve(RetrievalQuery("정산", gate=Gate.READ), default_reader(HR), today=date(2026, 12, 1)))
+    found = asyncio.run(engine.retrieve(RetrievalQuery("정산", gate=Gate.READ, tuning=TUNING), default_reader(HR), today=date(2026, 12, 1)))
     assert found.status.is_fallback and list(found.status.reason_codes) == ["EMBEDDING_UNAVAILABLE"]

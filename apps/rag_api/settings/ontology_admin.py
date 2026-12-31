@@ -1,7 +1,8 @@
 """용어 사전 관리: 목록 · 추가 · 수정 · 회수(ontology_concepts.md 3 · 4절, 9경로 계획 C절).
 
-- 숨김(12-31 사용자, #237 검토 4; docs/api/ontology_concepts.md v1.5 66 · 93줄): 요청자의 보기 범위(`who.view`) 그대로 거름.
+- 숨김(docs/api/ontology_concepts.md v1.5 66 · 93줄): 요청자의 보기 범위(`who.view`) 그대로 거름.
   출처가 못 보는 문서인 개념은 없는 개념처럼(목록에 없음, 수정 · 회수 404), 관련 문서 ID 에서도 못 보는 문서는 뺌. 팩으로는 거르지 않음.
+  바꾼 뒤의 열람 값도 본인이 볼 수 있어야 저장됨.
 - 쓰기는 사전 잠금(워커 게시 · 팩 설치와 같은 잠금) → 출처 문서 행 `FOR SHARE` → 개념 행 `FOR UPDATE` → 바꾼 열만 UPDATE →
   같은 트랜잭션에서 `dict_update` 감사.
   감사를 못 쓰면 함께 되돌림(500). 내용 열 UPDATE 권한이 아직 서버 DB 에 없으면 그 UPDATE 만 503(`column_update`).
@@ -40,7 +41,7 @@ from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.sql import Sql, render
 from rag_shared.term_overlap import find_overlap
 
-# {visible} = 요청자가 볼 수 있는 문서(`document_view.view_sql(who.view, "d")`, 12-31 사용자, #237 검토 4). 문서는 ID · 등급 · 허용 부서 · 종류만 읽음.
+# {visible} = 요청자가 볼 수 있는 문서(`document_view.view_sql(who.view, "d")`). 문서는 ID · 등급 · 허용 부서 · 종류만 읽음.
 # 출처 문서의 등급 · 부서 · 종류(source_*, 사전 후보의 열람 범위용, `Concept` 응답에 없음)는 개념과 같은 문장에서 읽음(사이에 바뀐 값이 섞이지 않게)
 ADMIN_CONCEPTS_SQL = """
 SELECT c.concept_id, c.canonical_term, c.synonyms, c.description, c.term_type,
@@ -93,6 +94,7 @@ class Edit:
 
 
 async def _concepts(conn, who: Reader, filters: Sql, *, lock: bool = False) -> list[dict]:
+    """사전 화면(편집 · 변경 요청)에서 이 사람이 볼 수 있는 개념."""
     sql, args = render(
         ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=view_sql(who.view, "d"),
         concept_visible=concept_view_sql(who.view, "c.security_level", "c.allowed_depts", "s.doc_type"),
@@ -162,6 +164,13 @@ async def _related(conn, who: Reader, requested: list[str], kept: list[str]) -> 
     return [*kept, *requested]
 
 
+async def _overlapping(conn, who: Reader, row: dict) -> None:
+    if (found := await find_overlap(conn, row)) is None:
+        return
+    seen = await _concepts(conn, who, Sql(" AND c.concept_id = $?", (found.concept_id,)))
+    raise _conflict("TERM_CONFLICT", "같은 열람 범위의 다른 개념과 표기가 겹칩니다.", term=found.term, **({"concept_id": found.concept_id} if seen else {}))
+
+
 async def _resolve(conn, who: Reader, current: dict, sent: dict) -> dict:
     """지금 값(추가는 기본값)에 보낸 값을 얹어 저장할 내용 열을 만들고 DB 가 필요한 검사를 함(명세 3.2 3 · 4번 · 충돌)."""
     names = set(sent)
@@ -177,8 +186,7 @@ async def _resolve(conn, who: Reader, current: dict, sent: dict) -> dict:
         hidden = [d for d in current["stored_related_doc_ids"] if d not in current["related_doc_ids"]]
         row["related_doc_ids"] = await _related(conn, who, row["related_doc_ids"], hidden)
     if names & TERM_FIELDS:
-        if found := await find_overlap(conn, row):
-            raise _conflict("TERM_CONFLICT", "같은 열람 범위의 다른 개념과 표기가 겹칩니다.", term=found.term, concept_id=found.concept_id)
+        await _overlapping(conn, who, row)
     return row
 
 
@@ -198,9 +206,9 @@ def create_fields(edit: Edit, body: ConceptCreateRequest) -> dict:
 async def insert_concept(conn, edit: Edit, sent: dict) -> dict:
     """호출한 쪽 트랜잭션 안의 추가. `sent` 에 `source_type` · `source_doc_id` 가 있으면 그 값(후보 승인), 없으면 manual."""
     await lock_dictionary(conn, shared=False)
+    row = await _resolve(conn, edit.who, NEW_CONCEPT, sent)  # 번호 겹침보다 먼저: 틀린 값으로 못 보는 용어의 번호를 물어보지 못하게
     if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM ontology_concept WHERE concept_id = $1)", sent["concept_id"]):
         raise _conflict("CONCEPT_EXISTS", "이미 있는 개념 ID 입니다(회수한 개념 포함).")
-    row = await _resolve(conn, edit.who, NEW_CONCEPT, sent)
     stored = {name: row[name] for name in ("concept_id", *EDITABLE)}
     stored |= {"status": "approved", "is_active": True, "source_type": "manual"}
     stored |= {name: sent[name] for name in SOURCE_FIELDS if name in sent}
@@ -238,7 +246,7 @@ async def locked_live(conn, edit: Edit, concept_id: str) -> dict:
 
 
 def stored_values(current: dict) -> dict:
-    """개념 행의 저장값(관련 문서는 못 보는 A급 ID 까지). 감사 `before` 와 후보의 요청 때 값이 이 꼴."""
+    """개념 행의 저장값(관련 문서는 못 보는 ID 까지). 감사 `before` 와 후보의 요청 때 값이 이 꼴."""
     return {**current, "related_doc_ids": current["stored_related_doc_ids"]}
 
 

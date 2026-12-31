@@ -1,8 +1,8 @@
 """사전 후보 검수: 목록 · 상세 · 승인 · 반려(정책 설정화 계획 2.1, 1.0 밖). LLM 후보와 부서 관리자 요청이 같이 씀.
 
-- 숨김(12-31 사용자, #237 검토 4): 출처(LLM 후보의 출처 문서, 있는 개념 후보면 그 개념의 출처 문서)가 요청자가 못 보는 문서면 없는 후보처럼(목록에 없음, 404).
-  판정은 용어 사전과 같은 `document_view.view_sql(who.view, "d")`. 내용은 정해진 항목 · 꼴만 내고(`_shown`), 관련 문서 ID 도
-  같은 판정으로 빼고 보여 줌. 변경 요청의 응답(제출 · 내 요청)도 같은 조회(`_candidates`)와 `_shown` 을 지남.
+- 숨김: 출처(LLM 후보의 출처 문서, 있는 개념 후보면 그 개념의 출처 문서)가 요청자가 못 보는 문서면 없는 후보처럼(목록에 없음, 404).
+  판정은 용어 사전과 같은 `document_view.view_sql(who.view, "d")`. 관리 목록을 지나가는 사람이 아니면 요청 때 범위가 불분명한 후보도 닫힘(`_seen_sql`).
+  내용은 정해진 항목 · 꼴만 내고(`_shown`), 관련 문서 ID 도 같은 판정으로 빼고 보여 줌. 변경 요청의 응답(제출 · 내 요청)은 `own_candidates` 와 `_shown` 을 지남.
 - 수정 후보는 표기 · 동의어 · 설명만(`CandidateUpdate`, 경계 계약 `dict_candidate`) — 관련 문서 · 열람 값을 바꾸지 않음.
 - 승인: 작업 행 `FOR UPDATE` → `pending` 아니면 409 → `op` 별로 용어 사전 서비스(`ontology_admin`)의 추가 · 수정 · 회수를
   같은 트랜잭션에서 부름(검사 · 사전 잠금 · `dict_update` 감사는 그쪽, 감사에 task_id · origin 을 더함) → 결정 열.
@@ -22,32 +22,23 @@ from pydantic import BaseModel, ValidationError
 from rag_api.contracts.common import page_cursor, page_key
 from rag_api.contracts.ontology import Concept, ConceptCreateRequest, cleaned
 from rag_api.contracts.ontology_candidates import (
-    CONCEPT_TASK,
-    SOURCE_TYPES,
-    TASK_TYPES,
-    Candidate,
-    CandidateApproveRequest,
-    CandidateApproveResponse,
-    CandidateListQuery,
-    CandidateListResponse,
-    CandidatePayload,
-    CandidateRejectRequest,
-    CandidateScope,
-    CandidateResponse,
-    CandidateUpdate,
+    CONCEPT_TASK, SOURCE_TYPES, TASK_TYPES, Candidate, CandidateApproveRequest, CandidateApproveResponse,
+    CandidateListQuery, CandidateListResponse, CandidatePayload, CandidateRejectRequest, CandidateResponse,
+    CandidateScope, CandidateUpdate,
 )
 from rag_api.documents.admin.common import _conflict, _to_kst
 from rag_api.settings import ontology_admin
-from rag_api.settings.ontology_admin import Edit, _pii
+from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _pii
 from rag_shared.concept_access import concept_view_sql
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import Reader, view_sql
+from rag_shared.policy.document_view import Reader, passes_unseen, view_sql
+from rag_shared.policy.protection import Gate
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.sql import Sql, render
 
-# 있는 개념 후보(작업 종류나 op 어느 한쪽이라도)는 개념 출처도 숨김에 걸림. hidden_doc_ids = 내용(values · before)의 관련 문서
-# ID 중 보는 관리자가 못 보는 것(_shown 이 뺌, 용어 사전의 관련 문서 숨김과 같은 규칙). concept_* 와 source_doc_type 은 그 개념의 지금 값(내 요청이 옛 값을 낼지 정함, 응답에 없음)
+# 있는 개념 후보(작업 종류나 op 어느 한쪽이라도)와 승인되어 개념이 된 새 용어는 개념 출처도 숨김에 걸림. hidden_doc_ids = 내용(values · before)의 관련 문서
+# ID 중 보는 사람이 볼 수 없는 것(_shown 이 뺌, 용어 사전의 관련 문서 숨김과 같은 규칙). concept_* 와 source_doc_type 은 그 개념의 지금 값(내 요청이 옛 값을 낼지 정함, 응답에 없음)
 CANDIDATES_SQL = """
 SELECT t.task_id, t.task_type, t.target_type, t.target_id, t.target_dept_owner, t.reason, t.payload_json::text AS payload,
        t.status, t.decided_by, t.decision_note, t.decided_at, t.created_at,
@@ -55,8 +46,9 @@ SELECT t.task_id, t.task_type, t.target_type, t.target_id, t.target_dept_owner, 
              WHERE EXISTS (SELECT 1 FROM document d WHERE d.doc_id = j.v #>> '{}' AND NOT {visible})) AS hidden_doc_ids,
        c.security_level AS concept_level, c.allowed_depts AS concept_depts, s.doc_type AS source_doc_type
 FROM review_task t
-LEFT JOIN ontology_concept c ON (t.task_type = {concept_task} OR t.payload_json->>'op' IS DISTINCT FROM 'create')
-                            AND c.concept_id = t.target_id
+LEFT JOIN ontology_concept c ON c.concept_id = CASE
+    WHEN t.task_type = {concept_task} OR t.payload_json->>'op' IS DISTINCT FROM 'create' THEN t.target_id
+    WHEN t.status = 'approved' THEN t.payload_json #>> '{values,concept_id}' END
 LEFT JOIN document s ON s.doc_id = c.source_doc_id
 WHERE t.task_type = ANY({types}::text[])
   AND NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id IN (t.payload_json->>'source_doc_id', c.source_doc_id) AND NOT {visible})
@@ -69,6 +61,8 @@ SOURCE_DOC_SQL = """
 SELECT security_level, allowed_depts FROM document
 WHERE doc_id = {doc_id} AND {derivable} AND current_version_id IS NOT NULL FOR SHARE
 """
+# 새 용어 후보의 출처 문서가 있는지. 못 보는 출처는 `CANDIDATES_SQL` 이 이미 뺌
+SOURCE_SEEN_SQL = "EXISTS (SELECT 1 FROM document d WHERE d.doc_id = t.payload_json->>'source_doc_id')"
 DECIDE_SQL = "UPDATE review_task SET status = $2, decided_by = $3, decision_note = $4, decided_at = now() WHERE task_id = $1"
 
 
@@ -130,11 +124,9 @@ def _picked(data, fields: dict, hidden: set[str]) -> dict:
     return picked
 
 
-def _type_restricted(who: Reader | None) -> bool:
-    return who is not None and who.view.type_restricted
-
-
-def _unknown_scope_type(payload) -> bool:
+def _hides_unknown(who: Reader | None, payload) -> bool:
+    if who is None or not who.view.type_restricted:
+        return False
     scope = payload.get("scope") if isinstance(payload, dict) else None
     if not isinstance(scope, dict) or scope.get("source_doc_id") is None:
         return False
@@ -142,62 +134,89 @@ def _unknown_scope_type(payload) -> bool:
 
 
 def _shown(task: dict, who: Reader | None = None) -> dict:
-    """응답에 낼 후보: 내용은 정해진 항목만(모르는 키 · 꼴은 뺌), 관련 문서 ID 에서 보는 관리자에게 숨길 것을 뺌.
-    종류를 모르는 기존 후보의 옛 값(`before`)과 자유 입력 칸(`reason` · `decision_note`)은 종류 제한 요청자에게 가림."""
+    """응답에 낼 후보: 정해진 항목만, 숨길 관련 문서 ID 제외. 종류 미상 옛 후보의 `before` · 자유 입력 칸은 종류 제한자에게 가림."""
     hidden = set(task.pop("hidden_doc_ids", ()))
     raw = task["payload"]
     picked = _picked(raw, PAYLOAD_FIELDS, hidden)
     out = task | {"payload": picked}
-    if _type_restricted(who) and _unknown_scope_type(raw):
+    if _hides_unknown(who, raw):
         picked.pop("before", None)
         out["reason"], out["decision_note"] = None, None
     return out
 
 
+def _opt_acl(box: str, level_key: str, depts_key: str, vis: Sql) -> Sql:
+    return (Sql(f" AND (jsonb_typeof(t.payload_json->'{box}') IS DISTINCT FROM 'object'"
+                f" OR t.payload_json->'{box}'->>'{level_key}' IS NULL"
+                f" OR jsonb_typeof(t.payload_json->'{box}'->'{depts_key}') IS DISTINCT FROM 'array' OR ") + vis + Sql(")"))
+
+
 def _admin_acl_sql(who: Reader) -> Sql:
-    scope_depts = "ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'scope'->'allowed_depts'))"
-    scope_src_depts = "ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'scope'->'source_allowed_depts'))"
-    scope_doc_type = "t.payload_json->'scope'->>'source_doc_type'"
-    val_depts = "ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'values'->'allowed_depts'))"
+    arr = lambda box, key: f"ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'{box}'->'{key}'))"
+    doc_type = "t.payload_json->'scope'->>'source_doc_type'"
     c_vis = concept_view_sql(who.view, "c.security_level", "c.allowed_depts", "s.doc_type")
-    s_vis = concept_view_sql(who.view, "t.payload_json->'scope'->>'security_level'", scope_depts, scope_doc_type)
-    ss_vis = concept_view_sql(who.view, "t.payload_json->'scope'->>'source_security_level'", scope_src_depts, scope_doc_type)
-    v_vis = concept_view_sql(who.view, "t.payload_json->'values'->>'security_level'", val_depts)
-    return (
-        Sql(" AND (c.concept_id IS NULL OR ") + c_vis + Sql(")")
-        + Sql(" AND (jsonb_typeof(t.payload_json->'scope') IS DISTINCT FROM 'object'"
-              " OR t.payload_json->'scope'->>'security_level' IS NULL"
-              " OR jsonb_typeof(t.payload_json->'scope'->'allowed_depts') IS DISTINCT FROM 'array' OR ") + s_vis + Sql(")")
-        + Sql(" AND (jsonb_typeof(t.payload_json->'scope') IS DISTINCT FROM 'object'"
-              " OR t.payload_json->'scope'->>'source_security_level' IS NULL"
-              " OR jsonb_typeof(t.payload_json->'scope'->'source_allowed_depts') IS DISTINCT FROM 'array' OR ") + ss_vis + Sql(")")
-        + Sql(" AND (jsonb_typeof(t.payload_json->'values') IS DISTINCT FROM 'object'"
-              " OR t.payload_json->'values'->>'security_level' IS NULL"
-              " OR jsonb_typeof(t.payload_json->'values'->'allowed_depts') IS DISTINCT FROM 'array' OR ") + v_vis + Sql(")")
-    )
+    s_vis = concept_view_sql(who.view, "t.payload_json->'scope'->>'security_level'", arr("scope", "allowed_depts"), doc_type)
+    ss_vis = concept_view_sql(who.view, "t.payload_json->'scope'->>'source_security_level'", arr("scope", "source_allowed_depts"), doc_type)
+    v_vis = concept_view_sql(who.view, "t.payload_json->'values'->>'security_level'", arr("values", "allowed_depts"))
+    return (Sql(" AND (c.concept_id IS NULL OR ") + c_vis + Sql(")")
+            + _opt_acl("scope", "security_level", "allowed_depts", s_vis)
+            + _opt_acl("scope", "source_security_level", "source_allowed_depts", ss_vis)
+            + _opt_acl("values", "security_level", "allowed_depts", v_vis))
 
 
-async def _candidates(conn, who, filters: Sql, tail: Sql) -> list[dict]:
-    """관리자 후보 조회(목록 · 상세 · 결정 · 제출): 출처 문서 + 개념 · 후보 자체 ACL 이 `LIMIT` 앞에서 걸림."""
-    sql, args = render(
-        CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=view_sql(who.view, "d"),
-        extra_acl=_admin_acl_sql(who), filters=filters, tail=tail,
-    )
+def _json_texts(path: str) -> Sql:
+    return Sql(f"ARRAY(SELECT j.v #>> '{{}}' FROM jsonb_path_query(t.payload_json, 'lax $.{path}[*]') AS j(v))")
+
+
+def _proposed_depts_sql() -> Sql:
+    """새 용어 후보가 적은 열람 부서. C · D 는 서버가 채우는 값(`ontology_admin._acl`)."""
+    whole = Sql("CASE t.payload_json #>> '{values,security_level}'")
+    for level, depts in WHOLE_DEPTS.items():
+        whole += Sql(" WHEN $? THEN $?::text[]", (level, depts))
+    return whole + Sql(" ELSE ") + _json_texts("values.allowed_depts") + Sql(" END")
+
+
+def _asked_sql(scope: Sql, proposed: Sql) -> Sql:
+    """요청 때 값: 적어 둔 `scope`, 부서 관리자의 새 용어는 적어 낸 값. 둘 다 아니면 NULL."""
+    return (Sql("CASE WHEN jsonb_typeof(t.payload_json->'scope') = 'object' THEN ") + scope
+            + Sql(" WHEN t.payload_json->>'op' = 'create' AND t.payload_json->>'origin' = 'dept_manager' THEN ") + proposed + Sql(" END"))
+
+
+def _seen_sql(who: Reader) -> Sql:
+    """후보의 개념을 지금 값과 요청 때 값 둘 다로 볼 수 있는지(문서가 지금 값과 그 판의 값을 둘 다 보는 것과 같음). 알 수 없으면 닫힘."""
+    kind = Sql("s.doc_type")
+    concept = concept_view_sql(who.view, Sql("c.security_level"), Sql("c.allowed_depts"), kind)
+    now = (Sql("CASE WHEN c.concept_id IS NOT NULL THEN ") + concept
+           + Sql(" WHEN t.task_type = $? OR t.payload_json->>'op' IS DISTINCT FROM 'create' OR t.status = 'approved' THEN FALSE", (CONCEPT_TASK,))
+           + Sql(f" WHEN t.payload_json->>'source_doc_id' IS NOT NULL THEN {SOURCE_SEEN_SQL} ELSE TRUE END"))
+    level = _asked_sql(Sql("t.payload_json #>> '{scope,security_level}'"), Sql("t.payload_json #>> '{values,security_level}'"))
+    depts = _asked_sql(_json_texts("scope.allowed_depts"), _proposed_depts_sql())
+    return Sql("AND coalesce(") + now + Sql(" AND ") + level + Sql(" IS NOT NULL AND ") + concept_view_sql(who.view, level, depts, kind) + Sql(", FALSE) ")
+
+
+async def _candidates(conn, who: Reader, filters: Sql, tail: Sql) -> list[dict]:
+    """사전 편집 · 후보 검수 조회: 출처 문서 + 개념 · 후보 자체 ACL 이 `LIMIT` 앞에서 걸림."""
+    extra = _admin_acl_sql(who)
+    if not passes_unseen(Gate.RECORD, who):
+        extra = extra + Sql(" ") + _seen_sql(who)
+    sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES),
+                       visible=view_sql(who.view, "d"), extra_acl=extra, filters=filters, tail=tail)
     return [_candidate(r) for r in await conn.fetch(sql, *args)]
 
 
-async def own_candidates(conn, who, filters: Sql, tail: Sql) -> list[dict]:
-    """부서장의 '내 요청' 조회(ontology_requests.md:74-83): 출처 문서 숨김만 `LIMIT` 앞에서 걸고,
-    본인이 낸 요청의 상태 · 보낸 값은 유지(볼 수 없는 과거 개념 글 `before` 는 `_mine` 이 가림)."""
-    sql, args = render(
-        CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=view_sql(who.view, "d"),
-        extra_acl=Sql(""), filters=filters, tail=tail,
-    )
+async def own_candidates(conn, who: Reader, filters: Sql, tail: Sql) -> list[dict]:
+    """부서장의 '내 요청' 조회: 출처 문서 숨김만 `LIMIT` 앞에서 걸고 본인 요청의 상태 · 값은 유지(`before` 는 `_mine` 이 가림)."""
+    sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES),
+                       visible=view_sql(who.view, "d"), extra_acl=Sql(""), filters=filters, tail=tail)
     return [_candidate(r) for r in await conn.fetch(sql, *args)]
 
 
 async def _task(conn, who, task_id: UUID, *, lock: bool = False) -> dict:
     rows = await _candidates(conn, who, Sql("AND t.task_id = $?", (task_id,)), Sql(" FOR UPDATE OF t" if lock else ""))
+    return found_task(rows)
+
+
+def found_task(rows: list[dict]) -> dict:
     if not rows:
         raise ApiError(404, "NOT_FOUND", "사전 후보를 찾을 수 없습니다.")
     return rows[0]

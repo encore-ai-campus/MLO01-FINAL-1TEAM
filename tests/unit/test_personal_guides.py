@@ -11,7 +11,10 @@ from test_qa import QA_DEPTS, RULES
 
 from rag_api.qa import service
 from rag_api.rules import values
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.tokenize import ConceptTerm, load_dictionary, tokenize_ko
+
+GUIDES = DEFAULTS["answer_texts"].personal_guides
 
 LEAVE = "개인별 잔여 연차 및 휴가 사용 내역은 사내 그룹웨어 [근태/휴가] 메뉴에서 확인해 주세요."
 PAY = "개인별 급여 및 급여명세서는 사내 그룹웨어 [급여명세서] 메뉴에서 확인해 주세요."
@@ -123,7 +126,7 @@ def test_words_about_status_do_not_block_a_question_the_rules_can_answer(enough,
     "이번 달 분할합병가 공시일은?", "오늘 주문의 배송 시간은?", "이번 주 공문의 발송일은?", "이번 달 법률고문의 방문일은?"])
 def test_a_longer_word_does_not_send_the_asker_to_a_wrong_menu(question):
     """규칙의 낱말을 품은 다른 말. 실시간 물음이라 안내는 붙지만 어느 메뉴인지 모르므로 기본 문구."""
-    assert notices(question) == [RULES.groupware_guide_default]
+    assert notices(question) == [GUIDES.default]
 
 
 @pytest.mark.parametrize("question", ["교환 신청 처리 상태 알려줘", "주식 교환 신청 현황", "제품 교환 승인됐나요?", "티켓 처리 상태 알려줘",
@@ -144,7 +147,7 @@ def test_terms_of_the_company_dictionary_do_not_hide_the_words():
         got = {q: service.analyze(q, RULES, {}) for q in (*asked, "구매품의 상태는?")}
     finally:
         load_dictionary([], "v1.0")
-    assert {q: got[q].guide for q in asked} == asked and all(got[q].case_status for q in asked)
+    assert {q: getattr(GUIDES, got[q].guide) for q in asked} == asked and all(got[q].case_status for q in asked)
     assert not got["구매품의 상태는?"].case_status  # 구매품 + 의 로도 읽힘
 
 

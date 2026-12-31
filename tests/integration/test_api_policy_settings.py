@@ -56,12 +56,12 @@ def test_wrong_value_put_in_db_stops_app_and_pipe_startup_by_key(monkeypatch):
         async with isolated_db() as db:
             await _seed_base(db.owner)
             # 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
-            await drop_setting_checks(db.owner, "admin_features", "input_pii_policy")
-            await _put_setting(db.owner, "admin_features", '{"audit_logs": {"roles": ["DEPT_MANAGER"]}}')
+            await drop_setting_checks(db.owner, "feature_permissions", "input_pii_policy")
+            await _put_setting(db.owner, "feature_permissions", '{"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["view_audit"]}]}')
             for k, v in _base_app_env(db.dsn("rag_app")).items():
                 monkeypatch.setenv(k, v)
             app = api_main.create_app()
-            with pytest.raises(RuntimeError, match=r"system_setting\('admin_features'\)"):
+            with pytest.raises(RuntimeError, match=r"system_setting\('feature_permissions'\)"):
                 async with app.router.lifespan_context(app):
                     pass
             await _put_setting(db.owner, "input_pii_policy", '{"mask_types": ["phone_number"]}')
@@ -82,7 +82,7 @@ def test_changes_reach_app_and_pipe_on_next_request_and_a_wrong_key_stays_isolat
             owner = db.owner
             await _seed_base(owner)
             # 실행 중 틀린 값을 DB 에 직접 넣음(증분 20261223_02 전 DB 흉내)
-            await drop_setting_checks(owner, "admin_features", "input_pii_policy")
+            await drop_setting_checks(owner, "feature_permissions", "input_pii_policy")
             for k, v in _base_app_env(db.dsn("rag_app")).items():
                 monkeypatch.setenv(k, v)
             app = api_main.create_app(auth_resolver=_resolver())
@@ -104,9 +104,9 @@ def test_changes_reach_app_and_pipe_on_next_request_and_a_wrong_key_stays_isolat
                         assert not [r for r in pipe.state.settings_snapshot.upload_review_permissions.rules if "EMPLOYEE" in r.who.roles]
 
                         # 2. 실행 중 틀린 값: 그 키만 이전 값, 같은 주기의 활성 팩 · 다른 키 갱신은 계속
-                        good_features = app.state.settings_snapshot.admin_features
+                        good_features = app.state.settings_snapshot.feature_permissions
                         with caplog.at_level(logging.WARNING):
-                            await _put_setting(owner, "admin_features", '{"ontology": {"roles": ["DEPT_MANAGER"]}}')
+                            await _put_setting(owner, "feature_permissions", '{"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["view_audit"]}]}')
                             await _put_setting(owner, "input_pii_policy", '{"mask_types": []}')
                             await _put_setting(owner, "ontology_policy", '{"create_defaults": {"term_type": "form"}}')
                             await owner.execute(
@@ -116,12 +116,12 @@ def test_changes_reach_app_and_pipe_on_next_request_and_a_wrong_key_stays_isolat
                             await asyncio.sleep(0.35)
                         snap, pipe_snap = app.state.settings_snapshot, pipe.state.settings_snapshot
                         assert snap.active_pack == pipe_snap.active_pack == "ecommerce"
-                        assert snap.admin_features is good_features
+                        assert snap.feature_permissions is good_features
                         assert snap.ontology_policy.create_defaults.term_type == "form"
                         assert snap.input_pii_policy == pipe_snap.input_pii_policy
                         failed = {(r.key, r.version) for r in caplog.records
                                   if getattr(r, "event", None) == "settings.refresh_failed" and hasattr(r, "key")}
-                        assert failed == {("admin_features", 1), ("input_pii_policy", 1)}
+                        assert failed == {("feature_permissions", 1), ("input_pii_policy", 1)}
                         assert all(not hasattr(r, "user_id") for r in caplog.records)
 
     asyncio.run(run())
@@ -197,21 +197,21 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
                   await client.put(f"{POLICIES_URL}/ontology_policy", headers={"x-actor": actor},
                                    json={"version": 0, "value": {}, "reason": "변경"})):
             assert (r.status_code, r.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
-    listed = (await client.get(POLICIES_URL, headers=admin)).json()["items"]
+    listed = (await client.get(POLICIES_URL, headers=chief)).json()["items"]
     assert [i["key"] for i in listed] == list(KEYS)
     assert all(i["version"] == 0 and i["is_default"] for i in listed)
     assert listed[0]["value"] == DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json")
+    admin_keys = [i["key"] for i in (await client.get(POLICIES_URL, headers=admin)).json()["items"]]
+    assert admin_keys == [k for k in KEYS if k != "roles" and not k.endswith("_permissions")]
 
     # 받지 않는 키 404, 넣을 수 없는 값 422(틀린 자리), 판이 다르면 409
     for key in ("active_packs", "pack_gate_mode", "public_ojt_questions", "nope"):
         r = await client.put(f"{POLICIES_URL}/{key}", headers=admin, json={"version": 0, "value": {}, "reason": "변경"})
         assert (r.status_code, r.json()["error"]["code"]) == (404, "NOT_FOUND")
-    for key, value in (("admin_features", {"audit_logs": {"roles": ["DEPT_MANAGER"]}}),
-                       ("admin_features", {"ontology": {"roles": ["DEPT_MANAGER"]}}),
-                       ("admin_features", {"feedback_review": {"roles": {"COMPANY_ADMIN": {"scope": "all"}}}}),
-                       ("admin_features", {"feedback_review": {"roles": {"AUDITOR": {"scope": "all"}}}}),  # 만들지 않은 역할
-                       ("input_pii_policy", {"mask_types": ["phone_number", "salary", "card_number"]})):
-        r = await client.put(f"{POLICIES_URL}/{key}", headers=admin, json={"version": 0, "value": value, "reason": "변경"})
+    for key, value in (*(("feature_permissions", {"rules": [{"who": {"roles": [role]}, "scope": scope, "actions": ["view_audit"]}]})
+                         for role, scope in (("DEPT_MANAGER", "own_dept"), ("COMPANY_ADMIN", "all"), ("AUDITOR", "all"))),  # 부서가 없는 일, 적지 않는 역할, 만들지 않은 역할
+                       ("input_pii_policy", {"mask_types": ["phone_number", "salary", "card_number"]}), ("anomaly_rules", {"keep_days": 90})):
+        r = await client.put(f"{POLICIES_URL}/{key}", headers=chief if key == "feature_permissions" else admin, json={"version": 0, "value": value, "reason": "변경"})
         assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED"), r.text
         assert r.json()["error"]["field"].startswith("value")
     r = await client.put(f"{POLICIES_URL}/ontology_policy", headers=admin, json={"version": 1, "value": {}, "reason": "변경"})
@@ -248,6 +248,14 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
     assert len(audits) == 2 and (audits[1]["before_version"], audits[1]["after_version"]) == (1, 2)
     assert audits[1]["before"] == first["after"]
 
+    # 쓰는 곳이 DB 함수와 스트리밍인 키: 저장하고 다시 읽음
+    rules = DEFAULTS["anomaly_rules"].model_dump(mode="json") | {"keep_days": 30}
+    r = await client.put(f"{POLICIES_URL}/anomaly_rules", headers=admin, json={"version": 0, "value": rules, "reason": "보관을 줄임"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["value"], r.json()["sync_details"]) == (rules, {"app": "synced", "pipe": None})
+    saved, = (i for i in (await client.get(POLICIES_URL, headers=admin)).json()["items"] if i["key"] == "anomaly_rules")
+    assert (saved["value"], saved["version"], saved["is_default"]) == (rules, 1, False)
+
     # PIPE 도 읽는 키: 커밋 뒤 reload → sync_details, 두 앱 스냅샷이 바로 같은 값
     wf = json.loads(_employee_upload_off())
     r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers=chief,
@@ -256,11 +264,11 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
     assert r.json()["sync_details"] == {"app": "synced", "pipe": "synced"}
     assert not [r for r in pipe.state.settings_snapshot.upload_review_permissions.rules if "EMPLOYEE" in r.who.roles]
     assert app.state.settings_snapshot.upload_review_permissions == pipe.state.settings_snapshot.upload_review_permissions
-    listed = {i["key"]: i for i in (await client.get(POLICIES_URL, headers=admin)).json()["items"]}
+    listed = {i["key"]: i for i in (await client.get(POLICIES_URL, headers=chief)).json()["items"]}
     assert (listed["ontology_policy"]["version"], listed["ontology_policy"]["is_default"]) == (2, False)
-    assert listed["admin_features"]["is_default"] is True
+    assert listed["feature_permissions"]["is_default"] is True
     assert dict(pipe.state.settings_snapshot.policy_versions) == {
-        "upload_review_permissions": 1, "input_pii_policy": 0, "request_limits": 0, "upload_formats": 0, "document_view_permissions": 0, "roles": 0}
+        "upload_review_permissions": 1, "input_pii_policy": 0, "request_limits": 0, "upload_formats": 0, "document_view_permissions": 0, "roles": 0, "feature_permissions": 0}
 
     # PIPE 가 새 값을 검증에서 거르고 이전 값을 쓰면(롤링 중 모델이 다른 PIPE 흉내) 거짓 synced 없이 stale
     real_read = pipe_snapshot.read_policies
@@ -280,7 +288,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
         r = await client.put(f"{POLICIES_URL}/ontology_policy", headers=admin, json={"version": 2, "value": {}, "reason": "증분 전"})
     assert (r.status_code, r.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
     assert await owner.fetchval("SELECT version FROM system_setting WHERE setting_key = 'ontology_policy'") == 2
-    assert len(await _policy_audits(owner)) == 4
+    assert len(await _policy_audits(owner)) == 5
     [missing] = [rec for rec in caplog.records if getattr(rec, "event", None) == "db.privilege_missing"]
     assert missing.action == "policy_update" and not hasattr(missing, "user_id") and str(ADMIN_ID) not in caplog.text
 

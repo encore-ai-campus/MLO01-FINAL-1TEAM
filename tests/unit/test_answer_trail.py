@@ -16,12 +16,15 @@ from readers import default_reader
 from rag_api.contracts.qa import QARequest
 from rag_api.knowledge_engine import term_stats
 from rag_api.qa import service, versions
+from rag_api.qa.evidence import Piece, Question, judge
 from rag_api.qa.prompt import LLMAnswer
 from rag_api.qa.trail import AnswerTrail, number
 from rag_api.shared.config import Config
 from rag_api.shared.llm import LLMClient, LLMFailed
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 QUESTION = "출장비 정산"
+RULE = DEFAULTS["answer_evidence"].model_dump(mode="json")
 SECRET_ANSWER = "비밀스러운 답변 문장"
 VERSIONS = {"code": "c0de", "prompt": "abc", "embedding": "m", "data": None, "policy": {"qa_history": 2}}
 
@@ -159,16 +162,20 @@ def test_a_value_just_under_the_minimum_does_not_look_equal():
     assert run["attempts"][0]["judged"]["lacking"] and run["attempts"][0]["judged"]["pieces"][-1] == {"piece": "cosine", "value": 0.20996, "min": 0.21}
 
 
-@pytest.mark.parametrize("mode, hop, chunks, cosine, looked, pieces", [
-    ("legacy", False, [], 0.5, 10, []),
-    ("evidence_set", False, [("a",)], 0.1, 5, [("cosine", 0.1, 0.21)]),  # 여기서 끝나 덮음은 보지 않음
-    ("evidence_set", True, [("a",), ("b",)], 0.5, 5, [("cosine", 0.5, 0.21), ("coverage", 0.25, 0.4), ("union", 0.5, 0.5), ("single", 0.25, 0.25)]),
+TOGETHER = {"chunks": 5, "min": 0.40, "procedure": {"one": 0.25, "joined": 0.50}}
+
+
+@pytest.mark.parametrize("cover, procedure, chunks, cosine, looked, pieces", [
+    ({}, False, [], 0.5, 10, []),
+    ({}, True, [("a",)], 0.1, 10, [("coverage", 0.25, 0.4), ("cosine", 0.1, 0.21)]),  # 앞이 모자라도 끝까지 봄
+    (TOGETHER, False, [("a",)], 0.5, 5, [("coverage", 0.25, 0.4), ("cosine", 0.5, 0.21)]),
+    (TOGETHER, True, [("a",), ("b",)], 0.5, 5, [("coverage", 0.25, 0.4), ("cosine", 0.5, 0.21), ("union", 0.5, 0.5), ("single", 0.25, 0.25)]),
 ])
-def test_judgment_writes_only_the_values_it_looked_at(mode, hop, chunks, cosine, looked, pieces):
-    note, cfg = {}, Config(database_url="x", r3_mode=mode)
+def test_judgment_carries_the_values_it_looked_at(cover, procedure, chunks, cosine, looked, pieces):
+    rule = parse_setting("answer_evidence", RULE | {"coverage": RULE["coverage"] | cover})
     found = t.result([t.chunk(f"D{i}", lexemes=lex) for i, lex in enumerate(chunks)], cosine)
-    term_stats.insufficient(found, list("abcd"), term_stats.current(), cfg, multi_hop=hop, note=note)
-    assert note == {"chunks": looked, "pieces": [{"piece": name, "value": value, "min": least} for name, value, least in pieces]}
+    judged = judge(found, Question(list("abcd"), procedure), term_stats.current(), rule)
+    assert (judged.chunks, judged.pieces) == (looked, tuple(Piece(*p) for p in pieces))
 
 
 # --- 근거가 밖으로 나갔는지: 진짜 LLM 클라이언트의 실패마다 --------------------------------------------------------------

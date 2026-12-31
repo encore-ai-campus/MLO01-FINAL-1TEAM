@@ -4,9 +4,10 @@
 이전 버전은 그 버전 머리말의 `allowed_depts` 도 통과해야 엽니다(5차 회신 2번). 판의 등급이 A 면 ADMIN 도(계약 4.14). 문서 문 SQL 에는 모두 `{where}` 가 있습니다.
 """
 import re
-from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import date
 from typing import NoReturn
+from uuid import UUID
 
 from rag_api.audit import service as audit
 from rag_api.audit.later import write_later
@@ -15,10 +16,10 @@ from rag_api.contracts.common import ApiError, version_badge
 from rag_api.contracts.documents import DocumentResponse, Location, VersionItem, Workflow
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs, denied_predicate, render
 from rag_api.knowledge_engine.engine import KnowledgeEngine
-from rag_api.rules.values import Rules
+from rag_api.knowledge_engine.types import GraphQuery
 from rag_api.settings.display import DisplaySettings
 from rag_shared.current_version import today_kst
-from rag_shared.policy.document_view import Reader, can_open_version, read_level, version_level
+from rag_shared.policy.document_view import Reader, can_open_version, other_dept, read_level, version_level
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.review_cycle import review_overdue
 from rag_shared.version_header import HEAD_CHARS, body_of, header_or_empty
@@ -69,6 +70,22 @@ def audit_later(pool, trace_id: str, actor, detail: dict, ip: str | None, action
     write_later(pool, action, trace_id, lambda conn: audit.record(conn, action, actor, None, detail, ip))
 
 
+@dataclass(frozen=True)
+class Opened:
+    """글을 보여 준 판 하나. `level` 은 그 글의 등급, `via` 는 연 길."""
+    doc_id: str
+    dept_owner: str
+    version_id: UUID
+    doc_version: str
+    level: str
+    via: str
+
+    def detail(self, ctx: AuthContext, trace_id: str, **more: str) -> dict:
+        """감사 `doc_view` 의 상세(audit.md 2절)."""
+        return {"doc_id": self.doc_id, "version_id": str(self.version_id), "doc_version": self.doc_version, "security_level": self.level, "via": self.via,
+                "other_dept": other_dept(ctx, self.dept_owner), **more, "trace_id": trace_id}
+
+
 def locate(body: str, content: str) -> str:
     """조각 본문을 `body` 안에서 그대로 찾히는 글로. 합친 조각은 정제 스크립트가 `### 제N조` 줄을 버리고 문단을 `\\n\\n` 로 이어
     본문과 글자가 다름: 첫 문단 시작부터 마지막 문단 끝까지를 `body` 에서 잘라 냄. 잘라 낸 글에서 `#` 줄을 뺀 것이 조각 글과 같을 때만
@@ -116,7 +133,7 @@ def _audit_denial(pool, ctx: AuthContext, doc_id: str, doc_version: str | None, 
     audit_later(pool, trace_id, ctx.user_id, denial_detail(ctx, doc_id, via, reason, trace_id, doc_version), ip)
 
 
-async def _deny(pool, who: Reader, departments: Mapping[str, str], rules: Rules, doc_id: str, doc_version: str | None, trace_id: str,
+async def _deny(pool, who: Reader, settings: DisplaySettings, doc_id: str, doc_version: str | None, trace_id: str,
                 ip: str | None, today: date) -> NoReturn:
     """문서 문에서 걸림(설계 §2.3). 있는데 볼 수 없는 문서면 감사 ACL_DENIED 한 줄, 존재 공개 ∧ ACTIVE 계정이면 403, 아니면 404.
     없는 문서·현행이 아닌 문서·활성 팩 밖 문서는 감사 없이 404(거짓 기록 금지). 어느 경우든 같은 404 본문."""
@@ -129,13 +146,13 @@ async def _deny(pool, who: Reader, departments: Mapping[str, str], rules: Rules,
     _audit_denial(pool, ctx, doc_id, row["asked_version"] if archived else None,
                   denial_reason(row["security_level"]), trace_id, ip)
     if ctx.principal_type == "user" and ctx.status == "ACTIVE" and row["is_discoverable"]:
-        name = departments.get(row["dept_owner"], row["dept_name"])
+        name = settings.departments.get(row["dept_owner"], row["dept_name"])
         raise ApiError(403, "ACL_DENIED", "열람 권한이 없는 문서입니다.",
-                       {"dept_owner": row["dept_owner"], "dept_name": name, "text": rules.cooperation_request.format(dept_name=name, dept_owner=row["dept_owner"])})
+                       {"dept_owner": row["dept_owner"], "dept_name": name, "text": settings.texts.cooperation_request.format(dept_name=name, dept_owner=row["dept_owner"])})
     raise not_found()
 
 
-async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: Rules, doc_id: str, doc_version: str | None,
+async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, doc_id: str, doc_version: str | None,
                chunk_id: str | None, who: Reader, trace_id: str, *, ip: str | None, today: date | None = None
                ) -> DocumentResponse:
     if chunk_id:  # 두 값을 따로 검사: 다른 문서·다른 판의 chunk_id 가 끼어들지 못하게
@@ -151,7 +168,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
     sql, args = render(VERSIONS_SQL, where=where, doc_id=doc_id, head=HEAD_CHARS)
     rows = await pool.fetch(sql, *args)
     if not rows:
-        await _deny(pool, who, settings.departments, rules, doc_id, doc_version, trace_id, ip, today)
+        await _deny(pool, who, settings, doc_id, doc_version, trace_id, ip, today)
 
     openable = [r for r in rows if can_open_version(who.view, r)]
     wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
@@ -183,7 +200,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
 
     workflow = None
     if is_current:  # 흐름도는 문서의 현행 그래프라 현행 판을 볼 때만
-        graph = await engine.procedure_graph([doc_id], who, today=today, gate=Gate.READ)
+        graph = await engine.procedure_graph(GraphQuery([doc_id], gate=Gate.READ, hops=settings.tuning.graph.hops), who, today=today)
         workflow = Workflow.model_validate(graph[0].meta) if graph else None
 
     owner: str = wanted["dept_owner"]
@@ -197,8 +214,6 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
                               effective_to=r["effective_to"], is_current=r["is_current"]) for r in openable],
         workflow=workflow, trace_id=trace_id)
     level = wanted["security_level"] if is_current else read_level(header_or_empty(wanted["head"]), wanted["security_level"])
-    audit_later(pool, trace_id, who.ctx.user_id, {
-        "doc_id": doc_id, "version_id": str(response.version_id), "doc_version": response.doc_version,
-        "security_level": level, "via": "current" if is_current else "archive", "trace_id": trace_id,
-    }, ip, action="doc_view")
+    opened = Opened(doc_id, owner, response.version_id, response.doc_version, level, "current" if is_current else "archive")
+    audit_later(pool, trace_id, who.ctx.user_id, opened.detail(who.ctx, trace_id), ip, action="doc_view")
     return response

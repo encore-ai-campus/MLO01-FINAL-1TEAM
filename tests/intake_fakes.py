@@ -50,5 +50,8 @@ class MemoryIntake:
     async def get(self, job_id: str) -> Job | None:
         return self.jobs.get(job_id)
 
+    async def reject_reason(self, job: Job) -> str | None:
+        return job.reject_reason if job.status == "rejected" else None
+
     async def acl_denied(self, actor, detail: dict[str, Any], ip: str | None, trace_id: str) -> None:
         self.denied.append(detail)

@@ -1,4 +1,4 @@
-"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06)가 코드 검증과 같은 판정인지.
+"""system_setting 키마다 CHECK(증분 20261223_02 · 20261225_01 · 20261225_02 · 20261225_03 · 20261226_01 · 20261226_04 · 20261227_01 · 20261227_02 · 20261227_04 · 20261227_05 · 20261227_06 · 20261227_07 · 20261227_08 · 20261227_09 · 20261227_10)가 코드 검증과 같은 판정인지.
 
 키마다 바른 예(기본값 포함)에서 자리 하나씩 바꾼 예를 자동으로 만들어(모든 자리에 다른 종류 넣기 · 칸 빼기 · 모르는 칸 · 목록
 비우기 · 중복 · 허용 밖 값 · 긴 글자 · NUL · 코드가 아는 모든 허용 값 넣기) 코드 판정과 DB 판정(rag_app 으로 고쳐 넣기)을 견준다.
@@ -10,6 +10,7 @@ active_packs · pack_gate_mode 는 읽는 코드보다 DB 가 좁다(앱이 쓰�
 import asyncio
 import copy
 import json
+import random
 import re
 import sys
 import time
@@ -28,7 +29,9 @@ from rag_api.settings.departments import sanitize_questions
 from rag_api.settings.ojt import validate_ojt_questions
 from rag_shared.cleanse import LABELS
 from rag_shared.packs import active_packs_setting_value, parse_active_packs_setting
+from rag_shared.policy.features import FEATURES
 from rag_shared.policy_settings import DEFAULTS, KEYS, MOVED
+from rag_shared.policy_settings.admin_features import AdminFeatures
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
 from rag_shared.policy_settings.request_limits import ORDERED, RequestLimitsPolicy
 
@@ -41,7 +44,7 @@ OTHER_KEYS = ("active_packs", "pack_gate_mode", "public_ojt_questions")
 UUID = "00000000-0000-4000-8000-0000000000aa"
 # 옮긴 키의 옛 행도 읽는 원본이고, 섞여 도는 동안 앞 판의 앱이 고칠 수 있어 계속 견줌
 MODELS = {**KEYS, **{moved.old_key: moved.model for moved in MOVED.values()}}
-VALUES = {**DEFAULTS, "document_workflow_policy": DEFAULT_WORKFLOW_POLICY}
+VALUES = {**DEFAULTS, "document_workflow_policy": DEFAULT_WORKFLOW_POLICY, "admin_features": AdminFeatures()}
 # 모든 자리에 넣어 보는 값: null · 글자 · 빈 글자 · 정수 · 소수 · 음수 · 참/거짓 · 배열 · 객체
 SCALARS = (None, "x", "", 0, 1.5, -1, True, False, [], {})
 # 글자 자리 · 목록에 넣어 보는 이상한 글자: 앞뒤 공백(파이썬 strip 이 지우는 유니코드 공백 포함) · 33자 · NUL · NFC 아님 · '*'
@@ -98,6 +101,11 @@ def _rule(**changes) -> dict:
             "doc_types": ["ojt_guide"], "security_levels": ["C", "D"]} | changes
 
 
+def _feature(**changes) -> dict:
+    """칸을 다 적은 관리 화면의 규칙 하나."""
+    return {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"], "users": [UUID]}, "scope": ["FIN", "LGL"], "actions": ["review_feedback"]} | changes
+
+
 def _work(*rules: dict, **changes) -> dict:
     """올리기 · 검수의 설정. 규칙 한 줄은 `_rule` 의 것."""
     return {"rules": [_rule(**{"actions": ["upload_new", "publish_new", "approve"]} | rule) for rule in rules],
@@ -111,9 +119,73 @@ def _views(*rules: dict, hide=()) -> dict:
     return {"rules": [full | rule for rule in rules], "hide_answers_citing_levels": list(hide)}
 
 
+def _anomaly(**changes) -> dict:
+    return _changed("anomaly_rules", **changes)
+
+
+def _tuning(**changes) -> dict:
+    return _changed("search_tuning", **changes)
+
+
+def _changed(key: str, **changes) -> dict:
+    """기본값에서 `묶음__칸` 을 바꾼 것."""
+    raw = DEFAULTS[key].model_dump(mode="json")
+    for path, value in changes.items():
+        *head, last = path.split("__")
+        node = raw
+        for part in head:
+            node = node[part]
+        node[last] = value
+    return raw
+
+
+def _random_anomaly(rnd: random.Random) -> dict:
+    """여러 칸을 한꺼번에 바꾼 값. 자동 예는 한 자리씩만 바꿈. 열에 아홉은 바른 칸이라 모두 바른 값도 나옴."""
+    def fill(node):
+        if isinstance(node, dict):
+            return {key: fill(child) for key, child in node.items()}
+        if rnd.random() < 0.02:
+            return rnd.choice((None, 0, -1, 10**6, "5", 1.5, [], ["A", "A"], True))
+        if isinstance(node, bool):
+            return rnd.random() < 0.5
+        if isinstance(node, int):
+            return rnd.randint(30, 365)
+        return rnd.sample("ABCD", rnd.randint(0, 4))
+    return fill(_anomaly())
+
+
 def _roles(**changes) -> dict:
     """기본값에서 역할을 더하거나 바꾼 것."""
     return {"roles": DEFAULTS["roles"].model_dump(mode="json")["roles"] | changes}
+
+
+def _evidence(**changes) -> dict:
+    return DEFAULTS["answer_evidence"].model_dump(mode="json") | changes
+
+
+def _covers(**changes) -> dict:
+    return _evidence(coverage={"chunks": 10, "min": 0.4, "procedure": {"one": 0.25, "joined": 0.5}} | changes)
+
+
+def _checks(*mins: tuple[str, object], **changes) -> dict:
+    return _evidence(checks=[{"piece": f"{name}_documents", "min": least} for name, least in mins], **changes)
+
+
+# 문구의 칸 → 그 칸에 정해진 이름. 앞의 것은 꼭 있어야 함
+SENTENCES = {"insufficient": (), "cooperation_request": ("dept_name", "dept_owner"), "standard_template_header": ("title",), "scheduled_revision": ("effective_from",)}
+PARTS_OF_TEXT = ("{dept_name}", "{dept_owner}", "{title}", "{effective_from}", "{", "}", "{{", "}}", "{}", "{0}", "{title:>9}", "{title!r}", "{ title }", "dept_name", ":", "가", "문의", "a", " ",
+                 "\n", "\t", "\r", "\x01", "\x1f", "\x7f", "\x85", "\u00a0", "\u2028", "\u2029", "\u200b", "\u3000", "\\", "|", "$", "<b>", "\U0001f600", "e\u0301")
+
+
+def _random_texts(count: int) -> Iterator[dict]:
+    """글 조각을 아무렇게나 이은 문구. 절반은 꼭 있어야 하는 이름을 넣어 받는 예도 많게."""
+    rng = random.Random(20261227)
+    for _ in range(count):
+        key = rng.choice(tuple(SENTENCES))
+        parts = rng.choices(PARTS_OF_TEXT, k=rng.randint(0, 5)) if rng.random() < 0.5 else rng.choices(("가", "문의", " ", "a", *(f"{{{s}}}" for s in SENTENCES[key])), k=rng.randint(1, 5))
+        if SENTENCES[key] and rng.random() < 0.7:
+            parts.insert(rng.randint(0, len(parts)), f"{{{SENTENCES[key][0]}}}")
+        yield {key: "".join(parts)}
 
 
 def _limit_edges() -> Iterator[dict]:
@@ -139,7 +211,7 @@ BASES: dict[str, list] = {
          "review": {"roles": {}}},
     ],
     "admin_features": [
-        DEFAULTS["admin_features"].model_dump(mode="json"), {},
+        AdminFeatures().model_dump(mode="json"), {},
         {"audit_logs": {"roles": []}, "ontology": {}, "golden_export": {"roles": ["ADMIN", "DIVISION_HEAD"]},
          "feedback_review": {"roles": {"DEPT_MANAGER": {"scope": "own_dept"}, "EMPLOYEE": {"scope": "own_dept"}}}},
     ],
@@ -187,10 +259,16 @@ BASES: dict[str, list] = {
                                                                 C_LEVEL={"name": "임원", "grade_a": "all"}, ADMIN={"name": "전산"})],
     "account_permissions": [DEFAULTS["account_permissions"].model_dump(mode="json"), {"rules": []},
                             {"rules": [{"who": {"roles": ["DIVISION_HEAD"], "depts": ["HR"], "users": [UUID]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}]}],
+    "feature_permissions": [DEFAULTS["feature_permissions"].model_dump(mode="json"), {"rules": []}, {"rules": [_feature()]}, {"rules": [_feature(scope="all", actions=["view_audit", "review_feedback"])]}],
+    "anomaly_rules": [_anomaly(), _anomaly(keep_days=7, ingestion_stuck__enabled=False, mass_document_view__levels=[], mass_answer_view__enabled=False, mass_answer_view__levels=[])],
     "active_packs": [{"active_pack": "it_service", "active_packs": ["base", "it_service"]},
                      {"active_pack": "hr", "active_packs": ["hr", "base"]}],
     "pack_gate_mode": [{"enforce": False}, {"enforce": True}],
     "public_ojt_questions": [["첫 주 준비 사항을 알려주세요.", "계정 등록 절차는 어떻게 되나요?"], []],
+    "answer_evidence": [_evidence(), _covers(), _checks(("official", 1), ("distinct", 2)), _checks(("distinct", 5))],
+    "answer_texts": [DEFAULTS["answer_texts"].model_dump(mode="json")],
+    "search_tuning": [_tuning(), _tuning(expansion__mode="hierarchical", fusion__graph=0, fusion__expansion=0.01, fusion__related_documents=10, fusion__keyword=1)],
+    "pack_gate": [DEFAULTS["pack_gate"].model_dump(mode="json"), {"recall_at_5": 1, "citation_precision": 0.5, "evaluation_days": 90}],
 }
 
 # 규칙에 적는 역할: 있는 이름, 회사가 만든 이름, 적지 못하는 이름, 꼴이 틀린 이름
@@ -301,6 +379,45 @@ RELATED: dict[str, list] = {
         *({"rules": [{"who": {"roles": [role]}, "roles": ["*"]}]} for role in ROLE_NAMES),
         {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}] * 2},
     ],
+    "feature_permissions": [
+        {"rules": [_feature(), _feature()]},
+        *({"rules": [_feature(scope=scope, actions=actions)]} for scope in ("all", "own_dept", ["FIN"], ["*"], ["all"], ["own_dept", "FIN"], "FIN", [], ["가" * 33])
+          for actions in (*([name] for name in FEATURES), ["review_feedback", "edit_dept_questions"], ["edit_dept_questions", "view_audit"], ["browse"])),
+        *({"rules": [_feature(who={"roles": [role]})]} for role in ROLE_NAMES),
+    ],
+    "answer_evidence": [
+        *(_evidence(evidence_chunks=n) for n in (0, 1, 5, 6)),
+        *(_evidence(**{name: value}) for name in ("similarity_min", "followup_min") for value in (0, 0.0, 1e-9, 1e-300, 1, 1.0, 1.0001, -0.1, "0.2")),
+        *(_covers(**change) for change in ({"chunks": 1}, {"chunks": 20}, {"chunks": 21}, {"chunks": 0}, {"min": 0}, {"min": 1}, {"min": 1.5}, {"procedure": None}, {"procedure": {}},
+                                           {"procedure": {"one": 0.2}}, {"procedure": {"one": 0, "joined": 0.5}}, {"procedure": {"one": 1, "joined": 1.1}})),
+        *(_checks(("official", a), ("distinct", b), evidence_chunks=n) for n in (1, 2, 3, 5) for a in (0, 1, 3, 5, 6) for b in (1, 2, 3, 5, 6)),
+        *(_checks(*mins) for mins in ((("official", 1),), (("distinct", 2),), (("distinct", 2), ("distinct", 3)), (("official", 1), ("official", 1)), (("official", 2.0),), (("official", None),), (("other", 1),))),
+        _evidence(checks=["official_documents"]), _evidence(checks=[{"piece": "official_documents"}]), _evidence(checks=[{"min": 1}]), _evidence(checks={}),
+    ],
+    "answer_texts": [
+        {}, {"personal_guides": {}}, {"legal_disclaimer": {}}, {"legal_disclaimer": {"depts": []}}, {"legal_disclaimer": {"depts": ["FIN"]}}, {"legal_disclaimer": {"depts": ["HR", "HR"]}},
+        *({"legal_disclaimer": {"depts": depts}} for depts in (["*"], ["all"], ["own_dept"], "HR", None, [1], ["가" * 32], ["가" * 33])),
+        *({key: "가" * n + "".join(f"{{{s}}}" for s in slots)} for key, slots in SENTENCES.items() for n in (1, 499, 500, 501)),
+        *({key: "가" * (500 - len(slots[0]) - 2) + f"{{{slots[0]}}}"} for key, slots in SENTENCES.items() if slots),
+        *({key: f"{{{name}}}"} for key in SENTENCES for name in ("dept_name", "dept_owner", "title", "effective_from")),
+        *({"personal_guides": {name: "포털"}} for name in ("payroll", "default", "vacation")),
+        *_random_texts(6000),
+    ],
+    "anomaly_rules": [_anomaly(**{path: edge}) for path, low, high in (
+        ("keep_days", 7, 365), *((f"ingestion_stuck__seconds__{name}", 30, 86400) for name in ("markdown", "converted", "batch")), ("restore_stuck__seconds", 30, 86400),
+        *((f"{name}__{item}", 1, top) for name in ("grade_a_probe", "mass_document_view", "mass_answer_view", "feedback_spike") for item, top in (("minutes", 10080), ("count", 100000))))
+        for edge in (low, low - 1, high, high + 1)]
+        + [_anomaly(**{f"{name}__enabled": on, f"{name}__levels": levels, **extra}) for on in (True, False) for levels in ([], ["C"]) for name, extra in (  # 켠 규칙에 셀 것이 있는지
+            ("mass_answer_view", {}), ("mass_document_view", {"mass_document_view__other_depts": False}), ("mass_document_view", {"mass_document_view__other_depts": True}))]
+        + [_random_anomaly(random.Random(seed)) for seed in range(300)],
+    "search_tuning": [_tuning(**{path: edge}) for path, low, high in (
+        ("candidates__keyword", 5, 100), ("candidates__vector", 5, 100), ("candidates__results", 10, 100), ("fusion__rrf_k", 1, 1000), ("expansion__concepts", 1, 20), ("expansion__tokens", 1, 20),
+        ("graph__seed_documents", 1, 10), ("graph__hops", 1, 5), ("display__snippet_chars", 50, 1000), ("display__snippets_per_document", 1, 5), ("display__references", 0, 20),
+        ("display__related_laws", 0, 10), ("display__hidden_notices", 0, 10), ("min_ms", 300, 1000)) for edge in (low, low - 1, high, high + 1)]
+        + [_tuning(**{f"fusion__{name}": weight}) for name in ("keyword", "vector", "graph", "expansion", "related_documents") for weight in (0, 0.0, 0.009, 0.01, 0.0100001, 10, 10.0, 10.01, -0.01)]
+        + [_tuning(expansion__mode=mode) for mode in ("off", "flat", "hierarchical", "FLAT", "", "on", True)],
+    "pack_gate": [_changed("pack_gate", **{name: v}) for name in ("recall_at_5", "citation_precision") for v in (0, 5e-324, 0.01, 1, 1.0, 1.0001, -0.1)]
+        + [_changed("pack_gate", evaluation_days=v) for v in (0, 1, 90, 91)] + [_changed("pack_gate", law_mix_count=1)],
     "active_packs": [
         {"active_pack": "hr", "active_packs": ["base", "it_service"]},
         {"active_pack": "hr", "active_packs": ["hr"]},
@@ -390,7 +507,11 @@ WHITESPACE: dict[str, list] = {
         {"default_months": 6, "expiry_notice_days": 30, "rules": [{"doc_types": ["ojt_guide"], "chapters": [chapter], "months": 6}]}
         for c in (*STRIPPED, *KEPT) for chapter in (c + "ch01", "ch01" + c, "ch" + c + "01")],
     "document_permissions": [{"rules": [_rule(scope=[code])]} for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
+    "feature_permissions": [{"rules": [_feature(scope=[code])]} for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
     "document_view_permissions": [_views({"allowed_depts": ["own_dept", code]}) for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
+    "answer_texts": [*({"insufficient": text} for c in (*STRIPPED, *KEPT) for text in (c + "없음", "없음" + c, "없" + c + "음")),
+                     *({"insufficient": f"없{chr(n)}음"} for n in (*range(1, 0x20), *range(0x7e, 0xa2), 0x2027, 0x2028, 0x2029, 0x202a)),
+                     *({"legal_disclaimer": {"depts": [code]}} for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c))],
     "roles": [_roles(HEAD=role) for c in (*STRIPPED, *KEPT) for role in ({"name": c + "본부장"}, {"name": "본부장" + c}, {"name": "본부장", "grade_a": ["own_dept", c + "HR"]}, {"name": "본부장", "grade_a": ["HR" + c]})],
     "upload_review_permissions": [_work({"scope": [code]}) for c in (*STRIPPED, *KEPT) for code in (c + "HR", "HR" + c)],
     "active_packs": [{"active_pack": p, "active_packs": ["base", p]} for c in (*STRIPPED, *KEPT) for p in (c + "hr", "hr" + c)],
@@ -569,3 +690,9 @@ def test_a_model_item_without_its_check_makes_the_comparison_fail():
 
     _, wrong = asyncio.run(run())
     assert any('"fake_item"' in text and ok and state == "23514" for _, text, ok, state in wrong)
+
+
+def test_the_random_sentences_are_accepted_and_refused_often_enough():
+    """무작위 글이 한쪽으로 쏠리면 견줌이 뜻이 없음."""
+    accepted = sum(_accepts(CODE["answer_texts"], json.dumps(value)) for value in _random_texts(6000))
+    assert 1500 < accepted < 4500

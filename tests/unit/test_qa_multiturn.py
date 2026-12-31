@@ -10,7 +10,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from fakes import FakeLLM
+from fakes import FakeLLM, TUNING
 from readers import default_reader
 from rag_api.contracts.qa import ConversationTurn, QARequest
 from rag_api.knowledge_engine import term_stats
@@ -87,7 +87,7 @@ def test_01_pronoun_followup_2turn_limit():
     )
     assert r.result == "answered"
     assert engine.queries[0].text == "법인카드 정산 금액 한도는?"
-    assert engine.queries[0].with_laws is True and engine.queries[0].law_text is None
+    assert engine.queries[0].law_min == 0.21 and engine.queries[0].law_text is None
     assert len(llm.rewrite_calls) == 1 and len(llm.calls) == 1
     sys_msg, user_msg = llm.calls[0][0]["content"], llm.calls[0][1]["content"]
     assert sys_msg == SYSTEM_PROMPT + MULTITURN_SYSTEM_APPENDIX
@@ -220,7 +220,7 @@ def test_05b_r3_spoofed_repeated_history_blocked_by_orig_content_fallback():
 
 
 def test_06_r3_contamination_blocked_even_with_single_weak_overlap():
-    """시나리오 6: novel 토큰 5개 중 일반 단어 1개만 약하게 겹쳐 novel_cov < r3_evidence_single_min(0.25)이면 차단."""
+    """시나리오 6: novel 토큰 5개 중 일반 단어 1개만 약하게 겹쳐 novel_cov < followup_min(0.25)이면 차단."""
     # novel = ['제주도', '워크숍', '숙박비', '특별', '지원금'] (5개, 동일 IDF -> 1/5 = 0.20 < 0.25)
     c = chunk("FIN-CARD", lexemes=tokenize_ko("법인카드 정산 기한 승인 기준 숙박비"))
     engine = FakeEngine(result([c], cosine=0.9))
@@ -560,7 +560,7 @@ def test_18_query_analysis_union_case_status_procedure_depts_hints_laws(monkeypa
             super().__init__(*args, **kwargs)
             self.hint_queries = []
 
-        async def discoverable_hints(self, q, ctx, *, today):
+        async def discoverable_hints(self, q, ctx, *, today, tuning):
             self.hint_queries.append(q)
             if "급여" in q:
                 return [DiscoverHint("HR-PAY", "급여 규정", "인사·노무", "HR")]
@@ -585,7 +585,7 @@ def test_18_query_analysis_union_case_status_procedure_depts_hints_laws(monkeypa
     monkeypatch.setattr(ontology, "_current", ontology.OntologyDictionary("fp", ()))
     ports = FakePorts()
     asyncio.run(ports.engine().retrieve(
-        RetrievalQuery("법인카드 정산 기한은? 그럼 금액 한도는?", with_laws=True, law_text="그럼 금액 한도는?", gate=Gate.READ),
+        RetrievalQuery("법인카드 정산 기한은? 그럼 금액 한도는?", law_min=0.21, law_text="그럼 금액 한도는?", gate=Gate.READ, tuning=TUNING),
         default_reader(HR), today=D1,
     ))
     assert ports.calls["law_keyword"] == (D1, "금액 한도", 15)

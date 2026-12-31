@@ -13,20 +13,18 @@ from rag_shared.rate_settings import DEFAULT_PATH
 
 
 def test_defaults_and_env():
-    c = Config.from_env({"DATABASE_URL": "postgresql://x", "KEYWORD_TOP_K": "30", "EMBED_TIMEOUT_S": "1.5",
+    c = Config.from_env({"DATABASE_URL": "postgresql://x", "LAW_EF_SEARCH": "30", "EMBED_TIMEOUT_S": "1.5",
                          "VECTOR_CHANNEL_ENABLED": "False"})
-    assert (c.keyword_top_k, c.embed_timeout_s, c.vector_channel_enabled) == (30, 1.5, False)
-    assert (c.vector_top_k, c.rrf_k, c.result_top_n, c.ontology_expansion_enabled, c.search_min_ms) == (20, 60, 20, False, 200)
-    assert Config.from_env({"DATABASE_URL": "x", "SEARCH_MIN_MS": "0"}).search_min_ms == 0
+    assert (c.law_ef_search, c.embed_timeout_s, c.vector_channel_enabled) == (30, 1.5, False)
     assert "postgresql://x" not in repr(c) and "unused" not in repr(c)  # 비밀 값은 repr 에 안 나옴
 
 
 def test_llm_values_default_and_env():
     c = Config(database_url="x")
     assert (c.llm_base_url, c.llm_model, c.llm_api_key, c.llm_timeout_s, c.llm_max_tokens, c.llm_temperature, c.llm_top_p,
-            c.llm_reasoning_effort, c.llm_thinking, c.llm_max_concurrency, c.llm_slot_wait_s, c.qa_evidence_chunks,
+            c.llm_reasoning_effort, c.llm_thinking, c.llm_max_concurrency, c.llm_slot_wait_s,
             c.law_ef_search) == (
-        "", "", "unused", 20.0, 4096, 0.0, 0.9, "none", "", 1, 2.0, 5, 200)  # 주소가 비면 LLM 을 부르지 않음
+        "", "", "unused", 20.0, 4096, 0.0, 0.9, "none", "", 1, 2.0, 200)  # 주소가 비면 LLM 을 부르지 않음
     c = Config.from_env({"DATABASE_URL": "x", "LLM_BASE_URL": "http://h/v1", "LLM_MODEL": "m", "LLM_API_KEY": "k-비밀",
                          "LLM_TIMEOUT_S": "5", "LLM_MAX_TOKENS": "100", "LLM_TEMPERATURE": "0.2",
                          "LLM_REASONING_EFFORT": "", "LLM_MAX_CONCURRENCY": "4", "LLM_SLOT_WAIT_S": "0.5", "LLM_TOP_P": "1"})
@@ -40,33 +38,19 @@ def test_llm_values_default_and_env():
 
 def test_rule_and_app_values_default_to_current_and_read_env():
     c = Config(database_url="x")
-    assert (c.insufficient_coverage_min, c.insufficient_cosine_min, c.insufficient_coverage_chunks,
-            c.db_connect_timeout_s, c.db_pool_size, c.embed_warmup_timeout_s, c.rules_path) == (
-        0.40, 0.21, 10, 5.0, 10, 3.0, "")
-    names = ("INSUFFICIENT_COVERAGE_MIN", "INSUFFICIENT_COSINE_MIN", "INSUFFICIENT_COVERAGE_CHUNKS",
-             "DB_CONNECT_TIMEOUT_S", "DB_POOL_SIZE", "EMBED_WARMUP_TIMEOUT_S", "RULES_PATH")
-    values = ("0.5", "0.3", "5", "2.5", "4", "1.5", "/x/rules.yaml")
+    assert (c.db_connect_timeout_s, c.db_pool_size, c.embed_warmup_timeout_s, c.rules_path) == (
+        5.0, 10, 3.0, "")
+    names = ("DB_CONNECT_TIMEOUT_S", "DB_POOL_SIZE", "EMBED_WARMUP_TIMEOUT_S", "RULES_PATH")
+    values = ("2.5", "4", "1.5", "/x/rules.yaml")
     c = Config.from_env({"DATABASE_URL": "x", **dict(zip(names, values))})
-    assert (c.insufficient_coverage_min, c.insufficient_cosine_min, c.insufficient_coverage_chunks,
-            c.db_connect_timeout_s, c.db_pool_size, c.embed_warmup_timeout_s, c.rules_path) == (
-        0.5, 0.3, 5, 2.5, 4, 1.5, "/x/rules.yaml")
-    c = Config.from_env({"DATABASE_URL": "x", "INSUFFICIENT_COVERAGE_MIN": "0", "INSUFFICIENT_COSINE_MIN": "1"})
-    assert (c.insufficient_coverage_min, c.insufficient_cosine_min) == (0, 1)  # 경계값은 받음
+    assert (c.db_connect_timeout_s, c.db_pool_size, c.embed_warmup_timeout_s, c.rules_path) == (
+        2.5, 4, 1.5, "/x/rules.yaml")
 
 
 @pytest.mark.parametrize("env", [
     {},                                                        # DATABASE_URL 없음
     {"DATABASE_URL": ""},                                       # 빈 DATABASE_URL 도 없음(로컬 기본 DB 로 붙지 않게)
     {"DATABASE_URL": "x", "VECTOR_CHANNEL_ENABLED": "yes"},    # bool 은 true/false 만
-    {"DATABASE_URL": "x", "PROXIMITY_BOOST_ENABLED": "true"},  # 크기 값 없음
-    {"DATABASE_URL": "x", "RERANK_ENABLED": "true"},           # 모델 없음
-    *({"DATABASE_URL": "x", name: v} for name in ("INSUFFICIENT_COVERAGE_MIN", "INSUFFICIENT_COSINE_MIN",
-                                                  "R3_EVIDENCE_UNION_MIN", "R3_EVIDENCE_SINGLE_MIN")
-      for v in ("-0.01", "1.01", "nan", "inf")),               # 근거 부족 기준값은 0~1
-    *({"DATABASE_URL": "x", "ONTOLOGY_EXPANSION_MODE": v} for v in ("", "weighted", "FLAT")),
-    *({"DATABASE_URL": "x", "R3_MODE": v} for v in ("", "union", "LEGACY")),
-    *({"DATABASE_URL": "x", "RRF_WEIGHT_EXPANSION": v} for v in ("0", "-0.1", "nan", "inf")),
-    *({"DATABASE_URL": "x", "RRF_WEIGHT_RELATED_DOCS": v} for v in ("-0.1", "nan", "inf")),
     *({"DATABASE_URL": "x", name: v} for name in ("TERM_STATS_REFRESH_S", "ONTOLOGY_REFRESH_S") for v in ("0", "-1", "nan", "inf")),  # 갱신 주기도 0 보다 큰 유한값
     {"DATABASE_URL": "x", "LLM_BASE_URL": "http://h/v1"},                          # 주소가 있는데 모델이 없음
     {"DATABASE_URL": "x", "LLM_BASE_URL": "http://h/v1", "LLM_MODEL": "m", "LLM_MAX_CONCURRENCY": "0"},  # 슬롯 0
@@ -75,9 +59,8 @@ def test_rule_and_app_values_default_to_current_and_read_env():
     *({"DATABASE_URL": "x", name: v} for name in ("LLM_SLOT_WAIT_S", "LLM_TEMPERATURE")
       for v in ("-0.1", "-1", "nan", "inf")),                                         # 0 이상 유한값
     *({"DATABASE_URL": "x", name: v} for name in ("LLM_MAX_TOKENS", "LLM_MAX_CONCURRENCY", "EMBED_MAX_TOKENS",
-                                                  "ONTOLOGY_EXPANSION_LIMIT", "LAW_EF_SEARCH")
+                                                  "LAW_EF_SEARCH")
       for v in ("0", "-1")),
-    *({"DATABASE_URL": "x", "SEARCH_MIN_MS": v} for v in ("-1", "0.2", "")),
     *({"DATABASE_URL": "x", "LLM_THINKING": v} for v in ("enabled", "on", "DISABLED")),
     {"DATABASE_URL": "x", "LLM_PROVIDER": "compatible", "LLM_BASE_URL": "http://127.0.0.1:8000/v1", "LLM_MODEL": "m",
      "LLM_THINKING": "disabled"},
@@ -87,31 +70,6 @@ def test_rule_and_app_values_default_to_current_and_read_env():
 def test_rejected_at_start(env):
     with pytest.raises(ValueError):
         Config.from_env(env)
-
-
-def test_p1a_expansion_and_r3_config_defaults_env_and_bool_rejection():
-    c = Config(database_url="x")
-    assert (c.ontology_expansion_mode, c.rrf_weight_expansion, c.rrf_weight_related_docs,
-            c.r3_mode, c.r3_evidence_union_min, c.r3_evidence_single_min) == (
-        "flat", 0.4, 0.25, "legacy", 0.50, 0.25
-    )
-    c2 = Config.from_env({
-        "DATABASE_URL": "x",
-        "ONTOLOGY_EXPANSION_MODE": "hierarchical",
-        "RRF_WEIGHT_EXPANSION": "0.35",
-        "RRF_WEIGHT_RELATED_DOCS": "0.0",
-        "R3_MODE": "evidence_set",
-        "R3_EVIDENCE_UNION_MIN": "0.60",
-        "R3_EVIDENCE_SINGLE_MIN": "0.20",
-    })
-    assert (c2.ontology_expansion_mode, c2.rrf_weight_expansion, c2.rrf_weight_related_docs,
-            c2.r3_mode, c2.r3_evidence_union_min, c2.r3_evidence_single_min) == (
-        "hierarchical", 0.35, 0.0, "evidence_set", 0.60, 0.20
-    )
-    for field_name in ("rrf_weight_expansion", "rrf_weight_related_docs",
-                       "r3_evidence_union_min", "r3_evidence_single_min"):
-        with pytest.raises(ValueError):
-            Config(database_url="x", **{field_name: True})
 
 
 def test_qa_multiturn_config_defaults_env_and_validation():
@@ -265,10 +223,10 @@ def test_pipeline_rejects_nonpositive_embedding_limits(invalid, monkeypatch):
 
 
 def test_config_graph_budget_defaults_match_graph_budget():
-    """운영은 Config 값, 직접 생성(시험 · 도구 · MAX_GRAPH_HOPS)은 GraphBudget 기본값을 씀: 한쪽만 바꾸면 여기서 걸림."""
+    """운영은 Config 값, 직접 생성(시험 · 도구)은 GraphBudget 기본값을 씀: 한쪽만 바꾸면 여기서 걸림."""
     from rag_api.knowledge_engine.types import GraphBudget
 
-    assert Config(database_url="x").graph_budget == GraphBudget()
+    assert Config(database_url="x").graph_budget(5) == GraphBudget(5)
 
 
 @pytest.mark.parametrize("backend", ["pg", "age"])
@@ -300,7 +258,7 @@ def test_pipeline_operational_constants_env_and_validation(monkeypatch):
         defaults.s3_io_timeout_s, defaults.archive_io_timeout_s, defaults.auth_timeout_s, defaults.worker_poll_s,
         defaults.worker_plan_retries, defaults.worker_retry_delays_s, defaults.embed_batch_size,
         defaults.reconcile_period_s, defaults.reconcile_stale_minutes, defaults.sse_poll_s,
-    ) == (1, 5, 5.0, 15.0, 30.0, 10.0, 3.0, 1.0, 3, (10, 60, 300), 32, 300.0, 10, 1.0)
+    ) == (1, 6, 5.0, 15.0, 30.0, 10.0, 3.0, 1.0, 3, (10, 60, 300), 32, 300.0, 10, 1.0)
 
     overrides = {
         "PIPE_DB_POOL_MIN_SIZE": "2",

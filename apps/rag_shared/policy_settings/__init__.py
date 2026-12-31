@@ -14,22 +14,29 @@ from pydantic import BaseModel
 
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.policy.document_view import Reader, reader
+from rag_shared.policy.features import Features, features
 from rag_shared.policy_settings.account_permissions import DEFAULT_ACCOUNT_PERMISSIONS, AccountPermissions
 from rag_shared.policy_settings.admin_features import AdminFeatures
+from rag_shared.policy_settings.anomaly_rules import DEFAULT_ANOMALY_RULES, AnomalyRules
+from rag_shared.policy_settings.answer_evidence import DEFAULT_ANSWER_EVIDENCE, AnswerEvidence
 from rag_shared.policy_settings.answer_record import DEFAULT_ANSWER_RECORD, AnswerRecordPolicy
+from rag_shared.policy_settings.answer_texts import DEFAULT_ANSWER_TEXTS, AnswerTexts
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions
 from rag_shared.policy_settings.document_review_cycle import DEFAULT_REVIEW_CYCLE, DocumentReviewCycle
 from rag_shared.policy_settings.document_terms import DEFAULT_DOCUMENT_TERMS, DocumentTermsPolicy
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DocumentViewPermissions
 from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
+from rag_shared.policy_settings.feature_permissions import DEFAULT_FEATURE_PERMISSIONS, FeaturePermissions, from_admin_features
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.policy_settings.input_pii_policy import InputPiiPolicy
 from rag_shared.policy_settings.law_sync import DEFAULT_LAW_SYNC, LawSyncPolicy
 from rag_shared.policy_settings.ontology_policy import OntologyPolicy
+from rag_shared.policy_settings.pack_gate import DEFAULT_PACK_GATE, PackGate
 from rag_shared.policy_settings.qa_history import DEFAULT_QA_HISTORY, QaHistoryPolicy
 from rag_shared.policy_settings.request_limits import DEFAULT_REQUEST_LIMITS, RequestLimitsPolicy
 from rag_shared.policy_settings.retention_policy import DEFAULT_RETENTION_POLICY, RetentionPolicy
 from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
+from rag_shared.policy_settings.search_tuning import DEFAULT_SEARCH_TUNING, SearchTuning
 from rag_shared.policy_settings.upload_formats import DEFAULT_UPLOAD_FORMATS, UploadFormatsPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions, from_workflow_policy
 
@@ -48,12 +55,44 @@ RETIRED_ENV = {
        if name != "document_query_max_chars"},  # 환경 변수였던 적이 없는 한도
     **dict.fromkeys(("DOC_ID_MAX_CHARS", "DOC_VERSION_MAX_CHARS", "CHUNK_ID_MAX_CHARS", "DEPT_CODE_MAX_CHARS",
                      "SEARCH_DOC_TYPES_MAX_ITEMS", "SEARCH_CURSOR_MAX_CHARS"), "코드의 형식 상수(회사가 바꾸는 값이 아님)"),
+    "INSUFFICIENT_COVERAGE_MIN": "DB system_setting('answer_evidence') 의 coverage.min",
+    "INSUFFICIENT_COSINE_MIN": "DB system_setting('answer_evidence') 의 similarity_min",
+    "INSUFFICIENT_COVERAGE_CHUNKS": "DB system_setting('answer_evidence') 의 coverage.chunks",
+    "QA_EVIDENCE_CHUNKS": "DB system_setting('answer_evidence') 의 evidence_chunks",
+    "R3_MODE": "DB system_setting('answer_evidence') 의 coverage.procedure(evidence_set 이면 coverage.chunks 를 evidence_chunks 와 같게 두고 이 칸을 적음)",
+    "R3_EVIDENCE_UNION_MIN": "DB system_setting('answer_evidence') 의 coverage.procedure.joined",
+    "R3_EVIDENCE_SINGLE_MIN": "DB system_setting('answer_evidence') 의 두 자리 followup_min 과 coverage.procedure.one",
     "GRAPH_PATH_ACL_ENABLED": "코드의 고정 규칙(흐름도는 못 보는 문서 너머로 이어 가지 않음, 회사가 끄는 값이 아님)",
+    **{name: f"DB system_setting('search_tuning') 의 {part}" for name, part in {
+        "KEYWORD_TOP_K": "candidates.keyword",
+        "VECTOR_TOP_K": "candidates.vector",
+        "RESULT_TOP_N": "candidates.results",
+        "RRF_K": "fusion.rrf_k",
+        "RRF_WEIGHT_KEYWORD": "fusion.keyword",
+        "RRF_WEIGHT_VECTOR": "fusion.vector",
+        "RRF_WEIGHT_GRAPH": "fusion.graph",
+        "RRF_WEIGHT_EXPANSION": "fusion.expansion",
+        "RRF_WEIGHT_RELATED_DOCS": "fusion.related_documents",
+        "ONTOLOGY_EXPANSION_ENABLED": "expansion.mode(false 는 off)",
+        "ONTOLOGY_EXPANSION_MODE": "expansion.mode",
+        "ONTOLOGY_EXPANSION_MAX_TOKENS": "expansion.tokens",
+        "ONTOLOGY_EXPANSION_LIMIT": "expansion.concepts",
+        "GRAPH_SEED_DOCS": "graph.seed_documents",
+        "GRAPH_MAX_HOPS": "graph.hops",
+        "SNIPPET_CHARS": "display.snippet_chars",
+        "SNIPPETS_PER_DOC": "display.snippets_per_document",
+        "REFERENCE_TEMPLATES_MAX": "display.references",
+        "DISCOVER_HINT_LIMIT": "display.hidden_notices",
+        "SEARCH_MIN_MS": "min_ms",
+    }.items()},
+    "PACK_GATE_RECALL5_MIN": "DB system_setting('pack_gate') 의 recall_at_5",
+    "PACK_GATE_CITATION_PRECISION_MIN": "DB system_setting('pack_gate') 의 citation_precision",
+    "PACK_GATE_EVAL_MAX_AGE_DAYS": "DB system_setting('pack_gate') 의 evaluation_days",
+    **dict.fromkeys(("PROXIMITY_BOOST_ENABLED", "RERANK_ENABLED"), "없앤 기능(켤 수 없던 자리라 옮길 값이 없음, 지우기만 하면 됨)"),
 }
 
 KEYS: dict[str, type[BaseModel]] = {
     "upload_review_permissions": UploadReviewPermissions,
-    "admin_features": AdminFeatures,
     "feedback_policy": FeedbackPolicy,
     "input_pii_policy": InputPiiPolicy,
     "ontology_policy": OntologyPolicy,
@@ -69,12 +108,17 @@ KEYS: dict[str, type[BaseModel]] = {
     "document_view_permissions": DocumentViewPermissions,
     "roles": RolesPolicy,
     "account_permissions": AccountPermissions,
+    "feature_permissions": FeaturePermissions,
+    "answer_evidence": AnswerEvidence,
+    "answer_texts": AnswerTexts,
+    "anomaly_rules": AnomalyRules,
+    "search_tuning": SearchTuning,
+    "pack_gate": PackGate,
 }
-# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간은 DB 함수가 읽음
-PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles")
+# PIPE 앱 스냅샷도 읽는 키(나머지는 APP 만). retention_policy · document_review_cycle · law_sync 는 PIPE 의 작업이 돌 때마다 DB 에서 바로 읽고(`read_policy`), document_terms 는 DB 트리거가, answer_record 의 기간과 anomaly_rules 는 DB 함수가 읽음
+PIPE_KEYS = ("upload_review_permissions", "input_pii_policy", "request_limits", "upload_formats", "document_view_permissions", "roles", "feature_permissions")
 DEFAULTS: dict[str, BaseModel] = {
     "upload_review_permissions": DEFAULT_UPLOAD_REVIEW_PERMISSIONS,
-    "admin_features": AdminFeatures(),
     "feedback_policy": FeedbackPolicy(),
     "input_pii_policy": InputPiiPolicy(),
     "ontology_policy": OntologyPolicy(),
@@ -90,6 +134,12 @@ DEFAULTS: dict[str, BaseModel] = {
     "document_view_permissions": DEFAULT_DOCUMENT_VIEW_PERMISSIONS,
     "roles": DEFAULT_ROLES,
     "account_permissions": DEFAULT_ACCOUNT_PERMISSIONS,
+    "feature_permissions": DEFAULT_FEATURE_PERMISSIONS,
+    "answer_evidence": DEFAULT_ANSWER_EVIDENCE,
+    "answer_texts": DEFAULT_ANSWER_TEXTS,
+    "anomaly_rules": DEFAULT_ANOMALY_RULES,
+    "search_tuning": DEFAULT_SEARCH_TUNING,
+    "pack_gate": DEFAULT_PACK_GATE,
 }
 
 
@@ -99,7 +149,10 @@ class Moved(NamedTuple):
     convert: Callable[[Any], BaseModel]
 
 
-MOVED = {"upload_review_permissions": Moved("document_workflow_policy", DocumentWorkflowPolicy, from_workflow_policy)}  # 새 키 → 옛 모습
+MOVED = {  # 새 키 → 옛 모습
+    "upload_review_permissions": Moved("document_workflow_policy", DocumentWorkflowPolicy, from_workflow_policy),
+    "feature_permissions": Moved("admin_features", AdminFeatures, from_admin_features),
+}
 MOVED_TO = {moved.old_key: key for key, moved in MOVED.items()}
 STORED_SQL = "SELECT setting_key, setting_value::text AS val, version FROM system_setting WHERE setting_key = ANY($1::text[])"
 
@@ -152,12 +205,23 @@ def request_reader(request, ctx: AuthContext) -> Reader:
     return reader(ctx, view_policy(request), role_policy(request))
 
 
+def request_features(request, ctx: AuthContext) -> Features:
+    """요청에 고정한 `feature_permissions` 에서 이 사람이 하는 관리 화면의 일(APP · PIPE 공용). 경로의 문과 화면의 목록(`ui/context`)이 같이 씀."""
+    return features(request_reader(request, ctx), request_policy(request, "feature_permissions").rules)
+
+
 async def read_policy(conn, key: str) -> BaseModel:
     """스냅샷 없이 도는 작업이 DB 에서 바로 읽음. 행이 없으면 기본값, 틀린 값은 `ValueError`(pydantic).
     옮긴 키의 두 행은 한 문장으로 읽음: 사이에 첫 저장이 끼어도 섞이지 않게."""
     rows = {r["setting_key"]: r["val"] for r in await conn.fetch(STORED_SQL, stored_keys([key]))}
     name = stored_row(key, rows)
     return DEFAULTS[key] if name is None else parse_stored(key, name, rows[name])
+
+
+async def read_features(conn, ctx: AuthContext) -> Features:
+    """`request_features` 와 같은 판정을 요청에 고정한 값이 아니라 DB 의 지금 값으로."""
+    who = reader(ctx, await read_policy(conn, "document_view_permissions"), await read_policy(conn, "roles"))
+    return features(who, (await read_policy(conn, "feature_permissions")).rules)
 
 
 def read_policies(rows: Mapping[str, tuple[str, int]], keys: Iterable[str], current=None) -> dict[str, BaseModel]:

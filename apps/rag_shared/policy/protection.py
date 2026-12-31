@@ -11,7 +11,7 @@ from rag_shared.source_check import SECURITY_LEVELS, WHOLE
 
 GRADE_A = "A"
 DISCOVERABLE = "B"  # 못 보는 사람에게 제목 · 소관 부서를 알려 줄 수 있는 등급. A급은 DB CHECK 도 막음
-# 정책 편집 · 감사 조회 · 사전 편집 역할의 상한, 신고 검수 `scope: all` 을 받는 역할(행 거르기 전, 계획 1.2)
+# 관리 목록에서 못 보는 문서도 지나가고(14차 37줄) 권한이 아닌 설정을 고치는 시스템 관리자
 ADMIN = "ADMIN"
 
 

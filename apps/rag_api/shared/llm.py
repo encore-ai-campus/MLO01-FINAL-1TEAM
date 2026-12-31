@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+import time
 from typing import Literal, TypeVar
 
 import anthropic
@@ -14,6 +15,7 @@ from rag_api.shared.config import Config
 from rag_api.shared.llm_options import origin
 from rag_api.shared.llm_policy import ApproveTransfer, BASE_FIELDS, GRADES, REWRITE_FIELDS, InputScope, Transfer
 from rag_api.shared.llm_transport import MeasuredTransport, Transmission, observe_transmission
+from rag_shared import metrics
 
 T = TypeVar("T", bound=pydantic.BaseModel)
 log = logging.getLogger(__name__)
@@ -150,12 +152,16 @@ class LLMClient:
     async def parse(self, messages: list[dict], schema: type[T], *, scope: InputScope | None = None,
                     transmission: Transmission | None = None, timeout_s: float | None = None,
                     max_tokens: int | None = None, disable_thinking: bool = False) -> T:
+        metrics.llm_called()
         messages = self._authorize(messages, scope)
+        waiting = time.monotonic()
         try:
             async with asyncio.timeout(self.cfg.llm_slot_wait_s):
                 await self._slot.acquire()
         except TimeoutError:
             raise LLMFailed("LLM_SATURATED", "slot_wait_timeout") from None
+        finally:
+            metrics.llm_slot_waited(time.monotonic() - waiting)
         attempt = transmission if transmission is not None else Transmission()
         meta: dict[str, object] = {"in_tokens": None, "out_tokens": None, "block_types": None}
         effective_timeout = self.cfg.llm_timeout_s if timeout_s is None else timeout_s

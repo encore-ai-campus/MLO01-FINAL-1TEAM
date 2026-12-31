@@ -1,4 +1,4 @@
-"""정책 설정 관리 REST 서브 라우터(`/admin/v1/settings/policies`, 2경로, 정책 설정화 계획 0.3). 누가 고치는지는 키마다 다름(`policies.may_edit`): 권한 설정은 `edit_permissions` 가 있는 역할, 역할은 전사 관리자, 나머지는 시스템 관리자."""
+"""정책 설정 관리 REST 서브 라우터(`/admin/v1/settings/policies`, 2경로, 정책 설정화 계획 0.3). 누가 고치는지는 키마다 다름(`policies.may_edit`): 권한 설정은 `edit_permissions` 가 있는 역할, 역할은 전사 관리자, 나머지는 `edit_settings` 를 받은 사람."""
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Request, Response
@@ -11,26 +11,25 @@ from rag_api.settings import policies
 from rag_shared.audit import client_ip
 from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.errors import error_responses
-from rag_shared.policy.document_view import Reader
-from rag_shared.policy_settings import request_reader
+from rag_shared.policy_settings import request_features
 
 router = APIRouter()
 PolicyKeyPath = Annotated[PgText, Path(min_length=1, max_length=64)]
 _403 = "ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: "
 
 
-async def _policy_reader(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> Reader:
-    who = request_reader(request, ctx)
-    if not policies.shown_keys(who.ctx, who.can):
+async def _policy_reader(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> list[str]:
+    """이 사람에게 보일 설정."""
+    keys = policies.shown_keys(policies.jobs(request_features(request, ctx)))
+    if not keys:
         raise ApiError(403, "ROLE_REQUIRED", "설정을 볼 권한이 필요합니다.")
-    return who
+    return keys
 
 
-async def _policy_editor(request: Request, key: PolicyKeyPath, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> Reader:
-    who = request_reader(request, ctx)
-    if not policies.may_edit(who.ctx, who.can, key):
+async def _policy_editor(request: Request, key: PolicyKeyPath, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
+    if not policies.may_edit(ctx, policies.jobs(request_features(request, ctx)), key):
         raise policies.not_editable()
-    return who
+    return ctx
 
 
 @router.get("/settings/policies", summary="정책 설정 조회",
@@ -38,8 +37,8 @@ async def _policy_editor(request: Request, key: PolicyKeyPath, ctx: Annotated[Au
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({401: None, 403: _403 + "설정을 볼 권한 필요", 500: None, 503: None}),
             })
-async def get_policies(request: Request, response: Response, who: Annotated[Reader, Depends(_policy_reader)]) -> PolicyListResponse:
-    result = await policies.list_policies(request.app.state.pool, pin_settings_snapshot(request), policies.shown_keys(who.ctx, who.can))
+async def get_policies(request: Request, response: Response, keys: Annotated[list[str], Depends(_policy_reader)]) -> PolicyListResponse:
+    result = await policies.list_policies(request.app.state.pool, pin_settings_snapshot(request), keys)
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result
 
@@ -59,8 +58,8 @@ async def get_policies(request: Request, response: Response, who: Annotated[Read
                 }),
             })
 async def put_policy(request: Request, response: Response, key: PolicyKeyPath, body: PolicyUpdateRequest,
-                     who: Annotated[Reader, Depends(_policy_editor)]) -> PolicyUpdateResponse:
-    result = await policies.update_policy(request.app, key, body, who.ctx, trace_id(request), ip=client_ip(request),
+                     ctx: Annotated[AuthContext, Depends(_policy_editor)]) -> PolicyUpdateResponse:
+    result = await policies.update_policy(request.app, key, body, ctx, trace_id(request), ip=client_ip(request),
                                          pii_block=pii_block(request))
     response.headers["Cache-Control"] = _PRIVATE_NO_STORE
     return result

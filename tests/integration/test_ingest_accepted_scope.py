@@ -78,9 +78,9 @@ async def _env(s3, raw, tok, embedder=None):
                                         json={"security_level": level, "allowed_depts": depts})
                 assert r.status_code == 200, r.text
 
-            async def status(job_id):
+            async def status(job_id, actor="admin"):
                 await one(env.w, pipe_pool)
-                st = (await pclient.get(f"{UPLOAD}/{job_id}", headers=_as("admin"))).json()
+                st = (await pclient.get(f"{UPLOAD}/{job_id}", headers=_as(actor))).json()
                 return st["status"], st["errors"]
 
             async def approve(did, actor="admin"):

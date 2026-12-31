@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Literal
 
-from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback_review import (
     DEFAULT_TYPES, ReviewCitation, ReviewListItem, ReviewListQuery, ReviewListResponse, ReviewReporter, review_cursor,
 )
@@ -103,17 +102,16 @@ def now() -> datetime:
     return datetime.now(UTC)
 
 
-async def review_scope(conn, ctx: AuthContext, scope: str | None) -> Sql:
+async def review_scope(conn, depts: Literal["all"] | tuple[str, ...]) -> Sql:
     """검수 범위: 지금 붙어 있는 정규 파티션(`audit.partition_ranges`) 각각의 `[하한, 상한)` 안의 신고만. 가운데 빈 분기 ·
     마지막 상한 뒤에 DEFAULT 로 들어간 행은 빠짐(앱은 "최근 몇 분기" 숫자를 갖지 않음, 정책 설정화 계획 1.4). 정규 파티션이 없으면
-    빈 범위. `scope` 는 설정 `admin_features.feedback_review` 의 그 역할 범위, `all` 이 아니면 모두 주 부서의 소관 문서를 인용한
-    신고로 좁힘(닫힘)."""
+    빈 범위. `depts` 는 이 사람이 신고를 맡는 부서(`policy.features`), `all` 이 아니면 그 부서들의 소관 문서를 인용한 신고로 좁힘."""
     where = Sql("FALSE")
     for lo, hi in await partition_ranges(conn, "answer_feedback"):
         where += Sql(" OR (f.created_at >= $? AND f.created_at < $?)", (lo, hi))
     where = Sql("(") + where + Sql(")")
-    if scope != "all":
-        where += Sql(" AND EXISTS (SELECT 1 FROM ") + LINEAGE + Sql(" WHERE d.dept_owner = $?)", (ctx.dept_code,))
+    if depts != "all":
+        where += Sql(" AND EXISTS (SELECT 1 FROM ") + LINEAGE + Sql(" WHERE d.dept_owner = ANY($?::text[]))", (list(depts),))
     return where
 
 
@@ -257,7 +255,7 @@ def item_fields(row, cited: list) -> dict:
 async def list_feedback(pool, filters: ReviewListQuery, caller: "Caller") -> ReviewListResponse:
     at = now()
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        sql, args = _page_query(filters, await review_scope(conn, caller.ctx, caller.scope), caller.hide_levels)
+        sql, args = _page_query(filters, await review_scope(conn, caller.depts), caller.hide_levels)
         rows = await conn.fetch(sql, *args)
         page = rows[:filters.limit]
         judged = await judge_citations(conn, caller.who, page, at)

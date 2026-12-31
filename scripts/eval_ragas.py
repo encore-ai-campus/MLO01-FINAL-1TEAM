@@ -7,8 +7,9 @@
   2) `expected_docs` 가 존재할 때 `expected_security_levels` 도 같은 길이로 전량 `{"B", "C", "D"}` 에 속함
   두 조건을 모두 만족한 문항만 상용 Judge LLM 으로 전송합니다. A급·미상·누락 문항은 즉시 제외하고
   건수와 문항 ID 만 리포트에 기록합니다.
-- Judge LLM: 상용 API (`RAGAS_LLM_PROVIDER`/`RAGAS_LLM_MODEL`/`RAGAS_LLM_API_KEY`, 미설정 시 `LLM_*` 폴백).
-  키 원문은 로그·출력·파일 어디에도 남기지 않습니다.
+- Judge LLM: 상용 API. 답변 모델과 따로 `RAGAS_LLM_PROVIDER`/`RAGAS_LLM_MODEL`/`RAGAS_LLM_API_KEY` 로 정하고, 없으면 `LLM_*` 를 씁니다.
+  생각 모드(`RAGAS_LLM_THINKING`)는 채점 모델을 따로 정했으면 `LLM_THINKING` 을 물려받지 않습니다: 끌 수 없는 모델(claude-sonnet-5-6)은 `disabled` 를 거절함.
+  온도 · 강제 도구 고르기는 보내지 않습니다. 키 원문은 로그·출력·파일 어디에도 남기지 않습니다.
 - Judge Embedding: 로컬 전용 루프백(`EMBED_BASE_URL`, 예: `http://127.0.0.1:11535/v1`, 포트 `11434` 금지).
 - 7대 지표(ragas v0.2+ 및 1단계 확장):
   - 기존 4대: `Faithfulness` (`faithfulness`), `ResponseRelevancy` (`answer_relevancy`),
@@ -17,16 +18,20 @@
     `AnswerPointCoverage` (`answer_point_coverage` + `point_hits`).
   `reference` 는 `golden_qa_v2.yaml` 의 `expected_answer_points` 줄바꿈 결합을 사용하므로
   자유서술 기준 답안이 아닌 핵심 포인트 목록 대비 재현율·정밀도임을 메타에 명시합니다.
-- `--metrics` 선택 및 증분 캐시 병합:
-  동일 문항·동일 Judge 설정(`provider`, `model`, `embed_model`, `llm_thinking`)이면 기존 캐시 점수를 재사용하고
-  누락된 지표만 호출해 병합 저장합니다(기존 `20261210`/`20261211` `disabled` 캐시 호환).
+- 근거(`contexts`)는 LLM 이 받은 조각을 받은 순서 그대로입니다(인용한 조각만이 아님).
+- `--metrics` 선택 및 증분 캐시 병합: 문항 · 글 · 채점 설정이 같으면 캐시의 점수를 쓰고 빠진 지표만 부릅니다.
+  캐시에는 채점 LLM 이 낸 글(문장마다의 판정과 까닭)도 `reasons` 로 남습니다.
+- `--base-cache`(끔의 캐시): 넘긴 글과 답이 끔과 같은 문항은 끔의 점수를 그대로 씁니다.
+- `--repeats N`: 입력 · 결과 · 캐시를 `.r1` … `.rN` 으로 따로 둡니다. 캐시를 나누지 않으면 같은 답의 앞 점수를 다시 써서 흔들림이 0 으로 보입니다.
+- `--dry-run`: 부르지 않고 채점의 호출 수와 입력 토큰 어림만 찍습니다(실제 지시문의 틀로 셈).
 - 출력(`--output`): 문항 ID 단위 점수·`point_hits`(boolean 배열)·`behavior` 별 집계·저득점 상위 문항 ID 만 기록(질문·답변·근거·포인트 원문 0건).
-  원문 기반 캐시(`--cache`) 및 입력(`--input`)은 모두 저장소 밖 경로만 허용합니다.
+  채점의 까닭이 든 캐시(`--cache`) 및 입력(`--input`)은 모두 저장소 밖 경로만 허용합니다.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import contextvars
 import hashlib
 import inspect
 import ipaddress
@@ -45,7 +50,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from eval_versions import REPO, SCRIPTS, file_sha256, sha256
+from eval_versions import REPO, SCRIPTS, file_sha256, numbered, rough_tokens, sha256
 
 KST = timezone(timedelta(hours=9))
 ALLOWED_EGRESS_GRADES = frozenset({"B", "C", "D"})
@@ -83,7 +88,7 @@ class JudgeConfig:
     embed_api_key: str = field(default="unused", repr=False)
     llm_thinking: str = ""
     embed_timeout_s: float = 30.0
-    llm_timeout_s: float = 60.0
+    llm_timeout_s: float = 300.0
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -121,7 +126,7 @@ def resolve_judge_config(env: Mapping[str, str] = os.environ) -> JudgeConfig:
     if not embed_model:
         raise ValueError("EMBED_MODEL 이 필요합니다")
     embed_api_key = (env.get("RAGAS_EMBED_API_KEY") or env.get("EMBED_API_KEY") or "unused").strip()
-    llm_thinking = (env.get("RAGAS_LLM_THINKING") or env.get("LLM_THINKING") or "").strip().lower()
+    llm_thinking = (env.get("RAGAS_LLM_THINKING") or ("" if env.get("RAGAS_LLM_MODEL") else env.get("LLM_THINKING")) or "").strip().lower()
     return JudgeConfig(
         provider=provider,
         model=model,
@@ -233,16 +238,19 @@ def resolve_answer_points(
     return [line.strip() for line in ref.splitlines() if line.strip()]
 
 
-def legacy_record_fingerprint(record: Mapping[str, Any], cfg: JudgeConfig) -> str:
-    """기존 4지표 캐시(20261210/20261211, RAGAS_LLM_THINKING=disabled) 호환 지문."""
+def input_fingerprint(
+    record: Mapping[str, Any],
+    *,
+    answer_points: Sequence[str] | None = None,
+) -> str:
+    """현재 답변과 채점 입력(질문 · 답변 글 · 근거 · 기준 답안 · 핵심 요점)의 일치 식별값(Judge 설정 독립)."""
+    points = list(answer_points) if answer_points is not None else resolve_answer_points(record)
     payload = {
         "question": record.get("question", ""),
         "answer_text": record.get("answer_text", ""),
         "contexts": record.get("contexts", []),
         "reference": record.get("reference", ""),
-        "provider": cfg.provider,
-        "model": cfg.model,
-        "embed_model": cfg.embed_model,
+        "expected_answer_points": points,
     }
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:24]
 
@@ -262,6 +270,7 @@ def record_fingerprint(
         "model": cfg.model,
         "embed_model": cfg.embed_model,
         "llm_thinking": cfg.llm_thinking,
+        "point_prompt": hashlib.sha256(_build_point_coverage_prompt("", "", ()).encode()).hexdigest()[:16],
     }
     if answer_points is not None:
         payload["expected_answer_points"] = list(answer_points)
@@ -333,7 +342,7 @@ def _build_point_coverage_prompt(question: str, answer_text: str, points: Sequen
         "You are a strict factual evaluator for enterprise RAG answers.\n"
         "For each numbered expected answer point below, judge whether the Answer factually covers/entails that point.\n"
         "Return ONLY a single JSON object with no extra prose, matching exactly:\n"
-        '{"results": [{"index": 0, "covered": true}]}\n'
+        '{"results": [{"index": 0, "reason": "one short sentence in Korean", "covered": true}]}\n'
         f"Include every index from 0 to {len(points) - 1} exactly once, with boolean covered (true or false).\n\n"
         f"Question:\n{question}\n\n"
         f"Answer:\n{answer_text}\n\n"
@@ -431,10 +440,23 @@ def _to_unit_vector(vec: list[float]) -> list[float]:
     return [x / norm for x in sliced]
 
 
+def judged(text: str) -> Any:
+    """채점 LLM 이 낸 글을 JSON 으로. 읽을 수 없으면 글 그대로(까닭을 사람이 볼 수 있게)."""
+    fenced = _JSON_FENCE_RE.search(text)
+    try:
+        return json.loads(fenced[1] if fenced else text)
+    except ValueError:
+        return text
+
+
+HEARD: contextvars.ContextVar[list[str]] = contextvars.ContextVar("heard")  # 지표 하나를 재는 동안 채점 LLM 이 낸 글
+
+
 def _build_live_scorer(
     cfg: JudgeConfig,
 ) -> tuple[Callable[[Mapping[str, Any], Sequence[str]], Awaitable[dict[str, Any]]], Callable[[], Awaitable[None]]]:
     """ragas v0.2+ 실평가 스코어러 생성(지연 import: CI 무설치 환경 보호)."""
+    os.environ.setdefault("RAGAS_DO_NOT_TRACK", "true")  # 쓴 기록을 만든 곳으로 보내지 않음
     import httpx
     from ragas.dataset_schema import SingleTurnSample
     from ragas.embeddings import BaseRagasEmbeddings
@@ -455,7 +477,7 @@ def _build_live_scorer(
             "api_key": cfg.api_key,
             "timeout": cfg.llm_timeout_s,
             "max_retries": 2,
-            "max_tokens": 4096,
+            "max_tokens": 16000,  # 생각한 글도 이 안에서 셈. 4,096 이면 문장이 많은 답의 채점이 잘림
         }
         if cfg.llm_thinking in ("disabled", "adaptive"):
             anthropic_kw["thinking"] = {"type": cfg.llm_thinking}
@@ -486,8 +508,11 @@ def _build_live_scorer(
 
         async def agenerate_text(self, prompt, n=1, temperature=None, stop=None, callbacks=None):
             if getattr(self.langchain_llm, "temperature", None) is not None:
-                return await super().agenerate_text(prompt, n=n, temperature=temperature, stop=stop, callbacks=callbacks)
+                result = await super().agenerate_text(prompt, n=n, temperature=temperature, stop=stop, callbacks=callbacks)
+                HEARD.get().extend(g.text for group in result.generations for g in group)
+                return result
             result = await self.langchain_llm.agenerate_prompt(prompts=[prompt] * n, stop=stop, callbacks=callbacks)
+            HEARD.get().extend(g.text for group in result.generations for g in group)
             if n > 1 and len(result.generations) == n:
                 result.generations = [[g[0] for g in result.generations]]
             return result
@@ -569,7 +594,9 @@ def _build_live_scorer(
         raise RuntimeError(f"factual_correctness:{type(last_err).__name__}")
 
     async def _invoke_point_judge(prompt: str) -> Any:
-        return await lc_llm.ainvoke([("user", prompt)])
+        answer = await lc_llm.ainvoke([("user", prompt)])
+        HEARD.get().append(_extract_llm_text(answer))
+        return answer
 
     async def score_record(record: Mapping[str, Any], needed_metrics: Sequence[str] = ALL_METRICS) -> dict[str, Any]:
         needed = set(needed_metrics)
@@ -581,26 +608,33 @@ def _build_live_scorer(
             reference=ref or None,
         )
         out: dict[str, Any] = {}
+        reasons: dict[str, list] = {}
+
+        async def heard(name: str, scoring: Awaitable[Any]) -> Any:
+            HEARD.set(texts := [])
+            value = await scoring
+            reasons[name] = [judged(text) for text in texts]
+            return value
         for name in LEGACY_METRICS:
             if name not in needed:
                 continue
             if name in ("context_precision", "context_recall") and not ref:
                 out[name] = None
                 continue
-            out[name] = await _score_one_metric(name, metrics_map[name], sample)
+            out[name] = await heard(name, _score_one_metric(name, metrics_map[name], sample))
         if needed & set(FACTUAL_CORRECTNESS_METRICS):
-            out.update(await _score_factual_pair(str(record["answer_text"]), ref))
+            out.update(await heard("factual_correctness", _score_factual_pair(str(record["answer_text"]), ref)))
         if "answer_point_coverage" in needed:
             points = resolve_answer_points(record)
-            cov_score, point_hits = await score_answer_point_coverage(
+            cov_score, point_hits = await heard("answer_point_coverage", score_answer_point_coverage(
                 _invoke_point_judge,
                 str(record["question"]),
                 str(record["answer_text"]),
                 points,
-            )
+            ))
             out["answer_point_coverage"] = cov_score
             out["point_hits"] = point_hits
-        return out
+        return out | {"reasons": reasons}
 
     async def close() -> None:
         sync_http.close()
@@ -683,11 +717,65 @@ def _scorer_accepts_metrics(fn: Callable[..., Any]) -> bool:
     return has_varargs or len(positional) >= 2
 
 
+def read_cache(path: Path | None) -> dict[tuple[str, str], dict[str, Any]]:
+    """(문항, 지문) → 저장된 채점. 같은 문항의 줄이 여럿이면 지표를 합침."""
+    found: dict[tuple[str, str], dict[str, Any]] = {}
+    for line in path.read_text(encoding="utf-8").split("\n") if path and path.exists() else ():
+        if not line.strip():
+            continue
+        entry = json.loads(line)
+        prev = found.get(at := (str(entry["key"]), str(entry["fingerprint"])), {})
+        found[at] = prev | entry | {name: (prev.get(name) or {}) | (entry.get(name) or {}) for name in ("scores", "reasons")}
+    return found
+
+
+def plan(records: Sequence[Mapping[str, Any]], metrics: Sequence[str]) -> dict[str, dict[str, int]]:
+    """지표마다 채점의 호출 수와 입력 토큰 어림. ragas 의 실제 틀에 글을 넣어 셈하고, LLM 이 나눌 문장은 마침표로 어림."""
+    from ragas.metrics import FactualCorrectness, Faithfulness, LLMContextPrecisionWithReference, LLMContextRecall, ResponseRelevancy
+    from ragas.metrics._answer_relevance import ResponseRelevanceInput
+    from ragas.metrics._context_precision import QAC
+    from ragas.metrics._context_recall import QCA
+    from ragas.metrics._factual_correctness import ClaimDecompositionInput
+    from ragas.metrics._faithfulness import NLIStatementInput, StatementGeneratorInput
+
+    faithful, relevant, precise, recall, factual = Faithfulness(), ResponseRelevancy(), LLMContextPrecisionWithReference(), LLMContextRecall(), FactualCorrectness()
+    total: dict[str, dict[str, int]] = {}
+    for rec in records:
+        q, answer, ref, contexts, points = str(rec["question"]), str(rec["answer_text"]), str(rec["reference"]), rec["contexts"], resolve_answer_points(rec)
+        parts, joined = [s for s in answer.replace(". ", ".\n").split("\n") if s.strip()], "\n".join(contexts)
+        prompts = {
+            "faithfulness": [faithful.statement_generator_prompt.to_string(StatementGeneratorInput(question=q, answer=answer)),
+                             faithful.nli_statements_prompt.to_string(NLIStatementInput(context=joined, statements=parts))],
+            "answer_relevancy": [relevant.question_generation.to_string(ResponseRelevanceInput(response=answer))] * relevant.strictness,
+            "context_precision": [precise.context_precision_prompt.to_string(QAC(question=q, context=c, answer=ref)) for c in contexts] if ref else [],
+            "context_recall": [recall.context_recall_prompt.to_string(QCA(question=q, context=joined, answer=ref))] if ref else [],
+            "factual_correctness_f1": [*(factual.claim_decomposition_prompt.to_string(ClaimDecompositionInput(response=t)) for t in (answer, ref)),
+                                       factual.nli_prompt.to_string(NLIStatementInput(context=ref, statements=parts)),
+                                       factual.nli_prompt.to_string(NLIStatementInput(context=answer, statements=ref.split("\n")))] if ref else [],
+            "answer_point_coverage": [_build_point_coverage_prompt(q, answer, points)] if points else [],
+        }
+        prompts["factual_correctness_recall"] = [] if "factual_correctness_f1" in metrics else prompts["factual_correctness_f1"]  # 둘은 한 번에 나옴
+        for name in metrics:
+            at = total.setdefault(name, {"calls": 0, "input_tokens": 0})
+            at["calls"] += len(prompts[name])
+            at["input_tokens"] += sum(map(rough_tokens, prompts[name]))
+    return total
+
+
+def plan_file(input_path: Path, metrics: Sequence[str] | str | None) -> dict[str, Any]:
+    """부를 채점의 수. 끔의 답을 그대로 쓰는 문항은 점수도 끔의 것이라 세지 않음."""
+    rows = [json.loads(line) for line in outside_repo(input_path).read_text(encoding="utf-8").split("\n") if line.strip()]
+    todo = [row for row in rows if not row["reused"] and check_egress_eligibility(row | {"result": "answered"} if row["result"] == "dry_run" else row)[0]]
+    metrics_plan = plan(todo, parse_metrics(metrics))
+    return {"questions": len(todo), "metrics": metrics_plan, **{k: sum(m[k] for m in metrics_plan.values()) for k in ("calls", "input_tokens")}}
+
+
 async def evaluate_file(
     input_path: Path,
     output_path: Path,
     *,
     cache_path: Path | None = None,
+    base_cache: Path | None = None,
     golden_path: Path | None = None,
     metrics: Sequence[str] | str | None = None,
     limit: int | None = None,
@@ -731,26 +819,8 @@ async def evaluate_file(
 
     target = eligible[:limit] if limit is not None else eligible
 
-    cache_map: dict[tuple[str, str], dict[str, Any]] = {}
-    legacy_cache_map: dict[tuple[str, str], dict[str, Any]] = {}
-    if resolved_cache is not None and resolved_cache.exists():
-        for line in resolved_cache.read_text(encoding="utf-8").split("\n"):
-            if not line.strip():
-                continue
-            entry = json.loads(line)
-            if entry.get("error"):
-                continue
-            ckey = (str(entry["key"]), str(entry["fingerprint"]))
-            target_map = legacy_cache_map if "llm_thinking" not in entry else cache_map
-            prev = target_map.get(ckey)
-            if prev is None:
-                target_map[ckey] = {**entry, "scores": dict(entry.get("scores") or {})}
-            else:
-                merged_scores = {**prev.get("scores", {}), **(entry.get("scores") or {})}
-                merged = {**prev, **entry, "scores": merged_scores}
-                if "point_hits" not in entry and "point_hits" in prev:
-                    merged["point_hits"] = prev["point_hits"]
-                target_map[ckey] = merged
+    cache_map = read_cache(resolved_cache)
+    base_map = read_cache(outside_repo(base_cache)) if base_cache is not None else {}
 
     close_fn: Callable[[], Awaitable[None]] | None = None
     active_scorer = scorer
@@ -776,25 +846,14 @@ async def evaluate_file(
         points = resolve_answer_points(rec, golden_points)
         enriched_rec = {**rec, "expected_answer_points": points}
         fp = record_fingerprint(rec, judge_cfg, answer_points=points)
-        legacy_fp = legacy_record_fingerprint(rec, judge_cfg)
-
-        cached_scores: dict[str, float | None] = {}
-        cached_point_hits: list[bool] | None = None
-        has_point_hits_cached = False
-        # 기존 20261210/20261211 캐시(llm_thinking 미기록)는 RAGAS_LLM_THINKING=disabled 일 때만 호환 재사용
-        if judge_cfg.llm_thinking == "disabled":
-            legacy_hit = legacy_cache_map.get((key, legacy_fp))
-            if legacy_hit is not None:
-                cached_scores.update(legacy_hit.get("scores") or {})
-                if "point_hits" in legacy_hit:
-                    cached_point_hits = _clean_point_hits(legacy_hit.get("point_hits"))
-                    has_point_hits_cached = True
-        exact_hit = cache_map.get((key, fp))
-        if exact_hit is not None:
-            cached_scores.update(exact_hit.get("scores") or {})
-            if "point_hits" in exact_hit:
-                cached_point_hits = _clean_point_hits(exact_hit.get("point_hits"))
-                has_point_hits_cached = True
+        inp_fp = input_fingerprint(rec, answer_points=points)
+        saved = cache_map.get((key, fp)) or {}
+        base = base_map.get((key, fp)) if not saved else None
+        saved = saved or base or {}
+        cached_scores: dict[str, float | None] = dict(saved.get("scores") or {})
+        cached_reasons: dict[str, list] = dict(saved.get("reasons") or {})
+        cached_point_hits = _clean_point_hits(saved.get("point_hits"))
+        has_point_hits_cached = "point_hits" in saved
 
         missing_metrics = [
             m for m in active_metrics
@@ -802,6 +861,11 @@ async def evaluate_file(
         ]
         if not missing_metrics:
             cached_hits += 1
+            if cache_file is not None and (base is not None or saved.get("input_fingerprint") != inp_fp):
+                extra = {"reused": True, "input_fingerprint": inp_fp} if base is not None else {"input_fingerprint": inp_fp}
+                async with cache_lock:
+                    cache_file.write(json.dumps(saved | extra, ensure_ascii=False) + "\n")
+                    cache_file.flush()
             results_by_idx[idx] = {
                 "key": key,
                 "id": str(rec["id"]),
@@ -838,8 +902,10 @@ async def evaluate_file(
                     "id": str(rec["id"]),
                     "behavior": str(rec.get("behavior") or "unknown"),
                     "fingerprint": fp,
+                    "input_fingerprint": inp_fp,
                     "llm_thinking": judge_cfg.llm_thinking,
                     "scores": merged_scores,
+                    "reasons": cached_reasons | (raw_scores.get("reasons") or {}),
                     "error": None,
                 }
                 if "answer_point_coverage" in missing_metrics or has_point_hits_cached:
@@ -851,6 +917,7 @@ async def evaluate_file(
                     "id": str(rec["id"]),
                     "behavior": str(rec.get("behavior") or "unknown"),
                     "fingerprint": fp,
+                    "input_fingerprint": inp_fp,
                     "llm_thinking": judge_cfg.llm_thinking,
                     "scores": {m: _clean_score(cached_scores.get(m)) if m in cached_scores else None for m in active_metrics},
                     "point_hits": cached_point_hits,
@@ -918,8 +985,11 @@ async def evaluate_file(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Golden QA v2 RAGAS v0.2+ 평가")
     parser.add_argument("--input", type=Path, required=True, help="eval_qa --ragas-export JSONL 경로(저장소 밖)")
-    parser.add_argument("--output", type=Path, required=True, help="요약 결과 JSON 경로(원문·비밀 미포함)")
-    parser.add_argument("--cache", type=Path, default=None, help="문항별 점수 캐시 JSONL 경로(저장소 밖)")
+    parser.add_argument("--output", type=Path, default=None, help="요약 결과 JSON 경로(원문·비밀 미포함)")
+    parser.add_argument("--cache", type=Path, default=None, help="문항별 점수와 까닭 캐시 JSONL 경로(저장소 밖)")
+    parser.add_argument("--base-cache", type=Path, default=None, help="끔의 캐시. 넘긴 글과 답이 같은 문항은 그 점수를 씀")
+    parser.add_argument("--repeats", type=int, default=None, help="되풀이 수. 파일 이름에 .r1 … 을 붙여 따로 둠")
+    parser.add_argument("--dry-run", action="store_true", help="부르지 않고 채점의 호출 수와 입력 토큰 어림만 셈")
     parser.add_argument("--golden", type=Path, default=None, help="golden_qa_v2.yaml 경로(expected_answer_points 보조 매핑)")
     parser.add_argument("--metrics", type=str, default=None, help=f"쉼표 구분 지표 목록 또는 all (기본: {','.join(ALL_METRICS)})")
     parser.add_argument("--limit", type=int, default=None, help="평가할 적격 문항 수 상한")
@@ -929,14 +999,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 if __name__ == "__main__":
     args = parse_args()
-    asyncio.run(
-        evaluate_file(
-            args.input,
-            args.output,
-            cache_path=args.cache,
-            golden_path=args.golden,
-            metrics=args.metrics,
-            limit=args.limit,
-            concurrency=args.concurrency,
+    repeats = range(1, args.repeats + 1) if args.repeats else (None,)
+    if args.dry_run:
+        print(json.dumps([plan_file(numbered(args.input, i), args.metrics) for i in repeats], ensure_ascii=False, indent=1))
+        sys.exit(0)
+    if args.output is None:
+        raise SystemExit("--output 이 필요합니다")
+    for i in repeats:
+        asyncio.run(
+            evaluate_file(
+                numbered(args.input, i),
+                numbered(args.output, i),
+                cache_path=numbered(args.cache, i),
+                base_cache=numbered(args.base_cache, i),
+                golden_path=args.golden,
+                metrics=args.metrics,
+                limit=args.limit,
+                concurrency=args.concurrency,
+            )
         )
-    )

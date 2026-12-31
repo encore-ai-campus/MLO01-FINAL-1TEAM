@@ -34,7 +34,7 @@ HEAD_ROLES = with_roles(DIVISION_HEAD={"name": "본부장", "grade_a": ["own_dep
 HEAD_VIEWS = settings(ADMIN_ALL, rule(MINE), rule([*MINE, "HR"], ["DIVISION_HEAD"]), hide=["B"])  # 못 보는 부서의 신고도 검수하므로 답변도 가림
 HEAD = {"roles": HEAD_ROLES, KEY: HEAD_VIEWS, "document_permissions": widened("document_permissions", "DIVISION_HEAD", scope=["FIN", "HR"]),
         "upload_review_permissions": widened("upload_review_permissions", "DIVISION_HEAD", scope=["FIN", "HR"]),
-        "admin_features": {"feedback_review": {"roles": {"ADMIN": {"scope": "all"}, "DEPT_MANAGER": {"scope": "own_dept"}, "DIVISION_HEAD": {"scope": "all"}}}}}
+        "feature_permissions": {"rules": [*DEFAULTS["feature_permissions"].model_dump(mode="json")["rules"], {"who": {"roles": ["DIVISION_HEAD"]}, "scope": "all", "actions": ["review_feedback"]}]}}
 CHIEF_ROLES = with_roles(C_LEVEL={"name": "임원", "grade_a": "all"}, DIVISION_HEAD={"name": "본부장"})
 CHIEF_VIEWS = settings(ADMIN_ALL, rule(MINE), rule("all", ["C_LEVEL"]))
 

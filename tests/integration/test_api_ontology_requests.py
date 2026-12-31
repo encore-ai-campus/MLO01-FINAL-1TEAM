@@ -9,7 +9,7 @@ import json
 import asyncpg
 from fakes import settings_snapshot
 import pytest
-from integration_common import apply_increment
+from integration_common import MIGRATIONS, apply_increment
 from test_api_ontology_admin import ADMIN_UID, CONCEPTS, CONTENT_INCREMENT, CONTEXTS, _as, _audits, _ctx, _err, _make_app, _seed
 from test_api_ontology_candidates import _doc, _status
 from test_api_rate_limits import http, isolated_db, role_pool
@@ -121,6 +121,71 @@ def test_submit_shows_in_the_candidate_queue_and_approval_records_dept_manager_o
     asyncio.run(run())
 
 
+async def _rewrite_keys(conn):
+    """따로 둔 SQL(증분 07 의 자료 고침)을 표의 소유자로 돌림."""
+    role = await conn.fetchval("SELECT relowner::regrole::text FROM pg_class WHERE oid = 'public.review_task'::regclass")
+    async with conn.transaction():
+        await conn.execute(f"SET LOCAL ROLE {role}")
+        await conn.execute((MIGRATIONS.parents[1] / "proposals" / "v2.4" / "feature-permissions.data.sql").read_text(encoding="utf-8"))
+
+
+def test_a_request_rejected_while_the_correction_waits_keeps_its_key():
+    """따로 둔 SQL 은 대기 중인 요청의 열쇠만 바꿈: 검수가 쥔 줄을 기다리는 사이 반려되면 그대로 두고, 나머지 대기 줄은 바꿈."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            for term in ("반려될말", "남을말"):
+                await owner.execute("INSERT INTO review_task (task_type, target_type, target_id, payload_json) VALUES ('ontology_candidate', 'concept_request', $1, $2::jsonb)", term,
+                                    json.dumps(_create("CON-WAIT", term, security_level="B", allowed_depts=["HR"]) | {"origin": "dept_manager"}, ensure_ascii=False))
+            other = await asyncpg.connect(db.dsn("postgres"))
+            try:
+                async with owner.transaction():
+                    await owner.execute("UPDATE review_task SET status = 'rejected' WHERE target_id = '반려될말'")
+                    waiting = asyncio.create_task(_rewrite_keys(other))
+                    for _ in range(100):
+                        if waiting.done() or await owner.fetchval(LOCK_WAITS) == 1:
+                            break
+                        await asyncio.sleep(0.05)
+                    assert await owner.fetchval(LOCK_WAITS) == 1 and not waiting.done()
+                await asyncio.wait_for(waiting, 10)
+            finally:
+                await other.close()
+            assert {tuple(row) for row in await owner.fetch("SELECT target_id, status FROM review_task")} == {("반려될말", "rejected"), ("HR 남을말", "pending")}
+
+    asyncio.run(run())
+
+
+def test_departments_ask_for_the_same_grade_b_term_without_seeing_each_other():
+    """부서가 다르면 같은 표기를 따로 둘 수 있음(18차 회신 47 · 48줄): 다른 부서의 대기 요청이 막지도 드러나지도 않음. 같은 부서는 하나.
+    전에 저장된 대기 줄(열쇠에 부서 없음)은 따로 둔 SQL 이 새 열쇠로 바꿔, 같은 부서의 같은 요청이 두 줄 열리지 않음."""
+    def grade_b(concept_id, dept):
+        return _create(concept_id, "희망 퇴직", security_level="B", allowed_depts=[dept])
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                hr = _as("hr")
+                first = await client.post(REQUESTS, json=grade_b("CON-SAME-HR", "HR"), headers=hr)
+                assert first.status_code == 201 and first.json()["target_id"] == "HR 희망퇴직", first.text
+                other = await client.post(REQUESTS, json=grade_b("CON-SAME-FIN", "FIN"), headers=FIN)
+                assert other.status_code == 201 and other.json()["target_id"] == "FIN 희망퇴직", other.text
+                assert (await client.post(REQUESTS, json=_create("CON-SAME-ALL", "희망퇴직"), headers=FIN)).status_code == 201  # 등급이 달라도 따로
+                _err(await client.post(REQUESTS, json=grade_b("CON-SAME-HR2", "HR"), headers=hr), 409, "CONFLICT", "REQUEST_PENDING")
+
+                await owner.execute("DELETE FROM review_task WHERE target_id NOT LIKE 'HR %'")
+                await owner.execute("UPDATE review_task SET target_id = '희망퇴직'")  # 앞 릴리스가 쓴 줄
+                for _ in range(2):
+                    await _rewrite_keys(owner)
+                assert await owner.fetchval("SELECT string_agg(target_id, ',') FROM review_task") == "HR 희망퇴직"
+                _err(await client.post(REQUESTS, json=grade_b("CON-SAME-HR2", "HR"), headers=hr), 409, "CONFLICT", "REQUEST_PENDING")
+                assert (await client.post(REQUESTS, json=grade_b("CON-SAME-FIN", "FIN"), headers=FIN)).status_code == 201
+
+    asyncio.run(run())
+
+
 def test_no_doc_ids_leak_and_requests_stay_in_contract_and_own_dept():
     """검토 재현 [1] · [3] · [5]: 다른 부서 B급 · 소속 밖 A급 문서 ID 가 2.2 · 2.1 응답 어디에도 없음. [6] · [7]: 수정 요청은
     표기 · 동의어 · 설명만(관련 문서 · 열람 값 · 소관 · 팩 422). [8] 빈 수정 · C 인데 부서 열람 값은 제출 때 422, [9] 안쪽 공백만
@@ -166,8 +231,9 @@ def test_no_doc_ids_leak_and_requests_stay_in_contract_and_own_dept():
     asyncio.run(run())
 
 
-def test_a_concept_from_another_departments_grade_b_document_is_hidden_from_requests():
-    """사전 화면도 요청자의 보기 범위(`who.view`) 그대로 거름(12-31 사용자, #237 검토 4): 출처가 다른 부서 B급인 개념은 목록과 요청에서 막힘."""
+def test_a_concept_from_another_departments_grade_b_document_is_not_offered():
+    """B급에서 나온 용어는 비권한자에게 차단(서비스 기획서 v2.0 47줄): 용어의 열람 값이 전 직원이어도 출처가 다른 부서 B급이면 고를 용어에 없고 요청은 없는 용어처럼 404.
+    앱의 길로는 생기지 않는 상태라(용어의 열람 값은 출처 문서를 따름) DB 에 직접 넣음."""
     async def run():
         async with isolated_db() as db:
             await _seed(db.owner)
@@ -175,9 +241,10 @@ def test_a_concept_from_another_departments_grade_b_document_is_hidden_from_requ
             await db.owner.execute(ADD_CONCEPT, "CON-OTHER-B", "다른부서출처", "C", ["ALL_EMP"], "OTHER-B")
             async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
                 listed = await client.get(f"{REQUESTS}/concepts", headers=FIN)
-                assert "CON-OTHER-B" not in {c["concept_id"] for c in listed.json()["concepts"]}
+                assert "CON-T-REL" in listed.text and "OTHER-B" not in listed.text and "다른부서출처" not in listed.text
                 body = {"op": "update", "concept_id": "CON-OTHER-B", "values": {"description": "새 설명"}, "reason": "정리"}
                 _err(await client.post(REQUESTS, json=body, headers=FIN), 404, "NOT_FOUND")
+                assert (await client.get(f"{REQUESTS}/mine", headers=FIN)).json()["requests"] == []
     asyncio.run(run())
 
 

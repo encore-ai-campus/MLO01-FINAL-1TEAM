@@ -19,7 +19,6 @@ TALK = {"user", "assistant"}  # 대화의 말한 쪽(`turn.role`). 계정의 역
 KNOWN = {"ADMIN", "COMPANY_ADMIN", "ALL_ROLES"}  # 역할을 담아 내보내는 이름
 # `rag_api/auth` 에서만 뺌: 보안 담당이 LOCAL 계정 관리에 쓰는 정책 객체의 목록과 견주는 식. 역할 이름을 바로 적은 식과 다른 검사는 그대로
 ACCOUNT_POLICY_LIST = re.compile(r"[\w.]+ (not )?in ACCOUNT_POLICY\.\w+")
-LATER = "3단계(OJT · 업무 팩 · 올린 작업의 범위)가 설정으로 옮김"
 OWN_LINE = "이 사람의 역할에 적힌 줄을 설정에서 꺼냄. 이름을 견주지 않고, 없으면 닫힘"
 VALUES, LIMITS = "저장할 값의 검사. 요청자를 보지 않음", "호출 한도 파일의 역할 이름. 권한이 아님"
 # (파일, 식) → 역할을 견주어도 되는 이유. 새 줄을 더하기 전에 회사 규칙이나 `policy.protection` 이 정할 일인지 먼저 봄
@@ -38,20 +37,18 @@ ALLOWED = {
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) <= set(ALL_ROLES)"): VALUES,
     ("rag_shared/policy_settings/upload_review_permissions.py", "role != 'ADMIN'"): VALUES,
     ("rag_api/account_roles/service.py", "before != after"): "이미 그 역할이면 바꾸지 않음. 요청자가 아니라 바꿀 사람의 앞뒤 역할",
-    ("rag_api/adapters/rest/deps.py", "has_role(ctx, (ADMIN, 'DEPT_MANAGER'))"): "추천 질문 관리의 입구. " + LATER,
-    ("rag_api/adapters/rest/deps.py", "has_role(ctx, (ADMIN,))"): "추천 질문의 주 부서 확인, 공개 질문과 업무 팩 조회 · 재인증 · 전환. " + LATER,
-    ("rag_api/settings/ojt.py", "has_role(ctx, (ADMIN,))"): "다른 부서의 추천 질문. " + LATER,
-    ("rag_pipeline/ingestion.py", "has_role(ctx, (ADMIN,))"): "남이 올린 작업의 진행 상태. " + LATER,
-    ("rag_api/settings/policies.py", "has_role(ctx, (ADMIN,))"): "권한이 아닌 설정을 고치고 모두 조회하는 것은 시스템 관리자의 일. 권한 설정은 `edit_permissions`, 역할은 전사 관리자",
     ("rag_shared/policy/document_view.py", "has_role(who.ctx, (ADMIN,))"): "관리 목록과 열람 값의 예외: 시스템 관리자는 볼 수 없는 문서도 관리함(14차 37줄)",
     ("rag_shared/policy_settings/account_permissions.py", "has_role(ctx, (ADMIN,))"): "전사 관리자 계정이 하나도 없을 때 시스템 관리자가 한 명을 정하는 길. 회사가 바꿀 수 없음",
     ("rag_shared/policy/document_view.py", "roles.roles.get(ctx.role)"): OWN_LINE,
     ("rag_shared/policy_settings/roles.py", "self.roles.get(ctx.role)"): OWN_LINE,
-    ("rag_api/adapters/rest/deps.py", "request_policy(request, 'admin_features').feedback_review.roles.get(ctx.role)"): OWN_LINE,
     ("rag_shared/rate_limits.py", "ROLES.get(ctx.role, COMPANY_ROLE)"): LIMITS,
     ("rag_shared/rate_settings.py", "'employee' in actual"): LIMITS,
     ("rag_shared/rate_settings.py", "'upload' not in actual['employee']"): LIMITS,
 }
+FEATURE_FLOW = [*(APPS / "rag_api/adapters/rest" / name for name in ("deps.py", "admin_settings.py", "admin_audit.py", "admin_ontology.py", "admin_ontology_candidates.py", "admin_policies.py", "public.py")),
+                *sorted((APPS / "rag_api/feedback").glob("*.py")), *(APPS / "rag_api/settings" / name for name in ("ontology_admin.py", "ontology_candidates.py", "packs.py", "policies.py")),
+                APPS / "rag_api/audit/view.py", APPS / "rag_shared/policy/features.py"]
+SHAPE_OR_NAME = {"deps.py": {"ctx.role"}, "public.py": {"ctx.role"}}  # 인증 결과의 모양 확인(`require_trusted_active`), 화면에 보일 역할의 이름(`name_of`)
 DOCUMENT_FLOW = [*sorted((APPS / "rag_api/documents/admin").glob("*.py")),
                  *(APPS / "rag_api/adapters/rest" / name for name in ("admin_documents.py", "version_markdown.py"))]
 
@@ -137,11 +134,15 @@ def test_role_names_are_compared_only_where_a_reason_is_written():
     assert not set(ALLOWED) - found, "없어진 식은 허용 목록에서도 지움"
 
 
-@pytest.mark.parametrize("path", DOCUMENT_FLOW, ids=lambda p: p.name)
-def test_document_management_never_looks_at_the_role(path):
-    """역할을 변수에 담아 넘기는 것까지: 문서 관리의 흐름 코드는 요청자의 역할을 읽지 않음."""
+def _looks_at_the_role(tree: ast.AST) -> list[str]:
+    return [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "role"]
+
+
+@pytest.mark.parametrize("path", DOCUMENT_FLOW + FEATURE_FLOW, ids=lambda p: p.name)
+def test_management_never_looks_at_the_role(path):
+    """역할을 변수에 담아 넘기는 것까지: 문서 관리와 관리 화면(신고 · 사전 · 감사 · 업무 팩 · 추천 질문 · 정책 설정)의 흐름 코드는 요청자의 역할을 읽지 않음."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    assert not [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Attribute) and n.attr == "role"]
+    assert set(_looks_at_the_role(tree)) <= SHAPE_OR_NAME.get(path.name, set())
     assert not [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.lower() in ROLES]
 
 
@@ -150,7 +151,7 @@ def test_document_management_never_looks_at_the_role(path):
     "TEAM = ('ADMIN', 'DEPT_MANAGER')\nok = ctx.role in TEAM", "ok = {'ADMIN': 'all'}[ctx.role]", "ok = {'ADMIN': 'all'}.get(ctx.role)", "ok = policy.ADMIN == ctx.role",
     "TEAM = frozenset({'ADMIN', 'DEPT_MANAGER'})\nok = ctx.role in TEAM", "TEAM: tuple[str, ...] = ('ADMIN',)\nok = ctx.role in TEAM",
     "TEAM: frozenset[str] = frozenset(('ADMIN',))\nok = ctx.role in TEAM", "TEAM = tuple(set(['EMPLOYEE']))\nok = ctx.role not in TEAM",
-    "match ctx.role:\n    case 'ADMIN': pass", "ok = ctx.role in request_policy(request, 'admin_features').ontology.roles", "ok = who.ctx.role != other",
+    "match ctx.role:\n    case 'ADMIN': pass", "ok = ctx.role in request_policy(request, 'ontology_policy').change_requests.roles", "ok = who.ctx.role != other",
     "ok = has_role(ctx, (ADMIN, 'DEPT_MANAGER'))", "ok = has_role(ctx, ('DIVISION_HEAD',))", "ok = who.has_role(ctx, roles=['DIVISION_HEAD'])", "TEAM = ('ADMIN',)\nok = has_role(ctx, TEAM)",
     "ok = TABLE.get(ctx.role)", "ok = TABLE[ctx.role]", "mine = ctx.role\nok = mine == 'DIVISION_HEAD'", "mine = ctx.role.lower()\nok = mine in allowed",
     "ok = getattr(ctx, 'role') == 'DIVISION_HEAD'", "if (mine := ctx.role) != other: pass"])

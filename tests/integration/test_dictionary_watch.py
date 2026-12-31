@@ -10,6 +10,7 @@ import asyncpg
 import pytest
 import test_api_ontology_admin as ontology_admin
 import test_pipeline_management as management
+from fakes import TUNING
 from integration_common import FakeEmbedder, apply_increment
 from jobs_common import caller
 from storage_fakes import MemoryOriginalStore
@@ -24,6 +25,7 @@ from readers import default_reader
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_api.knowledge_engine.types import RetrievalQuery
+from rag_api.qa.evidence import Question, judge
 from rag_api.settings import ontology
 from rag_pipeline import dictionary_watch, pack_ontology, retag_chunks, worker
 from rag_pipeline.dictionary_watch import follow_dictionary
@@ -31,6 +33,7 @@ from rag_pipeline.index_dictionary import IndexDictionary, dictionary_fingerprin
 from rag_pipeline.jobs import Tally, __main__ as jobs, expiry, retag
 from rag_shared.current_version import today_kst
 from rag_shared.policy.protection import Gate
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.tokenize import load_dictionary, tokenize_ko
 
 __all__ = ["tokenizer"]
@@ -94,10 +97,10 @@ def test_search_and_answer_recover_within_one_round_however_the_term_changed(sce
             async def look():
                 """(키워드로 찾은 문서, 답변 가능). 서버가 몇 초마다 하는 사전 읽기 · 통계 읽기를 한 뒤."""
                 await ontology.reload_if_changed(owner)
-                bundle = build_pg_search(app, FakeEmbedder(), cfg())
-                found = await bundle.engine.retrieve(RetrievalQuery(QUESTION, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=today_kst())
+                bundle = build_pg_search(app, FakeEmbedder(), cfg(), waits=False)
+                found = await bundle.engine.retrieve(RetrievalQuery(QUESTION, gate=Gate.READ, tuning=TUNING), default_reader(REQUESTERS["hr"]), today=today_kst())
                 await term_stats.refresh(bundle.keyword)
-                lacking = term_stats.insufficient(found, tokenize_ko(QUESTION), term_stats.current(), cfg(insufficient_cosine_min=0.0))
+                lacking = judge(found, Question(tokenize_ko(QUESTION)), term_stats.current(), DEFAULTS["answer_evidence"].model_copy(update={"similarity_min": 1e-9})).lacking
                 return sorted({c.doc.doc_id for c in found.chunks if c.bm25}), not lacking
 
             async def sent(request):

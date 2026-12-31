@@ -3,7 +3,7 @@
 후보는 `review_task`(`pending`)의 `payload_json` 에만 있고 승인 때 `ontology_concept` 에 넣는다. 작업 종류는 새 개념
 `ontology_candidate`, 있는 개념의 표기 · 동의어 · 설명 · 회수 `dict_candidate`. LLM 후보는 `target_type = 'concept'`,
 사람 요청은 `'concept_request'`(야간 500건 셈에서 뺌). 같은 대상 대기 하나(`uq_review_task_pending`)의 대상 ID 는
-새 개념이면 `candidate_key(대표어)`, 있는 개념이면 `concept_id`.
+새 개념이면 `candidate_key(대표어, B급이면 부서)`, 있는 개념이면 `concept_id`.
 """
 import unicodedata
 from datetime import datetime
@@ -26,9 +26,11 @@ SOURCE_TYPES: dict[str, str] = {"llm": "llm_approved", "dept_manager": "manual"}
 CandidateStatus = Literal["pending", "approved", "rejected"]
 
 
-def candidate_key(term: str) -> str:
-    """새 개념 후보의 같은 대상 열쇠: 표기 충돌 열쇠 `term_key`(공백 · 대소문자 무시)와 같은 규칙 + NFC(`target_id VARCHAR(128)`)."""
-    return term_key(unicodedata.normalize("NFC", term))[:128]
+def candidate_key(term: str, dept: str | None = None) -> str:
+    """새 개념 후보의 같은 대상 열쇠: 표기 충돌 열쇠 `term_key`(공백 · 대소문자 무시)와 같은 규칙 + NFC. 부서 한정(B)이면 앞에 그 부서와
+    빈칸(표기 열쇠에는 빈칸이 없어 겹치지 않음): 부서가 다르면 같은 표기를 따로 둘 수 있음(18차 회신 47 · 48줄)."""
+    key = term_key(unicodedata.normalize("NFC", term))
+    return (key if dept is None else f"{dept} {key}")[:128]  # shortcut: `target_id VARCHAR(128)` 를 넘는 긴 표기는 앞이 같으면 같은 대상으로 봄, 긴 용어를 받게 되면 열을 넓힘
 
 
 class CandidateUpdate(BaseModel):
@@ -47,10 +49,11 @@ class CandidateUpdate(BaseModel):
 
 
 class CandidateScope(BaseModel):
-    """update · revoke 의 요청 때 열람 범위: 개념의 상태 · 등급 · 열람 부서, 출처 문서와 그 등급 · 열람 부서 · 종류(출처가 없으면 null).
-    부서는 정렬해 담음(순서만 다르면 같음). 승인 때 잠근 행으로 다시 만든 값과 다르면 409. 출처 문서 ID 가 있어 응답에 내지 않음."""
+    """요청 때 열람 범위: 개념의 상태(아직 없는 새 개념은 null) · 등급 · 열람 부서, 출처 문서와 그 등급 · 열람 부서 · 종류(출처가 없으면 null).
+    후보 목록은 지금 값과 이 값을 둘 다 볼 수 있는 사람에게만 보임(그때 뽑은 글이 넓어진 뒤 드러나지 않게).
+    부서는 정렬해 담음(순서만 다르면 같음). update · revoke 는 승인 때 잠근 행으로 다시 만든 값과 다르면 409. 출처 문서 ID 가 있어 응답에 내지 않음."""
     model_config = ConfigDict(extra="forbid", strict=True)
-    status: str
+    status: str | None
     security_level: str
     allowed_depts: list[str]
     source_doc_id: str | None
@@ -69,7 +72,7 @@ class CandidatePayload(BaseModel):
     values: dict[str, Any] = {}  # 바꿀 값: create 는 개념 추가 본문, update 는 CandidateUpdate
     before: dict[str, Any] | None = None  # update · revoke 의 요청 때 개념 값(다르면 승인 409), 비지 않음
     source_doc_id: str | None = None  # LLM 후보의 출처 문서(create 는 승인 때 이 문서의 지금 열람 값을 씀)
-    scope: CandidateScope | None = Field(default=None, exclude=True)  # update · revoke 에만, 응답에 내지 않음
+    scope: CandidateScope | None = Field(default=None, exclude=True)  # 사람의 create 만 없음(적어 낸 `values` 가 그때 값), 응답에 내지 않음
 
     @model_validator(mode="after")
     def check_shape(self, info: ValidationInfo):
@@ -79,8 +82,8 @@ class CandidatePayload(BaseModel):
             raise ValueError("작업 종류와 op 짝이 맞지 않음")
         if on_concept != (self.before is not None) or self.before == {}:
             raise ValueError("before 는 update · revoke 에만, 비지 않게")
-        if on_concept != (self.scope is not None):
-            raise ValueError("scope 는 update · revoke 에만")
+        if (on_concept or self.origin == "llm") != (self.scope is not None):
+            raise ValueError("scope 는 update · revoke 와 LLM 후보에 꼭, 사람의 create 에는 없음")
         return self
 
 

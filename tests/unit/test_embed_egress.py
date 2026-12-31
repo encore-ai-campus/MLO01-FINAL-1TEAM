@@ -6,6 +6,7 @@ import logging
 
 import pytest
 
+from fakes import TUNING
 from readers import default_reader
 from rag_api import main
 from rag_api.auth.context import AuthContext
@@ -153,7 +154,7 @@ def test_engine_falls_back_to_keyword_when_remote_embedder_blocked():
     checked = PolicyCheckedEmbedder(RecordingEmbedder(), remote_cfg, approve=None)
     ports = FakePorts(keyword_rows=[row("A", doc_id="D1", bm25=2.0)], vector_rows=[row("B", doc_id="D2", distance=0.1)])
     eng = ports.engine(embedder=checked, config=remote_cfg)
-    res = asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ), default_reader(HR), today=D1))
+    res = asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ, tuning=TUNING), default_reader(HR), today=D1))
     assert called == []
     assert [c.chunk_id for c in res.chunks] == ["A"]
     assert res.status.is_fallback is True and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
@@ -182,7 +183,7 @@ def test_engine_passes_active_pack_to_both_main_and_law_remote_embeddings(tmp_pa
     checked = PolicyCheckedEmbedder(RecordingEmbedder(), remote_cfg, approve=policy.approval(spy_approve))
     ports = FakePorts(keyword_rows=[row("A", doc_id="D1", bm25=2.0)], vector_rows=[row("B", doc_id="D2", distance=0.1)])
     eng = ports.engine(embedder=checked, config=remote_cfg)
-    res = asyncio.run(eng.retrieve(RetrievalQuery("지결 정산", with_laws=True, law_text="원본 법령 질문", gate=Gate.READ), default_reader(HR), today=D1))
+    res = asyncio.run(eng.retrieve(RetrievalQuery("지결 정산", law_min=0.21, law_text="원본 법령 질문", gate=Gate.READ, tuning=TUNING), default_reader(HR), today=D1))
 
     assert res.status.is_fallback is False and res.status.reason_codes == ()
     assert set(embedded) == {"지결 정산", "원본 법령 질문"}
@@ -301,7 +302,7 @@ def test_engine_embeds_this_question_while_keywords_use_mixed_text(tmp_path):
     checked, embedded = remote_embedder(spy)
     ports = FakePorts(keyword_rows=[row("A", doc_id="D1", bm25=2.0)], vector_rows=[row("B", doc_id="D2", distance=0.1)])
     res = asyncio.run(ports.engine(embedder=checked, config=REMOTE).retrieve(
-        RetrievalQuery(MIXED, question_text=QUESTION, gate=Gate.READ), default_reader(HR), today=D1))
+        RetrievalQuery(MIXED, question_text=QUESTION, gate=Gate.READ, tuning=TUNING), default_reader(HR), today=D1))
     assert embedded == [QUESTION]
     assert ports.calls["keyword"][1][0] == " ".join(tokenize_ko(MIXED))
     assert res.status.is_fallback is False and res.status.reason_codes == ()
@@ -310,7 +311,7 @@ def test_engine_embeds_this_question_while_keywords_use_mixed_text(tmp_path):
     # embed_query(self, text) 만 가진 임베더(평가 스크립트 · 시험용)는 글만 받고 벡터 채널을 그대로 씀
     plain = Embedder()
     ports = FakePorts(keyword_rows=[row("A", doc_id="D1", bm25=2.0)], vector_rows=[row("B", doc_id="D2", distance=0.1)])
-    res = asyncio.run(ports.engine(embedder=plain).retrieve(RetrievalQuery(MIXED, question_text=QUESTION, gate=Gate.READ), default_reader(HR), today=D1))
+    res = asyncio.run(ports.engine(embedder=plain).retrieve(RetrievalQuery(MIXED, question_text=QUESTION, gate=Gate.READ, tuning=TUNING), default_reader(HR), today=D1))
     assert plain.texts == [MIXED]
     assert res.status.is_fallback is False and "vector" in ports.calls
 

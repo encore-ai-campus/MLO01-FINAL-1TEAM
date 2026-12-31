@@ -1,14 +1,18 @@
 """운영 로그 JSON 한 줄(architecture.md 7.4): 공통 필드, 예외, 넣지 않은 필드는 없음."""
+import asyncio
 import json
 import logging
 import re
+from contextlib import asynccontextmanager
 
+import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
+from rag_api import main as api_main
+from rag_api.audit import later
 from rag_api.auth import account_operations
-from rag_api.main import create_app as create_api_app
-from rag_pipeline.main import create_app as create_pipeline_app
+from rag_pipeline import main as pipe_main
 from rag_shared import logs
 from rag_shared.logs import JsonFormatter
 
@@ -76,8 +80,74 @@ def test_every_address_with_a_person_in_it_is_on_the_list():
     """주소에 새 자리가 생기면 사람의 번호인지 여기서 정하게 함. 로그인 모듈의 주소는 그 모듈의 라우터에서 읽음."""
     login = FastAPI()
     login.include_router(account_operations.router)
-    paths = [path for app in (create_api_app(), create_pipeline_app(), login) for path in app.openapi()["paths"]]
+    paths = [path for app in (api_main.create_app(), pipe_main.create_app(), login) for path in app.openapi()["paths"]]
     people = [path for path in paths if set(re.findall(r"{(\w+)}", path)) - THINGS]
     assert len(people) >= 2
     for path in people:
         assert logs._USER_ID.sub("", re.sub(r"{\w+}", PERSON, path)).count(PERSON) == 0, path
+
+
+def test_the_number_being_handled_fills_an_empty_place_only():
+    token = logs.current_trace.set("qa-now")
+    try:
+        assert line(event="search.fallback")["trace_id"] == "qa-now"
+        assert line(trace_id=None)["trace_id"] == "qa-now"
+        assert line(trace_id="qa-given")["trace_id"] == "qa-given"  # 부르는 쪽이 준 값이 이김
+    finally:
+        logs.current_trace.reset(token)
+    assert "trace_id" not in line(event="ontology.refresh_failed")  # 요청도 작업도 아닌 주기 일
+
+
+class Lines(logging.Handler):
+    """붙은 때의 번호로 만든 JSON 줄."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFormatter(JsonFormatter("test"))
+        self.lines = []
+
+    def emit(self, record):
+        self.lines.append(json.loads(self.format(record)))
+
+
+@pytest.fixture
+def written():
+    handler, log = Lines(), logging.getLogger("numbers")
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    yield handler.lines
+    log.removeHandler(handler)
+
+
+class NoPool:
+    @asynccontextmanager
+    async def acquire(self):
+        yield None
+
+
+@pytest.mark.parametrize("create_app, prefix", [(api_main.create_app, "req-"), (pipe_main.create_app, "adm-")], ids=["api", "pipe"])
+def test_each_line_has_the_number_of_its_own_request_even_after_the_response(written, create_app, prefix):
+    app, log = create_app(), logging.getLogger("numbers")
+
+    @app.get("/numbers/{n}")
+    async def numbers(n: int, request: Request):
+        await asyncio.sleep(0.01 * (n % 3))
+        log.info("%d 요청", n)
+        await asyncio.to_thread(log.info, "%d 스레드", n)
+
+        async def write(conn):
+            await asyncio.sleep(0.02)
+            log.info("%d 응답 뒤", n)
+        later.write_later(NoPool(), "doc_view", "-", write)
+        return request.state.trace_id
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            answers = await asyncio.gather(*(client.get(f"/numbers/{n}") for n in range(30)))
+        await later.drain()
+        log.info("30 요청 밖")
+        return [a.json() for a in answers]
+    numbers = asyncio.run(go())
+    assert len(set(numbers)) == 30 and all(n.startswith(prefix) for n in numbers)
+    assert sorted((l["msg"], l.get("trace_id")) for l in written) == sorted(
+        [(f"{n} {where}", number) for n, number in enumerate(numbers) for where in ("요청", "스레드", "응답 뒤")] + [("30 요청 밖", None)])

@@ -150,3 +150,22 @@ def test_rewritten_followup(monkeypatch, question, duration, expected):
                  history=[_turn("user", "국내 출장 정산은 며칠 이내인가요?"), _turn("assistant", "7일 이내입니다.")])
     assert len(llm.rewrite_calls) == 1
     assert reply.result == expected
+
+
+def test_citations_dropped_metric_ignores_supplemented_excerpt(monkeypatch):
+    """`ground()`가 원문 발췌를 1줄 보충해도 `citations_dropped`가 음수나 과소 집계되지 않음."""
+    from rag_api.qa import service as qa_service
+
+    monkeypatch.setenv("QA_CITED_VALUES", "1")
+    recorded = []
+    monkeypatch.setattr(qa_service.metrics, "citations_dropped", lambda n: recorded.append(n))
+    item = replace(sample("출장비 정산은 7일 이내에 제출한다."), lexemes=["출장비", "정산"])
+    # 1) 탈락 0 + 보충 1 → dropped == 0 (음수 아님)
+    llm1 = FakeLLM(sentences(("출장비 정산은 기한 내 제출합니다.", [1])), cfg=LOCAL)
+    reply1 = _ask(FakeEngine(result([item])), llm=llm1, question="출장비 정산은 며칠 이내인가요?")
+    assert reply1.result == "answered" and len(reply1.answer) == 2
+    # 2) 미인용 탈락 1 + 보충 1 → dropped == 1 (보충에 상쇄되어 0이 되지 않음)
+    llm2 = FakeLLM(sentences(("출장비 정산은 기한 내 제출합니다.", [1]), ("근거 없는 문장입니다.", [])), cfg=LOCAL)
+    reply2 = _ask(FakeEngine(result([item])), llm=llm2, question="출장비 정산은 며칠 이내인가요?")
+    assert reply2.result == "answered" and len(reply2.answer) == 2
+    assert recorded == [0, 1]

@@ -128,7 +128,7 @@ class RelatedLaw(BaseModel):
 
 
 def discoverable_notices(hints: list[DiscoverHint], departments: dict[str, str], template: str) -> list[DiscoverableNotice]:
-    """엔진의 DiscoverHint 를 카드로. 부서 이름은 활성 팩 표시 이름(약속서 00 5절), 문구는 rules.yaml 협조전 안내."""
+    """엔진의 DiscoverHint 를 카드로. 부서 이름은 활성 팩 표시 이름(약속서 00 5절), 문구는 회사 설정 `answer_texts.cooperation_request`."""
     cards = []
     for h in hints:
         name = departments.get(h.dept_owner, h.dept_name)

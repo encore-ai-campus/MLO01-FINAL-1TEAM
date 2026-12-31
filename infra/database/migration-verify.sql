@@ -87,7 +87,19 @@ DECLARE
         {"version": "20261227_05", "setting_checks": ["account_permissions", "roles"],
          "setting_functions": ["public.fn_check_setting_account_permissions(jsonb)",
             "public.fn_check_setting_roles(jsonb)", "public.fn_setting_is_roles(jsonb,int)"]},
-        {"version": "20261227_06", "audit_guard": "3fe0db8f045b1d739740c7727cddf05bb70403af5598cde03cd31155482a27d6"}
+        {"version": "20261227_06", "audit_guard": "3fe0db8f045b1d739740c7727cddf05bb70403af5598cde03cd31155482a27d6"},
+        {"version": "20261227_07", "setting_checks": ["feature_permissions"],
+         "setting_functions": ["public.fn_check_setting_feature_permissions(jsonb)"]},
+        {"version": "20261227_08", "setting_checks": ["answer_evidence", "answer_texts"],
+         "setting_functions": ["public.fn_check_setting_answer_evidence(jsonb)",
+            "public.fn_check_setting_answer_texts(jsonb)", "public.fn_setting_is_ratio(jsonb)",
+            "public.fn_setting_is_sentence(jsonb,text,text[])"]},
+        {"version": "20261227_09", "definers": {"public.fn_detach_doc_lineage_partition(text)": true,
+            "public.fn_ensure_doc_lineage_partitions()": true, "public.fn_purge_ops_debug_incidents()": true},
+         "setting_checks": ["anomaly_rules"], "setting_functions": ["public.fn_check_setting_anomaly_rules(jsonb)"]},
+        {"version": "20261227_10", "setting_checks": ["pack_gate", "search_tuning"],
+         "setting_functions": ["public.fn_check_setting_pack_gate(jsonb)",
+            "public.fn_check_setting_search_tuning(jsonb)", "public.fn_setting_is_weight(jsonb,boolean)"]}
     ]$increments$;
 BEGIN
     IF to_regclass('db_release.migration_history') IS NOT NULL THEN

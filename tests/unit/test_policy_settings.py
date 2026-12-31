@@ -7,9 +7,9 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 
 
 def test_registry_lists_optional_keys_with_defaults():
-    assert list(KEYS) == ["upload_review_permissions", "admin_features", "feedback_policy", "input_pii_policy",
+    assert list(KEYS) == ["upload_review_permissions", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions", "feature_permissions", "answer_evidence", "answer_texts", "anomaly_rules", "search_tuning", "pack_gate"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -17,10 +17,10 @@ def test_registry_lists_optional_keys_with_defaults():
 
 
 def test_defaults_match_current_behavior():
-    features = DEFAULTS["admin_features"]
-    assert features.audit_logs.roles == ("ADMIN",) and features.ontology.roles == ("ADMIN",)
-    assert {r: rule.scope for r, rule in features.feedback_review.roles.items()} == {"ADMIN": "all", "DEPT_MANAGER": "own_dept"}
-    assert features.golden_export.roles == ("ADMIN",)
+    assert DEFAULTS["feature_permissions"].model_dump(mode="json", exclude_defaults=True) == {"rules": [
+        {"who": {"roles": ["ADMIN"]}, "scope": "all",
+         "actions": ["view_audit", "edit_dictionary", "review_feedback", "export_golden", "manage_packs", "edit_dept_questions", "edit_public_questions", "edit_settings", "view_uploads"]},
+        {"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["review_feedback", "edit_dept_questions"]}]}
     feedback = DEFAULTS["feedback_policy"]
     assert feedback.transitions == {"open": ("in_review", "resolved", "dismissed"), "in_review": ("resolved", "dismissed")}
     assert feedback.final_states == ("resolved", "dismissed") and feedback.golden_export_levels == ("C", "D")
@@ -36,6 +36,9 @@ def test_defaults_match_current_behavior():
     assert DEFAULTS["law_sync"].model_dump(mode="json") == {"enabled": True, "extra_law_ids": [], "excluded_law_ids": []}
     assert DEFAULTS["upload_formats"].model_dump(mode="json") == FORMATS
     assert DEFAULTS["answer_record"].model_dump(mode="json") == {"mode": "all", "pending_hours": 24, "keep_days": 90}
+    assert DEFAULTS["answer_evidence"].model_dump(mode="json") == EVIDENCE  # 02 아키텍처 v2.0 28줄, QA 기준서 27줄
+    assert DEFAULTS["search_tuning"].model_dump(mode="json") == TUNING
+    assert DEFAULTS["pack_gate"].model_dump(mode="json") == {"recall_at_5": 0.85, "citation_precision": 0.90, "evaluation_days": 14}  # 26차 26 · 28줄
     # 규칙의 칸이 늘면 여기서 실패함: 뒤 단계의 칸은 그 단계의 키의 하위 모델에만 더함(옛 앱이 저장된 값을 못 읽음)
     every = {"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"], "security_levels": ["A", "B", "C", "D"]}
     states = ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify"]
@@ -43,6 +46,38 @@ def test_defaults_match_current_behavior():
         {"who": {"roles": ["ADMIN"], "depts": ["*"], "users": ["*"]}, "scope": "all", **every,
          "actions": [*states, "set_discoverable", "rollback", "reactivate", "update_acl", "change_owner"]},
         {"who": {"roles": ["DEPT_MANAGER"], "depts": ["*"], "users": ["*"]}, "scope": "own_dept", **every, "actions": states}]}
+
+
+
+TUNING = {
+    "candidates": {"keyword": 30, "vector": 30, "results": 15},  # ERD v2.1 584 · 598 · 610줄
+    "fusion": {"rrf_k": 60, "keyword": 1.0, "vector": 1.0, "graph": 1.0, "expansion": 0.4, "related_documents": 0.25},
+    "expansion": {"mode": "off", "concepts": 5, "tokens": 20}, "graph": {"seed_documents": 3, "hops": 5},
+    "display": {"snippet_chars": 200, "snippets_per_document": 2, "references": 5, "related_laws": 3, "hidden_notices": 3}, "min_ms": 500}
+EVIDENCE = {"evidence_chunks": 5, "similarity_min": 0.21, "followup_min": 0.25, "coverage": {"chunks": 10, "min": 0.40, "procedure": None}, "checks": []}
+OFFICIAL, DISTINCT = ({"piece": name, "min": 2} for name in ("official_documents", "distinct_documents"))
+
+
+@pytest.mark.parametrize("change", [{"evidence_chunks": 1}, {"similarity_min": 1}, {"followup_min": 1e-9}, {"coverage": {"chunks": 20, "min": 1.0}},
+                                    {"coverage": {"chunks": 1, "min": 0.4, "procedure": {"one": 0.25, "joined": 1}}},
+                                    {"checks": [DISTINCT, OFFICIAL | {"min": 1}]}, {"checks": [DISTINCT, OFFICIAL], "evidence_chunks": 2}, {"checks": [OFFICIAL | {"min": 5}]}])
+def test_answer_evidence_accepts_the_ends(change):
+    parse_setting("answer_evidence", EVIDENCE | change)
+
+
+@pytest.mark.parametrize("raw", [
+    *({k: v for k, v in EVIDENCE.items() if k != name} for name in EVIDENCE), EVIDENCE | {"typo": 1},
+    *(EVIDENCE | {"evidence_chunks": v} for v in (0, 6, 5.0, "5", True, None)),
+    *(EVIDENCE | {name: v} for name in ("similarity_min", "followup_min") for v in (0, -0.1, 1.01, "0.2", True, None)),  # 0 이면 그 조건을 끈 것과 같음
+    *(EVIDENCE | {"coverage": EVIDENCE["coverage"] | c} for c in ({"chunks": 0}, {"chunks": 21}, {"min": 0}, {"min": 1.1}, {"procedure": {}}, {"procedure": {"one": 0.2}},
+                                                                 {"procedure": {"one": 0, "joined": 0.5}}, {"typo": 1})),
+    *(EVIDENCE | {"checks": c} for c in ([DISTINCT, DISTINCT], [OFFICIAL, OFFICIAL | {"min": 1}], [DISTINCT | {"min": 1}], [OFFICIAL | {"min": 0}], [OFFICIAL | {"min": 6}], [{"piece": "distinct_documents"}],
+                                         [DISTINCT | {"min": 2.0}], [DISTINCT | {"piece": "coverage"}], [DISTINCT | {"typo": 1}], ["distinct_documents"], None, {})),
+    EVIDENCE | {"checks": [DISTINCT | {"min": 3}], "evidence_chunks": 2},  # 넘기는 조각보다 많은 문서: 늘 답하지 않게 됨
+    EVIDENCE | {"coverage": None}, EVIDENCE | {"coverage": {"chunks": 10}}])
+def test_answer_evidence_refuses_values_that_turn_a_condition_off(raw):
+    with pytest.raises(ValidationError):
+        parse_setting("answer_evidence", raw)
 
 
 FORMATS = {"allowed": ["md", "docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60}
@@ -136,8 +171,8 @@ def test_retention_stores_plain_integers_for_every_field():
 
 
 @pytest.mark.parametrize("key, value", [
-    ("admin_features", {"audit_logs": {"roles": []}, "golden_export": {"roles": ["ADMIN", "DEPT_MANAGER"]},
-                        "feedback_review": {"roles": {"ADMIN": {"scope": "all"}, "AUDITOR": {"scope": "all"}, "EMPLOYEE": {"scope": "own_dept"}}}}),
+    ("feature_permissions", {"rules": []}),
+    ("feature_permissions", {"rules": [{"who": {"roles": ["AUDITOR"]}, "scope": "all", "actions": ["view_audit"]}, {"who": {"roles": ["EMPLOYEE"]}, "scope": ["FIN", "PUR"], "actions": ["review_feedback"]}]}),
     ("feedback_policy", {"transitions": {"open": ["resolved"]}, "final_states": ["resolved"], "golden_export_levels": ["D"]}),
     ("input_pii_policy", {"block_types": [*sorted(PII_BLOCK), "phone_number"], "mask_types": ["salary"]}),
     ("ontology_policy", {"create_defaults": {"term_type": "policy", "security_level": "D"},
@@ -155,15 +190,13 @@ def test_changed_values_are_accepted(key, value):
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": []}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*", "EMPLOYEE"]}]}),
     ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["EMPLOYEE", "EMPLOYEE"]}]}),
-    # 행 거르기가 없는 둘은 시스템 관리자만, 전사 관리자는 적지 않음
-    ("admin_features", {"audit_logs": {"roles": ["DEPT_MANAGER"]}}),
-    ("admin_features", {"ontology": {"roles": ["ADMIN", "DEPT_MANAGER"]}}),
-    ("admin_features", {"audit_logs": {"roles": ["COMPANY_ADMIN"]}}),
-    ("admin_features", {"feedback_review": {"roles": {"COMPANY_ADMIN": {"scope": "own_dept"}}}}),
-    ("admin_features", {"golden_export": {"roles": ["COMPANY_ADMIN"]}}),
+    # 부서가 없는 일은 `all` 만, 전사 관리자는 적지 않음
+    ("feature_permissions", {"rules": [{"who": {"roles": ["AUDITOR"]}, "scope": "own_dept", "actions": ["view_audit"]}]}),
+    ("feature_permissions", {"rules": [{"who": {"roles": ["COMPANY_ADMIN"]}, "scope": "all", "actions": ["view_audit"]}]}),
+    ("feature_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ["view_audit", "view_audit"]}]}),
+    ("feature_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "scope": ["*"], "actions": ["review_feedback"]}]}),
+    ("feature_permissions", {"rules": [], "unknown": {}}),
     ("ontology_policy", {"change_requests": {"roles": ["COMPANY_ADMIN"]}}),
-    ("admin_features", {"golden_export": {"roles": ["ADMIN", "ADMIN"]}}),
-    ("admin_features", {"unknown": {}}),
     # 1.1 C8 · C9
     ("feedback_policy", {"transitions": {"in_review": ["resolved"]}}),
     ("feedback_policy", {"transitions": {"open": ["resolved"], "resolved": ["open"]}}),
@@ -206,6 +239,36 @@ def test_law_sync_accepts_law_and_rule_numbers():
 def test_law_sync_rejects_what_the_db_check_rejects(raw):
     with pytest.raises(ValidationError):
         parse_setting("law_sync", raw)
+
+
+ANOMALY = {
+    "keep_days": 90,
+    "ingestion_stuck": {"enabled": True, "seconds": {"markdown": 300, "converted": 360, "batch": 1800}},
+    "restore_stuck": {"enabled": True, "seconds": 300},
+    "grade_a_probe": {"enabled": True, "minutes": 5, "count": 5},
+    "mass_document_view": {"enabled": True, "minutes": 10, "count": 30, "levels": ["A", "B"], "other_depts": True},
+    "mass_answer_view": {"enabled": True, "minutes": 10, "count": 30, "levels": ["A", "B"]},
+    "feedback_spike": {"enabled": True, "minutes": 1440, "count": 10}}
+
+
+def test_anomaly_rules_default_and_ends():
+    """v0.4 510 ~ 515줄, 보관은 25차 76줄."""
+    assert DEFAULTS["anomaly_rules"].model_dump(mode="json") == ANOMALY
+    for change in ({"keep_days": 7}, {"keep_days": 365}, {"restore_stuck": {"enabled": False, "seconds": 86400}}, {"restore_stuck": {"enabled": True, "seconds": 30}},
+                   {"mass_answer_view": ANOMALY["mass_answer_view"] | {"levels": [], "enabled": False}}, {"mass_document_view": ANOMALY["mass_document_view"] | {"levels": []}},
+                   {"mass_document_view": ANOMALY["mass_document_view"] | {"levels": [], "other_depts": False, "enabled": False}}):
+        assert parse_setting("anomaly_rules", ANOMALY | change).model_dump(mode="json") == ANOMALY | change
+
+
+@pytest.mark.parametrize("raw", [
+    *({k: v for k, v in ANOMALY.items() if k != name} for name in ANOMALY), ANOMALY | {"typo": 1}, ANOMALY | {"keep_days": 6}, ANOMALY | {"keep_days": 366},
+    *(ANOMALY | {"restore_stuck": {"enabled": True, "seconds": v}} for v in (29, 86401, "300")), *(ANOMALY | {"grade_a_probe": {"enabled": True, "count": 5, "minutes": v}} for v in (0, 10081)),
+    ANOMALY | {"feedback_spike": {"enabled": True, "minutes": 5, "count": 100001}}, ANOMALY | {"mass_answer_view": ANOMALY["mass_answer_view"] | {"levels": ["B", "B"]}},
+    ANOMALY | {"mass_answer_view": ANOMALY["mass_document_view"]}, ANOMALY | {"mass_answer_view": ANOMALY["mass_answer_view"] | {"levels": []}},  # 켰는데 셀 것이 없음
+    ANOMALY | {"mass_document_view": ANOMALY["mass_document_view"] | {"levels": [], "other_depts": False}}])
+def test_anomaly_rules_rejects_what_the_db_check_rejects(raw):
+    with pytest.raises(ValidationError):
+        parse_setting("anomaly_rules", raw)
 
 
 RECORD = {"mode": "feedback_only", "pending_hours": 24, "keep_days": 90}

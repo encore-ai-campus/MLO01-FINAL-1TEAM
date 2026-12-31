@@ -303,7 +303,7 @@ def test_ui_context_returns_200_with_workflow_capabilities():
     assert caps["allowed_doc_types"] == ["ojt_guide", "standard_template", "benchmark_reference"]
     assert caps["allowed_security_levels"] == ["B", "C"]
     assert caps["can_review"] is False and caps["can_self_approve"] is False
-    assert caps["document_actions"] == []
+    assert caps["document_actions"] == [] and caps["features"] == []
 
 
 # --- 검사기가 어긋남을 잡는지 ---------------------------------------------------------------------------------------

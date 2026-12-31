@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from rag_pipeline.index_dictionary import IndexDictionary, lock_dictionary, version_index_inputs
 from rag_pipeline.reconcile import RECONCILE_PERIOD_S
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock, connection_lost
+from rag_shared import metrics
 from rag_shared.policy_settings import read_policy
 from rag_shared.policy_settings.retention_policy import RetentionPolicy
 from rag_shared.tokenize import tsv_source
@@ -213,6 +214,7 @@ async def reconcile_noncurrent_chunks(pool) -> int:
         if not owns_cycle:
             return 0
         docs = await conn.fetch(NONCURRENT_DOCS_SQL)
+        metrics.reconcile_found("noncurrent_chunks", len(docs))
         for doc in docs:
             try:
                 versions_moved, _ = await demote_noncurrent_document_chunks(conn, doc["doc_id"])

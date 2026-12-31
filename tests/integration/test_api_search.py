@@ -9,12 +9,12 @@ from requester import headers, install
 from test_retrieve import ALL_EMP, PUBLIC
 
 from rag_api.knowledge_engine import pg_backend
-from rag_api.rules import values
 from rag_api.settings import ontology
+from rag_shared.policy_settings import DEFAULTS
 from rag_shared.source_check import security_level
 from rag_shared.tokenize import tokenize_ko
 
-COOPERATION_REQUEST = values.load().cooperation_request
+COOPERATION_REQUEST = DEFAULTS["answer_texts"].cooperation_request
 
 # 시험 동안만: 표준 양식 두 건(PUBLIC 하나·FIN 하나)과 SLS 문서 하나(겸직 SLS 인 pln@ 만 볼 수 있음)
 TEMP = {"T-PUB": ("standard_template", None), "T-FIN": ("standard_template", None), "T-LGL": (None, ["SLS"])}

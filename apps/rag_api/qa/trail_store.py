@@ -16,6 +16,7 @@ from uuid import UUID
 from rag_api.audit.later import write_now
 from rag_api.qa.trail import AnswerTrail
 from rag_api.settings.snapshot import AppSettingsSnapshot
+from rag_shared import metrics
 from rag_shared.audit import ShownDoc, got_answer, record, shown_docs
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
@@ -100,6 +101,7 @@ async def link(conn, user_id: UUID, answer_trace_id: str, trace_id: str) -> Link
     except Exception as e:  # 원인은 이 한 줄로 알림: `from e` 면 오류 처리기가 같은 실패를 한 번 더 적음
         log.warning("신고를 답변 %s 에 잇지 못함 %s", answer_trace_id, type(e).__name__,
                     extra={"event": "feedback.link_failed", "trace_id": trace_id, "code": type(e).__name__})
+        metrics.feedback_link_failed()
         raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from None
 
 

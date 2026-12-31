@@ -1,9 +1,10 @@
 """파이프라인이 임베딩을 쓰는 법: 설정에서 만드는 자리 하나와, PostgreSQL 로 나누는 몫."""
 import asyncio
 from contextlib import asynccontextmanager
+from time import monotonic
 
 from rag_pipeline.config import DEFAULT_EMBED_BATCH_SIZE, Config
-from rag_shared import embed_tokens
+from rag_shared import embed_tokens, metrics
 from rag_shared.embed_check import require_model
 from rag_shared.embedding import OpenAIEmbeddingClient
 
@@ -20,10 +21,12 @@ def load_embedder(cfg: Config):
 
 @asynccontextmanager
 async def embedding_slot(conn, slots):
+    started = monotonic()
     while True:
         for k in range(1, slots + 1):
             if await conn.fetchval("SELECT pg_try_advisory_lock(3, $1)", k):
                 try:
+                    metrics.embed_slot_waited(monotonic() - started)
                     yield
                 finally:
                     await conn.execute("SELECT pg_advisory_unlock(3, $1)", k)

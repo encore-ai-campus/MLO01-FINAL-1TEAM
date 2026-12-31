@@ -59,6 +59,15 @@ def _dept_code(code: str) -> str:
 
 DeptCode = Annotated[str, StringConstraints(min_length=1, max_length=DEPT_CODE_MAX), AfterValidator(_dept_code)]
 Depts = Annotated[tuple[DeptCode, ...], AfterValidator(listed)]
+
+
+def _named_depts(codes: tuple[str, ...]) -> tuple[str, ...]:
+    if codes == ANY:
+        raise ValueError("use 'all' instead of ['*']")
+    return codes
+
+
+Scope = ScopeWord | Annotated[Depts, AfterValidator(_named_depts)]  # 어느 부서까지
 UserId = Annotated[str, StringConstraints(pattern=r"^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")]
 
 

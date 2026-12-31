@@ -6,28 +6,31 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import date
+from fractions import Fraction
 from functools import lru_cache
 
 from rag_api.knowledge_engine.acl import (AccessFilter, SearchCriteria, access_filter, active_packs,
                                           authorization_scope, hidden_predicate, usable_concepts)
-from rag_api.knowledge_engine.graph import (MAX_GRAPH_HOPS, _referenced_ids, _step_doc_ids, build_graph_meta,
-                                            collect_graph_edges, filter_graph)
-from rag_api.knowledge_engine.laws import LAW_TOP_K, fuse_laws, rank_laws
+from rag_api.knowledge_engine.graph import _referenced_ids, _step_doc_ids, build_graph_meta, collect_graph_edges, filter_graph
+from rag_api.knowledge_engine.laws import LAW_TOP_K, LawQuery, fuse_laws, rank_laws
 from rag_api.knowledge_engine.ports import (Embedder, GraphStore, IndexUnavailable, KeywordHit, KeywordIndex,
                                             LawIndex, LawRow, VectorHit, VectorIndex)
-from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept, RelatedLaw,
-                                            RetrievalQuery, RetrievalResult, RetrievedChunk, Status, Trace)
+from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, GraphQuery, GraphSeed, KeywordToken,
+                                            MatchedConcept, RelatedLaw, RetrievalQuery, RetrievalResult, RetrievedChunk,
+                                            Status, Trace)
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
 from rag_api.shared.config import Config
+from rag_shared import metrics
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
+from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.review_cycle import review_overdue
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
-# 볼 수 있는 판이 이만큼까지면 번호를 먼저 읽어 찾음. 같은 답을 얻는 두 방법 가운데 빠른 쪽을 고르는 값이라 회사 설정이 아님(941건까지 번호가 빠르거나 비슷, 실측)
+# 볼 수 있는 판이 이만큼까지면 번호를 먼저 읽어 찾음(까닭은 `_by_version`). 같은 답을 얻는 두 방법 가운데 고르는 값이라 회사 설정이 아님(941건까지 번호가 빠르거나 비슷, 실측)
 FEW_VERSIONS = 1000
 
 
@@ -62,10 +65,13 @@ def expand(tokens: list[str], concepts: list[Concept], fingerprint: str | None, 
     return matched, kw, related
 
 
-def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config, graph_rows: list | None = None,
+def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], tuning: SearchTuning, graph_rows: list | None = None,
          *, expansion_rows: list | None = None, related_rows: list | None = None) -> list[RetrievedChunk]:
-    """RRF 로 합치고 같은 청크는 하나로, 점수가 같으면 공식 사규를 앞에 두어 상위 N 개."""
+    """RRF 로 합치고 같은 청크는 하나로, 점수가 같으면 공식 사규를 앞에 두어 상위 N 개.
+    점수는 분수로 더해 정확히 견줌: 실수로 더하면 순서에 따라 같은 점수가 갈림. 비중은 회사가 적은 십진수 그대로 읽음."""
     found: dict[str, RetrievedChunk] = {}
+    score: dict[str, Fraction] = {}
+    fusion = tuning.fusion
 
     def get(r) -> RetrievedChunk:
         if r["chunk_id"] not in found:
@@ -75,37 +81,32 @@ def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], cfg: Config
                                                   doc, matched_tokens=len(kw_tokens & set(r["lexemes"])))
         return found[r["chunk_id"]]
 
-    for rank, r in enumerate(keyword_rows, 1):
-        ch = get(r)
+    def ranked(rows: list | None, weight: float):
+        if not weight:
+            return
+        share = Fraction(str(weight))
+        for rank, r in enumerate(rows or [], 1):
+            score[r["chunk_id"]] = score.get(r["chunk_id"], 0) + share / (fusion.rrf_k + rank)
+            yield rank, r, get(r)
+
+    for rank, r, ch in ranked(keyword_rows, fusion.keyword):
         ch.bm25, ch.keyword_rank = r["bm25"], rank
-        ch.rrf += cfg.rrf_weight_keyword / (cfg.rrf_k + rank)
-    for rank, r in enumerate(expansion_rows or [], 1):
-        ch = get(r)
+    for rank, r, ch in ranked(expansion_rows, fusion.expansion):
         if ch.keyword_rank is None:  # 원본 Lane 1 우선 기록(미등장 청크만 Lane 2 값 보충)
             ch.bm25, ch.keyword_rank = r["bm25"], rank
-        ch.rrf += cfg.rrf_weight_expansion / (cfg.rrf_k + rank)
-    if cfg.rrf_weight_related_docs > 0:
-        for rank, r in enumerate(related_rows or [], 1):
-            ch = get(r)
-            if ch.keyword_rank is None and ch.bm25 is None:
-                ch.bm25 = r["bm25"]
-            ch.rrf += cfg.rrf_weight_related_docs / (cfg.rrf_k + rank)
-    for rank, r in enumerate(vector_rows, 1):
-        ch = get(r)
+    for _, r, ch in ranked(related_rows, fusion.related_documents):
+        if ch.keyword_rank is None and ch.bm25 is None:
+            ch.bm25 = r["bm25"]
+    for rank, r, ch in ranked(vector_rows, fusion.vector):
         ch.cosine = 1 - r["distance"]
         ch.vector_rank = rank
-        ch.rrf += cfg.rrf_weight_vector / (cfg.rrf_k + rank)
-    for rank, r in enumerate(graph_rows or [], 1):
-        ch = get(r)
+    for rank, _, ch in ranked(graph_rows, fusion.graph):
         ch.graph_rank = rank
-        ch.rrf += cfg.rrf_weight_graph / (cfg.rrf_k + rank)
-    # 05 근접성 보정·06 재순위 자리: 둘 다 꺼짐(켜면 Config 가 시작을 막음). 순서를 그대로 넘김
-    for ch in found.values():
-        ch.final = ch.rrf  # 개념 일치 가산점 자리(값 대기, F13)
+    for chunk_id, ch in found.items():
+        ch.rrf = ch.final = float(score[chunk_id])  # final: 개념 일치 가산점 자리(값 대기, F13)
     # 07 공식 사규 우선(2차 R1 → 7차 회신 1절: 동점일 때만): 곱하지 않고 RRF 가 같을 때만 source_tier 1 을 앞에.
     # benchmark 는 우선순위가 아니라 기본 검색에서 뺌
-    # ponytail: float 덧셈 순서로 생기는 1 ulp 차이를 동점으로 봄. RRF_K·RRF_WEIGHT_* 를 바꾸면 값 사이 최소 간격을 다시 잼
-    return sorted(found.values(), key=lambda c: (-round(c.final, 12), c.doc.source_tier != 1, c.chunk_id))[: cfg.result_top_n]
+    return sorted(found.values(), key=lambda c: (-score[c.chunk_id], c.doc.source_tier != 1, c.chunk_id))[: tuning.candidates.results]
 
 
 async def gather_or_cancel(*aws):
@@ -122,9 +123,11 @@ async def gather_or_cancel(*aws):
 
 async def wait_out(started: float, least_ms: int) -> None:
     """`started`(단조 시계)부터 적어도 `least_ms` 가 지난 때까지 기다림. 색인을 점수 순서로 읽는 찾기는 볼 수 없는 문서에 많은 낱말일수록
-    오래 걸려, 그 시간으로 못 보는 문서의 낱말을 짐작하지 못하게 함. 이보다 오래 걸린 찾기는 가리지 못함."""
+    오래 걸려, 그 시간으로 못 보는 문서의 낱말을 짐작하지 못하게 함. 이보다 오래 걸린 찾기는 가리지 못해 횟수를 셈."""
     if (left := started + least_ms / 1000 - time.monotonic()) > 0:
         await asyncio.sleep(left)
+    else:
+        metrics.search_over_min()
 
 
 async def _timed(ms: dict[str, int], step: str, call):
@@ -150,7 +153,8 @@ def _accepts_pack_kwarg(embedder: Embedder) -> bool:
 
 class KnowledgeEngine:
     def __init__(self, keyword: KeywordIndex, vector: VectorIndex, laws: LawIndex, graph: GraphStore,
-                 store, embedder: Embedder, cfg: Config):
+                 store, embedder: Embedder, cfg: Config, *, waits: bool = True):
+        """`waits=False` 는 찾기의 최소 시간을 끔: 시험과 걸린 시간을 재는 평가만 씀(환경 변수와 관리 API 로는 닿지 않음)."""
         self.keyword = keyword
         self.vector = vector
         self.laws = laws
@@ -158,19 +162,22 @@ class KnowledgeEngine:
         self.store = store
         self.embedder = embedder
         self.cfg = cfg
+        self.waits = waits
         self._embedder_accepts_pack = _accepts_pack_kwarg(embedder)
 
     async def retrieve(self, q: RetrievalQuery, who: Reader, *, today: date) -> RetrievalResult:
         """`today`(한국 날짜)는 현행 판 조건의 "오늘". 부르는 쪽이 요청마다 한 번 계산해 배지와 같은 값을 넘김(기본값 없음: 빠뜨리면 TypeError).
-        빨리 끝나도 `search_min_ms` 는 걸림(`wait_out`). 기다리는 동안 DB 연결을 쥐지 않고, 실패는 기다리지 않음."""
+        빨리 끝나도 `tuning.min_ms` 는 걸림(`wait_out`). 기다리는 동안 DB 연결을 쥐지 않고, 실패는 기다리지 않음."""
         started = time.monotonic()
         result = await self._retrieve(q, who, today)
         result.trace.ms["total"] = round((time.monotonic() - started) * 1000)  # 기다린 시간은 뺌
-        await wait_out(started, self.cfg.search_min_ms)
+        metrics.stages(result.trace.ms)
+        if self.waits:
+            await wait_out(started, q.tuning.min_ms)
         return result
 
     async def _retrieve(self, q: RetrievalQuery, who: Reader, today: date) -> RetrievalResult:
-        cfg = self.cfg
+        tuning, fusion = q.tuning, q.tuning.fusion
         packs = active_packs(who.ctx, q.include_benchmark)
         flt = access_filter(who, packs, today, dept_filter=q.dept_filter, doc_types=q.doc_types,
                             doc_ids=q.doc_ids, gate=q.gate)
@@ -180,15 +187,17 @@ class KnowledgeEngine:
         dictionary = ontology.current()
         tokens = tokenize_ko(q.text)
         concepts = usable_concepts(who, dictionary.concepts, packs)
-        matched, kw_tokens, related = expand(tokens, concepts, dictionary.fingerprint, cfg.ontology_expansion_enabled,
-                                             cfg.ontology_expansion_max_tokens, cfg.ontology_expansion_limit)
+        matched, kw_tokens, related = expand(tokens, concepts, dictionary.fingerprint, tuning.expansion.mode != "off",
+                                             tuning.expansion.tokens, tuning.expansion.concepts)
+        # 비중이 0 인 채널은 부르지도 합치지도 않음(그래프는 아래에서)
+        hierarchical = tuning.expansion.mode == "hierarchical"
+        if hierarchical and not fusion.expansion:
+            kw_tokens = kw_tokens[: len(tokens)]
+        if hierarchical and not fusion.related_documents:
+            related = []
         orig_query = " ".join(tokens)
         query = " ".join(t.token for t in kw_tokens)
-        hierarchical = cfg.ontology_expansion_mode == "hierarchical"
-        exp_only_query = (
-            " ".join(t.token for t in kw_tokens if t.source != "query")
-            if hierarchical and cfg.ontology_expansion_enabled else ""
-        )
+        exp_only_query = " ".join(t.token for t in kw_tokens if t.source != "query") if hierarchical else ""
 
         # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
         # law_text 가 따로 주어지면(멀티턴 rule_rewrite 폴백) 법령 검색만 원 질문 텍스트·임베딩을 씀
@@ -197,25 +206,24 @@ class KnowledgeEngine:
         law_query = orig_query if q.law_text is None else " ".join(tokenize_ko(q.law_text))
         law_vec = (
             vec
-            if (not q.with_laws or q.law_text is None)
+            if (q.law_min is None or q.law_text is None)
             else asyncio.ensure_future(self._embed(q.law_text, pack=who.ctx.active_pack))
         )
         exp_hits: list[KeywordHit] = []
         related_hits: list[KeywordHit] = []
         try:
-            found = await _timed(ms, "versions", self._by_version(flt)) if flt.scope.split else flt  # 후보를 찾는 조건. 채우기와 그래프는 `flt`
+            found = await _timed(ms, "versions", self._by_version(flt))  # 후보를 찾는 조건. 채우기와 그래프는 `flt`
             if hierarchical:
                 keyword_hits, exp_hits, related_hits, vector_hits, laws = await gather_or_cancel(
-                    _timed(ms, "keyword", self._keyword(found, orig_query, [])),
+                    _timed(ms, "keyword", self._keyword(found, orig_query, [], tuning.candidates.keyword)),
                     (self._keyword_lane("확장 질의 키워드 검색 실패, 원본 결과만 씀",
-                                        self.keyword.search, found, exp_only_query, cfg.keyword_top_k)
+                                        self.keyword.search, found, exp_only_query, tuning.candidates.keyword)
                      if exp_only_query else asyncio.sleep(0, [])),
                     (self._keyword_lane("대표 사규 조회 실패, 키워드 결과만 씀",
                                         self.keyword.representative, found, related, orig_query)
-                     if (cfg.ontology_expansion_enabled and related and cfg.rrf_weight_related_docs > 0)
-                     else asyncio.sleep(0, [])),
-                    _timed(ms, "vector", self._vector(vec, found, cfg.vector_top_k)),
-                    self._laws(law_query, law_vec, today) if q.with_laws else asyncio.sleep(0, []),
+                     if related else asyncio.sleep(0, [])),
+                    _timed(ms, "vector", self._vector(vec, found, tuning.candidates.vector)),
+                    self._laws(law_query, law_vec, today, q) if q.law_min is not None else asyncio.sleep(0, []),
                 )
                 # 확장 · 대표 사규는 원본을 돕는 몫: 그 목록만 비움. 원본이 죽으면 평면 모드처럼 채널 실패(벡터만)
                 if keyword_hits is None:
@@ -223,8 +231,9 @@ class KnowledgeEngine:
                 exp_hits, related_hits = exp_hits or [], related_hits or []
             else:
                 keyword_hits, vector_hits, laws = await gather_or_cancel(
-                    _timed(ms, "keyword", self._keyword(found, query, related)), _timed(ms, "vector", self._vector(vec, found, cfg.vector_top_k)),
-                    self._laws(law_query, law_vec, today) if q.with_laws else asyncio.sleep(0, []))
+                    _timed(ms, "keyword", self._keyword(found, query, related, tuning.candidates.keyword)),
+                    _timed(ms, "vector", self._vector(vec, found, tuning.candidates.vector)),
+                    self._laws(law_query, law_vec, today, q) if q.law_min is not None else asyncio.sleep(0, []))
         finally:
             vec.cancel()  # 다 끝났으면 아무 일 없음. 실패·취소면 임베딩 기다림을 멈춤
             if law_vec is not vec:
@@ -257,18 +266,12 @@ class KnowledgeEngine:
         kw_set = {t.token for t in kw_tokens}
         graph_rows: list[dict] = []
         # 키워드·벡터 상위 문서의 앞뒤 단계를 셋째 목록으로. 키워드 장애 시 representative 연쇄 503 방지 강등
-        if q.strategy == "graph_hybrid" and not keyword_failed:
-            first_stage = (
-                fuse(keyword_rows, vector_rows, kw_set, cfg, expansion_rows=exp_rows, related_rows=related_rows)
-                if hierarchical else fuse(keyword_rows, vector_rows, kw_set, cfg)
-            )
+        if q.strategy == "graph_hybrid" and fusion.graph and not keyword_failed:
+            first_stage = fuse(keyword_rows, vector_rows, kw_set, tuning, expansion_rows=exp_rows, related_rows=related_rows)
             seeds = list(dict.fromkeys(c.doc.doc_id for c in first_stage))
             graph_query = (orig_query or exp_only_query) if hierarchical else query
-            graph_rows = await _timed(ms, "graph", self._graph(flt, seeds[: cfg.graph_seed_docs], graph_query, hydrated))
-        chunks = (
-            fuse(keyword_rows, vector_rows, kw_set, cfg, graph_rows, expansion_rows=exp_rows, related_rows=related_rows)
-            if hierarchical else fuse(keyword_rows, vector_rows, kw_set, cfg, graph_rows)
-        )
+            graph_rows = await _timed(ms, "graph", self._graph(flt, GraphSeed(seeds[: tuning.graph.seed_documents], graph_query, tuning.graph.hops), hydrated))
+        chunks = fuse(keyword_rows, vector_rows, kw_set, tuning, graph_rows, expansion_rows=exp_rows, related_rows=related_rows)
         kw_hit_count = (
             len({r["chunk_id"] for r in (*keyword_rows, *exp_rows, *related_rows)})
             if hierarchical else len(keyword_rows)
@@ -279,16 +282,17 @@ class KnowledgeEngine:
         return RetrievalResult(chunks, concepts_out, trace, status, top1, laws)
 
     async def _by_version(self, flt: AccessFilter) -> AccessFilter:
-        """볼 수 있는 현행 판이 적으면 그 번호로 찾는 조건, 많으면 받은 조건 그대로."""
+        """볼 수 있는 현행 판이 적으면 그 번호로 찾는 조건, 많으면 받은 조건 그대로. 열람 조건으로 바로 찾으면 DB 가 낱말마다의 통계(못 보는 문서의 낱말도 듦)로
+        색인 차례와 "볼 수 있는 조각마다 점수 매기기" 사이를 오가, 못 보는 낱말 하나로 걸린 시간이 수백 ms 바뀜(실측). 번호로 좁히면 그 일이 없음."""
         ids = await self.store.visible_versions(flt, FEW_VERSIONS + 1)
         return replace(flt, version_ids=tuple(ids)) if len(ids) <= FEW_VERSIONS else flt
 
-    async def _keyword(self, flt: AccessFilter, query: str, related: list[str]) -> list[KeywordHit] | None:
+    async def _keyword(self, flt: AccessFilter, query: str, related: list[str], k: int) -> list[KeywordHit] | None:
         """원본 질의 키워드 검색. 실패면 None(키워드 채널 실패). 대표 사규만 실패하면 원본 결과 유지."""
         if not query:
             return []
         hits = await self._keyword_lane("키워드 검색 실패, 벡터 채널만 씀",
-                                        self.keyword.search, flt, query, self.cfg.keyword_top_k)
+                                        self.keyword.search, flt, query, k)
         if hits is None:
             return None
         have = {h.doc_id for h in hits}
@@ -305,6 +309,7 @@ class KnowledgeEngine:
         except IndexUnavailable as e:
             code = type(e.__cause__ or e).__name__
             log.warning("%s: %s", what, code, extra={"event": "search.keyword_fallback", "code": code})
+            metrics.search_fallback("keyword")
             return None
 
     async def _embed(self, text: str, *, pack: str | None = None, question_text: str | None = None) -> list[float] | None:
@@ -319,11 +324,13 @@ class KnowledgeEngine:
                 if self._embedder_accepts_pack
                 else asyncio.to_thread(self.embedder.embed_query, text)
             )
-            return await asyncio.wait_for(coro, self.cfg.embed_timeout_s)
+            with metrics.embedding():
+                return await asyncio.wait_for(coro, self.cfg.embed_timeout_s)
         except Exception as e:
             # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만. 요청마다 남아 traceback 도 뺌
             log.warning("임베딩 실패, 키워드 채널만 씀: %s", type(e).__name__,
                         extra={"event": "search.fallback", "code": type(e).__name__})
+            metrics.search_fallback("embedding")
             return None
 
     async def _vector(self, vec: asyncio.Future, flt: AccessFilter, k: int) -> list[VectorHit] | None:
@@ -337,6 +344,7 @@ class KnowledgeEngine:
             code = type(e.__cause__ or e).__name__
             log.warning("벡터 검색 실패, 키워드 채널만 씀: %s", code,
                         extra={"event": "search.fallback", "code": code})
+            metrics.search_fallback("vector")
             return None
 
     async def _law_vector(self, vec: asyncio.Future, today: date) -> list[LawRow] | None:
@@ -344,7 +352,7 @@ class KnowledgeEngine:
         v = await asyncio.shield(vec)
         return None if v is None else await self.laws.vector(today, v, LAW_TOP_K)
 
-    async def _laws(self, query: str, vec: asyncio.Future, today: date) -> list[RelatedLaw]:
+    async def _laws(self, query: str, vec: asyncio.Future, today: date, q: RetrievalQuery) -> list[RelatedLaw]:
         """관련 법령(참고, 경계 계약 4.15). 법령은 열람 제한이 없어 누구에게나 같아야 하므로 열람 조건도 질의 확장(요청자마다 다름)도
         쓰지 않고 이번 질의의 토큰만. 근거 부족 판정·사내 결과에는 들어가지 않음.
         참고 칸이라 법령 색인의 일시 장애(`IndexUnavailable`)만 빈 목록으로 줄이고 사내 결과는 그대로 냄(백엔드 결정)."""
@@ -356,21 +364,22 @@ class KnowledgeEngine:
             # 예외 글은 남기지 않음(logs.py). 종류만. reason_codes 에는 더하지 않음(명세에 없는 값)
             code = type(e.__cause__ or e).__name__
             log.warning("관련 법령 찾기 실패, 빈 목록으로: %s", code, extra={"event": "search.laws_failed", "code": code})
+            metrics.search_fallback("law")
             return []
-        return fuse_laws(keyword_rows, vector_rows, self.cfg.rrf_k, self.cfg.snippet_chars, self.cfg.insufficient_cosine_min)
+        return fuse_laws(keyword_rows, vector_rows, q.tuning, q.law_min)
 
-    async def find_laws(self, text: str, *, pack: str, on: date, k: int) -> tuple[list[LawRow], Status]:
-        """조문 찾기(조회 API): `on` 에 시행 중인 판의 조각을 순위대로, 바뀌지 않는 번호가 있는 법만. 관련 법령과 같은 채널과 노출 하한.
+    async def find_laws(self, q: LawQuery) -> tuple[list[LawRow], Status]:
+        """조문 찾기(조회 API): `q.on` 에 시행 중인 판의 조각을 순위대로, 바뀌지 않는 번호가 있는 법만. 관련 법령과 같은 채널과 노출 하한(`similarity_min`).
         채널 하나가 죽으면 남은 것으로, 둘 다 죽으면 `IndexUnavailable`(문서 검색과 같음)."""
         async def by_vector() -> list[LawRow] | None:
-            vector = await self._embed(text, pack=pack)
-            return None if vector is None else await self.laws.vector(on, vector, k, numbered=True)
+            vector = await self._embed(q.text, pack=q.pack)
+            return None if vector is None else await self.laws.vector(q.on, vector, q.k, numbered=True)
         keyword_rows, vector_rows = await gather_or_cancel(
-            self._law_lane(self.laws.keyword(on, " ".join(tokenize_ko(text)), k, numbered=True)), self._law_lane(by_vector()))
+            self._law_lane(self.laws.keyword(q.on, " ".join(tokenize_ko(q.text)), q.k, numbered=True)), self._law_lane(by_vector()))
         if keyword_rows is None and vector_rows is None:
             raise IndexUnavailable("모든 법령 검색 채널을 사용할 수 없습니다")
         status = Status(keyword_rows is None or vector_rows is None, ("EMBEDDING_UNAVAILABLE",) if vector_rows is None else ())
-        return rank_laws(keyword_rows or [], vector_rows, self.cfg.rrf_k, self.cfg.insufficient_cosine_min), status
+        return rank_laws(keyword_rows or [], vector_rows, q.rrf_k, q.similarity_min), status
 
     async def _law_lane(self, call) -> list[LawRow] | None:
         try:
@@ -378,9 +387,10 @@ class KnowledgeEngine:
         except IndexUnavailable as e:
             code = type(e.__cause__ or e).__name__
             log.warning("법령 채널 하나 실패, 남은 채널만 씀: %s", code, extra={"event": "search.fallback", "code": code})
+            metrics.search_fallback("law")
             return None
 
-    async def _graph_meta(self, flt: AccessFilter, doc_ids: list[str]) -> dict[str, dict]:
+    async def _graph_meta(self, flt: AccessFilter, doc_ids: list[str], hops: int) -> dict[str, dict]:
         """문서 ID → 협업 그래프 메타(볼 수 있는 현행 문서만, 그래프가 있는 것만).
         외부 그래프 어댑터가 준 명제도 `assertion_id` 로 PG 원본(`verify_assertions`)에서 직접 검증합니다(P0-3)."""
         if not doc_ids:
@@ -390,27 +400,28 @@ class KnowledgeEngine:
             return {}
         seeds = [d for d in dict.fromkeys(doc_ids) if d in docs]
         edges, blocked = await collect_graph_edges(
-            self.graph, self.store, flt, seeds, self.cfg.graph_budget,
+            self.graph, self.store, flt, seeds, self.cfg.graph_budget(hops),
         )
         if not edges:
             return {}
         metas = {
             doc_id: build_graph_meta(
-                doc_id, title, edges, max_hops=self.cfg.graph_max_hops, blocked_intermediates=blocked
+                doc_id, title, edges, max_hops=hops, blocked_intermediates=blocked
             )
             for doc_id, title in docs.items()
         }
         return {d: m for d, m in metas.items() if m}
 
-    async def _graph(self, flt: AccessFilter, seeds: list[str], query: str, hydrated: dict[str, dict]) -> list[dict]:
+    async def _graph(self, flt: AccessFilter, seed: GraphSeed, hydrated: dict[str, dict]) -> list[dict]:
         """그래프 채널(설계 §4.2 5번): 상위 문서(씨앗) 자신과 그 앞뒤 단계 문서마다 대표 청크. 공용 조건(`flt`)을
         통과한 문서만. 아직 안 채운 대표 청크만 원본 저장소에서 한 번 더 채웁니다."""
-        metas = await self._graph_meta(flt, seeds) if seeds else {}
-        docs = list(dict.fromkeys([*seeds, *(d for seed in seeds for d in _step_doc_ids(metas.get(seed, {})))]))
+        seeds = list(seed.doc_ids)
+        metas = await self._graph_meta(flt, seeds, seed.hops) if seeds else {}
+        docs = list(dict.fromkeys([*seeds, *(d for s in seeds for d in _step_doc_ids(metas.get(s, {})))]))
         if not docs:
             return []
         hits = await self._keyword_lane("그래프 대표 청크 조회 실패, 그래프 채널 생략",
-                                        self.keyword.representative, flt, docs, query)
+                                        self.keyword.representative, flt, docs, seed.query)
         if hits is None:
             return []
         missing_ids = list(dict.fromkeys(h.chunk_id for h in hits if h.chunk_id not in hydrated))
@@ -456,17 +467,17 @@ class KnowledgeEngine:
         rows = await self.store.review_rows(who, active_packs(who.ctx, True), doc_ids, today)
         return {r["doc_id"] for r in rows if review_overdue(r, cycle, today)}
 
-    async def discoverable_hints(self, q: str, who: Reader, *, today: date) -> list[DiscoverHint]:
+    async def discoverable_hints(self, q: str, who: Reader, *, today: date, tuning: SearchTuning) -> list[DiscoverHint]:
         """볼 수 없는 공개 표시 문서 중 제목이 질의와 겹치는 것(설계 §3). user·ACTIVE 가 아니면 빈 목록."""
         packs = active_packs(who.ctx, False)
         if hidden_predicate(who, packs, today) is None:
             return []
         dictionary = ontology.current()
         concepts = usable_concepts(who, dictionary.concepts, packs)
-        # 제목 매칭은 스위치와 관계없이 늘 동의어로 넓힘(설계 §3, 6차 11번 연봉 ↔ 급여). ONTOLOGY_EXPANSION_ENABLED 는
+        # 제목 매칭은 스위치와 관계없이 늘 동의어로 넓힘(설계 §3, 6차 11번 연봉 ↔ 급여). `expansion.mode` 의 `off` 는
         # R3 기준값을 확장 없이 잰 찾기(retrieve)를 지키는 것이고, 이 안내는 R3 판정에 쓰이지 않음. 개념 수 상한도 찾기에만 걸고
         # 여기서는 맞은 개념 모두로 넓힘(안내 재현율을 낮출 이유가 없음)
-        _, kw, _ = expand(tokenize_ko(q), concepts, dictionary.fingerprint, True, self.cfg.ontology_expansion_max_tokens, None)
+        _, kw, _ = expand(tokenize_ko(q), concepts, dictionary.fingerprint, True, tuning.expansion.tokens, None)
         qset = {t.token for t in kw}
         if not qset:
             return []
@@ -475,17 +486,17 @@ class KnowledgeEngine:
             overlap = len(qset & set(_term_tokens(r["title"], dictionary.fingerprint)))  # 제목 토큰은 제목·사전 지문으로 캐시
             if overlap:
                 hits.append((-overlap, r["doc_id"], DiscoverHint(r["doc_id"], r["title"], r["dept_name"], r["dept_owner"])))
-        return [h[2] for h in sorted(hits)][: self.cfg.discover_hint_limit]
+        return [h[2] for h in sorted(hits)][: tuning.display.hidden_notices]
 
-    async def procedure_graph(self, doc_ids: list[str], who: Reader, *, today: date,
-                              gate: Gate) -> list[GraphItem]:
-        """요청 문서(볼 수 있는 현행 문서만)의 협업 그래프(설계 §5). 가리키는 문서는 한 번에 조회."""
+    async def procedure_graph(self, query: GraphQuery, who: Reader, *, today: date) -> list[GraphItem]:
+        """요청 문서(볼 수 있는 현행 문서만)의 앞뒤 `hops` 단계 협업 그래프(설계 §5). 가리키는 문서는 한 번에 조회."""
+        doc_ids = list(query.doc_ids)
         packs = active_packs(who.ctx, False)
-        scope = authorization_scope(who, packs, today, gate=gate)
-        metas = await self._graph_meta(AccessFilter(scope, SearchCriteria()), doc_ids)
+        scope = authorization_scope(who, packs, today, gate=query.gate)
+        metas = await self._graph_meta(AccessFilter(scope, SearchCriteria()), doc_ids, query.hops)
         targets = set().union(*map(_referenced_ids, metas.values()))
         visible, owners, titles = (
-            await self.store.graph_targets(who, packs, sorted(targets), today, gate=gate)
+            await self.store.graph_targets(who, packs, sorted(targets), today, gate=query.gate)
             if targets else ({}, {}, {}))
         shown = {d: filter_graph(d, metas[d], visible, owners, titles) for d in doc_ids if metas.get(d)}
         return [GraphItem(d, meta) for d, meta in shown.items() if meta]

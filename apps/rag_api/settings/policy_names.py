@@ -10,8 +10,8 @@ from rag_shared.policy_settings.document_view_permissions import VIEW_WORDS
 from rag_shared.policy_settings.roles import GRADE_A_WORDS, RolesPolicy
 
 PERMISSION_KEYS = tuple(key for key in KEYS if key.endswith("_permissions"))  # 규칙에 "누가"를 적는 설정. 이름으로 골라 새 권한 설정도 저절로 듦
-_NAMES_DEPTS = (*PERMISSION_KEYS, "roles")
-_WRITES_ROLES = (*PERMISSION_KEYS, "admin_features", "ontology_policy")  # 역할 이름을 가리키는 설정
+_NAMES_DEPTS = (*PERMISSION_KEYS, "roles", "answer_texts")
+_WRITES_ROLES = (*PERMISSION_KEYS, "ontology_policy")  # 역할 이름을 가리키는 설정
 NAMES_ROLES = (*_WRITES_ROLES, "roles")
 _IN_USE_SQL = """
 SELECT upper(role) AS role, count(*) AS accounts FROM user_account
@@ -41,16 +41,17 @@ def _named_depts(value: Mapping[str, Any]) -> Named:
         yield from _listed(f"{at}.allowed_depts", row.get("allowed_depts"), VIEW_WORDS)
     for name, role in value.get("roles", {}).items():
         yield from _listed(f"value.roles.{name}.grade_a", role.get("grade_a"), GRADE_A_WORDS)
+    yield from _listed("value.legal_disclaimer.depts", value.get("legal_disclaimer", {}).get("depts"))
 
 
 def _named_roles(value: Mapping[str, Any]) -> Named:
-    """규칙의 "누가"와 `account_permissions` 의 역할, `admin_features` · `ontology_policy` 의 역할 목록(신고 검수는 역할 → 범위의 표)."""
+    """규칙의 "누가"와 `account_permissions` 의 역할, `ontology_policy` 의 역할 목록."""
     for at, row in _lines(value):
         yield from _listed(f"{at}.who.roles", row["who"]["roles"])
         yield from _listed(f"{at}.roles", row.get("roles"))
     for feature, setting in value.items():
         if isinstance(setting, dict) and "roles" in setting:
-            yield from _listed(f"value.{feature}.roles", list(setting["roles"]))
+            yield from _listed(f"value.{feature}.roles", setting["roles"])
 
 
 async def check_depts(conn, key: str, value: Mapping[str, Any]) -> None:

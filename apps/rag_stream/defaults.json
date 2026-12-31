@@ -1,0 +1,12 @@
+{
+  "anomaly_rules": {
+    "keep_days": 90,
+    "ingestion_stuck": {"enabled": true, "seconds": {"markdown": 300, "converted": 360, "batch": 1800}},
+    "restore_stuck": {"enabled": true, "seconds": 300},
+    "grade_a_probe": {"enabled": true, "minutes": 5, "count": 5},
+    "mass_document_view": {"enabled": true, "minutes": 10, "count": 30, "levels": ["A", "B"], "other_depts": true},
+    "mass_answer_view": {"enabled": true, "minutes": 10, "count": 30, "levels": ["A", "B"]},
+    "feedback_spike": {"enabled": true, "minutes": 1440, "count": 10}
+  },
+  "answer_record": {"mode": "all", "pending_hours": 24, "keep_days": 90}
+}

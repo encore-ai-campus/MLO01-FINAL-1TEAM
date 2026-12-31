@@ -8,6 +8,7 @@ from uuid import UUID
 
 import asyncpg
 from fakes import settings_snapshot
+from feature_rules import feature_rules
 import pytest
 from integration_accounts import ISOLATED_LOGIN
 from test_api_feedback import HEADER, add_version
@@ -17,7 +18,6 @@ from rag_api import main
 from rag_api.feedback import review
 from rag_shared.auth_context import get_auth_context
 from rag_shared.current_version import KST
-from rag_shared.policy_settings import parse_setting
 from rag_shared.rate_limits import RateLimiter
 
 LIST = "/admin/v1/feedback"
@@ -239,8 +239,7 @@ def test_review_scope_acl_snapshot_and_minimum_select(monkeypatch):
                         "chunk_id": chunk_id, "doc_id": None, "title": None, "dept_owner": None,
                     }
                 # 설정으로 EMPLOYEE 를 own_dept 로 열면 역할 이름과 상관없이 자기 부서 신고만(P1-1)
-                app.state.settings_snapshot = settings_snapshot(departments={}, admin_features=parse_setting(
-                    "admin_features", {"feedback_review": {"roles": {"EMPLOYEE": {"scope": "own_dept"}}}}))
+                app.state.settings_snapshot = settings_snapshot(departments={}, feature_permissions=feature_rules(("EMPLOYEE", "own_dept", ["review_feedback"])))
                 ctx = manager.model_copy(update={"role": "EMPLOYEE"})
                 employee_rows, _ = await fetch()
                 assert set(employee_rows) == {mixed, old_only, off_only}

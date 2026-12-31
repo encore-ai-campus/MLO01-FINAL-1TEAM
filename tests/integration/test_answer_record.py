@@ -22,6 +22,7 @@ from rag_api.audit import later
 from rag_api.audit.later import drain
 from rag_api.knowledge_engine import engine as engine_module
 from rag_api.knowledge_engine.ports import IndexUnavailable
+from rag_api.qa.evidence import Judged, Piece
 from rag_api.shared.llm import LLMFailed
 from rag_shared.auth_context import get_auth_context
 from rag_shared.policy_settings import DEFAULTS
@@ -424,10 +425,7 @@ def test_judgments_assembled_by_a_company_fit_the_record(app_account, monkeypatc
               ("coverage_union_min", 0.5, 0.5)]
     made = [{"piece": name, "value": value, "min": least} for name, value, least in pieces]
 
-    def judge(*args, note, **kwargs):
-        note.update(chunks=5, pieces=list(made))
-        return False
-    monkeypatch.setattr("rag_api.knowledge_engine.term_stats.insufficient", judge)
+    monkeypatch.setattr("rag_api.qa.service.judge", lambda *args, **kwargs: Judged(False, 5, tuple(Piece(*p) for p in pieces)))
 
     async def run(client, conn):
         _, kept = await rows(conn, (await ask(client))["trace_id"])

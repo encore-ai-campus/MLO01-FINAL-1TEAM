@@ -1,7 +1,7 @@
 """신고 처리 PATCH(`api/feedback.md` 5절, 9경로 계획 B.2): 처리 상태 · 처리 메모 · Golden QA 후보 표시.
 
 신고 행을 잠그고 바뀐 열만 한 문장으로 씀(`column_update`). 처리 4열 권한이 서버 DB 에 아직 없으면 그 문장만 503 이고
-트랜잭션이 되돌아가 변경 · 감사가 없음. 처리 자체는 감사하지 않고, 응답 근거의 거부 감사만 커밋 뒤에 씀(상세와 같은 규칙).
+트랜잭션이 되돌아가 변경 · 감사가 없음. 처리 자체는 감사하지 않고, 응답 근거의 열람 · 거부 감사만 커밋 뒤에 씀(상세와 같은 함수).
 """
 from datetime import datetime
 from uuid import UUID
@@ -71,6 +71,6 @@ async def update_feedback(pool, feedback_id: UUID, body: FeedbackUpdateRequest, 
         changes |= golden_changes(row, body.is_golden_candidate, loaded.cited, at)
         where = Sql("feedback_id = $? AND created_at = $?", (row["feedback_id"], row["created_at"]))
         row |= await update_changed(conn, RowUpdate("answer_feedback", where, "신고 처리", caller.trace_id), row, changes)
-    detail.audit_denials(pool, loaded, caller)
+    detail.audit_reading(pool, loaded, caller)
     return FeedbackUpdateResponse(**detail.detail_fields(loaded, caller.departments, caller.hide_levels), warnings=warnings,
                                   trace_id=caller.trace_id)

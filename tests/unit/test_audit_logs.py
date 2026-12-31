@@ -8,6 +8,7 @@ import asyncpg
 import pytest
 from asgi_client import request
 from fakes import settings_snapshot
+from feature_rules import without
 
 from rag_api.audit import view
 from rag_api.auth.context import AuthContext
@@ -16,6 +17,7 @@ from rag_api.contracts.common import ApiError, cursor_time
 from rag_api.main import create_app
 from rag_shared import audit
 from rag_shared.current_version import KST, kst_range_unconvertible
+from rag_shared.policy.document_view import reader
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 NOW = datetime(2026, 12, 20, 3, tzinfo=UTC)
@@ -278,15 +280,48 @@ def test_admin_only_and_audit_refusal_is_503(path):
     assert (res.status_code, res.json()["error"]["code"]) == (401, "UNAUTHENTICATED")
     res = request(app_with(None, role="DEPT_MANAGER"), "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
     assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
-    off = app_with(conn := FakeConn([row(1)]))  # 설정 admin_features.audit_logs.roles 를 비워 끈 기능: ADMIN 도 403, 감사 없음
-    off.state.settings_snapshot = settings_snapshot(
-        admin_features=parse_setting("admin_features", {"audit_logs": {"roles": []}}))
+    off = app_with(conn := FakeConn([row(1)]))  # 설정에 view_audit 의 줄이 없음: ADMIN 도 403, 감사 없음
+    off.state.settings_snapshot = settings_snapshot(feature_permissions=without("view_audit"))
     res = request(off, "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
     assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED") and conn.audits == []
     conn = FakeConn([row(1)], fail=asyncpg.InsufficientPrivilegeError("denied"))
     res = request(app_with(conn), "GET", path, params={"from": "2026-12-01", "to": "2026-12-02"})
     assert (res.status_code, res.json()["error"]["code"]) == (503, "SERVICE_UNAVAILABLE")
     assert conn.queries == [] and conn.outcome == "rollback"
+
+
+def test_details_go_only_to_people_who_pass_or_see_every_document():
+    """시스템 관리자 · 전사 관리자(19차 83줄)와 A급까지 모두 보는 사람. 모든 부서를 봐도 A급이 닫혀 있으면 아님."""
+    every = {"rules": [{"who": {"roles": ["EMPLOYEE"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}
+    roles = {"roles": {**DEFAULTS["roles"].model_dump(mode="json", exclude_defaults=True)["roles"], "AUDITOR": {"name": "감사", "grade_a": "all"}}}
+
+    def allowed(role, views=None, roles=None):
+        ctx = AuthContext(principal_type="user", user_id=ADMIN, status="ACTIVE", role=role, dept_code="FIN", active_pack="it_service", snapshot_at=NOW)
+        return view.reads_details(reader(ctx, parse_setting("document_view_permissions", views) if views else DEFAULTS["document_view_permissions"], parse_setting("roles", roles) if roles else DEFAULTS["roles"]))
+    assert [allowed(role) for role in ("ADMIN", "COMPANY_ADMIN", "DEPT_MANAGER", "EMPLOYEE")] == [True, True, False, False]
+    assert not allowed("EMPLOYEE", every) and not allowed("AUDITOR", None, roles)
+    assert allowed("AUDITOR", every | {"rules": [{"who": {"roles": ["AUDITOR"]}, "allowed_depts": "all"}]}, roles)
+
+
+@pytest.mark.parametrize("path", [LIST, EXPORT])
+def test_without_the_details_only_the_way_and_the_request_are_left(path, monkeypatch):
+    """감사 담당(사원급): 문서 번호 · 사유 · 앞뒤 값이 없고, 문서 번호나 까닭으로는 찾지 못함(찾아지는지로 있는지 알게 됨). 403 이면 조회 기록도 없음."""
+    monkeypatch.setattr(view, "reads_details", lambda who: False)
+    secret = row(1, action="doc_acl_update") | {"detail_json": json.dumps({"doc_id": "HR-A-1", "reason": "희망퇴직 명단", "via": "review", "trace_id": "adm-x", "before": {"allowed_depts": ["HR"]}, "job_id": 3, "other_dept": False})}
+    odd = row(2) | {"detail_json": json.dumps({"via": {"doc_id": "HR-A-1"}, "trace_id": None})}
+    conn, day = FakeConn([secret, odd]), {"from": "2026-12-01", "to": "2026-12-02"}
+    res = request(app_with(conn), "GET", path, params=day)
+    assert res.status_code == 200 and not [word for word in ("HR-A-1", "희망퇴직", "before", "job_id", "other_dept") if word in res.text]
+    if path == LIST:
+        assert [item["detail"] for item in res.json()["logs"]] == [{"via": "review", "trace_id": "adm-x", "detail_hidden": True}, {"detail_hidden": True}]
+        assert res.json()["logs"][0]["actor"]["name"] == "관리자" and res.json()["logs"][0]["action"] == "doc_acl_update"
+    else:
+        assert '""detail_hidden"": true' in res.text
+    conn = FakeConn([secret])
+    for query, field in (({"doc_id": "HR-A-1"}, "doc_id"), ({"doc_id": "NONE"}, "doc_id"), ({"reason": "grade_a_denied"}, "reason")):
+        res = request(app_with(conn), "GET", path, params=day | query)
+        assert (res.status_code, res.json()["error"]["code"], res.json()["error"]["field"]) == (403, "ROLE_REQUIRED", field)
+    assert conn.audits == [] and conn.queries == []
 
 
 def test_export_csv_bom_columns_formula_and_audit():

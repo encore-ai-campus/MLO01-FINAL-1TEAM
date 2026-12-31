@@ -12,15 +12,21 @@
 - 작업 폴더 하나가 실행 하나. `run.json` 에 설정과 시작 시각, 문항마다 `<문항>.jsonl`(이어 묻기는 `<문항>.after.<앞 문항>.jsonl`)에
   일어난 차례대로 한 줄씩: 질문 → 검색마다 → LLM 을 부를 때마다 → 최종 답 → 판정.
   판정 줄까지 있으면 끝난 문항. 다시 돌리면 끝난 문항은 건너뛰고, 멈춘 문항은 파일을 새로 써서 처음부터 다시 물음.
-  검색 줄의 유사도 · 덮음을 `run.json` 의 기준값(`insufficient_*` · `r3_*`)과 견주면 근거 부족으로 막힌 까닭이 나옴.
+  검색 줄의 유사도 · 덮음을 `run.json` 의 기준값(`answer_evidence`)과 견주면 근거 부족으로 막힌 까닭이 나옴. 판정 줄의 `judged` 는 그때 본 값과 기준.
   설정(코드·규칙·데이터 해시 포함)이 다르면 멈춤. 점수와 답변 파일(--ragas-export)은 같은 줄에서 만듦.
   한 폴더는 한 번에 하나만 돌릴 것(잠그지 않음).
 - 작업 폴더에는 질문 · 답변 · 청크의 원문이 들어가고 A급이 섞일 수 있음: 저장소 밖에서, 원문을 볼 수 있는 사람만 여는 폴더에 둘 것.
   결과 JSON 에는 문항 ID 단위 진단만 담음.
+- 넓히기를 켠 것과 끈 것을 견줄 때(--base): LLM 에 넘기는 글이 끔과 같은 문항은 다시 부르지 않고 끔의 답을 그대로 씀.
+- 되풀이(--repeats N): 작업 폴더 · 결과 · 답변 파일을 `.r1` … `.rN` 으로 따로 둠. --base 도 같은 번호의 것을 읽음.
+- 부르기 전에 세기(--dry-run): 찾기까지만 하고, 부를 답변의 수와 입력 토큰 어림을 찍음. LLM 은 부르지 않음. --ragas-export 를 함께 주면 답 자리를
+  지난 답의 길이만큼 채운 파일을 써서 `eval_ragas.py --dry-run` 이 채점의 수를 셀 수 있음.
 
 환경 변수: eval_retrieval.py 와 같음 + LLM_BASE_URL·LLM_MODEL 등(shared.config)
 사용: PYTHONPATH=apps:scripts python scripts/eval_qa.py <작업 폴더(저장소 밖)> [결과(기본 eval/results/qa_eval.json)]
-      [근거 부족 기준(기본 eval/results/retrieval_eval.json)]
+      [근거 부족 기준(기본 eval/results/retrieval_eval.json)] [--settings 회사 설정 JSON] [--expansion off|flat|hierarchical]
+      [--ragas-export 답변 파일] [--base 끔의 답변 파일] [--repeats N] [--ids 문항,…] [--skip-follow-up] [--dry-run]
+--settings 는 eval_retrieval.py 와 같은 파일이고, 없으면 재는 DB 에 저장된 값. 1단계 결과와 근거 판정의 설정이 다르면 멈춥니다.
 """
 import argparse
 import asyncio
@@ -34,15 +40,15 @@ import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 from dataclasses import fields
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import yaml
-from eval_retrieval import actor, load_meta, open_engine, outside_repo, visible
-from eval_versions import code_files, file_sha256, sha256, source_versions
+from eval_retrieval import EXPANSIONS, CachedEmbedder, Company, actor, dumped, load_meta, measured_settings, open_engine, outside_repo, searched, visible, widened
+from eval_versions import code_files, file_sha256, numbered, rough_tokens, sha256, source_versions
 
 from rag_api.contracts.qa import QARequest
 from rag_api.knowledge_engine import term_stats
@@ -52,11 +58,13 @@ from rag_api.qa.trail import AnswerTrail
 from rag_api.rules import values
 from rag_api.settings import departments
 from rag_api.shared.config import Config
-from rag_shared.current_version import KST
+from rag_shared.current_version import KST, today_kst
+from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_shared.policy.document_view import reader
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
 from rag_shared.policy_settings.roles import DEFAULT_ROLES
-from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings import DEFAULTS, reject_retired_env
+from rag_shared.policy_settings.answer_evidence import AnswerEvidence
 from rag_api.shared.llm import ApproveTransfer, LLMClient, LLMFailed
 from rag_api.shared.llm_options import origin
 from rag_api.shared.llm_transport import Transmission
@@ -73,6 +81,7 @@ ANSWER_EXPECTED_BEHAVIORS = frozenset({
 # answered 인데 근거에 답이 없다고 말하는 문장(4.3). ponytail: 문구 몇 가지만. 새 말투가 보이면 더함
 NO_ANSWER = re.compile(r"(명시|언급|기재|규정|나와|포함|제시)\s*(되어|돼)?\s*있지\s*않|확인할\s*수\s*없|알\s*수\s*없|"
                        r"(제공된|주어진)\s*(자료|근거|문서|정보)(에는|에서는)")
+DRY_ANSWER = "답" * 180  # 세기만 할 때 답 자리에 넣는 글. 지난 답 86개의 평균(한글 168자, 영문 · 숫자 101자)과 어림 토큰이 같음
 LOW_OVERLAP = 0.5  # 토큰 겹침이 이보다 낮은 문장을 목록으로
 
 
@@ -168,9 +177,10 @@ def provider_observations(rows):
     transmitted = [(kind, call) for kind, call in attempts if call.get("transport_s") is not None]
     valid = sum("answerable" in call for _, call in transmitted)
     failures = Counter(call["reason"] for _, call in attempts if "reason" in call)
+    reused = sum(bool(call.get("reused")) for _, call in attempts)
     validation = {
-        "ok": valid > 0, "sent": len(transmitted), "valid": valid,
-        "reason": "validated" if valid else ("no_valid_result" if transmitted else "no_transmissions"),
+        "ok": valid > 0 or (reused > 0 and not transmitted), "sent": len(transmitted), "valid": valid, "reused": reused,
+        "reason": "validated" if valid else "no_valid_result" if transmitted else "all_reused" if reused else "no_transmissions",
         "failures": dict(sorted(failures.items())),
     }
     main_latency = [call["transport_s"] for kind, call in transmitted if kind == "main"]
@@ -221,6 +231,8 @@ def _fp_reason(row: dict) -> str:
         return "r3_blocked"
     if row.get("case_status"):
         return "case_status"
+    if row.get("too_few_documents"):  # LLM 은 답했지만 인용한 문서가 회사가 더한 조건에 모자람
+        return "too_few_documents"
     llm = row.get("llm")
     if isinstance(llm, dict):
         if llm.get("answerable") is False:
@@ -311,6 +323,7 @@ def compute_deterministic_metrics(rows: list[dict], *, follow_up_summary: dict |
         "r3_blocked": 0,
         "answerable_false": 0,
         "all_sentences_dropped": 0,
+        "too_few_documents": 0,
         "case_status": 0,
         "other": 0,
     }
@@ -437,7 +450,8 @@ def summarize(rows: list[dict], ref: dict[str, bool], graph_ref: dict[str, bool]
         "follow_up": {"pairs": len(retry), "passed_r3": len(called),
                       "answerable_false": sum(r["llm"].get("answerable") is False for r in called),
                       "all_sentences_dropped": sum(r["llm"].get("answerable") is True and r["result"] == "insufficient_evidence"
-                                                   for r in called),
+                                                   and not r.get("too_few_documents") for r in called),
+                      "too_few_documents": sum(bool(r.get("too_few_documents")) for r in called),
                       "answered": sum(r["result"] == "answered" for r in called),
                       "fallback": sum(r["result"] == "fallback_excerpts" for r in called),
                       "by_question": {q: {"pairs": sum(r["id"] == q for r in called),
@@ -450,9 +464,11 @@ def summarize(rows: list[dict], ref: dict[str, bool], graph_ref: dict[str, bool]
 
 class Recording:
     """LLM 클라이언트를 감싸 문항마다 LLM 출력(answerable = status 가 answered 인지 · 문장별 인용 chunk_id, 글 없음) 또는 실패 코드를 남김.
-    받은 답 그대로는 `begin` 에 준 `write` 로 부를 때마다 한 줄씩 적음."""
-    def __init__(self, llm: LLMClient):
-        self.llm = llm
+    받은 답 그대로는 `begin` 에 준 `write` 로 부를 때마다 한 줄씩 적음.
+    `known`(보낸 글의 해시 → 받은 답)에 있는 글은 부르지 않고 그 답을 씀. `dry` 면 아무것도 부르지 않고 셈."""
+    def __init__(self, llm: LLMClient, *, known: dict[str, dict | None] | None = None, dry: bool = False):
+        self.llm, self.known, self.dry = llm, known or {}, dry
+        self.tokens = 0  # dry 로 센 입력 토큰
         self.begin(lambda type_, **fields: None)
 
     def begin(self, write: Callable[..., None]) -> None:
@@ -474,9 +490,14 @@ class Recording:
 
     async def parse(self, messages, schema, *, scope=None, **kwargs):
         transmission = Transmission()
-        call = {"purpose": scope.purpose if scope else None, "sent": self.sent, "prompt_sha": _fingerprint([messages, schema.__name__])}
+        sha = _fingerprint([messages, schema.__name__])
+        reused = sha in self.known
+        call = {"purpose": scope.purpose if scope else None, "sent": self.sent, "prompt_sha": sha, "reused": reused}
         try:
-            out = await self.llm.parse(messages, schema, scope=scope, transmission=transmission, **kwargs)
+            if self.dry:
+                self.tokens += 0 if reused else rough_tokens("".join(m["content"] for m in messages))
+                raise LLMFailed("LLM_UNAVAILABLE", "dry_run")
+            out = schema.model_validate(self.known[sha]) if reused else await self.llm.parse(messages, schema, scope=scope, transmission=transmission, **kwargs)
         except LLMFailed as e:
             if scope is None or scope.purpose != "qa_rewrite":
                 self.last = {"error": e.code, "reason": e.detail, "transport_s": transmission.latency_s}
@@ -485,28 +506,37 @@ class Recording:
         self.write("llm", **call, output=out.model_dump(mode="json"))
         if hasattr(out, "status") and hasattr(out, "answer"):
             self.last = {"answerable": out.status == "answered", "citations": [s.citations for s in out.answer],
-                         "transport_s": transmission.latency_s}
+                         "transport_s": transmission.latency_s} | ({"reused": True} if reused else {})
         return out
 
 
-async def ask(engine, llm, rules, names, qa_depts, case, prev, who, trail: AnswerTrail):
-    """한 문항을 qa.answer 로. LLM 에 넘기려고 고른 청크는 `trail.evidence` 에 들어감.
+def qa_settings(names, qa_depts, company: Company) -> service.QASettings:
+    return service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
+                              max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
+                              review_cycle=DEFAULTS["document_review_cycle"], evidence=company.evidence, texts=company.texts, tuning=company.tuning)
+
+
+async def ask(engine, llm, rules, settings: service.QASettings, case, prev, who, trail: AnswerTrail, today: date | None = None):
+    """한 문항을 qa.answer 로. 넘긴 근거 · 찾은 길 · 판정은 `trail` 에 들어감.
     평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2): `trail.denied` 는 보지 않음."""
-    settings = service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
-                                  max_question_chars=DEFAULTS["request_limits"].qa_question_max_chars, history=DEFAULTS["qa_history"],
-                                  review_cycle=DEFAULTS["document_review_cycle"])
     return await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                 QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
-                                who, f"qa-eval-{case['id']}", purpose="evaluation", trail=trail)
+                                who, f"qa-eval-{case['id']}", today, purpose="evaluation", trail=trail)
 
 
-def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path) -> dict:
+def same_judgment(config: dict, company: Company) -> bool:
+    """1단계 결과가 같은 찾기 · 판정 값으로 잰 것인지. 발췌 길이처럼 화면에만 쓰는 값은 달라도 됨."""
+    now = {"answer_evidence": dumped(company)["answer_evidence"], **searched(company.tuning)}
+    return {name: config.get(name) for name in now} == now
+
+
+def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path, company: Company) -> dict:
     safe = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.repr
             and f.name not in {"llm_base_url", "embed_base_url", "rules_path", "embed_tokenizer_path", "embed_reference_path"}}
     db = urlsplit(cfg.database_url)
     embed = urlsplit(cfg.embed_base_url)
     # Keep identity changes visible without copying keys, passwords or URL query values.
-    return safe | {
+    return safe | dumped(company) | {
         "generation_api": "messages" if cfg.llm_provider == "anthropic" else "chat_completions",
         "generation_origin": list(origin(cfg.llm_url)), "generation_destination_sha": _fingerprint(cfg.llm_url.rstrip("/")),
         "request_options": dict(cfg.llm_request_options),
@@ -555,40 +585,61 @@ def found_chunks(res) -> list[dict]:
             for i, c in enumerate(res.chunks, 1)]
 
 
-def evidence_scores(res, question: str, cfg: Config) -> dict:
-    """근거 부족 판정(`term_stats.insufficient`)이 보는 값. 덮음은 앞 질문을 뺀 이번 질문의 낱말로 잼."""
+def evidence_scores(res, question: str, rule: AnswerEvidence) -> dict:
+    """근거 부족 판정(`qa.evidence.judge`)이 보는 값. 덮음은 앞 질문을 뺀 이번 질문의 낱말로 잼."""
     tokens, stats = tokenize_ko(question), term_stats.current()
-    evidence = res.chunks[:cfg.qa_evidence_chunks]
-    return {"cosine": res.vector_top1_cosine, "coverage": term_stats.top_coverage(res, tokens, stats, cfg.insufficient_coverage_chunks),
-            # 아래 둘은 r3_mode 가 evidence_set 일 때 봄
+    evidence = res.chunks[:rule.evidence_chunks]
+    return {"cosine": res.vector_top1_cosine, "coverage": term_stats.top_coverage(res, tokens, stats, rule.coverage.chunks),
             "evidence_single_max": term_stats.top_coverage_chunks(evidence, tokens, stats),
             "evidence_union": term_stats.evidence_union_coverage(evidence, tokens, stats)}
 
 
-def build_ragas_record(events: list[dict], meta: dict[str, dict]) -> dict:
-    """끝난 문항의 줄에서 --ragas-export JSONL 1행. 저장소 밖 파일에만 기록하며 eval_ragas.py 가 A급 fail-closed 가드에 씀."""
+def build_ragas_record(events: list[dict], meta: dict[str, dict], *, condition: str, config_sha: str, dry: bool = False) -> dict:
+    """끝난 문항의 줄에서 --ragas-export JSONL 1행: 답변 글과 LLM 이 받은 조각(넘긴 순서 그대로), 그 가운데 인용한 것.
+    저장소 밖 파일에만 기록하며 eval_ragas.py 가 A급 fail-closed 가드에 씀."""
     question, answer, judged = events[0], events[-2], events[-1]
     expected_docs = question["expected_doc_ids"]
     points = question["expected_answer_points"]
     level = lambda doc_id: meta[doc_id].get("security_level") if doc_id in meta else None
-    cited = []
-    if answer["result"] == "answered":  # 근거는 마지막 검색에서 고름
-        found = {c["chunk_id"]: c for c in [e for e in events if e["type"] == "search"][-1]["chunks"]}
-        cited = [found[cid] for cid in judged["evidence_chunks"]]
+    searches = [e for e in events if e["type"] == "search"]
+    found = {c["chunk_id"]: c for c in searches[-1]["chunks"]} if searches else {}  # 근거는 마지막 검색에서 고름
+    sent = [found[cid] for cid in judged["sent"]]
+    calls = [{k: e[k] for k in ("prompt_sha", "output", "reused")} for e in events if e["type"] == "llm" and (dry or e["output"])]
+    asked = dry and bool(calls)
     return {
         "key": question["key"],
         "id": judged["id"],
+        "condition": condition,
+        "strategy": searches[-1]["strategy"] if searches else None,
         "behavior": judged["behavior"],
         "question": question["question"],
-        "answer_text": " ".join(s["text"] for s in answer["sentences"]),
-        "contexts": [c["content"] for c in cited],
+        "answer_text": DRY_ANSWER if asked else " ".join(s["text"] for s in answer["sentences"]),
+        "contexts": [c["content"] for c in sent],
+        "sent": judged["sent"],
+        "cited": judged.get("evidence_chunks", []),
         "reference": "\n".join(points),
         "expected_answer_points": points,
         "expected_docs": expected_docs,
-        "result": answer["result"],
-        "security_levels": [c["security_level"] if c["security_level"] is not None else level(c["chunk_id"].split("::")[0]) for c in cited],
+        "result": "dry_run" if asked else answer["result"],
+        "security_levels": [c["security_level"] if c["security_level"] is not None else level(c["chunk_id"].split("::")[0]) for c in sent],
         "expected_security_levels": [level(d) for d in expected_docs],
+        "calls": calls,  # 같은 글을 다시 부르지 않으려고
+        "reused": bool(calls) and all(c["reused"] for c in calls),
+        "config_sha": config_sha,
     }
+
+
+def comparable(config: dict) -> str:
+    """찾는 값과 1단계 결과만 다르고 나머지(코드 · 자료 · 모델 · 지시문)가 같은 실행인지의 해시."""
+    return _fingerprint({k: v for k, v in config.items() if k not in {*searched(DEFAULTS["search_tuning"]), "stage1_sha"}})
+
+
+def known_answers(base: Path, config_sha: str, dry: bool) -> dict[str, dict | None]:
+    """끔의 답변 파일에서 보낸 글의 해시 → 받은 답."""
+    rows = [json.loads(line) for line in outside_repo(base).read_text(encoding="utf-8").split("\n") if line]  # splitlines 는 원문의 U+2028 에서도 가름
+    if any(row["config_sha"] != config_sha for row in rows):
+        raise SystemExit(f"{base} 는 찾는 값 말고도 다른 것(코드 · 자료 · 모델 · 지시문)이 달라 그 답을 쓸 수 없습니다")
+    return {call["prompt_sha"]: call["output"] for row in rows for call in row["calls"] if dry or call["output"]}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -596,15 +647,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("work", nargs="?", type=Path, default=None, help="작업 폴더(저장소 밖). 질문 · 답변 · 청크의 원문이 들어감")
     parser.add_argument("out", nargs="?", type=Path, default=Path("eval/results/qa_eval.json"), help="평가 결과 JSON 경로")
     parser.add_argument("ref", nargs="?", type=Path, default=Path("eval/results/retrieval_eval.json"), help="1단계 검색 평가 JSON 경로")
-    parser.add_argument("--ragas-export", type=Path, default=None, help="RAGAS 입력 JSONL 내보내기 경로(저장소 밖)")
+    parser.add_argument("--ragas-export", type=Path, default=None, help="답변 글과 넘긴 조각 JSONL 경로(eval_ragas 의 입력, 저장소 밖)")
+    parser.add_argument("--expansion", choices=EXPANSIONS, default=None, help="설정에서 넓히기 방식만 바꿈")
+    parser.add_argument("--base", type=Path, default=None, help="끔의 답변 파일(--ragas-export). 넘기는 글이 같은 문항은 그 답을 씀")
+    parser.add_argument("--repeats", type=int, default=None, help="되풀이 수. 파일 이름에 .r1 … 을 붙여 따로 둠")
+    parser.add_argument("--ids", type=lambda raw: set(raw.split(",")), default=None, help="이 문항만 물음(쉼표로 이음). 같은 작업 폴더에서 이미 끝난 문항은 묻지 않고 결과와 답변 파일에 함께 넣음")
+    parser.add_argument("--skip-follow-up", action="store_true", help="이어 묻기 쌍을 돌리지 않음")
+    parser.add_argument("--today", type=date.fromisoformat, default=None, help="기준일 YYYY-MM-DD(기본 한국 오늘 날짜). LLM 에 넘기는 글에 들어, 견줄 실행은 같아야 함")
+    parser.add_argument("--embed-cache", type=Path, default=None, help="eval_retrieval.py 와 같은 임베딩 저장본(저장소 밖)")
+    parser.add_argument("--dry-run", action="store_true", help="LLM 을 부르지 않고 부를 수와 입력 토큰 어림만 셈")
+    parser.add_argument("--settings", type=Path, default=None, help="회사 설정 JSON(eval_retrieval.py 와 같은 파일). 없으면 재는 DB 의 값")
     parser.add_argument("--recompute", type=Path, default=None, help="기존 qa_eval.json, 작업 폴더, 지난 qa_work.jsonl 의 오프라인 결정론 지표 재집계")
     return parser.parse_args(argv)
 
 
 async def main(work: Path, out: Path, ref_path: Path, *,
-               ragas_export: Path | None = None,
+               ragas_export: Path | None = None, settings: Path | None = None, expansion: str | None = None, base: Path | None = None,
+               ids: set[str] | None = None, follow_up: bool = True, today: date | None = None, embed_cache: Path | None = None, dry: bool = False,
                llm_approval: ApproveTransfer | None = None, approval_revision: str | None = None) -> int:
-    cfg = Config.from_env({**os.environ, "SEARCH_MIN_MS": "0"})  # 걸린 시간을 재므로 찾기의 최소 시간을 끔
+    reject_retired_env()
+    cfg = Config.from_env()
     if not cfg.llm_url:
         raise SystemExit("LLM 공급자 주소가 없습니다")
     if ragas_export is not None:
@@ -612,6 +674,8 @@ async def main(work: Path, out: Path, ref_path: Path, *,
     results = [p.resolve() for p in (out, ragas_export) if p]
     if len(set(results)) < len(results) or any(work.resolve() in (p, *p.parents) for p in results):
         raise SystemExit("결과와 답변 파일은 작업 폴더 밖의 서로 다른 경로로 주세요")
+    company = widened(await measured_settings(settings, cfg.database_url), expansion)
+    today = today or today_kst()
     data, golden = Path(os.environ["RAG_DATA_DIR"]), Path(os.environ["RAG_GOLDEN_QA"])
     meta = load_meta(data)
     current_tag = {k: d["version_tag"] for k, d in meta.items()}
@@ -627,39 +691,51 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         raise AssertionError(f"is_discoverable=True 문서에 같은 제목이 있어 존재 공개 안내가 모호함: {sorted(discoverable_dups)}")
     cases = yaml.safe_load(golden.read_text(encoding="utf-8"))["cases"]
     ref_data = json.loads(ref_path.read_text(encoding="utf-8"))
+    if not same_judgment(ref_data.get("config") or {}, company):
+        raise SystemExit(f"1단계 결과 {ref_path} 의 answer_evidence 나 search_tuning 의 찾는 값이 지금과 다르거나 없습니다. 같은 --settings 로 eval_retrieval.py 를 다시 돌리세요")
     ref_rows = ref_data.get("rows") or ref_data["questions"]
     ref = {q["id"]: q["insufficient"] for q in ref_rows}
     graph_ref = {q["id"]: q["graph_insufficient"] for q in ref_rows if "graph_insufficient" in q}
 
-    config = evaluation_config(cfg, data, golden, ref_path)
+    config = evaluation_config(cfg, data, golden, ref_path, company)
     # Changing approval policy can change an evaluation even when the model stays the same.
     if llm_approval is not None and not approval_revision:
         raise ValueError("External evaluation approval requires a non-secret policy revision")
     config["egress_approval_revision"] = approval_revision if llm_approval else None
-    qa_cases = [c for c in cases if c["mode"] == "qa"]
+    config["today"] = today.isoformat()
+    config_sha = comparable(config)
+    known = known_answers(base, config_sha, dry) if base else {}
+    if dry and ragas_export and ragas_export.exists():
+        raise SystemExit(f"{ragas_export} 이 이미 있습니다. 세기만 한 줄은 답변과 섞지 않으니 새 경로를 주세요")
     if len({item_path(work, c["id"]).name.lower() for c in cases}) < len(cases):  # 대소문자를 가리지 않는 디스크에서 한 파일이 됨
         raise SystemExit("대소문자만 다르거나 겹치는 문항 번호가 있습니다")
-    if work.exists() and not work.is_dir():
+    if ids and (unknown := sorted(ids - {c["id"] for c in cases})):
+        raise SystemExit(f"없는 문항: {unknown}")
+    qa_cases = [c for c in cases if c["mode"] == "qa"]
+    if not dry and work.exists() and not work.is_dir():
         raise SystemExit(f"{work} 은 폴더가 아닙니다(지난 작업 파일은 이어 쓰지 않음). 새 폴더를 주세요")
-    run = read_run(work) if work.exists() and any(work.iterdir()) else None
+    run = read_run(work) if not dry and work.exists() and any(work.iterdir()) else None
     if run and run["config"] != config:
         raise SystemExit(f"작업 폴더 {work} 의 설정(코드·데이터 해시 포함)이 지금과 다릅니다. 새 폴더를 주세요")
 
     def ragas_line(events: list[dict]) -> str:
-        return json.dumps(build_ragas_record(events, meta), ensure_ascii=False)
+        return json.dumps(build_ragas_record(events, meta, condition=company.tuning.expansion.mode, config_sha=config_sha, dry=dry), ensure_ascii=False)
 
-    if ragas_export is not None and ragas_export.exists() and (
-            run is None or not set(filter(None, ragas_export.read_text(encoding="utf-8").split("\n"))) <= {
-                ragas_line(events) for c in qa_cases if (events := read_item(item_path(work, c["id"])))}):
-        raise SystemExit(f"{ragas_export} 에 이 작업 폴더의 것이 아닌 답변이 있습니다. 새 경로를 주세요")
-    if run is None:
+    if ragas_export is not None and ragas_export.exists():
+        if run is None:
+            raise SystemExit(f"{ragas_export} 이 이미 있는데 작업 폴더는 새것입니다. 새 경로를 주세요")
+        if not set(filter(None, ragas_export.read_text(encoding="utf-8").split("\n"))) <= {
+                ragas_line(events) for c in qa_cases if (events := read_item(item_path(work, c["id"])))}:
+            raise SystemExit(f"{ragas_export} 에 이 작업 폴더의 끝난 문항과 다른 답변이 있습니다. 새 경로를 주세요")
+    if run is None and not dry:
         run = {"config": config, "started_at": datetime.now(KST).isoformat(timespec="seconds")}
         work.mkdir(parents=True, exist_ok=True)
         (work / "run.json").write_text(json.dumps(run, ensure_ascii=False, indent=1), encoding="utf-8")
 
     rules = values.load(cfg.rules_path)
     async with AsyncExitStack() as stack:
-        pool, engine = await open_engine(cfg)
+        cached = CachedEmbedder(embed_cache, cfg.embed_model, OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, 60, cfg.embed_api_key)) if embed_cache else None
+        pool, engine = await open_engine(cfg, embedder=cached, today=today)
         stack.push_async_callback(pool.close)
         async with pool.acquire() as conn:
             loaded = {p: await departments.load(conn, p) for p in ("it_service", "ecommerce")}
@@ -672,7 +748,7 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 return bool(graph_ref[c["id"]])
             return bool(ref.get(c["id"]))
 
-        neg = [c for c in cases if c["category"] in NEGATIVE and _stage1_insufficient(c)]
+        neg = [] if not follow_up else [c for c in cases if c["category"] in NEGATIVE and _stage1_insufficient(c)]
         answerable = [c for c in qa_cases if c["category"] not in NEGATIVE and not _stage1_insufficient(c)]
         items = [("main", c, None) for c in qa_cases] + [("retry", c, p) for c in neg for p in answerable
                                                         if p["actor_dept"] == c["actor_dept"]]
@@ -682,17 +758,19 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         async def spy(q, who, *, today):  # 계획이 실제로 쓴 마지막 검색 결과(근거 후보·lexemes)를 평가가 따로 잡음
             res = await real_retrieve(q, who, today=today)
             retrieved.append(res)
-            llm.write("search", query=q.text, strategy=q.strategy, **evidence_scores(res, q.question_text or q.text, cfg),
+            llm.write("search", query=q.text, strategy=q.strategy, **evidence_scores(res, q.question_text or q.text, company.evidence),
                       status={"is_fallback": res.status.is_fallback, "reason_codes": res.status.reason_codes}, chunks=found_chunks(res))
             return res
         engine.retrieve = spy
-        llm = Recording(LLMClient(cfg, approve=cfg.llm_transfer_policy.approval(llm_approval)))
+        llm = Recording(LLMClient(cfg, approve=cfg.llm_transfer_policy.approval(llm_approval)), known=known, dry=dry)
         stack.push_async_callback(llm.llm.close)
 
-        rows, answers = [], []
+        rows, answers, planned = [], [], Counter()
         for kind, case, prev in items:
             path = item_path(work, case["id"], prev["id"] if prev else None)
-            if (events := read_item(path)) is None:
+            if (events := None if dry else read_item(path)) is None:
+                if ids is not None and not ids >= {case["id"], *([prev["id"]] if prev else [])}:
+                    continue
                 ctx = actor(case)
                 names, qa_depts = loaded[ctx.active_pack]
                 analysis = service.analyze(case["query"], rules, qa_depts.name_parts)
@@ -700,21 +778,24 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                 key = f"{kind}:{case['id']}" + (f"<{prev['id']}" if prev else "")
                 lines = []
                 retrieved.clear()
-                with path.open("w", encoding="utf-8") as f:  # 앞서 멈춘 줄과 섞지 않게 새로 씀
+                with nullcontext() if dry else path.open("w", encoding="utf-8") as f:  # 앞서 멈춘 줄과 섞지 않게 새로 씀
                     def write(type_: str, **fields) -> None:
                         at = datetime.now(KST).isoformat(timespec="milliseconds")
                         lines.append(json.dumps({"type": type_, "at": at, **fields}, ensure_ascii=False))
-                        f.write(lines[-1] + "\n")
-                        f.flush()
+                        if f:
+                            f.write(lines[-1] + "\n")
+                            f.flush()
 
                     write("question", key=key, question=case["query"], previous_question=prev["query"] if prev else None,
                           actor_dept=case["actor_dept"], expected_doc_ids=case.get("expected_doc_ids") or [],
                           expected_answer_points=[str(p) for p in case.get("expected_answer_points") or []])
                     llm.begin(write)
                     t = time.perf_counter()
-                    r = await ask(engine, llm, rules, names, qa_depts, case, prev,
-                                  reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), llm.trail)
+                    r = await ask(engine, llm, rules, qa_settings(names, qa_depts, company), case, prev,
+                                  reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), llm.trail, today)
                     latency = round(time.perf_counter() - t, 2)
+                    if cached is not None:
+                        cached.check_error()
                     write("answer", result=r.result, sentences=[{"text": s.text, "citations": s.citations} for s in r.answer]
                           if r.result == "answered" else [])
                     benchmark = bool(case["expected_doc_ids"]) and all(meta[d]["knowledge_pack"] == "benchmark"
@@ -727,17 +808,25 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                            # 현황 조회(찾지 않고 막음)뿐이라 그것은 R3 에서 빼고 따로 셈
                            "case_status": case_status,
                            "r3_insufficient": llm.last is None and r.result == "insufficient_evidence" and not case_status,
+                           "too_few_documents": any(p.short for p in llm.trail.shown),
+                           "judged": [attempt["judged"] for attempt in llm.trail.run({})["attempts"]],
                            **inspect(r, retrieved[-1] if retrieved else None, llm.last,
-                                     cfg.qa_evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=llm.sent)}
+                                     company.evidence.evidence_chunks, lambda d: visible(meta, case, d), current_tag, titles, sent=llm.sent)}
                     row["unmatched_notice_count"] = len(row.pop("unmatched_notice_titles"))
                     row["correct"] = None if kind == "retry" or benchmark else judge(case["expected_behavior"], row,
                                                                                       case["expected_doc_ids"])
                     write("judgment", **row)
-                print(f"{key} {r.result} {latency}s", flush=True)
                 events = [json.loads(line) for line in lines]
+                if dry:
+                    calls = [e for e in events if e["type"] == "llm"]
+                    planned["부를 답변" if any(not c["reused"] for c in calls) else "끔의 답을 씀" if calls else "부르지 않음(근거 부족)"] += 1
+                else:
+                    print(f"{key} {r.result} {latency}s", flush=True)
             if kind == "main" and ragas_export is not None:
                 answers.append(ragas_line(events))
             rows.append({k: v for k, v in events[-1].items() if k not in ("type", "at")})
+        if cached is not None:
+            cached.save()
 
     if ragas_export is not None:
         ragas_export.parent.mkdir(parents=True, exist_ok=True)
@@ -746,11 +835,14 @@ async def main(work: Path, out: Path, ref_path: Path, *,
             partial = Path(own) / ragas_export.name
             partial.write_text("".join(line + "\n" for line in answers), encoding="utf-8")
             os.replace(partial, ragas_export)
+    if dry:
+        print(json.dumps({"condition": company.tuning.expansion.mode, "questions": sum(planned.values()), **planned, "입력 토큰 어림": llm.tokens}, ensure_ascii=False))
+        return 0
     summary = summarize(rows, ref, graph_ref=graph_ref)
     summary["rag_ok"] = summary["ok"]
     summary["ok"] = summary["rag_ok"] and summary["provider_validation"]["ok"]
     out.parent.mkdir(parents=True, exist_ok=True)
-    text_free = ("sentences",)  # 결과에는 집계와 문항 진단만 남깁니다.
+    text_free = ("sentences", "judged")  # 결과에는 집계와 문항 진단만 남깁니다. 까닭은 작업 폴더에서 봄
     questions = [{k: v for k, v in r.items() if k not in text_free} for r in rows if r["kind"] == "main"]
     out.write_text(json.dumps({"config": {**config, "dict_version": current_dict_version(),
                                           # eval_ragas 의 answers_sha 와 같으면 이 답변을 채점한 것
@@ -771,9 +863,19 @@ if __name__ == "__main__":
         sys.exit(0)
     if args.work is None:
         raise SystemExit(__doc__)
-    sys.exit(asyncio.run(main(
-        outside_repo(args.work),
-        args.out,
+    today = args.today or today_kst()  # 넘기는 글에 들어감: 되풀이하는 사이 자정을 넘겨도 같은 날짜
+    codes = [asyncio.run(main(
+        outside_repo(numbered(args.work, i)),
+        numbered(args.out, i),
         args.ref,
-        ragas_export=args.ragas_export,
-    )))
+        ragas_export=numbered(args.ragas_export, i),
+        settings=args.settings,
+        expansion=args.expansion,
+        base=numbered(args.base, i),
+        ids=args.ids,
+        follow_up=not args.skip_follow_up,
+        today=today,
+        embed_cache=args.embed_cache,
+        dry=args.dry_run,
+    )) for i in (range(1, args.repeats + 1) if args.repeats else (None,))]
+    sys.exit(max(codes))

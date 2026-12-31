@@ -7,6 +7,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
+KOREAN_TOKENS = 2.1  # 답변 한 번의 실제 입력 5,709(claude-haiku-5-5, 2026-12-11)에 맞춘 한글 한 글자의 토큰. 모델이 다르면 어긋남
 
 
 def sha256(*paths: Path) -> str:
@@ -20,6 +21,17 @@ def file_sha256(path: Path) -> str:
     """이름과 관계없이 내용만의 해시(`shasum -a 256` 과 같은 값). 두 결과가 같은 파일을 썼는지 잇는 데 씁니다."""
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def numbered(path: Path | None, repeat: int | None) -> Path | None:
+    """되풀이마다 따로 두는 파일: `off.answers.jsonl` 의 둘째는 `off.answers.r2.jsonl`."""
+    return path.with_name(f"{path.stem}.r{repeat}{path.suffix}") if path and repeat else path
+
+
+def rough_tokens(text: str) -> int:
+    """입력 토큰 어림(부르기 전에 크기만 봄). 영문과 숫자는 네 글자에 하나, 한글은 `KOREAN_TOKENS`."""
+    plain = sum(c < "\x80" for c in text)
+    return round(plain / 4 + (len(text) - plain) * KOREAN_TOKENS)
 
 
 def code_files() -> list[Path]:

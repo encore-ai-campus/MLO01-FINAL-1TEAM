@@ -4,6 +4,7 @@
 신고 · 관리 · 올리기의 어느 응답에도 없어야 하고, 보이는 문서는 직접 열려야 한다. 기대값은 규칙의 문장(`view_rules.may_view`)이다.
 """
 import asyncio
+import functools
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
@@ -12,6 +13,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from feature_rules import without
 from integration_common import apply_increment, keep_process_dictionary  # noqa: F401 (저절로 도는 fixture)
 from storage_fakes import MemoryOriginalStore
 from test_api_rate_limits import http, isolated_db
@@ -20,6 +22,7 @@ from view_rules import COMPANIES, MADE, ONE_PERSON, may_view, person
 
 from rag_api import main as api_main
 from rag_api.audit import later
+from rag_api.knowledge_engine.pg_backend import build_search
 from rag_api.settings import ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_pipeline import main as pipe_main
@@ -120,8 +123,9 @@ async def both_apps(monkeypatch, sign_in=_sign_in):
     """설정을 주기로 다시 읽지 않는(60초) 두 앱: 저장이 곧바로 듣는지."""
     async with isolated_db() as db:
         await seed(db.owner)
-        for k, v in _base_app_env(db.dsn("rag_app"), {"SETTINGS_REFRESH_S": "60", "SEARCH_MIN_MS": "0"}).items():
+        for k, v in _base_app_env(db.dsn("rag_app"), {"SETTINGS_REFRESH_S": "60"}).items():
             monkeypatch.setenv(k, v)
+        monkeypatch.setattr(api_main, "build_search", functools.partial(build_search, waits=False))
         app = api_main.create_app(auth_resolver=sign_in)
         async with app.router.lifespan_context(app), http(app) as client:
             for k, v in _base_pipe_env(db.dsn("rag_pipeline"), {"SETTINGS_REFRESH_S": "60"}).items():
@@ -391,7 +395,7 @@ def test_a_source_left_out_of_a_report_is_judged_like_a_cited_one(monkeypatch):
 
 
 def test_the_dictionary_and_audit_screens_close_only_with_their_own_setting(monkeypatch):
-    """사전 화면은 요청자의 보기 범위(`who.view`)로 못 보는 B급 출처 개념 · 후보를 숨김(12-31 사용자, 고칠 것 5번). 감사 조회는 `admin_features.audit_logs` 로 닫힘."""
+    """사전 화면은 요청자의 보기 범위(`who.view`)로 못 보는 B급 출처 개념 · 후보를 숨김. 감사 조회는 `feature_permissions`(`view_audit`)로 닫힘."""
     doc, head, day = "V-LGL-B", {"x-actor": "admin"}, today_kst().isoformat()
     screens = {"사전 관리 목록": "/admin/v1/ontology/concepts", "사전 후보": "/admin/v1/ontology/candidates",
                "감사 조회": f"/admin/v1/audit-logs?from={day}&to={day}&action=dict_update"}
@@ -412,9 +416,7 @@ def test_the_dictionary_and_audit_screens_close_only_with_their_own_setting(monk
             found = await client.post("/api/v1/search/documents", headers=head, json={"query": term(doc)})
             assert found.json()["term_cards"] == [] and mark(doc) not in found.text
 
-            features = json.loads(DEFAULTS["admin_features"].model_dump_json()) | {"ontology": {"roles": []}, "audit_logs": {"roles": []}}
-            r = await client.put(f"{POLICIES}/admin_features", headers=head, json={"version": 0, "value": features, "reason": "규칙 시험"})
-            assert r.status_code == 200, r.text
+            await save(client, "feature_permissions", without("edit_dictionary", "view_audit").model_dump(mode="json"))
             assert {name: (await client.get(url, headers=head)).status_code for name, url in screens.items()} == dict.fromkeys(screens, 403)
     asyncio.run(run())
 

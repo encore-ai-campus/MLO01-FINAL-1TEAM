@@ -14,30 +14,30 @@ from rag_shared.policy_settings import DEFAULTS, read_policies, used_versions
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, from_workflow_policy
 from rag_shared.workflow_policy import upload_review_policy
 
-BAD_FEATURES = json.dumps({"audit_logs": {"roles": ["DEPT_MANAGER"]}})
+BAD_FEATURES = json.dumps({"rules": [{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["view_audit"]}]})
 GOOD_ONTOLOGY = json.dumps({"create_defaults": {"term_type": "form"}})
 
 
 def test_missing_keys_use_defaults():
-    assert read_policies({}, ("admin_features", "ontology_policy")) == {
-        "admin_features": DEFAULTS["admin_features"], "ontology_policy": DEFAULTS["ontology_policy"]}
+    assert read_policies({}, ("feature_permissions", "ontology_policy")) == {
+        "feature_permissions": DEFAULTS["feature_permissions"], "ontology_policy": DEFAULTS["ontology_policy"]}
 
 
 def test_startup_refuses_a_wrong_key_by_name():
-    with pytest.raises(RuntimeError, match=r"system_setting\('admin_features'\).*판 3"):
-        read_policies({"admin_features": (BAD_FEATURES, 3), "ontology_policy": (GOOD_ONTOLOGY, 1)},
-                      ("admin_features", "ontology_policy"))
+    with pytest.raises(RuntimeError, match=r"system_setting\('feature_permissions'\).*판 3"):
+        read_policies({"feature_permissions": (BAD_FEATURES, 3), "ontology_policy": (GOOD_ONTOLOGY, 1)},
+                      ("feature_permissions", "ontology_policy"))
 
 
 def test_refresh_keeps_only_the_wrong_key_and_logs_key_and_version(caplog):
-    previous = SimpleNamespace(admin_features="이전 값", ontology_policy="이전 사전 값")
+    previous = SimpleNamespace(feature_permissions="이전 값", ontology_policy="이전 사전 값")
     with caplog.at_level(logging.WARNING):
-        out = read_policies({"admin_features": (BAD_FEATURES, 4), "ontology_policy": (GOOD_ONTOLOGY, 2)},
-                            ("admin_features", "ontology_policy"), previous)
-    assert out["admin_features"] == "이전 값"
+        out = read_policies({"feature_permissions": (BAD_FEATURES, 4), "ontology_policy": (GOOD_ONTOLOGY, 2)},
+                            ("feature_permissions", "ontology_policy"), previous)
+    assert out["feature_permissions"] == "이전 값"
     assert out["ontology_policy"].create_defaults.term_type == "form"
     [rec] = [r for r in caplog.records if getattr(r, "event", None) == "settings.refresh_failed"]
-    assert (rec.key, rec.version) == ("admin_features", 4)
+    assert (rec.key, rec.version) == ("feature_permissions", 4)
     assert not hasattr(rec, "user_id") and "DEPT_MANAGER" not in caplog.text
 
 

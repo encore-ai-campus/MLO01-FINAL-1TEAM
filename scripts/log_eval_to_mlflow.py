@@ -52,14 +52,15 @@ TAGS = {
 # 글자 값을 보내는 칸의 자리(설정에는 위의 태그도). `[]` 는 목록의 안, `*` 는 이름 하나. 평가 스크립트에 글자 칸을 더하면 여기에도 적음
 TEXT_FIELDS = {
     "retrieval": """
-        config.answer_texts_sha config.embed_model config.graph_backend config.hnsw_max_scan_tuples config.ontology_expansion_mode
+        config.answer_evidence.checks[].piece config.answer_texts_sha config.embed_model config.graph_backend config.hnsw_max_scan_tuples config.ontology_expansion_mode
         config.r3_mode config.settings_from
         summary.today summary.unreachable[] summary.reachable_misses[] summary.acl_003.top_docs[] summary.acl_003.discoverable_hints[]
         summary.r3.missed[] summary.r3.wrong[] summary.r3.insufficient_evidence.missed[]
+        summary.r3.acl_block.missed[] summary.r3.wrongly_blocked[]
         questions[].id questions[].category questions[].mode questions[].actor questions[].pack questions[].expected[]
         questions[].top_docs[] questions[].graph_top_docs[] questions[].discoverable_hints[]""",
     "qa": """
-        config.age_graph_name config.documents_sha config.egress_approval_revision config.embed_model config.generation_api
+        config.answer_evidence.checks[].piece config.answer_texts_sha config.settings_from config.today config.age_graph_name config.documents_sha config.egress_approval_revision config.embed_model config.generation_api
         config.graph_backend config.llm_model config.llm_options_profile config.llm_provider config.llm_reasoning_effort config.llm_thinking
         config.ontology_expansion_mode config.qa_rewrite_mode config.r3_mode config.request_options.reasoning_effort
         config.request_options.thinking.type config.stage1_ref config.transfer_policy_status config.verify_long_interval_chapters
@@ -192,7 +193,7 @@ def kind_of(payload) -> str:
 
 
 def official_metrics(kind: str, payload: dict) -> dict[str, float | None]:
-    """3.1 의 점수 이름으로 한 번 더 적음. 재지 않는 것(benchmark 분리 · 법령 누출 · 원점수 노출)은 적지 않음."""
+    """3.1 의 점수 이름으로 한 번 더 적음. 재지 않는 것(법령 누출 · 원점수 노출)은 적지 않음."""
     if kind == "ragas":
         return {}
     summary = payload["summary"]
@@ -202,10 +203,13 @@ def official_metrics(kind: str, payload: dict) -> dict[str, float | None]:
         return {"acl_violation_count": summary["must"]["leaks"],
                 "negative_reject_rate": negative["correct"] / negative["n"] if negative["n"] else None,
                 "negative_question_count": negative["n"]}
-    negative = [q["insufficient"] for q in payload["questions"] if q["category"] == "insufficient_evidence"]
+    negative = [q["graph_insufficient"] if q.get("procedure") else q["insufficient"] for q in payload["questions"] if q["category"] == "insufficient_evidence"]
+    # 앞서 잰 결과에는 서버가 고르는 길(`served`)과 핵심 · 벤치마크의 나눔이 없음
+    split = summary.get("served") or {"core": {"n": summary["reachable"]} | summary["hybrid"]["reachable"], "benchmark": {"recall5": None}}
     return {
-        "core_recall_at_5": summary["hybrid"]["reachable"]["recall5"],
-        "core_question_count": summary["reachable"],  # 질문자가 정답 문서를 모두 볼 수 있는 문항. 3.1 의 핵심 113건이 아님
+        "core_recall_at_5": split["core"]["recall5"],
+        "core_question_count": split["core"]["n"],  # 핵심 가운데 정답이 있고 질문자가 모두 볼 수 있는 문항
+        "benchmark_split_recall_at_5": split["benchmark"]["recall5"],
         "acl_violation_count": summary["leaks"],
         "negative_reject_rate": sum(negative) / len(negative) if negative else None,
         "negative_question_count": len(negative),

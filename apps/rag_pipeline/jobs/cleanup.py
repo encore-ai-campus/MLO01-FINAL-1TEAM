@@ -6,7 +6,7 @@ import os
 import asyncpg
 
 from rag_pipeline.age_maintenance import prune_age_graph
-from rag_pipeline.jobs import JobConfigError, for_each, job_lock, job_setting
+from rag_pipeline.jobs import JobConfigError, for_each, job_lock, job_setting, skip_failed
 from rag_pipeline.reservation_locks import RECONCILE_LOCK, advisory_lock
 from rag_shared.age import DEFAULT_AGE_GRAPH_NAME, validate_age_graph_name, validate_graph_backend, verify_age_ready
 from rag_shared.audit import RETENTION_TABLES
@@ -28,7 +28,7 @@ WHERE (c.oid = ANY($1::text[]::regclass[])
   AND c.relowner <> (SELECT proowner FROM pg_catalog.pg_proc
                      WHERE oid = 'public.fn_ensure_next_quarter_partitions()'::regprocedure)
 """
-# api_rate.counter · answer_run · answer_pending 은 rag_batch 에 정비 권한이 없어 PostgreSQL 자동 정비에 맡김
+# api_rate.counter · answer_run · answer_pending · 이상 찾기의 기록은 rag_batch 에 정비 권한이 없어 PostgreSQL 자동 정비에 맡김
 VACUUM_TABLES = ("public.chunk", "public.chunk_history", "public.law_chunk", "public.pipeline_job_result")
 REINDEX_TABLES = ("public.chunk", "public.chunk_history", "public.law_chunk")
 INVALID_INDEXES_SQL = "SELECT count(*) FROM pg_catalog.pg_index WHERE indrelid = ANY($1::text[]::regclass[]) AND NOT indisvalid"
@@ -76,6 +76,12 @@ async def purge_answer_pending(conn, tally) -> None:
     tally.done = await conn.fetchval("SELECT fn_purge_answer_pending()")
 
 
+async def purge_ops_incidents(conn, tally) -> None:
+    """이상 찾기가 적은 기록."""
+    await job_setting(conn, "anomaly_rules")  # 틀리면 DB 함수도 멈춤
+    tally.done = await conn.fetchval("SELECT fn_purge_ops_debug_incidents()")
+
+
 async def purge_rate_counters(conn, tally) -> None:
     tally.done = await conn.fetchval("SELECT api_rate.purge_expired_counters()")
 
@@ -85,6 +91,8 @@ async def ensure_partitions(conn, tally) -> None:
     if await conn.fetchval(PARTITION_OWNER_SQL, [f"public.{table}" for table in RETENTION_TABLES]):
         raise JobConfigError("분기 칸이 있는 표의 주인이 칸을 만드는 함수의 주인과 다릅니다(릴리스 준비 파일 확인)")
     tally.done = len(await conn.fetchval("SELECT fn_ensure_next_quarter_partitions()"))
+    with skip_failed(conn, tally, "doc_lineage_event 의 다음 분기 칸을"):  # 문서 이력의 칸. 함수가 없는 옛 DB 에서도 감사의 칸은 위에서 이미 만들어짐
+        tally.done += len(await conn.fetchval("SELECT fn_ensure_doc_lineage_partitions()"))
 
 
 async def prune_graph(conn, tally) -> None:

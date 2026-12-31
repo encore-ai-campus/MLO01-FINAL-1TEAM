@@ -38,7 +38,7 @@ def _ctx(role, dept, *, principal="user"):
 
 CONTEXTS = {
     "admin": _ctx("ADMIN", "COMMON"), "admin_hr": _ctx("ADMIN", "HR"), "admin_fin": _ctx("ADMIN", "FIN"),
-    "chief": _ctx("COMPANY_ADMIN", "EXEC"), "fin": _ctx("DEPT_MANAGER", "FIN"),
+    "chief": _ctx("COMPANY_ADMIN", "EXEC"), "fin": _ctx("DEPT_MANAGER", "FIN"), "hr": _ctx("DEPT_MANAGER", "HR"),
     "emp": _ctx("EMPLOYEE", "FIN"), "anon": _ctx(None, None, principal="anonymous"),
 }
 
@@ -161,7 +161,7 @@ def test_create_list_conflicts_revoke_and_reload_as_real_rag_app():
                 assert _err(pii, 400, "VALIDATION_FAILED")["field"] == "description"
 
                 # 충돌: 같은 ID(회수 포함) · 같은 열람의 표기(공백 · 대소문자 무시). 열람이 다르면 같은 표기 가능
-                assert _err(await client.post(CONCEPTS, json=body), 409, "CONFLICT")["detail"] == {"reason": "CONCEPT_EXISTS"}
+                assert _err(await client.post(CONCEPTS, json=body, headers=_as("admin_fin")), 409, "CONFLICT")["detail"] == {"reason": "CONCEPT_EXISTS"}
                 clash = await client.post(CONCEPTS, json={"concept_id": "CON-T-003", "canonical_term": "새 용어",
                                                           "synonyms": ["시험 결재문서"], "description": "d"})
                 assert _err(clash, 409, "CONFLICT")["detail"] == {"reason": "TERM_CONFLICT", "term": "시험 결재문서",

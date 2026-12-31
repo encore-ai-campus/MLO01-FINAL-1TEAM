@@ -3,14 +3,13 @@ import asyncio
 import hashlib
 import inspect as pyinspect
 import json
-import threading
 from types import SimpleNamespace as NS
 
 import pytest
 import yaml
 import eval_retrieval
-from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, outside_repo, overlap, summarize
-from eval_retrieval import CachedEmbedder, load_meta, ndcg_at_5, visible
+from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, outside_repo, overlap, qa_settings, summarize
+from eval_retrieval import CachedEmbedder, company_settings, dumped, load_meta, ndcg_at_5, visible
 
 from readers import default_reader
 from rag_api.qa.trail import AnswerTrail
@@ -156,120 +155,41 @@ def test_work_file_must_be_outside_repo(tmp_path):
         outside_repo(swapped / "eval" / "w.jsonl")
 
 
-def test_cached_embedder_stops_immediately_on_cache_miss(tmp_path, monkeypatch):
-    """P2-1: 캐시 읽기 모드에서 없는 문항 ID 는 엔진 폴백으로 넘어가지 않고 즉시 SystemExit 로 멈춤."""
-    cache_file = tmp_path / "embed-cache.json"
-    cache_file.write_text(json.dumps({"model": "test-model", "vectors": {"Q1": [1.0, 0.0]}}), encoding="utf-8")
-    cached = CachedEmbedder(cache_file, "test-model", None)
-    assert cached.readonly
-    cached.require_cases(["Q1"])
-    with pytest.raises(SystemExit, match="Q-MISS"):
-        cached.require_cases(["Q1", "Q-MISS"])
-    with pytest.raises(SystemExit, match="Q-MISS"):
-        cached.set_case("Q-MISS", "없는 질문")
+class CountingEmbedder:
+    def __init__(self):
+        self.texts = []
 
-    # 엔진 _embed 의 except Exception 이 RuntimeError 를 삼켜도 check_error 가 즉시 중단으로 되살림
-    cached.set_case("Q1", "원래 질문")
+    def embed_query(self, text):
+        self.texts.append(text)
+        if text == "실패":
+            raise RuntimeError("down")
+        return [len(self.texts), 0]
+
+
+def test_saved_embeddings_follow_the_words_of_the_question(tmp_path):
+    """문항 번호가 같아도 글이 바뀌면 다시 만듦. 파일에는 글이 남지 않음."""
+    path, live = tmp_path / "embed.json", CountingEmbedder()
+    first = CachedEmbedder(path, "m", live)
+    assert first.embed_query("정산 기한") == first.embed_query("정산 기한") == [1.0, 0.0]
+    first.save()
+    again = CachedEmbedder(path, "m", live)
+    assert again.embed_query("정산 기한") == [1.0, 0.0] and again.embed_query("정산 기한은?") == [2.0, 0.0]
+    assert live.texts == ["정산 기한", "정산 기한은?"] and "정산" not in path.read_text(encoding="utf-8")
+    with pytest.raises(SystemExit, match="모델"):
+        CachedEmbedder(path, "other", live)
+    path.write_text(json.dumps({"model": "m", "vectors": {"Q1": [1.0, 0.0]}}))
+    with pytest.raises(SystemExit, match="문항 번호로 저장한"):
+        CachedEmbedder(path, "m", live)
+
+
+def test_a_failed_embedding_stops_the_evaluation(tmp_path):
+    """엔진은 임베딩이 실패하면 키워드만으로 찾으므로 그대로 두면 다른 것을 잰 값이 됨."""
+    cached = CachedEmbedder(tmp_path / "embed.json", "m", CountingEmbedder())
+    cached.check_error()
     with pytest.raises(RuntimeError):
-        cached.embed_query("다른 질문")
-    with pytest.raises(SystemExit, match="예상하지 않은 질의 임베딩 호출"):
+        cached.embed_query("실패")
+    with pytest.raises(SystemExit, match="RuntimeError"):
         cached.check_error()
-
-    # eval_retrieval.main 은 DB 를 열기 전에 누락 문항을 잡아 바로 멈춤
-    (tmp_path / "documents.yaml").write_text(yaml.safe_dump([]), encoding="utf-8")
-    golden = tmp_path / "golden.yaml"
-    golden.write_text(yaml.safe_dump({"cases": [{"id": "Q1", "query": "a"}, {"id": "Q-MISS", "query": "b"}]}), encoding="utf-8")
-    opened = []
-
-    async def fail_open(*args, **kwargs):
-        opened.append(args)
-        raise AssertionError("DB should not open on cache miss")
-
-    monkeypatch.delenv("LLM_BASE_URL", raising=False)
-    monkeypatch.delenv("LLM_PROVIDER", raising=False)
-    monkeypatch.setenv("DATABASE_URL", "postgresql://unused/x")
-    monkeypatch.setenv("EMBED_MODEL", "test-model")
-    monkeypatch.setenv("RAG_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("RAG_GOLDEN_QA", str(golden))
-    monkeypatch.setattr(eval_retrieval, "open_engine", fail_open)
-    with pytest.raises(SystemExit, match="Q-MISS"):
-        asyncio.run(eval_retrieval.main(tmp_path / "out.json", embed_cache=cache_file))
-    assert opened == []
-
-
-def test_cached_embedder_keeps_vectors_when_slow_call_finishes_after_case_switch(tmp_path):
-    """P2: 엔진 시간 제한 뒤 남은 Q1 스레드가 Q2 전환 후 끝나도 Q1·Q2 벡터가 서로 덮어쓰지 않고, 재시도 선저장 값도 유지."""
-    cache_file = tmp_path / "embed-cache-live.json"
-    q1_entered, release_q1 = threading.Event(), threading.Event()
-    q3_entered, release_q3 = threading.Event(), threading.Event()
-    q3_calls = 0
-    q3_lock = threading.Lock()
-
-    class LiveEmbedder:
-        def embed_query(self, text: str) -> list[float]:
-            nonlocal q3_calls
-            if text == "질의 1":
-                q1_entered.set()
-                assert release_q1.wait(5)
-                return [1, 0]
-            if text == "질의 2":
-                return [0, 1]
-            if text == "질의 3":
-                with q3_lock:
-                    q3_calls += 1
-                    call_no = q3_calls
-                if call_no == 1:
-                    q3_entered.set()
-                    assert release_q3.wait(5)
-                    return [9, 9]
-                return [3, 4]
-            raise AssertionError(f"unexpected query: {text}")
-
-    cached = CachedEmbedder(cache_file, "test-model", LiveEmbedder())
-    results: dict[str, list[float]] = {}
-    errors: list[BaseException] = []
-
-    def run_in_thread(name: str, text: str) -> None:
-        try:
-            results[name] = cached.embed_query(text)
-        except BaseException as exc:  # noqa: BLE001
-            errors.append(exc)
-
-    # 1) Q1 이 라이브 호출 중 멈춰 있는 동안 Q2 로 전환해 Q2 를 먼저 완료한 뒤 Q1 을 끝낸다.
-    cached.set_case("Q1", "질의 1")
-    t1 = threading.Thread(target=run_in_thread, args=("Q1", "질의 1"))
-    t1.start()
-    assert q1_entered.wait(5)
-
-    cached.set_case("Q2", "질의 2")
-    assert cached.embed_query("질의 2") == [0.0, 1.0]
-
-    release_q1.set()
-    t1.join(5)
-    assert not t1.is_alive() and errors == []
-    assert results["Q1"] == [1.0, 0.0]
-
-    # 2) 같은 문항(Q3)의 재시도가 먼저 저장된 뒤 늦은 첫 호출이 끝나도 먼저 저장한 값([3.0, 4.0])이 남는다.
-    cached.set_case("Q3", "질의 3")
-    t3 = threading.Thread(target=run_in_thread, args=("Q3-slow", "질의 3"))
-    t3.start()
-    assert q3_entered.wait(5)
-    assert cached.embed_query("질의 3") == [3.0, 4.0]
-    release_q3.set()
-    t3.join(5)
-    assert not t3.is_alive() and errors == []
-    assert results["Q3-slow"] == [3.0, 4.0]
-
-    cached.save()
-    saved = json.loads(cache_file.read_text(encoding="utf-8"))
-    assert saved == {"model": "test-model", "vectors": {"Q1": [1.0, 0.0], "Q2": [0.0, 1.0], "Q3": [3.0, 4.0]}}
-
-    reloaded = CachedEmbedder(cache_file, "test-model", None)
-    assert reloaded.readonly
-    reloaded.require_cases(["Q1", "Q2", "Q3"])
-    for cid, qtext, expected in (("Q1", "질의 1", [1.0, 0.0]), ("Q2", "질의 2", [0.0, 1.0]), ("Q3", "질의 3", [3.0, 4.0])):
-        reloaded.set_case(cid, qtext)
-        assert reloaded.embed_query(qtext) == expected
 
 
 def test_code_hash_covers_app_and_eval_scripts():
@@ -310,13 +230,13 @@ def test_eval_calls_qa_answer_with_its_real_signature(monkeypatch):
         return "ok"
     monkeypatch.setattr(service, "answer", spy)
     case, prev = {"id": "Q1", "query": "정산 기한"}, {"id": "Q0", "query": "법인카드"}
-    assert asyncio.run(ask("engine", "llm", "rules", {}, "qa_depts", case, prev, "ctx", trail := AnswerTrail())) == "ok"
+    assert asyncio.run(ask("engine", "llm", "rules", "settings", case, prev, "ctx", trail := AnswerTrail())) == "ok"
     args = seen[0]
     assert args["trail"] is trail
     assert (args["req"].question, args["req"].previous_query, args["trace_id"]) == ("정산 기한", "법인카드", "qa-eval-Q1")
 
 
-def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
+def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch, tmp_path):
     from fakes import FakeLLM, SENT_CHUNK
     from test_qa import DEPTS, FIN, QA_DEPTS, RULES, FakeEngine, chunk, result
 
@@ -327,9 +247,11 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
     selected = ["P::v1.0::c001", "S::v1.0::c001"]
     case = {"id": "Q1", "query": "정산"}
 
-    def evaluate(res, llm):
+    def evaluate(res, llm, company=company_settings(None)):
         trail = AnswerTrail()
-        return asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, default_reader(FIN), trail)), [c.chunk_id for c in trail.evidence]
+        response = asyncio.run(ask(FakeEngine(res), llm, RULES, qa_settings(DEPTS, QA_DEPTS, company), case, None, default_reader(FIN), trail))
+        assert any(p.short for p in trail.shown) == (company.source == "file")
+        return response, [c.chunk_id for c in trail.evidence]
 
     llm = FakeLLM(reply=lambda ids: {"status": "answered", "answer": [
         {"text": "유효한 인용", "citations": [ids[0]]},
@@ -338,6 +260,10 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
     response, sent = evaluate(retrieved, llm)
     assert sent == selected and SENT_CHUNK.findall(llm.calls[0][1]["content"]) == ["E1", "E2"]
     assert [s.citations for s in response.answer] == [selected[:1]]
+
+    two = tmp_path / "settings.json"  # 회사 다: 서로 다른 문서 둘. 하나만 인용한 답은 막히고 따로 표시됨
+    two.write_text(json.dumps({"answer_evidence": company_settings(None).evidence.model_dump(mode="json") | {"checks": [{"piece": "distinct_documents", "min": 2}]}}))
+    assert evaluate(retrieved, llm, company_settings(two))[0].result == "insufficient_evidence"
 
     response, sent = evaluate(retrieved, FakeLLM(error="LLM_TIMEOUT"))
     assert response.result == "fallback_excerpts" and sent == selected == [e.chunk_id for e in response.excerpts]
@@ -431,7 +357,7 @@ def fake_evaluation(tmp_path, monkeypatch, questions):
         "category": "insufficient_evidence" if q[0] == "N" else "department_qa",
         "expected_behavior": "insufficient_evidence" if q[0] == "N" else "answer_with_citation",
         "expected_answer_points": ["포인트1", "포인트2"]} for q, text in questions.items()]}, allow_unicode=True), encoding="utf-8")
-    ref.write_text(json.dumps({"questions": [{"id": q, "insufficient": q[0] == "N", "graph_insufficient": q[0] == "N"}
+    ref.write_text(json.dumps({"config": dumped(company_settings(None)), "questions": [{"id": q, "insufficient": q[0] == "N", "graph_insufficient": q[0] == "N"}
                                              for q in questions]}), encoding="utf-8")
     for key, value in {"RAG_DATA_DIR": str(data), "RAG_GOLDEN_QA": str(golden), "DATABASE_URL": "postgresql://fake@127.0.0.1:1/unit",
                        "LLM_PROVIDER": "compatible", "LLM_BASE_URL": "http://127.0.0.1:18000/v1", "LLM_MODEL": "local-mock"}.items():
@@ -471,13 +397,17 @@ def fake_evaluation(tmp_path, monkeypatch, questions):
         async def close(self):
             pass
 
-    async def open_engine(cfg):
+    async def open_engine(cfg, **kw):
         return Pool(), Engine()
+
+    async def nothing_saved(path, database_url):
+        return company_settings(path)
 
     async def load(_conn, _pack):
         return DEPTS, QA_DEPTS
 
     monkeypatch.setattr(eval_qa, "open_engine", open_engine)
+    monkeypatch.setattr(eval_qa, "measured_settings", nothing_saved)
     monkeypatch.setattr(eval_qa.departments, "load", load)
     monkeypatch.setattr(eval_qa, "LLMClient", LLM)
 
@@ -510,11 +440,14 @@ def test_ragas_export_record_and_resume_fills_missing(tmp_path, monkeypatch):
     assert ev.run() == (0, 0)
     assert contents(work) == before
     [rec] = jsonl(export)
+    call = jsonl(work / "Q1.jsonl")[2]
+    assert rec.pop("calls") == [{k: call[k] for k in ("prompt_sha", "output", "reused")}] and len(rec.pop("config_sha")) == 64
     assert rec == {
-        "key": "main:Q1", "id": "Q1", "behavior": "answer_with_citation", "question": "정산 기한",
-        "answer_text": "정산 기한은 5일입니다.", "contexts": ["A 본문 1"], "reference": "포인트1\n포인트2",
+        "key": "main:Q1", "id": "Q1", "condition": "off", "strategy": "hybrid", "reused": False, "behavior": "answer_with_citation", "question": "정산 기한",
+        "answer_text": "정산 기한은 5일입니다.", "contexts": [f"A 본문 {n}" for n in range(1, 6)],  # 인용한 것만이 아니라 넘긴 순서대로 모두
+        "sent": [f"A::v1.0::c00{n}" for n in range(1, 6)], "cited": ["A::v1.0::c001"], "reference": "포인트1\n포인트2",
         "expected_answer_points": ["포인트1", "포인트2"], "expected_docs": ["A"], "result": "answered",
-        "security_levels": ["C"], "expected_security_levels": ["C"]}
+        "security_levels": ["C"] * 5, "expected_security_levels": ["C"]}
     config = json.loads(out.read_text(encoding="utf-8"))["config"]
     assert config["answers_sha"] == hashlib.sha256(export.read_bytes()).hexdigest()  # 채점 결과의 answers_sha 와 잇는 값
     assert config["dict_version"] == current_dict_version()
@@ -564,7 +497,8 @@ def test_question_file_alone_says_why_it_was_blocked_or_wrong(evaluation):
     evaluation.run()
     work = evaluation.tmp / "work"
     config = json.loads((work / "run.json").read_text(encoding="utf-8"))["config"]
-    assert (config["insufficient_coverage_min"], config["insufficient_cosine_min"], config["r3_mode"]) == (0.40, 0.21, "legacy")
+    rule = config["answer_evidence"]
+    assert (rule["coverage"]["min"], rule["similarity_min"]) == (0.40, 0.21)
     question, search, *_ = jsonl(work / "Q1.jsonl")
     assert (question["expected_doc_ids"], question["actor_dept"]) == (["A"], "FIN")
     assert {k: search[k] for k in ("cosine", "coverage", "evidence_single_max", "evidence_union")} == {
@@ -574,7 +508,10 @@ def test_question_file_alone_says_why_it_was_blocked_or_wrong(evaluation):
         searches = [e for e in jsonl(work / f"{name}.jsonl") if e["type"] == "search"]
         # 완화 재검색도 앞 질문을 뺀 이번 질문의 낱말로 잼(`qa.answer` 의 판정과 같음)
         assert all((s["cosine"], s["coverage"]) == (0.1, 0.0) for s in searches)
-    assert jsonl(work / "N1.jsonl")[0]["expected_doc_ids"] == []
+    blocked = jsonl(work / "N1.jsonl")
+    assert blocked[0]["expected_doc_ids"] == []
+    assert blocked[-1]["judged"] == [{"lacking": True, "chunks": rule["coverage"]["chunks"], "pieces": [
+        {"piece": "coverage", "value": 0.0, "min": 0.4}, {"piece": "cosine", "value": 0.1, "min": 0.21}]}]
 
 
 def test_answer_file_is_made_from_the_rows_that_were_scored(evaluation, monkeypatch):
@@ -590,6 +527,30 @@ def test_answer_file_is_made_from_the_rows_that_were_scored(evaluation, monkeypa
     assert evaluation.run() == (0, 2)
     scored = json.loads((evaluation.tmp / "out.json").read_text(encoding="utf-8"))["questions"]
     assert [r["key"] for r in jsonl(evaluation.tmp / "ragas.jsonl")] == [q["key"] for q in scored] == ["main:Q1", "main:Q2", "main:N1"]
+
+
+def test_an_answer_that_cites_too_few_documents_keeps_the_count_that_blocked_it(evaluation, monkeypatch):
+    """두 문서를 넘겨 통과했지만 하나만 인용해 막힌 문항: 판정 줄에 두 번 센 값이 모두 있음."""
+    import dataclasses
+
+    import eval_qa
+    from test_qa import chunk
+
+    other = chunk("DUP1", lexemes=evaluation.found[0].lexemes)
+    evaluation.found[1] = dataclasses.replace(other, doc=dataclasses.replace(other.doc, security_level="C"))
+    file = evaluation.tmp / "settings.json"
+    file.write_text(json.dumps({"answer_evidence": company_settings(None).evidence.model_dump(mode="json") | {"checks": [{"piece": "distinct_documents", "min": 2}]}}))
+    company, ref = company_settings(file), evaluation.tmp / "ref.json"
+    ref.write_text(json.dumps(json.loads(ref.read_text(encoding="utf-8")) | {"config": dumped(company)}), encoding="utf-8")
+
+    async def saved(path, database_url):
+        return company
+    monkeypatch.setattr(eval_qa, "measured_settings", saved)
+    evaluation.run()
+    row = jsonl(evaluation.tmp / "work" / "Q1.jsonl")[-1]
+    assert (row["result"], row["too_few_documents"]) == ("insufficient_evidence", True)
+    [last] = row["judged"]
+    assert last["lacking"] and [p["value"] for p in last["pieces"] if p["piece"] == "distinct_documents"] == [2, 1]
 
 
 def test_failed_llm_call_is_kept_with_what_was_found(evaluation):
@@ -610,12 +571,12 @@ def test_answers_of_another_run_are_never_joined_to_these_scores(evaluation):
     export = evaluation.tmp / "ragas.jsonl"
     others = export.read_bytes()
     evaluation.reply, evaluation.calls = "정산 기한은 9일입니다.", 0
-    with pytest.raises(SystemExit, match="새 경로"):
+    with pytest.raises(SystemExit, match="작업 폴더는 새것.*새 경로"):
         evaluation.run("b")
     assert evaluation.calls == 0 and export.read_bytes() == others and not (evaluation.tmp / "b").exists()
 
     evaluation.run("b", export=None)
-    with pytest.raises(SystemExit, match="새 경로"):  # 이어 돌릴 때도 같음
+    with pytest.raises(SystemExit, match="끝난 문항과 다른 답변.*새 경로"):  # 이어 돌릴 때도 같음
         evaluation.run("b")
     assert evaluation.calls == 0 and export.read_bytes() == others
     assert evaluation.run("b", "b_ragas.jsonl") == (0, 0)
@@ -760,7 +721,8 @@ def test_line_separators_in_the_text_reach_the_scorer_and_its_cache(evaluation, 
                                                     metrics=["faithfulness"], cfg=_cfg(), scorer=scorer))
 
     first = score()
-    assert sorted(scored) == [("Q1", answer, [evidence]), ("Q2", answer, [evidence])]
+    handed = [evidence, *(f"A 본문 {n}" for n in range(2, 6))]
+    assert sorted(scored) == [("Q1", answer, handed), ("Q2", answer, handed)]
     assert (first["counts"]["total_records"], first["counts"]["evaluated"], first["counts"]["cached_hits"]) == (3, 2, 0)
     assert first["meta"]["answers_sha"] == hashlib.sha256(export.read_bytes()).hexdigest()
 
@@ -861,6 +823,7 @@ def test_qa_deterministic_metrics_abstention_fallback_and_recompute(tmp_path):
         "r3_blocked": 1,
         "answerable_false": 1,
         "all_sentences_dropped": 1,
+        "too_few_documents": 0,
         "case_status": 0,
         "other": 0,
     }
@@ -883,6 +846,11 @@ def test_qa_deterministic_metrics_abstention_fallback_and_recompute(tmp_path):
         "fallback_excerpts": 0,
         "r3_blocked": 1,
     }
+
+    # 회사가 더한 조건에 인용이 모자란 답은 문장이 빠진 것과 나눠 셈
+    blocked = [{**r, "too_few_documents": True} if r["id"] == "A5" else r for r in rows]
+    reasons = eval_qa.compute_deterministic_metrics(blocked)["abstention"]["fp_by_reason"]
+    assert (reasons["too_few_documents"], reasons["all_sentences_dropped"], sum(reasons.values())) == (1, 0, 3)
 
     # 빈 입력 0나눗셈 -> None
     empty = eval_qa.compute_deterministic_metrics([])

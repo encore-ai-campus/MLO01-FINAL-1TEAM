@@ -14,14 +14,12 @@ from rag_api.settings.departments import sanitize_questions
 from rag_api.settings.snapshot import AppSettingsSnapshot, refresh_app_snapshot
 from rag_shared import audit
 from rag_shared.errors import CheckFailed
-from rag_shared.policy import ADMIN
-from rag_shared.policy.who import has_role
 from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.rate_limits import user_profile
 
 
 _MANAGED_DEPTS_SQL = """
-SELECT dept_code, ojt_questions_json::text AS val FROM department WHERE is_active AND ($1 OR dept_code = $2) ORDER BY dept_code
+SELECT dept_code, ojt_questions_json::text AS val FROM department WHERE is_active AND ($1 OR dept_code = ANY($2::text[])) ORDER BY dept_code
 """
 _PUBLIC_SQL = "SELECT setting_value::text FROM system_setting WHERE setting_key = 'public_ojt_questions'"
 _DEPT_LOCK_SQL = "SELECT ojt_questions_json::text AS val FROM department WHERE dept_code = $1 AND is_active FOR UPDATE"
@@ -155,14 +153,13 @@ def questions_for(ctx: AuthContext, snapshot: AppSettingsSnapshot | None, trace_
     )
 
 
-async def managed_questions(pool, ctx: AuthContext, trace_id: str) -> ManagedOjtQuestionsResponse:
+async def managed_questions(pool, depts: Literal["all"] | tuple[str, ...], public: bool, trace_id: str) -> ManagedOjtQuestionsResponse:
     """요청자가 고칠 수 있는 추천 질문. 스냅샷은 저장 직후 옛 값일 수 있어 DB 에서 바로 읽음(옛 값을 보고 통째로 덮어쓰지 않게)."""
-    admin = has_role(ctx, (ADMIN,))
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
-        rows = await conn.fetch(_MANAGED_DEPTS_SQL, admin, ctx.dept_code)
-        public = list(sanitize_questions(await conn.fetchval(_PUBLIC_SQL))) if admin else None
+        rows = await conn.fetch(_MANAGED_DEPTS_SQL, depts == "all", [] if depts == "all" else list(depts))
+        questions = list(sanitize_questions(await conn.fetchval(_PUBLIC_SQL))) if public else None
     departments = [DepartmentOjtQuestions(dept_code=r["dept_code"], questions=list(sanitize_questions(r["val"]))) for r in rows]
-    return ManagedOjtQuestionsResponse(public=public, departments=departments, trace_id=trace_id)
+    return ManagedOjtQuestionsResponse(public=questions, departments=departments, trace_id=trace_id)
 
 
 @dataclass(frozen=True)
@@ -173,12 +170,13 @@ class OjtEdit:
     trace_id: str
     ip: str | None
     limits: RequestLimitsPolicy
+    depts: Literal["all"] | tuple[str, ...] = ()  # 질문을 고칠 수 있는 부서
 
 
 async def update_department_questions(edit: OjtEdit, dept_code: str, body: OjtQuestionsUpdateRequest) -> OjtQuestionsResponse:
     """부서 OJT 추천 질문 통째 덮어쓰기(명세 v0.5 2.2). 같은 트랜잭션에 이벤트 로그 `ojt_update` 한 줄(정책 설정화 계획 1.5)."""
     ctx, limits = edit.ctx, edit.limits
-    if not has_role(ctx, (ADMIN,)) and dept_code != ctx.dept_code:
+    if edit.depts != "all" and dept_code not in edit.depts:
         raise ApiError(404, "NOT_FOUND", "해당 부서를 찾을 수 없습니다.")
     cleaned = validate_ojt_questions(body.questions, min_items=0, max_items=limits.ojt_dept_questions_max,
                                      max_chars=limits.ojt_question_max_chars)
