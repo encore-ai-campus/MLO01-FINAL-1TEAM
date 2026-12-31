@@ -1,4 +1,5 @@
 """Direct staff registration must not also authorize privileged operations."""
+from datetime import date, datetime, timedelta, timezone
 from importlib.util import find_spec
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,7 +9,7 @@ from uuid import uuid4
 
 from rag_api.auth import managed_accounts as accounts
 from rag_api.auth.enrollment_entry import check_source
-from rag_api.auth.reviewed_enrollment import EnrollmentBlocked
+from rag_api.auth.reviewed_enrollment import Binding, EnrollmentBlocked, Profile, Review, _read
 from rag_shared.errors import ApiError
 
 
@@ -46,7 +47,10 @@ class PrivilegedEnrollment(IsolatedAsyncioTestCase):
             for invalid in (dict(reviewer=actor), dict(requester=reviewer)):
                 with self.assertRaises(EnrollmentBlocked):
                     await check(profile, {**grant, **invalid})
+            audit.assert_not_awaited()
+            pin.reset_mock()
             await check(profile, grant)
+            pin.assert_awaited_once_with(conn, request, actor_row)
 
         request = object()
         with (patch.object(accounts, "pin") as pin, patch.object(accounts, "_audit") as audit,
@@ -54,8 +58,56 @@ class PrivilegedEnrollment(IsolatedAsyncioTestCase):
             actor_row = {"user_id": actor, "role": "admin"}
             await accounts.provision(conn, object(), request, actor_row, recipient=target)
             reserve.assert_awaited_once()
-            pin.assert_awaited_with(conn, request, actor_row)
             audit.assert_awaited_once_with(conn, None, approval, "head_authorized", actor)
+
+    async def test_self_designation_with_matching_request_and_profile_is_rejected(self):
+        actor, reviewer, approval = uuid4(), uuid4(), uuid4()
+        conn = AsyncMock()
+        conn.fetch.return_value = [{"approval": approval}]
+
+        async def issue(db, controls, ref, *, authorize):
+            profile = SimpleNamespace(recipient=actor, manager=actor, role="dept_manager")
+            await authorize(db, profile, dict(requester=actor, reviewer=reviewer, approval=ref),
+                            SimpleNamespace(application_id=None))
+
+        with (patch.object(accounts, "pin"), patch.object(accounts, "_audit") as audit,
+              patch.object(accounts, "issue", side_effect=issue) as reserve):
+            with self.assertRaises(EnrollmentBlocked):
+                await accounts.provision(conn, object(), object(),
+                                         {"user_id": actor, "role": "admin"}, recipient=actor)
+            reserve.assert_awaited_once()
+            audit.assert_not_awaited()
+
+    async def test_live_review_rejects_recipient_or_requester_as_reviewer(self):
+        actor, target, company, approval = uuid4(), uuid4(), uuid4(), uuid4()
+        profile = Profile(company, target, uuid4(), "fixture", "Fixture", "SYN", "FIN",
+                          "Manager", actor, date(2020, 1, 1), "dept_manager")
+        deadline = datetime.now(timezone.utc) + timedelta(hours=1)
+        controls = SimpleNamespace(isolated=False, company=company, hr_department="HR",
+                                   minimum_length=15, authorized=AsyncMock(return_value=True))
+        for reviewer in (target, actor, uuid4()):
+            # Both the signed evidence double and the DB row have the SAME reviewer.
+            # A mismatched receipt must not mask a missing separation-of-duties check.
+            binding = Binding(company, target, profile.version, profile.fingerprint(),
+                              uuid4(), uuid4(), uuid4(), uuid4(), approval, reviewer, uuid4(),
+                              "fixture", "a" * 64, "b" * 64, profile.role, "local", 15, deadline)
+            review = Review(binding, binding, target, "DEPLOYED", actor, None, deadline, target, "HR")
+            controls.attest = AsyncMock(return_value=review)
+            row = dict(vars(profile), approval=approval, reviewer=reviewer, requester=actor,
+                       predecessor=None, snapshot=profile.fingerprint(), deadline=deadline,
+                       expires=deadline, department_owner=target, hr_department="HR")
+            conn = AsyncMock()
+            conn.fetchrow.side_effect = [row, {"role": "admin", "dept_code": "HR"}]
+            # Dedicated DB role, no competing head, active manager.
+            conn.fetchval.side_effect = [True, False, True]
+            with self.subTest(independent=reviewer not in (target, actor)):
+                if reviewer in (target, actor):
+                    with self.assertRaises(EnrollmentBlocked):
+                        await _read(conn, approval, controls, "issue")
+                    controls.attest.assert_not_awaited()
+                else:
+                    self.assertEqual(await _read(conn, approval, controls, "issue"), (profile, review, row))
+                    controls.attest.assert_awaited_once_with(conn, approval, "issue")
 
     async def test_department_manager_cannot_designate_another_head(self):
         request = SimpleNamespace(method="POST", app=SimpleNamespace(state=SimpleNamespace(direct_hires=True)))
