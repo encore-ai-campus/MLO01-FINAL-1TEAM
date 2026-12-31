@@ -56,7 +56,7 @@ if (password) {
   document.addEventListener("upmutok:session-change", clear);
 }
 
-if (center) {
+if (center && !center.querySelector("#onboarding")) {
   import("./people-center.js").then(module => module.start(center)).catch(() => {
     center.querySelector("#application-state").textContent = "계정 관리 화면을 열지 못했습니다. 페이지를 다시 불러오세요.";
   });

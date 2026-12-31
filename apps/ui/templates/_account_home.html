@@ -5,15 +5,26 @@
 </a>
 {%- endmacro %}
 <section class="people-home" aria-labelledby="people-home-title">
+  {% if direct and account.role in ('new_hire', 'employee', 'dept_manager') %}
+    <details><summary>내 소속 정보</summary><div id="hire-profile" data-api="{{ '/account-api' if request.url_for('ui-groupware').path == '/home' else '/ui/account-api' }}"></div></details>
+    <script type="module" src="{{ request.url_for('ui-static',path='js/onboarding-profile.js') }}"></script>
+  {% endif %}
   <h2 id="people-home-title">업무 바로가기</h2>
   <div class="people-links">
     {{ tile(request.url_for('ui-home'), '규정 검색과 AI 질문', '답변의 인용 근거와 원문을 확인합니다.', 'M4 4h16v13H9l-5 4z M8 9h8 M8 13h5') }}
     {{ tile(request.url_for('ui-doc-compose').include_query_params(tab='my'), '내 문서', '작성 중인 문서와 등록 내역을 확인합니다.', 'M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6 M9 17h6') }}
     {% if managed and account.role in ('admin','dept_manager') %}
+      {% if request.app.state.direct_hire_enabled|default(false) is sameas true %}
+      {{ tile(request.url_for('ui-groupware').include_query_params(workspace='accounts'),
+              '계정 관리' if account.role == 'admin' else '신규 입사자 등록',
+              '계정 상태와 기술 알림을 확인합니다.' if account.role == 'admin' else '입사자를 등록하고 처리 현황을 확인합니다.',
+              'M3 20v-2c0-4 13-4 13 0v2 M13 7a4 4 0 1 1-8 0a4 4 0 1 1 8 0', true) }}
+      {% else %}
       {{ tile(request.url_for('ui-groupware').include_query_params(workspace='accounts'),
               '계정 관리' if account.role == 'admin' else '팀원 계정 신청',
               '부서장을 등록하고 계정 신청과 사용 상태를 관리합니다.' if account.role == 'admin' else '팀원 계정을 신청하고 처리 상태를 확인합니다.',
               'M3 20v-2c0-4 13-4 13 0v2 M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M19 6v6 M16 9h6', true) }}
+      {% endif %}
     {% endif %}
     {% if account.role == 'admin' and extended_api_enabled %}
     {{ tile(request.url_for('ui-admin-settings'), '관리자 설정', '업무 팩 설정과 동기화 상태를 확인합니다.', 'M3 6h18 M3 12h18 M3 18h18 M8 3v6 M16 9v6 M8 15v6') }}

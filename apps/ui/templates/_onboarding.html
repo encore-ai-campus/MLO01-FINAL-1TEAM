@@ -1,0 +1,63 @@
+{% set system = account.role == 'admin' %}
+{% set root = '/account-api' if request.url_for('ui-groupware').path == '/home' else '/ui/account-api' %}
+<link rel="stylesheet" href="{{ request.url_for('ui-static',path='css/onboarding.css') }}">
+<section class="ob" id="onboarding" data-api="{{ root }}" data-departments="{{ (departments or {})|tojson|forceescape }}"  data-actor="{{ account.role }}" data-subject="{{ account.user_id }}" aria-labelledby="ob-title">
+  <header class="ob-head">
+    <div>
+      <p class="ob-kicker" id="ob-unit">{{ '시스템 관리' if system else '부서 관리' }}</p>
+      <h1 id="ob-title" tabindex="-1">{{ '계정 관리' if system else '신규 입사자 등록' }}</h1>
+    </div>
+    <button type="button" id="ob-refresh">새로고침</button>
+  </header>
+  <nav id="ob-tabs" aria-label="사용자 관리"></nav>
+  <p id="ob-notice" role="status" aria-live="polite">접근 권한을 확인하고 있습니다.</p>
+  <div id="ob-stage"></div>
+  {% if not system %}
+  <template id="ob-new">
+    <form id="hire-form" autocomplete="off">
+      <div class="ob-grid">
+        <section class="ob-box">
+          <h2>기본 인적사항</h2>
+          <div class="ob-fields">
+            <label>한글 성명<input name="name" required maxlength="40" placeholder="한글 성명"></label>
+            <label>사번<input name="employee_no" required maxlength="32" placeholder="발급된 사번"></label>
+            <label>영문 성<input name="last_name" required maxlength="64" placeholder="영문 표기"></label>
+            <label>영문 이름<input name="first_name" required maxlength="80" placeholder="영문 표기"></label>
+            <label class="ob-full">이메일 (선택)<input type="email" name="email" maxlength="254"></label>
+          </div>
+          <h2>직무 및 입사 정보</h2>
+          <div class="ob-fields">
+            <label>직급<input name="position" required maxlength="40"></label>
+            <label>직책<input name="job_title" required maxlength="40"></label>
+            <label>입사일<input type="date" name="hire_date" required></label>
+            <label>직원 구분<select name="role" required><option value="">선택해 주세요</option><option value="employee">일반 직원</option><option value="new_hire">신입사원</option></select></label>
+          </div>
+        </section>
+        <aside class="ob-box ob-summary">
+          <h2>소속 및 조직정보</h2>
+          <p>등록 시 현재 조직정보를 기준으로 지정됩니다.</p>
+          <dl id="ob-organization"></dl>
+          <h2>계정 정보</h2>
+          <dl id="ob-account"></dl>
+          <p>등록하면 인사팀과 IT팀에 알림이 전송됩니다. 계정 처리 결과는 처리 현황에서 확인할 수 있습니다.</p>
+          <button class="ob-primary" type="submit">등록 정보 확인</button>
+        </aside>
+      </div>
+    </form>
+  </template>
+  {% endif %}
+  <dialog id="ob-dialog" aria-labelledby="ob-dialog-title">
+    <form id="ob-confirm" autocomplete="off">
+      <h2 id="ob-dialog-title">등록 전 최종 확인</h2>
+      <dl id="ob-details"></dl>
+      <label id="ob-secret-label">본인 비밀번호<input id="operation-password" autocomplete="current-password" type="password" required></label>
+      <p id="ob-alert" role="alert"></p>
+      <div class="ob-actions">
+        <button type="button" id="ob-back">돌아가기</button>
+        <button type="submit" class="ob-primary" id="ob-send">등록 확정</button>
+      </div>
+    </form>
+  </dialog>
+  <noscript>사용자 관리에는 자바스크립트가 필요합니다.</noscript>
+</section>
+<script type="module" src="{{ request.url_for('ui-static',path='js/onboarding.js') }}"></script>

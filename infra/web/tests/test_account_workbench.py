@@ -93,3 +93,34 @@ class AccountWorkbenchTests(TestCase):
                 self.assertNotIn("/account-registration/password-setup", html)
                 self.assertNotIn("Applicant", html)
                 self.assertNotIn("승인이 완료", html)
+
+    def test_direct_hire_requires_server_opt_in_and_gateway(self):
+        self.app.state.direct_hire_enabled = True
+        self.assertNotIn('id="onboarding"', self.client.get("/ui/groupware?workspace=accounts").text)
+        self.mount_gateway()
+        self.app.state.direct_hire_enabled = "false"
+        page = self.client.get("/ui/groupware?workspace=accounts&direct_hire_enabled=true")
+        self.assertNotIn('id="onboarding"', page.text)
+        self.assertIn('id="account-directory"', page.text)
+
+    def test_direct_hire_workspace_follows_verified_role(self):
+        self.mount_gateway()
+        self.app.state.direct_hire_enabled = True
+        for role in ("employee", "new_hire", "dept_manager", "admin"):
+            with self.subTest(role=role):
+                self.user["role"] = role
+                html = self.client.get("/ui/groupware?workspace=accounts&role=admin").text
+                managed = role in ("dept_manager", "admin")
+                self.assertEqual('id="onboarding"' in html, managed)
+                self.assertEqual('id="hire-form"' in html, role == "dept_manager")
+                self.assertNotIn("전사 문서 검수", html)
+                self.assertNotIn("계정 신청", html)
+                self.assertNotIn("인사 심사", html)
+                self.assertNotIn('id="account-directory"', html)
+                if managed:
+                    self.assertIn('data-api="/ui/account-api"', html)
+                    self.assertIn('data-actor="' + role + '"', html)
+                    self.assertIn('data-subject="' + self.user["user_id"] + '"', html)
+                    self.assertNotIn('name="dept_code"', html)
+                    self.assertNotIn('name="manager_id"', html)
+                    self.assertNotIn('name="login_id"', html)

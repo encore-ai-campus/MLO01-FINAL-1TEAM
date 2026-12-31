@@ -8,6 +8,7 @@
 {% block body %}
 {% set workspace = authenticated is sameas true and account %}
 {% set managed = workspace and local_login_enabled and request.app.routes|selectattr('name','equalto','ui-account-api')|list %}
+{% set direct = managed and request.app.state.direct_hire_enabled|default(false) is sameas true %}
 {% set people_mode = managed and account.role in ('admin','dept_manager') and request.query_params.get('workspace') == 'accounts' %}
 <div class="gw-shell">
   <header class="guest-header">
@@ -36,9 +37,14 @@
       {% if local_login_enabled %}
         {% if authenticated and account %}
           {% set role_labels = {'employee': '일반 직원', 'new_hire': '신입 사원', 'dept_manager': '부서장', 'admin': '시스템 관리자', 'company_admin': '전사 관리자'} %}
-          <span class="guest-nav-link people-badge">{{ account.name }} · {{ role_labels.get(account.role, '임직원') }}</span>
+          <span class="guest-nav-link people-badge">{{ account.name }}{% if not direct or not account.name.endswith(role_labels.get(account.role, '임직원')) %} · {{ role_labels.get(account.role, '임직원') }}{% endif %}</span>
           {% if account.role == 'dept_manager' %}
             <a class="guest-nav-link" href="{{ request.url_for('ui-manager-dashboard') }}">부서 관리</a>
+            {% if direct and can_hr_review is sameas true %}
+            <a class="guest-nav-link" href="{{ request.url_for('ui-groupware').include_query_params(workspace='accounts') }}#hr">인사정보 관리</a>
+            {% endif %}
+          {% elif account.role == 'admin' and direct %}
+            <a class="guest-nav-link" href="{{ request.url_for('ui-groupware').include_query_params(workspace='accounts') }}">계정 관리</a>
           {% elif account.role == 'admin' %}
             <a class="guest-nav-link" href="{{ request.url_for('ui-admin-documents') }}">전사 문서 검수</a>
           {% endif %}
@@ -105,7 +111,7 @@
   {% set assistant_mode = 'groupware' %}
   {% set assistant_welcome = '전자결재·경비 정산 화면을 벗어나지 않고 사내 규정과 업무 용어를 바로 검색하거나 Tab 키로 AI에게 물어보세요.' %}
   {% if workspace %}{% set assistant_welcome = '사내 규정을 검색하거나 AI에게 질문하세요.' %}{% endif %}
-  {% include "_floating_assistant.html" %}
+  {% if not (direct and people_mode) %}{% include "_floating_assistant.html" %}{% endif %}
 </div>
 {% endblock %}
 {% block scripts %}

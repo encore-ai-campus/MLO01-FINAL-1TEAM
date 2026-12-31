@@ -1,5 +1,6 @@
+{% set direct_hire = request.app.state.direct_hire_enabled|default(false) is sameas true and request.app.routes|selectattr('name','equalto','ui-account-api')|list %}
 {% set role_key = (account.role|lower) if (local_login_enabled and authenticated and account and account.role) else ('guest' if local_login_enabled else 'open') %}
-{% set role_label = {'dept_manager': '부서장', 'admin': '전사 관리자', 'employee': '일반 직원', 'new_hire': '신입 사원', 'open': '사내 지식 워크스페이스'}.get(role_key, '임직원') %}
+{% set role_label = {'dept_manager': '부서장', 'admin': '시스템 관리자', 'company_admin': '전사 관리자', 'employee': '일반 직원', 'new_hire': '신입 사원', 'open': '사내 지식 워크스페이스'}.get(role_key, '임직원') %}
 {% set acct_name = account.name if (account and account.name) else '업무톡 사용자' %}
 {% set dept_label = departments.get(account_dept, '전사 공개 · 열람 가능 전체') if account_dept else '전사 공개 · 열람 가능 전체' %}
 {% set acct_mgmt = (account and account.account_management_available is sameas true) %}
@@ -23,7 +24,9 @@
     {% if role_key == 'admin' %}
     <nav class="sidebar-section" aria-label="일상 운영">
       <div class="sidebar-sec-label">일상 운영</div>
-      {% if extended_api_enabled %}
+      {% if direct_hire %}
+      <a class="nav-item" href="{{ request.url_for('ui-groupware').include_query_params(workspace='accounts') }}#inbox">기술 알림함</a>
+      {% elif extended_api_enabled %}
       <a class="nav-item {{ 'is-active' if active_nav == 'admin_docs' else '' }}" href="{{ request.url_for('ui-admin-documents') }}">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/><path d="m9 15 2 2 4-4"/></svg>
         <span class="nav-item-label">문서 관리 · 검수</span>
@@ -58,7 +61,7 @@
           <span class="nav-subitem is-disabled" aria-disabled="true" title="피드백 검수 API 연동 후 활성화됩니다"><span>피드백 검수</span><span class="badge-soon">미연동</span></span>
           {% endif %}
           {% if acct_mgmt %}
-          <a class="nav-subitem {{ 'is-active' if active_nav == 'admin_ops' and active_subtab|default('') == 'accounts' else '' }}" href="{{ request.url_for('ui-admin-approval') }}"><span>계정 관리</span></a>
+          <a class="nav-subitem {{ 'is-active' if active_nav == 'admin_ops' and active_subtab|default('') == 'accounts' else '' }}" href="{{ request.url_for('ui-groupware').include_query_params(workspace='accounts') if direct_hire else request.url_for('ui-admin-approval') }}"><span>계정 관리</span></a>
           {% endif %}
           {% if extended_api_enabled %}
           <a class="nav-subitem {{ 'is-active' if active_nav == 'admin_ops' and active_subtab|default('') == 'ojt' else '' }}" href="{{ request.url_for('ui-admin-ojt') }}"><span>OJT 추천 질문</span></a>
@@ -96,7 +99,7 @@
           <span class="nav-subitem is-disabled" aria-disabled="true" title="부서 문서 관리 API 연동 후 활성화됩니다"><span>부서 문서</span><span class="badge-soon">미연동</span></span>
           {% endif %}
           {% if acct_mgmt %}
-          <a class="nav-subitem {{ 'is-active' if active_nav == 'manager' and active_subtab|default('') == 'team_reg' else '' }}" href="{{ request.url_for('ui-team-registration') }}"><span>팀원 등록</span></a>
+          <a class="nav-subitem {{ 'is-active' if active_nav == 'manager' and active_subtab|default('') == 'team_reg' else '' }}" href="{{ request.url_for('ui-groupware').include_query_params(workspace='accounts') if direct_hire else request.url_for('ui-team-registration') }}"><span>{{ '신규 입사자 등록' if direct_hire else '팀원 등록' }}</span></a>
           {% endif %}
         </div>
         {% endif %}
@@ -162,7 +165,7 @@
     <nav class="sidebar-section sidebar-recent" aria-label="최근 기록">
       <div class="sidebar-sec-label">{{ "최근 이벤트" if role_key == 'admin' else "최근 기록" }}</div>
       <div id="sidebar-recent-list" class="stack" style="gap:2px"{% if role_key != 'admin' %} data-recent-history="true"{% if authenticated %} data-recent-account-id="{{ account.user_id|default('') }}"{% endif %}{% endif %}>
-        <span class="small" style="padding:4px 10px;font-size:11.5px">{{ "실시간 이벤트 API 미연동" if role_key == 'admin' else "최근 검색·열람 기록이 없습니다" }}</span>
+        <span class="small" style="padding:4px 10px;font-size:11.5px">{{ ("알림함에서 확인하세요" if direct_hire else "표시할 이벤트가 없습니다") if role_key == 'admin' else "최근 검색·열람 기록이 없습니다" }}</span>
       </div>
     </nav>
 

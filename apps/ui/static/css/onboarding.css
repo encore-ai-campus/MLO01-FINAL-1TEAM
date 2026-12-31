@@ -1,0 +1,79 @@
+/* PC account workspace */
+body:has(#onboarding) {background:#f3f6fb}
+.gw-shell:has(#onboarding) {height:auto;min-height:100vh;overflow:visible}
+.gw-shell:has(#onboarding) .guest-header {background:#10294f;color:white;height:auto;min-height:64px;flex-wrap:wrap;gap:12px;padding:12px clamp(20px,3vw,54px)}
+.gw-shell:has(#onboarding) :is(.guest-nav-left,.guest-nav-right) {display:flex;flex-wrap:wrap;gap:12px;min-width:0}
+.gw-shell:has(#onboarding) .guest-header :is(.brand-name,.guest-nav-link) {color:#f7faff}
+:is(#people-center,#hire-workspace):has(#onboarding) {padding:0;width:100%;max-width:none;overflow:visible;display:block}
+.ob {max-width:1240px;margin:auto;padding:32px clamp(18px,3vw,48px) 84px;color:#142b50;font:15px/1.55 "Pretendard","Malgun Gothic",system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+.ob *, .ob *::before, .ob *::after {box-sizing:border-box;min-width:0}
+.ob [hidden], .ob :is(#ob-alert,#ob-notice):empty {display:none}
+.ob :is(h1,h2,p,dl,dd) {margin:0}
+.ob h1 {font-size:28px;letter-spacing:-.04em;color:#10274b;line-height:1.36}
+.ob h2 {font-size:18px;color:#163058;letter-spacing:-.02em}
+.ob p {font-size:14px;color:#536784}
+.ob .ob-kicker {font-weight:700;color:#2453bd;margin-bottom:5px}
+.ob-head,.ob-actions,.ob-tools,.ob-row {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.ob button,.ob input,.ob select,.ob a {font:inherit;color:#193761;border:1px solid #c9d5e6;border-radius:8px;background:white;min-height:40px;padding:8px 13px}
+.ob :is(button,a) {font-size:14px;font-weight:650;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+.ob button:hover,.ob a:hover {border-color:#7295e0;background:#f1f6ff}
+.ob :is(input,select,button,a):focus-visible {outline:3px solid #3369d5;outline-offset:2px}
+.ob button:disabled {opacity:.6;cursor:wait}
+.ob .ob-primary {background:#1455d9;color:white;border-color:#1455d9}
+.ob .ob-primary:hover {background:#0b3ca2}
+.ob .ob-summary button {width:100%;min-height:46px;margin-top:12px}
+#ob-tabs {display:flex;gap:22px;flex-wrap:wrap;margin:18px 0 22px;border-bottom:1px solid #cad6e8}
+#ob-tabs a {color:#516682;background:transparent;padding:11px 2px;border:none;border-bottom:3px solid transparent;border-radius:0;font-size:15px}
+#ob-tabs a[aria-current] {border-color:#1455d9;color:#114fc5}
+#ob-notice {margin-bottom:16px;padding:13px 18px;border:1px solid #ccdfff;background:#eaf2ff;color:#244b8e;border-radius:10px}
+#ob-notice.error,#ob-alert {background:#fff2ec;color:#922f0a;border-color:#ffc5ad}
+#ob-alert {padding:9px 12px;border-radius:8px}
+.ob .ob-grid {display:grid;grid-template-columns:minmax(0,1.65fr) minmax(280px,1fr);gap:20px;align-items:start}
+.ob-box,.ob dialog {display:grid;gap:18px;padding:24px;background:white;border:1px solid #dae3f1;border-radius:14px;box-shadow:0 2px 4px #13346105}
+.ob dialog:not([open]) {display:none}
+.ob .ob-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 18px}
+.ob .ob-fields+h2,.ob dl+h2 {border-top:1px solid #e2e9f5;padding-top:20px;margin-top:6px}
+.ob .ob-full {grid-column:1/-1}
+.ob label {display:grid;gap:6px;font-size:14px;font-weight:650}
+.ob input,.ob select {width:100%;font-size:15px;font-weight:400;color:#152e52}
+.ob input::placeholder {color:#667892}
+.ob dl {display:grid;grid-template-columns:minmax(76px,auto) 1fr;gap:9px 16px;font-size:14px}
+.ob dt {color:#536784}
+.ob dd {font-weight:600}
+.ob .ob-summary {border-top:3px solid #2963d8}
+.ob .ob-actions {justify-content:flex-end}
+.ob .ob-tools {justify-content:flex-start}
+.ob .ob-tools :is(input,select) {width:auto;max-width:100%}
+#ob-stage {display:grid;gap:16px}
+.ob table {border-collapse:collapse;width:100%;table-layout:fixed;font-size:14px;text-align:left}
+.ob :is(td,th) {padding:13px 9px;border-bottom:1px solid #e4eaf4;vertical-align:middle;white-space:normal}
+.ob th {color:#485d7b;background:#f4f7fc;font-weight:650}
+.ob td button {min-height:32px;padding:5px 9px}
+.ob .ob-badge {background:#eaf2ff;color:#174fae;font-size:13px;padding:4px 9px;border-radius:6px;display:inline-block;font-weight:650}
+.ob .ob-badge.good {background:#e0f6ec;color:#126242}
+.ob .ob-badge.warn {background:#fff0e1;color:#913900}
+.ob .ob-badge.off {background:#edf0f5;color:#485870}
+.ob dialog {width:min(490px,92vw);max-height:90vh;overflow:auto;color:inherit;margin:auto;box-shadow:0 18px 60px #06152e33}
+.ob dialog::backdrop {background:#06183880}
+.ob dialog form {display:grid;gap:18px}
+.ob .ob-empty {text-align:center;padding:38px 10px}
+.ob .ob-note {border-left:3px solid #235cd1}
+.ob .ob-note dl {grid-template-columns:100px 1fr 100px 1fr}
+@media (max-width:1000px) {
+ .ob .ob-grid,.ob .ob-fields {grid-template-columns:minmax(0,1fr)}
+ .ob .ob-note dl {grid-template-columns:96px 1fr}
+ .ob .ob-box {padding:16px}
+ .ob :is(th,td) {padding:9px 4px;font-size:13px}
+ .ob .ob-badge {padding:4px}
+ .gw-shell:has(#onboarding) .guest-header {position:static}
+}
+
+.ob .ob-feed, #ob-record form {display:grid;gap:14px}
+.ob .ob-tools input[type=checkbox] {min-height:auto;width:18px;height:18px}
+.ob .ob-tools label {display:flex;align-items:center}
+.ob .ob-tools input[type=search] {width:min(280px,100%)}
+.ob td .ob-tools {gap:4px}
+.ob table td:has(.ob-tools) {width:18%}
+.ob table td:has(.ob-tools) button {font-size:13px}
+.ob .ob-tools:has(input[type=checkbox]) {display:flex;align-items:center}
+.ob .ob-box:focus {outline:none}
