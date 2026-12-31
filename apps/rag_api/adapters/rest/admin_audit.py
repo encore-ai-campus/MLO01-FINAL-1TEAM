@@ -15,7 +15,7 @@ from rag_api.contracts.common import ApiError, trace_id
 from rag_api.shared.csv_export import CsvResponse
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses, validation_message
-from rag_shared.policy_settings import request_policy
+from rag_shared.policy_settings import request_policy, request_reader
 
 
 class FieldErrorRoute(APIRoute):
@@ -41,7 +41,7 @@ _ERRORS = error_responses({
 
 
 async def require_audit_admin(request: Request, ctx: Annotated[AuthContext, Depends(require_feature("audit_logs"))]) -> view.Viewer:
-    return view.Viewer(ctx.user_id, trace_id(request), client_ip(request),
+    return view.Viewer(request_reader(request, ctx), trace_id(request), client_ip(request),
                        request_policy(request, "request_limits").audit_range_max_days)
 
 
