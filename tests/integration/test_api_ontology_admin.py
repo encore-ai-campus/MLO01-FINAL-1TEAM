@@ -37,7 +37,8 @@ def _ctx(role, dept, *, principal="user"):
 
 
 CONTEXTS = {
-    "admin": _ctx("ADMIN", "COMMON"), "admin_hr": _ctx("ADMIN", "HR"), "fin": _ctx("DEPT_MANAGER", "FIN"),
+    "admin": _ctx("ADMIN", "COMMON"), "admin_hr": _ctx("ADMIN", "HR"), "admin_fin": _ctx("ADMIN", "FIN"),
+    "chief": _ctx("COMPANY_ADMIN", "EXEC"), "fin": _ctx("DEPT_MANAGER", "FIN"),
     "emp": _ctx("EMPLOYEE", "FIN"), "anon": _ctx(None, None, principal="anonymous"),
 }
 
@@ -123,7 +124,8 @@ def test_create_list_conflicts_revoke_and_reload_as_real_rag_app():
                 body = {"concept_id": "CON-T-001", "canonical_term": " 시험결재문서 ", "synonyms": ["시결", "시결", "시험결재문서", "SG"],
                         "description": "재무팀 02-1234-5678 로 문의", "term_type": "form", "dept_owner": "FIN",
                         "related_doc_ids": ["ONT-C-001", "ONT-B-IT"]}
-                created = await client.post(CONCEPTS, json=body)
+                _err(await client.post(CONCEPTS, json=body), 422, "VALIDATION_FAILED")  # COMMON ADMIN 은 FIN 전용 B급 관련 문서를 못 붙임(12-31 사용자)
+                created = await client.post(CONCEPTS, json=body, headers=_as("admin_fin"))
                 assert created.status_code == 201, created.text
                 assert created.headers["cache-control"] == "private, no-store"
                 c = created.json()
@@ -243,7 +245,7 @@ def test_grade_a_source_is_hidden_and_hidden_related_ids_are_kept():
                 assert _err(dup, 409, "CONFLICT")["detail"] == {"reason": "CONCEPT_EXISTS"}
 
                 # 관련 문서 통째로 바꾸기: 못 보는 A급 저장값은 앞자리에 보존, 응답에서는 뺌, 감사는 저장값 그대로
-                patched = await client.patch(f"{CONCEPTS}/CON-T-REL", json={"related_doc_ids": ["ONT-B-IT", "ONT-C-001"]})
+                patched = await client.patch(f"{CONCEPTS}/CON-T-REL", json={"related_doc_ids": ["ONT-B-IT", "ONT-C-001"]}, headers=_as("admin_fin"))
                 assert patched.status_code == 200, patched.text
                 assert patched.json()["related_doc_ids"] == ["ONT-B-IT", "ONT-C-001"]
                 assert await owner.fetchval("SELECT related_doc_ids FROM ontology_concept WHERE concept_id = 'CON-T-REL'") == [
@@ -314,5 +316,47 @@ def test_patch_content_without_privilege_is_503_and_rolls_back(caplog):
                 row = await owner.fetchrow("SELECT description, status FROM ontology_concept WHERE concept_id = 'CON-T-B'")
                 assert (row["description"], row["status"]) == (masked, "approved")
                 assert not await owner.fetchval("SELECT EXISTS (SELECT 1 FROM ontology_concept WHERE concept_id = 'CON-T-NOAUDIT')")
+
+    asyncio.run(run())
+
+
+def test_ontology_admin_follows_requesters_view_range():
+    """고칠 것 5번(12-31 사용자, #237 검토 4): 인사팀 시스템 관리자는 재무팀 전용 B급 출처 개념 · 관련 문서를 못 보고,
+    인사팀 B급 · A급 출처 개념은 봄. 회사가 `all` 을 주면 다시 보고, 전사 관리자는 모두 봄."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            await apply_increment(owner, CONTENT_INCREMENT)
+            await owner.execute("""
+                INSERT INTO document (doc_id, title, doc_type, knowledge_pack, dept_owner, security_level, allowed_depts)
+                VALUES ('ONT-B-HR', '인사 B급', 'official_policy', 'base', 'HR', 'B', ARRAY['HR'])
+            """)
+            await owner.execute("""
+                INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, description, dept_owner, related_doc_ids,
+                                              security_level, allowed_depts, source_type, source_doc_id, is_active) VALUES
+                  ('CON-T-FINB', '재무전용용어', '{}', '설명', 'FIN', ARRAY['ONT-B-IT', 'ONT-C-001'], 'B', ARRAY['FIN'], 'pack', 'ONT-B-IT', TRUE),
+                  ('CON-T-HRB', '인사전용용어', '{}', '설명', 'HR', ARRAY['ONT-B-HR', 'ONT-B-IT'], 'B', ARRAY['HR'], 'pack', 'ONT-B-HR', TRUE)
+            """)
+            async with role_pool(db, "rag_app") as pool, http(app := _make_app(pool)) as client:
+                hr = (await client.get(CONCEPTS, headers=_as("admin_hr"))).json()["concepts"]
+                hr_ids = {x["concept_id"] for x in hr}
+                assert "CON-T-FINB" not in hr_ids and {"CON-T-HRB", "CON-T-SRCA"} <= hr_ids
+                assert next(x for x in hr if x["concept_id"] == "CON-T-HRB")["related_doc_ids"] == ["ONT-B-HR"]
+                _err(await client.patch(f"{CONCEPTS}/CON-T-FINB", json={"description": "수정"}, headers=_as("admin_hr")), 404, "NOT_FOUND")
+                _err(await client.post(CONCEPTS, json={"concept_id": "CON-T-X", "canonical_term": "x", "description": "d",
+                                                       "related_doc_ids": ["ONT-B-IT"]}, headers=_as("admin_hr")), 422, "VALIDATION_FAILED")
+
+                # 회사가 ADMIN 에게 all 을 주면 FIN B급 출처 개념 · 관련 문서가 다시 열림
+                app.state.settings_snapshot = settings_snapshot(document_view_permissions=parse_setting(
+                    "document_view_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}))
+                hr_all = (await client.get(CONCEPTS, headers=_as("admin_hr"))).json()["concepts"]
+                assert "CON-T-FINB" in {x["concept_id"] for x in hr_all}
+                assert next(x for x in hr_all if x["concept_id"] == "CON-T-HRB")["related_doc_ids"] == ["ONT-B-HR", "ONT-B-IT"]
+                del app.state.settings_snapshot
+
+                # 전사 관리자는 모두 봄
+                chief = (await client.get(CONCEPTS, headers=_as("chief"))).json()["concepts"]
+                assert {"CON-T-FINB", "CON-T-HRB", "CON-T-SRCA"} <= {x["concept_id"] for x in chief}
 
     asyncio.run(run())

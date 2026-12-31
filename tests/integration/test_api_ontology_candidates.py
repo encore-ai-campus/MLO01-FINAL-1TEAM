@@ -75,18 +75,28 @@ def test_llm_create_takes_the_current_source_acl_and_grade_a_source_is_hidden():
             await owner.execute("UPDATE document SET security_level = 'B', allowed_depts = ARRAY['FIN'] WHERE doc_id = 'CAND-SRC'")
             await owner.execute("UPDATE document SET security_level = 'A', allowed_depts = ARRAY['HR'] WHERE doc_id = 'CAND-SRC-A'")
             async with role_pool(db, "rag_app") as pool, http(app := _make_app(pool)) as client:
-                listed = await client.get(TASKS)
+                # COMMON · HR 소속 ADMIN 은 FIN 전용 B급 출처(CAND-SRC) 후보를 못 봄(12-31 사용자)
+                assert t1 not in [x["task_id"] for x in (await client.get(TASKS)).json()["candidates"]]
+                assert t1 not in [x["task_id"] for x in (await client.get(TASKS, headers=_as("admin_hr"))).json()["candidates"]]
+                _err(await client.get(f"{TASKS}/{t1}", headers=_as("admin_hr")), 404, "NOT_FOUND")
+                # 회사가 ADMIN 에게 all 을 주면 HR ADMIN 도 다시 봄
+                app.state.settings_snapshot = settings_snapshot(document_view_permissions=parse_setting(
+                    "document_view_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}))
+                assert t1 in [x["task_id"] for x in (await client.get(TASKS, headers=_as("admin_hr"))).json()["candidates"]]
+                del app.state.settings_snapshot
+
+                listed = await client.get(TASKS, headers=_as("admin_fin"))
                 assert listed.status_code == 200 and listed.headers["cache-control"] == "private, no-store", listed.text
                 ids = [x["task_id"] for x in listed.json()["candidates"]]
                 assert t1 in ids and t3 in ids and t2 not in ids  # 소속 밖 A급 출처는 목록에 없음
                 assert t2 in [x["task_id"] for x in (await client.get(TASKS, headers=_as("admin_hr"))).json()["candidates"]]
-                assert [x["task_id"] for x in (await client.get(TASKS, params={"limit": 1})).json()["candidates"]] == [ids[0]]
+                assert [x["task_id"] for x in (await client.get(TASKS, params={"limit": 1}, headers=_as("admin_fin"))).json()["candidates"]] == [ids[0]]
                 _err(await client.get(TASKS, params={"limit": 0}), 422, "VALIDATION_FAILED")
-                detail = (await client.get(f"{TASKS}/{t1}")).json()
+                detail = (await client.get(f"{TASKS}/{t1}", headers=_as("admin_fin"))).json()
                 assert (detail["payload"]["op"], detail["status"], detail["created_at"][-6:]) == ("create", "pending", "+09:00")
 
                 # 승인: 출처의 지금 등급 · 부서(후보에 적힌 C 가 아님), LLM 후보 = llm_approved, 감사에 task_id · origin
-                ok = await client.post(f"{TASKS}/{t1}/approve", json={"note": "확인함"})
+                ok = await client.post(f"{TASKS}/{t1}/approve", json={"note": "확인함"}, headers=_as("admin_fin"))
                 assert ok.status_code == 200, ok.text
                 body = ok.json()
                 assert (body["status"], body["decided_by"], body["decision_note"]) == ("approved", str(ADMIN_UID), "확인함")
@@ -95,8 +105,8 @@ def test_llm_create_takes_the_current_source_acl_and_grade_a_source_is_hidden():
                     "B", ["FIN"], "llm_approved", "CAND-SRC")
                 [audit] = await _audits(owner, "CON-CAND-001")
                 assert (audit["op"], audit["task_id"], audit["origin"]) == ("create", t1, "llm")
-                _err(await client.post(f"{TASKS}/{t1}/approve"), 409, "CONFLICT", "CANDIDATE_DECIDED")
-                _err(await client.post(f"{TASKS}/{t1}/reject", json={"reason": "늦음"}), 409, "CONFLICT", "CANDIDATE_DECIDED")
+                _err(await client.post(f"{TASKS}/{t1}/approve", headers=_as("admin_fin")), 409, "CONFLICT", "CANDIDATE_DECIDED")
+                _err(await client.post(f"{TASKS}/{t1}/reject", json={"reason": "늦음"}, headers=_as("admin_fin")), 409, "CONFLICT", "CANDIDATE_DECIDED")
 
                 # 출처가 A급: 못 보는 관리자 404, 보는 관리자 409 — 둘 다 개념 · 결정 없음
                 _err(await client.post(f"{TASKS}/{t2}/approve"), 404, "NOT_FOUND")

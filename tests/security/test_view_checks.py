@@ -33,7 +33,6 @@ SAME = "두 열람 값이 같은지. 요청자를 보지 않음"
 GUARD = "DB 의 제약이 이 글 그대로인지. 문서를 보지 않음"
 REAL = "부서 표에 있는 코드인지. 요청자를 보지 않음"
 TYPE = "넘겨받은 범위의 형 표기. 만들지 않음"
-SCREEN = "사전 화면(시스템 관리자): 출처 문서의 A급만 가림. 용어의 부서는 그 화면의 권한이 정함"
 ALLOWED = {
     ("rag_api/auth/account_operations.py", "'\\x00' in data.dept_code"): SHAPE,
     ("rag_shared/source_header.py", 'k not in form'): SHAPE,
@@ -76,8 +75,6 @@ ALLOWED = {
     ("rag_api/search/archive.py", "import Viewer"): TYPE,
     ("rag_api/documents/admin/access.py", "import Viewer"): TYPE,
     ("rag_shared/concept_access.py", ".any_type"): "출처 문서가 없는 용어: 종류가 없어 부서와 A급만 봄",
-    ("rag_api/settings/ontology_admin.py", ".any_dept"): SCREEN,
-    ("rag_api/settings/ontology_candidates.py", ".any_dept"): SCREEN,
     ("rag_api/knowledge_engine/acl.py", ".among"): "참고 사례를 빼고 찾을 때 SQL 을 짧게 함. 뺀 종류는 옆의 조건이 막아 넓어지지 않음",
     ("rag_api/knowledge_engine/acl.py", ".groups"): "묶음의 수만 셈(번호 먼저 읽기)",
     ("rag_api/knowledge_engine/acl.py", "doc_type = ANY"): "찾기의 종류 필터. 보기 조건 위에 좁히기만 함",

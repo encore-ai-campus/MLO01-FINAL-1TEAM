@@ -1,7 +1,7 @@
 """용어 사전 관리: 목록 · 추가 · 수정 · 회수(ontology_concepts.md 3 · 4절, 9경로 계획 C절).
 
-- 숨김(22차 회신): 요청자가 못 보는 A급 문서(`security_level = 'A'` 이고 허용 부서에 요청자 소속 · 겸직이 없음)만 봄.
-  출처가 그런 문서인 개념은 없는 개념처럼(목록에 없음, 수정 · 회수 404), 관련 문서 ID 에서도 그런 문서는 뺌. 팩 · 문서 종류로는 거르지 않음.
+- 숨김(12-31 사용자, #237 검토 4; docs/api/ontology_concepts.md v1.5 66 · 93줄): 요청자의 보기 범위(`who.view`) 그대로 거름.
+  출처가 못 보는 문서인 개념은 없는 개념처럼(목록에 없음, 수정 · 회수 404), 관련 문서 ID 에서도 못 보는 문서는 뺌. 팩으로는 거르지 않음.
 - 쓰기는 사전 잠금(워커 게시 · 팩 설치와 같은 잠금) → 출처 문서 행 `FOR SHARE` → 개념 행 `FOR UPDATE` → 바꾼 열만 UPDATE →
   같은 트랜잭션에서 `dict_update` 감사.
   감사를 못 쓰면 함께 되돌림(500). 내용 열 UPDATE 권한이 아직 서버 DB 에 없으면 그 UPDATE 만 503(`column_update`).
@@ -39,7 +39,7 @@ from rag_shared.policy_settings.request_limits import RequestLimitsPolicy
 from rag_shared.sql import Sql, render
 from rag_shared.term_overlap import find_overlap
 
-# {visible} = 소속 밖 A급이 아닌 문서(`document_view.view_sql`, 부서는 묻지 않음). 문서는 ID · 등급 · 허용 부서만 읽음.
+# {visible} = 요청자가 볼 수 있는 문서(`document_view.view_sql(who.view, "d")`, 12-31 사용자, #237 검토 4). 문서는 ID · 등급 · 허용 부서 · 종류만 읽음.
 # 출처 문서의 등급 · 부서 · 종류(source_*, 사전 후보의 열람 범위용, `Concept` 응답에 없음)는 개념과 같은 문장에서 읽음(사이에 바뀐 값이 섞이지 않게)
 ADMIN_CONCEPTS_SQL = """
 SELECT c.concept_id, c.canonical_term, c.synonyms, c.description, c.term_type,
@@ -91,7 +91,7 @@ class Edit:
 
 
 async def _concepts(conn, who: Reader, filters: Sql, *, lock: bool = False) -> list[dict]:
-    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=view_sql(who.view.any_dept(), "d"), filters=filters,
+    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=view_sql(who.view, "d"), filters=filters,
                        lock=Sql(" FOR UPDATE OF c" if lock else ""))
     return [dict(r) for r in await conn.fetch(sql, *args)]
 
@@ -149,8 +149,8 @@ async def _check_depts(conn, row: dict, sent: set[str]) -> None:
 
 
 async def _related(conn, who: Reader, requested: list[str], kept: list[str]) -> list[str]:
-    """요청한 관련 문서가 모두 있고 요청자가 볼 수 있어야 함(못 보는 A급은 없는 문서와 같은 422). 못 보는 저장값은 앞에 그대로 둠."""
-    sql, args = render(RELATED_DOCS_SQL, doc_ids=requested, visible=view_sql(who.view.any_dept(), "d"))
+    """요청한 관련 문서가 모두 있고 요청자가 볼 수 있어야 함(못 보는 문서는 없는 문서와 같은 422). 못 보는 저장값은 앞에 그대로 둠."""
+    sql, args = render(RELATED_DOCS_SQL, doc_ids=requested, visible=view_sql(who.view, "d"))
     visible = {r["doc_id"] for r in await conn.fetch(sql, *args)} if requested else set()
     if any(doc_id not in visible for doc_id in requested):
         raise invalid("related_doc_ids", "있는 문서 ID 만 넣을 수 있습니다.")

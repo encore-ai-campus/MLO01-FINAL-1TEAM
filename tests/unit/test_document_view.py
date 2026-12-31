@@ -62,11 +62,6 @@ def test_an_administrators_default_view_matches_own_dept_with_grade_a():
     assert can_view(default_reader(requester("전사 관리자")).view, a_doc("A", ["FIN"])) and can_view(default_reader(requester("전사 관리자")).view, a_doc("B", ["FIN"]))
 
 
-def test_the_dictionary_screen_asks_only_about_grade_a():
-    v = default_reader(requester("부서 관리자")).view.any_dept()
-    assert can_view(v, a_doc("B", ["FIN"])) and can_view(v, a_doc("A", ["HR"])) and not can_view(v, a_doc("A", ["FIN"]))
-
-
 def test_the_sql_always_carries_the_grade_a_condition():
     """부서만 봐도 막히는 사람에게도. 앞에 NOT 을 붙이는 자리가 있어 통째로 묶음."""
     staff, manager, admin = (default_reader(requester(who)).view for who in ("사원", "부서 관리자", "시스템 관리자"))
@@ -79,7 +74,7 @@ def test_the_sql_always_carries_the_grade_a_condition():
 def test_the_company_administrator_needs_no_condition():
     v = default_reader(requester("전사 관리자")).view
     assert view_sql(v) == Sql("TRUE") and not_view_sql(v) == Sql("NOT TRUE")
-    assert view_sql(v.among(("ojt_guide",))) == view_sql(v.any_type()) == view_sql(v.any_dept()) == Sql("TRUE")
+    assert view_sql(v.among(("ojt_guide",))) == view_sql(v.any_type()) == Sql("TRUE")
     assert default_reader(requester("전사 관리자").model_copy(update={"status": "PENDING"})).view == default_reader(requester("승인 전")).view
 
 

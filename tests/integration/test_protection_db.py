@@ -47,10 +47,10 @@ def test_sql_picks_the_documents_the_python_decision_lets_through():
             await _seed(db.owner)
             for role, (dept, extra) in itertools.product(("ADMIN", "DEPT_MANAGER", "EMPLOYEE"), (("HR", []), ("FIN", ["OPS"]), ("FIN", []), (None, []))):
                 ctx = _person(role, dept, extra)
-                for v in (default_reader(ctx).view, default_reader(ctx).view.any_dept()):
-                    inside = {doc_id for doc_id, (level, depts) in ACCESS.items() if can_view(v, {"security_level": level, "allowed_depts": depts, "doc_type": "official_policy"})}
-                    assert await _picked(db.owner, view_sql(v)) == inside
-                    assert await _picked(db.owner, not_view_sql(v)) == ACCESS.keys() - inside
+                v = default_reader(ctx).view
+                inside = {doc_id for doc_id, (level, depts) in ACCESS.items() if can_view(v, {"security_level": level, "allowed_depts": depts, "doc_type": "official_policy"})}
+                assert await _picked(db.owner, view_sql(v)) == inside
+                assert await _picked(db.owner, not_view_sql(v)) == ACCESS.keys() - inside
             assert await _picked(db.owner, derivable_sql()) == {doc_id for doc_id, (level, _) in ACCESS.items() if not withheld(level)}
     asyncio.run(run())
 

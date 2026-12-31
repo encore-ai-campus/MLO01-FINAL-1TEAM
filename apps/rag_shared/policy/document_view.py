@@ -60,10 +60,6 @@ class Viewer:
         """A급까지 모든 문서를 볼 수 있는지."""
         return self.every_dept and self.grade_a is None
 
-    def any_dept(self) -> "Viewer":
-        """부서와 종류는 묻지 않고 A급만(사전 화면)."""
-        return replace(self, groups=(EVERY_DEPT,))
-
     def any_type(self) -> "Viewer":
         """종류는 묻지 않고 부서와 A급만(출처 문서가 없는 용어)."""
         return replace(self, groups=_merged((g.depts, None) for g in self.groups))
