@@ -431,8 +431,6 @@ def test_department_denial_before_id_assignment_has_no_audit_doc_id(app):
 def test_admin_uploads_a_grade_new_version_when_own_dept_is_allowed(app):
     text = DOC.replace("IT-FIN-008", "IT-LGL-001").replace("dept_owner: FIN", "dept_owner: LGL").replace("allowed_depts: [FIN]", "allowed_depts: [LGL]")
     act_as(app, who(dept="LGL"))
-    assert upload(app, text, mode="new_version", doc_id="IT-LGL-001", stored=[]).status_code == 404  # 기본값에서 ADMIN 은 A급 못 봄(12-31 사용자)
-    act_as(app, who("DEPT_MANAGER", "LGL"))
     assert upload(app, text, mode="new_version", doc_id="IT-LGL-001", stored=[]).status_code == 202
 
 
@@ -1011,7 +1009,7 @@ def test_an_employee_revising_a_grade_a_document_of_the_own_department_gets_the_
     (("ADMIN", "FIN"), DOC.replace("IT-FIN-008", "IT-FIN-010").replace("allowed_depts: [FIN]", "allowed_depts: [FIN, HR]"),
      "new", None, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}),
     # 새 판 · 등급 생략: 머리말로는 알 수 없는 그때 문서 등급(A)
-    (("DEPT_MANAGER", "LGL"), DOC.replace("IT-FIN-008", "IT-LGL-001").replace("FIN", "LGL"), "new_version", "IT-LGL-001",
+    (("ADMIN", "LGL"), DOC.replace("IT-FIN-008", "IT-LGL-001").replace("FIN", "LGL"), "new_version", "IT-LGL-001",
      {"security_level": "A", "allowed_depts": ["LGL"]}),
     # 새 판 · 등급을 적음
     (("ADMIN", "HR"), DOC.replace("IT-FIN-008", "IT-HR-001").replace("dept_owner: FIN\nallowed_depts: [FIN]",

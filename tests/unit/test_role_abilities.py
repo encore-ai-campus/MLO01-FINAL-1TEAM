@@ -27,7 +27,7 @@ def policy(**changes) -> RolesPolicy:
 
 
 def without(ability: str) -> RolesPolicy:
-    return policy(ADMIN={"name": "시스템 관리자", "can": [name for name in EVERY if name != ability]})
+    return policy(ADMIN={"name": "시스템 관리자", "grade_a": ["own_dept"], "can": [name for name in EVERY if name != ability]})
 
 
 def who(ctx, roles=DEFAULT_ROLES, views=DEFAULT_DOCUMENT_VIEW_PERMISSIONS):
@@ -53,14 +53,13 @@ def test_an_administrator_without_the_ability_does_not_change_grade_a():
         assert acl_refusal(g, a, ACCESS[4]) == acl_refusal(g, c, ACCESS[0]) == acl_refusal(g, a, {"dept_owner": "FIN"}) == want
         assert acl_refusal(g, c, ACCESS[3]) is None and decide(g, Action.UNPUBLISH, a).allowed
         assert decide(g, Action.ROLLBACK, c, ACCESS[0]) == (want or Decision(True))  # 되돌려서 A급이 되는 것도 같은 바꾸기
-        assert decide(g, Action.ROLLBACK, doc(ACCESS[0]), ACCESS[0]) == hidden("A")
-        assert decide(g, Action.ROLLBACK, doc(ACCESS[3]), ACCESS[3]) == Decision(True)
+        assert decide(g, Action.ROLLBACK, doc(ACCESS[0]), ACCESS[0]) == Decision(True)
 
 
 def test_an_administrator_without_the_review_ability_reviews_only_what_is_visible():
-    unseen, seen = doc(ACCESS[1]), doc(ACCESS[3])
+    unseen, seen = doc(ACCESS[1]), doc(ACCESS[0])
     target = {"head": "---\nsecurity_level: A\nallowed_depts: [LGL]\n---\n"}
-    with_review = policy(ADMIN={"name": "시스템 관리자", "can": ["change_a_access", "review_a"]})
+    with_review = policy(ADMIN={"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["change_a_access", "review_a"]})
     for roles, blocked in ((DEFAULT_ROLES, True), (with_review, False), (without("change_a_access"), False)):
         reviewer = who(person("ADMIN"), roles)
         g = granted(reviewer, DEFAULT_UPLOAD_REVIEW_PERMISSIONS.review_rules)
@@ -150,6 +149,7 @@ def test_admin_cannot_open_an_unseen_document_to_self():
     blocked = Decision(False, "role_required")
     # 못 보던 문서에 자기 부서를 넣거나 등급을 내려 자기에게 여는 바꾸기 → 막힘
     assert acl_refusal(admin, fin_b, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}) == blocked
+    assert acl_refusal(admin, fin_a, {"security_level": "A", "allowed_depts": ["FIN", "HR"]}) == blocked
     assert acl_refusal(admin, fin_a, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}) == blocked
     assert acl_refusal(admin, fin_a, {"security_level": "C", "allowed_depts": ["ALL_EMP"]}) == blocked
     # 자기에게 열리지 않는 바꾸기는 그대로 됨

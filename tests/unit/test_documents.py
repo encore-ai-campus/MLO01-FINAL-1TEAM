@@ -339,13 +339,12 @@ def test_admin_opens_an_a_grade_old_version_only_with_own_dept_in_its_header():
     assert (e.http_status, e.code) == (404, "NOT_FOUND") and [a[0] for a in pool.audit] == ["acl_denied"]
     assert json.loads(pool.audit[0][3]) == {"doc_id": "D", "doc_version": "v1.0", "trace_id": "doc-test",
                                           "actor_role": "admin", "reason": "grade_a_denied", "via": "archive_view"}
-    assert error(Pool([cur, old], body_for(cur, old)), c=ctx(role="ADMIN", dept="HR"), doc_version="v1.0").http_status == 404  # 기본값에서 ADMIN 은 A급 없음(12-31 사용자)
-    assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="DEPT_MANAGER", dept="HR"), doc_version="v1.0").doc_version == "v1.0"
+    assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="ADMIN", dept="HR"), doc_version="v1.0").doc_version == "v1.0"
     listed = view(Pool([cur, old], body_for(cur, old)), c=ADMIN)  # 열 수 없는 판은 판 목록에서도 빠짐
     assert [v.doc_version for v in listed.versions] == ["v2.0"]
     old_no_level = version("v0.9", head=HEAD.format("HR"), level="A")  # 머리말에 등급 없음 → 지금 문서 등급
     cur_a = version("v2.0", True, level="A", allowed="FIN")
-    assert error(Pool([cur_a, old_no_level], body_for(cur_a, old_no_level)), c=ctx(role="DEPT_MANAGER", dept="FIN"), doc_version="v0.9").http_status == 404
+    assert error(Pool([cur_a, old_no_level], body_for(cur_a, old_no_level)), c=ADMIN, doc_version="v0.9").http_status == 404
 
 
 def test_scheduled_badge_only_for_current_with_future_effective_date():
@@ -574,7 +573,7 @@ def test_doc_view_of_an_older_version_uses_that_versions_header_level(doc_level,
     """이전 판의 doc_view 는 그 판 머리말의 등급으로 판정(documents.md §6, 계약 5.1·4.14). 현행 판은 문서의 지금 등급."""
     cur, old = version("v2.0", current=True, level=doc_level), version("v1.0", head=head, level=doc_level)
     pool = Pool([cur, old], body_for(cur, old))
-    view(pool, c=ctx(role="COMPANY_ADMIN" if head in ("-", BROKEN) or expected == "A" else "ADMIN", dept="ALL_EMP"), doc_version="v1.0")
+    view(pool, c=ctx(role="COMPANY_ADMIN" if head in ("-", BROKEN) else "ADMIN", dept="ALL_EMP"), doc_version="v1.0")  # A급 판은 ADMIN 도 자기 부서가 머리말에 있어야 열려, 머리말 허용 부서와 맞춤
     assert [json.loads(a[3])["security_level"] for a in pool.audit] == [expected]
 
 
