@@ -33,10 +33,10 @@ VIEW = {
 EVERYTHING, OWN_AND_OPEN, NOTHING = "OOOO OOOO OO OO", "O... O... O. O.", ".... .... .. .."
 WHAT = {
     ("browse", "extend", "expire", "verify", "abandon", "unpublish"): {"시스템 관리자": EVERYTHING, "부서 관리자": OWN_AND_OPEN},
-    ("view_rejections",): {"시스템 관리자": EVERYTHING, "부서 관리자": OWN_AND_OPEN},
+    ("view_rejections",): {"시스템 관리자": VIEW["시스템 관리자"], "부서 관리자": OWN_AND_OPEN},
     ("update_acl", "change_owner", "set_discoverable"): {"시스템 관리자": EVERYTHING},
     ("rollback", "reactivate"): {"시스템 관리자": VIEW["시스템 관리자"]},
-    ("approve", "reject"): {"시스템 관리자": EVERYTHING, "부서 관리자": OWN_AND_OPEN},
+    ("approve", "reject"): {"시스템 관리자": VIEW["시스템 관리자"], "부서 관리자": OWN_AND_OPEN},
     ("upload_version",): {"시스템 관리자": VIEW["시스템 관리자"], "부서 관리자": OWN_AND_OPEN, "사원": ".... O... O. ..", "신입": ".... O... O. .."},
 }
 for _rows in WHAT.values():

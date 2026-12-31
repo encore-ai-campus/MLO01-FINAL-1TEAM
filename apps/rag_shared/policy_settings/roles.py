@@ -84,7 +84,7 @@ class RolesPolicy(PolicyModel):
 # 회사가 안 바꿨을 때(12-31 사용자, #237 검토 4; 서비스 기획서 v2.0 46 ~ 48줄, 25차 36 ~ 38줄): 시스템 관리자 · 사원 · 신입은 A급을 못 봄
 DEFAULT_ROLES = RolesPolicy.model_validate({"roles": {
     "COMPANY_ADMIN": {"name": "전사 관리자"},
-    "ADMIN": {"name": "시스템 관리자", "can": ["change_a_access", "review_a", "edit_permissions"]},
+    "ADMIN": {"name": "시스템 관리자", "can": ["change_a_access"]},
     "DEPT_MANAGER": {"name": "부서 관리자", "grade_a": ["own_dept", "extra_depts"]},
     "EMPLOYEE": {"name": "사원"},
     "NEW_HIRE": {"name": "신입"},

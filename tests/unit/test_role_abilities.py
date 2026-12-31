@@ -39,7 +39,8 @@ def doc(access, owner="HR") -> dict:
 
 
 def test_the_company_administrator_can_do_all_and_nobody_else_by_default():
-    assert who(person("COMPANY_ADMIN", None)).can == who(person("ADMIN")).can == frozenset(EVERY)
+    assert who(person("COMPANY_ADMIN", None)).can == frozenset(EVERY)
+    assert who(person("ADMIN")).can == frozenset({"change_a_access"})
     for ctx in (person("DEPT_MANAGER"), person("EMPLOYEE"), person("GHOST"), person("COMPANY_ADMIN", status="PENDING"), person("ADMIN", status="REJECTED"), person(kind="system"), person(kind="anonymous")):
         assert who(ctx).can == frozenset()
 
@@ -59,7 +60,8 @@ def test_an_administrator_without_the_ability_does_not_change_grade_a():
 def test_an_administrator_without_the_review_ability_reviews_only_what_is_visible():
     unseen, seen = doc(ACCESS[1]), doc(ACCESS[3])
     target = {"head": "---\nsecurity_level: A\nallowed_depts: [LGL]\n---\n"}
-    for roles, blocked in ((DEFAULT_ROLES, False), (without("review_a"), True), (without("change_a_access"), False)):
+    with_review = policy(ADMIN={"name": "시스템 관리자", "can": ["change_a_access", "review_a"]})
+    for roles, blocked in ((DEFAULT_ROLES, True), (with_review, False), (without("change_a_access"), False)):
         reviewer = who(person("ADMIN"), roles)
         g = granted(reviewer, DEFAULT_UPLOAD_REVIEW_PERMISSIONS.review_rules)
         assert _review_access(reviewer, unseen, target) == (blocked, "grade_a_denied")
@@ -121,8 +123,8 @@ def shown(role: str, roles: RolesPolicy) -> list[str]:
 @pytest.mark.parametrize("key", ["document_permissions", "upload_review_permissions", "document_view_permissions", "account_permissions"])
 def test_who_edits_the_permission_settings(key):
     editor = policy(EDITOR={"name": "권한 담당", "can": ["edit_permissions"]})
-    assert [edits(role, editor, key) for role in ("COMPANY_ADMIN", "ADMIN", "EDITOR", "DEPT_MANAGER", "EMPLOYEE")] == [True, True, True, False, False]
-    assert not edits("ADMIN", without("edit_permissions"), key) and edits("COMPANY_ADMIN", without("edit_permissions"), key)
+    assert [edits(role, editor, key) for role in ("COMPANY_ADMIN", "ADMIN", "EDITOR", "DEPT_MANAGER", "EMPLOYEE")] == [True, False, True, False, False]
+    assert edits("ADMIN", without("review_a"), key) and edits("COMPANY_ADMIN", DEFAULT_ROLES, key)
 
 
 def test_who_edits_and_sees_the_other_settings():
