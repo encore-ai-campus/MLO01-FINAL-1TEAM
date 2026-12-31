@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from view_rules import person, with_roles
 
-from rag_api.documents.admin.access import _review_access
+from rag_api.documents.admin.access import Access, _review_access, allowed_actions
 from rag_api.documents.admin.acl import acl_refusal
 from rag_api.settings.policies import PERMISSION_KEYS, may_edit, shown_keys
 from rag_shared.policy.document_view import reader
@@ -184,3 +184,14 @@ def test_approve_cannot_open_an_unseen_document_to_self():
     fin_a = doc({"security_level": "A", "allowed_depts": ["FIN"]}, owner="FIN")
     stay_policy = PendingVersion(doc_type="official_policy", security_level="A", uploaded_by=None)
     assert decide(admin, Action.APPROVE, fin_a, review_after(fin_a, stay_policy)) == Decision(True)
+
+
+def test_access_reviews_uses_review_gate():
+    """검토 5 P3: Access.reviews 와 allowed_actions 의 검수 분기는 Gate.REVIEW 를 따름."""
+    fin_b = doc({"security_level": "B", "allowed_depts": ["FIN"]}, owner="FIN")
+    for roles, expected in ((DEFAULT_ROLES, False), (policy(ADMIN={"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["review_a"]}), True)):
+        r = who(person("ADMIN", "HR"), roles)
+        acc = Access(r, granted(r, ()), granted(r, DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules),
+                     DEFAULT_UPLOAD_REVIEW_PERMISSIONS, "t-rev")
+        assert acc.reviews(fin_b) is expected
+        assert allowed_actions(acc, fin_b, pending=True) == (["browse"] if expected else [])
