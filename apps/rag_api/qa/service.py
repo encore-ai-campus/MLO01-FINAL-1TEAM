@@ -6,6 +6,7 @@ LLM 이 없거나(LLM_BASE_URL 빈 값) 실패하면 근거 상위 청크를 그
 """
 import dataclasses
 import logging
+import os
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from rag_api.documents.service import denial_detail
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.types import RetrievalQuery, RetrievalResult, RetrievedChunk
+from rag_api.qa.cited_values import ground
 from rag_api.qa.prompt import (INVISIBLE, MULTITURN_SYSTEM_APPENDIX, PRIMARY, SECONDARY, SECTION, SYSTEM_PROMPT, TAG,
                                LLMAnswer, LLMSentence, _inert, _line, messages, validate)
 from rag_api.qa.rewrite import RewriteResult, novel_tokens, rewrite_query, sanitize_history, should_rewrite
@@ -290,6 +292,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         history_for_prompt[-settings.history.prompt_turns :]
         if (history_for_prompt and settings.history.prompt_turns > 0) else ()
     )
+    cited_values = llm_is_local and os.getenv("QA_CITED_VALUES") == "1"
     fields = BASE_FIELDS | {"conflicts"} if conflicts else BASE_FIELDS
     grades = tuple(c.doc.security_level for c in evidence)
     if prompt_history:
@@ -318,6 +321,9 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                     extra={"event": "qa.fallback", "trace_id": trace_id, "code": e.code})
         return await fallback(e.code)
     kept = validate(out.answer, [c.chunk_id for c in evidence]) if out.status == "answered" else []
+    if cited_values:
+        checked_question = search_query if rewrite_res.is_followup else req.question
+        kept = ground(checked_question, kept, evidence, conflicts=bool(conflicts))
     trail.sentences = {"written": len(out.answer), "kept": len(kept)}
     if not kept:  # 근거로 답할 수 없다고 했거나 인용 검증에서 문장이 다 빠짐
         return await insufficient(status)
