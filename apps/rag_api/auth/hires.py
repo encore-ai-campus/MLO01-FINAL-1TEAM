@@ -339,7 +339,8 @@ async def dispatch(c, ctl, site, actor, path, data):
 
 def install(app, pool, ctl, site):
     """Compose only with reviewed LOCAL authentication. AD has a separate session boundary."""
-    if (site.provider != "local" or not site.company_name or not callable(site.candidates)
+    if (getattr(app.state, "auth_mode", "local") != "local"
+            or site.provider != "local" or not site.company_name or not callable(site.candidates)
             or not ctl.hr_department or getattr(app.state, "direct_hires", None)):
         raise RuntimeError("Invalid direct hire configuration")
     app.state.direct_hires = site

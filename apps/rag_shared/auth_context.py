@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Request
-from pydantic import AwareDatetime, BaseModel, TypeAdapter
+from pydantic import AwareDatetime, BaseModel, PrivateAttr, TypeAdapter
 from starlette.exceptions import HTTPException
 
 from rag_shared.errors import ApiError, CheckFailed
@@ -24,6 +24,9 @@ class AuthContext(BaseModel):
     dept_code: str | None = None         # users.dept_code
     extra_depts: list[str] = []          # users.extra_depts (겸직)
     role: Literal["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"] | None = None
+    # None preserves legacy policy. An empty tuple explicitly denies all A/B.
+    restricted_versions: tuple[UUID, ...] | None = None
+    _recheck: Callable[[], Awaitable[None]] | None = PrivateAttr(default=None)
     system_admin: bool = False  # Set by trusted account composition only.
     active_pack: str                     # system_setting('active_packs') 스냅샷에서 읽음
     snapshot_at: datetime                # 판정에 쓴 스냅샷 시각 (감사용)
@@ -81,6 +84,7 @@ async def resolve_auth_context(request: Request, resolver: AuthResolver) -> Auth
             raise unavailable() from CheckFailed("인증 제공자 응답이 AuthContext 가 아니거나 모르는 키가 있음")
         # 기존 모델을 그대로 넘기면 Pydantic이 생성 우회나 대입 이후 값을 다시 검사하지 않습니다.
         ctx = AuthContext.model_validate(vars(result), strict=True, extra="forbid")
+        ctx._recheck = result._recheck
         _snapshot_time.validate_python(ctx.snapshot_at, strict=True)
     except Exception as exc:
         # 인증 모듈의 판정(ApiError, HTTPException 4xx)과 위 검사의 503 은 그대로. 그 밖(모양이 틀린 응답, 바깥 의존 장애,

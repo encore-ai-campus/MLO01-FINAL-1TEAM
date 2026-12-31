@@ -46,6 +46,10 @@ def with_setup(web, screen=None):
     methods = {"/password-setup": "GET", "/password-setup/verify": "POST",
                "/password-setup/complete": "POST", **{"/ui/static/" + a: "GET" for a in assets}}
 
+    setup.state.setup_receive_enabled = getattr(web.state, "setup_receive_enabled", False) is True
+    if setup.state.setup_receive_enabled:
+        methods["/password-setup/receive"] = "POST"
+
     def render(request, name, values, status):
         return templates.TemplateResponse(request, name, values, status_code=status)
 

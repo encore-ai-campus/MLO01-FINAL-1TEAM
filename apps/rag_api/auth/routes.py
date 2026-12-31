@@ -63,11 +63,39 @@ async def authenticated_context(request: Request):
         # Public routes may continue with their usual anonymous ACL. Protected
         # routes still require an active account or call current_account directly.
         return await get_auth_context(request)
-    return AuthContext(principal_type="user", user_id=account["user_id"], status="ACTIVE",
-                       system_admin=account["role"] in ACCOUNT_POLICY.administration and bool(getattr(request.app.state, "direct_hires", None)),
+    state = request.app.state
+    grants = getattr(state, "document_grants", None)
+    restricted = (grants is not None or bool(getattr(state, "direct_hires", None))
+                  or getattr(state, "auth_mode", None) == "ad")
+
+    async def versions(actor):
+        if not restricted:
+            return None
+        if grants is None:
+            return ()
+        from uuid import UUID
+        result = await grants(actor)
+        if type(result) is not tuple or any(type(v) is not UUID for v in result):
+            raise ApiError(503, "AUTH_UNAVAILABLE", "권한을 확인할 수 없습니다.")
+        return result
+
+    ctx = AuthContext(principal_type="user", user_id=account["user_id"], status="ACTIVE",
+                       system_admin=account["role"] in ACCOUNT_POLICY.administration and restricted,
+                       restricted_versions=await versions(account),
                        role=account["role"].upper(), dept_code=account["dept_code"],
                        extra_depts=account["extra_depts"], active_pack=pinned_active_pack(request),
                        snapshot_at=datetime.now(UTC))
+    if restricted:
+        async def recheck():
+            fresh = await state.login_service.session(request.cookies.get(COOKIE), observe=True)
+            if not fresh:
+                raise unauthenticated()
+            if (any(fresh[k] != account[k] for k in ("user_id", "role", "dept_code", "extra_depts"))
+                    or await versions(fresh) != ctx.restricted_versions):
+                raise ApiError(403, "ACL_DENIED", "열람 권한이 변경되었습니다.")
+
+        ctx._recheck = recheck
+    return ctx
 
 
 @router.post("/api/v1/auth/login")

@@ -11,6 +11,7 @@ ADMIN 은 모든 문서를 보되, A급은 허용 부서에 자기 부서(소속
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
+from uuid import UUID
 
 from rag_api.auth.context import AuthContext
 from rag_shared.concept_access import usable_concept
@@ -22,6 +23,8 @@ from rag_shared.sql import Sql, render  # noqa: F401 (바깥에서 acl 로 impor
 
 def visible_set(ctx: AuthContext) -> list[str] | None:
     """열람 집합(계획 3.3). None 은 전체(ADMIN, 핵심 보호 조건 `read_shield` 를 따로 붙임)."""
+    if ctx.restricted_versions is not None:
+        return ["PUBLIC", "ALL_EMP"] if ctx.principal_type == "user" and ctx.status == "ACTIVE" else ["PUBLIC"]
     if ctx.principal_type == "system":
         return ["PUBLIC", "ALL_EMP"]
     if ctx.principal_type == "user" and ctx.status == "ACTIVE":
@@ -47,6 +50,15 @@ def _shield(ctx: AuthContext, depts: Sequence[str] | None, gate: Gate) -> Shield
     return read_shield(ctx) if depts is None else None
 
 
+def _read_scope(d, depts, versions):
+    if versions is not None:
+        # An explicit grant applies only to the exact reviewed revision.
+        return Sql(f"(({d}.security_level IN ('C','D') AND {d}.allowed_depts && $?::text[])"
+                   f" OR ({d}.security_level IN ('A','B') AND {d}.current_version_id = ANY($?::uuid[])))",
+                   (list(depts), list(versions)))
+    return Sql(f"{d}.allowed_depts && $?::text[]", (list(depts),))
+
+
 def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d", *, gate: Gate) -> Sql:
     """현행 조건을 뺀 열람 조건(활성 팩·열람 집합). 폐기 문서도 "볼 수 있는지"만 볼 때(그래프 항목, 설계 §5).
     21·22차 회신: include_benchmark=false(benchmark 팩 미포함)이면 it_service·ecommerce 팩의 benchmark_reference 도 doc_type 으로 제외."""
@@ -55,7 +67,7 @@ def visible_predicate(ctx: AuthContext, packs: list[str], d: str = "d", *, gate:
         sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
     depts = visible_set(ctx)
     if depts is not None:
-        sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (depts,))
+        sql += Sql(" AND ") + _read_scope(d, depts, ctx.restricted_versions)
     if (shield := _shield(ctx, depts, gate)) is not None:  # 검색·답변 근거·원문 보기·그래프 모두 이 조건
         sql += Sql(" AND ") + shield_sql(shield, d)
     return sql
@@ -75,6 +87,7 @@ class AuthorizationScope:
     shield: Shield | None  # 핵심 보호 조건(`_shield`)
     packs: tuple[str, ...]
     today: date
+    restricted_versions: tuple[UUID, ...] | None = None
 
     @property
     def exclude_benchmark_reference(self) -> bool:
@@ -94,6 +107,7 @@ def authorization_scope(ctx: AuthContext, packs: Sequence[str], today: date, *,
     """요청자 컨텍스트·활성 팩·기준일에서 불변 AuthorizationScope 를 생성하는 유일한 진입점."""
     depts = visible_set(ctx)
     return AuthorizationScope(
+        restricted_versions=ctx.restricted_versions,
         visible_depts=None if depts is None else tuple(depts),
         shield=_shield(ctx, depts, gate),
         packs=tuple(packs),
@@ -156,7 +170,7 @@ def scope_predicate_sql(scope: AuthorizationScope, d: str = "d", v: str = "v") -
     if scope.exclude_benchmark_reference:
         sql += Sql(f" AND {d}.doc_type <> 'benchmark_reference'")
     if scope.visible_depts is not None:
-        sql += Sql(f" AND {d}.allowed_depts && $?::text[]", (list(scope.visible_depts),))
+        sql += Sql(" AND ") + _read_scope(d, scope.visible_depts, scope.restricted_versions)
     if scope.shield is not None:
         sql += Sql(" AND ") + shield_sql(scope.shield, d)
     return sql
@@ -189,7 +203,7 @@ def denied_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "
     """현행·활성 팩인데 요청자가 볼 수 없는 문서(직접 열기의 거부 판정, 설계 §2.3). ADMIN 은 None(A급을 못 열면 403 없이 404,
     감사는 원문 보기가 ADMIN_DENIED_SQL 로 따로 남김, 16차 회신 Doc 1 #1)."""
     depts = visible_set(ctx)
-    if depts is None:
+    if depts is None or ctx.restricted_versions is not None:
         return None
     bench = "" if "benchmark" in packs else f" AND {d}.doc_type <> 'benchmark_reference'"
     return current_predicate(today, d, v) + Sql(

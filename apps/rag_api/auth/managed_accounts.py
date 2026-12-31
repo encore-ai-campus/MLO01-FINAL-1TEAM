@@ -286,7 +286,8 @@ async def operate(c, ctl, actor, request, path):
 
 def install(app, pool, controls):
     """Explicit composition only. The trusted approval adapter is never supplied by HTTP."""
-    if (not pool or not controls or getattr(app.state, "account_database_url", None)
+    if (getattr(app.state, "auth_mode", "local") != "local"
+            or not pool or not controls or getattr(app.state, "account_database_url", None)
             or getattr(app.state, "account_writes_enabled", False)
             or not getattr(app.state, "login_origin", "").startswith("https://")):
         raise RuntimeError("Reviewed LOCAL configuration required")

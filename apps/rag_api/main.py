@@ -218,7 +218,7 @@ async def lifespan(app: FastAPI):
         await pool.close()
 
 
-def create_app(*, auth_resolver: AuthResolver | None = None,
+def create_app(*, directory=None, auth_resolver: AuthResolver | None = None,
                llm_approval: ApproveTransfer | None = None, mcp_auth_resolver: AuthResolver | None = None,
                pipe_sync_client=None, upload_review_policy: UploadReviewPermissions | None = None) -> FastAPI:
     app = FastAPI(title="rag_api", lifespan=lifespan)
@@ -230,7 +230,7 @@ def create_app(*, auth_resolver: AuthResolver | None = None,
     app.include_router(router)
     app.include_router(admin_router)
     install_error_handlers(app, trace_id)
-    local_auth.install(app)
+    local_auth.install(app, directory=directory)
     # 본문 크기 상한도 여기서만. FastAPI(max_body_size=…)를 적으면 라우트마다 물려받아 회사 한도를 덮음
     app.add_middleware(RequestLimitsMiddleware)
     if auth_resolver is not None:

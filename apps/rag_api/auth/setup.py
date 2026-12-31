@@ -33,7 +33,7 @@ def _positive_int(name: str, default: int) -> int:
     return value
 
 
-def install(app: FastAPI) -> None:
+def install(app: FastAPI, *, directory=None) -> None:
     trusted = os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1")
     try:
         if any(ip_address(peer).is_unspecified for peer in trusted.split(",")):
@@ -45,7 +45,12 @@ def install(app: FastAPI) -> None:
     required = os.environ.get("AUTH_REQUIRED", "false")
     if required not in ("true", "false"):
         raise RuntimeError("AUTH_REQUIRED must be true or false")
-    if required == "true" and mode != "local":
+    if directory is not None:
+        from .directory_login import DirectoryPilot
+        if (type(directory) is not DirectoryPilot or mode != "ad" or required != "true"
+                or os.environ.get("AUTH_ACCOUNT_DATABASE_URL")):
+            raise RuntimeError("Directory pilot requires an isolated AD-only site")
+    if required == "true" and mode != "local" and directory is None:
         raise RuntimeError("AUTH_REQUIRED=true requires AUTH_MODE=local")
     account_url = os.environ.get("AUTH_ACCOUNT_DATABASE_URL")
     account_writes = os.environ.get("AUTH_ACCOUNT_WRITES_ENABLED", "false")
@@ -58,7 +63,7 @@ def install(app: FastAPI) -> None:
         if any(os.environ.get(name) for name in settings):
             raise RuntimeError("Set AUTH_MODE=local to configure LOCAL authentication")
         return
-    if mode != "local":
+    if mode != "local" and directory is None:
         raise RuntimeError("AUTH_MODE must be disabled or local")
 
     origin_value = os.environ.get("AUTH_PUBLIC_ORIGIN", "").rstrip("/")
@@ -79,6 +84,8 @@ def install(app: FastAPI) -> None:
 
     from rag_api.auth.pack_reauth import PackGrants
 
+    app.state.auth_mode = mode
+    app.state.directory = directory
     app.state.pack_grants = PackGrants()
     app.state.login_origin = origin_value
     app.state.login_hmac_key = secret
@@ -122,7 +129,14 @@ async def lifespan(app: FastAPI):
         pool = await stack.enter_async_context(asyncpg.create_pool(
             database_url, min_size=1, max_size=cfg.db_pool_size, timeout=cfg.db_connect_timeout_s,
         ))
-        app.state.login_service = LoginService(
+        service = LoginService
+        options = {}
+        directory = getattr(app.state, "directory", None)
+        if directory is not None:
+            from .directory_login import DirectoryLogin
+            service = DirectoryLogin
+            options["directory"] = directory
+        app.state.login_service = service(
             pool,
             app.state.login_hmac_key,
             lock_window=getattr(app.state, "login_lock_window", None),
@@ -130,6 +144,7 @@ async def lifespan(app: FastAPI):
             session_idle=getattr(app.state, "login_session_idle", None),
             ip_window=getattr(app.state, "login_ip_window", None),
             ip_limit=getattr(app.state, "login_ip_limit", None),
+            **options,
         )
         account_url = getattr(app.state, "account_database_url", None)
         if account_url:

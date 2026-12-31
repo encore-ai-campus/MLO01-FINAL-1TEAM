@@ -102,6 +102,18 @@ class QASettings:
     review_cycle: DocumentReviewCycle  # `unverified` 배지
 
 
+async def _check_sources(ctx, evidence):
+    if ctx.restricted_versions is None:
+        return
+    from rag_shared.errors import ApiError
+    if any(c.doc.security_level not in ("C", "D") and
+           (c.doc.security_level not in ("A", "B") or c.doc.version_id not in ctx.restricted_versions)
+           for c in evidence):
+        raise ApiError(403, "ACL_DENIED", "근거를 열람할 수 없습니다.")
+    if ctx._recheck is not None:
+        await ctx._recheck()
+
+
 async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, settings: QASettings, req: QARequest,
                  ctx: AuthContext, trace_id: str, today: date | None = None, *,
                  trail: AnswerTrail, purpose: Literal["qa", "evaluation"] = "qa") -> Answered | InsufficientEvidence | FallbackExcerpts:
@@ -249,6 +261,7 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
         return await insufficient(status)
 
     evidence = trail.evidence = select_evidence(res.chunks, cfg.qa_evidence_chunks)
+    await _check_sources(ctx, evidence)
     stale = await engine.unverified_doc_ids([c.doc.doc_id for c in evidence], ctx, today=today,
                                             cycle=settings.review_cycle)  # 낡은 문서 배지(4.11)
 
@@ -312,8 +325,10 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
     trail.llm = "local" if llm_is_local else "remote"
     try:
         with trail.timed("generate"):
+            await _check_sources(ctx, evidence)
             out = await llm.parse(messages(evidence, req.question, today, depts, conflicts, history=prompt_history), LLMAnswer, scope=scope)
         trail.sent = True
+        await _check_sources(ctx, evidence)
     except LLMFailed as e:
         trail.sent = e.sent
         # 예외 글(`str(e)`)은 남기지 않음(logs.py). 코드와 원인 예외 종류만

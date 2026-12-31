@@ -203,7 +203,7 @@ async def view(engine: KnowledgeEngine, pool, settings: DisplaySettings, rules: 
 
     depts = visible_set(ctx)
     shield = read_shield(ctx)
-    openable = [r for r in rows if r["is_current"] or header_allows(r["head"], depts, shield, r["security_level"])]  # 문서 문 + 이전 버전 머리말
+    openable = [r for r in rows if r["is_current"] or (ctx.restricted_versions is None and header_allows(r["head"], depts, shield, r["security_level"]))]  # 문서 문 + 이전 버전 머리말
     wanted = next((r for r in rows if (r["is_current"] if doc_version is None else r["doc_version"] == doc_version)), None)
     if wanted is None:
         raise not_found()
