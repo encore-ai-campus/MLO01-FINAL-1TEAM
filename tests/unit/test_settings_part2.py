@@ -249,6 +249,36 @@ def test_a_company_changes_the_criteria_but_not_the_security_rule():
         assert evaluate_pack_gate([_eval_row(**bad)], enforce=False, criteria=loose).failure_code == "SECURITY_VIOLATION"
 
 
+@pytest.mark.parametrize("bad", [{"acl_leak_count": 1}, {"law_mix_count": 1}])
+def test_security_violation_outside_evaluation_days_still_blocks(bad):
+    """품질 유효 기간(`is_recent=False`) 밖의 보안 위반도 최근 깨끗한 다른 평가 종류가 덮어쓰지 못함."""
+    recent_clean_retrieval = _eval_row(**RETRIEVAL, recall_at_5=0.99, is_recent=True)
+    older_unsafe_full = _eval_row(eval_scope="full", is_recent=False, **bad)
+
+    blocked = evaluate_pack_gate([recent_clean_retrieval, older_unsafe_full], enforce=False, criteria=CRITERIA)
+    assert (blocked.security_ok, blocked.quality_ok, blocked.failure_code) == (False, False, "SECURITY_VIOLATION")
+    assert blocked.summary["eval_id"] == str(older_unsafe_full["eval_id"])
+    assert blocked.summary["eval_scope"] == "full"
+
+    # 최근 평가가 전혀 없어도 기간 밖 보안 위반이 NO_RECENT_EVAL 로 약화되지 않음
+    only_old_unsafe = evaluate_pack_gate([older_unsafe_full], enforce=False, criteria=CRITERIA)
+    assert (only_old_unsafe.security_ok, only_old_unsafe.quality_ok, only_old_unsafe.failure_code) == (
+        False, False, "SECURITY_VIOLATION",
+    )
+
+    # 같은 eval_scope(full)를 다시 돌려 깨끗해지면 해제
+    reclean_full = _eval_row(eval_scope="full", is_recent=True)
+    passed = evaluate_pack_gate([reclean_full, recent_clean_retrieval], enforce=True, criteria=CRITERIA)
+    assert (passed.security_ok, passed.quality_ok, passed.failure_code) == (True, True, None)
+
+
+def test_clean_expired_eval_without_recent_rows_returns_no_recent_eval():
+    """보안 위반이 없는 기간 밖 평가만 있으면 NO_RECENT_EVAL 반환."""
+    old_clean = _eval_row(eval_scope="full", is_recent=False)
+    res = evaluate_pack_gate([old_clean], enforce=False, criteria=CRITERIA)
+    assert (res.security_ok, res.quality_ok, res.failure_code) == (True, False, "NO_RECENT_EVAL")
+
+
 @pytest.mark.parametrize("change", [*({name: v} for name in ("recall_at_5", "citation_precision") for v in (0, -0.1, 1.01, "0.9", True, None)),
                                     *({"evaluation_days": v} for v in (0, 91, 14.0, "14", True, None)), {"law_mix_count": 1}])
 def test_pack_gate_refuses_values_outside(change):

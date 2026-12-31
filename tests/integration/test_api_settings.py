@@ -469,7 +469,13 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                             )
                             assert r_sec.status_code == 409 and r_sec.json()["error"]["reason"] == "SECURITY_VIOLATION"
 
-                            # 게이트 7: 뒤에 온 검색 평가가 깨끗해도 full 평가의 보안 위반은 그대로 막고(26차 3-2), full 을 다시 돌리면 풀림
+                            # 게이트 7: 뒤에 온 검색 평가가 깨끗해도 full 평가의 보안 위반은 그대로 막고(26차 3-2),
+                            # evaluation_days 를 줄여 기간 밖이 되더라도 acl_leak_count · law_mix_count 모두 차단하며
+                            # 같은 eval_scope(full)를 깨끗하게 다시 돌릴 때만 풀림
+                            async def save_gate(version, value):
+                                r = await client.put("/admin/v1/settings/policies/pack_gate", json={"version": version, "value": value, "reason": "기준 변경"})
+                                assert r.status_code == 200, r.text
+
                             add_eval = """
                                 INSERT INTO pack_eval_run (knowledge_pack, eval_scope, recall_at_5, citation_precision,
                                                            acl_leak_count, law_mix_count, passed, evaluated_at)
@@ -478,10 +484,49 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                             await owner.execute(add_eval, "retrieval", None, 2)
                             r_still = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service", "reason": "긴급 강제 전환 사유"})
                             assert r_still.status_code == 409 and r_still.json()["error"]["reason"] == "SECURITY_VIOLATION"
-                            await owner.execute(add_eval, "full", 0.95, 3)
-                            r_ret = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service"})
-                            assert r_ret.status_code == 200 and r_ret.json()["active_pack"] == "it_service"
-                            assert r_ret.json()["status"] == "synced"
+
+                            await save_gate(0, {"recall_at_5": 0.85, "citation_precision": 0.9, "evaluation_days": 1})
+                            with patch.object(pipe_sync, "sync", wraps=pipe_sync.sync) as sync_spy:
+                                for idx, (acl_leak, law_mix) in enumerate(((1, 0), (0, 1))):
+                                    await owner.execute("DELETE FROM pack_eval_run WHERE knowledge_pack = 'it_service'")
+                                    await owner.execute(
+                                        """
+                                        INSERT INTO pack_eval_run (knowledge_pack, eval_scope, recall_at_5, citation_precision,
+                                                                   acl_leak_count, law_mix_count, passed, evaluated_at)
+                                        VALUES ('it_service', 'full', 0.99, 0.99, $1, $2, false, NOW() - interval '2 days')
+                                        """,
+                                        acl_leak,
+                                        law_mix,
+                                    )
+                                    await owner.execute("""
+                                        INSERT INTO pack_eval_run (knowledge_pack, eval_scope, recall_at_5, citation_precision,
+                                                                   acl_leak_count, law_mix_count, passed, evaluated_at)
+                                        VALUES ('it_service', 'retrieval', 0.99, NULL, 0, 0, true, NOW() - interval '1 hour')
+                                    """)
+                                    calls_before = sync_spy.call_count
+                                    r_win = await client.put(
+                                        PACK_ACTIVE_URL,
+                                        json={"active_pack": "it_service", "reason": "기간 축소 뒤 강제 전환 시도"},
+                                    )
+                                    assert r_win.status_code == 409 and r_win.json()["error"]["reason"] == "SECURITY_VIOLATION"
+                                    assert json.loads(await owner.fetchval(
+                                        "SELECT setting_value::text FROM system_setting WHERE setting_key = 'active_packs'"
+                                    ))["active_pack"] == "ecommerce"
+                                    assert app.state.settings_snapshot.active_pack == "ecommerce"
+                                    assert sync_spy.call_count == calls_before
+
+                                    await owner.execute(add_eval, "full", 0.95, 3 + idx)
+                                    r_ret = await client.put(PACK_ACTIVE_URL, json={"active_pack": "it_service"})
+                                    assert r_ret.status_code == 200 and r_ret.json()["active_pack"] == "it_service"
+                                    assert r_ret.json()["status"] == "synced"
+                                    assert sync_spy.call_count == calls_before + 1
+                                    if idx == 0:
+                                        r_back = await client.put(
+                                            PACK_ACTIVE_URL,
+                                            json={"active_pack": "ecommerce", "reason": "법령 혼입 검증 전 복귀"},
+                                        )
+                                        assert r_back.status_code == 200 and r_back.json()["active_pack"] == "ecommerce"
+
                             latest_detail = json.loads(await owner.fetchval(
                                 "SELECT detail_json::text FROM auth_audit_log WHERE action = 'pack_switch' ORDER BY created_at DESC LIMIT 1"
                             ))
@@ -510,14 +555,11 @@ def test_pack_switch_gates_audit_rollback_concurrency_and_real_pipe_sync(monkeyp
                             """)
 
                             # 회사가 기준을 바꾸면 다음 전환부터: 0.95 로 올리면 막히고 0.5 로 낮추면 지나감
-                            async def save_gate(version, value):
-                                r = await client.put("/admin/v1/settings/policies/pack_gate", json={"version": version, "value": value, "reason": "기준 변경"})
-                                assert r.status_code == 200, r.text
-                            await save_gate(0, {"recall_at_5": 0.95, "citation_precision": 0.9, "evaluation_days": 14})
+                            await save_gate(1, {"recall_at_5": 0.95, "citation_precision": 0.9, "evaluation_days": 14})
                             r_strict = await client.put(PACK_ACTIVE_URL, json={"active_pack": "ecommerce"})
                             assert r_strict.status_code == 409 and r_strict.json()["error"]["reason"] == "QUALITY_BELOW_THRESHOLD"
                             loose = {"recall_at_5": 0.5, "citation_precision": 0.5, "evaluation_days": 30}
-                            await save_gate(1, loose)
+                            await save_gate(2, loose)
 
                             # 감사 실패 시 활성 팩 롤백 검증
                             ver_before = await owner.fetchval(

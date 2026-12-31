@@ -22,7 +22,7 @@ import re
 import statistics
 from pathlib import Path
 
-from eval_ragas import ALL_METRICS, outside_repo
+from eval_ragas import ALL_METRICS, input_fingerprint, outside_repo
 
 CONDITIONS = ("off", "flat", "hierarchical")
 SEARCH = ("recall5", "rr10", "ndcg5", "evidence_recall")
@@ -35,7 +35,7 @@ def lines(path: Path) -> list[dict]:
 
 
 def repeats(folder: Path, condition: str, kind: str) -> dict[int, dict[str, dict]]:
-    """되풀이 번호 → 문항 → 줄. 번호가 없는 파일은 1 로 읽음. 채점 파일은 뒤의 줄이 이김."""
+    """되풀이 번호 → 문항 → 줄. 번호가 없는 파일은 1 로 읽음."""
     found = {}
     for path in folder.glob(f"{condition}.{kind}*.jsonl"):
         if m := re.fullmatch(rf"{condition}\.{kind}(?:\.r(\d+))?\.jsonl", path.name):
@@ -43,15 +43,58 @@ def repeats(folder: Path, condition: str, kind: str) -> dict[int, dict[str, dict
     return dict(sorted(found.items()))
 
 
+def _merge_score_row(prev: dict, row: dict) -> dict:
+    scores = dict(prev.get("scores") or {})
+    for metric, value in (row.get("scores") or {}).items():
+        if value is not None or metric not in scores:
+            scores[metric] = value
+    reasons = (prev.get("reasons") or {}) | (row.get("reasons") or {})
+    merged = prev | row | {"scores": scores, "reasons": reasons}
+    if merged.get("point_hits") is None and prev.get("point_hits") is not None:
+        merged["point_hits"] = prev["point_hits"]
+    return merged
+
+
+def _load_score_bucket(path: Path) -> dict[tuple[str, str], dict]:
+    bucket: dict[tuple[str, str], dict] = {}
+    for row in lines(path):
+        inp_fp = row.get("input_fingerprint")
+        if not row.get("key", "").startswith("main:") or row.get("error") or not isinstance(inp_fp, str) or not inp_fp:
+            continue
+        slot = (row["id"], inp_fp)
+        prev = bucket.get(slot)
+        bucket[slot] = _merge_score_row(prev, row) if prev and prev.get("fingerprint") == row.get("fingerprint") else row
+    return bucket
+
+
+def score_repeats(folder: Path, condition: str) -> dict[int, dict[tuple[str, str], dict]]:
+    """되풀이 번호 → (문항 ID, input_fingerprint) → 채점 줄.
+    `input_fingerprint` 가 없거나 오류가 난 줄은 제외하고, 같은 `(id, input_fingerprint, fingerprint)` 의
+    일부 지표 재채점은 합치며, 새 `fingerprint` 가 뒤에 오면 최신 채점으로 바꿈."""
+    found: dict[int, dict[tuple[str, str], dict]] = {}
+    for path in folder.glob(f"{condition}.scores*.jsonl"):
+        if m := re.fullmatch(rf"{condition}\.scores(?:\.r(\d+))?\.jsonl", path.name):
+            found[int(m[1] or 1)] = _load_score_bucket(path)
+    return dict(sorted(found.items()))
+
+
+def _matched_score(answer: dict | None, score_bucket: dict[tuple[str, str], dict], case_id: str) -> dict:
+    """현재 답변이 `answered` 이고 채점 입력 식별값(`input_fingerprint`)이 일치할 때만 점수와 사유를 연결함."""
+    if not answer or answer.get("result") != "answered":
+        return {}
+    return score_bucket.get((case_id, input_fingerprint(answer)), {})
+
+
 def join(folder: Path) -> list[dict]:
     rows = []
     for condition in CONDITIONS:
         if not (path := folder / f"{condition}.trace.jsonl").exists():
             continue
-        answers, scores = repeats(folder, condition, "answers"), repeats(folder, condition, "scores")
+        answers, scores = repeats(folder, condition, "answers"), score_repeats(folder, condition)
         for trace in lines(path):
             for repeat in answers or (None,):
-                answer, score = answers.get(repeat, {}).get(trace["id"]), scores.get(repeat, {}).get(trace["id"], {})
+                answer = answers.get(repeat, {}).get(trace["id"])
+                score = _matched_score(answer, scores.get(repeat, {}), trace["id"])
                 if answer and answer["sent"] != (sent := [c["chunk_id"] for c in sorted((c for c in trace["chunks"] if c["sent"]), key=lambda c: c["sent"])]) and answer["sent"]:
                     raise SystemExit(f"{condition} {trace['id']}: 답변이 받은 조각이 찾기의 기록과 다릅니다({len(answer['sent'])} · {len(sent)}). 같은 날짜와 설정으로 다시 재세요")
                 cited = set(answer["cited"]) if answer else set()
@@ -162,7 +205,7 @@ def main(folder: Path) -> dict:
     for metric, found in result.items():
         print(metric, " ".join(f"{c} {m['value']}(n {m['n']})" for c, m in found["mean"].items()))
         for condition, a in found["against_off"].items():
-            print(f"  {condition} − off {a['diff']:+.4f} [{a['low']:+.4f}, {a['high']:+.4f}] p {a['p']} Holm {a['p_holm']} 좋아짐 {a['better']} 나빠짐 {a['worse']} n {a['n']}")
+            print(f"  {condition} - off {a['diff']:+.4f} [{a['low']:+.4f}, {a['high']:+.4f}] p {a['p']} Holm {a['p_holm']} 좋아짐 {a['better']} 나빠짐 {a['worse']} n {a['n']}")
     return result
 
 

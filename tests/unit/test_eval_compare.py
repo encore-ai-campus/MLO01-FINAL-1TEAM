@@ -1,6 +1,8 @@
 """넓히기를 켠 것과 끈 것의 측정: 찾기 → 답변 → 채점 → 견줌을 가짜 엔진과 가짜 LLM 으로 끝까지."""
 import asyncio
+import io
 import json
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date
@@ -202,3 +204,164 @@ def test_the_paired_test_knows_a_real_gap_from_none():
     assert eval_compare.paired([0.0] * 10) == {"n": 10, "diff": 0.0, "low": 0.0, "high": 0.0, "better": 0, "worse": 0, "p": 1.0}
     gap = eval_compare.paired([0.1] * 12)
     assert gap["p"] < 0.01 and gap["low"] == gap["high"] == 0.1 and gap["better"] == 12
+
+
+def test_stale_scores_excluded_on_status_change_text_change_and_missing_fingerprint(folder):
+    """같은 ID라도 비응답 전환 · 답변 글 변경 · input_fingerprint 누락 시 옛 점수와 사유가 붙지 않음."""
+    answer(folder, "off")
+    answer(folder, "flat")
+
+    async def judge(rec, needed):
+        return {
+            "faithfulness": 0.9,
+            "answer_point_coverage": 0.8,
+            "point_hits": [True],
+            "reasons": {"faithfulness": [f"옛사유:{rec['id']}"]},
+        }
+
+    for mode in ("off", "flat"):
+        asyncio.run(eval_ragas.evaluate_file(
+            folder / f"{mode}.answers.jsonl",
+            folder / f"{mode}.ragas.json",
+            cache_path=folder / f"{mode}.scores.jsonl",
+            base_cache=folder / "off.scores.jsonl" if mode != "off" else None,
+            metrics="faithfulness,answer_point_coverage",
+            cfg=_cfg(),
+            scorer=judge,
+            concurrency=1,
+        ))
+
+    # 1) off Q1: answered → insufficient_evidence 로 상태가 바뀐 경우
+    # 2) off Q2: 같은 조각(sent)이지만 answer_text 가 바뀐 경우
+    off_rows = eval_compare.lines(folder / "off.answers.jsonl")
+    for row in off_rows:
+        if row["id"] == "Q1":
+            row["result"] = "insufficient_evidence"
+            row["answer_text"] = "근거가 부족합니다."
+        elif row["id"] == "Q2":
+            row["answer_text"] = "같은 조각이지만 달라진 답변"
+    (folder / "off.answers.jsonl").write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in off_rows), encoding="utf-8",
+    )
+
+    # 3) flat Q1: input_fingerprint 가 없는 옛 채점 줄
+    flat_scores = eval_compare.lines(folder / "flat.scores.jsonl")
+    for row in flat_scores:
+        if row["id"] == "Q1":
+            row.pop("input_fingerprint", None)
+    (folder / "flat.scores.jsonl").write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in flat_scores), encoding="utf-8",
+    )
+
+    result = eval_compare.main(folder)
+    joined = {(r["condition"], r["id"]): r for r in eval_compare.lines(folder / "joined.jsonl")}
+
+    # off Q1(비응답 전환), off Q2(답변 글 변경), flat Q1(식별값 누락) 모두 옛 점수 · 사유가 제외됨
+    for key in (("off", "Q1"), ("off", "Q2"), ("flat", "Q1")):
+        assert joined[key]["scores"] == {}
+        assert joined[key]["reasons"] == {}
+        assert joined[key]["point_hits"] is None
+
+    # flat Q2(정상 유지)만 점수와 사유가 연결됨
+    assert joined["flat", "Q2"]["scores"] == {"faithfulness": 0.9, "answer_point_coverage": 0.8}
+    assert joined["flat", "Q2"]["reasons"] == {"faithfulness": ["옛사유:Q2"]}
+    assert joined["flat", "Q2"]["point_hits"] == [True]
+
+    # compare.json 평균에 옛 점수가 섞이지 않음(off 에는 채점된 answered 가 없어 flat 만 n=1)
+    assert result["faithfulness"]["mean"] == {"flat": {"n": 1, "value": 0.9}}
+    assert result["answer_point_coverage"]["mean"] == {"flat": {"n": 1, "value": 0.8}}
+    assert result["answer_point_coverage_or_0"]["mean"]["off"] == {"n": 1, "value": 0.0}
+    page_text = (folder / "questions.md").read_text(encoding="utf-8")
+    assert "옛사유:Q1" not in page_text and "옛사유:Q2" in page_text
+
+
+def test_partial_rescore_merges_and_base_cache_reuse_matches_fingerprint(folder):
+    """같은 입력의 일부 지표 재채점은 합쳐지고, --base-cache 재사용 줄도 정상 연결됨."""
+    answer(folder, "off")
+    answer(folder, "flat")
+
+    async def judge_partial(rec, needed):
+        out = {"reasons": {}}
+        if "faithfulness" in needed:
+            out["faithfulness"] = 0.75
+            out["reasons"]["faithfulness"] = ["충실도"]
+        if "answer_point_coverage" in needed:
+            out["answer_point_coverage"] = 1.0
+            out["point_hits"] = [True]
+            out["reasons"]["answer_point_coverage"] = ["요점충족"]
+        return out
+
+    # 1단계: off 를 faithfulness 만 먼저 채점
+    asyncio.run(eval_ragas.evaluate_file(
+        folder / "off.answers.jsonl",
+        folder / "off.ragas.json",
+        cache_path=folder / "off.scores.jsonl",
+        metrics="faithfulness",
+        cfg=_cfg(),
+        scorer=judge_partial,
+        concurrency=1,
+    ))
+    # 2단계: 같은 off 캐시에 answer_point_coverage 만 추가 채점 (일부 지표 재채점)
+    asyncio.run(eval_ragas.evaluate_file(
+        folder / "off.answers.jsonl",
+        folder / "off.ragas.json",
+        cache_path=folder / "off.scores.jsonl",
+        metrics="answer_point_coverage",
+        cfg=_cfg(),
+        scorer=judge_partial,
+        concurrency=1,
+    ))
+    # 3단계: flat 은 --base-cache=off.scores.jsonl 로 Q1 재사용, Q2 신규 채점
+    asyncio.run(eval_ragas.evaluate_file(
+        folder / "flat.answers.jsonl",
+        folder / "flat.ragas.json",
+        cache_path=folder / "flat.scores.jsonl",
+        base_cache=folder / "off.scores.jsonl",
+        metrics="faithfulness,answer_point_coverage",
+        cfg=_cfg(),
+        scorer=judge_partial,
+        concurrency=1,
+    ))
+
+    # 별도로 같은 (id, input_fingerprint, fingerprint)의 분리된 부분 줄도 point_hits 를 잃지 않고 합쳐짐
+    off_scores_path = folder / "off.scores.jsonl"
+    last_q1 = [r for r in eval_compare.lines(off_scores_path) if r["id"] == "Q1"][-1]
+    extra_partial = {
+        "key": "main:Q1",
+        "id": "Q1",
+        "fingerprint": last_q1["fingerprint"],
+        "input_fingerprint": last_q1["input_fingerprint"],
+        "scores": {"context_precision": 0.6},
+        "reasons": {"context_precision": ["추가부분"]},
+        "error": None,
+    }
+    with off_scores_path.open("a", encoding="utf-8") as fp:
+        fp.write(json.dumps(extra_partial, ensure_ascii=False) + "\n")
+
+    eval_compare.main(folder)
+    joined = {(r["condition"], r["id"]): r for r in eval_compare.lines(folder / "joined.jsonl")}
+    assert joined["off", "Q1"]["scores"] == {
+        "faithfulness": 0.75, "answer_point_coverage": 1.0, "context_precision": 0.6,
+    }
+    assert joined["off", "Q1"]["point_hits"] == [True]
+    assert joined["off", "Q1"]["reasons"] == {
+        "faithfulness": ["충실도"], "answer_point_coverage": ["요점충족"], "context_precision": ["추가부분"],
+    }
+    # --base-cache 로 재사용된 flat Q1 도 정상 연결됨
+    assert joined["flat", "Q1"]["scores"] == {"faithfulness": 0.75, "answer_point_coverage": 1.0}
+    assert joined["flat", "Q1"]["point_hits"] == [True]
+    assert joined["flat", "Q1"]["reasons"] == {"faithfulness": ["충실도"], "answer_point_coverage": ["요점충족"]}
+
+
+def test_eval_compare_stdout_safe_under_cp949_redirection(folder, monkeypatch):
+    """Windows CP949 표준 출력 리디렉션에서도 UnicodeEncodeError 없이 ASCII `-` 로 출력됨."""
+    answer(folder, "off")
+    answer(folder, "flat")
+    buf = io.BytesIO()
+    cp949_out = io.TextIOWrapper(buf, encoding="cp949", errors="strict")
+    monkeypatch.setattr(sys, "stdout", cp949_out)
+    eval_compare.main(folder)
+    cp949_out.flush()
+    printed = buf.getvalue().decode("cp949")
+    assert "flat - off" in printed
+    assert "\u2212" not in printed
