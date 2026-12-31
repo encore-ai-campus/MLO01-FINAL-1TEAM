@@ -34,8 +34,23 @@ class AuthContext(BaseModel):
     dept_code: str | None = None         # users.dept_code
     extra_depts: list[str] = []          # users.extra_depts (겸직)
     role: RoleKey | None = None
+    system_admin: bool = False  # Set only by trusted direct-hire account composition.
     active_pack: str                     # system_setting('active_packs') 스냅샷에서 읽음
     snapshot_at: datetime                # 판정에 쓴 스냅샷 시각 (감사용)
+
+
+def is_admin_account(ctx: AuthContext) -> bool:
+    return ctx.role == "ADMIN"
+
+
+def admin_context_error(ctx: AuthContext) -> CheckFailed | None:
+    """Return a fixed cause without a traceback, shared by HTTP and worker checks."""
+    if is_admin_account(ctx):
+        if ctx.extra_depts:  # 계정 표의 CHECK와 같은 제한(증분 20261227_03)
+            return CheckFailed("시스템 관리자에게 겸직 부서가 있음")
+    elif ctx.system_admin:
+        return CheckFailed("시스템 관리자 문맥과 계정 역할이 다름")
+    return None
 
 
 AuthResolver = Callable[[Request], Awaitable[AuthContext]]
@@ -103,9 +118,9 @@ async def resolve_auth_context(request: Request, resolver: AuthResolver) -> Auth
     if ctx.principal_type == "user":
         if ctx.user_id is None or ctx.status is None or (ctx.status == "ACTIVE" and ctx.role is None):
             raise unavailable() from CheckFailed("사용자 응답에 user_id · status · (승인 계정의) role 이 빠짐")
-        if ctx.role == "ADMIN" and ctx.extra_depts:  # 겸직 부서의 A급이 열림. 계정 표의 CHECK 가 본체(증분 20261227_03)
-            raise unavailable() from CheckFailed("시스템 관리자에게 겸직 부서가 있음")
-    elif any(value is not None for value in (ctx.user_id, ctx.status, ctx.role, ctx.dept_code)) or ctx.extra_depts:
+        if problem := admin_context_error(ctx):
+            raise unavailable() from problem
+    elif ctx.system_admin or any(value is not None for value in (ctx.user_id, ctx.status, ctx.role, ctx.dept_code)) or ctx.extra_depts:
         raise unavailable() from CheckFailed("사용자가 아닌 응답에 사용자 값이 있음")
     return ctx
 

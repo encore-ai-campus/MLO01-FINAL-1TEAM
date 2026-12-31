@@ -419,6 +419,26 @@ def test_the_dictionary_and_audit_screens_close_only_with_their_own_setting(monk
     asyncio.run(run())
 
 
+def test_direct_hire_admin_gets_no_department_title_or_search_match(monkeypatch):
+    async def sign_in(request):
+        ctx = await _sign_in(request)
+        return ctx.model_copy(update={"system_admin": ctx.role == "ADMIN"})
+
+    async def run():
+        async with both_apps(monkeypatch, sign_in) as (_, client, _intake):
+            headers = {"x-actor": "admin"}
+            found = await client.post("/api/v1/search/documents", headers=headers, json={"query": WORDS, "limit": 20})
+            assert found.status_code == 200 and "V-ALL-C" in found.text
+            for key in ("V-HR-A", "V-HR-B", "V-FIN-B"):
+                assert key not in found.text
+                detail = await client.get(f"/api/v1/documents/{key}", headers=headers)
+                assert detail.status_code == 404 and key not in detail.text
+            admin = await client.get("/admin/v1/documents", headers=headers, params={"q": "V-HR-B"})
+            assert admin.status_code == 403 and "V-HR-B" not in admin.text
+
+    asyncio.run(run())
+
+
 def test_default_admin_and_employee_block_own_dept_grade_a_across_all_paths(monkeypatch):
     """HR 소속 기본 ADMIN · EMPLOYEE 모두 HR 전용 A급의 목록·원문·이전 판·검색·답변·인용에서 차단되고,
     관리 목록·상세에서도 열람권 없는 문서의 원제목이 숨겨지며 제목 검색(q)에도 일치하지 않음.

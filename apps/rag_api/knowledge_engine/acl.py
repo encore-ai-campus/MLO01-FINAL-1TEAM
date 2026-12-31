@@ -200,6 +200,6 @@ def denied_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v
 
 def hidden_predicate(who: Reader, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
     """존재 공개 안내(설계 §3): 볼 수 없는 문서. 안내는 승인된 사용자(user·ACTIVE)에게만 하므로 그 밖은 None."""
-    if not (who.ctx.principal_type == "user" and who.ctx.status == "ACTIVE"):
+    if who.ctx.system_admin or not (who.ctx.principal_type == "user" and who.ctx.status == "ACTIVE"):
         return None
     return denied_predicate(who, packs, today, d, v)

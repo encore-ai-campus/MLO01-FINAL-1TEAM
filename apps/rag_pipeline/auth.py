@@ -21,6 +21,7 @@ class AppAccount(BaseModel):
     role: str
     dept_code: str | None
     extra_depts: list[str]
+    system_admin: bool = False
 
 
 def app_session_client(app_origin: str, ca_file: str, *, timeout: float = AUTH_TIMEOUT_S) -> httpx.AsyncClient:
@@ -57,7 +58,7 @@ async def pipeline_auth_context(request: Request) -> AuthContext:
     try:
         account = AppAccount.model_validate_json(response.content)
         return AuthContext(principal_type="user", user_id=account.user_id, status="ACTIVE",
-                           role=account.role.upper(), dept_code=account.dept_code,
+                           role=account.role.upper(), dept_code=account.dept_code, system_admin=account.system_admin,
                            extra_depts=account.extra_depts, active_pack=pinned_active_pack(request),
                            snapshot_at=datetime.now(UTC))
     except ValidationError:

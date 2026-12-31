@@ -76,7 +76,10 @@ class Viewer:
 
 def _codes(names: Iterable[str], ctx: AuthContext) -> tuple[str, ...]:
     """규칙에 적은 부서 이름을 이 사람의 부서 코드로."""
-    mine = {"own_dept": (own_dept(ctx),), "extra_depts": ctx.extra_depts}
+    # Direct-hire technical administrators need explicit department grants.
+    # Keep the actual affiliation for rule matching, audit and account management.
+    mine = ({"own_dept": (), "extra_depts": ()} if ctx.system_admin else
+            {"own_dept": (own_dept(ctx),), "extra_depts": ctx.extra_depts})
     return tuple(code for name in names for code in mine.get(name, (name,)) if code)
 
 

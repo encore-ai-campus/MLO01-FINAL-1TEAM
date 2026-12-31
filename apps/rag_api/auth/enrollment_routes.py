@@ -63,7 +63,13 @@ def consumer(pool, controls):
                     "SELECT upmutok_accounts.setup_limit($1::text::inet)", request.client.host
                 ):
                     raise ApiError(429, "RATE_LIMITED", "잠시 후 다시 시도해 주세요.")
-                result = await consume(conn, controls, fields.pop("token"), **fields)
+                secret = fields.pop("token")
+                result = None
+                if getattr(state, "direct_hires", None):
+                    from .hires import consume_hire
+                    result = await consume_hire(conn, controls, secret, **fields)
+                if result is None:
+                    result = await consume(conn, controls, secret, **fields)
                 return JSONResponse(result, headers=PRIVATE)
         except EnrollmentBlocked:
             return invalid

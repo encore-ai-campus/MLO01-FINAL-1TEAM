@@ -128,7 +128,7 @@ async def _deny(pool, who: Reader, departments: Mapping[str, str], rules: Rules,
     archived = row["asked_version"] is not None and not row["asked_current"]
     _audit_denial(pool, ctx, doc_id, row["asked_version"] if archived else None,
                   denial_reason(row["security_level"]), trace_id, ip)
-    if ctx.principal_type == "user" and ctx.status == "ACTIVE" and row["is_discoverable"]:
+    if not ctx.system_admin and ctx.principal_type == "user" and ctx.status == "ACTIVE" and row["is_discoverable"]:
         name = departments.get(row["dept_owner"], row["dept_name"])
         raise ApiError(403, "ACL_DENIED", "열람 권한이 없는 문서입니다.",
                        {"dept_owner": row["dept_owner"], "dept_name": name, "text": rules.cooperation_request.format(dept_name=name, dept_owner=row["dept_owner"])})

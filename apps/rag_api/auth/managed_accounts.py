@@ -129,8 +129,16 @@ async def listing(c, ctl, actor, path, query):
     if target:
         if not rows:
             raise ApiError(404, "NOT_FOUND", "대상을 찾을 수 없습니다.")
-        return dict(rows[0])
-    return {kind: list(map(dict, rows))}
+        return directory_item(kind, rows[0])
+    return {kind: [directory_item(kind, row) for row in rows]}
+
+
+def directory_item(kind, row):
+    """Keep technical administration independent of personnel joins."""
+    if kind == "applications":
+        return dict(row)
+    technical = {"user_id", "login_id", "name", "dept_code", "role", "status"}
+    return {k: v for k, v in row.items() if k in technical}
 
 
 async def submit(c, ctl, actor, recipient):
@@ -238,6 +246,8 @@ async def transition(c, ctl, actor, target, action):
 
 async def operate(c, ctl, actor, request, path):
     admin = actor["role"] in ACCOUNT_POLICY.administration
+    if getattr(request.app.state, "direct_hires", None):
+        allowed(not path.startswith("applications") and (admin or path != "accounts/candidates"))
     change = path == "accounts/me/password"
     allowed(change or actor["role"] in ACCOUNT_POLICY.managers)
     if request.method == "GET":
