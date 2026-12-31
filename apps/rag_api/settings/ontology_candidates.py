@@ -263,12 +263,19 @@ def request_scope(concept: dict) -> CandidateScope:
                           source_doc_type=concept.get("source_doc_type"))
 
 
+def _same_scope(current: CandidateScope, stored: CandidateScope) -> bool:
+    """요청 때 열람 범위 대조. 종류(`source_doc_type`)가 없는 구버전 행은 종류만 빼고 나머지 범위로 견줌."""
+    if stored.source_doc_type is None and current.source_doc_type is not None:
+        return current.model_copy(update={"source_doc_type": None}) == stored
+    return current == stored
+
+
 async def _check_before(conn, edit: Edit, concept_id: str, payload: CandidatePayload) -> None:
     """요청 때 값(`before`)이나 열람 범위(`scope`)가 잠근 행과 하나라도 다르면 409(낡은 요청, 계획 2.1). 무엇이 바뀌었는지는
     알리지 않음(바뀐 등급 · 부서 · 문서 ID 가 요청한 부서 밖일 수 있음)."""
     current = await ontology_admin.locked_live(conn, edit, concept_id)
     stored = ontology_admin.stored_values(current)
-    if request_scope(current) != payload.scope or any(stored.get(name) != value for name, value in payload.before.items()):
+    if not _same_scope(request_scope(current), payload.scope) or any(stored.get(name) != value for name, value in payload.before.items()):
         raise _conflict("CONCEPT_CHANGED", "요청 뒤 개념 값이 바뀌었습니다.")
 
 

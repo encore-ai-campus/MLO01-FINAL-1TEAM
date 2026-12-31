@@ -439,4 +439,18 @@ def test_candidate_scope_checks_historical_source_doc_type():
                 assert det_chief_leg.status_code == 200 and det_chief_leg.json()["payload"]["before"]["description"] == "종류 미상 옛 설명"
                 assert (det_chief_leg.json()["reason"], det_chief_leg.json()["decision_note"]) == ("사규 옛 사유 인용", "사규 옛 결정 메모")
 
+                # 검토 7 P2: 출처가 그대로인 옛 수정 후보는 승인 가능(200), 범위가 바뀐 옛 후보는 409 CONCEPT_CHANGED
+                await apply_increment(owner, CONTENT_INCREMENT)
+                t_legacy_ok = await _task(owner, "dict_candidate", "CON-T-DT", {
+                    "op": "update", "origin": "llm", "values": {"description": "옛 후보 승인"},
+                    "before": {"description": "원래 설명"}, "scope": scope_legacy,
+                }, target_type="concept_request")
+                t_legacy_chg = await _task(owner, "dict_candidate", "CON-T-DT", {
+                    "op": "update", "origin": "llm", "values": {"description": "범위 다름"},
+                    "before": {"description": "옛 후보 승인"}, "scope": scope_legacy | {"source_security_level": "C"},
+                }, target_type="concept_request")
+                ok = await client.post(f"{TASKS}/{t_legacy_ok}/approve", headers=_as("chief"))
+                assert ok.status_code == 200 and ok.json()["concept"]["description"] == "옛 후보 승인", ok.text
+                _err(await client.post(f"{TASKS}/{t_legacy_chg}/approve", headers=_as("chief")), 409, "CONFLICT", "CONCEPT_CHANGED")
+
     asyncio.run(run())

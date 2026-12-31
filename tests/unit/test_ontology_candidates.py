@@ -267,3 +267,14 @@ def test_shown_hides_reason_and_decision_note_for_unknown_source_type():
     chief_view = ontology_candidates._shown(dict(task), chief)
     assert chief_view["payload"]["before"] == {"description": "옛 설명"}
     assert (chief_view["reason"], chief_view["decision_note"]) == ("사규 옛 사유", "사규 결정 메모")
+
+
+def test_same_scope_accepts_legacy_rows_without_source_doc_type_when_rest_matches():
+    """검토 7 P2: 종류(source_doc_type)가 없는 옛 행은 나머지 범위가 같으면 일치, 범위가 다르면 불일치, 새 행은 종류도 대조."""
+    current = CandidateScope.model_validate(SCOPE | {"source_doc_type": "official_policy"})
+    legacy_same = CandidateScope.model_validate(SCOPE)
+    legacy_changed = CandidateScope.model_validate(SCOPE | {"source_security_level": "A"})
+    new_changed_type = CandidateScope.model_validate(SCOPE | {"source_doc_type": "ojt_guide"})
+    assert ontology_candidates._same_scope(current, legacy_same) is True
+    assert ontology_candidates._same_scope(current, legacy_changed) is False
+    assert ontology_candidates._same_scope(current, new_changed_type) is False
