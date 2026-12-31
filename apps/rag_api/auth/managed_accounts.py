@@ -126,6 +126,9 @@ async def listing(c, ctl, actor, path, query):
               AND (strpos(lower(u.name),lower($2))>0 OR strpos(lower(u.login_id),lower($2))>0)
             ORDER BY u.name,u.user_id LIMIT 100
         """, target, query)
+        # Keep technical account administration independent of personnel joins.
+        technical = {"user_id", "login_id", "name", "dept_code", "role", "status"}
+        rows = [{k: v for k, v in row.items() if k in technical} for row in rows]
     if target:
         if not rows:
             raise ApiError(404, "NOT_FOUND", "대상을 찾을 수 없습니다.")

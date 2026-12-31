@@ -9,6 +9,7 @@ from uuid import uuid4
 from ad_worker.login_id import candidates
 from rag_api.auth.hires import Site, available, body, manager
 from rag_api.auth.hire_dispatch import dispatch_ad
+from rag_api.auth.managed_accounts import listing
 from rag_api.auth.reviewed_enrollment import EnrollmentBlocked
 from rag_api.knowledge_engine.acl import visible_set
 from rag_shared.auth_context import AuthContext
@@ -75,3 +76,12 @@ class DirectHire(IsolatedAsyncioTestCase):
         self.assertEqual(visible_set(ctx), ["PUBLIC", "ALL_EMP"])
         self.assertEqual(visible_set(ctx.model_copy(update={"extra_depts": ["FIN"]})),
                          ["PUBLIC", "ALL_EMP", "FIN"])
+
+    async def test_technical_directory_does_not_expose_personnel_columns(self):
+        actor = dict(user_id=uuid4(), role="admin", dept_code="HR")
+        uid = uuid4()
+        c = AsyncMock()
+        c.fetch.return_value = [dict(user_id=uid, position="private", employee_no="private")]
+        ctl = SimpleNamespace(company=uuid4())
+        self.assertEqual(await listing(c, ctl, actor, "accounts", ""), {"accounts": [{"user_id": uid}]})
+        self.assertEqual(await listing(c, ctl, actor, f"accounts/{uid}", ""), {"user_id": uid})
