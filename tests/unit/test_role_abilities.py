@@ -139,3 +139,23 @@ def test_who_edits_and_sees_the_other_settings():
 def test_the_permission_settings_are_the_four_by_name():
     """이름으로 고름. 새 권한 설정을 더하면 여기서 알아채고, `edit_permissions` 의 설명도 함께 고침."""
     assert sorted(PERMISSION_KEYS) == ["account_permissions", "document_permissions", "document_view_permissions", "upload_review_permissions"]
+
+
+def test_admin_cannot_open_an_unseen_document_to_self():
+    """결정 17(12-31 사용자, #237 검토 4): 못 보던 문서가 바뀐 뒤 자기에게 열리면 막고, 열리지 않는 바꾸기는 됨. 전사 관리자는 해당 없음."""
+    admin = granted(who(person("ADMIN", "HR")), DEFAULT_DOCUMENT_PERMISSIONS.rules)
+    chief = granted(who(person("COMPANY_ADMIN", "HR")), DEFAULT_DOCUMENT_PERMISSIONS.rules)
+    fin_b = doc({"security_level": "B", "allowed_depts": ["FIN"]}, owner="FIN")
+    fin_a = doc({"security_level": "A", "allowed_depts": ["FIN"]}, owner="FIN")
+    blocked = Decision(False, "role_required")
+    # 못 보던 문서에 자기 부서를 넣거나 등급을 내려 자기에게 여는 바꾸기 → 막힘
+    assert acl_refusal(admin, fin_b, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}) == blocked
+    assert acl_refusal(admin, fin_a, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}) == blocked
+    assert acl_refusal(admin, fin_a, {"security_level": "C", "allowed_depts": ["ALL_EMP"]}) == blocked
+    # 자기에게 열리지 않는 바꾸기는 그대로 됨
+    assert acl_refusal(admin, fin_b, {"security_level": "B", "allowed_depts": ["FIN", "LGL"]}) is None
+    assert acl_refusal(admin, fin_a, {"security_level": "B", "allowed_depts": ["FIN"]}) is None
+    assert acl_refusal(admin, fin_a, {"dept_owner": "LGL"}) is None
+    # 전사 관리자는 모두 됨
+    assert acl_refusal(chief, fin_b, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}) is None
+    assert acl_refusal(chief, fin_a, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}) is None
