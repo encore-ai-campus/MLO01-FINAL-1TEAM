@@ -8,7 +8,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import pytest
-from test_api_policy_recovery import ADMIN, WF_KEY, RecordingPipe, running_app
+from test_api_policy_recovery import ADMIN, CHIEF, WF_KEY, RecordingPipe, running_app
 from test_api_policy_settings import POLICIES_URL, _put_setting, _resolver
 from test_api_rate_limits import http, isolated_db
 from test_api_settings import _base_app_env, _seed_base
@@ -70,7 +70,7 @@ def _freeze_first_read_from(proxy: HoldingProxy, caller: str, frozen: asyncio.Ev
 
 
 def _put(client, version: int, reason: str):
-    return client.put(f"{POLICIES_URL}/{WF_KEY}", headers=ADMIN, json={
+    return client.put(f"{POLICIES_URL}/{WF_KEY}", headers=CHIEF, json={
         "version": version, "value": DEFAULT_UPLOAD_REVIEW_PERMISSIONS.model_dump(mode="json"), "reason": reason})
 
 

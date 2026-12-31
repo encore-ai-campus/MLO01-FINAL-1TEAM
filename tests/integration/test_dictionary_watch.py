@@ -118,7 +118,7 @@ def test_search_and_answer_recover_within_one_round_however_the_term_changed(sce
 
             def access(level, depts):
                 return sent(documents.patch(f"{DOCS}/CARD-SRC/acl", json={"security_level": level, "allowed_depts": depts, "reason": "시험"},
-                                            headers=_as("admin")))
+                                            headers=_as("company_admin")))
             every, others = ["CARD-B", "CARD-C", "CARD-SRC"], ["CARD-B", "CARD-C"]
             assert await follow_dictionary(pipe) == 0 and await look() == (every, True)
             await terms.post(CONCEPTS, json={"concept_id": "CON-2", "canonical_term": "업무추진카드", "description": "d"})

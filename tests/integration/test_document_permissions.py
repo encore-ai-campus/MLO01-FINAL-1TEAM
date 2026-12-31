@@ -47,6 +47,7 @@ async def seeded():
         await apply_increment(db.owner, "20261209_01_review_task_update_grant")
         await apply_increment(db.owner, "20261209_02_pipeline_job_result_select_grant")
         await seed(db.owner)
+        await db.owner.execute("INSERT INTO user_account (user_id, login_id, name, dept_code, role, status) VALUES ($1, 'chief_set', '대표이사', 'FIN', 'company_admin', 'active') ON CONFLICT (user_id) DO NOTHING", CHIEF_ID)
         yield db
 
 

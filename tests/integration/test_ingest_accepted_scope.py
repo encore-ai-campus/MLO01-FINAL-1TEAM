@@ -24,7 +24,7 @@ from rag_pipeline.storage import S3OriginalStore
 from rag_shared.auth_context import get_auth_context
 
 CONTEXTS = {
-    "admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"),
+    "admin": _ctx(ADMIN_UID, "COMPANY_ADMIN", "COMMON"),
     "fin_admin": _ctx(ADMIN_UID, "ADMIN", "FIN"),  # A급 FIN 문서는 열람 부서에 든 ADMIN 만 다룸
     "fin_mgr": _ctx(FIN, "DEPT_MANAGER", "FIN"),
     "fin_emp": _ctx(FIN, "EMPLOYEE", "FIN"),

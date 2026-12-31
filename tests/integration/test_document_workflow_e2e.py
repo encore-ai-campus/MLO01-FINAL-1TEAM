@@ -559,7 +559,7 @@ def test_dept_manager_with_cross_dept_designated_reviewer_cannot_manage_other_de
                 await one(w, pipe_pool)
                 v_rej = (await versions(owner, "IT-ENG-941"))["v1.1"]["version_id"]
                 assert (await aclient.post(f"{DOCS}/IT-ENG-941/versions/{v_rej}/reject", json={"reason": "관리자 반려 사유"},
-                                           headers=_as("admin"))).status_code == 200
+                                           headers=_as("fin_mgr"))).status_code == 200
 
                 rev_ok_md = _md("IT-ENG-941", title="개발 게시 OJT", doc_type="ojt_guide", dept="ENG", allowed="ENG, FIN", level="B",
                                 body="## 제1조\n승인될 2차 개정.\n")
