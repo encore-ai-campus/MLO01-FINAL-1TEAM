@@ -371,6 +371,10 @@ def install(app, pool, ctl, site):
                         await lock_roster(c, ctl)
                     # Approval can be withdrawn while reauthenticating or waiting for a lock.
                     allowed(await ctl.authorized(c) is True)
+                    if create:
+                        # The user lock does not prevent logout or expiry during the roster wait.
+                        # Recheck the same actor and cookie without extending the idle deadline.
+                        await pin(c, request, actor)
                     result = await dispatch(c, ctl, site, actor, path, data)
             return JSONResponse(jsonable_encoder(result), status_code=201 if create else 200, headers=PRIVATE)
         except ApiError:
