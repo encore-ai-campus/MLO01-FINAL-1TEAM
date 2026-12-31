@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal, NamedTuple
 from pydantic import AfterValidator
 
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy.document_view import Reader, Viewer, can_view, passes_unseen
+from rag_shared.policy.document_view import Reader, can_view, passes_unseen
 from rag_shared.policy.protection import Gate, denial_reason, withheld
 from rag_shared.policy.who import ANY, COMPANY_ADMIN, Depts, DocType, PolicyModel, ScopeWord, SecurityLevel, Who, has_role, listed, own_dept, who_is
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
@@ -177,9 +177,9 @@ def _may_change_a_access(g: Granted, now: _Seen, after: _Seen) -> bool:
     return Action.UPDATE_ACL in now.opened and not any((now.unseen, after.unseen))
 
 
-def opens_to_self(v: Viewer, now: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+def opens_to_self(who: Reader, now: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
     """못 보던 문서가 바뀐 뒤 자기에게 열리게 되는지(결정 17, 12-31 사용자)."""
-    return not can_view(v, now) and can_view(v, after)
+    return not can_view(who.view, now) and can_view(who.view, after)
 
 
 def _judge(g: Granted, action: Action, now: _Seen, after: _Seen) -> Decision:

@@ -79,7 +79,7 @@ def review_decision(g: Granted, action: Literal[Action.APPROVE, Action.REJECT], 
     res = decide(g, action, doc, then)
     if not res.allowed or action is not Action.APPROVE:
         return res
-    if opens_to_self(g.who.view, doc, published_after(doc, pending)):
+    if opens_to_self(g.who, doc, published_after(doc, pending)):
         return Decision(False, "role_required", audited=True)
     return res
 
