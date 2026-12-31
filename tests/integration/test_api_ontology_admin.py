@@ -371,3 +371,48 @@ def test_ontology_admin_follows_requesters_view_range():
                 assert {"CON-T-FINB", "CON-T-FINB-NOSRC", "CON-T-FINB-NARROW", "CON-T-HRB", "CON-T-SRCA"} <= {x["concept_id"] for x in chief}
 
     asyncio.run(run())
+
+
+def test_create_or_update_into_unseen_acl_is_422_with_no_db_or_audit_change():
+    """검토 6 P3: 본인이 볼 수 없게 되는 범위로 개념을 만들거나 고치면 422 allowed_depts, DB 변경 0, 감사 0."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                audit_before = await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'dict_update'")
+                # 1) HR ADMIN 이 FIN 전용 B급 개념 생성 시도 → 422 allowed_depts, DB 행 0, 감사 0
+                c_err = _err(
+                    await client.post(
+                        CONCEPTS,
+                        json={"concept_id": "CON-UNSEEN-NEW", "canonical_term": "재무불가어", "description": "설명",
+                              "security_level": "B", "allowed_depts": ["FIN"]},
+                        headers=_as("admin_hr"),
+                    ),
+                    422, "VALIDATION_FAILED",
+                )
+                assert c_err["field"] == "allowed_depts"
+                assert not await owner.fetchval("SELECT EXISTS (SELECT 1 FROM ontology_concept WHERE concept_id = 'CON-UNSEEN-NEW')")
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'dict_update'") == audit_before
+
+                # 2) HR ADMIN 이 자기 부서 B급 개념(CON-T-B)을 FIN 전용으로 수정 시도 → 422 allowed_depts, DB 그대로, 감사 0
+                u_err = _err(
+                    await client.patch(f"{CONCEPTS}/CON-T-B", json={"allowed_depts": ["FIN"]}, headers=_as("admin_hr")),
+                    422, "VALIDATION_FAILED",
+                )
+                assert u_err["field"] == "allowed_depts"
+                assert await owner.fetchval("SELECT allowed_depts FROM ontology_concept WHERE concept_id = 'CON-T-B'") == ["HR"]
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'dict_update'") == audit_before
+
+                # 3) 전사 관리자는 동일 요청 모두 성공
+                ok_c = await client.post(
+                    CONCEPTS,
+                    json={"concept_id": "CON-UNSEEN-NEW", "canonical_term": "재무불가어", "description": "설명",
+                          "security_level": "B", "allowed_depts": ["FIN"]},
+                    headers=_as("chief"),
+                )
+                assert ok_c.status_code == 201, ok_c.text
+                ok_u = await client.patch(f"{CONCEPTS}/CON-T-B", json={"allowed_depts": ["FIN"]}, headers=_as("chief"))
+                assert ok_u.status_code == 200 and ok_u.json()["allowed_depts"] == ["FIN"]
+
+    asyncio.run(run())
