@@ -9,6 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".github/scripts"))
 import ci_diff
+from classify_changes import REGISTRATION_INPUTS
 
 
 ZERO_SHA = "0" * 40
@@ -66,7 +67,7 @@ def database_input(path):
         return False
     if path in {"apps/ui/main.py", "apps/rag_shared/db_contract_v24.py", "apps/rag_shared/image_db.py"}:
         return True
-    if path.startswith(("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
+    if path.startswith((*REGISTRATION_INPUTS, "apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
                         "infra/reverse-proxy/web01-local-auth", "infra/reverse-proxy/web02-local-auth",
                         "infra/reverse-proxy/app01-web02-local-auth",
                         "apps/ui/static/login/", "apps/ui/templates/",
@@ -87,6 +88,7 @@ def database_input(path):
 # Neither the legacy shadow restore nor the pinned v2.1 worktrees load these
 # current service files. Still run versioned migrations, including LOCAL.
 CURRENT_AUTH = (
+    *REGISTRATION_INPUTS,
     "apps/rag_api/auth/", "apps/rag_shared/auth_context.py", "apps/ui/main.py",
     "apps/ui/templates/", "apps/ui/static/login/", "apps/ui/static/js/ui.js",
     "apps/ui/api_client.py", "apps/rag_api/adapters/rest/public.py",

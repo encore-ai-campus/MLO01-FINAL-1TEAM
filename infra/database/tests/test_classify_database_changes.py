@@ -11,6 +11,19 @@ from classify_database_changes import (ADMIN_DIR, ADMIN_FILES, LOCAL_SQL, ZERO_S
 
 
 class DatabaseChangeTests(TestCase):
+    def test_registration_selects_versioned_migrations_and_first_admin(self):
+        root = Path(__file__).resolve().parents[3]
+        for path in ("apps/ui/account_gateway.py", "apps/ui/enrollment_entry.py",
+                     "apps/ui/static/js/onboarding.js", "apps/ui/static/js/people-center.js",
+                     "apps/ui/static/js/onboarding-profile.js",
+                     "apps/ui/password_setup.py", "apps/ad_worker/login_id.py",
+                     "apps/ad_worker/onboarding.py", "apps/rag_api/auth/hires.py"):
+            with self.subTest(path=path):
+                self.assertEqual(classify([path], allow_scoped=True, current_pr=True), "versioned")
+                self.assertEqual(first_admin_scope([path], root), "required")
+                self.assertEqual(classify([path, "infra/database/compose.yml"], allow_scoped=True,
+                                          current_pr=True), "full")
+
     def test_personnel_and_new_scenarios_cannot_be_lost(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
