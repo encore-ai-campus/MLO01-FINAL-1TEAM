@@ -279,7 +279,9 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                 draft_vids = {}
                 for did, lvl, alw, reason, at in draft_cases:
                     await _insert_doc(owner, did, f"초안 {did}", pack="base", dept="HR", level=lvl, allowed=alw)
-                    vid = await _insert_ver(owner, did, "v1.0", "rejected", created_at=at - timedelta(minutes=5))
+                    vid = await _insert_ver(owner, did, "v1.0", "rejected",
+                                            head=_header(did, dept="HR", level=lvl, allowed=alw),
+                                            created_at=at - timedelta(minutes=5))
                     draft_vids[did] = vid
                     await owner.execute(
                         "INSERT INTO auth_audit_log (action, actor_user_id, detail_json, created_at)"
@@ -1101,5 +1103,71 @@ def test_review_list_and_buttons_follow_pending_header_access_as_real_rag_app():
                     assert buttons(rev_admin.json()["documents"]) == {"RVL-OK-001": (True, True)}
                     rev_chief = await client.get(DOCS, params={"view": "review"}, headers=_as("company_admin"))
                     assert buttons(rev_chief.json()["documents"]) == {"RVL-BLK-001": (False, True), "RVL-OK-001": (True, True)}
+
+    asyncio.run(run())
+
+
+def test_rejection_reason_follows_version_header_visibility():
+    """검토 5 P1: FIN 전용 대기 판을 반려한 뒤 문서 열람 부서를 HR 로 바꿔도 판 머리말이 FIN 에 남으면 HR ADMIN 에게
+    versions[].rejection.reason 과 view=draft 의 last_rejection.reason 이 노출되지 않고, 초안 최신 반려는 열 수 있는 판 가운데서 고름."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await apply_increment(owner, "20261209_01_review_task_update_grant")
+            await _seed_users(owner)
+            await _insert_doc(owner, "ADM-REJ-MOVED", "반려 후 이동", dept="FIN", level="B", allowed=["FIN"],
+                              review_needed=True, review_reason="low_confidence")
+            v_fin = await _insert_ver(owner, "ADM-REJ-MOVED", "v1.0", "pending_review",
+                                      head=_header("ADM-REJ-MOVED", level="B", allowed=["FIN"]))
+            await _insert_doc(owner, "ADM-REJ-MIXED", "혼합 반려 초안", dept="HR", level="B", allowed=["HR"])
+            v_hr = await _insert_ver(owner, "ADM-REJ-MIXED", "v1.0", "rejected",
+                                     head=_header("ADM-REJ-MIXED", level="B", allowed=["HR"]))
+            v_fin2 = await _insert_ver(owner, "ADM-REJ-MIXED", "v1.1", "rejected",
+                                       head=_header("ADM-REJ-MIXED", level="B", allowed=["FIN"]))
+            t1 = datetime.now(UTC) - timedelta(hours=2)
+            t2 = datetime.now(UTC) - timedelta(hours=1)
+            await owner.execute(
+                "INSERT INTO auth_audit_log (action, actor_user_id, detail_json, created_at) VALUES"
+                " ('doc_reject', $1, $2::jsonb, $3), ('doc_reject', $1, $4::jsonb, $5)",
+                ADMIN_UID,
+                json.dumps({"doc_id": "ADM-REJ-MIXED", "version_id": str(v_hr), "reason": "인사 판 반려 사유"}, ensure_ascii=False),
+                t1,
+                json.dumps({"doc_id": "ADM-REJ-MIXED", "version_id": str(v_fin2), "reason": "재무 기밀 사유"}, ensure_ascii=False),
+                t2,
+            )
+
+            async with role_pool(db, "rag_app") as app_pool, http(_make_app(app_pool)) as client:
+                # 1) 전사 관리자가 FIN 전용 대기 판을 자유 입력 사유로 반려 → 문서 열람 부서를 HR 로 변경
+                rej = await client.post(f"{DOCS}/ADM-REJ-MOVED/versions/{v_fin}/reject",
+                                        json={"reason": "재무 본문 발췌 반려"}, headers=_as("company_admin"))
+                assert rej.status_code == 200, rej.text
+                acl = await client.patch(f"{DOCS}/ADM-REJ-MOVED/acl",
+                                         json={"security_level": "B", "allowed_depts": ["HR"], "reason": "부서 이관"},
+                                         headers=_as("company_admin"))
+                assert acl.status_code == 200, acl.text
+
+                # 2) HR ADMIN: 상세 · 초안 목록 어디에도 FIN 판의 반려 사유 없음. 혼합 초안은 열 수 있는 v1.0 의 사유를 고름
+                drf_hr = await client.get(DOCS, params={"view": "draft"}, headers=_as("admin_hr"))
+                assert drf_hr.status_code == 200, drf_hr.text
+                assert "재무 본문 발췌 반려" not in drf_hr.text and "재무 기밀 사유" not in drf_hr.text
+                by_id_hr = {d["doc_id"]: d["last_rejection"] for d in drf_hr.json()["documents"]}
+                assert by_id_hr["ADM-REJ-MOVED"] is None
+                assert by_id_hr["ADM-REJ-MIXED"]["reason"] == "인사 판 반려 사유"
+
+                det_moved_hr = await client.get(f"{DOCS}/ADM-REJ-MOVED", headers=_as("admin_hr"))
+                assert det_moved_hr.status_code == 200 and "재무 본문 발췌 반려" not in det_moved_hr.text
+                assert det_moved_hr.json()["versions"][0]["rejection"] is None
+
+                det_mixed_hr = await client.get(f"{DOCS}/ADM-REJ-MIXED", headers=_as("admin_hr"))
+                vmap_hr = {v["doc_version"]: v["rejection"] for v in det_mixed_hr.json()["versions"]}
+                assert vmap_hr["v1.1"] is None and vmap_hr["v1.0"]["reason"] == "인사 판 반려 사유"
+
+                # 3) 전사 관리자: 두 문서의 FIN 판 반려 사유가 모두 보임
+                drf_chief = await client.get(DOCS, params={"view": "draft"}, headers=_as("company_admin"))
+                by_id_chief = {d["doc_id"]: d["last_rejection"] for d in drf_chief.json()["documents"]}
+                assert by_id_chief["ADM-REJ-MOVED"]["reason"] == "재무 본문 발췌 반려"
+                assert by_id_chief["ADM-REJ-MIXED"]["reason"] == "재무 기밀 사유"
+                det_moved_chief = await client.get(f"{DOCS}/ADM-REJ-MOVED", headers=_as("company_admin"))
+                assert det_moved_chief.json()["versions"][0]["rejection"]["reason"] == "재무 본문 발췌 반려"
 
     asyncio.run(run())

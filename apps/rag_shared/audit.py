@@ -77,9 +77,9 @@ async def shown_docs(conn, actor: UUID, trace_id: str) -> tuple[ShownDoc, ...]:
     return tuple(ShownDoc(*row) for row in await conn.fetch(SHOWN_DOCS_SQL, actor, trace_id))
 
 
-async def latest_doc_rejections(conn, doc_ids: list[str]) -> dict[str, dict]:
-    """문서별 가장 최근 반려 감사(`doc_reject`). 문서 관리 목록 `view=draft` 용."""
-    if not doc_ids:
+async def latest_doc_rejections(conn, version_ids: list[UUID]) -> dict[str, dict]:
+    """문서별 가장 최근 반려 감사(`doc_reject`, 요청자가 열 수 있는 반려 판 `version_ids` 가운데서 고름). 문서 관리 목록 `view=draft` 용."""
+    if not version_ids:
         return {}
     rows = await conn.fetch(
         "SELECT DISTINCT ON (detail_json->>'doc_id')"
@@ -87,9 +87,9 @@ async def latest_doc_rejections(conn, doc_ids: list[str]) -> dict[str, dict]:
         " detail_json->>'reason' AS reason,"
         " created_at AS rejected_at"
         " FROM auth_audit_log"
-        " WHERE action = 'doc_reject' AND detail_json->>'doc_id' = ANY($1::text[])"
+        " WHERE action = 'doc_reject' AND detail_json->>'version_id' = ANY($1::text[])"
         " ORDER BY detail_json->>'doc_id', created_at DESC",
-        doc_ids,
+        [str(vid) for vid in version_ids],
     )
     return {r["doc_id"]: {"reason": r["reason"], "rejected_at": r["rejected_at"]} for r in rows}
 

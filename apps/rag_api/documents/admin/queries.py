@@ -24,7 +24,7 @@ from rag_api.documents.admin.access import (
     Access,
     VIA_REVIEW,
     _review_access,
-    can_view_rejection,
+    can_view_version_rejection,
     check_can_review,
     manageable_docs,
     pending_version,
@@ -109,11 +109,16 @@ async def list_documents(
 
         if query.view == "draft":
             drafts = [(r, d) for r, d in built if d.state == "draft"]
-            visible_ids = [r["doc_id"] for r, _ in drafts if can_view_rejection(who, r)]
-            rejections = await audit.latest_doc_rejections(conn, visible_ids)
+            visible_versions = [
+                v["version_id"]
+                for r, _ in drafts
+                for v in by_doc[r["doc_id"]]
+                if v["version_status"] == "rejected" and can_view_version_rejection(who, r, v)
+            ]
+            rejections = await audit.latest_doc_rejections(conn, visible_versions)
             items: list[tuple[datetime | None, str, AdminDraftDocument]] = []
             for r, d in drafts:
-                rej = rejections.get(d.doc_id) if can_view_rejection(who, r) else None
+                rej = rejections.get(d.doc_id)
                 last_rej = (
                     LastRejection(reason=rej["reason"], rejected_at=_to_kst(rej["rejected_at"]))
                     if rej is not None
@@ -161,12 +166,12 @@ async def get_document(
         v_sql, v_args = render(DETAIL_VERSIONS_SQL, scope=scope, doc_id=doc_id, head=HEAD_CHARS)
         ver_rows = await conn.fetch(v_sql, *v_args)
 
-        show_rej = can_view_rejection(who, doc)
-        rej_map = (
-            await audit.version_rejections(conn, doc_id)
-            if show_rej and any(v["version_status"] == "rejected" for v in ver_rows)
-            else {}
-        )
+        visible_rej = {
+            v["version_id"]
+            for v in ver_rows
+            if v["version_status"] == "rejected" and can_view_version_rejection(who, doc, v)
+        }
+        rej_map = await audit.version_rejections(conn, doc_id) if visible_rej else {}
         job_row = await conn.fetchrow(RESTORE_JOB_SQL, doc_id)
         job_audit = (
             await audit.get_restore_request_audit(conn, job_row["job_id"])
@@ -182,7 +187,7 @@ async def get_document(
     versions: list[AdminVersionItem] = []
     for v in ver_rows:
         rej_obj: VersionRejection | SupersededRejection | None = None
-        if v["version_status"] == "rejected" and show_rej:
+        if v["version_id"] in visible_rej:
             info = rej_map.get(str(v["version_id"]))
             if info is not None:
                 rej_obj = VersionRejection(
