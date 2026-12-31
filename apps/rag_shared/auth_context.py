@@ -39,6 +39,17 @@ class AuthContext(BaseModel):
     snapshot_at: datetime                # 판정에 쓴 스냅샷 시각 (감사용)
 
 
+def checked_admin_account(ctx: AuthContext) -> bool:
+    """Validate the system administrator identity for requests and background jobs."""
+    if ctx.role == "ADMIN":
+        if ctx.extra_depts:  # 계정 표의 CHECK와 같은 제한(증분 20261227_03)
+            raise CheckFailed("시스템 관리자에게 겸직 부서가 있음")
+        return True
+    if ctx.system_admin:
+        raise CheckFailed("시스템 관리자 문맥과 계정 역할이 다름")
+    return False
+
+
 AuthResolver = Callable[[Request], Awaitable[AuthContext]]
 _snapshot_time = TypeAdapter(AwareDatetime)
 
@@ -104,11 +115,10 @@ async def resolve_auth_context(request: Request, resolver: AuthResolver) -> Auth
     if ctx.principal_type == "user":
         if ctx.user_id is None or ctx.status is None or (ctx.status == "ACTIVE" and ctx.role is None):
             raise unavailable() from CheckFailed("사용자 응답에 user_id · status · (승인 계정의) role 이 빠짐")
-        if ctx.role == "ADMIN":
-            if ctx.extra_depts:  # 겸직 부서의 A급이 열림. 계정 표의 CHECK 가 본체(증분 20261227_03)
-                raise unavailable() from CheckFailed("시스템 관리자에게 겸직 부서가 있음")
-        elif ctx.system_admin:
-            raise unavailable() from CheckFailed("시스템 관리자 문맥과 계정 역할이 다름")
+        try:
+            checked_admin_account(ctx)
+        except CheckFailed as exc:
+            raise unavailable() from exc
     elif ctx.system_admin or any(value is not None for value in (ctx.user_id, ctx.status, ctx.role, ctx.dept_code)) or ctx.extra_depts:
         raise unavailable() from CheckFailed("사용자가 아닌 응답에 사용자 값이 있음")
     return ctx

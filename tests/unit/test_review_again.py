@@ -6,7 +6,7 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
-from company_rules import COMPANIES
+from company_rules import ADMIN_PUBLISHES, COMPANIES
 
 from rag_pipeline.review_again import review_is_on
 
@@ -66,6 +66,16 @@ def test_a_kind_the_uploader_changes_is_not_a_change_of_the_document():
 
 def test_a_document_he_cannot_see_any_more_is_reviewed():
     assert on(MANAGER, now=NEW | {"allowed_depts": ["HR"]}, upload_review_permissions=OFF) is True
+
+
+@pytest.mark.parametrize("mode,relation,extra", [
+    ("direct_hire", None, []), ("standard", "r", []), ("direct_hire", "v", []),
+    ("standard", None, ["HR"]), ("unknown", None, []), ("", "r", []),
+])
+def test_untrusted_admin_view_requires_review(monkeypatch, mode, relation, extra):
+    monkeypatch.setenv("PIPE_WORKER_ACCOUNT_MODE", mode)
+    account = MANAGER | {"role": "admin", "hire_relation": relation, "extra_depts": extra}
+    assert on(account, now=NEW, upload_review_permissions=ADMIN_PUBLISHES.model_dump(mode="json"))
 
 
 def test_a_version_without_a_grade_is_judged_with_the_grade_of_the_document():

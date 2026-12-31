@@ -6,12 +6,14 @@
 읽지 못하는 설정도 검수로 봄: 워커가 쥔 앞의 값(`job_policy`)을 쓰면 그사이 켠 검수를 놓칠 수 있음.
 """
 import logging
+import os
 from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from rag_shared.auth_context import AuthContext
+from rag_shared.auth_context import AuthContext, checked_admin_account
 from rag_shared.current_version import KST
+from rag_shared.errors import CheckFailed
 from rag_shared.policy.document_view import reader
 from rag_shared.policy.permission import granted
 from rag_shared.policy_settings import read_policy
@@ -21,7 +23,25 @@ from rag_shared.workflow_policy import UploadAnswer, evaluate_upload
 log = logging.getLogger(__name__)
 PUBLISHED_AT_ONCE = UploadAnswer(None)
 # `rag_pipeline` 이 읽는 칸: 증분 20261227_05
-UPLOADER_SQL = "SELECT role, dept_code, extra_depts FROM user_account WHERE user_id = $1 AND status = 'active'"
+UPLOADER_SQL = """
+    SELECT role, dept_code, extra_depts,
+           (SELECT c.relkind::text FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='upmutok_accounts' AND c.relname='hire') AS hire_relation
+    FROM user_account WHERE user_id = $1 AND status = 'active'
+"""
+
+
+def _admin_view(ctx: AuthContext, account) -> AuthContext | None:
+    """The process setting and installed schema must agree. No personnel table access."""
+    if "hire_relation" not in account.keys():
+        return None
+    mode = os.environ.get("PIPE_WORKER_ACCOUNT_MODE")
+    if mode == "direct_hire" and account["hire_relation"] == "r":
+        return ctx.model_copy(update={"system_admin": True})
+    if mode == "standard" and account["hire_relation"] is None:
+        return ctx
+    return None
 
 
 async def review_is_on(conn, job, new: Mapping[str, Any], now: Mapping[str, Any] | None) -> bool:
@@ -34,6 +54,16 @@ async def review_is_on(conn, job, new: Mapping[str, Any], now: Mapping[str, Any]
         return True
     ctx = AuthContext(principal_type="user", user_id=job.uploaded_by, status="ACTIVE", role=account["role"].upper(), dept_code=account["dept_code"],
                       extra_depts=account["extra_depts"], active_pack="", snapshot_at=datetime.now(KST))  # 팩은 이 판정에 쓰이지 않음
+    # A new version also requires permission to read the existing document.
+    try:
+        admin = checked_admin_account(ctx)
+    except CheckFailed:
+        return True
+    if now is not None and admin:
+        checked = _admin_view(ctx, account)
+        if checked is None:
+            return True
+        ctx = checked
     level = security_level(new, now and now["security_level"])
     return evaluate_upload(policy, granted(reader(ctx, view, roles), policy.rules), {**new, "security_level": level}, now) != PUBLISHED_AT_ONCE
 
