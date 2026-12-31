@@ -181,8 +181,9 @@ def _judge(g: Granted, action: Action, now: _Seen, after: _Seen) -> Decision:
         return hidden(now.level)
     if _changes_a_access(action, now, after) and not _may_change_a_access(g, now, after):
         return Decision(False, "grade_a_denied")
-    if action in CHANGES and now.unseen and not after.unseen:  # 못 보던 문서를 자기에게 열리게 바꾸기 막음(12-31 사용자, #237 검토 4)
-        return Decision(False, "role_required")
+    if action in CHANGES:  # 못 보던 문서를 자기에게 열리게 바꾸기 막음(12-31 사용자, #237 검토 4)
+        if now.unseen and not after.unseen:
+            return Decision(False, "role_required")
     return Decision(True) if action in now.opened & after.opened else Decision(False, "role_required")
 
 
