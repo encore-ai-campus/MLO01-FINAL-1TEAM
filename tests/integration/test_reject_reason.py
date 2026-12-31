@@ -64,9 +64,9 @@ def test_the_uploader_sees_why_each_version_was_rejected(on_site):
 MOVED = "UPDATE user_account SET dept_code = 'HR' WHERE user_id = $1"
 
 
-@pytest.mark.parametrize("change", ["moved", "raised", "closed"])
+@pytest.mark.parametrize("change", ["moved", "raised", "closed", "both_moved"])
 def test_the_reason_goes_away_when_the_document_can_no_longer_be_seen(on_site, change):
-    """22차 3-1: 사유는 열람 가능 문서만. 나머지 상태는 그대로 보임."""
+    """22차 3-1 · 검토 6 P1: 사유는 현재 문서와 반려 판 머리말을 둘 다 볼 수 있을 때만. 나머지 상태는 그대로 보임."""
     async def go(s):
         job = await s.accepted("a.md", MD.format(1).encode(), doc_id="IT-FIN-985", security_level="A" if change == "moved" else "B")
         await s.run()
@@ -76,10 +76,10 @@ def test_the_reason_goes_away_when_the_document_can_no_longer_be_seen(on_site, c
         assert res.status_code == 200, res.text
         before = await s.status(job["job_id"])
         assert (before["status"], before["reject_reason"]) == ("rejected", "지급표가 빠짐")
-        if change == "moved":  # 올린 사람이 인사로 옮김
+        if change in ("moved", "both_moved"):  # 올린 사람이 인사로 옮김
             s.contexts["fin"] = _ctx(FIN, "DEPT_MANAGER", "HR")
             await s.owner.execute(MOVED, FIN)
-        else:  # 문서가 인사의 A급이 되거나, 등급은 그대로 열람 부서만 바뀜
+        if change in ("raised", "closed", "both_moved"):  # 문서가 인사의 A급이 되거나 열람 부서가 HR 로 바뀜(판 머리말은 FIN 유지)
             await s.owner.execute("UPDATE document SET security_level = $1, allowed_depts = '{HR}' WHERE doc_id = 'IT-FIN-985'",
                                   "A" if change == "raised" else "B")
         after = await s.status(job["job_id"])

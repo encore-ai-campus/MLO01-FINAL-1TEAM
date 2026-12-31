@@ -8,14 +8,14 @@ from rag_api.contracts.common import ApiError
 from rag_api.documents.service import audit_later, denial_detail, not_found
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import permission
-from rag_shared.policy.document_view import Reader, Viewer, blocks, can_view, can_view_version, passes_unseen, read_level, readable_depts, version_doc_type, version_level
+from rag_shared.policy.document_view import Reader, Viewer, blocks, can_view, can_view_doc_and_version, can_view_version, passes_unseen, read_level, readable_depts, version_doc_type, version_level
 from rag_shared.policy.permission import Action, Decision, Granted, covers, decide
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy.protection import Gate, denial_reason
 from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.sql import Sql
-from rag_shared.version_header import header_or_empty, split_header
+from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import PendingVersion, can_open_review
 
 _MANAGE_ACTIONS = tuple(map(Action, get_args(ManageAction)))
@@ -110,10 +110,8 @@ def can_view_rejection(who: Access, doc: Mapping[str, Any]) -> bool:
 
 
 def can_view_version_rejection(who: Access, doc: Mapping[str, Any], version: Mapping[str, Any]) -> bool:
-    """반려 판 한 건의 사유 공개 범위(12-31 사용자, #237 검토 4): 문서 권한과 그 판 머리말 열람 값(`can_view_version`) 둘 다."""
-    return can_view_rejection(who, doc) and can_view_version(
-        who.reader.view, header_or_empty(version["head"]), doc["security_level"]
-    )
+    """반려 판 한 건의 사유 공개 범위(12-31 사용자, #237 검토 4): 문서 권한과 그 판 머리말 열람 값(`can_view_doc_and_version`) 둘 다."""
+    return can_view_rejection(who, doc) and can_view_doc_and_version(who.reader.view, doc, version["head"])
 
 
 def pending_version(doc: Mapping[str, Any], target: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> PendingVersion:

@@ -35,7 +35,7 @@ from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
 from rag_shared.policy import ADMIN
-from rag_shared.policy.document_view import Reader, can_view
+from rag_shared.policy.document_view import Reader, can_view, can_view_doc_and_version
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
 from rag_shared.policy.who import has_role
 from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
@@ -390,11 +390,13 @@ OwnJob = Annotated[Job, Depends(_own_job)]
 
 
 async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, Any]:
-    """진행 상태 본문. 반려 사유는 문서를 지금도 볼 수 있을 때만(22차 3-1): 부서를 옮겼거나 문서의 열람 값이 바뀌었으면 뺌.
-    반려된 판이 있으면 문서 행도 있음(외래 키). 그래도 문서를 못 찾으면 볼 수 없는 것으로 봄."""
+    """진행 상태 본문. 반려 사유는 문서와 그 반려 판 머리말을 지금도 둘 다 볼 수 있을 때만(12-31 사용자, #237 검토 4).
+    반려된 판이 있으면 문서 행도 있음(외래 키). 그래도 문서를 못 찾거나 판 머리말을 열 수 없으면 뺌."""
     view = job.view(str(ctx.user_id))
-    if view["reject_reason"] is not None and not _can_see(request_reader(request, ctx), await request.app.state.lookup_doc(job.doc_id)):
-        view["reject_reason"] = None
+    if view["reject_reason"] is not None:
+        existing = await request.app.state.lookup_doc(job.doc_id)
+        if existing is None or not can_view_doc_and_version(request_reader(request, ctx).view, asdict(existing), job.version_head):
+            view["reject_reason"] = None
     return view
 
 

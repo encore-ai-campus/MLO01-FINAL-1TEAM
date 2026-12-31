@@ -155,6 +155,13 @@ def can_view_version(v: Viewer, meta: Mapping[str, Any], document_level: str) ->
     return can_view(v, {"security_level": version_level(meta, document_level), "allowed_depts": meta["allowed_depts"], "doc_type": version_doc_type(meta)})
 
 
+def can_view_doc_and_version(v: Viewer, doc: Mapping[str, Any], head: str | None) -> bool:
+    """문서의 지금 값과 판 머리말(`head`)을 둘 다 볼 수 있는지(반려 사유 등 판 자유 입력 글 공개용, 12-31 사용자, #237 검토 4)."""
+    if not can_view(v, doc):
+        return False
+    return v.everything or (head is not None and can_view_version(v, header_or_empty(head), doc["security_level"]))
+
+
 def can_open_version(v: Viewer, row: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> bool:
     """문서의 지금 값은 이미 지난(`view_sql`) 행의 판을 열 수 있는지: 현행이면 그대로, 지난 판이면 머리말도 봄(5차 회신 2번).
     `row` 는 `is_current` · `security_level` · `head`(판의 앞 HEAD_CHARS 자). `meta` 는 부르는 쪽이 이미 읽은 머리말."""
