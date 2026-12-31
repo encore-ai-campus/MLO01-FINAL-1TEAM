@@ -11,9 +11,8 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from rag_shared.auth_context import AuthContext, checked_admin_account
+from rag_shared.auth_context import AuthContext, admin_context_error, is_admin_account
 from rag_shared.current_version import KST
-from rag_shared.errors import CheckFailed
 from rag_shared.policy.document_view import reader
 from rag_shared.policy.permission import granted
 from rag_shared.policy_settings import read_policy
@@ -55,11 +54,9 @@ async def review_is_on(conn, job, new: Mapping[str, Any], now: Mapping[str, Any]
     ctx = AuthContext(principal_type="user", user_id=job.uploaded_by, status="ACTIVE", role=account["role"].upper(), dept_code=account["dept_code"],
                       extra_depts=account["extra_depts"], active_pack="", snapshot_at=datetime.now(KST))  # 팩은 이 판정에 쓰이지 않음
     # A new version also requires permission to read the existing document.
-    try:
-        admin = checked_admin_account(ctx)
-    except CheckFailed:
+    if admin_context_error(ctx):
         return True
-    if now is not None and admin:
+    if now is not None and is_admin_account(ctx):
         checked = _admin_view(ctx, account)
         if checked is None:
             return True
