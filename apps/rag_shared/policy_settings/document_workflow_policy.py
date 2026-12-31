@@ -2,14 +2,16 @@
 
 `upload_review_permissions` 로 옮겼고, 여기서는 옛 행을 읽기만 한다.
 """
-from typing import Literal
+from typing import Literal, get_args
 from uuid import UUID
 
 from pydantic import StrictBool, model_validator
 
-from rag_shared.policy.permission import ALL_ROLES, DocType, PolicyModel, RoleName, ScopeWord, SecurityLevel, check_unique
+from rag_shared.policy.who import DocType, PolicyModel, ScopeWord, SecurityLevel, check_unique
 from rag_shared.source_check import DEPT_CODE_MAX, DOC_TYPES, SECURITY_LEVELS
 
+OldRole = Literal["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"]  # 역할이 넷뿐이던 때의 이름. 새 역할은 받지 않음
+ALL_ROLES = get_args(OldRole)
 UPLOAD_MODES = ("new", "new_version")
 UploadMode = Literal["new", "new_version"]
 
@@ -51,9 +53,9 @@ class RoleUploadRule(PolicyModel):
 
 class UploadPolicy(PolicyModel):
     non_admin_own_dept_only: StrictBool = True
-    allow_doc_type_change_roles: tuple[RoleName, ...] = ("ADMIN",)
+    allow_doc_type_change_roles: tuple[OldRole, ...] = ("ADMIN",)
     block_overwrite_pending_review: StrictBool = True
-    roles: dict[RoleName, RoleUploadRule]
+    roles: dict[OldRole, RoleUploadRule]
 
     @model_validator(mode="after")
     def check_roles(self):
@@ -107,9 +109,9 @@ class DesignatedReviewerRule(PolicyModel):
 
 
 class ReviewPolicy(PolicyModel):
-    block_self_approval_roles: tuple[RoleName, ...] = ("DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
-    block_self_reject_roles: tuple[RoleName, ...] = ()
-    roles: dict[RoleName, RoleReviewRule]
+    block_self_approval_roles: tuple[OldRole, ...] = ("DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
+    block_self_reject_roles: tuple[OldRole, ...] = ()
+    roles: dict[OldRole, RoleReviewRule]
     designated_reviewers: tuple[DesignatedReviewerRule, ...] = ()
 
     @model_validator(mode="after")

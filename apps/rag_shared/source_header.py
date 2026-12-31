@@ -1,5 +1,6 @@
 """화면 입력 → 원본 머리말(경계 계약 5.4). 업로드 API 와 발행 전 점검이 같은 함수를 씀."""
 import contextlib
+import re
 from collections.abc import Mapping
 from datetime import date
 from typing import Any
@@ -15,6 +16,7 @@ REFUSED_KEYS = (*LINK_KEYS, "glossary_terms")  # 화면 입력으로 받지 않�
 # 개정에서 화면이 보내지 않으면 잇는 값(`kept_values`). 시행일은 판마다 새로 정하고 등급은 문서 값을 따르므로 잇지 않음
 _ACCESS_KEYS = ("dept_owner", "allowed_depts")  # 늘 문서의 지금 값
 _DOCUMENT_KEYS = ("title", "doc_type", "source_tier", "knowledge_pack")  # 게시된 적이 있으면 문서의 지금 값
+_CELL = re.compile(r"(\s*)[A-Za-z_]\w*\s*:")  # 머리말의 칸 한 줄. 앞의 묶음은 들여쓰기
 _VERSION_KEYS = ("chapter_id", "chapter_name", "source_org", "source_url", *LINK_KEYS)  # 늘 앞 판의 머리말
 
 
@@ -86,12 +88,28 @@ def _parse(text: str) -> dict[str, Any]:
         raise invalid(["DATA:FRONTMATTER_PARSE"], "머리말을 읽을 수 없습니다.") from None
 
 
+def _depts_unsaid(head: Mapping[str, Any], raw: str) -> bool:
+    """머리말에 허용 부서를 적지 않았는지: 칸이 없거나, 한 번 적은 칸이 비었고 바로 다른 칸이나 머리말의 끝이 이어짐(빈 줄은 건너뜀).
+    그 밖의 꼴(여러 줄 목록 · 다음 줄의 값 · 두 번 적음)은 우리가 읽지 못한 값일 수 있어 안 적은 것으로 보지 않음."""
+    lines = [line for line in raw.splitlines() if line.strip()]
+    at = [i for i, line in enumerate(lines) if line.partition(":")[0].strip() == "allowed_depts"]
+    if not at:
+        return True
+    if len(at) > 1 or head.get("allowed_depts") != "":
+        return False
+    own, *after = lines[at[0]:at[0] + 2]
+    if not after:
+        return True
+    following = _CELL.match(after[0])
+    return following is not None and len(following[1]) <= len(_CELL.match(own)[1])
+
+
 def with_header(text: str, form: Mapping[str, Any], doc_id: str | None = None, *,
                 fallback: Mapping[str, Any] | None = None) -> tuple[str, dict[str, Any]]:
     """(저장할 글, 머리말에 써 넣은 값). 머리말이 있으면 화면 입력은 `effective_to`(와 새 버전의 대상 `doc_id`)만, 없으면 화면 입력으로 머리말을 씀.
     쓴 머리말을 다시 읽어 값이 같지 않으면(큰따옴표·쉼표·줄바꿈이 든 값) 받지 않음. `doc_id` 는 머리말 없는 새 문서에 서버가 매긴 ID.
     `form` 은 보낸 칸만 든 값(허용 부서는 목록). `fallback` 은 머리말이 없을 때 칸째 보내지 않은 값을 채울 값이고,
-    빈 값으로 보낸 칸은 채우지 않음(비우겠다는 뜻)."""
+    빈 값으로 보낸 칸은 채우지 않음(비우겠다는 뜻). 머리말이 있으면 적지 않은(없거나 빈 글자) `allowed_depts` 만 채움."""
     given = _form_meta(form, doc_id)
     m = FRONTMATTER.match(text)
     if not m and text.startswith("---"):  # 머리말을 열고 닫지 않음: 머리말을 덧씌우지 않고 돌려보냄(read_source 와 같은 판정)
@@ -103,12 +121,19 @@ def with_header(text: str, form: Mapping[str, Any], doc_id: str | None = None, *
         if extra:
             raise invalid([f"DATA:INVALID_VALUE:{k}" for k in extra], "머리말이 있는 파일에는 화면 입력을 보내지 않습니다.")
         given = {k: v for k, v in given.items() if k == "effective_to"}
+        depts = (fallback or {}).get("allowed_depts")
+        if not (given or depts):
+            return text, {}
+        head = _parse(text)
+        if given and head.get("effective_to") not in ("", None, given["effective_to"]):
+            raise invalid(["DATA:INVALID_VALUE:effective_to"], "머리말의 효력 종료일과 화면 입력이 다릅니다.")
+        if depts and _depts_unsaid(head, m[1]):
+            given["allowed_depts"] = depts
         if not given:
             return text, {}
-        current = _parse(text).get("effective_to")
-        if current not in ("", None, given["effective_to"]):
-            raise invalid(["DATA:INVALID_VALUE:effective_to"], "머리말의 효력 종료일과 화면 입력이 다릅니다.")
-        text = text[:m.end(1)] + "\n" + _line("effective_to", given["effective_to"]) + text[m.end(1):]
+        # 같은 칸이 두 줄이 되지 않게 빈 줄을 지우고 씀
+        kept = "".join(line for line in m[1].splitlines(keepends=True) if line.partition(":")[0].strip() not in given).removesuffix("\n")
+        text = "\n".join([text[:m.start(1)] + kept, *(_line(k, v) for k, v in given.items())]) + text[m.end(1):]
     else:
         filled = {k: v for k, v in (fallback or {}).items() if k not in form and v not in (None, "", [])}
         lines = [*(_line(k, v) for k, v in given.items()), *(_fallback_line(k, v) for k, v in filled.items())]

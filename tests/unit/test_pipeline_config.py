@@ -28,6 +28,33 @@ def env(monkeypatch):
     return monkeypatch
 
 
+@pytest.mark.parametrize("values, ok", [
+    ({}, True),
+    ({"PIPE_S3_READ_TIMEOUT_S": "100"}, True),   # 5 × (3 × 5 + 1 + 100) + 15 = 595초
+    ({"PIPE_S3_READ_TIMEOUT_S": "101"}, False),  # 600초
+    ({"PIPE_S3_CONNECT_TIMEOUT_S": "60"}, False),
+    ({"PIPE_S3_READ_TIMEOUT_S": "101", "RECONCILE_STALE_MINUTES": "11"}, True),
+    ({"RECONCILE_STALE_MINUTES": "3"}, True),   # 기본값의 가장 긴 시간은 170초
+    ({"RECONCILE_STALE_MINUTES": "2"}, False),
+])
+def test_one_put_must_end_before_the_reconcile_gives_it_up(env, values, ok):
+    """대조는 10분 넘은 예약의 원본이 없으면 포기함(16차 회신 3절 #5): 저장이 아직 돌고 있을 수 있는 설정은 시작하지 않음."""
+    for name, value in values.items():
+        env.setenv(name, value)
+    if ok:
+        Config.from_env()
+        return
+    with pytest.raises(ValueError, match="PIPE_S3_READ_TIMEOUT_S.*RECONCILE_STALE_MINUTES"):
+        Config.from_env()
+
+
+def test_the_number_of_put_attempts_is_fixed_not_taken_from_the_environment(env):
+    from rag_pipeline.storage.s3 import make_s3_client
+    for name, value in {"AWS_MAX_ATTEMPTS": "50", "AWS_RETRY_MODE": "standard", "AWS_DEFAULT_REGION": "us-east-1"}.items():
+        env.setenv(name, value)
+    assert make_s3_client(Config.from_env()).meta.config.retries == {"mode": "legacy", "total_max_attempts": 5}
+
+
 @pytest.mark.parametrize("name", COUNTS)
 @pytest.mark.parametrize("raw", ["0", "-1", "abc", "1.5", ""])
 def test_counts_must_be_whole_numbers_from_one(env, name, raw):
@@ -93,7 +120,7 @@ def test_worker_does_not_start_with_zero_embedding_slots(env):
 def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
     """서버 시작(lifespan)과 문서 처리 워커(worker.main)는 풀을 만든 바로 뒤, 첫 DB 사용 앞에서 DB 계약 확인을 한 번 부름.
     확인 함수는 계약 환경 변수가 없으면 바로 돌아가므로(db_contract_v24.verify_pipeline_release), 이 줄이 빠지거나 늦어지면 이 시험만 잡음.
-    GRAPH_BACKEND=age 면 워커는 확인 뒤에 AGE 준비 확인(풀 → 계약 확인 → AGE 준비 → S3)."""
+    GRAPH_BACKEND=age 면 워커는 확인 뒤에 AGE 준비 확인(풀 → 계약 확인 → 모르는 권한 설정 → AGE 준비 → S3)."""
     from contextlib import asynccontextmanager
 
     from rag_shared import db_contract_v24
@@ -111,6 +138,10 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
         async def acquire(self):
             events.append("acquire")
             yield Conn()
+
+        async def fetch(self, sql, *args):  # 워커: 모르는 권한 설정이 없음
+            events.append("permissions")
+            return []
 
         async def close(self):
             pass
@@ -150,8 +181,10 @@ def test_pipeline_checks_the_db_release_once_right_after_the_pool(env, backend):
         # 풀 다음이 확인이고, 확인은 한 번뿐이며, 그 뒤에 DB 사용이 실제로 있었음
         assert events[:2] == ["pool", "verify"] and events.count("verify") == 1 and len(events) > 2, (run.__name__, events)
         if backend == "age" and run is worker.main:
-            assert events[2:4] == ["acquire", "age_ready"], events
-        if run is worker.main:  # 워커가 받은 그래프 동기화: 인자를 잃으면 기본값 PgGraphSync 로 조용히 돎
+            assert events[3:5] == ["acquire", "age_ready"], events
+        if run is worker.main:
+            assert events[2] == "permissions", events
+            # 워커가 받은 그래프 동기화: 인자를 잃으면 기본값 PgGraphSync 로 조용히 돎
             assert set(synced) == {worker.AgeGraphSync if backend == "age" else worker.PgGraphSync}, synced
             assert followed == [pool]  # 사전 따라가기를 켬
 
@@ -163,6 +196,9 @@ class _StubPool:
     @asynccontextmanager
     async def acquire(self):
         yield object()
+
+    async def fetch(self, sql, *args) -> list:
+        return []
 
     async def close(self) -> None:
         self.closed = True
@@ -396,6 +432,21 @@ def test_pipe_image_declares_ingest_accepted_scope_only_when_the_intake_writes_i
     (tmp_path / "rag_pipeline/intake_store.py").write_text("accepted_allowed_depts", encoding="utf-8")
     assert image_db.features("PIPE", tmp_path).split(",")[-1] == "ingest_accepted_scope"
     assert "ingest_accepted_scope" not in image_db.features("APP", tmp_path)
-    assert image_db.features("PIPE").split(",")[-2:] == ["ingest_accepted_scope", "upload-formats"]  # 이 저장소의 PIPE 코드
+    assert image_db.features("PIPE").split(",")[-3:] == ["ingest_accepted_scope", "upload-formats", "ingest_accepted_basis"]  # 이 저장소의 PIPE 코드
     with pytest.raises(RuntimeError, match="Invalid"):
         asyncio.run(db_contract_v24.verify_v24(Mock(), "rag_app", "ingest_accepted_scope"))
+
+
+def test_pipe_image_declares_ingest_accepted_basis_only_when_the_intake_writes_it(tmp_path):
+    """접수가 역할과 문서 종류를 남기는 PIPE 만 기동 확인 `ingest_accepted_basis`(20261227_06)를 고름. rag_app 선언은 거부."""
+    from rag_shared import db_contract_v24, image_db
+
+    for name in ("rag_api/main.py", "rag_pipeline/main.py", "rag_pipeline/intake_store.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("accepted_allowed_depts", encoding="utf-8")
+    assert "ingest_accepted_basis" not in image_db.features("PIPE", tmp_path)
+    (tmp_path / "rag_pipeline/intake_store.py").write_text("accepted_role", encoding="utf-8")
+    assert image_db.features("PIPE", tmp_path).split(",")[-1] == "ingest_accepted_basis"
+    assert "ingest_accepted_basis" not in image_db.features("APP", tmp_path)
+    with pytest.raises(RuntimeError, match="Invalid"):
+        asyncio.run(db_contract_v24.verify_v24(Mock(), "rag_app", "ingest_accepted_basis"))

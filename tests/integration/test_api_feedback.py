@@ -57,7 +57,7 @@ async def add_version(conn, doc_id, *, version="v1.0", status="active", pack="ba
     return chunk_id, version_id
 
 
-def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
+def test_feedback_intake_stores_only_readable_citations_and_redacts(caplog):
     async def run():
         async with isolated_db() as db, role_pool(db, "rag_app") as pool:
             owner = db.owner
@@ -107,6 +107,8 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
             """, current[1], current[0])
             denied = [c[0] for c in outside] + ["F-MISSING::v1.0::c001", "F-CUR::v1.0::c002",
                                                  "F-OTHER::v1.0::c003", "F-CUR::v9.9::c004"]
+            versions = {"F-CUR::v1.0::c002": current[1]}  # 읽을 수 있는 판이면 조각이 없어도 남음
+            kept = [chunk_id if chunk_id in versions else None for chunk_id in denied]  # 못 읽는 것과 없는 것이 똑같이 NULL
             ctx = user()
             app = main.create_app()
             app.state.pool = pool
@@ -176,14 +178,14 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
                     "<!--연락 [연락처]-->\n| 김합성 과장 급여 | [급여] |\n연락 <!--[연락처]")
                 for value in (stored["query_text"], stored["answer_snapshot"], stored["comment"]):
                     assert not any(mask_pii(value)[1].values()) and not any(mask_pii(cleanse(value))[1].values())
-                assert stored["cited_chunk_ids"] == [prior[0], current[0], base[0], prior[0]]
-                assert stored["cited_version_ids"] == [prior[1], current[1], base[1], prior[1]]
+                assert stored["cited_chunk_ids"] == [prior[0], *kept, current[0], base[0], prior[0]]
+                assert stored["cited_version_ids"] == [prior[1], *(versions.get(chunk_id) for chunk_id in denied), current[1], base[1], prior[1]]
 
                 mixed = await send(201, cited_chunk_ids=[current[0], malformed, prior[0]])
                 row = await owner.fetchrow("SELECT cited_chunk_ids,cited_version_ids FROM answer_feedback WHERE feedback_id=$1",
                                            UUID(mixed["feedback_id"]))
-                assert row["cited_chunk_ids"] == [current[0], prior[0]]
-                assert row["cited_version_ids"] == [current[1], prior[1]]
+                assert row["cited_chunk_ids"] == [current[0], None, prior[0]]
+                assert row["cited_version_ids"] == [current[1], None, prior[1]]
 
                 for i, (role, kind) in enumerate((("ADMIN", "like"), ("DEPT_MANAGER", "like"),
                                                    ("EMPLOYEE", "revision_request"), ("NEW_HIRE", "like")), start=590):
@@ -200,15 +202,13 @@ def test_feedback_intake_stores_only_authorized_citations_and_redacts(caplog):
                     row = await owner.fetchrow("SELECT user_id,cited_chunk_ids FROM answer_feedback WHERE feedback_id=$1",
                                                UUID(reply["feedback_id"]))
                     assert row["user_id"] == uid
-                    assert row["cited_chunk_ids"] == ([outside[3][0]] if role == "ADMIN" else [])
+                    assert row["cited_chunk_ids"] == ([None, None, None] if role == "ADMIN" else [])
                 ctx = original_ctx
-                # Valid but unresolved and forbidden citations must look the same as an empty list.
+                # 볼 수 없는 문서와 없는 문서를 인용한 신고의 답은 같음: 있는지 알리지 않음
                 first = await send(201, comment="x" * 1000, cited_chunk_ids=[denied[0]] * 20)
                 second = await send(201, comment="x" * 1000, cited_chunk_ids=[denied[-1]] * 20)
                 assert first["feedback_id"] != second["feedback_id"] and first["warnings"] == second["warnings"] == []
-                for reply in (first, second):
-                    assert not await owner.fetchval(
-                        "SELECT cardinality(cited_chunk_ids) FROM answer_feedback WHERE feedback_id=$1", UUID(reply["feedback_id"]))
+                assert first.keys() == second.keys()
 
                 before_failure = await owner.fetchval("SELECT count(*) FROM answer_feedback")
                 await owner.execute("REVOKE SELECT ON answer_feedback FROM rag_app")
@@ -274,8 +274,8 @@ def test_feedback_quota_does_not_charge_invalid_requests_or_other_features(monke
                 return json.loads(await db.owner.fetchval("SELECT state FROM api_rate.counter"))["usage"]
 
             offpack, _ = await add_version(db.owner, "F-MISMATCH", pack="ecommerce")
-            citations = AsyncMock(wraps=service._read_citations)
-            monkeypatch.setattr(service, "_read_citations", citations)
+            citations = AsyncMock(wraps=service._readable)
+            monkeypatch.setattr(service, "_readable", citations)
             normal_auth = api.dependency_overrides[get_auth_context]
 
             async def wrong_pack():

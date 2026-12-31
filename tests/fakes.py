@@ -2,6 +2,7 @@
 import atexit
 import functools
 import hashlib
+import json
 import re
 import shutil
 import tempfile
@@ -13,7 +14,8 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 
 from rag_api.qa.service import QASettings
 from rag_api.settings.departments import QADepartments
-from rag_api.shared.llm import LLMFailed
+from rag_api.shared.llm import LLMFailed, _check_before_sending
+from rag_shared.embed_check import load_reference
 from rag_shared.policy_settings import DEFAULTS
 
 
@@ -79,6 +81,13 @@ def tiny_tokenizer_sha256() -> str:
     return hashlib.sha256(Path(tiny_tokenizer_path()).read_bytes()).hexdigest()
 
 
+def embed_reference(embed_query, folder) -> str:
+    """`embed_query` 의 모델을 약속한 모델로 삼는 기준 파일(`EMBED_REFERENCE_PATH`)."""
+    path = Path(folder) / "embed_reference.json"
+    path.write_text(json.dumps({"items": [{"text": t, "vector": list(embed_query(t))} for t in load_reference().texts]}), encoding="utf-8")
+    return str(path)
+
+
 SENT_CHUNK = re.compile(r"^- chunk_id: (\S+) \|", re.M)  # 프롬프트에 넘긴 근거의 chunk_id(qa/service.py messages)
 
 
@@ -108,6 +117,7 @@ class FakeLLM:
         self.warmed += 1
 
     async def parse(self, messages, schema, *, scope=None, **kwargs):
+        await _check_before_sending(scope)  # 실제 `LLMClient` 처럼 보내기 바로 앞에서
         is_rewrite = (scope is not None and scope.purpose == "qa_rewrite") or schema.__name__ == "RewriteOutput"
         self.scopes.append(scope)
         self.parse_kwargs.append(kwargs)

@@ -55,6 +55,10 @@ async def current_account(request):
     return await request.app.state.login_service.session(request.cookies.get(COOKIE))
 
 
+def _technical_admin(request: Request, account) -> bool:
+    return account["role"] in ACCOUNT_POLICY.administration and bool(getattr(request.app.state, "direct_hires", None))
+
+
 async def authenticated_context(request: Request):
     if COOKIE not in request.cookies:
         return await get_auth_context(request)
@@ -64,7 +68,7 @@ async def authenticated_context(request: Request):
         # routes still require an active account or call current_account directly.
         return await get_auth_context(request)
     return AuthContext(principal_type="user", user_id=account["user_id"], status="ACTIVE",
-                       system_admin=account["role"] in ACCOUNT_POLICY.administration and bool(getattr(request.app.state, "direct_hires", None)),
+                       system_admin=_technical_admin(request, account),
                        role=account["role"].upper(), dept_code=account["dept_code"],
                        extra_depts=account["extra_depts"], active_pack=pinned_active_pack(request),
                        snapshot_at=datetime.now(UTC))
@@ -99,7 +103,8 @@ async def me(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     state = request.app.state
     available = hasattr(state, "account_database_url")
-    return {**dict(account), "account_management_available": available,
+    flags = {"system_admin": True} if _technical_admin(request, account) else {}
+    return {**dict(account), **flags, "account_management_available": available,
             "account_writes_enabled": available and state.account_writes_enabled}
 
 

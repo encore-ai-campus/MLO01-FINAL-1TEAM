@@ -12,9 +12,8 @@ from uuid import UUID
 
 import asyncpg
 
-from rag_api.auth.context import AuthContext
 from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
-from rag_api.knowledge_engine.acl import (AccessFilter, AuthorizationScope, Sql, access_filter, hidden_predicate,
+from rag_api.knowledge_engine.acl import (AccessFilter, Account, AuthorizationScope, Sql, access_filter, hidden_predicate,
                                           predicate, render, scope_predicate_sql, visible_predicate)
 from rag_api.knowledge_engine.engine import KnowledgeEngine
 from rag_api.knowledge_engine.ports import (Direction, Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit,
@@ -24,6 +23,7 @@ from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
 from rag_shared.current_version import current_predicate
 from rag_shared.laws import NUMBERED_SQL
+from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy.protection_sql import derivable_sql
 from rag_shared.version_header import HEAD_CHARS
@@ -150,9 +150,9 @@ def _law_where(today: date, numbered: bool) -> Sql:
     return Sql(f"{where.text} AND lr.doc_code ~ $?", (*where.args, NUMBERED_SQL)) if numbered else where
 
 
-# 응답에 낼 현행 문서의 점검 기준(`unverified` 배지, 경계 계약 4.11): 확인 시각·현행 판 게시 시각·현행 판 머리말(장). `{where}` 는 acl_predicate
+# 응답에 낼 현행 문서의 점검 기준(`unverified` 배지, 경계 계약 4.11): 확인 시각·현행 판의 접수·게시 시각·머리말(장). `{where}` 는 acl_predicate
 VERIFY_SQL = """
-SELECT d.doc_id, d.doc_type, d.last_verified_at, v.created_at, left(v.raw_markdown, {head}) AS head
+SELECT d.doc_id, d.doc_type, d.last_verified_at, v.source_intake_id, v.created_at, left(v.raw_markdown, {head}) AS head
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
 """
@@ -182,10 +182,19 @@ LEFT JOIN ts_stat($$
 """
 
 # 고른 문서 중 볼 수 있는 현행 문서(qa 5-13). `{where}` 에 doc_id 조건까지 들어 있음
+ACCOUNT_SQL = "SELECT user_id, role, dept_code, extra_depts FROM user_account WHERE user_id = {user_id}"
 VISIBLE_DOCS_SQL = """
 SELECT d.doc_id, d.security_level
 FROM document d JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where}
+"""
+
+# 조건에 드는 현행 판의 번호(규칙이 종류를 나눈 회사의 찾기). `{where}` 는 후보 찾기와 같은 조건
+VISIBLE_VERSIONS_SQL = """
+SELECT v.version_id
+FROM document d JOIN document_version v ON v.version_id = d.current_version_id
+WHERE {where}
+LIMIT {limit}
 """
 
 # 그래프 1-hop 관계별 탐색(경계 계약 4.9 · 계획 2.3절): 출처 문서 현행·열람 + 승인·활성 + 비A급 + 근거 판 일치(또는 수동 NULL).
@@ -227,11 +236,13 @@ WHERE {where} AND d.doc_id = ANY({doc_ids}::text[])
 """
 
 # 그래프가 가리키는 문서. `{where}` 는 visible_predicate(현행 조건 없음): 볼 수 있는 폐기 문서도 남기고 is_active 를 다시 채움.
+# 한 번도 게시되지 않은 초안 · 반려 문서는 등급과 상관없이 뺌(서비스 기획서 v2.0 42줄).
 # `{current}` 는 현행 판 조건(종료일 지난 대상은 폐기로 보임. 포인터가 없으면 LEFT JOIN 의 NULL 이라 거짓)
 GRAPH_TARGETS_SQL = """
 SELECT d.doc_id, coalesce({current}, false) AS is_active, d.dept_owner, d.title
 FROM document d LEFT JOIN document_version v ON v.version_id = d.current_version_id
 WHERE {where} AND d.doc_id = ANY({target_ids}::text[])
+  AND EXISTS (SELECT 1 FROM document_version p WHERE p.doc_id = d.doc_id AND p.version_status IN ('active', 'archived'))
 """
 
 
@@ -291,7 +302,8 @@ class PgVectorIndex:
     async def search(self, flt: AccessFilter, vector: list[float], k: int) -> list[VectorHit]:
         if k <= 0:
             return []
-        rows = await _vector_fetch(self.pool, VECTOR_SQL, predicate(flt), vector, k)
+        # 번호로 찾을 때는 뜻 색인을 끔: 색인을 가까운 차례로 읽다 훑는 상한에 먼저 닿으면 볼 수 있는 조각이 남았는데도 후보가 모자람. 판이 적어 모두 셈해도 짧음
+        rows = await _vector_fetch(self.pool, VECTOR_SQL, predicate(flt), vector, k, settings=() if flt.version_ids is None else ("enable_indexscan = off",))
         # relaxed_order 는 순서가 조금 어긋날 수 있음. 동점은 chunk_id(LIMIT 경계 동점은 키워드와 같은 한계)
         rows = sorted(rows, key=lambda r: (r["distance"], r["chunk_id"]))
         return [VectorHit(r["chunk_id"], r["doc_id"], r["distance"]) for r in rows]
@@ -381,11 +393,11 @@ class PgArchiveSearch:
         self.pool = pool
         self.snippet_chars = snippet_chars
 
-    async def search(self, body: ArchiveSearchRequest, ctx: AuthContext, trace_id: str,
+    async def search(self, body: ArchiveSearchRequest, who: Reader, trace_id: str,
                      *, today: date | None = None) -> ArchiveSearchResponse:
         from rag_api.search import archive
 
-        return await archive.search(self.pool, body, ctx, trace_id, self.snippet_chars, today=today)
+        return await archive.search(self.pool, body, who, trace_id, self.snippet_chars, today=today)
 
 
 class DocumentStore:
@@ -430,7 +442,7 @@ class DocumentStore:
         rows = await _fetch(self.pool, GRAPH_DOCS_SQL, where=predicate(flt), doc_ids=ids)
         return {r["doc_id"]: r["title"] for r in rows}
 
-    async def graph_targets(self, ctx: AuthContext, packs: list[str], target_ids: Sequence[str], today: date, *,
+    async def graph_targets(self, who: Reader, packs: list[str], target_ids: Sequence[str], today: date, *,
                             gate: Gate
                             ) -> tuple[dict[str, bool], dict[str, str], dict[str, str]]:
         """볼 수 있는 문서만: (문서 ID → 현행 포인터가 active 버전을 가리키는지, 문서 ID → 소관 부서, 문서 ID → 제목)."""
@@ -438,7 +450,7 @@ class DocumentStore:
         if not ids:
             return {}, {}, {}
         rows = await _fetch(self.pool, GRAPH_TARGETS_SQL, current=current_predicate(today),
-                            where=visible_predicate(ctx, packs, gate=gate), target_ids=ids)
+                            where=visible_predicate(who, packs, gate=gate), target_ids=ids)
         return ({r["doc_id"]: r["is_active"] for r in rows}, {r["doc_id"]: r["dept_owner"] for r in rows},
                 {r["doc_id"]: r["title"] for r in rows})
 
@@ -446,28 +458,36 @@ class DocumentStore:
         """조건에 드는 현행 문서 ID → 등급(거부 감사의 reason 등에 씀)."""
         return {r["doc_id"]: r["security_level"] for r in await _fetch(self.pool, VISIBLE_DOCS_SQL, where=predicate(flt))}
 
-    async def hidden_docs(self, ctx: AuthContext, packs: list[str], today: date, doc_ids: Sequence[str]) -> dict[str, str]:
-        """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서 → 등급(user·ACTIVE·비ADMIN 만)."""
-        hidden = hidden_predicate(ctx, packs, today)
+    async def account(self, user_id: UUID) -> Account | None:
+        rows = await _fetch(self.pool, ACCOUNT_SQL, user_id=user_id)
+        return Account(**rows[0]) if rows else None
+
+    async def visible_versions(self, flt: AccessFilter, limit: int) -> list[UUID]:
+        """조건에 드는 현행 판의 번호(많아도 `limit` 건)."""
+        return [r["version_id"] for r in await _fetch(self.pool, VISIBLE_VERSIONS_SQL, where=predicate(flt), limit=limit)]
+
+    async def hidden_docs(self, who: Reader, packs: list[str], today: date, doc_ids: Sequence[str]) -> dict[str, str]:
+        """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서 → 등급(user·ACTIVE 만)."""
+        hidden = hidden_predicate(who, packs, today)
         ids = list(dict.fromkeys(doc_ids))
         if hidden is None or not ids:
             return {}
         where = hidden + Sql(" AND d.doc_id = ANY($?::text[])", (ids,))
         return {r["doc_id"]: r["security_level"] for r in await _fetch(self.pool, VISIBLE_DOCS_SQL, where=where)}
 
-    async def discoverable(self, ctx: AuthContext, packs: list[str], today: date) -> list[dict]:
-        """존재 공개 안내 후보(user·ACTIVE·비ADMIN 만)."""
-        hidden = hidden_predicate(ctx, packs, today)
+    async def discoverable(self, who: Reader, packs: list[str], today: date) -> list[dict]:
+        """존재 공개 안내 후보(user·ACTIVE 만)."""
+        hidden = hidden_predicate(who, packs, today)
         if hidden is None:
             return []
         return [dict(r) for r in await _fetch(self.pool, DISCOVERABLE_SQL, hidden=hidden)]
 
-    async def review_rows(self, ctx: AuthContext, packs: list[str], doc_ids: Sequence[str], today: date) -> list:
+    async def review_rows(self, who: Reader, packs: list[str], doc_ids: Sequence[str], today: date) -> list:
         """고른 문서 중 볼 수 있는 현행 문서의 점검 기준(`review_due_on` 이 받는 행)."""
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
             return []
-        return await _fetch(self.pool, VERIFY_SQL, where=predicate(access_filter(ctx, packs, today, gate=Gate.READ)), doc_ids=ids, head=HEAD_CHARS)
+        return await _fetch(self.pool, VERIFY_SQL, where=predicate(access_filter(who, packs, today, gate=Gate.READ)), doc_ids=ids, head=HEAD_CHARS)
 
 
 @dataclass(frozen=True)

@@ -75,3 +75,48 @@ def test_invisible_format_chars_do_not_split_numbers(text, kind):
     """보안 검토(2026-11-30): 보이지 않는 형식 문자를 끼워도 빠져나가지 않음."""
     masked, counts = mask_pii(text, [kind])
     assert counts[kind] == 1 and not any(c.isdigit() for c in masked) and "\u200b" not in masked
+
+
+@pytest.mark.parametrize("word", ["급여", "연봉", "월급", "기본급", "상여", "상한", "하한", "기준", "평균", "최저", "최고", "초임", "직책별", "직급별", "직위별"])
+def test_words_of_a_pay_table_before_a_title_are_not_a_name(word):
+    """직급별 연봉 기준표와 일반 직급 표현은 가리지 않음(15차 회신 1절 1번)."""
+    for text in (f"연봉 {word} 부장 9,000만원", f"| 연봉 | {word} 부장 | 9,000만원 |"):
+        assert mask_pii(text, ["salary"]) == (text, {"salary": 0})
+
+
+@pytest.mark.parametrize("text, want", [
+    ("기준 연봉 부장 9,000만원", "기준 연봉 부장 9,000만원"),
+    ("홍길동 과장 9,000만원, 연봉", "홍길동 과장 [급여], 연봉"),
+    ("강 대리 연봉 4,000만원", "강 대리 연봉 [급여]"),
+    ("기준 연봉 부장 9,000만원, 홍길동 과장 8,000만원", "기준 연봉 부장 [급여], 홍길동 과장 [급여]"),
+    ("상한 연봉은 기준 부장, 강 대리 4,000만원", "상한 연봉은 기준 부장, 강 대리 [급여]"),
+    ("직책별 연봉 부장 차장 과장 9,000만원", "직책별 연봉 부장 차장 과장 9,000만원"),  # 이어진 직함은 이름이 아님
+    ("| 연봉 | 본부장 이사 | 9,000만원 |", "| 연봉 | 본부장 이사 | 9,000만원 |"),
+    ("연봉 부장 홍길동 과장 9,000만원", "연봉 부장 홍길동 과장 [급여]"),
+    ("연봉 부장 차장 강 대리 4,000만원", "연봉 부장 차장 강 대리 [급여]"),
+])
+def test_a_name_before_a_title_is_still_a_person(text, want):
+    assert mask_pii(text, ["salary"])[0] == want
+
+
+@pytest.mark.parametrize("who", ["대표 홍길동", "팀장 홍길동", "부장 차장 홍길동", "재무팀장 김철수", "대표이사 허준", "과장 이상민", "부장  최우경"])
+@pytest.mark.parametrize("after", ["", "의", "은", "에게"])
+def test_a_name_after_a_title_is_a_person(who, after):
+    """특정 사람의 연봉은 어느 문서에도 남으면 안 됨(2026-12-27 사용자). 15차 회신의 이름 + 직함에 더함."""
+    assert mask_pii(f"기준 연봉 {who}{after} 9,000만원", ["salary"])[0] == f"기준 연봉 {who}{after} [급여]"
+
+
+@pytest.mark.parametrize("name", ["나길동", "라길동", "탁길동", "국길동", "어길동", "은길동", "편길동", "용길동", "남궁길동", "황보길동", "제갈길동", "선우길동",
+                                  "독고길동", "사공길동", "서문길동", "남궁길"])
+def test_less_common_and_two_letter_surnames_are_names_too(name):
+    for after in ("", "의", "은"):
+        assert mask_pii(f"연봉 대표 {name}{after} 9,000만원", ["salary"])[0] == f"연봉 대표 {name}{after} [급여]"
+
+
+@pytest.mark.parametrize("text", [
+    "기준 연봉 부장 9,000만원", "부장 차장 과장 연봉 9,000만원", "대표 이사의 연봉 9,000만원", "과장 이상 연봉 5,000만원", "과장 이상은 연봉 5,000만원",
+    "과장 이하의 연봉 5,000만원", "부장 연봉은 9,000만원", "부장 기본급 400만원, 성과급 별도", "부장 성과급 상여 300만원", "사원 전원의 급여 300만원",
+    "임원 제외, 팀장 기준 연봉 7,000만원", "부장 임금은 월급 500만원", "팀장 한도 상여 300만원", "사원 주임 연봉 4,000만원",
+    "부장 기준으로 연봉 9,000만원", "과장 이상으로 연봉 5,000만원", "팀장 임금으로 월급 500만원"])
+def test_words_after_a_title_that_only_begin_like_a_surname_are_not_a_name(text):
+    assert mask_pii(text, ["salary"]) == (text, {"salary": 0})

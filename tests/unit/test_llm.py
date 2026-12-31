@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from rag_api.shared import llm
 from rag_api.shared.config import Config
 from rag_api.shared.llm import LLMClient, LLMFailed
+from rag_api.shared.llm_policy import BASE_FIELDS, InputScope
 
 
 class Out(BaseModel):
@@ -125,6 +126,21 @@ def test_errors_become_one_code_without_retry(client, handler, code):
     assert len(requests) == 1  # 재시도 없음
     (again,) = call(c)  # 실패해도 슬롯을 돌려줌(동시 1 에서 다음 호출이 슬롯 초과가 아님)
     assert isinstance(again, LLMFailed) and again.code == code
+
+
+def test_the_check_before_sending_runs_after_the_slot_and_can_stop_it(client):
+    seen = []
+
+    async def go(c, requests):
+        async def closed():
+            seen.append((c._slot.locked(), len(requests)))
+            raise LLMFailed("LLM_UNAVAILABLE", "evidence_closed")
+        with pytest.raises(LLMFailed, match="evidence_closed") as failed:
+            await c.parse([{"role": "user", "content": "q"}], Out, scope=InputScope("qa", "t", "it_service", ("C",), BASE_FIELDS, closed))
+        assert failed.value.sent is False and not c._slot.locked()
+    c, requests = client(ok)
+    asyncio.run(go(c, requests))
+    assert seen == [(True, 0)] and requests == []
 
 
 def test_cancel_propagates_and_returns_slot(client):

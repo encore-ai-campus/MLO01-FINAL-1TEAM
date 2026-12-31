@@ -47,11 +47,15 @@ from eval_versions import code_files, file_sha256, sha256, source_versions
 from rag_api.contracts.qa import QARequest
 from rag_api.knowledge_engine import term_stats
 from rag_api.qa import service
+from rag_api.qa.prompt import cited_positions
 from rag_api.qa.trail import AnswerTrail
 from rag_api.rules import values
 from rag_api.settings import departments
 from rag_api.shared.config import Config
 from rag_shared.current_version import KST
+from rag_shared.policy.document_view import reader
+from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS
+from rag_shared.policy_settings.roles import DEFAULT_ROLES
 from rag_shared.policy_settings import DEFAULTS
 from rag_api.shared.llm import ApproveTransfer, LLMClient, LLMFailed
 from rag_api.shared.llm_options import origin
@@ -102,8 +106,7 @@ def judge(behavior: str, row: dict, expected: list[str]) -> bool | None:
 def drop_reasons(cited: list[list[str]], sent: list[str]) -> dict[str, int]:
     """LLM 이 낸 문장별 인용 핸들(E1..En)·chunk_id 로 인용 검증에서 빠질 이유(qa.service.validate 와 같은 조건, 빈 문장은 글이 없어 못 셈).
     out_of_range 는 넘긴 근거(`sent`) 밖 ID 를 하나라도 인용한 문장."""
-    allowed = set(sent) | {f"E{i + 1}" for i in range(len(sent))}
-    return {"no_citation": sum(not c for c in cited), "out_of_range": sum(bool(c) and not set(c) <= allowed for c in cited)}
+    return {"no_citation": sum(not c for c in cited), "out_of_range": sum(cited_positions(c, sent) is None for c in cited)}
 
 
 def inspect(r, res, llm: dict | None, n: int, can_see, current_tag: dict[str, str],
@@ -486,7 +489,7 @@ class Recording:
         return out
 
 
-async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx, trail: AnswerTrail):
+async def ask(engine, llm, rules, names, qa_depts, case, prev, who, trail: AnswerTrail):
     """한 문항을 qa.answer 로. LLM 에 넘기려고 고른 청크는 `trail.evidence` 에 들어감.
     평가는 개발 DB 에 감사 로그(ACL_DENIED)를 쓰지 않음(auth 계획 검토 K2): `trail.denied` 는 보지 않음."""
     settings = service.QASettings(names, qa_depts, pii_block=DEFAULTS["input_pii_policy"].block_types,
@@ -494,12 +497,12 @@ async def ask(engine, llm, rules, names, qa_depts, case, prev, ctx, trail: Answe
                                   review_cycle=DEFAULTS["document_review_cycle"])
     return await service.answer(engine, llm, rules, settings,  # type: ignore[arg-type]  parse 가 같은 감싸개
                                 QARequest(question=case["query"], previous_query=prev["query"] if prev else None),
-                                ctx, f"qa-eval-{case['id']}", purpose="evaluation", trail=trail)
+                                who, f"qa-eval-{case['id']}", purpose="evaluation", trail=trail)
 
 
 def evaluation_config(cfg: Config, data: Path, golden: Path, ref_path: Path) -> dict:
     safe = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.repr
-            and f.name not in {"llm_base_url", "embed_base_url", "rules_path", "embed_tokenizer_path"}}
+            and f.name not in {"llm_base_url", "embed_base_url", "rules_path", "embed_tokenizer_path", "embed_reference_path"}}
     db = urlsplit(cfg.database_url)
     embed = urlsplit(cfg.embed_base_url)
     # Keep identity changes visible without copying keys, passwords or URL query values.
@@ -676,8 +679,8 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         retrieved = []
         real_retrieve = engine.retrieve
 
-        async def spy(q, ctx, *, today):  # 계획이 실제로 쓴 마지막 검색 결과(근거 후보·lexemes)를 평가가 따로 잡음
-            res = await real_retrieve(q, ctx, today=today)
+        async def spy(q, who, *, today):  # 계획이 실제로 쓴 마지막 검색 결과(근거 후보·lexemes)를 평가가 따로 잡음
+            res = await real_retrieve(q, who, today=today)
             retrieved.append(res)
             llm.write("search", query=q.text, strategy=q.strategy, **evidence_scores(res, q.question_text or q.text, cfg),
                       status={"is_fallback": res.status.is_fallback, "reason_codes": res.status.reason_codes}, chunks=found_chunks(res))
@@ -709,7 +712,8 @@ async def main(work: Path, out: Path, ref_path: Path, *,
                           expected_answer_points=[str(p) for p in case.get("expected_answer_points") or []])
                     llm.begin(write)
                     t = time.perf_counter()
-                    r = await ask(engine, llm, rules, names, qa_depts, case, prev, ctx, llm.trail)
+                    r = await ask(engine, llm, rules, names, qa_depts, case, prev,
+                                  reader(ctx, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES), llm.trail)
                     latency = round(time.perf_counter() - t, 2)
                     write("answer", result=r.result, sentences=[{"text": s.text, "citations": s.citations} for s in r.answer]
                           if r.result == "answered" else [])

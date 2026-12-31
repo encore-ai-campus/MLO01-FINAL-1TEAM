@@ -9,6 +9,7 @@ import pytest
 
 from storage_fakes import MemoryArchiveStore
 
+from readers import default_reader
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.search import ArchiveSearchRequest
 from rag_api.search import archive as archive_search
@@ -153,7 +154,7 @@ def test_archive_chunk_hits_matches_version_index_inputs_title_fallback(monkeypa
     )
     req = ArchiveSearchRequest(query="휴가", limit=5)
     hits = asyncio.run(archive_search.chunk_hits(
-        FakeConn(), req, ctx, date(2026, 12, 9), ["휴가"], ["휴가"], ["FIN", "ALL_EMP", "PUBLIC"], ["FIN"], 120,
+        FakeConn(), req, default_reader(ctx), date(2026, 12, 9), ["휴가"], ["휴가"], 120,
     ))
     assert hits == []
     assert seen_titles == [["휴가 기준"]]

@@ -13,15 +13,18 @@ import pytest
 from company_rules import KINDS, some
 from test_protection import person
 
+from readers import default_reader
 from rag_pipeline import ingestion
 from rag_pipeline.document_lookup import DocInfo
 from rag_shared.errors import ApiError
 from rag_shared.policy.permission import UPLOADS, Action, granted, permitted
-from rag_shared.policy.protection import Gate, is_outside, passes_outside
+from rag_shared.policy.document_view import blocks, can_view
+from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_workflow_policy import DocumentWorkflowPolicy
-from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions, from_workflow_policy
+from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions, from_workflow_policy
 from rag_shared.workflow_policy import PendingVersion, can_open_review, capabilities_for, evaluate_review, evaluate_upload
 
+OLD_DEFAULT = from_workflow_policy(old.DEFAULT_WORKFLOW_POLICY)  # 옛 기본값을 저장해 둔 회사
 ROLES = ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")
 U1, U2 = UUID(int=1), UUID(int=2)
 ACCESS = (("A", ("HR",)), ("A", ("FIN", "HR")), ("B", ("HR",)), ("B", ("FIN",)), ("C", ("ALL_EMP",)), ("D", ("PUBLIC",)))
@@ -67,13 +70,13 @@ def a_case(rnd) -> tuple:
     meta = {"dept_owner": rnd.choice(("HR", "FIN")), "doc_type": rnd.choice(KINDS), "allowed_depts": list(depts), "security_level": rnd.choice((level, None))}
     if existing and mode == "new_version" and rnd.random() < 0.7:
         meta |= {"dept_owner": existing.dept_owner, "allowed_depts": list(existing.allowed_depts), "security_level": rnd.choice((existing.security_level, None))}
-    return rnd.choice(PEOPLE), mode, meta, existing, rnd.choice(("md", "md", "pdf"))
+    return rnd.choice(PEOPLE), mode, meta, existing
 
 
 def upload_answers(before: DocumentWorkflowPolicy, now: UploadReviewPermissions, case: tuple) -> tuple[tuple, tuple]:
-    ctx, mode, meta, existing, form = case
-    return (answered(old.can_use_upload_mode(before, ctx, mode), lambda: old.check_access(ctx, mode, meta, existing, before, form, ("pdf",))),
-            answered(permitted(granted(ctx, now.rules), UPLOADS[mode]), lambda: ingestion._check_access(ctx, mode, meta, existing, now, form == "pdf")))
+    ctx, mode, meta, existing = case
+    return (answered(old.can_use_upload_mode(before, ctx, mode), lambda: old.check_access(ctx, mode, meta, existing, before, "md", ())),
+            answered(permitted(granted(default_reader(ctx), now.rules), UPLOADS[mode]), lambda: ingestion._check_access(default_reader(ctx), mode, meta, existing, now)))
 
 
 def empty(before: DocumentWorkflowPolicy, role: str) -> bool:
@@ -82,7 +85,7 @@ def empty(before: DocumentWorkflowPolicy, role: str) -> bool:
 
 
 def why_upload_differs(before: DocumentWorkflowPolicy, case: tuple, a: tuple, b: tuple) -> str:
-    ctx, _, meta, existing, _ = case
+    ctx, _, meta, existing = case
     if empty(before, ctx.role) and b == (403, "role_required") and a[0] in (403, 404, 409, 422):
         return "올릴 수 있는 것이 없는 역할은 입구에서 403"
     if existing and meta["doc_type"] != existing.doc_type and a[:2] == (202, False) and (b[0] == 409 or b[:2] == (202, True)):
@@ -92,7 +95,7 @@ def why_upload_differs(before: DocumentWorkflowPolicy, case: tuple, a: tuple, b:
 
 def test_uploads_under_an_old_setting():
     rnd, why, answers = random.Random(1), Counter(), Counter()
-    settings = [(old.DEFAULT_WORKFLOW_POLICY, DEFAULT_UPLOAD_REVIEW_PERMISSIONS, 20_000), *((s, from_workflow_policy(s), 300) for s in (old_setting(rnd) for _ in range(200)))]
+    settings = [(old.DEFAULT_WORKFLOW_POLICY, OLD_DEFAULT, 20_000), *((s, from_workflow_policy(s), 300) for s in (old_setting(rnd) for _ in range(200)))]
     for before, now, count in settings:
         for _ in range(count):
             case = a_case(rnd)
@@ -105,7 +108,7 @@ def test_uploads_under_an_old_setting():
 
 
 def test_the_refusal_without_the_visibility_check_before_it():
-    """판정 함수만 부르면(접수 앱은 그 앞에서 볼 수 있는지를 봄) 옛 답과 다른 까닭은 하나: 소속 밖 A급은 숨길 문서라고 알림."""
+    """판정 함수만 부르면(접수 앱은 그 앞에서 볼 수 있는지를 봄) 옛 답과 다른 까닭은 하나: 볼 수 없는 문서는 숨길 문서라고 알림."""
     rnd, why = random.Random(4), Counter()
     for before in (old_setting(rnd) for _ in range(150)):
         now = from_workflow_policy(before)
@@ -113,9 +116,9 @@ def test_the_refusal_without_the_visibility_check_before_it():
             ctx, doc, kind = rnd.choice(PEOPLE), rnd.choice(DOCS), rnd.choice(KINDS)
             a = old.evaluate_upload(before, ctx, mode="new_version", doc_type=kind, sec_level=doc.security_level, dept_owner=doc.dept_owner, existing_dept_owner=doc.dept_owner,
                                     existing_doc_type=doc.doc_type, existing_has_pending_review=doc.has_pending_review, existing_sec_level=doc.security_level)
-            b = evaluate_upload(now, granted(ctx, now.rules), asdict(doc) | {"doc_type": kind}, asdict(doc))
-            hidden = is_outside(ctx, doc.security_level, doc.allowed_depts)
-            assert (b.refused == "grade_a_denied") == hidden
+            b = evaluate_upload(now, granted(default_reader(ctx), now.rules), asdict(doc) | {"doc_type": kind}, asdict(doc))
+            hidden = not can_view(default_reader(ctx).view, asdict(doc))
+            assert b.hidden == hidden
             if a.audit_reason != b.refused:
                 why["숨길 문서" if hidden else "모름"] += 1
     assert set(why) == {"숨길 문서"}, why
@@ -124,10 +127,10 @@ def test_the_refusal_without_the_visibility_check_before_it():
 def review_differs(before, now, rnd) -> list[str]:
     """한 사람과 한 문서에서 승인 · 반려 · 변경점의 답이 다른 까닭."""
     ctx, found, by, waiting = rnd.choice(PEOPLE), rnd.choice(DOCS), rnd.choice([U1, U2, None]), rnd.choice([None, *KINDS])
-    if is_outside(ctx, found.security_level, found.allowed_depts) and not passes_outside(Gate.REVIEW, ctx):
+    if blocks(Gate.REVIEW, default_reader(ctx), asdict(found)):
         return []  # 이 판정 앞에서 404
     doc = {"dept_owner": found.dept_owner, "doc_type": found.doc_type, "security_level": found.security_level, "allowed_depts": found.allowed_depts}
-    g, pending = granted(ctx, now.review_rules), PendingVersion(waiting or found.doc_type, rnd.choice("ABCD"), by)
+    g, pending = granted(default_reader(ctx), now.review_rules), PendingVersion(waiting or found.doc_type, rnd.choice("ABCD"), by)
     ask = {"pending_doc_type": waiting, "uploaded_by": by}
     out = []
     for action in (Action.APPROVE, Action.REJECT):
@@ -144,7 +147,7 @@ def test_reviews_under_an_old_setting(default):
     rnd, why = random.Random(2), Counter()
     settings = [old.DEFAULT_WORKFLOW_POLICY] if default else [old_setting(rnd) for _ in range(200)]
     for before in settings:
-        now = DEFAULT_UPLOAD_REVIEW_PERMISSIONS if default else from_workflow_policy(before)
+        now = OLD_DEFAULT if default else from_workflow_policy(before)
         for _ in range(8000 if default else 150):
             why.update(review_differs(before, now, rnd))
     assert set(why) == (set() if default else {"승인은 지금 종류만, 반려는 대기 종류만: 변경점도 닫힘"}), why
@@ -166,14 +169,14 @@ def why_screen_differs(before: DocumentWorkflowPolicy, ctx, seen: dict, key: str
 
 def test_the_screen_under_an_old_setting():
     for ctx in PEOPLE:  # 기본 설정은 차례까지 같음. 주 부서가 비어 자기 부서까지인 규칙이 안 닿는 사람만 올릴 수 없음으로
-        a, b = old.capabilities_for(old.DEFAULT_WORKFLOW_POLICY, ctx), capabilities_for(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, ctx)
+        a, b = old.capabilities_for(old.DEFAULT_WORKFLOW_POLICY, ctx), capabilities_for(OLD_DEFAULT, default_reader(ctx))
         assert b.pop("upload_rules") or not b["can_upload"]
         assert a == b or (ctx.dept_code is None and ctx.role != "ADMIN" and a["can_upload"] and not b["can_upload"])
     rnd, why = random.Random(3), Counter()
     for before in (old_setting(rnd) for _ in range(200)):
         now = from_workflow_policy(before)
         for ctx in PEOPLE:
-            a, b = old.capabilities_for(before, ctx), capabilities_for(now, ctx)
+            a, b = old.capabilities_for(before, ctx), capabilities_for(now, default_reader(ctx))
             why.update(why_screen_differs(before, ctx, a, key) for key in a
                        if (set(a[key]) != set(b[key]) if isinstance(a[key], list) else a[key] != b[key]))
     assert set(why) == {"부서가 아닌 말만 적힌 지정 검수자: 빈 검수 화면 대신 403", "듣지 않던 값이 화면에서 사라짐", "주 부서가 비어 자기 부서까지인 규칙이 안 닿음"}, why

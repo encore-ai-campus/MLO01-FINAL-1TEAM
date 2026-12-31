@@ -9,7 +9,7 @@ from rag_shared.audit import write_failed, writes_lost
 AUDIT_CONCURRENCY = 4  # 동시에 쓰는 줄 상한(DB 연결을 다 쓰지 않게)
 WRITE_LIMIT_S = 5.0  # 한 번 쓰는 시간 상한(응답 뒤의 쓰기는 연결을 얻은 뒤부터). 잠긴 표 하나가 네 자리를 쥐고 다른 감사까지 멈추지 않게
 GIVE_UP_AFTER_S = 0.5  # 응답이 기다리는 쓰기에서, 상한이 지난 뒤 되돌리기와 연결 반납을 더 기다리는 시간. 0 이면 알림이 응답보다 늦음
-_pending: set[asyncio.Task] = set()  # 쓰기 작업의 참조(끝나면 빠짐). 작업이 도중에 치워지지 않게
+_pending: dict[asyncio.Task, tuple[str, str]] = {}  # 쓰기 작업 → (감사 종류, 요청 번호). 끝나면 빠짐. 작업이 도중에 치워지지 않게
 _slots: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # 이벤트 루프마다 세마포어(시험은 루프를 여러 번 만듦)
 
 
@@ -29,7 +29,7 @@ def write_later(pool, action: str, trace_id: str, write: Callable[..., Awaitable
                 await write(conn)
         except Exception as e:  # CancelledError 는 BaseException 이라 그대로 올라감
             write_failed(action, trace_id, e)
-    _start(run())
+    _start(run(), action, trace_id)
 
 
 async def write_now(pool, action: str, trace_id: str, write: Callable[..., Awaitable]) -> bool:
@@ -44,25 +44,25 @@ async def write_now(pool, action: str, trace_id: str, write: Callable[..., Await
         except Exception as e:
             write_failed(action, trace_id, e)
             return False
-    task = _start(run())
+    task = _start(run(), action, trace_id)
     done, _ = await asyncio.wait({task}, timeout=WRITE_LIMIT_S + GIVE_UP_AFTER_S)  # 기다리는 쪽이 취소돼도 작업은 취소하지 않음
     return any(not t.cancelled() and t.result() for t in done)  # 앱이 끝나며 `drain` 이 멈춘 쓰기도 못 쓴 것
 
 
-def _start(writing: Coroutine) -> asyncio.Task:
+def _start(writing: Coroutine, action: str, trace_id: str) -> asyncio.Task:
     task = asyncio.get_running_loop().create_task(writing)
-    _pending.add(task)
-    task.add_done_callback(_pending.discard)
+    _pending[task] = action, trace_id
+    task.add_done_callback(_pending.pop)
     return task
 
 
 async def drain(limit_s: float | None = None) -> None:
     """띄운 쓰기를 모두 기다림(시험이 감사 줄을 읽기 전에). 앱이 끝날 때는 풀을 닫기 전에 `limit_s` 까지만:
-    넘으면 남은 쓰기를 멈추고 몇 건을 잃었는지 알림."""
+    넘으면 남은 쓰기를 멈추고 어느 요청의 무엇을 잃었는지 알림."""
     while running := [t for t in _pending if not t.done()]:
         _, late = await asyncio.wait(running, timeout=limit_s)
+        cut = {task: what for task, what in _pending.items() if task in late}  # 맡긴 차례(late 는 집합이라 차례가 없음)
         for task in late:
             task.cancel()
         await asyncio.gather(*late, return_exceptions=True)  # 쥐고 있던 연결을 돌려줄 때까지
-        if lost := sum(task.cancelled() for task in late):
-            writes_lost(lost)
+        writes_lost([what for task, what in cut.items() if task.cancelled()])

@@ -19,7 +19,7 @@ from rag_api.contracts.ontology import (
 from rag_api.settings import ontology_admin
 from rag_shared.audit import client_ip
 from rag_shared.errors import error_responses
-from rag_shared.policy_settings import DEFAULTS, request_policy
+from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 
 
@@ -52,7 +52,7 @@ def _write_errors(conflict: str, *, ok: int = 200, not_found: bool = True) -> di
 
 
 def _edit(request: Request, ctx) -> ontology_admin.Edit:
-    return ontology_admin.Edit(request.app.state.pool, ctx, trace_id(request), client_ip(request),
+    return ontology_admin.Edit(request.app.state.pool, request_reader(request, ctx), trace_id(request), client_ip(request),
                                request_policy(request, "ontology_policy"), pii_block(request),  # 요청 고정 스냅샷
                                request_policy(request, "request_limits"))
 
@@ -64,7 +64,7 @@ def _edit(request: Request, ctx) -> ontology_admin.Edit:
             })
 async def admin_list_concepts(request: Request, query: Annotated[ConceptListQuery, Query()],
                               ctx: ConceptAdmin) -> ConceptListResponse:
-    return await ontology_admin.list_concepts(request.app.state.pool, query, ctx, trace_id(request))
+    return await ontology_admin.list_concepts(request.app.state.pool, query, request_reader(request, ctx), trace_id(request))
 
 
 @router.post(CONCEPTS, summary="용어 사전 개념 추가", status_code=201,

@@ -104,6 +104,9 @@ CODES = {
                                             409: ["CONFLICT", "TERM_CONFLICT", "CONCEPT_REVOKED"], 413: [], **ADMIN_COMMON},
     ("POST", CONCEPTS + "/{concept_id}/revoke"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"],
                                                   409: ["CONFLICT", "CONCEPT_REVOKED"], 413: [], **ADMIN_COMMON},
+    ("GET", "/admin/v1/accounts"): {200: [], **ADMIN_COMMON},
+    ("PUT", "/admin/v1/accounts/{user_id}/role"): {200: [], 400: ["VALIDATION_FAILED"], 404: ["NOT_FOUND"],
+                                                   409: ["CONFLICT", "OWN_ROLE", "LAST_HOLDER", "HAS_EXTRA_DEPTS"], 413: [], **ADMIN_COMMON},
     ("GET", CANDIDATES): {200: [], **ADMIN_COMMON},
     ("GET", CANDIDATES + "/{task_id}"): {200: [], 404: ["NOT_FOUND"], **ADMIN_COMMON},
     ("POST", CANDIDATES + "/{task_id}/approve"): {
@@ -306,7 +309,8 @@ def test_ui_context_returns_200_with_workflow_capabilities():
 # --- 검사기가 어긋남을 잡는지 ---------------------------------------------------------------------------------------
 
 VIEW = {"job_id": "j", "doc_id": "IT-FIN-008", "status": "published", "doc_version": "v1.2", "version_id": "v", "queue_position": None,
-        "errors": [], "warnings": [], "accepted_at": "2026-12-03T10:00:00+09:00", "finished_at": None, "trace_id": "adm-1", "source_format": "md"}
+        "errors": [], "warnings": [], "accepted_at": "2026-12-03T10:00:00+09:00", "finished_at": None, "trace_id": "adm-1", "source_format": "md",
+        "reject_reason": None}
 
 
 @pytest.mark.parametrize("change, found", [

@@ -90,8 +90,6 @@ async def collect_graph_edges(
     flt: AccessFilter,
     seeds: Sequence[str],
     budget: GraphBudget,
-    *,
-    path_acl: bool = False,
 ) -> tuple[list[GraphEdge], frozenset[str]]:
     """관계별 Step-wise 그래프 탐색(계획 2.3절).
 
@@ -100,7 +98,7 @@ async def collect_graph_edges(
            현재 충돌 데이터(conflicts.yaml → seed_dev_db.py:211-216, qa/service.py:327-328)는
            양방향 대칭 저장이 계약이므로 `direction='out'` 으로 충분합니다.
     2단계: `precedes` 를 방향별(`out` · `in`)로 최대 `budget.max_hops` 까지 1-hop 씩 탐색·PG 원본 검증.
-           `path_acl=True` 이면 현행 + `AuthorizationScope` 통과 정점만 다음 Hop 프런티어로 승격하고,
+           현행 + `AuthorizationScope` 통과 정점만 다음 Hop 프런티어로 승격하고(25차 63줄 "전원 통과 강제"),
            차단된 정점 집합(`blocked_nodes`)을 함께 반환해 `build_graph_meta` 의 다중 씨앗·양방향 재연결을 막습니다.
     3단계: 수집된 절차 단계 정점 집합을 대상으로 `requiresForm` 1-hop(`out`) 단 1회 조회·검증.
     """
@@ -177,12 +175,9 @@ async def collect_graph_edges(
                     candidates.append(nxt)
             if not candidates:
                 break
-            if path_acl:
-                allowed_next = await store.visible_graph_nodes(flt.scope, candidates)
-                blocked_nodes.update(n for n in candidates if n not in allowed_next)
-                next_frontier = [n for n in candidates if n in allowed_next]
-            else:
-                next_frontier = candidates
+            allowed_next = await store.visible_graph_nodes(flt.scope, candidates)
+            blocked_nodes.update(n for n in candidates if n not in allowed_next)
+            next_frontier = [n for n in candidates if n in allowed_next]
             for node in next_frontier:
                 if node not in step_node_set:
                     step_node_set.add(node)
@@ -243,10 +238,11 @@ def build_graph_meta(
 
 
 def filter_graph(source_doc_id: str, meta: dict, visible: dict[str, bool], owners: dict[str, str],
-                 titles: dict[str, str]) -> dict:
+                 titles: dict[str, str]) -> dict | None:
     """`visible`(볼 수 있는 문서 → 현행 여부)으로 그래프를 거릅니다(설계 §5). 항목마다 source_doc_id 를 더하고
     단계에는 제목·소관 부서(`titles`·`owners`, dept_code), 충돌에는 상대 제목과 상대의 소관 부서(target_dept_owner,
-    qa R2 기준 부서 판정, 응답에는 안 냄)를 더합니다. 그 밖의 필드는 그대로입니다.
+    qa R2 기준 부서 판정, 응답에는 안 냄)를 더합니다.
+    번호는 남은 단계로 다시 매기고, 남은 것이 없으면 None(그래프 없음): 빈 번호나 빈 흐름도는 숨은 문서가 있다는 힌트(시나리오 112줄).
     - 단계: 볼 수 없는 문서는 뺌. 볼 수 있는 폐기 문서는 남기고 is_active 를 다시 채움.
     - 서식(required_form_id)·충돌: 가리키는 문서가 볼 수 있는 현행일 때만 남김(서식은 키만 뺌).
       둘 다 is_active 가 없어 폐기 문서가 표시 없이 열리거나 병기되기 때문"""
@@ -261,7 +257,17 @@ def filter_graph(source_doc_id: str, meta: dict, visible: dict[str, bool], owner
         out["conflicts"] = [{**c, "target_title": titles[c["target_doc_id"]], "source_doc_id": source_doc_id,
                              "target_dept_owner": owners[c["target_doc_id"]]}
                             for c in meta["conflicts"] if visible.get(c.get("target_doc_id")) is True]
-    return out
+    if not _steps(out):
+        return {**out, "workflow_name": "", "current_step": 1} if out.get("conflicts") else None
+    return _renumbered(out)
+
+
+def _renumbered(meta: dict) -> dict:
+    """단계와 지금 단계의 번호를 1부터 빈 데 없이. 같은 번호였던 단계는 같은 번호로."""
+    kept = sorted({meta["current_step"], *(s["step"] for s in _steps(meta))})
+    number = {old: new for new, old in enumerate(kept, 1)}
+    return {**meta, "current_step": number[meta["current_step"]],
+            **{key: [{**s, "step": number[s["step"]]} for s in meta[key]] for key in ("prev_steps", "next_steps")}}
 
 
 def _steps(meta: dict) -> list[dict]:

@@ -6,6 +6,7 @@ from typing import Any
 from rag_api.contracts.documents_admin import AdminDocument, CurrentVersionSummary, DocumentFlags, PendingVersionSummary
 from rag_api.documents.admin.access import Access, _review_access, allowed_actions, pending_version
 from rag_api.documents.admin.common import _classify_reason, _find_current, _find_pending, _to_kst
+from rag_shared.policy.document_view import can_view
 from rag_shared.policy.permission import Action
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.review_cycle import review_due_on
@@ -50,7 +51,7 @@ def build_document(
         if who is not None:
             waiting = pending_version(doc_row, pending_row, p_meta)
             # 검수 화면 권한(_review_access)에 막히는 대기 판은 버튼도 false(눌러도 404)
-            reviewable = not _review_access(who.ctx, doc_row, pending_row, p_meta).blocked
+            reviewable = not _review_access(who.reader, doc_row, pending_row, p_meta).blocked
             approvable = reviewable and can_approve
             can_approve = approvable and evaluate_review(who.review_policy, who.review, Action.APPROVE, doc_row, waiting) is None
             can_reject = reviewable and evaluate_review(who.review_policy, who.review, Action.REJECT, doc_row, waiting) is None
@@ -89,8 +90,8 @@ def build_document(
     expiring = False
     unverified = False
     if current_row is not None:
-        verify_due_on = review_due_on({**doc_row, "created_at": current_row["created_at"], "head": current_row["head"]}, cycle)
-        unverified = verify_due_on < today
+        verify_due_on = review_due_on({**doc_row, **{k: current_row[k] for k in ("source_intake_id", "created_at", "head")}}, cycle)
+        unverified = verify_due_on is not None and verify_due_on < today
         expiring = (
             current_row["effective_to"] is not None
             and current_row["effective_to"] <= today + timedelta(days=cycle.expiry_notice_days)
@@ -98,7 +99,7 @@ def build_document(
 
     return AdminDocument(
         doc_id=doc_row["doc_id"],
-        title=doc_row["title"],
+        title=doc_row["title"] if who is None or can_view(who.reader.view, doc_row) else None,
         doc_type=doc_row["doc_type"],
         dept_owner=doc_row["dept_owner"],
         security_level=doc_row["security_level"],

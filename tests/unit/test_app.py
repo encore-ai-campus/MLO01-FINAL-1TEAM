@@ -326,7 +326,7 @@ def test_app_starts_with_defaults(startup):
     assert not hasattr(app.state, "active_pack") and not hasattr(app.state, "departments") and not hasattr(app.state, "qa_departments")
     # 기본값 = asyncpg 기본 풀·연결 제한 5초. DB 시간대 설정과 무관하게 연결은 한국 시각(auth 계획 3.1)
     assert app.state.pool.kwargs == {"min_size": 10, "max_size": 10, "timeout": 5.0, "server_settings": {"timezone": "Asia/Seoul"}}
-    assert app.state.rules.cooperation_request.startswith("본 문서는 {dept_name}")  # 패키지 안 rules.yaml
+    assert app.state.rules.cooperation_request.startswith("[열람 권한 안내]")  # 패키지 안 rules.yaml
     assert not hasattr(app.state, "hasher")  # 인증용 작업자는 본체가 만들지 않음
 
 
@@ -473,12 +473,12 @@ def test_app_starts_when_embedding_warm_up_fails(startup, monkeypatch, caplog):
             raise ConnectionError("임베딩 서버 없음")
 
     monkeypatch.setattr(main, "OpenAIEmbeddingClient", DownEmbedder)
-    with caplog.at_level(logging.WARNING, logger="rag_api.main"):
+    with caplog.at_level(logging.WARNING):
         app = startup(VECTOR_CHANNEL_ENABLED="true")  # 미리 부르기가 실패해도 시작함
     assert app.state.engine is not None
     assert timeouts == [app.state.cfg.embed_warmup_timeout_s, 0.5] == [3.0, 0.5]  # 미리 부르기는 별도 상한, 질의용은 EMBED_TIMEOUT_S
     assert [(r.getMessage(), r.event, r.code) for r in caplog.records] == [
-        ("임베딩 미리 부르기 실패, 그대로 시작: ConnectionError", "startup.warmup", "ConnectionError")]  # 예외 글("임베딩 서버 없음")은 없음
+        ("임베딩 서버의 모델을 확인하지 못함: ConnectionError", "startup.embed_unchecked", "ConnectionError")]  # 예외 글("임베딩 서버 없음")은 없음
     timeouts.clear()
     startup(VECTOR_CHANNEL_ENABLED="true", EMBED_WARMUP_TIMEOUT_S="1.5")
     assert timeouts == [1.5, 0.5]

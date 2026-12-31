@@ -1,35 +1,27 @@
-"""신고 입력을 보호하고 볼 수 있는 근거만 접수 원장에 기록."""
+"""신고 입력을 보호하고 답변의 근거를 접수 원장에 기록. 답변을 누구에게 가릴지는 읽을 때 검수자의 권한과 그때의 설정으로 정함(`review`, 22차 37줄)."""
 from collections.abc import Collection
 from dataclasses import dataclass
+from uuid import UUID
 
-from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback import FeedbackAccepted, FeedbackRequest
-from rag_api.documents.service import HEAD_CHARS, header_allows, parse_chunk_id
-from rag_api.knowledge_engine.acl import acl_predicate, active_packs, render, visible_set
-from rag_api.qa.trail_store import link
+from rag_api.documents.service import HEAD_CHARS, parse_chunk_id
+from rag_api.knowledge_engine.acl import acl_predicate, active_packs, render
+from rag_api.qa.trail_store import Link, link
 from rag_shared.cleanse import protect_pii
 from rag_shared.current_version import today_kst
 from rag_shared.errors import ApiError
-from rag_shared.policy.protection import Gate, read_shield
+from rag_shared.policy.document_view import Reader, can_open_version
+from rag_shared.policy.protection import Gate
 
-CITATIONS_SQL = """
-SELECT c.chunk_id, d.doc_id, lv.version_id, lv.doc_version, d.security_level,
-       TRUE AS is_current, NULL::text AS head
-FROM chunk c
-JOIN document_version lv ON lv.version_id = c.version_id AND lv.doc_id = c.doc_id
-JOIN document d ON d.doc_id = lv.doc_id
+# 인용한 판 가운데 신고한 사람이 지금 읽을 수 있는 문서의 것. 지난 판은 머리말도 봄
+READABLE_SQL = """
+SELECT cited.chunk_id, lv.version_id, d.security_level, lv.version_id = v.version_id AS is_current,
+       CASE WHEN lv.version_id <> v.version_id THEN left(lv.raw_markdown, {head}) END AS head
+FROM unnest({ids}::text[], {docs}::text[], {versions}::text[]) AS cited(chunk_id, doc_id, doc_version)
+JOIN document d ON d.doc_id = cited.doc_id
 JOIN document_version v ON v.version_id = d.current_version_id AND v.doc_id = d.doc_id
-WHERE {where} AND c.chunk_id = ANY({chunk_ids}::text[])
-  AND lv.version_id = v.version_id AND lv.version_status = 'active'
-UNION ALL
-SELECT c.chunk_id, d.doc_id, lv.version_id, lv.doc_version, d.security_level,
-       FALSE AS is_current, left(lv.raw_markdown, {head}) AS head
-FROM chunk_history c
-JOIN document_version lv ON lv.version_id = c.version_id AND lv.doc_id = c.doc_id
-JOIN document d ON d.doc_id = lv.doc_id
-JOIN document_version v ON v.version_id = d.current_version_id AND v.doc_id = d.doc_id
-WHERE {where} AND c.chunk_id = ANY({chunk_ids}::text[])
-  AND lv.version_id <> v.version_id AND lv.version_status = 'archived'
+JOIN document_version lv ON lv.doc_id = d.doc_id AND lv.doc_version = cited.doc_version AND lv.version_status IN ('active', 'archived')
+WHERE {where}
 """
 INSERT_SQL = """
 INSERT INTO answer_feedback
@@ -42,20 +34,27 @@ RETURNING feedback_id
 LINKED_INSERT_SQL = INSERT_SQL.replace("cited_version_ids)", "cited_version_ids, trace_id)").replace("$9)", "$9, $10)")
 
 
-async def _read_citations(conn, ctx: AuthContext, ids: list[str]):
-    where = acl_predicate(ctx, active_packs(ctx, False), today_kst(), gate=Gate.READ)
-    sql, args = render(CITATIONS_SQL, where=where, head=HEAD_CHARS, chunk_ids=ids)
-    depts = visible_set(ctx)
-    shield = read_shield(ctx)
-    allowed = {}
-    for row in await conn.fetch(sql, *args):
-        chunk_id = row["chunk_id"]
-        if parse_chunk_id(chunk_id) != (row["doc_id"], row["doc_version"]):
-            continue
-        if not row["is_current"] and not header_allows(row["head"], depts, shield, row["security_level"]):
-            continue
-        allowed[chunk_id] = row["version_id"]
-    return allowed
+async def _readable(conn, who: Reader, ids: list[str]) -> dict[str, UUID]:
+    """조각 번호 → 신고한 사람이 지금 읽을 수 있는 그 판. 못 읽는 것과 없는 것은 똑같이 빠짐."""
+    if not ids:
+        return {}
+    docs, versions = zip(*map(parse_chunk_id, ids), strict=True)
+    sql, args = render(READABLE_SQL, where=acl_predicate(who, active_packs(who.ctx, False), today_kst(), gate=Gate.READ),
+                       head=HEAD_CHARS, ids=ids, docs=docs, versions=versions)
+    return {row["chunk_id"]: row["version_id"] for row in await conn.fetch(sql, *args) if can_open_version(who.view, row)}
+
+
+def _left_out(link: Link, cited: Collection[UUID | None]) -> list[tuple[None, UUID | None]]:
+    """답변에 보였는데 신고에 적히지 않은 근거: 조각 번호 없이 판만."""
+    return [(None, version_id) for version_id in dict.fromkeys(doc.version_id for doc in link.shown) if version_id not in cited]
+
+
+async def _citations(conn, who: Reader, ids: list[str], link: Link) -> list[tuple[str | None, UUID | None]]:
+    """저장할 (조각 번호, 판 번호). 번호로 적는 것은 신고한 사람이 지금 읽을 수 있거나 이어진 자기 답변이 보여 준 판뿐이고, 나머지는 모두 NULL:
+    짐작한 번호를 검수 화면에서 열어 못 보는 문서가 있는지 알 수 없음(서비스 기획서 v2.0 46 · 47줄)."""
+    shown = {(doc.doc_id, doc.doc_version): doc.version_id for doc in link.shown}
+    known = {chunk_id: shown[key] for chunk_id in ids if (key := parse_chunk_id(chunk_id)) in shown} | await _readable(conn, who, ids)
+    return [(chunk_id, known[chunk_id]) if chunk_id in known else (None, None) for chunk_id in ids]
 
 
 def protect_texts(fields: dict[str, str | None], block: Collection[str]) -> tuple[dict[str, str | None], list[str]]:
@@ -79,15 +78,16 @@ class FeedbackSettings:
     record_mode: str  # `answer_record.mode`
 
 
-async def submit(pool, body: FeedbackRequest, ctx: AuthContext, trace_id: str, *, settings: FeedbackSettings) -> FeedbackAccepted:
+async def submit(pool, body: FeedbackRequest, who: Reader, trace_id: str, *, settings: FeedbackSettings) -> FeedbackAccepted:
     texts, warnings = protect_texts({field: getattr(body, field) for field in ("question", "answer", "comment")}, settings.pii_block)
+    ctx = who.ctx
 
     async with pool.acquire() as conn, conn.transaction():
-        allowed = await _read_citations(conn, ctx, body.cited_chunk_ids) if body.cited_chunk_ids else {}
-        cited = [chunk_id for chunk_id in body.cited_chunk_ids if chunk_id in allowed]
         answer_id = body.answer_trace_id if settings.record_mode != "off" else None  # 기록을 끄면 이을 답변이 없음
-        linked = answer_id is not None and await link(conn, ctx.user_id, answer_id, trace_id)
-        feedback_id = await conn.fetchval(LINKED_INSERT_SQL if linked else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
+        answer = await link(conn, ctx.user_id, answer_id, trace_id) if answer_id is not None else Link(False)
+        cited = await _citations(conn, who, body.cited_chunk_ids, answer)
+        cited += _left_out(answer, [version_id for _, version_id in cited])
+        feedback_id = await conn.fetchval(LINKED_INSERT_SQL if answer.found else INSERT_SQL, ctx.user_id, ctx.dept_code, ctx.active_pack,
                                           texts["question"], texts["answer"], texts["comment"], body.feedback_type,
-                                          cited, [allowed[chunk_id] for chunk_id in cited], *((answer_id,) if linked else ()))
+                                          [chunk_id for chunk_id, _ in cited], [version_id for _, version_id in cited], *((answer_id,) if answer.found else ()))
     return FeedbackAccepted(feedback_id=feedback_id, warnings=warnings, trace_id=trace_id)

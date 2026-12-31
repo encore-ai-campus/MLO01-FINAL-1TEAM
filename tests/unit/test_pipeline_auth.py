@@ -28,6 +28,18 @@ def connect_app():
     asyncio.run(app.state.app_session_client.aclose())
 
 
+def test_pipeline_preserves_direct_hire_admin_boundary(connect_app):
+    from fastapi import Request
+    from rag_pipeline.auth import pipeline_auth_context
+    from rag_shared.auth_context import resolve_auth_context
+
+    app = connect_app(lambda _: httpx.Response(200, json={**ACCOUNT, "role": "admin", "system_admin": True}))
+    req = Request({"type": "http", "app": app, "method": "GET", "headers": [(b"cookie", COOKIE.encode())]})
+    req.state.active_pack = "base"
+    ctx = asyncio.run(resolve_auth_context(req, pipeline_auth_context))
+    assert ctx.system_admin and ctx.role == "ADMIN" and ctx.dept_code == "FIN"
+
+
 def test_manager_uses_app_session_for_upload_and_status(connect_app):
     calls = []
     account = ACCOUNT.copy()
@@ -84,7 +96,8 @@ def test_credentials_and_csrf_are_checked_before_calling_app(connect_app):
 @pytest.mark.parametrize(("reply", "status"), [
     (httpx.Response(401), 401),
     (httpx.Response(200, json={**ACCOUNT, "role": "employee"}), 403),
-    (httpx.Response(200, json={**ACCOUNT, "role": "unrecognized"}), 503),
+    (httpx.Response(200, json={**ACCOUNT, "role": "unrecognized"}), 403),  # 회사가 만든 역할일 수 있음. 어느 규칙에도 없으면 아무것도 못 함
+    (httpx.Response(200, json={**ACCOUNT, "role": "not a role"}), 503),
     (httpx.Response(200, json={"role": "admin"}), 503),
     (httpx.Response(302, headers={"Location": "https://other.example.test"}), 503),
 ])

@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 
+from readers import default_reader
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.search import SearchRequest
@@ -76,7 +77,7 @@ def dictionary():
 
 def search(engine, ctx=ANON, today: date | None = TODAY, rules=values.load(), **req):
     return asyncio.run(service.search_documents(engine, DISPLAY, rules, SearchRequest(**{"query": "정산 기준", **req}),
-                                                ctx, "srch-test", today))
+                                                default_reader(ctx), "srch-test", today))
 
 
 def test_one_today_goes_to_the_engine_calls_and_the_badges():
@@ -224,7 +225,7 @@ def test_b_grade_concept_card_only_for_its_departments(monkeypatch):
     seen = lambda ctx: [c.concept_id for c in search(FakeEngine([chunk("A", 1)]), ctx, query="성과연봉표").term_cards]
     fin = HR_USER.model_copy(update={"dept_code": "FIN"})
     admin = HR_USER.model_copy(update={"dept_code": "COMMON", "role": "ADMIN"})
-    assert (seen(HR_USER), seen(admin), seen(fin), seen(ANON)) == (["CON-XX-990"], ["CON-XX-990"], [], [])
+    assert (seen(HR_USER), seen(admin), seen(admin.model_copy(update={"dept_code": "HR"})), seen(fin), seen(ANON)) == (["CON-XX-990"], [], ["CON-XX-990"], [], [])
     assert seen(fin.model_copy(update={"extra_depts": ["HR"]})) == ["CON-XX-990"]  # 겸직 부서도
     c_cards = lambda ctx: [c.concept_id for c in search(FakeEngine([chunk("A", 1)]), ctx, query="지결").term_cards]
     pending = HR_USER.model_copy(update={"status": "PENDING"})
@@ -238,8 +239,8 @@ def test_notices_on_first_page_with_or_without_documents():
     r = search(engine, ctx=HR_USER)
     assert [n.model_dump() for n in r.notices] == [{
         "kind": "discoverable", "title": "임원 보수 지급 기준", "dept_owner": "HR", "dept_name": "인사·노무",
-        "text": "본 문서는 인사·노무 열람 제한 규정입니다. 열람이 필요한 경우 사내 그룹웨어에서 인사·노무 앞으로 "
-                "'문서 열람 협조전'을 신청해 주시기 바랍니다."}]  # 표시 이름은 활성 팩 부서 표
+        "text": "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무(HR) 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
+                "표준 업무협조전(STD-OPS-021)을 통해 인사·노무 부서장에게 열람 협조를 요청해 주세요."}]  # 표시 이름은 활성 팩 부서 표
     r = search(engine, ctx=HR_USER, rules=dataclasses.replace(values.load(), cooperation_request="{dept_name} 에 문의"))
     assert r.notices[0].text == "인사·노무 에 문의"  # 문구는 받은 규칙(rules.yaml)에서
     # 7차 회신 2.3절: 볼 수 있는 문서가 나와도 존재 공개 안내를 함께. 안내 문서는 결과에 섞지 않음

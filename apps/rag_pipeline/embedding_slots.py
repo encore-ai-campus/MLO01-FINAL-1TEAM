@@ -4,16 +4,18 @@ from contextlib import asynccontextmanager
 
 from rag_pipeline.config import DEFAULT_EMBED_BATCH_SIZE, Config
 from rag_shared import embed_tokens
+from rag_shared.embed_check import require_model
 from rag_shared.embedding import OpenAIEmbeddingClient
 
 EMBED_BATCH = DEFAULT_EMBED_BATCH_SIZE
 
 
 def load_embedder(cfg: Config):
-    """(토크나이저, 임베딩 연결). 토크나이저 파일이 없거나 판이 다르면 예외."""
+    """(토크나이저, 임베딩 연결). 토크나이저 파일이 없거나 판이 다르면, 임베딩 서버가 다른 모델의 값을 내면 예외."""
     tokenizer = embed_tokens.load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
-    return tokenizer, OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
-                                            tokenizer=tokenizer, max_tokens=cfg.embed_max_tokens)
+    client = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key,
+                                   tokenizer=tokenizer, max_tokens=cfg.embed_max_tokens)
+    return tokenizer, require_model(client, cfg.embed_reference_path)
 
 
 @asynccontextmanager

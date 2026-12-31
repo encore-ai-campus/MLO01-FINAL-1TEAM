@@ -1,9 +1,18 @@
 """운영 로그 JSON 한 줄(architecture.md 7.4): 공통 필드, 예외, 넣지 않은 필드는 없음."""
 import json
 import logging
+import re
 
+import pytest
+from fastapi import FastAPI
+
+from rag_api.auth import account_operations
+from rag_api.main import create_app as create_api_app
+from rag_pipeline.main import create_app as create_pipeline_app
 from rag_shared import logs
 from rag_shared.logs import JsonFormatter
+
+PERSON = "8d5a3582-4f16-4298-91f7-25b4e95123ba"
 
 
 def line(**kw) -> dict:
@@ -39,7 +48,14 @@ def test_setting_and_audit_action_diagnostics_reach_the_json_line():
     assert line(event="db.privilege_missing", action="policy_update", code="42501")["action"] == "policy_update"
 
 
-def test_access_log_has_no_search_words(caplog, monkeypatch):
+@pytest.mark.parametrize("asked, written", [
+    ("/api/v1/laws?q=%EC%97%B0%EC%B0%A8", "/api/v1/laws"), ("/admin/v1/accounts?q=%ED%99%8D", "/admin/v1/accounts"),
+    (f"/admin/v1/accounts/{PERSON}/role", "/admin/v1/accounts/{user_id}/role"), (f"/api/v1/auth/applications/{PERSON}/approve?x=1", "/api/v1/auth/applications/{user_id}/approve"),
+    *((f"/admin/v1/accounts/{same}/role", "/admin/v1/accounts/{user_id}/role") for same in (PERSON.upper(), PERSON.replace("-", ""), f"%7B{PERSON}%7D", f"urn:uuid:{PERSON}")),
+    ("/api/v1/auth/applications/status", "/api/v1/auth/applications/status"),
+    (f"/admin/v1/feedback/{PERSON}", f"/admin/v1/feedback/{PERSON}"), ("/admin/v1/documents/IT-FIN-008/acl", "/admin/v1/documents/IT-FIN-008/acl"),  # 신고 · 문서의 번호는 사람이 아님
+])
+def test_access_log_has_no_search_words_and_no_person(caplog, monkeypatch, asked, written):
     access = logging.getLogger("uvicorn.access")
     monkeypatch.setattr(access, "filters", [])
     monkeypatch.setattr(logging.getLogger(), "handlers", [])
@@ -47,7 +63,21 @@ def test_access_log_has_no_search_words(caplog, monkeypatch):
     logs.setup("test")
     access.addHandler(caplog.handler)
     try:
-        access.warning('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", "/api/v1/laws?q=%EC%97%B0%EC%B0%A8", "1.1", 200)
+        access.warning('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", asked, "1.1", 200)
     finally:
         access.removeHandler(caplog.handler)
-    assert caplog.messages[0] == '127.0.0.1:1 - "GET /api/v1/laws HTTP/1.1" 200' and len(access.filters) == 1
+    assert caplog.messages[0] == f'127.0.0.1:1 - "GET {written} HTTP/1.1" 200' and len(access.filters) == 1
+
+
+THINGS = {"doc_id", "version_id", "feedback_id", "job_id", "task_id", "concept_id", "dept_code", "key", "law_id"}  # 사람이 아닌 것의 번호
+
+
+def test_every_address_with_a_person_in_it_is_on_the_list():
+    """주소에 새 자리가 생기면 사람의 번호인지 여기서 정하게 함. 로그인 모듈의 주소는 그 모듈의 라우터에서 읽음."""
+    login = FastAPI()
+    login.include_router(account_operations.router)
+    paths = [path for app in (create_api_app(), create_pipeline_app(), login) for path in app.openapi()["paths"]]
+    people = [path for path in paths if set(re.findall(r"{(\w+)}", path)) - THINGS]
+    assert len(people) >= 2
+    for path in people:
+        assert logs._USER_ID.sub("", re.sub(r"{\w+}", PERSON, path)).count(PERSON) == 0, path

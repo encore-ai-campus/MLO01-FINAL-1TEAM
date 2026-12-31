@@ -9,7 +9,7 @@ from rag_shared.db_contract_v24 import FEATURES
 
 NAME = "20261226_04_answer_record"
 ROLLBACK = MIGRATIONS.parents[1] / "proposals" / "v2.4" / "answer-record.rollback.sql"
-BEFORE = tuple(name for name in INCREMENTS if name not in (NAME, "20261208_02_document_archive_pin", "20261209_01_review_task_update_grant",
+BEFORE = tuple(name for name in INCREMENTS if name not in (NAME, "20261227_06_doc_align", "20261208_02_document_archive_pin", "20261209_01_review_task_update_grant",
                                                          "20261209_02_pipeline_job_result_select_grant", "20261221_01_rag_app_feedback_ontology_update"))
 
 

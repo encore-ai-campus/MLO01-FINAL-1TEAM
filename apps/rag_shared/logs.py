@@ -6,6 +6,7 @@
 """
 import json
 import logging
+import re
 import sys
 import traceback
 from datetime import datetime
@@ -14,6 +15,12 @@ from rag_shared.current_version import KST
 
 FIELDS = ("event", "trace_id", "raw_id", "duration_ms", "code", "api_path", "subject_kind", "reset_at",
           "key", "version", "action", "format")  # 설정 키 · 판, 감사 액션 이름, 올린 파일의 형식(기술 진단, 사람 값 아님)
+
+
+# 바로 뒤에 사용자 번호가 오는 주소. 접근 로그에서 그 번호를 가림(14차 44줄). 문서 · 신고 · 작업의 번호는 사람이 아니라 그대로 둠.
+# 번호의 꼴만 봄(`/applications/status` 는 남음). 서버는 `-` 없는 것, `{…}` 와 `urn:uuid:` 를 붙인 것도 같은 번호로 받음
+USER_ID_FOLLOWS = ("/admin/v1/accounts/", "/api/v1/auth/applications/")
+_USER_ID = re.compile(f"({'|'.join(map(re.escape, USER_ID_FOLLOWS))})[^/]*?(?:[0-9a-fA-F]-?){{32}}[^/]*")
 
 
 class JsonFormatter(logging.Formatter):
@@ -34,17 +41,17 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(out, ensure_ascii=False, default=str)
 
 
-def _without_query(record: logging.LogRecord) -> bool:
-    """uvicorn 접근 로그의 주소에서 `?` 뒤를 뺌: GET 경로의 검색어가 남지 않게. 인자는 (주소, 메서드, 경로, HTTP 판, 상태)."""
+def _without_person(record: logging.LogRecord) -> bool:
+    """uvicorn 접근 로그의 주소에서 `?` 뒤를 빼고 사용자 번호를 가림: GET 경로의 검색어와 누구의 일인지가 남지 않게. 인자는 (주소, 메서드, 경로, HTTP 판, 상태)."""
     if isinstance(record.args, tuple) and len(record.args) == 5:
         client, method, path, *rest = record.args
-        record.args = (client, method, str(path).partition("?")[0], *rest)
+        record.args = (client, method, _USER_ID.sub(r"\1{user_id}", str(path).partition("?")[0]), *rest)
     return True
 
 
 def setup(app: str, level: int = logging.INFO) -> None:
-    """앱이 시작할 때(lifespan). 루트 로거에 JSON 한 줄 출력을 하나 붙임(다시 불러도 하나). uvicorn 자체 로거는 검색어를 빼는 것 말고는 건드리지 않음."""
-    logging.getLogger("uvicorn.access").addFilter(_without_query)
+    """앱이 시작할 때(lifespan). 루트 로거에 JSON 한 줄 출력을 하나 붙임(다시 불러도 하나). uvicorn 자체 로거는 검색어와 사용자 번호를 빼는 것 말고는 건드리지 않음."""
+    logging.getLogger("uvicorn.access").addFilter(_without_person)
     root = logging.getLogger()
     if any(isinstance(h.formatter, JsonFormatter) for h in root.handlers):
         return

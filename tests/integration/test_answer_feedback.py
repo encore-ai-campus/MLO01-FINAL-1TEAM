@@ -11,7 +11,7 @@ import test_answer_record as record
 from integration_accounts import LOGIN
 from integration_common import MIGRATIONS, apply_increment
 from requester import headers
-from test_answer_record import app_account, ask, counts, rows, set_mode  # noqa: F401
+from test_answer_record import app_account, ask, counts, rows, set_mode, set_policy  # noqa: F401
 from test_api_search import _requester  # noqa: F401  (autouse 고정물)
 
 from rag_api.feedback import service
@@ -312,4 +312,64 @@ def test_the_reviewer_sees_the_number_and_a_report_that_was_not_linked_has_none(
             assert (await client.get(path, headers=headers(LOGIN["admin"]))).json()["answer_trace_id"] == want
             changed = await client.patch(path, headers=headers(LOGIN["admin"]), json={"review_status": "in_review"})
             assert changed.status_code == 200 and changed.json()["answer_trace_id"] == want
+    app_account(run)
+
+
+# --- 답변의 근거가 검수자에게 새지 않는지(22차 1-2 · 37줄) -----------------------------------------------------
+
+
+async def stored(conn, feedback_id) -> tuple[list, list]:
+    row = await conn.fetchrow("SELECT cited_chunk_ids, cited_version_ids FROM answer_feedback WHERE feedback_id = $1::text::uuid", feedback_id)
+    assert len(row["cited_chunk_ids"]) == len(row["cited_version_ids"])
+    return row["cited_chunk_ids"], row["cited_version_ids"]
+
+
+async def answer_with(conn, trace_id: str, docs: dict[str, tuple[str, bool]], who="fin") -> str:
+    """그 사람이 받은 답변의 기록. 문서 → (답한 때의 등급, 화면에 보였는지)."""
+    versions = dict(await conn.fetch("SELECT doc_id, current_version_id FROM document"))
+    detail = {"trace_id": trace_id, "answered_at": "2026-12-27T10:00:00.000+09:00", "result": "answered", "llm": "local", "docs": [
+        {"doc_id": doc, "version_id": str(versions.get(doc) or uuid.uuid4()), "security_level": level, "shown": shown, "sent": True} for doc, (level, shown) in docs.items()]}
+    await conn.execute("INSERT INTO auth_audit_log (action, actor_user_id, detail_json) SELECT 'qa_answer', user_id, $2::jsonb FROM user_account WHERE login_id = $1",
+                       LOGIN[who], json.dumps(detail))
+    return trace_id
+
+
+@pytest.mark.parametrize("docs", [
+    {"T-FIN": ("B", True)}, {"T-ALL": ("A", True)}, {"GONE": ("A", True)}, {"T-ALL": ("C", True), "T-PUB": ("D", True)},
+    {"T-FIN": ("B", False)},                          # 화면에 보이지 않은 근거
+    {"T-HR": ("B", True), "T-ALL": ("C", True)},
+])
+def test_a_source_left_out_of_the_report_is_kept_by_its_version(app_account, docs):
+    """등급과 회사 설정을 보지 않고 판만 적음. 누구에게 답변을 가릴지는 읽을 때 정함."""
+    async def run(client, conn):
+        await set_policy(client, conn, "document_view_permissions", hide_answers_citing_levels=["B", "C"])
+        trace_id = await answer_with(conn, f"qa-{uuid.uuid4().hex}", docs)
+        shown = [uuid.UUID(d["version_id"]) for d in json.loads(await conn.fetchval(
+            "SELECT detail_json->>'docs' FROM auth_audit_log WHERE detail_json->>'trace_id' = $1", trace_id)) if d["shown"]]
+        doc = "T-HR" if "T-HR" in docs else "T-PUB"  # 지금 못 읽어도 답변이 보인 판이면 번호로 남음
+        ids, versions = await stored(conn, await report(client, trace_id, cited_chunk_ids=[f"{doc}::v1.0::c001"]))
+        cited = await conn.fetchval("SELECT current_version_id FROM document WHERE doc_id = $1", doc)
+        left_out = [version for version in shown if version != cited]
+        assert (ids, versions) == ([f"{doc}::v1.0::c001", *[None] * len(left_out)], [cited, *left_out])
+        ids, versions = await stored(conn, await report(client, trace_id, who="eng", cited_chunk_ids=["T-HR::v1.0::c001"]))
+        assert ids == versions == [None]  # 남이 받은 답변은 근거가 되지 않음. 못 읽는 것은 있든 없든 판도 적지 않음
+        for number, who in ((None, "fin"), (trace_id, "hr")):  # 이어지지 않은 신고는 서버가 확인할 것이 없음, 남의 답변
+            assert await stored(conn, await report(client, number, who=who, cited_chunk_ids=[])) == ([], [])
+    app_account(run)
+
+
+def test_a_report_whose_sources_cannot_be_read_is_refused(app_account, caplog, monkeypatch):
+    async def fails(*args):
+        raise RuntimeError
+
+    async def run(client, conn):
+        trace_id = await answer_with(conn, f"qa-{uuid.uuid4().hex}", {"T-ALL": ("C", True)})
+        for name in ("got_answer", "shown_docs"):
+            with monkeypatch.context() as broken:
+                broken.setattr(trail_store, name, fails)
+                await turned_away(client, conn, caplog, trace_id, cited_chunk_ids=["T-ALL::v1.0::c001"])
+        assert failures(caplog) == ["RuntimeError"] * 2 and await conn.fetchval("SELECT count(*) FROM answer_feedback") == 0
+        feedback_id = await report(client, trace_id, cited_chunk_ids=[])  # 다시 보내면 이어지고 빠진 근거의 판도 남음
+        version = await conn.fetchval("SELECT current_version_id FROM document WHERE doc_id = 'T-ALL'")
+        assert await linked(conn, feedback_id) == trace_id and await stored(conn, feedback_id) == ([None], [version])
     app_account(run)

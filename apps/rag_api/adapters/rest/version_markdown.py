@@ -28,7 +28,7 @@ router = APIRouter()
                       **_PRIVATE_NO_STORE_HEADERS}},
     **error_responses({
         401: None, 403: _DOC_REVIEW_403,
-        404: "NOT_FOUND: 없는 문서·판, 올린 사람도 검수자도 아님, 지금 열람할 수 없는 문서, 소속 밖 A급(관리자도), Markdown 으로 올린 판, "
+        404: "NOT_FOUND: 없는 문서·판, 올린 사람도 검수자도 아님, 볼 수 없는 문서 · 판(관리자도), Markdown 으로 올린 판, "
              "퇴사자 폐기로 글을 지운 판",
         409: "REVIEW_VERSION_CHANGED: 대상 판이 검수 대기 · 반려가 아님",
         422: None, 429: None, 500: None, 503: None})})

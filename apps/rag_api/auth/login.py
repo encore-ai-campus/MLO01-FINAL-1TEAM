@@ -105,17 +105,17 @@ class LoginService:
         if blocked_until:
             raise throttled((blocked_until - now).total_seconds())
 
-    async def reauthenticate(self, user_id, session, password, address):
+    async def reauthenticate(self, user_id, session, password, address, role=None):
         # Resolve the identifier from the active account, never from the form.
         identifier = await self.pool.fetchval(
-            "SELECT login_id FROM public.user_account WHERE user_id=$1 AND role='admin' "
+            "SELECT login_id FROM public.user_account WHERE user_id=$1 "
             "AND status='active' AND auth_provider='local'", user_id,
         )
         if not identifier:
             raise ApiError(403, "REAUTH_REQUIRED", "관리자 재인증이 필요합니다.")
-        await self.verify(identifier, password, address, reauth=(user_id, digest(session)))
+        await self.verify(identifier, password, address, reauth=(user_id, digest(session)), reauth_role=role)
 
-    async def verify(self, identifier, password, address, *, application=False, trace_id=None, reauth=None, reauth_role="admin"):
+    async def verify(self, identifier, password, address, *, application=False, trace_id=None, reauth=None, reauth_role=None):
         await self.count_ip(address)
         login_id = identifier.strip().lower()
         key = hmac.digest(self.secret, login_id.encode(), "sha256")
@@ -175,7 +175,7 @@ class LoginService:
                         """SELECT EXISTS (
                             SELECT FROM upmutok_auth.session s JOIN public.user_account a USING (user_id)
                             WHERE s.user_id=$1 AND s.token_hash=$2 AND s.revoked_at IS NULL
-                              AND s.expires_at > clock_timestamp() AND a.role=$4
+                              AND s.expires_at > clock_timestamp() AND ($4::text IS NULL OR a.role=$4)
                               AND a.status='active' AND a.auth_provider='local' AND a.password_hash=$3
                         )""", *reauth, stored, reauth_role,
                     ):

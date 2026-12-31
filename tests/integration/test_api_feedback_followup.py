@@ -1,16 +1,20 @@
 """신고 상세 · 처리 · Golden QA 후보 내보내기(9경로 계획 B)를 REST 라우터와 v2.4 의 실제 `rag_app` 권한으로."""
 import asyncio
+import hashlib
 import csv
 import io
 import json
 import logging
+from collections import Counter
 from datetime import UTC, datetime, timedelta
-from uuid import UUID
+from functools import partial
+from uuid import UUID, uuid4
 
+import asyncpg
 import pytest
-from fakes import settings_snapshot
+from fakes import real_tokenizer_path, settings_snapshot
 from integration_common import apply_increment
-from test_api_feedback import add_version
+from test_api_feedback import HEADER, add_version
 from test_api_feedback_review import add_feedback
 from test_api_policy_settings import _restore_guard_without_increment
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool, user
@@ -19,7 +23,9 @@ from rag_api.audit import later
 from rag_api import main
 from rag_api.feedback import review
 from rag_shared.auth_context import get_auth_context
+from rag_shared.chunking import archive_json, chunk_markdown, version_chunks
 from rag_shared.current_version import KST
+from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.policy_settings import parse_setting
 
 BASE = "/admin/v1/feedback/"
@@ -83,11 +89,57 @@ class Api:
         self.app = main.create_app()
         self.app.state.pool, self.app.state.active_pack = pool, "it_service"
         self.app.state.departments = {"HR": "인사·노무", "FIN": "재무·회계·세무"}
+        self.app.state.split_version = lambda version: {}  # 쪼갠 것이 없음
 
         async def auth():
             return self.ctx
 
         self.app.dependency_overrides[get_auth_context] = auth
+
+
+def archived_sha256(version_id, tag, chunks) -> str:
+    return hashlib.sha256(archive_json(version_id, "FB-CUT", tag, [
+        {"chunk_id": c.chunk_id, "chunk_index": i, "section_path": c.section_path, "content": c.content} for i, c in enumerate(chunks, 1)])).hexdigest()
+
+
+def test_a_cleaned_up_chunk_is_found_again_in_the_text_of_its_version(clock):
+    """13차 85줄 "파기 청크 … PG `raw_markdown` 대체 조회": 다시 쪼갠 조각이 게시 때와 같을 때만(보관본의 SHA-256) 같은 번호의 글을 보임."""
+    tok = load_tokenizer(real_tokenizer_path())
+    raw = head("C", "ALL_EMP").replace("fixture archived body", "# 제목\n\n" + "\n".join(
+        f"## 제{i}장\n### 제{i}조 (기준)\n{i}번째 조의 옛 기준입니다. " + "정산 기한과 절차를 적습니다. " * 20 + "\n" for i in (1, 2, 3)))
+    same = chunk_markdown({"doc_id": "FB-CUT", "doc_version": "v0.8", "title": ""}, raw.split("---\n", 2)[2], tok)
+    assert len(same) == 3
+
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            owner = db.owner
+            await add_doc(owner, "FB-CUT", "C", pack="it_service")
+            _, version = await add_version(owner, "FB-CUT", version="v0.8", status="archived", current=False, raw=raw)
+            _, hidden = await add_version(owner, "FB-CUT", version="v0.7", status="archived", current=False, raw=raw.replace("level: C", "level: A").replace("ALL_EMP", "HR"))
+            await owner.execute("DELETE FROM chunk_history")
+            second, unknown, closed = "FB-CUT::v0.8::c002", "FB-CUT::v0.8::c009", "FB-CUT::v0.7::c002"
+            feedback = await add_feedback(owner, 311, [second, unknown, closed], [version, hidden])
+            api = Api(pool)
+            api.app.state.split_version = partial(version_chunks, tok=tok)
+            async with http(api.app) as client:
+                async def evidence():
+                    shown = await client.get(BASE + feedback)
+                    assert shown.status_code == 200, shown.text
+                    return shown.json()["evidence"]
+                not_the_same = {"visible": True, "section_path": None, "text": None}
+                assert (await evidence())[0].items() >= not_the_same.items()  # 보관본이 없어 같은 조각인지 모름
+                await owner.execute("UPDATE document_version SET chunk_archive_uri = 's3://x', chunk_archive_version_id = 'x', chunk_archive_sha256 = $2"
+                                    " WHERE version_id = $1", version, archived_sha256(version, "v0.8", same))
+                found, missing, denied = await evidence()
+                api.app.state.split_version = partial(version_chunks, tok=tok, max_tokens=150)  # 게시한 뒤 상한이 바뀜: 번호는 같고 글이 다름
+                assert version_chunks({"raw_markdown": raw, "doc_id": "FB-CUT", "doc_version": "v0.8"}, tok, 150)[second].content != same[1].content
+                assert (await evidence())[0].items() >= not_the_same.items()
+            assert (found["section_path"], found["is_current"]) == (same[1].section_path, False)
+            assert found["text"].startswith("2번째 조의 옛 기준입니다.") and found["text"].strip() == same[1].content.strip()
+            assert (missing["visible"], missing["section_path"], missing["text"]) == (True, None, None)
+            assert denied == {"chunk_id": closed, "visible": False}  # 열람 판정은 그대로 앞에서
+            await later.drain()
+    asyncio.run(run())
 
 
 def test_detail_scope_evidence_and_denial_audit(clock):
@@ -123,16 +175,16 @@ def test_detail_scope_evidence_and_denial_audit(clock):
                 evidence = {e["chunk_id"]: e for e in shown["evidence"]}
                 assert evidence[c_cur[0]] == {"chunk_id": c_cur[0], "visible": True, "doc_id": "FB-C", "doc_version": "v1.0",
                                               "is_current": True, "section_path": "fixture", "text": "synthetic evidence"}
-                assert evidence[b_hr[0]]["visible"] is True  # ADMIN 은 B급을 봄
+                assert evidence[b_hr[0]] == {"chunk_id": b_hr[0], "visible": False, "dept_owner": "HR", "dept_name": "인사·노무"}  # 기본값에서 FIN ADMIN 은 HR B급 못 봄(12-31 사용자)
                 assert evidence[gone[0]] | {"text": "?"} == {
                     "chunk_id": gone[0], "visible": True, "doc_id": "FB-C", "doc_version": "v0.8", "is_current": False,
                     "section_path": None, "text": "?"} and evidence[gone[0]]["text"] is None
                 for hidden in (a_hr[0], off[0], unreadable[0], "FB-C::v1.0::bad"):
                     assert evidence[hidden] == {"chunk_id": hidden, "visible": False}
                 await later.drain()
-                # 못 보는 문서마다 한 줄(A급 · 머리말 손상), 활성 팩 밖 · 모양 불일치는 감사 없음
-                assert [tuple(r) for r in await owner.fetch(DENIALS)] == [
-                    ("FB-A", "grade_a_denied", None), ("FB-C", "header_unreadable", "v0.9")]
+                # 못 보는 문서마다 한 줄(B급 · A급 · 머리말 손상), 활성 팩 밖 · 모양 불일치는 감사 없음
+                assert set(tuple(r) for r in await owner.fetch(DENIALS)) == {
+                    ("FB-B", "dept_forbidden", None), ("FB-A", "grade_a_denied", None), ("FB-C", "header_unreadable", "v0.9")}
 
                 api.ctx = user()  # FIN 부서 관리자
                 manager = await get(b_only)
@@ -146,10 +198,10 @@ def test_detail_scope_evidence_and_denial_audit(clock):
                     body = await get(missing, 404)
                     assert body["error"]["code"] == "NOT_FOUND"
                 api.ctx = user(role="ADMIN")
-                assert (await get(hr_only))["cited"][0]["doc_id"] == "FB-B"
+                assert (await get(hr_only))["cited"][0]["doc_id"] is None  # FIN ADMIN 은 HR 전용 FB-B 를 못 봄(12-31 사용자)
                 assert (await get(old, 404))["error"]["code"] == "NOT_FOUND"  # UTC 4분기 밖
                 await later.drain()
-                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == before
+                assert await owner.fetchval("SELECT count(*) FROM auth_audit_log") == before + 1  # FIN ADMIN 이 HR 전용 FB-B 를 열며 dept_forbidden 1건
                 assert (await client.get(BASE + "not-a-uuid")).status_code == 422
                 api.ctx = user(role="EMPLOYEE")
                 assert (await client.get(BASE + mixed)).json()["error"]["code"] == "ROLE_REQUIRED"
@@ -365,5 +417,127 @@ def test_golden_export_stops_with_503_before_the_audit_increment(clock, caplog):
             assert await db.owner.fetchval("SELECT count(*) FROM auth_audit_log") == 0
             assert [r.action for r in caplog.records if getattr(r, "event", None) == "db.privilege_missing"] == [
                 "golden_export", "golden_export"]
+
+    asyncio.run(run())
+
+
+MANAGERS = ("INSERT INTO user_account (user_id, login_id, name, requested_dept_code, dept_code, role, status, approved_at)"
+            " SELECT u, 'moved-' || right(u::text, 4), 'synthetic', 'HR', 'HR', 'dept_manager', 'active', now() FROM unnest($1::uuid[]) AS u ON CONFLICT DO NOTHING")
+
+
+async def received(conn, uid, docs) -> str:
+    """그 사람이 받은 답변의 기록. `docs` 는 화면에 보인 (조각 번호, 판 번호, 답한 때의 등급)."""
+    trace_id = f"qa-{uuid4().hex}"
+    detail = {"trace_id": trace_id, "answered_at": "2026-12-27T10:00:00.000+09:00", "result": "answered", "llm": "local", "docs": [{"doc_id": chunk_id.split("::")[0], "version_id": str(version_id), "security_level": level, "shown": True, "sent": True}
+                                             for chunk_id, version_id, level in docs]}
+    await conn.execute("INSERT INTO auth_audit_log (action, actor_user_id, detail_json) VALUES ('qa_answer', $1, $2::jsonb)", uid, json.dumps(detail))
+    return trace_id
+
+
+def test_a_report_after_moving_to_another_department(clock):
+    """답을 받은 뒤 부서를 옮겨 근거를 못 읽게 된 사람의 신고. 검수자마다 자기 권한으로 판정: B급은 인용만, A급은 답변까지 가림(22차 37 · 65줄)."""
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            owner, api = db.owner, Api(pool)
+            b_fin, a_fin = await add_version(owner, "MV-B"), await add_version(owner, "MV-A", level="A")
+            b_old = await add_version(owner, "MV-B", version="v0.9", status="archived", current=False, raw=head("B", "FIN"))
+            open_doc = await add_doc(owner, "MV-C", "C")
+            old = await add_version(owner, "MV-C", version="v0.9", status="archived", current=False, raw=head("C", "ALL_EMP"))
+            hr_doc = await add_version(owner, "MV-HR", dept="HR", raw=HEADER.replace("FIN", "HR"))
+            hr_old = await add_version(owner, "MV-HR", dept="HR", version="v0.9", status="archived", current=False, raw=head("B", "HR"))
+            admin, fin, hr = user(uid=HR, role="ADMIN", dept="HR"), user(), user(uid=HR, dept="HR")
+            await owner.execute(MANAGERS, [HR, FIN])
+            async with http(api.app) as client:
+                async def seen(who, cited, shown=()) -> tuple:
+                    """`shown` 이 보인 답변을 신고하고 `who` 로 엶: (답변, 볼 수 있는 인용, 못 보는 인용의 소관 부서, 목록에 뜨는지, 남은 거부)."""
+                    api.ctx = user(uid=HR, role="EMPLOYEE", dept="HR")  # 재무에서 인사로 옮긴 사람
+                    body = {"feedback_type": "error_report", "question": "질문", "answer": "답변 글", "cited_chunk_ids": cited}
+                    if shown:
+                        body["answer_trace_id"] = await received(owner, HR, shown)
+                    sent = await client.post("/api/v1/feedback", json=body)
+                    assert sent.status_code == 201 and sent.json()["warnings"] == [], sent.text
+                    await owner.execute("UPDATE answer_feedback SET created_at = $2 WHERE feedback_id = $1", UUID(sent.json()["feedback_id"]), STAMP)
+                    before = Counter(r["reason"] for r in await owner.fetch(DENIALS))
+                    api.ctx = who
+                    listed = [f["feedback_id"] for f in (await client.get("/admin/v1/feedback")).json()["feedback"]]
+                    got = await client.get(BASE + sent.json()["feedback_id"])
+                    if got.status_code == 404:
+                        return "없음", sent.json()["feedback_id"] in listed
+                    body = got.json()
+                    await later.drain()
+                    denied = list((Counter(r["reason"] for r in await owner.fetch(DENIALS)) - before).elements())
+                    return (body["answer"], [e["visible"] for e in body["evidence"]], [e.get("dept_owner") for e in body["evidence"] if not e["visible"]],
+                            sent.json()["feedback_id"] in listed, denied)
+
+                b, a = [(*b_fin, "B")], [(*a_fin, "A")]
+                assert await seen(admin, [b_fin[0]], b) == ("답변 글", [False], ["FIN"], True, ["dept_forbidden"])  # HR ADMIN 도 FIN B급 인용은 가림, 답변은 B급 유지(결정 19)
+                assert await seen(fin, [b_fin[0]], b) == ("답변 글", [True], [], True, [])  # 소관 부서의 신고로 뜸
+                assert await seen(hr, [b_fin[0]], b) == ("없음", False)
+                assert await seen(hr, [hr_doc[0], b_fin[0]], b) == ("답변 글", [True, False], ["FIN"], True, ["dept_forbidden"])
+                assert await seen(admin, [a_fin[0]], a) == (None, [False], [None], True, ["grade_a_denied"])
+                assert (await seen(fin, [a_fin[0]], a))[:2] == ("답변 글", [True])
+                assert await seen(admin, [b_old[0]], [(*b_old, "B")]) == ("답변 글", [False], ["FIN"], True, ["dept_forbidden"])  # FIN B급 지난 판도 가림
+                assert await seen(admin, [b_old[0]], b) == (None, [], [], True, ["dept_forbidden"])  # 답변이 보인 판과 다른 판을 적음
+                assert await seen(admin, [hr_old[0]], [(*hr_doc, "B")]) == ("답변 글", [True], [], True, [])  # 답변이 보인 판이 빠졌지만 검수자는 읽을 수 있음
+                assert await seen(admin, [hr_doc[0]], [(*hr_doc, "B"), *b]) == ("답변 글", [True], [], True, ["dept_forbidden"])
+                assert await seen(hr, [hr_doc[0]], [(*hr_doc, "B"), *b]) == ("답변 글", [True], [], True, ["dept_forbidden"])  # 빠진 B급은 응답에 없고 감사에만
+                assert await seen(admin, [hr_doc[0]], [(*hr_doc, "B"), *a]) == (None, [True], [], True, ["grade_a_denied"])
+                assert await seen(admin, [hr_old[0]]) == ("답변 글", [True], [], True, [])
+                assert await seen(admin, [b_fin[0]]) == (None, [], [], True, [])  # 이어진 답변이 없음: 받은 적이 있는지 모름
+                assert await seen(admin, [open_doc[0]]) == ("답변 글", [True], [], True, [])
+                assert await seen(admin, [old[0]]) == ("답변 글", [True], [], True, [])  # 답을 받은 뒤 개정된 문서
+                assert await seen(admin, [open_doc[0], "MV-C::v9.9::c001"]) == (None, [True], [], True, [])  # 그런 판이 없음: 확인 못 한 근거
+
+    asyncio.run(run())
+
+
+def test_guessed_numbers_look_the_same_whether_or_not_the_document_exists(clock, monkeypatch):
+    """신고한 사람이 검수도 하는 부서 관리자. 짐작한 번호로 못 보는 문서의 번호 · 판 · 등급 · 소관 부서를 알아낼 수 없음(서비스 기획서 v2.0 46 · 47줄)."""
+    LINES, asked = "SELECT count(*) FROM auth_audit_log", []
+    for name in ("fetch", "fetchrow", "fetchval", "execute"):
+        def counting(conn, sql, *args, real=getattr(asyncpg.pool.PoolConnectionProxy, name), **kwargs):
+            asked.append(sql)
+            return real(conn, sql, *args, **kwargs)
+        monkeypatch.setattr(asyncpg.pool.PoolConnectionProxy, name, counting)
+
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as pool:
+            owner, api = db.owner, Api(pool)
+            await owner.execute(MANAGERS, [HR])
+            mine = await add_version(owner, "GS-HR", dept="HR", raw=HEADER.replace("FIN", "HR"))
+            await add_version(owner, "GS-A", level="A")
+            await add_version(owner, "GS-B")
+            await add_version(owner, "GS-B", version="v0.9", status="archived", current=False)
+            await add_version(owner, "GS-CLOSED", current=False)
+            await add_version(owner, "GS-HR", dept="HR", version="v0.9", status="archived", current=False, raw=head("A", "FIN"))
+            await add_version(owner, "GS-HR", dept="HR", version="v0.8", status="archived", current=False, raw="no header")
+            await add_version(owner, "GS-HR", dept="HR", version="v2.0", status="pending_review", current=False, raw=HEADER.replace("FIN", "HR"))
+            await add_version(owner, "GS-OWNED", dept="HR")  # 소관이지만 열람 부서가 아닌 문서
+            await owner.execute("UPDATE document SET allowed_depts = '{FIN}' WHERE doc_id = 'GS-OWNED'")
+            guesses = ["GS-NONE::v1.0::c001", "GS-A::v1.0::c001", "GS-A::v7.7::c001", "GS-B::v1.0::c001", "GS-B::v0.9::c001", "GS-B::v7.7::c001", "GS-CLOSED::v1.0::c001",
+                       "GS-HR::v0.9::c001", "GS-HR::v0.8::c001", "GS-HR::v2.0::c001", "GS-HR::v7.7::c001", "GS-OWNED::v1.0::c001"]
+            api.ctx = user(uid=HR, dept="HR")
+            other = await received(owner, FIN, [("GS-A::v1.0::c001", uuid4(), "A")])  # 남이 받은 답변의 번호
+            own = await received(owner, HR, [(*mine, "B")])
+            seen = {}
+            async with http(api.app) as client:
+                for linked in (None, own, other):
+                    for guess in guesses:
+                        before = await owner.fetchval(LINES)
+                        asked.clear()
+                        body = {"feedback_type": "error_report", "question": "질문", "answer": "답변 글", "cited_chunk_ids": [mine[0], guess, guess], "answer_trace_id": linked}
+                        sent = await client.post("/api/v1/feedback", json=body)
+                        queries, feedback_id = tuple(asked), sent.json()["feedback_id"]
+                        await owner.execute("UPDATE answer_feedback SET created_at = $2 WHERE feedback_id = $1", UUID(feedback_id), STAMP)
+                        replies = [sent, await client.get(BASE + feedback_id), await client.get("/admin/v1/feedback")]
+                        await later.drain()
+                        written = await owner.fetchval(LINES) - before
+                        await owner.execute("DELETE FROM answer_feedback WHERE feedback_id = $1", UUID(feedback_id))
+                        texts = [r.text.replace(feedback_id, "ID").replace(r.json()["trace_id"], "TRACE") for r in replies]
+                        assert [r.status_code for r in replies] == [201, 200, 200] and mine[0] in texts[1] and mine[0] in texts[2]
+                        seen[linked, guess] = (texts, queries, written)
+                    assert [guess for guess in guesses if seen[linked, guess] != seen[linked, guesses[0]]] == [], linked
+                only = [(await client.post("/api/v1/feedback", json={"feedback_type": "like", "question": "질문", "cited_chunk_ids": [guess]})).json()["feedback_id"] for guess in guesses]
+                assert {(await client.get(BASE + feedback_id)).status_code for feedback_id in only} == {404}  # 소관 문서의 신고로도 뜨지 않음
 
     asyncio.run(run())

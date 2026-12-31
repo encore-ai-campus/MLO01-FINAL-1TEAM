@@ -99,13 +99,45 @@ def test_the_response_stops_waiting_when_the_database_does_not_answer(caplog, mo
     assert alarms(caplog) == [("감사 로그를 쓰지 못함 action=qa_answer TimeoutError", "TimeoutError")]
 
 
-@pytest.mark.parametrize("takes, lost", [(0.01, 0), (60, 6)])
-def test_shutdown_reports_how_many_writes_were_lost(caplog, takes, lost):
+def shutdown_lines(caplog):
+    return [(r.trace_id, r.getMessage(), r.code) for r in caplog.records if getattr(r, "event", None) == "audit.write_failed"]
+
+
+def test_shutdown_names_every_request_whose_record_was_lost(caplog):
+    """22차 회신 1-1: 감사를 쓰지 못하면 "운영 로그에 `trace_id`로 보완 기록". 앱을 끌 때도 요청마다 한 줄."""
     async def go():
         pool = Pool()
-        for _ in range(6):  # 넷은 쓰는 중, 둘은 자리를 기다림
-            write(pool, "qa_answer", takes)
+        write(pool, "login", takes=0.01)  # 제때 쓴 것은 알리지 않음
+        for n in range(5):  # 셋은 쓰는 중, 둘은 자리를 기다림(앞의 하나가 끝나면 하나 더 씀)
+            later.write_later(pool, "doc_view", f"doc-{n}", lambda conn: asyncio.sleep(60))
+        for action in ("acl_denied", "qa_answer"):  # 한 요청이 둘을 잃음
+            later.write_later(pool, action, "qa-1", lambda conn: asyncio.sleep(60))
         await later.drain(0.2)
-        assert len(pool.written) == 6 - lost and not pool.free.locked()
+        assert pool.written == ["login"] and not pool.free.locked() and not later._pending
     run(go)
-    assert alarms(caplog) == ([(f"앱이 끝날 때까지 감사 로그를 쓰지 못함 {lost}건", "SHUTDOWN")] if lost else [])
+    message = "앱이 끝날 때까지 감사 로그를 쓰지 못함 action=%s"
+    assert sorted(shutdown_lines(caplog)) == [
+        *((f"doc-{n}", message % "doc_view", "SHUTDOWN") for n in range(5)), ("qa-1", message % "acl_denied,qa_answer", "SHUTDOWN")]
+
+
+def test_kinds_lost_by_one_request_are_named_in_the_order_they_were_left(caplog):
+    kinds = [f"kind-{n}" for n in (3, 0, 7, 5, 1, 6, 2, 4)]  # 여덟이면 차례를 정하지 않은 채로 우연히 맞기 어려움
+
+    async def go():
+        for kind in kinds:
+            later.write_later(Pool(), kind, "qa-1", lambda conn: asyncio.sleep(60))
+        await later.drain(0.05)
+    run(go)
+    (line,) = shutdown_lines(caplog)
+    assert line[1].endswith("action=" + ",".join(kinds))
+
+
+def test_shutdown_is_quiet_when_everything_was_written(caplog):
+    async def go():
+        pool = Pool()
+        for _ in range(6):
+            write(pool, "qa_answer", 0.01)
+        await later.drain(0.2)
+        assert len(pool.written) == 6
+    run(go)
+    assert shutdown_lines(caplog) == []

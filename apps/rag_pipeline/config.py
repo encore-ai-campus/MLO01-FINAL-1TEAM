@@ -13,6 +13,7 @@ DEFAULT_DB_POOL_MAX_SIZE = 5  # 워커가 함께 쓰는 연결 수(worker.main).
 DEFAULT_S3_CONNECT_TIMEOUT_S = 5.0
 DEFAULT_S3_READ_TIMEOUT_S = 15.0
 DEFAULT_S3_IO_TIMEOUT_S = 30.0
+S3_ATTEMPTS = 5  # 저장 한 번의 시도 수(재시도 포함). 아래의 가장 긴 시간을 셈하므로 환경 변수 `AWS_MAX_ATTEMPTS` 를 따르지 않음
 DEFAULT_ARCHIVE_IO_TIMEOUT_S = 10.0
 DEFAULT_AUTH_TIMEOUT_S = 3.0
 DEFAULT_WORKER_POLL_S = 1.0
@@ -82,6 +83,7 @@ class Config:
     worker_plan_retries: int = DEFAULT_WORKER_PLAN_RETRIES
     worker_retry_delays_s: tuple[int, ...] = DEFAULT_WORKER_RETRY_DELAYS_S
     embed_batch_size: int = DEFAULT_EMBED_BATCH_SIZE
+    embed_reference_path: str = ""   # 임베딩 모델의 기준 파일. 비우면 패키지 안 KURE-v3 의 값(`rag_shared/embed_check.py`)
     reconcile_period_s: float = DEFAULT_RECONCILE_PERIOD_S
     reconcile_stale_minutes: int = DEFAULT_RECONCILE_STALE_MINUTES
     sse_poll_s: float = DEFAULT_SSE_POLL_S
@@ -122,6 +124,12 @@ class Config:
         ):
             if isinstance(value, bool) or not 0 < value < math.inf:  # nan 은 비교가 거짓이라 여기서 걸림
                 raise ValueError(f"{name}: 0 보다 큰 유한한 값이어야 합니다 ({value})")
+        # 저장 한 번의 가장 긴 시간 = 시도 5번 × (연결 + TLS 악수 + 보내기(둘의 제한은 연결과 같음) + 100-continue 기다림 1초 + 응답)
+        # + 시도 사이 1 + 2 + 4 + 8초. 기본값이면 170초
+        longest_put_s = S3_ATTEMPTS * (3 * self.s3_connect_timeout_s + 1 + self.s3_read_timeout_s) + 15
+        if longest_put_s >= self.reconcile_stale_minutes * 60:  # 돌고 있는 저장을 대조가 포기함
+            raise ValueError(f"PIPE_S3_READ_TIMEOUT_S · PIPE_S3_CONNECT_TIMEOUT_S: 저장 한 번이 길어야 {longest_put_s:g}초라"
+                             f" RECONCILE_STALE_MINUTES({self.reconcile_stale_minutes}분)보다 짧아야 합니다")
         if (not isinstance(self.worker_retry_delays_s, tuple) or not self.worker_retry_delays_s
                 or any(isinstance(d, bool) or not isinstance(d, (int, float)) or not 0 < d < math.inf
                        for d in self.worker_retry_delays_s)):
@@ -174,6 +182,7 @@ class Config:
                    worker_plan_retries=number("WORKER_PLAN_RETRIES", int, cls.worker_plan_retries),
                    worker_retry_delays_s=_parse_retry_delays("WORKER_RETRY_DELAYS_S", e("WORKER_RETRY_DELAYS_S"), cls.worker_retry_delays_s),
                    embed_batch_size=number("EMBED_BATCH_SIZE", int, cls.embed_batch_size),
+                   embed_reference_path=e("EMBED_REFERENCE_PATH", ""),
                    reconcile_period_s=number("RECONCILE_PERIOD_S", float, cls.reconcile_period_s),
                    reconcile_stale_minutes=number("RECONCILE_STALE_MINUTES", int, cls.reconcile_stale_minutes),
                    sse_poll_s=number("PIPE_SSE_POLL_S", float, cls.sse_poll_s))

@@ -9,7 +9,7 @@ from typing import Annotated
 
 from pydantic import Field, StrictInt, model_validator
 
-from rag_shared.policy.permission import PolicyModel
+from rag_shared.policy.who import PolicyModel
 
 INT_MAX = 999_999_999  # fn_setting_is_int 는 9자리까지
 # 본문은 앱이 메모리에 다 올려 끝을 둠(앞단 프록시와 맞춤). 하한은 이 설정을 고치는 PUT 본문이 막히지 않는 크기

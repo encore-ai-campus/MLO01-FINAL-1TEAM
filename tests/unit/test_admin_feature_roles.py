@@ -6,7 +6,8 @@ from uuid import UUID
 
 import pytest
 
-from rag_api.adapters.rest.deps import feedback_review_scope, require_feature, require_review_manager
+from readers import default_reader
+from rag_api.adapters.rest.deps import feedback_review_scope, require_doc_admin, require_doc_manager, require_feature, require_review_manager
 from rag_api.contracts.feedback_review import ReviewListQuery
 from rag_api.feedback import detail, export
 from rag_api.feedback.review import _page_query, review_scope
@@ -33,12 +34,21 @@ def status(coro):
     return 200
 
 
+def test_the_company_administrator_is_in_every_feature_without_being_written():
+    off = parse_setting("admin_features", {"audit_logs": {"roles": []}, "ontology": {"roles": []}, "golden_export": {"roles": []}, "feedback_review": {"roles": {}}})
+    company_admin = ctx("COMPANY_ADMIN", None)
+    assert feedback_review_scope(request(off), company_admin) == "all" and status(require_review_manager(request(off), company_admin)) == 200
+    assert [status(require_feature(name)(request(off), company_admin)) for name in ("audit_logs", "ontology", "golden_export")] == [200] * 3
+    assert [status(ask(company_admin)) for ask in (require_doc_manager, require_doc_admin)] == [200] * 2
+    assert [status(ask(ctx("DIVISION_HEAD"))) for ask in (require_doc_manager, require_doc_admin)] == [403] * 2
+
+
 def test_review_manager_default_matches_the_old_role_tuple():
     req = request()
     assert [status(require_review_manager(req, ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE")] == [200, 200, 403, 403]
     assert status(require_review_manager(req, ctx("DEPT_MANAGER", None))) == 503  # own_dept 인데 주 부서 없음
     assert status(require_review_manager(req, ctx("ADMIN", None))) == 200
-    assert [feedback_review_scope(req, r) for r in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE")] == ["all", "own_dept", None]
+    assert [feedback_review_scope(req, ctx(r)) for r in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE")] == ["all", "own_dept", None]
 
 
 def test_review_manager_follows_the_setting_not_role_names():
@@ -46,7 +56,7 @@ def test_review_manager_follows_the_setting_not_role_names():
                                                                                   "EMPLOYEE": {"scope": "own_dept"}}}}))
     assert [status(require_review_manager(req, ctx(r))) for r in ("ADMIN", "DEPT_MANAGER", "EMPLOYEE")] == [200, 403, 200]
     assert status(require_review_manager(req, ctx("EMPLOYEE", " "))) == 503
-    assert feedback_review_scope(req, "EMPLOYEE") == "own_dept"
+    assert feedback_review_scope(req, ctx("EMPLOYEE")) == "own_dept"
 
 
 def test_review_list_narrows_by_the_setting_scope_not_role_names():
@@ -56,9 +66,9 @@ def test_review_list_narrows_by_the_setting_scope_not_role_names():
         sql, args = _page_query(ReviewListQuery(), asyncio.run(review_scope(Conn(), ctx(role), scope)))
         return "d.dept_owner = $" in sql and "FIN" in args
 
-    assert [narrowed(r, feedback_review_scope(req, r)) for r in ("EMPLOYEE", "ADMIN")] == [True, True]
-    assert narrowed("ADMIN", feedback_review_scope(request(), "ADMIN")) is False  # 기본값 ADMIN all
-    assert narrowed("DEPT_MANAGER", feedback_review_scope(request(), "DEPT_MANAGER")) is True
+    assert [narrowed(r, feedback_review_scope(req, ctx(r))) for r in ("EMPLOYEE", "ADMIN")] == [True, True]
+    assert narrowed("ADMIN", feedback_review_scope(request(), ctx("ADMIN"))) is False  # 기본값 ADMIN all
+    assert narrowed("DEPT_MANAGER", feedback_review_scope(request(), ctx("DEPT_MANAGER"))) is True
 
 
 class Conn:
@@ -94,13 +104,13 @@ def test_detail_and_export_narrow_by_the_setting_scope_not_role_names():
     def detail_narrowed(role, scope):
         conn = Conn()
         with pytest.raises(ApiError):  # 행 없음 → 404
-            asyncio.run(detail.load(conn, UUID(int=1), detail.Caller(ctx(role), {}, "t", None, scope, DEFAULTS["feedback_policy"], ())))
+            asyncio.run(detail.load(conn, UUID(int=1), detail.Caller(default_reader(ctx(role)), {}, "t", None, scope, DEFAULTS["feedback_policy"], (), (), split=lambda version: {})))
         return "d.dept_owner = $" in conn.sql and "FIN" in conn.args
 
-    assert detail_narrowed("ADMIN", feedback_review_scope(req, "ADMIN")) is True
-    assert detail_narrowed("ADMIN", feedback_review_scope(request(), "ADMIN")) is False
-    assert detail_narrowed("DEPT_MANAGER", feedback_review_scope(request(), "DEPT_MANAGER")) is True
-    where = export._window(asyncio.run(review_scope(Conn(), ctx("ADMIN"), feedback_review_scope(req, "ADMIN"))), None, None)
+    assert detail_narrowed("ADMIN", feedback_review_scope(req, ctx("ADMIN"))) is True
+    assert detail_narrowed("ADMIN", feedback_review_scope(request(), ctx("ADMIN"))) is False
+    assert detail_narrowed("DEPT_MANAGER", feedback_review_scope(request(), ctx("DEPT_MANAGER"))) is True
+    where = export._window(asyncio.run(review_scope(Conn(), ctx("ADMIN"), feedback_review_scope(req, ctx("ADMIN")))), None, None)
     assert "d.dept_owner = $" in where.text and "FIN" in where.args
 
 

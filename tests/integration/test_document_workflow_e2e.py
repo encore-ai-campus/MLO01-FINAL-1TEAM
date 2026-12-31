@@ -488,7 +488,7 @@ def test_reconcile_requires_review_and_worker_pending_race_and_dept_owner_guard(
 
 
 def test_dept_manager_with_cross_dept_designated_reviewer_cannot_manage_other_dept(tokenizer):
-    """P1-1 회귀: 타 부서(ENG) 지정 검수자로 등재된 FIN DEPT_MANAGER는 ENG 비검수·관리 6종이 차단되고 pending_review 검수만 허용."""
+    """P1-1 회귀: 타 부서(ENG) 지정 검수자로 등재된 FIN DEPT_MANAGER는 ENG 비검수·관리 6종이 차단되고, 재무팀에도 열린 문서의 pending_review 검수만 허용."""
 
     async def go(s3, raw):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=3) as pipe_pool, role_pool(db, "rag_app") as app_pool:
@@ -519,7 +519,7 @@ def test_dept_manager_with_cross_dept_designated_reviewer_cannot_manage_other_de
 
             async with http(pipe_app) as pclient, http(api_app) as aclient:
                 # 1. ENG published B-grade ojt_guide (no pending_review) + ENG draft ojt_guide (rejected, no pending_review)
-                pub_md = _md("IT-ENG-941", title="개발 게시 OJT", doc_type="ojt_guide", dept="ENG", allowed="ENG", level="B")
+                pub_md = _md("IT-ENG-941", title="개발 게시 OJT", doc_type="ojt_guide", dept="ENG", allowed="ENG, FIN", level="B")
                 assert (await pclient.post(UPLOAD, data={"mode": "new"}, files={"file": ("p.md", pub_md.encode(), "text/markdown")},
                                            headers=_as("admin"))).status_code == 202
                 await one(w, pipe_pool)
@@ -547,11 +547,11 @@ def test_dept_manager_with_cross_dept_designated_reviewer_cannot_manage_other_de
                 assert (await aclient.post(f"{DOCS}/IT-ENG-941/expire", json={"reason": "차단"}, headers=_as("fin_mgr"))).status_code == 404
                 assert (await aclient.post(f"{DOCS}/IT-ENG-941/extend", json={"effective_to": "2028-12-31"}, headers=_as("fin_mgr"))).status_code == 404
                 assert (await aclient.post(f"{DOCS}/IT-ENG-941/verify", headers=_as("fin_mgr"))).status_code == 404
-                assert (await aclient.put(f"{DOCS}/IT-ENG-941/discoverable", json={"is_discoverable": True}, headers=_as("fin_mgr"))).status_code == 404
+                assert (await aclient.put(f"{DOCS}/IT-ENG-941/discoverable", json={"is_discoverable": True}, headers=_as("fin_mgr"))).status_code == 403  # 기본으로 시스템 관리자만
                 assert (await aclient.post(f"{DOCS}/IT-ENG-942/abandon", json={"reason": "차단"}, headers=_as("fin_mgr"))).status_code == 404
 
                 # 2. Add a rejected version + a new pending_review version on IT-ENG-941
-                rev_rej_md = _md("IT-ENG-941", title="개발 게시 OJT", doc_type="ojt_guide", dept="ENG", allowed="ENG", level="B",
+                rev_rej_md = _md("IT-ENG-941", title="개발 게시 OJT", doc_type="ojt_guide", dept="ENG", allowed="ENG, FIN", level="B",
                                  body="## 제1조\n반려될 1차 개정.\n")
                 assert (await pclient.post(UPLOAD, data={"mode": "new_version", "doc_id": "IT-ENG-941"},
                                            files={"file": ("r1.md", rev_rej_md.encode(), "text/markdown")},
@@ -559,9 +559,9 @@ def test_dept_manager_with_cross_dept_designated_reviewer_cannot_manage_other_de
                 await one(w, pipe_pool)
                 v_rej = (await versions(owner, "IT-ENG-941"))["v1.1"]["version_id"]
                 assert (await aclient.post(f"{DOCS}/IT-ENG-941/versions/{v_rej}/reject", json={"reason": "관리자 반려 사유"},
-                                           headers=_as("admin"))).status_code == 200
+                                           headers=_as("fin_mgr"))).status_code == 200
 
-                rev_ok_md = _md("IT-ENG-941", title="개발 게시 OJT", doc_type="ojt_guide", dept="ENG", allowed="ENG", level="B",
+                rev_ok_md = _md("IT-ENG-941", title="개발 게시 OJT", doc_type="ojt_guide", dept="ENG", allowed="ENG, FIN", level="B",
                                 body="## 제1조\n승인될 2차 개정.\n")
                 assert (await pclient.post(UPLOAD, data={"mode": "new_version", "doc_id": "IT-ENG-941"},
                                            files={"file": ("r2.md", rev_ok_md.encode(), "text/markdown")},

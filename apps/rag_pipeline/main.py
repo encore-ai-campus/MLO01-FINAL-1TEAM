@@ -11,7 +11,7 @@ import os
 from contextlib import AsyncExitStack, asynccontextmanager
 
 import asyncpg
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from rag_pipeline import ingestion, internal_sync
 from rag_pipeline.auth import app_session_client, https_origin, pipeline_auth_context
@@ -30,6 +30,7 @@ from rag_shared.policy_settings.upload_review_permissions import UploadReviewPer
 from rag_shared.request_limits import RequestLimitsMiddleware
 
 log = logging.getLogger(__name__)
+FORMAT_ERRORS = frozenset({400, 413, 415, 422})
 
 
 async def _refresh_settings(app: FastAPI, pool, every_s: float) -> None:
@@ -100,6 +101,14 @@ async def lifespan(app: FastAPI):
         await pool.close()
 
 
+def _log_rejected_upload(request: Request, http_status: int, codes: list[str]) -> None:
+    """올린 것이 형식 검사에 걸리면 운영 로그에 한 줄. 감사에는 남기지 않음(16차 회신 2절 #1)."""
+    path = request.scope["path"].removeprefix(request.scope.get("root_path", ""))
+    if path == ingestion.router.prefix and http_status in FORMAT_ERRORS:
+        log.info("올린 것을 받지 않음(%d)", http_status,
+                 extra={"event": "ingest.rejected", "trace_id": ingestion.trace_id(request), "code": " ".join(codes)})
+
+
 def create_app(
     *,
     auth_resolver: AuthResolver | None = None,
@@ -112,7 +121,7 @@ def create_app(
         app.state.upload_review_policy = upload_review_policy
     app.include_router(ingestion.router)
     app.include_router(internal_sync.router)
-    install_error_handlers(app, ingestion.trace_id)
+    install_error_handlers(app, ingestion.trace_id, on_error=_log_rejected_upload)
     install_auth_resolver(app, auth_resolver or pipeline_auth_context)
     generate = app.openapi
 

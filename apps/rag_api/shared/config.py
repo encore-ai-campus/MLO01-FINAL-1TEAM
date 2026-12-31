@@ -37,6 +37,7 @@ class Config:
     # 토크나이저 파일. 서버·파이프라인은 없으면 시작하지 않음(계약 3.4). 조각 길이 확인에는 파이프라인·시드만 씀
     embed_tokenizer_path: str = ""
     embed_tokenizer_sha256: str = KURE_V3_TOKENIZER_SHA256  # 그 파일의 기대 SHA-256(다르면 시작하지 않음, 계약 3.4). 모델을 바꿀 때 함께 바꿈
+    embed_reference_path: str = ""  # 임베딩 모델의 기준 파일. 비우면 패키지 안 KURE-v3 의 값(`rag_shared/embed_check.py`). 모델을 바꿀 때 함께 바꿈
     embed_max_tokens: int = 1024  # 임베딩 입력 상한(`passage: ` 포함). 바꾸면 조각을 다시 쪼개야 함(3.5)
     vector_channel_enabled: bool = True
     ontology_expansion_enabled: bool = False
@@ -59,7 +60,6 @@ class Config:
     graph_max_edges: int = 256  # 그래프 탐색 수집 간선 총량 상한
     graph_frontier_limit: int = 32  # Hop 당 프런티어 정점 상한
     graph_timeout_ms: int = 2000  # 그래프 탐색 SQL statement_timeout(ms)
-    graph_path_acl_enabled: bool = False  # 경로 단위 ACL(P0-1, 결정 2 (나): Phase 2A 기본 False)
     graph_backend: str = "pg"  # 그래프 저장소 백엔드: 'pg' 또는 'age'
     age_graph_name: str = DEFAULT_AGE_GRAPH_NAME  # Apache AGE 그래프 이름(^[a-z_][a-z0-9_]{0,62}$)
     result_top_n: int = 20

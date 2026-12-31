@@ -20,6 +20,7 @@ from test_pipeline_management import enqueue, one, prepare, tokenizer
 from test_pipeline_worker import CountingEmbedder
 from test_retrieve import REQUESTERS, cfg
 
+from readers import default_reader
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.pg_backend import build_pg_search
 from rag_api.knowledge_engine.types import RetrievalQuery
@@ -80,6 +81,7 @@ def test_search_and_answer_recover_within_one_round_however_the_term_changed(sce
     async def go(db, pipe):
         owner, call = db.owner, caller(db, monkeypatch, capsys)
         await prepare(owner)
+        await apply_increment(owner, "20261209_01_review_task_update_grant")
         await apply_increment(owner, "20261221_01_rag_app_feedback_ontology_update")
         await ontology_admin._seed(owner)
         await owner.execute("DELETE FROM ontology_concept")
@@ -93,7 +95,7 @@ def test_search_and_answer_recover_within_one_round_however_the_term_changed(sce
                 """(키워드로 찾은 문서, 답변 가능). 서버가 몇 초마다 하는 사전 읽기 · 통계 읽기를 한 뒤."""
                 await ontology.reload_if_changed(owner)
                 bundle = build_pg_search(app, FakeEmbedder(), cfg())
-                found = await bundle.engine.retrieve(RetrievalQuery(QUESTION, gate=Gate.READ), REQUESTERS["hr"], today=today_kst())
+                found = await bundle.engine.retrieve(RetrievalQuery(QUESTION, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=today_kst())
                 await term_stats.refresh(bundle.keyword)
                 lacking = term_stats.insufficient(found, tokenize_ko(QUESTION), term_stats.current(), cfg(insufficient_cosine_min=0.0))
                 return sorted({c.doc.doc_id for c in found.chunks if c.bm25}), not lacking
@@ -116,7 +118,7 @@ def test_search_and_answer_recover_within_one_round_however_the_term_changed(sce
 
             def access(level, depts):
                 return sent(documents.patch(f"{DOCS}/CARD-SRC/acl", json={"security_level": level, "allowed_depts": depts, "reason": "시험"},
-                                            headers=_as("admin")))
+                                            headers=_as("company_admin")))
             every, others = ["CARD-B", "CARD-C", "CARD-SRC"], ["CARD-B", "CARD-C"]
             assert await follow_dictionary(pipe) == 0 and await look() == (every, True)
             await terms.post(CONCEPTS, json={"concept_id": "CON-2", "canonical_term": "업무추진카드", "description": "d"})
@@ -446,6 +448,7 @@ def test_everything_that_touches_the_dictionary_at_once(scenario, tokenizer, mon
     async def go(db, pipe):
         owner = db.owner
         await prepare(owner)
+        await apply_increment(owner, "20261209_01_review_task_update_grant")
         await apply_increment(owner, "20261221_01_rag_app_feedback_ontology_update")
         await ontology_admin._seed(owner)
         await owner.execute("DELETE FROM ontology_concept")

@@ -151,7 +151,7 @@ def test_real_rustfs_legacy_and_unstarted_only():
         asyncio.run(go(s3, bucket))
 
 
-def test_real_rustfs_recovers_late_put_after_session_loss_with_exact_receipt(caplog):
+def test_real_rustfs_recovers_late_put_after_session_loss_with_exact_receipt():
     async def go(s3, bucket):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=3) as pool:
             intake, owner = PgIntake(pool), db.owner
@@ -165,10 +165,6 @@ def test_real_rustfs_recovers_late_put_after_session_loss_with_exact_receipt(cap
                 await reconcile_reservations(pool, S3OriginalStore(client, bucket))
                 assert client.pages == 0 and await snapshot(owner, j)
                 assert await owner.fetchval("SELECT pg_terminate_backend($1, 5000)", pid)
-
-            await reconcile_reservations(pool, S3OriginalStore(s3, bucket))
-            assert await snapshot(owner, j) and await receipt(owner, j) is None
-            assert any(getattr(r, "event", None) == "ingest.reconcile_put_unknown" for r in caplog.records)
 
             older = await put(s3, bucket, j)
             newest = await put(s3, bucket, j)

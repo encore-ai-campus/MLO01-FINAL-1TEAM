@@ -9,7 +9,7 @@ from rag_shared.policy_settings import DEFAULTS, KEYS, parse_setting
 def test_registry_lists_optional_keys_with_defaults():
     assert list(KEYS) == ["upload_review_permissions", "admin_features", "feedback_policy", "input_pii_policy",
                           "ontology_policy", "retention_policy", "request_limits", "qa_history", "document_review_cycle", "document_terms",
-                          "law_sync", "upload_formats", "answer_record", "document_permissions"]
+                          "law_sync", "upload_formats", "answer_record", "document_permissions", "document_view_permissions", "roles", "account_permissions"]
     assert set(DEFAULTS) == set(KEYS)
     for key, model in KEYS.items():
         assert isinstance(DEFAULTS[key], model)
@@ -38,17 +38,17 @@ def test_defaults_match_current_behavior():
     assert DEFAULTS["answer_record"].model_dump(mode="json") == {"mode": "all", "pending_hours": 24, "keep_days": 90}
     # 규칙의 칸이 늘면 여기서 실패함: 뒤 단계의 칸은 그 단계의 키의 하위 모델에만 더함(옛 앱이 저장된 값을 못 읽음)
     every = {"doc_types": ["official_policy", "standard_template", "ojt_guide", "benchmark_reference"], "security_levels": ["A", "B", "C", "D"]}
-    states = ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify", "set_discoverable"]
+    states = ["browse", "view_rejections", "abandon", "unpublish", "extend", "expire", "verify"]
     assert DEFAULTS["document_permissions"].model_dump(mode="json") == {"rules": [
         {"who": {"roles": ["ADMIN"], "depts": ["*"], "users": ["*"]}, "scope": "all", **every,
-         "actions": [*states, "rollback", "reactivate", "update_acl", "change_owner"]},
+         "actions": [*states, "set_discoverable", "rollback", "reactivate", "update_acl", "change_owner"]},
         {"who": {"roles": ["DEPT_MANAGER"], "depts": ["*"], "users": ["*"]}, "scope": "own_dept", **every, "actions": states}]}
 
 
-FORMATS = {"allowed": ["md", "docx", "hwpx", "pdf"], "review": ["docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60}
+FORMATS = {"allowed": ["md", "docx", "hwpx", "pdf"], "max_pages": 300, "timeout_seconds": 60}
 
 
-@pytest.mark.parametrize("change", [{"allowed": ["md"], "review": []}, {"review": ["md"]}, {"max_pages": 1, "timeout_seconds": 5},
+@pytest.mark.parametrize("change", [{"allowed": ["md"]}, {"allowed": ["pdf", "md"]}, {"max_pages": 1, "timeout_seconds": 5},
                                     {"max_pages": 600, "timeout_seconds": 300}])
 def test_upload_formats_accepts_the_ends_and_markdown_only(change):
     assert parse_setting("upload_formats", FORMATS | change).model_dump(mode="json") == FORMATS | change
@@ -56,8 +56,8 @@ def test_upload_formats_accepts_the_ends_and_markdown_only(change):
 
 @pytest.mark.parametrize("raw", [
     *({k: v for k, v in FORMATS.items() if k != name} for name in FORMATS), FORMATS | {"typo": 1},
-    FORMATS | {"allowed": ["docx", "hwpx", "pdf"]}, FORMATS | {"allowed": ["md"]}, FORMATS | {"allowed": ["md", "md"], "review": []},
-    FORMATS | {"allowed": ["md", "hwp"], "review": []}, FORMATS | {"review": ["pdf", "pdf"]}, FORMATS | {"review": None},
+    FORMATS | {"allowed": ["docx", "hwpx", "pdf"]}, FORMATS | {"allowed": []}, FORMATS | {"allowed": ["md", "md"]},
+    FORMATS | {"allowed": ["md", "hwp"]}, FORMATS | {"review": []}, FORMATS | {"review": ["pdf"]},
     *(FORMATS | {"max_pages": v} for v in (0, 601, "300", 300.0)), *(FORMATS | {"timeout_seconds": v} for v in (4, 301, True))])
 def test_upload_formats_rejects_what_the_db_check_rejects(raw):
     with pytest.raises(ValidationError):
@@ -65,18 +65,25 @@ def test_upload_formats_rejects_what_the_db_check_rejects(raw):
 
 
 RULE = {"doc_types": ["official_policy"], "chapters": ["ch01"], "months": 12}
-CYCLE = {"default_months": 6, "rules": [RULE], "expiry_notice_days": 30}
+OLD_CYCLE = {"default_months": 6, "rules": [RULE], "expiry_notice_days": 30}  # `doc_types` · `include_packs` 칸이 생기기 전에 저장한 값
+CYCLE = {"doc_types": ["official_policy", "ojt_guide", "standard_template"], "include_packs": False, **OLD_CYCLE}
+
+
+def test_a_review_cycle_saved_before_the_document_types_and_packs_reads_as_the_default():
+    assert parse_setting("document_review_cycle", OLD_CYCLE) == parse_setting("document_review_cycle", CYCLE) == DEFAULTS["document_review_cycle"]
 
 
 @pytest.mark.parametrize("change", [
     {"default_months": 1, "expiry_notice_days": 1, "rules": []}, {"default_months": 120, "expiry_notice_days": 365},
-    {"rules": [RULE | {"chapters": []}, RULE | {"doc_types": ["ojt_guide", "benchmark_reference"], "months": 1}]}])
+    {"include_packs": True}, {"rules": [RULE | {"chapters": []}, RULE | {"doc_types": ["ojt_guide", "benchmark_reference"], "months": 1}]}])
 def test_review_cycle_accepts_the_ends_and_a_rule_for_a_whole_document_type(change):
     assert parse_setting("document_review_cycle", CYCLE | change).model_dump(mode="json") == CYCLE | change
 
 
 @pytest.mark.parametrize("raw", [
-    *({k: v for k, v in CYCLE.items() if k != name} for name in CYCLE),  # 빠진 칸을 기본으로 채우지 않음
+    *({k: v for k, v in CYCLE.items() if k != name} for name in OLD_CYCLE),  # 빠진 칸을 기본으로 채우지 않음
+    *(CYCLE | {"doc_types": v} for v in ([], None, ["law"], "ojt_guide", ["ojt_guide", "ojt_guide"])),
+    *(CYCLE | {"include_packs": v} for v in (None, 1, "true")),
     *(CYCLE | {"rules": [{k: v for k, v in RULE.items() if k != name}]} for name in RULE),
     CYCLE | {"typo": 1}, CYCLE | {"rules": [RULE | {"typo": 1}]}, CYCLE | {"rules": RULE}, CYCLE | {"rules": None},
     *(CYCLE | {"default_months": v} for v in (0, 121, 6.0, "6", True, None)),
@@ -130,7 +137,7 @@ def test_retention_stores_plain_integers_for_every_field():
 
 @pytest.mark.parametrize("key, value", [
     ("admin_features", {"audit_logs": {"roles": []}, "golden_export": {"roles": ["ADMIN", "DEPT_MANAGER"]},
-                        "feedback_review": {"roles": {"ADMIN": {"scope": "all"}, "EMPLOYEE": {"scope": "own_dept"}}}}),
+                        "feedback_review": {"roles": {"ADMIN": {"scope": "all"}, "AUDITOR": {"scope": "all"}, "EMPLOYEE": {"scope": "own_dept"}}}}),
     ("feedback_policy", {"transitions": {"open": ["resolved"]}, "final_states": ["resolved"], "golden_export_levels": ["D"]}),
     ("input_pii_policy", {"block_types": [*sorted(PII_BLOCK), "phone_number"], "mask_types": ["salary"]}),
     ("ontology_policy", {"create_defaults": {"term_type": "policy", "security_level": "D"},
@@ -142,11 +149,19 @@ def test_changed_values_are_accepted(key, value):
 
 
 @pytest.mark.parametrize("key, value", [
-    # 1.2 저장 거부 넷
+    ("account_permissions", {}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["COMPANY_ADMIN"]}, "roles": ["*"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["COMPANY_ADMIN"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": []}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*", "EMPLOYEE"]}]}),
+    ("account_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["EMPLOYEE", "EMPLOYEE"]}]}),
+    # 행 거르기가 없는 둘은 시스템 관리자만, 전사 관리자는 적지 않음
     ("admin_features", {"audit_logs": {"roles": ["DEPT_MANAGER"]}}),
     ("admin_features", {"ontology": {"roles": ["ADMIN", "DEPT_MANAGER"]}}),
-    ("admin_features", {"feedback_review": {"roles": {"EMPLOYEE": {"scope": "all"}}}}),
-    ("admin_features", {"feedback_review": {"roles": {"ADMIN": {"scope": "all"}, "NEW_HIRE": {"scope": "all"}}}}),
+    ("admin_features", {"audit_logs": {"roles": ["COMPANY_ADMIN"]}}),
+    ("admin_features", {"feedback_review": {"roles": {"COMPANY_ADMIN": {"scope": "own_dept"}}}}),
+    ("admin_features", {"golden_export": {"roles": ["COMPANY_ADMIN"]}}),
+    ("ontology_policy", {"change_requests": {"roles": ["COMPANY_ADMIN"]}}),
     ("admin_features", {"golden_export": {"roles": ["ADMIN", "ADMIN"]}}),
     ("admin_features", {"unknown": {}}),
     # 1.1 C8 · C9

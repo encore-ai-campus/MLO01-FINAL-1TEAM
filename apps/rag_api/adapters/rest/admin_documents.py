@@ -61,7 +61,7 @@ async def admin_list_documents(request: Request, response: Response, filters: An
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: None, 403: _DOC_REVIEW_403,
-                    404: "NOT_FOUND: 없는 복원 작업, 권한 범위 밖 작업 또는 열람 권한 없는 A급 문서 작업",
+                    404: "NOT_FOUND: 없는 복원 작업, 권한 범위 밖 작업 또는 볼 수 없는 문서 작업",
                     422: None, 500: None, 503: None,
                 }),
             })
@@ -77,7 +77,7 @@ async def admin_get_restore_job(request: Request, response: Response, job_id: UU
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: None, 403: _DOC_REVIEW_403,
-                    404: "NOT_FOUND: 없는 문서, 권한 범위 밖 문서 또는 열람 권한 없는 A급 문서",
+                    404: "NOT_FOUND: 없는 문서, 권한 범위 밖 문서 또는 볼 수 없는 문서",
                     422: None, 500: None, 503: None,
                 }),
             })
@@ -94,7 +94,7 @@ async def admin_get_document(request: Request, response: Response, doc_id: DocId
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: None, 403: _DOC_REVIEW_403,
-                    404: "NOT_FOUND: 없는 문서·판, 검수 범위 밖 문서 또는 열람 권한 없는 A급 문서",
+                    404: "NOT_FOUND: 없는 문서·판, 검수 범위 밖 문서 또는 볼 수 없는 문서",
                     409: "REVIEW_VERSION_CHANGED: 대상 판이 이미 검수 대기가 아님",
                     422: None, 500: None, 503: None,
                 }),
@@ -111,7 +111,7 @@ async def admin_get_version_diff(request: Request, response: Response, doc_id: D
                  202: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
                      400: _REASON_400, 401: None, 403: _DOC_REVIEW_403,
-                     404: "NOT_FOUND: 없는 문서·판, 검수 범위 밖 문서 또는 열람 권한 없는 A급 문서",
+                     404: "NOT_FOUND: 없는 문서·판, 검수 범위 밖 문서 또는 볼 수 없는 문서",
                      409: "REVIEW_VERSION_CHANGED: 대상 판이 이미 검수 대기가 아님 · CONFLICT: 진행 중인 복원 작업 상태 경합(RESTORE_RACE) · 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id) · 문서 열람 범위가 대기 판보다 넓음(APPROVAL_ACL_CONFLICT)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
@@ -129,7 +129,7 @@ async def admin_approve_version(request: Request, response: Response, doc_id: Do
                  200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
                      400: _REASON_400, 401: None, 403: _DOC_REVIEW_403,
-                     404: "NOT_FOUND: 없는 문서·판, 검수 범위 밖 문서 또는 열람 권한 없는 A급 문서",
+                     404: "NOT_FOUND: 없는 문서·판, 검수 범위 밖 문서 또는 볼 수 없는 문서",
                      409: "REVIEW_VERSION_CHANGED: 대상 판이 이미 검수 대기가 아님",
                      413: None, 422: None, 500: None, 503: None,
                  }),
@@ -147,7 +147,7 @@ async def admin_reject_version(request: Request, response: Response, doc_id: Doc
                  200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
                      400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
-                     404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖 문서",
+                     404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖이거나 볼 수 없는 문서",
                      409: "CONFLICT: 다듬는 중(draft) 상태가 아님(NOT_DRAFT)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
@@ -165,7 +165,7 @@ async def admin_abandon_document(request: Request, response: Response, doc_id: D
                  200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
                      400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
-                     404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖 문서",
+                     404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖이거나 볼 수 없는 문서",
                      409: "CONFLICT: 내릴 현행 판이 없음(NO_CURRENT)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
@@ -183,7 +183,7 @@ async def admin_unpublish_document(request: Request, response: Response, doc_id:
                  200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
                      400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
-                     404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖 문서",
+                     404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖이거나 볼 수 없는 문서",
                      409: "CONFLICT: 연장할 현행 판이 없음(NO_CURRENT)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
@@ -201,7 +201,7 @@ async def admin_extend_document(request: Request, response: Response, doc_id: Do
                  200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
                      400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
-                     404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖 문서",
+                     404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖이거나 볼 수 없는 문서",
                      409: "CONFLICT: 종료할 현행 판이 없음(NO_CURRENT)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
@@ -219,7 +219,7 @@ async def admin_expire_document(request: Request, response: Response, doc_id: Do
                  200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
                      401: None, 403: _DOC_ADMIN_403,
-                     404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖 문서",
+                     404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖이거나 볼 수 없는 문서",
                      409: "CONFLICT: 확인할 현행 판이 없음(NO_CURRENT)",
                      422: None, 500: None, 503: None,
                  }),
@@ -237,7 +237,7 @@ async def admin_verify_document(request: Request, response: Response, doc_id: Do
                  202: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
                      400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
-                     404: "NOT_FOUND: 없는 문서 또는 소속 밖 A급 문서 · 판",
+                     404: "NOT_FOUND: 없는 문서 또는 볼 수 없는 문서 · 판",
                      409: "CONFLICT: 현행 판이 바뀜(CURRENT_CHANGED), 이전 보관 판 없음(NO_PREVIOUS), 퇴사자 폐기 판(PII_PURGED), 판의 등급 · 열람 부서를 읽을 수 없음(RESTORE_ACL_UNREADABLE), 문서와 판의 열람 부서가 겹치지 않음(RESTORE_ACL_CONFLICT) 또는 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
@@ -254,7 +254,7 @@ async def admin_rollback_version(request: Request, response: Response, doc_id: D
                  202: {"headers": _PRIVATE_NO_STORE_HEADERS},
                  **error_responses({
                      400: _REASON_400, 401: None, 403: _DOC_ADMIN_403,
-                     404: "NOT_FOUND: 없는 문서·판 또는 소속 밖 A급 문서 · 판",
+                     404: "NOT_FOUND: 없는 문서·판 또는 볼 수 없는 문서 · 판",
                      409: "CONFLICT: 활성 판이 있음(HAS_ACTIVE), 보관 판이 아님(NOT_ARCHIVED), 퇴사자 폐기 판(PII_PURGED), 판의 등급 · 열람 부서를 읽을 수 없음(RESTORE_ACL_UNREADABLE), 문서와 판의 열람 부서가 겹치지 않음(RESTORE_ACL_CONFLICT) 또는 내용이 다른 복원 작업 진행 중(RESTORE_IN_PROGRESS, detail.job_id)",
                      413: None, 422: None, 500: None, 503: None,
                  }),
@@ -306,7 +306,7 @@ async def admin_rollback_acl(request: Request, response: Response, doc_id: DocId
                 200: {"headers": _PRIVATE_NO_STORE_HEADERS},
                 **error_responses({
                     401: None, 403: _DOC_ADMIN_403,
-                    404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖 문서",
+                    404: "NOT_FOUND: 없는 문서 또는 부서 관리자의 소관 밖이거나 볼 수 없는 문서",
                     409: "CONFLICT: B급 문서가 아님(NOT_GRADE_B)",
                     413: None, 422: None, 500: None, 503: None,
                 }),

@@ -14,6 +14,7 @@ from integration_accounts import ISOLATED_LOGIN
 from integration_common import apply_increment, fake_vec
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
 
+from readers import default_reader
 from rag_api.audit import later
 from rag_api import main as api_main
 from rag_api.documents import admin as doc_admin
@@ -22,13 +23,14 @@ from rag_api.knowledge_engine.pg_backend import PgKeywordIndex
 from rag_api.settings import ontology
 from rag_api.shared.config import Config
 from rag_pipeline.chunk_history import reconcile_noncurrent_chunks
-from rag_pipeline.review_flags import set_review_flags
 from rag_shared import audit
 from rag_shared.auth_context import AuthContext, get_auth_context
 from rag_shared.current_version import KST, today_kst
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings import parse_setting
+from rag_shared.review_tasks import DocTask, open_task, refresh_flags
 from rag_shared.tokenize import tsv_source
+from rag_shared.version_header import header_or_empty
 
 ADMIN_UID = uuid.UUID(int=2099)
 EMP_UID = uuid.UUID(int=2098)
@@ -49,7 +51,7 @@ def _ctx(uid, role, dept, *, extra=(), status="ACTIVE"):
 
 
 def _header(doc_id, *, dept="FIN", allowed=("ALL_EMP",), level="C", start="2026-01-01",
-            chapter="ch02", review_reason=None):
+            chapter="ch02", review_reason=None, doc_type=None):
     lines = [
         "---",
         f"doc_id: {doc_id}",
@@ -59,6 +61,8 @@ def _header(doc_id, *, dept="FIN", allowed=("ALL_EMP",), level="C", start="2026-
         f"effective_from: {start}",
         f"chapter_id: {chapter}",
     ]
+    if doc_type is not None:
+        lines.append(f"doc_type: {doc_type}")
     if review_reason is not None:
         lines.append(f"review_reason: {review_reason}")
     lines.append("---")
@@ -92,9 +96,16 @@ async def _insert_doc(owner, doc_id, title, *, doc_type="official_policy", pack=
     )
 
 
+async def mark_uploaded(conn, version_id):
+    """이 판을 회사가 올린 판으로: 접수를 만들어 이음."""
+    await conn.execute("WITH i AS (INSERT INTO document_intake (doc_lineage_key, source_type, object_uri, file_hash)"
+                       " VALUES ($1::text, 'official_policy', 's3://raw/' || $1, 'a') RETURNING intake_id)"
+                       " UPDATE document_version SET source_intake_id = i.intake_id FROM i WHERE version_id = $1::uuid", str(version_id))
+
+
 async def _insert_ver(owner, doc_id, tag, status, *, body="# 본문\n내용입니다.\n", head="",
                       start=date(2026, 1, 1), end=None, created_at=None, current=False,
-                      pii_purged=False, chunk_table=None, content_hash=None):
+                      pii_purged=False, chunk_table=None, content_hash=None, uploaded=False):
     vid = uuid.uuid4()
     h = content_hash or ("a" * 64)
     await owner.execute(
@@ -103,6 +114,11 @@ async def _insert_ver(owner, doc_id, tag, status, *, body="# 본문\n내용입�
         " VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, NOW()), CASE WHEN $10 THEN NOW() ELSE NULL END)",
         vid, doc_id, tag, head + body, h, status, start, end, created_at, pii_purged,
     )
+    if uploaded:  # 회사가 올린 판에는 접수가 있음(팩으로 들어온 판에는 없음)
+        await mark_uploaded(owner, vid)
+    if status == "pending_review":  # 워커가 검수로 넘길 때처럼 할 일을 함께 엶
+        dept = await owner.fetchval("SELECT dept_owner FROM document WHERE doc_id = $1", doc_id)
+        await open_task(owner, DocTask("doc_classify", doc_id, vid), dept, header_or_empty(head).get("review_reason"))
     if current:
         await owner.execute("UPDATE document SET current_version_id = $2 WHERE doc_id = $1", doc_id, vid)
     if chunk_table in ("chunk", "chunk_history"):
@@ -123,6 +139,7 @@ def _make_app(pool, cfg=None):
     app.state.active_pack = "it_service"
 
     contexts = {
+        "company_admin": _ctx(ADMIN_UID, "COMPANY_ADMIN", "COMMON"),
         "admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"),
         "admin_hr": _ctx(ADMIN_UID, "ADMIN", "HR"),
         "fin": _ctx(FIN, "DEPT_MANAGER", "FIN"),
@@ -155,7 +172,7 @@ def test_list_and_detail_use_the_saved_review_cycle():
             today = today_kst()
             await _insert_doc(db.owner, "CYC-001", "주기 시험")
             await _insert_ver(db.owner, "CYC-001", "v1.0", "active", head=_header("CYC-001"), current=True, end=today + timedelta(days=60),
-                              created_at=datetime.now(KST) - timedelta(days=62))
+                              created_at=datetime.now(KST) - timedelta(days=62), uploaded=True)
             app = _make_app(pool)
             async with http(app) as client:
                 async def seen(view):
@@ -250,7 +267,7 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                 await _insert_ver(
                     owner, "ADM-EXP-001", "v1.0", "active",
                     head=_header("ADM-EXP-001", dept="FIN", chapter="ch02"),
-                    end=today + timedelta(days=10), created_at=now - timedelta(days=250), current=True,
+                    end=today + timedelta(days=10), created_at=now - timedelta(days=250), current=True, uploaded=True,
                 )
 
                 # 22차 3-1 반려 이력 공개 범위 시험용 HR 소관 draft 4건: C(ALL_EMP), D(PUBLIC), B(HR), B(FIN), A(FIN)
@@ -264,7 +281,9 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                 draft_vids = {}
                 for did, lvl, alw, reason, at in draft_cases:
                     await _insert_doc(owner, did, f"초안 {did}", pack="base", dept="HR", level=lvl, allowed=alw)
-                    vid = await _insert_ver(owner, did, "v1.0", "rejected", created_at=at - timedelta(minutes=5))
+                    vid = await _insert_ver(owner, did, "v1.0", "rejected",
+                                            head=_header(did, dept="HR", level=lvl, allowed=alw),
+                                            created_at=at - timedelta(minutes=5))
                     draft_vids[did] = vid
                     await owner.execute(
                         "INSERT INTO auth_audit_log (action, actor_user_id, detail_json, created_at)"
@@ -308,7 +327,9 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
 
                     # 3.1 view=review · expiring · unverified
                     res_rev = await client.get(DOCS, params={"view": "review"}, headers=_as("admin"))
-                    assert [d["doc_id"] for d in res_rev.json()["documents"]] == ["ADM-REV-001", "ADM-GRA-001"]
+                    assert [d["doc_id"] for d in res_rev.json()["documents"]] == ["ADM-REV-001"]  # 기본값에서 ADMIN 은 review_a 없음(12-31 사용자)
+                    res_rev_chief = await client.get(DOCS, params={"view": "review"}, headers=_as("company_admin"))
+                    assert [d["doc_id"] for d in res_rev_chief.json()["documents"]] == ["ADM-REV-001", "ADM-GRA-001"]
                     res_exp = await client.get(DOCS, params={"view": "expiring"}, headers=_as("admin"))
                     assert [d["doc_id"] for d in res_exp.json()["documents"]] == ["ADM-EXP-001"]
                     res_unv = await client.get(DOCS, params={"view": "unverified"}, headers=_as("admin"))
@@ -320,20 +341,21 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                     assert all(d["dept_owner"] == "HR" for d in res_hr.json()["documents"])
                     assert "ADM-REV-001" not in {d["doc_id"] for d in res_hr.json()["documents"]}
 
-                    # 3.1 view=draft + 22차 3-1 반려 이력 공개 범위
+                    # 3.1 view=draft + 22차 3-1 반려 이력 공개 범위 (12-31 사용자: ADMIN 은 review_a 없어 못 보는 문서의 반려 사유 숨김, COMPANY_ADMIN 은 모두 봄)
                     res_drf_admin = await client.get(DOCS, params={"view": "draft"}, headers=_as("admin"))
-                    assert [d["doc_id"] for d in res_drf_admin.json()["documents"]] == [
+                    assert [d["doc_id"] for d in res_drf_admin.json()["documents"] if d["last_rejection"] is not None] == ["ADM-DRF-D", "ADM-DRF-C"]
+                    res_drf_chief = await client.get(DOCS, params={"view": "draft"}, headers=_as("company_admin"))
+                    assert [d["doc_id"] for d in res_drf_chief.json()["documents"]] == [
                         "ADM-DRF-AF", "ADM-DRF-BF", "ADM-DRF-BH", "ADM-DRF-D", "ADM-DRF-C"
                     ]
-                    assert all(d["last_rejection"] is not None for d in res_drf_admin.json()["documents"])
+                    assert all(d["last_rejection"] is not None for d in res_drf_chief.json()["documents"])
 
                     res_drf_hr = await client.get(DOCS, params={"view": "draft"}, headers=_as("hr"))
                     by_id = {d["doc_id"]: d["last_rejection"] for d in res_drf_hr.json()["documents"]}
                     assert by_id["ADM-DRF-C"]["reason"] == "C급 반려 사유"
                     assert by_id["ADM-DRF-D"]["reason"] == "D급 반려 사유"
                     assert by_id["ADM-DRF-BH"]["reason"] == "HR B급 반려 사유"
-                    assert by_id["ADM-DRF-BF"] is None  # 소관이지만 비열람 B급
-                    assert by_id["ADM-DRF-AF"] is None  # 소관이지만 비열람 A급
+                    assert set(by_id) == {"ADM-DRF-C", "ADM-DRF-D", "ADM-DRF-BH"}  # 소관이어도 열람 부서에 없는 B급 · A급은 목록에 없음(19차 39줄)
 
                     # 3.2 상세: 버전 정렬(v1.10 > v1.2 > v1.1 > v1.0), has_chunks(두 표), pii_purged, superseded, restore_job
                     res_det = await client.get(f"{DOCS}/ADM-REV-001", headers=_as("fin"))
@@ -348,13 +370,14 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                     assert vmap["v1.2"]["rejection"] == {"reason": None, "superseded": True}
                     assert det["restore_job"] == {"job_id": str(new_job), "state": "processing"}
 
-                    # 3.2 상세: 부서 관리자 소관 밖 404, 22차 3-1(C급 보임 / 비열람 B급 null)
+                    # 3.2 상세: 부서 관리자 소관 밖 404, 22차 3-1(C급 보임 / 열람 부서에 없는 B급 404 와 감사)
                     assert (await client.get(f"{DOCS}/ADM-REV-001", headers=_as("hr"))).status_code == 404
                     det_c = (await client.get(f"{DOCS}/ADM-DRF-C", headers=_as("hr"))).json()
                     assert det_c["versions"][0]["rejection"]["reason"] == "C급 반려 사유"
                     assert det_c["versions"][0]["rejection"]["rejected_by"] == "김전사"
-                    det_bf = (await client.get(f"{DOCS}/ADM-DRF-BF", headers=_as("hr"))).json()
-                    assert det_bf["versions"][0]["rejection"] is None
+                    assert (await client.get(f"{DOCS}/ADM-DRF-BF", headers=_as("hr"))).status_code == 404
+                    await later.drain()
+                    assert await owner.fetchval("SELECT detail_json->>'reason' FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ADM-DRF-BF'") == "dept_forbidden"
 
                     # 3.3 변경점: 개정 판 diff + 비-pending 409 REVIEW_VERSION_CHANGED
                     res_diff = await client.get(f"{DOCS}/ADM-REV-001/versions/{v_rev_pend}/diff", headers=_as("fin"))
@@ -374,8 +397,9 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                     assert r409.json()["error"]["code"] == "REVIEW_VERSION_CHANGED"
                     assert r409.json()["error"]["detail"] == {"version_status": "active"}
 
-                    # 3.3 A급: ADMIN 소속 밖 → 200(새 문서 insert 1건) + doc_view(via=review_diff)
-                    res_gra_admin = await client.get(f"{DOCS}/ADM-GRA-001/versions/{v_gra_pend}/diff", headers=_as("admin"))
+                    # 3.3 A급: ADMIN(review_a 없음) → 404, COMPANY_ADMIN → 200(새 문서 insert 1건) + doc_view(via=review_diff)
+                    assert (await client.get(f"{DOCS}/ADM-GRA-001/versions/{v_gra_pend}/diff", headers=_as("admin"))).status_code == 404
+                    res_gra_admin = await client.get(f"{DOCS}/ADM-GRA-001/versions/{v_gra_pend}/diff", headers=_as("company_admin"))
                     assert res_gra_admin.status_code == 200
                     assert res_gra_admin.json()["base"] is None
                     assert res_gra_admin.json()["hunks"] == [{"op": "insert", "text": "# 기밀 새 문서\n기밀 본문\n"}]
@@ -427,11 +451,6 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     owner, "ACT-NEW-001", "v1.0", "pending_review",
                     head=_header("ACT-NEW-001", dept="FIN", allowed=["FIN"], level="B", review_reason="low_confidence"),
                     content_hash="b" * 64,
-                )
-                await owner.execute(
-                    "INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, status)"
-                    " VALUES ('doc_classify', 'document_version', $1, 'FIN', 'pending')",
-                    str(v_new),
                 )
 
                 # A급 반려 시험(HR 소관, FIN 허용)
@@ -518,7 +537,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     assert r_rej2.status_code == 409 and r_rej2.json()["error"]["code"] == "REVIEW_VERSION_CHANGED"
                     assert r_rej2.json()["error"]["detail"] == {"version_status": "rejected"}
 
-                    # 4.2 A급: DEPT_MANAGER 비열람 → 404 + acl_denied, ADMIN → 200
+                    # 4.2 A급: 비열람 DEPT_MANAGER · ADMIN → 404 + acl_denied, COMPANY_ADMIN → 200
                     assert (await client.post(f"{DOCS}/ACT-GRA-001/versions/{v_gra}/reject",
                                               json={"reason": "권한 없음"}, headers=_as("hr"))).status_code == 404
                     await later.drain()
@@ -526,7 +545,9 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                         "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ACT-GRA-001'"
                     ) == 1
                     assert (await client.post(f"{DOCS}/ACT-GRA-001/versions/{v_gra}/reject",
-                                              json={"reason": "관리자 반려"}, headers=_as("admin"))).status_code == 200
+                                              json={"reason": "권한 없음"}, headers=_as("admin"))).status_code == 404
+                    assert (await client.post(f"{DOCS}/ACT-GRA-001/versions/{v_gra}/reject",
+                                              json={"reason": "관리자 반려"}, headers=_as("company_admin"))).status_code == 200
 
                     # 4.3 draft 버림 → 200, 이미 버린 문서 다시 버림 → 409 NOT_DRAFT
                     r_ab = await client.post(f"{DOCS}/ACT-NEW-001/abandon", json={"reason": "통합됨"}, headers=_as("fin"))
@@ -536,7 +557,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
 
                     # 5.1 급히 내리기 → 내리기 전에는 검색됨, 내린 직후 즉시 검색 0건 + pending 유지 + 내리기 대조가 chunk_history 로 이동
                     kw = PgKeywordIndex(app_pool)
-                    flt = access_filter(_ctx(FIN, "DEPT_MANAGER", "FIN"), ["base", "it_service"], today, gate=Gate.READ)
+                    flt = access_filter(default_reader(_ctx(FIN, "DEPT_MANAGER", "FIN")), ["base", "it_service"], today, gate=Gate.READ)
                     tok_q = tsv_source("", "", "고유표지단어알파")
                     before_hits = await kw.search(flt, tok_q, 10)
                     assert [h.doc_id for h in before_hits] == ["ACT-UNP-001"]
@@ -589,7 +610,7 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     )
                     assert r_life_rej.status_code == 200 and r_life_rej.json()["review_reason"] == "quarterly_overdue"
 
-                    # 5.4 담당자 확인 → review_task 닫힘 → 다음 게시(set_review_flags)에도 분기 점검 표시가 다시 켜지지 않음
+                    # 5.4 담당자 확인 → review_task 닫힘 → 다음 게시에도 분기 점검 표시가 다시 켜지지 않음
                     r_ver = await client.post(f"{DOCS}/ACT-LIFE-001/verify", headers=_as("fin"))
                     assert r_ver.status_code == 200
                     vj = r_ver.json()
@@ -597,10 +618,8 @@ def test_direct_lifecycle_writes_reconcile_and_verify_as_real_rag_app():
                     assert await owner.fetchval(
                         "SELECT status FROM review_task WHERE task_type = 'quarterly_overdue' AND target_id = 'ACT-LIFE-001'"
                     ) == "approved"
-                    # 워커의 set_review_flags 재실행 시뮬레이션
-                    async with pipe_pool.acquire() as pconn, pconn.transaction():
-                        doc_row = await pconn.fetchrow("SELECT * FROM document WHERE doc_id = 'ACT-LIFE-001' FOR UPDATE")
-                        await set_review_flags(pconn, doc_row, None)
+                    async with pipe_pool.acquire() as pconn, pconn.transaction():  # 워커가 다시 계산해도 같음
+                        await refresh_flags(pconn, "ACT-LIFE-001")
                     after_pub = await owner.fetchrow(
                         "SELECT is_admin_review_needed, review_reason FROM document WHERE doc_id = 'ACT-LIFE-001'"
                     )
@@ -651,24 +670,26 @@ def test_acl_rollback_discoverable_and_triggers_as_real_rag_app():
 
                 app = _make_app(app_pool)
                 async with http(app) as client:
+                    # 7.3 존재 공개는 기본으로 시스템 관리자만(22차 78줄). 회사가 부서 관리자에게 여는 것은 test_document_permissions
+                    assert (await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": False}, headers=_as("fin"))).status_code == 403
                     # 7.3 비-B급은 false 여도 먼저 409 NOT_GRADE_B
-                    r_notb = await client.put(f"{DOCS}/ACL-DOC-002/discoverable", json={"is_discoverable": False}, headers=_as("fin"))
+                    r_notb = await client.put(f"{DOCS}/ACL-DOC-002/discoverable", json={"is_discoverable": False}, headers=_as("admin"))
                     assert r_notb.status_code == 409 and r_notb.json()["error"]["detail"] == {"reason": "NOT_GRADE_B"}
 
                     # 7.3 B급 같은 값(true) 무변경 200 + 감사 0건
                     acl_audits_0 = await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'doc_acl_update'")
-                    r_d_noop = await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("fin"))
+                    r_d_noop = await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("admin"))
                     assert r_d_noop.status_code == 200
                     assert await owner.fetchval("SELECT count(*) FROM auth_audit_log WHERE action = 'doc_acl_update'") == acl_audits_0
 
                     # 7.3 B급 true → false (나중에 A급 승격 후 이 로그 되돌리기 → 409 ROLLBACK_INVALID 확인용)
-                    r_d_off = await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": False}, headers=_as("fin"))
+                    r_d_off = await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": False}, headers=_as("admin"))
                     assert r_d_off.status_code == 200 and r_d_off.json()["is_discoverable"] is False
                     disc_off_log_id = await owner.fetchval(
                         "SELECT log_id FROM auth_audit_log WHERE action = 'doc_acl_update' ORDER BY created_at DESC LIMIT 1"
                     )
                     # 다시 true 로 복구
-                    assert (await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("fin"))).status_code == 200
+                    assert (await client.put(f"{DOCS}/ACL-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("admin"))).status_code == 200
 
                     # 7.1 입력 오류(빈 본문, 등급만 보냄, 짝 불일치, 비활성/없는 부서) → 422
                     assert (await client.patch(f"{DOCS}/ACL-DOC-001/acl", json={}, headers=_as("admin"))).status_code == 422
@@ -676,11 +697,36 @@ def test_acl_rollback_discoverable_and_triggers_as_real_rag_app():
                     assert (await client.patch(f"{DOCS}/ACL-DOC-001/acl", json={"security_level": "C", "allowed_depts": ["HR"]}, headers=_as("admin"))).status_code == 422
                     assert (await client.patch(f"{DOCS}/ACL-DOC-001/acl", json={"dept_owner": "NO_SUCH"}, headers=_as("admin"))).status_code == 422
 
-                    # 7.1 B(is_discoverable=True) → C(ALL_EMP) + dept_owner TEMP_TF: is_discoverable 자동 false + 트리거 동기화
-                    r_to_c = await client.patch(
+                    # 7.1 B(is_discoverable=True) → C(ALL_EMP) + dept_owner TEMP_TF: COMMON ADMIN 은 자기에게 열리게 바꾸기라 403 + acl_denied(role_required) 1줄(결정 17), 일반 규칙 거절(fin)은 0줄, COMPANY_ADMIN 은 200
+                    acl_denied_before = await owner.fetchval(
+                        "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ACL-DOC-001'"
+                    )
+                    assert (await client.patch(
                         f"{DOCS}/ACL-DOC-001/acl",
                         json={"security_level": "C", "allowed_depts": ["ALL_EMP"], "dept_owner": "TEMP_TF", "reason": "전사 확대"},
                         headers=_as("admin"),
+                    )).status_code == 403
+                    await later.drain()
+                    denied_rows = await owner.fetch(
+                        "SELECT detail_json::text AS d FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ACL-DOC-001'"
+                    )
+                    assert len(denied_rows) == acl_denied_before + 1
+                    last_denied = json.loads(denied_rows[-1]["d"])
+                    assert (last_denied["via"], last_denied["reason"]) == ("acl", "role_required")
+                    # 보통의 role_required(보이는 문서에 update_acl 규칙 없음)는 acl_denied 0줄
+                    assert (await client.patch(
+                        f"{DOCS}/ACL-DOC-001/acl",
+                        json={"security_level": "B", "allowed_depts": ["FIN", "LGL"]},
+                        headers=_as("fin"),
+                    )).status_code == 403
+                    await later.drain()
+                    assert await owner.fetchval(
+                        "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ACL-DOC-001'"
+                    ) == acl_denied_before + 1
+                    r_to_c = await client.patch(
+                        f"{DOCS}/ACL-DOC-001/acl",
+                        json={"security_level": "C", "allowed_depts": ["ALL_EMP"], "dept_owner": "TEMP_TF", "reason": "전사 확대"},
+                        headers=_as("company_admin"),
                     )
                     assert r_to_c.status_code == 200
                     cj = r_to_c.json()
@@ -791,7 +837,7 @@ def test_acl_rollback_discoverable_and_triggers_as_real_rag_app():
                         r_prep = await client.patch(
                             f"{DOCS}/ACL-DOC-002/acl",
                             json={"security_level": start_level, "allowed_depts": start_depts},
-                            headers=_as("admin"),
+                            headers=_as("company_admin"),
                         )
                         assert r_prep.status_code == 200 and r_prep.json()["is_discoverable"] is False
 
@@ -810,14 +856,14 @@ def test_acl_rollback_discoverable_and_triggers_as_real_rag_app():
                         r_on = await client.put(
                             f"{DOCS}/ACL-DOC-002/discoverable",
                             json={"is_discoverable": True},
-                            headers=_as("fin"),
+                            headers=_as("admin"),
                         )
                         assert r_on.status_code == 200 and r_on.json()["is_discoverable"] is True
 
                         r_back = await client.post(
                             f"{DOCS}/ACL-DOC-002/acl/rollback",
                             json={"log_id": log_to_b},
-                            headers=_as("admin"),
+                            headers=_as("company_admin"),
                         )
                         assert r_back.status_code == 200, (start_level, r_back.text)
                         bj = r_back.json()
@@ -864,13 +910,13 @@ def test_audit_failure_rollback_and_concurrency_for_update(monkeypatch, caplog):
                     # 22차 1-1 ①: 실제 DB 감사 INSERT 권한 오류 → 500 INTERNAL_ERROR + 변경 롤백
                     await owner.execute("REVOKE INSERT (action) ON auth_audit_log FROM rag_app")
                     try:
-                        r500 = await client.put(f"{DOCS}/ERR-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("fin"))
+                        r500 = await client.put(f"{DOCS}/ERR-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("admin"))
                         assert r500.status_code == 500 and r500.json()["error"]["code"] == "INTERNAL_ERROR"
                         assert await owner.fetchval("SELECT is_discoverable FROM document WHERE doc_id = 'ERR-DOC-001'") is False
 
                         # 22차 1-1 ③: 변경점(3.3) doc_view 쓰기 실패해도 200 유지 + 운영 로그 기록
                         with caplog.at_level(logging.ERROR, logger="rag_shared.audit"):
-                            r200 = await client.get(f"{DOCS}/ERR-GRA-001/versions/{v_gra}/diff", headers=_as("admin"))
+                            r200 = await client.get(f"{DOCS}/ERR-GRA-001/versions/{v_gra}/diff", headers=_as("company_admin"))
                             assert r200.status_code == 200
                             await later.drain()
                         assert any(rec.event == "audit.write_failed" and rec.trace_id == r200.json()["trace_id"]
@@ -882,7 +928,7 @@ def test_audit_failure_rollback_and_concurrency_for_update(monkeypatch, caplog):
                     real_record = audit.record
                     monkeypatch.setattr(doc_admin.audit, "record", AsyncMock(side_effect=asyncpg.PostgresConnectionError("lost")))
                     try:
-                        r503 = await client.put(f"{DOCS}/ERR-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("fin"))
+                        r503 = await client.put(f"{DOCS}/ERR-DOC-001/discoverable", json={"is_discoverable": True}, headers=_as("admin"))
                         assert r503.status_code == 503 and r503.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
                         assert await owner.fetchval("SELECT is_discoverable FROM document WHERE doc_id = 'ERR-DOC-001'") is False
                     finally:
@@ -942,7 +988,7 @@ def test_review_access_uses_pending_header_as_real_rag_app():
                 pend = {}
                 # 1 · 2: 문서는 일반 등급, 대기 판은 다른 부서(HR) A급
                 # 3: 문서는 자기 부서(FIN) A급, 대기 판은 HR A급
-                # 4: 대기 판 머리말에 등급 없음 → 문서 등급(C)으로 판정, 열람 부서가 HR 이어도 통과
+                # 4: 대기 판 머리말에 등급 없음 → 문서 등급(C)으로 판정, 열람 부서는 그 판의 것(HR)이라 재무팀은 막힘
                 # 5: 대기 판 머리말을 읽을 수 없음(없음)
                 cases = {
                     "RVA-GEN-001": ("C", ["ALL_EMP"], _header("RVA-GEN-001", allowed=["HR"], level="A")),
@@ -957,11 +1003,6 @@ def test_review_access_uses_pending_header_as_real_rag_app():
                                       body="# 규정\n기존\n", created_at=now - timedelta(days=3), current=True)
                     pend[did] = await _insert_ver(owner, did, "v1.1", "pending_review", head=head, body="# 규정\n기밀 개정\n",
                                                   created_at=now - timedelta(hours=1))
-                    await owner.execute(
-                        "INSERT INTO review_task (task_type, target_type, target_id, target_dept_owner, status)"
-                        " VALUES ('doc_classify', 'document_version', $1, 'FIN', 'pending')",
-                        str(pend[did]),
-                    )
 
                 async def audits(action, did):
                     await later.drain()
@@ -992,8 +1033,9 @@ def test_review_access_uses_pending_header_as_real_rag_app():
                     )) == (True, "low_confidence")
                     assert await audits("doc_reject", "RVA-GEN-001") == []
 
-                    # 2. ADMIN: 변경점 200 + doc_view 1건(대기 판 version_id)
-                    assert (await client.get(diff("RVA-GEN-001"), headers=_as("admin"))).status_code == 200
+                    # 2. ADMIN(review_a 없음): 404, COMPANY_ADMIN: 변경점 200 + doc_view 1건(대기 판 version_id)
+                    assert (await client.get(diff("RVA-GEN-001"), headers=_as("admin"))).status_code == 404
+                    assert (await client.get(diff("RVA-GEN-001"), headers=_as("company_admin"))).status_code == 200
                     views = await audits("doc_view", "RVA-GEN-001")
                     assert [(v["version_id"], v["via"], v["security_level"]) for v in views] == [
                         (str(pend["RVA-GEN-001"]), "review_diff", "A")
@@ -1002,14 +1044,17 @@ def test_review_access_uses_pending_header_as_real_rag_app():
                     # 3. 문서는 자기 부서 A급이어도 대기 판이 다른 부서 A급이면 부서 관리자 404
                     assert (await client.get(diff("RVA-OWNA-001"), headers=_as("fin"))).status_code == 404
 
-                    # 4. 대기 판 머리말에 등급이 없으면 문서 등급(C)으로 판정(지금 결과와 같음)
-                    assert (await client.get(diff("RVA-NOLV-001"), headers=_as("fin"))).status_code == 200
-                    assert await audits("acl_denied", "RVA-NOLV-001") == []
+                    # 4. 대기 판의 열람 부서에 없으면 A급이 아니어도 404, ADMIN(COMMON)도 404, COMPANY_ADMIN 은 200
+                    assert (await client.get(diff("RVA-NOLV-001"), headers=_as("fin"))).status_code == 404
+                    assert [a["reason"] for a in await audits("acl_denied", "RVA-NOLV-001")] == ["dept_forbidden"]
+                    assert (await client.get(diff("RVA-NOLV-001"), headers=_as("admin"))).status_code == 404
+                    assert (await client.get(diff("RVA-NOLV-001"), headers=_as("company_admin"))).status_code == 200
 
-                    # 5. 머리말을 읽을 수 없는 대기 판: 부서 관리자 404(header_unreadable), ADMIN 200 + doc_view
+                    # 5. 머리말을 읽을 수 없는 대기 판: 부서 관리자 · ADMIN 404(header_unreadable), COMPANY_ADMIN 200 + doc_view
                     assert (await client.get(diff("RVA-UNR-001"), headers=_as("fin"))).status_code == 404
                     assert [a["reason"] for a in await audits("acl_denied", "RVA-UNR-001")] == ["header_unreadable"]
-                    assert (await client.get(diff("RVA-UNR-001"), headers=_as("admin"))).status_code == 200
+                    assert (await client.get(diff("RVA-UNR-001"), headers=_as("admin"))).status_code == 404
+                    assert (await client.get(diff("RVA-UNR-001"), headers=_as("company_admin"))).status_code == 200
                     assert [v["security_level"] for v in await audits("doc_view", "RVA-UNR-001")] == ["A"]
 
     asyncio.run(run())
@@ -1045,6 +1090,7 @@ def test_review_list_and_buttons_follow_pending_header_access_as_real_rag_app():
                 app = _make_app(app_pool)
                 app.state.upload_review_policy = policy
                 contexts = {
+                    "company_admin": _ctx(ADMIN_UID, "COMPANY_ADMIN", "COMMON"),
                     "admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"),
                     "fin": _ctx(FIN, "DEPT_MANAGER", "FIN"),
                     "designated": _ctx(designated_uid, "EMPLOYEE", "FIN"),
@@ -1074,8 +1120,157 @@ def test_review_list_and_buttons_follow_pending_header_access_as_real_rag_app():
                     # 다른 view: 부서 관리자에게 문서는 보이고 버튼만 false
                     all_docs = await client.get(DOCS, headers=_as("fin"))
                     assert buttons(all_docs.json()["documents"]) == {"RVL-BLK-001": (False, False), "RVL-OK-001": (True, True)}
-                    # ADMIN: 둘 다 검수 목록에 있음. RVL-BLK 는 문서(C 전 직원)가 대기 판(A HR)보다 넓어 승인 버튼만 false
+                    # ADMIN(review_a 없음): RVL-BLK 빠짐. COMPANY_ADMIN: 둘 다 검수 목록에 있음
                     rev_admin = await client.get(DOCS, params={"view": "review"}, headers=_as("admin"))
-                    assert buttons(rev_admin.json()["documents"]) == {"RVL-BLK-001": (False, True), "RVL-OK-001": (True, True)}
+                    assert buttons(rev_admin.json()["documents"]) == {"RVL-OK-001": (True, True)}
+                    rev_chief = await client.get(DOCS, params={"view": "review"}, headers=_as("company_admin"))
+                    assert buttons(rev_chief.json()["documents"]) == {"RVL-BLK-001": (False, True), "RVL-OK-001": (True, True)}
+
+    asyncio.run(run())
+
+
+def test_rejection_reason_follows_version_header_visibility():
+    """검토 5 P1: FIN 전용 대기 판을 반려한 뒤 문서 열람 부서를 HR 로 바꿔도 판 머리말이 FIN 에 남으면 HR ADMIN 에게
+    versions[].rejection.reason 과 view=draft 의 last_rejection.reason 이 노출되지 않고, 초안 최신 반려는 열 수 있는 판 가운데서 고름."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await apply_increment(owner, "20261209_01_review_task_update_grant")
+            await _seed_users(owner)
+            await _insert_doc(owner, "ADM-REJ-MOVED", "반려 후 이동", dept="FIN", level="B", allowed=["FIN"],
+                              review_needed=True, review_reason="low_confidence")
+            v_fin = await _insert_ver(owner, "ADM-REJ-MOVED", "v1.0", "pending_review",
+                                      head=_header("ADM-REJ-MOVED", level="B", allowed=["FIN"]))
+            await _insert_doc(owner, "ADM-REJ-MIXED", "혼합 반려 초안", dept="HR", level="B", allowed=["HR"])
+            v_hr = await _insert_ver(owner, "ADM-REJ-MIXED", "v1.0", "rejected",
+                                     head=_header("ADM-REJ-MIXED", level="B", allowed=["HR"]))
+            v_fin2 = await _insert_ver(owner, "ADM-REJ-MIXED", "v1.1", "rejected",
+                                       head=_header("ADM-REJ-MIXED", level="B", allowed=["FIN"]))
+            t1 = datetime.now(UTC) - timedelta(hours=2)
+            t2 = datetime.now(UTC) - timedelta(hours=1)
+            await owner.execute(
+                "INSERT INTO auth_audit_log (action, actor_user_id, detail_json, created_at) VALUES"
+                " ('doc_reject', $1, $2::jsonb, $3), ('doc_reject', $1, $4::jsonb, $5)",
+                ADMIN_UID,
+                json.dumps({"doc_id": "ADM-REJ-MIXED", "version_id": str(v_hr), "reason": "인사 판 반려 사유"}, ensure_ascii=False),
+                t1,
+                json.dumps({"doc_id": "ADM-REJ-MIXED", "version_id": str(v_fin2), "reason": "재무 기밀 사유"}, ensure_ascii=False),
+                t2,
+            )
+
+            async with role_pool(db, "rag_app") as app_pool, http(_make_app(app_pool)) as client:
+                # 1) 전사 관리자가 FIN 전용 대기 판을 자유 입력 사유로 반려 → 문서 열람 부서를 HR 로 변경
+                rej = await client.post(f"{DOCS}/ADM-REJ-MOVED/versions/{v_fin}/reject",
+                                        json={"reason": "재무 본문 발췌 반려"}, headers=_as("company_admin"))
+                assert rej.status_code == 200, rej.text
+                acl = await client.patch(f"{DOCS}/ADM-REJ-MOVED/acl",
+                                         json={"security_level": "B", "allowed_depts": ["HR"], "reason": "부서 이관"},
+                                         headers=_as("company_admin"))
+                assert acl.status_code == 200, acl.text
+
+                # 2) HR ADMIN: 상세 · 초안 목록 어디에도 FIN 판의 반려 사유 없음. 혼합 초안은 열 수 있는 v1.0 의 사유를 고름
+                drf_hr = await client.get(DOCS, params={"view": "draft"}, headers=_as("admin_hr"))
+                assert drf_hr.status_code == 200, drf_hr.text
+                assert "재무 본문 발췌 반려" not in drf_hr.text and "재무 기밀 사유" not in drf_hr.text
+                by_id_hr = {d["doc_id"]: d["last_rejection"] for d in drf_hr.json()["documents"]}
+                assert by_id_hr["ADM-REJ-MOVED"] is None
+                assert by_id_hr["ADM-REJ-MIXED"]["reason"] == "인사 판 반려 사유"
+
+                det_moved_hr = await client.get(f"{DOCS}/ADM-REJ-MOVED", headers=_as("admin_hr"))
+                assert det_moved_hr.status_code == 200 and "재무 본문 발췌 반려" not in det_moved_hr.text
+                assert det_moved_hr.json()["versions"][0]["rejection"] is None
+
+                det_mixed_hr = await client.get(f"{DOCS}/ADM-REJ-MIXED", headers=_as("admin_hr"))
+                vmap_hr = {v["doc_version"]: v["rejection"] for v in det_mixed_hr.json()["versions"]}
+                assert vmap_hr["v1.1"] is None and vmap_hr["v1.0"]["reason"] == "인사 판 반려 사유"
+
+                # 3) 전사 관리자: 두 문서의 FIN 판 반려 사유가 모두 보임
+                drf_chief = await client.get(DOCS, params={"view": "draft"}, headers=_as("company_admin"))
+                by_id_chief = {d["doc_id"]: d["last_rejection"] for d in drf_chief.json()["documents"]}
+                assert by_id_chief["ADM-REJ-MOVED"]["reason"] == "재무 본문 발췌 반려"
+                assert by_id_chief["ADM-REJ-MIXED"]["reason"] == "재무 기밀 사유"
+                det_moved_chief = await client.get(f"{DOCS}/ADM-REJ-MOVED", headers=_as("company_admin"))
+                assert det_moved_chief.json()["versions"][0]["rejection"]["reason"] == "재무 본문 발췌 반려"
+
+    asyncio.run(run())
+
+
+def test_approve_self_opening_is_blocked_and_audited():
+    """검토 5 P2: review_a 와 OJT 보기만 받은 HR 시스템 관리자가 B/HR 사규를 OJT 로 바꾸는 대기 판을 승인하면
+    403 + acl_denied(via=review, reason=role_required), 상세의 can_approve=False, 전사 관리자는 202."""
+    from fakes import settings_snapshot
+    from rag_shared.policy_settings import parse_setting
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed_users(owner)
+            await _insert_doc(owner, "ADM-APR-OJT", "사규에서 OJT", dept="HR", level="B", allowed=["HR"],
+                              doc_type="official_policy", review_needed=True, review_reason="manual_review")
+            v_ojt = await _insert_ver(owner, "ADM-APR-OJT", "v1.0", "pending_review",
+                                      head=_header("ADM-APR-OJT", dept="HR", level="B", allowed=["HR"], doc_type="ojt_guide"))
+
+            async with role_pool(db, "rag_app") as app_pool:
+                app = _make_app(app_pool)
+                roles_raw = parse_setting("roles", {
+                    "roles": {
+                        "EMPLOYEE": {"name": "사원"}, "NEW_HIRE": {"name": "신입사원"},
+                        "DEPT_MANAGER": {"name": "부서 관리자"},
+                        "ADMIN": {"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["review_a"]},
+                        "COMPANY_ADMIN": {"name": "전사 관리자"},
+                    },
+                })
+                views_raw = parse_setting("document_view_permissions", {
+                    "rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": ["own_dept"], "doc_types": ["ojt_guide"]}],
+                    "hide_answers_citing_levels": [],
+                })
+                app.state.settings_snapshot = settings_snapshot(roles=roles_raw, document_view_permissions=views_raw)
+                async with http(app) as client:
+                    det = await client.get(f"{DOCS}/ADM-APR-OJT", headers=_as("admin_hr"))
+                    assert det.status_code == 200
+                    assert det.json()["pending"]["can_approve"] is False
+                    assert det.json()["pending"]["can_reject"] is True
+
+                    before = await owner.fetchval(
+                        "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ADM-APR-OJT'"
+                    )
+                    res = await client.post(f"{DOCS}/ADM-APR-OJT/versions/{v_ojt}/approve", json={}, headers=_as("admin_hr"))
+                    assert res.status_code == 403, res.text
+                    await later.drain()
+                    rows = await owner.fetch(
+                        "SELECT detail_json::text AS d FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ADM-APR-OJT'"
+                    )
+                    assert len(rows) == before + 1
+                    d = json.loads(rows[-1]["d"])
+                    assert (d["via"], d["reason"]) == ("review", "role_required")
+
+                    ok = await client.post(f"{DOCS}/ADM-APR-OJT/versions/{v_ojt}/approve", json={}, headers=_as("company_admin"))
+                    assert ok.status_code == 202, ok.text
+
+                    # 검토 6 P2: B/HR 대기 판의 문서를 A/HR 로 좁힌 뒤 grade_a 없는 review_a HR 관리자가 승인 → 게시 뒤 A/HR 유지이므로 202, acl_denied 0건
+                    await _insert_doc(owner, "ADM-APR-NARROW", "A급으로 좁힌 문서", dept="HR", level="A", allowed=["HR"],
+                                      doc_type="official_policy", review_needed=True, review_reason="manual_review")
+                    v_b = await _insert_ver(owner, "ADM-APR-NARROW", "v1.0", "pending_review",
+                                            head=_header("ADM-APR-NARROW", dept="HR", level="B", allowed=["HR"], doc_type="official_policy"))
+                    roles_no_a = parse_setting("roles", {
+                        "roles": {
+                            "EMPLOYEE": {"name": "사원"}, "NEW_HIRE": {"name": "신입사원"},
+                            "DEPT_MANAGER": {"name": "부서 관리자"},
+                            "ADMIN": {"name": "시스템 관리자", "can": ["review_a"]},
+                            "COMPANY_ADMIN": {"name": "전사 관리자"},
+                        },
+                    })
+                    app.state.settings_snapshot = settings_snapshot(roles=roles_no_a)
+                    det2 = await client.get(f"{DOCS}/ADM-APR-NARROW", headers=_as("admin_hr"))
+                    assert det2.status_code == 200 and det2.json()["pending"]["can_approve"] is True
+                    before2 = await owner.fetchval(
+                        "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ADM-APR-NARROW'"
+                    )
+                    res2 = await client.post(f"{DOCS}/ADM-APR-NARROW/versions/{v_b}/approve", json={}, headers=_as("admin_hr"))
+                    assert res2.status_code == 202, res2.text
+                    await later.drain()
+                    assert await owner.fetchval(
+                        "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ADM-APR-NARROW'"
+                    ) == before2
 
     asyncio.run(run())

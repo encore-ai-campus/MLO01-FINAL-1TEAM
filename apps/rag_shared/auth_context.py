@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Request
-from pydantic import AwareDatetime, BaseModel, TypeAdapter
+from pydantic import AfterValidator, AwareDatetime, BaseModel, StringConstraints, TypeAdapter
 from starlette.exceptions import HTTPException
 
 from rag_shared.errors import ApiError, CheckFailed
@@ -17,14 +17,24 @@ from rag_shared.errors import ApiError, CheckFailed
 LOCAL_SESSION_COOKIE = "__Host-upmutok_session"
 
 
+def _not_the_system(role: str) -> str:
+    if role == "SYSTEM":  # 시스템 토큰의 이름
+        raise ValueError("'SYSTEM' is not a role of an account")
+    return role
+
+
+# 역할의 이름. 회사가 역할을 더하므로 값이 아니라 꼴만 봄. DB 에는 소문자(`account_role.role_id`)
+RoleKey = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{1,31}$"), AfterValidator(_not_the_system)]
+
+
 class AuthContext(BaseModel):
     principal_type: Literal["user", "anonymous", "system"]
     user_id: UUID | None = None          # users.user_id (user 일 때)
     status: Literal["PENDING", "REVISION_REQ", "REJECTED", "ACTIVE"] | None = None  # INACTIVE 는 관문에서 막힘
     dept_code: str | None = None         # users.dept_code
     extra_depts: list[str] = []          # users.extra_depts (겸직)
-    role: Literal["ADMIN", "DEPT_MANAGER", "EMPLOYEE", "NEW_HIRE"] | None = None
-    system_admin: bool = False  # Set by trusted account composition only.
+    role: RoleKey | None = None
+    system_admin: bool = False  # Set only by trusted direct-hire account composition.
     active_pack: str                     # system_setting('active_packs') 스냅샷에서 읽음
     snapshot_at: datetime                # 판정에 쓴 스냅샷 시각 (감사용)
 
@@ -91,9 +101,13 @@ async def resolve_auth_context(request: Request, resolver: AuthResolver) -> Auth
 
     if ctx.active_pack != pack:
         raise unavailable() from CheckFailed("인증 제공자 응답의 팩이 활성 팩과 다름")
+    if ctx.system_admin and (ctx.principal_type != "user" or ctx.role != "ADMIN"):
+        raise unavailable() from CheckFailed("시스템 관리자 문맥과 계정 역할이 다름")
     if ctx.principal_type == "user":
         if ctx.user_id is None or ctx.status is None or (ctx.status == "ACTIVE" and ctx.role is None):
             raise unavailable() from CheckFailed("사용자 응답에 user_id · status · (승인 계정의) role 이 빠짐")
+        if ctx.role == "ADMIN" and ctx.extra_depts:  # 겸직 부서의 A급이 열림. 계정 표의 CHECK 가 본체(증분 20261227_03)
+            raise unavailable() from CheckFailed("시스템 관리자에게 겸직 부서가 있음")
     elif any(value is not None for value in (ctx.user_id, ctx.status, ctx.role, ctx.dept_code)) or ctx.extra_depts:
         raise unavailable() from CheckFailed("사용자가 아닌 응답에 사용자 값이 있음")
     return ctx

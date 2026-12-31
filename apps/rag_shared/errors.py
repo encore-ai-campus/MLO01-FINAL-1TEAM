@@ -79,10 +79,14 @@ class CheckFailed(Exception):
     다른 원인 예외의 글은 값이 들 수 있어 로그에 넣지 않음(logs.py)."""
 
 
-def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str]) -> None:
-    """앱이 내는 4xx·5xx 를 모두 `{"error": {"code", "message", "trace_id"}}` 로(약속서 00 4절). `trace_id` 는 앱마다 접두사가 다름."""
+def install_error_handlers(app: FastAPI, trace_id: Callable[[Request], str], *,
+                           on_error: Callable[[Request, int, list[str]], None] | None = None) -> None:
+    """앱이 내는 4xx·5xx 를 모두 `{"error": {"code", "message", "trace_id"}}` 로(약속서 00 4절). `trace_id` 는 앱마다 접두사가 다름.
+    `on_error` 는 오류를 낼 때마다 (요청, 상태, 오류 코드 목록)으로 부름. 무엇을 할지는 앱이 정함."""
 
     def _error(request: Request, http_status: int, code: str, message: str, headers=None, extra: dict | None = None) -> JSONResponse:
+        if on_error is not None:
+            on_error(request, http_status, (extra or {}).get("issues") or [code])
         headers = {**(headers or {}), "Cache-Control": "no-store"}  # 모든 오류 응답: 요청자마다 다른 판정(원문 403·404 등)이 공유 캐시에 남지 않게
         if http_status == 401:  # 모든 401 에(RFC 9110 15.5.2, 약속서 00 4.2). 본문은 그대로
             headers["WWW-Authenticate"] = "Bearer"

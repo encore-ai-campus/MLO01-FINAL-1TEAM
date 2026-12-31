@@ -1,7 +1,10 @@
 """규칙 조립 2b: 올리기와 검수의 권한을 규칙 하나로 모은 뒤에도, 접수의 답과 화면에 알려 주는 값이 모으기 전(`fa04b9ee`)과 같은지.
 
-사람 × 요청마다 접수 앱을 부른다(DB 없이). 기본 설정과, 회사가 옛 설정에서 바로 게시 · 검수자를 바꿔 둔 설정에서 본다.
+사람 × 요청마다 접수 앱을 부른다(DB 없이). 옛 기본값을 저장해 둔 회사와, 회사가 옛 설정에서 바로 게시 · 검수자를 바꿔 둔 설정에서 본다.
 고정 파일의 한 줄: 상태, 오류 코드, 오류 글, 감사의 까닭, 접수에 적은 것(검수로 보낼지 · 열람 범위) · 응답 · 감사 전체의 지문. 모으기 전 코드에서 `WRITE_RULES=1` 로 떴다.
+사원 · 신입이 자기 부서 A급에 올리는 28줄은 원문(서비스 기획서 v2.0 46줄)에 맞춰 없는 문서와 같은 답으로 바꿔 다시 떴다.
+검수를 형식으로 나누지 않게 되어, 바로 게시가 켜진 역할의 PDF 49줄은 검수(또는 대기 판의 409)에서 바로 게시로 바꿔 다시 떴다.
+부서 관리자의 화면 값에서는 존재 공개가 빠졌고(22차 78줄), 있는데 못 보는 문서의 감사는 `dept_forbidden` 이다(16차 93줄).
 """
 import asyncio
 import hashlib
@@ -67,7 +70,8 @@ def company() -> UploadReviewPermissions:
     return read_old(raw)
 
 
-POLICIES = {"기본": None, "회사": company()}
+POLICIES = {"기본": read_old(DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")),  # 옛 기본값을 저장해 둔 회사
+             "회사": company()}
 
 
 def text(doc_id: str, kind: str, owner: str, depts: list[str], level: str | None) -> bytes:
@@ -160,6 +164,7 @@ async def context(actor: AuthContext, policy) -> dict:
     app.state.settings_snapshot = settings_snapshot(departments={"FIN": "재무"})
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         seen = (await client.get("/api/v1/ui/context")).json()["workflow_capabilities"]
+        seen.pop("can_change_roles")  # 올리기 · 검수의 값이 아님(뒤에 더한 칸)
     seen.pop("upload_rules")  # 모은 뒤에 생긴 칸. `test_upload_rules_for_screen` 이 봄
     return seen
 

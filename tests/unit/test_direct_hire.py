@@ -17,8 +17,11 @@ from rag_api.auth.hires import Site, available, body, manager
 from rag_api.auth.hire_dispatch import dispatch_ad
 from rag_api.auth.managed_accounts import listing
 from rag_api.auth.reviewed_enrollment import EnrollmentBlocked
-from rag_api.knowledge_engine.acl import visible_set
-from rag_shared.auth_context import AuthContext
+from rag_api.knowledge_engine.acl import hidden_predicate
+from rag_shared.auth_context import AuthContext, resolve_auth_context
+from rag_shared.policy.document_view import Reader, can_view, reader, viewer
+from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DocumentViewPermissions
+from rag_shared.policy_settings.roles import DEFAULT_ROLES
 from rag_shared.errors import ApiError
 
 
@@ -76,12 +79,38 @@ class DirectHire(IsolatedAsyncioTestCase):
         with self.assertRaises(EnrollmentBlocked):
             await dispatch_ad(None, None, self.site, uuid4(), 1, None)
 
-    def test_system_administration_confers_no_department(self):
-        ctx = AuthContext(principal_type="user", role="ADMIN", status="ACTIVE", dept_code="HR",
-                          active_pack="base", snapshot_at=datetime.now(timezone.utc), system_admin=True)
-        self.assertEqual(visible_set(ctx), ["PUBLIC", "ALL_EMP"])
-        self.assertEqual(visible_set(ctx.model_copy(update={"extra_depts": ["FIN"]})),
-                         ["PUBLIC", "ALL_EMP", "FIN"])
+    async def test_system_administration_confers_no_department(self):
+        ctx = AuthContext(principal_type="user", user_id=uuid4(), role="ADMIN", status="ACTIVE",
+                          dept_code="HR", active_pack="base", snapshot_at=datetime.now(timezone.utc),
+                          system_admin=True)
+        request = SimpleNamespace(state=SimpleNamespace(active_pack="base"))
+        who = reader(await resolve_auth_context(request, AsyncMock(return_value=ctx)),
+                     DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DEFAULT_ROLES)
+        self.assertIsInstance(who, Reader)
+        self.assertIsNone(hidden_predicate(who, ["base"], ctx.snapshot_at.date()))
+
+        def doc(dept, level="B"):
+            return dict(allowed_depts=[dept], security_level=level, doc_type="official_policy")
+
+        self.assertTrue(can_view(who.view, doc("ALL_EMP", "C")))
+        for dept in ("HR", "FIN"):
+            for level in ("A", "B"):
+                self.assertFalse(can_view(who.view, doc(dept, level)))
+        invalid = ctx.model_copy(update={"extra_depts": ["FIN"]})
+        with self.assertRaises(ApiError) as error:
+            await resolve_auth_context(request, AsyncMock(return_value=invalid))
+        self.assertEqual(error.exception.http_status, 503)
+
+        policy = DocumentViewPermissions.model_validate({
+            "rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": ["FIN"]}],
+            "hide_answers_citing_levels": [],
+        })
+        granted = viewer(ctx, policy, DEFAULT_ROLES)
+        self.assertTrue(can_view(granted, doc("FIN")))
+        self.assertFalse(can_view(granted, doc("HR")))
+        self.assertFalse(can_view(granted, doc("FIN", "A")))
+        chief = ctx.model_copy(update={"role": "COMPANY_ADMIN", "system_admin": False})
+        self.assertTrue(can_view(viewer(chief, policy, DEFAULT_ROLES), doc("HR", "A")))
 
     async def test_technical_directory_does_not_expose_personnel_columns(self):
         actor = dict(user_id=uuid4(), role="admin", dept_code="HR")

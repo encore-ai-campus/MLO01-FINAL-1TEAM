@@ -96,7 +96,7 @@ OPEN = {
     "hr": {"V-PUB", "V-ALL", "V-NARROW", "V-HR2", "V-FUT", "V-BENCH", "V-BENCH-HR", "V-PEND"},
     "fin": {"V-PUB", "V-ALL", "V-FUT", "V-BENCH", "V-PEND"},
     "pln_sls": {"V-PUB", "V-ALL", "V-SLS", "V-FUT", "V-BENCH", "V-PEND"},
-    "admin": {"V-PUB", "V-ALL", "V-NARROW", "V-HR2", "V-SLS", "V-FUT", "V-BENCH", "V-BENCH-HR", "V-PEND"},
+    "admin": {"V-PUB", "V-ALL", "V-FUT", "V-BENCH", "V-PEND"},
 }
 for _open in OPEN.values():
     _open.add("V-MERGE")
@@ -218,7 +218,7 @@ def test_open_matrix_status_audit_and_no_leak(api):
                     owner = DOC_TABLE[doc_id][1]
                     name = await conn.fetchval("SELECT coalesce(pack_labels_json->>'it_service', default_name) FROM department WHERE dept_code = $1", owner)
                     assert set(err) == {"code", "message", "trace_id", "dept_owner", "dept_name", "text"}, label
-                    assert (err["code"], err["dept_owner"]) == ("ACL_DENIED", owner) and err["text"] == COOPERATION.format(dept_name=err["dept_name"])
+                    assert (err["code"], err["dept_owner"]) == ("ACL_DENIED", owner) and err["text"] == COOPERATION.format(dept_name=err["dept_name"], dept_owner=owner)
                     assert err["dept_name"] == name, label  # 활성 팩(it_service) 표시 이름
     api(run)
 
@@ -324,8 +324,8 @@ VERSIONS = {  # (문서, 요청자) → 판 선택기에 있어야 하는 판
     ("V-ALL", "hr"): ["v3.0", "v2.0", "v1.0"],          # v0.9: 머리말 없음 → 닫힘(ADMIN 도)
     ("V-ALL", "fin"): ["v3.0", "v1.0"],                 # v2.0: 머리말이 HR 만
     ("V-ALL", "pln_sls"): ["v3.0", "v1.0"],
-    ("V-ALL", "admin"): ["v3.0", "v2.0", "v1.0"],       # ADMIN 도 머리말 없는 v0.9 는 못 엶(등급을 모름, 계약 4.14)
-    ("V-NARROW", "hr"): ["v2.0", "v1.0"], ("V-NARROW", "admin"): ["v2.0", "v1.0"],
+    ("V-ALL", "admin"): ["v3.0", "v1.0"],       # 기본값에서 COMMON ADMIN 도 HR 전용 v2.0 · 머리말 없는 v0.9 는 못 엶(12-31 사용자)
+    ("V-NARROW", "hr"): ["v2.0", "v1.0"],
     ("V-PEND", "anonymous"): ["v1.0"], ("V-PEND", "admin"): ["v1.0"],  # 검수 대기 v2.0 은 ADMIN 에게도 안 나옴(관리 화면 몫)
 }
 
@@ -387,7 +387,7 @@ def test_previous_version_badge_and_no_workflow(api):
         r = (await open_doc(client, "anonymous", "V-PUB", doc_version="v1.0")).json()
         assert (r["is_current"], r["version_badge"], r["workflow"]) == (False, "previous", None)
         assert (r["effective_from"], r["effective_to"]) == ("2025-01-01", "2025-12-31")
-        cur = (await open_doc(client, "anonymous", "V-PUB")).json()
+        cur = (await open_doc(client, "fin", "V-PUB")).json()
         assert (cur["version_badge"], cur["doc_version"]) == (None, "v2.0") and cur["workflow"] is not None
         fut = (await open_doc(client, "anonymous", "V-FUT")).json()
         assert (fut["version_badge"], fut["effective_from"]) == ("scheduled", "2099-01-01")
@@ -455,13 +455,15 @@ def test_chunk_of_hidden_old_version_leaks_nothing(api):
 def test_workflow_hides_unviewable_targets_per_requester(api):
     async def run(client, conn):
         expected = {  # 요청자 → (단계 문서와 is_active, 서식 있는 단계, 충돌 상대)
-            "anonymous": ([("V-RETIRED", False)], [], []), "pending": ([("V-RETIRED", False)], [], []),
-            "fin": ([("V-ALL", True), ("V-RETIRED", False)], [], ["V-ALL"]),
+            "fin": ([("V-ALL", True)], [], ["V-ALL"]),  # V-HR2 를 못 보므로 그 너머의 V-RETIRED 도 안 나옴
             "hr": ([("V-ALL", True), ("V-HR2", True), ("V-RETIRED", False)], ["V-ALL"], ["V-ALL", "V-NARROW"]),
-            "admin": ([("V-ALL", True), ("V-HR2", True), ("V-RETIRED", False)], ["V-ALL"], ["V-ALL", "V-NARROW"]),
+            "admin": ([("V-ALL", True)], [], ["V-ALL"]),
         }
+        for who in ("anonymous", "pending"):  # 다음 단계(V-ALL)를 못 봄: 흐름도가 없는 문서와 같음
+            assert (await open_doc(client, who, "V-PUB")).json()["workflow"] is None
         for who, (steps, forms, conflicts) in expected.items():
             r = (await open_doc(client, who, "V-PUB")).json()
+            assert [s["step"] for s in r["workflow"]["next_steps"]] == list(range(2, 2 + len(steps))), who
             w = r["workflow"]
             assert (w["workflow_name"], w["current_step"], w["prev_steps"]) == ("제목#V-PUB 연계 절차", 1, []), who
             assert [(s["doc_id"], s["is_active"]) for s in w["next_steps"]] == steps, who  # is_active 는 현행 포인터로 다시 채움
@@ -560,20 +562,16 @@ def test_admin_cannot_see_a_grade_outside_own_departments(api):
                 ({"doc_version": "v1.0"}, {"via": "archive_view", "doc_version": "v1.0"}),
                 ({"doc_version": "v0.8"}, {"via": "archive_view", "doc_version": "v0.8"}),
                 ({"doc_version": "v0.7"}, {"via": "archive_view", "doc_version": "v0.7"}),
-                ({"doc_version": "v9.9"}, None),
+                ({"doc_version": "v9.9"}, {"via": "direct_view"}),  # 없는 판: 직원과 같게 문서만 남김
             ):
                 blocked = await open_doc(client, "admin", "V-NARROW", **params)
                 body = blocked.json()["error"]
                 trace = body["trace_id"]
                 assert blocked.status_code == 404 and body == {**missing_body, "trace_id": trace}
-                rows = await audit_rows(conn, trace)
-                if detail is None:
-                    assert rows == []
-                else:
-                    row, = rows
-                    assert row["actor_user_id"] == admin and row["target_user_id"] is None
-                    assert json.loads(row["detail"]) == {"doc_id": "V-NARROW", "trace_id": trace, "actor_role": "admin",
-                                                         "reason": "grade_a_denied", **detail}
+                row, = await audit_rows(conn, trace)
+                assert row["actor_user_id"] == admin and row["target_user_id"] is None
+                assert json.loads(row["detail"]) == {"doc_id": "V-NARROW", "trace_id": trace, "actor_role": "admin",
+                                                     "reason": "grade_a_denied", **detail}
             found = await client.post("/api/v1/search/documents", json={"query": "제목#V-NARROW 조항 본문", "limit": 30},
                                       headers=headers(WHO["admin"]))
             assert "V-NARROW" not in {d["doc_id"] for d in found.json()["documents"]}

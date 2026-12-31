@@ -9,6 +9,7 @@ from formats_common import FILES, FIRST, FORM, SECOND, site
 from integration_common import FakeEmbedder
 from test_ingest_reservation_recovery import rustfs
 
+from readers import default_reader
 from rag_api.adapters.rest import version_markdown
 from rag_api.contracts.common import ApiError
 from rag_api.audit.later import drain
@@ -95,7 +96,7 @@ def test_a_rejected_new_document_is_fixed_and_comes_back_as_an_answer(on_site, n
             first["effective_from"], first["effective_to"], first["source_org"], first["source_url"])
         await approve(s, doc_id, second)
         engine = build_pg_search(s.apps[1].state.pool, FakeEmbedder(), s.apps[1].state.cfg).engine
-        found = await engine.retrieve(RetrievalQuery("출장비 정산 기한", gate=Gate.READ), s.contexts["fin"], today=today_kst())
+        found = await engine.retrieve(RetrievalQuery("출장비 정산 기한", gate=Gate.READ), default_reader(s.contexts["fin"]), today=today_kst())
         assert any(c.doc.doc_id == doc_id and "제2조" in c.section_path and FIXED in c.content for c in found.chunks), found.chunks
         view = {"version_id": str(first["version_id"]), "doc_version": "v1.0", "doc_id": doc_id, "security_level": "B", "via": "version_markdown"}
         assert [{k: d[k] for k in view} for d in await audited(s, "doc_view")] == [view, view]
@@ -149,14 +150,15 @@ def test_only_the_uploader_and_reviewers_who_may_read_it_now(on_site):
     async def go(s):
         doc_id, version = await converted(s, actor="emp", doc_type="ojt_guide")
         assert [(await markdown(s, doc_id, version, who)).status_code for who in ("emp", "fin", "admin", "hr")] == [200, 200, 200, 404]
-        assert await audited(s, "acl_denied") == []  # 관계없는 사람에게는 없는 문서와 같음(변경점 조회와 같음)
+        assert [(d["actor_role"], d["reason"]) for d in await audited(s, "acl_denied")] == [("dept_manager", "dept_forbidden")]  # 관계없는 사람도 볼 수 없는 문서면 남음
         # 다른 부서로 옮긴 올린 사람
         s.contexts["emp"] = s.contexts["emp"].model_copy(update={"dept_code": "HR"})
         assert (await markdown(s, doc_id, version, "emp")).status_code == 404
         # 소속 밖 A급: 관리자도
+        s.contexts["admin"] = s.contexts["admin"].model_copy(update={"dept_code": "HR"})
         await s.owner.execute("UPDATE document SET security_level = 'A' WHERE doc_id = $1", doc_id)
         assert [(await markdown(s, doc_id, version, who)).status_code for who in ("admin", "fin", "emp")] == [404, 200, 404]
-        denied = await audited(s, "acl_denied")
+        denied = (await audited(s, "acl_denied"))[1:]
         assert [(d["actor_role"], d["reason"], d["via"]) for d in denied] == [
             ("employee", "dept_forbidden", "version_markdown"), ("admin", "grade_a_denied", "version_markdown"), ("employee", "grade_a_denied", "version_markdown")]
         assert len(await audited(s, "doc_view")) == 4

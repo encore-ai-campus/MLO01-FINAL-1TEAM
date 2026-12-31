@@ -6,6 +6,7 @@
   출처가 요청자 소속 밖 A급이 된 요청은 없는 요청처럼 빠짐.
 - 자기 부서 몫만: 고칠 개념은 승인된 C · D 와 열람 부서에 자기 부서가 있는 B(소속 밖 A급 출처는 용어 사전과 같이 숨김).
   새 개념의 소관은 요청자 주 부서, 등급 · 열람 부서는 용어 사전의 짝 규칙(`_acl`) 안에서 B 면 자기 부서 하나.
+- 회사의 보기 규칙도 봄: 고를 개념은 지금 볼 수 있는 것만, 내 요청의 `before` 도 그 개념을 지금 볼 수 있을 때만.
 - 문서 ID 를 내지 않음: 고를 개념은 `RequestableConcept`(관련 · 출처 문서 없음), 수정 요청의 `before` 는 표기 · 동의어 · 설명뿐,
   요청 때 열람 범위 `scope`(출처 문서 ID 포함)는 저장만 하고 응답에 없음.
   문서 ID 를 받지도 않음: 새 개념 요청의 `related_doc_ids` 는 422(관련 문서는 승인 뒤 관리자가 붙임).
@@ -28,8 +29,10 @@ from rag_api.ontology_requests.contracts import (
 )
 from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _acl, _concepts, _pii
-from rag_api.settings.ontology_candidates import _candidates, _shown, _task, next_page, request_scope
+from rag_api.settings.ontology_candidates import _shown, _task, next_page, own_candidates, request_scope
+from rag_shared.concept_access import concept_in_view
 from rag_shared.errors import ApiError
+from rag_shared.policy.document_view import Reader
 from rag_shared.sql import Sql
 
 ORIGIN = "dept_manager"
@@ -49,9 +52,33 @@ def _check_own_acl(level: str, depts: list[str] | None, dept: str) -> None:
         raise invalid("allowed_depts", "부서 한정(B) 개념은 자기 부서만 열람 부서로 요청할 수 있습니다.")
 
 
+def _in_view(who: Reader, concept: dict) -> bool:
+    return concept_in_view(who.view, concept["security_level"], concept["allowed_depts"], concept["source_doc_type"])
+
+
+def _scope_visible(who: Reader, payload) -> bool:
+    scope = payload.get("scope") if isinstance(payload, dict) else None
+    if not isinstance(scope, dict):
+        return True
+    level, depts = scope.get("security_level"), scope.get("allowed_depts")
+    if not isinstance(level, str) or not isinstance(depts, list):
+        return True
+    return concept_in_view(who.view, level, depts, scope.get("source_doc_type"))
+
+
+def _mine(who: Reader, task: dict) -> dict:
+    """내 요청 한 줄. 요청 때 적어 둔 개념의 옛 값(`before`)은 그 개념의 지금 · 당시 범위를 모두 볼 수 있을 때만. 자기가 써낸 값(`values`)은 그대로."""
+    raw = task["payload"]
+    shown, level = _shown(task, who), task["concept_level"]
+    can_now = level is not None and concept_in_view(who.view, level, task["concept_depts"], task["source_doc_type"])
+    if not (can_now and _scope_visible(who, raw)):
+        shown["payload"].pop("before", None)
+    return shown
+
+
 async def _own_concept(conn, edit: Edit, concept_id: str) -> dict:
-    rows = await _concepts(conn, edit.ctx, Sql(" AND c.concept_id = $?", (concept_id,)) + _own_sql(edit.ctx.dept_code))
-    if not rows:
+    rows = await _concepts(conn, edit.who, Sql(" AND c.concept_id = $?", (concept_id,)) + _own_sql(edit.ctx.dept_code))
+    if not rows or not _in_view(edit.who, rows[0]):
         raise ApiError(404, "NOT_FOUND", "요청할 수 있는 개념이 아닙니다.")
     return rows[0]
 
@@ -90,22 +117,22 @@ async def submit(edit: Edit, body: ChangeRequest) -> CandidateResponse:
                                           json.dumps(payload, ensure_ascii=False))
         except asyncpg.UniqueViolationError:
             raise _conflict("REQUEST_PENDING", "같은 대상의 처리 대기 요청이 있습니다.") from None
-        row = await _task(conn, edit.ctx, task_id)  # 그 사이 출처가 숨길 문서가 됐으면 404, 행도 되돌림
-    return CandidateResponse(**_shown(row), warnings=[*dict.fromkeys(warnings + more)], trace_id=edit.trace_id)
+        row = await _task(conn, edit.who, task_id)  # 그 사이 출처가 숨길 문서가 됐으면 404, 행도 되돌림
+    return CandidateResponse(**_mine(edit.who, row), warnings=[*dict.fromkeys(warnings + more)], trace_id=edit.trace_id)
 
 
-async def mine(pool, query: MineQuery, ctx, trace_id: str) -> MineResponse:
-    """내 요청(최근 순 열쇠 커서). 사전 후보 목록과 같은 조회라 소속 밖 A급 출처의 요청은 `LIMIT` 앞에서 빠짐."""
-    filters = Sql("AND t.target_type = $? AND t.payload_json->>'requested_by' = $?", (TARGET_TYPE, str(ctx.user_id)))
+async def mine(pool, query: MineQuery, who: Reader, trace_id: str) -> MineResponse:
+    """내 요청(최근 순 열쇠 커서). 출처 문서 숨김만 `LIMIT` 앞에서 걸고, 본인이 보낸 요청의 상태 · 값은 유지(볼 수 없는 `before` 만 가림)."""
+    filters = Sql("AND t.target_type = $? AND t.payload_json->>'requested_by' = $?", (TARGET_TYPE, str(who.ctx.user_id)))
     if key := page_key(query.cursor, query.page()):
         filters += Sql(" AND (t.created_at, t.task_id) < ($?, $?)", key)
     async with pool.acquire() as conn:
-        rows = await _candidates(conn, ctx, filters, Sql("ORDER BY t.created_at DESC, t.task_id DESC LIMIT $?", (query.limit + 1,)))
+        rows = await own_candidates(conn, who, filters, Sql("ORDER BY t.created_at DESC, t.task_id DESC LIMIT $?", (query.limit + 1,)))
     page, cursor = next_page(query, rows)
-    return MineResponse(requests=[Candidate(**_shown(r)) for r in page], next_cursor=cursor, trace_id=trace_id)
+    return MineResponse(requests=[Candidate(**_mine(who, r)) for r in page], next_cursor=cursor, trace_id=trace_id)
 
 
-async def concepts(pool, ctx, trace_id: str) -> RequestableConceptList:
+async def concepts(pool, who: Reader, trace_id: str) -> RequestableConceptList:
     async with pool.acquire() as conn:
-        rows = await _concepts(conn, ctx, _own_sql(ctx.dept_code))
-    return RequestableConceptList(concepts=[RequestableConcept(**r) for r in rows], trace_id=trace_id)
+        rows = await _concepts(conn, who, _own_sql(who.ctx.dept_code))
+    return RequestableConceptList(concepts=[RequestableConcept(**r) for r in rows if _in_view(who, r)], trace_id=trace_id)

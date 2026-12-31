@@ -30,6 +30,11 @@ def anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
     return system, [message for message in messages if message["role"] != "system"]
 
 
+async def _check_before_sending(scope: InputScope | None) -> None:
+    if scope is not None and scope.before_send is not None:
+        await scope.before_send()
+
+
 class LLMClient:
     def __init__(self, cfg: Config, *, approve: ApproveTransfer | None = None, transport=None):
         self.cfg, self._approve = cfg, approve
@@ -157,6 +162,7 @@ class LLMClient:
         try:
             with observe_transmission(attempt):
                 async with asyncio.timeout(effective_timeout):
+                    await _check_before_sending(scope)
                     parsed, _, _, _ = await self._parse(
                         messages, schema, meta,
                         timeout_s=timeout_s, max_tokens=max_tokens, disable_thinking=disable_thinking,

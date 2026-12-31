@@ -1,4 +1,4 @@
-"""온라인 질의 임베딩의 원격 전송 경계(`PolicyCheckedEmbedder` · `_warm_up` 로컬 제한) 단위 시험."""
+"""온라인 질의 임베딩의 원격 전송 경계(`PolicyCheckedEmbedder` · 시작할 때의 확인) 단위 시험."""
 import asyncio
 from datetime import datetime
 import json
@@ -6,6 +6,7 @@ import logging
 
 import pytest
 
+from readers import default_reader
 from rag_api import main
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine.types import RetrievalQuery
@@ -13,6 +14,7 @@ from rag_api.shared.config import Config
 from rag_api.shared.embed_egress import EmbeddingTransferBlocked, PolicyCheckedEmbedder
 from rag_api.shared.llm_options import origin
 from rag_api.shared.llm_policy import REWRITE_FIELDS, load_transfer_policy
+from rag_shared.embed_check import load_reference
 from rag_shared.policy.protection import Gate
 from rag_shared.tokenize import tokenize_ko
 from test_app import startup_runner
@@ -151,7 +153,7 @@ def test_engine_falls_back_to_keyword_when_remote_embedder_blocked():
     checked = PolicyCheckedEmbedder(RecordingEmbedder(), remote_cfg, approve=None)
     ports = FakePorts(keyword_rows=[row("A", doc_id="D1", bm25=2.0)], vector_rows=[row("B", doc_id="D2", distance=0.1)])
     eng = ports.engine(embedder=checked, config=remote_cfg)
-    res = asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ), HR, today=D1))
+    res = asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ), default_reader(HR), today=D1))
     assert called == []
     assert [c.chunk_id for c in res.chunks] == ["A"]
     assert res.status.is_fallback is True and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
@@ -180,7 +182,7 @@ def test_engine_passes_active_pack_to_both_main_and_law_remote_embeddings(tmp_pa
     checked = PolicyCheckedEmbedder(RecordingEmbedder(), remote_cfg, approve=policy.approval(spy_approve))
     ports = FakePorts(keyword_rows=[row("A", doc_id="D1", bm25=2.0)], vector_rows=[row("B", doc_id="D2", distance=0.1)])
     eng = ports.engine(embedder=checked, config=remote_cfg)
-    res = asyncio.run(eng.retrieve(RetrievalQuery("지결 정산", with_laws=True, law_text="원본 법령 질문", gate=Gate.READ), HR, today=D1))
+    res = asyncio.run(eng.retrieve(RetrievalQuery("지결 정산", with_laws=True, law_text="원본 법령 질문", gate=Gate.READ), default_reader(HR), today=D1))
 
     assert res.status.is_fallback is False and res.status.reason_codes == ()
     assert set(embedded) == {"지결 정산", "원본 법령 질문"}
@@ -204,7 +206,7 @@ def test_lifespan_skips_warmup_and_warns_for_unapproved_remote_embedding(monkeyp
     monkeypatch.setattr(main, "OpenAIEmbeddingClient", SpyEmbedder)
     run = startup_runner(monkeypatch, main.create_app)
 
-    # 원격 임베딩 미승인: _warm_up 호출 0건 + startup.embed_egress 경고 1건
+    # 원격 임베딩 미승인: 미리 부르기 0건 + startup.embed_egress 경고 1건
     with caplog.at_level(logging.WARNING, logger="rag_api.main"):
         app = run(VECTOR_CHANNEL_ENABLED="true", EMBED_BASE_URL="https://embed.example.test/v1")
     assert warmed == []
@@ -218,7 +220,7 @@ def test_lifespan_skips_warmup_and_warns_for_unapproved_remote_embedding(monkeyp
     with caplog.at_level(logging.WARNING, logger="rag_api.main"):
         app2 = run(VECTOR_CHANNEL_ENABLED="true", EMBED_BASE_URL="https://embed.example.test/v1",
                    LLM_TRANSFER_POLICY_FILE=str(policy_path))
-    assert warmed == []  # 정책이 승인해도 원격 임베딩은 기동 시 무차별 워밍업을 하지 않음
+    assert warmed and {text for _, text in warmed} <= set(load_reference().texts)  # 정책이 승인하면 모델을 확인하는 고정 글만 나감
     assert not any(getattr(r, "event", None) == "startup.embed_egress" for r in caplog.records)
     with caplog.at_level(logging.WARNING, logger="rag_api.main"):
         app2.state.on_pack_change("ecommerce")
@@ -299,7 +301,7 @@ def test_engine_embeds_this_question_while_keywords_use_mixed_text(tmp_path):
     checked, embedded = remote_embedder(spy)
     ports = FakePorts(keyword_rows=[row("A", doc_id="D1", bm25=2.0)], vector_rows=[row("B", doc_id="D2", distance=0.1)])
     res = asyncio.run(ports.engine(embedder=checked, config=REMOTE).retrieve(
-        RetrievalQuery(MIXED, question_text=QUESTION, gate=Gate.READ), HR, today=D1))
+        RetrievalQuery(MIXED, question_text=QUESTION, gate=Gate.READ), default_reader(HR), today=D1))
     assert embedded == [QUESTION]
     assert ports.calls["keyword"][1][0] == " ".join(tokenize_ko(MIXED))
     assert res.status.is_fallback is False and res.status.reason_codes == ()
@@ -308,7 +310,7 @@ def test_engine_embeds_this_question_while_keywords_use_mixed_text(tmp_path):
     # embed_query(self, text) 만 가진 임베더(평가 스크립트 · 시험용)는 글만 받고 벡터 채널을 그대로 씀
     plain = Embedder()
     ports = FakePorts(keyword_rows=[row("A", doc_id="D1", bm25=2.0)], vector_rows=[row("B", doc_id="D2", distance=0.1)])
-    res = asyncio.run(ports.engine(embedder=plain).retrieve(RetrievalQuery(MIXED, question_text=QUESTION, gate=Gate.READ), HR, today=D1))
+    res = asyncio.run(ports.engine(embedder=plain).retrieve(RetrievalQuery(MIXED, question_text=QUESTION, gate=Gate.READ), default_reader(HR), today=D1))
     assert plain.texts == [MIXED]
     assert res.status.is_fallback is False and "vector" in ports.calls
 

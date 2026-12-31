@@ -34,14 +34,14 @@ async def authenticate(request):
         raise httpx.ConnectError("synthetic auth diagnostic must stay private")
     if token == "provider-http-401":  # FastAPI 인증 도구(HTTPBearer 등)가 내는 모양
         raise HTTPException(401, "Not authenticated")
-    if token not in {None, "fin", "hr", "pending", "revision", "rejected", "bad-pack", "missing-id"}:
+    if token not in {None, "fin", "fin-manager", "hr", "pending", "revision", "rejected", "bad-pack", "missing-id"}:
         raise unauthenticated()
     if token == "bad-pack":
         base["active_pack"] = "wrong-pack"
     return AuthContext(
         principal_type="user", user_id=None if token == "missing-id" else HR if token == "hr" else FIN,
         status={"pending": "PENDING", "revision": "REVISION_REQ", "rejected": "REJECTED"}.get(token, "ACTIVE"),
-        role="EMPLOYEE", dept_code="HR" if token == "hr" else "FIN", **base,
+        role="DEPT_MANAGER" if token == "fin-manager" else "EMPLOYEE", dept_code="HR" if token == "hr" else "FIN", **base,
     )
 
 

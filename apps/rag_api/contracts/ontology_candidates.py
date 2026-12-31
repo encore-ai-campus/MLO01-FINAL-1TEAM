@@ -47,7 +47,7 @@ class CandidateUpdate(BaseModel):
 
 
 class CandidateScope(BaseModel):
-    """update · revoke 의 요청 때 열람 범위: 개념의 상태 · 등급 · 열람 부서, 출처 문서와 그 등급 · 열람 부서(출처가 없으면 null).
+    """update · revoke 의 요청 때 열람 범위: 개념의 상태 · 등급 · 열람 부서, 출처 문서와 그 등급 · 열람 부서 · 종류(출처가 없으면 null).
     부서는 정렬해 담음(순서만 다르면 같음). 승인 때 잠근 행으로 다시 만든 값과 다르면 409. 출처 문서 ID 가 있어 응답에 내지 않음."""
     model_config = ConfigDict(extra="forbid", strict=True)
     status: str
@@ -56,6 +56,7 @@ class CandidateScope(BaseModel):
     source_doc_id: str | None
     source_security_level: str | None
     source_allowed_depts: list[str] | None
+    source_doc_type: str | None = None
 
 
 class CandidatePayload(BaseModel):
