@@ -51,6 +51,7 @@ from rag_api.documents.admin.view import build_document
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.policy.document_view import view_sql
 from rag_shared.policy.permission import Action, decide, permitted
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import SECURITY_LEVELS
@@ -90,7 +91,11 @@ async def list_documents(
         extra += Sql(" AND d.dept_owner = $?", (query.dept_owner,))
     if query.q:
         pattern = f"%{_escape_like(query.q)}%"
-        extra += Sql(r" AND (d.title ILIKE $? ESCAPE '\' OR d.doc_id ILIKE $? ESCAPE '\')", (pattern, pattern))
+        extra += (
+            Sql(r" AND (d.doc_id ILIKE $? ESCAPE '\' OR (", (pattern,))
+            + view_sql(who.reader.view, "d")
+            + Sql(r" AND d.title ILIKE $? ESCAPE '\'))", (pattern,))
+        )
 
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(LIST_DOCS_SQL, scope=scope, extra=extra)
