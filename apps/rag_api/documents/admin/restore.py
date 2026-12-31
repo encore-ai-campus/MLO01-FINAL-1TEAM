@@ -40,7 +40,7 @@ from rag_shared.policy.protection import denial_reason
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.sql import render
 from rag_shared.version_header import split_header
-from rag_shared.workflow_policy import own_upload_refusal, review_decision
+from rag_shared.workflow_policy import evaluate_review, own_upload_refusal, review_decision
 
 
 def _restore_before_snapshot(doc: Mapping[str, Any], db_cur: Mapping[str, Any] | None) -> dict[str, Any]:

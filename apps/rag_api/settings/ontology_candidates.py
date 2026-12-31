@@ -131,9 +131,7 @@ def _picked(data, fields: dict, hidden: set[str]) -> dict:
 
 
 def _type_restricted(who: Reader | None) -> bool:
-    if who is None or who.view.everything:
-        return False
-    return any(g.doc_types is not None for g in who.view.groups)
+    return who is not None and who.view.type_restricted
 
 
 def _unknown_scope_type(payload) -> bool:
@@ -260,7 +258,7 @@ def request_scope(concept: dict) -> CandidateScope:
                           allowed_depts=sorted(concept["allowed_depts"]), source_doc_id=concept["source_doc_id"],
                           source_security_level=concept["source_security_level"],
                           source_allowed_depts=None if source_depts is None else sorted(source_depts),
-                          source_doc_type=concept["source_doc_type"])
+                          source_doc_type=concept.get("source_doc_type"))
 
 
 async def _check_before(conn, edit: Edit, concept_id: str, payload: CandidatePayload) -> None:

@@ -60,6 +60,11 @@ class Viewer:
         """A급까지 모든 문서를 볼 수 있는지."""
         return self.every_dept and self.grade_a is None
 
+    @property
+    def type_restricted(self) -> bool:
+        """문서 종류가 제한된 보기 범위인지."""
+        return not self.everything and any(g.doc_types is not None for g in self.groups)
+
     def any_type(self) -> "Viewer":
         """종류는 묻지 않고 부서와 A급만(출처 문서가 없는 용어)."""
         return replace(self, groups=_merged((g.depts, None) for g in self.groups))

@@ -346,4 +346,4 @@ class PgIntake:
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
                    version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
                    finished_at=_kst(row["finished_at"]), warnings=[*(row["warnings"] or []), *(row["convert_warnings"] or [])], trace_id=row["trace_id"],
-                   source_format=row["source_format"], reject_reason=reason, version_head=row["version_head"])
+                   source_format=row["source_format"], reject_reason=reason, version_head=row.get("version_head"))

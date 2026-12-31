@@ -91,13 +91,14 @@ def test_good_payloads_pass(task_type, payload):
 def test_request_scope_sorts_depts_and_is_the_same_for_submit_and_approval():
     """제출 · 승인이 같은 함수로 개념 행(출처 문서 값 포함)에서 만듦. 부서 순서만 다르면 같고, 하나라도 다르면 다름."""
     row = {"status": "approved", "security_level": "B", "allowed_depts": ["HR", "FIN"], "source_doc_id": "D-SRC",
-           "source_security_level": "B", "source_allowed_depts": ["HR", "FIN"], "description": "설명"}
-    assert request_scope(row).model_dump() == SCOPE
-    assert request_scope(row) == CandidateScope.model_validate(SCOPE) == request_scope(row | {"allowed_depts": ["FIN", "HR"]})
-    no_source = row | {"source_doc_id": None, "source_security_level": None, "source_allowed_depts": None}
+           "source_security_level": "B", "source_allowed_depts": ["HR", "FIN"], "source_doc_type": "official_policy", "description": "설명"}
+    expected = SCOPE | {"source_doc_type": "official_policy"}
+    assert request_scope(row).model_dump() == expected
+    assert request_scope(row) == CandidateScope.model_validate(expected) == request_scope(row | {"allowed_depts": ["FIN", "HR"]})
+    no_source = row | {"source_doc_id": None, "source_security_level": None, "source_allowed_depts": None, "source_doc_type": None}
     assert request_scope(no_source).source_allowed_depts is None
     for name, value in (("status", "revoked"), ("security_level", "C"), ("allowed_depts", ["FIN"]), ("source_doc_id", "D-2"),
-                        ("source_security_level", "A"), ("source_allowed_depts", ["FIN", "HR", "SLS"])):
+                        ("source_security_level", "A"), ("source_allowed_depts", ["FIN", "HR", "SLS"]), ("source_doc_type", "ojt_guide")):
         assert request_scope(row | {name: value}) != request_scope(row), name
 
 
