@@ -126,14 +126,19 @@ async def listing(c, ctl, actor, path, query):
               AND (strpos(lower(u.name),lower($2))>0 OR strpos(lower(u.login_id),lower($2))>0)
             ORDER BY u.name,u.user_id LIMIT 100
         """, target, query)
-        # Keep technical account administration independent of personnel joins.
-        technical = {"user_id", "login_id", "name", "dept_code", "role", "status"}
-        rows = [{k: v for k, v in row.items() if k in technical} for row in rows]
     if target:
         if not rows:
             raise ApiError(404, "NOT_FOUND", "대상을 찾을 수 없습니다.")
-        return dict(rows[0])
-    return {kind: list(map(dict, rows))}
+        return directory_item(kind, rows[0])
+    return {kind: [directory_item(kind, row) for row in rows]}
+
+
+def directory_item(kind, row):
+    """Keep technical administration independent of personnel joins."""
+    if kind == "applications":
+        return dict(row)
+    technical = {"user_id", "login_id", "name", "dept_code", "role", "status"}
+    return {k: v for k, v in row.items() if k in technical}
 
 
 async def submit(c, ctl, actor, recipient):
