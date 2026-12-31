@@ -13,6 +13,23 @@ from classify_changes import SCOPES, changed_paths, classify, main
 class ChangeScopeTests(TestCase):
     root = Path(__file__).resolve().parents[2]
 
+    def test_login_contract_inputs_do_not_publish(self):
+        for path in ("infra/app/compose.yml", "infra/web/compose.yml",
+                     "infra/web/verify_web01_tls.py", "infra/web/verify_local_login.py",
+                     "infra/database/migrations/v2.1/20261223_04_local_auth.sql",
+                     ".github/scripts/check_login.py", ".github/scripts/check_login_browser.py"):
+            for preview in (True, False):
+                scopes = classify([path], preview=preview)
+                self.assertIn("web_ci", scopes, path)
+                self.assertFalse(any(scope.endswith("_image") for scope in scopes), path)
+
+    def test_management_gateway_and_setup_invalidate_auth_contracts(self):
+        for name in ("account_gateway.py", "enrollment_entry.py", "password_setup.py",
+                     "static/js/people-request.js", "static/js/password-setup.js"):
+            result = classify(["apps/ui/" + name], preview=True)
+            self.assertLessEqual({"app_ci", "rag_ci", "web_ci", "web_image", "pipe_ci"}, result)
+            self.assertFalse({"app_image", "pipe_image"} & result)
+
     def test_legacy_app_opt_out_is_narrow_and_pr_only(self):
         from classify_changes import skip_legacy_app
         ui = ["apps/ui/templates/_sidebar.html", "infra/web/tests/test_controls.py"]
