@@ -57,9 +57,11 @@ class Access:
 
     def refuse(self, pool, doc_id: str, action: Action, refused: Decision) -> ApiError:
         """던질 오류. 볼 수 없는 문서면 없는 문서와 같은 404. 보이는 문서면 403 이고, 규칙이 아니라 핵심 보호가 막았을 때만 감사에 남김."""
-        audited = refused.hidden or refused.audited or refused.reason == "grade_a_denied"
-        missing = self.hide(pool, doc_id, via_of(action), refused.reason) if audited else None
-        return missing if missing and refused.hidden else ApiError(403, "ROLE_REQUIRED", "이 문서에 이 일을 할 권한이 없습니다.")
+        if any((refused.hidden, refused.audited, refused.reason == "grade_a_denied")):
+            missing = self.hide(pool, doc_id, via_of(action), refused.reason)
+            if refused.hidden:
+                return missing
+        return ApiError(403, "ROLE_REQUIRED", "이 문서에 이 일을 할 권한이 없습니다.")
 
 
 def manageable_docs(who: Access, *, review: bool, pending: bool = True) -> Sql:
