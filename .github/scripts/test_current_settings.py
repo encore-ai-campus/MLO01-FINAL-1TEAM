@@ -59,6 +59,31 @@ class CurrentContractTests(TestCase):
             report("<testcase/>" * 4 + '<testcase name="test_local_pack_reauthentication_and_audit"/>')
             check(path, reauth=True)
 
+    def test_registration_lock_cannot_replace_settings_or_be_skipped(self):
+        settings = '<testcase classname="test_api_settings"/>' * 4
+        lock = ('<testcase classname="tests.integration.test_hire_locks" '
+                'name="test_registration_waits_for_password_writer"></testcase>')
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "suite.xml"
+            def run(body):
+                report.write_text(f"<testsuite>{body}</testsuite>", encoding="utf8")
+                check(report, hires=True)
+            run(settings + lock)
+            for rows in (settings, settings + lock * 2, settings + lock.replace("test_hire_locks", "other"),
+                         '<testcase/>' * 3 + lock, settings + lock.replace("</testcase>", "<skipped/></testcase>")):
+                with self.subTest(rows=rows), self.assertRaises(ValueError):
+                    run(rows)
+
+    def test_registration_lock_runs_with_the_database(self):
+        for path in ("apps/rag_api/auth/hires.py", "tests/integration/test_hire_locks.py"):
+            self.assertTrue(settings_contract([path]))
+        workflow = (Path(__file__).resolve().parents[1] / "workflows/rag-ci.yml").read_text(encoding="utf8")
+        fixture = workflow.split("Exercise current settings API with disposable PostgreSQL")[1].split("      - name:")[0]
+        self.assertIn("suites=(tests/integration/test_api_settings.py)", fixture)
+        self.assertIn("suites+=(tests/integration/test_hire_locks.py)", fixture)
+        self.assertIn('python -m pytest -q "${suites[@]}" --junitxml="$RUNNER_TEMP/settings.xml"', fixture)
+        self.assertIn("--ignore=tests/integration/test_hire_locks.py", workflow)
+
     def test_only_web_overlay_can_skip_legacy(self):
         with patch.dict(os.environ, GITHUB_EVENT_NAME="pull_request"):
             paths = ["infra/app/compose.web02-local.yml", "apps/ui/main.py",

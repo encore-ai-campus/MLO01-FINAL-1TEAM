@@ -101,6 +101,10 @@ def test_dsn():
         await conn.execute("ALTER TABLE public.system_setting OWNER TO rag_db_migrator")  # 서버처럼 이관 역할이 주인
         await apply_increment(conn, "20261210_01_document_workflow_review")
         await apply_increment(conn, "20261220_01_ingest_accepted_scope")
+        # Match isolated_db's audit and retention prerequisites. The retention
+        # helper also restores the common table owner after a --no-owner dump.
+        await apply_increment(conn, "20261220_02_audit_policy_ojt_actions")
+        await apply_increment(conn, "20261223_01_retention_policy")
         await apply_increment(conn, "20261223_05_stored_value_checks")  # 팩 설치 · 사전 읽기 · 접수가 저장 값 제약 아래에서 도는지
         await apply_increment(conn, "20261223_02_system_setting_checks")
         await apply_increment(conn, "20261226_01_upload_formats")  # 접수 · 워커 · 문서 관리가 읽고 쓰는 형식 칸
