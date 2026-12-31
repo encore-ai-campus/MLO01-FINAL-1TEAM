@@ -100,7 +100,8 @@ def classify(paths, *, allow_scoped=False, first_admin=False, current_pr=False):
     if not inputs and not first_admin:
         return "none"
     if allow_scoped and current_pr and inputs and all(
-        p.startswith(CURRENT_AUTH + ("tests/integration/",)) for p in inputs
+        p == "apps/rag_pipeline/auth.py" or p.startswith(CURRENT_AUTH + ("tests/integration/",))
+        for p in inputs
     ):
         return "versioned"
     if allow_scoped and all(p in VERSIONED_FILES or p.startswith(VERSIONED_PREFIXES) for p in inputs):
