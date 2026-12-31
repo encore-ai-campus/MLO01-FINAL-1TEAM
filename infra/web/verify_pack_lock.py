@@ -25,6 +25,19 @@ def settings():
       <script defer src="/js/pack-switch.js"></script></body>"""
 
 
+def observe_until(tab, condition):
+    # The network response can arrive before the initial account check releases
+    # its busy flag. Repeat only the visibility event, never a form submission.
+    tab.wait_for_function(
+        f"""() => {{
+            if ({condition}) return true;
+            document.dispatchEvent(new Event('visibilitychange'));
+            return false;
+        }}""",
+        polling=50, timeout=5000,
+    )
+
+
 def check(browser, case):
     context = browser.new_context(service_workers="block")
     posts, waiting = [], []
@@ -79,7 +92,7 @@ def check(browser, case):
         if case == "expired":
             peer = context.new_page()
             open_settings(peer)
-            peer.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            observe_until(peer, "location.pathname === '/login'")
             for tab in (peer, page):
                 expect(tab).to_have_url(ORIGIN + "/login")
                 expect(tab.locator("main")).to_have_text("Login")
@@ -92,7 +105,7 @@ def check(browser, case):
                 page.clock.fast_forward(61000)
             assert idle.value.headers.get("x-upmutok-session") == "observe"
         else:
-            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            observe_until(page, "document.querySelector('dialog[open]')")
         expect(page.locator("dialog[open]")).to_be_visible()
         cleared = not password.input_value()
         if cleared and case == "idle":
@@ -129,7 +142,7 @@ if __name__ == "__main__":
         failed = []
         for scenario in ("retry", "idle", "expired"):
             passed = check(chrome, scenario)
-            print(scenario, "PASS" if passed else "FAIL: password retained")
+            print(scenario, "PASS" if passed else "FAIL: password retained", flush=True)
             if not passed:
                 failed.append(scenario)
         chrome.close()

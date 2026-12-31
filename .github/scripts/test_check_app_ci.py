@@ -1,8 +1,14 @@
+import runpy
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from check_app_ci import REQUIRED, check, wait
+import check_app_ci
+from check_app_ci import check, get, wait
+
+
+# Independent expectation, never derived from the publication guard.
+EXPECTED = ("scope", "upgrade", "legacy (v2.1)", "legacy (v2.2)", "validate")
 
 
 SHA = "a" * 40
@@ -16,7 +22,7 @@ class PublicationTest(unittest.TestCase):
                              path=".github/workflows/app-ci.yml",
                              repository=dict(full_name=REPO), head_repository=dict(full_name=REPO))
         self.jobs = [dict(name=n, status="completed", conclusion="success", head_sha=SHA,
-                          run_id=25, run_attempt=2) for n in REQUIRED]
+                          run_id=25, run_attempt=2) for n in EXPECTED]
         self.latest = self.run_data.copy()
 
     def fetch(self, path):
@@ -26,6 +32,34 @@ class PublicationTest(unittest.TestCase):
             return dict(total_count=len(self.jobs), jobs=self.jobs)
         self.assertEqual(path, "runs/25")
         return self.latest
+
+    def test_entry_point_uses_current_sha(self):
+        with patch.dict("os.environ", GITHUB_SHA=SHA, GITHUB_REPOSITORY=REPO), \
+                patch("subprocess.check_output", return_value=b"{}") as api:
+            with self.assertRaises(KeyError):
+                runpy.run_path(check_app_ci.__file__, run_name="__main__")
+        self.assertIn(f"head_sha={SHA}&", api.call_args.args[0][-1])
+
+    def test_api_timeout(self):
+        with patch("subprocess.check_output", return_value=b"{}") as api:
+            get("example")
+        self.assertEqual(api.call_args.kwargs["timeout"], 20)
+
+    def test_invalid_sha_stops_before_lookup(self):
+        for sha in (SHA[:-1], SHA + "0", "z" * 40, "dev"):
+            lookup = Mock()
+            with self.assertRaises(SystemExit):
+                wait(REPO, sha, lookup)
+            lookup.assert_not_called()
+
+    def test_truncated_page(self):
+        def truncated(path):
+            data = self.fetch(path)
+            if "jobs" in data:
+                data["total_count"] += 1
+            return data
+        with self.assertRaises(SystemExit):
+            check(REPO, SHA, truncated)
 
     def test_success(self):
         self.assertEqual(check(REPO, SHA, self.fetch), (25, 2))
@@ -86,6 +120,7 @@ class PublicationTest(unittest.TestCase):
             self.assertIn(guard, job)
         self.assertNotIn("continue-on-error", job)
         step = job.split("name: Push verified image to GHCR")[1].split("- name:")[0]
+        self.assertNotRegex(step, r"(?m)^\s*if:")
         self.assertIn("set -euo pipefail\n          GH_TOKEN=\"$GHCR_TOKEN\" python3 -I .github/scripts/check_app_ci.py\n", step)
         self.assertLess(job.index("check_app_ci.py"), job.index("docker login"))
         self.assertLess(job.index("check_app_ci.py"), job.index("docker push"))

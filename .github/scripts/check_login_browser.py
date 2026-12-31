@@ -3,11 +3,25 @@
 from collections import Counter
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import subprocess
 import sys
 import tempfile
+
+
+def diagnostics(name, stdout, stderr):
+    # Child output can include page text, cookies or request details. Allow only known markers.
+    if name == "verify_pack_lock.py":
+        for line in stdout.splitlines():
+            if re.fullmatch(r"(retry|idle|expired) (PASS|FAIL: password retained)", line):
+                print(line)
+    for line in stderr.splitlines():
+        if name in line and (match := re.search(r'", line ([0-9]+)', line)):
+            print(f"{name} line {match[1]}")
+        if match := re.search(r"^(?:[\w.]+\.)?(AssertionError|TimeoutError|ValueError|Error|OSError|TypeError|RuntimeError|FileNotFoundError)(?:$|:)", line):
+            print(f"{name} {match[1]}")
 
 
 def verify_matrix(data):
@@ -57,11 +71,8 @@ def main():
                 raise SystemExit(f"Missing fixture: {name}")
             result = subprocess.run([sys.executable, "-B", str(script), *args],
                                     env=env, capture_output=True, timeout=240, text=True)
+            diagnostics(name, result.stdout, result.stderr)
             if result.returncode:
-                # Keep failure locations without printing browser data or session material.
-                for line in result.stderr.splitlines():
-                    if name in line and "line " in line:
-                        print(line[:180])
                 raise SystemExit(f"{name} {args} failed with exit {result.returncode}")
             return result.stdout
 
@@ -74,7 +85,11 @@ def main():
             folder.mkdir()
             env["WEB_SCREEN_DIR"] = str(folder)
             run("verify_local_login.py", *flags)
-            verify_matrix(json.loads((folder / "results.json").read_text(encoding="utf-8")))
+            data = json.loads((folder / "results.json").read_text(encoding="utf-8"))
+            verify_matrix(data)
+            if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", data["chrome"]):
+                raise ValueError("Invalid Chrome version")
+            print(f"Chrome {data['chrome']}")
             print(f"{mode}: 8 synthetic Chrome checks passed")
 
 

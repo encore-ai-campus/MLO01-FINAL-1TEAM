@@ -144,9 +144,9 @@ jobs:
             bash infra/database/tests/rehearse-versioned.sh
             exit 0
           fi
-          # Keep the existing disposable worker. Capture only its scenario markers.
-          completed=$(mktemp)
-          trap 'rm -f -- "$completed"' EXIT
+          # Stream the worker output even if a later assertion fails or times out.
+          log=$(mktemp)
+          trap 'rm -f -- "$log"' EXIT
           expected=(full delivery expired rollback existing locked lifecycle demo personnel)
           if [[ -f infra/rehearsal/first_admin/exercise_reviewed.py ||
                 -f infra/database/proposals/local-auth/reviewed-enrollment.sql ||
@@ -154,15 +154,13 @@ jobs:
             # Require both the inner PG assertions and the outer disposable runner.
             expected+=(reviewed reviewed-proof)
           fi
-          bash infra/database/tests/rehearse-versioned.sh |
-            awk -v out="$completed" '
-              {print}
-              /^PASS first administrator: / {print $4 > out}
-              /^PASS isolated history, single bootstrap, single consumption, activation audit, last admin$/ {
-                print "reviewed-proof" > out
-              }'
-          diff -u <(printf '%s\n' "${expected[@]}" | sort) \
-                  <(sort "$completed")
+          bash infra/database/tests/rehearse-versioned.sh | tee "$log"
+          completed=$(awk '
+            /^PASS first administrator: / {print $4}
+            /^PASS isolated history, single bootstrap, single consumption, activation audit, last admin$/ {
+              print "reviewed-proof"
+            }' "$log" | sort)
+          diff -u <(printf '%s\n' "${expected[@]}" | sort) <(printf '%s\n' "$completed")
 
   backend:
     name: 'v2.1 integration PR #${{ matrix.backend.pr }}'

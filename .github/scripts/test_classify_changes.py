@@ -16,6 +16,7 @@ class ChangeScopeTests(TestCase):
     def test_login_contract_inputs_do_not_publish(self):
         for path in ("infra/app/compose.yml", "infra/web/compose.yml",
                      "infra/web/verify_web01_tls.py", "infra/web/verify_local_login.py",
+                     "infra/web/verify_pack_lock.py",
                      "infra/database/migrations/v2.1/20261223_04_local_auth.sql",
                      ".github/scripts/check_login.py", ".github/scripts/check_login_browser.py"):
             for preview in (True, False):
