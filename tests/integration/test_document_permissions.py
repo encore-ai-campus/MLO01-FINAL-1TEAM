@@ -16,7 +16,7 @@ from integration_common import apply_increment
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from test_api_documents_admin import DOCS, _ctx, _make_app
 from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
-from test_api_settings import _base_app_env, _seed_base
+from test_api_settings import CHIEF_ID, _base_app_env, _seed_base
 from test_document_rules_before import DOCUMENTS, JOBS, LOGS, PEOPLE, PICKED, VERSIONS, Recorder, ask, requests, seed, sign_in
 
 from rag_api import main as api_main
@@ -30,7 +30,7 @@ ADMIN_ALL = {"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ACTIONS}
 COMPANY_NA = [ADMIN_ALL, {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"]}, "scope": "all", "actions": ["browse", "unpublish", "extend"]}]
 COMPANY_DA = [{"who": {"roles": ["ADMIN"]}, "scope": "all", "security_levels": ["C", "D"], "actions": [a for a in ACTIONS if a != "set_discoverable"]},
               {"who": {"roles": ["ADMIN"]}, "scope": "own_dept", "actions": ACTIONS}]
-WHO = {**PEOPLE, "emp_hr": _ctx(HR, "EMPLOYEE", "HR"), "picked": _ctx(PICKED, "EMPLOYEE", "HR"),
+WHO = {**PEOPLE, "company_admin": _ctx(CHIEF_ID, "COMPANY_ADMIN", "FIN"), "emp_hr": _ctx(HR, "EMPLOYEE", "HR"), "picked": _ctx(PICKED, "EMPLOYEE", "HR"),
        "fin_moved": _ctx(FIN, "EMPLOYEE", "HR"), "lgl": _ctx(HR, "DEPT_MANAGER", "LGL"), "admin_blank": _ctx(HR, "ADMIN", "  "), "picked_blank": _ctx(PICKED, "EMPLOYEE", None)}
 WAS_GRADE_A = UUID(int=3002)  # 지금 B급인 `R-CLOSED` 의, A급이던 보관 판
 WHY = {"json": {"reason": "규칙 시험"}}
@@ -62,7 +62,7 @@ async def running_app(db, monkeypatch):
 
 
 async def save(client, key: str, value: dict, version: int) -> None:
-    r = await client.put(f"{POLICIES}/{key}", headers={"x-actor": "admin"}, json={"version": version, "value": value, "reason": "규칙 시험"})
+    r = await client.put(f"{POLICIES}/{key}", headers={"x-actor": "company_admin"}, json={"version": version, "value": value, "reason": "규칙 시험"})
     assert (r.status_code, r.json().get("sync_details", {}).get("app")) == (200, "synced"), r.text
 
 
@@ -134,7 +134,7 @@ def test_company_da_keeps_other_departments_grade_b_from_the_admin(monkeypatch):
             assert await call.list("admin") == sorted(d[0] for d in DOCUMENTS)
             await save(client, "document_permissions", {"rules": COMPANY_DA}, 0)
             assert await call.list("admin") == ["R-BROKEN", "R-C"]
-            assert (await call.code("admin", "/R-SELF"), await call.code("admin", "/R-B")) == (200, 404)  # 검수에 남아 있어 대기 판이 있는 B급이 보임
+            assert (await call.code("admin", "/R-SELF"), await call.code("admin", "/R-B")) == (404, 404)  # 기본값에서 ADMIN 은 다른 부서 B급 못 봄(12-31 사용자)
 
             review = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
             review["review"] |= {"roles": {}, "designated_reviewers": [
@@ -358,9 +358,10 @@ def test_the_review_list_holds_only_versions_whose_changes_open():
             try:
                 call = Tries(conn)
                 for kinds, opens_it in ((["ojt_guide"], False), (["official_policy"], False), (["ojt_guide", "official_policy"], True)):
-                    call.rules([ADMIN_ALL], {"roles": {"ADMIN": {"scope": "all", "doc_types": kinds, "can_approve": True, "can_reject": True}}})
-                    listed = (await call("admin", "GET", "?view=review"))["body"]["documents"]
-                    diff = await call("admin", "GET", f"/R-SELF/versions/{VERSIONS['R-SELF', 'v1.0']}/diff")
+                    call.rules([{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "all", "actions": ACTIONS}],
+                               {"roles": {"DEPT_MANAGER": {"scope": "all", "doc_types": kinds, "can_approve": True, "can_reject": True}}})
+                    listed = (await call("fin", "GET", "?view=review"))["body"]["documents"]
+                    diff = await call("fin", "GET", f"/R-SELF/versions/{VERSIONS['R-SELF', 'v1.0']}/diff")
                     assert ("R-SELF" in [d["doc_id"] for d in listed], diff["status"]) == (opens_it, 200 if opens_it else 403), kinds
             finally:
                 await conn.close()
@@ -470,7 +471,7 @@ def test_no_rule_reveals_or_changes_a_protected_document():
         rnd, hidden, sealed, listed_all = random.Random(26), 0, 0, 0
         async with tries() as (call, _):
             for _ in range(40):
-                rules, actor = some_rules(rnd), rnd.choice(sorted(set(WHO) - {"no_dept", "picked"}))
+                rules, actor = some_rules(rnd), rnd.choice(sorted(set(WHO) - {"no_dept", "picked", "company_admin"}))
                 ctx = WHO[actor]
                 call.rules(rules, {"roles": {}})  # 검수로 보이는 문서를 빼고 견줌
                 seen = await call(actor, "GET", "", None)

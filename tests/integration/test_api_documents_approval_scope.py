@@ -23,7 +23,7 @@ from rag_shared.auth_context import get_auth_context
 from rag_shared.embed_tokens import load_tokenizer
 
 ACTORS = {
-    "admin": _ctx(ADMIN_UID, "ADMIN", "COMMON"),
+    "admin": _ctx(ADMIN_UID, "COMPANY_ADMIN", "COMMON"),
     "fin_emp": _ctx(FIN, "EMPLOYEE", "FIN"),
     "hr_emp": _ctx(HR, "EMPLOYEE", "HR"),
     "fin_mgr": _ctx(FIN, "DEPT_MANAGER", "FIN"),

@@ -43,8 +43,8 @@ PEOPLE = {
     "company_admin": person("COMPANY_ADMIN", "EXEC", user=USERS[10]), "head": person("DIVISION_HEAD", "FIN", user=USERS[8]), "chief": person("C_LEVEL", "EXEC", user=USERS[9]),  # 회사가 역할을 만들기 전에는 공개 문서만
 }
 # 회사 예 → 이 규칙으로 달라지는 사람(답이 바뀌는 문서가 있어야 함). 나머지는 그대로여야 함
-CHANGED = {"신입은 자기 부서만": {"new_hr"}, "재무팀은 법무팀 B급도": {"mgr_fin", "emp_fin", "one"}, "겸직 부서는 사규만": {"emp_hr_fin"},
-           "참고 사례는 인사팀만": {"mgr_fin", "emp_fin", "emp_lgl", "one"}, "한 사람에게만 법무팀": {"one"}, "시스템 관리자도 다른 부서 B급을 못 봄": {"admin"}}
+CHANGED = {"신입은 자기 부서만": {"admin", "new_hr"}, "재무팀은 법무팀 B급도": {"admin", "mgr_fin", "emp_fin", "one"}, "겸직 부서는 사규만": {"admin", "emp_hr_fin"},
+           "참고 사례는 인사팀만": {"admin", "mgr_fin", "emp_fin", "emp_lgl", "one"}, "한 사람에게만 법무팀": {"admin", "one"}, "시스템 관리자도 다른 부서 B급을 못 봄": set()}
 
 
 def mark(doc: str) -> str:
@@ -183,7 +183,7 @@ class Asker:
         return [path for path, text in texts.items() if doc in text or mark(doc) in text]
 
 
-async def save(client, key: str, value: dict, version: int = 0, *, actor: str = "admin") -> None:
+async def save(client, key: str, value: dict, version: int = 0, *, actor: str = "company_admin") -> None:
     r = await client.put(f"{POLICIES}/{key}", headers={"x-actor": actor}, json={"version": version, "value": value, "reason": "규칙 시험"})
     assert (r.status_code, r.json().get("sync_details")) == (200, {"app": "synced", "pipe": "synced" if key in PIPE_KEYS else None}), r.text
 
@@ -212,7 +212,7 @@ def test_a_saved_rule_holds_on_every_path_of_both_apps(monkeypatch, company):
         async with both_apps(monkeypatch) as (owner, client, intake):
             before = {name: (await Asker(owner, client, intake, name).everything()).opened for name in names}
             assert before == {name: visible(default, name) for name in names}
-            if "admin" in CHANGED[company]:
+            if company == "시스템 관리자도 다른 부서 B급을 못 봄":
                 for key, value in zip(("document_permissions", "upload_review_permissions"), narrow_the_other_two(), strict=True):
                     await save(client, key, value)
             await save(client, KEY, raw)
@@ -223,7 +223,7 @@ def test_a_saved_rule_holds_on_every_path_of_both_apps(monkeypatch, company):
                 assert all(me.told(doc) for doc in want), name
                 for doc in DOCS.keys() - want:
                     shown = me.told(doc)
-                    if PEOPLE[name].role == "ADMIN" and "admin" not in CHANGED[company]:  # 소속 밖 A급: 관리 목록의 제목만(14차 37줄)
+                    if PEOPLE[name].role == "ADMIN" and company != "시스템 관리자도 다른 부서 B급을 못 봄":  # 못 보는 문서: 관리 목록의 제목만(14차 37줄, 12-31 사용자)
                         shown = me.told(doc, "관리")
                     assert not shown, (name, doc, shown)
             await later.drain()
@@ -244,7 +244,7 @@ def test_a_department_that_does_not_exist_is_refused(monkeypatch):
         async with both_apps(monkeypatch) as (_, client, _):
             async def put(opened, **who):
                 value = {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}, {"who": {"roles": ["EMPLOYEE"], **who}, "allowed_depts": opened}], "hide_answers_citing_levels": []}
-                r = await client.put(f"{POLICIES}/{KEY}", headers={"x-actor": "admin"}, json={"version": 0, "value": value, "reason": "규칙 시험"})
+                r = await client.put(f"{POLICIES}/{KEY}", headers={"x-actor": "company_admin"}, json={"version": 0, "value": value, "reason": "규칙 시험"})
                 return r.status_code, r.json().get("error", {}).get("field")
             assert await put(["own_dept", "own_depts"]) == (422, "value.rules.1.allowed_depts")
             assert await put(["own_dept"], depts=["HRR"]) == (422, "value.rules.1.who.depts")
@@ -263,9 +263,9 @@ def test_the_narrowed_admin_does_not_read_the_answer_that_carries_the_document(m
             async def report() -> tuple:
                 body = (await client.get(f"/admin/v1/feedback/{fid}", headers={"x-actor": "admin"})).json()
                 return body["answer"], body["cited"][0]["doc_id"], body["cited"][0]["dept_owner"]
+            assert await report() == (f"답변 {mark('V-LGL-B')}", None, "LGL")  # 기본값(12-31 사용자): HR ADMIN 은 LGL B급 인용 가림, 답변은 B급 유지(결정 19)
+            await save(client, KEY, COMPANIES["한 사람에게만 법무팀"])  # ADMIN 에 all 부여 시 다시 열림
             assert await report() == (f"답변 {mark('V-LGL-B')}", "V-LGL-B", "LGL")
-            await save(client, KEY, raw | {"hide_answers_citing_levels": []})
-            assert await report() == (f"답변 {mark('V-LGL-B')}", None, "LGL")
             await save(client, KEY, raw, 1)
             assert await report() == (None, None, "LGL")
     asyncio.run(run())
@@ -386,8 +386,7 @@ def test_a_source_left_out_of_a_report_is_judged_like_a_cited_one(monkeypatch):
 
 
 def test_the_dictionary_and_audit_screens_close_only_with_their_own_setting(monkeypatch):
-    """보기 · 문서 관리 · 올리기와 검수를 모두 좁혀도 사전 편집과 감사 조회는 그 화면의 권한(`admin_features`)이 엶(14차 38줄, 22차 82줄): 시스템 관리자가 못 보는
-    B급에서 나온 용어의 뜻과 고친 앞뒤 값이 보임. 두 칸에서 ADMIN 을 빼야 닫힘. 검색의 용어 카드는 보기 규칙만으로 닫힘."""
+    """사전 화면은 요청자의 보기 범위(`who.view`)로 못 보는 B급 출처 개념 · 후보를 숨김(12-31 사용자, 고칠 것 5번). 감사 조회는 `admin_features.audit_logs` 로 닫힘."""
     doc, head, day = "V-LGL-B", {"x-actor": "admin"}, today_kst().isoformat()
     screens = {"사전 관리 목록": "/admin/v1/ontology/concepts", "사전 후보": "/admin/v1/ontology/candidates",
                "감사 조회": f"/admin/v1/audit-logs?from={day}&to={day}&action=dict_update"}
@@ -395,7 +394,7 @@ def test_the_dictionary_and_audit_screens_close_only_with_their_own_setting(monk
     async def run():
         async with both_apps(monkeypatch) as (owner, client, _):
             await apply_increment(owner, "20261221_01_rag_app_feedback_ontology_update")
-            changed = await client.patch(f"/admin/v1/ontology/concepts/CON-{doc}", headers=head, json={"description": f"고친 뜻 {mark(doc)}"})
+            changed = await client.patch(f"/admin/v1/ontology/concepts/CON-{doc}", headers={"x-actor": "company_admin"}, json={"description": f"고친 뜻 {mark(doc)}"})
             asked = await client.post("/admin/v1/ontology/requests", headers={"x-actor": "mgr_lgl"}, json={"op": "update", "concept_id": f"CON-{doc}", "values": {"synonyms": ["다른말"]}, "reason": "고침"})
             assert (changed.status_code, asked.status_code) == (200, 201), (changed.text, asked.text)
             for key, value in zip(("document_permissions", "upload_review_permissions"), narrow_the_other_two(), strict=True):
@@ -403,7 +402,8 @@ def test_the_dictionary_and_audit_screens_close_only_with_their_own_setting(monk
             await save(client, KEY, COMPANIES["시스템 관리자도 다른 부서 B급을 못 봄"])
             await later.drain()
             replies = {name: await client.get(url, headers=head) for name, url in screens.items()}
-            assert {name: (r.status_code, f"CON-{doc}" in r.text) for name, r in replies.items()} == dict.fromkeys(screens, (200, True))
+            assert {name: (r.status_code, f"CON-{doc}" in r.text) for name, r in replies.items()} == {
+                "사전 관리 목록": (200, False), "사전 후보": (200, False), "감사 조회": (200, True)}
             found = await client.post("/api/v1/search/documents", headers=head, json={"query": term(doc)})
             assert found.json()["term_cards"] == [] and mark(doc) not in found.text
 

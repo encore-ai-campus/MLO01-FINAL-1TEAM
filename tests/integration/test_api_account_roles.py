@@ -123,7 +123,7 @@ def test_a_person_left_in_a_removed_role_can_be_moved_by_the_company_administrat
                 return [(a["name"], a["role_name"]) for a in body["accounts"] if a["role"] == "TEAM_LEAD"], body
             assert (await found("company_admin"))[0] == (await found("company_admin", role="TEAM_LEAD"))[0] == [("role-back", "TEAM_LEAD")]
             assert "TEAM_LEAD" not in {r["role"] for r in (await found("company_admin"))[1]["assignable_roles"]}
-            assert (await found("admin"))[0] == (await found("admin", role="TEAM_LEAD"))[0] == []
+            assert (await client.get("/admin/v1/accounts", headers={"x-actor": "admin"})).status_code == 403
             assert code(*await change(client, "admin", "back", "EMPLOYEE")) == "ROLE_REQUIRED"
             assert code(*await change(client, "company_admin", "back", "TEAM_LEAD")) == "VALIDATION_FAILED"
             assert code(*await change(client, "company_admin", "back", "EMPLOYEE")) == "ok"
@@ -234,7 +234,7 @@ def test_the_list_shows_only_the_people_whose_role_can_change(monkeypatch):
             names, body = await found("d-admin")  # 전사 관리자가 없어 한 명을 정할 수 있음
             assert names == ["a-staff", "b-new", "c-mgr", "d-admin", "e-lead"] and "COMPANY_ADMIN" in {r["role"] for r in body["assignable_roles"]}
             await add(owner, "h-company_admin", "company_admin")
-            assert "COMPANY_ADMIN" not in {r["role"] for r in (await found("d-admin"))[1]["assignable_roles"]}
+            assert (await client.get("/admin/v1/accounts", headers={"x-actor": "d-admin"})).status_code == 403
             names, body = await found("h-company_admin")
             assert names == ["a-staff", "b-new", "c-mgr", "d-admin", "e-lead", "f-head", "h-company_admin"] and len(body["assignable_roles"]) == 7
             assert [(await found("h-company_admin", **params))[0] for params in ({"q": "LEAD"}, {"q": "%"}, {"dept_code": "HR"}, {"role": "DIVISION_HEAD"}, {"role": "GHOST"})] == [
@@ -294,7 +294,7 @@ def test_an_account_in_any_status_closes_the_first_chief_way(monkeypatch, status
 
             async def assignable() -> set[str]:
                 r = await client.get("/admin/v1/accounts", headers={"x-actor": "admin"})
-                return {item["role"] for item in r.json()["assignable_roles"]}
+                return set() if r.status_code == 403 else {item["role"] for item in r.json()["assignable_roles"]}
             assert code(*await change(client, "admin", "x", "COMPANY_ADMIN")) == "ROLE_REQUIRED"
             assert "COMPANY_ADMIN" not in await assignable()
             assert await owner.fetchval("SELECT role FROM user_account WHERE user_id = $1", uid("x")) == "employee"

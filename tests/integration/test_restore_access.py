@@ -160,7 +160,7 @@ def test_every_pair_of_values_ends_no_wider_than_either(tokenizer, kind):
                     old, cur = await _seed(owner, doc_id, now, then, shown=shown, current=kind == "rollback")
                     before = {"security_level": now[0], "allowed_depts": now[1], "is_discoverable": shown}
                     after = narrower_access(before, {"security_level": then[0], "allowed_depts": then[1]})
-                    r = await _restore(client, kind, doc_id, old, cur)
+                    r = await _restore(client, kind, doc_id, old, cur, "company_admin")
                     if after is None:
                         assert (r.status_code, r.json()["error"]["detail"]) == (409, {"reason": "RESTORE_ACL_CONFLICT"}), (now, then)
                         assert await _audits(owner, f"doc_{kind}", doc_id) == [] and dict(await owner.fetchrow(ACCESS, doc_id)) == before
@@ -170,7 +170,7 @@ def test_every_pair_of_values_ends_no_wider_than_either(tokenizer, kind):
                     assert r.status_code == 202, (now, then, r.text)
                     change = None if after == before else {"before": before, "after": after}
                     assert r.json()["access_change"] == change
-                    again = await _restore(client, kind, doc_id, old, cur)  # 같은 요청은 같은 작업
+                    again = await _restore(client, kind, doc_id, old, cur, "company_admin")  # 같은 요청은 같은 작업
                     assert (again.status_code, again.json()["job_id"], again.json()["access_change"]) == (202, r.json()["job_id"], change)
                     assert dict(await owner.fetchrow(ACCESS, doc_id)) == before  # 처리 전에는 그대로
                     payload = json.loads(await owner.fetchval("SELECT restore_payload::text FROM pipeline_job WHERE doc_id = $1", doc_id))
@@ -206,14 +206,14 @@ def test_refusals_before_a_job_is_made(tokenizer):
                     assert (r.status_code, r.json()["error"]["code"]) == (404, "NOT_FOUND") and "A급" not in r.text
                     await asyncio.sleep(0.2)
                     denied, = await _audits(owner, "acl_denied", f"{tag}-OUT")
-                    assert (denied["via"], denied["reason"]) == (kind, "grade_a_denied")
+                    assert (denied["via"], denied["reason"]) == (kind, "dept_forbidden")
                     # 머리말에 등급 · 부서가 없거나, 머리말이 없거나, 다른 문서의 머리말
                     good = _full_header("X", title="제목", dept="HR", level="B", allowed=["HR"])
                     for n, head in enumerate((good.replace("security_level: B", "security_level: null"), good.replace("allowed_depts: [HR]", "allowed_depts: null"),
                                               good.replace("doc_id: X", "doc_id: OTHER-1"), "")):
                         doc_id = f"{tag}-HEAD-{n}"
                         old, cur = await _seed(owner, doc_id, wide, hr, head=head.replace("doc_id: X", f"doc_id: {doc_id}"), current=live)
-                        r = await _restore(client, kind, doc_id, old, cur)
+                        r = await _restore(client, kind, doc_id, old, cur, "company_admin")
                         assert (r.status_code, r.json()["error"]["detail"]) == (409, {"reason": "RESTORE_ACL_UNREADABLE"}), n
                     # 증분 전 DB: 좁아져야 하는 요청만 접수에서 막고, 그대로인 요청은 받음
                     async with owner.transaction():
@@ -359,7 +359,7 @@ def test_lowered_document_is_closed_again_everywhere_after_going_back_to_its_gra
             assert (found.status_code, answer.status_code) == (200, 200)
             return view.status_code, past.status_code, doc_id in found.text, doc_id in answer.text
         try:
-            assert (await sees("lgl"))[:2] == (200, 404) and (await sees("admin"))[:2] == (200, 404)
+            assert (await sees("lgl"))[:2] == (200, 404) and (await sees("admin"))[:2] == (404, 404)  # COMMON ADMIN 은 HR·LGL B급도 못 봄(12-31 사용자)
             if kind == "rollback":
                 body = {"current_version_id": str(cur)}
             else:

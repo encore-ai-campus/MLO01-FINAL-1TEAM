@@ -190,6 +190,7 @@ def test_policy_admin_api_versions_audit_and_pipe_sync(monkeypatch, caplog):
 
 async def _check_policy_api(owner, app, pipe, client, caplog):
     admin = {"x-actor": "admin"}
+    chief = {"x-actor": "company_admin"}
     # 조회: ADMIN 만, 등록부 키 순서, 행 없으면 판 0 · 기본값
     for actor in ("dept_manager_fin", "employee_fin"):
         for r in (await client.get(POLICIES_URL, headers={"x-actor": actor}),
@@ -249,7 +250,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
 
     # PIPE 도 읽는 키: 커밋 뒤 reload → sync_details, 두 앱 스냅샷이 바로 같은 값
     wf = json.loads(_employee_upload_off())
-    r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers=admin,
+    r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers=chief,
                          json={"version": 0, "value": wf, "reason": "직원 업로드 중지"})
     assert r.status_code == 200, r.text
     assert r.json()["sync_details"] == {"app": "synced", "pipe": "synced"}
@@ -268,7 +269,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
         return real_read({**rows, "upload_review_permissions": ("{}x", rows["upload_review_permissions"][1])}, keys, current)
 
     with patch.object(pipe_snapshot, "read_policies", pipe_rejects):
-        r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers=admin,
+        r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers=chief,
                              json={"version": 1, "value": wf, "reason": "같은 값 다시"})
     assert r.status_code == 200 and r.json()["version"] == 2, r.text
     assert r.json()["sync_details"] == {"app": "synced", "pipe": "stale"}
@@ -326,7 +327,7 @@ def test_review_rules_the_company_saves_decide_which_documents_open(monkeypatch)
                         (lambda roles: roles["ADMIN"].update(scope="own_dept"), "admin", (["W-FIN"], 200)),
                         (lambda roles: roles.pop("ADMIN"), "admin", ([], 200)),
                         (lambda roles: roles.update(EMPLOYEE=employee), "employee_fin", (["W-FIN"], 404)))):
-                    r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers={"x-actor": "admin"},
+                    r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers={"x-actor": "company_admin"},
                                          json={"version": version, "value": _review_roles(change), "reason": "검수 범위 변경"})
                     assert (r.status_code, r.json().get("version")) == (200, version + 1), r.text
                     assert await seen(actor) == want, version

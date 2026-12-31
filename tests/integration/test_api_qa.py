@@ -137,10 +137,10 @@ def test_conflict_card_base_dept_and_visible_target(api, monkeypatch):
     async def run(client, conn):
         assert await cards(client, LOGIN["hr"], "출장비 정산 기준") == [card]  # 질문자 HR. 검수 대기 T-PENDING 은 빠짐
         assert await cards(client, LOGIN["admin"], "출장비 정산 기준") == []  # 기준 부서 아님
-        assert await cards(client, LOGIN["admin"], "인사팀 세칙의 출장비 정산 기준") == [card]  # 인사 지목
+        assert await cards(client, LOGIN["admin"], "인사팀 세칙의 출장비 정산 기준") == []  # 기본값에서 COMMON ADMIN 도 T-HR 못 봄(12-31 사용자)
         assert await cards(client, LOGIN["fin"], "인사팀 세칙의 출장비 정산 기준") == []  # 지목해도 T-HR 을 볼 수 없음
-        # 7차 회신 3절: 기준 부서가 아니어도 부서 세칙 T-HR 자체가 근거에 있으면 카드(같은 쌍은 COMMON 문서의 항목 한 장)
-        assert await cards(client, LOGIN["admin"], "출장비 정산 기준", ("T-PUB", "T-HR")) == [card]
+        assert await cards(client, LOGIN["admin"], "출장비 정산 기준", ("T-PUB", "T-HR")) == []
+        assert await cards(client, LOGIN["hr"], "출장비 정산 기준", ("T-PUB", "T-HR")) == [card]
     api(run)
 
 

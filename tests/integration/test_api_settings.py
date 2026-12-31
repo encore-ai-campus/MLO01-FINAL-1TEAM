@@ -33,6 +33,7 @@ from rag_shared.auth_context import AuthContext
 ADMIN_ID = UUID("00000000-0000-0000-0000-000000000901")
 MGR_ID = UUID("00000000-0000-0000-0000-000000000902")
 EMP_ID = UUID("00000000-0000-0000-0000-000000000903")
+CHIEF_ID = UUID("00000000-0000-0000-0000-000000000904")
 SYNC_TOKEN = "integration-pipe-sync-token-secret-42"
 WEB_ORIGIN = "https://web.test"
 
@@ -50,6 +51,8 @@ def _actor_ctx(actor: str, active_pack: str) -> AuthContext:
     base = {"active_pack": active_pack, "snapshot_at": NOW}
     if actor == "anonymous":
         return AuthContext(principal_type="anonymous", **base)
+    if actor == "company_admin":
+        return AuthContext(principal_type="user", user_id=CHIEF_ID, status="ACTIVE", role="COMPANY_ADMIN", dept_code="FIN", **base)
     if actor == "admin":
         return AuthContext(principal_type="user", user_id=ADMIN_ID, status="ACTIVE", role="ADMIN", dept_code="FIN", **base)
     if actor == "dept_manager_fin":
@@ -96,9 +99,10 @@ async def _seed_base(owner) -> None:
         INSERT INTO user_account (user_id, login_id, name, dept_code, role, status)
         VALUES ($1, 'admin_set', '관리자', 'FIN', 'admin', 'active'),
                ($2, 'mgr_set', '재무팀장', 'FIN', 'dept_manager', 'active'),
-               ($3, 'emp_set', '재무사원', 'FIN', 'employee', 'active')
+               ($3, 'emp_set', '재무사원', 'FIN', 'employee', 'active'),
+               ($4, 'chief_set', '대표이사', 'FIN', 'company_admin', 'active')
         ON CONFLICT (user_id) DO NOTHING
-    """, ADMIN_ID, MGR_ID, EMP_ID)
+    """, ADMIN_ID, MGR_ID, EMP_ID, CHIEF_ID)
 
 
 def _base_app_env(dsn: str, extra: dict[str, str] | None = None) -> dict[str, str]:
