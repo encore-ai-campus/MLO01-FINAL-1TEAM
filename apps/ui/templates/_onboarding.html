@@ -1,7 +1,9 @@
 {% set system = account.role == 'admin' %}
 {% set root = '/account-api' if request.url_for('ui-groupware').path == '/home' else '/ui/account-api' %}
 <link rel="stylesheet" href="{{ request.url_for('ui-static',path='css/onboarding.css') }}">
-<section class="ob" id="onboarding" data-api="{{ root }}" data-departments="{{ (departments or {})|tojson|forceescape }}"  data-actor="{{ account.role }}" data-subject="{{ account.user_id }}" aria-labelledby="ob-title">
+<section class="ob" id="onboarding" data-api="{{ root }}" data-departments="{{ (departments or {})|tojson|forceescape }}"
+         data-revoke="{{ 'yes' if system and request.app.state.account_revoke_enabled|default(false) is sameas true else 'no' }}"
+         data-actor="{{ account.role }}" data-subject="{{ account.user_id }}" aria-labelledby="ob-title">
   <header class="ob-head">
     <div>
       <p class="ob-kicker" id="ob-unit">{{ '시스템 관리' if system else '부서 관리' }}</p>

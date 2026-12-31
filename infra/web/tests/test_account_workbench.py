@@ -124,3 +124,13 @@ class AccountWorkbenchTests(TestCase):
                     self.assertNotIn('name="dept_code"', html)
                     self.assertNotIn('name="manager_id"', html)
                     self.assertNotIn('name="login_id"', html)
+                    self.assertIn('data-revoke="no"', html)
+
+    def test_revoke_is_a_separate_server_capability(self):
+        self.mount_gateway()
+        self.app.state.direct_hire_enabled = True
+        self.app.state.account_revoke_enabled = True
+        for role in ("dept_manager", "admin"):
+            self.user["role"] = role
+            page = self.client.get("/ui/groupware?workspace=accounts")
+            self.assertEqual('data-revoke="yes"' in page.text, role == "admin")

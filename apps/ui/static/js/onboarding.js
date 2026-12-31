@@ -110,6 +110,7 @@ export function start() {
     dialog.close();
   }
   function confirm(title,items,action,run) {
+    show();
     $("#ob-dialog-title").textContent=title;
     details(items,$("#ob-details"));
     secret.disabled=send.hidden=$("#ob-secret-label").hidden=!run;
@@ -438,7 +439,8 @@ export function start() {
       const rows=data.accounts.map(row=>{
         check(isId(row.user_id));
         const actions=el("div",undefined,"ob-tools");
-        const options=row.status==="active"?["lock","revoke-sessions"]:row.status==="locked"?["unlock"]:[];
+        const options=row.status==="active"?["lock"]:row.status==="locked"?["unlock"]:[];
+        if(row.status==="active" && root.dataset.revoke==="yes")options.push("revoke-sessions");
         if(root.dataset.subject && row.user_id!==root.dataset.subject)for(const action of options) {
           const title={lock:"잠금",unlock:"잠금 해제","revoke-sessions":"세션 회수"}[action];
           actions.append(button(title,()=>confirm("계정 "+title,[["로그인 ID",row.login_id],["현재 상태",lookup(states,row.status)]],title,async password=>{
