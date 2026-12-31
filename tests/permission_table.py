@@ -19,7 +19,7 @@ DOCUMENTS = {
 #                      A: 자기 소관 연 다른  B: 자기 소관 연 다른  C: 자기 다른  D: 자기 다른
 VIEW = {
     "전사 관리자":       "OOOO OOOO OO OO",
-    "시스템 관리자":      "O.O. O.O. OO OO",
+    "시스템 관리자":      ".... O.O. OO OO",
     "부서 관리자":        "O.O. O.O. OO OO",
     "겸직 부서 관리자":    "O.OO O.OO OO OO",
     "사원":             ".... O.O. OO OO",

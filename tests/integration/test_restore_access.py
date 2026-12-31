@@ -53,7 +53,7 @@ async def _seed(conn, doc_id, now, then, *, head=None, shown=False, current=True
     return old, cur
 
 
-def _restore(client, kind, doc_id, old, cur, who="admin_hr"):
+def _restore(client, kind, doc_id, old, cur, who="company_admin"):
     body = {"current_version_id": str(cur)} if kind == "rollback" else {"version_id": str(old), "effective_to": None}
     return client.post(f"{DOCS}/{doc_id}/{kind}", json=body, headers=_as(who))
 
@@ -367,8 +367,10 @@ def test_lowered_document_is_closed_again_everywhere_after_going_back_to_its_gra
                 body = {"version_id": str(old), "effective_to": None}
             assert (await client.post(f"{DOCS}/{doc_id}/{kind}", json=body, headers=headers("admin"))).status_code == 404  # 소속 밖 A급 판
             await conn.execute("UPDATE user_account SET dept_code = 'HR' WHERE login_id = 'admin'")
+            assert (await client.post(f"{DOCS}/{doc_id}/{kind}", json=body, headers=headers("admin"))).status_code == 404  # 기본 ADMIN 은 자기 부서 A급 판도 404
+            await conn.execute("UPDATE user_account SET role = 'company_admin' WHERE login_id = 'admin'")
             r = await client.post(f"{DOCS}/{doc_id}/{kind}", json=body, headers=headers("admin"))
-            await conn.execute("UPDATE user_account SET dept_code = 'COMMON' WHERE login_id = 'admin'")
+            await conn.execute("UPDATE user_account SET dept_code = 'COMMON', role = 'admin' WHERE login_id = 'admin'")
             assert r.status_code == 202 and r.json()["access_change"]["after"] == {"security_level": "A", "allowed_depts": ["HR"], "is_discoverable": False}
             # 함께 쓰는 DB 라 다른 시험이 남긴 대기 작업보다 먼저 집히게
             await conn.execute("UPDATE pipeline_job SET created_at = '2000-01-01+09' WHERE job_id = $1", UUID(r.json()["job_id"]))
@@ -378,7 +380,7 @@ def test_lowered_document_is_closed_again_everywhere_after_going_back_to_its_gra
             assert await sees("lgl") == await sees("admin") == (404, 404, False, False)
             assert (await sees("hr"))[:3] == (200, 200, True)
         finally:
-            await conn.execute("UPDATE user_account SET dept_code = 'COMMON' WHERE login_id = 'admin'")
+            await conn.execute("UPDATE user_account SET dept_code = 'COMMON', role = 'admin' WHERE login_id = 'admin'")
             await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = $1", doc_id)
             for table in ("chunk", "chunk_history", "document_version", "document"):
                 await conn.execute(f"DELETE FROM {table} WHERE doc_id = $1", doc_id)

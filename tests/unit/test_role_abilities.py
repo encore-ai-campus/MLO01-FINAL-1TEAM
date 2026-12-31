@@ -54,11 +54,11 @@ def test_an_administrator_without_the_ability_does_not_change_grade_a():
         assert acl_refusal(g, a, ACCESS[4]) == acl_refusal(g, c, ACCESS[0]) == acl_refusal(g, a, {"dept_owner": "FIN"}) == want
         assert acl_refusal(g, c, ACCESS[3]) is None and decide(g, Action.UNPUBLISH, a).allowed
         assert decide(g, Action.ROLLBACK, c, ACCESS[0]) == (want or Decision(True))  # 되돌려서 A급이 되는 것도 같은 바꾸기
-        assert decide(g, Action.ROLLBACK, doc(ACCESS[0]), ACCESS[0]) == Decision(True)
+        assert decide(g, Action.ROLLBACK, doc(ACCESS[0]), ACCESS[0]) == (hidden("A") if roles is DEFAULT_ROLES else Decision(True))
 
 
 def test_an_administrator_without_the_review_ability_reviews_only_what_is_visible():
-    unseen, seen = doc(ACCESS[1]), doc(ACCESS[0])
+    unseen, own_a, seen_b = doc(ACCESS[1]), doc(ACCESS[0]), doc(ACCESS[3])
     target = {"head": "---\nsecurity_level: A\nallowed_depts: [LGL]\n---\n"}
     with_review = policy(ADMIN={"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["change_a_access", "review_a"]})
     for roles, blocked in ((DEFAULT_ROLES, True), (with_review, False), (without("change_a_access"), False)):
@@ -67,9 +67,10 @@ def test_an_administrator_without_the_review_ability_reviews_only_what_is_visibl
         assert _review_access(reviewer, unseen, target) == (blocked, "grade_a_denied")
         for action in (Action.APPROVE, Action.REJECT):
             assert decide(g, action, unseen, unseen) == (hidden("A") if blocked else Decision(True))
-            assert decide(g, action, seen, seen) == Decision(True)
+            assert decide(g, action, own_a, own_a) == (hidden("A") if roles is DEFAULT_ROLES else Decision(True))
+            assert decide(g, action, seen_b, seen_b) == Decision(True)
         manage = granted(reviewer, DEFAULT_DOCUMENT_PERMISSIONS.rules)
-        assert decide(manage, Action.BROWSE, unseen).allowed  # 관리 목록의 예외는 남음(14차 37줄)
+        assert decide(manage, Action.BROWSE, unseen).allowed
         assert decide(manage, Action.VIEW_REJECTIONS, unseen).allowed is not blocked
 
 
@@ -142,17 +143,23 @@ def test_the_permission_settings_are_the_four_by_name():
 
 
 def test_admin_cannot_open_an_unseen_document_to_self():
-    """결정 17(12-31 사용자, #237 검토 4): 못 보던 문서가 바뀐 뒤 자기에게 열리면 막고, 열리지 않는 바꾸기는 됨. 전사 관리자는 해당 없음."""
+    """못 보던 문서가 바뀐 뒤 자기에게 열리면 막고, 열리지 않는 바꾸기는 됨. 전사 관리자는 해당 없음."""
     admin = granted(who(person("ADMIN", "HR")), DEFAULT_DOCUMENT_PERMISSIONS.rules)
+    admin_with_own_a = granted(who(person("ADMIN", "HR"), policy(ADMIN={"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["change_a_access"]})),
+                               DEFAULT_DOCUMENT_PERMISSIONS.rules)
     chief = granted(who(person("COMPANY_ADMIN", "HR")), DEFAULT_DOCUMENT_PERMISSIONS.rules)
     fin_b = doc({"security_level": "B", "allowed_depts": ["FIN"]}, owner="FIN")
     fin_a = doc({"security_level": "A", "allowed_depts": ["FIN"]}, owner="FIN")
+    hr_a = doc({"security_level": "A", "allowed_depts": ["HR"]}, owner="HR")
     blocked = Decision(False, "role_required", audited=True)
     # 못 보던 문서에 자기 부서를 넣거나 등급을 내려 자기에게 여는 바꾸기 → 막힘(acl_denied 대상)
     assert acl_refusal(admin, fin_b, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}) == blocked
-    assert acl_refusal(admin, fin_a, {"security_level": "A", "allowed_depts": ["FIN", "HR"]}) == blocked
     assert acl_refusal(admin, fin_a, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}) == blocked
     assert acl_refusal(admin, fin_a, {"security_level": "C", "allowed_depts": ["ALL_EMP"]}) == blocked
+    assert acl_refusal(admin, hr_a, {"security_level": "B", "allowed_depts": ["HR"]}) == blocked
+    # 기본 ADMIN 은 자기 부서 A급도 못 보므로 fin_a 에 HR 을 넣어도 여전히 못 봄; 명시적으로 grade_a: ["own_dept"] 를 받으면 자기에게 열려 막힘
+    assert acl_refusal(admin, fin_a, {"security_level": "A", "allowed_depts": ["FIN", "HR"]}) is None
+    assert acl_refusal(admin_with_own_a, fin_a, {"security_level": "A", "allowed_depts": ["FIN", "HR"]}) == blocked
     # 일반 규칙 부족 거절(audited=False)과 구분
     fin_mgr = granted(who(person("DEPT_MANAGER", "FIN")), DEFAULT_DOCUMENT_PERMISSIONS.rules)
     assert acl_refusal(fin_mgr, fin_b, {"security_level": "B", "allowed_depts": ["FIN", "LGL"]}) == Decision(False, "role_required")

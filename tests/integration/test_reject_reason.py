@@ -71,7 +71,7 @@ def test_the_reason_goes_away_when_the_document_can_no_longer_be_seen(on_site, c
         job = await s.accepted("a.md", MD.format(1).encode(), doc_id="IT-FIN-985", security_level="A" if change == "moved" else "B")
         await s.run()
         version = (await s.status(job["job_id"]))["version_id"]
-        s.contexts["boss"] = _ctx(FIN, "ADMIN", "FIN")
+        s.contexts["boss"] = _ctx(FIN, "COMPANY_ADMIN", "FIN")
         res = await s.call("POST", f"/IT-FIN-985/versions/{version}/reject", "boss", json={"reason": "지급표가 빠짐"})
         assert res.status_code == 200, res.text
         before = await s.status(job["job_id"])

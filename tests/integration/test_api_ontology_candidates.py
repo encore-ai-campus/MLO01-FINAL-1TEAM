@@ -95,8 +95,9 @@ def test_llm_create_takes_the_current_source_acl_and_grade_a_source_is_hidden():
                 listed = await client.get(TASKS, headers=_as("admin_fin"))
                 assert listed.status_code == 200 and listed.headers["cache-control"] == "private, no-store", listed.text
                 ids = [x["task_id"] for x in listed.json()["candidates"]]
-                assert t1 in ids and t3 in ids and t2 not in ids  # 소속 밖 A급 출처는 목록에 없음
-                assert t2 in [x["task_id"] for x in (await client.get(TASKS, headers=_as("admin_hr"))).json()["candidates"]]
+                assert t1 in ids and t3 in ids and t2 not in ids  # A급 출처는 기본 ADMIN 목록에 없음
+                assert t2 not in [x["task_id"] for x in (await client.get(TASKS, headers=_as("admin_hr"))).json()["candidates"]]
+                assert t2 in [x["task_id"] for x in (await client.get(TASKS, headers=_as("chief"))).json()["candidates"]]
                 assert [x["task_id"] for x in (await client.get(TASKS, params={"limit": 1}, headers=_as("admin_fin"))).json()["candidates"]] == [ids[0]]
                 _err(await client.get(TASKS, params={"limit": 0}), 422, "VALIDATION_FAILED")
                 detail = (await client.get(f"{TASKS}/{t1}", headers=_as("admin_fin"))).json()
@@ -115,10 +116,11 @@ def test_llm_create_takes_the_current_source_acl_and_grade_a_source_is_hidden():
                 _err(await client.post(f"{TASKS}/{t1}/approve", headers=_as("admin_fin")), 409, "CONFLICT", "CANDIDATE_DECIDED")
                 _err(await client.post(f"{TASKS}/{t1}/reject", json={"reason": "늦음"}, headers=_as("admin_fin")), 409, "CONFLICT", "CANDIDATE_DECIDED")
 
-                # 출처가 A급: 못 보는 관리자 404, 보는 관리자 409 — 둘 다 개념 · 결정 없음
+                # 출처가 A급: 못 보는 관리자 404, 보는 전사 관리자 409 — 둘 다 개념 · 결정 없음
                 _err(await client.post(f"{TASKS}/{t2}/approve"), 404, "NOT_FOUND")
                 _err(await client.get(f"{TASKS}/{t2}"), 404, "NOT_FOUND")
-                _err(await client.post(f"{TASKS}/{t2}/approve", headers=_as("admin_hr")), 409, "CONFLICT", "SOURCE_UNAVAILABLE")
+                _err(await client.post(f"{TASKS}/{t2}/approve", headers=_as("admin_hr")), 404, "NOT_FOUND")
+                _err(await client.post(f"{TASKS}/{t2}/approve", headers=_as("chief")), 409, "CONFLICT", "SOURCE_UNAVAILABLE")
                 _err(await client.post(f"{TASKS}/{t3}/approve"), 409, "CONFLICT", "SOURCE_UNAVAILABLE")  # 현행 판 없음
                 assert (await _status(owner, t2), await _status(owner, t3)) == ("pending", "pending")
                 assert not await owner.fetchval("SELECT count(*) FROM ontology_concept WHERE concept_id IN ('CON-CAND-002', 'CON-CAND-003')")
@@ -247,7 +249,9 @@ def test_hidden_doc_ids_never_reach_the_admin_and_bad_shapes_are_not_approved():
                     assert "ONT-A-HR" not in text
                 assert details[0].json()["payload"]["values"]["related_doc_ids"] == ["ONT-C-001"]
                 hr = await client.get(f"{TASKS}/{t_upd}", headers=_as("admin_hr"))
-                assert hr.json()["payload"]["before"]["related_doc_ids"] == ["ONT-A-HR", "ONT-C-001"]
+                assert hr.json()["payload"]["before"]["related_doc_ids"] == ["ONT-C-001"]
+                chief = await client.get(f"{TASKS}/{t_upd}", headers=_as("chief"))
+                assert chief.json()["payload"]["before"]["related_doc_ids"] == ["ONT-A-HR", "ONT-C-001"]
 
                 # 승인은 저장값(before 의 숨긴 ID 포함)으로 낡은 요청을 보고, 응답에도 숨긴 ID 없음
                 ok = await client.post(f"{TASKS}/{t_upd}/approve")
@@ -256,9 +260,10 @@ def test_hidden_doc_ids_never_reach_the_admin_and_bad_shapes_are_not_approved():
                     "ONT-A-HR", "ONT-C-001"]
 
                 _err(await client.post(f"{TASKS}/{t_mis}/approve"), 404, "NOT_FOUND")
-                _err(await client.post(f"{TASKS}/{t_mis}/approve", headers=_as("admin_hr")), 409, "CONFLICT", "CANDIDATE_INVALID")
+                _err(await client.post(f"{TASKS}/{t_mis}/approve", headers=_as("admin_hr")), 404, "NOT_FOUND")
+                _err(await client.post(f"{TASKS}/{t_mis}/approve", headers=_as("chief")), 409, "CONFLICT", "CANDIDATE_INVALID")
                 for t in (t_empty, t_rel):
-                    _err(await client.post(f"{TASKS}/{t}/approve", headers=_as("admin_hr")), 409, "CONFLICT", "CANDIDATE_INVALID")
+                    _err(await client.post(f"{TASKS}/{t}/approve", headers=_as("chief")), 409, "CONFLICT", "CANDIDATE_INVALID")
                 assert await _audits(owner, "CON-T-B") == []
 
     asyncio.run(run())
@@ -314,7 +319,8 @@ def test_cursor_pages_skip_nothing_when_candidates_are_decided_tied_or_hidden():
                 for limit, sizes in ((2, [2] * 5), (3, [3, 3, 3, 1]), (10, [10]), (11, [10])):
                     pages = await _walk(client, limit)
                     assert [len(p) for p in pages] == sizes and sum(pages, []) == visible, (limit, pages)
-                assert sum(await _walk(client, 4, "admin_hr"), []) == everything  # 출처를 보는 관리자는 숨긴 후보도
+                assert sum(await _walk(client, 4, "admin_hr"), []) == visible  # 기본 HR ADMIN 도 A급 출처 후보는 숨김
+                assert sum(await _walk(client, 4, "chief"), []) == everything  # 출처를 보는 전사 관리자는 숨긴 후보도
 
     asyncio.run(run())
 

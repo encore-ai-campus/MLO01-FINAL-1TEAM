@@ -53,3 +53,33 @@ def test_the_management_and_review_lists():
                     found = any_of(visible_clauses(granted(default_reader(requester(who)), rules), gate=gate))
                     assert await picked(db.owner, found) == opened(rows.get(who, NOTHING)), who
     asyncio.run(run())
+
+
+def test_default_admin_and_employee_block_own_dept_grade_a_while_explicit_and_company_admin_open():
+    """기본 ADMIN · EMPLOYEE 모두 자기 부서 A급을 정책 함수와 DB 필터 양쪽에서 차단. 명시적 부여와 COMPANY_ADMIN 은 분리 유지."""
+    from rag_shared.policy.document_view import reader
+    from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DocumentViewPermissions
+    from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
+
+    async def check(conn, v, expected: set[tuple[str, str]], label: str) -> None:
+        py_opened = {cell for cell, (_, depts, level) in DOCUMENTS.items()
+                     if can_view(v, {"security_level": level, "allowed_depts": depts, "doc_type": "official_policy"})}
+        assert await picked(conn, view_sql(v)) == py_opened == expected, label
+        assert await picked(conn, not_view_sql(v)) == DOCUMENTS.keys() - expected, label
+
+    async def run():
+        async with isolated_db() as db:
+            await seed(db.owner)
+            admin, staff, chief = requester("시스템 관리자"), requester("사원"), requester("전사 관리자")
+            staff_expected = opened(VIEW["사원"])
+            assert ("자기 부서", "A") not in staff_expected and ("자기 부서", "B") in staff_expected
+            await check(db.owner, default_reader(admin).view, staff_expected, "default ADMIN")
+            await check(db.owner, default_reader(staff).view, staff_expected, "default EMPLOYEE")
+            explicit_a = RolesPolicy.model_validate({"roles": {**DEFAULT_ROLES.model_dump()["roles"], "ADMIN": {"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["change_a_access"]}}})
+            await check(db.owner, reader(admin, DEFAULT_DOCUMENT_VIEW_PERMISSIONS, explicit_a).view,
+                        staff_expected | {("자기 부서", "A"), ("열어 준 다른 부서", "A")}, "explicit ADMIN grade_a")
+            explicit_all_b = DocumentViewPermissions.model_validate({"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []})
+            await check(db.owner, reader(admin, explicit_all_b, DEFAULT_ROLES).view,
+                        {cell for cell, (_, _, level) in DOCUMENTS.items() if level != "A"}, "explicit ADMIN all B")
+            await check(db.owner, default_reader(chief).view, set(DOCUMENTS), "COMPANY_ADMIN")
+    asyncio.run(run())

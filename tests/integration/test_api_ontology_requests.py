@@ -34,7 +34,7 @@ CHANGES = [
     ("c_to_other_b", "C", ["ALL_EMP"], False, [("concept", "B", ["HR"])], "chief", 409),  # (ㄱ)
     ("own_b_to_other_b", "B", ["FIN"], False, [("concept", "B", ["HR"])], "chief", 409),  # (ㄴ)
     ("depts_widen", "B", ["FIN"], False, [("concept", "B", ["FIN", "HR"])], "admin_fin", 409),  # (ㄷ)
-    ("source_to_a", "C", ["ALL_EMP"], True, [("doc", "A", ["HR"])], "admin_hr", 409),  # (ㄹ) 개념 등급은 그대로, 꺼지기만 함
+    ("source_to_a", "C", ["ALL_EMP"], True, [("doc", "A", ["HR"])], "chief", 409),  # (ㄹ) 개념 등급은 그대로, 꺼지기만 함
     ("back_again", "C", ["ALL_EMP"], True, [("doc", "B", ["HR"]), ("doc", "C", ["ALL_EMP"])], "admin", 200),
     ("order_only", "B", ["FIN", "HR"], False, [("concept", "B", ["HR", "FIN"])], "admin_fin", 200),
 ]
@@ -400,7 +400,7 @@ def test_approval_and_direct_edit_wait_for_an_open_document_grade_change(op):
                                       ("CON-W-RACE", "C", ["ALL_EMP"], None)])
             async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
                 task = await _submit(client, op, "CON-W-APP")
-                res = await _during_doc_change(owner, "SRC-W-APP", lambda: client.post(f"{TASKS}/{task}/approve", headers=_as("admin_hr")))
+                res = await _during_doc_change(owner, "SRC-W-APP", lambda: client.post(f"{TASKS}/{task}/approve", headers=_as("chief")))
                 _err(res, 409, "CONFLICT", "CONCEPT_CHANGED")
                 assert (await _audits(owner, "CON-W-APP"), await _status(owner, task)) == ([], "pending")
 
@@ -439,7 +439,7 @@ def test_source_documents_refuse_null_dept_items_so_submit_and_approval_never_re
                     with pytest.raises(asyncpg.CheckViolationError) as refused:  # A8: 요청 뒤 열람 부서를 바꾸는 rag_app
                         await pool.execute(SET_DOC, "SRC-NUL", "A", depts)
                     assert refused.value.constraint_name == "chk_document_allowed_depts_items"
-                res = await client.post(f"{TASKS}/{task}/approve", headers=_as("admin_fin"))
+                res = await client.post(f"{TASKS}/{task}/approve", headers=_as("chief"))
                 assert res.status_code == 200, res.text
                 assert [a["op"] for a in await _audits(owner, "CON-NUL")] == ["revoke"]
 

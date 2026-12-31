@@ -105,7 +105,7 @@ def test_bad_grade_pairs_are_422_on_allowed_depts(level, depts, sent):
 
 def test_the_dictionary_uses_the_requesters_view_range():
     sql = ontology_admin.view_sql(default_reader(ADMIN).view, "d")
-    assert sql.args == (["PUBLIC", "ALL_EMP", "HR", "FIN"], ["HR"]) and "security_level <> 'A'" in sql.text and "NOT" not in sql.text
+    assert sql.args == (["PUBLIC", "ALL_EMP", "HR", "FIN"],) and "security_level <> 'A'" in sql.text and "NOT" not in sql.text
     # 팩으로는 거르지 않음(다른 팩의 볼 수 있는 관련 문서는 보임)
     for text in (ontology_admin.ADMIN_CONCEPTS_SQL, ontology_admin.RELATED_DOCS_SQL, sql.text):
         assert "knowledge_pack" not in text.split("FROM ontology_concept")[-1].replace("c.knowledge_pack,", "")

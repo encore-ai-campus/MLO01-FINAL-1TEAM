@@ -51,8 +51,9 @@ UNREADABLE = {
 @pytest.mark.parametrize("role", ["ADMIN", "DEPT_MANAGER"])
 def test_review_access_table(doc, head, reason, role):
     access = _review_access(default_reader(_ctx(role, "FIN")), doc, {"head": head[:HEAD_CHARS]})
-    # 기본값(12-31 사용자(#237 검토 4), 자기 부서 A급은 14차 37줄): ADMIN 은 review_a 없음 → 못 보는 문서는 막힘
-    assert access == (reason is not None, reason)
+    # 기본값에서 ADMIN 은 review_a · grade_a 없음 → 자기 부서 A급도 못 봄(부서 관리자는 자기 부서 A급 검수 가능)
+    want = ("grade_a_denied" if role == "ADMIN" and doc is A_FIN_DOC and head is A_FIN_HEAD else reason)
+    assert access == (want is not None, want)
     assert _review_access(default_reader(_ctx("COMPANY_ADMIN", "FIN")), doc, {"head": head[:HEAD_CHARS]}) == (False, None)
 
 

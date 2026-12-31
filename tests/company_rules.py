@@ -77,5 +77,5 @@ def sees(ctx, level: str, depts) -> bool:
         return True
     own = {ctx.dept_code, *ctx.extra_depts} & set(depts)
     if level == "A":
-        return bool(own) and ctx.role in ("ADMIN", "DEPT_MANAGER")
+        return bool(own) and ctx.role == "DEPT_MANAGER"
     return bool(own) or bool({"PUBLIC", "ALL_EMP"} & set(depts))

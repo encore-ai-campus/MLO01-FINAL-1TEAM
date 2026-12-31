@@ -419,7 +419,7 @@ def test_contract_01_acl_isolation(run_ports):
         "hr_manager": {"SP-PUB", "SP-HISTORY", "SP-ALL", "SP-HR-B", "SP-HR-A"},
         "fin": {"SP-PUB", "SP-HISTORY", "SP-ALL", "SP-FIN-B"},
         "admin_ops": {"SP-PUB", "SP-HISTORY", "SP-ALL"},  # OPS 소속 ADMIN: 다른 부서 B · A급 제외(12-31 사용자)
-        "admin_hr": {"SP-PUB", "SP-HISTORY", "SP-ALL", "SP-HR-B", "SP-HR-A"},  # HR 소속 ADMIN: 자기 부서 B · A급 포함, 다른 부서 B급 제외
+        "admin_hr": {"SP-PUB", "SP-HISTORY", "SP-ALL", "SP-HR-B"},  # HR 소속 ADMIN: 기본값에서 자기 부서 A급 · 다른 부서 B급 제외
     }
     scope = {"SP-PUB", "SP-HISTORY", "SP-ALL", "SP-HR-B", "SP-FIN-B", "SP-HR-A"}
 

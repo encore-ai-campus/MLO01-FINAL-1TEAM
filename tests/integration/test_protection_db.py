@@ -124,7 +124,7 @@ def test_a_designated_reviewer_sees_no_record_of_a_document_closed_to_the_depart
                                    " VALUES ($1, 'dsg-reviewer', '지정검수', 'FIN', 'FIN', 'employee', 'active', now())", reviewer)
             app = _make_app(pool)
             app.state.upload_review_policy = read_old(raw)
-            people = {"admin": _ctx(ADMIN_UID, "ADMIN", "HR"), "reviewer": _ctx(reviewer, "EMPLOYEE", "FIN")}
+            people = {"admin": _ctx(ADMIN_UID, "COMPANY_ADMIN", "HR"), "reviewer": _ctx(reviewer, "EMPLOYEE", "FIN")}
             app.dependency_overrides[get_auth_context] = lambda: people[who]
             async with http(app) as client:
                 for level, allowed, status in (("C", ["ALL_EMP"], 200), ("B", ["HR"], 404), ("A", ["HR"], 404)):

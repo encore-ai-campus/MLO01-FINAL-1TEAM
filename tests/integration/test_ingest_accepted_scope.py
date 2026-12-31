@@ -161,17 +161,17 @@ def test_grade_omitted_revision_keeps_the_grade_a_accepted_at_intake(tokenizer):
     async def go(s3, raw):
         async with _env(s3, raw, tokenizer) as e:
             wide, keep = "IT-FIN-945", "IT-FIN-946"
-            await e.seed(wide, "FIN", level="A", actor="fin_admin")
-            await e.seed(keep, "FIN", level="A", actor="fin_admin")
+            await e.seed(wide, "FIN", level="A", actor="admin")
+            await e.seed(keep, "FIN", level="A", actor="admin")
             job = await e.revise("fin_mgr", wide, "FIN", level=None)
             assert await e.owner.fetchval("SELECT accepted_security_level FROM pipeline_job WHERE job_id = $1",
                                           uuid.UUID(job)) == "A"
-            await e.patch(wide, "B", ["FIN"], actor="fin_admin")
+            await e.patch(wide, "B", ["FIN"], actor="admin")
             assert await e.status(job) == ("failed", ["DATA:ACL_CHANGED"])
             assert set(await versions(e.owner, wide)) == {"v1.0"}
             assert (await e.doc_acl(wide))[:2] == ("B", ["FIN"])
             assert await e.status(await e.revise("fin_mgr", keep, "FIN", level=None)) == ("pending_review", [])
-            assert await e.approve(keep, actor="fin_admin") == ("done", None)
+            assert await e.approve(keep, actor="admin") == ("done", None)
             assert (await e.doc_acl(keep))[:2] == ("A", ["FIN"])
     _run(go)
 
@@ -206,7 +206,7 @@ def test_every_grade_upload_passes_the_strengthened_check(tokenizer):
                 return tuple(await e.owner.fetchrow("SELECT accepted_security_level, accepted_allowed_depts FROM pipeline_job"
                                                     " WHERE job_id = $1", uuid.UUID(job)))
 
-            cases = (("IT-FIN-951", "FIN", "A", "fin_admin", ("A", ["FIN"])),
+            cases = (("IT-FIN-951", "FIN", "A", "admin", ("A", ["FIN"])),
                      ("IT-FIN-952", "FIN, HR", "B", "admin", ("B", ["FIN", "HR"])),
                      ("IT-FIN-953", "ALL_EMP", "C", "admin", ("C", ["ALL_EMP"])),
                      ("IT-FIN-954", "PUBLIC", "D", "admin", ("D", ["PUBLIC"])),

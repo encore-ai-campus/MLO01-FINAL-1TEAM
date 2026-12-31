@@ -35,11 +35,12 @@ DOCS = {
     "V-HR-B": ("HR", "B", ["HR"], "official_policy"), "V-HR-A": ("HR", "A", ["HR"], "official_policy"), "V-LGL-A": ("LGL", "A", ["LGL"], "official_policy"),
     "V-ALL-C": ("HR", "C", ["ALL_EMP"], "official_policy"), "V-ALL-R": ("FIN", "C", ["ALL_EMP"], "benchmark_reference"), "V-HUB-D": ("HR", "D", ["PUBLIC"], "official_policy"),
 }
-USERS = {n: UUID(int=5000 + n) for n in range(11)}
+USERS = {n: UUID(int=5000 + n) for n in range(12)}
 PEOPLE = {
     "admin": person("ADMIN", "HR", user=USERS[0]), "mgr_fin": person("DEPT_MANAGER", "FIN", user=USERS[1]), "mgr_hr": person("DEPT_MANAGER", "HR", user=USERS[2]),
     "new_hr": person("NEW_HIRE", "HR", user=USERS[3]), "emp_fin": person("EMPLOYEE", "FIN", user=USERS[4]), "emp_hr_fin": person("EMPLOYEE", "HR", ["FIN"], user=USERS[5]),
     "emp_lgl": person("EMPLOYEE", "LGL", user=USERS[6]), "mgr_lgl": person("DEPT_MANAGER", "LGL", user=USERS[7]), "one": person("EMPLOYEE", "FIN", user=ONE_PERSON),
+    "emp_hr": person("EMPLOYEE", "HR", user=USERS[11]),
     "company_admin": person("COMPANY_ADMIN", "EXEC", user=USERS[10]), "head": person("DIVISION_HEAD", "FIN", user=USERS[8]), "chief": person("C_LEVEL", "EXEC", user=USERS[9]),  # 회사가 역할을 만들기 전에는 공개 문서만
 }
 # 회사 예 → 이 규칙으로 달라지는 사람(답이 바뀌는 문서가 있어야 함). 나머지는 그대로여야 함
@@ -223,7 +224,7 @@ def test_a_saved_rule_holds_on_every_path_of_both_apps(monkeypatch, company):
                 assert all(me.told(doc) for doc in want), name
                 for doc in DOCS.keys() - want:
                     shown = me.told(doc)
-                    if PEOPLE[name].role == "ADMIN" and company != "시스템 관리자도 다른 부서 B급을 못 봄":  # 못 보는 문서: 관리 목록의 제목만(14차 37줄, 12-31 사용자)
+                    if PEOPLE[name].role == "ADMIN" and (company != "시스템 관리자도 다른 부서 B급을 못 봄" or doc == "V-HR-A"):  # 못 보는 문서: 관리 목록의 처리 상태만(V-HR-A 는 own_dept 관리 규칙에 듦)
                         shown = me.told(doc, "관리")
                     assert not shown, (name, doc, shown)
             await later.drain()
@@ -355,6 +356,10 @@ def test_a_source_left_out_of_a_report_is_judged_like_a_cited_one(monkeypatch):
                 return [tuple(r) for r in rows]
 
             await receive("앞", "new_hr")
+            # 이 시험은 "볼 수 있는 검수자(admin)"와 "못 보는 검수자(mgr_fin)"를 견주므로 ADMIN 에 자기 부서 A급을 명시적으로 열어 둠
+            roles_with_a = json.loads(DEFAULTS["roles"].model_dump_json())
+            roles_with_a["roles"]["ADMIN"]["grade_a"] = ["own_dept"]
+            await save(client, "roles", roles_with_a)
             for version, hide in enumerate(([], ["B"], ["C"], ["B", "C"], [])):
                 await save(client, KEY, rules(hide), version)
                 if hide == ["C"]:
@@ -411,4 +416,33 @@ def test_the_dictionary_and_audit_screens_close_only_with_their_own_setting(monk
             r = await client.put(f"{POLICIES}/admin_features", headers=head, json={"version": 0, "value": features, "reason": "규칙 시험"})
             assert r.status_code == 200, r.text
             assert {name: (await client.get(url, headers=head)).status_code for name, url in screens.items()} == dict.fromkeys(screens, 403)
+    asyncio.run(run())
+
+
+def test_default_admin_and_employee_block_own_dept_grade_a_across_all_paths(monkeypatch):
+    """HR 소속 기본 ADMIN · EMPLOYEE 모두 HR 전용 A급의 목록·원문·이전 판·검색·답변·인용에서 차단되고,
+    같은 부서 B급·공개 문서·명시적 허용·COMPANY_ADMIN 은 기존 동작을 유지함."""
+    async def run():
+        async with both_apps(monkeypatch) as (owner, client, intake):
+            admin = await Asker(owner, client, intake, "admin").everything()
+            staff = await Asker(owner, client, intake, "emp_hr").everything()
+            chief = await Asker(owner, client, intake, "company_admin").everything()
+            expected_base = {"V-HR-B", "V-ALL-C", "V-ALL-R", "V-HUB-D"}
+            for me, skip_a, skip_b in ((admin, ("관리",), ("관리", "신고")), (staff, (), ())):
+                assert me.opened == expected_base and me.found == expected_base, me.name
+                assert "V-HR-A" not in me.opened and "V-HR-A" not in me.found and "V-HR-A" not in me.uploadable
+                assert me.told("V-HR-A", *skip_a) == [], (me.name, me.told("V-HR-A", *skip_a))
+                assert me.told("V-FIN-B", *skip_b) == [], (me.name, me.told("V-FIN-B", *skip_b))
+                for doc in ("V-HR-B", "V-ALL-C", "V-HUB-D"):
+                    assert me.told(doc), (me.name, doc)
+            assert chief.opened == set(DOCS) and chief.found == set(DOCS)
+            # 회사가 명시적으로 ADMIN 에 자기 부서 A급을 주면 HR A급만 열리고 EMPLOYEE · FIN B급 · LGL A급은 그대로 막힘
+            roles_with_a = json.loads(DEFAULTS["roles"].model_dump_json())
+            roles_with_a["roles"]["ADMIN"]["grade_a"] = ["own_dept"]
+            await save(client, "roles", roles_with_a)
+            admin_opened = await Asker(owner, client, intake, "admin").everything()
+            staff_still = await Asker(owner, client, intake, "emp_hr").everything()
+            assert admin_opened.opened == expected_base | {"V-HR-A"} and admin_opened.found == expected_base | {"V-HR-A"}
+            assert admin_opened.told("V-LGL-A", "관리") == [] and admin_opened.told("V-FIN-B", "관리", "신고") == []
+            assert staff_still.opened == expected_base and staff_still.told("V-HR-A") == []
     asyncio.run(run())

@@ -240,10 +240,13 @@ def test_grade_a_source_is_hidden_and_hidden_related_ids_are_kept():
                 assert "CON-T-SRCA" not in ids and "CON-T-GONE" in ids  # 출처 A급만 숨김, 현행 판 없어 꺼진 개념은 보임
                 rel = next(x for x in (await client.get(CONCEPTS)).json()["concepts"] if x["concept_id"] == "CON-T-REL")
                 assert rel["related_doc_ids"] == ["ONT-C-001"]
-                # 허용 부서에 자기 부서가 있는 ADMIN 은 봄
+                # 기본값에서 HR 소속 ADMIN 도 A급 출처 · 관련 문서를 못 보고, 전사 관리자만 봄
                 hr = (await client.get(CONCEPTS, headers=_as("admin_hr"))).json()["concepts"]
-                assert "CON-T-SRCA" in [x["concept_id"] for x in hr]
-                assert next(x for x in hr if x["concept_id"] == "CON-T-REL")["related_doc_ids"] == ["ONT-A-HR", "ONT-C-001"]
+                assert "CON-T-SRCA" not in [x["concept_id"] for x in hr]
+                assert next(x for x in hr if x["concept_id"] == "CON-T-REL")["related_doc_ids"] == ["ONT-C-001"]
+                chief = (await client.get(CONCEPTS, headers=_as("chief"))).json()["concepts"]
+                assert "CON-T-SRCA" in [x["concept_id"] for x in chief]
+                assert next(x for x in chief if x["concept_id"] == "CON-T-REL")["related_doc_ids"] == ["ONT-A-HR", "ONT-C-001"]
 
                 # 숨긴 개념: 수정 · 회수 404, 같은 ID 추가 409(다른 정보 없음)
                 _err(await client.patch(f"{CONCEPTS}/CON-T-SRCA", json={"description": "x"}), 404, "NOT_FOUND")
@@ -351,7 +354,7 @@ def test_ontology_admin_follows_requesters_view_range():
             async with role_pool(db, "rag_app") as pool, http(app := _make_app(pool)) as client:
                 hr = (await client.get(CONCEPTS, headers=_as("admin_hr"))).json()["concepts"]
                 hr_ids = {x["concept_id"] for x in hr}
-                assert not ({"CON-T-FINB", "CON-T-FINB-NOSRC", "CON-T-FINB-NARROW"} & hr_ids) and {"CON-T-HRB", "CON-T-SRCA"} <= hr_ids
+                assert not ({"CON-T-FINB", "CON-T-FINB-NOSRC", "CON-T-FINB-NARROW", "CON-T-SRCA"} & hr_ids) and "CON-T-HRB" in hr_ids
                 assert next(x for x in hr if x["concept_id"] == "CON-T-HRB")["related_doc_ids"] == ["ONT-B-HR"]
                 for hidden_id in ("CON-T-FINB", "CON-T-FINB-NOSRC", "CON-T-FINB-NARROW"):
                     _err(await client.patch(f"{CONCEPTS}/{hidden_id}", json={"description": "수정"}, headers=_as("admin_hr")), 404, "NOT_FOUND")

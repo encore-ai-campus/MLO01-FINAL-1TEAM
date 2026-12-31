@@ -394,10 +394,12 @@ def test_restoring_opens_to_managers_unless_the_document_becomes_grade_a():
             assert await restore("fin", "R-A-IN") == (202, None, [])  # 이미 A급인 자기 부서 문서
             assert await restore("fin", "R-A-OUT") == (404, "NOT_FOUND", ["rollback"])
             assert await restore("hr", "R-B") == (403, "ROLE_REQUIRED", ["rollback"])  # B급이 A급이던 판으로
-            assert await restore("admin_hr", "R-B") == (202, None, []) and await restore("admin", "R-B") == (404, "NOT_FOUND", ["rollback"])
+            assert await restore("admin_hr", "R-B") == (404, "NOT_FOUND", ["rollback"]) and await restore("admin", "R-B") == (404, "NOT_FOUND", ["rollback"])
+            assert await restore("company_admin", "R-B") == (202, None, [])
             assert await restore("hr", "R-CLOSED", "reactivate") == (202, None, [])
             assert await restore("hr", "R-CLOSED", "reactivate", WAS_GRADE_A) == (403, "ROLE_REQUIRED", ["reactivate"])
-            assert await restore("admin_hr", "R-CLOSED", "reactivate", WAS_GRADE_A) == (202, None, [])
+            assert await restore("admin_hr", "R-CLOSED", "reactivate", WAS_GRADE_A) == (404, "NOT_FOUND", ["reactivate"])
+            assert await restore("company_admin", "R-CLOSED", "reactivate", WAS_GRADE_A) == (202, None, [])
             call.rules([{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["reactivate"], "security_levels": ["C", "D"]}])
             assert await restore("hr", "R-CLOSED", "reactivate") == (404, "NOT_FOUND", [])
 
