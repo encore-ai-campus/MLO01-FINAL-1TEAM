@@ -128,11 +128,9 @@ WHERE j.job_id = $1 AND j.job_type = 'ingest'"""
 RESULT_SQL = """
 SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
        i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.source_format, i.created_at,
-       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings,
-       left(v.raw_markdown, {head}) AS version_head
+       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings, left(v.raw_markdown, {head}) AS version_head
 FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
-LEFT JOIN document_version v ON v.version_id = r.version_id
-WHERE r.job_id = $1 AND r.job_type = 'ingest'"""
+LEFT JOIN document_version v ON v.version_id = r.version_id WHERE r.job_id = $1 AND r.job_type = 'ingest'"""
 
 HAS_WARNINGS_SQL = """
 SELECT EXISTS (

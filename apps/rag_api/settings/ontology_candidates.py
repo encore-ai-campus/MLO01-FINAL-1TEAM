@@ -131,12 +131,16 @@ def _picked(data, fields: dict, hidden: set[str]) -> dict:
 
 
 def _type_restricted(who: Reader | None) -> bool:
-    return who is not None and not who.view.everything and any(g.doc_types is not None for g in who.view.groups)
+    if who is None or who.view.everything:
+        return False
+    return any(g.doc_types is not None for g in who.view.groups)
 
 
 def _unknown_scope_type(payload) -> bool:
     scope = payload.get("scope") if isinstance(payload, dict) else None
-    return isinstance(scope, dict) and scope.get("source_doc_id") is not None and not isinstance(scope.get("source_doc_type"), str)
+    if not isinstance(scope, dict) or scope.get("source_doc_id") is None:
+        return False
+    return not isinstance(scope.get("source_doc_type"), str)
 
 
 def _shown(task: dict, who: Reader | None = None) -> dict:

@@ -70,26 +70,30 @@ def published_after(doc: Mapping[str, Any], pending: PendingVersion) -> Mapping[
     return {"doc_type": pending.doc_type, "security_level": doc["security_level"], "allowed_depts": list(doc["allowed_depts"])}
 
 
+def _pending_covered(g: Granted, action: Action, doc: Mapping[str, Any], pending: PendingVersion) -> bool:
+    pending_doc = {**doc, "doc_type": pending.doc_type, "security_level": pending.security_level}
+    return any(action in rule.actions and covers(rule, g.ctx, pending_doc) for rule in g.rules)
+
+
 def review_decision(g: Granted, action: Literal[Action.APPROVE, Action.REJECT], doc: Mapping[str, Any],
                     pending: PendingVersion | None = None) -> Decision:
     """검수 승인 · 반려 판정: 승인의 자기 열림은 게시 뒤 실제 값(`published_after`)으로, 판 등급은 검수 규칙(`covers`)으로 나눠 계산."""
     if pending is None:
         return decide(g, action, doc, doc)
-    if action is Action.APPROVE:
-        res = decide(g, action, doc, published_after(doc, pending))
-        if res.allowed and pending.security_level != doc["security_level"]:
-            pending_doc = {**doc, "doc_type": pending.doc_type, "security_level": pending.security_level}
-            if not any(action in rule.actions and covers(rule, g.ctx, pending_doc) for rule in g.rules):
-                return Decision(False, "role_required")
-        return res
-    return decide(g, action, doc, {"doc_type": pending.doc_type, "security_level": pending.security_level})
+    if action is not Action.APPROVE:
+        return decide(g, action, doc, {"doc_type": pending.doc_type, "security_level": pending.security_level})
+    res = decide(g, action, doc, published_after(doc, pending))
+    if res.allowed and pending.security_level != doc["security_level"]:
+        return res if _pending_covered(g, action, doc, pending) else Decision(False, "role_required")
+    return res
 
 
 def own_upload_refusal(policy: UploadReviewPermissions, g: Granted, action: Literal[Action.APPROVE, Action.REJECT],
                        pending: PendingVersion | None) -> str | None:
     """자기가 올린 판의 승인 · 반려 금지 문구. 해당 없으면 None."""
-    mine = pending is not None and pending.uploaded_by is not None and pending.uploaded_by == g.ctx.user_id
-    return _OWN_UPLOAD[action] if mine and policy.denied_on_own(g.ctx, action) else None
+    if pending is None or pending.uploaded_by != g.ctx.user_id:
+        return None
+    return _OWN_UPLOAD[action] if policy.denied_on_own(g.ctx, action) else None
 
 
 def can_open_review(g: Granted, doc: Mapping[str, Any], pending: PendingVersion) -> bool:

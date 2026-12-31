@@ -159,7 +159,9 @@ def can_view_doc_and_version(v: Viewer, doc: Mapping[str, Any], head: str | None
     """문서의 지금 값과 판 머리말(`head`)을 둘 다 볼 수 있는지(반려 사유 등 판 자유 입력 글 공개용, 12-31 사용자, #237 검토 4)."""
     if not can_view(v, doc):
         return False
-    return v.everything or (head is not None and can_view_version(v, header_or_empty(head), doc["security_level"]))
+    if v.everything:
+        return True
+    return head is not None and can_view_version(v, header_or_empty(head), doc["security_level"])
 
 
 def can_open_version(v: Viewer, row: Mapping[str, Any], meta: Mapping[str, Any] | None = None) -> bool:
