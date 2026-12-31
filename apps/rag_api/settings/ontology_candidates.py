@@ -142,11 +142,24 @@ def _picked(data, fields: dict, hidden: set[str]) -> dict:
     return picked
 
 
-def _shown(task: dict) -> dict:
+def _type_restricted(who: Reader | None) -> bool:
+    return who is not None and not who.view.everything and any(g.doc_types is not None for g in who.view.groups)
+
+
+def _unknown_scope_type(payload) -> bool:
+    scope = payload.get("scope") if isinstance(payload, dict) else None
+    return isinstance(scope, dict) and scope.get("source_doc_id") is not None and not isinstance(scope.get("source_doc_type"), str)
+
+
+def _shown(task: dict, who: Reader | None = None) -> dict:
     """응답에 낼 후보: 내용은 정해진 항목만(모르는 키 · 꼴은 뺌), 관련 문서 ID 에서 보는 관리자에게 숨길 것을 뺌.
-    승인 판정은 저장값 그대로 씀. 숨길 ID(`hidden_doc_ids`)는 내는 관련 문서 ID 를 모두 덮음(`lax $.*.related_doc_ids[*]`)."""
+    종류를 모르는 기존 후보의 옛 값(`before`)은 종류 제한 요청자에게 가림. 승인 판정은 저장값 그대로 씀."""
     hidden = set(task.pop("hidden_doc_ids", ()))
-    return task | {"payload": _picked(task["payload"], PAYLOAD_FIELDS, hidden)}
+    raw = task["payload"]
+    picked = _picked(raw, PAYLOAD_FIELDS, hidden)
+    if _type_restricted(who) and _unknown_scope_type(raw):
+        picked.pop("before", None)
+    return task | {"payload": picked}
 
 
 async def _candidates(conn, who, filters: Sql, tail: Sql) -> list[dict]:
@@ -154,12 +167,13 @@ async def _candidates(conn, who, filters: Sql, tail: Sql) -> list[dict]:
     `tail` = 순서 · `LIMIT` · 잠금(목록은 오래된 순, 내 요청은 최근 순)."""
     scope_depts = "ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'scope'->'allowed_depts'))"
     scope_src_depts = "ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'scope'->'source_allowed_depts'))"
+    scope_doc_type = "t.payload_json->'scope'->>'source_doc_type'"
     val_depts = "ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'values'->'allowed_depts'))"
     sql, args = render(
         CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=view_sql(who.view, "d"),
         concept_visible=concept_view_sql(who.view, "c.security_level", "c.allowed_depts", "s.doc_type"),
-        scope_visible=concept_view_sql(who.view, "t.payload_json->'scope'->>'security_level'", scope_depts),
-        scope_source_visible=concept_view_sql(who.view, "t.payload_json->'scope'->>'source_security_level'", scope_src_depts, "s.doc_type"),
+        scope_visible=concept_view_sql(who.view, "t.payload_json->'scope'->>'security_level'", scope_depts, scope_doc_type),
+        scope_source_visible=concept_view_sql(who.view, "t.payload_json->'scope'->>'source_security_level'", scope_src_depts, scope_doc_type),
         values_visible=concept_view_sql(who.view, "t.payload_json->'values'->>'security_level'", val_depts),
         filters=filters, tail=tail,
     )
@@ -188,13 +202,13 @@ async def list_candidates(pool, query: CandidateListQuery, who: Reader, trace_id
     async with pool.acquire() as conn:
         rows = await _candidates(conn, who, filters, Sql("ORDER BY t.created_at, t.task_id LIMIT $?", (query.limit + 1,)))
     page, cursor = next_page(query, rows)
-    return CandidateListResponse(candidates=[Candidate(**_shown(r)) for r in page], next_cursor=cursor, trace_id=trace_id)
+    return CandidateListResponse(candidates=[Candidate(**_shown(r, who)) for r in page], next_cursor=cursor, trace_id=trace_id)
 
 
 async def get_candidate(pool, task_id: UUID, who: Reader, trace_id: str) -> CandidateResponse:
     async with pool.acquire() as conn:
         row = await _task(conn, who, task_id)
-    return CandidateResponse(**_shown(row), trace_id=trace_id)
+    return CandidateResponse(**_shown(row, who), trace_id=trace_id)
 
 
 def _parsed(model: type[BaseModel], data, **context):
@@ -229,7 +243,8 @@ def request_scope(concept: dict) -> CandidateScope:
     return CandidateScope(status=concept["status"], security_level=concept["security_level"],
                           allowed_depts=sorted(concept["allowed_depts"]), source_doc_id=concept["source_doc_id"],
                           source_security_level=concept["source_security_level"],
-                          source_allowed_depts=None if source_depts is None else sorted(source_depts))
+                          source_allowed_depts=None if source_depts is None else sorted(source_depts),
+                          source_doc_type=concept["source_doc_type"])
 
 
 async def _check_before(conn, edit: Edit, concept_id: str, payload: CandidatePayload) -> None:
@@ -276,7 +291,7 @@ async def approve_candidate(edit: Edit, task_id: UUID, body: CandidateApproveReq
         tagged = replace(edit, audit={"task_id": str(task_id), "origin": payload.origin})
         concept, more = await APPLY[payload.op](conn, tagged, task, payload)
         await conn.execute(DECIDE_SQL, task_id, "approved", edit.ctx.user_id, note)
-        decided = _shown(await _task(conn, edit.who, task_id))
+        decided = _shown(await _task(conn, edit.who, task_id), edit.who)
     return CandidateApproveResponse(**decided, concept=Concept(**concept), warnings=[*dict.fromkeys(warnings + more)],
                                     trace_id=edit.trace_id)
 
@@ -286,5 +301,5 @@ async def reject_candidate(edit: Edit, task_id: UUID, body: CandidateRejectReque
     async with edit.pool.acquire() as conn, conn.transaction():
         await _locked_pending(conn, edit, task_id)
         await conn.execute(DECIDE_SQL, task_id, "rejected", edit.ctx.user_id, reason)
-        decided = _shown(await _task(conn, edit.who, task_id))
+        decided = _shown(await _task(conn, edit.who, task_id), edit.who)
     return CandidateResponse(**decided, warnings=warnings, trace_id=edit.trace_id)

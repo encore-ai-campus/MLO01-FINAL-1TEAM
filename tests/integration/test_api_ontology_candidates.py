@@ -381,3 +381,58 @@ def test_candidate_payload_shows_only_defined_fields_of_the_right_shape():
                     assert json.dumps(detail) == json.dumps(list_item) == json.dumps(kept) and "scope" not in listed.text, name
 
     asyncio.run(run())
+
+
+def test_candidate_scope_checks_historical_source_doc_type():
+    """검토 6 P2: 사규 출처일 때 기록한 후보는 출처가 OJT 로 개정돼도 OJT 전용 보기 관리자에게 숨기고,
+    당시 종류가 없는 기존 후보의 옛 값(before)은 종류 제한 관리자에게 가림."""
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _setup(db)
+            await _doc(owner, "CAND-DT", "B", ["HR"])
+            await owner.execute(
+                "INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, description, dept_owner, related_doc_ids,"
+                " security_level, allowed_depts, source_type, source_doc_id, is_active)"
+                " VALUES ('CON-T-DT', '종류시험어', '{}', '원래 설명', 'HR', '{}', 'B', ARRAY['HR'], 'manual', 'CAND-DT', TRUE)"
+            )
+            scope_with_type = {
+                "status": "approved", "security_level": "B", "allowed_depts": ["HR"],
+                "source_doc_id": "CAND-DT", "source_security_level": "B", "source_allowed_depts": ["HR"],
+                "source_doc_type": "official_policy",
+            }
+            scope_legacy = {k: v for k, v in scope_with_type.items() if k != "source_doc_type"}
+            t_typed = await _task(owner, "dict_candidate", "CON-T-DT", {
+                "op": "update", "origin": "llm", "values": {"description": "새 설명"},
+                "before": {"description": "사규 옛 설명"}, "scope": scope_with_type,
+            })
+            t_legacy = await _task(owner, "dict_candidate", "CON-T-DT", {
+                "op": "update", "origin": "llm", "values": {"description": "새 설명2"},
+                "before": {"description": "종류 미상 옛 설명"}, "scope": scope_legacy,
+            }, target_type="concept_request")
+            # 출처 문서가 사규 → OJT 로 개정
+            await owner.execute("UPDATE document SET doc_type = 'ojt_guide' WHERE doc_id = 'CAND-DT'")
+
+            async with role_pool(db, "rag_app") as pool, http(app := _make_app(pool)) as client:
+                app.state.settings_snapshot = settings_snapshot(document_view_permissions=parse_setting(
+                    "document_view_permissions", {
+                        "rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": ["own_dept"], "doc_types": ["ojt_guide"]}],
+                        "hide_answers_citing_levels": [],
+                    },
+                ))
+                listed = await client.get(TASKS, headers=_as("admin_hr"))
+                assert listed.status_code == 200, listed.text
+                ids = {x["task_id"] for x in listed.json()["candidates"]}
+                assert t_typed not in ids and t_legacy in ids
+                assert "사규 옛 설명" not in listed.text and "종류 미상 옛 설명" not in listed.text
+                _err(await client.get(f"{TASKS}/{t_typed}", headers=_as("admin_hr")), 404, "NOT_FOUND")
+                det_legacy = await client.get(f"{TASKS}/{t_legacy}", headers=_as("admin_hr"))
+                assert det_legacy.status_code == 200 and "before" not in det_legacy.json()["payload"]
+
+                # 전사 관리자는 둘 다와 before 를 모두 봄
+                det_chief = await client.get(f"{TASKS}/{t_typed}", headers=_as("chief"))
+                assert det_chief.status_code == 200 and det_chief.json()["payload"]["before"]["description"] == "사규 옛 설명"
+                det_chief_leg = await client.get(f"{TASKS}/{t_legacy}", headers=_as("chief"))
+                assert det_chief_leg.status_code == 200 and det_chief_leg.json()["payload"]["before"]["description"] == "종류 미상 옛 설명"
+
+    asyncio.run(run())
