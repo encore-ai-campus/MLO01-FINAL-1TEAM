@@ -5,8 +5,9 @@
 from collections.abc import Collection
 from typing import Protocol
 
-from rag_shared.policy.document_view import Viewer, can_view
+from rag_shared.policy.document_view import Viewer, can_view, view_sql
 from rag_shared.policy.protection import derivable
+from rag_shared.sql import Sql
 
 
 class ConceptAccess(Protocol):
@@ -20,6 +21,18 @@ class ConceptAccess(Protocol):
 def concept_in_view(v: Viewer, level: str, allowed_depts: Collection[str], source_doc_type: str | None) -> bool:
     """용어의 열람 값이 이 사람의 범위에 드는지: 출처 문서가 있으면 그 문서의 종류로, 없으면 부서만 봄. 켜져 있는지는 안 봄."""
     return can_view(v if source_doc_type else v.any_type(), {"security_level": level, "allowed_depts": allowed_depts, "doc_type": source_doc_type})
+
+
+def concept_view_sql(v: Viewer, level: str, allowed_depts: str, doc_type: str | None = None) -> Sql:
+    """`concept_in_view` 와 같은 SQL 조건(12-31 사용자, #237 검토 4). `doc_type` 이 없으면 부서 · 등급만(`v.any_type()`)."""
+    if v.everything:
+        return Sql("TRUE")
+    no_type = view_sql(v.any_type(), "_cv")
+    head = f"EXISTS (SELECT 1 FROM (SELECT ({level})::text AS security_level, ({allowed_depts})::text[] AS allowed_depts"
+    if doc_type is None:
+        return Sql(f"{head}) AS _cv WHERE ") + no_type + Sql(")")
+    return (Sql(f"{head}, ({doc_type})::text AS doc_type) AS _cv WHERE CASE WHEN _cv.doc_type IS NOT NULL THEN ")
+            + view_sql(v, "_cv") + Sql(" ELSE ") + no_type + Sql(" END)"))
 
 
 def usable_concept(c: ConceptAccess, v: Viewer) -> bool:

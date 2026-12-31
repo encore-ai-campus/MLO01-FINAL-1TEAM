@@ -31,12 +31,12 @@ CONCEPT_ROW = "SELECT c::text FROM ontology_concept c WHERE concept_id = $1"
 LOCK_WAITS = "SELECT count(*) FROM pg_locks WHERE NOT granted"
 # 요청 뒤 열람 범위가 바뀌는 경우: (이름, 개념 등급 · 부서, 출처 문서 있음, 요청 뒤 바꾸는 순서 [(문서 · 개념, 등급, 부서)], 승인 관리자, 상태)
 CHANGES = [
-    ("c_to_other_b", "C", ["ALL_EMP"], False, [("concept", "B", ["HR"])], "admin", 409),  # (ㄱ)
-    ("own_b_to_other_b", "B", ["FIN"], False, [("concept", "B", ["HR"])], "admin", 409),  # (ㄴ)
-    ("depts_widen", "B", ["FIN"], False, [("concept", "B", ["FIN", "HR"])], "admin", 409),  # (ㄷ)
+    ("c_to_other_b", "C", ["ALL_EMP"], False, [("concept", "B", ["HR"])], "chief", 409),  # (ㄱ)
+    ("own_b_to_other_b", "B", ["FIN"], False, [("concept", "B", ["HR"])], "chief", 409),  # (ㄴ)
+    ("depts_widen", "B", ["FIN"], False, [("concept", "B", ["FIN", "HR"])], "admin_fin", 409),  # (ㄷ)
     ("source_to_a", "C", ["ALL_EMP"], True, [("doc", "A", ["HR"])], "admin_hr", 409),  # (ㄹ) 개념 등급은 그대로, 꺼지기만 함
     ("back_again", "C", ["ALL_EMP"], True, [("doc", "B", ["HR"]), ("doc", "C", ["ALL_EMP"])], "admin", 200),
-    ("order_only", "B", ["FIN", "HR"], False, [("concept", "B", ["HR", "FIN"])], "admin", 200),
+    ("order_only", "B", ["FIN", "HR"], False, [("concept", "B", ["HR", "FIN"])], "admin_fin", 200),
 ]
 
 
@@ -113,7 +113,8 @@ def test_submit_shows_in_the_candidate_queue_and_approval_records_dept_manager_o
                                           ("GET", f"{REQUESTS}/concepts", None)):
                     _err(await client.request(method, url, json=body, headers=FIN), 404, "NOT_FOUND")
                 _err(await client.get(f"{REQUESTS}/mine", headers=_as("anon")), 404, "NOT_FOUND")
-                assert (await client.post(f"{TASKS}/{own.json()['task_id']}/approve")).status_code == 200
+                _err(await client.post(f"{TASKS}/{own.json()['task_id']}/approve"), 404, "NOT_FOUND")
+                assert (await client.post(f"{TASKS}/{own.json()['task_id']}/approve", headers=_as("admin_fin"))).status_code == 200
                 rej = await client.post(f"{TASKS}/{warn.json()['task_id']}/reject", json={"reason": "아직 씀"})
                 assert rej.status_code == 200 and rej.json()["status"] == "rejected", rej.text
 

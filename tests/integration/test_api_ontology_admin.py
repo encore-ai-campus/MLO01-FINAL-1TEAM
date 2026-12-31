@@ -166,8 +166,12 @@ def test_create_list_conflicts_revoke_and_reload_as_real_rag_app():
                                                           "synonyms": ["시험 결재문서"], "description": "d"})
                 assert _err(clash, 409, "CONFLICT")["detail"] == {"reason": "TERM_CONFLICT", "term": "시험 결재문서",
                                                                   "concept_id": "CON-T-001"}
+                _err(await client.post(CONCEPTS, json={"concept_id": "CON-T-003", "canonical_term": "시험결재문서",
+                                                       "description": "d", "security_level": "B", "allowed_depts": ["HR"]}),
+                     422, "VALIDATION_FAILED")  # COMMON ADMIN 은 HR 전용 B급 개념을 만들 수 없음
                 other_acl = await client.post(CONCEPTS, json={"concept_id": "CON-T-003", "canonical_term": "시험결재문서",
-                                                              "description": "d", "security_level": "B", "allowed_depts": ["HR"]})
+                                                              "description": "d", "security_level": "B", "allowed_depts": ["HR"]},
+                                              headers=_as("admin_hr"))
                 assert other_acl.status_code == 201, other_acl.text
 
                 # 같은 표기 동시 추가: owner 가 사전 잠금을 쥔 동안 두 요청 모두 잠금에서 기다려야 하고(잠금을 빼면 여기서 실패),
@@ -197,6 +201,9 @@ def test_create_list_conflicts_revoke_and_reload_as_real_rag_app():
                 assert listed.headers["cache-control"] == "private, no-store"
                 assert [x["concept_id"] for x in listed.json()["concepts"]] == ["CON-T-001"]
                 assert [x["concept_id"] for x in (await client.get(CONCEPTS, params={"q": "결재문서"})).json()["concepts"]] == [
+                    "CON-T-001"]
+                assert [x["concept_id"] for x in (await client.get(CONCEPTS, params={"q": "결재문서"},
+                                                                   headers=_as("admin_hr"))).json()["concepts"]] == [
                     "CON-T-001", "CON-T-003"]
                 packs = (await client.get(CONCEPTS, params={"knowledge_pack": "it_service"})).json()["concepts"]
                 assert all(x["knowledge_pack"] == "it_service" for x in packs)
@@ -267,38 +274,39 @@ def test_patch_content_without_privilege_is_503_and_rolls_back(caplog):
             await _seed(owner)
             async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
                 url = f"{CONCEPTS}/CON-T-B"
+                hr = _as("admin_hr")
                 # 내용 열 권한 없음: 503 + 변경 · 감사 없음 + 운영 로그
                 with caplog.at_level(logging.ERROR):
-                    r = await client.patch(url, json={"synonyms": ["새말"], "allowed_depts": ["HR", "FIN"]})
+                    r = await client.patch(url, json={"synonyms": ["새말"], "allowed_depts": ["HR", "FIN"]}, headers=hr)
                 assert "용어 사전 수정 권한" in _err(r, 503, "SERVICE_UNAVAILABLE")["message"]
                 assert any(getattr(x, "event", None) == "db.privilege_missing" for x in caplog.records)
                 row = await owner.fetchrow("SELECT synonyms, allowed_depts FROM ontology_concept WHERE concept_id = 'CON-T-B'")
                 assert (row["synonyms"], row["allowed_depts"]) == ([], ["HR"]) and await _audits(owner, "CON-T-B") == []
 
                 # 지금 권한(allowed_depts)만 바꾸는 수정 · 바뀐 것 없는 수정은 권한 없어도 200
-                ok = await client.patch(url, json={"allowed_depts": ["HR", "FIN"]})
+                ok = await client.patch(url, json={"allowed_depts": ["HR", "FIN"]}, headers=hr)
                 assert ok.status_code == 200 and ok.json()["allowed_depts"] == ["HR", "FIN"]
                 for same in ({"allowed_depts": ["HR", "FIN"]}, {}, {"security_level": "B", "dept_owner": "HR"}):
-                    assert (await client.patch(url, json=same)).status_code == 200
+                    assert (await client.patch(url, json=same, headers=hr)).status_code == 200
                 [audit] = await _audits(owner, "CON-T-B")
                 assert (audit["op"], audit["before"], audit["after"]) == (
                     "update", {"allowed_depts": ["HR"]}, {"allowed_depts": ["HR", "FIN"]})
-                _err(await client.patch(url, json={"status": "revoked"}), 422, "VALIDATION_FAILED")
-                _err(await client.patch(url, json={"dept_owner": None}), 422, "VALIDATION_FAILED")
+                _err(await client.patch(url, json={"status": "revoked"}, headers=hr), 422, "VALIDATION_FAILED")
+                _err(await client.patch(url, json={"dept_owner": None}, headers=hr), 422, "VALIDATION_FAILED")
 
                 # 증분 권한을 주면 200, 바뀐 필드만 감사
                 await apply_increment(owner, CONTENT_INCREMENT)
-                r = await client.patch(url, json={"synonyms": ["새말"], "description": "새 설명"})
+                r = await client.patch(url, json={"synonyms": ["새말"], "description": "새 설명"}, headers=hr)
                 assert r.status_code == 200 and r.json()["synonyms"] == ["새말"]
                 last = (await _audits(owner, "CON-T-B"))[-1]
                 assert last["before"] == {"synonyms": [], "description": "설명"}
                 assert last["after"] == {"synonyms": ["새말"], "description": "새 설명"}
 
                 # 설명 개인정보 두 단계(추가와 같음): 치명 400 + error.field, 연락처는 가려 저장 + 경고, 감사에도 원문 없음
-                card = await client.patch(url, json={"description": "카드 4111-1111-1111-1111"})
+                card = await client.patch(url, json={"description": "카드 4111-1111-1111-1111"}, headers=hr)
                 assert _err(card, 400, "VALIDATION_FAILED")["field"] == "description"
                 assert len(await _audits(owner, "CON-T-B")) == 2
-                warn = await client.patch(url, json={"description": "담당 010-1234-5678"})
+                warn = await client.patch(url, json={"description": "담당 010-1234-5678"}, headers=hr)
                 assert warn.status_code == 200 and warn.json()["warnings"] == ["WARN:PII_IN_REASON"], warn.text
                 masked = warn.json()["description"]
                 assert "010-1234-5678" not in masked
@@ -307,10 +315,10 @@ def test_patch_content_without_privilege_is_503_and_rolls_back(caplog):
                 # 감사를 못 쓰면 바꾼 것도 되돌림(500, 503 아님): 수정 · 추가 · 회수
                 await owner.execute("REVOKE INSERT (action) ON auth_audit_log FROM rag_app")
                 try:
-                    _err(await client.patch(url, json={"description": "감사 실패"}), 500, "INTERNAL_ERROR")
+                    _err(await client.patch(url, json={"description": "감사 실패"}, headers=hr), 500, "INTERNAL_ERROR")
                     _err(await client.post(CONCEPTS, json={"concept_id": "CON-T-NOAUDIT", "canonical_term": "감사없음",
-                                                           "description": "d"}), 500, "INTERNAL_ERROR")
-                    _err(await client.post(f"{url}/revoke", json={"reason": "감사 실패"}), 500, "INTERNAL_ERROR")
+                                                           "description": "d"}, headers=hr), 500, "INTERNAL_ERROR")
+                    _err(await client.post(f"{url}/revoke", json={"reason": "감사 실패"}, headers=hr), 500, "INTERNAL_ERROR")
                 finally:
                     await owner.execute("GRANT INSERT (action) ON auth_audit_log TO rag_app")
                 row = await owner.fetchrow("SELECT description, status FROM ontology_concept WHERE concept_id = 'CON-T-B'")
@@ -336,27 +344,30 @@ def test_ontology_admin_follows_requesters_view_range():
                 INSERT INTO ontology_concept (concept_id, canonical_term, synonyms, description, dept_owner, related_doc_ids,
                                               security_level, allowed_depts, source_type, source_doc_id, is_active) VALUES
                   ('CON-T-FINB', '재무전용용어', '{}', '설명', 'FIN', ARRAY['ONT-B-IT', 'ONT-C-001'], 'B', ARRAY['FIN'], 'pack', 'ONT-B-IT', TRUE),
+                  ('CON-T-FINB-NOSRC', '재무수동용어', ARRAY['재무약어'], '기밀설명', 'FIN', '{}', 'B', ARRAY['FIN'], 'manual', NULL, TRUE),
+                  ('CON-T-FINB-NARROW', '재무좁은용어', '{}', '좁은설명', 'FIN', '{}', 'B', ARRAY['FIN'], 'pack', 'ONT-C-001', TRUE),
                   ('CON-T-HRB', '인사전용용어', '{}', '설명', 'HR', ARRAY['ONT-B-HR', 'ONT-B-IT'], 'B', ARRAY['HR'], 'pack', 'ONT-B-HR', TRUE)
             """)
             async with role_pool(db, "rag_app") as pool, http(app := _make_app(pool)) as client:
                 hr = (await client.get(CONCEPTS, headers=_as("admin_hr"))).json()["concepts"]
                 hr_ids = {x["concept_id"] for x in hr}
-                assert "CON-T-FINB" not in hr_ids and {"CON-T-HRB", "CON-T-SRCA"} <= hr_ids
+                assert not ({"CON-T-FINB", "CON-T-FINB-NOSRC", "CON-T-FINB-NARROW"} & hr_ids) and {"CON-T-HRB", "CON-T-SRCA"} <= hr_ids
                 assert next(x for x in hr if x["concept_id"] == "CON-T-HRB")["related_doc_ids"] == ["ONT-B-HR"]
-                _err(await client.patch(f"{CONCEPTS}/CON-T-FINB", json={"description": "수정"}, headers=_as("admin_hr")), 404, "NOT_FOUND")
+                for hidden_id in ("CON-T-FINB", "CON-T-FINB-NOSRC", "CON-T-FINB-NARROW"):
+                    _err(await client.patch(f"{CONCEPTS}/{hidden_id}", json={"description": "수정"}, headers=_as("admin_hr")), 404, "NOT_FOUND")
                 _err(await client.post(CONCEPTS, json={"concept_id": "CON-T-X", "canonical_term": "x", "description": "d",
                                                        "related_doc_ids": ["ONT-B-IT"]}, headers=_as("admin_hr")), 422, "VALIDATION_FAILED")
 
-                # 회사가 ADMIN 에게 all 을 주면 FIN B급 출처 개념 · 관련 문서가 다시 열림
+                # 회사가 ADMIN 에게 all 을 주면 FIN B급 개념(출처 유무 · 출처보다 좁은 개념 포함) · 관련 문서가 다시 열림
                 app.state.settings_snapshot = settings_snapshot(document_view_permissions=parse_setting(
                     "document_view_permissions", {"rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": "all"}], "hide_answers_citing_levels": []}))
                 hr_all = (await client.get(CONCEPTS, headers=_as("admin_hr"))).json()["concepts"]
-                assert "CON-T-FINB" in {x["concept_id"] for x in hr_all}
+                assert {"CON-T-FINB", "CON-T-FINB-NOSRC", "CON-T-FINB-NARROW"} <= {x["concept_id"] for x in hr_all}
                 assert next(x for x in hr_all if x["concept_id"] == "CON-T-HRB")["related_doc_ids"] == ["ONT-B-HR", "ONT-B-IT"]
                 del app.state.settings_snapshot
 
                 # 전사 관리자는 모두 봄
                 chief = (await client.get(CONCEPTS, headers=_as("chief"))).json()["concepts"]
-                assert {"CON-T-FINB", "CON-T-HRB", "CON-T-SRCA"} <= {x["concept_id"] for x in chief}
+                assert {"CON-T-FINB", "CON-T-FINB-NOSRC", "CON-T-FINB-NARROW", "CON-T-HRB", "CON-T-SRCA"} <= {x["concept_id"] for x in chief}
 
     asyncio.run(run())

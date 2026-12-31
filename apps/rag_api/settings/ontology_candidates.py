@@ -39,6 +39,7 @@ from rag_api.contracts.ontology_candidates import (
 from rag_api.documents.admin.common import _conflict, _to_kst
 from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import Edit, _pii
+from rag_shared.concept_access import concept_view_sql
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, view_sql
@@ -59,6 +60,19 @@ LEFT JOIN ontology_concept c ON (t.task_type = {concept_task} OR t.payload_json-
 LEFT JOIN document s ON s.doc_id = c.source_doc_id
 WHERE t.task_type = ANY({types}::text[])
   AND NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id IN (t.payload_json->>'source_doc_id', c.source_doc_id) AND NOT {visible})
+  AND (c.concept_id IS NULL OR {concept_visible})
+  AND (jsonb_typeof(t.payload_json->'scope') IS DISTINCT FROM 'object'
+       OR t.payload_json->'scope'->>'security_level' IS NULL
+       OR jsonb_typeof(t.payload_json->'scope'->'allowed_depts') IS DISTINCT FROM 'array'
+       OR {scope_visible})
+  AND (jsonb_typeof(t.payload_json->'scope') IS DISTINCT FROM 'object'
+       OR t.payload_json->'scope'->>'source_security_level' IS NULL
+       OR jsonb_typeof(t.payload_json->'scope'->'source_allowed_depts') IS DISTINCT FROM 'array'
+       OR {scope_source_visible})
+  AND (jsonb_typeof(t.payload_json->'values') IS DISTINCT FROM 'object'
+       OR t.payload_json->'values'->>'security_level' IS NULL
+       OR jsonb_typeof(t.payload_json->'values'->'allowed_depts') IS DISTINCT FROM 'array'
+       OR {values_visible})
   {filters}
 {tail}
 """
@@ -138,8 +152,17 @@ def _shown(task: dict) -> dict:
 async def _candidates(conn, who, filters: Sql, tail: Sql) -> list[dict]:
     """응답에 나가는 후보는 모두 이 조회로 읽음(목록 · 상세 · 결정 · 내 요청 · 제출): 숨김이 `LIMIT` 앞에서 걸림.
     `tail` = 순서 · `LIMIT` · 잠금(목록은 오래된 순, 내 요청은 최근 순)."""
-    sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=view_sql(who.view, "d"),
-                       filters=filters, tail=tail)
+    scope_depts = "ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'scope'->'allowed_depts'))"
+    scope_src_depts = "ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'scope'->'source_allowed_depts'))"
+    val_depts = "ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'values'->'allowed_depts'))"
+    sql, args = render(
+        CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=view_sql(who.view, "d"),
+        concept_visible=concept_view_sql(who.view, "c.security_level", "c.allowed_depts", "s.doc_type"),
+        scope_visible=concept_view_sql(who.view, "t.payload_json->'scope'->>'security_level'", scope_depts),
+        scope_source_visible=concept_view_sql(who.view, "t.payload_json->'scope'->>'source_security_level'", scope_src_depts, "s.doc_type"),
+        values_visible=concept_view_sql(who.view, "t.payload_json->'values'->>'security_level'", val_depts),
+        filters=filters, tail=tail,
+    )
     return [_candidate(r) for r in await conn.fetch(sql, *args)]
 
 

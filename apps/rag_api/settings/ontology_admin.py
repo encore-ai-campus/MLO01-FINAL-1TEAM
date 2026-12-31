@@ -30,6 +30,7 @@ from rag_api.settings import departments as dept_store
 from rag_api.shared.column_update import RowUpdate, update_changed
 from rag_api.shared.reasons import check_reason, normalize_reason
 from rag_shared import audit
+from rag_shared.concept_access import concept_in_view, concept_view_sql
 from rag_shared.dictionary_lock import lock_dictionary
 from rag_shared.errors import ApiError
 from rag_shared.policy.document_view import Reader, view_sql
@@ -50,7 +51,8 @@ SELECT c.concept_id, c.canonical_term, c.synonyms, c.description, c.term_type,
        s.security_level AS source_security_level, s.allowed_depts AS source_allowed_depts, s.doc_type AS source_doc_type
 FROM ontology_concept c
 LEFT JOIN document s ON s.doc_id = c.source_doc_id
-WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = c.source_doc_id AND NOT {visible}){filters}
+WHERE NOT EXISTS (SELECT 1 FROM document d WHERE d.doc_id = c.source_doc_id AND NOT {visible})
+  AND {concept_visible}{filters}
 ORDER BY c.concept_id{lock}
 """
 RELATED_DOCS_SQL = "SELECT d.doc_id FROM document d WHERE d.doc_id = ANY({doc_ids}::text[]) AND {visible}"
@@ -91,8 +93,11 @@ class Edit:
 
 
 async def _concepts(conn, who: Reader, filters: Sql, *, lock: bool = False) -> list[dict]:
-    sql, args = render(ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=view_sql(who.view, "d"), filters=filters,
-                       lock=Sql(" FOR UPDATE OF c" if lock else ""))
+    sql, args = render(
+        ADMIN_CONCEPTS_SQL, common=COMMON_DEPT, visible=view_sql(who.view, "d"),
+        concept_visible=concept_view_sql(who.view, "c.security_level", "c.allowed_depts", "s.doc_type"),
+        filters=filters, lock=Sql(" FOR UPDATE OF c" if lock else ""),
+    )
     return [dict(r) for r in await conn.fetch(sql, *args)]
 
 
@@ -163,6 +168,8 @@ async def _resolve(conn, who: Reader, current: dict, sent: dict) -> dict:
     row = {**current, "related_doc_ids": current["stored_related_doc_ids"], **sent}
     if names & set(ACL_FIELDS):
         row["allowed_depts"] = _acl(row["security_level"], row["allowed_depts"], names)
+        if not concept_in_view(who.view, row["security_level"], row["allowed_depts"], current.get("source_doc_type")):
+            raise invalid("allowed_depts", "본인이 열람할 수 없는 범위의 개념은 저장할 수 없습니다.")
     if names & {"canonical_term", "synonyms"}:
         row["synonyms"] = [s for s in row["synonyms"] if s != row["canonical_term"]]
     await _check_depts(conn, row, names)
