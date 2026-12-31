@@ -65,19 +65,22 @@ def evaluate_upload(policy: UploadReviewPermissions, g: Granted, new: Mapping[st
     return UploadAnswer(None, requires_review=True, waiting=policy.block_overwrite_pending_review and doc.get("has_pending_review", False))
 
 
-def _after(doc: Mapping[str, Any], pending: PendingVersion | None) -> Mapping[str, Any]:
-    return doc if pending is None else {"doc_type": pending.doc_type, "security_level": pending.security_level}
+def review_after(doc: Mapping[str, Any], pending: PendingVersion | None) -> Mapping[str, Any]:
+    """검수 대기 판이 승인되면 문서에 반영되는 종류 · 등급 · 열람 부서(승인은 열람 부서를 바꾸지 않음)."""
+    if pending is None:
+        return doc
+    return {"doc_type": pending.doc_type, "security_level": pending.security_level, "allowed_depts": list(doc["allowed_depts"])}
 
 
 def can_open_review(g: Granted, doc: Mapping[str, Any], pending: PendingVersion) -> bool:
     """변경점을 볼 수 있는지: 승인이나 반려 가운데 하나라도 할 수 있음. 자기가 올린 것인지는 안 봄."""
-    return any(decide(g, action, doc, _after(doc, pending)).allowed for action in REVIEWS)
+    return any(decide(g, action, doc, review_after(doc, pending)).allowed for action in REVIEWS)
 
 
 def evaluate_review(policy: UploadReviewPermissions, g: Granted, action: Literal[Action.APPROVE, Action.REJECT], doc: Mapping[str, Any],
                     pending: PendingVersion | None = None) -> str | None:
     """승인 · 반려를 막는 글, 되면 None. `pending` 이 없으면 문서에 그 행위가 되는지만 봄."""
-    if not decide(g, action, doc, _after(doc, pending)).allowed:
+    if not decide(g, action, doc, review_after(doc, pending)).allowed:
         return NOT_ALLOWED
     mine = pending is not None and pending.uploaded_by is not None and pending.uploaded_by == g.ctx.user_id
     return _OWN_UPLOAD[action] if mine and policy.denied_on_own(g.ctx, action) else None

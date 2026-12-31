@@ -49,6 +49,7 @@ GATES: Mapping[Action, Gate] = {
 }
 RESTORES = frozenset({Action.ROLLBACK, Action.REACTIVATE})
 CHANGES = RESTORES | {Action.UPDATE_ACL, Action.CHANGE_OWNER}  # 문서의 종류 · 등급 · 소관을 바꿀 수 있어 바뀔 값도 물어야 하는 행위
+SELF_OPENING = CHANGES | {Action.APPROVE}  # 못 보던 문서가 바뀐 뒤 자기에게 열리면 막는 행위(승인은 change_a_access 와 구분)
 # 판의 머리말이 문서와 다를 수 있어 그 값도 물어야 하는 행위. `CHANGES` 와 달리 A급이어도 `change_a_access` 를 묻지 않음
 JUDGED_WITH_VERSION = frozenset({Action.UPLOAD_VERSION, Action.PUBLISH_VERSION, Action.CHANGE_DOC_TYPE, Action.APPROVE, Action.REJECT})
 UPLOADS: Mapping[str, Action] = {"new": Action.UPLOAD_NEW, "new_version": Action.UPLOAD_VERSION}  # 올리는 방식(mode) → 행위
@@ -182,7 +183,7 @@ def _judge(g: Granted, action: Action, now: _Seen, after: _Seen) -> Decision:
         return hidden(now.level)
     if _changes_a_access(action, now, after) and not _may_change_a_access(g, now, after):
         return Decision(False, "grade_a_denied")
-    if action in CHANGES:  # 못 보던 문서를 자기에게 열리게 바꾸기 막음(12-31 사용자, #237 검토 4)
+    if action in SELF_OPENING:  # 못 보던 문서를 자기에게 열리게 바꾸기 · 승인 막음(12-31 사용자, #237 검토 4)
         if now.unseen and not after.unseen:
             return Decision(False, "role_required", audited=True)
     return Decision(True) if action in now.opened & after.opened else Decision(False, "role_required")

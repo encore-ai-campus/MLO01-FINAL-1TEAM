@@ -19,7 +19,7 @@ from rag_shared.version_header import header_or_empty, split_header
 from rag_shared.workflow_policy import PendingVersion, can_open_review
 
 _MANAGE_ACTIONS = tuple(map(Action, get_args(ManageAction)))
-_VIA = {Action.ROLLBACK: "rollback", Action.REACTIVATE: "reactivate", Action.UPDATE_ACL: "acl", Action.CHANGE_OWNER: "acl"}  # 막혔을 때 감사의 길. 그 밖의 관리 행위는 `manage`
+_VIA = {Action.ROLLBACK: "rollback", Action.REACTIVATE: "reactivate", Action.UPDATE_ACL: "acl", Action.CHANGE_OWNER: "acl", Action.APPROVE: "review"}  # 막혔을 때 감사의 길. 그 밖의 관리 행위는 `manage`
 VIA_REVIEW = "review"  # 행위가 아닌 길: 상세 · 변경점 · 승인 · 반려 · 복원 결과
 
 

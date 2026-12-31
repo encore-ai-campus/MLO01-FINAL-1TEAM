@@ -14,6 +14,7 @@ from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PER
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DocumentViewPermissions
 from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
+from rag_shared.workflow_policy import PendingVersion, evaluate_review, review_after
 
 EVERY = ("change_a_access", "review_a", "edit_permissions")
 SEALED = Decision(False, "grade_a_denied")
@@ -162,3 +163,24 @@ def test_admin_cannot_open_an_unseen_document_to_self():
     # 전사 관리자는 모두 됨
     assert acl_refusal(chief, fin_b, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}) is None
     assert acl_refusal(chief, fin_a, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}) is None
+
+
+def test_approve_cannot_open_an_unseen_document_to_self():
+    """검토 5 P2: review_a 와 OJT 보기만 받은 HR 시스템 관리자가 같은 B/HR 사규를 OJT 로 바꾸는 판을 승인하려 하면 막히고
+    (change_a_access 검사와 구분), 반려는 되며, 전사 관리자는 승인 가능."""
+    roles = policy(ADMIN={"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["review_a"]})
+    ojt_only = DocumentViewPermissions.model_validate({"rules": [
+        {"who": {"roles": ["ADMIN"]}, "allowed_depts": ["own_dept"], "doc_types": ["ojt_guide"]},
+    ], "hide_answers_citing_levels": []})
+    admin = granted(who(person("ADMIN", "HR"), roles, ojt_only), DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules)
+    chief = granted(who(person("COMPANY_ADMIN", "HR"), roles, ojt_only), DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules)
+    hr_policy = doc({"security_level": "B", "allowed_depts": ["HR"]}, owner="HR")
+    to_ojt = PendingVersion(doc_type="ojt_guide", security_level="B", uploaded_by=None)
+    assert decide(admin, Action.APPROVE, hr_policy, review_after(hr_policy, to_ojt)) == Decision(False, "role_required", audited=True)
+    assert evaluate_review(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, admin, Action.APPROVE, hr_policy, to_ojt) is not None
+    assert evaluate_review(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, admin, Action.REJECT, hr_policy, to_ojt) is None
+    assert evaluate_review(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, chief, Action.APPROVE, hr_policy, to_ojt) is None
+    # A급이어도 change_a_access 없이(review_a 만 있고 자기에게 새로 열리지 않으면) 승인이 막히지 않음
+    fin_a = doc({"security_level": "A", "allowed_depts": ["FIN"]}, owner="FIN")
+    stay_policy = PendingVersion(doc_type="official_policy", security_level="A", uploaded_by=None)
+    assert decide(admin, Action.APPROVE, fin_a, review_after(fin_a, stay_policy)) == Decision(True)

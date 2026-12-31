@@ -51,7 +51,7 @@ def _ctx(uid, role, dept, *, extra=(), status="ACTIVE"):
 
 
 def _header(doc_id, *, dept="FIN", allowed=("ALL_EMP",), level="C", start="2026-01-01",
-            chapter="ch02", review_reason=None):
+            chapter="ch02", review_reason=None, doc_type=None):
     lines = [
         "---",
         f"doc_id: {doc_id}",
@@ -61,6 +61,8 @@ def _header(doc_id, *, dept="FIN", allowed=("ALL_EMP",), level="C", start="2026-
         f"effective_from: {start}",
         f"chapter_id: {chapter}",
     ]
+    if doc_type is not None:
+        lines.append(f"doc_type: {doc_type}")
     if review_reason is not None:
         lines.append(f"review_reason: {review_reason}")
     lines.append("---")
@@ -1189,5 +1191,60 @@ def test_rejection_reason_follows_version_header_visibility():
                 assert by_id_chief["ADM-REJ-MIXED"]["reason"] == "재무 기밀 사유"
                 det_moved_chief = await client.get(f"{DOCS}/ADM-REJ-MOVED", headers=_as("company_admin"))
                 assert det_moved_chief.json()["versions"][0]["rejection"]["reason"] == "재무 본문 발췌 반려"
+
+    asyncio.run(run())
+
+
+def test_approve_self_opening_is_blocked_and_audited():
+    """검토 5 P2: review_a 와 OJT 보기만 받은 HR 시스템 관리자가 B/HR 사규를 OJT 로 바꾸는 대기 판을 승인하면
+    403 + acl_denied(via=review, reason=role_required), 상세의 can_approve=False, 전사 관리자는 202."""
+    from fakes import settings_snapshot
+    from rag_shared.policy_settings import parse_setting
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed_users(owner)
+            await _insert_doc(owner, "ADM-APR-OJT", "사규에서 OJT", dept="HR", level="B", allowed=["HR"],
+                              doc_type="official_policy", review_needed=True, review_reason="manual_review")
+            v_ojt = await _insert_ver(owner, "ADM-APR-OJT", "v1.0", "pending_review",
+                                      head=_header("ADM-APR-OJT", dept="HR", level="B", allowed=["HR"], doc_type="ojt_guide"))
+
+            async with role_pool(db, "rag_app") as app_pool:
+                app = _make_app(app_pool)
+                roles_raw = parse_setting("roles", {
+                    "roles": {
+                        "EMPLOYEE": {"name": "사원"}, "NEW_HIRE": {"name": "신입사원"},
+                        "DEPT_MANAGER": {"name": "부서 관리자"},
+                        "ADMIN": {"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["review_a"]},
+                        "COMPANY_ADMIN": {"name": "전사 관리자"},
+                    },
+                })
+                views_raw = parse_setting("document_view_permissions", {
+                    "rules": [{"who": {"roles": ["ADMIN"]}, "allowed_depts": ["own_dept"], "doc_types": ["ojt_guide"]}],
+                    "hide_answers_citing_levels": [],
+                })
+                app.state.settings_snapshot = settings_snapshot(roles=roles_raw, document_view_permissions=views_raw)
+                async with http(app) as client:
+                    det = await client.get(f"{DOCS}/ADM-APR-OJT", headers=_as("admin_hr"))
+                    assert det.status_code == 200
+                    assert det.json()["pending"]["can_approve"] is False
+                    assert det.json()["pending"]["can_reject"] is True
+
+                    before = await owner.fetchval(
+                        "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ADM-APR-OJT'"
+                    )
+                    res = await client.post(f"{DOCS}/ADM-APR-OJT/versions/{v_ojt}/approve", json={}, headers=_as("admin_hr"))
+                    assert res.status_code == 403, res.text
+                    await later.drain()
+                    rows = await owner.fetch(
+                        "SELECT detail_json::text AS d FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ADM-APR-OJT'"
+                    )
+                    assert len(rows) == before + 1
+                    d = json.loads(rows[-1]["d"])
+                    assert (d["via"], d["reason"]) == ("review", "role_required")
+
+                    ok = await client.post(f"{DOCS}/ADM-APR-OJT/versions/{v_ojt}/approve", json={}, headers=_as("company_admin"))
+                    assert ok.status_code == 202, ok.text
 
     asyncio.run(run())
