@@ -9,7 +9,7 @@ from uuid import UUID
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy.document_view import Reader
-from rag_shared.policy.permission import PUBLISHES, UPLOADS, Action, Decision, Granted, Rule, covers, decide, granted, only_dept_missing
+from rag_shared.policy.permission import PUBLISHES, UPLOADS, Action, Decision, Granted, Rule, decide, granted, only_dept_missing, opens_to_self
 from rag_shared.policy.who import ANY, own_dept
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions
 
@@ -70,21 +70,17 @@ def published_after(doc: Mapping[str, Any], pending: PendingVersion) -> Mapping[
     return {"doc_type": pending.doc_type, "security_level": doc["security_level"], "allowed_depts": list(doc["allowed_depts"])}
 
 
-def _pending_covered(g: Granted, action: Action, doc: Mapping[str, Any], pending: PendingVersion) -> bool:
-    pending_doc = {**doc, "doc_type": pending.doc_type, "security_level": pending.security_level}
-    return any(action in rule.actions and covers(rule, g.ctx, pending_doc) for rule in g.rules)
-
-
 def review_decision(g: Granted, action: Literal[Action.APPROVE, Action.REJECT], doc: Mapping[str, Any],
                     pending: PendingVersion | None = None) -> Decision:
-    """검수 승인 · 반려 판정: 승인의 자기 열림은 게시 뒤 실제 값(`published_after`)으로, 판 등급은 검수 규칙(`covers`)으로 나눠 계산."""
+    """검수 승인 · 반려 판정: 회사 규칙은 지금 문서와 대기 판 둘로만(`decide`), 승인의 자기 열림은 게시 뒤 실제 값(`published_after`)으로 따로 계산."""
     if pending is None:
         return decide(g, action, doc, doc)
-    if action is not Action.APPROVE:
-        return decide(g, action, doc, {"doc_type": pending.doc_type, "security_level": pending.security_level})
-    res = decide(g, action, doc, published_after(doc, pending))
-    if res.allowed and pending.security_level != doc["security_level"]:
-        return res if _pending_covered(g, action, doc, pending) else Decision(False, "role_required")
+    then = {"doc_type": pending.doc_type, "security_level": pending.security_level}
+    res = decide(g, action, doc, then)
+    if not res.allowed or action is not Action.APPROVE:
+        return res
+    if opens_to_self(g.who.view, doc, published_after(doc, pending)):
+        return Decision(False, "role_required", audited=True)
     return res
 
 

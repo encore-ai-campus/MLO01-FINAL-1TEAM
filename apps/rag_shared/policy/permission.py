@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal, NamedTuple
 from pydantic import AfterValidator
 
 from rag_shared.auth_context import AuthContext
-from rag_shared.policy.document_view import Reader, can_view, passes_unseen
+from rag_shared.policy.document_view import Reader, Viewer, can_view, passes_unseen
 from rag_shared.policy.protection import Gate, denial_reason, withheld
 from rag_shared.policy.who import ANY, COMPANY_ADMIN, Depts, DocType, PolicyModel, ScopeWord, SecurityLevel, Who, has_role, listed, own_dept, who_is
 from rag_shared.source_check import DOC_TYPES, SECURITY_LEVELS
@@ -49,7 +49,6 @@ GATES: Mapping[Action, Gate] = {
 }
 RESTORES = frozenset({Action.ROLLBACK, Action.REACTIVATE})
 CHANGES = RESTORES | {Action.UPDATE_ACL, Action.CHANGE_OWNER}  # 문서의 종류 · 등급 · 소관을 바꿀 수 있어 바뀔 값도 물어야 하는 행위
-SELF_OPENING = CHANGES | {Action.APPROVE}  # 못 보던 문서가 바뀐 뒤 자기에게 열리면 막는 행위(승인은 change_a_access 와 구분)
 # 판의 머리말이 문서와 다를 수 있어 그 값도 물어야 하는 행위. `CHANGES` 와 달리 A급이어도 `change_a_access` 를 묻지 않음
 JUDGED_WITH_VERSION = frozenset({Action.UPLOAD_VERSION, Action.PUBLISH_VERSION, Action.CHANGE_DOC_TYPE, Action.APPROVE, Action.REJECT})
 UPLOADS: Mapping[str, Action] = {"new": Action.UPLOAD_NEW, "new_version": Action.UPLOAD_VERSION}  # 올리는 방식(mode) → 행위
@@ -178,12 +177,17 @@ def _may_change_a_access(g: Granted, now: _Seen, after: _Seen) -> bool:
     return Action.UPDATE_ACL in now.opened and not any((now.unseen, after.unseen))
 
 
+def opens_to_self(v: Viewer, now: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+    """못 보던 문서가 바뀐 뒤 자기에게 열리게 되는지(결정 17, 12-31 사용자)."""
+    return not can_view(v, now) and can_view(v, after)
+
+
 def _judge(g: Granted, action: Action, now: _Seen, after: _Seen) -> Decision:
     if now.unseen and not passes_unseen(GATES[action], g.who):
         return hidden(now.level)
     if _changes_a_access(action, now, after) and not _may_change_a_access(g, now, after):
         return Decision(False, "grade_a_denied")
-    if action in SELF_OPENING:  # 못 보던 문서를 자기에게 열리게 바꾸기 · 승인 막음(12-31 사용자, #237 검토 4)
+    if action in CHANGES:  # 못 보던 문서를 자기에게 열리게 바꾸기 막음(12-31 사용자, #237 검토 4)
         if now.unseen and not after.unseen:
             return Decision(False, "role_required", audited=True)
     return Decision(True) if action in now.opened & after.opened else Decision(False, "role_required")

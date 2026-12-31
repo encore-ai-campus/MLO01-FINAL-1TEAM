@@ -191,6 +191,23 @@ def test_approve_cannot_open_an_unseen_document_to_self():
     pending_b = PendingVersion(doc_type="official_policy", security_level="B", uploaded_by=None)
     assert review_decision(admin_no_a, Action.APPROVE, hr_a, pending_b) == Decision(True)
     assert evaluate_review(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, admin_no_a, Action.APPROVE, hr_a, pending_b) is None
+    # 검토 7 P2: 승인 규칙에 현재 A/사규와 대기 B/OJT 가 각각 있으면 게시 뒤 조합(A/OJT)을 따로 요구하지 않고 승인 허용
+    from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
+
+    split_rules = UploadReviewPermissions.model_validate({
+        "rules": [
+            {"who": {"roles": ["ADMIN"]}, "actions": ["approve", "reject"], "scope": "all",
+             "doc_types": ["official_policy"], "security_levels": ["A"]},
+            {"who": {"roles": ["ADMIN"]}, "actions": ["approve", "reject"], "scope": "all",
+             "doc_types": ["ojt_guide"], "security_levels": ["B"]},
+        ],
+        "deny": [],
+        "block_overwrite_pending_review": False,
+    })
+    split_admin = granted(who(person("ADMIN", "HR"), roles), split_rules.rules)
+    pending_b_ojt = PendingVersion(doc_type="ojt_guide", security_level="B", uploaded_by=None)
+    assert review_decision(split_admin, Action.APPROVE, hr_a, pending_b_ojt) == Decision(True)
+    assert evaluate_review(split_rules, split_admin, Action.APPROVE, hr_a, pending_b_ojt) is None
 
 
 def test_access_reviews_uses_review_gate():
