@@ -25,22 +25,22 @@ ADMIN_SEES_OWN_DEPT = {"rules": [{"who": {"roles": ["ADMIN", "DEPT_MANAGER", "EM
 class Screen:
     """검수 화면."""
 
-    def __init__(self, client):
-        self.client = client
+    def __init__(self, client, actor="chief"):
+        self.client, self.headers = client, {"x-actor": actor}
 
     async def listed(self):
-        return {t["target_id"]: t for t in (await self.client.get(TASKS)).json()["candidates"]}
+        return {t["target_id"]: t for t in (await self.client.get(TASKS, headers=self.headers)).json()["candidates"]}
 
     async def decide(self, task_id, what="approve"):
-        r = await self.client.post(f"{TASKS}/{task_id}/{what}", json={"reason": "아님"} if what == "reject" else {"note": "확인"})
+        r = await self.client.post(f"{TASKS}/{task_id}/{what}", json={"reason": "아님"} if what == "reject" else {"note": "확인"}, headers=self.headers)
         return r.status_code, r.json().get("error", {}).get("detail", {}).get("reason")
 
 
-async def on_screen(w, fn, view=None):
+async def on_screen(w, fn, view=None, *, actor="chief"):
     async with role_pool(w.db, "rag_app") as pool, http(app := _make_app(pool)) as client:
         if view:
             app.state.settings_snapshot = settings_snapshot(document_view_permissions=DocumentViewPermissions.model_validate(view))
-        return await fn(Screen(client))
+        return await fn(Screen(client, actor))
 
 
 async def ready(w):
@@ -350,13 +350,13 @@ def test_an_admin_who_cannot_open_the_document_does_not_see_its_candidate(world)
 
         async def look(screen):
             found = set(await screen.listed())
-            opened = (await screen.client.get(f"{TASKS}/{hidden}")).status_code
+            opened = (await screen.client.get(f"{TASKS}/{hidden}", headers=screen.headers)).status_code
             return found, opened, (await screen.decide(hidden))[0], (await screen.decide(hidden, "reject"))[0]
-        assert await on_screen(w, look, ADMIN_SEES_OWN_DEPT) == ({"지출결의서", "HR 사람요청"}, 404, 404, 404)
+        assert await on_screen(w, look, ADMIN_SEES_OWN_DEPT, actor="admin") == ({"지출결의서"}, 404, 404, 404)
         assert await w.owner.fetchval("SELECT status FROM review_task WHERE task_id = $1::uuid", hidden) == "pending"
         # 문서가 넓어져 원문을 볼 수 있게 되어도, 뽑은 때 못 보던 글은 그대로 숨김
         await set_access(w, *ALL)
-        assert (await on_screen(w, look, ADMIN_SEES_OWN_DEPT))[1] == 404
+        assert (await on_screen(w, look, ADMIN_SEES_OWN_DEPT, actor="admin"))[1] == 404
         await set_access(w, *HR)
         found, opened, approved, _ = await on_screen(w, look)
         assert (found, opened, approved) == ({"지출결의서", "HR 희망퇴직", "HR 사람요청"}, 200, 200)

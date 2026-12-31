@@ -377,11 +377,11 @@ def test_read_routes_scope_rejections_and_grade_a_as_real_rag_app():
                     before = await rejections("ADM-DRF-C")
                     assert [r["reason"] for r in before] == ["C급 반려 사유"] and before[0]["rejected_by"]
                     oldest, bound = await owner.fetchrow(
-                        "SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid"
-                        " WHERE i.inhparent = 'auth_audit_log'::regclass AND c.relname ~ '_q[1-4]$' ORDER BY 1 LIMIT 1")
+                        "SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) FROM auth_audit_log a JOIN pg_class c ON c.oid = a.tableoid"
+                        " WHERE a.action = 'doc_reject' AND a.detail_json->>'doc_id' = 'ADM-DRF-C' LIMIT 1")
                     made = await owner.fetchval("SELECT created_at FROM document_version WHERE doc_id = 'ADM-DRF-C' AND version_status = 'rejected'")
                     set_made = "UPDATE document_version SET created_at = $1 WHERE doc_id = 'ADM-DRF-C'"
-                    await owner.execute(set_made, datetime(2026, 10, 2, tzinfo=UTC))
+                    await owner.execute(set_made, datetime(2020, 1, 1, tzinfo=UTC))
                     assert await rejections("ADM-DRF-C") == before
                     await owner.execute(f"ALTER TABLE auth_audit_log DETACH PARTITION {oldest}")
                     assert await rejections("ADM-DRF-C") == [{"reason": None, "archived": True}]

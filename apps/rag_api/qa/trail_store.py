@@ -10,7 +10,6 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from functools import partial
 from typing import NamedTuple
 from uuid import UUID
 
@@ -70,8 +69,9 @@ async def save(state, trail: AnswerTrail, asked: Asked) -> bool:
     worth = {"all": trail.response or trail.sent, "feedback_only": trail.response}  # `off` 는 없음
     if not worth.get(asked.mode):
         return True
-    first = partial(shadow.measure, trail, asked.shadow, asked.snapshot.answer_evidence) if asked.shadow else None
-    return await write_now(state.pool, ACTION, trail.trace_id, lambda conn: _save(conn, state.versions, trail, asked), first=first)
+    if asked.shadow:
+        await asyncio.to_thread(shadow.measure, trail, asked.shadow, asked.snapshot.answer_evidence)
+    return await write_now(state.pool, ACTION, trail.trace_id, lambda conn: _save(conn, state.versions, trail, asked))
 
 
 async def _save(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> None:

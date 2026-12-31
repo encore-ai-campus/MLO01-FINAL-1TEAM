@@ -83,10 +83,10 @@ class SwapRecord:
     @property
     def is_over(self) -> bool:
         """끝난 교체이고 백업을 지울 때가 지났음(백업 전 되돌리기는 바로 닫음): 기록을 닫아도 됨."""
+        if self.status not in ("finished", "restored"):
+            return False
         until = self.restorable_until
-        return (self.status == "restored" and until is None) or (
-            self.status in ("finished", "restored") and until is not None and until <= datetime.now(KST)
-        )
+        return self.status == "restored" if until is None else until <= datetime.now(KST)
 
     @property
     def is_overdue(self) -> bool:

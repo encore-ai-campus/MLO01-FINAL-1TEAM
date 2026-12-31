@@ -105,7 +105,7 @@ def may_add_words(doc: Mapping[str, Any], concept: Mapping[str, Any], view: Docu
 
 def still_for_the_same_people(doc: Mapping[str, Any], scope: CandidateScope) -> bool:
     """새 용어의 후보를 승인할 수 있는지: 문서를 지금 보는 사람이 모두 뽑은 때도 볼 수 있던 사람."""
-    if scope.source_doc_type is not None and doc.get("doc_type") is not None and doc["doc_type"] != scope.source_doc_type:
+    if scope.source_doc_type is not None and doc.get("doc_type") not in (None, scope.source_doc_type):
         return False
     return approval_scope_fits(doc, {"security_level": scope.security_level, "allowed_depts": scope.allowed_depts})
 

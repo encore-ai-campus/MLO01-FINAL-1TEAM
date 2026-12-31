@@ -9,7 +9,7 @@ import httpx
 import pytest
 from openapi_check import check
 from storage_fakes import prepare_folder
-from test_api_rate_limits import isolated_db, role_pool, user
+from test_api_rate_limits import FIN, isolated_db, role_pool, user
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_management import DOC, PURGE, current_chunks, enqueue, one, outcome, prepare, shift_to_middle, tokenizer, versions
 from test_pipeline_worker import CountingEmbedder, doc
@@ -53,6 +53,7 @@ def test_a_document_lives_the_same_life_in_every_store(cfg, tokenizer):  # noqa:
                    role_pool(db, "rag_batch") as batch:
             owner = db.owner
             await prepare(owner)
+            await owner.execute("UPDATE user_account SET role = 'company_admin' WHERE user_id = $1", FIN)
             app = create_app()
             app.state.cfg, app.state.active_pack, app.state.departments = cfg, "it_service", {"FIN": True, "HR": True}
             app.state.original_store, app.state.intake = original, ingestion.PgIntake(pool)

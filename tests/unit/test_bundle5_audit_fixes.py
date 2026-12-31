@@ -3,10 +3,13 @@ import asyncio
 import json
 import threading
 
+from types import SimpleNamespace
+from uuid import UUID
+
 import pytest
 
 import train_model
-from rag_api.audit import later
+from rag_api.qa import shadow, trail_store
 from rag_pipeline.jobs.training import group_numbers
 from rag_pipeline.offboarding.values import Finder
 from rag_pipeline.storage.folder import FolderStorage
@@ -94,28 +97,25 @@ def test_train_model_refuse_text_blocks_secret_keys_and_exits_cleanly(tmp_path):
         train_model.read_data(bad_manifest)
 
 
-def test_write_now_runs_first_in_worker_thread_before_pool_acquire():
+def test_trail_store_save_runs_shadow_measure_in_worker_thread_before_write_now(monkeypatch):
     main_tid = threading.get_ident()
     events = []
 
-    class _ConnCtx:
-        async def __aenter__(self):
-            events.append("acquire")
-            return object()
+    def fake_measure(_trail, _ranker, _evidence):
+        events.append(("shadow", threading.get_ident() != main_tid))
 
-        async def __aexit__(self, *_exc):
-            return False
+    async def fake_write_now(_pool, _action, _trace_id, _write):
+        events.append("write_now")
+        return True
 
-    class _Pool:
-        def acquire(self):
-            return _ConnCtx()
-
-    def first():
-        events.append(("first", threading.get_ident() != main_tid))
-
-    async def write(_conn):
-        events.append("write")
-
-    ok = asyncio.run(later.write_now(_Pool(), "qa_answer", "qa-1", write, first=first))
+    monkeypatch.setattr(shadow, "measure", fake_measure)
+    monkeypatch.setattr(trail_store, "write_now", fake_write_now)
+    state = SimpleNamespace(pool=object(), versions={})
+    trail = SimpleNamespace(response={"ok": True}, sent=False, trace_id="qa-1")
+    asked = trail_store.Asked(
+        user_id=UUID(int=1), ip=None, mode="all",
+        snapshot=SimpleNamespace(answer_evidence=object()), shadow=object(),
+    )
+    ok = asyncio.run(trail_store.save(state, trail, asked))
     assert ok is True
-    assert events == [("first", True), "acquire", "write"]
+    assert events == [("shadow", True), "write_now"]

@@ -18,17 +18,8 @@ from urllib.parse import quote, unquote
 
 from rag_pipeline.storage.folder_files import File, copy, entries, file_hash, look, look_twice
 from rag_pipeline.storage.ports import (
-    NO_VERSION,
-    Feature,
-    OpenedVersion,
-    Storage,
-    StorageAccessError,
-    StorageDamagedError,
-    StorageError,
-    StorageNotFoundError,
-    StorageRequestError,
-    StorageTransientError,
-    StoredVersion,
+    NO_VERSION, Feature, OpenedVersion, Storage, StorageAccessError, StorageDamagedError,
+    StorageError, StorageNotFoundError, StorageRequestError, StorageTransientError, StoredVersion,
 )
 
 MARKER = ".rag-store"

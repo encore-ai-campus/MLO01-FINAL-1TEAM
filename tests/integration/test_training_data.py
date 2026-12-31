@@ -28,7 +28,7 @@ def chunk(doc, n=1, grade=..., **numbers):
 
 def run_of(*candidates, embedding=EMBED, policy=None, fallback=False, evidence=(), first="C2"):
     attempt = {"attempt_no": 0, "query": "question", "strategy": "hybrid", "is_fallback": fallback, "reason_codes": [], "hits": {}, "ms": {}, "judged": {"lacking": False, "chunks": 10, "pieces": []}}
-    versions = {"code": "c0de", "prompt": "p", "dictionary": "v1", "embedding": embedding, "data": "2026-12-27T10:00:00+09:00", "policy": policy or {}}
+    versions = {"code": "0123456789abcdef", "prompt": "fedcba9876543210", "dictionary": "v1", "embedding": embedding, "data": "2026-12-27T10:00:00+09:00", "policy": policy or {}}
     return {"attempts": [attempt | {"candidates": [chunk(first)]}, attempt | {"attempt_no": 1, "candidates": list(candidates)}], "evidence": list(evidence), "rewrite": "none", "sentences": None, "llm_error": None,
             "ms": {}, "versions": versions}
 
@@ -73,7 +73,7 @@ def test_the_labeled_answers_become_numbers_in_groups(lab):
         manifest, rows, path = made()
         assert (manifest["answers"], manifest["groups"], manifest["rows"], manifest["with_useful_chunks"], manifest["grade_a"]) == (4, 3, 7, 3, 0) and manifest["labels"] == {"insufficient": 1, "partial": 3}
         assert manifest["trained_with"] == {"embedding": trained_with.of_embedding(EMBED), "search_tuning": trained_with.of_tuning(DEFAULTS["search_tuning"]), "dictionary": trained_with.of_dictionary([tuple(r) for r in await owner.fetch(training.TERMS_SQL)])}
-        assert manifest["versions"] == {"code": "c0de", "prompt": "p", "dictionary": "v1", "embedding": EMBED, "data": "2026-12-27T10:00:00+09:00", "policy": manifest["versions"]["policy"]}
+        assert manifest["versions"] == {"code": "0123456789abcdef", "prompt": "fedcba9876543210", "dictionary": "v1", "embedding": EMBED, "data": "2026-12-27T10:00:00+09:00", "policy": manifest["versions"]["policy"]}
         assert {(r["handed"], r["useful"], r["cosine"], r["keyword_rank"]) for r in rows if r["label"] == "partial"} == {(True, None, 0.5, 1), (False, True, None, 2)}
         assert {r["useful"] for r in rows if r["label"] == "insufficient"} == {None}
         assert len({r["group"] for r in rows if r["label"] == "partial"}) == 2 and set(rows[0]) == set(training.COLUMNS)

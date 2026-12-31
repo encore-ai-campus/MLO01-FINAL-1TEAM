@@ -32,18 +32,14 @@ def write_later(pool, action: str, trace_id: str, write: Callable[..., Awaitable
     _start(run(), action, trace_id)
 
 
-async def write_now(pool, action: str, trace_id: str, write: Callable[..., Awaitable], *, first: Callable[[], None] | None = None) -> bool:
+async def write_now(pool, action: str, trace_id: str, write: Callable[..., Awaitable]) -> bool:
     """`write(conn)` 을 부르고 끝날 때까지 기다려 썼는지를 돌려줌. 쓰지 못하면 `audit.write_failed` 로 알리고 예외는 내지 않음.
-    `first` 는 DB 연결을 얻기 전에 다른 스레드에서 부르는 계산(그림자 점수 등): 이벤트 루프를 막지 않고 연결도 붙잡지 않음.
     응답이 기다리므로 연결을 얻는 시간까지 `WRITE_LIMIT_S` 안이고, DB 가 답을 멈춰 끊는 것도 끝나지 않으면
     `GIVE_UP_AFTER_S` 뒤에 False(쓰기는 계속 돌아 알림은 그것이 끝날 때). 따로 띄운 작업이라 요청이 끊겨도(MCP 는 연결이 끊기면 처리도 멈춤) 끝까지 씀."""
     async def run() -> bool:
         try:
-            async with asyncio.timeout(WRITE_LIMIT_S):
-                if first is not None:
-                    await asyncio.to_thread(first)
-                async with pool.acquire() as conn:
-                    await write(conn)
+            async with asyncio.timeout(WRITE_LIMIT_S), pool.acquire() as conn:
+                await write(conn)
             return True
         except Exception as e:
             write_failed(action, trace_id, e)
