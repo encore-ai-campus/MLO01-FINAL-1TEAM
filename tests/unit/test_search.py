@@ -225,7 +225,7 @@ def test_b_grade_concept_card_only_for_its_departments(monkeypatch):
     seen = lambda ctx: [c.concept_id for c in search(FakeEngine([chunk("A", 1)]), ctx, query="성과연봉표").term_cards]
     fin = HR_USER.model_copy(update={"dept_code": "FIN"})
     admin = HR_USER.model_copy(update={"dept_code": "COMMON", "role": "ADMIN"})
-    assert (seen(HR_USER), seen(admin), seen(fin), seen(ANON)) == (["CON-XX-990"], ["CON-XX-990"], [], [])
+    assert (seen(HR_USER), seen(admin), seen(admin.model_copy(update={"dept_code": "HR"})), seen(fin), seen(ANON)) == (["CON-XX-990"], [], ["CON-XX-990"], [], [])
     assert seen(fin.model_copy(update={"extra_depts": ["HR"]})) == ["CON-XX-990"]  # 겸직 부서도
     c_cards = lambda ctx: [c.concept_id for c in search(FakeEngine([chunk("A", 1)]), ctx, query="지결").term_cards]
     pending = HR_USER.model_copy(update={"status": "PENDING"})
