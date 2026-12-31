@@ -452,17 +452,17 @@ class UiV10ProductionTests(unittest.TestCase):
         # 3. Dept Manager: extended nav disabled on default dev, unsaved fields disabled + Screen 16 sections rendered
         mgr = {"Cookie": f"{SESSION_COOKIE}=dept_manager"}
         mgr_reg = client.get("/account-registration/team", headers=mgr)
-        self.assertIn('id="reg-title" disabled', mgr_reg.text)
-        self.assertIn('disabled title="백엔드 입사일 저장 필드 연동 예정"', mgr_reg.text)
+        self.assertIn("팀원 계정 신청", mgr_reg.text)
+        self.assertNotIn('id="reg-title"', mgr_reg.text)
+        self.assertNotIn('action="/account-registration/team"', mgr_reg.text)
         self.assertIn('class="subtab-btn is-disabled"', mgr_reg.text)
-        self.assertIn("소속 부서 구성원 목록", mgr_reg.text)
 
         # 4. Admin: account review and read-only settings remain visible.
         adm = {"Cookie": f"{SESSION_COOKIE}=admin"}
         adm_reg = client.get("/account-registration/admin", headers=adm)
-        self.assertIn('id="account-reject-modal"', adm_reg.text)
-        self.assertIn('disabled title="계정 거절·차단 API 미구현"', adm_reg.text)
-        self.assertIn("전사 임직원 계정 현황", adm_reg.text)
+        self.assertIn("계정 관리", adm_reg.text)
+        self.assertNotIn('data-account-action=', adm_reg.text)
+        self.assertNotIn('workspace=accounts', adm_reg.text)
         adm_set = client.get("/ui/admin/settings", headers=adm)
         self.assertIn("현재 업무 팩 설정은 조회만 가능합니다", adm_set.text)
         self.assertNotIn('id="settings-gate-form"', adm_set.text)
