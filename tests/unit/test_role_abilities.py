@@ -146,12 +146,15 @@ def test_admin_cannot_open_an_unseen_document_to_self():
     chief = granted(who(person("COMPANY_ADMIN", "HR")), DEFAULT_DOCUMENT_PERMISSIONS.rules)
     fin_b = doc({"security_level": "B", "allowed_depts": ["FIN"]}, owner="FIN")
     fin_a = doc({"security_level": "A", "allowed_depts": ["FIN"]}, owner="FIN")
-    blocked = Decision(False, "role_required")
-    # 못 보던 문서에 자기 부서를 넣거나 등급을 내려 자기에게 여는 바꾸기 → 막힘
+    blocked = Decision(False, "role_required", audited=True)
+    # 못 보던 문서에 자기 부서를 넣거나 등급을 내려 자기에게 여는 바꾸기 → 막힘(acl_denied 대상)
     assert acl_refusal(admin, fin_b, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}) == blocked
     assert acl_refusal(admin, fin_a, {"security_level": "A", "allowed_depts": ["FIN", "HR"]}) == blocked
     assert acl_refusal(admin, fin_a, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}) == blocked
     assert acl_refusal(admin, fin_a, {"security_level": "C", "allowed_depts": ["ALL_EMP"]}) == blocked
+    # 일반 규칙 부족 거절(audited=False)과 구분
+    fin_mgr = granted(who(person("DEPT_MANAGER", "FIN")), DEFAULT_DOCUMENT_PERMISSIONS.rules)
+    assert acl_refusal(fin_mgr, fin_b, {"security_level": "B", "allowed_depts": ["FIN", "LGL"]}) == Decision(False, "role_required")
     # 자기에게 열리지 않는 바꾸기는 그대로 됨
     assert acl_refusal(admin, fin_b, {"security_level": "B", "allowed_depts": ["FIN", "LGL"]}) is None
     assert acl_refusal(admin, fin_a, {"security_level": "B", "allowed_depts": ["FIN"]}) is None

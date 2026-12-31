@@ -695,12 +695,32 @@ def test_acl_rollback_discoverable_and_triggers_as_real_rag_app():
                     assert (await client.patch(f"{DOCS}/ACL-DOC-001/acl", json={"security_level": "C", "allowed_depts": ["HR"]}, headers=_as("admin"))).status_code == 422
                     assert (await client.patch(f"{DOCS}/ACL-DOC-001/acl", json={"dept_owner": "NO_SUCH"}, headers=_as("admin"))).status_code == 422
 
-                    # 7.1 B(is_discoverable=True) → C(ALL_EMP) + dept_owner TEMP_TF: COMMON ADMIN 은 자기에게 열리게 바꾸기라 403(결정 17), COMPANY_ADMIN 은 200
+                    # 7.1 B(is_discoverable=True) → C(ALL_EMP) + dept_owner TEMP_TF: COMMON ADMIN 은 자기에게 열리게 바꾸기라 403 + acl_denied(role_required) 1줄(결정 17), 일반 규칙 거절(fin)은 0줄, COMPANY_ADMIN 은 200
+                    acl_denied_before = await owner.fetchval(
+                        "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ACL-DOC-001'"
+                    )
                     assert (await client.patch(
                         f"{DOCS}/ACL-DOC-001/acl",
                         json={"security_level": "C", "allowed_depts": ["ALL_EMP"], "dept_owner": "TEMP_TF", "reason": "전사 확대"},
                         headers=_as("admin"),
                     )).status_code == 403
+                    await later.drain()
+                    denied_rows = await owner.fetch(
+                        "SELECT detail_json::text AS d FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ACL-DOC-001'"
+                    )
+                    assert len(denied_rows) == acl_denied_before + 1
+                    last_denied = json.loads(denied_rows[-1]["d"])
+                    assert (last_denied["via"], last_denied["reason"]) == ("acl", "role_required")
+                    # 보통의 role_required(보이는 문서에 update_acl 규칙 없음)는 acl_denied 0줄
+                    assert (await client.patch(
+                        f"{DOCS}/ACL-DOC-001/acl",
+                        json={"security_level": "B", "allowed_depts": ["FIN", "LGL"]},
+                        headers=_as("fin"),
+                    )).status_code == 403
+                    await later.drain()
+                    assert await owner.fetchval(
+                        "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ACL-DOC-001'"
+                    ) == acl_denied_before + 1
                     r_to_c = await client.patch(
                         f"{DOCS}/ACL-DOC-001/acl",
                         json={"security_level": "C", "allowed_depts": ["ALL_EMP"], "dept_owner": "TEMP_TF", "reason": "전사 확대"},
