@@ -122,14 +122,15 @@ async def manager(c, ctl, site, actor):
 
 async def available(c, site, data):
     try:
-        names = list(site.candidates(data["last_name"], data["first_name"]))
+        names = [name.casefold() for name in site.candidates(data["last_name"], data["first_name"])]
     except ValueError:
         raise invalid() from None
     taken = await c.fetch("""
         SELECT lower(login_id) AS login FROM public.user_account WHERE lower(login_id)=ANY($1::text[])
         UNION SELECT lower(login) FROM upmutok_accounts.current_personnel WHERE lower(login)=ANY($1::text[])
     """, names)
-    blocked = site.reserved.union(r["login"] for r in taken)
+    blocked = {name.casefold() for name in site.reserved}
+    blocked.update(r["login"].casefold() for r in taken)
     for name in names:
         if name not in blocked:
             return name
@@ -144,6 +145,11 @@ async def notify(c, key, kind):
     """, key, kind)
 
 
+async def lock_roster(c, ctl):
+    await c.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", f"direct-hire:{ctl.company}")
+    await c.execute("LOCK TABLE public.user_account, upmutok_accounts.current_personnel IN SHARE ROW EXCLUSIVE MODE")
+
+
 async def register(c, ctl, site, actor, data):
     """Caller owns transaction and has authenticated and re-pinned the current manager."""
     require(c.is_in_transaction() and site.provider in ("local", "ad"))
@@ -152,8 +158,7 @@ async def register(c, ctl, site, actor, data):
     uid = actor["user_id"]
     require("password" not in data)
     fingerprint = digest(json.dumps(data, sort_keys=True, ensure_ascii=False))
-    await c.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", f"direct-hire:{ctl.company}")
-    await c.execute("LOCK TABLE public.user_account, upmutok_accounts.current_personnel IN SHARE ROW EXCLUSIVE MODE")
+    await lock_roster(c, ctl)
     head = await manager(c, ctl, site, actor)
     old = await c.fetchrow("SELECT * FROM upmutok_accounts.hire WHERE request_id=$1", key)
     if old:
@@ -361,9 +366,10 @@ def install(app, pool, ctl, site):
                     await reconfirm(request, actor, data.pop("password"), c)
                 async with c.transaction():
                     if create:
-                        await c.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-                                        f"direct-hire:{ctl.company}")
+                        await lock_roster(c, ctl)
                     await pin(c, request, actor)
+                    # Approval can be withdrawn while reauthenticating or waiting for a lock.
+                    allowed(await ctl.authorized(c) is True)
                     result = await dispatch(c, ctl, site, actor, path, data)
             return JSONResponse(jsonable_encoder(result), status_code=201 if create else 200, headers=PRIVATE)
         except ApiError:

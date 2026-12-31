@@ -5,6 +5,9 @@ from .hires import manager, notify
 from .reviewed_enrollment import _audit, require
 
 
+WAITING = frozenset({"retry_wait", "waiting_hire_date", "waiting_unlock", "busy"})
+
+
 async def dispatch_ad(c, ctl, site, key, revision, adapter):
     """Poll committed AD registrations. An ambiguous receipt retries the same key.
 
@@ -53,7 +56,7 @@ async def dispatch_ad(c, ctl, site, key, revision, adapter):
                     require(isinstance(out.object_guid, UUID) and out.object_guid.int
                             and out.personnel_version == row["personnel_version"])
                     result = "created"
-                elif out.status != "retry_wait":
+                elif out.status not in WAITING:
                     result = "failed"
         except (TimeoutError, OSError):
             result = "failed"

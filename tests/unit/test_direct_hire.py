@@ -1,12 +1,18 @@
 """No database, directory, secrets or deployment adapter required."""
+import asyncio
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+from fastapi import FastAPI
+import httpx
+
 from ad_worker.login_id import candidates
+from rag_api.auth import hires, hire_dispatch
 from rag_api.auth.hires import Site, available, body, manager
 from rag_api.auth.hire_dispatch import dispatch_ad
 from rag_api.auth.managed_accounts import listing
@@ -29,7 +35,7 @@ class Payload:
 
 class DirectHire(IsolatedAsyncioTestCase):
     def setUp(self):
-        self.site = Site("Example", candidates, frozenset({"fixturelo01"}))
+        self.site = Site("Example", candidates, frozenset({"FixtureLO01"}))
         self.payload = dict(name="가상인", last_name="Fixture", first_name="Lab-Only",
                             employee_no="SYN-01", role="new_hire", hire_date="2030-01-03",
                             position="사원", job_title="팀원", request_id=str(uuid4()),
@@ -49,7 +55,7 @@ class DirectHire(IsolatedAsyncioTestCase):
 
     async def test_reserved_and_previous_names(self):
         db = AsyncMock()
-        db.fetch.return_value = [{"login": "fixturelo02"}]
+        db.fetch.return_value = [{"login": "FixtureLO02"}]
         self.assertEqual(await available(db, self.site, self.payload), "fixturelo03")
         db.fetch.return_value = [{"login": name} for name in candidates("Fixture", "Lab-Only")]
         with self.assertRaises(ApiError):
@@ -85,3 +91,72 @@ class DirectHire(IsolatedAsyncioTestCase):
         ctl = SimpleNamespace(company=uuid4())
         self.assertEqual(await listing(c, ctl, actor, "accounts", ""), {"accounts": [{"user_id": uid}]})
         self.assertEqual(await listing(c, ctl, actor, f"accounts/{uid}", ""), {"user_id": uid})
+
+    async def test_withdrawal_during_lock_wait_never_dispatches(self):
+        app = FastAPI()
+        app.state.login_origin = Payload.headers["origin"]
+        c = MagicMock()
+        c.transaction.return_value = nullcontext()
+        pool = SimpleNamespace(acquire=lambda: nullcontext(c))
+        ctl = SimpleNamespace(hr_department="HR", authorized=AsyncMock(side_effect=[True, False]))
+        hires.install(app, pool, ctl, self.site)
+        waiting, resume = asyncio.Event(), asyncio.Event()
+
+        async def wait_for_lock(*args):
+            waiting.set()
+            await resume.wait()
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url=app.state.login_origin, headers=Payload.headers) as client:
+            with (patch.object(hires, "current_account", return_value={"role": "dept_manager"}),
+                  patch.object(hires, "reconfirm"), patch.object(hires, "pin") as pin,
+                  patch.object(hires, "lock_roster", side_effect=wait_for_lock),
+                  patch.object(hires, "dispatch") as dispatch):
+                task = asyncio.create_task(client.post("/api/v1/auth/hires", json=self.payload))
+                await asyncio.wait_for(waiting.wait(), 3)
+                self.assertEqual(ctl.authorized.await_count, 1)
+                resume.set()
+                with self.assertRaises(ApiError) as error:
+                    await task
+                self.assertEqual(error.exception.http_status, 403)
+                pin.assert_awaited_once()
+                self.assertEqual(ctl.authorized.await_count, 2)
+                dispatch.assert_not_awaited()
+
+    async def test_worker_wait_states_are_repollable_without_failure_events(self):
+        key, uid, version = uuid4(), uuid4(), uuid4()
+        c = MagicMock()
+        c.is_in_transaction.return_value = False
+        c.transaction.return_value = nullcontext()
+        c.execute = AsyncMock()
+        row = dict(user=uid, personnel_version=version, manager=uuid4(), department="FIN",
+                   org_version="current", ad_result="queued")
+        row["proposer"] = row["manager"]
+        c.fetchrow = AsyncMock(return_value=row)
+        ctl = SimpleNamespace(company=uuid4(), authorized=AsyncMock(return_value=True))
+        site = Site("Example", candidates, frozenset(), "ad")
+        job = f"{ctl.company}/{key}/1/join"
+        adapter = AsyncMock()
+        adapter.accept.return_value = SimpleNamespace(status=200, code="already_accepted", job=job)
+
+        def outcome(state):
+            return SimpleNamespace(status=state, job=job, user_id=uid, object_guid=uuid4(),
+                                   personnel_version=version)
+
+        with (patch.object(hire_dispatch, "manager", return_value={"organization_version": "current"}),
+              patch.object(hire_dispatch, "_audit"), patch.object(hire_dispatch, "notify") as notify):
+            for state in ("waiting_hire_date", "waiting_unlock", "busy", "retry_wait"):
+                adapter.inspect.return_value = outcome(state)
+                self.assertEqual(await dispatch_ad(c, ctl, site, key, 1, adapter), "accepted")
+                row["ad_result"] = "accepted"
+                notify.assert_not_awaited()
+            adapter.inspect.return_value = outcome("manual_review")
+            self.assertEqual(await dispatch_ad(c, ctl, site, key, 1, adapter), "failed")
+            notify.assert_awaited_once_with(c, key, "failed")
+            adapter.inspect.return_value = outcome("succeeded")
+            self.assertEqual(await dispatch_ad(c, ctl, site, key, 1, adapter), "created")
+            row["ad_result"] = "created"
+            self.assertEqual(await dispatch_ad(c, ctl, site, key, 1, adapter), "created")
+            notify.assert_awaited_with(c, key, "created")
+            self.assertEqual(notify.await_count, 2)
+            self.assertEqual(adapter.inspect.await_count, 6)
