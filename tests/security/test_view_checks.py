@@ -23,13 +23,16 @@ import pytest
 
 APPS = Path(__file__).parents[2] / "apps"
 ONLY = "rag_shared/policy/document_view.py"
+AD_GROUPS = {".groups", "groups="}  # `ad_worker` 에서만 뺌: 다른 담당의 AD 계정 동기화가 AD 그룹을 부르는 이름. 문서를 보지 않음. 다른 검사는 그대로
+# `rag_api/auth` 에서만 뺌: 보안 담당의 계정 신청이 신청자와 인사 기록의 부서가 같은지 봄. 문서를 보지 않음. 다른 검사는 그대로
+_ACTOR, _RECORD = r"actor\['dept_code'\]", r"\w+(\.department|\['department'\])"
+SAME_DEPARTMENT = re.compile(f"{_ACTOR} == {_RECORD}|{_RECORD} == {_ACTOR}")
 SHAPE = "요청자나 입력의 모양을 확인함. 문서를 보지 않음"
 ORDER = "볼 수 있는 것으로 거른 뒤 보여 주는 차례와 기준 부서를 고름"
 SAME = "두 열람 값이 같은지. 요청자를 보지 않음"
 GUARD = "DB 의 제약이 이 글 그대로인지. 문서를 보지 않음"
 REAL = "부서 표에 있는 코드인지. 요청자를 보지 않음"
 TYPE = "넘겨받은 범위의 형 표기. 만들지 않음"
-SCREEN = "사전 화면에서 관리 목록을 지나가는 사람(시스템 관리자)과 자기가 낸 변경 요청 목록: 출처 문서의 A급만 가림(22차 82줄). 그 밖의 사람은 `who.view` 그대로"
 ALLOWED = {
     ("rag_api/settings/ontology_candidates.py", ".every_dept"): "모든 부서를 보는 사람에게는 LLM 후보를 뽑은 때의 값을 묻지 않음. 문서를 볼 수 있는지는 `view_sql` 이 따로 봄",
     ("rag_api/auth/account_operations.py", "'\\x00' in data.dept_code"): SHAPE,
@@ -52,6 +55,7 @@ ALLOWED = {
     ("rag_shared/policy/who.py", "allowed == ANY"): "권한 규칙의 누가: 사람의 주 부서와 규칙을 견줌",
     ("rag_shared/policy/who.py", "value in allowed"): "권한 규칙의 누가: 사람의 주 부서와 규칙을 견줌",
     ("rag_api/documents/admin/acl.py", "set(new_depts) != set(old_depts)"): SAME,
+    ("rag_pipeline/review_again.py", "import reader"): "요청이 없는 워커가, 올린 사람의 검수를 접수 때와 같은 판정으로 다시 보려고 만듦. 문서를 열지 않음",
     ("rag_pipeline/ingestion.py", "set(meta['allowed_depts']) != set(existing.allowed_depts)"): SAME,
     ("rag_pipeline/restore_request.py", "(doc['current_version_id'], doc['security_level'], sorted(doc['allowed_depts']), doc['is_discoverable'], current['effective_to'] if current else None)"
      " != (self.current_id, self.security_level, sorted(self.allowed_depts), self.is_discoverable, self.current_end)"): SAME,
@@ -71,9 +75,6 @@ ALLOWED = {
     ("rag_api/search/archive.py", "import Viewer"): TYPE,
     ("rag_api/documents/admin/access.py", "import Viewer"): TYPE,
     ("rag_shared/concept_access.py", ".any_type"): "출처 문서가 없는 용어: 종류가 없어 부서와 A급만 봄",
-    ("rag_api/settings/ontology_admin.py", "import Viewer"): TYPE,
-    ("rag_api/settings/ontology_admin.py", ".any_dept"): SCREEN,
-    ("rag_api/ontology_requests/service.py", ".any_dept"): SCREEN,
     ("rag_api/knowledge_engine/acl.py", ".among"): "참고 사례를 빼고 찾을 때 SQL 을 짧게 함. 뺀 종류는 옆의 조건이 막아 넓어지지 않음",
     ("rag_api/knowledge_engine/acl.py", "doc_type = ANY"): "찾기의 종류 필터. 보기 조건 위에 좁히기만 함",
     ("rag_shared/policy/permission_sql.py", "doc_type = ANY"): "권한 규칙의 종류. 볼 수 있는지는 `view_sql` 이 따로 봄",
@@ -190,7 +191,8 @@ def view_checks(source: str) -> set[str]:
 
 def test_only_one_file_decides_who_may_view_a_document():
     found = {(str(path.relative_to(APPS)), check) for path in sorted(APPS.rglob("*.py")) if path.relative_to(APPS).parts[0] != "ui"
-             for check in view_checks(path.read_text(encoding="utf-8")) if str(path.relative_to(APPS)) != ONLY}
+             for check in view_checks(path.read_text(encoding="utf-8")) if str(path.relative_to(APPS)) != ONLY and not (path.relative_to(APPS).parts[0] == "ad_worker" and check in AD_GROUPS)
+             and not (path.is_relative_to(APPS / "rag_api/auth") and SAME_DEPARTMENT.fullmatch(check))}
     assert not found - set(ALLOWED), "부서를 견주는 식이 늘었음: document_view 에 물을 일인지 먼저 봄"
     assert not set(ALLOWED) - found, "없어진 식은 허용 목록에서도 지움"
 

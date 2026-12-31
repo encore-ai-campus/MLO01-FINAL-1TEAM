@@ -13,12 +13,12 @@ from uuid import UUID
 
 import asyncpg
 
-from rag_api.contracts.search import ArchiveSearchRequest, ArchiveSearchResponse
+from rag_api.contracts.search import ArchiveSearchResponse
 from rag_api.knowledge_engine.acl import (AccessFilter, Account, AuthorizationScope, Sql, access_filter, hidden_predicate,
                                           predicate, render, scope_predicate_sql, visible_predicate)
 from rag_api.knowledge_engine.engine import KnowledgeEngine, wait_out
-from rag_api.knowledge_engine.ports import (Direction, Embedder, GraphEdge, GraphStore, IndexUnavailable, KeywordHit,
-                                            LawRow, RelationType, VectorHit)
+from rag_api.knowledge_engine.ports import (ArchiveQuery, Direction, Embedder, GraphEdge, GraphStore, IndexUnavailable,
+                                            KeywordHit, LawRow, RelationType, VectorHit)
 from rag_api.knowledge_engine.types import GraphBudget
 from rag_api.knowledge_engine.term_stats import TermStats
 from rag_api.shared.config import Config, DEFAULT_LAW_EF_SEARCH
@@ -27,7 +27,6 @@ from rag_shared.laws import NUMBERED_SQL
 from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy.protection_sql import derivable_sql
-from rag_shared.policy_settings.search_tuning import SearchTuning
 from rag_shared.version_header import HEAD_CHARS
 
 # 법령 벡터 채널의 HNSW 후보 폭. 기본 40 은 0.2 대 유사도에서 상위를 놓쳐 노출 하한(0.21)을 넘는 법령이 빠짐(백엔드 결정 2026-12-02,
@@ -395,14 +394,13 @@ class PgArchiveSearch:
     def __init__(self, pool, *, waits: bool = True):
         self.pool, self.waits = pool, waits
 
-    async def search(self, body: ArchiveSearchRequest, who: Reader, trace_id: str,
-                     *, tuning: SearchTuning, today: date | None = None) -> ArchiveSearchResponse:
+    async def search(self, query: ArchiveQuery, who: Reader) -> ArchiveSearchResponse:
         from rag_api.search import archive
 
         started = time.monotonic()
-        found = await archive.search(self.pool, body, who, trace_id, tuning.display.snippet_chars, today=today)
+        found = await archive.search(self.pool, query, who)
         if self.waits:
-            await wait_out(started, tuning.min_ms)
+            await wait_out(started, query.tuning.min_ms)
         return found
 
 
@@ -526,7 +524,7 @@ def build_search(pool, embedder: Embedder, cfg: Config, *, waits: bool = True) -
         return build_pg_search(pool, embedder, cfg, waits=waits)
     from rag_api.knowledge_engine.age_backend import AgeGraphStore, FallbackGraphStore
 
-    pg = build_pg_search(pool, embedder, cfg)  # PG 조립을 다시 짜지 않음: 그래프와 엔진만 바꿔 끼움
+    pg = build_pg_search(pool, embedder, cfg, waits=waits)  # PG 조립을 다시 짜지 않음: 그래프와 엔진만 바꿔 끼움
     age_graph = AgeGraphStore(pool, cfg.age_graph_name, timeout_ms=cfg.graph_timeout_ms, store=pg.store)
     graph: GraphStore = FallbackGraphStore(age_graph, pg.graph)
     engine = KnowledgeEngine(pg.keyword, pg.vector, pg.laws, graph, pg.store, embedder, cfg, waits=waits)

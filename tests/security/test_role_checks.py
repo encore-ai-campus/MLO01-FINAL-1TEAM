@@ -3,9 +3,11 @@
 글자가 아니라 코드 구조를 읽는다: 역할 이름(소문자 포함)이나 그것을 담은 이름(`ADMIN` · `ALL_ROLES`, 다른 이름으로 가져온 것과 이 파일에서 만든 것도)을 견주거나, 그것으로 고르는 식을 찾는다.
 역할 이름이 없어도 `ctx.role` 을 무엇과든 견주면 찾는다: 설정의 역할 목록에 드는지만 보면 전사 관리자가 막힌다. 그런 물음은 모두 `who.has_role` 에 한다.
 그 함수에 역할 이름을 바로 적은 자리도 찾는다: 설정의 목록이 아니라 코드가 역할을 정하는 것이라 회사가 바꾸지 못한다. `표.get(ctx.role)` · `표[ctx.role]` 과 `ctx.role` 을 이름에 담아 견주는 것도 같다.
-못 잡는 모양: 다른 모듈에서 가져온 역할 목록(`ALL_ROLES` 밖), 새로 만든 `StrEnum`, `ctx.role.startswith(…)`, `isdisjoint` 같은 집합 연산, SQL 글 안의 역할, 이 목록에 이미 있는 식을 같은 파일에 한 번 더 쓰는 것, 이름을 바꿔 가져온 `has_role`.
+못 잡는 모양: 다른 모듈에서 가져온 역할 목록(`ALL_ROLES` 밖), 새로 만든 `StrEnum`, `ctx.role.startswith(…)`, `isdisjoint` 같은 집합 연산, SQL 글 안의 역할, 이 목록에 이미 있는 식을 같은 파일에 한 번 더 쓰는 것, 이름을 바꿔 가져온 `has_role`,
+`actor["role"]` 처럼 칸으로 꺼낸 역할, `rag_api/auth` 에서 `ACCOUNT_POLICY` 의 목록과 견주는 식(보안 담당의 파일뿐 아니라 우리 파일 `pack_reauth.py` 등에서도).
 """
 import ast
+import re
 from collections.abc import Collection
 from pathlib import Path
 
@@ -15,6 +17,8 @@ APPS = Path(__file__).parents[2] / "apps"
 ROLES = {"company_admin", "admin", "dept_manager", "employee", "new_hire"}
 TALK = {"user", "assistant"}  # 대화의 말한 쪽(`turn.role`). 계정의 역할이 아님
 KNOWN = {"ADMIN", "COMPANY_ADMIN", "ALL_ROLES"}  # 역할을 담아 내보내는 이름
+# `rag_api/auth` 에서만 뺌: 보안 담당이 LOCAL 계정 관리에 쓰는 정책 객체의 목록과 견주는 식. 역할 이름을 바로 적은 식과 다른 검사는 그대로
+ACCOUNT_POLICY_LIST = re.compile(r"[\w.]+ (not )?in ACCOUNT_POLICY\.\w+")
 OWN_LINE = "이 사람의 역할에 적힌 줄을 설정에서 꺼냄. 이름을 견주지 않고, 없으면 닫힘"
 VALUES, LIMITS = "저장할 값의 검사. 요청자를 보지 않음", "호출 한도 파일의 역할 이름. 권한이 아님"
 # (파일, 식) → 역할을 견주어도 되는 이유. 새 줄을 더하기 전에 회사 규칙이나 `policy.protection` 이 정할 일인지 먼저 봄
@@ -34,18 +38,16 @@ ALLOWED = {
     ("rag_shared/policy_settings/document_workflow_policy.py", "set(self.roles) <= set(ALL_ROLES)"): VALUES,
     ("rag_shared/policy_settings/upload_review_permissions.py", "role != 'ADMIN'"): VALUES,
     ("rag_api/accounts/changes.py", "after == locked.role"): "이미 그 역할이면 바꾸지 않음. 요청자가 아니라 바꿀 사람의 앞뒤 역할",
-    ("rag_pipeline/ingestion.py", "has_role(ctx, (ADMIN,))"): "남이 올린 작업의 진행 상태: 작업 기록에 등급이 없어 가릴 수 없으므로 올린 사람과 시스템 관리자만",
-    ("rag_api/settings/policies.py", "has_role(ctx, (ADMIN,))"): "권한이 아닌 설정을 고치고 모두 조회하는 것은 시스템 관리자의 일. 권한 설정은 `edit_permissions`, 역할은 전사 관리자",
     ("rag_shared/policy/document_view.py", "has_role(who.ctx, (ADMIN,))"): "관리 목록과 열람 값의 예외: 시스템 관리자는 볼 수 없는 문서도 관리함(14차 37줄)",
-    ("rag_shared/policy_settings/account_permissions.py", "has_role(ctx, (ADMIN,))"): "전사 관리자가 0명일 때 시스템 관리자가 한 명을 정하는 길. 회사가 바꿀 수 없음",
+    ("rag_shared/policy_settings/account_permissions.py", "has_role(ctx, (ADMIN,))"): "전사 관리자 계정이 하나도 없을 때 시스템 관리자가 한 명을 정하는 길. 회사가 바꿀 수 없음",
     ("rag_shared/policy/document_view.py", "roles.roles.get(ctx.role)"): OWN_LINE,
     ("rag_shared/policy_settings/roles.py", "self.roles.get(ctx.role)"): OWN_LINE,
     ("rag_shared/rate_limits.py", "ROLES.get(ctx.role, COMPANY_ROLE)"): LIMITS,
     ("rag_shared/rate_settings.py", "'employee' in actual"): LIMITS,
     ("rag_shared/rate_settings.py", "'upload' not in actual['employee']"): LIMITS,
 }
-FEATURE_FLOW = [*(APPS / "rag_api/adapters/rest" / name for name in ("deps.py", "admin_settings.py", "admin_audit.py", "admin_ontology.py", "admin_ontology_candidates.py", "public.py")),
-                *sorted((APPS / "rag_api/feedback").glob("*.py")), *(APPS / "rag_api/settings" / name for name in ("ontology_admin.py", "ontology_candidates.py", "packs.py")),
+FEATURE_FLOW = [*(APPS / "rag_api/adapters/rest" / name for name in ("deps.py", "admin_settings.py", "admin_audit.py", "admin_ontology.py", "admin_ontology_candidates.py", "admin_policies.py", "public.py")),
+                *sorted((APPS / "rag_api/feedback").glob("*.py")), *(APPS / "rag_api/settings" / name for name in ("ontology_admin.py", "ontology_candidates.py", "packs.py", "policies.py")),
                 APPS / "rag_api/audit/view.py", APPS / "rag_shared/policy/features.py"]
 SHAPE_OR_NAME = {"deps.py": {"ctx.role"}, "public.py": {"ctx.role"}}  # 인증 결과의 모양 확인(`require_trusted_active`), 화면에 보일 역할의 이름(`name_of`)
 DOCUMENT_FLOW = [*sorted((APPS / "rag_api/documents/admin").glob("*.py")),
@@ -127,7 +129,8 @@ def role_checks(source: str) -> set[str]:
 
 def test_role_names_are_compared_only_where_a_reason_is_written():
     found = {(str(path.relative_to(APPS)), check) for path in sorted(APPS.rglob("*.py")) if path.relative_to(APPS).parts[0] != "ui"
-             for check in role_checks(path.read_text(encoding="utf-8"))}
+             for check in role_checks(path.read_text(encoding="utf-8"))
+             if not (path.is_relative_to(APPS / "rag_api/auth") and ACCOUNT_POLICY_LIST.fullmatch(check))}
     assert not found - set(ALLOWED), "역할 이름을 견주는 식이 늘었음"
     assert not set(ALLOWED) - found, "없어진 식은 허용 목록에서도 지움"
 
@@ -138,7 +141,7 @@ def _looks_at_the_role(tree: ast.AST) -> list[str]:
 
 @pytest.mark.parametrize("path", DOCUMENT_FLOW + FEATURE_FLOW, ids=lambda p: p.name)
 def test_management_never_looks_at_the_role(path):
-    """역할을 변수에 담아 넘기는 것까지: 문서 관리와 관리 화면(신고 · 사전 · 감사 · 업무 팩 · 추천 질문)의 흐름 코드는 요청자의 역할을 읽지 않음."""
+    """역할을 변수에 담아 넘기는 것까지: 문서 관리와 관리 화면(신고 · 사전 · 감사 · 업무 팩 · 추천 질문 · 정책 설정)의 흐름 코드는 요청자의 역할을 읽지 않음."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     assert set(_looks_at_the_role(tree)) <= SHAPE_OR_NAME.get(path.name, set())
     assert not [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.lower() in ROLES]

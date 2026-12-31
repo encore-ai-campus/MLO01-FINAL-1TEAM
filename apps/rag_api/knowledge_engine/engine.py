@@ -16,8 +16,9 @@ from rag_api.knowledge_engine.laws import LAW_TOP_K, LawQuery, fuse_laws, rank_l
 from rag_api.knowledge_engine import ranking
 from rag_api.knowledge_engine.ports import (Embedder, GraphStore, IndexUnavailable, KeywordHit, KeywordIndex,
                                             LawIndex, LawRow, VectorHit, VectorIndex)
-from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, KeywordToken, MatchedConcept, RelatedLaw,
-                                            RetrievalQuery, RetrievalResult, RetrievedChunk, Status, Trace)
+from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, GraphQuery, GraphSeed, KeywordToken,
+                                            MatchedConcept, RelatedLaw, RetrievalQuery, RetrievalResult, RetrievedChunk,
+                                            Status, Trace)
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
 from rag_api.shared.config import Config
@@ -82,6 +83,8 @@ def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], tuning: Sea
         return found[r["chunk_id"]]
 
     def ranked(rows: list | None, weight: float):
+        if not weight:
+            return
         share = Fraction(str(weight))
         for rank, r in enumerate(rows or [], 1):
             score[r["chunk_id"]] = score.get(r["chunk_id"], 0) + share / (fusion.rrf_k + rank)
@@ -268,7 +271,7 @@ class KnowledgeEngine:
             first_stage = fuse(keyword_rows, vector_rows, kw_set, tuning, expansion_rows=exp_rows, related_rows=related_rows)
             seeds = list(dict.fromkeys(c.doc.doc_id for c in first_stage))
             graph_query = (orig_query or exp_only_query) if hierarchical else query
-            graph_rows = await _timed(ms, "graph", self._graph(flt, seeds[: tuning.graph.seed_documents], graph_query, hydrated, tuning.graph.hops))
+            graph_rows = await _timed(ms, "graph", self._graph(flt, GraphSeed(seeds[: tuning.graph.seed_documents], graph_query, tuning.graph.hops), hydrated))
         chunks = fuse(keyword_rows, vector_rows, kw_set, tuning, graph_rows, expansion_rows=exp_rows, related_rows=related_rows)
         # 모델은 합친 뒤의 차례에만. 그래프의 씨앗과 근거 판정의 코사인은 규칙 그대로
         ordered = ranking.reorder(q.ranker, chunks, degraded=status.is_fallback)
@@ -364,6 +367,7 @@ class KnowledgeEngine:
             # 예외 글은 남기지 않음(logs.py). 종류만. reason_codes 에는 더하지 않음(명세에 없는 값)
             code = type(e.__cause__ or e).__name__
             log.warning("관련 법령 찾기 실패, 빈 목록으로: %s", code, extra={"event": "search.laws_failed", "code": code})
+            metrics.search_fallback("law")
             return []
         return fuse_laws(keyword_rows, vector_rows, q.tuning, q.law_min)
 
@@ -411,15 +415,16 @@ class KnowledgeEngine:
         }
         return {d: m for d, m in metas.items() if m}
 
-    async def _graph(self, flt: AccessFilter, seeds: list[str], query: str, hydrated: dict[str, dict], hops: int) -> list[dict]:
+    async def _graph(self, flt: AccessFilter, seed: GraphSeed, hydrated: dict[str, dict]) -> list[dict]:
         """그래프 채널(설계 §4.2 5번): 상위 문서(씨앗) 자신과 그 앞뒤 단계 문서마다 대표 청크. 공용 조건(`flt`)을
         통과한 문서만. 아직 안 채운 대표 청크만 원본 저장소에서 한 번 더 채웁니다."""
-        metas = await self._graph_meta(flt, seeds, hops) if seeds else {}
-        docs = list(dict.fromkeys([*seeds, *(d for seed in seeds for d in _step_doc_ids(metas.get(seed, {})))]))
+        seeds = list(seed.doc_ids)
+        metas = await self._graph_meta(flt, seeds, seed.hops) if seeds else {}
+        docs = list(dict.fromkeys([*seeds, *(d for s in seeds for d in _step_doc_ids(metas.get(s, {})))]))
         if not docs:
             return []
         hits = await self._keyword_lane("그래프 대표 청크 조회 실패, 그래프 채널 생략",
-                                        self.keyword.representative, flt, docs, query)
+                                        self.keyword.representative, flt, docs, seed.query)
         if hits is None:
             return []
         missing_ids = list(dict.fromkeys(h.chunk_id for h in hits if h.chunk_id not in hydrated))
@@ -436,7 +441,7 @@ class KnowledgeEngine:
 
     async def watch(self, who: Reader, *, today: date, gate: Gate) -> Callable[[list[str]], Awaitable[list[str]]]:
         """요청 처음에 부름. 돌려준 함수는 `visible_doc_ids` 를 요청 도중에 다시 보되, 요청자의 계정이 그사이 중지됐거나 역할 · 부서가 바뀌었으면 빈 값.
-        계정 줄이 처음부터 없으면(비로그인 · 시스템 토큰 · 평가, 계정이 다른 곳에 있음) 문서만 봄."""
+        계정 줄이 처음부터 없으면(비로그인 · 시스템 토큰 · 평가) 문서만 봄."""
         account = await self.store.account(who.ctx.user_id) if who.ctx.user_id else None
 
         async def still_visible(doc_ids: list[str]) -> list[str]:
@@ -486,15 +491,15 @@ class KnowledgeEngine:
                 hits.append((-overlap, r["doc_id"], DiscoverHint(r["doc_id"], r["title"], r["dept_name"], r["dept_owner"])))
         return [h[2] for h in sorted(hits)][: tuning.display.hidden_notices]
 
-    async def procedure_graph(self, doc_ids: list[str], who: Reader, *, today: date,
-                              gate: Gate, hops: int) -> list[GraphItem]:
+    async def procedure_graph(self, query: GraphQuery, who: Reader, *, today: date) -> list[GraphItem]:
         """요청 문서(볼 수 있는 현행 문서만)의 앞뒤 `hops` 단계 협업 그래프(설계 §5). 가리키는 문서는 한 번에 조회."""
+        doc_ids = list(query.doc_ids)
         packs = active_packs(who.ctx, False)
-        scope = authorization_scope(who, packs, today, gate=gate)
-        metas = await self._graph_meta(AccessFilter(scope, SearchCriteria()), doc_ids, hops)
+        scope = authorization_scope(who, packs, today, gate=query.gate)
+        metas = await self._graph_meta(AccessFilter(scope, SearchCriteria()), doc_ids, query.hops)
         targets = set().union(*map(_referenced_ids, metas.values()))
         visible, owners, titles = (
-            await self.store.graph_targets(who, packs, sorted(targets), today, gate=gate)
+            await self.store.graph_targets(who, packs, sorted(targets), today, gate=query.gate)
             if targets else ({}, {}, {}))
         shown = {d: filter_graph(d, metas[d], visible, owners, titles) for d in doc_ids if metas.get(d)}
         return [GraphItem(d, meta) for d, meta in shown.items() if meta]

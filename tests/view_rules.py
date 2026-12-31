@@ -49,10 +49,10 @@ PEOPLE = (person("ADMIN"), person("ADMIN", "FIN"), person("DEPT_MANAGER"), perso
           person(kind="system"), person(kind="anonymous"))
 
 
-# 역할의 기본값(설계서 2장의 표: 서비스 기획서 46 ~ 48줄, 14차 37줄, 25차 38줄)
+# 역할의 기본값: 전사 관리자만 전 부서, 부서 관리자만 자기 · 겸직 부서 A급. 시스템 관리자 · 사원 · 신입은 A급 없음
 ROLES = {"roles": {
     "COMPANY_ADMIN": {"name": "전사 관리자"},
-    "ADMIN": {"name": "시스템 관리자", "grade_a": ["own_dept"], "can": ["change_a_access", "review_a", "edit_permissions"]},
+    "ADMIN": {"name": "시스템 관리자", "can": ["change_a_access"]},
     "DEPT_MANAGER": {"name": "부서 관리자", "grade_a": ["own_dept", "extra_depts"]}, "EMPLOYEE": {"name": "사원"}, "NEW_HIRE": {"name": "신입"}}}
 MADE = ("DIVISION_HEAD", "C_LEVEL")  # 회사가 만든 역할
 COMPANY_PEOPLE = (person("COMPANY_ADMIN", "EXEC"), person("COMPANY_ADMIN", None), person("COMPANY_ADMIN", status="PENDING"), *(person(role, dept, extra) for role in MADE for dept, extra in (("HR", ()), ("FIN", ("LGL",)))),
@@ -70,7 +70,7 @@ def random_roles(rnd: random.Random) -> dict[str, Any]:
         return {"grade_a": picked} if picked else {}
     changes = {role: {"name": role, **grade_a(["own_dept", "extra_depts"])} for role in STAFF if rnd.random() < .5}
     if rnd.random() < .3:
-        changes["ADMIN"] = {"name": "ADMIN"}
+        changes["ADMIN"] = {"name": "ADMIN", "grade_a": ["own_dept"]}
     return with_roles(**changes, **{role: {"name": role, **({"grade_a": "all"} if rnd.random() < .3 else grade_a(["own_dept", "extra_depts", "HR", "FIN", "LGL"]))} for role in MADE})
 
 

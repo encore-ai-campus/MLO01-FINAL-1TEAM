@@ -11,6 +11,9 @@
 -- everything without being written, and SYSTEM. In admin_features the scope "all" is no longer for ADMIN only. Every value they
 -- accepted is still accepted, so their constraints need no new validation. The older key document_workflow_policy keeps its four names.
 -- Whether a role or a department in a value exists is asked by the policy API, not here: a CHECK reads no other table.
+-- rag_pipeline may read three more columns of user_account: role, dept_code and extra_depts. Right before it publishes, the worker asks
+-- again whether the uploads of this person are reviewed. A new worker without the grant could publish nothing, so this
+-- increment goes before the worker, as 20261227_06 does: both increments, then the worker and intake right after them, then the API.
 -- rag_app may read account_role and add names. Nobody deletes a name: a role taken out of the settings just does nothing.
 -- Release order: this increment, then every application, intake and worker instance, then save roles or appoint a company_admin. An
 -- application of an older release answers 503 to an account with a new role and does not start when a rule names one.
@@ -37,6 +40,8 @@ INSERT INTO public.account_role (role_id) VALUES ('company_admin'), ('admin'), (
 ON CONFLICT DO NOTHING;
 REVOKE ALL ON public.account_role FROM PUBLIC;
 GRANT SELECT, INSERT ON public.account_role TO rag_app;
+-- These columns only, and in this increment because it is released before the worker that reads them. No name, address, login or password.
+GRANT SELECT (role, dept_code, extra_depts) ON public.user_account TO rag_pipeline;
 
 ALTER TABLE public.user_account
     DROP CONSTRAINT IF EXISTS user_account_role_check,

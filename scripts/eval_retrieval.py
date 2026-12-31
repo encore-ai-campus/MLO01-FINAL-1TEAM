@@ -289,7 +289,7 @@ def load_law_meta(data: Path) -> dict[str, list[dict]] | None:
     if not path.is_file():
         return None
     by_code: dict[str, list[dict]] = defaultdict(list)
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         raw = json.loads(line)
@@ -476,7 +476,7 @@ def recompute_file(
     law_meta = load_law_meta(data_dir) if data_dir is not None else None
     related_laws: dict[str, list[dict]] | None = None
     if trace_path is not None:
-        traced = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+        traced = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").split("\n") if line.strip()]
         today = today or date.fromisoformat(traced[0]["today"])
         related_laws = {q["id"]: q["related_laws"] for q in traced}
     return compute_deterministic_metrics(

@@ -36,14 +36,15 @@ FROM system_setting
 WHERE setting_key = 'pack_gate_mode'
 """
 
-# 평가 종류(retrieval · qa · full)마다 가장 새 것 하나씩, 새 것부터
+# 평가 종류(retrieval · qa · full)마다 가장 새 것 하나씩, 새 것부터.
+# 보안 위반은 품질 유효 기간(`evaluation_days`)과 분리해 평가 종류별 마지막 결과를 끝까지 유지(`is_recent` 로 품질 기간만 구분).
 _LATEST_EVALS_SQL = """
 SELECT * FROM (
     SELECT DISTINCT ON (eval_scope) eval_id, eval_scope, recall_at_5, citation_precision,
-           acl_leak_count, law_mix_count, passed, evaluated_at
+           acl_leak_count, law_mix_count, passed, evaluated_at,
+           (evaluated_at >= NOW() - make_interval(days => $2)) AS is_recent
     FROM pack_eval_run
     WHERE knowledge_pack = $1
-      AND evaluated_at >= NOW() - make_interval(days => $2)
     ORDER BY eval_scope, evaluated_at DESC, eval_id DESC
 ) latest
 ORDER BY evaluated_at DESC, eval_id DESC
@@ -74,8 +75,10 @@ def evaluate_pack_gate(
     criteria: PackGate,
 ) -> GateEvaluation:
     """`pack_eval_run` 의 지표로 보안 · 품질 게이트를 직접 계산합니다(26차 3-2~3-5). `summary` 는 감사에 남는 것이라 그때의 기준도 적습니다. `evals` 는 평가 종류마다 가장 새 것 하나씩, 새 것부터.
-    보안 위반은 하나라도 있으면 막고(그 종류를 다시 돌려 깨끗하면 풀림), 품질은 지표마다 가장 새 값을 봅니다."""
-    if not evals:
+    평가 종류별 마지막 보안 위반은 품질 유효 기간(`is_recent`)과 무관하게 막고(같은 종류를 다시 돌려 깨끗하면 풀림), 품질은 기간 내 지표마다 가장 새 값을 봅니다."""
+    unsafe = next((row for row in evals if row["acl_leak_count"] or row["law_mix_count"]), None)
+    recent = [row for row in evals if row.get("is_recent", True)]
+    if unsafe is None and not recent:
         return GateEvaluation(
             security_ok=True,
             quality_ok=False,
@@ -94,9 +97,8 @@ def evaluate_pack_gate(
                 "criteria": criteria.model_dump(),
             },
         )
-    unsafe = next((row for row in evals if row["acl_leak_count"] or row["law_mix_count"]), None)
-    failure_code, blamed = ("SECURITY_VIOLATION", unsafe) if unsafe else _judge_quality(evals, criteria)
-    row = blamed or evals[0]  # 막은 까닭이 된 줄, 없으면 가장 새 줄
+    failure_code, blamed = ("SECURITY_VIOLATION", unsafe) if unsafe else _judge_quality(recent, criteria)
+    row = blamed or recent[0]  # 막은 까닭이 된 줄, 없으면 기간 내 가장 새 줄
 
     summary: dict[str, object] = {
         "enforce": enforce,
@@ -160,6 +162,7 @@ async def switch_active_pack(
     *,
     ip: str | None,
     pii_block: Collection[str],
+    reauthenticated: bool = False,
 ) -> PackSwitchResponse:
     """업무 팩 전환(명세 v0.5 3.2): 유효성 → FOR UPDATE 무변경 → 게이트/사유 → DB+감사 원자 커밋 → APP 교체 + PIPE reload."""
     target = body.active_pack
@@ -222,6 +225,7 @@ async def switch_active_pack(
                     ctx.user_id,
                     None,
                     {
+                        **({"reauthenticated": True} if reauthenticated else {}),
                         "before": current_pack,
                         "after": target,
                         "forced": forced,

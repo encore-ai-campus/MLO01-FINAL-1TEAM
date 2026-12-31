@@ -13,6 +13,7 @@ from uuid import UUID
 
 import asyncpg
 
+from rag_api.audit.redact import AuditRedactor
 from rag_api.contracts.audit_logs import (
     EXPORT_COLUMNS, AuditActor, AuditExportQuery, AuditLogItem, AuditLogListResponse, AuditLogQuery,
     audit_cursor, export_filename,
@@ -27,11 +28,15 @@ from rag_shared.policy.protection import Gate
 
 @dataclass(frozen=True)
 class Viewer:
-    user_id: UUID
+    who: Reader
     trace_id: str
     ip: str | None
     max_days: int  # 조회 기간 상한(요청에 고정한 설정 `audit_range_max_days`)
     details: bool = False  # 상세까지 받는 사람인지(`reads_details`)
+
+    @property
+    def user_id(self) -> UUID:
+        return self.who.ctx.user_id
 
 
 SHOWN_TO_ALL = ("via", "trace_id")  # 상세를 못 받는 사람에게도 남기는 칸: 어느 길 · 어느 요청
@@ -43,12 +48,12 @@ def reads_details(who: Reader) -> bool:
     return passes_unseen(Gate.RECORD, who) or who.view.everything
 
 
-def _detail(raw: str, viewer: Viewer) -> dict:
-    """목록과 CSV 가 같이 쓰는 상세."""
-    detail = json.loads(raw)
-    if viewer.details:
-        return detail
-    return {name: detail[name] for name in SHOWN_TO_ALL if isinstance(detail.get(name), str)} | {"detail_hidden": True}
+async def _shown_detail(row, viewer: Viewer, redactor: AuditRedactor) -> dict:
+    """목록과 CSV 가 같이 쓰는 상세. 상세 권한이 없으면 최소 키만, 있으면 열람 불가 주인의 내용 글만 가림."""
+    detail = json.loads(row["detail_json"])
+    if not viewer.details:
+        return {name: detail[name] for name in SHOWN_TO_ALL if isinstance(detail.get(name), str)} | {"detail_hidden": True}
+    return await redactor.redact(row["action"], detail)
 
 
 def _check_filters(query: AuditExportQuery, viewer: Viewer) -> None:
@@ -98,28 +103,30 @@ async def _audited(pool, query: AuditExportQuery, viewer: Viewer, export: bool) 
         raise ApiError(503, "SERVICE_UNAVAILABLE", "감사 조회를 처리하지 못해 결과를 내지 않았습니다. 잠시 뒤 다시 시도해 주세요.") from exc
 
 
-def _item(row, viewer: Viewer) -> AuditLogItem:
+def _item(row, detail: dict) -> AuditLogItem:
     actor = None if row["actor_user_id"] is None else AuditActor(
         user_id=row["actor_user_id"], name=row["actor_name"], dept_code=row["actor_dept"], role=row["actor_role"])
     return AuditLogItem(log_id=row["log_id"], created_at=row["created_at"].astimezone(KST), action=row["action"],
                         actor=actor, target_user_id=row["target_user_id"], ip_address=row["ip_address"],
-                        detail=_detail(row["detail_json"], viewer))
+                        detail=detail)
 
 
 async def list_logs(pool, query: AuditLogQuery, viewer: Viewer) -> AuditLogListResponse:
     after = query.cursor_key(*query.window(viewer.max_days))
     async with _audited(pool, query, viewer, export=False) as (conn, scope):
         rows = await fetch_logs(conn, replace(scope, size=query.limit + 1, after=after))
-    page = rows[:query.limit]
+        page = rows[:query.limit]
+        redactor = AuditRedactor(conn, viewer.who)
+        items = [_item(row, await _shown_detail(row, viewer, redactor)) for row in page]
     next_cursor = audit_cursor(page[-1]["created_at"], page[-1]["log_id"]) if len(rows) > len(page) else None
-    return AuditLogListResponse(logs=[_item(row, viewer) for row in page], next_cursor=next_cursor, trace_id=viewer.trace_id)
+    return AuditLogListResponse(logs=items, next_cursor=next_cursor, trace_id=viewer.trace_id)
 
 
-async def _csv_rows(cursor, viewer: Viewer):
+async def _csv_rows(cursor, viewer: Viewer, redactor: AuditRedactor):
     async for row in cursor:
-        detail = row["detail_json"] if viewer.details else json.dumps(_detail(row["detail_json"], viewer), ensure_ascii=False)
+        detail = await _shown_detail(row, viewer, redactor)
         yield (row["created_at"].astimezone(KST).isoformat(), row["action"], row["actor_user_id"], row["actor_name"],
-               row["actor_dept"], row["target_user_id"], row["ip_address"], detail)
+               row["actor_dept"], row["target_user_id"], row["ip_address"], json.dumps(detail, ensure_ascii=False))
 
 
 async def export_logs(pool, query: AuditExportQuery, viewer: Viewer, max_rows: int) -> CsvResponse:
@@ -128,7 +135,7 @@ async def export_logs(pool, query: AuditExportQuery, viewer: Viewer, max_rows: i
     try:
         async with _audited(pool, query, viewer, export=True) as (conn, scope):
             cursor = iter_logs(conn, replace(scope, size=max_rows + 1))
-            file = await write_csv(EXPORT_COLUMNS, _csv_rows(cursor, viewer), max_rows)
+            file = await write_csv(EXPORT_COLUMNS, _csv_rows(cursor, viewer, AuditRedactor(conn, viewer.who)), max_rows)
     except RowLimitExceeded:
         raise ApiError(422, "VALIDATION_FAILED", f"to: 한 번에 {max_rows}행까지 내려받습니다. 기간 · 조건을 좁혀 주세요.",
                        {"field": "to"}) from None

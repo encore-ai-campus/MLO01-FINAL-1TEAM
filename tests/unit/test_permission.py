@@ -85,8 +85,13 @@ def test_a_changed_value_nobody_compares_is_an_error(then):
 @pytest.mark.parametrize("action", [Action.UPDATE_ACL, Action.CHANGE_OWNER])
 def test_only_an_admin_changes_who_reads_a_grade_a_document(action):
     manager, admin = (given(person(role, "FIN"), action.value) for role in ("DEPT_MANAGER", "ADMIN"))
-    for now, then in ((A_FIN, OPEN), (OPEN, A_FIN), (A_FIN, A_FIN)):
+    chief = granted(default_reader(person("COMPANY_ADMIN", "FIN")), DEFAULT_DOCUMENT_PERMISSIONS.rules)
+    for now, then in ((OPEN, A_FIN), (A_FIN, A_FIN)):
         assert decide(manager, action, now, to(then)) == SEALED and decide(admin, action, now, to(then)) == Decision(True)
+    # 기본 ADMIN 은 자기 부서 A급도 못 보므로, A_FIN -> OPEN 은 못 보던 문서를 자기에게 여는 변경이라 막힘(전사 관리자는 허용)
+    assert decide(manager, action, A_FIN, to(OPEN)) == SEALED
+    assert decide(admin, action, A_FIN, to(OPEN)) == Decision(False, "role_required", audited=True)
+    assert decide(chief, action, A_FIN, to(OPEN)) == Decision(True)
     assert decide(manager, action, OPEN, OPEN) == Decision(True)
 
 

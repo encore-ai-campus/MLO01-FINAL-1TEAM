@@ -51,6 +51,9 @@ class ImageRequirements(unittest.TestCase):
         self.write("rag_pipeline/intake_store.py", "reservation_source_format")
         self.assert_features("review-tasks,restore-results,settings,document-review,upload-formats",
                              "pipe-guards,settings,document-review,upload-formats")
+        self.write("rag_pipeline/intake_store.py", "reservation_source_format accepted_role")
+        self.assert_features("review-tasks,restore-results,settings,document-review,upload-formats",
+                             "pipe-guards,settings,document-review,upload-formats,ingest_accepted_basis")
 
     def test_reject_missing_service(self):
         with self.assertRaises(ValueError):

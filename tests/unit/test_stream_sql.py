@@ -25,3 +25,8 @@ def test_the_cleanup_looks_where_the_lake_is_written():
     parts = re.search(r"PARTITIONED BY \((\w+), (\w+)\)", table)
     assert ANSWER_RUNS == f"{root}/{parts[1]}=answer_run/"
     assert DAY.fullmatch(f"{ANSWER_RUNS}{parts[2]}=2026-12-27/part-0.parquet")
+
+
+def test_lineage_sql_handles_exact_second_timestamps():
+    body = READ["lineage.sql"]
+    assert "'yyyy-MM-dd HH:mm:ss.SSS'" in body and "'yyyy-MM-dd HH:mm:ss'" in body

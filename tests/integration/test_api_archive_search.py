@@ -13,10 +13,12 @@ import asyncpg
 import pytest
 from fastapi import Request
 
+from fakes import TUNING
 from readers import default_reader
 from rag_api import main
 from rag_api.contracts.search import ArchiveSearchRequest
 from rag_api.audit.later import drain
+from rag_api.knowledge_engine.ports import ArchiveQuery
 from rag_api.search import archive
 from rag_shared import rate_limits
 from rag_shared.auth_context import AuthContext, get_auth_context
@@ -214,7 +216,7 @@ def test_archive_applies_both_acl_filters_body_match_and_pack_before_limit(api, 
         body = await find(client, query=f"  {TERM}  ", limit=4)
         assert {row["doc_id"] for row in body["results"]} == shared
         body = await find(client, actor=ADMIN, limit=50)
-        assert {row["doc_id"] for row in body["results"]} == shared | {"AX-HIDDEN-DOC", "AX-HIDDEN-VERSION"}
+        assert {row["doc_id"] for row in body["results"]} == shared  # 기본값에서 COMMON ADMIN 도 HR 전용 B급은 못 봄(12-31 사용자)
         assert not (await find(client, actor=HR, doc_id="AX-ADMIN-A"))["results"]
 
     api(run)
@@ -268,7 +270,7 @@ def test_archive_chunk_path_applies_version_status_and_both_acl_filters(api, arc
 
     async def run(client, _):
         # 청크가 있는 지난 판: 허용 · 머리말로 좁혀진 판 · 머리말 A, 검수 대기 · 반려 판, 팩 밖 · 문서 A급 · 종료 · 포인터 없음
-        for actor, docs in ((FIN, {"AX-CN-OPEN"}), (HR, {"AX-CN-OPEN", "AX-CN-NARROW"}), (ADMIN, {"AX-CN-OPEN", "AX-CN-NARROW"})):
+        for actor, docs in ((FIN, {"AX-CN-OPEN"}), (HR, {"AX-CN-OPEN", "AX-CN-NARROW"}), (ADMIN, {"AX-CN-OPEN"})):
             rows = (await find(client, query="녹차단서", actor=actor, limit=50))["results"]
             assert {(r["doc_id"], r["doc_version"], r["version_status"], r["is_current"]) for r in rows} == {
                 (doc, "v1.0", "archived", False) for doc in docs}
@@ -356,7 +358,7 @@ def test_archive_search_plans_with_values_on_repeated_runs(test_dsn, archive_doc
         pool = await asyncpg.create_pool(test_dsn, min_size=1, max_size=1)  # 모든 검색이 같은 연결 · 같은 준비 문장
         try:
             for _ in range(7):  # 청크 경로(지난 판 청크 하나)가 limit 을 못 채워 원문 경로도 돎
-                found = (await archive.search(pool, ArchiveSearchRequest(query="녹차단서", limit=5), default_reader(ctx), "t", 120)).results
+                found = (await archive.search(pool, ArchiveQuery(ArchiveSearchRequest(query="녹차단서", limit=5), "t", tuning=TUNING), default_reader(ctx))).results
                 assert [(hit.doc_id, hit.doc_version) for hit in found] == [("AX-CN-OPEN", "v1.0")]
             async with pool.acquire() as conn:
                 return await conn.fetch("SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE"

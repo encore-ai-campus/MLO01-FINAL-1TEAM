@@ -119,7 +119,7 @@ def test_an_administrator_without_the_three_does_not_reach_grade_a(monkeypatch):
             diff = f"/admin/v1/documents/V-LGL-A/versions/{version}/diff"
             tries = [("GET", diff, None), ("POST", f"/admin/v1/documents/V-LGL-A/versions/{version}/reject", {"reason": "반려"}),
                      ("PATCH", "/admin/v1/documents/V-LGL-A/acl", {"security_level": "A", "allowed_depts": ["LGL", "HR"]}), ("PATCH", "/admin/v1/documents/V-HR-B/acl", {"security_level": "A", "allowed_depts": ["HR"]})]
-            assert (await client.get(diff, headers=admin)).status_code == 200
+            assert (await client.get(diff, headers=admin)).status_code == 404  # 기본값에서 ADMIN 은 review_a 없음(12-31 사용자)
             await saved(client, {"roles": with_roles(ADMIN={"name": "시스템 관리자", "grade_a": ["own_dept"]}, DIVISION_HEAD={"name": "본부장"}, C_LEVEL={"name": "임원"})})
             assert [(await client.request(method, url, headers=admin, **({"json": body} if body else {}))).status_code for method, url, body in tries] == [404, 404, 403, 403]
             assert mark("V-LGL-A") not in (await client.get(diff, headers=admin)).text
@@ -137,7 +137,7 @@ def test_an_administrator_without_the_three_does_not_reach_grade_a(monkeypatch):
 # 시험 자료에 없는 번호로만 물을 수 있는 길: 404 는 "없음"
 NOT_SEEDED = {"/admin/v1/documents/restore-jobs/{job_id}", "/admin/v1/ontology/candidates/{task_id}", "/admin/v1/ontology/candidates/{task_id}/approve", "/admin/v1/ontology/candidates/{task_id}/reject",
               "/api/v1/laws/{law_id}", "/admin/v1/ingestion/uploads/{job_id}", "/admin/v1/ingestion/uploads/{job_id}/events"}
-REAUTH = "/admin/v1/packs/active"  # 서버 재인증을 잇기 전에는 누구에게나 막힘(권한이 아님)
+REAUTH = "/admin/v1/packs/active"  # 여기서는 재인증 허가 없이 불러 누구에게나 막힘(권한이 아님)
 
 
 def _routes(client) -> list[tuple[str, str]]:

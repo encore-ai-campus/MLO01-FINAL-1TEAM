@@ -12,7 +12,7 @@ from test_engine import CONCEPTS, D1, HR, TITLES, FakePorts, dictionary, edge, l
 
 from rag_api.knowledge_engine import laws
 from rag_api.knowledge_engine.engine import fuse
-from rag_api.knowledge_engine.types import RetrievalQuery
+from rag_api.knowledge_engine.types import GraphQuery, RetrievalQuery
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings import RETIRED_ENV, parse_setting
 
@@ -151,5 +151,5 @@ def test_the_workflow_goes_as_far_as_it_is_told():
     chain = [edge("precedes", f"S{i}", f"S{i + 1}", source_doc_id="S0") for i in range(6)]
     names = [f"S{i}" for i in range(7)]
     ports = FakePorts(edges=chain, graph_docs={"S0": "제목"}, graph_targets=(dict.fromkeys(names, True), dict.fromkeys(names, "FIN"), dict.fromkeys(names, "제목")))
-    far = lambda hops: [s["doc_id"] for s in asyncio.run(ports.engine().procedure_graph(["S0"], default_reader(HR), today=D1, gate=Gate.READ, hops=hops))[0].meta["next_steps"]]
+    far = lambda hops: [s["doc_id"] for s in asyncio.run(ports.engine().procedure_graph(GraphQuery(["S0"], gate=Gate.READ, hops=hops), default_reader(HR), today=D1))[0].meta["next_steps"]]
     assert far(1) == ["S1"] and far(3) == ["S1", "S2", "S3"] and len(far(5)) == 5

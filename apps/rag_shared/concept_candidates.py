@@ -52,7 +52,7 @@ class CandidateUpdate(BaseModel):
 
 
 class CandidateScope(BaseModel):
-    """요청 때 열람 범위: 개념의 상태(아직 없는 새 개념은 null) · 등급 · 열람 부서, 출처 문서와 그 등급 · 열람 부서(출처가 없으면 null).
+    """요청 때 열람 범위: 개념의 상태(아직 없는 새 개념은 null) · 등급 · 열람 부서, 출처 문서와 그 등급 · 열람 부서 · 종류(출처가 없으면 null).
     후보 목록은 지금 값과 이 값을 둘 다 볼 수 있는 사람에게만 보임(그때 뽑은 글이 넓어진 뒤 드러나지 않게).
     부서는 정렬해 담음(순서만 다르면 같음). update · revoke 는 승인 때 잠근 행으로 다시 만든 값과 다르면 409. 출처 문서 ID 가 있어 응답에 내지 않음."""
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -62,6 +62,7 @@ class CandidateScope(BaseModel):
     source_doc_id: str | None
     source_security_level: str | None
     source_allowed_depts: list[str] | None
+    source_doc_type: str | None = None
 
 
 class CandidatePayload(BaseModel):
@@ -114,4 +115,5 @@ def request_scope(concept: Mapping[str, Any]) -> CandidateScope:
     return CandidateScope(status=concept["status"], security_level=concept["security_level"],
                           allowed_depts=sorted(concept["allowed_depts"]), source_doc_id=concept["source_doc_id"],
                           source_security_level=concept["source_security_level"],
-                          source_allowed_depts=None if source_depts is None else sorted(source_depts))
+                          source_allowed_depts=None if source_depts is None else sorted(source_depts),
+                          source_doc_type=concept.get("source_doc_type"))

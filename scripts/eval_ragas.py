@@ -238,6 +238,23 @@ def resolve_answer_points(
     return [line.strip() for line in ref.splitlines() if line.strip()]
 
 
+def input_fingerprint(
+    record: Mapping[str, Any],
+    *,
+    answer_points: Sequence[str] | None = None,
+) -> str:
+    """현재 답변과 채점 입력(질문 · 답변 글 · 근거 · 기준 답안 · 핵심 요점)의 일치 식별값(Judge 설정 독립)."""
+    points = list(answer_points) if answer_points is not None else resolve_answer_points(record)
+    payload = {
+        "question": record.get("question", ""),
+        "answer_text": record.get("answer_text", ""),
+        "contexts": record.get("contexts", []),
+        "reference": record.get("reference", ""),
+        "expected_answer_points": points,
+    }
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:24]
+
+
 def record_fingerprint(
     record: Mapping[str, Any],
     cfg: JudgeConfig,
@@ -703,7 +720,9 @@ def _scorer_accepts_metrics(fn: Callable[..., Any]) -> bool:
 def read_cache(path: Path | None) -> dict[tuple[str, str], dict[str, Any]]:
     """(문항, 지문) → 저장된 채점. 같은 문항의 줄이 여럿이면 지표를 합침."""
     found: dict[tuple[str, str], dict[str, Any]] = {}
-    for line in path.read_text(encoding="utf-8").splitlines() if path and path.exists() else ():
+    for line in path.read_text(encoding="utf-8").split("\n") if path and path.exists() else ():
+        if not line.strip():
+            continue
         entry = json.loads(line)
         prev = found.get(at := (str(entry["key"]), str(entry["fingerprint"])), {})
         found[at] = prev | entry | {name: (prev.get(name) or {}) | (entry.get(name) or {}) for name in ("scores", "reasons")}
@@ -745,7 +764,7 @@ def plan(records: Sequence[Mapping[str, Any]], metrics: Sequence[str]) -> dict[s
 
 def plan_file(input_path: Path, metrics: Sequence[str] | str | None) -> dict[str, Any]:
     """부를 채점의 수. 끔의 답을 그대로 쓰는 문항은 점수도 끔의 것이라 세지 않음."""
-    rows = [json.loads(line) for line in outside_repo(input_path).read_text(encoding="utf-8").splitlines()]
+    rows = [json.loads(line) for line in outside_repo(input_path).read_text(encoding="utf-8").split("\n") if line.strip()]
     todo = [row for row in rows if not row["reused"] and check_egress_eligibility(row | {"result": "answered"} if row["result"] == "dry_run" else row)[0]]
     metrics_plan = plan(todo, parse_metrics(metrics))
     return {"questions": len(todo), "metrics": metrics_plan, **{k: sum(m[k] for m in metrics_plan.values()) for k in ("calls", "input_tokens")}}
@@ -779,7 +798,7 @@ async def evaluate_file(
     answers_sha = file_sha256(resolved_input)  # 채점한 답변 실행 파일
     raw_records = [
         json.loads(line)
-        for line in resolved_input.read_text(encoding="utf-8").splitlines()
+        for line in resolved_input.read_text(encoding="utf-8").split("\n")  # splitlines 는 원문의 U+2028 에서도 가름
         if line.strip()
     ]
 
@@ -831,6 +850,7 @@ async def evaluate_file(
         points = resolve_answer_points(rec, golden_points)
         enriched_rec = {**rec, "expected_answer_points": points}
         fp = record_fingerprint(rec, judge_cfg, answer_points=points)
+        inp_fp = input_fingerprint(rec, answer_points=points)
         saved = cache_map.get((key, fp)) or {}
         base = base_map.get((key, fp)) if not saved else None
         saved = saved or base or {}
@@ -845,8 +865,11 @@ async def evaluate_file(
         ]
         if not missing_metrics:
             cached_hits += 1
-            if base is not None and cache_file is not None:  # 이 조건의 파일만 읽어도 모든 문항의 점수가 있게
-                cache_file.write(json.dumps(base | {"reused": True}, ensure_ascii=False) + "\n")
+            if cache_file is not None and (base is not None or saved.get("input_fingerprint") != inp_fp):
+                extra = {"reused": True, "input_fingerprint": inp_fp} if base is not None else {"input_fingerprint": inp_fp}
+                async with cache_lock:
+                    cache_file.write(json.dumps(saved | extra, ensure_ascii=False) + "\n")
+                    cache_file.flush()
             results_by_idx[idx] = {
                 "key": key,
                 "id": str(rec["id"]),
@@ -883,6 +906,7 @@ async def evaluate_file(
                     "id": str(rec["id"]),
                     "behavior": str(rec.get("behavior") or "unknown"),
                     "fingerprint": fp,
+                    "input_fingerprint": inp_fp,
                     "llm_thinking": judge_cfg.llm_thinking,
                     "scores": merged_scores,
                     "reasons": cached_reasons | (raw_scores.get("reasons") or {}),
@@ -897,6 +921,7 @@ async def evaluate_file(
                     "id": str(rec["id"]),
                     "behavior": str(rec.get("behavior") or "unknown"),
                     "fingerprint": fp,
+                    "input_fingerprint": inp_fp,
                     "llm_thinking": judge_cfg.llm_thinking,
                     "scores": {m: _clean_score(cached_scores.get(m)) if m in cached_scores else None for m in active_metrics},
                     "point_hits": cached_point_hits,

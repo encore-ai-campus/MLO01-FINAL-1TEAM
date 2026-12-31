@@ -231,6 +231,11 @@ def run(*, required=True):
                 second = browser.new_page()
                 second.on('pageerror', lambda error: errors.append(str(error)))
                 second.goto(origin+'/ui/groupware')
+                # Delay only the next module response, after admin HTML is visible.
+                # The portal can switch users while the second tab is still loading.
+                delayed = []
+                if not required:
+                    second.route('**/login/session.js*', lambda route: delayed.append(route), times=1)
                 page.goto(origin+'/login?next=https://example.invalid')
                 page.evaluate("document.querySelector('#credentials').dataset.successUrl='//example.invalid'")
                 requests = []
@@ -250,6 +255,9 @@ def run(*, required=True):
                     signed_out(second)
                 submit('employee', PASSWORD)
                 page.wait_for_url(origin+'/ui/groupware')
+                if not required:
+                    assert len(delayed) == 1
+                    delayed.pop().continue_()
                 expect(second.get_by_text(ROLES['employee'],exact=False).first).to_be_visible()
                 assert second.get_by_text(ROLES['admin'],exact=False).count() == 0
                 assert second.get_by_role('link',name='전사 문서 검수').count() == 0

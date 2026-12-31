@@ -2,22 +2,19 @@
 import asyncio
 import contextlib
 import uuid
-from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
 
 import asyncpg
 
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S
-from rag_pipeline.convert.errors import NOTICE
+from rag_pipeline.intake_models import HEADER_TEXT_KEYS, Job, Reservation, normalize_warning_codes
 from rag_pipeline.reservation_locks import JOB_LOCK, advisory_lock, connection_lost
 from rag_shared import audit
-from rag_shared.cleanse import LABELS
 from rag_shared.current_version import KST, quarter
 from rag_shared.errors import ApiError
 from rag_shared.upload_formats import MARKDOWN
-
-HEADER_TEXT_KEYS = ("title", "chapter_name", "source_org", "source_url", "glossary_terms")  # 개인정보를 검사하는 머리말 글 값(15차 1절 2번)
+from rag_shared.version_header import HEAD_CHARS
 
 # 접수 기록의 일시 오류: 같은 요청 안에서 다시 씀(pipeline.md §3.2). 그 밖의 오류는 바로 올림
 TRANSIENT = (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.SerializationError,
@@ -33,73 +30,6 @@ def reservation_conflict() -> ApiError:
 
 class ReservationChanged(RuntimeError):
     pass
-
-
-def normalize_warning_codes(warnings: list[str]) -> list[str]:
-    """Keep machine-generated warning codes without retaining uploaded field names.
-    개인정보 종류는 고정 목록(cleanse.LABELS 7종, 계약 값)으로만 거름 — 거부 · 가림 설정을 보지 않음(워커에 스냅샷이 없음)."""
-    result = []
-    for warning in warnings:
-        if warning.startswith("WARN:UNKNOWN_KEY:"):
-            # The key comes from uploaded text and can itself contain PII.
-            result.append("WARN:UNKNOWN_KEY:redacted")
-        else:
-            prefix, *parts = warning.split(":")
-            if (prefix == "WARN" and len(parts) == 3 and parts[0] == "PII_IN_HEADER"
-                    and parts[1] in HEADER_TEXT_KEYS and parts[2] in LABELS):
-                result.append(warning)
-            elif (prefix == "WARN" and len(parts) == 2 and parts[0] == "PII_IN_REASON"  # 업로드 사유 경고(16차 2절 #7)
-                    and parts[1] in LABELS):
-                result.append(warning)
-            elif NOTICE.fullmatch(warning):  # 변환 경고(코드 · 개수 · 쪽). 판에서 읽음
-                result.append(warning)
-    return result
-
-
-@dataclass(frozen=True)
-class Reservation:
-    intake_id: str
-    source_type: str
-    warnings: list[str]
-    requires_review: bool = False
-    accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위 `{security_level, allowed_depts}`. 작업 행에 남아 재시도 · 복구에도 그대로
-    source_format: str = MARKDOWN
-
-
-@dataclass
-class Job:
-    job_id: str
-    uploader: str | None  # 접수 기록이 없는 작업 결과(abandoned)는 모름 → 관리자만 봄
-    doc_id: str
-    object_uri: str | None  # 접수 기록의 object_uri: `store://original/{doc_id}.md`(앞서 적은 것은 `s3://<원천 버킷>/…`)
-    object_version: str | None  # 원천 버킷의 객체 버전(versionId). 버전 관리를 끈 저장소면 None
-    sha256: str | None
-    intake_id: str | None = None
-    status: str = "accepted"
-    doc_version: str | None = None
-    version_id: str | None = None
-    queue_position: int | None = None
-    errors: list[str] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
-    accepted_at: str = field(default_factory=lambda: datetime.now(KST).isoformat())  # 밖으로 내는 시각은 한국 시간 +09:00(api/common.md 5절)
-    finished_at: str | None = None
-    trace_id: str | None = None
-    requires_review: bool = False
-    source_format: str | None = MARKDOWN  # 접수 기록이 없는 작업 결과(abandoned)는 모름
-    reject_reason: str | None = None
-
-    def __post_init__(self) -> None:
-        self.warnings = normalize_warning_codes(self.warnings)
-
-    def view(self, viewer: str | None = None) -> dict[str, Any]:
-        """약속서 03E 4.1 의 필드. 원천 위치·체크섬·올린 사람·접수 기록 ID·내부 검수 플래그는 내보내지 않음.
-        반려 사유는 올린 본인에게만: 남의 작업을 보는 시스템 관리자에게 소속 밖 A급의 사유가 새지 않게."""
-        out = asdict(self)
-        for k in ("uploader", "object_uri", "object_version", "sha256", "intake_id", "requires_review"):
-            del out[k]
-        if viewer is None or viewer != self.uploader:
-            out["reject_reason"] = None
-        return out
 
 
 # 자동 채번: 같은 접두사의 가장 큰 순번 + 1. 아직 게시 전(작업 · 접수 기록 · 작업 결과에만 있는 ID)도 셈 — 처리 중인 새 문서와 번호가 겹치지 않게
@@ -124,10 +54,9 @@ WHERE j.job_id = $1 AND j.job_type = 'ingest'"""
 RESULT_SQL = """
 SELECT r.job_id, r.outcome, r.result_code, r.error_message, r.doc_lineage_key, r.trace_id, r.finished_at, r.version_id,
        i.uploaded_by, i.object_uri, i.object_version_id, i.file_hash, i.intake_id, i.source_format, i.created_at,
-       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings
+       v.doc_version, v.version_status, {warnings} AS warnings, v.convert_warnings, left(v.raw_markdown, {head}) AS version_head
 FROM pipeline_job_result r LEFT JOIN document_intake i ON i.intake_id = r.intake_id
-LEFT JOIN document_version v ON v.version_id = r.version_id
-WHERE r.job_id = $1 AND r.job_type = 'ingest'"""
+LEFT JOIN document_version v ON v.version_id = r.version_id WHERE r.job_id = $1 AND r.job_type = 'ingest'"""
 
 HAS_WARNINGS_SQL = """
 SELECT EXISTS (
@@ -198,12 +127,14 @@ class PgIntake:
                    reservation.warnings, bool(reservation.requires_review), reservation.source_format) if reservation else (None,) * 6
             scope = reservation.accepted_scope if reservation else None
             accepted = (scope["security_level"], list(scope["allowed_depts"])) if scope else (None, None)
+            basis = (reservation.accepted_role, reservation.accepted_doc_type) if reservation else (None, None)
             await conn.execute("""
                 INSERT INTO pipeline_job (job_id, job_type, job_status, doc_lineage_key, trace_id,
                     reservation_intake_id, reservation_uploaded_by, reservation_source_type, reservation_warnings,
-                    reservation_requires_review, reservation_source_format, accepted_security_level, accepted_allowed_depts)
-                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-            """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted)
+                    reservation_requires_review, reservation_source_format, accepted_security_level, accepted_allowed_depts,
+                    accepted_role, accepted_doc_type)
+                VALUES ($1, 'ingest', 'reserved', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            """, uuid.UUID(job_id), doc_id, trace_id, *ids, *accepted, *basis)
         return doc_id
 
     async def prepare_put(self, job_id: str, sha256: str, size: int) -> None:
@@ -327,7 +258,7 @@ class PgIntake:
                        row["file_hash"], _str(row["intake_id"]), status="accepted" if row["job_status"] == "pending" else "processing",
                        queue_position=row["ahead"], accepted_at=_kst(row["created_at"]),
                        warnings=row["warnings"] or [], trace_id=row["trace_id"], source_format=row["source_format"])
-        row = await self.pool.fetchrow(RESULT_SQL.format(warnings=warnings), jid)
+        row = await self.pool.fetchrow(RESULT_SQL.format(warnings=warnings, head=HEAD_CHARS), jid)
         if not row:
             return None  # 없거나 작업 결과 보관 기간이 지남(retention_policy.job_result_keep_days, 기본 90일)
         outcome, vs = row["outcome"], row["version_status"]
@@ -336,9 +267,14 @@ class PgIntake:
         else:
             status = "skipped" if outcome == "skipped" else "failed"  # abandoned 도 failed(+ 결과 코드)
         errors = (row["error_message"] or row["result_code"] or "").split() if status == "failed" else []
-        reason = await audit.reject_reason(self.pool, row["version_id"]) if status == "rejected" else None  # 더 새 판에 밀려난 판은 없음
         return Job(job_id, _str(row["uploaded_by"]), row["doc_lineage_key"], row["object_uri"], row["object_version_id"],
                    row["file_hash"], _str(row["intake_id"]), status=status, doc_version=row["doc_version"],
                    version_id=_str(row["version_id"]), errors=errors, accepted_at=_kst(row["created_at"] or row["finished_at"]),
                    finished_at=_kst(row["finished_at"]), warnings=[*(row["warnings"] or []), *(row["convert_warnings"] or [])], trace_id=row["trace_id"],
-                   source_format=row["source_format"], reject_reason=reason)
+                   source_format=row["source_format"], version_head=row.get("version_head"))
+
+    async def reject_reason(self, job: Job) -> str | None:
+        """반려 사유는 올린 본인이 그 문서와 반려 판 머리말을 지금 볼 수 있을 때만 읽음(업로드 명세 4.1)."""
+        if job.status != "rejected" or not job.version_id:
+            return None
+        return await audit.reject_reason(self.pool, uuid.UUID(job.version_id))

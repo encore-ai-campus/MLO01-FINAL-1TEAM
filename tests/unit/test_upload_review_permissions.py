@@ -88,7 +88,9 @@ def test_a_new_document_has_nothing_to_hide_but_a_new_version_does():
     assert decide(admin, Action.UPLOAD_NEW, doc) == Decision(True)
     for action in (Action.UPLOAD_VERSION, Action.PUBLISH_VERSION, Action.CHANGE_DOC_TYPE):
         assert decide(admin, action, doc, then) == Decision(False, "grade_a_denied", hidden=True)
-    assert decide(admin, Action.APPROVE, doc, then).allowed  # 검수 내용은 전사 관리자가 지나감
+    assert decide(admin, Action.APPROVE, doc, then) == Decision(False, "grade_a_denied", hidden=True)  # 기본값에서 ADMIN 은 review_a 없음(12-31 사용자)
+    chief = granted(default_reader(person("COMPANY_ADMIN", "FIN")), DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules)
+    assert decide(chief, Action.APPROVE, doc, then).allowed  # 전사 관리자는 지나감
 
 
 def test_a_manager_still_uploads_grade_a_of_the_own_department():

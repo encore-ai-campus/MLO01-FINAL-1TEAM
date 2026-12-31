@@ -31,12 +31,12 @@ CONCEPT_ROW = "SELECT c::text FROM ontology_concept c WHERE concept_id = $1"
 LOCK_WAITS = "SELECT count(*) FROM pg_locks WHERE NOT granted"
 # 요청 뒤 열람 범위가 바뀌는 경우: (이름, 개념 등급 · 부서, 출처 문서 있음, 요청 뒤 바꾸는 순서 [(문서 · 개념, 등급, 부서)], 승인 관리자, 상태)
 CHANGES = [
-    ("c_to_other_b", "C", ["ALL_EMP"], False, [("concept", "B", ["HR"])], "admin", 409),  # (ㄱ)
-    ("own_b_to_other_b", "B", ["FIN"], False, [("concept", "B", ["HR"])], "admin", 409),  # (ㄴ)
-    ("depts_widen", "B", ["FIN"], False, [("concept", "B", ["FIN", "HR"])], "admin", 409),  # (ㄷ)
-    ("source_to_a", "C", ["ALL_EMP"], True, [("doc", "A", ["HR"])], "admin_hr", 409),  # (ㄹ) 개념 등급은 그대로, 꺼지기만 함
+    ("c_to_other_b", "C", ["ALL_EMP"], False, [("concept", "B", ["HR"])], "chief", 409),  # (ㄱ)
+    ("own_b_to_other_b", "B", ["FIN"], False, [("concept", "B", ["HR"])], "chief", 409),  # (ㄴ)
+    ("depts_widen", "B", ["FIN"], False, [("concept", "B", ["FIN", "HR"])], "admin_fin", 409),  # (ㄷ)
+    ("source_to_a", "C", ["ALL_EMP"], True, [("doc", "A", ["HR"])], "chief", 409),  # (ㄹ) 개념 등급은 그대로, 꺼지기만 함
     ("back_again", "C", ["ALL_EMP"], True, [("doc", "B", ["HR"]), ("doc", "C", ["ALL_EMP"])], "admin", 200),
-    ("order_only", "B", ["FIN", "HR"], False, [("concept", "B", ["HR", "FIN"])], "admin", 200),
+    ("order_only", "B", ["FIN", "HR"], False, [("concept", "B", ["HR", "FIN"])], "admin_fin", 200),
 ]
 
 
@@ -113,7 +113,8 @@ def test_submit_shows_in_the_candidate_queue_and_approval_records_dept_manager_o
                                           ("GET", f"{REQUESTS}/concepts", None)):
                     _err(await client.request(method, url, json=body, headers=FIN), 404, "NOT_FOUND")
                 _err(await client.get(f"{REQUESTS}/mine", headers=_as("anon")), 404, "NOT_FOUND")
-                assert (await client.post(f"{TASKS}/{own.json()['task_id']}/approve")).status_code == 200
+                _err(await client.post(f"{TASKS}/{own.json()['task_id']}/approve"), 404, "NOT_FOUND")
+                assert (await client.post(f"{TASKS}/{own.json()['task_id']}/approve", headers=_as("admin_fin"))).status_code == 200
                 rej = await client.post(f"{TASKS}/{warn.json()['task_id']}/reject", json={"reason": "아직 씀"})
                 assert rej.status_code == 200 and rej.json()["status"] == "rejected", rej.text
 
@@ -466,7 +467,7 @@ def test_approval_and_direct_edit_wait_for_an_open_document_grade_change(op):
                                       ("CON-W-RACE", "C", ["ALL_EMP"], None)])
             async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
                 task = await _submit(client, op, "CON-W-APP")
-                res = await _during_doc_change(owner, "SRC-W-APP", lambda: client.post(f"{TASKS}/{task}/approve", headers=_as("admin_hr")))
+                res = await _during_doc_change(owner, "SRC-W-APP", lambda: client.post(f"{TASKS}/{task}/approve", headers=_as("chief")))
                 _err(res, 409, "CONFLICT", "CONCEPT_CHANGED")
                 assert (await _audits(owner, "CON-W-APP"), await _status(owner, task)) == ([], "pending")
 
@@ -505,8 +506,71 @@ def test_source_documents_refuse_null_dept_items_so_submit_and_approval_never_re
                     with pytest.raises(asyncpg.CheckViolationError) as refused:  # A8: 요청 뒤 열람 부서를 바꾸는 rag_app
                         await pool.execute(SET_DOC, "SRC-NUL", "A", depts)
                     assert refused.value.constraint_name == "chk_document_allowed_depts_items"
-                res = await client.post(f"{TASKS}/{task}/approve", headers=_as("admin_fin"))
+                res = await client.post(f"{TASKS}/{task}/approve", headers=_as("chief"))
                 assert res.status_code == 200, res.text
                 assert [a["op"] for a in await _audits(owner, "CON-NUL")] == ["revoke"]
+
+    asyncio.run(run())
+
+
+def test_mine_keeps_own_requests_and_hides_unseen_before_after_dept_move_and_narrowing(monkeypatch):
+    """검토 6 P2: FIN 부서장이 낸 출처 없는 B/FIN 새 개념 요청과 수정 요청은 부서 이동 · 개념 열람 값 축소 뒤에도
+    내 요청 목록에서 커서 계약대로 유지되며 보낸 값(values)은 남고 볼 수 없는 과거 개념 글(before)만 가림."""
+    monkeypatch.setitem(CONTEXTS, "fin_moved", _ctx("DEPT_MANAGER", "HR"))
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            await owner.execute(ADD_CONCEPT, "CON-MINE-FINB", "재무전용어", "B", ["FIN"], None)
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                r_new = await client.post(
+                    REQUESTS,
+                    json=_create("CON-MINE-NEW", "재무새용어", security_level="B", allowed_depts=["FIN"]),
+                    headers=FIN,
+                )
+                assert r_new.status_code == 201, r_new.text
+                r_upd = await client.post(
+                    REQUESTS,
+                    json={"op": "update", "concept_id": "CON-MINE-FINB", "values": {"description": "내가 보낸 수정안"}, "reason": "수정"},
+                    headers=FIN,
+                )
+                assert r_upd.status_code == 201, r_upd.text
+                r_rev = await client.post(
+                    REQUESTS,
+                    json={"op": "revoke", "concept_id": "CON-T-REL", "reason": "회수"},
+                    headers=FIN,
+                )
+                assert r_rev.status_code == 201, r_rev.text
+                t_new, t_upd, t_rev = r_new.json()["task_id"], r_upd.json()["task_id"], r_rev.json()["task_id"]
+
+                # 요청자가 HR 로 이동하고 CON-MINE-FINB 는 LGL 전용으로 축소
+                await owner.execute(SET_CONCEPT, "CON-MINE-FINB", "B", ["LGL"])
+
+                # 커서 페이지네이션(limit=2)으로 끝까지 읽어도 3건 모두 유지
+                pages, items, cursor = [], {}, None
+                while True:
+                    res = await client.get(
+                        f"{REQUESTS}/mine",
+                        params={"limit": 2} | ({"cursor": cursor} if cursor else {}),
+                        headers=_as("fin_moved"),
+                    )
+                    assert res.status_code == 200, res.text
+                    assert "원래 설명" not in res.text
+                    body = res.json()
+                    pages.append([x["task_id"] for x in body["requests"]])
+                    for x in body["requests"]:
+                        items[x["task_id"]] = x
+                    if (cursor := body["next_cursor"]) is None:
+                        break
+                assert [len(p) for p in pages] == [2, 1] and sum(pages, []) == [t_rev, t_upd, t_new]
+                assert items[t_new]["payload"]["values"]["canonical_term"] == "재무새용어"
+                assert items[t_upd]["payload"]["values"]["description"] == "내가 보낸 수정안"
+                assert "before" not in items[t_upd]["payload"]
+                assert items[t_rev]["payload"]["before"] == {"status": "approved"}
+
+                # 관리자 후보 목록(HR ADMIN)에서는 여전히 B/FIN 새 개념 · B/LGL 수정 후보 모두 숨김
+                adm_ids = {x["task_id"] for x in (await client.get(TASKS, headers=_as("admin_hr"))).json()["candidates"]}
+                assert t_new not in adm_ids and t_upd not in adm_ids and t_rev in adm_ids
 
     asyncio.run(run())

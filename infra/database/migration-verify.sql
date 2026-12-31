@@ -531,6 +531,16 @@ BEGIN
     ) THEN
         RAISE EXCEPTION '20261220_01 intake scope contract mismatch';
     END IF;
+    IF '20261227_06' = ANY(applied) AND (
+        NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid=to_regclass('public.pipeline_job')
+            AND conname='chk_pipeline_job_accepted_basis' AND contype='c' AND convalidated)
+        OR (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('public.pipeline_job')
+            AND NOT attisdropped AND NOT attnotnull AND attacl IS NULL
+            AND (attname,format_type(atttypid,atttypmod)) IN
+                (('accepted_role','character varying(32)'),('accepted_doc_type','character varying(32)'))) <> 2
+    ) THEN
+        RAISE EXCEPTION '20261227_06 intake basis contract mismatch';
+    END IF;
 END;
 $verify$;
 

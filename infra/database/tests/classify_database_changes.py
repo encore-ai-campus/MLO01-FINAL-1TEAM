@@ -9,12 +9,13 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".github/scripts"))
 import ci_diff
+from classify_changes import REGISTRATION_INPUTS
 
 
 ZERO_SHA = "0" * 40
 ADMIN_DIR = "infra/rehearsal/first_admin/"
 ADMIN_FILES = ("candidate.py", "exercise.py", "lifecycle.py", "exercise_lifecycle.py",
-               "exercise_demo.py", "personnel.py", "exercise_personnel.py")
+               "exercise_demo.py", "personnel.py", "exercise_personnel.py", "exercise_reviewed.py")
 LOCAL_SQL = "infra/database/migrations/v2.1/20261223_04_local_auth.sql"
 ADMIN_IMPORTS = {"apps/rag_shared/audit.py", "apps/rag_shared/errors.py", "apps/rag_shared/sql.py"}
 
@@ -66,7 +67,7 @@ def database_input(path):
         return False
     if path in {"apps/ui/main.py", "apps/rag_shared/db_contract_v24.py", "apps/rag_shared/image_db.py"}:
         return True
-    if path.startswith(("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
+    if path.startswith((*REGISTRATION_INPUTS, "apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
                         "infra/reverse-proxy/web01-local-auth", "infra/reverse-proxy/web02-local-auth",
                         "infra/reverse-proxy/app01-web02-local-auth",
                         "apps/ui/static/login/", "apps/ui/templates/",
@@ -87,6 +88,7 @@ def database_input(path):
 # Neither the legacy shadow restore nor the pinned v2.1 worktrees load these
 # current service files. Still run versioned migrations, including LOCAL.
 CURRENT_AUTH = (
+    *REGISTRATION_INPUTS,
     "apps/rag_api/auth/", "apps/rag_shared/auth_context.py", "apps/ui/main.py",
     "apps/ui/templates/", "apps/ui/static/login/", "apps/ui/static/js/ui.js",
     "apps/ui/api_client.py", "apps/rag_api/adapters/rest/public.py",
@@ -100,7 +102,8 @@ def classify(paths, *, allow_scoped=False, first_admin=False, current_pr=False):
     if not inputs and not first_admin:
         return "none"
     if allow_scoped and current_pr and inputs and all(
-        p.startswith(CURRENT_AUTH + ("tests/integration/",)) for p in inputs
+        p == "apps/rag_pipeline/auth.py" or p.startswith(CURRENT_AUTH + ("tests/integration/",))
+        for p in inputs
     ):
         return "versioned"
     if allow_scoped and all(p in VERSIONED_FILES or p.startswith(VERSIONED_PREFIXES) for p in inputs):

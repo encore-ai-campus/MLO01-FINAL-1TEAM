@@ -20,25 +20,26 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 from starlette.datastructures import FormData
+from starlette.exceptions import HTTPException
 
 from rag_pipeline.config import DEFAULT_S3_IO_TIMEOUT_S, DEFAULT_SSE_POLL_S
 from rag_pipeline.convert.guides import ERRORS_TEXT
 from rag_pipeline.document_lookup import DocInfo, pg_lookup, pg_previous  # noqa: F401
 from rag_pipeline.intake_store import (HEADER_TEXT_KEYS, Job, PgIntake, Reservation, S3_IO_TIMEOUT_S, TRANSIENT,
                                        normalize_warning_codes)
+from rag_pipeline.job_without_document import without_document
 from rag_pipeline.settings_snapshot import request_pipe_departments
 from rag_pipeline.storage import StorageError, UploadReservation, VersionRef, original_key
 from rag_pipeline.upload_file import read_upload, upload_format
 from rag_shared import audit
-from rag_shared.auth_context import AuthContext, require_active
+from rag_shared.auth_context import AuthContext, current_auth_context, repin_settings_snapshot, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import ACCOUNT_403, NOT_ALLOWED, ApiError, ErrorDetail, error_responses
-from rag_shared.policy import ADMIN
-from rag_shared.policy.document_view import Reader, can_view
+from rag_shared.policy.document_view import Reader, can_view, can_view_doc_and_version
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
 from rag_shared.policy.who import has_role
-from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
+from rag_shared.policy_settings import DEFAULTS, request_features, request_policy, request_reader
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.processing import read_source
@@ -80,7 +81,8 @@ class Accepted(BaseModel):
 class JobView(BaseModel):
     """Job.view() 와 같은 필드 · 순서. trace_id 는 그 작업을 접수한 요청의 값(DB 열은 null 을 허용)."""
     job_id: str
-    doc_id: str
+    doc_id: str | None = Field(description="그 문서를 볼 수 없는 사람에게는 null. 그때는 `doc_version` · `version_id` 도 null, `warnings` 는 빈 배열이고, "
+                                           "`errors` 는 시스템 장애와 파일 처리의 코드만 그대로 두고 나머지는 `DATA:HIDDEN` 하나로 냄")
     status: Literal["accepted", "processing", "published", "pending_review", "rejected", "skipped", "failed"]
     doc_version: str | None
     version_id: str | None
@@ -170,7 +172,7 @@ def _check_access(
     now = existing if mode == "new_version" else None
     if mode == "new_version" and now is None:
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", "not_found")
-    level = now.security_level if now is not None and meta.get("security_level") in (None, "") else security_level(meta)
+    level = security_level(meta, now and now.security_level)
     answer = evaluate_upload(policy, granted(who, policy.rules), {**meta, "security_level": level}, now and asdict(now))
     if answer.hidden:  # 없는 문서와 같은 답. 까닭은 감사에만
         raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", answer.refused)
@@ -337,7 +339,8 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     source_type = SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
     reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope,
-                              source_format=source_format)
+                              source_format=source_format, accepted_role=ctx.role.lower(),
+                              accepted_doc_type=existing.doc_type if mode == "new_version" else None)
     job = None
     try:
         async with intake.upload_session(job_id) as session:
@@ -377,38 +380,70 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
             "warnings": job.warnings, "trace_id": tid}
 
 
-async def _own_job(job_id: str, request: Request, ctx: Uploader) -> Job:
-    """의존성이라 SSE 가 시작되기 전에 404 를 냄."""
+async def _job_viewer(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
+    """작업을 읽기 전의 문: 올릴 수 있거나 `view_uploads` 를 받은 사람. 작업이 있는지와 상관없이 같은 403."""
+    return ctx if request_features(request, ctx).may("view_uploads") else await _uploader(request, ctx)
+
+
+JobViewer = Annotated[AuthContext, Depends(_job_viewer)]
+
+
+def _can_see_job(who: Reader, doc: DocInfo | None, job: Job) -> bool:
+    """작업의 문서 정보를 열어 줄지: 생성된 판이 있으면 문서와 판 머리말을 둘 다 볼 수 있어야 함."""
+    if doc is None:
+        return False
+    if job.version_id is not None:
+        return can_view_doc_and_version(who.view, asdict(doc), job.version_head)
+    return can_view(who.view, asdict(doc))
+
+
+async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, Any] | None:
+    """진행 상태 본문. 볼 수 없는 작업이면 None. 문서 행은 한 본문에 많아야 한 번만 읽고,
+    반려 사유는 올린 본인이 그 문서와 반려 판 머리말을 지금도 둘 다 볼 수 있을 때만 읽음(업로드 명세 4.1)."""
+    uid = str(ctx.user_id)
+    is_uploader = job.uploader == uid
+    if is_uploader or has_role(ctx):
+        view = job.view(uid)
+        if is_uploader and job.status == "rejected":
+            doc = await request.app.state.lookup_doc(job.doc_id)
+            visible = doc is not None and can_view_doc_and_version(request_reader(request, ctx).view, asdict(doc), job.version_head)
+            view["reject_reason"] = await request.app.state.intake.reject_reason(job) if visible else None
+        return view
+    depts = request_features(request, ctx).depts("view_uploads")
+    if not depts:
+        return None
+    doc = await request.app.state.lookup_doc(job.doc_id)
+    owner = doc.dept_owner if doc else None
+    if depts != "all" and owner not in depts:
+        return None
+    view = job.view(uid)
+    return view if _can_see_job(request_reader(request, ctx), doc, job) else without_document(view)
+
+
+async def _opened_job(job_id: str, request: Request, ctx: JobViewer) -> tuple[Job, dict[str, Any]]:
+    """작업과 그 첫 본문. 의존성이라 SSE 가 시작되기 전에 404 를 냄. 볼 수 없는 작업은 없는 작업과 같은 답."""
     job = await request.app.state.intake.get(job_id)
-    if not job or (not has_role(ctx, (ADMIN,)) and job.uploader != str(ctx.user_id)):  # 남의 작업은 없는 것과 같음
+    view = job and await _job_view(request, ctx, job)
+    if not view:
         raise ApiError(404, "NOT_FOUND", "없는 작업입니다.")
-    return job
+    return job, view
 
 
-OwnJob = Annotated[Job, Depends(_own_job)]
-
-
-async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, Any]:
-    """진행 상태 본문. 반려 사유는 문서를 지금도 볼 수 있을 때만(22차 3-1): 부서를 옮겼거나 문서의 열람 값이 바뀌었으면 뺌.
-    반려된 판이 있으면 문서 행도 있음(외래 키). 그래도 문서를 못 찾으면 볼 수 없는 것으로 봄."""
-    view = job.view(str(ctx.user_id))
-    if view["reject_reason"] is not None and not _can_see(request_reader(request, ctx), await request.app.state.lookup_doc(job.doc_id)):
-        view["reject_reason"] = None
-    return view
+OpenedJob = Annotated[tuple[Job, dict[str, Any]], Depends(_opened_job)]
 
 
 JOB_ERRORS = error_responses({  # 경로 인자(job_id 문자열)뿐이라 422 는 나올 수 없음(FastAPI 가 넣는 기본 422 는 main.create_app 에서 뺌)
     401: None,
     403: "ROLE_REQUIRED · " + ACCOUNT_403,
-    404: "NOT_FOUND: 없는 job_id, 남의 job_id, 작업 결과 보관 기간(기본 90일, 회사 설정)이 지난 job_id",
+    404: "NOT_FOUND: 없는 job_id, 볼 수 없는 남의 job_id, 작업 결과 보관 기간(기본 90일, 회사 설정)이 지난 job_id",
     500: None, 503: None})
 JOB_EVENTS_PATH = "/admin/v1/ingestion/uploads/{job_id}/events"
 JOB_PATHS = ("/admin/v1/ingestion/uploads/{job_id}", JOB_EVENTS_PATH)
 
 
 @router.get("/{job_id}", summary="진행 상태 조회(폴링)", responses=JOB_ERRORS)
-async def job_status(job: OwnJob, request: Request, ctx: Uploader) -> JobView:
-    return await _job_view(request, ctx, job)
+async def job_status(opened: OpenedJob) -> JobView:
+    return opened[1]
 
 
 # OpenAPI 3.1 확장에 표시할 SSE 한 건의 모양. data 는 조회(4.1)와 같은 본문의 JSON
@@ -417,20 +452,29 @@ SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
     "data": {"type": "string", "contentMediaType": "application/json", "contentSchema": {"$ref": "#/components/schemas/JobView"}}}}
 
 
+async def _next_event(job_id: str, request: Request) -> tuple[Job, dict[str, Any]] | None:
+    """열린 SSE 의 다음 이벤트: 설정 스냅샷 재고정 → 폴링과 같은 계정 · 권한 관문 → `_opened_job`. 막히거나 사라지면 None."""
+    repin_settings_snapshot(request)
+    try:
+        ctx = await _job_viewer(request, await require_active(await current_auth_context(request)))
+        return await _opened_job(job_id, request, ctx)
+    except (ApiError, HTTPException):
+        return None
+
+
 @router.get("/{job_id}/events", response_class=EventSourceResponse, summary="진행 상태 이벤트(SSE)", responses={
     200: {"description": "상태가 바뀔 때마다 `event: status` 와 접수 경고를 포함한 진행 상태 본문(`data:`). 끝 상태를 보낸 뒤 닫음",
           "content": {"text/event-stream": {"schema": _TEXT, "x-sse-event-schema": SSE_ITEM}},
           "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-cache"}},
                       "X-Accel-Buffering": {"schema": {"type": "string", "const": "no"}}}},
-    # 오류는 스트림을 열기 전에 JSON 으로 나감(의존성 _own_job). 모델을 주면 이 라우트의 text/event-stream 으로 적혀 직접 씀
+    # 오류는 스트림을 열기 전에 JSON 으로 나감(의존성 _opened_job). 모델을 주면 이 라우트의 text/event-stream 으로 적혀 직접 씀
     **{k: {**{f: v[f] for f in ("description", "headers") if f in v},
            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorBody"}}}} for k, v in JOB_ERRORS.items()}})
-async def job_events(job: OwnJob, request: Request, ctx: Uploader) -> AsyncIterator[ServerSentEvent]:
-    """상태가 바뀔 때마다 `event: status`(본문은 조회와 같음), 끝 상태를 보내면 닫음.
+async def job_events(opened: OpenedJob, request: Request) -> AsyncIterator[ServerSentEvent]:
+    """상태가 바뀔 때마다 `event: status`(본문은 조회와 같음), 끝 상태를 보내거나 그 사이 작업을 볼 수 없게 되면 닫음.
     ponytail: 작업을 1초마다 다시 봄. 처리 작업이 다른 프로세스가 되어도(회신 뒤) 같은 조회로 됨."""
-    last = None
-    while True:
-        view = await _job_view(request, ctx, job)
+    (job, view), last = opened, None
+    while view:
         if view != last:
             yield ServerSentEvent(event="status", data=view)
             last = view
@@ -439,4 +483,7 @@ async def job_events(job: OwnJob, request: Request, ctx: Uploader) -> AsyncItera
         cfg = getattr(request.app.state, "cfg", None)
         poll_s = POLL_S if POLL_S != DEFAULT_SSE_POLL_S else getattr(cfg, "sse_poll_s", POLL_S)
         await asyncio.sleep(poll_s)
-        job = await request.app.state.intake.get(job.job_id) or job
+        nxt = await _next_event(job.job_id, request)
+        if nxt is None:
+            return
+        job, view = nxt

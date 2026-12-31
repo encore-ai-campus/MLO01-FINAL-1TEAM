@@ -77,6 +77,9 @@ def install(app: FastAPI) -> None:
             or not dsn.hostname or not dsn.path.strip("/")):
         raise RuntimeError("Invalid AUTH_PUBLIC_ORIGIN, AUTH_HMAC_KEY or AUTH_DATABASE_URL")
 
+    from rag_api.auth.pack_reauth import PackGrants
+
+    app.state.pack_grants = PackGrants()
     app.state.login_origin = origin_value
     app.state.login_hmac_key = secret
     app.state.login_database_url = database_url

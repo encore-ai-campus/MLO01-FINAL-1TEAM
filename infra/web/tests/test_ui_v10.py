@@ -452,22 +452,25 @@ class UiV10ProductionTests(unittest.TestCase):
         # 3. Dept Manager: extended nav disabled on default dev, unsaved fields disabled + Screen 16 sections rendered
         mgr = {"Cookie": f"{SESSION_COOKIE}=dept_manager"}
         mgr_reg = client.get("/account-registration/team", headers=mgr)
-        self.assertIn('id="reg-title" disabled', mgr_reg.text)
-        self.assertIn('disabled title="백엔드 입사일 저장 필드 연동 예정"', mgr_reg.text)
+        self.assertIn("팀원 계정 신청", mgr_reg.text)
+        self.assertNotIn('id="reg-title"', mgr_reg.text)
+        self.assertNotIn('action="/account-registration/team"', mgr_reg.text)
         self.assertIn('class="subtab-btn is-disabled"', mgr_reg.text)
-        self.assertIn("소속 부서 구성원 목록", mgr_reg.text)
 
         # 4. Admin: account review and read-only settings remain visible.
         adm = {"Cookie": f"{SESSION_COOKIE}=admin"}
         adm_reg = client.get("/account-registration/admin", headers=adm)
-        self.assertIn('id="account-reject-modal"', adm_reg.text)
-        self.assertIn('disabled title="계정 거절·차단 API 미구현"', adm_reg.text)
-        self.assertIn("전사 임직원 계정 현황", adm_reg.text)
+        self.assertIn("계정 관리", adm_reg.text)
+        self.assertNotIn('data-account-action=', adm_reg.text)
+        self.assertNotIn('workspace=accounts', adm_reg.text)
         adm_set = client.get("/ui/admin/settings", headers=adm)
-        self.assertIn("서버 재인증 연동 후 변경할 수 있습니다", adm_set.text)
+        self.assertIn("현재 업무 팩 설정은 조회만 가능합니다", adm_set.text)
         self.assertNotIn('id="settings-gate-form"', adm_set.text)
         self.assertNotIn('id="pack-switch-form"', adm_set.text)
-        self.assertIn("부서 활성 상태 관리", adm_set.text)
+        self.assertIn("부서 목록", adm_set.text)
+        directory = adm_set.text.split('<section id="department-list"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("활성 상태 미연동", directory)
+        self.assertNotIn('is-success">활성</span>', directory)
 
     def test_markdown_markers_and_nested_sidebar_subtabs(self):
         def handle(request):
@@ -739,18 +742,20 @@ class UiV10ProductionTests(unittest.TestCase):
             return httpx.Response(200, json=packs)
 
         client = self.make_client(app)
-        for fields, expected in (
-            ({}, "조회 대기 (APP: - / PIPE: -)"),
-            ({"status": "pending", "sync_details": None}, "pending (APP: - / PIPE: -)"),
-            ({"sync_details": {"app": "synced"}}, "조회 대기 (APP: synced / PIPE: -)"),
+        for fields, app_state, pipe_state in (
+            ({}, "확인 필요", "확인 필요"),
+            ({"status": "pending", "sync_details": None}, "확인 필요", "확인 필요"),
+            ({"sync_details": {"app": "synced"}}, "반영 완료", "확인 필요"),
             ({"status": "pending", "sync_details": {"app": "synced", "pipe": "stale"}},
-             "pending (APP: synced / PIPE: stale)"),
+             "반영 완료", "최신 상태 아님"),
         ):
             with self.subTest(fields=fields), patch.dict(packs, fields):
                 page = client.get("/ui/admin/settings", headers={"Cookie": f"{SESSION_COOKIE}=admin"})
                 self.assertEqual(page.status_code, 200)
                 self.assertIn("it_service", page.text)
-                self.assertIn(expected, page.text)
+                self.assertIn(f"<span>APP</span><strong>{app_state}</strong>", page.text)
+                self.assertIn(f"<span>PIPE</span><strong>{pipe_state}</strong>", page.text)
+                self.assertIn('status-dot is-warning">it_service</span>', page.text)
 
     def test_revision_requires_enabled_and_available_document_detail(self):
         details = []

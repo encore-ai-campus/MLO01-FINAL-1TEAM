@@ -1,4 +1,5 @@
 """서버의 지표: 실제 앱에서 그 일이 일어나면 늘고, 아무 일도 없으면 그대로이고, 고장 나도 답이 같음. 번호 · 사람 · 글은 없음."""
+import asyncio
 import json
 import re
 import socket
@@ -202,6 +203,30 @@ def test_waiting_for_an_llm_place_is_timed(app_account, monkeypatch):
         app_account(run, llm=LLMClient)
 
 
+@pytest.mark.parametrize("saved", [True, False])
+def test_the_time_of_an_answer_includes_saving_its_record(app_account, monkeypatch, saved):
+    """저장이 응답 앞이라 사용자는 그만큼 더 기다림. 답변 기록의 `ms.total` 은 답을 만든 시간 그대로."""
+    save, made = trail_store._save, []
+
+    async def slow(conn, versions, trail, asked):
+        made.append(trail.ms["total"] / 1000)
+        await asyncio.sleep(0.5)
+        if not saved:
+            raise OSError
+        await save(conn, versions, trail, asked)
+    monkeypatch.setattr(trail_store, "_save", slow)
+    spent = lambda: metrics.QA_SECONDS._sum.get()
+
+    async def run(client, conn):
+        before = spent()
+        response = await client.post("/api/v1/qa/answers", json={"question": QUESTION}, headers=headers(LOGIN["fin"]))
+        assert response.status_code == (200 if saved else 503)
+        assert spent() - before >= made[0] + 0.49
+        if saved:
+            assert await conn.fetchval("SELECT (run->'ms'->>'total')::int FROM answer_run") == round(made[0] * 1000)
+    app_account(run)
+
+
 def test_an_answer_is_recorded_before_it_is_counted(app_account, monkeypatch):
     async def run(client, conn):
         def broken(*args):
@@ -211,6 +236,23 @@ def test_an_answer_is_recorded_before_it_is_counted(app_account, monkeypatch):
         await drain()
         assert await conn.fetchval("SELECT count(*) FROM answer_run") == 1
     app_account(run)
+
+
+@pytest.mark.parametrize("llm, more", [
+    ({"reply": lambda ids: {"status": "insufficient", "answer": []}}, {}),
+    ({"error": "LLM_TIMEOUT"}, {("rag_qa_fallback_total", "LLM_TIMEOUT"): 1})], ids=["insufficient", "fallback"])
+def test_an_answer_that_could_not_be_recorded_is_not_counted_as_given(app_account, monkeypatch, llm, more):
+    """기록을 못 써 503 이면 답하지 않은 것. LLM 의 실패는 그대로 셈."""
+    async def run(client, conn):
+        async def fail(*args):
+            raise OSError
+        monkeypatch.setattr(trail_store, "_save", fail)
+
+        async def act():
+            assert (await client.post("/api/v1/qa/answers", json={"question": QUESTION}, headers=headers(LOGIN["fin"]))).status_code == 503
+        assert without_stages(await grown(client, act)) == {
+            ("rag_qa_latency_seconds_count",): 1, ("rag_embed_latency_seconds_count",): 1, ("rag_audit_write_failures_total", "qa_answer"): 1} | more
+    app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(cfg=cfg, **llm))
 
 
 def test_feedback_is_counted_by_type(app_account):
@@ -260,7 +302,7 @@ async def report(client, answer_trace_id) -> None:
     assert (await client.post("/api/v1/feedback", json=body, headers=headers(LOGIN["fin"]))).status_code == 201
 
 
-def test_a_report_that_cannot_be_linked_is_counted(app_account, monkeypatch):
+def test_a_report_turned_away_because_it_cannot_be_linked_is_counted(app_account, monkeypatch):
     async def run(client, conn):
         answered = (await ask(client))["trace_id"]
         await drain()
@@ -270,8 +312,10 @@ def test_a_report_that_cannot_be_linked_is_counted(app_account, monkeypatch):
         monkeypatch.setattr(trail_store, "got_answer", fail)
 
         async def act():
-            await report(client, answered)
-        assert await grown(client, act) == {("rag_feedback_link_failures_total",): 1, ("rag_feedback_received_total", "error_report"): 1}
+            body = {"feedback_type": "error_report", "question": QUESTION, "answer_trace_id": answered}
+            assert (await client.post("/api/v1/feedback", json=body, headers=headers(LOGIN["fin"]))).status_code == 503
+        assert await grown(client, act) == {("rag_feedback_link_failures_total",): 1}  # 받지 않은 신고는 받은 수에 없음
+        assert await conn.fetchval("SELECT count(*) FROM answer_feedback") == 0
     app_account(run)
 
 

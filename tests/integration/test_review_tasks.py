@@ -43,7 +43,7 @@ def test_a_waiting_version_has_one_open_task_until_it_is_decided_or_replaced(tok
             owner = db.owner
             await _prepare_both(owner)
             app = _make_app(app_pool)
-            app.dependency_overrides[get_auth_context] = lambda: _ctx(ADMIN_UID, "ADMIN", "COMMON")
+            app.dependency_overrides[get_auth_context] = lambda: _ctx(ADMIN_UID, "ADMIN", "FIN")
             task = worker.Worker(pipe, OriginalStore(S3Storage(s3, raw)), CountingEmbedder(), tokenizer)
             reason = "sensitive_dept"
 
@@ -71,7 +71,7 @@ def test_a_waiting_version_has_one_open_task_until_it_is_decided_or_replaced(tok
                 assert await tasks(owner) == [closed, ("v1.1", "FIN", reason, "pending", None, None)]
                 assert await flags(owner) == (True, reason)
 
-                rejected = await client.post(f"{DOCS}/{DOC}/versions/{await vid('v1.1')}/reject", json={"reason": "근거 보완"}, headers=_as("admin"))
+                rejected = await client.post(f"{DOCS}/{DOC}/versions/{await vid('v1.1')}/reject", json={"reason": "근거 보완"}, headers=_as("company_admin"))
                 assert rejected.status_code == 200 and rejected.json()["review_reason"] is None
                 assert (await tasks(owner))[1] == ("v1.1", "FIN", reason, "rejected", ADMIN_UID, "근거 보완")
                 assert await flags(owner) == (False, None)
@@ -83,7 +83,7 @@ def test_a_waiting_version_has_one_open_task_until_it_is_decided_or_replaced(tok
                 assert abandoned.status_code == 200 and "pending" not in [t[3] for t in await tasks(owner)]
 
                 await wait("버린 뒤 다시")
-                approved = await client.post(f"{DOCS}/{DOC}/versions/{await vid('v1.2')}/approve", headers=_as("admin"))
+                approved = await client.post(f"{DOCS}/{DOC}/versions/{await vid('v1.2')}/approve", headers=_as("company_admin"))
                 assert approved.status_code == 202, approved.text
                 await one(task, pipe)
                 assert (await tasks(owner))[2] == ("v1.2", "FIN", reason, "approved", ADMIN_UID, None)

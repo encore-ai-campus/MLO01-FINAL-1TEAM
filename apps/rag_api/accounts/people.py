@@ -8,13 +8,13 @@ from uuid import UUID
 from rag_api.accounts.contracts import AccountItem, AccountListResponse, AccountQuery, AssignableRole
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
-from rag_shared.account_state import approved, deactivated, usable
+from rag_shared.account_state import approved, deactivated
 from rag_shared.audit import EVER, last_account_events
 from rag_shared.current_version import today_kst
 from rag_shared import offboarding
 from rag_shared.policy.who import COMPANY_ADMIN
 from rag_shared.policy_settings import read_policy
-from rag_shared.policy_settings.account_permissions import CHANGE_ROLE, REACTIVATE, SET_END_DATE, AccountAction, AccountPermissions, Reach, reach
+from rag_shared.policy_settings.account_permissions import ACTIONS, CHANGE_ROLE, REACTIVATE, SET_END_DATE, AccountAction, AccountPermissions, Reach, reach
 from rag_shared.policy_settings.offboarding_purge import OffboardingPurge
 from rag_shared.policy_settings.roles import FIRST_ROLES, RolesPolicy
 from rag_shared.sql import Sql, render
@@ -25,7 +25,7 @@ BY_STATUS: dict[str, tuple[Callable[[str], str], tuple[AccountAction, ...]]] = {
     "INACTIVE": (deactivated, (REACTIVATE,)),
 }
 COLUMNS = "u.user_id, u.name, u.dept_code, u.extra_depts, u.role, u.status, u.access_end_date"
-CHIEFS_SQL = f"SELECT count(*) FROM user_account u WHERE u.role = $1 AND {usable('u')}"
+CHIEFS_SQL = "SELECT count(*) FROM user_account u WHERE u.role = $1"  # 상태와 무관하게 셈: 전사 관리자가 잠기거나 만료돼도 시스템 관리자가 새로 앉히지 못하게
 LIST_SQL = f"""
 SELECT {COLUMNS} FROM user_account u WHERE {{where}}
 ORDER BY u.name, u.user_id LIMIT {{fetch_size}}
@@ -46,8 +46,21 @@ def not_allowed() -> ApiError:
 
 
 async def count_chiefs(conn) -> int:
-    """지금 쓸 수 있는 전사 관리자의 수."""
+    """상태와 관계없이 센 전사 관리자 계정의 수."""
     return await conn.fetchval(CHIEFS_SQL, COMPANY_ADMIN.lower())
+
+
+async def can_change_roles(pool, ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions) -> bool:
+    """화면 메뉴의 계정 관리 가능 여부: 기본 규칙이나 전사 관리자 역할만으로 정해지면 DB 를 보지 않고,
+    첫 전사 관리자 한 명 길일 때만 상태 무관 전사 관리자 수로 `reach` 를 계산."""
+    if reach(ctx, roles, rules, chiefs=1).take(*ACTIONS):
+        return True
+    if not reach(ctx, roles, rules, chiefs=0).take(*ACTIONS):
+        return False
+    if pool is None:
+        return True
+    async with pool.acquire() as conn:
+        return bool(reach(ctx, roles, rules, chiefs=await count_chiefs(conn)).take(*ACTIONS))
 
 
 @dataclass(frozen=True)

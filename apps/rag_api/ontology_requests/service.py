@@ -28,12 +28,12 @@ from rag_api.ontology_requests.contracts import (
 )
 from rag_api.settings import ontology_admin
 from rag_api.settings.ontology_admin import WHOLE_DEPTS, Edit, _acl, _concepts, _pii
-from rag_api.settings.ontology_candidates import _shown, found_task, next_page, read_candidates
+from rag_api.settings.ontology_candidates import _shown, found_task, next_page, own_candidates
 from rag_shared.concept_access import concept_in_view
 from rag_shared.concept_candidates import TASK_TYPES, candidate_key, request_scope
 from rag_shared.concept_input import cleaned, invalid
 from rag_shared.errors import ApiError
-from rag_shared.policy.document_view import Reader, view_sql
+from rag_shared.policy.document_view import Reader
 from rag_shared.sql import Sql
 
 ORIGIN = "dept_manager"
@@ -53,15 +53,22 @@ def _check_own_acl(level: str, depts: list[str] | None, dept: str) -> None:
         raise invalid("allowed_depts", "부서 한정(B) 개념은 자기 부서만 열람 부서로 요청할 수 있습니다.")
 
 
-def _own_docs_sql(who: Reader) -> Sql:
-    """자기가 낸 요청을 가릴 문서 `d`: 못 보는 A급만. 글은 자기가 쓴 것이고, 옛 값은 `_mine` 이 따로 거름."""
-    return view_sql(who.view.any_dept(), "d")
+def _scope_visible(who: Reader, payload) -> bool:
+    scope = payload.get("scope") if isinstance(payload, dict) else None
+    if not isinstance(scope, dict):
+        return True
+    level, depts = scope.get("security_level"), scope.get("allowed_depts")
+    if not isinstance(level, str) or not isinstance(depts, list):
+        return True
+    return concept_in_view(who.view, level, depts, scope.get("source_doc_type"))
 
 
 def _mine(who: Reader, task: dict) -> dict:
-    """내 요청 한 줄. 요청 때 적어 둔 개념의 옛 값(`before`)은 그 개념을 지금 볼 수 있을 때만. 자기가 써낸 값(`values`)은 그대로."""
-    shown, level = _shown(task), task["concept_level"]
-    if level is None or not concept_in_view(who.view, level, task["concept_depts"], task["source_doc_type"]):
+    """내 요청 한 줄. 요청 때 적어 둔 개념의 옛 값(`before`)은 그 개념의 지금 · 당시 범위를 모두 볼 수 있을 때만. 자기가 써낸 값(`values`)은 그대로."""
+    raw = task["payload"]
+    shown, level = _shown(task, who), task["concept_level"]
+    can_now = level is not None and concept_in_view(who.view, level, task["concept_depts"], task["source_doc_type"])
+    if not (can_now and _scope_visible(who, raw)):
         shown["payload"].pop("before", None)
     return shown
 
@@ -108,17 +115,17 @@ async def submit(edit: Edit, body: ChangeRequest) -> CandidateResponse:
                                           json.dumps(payload, ensure_ascii=False))
         except asyncpg.UniqueViolationError:
             raise _conflict("REQUEST_PENDING", "같은 대상의 처리 대기 요청이 있습니다.") from None
-        row = found_task(await read_candidates(conn, _own_docs_sql(edit.who), Sql("AND t.task_id = $?", (task_id,)), Sql("")))  # 그 사이 출처가 숨길 문서가 됐으면 404, 행도 되돌림
+        row = found_task(await own_candidates(conn, edit.who, Sql("AND t.task_id = $?", (task_id,)), Sql("")))  # 그 사이 출처가 숨길 문서가 됐으면 404, 행도 되돌림
     return CandidateResponse(**_mine(edit.who, row), warnings=[*dict.fromkeys(warnings + more)], trace_id=edit.trace_id)
 
 
 async def mine(pool, query: MineQuery, who: Reader, trace_id: str) -> MineResponse:
-    """내 요청(최근 순 열쇠 커서). 사전 후보 목록과 같은 조회라 소속 밖 A급 출처의 요청은 `LIMIT` 앞에서 빠짐."""
+    """내 요청(최근 순 열쇠 커서). 출처 문서 숨김만 `LIMIT` 앞에서 걸고, 본인이 보낸 요청의 상태 · 값은 유지(볼 수 없는 `before` 만 가림)."""
     filters = Sql("AND t.target_type = $? AND t.payload_json->>'requested_by' = $?", (TARGET_TYPE, str(who.ctx.user_id)))
     if key := page_key(query.cursor, query.page()):
         filters += Sql(" AND (t.created_at, t.task_id) < ($?, $?)", key)
     async with pool.acquire() as conn:
-        rows = await read_candidates(conn, _own_docs_sql(who), filters, Sql("ORDER BY t.created_at DESC, t.task_id DESC LIMIT $?", (query.limit + 1,)))
+        rows = await own_candidates(conn, who, filters, Sql("ORDER BY t.created_at DESC, t.task_id DESC LIMIT $?", (query.limit + 1,)))
     page, cursor = next_page(query, rows)
     return MineResponse(requests=[Candidate(**_mine(who, r)) for r in page], next_cursor=cursor, trace_id=trace_id)
 
