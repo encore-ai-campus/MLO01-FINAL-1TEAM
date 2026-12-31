@@ -164,8 +164,13 @@ def test_a_pack_document_equals_the_uploaded_one(tmp_path):
 
     async def uploaded():
         async with database() as bench, role_pool(bench.db, "rag_pipeline", max_size=3) as pool:
+            await bench.owner.execute(
+                "INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_review_permissions', $1::jsonb)"
+                " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
+                MANAGER_PUBLISHES.model_dump_json(),
+            )
             await upload(pool, store := MemoryOriginalStore(), text, A)
-            assert await run_all(pool, Worker(pool, store, CountingEmbedder(), TOKENIZER, upload_review_policy=MANAGER_PUBLISHES)) == 1
+            assert await run_all(pool, Worker(pool, store, CountingEmbedder(), TOKENIZER)) == 1
             return await rows(bench)
 
     async def packed():
