@@ -12,6 +12,10 @@ WRITE = re.compile(rf"(?:applications|accounts/department-head|accounts/me/passw
                    rf"applications/{ID}/(?:approve|reject|cancel)|accounts/{ID}/(?:lock|unlock|deactivate))")
 
 
+HIRE_READ = re.compile(rf"(?:hires(?:/context|/me|/{ID}(?:/hr)?)?|notifications)")
+HIRE_WRITE = re.compile(rf"(?:hires(?:/preview|/{ID}/hr)?|notifications/{ID}/read)")
+
+
 def install(web):
     if not web.state.login_required or not web.state.local_login_enabled:
         raise RuntimeError("Protected LOCAL WEB required")
@@ -19,7 +23,8 @@ def install(web):
     @web.api_route("/ui/account-api/{path:path}", methods=["GET", "POST"], name="ui-account-api")
     async def gateway(path: str, request: Request):
         write = request.method == "POST"
-        if not (WRITE if write else READ).fullmatch(path):
+        paths = (WRITE, HIRE_WRITE) if write else (READ, HIRE_READ)
+        if not any(pattern.fullmatch(path) for pattern in paths):
             raise ApiFailure(404, "NOT_FOUND", "경로를 확인하세요.")
         if request.headers.get("authorization") or not getattr(request.state, "account", None):
             raise ApiFailure(403, "FORBIDDEN", "웹 세션이 필요합니다.")
@@ -38,10 +43,15 @@ def install(web):
             options.update(content=bytes(body), origin=web.state.public_origin)
         elif request.url.query:
             options.update(params={"query": request.query_params["query"]})
-        status = 201 if write and path in ("applications", "accounts/department-head") else 200
+        status = 201 if write and path in ("hires", "applications", "accounts/department-head") else 200
         data = await call(request, request.method, "/api/v1/auth/" + path,
                           deadline=15, success_status=status, **options)
-        if write and (not data.get("status") or data.keys() - {"id", "status"}):
+        keys = {"id", "status"}
+        if path in ("hires", "hires/preview"):
+            keys.update(("activation_date", "login_id"))
+        elif path.endswith("/hr"):
+            keys.update(("version", "action"))
+        if write and (not data.get("status") or data.keys() - keys):
             raise invalid_response()
         response = JSONResponse(data, status_code=status)
         if path == "accounts/me/password":

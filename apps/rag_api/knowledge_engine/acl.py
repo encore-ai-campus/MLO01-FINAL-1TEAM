@@ -25,6 +25,8 @@ def visible_set(ctx: AuthContext) -> list[str] | None:
     if ctx.principal_type == "system":
         return ["PUBLIC", "ALL_EMP"]
     if ctx.principal_type == "user" and ctx.status == "ACTIVE":
+        if ctx.role == "ADMIN" and ctx.system_admin:
+            return list(dict.fromkeys(["PUBLIC", "ALL_EMP", *ctx.extra_depts]))
         if ctx.role == "ADMIN":
             return None
         depts = [d for d in (ctx.dept_code, *ctx.extra_depts) if d]
@@ -196,6 +198,6 @@ def denied_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "
 
 def hidden_predicate(ctx: AuthContext, packs: list[str], today: date, d: str = "d", v: str = "v") -> Sql | None:
     """존재 공개 안내(설계 §3): 볼 수 없는 문서. 안내는 user·ACTIVE·비ADMIN 에게만 하므로 그 밖은 None."""
-    if not (ctx.principal_type == "user" and ctx.status == "ACTIVE"):
+    if ctx.system_admin or not (ctx.principal_type == "user" and ctx.status == "ACTIVE"):
         return None
     return denied_predicate(ctx, packs, today, d, v)

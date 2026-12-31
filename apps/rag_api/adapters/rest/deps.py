@@ -98,6 +98,8 @@ def require_feature(feature: str):
 
 def doc_access(request: Request, ctx: AuthContext) -> Access:
     """문서 관리를 부른 사람과 그 사람에게 맞는 회사 규칙."""
+    if ctx.system_admin:
+        raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
     policy = upload_review_policy(request)
     return Access(ctx, manage=granted(ctx, request_policy(request, "document_permissions").rules), review=granted(ctx, policy.review_rules),
                   review_policy=policy, trace_id=trace_id(request), ip=client_ip(request))

@@ -238,6 +238,8 @@ async def transition(c, ctl, actor, target, action):
 
 async def operate(c, ctl, actor, request, path):
     admin = actor["role"] in ACCOUNT_POLICY.administration
+    if getattr(request.app.state, "direct_hires", None):
+        allowed(not path.startswith("applications") and (admin or path != "accounts/candidates"))
     change = path == "accounts/me/password"
     allowed(change or actor["role"] in ACCOUNT_POLICY.managers)
     if request.method == "GET":
