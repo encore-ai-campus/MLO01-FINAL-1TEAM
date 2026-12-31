@@ -231,7 +231,7 @@ async def get_version_diff(
     *,
     today: date | None = None,
 ) -> VersionDiffResponse:
-    """3.3 검수 대기 판 변경점. 연 것은 `doc_view` 한 줄, 막힌 것은 `acl_denied` 만(볼 수 없는 문서 · 판은 시스템 관리자 밖에서 404)."""
+    """3.3 검수 대기 판 변경점. 연 것은 `doc_view` 한 줄, 막힌 것은 `acl_denied` 만(볼 수 없는 문서 · 판은 `review_a` 설정 밖에서 404)."""
     day, trace_id = today or today_kst(), who.trace_id
     scope = manageable_docs(who, review=True)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
