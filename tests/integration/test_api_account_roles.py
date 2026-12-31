@@ -12,7 +12,7 @@ from rag_shared.policy_settings import DEFAULTS
 
 HEAD, LEAD = {"name": "본부장", "grade_a": ["own_dept", "FIN"]}, {"name": "팀장", "grade_a": ["own_dept"]}
 MADE = roles_with(DIVISION_HEAD=HEAD, TEAM_LEAD=LEAD)
-DEFAULT_RULES = {"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}, {"who": {"roles": ["DEPT_MANAGER"], "depts": ["HR"]}, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"]}]}
+DEFAULT_RULES = {"rules": [{"who": {"roles": ["DEPT_MANAGER"], "depts": ["HR"]}, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"]}]}
 RULES = {"기본": DEFAULT_RULES, "0줄": {"rules": []}, "회사": {"rules": [{"who": {"roles": ["TEAM_LEAD"]}, "roles": ["EMPLOYEE", "TEAM_LEAD"]}, {"who": {"roles": ["ADMIN"]}, "roles": ["NEW_HIRE", "ADMIN"]}]},
          "일을 옮김": {"rules": [{"who": {"roles": ["ADMIN", "TEAM_LEAD", "DEPT_MANAGER"]}, "roles": ["*"]}]}}
 WORKS = ["change_a_access", "edit_permissions"]
@@ -99,7 +99,7 @@ def test_an_administrator_whose_works_were_moved_does_not_hand_them_out(monkeypa
     """일 셋을 다른 역할로 옮긴 회사: 시스템 관리자는 그 역할을 동료에게 주지도 거두지도 못함. 대표이사는 됨."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await only(owner, client, roles=MOVED)
+            await only(owner, client, roles=MOVED, account_permissions={"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}]})
             for name, role in (("company_admin", "company_admin"), ("admin", "admin"), ("peer", "employee"), ("lead", "team_lead")):
                 await add(owner, name, role)
             assert code(*await change(client, "admin", "peer", "TEAM_LEAD")) == code(*await change(client, "admin", "lead", "EMPLOYEE")) == "ROLE_REQUIRED"
@@ -148,12 +148,16 @@ def test_the_cursor_of_a_person_the_asker_cannot_see_is_an_unknown_one(monkeypat
     asyncio.run(run())
 
 
-def test_by_default_an_administrator_names_administrators_and_managers(monkeypatch):
+def test_by_default_only_hr_manager_and_company_admin_change_roles(monkeypatch):
+    """결정 18(12-31 사용자, #237 검토 4): 시스템 관리자는 전사 관리자가 있으면 역할 바꾸기 403, 인사팀장은 사원·신입·부서 관리자 사이에서 됨, 시스템 관리자·전사 관리자는 전사 관리자만."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            for name, role in (("company_admin", "company_admin"), ("admin", "admin"), ("peer", "employee")):
-                await add(owner, name, role)
-            assert [code(*await change(client, "admin", "peer", role)) for role in ("DEPT_MANAGER", "ADMIN", "EMPLOYEE")] == ["ok"] * 3
+            for name, role, dept in (("company_admin", "company_admin", "EXEC"), ("admin", "admin", "HR"), ("hr_mgr", "dept_manager", "HR"), ("peer", "employee", "FIN")):
+                await add(owner, name, role, dept)
+            assert [code(*await change(client, "admin", "peer", role)) for role in ("DEPT_MANAGER", "ADMIN", "EMPLOYEE")] == ["ROLE_REQUIRED"] * 3
+            assert [code(*await change(client, "hr_mgr", "peer", role)) for role in ("DEPT_MANAGER", "NEW_HIRE", "EMPLOYEE")] == ["ok"] * 3
+            assert code(*await change(client, "hr_mgr", "peer", "ADMIN")) == code(*await change(client, "hr_mgr", "admin", "EMPLOYEE")) == "ROLE_REQUIRED"
+            assert code(*await change(client, "company_admin", "peer", "ADMIN")) == code(*await change(client, "company_admin", "peer", "EMPLOYEE")) == "ok"
     asyncio.run(run())
 
 
@@ -164,7 +168,8 @@ def test_the_last_holder_and_the_own_role_are_kept(monkeypatch):
             for name, role in (("company_admin", "company_admin"), ("admin", "admin"), ("mgr", "dept_manager")):
                 await add(owner, name, role)
             await add(owner, "waiting", "admin", status="pending")  # 승인된 계정만 셈
-            assert code(*await change(client, "company_admin", "company_admin", "EMPLOYEE")) == code(*await change(client, "admin", "admin", "EMPLOYEE")) == code(*await change(client, "mgr", "mgr", "EMPLOYEE")) == "OWN_ROLE"
+            assert code(*await change(client, "company_admin", "company_admin", "EMPLOYEE")) == code(*await change(client, "mgr", "mgr", "EMPLOYEE")) == "OWN_ROLE"
+            assert code(*await change(client, "admin", "admin", "EMPLOYEE")) == "ROLE_REQUIRED"
             assert code(*await change(client, "mgr", "mgr", "ADMIN")) == "ROLE_REQUIRED"
             assert code(*await change(client, "company_admin", "admin", "EMPLOYEE")) == "LAST_HOLDER"
             await add(owner, "company_admin2", "company_admin")
@@ -253,7 +258,7 @@ def test_the_list_shows_only_the_people_whose_role_can_change(monkeypatch):
 def test_two_people_demoting_each_other_leave_one(monkeypatch, role):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await only(owner, client)
+            await only(owner, client, account_permissions={"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"]}]})
             for round_ in range(5):
                 a, b = f"a{round_}", f"b{round_}"
                 await add(owner, a, role)

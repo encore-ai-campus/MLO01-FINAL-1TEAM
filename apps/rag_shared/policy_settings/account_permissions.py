@@ -74,8 +74,7 @@ def changes_any(ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions)
     return bool(reach(ctx, roles, rules, chiefs=0).take)
 
 
-# 회사가 안 바꿨을 때: 시스템 관리자(25차 36줄)와 인사팀장. 인사팀장이 부서 관리자까지 임명하는 것은 12-27 사용자 결정(22차 153줄은 사원 · 신입까지)
+# 회사가 안 바꿨을 때(12-31 사용자, #237 검토 4): 계정 일은 인사팀장(부서 관리자까지, 12-27 사용자 결정). 시스템 관리자 · 전사 관리자 계정은 전사 관리자만(처음 설치 때 첫 전사 관리자 한 명만 `reach` 가 엶)
 DEFAULT_ACCOUNT_PERMISSIONS = AccountPermissions.model_validate({"rules": [
-    {"who": {"roles": ["ADMIN"]}, "roles": ["*"]},
     {"who": {"roles": ["DEPT_MANAGER"], "depts": ["HR"]}, "roles": ["EMPLOYEE", "NEW_HIRE", "DEPT_MANAGER"]},
 ]})
