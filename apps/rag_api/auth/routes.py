@@ -10,6 +10,8 @@ from rag_api.contracts.common import trace_id
 from rag_shared.auth_context import AuthContext, get_auth_context, pinned_active_pack, unauthenticated
 from rag_shared.errors import ApiError
 
+from .account_policy import ACCOUNT_POLICY
+
 router = APIRouter()
 
 
@@ -62,7 +64,7 @@ async def authenticated_context(request: Request):
         # routes still require an active account or call current_account directly.
         return await get_auth_context(request)
     return AuthContext(principal_type="user", user_id=account["user_id"], status="ACTIVE",
-                       system_admin=account["role"] == "admin" and bool(getattr(request.app.state, "direct_hires", None)),
+                       system_admin=account["role"] in ACCOUNT_POLICY.administration and bool(getattr(request.app.state, "direct_hires", None)),
                        role=account["role"].upper(), dept_code=account["dept_code"],
                        extra_depts=account["extra_depts"], active_pack=pinned_active_pack(request),
                        snapshot_at=datetime.now(UTC))

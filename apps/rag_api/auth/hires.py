@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from rag_shared.auth_context import unauthenticated
 from rag_shared.errors import ApiError
 
+from .account_policy import ACCOUNT_POLICY
 from .enrollment_routes import PRIVATE, _fields
 from .login import digest
 from .managed_accounts import BASE, ID, allowed, invalid, pin, reconfirm
@@ -67,7 +68,7 @@ async def body(request, path):
                 or any(not fields[k].strip() for k in required)
                 or any(v != v.strip() for k, v in fields.items() if k != "password")
                 or len(fields["password"].encode()) > 72
-                or fields["role"] not in ("employee", "new_hire")
+                or fields["role"] not in ACCOUNT_POLICY.staff_targets
                 or not re.fullmatch("[가-힣]{2,40}", fields["name"])
                 or not re.fullmatch("[a-zA-Z0-9_-]{1,32}", fields["employee_no"])
                 or any(not re.fullmatch("[가-힣A-Za-z0-9 .()_-]{1,40}", fields[k])
@@ -83,7 +84,7 @@ async def body(request, path):
 
 
 async def manager(c, ctl, site, actor):
-    allowed(actor["role"] == "dept_manager")
+    allowed(actor["role"] in ACCOUNT_POLICY.submission)
     dept = actor["dept_code"]
     heads = await c.fetch("""
         SELECT user_id FROM public.user_account
@@ -109,7 +110,7 @@ async def manager(c, ctl, site, actor):
             FOR SHARE OF h,u,d
         """, ctl.company, uid, site.provider)
         if (not row or (not chain and row["department"] != dept)
-                or row["role"] not in ("dept_manager", "admin")):
+                or row["role"] not in ACCOUNT_POLICY.managers):
             raise conflict()
         chain[uid] = row
         uid = row["manager"]
@@ -146,7 +147,7 @@ async def notify(c, key, kind):
 async def register(c, ctl, site, actor, data):
     """Caller owns transaction and has authenticated and re-pinned the current manager."""
     require(c.is_in_transaction() and site.provider in ("local", "ad"))
-    allowed(actor["role"] == "dept_manager")
+    allowed(actor["role"] in ACCOUNT_POLICY.submission)
     key = UUID(data["request_id"])
     uid = actor["user_id"]
     require("password" not in data)
@@ -171,7 +172,7 @@ async def register(c, ctl, site, actor, data):
     login = await available(c, site, data)
     target, version = uuid4(), uuid4()
     role = data["role"]
-    allowed(role in ("employee", "new_hire"))
+    allowed(role in ACCOUNT_POLICY.staff_targets)
     await c.execute("""
         INSERT INTO upmutok_accounts.current_personnel
             (company,recipient,version,login,name,employee,department,position,manager,hire_date,role,active)
@@ -289,9 +290,9 @@ async def read_inbox(c, ctl, site, actor, audience, path):
 
 
 async def dispatch(c, ctl, site, actor, path, data):
-    head = actor["role"] == "dept_manager"
+    head = actor["role"] in ACCOUNT_POLICY.submission
     hr = head and actor["dept_code"] == ctl.hr_department
-    it = actor["role"] == "admin"
+    it = actor["role"] in ACCOUNT_POLICY.administration
     info = await manager(c, ctl, site, actor) if head else {}
     if path == "hires/context":
         return dict(company_id=ctl.company, company_name=site.company_name, dept_code=actor["dept_code"],
@@ -356,7 +357,7 @@ def install(app, pool, ctl, site):
             async with pool.acquire() as c:
                 require(await ctl.authorized(c) is True)
                 if create:
-                    allowed(actor["role"] == "dept_manager")
+                    allowed(actor["role"] in ACCOUNT_POLICY.submission)
                     await reconfirm(request, actor, data.pop("password"), c)
                 async with c.transaction():
                     if create:
