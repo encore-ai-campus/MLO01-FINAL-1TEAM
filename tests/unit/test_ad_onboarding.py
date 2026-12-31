@@ -1,6 +1,7 @@
 """Ordinary registration and AD effects in disposable synthetic stores only."""
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date, timedelta
 from pathlib import Path
 import tempfile
@@ -9,6 +10,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from ad_worker.lab_access import evaluate
+from ad_worker.lab_dispatch import LabDispatch
 from ad_worker.lab_hire import RegisteredHire
 from ad_worker.lab_policy import Event, installation, role_group
 from ad_worker.lab_roster import AuditUnavailable, Roster
@@ -61,6 +63,98 @@ class RegistrationTest(unittest.TestCase):
 
     def item(self):
         return next(x for x in self.directory.entries.values() if x.user == self.hire.user)
+
+    def dispatch_row(self):
+        row = asdict(self.hire)
+        del row["manager_guid"]
+        row["ad_result"] = "queued"
+        return row
+
+    def test_dispatch_only_observes_worker_and_waits_for_proof(self):
+        bridge = LabDispatch(self.worker)
+        row = self.dispatch_row()
+        accepted = asyncio.run(bridge.accept(self.notice, row))
+        self.assertEqual(accepted.status, 202)
+        self.assertIsNone(asyncio.run(bridge.inspect(accepted.job)))
+        self.assertEqual(len(self.directory.entries), 1)
+        self.directory.offline = True
+        self.assertEqual(run_hire(self.worker, accepted.job).status, "retry_wait")
+        self.assertEqual(asyncio.run(bridge.inspect(accepted.job)).status, "retry_wait")
+        self.now += 45
+        self.directory.offline = False
+        self.assertEqual(len(self.directory.entries), 1)
+        result = run_hire(self.worker, accepted.job)
+        self.assertEqual(result.status, "succeeded")
+        self.restart()
+        bridge = LabDispatch(self.worker)
+        row["ad_result"] = "accepted"
+        self.assertEqual(asyncio.run(bridge.accept(self.notice, row)).status, 200)
+        self.assertEqual(asyncio.run(bridge.inspect(accepted.job)), result)
+        self.assertEqual(len(self.directory.entries), 2)
+        self.directory.entries[result.object_guid] = replace(self.item(), enabled=False)
+        drift = asyncio.run(bridge.inspect(accepted.job))
+        self.assertEqual(drift.status, "manual_review")
+        self.assertIsNone(drift.object_guid)
+
+    def test_dispatch_rejects_untrusted_subject_and_extra_fields(self):
+        bridge = LabDispatch(self.worker)
+        for change in (dict(proposer=uuid4()), dict(manager_guid=uuid4()),
+                       dict(ad_result="created"), dict(revision=2), dict(company=uuid4()),
+                       dict(role="dept_manager"), dict(user=self.top)):
+            with self.subTest(change=list(change)):
+                reply = asyncio.run(bridge.accept(self.notice, dict(self.dispatch_row(), **change)))
+                self.assertIn(reply.status, (403, 409))
+        with self.assertRaises(OSError):
+            asyncio.run(bridge.inspect(self.head.key))
+        self.assertEqual(len(self.directory.entries), 1)
+
+    def test_dispatch_never_confirms_unfinished_or_unproven_work(self):
+        bridge = LabDispatch(self.worker)
+        self.assertEqual(asyncio.run(bridge.accept(self.notice, self.dispatch_row())).status, 202)
+        status, token = self.roster.claim(self.hire)
+        self.assertEqual(status, "leased")
+        self.assertEqual(asyncio.run(bridge.inspect(self.hire.key)).status, "busy")
+        self.roster.finish(self.hire.key, token, "succeeded")
+        result = asyncio.run(bridge.inspect(self.hire.key))
+        self.assertEqual(result.status, "manual_review")
+        self.assertIsNone(result.object_guid)
+
+    def test_dispatch_retirement_then_verified_rehire_keeps_identity(self):
+        bridge = LabDispatch(self.worker)
+        h = self.hire
+        self.assertEqual(asyncio.run(bridge.accept(self.notice, self.dispatch_row())).status, 202)
+        initial = run_hire(self.worker, h.key)
+        retire = Event(h.company, h.user, uuid4(), 1, "retire", h.login, h.employee,
+                       h.department, uuid4(), uuid4(), True, 2, h.first_name, h.last_name,
+                       h.position, h.role, h.manager, h.hire_date)
+        self.assertEqual(self.roster.approve(retire), "accepted")
+        self.assertEqual(asyncio.run(bridge.inspect(h.key)).status, "not_current")
+        self.assertEqual(self.worker.run_job(retire.key), "succeeded")
+        self.assertFalse(self.item().enabled or self.item().groups)
+        self.assertEqual(self.item().ou, self.company.retired)
+        back = replace(retire, action="rehire", version=3, request=uuid4(),
+                       verified_guid=initial.object_guid)
+        self.assertEqual(self.roster.approve(replace(back, verified_guid=uuid4())), "rejected")
+        self.assertEqual(self.roster.approve(back), "accepted")
+        self.assertEqual(self.worker.run_job(back.key), "succeeded")
+        self.assertEqual(self.item().guid, initial.object_guid)
+        self.assertEqual(self.item().login, h.login)
+        self.assertEqual(self.item().groups, h.target(self.company)[1])
+        self.assertTrue(self.item().must_change)
+        self.assertEqual(asyncio.run(bridge.inspect(h.key)).status, "not_current")
+        self.assertEqual(len(self.directory.entries), 2)
+
+    def test_dispatch_rechecks_lock_and_refuses_incomplete_audit(self):
+        bridge = LabDispatch(self.worker)
+        key = asyncio.run(bridge.accept(self.notice, self.dispatch_row())).job
+        result = run_hire(self.worker, key)
+        self.roster.observe_lock(result.user_id, result.object_guid, sequence=1, locked=True)
+        self.assertEqual(asyncio.run(bridge.inspect(key)).status, "waiting_unlock")
+        self.roster.observe_lock(result.user_id, result.object_guid, sequence=2, locked=False)
+        self.assertEqual(asyncio.run(bridge.inspect(key)), result)
+        with self.roster.tx() as db:
+            db.execute("DELETE FROM audit WHERE job=? AND event='done_enable'", (key,))
+        self.assertEqual(asyncio.run(bridge.inspect(key)).status, "manual_review")
 
     def test_mapping_and_first_change(self):
         image = self.join()
