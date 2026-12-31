@@ -22,19 +22,9 @@ from pydantic import BaseModel, ValidationError
 from rag_api.contracts.common import page_cursor, page_key
 from rag_api.contracts.ontology import Concept, ConceptCreateRequest, cleaned
 from rag_api.contracts.ontology_candidates import (
-    CONCEPT_TASK,
-    SOURCE_TYPES,
-    TASK_TYPES,
-    Candidate,
-    CandidateApproveRequest,
-    CandidateApproveResponse,
-    CandidateListQuery,
-    CandidateListResponse,
-    CandidatePayload,
-    CandidateRejectRequest,
-    CandidateScope,
-    CandidateResponse,
-    CandidateUpdate,
+    CONCEPT_TASK, SOURCE_TYPES, TASK_TYPES, Candidate, CandidateApproveRequest, CandidateApproveResponse,
+    CandidateListQuery, CandidateListResponse, CandidatePayload, CandidateRejectRequest, CandidateResponse,
+    CandidateScope, CandidateUpdate,
 )
 from rag_api.documents.admin.common import _conflict, _to_kst
 from rag_api.settings import ontology_admin
@@ -134,11 +124,9 @@ def _picked(data, fields: dict, hidden: set[str]) -> dict:
     return picked
 
 
-def _type_restricted(who: Reader | None) -> bool:
-    return who is not None and who.view.type_restricted
-
-
-def _unknown_scope_type(payload) -> bool:
+def _hides_unknown(who: Reader | None, payload) -> bool:
+    if who is None or not who.view.type_restricted:
+        return False
     scope = payload.get("scope") if isinstance(payload, dict) else None
     if not isinstance(scope, dict) or scope.get("source_doc_id") is None:
         return False
@@ -146,39 +134,34 @@ def _unknown_scope_type(payload) -> bool:
 
 
 def _shown(task: dict, who: Reader | None = None) -> dict:
-    """응답에 낼 후보: 내용은 정해진 항목만(모르는 키 · 꼴은 뺌), 관련 문서 ID 에서 보는 사람에게 숨길 것을 뺌.
-    종류를 모르는 기존 후보의 옛 값(`before`)과 자유 입력 칸(`reason` · `decision_note`)은 종류 제한 요청자에게 가림."""
+    """응답에 낼 후보: 정해진 항목만, 숨길 관련 문서 ID 제외. 종류 미상 옛 후보의 `before` · 자유 입력 칸은 종류 제한자에게 가림."""
     hidden = set(task.pop("hidden_doc_ids", ()))
     raw = task["payload"]
     picked = _picked(raw, PAYLOAD_FIELDS, hidden)
     out = task | {"payload": picked}
-    if _type_restricted(who) and _unknown_scope_type(raw):
+    if _hides_unknown(who, raw):
         picked.pop("before", None)
         out["reason"], out["decision_note"] = None, None
     return out
 
 
+def _opt_acl(box: str, level_key: str, depts_key: str, vis: Sql) -> Sql:
+    return (Sql(f" AND (jsonb_typeof(t.payload_json->'{box}') IS DISTINCT FROM 'object'"
+                f" OR t.payload_json->'{box}'->>'{level_key}' IS NULL"
+                f" OR jsonb_typeof(t.payload_json->'{box}'->'{depts_key}') IS DISTINCT FROM 'array' OR ") + vis + Sql(")"))
+
+
 def _admin_acl_sql(who: Reader) -> Sql:
-    scope_depts = "ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'scope'->'allowed_depts'))"
-    scope_src_depts = "ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'scope'->'source_allowed_depts'))"
-    scope_doc_type = "t.payload_json->'scope'->>'source_doc_type'"
-    val_depts = "ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'values'->'allowed_depts'))"
+    arr = lambda box, key: f"ARRAY(SELECT jsonb_array_elements_text(t.payload_json->'{box}'->'{key}'))"
+    doc_type = "t.payload_json->'scope'->>'source_doc_type'"
     c_vis = concept_view_sql(who.view, "c.security_level", "c.allowed_depts", "s.doc_type")
-    s_vis = concept_view_sql(who.view, "t.payload_json->'scope'->>'security_level'", scope_depts, scope_doc_type)
-    ss_vis = concept_view_sql(who.view, "t.payload_json->'scope'->>'source_security_level'", scope_src_depts, scope_doc_type)
-    v_vis = concept_view_sql(who.view, "t.payload_json->'values'->>'security_level'", val_depts)
-    return (
-        Sql(" AND (c.concept_id IS NULL OR ") + c_vis + Sql(")")
-        + Sql(" AND (jsonb_typeof(t.payload_json->'scope') IS DISTINCT FROM 'object'"
-              " OR t.payload_json->'scope'->>'security_level' IS NULL"
-              " OR jsonb_typeof(t.payload_json->'scope'->'allowed_depts') IS DISTINCT FROM 'array' OR ") + s_vis + Sql(")")
-        + Sql(" AND (jsonb_typeof(t.payload_json->'scope') IS DISTINCT FROM 'object'"
-              " OR t.payload_json->'scope'->>'source_security_level' IS NULL"
-              " OR jsonb_typeof(t.payload_json->'scope'->'source_allowed_depts') IS DISTINCT FROM 'array' OR ") + ss_vis + Sql(")")
-        + Sql(" AND (jsonb_typeof(t.payload_json->'values') IS DISTINCT FROM 'object'"
-              " OR t.payload_json->'values'->>'security_level' IS NULL"
-              " OR jsonb_typeof(t.payload_json->'values'->'allowed_depts') IS DISTINCT FROM 'array' OR ") + v_vis + Sql(")")
-    )
+    s_vis = concept_view_sql(who.view, "t.payload_json->'scope'->>'security_level'", arr("scope", "allowed_depts"), doc_type)
+    ss_vis = concept_view_sql(who.view, "t.payload_json->'scope'->>'source_security_level'", arr("scope", "source_allowed_depts"), doc_type)
+    v_vis = concept_view_sql(who.view, "t.payload_json->'values'->>'security_level'", arr("values", "allowed_depts"))
+    return (Sql(" AND (c.concept_id IS NULL OR ") + c_vis + Sql(")")
+            + _opt_acl("scope", "security_level", "allowed_depts", s_vis)
+            + _opt_acl("scope", "source_security_level", "source_allowed_depts", ss_vis)
+            + _opt_acl("values", "security_level", "allowed_depts", v_vis))
 
 
 def _json_texts(path: str) -> Sql:
@@ -216,20 +199,15 @@ async def _candidates(conn, who: Reader, filters: Sql, tail: Sql) -> list[dict]:
     extra = _admin_acl_sql(who)
     if not passes_unseen(Gate.RECORD, who):
         extra = extra + Sql(" ") + _seen_sql(who)
-    sql, args = render(
-        CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=view_sql(who.view, "d"),
-        extra_acl=extra, filters=filters, tail=tail,
-    )
+    sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES),
+                       visible=view_sql(who.view, "d"), extra_acl=extra, filters=filters, tail=tail)
     return [_candidate(r) for r in await conn.fetch(sql, *args)]
 
 
 async def own_candidates(conn, who: Reader, filters: Sql, tail: Sql) -> list[dict]:
-    """부서장의 '내 요청' 조회(ontology_requests.md:74-83): 출처 문서 숨김만 `LIMIT` 앞에서 걸고,
-    본인이 낸 요청의 상태 · 보낸 값은 유지(볼 수 없는 과거 개념 글 `before` 는 `_mine` 이 가림)."""
-    sql, args = render(
-        CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES), visible=view_sql(who.view, "d"),
-        extra_acl=Sql(""), filters=filters, tail=tail,
-    )
+    """부서장의 '내 요청' 조회: 출처 문서 숨김만 `LIMIT` 앞에서 걸고 본인 요청의 상태 · 값은 유지(`before` 는 `_mine` 이 가림)."""
+    sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES),
+                       visible=view_sql(who.view, "d"), extra_acl=Sql(""), filters=filters, tail=tail)
     return [_candidate(r) for r in await conn.fetch(sql, *args)]
 
 
