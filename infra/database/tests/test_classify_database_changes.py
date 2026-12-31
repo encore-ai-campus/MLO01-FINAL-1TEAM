@@ -15,6 +15,7 @@ class DatabaseChangeTests(TestCase):
         root = Path(__file__).resolve().parents[3]
         for path in ("apps/ui/account_gateway.py", "apps/ui/enrollment_entry.py",
                      "apps/ui/static/js/onboarding.js", "apps/ui/static/js/people-center.js",
+                     "apps/ui/static/js/onboarding-profile.js",
                      "apps/ui/password_setup.py", "apps/ad_worker/login_id.py",
                      "apps/ad_worker/onboarding.py", "apps/rag_api/auth/hires.py"):
             with self.subTest(path=path):

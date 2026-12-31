@@ -8,6 +8,7 @@ from classify_changes import classify
 class RegistrationScope(TestCase):
     def test_standalone_registration_changes(self):
         for path in ("apps/ui/account_gateway.py", "apps/ui/static/js/onboarding.js",
+                     "apps/ui/static/js/onboarding-profile.js",
                      "apps/ui/static/js/people-center.js", "apps/ad_worker/login_id.py",
                      "apps/ad_worker/onboarding.py", "apps/rag_api/auth/hires.py",
                      "infra/database/proposals/local-auth/direct-hire.sql"):

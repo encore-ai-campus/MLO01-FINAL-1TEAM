@@ -80,6 +80,7 @@ REGISTRATION_INPUTS = (
     "apps/ui/account_gateway.py", "apps/ui/enrollment_entry.py", "apps/ui/password_setup.py",
     "apps/ui/static/js/people-request.js", "apps/ui/static/js/password-setup.js",
     "apps/ui/static/js/people-center.js", "apps/ui/static/js/onboarding.js",
+    "apps/ui/static/js/onboarding-profile.js",
     "apps/ad_worker/login_id.py", "apps/ad_worker/onboarding.py",
 )
 AUTH_INPUTS = ("apps/rag_api/auth/", "apps/rag_shared/auth_context.py",
