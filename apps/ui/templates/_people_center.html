@@ -1,4 +1,4 @@
-{% if request.app.state.direct_hire_enabled|default(false) is sameas true %}
+{% if request is defined and request.app.state.direct_hire_enabled|default(false) is sameas true %}
 {% include "_onboarding.html" %}
 {% else %}
 {% set admin = account.role == 'admin' %}

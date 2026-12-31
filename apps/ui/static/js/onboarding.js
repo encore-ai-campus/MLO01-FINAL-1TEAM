@@ -5,6 +5,7 @@ const states = {
   registered:"등록 완료", provisioning:"계정 생성 중", scheduled:"입사 예정", pending_setup:"최초 설정 대기",
   active:"사용 가능", failed:"처리 실패", review_required:"확인 필요", inactive:"비활성", locked:"잠김", pending:"최초 설정 대기"
 };
+const adResults = {queued:"대기", accepted:"처리 중", created:"생성 완료", failed:"실패"};
 const errors = {
   400:"입력한 사번, 영문 성명과 입사일을 확인해 주세요.",
   401:"인증을 확인할 수 없습니다. 본인 비밀번호와 로그인 상태를 확인해 주세요.",
@@ -394,8 +395,14 @@ export function start() {
         if(audience==="hr")facts.push(["사번",d.employee_no],["직급",d.position],["직책",d.job_title],
           ["상급자",d.manager_name],["등록자",d.registered_by],["등록 일시",time(d.registered_at)]);
         else {
-          facts.push(["로그인 ID",d.login_id],["인증 방식",mode(d.auth_mode)],["기술 조치",row.kind==="failed" || d.status==="failed"?"필요":"장애 보고 없음"]);
-          if(mode(d.auth_mode)==="AD")facts.push(["그룹·조직 단위 배치",lookup({success:"완료",completed:"완료",failed:"실패",pending:"진행 중"},d.ad_result)]);
+          const authMode=mode(d.auth_mode);
+          const ad=authMode==="AD";
+          const failed=row.kind==="failed" || d.status==="failed" || (ad && d.ad_result==="failed");
+          const unknown=ad && (typeof d.ad_result!=="string" || !Object.hasOwn(adResults,d.ad_result));
+          facts.push(["로그인 ID",d.login_id],["인증 방식",authMode],
+            ["기술 조치",failed ? "필요" : unknown ? "확인 필요" : "장애 보고 없음"]);
+          // Directory creation does not establish that sign-in is enabled.
+          if(ad)facts.push(["그룹·조직 단위 배치",unknown ? "확인 필요" : adResults[d.ad_result]]);
         }
         panel.append(header,details(facts));
         if(row.read===true)panel.append(el("p","읽음"));
