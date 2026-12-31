@@ -2,6 +2,7 @@
 from unittest.mock import AsyncMock, patch
 from uuid import UUID
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -31,6 +32,7 @@ class Sessions:
             raise ApiError(401, "INVALID_CREDENTIALS", "denied")
 
 
+@pytest.mark.usefixtures("open_accounts")
 def test_single_use_pack_reauth():
     app = FastAPI()
     app.state.active_pack = "it_service"
@@ -79,8 +81,6 @@ def test_single_use_pack_reauth():
 
 
 def test_grant_is_bound_to_user_and_session_even_if_change_is_identical():
-    import pytest
-    from rag_shared.errors import ApiError
     grants = PackGrants()
     for uid, cookie in ((UUID(int=2), "one"), (UUID(int=1), "two")):
         ticket = grants.issue(UUID(int=1), "one", CHANGE)
