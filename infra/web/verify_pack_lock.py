@@ -81,8 +81,26 @@ def check(browser, case):
     replacement = token_urlsafe(16)
     try:
         page = context.new_page()
+        if case == "retry":
+            # Let the network response finish while the session check still holds its lock.
+            # The first visibility event is consumed while busy. Only a later event can retry.
+            page.add_init_script("""
+                const original = Response.prototype.json;
+                Response.prototype.json = async function (...args) {
+                    const value = await original.apply(this, args);
+                    if (this.url === "https://web.invalid/api/v1/auth/me" && !window.initialPending) {
+                        window.initialPending = true;
+                        await new Promise(resolve => document.addEventListener(
+                            "visibilitychange", resolve, {once: true}));
+                        window.initialReleased = true;
+                    }
+                    return value;
+                };
+            """)
         page.clock.install()
         open_settings(page)
+        if case == "retry":
+            page.wait_for_function("window.initialPending === true", polling=50, timeout=5000)
         password = page.locator('input[name="password"]')
         reason = page.locator('input[name="reason"]')
         pack = page.locator("select")
@@ -107,6 +125,8 @@ def check(browser, case):
         else:
             observe_until(page, "document.querySelector('dialog[open]')")
         expect(page.locator("dialog[open]")).to_be_visible()
+        if case == "retry":
+            assert page.evaluate("window.initialReleased === true")
         cleared = not password.input_value()
         if cleared and case == "idle":
             # Simulate a password manager filling the hidden form before the response.

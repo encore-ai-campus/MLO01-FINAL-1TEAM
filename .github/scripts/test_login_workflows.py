@@ -74,6 +74,10 @@ class LoginWorkflows(TestCase):
                 ("required", lines, 0, True), ("required", lines, 17, False),
                 ("required", [], 0, False), ("required", lines[:-1], 0, False),
                 ("required", lines[:-2] + lines[-1:], 0, False),
+                ("required", lines[:-1] + ["PASS first administrator: reviewed-proof"], 0, False),
+                ("required", lines[:-1] + ["PASS first administrator: postgres:reviewed"], 0, False),
+                ("required", lines + lines[-1:], 0, False),
+                ("required", lines[:-2] + [lines[-2] + " partial", lines[-1]], 0, False),
                 ("required", lines + lines[:1], 0, False), ("required", lines[1:], 0, False),
                 ("waiting-for-local", lines, 0, False), ("", lines, 0, False),
             ]:
@@ -97,6 +101,9 @@ class LoginWorkflows(TestCase):
         for command in ("set -euo pipefail", "sudo /usr/bin/unshare --net /bin/bash -ec",
                         "--no-new-privs", '"$5" -B .github/scripts/check_login_browser.py'):
             self.assertIn(command, chrome)
+        fixture = (ROOT / "infra/web/verify_pack_lock.py").read_text(encoding="utf8")
+        self.assertIn('page.wait_for_function("window.initialPending === true"', fixture)
+        self.assertIn('assert page.evaluate("window.initialReleased === true")', fixture)
         login = (ROOT / ".github/scripts/check_login.py").read_text(encoding="utf8")
         self.assertIn("    asyncio.run(account_contract())", login.splitlines())
 
@@ -114,13 +121,34 @@ class LoginWorkflows(TestCase):
                 patch.object(browser.socket, "if_nameindex", return_value=[(1, "lo")]), \
                 patch.dict(os.environ, NGINX_BIN="stub"), patch.object(browser.subprocess, "run", execute), \
                 patch.object(browser, "verify_tls") as tls, patch.object(browser, "verify_pack_lock") as lock, \
+                patch.object(browser, "verify_inbox") as inbox, \
                 patch.object(browser, "verify_matrix") as matrix, redirect_stdout(io.StringIO()):
             browser.main()
-        self.assertEqual(invocations, [("verify_web01_tls.py",), ("verify_pack_lock.py",),
-                                       ("verify_local_login.py",), ("verify_local_login.py", "--portal")])
+        expected = [("verify_web01_tls.py",), ("verify_pack_lock.py",)]
+        if browser.needs_inbox():
+            expected.append(("check_onboarding_inbox_browser.py", "-v"))
+        expected.extend([("verify_local_login.py",), ("verify_local_login.py", "--portal")])
+        self.assertEqual(invocations, expected)
         tls.assert_called_once_with("fixture")
         lock.assert_called_once_with("fixture")
         self.assertEqual(matrix.call_count, 2)
+        self.assertEqual(inbox.call_count, int(browser.needs_inbox()))
+
+    def test_inbox_proof_rejects_skipped_missing_and_duplicate_rows(self):
+        methods = ("test_ad_result_does_not_change_account_status",
+                   "test_local_does_not_show_directory_placement",
+                   "test_hr_does_not_show_technical_fields")
+        rows = [f"{name} (__main__.OnboardingInbox.{name}) ... ok" for name in methods]
+        browser.verify_inbox("\n".join(rows + ["OK"]))
+        for broken in (["OK"], rows[1:] + ["OK"], rows + rows[:1] + ["OK"], rows + ["OK (skipped=1)"]):
+            with self.assertRaises(ValueError):
+                browser.verify_inbox("\n".join(broken))
+
+    def test_inbox_cannot_disappear_with_the_ui_present(self):
+        with patch.object(browser.os.path, "lexists", return_value=True), \
+                patch.object(Path, "is_file", lambda p: p.name != "check_onboarding_inbox_browser.py"):
+            with self.assertRaises(SystemExit):
+                browser.needs_inbox()
 
     def test_only_safe_diagnostics(self):
         output = io.StringIO()
@@ -134,6 +162,11 @@ class LoginWorkflows(TestCase):
 
     def test_plane_offline_and_bundle_checks(self):
         plane = workflow("plane-notify")
+        trigger = plane.split("  pull_request:\n")[1].split("\npermissions:")[0]
+        self.assertIn("    types: [opened, synchronize, reopened, edited]", trigger.splitlines())
+        self.assertIn("    branches: [main, dev]", trigger.splitlines())
+        self.assertEqual(trigger.split("    paths:\n")[1].splitlines(),
+                         ["      - 'infra/plane-notify/**'", "      - '.github/workflows/plane-notify-ci.yml'"])
         self.assertNotRegex(plane, r"(?m)^\s*if:")
         for command in ("fetch-depth: 2", "git ls-tree --name-only HEAD^1 -- access_provider.py",
                         'if [[ -n "$previous" ]]; then test -s access_provider.py; fi',

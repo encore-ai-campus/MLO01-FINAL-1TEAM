@@ -147,18 +147,19 @@ jobs:
           # Stream the worker output even if a later assertion fails or times out.
           log=$(mktemp)
           trap 'rm -f -- "$log"' EXIT
-          expected=(full delivery expired rollback existing locked lifecycle demo personnel)
+          cases=(full delivery expired rollback existing locked lifecycle demo personnel)
+          expected=( "${cases[@]/#/runner:}" )
           if [[ -f infra/rehearsal/first_admin/exercise_reviewed.py ||
                 -f infra/database/proposals/local-auth/reviewed-enrollment.sql ||
                 -f apps/rag_api/auth/reviewed_enrollment.py ]]; then
             # Require both the inner PG assertions and the outer disposable runner.
-            expected+=(reviewed reviewed-proof)
+            expected+=(runner:reviewed postgres:reviewed)
           fi
           bash infra/database/tests/rehearse-versioned.sh | tee "$log"
           completed=$(awk '
-            /^PASS first administrator: / {print $4}
+            sub(/^PASS first administrator: /, "runner:") {print; next}
             /^PASS isolated history, single bootstrap, single consumption, activation audit, last admin$/ {
-              print "reviewed-proof"
+              print "postgres:reviewed"
             }' "$log" | sort)
           diff -u <(printf '%s\n' "${expected[@]}" | sort) <(printf '%s\n' "$completed")
 

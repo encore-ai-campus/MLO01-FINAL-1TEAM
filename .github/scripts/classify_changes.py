@@ -141,8 +141,8 @@ def classify(paths, *, preview=None):
         if path.startswith("infra/pipeline/Dockerfile"):
             # APP CI additionally builds PIPE for the upgrade rehearsal.
             selected.add("app_ci")
-        if path.startswith("apps/ui/"):
-            # UI can require APP contract tests but is excluded from its Docker context.
+        if path.startswith(("apps/ui/", "apps/ad_worker/")):
+            # WEB and AD can require APP tests but neither is in the APP image context.
             selected.update(("app_ci", "rag_ci"))
         elif path in APP_INPUTS or path.startswith("apps/"):
             selected.update(APP_SCOPES)

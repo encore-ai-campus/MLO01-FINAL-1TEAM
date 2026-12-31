@@ -58,6 +58,31 @@ def verify_tls(output):
                 raise ValueError(f"Missing TLS request: {verb} {resource} {result}")
 
 
+INBOX = "tests/check_onboarding_inbox_browser.py"
+
+
+def needs_inbox():
+    # Require the whole bundle as soon as the UI or its offline test lands.
+    files = [Path("apps/ui/static/js/onboarding.js"), Path("apps/ui/templates/_onboarding.html"),
+             Path("infra/web") / INBOX]
+    if not any(os.path.lexists(path) for path in files):
+        return False
+    if any(not path.is_file() or path.is_symlink() for path in files):
+        raise SystemExit("Incomplete onboarding inbox browser bundle")
+    return True
+
+
+def verify_inbox(stderr):
+    # unittest exits zero for empty and skipped suites. Require individual successes.
+    expected = {"test_ad_result_does_not_change_account_status",
+                "test_local_does_not_show_directory_placement",
+                "test_hr_does_not_show_technical_fields"}
+    passed = Counter(re.findall(r"^(test_\w+) \(__main__\.OnboardingInbox\.\1\) \.\.\. ok$",
+                                stderr, re.M))
+    if any(passed[name] != 1 for name in expected) or not stderr.rstrip().endswith("\nOK"):
+        raise ValueError("Incomplete onboarding inbox browser coverage")
+
+
 def main():
     if not __debug__ or os.geteuid() == 0 or [x for _, x in socket.if_nameindex()] != ["lo"]:
         raise SystemExit("Run as non-root with assertions and only loopback enabled")
@@ -74,12 +99,17 @@ def main():
             diagnostics(name, result.stdout, result.stderr)
             if result.returncode:
                 raise SystemExit(f"{name} {args} failed with exit {result.returncode}")
+            if name == INBOX:
+                verify_inbox(result.stderr)
             return result.stdout
 
         verify_tls(run("verify_web01_tls.py"))
         print("TLS: 36 proxy checks passed")
         verify_pack_lock(run("verify_pack_lock.py"))
         print("Chrome: retry, idle and expired administrator session checks passed")
+        if needs_inbox():
+            run(INBOX, "-v")
+            print("Chrome: onboarding inbox role and directory checks passed")
         for mode, flags in (("required", []), ("portal", ["--portal"])):
             folder = Path(temp) / mode
             folder.mkdir()
