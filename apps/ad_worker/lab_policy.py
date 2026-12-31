@@ -42,6 +42,20 @@ def role_group(company: Company, role: str) -> UUID:
 
 
 @dataclass(frozen=True)
+class HiringGroups:
+    ordinary: frozenset[UUID]
+    head: UUID
+
+
+def hiring_groups(company: Company) -> HiringGroups:
+    """Fixture placement policy by installation. Caller authorization stays in APP."""
+    routes = role_routes(company)
+    if len(set(routes.values())) != len(routes):
+        raise ValueError("ambiguous hiring groups")
+    return HiringGroups(frozenset((routes["employee"], routes["new_hire"])), routes["dept_manager"])
+
+
+@dataclass(frozen=True)
 class Event(Decision):
     first_name: str
     last_name: str

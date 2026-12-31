@@ -188,6 +188,14 @@ class RegistrationTest(unittest.TestCase):
         self.assertEqual(run_hire(self.worker, key).status, "manual_review")
         self.assertEqual(len(self.directory.entries), 1)
 
+    def test_ambiguous_fixture_role_groups_stop_registration(self):
+        from ad_worker.lab_policy import role_routes
+        routes = role_routes(self.company)
+        routes["new_hire"] = routes["dept_manager"]
+        with patch("ad_worker.lab_policy.role_routes", return_value=routes):
+            self.assertEqual(self.accept().status, 409)
+        self.assertEqual(len(self.directory.entries), 1)
+
     def test_same_delivery_and_login_race(self):
         with ThreadPoolExecutor(2) as pool:
             statuses = list(pool.map(lambda _: self.accept().status, range(2)))

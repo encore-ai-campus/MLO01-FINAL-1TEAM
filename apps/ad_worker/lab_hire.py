@@ -4,7 +4,7 @@ from datetime import date
 import re
 from uuid import UUID
 
-from .lab_policy import Event, installation, role_group
+from .lab_policy import Event, hiring_groups, installation, role_group
 
 
 @dataclass(frozen=True)
@@ -49,7 +49,8 @@ class RegisteredHire:
                 or type(self.revision) is not int or not 0 < self.revision < 2**63
                 or type(self.org_version) is not str or not 0 < len(self.org_version) <= 256
                 or not self.org_version.isprintable() or self.org_version.strip() != self.org_version
-                or type(self.hire_date) is not date or self.role not in ("employee", "new_hire")
+                or type(self.hire_date) is not date
+                or role_group(company, self.role) not in hiring_groups(company).ordinary
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", self.employee)
                 or any(not re.fullmatch(r"[가-힣A-Za-z0-9 .()_-]{1,40}", s)
                        for s in (self.position, self.title))
@@ -83,15 +84,16 @@ def check_leader(roster, db, hire):
     roster.check_manager(db, hire)
     leader = roster._load_event(db, row["job"])
     if (type(leader) is not Event or leader.user != hire.manager
-            or leader.department != hire.department or leader.role != "dept_manager"
+            or leader.department != hire.department
+            or role_group(roster.company, leader.role) != hiring_groups(roster.company).head
             or roster.mapping(db, leader) != str(hire.manager_guid)
             or not db.execute("SELECT 1 FROM work WHERE job=? AND digest=? AND status='succeeded'",
                               (row["job"], row["digest"])).fetchone()):
         raise ValueError("department head mapping mismatch")
     # Count designated heads, including those whose AD synchronization is still pending.
     count = db.execute("""SELECT count(*) FROM lab_hr h JOIN lab_payload p ON h.job=p.job
-        WHERE h.state='active' AND json_extract(p.body,'$.role')='dept_manager'
-        AND json_extract(p.body,'$.department')=?""", (hire.department,)).fetchone()[0]
+        WHERE h.state='active' AND json_extract(p.body,'$.role')=?
+        AND json_extract(p.body,'$.department')=?""", (leader.role, hire.department)).fetchone()[0]
     if count != 1:
         raise ValueError("ambiguous department head")
     return leader
