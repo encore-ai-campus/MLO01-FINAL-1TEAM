@@ -49,10 +49,11 @@ def jobs(mine: Features) -> frozenset[str]:
 
 
 def may_edit(ctx: AuthContext, can: Collection[str], key: str) -> bool:
-    """이 설정을 고칠 수 있는지. `can` 은 그 사람이 하는 일(`jobs`). 모르는 이름은 `edit_settings` 를 받은 사람에게 지나가고 뒤에서 404."""
-    if key == "roles":  # A급이 열리는 자리
+    """이 설정을 고칠 수 있는지. `can` 은 그 사람이 하는 일(`jobs`). 옮긴 옛 이름도 새 이름의 권한으로 보고, 모르는 이름은 `edit_settings` 를 받은 사람에게 지나가 뒤에서 404."""
+    target = MOVED_TO.get(key, key)
+    if target == "roles":  # A급이 열리는 자리
         return has_role(ctx)
-    return ("edit_permissions" if key in PERMISSION_KEYS else "edit_settings") in can
+    return ("edit_permissions" if target in PERMISSION_KEYS else "edit_settings") in can
 
 
 def shown_keys(can: Collection[str]) -> list[str]:

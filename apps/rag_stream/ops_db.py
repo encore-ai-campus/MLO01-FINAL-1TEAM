@@ -84,9 +84,17 @@ class OpsDb:
         """문서의 지금 상태 한 줄(`doc_state.row`)."""
         self._call(lambda conn: conn.execute(INDEX_SQL, doc_id, *(state[name] for name in INDEX_COLUMNS)))
 
+    async def _close(self) -> None:
+        async with self._lock:
+            if self._conn is not None and not self._conn.is_closed():
+                await self._conn.close()
+            self._conn = None
+
     def close(self) -> None:
         if self._following:
             self._following.cancel()
-        if self._conn is not None:
-            self._call(lambda conn: conn.close())
-        self._loop.call_soon_threadsafe(self._loop.stop)
+        try:
+            if self._conn is not None:
+                asyncio.run_coroutine_threadsafe(self._close(), self._loop).result(TIMEOUT_S)
+        finally:
+            self._loop.call_soon_threadsafe(self._loop.stop)

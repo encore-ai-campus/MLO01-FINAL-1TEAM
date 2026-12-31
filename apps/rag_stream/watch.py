@@ -21,22 +21,32 @@ def arrived(signal: rules.Signal, state, timers, db) -> None:
         (_stuck if signal.rule in rules.STUCK else _burst)(signal, state, timers, db)
 
 
+def _unpack_burst(held) -> tuple[dict, int | None]:
+    if isinstance(held, list) and len(held) == 2:
+        return held[0], held[1]
+    return (held or {}), None
+
+
 def _burst(signal, state, timers, db) -> None:
     rule = db.settings["anomaly_rules"][signal.rule]
     if not (items := rules.counted(signal.facts["items"], rule)):
         return
-    held = _held(state) or {}
-    seen, found = rules.count(held, items, signal.at, rule)
+    held_seen, due = _unpack_burst(_held(state))
+    seen, found = rules.count(held_seen, items, signal.at, rule)
     if found:
         db.report(signal.rule, rules.SEVERITY[signal.rule], signal.facts["trigger"], {"trace_id": signal.facts["trace_id"]}, found)
-    elif not held:
-        _forget_later(timers, rule["minutes"] * 60_000)
-    _keep(state, seen)
+        _keep(state, {})
+        return
+    if due is None:
+        due = _forget_later(timers, rule["minutes"] * 60_000)
+    _keep(state, [seen, due] if seen else {})
 
 
-def _forget_later(timers, ms: int) -> None:
+def _forget_later(timers, ms: int) -> int:
     """들고 있는 것을 버릴 때는 실제 시간으로 잼: 밀린 것을 읽을 때는 커밋된 때의 시계가 이미 지금이라, 그것으로 재면 세자마자 버림."""
-    timers.register_processing_time_timer(timers.current_processing_time() + ms)
+    due = timers.current_processing_time() + ms
+    timers.register_processing_time_timer(due)
+    return due
 
 
 def _stuck(signal, state, timers, db) -> None:
@@ -71,19 +81,28 @@ def clock_rang(name: str, key: str, now: int, state, timers, db) -> None:
 
 def time_passed(name: str, key: str, now: int, state, timers, db) -> None:
     """실제 시간의 알람: 세던 것을 버리거나, 시한이 지난 뒤 더 기다렸는데도 결과가 없음을 알림."""
-    held = _held(state)
     if name not in rules.STUCK:
-        _forget(held or {}, state, timers, db.settings["anomaly_rules"][name])
-    elif held is not None:
+        _forget(state, now, timers, db.settings["anomaly_rules"][name])
+        return
+    held = _held(state)
+    if held is not None:
         if "late_at" in held:
             _report(name, key, held, now, db)
         state.clear()
 
 
-def _forget(held: dict, state, timers, rule: dict) -> None:
-    if left := rules.forget(held, timers.current_watermark(), rule):
-        _forget_later(timers, rule["minutes"] * 60_000)
-    _keep(state, left)
+def _forget(state, now: int, timers, rule: dict) -> None:
+    held = _held(state)
+    if not held:
+        return
+    seen, due = _unpack_burst(held)
+    if due is not None and now != due:  # 앞 버스트에서 남은 낡은 타이머는 재등록하지 않고 끊음
+        return
+    if left := rules.forget(seen, timers.current_watermark(), rule):
+        new_due = _forget_later(timers, rule["minutes"] * 60_000)
+        _keep(state, [left, new_due])
+    else:
+        _keep(state, {})
 
 
 def _report(name: str, key: str, held: dict, now: int, db) -> None:

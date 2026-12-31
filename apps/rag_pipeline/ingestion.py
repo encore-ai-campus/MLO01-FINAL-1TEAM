@@ -388,6 +388,15 @@ async def _job_viewer(request: Request, ctx: Annotated[AuthContext, Depends(requ
 JobViewer = Annotated[AuthContext, Depends(_job_viewer)]
 
 
+def _can_see_job(who: Reader, doc: DocInfo | None, job: Job) -> bool:
+    """작업의 문서 정보를 열어 줄지: 생성된 판이 있으면 문서와 판 머리말을 둘 다 볼 수 있어야 함."""
+    if doc is None:
+        return False
+    if job.version_id is not None:
+        return can_view_doc_and_version(who.view, asdict(doc), job.version_head)
+    return can_view(who.view, asdict(doc))
+
+
 async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, Any] | None:
     """진행 상태 본문. 볼 수 없는 작업이면 None. 문서 행은 한 본문에 많아야 한 번만 읽고,
     반려 사유는 올린 본인이 그 문서와 반려 판 머리말을 지금도 둘 다 볼 수 있을 때만 읽음(업로드 명세 4.1)."""
@@ -408,7 +417,7 @@ async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, A
     if depts != "all" and owner not in depts:
         return None
     view = job.view(uid)
-    return view if _can_see(request_reader(request, ctx), doc) else without_document(view)
+    return view if _can_see_job(request_reader(request, ctx), doc, job) else without_document(view)
 
 
 async def _opened_job(job_id: str, request: Request, ctx: JobViewer) -> tuple[Job, dict[str, Any]]:

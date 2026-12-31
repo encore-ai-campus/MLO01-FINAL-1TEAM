@@ -248,3 +248,10 @@ def test_access_reviews_uses_review_gate():
                      DEFAULT_UPLOAD_REVIEW_PERMISSIONS, "t-rev")
         assert acc.reviews(fin_b) is expected
         assert allowed_actions(acc, fin_b, pending=True) == (["browse"] if expected else [])
+
+
+@pytest.mark.parametrize("old_key", ["admin_features", "document_workflow_policy"])
+def test_moved_permission_keys_follow_new_key_permission(old_key):
+    """옮긴 옛 권한 설정 이름도 새 이름의 권한(`edit_permissions`)으로 판정함."""
+    editor = policy(EDITOR={"name": "권한 담당", "can": ["edit_permissions"]})
+    assert [edits(role, editor, old_key) for role in ("COMPANY_ADMIN", "ADMIN", "EDITOR", "DEPT_MANAGER")] == [True, False, True, False]

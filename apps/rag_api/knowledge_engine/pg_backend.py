@@ -524,7 +524,7 @@ def build_search(pool, embedder: Embedder, cfg: Config, *, waits: bool = True) -
         return build_pg_search(pool, embedder, cfg, waits=waits)
     from rag_api.knowledge_engine.age_backend import AgeGraphStore, FallbackGraphStore
 
-    pg = build_pg_search(pool, embedder, cfg)  # PG 조립을 다시 짜지 않음: 그래프와 엔진만 바꿔 끼움
+    pg = build_pg_search(pool, embedder, cfg, waits=waits)  # PG 조립을 다시 짜지 않음: 그래프와 엔진만 바꿔 끼움
     age_graph = AgeGraphStore(pool, cfg.age_graph_name, timeout_ms=cfg.graph_timeout_ms, store=pg.store)
     graph: GraphStore = FallbackGraphStore(age_graph, pg.graph)
     engine = KnowledgeEngine(pg.keyword, pg.vector, pg.laws, graph, pg.store, embedder, cfg, waits=waits)

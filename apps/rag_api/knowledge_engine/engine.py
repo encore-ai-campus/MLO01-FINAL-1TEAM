@@ -82,6 +82,8 @@ def fuse(keyword_rows: list, vector_rows: list, kw_tokens: set[str], tuning: Sea
         return found[r["chunk_id"]]
 
     def ranked(rows: list | None, weight: float):
+        if not weight:
+            return
         share = Fraction(str(weight))
         for rank, r in enumerate(rows or [], 1):
             score[r["chunk_id"]] = score.get(r["chunk_id"], 0) + share / (fusion.rrf_k + rank)
@@ -362,6 +364,7 @@ class KnowledgeEngine:
             # 예외 글은 남기지 않음(logs.py). 종류만. reason_codes 에는 더하지 않음(명세에 없는 값)
             code = type(e.__cause__ or e).__name__
             log.warning("관련 법령 찾기 실패, 빈 목록으로: %s", code, extra={"event": "search.laws_failed", "code": code})
+            metrics.search_fallback("law")
             return []
         return fuse_laws(keyword_rows, vector_rows, q.tuning, q.law_min)
 

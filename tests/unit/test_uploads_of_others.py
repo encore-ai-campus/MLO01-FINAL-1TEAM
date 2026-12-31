@@ -267,3 +267,19 @@ def test_the_stream_closes_when_job_disappears_midstream(monkeypatch):
     _on_next_poll(monkeypatch, lambda: app.state.intake.jobs.pop(job.job_id, None))
     r = request(app, "GET", f"{URL}/{job.job_id}/events")
     assert [json.loads(line[5:])["status"] for line in r.text.splitlines() if line.startswith("data:")] == ["accepted"]
+
+
+def test_view_uploads_masks_version_when_version_header_is_unseen():
+    """문서 행이 현재 C급이어도 생성된 판 머리말이 A급·타 부서면 남의 작업 조회에서 문서 정보를 가림."""
+    app, _ = app_with()
+    job = job_of(app, "공개", uploader=9, status="pending_review")
+    job.version_id = str(uuid.uuid4())
+    job.doc_version = "v2.0"
+    job.warnings = ["WARN:PII_IN_HEADER:title:phone_number"]
+    job.version_head = "---\nsecurity_level: A\nallowed_depts: [LGL]\ndoc_type: official_policy\n---\n"
+    act_as(app, who("ADMIN", "HR"))
+    masked = request(app, "GET", f"{URL}/{job.job_id}").json()
+    assert (masked["doc_id"], masked["doc_version"], masked["version_id"], masked["warnings"]) == (None, None, None, [])
+    act_as(app, who("COMPANY_ADMIN", "HR"))
+    full = request(app, "GET", f"{URL}/{job.job_id}").json()
+    assert (full["doc_id"], full["doc_version"], full["warnings"]) == ("공개", "v2.0", ["WARN:PII_IN_HEADER:title:phone_number"])

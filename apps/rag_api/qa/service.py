@@ -322,11 +322,13 @@ async def answer(engine: KnowledgeEngine, llm: LLMClient | None, rules: Rules, s
                     extra={"event": "qa.fallback", "trace_id": trace_id, "code": e.code})
         return await fallback(e.code)
     answered = out.status == "answered"
-    kept = validate(out.answer, sent) if answered else []
+    validated = validate(out.answer, sent) if answered else []
+    kept = validated
     if cited_values:
         checked_question = search_query if rewrite_res.is_followup else req.question
-        kept = ground(checked_question, kept, evidence, conflicts=bool(conflicts))
-    metrics.citations_dropped(len(out.answer) - len(kept) if answered else 0)
+        kept = ground(checked_question, validated, evidence, conflicts=bool(conflicts))
+    dropped = (len(out.answer) - len(validated)) + max(0, len(validated) - len(kept)) if answered else 0
+    metrics.citations_dropped(dropped)
     trail.sentences = {"written": len(out.answer), "kept": len(kept)}
     if not kept:  # 근거로 답할 수 없다고 했거나 인용이 있는 문장이 없음
         return await insufficient(status)

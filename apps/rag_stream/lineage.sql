@@ -59,12 +59,16 @@ SELECT *,
         WHEN 'doc_lineage_event' THEN JSON_VALUE(`after`, '$.event_id')
     END AS pk,
     CAST(TO_TIMESTAMP_LTZ(committed_ms, 3) AS TIMESTAMP(3)) AS committed_at,
-    -- 판이 바뀐 때는 표에 없어 커밋된 때를 씀
+    -- 판이 바뀐 때는 표에 없어 커밋된 때를 씀. Debezium 정각 초(`...Z`)는 소수점이 생략되어 두 꼴을 함께 파싱
     CASE WHEN op = 'u' THEN CAST(TO_TIMESTAMP_LTZ(committed_ms, 3) AS TIMESTAMP(3)) ELSE
-        TO_TIMESTAMP(REPLACE(SUBSTR(COALESCE(
-            JSON_VALUE(`after`, '$.finished_at'), JSON_VALUE(`after`, '$.occurred_at'), JSON_VALUE(`after`, '$.answered_at'),
-            JSON_VALUE(`after`, '$.executed_at'), JSON_VALUE(`after`, '$.created_at')), 1, 23), 'T', ' '), 'yyyy-MM-dd HH:mm:ss.SSS')
-        + INTERVAL '9' HOUR
+        COALESCE(
+            TO_TIMESTAMP(REPLACE(SUBSTR(COALESCE(
+                JSON_VALUE(`after`, '$.finished_at'), JSON_VALUE(`after`, '$.occurred_at'), JSON_VALUE(`after`, '$.answered_at'),
+                JSON_VALUE(`after`, '$.executed_at'), JSON_VALUE(`after`, '$.created_at')), 1, 23), 'T', ' '), 'yyyy-MM-dd HH:mm:ss.SSS'),
+            TO_TIMESTAMP(REPLACE(SUBSTR(COALESCE(
+                JSON_VALUE(`after`, '$.finished_at'), JSON_VALUE(`after`, '$.occurred_at'), JSON_VALUE(`after`, '$.answered_at'),
+                JSON_VALUE(`after`, '$.executed_at'), JSON_VALUE(`after`, '$.created_at')), 1, 19), 'T', ' '), 'yyyy-MM-dd HH:mm:ss')
+        ) + INTERVAL '9' HOUR
     END AS occurred_at
 FROM changes
 WHERE `after` IS NOT NULL AND op IN ('c', 'u', 'r') AND lsn IS NOT NULL AND committed_ms IS NOT NULL;

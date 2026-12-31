@@ -1172,3 +1172,33 @@ def test_a_cancelled_search_stops_waiting_at_once():
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 5)
     asyncio.run(go())
+
+
+def test_fuse_ignores_zero_weight_channels():
+    """가중치가 0인 채널은 직접 `fuse()`를 호출해도 결과에 섞이거나 순위를 덮지 않음."""
+    kw = [row("K1", bm25=1.0)]
+    extra = [row("Z1", bm25=9.0)]
+    zero = tuned(fusion__expansion=0.0, fusion__related_documents=0.0, fusion__graph=0.0)
+    out = engine.fuse(kw, [], {"지결"}, zero, graph_rows=extra, expansion_rows=extra, related_rows=extra)
+    assert [c.chunk_id for c in out] == ["K1"]
+
+
+def test_related_laws_failure_records_law_fallback_metric(monkeypatch):
+    """문서 검색 중 관련 법령 조회가 `IndexUnavailable`로 떨어질 때도 `law` 폴백 지표를 기록함."""
+    hits = []
+    monkeypatch.setattr(engine.metrics, "search_fallback", lambda reason: hits.append(reason))
+    ports = FakePorts()
+    eng = ports.engine(waits=False)
+
+    async def fail_law(*_a, **_kw):
+        raise IndexUnavailable("law down")
+
+    eng.laws.keyword = fail_law
+    res = asyncio.run(eng.retrieve(RetrievalQuery("지결", gate=Gate.READ, tuning=TUNING, law_min=0.2), default_reader(HR), today=D1))
+    assert res.related_laws == [] and "law" in hits
+
+
+def test_build_search_forwards_waits_to_archive_when_age_backend():
+    """AGE 그래프 백엔드에서도 `build_search(..., waits=False)`가 `PgArchiveSearch.waits`를 유지함."""
+    bundle = pg_backend.build_search(None, None, Config(database_url="postgresql://unused", graph_backend="age"), waits=False)
+    assert bundle.archive.waits is False and bundle.engine.waits is False
