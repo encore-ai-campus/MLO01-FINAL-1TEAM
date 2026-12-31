@@ -1247,4 +1247,30 @@ def test_approve_self_opening_is_blocked_and_audited():
                     ok = await client.post(f"{DOCS}/ADM-APR-OJT/versions/{v_ojt}/approve", json={}, headers=_as("company_admin"))
                     assert ok.status_code == 202, ok.text
 
+                    # 검토 6 P2: B/HR 대기 판의 문서를 A/HR 로 좁힌 뒤 grade_a 없는 review_a HR 관리자가 승인 → 게시 뒤 A/HR 유지이므로 202, acl_denied 0건
+                    await _insert_doc(owner, "ADM-APR-NARROW", "A급으로 좁힌 문서", dept="HR", level="A", allowed=["HR"],
+                                      doc_type="official_policy", review_needed=True, review_reason="manual_review")
+                    v_b = await _insert_ver(owner, "ADM-APR-NARROW", "v1.0", "pending_review",
+                                            head=_header("ADM-APR-NARROW", dept="HR", level="B", allowed=["HR"], doc_type="official_policy"))
+                    roles_no_a = parse_setting("roles", {
+                        "roles": {
+                            "EMPLOYEE": {"name": "사원"}, "NEW_HIRE": {"name": "신입사원"},
+                            "DEPT_MANAGER": {"name": "부서 관리자"},
+                            "ADMIN": {"name": "시스템 관리자", "can": ["review_a"]},
+                            "COMPANY_ADMIN": {"name": "전사 관리자"},
+                        },
+                    })
+                    app.state.settings_snapshot = settings_snapshot(roles=roles_no_a)
+                    det2 = await client.get(f"{DOCS}/ADM-APR-NARROW", headers=_as("admin_hr"))
+                    assert det2.status_code == 200 and det2.json()["pending"]["can_approve"] is True
+                    before2 = await owner.fetchval(
+                        "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ADM-APR-NARROW'"
+                    )
+                    res2 = await client.post(f"{DOCS}/ADM-APR-NARROW/versions/{v_b}/approve", json={}, headers=_as("admin_hr"))
+                    assert res2.status_code == 202, res2.text
+                    await later.drain()
+                    assert await owner.fetchval(
+                        "SELECT count(*) FROM auth_audit_log WHERE action = 'acl_denied' AND detail_json->>'doc_id' = 'ADM-APR-NARROW'"
+                    ) == before2
+
     asyncio.run(run())

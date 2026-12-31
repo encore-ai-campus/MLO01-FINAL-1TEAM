@@ -40,7 +40,7 @@ from rag_shared.policy.protection import denial_reason
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.sql import render
 from rag_shared.version_header import split_header
-from rag_shared.workflow_policy import evaluate_review, review_after
+from rag_shared.workflow_policy import own_upload_refusal, review_decision
 
 
 def _restore_before_snapshot(doc: Mapping[str, Any], db_cur: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -137,10 +137,9 @@ async def approve_version(
             raise _review_version_changed(target["version_status"])
 
         waiting = pending_version(doc, target, target_meta)
-        if not (decision := decide(who.review, Action.APPROVE, doc, review_after(doc, waiting))).allowed:
+        if not (decision := review_decision(who.review, Action.APPROVE, doc, waiting)).allowed:
             raise who.refuse(pool, doc_id, Action.APPROVE, decision)
-        refused = evaluate_review(who.review_policy, who.review, Action.APPROVE, doc, waiting)
-        if refused:
+        if refused := own_upload_refusal(who.review_policy, who.review, Action.APPROVE, waiting):
             raise ApiError(403, "ROLE_REQUIRED", refused)
         if not approval_scope_fits(doc, target_meta):
             raise _conflict("APPROVAL_ACL_CONFLICT", "게시 전에 문서와 검수 대기 판의 열람 범위를 확인해 주세요.")

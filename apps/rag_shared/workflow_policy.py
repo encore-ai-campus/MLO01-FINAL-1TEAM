@@ -9,7 +9,7 @@ from uuid import UUID
 from rag_shared.auth_context import AuthContext, pin_settings_snapshot
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy.document_view import Reader
-from rag_shared.policy.permission import PUBLISHES, UPLOADS, Action, Granted, Rule, decide, granted, only_dept_missing
+from rag_shared.policy.permission import PUBLISHES, UPLOADS, Action, Decision, Granted, Rule, covers, decide, granted, only_dept_missing
 from rag_shared.policy.who import ANY, own_dept
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, UploadReviewPermissions
 
@@ -65,25 +65,44 @@ def evaluate_upload(policy: UploadReviewPermissions, g: Granted, new: Mapping[st
     return UploadAnswer(None, requires_review=True, waiting=policy.block_overwrite_pending_review and doc.get("has_pending_review", False))
 
 
-def review_after(doc: Mapping[str, Any], pending: PendingVersion | None) -> Mapping[str, Any]:
-    """검수 대기 판이 승인되면 문서에 반영되는 종류 · 등급 · 열람 부서(승인은 열람 부서를 바꾸지 않음)."""
+def published_after(doc: Mapping[str, Any], pending: PendingVersion) -> Mapping[str, Any]:
+    """승인 뒤 실제 게시되는 문서 값(`publish.py:104-110`): 종류는 새 판, 등급 · 열람 부서는 지금 문서."""
+    return {"doc_type": pending.doc_type, "security_level": doc["security_level"], "allowed_depts": list(doc["allowed_depts"])}
+
+
+def review_decision(g: Granted, action: Literal[Action.APPROVE, Action.REJECT], doc: Mapping[str, Any],
+                    pending: PendingVersion | None = None) -> Decision:
+    """검수 승인 · 반려 판정: 승인의 자기 열림은 게시 뒤 실제 값(`published_after`)으로, 판 등급은 검수 규칙(`covers`)으로 나눠 계산."""
     if pending is None:
-        return doc
-    return {"doc_type": pending.doc_type, "security_level": pending.security_level, "allowed_depts": list(doc["allowed_depts"])}
+        return decide(g, action, doc, doc)
+    if action is Action.APPROVE:
+        res = decide(g, action, doc, published_after(doc, pending))
+        if res.allowed and pending.security_level != doc["security_level"]:
+            pending_doc = {**doc, "doc_type": pending.doc_type, "security_level": pending.security_level}
+            if not any(action in rule.actions and covers(rule, g.ctx, pending_doc) for rule in g.rules):
+                return Decision(False, "role_required")
+        return res
+    return decide(g, action, doc, {"doc_type": pending.doc_type, "security_level": pending.security_level})
+
+
+def own_upload_refusal(policy: UploadReviewPermissions, g: Granted, action: Literal[Action.APPROVE, Action.REJECT],
+                       pending: PendingVersion | None) -> str | None:
+    """자기가 올린 판의 승인 · 반려 금지 문구. 해당 없으면 None."""
+    mine = pending is not None and pending.uploaded_by is not None and pending.uploaded_by == g.ctx.user_id
+    return _OWN_UPLOAD[action] if mine and policy.denied_on_own(g.ctx, action) else None
 
 
 def can_open_review(g: Granted, doc: Mapping[str, Any], pending: PendingVersion) -> bool:
     """변경점을 볼 수 있는지: 승인이나 반려 가운데 하나라도 할 수 있음. 자기가 올린 것인지는 안 봄."""
-    return any(decide(g, action, doc, review_after(doc, pending)).allowed for action in REVIEWS)
+    return any(review_decision(g, action, doc, pending).allowed for action in REVIEWS)
 
 
 def evaluate_review(policy: UploadReviewPermissions, g: Granted, action: Literal[Action.APPROVE, Action.REJECT], doc: Mapping[str, Any],
                     pending: PendingVersion | None = None) -> str | None:
     """승인 · 반려를 막는 글, 되면 None. `pending` 이 없으면 문서에 그 행위가 되는지만 봄."""
-    if not decide(g, action, doc, review_after(doc, pending)).allowed:
+    if not review_decision(g, action, doc, pending).allowed:
         return NOT_ALLOWED
-    mine = pending is not None and pending.uploaded_by is not None and pending.uploaded_by == g.ctx.user_id
-    return _OWN_UPLOAD[action] if mine and policy.denied_on_own(g.ctx, action) else None
+    return own_upload_refusal(policy, g, action, pending)
 
 
 def _merged(lists: Iterable[Iterable[str]]) -> list[str]:

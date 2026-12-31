@@ -14,7 +14,7 @@ from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PER
 from rag_shared.policy_settings.document_view_permissions import DEFAULT_DOCUMENT_VIEW_PERMISSIONS, DocumentViewPermissions
 from rag_shared.policy_settings.roles import DEFAULT_ROLES, RolesPolicy
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
-from rag_shared.workflow_policy import PendingVersion, evaluate_review, review_after
+from rag_shared.workflow_policy import PendingVersion, evaluate_review, review_decision
 
 EVERY = ("change_a_access", "review_a", "edit_permissions")
 SEALED = Decision(False, "grade_a_denied")
@@ -176,14 +176,21 @@ def test_approve_cannot_open_an_unseen_document_to_self():
     chief = granted(who(person("COMPANY_ADMIN", "HR"), roles, ojt_only), DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules)
     hr_policy = doc({"security_level": "B", "allowed_depts": ["HR"]}, owner="HR")
     to_ojt = PendingVersion(doc_type="ojt_guide", security_level="B", uploaded_by=None)
-    assert decide(admin, Action.APPROVE, hr_policy, review_after(hr_policy, to_ojt)) == Decision(False, "role_required", audited=True)
+    assert review_decision(admin, Action.APPROVE, hr_policy, to_ojt) == Decision(False, "role_required", audited=True)
     assert evaluate_review(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, admin, Action.APPROVE, hr_policy, to_ojt) is not None
     assert evaluate_review(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, admin, Action.REJECT, hr_policy, to_ojt) is None
     assert evaluate_review(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, chief, Action.APPROVE, hr_policy, to_ojt) is None
     # A급이어도 change_a_access 없이(review_a 만 있고 자기에게 새로 열리지 않으면) 승인이 막히지 않음
     fin_a = doc({"security_level": "A", "allowed_depts": ["FIN"]}, owner="FIN")
     stay_policy = PendingVersion(doc_type="official_policy", security_level="A", uploaded_by=None)
-    assert decide(admin, Action.APPROVE, fin_a, review_after(fin_a, stay_policy)) == Decision(True)
+    assert review_decision(admin, Action.APPROVE, fin_a, stay_policy) == Decision(True)
+    # 검토 6 P2: B/HR 대기 판의 문서를 A/HR 로 좁힌 경우 게시 뒤 실제 값은 A/HR 유지 → grade_a 없는 review_a 관리자의 승인이 막히지 않음
+    no_a_roles = policy(ADMIN={"name": "시스템 관리자", "can": ["review_a"]})
+    admin_no_a = granted(who(person("ADMIN", "HR"), no_a_roles), DEFAULT_UPLOAD_REVIEW_PERMISSIONS.rules)
+    hr_a = doc({"security_level": "A", "allowed_depts": ["HR"]}, owner="HR")
+    pending_b = PendingVersion(doc_type="official_policy", security_level="B", uploaded_by=None)
+    assert review_decision(admin_no_a, Action.APPROVE, hr_a, pending_b) == Decision(True)
+    assert evaluate_review(DEFAULT_UPLOAD_REVIEW_PERMISSIONS, admin_no_a, Action.APPROVE, hr_a, pending_b) is None
 
 
 def test_access_reviews_uses_review_gate():
