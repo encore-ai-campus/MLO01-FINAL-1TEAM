@@ -444,3 +444,66 @@ def test_source_documents_refuse_null_dept_items_so_submit_and_approval_never_re
                 assert [a["op"] for a in await _audits(owner, "CON-NUL")] == ["revoke"]
 
     asyncio.run(run())
+
+
+def test_mine_keeps_own_requests_and_hides_unseen_before_after_dept_move_and_narrowing(monkeypatch):
+    """검토 6 P2: FIN 부서장이 낸 출처 없는 B/FIN 새 개념 요청과 수정 요청은 부서 이동 · 개념 열람 값 축소 뒤에도
+    내 요청 목록에서 커서 계약대로 유지되며 보낸 값(values)은 남고 볼 수 없는 과거 개념 글(before)만 가림."""
+    monkeypatch.setitem(CONTEXTS, "fin_moved", _ctx("DEPT_MANAGER", "HR"))
+
+    async def run():
+        async with isolated_db() as db:
+            owner = db.owner
+            await _seed(owner)
+            await owner.execute(ADD_CONCEPT, "CON-MINE-FINB", "재무전용어", "B", ["FIN"], None)
+            async with role_pool(db, "rag_app") as pool, http(_make_app(pool)) as client:
+                r_new = await client.post(
+                    REQUESTS,
+                    json=_create("CON-MINE-NEW", "재무새용어", security_level="B", allowed_depts=["FIN"]),
+                    headers=FIN,
+                )
+                assert r_new.status_code == 201, r_new.text
+                r_upd = await client.post(
+                    REQUESTS,
+                    json={"op": "update", "concept_id": "CON-MINE-FINB", "values": {"description": "내가 보낸 수정안"}, "reason": "수정"},
+                    headers=FIN,
+                )
+                assert r_upd.status_code == 201, r_upd.text
+                r_rev = await client.post(
+                    REQUESTS,
+                    json={"op": "revoke", "concept_id": "CON-T-REL", "reason": "회수"},
+                    headers=FIN,
+                )
+                assert r_rev.status_code == 201, r_rev.text
+                t_new, t_upd, t_rev = r_new.json()["task_id"], r_upd.json()["task_id"], r_rev.json()["task_id"]
+
+                # 요청자가 HR 로 이동하고 CON-MINE-FINB 는 LGL 전용으로 축소
+                await owner.execute(SET_CONCEPT, "CON-MINE-FINB", "B", ["LGL"])
+
+                # 커서 페이지네이션(limit=2)으로 끝까지 읽어도 3건 모두 유지
+                pages, items, cursor = [], {}, None
+                while True:
+                    res = await client.get(
+                        f"{REQUESTS}/mine",
+                        params={"limit": 2} | ({"cursor": cursor} if cursor else {}),
+                        headers=_as("fin_moved"),
+                    )
+                    assert res.status_code == 200, res.text
+                    assert "원래 설명" not in res.text
+                    body = res.json()
+                    pages.append([x["task_id"] for x in body["requests"]])
+                    for x in body["requests"]:
+                        items[x["task_id"]] = x
+                    if (cursor := body["next_cursor"]) is None:
+                        break
+                assert [len(p) for p in pages] == [2, 1] and sum(pages, []) == [t_rev, t_upd, t_new]
+                assert items[t_new]["payload"]["values"]["canonical_term"] == "재무새용어"
+                assert items[t_upd]["payload"]["values"]["description"] == "내가 보낸 수정안"
+                assert "before" not in items[t_upd]["payload"]
+                assert items[t_rev]["payload"]["before"] == {"status": "approved"}
+
+                # 관리자 후보 목록(HR ADMIN)에서는 여전히 B/FIN 새 개념 · B/LGL 수정 후보 모두 숨김
+                adm_ids = {x["task_id"] for x in (await client.get(TASKS, headers=_as("admin_hr"))).json()["candidates"]}
+                assert t_new not in adm_ids and t_upd not in adm_ids and t_rev in adm_ids
+
+    asyncio.run(run())
