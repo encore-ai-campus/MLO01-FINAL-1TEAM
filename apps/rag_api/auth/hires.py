@@ -87,9 +87,9 @@ async def manager(c, ctl, site, actor):
     allowed(actor["role"] in ACCOUNT_POLICY.submission)
     dept = actor["dept_code"]
     heads = await c.fetch("""
-        SELECT user_id FROM public.user_account
+        SELECT user_id, dept_code=$2 AS hr_head FROM public.user_account
         WHERE dept_code=$1 AND role='dept_manager' AND status='active' FOR SHARE
-    """, dept)
+    """, dept, ctl.hr_department)
     if len(heads) != 1 or heads[0]["user_id"] != actor["user_id"]:
         raise conflict()
     uid = actor["user_id"]
@@ -109,15 +109,16 @@ async def manager(c, ctl, site, actor):
               AND NOT EXISTS (SELECT FROM upmutok_accounts.account_lock l WHERE l.user_id=u.user_id)
             FOR SHARE OF h,u,d
         """, ctl.company, uid, site.provider)
-        if (not row or (not chain and row["department"] != dept)
-                or row["role"] not in ACCOUNT_POLICY.managers):
+        if not row or row["role"] not in ACCOUNT_POLICY.managers:
+            raise conflict()
+        if not chain and not (row["department"] == actor["dept_code"]):
             raise conflict()
         chain[uid] = row
         uid = row["manager"]
     head = chain[actor["user_id"]]
     version = hashlib.sha256(repr([(k, *v.values()) for k, v in chain.items()]).encode()).hexdigest()
     return dict(manager_id=actor["user_id"], manager_name=head["name"],
-                dept_name=head["default_name"], organization_version=version)
+                dept_name=head["default_name"], organization_version=version, hr_head=heads[0]["hr_head"])
 
 
 async def available(c, site, data):
@@ -296,9 +297,9 @@ async def read_inbox(c, ctl, site, actor, audience, path):
 
 async def dispatch(c, ctl, site, actor, path, data):
     head = actor["role"] in ACCOUNT_POLICY.submission
-    hr = head and actor["dept_code"] == ctl.hr_department
     it = actor["role"] in ACCOUNT_POLICY.administration
     info = await manager(c, ctl, site, actor) if head else {}
+    hr = head and info["hr_head"] is True
     if path == "hires/context":
         return dict(company_id=ctl.company, company_name=site.company_name, dept_code=actor["dept_code"],
                     dept_name=info.get("dept_name"), manager_id=info.get("manager_id"),

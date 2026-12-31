@@ -67,13 +67,33 @@ class DirectHire(IsolatedAsyncioTestCase):
     async def test_missing_ambiguous_and_cyclic_head(self):
         uid = uuid4()
         actor = dict(role="dept_manager", dept_code="FIN", user_id=uid)
-        ctl = SimpleNamespace(company=uuid4())
+        ctl = SimpleNamespace(company=uuid4(), hr_department="HR")
         db = AsyncMock()
         db.fetchrow.return_value = dict(manager=uid, department="FIN", role="dept_manager")
         for heads in ([], [uid, uid], [uuid4()], [uid]):
             db.fetch.return_value = [dict(user_id=i) for i in heads]
             with self.assertRaises(ApiError):
                 await manager(db, ctl, self.site, actor)
+
+    async def test_hr_notifications_follow_the_locked_primary_head(self):
+        db = AsyncMock()
+        ctl = SimpleNamespace(company=uuid4(), hr_department="HR")
+        actor = dict(user_id=uuid4(), role="dept_manager", dept_code="FIN")
+        db.fetchrow.return_value = dict(manager=None, department="FIN", role="dept_manager",
+                                        name="Lead", default_name="Finance")
+        db.fetch.return_value = [dict(user_id=actor["user_id"], hr_head=False)]
+        ctx = await hires.dispatch(db, ctl, self.site, actor, "hires/context", None)
+        self.assertFalse(ctx["can_hr"])
+        self.assertEqual(db.fetch.await_args.args[1:], ("FIN", "HR"))
+        with self.assertRaises(ApiError):
+            await hires.dispatch(db, ctl, self.site, actor, "notifications", None)
+        db.fetchrow.return_value["department"] = "HR"
+        with self.assertRaises(ApiError):
+            await manager(db, ctl, self.site, actor)
+        actor["dept_code"] = "HR"
+        db.fetch.return_value = [dict(user_id=actor["user_id"], hr_head=True)]
+        ctx = await hires.dispatch(db, ctl, self.site, actor, "hires/context", None)
+        self.assertTrue(ctx["can_hr"])
 
     async def test_local_does_not_dispatch(self):
         with self.assertRaises(EnrollmentBlocked):
