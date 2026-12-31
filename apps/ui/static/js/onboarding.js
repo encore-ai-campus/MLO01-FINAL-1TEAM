@@ -391,7 +391,9 @@ export function start() {
         const panel=el("article",undefined,"ob-box"+(row.read===true?"":" ob-note"));
         const header=el("div",undefined,"ob-row");
         header.append(el("strong",title),el("p",time(row.created_at)));
-        const facts=[["성명",d.name],["소속 부서",unit(d)],["입사일",d.hire_date],["상태",lookup(states,d.status)]];
+        const statusLabel=row.kind==="created" && d.status==="provisioning"
+          ? "활성화 대기" : lookup(states,d.status);
+        const facts=[["성명",d.name],["소속 부서",unit(d)],["입사일",d.hire_date],["상태",statusLabel]];
         if(audience==="hr")facts.push(["사번",d.employee_no],["직급",d.position],["직책",d.job_title],
           ["상급자",d.manager_name],["등록자",d.registered_by],["등록 일시",time(d.registered_at)]);
         else {
