@@ -143,13 +143,15 @@ def _unknown_scope_type(payload) -> bool:
 
 def _shown(task: dict, who: Reader | None = None) -> dict:
     """응답에 낼 후보: 내용은 정해진 항목만(모르는 키 · 꼴은 뺌), 관련 문서 ID 에서 보는 관리자에게 숨길 것을 뺌.
-    종류를 모르는 기존 후보의 옛 값(`before`)은 종류 제한 요청자에게 가림. 승인 판정은 저장값 그대로 씀."""
+    종류를 모르는 기존 후보의 옛 값(`before`)과 자유 입력 칸(`reason` · `decision_note`)은 종류 제한 요청자에게 가림."""
     hidden = set(task.pop("hidden_doc_ids", ()))
     raw = task["payload"]
     picked = _picked(raw, PAYLOAD_FIELDS, hidden)
+    out = task | {"payload": picked}
     if _type_restricted(who) and _unknown_scope_type(raw):
         picked.pop("before", None)
-    return task | {"payload": picked}
+        out["reason"], out["decision_note"] = None, None
+    return out
 
 
 def _admin_acl_sql(who: Reader) -> Sql:

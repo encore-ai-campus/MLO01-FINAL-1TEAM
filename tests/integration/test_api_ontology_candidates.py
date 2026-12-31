@@ -409,7 +409,8 @@ def test_candidate_scope_checks_historical_source_doc_type():
             t_legacy = await _task(owner, "dict_candidate", "CON-T-DT", {
                 "op": "update", "origin": "llm", "values": {"description": "새 설명2"},
                 "before": {"description": "종류 미상 옛 설명"}, "scope": scope_legacy,
-            }, target_type="concept_request")
+            }, target_type="concept_request", reason="사규 옛 사유 인용")
+            await owner.execute("UPDATE review_task SET decision_note = '사규 옛 결정 메모' WHERE task_id = $1::uuid", t_legacy)
             # 출처 문서가 사규 → OJT 로 개정
             await owner.execute("UPDATE document SET doc_type = 'ojt_guide' WHERE doc_id = 'CAND-DT'")
 
@@ -424,15 +425,18 @@ def test_candidate_scope_checks_historical_source_doc_type():
                 assert listed.status_code == 200, listed.text
                 ids = {x["task_id"] for x in listed.json()["candidates"]}
                 assert t_typed not in ids and t_legacy in ids
-                assert "사규 옛 설명" not in listed.text and "종류 미상 옛 설명" not in listed.text
+                for secret in ("사규 옛 설명", "종류 미상 옛 설명", "사규 옛 사유 인용", "사규 옛 결정 메모"):
+                    assert secret not in listed.text
                 _err(await client.get(f"{TASKS}/{t_typed}", headers=_as("admin_hr")), 404, "NOT_FOUND")
                 det_legacy = await client.get(f"{TASKS}/{t_legacy}", headers=_as("admin_hr"))
                 assert det_legacy.status_code == 200 and "before" not in det_legacy.json()["payload"]
+                assert (det_legacy.json()["reason"], det_legacy.json()["decision_note"]) == (None, None)
 
-                # 전사 관리자는 둘 다와 before 를 모두 봄
+                # 전사 관리자는 둘 다와 before · reason · decision_note 를 모두 봄
                 det_chief = await client.get(f"{TASKS}/{t_typed}", headers=_as("chief"))
                 assert det_chief.status_code == 200 and det_chief.json()["payload"]["before"]["description"] == "사규 옛 설명"
                 det_chief_leg = await client.get(f"{TASKS}/{t_legacy}", headers=_as("chief"))
                 assert det_chief_leg.status_code == 200 and det_chief_leg.json()["payload"]["before"]["description"] == "종류 미상 옛 설명"
+                assert (det_chief_leg.json()["reason"], det_chief_leg.json()["decision_note"]) == ("사규 옛 사유 인용", "사규 옛 결정 메모")
 
     asyncio.run(run())

@@ -240,3 +240,30 @@ def test_annotated_text_and_text_list_are_read_through():
 def test_every_origin_has_a_source_type():
     assert set(SOURCE_TYPES) == set(CandidatePayload.model_fields["origin"].annotation.__args__)
     assert set(SOURCE_TYPES.values()) == {"llm_approved", "manual"}  # ontology_concept.source_type CHECK
+
+
+def test_shown_hides_reason_and_decision_note_for_unknown_source_type():
+    """검토 7 P2: 종류를 모르는 옛 후보에서 before 와 같은 조건으로 reason · decision_note 도 가리고, 전사 관리자는 유지."""
+    from view_rules import person
+    from rag_shared.policy.document_view import reader
+    from rag_shared.policy_settings.document_view_permissions import DocumentViewPermissions
+    from rag_shared.policy_settings.roles import DEFAULT_ROLES
+
+    ojt_only = DocumentViewPermissions.model_validate({"rules": [
+        {"who": {"roles": ["ADMIN"]}, "allowed_depts": ["own_dept"], "doc_types": ["ojt_guide"]},
+    ], "hide_answers_citing_levels": []})
+    hr_ojt = reader(person("ADMIN", "HR"), ojt_only, DEFAULT_ROLES)
+    chief = reader(person("COMPANY_ADMIN", "EXEC"), ojt_only, DEFAULT_ROLES)
+    task = {
+        "status": "rejected", "reason": "사규 옛 사유", "decision_note": "사규 결정 메모",
+        "decided_at": "2026-12-31T00:00:00+09:00", "hidden_doc_ids": [],
+        "payload": {"op": "update", "origin": "llm", "values": {"description": "새 설명"},
+                    "before": {"description": "옛 설명"}, "scope": SCOPE},
+    }
+    hidden_view = ontology_candidates._shown(dict(task), hr_ojt)
+    assert "before" not in hidden_view["payload"]
+    assert (hidden_view["reason"], hidden_view["decision_note"]) == (None, None)
+    assert (hidden_view["status"], hidden_view["decided_at"]) == ("rejected", "2026-12-31T00:00:00+09:00")
+    chief_view = ontology_candidates._shown(dict(task), chief)
+    assert chief_view["payload"]["before"] == {"description": "옛 설명"}
+    assert (chief_view["reason"], chief_view["decision_note"]) == ("사규 옛 사유", "사규 결정 메모")
