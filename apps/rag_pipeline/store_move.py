@@ -206,6 +206,8 @@ async def _archive_pins(conn, old: Storage, moved: Mapping[str, tuple[str, str]]
         if new_id is None:
             if pinned and row["pii_purged_at"] is None:
                 missing.append(key)
+        elif pinned and is_unpinned(new_id):
+            raise MoveError(f"{key}: 새 저장소가 판 ID 를 주지 않았습니다")
         elif pinned and digest != row["chunk_archive_sha256"]:
             raise MoveError(f"{key}: 고정한 해시와 다릅니다")
         else:
@@ -261,6 +263,8 @@ async def move(conn, cfg: Config, urls: Mapping[str, str], *, accept: Mark | Non
                 await asyncio.to_thread(storage.check)
             if PLACES[space].versioned and not await asyncio.to_thread(target.supports, "versions"):
                 raise MoveError(f"{target.url}: 버전 관리가 켜져 있지 않습니다")
+            if space == "archive" and not await asyncio.to_thread(target.supports, "pins"):
+                raise MoveError(f"{target.url}: 판 ID 를 주지 않습니다(버킷이면 버전 관리를 켬)")
             if space == "original":
                 if accept:
                     await confirm_place(conn, OriginalStore(source), accept.all_lost)

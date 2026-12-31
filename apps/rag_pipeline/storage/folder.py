@@ -317,7 +317,9 @@ class FolderStorage(Storage):
         folder, _, name = version.key.rpartition("/")  # `scan` 이 알려 준 이름. 쓰다 만 것은 점으로 시작함
         if name in ("", ".", ".."):
             raise StorageRequestError(f"Not a storage key: {version.key!r}", cause_name="ValueError")
-        return (self._path(folder) if folder else self.root) / name
+        parent = self._path(folder) if folder else self.root
+        self._look_again(parent)
+        return parent / name
 
     # --- 이름과 오류 ------------------------------------------------------------------------------------------
     def _path(self, key: str) -> Path:

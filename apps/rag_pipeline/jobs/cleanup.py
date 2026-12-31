@@ -42,6 +42,7 @@ WHERE i.indrelid = ANY($1::text[]::regclass[]) ORDER BY is_vector, name
 STATEMENT_LIMIT_S = 3600  # 표 하나 정비 · 보통 색인 하나
 VECTOR_INDEX_LIMIT_S = 3 * 3600  # 벡터 색인 하나. 끊기면 못 쓰는 색인이 남아 DBA 가 지워야 하므로 넉넉히
 MAINTAIN_LIMIT_S = 10 * 3600.0
+PARTITION_LOCK_TIMEOUT = "5s"  # 분기 칸 만들기가 운영 쓰기 · 분기 이관과 오래 맞물리지 않게
 SUNDAY = 6
 
 
@@ -95,9 +96,13 @@ async def check_partition_owner(conn) -> None:
 async def ensure_partitions(conn, tally) -> None:
     """칸이 다 있어도 주인부터 봄: 주인이 다르면 새 칸을 만들어야 하는 날에야 실패하므로 미리 알림."""
     await check_partition_owner(conn)
-    tally.done = len(await conn.fetchval("SELECT fn_ensure_next_quarter_partitions()"))
+    async with conn.transaction():
+        await conn.execute(f"SET LOCAL lock_timeout = '{PARTITION_LOCK_TIMEOUT}'")
+        tally.done = len(await conn.fetchval("SELECT fn_ensure_next_quarter_partitions()"))
     with skip_failed(conn, tally, "doc_lineage_event 의 다음 분기 칸을"):  # 문서 이력의 칸. 함수가 없는 옛 DB 에서도 감사의 칸은 위에서 이미 만들어짐
-        tally.done += len(await conn.fetchval("SELECT fn_ensure_doc_lineage_partitions()"))
+        async with conn.transaction():
+            await conn.execute(f"SET LOCAL lock_timeout = '{PARTITION_LOCK_TIMEOUT}'")
+            tally.done += len(await conn.fetchval("SELECT fn_ensure_doc_lineage_partitions()"))
 
 
 async def prune_graph(conn, tally) -> None:

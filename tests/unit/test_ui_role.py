@@ -50,11 +50,11 @@ def test_the_menu_follows_the_company_not_the_role_name():
 
 def test_default_account_permissions_hand_accounts_to_hr_and_keep_first_chief():
     """결정 18(12-31 사용자, #237 검토 4): 기본값에서 시스템 관리자는 전사 관리자가 있으면 역할 변경 불가, 0명일 때만 첫 전사 관리자 1명 지정. 인사팀장은 3역할만."""
-    from rag_shared.policy_settings.account_permissions import DEFAULT_ACCOUNT_PERMISSIONS, reach
+    from rag_shared.policy_settings.account_permissions import ACTIONS, DEFAULT_ACCOUNT_PERMISSIONS, reach
     from rag_shared.policy_settings.roles import DEFAULT_ROLES
 
     admin, hr_mgr, chief = person("ADMIN", "HR"), person("DEPT_MANAGER", "HR"), person("COMPANY_ADMIN", "EXEC")
-    assert reach(admin, DEFAULT_ROLES, DEFAULT_ACCOUNT_PERMISSIONS, chiefs=1).take == frozenset()
+    assert reach(admin, DEFAULT_ROLES, DEFAULT_ACCOUNT_PERMISSIONS, chiefs=1).take(*ACTIONS) == frozenset()
     assert not reach(admin, DEFAULT_ROLES, DEFAULT_ACCOUNT_PERMISSIONS, chiefs=1).allows("EMPLOYEE", "DEPT_MANAGER")
     assert reach(admin, DEFAULT_ROLES, DEFAULT_ACCOUNT_PERMISSIONS, chiefs=0).allows("EMPLOYEE", "COMPANY_ADMIN")
     hr = reach(hr_mgr, DEFAULT_ROLES, DEFAULT_ACCOUNT_PERMISSIONS, chiefs=1)

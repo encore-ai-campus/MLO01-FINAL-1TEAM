@@ -12,7 +12,7 @@ import test_eval_qa
 import test_eval_ragas
 import test_eval_retrieval
 from eval_ragas import REFERENCE_NOTE
-from rag_api.shared.llm import LLMFailed
+from rag_shared.llm import LLMFailed
 
 RETRIEVAL = {
     "config": {"rrf_k": 60, "expansion": False, "ontology_expansion_limit": 5, "vector_channel_enabled": True, "embed_model": "m",

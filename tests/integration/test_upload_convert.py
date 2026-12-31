@@ -321,7 +321,7 @@ def test_the_intake_keeps_what_it_saw_until_the_job_is_published(on_site, monkey
             m.setattr(PgIntake, "record_intake", lost)
             assert (await s.upload("b.md", MD.format("둘").encode(), **FORM | {"mode": "new_version", "doc_id": kept})).status_code == 503
         await s.owner.execute("UPDATE pipeline_job SET reservation_put_started_at = now() - interval '11 minutes'")
-        await reconcile_reservations(s.pipe_pool, S3OriginalStore(s.s3, s.raw))
+        await reconcile_reservations(s.pipe_pool, OriginalStore(S3Storage(s.s3, s.raw)))
 
         async def before_publish(conn, job, plan):
             if job.attempt_count == 0:
@@ -393,11 +393,11 @@ def test_a_setting_that_cannot_be_read_sends_it_to_review(on_site, name):
 
 
 def test_the_worker_reads_only_who_uploaded(on_site):
-    """워커의 DB 계정이 `user_account` 에서 읽는 칸(증분 20261227_05). 이름 · 이메일 · 아이디 · 사번 · 비밀번호는 거부."""
+    """워커의 DB 계정이 `user_account` 에서 읽는 칸(증분 20261227_05 · 20261229_01 · 20261231_02). 비밀번호 · 이름 · AD ID 는 거부."""
     async def go(s):
         async with s.pipe_pool.acquire() as conn:
-            assert await conn.fetch("SELECT user_id, status, role, dept_code, extra_depts FROM user_account")
-            for column in ("password_hash", "email", "login_id", "employee_no", "external_ad_id", "name", "*"):
+            assert await conn.fetch("SELECT user_id, status, role, dept_code, extra_depts, access_end_date FROM user_account")
+            for column in ("password_hash", "external_ad_id", "name", "*"):
                 with pytest.raises(asyncpg.InsufficientPrivilegeError):
                     await conn.fetch(f"SELECT {column} FROM user_account")
     on_site(go)
@@ -413,7 +413,8 @@ def test_the_worker_publishes_after_the_undo_and_the_increment_again(on_site):
         assert await s.owner.fetchval(shape) != newest
         assert await s.owner.fetchval(guard) == OLD_GUARD != new_guard  # 앞 PIPE 는 기동할 때 이 가드만 받음
         await s.owner.execute(f"BEGIN; SET LOCAL ROLE rag_db_migrator; {(MIGRATIONS / '20261227_06_doc_align.sql').read_text(encoding='utf-8')} COMMIT")
-        assert (await s.owner.fetchval(shape), await s.owner.fetchval(guard)) == (newest, new_guard)
+        assert await s.owner.fetchval(shape) == newest
+        assert await s.owner.fetchval(guard) == "3fe0db8f045b1d739740c7727cddf05bb70403af5598cde03cd31155482a27d6"
         await company(s, REVIEW_OFF)
         got = await exempt(s, "md")
         await s.run()

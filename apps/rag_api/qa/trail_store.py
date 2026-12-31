@@ -70,9 +70,8 @@ async def save(state, trail: AnswerTrail, asked: Asked) -> bool:
     worth = {"all": trail.response or trail.sent, "feedback_only": trail.response}  # `off` 는 없음
     if not worth.get(asked.mode):
         return True
-    if asked.shadow:
-        shadow.measure(trail, asked.shadow, asked.snapshot.answer_evidence)
-    return await write_now(state.pool, ACTION, trail.trace_id, lambda conn: _save(conn, state.versions, trail, asked))
+    first = partial(shadow.measure, trail, asked.shadow, asked.snapshot.answer_evidence) if asked.shadow else None
+    return await write_now(state.pool, ACTION, trail.trace_id, lambda conn: _save(conn, state.versions, trail, asked), first=first)
 
 
 async def _save(conn, versions: dict, trail: AnswerTrail, asked: Asked) -> None:

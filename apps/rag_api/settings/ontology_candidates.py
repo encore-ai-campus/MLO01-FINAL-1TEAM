@@ -208,20 +208,15 @@ def _seen_sql(who: Reader) -> Sql:
            + Sql(f" WHEN t.payload_json->>'source_doc_id' IS NOT NULL THEN {SOURCE_SEEN_SQL} ELSE TRUE END"))
     level = _asked_sql(Sql("t.payload_json #>> '{scope,security_level}'"), Sql("t.payload_json #>> '{values,security_level}'"))
     depts = _asked_sql(_json_texts("scope.allowed_depts"), _proposed_depts_sql())
-    return Sql("AND coalesce(") + now + Sql(" AND ") + level + Sql(" IS NOT NULL AND ") + concept_view_sql(who.view, level, depts, kind) + Sql(", FALSE) ")
-
-
-def _drawn_seen_sql(who: Reader) -> Sql:
-    """관리 목록을 지나가는 사람에게도 LLM 후보는 뽑은 때의 값까지 볼 수 있을 때만: 설명이 문서의 본문에서 온 글(22차 회신 82줄, 본문 비노출).
-    모든 부서를 보는 사람(기본)은 뽑은 때도 볼 수 있던 것이라 묻지 않음(적어 둔 값이 손상된 후보도 반려할 수 있게)."""
-    if who.view.every_dept:
-        return Sql("")
-    return Sql("AND (t.payload_json->>'origin' IS DISTINCT FROM 'llm' OR (TRUE ") + _seen_sql(who) + Sql(")) ")
+    return (Sql("AND coalesce(") + now + Sql(" AND ") + level + Sql(" IS NOT NULL AND ")
+            + concept_view_sql(who.view, level, depts, Sql("t.payload_json->'scope'->>'source_doc_type'")) + Sql(", FALSE) "))
 
 
 async def _candidates(conn, who: Reader, filters: Sql, tail: Sql) -> list[dict]:
     """사전 편집 · 후보 검수 조회: 출처 문서 + 개념 · 후보 자체 ACL 이 `LIMIT` 앞에서 걸림."""
-    extra = _admin_acl_sql(who) + Sql(" ") + (_drawn_seen_sql(who) if passes_unseen(Gate.RECORD, who) else _seen_sql(who))
+    extra = _admin_acl_sql(who)
+    if not passes_unseen(Gate.RECORD, who):
+        extra = extra + Sql(" ") + _seen_sql(who)
     sql, args = render(CANDIDATES_SQL, concept_task=CONCEPT_TASK, types=list(TASK_TYPES),
                        visible=view_sql(who.view, "d"), extra_acl=extra, filters=filters, tail=tail)
     return [_candidate(r) for r in await conn.fetch(sql, *args)]

@@ -725,7 +725,10 @@ async def main(work: Path, out: Path, ref_path: Path, *,
         raise SystemExit(f"작업 폴더 {work} 의 설정(코드·데이터 해시 포함)이 지금과 다릅니다. 새 폴더를 주세요")
 
     def ragas_line(events: list[dict]) -> str:
-        return json.dumps(build_ragas_record(events, meta, condition=company.tuning.expansion.mode, config_sha=config_sha, dry=dry) | {"model_sha256": trial.sha256}, ensure_ascii=False)
+        rec = build_ragas_record(events, meta, condition=company.tuning.expansion.mode, config_sha=config_sha, dry=dry)
+        if trial.sha256 is not None:
+            rec["model_sha256"] = trial.sha256
+        return json.dumps(rec, ensure_ascii=False)
 
     if ragas_export is not None and ragas_export.exists():
         if run is None:

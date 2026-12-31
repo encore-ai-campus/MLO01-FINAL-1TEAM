@@ -86,7 +86,7 @@ def test_answers_of_another_run_are_not_taken_for_this_model(folder, model):  # 
     answers(folder, "rule", "rule")
     kept = (folder / "rule.answers.jsonl").read_bytes()
     (folder / "model.answers.jsonl").write_bytes(kept)
-    with pytest.raises(SystemExit, match="다른 모델이나 설정"):
+    with pytest.raises(SystemExit, match="새 경로"):
         answers(folder, "model", "model", model=model)
     assert (folder / "model.answers.jsonl").read_bytes() == kept
     (folder / "model.answers.jsonl").unlink()

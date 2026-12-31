@@ -115,6 +115,8 @@ def test_the_whole_life_of_an_end_date(monkeypatch):
 def test_only_a_closed_account_comes_back_and_only_with_a_day_that_is_not_over(monkeypatch):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
+            admin_can = {"rules": [*DEFAULT_RULES["rules"], {"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": ["change_role", "set_end_date", "reactivate"]}]}
+            await only(owner, client, account_permissions=admin_can)
             await people(owner, ("company_admin", "company_admin"), ("admin", "admin"), ("hr", "dept_manager"), ("staff", "employee"))
             await add(owner, "gone", "employee", status="inactive")
             await add(owner, "waits", "employee", status="pending")
@@ -167,7 +169,10 @@ def test_two_people_ending_each_other_leave_one(monkeypatch, role):
     """서로의 종료일을 동시에 넣거나, 하나는 종료일을 넣고 하나는 역할을 내림."""
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
-            await only(owner, client)
+            if role == "admin":
+                await only(owner, client, account_permissions={"rules": [{"who": {"roles": ["ADMIN"]}, "roles": ["*"], "actions": ["change_role", "set_end_date"]}]})
+            else:
+                await only(owner, client)
             for round_ in range(6):
                 a, b = f"a{round_}", f"b{round_}"
                 await people(owner, (a, role), (b, role))
@@ -179,20 +184,22 @@ def test_two_people_ending_each_other_leave_one(monkeypatch, role):
     asyncio.run(run())
 
 
-def test_the_first_chief_has_no_end_date_and_an_expired_chief_does_not_count(monkeypatch):
+def test_the_first_chief_has_no_end_date_and_an_expired_chief_still_counts(monkeypatch):
     async def run():
         async with two_apps(monkeypatch) as (owner, client, _):
             await only(owner, client)
-            await people(owner, ("admin", "admin"), ("x", "employee"))
-            assert code(*await end(client, "admin", "x", day(30))) == "ok"
+            await people(owner, ("admin", "admin"), ("hr", "dept_manager"), ("x", "employee"))
+            assert code(*await end(client, "hr", "x", day(30))) == "ok"
             assert code(*await change(client, "admin", "x", "COMPANY_ADMIN")) == "HAS_END_DATE"
-            assert code(*await change(client, "admin", "x", "DEPT_MANAGER")) == "ok"  # 다른 역할은 종료일이 있어도 됨
-            assert code(*await end(client, "admin", "x", None)) == code(*await change(client, "admin", "x", "COMPANY_ADMIN")) == "ok"
+            assert code(*await change(client, "hr", "x", "DEPT_MANAGER")) == "ok"  # 다른 역할은 종료일이 있어도 됨
+            assert code(*await end(client, "hr", "x", None)) == "ROLE_REQUIRED"  # 기본 규칙: 인사팀장 종료일은 사원 · 신입만
+            await owner.execute("UPDATE user_account SET access_end_date = NULL WHERE user_id = $1", uid("x"))
+            assert code(*await change(client, "admin", "x", "COMPANY_ADMIN")) == "ok"
             assert code(*await end(client, "admin", "x", day(3))) == "ROLE_REQUIRED"
             await add(owner, "y", "employee")
             assert code(*await change(client, "admin", "y", "COMPANY_ADMIN")) == "ROLE_REQUIRED"  # 이미 한 명 있음
             await owner.execute("UPDATE user_account SET access_end_date = $2 WHERE user_id = $1", uid("x"), today_kst() - timedelta(days=1))
-            assert code(*await change(client, "admin", "y", "COMPANY_ADMIN")) == "ok"  # 새벽 전이라 아직 켜져 있지만 쓸 수 없는 사람
+            assert code(*await change(client, "admin", "y", "COMPANY_ADMIN")) == "ROLE_REQUIRED"  # 상태 · 만료와 무관하게 전사 관리자 계정이 있으면 새 지정 차단(결정 13)
     asyncio.run(run())
 
 

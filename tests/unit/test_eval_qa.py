@@ -556,7 +556,7 @@ def test_an_answer_that_cites_too_few_documents_keeps_the_count_that_blocked_it(
 
 
 def test_failed_llm_call_is_kept_with_what_was_found(evaluation):
-    from rag_api.shared.llm import LLMFailed
+    from rag_shared.llm import LLMFailed
 
     evaluation.reply = LLMFailed("LLM_TIMEOUT", "timeout")
     evaluation.run()

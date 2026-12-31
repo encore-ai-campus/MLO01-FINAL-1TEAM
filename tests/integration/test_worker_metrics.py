@@ -74,7 +74,7 @@ def test_finished_jobs_are_counted_by_outcome_after_the_commit(with_pool, tok):
             await upload(pool, store, doc("IT-FIN-888", body="## 제1조\n문의는 010-1234-5678 또는 010-2345-6789 로 한다.\n"), "IT-FIN-888")
             await run_all(pool, make(pool, store, tok))
         growth = await grown(masked)
-        assert growth[("rag_ingest_masked_items_total", "phone_number")] == 2 and "1234" not in str(growth)
+        assert growth[("rag_ingest_masked_items_total", "phone_number")] == 2 and "1234" not in str(list(growth))
 
         async def unchanged():
             await upload(pool, store, doc("IT-FIN-890"), "IT-FIN-890")
