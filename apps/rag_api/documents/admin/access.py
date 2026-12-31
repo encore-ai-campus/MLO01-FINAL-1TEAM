@@ -69,7 +69,7 @@ def manageable_docs(who: Access, *, review: bool, pending: bool = True) -> Sql:
     if review:
         waiting = " AND EXISTS (SELECT 1 FROM document_version pv WHERE pv.doc_id = d.doc_id AND pv.version_status = 'pending_review')"
         found += [Sql("(") + clause + Sql(waiting + ")") if pending else clause
-                  for clause in visible_clauses(who.review) if clause not in found]
+                  for clause in visible_clauses(who.review, gate=Gate.REVIEW) if clause not in found]
     return any_of(found)
 
 

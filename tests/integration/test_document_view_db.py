@@ -6,9 +6,10 @@ from test_api_documents_admin import _insert_doc, _insert_ver
 from test_api_rate_limits import isolated_db
 
 from readers import default_reader
-from rag_shared.policy.document_view import not_view_sql, view_sql
+from rag_shared.policy.document_view import can_view, not_view_sql, view_sql
 from rag_shared.policy.permission import granted
 from rag_shared.policy.permission_sql import any_of, visible_clauses
+from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS
 from rag_shared.sql import Sql, render
@@ -33,7 +34,9 @@ def test_who_views_which_document():
             await seed(db.owner)
             for who, row in VIEW.items():
                 v = default_reader(requester(who)).view
-                assert await picked(db.owner, view_sql(v)) == opened(row), who
+                py_opened = {cell for cell, (_, depts, level) in DOCUMENTS.items()
+                             if can_view(v, {"security_level": level, "allowed_depts": depts, "doc_type": "official_policy"})}
+                assert await picked(db.owner, view_sql(v)) == py_opened == opened(row), who
                 assert await picked(db.owner, not_view_sql(v)) == DOCUMENTS.keys() - opened(row), who
     asyncio.run(run())
 
@@ -46,7 +49,7 @@ def test_the_management_and_review_lists():
         async with isolated_db() as db:
             await seed(db.owner)
             for who in (who for who in VIEW if not who.startswith("겸직")):
-                for rules, rows in ((DEFAULT_DOCUMENT_PERMISSIONS.rules, manage), (DEFAULT_UPLOAD_REVIEW_PERMISSIONS.review_rules, review)):
-                    found = any_of(visible_clauses(granted(default_reader(requester(who)), rules)))
+                for rules, rows, gate in ((DEFAULT_DOCUMENT_PERMISSIONS.rules, manage, Gate.RECORD), (DEFAULT_UPLOAD_REVIEW_PERMISSIONS.review_rules, review, Gate.REVIEW)):
+                    found = any_of(visible_clauses(granted(default_reader(requester(who)), rules), gate=gate))
                     assert await picked(db.owner, found) == opened(rows.get(who, NOTHING)), who
     asyncio.run(run())
