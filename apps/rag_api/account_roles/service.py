@@ -78,6 +78,19 @@ async def _chiefs(conn) -> int:
     return await conn.fetchval(CHIEFS_SQL, COMPANY_ADMIN.lower())
 
 
+async def can_change_roles(pool, ctx: AuthContext, roles: RolesPolicy, rules: AccountPermissions) -> bool:
+    """화면 메뉴의 역할 바꾸기 가능 여부(결정 18): 기본 규칙이나 전사 관리자 역할만으로 정해지면 DB 를 보지 않고,
+    첫 전사 관리자 한 명 길일 때만 상태 무관 전사 관리자 수로 `reach` 를 계산."""
+    if reach(ctx, roles, rules, chiefs=1).take:
+        return True
+    if not reach(ctx, roles, rules, chiefs=0).take:
+        return False
+    if pool is None:
+        return True
+    async with pool.acquire() as conn:
+        return bool(reach(ctx, roles, rules, chiefs=await _chiefs(conn)).take)
+
+
 def _item(row, roles: RolesPolicy) -> AccountItem:
     role = row["role"].upper()
     return AccountItem(user_id=row["user_id"], name=row["name"], dept_code=row["dept_code"], extra_depts=list(row["extra_depts"]), role=role,

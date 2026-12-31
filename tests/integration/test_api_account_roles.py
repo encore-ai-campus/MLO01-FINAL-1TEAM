@@ -233,8 +233,13 @@ def test_the_list_shows_only_the_people_whose_role_can_change(monkeypatch):
             assert set(body["accounts"][0]) == {"user_id", "name", "dept_code", "extra_depts", "role", "role_name"}
             names, body = await found("d-admin")  # 전사 관리자가 없어 한 명을 정할 수 있음
             assert names == ["a-staff", "b-new", "c-mgr", "d-admin", "e-lead"] and "COMPANY_ADMIN" in {r["role"] for r in body["assignable_roles"]}
+            assert (await client.get("/api/v1/ui/context", headers={"x-actor": "d-admin"})).json()["workflow_capabilities"]["can_change_roles"] is True
+            assert (await client.get("/api/v1/ui/context", headers={"x-actor": "c-mgr"})).json()["workflow_capabilities"]["can_change_roles"] is True
             await add(owner, "h-company_admin", "company_admin")
             assert (await client.get("/admin/v1/accounts", headers={"x-actor": "d-admin"})).status_code == 403
+            assert (await client.get("/api/v1/ui/context", headers={"x-actor": "d-admin"})).json()["workflow_capabilities"]["can_change_roles"] is False
+            assert (await client.get("/api/v1/ui/context", headers={"x-actor": "c-mgr"})).json()["workflow_capabilities"]["can_change_roles"] is True
+            assert (await client.get("/api/v1/ui/context", headers={"x-actor": "h-company_admin"})).json()["workflow_capabilities"]["can_change_roles"] is True
             names, body = await found("h-company_admin")
             assert names == ["a-staff", "b-new", "c-mgr", "d-admin", "e-lead", "f-head", "h-company_admin"] and len(body["assignable_roles"]) == 7
             assert [(await found("h-company_admin", **params))[0] for params in ({"q": "LEAD"}, {"q": "%"}, {"dept_code": "HR"}, {"role": "DIVISION_HEAD"}, {"role": "GHOST"})] == [
@@ -297,6 +302,7 @@ def test_an_account_in_any_status_closes_the_first_chief_way(monkeypatch, status
                 return set() if r.status_code == 403 else {item["role"] for item in r.json()["assignable_roles"]}
             assert code(*await change(client, "admin", "x", "COMPANY_ADMIN")) == "ROLE_REQUIRED"
             assert "COMPANY_ADMIN" not in await assignable()
+            assert (await client.get("/api/v1/ui/context", headers={"x-actor": "admin"})).json()["workflow_capabilities"]["can_change_roles"] is False
             assert await owner.fetchval("SELECT role FROM user_account WHERE user_id = $1", uid("x")) == "employee"
             await later.drain()
             assert [(line["target"], line["to_role"]) for line in await audits(owner, "acl_denied")] == [(uid("x"), "company_admin")]

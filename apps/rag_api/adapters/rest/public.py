@@ -3,6 +3,7 @@ from typing import Annotated, Any, get_args
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
+from rag_api.account_roles.service import can_change_roles
 from rag_api.adapters.qa import run_qa
 from rag_api.adapters.rest.deps import (
     Active,
@@ -34,7 +35,6 @@ from rag_shared.auth_context import pin_settings_snapshot
 from rag_shared.errors import error_responses
 from rag_shared.policy.permission import Action, granted, permitted
 from rag_shared.policy_settings import request_policy, request_reader, role_policy
-from rag_shared.policy_settings.account_permissions import changes_any
 from rag_shared.policy_settings.document_permissions import ManageAction
 from rag_shared.source_check import CHUNK_ID_MAX, DOC_VERSION_MAX
 from rag_shared.workflow_policy import capabilities_for
@@ -57,6 +57,9 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
     who = request_reader(request, ctx)
     manage = granted(who, request_policy(request, "document_permissions").rules)
     roles = role_policy(request)
+    can_change = active and await can_change_roles(
+        getattr(request.app.state, "pool", None), ctx, roles, request_policy(request, "account_permissions")
+    )
     return {
         "departments": dict(request_departments(request) or {}),
         "account_dept": ctx.dept_code if active else None,
@@ -68,7 +71,7 @@ async def ui_context(request: Request, response: Response, ctx: Ctx) -> dict[str
         "authenticated": active,
         "workflow_capabilities": {**capabilities_for(upload_review_policy(request), who), "document_actions": [
             name for name in get_args(ManageAction) if permitted(manage, Action(name))],  # 한 문서라도 할 수 있는 관리 행위(메뉴)
-            "can_change_roles": active and changes_any(ctx, roles, request_policy(request, "account_permissions"))},  # 역할 바꾸기 메뉴
+            "can_change_roles": can_change},  # 역할 바꾸기 메뉴
         "request_limits": request_policy(request, "request_limits").model_dump(include=UI_LIMITS),
         "upload_formats": request_policy(request, "upload_formats").model_dump(include={"allowed"}),
     }
