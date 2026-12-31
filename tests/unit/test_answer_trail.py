@@ -12,6 +12,7 @@ from fakes import FakeLLM
 from test_llm import empty_body, mock_llm
 from test_qa import dictionary, stats  # noqa: F401  (autouse 고정물)
 
+from readers import default_reader
 from rag_api.contracts.qa import QARequest
 from rag_api.knowledge_engine import term_stats
 from rag_api.qa import service, versions
@@ -39,7 +40,7 @@ def record(engine, llm, **body):
     """질문 하나를 돌려 (응답, 앞 줄, 뒤 줄). 두 줄은 JSON 으로 나갔다 온 것."""
     trail = AnswerTrail()
     llm = llm and llm(engine.cfg)
-    response = asyncio.run(service.answer(engine, llm, t.RULES, t.SETTINGS, QARequest(**{"question": QUESTION, **body}), t.FIN, "qa-" + "0" * 32,
+    response = asyncio.run(service.answer(engine, llm, t.RULES, t.SETTINGS, QARequest(**{"question": QUESTION, **body}), default_reader(t.FIN), "qa-" + "0" * 32,
                                           t.TODAY, trail=trail))
     trail.finish(response.trace_id, response)
     event, run = trail.event(), trail.run(VERSIONS)
@@ -83,13 +84,19 @@ def test_the_llm_is_named_by_whether_it_is_on_this_server(url, where):
 
 @pytest.mark.parametrize("llm, sent, error, sentences", [
     (lambda cfg: FakeLLM(lambda ids: {"status": "insufficient", "answer": []}, cfg=cfg), True, None, {"written": 0, "kept": 0}),
-    (lambda cfg: FakeLLM(lambda ids: {"status": "answered", "answer": [{"text": SECRET_ANSWER, "citations": ["없는::v1::c001"]}]}, cfg=cfg), True, None,
+    (lambda cfg: FakeLLM(lambda ids: {"status": "answered", "answer": [{"text": SECRET_ANSWER, "citations": []}]}, cfg=cfg), True, None,
      {"written": 1, "kept": 0}),
 ])
 def test_the_llm_could_not_answer_so_nothing_was_shown(llm, sent, error, sentences):
     _, event, run = record(t.FakeEngine(t.result(FOUND)), llm)
     assert event["result"] == "insufficient" and {f[1:] for f in flags(event).values()} == {(False, sent)}
     assert (run["llm_error"], run["sentences"]) == (error, sentences) and run["attempts"][0]["judged"]["lacking"] is False
+
+
+def test_an_answer_citing_unknown_evidence_twice_is_recorded_as_a_fallback():
+    _, event, run = record(t.FakeEngine(t.result(FOUND)), lambda cfg: FakeLLM(
+        lambda ids: {"status": "answered", "answer": [{"text": SECRET_ANSWER, "citations": ["없는::v1::c001"]}]}, cfg=cfg))
+    assert (event["result"], run["llm_error"]) == ("fallback", "LLM_UNAVAILABLE") and {f[1:] for f in flags(event).values()} == {(True, True)}
 
 
 def test_insufficient_before_the_llm_has_no_documents():

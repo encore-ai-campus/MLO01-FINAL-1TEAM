@@ -137,10 +137,10 @@ def test_conflict_card_base_dept_and_visible_target(api, monkeypatch):
     async def run(client, conn):
         assert await cards(client, LOGIN["hr"], "출장비 정산 기준") == [card]  # 질문자 HR. 검수 대기 T-PENDING 은 빠짐
         assert await cards(client, LOGIN["admin"], "출장비 정산 기준") == []  # 기준 부서 아님
-        assert await cards(client, LOGIN["admin"], "인사팀 세칙의 출장비 정산 기준") == [card]  # 인사 지목
+        assert await cards(client, LOGIN["admin"], "인사팀 세칙의 출장비 정산 기준") == []  # 기본값에서 COMMON ADMIN 도 T-HR 못 봄(12-31 사용자)
         assert await cards(client, LOGIN["fin"], "인사팀 세칙의 출장비 정산 기준") == []  # 지목해도 T-HR 을 볼 수 없음
-        # 7차 회신 3절: 기준 부서가 아니어도 부서 세칙 T-HR 자체가 근거에 있으면 카드(같은 쌍은 COMMON 문서의 항목 한 장)
-        assert await cards(client, LOGIN["admin"], "출장비 정산 기준", ("T-PUB", "T-HR")) == [card]
+        assert await cards(client, LOGIN["admin"], "출장비 정산 기준", ("T-PUB", "T-HR")) == []
+        assert await cards(client, LOGIN["hr"], "출장비 정산 기준", ("T-PUB", "T-HR")) == [card]
     api(run)
 
 
@@ -308,8 +308,11 @@ def test_from_ojt_excludes_grade_a_across_search_doc_ids_graph_and_conflicts_wit
                 pub_vid
             )
 
-            # 1) 권한 있는 HR · ADMIN: from_ojt 미지정(False)은 정상 노출, from_ojt=True 는 근거·doc_ids·절차 그래프 모두 0건
-            for email in (LOGIN["hr"], LOGIN["admin"]):
+            # 1) 권한 있는 HR(부서 관리자): from_ojt 미지정(False)은 정상 노출, from_ojt=True 는 근거·doc_ids·절차 그래프 모두 0건
+            # 기본 ADMIN 은 자기 부서(COMMON) A급도 못 보므로 from_ojt=False 도 차단됨
+            admin_plain = (await ask(client, LOGIN["admin"], question=unique_q)).json()
+            assert admin_plain["result"] == "insufficient_evidence" and "T-HR-A" not in json.dumps(admin_plain, ensure_ascii=False)
+            for email in (LOGIN["hr"],):
                 plain = (await ask(client, email, question=unique_q)).json()
                 assert plain["result"] == "answered" and "T-HR-A" in {e["doc_id"] for e in plain["evidence"]}, email
                 plain_pick = (await ask(client, email, question=unique_q, doc_ids=["T-HR-A"])).json()
@@ -335,7 +338,7 @@ def test_from_ojt_excludes_grade_a_across_search_doc_ids_graph_and_conflicts_wit
             # 2) 충돌 카드(conflict_clauses): T-PUB 근거에서 from_ojt=False 는 T-HR-A 카드가 나오고, from_ojt=True 는 0건
             with monkeypatch.context() as patch:
                 patch.setattr("rag_api.qa.service.term_stats.insufficient", judged(False))
-                for email, q in ((LOGIN["hr"], "출장비 정산 기준"), (LOGIN["admin"], "인사팀 세칙의 출장비 정산 기준")):
+                for email, q in ((LOGIN["hr"], "출장비 정산 기준"),):
                     plain_c = (await ask(client, email, question=q, doc_ids=["T-PUB"])).json()
                     assert plain_c["result"] == "answered"
                     assert "T-HR-A" in {c["target_doc_id"] for c in plain_c["conflict_clauses"]}, email

@@ -20,6 +20,7 @@ from rag_api.contracts.ontology_candidates import (
 )
 from rag_api.settings import ontology_candidates
 from rag_shared.errors import error_responses
+from rag_shared.policy_settings import request_reader
 
 router = APIRouter(dependencies=[Depends(_no_store)])
 CANDIDATES = "/ontology/candidates"
@@ -38,13 +39,13 @@ def _decide_errors(conflict: str, unavailable: str | None) -> dict:
             responses={200: {"headers": _PRIVATE_NO_STORE_HEADERS}, **error_responses(_READ)})
 async def admin_list_candidates(request: Request, query: Annotated[CandidateListQuery, Query()],
                                 ctx: ConceptAdmin) -> CandidateListResponse:
-    return await ontology_candidates.list_candidates(request.app.state.pool, query, ctx, trace_id(request))
+    return await ontology_candidates.list_candidates(request.app.state.pool, query, request_reader(request, ctx), trace_id(request))
 
 
 @router.get(CANDIDATES + "/{task_id}", summary="사전 후보 상세",
             responses={200: {"headers": _PRIVATE_NO_STORE_HEADERS}, **error_responses({**_READ, 404: _404})})
 async def admin_get_candidate(request: Request, task_id: UUID, ctx: ConceptAdmin) -> CandidateResponse:
-    return await ontology_candidates.get_candidate(request.app.state.pool, task_id, ctx, trace_id(request))
+    return await ontology_candidates.get_candidate(request.app.state.pool, task_id, request_reader(request, ctx), trace_id(request))
 
 
 @router.post(CANDIDATES + "/{task_id}/approve", summary="사전 후보 승인",

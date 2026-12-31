@@ -24,11 +24,11 @@ from rag_api.documents.admin.access import (
     Access,
     VIA_REVIEW,
     _review_access,
-    can_view_rejection,
-    check_can_view_version,
+    can_view_version_rejection,
+    check_can_review,
     manageable_docs,
     pending_version,
-    read_level,
+    review_level,
 )
 from rag_api.documents.admin.common import (
     DETAIL_VERSIONS_SQL,
@@ -45,13 +45,14 @@ from rag_api.documents.admin.common import (
     _review_version_changed,
     _to_kst,
     diff_markdown,
+    unseen_reason,
 )
 from rag_api.documents.admin.view import build_document
 from rag_api.documents.service import HEAD_CHARS, audit_later, not_found
 from rag_shared import audit
 from rag_shared.current_version import today_kst
+from rag_shared.policy.document_view import view_sql
 from rag_shared.policy.permission import Action, decide, permitted
-from rag_shared.policy.protection import Gate, blocks
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.source_check import SECURITY_LEVELS
 from rag_shared.sql import Sql, render
@@ -67,7 +68,7 @@ def _pending_meta(versions: Sequence[Mapping[str, Any]]) -> Mapping[str, Any]:
 
 def _reviewable(who: Access, doc: Mapping[str, Any], pending: Mapping[str, Any], meta: Mapping[str, Any]) -> bool:
     """변경점을 열 수 있는 대기 판만 검수 목록에 둠: 검수 화면 권한(`_review_access`)과, 문서와 대기 판의 종류 · 등급을 둘 다 보는 검수 규칙."""
-    if _review_access(who.ctx, doc, pending, meta).blocked:
+    if _review_access(who.reader, doc, pending, meta).blocked:
         return False
     return can_open_review(who.review, doc, pending_version(doc, pending, meta))
 
@@ -90,7 +91,11 @@ async def list_documents(
         extra += Sql(" AND d.dept_owner = $?", (query.dept_owner,))
     if query.q:
         pattern = f"%{_escape_like(query.q)}%"
-        extra += Sql(r" AND (d.title ILIKE $? ESCAPE '\' OR d.doc_id ILIKE $? ESCAPE '\')", (pattern, pattern))
+        extra += (
+            Sql(r" AND (d.doc_id ILIKE $? ESCAPE '\' OR (", (pattern,))
+            + view_sql(who.reader.view, "d")
+            + Sql(r" AND d.title ILIKE $? ESCAPE '\'))", (pattern,))
+        )
 
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(LIST_DOCS_SQL, scope=scope, extra=extra)
@@ -109,11 +114,16 @@ async def list_documents(
 
         if query.view == "draft":
             drafts = [(r, d) for r, d in built if d.state == "draft"]
-            visible_ids = [r["doc_id"] for r, _ in drafts if can_view_rejection(who, r)]
-            rejections = await audit.latest_doc_rejections(conn, visible_ids)
+            visible_versions = [
+                v["version_id"]
+                for r, _ in drafts
+                for v in by_doc[r["doc_id"]]
+                if v["version_status"] == "rejected" and can_view_version_rejection(who, r, v)
+            ]
+            rejections = await audit.latest_doc_rejections(conn, visible_versions)
             items: list[tuple[datetime | None, str, AdminDraftDocument]] = []
             for r, d in drafts:
-                rej = rejections.get(d.doc_id) if can_view_rejection(who, r) else None
+                rej = rejections.get(d.doc_id)
                 last_rej = (
                     LastRejection(reason=rej["reason"], rejected_at=_to_kst(rej["rejected_at"]))
                     if rej is not None
@@ -150,26 +160,23 @@ async def get_document(
 ) -> AdminDocumentDetailResponse:
     """3.2 문서 상세(모든 판 · 청크 존재 여부 · 반려 이력 · 진행 중인 복원 작업)."""
     day, trace_id = today or today_kst(), who.trace_id
-    scope = manageable_docs(who, review=True, protect=False)
+    scope = manageable_docs(who, review=True)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
         if doc is None:
-            raise not_found()
-
-        if blocks(Gate.RECORD, who.ctx, doc):
-            raise who.hide(pool, doc_id, VIA_REVIEW)
+            raise who.not_opened(pool, doc_id, VIA_REVIEW, await unseen_reason(conn, who, doc_id))
         manages = decide(who.manage, Action.BROWSE, doc).allowed  # 아니면 검수하는 사람: 승인 작업만 보임
 
         v_sql, v_args = render(DETAIL_VERSIONS_SQL, scope=scope, doc_id=doc_id, head=HEAD_CHARS)
         ver_rows = await conn.fetch(v_sql, *v_args)
 
-        show_rej = can_view_rejection(who, doc)
-        rej_map = (
-            await audit.version_rejections(conn, doc_id)
-            if show_rej and any(v["version_status"] == "rejected" for v in ver_rows)
-            else {}
-        )
+        visible_rej = {
+            v["version_id"]
+            for v in ver_rows
+            if v["version_status"] == "rejected" and can_view_version_rejection(who, doc, v)
+        }
+        rej_map = await audit.version_rejections(conn, doc_id) if visible_rej else {}
         job_row = await conn.fetchrow(RESTORE_JOB_SQL, doc_id)
         job_audit = (
             await audit.get_restore_request_audit(conn, job_row["job_id"])
@@ -185,7 +192,7 @@ async def get_document(
     versions: list[AdminVersionItem] = []
     for v in ver_rows:
         rej_obj: VersionRejection | SupersededRejection | None = None
-        if v["version_status"] == "rejected" and show_rej:
+        if v["version_id"] in visible_rej:
             info = rej_map.get(str(v["version_id"]))
             if info is not None:
                 rej_obj = VersionRejection(
@@ -229,21 +236,21 @@ async def get_version_diff(
     *,
     today: date | None = None,
 ) -> VersionDiffResponse:
-    """3.3 검수 대기 판 변경점. 연 것은 `doc_view` 한 줄, 막힌 것은 `acl_denied` 만(소속 밖 A급은 ADMIN 밖에서 404)."""
+    """3.3 검수 대기 판 변경점. 연 것은 `doc_view` 한 줄, 막힌 것은 `acl_denied` 만(볼 수 없는 문서 · 판은 `review_a` 설정 밖에서 404)."""
     day, trace_id = today or today_kst(), who.trace_id
-    scope = manageable_docs(who, review=True, protect=False)
+    scope = manageable_docs(who, review=True)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         sql, args = render(GET_DOC_SQL, scope=scope, doc_id=doc_id)
         doc = await conn.fetchrow(sql, *args)
         if doc is None:
-            raise not_found()
+            raise who.not_opened(pool, doc_id, VIA_REVIEW, await unseen_reason(conn, who, doc_id))
 
         t_sql, t_args = render(DIFF_VERSION_SQL, scope=scope, doc_id=doc_id, version_id=version_id, head=HEAD_CHARS)
         target = await conn.fetchrow(t_sql, *t_args)
         if target is None:
             raise not_found()
 
-        access = _review_access(who.ctx, doc, target)
+        access = _review_access(who.reader, doc, target)
         if access.blocked:
             raise who.hide(pool, doc_id, VIA_REVIEW, access.reason)
 
@@ -251,7 +258,7 @@ async def get_version_diff(
             raise _review_version_changed(target["version_status"])
 
         target_meta, target_body = split_header(target["raw_markdown"])
-        check_can_view_version(who, doc, target)
+        check_can_review(who, doc, target)
 
         base = None
         if doc["current_version_id"] is not None:
@@ -282,7 +289,7 @@ async def get_version_diff(
     # 연 사람이 누구든 대기 판의 본문을 읽은 것이라 늘 한 줄(22차 1-1: 응답 밖에서 쓰고, 못 써도 200)
     audit_later(pool, trace_id, who.ctx.user_id, {
         "doc_id": doc_id, "version_id": str(target["version_id"]), "doc_version": target["doc_version"],
-        "security_level": read_level(doc, target), "via": "review_diff", "trace_id": trace_id}, who.ip, action="doc_view")
+        "security_level": review_level(doc, target), "via": "review_diff", "trace_id": trace_id}, who.ip, action="doc_view")
 
     return VersionDiffResponse(
         doc_id=doc_id,

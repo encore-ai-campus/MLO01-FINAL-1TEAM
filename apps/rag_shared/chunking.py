@@ -4,7 +4,8 @@
 글 나누기 규칙(규격을 옮김)은 `chunk_split.py`, 이 모듈은 머리·`(분할 i/n)`·조각 ID·임베딩 입력 조립과 최종 상한 보장입니다.
 토크나이저는 인자로 받습니다(추정값 대체 없음, 3.4). 조립한 임베딩 입력이 상한을 넘을 때만 규격에 없는 보정으로 더 나눕니다.
 """
-from collections.abc import Callable, Iterator, Mapping
+import json
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,6 +19,7 @@ from rag_shared.embed_tokens import (
     encode_passage,
 )
 from rag_shared.embedding import embed_text
+from rag_shared.version_header import body_of, header_or_empty
 
 MIN_BODY_BUDGET = 250  # 머리가 아무리 길어도 본문 예산은 이만큼
 MAX_CHUNKS = 999  # 한 버전의 조각 수 상한(조각 ID 의 `c{NNN}` 세 자리)
@@ -250,6 +252,25 @@ def chunk_markdown(meta: Mapping[str, Any], body: str, tok: Tokenizer, max_token
             chunks.append(Chunk(f"{meta['doc_id']}::{meta['doc_version']}::c{len(chunks) + 1:03d}", section, part, full))
     owner.check(len(chunks))
     return chunks
+
+
+def version_chunks(version: Mapping[str, Any], tok: Tokenizer, max_tokens: int = EMBED_MAX_TOKENS) -> dict[str, Chunk]:
+    """저장한 판(`raw_markdown` · `doc_id` · `doc_version`)을 지금 규칙으로 다시 쪼갠 것(조각 ID → 조각). 쪼갤 수 없으면 빈 값.
+    게시한 뒤 규칙이나 상한이 바뀌었으면 같은 번호의 글이 다름: 쓰는 쪽이 `archive_json` 의 SHA-256 으로 견줌"""
+    raw = version["raw_markdown"]
+    head = header_or_empty(raw)
+    meta = {**head, "title": head.get("title") or "", "doc_id": version["doc_id"], "doc_version": version["doc_version"]}
+    try:
+        return {chunk.chunk_id: chunk for chunk in chunk_markdown(meta, body_of(raw), tok, max_tokens)}
+    except (TooManyChunks, ChunkTokenLimitExceeded):
+        return {}
+
+
+def archive_json(version_id, doc_id: str, doc_version: str, chunks: Iterable[Mapping[str, Any]]) -> bytes:
+    """지난 판 조각의 보관본(S3). SHA-256 이 `document_version.chunk_archive_sha256`. 한 글자만 달라져도 앞서 보관한 것과 달라짐."""
+    rows = [{key: chunk[key] for key in ("chunk_id", "chunk_index", "section_path", "content")} for chunk in chunks]
+    return json.dumps({"version_id": str(version_id), "doc_id": doc_id, "doc_version": doc_version, "chunks": rows},
+                      ensure_ascii=False, separators=(",", ":")).encode()
 
 
 def _repeats_lead(parts: list[str], lead: str) -> bool:

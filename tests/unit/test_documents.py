@@ -12,20 +12,22 @@ import pytest
 from asgi_client import request
 from fastapi import Request
 
+from readers import default_reader, sees
 from rag_api.audit import later
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.common import ApiError
 from rag_api.documents import service
-from rag_api.documents.service import header_allows, parse_chunk_id
+from rag_api.documents.service import parse_chunk_id
 from rag_api.knowledge_engine.types import GraphItem
 from rag_api import main
 from rag_api.main import create_app
 from rag_api.rules import values
 from rag_api.shared.config import Config
 from rag_api.settings.display import DisplaySettings
-from rag_shared.policy.protection import Shield
+from rag_api.search.archive import body_start
+from rag_shared.policy.document_view import EVERY_DEPT, Group, Viewer, can_view_version
 from rag_shared.policy_settings import DEFAULTS
-from rag_shared.version_header import split_header
+from rag_shared.version_header import header_or_empty, split_header
 
 RULES = values.load()
 NOW = datetime(2026, 11, 23, tzinfo=UTC)
@@ -49,15 +51,14 @@ def version(tag, current=False, allowed="ALL_EMP", eff=date(2026, 1, 1), eff_to=
     return {"title": "문서 제목", "doc_type": "official_policy", "source_tier": 1, "dept_owner": "FIN", "security_level": level,
             "version_id": uuid.uuid5(uuid.NAMESPACE_URL, tag), "doc_version": tag, "effective_from": eff, "effective_to": eff_to,
             "is_current": current, "head": HEAD.format(allowed) if head is None else head,
-            # 점검 기준(낡은 문서 배지): 오늘(TODAY)보다 6개월 안이라 낡지 않음
-            "last_verified_at": None, "current_created_at": datetime(2026, 11, 1)}
+            # 점검 기준(낡은 문서 배지): 회사가 올린 문서. 오늘(TODAY)보다 6개월 안이라 낡지 않음
+            "last_verified_at": None, "source_intake_id": 1, "current_created_at": datetime(2026, 11, 1)}
 
 
 class Pool:
     """판 목록·본문·거부 조회 결과를 공급하고 감사 INSERT 를 모읍니다."""
-    def __init__(self, versions=(), bodies=None, denied=None, chunk=None, audit_fail=False, admin_target=None):
+    def __init__(self, versions=(), bodies=None, denied=None, chunk=None, audit_fail=False):
         self.versions, self.bodies, self.denied, self.chunk = list(versions), bodies or {}, denied, chunk
-        self.admin_target = admin_target
         self.audit, self.audit_fail, self.sqls, self.args = [], audit_fail, [], []
 
     async def fetch(self, sql, *args):
@@ -71,8 +72,6 @@ class Pool:
         self.args.append(args)
         if "is_discoverable" in sql:
             return self.denied
-        if "d.security_level = 'A'" in sql:
-            return self.admin_target
         version_id = args[-2]  # 값은 where 의 값들, doc_id, version_id, chunk_id 순
         return self.bodies.get(version_id) and {**self.bodies[version_id], **(self.chunk or {"chunk_id": None, "section_path": None, "content": None})}
 
@@ -104,7 +103,7 @@ def body_for(*versions, text="본문"):
 def view(pool, c=FIN, doc_id="D", doc_version=None, chunk_id=None, engine=None, **kw):
     async def go():
         try:
-            return await service.view(engine or Engine(), pool, DISPLAY, RULES, doc_id, doc_version, chunk_id, c, "doc-test",
+            return await service.view(engine or Engine(), pool, DISPLAY, RULES, doc_id, doc_version, chunk_id, default_reader(c), "doc-test",
                                       ip="10.0.0.1", today=TODAY, **kw)
         finally:
             await later.drain()  # 감사는 응답 뒤에 써짐: 끝까지 기다린 뒤 줄을 봄
@@ -170,12 +169,17 @@ def test_split_header():
     assert split_header(HEAD.format("ALL_EMP") + "---\nx: 1\n---\n")[1] == "# 제목\n---\nx: 1\n---\n"  # 첫 머리말만 뗌
 
 
+def header_allows(head: str, depts, grade_a, doc_level: str = "") -> bool:
+    return can_view_version(sees(None if depts is None else tuple(depts), tuple(grade_a)), header_or_empty(head), doc_level)
+
+
 @pytest.mark.parametrize("head, depts, allowed", [
     (HEAD.format("ALL_EMP"), ["PUBLIC", "ALL_EMP", "FIN"], True),
     (HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "FIN"], False),
     (HEAD.format("HR, FIN"), ["PUBLIC", "ALL_EMP", "FIN"], True),
     (HEAD.format("PUBLIC"), ["PUBLIC"], True),
     (HEAD.format("ALL_EMP"), ["PUBLIC"], False),
+    ("---\nallowed_depts: ALL_EMP\n---\n", None, False),                # 목록이 아니면 ADMIN 도
     (HEAD.format("HR"), None, True),                                  # ADMIN 은 (A급이 아니면) 머리말을 보지 않음
     ("-", None, False),                                               # 머리말이 아예 없는 판: ADMIN 도 닫힘(그 판의 등급을 모름)
     ("-", ["PUBLIC", "ALL_EMP"], False),                              # 머리말 없음 → 닫힘
@@ -188,7 +192,7 @@ def test_split_header():
     ("---\nallowed_depts: [\n---\n", ["ALL_EMP"], False),             # YAML 오류
 ])
 def test_header_allows(head, depts, allowed):
-    assert header_allows(head, depts, Shield("A", ())) is allowed
+    assert header_allows(head, depts, ()) is allowed
 
 
 A_HEAD = "---\ndoc_id: D\nallowed_depts: [{}]\nsecurity_level: A\n---\n# 제목\n"
@@ -210,7 +214,7 @@ A_HEAD = "---\ndoc_id: D\nallowed_depts: [{}]\nsecurity_level: A\n---\n# 제목\
 ])
 def test_header_allows_admin_for_a_grade_version(head, own, doc_level, allowed):
     """판 머리말의 등급이 A 면 ADMIN 도 자기 부서가 그 판 머리말의 allowed_depts 에 있어야 열림(14차 회신 2절 1번, 계약 4.14)."""
-    assert header_allows(head, None, Shield("A", tuple(own)), doc_level) is allowed
+    assert header_allows(head, None, own, doc_level) is allowed
 
 
 LONG_A_HEAD = "---\ndoc_id: D\nallowed_depts: [HR]\nsecurity_level: A\nreview_reason: " + "x" * 4300 + "\n---\n# 제목\n"
@@ -227,8 +231,8 @@ LONG_A_HEAD = "---\ndoc_id: D\nallowed_depts: [HR]\nsecurity_level: A\nreview_re
 def test_unreadable_header_closes_even_for_admin_whatever_the_current_level(head, doc_level):
     """머리말이 있는데 못 읽으면 그 판의 등급을 몰라 닫힘: 지금 문서가 C급으로 내려와도 A급이던 판이 ADMIN 에게 열리지 않음."""
     assert len(LONG_A_HEAD) > service.HEAD_CHARS
-    assert header_allows(head, None, Shield("A", ("FIN", "HR")), doc_level) is False
-    assert header_allows(head, ["PUBLIC", "ALL_EMP", "HR"], Shield("A", ("HR",)), doc_level) is False
+    assert header_allows(head, None, ("FIN", "HR"), doc_level) is False
+    assert header_allows(head, ["PUBLIC", "ALL_EMP", "HR"], ("HR",), doc_level) is False
 
 
 def test_long_a_grade_header_is_closed_to_admin_in_view_and_versions_list():
@@ -244,12 +248,13 @@ def test_long_a_grade_header_is_closed_to_admin_in_view_and_versions_list():
 def test_readable_header_without_level_uses_the_documents_level():
     """읽었는데 security_level 이 없거나 A~D 밖이면 지금 문서의 등급(계약 1.2·4.14): 옛 판이 문서 등급 A 면 막히고 아니면 열림."""
     for head in (HEAD.format("HR"), "---\ndoc_id: D\nsecurity_level: Z\nallowed_depts: [HR]\n---\n", "---\ndoc_id: D\nsecurity_level:\nallowed_depts: [HR]\n---\n"):
-        assert header_allows(head, None, Shield("A", ("FIN",)), "A") is False and header_allows(head, None, Shield("A", ("FIN",)), "C") is True
+        assert header_allows(head, None, ("FIN",), "A") is False and header_allows(head, None, ("FIN",), "C") is True
 
 
-def test_header_allows_non_admin_ignores_own_depts_and_level():
-    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "HR"], Shield("A", ("HR",)), "A") is True  # 일반은 열람 집합과 겹치면
-    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "FIN"], Shield("A", ("FIN",)), "A") is False
+def test_header_allows_a_grade_version_only_where_grade_a_opens():
+    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "HR"], ("HR",), "A") is True  # 부서 관리자
+    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "HR"], (), "C") is False  # 사원. 지금 문서가 C급이어도
+    assert header_allows(A_HEAD.format("HR"), ["PUBLIC", "ALL_EMP", "FIN"], ("FIN",), "A") is False
 
 
 # --- 열기: 현행·이전 버전·조항 위치·배지·흐름도 ------------------------------------------------------------------
@@ -320,23 +325,25 @@ def test_older_version_opens_with_badge_and_header_check_per_requester():
     r = view(Pool([cur, old], body_for(cur, old)), c=ctx(dept="HR"), doc_version="v1.0")
     assert (r.is_current, r.version_badge, r.workflow) == (False, "previous", None)
     assert [v.doc_version for v in r.versions] == ["v2.0", "v1.0"] and r.effective_to == date(2026, 5, 31)
-    admin = view(Pool([cur, old], body_for(cur, old)), c=ADMIN, doc_version="v1.0")  # ADMIN 은 (A급이 아니면) 머리말을 보지 않음
-    assert admin.doc_version == "v1.0"
+    assert error(Pool([cur, old], body_for(cur, old)), c=ADMIN, doc_version="v1.0").http_status == 404  # ADMIN(FIN) 도 HR 전용 옛 판은 못 엶(12-31 사용자)
+    assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="ADMIN", dept="HR"), doc_version="v1.0").doc_version == "v1.0"
+    assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="COMPANY_ADMIN", dept="FIN"), doc_version="v1.0").doc_version == "v1.0"
 
 
-def test_admin_opens_an_a_grade_old_version_only_with_own_dept_in_its_header():
-    """판 머리말 등급 A: ADMIN 도 자기 부서가 그 판 머리말의 allowed_depts 에 있을 때만(지금 문서는 B급으로 내려와도). 막히면 404 + 감사."""
+def test_admin_cannot_open_a_grade_old_version_by_default_while_dept_manager_can():
+    """판 머리말 등급 A: 기본 ADMIN 은 자기 부서 A급 옛 판도 못 엶(404 + 감사). 부서 관리자 · 전사 관리자는 자기 부서 A급 옛 판을 엶."""
     cur = version("v2.0", True, level="B")
     old = version("v1.0", head=A_HEAD.format("HR"), eff_to=date(2026, 5, 31), level="B")
-    pool = Pool([cur, old], body_for(cur, old))
-    e = error(pool, c=ADMIN, doc_version="v1.0")  # ADMIN(FIN): 머리말 HR 만
-    assert (e.http_status, e.code) == (404, "NOT_FOUND") and [a[0] for a in pool.audit] == ["acl_denied"]
-    assert json.loads(pool.audit[0][3]) == {"doc_id": "D", "doc_version": "v1.0", "trace_id": "doc-test",
-                                          "actor_role": "admin", "reason": "grade_a_denied", "via": "archive_view"}
-    assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="ADMIN", dept="HR"), doc_version="v1.0").doc_version == "v1.0"
-    assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="ADMIN", dept="LGL", extra=["HR"]), doc_version="v1.0").doc_version == "v1.0"
-    listed = view(Pool([cur, old], body_for(cur, old)), c=ADMIN)  # 열 수 없는 판은 판 목록에서도 빠짐
-    assert [v.doc_version for v in listed.versions] == ["v2.0"]
+    for who_ctx in (ADMIN, ctx(role="ADMIN", dept="HR"), ctx(role="EMPLOYEE", dept="HR")):
+        pool = Pool([cur, old], body_for(cur, old))
+        e = error(pool, c=who_ctx, doc_version="v1.0")
+        assert (e.http_status, e.code) == (404, "NOT_FOUND") and [a[0] for a in pool.audit] == ["acl_denied"]
+        assert json.loads(pool.audit[0][3]) == {"doc_id": "D", "doc_version": "v1.0", "trace_id": "doc-test",
+                                                "actor_role": who_ctx.role.lower(), "reason": "grade_a_denied", "via": "archive_view"}
+        listed = view(Pool([cur, old], body_for(cur, old)), c=who_ctx)  # 열 수 없는 판은 판 목록에서도 빠짐
+        assert [v.doc_version for v in listed.versions] == ["v2.0"]
+    assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="DEPT_MANAGER", dept="HR"), doc_version="v1.0").doc_version == "v1.0"
+    assert view(Pool([cur, old], body_for(cur, old)), c=ctx(role="COMPANY_ADMIN", dept="FIN"), doc_version="v1.0").doc_version == "v1.0"
     old_no_level = version("v0.9", head=HEAD.format("HR"), level="A")  # 머리말에 등급 없음 → 지금 문서 등급
     cur_a = version("v2.0", True, level="A", allowed="FIN")
     assert error(Pool([cur_a, old_no_level], body_for(cur_a, old_no_level)), c=ADMIN, doc_version="v0.9").http_status == 404
@@ -412,7 +419,9 @@ def test_versions_list_order_and_only_openable():
     r = view(Pool(rows, body_for(cur)), c=FIN)
     assert [(v.doc_version, v.is_current) for v in r.versions] == [("v3.0", True), ("v2.0", False), ("v1.0", False)]  # HR 전용·머리말 없음은 빠짐
     r = view(Pool(rows, body_for(cur)), c=ADMIN)
-    assert [v.doc_version for v in r.versions] == ["v3.0", "v2.0", "v1.5", "v1.0"]  # 머리말이 없는 v0.1 은 ADMIN 도 빠짐
+    assert [v.doc_version for v in r.versions] == ["v3.0", "v2.0", "v1.0"]  # HR 전용 v1.5 · 머리말 없는 v0.1 은 ADMIN(FIN) 도 빠짐
+    r = view(Pool(rows, body_for(cur)), c=ctx(role="COMPANY_ADMIN", dept="FIN"))
+    assert [v.doc_version for v in r.versions] == ["v3.0", "v2.0", "v1.5", "v1.0", "v0.1"]
 
 
 # --- 문서 문에서 걸림: 403 대 404, 감사 -------------------------------------------------------------------------
@@ -428,23 +437,27 @@ def test_discoverable_active_account_gets_403_with_cooperation_text_and_audit():
     e = error(pool, doc_id="HR-1")
     assert (e.http_status, e.code, e.message) == (403, "ACL_DENIED", "열람 권한이 없는 문서입니다.")
     assert e.extra == {"dept_owner": "HR", "dept_name": "인사·노무",
-                       "text": "본 문서는 인사·노무 열람 제한 규정입니다. 열람이 필요한 경우 사내 그룹웨어에서 인사·노무 앞으로 "
-                               "'문서 열람 협조전'을 신청해 주시기 바랍니다."}  # 약속서 00 4.2 예시와 같은 글
+                       "text": "[열람 권한 안내] 요청하신 내용과 관련된 문서는 인사·노무(HR) 소관 내부 한정 문서입니다. 열람이 필요한 경우 "
+                               "표준 업무협조전(STD-OPS-021)을 통해 인사·노무 부서장에게 열람 협조를 요청해 주세요."}  # QA 기준서 3.2절
     assert pool.audit == [("acl_denied", UID, None, '{"doc_id": "HR-1", "trace_id": "doc-test", "actor_role": "employee", '
                                                      '"reason": "dept_forbidden", "via": "direct_view"}', "10.0.0.1")]
 
 
+@pytest.mark.parametrize("who", [FIN, ADMIN], ids=["staff", "admin"])
 @pytest.mark.parametrize("level, asked, asked_current, doc_version, via, reason", [
     ("A", None, None, None, "direct_view", "grade_a_denied"),          # A급 현행
+    ("A", "v1.0", False, "v1.0", "archive_view", "grade_a_denied"),
     ("B", "v1.0", False, "v1.0", "archive_view", "dept_forbidden"),    # 볼 수 없는 문서의 있는 지난 판 지목
     ("B", "v2.0", True, "v2.0", "direct_view", "dept_forbidden"),     # 현행 판을 판 이름으로 지목
     ("B", None, None, "v9.9", "direct_view", "dept_forbidden"),       # 없는 판 지목: 넣은 판 이름을 감사에 쓰지 않음
 ])
-def test_document_gate_denial_audit_has_via_reason_and_role(level, asked, asked_current, doc_version, via, reason):
-    pool = Pool(denied=denied(level=level, asked=asked, asked_current=asked_current))
-    error(pool, doc_id="HR-1", doc_version=doc_version)
-    assert len(pool.sqls) == 2 and "av.doc_version" in pool.sqls[-1]  # 요청한 판과 등급도 같은 거부 조회 하나로
-    expected = {"doc_id": "HR-1", "trace_id": "doc-test", "actor_role": "employee", "reason": reason, "via": via}
+def test_document_gate_denial_audit_has_via_reason_and_role(who, level, asked, asked_current, doc_version, via, reason):
+    """시스템 관리자도 같은 길: 거부 조회 하나, 같은 기록."""
+    pool = Pool(denied=denied(False, level, asked, asked_current))
+    blocked, absent = (error(p, c=who, doc_id="HR-1", doc_version=doc_version) for p in (pool, Pool()))
+    assert (blocked.http_status, blocked.code, blocked.message, blocked.extra) == (404, absent.code, absent.message, absent.extra)
+    assert len(pool.sqls) == 2 and "av.doc_version" in pool.sqls[-1] and "raw_markdown" not in pool.sqls[-1]  # 요청한 판과 등급도 같은 거부 조회 하나로
+    expected = {"doc_id": "HR-1", "trace_id": "doc-test", "actor_role": who.role.lower(), "reason": reason, "via": via}
     if via == "archive_view":
         expected["doc_version"] = asked
     (action, actor, target, detail, ip), = pool.audit
@@ -466,16 +479,38 @@ def test_older_version_denial_audit_reason(c, head, reason):
                                   "via": "archive_view", "doc_version": "v1.0"}
 
 
+@pytest.mark.parametrize("head", ["-", BROKEN, "---\na: " + "[" * 3000 + "\n---\n"])
+def test_whoever_sees_every_document_opens_a_past_version_with_an_unreadable_header(head):
+    """머리말은 볼 수 있는지 확인하려고 읽음: 모든 문서를 보는 범위면 확인할 것이 없음. 역할의 이름이 아니라 범위로 정함."""
+    cur, old = version("v2.0", True), version("v1.0", eff_to=date(2026, 5, 31), head=head)
+    pool = Pool([cur, old], body_for(cur, old))
+    seen = view(pool, c=ctx(role="COMPANY_ADMIN"), doc_version="v1.0")
+    assert (seen.version_badge, [v.doc_version for v in seen.versions]) == ("previous", ["v2.0", "v1.0"])
+    assert not [row for row in pool.audit if row[0] == "acl_denied"]
+    every = Viewer((EVERY_DEPT,), None)
+    assert [can_view_version(v, {}, "C") for v in (every, Viewer((EVERY_DEPT,), ("HR",)), Viewer((Group(("ALL_EMP", "HR"), None),), None))] == [True, False, False]
+
+
+@pytest.mark.parametrize("head, past, now", [
+    ("본문", False, True), ("---\ntitle: 옛\n---\n본문", False, True), ("---\nallowed_depts: ALL_EMP\nsecurity_level: C\n---\n본문", False, True),
+    (BROKEN + "본문", False, False), ("---\nallowed_depts: [HR]\nsecurity_level: B\n---\n본문", True, True), ("---\nallowed_depts: [HR]\nsecurity_level: A\n---\n본문", False, False),
+])
+def test_the_archive_search_gives_nobody_a_past_version_whose_departments_are_unreadable(head, past, now):
+    """예전에 A급이었을 수 있음(계약 4.14): 모든 문서를 보는 사람에게도. 현행 판은 문서의 지금 값으로 봄."""
+    rows = [{"head": head, "security_level": "C", "is_current": current} for current in (False, True)]
+    assert [body_start(row, Viewer((EVERY_DEPT,), None)) is not None for row in rows] == [past, now]
+
+
 def test_department_label_of_active_pack_wins_in_403():
     e = error(Pool(denied=denied()), doc_id="HR-1")
     assert e.extra["dept_name"] == "인사·노무"
     e = asyncio.run(_deny_with({"HR": "인사 팀"}))
-    assert e.extra["dept_name"] == "인사 팀" and "인사 팀 앞으로" in e.extra["text"]
+    assert e.extra["dept_name"] == "인사 팀" and "인사 팀 부서장에게" in e.extra["text"]
 
 
 async def _deny_with(departments):
     with pytest.raises(ApiError) as e:
-        await service._deny(Pool(denied=denied()), FIN, departments, RULES, "HR-1", None, "doc-test", None, TODAY)
+        await service._deny(Pool(denied=denied()), default_reader(FIN), departments, RULES, "HR-1", None, "doc-test", None, TODAY)
     await later.drain()
     return e.value
 
@@ -498,27 +533,6 @@ def test_not_discoverable_is_404_same_body_as_missing_and_audited():
     assert len(hidden.audit) == 1 and missing.audit == []  # 없는 문서는 거짓 기록이라 안 남김
 
 
-@pytest.mark.parametrize("tag, is_current, via", [
-    (None, True, "direct_view"),
-    ("v2.0", True, "direct_view"),
-    ("v1.0", False, "archive_view"),
-])
-def test_admin_denial_audits_an_existing_target_without_reading_its_header(tag, is_current, via):
-    pool = Pool(admin_target={"doc_version": tag or "v2.0", "is_current": is_current})
-    missing = Pool()
-    blocked = error(pool, c=ADMIN, doc_id="HR-1", doc_version=tag)
-    absent = error(missing, c=ADMIN, doc_id="HR-1", doc_version=tag)
-    assert (blocked.http_status, blocked.code, blocked.message, blocked.extra) == (404, absent.code, absent.message, absent.extra)
-    assert missing.audit == []
-    assert "raw_markdown" not in pool.sqls[-1] and "is_discoverable" not in pool.sqls[-1]
-    assert pool.args[-1] == (TODAY, "HR-1", ["base", "it_service", "benchmark"], ["FIN"], tag)
-    expected = {"doc_id": "HR-1", "trace_id": "doc-test", "actor_role": "admin", "reason": "grade_a_denied", "via": via}
-    if not is_current:
-        expected["doc_version"] = tag
-    (action, actor, target, detail, ip), = pool.audit
-    assert (action, actor, target, json.loads(detail), ip) == ("acl_denied", UID, None, expected, "10.0.0.1")
-
-
 def test_audit_failure_does_not_change_response(caplog):
     with caplog.at_level(logging.ERROR, logger="rag_shared.audit"):
         e = error(Pool(denied=denied(), audit_fail=True), doc_id="HR-1")
@@ -536,10 +550,10 @@ def test_audit_detail_has_no_title_or_body():
 
 @pytest.mark.parametrize("level", ["A", "B", "C", "D"])
 def test_successful_view_records_only_the_approved_doc_view_fields(level):
-    cur, old = version("v2.0", current=True, level=level), version("v1.0", level=level)
+    cur, old = version("v2.0", current=True, level=level), version("v1.0", level=level, allowed="FIN")
     for tag, target, via in ((None, cur, "current"), ("v1.0", old, "archive")):
         pool = Pool([cur, old], body_for(cur, old))
-        view(pool, doc_version=tag)
+        view(pool, c=ctx(role="DEPT_MANAGER"), doc_version=tag)
         assert len(pool.audit) == 1
         action, actor, subject, detail, ip = pool.audit[0]
         assert (action, actor, subject, ip) == ("doc_view", UID, None, "10.0.0.1")
@@ -555,12 +569,13 @@ def test_successful_view_records_only_the_approved_doc_view_fields(level):
     ("B", HEAD.format("ALL_EMP"), "B"),      # 머리말에 등급 없음 → 문서 등급
     ("C", HEAD.format("ALL_EMP"), "C"),
     ("B", "---\ndoc_id: D\nallowed_depts: [ALL_EMP]\nsecurity_level: Z\n---\n", "B"),  # A~D 밖 → 문서 등급
+    ("C", "-", "A"), ("C", BROKEN, "A"),     # 못 읽음(모든 문서를 보는 사람만 엶) → 예전 등급을 모르므로 A. 검수 화면과 같음
 ])
 def test_doc_view_of_an_older_version_uses_that_versions_header_level(doc_level, head, expected):
     """이전 판의 doc_view 는 그 판 머리말의 등급으로 판정(documents.md §6, 계약 5.1·4.14). 현행 판은 문서의 지금 등급."""
     cur, old = version("v2.0", current=True, level=doc_level), version("v1.0", head=head, level=doc_level)
     pool = Pool([cur, old], body_for(cur, old))
-    view(pool, c=ctx(role="ADMIN", dept="ALL_EMP"), doc_version="v1.0")  # A급 판은 ADMIN 도 자기 부서가 머리말에 있어야 열려, 머리말 허용 부서와 맞춤
+    view(pool, c=ctx(role="COMPANY_ADMIN" if expected == "A" else "ADMIN", dept="ALL_EMP"), doc_version="v1.0")
     assert [json.loads(a[3])["security_level"] for a in pool.audit] == [expected]
 
 
@@ -599,9 +614,9 @@ def test_responses_do_not_wait_for_the_audit_write_but_the_row_is_written_eventu
         pool = SlowAuditPool(denied=denied(True), versions=[] if kind == "doc" else [version("v2.0", True), version("v1.0", allowed="HR")])
         pool.release = asyncio.Event()
         if kind == "doc":  # 있는데 못 보는 문서(403)
-            coro = service.view(Engine(), pool, DISPLAY, RULES, "HR-1", None, None, c, "doc-test", ip="10.0.0.1", today=TODAY)
+            coro = service.view(Engine(), pool, DISPLAY, RULES, "HR-1", None, None, default_reader(c), "doc-test", ip="10.0.0.1", today=TODAY)
         else:              # 이전 판이 머리말에 막힘(404)
-            coro = service.view(Engine(), pool, DISPLAY, RULES, "D", "v1.0", None, c, "doc-test", ip="10.0.0.1", today=TODAY)
+            coro = service.view(Engine(), pool, DISPLAY, RULES, "D", "v1.0", None, default_reader(c), "doc-test", ip="10.0.0.1", today=TODAY)
         with pytest.raises(ApiError) as e:
             await asyncio.wait_for(coro, 1)  # 감사가 끝나지 않아도 응답이 옴
         assert pool.audit == []
@@ -615,15 +630,15 @@ def test_responses_do_not_wait_for_the_audit_write_but_the_row_is_written_eventu
         assert err.http_status == status and [r[0] for r in rows] == ["acl_denied"], kind
 
 
-@pytest.mark.parametrize("denied", [False, True])
-def test_success_and_admin_a_denial_return_before_audit_insert(denied):
+@pytest.mark.parametrize("blocked", [False, True])
+def test_success_and_admin_a_denial_return_before_audit_insert(blocked):
     async def go():
         cur = version("v1.0", current=True)
-        pool = (SlowAuditPool(admin_target={"is_current": True}) if denied else
+        pool = (SlowAuditPool(denied=denied(False, "A")) if blocked else
                 SlowAuditPool([cur], body_for(cur)))
         pool.release = asyncio.Event()
-        call = service.view(Engine(), pool, DISPLAY, RULES, "D", None, None, ADMIN, "doc-test", ip=None, today=TODAY)
-        if denied:
+        call = service.view(Engine(), pool, DISPLAY, RULES, "D", None, None, default_reader(ADMIN), "doc-test", ip=None, today=TODAY)
+        if blocked:
             with pytest.raises(ApiError) as error:
                 await asyncio.wait_for(call, 1)
             assert error.value.http_status == 404
@@ -633,7 +648,7 @@ def test_success_and_admin_a_denial_return_before_audit_insert(denied):
         assert pool.started == 1 and pool.audit == []
         pool.release.set()
         await later.drain()
-        assert [row[0] for row in pool.audit] == ["acl_denied" if denied else "doc_view"]
+        assert [row[0] for row in pool.audit] == ["acl_denied" if blocked else "doc_view"]
     asyncio.run(go())
 
 
@@ -643,7 +658,7 @@ def test_audit_writes_run_at_most_AUDIT_CONCURRENCY_at_a_time():
         pool.release = asyncio.Event()
         for i in range(later.AUDIT_CONCURRENCY + 5):
             with pytest.raises(ApiError):  # 감사를 기다리게 되돌린 변형에서 멈추지 않고 실패하게 시간 상한
-                await asyncio.wait_for(service.view(Engine(), pool, DISPLAY, RULES, f"HR-{i}", None, None, FIN, f"doc-{i}", ip=None,
+                await asyncio.wait_for(service.view(Engine(), pool, DISPLAY, RULES, f"HR-{i}", None, None, default_reader(FIN), f"doc-{i}", ip=None,
                                                     today=TODAY), 1)
         for _ in range(5):
             await asyncio.sleep(0)
@@ -657,7 +672,7 @@ def test_audit_writes_run_at_most_AUDIT_CONCURRENCY_at_a_time():
 def test_audit_task_references_are_released_when_done():
     async def go():
         with pytest.raises(ApiError):
-            await service.view(Engine(), Pool(denied=denied(True)), DISPLAY, RULES, "HR-1", None, None, FIN, "doc-t", ip=None, today=TODAY)
+            await service.view(Engine(), Pool(denied=denied(True)), DISPLAY, RULES, "HR-1", None, None, default_reader(FIN), "doc-t", ip=None, today=TODAY)
         await later.drain()
         await asyncio.sleep(0)
         return len(later._pending)

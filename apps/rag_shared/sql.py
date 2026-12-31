@@ -13,6 +13,14 @@ class Sql:
         return Sql(self.text + other.text, self.args + other.args)
 
 
+def joined(parts: list[Sql], word: str) -> Sql:
+    """조각들을 `word` 로 이음. 하나 이상이어야 함."""
+    out = parts[0]
+    for part in parts[1:]:
+        out = out + Sql(word) + part
+    return out
+
+
 def render(template: str, **params) -> tuple[str, list]:
     """`template` 의 `{이름}` 자리를 채우고 `$n` 을 앞에서부터 매깁니다.
     `Sql` 값은 조각 그대로(안의 `$?` 에 번호), 그 밖의 값은 값 자리 하나(같은 이름은 같은 번호).

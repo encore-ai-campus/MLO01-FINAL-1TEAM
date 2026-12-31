@@ -9,6 +9,7 @@ import uuid
 import asyncpg
 import pytest
 
+from readers import default_reader
 from rag_api import main as api_main
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine.acl import access_filter
@@ -32,7 +33,7 @@ HR = AuthContext(principal_type="user", status="ACTIVE", dept_code="HR", role="E
 
 def test_graph_config_validation_for_api_and_pipeline():
     cfg = ApiConfig(database_url="x")
-    assert (cfg.graph_backend, cfg.age_graph_name, cfg.graph_path_acl_enabled) == ("pg", "rag_graph", False)
+    assert (cfg.graph_backend, cfg.age_graph_name) == ("pg", "rag_graph")
     assert (cfg.graph_max_hops, cfg.graph_max_visited, cfg.graph_max_edges,
             cfg.graph_frontier_limit, cfg.graph_timeout_ms) == (5, 64, 256, 32, 2000)
     assert ApiConfig(database_url="x", graph_backend="age", age_graph_name="rag_graph_2").graph_backend == "age"
@@ -159,7 +160,7 @@ def test_age_graph_store_cypher_params_timeout_and_parsing():
             yield FakeConn()
 
     store = AgeGraphStore(FakePool(), "rag_graph", timeout_ms=1500)
-    flt = access_filter(HR, ["base", "it_service"], TODAY, gate=Gate.READ)
+    flt = access_filter(default_reader(HR), ["base", "it_service"], TODAY, gate=Gate.READ)
     out = asyncio.run(store.step_edges(flt, ["IT-FIN-001"], relation_type="precedes", direction="out", limit=10))
     assert seen_exec == ['SET LOCAL search_path = ag_catalog, "$user", public', "SET LOCAL statement_timeout = 1500"]
     assert all("LOAD 'age'" not in s for s in seen_exec)
@@ -177,7 +178,7 @@ def test_age_graph_store_cypher_params_timeout_and_parsing():
 
 
 def test_fallback_graph_store_and_build_search(caplog):
-    flt = access_filter(HR, ["base", "it_service"], TODAY, gate=Gate.READ)
+    flt = access_filter(default_reader(HR), ["base", "it_service"], TODAY, gate=Gate.READ)
     expected = [GraphEdge("precedes", "A", "B", None, "A", None, uuid.uuid4())]
 
     class GoodFallback:
@@ -435,7 +436,7 @@ def test_age_graph_store_with_document_store_enforces_acl_and_avoids_limit_starv
             }
 
     store = AgeGraphStore(FakePool(), "rag_graph", timeout_ms=1500, store=StubStore())
-    flt = access_filter(HR, ["base", "it_service"], TODAY, gate=Gate.READ)
+    flt = access_filter(default_reader(HR), ["base", "it_service"], TODAY, gate=Gate.READ)
     edges = asyncio.run(store.step_edges(flt, ["D1"], relation_type="precedes", direction="out", limit=1))
     assert seen_limits == [1024]
     assert edges == [GraphEdge("precedes", "D1", "D-PUB", None, "D1", None, aid_pub)]

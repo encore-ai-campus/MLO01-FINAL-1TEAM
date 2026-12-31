@@ -28,18 +28,19 @@ from rag_api.documents.admin.common import (
     _review_version_changed,
     _to_kst,
 )
-from rag_api.documents.admin.restore_access import access_change, access_after, restored_document, version_blocks
+from rag_api.documents.admin.restore_access import access_change, access_after, restored_document, version_refusal
 from rag_api.documents.service import not_found
 from rag_api.shared.reasons import check_reason
 from rag_shared import audit
 from rag_shared.current_version import today_kst
 from rag_shared.policy import ACCESS_KEYS
-from rag_shared.policy.permission import HIDDEN, Action, decide
-from rag_shared.policy.protection import Gate, blocks
+from rag_shared.policy.permission import Action, decide
+from rag_shared.policy.document_view import not_view_sql
+from rag_shared.policy.protection import denial_reason
 from rag_shared.source_check import approval_scope_fits
 from rag_shared.sql import render
 from rag_shared.version_header import split_header
-from rag_shared.workflow_policy import evaluate_review
+from rag_shared.workflow_policy import evaluate_review, own_upload_refusal, review_decision
 
 
 def _restore_before_snapshot(doc: Mapping[str, Any], db_cur: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -122,21 +123,23 @@ async def approve_version(
     masked_reason, warnings = check_reason(body.reason, pii_block)
 
     async with pool.acquire() as conn, conn.transaction():
-        doc, versions = await _fetch_reviewed(conn, who, doc_id)
+        doc, versions = await _fetch_reviewed(pool, conn, who, doc_id)
         target = next((v for v in versions if v["version_id"] == version_id), None)
         if target is None:
             raise not_found()
 
         target_meta = split_header(target["head"])[0]
-        access = _review_access(who.ctx, doc, target, target_meta)
+        access = _review_access(who.reader, doc, target, target_meta)
         if access.blocked:
             raise who.hide(pool, doc_id, VIA_REVIEW, access.reason)
 
         if target["version_status"] != "pending_review":
             raise _review_version_changed(target["version_status"])
 
-        refused = evaluate_review(who.review_policy, who.review, Action.APPROVE, doc, pending_version(doc, target, target_meta))
-        if refused:
+        waiting = pending_version(doc, target, target_meta)
+        if not (decision := review_decision(who.review, Action.APPROVE, doc, waiting)).allowed:
+            raise who.refuse(pool, doc_id, Action.APPROVE, decision)
+        if refused := own_upload_refusal(who.review_policy, who.review, Action.APPROVE, waiting):
             raise ApiError(403, "ROLE_REQUIRED", refused)
         if not approval_scope_fits(doc, target_meta):
             raise _conflict("APPROVAL_ACL_CONFLICT", "게시 전에 문서와 검수 대기 판의 열람 범위를 확인해 주세요.")
@@ -156,7 +159,7 @@ async def rollback_version(
     today: date | None = None,
     pii_block: Collection[str],
 ) -> RestoreJobAcceptedResponse:
-    """6.1 직전 보관 판(N-1)으로 되돌리기(202). 소속 밖 A급은 404 + acl_denied(via=rollback)."""
+    """6.1 직전 보관 판(N-1)으로 되돌리기(202). 볼 수 없는 문서 · 판은 404 + acl_denied(via=rollback)."""
     masked_reason, warnings = check_reason(body.reason, pii_block)
     day = today or today_kst()
 
@@ -176,14 +179,14 @@ async def rollback_version(
         if previous["pii_purged_at"] is not None:
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되돌릴 수 없습니다.")
 
-        if version_blocks(who.ctx, "rollback", doc, previous):
-            raise who.refuse(pool, doc_id, Action.ROLLBACK, HIDDEN)
+        if refused := version_refusal(who.reader, "rollback", doc, previous):
+            raise who.refuse(pool, doc_id, Action.ROLLBACK, refused)
         after = await access_after(conn, "rollback", doc, previous)
         if not (decision := decide(who.manage, Action.ROLLBACK, doc, restored_document(doc, previous, after))).allowed:
             raise who.refuse(pool, doc_id, Action.ROLLBACK, decision)
         job_id = await _enqueue_restore_job(conn, "rollback", doc, cur, previous, who, masked_reason, extra={"after": after})
 
-    return _restore_accepted(job_id, warnings, who.trace_id, access_change(doc, after))
+    return _restore_accepted(job_id, warnings, who.trace_id, access_change(who, doc, doc, after))
 
 
 async def reactivate_version(
@@ -195,7 +198,7 @@ async def reactivate_version(
     today: date | None = None,
     pii_block: Collection[str],
 ) -> RestoreJobAcceptedResponse:
-    """6.2 보관 판 되살리기(202). 소속 밖 A급은 404 + acl_denied(via=reactivate)."""
+    """6.2 보관 판 되살리기(202). 볼 수 없는 문서 · 판은 404 + acl_denied(via=reactivate)."""
     day = today or today_kst()
     if body.effective_to is not None and body.effective_to < day:
         raise ApiError(422, "VALIDATION_FAILED", "effective_to: 오늘 이후 날짜여야 합니다.", {"field": "effective_to"})
@@ -215,8 +218,8 @@ async def reactivate_version(
         if target["pii_purged_at"] is not None:
             raise _conflict("PII_PURGED", "퇴사자 폐기로 치환된 판은 되살릴 수 없습니다.")
 
-        if version_blocks(who.ctx, "reactivate", doc, target):
-            raise who.refuse(pool, doc_id, Action.REACTIVATE, HIDDEN)
+        if refused := version_refusal(who.reader, "reactivate", doc, target):
+            raise who.refuse(pool, doc_id, Action.REACTIVATE, refused)
         after = await access_after(conn, "reactivate", doc, target)
         if not (decision := decide(who.manage, Action.REACTIVATE, doc, restored_document(doc, target, after))).allowed:
             raise who.refuse(pool, doc_id, Action.REACTIVATE, decision)
@@ -226,7 +229,16 @@ async def reactivate_version(
             extra={"after": after, "effective_to": _iso_date(body.effective_to)},
         )
 
-    return _restore_accepted(job_id, warnings, who.trace_id, access_change(doc, after))
+    return _restore_accepted(job_id, warnings, who.trace_id, access_change(who, doc, doc, after))
+
+
+async def _job_not_opened(pool, conn, who: Access, job_id: UUID) -> ApiError:
+    """문서 번호로 부른 `Access.not_opened` 와 같은 일을 작업 번호로. 어느 표에 있든 둘 다 읽어 조회 횟수가 같음."""
+    unseen = None
+    for template in (GET_ACTIVE_RESTORE_JOB_SQL, GET_FINISHED_RESTORE_JOB_SQL):
+        sql, args = render(template, scope=not_view_sql(who.reader.view), job_id=job_id)
+        unseen = await conn.fetchrow(sql, *args) or unseen
+    return not_found() if unseen is None else who.hide(pool, unseen["doc_id"], VIA_REVIEW, denial_reason(unseen["security_level"]))
 
 
 async def get_restore_job(
@@ -235,7 +247,7 @@ async def get_restore_job(
     who: Access,
 ) -> RestoreJobStatusResponse:
     """6.3 복원 작업 결과 조회. 작업 표 → 결과 표 순으로 읽고, 종류 · 대상 판 · 요청 시각은 감사에서 읽음."""
-    scope = manageable_docs(who, review=True, pending=False, protect=False)
+    scope = manageable_docs(who, review=True, pending=False)
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         a_sql, a_args = render(GET_ACTIVE_RESTORE_JOB_SQL, scope=scope, job_id=job_id)
         active = await conn.fetchrow(a_sql, *a_args)
@@ -244,10 +256,8 @@ async def get_restore_job(
             f_sql, f_args = render(GET_FINISHED_RESTORE_JOB_SQL, scope=scope, job_id=job_id)
             finished = await conn.fetchrow(f_sql, *f_args)
             if finished is None:
-                raise not_found()
+                raise await _job_not_opened(pool, conn, who, job_id)
         row = active if active is not None else finished
-        if blocks(Gate.RECORD, who.ctx, row):
-            raise who.hide(pool, row["doc_id"], VIA_REVIEW)
         req_audit = await audit.get_restore_request_audit(conn, job_id)
 
     job_kind = req_audit["kind"] if req_audit is not None else None
@@ -286,6 +296,6 @@ async def get_restore_job(
         result_code=result_code,
         requested_at=requested_at,
         finished_at=finished_at,
-        access_change=access_change(req_audit["before"], req_audit["after"]) if req_audit is not None else None,
+        access_change=access_change(who, row, req_audit["before"], req_audit["after"]) if req_audit is not None else None,
         trace_id=who.trace_id,
     )

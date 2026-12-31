@@ -14,16 +14,17 @@ from integration_common import drop_setting_checks
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from test_api_policy_settings import POLICIES_URL, UI_URL, _memory_store, _policy_audits, _put_setting, _resolver
 from test_api_rate_limits import http, isolated_db, role_pool
-from test_api_settings import ADMIN_ID, SYNC_TOKEN, _base_app_env, _base_pipe_env, _seed_base
+from test_api_settings import ADMIN_ID, CHIEF_ID, SYNC_TOKEN, _base_app_env, _base_pipe_env, _seed_base
 
 from rag_api import main as api_main
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_pipeline import main as pipe_main
 from rag_pipeline.worker import Worker
-from rag_shared.policy_settings import DEFAULTS
+from rag_shared.policy_settings import DEFAULTS, reject_unknown_permissions
 
 KEY, OLD_KEY = "upload_review_permissions", "document_workflow_policy"
 ADMIN = {"x-actor": "admin"}
+CHIEF = {"x-actor": "company_admin"}
 UPLOAD = "/admin/v1/ingestion/uploads"
 
 
@@ -66,7 +67,7 @@ async def screen(client, actor: str) -> dict:
 
 async def item(client) -> dict:
     listed = (await client.get(POLICIES_URL, headers=ADMIN)).json()["items"]
-    assert OLD_KEY not in [i["key"] for i in listed] and len(listed) == 14
+    assert OLD_KEY not in [i["key"] for i in listed] and len(listed) == 17
     return next(i for i in listed if i["key"] == KEY)
 
 
@@ -101,10 +102,10 @@ def test_a_company_with_only_the_old_row_keeps_its_rules_until_it_saves_the_new_
 
                 # 첫 저장: 감사의 앞 값은 그때까지 쓰던 규칙이고, 셋 다 새 행을 봄
                 new = DEFAULTS[KEY].model_dump(mode="json")
-                r = await client.put(f"{POLICIES_URL}/{KEY}", headers=ADMIN, json={"version": 0, "value": new, "reason": "새 규칙"})
+                r = await client.put(f"{POLICIES_URL}/{KEY}", headers=CHIEF, json={"version": 0, "value": new, "reason": "새 규칙"})
                 assert (r.status_code, r.json()["version"], r.json()["sync_details"]) == (200, 1, {"app": "synced", "pipe": "synced"}), r.text
                 [saved] = await _policy_audits(db.owner)
-                assert (saved["actor"], saved["key"], saved["before_version"], saved["before"], saved["after"]) == (ADMIN_ID, KEY, 0, converted.model_dump(mode="json"), new)
+                assert (saved["actor"], saved["key"], saved["before_version"], saved["before"], saved["after"]) == (CHIEF_ID, KEY, 0, converted.model_dump(mode="json"), new)
                 assert await worker_policy(db) == pipe.state.settings_snapshot.upload_review_permissions == DEFAULTS[KEY]
                 assert await uploaded("employee_fin", "IT-ENG-953", "ENG") == 403
                 assert (await item(client))["version"] == (await item(client))["applied_version"] == 1
@@ -172,10 +173,46 @@ def test_the_first_save_repairs_an_old_row_that_turned_wrong_while_running(monke
                 await asyncio.sleep(0.35)
                 seen = await item(client)
                 assert (seen["is_valid"], seen["version"], seen["is_default"], seen["value"]) == (False, 0, False, read_old(company()).model_dump(mode="json"))
-                r = await client.put(f"{POLICIES_URL}/{KEY}", headers=ADMIN, json={"version": 0, "value": DEFAULTS[KEY].model_dump(mode="json"), "reason": "고침"})
+                r = await client.put(f"{POLICIES_URL}/{KEY}", headers=CHIEF, json={"version": 0, "value": DEFAULTS[KEY].model_dump(mode="json"), "reason": "고침"})
                 assert (r.status_code, r.json()["version"]) == (200, 1), r.text
                 [saved] = await _policy_audits(db.owner)
                 assert (saved["before_version"], saved["before"]) == (0, wrong)
                 assert (await item(client))["is_valid"] is True and app.state.settings_snapshot.upload_review_permissions == DEFAULTS[KEY]
+
+    asyncio.run(run())
+
+
+def test_only_an_unknown_permission_setting_of_a_later_release_stops_the_start(monkeypatch, caplog):
+    """더 새 판에서 권한을 좁힌 뒤 이 판으로 되돌리면, 기본값대로 다시 열리지 않게 멈춤. 권한이 아닌 모르는 키와, 이 판이 아는 키 · 옮긴 옛 이름만 있으면 뜸."""
+    async def refused(conn) -> str | None:
+        try:
+            return await reject_unknown_permissions(conn)
+        except RuntimeError as e:
+            return str(e)
+
+    async def run():
+        async with isolated_db() as db:
+            await _seed_base(db.owner)
+            for key in ("some_later_key", "xpermissions"):
+                await _put_setting(db.owner, key, "{}")
+            for key in ("document_permissions", "document_view_permissions", "account_permissions", "roles"):
+                await _put_setting(db.owner, key, DEFAULTS[key].model_dump_json())
+            await _put_setting(db.owner, OLD_KEY, json.dumps(company()))
+            assert await refused(db.owner) is None
+            async with app_running(db, monkeypatch) as (app, _), pipe_running(db, monkeypatch), role_pool(db, "rag_pipeline") as pool, pool.acquire() as conn:
+                assert await refused(conn) is None  # 워커의 계정
+                await _put_setting(db.owner, "x_permissions", '{"비밀": 1}')  # 돌고 있는 앱은 새로 읽어도 멈추지 않음
+                await _put_setting(db.owner, "document_permissions", DEFAULTS["document_permissions"].model_dump_json())
+                await asyncio.sleep(0.35)
+                assert app.state.settings_snapshot.policy_versions["document_permissions"] == 2
+                assert not [r for r in caplog.records if getattr(r, "event", None) == "settings.unknown_permissions"]
+                assert "x_permissions" in (await refused(conn) or "")
+            for running in (app_running, pipe_running):
+                caplog.clear()
+                with pytest.raises(RuntimeError, match=r"system_setting\(x_permissions\)"):
+                    async with running(db, monkeypatch):
+                        pass
+                [said] = [r for r in caplog.records if getattr(r, "event", None) == "settings.unknown_permissions"]
+                assert said.key == "x_permissions" and "비밀" not in said.getMessage()
 
     asyncio.run(run())

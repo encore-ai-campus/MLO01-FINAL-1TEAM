@@ -110,6 +110,10 @@ def test_dsn():
         await apply_increment(conn, "20261226_01_upload_formats")  # 접수 · 워커 · 문서 관리가 읽고 쓰는 형식 칸
         await apply_increment(conn, "20261226_03_narrow_document_access")  # 되돌리기 · 되살리기가 열람 값을 좁히는 함수
         await apply_increment(conn, "20261226_04_answer_record")  # 답변마다 두 줄을 씀
+        for increment in ("20261225_02_scheduled_jobs", "20261227_01_document_permissions", "20261227_02_upload_review_permissions",
+                          "20261227_03_admin_without_extra_depts", "20261227_04_document_view_permissions", "20261227_05_account_roles",
+                          "20261227_06_doc_align"):  # 06: 접수가 작업 행에 남기고 워커가 게시 직전에 견주는 두 칸
+            await apply_increment(conn, increment)
         await conn.executemany(
             "INSERT INTO user_account (login_id, name, requested_dept_code, dept_code, extra_depts, role, status, approved_at)"
             " VALUES ($1, $2, $3, $4::varchar, $5, $6, $7, CASE WHEN $4::varchar IS NULL THEN NULL ELSE NOW() END)"
@@ -164,6 +168,7 @@ def api(test_dsn, monkeypatch):
                  "EMBED_TOKENIZER_PATH": tiny_tokenizer_path(), "EMBED_TOKENIZER_SHA256": tiny_tokenizer_sha256(),  # 서버는 토크나이저 없이는 시작하지 않음(계약 3.4)
                  "LLM_BASE_URL": "http://unused.invalid/v1", "LLM_MODEL": "unused", "SEARCH_MIN_MS": "0"}.items():
         monkeypatch.setenv(k, v)
+    monkeypatch.setattr(main, "_embeds_as_promised", lambda *args: True)  # 가짜 임베딩이라 모델은 확인하지 않음(test_embed_check.py)
 
     def run(fn, embedder=None, llm=None):
         monkeypatch.setattr(main, "OpenAIEmbeddingClient", lambda *args: embedder or FakeEmbedder())

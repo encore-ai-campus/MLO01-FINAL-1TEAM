@@ -8,7 +8,7 @@
 - 실패(§4.6): `DATA:*` · `OPS:*` 는 바로 `failed`, `TEMP:*` 는 작업 행을 `pending` + `attempt_count + 1` + `next_run_at` 으로 되돌리고
   잠금을 놓음(10초 · 1분 · 5분 뒤, 넘으면 `TEMP:RETRY_EXHAUSTED:<코드>`). 정책 값이 틀리면 마지막으로 통과한 값으로 처리하고,
   그 값도 없으면 `TEMP:SETTING_INVALID` 로 횟수를 쓰지 않고 마지막 간격마다 다시 봄(설정을 고치면 처리됨).
-- 검수: 접수할 때나 게시 트랜잭션에서 한 번이라도 검수 대상이면 검수 대기(`_review_is_on`).
+- 검수: 접수할 때나 게시 트랜잭션에서 한 번이라도 검수 대상이면 검수 대기(`review_again`). 올린 사람을 보고 정하고 형식은 가리지 않음.
 
 실행: `python -m rag_pipeline.worker`(상주 프로세스 하나, 동시 수는 `WORKER_CONCURRENCY`). `ingest` 와 `restore` 를 맡습니다.
 """
@@ -20,7 +20,7 @@ import re
 import socket
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -47,6 +47,7 @@ from rag_pipeline.reconcile import watch_reservations
 from rag_pipeline.reservation_locks import JOB_LOCK, LOCK_SESSION, advisory_lock, try_advisory_lock, unlock_advisory
 from rag_pipeline.embedding_slots import EMBED_BATCH, embedding_slot, load_embedder
 from rag_pipeline.index_dictionary import lock_dictionary
+from rag_pipeline.review_again import review_is_on
 from rag_pipeline.storage import (
     ArchiveStore,
     OriginalStore,
@@ -59,21 +60,21 @@ from rag_pipeline.storage import (
     check_store,
     store_error_code as _store_code,
 )
-from rag_pipeline.review_flags import set_review_flags
 from rag_pipeline.worker_restore import approve_header, restore_header, run_restore
 from rag_shared import logs
 from rag_shared.age import verify_age_ready
 from rag_shared.chunking import Chunk
 from rag_shared.current_version import KST, quarter, today_kst
+from rag_shared.embed_check import EmbeddingModelMismatch
 from rag_shared.embed_tokens import EMBED_MAX_TOKENS
 from rag_shared.embedding import embed_text
 from rag_shared.processing import Branch, Previous, Processed, Source, process_document, read_source
+from rag_shared.review_tasks import DocTask, close_task, open_task, refresh_flags
 from rag_shared.source_check import approval_scope_fits, security_level
 from rag_shared.version_header import split_header
-from rag_shared.policy_settings import read_policy, reject_retired_env
+from rag_shared.policy_settings import reject_retired_env, reject_unknown_permissions
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.upload_formats import MARKDOWN
-from rag_shared.workflow_policy import REVIEW_REASONS
 
 log = logging.getLogger(__name__)
 
@@ -97,7 +98,8 @@ FOR UPDATE OF j SKIP LOCKED LIMIT 1"""
 JOB_SQL = """
 SELECT j.job_id, j.doc_lineage_key, j.attempt_count, j.trace_id, i.intake_id, i.object_uri, i.object_version_id, i.file_hash, i.uploaded_by,
        coalesce(i.requires_review, FALSE) AS requires_review, i.source_format,
-       j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts
+       j.job_type, j.doc_id, j.target_version_id, j.restore_payload, j.accepted_security_level, j.accepted_allowed_depts,
+       j.accepted_role, j.accepted_doc_type
 FROM pipeline_job j LEFT JOIN document_intake i ON i.intake_id = j.intake_id WHERE j.job_id = $1"""  # 접수 기록이 없으면 OPS:INTAKE_MISSING
 
 class PlanChanged(Exception):
@@ -125,6 +127,8 @@ class Claimed:
     convert_turn: ConvertTurn | None = None  # 바꿀 작업이면 이 워커가 쥔 변환 차례
     convert_warnings: tuple[str, ...] = ()  # 바꾼 뒤에 채움. 판에 남김
     accepted_scope: dict[str, Any] | None = None  # 접수 때 확정한 열람 범위(작업 행, 20261220_01). 배포 전에 예약된 작업은 None
+    accepted_role: str | None = None  # 접수 때 올린 사람의 역할과, 새 판이면 그때 문서의 종류(작업 행, 20261227_06)
+    accepted_doc_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -211,19 +215,6 @@ def _for_review(p: Processed) -> Processed:
                    branch=Branch("stage_pending"))
 
 
-async def _review_is_on(conn, job: Claimed) -> bool:
-    """변환한 문서의 형식을 회사가 지금 검수하는지. 받지 않기로 한 형식은 검수 목록에 적을 수 없어 검수로 봄.
-    틀린 값도 검수로 봄: 워커가 쥔 앞의 값(`job_policy`)을 쓰면 다시 켠 검수를 놓칠 수 있음."""
-    if job.source_format == MARKDOWN:
-        return False
-    try:
-        formats = await read_policy(conn, "upload_formats")
-    except ValueError:
-        log.warning("작업 설정 검증 실패, 검수 대기로 보냄", extra={"event": "worker.setting_invalid", "key": "upload_formats", "trace_id": job.trace_id})
-        return True
-    return job.source_format in formats.review or job.source_format not in formats.allowed
-
-
 @dataclass
 class Worker:
     pool: Any
@@ -280,7 +271,8 @@ class Worker:
                                        requires_review=bool(r["requires_review"]), source_format=r["source_format"] or MARKDOWN,
                                        accepted_scope=None if r["accepted_security_level"] is None else {
                                            "security_level": r["accepted_security_level"],
-                                           "allowed_depts": list(r["accepted_allowed_depts"])})
+                                           "allowed_depts": list(r["accepted_allowed_depts"])},
+                                       accepted_role=r["accepted_role"], accepted_doc_type=r["accepted_doc_type"])
             except BaseException:
                 await self._unlock(conn, held)
                 raise
@@ -330,6 +322,8 @@ class Worker:
                 await self._retry(conn, job, e.code)
                 return False
             outcome = ("skipped" if e.code.startswith("SKIP:") else "failed", e.code, None)
+        except EmbeddingModelMismatch:
+            raise
         except Exception as e:  # noqa: BLE001 — 처리 코드의 예외는 OPS(다시 하지 않음, §4.6)
             code = _pg_code(e)
             if code and code.startswith("TEMP:"):
@@ -454,6 +448,8 @@ class Worker:
             async with embedding_slot(conn, self.embed_slots):
                 try:
                     got = await asyncio.to_thread(self.embedder.embed_passages, batch)
+                except EmbeddingModelMismatch:  # 이 서버로는 어느 문서도 저장할 수 없음: 작업을 실패로 끝내지 않고 워커가 멈춤
+                    raise
                 except Exception as e:  # noqa: BLE001
                     raise JobError(_embed_code(e)) from None
             if len(got) != len(batch):
@@ -463,10 +459,8 @@ class Worker:
     # --- ⑤ 게시 ----------------------------------------------------------------------------------------------
     async def _publish(self, conn, job: Claimed, p: Processed, planned: State | None, vectors, order: Sequence[str]) -> None:
         await lock_dictionary(conn)
-        if not job.requires_review and await _review_is_on(conn, job):
-            job.requires_review = True
-            if p.branch.kind in ("new_doc", "version_up"):
-                p = _for_review(p)
+        if p.branch.kind in ("new_doc", "version_up") and await review_is_on(conn, job, p.meta, planned and asdict(planned)):
+            job.requires_review, p = True, _for_review(p)
         meta, doc_id = p.meta, p.meta["doc_id"]
         pending = p.branch.kind == "stage_pending"
         is_auto_classify = pending and meta.get("classification_method") != "manual_frontmatter"
@@ -481,7 +475,6 @@ class Worker:
             raise PlanChanged
         if not is_auto_classify and planned is not None and meta["dept_owner"] != doc["dept_owner"]:  # 경계 계약 1.2: 소관 부서는 관리 화면만
             return await self._finish(conn, job, "failed", "DATA:DEPT_OWNER_CHANGED", None)
-        # shortcut: 검수 없이 게시할 판도 문서의 종류 · 등급이 접수 뒤에 바뀌었는지는 다시 보지 않음, 문서 보기 규칙을 옮길 때(2c) 접수 때의 종류를 작업에 적어 견줌
         if _widened_since_intake(doc, job.accepted_scope):  # 접수 뒤 열람 범위가 넓어짐: 기존 판 그대로, 문서 ACL 도 되돌리지 않음
             return await self._finish(conn, job, "failed", "DATA:ACL_CHANGED", None)
         if await self._superseded(conn, job, order):
@@ -497,6 +490,7 @@ class Worker:
             if policy is not None and policy.block_overwrite_pending_review:
                 return await self._finish(conn, job, "failed", "DATA:PENDING_REVIEW_EXISTS", None)
             await conn.execute("UPDATE document_version SET version_status = 'rejected' WHERE version_id = $1", state.pending_review_id)
+            await close_task(conn, DocTask("doc_classify", doc_id, state.pending_review_id))
         vid = uuid.UUID(p.version_id)
         access = {"security_level": security_level(meta), "allowed_depts": meta["allowed_depts"]} if is_auto_classify else doc
         head = version_head(meta, access, start, review)
@@ -507,11 +501,11 @@ class Worker:
         if pending:
             if planned is not None:
                 await conn.execute("UPDATE document SET is_abandoned = FALSE, abandoned_at = NULL WHERE doc_id = $1", doc_id)
-                await set_review_flags(conn, doc, review_reason)
+            await open_task(conn, DocTask("doc_classify", doc_id, vid), doc["dept_owner"], review_reason)
+            await refresh_flags(conn, doc_id)
             await self._finish(conn, job, "done", None, vid)
             return
-        if state.pending_review_id is not None or doc["review_reason"] in REVIEW_REASONS:
-            await set_review_flags(conn, doc, None)
+        await refresh_flags(conn, doc_id)
         await point_to_version(conn, vid, head, this_quarter)
         await self._edges(conn, head, vid, doc)
         await self._finish(conn, job, "done", None, vid)
@@ -591,7 +585,7 @@ class Worker:
                         if not await self.run_once(conn):
                             await self.take_over()
                             await asyncio.sleep(POLL_S if self.poll_s is None else self.poll_s)
-                    except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError):
+                    except (OSError, asyncpg.PostgresConnectionError, asyncpg.InterfaceError, EmbeddingModelMismatch):
                         raise
                     except Exception:  # noqa: BLE001 — 한 작업의 예외(이어받긴 작업 등)로 워커가 멈추지 않게. 작업 행은 이어받기가 되돌림
                         log.error("작업 하나를 끝내지 못함", exc_info=True, extra={"event": "worker.error"})
@@ -618,6 +612,7 @@ async def main() -> None:
     )
     try:
         await verify_pipeline_release(pool)
+        await reject_unknown_permissions(pool)
         graph_sync: GraphSync = PgGraphSync()
         if cfg.graph_backend == "age":
             async with pool.acquire() as conn:

@@ -387,7 +387,7 @@ def test_access(app, ctx, kw, status):
     assert app.state.intake.jobs == {}  # 저장·접수 없음(Stubber 에 응답이 없어 불렀으면 500)
     # 올리기의 403 · 문서에 대한 404 만 감사 acl_denied(16차 2절 #1 · 4절 #2)
     doc_id = (kw.get("text") or DOC).split("doc_id: ")[1].split("\n")[0]
-    reason = "dept_forbidden" if status == 403 else "grade_a_denied" if doc_id == "IT-LGL-001" else "not_found"
+    reason = "dept_forbidden" if status == 403 or doc_id == "IT-HR-002" else "grade_a_denied" if doc_id == "IT-LGL-001" else "not_found"
     expect = [{"via": "upload", "doc_id": doc_id, "mode": kw.get("mode", "new"), "http_status": status,
                "reason": reason, "actor_role": ctx.role.lower(), "trace_id": res.json()["error"]["trace_id"]}]
     assert app.state.intake.denied == (expect if status in (403, 404) else [])
@@ -397,7 +397,7 @@ def test_hidden_a_grade_and_other_missing_documents_return_the_same_404(app):
     shapes = []
     requests = [("ADMIN", "IT-LGL-001", "LGL", "grade_a_denied"),
                 ("DEPT_MANAGER", "IT-LGL-001", "LGL", "grade_a_denied"),
-                ("DEPT_MANAGER", "IT-HR-002", "HR", "not_found"),
+                ("DEPT_MANAGER", "IT-HR-002", "HR", "dept_forbidden"),
                 ("DEPT_MANAGER", "IT-HR-999", "HR", "not_found")]
     for role, doc_id, dept, reason in requests:
         act_as(app, who(role))
@@ -428,12 +428,13 @@ def test_department_denial_before_id_assignment_has_no_audit_doc_id(app):
     assert not app.state.intake.jobs and not app.state.intake.reserved
 
 
-def test_admin_uploads_a_grade_new_version_when_own_or_extra_dept_is_allowed(app):
+def test_admin_cannot_upload_a_grade_new_version_by_default_without_explicit_grade_a(app):
     text = DOC.replace("IT-FIN-008", "IT-LGL-001").replace("dept_owner: FIN", "dept_owner: LGL").replace("allowed_depts: [FIN]", "allowed_depts: [LGL]")
     act_as(app, who(dept="LGL"))
-    assert upload(app, text, mode="new_version", doc_id="IT-LGL-001", stored=[]).status_code == 202
-    next(iter(app.state.intake.jobs.values())).status = "published"
-    act_as(app, who(extra=["LGL"]))  # 겸직 부서도 자기 부서
+    res = upload(app, text, mode="new_version", doc_id="IT-LGL-001", stored=[])
+    assert res.status_code == 404
+    assert app.state.intake.denied[-1]["reason"] == "grade_a_denied"
+    act_as(app, who("DEPT_MANAGER", "LGL"))
     assert upload(app, text, mode="new_version", doc_id="IT-LGL-001", stored=[]).status_code == 202
 
 
@@ -468,6 +469,19 @@ def add_job(app, uploader=1, status="accepted") -> Job:
     job = Job(str(uuid.uuid4()), str(uuid.UUID(int=uploader)), "IT-FIN-008", "IT-FIN-008.md", "ver-1", "ab", status=status)
     app.state.intake.jobs[job.job_id] = job
     return job
+
+
+@pytest.mark.parametrize("dept, doc_id, uploader, shown", [
+    ("FIN", "IT-FIN-008", 1, "사유"), ("HR", "IT-FIN-008", 1, None), ("FIN", "IT-LGL-001", 1, None),
+    ("FIN", "IT-FIN-999", 1, None), ("FIN", "IT-FIN-008", 2, None)])
+def test_reject_reason_needs_the_uploader_and_a_document_seen_now(app, dept, doc_id, uploader, shown):
+    """부서를 옮김 · 소속 밖 A급이 됨 · 문서를 못 찾음 · 남의 작업(시스템 관리자)이면 사유만 빔(22차 3-1 · 검토 6 P1)."""
+    job = add_job(app, uploader=uploader, status="rejected")
+    job.doc_id, job.reject_reason = doc_id, "사유"
+    job.version_head = "---\nallowed_depts: [FIN]\nsecurity_level: B\n---\n"
+    act_as(app, who("ADMIN" if uploader == 2 else "DEPT_MANAGER", dept))
+    body = request(app, "GET", f"{URL}/{job.job_id}").json()
+    assert (body["status"], body["reject_reason"]) == ("rejected", shown)
 
 
 @pytest.mark.parametrize("status", ["accepted", "processing", "published", "pending_review", "rejected", "skipped", "failed"])
@@ -960,15 +974,20 @@ def test_dept_manager_pending_review_conflict_returns_409_without_acl_denied(app
     assert (res.status_code, res.json()["error"]["code"]) == (409, "CONFLICT")
     assert app.state.intake.denied == []
 
-    # ADMIN immediate publish (requires_review=False) still allowed per boundary contract 4.3
-    act_as(app, who("ADMIN", "COMMON"))
+    act_as(app, who("ADMIN", "COMMON"))  # 다른 부서 B급은 ADMIN 도 못 봄(12-31 사용자) → 404
+    assert upload(app, DOC, mode="new_version", doc_id="IT-FIN-008").status_code == 404
+    act_as(app, who("ADMIN", "FIN"))  # 자기 부서 B급은 기본값에서 검수라 409
+    assert upload(app, DOC, mode="new_version", doc_id="IT-FIN-008").status_code == 409
+
+    # Immediate publish (requires_review=False) still allowed per boundary contract 4.3
+    act_as(app, who("COMPANY_ADMIN", "COMMON"))
     res_admin = upload(app, DOC, mode="new_version", doc_id="IT-FIN-008", stored=[])
     assert res_admin.status_code == 202, res_admin.text
     assert app.state.intake.jobs[res_admin.json()["job_id"]].requires_review is False
 
 
-def test_employee_revising_visible_grade_a_doc_with_grade_b_returns_403_and_audits(app):
-    """P3-2: 비허용 등급(A급) 기존 문서를 허용 등급(B)으로 개정 시도 시 422 대신 403 ROLE_REQUIRED + acl_denied."""
+def test_an_employee_revising_a_grade_a_document_of_the_own_department_gets_the_404_of_a_missing_one(app):
+    """사원은 자기 부서 A급도 못 봄(서비스 기획서 v2.0 46줄). 403 이면 그 문서가 있다는 것이 드러남. 감사에는 까닭이 남음."""
     async def lookup_grade_a(doc_id):
         if doc_id == "IT-FIN-098":
             return DocInfo("FIN", ("FIN",), "A", "ojt_guide", has_pending_review=False)
@@ -982,9 +1001,10 @@ def test_employee_revising_visible_grade_a_doc_with_grade_b_returns_403_and_audi
         'effective_from: "2026-12-10"\n---\n# 등급 변경\n\n## 제1조\n본문.\n'
     )
     res = upload(app, rev_b, mode="new_version", doc_id="IT-FIN-098")
-    assert (res.status_code, res.json()["error"]["code"]) == (403, "ROLE_REQUIRED")
-    assert app.state.intake.denied[-1]["reason"] == "role_required"
-    assert app.state.intake.denied[-1]["doc_id"] == "IT-FIN-098"
+    missing = upload(app, rev_b.replace("098", "097"), mode="new_version", doc_id="IT-FIN-097")
+    for answer in (res, missing):
+        assert (answer.status_code, answer.json()["error"]["code"], answer.json()["error"]["message"]) == (404, "NOT_FOUND", "없는 문서입니다.")
+    assert [(d["doc_id"], d["reason"]) for d in app.state.intake.denied[-2:]] == [("IT-FIN-098", "grade_a_denied"), ("IT-FIN-097", "not_found")]
 
 
 # --- 접수 범위(#161 리뷰) ------------------------------------------------------------------------------------
@@ -994,7 +1014,7 @@ def test_employee_revising_visible_grade_a_doc_with_grade_b_returns_403_and_audi
     (("ADMIN", "FIN"), DOC.replace("IT-FIN-008", "IT-FIN-010").replace("allowed_depts: [FIN]", "allowed_depts: [FIN, HR]"),
      "new", None, {"security_level": "B", "allowed_depts": ["FIN", "HR"]}),
     # 새 판 · 등급 생략: 머리말로는 알 수 없는 그때 문서 등급(A)
-    (("ADMIN", "LGL"), DOC.replace("IT-FIN-008", "IT-LGL-001").replace("FIN", "LGL"), "new_version", "IT-LGL-001",
+    (("DEPT_MANAGER", "LGL"), DOC.replace("IT-FIN-008", "IT-LGL-001").replace("FIN", "LGL"), "new_version", "IT-LGL-001",
      {"security_level": "A", "allowed_depts": ["LGL"]}),
     # 새 판 · 등급을 적음
     (("ADMIN", "HR"), DOC.replace("IT-FIN-008", "IT-HR-001").replace("dept_owner: FIN\nallowed_depts: [FIN]",

@@ -29,6 +29,7 @@ def app():
     app.dependency_overrides[get_auth_context] = lambda: AuthContext(
         principal_type="user", user_id=UUID(int=1), status="ACTIVE", role="ADMIN", dept_code="FIN", active_pack="it_service",
         snapshot_at=datetime.now(UTC))
+    app.state.split_version = None
     app.dependency_overrides[require_requester] = app.dependency_overrides[get_auth_context]  # 사전 변경 요청은 다른 역할의 기능
     return app
 
@@ -160,9 +161,9 @@ def test_ui_context_tells_the_screen_only_the_input_limits(app):
 
 
 def test_ui_context_tells_the_screen_the_formats_but_not_the_conversion_limits(app):
-    formats = DEFAULTS["upload_formats"].model_copy(update={"allowed": ("md", "pdf"), "review": ("pdf",)})
+    formats = DEFAULTS["upload_formats"].model_copy(update={"allowed": ("md", "pdf")})
     app.state.settings_snapshot = settings_snapshot(departments={"FIN": "재무"}, upload_formats=formats)
-    assert request(app, "GET", "/api/v1/ui/context").json()["upload_formats"] == {"allowed": ["md", "pdf"], "review": ["pdf"]}
+    assert request(app, "GET", "/api/v1/ui/context").json()["upload_formats"] == {"allowed": ["md", "pdf"]}
 
 
 def test_swagger_shows_the_default_in_words_not_a_fixed_number(app):

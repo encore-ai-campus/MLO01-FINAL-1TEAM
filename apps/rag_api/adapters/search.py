@@ -7,6 +7,7 @@ from rag_api.search import service
 from rag_api.settings.display import request_display
 from rag_shared.auth_context import AuthContext
 from rag_shared.errors import ApiError
+from rag_shared.policy_settings import request_reader
 from rag_shared.rate_limits import enforce
 
 
@@ -14,6 +15,6 @@ async def run_search(request: Request, ctx: AuthContext, body: SearchRequest, tr
     state = request.app.state
     await enforce(request, ctx, "search", trace_id)
     try:
-        return await service.search_documents(state.engine, request_display(request), state.rules, body, ctx, trace_id)
+        return await service.search_documents(state.engine, request_display(request), state.rules, body, request_reader(request, ctx), trace_id)
     except IndexUnavailable as exc:
         raise ApiError(503, "SERVICE_UNAVAILABLE", "잠시 뒤 다시 시도해 주세요.") from exc

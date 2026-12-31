@@ -67,7 +67,7 @@ async def reconfirm(request, actor, password, conn):
     session = request.cookies[COOKIE]
     uid = actor["user_id"]
     if actor["role"] in ACCOUNT_POLICY.administration:
-        await login.reauthenticate(uid, session, password, request.client.host)
+        await login.reauthenticate(uid, session, password, request.client.host, role=actor["role"])
     else:
         identifier = await conn.fetchval("SELECT login_id FROM public.user_account WHERE user_id=$1", uid)
         require(identifier)

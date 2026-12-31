@@ -3,10 +3,11 @@ import asyncio
 import inspect
 import logging
 import time
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import date
 from functools import lru_cache
 
-from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine.acl import (AccessFilter, SearchCriteria, access_filter, active_packs,
                                           authorization_scope, hidden_predicate, usable_concepts)
 from rag_api.knowledge_engine.graph import (MAX_GRAPH_HOPS, _referenced_ids, _step_doc_ids, build_graph_meta,
@@ -19,12 +20,15 @@ from rag_api.knowledge_engine.types import (DiscoverHint, DocMeta, GraphItem, Ke
 from rag_api.settings import ontology
 from rag_api.settings.ontology import Concept
 from rag_api.shared.config import Config
+from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
-from rag_shared.review_cycle import review_due_on
+from rag_shared.review_cycle import review_overdue
 from rag_shared.tokenize import current_dict_version, tokenize_ko
 
 log = logging.getLogger(__name__)
+# 볼 수 있는 판이 이만큼까지면 번호를 먼저 읽어 찾음. 같은 답을 얻는 두 방법 가운데 빠른 쪽을 고르는 값이라 회사 설정이 아님(941건까지 번호가 빠르거나 비슷, 실측)
+FEW_VERSIONS = 1000
 
 
 @lru_cache(maxsize=4096)
@@ -156,26 +160,26 @@ class KnowledgeEngine:
         self.cfg = cfg
         self._embedder_accepts_pack = _accepts_pack_kwarg(embedder)
 
-    async def retrieve(self, q: RetrievalQuery, ctx: AuthContext, *, today: date) -> RetrievalResult:
+    async def retrieve(self, q: RetrievalQuery, who: Reader, *, today: date) -> RetrievalResult:
         """`today`(한국 날짜)는 현행 판 조건의 "오늘". 부르는 쪽이 요청마다 한 번 계산해 배지와 같은 값을 넘김(기본값 없음: 빠뜨리면 TypeError).
         빨리 끝나도 `search_min_ms` 는 걸림(`wait_out`). 기다리는 동안 DB 연결을 쥐지 않고, 실패는 기다리지 않음."""
         started = time.monotonic()
-        result = await self._retrieve(q, ctx, today)
+        result = await self._retrieve(q, who, today)
         result.trace.ms["total"] = round((time.monotonic() - started) * 1000)  # 기다린 시간은 뺌
         await wait_out(started, self.cfg.search_min_ms)
         return result
 
-    async def _retrieve(self, q: RetrievalQuery, ctx: AuthContext, today: date) -> RetrievalResult:
+    async def _retrieve(self, q: RetrievalQuery, who: Reader, today: date) -> RetrievalResult:
         cfg = self.cfg
-        packs = active_packs(ctx, q.include_benchmark)
-        flt = access_filter(ctx, packs, today, dept_filter=q.dept_filter, doc_types=q.doc_types,
+        packs = active_packs(who.ctx, q.include_benchmark)
+        flt = access_filter(who, packs, today, dept_filter=q.dept_filter, doc_types=q.doc_types,
                             doc_ids=q.doc_ids, gate=q.gate)
 
         # 첫 await 전까지 토큰화·확장을 끝내 사전이 중간에 바뀌어도 한 판으로 처리
         dict_version = current_dict_version()
         dictionary = ontology.current()
         tokens = tokenize_ko(q.text)
-        concepts = usable_concepts(ctx, dictionary.concepts, packs)
+        concepts = usable_concepts(who, dictionary.concepts, packs)
         matched, kw_tokens, related = expand(tokens, concepts, dictionary.fingerprint, cfg.ontology_expansion_enabled,
                                              cfg.ontology_expansion_max_tokens, cfg.ontology_expansion_limit)
         orig_query = " ".join(tokens)
@@ -189,27 +193,28 @@ class KnowledgeEngine:
         # 질의 임베딩은 한 번: 사내 벡터 채널과 법령 찾기가 같은 것을 기다림. 법령은 사내 채널과 함께 돎
         # law_text 가 따로 주어지면(멀티턴 rule_rewrite 폴백) 법령 검색만 원 질문 텍스트·임베딩을 씀
         ms: dict[str, int] = {}
-        vec = asyncio.ensure_future(_timed(ms, "embed", self._embed(q.text, pack=ctx.active_pack, question_text=q.question_text)))
+        vec = asyncio.ensure_future(_timed(ms, "embed", self._embed(q.text, pack=who.ctx.active_pack, question_text=q.question_text)))
         law_query = orig_query if q.law_text is None else " ".join(tokenize_ko(q.law_text))
         law_vec = (
             vec
             if (not q.with_laws or q.law_text is None)
-            else asyncio.ensure_future(self._embed(q.law_text, pack=ctx.active_pack))
+            else asyncio.ensure_future(self._embed(q.law_text, pack=who.ctx.active_pack))
         )
         exp_hits: list[KeywordHit] = []
         related_hits: list[KeywordHit] = []
         try:
+            found = await _timed(ms, "versions", self._by_version(flt)) if flt.scope.split else flt  # 후보를 찾는 조건. 채우기와 그래프는 `flt`
             if hierarchical:
                 keyword_hits, exp_hits, related_hits, vector_hits, laws = await gather_or_cancel(
-                    _timed(ms, "keyword", self._keyword(flt, orig_query, [])),
+                    _timed(ms, "keyword", self._keyword(found, orig_query, [])),
                     (self._keyword_lane("확장 질의 키워드 검색 실패, 원본 결과만 씀",
-                                        self.keyword.search, flt, exp_only_query, cfg.keyword_top_k)
+                                        self.keyword.search, found, exp_only_query, cfg.keyword_top_k)
                      if exp_only_query else asyncio.sleep(0, [])),
                     (self._keyword_lane("대표 사규 조회 실패, 키워드 결과만 씀",
-                                        self.keyword.representative, flt, related, orig_query)
+                                        self.keyword.representative, found, related, orig_query)
                      if (cfg.ontology_expansion_enabled and related and cfg.rrf_weight_related_docs > 0)
                      else asyncio.sleep(0, [])),
-                    _timed(ms, "vector", self._vector(vec, flt, cfg.vector_top_k)),
+                    _timed(ms, "vector", self._vector(vec, found, cfg.vector_top_k)),
                     self._laws(law_query, law_vec, today) if q.with_laws else asyncio.sleep(0, []),
                 )
                 # 확장 · 대표 사규는 원본을 돕는 몫: 그 목록만 비움. 원본이 죽으면 평면 모드처럼 채널 실패(벡터만)
@@ -218,7 +223,7 @@ class KnowledgeEngine:
                 exp_hits, related_hits = exp_hits or [], related_hits or []
             else:
                 keyword_hits, vector_hits, laws = await gather_or_cancel(
-                    _timed(ms, "keyword", self._keyword(flt, query, related)), _timed(ms, "vector", self._vector(vec, flt, cfg.vector_top_k)),
+                    _timed(ms, "keyword", self._keyword(found, query, related)), _timed(ms, "vector", self._vector(vec, found, cfg.vector_top_k)),
                     self._laws(law_query, law_vec, today) if q.with_laws else asyncio.sleep(0, []))
         finally:
             vec.cancel()  # 다 끝났으면 아무 일 없음. 실패·취소면 임베딩 기다림을 멈춤
@@ -272,6 +277,11 @@ class KnowledgeEngine:
         concepts_out = [MatchedConcept(c.concept_id, c.canonical_term, c.synonyms, c.description) for c in matched]
         top1 = 1 - vector_rows[0]["distance"] if vector_rows else None  # 채우기를 통과한 벡터 1위
         return RetrievalResult(chunks, concepts_out, trace, status, top1, laws)
+
+    async def _by_version(self, flt: AccessFilter) -> AccessFilter:
+        """볼 수 있는 현행 판이 적으면 그 번호로 찾는 조건, 많으면 받은 조건 그대로."""
+        ids = await self.store.visible_versions(flt, FEW_VERSIONS + 1)
+        return replace(flt, version_ids=tuple(ids)) if len(ids) <= FEW_VERSIONS else flt
 
     async def _keyword(self, flt: AccessFilter, query: str, related: list[str]) -> list[KeywordHit] | None:
         """원본 질의 키워드 검색. 실패면 None(키워드 채널 실패). 대표 사규만 실패하면 원본 결과 유지."""
@@ -381,7 +391,6 @@ class KnowledgeEngine:
         seeds = [d for d in dict.fromkeys(doc_ids) if d in docs]
         edges, blocked = await collect_graph_edges(
             self.graph, self.store, flt, seeds, self.cfg.graph_budget,
-            path_acl=self.cfg.graph_path_acl_enabled,
         )
         if not edges:
             return {}
@@ -411,38 +420,49 @@ class KnowledgeEngine:
         rows = [hydrated[h.chunk_id] for h in hits if h.chunk_id in hydrated and hydrated[h.chunk_id]["doc_id"] in order]
         return sorted(rows, key=lambda r: order[r["doc_id"]])
 
-    async def visible_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
+    async def visible_doc_ids(self, doc_ids: list[str], who: Reader, *, today: date,
                               gate: Gate) -> list[str]:
         """고른 문서 중 요청자가 볼 수 있는 현행 문서(활성 팩, 벤치마크 제외). 순서는 받은 대로."""
-        ids = list(dict.fromkeys(doc_ids))
-        if not ids:
-            return []
-        flt = access_filter(ctx, active_packs(ctx, False), today, doc_ids=ids, gate=gate)
-        visible = await self.store.visible_docs(flt)
-        return [d for d in ids if d in visible]
+        return await self._visible(access_filter(who, active_packs(who.ctx, False), today, doc_ids=list(dict.fromkeys(doc_ids)), gate=gate))
 
-    async def hidden_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date) -> dict[str, str]:
+    async def watch(self, who: Reader, *, today: date, gate: Gate) -> Callable[[list[str]], Awaitable[list[str]]]:
+        """요청 처음에 부름. 돌려준 함수는 `visible_doc_ids` 를 요청 도중에 다시 보되, 요청자의 계정이 그사이 중지됐거나 역할 · 부서가 바뀌었으면 빈 값.
+        계정 줄이 처음부터 없으면(비로그인 · 시스템 토큰 · 평가) 문서만 봄."""
+        account = await self.store.account(who.ctx.user_id) if who.ctx.user_id else None
+
+        async def still_visible(doc_ids: list[str]) -> list[str]:
+            flt = access_filter(who, active_packs(who.ctx, False), today, doc_ids=list(dict.fromkeys(doc_ids)), gate=gate)
+            return await self._visible(replace(flt, account=account))
+        return still_visible
+
+    async def _visible(self, flt: AccessFilter) -> list[str]:
+        if not flt.doc_ids:  # 비면 조건이 없는 것과 같아 모든 문서가 듦
+            return []
+        visible = await self.store.visible_docs(flt)
+        return [d for d in flt.doc_ids if d in visible]
+
+    async def hidden_doc_ids(self, doc_ids: list[str], who: Reader, *, today: date) -> dict[str, str]:
         """고른 문서 중 현행·활성 팩인데 요청자가 볼 수 없는 문서 → 등급(약속서 00 4.2 "볼 수 없는 문서", 감사 ACL_DENIED 대상,
-        등급은 감사 reason). 없는 ID·현행이 아닌 문서·다른 팩 문서는 빠짐. user·ACTIVE·비ADMIN 이 아니면 빈 값. 순서는 받은 대로."""
+        등급은 감사 reason). 없는 ID·현행이 아닌 문서·다른 팩 문서는 빠짐. user·ACTIVE 가 아니면 빈 값. 순서는 받은 대로."""
         ids = list(dict.fromkeys(doc_ids))
         if not ids:
             return {}
-        found = await self.store.hidden_docs(ctx, active_packs(ctx, False), today, ids)
+        found = await self.store.hidden_docs(who, active_packs(who.ctx, False), today, ids)
         return {d: found[d] for d in ids if d in found}
 
-    async def unverified_doc_ids(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
+    async def unverified_doc_ids(self, doc_ids: list[str], who: Reader, *, today: date,
                                  cycle: DocumentReviewCycle) -> set[str]:
         """응답에 낼 문서 중 낡은 현행 문서(`unverified` 배지, 경계 계약 4.11). 열람·현행 조건을 한 번 더 걸어 읽음."""
-        rows = await self.store.review_rows(ctx, active_packs(ctx, True), doc_ids, today)
-        return {r["doc_id"] for r in rows if review_due_on(r, cycle) < today}
+        rows = await self.store.review_rows(who, active_packs(who.ctx, True), doc_ids, today)
+        return {r["doc_id"] for r in rows if review_overdue(r, cycle, today)}
 
-    async def discoverable_hints(self, q: str, ctx: AuthContext, *, today: date) -> list[DiscoverHint]:
-        """볼 수 없는 공개 표시 문서 중 제목이 질의와 겹치는 것(설계 §3). user·ACTIVE·비ADMIN 이 아니면 빈 목록."""
-        packs = active_packs(ctx, False)
-        if hidden_predicate(ctx, packs, today) is None:
+    async def discoverable_hints(self, q: str, who: Reader, *, today: date) -> list[DiscoverHint]:
+        """볼 수 없는 공개 표시 문서 중 제목이 질의와 겹치는 것(설계 §3). user·ACTIVE 가 아니면 빈 목록."""
+        packs = active_packs(who.ctx, False)
+        if hidden_predicate(who, packs, today) is None:
             return []
         dictionary = ontology.current()
-        concepts = usable_concepts(ctx, dictionary.concepts, packs)
+        concepts = usable_concepts(who, dictionary.concepts, packs)
         # 제목 매칭은 스위치와 관계없이 늘 동의어로 넓힘(설계 §3, 6차 11번 연봉 ↔ 급여). ONTOLOGY_EXPANSION_ENABLED 는
         # R3 기준값을 확장 없이 잰 찾기(retrieve)를 지키는 것이고, 이 안내는 R3 판정에 쓰이지 않음. 개념 수 상한도 찾기에만 걸고
         # 여기서는 맞은 개념 모두로 넓힘(안내 재현율을 낮출 이유가 없음)
@@ -451,20 +471,21 @@ class KnowledgeEngine:
         if not qset:
             return []
         hits = []
-        for r in await self.store.discoverable(ctx, packs, today):
+        for r in await self.store.discoverable(who, packs, today):
             overlap = len(qset & set(_term_tokens(r["title"], dictionary.fingerprint)))  # 제목 토큰은 제목·사전 지문으로 캐시
             if overlap:
                 hits.append((-overlap, r["doc_id"], DiscoverHint(r["doc_id"], r["title"], r["dept_name"], r["dept_owner"])))
         return [h[2] for h in sorted(hits)][: self.cfg.discover_hint_limit]
 
-    async def procedure_graph(self, doc_ids: list[str], ctx: AuthContext, *, today: date,
+    async def procedure_graph(self, doc_ids: list[str], who: Reader, *, today: date,
                               gate: Gate) -> list[GraphItem]:
         """요청 문서(볼 수 있는 현행 문서만)의 협업 그래프(설계 §5). 가리키는 문서는 한 번에 조회."""
-        packs = active_packs(ctx, False)
-        scope = authorization_scope(ctx, packs, today, gate=gate)
+        packs = active_packs(who.ctx, False)
+        scope = authorization_scope(who, packs, today, gate=gate)
         metas = await self._graph_meta(AccessFilter(scope, SearchCriteria()), doc_ids)
         targets = set().union(*map(_referenced_ids, metas.values()))
         visible, owners, titles = (
-            await self.store.graph_targets(ctx, packs, sorted(targets), today, gate=gate)
+            await self.store.graph_targets(who, packs, sorted(targets), today, gate=gate)
             if targets else ({}, {}, {}))
-        return [GraphItem(d, filter_graph(d, metas[d], visible, owners, titles)) for d in doc_ids if metas.get(d)]
+        shown = {d: filter_graph(d, metas[d], visible, owners, titles) for d in doc_ids if metas.get(d)}
+        return [GraphItem(d, meta) for d, meta in shown.items() if meta]

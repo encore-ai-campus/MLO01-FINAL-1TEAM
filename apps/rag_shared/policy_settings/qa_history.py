@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, StrictInt
 
-from rag_shared.policy.permission import PolicyModel
+from rag_shared.policy.who import PolicyModel
 
 
 class QaHistoryPolicy(PolicyModel):

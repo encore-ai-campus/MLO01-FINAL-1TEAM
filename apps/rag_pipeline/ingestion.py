@@ -34,14 +34,16 @@ from rag_shared.auth_context import AuthContext, require_active
 from rag_shared.cleanse import reason_pii as pii
 from rag_shared.current_version import quarter  # noqa: F401
 from rag_shared.errors import NOT_ALLOWED, ApiError, ErrorDetail, error_responses
+from rag_shared.policy import ADMIN
+from rag_shared.policy.document_view import Reader, can_view, can_view_doc_and_version
 from rag_shared.policy.permission import UPLOADS, Action, Granted, granted, permitted
-from rag_shared.policy.protection import is_outside
-from rag_shared.policy_settings import DEFAULTS, request_policy
+from rag_shared.policy.who import has_role
+from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
 from rag_shared.processing import read_source
 from rag_shared.rate_limits import check_upload_context, enforce
-from rag_shared.source_check import DOC_ID, ID_PREFIX, SOURCE_ORG_MAX, WHOLE, security_level, validate_source
+from rag_shared.source_check import DOC_ID, ID_PREFIX, SOURCE_ORG_MAX, security_level, validate_source
 from rag_shared.source_header import invalid, with_header
 from rag_shared.upload_formats import FORMATS, FormatName, shown
 from rag_shared.workflow_policy import evaluate_upload, upload_review_policy  # 요청에 고정한 스냅샷의 값
@@ -91,6 +93,8 @@ class JobView(BaseModel):
     trace_id: str | None
     source_format: FormatName | None = Field(description="올린 파일의 형식. `md` 가 아니면 서버가 글로 바꾼 판이라 검수 대기 · 반려일 때 "
                                                          "바뀐 글을 받을 수 있음. 접수를 마치지 못한 작업은 null")
+    reject_reason: str | None = Field(description="`rejected` 일 때 검수자가 적은 반려 사유. 올린 본인이 그 문서를 지금도 볼 수 있을 때만 "
+                                                  "주고, 더 새 판이 게시되어 반려된 판은 사유가 없음. 그 밖에는 null")
 
 
 class IssuesDetail(ErrorDetail):
@@ -133,13 +137,9 @@ class _UploadDenied(ApiError):
         self.reason = reason
 
 
-def _can_see(ctx: AuthContext, existing: DocInfo | None) -> bool:
-    """이 요청자에게 있는 문서인지. 관리자는 열람 부서(소속 · 겸직)에 들지 않은 A급만 볼 수 없음(16차 4절 #2)."""
-    if existing is None:
-        return False
-    if ctx.role == "ADMIN":
-        return not is_outside(ctx, existing.security_level, existing.allowed_depts)
-    return bool({ctx.dept_code, *ctx.extra_depts, *WHOLE} & set(existing.allowed_depts))
+def _can_see(who: Reader, existing: DocInfo | None) -> bool:
+    """이 요청자에게 있는 문서인지."""
+    return existing is not None and can_view(who.view, asdict(existing))
 
 
 def _check_unchanged(meta: dict[str, Any], level: str, existing: DocInfo) -> None:
@@ -156,24 +156,24 @@ def _check_unchanged(meta: dict[str, Any], level: str, existing: DocInfo) -> Non
 
 
 def _check_access(
-    ctx: AuthContext,
+    who: Reader,
     mode: str,
     meta: dict[str, Any],
     existing: DocInfo | None,
     policy: UploadReviewPermissions,
-    always_review: bool,
 ) -> tuple[bool, dict[str, Any]]:
     """409·404·403·422 및 검수 필요 여부(requires_review) · 접수 범위.
-    볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2). 관리자도 열람 부서(소속 · 겸직)에 들지 않은 A급 문서는 404
-    (16차 4절 #2). 문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄(단, 소관 부서 말고도 규칙에 없으면 403 이 먼저).
+    볼 수 없는 문서의 새 버전은 404(존재를 알리지 않음, 약속서 00 4.2)이고, 막은 까닭은 감사에만 남음(16차 93줄).
+    문서 ID 는 겹칠 수 없어 새 문서의 409 는 볼 수 없어도 냄(단, 소관 부서 말고도 규칙에 없으면 403 이 먼저).
     정책 판정과 새 판의 소관 부서 · 열람 값 불변 검사를 거쳐 `requires_review` 와 접수 때 확정한 열람 범위
     (`security_level` · `allowed_depts`, 등급을 적지 않은 새 판은 그때 문서 등급)를 돌려줍니다. 워커는 이 범위보다 넓게 게시하지 않음."""
-    if mode == "new_version" and not _can_see(ctx, existing):
-        reason = "grade_a_denied" if existing and is_outside(ctx, existing.security_level, existing.allowed_depts) else "not_found"
-        raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
     now = existing if mode == "new_version" else None
-    level = now.security_level if now is not None and meta.get("security_level") in (None, "") else security_level(meta)
-    answer = evaluate_upload(policy, granted(ctx, policy.rules), {**meta, "security_level": level}, now and asdict(now), always_review)
+    if mode == "new_version" and now is None:
+        raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", "not_found")
+    level = security_level(meta, now and now.security_level)
+    answer = evaluate_upload(policy, granted(who, policy.rules), {**meta, "security_level": level}, now and asdict(now))
+    if answer.hidden:  # 없는 문서와 같은 답. 까닭은 감사에만
+        raise _UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", answer.refused)
     if mode == "new" and existing and answer.refused != "role_required":
         raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
     if answer.refused:
@@ -185,12 +185,12 @@ def _check_access(
     return answer.requires_review, {"security_level": level, "allowed_depts": list(meta["allowed_depts"])}
 
 
-def _granted(request: Request, ctx: AuthContext) -> Granted:
-    return granted(ctx, upload_review_policy(request).rules)
+def _granted(request: Request, who: Reader) -> Granted:
+    return granted(who, upload_review_policy(request).rules)
 
 
 async def _uploader(request: Request, ctx: Annotated[AuthContext, Depends(require_active)]) -> AuthContext:
-    if not permitted(_granted(request, ctx), *UPLOADS.values()):
+    if not permitted(_granted(request, request_reader(request, ctx)), *UPLOADS.values()):
         raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
     return ctx
 
@@ -222,9 +222,9 @@ def form_values(form: FormData) -> dict[str, Any]:
     return values
 
 
-async def _revision_target(request: Request, ctx: AuthContext, doc_id: str) -> DocInfo | None:
-    """머리말 없는 개정의 대상 문서. 새 판을 올릴 수 없는 사람과 문서 ID 가 아닌 글은 조회하지 않음(뒤의 검사가 지금 응답으로 거부)."""
-    if not permitted(_granted(request, ctx), Action.UPLOAD_VERSION) or not DOC_ID.fullmatch(doc_id):
+async def _revision_target(request: Request, who: Reader, doc_id: str) -> DocInfo | None:
+    """개정의 대상 문서. 새 판을 올릴 수 없는 사람과 문서 ID 가 아닌 글은 조회하지 않음(뒤의 검사가 지금 응답으로 거부)."""
+    if not permitted(_granted(request, who), Action.UPLOAD_VERSION) or not DOC_ID.fullmatch(doc_id):
         return None
     return await request.app.state.lookup_doc(doc_id)
 
@@ -237,7 +237,8 @@ _PII_MASK_TEXT = pii_phrase(DEFAULTS["input_pii_policy"].mask_types)
 UPLOAD_BODY = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
     "type": "object", "required": ["file", "mode"],
     "description": "머리말 없는 파일의 개정에서 칸을 보내지 않으면 앞 판의 값을 잇고, 빈 글자로 보내면 비웁니다. "
-                   "`effective_from` · `effective_to` 는 잇지 않고, `security_level` 은 문서의 등급을 따릅니다.",
+                   "`effective_from` · `effective_to` 는 잇지 않고, `security_level` 은 문서의 등급을 따릅니다. "
+                   "머리말 있는 파일의 개정에서 `security_level` · `allowed_depts` 를 적지 않으면 문서의 지금 값을 따릅니다.",
     "properties": {
         "file": {"type": "string", "format": "binary", "description": f"원본 파일. 기본은 {shown(FORMATS)}, 회사 설정에 따라 다름. "
                                                                       "Markdown 은 UTF-8, 나머지는 머리말 값을 아래 칸으로 보냄"},
@@ -275,26 +276,26 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     """multipart: `file`(설정 `upload_formats.allowed`), `mode`(new|new_version), `doc_id`, `reason`, 머리말 없는 파일의 화면 입력(`source_header.FORM_KEYS`)."""
     form = await request.form()
     file, mode, target = form.get("file"), form.get("mode"), str(form.get("doc_id") or "").strip()
-    formats = request_policy(request, "upload_formats")
-    source_format = upload_format(file, formats.allowed)
+    source_format = upload_format(file, request_policy(request, "upload_formats").allowed)
     if mode not in ("new", "new_version"):
         raise invalid(["DATA:INVALID_VALUE:mode"])
     if mode == "new_version" and not target:
         raise invalid(["DATA:MISSING_FIELD:doc_id"])
     uploaded = await read_upload(file, source_format)
     formed = not uploaded.text.startswith("---")  # 머리말 없는 파일
-    revising = formed and mode == "new_version"  # 머리말 없는 개정
     assign = None  # 머리말 없는 새 문서에 문서 ID 가 없으면 서버가 매김(명세 v0.5 2절). 검사는 순번 000 으로 하고 예약 때 번호를 정함
     if mode == "new" and formed:
         if target and not FORM_DOC_ID.fullmatch(target):
             raise invalid(["DATA:INVALID_VALUE:doc_id"], "문서 ID 형식이 아닙니다(예: IT-FIN-031).")
         if not target:
             assign = f"{ID_PREFIX.get(str(form.get('doc_type') or ''), 'IT')}-{str(form.get('dept_owner') or '').strip()}-"
-    existing = await _revision_target(request, ctx, target) if revising else None
+    who = request_reader(request, ctx)
+    existing = await _revision_target(request, who, target) if mode == "new_version" else None
     fallback: Mapping[str, Any] = {"knowledge_pack": ctx.active_pack} if mode == "new" else {}
     # 볼 수 없는 문서는 없는 문서와 하는 일이 같아야 함: 이으면 응답으로, 앞 판을 읽기만 해도 응답 시간으로 있는지가 드러남
-    if revising and _can_see(ctx, existing):
-        fallback = await request.app.state.lookup_previous(target)
+    if _can_see(who, existing):
+        # 머리말이 있으면 적지 않은 허용 부서만 문서의 지금 값으로(16차 4절 #8). 등급은 `_check_access` 와 워커가 문서 값으로 채움
+        fallback = await request.app.state.lookup_previous(target) if formed else {"allowed_depts": list(existing.allowed_depts)}
     values = form_values(form)
     text, given = with_header(uploaded.text, values, assign and assign + "000", fallback=fallback)
     source = read_source(text)
@@ -316,17 +317,16 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     if mode == "new_version" and meta["doc_id"] != target:
         raise invalid(["DATA:INVALID_VALUE:doc_id"], "고른 문서와 파일 머리말의 문서 ID 가 다릅니다.")
     intake, tid, uploader = request.app.state.intake, trace_id(request), str(ctx.user_id)
-    if not permitted(_granted(request, ctx), UPLOADS[mode]):
+    if not permitted(_granted(request, who), UPLOADS[mode]):
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,
             "http_status": 403, "reason": "role_required", "actor_role": ctx.role.lower(),
         })
         raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
-    if not assign and not revising:  # 머리말 없는 개정은 위에서 조회함
+    if mode == "new" and not assign:  # 개정은 위에서 조회함
         existing = await request.app.state.lookup_doc(meta["doc_id"])
     try:
-        requires_review, accepted_scope = _check_access(
-            ctx, mode, meta, existing, upload_review_policy(request), always_review=source_format in formats.review)
+        requires_review, accepted_scope = _check_access(who, mode, meta, existing, upload_review_policy(request))
     except _UploadDenied as e:
         await _deny(request, ctx, {
             "via": "upload", "doc_id": None if assign else meta["doc_id"], "mode": mode,
@@ -337,7 +337,8 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
     job_id, intake_id = str(uuid.uuid4()), str(uuid.uuid4())
     source_type = SOURCE_TYPE.get(meta["doc_type"], meta["doc_type"])
     reservation = Reservation(intake_id, source_type, warnings, requires_review=requires_review, accepted_scope=accepted_scope,
-                              source_format=source_format)
+                              source_format=source_format, accepted_role=ctx.role.lower(),
+                              accepted_doc_type=existing.doc_type if mode == "new_version" else None)
     job = None
     try:
         async with intake.upload_session(job_id) as session:
@@ -380,12 +381,23 @@ async def upload(request: Request, ctx: Annotated[AuthContext, Depends(_upload_r
 async def _own_job(job_id: str, request: Request, ctx: Uploader) -> Job:
     """의존성이라 SSE 가 시작되기 전에 404 를 냄."""
     job = await request.app.state.intake.get(job_id)
-    if not job or (ctx.role != "ADMIN" and job.uploader != str(ctx.user_id)):  # 남의 작업은 없는 것과 같음
+    if not job or (not has_role(ctx, (ADMIN,)) and job.uploader != str(ctx.user_id)):  # 남의 작업은 없는 것과 같음
         raise ApiError(404, "NOT_FOUND", "없는 작업입니다.")
     return job
 
 
 OwnJob = Annotated[Job, Depends(_own_job)]
+
+
+async def _job_view(request: Request, ctx: AuthContext, job: Job) -> dict[str, Any]:
+    """진행 상태 본문. 반려 사유는 문서와 그 반려 판 머리말을 지금도 둘 다 볼 수 있을 때만(12-31 사용자, #237 검토 4).
+    반려된 판이 있으면 문서 행도 있음(외래 키). 그래도 문서를 못 찾거나 판 머리말을 열 수 없으면 뺌."""
+    view = job.view(str(ctx.user_id))
+    if view["reject_reason"] is not None:
+        existing = await request.app.state.lookup_doc(job.doc_id)
+        if existing is None or not can_view_doc_and_version(request_reader(request, ctx).view, asdict(existing), job.version_head):
+            view["reject_reason"] = None
+    return view
 
 
 JOB_ERRORS = error_responses({  # 경로 인자(job_id 문자열)뿐이라 422 는 나올 수 없음(FastAPI 가 넣는 기본 422 는 main.create_app 에서 뺌)
@@ -398,8 +410,8 @@ JOB_PATHS = ("/admin/v1/ingestion/uploads/{job_id}", JOB_EVENTS_PATH)
 
 
 @router.get("/{job_id}", summary="진행 상태 조회(폴링)", responses=JOB_ERRORS)
-async def job_status(job: OwnJob) -> JobView:
-    return job.view()
+async def job_status(job: OwnJob, request: Request, ctx: Uploader) -> JobView:
+    return await _job_view(request, ctx, job)
 
 
 # OpenAPI 3.1 확장에 표시할 SSE 한 건의 모양. data 는 조회(4.1)와 같은 본문의 JSON
@@ -416,12 +428,12 @@ SSE_ITEM = {"type": "object", "required": ["event", "data"], "properties": {
     # 오류는 스트림을 열기 전에 JSON 으로 나감(의존성 _own_job). 모델을 주면 이 라우트의 text/event-stream 으로 적혀 직접 씀
     **{k: {**{f: v[f] for f in ("description", "headers") if f in v},
            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorBody"}}}} for k, v in JOB_ERRORS.items()}})
-async def job_events(job: OwnJob, request: Request) -> AsyncIterator[ServerSentEvent]:
+async def job_events(job: OwnJob, request: Request, ctx: Uploader) -> AsyncIterator[ServerSentEvent]:
     """상태가 바뀔 때마다 `event: status`(본문은 조회와 같음), 끝 상태를 보내면 닫음.
     ponytail: 작업을 1초마다 다시 봄. 처리 작업이 다른 프로세스가 되어도(회신 뒤) 같은 조회로 됨."""
     last = None
     while True:
-        view = job.view()
+        view = await _job_view(request, ctx, job)
         if view != last:
             yield ServerSentEvent(event="status", data=view)
             last = view

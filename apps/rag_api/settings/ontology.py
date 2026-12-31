@@ -8,22 +8,22 @@ from dataclasses import dataclass
 from rag_shared.source_check import COMMON_DEPT
 from rag_shared.tokenize import ConceptTerm, load_dictionary
 
-# 승인되고 켜진 개념만(v2.1 `status`·`is_active`: 후보·회수한 개념은 사전·형태소에 넣지 않음).
-LIVE = "WHERE status = 'approved' AND is_active"
 # 지문(계약 2.6): 서버가 읽는 열 전체의 md5. 행 수·판만 보면 열람 값(`allowed_depts`)이나 동의어만 고친 수정을 놓침.
 # 계약 SQL 과 다른 점: 서버가 읽는 나머지 열(dict_version·related_doc_ids·description·knowledge_pack·dept_owner)도 넣음,
-# 행마다 JSON 배열로 묶어 `,`·`|` 가 든 값에도 어긋나지 않게 함, LIVE 로 거르지 않음(상태·활성 값이 지문에 들어 회수·승인도 잡힘).
+# 출처 문서의 종류(보기 규칙이 종류를 가림)도 넣음, 행마다 JSON 배열로 묶어 `,`·`|` 가 든 값에도 어긋나지 않게 함, 승인 · 켜짐으로 거르지 않음(상태·활성 값이 지문에 들어 회수·승인도 잡힘).
 FINGERPRINT_SQL = """
-SELECT md5(string_agg(jsonb_build_array(concept_id, dict_version, canonical_term, synonyms, related_doc_ids, description,
-                                        knowledge_pack, dept_owner, security_level, allowed_depts, status, is_active)::text,
-                      ';' ORDER BY concept_id))
-FROM ontology_concept
+SELECT md5(string_agg(jsonb_build_array(c.concept_id, c.dict_version, c.canonical_term, c.synonyms, c.related_doc_ids, c.description,
+                                        c.knowledge_pack, c.dept_owner, c.security_level, c.allowed_depts, c.status, c.is_active, s.doc_type)::text,
+                      ';' ORDER BY c.concept_id))
+FROM ontology_concept c LEFT JOIN document s ON s.doc_id = c.source_doc_id
 """
-DICT_VERSION_SQL = f"SELECT string_agg(DISTINCT dict_version, ',') FROM ontology_concept {LIVE}"  # 토큰화가 기록하는 사전 판
-CONCEPTS_SQL = f"""
-SELECT concept_id, canonical_term, synonyms, related_doc_ids, description, knowledge_pack, dept_owner, allowed_depts,
-       security_level, status, is_active
-FROM ontology_concept {LIVE} ORDER BY concept_id
+DICT_VERSION_SQL = "SELECT string_agg(DISTINCT dict_version, ',') FROM ontology_concept WHERE status = 'approved' AND is_active"  # 토큰화가 기록하는 사전 판
+# 승인되고 켜진 개념만(v2.1 `status`·`is_active`: 후보·회수한 개념은 사전·형태소에 넣지 않음)
+CONCEPTS_SQL = """
+SELECT c.concept_id, c.canonical_term, c.synonyms, c.related_doc_ids, c.description, c.knowledge_pack, c.dept_owner, c.allowed_depts,
+       c.security_level, c.status, c.is_active, s.doc_type AS source_doc_type
+FROM ontology_concept c LEFT JOIN document s ON s.doc_id = c.source_doc_id
+WHERE c.status = 'approved' AND c.is_active ORDER BY c.concept_id
 """
 
 
@@ -37,10 +37,11 @@ class Concept:
     knowledge_pack: str
     dept_owner: str  # 해설의 부서(용어 카드 순서, search.md §4). 전사 공통은 COMMON
     allowed_depts: tuple[str, ...] = ("ALL_EMP",)  # 개념의 열람 대상(v2.1). B급은 부서 목록이라 그 부서만 봄(04 v2.1 "B급 비노출")
-    # 쓰는 조건(경계 계약 2.7)은 rag_shared.concept_access. 올리는 행은 LIVE 라 status·is_active 는 늘 승인·켜짐
+    # 쓰는 조건(경계 계약 2.7)은 rag_shared.concept_access. 올리는 행은 승인되고 켜진 것뿐이라 status·is_active 는 늘 승인·켜짐
     security_level: str = "C"
     status: str = "approved"
     is_active: bool = True
+    source_doc_type: str | None = None  # 출처 문서의 종류. 출처가 없으면 None
 
 
 @dataclass(frozen=True)
@@ -72,7 +73,7 @@ async def reload_if_changed(conn) -> bool:
         Concept(r["concept_id"], r["canonical_term"], tuple(r["synonyms"]), tuple(r["related_doc_ids"]),
                 r["description"], r["knowledge_pack"],
                 COMMON_DEPT if r["dept_owner"] is None else r["dept_owner"], tuple(r["allowed_depts"]),
-                r["security_level"], r["status"], r["is_active"])
+                r["security_level"], r["status"], r["is_active"], r["source_doc_type"])
         for r in rows
     )
     # ponytail: 용어(대표어·동의어)가 바뀐 교체는 워커마다 이벤트 루프가 약 1.2초 멈춤(kiwipiepy 가 Kiwi 생성 중 GIL 을 잡음).

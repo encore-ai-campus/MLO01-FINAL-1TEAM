@@ -61,7 +61,7 @@ def test_sdk_qa_matches_rest_acl_laws_citations_and_egress(test_dsn, app_setting
             return httpx.Response(429, json={"error": {"message": "synthetic diagnostic: provider quota"}})
         answer = {"status": "answered", "answer": [
             {"text": "합성 근거 답변입니다.", "citations": [ids[0]]},
-            {"text": "제외될 인용입니다.", "citations": ["T-HR::v1::c001"]},
+            {"text": "인용이 없어 빠질 문장입니다.", "citations": []},
         ]}
         return httpx.Response(200, json={
             "id": "mock", "object": "chat.completion", "created": 0, "model": "synthetic-qa",
@@ -240,7 +240,8 @@ def test_qa_sdk_and_rest_share_one_charge_per_call_and_keep_search_independent(a
 
 
 def test_sdk_qa_from_ojt_excludes_grade_a_matching_rest(test_dsn, app_settings, monkeypatch):
-    """MCP qa_answer_v1 과 REST 모두 from_ojt=true 일 때 A급 근거·doc_ids·충돌 카드를 제외하고 거짓 acl_denied 를 남기지 않음."""
+    """MCP qa_answer_v1 과 REST 모두 from_ojt=true 일 때 A급 근거·doc_ids·충돌 카드를 제외하고 거짓 acl_denied 를 남기지 않음.
+    사원에게는 from_ojt 와 상관없이 자기 부서 A급이 없음(서비스 기획서 v2.0 46줄)."""
     monkeypatch.setenv("LLM_BASE_URL", "http://provider.invalid/v1")
     monkeypatch.setenv("LLM_MODEL", "synthetic-qa")
     monkeypatch.setenv("LLM_TRANSFER_POLICY_FILE", "")
@@ -305,11 +306,10 @@ def test_sdk_qa_from_ojt_excludes_grade_a_matching_rest(test_dsn, app_settings, 
                 async with serve(app) as base_url, sdk(base_url) as (client, mcp_http, _), (
                     httpx.AsyncClient(base_url=base_url, trust_env=False)
                 ) as rest:
-                    set_identity(mcp_http, "fin")
-
-                    async def parity(data, result):
+                    async def parity(data, result, token="fin-manager"):
+                        set_identity(mcp_http, token)
                         remote = success(await client.call_tool(QA_TOOL, data))
-                        local = await rest.post(QA, json=data, headers=auth_headers("fin"))
+                        local = await rest.post(QA, json=data, headers=auth_headers(token))
                         assert local.status_code == 200 and remote["result"] == result
                         assert no_trace(remote) == no_trace(local.json())
                         return remote, local.json()
@@ -319,6 +319,13 @@ def test_sdk_qa_from_ojt_excludes_grade_a_matching_rest(test_dsn, app_settings, 
                     assert {e["doc_id"] for e in plain_a["evidence"]} == {"T-FIN-A"}
                     plain_c, _ = await parity(QUESTION | {"doc_ids": ["T-FIN"]}, "answered")
                     assert "T-FIN-A" in {c["target_doc_id"] for c in plain_c["conflict_clauses"]}
+
+                    # 사원: 같은 물음에 A급의 번호 · 제목 · 본문이 어디에도 없음
+                    staff_a, _ = await parity({"question": unique_q}, "insufficient_evidence", "fin")
+                    staff_c, _ = await parity(QUESTION | {"doc_ids": ["T-FIN"]}, "answered", "fin")
+                    for reply in (staff_a, staff_c):
+                        text = json.dumps(reply, ensure_ascii=False)
+                        assert not [leak for leak in ("T-FIN-A", "재무 기밀 결산 규정", content_a) if leak in text]
 
                     # from_ojt=True: A급 근거 · doc_ids · 충돌 카드 모두 제외, 거짓 acl_denied 0건
                     ojt_a, _ = await parity({"question": unique_q, "from_ojt": True}, "insufficient_evidence")

@@ -1,10 +1,11 @@
-"""REST 라우터 조합 파사드(`/api/v1/*` · `/admin/v1/*`, 총 50라우트 / OpenAPI 47경로).
+"""REST 라우터 조합 파사드(`/api/v1/*` · `/admin/v1/*`, 총 52라우트 / OpenAPI 49경로).
 
 원본 등록 순서(`admin_settings` → `admin_documents` → `admin_audit` → `admin_ontology`, `public` · `laws`)를 유지해 OpenAPI JSON 바이트 동일성을 보존하고,
 기존 테스트 패치용 모듈 참조(`review` · `feedback` · `documents`)를 재수출합니다.
 """
 from fastapi import APIRouter
 
+from rag_api.account_roles import router as account_roles_router
 from rag_api.adapters.rest import (admin_audit, admin_documents, admin_ontology, admin_ontology_candidates, admin_policies,
                                    admin_settings, laws, public, version_markdown)
 from rag_api.documents import service as documents  # noqa: F401
@@ -24,3 +25,4 @@ admin_router.include_router(admin_policies.router)  # 1.0 밖 정책 설정 2경
 admin_router.include_router(version_markdown.router)  # 1.0 밖 글로 바꾼 판 받기 1경로
 admin_router.include_router(admin_ontology_candidates.router)  # 1.0 밖 사전 후보 검수 4경로(정책 설정화 계획 2.1)
 admin_router.include_router(ontology_requests_router)  # 1.0 밖 부서 관리자 사전 변경 요청 3경로(계획 2.2, 빼기 쉽게 이 두 줄)
+admin_router.include_router(account_roles_router)  # 1.0 밖 계정의 역할 바꾸기 2경로(빼기 쉽게 이 두 줄)

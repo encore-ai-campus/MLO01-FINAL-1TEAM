@@ -13,7 +13,8 @@ from rag_shared.auth_context import pinned_active_pack
 from rag_shared.errors import NOT_ALLOWED
 from rag_shared.policy import ADMIN
 from rag_shared.policy.permission import Action, Granted, granted, permitted
-from rag_shared.policy_settings import DEFAULTS, request_policy
+from rag_shared.policy.who import has_role
+from rag_shared.policy_settings import DEFAULTS, request_policy, request_reader
 from rag_shared.policy_settings.document_review_cycle import DocumentReviewCycle
 from rag_shared.policy_settings.input_pii_policy import pii_phrase
 from rag_shared.rate_limits import user_profile
@@ -29,7 +30,7 @@ _DOC_ADMIN_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거�
 _DOC_REVIEW_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
                    "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 문서 검수 권한 필요 또는 본인 업로드 승인·반려 차단")
 _DOC_ADMIN_ONLY_403 = ("ACCOUNT_PENDING: 승인 전 계정 · ACCOUNT_REJECTED: 거절된 계정 · "
-                       "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 전사 관리자 권한 필요")
+                       "ACCOUNT_INACTIVE: 막힌 계정 · ROLE_REQUIRED: 이 기능의 권한 필요")
 # Swagger 글은 경로 등록 때 굳으므로 기본값 기준(계획 1.1 D2), 실제 400 문구는 요청 때 값(check_reason)
 _REASON_400 = (f"VALIDATION_FAILED: 사유에 {pii_phrase(DEFAULTS['input_pii_policy'].block_types)}가 있음", ReasonValidationError)
 DocIdPath = Annotated[PgText, Path(min_length=1, max_length=DOC_ID_MAX)]
@@ -67,14 +68,16 @@ def pii_block(request: Request) -> tuple[str, ...]:
     return request_policy(request, "input_pii_policy").block_types
 
 
-def feedback_review_scope(request: Request, role: str | None) -> str | None:
-    """요청에 고정한 스냅샷 `admin_features.feedback_review.roles` 의 그 역할 범위(`all` · `own_dept`), 표에 없으면 None."""
-    rule = request_policy(request, "admin_features").feedback_review.roles.get(role)
+def feedback_review_scope(request: Request, ctx: AuthContext) -> str | None:
+    """요청에 고정한 스냅샷 `admin_features.feedback_review.roles` 의 그 역할 범위(`all` · `own_dept`), 표에 없으면 None. 전사 관리자는 늘 모든 신고."""
+    if has_role(ctx):
+        return "all"
+    rule = request_policy(request, "admin_features").feedback_review.roles.get(ctx.role)
     return rule.scope if rule is not None else None
 
 
 async def require_review_manager(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
-    scope = feedback_review_scope(request, ctx.role)
+    scope = feedback_review_scope(request, ctx)
     if scope is None:
         raise ApiError(403, "ROLE_REQUIRED", "신고 검수 권한이 필요합니다.")
     if scope == "own_dept" and (not isinstance(ctx.dept_code, str) or not ctx.dept_code.strip()):
@@ -85,12 +88,12 @@ async def require_review_manager(request: Request, ctx: Annotated[AuthContext, D
 
 def require_feature(feature: str):
     """역할 목록 기능(`audit_logs` · `ontology` · `golden_export`)의 의존성: 요청에 고정한 스냅샷 `admin_features.<기능>.roles`
-    에 역할이 없거나 목록이 비어 끈 기능이면 403 ROLE_REQUIRED(계획 1.2)."""
+    에 역할이 없거나 목록이 비어 끈 기능이면 403 ROLE_REQUIRED(계획 1.2). 전사 관리자는 적혀 있지 않아도 됨."""
     if feature not in ROLE_LIST_FEATURES:
         raise ValueError(f"역할 목록 기능이 아님: {feature}")
 
     async def dependency(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
-        if ctx.role not in getattr(request_policy(request, "admin_features"), feature).roles:
+        if not has_role(ctx, getattr(request_policy(request, "admin_features"), feature).roles):
             raise ApiError(403, "ROLE_REQUIRED", "이 기능의 권한이 필요합니다.")
         return ctx
     return dependency
@@ -99,7 +102,8 @@ def require_feature(feature: str):
 def doc_access(request: Request, ctx: AuthContext) -> Access:
     """문서 관리를 부른 사람과 그 사람에게 맞는 회사 규칙."""
     policy = upload_review_policy(request)
-    return Access(ctx, manage=granted(ctx, request_policy(request, "document_permissions").rules), review=granted(ctx, policy.review_rules),
+    who = request_reader(request, ctx)
+    return Access(who, manage=granted(who, request_policy(request, "document_permissions").rules), review=granted(who, policy.review_rules),
                   review_policy=policy, trace_id=trace_id(request), ip=client_ip(request))
 
 
@@ -113,7 +117,7 @@ async def require_doc_reader(request: Request, ctx: Annotated[AuthContext, Depen
     who = doc_access(request, ctx)
     if not (who.manage.rules or who.review.rules):
         raise ApiError(403, "ROLE_REQUIRED", NOT_ALLOWED)
-    _check_dept(Granted(ctx, (*who.manage.rules, *who.review.rules)))  # 합쳐서 봄: 한쪽 규칙으로 바꿀 수 있는 문서는 보여야 함
+    _check_dept(Granted(who.reader, (*who.manage.rules, *who.review.rules)))  # 합쳐서 봄: 한쪽 규칙으로 바꿀 수 있는 문서는 보여야 함
     return who
 
 
@@ -130,16 +134,16 @@ def require_action(*actions: Action):
 
 async def require_doc_manager(ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
     """추천 질문(OJT)의 관리 화면. 문서 관리는 `require_action`."""
-    if ctx.role not in ("ADMIN", "DEPT_MANAGER"):
+    if not has_role(ctx, (ADMIN, "DEPT_MANAGER")):
         raise ApiError(403, "ROLE_REQUIRED", "문서 관리 권한이 필요합니다.")
-    if ctx.role == "DEPT_MANAGER" and (not isinstance(ctx.dept_code, str) or not ctx.dept_code.strip()):
+    if not has_role(ctx, (ADMIN,)) and (not isinstance(ctx.dept_code, str) or not ctx.dept_code.strip()):
         raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 주 부서를 확인하지 못했습니다.")
     return ctx
 
 
 async def require_doc_admin(ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
-    if ctx.role != ADMIN:
-        raise ApiError(403, "ROLE_REQUIRED", "전사 관리자 권한이 필요합니다.")
+    if not has_role(ctx, (ADMIN,)):
+        raise ApiError(403, "ROLE_REQUIRED", "이 기능의 권한이 필요합니다.")
     return ctx
 
 

@@ -133,5 +133,5 @@ def discoverable_notices(hints: list[DiscoverHint], departments: dict[str, str],
     for h in hints:
         name = departments.get(h.dept_owner, h.dept_name)
         cards.append(DiscoverableNotice(kind="discoverable", title=h.title, dept_owner=h.dept_owner, dept_name=name,
-                                        text=template.format(dept_name=name)))
+                                        text=template.format(dept_name=name, dept_owner=h.dept_owner)))
     return cards

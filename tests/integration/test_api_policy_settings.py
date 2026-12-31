@@ -190,6 +190,7 @@ def test_policy_admin_api_versions_audit_and_pipe_sync(monkeypatch, caplog):
 
 async def _check_policy_api(owner, app, pipe, client, caplog):
     admin = {"x-actor": "admin"}
+    chief = {"x-actor": "company_admin"}
     # 조회: ADMIN 만, 등록부 키 순서, 행 없으면 판 0 · 기본값
     for actor in ("dept_manager_fin", "employee_fin"):
         for r in (await client.get(POLICIES_URL, headers={"x-actor": actor}),
@@ -207,8 +208,8 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
         assert (r.status_code, r.json()["error"]["code"]) == (404, "NOT_FOUND")
     for key, value in (("admin_features", {"audit_logs": {"roles": ["DEPT_MANAGER"]}}),
                        ("admin_features", {"ontology": {"roles": ["DEPT_MANAGER"]}}),
-                       ("admin_features", {"feedback_review": {"roles": {"EMPLOYEE": {"scope": "all"}}}}),
-                       ("admin_features", {"feedback_review": {"roles": {"NEW_HIRE": {"scope": "all"}}}}),
+                       ("admin_features", {"feedback_review": {"roles": {"COMPANY_ADMIN": {"scope": "all"}}}}),
+                       ("admin_features", {"feedback_review": {"roles": {"AUDITOR": {"scope": "all"}}}}),  # 만들지 않은 역할
                        ("input_pii_policy", {"mask_types": ["phone_number", "salary", "card_number"]})):
         r = await client.put(f"{POLICIES_URL}/{key}", headers=admin, json={"version": 0, "value": value, "reason": "변경"})
         assert (r.status_code, r.json()["error"]["code"]) == (422, "VALIDATION_FAILED"), r.text
@@ -249,7 +250,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
 
     # PIPE 도 읽는 키: 커밋 뒤 reload → sync_details, 두 앱 스냅샷이 바로 같은 값
     wf = json.loads(_employee_upload_off())
-    r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers=admin,
+    r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers=chief,
                          json={"version": 0, "value": wf, "reason": "직원 업로드 중지"})
     assert r.status_code == 200, r.text
     assert r.json()["sync_details"] == {"app": "synced", "pipe": "synced"}
@@ -259,7 +260,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
     assert (listed["ontology_policy"]["version"], listed["ontology_policy"]["is_default"]) == (2, False)
     assert listed["admin_features"]["is_default"] is True
     assert dict(pipe.state.settings_snapshot.policy_versions) == {
-        "upload_review_permissions": 1, "input_pii_policy": 0, "request_limits": 0, "upload_formats": 0}
+        "upload_review_permissions": 1, "input_pii_policy": 0, "request_limits": 0, "upload_formats": 0, "document_view_permissions": 0, "roles": 0}
 
     # PIPE 가 새 값을 검증에서 거르고 이전 값을 쓰면(롤링 중 모델이 다른 PIPE 흉내) 거짓 synced 없이 stale
     real_read = pipe_snapshot.read_policies
@@ -268,7 +269,7 @@ async def _check_policy_api(owner, app, pipe, client, caplog):
         return real_read({**rows, "upload_review_permissions": ("{}x", rows["upload_review_permissions"][1])}, keys, current)
 
     with patch.object(pipe_snapshot, "read_policies", pipe_rejects):
-        r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers=admin,
+        r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers=chief,
                              json={"version": 1, "value": wf, "reason": "같은 값 다시"})
     assert r.status_code == 200 and r.json()["version"] == 2, r.text
     assert r.json()["sync_details"] == {"app": "synced", "pipe": "stale"}
@@ -326,7 +327,7 @@ def test_review_rules_the_company_saves_decide_which_documents_open(monkeypatch)
                         (lambda roles: roles["ADMIN"].update(scope="own_dept"), "admin", (["W-FIN"], 200)),
                         (lambda roles: roles.pop("ADMIN"), "admin", ([], 200)),
                         (lambda roles: roles.update(EMPLOYEE=employee), "employee_fin", (["W-FIN"], 404)))):
-                    r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers={"x-actor": "admin"},
+                    r = await client.put(f"{POLICIES_URL}/upload_review_permissions", headers={"x-actor": "company_admin"},
                                          json={"version": version, "value": _review_roles(change), "reason": "검수 범위 변경"})
                     assert (r.status_code, r.json().get("version")) == (200, version + 1), r.text
                     assert await seen(actor) == want, version

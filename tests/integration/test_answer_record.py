@@ -5,14 +5,16 @@ import json
 import logging
 import re
 import uuid
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 import asyncpg
 import pytest
+from fastapi import Request
 from fakes import FakeLLM
 from integration_accounts import LOGIN
-from integration_common import MIGRATIONS
-from requester import headers
+from integration_common import MIGRATIONS, FakeEmbedder
+from requester import headers, requester
 from test_api_search import _requester  # noqa: F401  (autouse 고정물)
 
 from rag_api import main
@@ -21,6 +23,7 @@ from rag_api.audit.later import drain
 from rag_api.knowledge_engine import engine as engine_module
 from rag_api.knowledge_engine.ports import IndexUnavailable
 from rag_api.shared.llm import LLMFailed
+from rag_shared.auth_context import get_auth_context
 from rag_shared.policy_settings import DEFAULTS
 
 QUESTION = "출장비 정산 기준을 알려 주세요"
@@ -61,15 +64,19 @@ async def refused(client):
     return error["trace_id"]
 
 
-async def set_mode(client, conn, mode, **values):
+async def set_policy(client, conn, key, **values):
     """저장하고 앱이 그 판을 쓸 때까지."""
-    value = DEFAULTS["answer_record"].model_dump(mode="json") | {"mode": mode} | values
+    value = DEFAULTS[key].model_dump(mode="json") | values
     version = await conn.fetchval(
-        "INSERT INTO system_setting (setting_key, setting_value) VALUES ('answer_record', $1::jsonb) ON CONFLICT (setting_key)"
-        " DO UPDATE SET setting_value = EXCLUDED.setting_value, version = system_setting.version + 1 RETURNING version", json.dumps(value))
+        "INSERT INTO system_setting (setting_key, setting_value) VALUES ($1, $2::jsonb) ON CONFLICT (setting_key)"
+        " DO UPDATE SET setting_value = EXCLUDED.setting_value, version = system_setting.version + 1 RETURNING version", key, json.dumps(value))
     async with asyncio.timeout(5):
-        while client._transport.app.state.settings_snapshot.policy_versions["answer_record"] != version:
+        while client._transport.app.state.settings_snapshot.policy_versions[key] != version:
             await asyncio.sleep(0.02)
+
+
+async def set_mode(client, conn, mode, **values):
+    await set_policy(client, conn, "answer_record", mode=mode, **values)
 
 
 async def counts(conn) -> dict[str, int]:
@@ -125,13 +132,13 @@ def test_the_path_from_a_strange_answer_can_be_followed_in_the_record(app_accoun
         assert not answered["attempts"][0]["is_fallback"] and answered["llm_error"] is None  # 장애 아님
         ranked = [c["chunk_id"] for c in answered["attempts"][0]["candidates"]]
         assert len(ranked) > len(answered["evidence"]) and set(answered["evidence"]) == set(ranked[: len(answered["evidence"])])  # 고르지 않은 후보의 순위도 보임
-        assert answered["sentences"] == {"written": 2, "kept": 1}  # 인용이 틀린 문장이 빠짐
+        assert answered["sentences"] == {"written": 2, "kept": 1}  # 인용이 없는 문장이 빠짐
         lost = json.loads((await rows(conn, (await ask(client, question="회사 근처 점심 맛집 추천해 줘"))["trace_id"]))[1]["r"])
         judged = lost["attempts"][-1]["judged"]
         assert judged["lacking"] and any(p["value"] is not None and p["value"] < p["min"] for p in judged["pieces"])
         assert lost["evidence"] == [] and lost["sentences"] is None
     app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(lambda ids: {"status": "answered", "answer": [
-        {"text": "맞는 문장.", "citations": ids[:1]}, {"text": "근거 없는 문장.", "citations": ["T-HR::v1::c001"]}]}, cfg=cfg))
+        {"text": "맞는 문장.", "citations": ids[:1]}, {"text": "근거 없는 문장.", "citations": []}]}, cfg=cfg))
 
 
 @pytest.mark.parametrize("mode, left", [("all", {"audit": 2, "run": 2, "pending": 0}), ("feedback_only", {"audit": 0, "run": 0, "pending": 2}),
@@ -306,15 +313,17 @@ def test_a_locked_record_table_does_not_stop_the_other_audits(app_account, caplo
     app_account(run)
 
 
-def test_records_lost_at_shutdown_are_counted(app_account, caplog, test_dsn, monkeypatch):
+def test_records_lost_at_shutdown_are_named(app_account, caplog, test_dsn, monkeypatch):
     monkeypatch.setattr(main, "AUDIT_DRAIN_S", 0.3)
-    holders = []
+    holders, asked = [], []
 
     async def run(client, conn):
         holders.append(await asyncpg.connect(test_dsn))
         await holders[0].execute("BEGIN; LOCK TABLE auth_audit_log IN ACCESS EXCLUSIVE MODE")
         for _ in range(6):  # 열람 감사는 응답 뒤에 씀
-            assert (await client.get("/api/v1/documents/T-FIN", headers=headers(LOGIN["fin"]))).status_code == 200
+            seen = await client.get("/api/v1/documents/T-FIN", headers=headers(LOGIN["fin"]))
+            assert seen.status_code == 200
+            asked.append(seen.json()["trace_id"])
 
     async def unlock():
         conn = await asyncpg.connect(test_dsn)
@@ -324,7 +333,8 @@ def test_records_lost_at_shutdown_are_counted(app_account, caplog, test_dsn, mon
         app_account(run)  # 끝날 때 앱을 끔
     finally:
         asyncio.run(unlock())
-    assert failures(caplog) == ["SHUTDOWN"] and "6건" in caplog.text
+    assert failures(caplog) == ["SHUTDOWN"] * 6
+    assert sorted(r.trace_id for r in caplog.records if getattr(r, "event", None) == "audit.write_failed") == sorted(asked)  # 어느 요청인지
 
 
 def test_a_mistake_while_building_the_record_is_reported_too(app_account, caplog, monkeypatch):
@@ -515,3 +525,196 @@ def test_trace_ids_of_real_requests_fit_the_column():
     """경로마다의 접두사(`contracts/common.py`)가 DB CHECK 의 모양 안인지."""
     from rag_api.contracts.common import _PREFIXES
     assert all(re.fullmatch("[a-z]{1,8}-[0-9a-f]{32}", f"{prefix}-{uuid.uuid4().hex}") for prefix in (*(p for _, p in _PREFIXES), "req"))
+
+
+@pytest.mark.parametrize("cites", ["first", "nothing-more"], ids=["cited", "not-cited"])
+def test_a_document_that_closes_while_the_answer_is_written_does_not_go_out(app_account, cites):
+    """25차 61줄이 승인한 설계 "응답 반환 직전 검증은 항상 최신 PG 상태 기준": A급으로 올림 · 내림 · 열람 부서를 뺌. 기록에는 실제로 나간 것이 남음."""
+    changes = ("security_level = 'A', allowed_depts = '{HR}', is_discoverable = FALSE", "current_version_id = NULL",
+               "security_level = 'B', allowed_depts = '{HR}', is_discoverable = FALSE")
+    during = {"sql": None, "fail": False}
+
+    async def run(client, conn):
+        class Slow(FakeLLM):
+            async def parse(self, messages, schema, *, scope=None, **kwargs):
+                await scope.before_send()
+                if during["sql"]:
+                    await conn.execute(*during["sql"])
+                if during["fail"]:
+                    raise LLMFailed("LLM_TIMEOUT", "x", sent=True)
+                return await super().parse(messages, schema, scope=replace(scope, before_send=None), **kwargs)
+        client._transport.app.state.llm = Slow(lambda ids: {"status": "answered", "answer": [{"text": "합성 답변.", "citations": ids[:1]}]})
+        plain = await ask(client)
+        audit, kept = await rows(conn, plain["trace_id"])
+        sent = [d["doc_id"] for d in json.loads(audit["d"])["docs"]]
+        cited = plain["evidence"][0]["doc_id"]
+        assert plain["result"] == "answered" and len(sent) > 1
+        assert "recheck" in json.loads(kept["r"])["ms"]
+        closing = cited if cites == "first" else next(d for d in sent if d != cited)
+        before = await conn.fetchrow("SELECT security_level, allowed_depts, is_discoverable, current_version_id FROM document WHERE doc_id = $1", closing)
+        edges = [r[0] for r in await conn.fetch("SELECT assertion_id FROM knowledge_assertion WHERE is_active")]
+        for change in changes:
+            for fail in (False, True):
+                during.update(sql=(f"UPDATE document SET {change} WHERE doc_id = $1", closing), fail=fail)
+                try:
+                    body = await ask(client)
+                    audit, _ = await rows(conn, body["trace_id"])
+                finally:
+                    during.update(sql=None, fail=False)
+                    await conn.execute("UPDATE document SET security_level = $2, allowed_depts = $3, is_discoverable = $4, current_version_id = $5"
+                                       " WHERE doc_id = $1", closing, *before)
+                    await conn.execute("UPDATE knowledge_assertion SET is_active = TRUE WHERE assertion_id = ANY($1)", edges)
+                shown = {d["doc_id"] for d in json.loads(audit["d"])["docs"] if d["shown"]}
+                if fail:
+                    assert body["result"] == "fallback_excerpts" and {e["doc_id"] for e in body["excerpts"]} == shown == set(sent) - {closing}, change
+                else:
+                    assert body["result"] == "insufficient_evidence" and shown == set(), change
+                    assert json.loads(audit["d"])["result"] == "insufficient"
+                assert {d["doc_id"] for d in json.loads(audit["d"])["docs"] if d["sent"]} == set(sent)
+        again = await ask(client)  # 바뀐 것이 없으면 전과 같음
+        assert {k: v for k, v in again.items() if k != "trace_id"} == {k: v for k, v in plain.items() if k != "trace_id"}
+    app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(cfg=cfg))
+
+
+class Watched(FakeLLM):
+    """`changes[n]` 은 n 번째로 부를 때 자리를 기다리는 사이 바뀌는 것(SQL). 실제로 나간 글은 `calls` 에 남음."""
+
+    def __init__(self, conn, *changes, reply=None):
+        super().__init__(reply)
+        self.conn, self.changes = conn, list(changes)
+
+    async def parse(self, *args, **kwargs):
+        if change := self.changes.pop(0):
+            await self.conn.execute(change)
+        return await super().parse(*args, **kwargs)
+
+
+WRONG = lambda ids: {"status": "answered", "answer": [{"text": "합성 답변.", "citations": ["E99"]}]}  # noqa: E731
+
+
+@pytest.mark.parametrize("changes, sent", [((True,), 0), ((None, True), 1)], ids=["while_waiting_for_a_slot", "before_asking_again"])
+def test_a_document_that_closed_is_not_sent_to_the_llm(app_account, changes, sent):
+    """설계 61줄 "LLM 전송 · 응답 반환 직전 검증은 항상 최신 PG 상태 기준": 부를 때마다. 남은 근거로 발췌를 냄."""
+    async def run(client, conn):
+        docs = [e["doc_id"] for e in (await ask(client))["evidence"]]
+        close = f"UPDATE document SET security_level = 'A', allowed_depts = '{{HR}}', is_discoverable = FALSE WHERE doc_id = '{docs[0]}'"
+        before = await conn.fetchrow("SELECT security_level, allowed_depts, is_discoverable FROM document WHERE doc_id = $1", docs[0])
+        edges = [r[0] for r in await conn.fetch("SELECT assertion_id FROM knowledge_assertion WHERE is_active")]
+        client._transport.app.state.llm = llm = Watched(conn, *(change and close for change in changes), reply=WRONG)
+        try:
+            body = await ask(client)
+        finally:
+            await conn.execute("UPDATE document SET security_level = $2, allowed_depts = $3, is_discoverable = $4 WHERE doc_id = $1", docs[0], *before)
+            await conn.execute("UPDATE knowledge_assertion SET is_active = TRUE WHERE assertion_id = ANY($1)", edges)
+        assert len(llm.calls) == sent and not llm.changes
+        assert body["result"] == "fallback_excerpts" and body["status"]["reason_codes"] == ["LLM_UNAVAILABLE"] and docs[0] not in [e["doc_id"] for e in body["excerpts"]]
+        audit, kept = await rows(conn, body["trace_id"])
+        assert {d["sent"] for d in json.loads(audit["d"])["docs"]} == {bool(sent)} and json.loads(kept["r"])["llm_error"] == "LLM_UNAVAILABLE"
+    app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(cfg=cfg))
+
+
+PERSON = "UPDATE user_account SET {} WHERE login_id = '" + LOGIN["fin"] + "'"
+
+
+@pytest.mark.parametrize("change", ["status = 'inactive'", "dept_code = 'HR'", "role = 'employee'", "extra_depts = '{SLS}'"])
+@pytest.mark.parametrize("when", ["before_sending", "after_the_answer", "llm_failed"])
+def test_a_person_whose_rights_changed_gets_no_answer(app_account, change, when):
+    """설계 61줄 "요청 중 권한 회수": 계정이 중지되거나 역할 · 주 부서 · 겸직이 바뀌면 근거가 닫힌 것과 똑같이. 문서는 그대로 C급이라 사람만 가림."""
+    class Changed(FakeLLM):
+        async def parse(self, *args, scope, **kwargs):
+            if when == "before_sending":
+                await self.conn.execute(PERSON.format(change))
+            await scope.before_send()
+            await self.conn.execute(PERSON.format(change))
+            if when == "llm_failed":
+                raise LLMFailed("LLM_TIMEOUT", "x", sent=True)
+            return await super().parse(*args, scope=replace(scope, before_send=None), **kwargs)
+
+    async def run(client, conn):
+        assert (await ask(client))["result"] == "answered"
+        client._transport.app.state.llm = llm = Changed()
+        llm.conn = conn
+        before = await conn.fetchrow("SELECT status, dept_code, role, extra_depts FROM user_account WHERE login_id = $1", LOGIN["fin"])
+        try:
+            body = await ask(client)
+        finally:
+            await conn.execute(PERSON.format("status = $1, dept_code = $2, role = $3, extra_depts = $4"), *before)
+        assert body["result"] == "insufficient_evidence" and len(llm.calls) == (when == "after_the_answer")
+        audit, _ = await rows(conn, body["trace_id"])
+        event = json.loads(audit["d"])
+        assert event["result"] == "insufficient" and {(d["shown"], d["sent"]) for d in event["docs"]} == {(False, when != "before_sending")}
+        client._transport.app.state.llm = FakeLLM()
+        assert (await ask(client))["result"] == "answered"
+    app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(cfg=cfg))
+
+
+def as_seen_by_the_login_module(client, **values):
+    """인증 모듈이 계정 줄과 다른 값을 주는 요청자."""
+    known = []  # 처음 만든 요청자를 그대로 씀: 그 뒤 계정이 정지돼도 모르는 모듈
+
+    async def seen(request: Request):
+        if not known:
+            known.append((await requester(request)).model_copy(update=values))
+        return known[0]
+    client._transport.app.dependency_overrides[get_auth_context] = seen
+
+
+def test_departments_the_login_module_adds_are_not_a_change(app_account):
+    """23차 회신 23줄: `AuthContext` 가 유효 부서를 요청마다 산출하므로 한시 열람을 받은 사람의 겸직은 계정 줄보다 많음. 그래도 도중에 정지되면 닫힘."""
+    async def run(client, conn):
+        as_seen_by_the_login_module(client, extra_depts=["SLS", "HR"], role="EMPLOYEE")
+        assert (await ask(client))["result"] == "answered"
+        client._transport.app.state.llm = llm = Watched(conn, PERSON.format("status = 'inactive'"))
+        try:
+            assert (await ask(client))["result"] == "insufficient_evidence" and llm.calls == []
+        finally:
+            await conn.execute(PERSON.format("status = 'active'"))
+    app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(cfg=cfg))
+
+
+def test_an_account_that_was_not_active_from_the_start_is_closed_and_a_missing_one_is_not_checked(app_account):
+    async def run(client, conn):
+        as_seen_by_the_login_module(client)
+        assert (await ask(client))["result"] == "answered"
+        await conn.execute(PERSON.format("status = 'inactive'"))
+        client._transport.app.state.llm = llm = FakeLLM()
+        try:
+            assert (await ask(client))["result"] == "insufficient_evidence" and llm.calls == []
+        finally:
+            await conn.execute(PERSON.format("status = 'active'"))
+        as_seen_by_the_login_module(client, user_id=uuid.uuid4())  # 계정이 다른 곳에 있음
+        await refused(client)  # 막지 않아 LLM 까지 가지만, 받은 사람을 가리키는 감사 줄을 쓸 수 없음
+        assert len(llm.calls) == 1
+        await set_mode(client, conn, "off")
+        assert (await ask(client))["result"] == "answered" and len(llm.calls) == 2
+    app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(cfg=cfg))
+
+
+def test_the_order_of_extra_departments_is_not_a_change(app_account):
+    async def run(client, conn):
+        client._transport.app.state.llm = Watched(conn, PERSON.format("extra_depts = '{HR,SLS}'"))
+        await conn.execute(PERSON.format("extra_depts = '{SLS,HR}'"))
+        try:
+            assert (await ask(client))["result"] == "answered"
+        finally:
+            await conn.execute(PERSON.format("extra_depts = '{}'"))
+    app_account(run, llm=lambda cfg, *, approve=None: FakeLLM(cfg=cfg))
+
+
+def test_another_embedding_model_answers_like_a_server_that_is_down(app_account, monkeypatch, caplog):
+    """시작할 때 모델이 다르면: 요청마다 `search.fallback`, 발췌 · `is_fallback` · 법령까지 서버가 꺼진 때와 같음."""
+    seen = {}
+
+    def ask_and_search(name):
+        async def run(client, conn):
+            caplog.clear()
+            answered = await ask(client)
+            found = (await client.post("/api/v1/search/documents", json={"query": QUESTION}, headers=headers(LOGIN["fin"]))).json()
+            assert client._transport.app.state.cfg.vector_channel_enabled and answered["result"] == "fallback_excerpts" and answered["status"]["is_fallback"]
+            seen[name] = [{k: v for k, v in body.items() if k != "trace_id"} for body in (answered, found)], len(failures(caplog, "search.fallback"))
+        return run
+    down = lambda cfg, *, approve=None: FakeLLM(error="LLM_TIMEOUT", cfg=cfg)  # noqa: E731
+    app_account(ask_and_search("down"), llm=down, embedder=FakeEmbedder(fail=ConnectionError()))
+    monkeypatch.setattr(main, "_embeds_as_promised", lambda *args: False)
+    app_account(ask_and_search("other_model"), llm=down)
+    assert seen["other_model"] == seen["down"] and seen["down"][1] == 2

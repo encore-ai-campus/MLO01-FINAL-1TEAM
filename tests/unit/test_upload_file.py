@@ -4,6 +4,7 @@ import unicodedata
 import pytest
 from convert_files import docx, hwpx, lines, packed, pdf
 from fakes import settings_snapshot
+from intake_fakes import MemoryIntake
 from test_ingestion import DEPTS, DOC, FORM, act_as, issues, make_app, upload, who
 
 from rag_pipeline.convert.errors import FAILURES
@@ -54,7 +55,7 @@ def test_markdown_is_stored_and_answered_as_before(app):
     assert upload(app, "\ufeff" + text, stored=stored).status_code == 202
     assert stored[0]["data"] == ("\ufeff" + text).encode() and stored[0]["reservation"].media_type == "text/markdown; charset=utf-8"
     job = next(iter(app.state.intake.jobs.values()))
-    assert (job.source_format, job.requires_review) == ("md", False)
+    assert (job.source_format, job.requires_review) == ("md", True)
 
 
 @pytest.mark.parametrize("filename, data, issue, says", [
@@ -71,23 +72,26 @@ def test_a_file_that_cannot_be_taken_is_refused_with_what_to_do(app, filename, d
     assert "규정." not in res.text and app.state.intake.denied == []  # 형식 오류는 감사에 남기지 않음(16차 2절 #1)
 
 
-def test_the_company_decides_which_formats_come_in_and_which_are_reviewed(app):
-    formats(app, allowed=("md", "pdf"), review=())
+def test_the_company_decides_which_formats_come_in(app):
+    formats(app, allowed=("md", "pdf"))
     res = upload(app, FILES["docx"], name="a.docx", **FORM)
     assert issues(res) == ["DATA:INVALID_VALUE:file"] and res.json()["error"]["message"] == "Markdown(.md) · PDF(.pdf) 파일 하나를 올립니다."
     old = upload(app, b"x", name="a.doc", **FORM)  # 받지 않는 형식으로 저장하라고 하지 않음
     assert old.json()["error"]["message"] == "Markdown(.md) · PDF(.pdf) 파일 하나를 올립니다."
     assert upload(app, FILES["pdf"], name="a.pdf", stored=[], **FORM).status_code == 202
-    assert next(iter(app.state.intake.jobs.values())).requires_review is False
 
 
 def test_an_admin_is_stopped_at_the_door_when_a_version_waits_for_review(app):
+    """바로 게시하는 전사 관리자는 지나감(경계 계약 4.3)."""
     async def lookup(doc_id):
         return DocInfo("FIN", ("FIN", "HR"), "B", has_pending_review=True)
     app.state.lookup_doc = lookup
     form = FORM | {"doc_id": "IT-FIN-008"}
-    assert upload(app, FILES["pdf"], name="a.pdf", mode="new_version", **form).status_code == 409
-    assert upload(app, "본문\n", mode="new_version", stored=[], **form).status_code == 202  # Markdown 은 지금 규칙대로
+    for actor, status in ((who(), 409), (who("COMPANY_ADMIN", "COMMON"), 202)):
+        act_as(app, actor)
+        for data, name in ((FILES["pdf"], "a.pdf"), ("본문\n", "a.md")):
+            assert upload(app, data, name=name, mode="new_version", stored=[], **form).status_code == status
+            app.state.intake = MemoryIntake({"IT-FIN-008": None})
 
 
 @pytest.mark.parametrize("value", ['"pdf"', "md", ""])

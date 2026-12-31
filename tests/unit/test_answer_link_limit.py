@@ -10,17 +10,22 @@ from rag_shared.errors import ApiError
 USER, ANSWER, REQUEST = UUID(int=1), "qa-" + "0" * 32, "req-" + "1" * 32
 
 
-def link(monkeypatch, takes_s: float) -> bool:
+class Conn:
+    async def fetch(self, *args):  # 화면에 보인 근거
+        return []
+
+
+def link(monkeypatch, takes_s: float) -> trail_store.Link:
     async def move(*args):
         await asyncio.sleep(takes_s)
         return True
     monkeypatch.setattr(trail_store, "_move", move)
     monkeypatch.setattr(trail_store, "LINK_LIMIT_S", 0.05)
-    return asyncio.run(trail_store.link(None, USER, ANSWER, REQUEST))
+    return asyncio.run(trail_store.link(Conn(), USER, ANSWER, REQUEST))
 
 
 def test_a_link_within_the_limit(caplog, monkeypatch):
-    assert link(monkeypatch, 0) is True and not caplog.records
+    assert link(monkeypatch, 0) == trail_store.Link(True) and not caplog.records
 
 
 def test_a_link_over_the_limit_is_a_503_with_one_line(caplog, monkeypatch):

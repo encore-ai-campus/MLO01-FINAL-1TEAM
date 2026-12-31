@@ -3,7 +3,9 @@
 없는 신고 · PG 에 붙은 정규 분기 밖(DEFAULT 파티션 행 포함) · 검수 범위(`scope` 가 `all` 이 아니면 주 부서 소관) 밖은 모두 같은 404. 못 보는 인용은 문서마다 `acl_denied`(`via=feedback`)를
 응답 경로 밖에서 씀(처리 PATCH 는 커밋 뒤). 계보를 확인하지 못한 인용은 감사하지 않음(거짓 기록 금지, audit.md 2절).
 """
-from collections.abc import Mapping
+import asyncio
+import hashlib
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
@@ -13,8 +15,10 @@ from rag_api.contracts.feedback_review import DeptHiddenEvidence, FeedbackDetail
 from rag_api.documents.service import audit_later, denial_detail, locate
 from rag_api.feedback import review
 from rag_api.knowledge_engine.acl import acl_predicate, active_packs
+from rag_shared.chunking import Chunk, archive_json
 from rag_shared.current_version import KST
 from rag_shared.errors import ApiError
+from rag_shared.policy.document_view import Reader
 from rag_shared.policy.protection import Gate
 from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.sql import Sql, render
@@ -24,7 +28,7 @@ from rag_shared.version_header import body_of
 # answer_trace_id: 칸이 없는 DB(증분 20261226_04 전)에서도 NULL 로 읽힘
 DETAIL_SQL = """
 SELECT to_jsonb(f) ->> 'trace_id' AS answer_trace_id, f.feedback_id, f.created_at, f.feedback_type, f.review_status, f.dept_code, f.query_text, f.comment,
-       f.answer_snapshot, f.cited_chunk_ids, f.resolved_by, f.resolved_at, f.resolution_note,
+       f.answer_snapshot, f.cited_chunk_ids, f.cited_version_ids, f.resolved_by, f.resolved_at, f.resolution_note,
        f.is_golden_candidate, f.golden_candidate_at, u.user_id AS reporter_id, u.name AS reporter_name
 FROM answer_feedback f LEFT JOIN user_account u ON u.user_id = f.user_id
 WHERE {where} AND f.feedback_id = {feedback_id}
@@ -32,10 +36,10 @@ ORDER BY f.created_at DESC
 LIMIT 1{lock}
 """
 
-# 볼 수 있는 인용의 조각 본문(현행 조각 → 지난 판 조각)과 그 판 원문. 03시 정리로 둘 다 없으면 content 가 NULL.
+# 볼 수 있는 인용의 조각 본문(현행 조각 → 지난 판 조각)과 그 판 원문. 03시 정리로 둘 다 없으면 content 가 NULL 이고 `_cut_again` 이 원문에서 찾음(13차 85줄).
 # `{where}` 는 acl_predicate(판정과 같은 문서 문: 현행 + 활성 팩 + 열람), 지난 판 머리말은 판정에서 이미 봄
 BODIES_SQL = """
-SELECT cited.chunk_id, lv.raw_markdown,
+SELECT cited.chunk_id, lv.version_id, lv.doc_id, lv.doc_version, lv.raw_markdown, lv.chunk_archive_sha256,
        coalesce(c.section_path, ch.section_path) AS section_path, coalesce(c.content, ch.content) AS content
 FROM unnest({chunk_ids}::text[], {version_ids}::uuid[]) AS cited(chunk_id, version_id)
 JOIN document_version lv ON lv.version_id = cited.version_id
@@ -49,22 +53,32 @@ WHERE {where}
 
 @dataclass(frozen=True)
 class Caller:
-    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 요청에 고정한 설정의 검수 범위(`admin_features.feedback_review` 의 그 역할 값) · 신고 처리 정책 · 막을 입력 개인정보 종류."""
-    ctx: AuthContext
+    """요청 묶음: 요청자 · 부서 이름표 · 추적 ID · 접속 IP · 요청에 고정한 설정의 검수 범위(`admin_features.feedback_review` 의 그 역할 값) · 신고 처리 정책 · 막을 입력 개인정보 종류 · 못 보는 인용이 이 등급이면 답변도 가림(`document_view_permissions`)."""
+    who: Reader
     departments: Mapping[str, str]
     trace_id: str
     ip: str | None
     scope: str | None
     policy: FeedbackPolicy
     pii_block: tuple[str, ...]
+    hide_levels: tuple[str, ...]
+    split: Callable[[Mapping], dict[str, Chunk]]  # 판(`BODIES_SQL` 행) → 지금 규칙으로 쪼갠 조각
+
+    @property
+    def ctx(self) -> AuthContext:
+        return self.who.ctx
 
 
 @dataclass
 class Loaded:
     row: dict
-    cited: list  # (chunk_id, 인용 행 또는 None, Judgment), 저장 순서
+    cited: list  # (chunk_id, 판 행 또는 None, Judgment), 저장 순서. 번호 없는 근거는 chunk_id 가 None
     bodies: dict  # chunk_id → BODIES_SQL 행(볼 수 있는 인용만)
     at: datetime | None = None  # 읽은 시각(현행 판 판정 · 처리 시각이 같은 값을 씀)
+
+    def can_finish(self, hide_levels: Collection[str]) -> bool:
+        """볼 권한이 없어 답변이 가려진 인용이 없는지. 누구도 확인할 수 없어서만 가려진 신고는 끝낼 수 있음: 안 그러면 영영 남음."""
+        return not any(judgment.lacks_right(hide_levels) for *_, judgment in self.cited)
 
 
 async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -> Loaded:
@@ -75,15 +89,34 @@ async def load(conn, feedback_id: UUID, caller: Caller, *, lock: bool = False) -
     row = await conn.fetchrow(sql, *args)
     if row is None:
         raise ApiError(404, "NOT_FOUND", "신고를 찾을 수 없습니다.")
-    cited = review.cited_of(row, await review.judge_citations(conn, ctx, [row], at))
-    visible = [(chunk_id, cited_row["cited_version_id"]) for chunk_id, cited_row, judgment in cited if judgment.state == "visible"]
+    cited = review.cited_of(row, await review.judge_citations(conn, caller.who, [row], at))
+    visible = [(chunk_id, cited_row["cited_version_id"]) for chunk_id, cited_row, judgment in cited if chunk_id is not None and judgment.state == "visible"]
     bodies = {}
     if visible:
-        where = acl_predicate(ctx, active_packs(ctx, False), at.astimezone(KST).date(), gate=Gate.READ)
+        where = acl_predicate(caller.who, active_packs(ctx, True), at.astimezone(KST).date(), gate=Gate.READ)
         sql, args = render(BODIES_SQL, where=where, chunk_ids=[chunk_id for chunk_id, _ in visible],
                            version_ids=[version_id for _, version_id in visible])
         bodies = {body["chunk_id"]: body for body in await conn.fetch(sql, *args)}
+        gone = [dict(body) for body in bodies.values() if body["content"] is None]
+        if gone:
+            bodies |= await asyncio.to_thread(_cut_again, gone, caller.split)
     return Loaded(dict(row), cited, bodies, at)
+
+
+def _archive_sha256(version: Mapping, cut: Mapping[str, Chunk]) -> str:
+    rows = [{"chunk_id": c.chunk_id, "chunk_index": i, "section_path": c.section_path, "content": c.content} for i, c in enumerate(cut.values(), 1)]
+    return hashlib.sha256(archive_json(version["version_id"], version["doc_id"], version["doc_version"], rows)).hexdigest()
+
+
+def _cut_again(gone: list[dict], split: Callable[[Mapping], dict[str, Chunk]]) -> dict[str, dict]:
+    """정리된 조각을 판 원문에서 다시 쪼개 번호로 찾음. 볼 수 있다고 이미 판정한 인용만 받음. 게시 때의 조각과 다르면(보관본의 SHA-256) 찾지 못한 것."""
+    chunks: dict[str, Chunk] = {}
+    for version in {body["version_id"]: body for body in gone}.values():
+        cut = split(version)
+        if _archive_sha256(version, cut) == version["chunk_archive_sha256"]:
+            chunks |= cut
+    return {body["chunk_id"]: {**body, "section_path": found.section_path, "content": found.content}
+            for body in gone if (found := chunks.get(body["chunk_id"]))}
 
 
 def _evidence(cite: tuple, body, departments: Mapping[str, str]):
@@ -99,9 +132,10 @@ def _evidence(cite: tuple, body, departments: Mapping[str, str]):
     return HiddenEvidence(chunk_id=chunk_id)
 
 
-def detail_fields(loaded: Loaded, departments: Mapping[str, str]) -> dict:
+def detail_fields(loaded: Loaded, departments: Mapping[str, str], hide_levels: Collection[str]) -> dict:
     fields = review.item_fields(loaded.row, loaded.cited)
-    fields["answer"] = None if any(judgment.hides_answer for *_, judgment in loaded.cited) else loaded.row["answer_snapshot"]
+    fields["answer"] = None if any(judgment.hides_answer(hide_levels) for *_, judgment in loaded.cited) else loaded.row["answer_snapshot"]
+    fields["can_finish"] = loaded.can_finish(hide_levels)
     fields["answer_trace_id"] = loaded.row["answer_trace_id"]
     fields["evidence"] = [_evidence(cite, loaded.bodies.get(cite[0]), departments) for cite in loaded.cited if cite[0] is not None]
     return fields
@@ -122,4 +156,4 @@ async def get_feedback(pool, feedback_id: UUID, caller: Caller) -> FeedbackDetai
     async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
         loaded = await load(conn, feedback_id, caller)
     audit_denials(pool, loaded, caller)
-    return FeedbackDetailResponse(**detail_fields(loaded, caller.departments), trace_id=caller.trace_id)
+    return FeedbackDetailResponse(**detail_fields(loaded, caller.departments, caller.hide_levels), trace_id=caller.trace_id)

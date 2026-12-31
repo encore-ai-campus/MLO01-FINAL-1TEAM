@@ -12,6 +12,7 @@ import eval_retrieval
 from eval_qa import REPO, ask, build_ragas_record, code_files, inspect, judge, outside_repo, overlap, summarize
 from eval_retrieval import CachedEmbedder, load_meta, ndcg_at_5, visible
 
+from readers import default_reader
 from rag_api.qa.trail import AnswerTrail
 from rag_shared.tokenize import current_dict_version, load_dictionary, tokenize_ko
 
@@ -328,11 +329,11 @@ def test_eval_records_actual_prompt_order_fallback_and_r3(monkeypatch):
 
     def evaluate(res, llm):
         trail = AnswerTrail()
-        return asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, FIN, trail)), [c.chunk_id for c in trail.evidence]
+        return asyncio.run(ask(FakeEngine(res), llm, RULES, DEPTS, QA_DEPTS, case, None, default_reader(FIN), trail)), [c.chunk_id for c in trail.evidence]
 
     llm = FakeLLM(reply=lambda ids: {"status": "answered", "answer": [
         {"text": "유효한 인용", "citations": [ids[0]]},
-        {"text": "선택 밖 인용", "citations": ["Z::v1.0::c001"]},
+        {"text": "인용 없음", "citations": []},
     ]})
     response, sent = evaluate(retrieved, llm)
     assert sent == selected and SENT_CHUNK.findall(llm.calls[0][1]["content"]) == ["E1", "E2"]
@@ -465,7 +466,7 @@ def fake_evaluation(tmp_path, monkeypatch, questions):
                 raise reply
             transmission.latency_s = 0.05
             return schema.model_validate({"status": "answered", "answer": [
-                {"text": reply, "citations": [found[0].chunk_id]}, {"text": "인용이 틀린 문장", "citations": ["E9"]}]})
+                {"text": reply, "citations": [found[0].chunk_id]}, {"text": "인용이 없는 문장", "citations": []}]})
 
         async def close(self):
             pass
@@ -542,7 +543,7 @@ def test_question_file_tells_what_happened_in_order(evaluation):
     assert search["chunks"][0] == {"chunk_id": "A::v1.0::c001", "rank": 1, "keyword_rank": 2, "vector_rank": 1, "graph_rank": None,
                                    "security_level": "C", "section_path": "제1조", "content": "A 본문 1"}
     assert call["sent"] == judged["sent"] == [f"A::v1.0::c00{n}" for n in range(1, 6)]
-    assert [s["text"] for s in call["output"]["answer"]] == ["정산 기한은 5일입니다.", "인용이 틀린 문장"]  # 검증에서 빠진 문장까지
+    assert [s["text"] for s in call["output"]["answer"]] == ["정산 기한은 5일입니다.", "인용이 없는 문장"]  # 검증에서 빠진 문장까지
     assert (answer["result"], answer["sentences"]) == ("answered", [{"text": "정산 기한은 5일입니다.", "citations": ["A::v1.0::c001"]}])
     assert (judged["key"], judged["kind"], judged["correct"], judged["dropped"]) == ("main:Q1", "main", True, 1)
 
@@ -554,7 +555,7 @@ def test_question_file_tells_what_happened_in_order(evaluation):
     assert [e.get("query") for e in follow_up] == [None, "구내식당 메뉴", "정산 기한 구내식당 메뉴", None, None]  # 완화 재검색까지 차례대로
 
     result = (evaluation.tmp / "out.json").read_text(encoding="utf-8")
-    assert not any(text in result for text in ("정산", "구내식당", "본문", "인용이 틀린", "포인트"))
+    assert not any(text in result for text in ("정산", "구내식당", "본문", "인용이 없는", "포인트"))
     assert not {"type", "at", "sentences"} & json.loads(result)["questions"][0].keys()
 
 

@@ -152,3 +152,30 @@ def test_reconcile_one_propagates_requires_review():
     assert [d["requires_review"] for _, _, d, _ in captured] == [True, False]
     assert [(j.source_format, d["source_format"]) for j, _, d, _ in captured] == [("pdf", "pdf"), ("md", "md")]
     assert all(via == "reconcile" for _, _, _, via in captured)
+
+
+def test_a_due_reservation_without_an_object_is_closed_at_once():
+    """16차 회신 3절 #5: 10분이 지나 고른 예약의 원본이 S3 에 없으면 그 자리에서 포기. 저장을 시작했는지는 결과 코드로만 나눔."""
+    import asyncio
+    from datetime import datetime
+
+    from rag_pipeline import reconcile
+    from rag_shared.current_version import KST
+
+    class Intake:
+        closed = []
+
+        async def abandon(self, job_id, doc_id, code, trace_id, *, expected):
+            self.closed.append((doc_id, code, trace_id))
+
+    class Empty:
+        def find_reserved(self, doc_id, reservation, *, deadline=None):
+            return None
+
+    def look(started):
+        row = {"job_id": "j", "doc_lineage_key": "IT-FIN-001", "trace_id": "adm-1", "reservation_intake_id": "i", "reservation_uploaded_by": "u",
+               "reservation_sha256": "a" * 64, "reservation_bytes": 1, "reservation_put_started_at": started}
+        asyncio.run(reconcile._reconcile_one(Intake(), Empty(), row, "cycle"))
+        return Intake.closed.pop()
+    assert look(datetime.now(KST)) == ("IT-FIN-001", "OPS:RAW_PUT_UNKNOWN", "adm-1")
+    assert look(None) == ("IT-FIN-001", "OPS:RAW_PUT_NOT_STARTED", "adm-1")

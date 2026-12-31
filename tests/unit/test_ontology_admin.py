@@ -18,6 +18,7 @@ from rag_api.contracts.ontology import (
 from rag_api.settings import ontology_admin
 from rag_api.main import create_app
 from rag_shared.auth_context import AuthContext, get_auth_context
+from readers import default_reader
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 from rag_shared.cleanse import PII_BLOCK
 from rag_shared.errors import ApiError
@@ -102,13 +103,12 @@ def test_bad_grade_pairs_are_422_on_allowed_depts(level, depts, sent):
     assert field_of(lambda: ontology_admin._acl(level, depts, sent)) == (422, "allowed_depts")
 
 
-def test_grade_a_hidden_uses_own_and_concurrent_departments():
-    sql = ontology_admin.not_outside_sql(ADMIN, "d")  # 문서 관리와 같은 판정을 씀
-    assert sql.args == (["FIN", "HR"],) and "security_level = 'A'" in sql.text
-    # 팩 · 문서 종류로 거르지 않음(다른 팩의 B · C 관련 문서는 보임, 계획 C절 숨김 판정)
+def test_the_dictionary_uses_the_requesters_view_range():
+    sql = ontology_admin.view_sql(default_reader(ADMIN).view, "d")
+    assert sql.args == (["PUBLIC", "ALL_EMP", "HR", "FIN"],) and "security_level <> 'A'" in sql.text and "NOT" not in sql.text
+    # 팩으로는 거르지 않음(다른 팩의 볼 수 있는 관련 문서는 보임)
     for text in (ontology_admin.ADMIN_CONCEPTS_SQL, ontology_admin.RELATED_DOCS_SQL, sql.text):
         assert "knowledge_pack" not in text.split("FROM ontology_concept")[-1].replace("c.knowledge_pack,", "")
-        assert "doc_type" not in text
 
 
 class Conn:
@@ -131,7 +131,7 @@ CURRENT = {"concept_id": "CON-T-1", "canonical_term": "지출결의서", "synony
 
 
 def resolve(conn, sent, current=CURRENT):
-    return asyncio.run(ontology_admin._resolve(conn, ADMIN, current, sent))
+    return asyncio.run(ontology_admin._resolve(conn, default_reader(ADMIN), current, sent))
 
 
 def test_hidden_related_ids_are_kept_in_front_and_unseen_ids_are_422():

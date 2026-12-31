@@ -197,6 +197,7 @@ def test_document_worker_starts_without_http_limits_file(tmp_path):
               patch.object(worker.asyncpg, "create_pool", new_callable=AsyncMock) as connect,
               patch.object(worker, "Worker") as task):
             connect.return_value.close = AsyncMock()
+            connect.return_value.fetch.return_value = []
             task.return_value.loop = AsyncMock()
             asyncio.run(worker.main())
             assert connect.await_args.args == ("postgresql://fixture",)
@@ -229,6 +230,7 @@ def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configure
         monkeypatch.setenv("EMBED_MAX_TOKENS", configured)
 
     pool, tok = AsyncMock(), object()
+    pool.fetch.return_value = []  # 모르는 권한 설정이 없음
     monkeypatch.setattr(worker.logs, "setup", Mock())
     monkeypatch.setattr(embed_tokens, "load_verified_tokenizer", Mock(return_value=tok))
     monkeypatch.setattr(worker.asyncpg, "create_pool", AsyncMock(return_value=pool))
@@ -241,7 +243,7 @@ def test_pipeline_passes_the_same_token_limit_to_workers_and_embedding(configure
     received = []
 
     async def loop(self, dsn, stop):
-        assert self.pool is pool and self.tok is tok and self.embedder is client.return_value
+        assert self.pool is pool and self.tok is tok and self.embedder.client is client.return_value
         received.append(self.embed_max_tokens)
 
     monkeypatch.setattr(worker.Worker, "loop", loop)

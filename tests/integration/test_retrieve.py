@@ -7,6 +7,7 @@ import asyncpg
 import pytest
 from integration_common import BOUNDARY_DAY, CURRENT_LAWS, DOCS, LAWS, FakeEmbedder, chunk_embed_text, fake_vec
 
+from readers import default_reader
 from rag_api.auth.context import AuthContext
 from rag_api.knowledge_engine import term_stats
 from rag_api.knowledge_engine.acl import access_filter, active_packs
@@ -43,7 +44,7 @@ VISIBLE = {
     "anonymous": PUBLIC, "pending": PUBLIC, "revision": PUBLIC, "rejected": PUBLIC, "system": ALL_EMP,
     "hr": ALL_EMP | {"T-HR", "T-HR-SAL"},
     "fin_hr": ALL_EMP | {"T-HR", "T-HR-SAL", "T-FIN"},
-    "admin": ALL_EMP | {"T-HR", "T-HR-SAL", "T-FIN", "T-LGL"},
+    "admin": ALL_EMP,
 }
 CURRENT_CHUNKS = {  # 문서 → {현행 버전 청크 ID: (title, section_path, content)}
     d["doc_id"]: {f"{d['doc_id']}::{v['tag']}::c{i:03d}": (d["title"], f"제{i}조", text)
@@ -79,14 +80,14 @@ def test_no_chunk_outside_acl(with_pool, who, include_benchmark):
     ctx = REQUESTERS[who]
     docs = VISIBLE[who] | ({"T-BENCH"} if include_benchmark else set())
     allowed = visible_chunks(docs)
-    flt = access_filter(ctx, active_packs(ctx, include_benchmark), TODAY, gate=Gate.READ)
+    flt = access_filter(default_reader(ctx), active_packs(ctx, include_benchmark), TODAY, gate=Gate.READ)
     query = "출장비 정산 기준"
 
     async def run(pool):
         kw = await PgKeywordIndex(pool).search(flt, " ".join(tokenize_ko(query)), 100)
         vec = await PgVectorIndex(pool).search(flt, fake_vec(query), 100)
         res = await build_pg_search(pool, FakeEmbedder(), cfg(result_top_n=100)).engine.retrieve(
-            RetrievalQuery(query, include_benchmark=include_benchmark, gate=Gate.READ), ctx, today=TODAY)
+            RetrievalQuery(query, include_benchmark=include_benchmark, gate=Gate.READ), default_reader(ctx), today=TODAY)
         return kw, vec, res
 
     kw, vec, res = with_pool(run)
@@ -113,7 +114,7 @@ def test_related_docs_respect_acl_and_pick_best_chunk(with_pool, who):
 
     async def run(pool):
         config = cfg(ontology_expansion_enabled=True, keyword_top_k=0, vector_channel_enabled=False, result_top_n=100)
-        return await build_pg_search(pool, FakeEmbedder(), config).engine.retrieve(RetrievalQuery(query, gate=Gate.READ), ctx, today=TODAY)
+        return await build_pg_search(pool, FakeEmbedder(), config).engine.retrieve(RetrievalQuery(query, gate=Gate.READ), default_reader(ctx), today=TODAY)
 
     res = with_pool(run)
     assert [c.concept_id for c in res.matched_concepts] == ["CON-T-001"]
@@ -129,7 +130,7 @@ def test_narrow_scope_still_fills_top_k(with_pool):
     query = "연봉 밴드 기준 연봉 밴드 표"
 
     async def top3(pool, ctx):
-        flt = access_filter(ctx, active_packs(ctx, False), TODAY, gate=Gate.READ)
+        flt = access_filter(default_reader(ctx), active_packs(ctx, False), TODAY, gate=Gate.READ)
         kw = await PgKeywordIndex(pool).search(flt, " ".join(tokenize_ko(query)), 3)
         vec = await PgVectorIndex(pool).search(flt, fake_vec(query), 3)
         return [r.doc_id for r in kw], [r.doc_id for r in vec]
@@ -165,7 +166,7 @@ def test_halfvec_text_argument(with_pool):
         dist = await pool.fetchval("SELECT embedding <=> $1::halfvec FROM chunk WHERE chunk_id = 'T-ALL::v1.0::c001'",
                                    str(fake_vec(text)))
         ctx = REQUESTERS["system"]
-        top = await PgVectorIndex(pool).search(access_filter(ctx, active_packs(ctx, False), TODAY, gate=Gate.READ), fake_vec(text), 1)
+        top = await PgVectorIndex(pool).search(access_filter(default_reader(ctx), active_packs(ctx, False), TODAY, gate=Gate.READ), fake_vec(text), 1)
         return dist, top
 
     dist, top = with_pool(run)
@@ -176,7 +177,7 @@ def test_halfvec_text_argument(with_pool):
 def test_embedding_failure_degrades_to_keyword(with_pool):
     async def run(pool):
         eng = build_pg_search(pool, FakeEmbedder(fail=ConnectionError("down")), cfg()).engine
-        return await eng.retrieve(RetrievalQuery("출장비 정산 기준", gate=Gate.READ), REQUESTERS["hr"], today=TODAY)
+        return await eng.retrieve(RetrievalQuery("출장비 정산 기준", gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
 
     res = with_pool(run)
     assert res.status.is_fallback and res.status.reason_codes == ("EMBEDDING_UNAVAILABLE",)
@@ -198,12 +199,12 @@ ACTIVE_DOCS = {d["doc_id"] for d in DOCS for v in d["versions"] if v.get("curren
 TITLE = {d["doc_id"]: d["title"] for d in DOCS}
 OWNER = {d["doc_id"]: d["dept_owner"] for d in DOCS}  # 준비 데이터의 소관 부서(구현과 따로 적은 표)
 PUBLIC_WHO = ("anonymous", "pending", "revision", "rejected")
-SEES_FIN = ("fin_hr", "admin")  # T-FIN 이 출처인 명제(→ T-BADPTR·T-PENDING)까지 따라감
-# (문서, is_active) — 손으로 따라간 값. 폐기(T-RETIRED)·검수 대기(T-PENDING)·포인터 어긋남(T-BADPTR)은 볼 수 있으면 남고 false.
-# T-ECO(다른 팩)·NO-SUCH-DOC(없음)·볼 수 없는 문서는 빠짐
-PUB_NEXT = {"public": [("T-REV", True), ("T-RETIRED", False)],  # T-ALL 은 못 보지만 T-REV 가 출처인 T-ALL→T-REV 로 이어짐
+SEES_FIN = ("fin_hr",)  # T-FIN 이 출처인 명제(→ T-BADPTR·T-PENDING)까지 따라감
+# (문서, is_active) — 손으로 따라간 값. 폐기(T-RETIRED)·포인터 어긋남(T-BADPTR)은 볼 수 있으면 남고 false.
+# T-ECO(다른 팩)·NO-SUCH-DOC(없음)·볼 수 없는 문서·한 번도 게시되지 않은 T-PENDING 은 빠짐
+PUB_NEXT = {"public": [],  # T-ALL 을 못 보므로 그 너머(T-REV · T-RETIRED)로 이어 가지 않음(25차 63줄)
             "emp": [("T-ALL", True), ("T-REV", True), ("T-RETIRED", False)],
-            "fin": [("T-ALL", True), ("T-FIN", True), ("T-REV", True), ("T-BADPTR", False), ("T-PENDING", False), ("T-RETIRED", False)]}
+            "fin": [("T-ALL", True), ("T-FIN", True), ("T-REV", True), ("T-BADPTR", False), ("T-RETIRED", False)]}
 ALL_NEXT = {"emp": PUB_NEXT["emp"][1:], "fin": PUB_NEXT["fin"][1:]}
 HR_NEXT = {"emp": PUB_NEXT["emp"], "fin": PUB_NEXT["fin"]}
 
@@ -219,8 +220,11 @@ def steps(item, key):
 @pytest.mark.parametrize("who", REQUESTERS)
 def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
     items = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg()).engine.procedure_graph(
-        ["T-PUB", "T-ALL", "T-HR"], REQUESTERS[who], today=TODAY, gate=Gate.READ))
+        ["T-PUB", "T-ALL", "T-HR"], default_reader(REQUESTERS[who]), today=TODAY, gate=Gate.READ))
     by_src = {i.source_doc_id: i for i in items}
+    if who in PUBLIC_WHO:  # 남는 단계도 충돌도 없으면 그래프가 없음
+        assert items == []
+        return
     assert list(by_src) == [d for d in ("T-PUB", "T-ALL", "T-HR") if d in VISIBLE[who]]  # T-HR 은 T-ALL 의 앞 단계라 그래프가 있음
     g = group(who)
     assert steps(by_src["T-PUB"], "next_steps") == PUB_NEXT[g] and by_src["T-PUB"].meta["prev_steps"] == []
@@ -232,6 +236,8 @@ def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
     for item in items:
         assert (item.meta["workflow_name"], item.meta["current_step"]) == (
             f"{TITLE[item.source_doc_id]} 연계 절차", 2 if item.source_doc_id == "T-ALL" else 1)
+        assert sorted({item.meta["current_step"], *(s["step"] for s in item.meta["prev_steps"] + item.meta["next_steps"])}) == list(
+            range(1, 1 + len({item.meta["current_step"], *(s["step"] for s in item.meta["prev_steps"] + item.meta["next_steps"])})))  # 빈 번호가 없음
         for s in item.meta["prev_steps"] + item.meta["next_steps"]:  # 제목·소관 부서는 볼 수 있는 문서 행에서
             assert (s["title"], s["dept_code"], s["source_doc_id"]) == (TITLE[s["doc_id"]], OWNER[s["doc_id"]], item.source_doc_id)
             assert s.get("required_form_id") in (None, *VISIBLE[who])  # 서식은 볼 수 있는 현행 문서일 때만
@@ -239,26 +245,23 @@ def test_procedure_graph_drops_invisible_keeps_retired(with_pool, who):
             assert c["target_doc_id"] in VISIBLE[who] and c["target_dept_owner"] == OWNER[c["target_doc_id"]]
             assert c["target_title"] == TITLE[c["target_doc_id"]] and c["source_doc_id"] == item.source_doc_id
     forms = lambda item, key: [(s["doc_id"], s.get("required_form_id")) for s in item.meta[key]]
-    if who == "anonymous":  # 서식 T-RETIRED 는 폐기라 빠짐. 폐기 문서가 출처인 명제(T-RETIRED→T-EX)는 읽지 않음
-        assert forms(by_src["T-PUB"], "next_steps") == [("T-REV", None), ("T-RETIRED", None)]
+    if who == "system":  # 서식 T-HR 은 볼 수 없고 T-RETIRED 는 폐기라 빠짐. 폐기 문서가 출처인 명제(T-RETIRED→T-EX)는 읽지 않음
+        assert forms(by_src["T-PUB"], "next_steps") == [("T-ALL", None), ("T-REV", None), ("T-RETIRED", None)]
         assert by_src["T-PUB"].meta["conflicts"] == []  # T-HR 볼 수 없음, T-PENDING 현행 아님
-    if who == "system":
-        assert forms(by_src["T-PUB"], "next_steps")[0] == ("T-ALL", None)  # 서식 T-HR 볼 수 없음
     if who == "hr":
         assert forms(by_src["T-PUB"], "next_steps")[0] == ("T-ALL", "T-HR")
         assert [c["target_doc_id"] for c in by_src["T-PUB"].meta["conflicts"]] == ["T-HR"]
     if who == "admin":
-        assert "required_form_id" not in by_src["T-ALL"].meta["next_steps"][0]  # T-FIN 의 서식 XX-FIN-902 는 없는 문서
-        assert [c["target_doc_id"] for c in by_src["T-ALL"].meta["conflicts"]] == ["T-LGL", "T-REV"]  # 폐기·검수 대기 빠짐
+        assert [c["target_doc_id"] for c in by_src["T-ALL"].meta["conflicts"]] == ["T-REV"]  # 기본값에서 COMMON ADMIN 은 T-LGL 못 봄(12-31 사용자)
 
 
 @pytest.mark.parametrize("who", REQUESTERS)
 def test_graph_channel_adds_seed_and_only_visible_neighbors(with_pool, who):
     """셋째 목록 = 상위 문서(T-PUB) 자신, 그 뒤에 앞뒤 단계 중 볼 수 있는 현행 문서만(단계 순)."""
     res = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg(graph_seed_docs=1, result_top_n=100)).engine.retrieve(
-        RetrievalQuery("회사 소개", strategy="graph_hybrid", gate=Gate.READ), REQUESTERS[who], today=TODAY))
+        RetrievalQuery("회사 소개", strategy="graph_hybrid", gate=Gate.READ), default_reader(REQUESTERS[who]), today=TODAY))
     order = ["T-ALL", "T-ECO", "T-FIN", "T-REV", "T-BADPTR", "T-PENDING", "T-RETIRED", "NO-SUCH-DOC"]  # 단계 순(같은 단계는 ID 순)
-    expected = ["T-PUB", *(d for d in order if d in VISIBLE[who])]
+    expected = ["T-PUB", *(d for d in order if d in VISIBLE[who] and who not in PUBLIC_WHO)]  # 비로그인 · 승인 전은 T-ALL 에서 끊김
     ranked = sorted((c for c in res.chunks if c.graph_rank), key=lambda c: c.graph_rank)
     assert [c.doc.doc_id for c in ranked] == expected and res.trace.graph_hits == len(expected)
     assert {c.chunk_id for c in res.chunks} <= set(visible_chunks(VISIBLE[who]))
@@ -266,18 +269,18 @@ def test_graph_channel_adds_seed_and_only_visible_neighbors(with_pool, who):
 
 @pytest.mark.parametrize("who", REQUESTERS)
 def test_discoverable_hints_per_requester(with_pool, who):
-    """요청자가 볼 수 없는(열람 집합과 겹치지 않는) 공개 표시·현행·활성 팩 문서만, ACTIVE 비ADMIN 에게만.
+    """요청자가 볼 수 없는(열람 집합과 겹치지 않는) 공개 표시·현행·활성 팩 문서만, 승인된 사용자에게만.
     hr: T-FIN 만. hr 가 볼 수 없는 T-LGL-ECO(다른 팩)·T-LGL-OLD(폐기, 포인터 NULL)·T-LGL-BAD(포인터가 archived)는
     팩·현행 조건으로 빠짐. T-ECO·T-RETIRED·T-PUB 은 ALL_EMP·PUBLIC 이라 hr 가 볼 수 있는 열람 대상이어서 애초에 대상 아님."""
     hints = with_pool(lambda pool: build_pg_search(pool, FakeEmbedder(), cfg()).engine.discoverable_hints(
-        "인사 규정 문의", REQUESTERS[who], today=TODAY))
-    assert [h.doc_id for h in hints] == (["T-FIN"] if who == "hr" else [])
+        "인사 규정 문의", default_reader(REQUESTERS[who]), today=TODAY))
+    assert [h.doc_id for h in hints] == (["T-HR", "T-FIN"] if who == "admin" else ["T-FIN"] if who == "hr" else [])
 
 
 def test_discoverable_hints_order_limit_and_fields(with_pool):
     lgl = user("ACTIVE", "LGL")
     hints = lambda pool, n: build_pg_search(pool, FakeEmbedder(), cfg(discover_hint_limit=n)).engine.discoverable_hints(
-        "인사 규정 문의", lgl, today=TODAY)
+        "인사 규정 문의", default_reader(lgl), today=TODAY)
     three, one = with_pool(lambda pool: asyncio.gather(hints(pool, 3), hints(pool, 1)))
     assert three == [DiscoverHint("T-HR", "인사 규정", "인사·노무", "HR"), DiscoverHint("T-FIN", "재무 규정", "재무·회계·세무", "FIN")]
     assert one == three[:1]  # 겹친 토큰 수(2, 1) 순
@@ -305,11 +308,11 @@ def test_related_laws_current_versions_one_per_law_top3_same_for_everyone(with_p
         out = {}
         for who in ("anonymous", "hr", "admin"):
             res = await build_pg_search(pool, FakeEmbedder(), cfg()).engine.retrieve(
-                RetrievalQuery("출장비 정산 기준", with_laws=True, gate=Gate.READ), REQUESTERS[who], today=TODAY)
+                RetrievalQuery("출장비 정산 기준", with_laws=True, gate=Gate.READ), default_reader(REQUESTERS[who]), today=TODAY)
             out[who] = res
-        plain = await build_pg_search(pool, FakeEmbedder(), cfg()).engine.retrieve(RetrievalQuery("출장비 정산 기준", gate=Gate.READ), REQUESTERS["hr"], today=TODAY)
+        plain = await build_pg_search(pool, FakeEmbedder(), cfg()).engine.retrieve(RetrievalQuery("출장비 정산 기준", gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
         down = await build_pg_search(pool, FakeEmbedder(fail=RuntimeError("down")), cfg()).engine.retrieve(
-            RetrievalQuery("출장비 정산 기준", with_laws=True, gate=Gate.READ), REQUESTERS["hr"], today=TODAY)
+            RetrievalQuery("출장비 정산 기준", with_laws=True, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
         return out, plain, down
 
     out, plain, down = with_pool(run)
@@ -352,7 +355,7 @@ def test_law_versions_in_force_on_their_first_and_last_day(with_pool, query):
         kw = await laws.keyword(BOUNDARY_DAY, " ".join(tokenize_ko(query)), 100)
         vec = await laws.vector(BOUNDARY_DAY, fake_vec(query), 100)
         res = await build_pg_search(pool, FakeEmbedder(), cfg()).engine.retrieve(
-            RetrievalQuery(query, with_laws=True, gate=Gate.READ), REQUESTERS["anonymous"], today=BOUNDARY_DAY)
+            RetrievalQuery(query, with_laws=True, gate=Gate.READ), default_reader(REQUESTERS["anonymous"]), today=BOUNDARY_DAY)
         return kw, vec, res
 
     kw, vec, res = with_pool(run)
@@ -379,8 +382,8 @@ def test_unrelated_question_gets_no_related_laws(with_pool, embedder):
     관련 있는 질문은 그대로 나옴(임베딩이 없으면 키워드 일치 법령만)."""
     async def run(pool):
         eng = build_pg_search(pool, embedder, cfg()).engine
-        far = await eng.retrieve(RetrievalQuery("회사 근처 점심 맛집 추천해 줘", with_laws=True, gate=Gate.READ), REQUESTERS["hr"], today=TODAY)
-        near = await eng.retrieve(RetrievalQuery("출장비 정산 기준", with_laws=True, gate=Gate.READ), REQUESTERS["hr"], today=TODAY)
+        far = await eng.retrieve(RetrievalQuery("회사 근처 점심 맛집 추천해 줘", with_laws=True, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
+        near = await eng.retrieve(RetrievalQuery("출장비 정산 기준", with_laws=True, gate=Gate.READ), default_reader(REQUESTERS["hr"]), today=TODAY)
         return far, near
     far, near = with_pool(run)
     assert far.related_laws == []
@@ -403,7 +406,7 @@ def test_hierarchical_expansion_respects_acl_and_sets_vector_rank(with_pool, who
             result_top_n=100,
         )
         return await build_pg_search(pool, FakeEmbedder(), config).engine.retrieve(
-            RetrievalQuery(query, gate=Gate.READ), ctx, today=TODAY
+            RetrievalQuery(query, gate=Gate.READ), default_reader(ctx), today=TODAY
         )
 
     res = with_pool(run)

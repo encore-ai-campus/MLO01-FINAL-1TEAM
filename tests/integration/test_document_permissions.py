@@ -3,18 +3,21 @@
 저장한 규칙이 앱을 다시 시작하지 않고 다음 요청부터 먹는지(회사 나 · 다), 거부의 차례, 아무 규칙이나 넣어도 숨길 A급이 드러나지 않는지, 겹쳐 온 요청.
 """
 import asyncio
+import json
 import random
+from collections import Counter
 from contextlib import asynccontextmanager
 from uuid import UUID
 
 import asyncpg
+from company_rules import sees
 from fakes import settings_snapshot
 from integration_common import apply_increment
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from test_api_documents_admin import DOCS, _ctx, _make_app
-from test_api_rate_limits import HR, http, isolated_db, role_pool
-from test_api_settings import _base_app_env, _seed_base
-from test_document_rules_before import DOCUMENTS, LOGS, PEOPLE, PICKED, VERSIONS, Recorder, ask, seed, sign_in
+from test_api_rate_limits import FIN, HR, http, isolated_db, role_pool
+from test_api_settings import CHIEF_ID, _base_app_env, _seed_base
+from test_document_rules_before import DOCUMENTS, JOBS, LOGS, PEOPLE, PICKED, VERSIONS, Recorder, ask, requests, seed, sign_in
 
 from rag_api import main as api_main
 from rag_api.audit import later
@@ -27,8 +30,8 @@ ADMIN_ALL = {"who": {"roles": ["ADMIN"]}, "scope": "all", "actions": ACTIONS}
 COMPANY_NA = [ADMIN_ALL, {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"]}, "scope": "all", "actions": ["browse", "unpublish", "extend"]}]
 COMPANY_DA = [{"who": {"roles": ["ADMIN"]}, "scope": "all", "security_levels": ["C", "D"], "actions": [a for a in ACTIONS if a != "set_discoverable"]},
               {"who": {"roles": ["ADMIN"]}, "scope": "own_dept", "actions": ACTIONS}]
-WHO = {**PEOPLE, "emp_hr": _ctx(HR, "EMPLOYEE", "HR"), "picked": _ctx(PICKED, "EMPLOYEE", "HR"),
-       "admin_blank": _ctx(HR, "ADMIN", "  "), "picked_blank": _ctx(PICKED, "EMPLOYEE", None)}
+WHO = {**PEOPLE, "company_admin": _ctx(CHIEF_ID, "COMPANY_ADMIN", "FIN"), "emp_hr": _ctx(HR, "EMPLOYEE", "HR"), "picked": _ctx(PICKED, "EMPLOYEE", "HR"),
+       "fin_moved": _ctx(FIN, "EMPLOYEE", "HR"), "lgl": _ctx(HR, "DEPT_MANAGER", "LGL"), "admin_blank": _ctx(HR, "ADMIN", "  "), "picked_blank": _ctx(PICKED, "EMPLOYEE", None)}
 WAS_GRADE_A = UUID(int=3002)  # 지금 B급인 `R-CLOSED` 의, A급이던 보관 판
 WHY = {"json": {"reason": "규칙 시험"}}
 
@@ -44,6 +47,7 @@ async def seeded():
         await apply_increment(db.owner, "20261209_01_review_task_update_grant")
         await apply_increment(db.owner, "20261209_02_pipeline_job_result_select_grant")
         await seed(db.owner)
+        await db.owner.execute("INSERT INTO user_account (user_id, login_id, name, dept_code, role, status) VALUES ($1, 'chief_set', '대표이사', 'FIN', 'company_admin', 'active') ON CONFLICT (user_id) DO NOTHING", CHIEF_ID)
         yield db
 
 
@@ -59,7 +63,7 @@ async def running_app(db, monkeypatch):
 
 
 async def save(client, key: str, value: dict, version: int) -> None:
-    r = await client.put(f"{POLICIES}/{key}", headers={"x-actor": "admin"}, json={"version": version, "value": value, "reason": "규칙 시험"})
+    r = await client.put(f"{POLICIES}/{key}", headers={"x-actor": "company_admin"}, json={"version": version, "value": value, "reason": "규칙 시험"})
     assert (r.status_code, r.json().get("sync_details", {}).get("app")) == (200, "synced"), r.text
 
 
@@ -68,7 +72,7 @@ async def denials(owner) -> list[tuple]:
     await later.drain()
     rows = await owner.fetch("SELECT log_id, detail_json ->> 'doc_id' AS doc, detail_json ->> 'via' AS via, detail_json ->> 'reason' AS reason"
                              " FROM auth_audit_log WHERE action = 'acl_denied' ORDER BY created_at")
-    assert all(r["reason"] == "grade_a_denied" for r in rows)
+    assert all(r["reason"] in ("grade_a_denied", "dept_forbidden") for r in rows)
     seen = denials.__dict__.setdefault("seen", set())
     new = [(r["doc"], r["via"]) for r in rows if r["log_id"] not in seen]
     seen.update(r["log_id"] for r in rows)
@@ -94,11 +98,11 @@ def test_company_na_gives_unpublishing_to_hr_employees_without_a_restart(monkeyp
         async with seeded() as db, running_app(db, monkeypatch) as client:
             call = Caller(client)
             assert (await call.list("emp_hr"), await call.code("emp_hr", "/R-C/unpublish", **WHY)) == (403, 403)
-            assert await call.list("fin") == sorted(d[0] for d in DOCUMENTS if d[1] == "FIN")
+            assert await call.list("fin") == sorted(d[0] for d in DOCUMENTS if d[1] == "FIN" and d[0] != "R-A-OUT")  # 소관이어도 인사팀만 읽는 문서는 안 보임(19차 39줄)
             await save(client, "document_permissions", {"rules": COMPANY_NA}, 0)
 
-            everything_but_outside_a = sorted(d[0] for d in DOCUMENTS if d[0] != "R-A-IN")
-            assert await call.list("emp_hr") == everything_but_outside_a
+            what_hr_reads = sorted(d[0] for d in DOCUMENTS if d[3] != "A" and {"HR", "ALL_EMP"} & set(d[4]))  # 인사팀만 읽는 A급(R-A-OUT)도 사원에게는 안 보임
+            assert await call.list("emp_hr") == what_hr_reads
             detail = (await client.get(f"{DOCS}/R-C", headers={"x-actor": "emp_hr"})).json()
             assert detail["allowed_actions"] == ["browse", "unpublish", "extend"] and detail["restore_job"] is not None
             context = (await client.get("/api/v1/ui/context", headers={"x-actor": "emp_hr"})).json()["workflow_capabilities"]
@@ -106,6 +110,8 @@ def test_company_na_gives_unpublishing_to_hr_employees_without_a_restart(monkeyp
             assert await denials(db.owner) == []
             assert await call.code("emp_hr", "/R-A-IN") == 404 and await denials(db.owner) == [("R-A-IN", "review")]
             assert await call.code("emp_hr", "/R-A-IN/unpublish", **WHY) == 404 and await denials(db.owner) == [("R-A-IN", "manage")]
+            assert (await call.code("emp_hr", "/R-SELF"), await call.code("emp_hr", "/R-SELF/unpublish", **WHY)) == (404, 404)  # 재무팀만 읽는 B급도
+            assert await denials(db.owner) == [("R-SELF", "review"), ("R-SELF", "manage")]
             assert await call.code("emp_hr", "/R-C/expire", **WHY) == 403
             assert await call.code("emp_hr", f"/R-C/versions/{VERSIONS['R-C', 'v1.2']}/diff") == 403  # 본문은 안 열림
             assert await call.code("emp_hr", "/R-C/unpublish", **WHY) == 200
@@ -129,7 +135,7 @@ def test_company_da_keeps_other_departments_grade_b_from_the_admin(monkeypatch):
             assert await call.list("admin") == sorted(d[0] for d in DOCUMENTS)
             await save(client, "document_permissions", {"rules": COMPANY_DA}, 0)
             assert await call.list("admin") == ["R-BROKEN", "R-C"]
-            assert (await call.code("admin", "/R-SELF"), await call.code("admin", "/R-B")) == (200, 404)  # 검수에 남아 있어 대기 판이 있는 B급이 보임
+            assert (await call.code("admin", "/R-SELF"), await call.code("admin", "/R-B")) == (404, 404)  # 기본값에서 ADMIN 은 다른 부서 B급 못 봄(12-31 사용자)
 
             review = DEFAULT_WORKFLOW_POLICY.model_dump(mode="json")
             review["review"] |= {"roles": {}, "designated_reviewers": [
@@ -139,8 +145,9 @@ def test_company_da_keeps_other_departments_grade_b_from_the_admin(monkeypatch):
             assert await call.list("admin", "review") == []
             assert await call.code("admin", "/R-SELF/unpublish", **WHY) == 404
             assert (await call.list("fin"), await call.list("fin", "review"), await call.code("fin", "/R-C")) == (403, 403, 403)
-            assert (await call.list("picked"), await call.list("picked", "review")) == (403, ["R-A-OUT", "R-C", "R-SELF"])
-            assert await call.code("picked", f"/R-SELF/versions/{VERSIONS['R-SELF', 'v1.0']}/diff") == 200
+            assert (await call.list("picked"), await call.list("picked", "review")) == (403, ["R-C"])  # 지정 검수자도 재무팀만 읽는 문서는 못 봄
+            assert await call.code("picked", f"/R-SELF/versions/{VERSIONS['R-SELF', 'v1.0']}/diff") == 404
+            assert await call.code("picked", f"/R-C/versions/{VERSIONS['R-C', 'v1.2']}/diff") == 200
 
     asyncio.run(run())
 
@@ -266,17 +273,17 @@ def test_changing_who_reads_needs_every_action_and_refuses_in_order():
             assert await acl("R-C", dept_owner="HR") == no_role and await acl("R-C", **b_fin, dept_owner="HR") == no_role
             sealed = (403, "ROLE_REQUIRED", ["acl"])
             assert await acl("R-C", **a_fin) == sealed and await acl("R-A-IN", **b_fin) == sealed  # A급으로도, A급에서도
-            assert await acl("R-A-OUT", **b_fin) == sealed  # 못 읽어도 소관 부서 관리자에게는 목록에 보이는 문서
+            assert await acl("R-A-OUT", **b_fin) == (404, "NOT_FOUND", ["acl"])  # 소관이어도 못 읽는 문서
             call.rules([{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "all", "actions": ["update_acl"]}])
             assert outcome(await call("hr", "PATCH", "/R-A-IN/acl", {"reason": "규칙 시험", **b_fin})) == (404, "NOT_FOUND", ["acl"])
             call.rules([ADMIN_ALL])
             assert outcome(await call("admin", "PATCH", "/R-C/acl", {"reason": "규칙 시험", **a_fin})) == (200, None, [])
 
-            # 등급은 그대로 두고 허용 부서만 더하는 것도 스스로 본문을 여는 길이라, 소관 변경만으로는 안 됨
+            # 등급은 그대로 두고 허용 부서만 더하는 것도 본문을 여는 일이라, 소관 변경만으로는 안 됨
             hr_reads = {"security_level": "B", "allowed_depts": ["FIN", "HR"], "reason": "규칙 시험"}
             for action, want in (("change_owner", no_role), ("update_acl", (200, None, []))):
-                call.rules([{"who": {"roles": ["EMPLOYEE"], "depts": ["HR"]}, "scope": "all", "actions": [action]}])
-                assert outcome(await call("emp_hr", "PATCH", "/R-SELF/acl", hr_reads)) == want
+                call.rules([{"who": {"roles": ["EMPLOYEE"], "depts": ["FIN"]}, "scope": "all", "actions": [action]}])
+                assert outcome(await call("emp", "PATCH", "/R-SELF/acl", hr_reads)) == want
 
             async def back(log_id, doc: str = "R-SELF"):
                 return outcome(await call("fin", "POST", f"/{doc}/acl/rollback", {"log_id": str(log_id), "reason": "규칙 시험"}))
@@ -305,9 +312,9 @@ def test_a_person_without_a_department_works_with_the_rules_that_do_not_need_it(
             call.rules([ADMIN_ALL], {"roles": own})
             assert await seen("picked_blank", "review") == 503  # 쓸 수 있는 규칙이 없음
             call.rules([ADMIN_ALL], {"roles": own, "designated_reviewers": [
-                {"user_id": str(PICKED), "dept_codes": ["FIN"], "doc_types": ["ojt_guide"], "can_approve": True, "can_reject": True}]})
-            assert await seen("picked_blank", "review") == ["R-SELF"]
-            assert (await call("picked_blank", "GET", f"/R-SELF/versions/{VERSIONS['R-SELF', 'v1.0']}/diff"))["status"] == 200
+                {"user_id": str(PICKED), "dept_codes": ["FIN"], "doc_types": ["ojt_guide", "official_policy"], "can_approve": True, "can_reject": True}]})
+            assert await seen("picked_blank", "review") == ["R-C"]  # 부서가 없어도 전 직원이 읽는 문서는 검수함
+            assert (await call("picked_blank", "GET", f"/R-C/versions/{VERSIONS['R-C', 'v1.2']}/diff"))["status"] == 200
 
     asyncio.run(run())
 
@@ -337,7 +344,7 @@ def test_what_a_person_without_a_department_can_change_is_also_listed():
             call.rules(default)
             assert await seen("no_dept") == 503 and set(await unpublished("no_dept")) == {503}
             call.rules(default, {"designated_reviewers": picked, "roles": {"DEPT_MANAGER": {"scope": "own_dept", **every}}})
-            assert "R-SELF" in await seen("no_dept", "review") and set(await unpublished("no_dept")) == {503}  # 바꾸는 요청은 관리 규칙만 봄
+            assert await seen("no_dept", "review") == {"R-C"} and set(await unpublished("no_dept")) == {503}  # 바꾸는 요청은 관리 규칙만 봄
 
     asyncio.run(run())
 
@@ -352,9 +359,10 @@ def test_the_review_list_holds_only_versions_whose_changes_open():
             try:
                 call = Tries(conn)
                 for kinds, opens_it in ((["ojt_guide"], False), (["official_policy"], False), (["ojt_guide", "official_policy"], True)):
-                    call.rules([ADMIN_ALL], {"roles": {"ADMIN": {"scope": "all", "doc_types": kinds, "can_approve": True, "can_reject": True}}})
-                    listed = (await call("admin", "GET", "?view=review"))["body"]["documents"]
-                    diff = await call("admin", "GET", f"/R-SELF/versions/{VERSIONS['R-SELF', 'v1.0']}/diff")
+                    call.rules([{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "all", "actions": ACTIONS}],
+                               {"roles": {"DEPT_MANAGER": {"scope": "all", "doc_types": kinds, "can_approve": True, "can_reject": True}}})
+                    listed = (await call("fin", "GET", "?view=review"))["body"]["documents"]
+                    diff = await call("fin", "GET", f"/R-SELF/versions/{VERSIONS['R-SELF', 'v1.0']}/diff")
                     assert ("R-SELF" in [d["doc_id"] for d in listed], diff["status"]) == (opens_it, 200 if opens_it else 403), kinds
             finally:
                 await conn.close()
@@ -386,10 +394,12 @@ def test_restoring_opens_to_managers_unless_the_document_becomes_grade_a():
             assert await restore("fin", "R-A-IN") == (202, None, [])  # 이미 A급인 자기 부서 문서
             assert await restore("fin", "R-A-OUT") == (404, "NOT_FOUND", ["rollback"])
             assert await restore("hr", "R-B") == (403, "ROLE_REQUIRED", ["rollback"])  # B급이 A급이던 판으로
-            assert await restore("admin_hr", "R-B") == (202, None, []) and await restore("admin", "R-B") == (404, "NOT_FOUND", ["rollback"])
+            assert await restore("admin_hr", "R-B") == (404, "NOT_FOUND", ["rollback"]) and await restore("admin", "R-B") == (404, "NOT_FOUND", ["rollback"])
+            assert await restore("company_admin", "R-B") == (202, None, [])
             assert await restore("hr", "R-CLOSED", "reactivate") == (202, None, [])
             assert await restore("hr", "R-CLOSED", "reactivate", WAS_GRADE_A) == (403, "ROLE_REQUIRED", ["reactivate"])
-            assert await restore("admin_hr", "R-CLOSED", "reactivate", WAS_GRADE_A) == (202, None, [])
+            assert await restore("admin_hr", "R-CLOSED", "reactivate", WAS_GRADE_A) == (404, "NOT_FOUND", ["reactivate"])
+            assert await restore("company_admin", "R-CLOSED", "reactivate", WAS_GRADE_A) == (202, None, [])
             call.rules([{"who": {"roles": ["DEPT_MANAGER"]}, "scope": "own_dept", "actions": ["reactivate"], "security_levels": ["C", "D"]}])
             assert await restore("hr", "R-CLOSED", "reactivate") == (404, "NOT_FOUND", [])
 
@@ -410,20 +420,68 @@ def opens(rules: list[dict], ctx, owner: str, kind: str, level: str, action: str
                and kind in r["doc_types"] and level in r["security_levels"] and (action is None or action in r["actions"]) for r in rules)
 
 
+def asked_for(seen: dict, doc: str) -> str:
+    """그 요청이 DB 에 물은 것. 응답 뒤의 감사는 빼고, 없는 번호는 `doc` 으로 바꿔 견줌."""
+    return json.dumps([call for call in seen["sql"] if not call[0].startswith("INSERT INTO auth_audit_log")], ensure_ascii=False, default=str).replace("R-NONE", doc)
+
+
+def test_a_number_that_opens_nothing_leaves_a_line_only_when_the_document_may_not_be_seen():
+    """문서 번호를 받는 관리의 길 모두. 볼 수 없는 문서(소관이든 아니든) · 볼 수 있지만 소관이 아닌 문서 · 없는 문서의 답과 DB 에 묻는 것이 같고,
+    볼 수 없는 문서만 감사에 남음(서비스 기획서 v2.0 46줄)."""
+    async def run():
+        ways, counted = {name.split(" ", 1)[1] for name, *_ in requests() if name.startswith("R-C ")}, Counter()
+        async with tries() as (call, _):
+            for actor in ("fin", "hr", "hr_extra_fin", "picked", "fin_moved"):  # 끝은 올린 문서를 이제 못 보는 사람(바뀐 글 받기)
+                ctx = WHO[actor]
+                for doc, owner, _, level, depts, _ in DOCUMENTS:
+                    seen = sees(ctx, level, depts)
+                    if seen and owner == ctx.dept_code:
+                        continue
+                    for name, method, path, kw in requests():
+                        if not name.startswith(f"{doc} "):
+                            continue
+                        got, none = [await ask(call.app, call.recorder, actor, method, path.replace(doc, number), kw) for number in (doc, "R-NONE")]
+                        where = (actor, name, got["status"], got["audit"])
+                        assert (got["status"], got["body"], asked_for(got, doc)) == (none["status"], none["body"], asked_for(none, doc)), where
+                        denied = [(d["doc_id"], d["reason"]) for a, _, d in got["audit"] if a == "acl_denied"]
+                        assert none["audit"] == [] and denied == ([] if seen or none["status"] != 404 else [(doc, "grade_a_denied" if level == "A" else "dept_forbidden")]), where
+                        counted["볼 수 없음" if denied else "볼 수 있음", owner == ctx.dept_code] += none["status"] == 404
+        assert len(ways) >= 16 and min(counted[key] for key in (("볼 수 없음", True), ("볼 수 없음", False), ("볼 수 있음", False))) >= 10, counted
+
+    asyncio.run(run())
+
+
+def test_a_restore_job_of_a_document_one_may_not_see_is_recorded_too():
+    async def run():
+        async with tries() as (call, _):
+            jobs = {name: f"/restore-jobs/{job}" for name, job in JOBS.items()} | {"없음": f"/restore-jobs/{UUID(int=9)}"}
+            async def opened(actor: str) -> dict:
+                got = {name: await call(actor, "GET", path) for name, path in jobs.items()}
+                assert len({(json.dumps(g["body"]), len([c for c in g["sql"] if "auth_audit_log" not in c[0]])) for g in got.values() if g["status"] == 404}) == 1
+                return {name: (g["status"], [(d["doc_id"], d["via"], d["reason"]) for _, _, d in g["audit"]]) for name, g in got.items()}
+            assert await opened("fin") == {  # R-A-OUT 은 소관이지만 인사팀만 읽는 A급, R-B 는 소관이 아니지만 읽을 수 있음
+                "job-approve": (200, []), "job-rollback": (404, [("R-A-OUT", "review", "grade_a_denied")]), "job-done": (404, []), "없음": (404, [])}
+            call.rules(manager("extend"), {"roles": {}})
+            assert await opened("lgl") == {
+                "job-approve": (404, []), "job-rollback": (404, [("R-A-OUT", "review", "grade_a_denied")]), "job-done": (404, [("R-B", "review", "dept_forbidden")]), "없음": (404, [])}
+
+    asyncio.run(run())
+
+
 def test_no_rule_reveals_or_changes_a_protected_document():
     """무작위 규칙 40벌: 숨길 문서는 없는 문서와 똑같이 답하고, 목록과 상세가 같고, A급은 감사 없이 막히지도 전사 관리자 밖에서 바뀌지도 않음."""
     async def run():
         rnd, hidden, sealed, listed_all = random.Random(26), 0, 0, 0
         async with tries() as (call, _):
             for _ in range(40):
-                rules, actor = some_rules(rnd), rnd.choice(sorted(set(WHO) - {"no_dept", "picked"}))
+                rules, actor = some_rules(rnd), rnd.choice(sorted(set(WHO) - {"no_dept", "picked", "company_admin"}))
                 ctx = WHO[actor]
                 call.rules(rules, {"roles": {}})  # 검수로 보이는 문서를 빼고 견줌
                 seen = await call(actor, "GET", "", None)
                 listed = {d["doc_id"] for d in seen["body"]["documents"]} if seen["status"] == 200 else set()
                 listed_all += len(listed)
                 for doc, owner, kind, level, depts, versions in DOCUMENTS:
-                    outside = level == "A" and not {ctx.dept_code, *ctx.extra_depts} & set(depts)
+                    outside = not sees(ctx, level, depts)
                     requests = (("GET", "", None), ("POST", "/unpublish", {"reason": "규칙 시험"}), ("POST", "/abandon", {"reason": "규칙 시험"}), ("POST", "/verify", None),
                                 ("PATCH", "/acl", {"dept_owner": "HR" if owner == "FIN" else "FIN", "reason": "규칙 시험"}),
                                 ("PATCH", "/acl", {"security_level": "B" if level == "A" else "A", "allowed_depts": [owner], "reason": "규칙 시험"}),
@@ -436,9 +494,8 @@ def test_no_rule_reveals_or_changes_a_protected_document():
                             assert (got["status"] == 200) == (doc in listed), where
                         if doc not in listed:
                             assert (got["status"], got["body"]) == (none["status"], none["body"]), where
-                        if doc not in listed and none["status"] == 404 and outside and opens(rules, ctx, owner, kind, level):
-                            assert len(denied) == 1, where
-                            hidden += 1
+                            assert len(denied) == (none["status"] == 404 and outside), where  # 규칙이 닿지 않는 문서여도 볼 수 없으면 남김
+                            hidden += len(denied)
                         if path == "/acl" and ctx.role != "ADMIN" and "A" in (level, body.get("security_level")):
                             assert got["status"] != 200, where
                             wanted = "update_acl" if "security_level" in body else "change_owner"

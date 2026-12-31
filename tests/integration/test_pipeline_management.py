@@ -9,13 +9,15 @@ from uuid import UUID, uuid4
 import asyncpg
 import httpx
 import pytest
-from integration_common import apply_increment
+from company_rules import MANAGER_PUBLISHES
+from integration_common import apply_increment, intake_basis
 from openapi_check import check
-from test_api_rate_limits import FIN, isolated_db, role_pool, user
+from test_api_rate_limits import FIN, HR, isolated_db, role_pool, user
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_worker import CountingEmbedder, doc
 from fakes import real_tokenizer_path
 
+from rag_api.feedback import detail
 from rag_pipeline import document_archive as archives, worker
 from rag_pipeline.intake_store import Job, PgIntake, Reservation
 from rag_pipeline.main import create_app
@@ -28,6 +30,7 @@ from rag_pipeline.storage import (
     check_store,
 )
 from rag_shared.auth_context import get_auth_context
+from rag_shared.chunking import version_chunks
 from rag_shared.current_version import today_kst
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.version_header import split_header
@@ -65,6 +68,8 @@ async def buckets(s3, raw):
 async def prepare(owner):
     await owner.execute(GRANTS)
     await apply_increment(owner, "20261208_02_document_archive_pin")
+    await owner.execute("INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_review_permissions', $1::jsonb)"
+                        " ON CONFLICT (setting_key) DO NOTHING", MANAGER_PUBLISHES.model_dump_json())
 
 
 async def one(worker_instance, pool):
@@ -73,14 +78,15 @@ async def one(worker_instance, pool):
         assert await worker_instance.run_once(conn)
 
 
-async def upload(pool, s3, raw, text, doc_id=DOC):
+async def upload(pool, s3, raw, text, doc_id=DOC, uploader=FIN):
     intake = PgIntake(pool)
     data = text.encode()
-    j = Job(str(uuid4()), str(FIN), doc_id, f"s3://{raw}/{doc_id}.md", None,
+    j = Job(str(uuid4()), str(uploader), doc_id, f"s3://{raw}/{doc_id}.md", None,
             hashlib.sha256(data).hexdigest(), str(uuid4()), trace_id="adm-fixture")
+    basis = await intake_basis(pool, uploader, doc_id)
     async with intake.upload_session(j.job_id) as session:
         await session.reserve(j.job_id, doc_id, uploader=j.uploader, new_doc=False, trace_id=j.trace_id,
-                              reservation=Reservation(j.intake_id, "official_policy", []))
+                              reservation=Reservation(j.intake_id, "official_policy", [], **basis))
         await session.prepare_put(j.job_id, j.sha256, len(data))
         result = await asyncio.to_thread(s3.put_object, Bucket=raw, Key=f"{doc_id}.md", Body=data)
         j.object_version = result["VersionId"]
@@ -151,6 +157,11 @@ async def hidden_restore(pool, job_id):
 
 async def archived_fixture(owner, pool, s3, raw, bucket, tok):
     """7개 판(v1.0~v1.6)을 게시하고 v1.0만 3년 경과·최근 5판 밖으로 만들어 S3 보관 고정한다."""
+    await owner.execute(
+        "INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_review_permissions', $1::jsonb)"
+        " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
+        MANAGER_PUBLISHES.model_dump_json(),
+    )
     archive_store = S3ArchiveStore(s3, bucket)
     task = worker.Worker(pool, S3OriginalStore(s3, raw), CountingEmbedder(), tok, archive_store=archive_store)
     originals = {}
@@ -220,6 +231,9 @@ def test_real_archive_purge_rollback_and_reactivate(tokenizer):
                 low_row["chunk_archive_sha256"],
             )
             assert archives.archive_chunks(original_blob, low, DOC, "v1.0") == originals[low]
+            # 지금 규칙으로 다시 쪼갠 것이 워커가 보관한 것과 같은지는 SHA-256 으로(신고 상세의 정리된 근거)
+            cut = version_chunks(low_row, tokenizer)
+            assert cut and detail._archive_sha256(low_row, cut) == low_row["chunk_archive_sha256"]
             assert await batch.fetchval(PURGE, DOC) == len(originals[low])
             assert not await chunks(owner, low)
             assert await history_chunks(owner, mid) == originals[mid]
@@ -505,7 +519,7 @@ def test_internal_pending_stage_keeps_proposal_and_excludes_edges(tokenizer, exi
                 assert await history_chunks(owner, vid)
 
             manual = await upload(pool, s3, raw, doc(DOC, dept=current["dept_owner"], start="2022-01-01",
-                                                    body="## 제1조\n수동 검토 종결"))
+                                                    body="## 제1조\n수동 검토 종결"), uploader=FIN if existing else HR)
             await one(task, pool)
             published = await outcome(owner, UUID(manual.job_id))
             assert (published["outcome"], published["result_code"]) == ("done", None)
@@ -707,7 +721,7 @@ def test_reactivate_expiration_is_checked_again_under_lock(tokenizer, monkeypatc
         asyncio.run(go(*fixture))
 
 
-@pytest.mark.parametrize("quarterly", ["none", "legacy", "separate", "closed", "already_closed"])
+@pytest.mark.parametrize("quarterly", ["none", "flag_only", "separate", "closed", "already_closed"])
 def test_review_flags_follow_pending_and_publication_transactions(tokenizer, quarterly):
     async def go(s3, raw):
         async with isolated_db() as db, role_pool(db, "rag_pipeline", max_size=2) as pool:
@@ -718,14 +732,14 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
             await one(task, pool)
             first_row = await outcome(owner, UUID(first_job.job_id))
             assert (first_row["outcome"], first_row["result_code"]) == ("done", None)
-            legacy = quarterly != "none"
+            flagged = quarterly != "none"
             await owner.execute("""
                 UPDATE document SET classification_method='auto_dict_rule', is_admin_review_needed=$2,
                     review_reason=$3 WHERE doc_id=$1
-            """, DOC, legacy, "quarterly_overdue" if legacy else None)
+            """, DOC, flagged, "quarterly_overdue" if flagged else None)
             existing_task = None
             existing_status = "approved" if quarterly == "already_closed" else "pending"
-            if quarterly in ("separate", "already_closed"):
+            if quarterly in ("separate", "closed", "already_closed"):  # flag_only: 할 일 없이 표시만 있으면 표시가 꺼짐
                 existing_task = await owner.fetchval("""
                     INSERT INTO review_task (task_type,target_type,target_id,status)
                     VALUES ('quarterly_overdue','document',$1,$2) RETURNING task_id
@@ -755,8 +769,8 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
                 assert await owner.fetchval("""
                     SELECT count(*) FROM review_task WHERE task_type='quarterly_overdue' AND target_type='document'
                       AND target_id=$1 AND status='pending'
-                """, DOC) == int(quarterly in ("legacy", "separate", "closed"))
-                if existing_task:
+                """, DOC) == int(quarterly in ("separate", "closed"))
+                if existing_task and quarterly != "closed":
                     assert await owner.fetchval("SELECT status FROM review_task WHERE task_id=$1", existing_task) == existing_status
 
             if quarterly == "closed":
@@ -788,7 +802,7 @@ def test_review_flags_follow_pending_and_publication_transactions(tokenizer, qua
             await one(task, pool)
             published = await outcome(owner, UUID(normal.job_id))
             assert (published["outcome"], published["result_code"]) == ("done", None)
-            open_quarterly = quarterly in ("legacy", "separate")
+            open_quarterly = quarterly == "separate"
             assert tuple((await owner.fetchrow(flag_query, DOC)).values()) == (
                 open_quarterly, "quarterly_overdue" if open_quarterly else None, published["version_id"])
             after = dict(await owner.fetchrow(doc_query, DOC))

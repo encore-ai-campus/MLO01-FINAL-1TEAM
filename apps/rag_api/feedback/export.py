@@ -21,7 +21,7 @@ from rag_shared.policy.protection import withheld
 from rag_shared.sql import Sql, render
 
 EXPORT_SQL = """
-SELECT f.feedback_id, f.created_at, f.feedback_type, f.dept_code, f.knowledge_pack, f.query_text, f.cited_chunk_ids
+SELECT f.feedback_id, f.created_at, f.feedback_type, f.dept_code, f.knowledge_pack, f.query_text, f.cited_chunk_ids, f.cited_version_ids
 FROM answer_feedback f
 WHERE {where} AND f.is_golden_candidate
 ORDER BY f.golden_candidate_at, f.created_at, f.feedback_id
@@ -31,7 +31,7 @@ CSV_HEADER = tuple(GoldenCase.model_fields)
 
 def exportable(cited: list, levels: Collection[str]) -> bool:
     shared = {level for level in levels if not withheld(level)}  # A 는 규칙 ① 로 늘 뺌(설정 검증과 이중)
-    return bool(cited) and all(judgment.state == "visible" and set(judgment.levels) <= shared for *_, judgment in cited)
+    return bool(cited) and all(judgment.state == "visible" and set() < set(judgment.levels) <= shared for *_, judgment in cited)  # 등급을 모르면(빈 값) 내보내지 않음
 
 
 def golden_case(row, cited: list) -> GoldenCase:
@@ -69,10 +69,10 @@ async def golden_cases(pool, caller: Caller, query: GoldenExportQuery) -> list[G
         await audit.record_new_action(conn, "golden_export", ctx.user_id, detail, caller.ip)
         sql, args = render(EXPORT_SQL, where=_window(await review.review_scope(conn, ctx, "all"), *period))
         rows = await conn.fetch(sql, *args)
-        judged = await review.judge_citations(conn, ctx, rows, at)
+        judged = await review.judge_citations(conn, caller.who, rows, at)
     cases = []
     for row in rows:
-        cited = review.cited_of(row, judged)
+        cited = review.golden_evidence(review.cited_of(row, judged))
         if exportable(cited, caller.policy.golden_export_levels):
             cases.append(golden_case(row, cited))
     return cases

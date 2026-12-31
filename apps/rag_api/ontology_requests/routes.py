@@ -15,7 +15,8 @@ from rag_api.contracts.ontology_candidates import CandidateResponse
 from rag_api.ontology_requests import service
 from rag_api.ontology_requests.contracts import ChangeRequest, MineQuery, MineResponse, RequestableConceptList
 from rag_shared.errors import ApiError, error_responses
-from rag_shared.policy_settings import request_policy
+from rag_shared.policy.who import has_role
+from rag_shared.policy_settings import request_policy, request_reader
 
 
 async def require_enabled(request: Request) -> None:
@@ -25,7 +26,7 @@ async def require_enabled(request: Request) -> None:
 
 
 async def require_requester(request: Request, ctx: Annotated[AuthContext, Depends(require_trusted_active)]) -> AuthContext:
-    if ctx.role not in request_policy(request, "ontology_policy").change_requests.roles:
+    if not has_role(ctx, request_policy(request, "ontology_policy").change_requests.roles):
         raise ApiError(403, "ROLE_REQUIRED", "사전 변경 요청 권한이 필요합니다.")
     if not isinstance(ctx.dept_code, str) or not ctx.dept_code.strip():
         raise ApiError(503, "SERVICE_UNAVAILABLE", "요청자의 주 부서를 확인하지 못했습니다.")
@@ -52,10 +53,10 @@ async def submit_change_request(request: Request, body: Annotated[ChangeRequest,
 @router.get(REQUESTS + "/mine", summary="내 사전 변경 요청",
             responses={200: {"headers": _PRIVATE_NO_STORE_HEADERS}, **error_responses(_READ)})
 async def my_change_requests(request: Request, query: Annotated[MineQuery, Query()], ctx: Requester) -> MineResponse:
-    return await service.mine(request.app.state.pool, query, ctx, trace_id(request))
+    return await service.mine(request.app.state.pool, query, request_reader(request, ctx), trace_id(request))
 
 
 @router.get(REQUESTS + "/concepts", summary="변경 요청할 수 있는 개념",
             responses={200: {"headers": _PRIVATE_NO_STORE_HEADERS}, **error_responses(_READ)})
 async def requestable_concepts(request: Request, ctx: Requester) -> RequestableConceptList:
-    return await service.concepts(request.app.state.pool, ctx, trace_id(request))
+    return await service.concepts(request.app.state.pool, request_reader(request, ctx), trace_id(request))

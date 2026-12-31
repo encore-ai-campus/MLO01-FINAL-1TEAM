@@ -8,7 +8,7 @@ from typing import Annotated
 from pydantic import StrictBool, StringConstraints, model_validator
 
 from rag_shared.laws import LAW_ID
-from rag_shared.policy.permission import PolicyModel, check_unique
+from rag_shared.policy.who import PolicyModel, check_unique
 
 LawId = Annotated[str, StringConstraints(strict=True, pattern=rf"^{LAW_ID}$")]  # 법령 `001872`, 행정규칙 `ADM-21828`
 

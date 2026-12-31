@@ -22,7 +22,7 @@ REQUESTERS = {  # 이름 → (시드 계정 이메일, 볼 수 있는 현행 문
     "anonymous": (None, PUBLIC), "pending": (LOGIN["pending"], PUBLIC),
     "hr": (LOGIN["hr"], ALL_EMP | {"T-HR", "T-HR-SAL"}), "fin": (LOGIN["fin"], ALL_EMP | {"T-FIN"}),
     "pln_sls": (LOGIN["pln"], ALL_EMP | {"T-LGL"}),
-    "admin": (LOGIN["admin"], ALL_EMP | {"T-HR", "T-HR-SAL", "T-FIN", "T-LGL"}),
+    "admin": (LOGIN["admin"], ALL_EMP),
 }
 
 
@@ -87,7 +87,7 @@ def test_benchmark_reference_is_listed_as_a_reference_only_when_asked(api):
     ("fin", ["HR"], "인사 규정", ["T-HR"]),       # ACTIVE 비ADMIN·0건 → 볼 수 없는 존재 공개 문서
     ("hr", ["FIN"], "재무 규정", ["T-FIN"]),
     ("fin", [], "인사 규정", ["T-HR"]),          # 결과가 있어도 안내(7차 회신 2.3절)
-    ("admin", ["CX"], "인사 규정", []),          # ADMIN 은 안내 대상 아님
+    ("admin", ["CX"], "인사 규정", ["T-HR", "T-FIN"]),          # 기본값에서 COMMON ADMIN 도 HR · FIN 전용 B급은 못 봄 → 존재 공개 안내(12-31 사용자)
     ("anonymous", ["HR"], "인사 규정", []),      # 비로그인·승인 전도 아님
     ("pending", ["HR"], "인사 규정", [])])
 def test_discoverable_notice_only_for_active_non_admin(api, who, dept_filter, query, notices):
@@ -100,7 +100,7 @@ def test_discoverable_notice_only_for_active_non_admin(api, who, dept_filter, qu
         assert [n["title"] for n in r["notices"]] == [{"T-HR": "인사 규정", "T-FIN": "재무 규정"}[d] for d in notices]
         for n in r["notices"]:
             assert n == {"kind": "discoverable", "title": n["title"], "dept_owner": n["dept_owner"],
-                         "dept_name": names[n["dept_owner"]], "text": COOPERATION_REQUEST.format(dept_name=names[n["dept_owner"]])}
+                         "dept_name": names[n["dept_owner"]], "text": COOPERATION_REQUEST.format(dept_name=names[n["dept_owner"]], dept_owner=n["dept_owner"])}
     api(run)
 
 
@@ -131,14 +131,14 @@ def test_term_card_owners_are_grouped_by_actual_departments(api):
 
     async def run(client, conn):
         ids = [cid for cid, _ in rows]
-        admin = LOGIN["admin"]
-        previous = await conn.fetchval("SELECT extra_depts FROM user_account WHERE login_id = $1", admin)
+        manager = LOGIN["inf"]
+        previous = await conn.fetchval("SELECT extra_depts FROM user_account WHERE login_id = $1", manager)
         try:
             await conn.executemany(
                 "INSERT INTO ontology_concept (concept_id, canonical_term, dept_owner, description, knowledge_pack,"
                 " security_level, allowed_depts, status, is_active)"
                 " VALUES ($1, '정렬시험어', $2, '시험', 'base', 'D', ARRAY['PUBLIC'], 'approved', TRUE)", rows)
-            await conn.execute("UPDATE user_account SET extra_depts = ARRAY['SLS','COMMON'] WHERE login_id = $1", admin)
+            await conn.execute("UPDATE user_account SET extra_depts = ARRAY['SLS','COMMON'] WHERE login_id = $1", manager)
             fingerprint = await conn.fetchval(ontology.FINGERPRINT_SQL)
             assert await ontology.reload_if_changed(conn)
             assert ontology.current().fingerprint == fingerprint
@@ -147,7 +147,7 @@ def test_term_card_owners_are_grouped_by_actual_departments(api):
             expected = {
                 None: [0, 1, 2, 3, 4],
                 LOGIN["pln"]: [3, 4, 0, 1, 2],
-                admin: [4, 0, 1, 2, 3],
+                manager: [4, 0, 1, 2, 3],
             }
             for login, order in expected.items():
                 response = await search(client, login, query="정렬시험어")
@@ -157,7 +157,7 @@ def test_term_card_owners_are_grouped_by_actual_departments(api):
                     (rows[i][0], rows[i][1] or "COMMON") for i in order]
             assert await conn.fetchval("SELECT dept_owner FROM ontology_concept WHERE concept_id = $1", legacy) is None
         finally:
-            await conn.execute("UPDATE user_account SET extra_depts = $2 WHERE login_id = $1", admin, previous)
+            await conn.execute("UPDATE user_account SET extra_depts = $2 WHERE login_id = $1", manager, previous)
             await conn.execute("DELETE FROM ontology_concept WHERE concept_id = ANY($1::text[])", ids)
             await ontology.reload_if_changed(conn)
 
@@ -175,7 +175,7 @@ def test_concepts_follow_the_requesters_visible_set(api):
             assert await ids(who, "지결") == (set(), set()), who
             assert await ids(who, "출장여비") == ({"CON-T-001"}, {"CON-T-001"}), who
         assert await ids(LOGIN["fin"], "지결") == ({"CON-FIN-001"}, {"CON-FIN-001"})
-        for who, sees in ((None, False), (LOGIN["fin"], False), (LOGIN["hr"], True), (LOGIN["admin"], True)):
+        for who, sees in ((None, False), (LOGIN["fin"], False), (LOGIN["hr"], True), (LOGIN["admin"], False)):
             cards, chips = await ids(who, "연봉밴드")
             assert ("CON-HR-002B" in cards, "CON-HR-002B" in chips) == (sees, sees), who
     api(run)

@@ -4,13 +4,15 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
+from readers import default_reader
 from rag_pipeline import ingestion
 from rag_pipeline.document_lookup import DocInfo
 from rag_shared.auth_context import AuthContext
 from rag_shared.errors import NOT_ALLOWED, ApiError
-from rag_shared.policy.permission import ALL_ROLES, Action, Rule, Who, covers, granted
-from rag_shared.policy.protection import is_outside
-from rag_shared.policy_settings.document_workflow_policy import DesignatedReviewerRule, DocumentWorkflowPolicy, RoleReviewRule
+from rag_shared.policy.permission import Action, Rule, covers, granted
+from rag_shared.policy.who import Who
+from rag_shared.policy.protection import denial_reason
+from rag_shared.policy_settings.document_workflow_policy import ALL_ROLES, DesignatedReviewerRule, DocumentWorkflowPolicy, RoleReviewRule
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions, from_workflow_policy
 from rag_shared.source_check import security_level
 from rag_shared.source_header import invalid
@@ -121,7 +123,7 @@ def evaluate_upload(
     source_format: str = MARKDOWN,
     review_formats: Collection[str] = (),
 ) -> UploadDecision:
-    """`review_formats`(설정 `upload_formats.review`)에 든 형식은 역할의 바로 게시 규칙과 관계없이 검수로 보냄."""
+    """`review_formats`(그때의 설정 `upload_formats.review`)에 든 형식은 역할의 바로 게시 규칙과 관계없이 검수로 보냄."""
     if not can_start_upload(policy, ctx):
         return UploadDecision(False, http_status=403, error_code="ROLE_REQUIRED",
                               message=NOT_ALLOWED, audit_reason="role_required")
@@ -183,7 +185,7 @@ def evaluate_review(
                               message=NOT_ALLOWED, audit_reason="role_required")
 
     wanted = {Action.APPROVE, Action.REJECT} if action == "view" else {action}
-    rules = [rule for rule in granted(ctx, review_rules(policy)).rules if wanted & set(rule.actions)]
+    rules = [rule for rule in granted(default_reader(ctx), review_rules(policy)).rules if wanted & set(rule.actions)]
     if not any(covers(rule, ctx, doc) for rule in rules):
         return ReviewDecision(False, error_code="ROLE_REQUIRED",
                               message=NOT_ALLOWED, audit_reason="role_required")
@@ -223,7 +225,7 @@ def capabilities_for(policy: DocumentWorkflowPolicy, ctx: AuthContext) -> dict[s
         and (set(rule.allowed_security_levels) & set(rule.auto_publish_security_levels))
         and (set(rule.allowed_modes) & set(rule.auto_publish_modes))
     )
-    can_review = bool(granted(ctx, review_rules(policy)).rules)  # 검수 화면의 입구와 같은 판정
+    can_review = bool(granted(default_reader(ctx), review_rules(policy)).rules)  # 검수 화면의 입구와 같은 판정
     return {
         "can_upload": can_upload,
         "allowed_doc_types": list(rule.allowed_doc_types) if can_upload else [],
@@ -255,8 +257,8 @@ def check_access(
             raise ingestion._UploadDenied(403, "ROLE_REQUIRED", NOT_ALLOWED, "role_required")
         if existing:
             raise ApiError(409, "CONFLICT", "이미 있는 문서 ID 입니다.")
-    if mode == "new_version" and not ingestion._can_see(ctx, existing):
-        reason = "grade_a_denied" if existing and is_outside(ctx, existing.security_level, existing.allowed_depts) else "not_found"
+    if mode == "new_version" and not ingestion._can_see(default_reader(ctx), existing):
+        reason = denial_reason(existing.security_level) if existing else "not_found"
         raise ingestion._UploadDenied(404, "NOT_FOUND", "없는 문서입니다.", reason)
     if mode == "new_version" and existing is not None and meta.get("security_level") in (None, ""):
         eff_sec_level = existing.security_level

@@ -10,6 +10,7 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
+from functools import partial
 
 import asyncpg
 from fastapi import FastAPI
@@ -29,13 +30,15 @@ from rag_api.settings import ontology
 from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_api.settings.snapshot import load_app_snapshot, reload_app_snapshot
 from rag_api.shared.config import Config
-from rag_api.shared.embed_egress import PolicyCheckedEmbedder
+from rag_api.shared.embed_egress import ClosedEmbedder, PolicyCheckedEmbedder
 from rag_shared.embedding import OpenAIEmbeddingClient
 from rag_api.shared.llm import ApproveTransfer, LLMClient
 from rag_api.shared.llm_options import origin
 from rag_api.shared.llm_policy import TransferPolicy
 from rag_shared import logs
 from rag_shared.auth_context import AuthResolver, install_auth_resolver
+from rag_shared.chunking import version_chunks
+from rag_shared.embed_check import Reference, load_reference, same_model_at_start
 from rag_shared.embed_tokens import load_verified_tokenizer
 from rag_shared.errors import install_error_handlers
 from rag_shared.rate_settings import settings_path, startup_settings
@@ -45,22 +48,19 @@ from rag_shared.policy_settings.upload_review_permissions import UploadReviewPer
 from rag_shared.request_limits import RequestLimitsMiddleware
 
 log = logging.getLogger(__name__)
-AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 쓰기(원문 보기 · 골라 묻기 감사, 답변 기록)를 기다리는 시간 상한. 넘으면 잃은 건수를 알림
+AUDIT_DRAIN_S = 2.0  # 앱이 끝날 때 남은 쓰기(원문 보기 · 골라 묻기 감사, 답변 기록)를 기다리는 시간 상한. 넘으면 잃은 요청을 알림
 
 
-def _warm_up(cfg: Config) -> None:
-    """모델을 올리는 첫 호출(약 1초)이 질의 시간 제한(EMBED_TIMEOUT_S)에 걸리지 않게 미리 부름. 실패해도 시작."""
-    try:
-        OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_warmup_timeout_s,
-                              cfg.embed_api_key).embed_query("준비")
-    except Exception as e:
-        # 예외 글은 남기지 않음(값이 들 수 있음, logs.py). 종류만
-        log.warning("임베딩 미리 부르기 실패, 그대로 시작: %s", type(e).__name__,
-                    extra={"event": "startup.warmup", "code": type(e).__name__})
+def _embeds_as_promised(cfg: Config, reference: Reference, approve: ApproveTransfer | None, pack: str) -> bool:
+    """임베딩 서버가 기준과 같은 모델인지. 서버가 답하지 않거나 전송 정책이 막으면 판정하지 않고 참.
+    모델을 올리는 첫 호출(약 1초)이 질의 시간 제한(EMBED_TIMEOUT_S)에 걸리지 않게 미리 부르는 것을 겸함."""
+    client = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_warmup_timeout_s, cfg.embed_api_key)
+    embedder = PolicyCheckedEmbedder(client, cfg, approve=approve)
+    return same_model_at_start(partial(embedder.embed_query, pack=pack), reference) is not False
 
 
 async def _warm_up_llm(llm: LLMClient) -> None:
-    """LLM 미리 부르기. 실패해도 시작(임베딩 미리 부르기와 같음). 예외 글은 남기지 않음: 종류만."""
+    """LLM 미리 부르기. 실패해도 시작. 예외 글은 남기지 않음: 종류만."""
     try:
         await llm.warm_up()
     except Exception as e:
@@ -148,9 +148,10 @@ async def lifespan(app: FastAPI):
                     extra={"event": "startup.deprecated_env", "code": "ACTIVE_PACKS"})
     cfg = Config.from_env()
     policy = cfg.llm_transfer_policy
-    # 없거나 판이 다르면(SHA-256) DB 에 붙기 전에 멈춤(계약 3.4: 900자 추정으로 대신하지 않음). 서버는 질문만 임베딩해 값은 쓰지 않음
-    load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
+    # 없거나 판이 다르면(SHA-256) DB 에 붙기 전에 멈춤(계약 3.4: 900자 추정으로 대신하지 않음)
+    tokenizer = load_verified_tokenizer(cfg.embed_tokenizer_path, cfg.embed_tokenizer_sha256)
     app.state.rules = rules.load(cfg.rules_path)  # 빠진 키면 DB 에 붙기 전에 멈춤
+    embed_reference = load_reference(cfg.embed_reference_path)
     # DB 의 시간대 없는 TIMESTAMP 는 한국 시각(경계 계약 v0.28 1.1). 설치의 DB 기본 시간대 설정이 빠져도 같게 연결에도 정함
     pool = await asyncpg.create_pool(cfg.database_url, min_size=cfg.db_pool_size, max_size=cfg.db_pool_size,
                                      timeout=cfg.db_connect_timeout_s, server_settings={"timezone": "Asia/Seoul"})
@@ -167,11 +168,12 @@ async def lifespan(app: FastAPI):
                 await verify_age_ready(conn, cfg.age_graph_name)
             await ontology.reload_if_changed(conn)  # 시작 때 한 번, 뒤로는 `_refresh_ontology` 가 지문을 봄
             snap = await load_app_snapshot(conn)
-        if cfg.vector_channel_enabled and cfg.embed_is_local:
-            await asyncio.to_thread(_warm_up, cfg)
         embed_approval = policy.approval(app.state.llm_approval)
-        raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
-        embedder = PolicyCheckedEmbedder(raw_embedder, cfg, approve=embed_approval)
+        if cfg.vector_channel_enabled and not await asyncio.to_thread(_embeds_as_promised, cfg, embed_reference, embed_approval, snap.active_pack):
+            embedder = ClosedEmbedder()
+        else:
+            raw_embedder = OpenAIEmbeddingClient(cfg.embed_base_url, cfg.embed_model, cfg.embed_timeout_s, cfg.embed_api_key)
+            embedder = PolicyCheckedEmbedder(raw_embedder, cfg, approve=embed_approval)
         search = build_search(pool, embedder, cfg)
         await term_stats.refresh(search.keyword)
 
@@ -179,6 +181,7 @@ async def lifespan(app: FastAPI):
             _warn_llm_egress(cfg, policy, app.state.llm_approval, new_pack)
             _warn_embed_egress(cfg, policy, app.state.llm_approval, new_pack)
         app.state.cfg, app.state.pool = cfg, pool
+        app.state.split_version = partial(version_chunks, tok=tokenizer, max_tokens=cfg.embed_max_tokens)  # 신고 상세: 정리된 근거 조각
         app.state.versions = await asyncio.to_thread(app_versions, cfg)  # 답변 기록에 적음
         app.state.settings_snapshot = snap
         app.state.on_pack_change = on_pack_change

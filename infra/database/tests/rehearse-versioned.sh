@@ -265,6 +265,14 @@ SQL
             grep -El '^ERROR: +Migration role must read public[.]law_reference' "$state"/backup-*/deploy.log
             psql_fixture -d "$db" -c 'GRANT SELECT ON public.law_reference TO rag_db_migrator'
             ;;
+        20261227_06_doc_align.sql)
+            # A stored review list stops the deployment and stays as it was. After the row is deleted the deployment goes on.
+            psql_fixture -d "$db" -c "INSERT INTO public.system_setting (setting_key, setting_value) VALUES ('upload_formats', '{\"allowed\": [\"md\", \"pdf\"], \"review\": [\"pdf\"], \"max_pages\": 300, \"timeout_seconds\": 60}')"
+            reject '^ERROR: +system_setting values fail the new checks for: upload_formats[.]'
+            test "$(psql_fixture -d "$db" -c "SELECT setting_value ->> 'review' || version FROM public.system_setting WHERE setting_key = 'upload_formats'")" = '["pdf"]1'
+            psql_fixture -d "$db" -c "DELETE FROM public.system_setting WHERE setting_key = 'upload_formats'"
+            echo 'PASS: 20261227_06 stops on a stored review list and leaves it alone'
+            ;;
     esac
     apply
     if [[ ${FIRST_ADMIN_CI:-} == required && $name == 20261223_04_local_auth.sql ]]; then
@@ -367,6 +375,11 @@ SQL
             check_acl_rejection 'REVOKE UPDATE (reservation_source_format) ON public.pipeline_job FROM rag_pipeline;' 'pipeline_job ACLs'
             check_acl_rejection 'GRANT SELECT (reservation_source_format) ON public.pipeline_job TO rag_app;' 'pipeline_job ACLs'
             PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" upload-formats
+            ;;
+        20261227_06_doc_align.sql)
+            check_acl_rejection 'ALTER TABLE public.pipeline_job DROP CONSTRAINT chk_pipeline_job_accepted_basis;' '20261227_06 intake basis'
+            check_acl_rejection 'GRANT UPDATE (accepted_role) ON public.pipeline_job TO rag_pipeline;' 'pipeline_job ACLs'
+            PYTHONPATH=infra/database:apps python3 infra/database/tests/verify-v24-image-contracts.py "$container" "$db" ingest_accepted_basis
             ;;
     esac
 done

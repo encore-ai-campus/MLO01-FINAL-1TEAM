@@ -1,14 +1,15 @@
 """회사가 올리기 · 검수 규칙을 저장하면 앱을 다시 시작하지 않아도 다음 요청부터 APP 과 접수 앱이 함께 따르는지. 실제 계정 · 실제 앱 둘.
 
-규칙을 저장하는 사이에 돌던 요청은 시작할 때의 규칙으로 끝까지 간다. 무작위 규칙에서도 소속 밖 A급은 전사 관리자 밖에서 열리지 않는다.
+규칙을 저장하는 사이에 돌던 요청은 시작할 때의 규칙으로 끝까지 간다. 무작위 규칙에서도 볼 수 없는 문서는 시스템 관리자 밖에서 열리지 않는다.
 """
 import asyncio
 import random
 from contextlib import asynccontextmanager
 
 import asyncpg
-from company_rules import COMPANIES, new_setting, read_by_hand
+from company_rules import COMPANIES, new_setting, read_by_hand, sees
 from test_api_documents_admin import DOCS
+from test_api_rate_limits import HR
 from test_api_settings import SYNC_TOKEN, _seed_base
 from test_document_permissions import ADMIN_ALL, WHO as PEOPLE, WHY, Tries, blocked, save, seeded
 from test_document_rules_before import DOCUMENTS, EMP_UID, VERSIONS, _ctx, sign_in
@@ -18,8 +19,8 @@ from rag_api.settings.pipe_sync import PipeSyncClient
 from rag_shared.auth_context import get_auth_context
 from rag_shared.policy_settings import DEFAULTS
 
-WHO = {**PEOPLE, "emp_lgl": _ctx(EMP_UID, "EMPLOYEE", "LGL")}
-LAW, LOW, OJT, NA, DA = COMPANIES.values()
+WHO = {**PEOPLE, "emp_lgl": _ctx(HR, "EMPLOYEE", "LGL")}
+LAW, LOW, OJT, NA, DA, *_ = COMPANIES.values()
 
 
 class Company:
@@ -65,16 +66,16 @@ async def company(monkeypatch):
 def test_each_company_changes_who_uploads_and_reviews_without_a_restart(monkeypatch):
     async def run():
         async with company(monkeypatch) as c:
-            assert (await c.waiting("emp_lgl"), await c.waiting("admin")) == (403, ["R-A-IN", "R-A-OUT", "R-BROKEN", "R-C", "R-SELF"])
+            assert (await c.waiting("emp_lgl"), await c.waiting("admin")) == (403, ["R-C"])
 
             await c.save(LAW)  # 검수는 법무팀 직원이
-            assert (await c.waiting("emp_lgl"), await c.waiting("emp")) == (["R-C", "R-SELF"], 403)  # 소속 밖 A급과 못 읽는 머리말은 빠짐
-            assert (await c.approve("fin", "R-C", "v1.2"), await c.approve("emp_lgl", "R-SELF", "v1.0")) == (403, 202)
+            assert (await c.waiting("emp_lgl"), await c.waiting("emp")) == (["R-C"], 403)  # 볼 수 없는 재무팀 문서와 못 읽는 머리말은 빠짐
+            assert (await c.approve("fin", "R-C", "v1.2"), await c.approve("emp_lgl", "R-C", "v1.2")) == (403, 409)  # 권한은 지나감. 이미 진행 중인 승인이 있음
             assert (await c.upload("emp_lgl", "LGL"), await c.upload("emp_lgl", "FIN"), await c.upload("fin", "FIN", "official_policy")) == ("검수", 403, "검수")
 
             await c.save(LOW)  # 전사 관리자는 C · D급만 검수
-            assert (await c.waiting("admin"), await c.waiting("emp_lgl")) == (["R-BROKEN", "R-C"], 403)
-            assert (await c.approve("admin", "R-A-IN", "v1.2"), await c.upload("admin", "HR", "official_policy")) == (403, "게시")
+            assert (await c.waiting("admin"), await c.waiting("emp_lgl")) == (["R-C"], 403)
+            assert (await c.approve("admin", "R-A-IN", "v1.2"), await c.upload("admin", "HR", "official_policy")) == (404, "게시")
 
             await c.save(OJT)  # OJT 는 모든 직원이, 사규는 인사팀만
             assert (await c.upload("emp", "HR"), await c.upload("emp", "HR", "official_policy"), await c.upload("emp_hr", "HR", "official_policy")) == ("검수", 403, "검수")
@@ -83,7 +84,7 @@ def test_each_company_changes_who_uploads_and_reviews_without_a_restart(monkeypa
             assert (await c.upload("fin", "FIN"), await c.upload("fin", "FIN", "official_policy"), await c.upload("emp", "HR")) == ("게시", "검수", 403)
 
             await c.save(DA)  # 모두 검수, 지정 검수자만
-            assert (await c.upload("admin", "HR"), await c.waiting("fin")) == ("검수", []) and await c.waiting("picked") == ["R-A-OUT", "R-C", "R-SELF"]  # 인사팀이라 인사팀만 읽는 A급도
+            assert (await c.upload("admin", "HR"), await c.waiting("fin")) == ("검수", []) and await c.waiting("picked") == ["R-C"]  # 재무팀만 읽는 문서와, 인사팀만 읽는 A급은 안 보임
 
             for rules in COMPANIES.values():  # 화면이 받는 값과 접수의 답
                 await c.save(rules)
@@ -114,13 +115,13 @@ def test_requests_running_while_the_rules_are_saved_end_by_the_rules_they_starte
             holder = await asyncpg.connect(c.db.dsn("postgres"))
             try:
                 async with holder.transaction():
-                    await holder.execute("SELECT 1 FROM document WHERE doc_id = 'R-SELF' FOR UPDATE")
-                    approving = asyncio.create_task(c.approve("emp_lgl", "R-SELF", "v1.0"))
+                    await holder.execute("SELECT 1 FROM document WHERE doc_id = 'R-C' FOR UPDATE")
+                    approving = asyncio.create_task(c.approve("emp_lgl", "R-C", "v1.2"))
                     await blocked(c.owner)
                     await c.save(DEFAULTS[KEY].model_dump(mode="json"))
-                    assert (await c.upload("emp", "HR"), await c.approve("emp_lgl", "R-SELF", "v1.0")) == (403, 403)
+                    assert (await c.upload("emp", "HR"), await c.approve("emp_lgl", "R-C", "v1.2")) == (403, 403)
                 go.set()
-                assert (await uploading, await approving) == ("검수", 202)
+                assert (await uploading, await approving) == ("검수", 409)  # 승인은 권한을 지나 진행 중인 작업에서 멈춤. 새 규칙이면 403
             finally:
                 await holder.close()
 
@@ -137,8 +138,8 @@ def reaches(rule, ctx, owner: str, kind: str, level: str) -> bool:
     return where and kind in rule.doc_types and level in rule.security_levels
 
 
-def test_no_review_rule_opens_a_grade_a_document_of_others():
-    """무작위 규칙 60벌: 소속 밖 A급은 전사 관리자만 검수하고 막히면 감사가 남음. 올리기의 줄만 받은 사람에게는 검수 화면이 안 열림."""
+def test_no_review_rule_opens_a_document_the_person_may_not_see():
+    """무작위 규칙 60벌: 볼 수 없는 문서는 시스템 관리자만 검수하고 막히면 감사가 남음. 올리기의 줄만 받은 사람에게는 검수 화면이 안 열림."""
     async def run():
         rnd, seen = random.Random(27), {"숨김": 0, "올리기만": 0, "열림": 0}
         waiting = [(doc, owner, kind, level, depts, versions[-1][0]) for doc, owner, kind, level, depts, versions in DOCUMENTS if versions[-1][1] == "pending_review"]
@@ -148,7 +149,7 @@ def test_no_review_rule_opens_a_grade_a_document_of_others():
                 call = Tries(conn)
                 call.app.dependency_overrides[get_auth_context] = sign_in(WHO)
                 for _ in range(60):
-                    policy, actor = new_setting(rnd), rnd.choice(sorted(set(WHO) - {"no_dept", "admin_blank", "picked_blank"}))
+                    policy, actor = new_setting(rnd), rnd.choice(sorted(set(WHO) - {"no_dept", "admin_blank", "picked_blank", "company_admin"}))
                     ctx, rows = WHO[actor], hand_reads(policy, WHO[actor])
                     call.rules([{**ADMIN_ALL, "who": {"roles": ["ADMIN"], "users": [str(EMP_UID)]}}])  # 관리로 보이는 문서를 빼고 견줌
                     call.app.state.settings_snapshot.upload_review_permissions = policy
@@ -158,12 +159,12 @@ def test_no_review_rule_opens_a_grade_a_document_of_others():
                     seen["올리기만"] += not rows and any({"upload_new", "upload_version"} & set(r.actions) and ctx.role in r.who.roles for r in policy.rules)
                     listed = {d["doc_id"] for d in got["body"]["documents"]} if got["status"] == 200 else set()
                     for doc, owner, kind, level, depts, tag in waiting:
-                        outside = level == "A" and not {ctx.dept_code, *ctx.extra_depts} & set(depts)
+                        outside = not sees(ctx, level, depts)
                         opened = await call(actor, "GET", f"/{doc}/versions/{VERSIONS[doc, tag]}/diff")
                         where = (actor, doc, opened["status"], policy)
                         assert (opened["status"] == 200) == (doc in listed), where
                         can = any(reaches(rule, ctx, owner, kind, level) for rule in rows)
-                        assert (opened["status"] == 200) == (can and (ctx.role == "ADMIN" or not outside and doc != "R-BROKEN")), where
+                        assert (opened["status"] == 200) == (can and not outside and doc != "R-BROKEN"), where
                         seen["열림"] += opened["status"] == 200
                         audits = [(action, detail["via"]) for action, _, detail in opened["audit"]]
                         if opened["status"] == 200:

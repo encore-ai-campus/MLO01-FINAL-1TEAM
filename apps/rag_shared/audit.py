@@ -8,6 +8,7 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
+from typing import NamedTuple
 from uuid import UUID
 
 import asyncpg
@@ -56,9 +57,29 @@ async def got_answer(conn, actor: UUID, trace_id: str) -> bool:
         " AND detail_json->>'trace_id' = $2)", actor, trace_id)
 
 
-async def latest_doc_rejections(conn, doc_ids: list[str]) -> dict[str, dict]:
-    """문서별 가장 최근 반려 감사(`doc_reject`). 문서 관리 목록 `view=draft` 용."""
-    if not doc_ids:
+# 받은 답변이 보인 문서의 번호 · 판만. 응답에 내지 않음
+SHOWN_DOCS_SQL = """
+SELECT shown.doc->>'doc_id' AS doc_id, (shown.doc->>'version_id')::uuid AS version_id, v.doc_version
+FROM auth_audit_log a CROSS JOIN LATERAL jsonb_array_elements(a.detail_json->'docs') AS shown(doc)
+LEFT JOIN document_version v ON v.version_id = (shown.doc->>'version_id')::uuid
+WHERE a.actor_user_id = $1 AND a.action = 'qa_answer' AND a.detail_json->>'trace_id' = $2 AND (shown.doc->>'shown')::boolean
+"""
+
+
+class ShownDoc(NamedTuple):
+    doc_id: str
+    version_id: UUID
+    doc_version: str | None  # 지워진 판이면 없음
+
+
+async def shown_docs(conn, actor: UUID, trace_id: str) -> tuple[ShownDoc, ...]:
+    """이 사람이 받은 답변이 화면에 보인 근거 문서(`qa_answer` 의 `docs`)."""
+    return tuple(ShownDoc(*row) for row in await conn.fetch(SHOWN_DOCS_SQL, actor, trace_id))
+
+
+async def latest_doc_rejections(conn, version_ids: list[UUID]) -> dict[str, dict]:
+    """문서별 가장 최근 반려 감사(`doc_reject`, 요청자가 열 수 있는 반려 판 `version_ids` 가운데서 고름). 문서 관리 목록 `view=draft` 용."""
+    if not version_ids:
         return {}
     rows = await conn.fetch(
         "SELECT DISTINCT ON (detail_json->>'doc_id')"
@@ -66,9 +87,9 @@ async def latest_doc_rejections(conn, doc_ids: list[str]) -> dict[str, dict]:
         " detail_json->>'reason' AS reason,"
         " created_at AS rejected_at"
         " FROM auth_audit_log"
-        " WHERE action = 'doc_reject' AND detail_json->>'doc_id' = ANY($1::text[])"
+        " WHERE action = 'doc_reject' AND detail_json->>'version_id' = ANY($1::text[])"
         " ORDER BY detail_json->>'doc_id', created_at DESC",
-        doc_ids,
+        [str(vid) for vid in version_ids],
     )
     return {r["doc_id"]: {"reason": r["reason"], "rejected_at": r["rejected_at"]} for r in rows}
 
@@ -96,6 +117,13 @@ async def version_rejections(conn, doc_id: str) -> dict[str, dict]:
         }
         for r in rows
     }
+
+
+async def reject_reason(conn, version_id: UUID) -> str | None:
+    """그 판을 반려한 사유(`doc_reject`). 올린 사람의 진행 상태용이라 반려한 사람과 시각은 읽지 않음."""
+    return await conn.fetchval(
+        "SELECT detail_json->>'reason' FROM auth_audit_log WHERE action = 'doc_reject' AND detail_json->>'version_id' = $1"
+        " ORDER BY created_at DESC LIMIT 1", str(version_id))
 
 
 async def get_audit_log(conn, log_id: UUID) -> dict | None:
@@ -238,9 +266,14 @@ def write_failed(action: str, trace_id: str, error: Exception) -> None:
               extra={"event": "audit.write_failed", "trace_id": trace_id, "code": type(error).__name__})
 
 
-def writes_lost(count: int) -> None:
-    """앱을 끌 때 시간 안에 쓰지 못한 것이 몇 건인지. 어느 요청인지는 모으지 않음."""
-    log.error("앱이 끝날 때까지 감사 로그를 쓰지 못함 %d건", count, extra={"event": "audit.write_failed", "code": "SHUTDOWN"})
+def writes_lost(lost: list[tuple[str, str]]) -> None:
+    """앱을 끌 때 시간 안에 쓰지 못한 (감사 종류, 요청 번호)들. 요청마다 한 줄이라 어느 열람의 기록이 빠졌는지 찾을 수 있음."""
+    actions: dict[str, list[str]] = {}
+    for action, trace_id in lost:
+        actions.setdefault(trace_id, []).append(action)
+    for trace_id, names in actions.items():
+        log.error("앱이 끝날 때까지 감사 로그를 쓰지 못함 action=%s", ",".join(names),
+                  extra={"event": "audit.write_failed", "trace_id": trace_id, "code": "SHUTDOWN"})
 
 
 def client_ip(request: Request) -> str | None:

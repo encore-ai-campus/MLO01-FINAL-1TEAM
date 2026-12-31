@@ -8,7 +8,7 @@ from uuid import UUID
 
 import asyncpg
 import pytest
-from fakes import real_tokenizer_path
+from fakes import real_tokenizer_path, settings_snapshot
 from integration_common import MIGRATIONS, apply_increment
 from requester import headers, install
 from test_api_documents_admin import DOCS, _as, _insert_doc, _insert_ver, _make_app, _seed_users
@@ -22,6 +22,7 @@ from rag_pipeline.worker import Worker
 from rag_shared.current_version import KST
 from rag_shared.embed_tokens import load_tokenizer
 from rag_shared.policy import narrower_access
+from rag_shared.policy_settings import DEFAULTS, parse_setting
 
 ROLLBACK = MIGRATIONS.parents[1] / "proposals" / "v2.4" / "narrow-document-access.rollback.sql"
 NARROW = "SELECT public.fn_narrow_document_access($1, $2, $3)"
@@ -52,7 +53,7 @@ async def _seed(conn, doc_id, now, then, *, head=None, shown=False, current=True
     return old, cur
 
 
-def _restore(client, kind, doc_id, old, cur, who="admin_hr"):
+def _restore(client, kind, doc_id, old, cur, who="company_admin"):
     body = {"current_version_id": str(cur)} if kind == "rollback" else {"version_id": str(old), "effective_to": None}
     return client.post(f"{DOCS}/{doc_id}/{kind}", json=body, headers=_as(who))
 
@@ -159,7 +160,7 @@ def test_every_pair_of_values_ends_no_wider_than_either(tokenizer, kind):
                     old, cur = await _seed(owner, doc_id, now, then, shown=shown, current=kind == "rollback")
                     before = {"security_level": now[0], "allowed_depts": now[1], "is_discoverable": shown}
                     after = narrower_access(before, {"security_level": then[0], "allowed_depts": then[1]})
-                    r = await _restore(client, kind, doc_id, old, cur)
+                    r = await _restore(client, kind, doc_id, old, cur, "company_admin")
                     if after is None:
                         assert (r.status_code, r.json()["error"]["detail"]) == (409, {"reason": "RESTORE_ACL_CONFLICT"}), (now, then)
                         assert await _audits(owner, f"doc_{kind}", doc_id) == [] and dict(await owner.fetchrow(ACCESS, doc_id)) == before
@@ -169,7 +170,7 @@ def test_every_pair_of_values_ends_no_wider_than_either(tokenizer, kind):
                     assert r.status_code == 202, (now, then, r.text)
                     change = None if after == before else {"before": before, "after": after}
                     assert r.json()["access_change"] == change
-                    again = await _restore(client, kind, doc_id, old, cur)  # 같은 요청은 같은 작업
+                    again = await _restore(client, kind, doc_id, old, cur, "company_admin")  # 같은 요청은 같은 작업
                     assert (again.status_code, again.json()["job_id"], again.json()["access_change"]) == (202, r.json()["job_id"], change)
                     assert dict(await owner.fetchrow(ACCESS, doc_id)) == before  # 처리 전에는 그대로
                     payload = json.loads(await owner.fetchval("SELECT restore_payload::text FROM pipeline_job WHERE doc_id = $1", doc_id))
@@ -205,14 +206,14 @@ def test_refusals_before_a_job_is_made(tokenizer):
                     assert (r.status_code, r.json()["error"]["code"]) == (404, "NOT_FOUND") and "A급" not in r.text
                     await asyncio.sleep(0.2)
                     denied, = await _audits(owner, "acl_denied", f"{tag}-OUT")
-                    assert (denied["via"], denied["reason"]) == (kind, "grade_a_denied")
+                    assert (denied["via"], denied["reason"]) == (kind, "dept_forbidden")
                     # 머리말에 등급 · 부서가 없거나, 머리말이 없거나, 다른 문서의 머리말
                     good = _full_header("X", title="제목", dept="HR", level="B", allowed=["HR"])
                     for n, head in enumerate((good.replace("security_level: B", "security_level: null"), good.replace("allowed_depts: [HR]", "allowed_depts: null"),
                                               good.replace("doc_id: X", "doc_id: OTHER-1"), "")):
                         doc_id = f"{tag}-HEAD-{n}"
                         old, cur = await _seed(owner, doc_id, wide, hr, head=head.replace("doc_id: X", f"doc_id: {doc_id}"), current=live)
-                        r = await _restore(client, kind, doc_id, old, cur)
+                        r = await _restore(client, kind, doc_id, old, cur, "company_admin")
                         assert (r.status_code, r.json()["error"]["detail"]) == (409, {"reason": "RESTORE_ACL_UNREADABLE"}), n
                     # 증분 전 DB: 좁아져야 하는 요청만 접수에서 막고, 그대로인 요청은 받음
                     async with owner.transaction():
@@ -358,7 +359,7 @@ def test_lowered_document_is_closed_again_everywhere_after_going_back_to_its_gra
             assert (found.status_code, answer.status_code) == (200, 200)
             return view.status_code, past.status_code, doc_id in found.text, doc_id in answer.text
         try:
-            assert (await sees("lgl"))[:2] == (200, 404) and (await sees("admin"))[:2] == (200, 404)
+            assert (await sees("lgl"))[:2] == (200, 404) and (await sees("admin"))[:2] == (404, 404)  # COMMON ADMIN 은 HR·LGL B급도 못 봄(12-31 사용자)
             if kind == "rollback":
                 body = {"current_version_id": str(cur)}
             else:
@@ -366,8 +367,10 @@ def test_lowered_document_is_closed_again_everywhere_after_going_back_to_its_gra
                 body = {"version_id": str(old), "effective_to": None}
             assert (await client.post(f"{DOCS}/{doc_id}/{kind}", json=body, headers=headers("admin"))).status_code == 404  # 소속 밖 A급 판
             await conn.execute("UPDATE user_account SET dept_code = 'HR' WHERE login_id = 'admin'")
+            assert (await client.post(f"{DOCS}/{doc_id}/{kind}", json=body, headers=headers("admin"))).status_code == 404  # 기본 ADMIN 은 자기 부서 A급 판도 404
+            await conn.execute("UPDATE user_account SET role = 'company_admin' WHERE login_id = 'admin'")
             r = await client.post(f"{DOCS}/{doc_id}/{kind}", json=body, headers=headers("admin"))
-            await conn.execute("UPDATE user_account SET dept_code = 'COMMON' WHERE login_id = 'admin'")
+            await conn.execute("UPDATE user_account SET dept_code = 'COMMON', role = 'admin' WHERE login_id = 'admin'")
             assert r.status_code == 202 and r.json()["access_change"]["after"] == {"security_level": "A", "allowed_depts": ["HR"], "is_discoverable": False}
             # 함께 쓰는 DB 라 다른 시험이 남긴 대기 작업보다 먼저 집히게
             await conn.execute("UPDATE pipeline_job SET created_at = '2000-01-01+09' WHERE job_id = $1", UUID(r.json()["job_id"]))
@@ -377,9 +380,35 @@ def test_lowered_document_is_closed_again_everywhere_after_going_back_to_its_gra
             assert await sees("lgl") == await sees("admin") == (404, 404, False, False)
             assert (await sees("hr"))[:3] == (200, 200, True)
         finally:
-            await conn.execute("UPDATE user_account SET dept_code = 'COMMON' WHERE login_id = 'admin'")
+            await conn.execute("UPDATE user_account SET dept_code = 'COMMON', role = 'admin' WHERE login_id = 'admin'")
             await conn.execute("UPDATE document SET current_version_id = NULL WHERE doc_id = $1", doc_id)
             for table in ("chunk", "chunk_history", "document_version", "document"):
                 await conn.execute(f"DELETE FROM {table} WHERE doc_id = $1", doc_id)
             await conn.execute("DELETE FROM pipeline_job_result WHERE doc_lineage_key = $1", doc_id)
     api(run)
+
+
+def test_the_old_access_values_are_shown_only_to_who_may_change_them(tokenizer):
+    """22차 78줄 "이전 ACL 값 … `ADMIN` 에게만". 회사가 부서 관리자에게 되돌리기를 열어도 이전 열람 값은 `null`, 되돌리기는 그대로 됨."""
+    async def run():
+        async with isolated_db() as db, role_pool(db, "rag_app") as app_pool, role_pool(db, "rag_pipeline", max_size=2) as pipe:
+            owner = db.owner
+            await _apply_pr6_increments(owner)
+            await _seed_users(owner)
+            app = _make_app(app_pool)
+            default = DEFAULTS["document_permissions"].model_dump(mode="json")
+            manager = {"who": {"roles": ["DEPT_MANAGER"]}, "actions": ["browse", "rollback"], "scope": "own_dept"}
+            app.state.settings_snapshot = settings_snapshot(departments={}, document_permissions=parse_setting(
+                "document_permissions", default | {"rules": [*default["rules"], manager]}))
+            old, cur = await _seed(owner, "SEE-1", ("C", ["ALL_EMP"]), ("B", ["HR"]), shown=False, current=True)
+            change = {"before": {"security_level": "C", "allowed_depts": ["ALL_EMP"], "is_discoverable": False},
+                      "after": {"security_level": "B", "allowed_depts": ["HR"], "is_discoverable": False}}
+            async with http(app) as client:
+                asked = await _restore(client, "rollback", "SEE-1", old, cur, who="hr")
+                assert asked.status_code == 202 and asked.json()["access_change"] is None, asked.text
+                await one(_worker(pipe, tokenizer), pipe)
+                for who, shown in (("hr", None), ("admin", change)):
+                    done = (await client.get(asked.json()["status_url"], headers=_as(who))).json()
+                    assert (done["state"], done["access_change"]) == ("done", shown), who
+            assert await owner.fetchval("SELECT current_version_id FROM document WHERE doc_id = 'SEE-1'") == old
+    asyncio.run(run())

@@ -47,6 +47,7 @@ def app_settings(monkeypatch):
     embed = FakeEmbedder()
     llm = Mock(side_effect=AssertionError("search must not use the generation LLM"))
     monkeypatch.setattr(main, "OpenAIEmbeddingClient", lambda *args: embed)
+    monkeypatch.setattr(main, "_embeds_as_promised", lambda *args: True)  # 가짜 임베딩이라 모델은 확인하지 않음(test_embed_check.py)
     monkeypatch.setattr(main, "LLMClient", llm)
     startup_settings.cache_clear()
     yield embed, llm

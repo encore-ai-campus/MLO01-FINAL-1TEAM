@@ -7,9 +7,11 @@ import pytest
 from pydantic import ValidationError
 from test_protection import person
 
-from rag_shared.policy.permission import ALL_ROLES, CHANGES, GATES, JUDGED_AFTER, JUDGED_WITH_VERSION, RESTORES, Action, Decision, Granted, allowed_actions, decide, granted, permitted
+from readers import default_reader
+from rag_shared.policy.permission import CHANGES, GATES, JUDGED_AFTER, JUDGED_WITH_VERSION, RESTORES, Action, Decision, Granted, allowed_actions, decide, granted, permitted
 from rag_shared.policy.permission_sql import any_of, visible_clauses
 from rag_shared.policy_settings.document_permissions import DEFAULT_DOCUMENT_PERMISSIONS, DocumentPermissions, ManageAction
+from rag_shared.policy_settings.document_workflow_policy import ALL_ROLES
 from rag_shared.sql import Sql
 
 OPEN = {"doc_type": "official_policy", "security_level": "C", "allowed_depts": ["ALL_EMP"], "dept_owner": "FIN"}
@@ -29,11 +31,20 @@ def rules(*items: dict):
 
 
 def given(ctx, *actions: str, **more) -> Granted:
-    return granted(ctx, rules({"who": {"roles": [ctx.role]}, "actions": actions, **more}))
+    return granted(default_reader(ctx), rules({"who": {"roles": [ctx.role]}, "actions": actions, **more}))
 
 
 def test_every_action_has_a_gate():
     assert set(GATES) == set(Action) and RESTORES < CHANGES
+
+
+def test_the_company_administrator_is_not_written_in_any_rule_and_does_everything():
+    company_admin = granted(default_reader(person("COMPANY_ADMIN", None)), ())
+    assert permitted(company_admin, *Action) and not company_admin.needs_dept and any_of(visible_clauses(company_admin)) == Sql("TRUE")
+    for doc in (OPEN, A_FIN, A_HR):
+        assert allowed_actions(company_admin, doc, MANAGE) == MANAGE
+        assert all(decide(company_admin, action, doc, to(A_HR)) == Decision(True) for action in Action)
+    assert not permitted(granted(default_reader(person("COMPANY_ADMIN", "FIN", status="PENDING")), ()), *Action)
 
 
 def test_core_protection_is_asked_before_the_rules():
@@ -48,10 +59,10 @@ def test_core_protection_is_asked_before_the_rules():
 @pytest.mark.parametrize("action", sorted(CHANGES | JUDGED_WITH_VERSION))
 def test_a_changing_action_must_say_what_it_writes(action):
     with pytest.raises(ValueError, match="needs the values it will write"):
-        decide(granted(person("ADMIN", "FIN"), DEFAULT_DOCUMENT_PERMISSIONS.rules), action, OPEN)
+        decide(granted(default_reader(person("ADMIN", "FIN")), DEFAULT_DOCUMENT_PERMISSIONS.rules), action, OPEN)
 
 
-@pytest.mark.parametrize("then", [{"dept_owner": "HR"}, {"security_level": "B", "allowed_depts": ["HR"]}, dict(OPEN)])
+@pytest.mark.parametrize("then", [{"dept_owner": "HR"}, {"security_level": "B", "is_discoverable": True}, dict(OPEN)])
 def test_a_changed_value_nobody_compares_is_an_error(then):
     """조용히 버리면, 새 소관 부서까지 봐야 하는 자리가 판정된 줄 알고 넘어감."""
     with pytest.raises(ValueError, match="changed values are not judged"):
@@ -61,8 +72,13 @@ def test_a_changed_value_nobody_compares_is_an_error(then):
 @pytest.mark.parametrize("action", [Action.UPDATE_ACL, Action.CHANGE_OWNER])
 def test_only_an_admin_changes_who_reads_a_grade_a_document(action):
     manager, admin = (given(person(role, "FIN"), action.value) for role in ("DEPT_MANAGER", "ADMIN"))
-    for now, then in ((A_FIN, OPEN), (OPEN, A_FIN), (A_FIN, A_FIN)):
+    chief = granted(default_reader(person("COMPANY_ADMIN", "FIN")), DEFAULT_DOCUMENT_PERMISSIONS.rules)
+    for now, then in ((OPEN, A_FIN), (A_FIN, A_FIN)):
         assert decide(manager, action, now, to(then)) == SEALED and decide(admin, action, now, to(then)) == Decision(True)
+    # 기본 ADMIN 은 자기 부서 A급도 못 보므로, A_FIN -> OPEN 은 못 보던 문서를 자기에게 여는 변경이라 막힘(전사 관리자는 허용)
+    assert decide(manager, action, A_FIN, to(OPEN)) == SEALED
+    assert decide(admin, action, A_FIN, to(OPEN)) == Decision(False, "role_required", audited=True)
+    assert decide(chief, action, A_FIN, to(OPEN)) == Decision(True)
     assert decide(manager, action, OPEN, OPEN) == Decision(True)
 
 
@@ -93,7 +109,7 @@ def test_the_list_for_the_screen_is_what_decide_says_for_each_action():
         some = rules(*({"who": {"roles": rnd.sample(ALL_ROLES, rnd.randint(1, 4)), "depts": rnd.choice([["*"], ["HR"]])}, "actions": rnd.sample([str(a) for a in MANAGE], rnd.randint(1, 6)),
                         "scope": rnd.choice(["all", "own_dept", ["FIN"]]), "doc_types": rnd.sample(kinds, rnd.randint(1, 2)), "security_levels": rnd.sample("ABCD", rnd.randint(1, 4))}
                        for _ in range(rnd.randint(1, 4))))
-        g, doc = granted(rnd.choice(people), some), rnd.choice(docs)
+        g, doc = granted(default_reader(rnd.choice(people)), some), rnd.choice(docs)
         found = allowed_actions(g, doc, MANAGE)
         assert found == [action for action in MANAGE if decide(g, action, doc, doc).allowed], (some, g.ctx, doc)
         opened += len(found)
@@ -102,30 +118,30 @@ def test_the_list_for_the_screen_is_what_decide_says_for_each_action():
 
 def test_who_matches_on_role_primary_department_and_account_together():
     rule = {"who": {"roles": ["EMPLOYEE"], "depts": ["HR"], "users": [str(UUID(int=1))]}, "actions": ["extend"]}
-    assert permitted(granted(person("EMPLOYEE", "HR"), rules(rule)), Action.EXTEND)
+    assert permitted(granted(default_reader(person("EMPLOYEE", "HR")), rules(rule)), Action.EXTEND)
     others = [person("NEW_HIRE", "HR"), person("EMPLOYEE", "FIN", ["HR"]), person("EMPLOYEE", None), person("EMPLOYEE", "HR", status="REJECTED")]
-    assert not any(granted(ctx, rules(rule)).rules for ctx in others)
+    assert not any(granted(default_reader(ctx), rules(rule)).rules for ctx in others)
     other_account = rules(rule | {"who": rule["who"] | {"users": [str(UUID(int=2))]}})
-    assert not granted(person("EMPLOYEE", "HR"), other_account).rules
+    assert not granted(default_reader(person("EMPLOYEE", "HR")), other_account).rules
 
 
 @pytest.mark.parametrize("dept", [None, "", " "])
 def test_own_department_needs_a_department(dept):
-    g = granted(person("DEPT_MANAGER", dept), DEFAULT_DOCUMENT_PERMISSIONS.rules)
+    g = granted(default_reader(person("DEPT_MANAGER", dept)), DEFAULT_DOCUMENT_PERMISSIONS.rules)
     assert g.needs_dept and any_of(visible_clauses(g)) == Sql("FALSE")
     for owner in ("FIN", dept):  # 소관이 빈 문서와도 맞지 않음
         assert not decide(g, Action.BROWSE, OPEN | {"dept_owner": owner}).allowed
-    assert not granted(person("ADMIN", dept), DEFAULT_DOCUMENT_PERMISSIONS.rules).needs_dept
+    assert not granted(default_reader(person("ADMIN", dept)), DEFAULT_DOCUMENT_PERMISSIONS.rules).needs_dept
 
 
 @pytest.mark.parametrize("dept", [None, "", " "])
 def test_a_rule_that_does_not_need_the_department_still_works_without_it(dept):
     ctx = person("ADMIN", dept)
-    both = granted(ctx, rules({"who": {"roles": ["ADMIN"]}, "scope": "own_dept", "actions": ["extend"]},
+    both = granted(default_reader(ctx), rules({"who": {"roles": ["ADMIN"]}, "scope": "own_dept", "actions": ["extend"]},
                               {"who": {"roles": ["ADMIN"]}, "scope": ["LGL"], "actions": ["verify"]}))
     assert not both.needs_dept and [decide(both, Action.BROWSE, OPEN | {"dept_owner": owner}).allowed for owner in ("FIN", "LGL", dept)] == [False, True, False]
     assert any_of(visible_clauses(both)) == Sql("(d.dept_owner = ANY($?::text[]))", (["LGL"],))
-    assert not granted(ctx, ()).needs_dept
+    assert not granted(default_reader(ctx), ()).needs_dept
 
 
 def test_whatever_can_be_done_can_be_seen():
@@ -136,7 +152,7 @@ GOOD = {"who": {"roles": ["EMPLOYEE"]}, "actions": ["extend"], "scope": "all"}
 
 
 @pytest.mark.parametrize("change", [
-    {"who": {"roles": []}}, {"who": {"roles": ["CEO"]}}, {"who": {}}, {"who": {"roles": ["ADMIN", "ADMIN"]}},
+    {"who": {"roles": []}}, {"who": {"roles": ["COMPANY_ADMIN"]}}, {"who": {}}, {"who": {"roles": ["ADMIN", "ADMIN"]}},
     {"who": {"roles": ["ADMIN"], "depts": []}}, {"who": {"roles": ["ADMIN"], "depts": ["*", "HR"]}}, {"who": {"roles": ["ADMIN"], "depts": ["own_dept"]}},
     {"who": {"roles": ["ADMIN"], "users": []}}, {"who": {"roles": ["ADMIN"], "users": ["A" * 8 + "-0000-0000-0000-000000000000"]}},
     {"actions": []}, {"actions": ["approve"]}, {"actions": ["extend", "extend"]},

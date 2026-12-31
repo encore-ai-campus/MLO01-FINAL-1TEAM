@@ -8,9 +8,10 @@ from uuid import UUID
 
 from rag_api.contracts.feedback_review import FeedbackUpdateRequest, FeedbackUpdateResponse
 from rag_api.documents.admin.common import _conflict
-from rag_api.feedback import detail
+from rag_api.feedback import detail, review
 from rag_api.feedback.service import protect_texts
 from rag_api.shared.column_update import RowUpdate, changed, update_changed
+from rag_shared.policy_settings.feedback_policy import FeedbackPolicy
 from rag_shared.sql import Sql
 
 
@@ -41,11 +42,20 @@ def process_changes(row, requested: dict, at: datetime, caller: detail.Caller) -
     return changes
 
 
+def finishes(changes: dict, policy: FeedbackPolicy) -> bool:
+    """신고를 끝내는 변경인지. 더 갈 곳이 없는 상태도 끝내기: 끝 상태에서 빼 두고 비켜 가지 못하게."""
+    status = changes.get("review_status")
+    if status is None:
+        return False
+    return status in policy.final_states or not policy.transitions.get(status)
+
+
 def golden_changes(row, wanted: bool | None, cited: list, at: datetime) -> dict:
     """후보 표시 변경. 켤 때 인용이 없거나 등급을 모르는 인용(계보 미확인 · 머리말 손상)이 있으면 409. 못 보는 A · B급은 받음."""
     if wanted is None or wanted == row["is_golden_candidate"]:
         return {}
-    if wanted and not (cited and all(judgment.levels for *_, judgment in cited)):
+    evidence = review.golden_evidence(cited)
+    if wanted and not (evidence and all(judgment.levels for *_, judgment in evidence)):
         raise _conflict("GOLDEN_EVIDENCE_UNVERIFIED", "근거를 확인할 수 없는 신고는 Golden QA 후보로 표시할 수 없습니다.")
     return {"is_golden_candidate": wanted, "golden_candidate_at": at if wanted else None}
 
@@ -55,10 +65,12 @@ async def update_feedback(pool, feedback_id: UUID, body: FeedbackUpdateRequest, 
     async with pool.acquire() as conn, conn.transaction():
         loaded = await detail.load(conn, feedback_id, caller, lock=True)
         row, at = loaded.row, loaded.at
-        changes = (process_changes(row, requested_process(body, texts["resolution_note"]), at, caller)
-                   | golden_changes(row, body.is_golden_candidate, loaded.cited, at))
+        changes = process_changes(row, requested_process(body, texts["resolution_note"]), at, caller)
+        if finishes(changes, caller.policy) and not loaded.can_finish(caller.hide_levels):
+            raise _conflict("FEEDBACK_ANSWER_HIDDEN", "볼 권한이 없어 답변이 가려진 신고는 끝낼 수 없습니다. 볼 수 있는 사람에게 넘겨 주세요.")
+        changes |= golden_changes(row, body.is_golden_candidate, loaded.cited, at)
         where = Sql("feedback_id = $? AND created_at = $?", (row["feedback_id"], row["created_at"]))
         row |= await update_changed(conn, RowUpdate("answer_feedback", where, "신고 처리", caller.trace_id), row, changes)
     detail.audit_denials(pool, loaded, caller)
-    return FeedbackUpdateResponse(**detail.detail_fields(loaded, caller.departments), warnings=warnings,
+    return FeedbackUpdateResponse(**detail.detail_fields(loaded, caller.departments, caller.hide_levels), warnings=warnings,
                                   trace_id=caller.trace_id)

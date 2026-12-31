@@ -10,13 +10,14 @@ from typing import Any
 
 from rag_api.contracts.common import ApiError
 from rag_api.contracts.documents_admin import DiffHunk
-from rag_api.documents.admin.access import Access, manageable_docs
-from rag_api.documents.service import HEAD_CHARS, not_found
+from rag_api.documents.admin.access import VIA_REVIEW, Access, manageable_docs, via_of
+from rag_api.documents.service import HEAD_CHARS
 from rag_shared.current_version import KST
+from rag_shared.policy.document_view import not_view_sql
 from rag_shared.policy.permission import Action, decide
+from rag_shared.policy.protection import denial_reason
 from rag_shared.source_check import SECURITY_LEVELS, _grade_fits_depts
 from rag_shared.sql import Sql, render
-from rag_shared.version_header import split_header
 from rag_shared.workflow_policy import REVIEW_REASONS
 
 _CLASSIFY_REASONS = REVIEW_REASONS
@@ -33,7 +34,7 @@ ORDER BY d.doc_id ASC
 
 _VERSION_ROW = """
 SELECT v.version_id, v.doc_id, v.doc_version, v.version_status, v.effective_from,
-       v.effective_to, v.created_at, v.pii_purged_at, v.uploaded_by, v.source_format, v.convert_warnings,
+       v.effective_to, v.source_intake_id, v.created_at, v.pii_purged_at, v.uploaded_by, v.source_format, v.convert_warnings,
        left(v.raw_markdown, {head}) AS head"""  # 판 하나를 문서 모양으로 만들 때 읽는 칸(`build_document`)
 
 VERSIONS_FOR_DOCS_SQL = _VERSION_ROW + """
@@ -177,10 +178,6 @@ def _classify_reason(meta: Mapping[str, Any], fallback_reason: str | None) -> st
     return fallback_reason if fallback_reason in _CLASSIFY_REASONS else None
 
 
-def _pending_reason_from_header(ver: Mapping[str, Any], fallback_reason: str | None) -> str | None:
-    return _classify_reason(split_header(ver["head"])[0], fallback_reason)
-
-
 def diff_markdown(base_body: str | None, target_body: str) -> list[DiffHunk]:
     """줄 단위 변경점 계산(3.3). 현행이 없으면 새 문서이므로 insert 한 덩어리."""
     if base_body is None:
@@ -228,25 +225,38 @@ def _validate_grade_depts(level: Any, allowed_depts: Any) -> tuple[str | None, l
     return (None, deduped) if _grade_fits_depts(level, deduped) else ("allowed_depts", None)
 
 
+async def unseen_reason(conn, who: Access, doc_id: str) -> str | None:
+    """그 번호로 관리할 문서를 찾지 못했을 때: 볼 수 없는 문서면 감사의 까닭(소관이 아니어도), 소관이 아니거나 없는 문서면 None.
+    셋의 조회 횟수가 같도록 까닭과 상관없이 한 번 읽음."""
+    sql, args = render(GET_DOC_SQL, scope=not_view_sql(who.reader.view), doc_id=doc_id)
+    unseen = await conn.fetchrow(sql, *args)
+    return None if unseen is None else denial_reason(unseen["security_level"])
+
+
 async def _fetch_doc_and_versions(conn, doc_id: str, scope: Sql, *, lock: bool = False):
-    """`scope` 안의 문서와 모든 판. 없으면 404."""
+    """`scope` 안의 문서와 모든 판. 문서가 없으면 (None, [])."""
     sql, args = render(LOCK_DOC_SQL if lock else GET_DOC_SQL, scope=scope, doc_id=doc_id)
     doc = await conn.fetchrow(sql, *args)
     if doc is None:
-        raise not_found()
+        return None, []
     v_sql, v_args = render(DOC_VERSIONS_SQL, scope=scope, doc_id=doc_id, head=HEAD_CHARS)
     versions = await conn.fetch(v_sql, *v_args)
     return doc, versions
 
 
-async def _fetch_reviewed(conn, who: Access, doc_id: str):
-    """승인 · 반려할 문서를 잠그고 읽음. A급과 머리말은 대상 판을 찾은 뒤 `_review_access` 가 봄."""
-    return await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=True, protect=False), lock=True)
+async def _fetch_reviewed(pool, conn, who: Access, doc_id: str):
+    """승인 · 반려할 문서를 잠그고 읽음. 대기 판의 머리말은 대상 판을 찾은 뒤 `_review_access` 가 봄."""
+    doc, versions = await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=True), lock=True)
+    if doc is None:
+        raise who.not_opened(pool, doc_id, VIA_REVIEW, await unseen_reason(conn, who, doc_id))
+    return doc, versions
 
 
 async def _fetch_managed(pool, conn, who: Access, doc_id: str, *actions: Action):
     """`actions` 가운데 하나라도 할 수 있는 문서를 잠그고 읽음. 바뀔 값은 아직 몰라 지금 문서로 묻고, 바꾸기 직전에 다시 물음."""
-    doc, versions = await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=False, protect=False), lock=True)
+    doc, versions = await _fetch_doc_and_versions(conn, doc_id, manageable_docs(who, review=False), lock=True)
+    if doc is None:
+        raise who.not_opened(pool, doc_id, via_of(actions[0]), await unseen_reason(conn, who, doc_id))
     decisions = [decide(who.manage, action, doc, doc) for action in actions]
     if not any(decision.allowed for decision in decisions):
         raise who.refuse(pool, doc_id, actions[0], decisions[0])
@@ -256,16 +266,3 @@ async def _fetch_managed(pool, conn, who: Access, doc_id: str, *actions: Action)
 async def _reload(conn, doc_id: str):
     """바꾼 뒤의 문서. 권한은 이미 봤고, 바꾼 값 때문에 규칙 밖이 됐을 수 있어 다시 걸지 않음."""
     return await _fetch_doc_and_versions(conn, doc_id, Sql("TRUE"))
-
-
-async def _has_pending_quarterly_task(conn, doc_id: str) -> bool:
-    return bool(
-        await conn.fetchval(
-            "SELECT EXISTS ("
-            " SELECT 1 FROM review_task"
-            " WHERE task_type = 'quarterly_overdue' AND target_type = 'document'"
-            "   AND target_id = $1 AND status = 'pending'"
-            ")",
-            doc_id,
-        )
-    )

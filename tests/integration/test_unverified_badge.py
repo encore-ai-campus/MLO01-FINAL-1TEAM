@@ -6,9 +6,11 @@ from datetime import date, datetime, time, timedelta
 
 from integration_common import FakeEmbedder
 from requester import headers
+from test_api_documents_admin import mark_uploaded
 from test_api_qa import ask
 from test_api_search import REQUESTERS, _requester, search  # noqa: F401  (autouse 고정물)
 
+from readers import default_reader
 from rag_shared.current_version import KST
 from rag_shared.policy_settings import DEFAULTS, parse_setting
 
@@ -19,16 +21,20 @@ def days_ago(n: int) -> datetime:
 
 
 @asynccontextmanager
-async def aged(conn, doc_id="T-ALL", *, verified=None, published=None, head=None, effective_from=None):
-    """현행 판의 게시 시각·시행일·머리말과 문서의 확인 시각을 시험 값으로 바꿈(끝나면 되돌림)."""
+async def aged(conn, doc_id="T-ALL", *, verified=None, published=None, head=None, effective_from=None, uploaded=True):
+    """현행 판의 게시 시각·시행일·머리말·접수와 문서의 확인 시각을 시험 값으로 바꿈(끝나면 되돌림)."""
     old = await conn.fetchrow("SELECT d.last_verified_at, v.created_at, v.effective_from, v.raw_markdown, v.version_id"
                               " FROM document d JOIN document_version v ON v.version_id = d.current_version_id WHERE d.doc_id = $1", doc_id)
     await conn.execute("UPDATE document SET last_verified_at = $2 WHERE doc_id = $1", doc_id, verified)
     await conn.execute("UPDATE document_version SET created_at = coalesce($2, created_at), effective_from = coalesce($3, effective_from),"
                        " raw_markdown = coalesce($4, raw_markdown) WHERE version_id = $1", old["version_id"], published, effective_from, head)
+    if uploaded:
+        await mark_uploaded(conn, old["version_id"])
     try:
         yield
     finally:
+        await conn.execute("WITH v AS (UPDATE document_version SET source_intake_id = NULL WHERE version_id = $1)"
+                           " DELETE FROM document_intake WHERE doc_lineage_key = $1::text", old["version_id"])
         await conn.execute("UPDATE document SET last_verified_at = $2 WHERE doc_id = $1", doc_id, old["last_verified_at"])
         await conn.execute("UPDATE document_version SET created_at = $2, effective_from = $3, raw_markdown = $4 WHERE version_id = $1",
                            old["version_id"], old["created_at"], old["effective_from"], old["raw_markdown"])
@@ -62,6 +68,23 @@ def test_unverified_in_search_answer_and_open_with_the_same_rule(api):
         async with aged(conn, verified=days_ago(400), published=days_ago(400), effective_from=datetime.now(KST).date() + timedelta(days=1)):
             assert await badges(client, email) == ("scheduled",) * 3  # 시행 예정이 앞섬
         assert await badges(client, email) == (None, None, None)  # 되돌리면 그대로
+    api(run)
+
+
+def test_a_pack_document_has_no_badge_until_the_company_uploads_it(api):
+    """팩으로 들어온 문서는 접수가 없어 점검하지 않음(서비스 기획서 v2.0 55줄 "자사 사내 문서에만"). `include_packs` 면 점검."""
+    async def run(client, conn):
+        email, state, old = REQUESTERS["hr"][0], client._transport.app.state, days_ago(400)
+        async with aged(conn, verified=old, published=old):
+            assert await badges(client, email) == ("unverified",) * 3
+        async with aged(conn, verified=old, published=old, uploaded=False):
+            assert await badges(client, email) == (None, None, None)
+            before = state.settings_snapshot
+            state.settings_snapshot = replace(before, document_review_cycle=before.document_review_cycle.model_copy(update={"include_packs": True}))
+            try:
+                assert await badges(client, email) == ("unverified",) * 3
+            finally:
+                state.settings_snapshot = before
     api(run)
 
 
@@ -114,12 +137,23 @@ def test_a_broken_header_date_uses_the_default_cycle_instead_of_failing_search_a
     api(run)
 
 
-def test_stale_reference_cases_and_templates_in_search_carry_the_badge(api):
+def test_reference_cases_carry_the_badge_only_when_the_company_reviews_them(api):
+    """외부 참고 사례는 점검 대상이 아님(서비스 기획서 v2.0 55줄). 회사가 종류를 더하면 붙음."""
     async def run(client, conn):
+        state = client._transport.app.state
         old = days_ago(214)
         async with aged(conn, "T-BENCH", verified=old, published=old):
-            r = (await search(client, None, query="공공기관 출장비 정산 기준 참고 자료", include_benchmark=True)).json()
-            assert [(d["doc_id"], d["version_badge"]) for d in r["reference_cases"]] == [("T-BENCH", "unverified")]
+            async def badges():
+                r = (await search(client, None, query="공공기관 출장비 정산 기준 참고 자료", include_benchmark=True)).json()
+                return [(d["doc_id"], d["version_badge"]) for d in r["reference_cases"]]
+            assert await badges() == [("T-BENCH", None)]
+            before = state.settings_snapshot
+            try:
+                state.settings_snapshot = replace(before, document_review_cycle=before.document_review_cycle.model_copy(
+                    update={"doc_types": ("official_policy", "benchmark_reference")}))
+                assert await badges() == [("T-BENCH", "unverified")]
+            finally:
+                state.settings_snapshot = before
     api(run)
 
 
@@ -136,7 +170,7 @@ def test_unverified_lookup_only_for_visible_current_docs(with_pool):
 
     async def run(pool):
         e = build_pg_search(pool, FakeEmbedder(), cfg()).engine
-        lookup = lambda: e.unverified_doc_ids(ids, hr, today=today, cycle=cycle)  # noqa: E731
+        lookup = lambda: e.unverified_doc_ids(ids, default_reader(hr), today=today, cycle=cycle)  # noqa: E731
         async with pool.acquire() as conn:
             assert await lookup() == set()  # 낡지 않은 상태
             async with aged(conn, "T-ALL", verified=old, published=old), aged(conn, "T-FIN", verified=old, published=old), \
@@ -144,6 +178,6 @@ def test_unverified_lookup_only_for_visible_current_docs(with_pool):
                 assert await lookup() == {"T-ALL"}
                 async with ends(conn, "T-ALL", today - timedelta(days=1)):  # 종료된 현행 판은 현행이 아님
                     assert await lookup() == set()
-                assert await e.unverified_doc_ids(ids, user("ACTIVE", "FIN"), today=today, cycle=cycle) == {"T-ALL", "T-FIN"}  # 요청자마다 다름
-                assert await e.unverified_doc_ids([], hr, today=today, cycle=cycle) == set()
+                assert await e.unverified_doc_ids(ids, default_reader(user("ACTIVE", "FIN")), today=today, cycle=cycle) == {"T-ALL", "T-FIN"}  # 요청자마다 다름
+                assert await e.unverified_doc_ids([], default_reader(hr), today=today, cycle=cycle) == set()
     with_pool(run)

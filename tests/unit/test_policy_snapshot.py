@@ -9,7 +9,7 @@ import pytest
 
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY
 
-from rag_pipeline.worker import JobError, Worker, _review_is_on
+from rag_pipeline.worker import JobError, Worker
 from rag_shared.policy_settings import DEFAULTS, read_policies, used_versions
 from rag_shared.policy_settings.upload_review_permissions import DEFAULT_UPLOAD_REVIEW_PERMISSIONS, from_workflow_policy
 from rag_shared.workflow_policy import upload_review_policy
@@ -130,19 +130,6 @@ def test_worker_keeps_the_last_good_value_when_the_setting_turns_wrong(caplog):
         assert asyncio.run(_worker(last_policy=w.last_policy)._upload_review_policy(_Conn("null"), job)) is good  # 같은 프로세스의 다른 워커
     recs = [r for r in caplog.records if getattr(r, "event", None) == "worker.setting_invalid"]
     assert len(recs) == 2 and all(r.key == "upload_review_permissions" and not hasattr(r, "user_id") for r in recs)
-
-
-@pytest.mark.parametrize("source_format, stored, on", [
-    ("pdf", None, True), ("pdf", {"review": ["pdf"]}, True), ("pdf", {"review": ["docx"]}, False),
-    ("pdf", {"allowed": ["md", "docx"], "review": ["docx"]}, True), ("pdf", [1], True), ("md", {"review": ["md"]}, False), ("md", [1], False)])
-def test_worker_asks_again_whether_a_converted_format_is_reviewed(source_format, stored, on):
-    """기본값 · 켬 · 끔 · 받지 않게 된 형식 · 틀린 값. Markdown 은 접수할 때 정한 대로."""
-    class Conn:
-        async def fetch(self, sql, names):
-            assert names == ["upload_formats"]
-            value = DEFAULTS["upload_formats"].model_dump(mode="json") | stored if isinstance(stored, dict) else stored
-            return [] if stored is None else [{"setting_key": "upload_formats", "val": json.dumps(value), "version": 1}]
-    assert asyncio.run(_review_is_on(Conn(), SimpleNamespace(source_format=source_format, trace_id="t-5"))) is on
 
 
 class _QueueConn:

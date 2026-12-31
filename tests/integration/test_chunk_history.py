@@ -7,6 +7,7 @@ from datetime import date
 from uuid import UUID
 
 import pytest
+from readers import default_reader
 from test_api_rate_limits import isolated_db, role_pool
 from test_ingest_reservation_recovery import rustfs
 from test_pipeline_management import (
@@ -403,7 +404,7 @@ def test_document_view_keeps_chunk_location_when_version_moves_between_queries(t
             )
             res = await doc_service.view(
                 FakeEngine(), MovingPool(app_pool), DisplaySettings({"FIN": "재무팀"}, DEFAULTS["document_review_cycle"]), None,
-                DOC, None, chunk_id, ctx, "tr-move-1", ip=None, today=today_kst(),
+                DOC, None, chunk_id, default_reader(ctx), "tr-move-1", ip=None, today=today_kst(),
             )
             await later.drain()
             assert res.location is not None and res.location.found is True

@@ -10,6 +10,7 @@ import pytest
 from asgi_client import request
 from fakes import settings_snapshot
 
+from readers import default_reader
 from rag_api.auth.context import AuthContext
 from rag_api.contracts.feedback_review import FeedbackUpdateRequest, GoldenExportQuery
 from rag_api.feedback import detail, export, process, review
@@ -47,7 +48,7 @@ def admin() -> AuthContext:
 
 
 POLICY = DEFAULTS["feedback_policy"]
-CALLER = detail.Caller(admin(), {}, "adm-t", None, "all", POLICY, PII_BLOCK)
+CALLER = detail.Caller(default_reader(admin()), {}, "adm-t", None, "all", POLICY, PII_BLOCK, (), split=lambda version: {})
 
 
 def conflict(call) -> str:
@@ -59,6 +60,14 @@ def conflict(call) -> str:
 
 def body(**fields) -> FeedbackUpdateRequest:
     return FeedbackUpdateRequest.model_validate(fields)
+
+
+def test_which_changes_finish_a_report():
+    """검토 중과 메모는 끝내기가 아님. 끝 상태에서 빼 두고 더 갈 곳이 없게 적은 상태는 끝내기."""
+    assert {status: process.finishes({"review_status": status}, POLICY) for status in ("in_review", "resolved", "dismissed")} == {"in_review": False, "resolved": True, "dismissed": True}
+    assert not process.finishes({"resolution_note": "n"}, POLICY) and not process.finishes({}, POLICY)
+    dead_end = parse_setting("feedback_policy", {"transitions": {"open": ["resolved", "in_review"], "in_review": ["dismissed"], "resolved": []}, "final_states": ["dismissed"]})
+    assert {status: process.finishes({"review_status": status}, dead_end) for status in ("in_review", "resolved")} == {"in_review": False, "resolved": True}
 
 
 @pytest.mark.parametrize("current, wanted", [
@@ -88,7 +97,7 @@ def test_rejected_transitions_and_unchanged_requests():
 def test_transition_table_follows_the_setting():
     """전이 표를 좁히면 그 전이는 409 FEEDBACK_TRANSITION_INVALID(지금 오류 꼴), 남긴 전이는 그대로."""
     narrow = parse_setting("feedback_policy", {"transitions": {"open": ["in_review"], "in_review": ["resolved", "dismissed"]}})
-    caller = detail.Caller(admin(), {}, "adm-t", None, "all", narrow, PII_BLOCK)
+    caller = detail.Caller(default_reader(admin()), {}, "adm-t", None, "all", narrow, PII_BLOCK, (), split=lambda version: {})
     assert conflict(lambda: process.process_changes(feedback(), {"review_status": "resolved"}, AT, caller)) \
         == "FEEDBACK_TRANSITION_INVALID"
     assert process.process_changes(feedback(), {"review_status": "in_review"}, AT, caller) == {"review_status": "in_review"}
@@ -97,7 +106,7 @@ def test_transition_table_follows_the_setting():
 def test_resolution_note_blocks_the_setting_pii_types():
     """처리 메모는 요청에 고정한 설정 input_pii_policy.block_types 로 막음: 연락처를 막으면 400(DB 전), 기본값은 가림 경고."""
     app = create_app()
-    app.state.pool = None
+    app.state.pool, app.state.split_version = None, None
     ctx = admin()
 
     async def auth():
@@ -150,7 +159,7 @@ def loaded(*cited, answer="저장 답변"):
 
 
 def test_answer_masking_and_evidence_shapes():
-    fields = detail.detail_fields(loaded(cite(), cite("D-2", DENIED_B)), {"HR": "인사"})
+    fields = detail.detail_fields(loaded(cite(), cite("D-2", DENIED_B)), {"HR": "인사"}, ())
     assert fields["answer"] == "저장 답변"
     assert [e.model_dump() for e in fields["evidence"]] == [
         {"chunk_id": "D-1::v1.0::c001", "visible": True, "doc_id": "D-1", "doc_version": "v1.0", "is_current": True,
@@ -158,12 +167,12 @@ def test_answer_masking_and_evidence_shapes():
         {"chunk_id": "D-2::v1.0::c001", "visible": False, "dept_owner": "HR", "dept_name": "인사"},
     ]
     for hiding in (DENIED_A, UNREADABLE, UNVERIFIED):
-        fields = detail.detail_fields(loaded(cite(), cite("D-2", hiding)), {})
+        fields = detail.detail_fields(loaded(cite(), cite("D-2", hiding)), {}, ())
         assert fields["answer"] is None
         assert fields["evidence"][1].model_dump() == {"chunk_id": "D-2::v1.0::c001", "visible": False}
     gone = loaded(cite())
     gone.bodies["D-1::v1.0::c001"] = {**gone.bodies["D-1::v1.0::c001"], "content": None, "section_path": None}
-    assert detail.detail_fields(gone, {})["evidence"][0].text is None  # 정리된 조각: 위치 못 찾음
+    assert detail.detail_fields(gone, {}, ())["evidence"][0].text is None  # 정리된 조각: 위치 못 찾음
 
 
 def test_denial_audit_once_per_document(monkeypatch):
@@ -172,7 +181,7 @@ def test_denial_audit_once_per_document(monkeypatch):
     ctx = admin()
     detail.audit_denials(None, loaded(cite(), cite("D-2", DENIED_A, "v0.9", current=False), cite("D-2", DENIED_B),
                                       cite("D-3", UNVERIFIED), cite("D-4", UNREADABLE, "v0.1", current=False)),
-                         detail.Caller(ctx, {}, "adm-t", None, "all", POLICY, PII_BLOCK))
+                         detail.Caller(default_reader(ctx), {}, "adm-t", None, "all", POLICY, PII_BLOCK, (), split=lambda version: {}))
     assert written == [
         {"doc_id": "D-2", "trace_id": "adm-t", "actor_role": "admin", "reason": "grade_a_denied", "via": "feedback",
          "doc_version": "v0.9"},
@@ -238,6 +247,7 @@ def test_export_rejects_unconvertible_dates_before_db():
 
     app = create_app()
     app.state.pool, app.state.active_pack = CountingPool(), "it_service"
+    app.state.split_version = None
 
     async def auth():
         return admin()
@@ -258,6 +268,7 @@ def test_routes_match_openapi(monkeypatch):
     """세 경로의 응답(근거 세 모양 · 경고 · CSV)이 OpenAPI 와 맞고 성공 응답은 캐시 금지."""
     app = create_app()
     app.state.pool, app.state.active_pack = None, "it_service"
+    app.state.split_version = None
     ctx = admin()
 
     async def auth():
@@ -267,10 +278,10 @@ def test_routes_match_openapi(monkeypatch):
     shown = loaded(cite(), cite("D-2", DENIED_B), cite("D-3", DENIED_A))
 
     async def get_feedback(pool, feedback_id, caller):
-        return detail.FeedbackDetailResponse(**detail.detail_fields(shown, caller.departments), trace_id=caller.trace_id)
+        return detail.FeedbackDetailResponse(**detail.detail_fields(shown, caller.departments, caller.hide_levels), trace_id=caller.trace_id)
 
     async def update_feedback(pool, feedback_id, body, caller):
-        return process.FeedbackUpdateResponse(**detail.detail_fields(shown, caller.departments),
+        return process.FeedbackUpdateResponse(**detail.detail_fields(shown, caller.departments, caller.hide_levels),
                                               warnings=["WARN:PII_IN_REASON"], trace_id=caller.trace_id)
 
     async def golden_cases(pool, caller, query):

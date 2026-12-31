@@ -12,8 +12,9 @@ import asyncpg
 import httpx
 import openai
 import pytest
+from company_rules import ADMIN_PUBLISHES, MANAGER_PUBLISHES
 from integration_accounts import LOGIN
-from integration_common import FakeEmbedder
+from integration_common import FakeEmbedder, intake_basis
 from fakes import real_tokenizer_path
 from openapi_check import check, sse_items
 from requester import headers, install, requester
@@ -32,6 +33,7 @@ from rag_pipeline.storage import (
     StorageTransientError,
 )
 from rag_shared.auth_context import get_auth_context
+from rag_shared.embed_check import EmbeddingModelMismatch, require_model
 from rag_shared.embed_tokens import load_tokenizer
 
 FIN = f"SELECT user_id FROM user_account WHERE login_id = '{LOGIN['fin']}'"
@@ -75,8 +77,20 @@ def _own_rows(test_dsn):
         finally:
             await conn.close()
     asyncio.run(sql("DELETE FROM pipeline_job"))
+    async def set_policy():
+        conn = await asyncpg.connect(test_dsn)
+        try:
+            await conn.execute(
+                "INSERT INTO system_setting (setting_key, setting_value) VALUES ('upload_review_permissions', $1::jsonb)"
+                " ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value",
+                MANAGER_PUBLISHES.model_dump_json(),
+            )
+        finally:
+            await conn.close()
+    asyncio.run(set_policy())
     yield
-    asyncio.run(sql("DELETE FROM pipeline_job", "DELETE FROM knowledge_assertion WHERE source_doc_id LIKE $1",
+    asyncio.run(sql("DELETE FROM system_setting WHERE setting_key = 'upload_review_permissions'",
+                    "DELETE FROM pipeline_job", "DELETE FROM knowledge_assertion WHERE source_doc_id LIKE $1",
                     "DELETE FROM pipeline_job_result WHERE doc_lineage_key LIKE $1", "DELETE FROM document WHERE doc_id LIKE $1",
                     "DELETE FROM document_intake WHERE doc_lineage_key LIKE $1"))
 
@@ -87,9 +101,10 @@ async def upload(pool, store: MemoryOriginalStore, text: str, doc_id: str) -> Jo
     data = text.encode()
     job = Job(str(uuid.uuid4()), uploader, doc_id, f"s3://{store.bucket}/{doc_id}.md", None, hashlib.sha256(data).hexdigest(), str(uuid.uuid4()),
               trace_id="adm-w")
+    basis = await intake_basis(pool, uploader, doc_id)
     async with intake.upload_session(job.job_id) as session:
         await session.reserve(job.job_id, doc_id, uploader=uploader, new_doc=False, trace_id="adm-w",
-                              reservation=Reservation(job.intake_id, "official_policy", job.warnings))
+                              reservation=Reservation(job.intake_id, "official_policy", job.warnings, **basis))
         await session.prepare_put(job.job_id, job.sha256, len(data))
         ref = store.put(doc_id, data, intake_id=job.intake_id, uploaded_by=uploader)
         job.object_uri, job.object_version = ref.uri, ref.version_id
@@ -125,7 +140,7 @@ def test_upload_worker_token_limit_is_visible_in_get_and_sse(with_pool, tok, doc
         app = create_app()
         app.dependency_overrides[get_auth_context] = requester
         app.state.pool = pool
-        app.state.active_pack = "it_service"
+        app.state.active_pack, app.state.upload_review_policy = "it_service", ADMIN_PUBLISHES
         app.state.cfg = PipelineConfig("unused", "raw", embed_max_tokens=limit)
         app.state.departments = {"FIN": True}
         app.state.lookup_doc = pg_lookup(pool)
@@ -210,8 +225,8 @@ def test_new_document_is_published_in_one_transaction_with_its_result(with_pool,
     assert [c["chunk_id"] for c in chunks] == ["IT-FIN-801::v1.0::c001", "IT-FIN-801::v1.0::c002"]
     assert [c["chunk_index"] for c in chunks] == [1, 2] and all(c["tsv"] and len(json.loads(c["e"])) == 1024 for c in chunks)
     assert sum(len(c) for c in calls) == 2  # 새 문서는 모두 계산
-    assert [(e["relation_type"], e["subject_key"], e["object_key"], e["object_name"]) for e in edges] == [
-        ("precedes", "IT-FIN-801", "T-FIN", "재무 규정"), ("requiresForm", "IT-FIN-801", "T-HR", "인사 규정")]
+    assert [(e["relation_type"], e["subject_key"], e["object_key"], e["object_name"]) for e in edges] == [  # 다른 문서의 제목은 적지 않음
+        ("precedes", "IT-FIN-801", "T-FIN", "T-FIN"), ("requiresForm", "IT-FIN-801", "T-HR", "T-HR")]
     assert all(e["evidence_version_id"] == v["version_id"] and e["is_active"] and e["security_level"] == "B" for e in edges)
     assert (r["outcome"], r["result_code"], r["version_id"], r["attempt_count"], r["trace_id"]) == ("done", None, v["version_id"], 0, "adm-w")
     assert r["started_at"] is not None and left == 0
@@ -510,7 +525,7 @@ def test_new_document_without_a_pack_is_found_in_an_ecommerce_company(api, monke
             pipe.dependency_overrides[get_auth_context] = requester
             pipe.state.pool, pipe.state.cfg, pipe.state.original_store = pool, PipelineConfig("unused", "raw"), store
             pipe.state.lookup_doc, pipe.state.intake = pg_lookup(pool), PgIntake(pool)
-            pipe.state.settings_snapshot = await load_pipe_snapshot(conn)
+            pipe.state.settings_snapshot, pipe.state.upload_review_policy = await load_pipe_snapshot(conn), ADMIN_PUBLISHES
             transport = httpx.ASGITransport(app=pipe, client=("127.0.0.1", 12345))
             async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=headers(LOGIN["admin"])) as uploader:
                 res = await uploader.post("/admin/v1/ingestion/uploads", files={"file": (
@@ -849,3 +864,32 @@ def test_new_version_of_an_abandoned_document_clears_the_abandoned_mark(with_poo
         return await pool.fetchrow("SELECT is_abandoned, abandoned_at, title FROM document WHERE doc_id = 'IT-FIN-850'")
     d = with_pool(go)
     assert (d["is_abandoned"], d["abandoned_at"], d["title"]) == (False, None, "다시 다듬은 판")
+
+
+def test_a_worker_that_finds_another_model_later_stops_and_leaves_the_job(with_pool, tok, test_dsn):
+    """시작할 때 임베딩 서버가 꺼져 있던 워커: 서버가 없으면 다시 시도, 다른 모델이면 아무것도 저장하지 않고 멈춤. 작업은 실패로 끝나지 않음."""
+    class Server(CountingEmbedder):
+        up = False
+
+        def embed_query(self, text):
+            if not self.up:
+                raise openai.APIConnectionError(request=None)
+            return [1.0] + [0.0] * 1023
+
+    async def go(pool):
+        store, server = MemoryOriginalStore(), Server()
+        job = await upload(pool, store, doc("IT-FIN-883"), "IT-FIN-883")
+        w = make(pool, store, tok, require_model(server), retry_delays_s=(0.01, 0.01, 0.01), poll_s=0.01)
+        async with pool.acquire() as conn:
+            assert await w.run_once(conn)
+        row = await pool.fetchrow("SELECT job_status, attempt_count FROM pipeline_job WHERE job_id = $1", uuid.UUID(job.job_id))
+        assert tuple(row) == ("pending", 1)
+        await asyncio.sleep(0.05)
+        server.up = True
+        with pytest.raises(EmbeddingModelMismatch):
+            await asyncio.wait_for(w.loop(test_dsn, asyncio.Event()), 10)
+        assert server.calls == [] and await result(pool, job) is None
+        assert await w.take_over() == 1  # 다음 워커가 이어받음
+        await run_all(pool, make(pool, store, tok))
+        assert (await result(pool, job))["outcome"] == "done"
+    with_pool(go)

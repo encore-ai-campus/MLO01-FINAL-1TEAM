@@ -2,6 +2,10 @@
 
 사람 × 문서 × 요청마다 앱 전체를 실제 `rag_app` 계정으로 부르고 되돌린다. 고정 파일에는 상태 코드 · 오류 코드 · 감사의 까닭과, 응답 · SQL · 감사 전체의 지문이 있다.
 다르면 `DUMP_RULES=<파일>` 로 두 코드에서 전체를 떠 견준다. 고정 파일은 모으기 전 코드에서 `WRITE_RULES=1` 로 떴다.
+그 뒤 원문에 맞춰 바꾼 줄만 다시 떴다: 사원이 자기 부서 A급을 검수하던 16줄(서비스 기획서 v2.0 46줄), 부서 관리자와 지정 검수자가 열람 부서에 없는
+문서를 관리하고 검수하던 20줄과 부서 관리자의 목록 SQL(19차 39줄), 부서 관리자의 존재 공개(22차 78줄), 볼 수 없는 문서를 번호로 연 96줄의 감사와 번호로 읽는 SQL 글(서비스 기획서 v2.0 46줄, 응답은 그대로),
+반려 · 내리기 · 확인이 할 일을 닫고 검수 표시를 다시 세는 SQL 글(경계 계약 4.16, 서비스 기획서 v2.0 137줄. 응답 · 감사는 그대로),
+판을 읽는 SQL 글에 접수(`source_intake_id`)가 더해진 것(서비스 기획서 v2.0 55줄. 회사가 올린 문서로 넣어 응답 · 감사는 그대로).
 """
 import asyncio
 import hashlib
@@ -16,7 +20,7 @@ from pathlib import Path
 import asyncpg
 from fastapi import Request
 from integration_common import apply_increment
-from test_api_documents_admin import ADMIN_UID, DOCS, EMP_UID, _ctx, _header, _make_app, _seed_users
+from test_api_documents_admin import ADMIN_UID, DOCS, EMP_UID, _ctx, _header, _make_app, _seed_users, mark_uploaded
 from test_api_rate_limits import FIN, HR, http, isolated_db
 
 from rag_api.audit import later
@@ -24,6 +28,7 @@ from rag_shared.auth_context import get_auth_context
 from rag_shared.current_version import KST, today_kst
 from old_workflow_policy import DEFAULT_WORKFLOW_POLICY, read_old
 from rag_shared.policy_settings.upload_review_permissions import UploadReviewPermissions
+from rag_shared.review_tasks import DocTask, open_task
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "document_rules_before.json"
 PICKED = uuid.UUID(int=2097)  # 지정 검수자
@@ -97,6 +102,9 @@ async def seed(o):
                             " created_at, uploaded_by, source_format) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)", VERSIONS[doc, tag], doc, tag,
                             f"{head}# 본문\n{tag} 내용\n", hashlib.sha256(tag.encode()).hexdigest(), status, date(2026, 1, 1),
                             today_kst() - timedelta(days=1) if status == "archived" else None, created + timedelta(hours=n), by, "pdf" if status in ("pending_review", "rejected") else "md")
+            if status == "pending_review":
+                await open_task(o, DocTask("doc_classify", doc, VERSIONS[doc, tag]), owner, "manual_review")
+            await mark_uploaded(o, VERSIONS[doc, tag])
             if status == "active":
                 await o.execute("UPDATE document SET current_version_id = $2 WHERE doc_id = $1", doc, VERSIONS[doc, tag])
 
