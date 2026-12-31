@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from .journal import fingerprint
 from .lab_policy import Event, STATES, managed
 from .lab_roster import AuditUnavailable, Roster
+from .lab_hire import RegisteredHire, check_leader
 from .worker import Entry, Review, Worker
 
 
@@ -70,7 +71,7 @@ class LabWorker(Worker):
         return self.process(event)
 
     def process(self, decision):
-        if type(decision) is not Event:
+        if type(decision) not in (Event, RegisteredHire):
             raise TypeError("lab event required")
         decision.validate(self.policy)
         if not self.journal.current(decision):
@@ -92,6 +93,14 @@ class LabWorker(Worker):
             raise Review()
         if self.directory.offline:
             raise ConnectionError()
+
+    def _check_hire(self, db, e):
+        if type(e) is not RegisteredHire:
+            return
+        leader = check_leader(self.journal, db, e)
+        item = self._read(leader, e.manager_guid)
+        if not item.enabled or self._differences(leader, item):
+            raise Review()
 
     def _read(self, e, guid):
         item = self.directory.read(guid)
@@ -124,12 +133,16 @@ class LabWorker(Worker):
                     raise Review()
                 if active and store.security(db, e.user)[0]:
                     raise Review()
+                self._check_hire(db, e)
                 fixture.apply(e, step, before, after)
             if self._read(e, after.guid) != after:
                 raise Review()
             store.complete(e.key, token, step, after.guid if step == "create_disabled" else None)
             return after
 
+        if type(e) is RegisteredHire:
+            with store.tx() as db:
+                self._check_hire(db, e)
         if guid is None:
             if e.action != "join":
                 raise Review()

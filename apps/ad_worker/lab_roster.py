@@ -6,6 +6,7 @@ import sqlite3
 from uuid import UUID
 
 from .journal import Journal, fingerprint
+from .lab_hire import RegisteredHire
 from .lab_policy import ALLOWED, STATES, Event, installation
 
 
@@ -145,8 +146,10 @@ class Roster(Journal):
         self.check_manager(db, e)
         if old and e.action in ("retire", "leave", "disable"):
             self._supersede_enabled_rehire(db, old, e)
+        direct = type(e) is RegisteredHire
+        actor = "policy:direct-hire" if direct else str(e.approver)
         db.execute("INSERT INTO lab_approvals VALUES(?,?,?,?,?,?,?)",
-                   (e.key, str(e.user), e.version, digest, str(e.proposer), str(e.approver), self.clock()))
+                   (e.key, str(e.user), e.version, digest, str(e.proposer), actor, self.clock()))
         db.execute("""INSERT INTO lab_hr VALUES(?,?,?,?,?,?,?,?,?)
           ON CONFLICT(person) DO UPDATE SET manager=excluded.manager, state=excluded.state,
           version=excluded.version, job=excluded.job, digest=excluded.digest, hire_date=excluded.hire_date""",
@@ -154,7 +157,7 @@ class Roster(Journal):
                     STATES[e.action], e.version, e.key, digest, e.hire_date.isoformat()))
         db.execute("INSERT INTO lab_payload VALUES(?,?)",
                    (e.key, json.dumps(asdict(e), default=str, sort_keys=True)))
-        self.record(db, e.key, "approved_" + e.action)
+        self.record(db, e.key, "registered_join" if direct else "approved_" + e.action)
         if old:
             self.record(db, e.key, "previous_sessions_invalidated")
         return "accepted"
@@ -192,18 +195,23 @@ class Roster(Journal):
             return self._load_event(db, key)
 
     def _load_event(self, db, key):
-        row = db.execute("""SELECT a.digest,p.body FROM lab_approvals a
+        row = db.execute("""SELECT a.digest,a.approver,p.body FROM lab_approvals a
             JOIN lab_payload p ON p.job=a.job WHERE a.job=?""", (key,)).fetchone()
         if not row:
             raise ValueError("missing approval")
         try:
             fields = json.loads(row["body"])
-            for name in ("company", "user", "request", "proposer", "approver", "manager", "verified_guid"):
+            direct = row["approver"] == "policy:direct-hire"
+            special = ("manager_guid", "personnel_version") if direct else ("approver", "verified_guid")
+            for name in ("company", "user", "request", "proposer", "manager", *special):
                 if fields[name] is not None:
                     fields[name] = UUID(fields[name])
-            fields["extras"] = tuple(fields["extras"])
             fields["hire_date"] = date.fromisoformat(fields["hire_date"])
-            event = Event(**fields)
+            if direct:
+                event = RegisteredHire(**fields)
+            else:
+                fields["extras"] = tuple(fields["extras"])
+                event = Event(**fields)
             event.validate(self.company)
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
             raise ValueError("malformed approval") from exc

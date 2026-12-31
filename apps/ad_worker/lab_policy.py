@@ -30,7 +30,8 @@ def role_routes(company: Company) -> dict[str, UUID]:
     """Fixture inventory only. Resolve HR assignments, never authorize a caller."""
     if company != installation(company.key):
         raise ValueError("unknown fixture company")
-    return {name: uuid5(company.key, "RoleGroups/" + name) for name in ROLES}
+    # Synthetic onboarding only. Do not silently expand the pilot manifest.
+    return {name: uuid5(company.key, "RoleGroups/" + name) for name in (*ROLES, "new_hire")}
 
 
 def role_group(company: Company, role: str) -> UUID:
