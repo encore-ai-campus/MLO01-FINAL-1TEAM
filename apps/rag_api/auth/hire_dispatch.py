@@ -59,7 +59,12 @@ async def dispatch_ad(c, ctl, site, key, revision, adapter):
                 elif out.status not in WAITING:
                     result = "failed"
         except (TimeoutError, OSError):
-            result = "failed"
+            # Transport failure cannot tell whether the worker committed the job.
+            # Leave the same idempotency key pollable. Never announce a failure
+            # or claim a confirmed acceptance based on a lost response.
+            result = "accepted" if row["ad_result"] == "accepted" else "queued"
+            await _audit(c, row["user"], None, "hire_ad_receipt_unknown", row["proposer"])
+            return result
         await c.execute("UPDATE upmutok_accounts.hire SET ad_result=$2 WHERE request_id=$1", key, result)
         if result != "accepted":
             await notify(c, key, result)

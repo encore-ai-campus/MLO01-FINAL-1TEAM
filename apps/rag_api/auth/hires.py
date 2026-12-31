@@ -365,9 +365,10 @@ def install(app, pool, ctl, site):
                     allowed(actor["role"] in ACCOUNT_POLICY.submission)
                     await reconfirm(request, actor, data.pop("password"), c)
                 async with c.transaction():
+                    # Password changes also pin the user before taking table write locks.
+                    await pin(c, request, actor)
                     if create:
                         await lock_roster(c, ctl)
-                    await pin(c, request, actor)
                     # Approval can be withdrawn while reauthenticating or waiting for a lock.
                     allowed(await ctl.authorized(c) is True)
                     result = await dispatch(c, ctl, site, actor, path, data)

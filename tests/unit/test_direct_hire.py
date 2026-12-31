@@ -114,6 +114,7 @@ class DirectHire(IsolatedAsyncioTestCase):
                   patch.object(hires, "dispatch") as dispatch):
                 task = asyncio.create_task(client.post("/api/v1/auth/hires", json=self.payload))
                 await asyncio.wait_for(waiting.wait(), 3)
+                pin.assert_awaited_once()
                 self.assertEqual(ctl.authorized.await_count, 1)
                 resume.set()
                 with self.assertRaises(ApiError) as error:
@@ -145,6 +146,19 @@ class DirectHire(IsolatedAsyncioTestCase):
 
         with (patch.object(hire_dispatch, "manager", return_value={"organization_version": "current"}),
               patch.object(hire_dispatch, "_audit"), patch.object(hire_dispatch, "notify") as notify):
+            for failure in (TimeoutError(), OSError(), SimpleNamespace(status=503)):
+                adapter.accept.side_effect = [failure]
+                self.assertEqual(await dispatch_ad(c, ctl, site, key, 1, adapter), "queued")
+                adapter.accept.assert_awaited_with({"request_id": str(key), "revision": 1}, row)
+                notify.assert_not_awaited()
+                c.execute.assert_not_awaited()
+            adapter.accept.side_effect = None
+            row["ad_result"] = "accepted"
+            adapter.inspect.side_effect = TimeoutError
+            self.assertEqual(await dispatch_ad(c, ctl, site, key, 1, adapter), "accepted")
+            notify.assert_not_awaited()
+            adapter.inspect.side_effect = None
+            adapter.inspect.reset_mock()
             for state in ("waiting_hire_date", "waiting_unlock", "busy", "retry_wait"):
                 adapter.inspect.return_value = outcome(state)
                 self.assertEqual(await dispatch_ad(c, ctl, site, key, 1, adapter), "accepted")
