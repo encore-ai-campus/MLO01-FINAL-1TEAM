@@ -18,6 +18,7 @@ from rag_pipeline.offboarding.values import Finder
 from rag_pipeline.original import unpack
 from rag_pipeline.reservation_locks import advisory_lock
 from rag_pipeline.storage import ArchiveStore, OriginalStore, Storage, StorageContentError
+from rag_shared.account_state import lock_accounts
 from rag_shared.upload_formats import MARKDOWN
 
 # 바꾸며 글을 읽지 못한 것(변환 경고). 여기 든 값은 찾지 못하므로 건수로 알림. 그림은 뺌(경계 계약 5.5: 그림 안의 이름은 찾지 못함)
@@ -66,6 +67,7 @@ class Places:
     dry_run: bool = False
     removed: set[UUID] = field(default_factory=set)  # 폐기가 원본을 지운 접수
     partly_read: int = 0  # 읽지 못한 글이 있는 원본의 수
+    on_written: Callable[[Item, Collection[UUID]], Awaitable[None]] | None = None
 
     async def look(self, item: Item, begun: bool) -> Look:
         """`begun` 은 대상 계정 때문에 원본을 지우려고 이미 표시한 것(`removed_originals`). 그 원본만 읽지 않아도 지울 것이고,
@@ -88,13 +90,23 @@ class Places:
                 return None
             raise
 
+    async def _check_under_lock(self) -> None:
+        async with self.conn.transaction():
+            await lock_accounts(self.conn)
+            await self.before_writing()
+
     async def purge(self, item: Item, look: Look, users: Collection[UUID]) -> None:
+        wrote = False
         if await self._must_redact(item):
-            await redact_in_database(self.conn, item, Redactor(self.finder, self.embed, self.reason))
+            await redact_in_database(self.conn, item, Redactor(self.finder, self.embed, self.reason, self.before_writing))
+            wrote = True
+            if self.on_written is not None:
+                await self.on_written(item, users)
         if look.kept:
+            await self._check_under_lock()
             await asyncio.to_thread(self.archive.remove, item.version_id)
         if look.original:
-            await self._remove_original(item, users)
+            await self._remove_original(item, users, mark_written=not wrote)
         else:
             self.must_have_original(item, look)
         await self._confirm(item)
@@ -159,14 +171,18 @@ class Places:
         if not item.object_version_id:
             raise CannotPurge("OPS:ORIGINAL_UNPINNED")
 
-    async def _remove_original(self, item: Item, users: Collection[UUID]) -> None:
+    async def _remove_original(self, item: Item, users: Collection[UUID], *, mark_written: bool = False) -> None:
         self._pinned(item)
         if self.remover is None:
             raise CannotPurge("OPS:PURGE_KEY_MISSING")
         async with self.conn.transaction():
+            await lock_accounts(self.conn)
+            await self.before_writing()
             await self.conn.execute(MARK_SQL, item.intake_id)
             await self.conn.execute(REMOVED_SQL, users, item.intake_id)
         self.removed.add(item.intake_id)
+        if mark_written and self.on_written is not None:
+            await self.on_written(item, users)
         await asyncio.to_thread(self.original.remove, item.lineage, item.object_version_id, self.remover)
 
     async def _confirm(self, item: Item) -> None:

@@ -16,7 +16,7 @@ from uuid import UUID
 from rag_pipeline.convert.errors import Limits
 from rag_pipeline.jobs import JobConfigError, check_or_config_error, job_config, job_setting
 from rag_pipeline.offboarding import accounts
-from rag_pipeline.offboarding.account_values import Targets, Values, count_documents, read_values
+from rag_pipeline.offboarding.account_values import Targets, Values, count_documents, read_values, still_eligible
 from rag_pipeline.offboarding.accounts import Chosen, Rule, account_number, choose
 from rag_pipeline.offboarding.embedding import Embedding
 from rag_pipeline.offboarding.items import items_again
@@ -184,7 +184,7 @@ async def _open_places(conn, order: _Order, targets: Targets, values: Values) ->
     limits = Limits(formats.max_pages, formats.timeout_seconds, memory_bytes=cfg.convert_memory_mb << 20)
 
     async def unchanged() -> None:
-        if await read_values(conn, targets) != values:
+        if not await still_eligible(conn, targets, values):
             log.warning("대상 계정이나 그 값을 쓰는 사람이 바뀌어 멈춤", extra={"event": "offboarding.accounts_changed"})
             raise Stop
 
@@ -263,9 +263,8 @@ async def _walk(run: Run, values: Values) -> None:
     _notice(run.places.partly_read, "partly_read", "메모 · 머리글처럼 글로 바꾸지 못한 부분이 있는 원본 %d개. 그 부분은 찾지 못함")
     _notice(run.gone, "gone", "저장소에 없다고 적혀 있어 읽지 못한 원본 %d개. 옛 저장소나 백업에 남아 있으면 사람이 지워야 함")
     _notice(run.unsure, "unsure_total", "줄이 나뉘어 남의 이메일일 수도 있어 지우지 않은 판과 접수 %d개. 사람이 확인해야 함(offboarding/README.md)")
-    if run.places.dry_run:
+    if run.places.dry_run or not ended:
         return
-    whole = values.whole if ended else ()
-    done = [user for user, person in run.people.items() if user in whole and not person.left]
+    done = [user for user, person in run.people.items() if user in values.whole and not person.left]
     await run.conn.execute(accounts.FINISH_SQL, done, accounts.DONE)
     await run.conn.execute(accounts.FINISH_SQL, [user for user in run.people if user not in done], accounts.OPEN)

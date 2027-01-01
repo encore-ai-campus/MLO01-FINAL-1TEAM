@@ -98,6 +98,21 @@ async def read_values(conn, targets: Targets) -> Values:
     return Values(found, held, frozenset(user for user, values in accounts.items() if values and len(values) == len(found[user])))
 
 
+_REACTIVATED_SQL = "SELECT EXISTS (SELECT FROM offboarding_purge WHERE user_id = ANY($1::uuid[]) AND state = 'reactivated')"
+
+
+async def still_eligible(conn, targets: Targets, values: Values) -> bool:
+    """쓰기 직전(계정 잠금 안) 대상 자격과 퇴사 이력이 그대로인지: 되살아나거나 새 이력이 생기면 False."""
+    if await read_values(conn, targets) != values:
+        return False
+    users = list(targets.leaves)
+    if await conn.fetchval(_REACTIVATED_SQL, users):
+        return False
+    earliest = min(leave.at for leave in targets.leaves.values())
+    events = {event.user_id: event for event in await last_account_events(conn, earliest, users)}
+    return not any(user in events and events[user].at > leave.at for user, leave in targets.leaves.items())
+
+
 async def count_documents(conn, values: Values, deadline: float) -> dict[UUID, dict[str, datetime]]:
     """사람마다 그 값이 DB 의 글에 있는 문서와, 그런 판을 마지막으로 만든 때. `deadline`(time.monotonic)이 지나면 그만둠."""
     finder, found = Finder(values.all), {user: {} for user in values.by_user}

@@ -175,7 +175,7 @@ class Run:
         elif not self.places.dry_run:
             self._allowed(item, users)
             await self.places.before_writing()
-            await self._begin(item, users)
+            self.places.on_written = self._begin
             await self.places.purge(item, look, users)
         if not look.original and item.intake_id not in self.places.removed:
             self.gone += 1

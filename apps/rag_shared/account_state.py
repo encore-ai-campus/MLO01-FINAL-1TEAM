@@ -21,10 +21,16 @@ if TYPE_CHECKING:
     from rag_shared.auth_context import AuthContext
 
 DEFAULT_TIMEOUT_S = 5.0  # 앱이 `app.state.account_timeout_s` 를 두지 않았을 때(시험)
+ACCOUNT_LOCK = "account-roles"  # 계정 변경(역할 · 종료일 · 되살리기)과 퇴사자 폐기가 한 줄로 서는 잠금
 # 트랜잭션이 잠금을 기다리다 자정을 넘길 수 있어 문장이 시작한 때로. DB 연결의 시간대와 상관없음
 _TODAY = "(statement_timestamp() AT TIME ZONE 'Asia/Seoul')::date"
 # 막힌 요청의 답
 CLOSED = {"ACCOUNT_INACTIVE": "중지된 계정입니다.", "ACCOUNT_EXPIRED": "이용 기간이 끝난 계정입니다. 계속 써야 하면 관리자에게 연장을 요청해 주세요."}
+
+
+async def lock_accounts(conn) -> None:
+    """트랜잭션이 끝날 때까지. 계정 변경과 퇴사자 폐기의 쓰기가 서로 엇갈리지 않게 함."""
+    await conn.execute("SELECT pg_advisory_xact_lock(1, hashtext($1))", ACCOUNT_LOCK)
 
 
 def approved(u: str) -> str:

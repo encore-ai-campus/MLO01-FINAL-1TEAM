@@ -117,3 +117,48 @@ def test_a_served_model_of_a_slot_that_must_stop_goes_the_same_way(tmp_path, mon
             with pytest.raises(store.ModelStopped):
                 store.usable("secret_test", gone)
     asyncio.run(run())
+
+
+def test_ranking_rejects_scores_only_missing_kind_and_mixed_inputs_with_zero_registrations(lab, monkeypatch, capsys):
+    server, run_id, folder = lab
+    sha = ref((folder / "model.json").read_text()).sha256
+    now_paths = written(folder, "now", None)
+    cand_paths = written(folder, "candidate", sha)
+    perfect = {"leaks": 0, "law_mixed": 0, "non_current": 0, "model_not_used": 0,
+               "recall": 1.0, "answer_points": 1.0, "faithfulness": 1.0, "not_refused": 0, "compute_ms_p95": 1.0}
+    now_scores = folder / "now.scores.json"
+    cand_scores = folder / "candidate.scores.json"
+    now_scores.write_text(json.dumps({"model_sha256": None, "scores": perfect}))
+    cand_scores.write_text(json.dumps({"model_sha256": sha, "scores": perfect}))
+
+    async def run():
+        async with isolated_db() as db:
+            monkeypatch.setenv("DATABASE_URL", db.dsn("rag_pipeline"))
+
+            async def call(now_files, cand_files):
+                capsys.readouterr()
+                return await model_gate.main(
+                    ["--slot", "ranking", "--run", run_id, "--model", str(folder / "model.json"), "--data", str(folder / "manifest.json"),
+                     "--now", *now_files, "--candidate", *cand_files],
+                    transport=server,
+                )
+
+            # 1. 요약 전용, 2. 세 평가 중 하나 누락(각각), 3. 세 평가 + 요약 혼입: 모두 등록 0건
+            bad_cases = [
+                ([str(now_scores)], [str(cand_scores)]),
+                ([p for p in now_paths if ".retrieval." not in p], [p for p in cand_paths if ".retrieval." not in p]),
+                ([p for p in now_paths if ".qa." not in p], [p for p in cand_paths if ".qa." not in p]),
+                ([p for p in now_paths if ".ragas." not in p], [p for p in cand_paths if ".ragas." not in p]),
+                ([*now_paths, str(now_scores)], [*cand_paths, str(cand_scores)]),
+            ]
+            for now_files, cand_files in bad_cases:
+                assert await call(now_files, cand_files) == 1
+                failed = {c["name"] for c in json.loads(capsys.readouterr().out)["checks"] if not c["ok"]}
+                assert "required_evaluations" in failed
+                assert not server.models and await db.owner.fetchval("SELECT count(*) FROM model_artifact") == 0
+
+            # 4. 정상 세 평가는 그대로 등록됨
+            assert await call(now_paths, cand_paths) == 0
+            assert len(server.models["rag_ranking"]) == 1
+            assert await db.owner.fetchval("SELECT count(*) FROM model_artifact WHERE slot = 'ranking'") == 1
+    asyncio.run(run())

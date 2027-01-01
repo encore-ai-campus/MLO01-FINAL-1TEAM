@@ -493,3 +493,89 @@ def test_only_the_pipeline_account_sees_the_record_and_the_password_stays_unread
         await k.owner.execute("REVOKE SELECT (email) ON user_account FROM rag_pipeline")
         assert (await k.purge())[0] == 2
     scene(go)
+
+
+def test_reactivation_during_embedding_keeps_document_archive_and_original(scene, monkeypatch):
+    """임베딩 대기 중 두 번째 연결로 계정을 되살리면 문서 · 보관본 · 원본이 모두 남고 삭제 표시와 완료 기록이 없으며, 정상 퇴사자 폐기는 유지됨."""
+    async def go(k: Scene):
+        await k.publish("IT-FIN-701", f"## 제1조 (문의)\n{EMAIL} {NUMBER}\n")
+        old = await k.current("IT-FIN-701")
+        await k.publish("IT-FIN-701", f"## 제1조 (문의)\n{EMAIL} 재안내\n", mode="new_version")
+        await k.keep_archive(old["version_id"])
+        await k.publish("IT-FIN-704", "## 제1조 (문의)\nother@example.com E09999\n")
+        await k.leaves()
+        await k.person(OTHER, email="other@example.com", number="E09999", login="leaver02")
+        await k.account_event(40, user=OTHER)
+
+        from rag_pipeline.offboarding import embedding
+        loop, real, fired = asyncio.get_running_loop(), embedding.Embedding.__call__, []
+
+        async def reactivate_mid_embed(self, texts):
+            if not fired:
+                fired.append(1)
+
+                async def wake():
+                    res = await k.s.admin.post(f"/admin/v1/accounts/{LEAVER}/reactivate", json={"access_end_date": None, "reason": "복직"}, headers={"x-actor": "company_admin"})
+                    assert res.status_code == 200, res.text
+
+                await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(wake(), loop))
+            return await real(self, texts)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(embedding.Embedding, "__call__", reactivate_mid_embed)
+            assert await k.purge() == (1, 0, 1)
+
+        assert fired == [1]
+        # 되살아난 사람의 문서 · 보관본 · 원본이 모두 그대로이고 삭제 표시와 완료 기록이 없음
+        assert EMAIL in (await k.current("IT-FIN-701"))["raw_markdown"]
+        assert await k.owner.fetchval("SELECT count(*) FROM document_version WHERE doc_id = 'IT-FIN-701' AND pii_purged_at IS NOT NULL") == 0
+        assert len(list(k.archives.versions(f"content/{old['version_id']}.json"))) == 1
+        for intake in await k.intakes("IT-FIN-701"):
+            assert k.original("IT-FIN-701", intake["object_version_id"]) is not None and intake["original_gone_at"] is None
+        rec = await k.record(LEAVER)
+        assert rec["state"] != "done" and rec["first_done_at"] is None and rec["removed_originals"] == []
+        assert await k.owner.fetchval("SELECT count(*) FROM doc_lineage_event WHERE doc_id = 'IT-FIN-701' AND stage = 'redacted'") == 0
+
+        # 다음 실행에서 되살아난 사람은 제외되고 정상 퇴사자(OTHER)는 그대로 폐기됨
+        assert await k.purge() == (0, 1, 0)
+        assert EMAIL in (await k.current("IT-FIN-701"))["raw_markdown"]
+        assert (await k.record(LEAVER))["state"] == "reactivated"
+        assert "other@example.com" not in (await k.current("IT-FIN-704"))["raw_markdown"]
+        assert (await k.record(OTHER))["state"] == "done"
+    scene(go)
+
+
+def test_reactivation_before_external_delete_keeps_archive_and_original(scene, monkeypatch):
+    """DB 가리기 뒤 보관본 · 원본 삭제 직전에 계정이 되살아나면 외부 저장소를 지우지 않고 중단함."""
+    async def go(k: Scene):
+        await k.publish("IT-FIN-701", f"## 제1조 (문의)\n{EMAIL} {NUMBER}\n")
+        old = await k.current("IT-FIN-701")
+        await k.publish("IT-FIN-701", "## 제1조 (문의)\n개정 안내\n", mode="new_version")
+        await k.keep_archive(old["version_id"])
+        await k.leaves()
+
+        from rag_pipeline.offboarding import places
+        loop, real_redact, fired = asyncio.get_running_loop(), places.redact_in_database, []
+
+        async def redact_then_reactivate(conn, item, how):
+            await real_redact(conn, item, how)
+            if not fired:
+                fired.append(1)
+
+                async def wake():
+                    res = await k.s.admin.post(f"/admin/v1/accounts/{LEAVER}/reactivate", json={"access_end_date": None, "reason": "복직"}, headers={"x-actor": "company_admin"})
+                    assert res.status_code == 200, res.text
+
+                await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(wake(), loop))
+
+        with monkeypatch.context() as patched:
+            patched.setattr(places, "redact_in_database", redact_then_reactivate)
+            assert await k.purge() == (1, 0, 1)
+
+        assert fired == [1]
+        assert len(list(k.archives.versions(f"content/{old['version_id']}.json"))) == 1
+        intakes = await k.intakes("IT-FIN-701")
+        assert k.original("IT-FIN-701", intakes[0]["object_version_id"]) is not None
+        assert intakes[0]["original_gone_at"] is None
+        assert (await k.record(LEAVER))["removed_originals"] == []
+    scene(go)

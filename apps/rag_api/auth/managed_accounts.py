@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
+from rag_shared.account_state import usable
 from rag_shared.auth_context import unauthenticated
 from rag_shared.errors import ApiError
 
@@ -78,9 +79,9 @@ async def reconfirm(request, actor, password, conn):
 async def pin(conn, request, actor):
     uid = actor["user_id"]
     await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", f"upmutok-login-user:{uid}")
-    ok = await conn.fetchval("""
+    ok = await conn.fetchval(f"""
         SELECT true FROM public.user_account u JOIN public.department d USING(dept_code)
-        WHERE u.user_id=$1 AND u.role=$2 AND u.dept_code=$3 AND u.status='active'
+        WHERE u.user_id=$1 AND u.role=$2 AND u.dept_code=$3 AND {usable('u')}
           AND u.auth_provider='local' AND d.is_active FOR SHARE OF u,d
     """, uid, actor["role"], actor["dept_code"])
     live = await request.app.state.login_service.session(request.cookies[COOKIE], observe=True)

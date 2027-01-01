@@ -11,8 +11,8 @@ SELECT attname, attacl FROM pg_attribute WHERE attrelid = 'public.offboarding_pu
 SELECT relname, relacl FROM pg_class WHERE oid IN ('public.user_account'::regclass, 'public.offboarding_purge'::regclass) ORDER BY relname;
 SELECT proname, proowner, proacl, prosecdef, provolatile, proconfig, md5(prosrc) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ('fn_deactivate_expired_accounts', 'fn_check_setting_account_permissions') ORDER BY proname;"
 
-# 1. Who may do what: rag_app reads and changes the column, rag_pipeline reads it, rag_batch only calls the function.
-test "$(psql_fixture -c "SELECT string_agg(r || ':' || p, ',' ORDER BY r, p) FROM unnest(ARRAY['rag_app', 'rag_auth', 'rag_batch', 'rag_pipeline']) AS r, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE']) AS p WHERE has_column_privilege(r, 'public.user_account', 'access_end_date', p) AND NOT (r = 'rag_batch' AND p = 'SELECT')")" = rag_app:SELECT,rag_app:UPDATE,rag_pipeline:SELECT
+# 1. Who may do what: rag_app reads and changes the column, rag_auth and rag_pipeline read it, rag_batch only calls the function.
+test "$(psql_fixture -c "SELECT string_agg(r || ':' || p, ',' ORDER BY r, p) FROM unnest(ARRAY['rag_app', 'rag_auth', 'rag_batch', 'rag_pipeline']) AS r, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE']) AS p WHERE has_column_privilege(r, 'public.user_account', 'access_end_date', p) AND NOT (r = 'rag_batch' AND p = 'SELECT')")" = rag_app:SELECT,rag_app:UPDATE,rag_auth:SELECT,rag_pipeline:SELECT
 test "$(psql_fixture -c "SELECT count(*) FROM unnest(ARRAY['rag_app', 'rag_pipeline']) AS r WHERE has_column_privilege(r, 'public.user_account', 'password_hash', 'SELECT')")" = 0
 test "$(psql_fixture -c "SELECT has_any_column_privilege('rag_batch', 'public.user_account', 'INSERT, UPDATE') OR has_any_column_privilege('rag_pipeline', 'public.user_account', 'INSERT, UPDATE')")" = f
 test "$(psql_fixture -c "SELECT string_agg(r, ',') FROM unnest(ARRAY['rag_app', 'rag_auth', 'rag_batch', 'rag_pipeline']) AS r WHERE has_function_privilege(r, '$job', 'EXECUTE')")" = rag_batch
